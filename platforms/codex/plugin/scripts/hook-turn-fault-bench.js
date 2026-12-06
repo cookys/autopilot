@@ -34,7 +34,12 @@ function arg(name, def) {
 const tree = path.resolve(String(arg('tree', path.join(__dirname, '..'))));
 const mode = String(arg('mode', 'healthy'));
 const runs = Number(arg('runs', 5));
-const nTools = Number(arg('tools', 6));
+// Every tool name that some hooks.json matcher names, so each hub-calling PreToolUse/PostToolUse path is exercised
+// (review 01M951ZKCF: the old 6-tool cycle never hit mcp__fleet__send/reply/task_*, Write, SendMessage, ...).
+const TOOLS = ['Bash', 'Read', 'Edit', 'Write', 'Grep', 'Task', 'Agent', 'SendMessage', 'ScheduleWakeup', 'TaskStop', 'TaskCreate',
+  'mcp__fleet__task_progress', 'mcp__fleet__task_result', 'mcp__fleet__task_comment', 'mcp__fleet__task_accept',
+  'mcp__fleet__send', 'mcp__fleet__reply', 'mcp__fleet__dispatch'];
+const nTools = Number(arg('tools', TOOLS.length));
 const pmSeat = !!arg('pm-seat', false);
 const injectSlow = Number(arg('inject-slow-ms', 0));
 const gate = arg('gate', null);
@@ -71,7 +76,7 @@ exit 0
 
 function sandbox() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'r8-bench-'));
-  for (const d of ['bin', '.local/bin', 'work', 'state', 'xdg', 'run']) fs.mkdirSync(path.join(tmp, d), { recursive: true });
+  for (const d of ['bin', '.local/bin', 'work', 'state', 'xdg', 'run', 'tmp']) fs.mkdirSync(path.join(tmp, d), { recursive: true });
   const shim = path.join(tmp, 'bin', 'fleet');
   if (realFleet) {
     fs.symlinkSync(path.resolve(String(realFleet)), shim);
@@ -89,9 +94,11 @@ function sandbox() {
     HOME: tmp, XDG_CONFIG_HOME: path.join(tmp, 'xdg'), XDG_STATE_HOME: path.join(tmp, 'state'),
     XDG_CACHE_HOME: path.join(tmp, 'xdg'), XDG_RUNTIME_DIR: path.join(tmp, 'run'),
     AUTOPILOT_LIVE_DIR: path.join(tmp, 'state'), AUTOPILOT_STATE_DIR: path.join(tmp, 'state'),
-    AUTOPILOT_GUARD_STATS: 'off', FLEET_BIN: shim, FAKE_FLEET_MODE_FILE: modeFile,
+    TMPDIR: path.join(tmp, 'tmp'), AUTOPILOT_GUARD_STATS: 'off', FLEET_BIN: shim, FAKE_FLEET_MODE_FILE: modeFile,
     FAKE_FLEET_CALLS: path.join(tmp, 'calls.log'), CLAUDE_PLUGIN_ROOT: tree,
     FLEET_ADDRESS: pmSeat ? 'cookys/aimax395/pm--claude' : 'fake/courier/seat--bench',
+    // Variant B: the caller's blackhole socket must reach the real fleet binary (review 01M951ZKCF).
+    ...(realFleet && process.env.FLEET_COURIER_SOCKET ? { FLEET_COURIER_SOCKET: process.env.FLEET_COURIER_SOCKET } : {}),
   };
   return { tmp, env, transcript, work: path.join(tmp, 'work') };
 }
@@ -133,9 +140,19 @@ function runHook(entry, payload, sb) {
   });
 }
 
+const BENCH_TASK = '01M9BENCH0000000000000000T';
+function toolInput(name) {
+  if (!name) return {};
+  if (name === 'Bash') return { command: 'echo hi' };
+  if (/^(Read|Edit|Write|Grep)$/.test(name)) return { file_path: '/dev/null', pattern: 'x', old_string: 'a', new_string: 'b', content: 'x' };
+  if (/^(Task|Agent)$/.test(name)) return { description: 'bench', prompt: `Fleet-Task: ${BENCH_TASK}\nbench`, subagent_type: 'general-purpose' };
+  if (name.startsWith('mcp__fleet__')) return { task_id: BENCH_TASK, message_id: BENCH_TASK, to: 'fake/courier/peer--bench', content: 'bench', result: 'in_progress', state: 'running', text: 'bench' };
+  return {};
+}
+
 async function runEvent(event, toolName, sb, perHook, n) {
   const payload = { hook_event_name: event, session_id: 'r8-bench-session', transcript_path: sb.transcript, cwd: sb.work,
-    prompt: 'bench prompt', tool_name: toolName, tool_input: toolName === 'Bash' ? { command: 'echo hi' } : {}, tool_response: {} };
+    prompt: 'bench prompt', tool_name: toolName, tool_input: toolInput(toolName), tool_response: {} };
   const entries = loadEntries(event, toolName);
   const res = await Promise.all(entries.map((e) => runHook(e, payload, sb)));
   res.forEach((r, i) => {
@@ -149,7 +166,7 @@ async function runEvent(event, toolName, sb, perHook, n) {
 
 async function main() {
   const sb = sandbox();
-  const tools = ['Bash', 'Read', 'Edit', 'Bash', 'mcp__fleet__task_progress', 'Task'];
+  const tools = TOOLS;
   const evWalls = {}; const turnTotals = []; const perHook = new Map();
   const add = (ev, ms) => { (evWalls[ev] = evWalls[ev] || []).push(ms); };
   for (let r = 0; r < runs; r++) {
@@ -171,7 +188,12 @@ async function main() {
   };
   let fail = null;
   if (gate) {
-    const m = gate === 'turn' ? out.per_turn_sum : out.all_events;
+    // event: the bar applies to EVERY event (review 01M951ZKCF: a pooled p95 let a 747 ms UserPromptSubmit pass).
+    const worstEvent = () => {
+      const ev = Object.values(perEvent);
+      return { p95_ms: Math.max(...ev.map((e) => e.p95_ms)), max_ms: Math.max(...ev.map((e) => e.max_ms)) };
+    };
+    const m = gate === 'turn' ? out.per_turn_sum : worstEvent();
     fail = m.p95_ms >= maxP95 || m.max_ms >= maxWorst;
     out.gate = { metric: gate === 'turn' ? 'per_turn_sum' : 'per_event', max_p95_ms: maxP95, max_worst_ms: maxWorst, p95_ms: m.p95_ms, max_ms: m.max_ms, result: fail ? 'FAIL' : 'PASS' };
   }

@@ -128,6 +128,21 @@ test('stale lock from a dead holder is broken after timeout+2s', () => {
   assert.ok(r.ok && !r.fromCache);
 });
 
+// Review 01M9509FMS: a holder SIGKILLed by its hook timeout leaves a fresh lock; waiters must not fail until it ages out.
+test('a fresh lock whose holder pid is gone is broken at once', () => {
+  const sb = sandbox();
+  assert.ok(callIn(sb).ok);
+  expire(sb);
+  const dir = path.join(sb.env.XDG_RUNTIME_DIR, 'autopilot', 'fleet-read-cache');
+  const j = fs.readdirSync(dir).find((n) => n.endsWith('.json'));
+  const dead = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });
+  fs.writeFileSync(path.join(dir, `${j}.lock`), dead.stdout);
+  const t0 = Date.now();
+  const r = callIn(sb);
+  assert.ok(r.ok && !r.fromCache, `read must succeed, got ${JSON.stringify(r)}`);
+  assert.ok(Date.now() - t0 < 1500, 'must not wait for the lock to age out');
+});
+
 // Review: `--mine` / `pm ...` answer for the calling seat; seats of one account share a uid, so an unscoped
 // entry would hand one seat another seat's rows. Unscoped caller-dependent reads must not be cached.
 test('caller-dependent argv without scope is a plain read; with scope it is cached per scope', () => {

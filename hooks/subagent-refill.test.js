@@ -1781,10 +1781,10 @@ test('only a live other-seat task: wait releases; fleet-internal external, self,
     TASKS_RC: '2',
   });
   const unreadBody = JSON.parse(unread.stdout);
-  assert.equal(unreadBody.decision, 'block');
-  // 01M914XN50: a slow hub still names the floor list (marked unverified), so the seat can fill.
-  assert.match(unreadBody.reason, /未經 hub 核對/);
-  assert.match(unreadBody.reason, new RegExp(mine));
+  assert.equal(unreadBody.decision, undefined, 'floor-only list never blocks Stop');
+  // 01M914XN50: a slow hub still names the floor list (marked unverified) as one advisory line.
+  assert.match(unreadBody.systemMessage, /未經 hub 核對/);
+  assert.match(unreadBody.systemMessage, new RegExp(mine));
   const unreadAudit = fs.readFileSync(path.join(sb.live, 'subagent-refill', 'sess-hub-down', 'audit.jsonl'), 'utf8');
   assert.match(unreadAudit, /"decision":"degraded"/);
   fs.rmSync(sb.root, { recursive: true, force: true });
@@ -1811,9 +1811,9 @@ test('a 2MB hub table is read, and exit 3 records degraded and names the floor l
     COUNT_RC: '4',
   });
   const body = JSON.parse(trunc.stdout);
-  assert.equal(body.decision, 'block');
-  assert.match(body.reason, /未經 hub 核對/);
-  assert.match(body.reason, new RegExp(id));
+  assert.equal(body.decision, undefined);
+  assert.match(body.systemMessage, /未經 hub 核對/);
+  assert.match(body.systemMessage, new RegExp(id));
   const audit = fs.readFileSync(path.join(sb.live, 'subagent-refill', 'sess-trunc', 'audit.jsonl'), 'utf8');
   assert.match(audit, /"decision":"degraded"/);
   fs.rmSync(sb.root, { recursive: true, force: true });
@@ -1837,14 +1837,14 @@ test('hub rc 3 with readable counts judges by counts and says the list is incomp
   assert.equal(blk.decision, 'block');
   assert.doesNotMatch(blk.reason, /狀態未知/);
   assert.match(blk.reason, new RegExp(id));
-  // rc 3 + counts unreadable: still blocks, naming the floor list as unverified (01M914XN50)
+  // rc 3 + counts unreadable: no block, advisory naming the floor list as unverified (01M914XN50)
   const closed = JSON.parse(run(sb, { hook_event_name: 'Stop', session_id: 'sess-rc3-nocount' }, { FLOOR_JSON: some, TASKS_JSON: bigFile, TASKS_RC: '3', COUNT_RC: '4' }).stdout);
-  assert.equal(closed.decision, 'block');
-  assert.match(closed.reason, /未經 hub 核對/);
-  // rc 4 on the list: blocks the same way even though counts are readable
+  assert.equal(closed.decision, undefined);
+  assert.match(closed.systemMessage, /未經 hub 核對/);
+  // rc 4 on the list: advisory the same way even though counts are readable
   const rc4 = JSON.parse(run(sb, { hook_event_name: 'Stop', session_id: 'sess-rc4' }, { FLOOR_JSON: some, TASKS_JSON: bigFile, TASKS_RC: '4' }).stdout);
-  assert.equal(rc4.decision, 'block');
-  assert.match(rc4.reason, /未經 hub 核對/);
+  assert.equal(rc4.decision, undefined);
+  assert.match(rc4.systemMessage, /未經 hub 核對/);
   // rc 0: unchanged, no incomplete marker
   const ok = run(sb, { hook_event_name: 'Stop', session_id: 'sess-rc0' }, { FLOOR_JSON: none, TASKS_JSON: bigFile });
   assert.equal(ok.status, 0);
@@ -2439,5 +2439,38 @@ test('live hub row shape: fan_in is derived from waiting_on task: references', (
   const out = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: 'sess-fanin' }, { FLOOR_JSON: floor, TASKS_JSON: tasks });
   const text = JSON.parse(out.stdout).hookSpecificOutput.additionalContext;
   assert.ok(text.indexOf(b) < text.indexOf(a), text);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+// 01M955381X: floor-sourced list (hub read timed out) must drop tasks local records show terminal, and never block Stop.
+test('hub down: floor list drops a locally-terminal task, names the live one, Stop is not blocked', () => {
+  const sb = sandbox();
+  const dead = '01M955381XTERMINAL0000001';
+  const live = '01M955381XLIVETASK00000001';
+  const stateDir = path.join(sb.root, 'fleet-state');
+  fs.mkdirSync(stateDir);
+  fs.writeFileSync(path.join(stateDir, 'tasks.json'), JSON.stringify({ tasks: [
+    { task: { task_id: dead, state: 'done' }, local: {} },
+    { task: { task_id: live, state: 'running' }, local: {} },
+  ] }));
+  const floor = seatFloor(sb, {
+    startable: 2,
+    startable_tasks: [
+      { task_id: dead, title: '已結案', budget_capped: false },
+      { task_id: live, title: '還活著', budget_capped: false },
+    ],
+  });
+  const res = run(sb, { hook_event_name: 'Stop', session_id: 'sess-floor-term' }, { FLOOR_JSON: floor, TASKS_RC: '2', FLEET_STATE_DIR: stateDir });
+  const body = JSON.parse(res.stdout);
+  assert.equal(body.decision, undefined, 'floor-only list must not block Stop');
+  assert.doesNotMatch(body.systemMessage, new RegExp(dead));
+  assert.match(body.systemMessage, new RegExp(live));
+  assert.equal(res.stdout.trim().split('\n').length, 1, 'one advisory line');
+  // outbox record of this seat's own task result also drops a task
+  const ob = path.join(sb.live, 'fleet-write-outbox');
+  fs.mkdirSync(ob, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(ob, 'outbox.jsonl'), `${JSON.stringify({ id: 'a', argv: ['task', 'result', live, 'done'] })}\n`);
+  const res2 = run(sb, { hook_event_name: 'Stop', session_id: 'sess-floor-term2' }, { FLOOR_JSON: floor, TASKS_RC: '2', FLEET_STATE_DIR: stateDir });
+  assert.equal(res2.stdout, '', 'every floor task terminal: nothing named, nothing blocked');
   fs.rmSync(sb.root, { recursive: true, force: true });
 });

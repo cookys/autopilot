@@ -53,6 +53,7 @@ const { majorDispositionError, downgradeMisuseError, enforcedBySchema } = derive
 
 const { EXCLUDE_ALLOWLIST, isPathspecAllowed, loadConsumerExcludeAllowlist } = require('./lib/exclude-allowlist');
 const reviewPackets = require('./lib/review-packets');
+const foldUpstream = require('./lib/fold-upstream');
 const familyGate = require('./lib/review-family-gate');
 const LAYOUT = require('./lib/repo-layout.js');
 // Plans sit where the layout registry puts them (docs/plans at bootstrap, project/plans from P1) when the repo is this one,
@@ -1191,6 +1192,22 @@ function validateModeA(flags, opts = {}) {
         process.exit(1);
       }
 
+      // A generation that folded a merged-in upstream reviewed <base tree>..head, not base..head: re-derive
+      // that tree from the recorded upstream and use it as the diff base below.
+      let diffBase = entry.base;
+      if (rangeObj.folded_upstream !== undefined) {
+        if (entry.range_mode === 'full') {
+          console.error(`range.json of generation ${entry.generation} carries folded_upstream but the generation is range_mode 'full'`);
+          process.exit(1);
+        }
+        const foldProblem = foldUpstream.verifyFold(repoRoot, entry.base, entry.head, rangeObj.folded_upstream);
+        if (foldProblem) {
+          console.error(`folded_upstream check failed for generation ${entry.generation}: ${foldProblem}`);
+          process.exit(1);
+        }
+        diffBase = rangeObj.folded_upstream.base_tree;
+      }
+
       // Packet generation: the packet record must be the one the set file defines, byte-pinned, and a
       // packet generation never carries exclusions (a packet slices by cover, not by leaving paths out).
       const hasExclusions = Array.isArray(rangeObj.excluded) && rangeObj.excluded.length > 0;
@@ -1222,7 +1239,7 @@ function validateModeA(flags, opts = {}) {
           console.error(`Missing full_range_sha256 in range.json for generation ${entry.generation} with exclusions`);
           process.exit(1);
         }
-        const fullDiffRes = spawnSync('git', ['diff', `${entry.base}..${entry.head}`], {
+        const fullDiffRes = spawnSync('git', ['diff', `${diffBase}..${entry.head}`], {
           cwd: repoRoot,
           encoding: 'utf8',
           maxBuffer: 64 * 1024 * 1024,
@@ -1243,7 +1260,7 @@ function validateModeA(flags, opts = {}) {
       }
 
       // git diff <base>..<head> with maxBuffer 64MB and negative pathspecs if rangeObj.excluded exists
-      const diffArgs = ['diff', `${entry.base}..${entry.head}`];
+      const diffArgs = ['diff', `${diffBase}..${entry.head}`];
       if (hasExclusions) {
         diffArgs.push('--');
         for (const pattern of rangeObj.excluded) {
@@ -1253,7 +1270,7 @@ function validateModeA(flags, opts = {}) {
       let diffRes;
       if (packetSet) {
         try {
-          diffRes = { status: 0, stdout: reviewPackets.packetDiff(repoRoot, entry.base, entry.head, packetSet.paths) };
+          diffRes = { status: 0, stdout: reviewPackets.packetDiff(repoRoot, diffBase, entry.head, packetSet.paths) };
         } catch (err) {
           if (err instanceof ExitSignal) throw err; // in-process set check: an exit inside a try must reach runModeAInProcess
           console.error(`git diff failed for generation ${entry.generation}: ${err.message}`);

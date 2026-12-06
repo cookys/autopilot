@@ -2474,3 +2474,54 @@ test('hub down: floor list drops a locally-terminal task, names the live one, St
   assert.equal(res2.stdout, '', 'every floor task terminal: nothing named, nothing blocked');
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
+
+// fleet 7af5e28e: console --json --seat-view, with one fast-rejection fallback for an older fleet.
+function seatViewStub(sb, mode) {
+  const body = {
+    new: 'printf "%s" "$(cat CONSOLE)"; exit 0',
+    old: 'case " $* " in *" --seat-view "*) echo "error: unexpected argument \'--seat-view\' found" >&2; echo "Usage: fleet console [OPTIONS]" >&2; exit 2;; esac; printf "%s" "$(cat CONSOLE)"; exit 0',
+    hang: 'sleep 30; exit 0',
+  }[mode].replace('CONSOLE', JSON.stringify(sb.consoleFile));
+  fs.writeFileSync(sb.stub, `#!/bin/bash
+printf '%s\\n' "$*" >> ${JSON.stringify(sb.argvLog)}
+if [ "$1" = "patrol" ]; then exit 3; fi
+if [ "$1" = "console" ]; then ${body}; fi
+exit 99
+`, { mode: 0o755 });
+}
+
+function consoleCalls(sb) {
+  return fs.readFileSync(sb.argvLog, 'utf8').split('\n').filter((l) => l.startsWith('console'));
+}
+
+function seatViewRun(mode, extra) {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: '補下一條', state: 'open' }], [{ agent_id: 'child-1', state: 'running' }], 1));
+  seatViewStub(sb, mode);
+  const t0 = Date.now();
+  const r = run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-sv', agent_id: 'child-1' }, extra);
+  return { sb, r, ms: Date.now() - t0 };
+}
+
+test('seat-view (a): new fleet gets one console call with --seat-view and the result is used', () => {
+  const { sb } = seatViewRun('new');
+  assert.deepEqual(consoleCalls(sb), ['console --json --seat-view']);
+  assert.equal(JSON.parse(fs.readFileSync(pendingFile(sb, 'sess-sv'), 'utf8')).task_id, TASK);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('seat-view (b): old fleet rejects the flag once, falls back to the plain form, later calls skip the flag', () => {
+  const { sb } = seatViewRun('old');
+  assert.deepEqual(consoleCalls(sb), ['console --json --seat-view', 'console --json']);
+  assert.equal(JSON.parse(fs.readFileSync(pendingFile(sb, 'sess-sv'), 'utf8')).task_id, TASK);
+  run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-sv2', agent_id: 'child-1' });
+  assert.deepEqual(consoleCalls(sb).slice(2), ['console --json']);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('seat-view (c): a hanging fleet gets no fallback read and stays within the cap', () => {
+  const { sb, ms } = seatViewRun('hang');
+  assert.deepEqual(consoleCalls(sb), ['console --json --seat-view']);
+  assert.ok(ms < 6000, `took ${ms} ms`);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});

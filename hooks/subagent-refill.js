@@ -308,6 +308,18 @@ function runFleet(binPath, args, timeoutMs, maxBuffer) {
   });
 }
 
+// Read-only list calls (floor, hub rows) go through the shared short-TTL single-flight cache so every
+// Stop / UserPromptSubmit does not re-pull the hub. Returns a spawnSync-shaped result; a failed read
+// keeps its status/stdout/error so each caller's own 狀態未知 / fail-open path is unchanged.
+function runFleetCached(binPath, args, timeoutMs, maxBuffer, okStatuses) {
+  const r = require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(args, { bin: binPath, timeoutMs, maxBuffer, okStatuses, env: process.env });
+  if (r.ok) return { status: r.status, stdout: r.stdout, stderr: r.stderr || '' };
+  const res = { status: r.status, stdout: r.stdout || '', stderr: r.stderr || '' };
+  if (r.why === 'timeout') res.error = { code: 'ETIMEDOUT' };
+  else if (r.status === null || r.status === undefined) res.error = { code: r.why || 'error' };
+  return res;
+}
+
 function seatStateFile(sessionId) {
   const { liveBase } = require('./live-session-lib.js');
   const { stateDirOf, sessionIdOf } = require('./context-budget-lib.js');
@@ -948,7 +960,7 @@ const HUB_COUNT_ARGV = ['task', 'count', '--json'];
 
 function readHubCounts(timeoutMs) {
   if (!(timeoutMs > 0)) return false;
-  const res = runFleet(fleetBin(), HUB_COUNT_ARGV, timeoutMs, 1024 * 1024);
+  const res = runFleetCached(fleetBin(), HUB_COUNT_ARGV, timeoutMs, 1024 * 1024);
   if (!res || res.error || res.signal || res.status !== 0) return false;
   const parsed = parseFleet(res);
   return Boolean(parsed.ok && parsed.doc && typeof parsed.doc === 'object' && Number.isFinite(parsed.doc.total));
@@ -956,7 +968,7 @@ function readHubCounts(timeoutMs) {
 
 function readHubRows(timeoutMs) {
   if (!(timeoutMs > 0)) return { ok: false, degraded: 'timeout', rows: null };
-  const res = runFleet(fleetBin(), HUB_TASKS_ARGV, timeoutMs, HUB_MAX_BUFFER);
+  const res = runFleetCached(fleetBin(), HUB_TASKS_ARGV, timeoutMs, HUB_MAX_BUFFER, [0, 3]);
   if (classifyFleetRead(res).kind !== 'ok') {
     if (res && !res.error && !res.signal && res.status === 3 && readHubCounts(timeoutMs)) {
       const partial = parseFleet(res);
@@ -1155,7 +1167,7 @@ function pendingTaskIds(pending) {
 // Unreadable floor is fail-open: 'fail-open' (advisory already written), not a silent block.
 // A fill list is narrowed to ids that are not budget_capped. All of them capped is a veto.
 function stopFloorVeto(address, pending) {
-  const floor = runFleet(fleetBin(), FLOOR_ARGV, 1500, 1024 * 1024);
+  const floor = runFleetCached(fleetBin(), FLOOR_ARGV, 1500, 1024 * 1024);
   const parsed = parseFleet(floor);
   // rc 0 with an empty body is not a failed read: the pending text still delivers.
   // A non-zero rc, a timeout, or illegal JSON is fail-open (advisory, no block).
@@ -1235,7 +1247,7 @@ function onStopFill(payload) {
   };
   const floorWait = left();
   const floor = typeof floorWait === 'number'
-    ? runFleet(fleetBin(), FLOOR_ARGV, floorWait, 1024 * 1024)
+    ? runFleetCached(fleetBin(), FLOOR_ARGV, floorWait, 1024 * 1024)
     : floorWait;
   const floorDoc = parseFleet(floor);
   if (!floorDoc.ok) { advisory(floorDoc.why); return; }
@@ -1398,7 +1410,7 @@ function onUserPrompt(payload) {
   const { ownerAddress } = require('../scripts/lib/fleet-task.js');
   const address = ownerAddress();
   if (!address) return;
-  const floor = runFleet(fleetBin(), FLOOR_ARGV, 1500, 1024 * 1024);
+  const floor = runFleetCached(fleetBin(), FLOOR_ARGV, 1500, 1024 * 1024);
   if (floor.error || floor.status !== 0 || !floor.stdout) return;
   let doc;
   try {

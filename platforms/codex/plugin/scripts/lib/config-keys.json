@@ -10933,6 +10933,18 @@
       ]
     },
     {
+      "name": "AUTOPILOT_FLEET_READ_CACHE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/lib/fleet-read-cache.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
       "name": "AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS",
       "kind": "env",
       "audience": "internal",

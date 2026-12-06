@@ -208,12 +208,9 @@ function floorStartableCount() {
     return null;
   } else {
     try {
-      const { spawnSync } = require('child_process');
       const bin = process.env.AUTOPILOT_FLEET_BIN || require('../scripts/lib/fleet-task.js').bin();
-      const res = spawnSync(bin, ['patrol', 'floor', '--all', '--json'], {
-        encoding: 'utf8', timeout: 800, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
-      });
-      if (res.error || res.status !== 0 || !res.stdout) return null;
+      const res = require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(['patrol', 'floor', '--all', '--json'], { bin, timeoutMs: 800, maxBuffer: 1024 * 1024 });
+      if (!res.ok || !res.stdout) return null;
       doc = JSON.parse(res.stdout);
     } catch { return null; }
   }

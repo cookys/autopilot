@@ -64,7 +64,7 @@ function envFor(extra = {}) {
   const env = { ...process.env };
   for (const k of Object.keys(env)) if (/^(FLEET|AUTOPILOT_|CLAUDE_CODE_SESSION)/.test(k)) delete env[k];
   return {
-    ...env, HOME: SB, XDG_STATE_HOME: path.join(SB, 'xdg'), AUTOPILOT_LIVE_DIR: LIVE, AUTOPILOT_STOP_AUDIT: AUDIT, AUTOPILOT_PATROL_NOTICES: PATROL,
+    ...env, AUTOPILOT_FLEET_READ_CACHE: '0', HOME: SB, XDG_STATE_HOME: path.join(SB, 'xdg'), AUTOPILOT_LIVE_DIR: LIVE, AUTOPILOT_STOP_AUDIT: AUDIT, AUTOPILOT_PATROL_NOTICES: PATROL,
     AUTOPILOT_HOOK_LOG: 'off', AUTOPILOT_PATROL_ROLLUP_MS: '0', FLEET_BIN: STUB, STUB_DIR: STUBDIR, AUTOPILOT_FLEET_ADDRESS: PM_ADDR, AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS: '3000', ...extra,
   };
 }
@@ -77,7 +77,7 @@ function runHook(file, tp, env, session = sid('s')) {
 function mutant(name, from, to) {
   assert.ok(SRC.includes(from), `mutation anchor present for ${name}`);
   const dir = path.join(SB, `mut-${name}`); fs.mkdirSync(dir, { recursive: true });
-  const src = SRC.replace(from, to).replace(/require\('\.\/(stop-aggregator-lib|live-session-lib)\.js'\)/g, (_m, n) => `require(${JSON.stringify(path.join(HOOKS, `${n}.js`))})`).replace("require('../scripts/pm-ask.js')", `require(${JSON.stringify(path.join(REPO, 'scripts', 'pm-ask.js'))})`);
+  const src = SRC.replace(from, to).replace(/require\('\.\/(stop-aggregator-lib|live-session-lib)\.js'\)/g, (_m, n) => `require(${JSON.stringify(path.join(HOOKS, `${n}.js`))})`).replace(/require\('\.\.\/scripts\/lib\/fleet-read-cache\.js'\)/g, `require(${JSON.stringify(path.join(REPO, 'scripts', 'lib', 'fleet-read-cache.js'))})`).replace("require('../scripts/pm-ask.js')", `require(${JSON.stringify(path.join(REPO, 'scripts', 'pm-ask.js'))})`);
   const f = path.join(dir, 'pm-backlog-stop-gate.js'); fs.writeFileSync(f, src); return f;
 }
 const calls = () => (fs.existsSync(path.join(STUBDIR, 'calls.log')) ? fs.readFileSync(path.join(STUBDIR, 'calls.log'), 'utf8').split('\n').filter(Boolean) : []);

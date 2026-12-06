@@ -107,6 +107,16 @@ function callMs(capMs) {
   return hookDeadline === null ? capMs : Math.min(capMs, hookDeadline - Date.now());
 }
 
+// R8 follow-up: under a running hook budget one hub read may use at most this long. A hung hub is then found in 250 ms
+// (the breaker opens, later turns return at once) instead of burning the whole 0.7 / 1 s budget, so the breaker-opening
+// turn also stays under the PM per-event bar (p95 < 300 ms). A slower healthy read degrades to the same
+// 狀態未知 / fail-open path as any timeout.
+const HUB_READ_CAP_MS = 200;
+function hubReadMs(capMs) {
+  const ms = callMs(capMs);
+  return hookDeadline === null ? ms : Math.min(ms, HUB_READ_CAP_MS);
+}
+
 // ownerAddress() with the call bounded by the hook budget (the shared helper has a fixed 3 s whoami).
 function ownerAddressBudgeted() {
   const task = require('../scripts/lib/fleet-task.js');
@@ -330,8 +340,9 @@ function runFloor(binPath, args, timeoutMs, maxBuffer) {
   const breaker = require('../scripts/lib/fleet-hub-breaker.js');
   const g = breaker.begin(process.env, binPath);
   if (g.open) return { status: null, stdout: '', stderr: '', error: { code: 'ETIMEDOUT' } };
-  const r = runFleet(binPath, args, timeoutMs, maxBuffer);
-  breaker.report(process.env, binPath, g, Boolean((r.error && r.error.code === 'ETIMEDOUT') || r.signal));
+  // A probe gets the rest of the budget (runFleet applies it), up to 1.5 s, so a slow but alive hub closes the breaker.
+  const r = runFleet(binPath, args, g.probe ? Math.min(timeoutMs, 1500) : (hookDeadline === null ? timeoutMs : HUB_READ_CAP_MS), maxBuffer);
+  breaker.report(process.env, binPath, g, Boolean((r.error && r.error.code === 'ETIMEDOUT') || r.signal), hookDeadline !== null ? 'soft' : 'hard');
   return r;
 }
 
@@ -352,9 +363,11 @@ function runFleet(binPath, args, timeoutMs, maxBuffer) {
 // Stop / UserPromptSubmit does not re-pull the hub. Returns a spawnSync-shaped result; a failed read
 // keeps its status/stdout/error so each caller's own 狀態未知 / fail-open path is unchanged.
 function runFleetCached(binPath, args, timeoutMs, maxBuffer, okStatuses) {
-  timeoutMs = callMs(timeoutMs);
+  timeoutMs = hubReadMs(timeoutMs);
   if (!(timeoutMs > 0)) return { status: null, stdout: '', stderr: '', error: { code: 'ETIMEDOUT' } };
-  const r = require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(args, { bin: binPath, timeoutMs, maxBuffer, okStatuses, env: process.env });
+  const r = require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(args, { bin: binPath, timeoutMs, maxBuffer, okStatuses, env: process.env, cut: hookDeadline !== null,
+    // The breaker probe may use the rest of the budget (up to 1.5 s) so a slow but alive hub can close it.
+    probeCapMs: callMs(1500) });
   if (r.ok) return { status: r.status, stdout: r.stdout, stderr: r.stderr || '' };
   const res = { status: r.status, stdout: r.stdout || '', stderr: r.stderr || '' };
   if (r.why === 'timeout') res.error = { code: 'ETIMEDOUT' };

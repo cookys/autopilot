@@ -29,7 +29,7 @@ require('./_shared/hook-log.js').armStats('close-dangling-guard', module);
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
-const { classifyFleetRead, parseRootTree, showTask } = require('../scripts/lib/pm-readback.js');
+const { classifyFleetRead, parseRootTree, showTask, hubSpawn } = require('../scripts/lib/pm-readback.js');
 const { logTarget } = require('./_shared/hook-log.js');
 const { lex, normalize, stripHeredocs, shellScriptBody } = require('./lib/bash-lexer.js');
 const dangling = require('../scripts/lib/dangling-close.js');
@@ -111,7 +111,7 @@ function fleetUnknown(why) {
 
 function fleetTasks(env, id, run = spawnSync) {
   // 即時，因為結案當下要看子單是否還開著；讀舊的 tasks 全表會把剛開的後續單判成不存在而誤擋。
-  const r = run(env.FLEET_BIN || 'fleet', ['tasks', '--root', String(id)], { encoding: 'utf8', timeout: 3500, env, maxBuffer: 64 * 1024 * 1024 });
+  const r = hubSpawn(env.FLEET_BIN || 'fleet', ['tasks', '--root', String(id)], { encoding: 'utf8', timeout: 3500, env, maxBuffer: 64 * 1024 * 1024 }, run);
   const tail = String(r.stderr || '').trim().split('\n').pop() || '';
   let why = '';
   if (classifyFleetRead(r).kind !== 'ok') why = (r.error && r.error.message) || tail || `exit ${r.status}`;
@@ -123,7 +123,7 @@ function fleetTasks(env, id, run = spawnSync) {
   }
   // 子樹讀不到：降級成單張判定（fleet task show <id> --json，沿用同一份判定，只是沒有子單資料）；單張也讀不到才擋。
   const bin = env.FLEET_BIN || 'fleet';
-  const show = (x) => showTask(String(x), { run: (_c, args, o) => run(bin, args, o), env, timeout: 3500 });
+  const show = (x) => showTask(String(x), { run: (_c, args, o) => hubSpawn(bin, args, o, run), env, timeout: 3500 });
   const own = show(id);
   if (!own.ok) throw fleetUnknown(`fleet tasks failed: ${why}; single fallback failed: ${own.why}`);
   audit('tree-degraded-single', 'degrade', false, env);
@@ -174,7 +174,7 @@ function decide(input, env, deps = {}) {
   } else return null;
   const dep = {
     tasks: deps.tasks || ((id) => fleetTasks(env, id)),
-    show: deps.show || ((x) => showTask(String(x), { run: (_c, args, o) => spawnSync(env.FLEET_BIN || 'fleet', args, { ...o, timeout: o.timeout, maxBuffer: o.maxBuffer }), env, timeout: 3500 })),
+    show: deps.show || ((x) => showTask(String(x), { run: (_c, args, o) => hubSpawn(env.FLEET_BIN || 'fleet', args, o), env, timeout: 3500 })),
   };
   const problems = [];
   for (const c of calls) {

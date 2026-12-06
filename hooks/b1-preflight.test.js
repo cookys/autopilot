@@ -15,6 +15,9 @@ function cleanEnv(extra) {
   return Object.assign({
     PATH: process.env.PATH,
     HOME,
+    // Own live dir: without it the hub-down breaker state falls back to a tmpdir shared by every test process,
+    // so a breaker opened by another suite running in parallel made this one read hub_down.
+    AUTOPILOT_LIVE_DIR: path.join(HOME, 'live'),
     AUTOPILOT_HOOK_LOG: 'off',
   }, extra);
 }

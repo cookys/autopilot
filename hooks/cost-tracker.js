@@ -70,7 +70,7 @@ function resolveSeatTask(session, member) {
         // 歸屬用的自己的單是計數提示，30 秒內的舊清單可接受（另有 120 秒 session 快取）。共用短 TTL 單飛快取。
         const ms = budgetMs(2500);
         if (!(ms > 0)) return null;
-        const r = require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(['tasks', '--mine', '--json', '--max-age', '30'], { bin: require('../scripts/lib/fleet-task.js').bin(), timeoutMs: ms, scope: session });
+        const r = require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(['tasks', '--mine', '--json', '--max-age', '30'], { bin: require('../scripts/lib/fleet-task.js').bin(), timeoutMs: ms, scope: session, cut: true });
         return r.ok ? JSON.parse(r.stdout) : null;
       },
     });

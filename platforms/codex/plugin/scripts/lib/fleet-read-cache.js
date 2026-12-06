@@ -79,11 +79,18 @@ function spawnOnce(bin, argv, timeoutMs, maxBuffer, env, okStatuses) {
 
 // Hub-class read behind the hub-down breaker: open -> {ok:false, why:'hub_down'} with no spawn (never an empty
 // success); the single probe after the window gets a short timeout; a hub timeout / kill opens it again.
-function guardedSpawn(bin, argv, timeoutMs, maxBuffer, env, okStatuses) {
+// R8 two-level breaker. A read cut at a hook's own short cap (opts.cut: the timeout is a cap, not a verdict) or a probe
+// bounded by opts.probeCapMs that fails records a SOFT open: advisory readers short-circuit for one window, verdict
+// readers still read live. A failure at the caller's full timeout records a HARD open. A slow but alive hub (300-900 ms)
+// therefore never hard-opens through the caps, and its next uncut read closes the breaker.
+function guardedSpawn(bin, argv, timeoutMs, maxBuffer, env, okStatuses, probeCapMs, cut) {
   const g = breaker.begin(env, bin);
   if (g.open) return { ok: false, stdout: '', stderr: '', status: null, why: 'hub_down' };
-  const r = spawnOnce(bin, argv, timeoutMs, maxBuffer, env, okStatuses);
-  breaker.report(env, bin, g, !r.ok && breaker.isHubFailure({ why: r.why, status: r.status }));
+  const capped = Boolean(cut) || Boolean(g.probe && probeCapMs > 0);
+  // The probe gets probeCapMs even when it is longer than the caller's per-read cap (review round 2: a probe cut at
+  // 200/500 ms can never close the breaker on a 600 ms hub). The caller bounds probeCapMs by its own budget.
+  const r = spawnOnce(bin, argv, g.probe && probeCapMs > 0 ? probeCapMs : timeoutMs, maxBuffer, env, okStatuses);
+  breaker.report(env, bin, g, !r.ok && breaker.isHubFailure({ why: r.why, status: r.status }), capped ? 'soft' : 'hard');
   return r;
 }
 
@@ -104,7 +111,7 @@ function cachedFleetRead(argv, opts = {}) {
   // AUTOPILOT_FLEET_READ_CACHE=0: plain read every time (rollback switch; also what test fixtures that
   // rewrite their fake fleet between runs use).
   if (env.AUTOPILOT_FLEET_READ_CACHE === '0' || (callerDependent(argv) && !opts.scope)) {
-    const r = guardedSpawn(bin, argv, timeoutMs, maxBuffer, env, okStatuses);
+    const r = guardedSpawn(bin, argv, timeoutMs, maxBuffer, env, okStatuses, opts.probeCapMs, opts.cut);
     return { ...r, fromCache: false, ageMs: 0 };
   }
   let dir; let file; let lock;
@@ -116,7 +123,7 @@ function cachedFleetRead(argv, opts = {}) {
     lock = `${file}.lock`;
   } catch {
     // Cache dir unusable: behave as a plain read, never as a failure.
-    const r = guardedSpawn(bin, argv, timeoutMs, maxBuffer, env, okStatuses);
+    const r = guardedSpawn(bin, argv, timeoutMs, maxBuffer, env, okStatuses, opts.probeCapMs, opts.cut);
     return { ...r, fromCache: false, ageMs: null };
   }
   const fresh = () => {
@@ -135,7 +142,7 @@ function cachedFleetRead(argv, opts = {}) {
     if (held) {
       try {
         const left = Math.max(1, deadline - Date.now());
-        const r = guardedSpawn(bin, argv, left, maxBuffer, env, okStatuses);
+        const r = guardedSpawn(bin, argv, left, maxBuffer, env, okStatuses, opts.probeCapMs, opts.cut);
         if (r.ok) writeEntry(file, { at: Date.now(), argv, status: r.status, stdout: r.stdout });
         return { ...r, fromCache: false, ageMs: 0 };
       } finally { try { fs.unlinkSync(lock); } catch { /* ignore */ } }
@@ -151,4 +158,4 @@ function cachedFleetRead(argv, opts = {}) {
   }
 }
 
-module.exports = { cachedFleetRead, callerDependent, clampTtl, cacheDir, TTL_DEFAULT_MS, TTL_MIN_MS, TTL_MAX_MS };
+module.exports = { VERDICT_SOFT_MS: breaker.VERDICT_SOFT_MS, cachedFleetRead, callerDependent, clampTtl, cacheDir, TTL_DEFAULT_MS, TTL_MIN_MS, TTL_MAX_MS };

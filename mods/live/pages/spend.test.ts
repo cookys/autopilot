@@ -16,7 +16,8 @@ import type { PageCtx, Row } from './frame'
 import { PAGES } from './index'
 import { seatQuota } from './now'
 import { brokenRow, staleBadge } from './rows'
-import { poolEtaRows, renderSpend, spendFocusRows, spendPage } from './spend'
+import { parseMeterPack } from './metering'
+import { poolEtaRows, renderSpend, renderSpendRows, spendFocusRows, spendPage } from './spend'
 
 const t = makeT('zh-TW')
 const MIN = 60_000
@@ -454,36 +455,36 @@ test('G03: stale tok/s (>5 min) shows exact value, last request age, and red >5 
 
 test('G03: missing tok/s explains no requests, <150ms decode window, no streamed output, and 0 output tokens', async () => {
   await feedFresh()
-  const noReq = renderSpend({ ...ctxOf(120, 40), steps: [] }).body.map(text).join('\n')
+  const noReq = renderSpendRows({ ...ctxOf(120, 40), steps: [] }).body.map(text).join('\n')
   expect(noReq).toContain('尚未有模型請求')
   expect(noReq).toContain('turn.step')
 
-  const shortWin = renderSpend({ ...ctxOf(120, 40), steps: [stepOf({ at: NOW - 10_000, decodeMs: 80, outTokens: 12, tps: null })] }).body.map(text).join('\n')
+  const shortWin = renderSpendRows({ ...ctxOf(120, 40), steps: [stepOf({ at: NOW - 10_000, decodeMs: 80, outTokens: 12, tps: null })] }).body.map(text).join('\n')
   expect(shortWin).toContain('80ms < 150ms')
   expect(shortWin).toContain('10 秒前')
 
-  const noStream = renderSpend({ ...ctxOf(120, 40), steps: [stepOf({ at: NOW - 15_000, decodeMs: null, outTokens: 0, tps: null })] }).body.map(text).join('\n')
+  const noStream = renderSpendRows({ ...ctxOf(120, 40), steps: [stepOf({ at: NOW - 15_000, decodeMs: null, outTokens: 0, tps: null })] }).body.map(text).join('\n')
   expect(noStream).toContain('未收到串流輸出')
   expect(noStream).toContain('15 秒前')
 
-  const zeroTok = renderSpend({ ...ctxOf(120, 40), steps: [stepOf({ at: NOW - 20_000, decodeMs: 500, outTokens: 0, tps: null })] }).body.map(text).join('\n')
+  const zeroTok = renderSpendRows({ ...ctxOf(120, 40), steps: [stepOf({ at: NOW - 20_000, decodeMs: 500, outTokens: 0, tps: null })] }).body.map(text).join('\n')
   expect(zeroTok).toContain('輸出 0 token')
   expect(zeroTok).toContain('20 秒前')
 })
 
 test('G14: 24h trend missing reason, today tok unknown reason, and live published_at >5 min stale warning', async () => {
   await feedFresh()
-  const noHourly = renderSpend(ctxOf(120, 40, calmConsole(), liveOf(null))).body.map(text).join('\n')
+  const noHourly = renderSpendRows(ctxOf(120, 40, calmConsole(), liveOf(null))).body.map(text).join('\n')
   expect(noHourly).toContain('spend-history.json')
   expect(noHourly).toContain('不足 2 筆取樣')
   expect(noHourly).toContain('token 數未知')
   expect(noHourly).toContain('watcher 尚未發佈 token 總計')
 
-  const noLive = renderSpend(ctxOf(120, 40, calmConsole(), null)).body.map(text).join('\n')
+  const noLive = renderSpendRows(ctxOf(120, 40, calmConsole(), null)).body.map(text).join('\n')
   expect(noLive).toContain('spend-history.json')
   expect(noLive).toContain('沒有 live 資料')
 
-  const staleLive = renderSpend(ctxOf(120, 40, calmConsole(), liveOf(HOURLY_WIDE, { published_at: new Date(NOW - 8 * MIN).toISOString() }))).body
+  const staleLive = renderSpendRows(ctxOf(120, 40, calmConsole(), liveOf(HOURLY_WIDE, { published_at: new Date(NOW - 8 * MIN).toISOString() }))).body
   expect(staleLive.some(r => r.some(s => s.color === PALETTE.broken) && text(r).includes('8 分') && text(r).includes('>5 分'))).toBe(true)
 })
 
@@ -492,7 +493,7 @@ test('G14: seatQuota failed <10m shows yellow warning, >10m shows red stale thre
   seatQuota.reset()
   await seatQuota.refresh(okRun(SEAT_JSON), NOW - 3 * MIN)
   await seatQuota.refresh(failRun, NOW - 10_000)
-  const cachedFail = renderSpend(ctxOf(120, 40)).body
+  const cachedFail = renderSpendRows(ctxOf(120, 40)).body
   const warnRow = cachedFail.find(r => text(r).includes('fleet seats --quota 指令失敗'))
   expect(warnRow).toBeDefined()
   expect(text(warnRow!)).toContain('3 分前')
@@ -511,7 +512,7 @@ test('G14: seatQuota failed <10m shows yellow warning, >10m shows red stale thre
       seats: [],
     },
   })
-  const staleBody = renderSpend(ctxOf(120, 40, staleCon)).body
+  const staleBody = renderSpendRows(ctxOf(120, 40, staleCon)).body
   const staleAll = staleBody.map(text).join('\n')
   expect(staleAll).toContain('25 分未更新，以上是舊數字（門檻 >10 分）')
   expect(staleAll).toContain('fleet seats --quota 指令失敗，沿用 25 分前舊結果')
@@ -531,10 +532,45 @@ test('G14: seatQuota failed <10m shows yellow warning, >10m shows red stale thre
     nowMs: NOW,
     steps: [stepOf({ at: NOW - 6 * MIN, tps: 1250 })],
   }
-  const enAll = renderSpend(enCtx).body.map(text).join('\n')
+  const enAll = renderSpendRows(enCtx).body.map(text).join('\n')
   expect(enAll).toContain('1250 tok/s')
   expect(enAll).toContain('>5 min')
   expect(enAll).toContain('>10 min')
   expect(enAll).toContain('spend-history.json')
   expect(frameRows(spendPage, enCtx).length).toBe(30)
 })
+
+// spend page in columns (PM ruling A): every section drawn at once, no scrolling, at the two sizes the operator uses
+const COLS_PACK = parseMeterPack(JSON.stringify({
+  generated_at: '2026-11-27T00:15:00Z',
+  coverage: {
+    'host-a': { expected: 137, got: 88, missing: 49, retention_days: 7, no_data: false },
+    'host-b': { expected: 81, got: 86, missing: 5, retention_days: 4, no_data: false },
+    'host-c': { expected: 137, got: 125, missing: 12, retention_days: 7, no_data: false },
+  },
+  evidence: { lines: [] },
+}))
+for (const [cols, rows] of [[80, 22], [80, 24], [160, 48], [160, 50]] as const) {
+  test(`spend columns ${cols}x${rows}: quota, metering, today and speed (speed rows, per-agent rows, 總計) are all drawn, the tallest column fits, widths plus gaps fit, no overflow line`, async () => {
+    await feedFresh()
+    const steps: Step[] = [
+      stepOf({ at: NOW - 60_000, outTokens: 420, tps: 420 }),
+      stepOf({ at: NOW - 30_000, outTokens: 1250, tps: 1250 }),
+      stepOf({ at: NOW - 20_000, isSubagent: true, agentId: 'a1', agent: '審查', model: 'claude-haiku-4-5', outTokens: 300, tps: 90 } as Partial<Step>),
+    ]
+    const ctx: PageCtx = { ...ctxOf(cols, rows), steps, meter: COLS_PACK }
+    const room = rows - 4 - (cols < 66 ? 2 : 1)
+    const rendered = renderSpend(ctx)
+    const lines = rendered.body.map(text)
+    const all = lines.join('\n')
+    for (const want of [t('v74.f.sec_quota'), t('page.spend.meter_title'), 'host-a', t('v74.f.sec_today'), t('v74.f.sec_24h'), t('page.spend.sec_speed'), t('speed.total'), t('agents.title'), '主席', 'haiku', '5 小時', '7 天']) expect(all, `${cols}x${rows} has ${want}`).toContain(want)
+    expect(rendered.body.length, 'tallest column').toBeLessThanOrEqual(room)
+    for (const l of lines) expect(displayWidth(l), 'row width').toBeLessThanOrEqual(cols)
+    expect(all).not.toMatch(/還有 \d+ 列/)
+    // through the frame: the same rows reach the screen, still no overflow row
+    const framed = (frameRows(spendPage, ctx) as Row[]).map(text).join('\n')
+    expect(framed).not.toMatch(/還有 \d+ 列/)
+    for (const want of [t('page.spend.meter_title'), t('speed.total'), t('agents.title')]) expect(framed, `framed ${want}`).toContain(want)
+  })
+}
+

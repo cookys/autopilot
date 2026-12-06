@@ -982,6 +982,8 @@
   "v74.b.short.armed": "y confirm · x cancel",
   "v74.f.chart_note": "each cell = spend added in 1 hour (USD, relative height only, not tokens), from spend-history, last {n} h",
   "v74.f.chart_note_notoday": "today's token count above is unknown; it is a different series from this chart",
+  "v74.f.chart_note_s": "1 h per cell, USD relative, not tokens",
+  "v74.f.chart_note_notoday_s": "today's tokens unknown; other series",
   "v74.b.border.quota": "{ud} scroll · w fold · {keys} · Esc back to prompt",
   "v75.eta.none": "no source: the pool forecast file is missing or not capacity.pool-eta/1",
   "v75.eta.feed_stale": "pool forecast stale (older than its stale_after_s)",

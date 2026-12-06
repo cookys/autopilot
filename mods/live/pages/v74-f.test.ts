@@ -14,7 +14,7 @@ import { frameRows } from './frame'
 import type { PageCtx, Row } from './frame'
 import { hygienePage, hygieneView } from './hygiene'
 import { GLYPHS } from '../../tux/glyphs.ts'
-import { renderSpend, resetIn, spendPage } from './spend'
+import { renderSpend, renderSpendRows, resetIn, spendPage } from './spend'
 import type { DecideCard } from '../v74/contract'
 import { Pane } from '../pane'
 import { PAGES } from './index'
@@ -67,7 +67,7 @@ test('v74 F S6: 5h and 7d bars with relative resets, pools table, today tokens a
   seatQuota.reset()
   await seatQuota.refresh(okRun(SEAT_JSON), NOW - 30_000)
   const con = consoleOf([pool('team'), pool('pool-b', { five_hour_pct: 18, seven_day_pct: 9 }), pool('pool-c', { stale: true, stale_age_min: 180 })])
-  const out = texts(renderSpend(ctxOf(liveOf(), con)).body)
+  const out = texts(renderSpendRows(ctxOf(liveOf(), con)).body) // one column, every row whole; the column layout has its own tests in spend.test.ts
   expect(out[0]).toContain('額度 依池')
   expect(out[1]).toContain('5 小時')
   expect(out[1]).toContain('42%')

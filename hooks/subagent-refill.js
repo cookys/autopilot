@@ -980,6 +980,9 @@ const ENDED_TASK = new Set(['done', 'accepted', 'cancelled', 'canceled', 'reject
 function sameSeat(owner, me) {
   if (typeof owner !== 'string' || typeof me !== 'string' || !owner || !me) return false;
   if (owner === me) return true;
+  // A hub holder may carry the session generation (ns/courier/member@gen); me never does (review of a9cb6d5314).
+  owner = owner.replace(/@[^/]*$/, ''); me = me.replace(/@[^/]*$/, '');
+  if (owner === me) return true;
   const om = owner.slice(owner.lastIndexOf('/') + 1);
   const mm = me.slice(me.lastIndexOf('/') + 1);
   return om === mm && (owner.indexOf('/') < 0 || me.indexOf('/') < 0);
@@ -1447,7 +1450,8 @@ function onStopFill(payload) {
     } else {
       n = legacy.count;
     }
-    open = kept;
+    // Review of a9cb6d5314: the legacy list is cut to the target below, so P0 rows must come first here too.
+    open = orderByPriority(kept, rows);
   }
   const running = liveChildCount(sessionId);
   const ft = fillTarget(n, open.filter((row) => row && row.priority === 'P0').length, running);

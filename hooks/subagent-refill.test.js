@@ -2410,6 +2410,19 @@ test('live hub row shape: ball_holder of another seat and assignee_addr are hono
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
+// Review of a9cb6d5314: a holder carrying the session generation (addr@gen) is still this seat.
+test('live hub row shape: ball_holder with @generation is still my own row', () => {
+  const sb = sandbox();
+  const mine = CAPID(1);
+  const floor = seatFloor(sb, { startable: 1, startable_tasks: [{ task_id: mine, title: mine, budget_capped: false }] });
+  const tasks = tasksFile(sb, [
+    { task_id: mine, title: mine, state: 'queued', waiting_on: null, ball_holder: `${ADDRESS}@3f2a`, assignee_addr: ADDRESS },
+  ]);
+  const out = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: 'sess-live-gen' }, { FLOOR_JSON: floor, TASKS_JSON: tasks });
+  assert.match(JSON.parse(out.stdout).hookSpecificOutput.additionalContext, new RegExp(mine));
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
 test('live hub row shape: fan_in is derived from waiting_on task: references', () => {
   const sb = sandbox();
   const a = CAPID(1);

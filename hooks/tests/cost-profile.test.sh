@@ -11,7 +11,7 @@ payload() { printf '{"session_id":"%s","transcript_path":"%s","hook_event_name":
 
 CLAUDE_CONFIG_DIR="$PROFILE" run_hook cost-tracker.js "$(payload profile-session)"
 assert_eq "$__RUN_EXIT" 0 "profile tracker exits 0"
-assert_file_exists "$PROFILE/metrics/costs.jsonl" "profile tracker writes ledger"
+assert_file_exists "$(ledger_of "$PROFILE")" "profile tracker writes ledger"
 assert_file_exists "$PROFILE/metrics/.cursors/profile-session.json" "profile tracker writes cursor"
 assert_file_absent "$HOOK_HOME/.claude/metrics" "profile tracker leaves HOME metrics untouched"
 
@@ -20,15 +20,15 @@ assert_file_absent "$HOOK_HOME/.claude/metrics" "profile tracker leaves HOME met
 for mode in unset empty; do
   if [ "$mode" = empty ]; then export CLAUDE_CONFIG_DIR=''; else unset CLAUDE_CONFIG_DIR; fi
   run_hook cost-tracker.js "$(payload "$mode-session")"
-  assert_file_exists "$HOOK_HOME/.claude/metrics/costs.jsonl" "$mode profile writes home ledger"
+  assert_file_exists "$(ledger_of "")" "$mode profile writes home ledger"
   assert_file_exists "$HOOK_HOME/.claude/metrics/.cursors/$mode-session.json" "$mode profile writes home cursor"
 done
 
 # Distinct ledgers make fallback/merged reads observable, including in the watcher.
 TODAY="$(node -e 'process.stdout.write(new Date().toISOString())')"
-write_ledger() { printf '{"ts":"%s","session":"reader-session","model":"claude-opus-4-6","cost_usd":%s}\n' "$TODAY" "$2" > "$1"; }
-write_ledger "$PROFILE/metrics/costs.jsonl" 200
-write_ledger "$HOOK_HOME/.claude/metrics/costs.jsonl" 1
+write_ledger() { mkdir -p "$(dirname "$1")"; printf '{"ts":"%s","session":"reader-session","model":"claude-opus-4-6","cost_usd":%s}\n' "$TODAY" "$2" > "$1"; }
+write_ledger "$(ledger_of "$PROFILE")" 200
+write_ledger "$(ledger_of "")" 1
 write_ledger "$TEST_TMP/override.jsonl" 3
 export CLAUDE_CONFIG_DIR="$PROFILE"
 
@@ -49,14 +49,14 @@ NODE
 )"
   assert_eq "$out" "$(printf '%s\n%s' "$expected_spend" "$expected_spend")" "$label brain and watcher spend"
 }
-check_readers "$PROFILE/metrics/costs.jsonl" 200 profile
+check_readers "$(ledger_of "$PROFILE")" 200 profile
 
 export AUTOPILOT_COSTS_FILE="$TEST_TMP/override.jsonl"
 check_readers "$AUTOPILOT_COSTS_FILE" 3 override
 unset AUTOPILOT_COSTS_FILE
 for mode in unset empty; do
   if [ "$mode" = empty ]; then export CLAUDE_CONFIG_DIR=''; else unset CLAUDE_CONFIG_DIR; fi
-  check_readers "$HOOK_HOME/.claude/metrics/costs.jsonl" 1 "$mode"
+  check_readers "$(ledger_of "")" 1 "$mode"
 done
 
 finalize_test

@@ -17,8 +17,9 @@ turn t3 >> "$TR"
 CLAUDE_CONFIG_DIR="$B" run_hook cost-tracker.js "$(payload sess-b)"
 assert_eq 2 "$(wc -l < "$LIST")" "two accounts registered, a rerun does not duplicate"
 # a row present in both ledgers (same bytes)
-head -n 1 "$A/metrics/costs.jsonl" >> "$B/metrics/costs.jsonl"
-EXPECT=$(( $(wc -l < "$A/metrics/costs.jsonl") + $(wc -l < "$B/metrics/costs.jsonl") - 1 ))
+LA="$(ledger_of "$A")"; LB="$(ledger_of "$B")"
+head -n 1 "$LA" >> "$LB"
+EXPECT=$(( $(wc -l < "$LA") + $(wc -l < "$LB") - 1 ))
 
 N=$(HOME="$HOOK_HOME" node -e '
 const { read } = require(process.argv[1] + "/src/status/events/sources/cost.js");

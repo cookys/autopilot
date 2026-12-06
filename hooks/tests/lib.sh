@@ -240,6 +240,8 @@ REPO_ROOT="$(cd "$HOOKS_DIR/.." && pwd)"
 # isolates ~/.autopilot/* writes.
 HOOK_HOME="$TEST_TMP/home"
 mkdir -p "$HOOK_HOME"
+# ledger_of <config dir or empty> — where cost-tracker writes this profile's ledger (the shared default of scripts/lib/config-path.js).
+ledger_of() { CLAUDE_CONFIG_DIR="$1" node -e "process.stdout.write(require('$REPO_ROOT/scripts/lib/config-path.js').costsFileOf())"; }
 # Real home of this uid (passwd, never $HOME). Arms agy_assert_disposable_home in the dispatch rails:
 # an agy launch whose HOME still equals it fails. Then HOME itself becomes the disposable sandbox so
 # no rail started from a suite can mkdir/migrate the operator's ~/.gemini.

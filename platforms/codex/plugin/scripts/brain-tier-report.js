@@ -6,7 +6,7 @@
  *   node scripts/brain-tier-report.js [--day YYYY-MM-DD | --since ISO] [--over-baseline] [--text]
  *
  * Reads:
- * - costs.jsonl via scripts/lib/brain-spend.js (costsFileOf) + scripts/cost-digest.js (tierOf)
+ * - costs.jsonl via scripts/lib/brain-spend.js (costsFilesOf) + scripts/cost-digest.js (tierOf)
  * - ${AUTOPILOT_STATE_DIR:-$HOME/.local/state/autopilot}/brain-tier-dispatch.jsonl
  * - ~/.autopilot/config.json key cost_fuse.brain_share_baseline (default 0.3)
  */
@@ -17,7 +17,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { tierOf } = require('./cost-digest.js');
-const { costsFileOf } = require('./lib/brain-spend.js');
+const { costsFilesOf } = require('./lib/brain-spend.js');
 const { configPath } = require('./lib/config-path.js');
 
 const DEFAULT_BASELINE = 0.3;
@@ -85,7 +85,7 @@ function buildReport(opts = {}, env = process.env, home = os.homedir()) {
   const baseline = loadBaseline(env, home);
   const stateDir = env.AUTOPILOT_STATE_DIR || path.join(home, '.local', 'state', 'autopilot');
   const dispatchFile = path.join(stateDir, 'brain-tier-dispatch.jsonl');
-  const costsFile = costsFileOf({ env, home });
+  const costsFiles = costsFilesOf({ env, home });
 
   const lanes = new Map();
   const sessionToLane = new Map();
@@ -108,7 +108,7 @@ function buildReport(opts = {}, env = process.env, home = os.homedir()) {
     }
   }
 
-  for (const row of readJsonl(costsFile)) {
+  for (const row of costsFiles.flatMap(readJsonl)) {
     if (!matchesWindow(row.ts, opts)) continue;
     const cost = Number(row.cost_usd);
     if (!Number.isFinite(cost) || cost <= 0) continue;

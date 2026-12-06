@@ -6,8 +6,7 @@
 
 TR="$TEST_TMP/transcript.jsonl"
 CFG="$TEST_TMP/cfg"; mkdir -p "$CFG"
-METRICS="$CFG/metrics"
-LEDGER="$METRICS/costs.jsonl"
+LEDGER="$(ledger_of "$CFG")"
 FIX_EMAIL="cost-account-fixture@example.com"
 FIX_ORG="00000000-0000-4000-8000-0000000000bb"
 printf '{"oauthAccount":{"organizationUuid":"%s","emailAddress":"%s"}}' "$FIX_ORG" "$FIX_EMAIL" > "$CFG/.claude.json"
@@ -39,21 +38,21 @@ $FIX_EMAIL")" "$(last_account)" "invalid AUTOPILOT_ACCOUNT falls through"
 
 # 3. no .claude.json: acct-<sha8(realpath config dir)>
 CFG2="$TEST_TMP/cfg2"; mkdir -p "$CFG2"
-LEDGER="$CFG2/metrics/costs.jsonl"
+LEDGER="$(ledger_of "$CFG2")"
 turn t4 >> "$TR"
 CLAUDE_CONFIG_DIR="$CFG2" run_hook cost-tracker.js "$(payload ct-acct-1)"
 assert_eq "acct-$(sha8 "$(realpath "$CFG2")")" "$(last_account)" "missing .claude.json falls to the config dir hash"
 assert_not_contains "$(cat "$LEDGER")" "$FIX_EMAIL" "still no email after the fallback rows"
 
-# 4. AUTOPILOT_COSTS_FILE redirects the writer; without it the metrics dir ledger is used
+# 4. AUTOPILOT_COSTS_FILE redirects the writer; without it the shared state-dir ledger is used
 CFG3="$TEST_TMP/cfg3"; mkdir -p "$CFG3"
 SCRATCH="$TEST_TMP/scratch/x.jsonl"
 turn t5 >> "$TR"
 CLAUDE_CONFIG_DIR="$CFG3" AUTOPILOT_COSTS_FILE="$SCRATCH" run_hook cost-tracker.js "$(payload ct-env-1)"
 assert_eq 1 "$(grep -c ct-env-1 "$SCRATCH" 2>/dev/null || echo 0)" "env override: row appended to AUTOPILOT_COSTS_FILE"
-assert_eq "no" "$(test -e "$CFG3/metrics/costs.jsonl" && echo yes || echo no)" "env override: nothing under <config>/metrics/costs.jsonl"
+assert_eq "no" "$(test -e "$(ledger_of "$CFG3")" && echo yes || echo no)" "env override: nothing in the default ledger"
 turn t6 >> "$TR"
 CLAUDE_CONFIG_DIR="$CFG3" run_hook cost-tracker.js "$(payload ct-env-2)"
-assert_eq 1 "$(grep -c ct-env-2 "$CFG3/metrics/costs.jsonl" 2>/dev/null || echo 0)" "no env: row appended to <config>/metrics/costs.jsonl"
+assert_eq 1 "$(grep -c ct-env-2 "$(ledger_of "$CFG3")" 2>/dev/null || echo 0)" "no env: row appended to the default ledger"
 
 finalize_test

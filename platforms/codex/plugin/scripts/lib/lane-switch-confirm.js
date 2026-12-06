@@ -4,8 +4,9 @@
  * lane-switch-confirm.js — P2 step 8 (project/plans/2026-11-10-profile-switch.md).
  *
  * After a lane switch, poll the ledger hooks/cost-tracker.js appends:
- *   path.join(metricsDirOf(), 'costs.jsonl')
- * which is <target profile>/metrics/costs.jsonl.
+ *   costsFilesOf({ env: { CLAUDE_CONFIG_DIR: <target profile dir> }, home })
+ * which is <state>/autopilot/costs/<profile>.jsonl, plus the legacy <target profile>/metrics/costs.jsonl when cost-ledgers.list
+ * registered it (rows written before the ledger moved out of the config dir).
  * This polls another profile's ledger, so it ignores AUTOPILOT_COSTS_FILE (which only redirects the current process's writer).
  * The target profile comes from --profile, or from the lane manifest when that
  * flag is omitted. home is ~/.claude; any other name is ~/.claude-profiles/<name>.
@@ -35,7 +36,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { readManifest } = require('./lane-manifest');
-const { metricsDirOf } = require('./config-path');
+const { costsFilesOf } = require('./config-path');
 
 const CONFIRM_WINDOW_MS = 30 * 60 * 1000;
 const DEFAULT_INTERVAL_MS = 2000;
@@ -48,8 +49,8 @@ const REFUSED_BASENAMES = new Set(['.credentials.json', '.claude.json', 'credent
 
 const HELP = [
   '用法：node scripts/lib/lane-switch-confirm.js --lane L --since <iso> --alias A [--profile P]',
-  '切換之後確認：讀目標 profile 的 metrics/costs.jsonl，找這個 session 比 --since 新的第一列。',
-  '帳本路徑由 --profile 決定；省略時用車道紀錄的 profile。home 讀 ~/.claude/metrics/costs.jsonl，其他 profile 讀 ~/.claude-profiles/<profile>/metrics/costs.jsonl。',
+  '切換之後確認：讀目標 profile 的帳本（<state>/autopilot/costs/<profile>.jsonl，加上已登記的舊 metrics/costs.jsonl），找這個 session 比 --since 新的第一列。',
+  '帳本路徑由 --profile 決定；省略時用車道紀錄的 profile。home 對應 default 帳本，其他 profile 對應 p-<目錄雜湊> 帳本；舊帳本只在 cost-ledgers.list 已登記時一併讀。',
   '等待上限是下一輪起 30 分鐘（此命令啟動的時刻當下一輪；--since 是切換時間）。',
   'account 必須等於 --alias。失敗時 JSON 含一行 report，不送信。',
   '結束碼：0 確認，1 不符或窗內無列，2 用法錯誤。',
@@ -111,15 +112,16 @@ function resolveProfile(opts, deps, home) {
   return rec.profile;
 }
 
-function costsPath(opts, deps) {
-  if (opts.costsFile) return opts.costsFile;
-  if (deps.costsFile) return deps.costsFile;
+function costsPaths(opts, deps) {
+  if (opts.costsFile) return [opts.costsFile];
+  if (deps.costsFile) return [deps.costsFile];
   const home = deps.home || os.homedir();
   const profile = resolveProfile(opts, deps, home);
   const dir = profile === 'home' ? undefined : path.join(home, '.claude-profiles', profile);
   const env = {};
   if (dir) env.CLAUDE_CONFIG_DIR = dir;
-  return path.join(metricsDirOf({ env, home }), 'costs.jsonl');
+  if (process.env.XDG_STATE_HOME) env.XDG_STATE_HOME = process.env.XDG_STATE_HOME;
+  return costsFilesOf({ env, home });
 }
 
 function assertCostsPath(file) {
@@ -134,13 +136,15 @@ function resolveSession(opts, deps) {
   return rec.session_id;
 }
 
-function readCosts(file, fsImpl) {
-  try {
-    return fsImpl.readFileSync(file, 'utf8');
-  } catch (e) {
-    if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) return '';
-    throw e;
-  }
+function readCosts(files, fsImpl) {
+  return files.map((file) => {
+    try {
+      return fsImpl.readFileSync(file, 'utf8');
+    } catch (e) {
+      if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) return '';
+      throw e;
+    }
+  }).join('\n');
 }
 
 // First row of this session inside (since, deadline], in timestamp order.
@@ -179,8 +183,8 @@ function confirmSwitch(opts, deps) {
   if (o.turnAt != null && (typeof o.turnAt !== 'string' || !ISO_RE.test(o.turnAt) || !Number.isFinite(Date.parse(o.turnAt)))) throw fail('turn_invalid');
   const session = resolveSession(o, d);
   if (typeof session !== 'string' || !SESSION_RE.test(session)) throw fail('session_invalid');
-  const file = costsPath(o, d);
-  assertCostsPath(file);
+  const files = costsPaths(o, d);
+  files.forEach(assertCostsPath);
   const sinceMs = Date.parse(o.since);
   const nowFn = d.now || (() => Date.now());
   const sleep = d.sleep || defaultSleep;
@@ -191,7 +195,7 @@ function confirmSwitch(opts, deps) {
   const deadline = turnMs + CONFIRM_WINDOW_MS;
 
   for (;;) {
-    const row = selectRow(readCosts(file, fsImpl), session, sinceMs, deadline);
+    const row = selectRow(readCosts(files, fsImpl), session, sinceMs, deadline);
     if (row) {
       const account = publicAccount(row.account);
       if (account === o.alias) return { ok: true, account };

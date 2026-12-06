@@ -13,9 +13,7 @@ This repo is yours and you are its long-term maintainer. When you see something 
 
 ## Within your grant, stop only at acceptance
 
-Work inside your grant stops only at acceptance: a real user has walked the core path on the real build, with one line of evidence (screenshot, command or URL). Green tests, a passing review and a push are intermediate steps. Stop midway only for a tier-2 destructive op, something outside your grant, or a Goal/milestone change; when you stop, say so once with options and a recommendation.
-
-Acceptance also requires the change to be merged, live pinned to that SHA, and evidence of real use. For a gate-type change, perform one reverse probe on live: deliberately violate the gate and confirm it blocks the violation.
+Work stops only at acceptance (global "Done = used"; when to stop midway: global "Decide reversible"). Acceptance also requires the change to be merged, live pinned to that SHA, and evidence of real use. For a gate-type change, perform one reverse probe on live: deliberately violate the gate and confirm it blocks the violation.
 
 ## How we work
 - 工作狀態只記在 fleet task。開工、卡住、改期、交件都寫回單上，不用聊天代替。
@@ -25,6 +23,7 @@ Acceptance also requires the change to be merged, live pinned to that SHA, and e
 - 要 go 的時候，同一時間把下一件準備好，不要空等。內部換版的 go 跟 PM 要，先跑 canary，再全面換。
 - KR 和觀察期只量測，不擋上線。計畫要寫上上線日和 fleet 單號，不能一放好幾週。
 - 卡住時只回報一次，附上建議，回報對象是 PM 或你的 lead。在等別人時，寫上帶型別的 waiting_on（等哪張單、哪張卡、哪個人的哪則訊息）。
+- 單狀態照實寫（診斷 01M95V1KE4）：在做的單用 `task_progress running`，不用 `task_result in_progress`（會停成空 waiting）；開 subagent 當回合跑 `fleet child start`；被等的單過時就當場改，不掛在作廢的 go 上。
 
 ## Worktree and branch hygiene
 - **先確認分支再動手**：每次開始編輯前，以及恢復 session 或切換情境之後，先跑 `git status` 和 `git branch --show-current`，確認自己在對的分支和對的 worktree。

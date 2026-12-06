@@ -77,10 +77,11 @@ function main() {
       meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
     } catch {}
 
-    if (isOk && meta.watch_id && cancelEnd - Date.now() > 0) {
+    const cancelLeft = cancelEnd - Date.now(); // read once: a second read can reach 0, and timeout 0 means no timer
+    if (isOk && meta.watch_id && cancelLeft > 0) {
       try {
         execFileSync(fleetBin, ['watch', '--cancel', String(meta.watch_id)], {
-          timeout: cancelEnd - Date.now(),
+          timeout: Math.max(1, cancelLeft),
           killSignal: 'SIGKILL',
           stdio: 'ignore',
         });

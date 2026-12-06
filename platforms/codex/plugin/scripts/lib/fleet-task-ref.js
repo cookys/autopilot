@@ -57,7 +57,8 @@ function checkTaskOpen(id, opts = {}) {
     encoding: 'utf8',
     timeout: g.probe ? Math.min(timeoutMs, g.probeTimeoutMs) : timeoutMs,
   });
-  breaker.report(process.env, bin, g, Boolean(r.error ? r.error.code === 'ETIMEDOUT' : r.signal));
+  // A probe is cut at its short cap (500 ms): that is not proof the hub is down, so it reports soft (a slow, alive hub is not locked out).
+  breaker.report(process.env, bin, g, Boolean(r.error ? r.error.code === 'ETIMEDOUT' : r.signal), g.probe ? 'soft' : 'hard');
 
   if (r.error || r.signal) {
     return { state: 'unavailable' };

@@ -255,3 +255,23 @@ test('compaction races: 4 producers x 300 rows while compact loops: none lost, p
   assert.equal(rows.length, 1200);
   for (let k = 0; k < 4; k++) assert.deepEqual(rows.filter((r) => r.argv[2] === `P${k}`).map((r) => Number(r.argv[3])), Array.from({ length: 300 }, (_, i) => i));
 });
+
+// F7 (r8 loop g1): a droppable advisory row refused with why:'full' is dropped, never sent through a synchronous spawn on the dead hub.
+test('full outbox: agent-event-emit and card-notice drop instead of a synchronous spawn', () => {
+  const b = box();
+  const dir = path.join(b.live, 'fleet-write-outbox');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'outbox.jsonl'), Buffer.alloc(require(LIB).MAX_BYTES + 10, 0x0a));
+  const calls = path.join(b.root, 'direct.calls');
+  const direct = path.join(b.root, 'direct-fleet');
+  fs.writeFileSync(direct, `#!/usr/bin/env bash\necho "$*" >> "${calls}"\n`, { mode: 0o755 });
+  const env = { ...b.env, AUTOPILOT_FLEET_BIN: direct, AUTOPILOT_FLEET_ADDRESS: 'ns/c/m', AUTOPILOT_CARD_NOTIFY_TO: 'ns/c/pm', AUTOPILOT_CARD_NOTIFY: 'on' };
+  const code = `
+    const e = require(${JSON.stringify(path.join(__dirname, 'agent-event-emit.js'))}).createEmitter({ env: process.env, queue: true, runId: 'r1' });
+    e.accepted();
+    const r = require(${JSON.stringify(path.join(__dirname, 'card-notice.js'))}).notify('opened', { id: 'd-1', title: 't' }, { queue: true });
+    process.stdout.write(JSON.stringify(r));`;
+  const r = spawnSync(process.execPath, ['-e', code], { env, encoding: 'utf8' });
+  assert.equal(fs.existsSync(calls), false, `fleet was spawned synchronously: ${fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8') : ''} ${r.stderr}`);
+  assert.match(r.stderr, /outbox full/);
+});

@@ -414,6 +414,20 @@ function stateFile(env, payload) {
   return path.join(require('./live-session-lib.js').liveBase(), 'stop-aggregator', `${sid}.json`);
 }
 
+const PRE_WHOAMI_CAP_MS = 200;
+function preResolveSeat(env, payload) {
+  if (String(env.FLEET_ADDRESS || env.AUTOPILOT_FLEET_ADDRESS || '').trim()) return;
+  const sid = payload && typeof payload.session_id === 'string' ? payload.session_id.trim() : '';
+  if (!sid) return;
+  const task = require('../scripts/lib/fleet-task.js');
+  const breaker = require('../scripts/lib/fleet-hub-breaker.js');
+  const bin = task.bin();
+  const g = breaker.begin(env, bin);
+  if (g.open || g.probe) { breaker.release(env, bin, g); return; }
+  const r = task.whoamiSession(sid, { binPath: bin, env, timeoutMs: PRE_WHOAMI_CAP_MS });
+  if (!r.cached && !r.ok && r.reason === 'error') breaker.report(env, bin, g, true, 'soft');
+}
+
 /**
  * Entry used by hooks/stop-aggregator.js. Returns { stdout: string, exit: 0 }. Never throws.
  * opts.members: stems to run (default MEMBERS; unknown stems are refused as a mis-wiring, fail-open).
@@ -434,7 +448,9 @@ async function run(stdinText, opts = {}) {
       if (/^(off|0|false|no)$/i.test(String(env[key] || '').trim())) auditOverride(env, m.stem, `env ${key}=${String(env[key]).trim()}`, payload.session_id, deriveTaskId(env, payload));
     }
     // Members are separate parallel processes; resolve the seat once here so they all hit the identity cache (success or failure) instead of each asking the courier.
-    try { require('../scripts/lib/fleet-task.js').whoamiSession(payload.session_id, { env, timeoutMs: 1500 }); } catch { /* members resolve for themselves */ }
+    // Skipped when the env already names the seat (members read it from there) or the hub breaker is not closed; the cap is the
+    // per-read hub cap (200 ms), not a fixed 1.5 s, so a hung hub costs a Stop at most one short read before the breaker opens (R8).
+    try { preResolveSeat(env, payload); } catch { /* members resolve for themselves */ }
     const results = await Promise.all(table.map((m) => runMember(m, stdinText, dir, env)));
     // Stop-class timeout is the same as a member reporting stop_unknown. Record-class stays an error
     // and is audited as unknown below.

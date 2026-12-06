@@ -381,14 +381,16 @@ function runFloor(binPath, args, timeoutMs, maxBuffer) {
   // Under a Stop / prompt budget the probe is bounded like any other read (R8: a probe that used the rest of the 1 s budget
   // made every Stop after a >=10 s turn cost ~1 s). Outside those events it may use up to 1.5 s.
   const r = runFleet(binPath, args, hookDeadline !== null ? HUB_READ_CAP_MS : (g.probe ? Math.min(timeoutMs, 1500) : timeoutMs), maxBuffer);
-  breaker.report(process.env, binPath, g, Boolean((r.error && r.error.code === 'ETIMEDOUT') || r.signal), hookDeadline !== null ? 'soft' : 'hard');
+  // No spawn happened (the shared hook budget was already spent): that says nothing about the hub, so give a probe lock back.
+  if (r.unspawned) breaker.release(process.env, binPath, g);
+  else breaker.report(process.env, binPath, g, Boolean((r.error && r.error.code === 'ETIMEDOUT') || r.signal), hookDeadline !== null ? 'soft' : 'hard');
   return r;
 }
 
 function runFleet(binPath, args, timeoutMs, maxBuffer) {
   // Live reads (floor) share the Stop / UserPromptSubmit budget too; outside those events callMs is the plain cap.
   timeoutMs = callMs(timeoutMs);
-  if (!(timeoutMs > 0)) return { status: null, stdout: '', stderr: '', error: { code: 'ETIMEDOUT' } };
+  if (!(timeoutMs > 0)) return { status: null, stdout: '', stderr: '', error: { code: 'ETIMEDOUT' }, unspawned: true };
   return spawnSync(binPath, args, {
     encoding: 'utf8',
     timeout: timeoutMs,
@@ -1904,6 +1906,8 @@ function main() {
     }
   }
 }
+
+module.exports = { runFloor, startBudget }; // tests
 
 if (require.main === module) {
   try {

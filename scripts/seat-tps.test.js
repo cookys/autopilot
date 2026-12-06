@@ -94,3 +94,9 @@ test('--print: reads the mod file and the ledger of a sandbox and prints the JSO
   assert.deepStrictEqual(JSON.parse(run().stdout), { main: null, sub: null, dispatch: 20, dispatch_uncounted: 1, total: 20, partial: 1 });
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('ledgerFiles: the previous month is read before the current one right after a month rollover', () => {
+  const nowS = Date.UTC(2026, 11, 1, 1, 0, 0) / 1000; // 2026-12-01 01:00 UTC, inside the 2 h running window of November
+  const names = T.ledgerFiles('/l', nowS).map((f) => f.split('/').pop());
+  assert.deepStrictEqual(names, ['dispatch-usage-202611.jsonl', 'dispatch-usage-202612.jsonl']);
+});

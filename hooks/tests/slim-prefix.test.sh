@@ -94,4 +94,8 @@ cs() { local root="$1" cwd="$2" sid="$3" addr="$4"; shift 4
 K1="$(cs "$REPO_ROOT" "$TEST_TMP/cwdA" sess-cmp "$MEMBER" AUTOPILOT_SLIM_PREFIX=1)"
 K0="$(cs "$REPO_ROOT" "$TEST_TMP/cwdA" sess-cmp "$MEMBER")"
 assert_eq "$K1" "$K0" "7. compact + switch on: SessionStart equals the switch-off compact output (nothing dropped)"
+# 8. (r8 loop g1 F6) a failed park must not drop the blocks: the full output stays in SessionStart
+XDG_BAD="$TEST_TMP/xdg-bad"; mkdir -p "$XDG_BAD/autopilot"; chmod 700 "$XDG_BAD"; : > "$XDG_BAD/autopilot/slim-prefix"
+F1="$(ss "$TEST_TMP/rootA" "$TEST_TMP/cwdA" sess-fail "$MEMBER" AUTOPILOT_SLIM_PREFIX=1 XDG_RUNTIME_DIR="$XDG_BAD")"
+assert_contains "$F1" "Resume Hint" "8. park failed: the intent hint stays in SessionStart"
 finalize_test

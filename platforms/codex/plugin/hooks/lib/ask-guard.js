@@ -60,6 +60,7 @@ function resolveSeat(env, whoamiBudgetMs) {
   });
   if (!r.ok && !r.cached) breaker.report(env, bin, g, r.reason === 'error' || (r.reason === 'unresolved' && r.status == null), budget < 3000 ? 'soft' : 'hard');
   else if (r.ok && !r.cached) breaker.report(env, bin, g, false);
+  else breaker.release(env, bin, g); // cached identity: no hub spawn happened, give back any probe lock
   if (r.ok) return { address: r.address, unresolved: false };
   const unresolved = r.reason !== 'session_unknown' && r.reason !== 'no_session';
   return { address: '', unresolved };

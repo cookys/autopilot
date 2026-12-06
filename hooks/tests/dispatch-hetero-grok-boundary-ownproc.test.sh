@@ -295,7 +295,7 @@ assert_eq "$(cat "$TEST_TMP/dirfd-mut.verdict")" "miss" "dirfd mutant: relative 
 TREE="$TEST_TMP/tree-pid"
 mkdir -p "$TREE/scripts/lib"
 sed_mutant "$LIBSRC" "$TREE/scripts/lib/main-checkout-boundary.sh" \
-  's#(\\d+)\\s+(.\*)\$/#(\\d+)\\s+([a-z_][a-z0-9_]*\\(/#'
+  's#(\\d+)\\s+(.\*)\$/#(\\d+)\\s+([a-z_][a-z0-9_]*\\(.*)\$/#'
 (
   # shellcheck disable=SC1091
   source "$TREE/scripts/lib/main-checkout-boundary.sh"
@@ -305,6 +305,16 @@ sed_mutant "$LIBSRC" "$TREE/scripts/lib/main-checkout-boundary.sh" \
   if grok_boundary_foreign_ignored; then printf miss; else printf hit; fi
 ) > "$TEST_TMP/pid-mut.verdict"
 assert_eq "$(cat "$TEST_TMP/pid-mut.verdict")" "hit" "numeric pid mutant: unrejoined resumed line counts as a write"
+# Control (r8 loop g1 F11): the mutant must be a valid regex. A plain pid-prefixed worktree write still strips its pid and is no foreign hit;
+# a SyntaxError in the mutated lib would make every log a hit and let the assertion above pass for the wrong reason.
+(
+  # shellcheck disable=SC1091
+  source "$TREE/scripts/lib/main-checkout-boundary.sh"
+  GROK_BOUNDARY_LOG="$TEST_TMP/pid-mut-ctl.log"
+  printf '%s\n' "333 openat(AT_FDCWD, \"$UNIT_WT/ok.txt\", O_WRONLY|O_CREAT, 0666) = 4" > "$GROK_BOUNDARY_LOG"
+  if grok_boundary_foreign_ignored; then printf miss; else printf hit; fi
+) > "$TEST_TMP/pid-mut-ctl.verdict"
+assert_eq "$(cat "$TEST_TMP/pid-mut-ctl.verdict")" "miss" "numeric pid mutant is a valid regex: a worktree-only write is no foreign hit"
 
 # Break-it: the .git catch-all ignores hooks and tag/remote/replace refs again.
 TREE="$TEST_TMP/tree-gitcatch"

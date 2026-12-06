@@ -832,12 +832,15 @@ function run() {
         // Slim prefix (member seats, switch on): the SessionStart text is a fixed template; every per-session block is parked
     // and delivered once with the first UserPromptSubmit (advisory-relay). Compaction keeps its blocks here: recovery cannot wait.
     const slim = slimPrefixActive(payload, homeDir);
-    const moveVolatile = slim && source !== 'compact';
+    let moveVolatile = slim && source !== 'compact';
     let parked = '';
     if (moveVolatile) {
       const parts = [volatileBaseLines(cwd), intentHint, handoffInjected, disableWarning, budgetWarning ? `\n\n${budgetWarning}` : '', updateNotice ? `\n\n${updateNotice}` : '', resumeBlock];
       parked = parts.filter(Boolean).join('');
-      parkVolatile(payload.session_id, parked);
+      // A failed park (unwritable runtime dir) would make the blocks vanish: keep the full output in that case.
+      if (!parkVolatile(payload.session_id, parked)) moveVolatile = false;
+    }
+    if (moveVolatile) {
       resumeBlock = '';
       budgetWarning = '';
       handoffInjected = '';

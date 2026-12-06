@@ -149,7 +149,7 @@ function enqueue(row, { env = process.env } = {}) {
   try {
     const p = paths(env);
     if (row.droppable) {
-      try { if (fs.statSync(p.outbox).size > MAX_BYTES) return { ok: false, why: 'full' }; } catch { /* absent */ }
+      try { if (fs.statSync(p.outbox).size > MAX_BYTES) { kick(env); return { ok: false, why: 'full' }; } } catch { /* absent */ } // kick: wake an exited drainer so the backlog compacts
     }
     const id = `${Date.now().toString(36)}-${crypto.randomBytes(6).toString('hex')}`;
     const rec = { id, h: hashOf(row.bin, row.argv, row.stdin), ts: Date.now(), bin: row.bin, argv: row.argv };

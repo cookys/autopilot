@@ -88,6 +88,7 @@ function notify(event, fields, { queue = false } = {}) {
     if (queue) { // hook callers: local outbox (R8 S3), the drainer sends it FYI-marked; falls through to the sync send if it cannot be written
       const q = require('./fleet-write-outbox.js').enqueue({ bin: bin(), argv: ['send', to, encode(event, fields)], env: { FLEET_FYI: '1', FLEET_SEND_WAIT_MS: '4000' }, droppable: true });
       if (q.ok) return { sent: false, queued: true, why: null };
+      if (q.why === 'full') { process.stderr.write('card-notice: outbox full, notice dropped\n'); return { sent: false, why: 'outbox full' }; }
     }
     const r = spawnSync(bin(), ['send', to, encode(event, fields)], { encoding: 'utf8', timeout: 6000, env: { ...process.env, FLEET_FYI: '1', FLEET_SEND_WAIT_MS: '4000' } });
     if (r.error) return { sent: false, why: r.error.code === 'ENOENT' ? 'no fleet binary' : r.error.message };

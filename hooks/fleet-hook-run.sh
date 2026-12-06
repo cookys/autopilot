@@ -45,11 +45,29 @@ if ! cat >"$tmp/in"; then
   exit 2
 fi
 
+# One shared wall budget for every stage (hook limit 5 s): each stage's timeout is cut to what is left after the stages before it,
+# less the 1 s kill grace; a stage that cannot get 0.5 s is skipped. Without a ms clock
+# (date has no %N) nothing is deducted and the fixed caps below apply.
+budget_ms=${FLEET_HOOK_RUN_BUDGET_MS:-4500}
+now_ms() { _t=$(date +%s%N 2>/dev/null | cut -b1-13); case $_t in ''|*[!0-9]*) echo 0 ;; *) echo "$_t" ;; esac; }
+start_ms=$(now_ms)
+# stage_cap <max_ms>: prints the stage timeout in seconds (e.g. 2.500), or nothing when too little budget is left.
+stage_cap() {
+  _max=$1
+  if [ "$start_ms" -gt 0 ]; then
+    _left=$((budget_ms - ($(now_ms) - start_ms) - 1000))
+    [ "$_left" -ge 500 ] || return 0
+    [ "$_left" -lt "$_max" ] && _max=$_left
+  fi
+  printf '%d.%03d' $((_max / 1000)) $((_max % 1000))
+}
+
 # hookq gets 1s per daemon read and 2.5s in all, so a hung daemon or a crash (status other than 0 or 2: signal, panic,
 # timeout 124) still leaves time for the fleet-hook / node path below inside the 5s hook limit, instead of failing open.
-if [ "${AUTOPILOT_HOOKQ:-}" != 0 ] && [ -f "$hookq" ] && [ -x "$hookq" ]; then
+hookq_cap=$(stage_cap 2500)
+if [ "${AUTOPILOT_HOOKQ:-}" != 0 ] && [ -f "$hookq" ] && [ -x "$hookq" ] && [ -n "$hookq_cap" ]; then
   {
-    FLEET_HOOKQ_TIMEOUT_MS=${FLEET_HOOKQ_TIMEOUT_MS:-1000} timeout -k 1 2.5 "$hookq" "$@" <"$tmp/in" >"$tmp/qout" 2>"$tmp/qerr"
+    FLEET_HOOKQ_TIMEOUT_MS=${FLEET_HOOKQ_TIMEOUT_MS:-1000} timeout -k 1 "$hookq_cap" "$hookq" "$@" <"$tmp/in" >"$tmp/qout" 2>"$tmp/qerr"
     qstatus=$?
   } 2>/dev/null
   case $qstatus in
@@ -65,10 +83,14 @@ if [ "${AUTOPILOT_HOOKQ:-}" != 0 ] && [ -f "$hookq" ] && [ -x "$hookq" ]; then
 fi
 
 # The group redirect swallows the shell's own "Segmentation fault"/"Killed" report; binary stderr goes to $tmp/err.
-{
-  timeout -k 1 2 "$bin" run "$@" <"$tmp/in" >"$tmp/out" 2>"$tmp/err"
-  status=$?
-} 2>/dev/null
+bin_cap=$(stage_cap 2000)
+status=1
+if [ -n "$bin_cap" ]; then
+  {
+    timeout -k 1 "$bin_cap" "$bin" run "$@" <"$tmp/in" >"$tmp/out" 2>"$tmp/err"
+    status=$?
+  } 2>/dev/null
+fi
 
 case $status in
   0|2)

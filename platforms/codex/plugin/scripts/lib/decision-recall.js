@@ -81,7 +81,8 @@ function defaultFleetCards(env, notes) {
   const g = breaker.begin(env, bin);
   if (g.open) { notes.push('fleet decision list skipped: hub_down'); return []; }
   const r = spawnSync(bin, ['decision', 'list', '--all', '--json'], { encoding: 'utf8', timeout: g.probe ? Math.min(FLEET_TIMEOUT_MS, g.probeTimeoutMs) : FLEET_TIMEOUT_MS, maxBuffer: FLEET_MAX_BUFFER, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'] });
-  breaker.report(env, bin, g, Boolean(r.error ? r.error.code === 'ETIMEDOUT' : r.signal));
+  // A probe is cut at its short cap (500 ms): that is not proof the hub is down, so it reports soft (a slow, alive hub is not locked out).
+  breaker.report(env, bin, g, Boolean(r.error ? r.error.code === 'ETIMEDOUT' : r.signal), g.probe ? 'soft' : 'hard');
   if (r.error || r.status !== 0) { notes.push(`fleet decision list skipped: ${r.error ? r.error.message : `exit ${r.status}`}`); return []; }
   const j = JSON.parse(r.stdout);
   return Array.isArray(j.cards) ? j.cards : [];
@@ -196,4 +197,4 @@ function describe(hit) {
   return `已有答覆 ${hit.card_id || `${hit.source}:${hit.ref}`}${hit.answer_id ? ` ${hit.answer_id}` : ''}：${hit.answer}`;
 }
 
-module.exports = { recall, describe, warnings, keywords, keywordSimilarity, enabled, THRESHOLD, MIN_SHARED, MAX_HITS };
+module.exports = { defaultFleetCards, recall, describe, warnings, keywords, keywordSimilarity, enabled, THRESHOLD, MIN_SHARED, MAX_HITS };

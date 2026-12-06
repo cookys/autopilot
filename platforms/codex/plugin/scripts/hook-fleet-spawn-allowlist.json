@@ -106,8 +106,8 @@
   },
   {
     "file": "plan-receipt.js",
-    "sites": 5,
-    "reason": "PostToolUse task_accept: `task show` read (immutable-only snapshot read first, fresh read only for plan tasks; same budget: 2 per accept) + `task comment` write (sync fallback after outbox enqueue)"
+    "sites": 6,
+    "reason": "PostToolUse task_accept: `task show` read (immutable-only snapshot read first, fresh read only for plan tasks; same budget: 2 per accept, both via hubSpawn: breaker + shared 1 s budget) + `task comment` write (sync fallback after outbox enqueue)"
   },
   {
     "file": "pm-backlog-stop-gate.js",

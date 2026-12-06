@@ -79,10 +79,13 @@ function spawnOnce(bin, argv, timeoutMs, maxBuffer, env, okStatuses) {
 
 // Hub-class read behind the hub-down breaker: open -> {ok:false, why:'hub_down'} with no spawn (never an empty
 // success); the single probe after the window gets a short timeout; a hub timeout / kill opens it again.
-function guardedSpawn(bin, argv, timeoutMs, maxBuffer, env, okStatuses) {
+// opts.probeCapMs (R8, PM-seat Stop gates): bound the single probe read so the probing hook does not pay its whole caller
+// timeout (pm-p0-stop-gate: 5 s) once per outage window. Default: the probe gets the caller's timeout, so a slow but alive
+// hub can close the breaker.
+function guardedSpawn(bin, argv, timeoutMs, maxBuffer, env, okStatuses, probeCapMs) {
   const g = breaker.begin(env, bin);
   if (g.open) return { ok: false, stdout: '', stderr: '', status: null, why: 'hub_down' };
-  const r = spawnOnce(bin, argv, timeoutMs, maxBuffer, env, okStatuses);
+  const r = spawnOnce(bin, argv, g.probe && probeCapMs > 0 ? Math.min(timeoutMs, probeCapMs) : timeoutMs, maxBuffer, env, okStatuses);
   breaker.report(env, bin, g, !r.ok && breaker.isHubFailure({ why: r.why, status: r.status }));
   return r;
 }
@@ -104,7 +107,7 @@ function cachedFleetRead(argv, opts = {}) {
   // AUTOPILOT_FLEET_READ_CACHE=0: plain read every time (rollback switch; also what test fixtures that
   // rewrite their fake fleet between runs use).
   if (env.AUTOPILOT_FLEET_READ_CACHE === '0' || (callerDependent(argv) && !opts.scope)) {
-    const r = guardedSpawn(bin, argv, timeoutMs, maxBuffer, env, okStatuses);
+    const r = guardedSpawn(bin, argv, timeoutMs, maxBuffer, env, okStatuses, opts.probeCapMs);
     return { ...r, fromCache: false, ageMs: 0 };
   }
   let dir; let file; let lock;
@@ -116,7 +119,7 @@ function cachedFleetRead(argv, opts = {}) {
     lock = `${file}.lock`;
   } catch {
     // Cache dir unusable: behave as a plain read, never as a failure.
-    const r = guardedSpawn(bin, argv, timeoutMs, maxBuffer, env, okStatuses);
+    const r = guardedSpawn(bin, argv, timeoutMs, maxBuffer, env, okStatuses, opts.probeCapMs);
     return { ...r, fromCache: false, ageMs: null };
   }
   const fresh = () => {
@@ -135,7 +138,7 @@ function cachedFleetRead(argv, opts = {}) {
     if (held) {
       try {
         const left = Math.max(1, deadline - Date.now());
-        const r = guardedSpawn(bin, argv, left, maxBuffer, env, okStatuses);
+        const r = guardedSpawn(bin, argv, left, maxBuffer, env, okStatuses, opts.probeCapMs);
         if (r.ok) writeEntry(file, { at: Date.now(), argv, status: r.status, stdout: r.stdout });
         return { ...r, fromCache: false, ageMs: 0 };
       } finally { try { fs.unlinkSync(lock); } catch { /* ignore */ } }

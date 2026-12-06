@@ -145,8 +145,24 @@ function classifyFleetRead(r) {
 
 // Default 20s for the CLI. The terminal-call guard passes about 3.5s so this returns before the hook's 5s cap.
 // 16 MiB: Node's 1 MiB spawn default truncates a task whose extend comments exceed it.
+// R8: hub-class read behind the hub-down breaker. While it is open the read returns at once as a spawn error
+// (classifyFleetRead -> unknown, never an empty success), so every caller keeps its own unknown path (a fail-closed
+// guard stays fail-closed). The single probe after the window is bounded by probeTimeoutMs. Real spawns only:
+// an injected `run` (tests) is called as is.
+function hubSpawn(bin, args, opts, run = spawnSync) {
+  if (run !== spawnSync) return run(bin, args, opts);
+  const breaker = require('./fleet-hub-breaker.js');
+  const key = process.env.FLEET_BIN || 'fleet';
+  const g = breaker.begin(process.env, key);
+  if (g.open) return { status: null, signal: null, stdout: '', stderr: 'hub_down', error: Object.assign(new Error('hub_down'), { code: 'EHUBDOWN' }) };
+  const o = g.probe ? { ...opts, timeout: Math.min(opts.timeout || g.probeTimeoutMs, g.probeTimeoutMs) } : opts;
+  const r = spawnSync(bin, args, o);
+  breaker.report(process.env, key, g, breaker.isHubFailure({ timedOut: Boolean(r.error && r.error.code === 'ETIMEDOUT'), signal: r.signal }));
+  return r;
+}
+
 function showTask(id, { run = spawnSync, env = process.env, timeout = 20000 } = {}) {
-  const r = run('fleet', ['task', 'show', id, '--json'], { encoding: 'utf8', timeout, env, maxBuffer: 16 * 1024 * 1024 });
+  const r = hubSpawn('fleet', ['task', 'show', id, '--json'], { encoding: 'utf8', timeout, env, maxBuffer: 16 * 1024 * 1024 }, run);
   // Exit 3 is an incomplete read (truncation or local fallback). Exit 4 means the source could not be read.
   // Both are unknown, same as a spawn error, a signal, or a null status. Callers that gate an action must block.
   // Keep the spawn error code even when stderr has an unrelated line, so ENOENT, ENOBUFS, and
@@ -192,4 +208,5 @@ function parseRootTree(text) {
   return rows.length ? rows : null;
 }
 
-module.exports = { parseRootTree, MAX_BATCH, bumpEpoch, recordCred, hasCred, version, summarize, showTask, classifyFleetRead, sessionKey, degradedWhy };
+module.exports = {
+  hubSpawn, parseRootTree, MAX_BATCH, bumpEpoch, recordCred, hasCred, version, summarize, showTask, classifyFleetRead, sessionKey, degradedWhy };

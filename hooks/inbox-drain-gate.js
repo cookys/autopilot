@@ -76,6 +76,14 @@ function main() {
     return;
   }
 
+  // R8: inbox-cli reads the same hub; while the hub-down breaker is open skip at once (same fail-open path as an adapter error).
+  try {
+    if (require('../scripts/lib/fleet-hub-breaker.js').begin(process.env, process.env.FLEET_BIN || 'fleet').open) {
+      process.stderr.write('inbox-drain-gate hub down (fail-open)\n');
+      return;
+    }
+  } catch { /* breaker is best effort */ }
+
   let items;
   try {
     const adapter = createAdapter(process.env);

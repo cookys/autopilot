@@ -166,5 +166,11 @@ test('caller-dependent argv without scope is a plain read; with scope it is cach
   assert.equal(n(), 3, 'same scope shares the entry');
   cachedFleetRead(['pm', 'status', '--json'], { bin, env, scope: 'seat-b' });
   assert.equal(n(), 4, 'another seat never reads seat-a entry');
+  // `console --seat-view` answers for the calling seat too: unscoped it spawns every time.
+  assert.equal(callerDependent(['console', '--json', '--seat-view']), true);
+  assert.equal(callerDependent(['console', '--json']), false);
+  cachedFleetRead(['console', '--json', '--seat-view'], { bin, env });
+  cachedFleetRead(['console', '--json', '--seat-view'], { bin, env });
+  assert.equal(n(), 6, 'unscoped --seat-view must spawn every time');
   fs.rmSync(dir, { recursive: true, force: true });
 });

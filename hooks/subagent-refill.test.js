@@ -2538,21 +2538,26 @@ test('seat-view (c): a hanging fleet gets no fallback read and stays within the 
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
-// Seats of one account share the console read: two SubagentStop runs inside the TTL spawn `fleet console` once.
-// Negative control: with the cache bypassed (AUTOPILOT_FLEET_READ_CACHE=0) the same two runs spawn it twice.
-function consoleCacheRuns(cacheEnv) {
+// One seat's repeated SubagentStop runs share the console read: two runs inside the TTL spawn `fleet console` once.
+// `--seat-view` answers for the calling seat, so two seats of one account (same uid) must not share it: each spawns.
+// Negative control: with the cache bypassed (AUTOPILOT_FLEET_READ_CACHE=0) the same seat's two runs spawn it twice.
+function consoleCacheRuns(cacheEnv, seats = [ADDRESS, ADDRESS]) {
   const sb = sandbox();
   writeConsole(sb, consoleDoc([{ task_id: TASK, title: 't', state: 'open' }], [{ agent_id: 'c1', state: 'running' }], 1));
-  for (const sid of ['sess-cc-1', 'sess-cc-2']) {
-    run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'c1' }, { FLOOR_RC: '3', AUTOPILOT_FLEET_READ_CACHE: cacheEnv });
-  }
+  seats.forEach((seat, i) => {
+    run(sb, { hook_event_name: 'SubagentStop', session_id: `sess-cc-${i}`, agent_id: 'c1' }, { FLOOR_RC: '3', AUTOPILOT_FLEET_READ_CACHE: cacheEnv, FLEET_ADDRESS: seat });
+  });
   const n = fs.readFileSync(sb.argvLog, 'utf8').split('\n').filter((l) => l.startsWith('console --json')).length;
   fs.rmSync(sb.root, { recursive: true, force: true });
   return n;
 }
 
-test('console read is cached: two runs within the TTL run the fleet binary once', () => {
+test('console read is cached: two runs of one seat within the TTL run the fleet binary once', () => {
   assert.equal(consoleCacheRuns(''), 1);
+});
+
+test('seat-view read is per seat: two seats of one account each run the fleet binary', () => {
+  assert.equal(consoleCacheRuns('', [ADDRESS, 'ns/c/seat2']), 2);
 });
 
 test('negative control: cache bypassed -> console runs twice', () => {

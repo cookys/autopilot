@@ -26,7 +26,7 @@
  *    per tier and cycle is recorded in the state file (`landFire`); hooks/context-land-gate.js (Stop)
  *    blocks stopping, at most twice per fire, until a handoff newer than the fire exists. The resident
  *    seat keeps the state-file wording and is never gated. For a known window
- *    T2 = compaction point x t2_ratio. Only when that exceeds point - 33000 - gap (gap default 50000; and that value is positive) does the cap bind: T2 becomes point - 33000 - gap (200k -> 117k, 250k -> 167k, autoCompactWindow 320k -> 237k); the one exception is a 1M model whose point is at most 200k, which becomes round((point - 33000) x t2_ratio) (autoCompactWindow 200k -> 141950). Uncapped cases stay on the formula (1M with none set -> 850k). T1 is pulled below T2 if the cap leaves it at or above. Env T2 wins. For T2 to remind BEFORE compaction,
+ *    T2 = compaction point x t2_ratio. Only when that exceeds point - 33000 - gap (gap default 17000; and that value is positive) does the cap bind: T2 becomes point - 33000 - gap (200k -> 150k, 250k -> 200k, autoCompactWindow 320k -> 270k); the one exception is a 1M model whose point is at most 200k, which becomes round((point - 33000) x t2_ratio) (autoCompactWindow 200k -> 141950). Uncapped cases stay on the formula (1M with none set -> 850k). T1 is pulled below T2 if the cap leaves it at or above. Env T2 wins. For T2 to remind BEFORE compaction,
  *    t2 + gap <= window - 33000 (session-start warns otherwise).
  *  - Re-reminder throttle is per TOKEN STEP, not per call: a tier refires only after context
  *    grew >= step (default 50000; config context_budget.step / env AUTOPILOT_CONTEXT_BUDGET_STEP)

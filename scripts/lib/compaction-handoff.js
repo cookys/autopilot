@@ -34,9 +34,9 @@ const hubIds = require('./handoff-hub-ids.js');
 // "Autocompact buffer: 33k" (measured on CC 2.1.30x). Compaction fires at window - this.
 // The value is AUTOCOMPACT_BUFFER from scripts/lib/autocompact-window.js (no second copy).
 const { AUTOCOMPACT_BUFFER: AUTOCOMPACT_BUFFER_TOKENS } = require('./autocompact-window.js');
-// Defaults live in config-path.js readContextBudget (t2 150k absolute, gap 50k between T2 - the "prepare, write the
+// Defaults live in config-path.js readContextBudget (t2 150k absolute, gap 17k between T2 - the "prepare, write the
 // handoff, keep working" point - and the compaction point); these mirror them for callers that import the numbers.
-const DEFAULT_GAP_TOKENS = 50_000;
+const DEFAULT_GAP_TOKENS = 17_000;
 const DEFAULT_T2_TOKENS = 150_000;
 
 // Body budget (bytes) for the sections below plus the tail. SessionStart injects at most 10000

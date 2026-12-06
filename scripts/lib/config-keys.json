@@ -366,7 +366,7 @@
       "relates": [
         "context_budget.t2"
       ],
-      "summary": "T2 = this share (0 to 1) of the seat's effective compaction point: autoCompactWindow when set, else the model window. Only when the share exceeds point - 33000 and point - 33000 - 50000 is positive does the cap bind: a model window of 200k or less becomes that absolute (200k -> 117k); a model window above 200k becomes round((point - 33000) x this share) (1M model, autoCompactWindow 200k -> 141950). autoCompactWindow 320k stays 272k; 1M with none set stays 850k. Env AUTOPILOT_CONTEXT_BUDGET_T2 still wins."
+      "summary": "T2 = this share (0 to 1) of the seat's effective compaction point: autoCompactWindow when set, else the model window. Only when the share exceeds point - 33000 and point - 33000 - 17000 is positive does the cap bind: a model window of 200k or less becomes that absolute (200k -> 150k); a model window above 200k becomes round((point - 33000) x this share) (1M model, autoCompactWindow 200k -> 141950). autoCompactWindow above 200k and below the model window keeps point - 50000 (320k -> 270k, 350k -> 300000); 1M with none set stays 850k. Env AUTOPILOT_CONTEXT_BUDGET_T2 still wins."
     },
     {
       "name": "context_budget.window",
@@ -1338,7 +1338,7 @@
       "kind": "config_key",
       "audience": "user",
       "group": "context",
-      "default": 50000,
+      "default": 17000,
       "readers": [
         "scripts/lib/config-path.js"
       ],

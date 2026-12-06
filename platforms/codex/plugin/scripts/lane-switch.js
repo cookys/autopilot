@@ -414,7 +414,7 @@ async function execute(o, d, home, base) {
 
   const accept = path.join(__dirname, 'accept-dev-channel-prompt.sh');
   let acc;
-  try { acc = run(accept, ['--seat', seat, '--pane', pane, '--timeout', '90'], { env, timeout: 120000 }); } catch { acc = { status: 1 }; }
+  try { acc = run(accept, ['--seat', seat, '--timeout', '90'], { env, timeout: 120000 }); } catch { acc = { status: 1 }; }
   if (!okRun(acc)) {
     j = note(from, o.profile, 'dev-channel', 'fail');
     if (j) return j;

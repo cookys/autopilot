@@ -855,7 +855,7 @@ function run() {
       injectHandoffSection,
       limit: contextLimit,
       keep: contextLimit - 1,
-      slim,
+      slim: moveVolatile,
     });
     // Coverage measurement (scripts/checkpoint-coverage.js): the ids named by the text that was actually injected (the
     // restored-state body after any cut to the limit), not the full file. Best-effort.

@@ -87,4 +87,11 @@ assert_contains "$U1" "feat/aaa" "6b. the moved block carries this session's int
 assert_eq "$U2" "" "6c. second UPS carries nothing"
 U3="$(ups "$TEST_TMP/rootB" "$TEST_TMP/cwdB" sess-other "$MEMBER" AUTOPILOT_SLIM_PREFIX=1)"
 assert_eq "$U3" "" "6d. a session that parked nothing gets nothing"
+# 7. compact with the switch on keeps the full base (open-card / console-answer lines are not parked on compact)
+cs() { local root="$1" cwd="$2" sid="$3" addr="$4"; shift 4
+  printf '{"source":"compact","cwd":"%s","session_id":"%s"}' "$cwd" "$sid" \
+    | env HOME="$HOOK_HOME" TMPDIR="$HOOK_TMPDIR" CLAUDE_PLUGIN_ROOT="$root" FLEET_ADDRESS="$addr" "$@" node "$HOOKS_DIR/session-start.js" 2>/dev/null | ctx_of; }
+K1="$(cs "$REPO_ROOT" "$TEST_TMP/cwdA" sess-cmp "$MEMBER" AUTOPILOT_SLIM_PREFIX=1)"
+K0="$(cs "$REPO_ROOT" "$TEST_TMP/cwdA" sess-cmp "$MEMBER")"
+assert_eq "$K1" "$K0" "7. compact + switch on: SessionStart equals the switch-off compact output (nothing dropped)"
 finalize_test

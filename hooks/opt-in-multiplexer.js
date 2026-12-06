@@ -80,6 +80,14 @@ function matcherHits(matcher, toolName) {
   }
 }
 
+// post-tool-chain asks this first: with nothing enabled for this tool the multiplexer is not started at all.
+function hasEnabled(eventName, toolName) {
+  let userConfig = {};
+  try { userConfig = JSON.parse(fs.readFileSync(configPath(), 'utf8')); } catch (_e) { /* empty */ }
+  return (EVENT_TABLE[eventName] || []).some((reg) => isEnabled(reg.stem, userConfig, reg.defaultOn)
+    && matcherHits(reg.matcher, toolName));
+}
+
 function main() {
   const eventName = process.argv[2];
   if (!eventName || !EVENT_TABLE[eventName]) {
@@ -186,8 +194,12 @@ function main() {
   process.exit(0);
 }
 
-try {
-  main();
-} catch (_e) {
-  process.exit(0);
+module.exports = { hasEnabled };
+
+if (require.main === module) {
+  try {
+    main();
+  } catch (_e) {
+    process.exit(0);
+  }
 }

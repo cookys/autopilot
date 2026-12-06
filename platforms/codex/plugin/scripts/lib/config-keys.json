@@ -232,6 +232,30 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_PTC_DIR",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "hooks/post-tool-chain-lib.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_PTC_TIMEOUT_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "hooks/post-tool-chain-lib.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
       "name": "AUTOPILOT_PM_RESUME_TIMEOUT_S",
       "kind": "env",
       "audience": "internal",

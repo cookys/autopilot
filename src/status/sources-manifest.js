@@ -18,6 +18,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { configPath, readContextBudget } = require('../../scripts/lib/config-path');
+const { parseChainCommand } = require('../../scripts/lib/chain-command');
 
 const OFF = new Set(['off', 'false', '0', 'no']);
 
@@ -33,7 +34,16 @@ function buildSourcesManifest({ pluginRoot, env = process.env, autopilotHome, sc
   const hooksText = readText(path.join(pluginRoot, 'hooks', 'hooks.json')) || '';
   // BL-0186: $AUTOPILOT_CONFIG_FILE (in the passed env) names the operator config; else autopilotHome/config.json.
   const configFile = env && env.AUTOPILOT_CONFIG_FILE ? configPath({ env }) : (autopilotHome ? path.join(autopilotHome, 'config.json') : null);
-  const hookInstalled = (file) => hooksText.includes(`/hooks/${file}`) && exists(path.join(pluginRoot, 'hooks', file));
+  // a chain command (post-tool-chain.js / stop-aggregator.js) wires its members by stem, not by path
+  const chained = new Set();
+  try {
+    for (const groups of Object.values(JSON.parse(hooksText).hooks || {})) {
+      for (const h of groups.flatMap((g) => g.hooks || [])) {
+        for (const stem of parseChainCommand(h.command || '')?.members || []) chained.add(`${stem}.js`);
+      }
+    }
+  } catch (_error) { /* unreadable hooks.json: only literal paths count */ }
+  const hookInstalled = (file) => (hooksText.includes(`/hooks/${file}`) || chained.has(file)) && exists(path.join(pluginRoot, 'hooks', file));
   // A hook module's work can run inside ANOTHER hook process (mods P1W PERF: audit-log.js and advisory-relay.js host
   // awaiting-owner's handlers). The hosts are derived from the code: every hooks/*.js that `require('./<file>')`s it.
   const hostsOf = (file) => {

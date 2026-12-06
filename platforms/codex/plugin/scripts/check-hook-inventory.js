@@ -97,11 +97,12 @@ const MULTIPLEXER_EVENT_TABLE = {
 // Guard port (BL-0241): post-tool-chain.js runs several observers in one process. scripts/lib/chain-command.js is the
 // one parser (quotes, escapes, ordered members; an unparseable chain command is an error, never a default list).
 // MEMBERS has one source, hooks/post-tool-chain-lib.js, read as text (not require'd: it pulls in hooks/_shared).
-function chainMembersList(kind) {
+function chainMembersList(kind, parallel) {
   const libRel = kind === 'stop-aggregator' ? STOP_AGGREGATOR_LIB : POST_TOOL_CHAIN_LIB;
   const src = fs.readFileSync(path.join(REPO, libRel), 'utf8');
-  const lit = src.match(/const MEMBERS = \[([^\]]*)\]/);
-  if (!lit) throw new Error(`cannot find MEMBERS in ${libRel}`);
+  const name = parallel ? 'PARALLEL_MEMBERS' : 'MEMBERS';
+  const lit = src.match(new RegExp(`const ${name} = \\[([^\\]]*)\\]`));
+  if (!lit) throw new Error(`cannot find ${name} in ${libRel}`);
   return [...lit[1].matchAll(/'([A-Za-z0-9_-]+)'/g)].map((x) => x[1]);
 }
 
@@ -119,7 +120,7 @@ function stemsFromHookBlock(eventMap, problems) {
         try { chain = parseChainCommand(h.command || ''); } catch (e) { if (problems) problems.push(`${HOOKS_JSON}: ${event}: ${e.message}`); continue; }
         if (chain) {
           let defaults = [];
-          try { defaults = chainMembersList(chain.chain); } catch (e) { if (problems) problems.push(`${HOOKS_JSON}: ${event}: ${e.message}`); }
+          try { defaults = chainMembersList(chain.chain, chain.parallel); } catch (e) { if (problems) problems.push(`${HOOKS_JSON}: ${event}: ${e.message}`); }
           // Order: the members must appear in MEMBERS order (plan 2.5: the registration order within one event is preserved).
           const idx = chain.members.map((m) => defaults.indexOf(m));
           if (problems && idx.some((i, k) => i >= 0 && k > 0 && idx[k - 1] >= 0 && i < idx[k - 1])) {
@@ -128,7 +129,9 @@ function stemsFromHookBlock(eventMap, problems) {
           for (const stem of chain.members) {
             if (problems && !defaults.includes(stem)) problems.push(`${HOOKS_JSON}: ${event}: ${chain.chain || 'post-tool-chain'} member "${stem}" is not in the chain's MEMBERS`);
             note(stem, 'chain');
-            out.add(stem);
+            // The multiplexer is infrastructure: it is expanded to its table, never counted itself.
+            if (stem === 'opt-in-multiplexer') for (const s of (MULTIPLEXER_EVENT_TABLE[event] || [])) out.add(s);
+            else out.add(stem);
           }
           continue;
         }
@@ -186,7 +189,8 @@ function deriveInventory() {
   // opt-in but unwired would silently vanish from BOTH tiers (not in default-on
   // because it's opt-in; not actually wired) — fail closed rather than miscount.
   const unwired = optInList.filter((s) => !wired.has(s));
-  if (unwired.length) die(`opt-in-manifest.json lists hooks not wired in hooks.json: ${unwired.join(', ')}`, 2);
+  // an unreadable chain command hides its members: report that (below) rather than the stems it hid
+  if (unwired.length && !chainProblems.length) die(`opt-in-manifest.json lists hooks not wired in hooks.json: ${unwired.join(', ')}`, 2);
 
   // Default-on = wired minus the opt-in subset.
   const defaultOn = new Set([...wired].filter((s) => !optIn.has(s)));

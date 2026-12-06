@@ -328,7 +328,10 @@ function loadHookClasses(repoRoot = DEFAULT_REPO_ROOT) {
         }
         if (chain) {
           // guard port (BL-0241): the chain hosts exactly the stems its command names, in that order
-          for (const stem of chain.members) wired.push(stem);
+          for (const stem of chain.members) {
+            if (stem === 'opt-in-multiplexer') wired.push(...(MULTIPLEXER_EVENT_TABLE[eventName] || []));
+            else wired.push(stem);
+          }
           continue;
         }
         const match =/\/hooks\/([A-Za-z0-9._-]+)\.js(?:\s|$)/u.exec(unwrapHookCommand(hook.command || ''));

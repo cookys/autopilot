@@ -455,13 +455,13 @@ const real = (extra) => { // copy of the real plugin hooks + hooks.json, hooks.j
   return buildSourcesManifest({ pluginRoot: pl, env: {}, autopilotHome: tmp, scope: { project_key: 'k', root_run_id: null } }).sources;
 };
 const st = (m, k) => `${m[k].installed}/${m[k].enabled}`;
-const OWN = (c) => /\/hooks\/awaiting-owner\.js/.test(c); const HOST = (c) => /\/hooks\/(audit-log|advisory-relay)\.js/.test(c);
+const OWN = (c) => /\/hooks\/awaiting-owner\.js/.test(c); const HOST = (c) => /\/hooks\/(audit-log|advisory-relay)\.js|--parallel .* audit-log( |$)/.test(c);
 let rm = real(() => false); out('i_real_attention', st(rm, 'attention')); out('i_real_tasks', st(rm, 'tasks')); out('i_real_context', st(rm, 'context'));
 rm = real(HOST); out('i_no_hosts_attention', st(rm, 'attention'));
 rm = real(OWN); out('i_no_own_attention', st(rm, 'attention'));
 rm = real((c) => OWN(c) || HOST(c)); out('i_none_attention', st(rm, 'attention'));
 rm = real((c) => /\/hooks\/session-tasks\.js/.test(c)); out('i_no_tasks_wiring', st(rm, 'tasks'));
-rm = real((c) => /\/hooks\/context-budget\.js/.test(c)); out('i_no_context_wiring', st(rm, 'context'));
+rm = real((c) => /\/hooks\/context-budget\.js|--parallel .* context-budget( |$)/.test(c)); out('i_no_context_wiring', st(rm, 'context'));
 // a hook file that merely NAMES awaiting-owner (comment) is not a host
 fs.writeFileSync(path.join(plug, 'hooks', 'awaiting-owner.js'), ''); fs.writeFileSync(path.join(plug, 'hooks', 'chatty.js'), '// see awaiting-owner.js\n');
 fs.writeFileSync(path.join(plug, 'hooks', 'hooks.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [{ command: 'node ${CLAUDE_PLUGIN_ROOT}/hooks/chatty.js' }] }] } }));

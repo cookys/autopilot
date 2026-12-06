@@ -233,13 +233,15 @@ test('large: several MB of matching and unterminated input completes within hook
 });
 
 test('wiring: default-on Bash hook is registered exactly once and retained in profiles', () => {
+  const { parseChainCommand } = require('../scripts/lib/chain-command.js');
   const manifest = require('./hooks.json');
-  const entries = Object.entries(manifest.hooks).flatMap(([event, groups]) =>
-    groups.flatMap(group => group.hooks.filter(h => h.command.includes('/secret-output-redact.js'))
-      .map(h => ({ event, matcher: group.matcher, ...h }))));
+  const entries = Object.entries(manifest.hooks).flatMap(([event, groups]) => groups.flatMap(group => group.hooks
+    .filter(h => h.command.includes('/secret-output-redact.js') || (parseChainCommand(h.command)?.members || []).includes('secret-output-redact'))
+    .map(h => ({ event, matcher: group.matcher, ...h }))));
   assert.equal(entries.length, 1);
   assert.equal(entries[0].event, 'PostToolUse');
-  assert.equal(entries[0].matcher, 'Bash');
+  // the registration is the `.*` chain; the hook's own matcher lives in the chain's table
+  assert.equal(require('./post-tool-chain-lib.js').PARALLEL_SPEC['secret-output-redact'].matcher, 'Bash');
   assert.ok(!require('./opt-in-manifest.json').opt_in.includes('secret-output-redact'));
   assert.equal(require('../profiles/hook-classes.json').hooks.find(h => h.stem === 'secret-output-redact')?.class, 'invariant_effect');
 });

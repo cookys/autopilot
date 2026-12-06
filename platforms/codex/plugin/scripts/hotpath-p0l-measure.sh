@@ -69,7 +69,7 @@ const round = (x) => Math.round(x * 1000) / 1000;
 const targets = [
   { event: 'Stop', rel: 'hooks/opt-in-multiplexer.js Stop' },
   { event: 'PreToolUse', rel: 'hooks/opt-in-multiplexer.js PreToolUse' },
-  { event: 'PostToolUse', rel: 'hooks/post-tool-chain.js intent-capture audit-log log-error' },
+  { event: 'PostToolUse', rel: 'hooks/post-tool-chain.js --parallel intent-capture audit-log log-error' },
   { event: 'UserPromptSubmit', rel: 'hooks/past-reference-recall.js' },
 ];
 const work = path.join(sb, 'work'); fs.mkdirSync(work, { recursive: true });

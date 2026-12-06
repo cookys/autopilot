@@ -75,10 +75,14 @@ function parseChainCommand(cmd) {
   if (script !== 'post-tool-chain.js' && script !== 'stop-aggregator.js') return null;
   const name = script.replace(/\.js$/, '');
   if (unsafe) throw new Error(`${name} command uses shell syntax this parser does not interpret: ${cmd}`);
-  const members = tokens.slice(at + 1);
+  let members = tokens.slice(at + 1);
+  // `post-tool-chain.js --parallel <stem>...`: same chain, members run in parallel from PARALLEL_MEMBERS.
+  const parallel = name === 'post-tool-chain' && members[0] === '--parallel';
+  if (parallel) members = members.slice(1);
   if (members.length === 0) throw new Error(`${name} command names no members (a registration must list them): ${cmd}`);
   for (const m of members) if (!STEM.test(m)) throw new Error(`${name} member token "${m}" is not a hook stem: ${cmd}`);
   // post-tool-chain keeps its original shape; the Stop aggregator (M0) is told apart by `chain`.
+  if (parallel) return { members, parallel: true };
   return name === 'post-tool-chain' ? { members } : { members, chain: name };
 }
 

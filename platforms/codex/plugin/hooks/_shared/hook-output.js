@@ -162,7 +162,7 @@ function readMap(file) {
 
 function writeMap(file, map) {
   const dir = path.dirname(file);
-  const tmp = path.join(dir, `.${path.basename(file)}.${process.pid}.tmp`);
+  const tmp = path.join(dir, `.${path.basename(file)}.${process.pid}.${require('worker_threads').threadId}.tmp`);
   fs.writeFileSync(tmp, JSON.stringify(map), { mode: 0o600 });
   fs.chmodSync(tmp, 0o600);
   fs.renameSync(tmp, file);

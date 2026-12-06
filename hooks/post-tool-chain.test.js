@@ -380,8 +380,8 @@ process.exit(runChain({ stdin: '', members: ['a', 'hang', 'never'], load: (s) =>
     assert.ok(!got.includes('SHOULD-NOT-RUN'));
     assert.deepStrictEqual(fs.readdirSync(dir).sort(), before, 'no temp files left in the working dir');
     assert.ok(!fs.existsSync(`/proc/${c.pid}`), 'no orphan process');
-    // the chain starts no child processes of its own: nothing could have been orphaned
-    assert.ok(!/child_process/.test(fs.readFileSync(LIB, 'utf8')), 'post-tool-chain-lib.js spawns nothing');
+    // the sequential chain starts no child processes of its own: nothing could have been orphaned
+    assert.ok(!/spawn|exec/.test(runChain.toString()), 'runChain spawns nothing');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -412,34 +412,180 @@ test('CLI: unknown member names fail open (exit 0, one stderr line) and run noth
 });
 
 // --- wiring tripwires ---
-// Phase 2 wiring (depth-0 ruling (a)): the chain is registered with argv intent-capture audit-log log-error; reload-watch and
-// failure-escalation stay separate registrations. The registered chain members must be a subsequence of MEMBERS.
-const REGISTERED_CHAIN = ['intent-capture', 'audit-log', 'log-error'];
-function starCommands(hooksJson) {
-  return hooksJson.hooks.PostToolUse.find((m) => m.matcher === '.*').hooks.map((h) => h.command);
-}
-function wiringOk(chainMembers, hooksJson) {
-  const cmds = starCommands(hooksJson);
-  const chain = cmds.filter((c) => /post-tool-chain\.js/.test(c));
-  if (chain.length !== 1) return false;
-  const argv = chain[0].replace(/^.*post-tool-chain\.js/, '').trim().split(/\s+/).filter(Boolean);
-  if (JSON.stringify(argv) !== JSON.stringify(chainMembers)) return false;
-  // no chained member is also registered directly in the same event
-  return !cmds.some((c) => chainMembers.some((m) => new RegExp(`hooks/${m}\\.js`).test(c)));
+// One `.*` PostToolUse registration runs every Bash/Edit-path hook; none of them is also registered directly.
+function wiringOk(members, hooksJson) {
+  const cmds = hooksJson.hooks.PostToolUse.flatMap((m) => m.hooks.map((h) => h.command));
+  const star = hooksJson.hooks.PostToolUse.filter((m) => m.matcher === '.*').flatMap((m) => m.hooks.map((h) => h.command));
+  if (star.length !== 1) return false;
+  const argv = star[0].replace(/^.*post-tool-chain\.js/, '').trim().split(/\s+/).filter(Boolean);
+  if (JSON.stringify(argv) !== JSON.stringify(['--parallel', ...members])) return false;
+  return !cmds.some((c) => members.some((m) => new RegExp(`hooks/${m}\\.js`).test(c)));
 }
 
-test('Phase 2: hooks.json registers the chain for intent-capture, audit-log, log-error and nothing else chained', () => {
+test('hooks.json registers one parallel chain for every PARALLEL_MEMBERS hook', () => {
   const hooksJson = JSON.parse(fs.readFileSync(path.join(HOOKS, 'hooks.json'), 'utf8'));
-  assert.ok(wiringOk(REGISTERED_CHAIN, hooksJson));
-  for (const m of REGISTERED_CHAIN) assert.ok(MEMBERS.includes(m), `${m} is a chain member`);
-  const cmds = starCommands(hooksJson);
-  assert.ok(cmds.some((c) => /hooks\/reload-watch\.js/.test(c)), 'reload-watch stays a separate registration');
-  assert.ok(cmds.some((c) => /hooks\/failure-escalation\.js/.test(c)), 'failure-escalation stays a separate registration');
-  assert.ok(cmds.some((c) => /hooks\/subagent-refill\.js/.test(c)), 'subagent-refill stays a separate registration');
-  assert.equal(cmds.length, 6, 'PostToolUse `.*` spawns six processes');
+  const members = require(LIB).PARALLEL_MEMBERS;
+  assert.ok(wiringOk(members, hooksJson));
+  for (const m of MEMBERS) assert.ok(members.includes(m) || m === 'intent-capture', `${m} is still wired`);
   // negative controls: dropping a member, or registering one directly as well, is detected
-  assert.ok(!wiringOk(REGISTERED_CHAIN.slice(1), hooksJson));
+  assert.ok(!wiringOk(members.slice(1), hooksJson));
   const dup = JSON.parse(JSON.stringify(hooksJson));
   dup.hooks.PostToolUse[0].hooks.push({ type: 'command', command: 'node ${CLAUDE_PLUGIN_ROOT}/hooks/log-error.js' });
-  assert.ok(!wiringOk(REGISTERED_CHAIN, dup));
+  assert.ok(!wiringOk(members, dup));
+});
+
+// --- parallel mode: one process per tool call, each hook in its own worker (the hooks.json registration) ---
+const { PARALLEL_MEMBERS, PARALLEL_SPEC } = require(LIB);
+
+const parTmp = (p) => fs.mkdtempSync(path.join(os.tmpdir(), p));
+function parEnv(extra = {}) {
+  const d = parTmp('ptc-par-');
+  for (const k of ['home', 'tmp', 'state', 'config', 'run', 'work']) fs.mkdirSync(path.join(d, k), { mode: 0o700 });
+  return {
+    work: path.join(d, 'work'),
+    env: {
+      PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, LANG: 'C', HOME: path.join(d, 'home'), TMPDIR: path.join(d, 'tmp'),
+      XDG_STATE_HOME: path.join(d, 'state'), XDG_CONFIG_HOME: path.join(d, 'config'), XDG_RUNTIME_DIR: path.join(d, 'run'),
+      AUTOPILOT_GUARD_STATS: 'off', AUTOPILOT_TEST_RUN_GUARD: '1', ...extra,
+    },
+  };
+}
+// The old configuration: one process per registration whose matcher hits the tool (three observers shared one).
+const hit = (stem, tool) => new RegExp(`^(?:${PARALLEL_SPEC[stem].matcher})$`).test(tool);
+const OBSERVERS = ['intent-capture', 'audit-log', 'log-error'];
+function runOld(dir, members, input, env, killMs = 20000) {
+  const tool = JSON.parse(input).tool_name;
+  const units = [];
+  const obs = members.filter((s) => OBSERVERS.includes(s));
+  if (obs.length) units.push({ stem: obs[0], argv: [path.join(HOOKS, 'post-tool-chain.js'), ...obs] });
+  for (const s of members) {
+    if (OBSERVERS.includes(s) || !hit(s, tool)) continue;
+    units.push({ stem: s, argv: [path.join(dir, `${s}.js`), ...PARALLEL_SPEC[s].args] });
+  }
+  return units.map(({ stem, argv }) => {
+    const r = spawnSync(process.execPath, argv, { input, env, cwd: env.PTC_CWD, encoding: 'utf8', timeout: killMs, killSignal: 'SIGKILL' });
+    const timedOut = r.status === null;
+    return { stem, code: timedOut ? 0 : r.status, out: timedOut ? '' : r.stdout, err: r.stderr };
+  });
+}
+function runNew(members, input, env, script = path.join(HOOKS, 'post-tool-chain.js')) {
+  return spawnSync(process.execPath, [script, '--parallel', ...members], { input, env, cwd: env.PTC_CWD, encoding: 'utf8', timeout: 20000, killSignal: 'SIGKILL' });
+}
+// What the host would take from a set of per-hook results.
+function effects(results) {
+  const e = { context: [], updated: [], blocked: [] };
+  for (const r of results) {
+    if (r.code === 2) e.blocked.push(r.err.trim());
+    if (r.code !== 0 || !r.out.trim()) continue;
+    let o; try { o = JSON.parse(r.out); } catch { continue; }
+    const h = o.hookSpecificOutput || {};
+    if (h.additionalContext) e.context.push(h.additionalContext);
+    if (h.updatedToolOutput) e.updated.push(h.updatedToolOutput);
+    if (o.decision === 'block') e.blocked.push(String(o.reason || '').trim());
+  }
+  return { context: e.context.join('\n'), updated: e.updated, blocked: e.blocked.join('\n') };
+}
+const chainEffects = (r) => effects([{ code: r.status, out: r.stdout, err: r.stderr }]);
+
+test('parallel: real hooks, old per-hook registrations and the chain give the same context, rewritten output, block and exit', () => {
+  const payload = (tool, i) => ({
+    session_id: 'ptc-par-1', hook_event_name: 'PostToolUse', tool_name: tool, tool_use_id: `t${i}`,
+    tool_input: tool === 'Bash' ? { command: 'false' } : { file_path: '/nonexistent/a.txt', old_string: 'a', new_string: 'b' },
+    tool_response: tool === 'Bash' ? { stdout: `contact someone${'@'}fixture.test`, stderr: 'boom', exit_code: 1, interrupted: false } : { success: true },
+    ...(tool === 'Bash' ? { exit_code: 1 } : {}),
+  });
+  const knobs = { AUTOPILOT_ADVISORY_BRIDGE_SUGGEST_COMPACT: 'inject', COMPACT_THRESHOLD: '2' };
+  const old = parEnv(knobs); const neu = parEnv(knobs);
+  let sawContext = false; let sawUpdate = false;
+  ['Bash', 'Bash', 'Bash', 'Edit', 'Edit', 'mcp__fleet__send'].forEach((tool, i) => {
+    const input = JSON.stringify({ ...payload(tool, i), cwd: '/' });
+    const a = runOld(HOOKS, PARALLEL_MEMBERS.filter((s) => s !== 'opt-in-multiplexer'), input, old.env);
+    const b = runNew(PARALLEL_MEMBERS, input, neu.env);
+    assert.strictEqual(b.status, Math.max(...a.map((r) => r.code)), `${tool}#${i} exit: ${b.stderr}`);
+    assert.deepStrictEqual(chainEffects(b), effects(a), `${tool}#${i}`);
+    assert.doesNotMatch(b.stderr, /timed out|Error:/, `${tool}#${i}`);
+    sawContext = sawContext || !!chainEffects(b).context;
+    sawUpdate = sawUpdate || chainEffects(b).updated.length > 0;
+  });
+  assert.ok(sawContext && sawUpdate, `the corpus exercises context (${sawContext}) and output rewrite (${sawUpdate})`);
+});
+
+const ctxScript = (text) => `process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:'PostToolUse',additionalContext:${JSON.stringify(text)}}}));`;
+function fakeDir(scripts) {
+  const d = parTmp('ptc-fake-');
+  for (const [stem, body] of Object.entries(scripts)) fs.writeFileSync(path.join(d, `${stem}.js`), `const fs=require('fs');\n${body}\n`);
+  return d;
+}
+const FAKES = {
+  'reload-watch': `const p=JSON.parse(fs.readFileSync(0,'utf8'));${ctxScript('first').replace('"first"', '"first "+p.tool_name')}process.exit(0);`,
+  'failure-escalation': 'process.stdout.write("half");throw new Error("kaput");',
+  'context-budget': 'process.stdout.write("never");for(;;);',
+  'subagent-refill': 'setInterval(()=>{},1000);',
+  'no-op-rerun-guard': 'fs.writeSync(2,"BLOCKED: no\\n");process.exit(2);',
+  'lease-progress-emit': `process.on('exit',()=>{});if(require.main===module){${ctxScript('last')}}`,
+};
+const BASH = JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: {}, session_id: 's' });
+
+function fakeRun(scripts, script) {
+  const dir = fakeDir(scripts);
+  const { env } = parEnv({ AUTOPILOT_PTC_DIR: dir, AUTOPILOT_PTC_TIMEOUT_MS: '1500' });
+  const members = PARALLEL_MEMBERS.filter((s) => s in scripts);
+  return { old: runOld(dir, members, BASH, env, 1500), neu: runNew(members, BASH, env, script) };
+}
+function assertSame({ old, neu }) {
+  assert.strictEqual(neu.signal, null, 'the chain ends by itself');
+  assert.deepStrictEqual(chainEffects(neu), effects(old));
+}
+
+test('parallel: a throwing member and hung members (busy loop, pending timer) do not affect the others', () => {
+  const { 'no-op-rerun-guard': _drop, ...rest } = FAKES;
+  const r = fakeRun(rest);
+  assertSame(r);
+  assert.strictEqual(r.neu.status, 0);
+  assert.strictEqual(chainEffects(r.neu).context, 'first Bash\nlast');
+  assert.match(r.neu.stderr, /kaput/);
+  assert.match(r.neu.stderr, /context-budget timed out/);
+  assert.doesNotMatch(r.neu.stdout, /never|half/);
+});
+
+test('parallel: exit 2 alone stays exit 2 with that stderr; beside JSON output it becomes decision:block and nothing is lost', () => {
+  const alone = fakeRun({ 'no-op-rerun-guard': FAKES['no-op-rerun-guard'], 'failure-escalation': 'process.stderr.write("noise\\n");' });
+  assert.strictEqual(alone.neu.status, 2);
+  assert.strictEqual(alone.neu.stderr, 'BLOCKED: no\n');
+  assert.strictEqual(alone.neu.stdout, '');
+  const mixed = fakeRun(FAKES);
+  assertSame(mixed);
+  assert.strictEqual(mixed.neu.status, 0);
+  assert.strictEqual(chainEffects(mixed.neu).blocked, 'BLOCKED: no');
+  assert.strictEqual(chainEffects(mixed.neu).context, 'first Bash\nlast');
+});
+
+test('parallel: negative controls, a chain without the time cap or without context merging is caught', () => {
+  const mutant = (from, to) => {
+    const d = parTmp('ptc-mut-');
+    const src = fs.readFileSync(path.join(HOOKS, 'post-tool-chain-lib.js'), 'utf8');
+    assert.ok(src.includes(from), `anchor: ${from}`);
+    fs.writeFileSync(path.join(d, 'post-tool-chain-lib.js'), src.replace(from, to));
+    fs.copyFileSync(path.join(HOOKS, 'post-tool-chain.js'), path.join(d, 'post-tool-chain.js'));
+    fs.symlinkSync(path.join(HOOKS, '_shared'), path.join(d, '_shared'));
+    return path.join(d, 'post-tool-chain.js');
+  };
+  const noCap = mutant('timer = setTimeout(() => {\n            if (retired) return;', 'timer = setTimeout(() => {\n            return;');
+  assert.throws(() => assertSame(fakeRun({ 'reload-watch': FAKES['reload-watch'], 'context-budget': FAKES['context-budget'] }, noCap)));
+  // the executor must continue after a stuck member: without the relaunch the later member is lost
+  const noResume = mutant('worker.unref();\n            launch(first + current + 1);', 'worker.unref();\n            resolve();');
+  assert.throws(() => assertSame(fakeRun({ 'context-budget': FAKES['context-budget'], 'lease-progress-emit': FAKES['lease-progress-emit'] }, noResume)));
+  const noMerge = mutant("join(merged[key], hookKey, hookValue)", 'void 0');
+  assert.throws(() => assertSame(fakeRun({ 'reload-watch': FAKES['reload-watch'], 'lease-progress-emit': FAKES['lease-progress-emit'] }, noMerge)));
+});
+
+test('parallel: when both rewrite the Bash output, truncation and redaction both survive', () => {
+  const { mergeResults } = require(LIB);
+  const mail = `someone${'@'}fixture.test`;
+  const res = (stem, stdout) => ({ stem, code: 0, err: Buffer.alloc(0), out: Buffer.from(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', updatedToolOutput: { stdout, stderr: '' } } })) });
+  for (const order of [[0, 1], [1, 0]]) {
+    const both = [res('secret-output-redact', 'long [masked]'), res('pm-output-cap', `cut ${mail}`)];
+    const got = JSON.parse(mergeResults(order.map((i) => both[i])).out).hookSpecificOutput.updatedToolOutput.stdout;
+    assert.ok(got.startsWith('cut ') && !got.includes(mail), got);
+  }
 });

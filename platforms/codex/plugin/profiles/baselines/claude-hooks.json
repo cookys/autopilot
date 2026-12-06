@@ -25,6 +25,17 @@
     ],
     "SessionStart": [
       {
+        "matcher": "resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-fleet-task.js",
+            "timeout": 30,
+            "onFailure": "continue"
+          }
+        ]
+      },
+      {
         "matcher": "startup|resume|clear|compact",
         "hooks": [
           {
@@ -54,6 +65,17 @@
       }
     ],
     "SessionEnd": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-fleet-task.js",
+            "timeout": 30,
+            "onFailure": "continue"
+          }
+        ]
+      },
       {
         "matcher": "",
         "hooks": [

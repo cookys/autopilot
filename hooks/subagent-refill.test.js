@@ -25,7 +25,7 @@ function sandbox() {
   const stub = path.join(root, 'fleet');
   fs.writeFileSync(stub, `#!/bin/bash
 printf '%s\\n' "$*" >> ${JSON.stringify(argvLog)}
-if [ "$1" = "patrol" ]; then
+if [ "$1" = "patrol" ] || [ "$1" = "child" ]; then
   if [ -n "\${FLOOR_JSON:-}" ] && [ -f "\$FLOOR_JSON" ]; then cat "\$FLOOR_JSON"; fi
   exit "\${FLOOR_RC:-0}"
 fi
@@ -106,7 +106,7 @@ test('deficit: Stop names the task once; SubagentStop stdout stays empty; floor-
   assert.equal(wrote.status, 0);
   assert.equal(wrote.stdout, '');
   const args = fs.readFileSync(sb.argvLog, 'utf8');
-  assert.match(args, new RegExp(`patrol floor-event child-stop --seat ${ADDRESS} --session sess-1 --child child-1 --status ok --at \\d+`));
+  assert.match(args, new RegExp(`child end --seat ${ADDRESS} --session sess-1 --child child-1 --source in_process --engine claude --status ok --ended-at \\d+`));
   const pending = JSON.parse(fs.readFileSync(pendingFile(sb, 'sess-1'), 'utf8'));
   assert.equal(pending.task_id, TASK);
   assert.equal(pending.deficit, 1);
@@ -248,8 +248,19 @@ test('SubagentStart consumes a fresh delivered record and records child-start', 
   assert.equal(r.status, 0);
   assert.equal(r.stdout, '');
   const args = fs.readFileSync(sb.argvLog, 'utf8');
-  assert.match(args, new RegExp(`patrol floor-event child-start --seat ${ADDRESS} --session sess-9 --child child-9 --task ${TASK} --at-ms [0-9]+`));
+  assert.match(args, new RegExp(`child start --seat ${ADDRESS} --session sess-9 --child child-9 --task ${TASK} --source in_process --engine claude --started-at [0-9]+`));
   assert.equal(fs.existsSync(path.join(dir, 'delivered.json')), false);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('no retired floor-event verb is ever called', () => {
+  const sb = sandbox();
+  writeDelivered(sb, 'sess-13', { task_id: TASK, at_ms: Date.now() });
+  run(sb, { hook_event_name: 'SubagentStart', session_id: 'sess-13', agent_id: 'child-13' });
+  run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-13', agent_id: 'child-13' });
+  const args = fs.readFileSync(sb.argvLog, 'utf8');
+  assert.doesNotMatch(args, /floor-event/);
+  assert.match(args, /^child end /m);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
@@ -569,8 +580,8 @@ test('plain brief: PreToolUse queues Fleet-Task; start and stop both report', ()
   assert.equal(stop.status, 0);
   assert.equal(stop.stdout, '');
   const args = fs.readFileSync(sb.argvLog, 'utf8');
-  assert.match(args, new RegExp(`patrol floor-event child-start --seat ${ADDRESS} --session sess-brief --child child-brief --task ${BRIEF_TASK} --at-ms [0-9]+`));
-  assert.match(args, new RegExp(`patrol floor-event child-stop --seat ${ADDRESS} --session sess-brief --child child-brief --status ok --at \\d+`));
+  assert.match(args, new RegExp(`child start --seat ${ADDRESS} --session sess-brief --child child-brief --task ${BRIEF_TASK} --source in_process --engine claude --started-at [0-9]+`));
+  assert.match(args, new RegExp(`child end --seat ${ADDRESS} --session sess-brief --child child-brief --source in_process --engine claude --status ok --ended-at \\d+`));
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 

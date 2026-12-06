@@ -66,3 +66,18 @@ test('--fast exits 5 when measured wall exceeds --fast-budget-seconds even thoug
     assert.match(r.stdout, /slow-ok/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// A wedged git (index.lock holder, stalled disk) once held a gate for 15309 s: every git call is bounded.
+test('a hung git is killed at AFFECTED_SUITES_GIT_TIMEOUT_SECS and the gate exits non-zero; with the cap off it hangs (negative control)', { timeout: 60000 }, () => {
+  const dir = makeRepo({ 'hooks/tests/a.test.sh': suite('echo a') });
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'hung-git-'));
+  fs.writeFileSync(path.join(bin, 'git'), '#!/bin/sh\nexec sleep 60\n', { mode: 0o755 });
+  const env = { PATH: `${bin}:${process.env.PATH}`, AUTOPILOT_TEST_DURATIONS_FILE: path.join(dir, 'd.tsv') };
+  const t0 = Date.now();
+  const capped = run(dir, ['--base', 'HEAD', '--run'], { ...env, AFFECTED_SUITES_GIT_TIMEOUT_SECS: '2' });
+  assert.notStrictEqual(capped.status, 0, capped.stdout + capped.stderr);
+  assert.ok(capped.status !== null && !capped.error, 'capped run must exit by itself');
+  assert.ok(Date.now() - t0 < 30000, 'capped run returned promptly');
+  const off = spawnSync('node', [SEL, '--root', dir, '--base', 'HEAD', '--run'], { encoding: 'utf8', timeout: 6000, env: { ...process.env, HOME, ...env, AFFECTED_SUITES_GIT_TIMEOUT_SECS: '0' } });
+  assert.strictEqual(off.error && off.error.code, 'ETIMEDOUT', 'without the cap the run is still hung when the outer 6 s timer fires');
+});

@@ -356,8 +356,15 @@ const extOf = (p) => { const m = /\.([A-Za-z0-9]+)$/.exec(p); return m ? m[1] : 
 const isCode = (p) => CODE_EXT.has(extOf(p));
 const base = (p) => p.slice(p.lastIndexOf('/') + 1);
 
+// Every git call is bounded: a stalled git (index.lock holder, wedged disk) once held a gate for 15309 s. Default 600 s;
+// AFFECTED_SUITES_GIT_TIMEOUT_SECS overrides it, 0 = unbounded. Expiry throws (ETIMEDOUT) like any git failure.
+function gitTimeoutMs() {
+  const n = Number(process.env.AFFECTED_SUITES_GIT_TIMEOUT_SECS);
+  if (process.env.AFFECTED_SUITES_GIT_TIMEOUT_SECS === undefined || !Number.isFinite(n) || n < 0) return 600000;
+  return n * 1000; // 0 = no timeout (execFileSync treats 0 as none)
+}
 function git(root, args, input) {
-  return execFileSync('git', args, { cwd: root, input, maxBuffer: 1 << 30, stdio: ['pipe', 'pipe', 'pipe'] });
+  return execFileSync('git', args, { cwd: root, input, maxBuffer: 1 << 30, stdio: ['pipe', 'pipe', 'pipe'], timeout: gitTimeoutMs(), killSignal: 'SIGKILL' });
 }
 
 // A tree = {files: [paths], read(path) -> string|null}
@@ -1314,14 +1321,18 @@ function runEntry(root, rel, timeoutSecs, group, opts) {
     };
     child.stdout.on('data', take('out'));
     child.stderr.on('data', take('err'));
-    let timedOut = false, killTimer = null, termTimer = null, graceTimer = null, done = false;
+    let timedOut = false, killTimer = null, termTimer = null, graceTimer = null, hardTimer = null, done = false;
     const grouped = group || timeoutSecs != null;
     if (grouped) ACTIVE.add(child.pid);
     if (timeoutSecs != null) {
       termTimer = setTimeout(() => {
         timedOut = true;
         killGroup(child.pid, 'SIGTERM');
-        killTimer = setTimeout(() => killGroup(child.pid, 'SIGKILL'), 5000);
+        killTimer = setTimeout(() => {
+          killGroup(child.pid, 'SIGKILL');
+          // Backstop: a child that never reports exit after SIGKILL (uninterruptible I/O) must not hold the gate; give up on it.
+          hardTimer = setTimeout(() => finish(null), groupWaitMs());
+        }, 5000);
       }, timeoutSecs * 1000);
     }
     const finish = (code) => {
@@ -1330,6 +1341,7 @@ function runEntry(root, rel, timeoutSecs, group, opts) {
       clearTimeout(termTimer);
       clearTimeout(killTimer);
       clearTimeout(graceTimer);
+      clearTimeout(hardTimer);
       const pid = child.pid;
       if (pid && grouped) killGroup(pid, 'SIGKILL');
       const settle = (lingering) => {
@@ -1633,7 +1645,7 @@ async function runPool(root, doc, alwaysRun, jobs, entryTimeout, fast) {
     if (fast && FAST_WORKTREE.has(rel)) {
       wt = path.join(env.TMPDIR, 'wt');
       try {
-        execFileSync('git', ['worktree', 'add', '--detach', wt, 'HEAD'], { cwd: root, stdio: 'pipe' });
+        execFileSync('git', ['worktree', 'add', '--detach', wt, 'HEAD'], { cwd: root, stdio: 'pipe', timeout: gitTimeoutMs(), killSignal: 'SIGKILL' });
         FAST_WTS.push({ root, wt });
         cwd = wt;
       } catch (e) {
@@ -1823,7 +1835,7 @@ async function attribute(root, baseSha, results, entryTimeout) {
   try {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'affected-suites-base-'));
     wt = path.join(tmp, 'base');
-    execFileSync('git', ['worktree', 'add', '--detach', wt, baseSha], { cwd: root, stdio: 'pipe' });
+    execFileSync('git', ['worktree', 'add', '--detach', wt, baseSha], { cwd: root, stdio: 'pipe', timeout: gitTimeoutMs(), killSignal: 'SIGKILL' });
     for (const r of failing) {
       if (!fs.existsSync(path.join(wt, r.path))) { groups.new.push(r.path); continue; } // absent at base: cannot be preexisting
       const cap = capFor(loadRunHist(root), r.path, entryTimeout);

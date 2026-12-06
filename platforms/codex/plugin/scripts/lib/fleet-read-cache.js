@@ -27,8 +27,13 @@ function cacheDir(env) {
   return path.join(base, 'fleet-read-cache');
 }
 
-function keyOf(argv, bin, env) {
-  const ident = [bin, String(env.FLEET_ADDRESS || ''), String(process.getuid ? process.getuid() : ''), argv.join('\u0000')].join('\u0001');
+// Caller-dependent reads: `--mine` is the seat this shell runs under and `pm ...` answers for the calling seat.
+// Seats of one account share a uid and the hook env usually has no FLEET_ADDRESS, so these are cached only
+// under an explicit caller scope (the hook's session id); without one they are plain reads.
+function callerDependent(argv) { return argv.includes('--mine') || argv[0] === 'pm'; }
+
+function keyOf(argv, bin, env, scope) {
+  const ident = [bin, String(env.FLEET_ADDRESS || ''), String(process.getuid ? process.getuid() : ''), String(scope || ''), argv.join('\u0000')].join('\u0001');
   return crypto.createHash('sha256').update(ident).digest('hex');
 }
 
@@ -83,7 +88,7 @@ function cachedFleetRead(argv, opts = {}) {
   const fail = (why, extra = {}) => ({ ok: false, stdout: '', stderr: '', status: null, fromCache: false, ageMs: null, why, ...extra });
   // AUTOPILOT_FLEET_READ_CACHE=0: plain read every time (rollback switch; also what test fixtures that
   // rewrite their fake fleet between runs use).
-  if (env.AUTOPILOT_FLEET_READ_CACHE === '0') {
+  if (env.AUTOPILOT_FLEET_READ_CACHE === '0' || (callerDependent(argv) && !opts.scope)) {
     const r = spawnOnce(bin, argv, timeoutMs, maxBuffer, env, okStatuses);
     return { ...r, fromCache: false, ageMs: 0 };
   }
@@ -91,7 +96,7 @@ function cachedFleetRead(argv, opts = {}) {
   try {
     dir = cacheDir(env);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const key = keyOf(argv, bin, env);
+    const key = keyOf(argv, bin, env, opts.scope);
     file = path.join(dir, `${key}.json`);
     lock = `${file}.lock`;
   } catch {
@@ -130,4 +135,4 @@ function cachedFleetRead(argv, opts = {}) {
   }
 }
 
-module.exports = { cachedFleetRead, clampTtl, cacheDir, TTL_DEFAULT_MS, TTL_MIN_MS, TTL_MAX_MS };
+module.exports = { cachedFleetRead, callerDependent, clampTtl, cacheDir, TTL_DEFAULT_MS, TTL_MIN_MS, TTL_MAX_MS };

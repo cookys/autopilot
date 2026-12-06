@@ -285,7 +285,7 @@ hooks/tests/autopilot-engine.test.sh|validPayload JS literal, widened and assert
 hooks/tests/contract-parity.test.sh|direct validateReviewLoopConfig caller on live resolver output
 hooks/tests/fixtures/pre-consult-discuss-resolve-review-loop.sh|frozen pre-D6 resolver copy (printf literal)
 hooks/tests/fixtures/pre-d7-resolve-review-loop.sh|frozen pre-D7 resolver copy (printf literal)
-hooks/tests/hetero-review-loop.test.sh|matches the JSON-literal extractor, roster built via live resolver
+hooks/tests/lib/hetero-review-loop-prelude.sh|shared prelude of the hetero-review-loop part suites: matches the JSON-literal extractor, roster built via live resolver
 hooks/tests/pace-default-dispatch.test.sh|reviewer-retreat fixture only; partial resolver output is not a complete roster or validateReviewLoopConfig input
 hooks/tests/resolve-review-loop-a.test.sh|resolver shard, quoted "reviewer_engine" literals
 hooks/tests/resolve-review-loop-b.test.sh|resolver shard, quoted "reviewer_engine" literals and EXPECTED_KEYS

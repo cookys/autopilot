@@ -854,10 +854,14 @@ function recordAgentDispatchUsage(input, toolInput, prompt, effectiveModel, rout
 // its final report. Advisory only: never denies, never rewrites the prompt.
 const REPORT_CAP_PRESENT_RE = /(final report|最終回報|最後回報)[^\n]{0,60}1200\s*(chars?|characters|字元|字)/i;
 
-function checkReportCapRule(prompt, advisories) {
+// PM seat: the same Report-cap line is said once per session (hooks/_shared/hook-output.js dedupe); other seats unchanged.
+function checkReportCapRule(prompt, advisories, payload) {
   if (!hasBriefLane(prompt)) return;
   if (REPORT_CAP_PRESENT_RE.test(prompt)) return;
-  advisories.push(`dispatch-model-guard: ADVISORY: ${REPORT_CAP_RULE}`);
+  const line = `dispatch-model-guard: ADVISORY: ${REPORT_CAP_RULE}`;
+  let shown = line;
+  try { shown = require('./_shared/hook-output.js').dedupe(payload, 'dispatch-model-guard:report-cap', line); } catch { /* fail-open */ }
+  if (shown) advisories.push(shown);
 }
 
 function checkBriefSizeUsedByStages(config, prompt, advisories) {
@@ -969,7 +973,7 @@ try {
     checkReadonlyRoleShadow(toolInput, promptAbsent);
     checkOverloadedClaudeMechanical(toolInput, promptAbsent, advisories);
     checkBriefSizeUsedByStages(config, promptAbsent, advisories);
-    checkReportCapRule(promptAbsent, advisories);
+    checkReportCapRule(promptAbsent, advisories, input);
     applyCpRoute(promptAbsent, 'sonnet', advisories, config.mode);
     flushDenials();
     // One advisory line for the default; it rides the same stderr + additionalContext
@@ -1046,7 +1050,7 @@ try {
 
   // Size / Used-by / Stages check for autopilot briefs (Lane: present).
   checkBriefSizeUsedByStages(config, promptRaw, advisories);
-  checkReportCapRule(promptRaw, advisories);
+  checkReportCapRule(promptRaw, advisories, input);
 
   // Model-Reason gate (2026-11): opus/fable must be justified per dispatch and are
   // counted. The non-empty "Model-Reason: <why>" line within the brief's first 8 lines

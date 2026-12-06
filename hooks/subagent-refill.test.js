@@ -531,7 +531,7 @@ test('fill block: SubagentStart reports child-start once per listed task', () =>
   run(sb, { hook_event_name: 'Stop', session_id: 'sf3' });
   fs.writeFileSync(sb.argvLog, '');
   for (const child of ['n1', 'n2', 'n3', 'n4']) run(sb, { hook_event_name: 'SubagentStart', session_id: 'sf3', agent_id: child });
-  const starts = fs.readFileSync(sb.argvLog, 'utf8').split('\n').filter((l) => l.includes('child-start'));
+  const starts = fs.readFileSync(sb.argvLog, 'utf8').split('\n').filter((l) => l.startsWith('child start '));
   assert.equal(starts.length, 3);
   assert.match(starts[0], new RegExp(`--task ${F1}`));
   assert.match(starts[1], new RegExp(`--task ${F2}`));

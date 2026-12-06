@@ -45,11 +45,16 @@ function sessionAgentIds(payload) {
 }
 
 // Ends every in-process subagent of the session: they cannot outlive the parent process (SessionEnd) or a resume.
-// Bounded: at most `cap` calls. fleet dedups per (seat, session, child), so an already-ended child is harmless.
-function closeSession(payload, { bin, address, result, cap = 40 }) {
+// Bounded by `cap` calls and a total `budgetMs` (default 20 s, under the 30 s hook timeout in hooks.json), so a slow
+// or hung fleet binary cannot get the hook killed mid-loop. fleet dedups per (seat, session, child), so an
+// already-ended child is harmless; children past the budget stay open in the registry.
+function closeSession(payload, { bin, address, result, cap = 40, budgetMs = 20000, perCallMs = 1500, now = Date.now }) {
+  const deadline = now() + budgetMs;
   let n = 0;
   for (const agentId of sessionAgentIds(payload).slice(0, cap)) {
-    endChild(bin, endArgs({ address, sessionId: payload.session_id, agentId, status: 'killed', result }));
+    const left = deadline - now();
+    if (left < 100) break;
+    endChild(bin, endArgs({ address, sessionId: payload.session_id, agentId, status: 'killed', result }), Math.min(perCallMs, left));
     n++;
   }
   return n;

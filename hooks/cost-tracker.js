@@ -42,7 +42,14 @@ function cacheFileIn(name) {
     const { userRuntimeBase, ensurePrivateDir } = require('../scripts/lib/runtime-paths.js');
     const base = userRuntimeBase(process.env);
     const ensured = base.startsWith('/tmp/') ? { ok: false } : ensurePrivateDir(base);
-    return ensured.ok ? path.join(ensured.path, name) : null;
+    if (ensured.ok) return path.join(ensured.path, name);
+  } catch (_) { /* fall through to the metrics dir */ }
+  // No private runtime dir (a headless / infra seat has no XDG_RUNTIME_DIR, so the base is the shared /tmp): cache next to
+  // the cursors in the account's own metrics dir, else every Stop would spawn `fleet` again.
+  try {
+    const dir = path.join(metricsDirOf(), '.cursors');
+    fs.mkdirSync(dir, { recursive: true });
+    return path.join(dir, name);
   } catch (_) { return null; }
 }
 

@@ -10,7 +10,7 @@
 //   commit      head sha the run produced, set only by an event emitted after the run ends; else null
 //   lane        slug ^[a-z0-9][a-z0-9._-]{0,63}$ else null
 //   member      (cost.turn only, additive) the fleet seat address ns/courier/member of the session that spent it; null when unknown
-//               (never guessed): env FLEET_ADDRESS / AUTOPILOT_FLEET_ADDRESS / FLEET_MEMBER when address-shaped, else a cached
+//               (never guessed): env FLEET_ADDRESS / AUTOPILOT_FLEET_ADDRESS / FLEET_MEMBER / FLEET_SEAT when address-shaped, else a cached
 //               `fleet whoami --session` answer.
 //   fleet_task  for a top-level seat session with no rail env: the seat's own open task with the latest progress (seatTaskFor).
 // API: fleetTask(v) laneSlug(v) runIdOf(v) poolFor({runner,endpoint,env}) fromEnv(env) memberAddress(v) memberFor({env,sessionId,whoami,cacheFile})
@@ -39,7 +39,7 @@ const memberAddress = (v) => (typeof v === 'string' ? ok(MEMBER_RE, v.trim().rep
 // `whoami` call, cached only when it answered. `whoami(sessionId) -> address|null` and `cacheFile` are injectable for tests.
 function memberFor({ env, sessionId, whoami, cacheFile } = {}) {
   const e = env || process.env;
-  const fromEnv = memberAddress(e.FLEET_ADDRESS) || memberAddress(e.AUTOPILOT_FLEET_ADDRESS) || memberAddress(e.FLEET_MEMBER);
+  const fromEnv = memberAddress(e.FLEET_ADDRESS) || memberAddress(e.AUTOPILOT_FLEET_ADDRESS) || memberAddress(e.FLEET_MEMBER) || memberAddress(e.FLEET_SEAT);
   if (fromEnv) return fromEnv;
   const sid = String(sessionId || '').trim();
   if (!sid) return null;

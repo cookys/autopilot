@@ -97,7 +97,11 @@ function decide(input, opts = {}) {
   }
   if (!text) return null;
   if (!guardOn) return lang ? { decision: 'block', reason: lang.reason + require('./lib/gate-hint.js').gateHint('用正體中文重寫這段回覆（簡體字逐字改回正體）', 'references/owner-question-guard.md') } : null;
-  const history = rules.assistantTextsThisTurn(raw, true).slice(-201, -1);
+  // History comes from the same list as text: on a lagging transcript the payload reply is not in raw yet,
+  // and slicing raw alone would drop the real previous text (a false bare_card_id block).
+  const all = rules.assistantTextsThisTurn(raw, true);
+  if (direct && all[all.length - 1] !== direct) all.push(direct);
+  const history = all.slice(-201, -1);
   const reason = rules.reasonForTurn({ ...input, topicedCardIds: rules.topicedCardIds(history), ...(stopOnce ? { includeLanguage: false } : {}) }, text, prev);
   if (!reason) return null;
   return { decision: 'block', reason: reason + require('./lib/gate-hint.js').gateHint('照上面逐條修正回覆後再結束 turn', 'references/owner-question-guard.md') };

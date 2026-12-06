@@ -281,10 +281,17 @@ function getToolEvent({ stdin, env, homedir } = {}) {
 // "狀態未知". Read only the tail: 16 MB by default (AUTOPILOT_STOP_TRANSCRIPT_TAIL_BYTES overrides).
 const STOP_TRANSCRIPT_TAIL_BYTES = 16 * 1024 * 1024;
 
+function stopTailBytes(env) {
+  const n = parseInt((env || process.env).AUTOPILOT_STOP_TRANSCRIPT_TAIL_BYTES, 10);
+  return Number.isFinite(n) && n > 0 ? n : STOP_TRANSCRIPT_TAIL_BYTES;
+}
+// True when readTranscriptTail would return only the tail (callers that need an entry older than the
+// window treat a miss as unreadable, not as absent).
+function transcriptTruncated(tpath, env) {
+  return fs.statSync(tpath).size > stopTailBytes(env);
+}
 function readTranscriptTail(tpath, env) {
-  const e = env || process.env;
-  const n = parseInt(e.AUTOPILOT_STOP_TRANSCRIPT_TAIL_BYTES, 10);
-  const windowBytes = Number.isFinite(n) && n > 0 ? n : STOP_TRANSCRIPT_TAIL_BYTES;
+  const windowBytes = stopTailBytes(env);
   const size = fs.statSync(tpath).size;
   if (size <= windowBytes) return fs.readFileSync(tpath, 'utf8');
   return readTailWindow(tpath, windowBytes, size);
@@ -292,6 +299,7 @@ function readTranscriptTail(tpath, env) {
 
 module.exports = {
   readTranscriptTail,
+  transcriptTruncated,
   STOP_TRANSCRIPT_TAIL_BYTES,
   findLatestToolEvent,
   resolveTranscriptPath,

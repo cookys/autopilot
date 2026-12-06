@@ -272,7 +272,11 @@ function transcriptMatchesAsk(input, askText) {
   let raw;
   try { raw = require('./transcript-reader-lib.js').readTranscriptTail(tp); } catch { return true; }
   const user = lastRealUserText(raw);
-  if (user === null) return false;
+  // A turn with more than the tail window of tool output after the prompt: the prompt is outside the
+  // window, so this is unreadable (keep recording), not "no ask".
+  if (user === null) {
+    try { return require('./transcript-reader-lib.js').transcriptTruncated(tp); } catch { return true; }
+  }
   return normClip(typedText(user)) === normClip(askText);
 }
 

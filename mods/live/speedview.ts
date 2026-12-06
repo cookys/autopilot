@@ -140,3 +140,73 @@ export function agentsColumn(steps: readonly Step[], now: number, t: T, width: n
   if (rows.some(r => r.floor)) lines.push([seg(cutCells(t('agents.floor'), width), { dim: true })])
   return { lines, width }
 }
+
+// ---- the speed tab's column planner: speed column (with the total row), agents, recent requests in 1, 2 or 3 columns so that nothing needs scrolling ----
+
+/** The agents table and the recent table are each drawn in 46 cells when the width allows; down to 36 only the model name is cut (the numbers take 26 cells and are never cut). */
+export const AGENTS_COL_W = 46
+export const BLOCK_MIN_W = 36
+/** The most request rows the recent table shows when the room allows (its title and header are extra). */
+export const RECENT_MAX_BODY = 10
+type Block = 'speed' | 'agents' | 'recent'
+// every way to put the three blocks (in this order) into 3, 2 or 1 columns; the planner takes the most columns that fit, then the shortest tallest column
+const PARTITIONS: Block[][][] = [
+  [['speed'], ['agents'], ['recent']],
+  [['speed'], ['agents', 'recent']], [['speed', 'agents'], ['recent']], [['speed', 'recent'], ['agents']],
+  [['speed', 'agents', 'recent']],
+]
+const BLOCK_SEP: Seg[] = [seg(' ')]
+
+/**
+ * The speed tab's blocks laid out in the most columns `columns` cells hold (3, then 2, then 1) with the tallest column within `rows`. Each block has a minimum width (speed 34, the tables 36;
+ * they widen to 46 when cells are left); the recent table is cut to the rows its column has left (at most RECENT_MAX_BODY request rows, at least one), the speed column and the agents table are
+ * never cut while any layout holds them whole. When none does (a very short host) one column is drawn and the agents table gives rows up before the recent table is dropped; the speed column stays.
+ */
+export function speedLayout(steps: readonly Step[], now: number, rows: number, columns: number, t: T, totalTps: number | null = null): { columns: SpeedColumn[]; used: number } {
+  if (columns < SPEED_MIN_COLS) return { columns: [], used: 0 }
+  const speedW = Math.min(SPEED_COL_W, columns)
+  const minW = (b: Block): number => (b === 'speed' ? speedW : BLOCK_MIN_W)
+  const prefW = (b: Block): number => (b === 'speed' ? speedW : AGENTS_COL_W)
+  const build = (b: Block, w: number, recentRows: number): SpeedColumn => (b === 'speed' ? speedColumn(steps, t, w, totalTps) : b === 'agents' ? agentsColumn(steps, now, t, w) : recentColumn(steps, recentRows, w, t))
+  const recentFull = (): number => Math.min(RECENT_MAX_BODY, Math.max(1, steps.length)) + 2
+  const heightAt = (group: Block[], recentRows: number): number => group.reduce((n, b, i) => n + build(b, prefW(b), recentRows).lines.length + (i > 0 ? 1 : 0), 0)
+  const need = (p: Block[][]): number => p.reduce((n, g) => n + Math.max(...g.map(minW)), 0) + COL_GAP * (p.length - 1)
+  const fits = PARTITIONS.filter(p => need(p) <= columns).map(p => ({ p, tall: Math.max(...p.map(g => heightAt(g, 3))) }))
+  const pick = (n: number) => fits.filter(f => f.p.length === n && f.tall <= rows).sort((a, b) => a.tall - b.tall)[0]
+  const best = pick(3) ?? pick(2) ?? pick(1)
+  const plan = best?.p ?? [['speed', 'agents', 'recent'] as Block[]]
+  // widths: each column its minimum, then the spare cells widen the columns left to right up to their preferred width
+  let spare = columns - need(plan)
+  const widths = plan.map(g => {
+    const min = Math.max(...g.map(minW))
+    const add = Math.min(spare, Math.max(...g.map(prefW)) - min)
+    spare -= add
+    return min + add
+  })
+  const out = plan.map((group, ci): SpeedColumn => {
+    const w = widths[ci]
+    const lines: Seg[][] = []
+    group.forEach((b, i) => {
+      if (i > 0) lines.push(BLOCK_SEP)
+      if (b === 'recent') {
+        const others = group.filter(x => x !== 'recent').reduce((n, x) => n + build(x, w, 0).lines.length + 1, 0)
+        const room = Math.min(recentFull(), rows - others)
+        if (best === undefined && room < 3) { lines.pop(); return } // no layout holds it whole and no room is left: the recent table is dropped
+        lines.push(...build(b, w, Math.max(3, room)).lines)
+      } else lines.push(...build(b, w, 0).lines)
+    })
+    return { lines: best === undefined ? lines.slice(0, Math.max(rows, 0)) : lines, width: w }
+  })
+  return { columns: out, used: out.reduce((n, c) => n + c.width, 0) + COL_GAP * (out.length - 1) }
+}
+
+/** The planned columns as one row list (for a framed page): each row is its cells side by side, padded to the column width, the gap between; the last column is not padded. */
+export function joinColumns(cols: readonly SpeedColumn[]): Seg[][] {
+  const height = Math.max(0, ...cols.map(c => c.lines.length))
+  return Array.from({ length: height }, (_, y): Seg[] => cols.flatMap((c, i): Seg[] => {
+    const line = c.lines[y] ?? []
+    const used = line.reduce((n, s) => n + displayWidth(s.text), 0)
+    const pad = i < cols.length - 1 ? [seg(' '.repeat(Math.max(0, c.width - used) + COL_GAP))] : []
+    return [...line, ...pad]
+  }))
+}

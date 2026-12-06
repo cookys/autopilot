@@ -1056,6 +1056,13 @@
    "reason": "per-run sandbox dir; the script removes it on exit"
   },
   {
+   "pattern": "r8-bench-*",
+   "kind": "scratch",
+   "owner": "scripts/hook-turn-fault-bench.js",
+   "retention_days": 1,
+   "reason": "per-run sandbox dir; the script removes it on exit"
+  },
+  {
    "pattern": "replay-self-*",
    "kind": "scratch",
    "owner": "scripts/replay-hook-payloads.js",

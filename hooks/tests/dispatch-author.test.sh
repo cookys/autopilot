@@ -495,7 +495,7 @@ assert_contains "$OUT" '"status": "empty_output"' "grok truly-empty maps to empt
 
 # --- 8. --endpoint flag parity ---
 # Configure a fake endpoint via environment variables
-export AUTOPILOT_ENDPOINT_TESTEP_URL="http://127.0.0.1:9999/v1"
+export AUTOPILOT_ENDPOINT_TESTEP_URL="http://127.0.0.1:9999"
 export AUTOPILOT_ENDPOINT_TESTEP_TOKEN="fake-token-value-12345"
 
 STUB_CC_ENV_DUMP="$TEST_TMP/runner-cc-env-dump"
@@ -523,7 +523,7 @@ assert_eq "0" "$EXIT" "cc-shim with resolved --endpoint exits 0"
 assert_contains "$OUT" '"status": "authored"' "cc-shim resolved endpoint reports authored"
 RAW_LOG_PATH="$(python3 -c "import json,sys; print(json.loads(sys.stdin.read()).get('raw_log', ''))" <<<"$OUT")"
 assert_file_exists "$RAW_LOG_PATH" "cc-shim raw_log exists"
-assert_contains "$(cat "$RAW_LOG_PATH")" "BASE:http://127.0.0.1:9999/v1" "cc-shim stub received ANTHROPIC_BASE_URL"
+assert_contains "$(cat "$RAW_LOG_PATH")" "BASE:http://127.0.0.1:9999" "cc-shim stub received ANTHROPIC_BASE_URL"
 assert_contains "$(cat "$RAW_LOG_PATH")" "TOKEN:fake-token-value-12345" "cc-shim stub received ANTHROPIC_AUTH_TOKEN"
 
 # Unknown endpoint name -> precondition_failed exit 2

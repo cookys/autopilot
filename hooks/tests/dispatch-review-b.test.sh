@@ -172,7 +172,7 @@ done
 exec "$PARITY_REAL_NODE" "\$@"
 EOF
 chmod +x "$PARITY_FAKE_NODE/node"
-export AUTOPILOT_ENDPOINT_PARITYEP_URL="http://127.0.0.1:9/v1"
+export AUTOPILOT_ENDPOINT_PARITYEP_URL="http://127.0.0.1:9"
 export AUTOPILOT_ENDPOINT_PARITYEP_TOKEN="t"
 PARITY_CAPABLE="$(node -e '
 const { REVIEW_SEAT_TIERS } = require(process.argv[1]);

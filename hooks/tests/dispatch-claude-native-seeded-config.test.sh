@@ -125,7 +125,7 @@ done
 # cc-shim authenticates with its own bearer token under a scratch HOME: it must NOT inherit the operator's
 # CLAUDE_CONFIG_DIR (the fake real dir here carries a settings.json). Old behaviour (no -u) is caught.
 export ANTHROPIC_BASE_URL=http://127.0.0.1:9 ANTHROPIC_AUTH_TOKEN=tok
-export AUTOPILOT_ENDPOINT_TESTEP_URL="http://127.0.0.1:9/v1" AUTOPILOT_ENDPOINT_TESTEP_TOKEN="t"
+export AUTOPILOT_ENDPOINT_TESTEP_URL="http://127.0.0.1:9" AUTOPILOT_ENDPOINT_TESTEP_TOKEN="t"
 ccshim_ok() { CASE_RUNNER=cc-shim run_case "$1" "$2" ok; [ "$SEEN_CFG" = UNSET ]; }
 for f in dispatch-review.sh dispatch-author.sh; do sed_mutate "$OLD/$f" 's/ -u CLAUDE_CONFIG_DIR//'; done
 for kind in review author; do

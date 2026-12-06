@@ -113,6 +113,7 @@ function evaluate({ tasks, shows, prev, me, nowMs }) {
     if (!isRed(t, nowMs)) continue;
     const show = shows[t.id];
     if (!show || memberOf(show.requester) !== me) continue; // not this PM's task (or unreadable: patrol noted by caller)
+    if (t.state === 'result_reported' && show.state && show.state !== 'result_reported') continue; // hub sync drift: the live task is already accepted/done/cancelled, so it is not a backlog item
     const old = prev && prev[t.id];
     const wait = typeof t.waiting_on === 'string' && t.waiting_on ? t.waiting_on : null;
     let rec = old && Number.isFinite(old.red_since_ms) ? old : null;

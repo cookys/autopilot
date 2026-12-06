@@ -84,6 +84,13 @@ assert_contains "$(cat "$TEST_TMP/t1path.err")" "tier 1" "the refusal names tier
 node "$OD" open --category goal --tier 1 --scope external --hangar-path "lane 可自己做" --cwd "$R" --executor ns/cc/exec--claude --title '要改嗎' --question '要改嗎？' --option A::a --option B::b --recommendation A --not-authorized irreversible >"$TEST_TMP/dec1.out" 2>"$TEST_TMP/dec1.err"
 assert_eq "$?" 7 "a decision card at tier 1 with a concrete hangar-path is still refused"
 assert_contains "$(cat "$TEST_TMP/dec1.err")" "tier 1" "the decision refusal names tier 1"
+# hangar-path 寫「none: <理由>」也算沒有路徑（單 01M96NCFJV：pico 修復 presence/identity 被擋）
+node "$OD" open --category presence --kind step --tier 1 --scope external --hangar-path "none: 機隊沒有 console 路徑，需操作員自己的 key 或供應商 VNC" --cwd "$R" --root-run-id root-t --executor ns/cc/exec--claude --operator-step-none "test fixture" --question "VNC 登入" "${STEP_F[@]}" >"$TEST_TMP/t1nonec.out" 2>"$TEST_TMP/t1nonec.err"
+assert_eq "$?" 0 "presence step tier 1 with hangar-path 'none: reason' opens"
+node "$OD" open --category identity --tier 0 --scope fleet-internal --hangar-path "none：需操作員自己的 key" --reversible yes --signals new-login --operator-step-none "test fixture" --not-answered-before "test fixture" --cwd "$R" --root-run-id root-t --executor ns/cc/exec--claude --title '用你的 key 登入嗎？' --question '用你的 key 登入嗎？' --option A::a --option B::b --recommendation A --not-authorized irreversible >"$TEST_TMP/idnonec.out" 2>"$TEST_TMP/idnonec.err"
+assert_eq "$?" 0 "identity tier 0 with hangar-path 'none：reason' opens"
+node "$OD" open --category presence --kind step --tier 1 --scope external --hangar-path "nonexistent-path ops 可代做" --cwd "$R" --root-run-id root-t --executor ns/cc/exec--claude --operator-step-none "test fixture" --question "VNC 有路徑" "${STEP_F[@]}" >"$TEST_TMP/t1nonex.out" 2>"$TEST_TMP/t1nonex.err"
+assert_eq "$?" 7 "a hangar-path merely starting with the letters none is still refused"
 # 七類之一且 hangar-path=none：identity tier 1 放行（PM 擴範圍，單 01M9341W9T）
 node "$OD" open --category identity --tier 1 --scope fleet-internal --hangar-path none --reversible yes --signals new-login --operator-step-none "test fixture" --not-answered-before "test fixture" --cwd "$R" --root-run-id root-t --executor ns/cc/exec--claude --title '要複製金鑰嗎？' --question '要複製金鑰嗎？' --option A::a --option B::b --recommendation A --not-authorized irreversible >"$TEST_TMP/idt1.out" 2>"$TEST_TMP/idt1.err"
 assert_eq "$?" 0 "identity tier 1 with hangar-path none opens"

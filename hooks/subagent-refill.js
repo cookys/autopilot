@@ -324,6 +324,9 @@ function noteFloor(sessionId, floor) {
 }
 
 function runFleet(binPath, args, timeoutMs, maxBuffer) {
+  // Live reads (floor) share the Stop / UserPromptSubmit budget too; outside those events callMs is the plain cap.
+  timeoutMs = callMs(timeoutMs);
+  if (!(timeoutMs > 0)) return { status: null, stdout: '', stderr: '', error: { code: 'ETIMEDOUT' } };
   return spawnSync(binPath, args, {
     encoding: 'utf8',
     timeout: timeoutMs,

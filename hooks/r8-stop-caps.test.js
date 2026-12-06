@@ -143,3 +143,24 @@ test('subagent-refill: after one hung floor read the breaker makes the next Stop
   assert.ok(prompt.ms < 300, `prompt took ${prompt.ms} ms`);
   assert.doesNotMatch(stop.out + prompt.out, /本席有 0 張|可開工 0 張/);
 });
+
+// R8 probe bound: with the soft-open window over, the one probing Stop / prompt used to take the rest of the 1 s budget
+// (every Stop after a >= 10 s turn cost ~1 s). The probe is now bounded by the per-read cap and the hook still allows.
+test('subagent-refill: the breaker probe under the Stop / prompt budget stays under 300 ms and keeps the advisory path', () => {
+  const e = env({ FLEET_ADDRESS: ADDR });
+  const first = run('subagent-refill.js', { hook_event_name: 'Stop', session_id: 's-pr' }, e);
+  assert.ok(first.ms < 1200, `first took ${first.ms} ms`);
+  const dir = path.join(e.AUTOPILOT_LIVE_DIR, 'fleet-hub-breaker');
+  const f = fs.readdirSync(dir).find((n) => n.endsWith('.json'));
+  assert.ok(f, 'breaker state written by the cut read');
+  const st = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+  fs.writeFileSync(path.join(dir, f), JSON.stringify({ ...st, down_until: Date.now() - 1000 }));
+  const probe = run('subagent-refill.js', { hook_event_name: 'Stop', session_id: 's-pr' }, e);
+  assert.ok(probe.ms < 300, `probing Stop took ${probe.ms} ms`);
+  assert.doesNotMatch(probe.out, /"decision":"block"/);
+  fs.writeFileSync(path.join(dir, f), JSON.stringify({ ...st, down_until: Date.now() - 1000 }));
+  const pp = run('subagent-refill.js', { hook_event_name: 'UserPromptSubmit', session_id: 's-pr' }, e);
+  assert.ok(pp.ms < 300, `probing prompt took ${pp.ms} ms`);
+  const again = run('subagent-refill.js', { hook_event_name: 'Stop', session_id: 's-pr' }, e);
+  assert.ok(again.ms < 300, `Stop after the probe took ${again.ms} ms`);
+});

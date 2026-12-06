@@ -286,3 +286,40 @@ OUT="$(check_case recheck-freeze --pm-freeze "$PM_ID:$RECHECK_SHA")"; RC=$?
 assert_exit_code "$RC" "1" "failed recheck refuses pm-freeze"
 
 finalize_test
+
+# --- 5. fable (other seat, delivered artifact) + agy (local) ------------------
+# The author seat holds only the agy review; the fable review ran on another seat and arrives as that
+# seat's raw plan_review_artifact (the exported file). Two families converge only with a non-Claude seat.
+agy_seat='{"runner":"agy","model":"gemini-3-pro"}'
+fable_seat='{"runner":"claude-native","model":"claude-fable-5","status":"reviewed"}'
+claude2_seat='{"runner":"claude-native","model":"claude-opus-4-7"}'
+deliver() { # <case> <out> <verdicts-json>
+  node - "$TEST_TMP/$1.artifact.json" "$TEST_TMP/$2" "$3" <<'JS'
+const fs = require('fs');
+const [src, out, v] = process.argv.slice(2);
+const a = JSON.parse(fs.readFileSync(src, 'utf8'));
+fs.writeFileSync(out, JSON.stringify({ ...a, transport_status: 'complete', findings: [], reviewer_verdicts: JSON.parse(v) }));
+JS
+}
+SPEC="$TEST_TMP/spec-xs-agy.json"
+printf '%s\n' "{\"findings\":$note_finding,\"dispositions\":$note_disp,\"reviewer_verdicts\":[$agy_seat]}" >"$SPEC"
+write_case xs-agy "$SPEC" >/dev/null
+deliver xs-agy xs-fable.json "[$fable_seat]"
+OUT="$(check_case xs-agy --min-families 2 --seat-verdicts "$TEST_TMP/xs-fable.json")"; RC=$?
+assert_exit_code "$RC" "0" "imported fable + local agy passes --min-families 2 ($OUT)"
+OUT="$(check_case xs-agy --min-families 3 --seat-verdicts "$TEST_TMP/xs-fable.json")"; RC=$?
+assert_exit_code "$RC" "1" "imported fable + local agy fails --min-families 3 (only two families)"
+
+# Negative control: both Claude (fable imported + local Claude) never passes, with or without the flag.
+SPEC="$TEST_TMP/spec-xs-claude.json"
+printf '%s\n' "{\"findings\":$note_finding,\"dispositions\":$note_disp,\"reviewer_verdicts\":[$claude2_seat]}" >"$SPEC"
+write_case xs-claude "$SPEC" >/dev/null
+deliver xs-claude xs-fable2.json "[$fable_seat]"
+OUT="$(check_case xs-claude --min-families 2 --seat-verdicts "$TEST_TMP/xs-fable2.json")"; RC=$?
+assert_exit_code "$RC" "1" "imported fable + local Claude fails --min-families 2"
+OUT="$(check_case xs-claude --seat-verdicts "$TEST_TMP/xs-fable2.json")"; RC=$?
+assert_exit_code "$RC" "1" "imported fable + local Claude fails the default cross-family rule"
+
+# Negative control: only the one non-Claude family, no import, cannot reach 2 families.
+OUT="$(check_case xs-agy --min-families 2)"; RC=$?
+assert_exit_code "$RC" "1" "local agy alone fails --min-families 2"

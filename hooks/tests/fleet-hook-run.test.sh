@@ -351,4 +351,5 @@ else
   no "inventory unwraps all four commands"
 fi
 
-exit "$fail"
+[ "$fail" -eq 0 ] || fail "fleet-hook-run: $fail check(s) failed"
+finalize_test

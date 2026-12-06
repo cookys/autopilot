@@ -23,7 +23,7 @@ function sandbox() {
   return { root, origin, work, sha, env };
 }
 const run = (sb, args) => spawnSync(process.execPath, [SCRIPT, ...args, '--repo', sb.work], { encoding: 'utf8', env: sb.env, timeout: 30000 });
-const originNote = (sb) => git(sb.origin, 'notes', '--ref=gate-receipts-full', 'show', sb.sha).stdout.trim();
+const originNote = (sb) => git(sb.origin, 'notes', '--ref=merge-gate-receipts', 'show', sb.sha).stdout.trim();
 
 test('green receipt is a note on origin and a state file', () => {
   const sb = sandbox();
@@ -56,8 +56,8 @@ test('notes pushed from another clone are kept (merge, not overwrite)', () => {
   spawnSync(process.execPath, [SCRIPT, '--sha', sha2, '--result', 'green', '--repo', other], { encoding: 'utf8', env: sb.env, timeout: 30000 });
   const r = run(sb, ['--sha', sb.sha, '--result', 'green']);
   assert.strictEqual(r.status, 0, r.stderr);
-  assert.strictEqual(git(sb.origin, 'notes', '--ref=gate-receipts-full', 'show', sha2).status, 0);
-  assert.strictEqual(git(sb.origin, 'notes', '--ref=gate-receipts-full', 'show', sb.sha).status, 0);
+  assert.strictEqual(git(sb.origin, 'notes', '--ref=merge-gate-receipts', 'show', sha2).status, 0);
+  assert.strictEqual(git(sb.origin, 'notes', '--ref=merge-gate-receipts', 'show', sb.sha).status, 0);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
@@ -71,6 +71,19 @@ test('negative control: bad result and unknown sha are refused and write nothing
     assert.strictEqual(r.status, 2, bad.join(' '));
   }
   assert.strictEqual(fs.existsSync(path.join(sb.root, 'state')), false);
+  assert.notStrictEqual(git(sb.origin, 'notes', '--ref=merge-gate-receipts', 'show', sb.sha).status, 0);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('red receipt lands on refs/notes/merge-gate-receipts (the rollout-train reader ref) and in the file; the old ref stays empty', () => {
+  const sb = sandbox();
+  const r = run(sb, ['--sha', sb.sha, '--result', 'red']);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(JSON.parse(originNote(sb)).result, 'red');
+  assert.strictEqual(JSON.parse(git(sb.work, 'notes', '--ref=merge-gate-receipts', 'show', sb.sha).stdout).result, 'red');
+  const f = path.join(sb.root, 'state', 'autopilot-dev', 'merge-gate-receipts', `${sb.sha}.json`);
+  assert.strictEqual(JSON.parse(fs.readFileSync(f, 'utf8')).result, 'red');
+  // negative control: the pre-rename ref must not carry the receipt (a reader on the old name would see none)
   assert.notStrictEqual(git(sb.origin, 'notes', '--ref=gate-receipts-full', 'show', sb.sha).status, 0);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });

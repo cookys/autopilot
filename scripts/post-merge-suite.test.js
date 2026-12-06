@@ -69,7 +69,7 @@ test('new_red lists only the suite that is green on base; fleet is called once',
     const sent = fs.readFileSync(log, 'utf8').trim().split('\n');
     assert.strictEqual(sent.length, 1);
     assert.match(sent[0], /^send ns\/courier\/member post-merge NEW red on [0-9a-f]+: hooks\/tests\/new\.test\.sh; revert with git revert -m 1 [0-9a-f]+$/);
-    const rec = JSON.parse(git(dir, e, ['notes', '--ref=gate-receipts-full', 'show', merged]));
+    const rec = JSON.parse(git(dir, e, ['notes', '--ref=merge-gate-receipts', 'show', merged]));
     assert.deepStrictEqual([rec.sha, rec.result], [merged, 'red']);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
@@ -97,7 +97,7 @@ test('all green: exit 0 and the fleet stub is not called', () => {
     assert.deepStrictEqual(doc.new_red, []);
     assert.deepStrictEqual(doc.red, []);
     assert.strictEqual(fs.existsSync(log), false);
-    const rec = JSON.parse(git(dir, e, ['notes', '--ref=gate-receipts-full', 'show', merged]));
+    const rec = JSON.parse(git(dir, e, ['notes', '--ref=merge-gate-receipts', 'show', merged]));
     assert.deepStrictEqual([rec.sha, rec.result], [merged, 'green']);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

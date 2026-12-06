@@ -88,6 +88,7 @@ reset_parent
 node "$SCRIPT" --check >/dev/null 2>"$TEST_TMP/neg-ordinary.err"
 assert_eq "$?" "2" "negative: seat unset and no credentials file exits 2"
 assert_contains "$(cat "$TEST_TMP/neg-ordinary.err")" "source credentials missing or unreadable" "negative: ordinary seat names the missing file"
+assert_contains "$(cat "$TEST_TMP/neg-ordinary.err")" "Agent tool with model: fable" "negative: ordinary seat refusal names the in-session remedy"
 
 # negative: declared seat, no token
 reset_parent
@@ -127,5 +128,6 @@ assert_not_contains "$REV_OUT" "source .credentials.json missing/unreadable" "re
 AUTH_OUT="$(bash "$REPO_ROOT/scripts/dispatch-author.sh" --runner claude-native --model haiku --prompt-file "$TEST_TMP/p.txt" --bin "$STUB" --timeout 20s 2>/dev/null || true)"
 assert_contains "$AUTH_OUT" "source credentials missing or unreadable" "author precondition includes the seed reason"
 assert_not_contains "$AUTH_OUT" "source .credentials.json missing/unreadable" "author precondition is not the fixed guess"
+assert_contains "$AUTH_OUT" "Agent tool with model: fable" "author precondition carries the in-session remedy"
 
 finalize_test

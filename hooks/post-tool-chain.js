@@ -6,23 +6,27 @@
  * after another in a single executor thread, each with its own matcher and time cap (a stuck one is abandoned and a new
  * executor continues); outputs merged into one (see mergeResults in the lib). One thread per hook cost more CPU than
  * one process per hook.
+ * `--pre <stem>...`: the same executor for the PreToolUse Bash guards (PRE_SPEC); exit 2 from any member blocks, permissionDecision
+ * deny > ask > allow. `AUTOPILOT_HOOK_CHAIN=0` runs every member as its own process again (rollback).
  * Without `--parallel`: the sequential observer chain (BL-0241); argv = observer stems, default MEMBERS.
  */
 'use strict';
 
 const {
-  MEMBERS, PARALLEL_MEMBERS, runChain, runParallel, readStdin, writeAll
+  MEMBERS, PARALLEL_MEMBERS, PRE_MEMBERS, runChain, runParallel, readStdin, writeAll
 } = require('./post-tool-chain-lib.js');
 
 const argv = process.argv.slice(2);
-if (argv[0] === '--parallel') {
+if (argv[0] === '--parallel' || argv[0] === '--pre') {
+  const event = argv[0] === '--pre' ? 'PreToolUse' : 'PostToolUse';
+  const known = event === 'PreToolUse' ? PRE_MEMBERS : PARALLEL_MEMBERS;
   const members = argv.slice(1);
-  const bad = members.filter((s) => !PARALLEL_MEMBERS.includes(s));
+  const bad = members.filter((s) => !known.includes(s));
   if (bad.length > 0) {
     process.stderr.write(`post-tool-chain: unknown member(s): ${bad.join(', ')}\n`);
     process.exit(0);
   }
-  runParallel({ stdin: readStdin(), members: members.length ? members : PARALLEL_MEMBERS })
+  runParallel({ stdin: readStdin(), members: members.length ? members : known, event })
     .then(({ code, out, err }) => {
       writeAll(1, out);
       writeAll(2, err);

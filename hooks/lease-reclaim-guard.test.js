@@ -208,3 +208,14 @@ test('fleet lookup failure, garbage and hang stay denied', () => {
   const dt = Date.now() - t0;
   assert.ok(dt >= 2500 && dt < 7500, `hang runtime ${dt}ms`);
 });
+
+test('fresh subagent on an old task is not reclaimed: stale reclaim of the previous runner and a stale task last_progress do not carry over (fleet 11faf42ad alignment)', () => {
+  const now = Date.now();
+  const fresh = setup({ reclaimAs: 'claude-agent-previous', reclaimBody: { last_progress_ms: now - 6 * 3600 * 1000 } });
+  fs.mkdirSync(path.join(fresh.state, 'lease-heartbeat'), { recursive: true });
+  fs.writeFileSync(path.join(fresh.state, 'lease-heartbeat', 'claude-agent-a1'), `${now - 30 * 1000}\n`);
+  assert.equal(run(fresh, { env: { AUTOPILOT_SEAT_DISPATCH: 'on' } }), '');
+  // negative control: the same subagent with a 16 minute old heartbeat is reclaimed
+  fs.writeFileSync(path.join(fresh.state, 'lease-heartbeat', 'claude-agent-a1'), `${now - 16 * 60 * 1000}\n`);
+  assert.equal(denied(run(fresh, { env: { AUTOPILOT_SEAT_DISPATCH: 'on' } })), true);
+});

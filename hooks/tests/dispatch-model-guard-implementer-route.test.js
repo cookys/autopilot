@@ -118,7 +118,7 @@ t('Engine header is rewritten to sonnet, rest of the line kept', () => {
   const out = run({ model: 'haiku', prompt }).updatedInput;
   assert.strictEqual(out.prompt.split('\n')[0], 'Engine: sonnet | Role: implementer | Lane: t | Size: S');
 });
-const opusBrief = (extra) => brief('implementer', extra).replace('Engine: sonnet', 'Engine: opus');
+const opusBrief = (extra) => brief('implementer', 'Engine-Exception: d-0123abcd\n' + extra).replace('Engine: sonnet', 'Engine: opus');
 const ledger = (name) => {
   const file = path.join(sandbox, name, 'brain-tier-dispatch.jsonl');
   return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse) : [];

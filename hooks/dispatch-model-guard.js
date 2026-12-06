@@ -79,6 +79,7 @@ const { SEEN_AT_FRESH_MS } = require('../scripts/lib/pace-reading.js');
 const { normalizeRow: normalizeUsageRow, appendRow: appendUsageRow } = require('../scripts/lib/dispatch-usage.js');
 const { checkLane, loadPolicy, loadLanes } = require('../scripts/lib/data-class-policy.js');
 const { implementerRoute } = require('./lib/implementer-route.js');
+const { opusImplBlock } = require('./lib/opus-impl-block.js');
 const { advise: adviseRoute, escalationDecision } = require('../scripts/lib/route-fallback.js');
 const { chairIsClaude } = require('./agent-dispatch-shed.js');
 // default-on since v2.35.15 (was opt-in). Opt out: AUTOPILOT_DISPATCH_MODEL_GUARD_MODE=off
@@ -916,6 +917,19 @@ try {
   }
 
   const toolName = String(input.tool_name || '');
+  if (toolName === 'Agent' || toolName === 'Task') {
+    const opusReason = opusImplBlock(toolName, input.tool_input || {});
+    if (opusReason) {
+      process.stdout.write(`${JSON.stringify({
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          permissionDecision: 'deny',
+          permissionDecisionReason: opusReason,
+        },
+      })}\n`);
+      process.exit(0);
+    }
+  }
   if (toolName !== 'Agent' && toolName !== 'Task') {
     process.exit(0);
   }

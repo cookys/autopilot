@@ -390,3 +390,11 @@ test('speedLayout: three columns at 160, fewer at 80; a host too short for every
   expect(txt).toContain(makeT('zh-TW')('agents.title'))
   expect(speedLayout(steps, layoutNow, 22, 20, makeT('zh-TW')).columns).toEqual([])
 })
+
+import { windowTokenRates } from './speed'
+test('windowTokenRates: 60 s of main and subagent output tokens, split by isSubagent, older steps dropped', () => {
+  const now = 1_000_000
+  const r = windowTokenRates([step({ at: now - 10_000, outTokens: 600 }), step({ at: now - 20_000, outTokens: 300, isSubagent: true }), step({ at: now - 61_000, outTokens: 9999 })], now)
+  expect(r.main).toBe(10)
+  expect(r.sub).toBe(5)
+})

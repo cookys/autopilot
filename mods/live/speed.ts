@@ -193,3 +193,15 @@ export function petTag(text: string | null): string | null {
     return null
   }
 }
+
+/** The last `windowMs` of requests as output-token rates (tokens per second over the whole window): the main loop and the subagents apart. A step counts by its finish time `at`. */
+export function windowTokenRates(steps: readonly Step[], nowMs: number, windowMs = 60_000): { main: number; sub: number } {
+  let main = 0
+  let sub = 0
+  for (const s of steps) {
+    if (s.at <= nowMs - windowMs || s.at > nowMs) continue
+    if (s.isSubagent) sub += s.outTokens
+    else main += s.outTokens
+  }
+  return { main: main / (windowMs / 1000), sub: sub / (windowMs / 1000) }
+}

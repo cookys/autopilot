@@ -95,6 +95,8 @@ function createEmitter({ role = 'implementer', runner = 'claude', runId = '', ta
     if (queue) { // opt-in (hook callers): local outbox, drained in order once the hub answers (R8 S3)
       const q = require('./fleet-write-outbox.js').enqueue({ bin: fleetBin, argv: ['event', 'emit'], stdin: `${JSON.stringify(payload)}\n`, droppable: true }, { env });
       if (q.ok) return;
+      // Advisory row, outbox full during an outage: drop it. A synchronous spawn here would block the hook on the dead hub.
+      if (q.why === 'full') { process.stderr.write(`agent-event-emit: outbox full, event dropped (state=${state}, run_id=${resolvedRunId})\n`); return; }
     }
     try {
       const res = spawnSync(fleetBin, ['event', 'emit'], {

@@ -50,6 +50,11 @@ function validatePriorChecks(envelope, { planSha256, priorBlockers, depth0Family
     return bad('prior checks need an answering seat of a known family other than the implementer family');
   }
   if (!Array.isArray(envelope.roster) || !Array.isArray(envelope.excluded_seats)) return bad('prior checks must record roster and excluded_seats');
+  // #3: the family comes from the roster entry, never from the envelope's own claim; an excluded or unlisted seat cannot answer.
+  const rosterEntry = envelope.roster.find((r) => r && r.seat_id === seat.seat_id);
+  if (!rosterEntry) return bad('prior checks seat is not in the recorded roster');
+  if (rosterEntry.family !== seat.family) return bad('prior checks seat family does not match its roster entry');
+  if (envelope.excluded_seats.some((x) => x && (x === seat.seat_id || x.seat_id === seat.seat_id))) return bad('prior checks seat is in excluded_seats');
   if (typeof envelope.raw !== 'string' || !envelope.raw.trim()) return bad('prior checks must carry the raw seat answer');
   const kindById = {};
   for (const blocker of priorBlockers || []) kindById[blocker.id] = blocker.kind;

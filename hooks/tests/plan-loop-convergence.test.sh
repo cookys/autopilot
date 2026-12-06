@@ -94,7 +94,7 @@ assert_eq "$OUT" '["CONDITIONAL",false,true]' "NC6 an open blocker keeps repair 
 OUT="$(probe "(() => {
   const pb=[{id:'b1',kind:'accepted'}];
   const raw=JSON.stringify({results:[{id:'b1',status:'fixed',reason:'section rewritten'}]});
-  const env=(o)=>({plan_sha256:'S',seat:{seat_id:'x',family:'openai'},roster:['x'],excluded_seats:[],raw,...o});
+  const env=(o)=>({plan_sha256:'S',seat:{seat_id:'x',family:'openai'},roster:[{seat_id:'x',family:'openai'}],excluded_seats:[],raw,...o});
   const v=(e)=>!!pc.validatePriorChecks(e,{planSha256:'S',priorBlockers:pb,depth0Family:'anthropic'}).results;
   return [v(env({})),v(env({seat:{seat_id:'x',family:'anthropic'}})),v(env({plan_sha256:'OLD'})),v(env({raw:'[{\"id\":\"b1\",\"status\":\"fixed\"}]'})),v([{id:'b1',status:'fixed'}])];
 })()")"
@@ -130,5 +130,15 @@ OUT="$(probe "(() => { $PRE
   return p.block.findings.map(x=>x.anchor);
 })()")"
 assert_eq "$OUT" '["design"]' "R2-2 a pending candidate's row records its resolved anchor"
+
+# --- R3 #3: the family comes from the roster; an excluded or unlisted seat cannot answer ------------------------------------
+OUT="$(probe "(() => {
+  const pb=[{id:'b1',kind:'accepted'}];
+  const raw=JSON.stringify({results:[{id:'b1',status:'fixed',reason:'section rewritten'}]});
+  const env=(o)=>({plan_sha256:'S',seat:{seat_id:'x',family:'openai'},roster:[{seat_id:'x',family:'openai'}],excluded_seats:[],raw,...o});
+  const v=(e)=>!!pc.validatePriorChecks(e,{planSha256:'S',priorBlockers:pb,depth0Family:'anthropic'}).results;
+  return [v(env({})),v(env({excluded_seats:[{seat_id:'x',family:'openai'}]})),v(env({roster:[{seat_id:'y',family:'openai'}]})),v(env({roster:[{seat_id:'x',family:'anthropic'}]}))];
+})()")"
+assert_eq "$OUT" '[true,false,false,false]' "R3#3 excluded, unlisted and roster-family-mismatch seats are refused"
 
 finalize_test

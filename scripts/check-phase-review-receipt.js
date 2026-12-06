@@ -658,8 +658,10 @@ function validateModeB(flags) {
 
   // loop-convergence rule 7 / D6: a recorded convergence block is recomputed from its own inputs with the same
   // library the loops use; a hand-edited class, open[] or outcome fails here (NC6).
+  // #11: the policy_stop / transport_exhausted exemption never covers a v2 artifact that claims READY / converged.
+  const claimsReady = planArtifact.verdict === 'READY' || planArtifact.policy_reason === 'converged_no_open_blockers';
   if (planArtifact.policy_version === 2 && planArtifact.convergence === undefined
-      && !['policy_stop', 'transport_exhausted'].includes(planArtifact.transport_status)) {
+      && (claimsReady || !['policy_stop', 'transport_exhausted'].includes(planArtifact.transport_status))) {
     console.error('rederive_input_missing: a policy_version 2 plan artifact must carry its convergence block');
     process.exit(1);
   }
@@ -718,6 +720,13 @@ function validateModeB(flags) {
       if (seenIds.size !== answered.size) {
         console.error(`rederive_mismatch: convergence block prior_checks cover ${seenIds.size} of the ${answered.size} blockers in the recorded raw answer`);
         process.exit(1);
+      }
+      // #10: prior_checks must cover every prior blocker, not only what the raw answer happens to list.
+      for (const pb of block.prior_blockers) {
+        if (!seenIds.has(pb.id)) {
+          console.error(`rederive_mismatch: convergence block prior_checks omit prior blocker ${pb.id}`);
+          process.exit(1);
+        }
       }
     }
   }
@@ -854,7 +863,8 @@ function writePmFreezeReceipt(flags, planArtifact, computedPlanSha) {
   }
   // Branch on the frozen policy version. Version 1 (historical, no policy_version): cap reasons or a passed repair
   // recheck at generation 2. Version 2: the re-derived outcome, generation and reason must agree exactly.
-  const version = planArtifact.policy_version === undefined ? 1 : planArtifact.policy_version;
+  // #12: a v1 artifact never carries a convergence block, so a block with the outer policy_version removed is judged as v2.
+  const version = planArtifact.policy_version === undefined ? (planArtifact.convergence ? 2 : 1) : planArtifact.policy_version;
   let allowed = false;
   if (version === 1) {
     allowed = CAP_POLICY_REASONS.has(planArtifact.policy_reason)

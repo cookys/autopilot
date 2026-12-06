@@ -69,7 +69,7 @@ const d = lc.deriveGeneration(input);
 const block = { policy_version: 2, generation: 3, prior_blockers: input.priorBlockers, findings: [], changed_loci: [L1],
   prior_checks: input.priorCheckResults, digest_unchanged: false, new_rejected_ids: [], open_history: d.open_history,
   open: d.open, handoff_reason: null, outcome: d.outcome,
-  prior_check_evidence: { plan_sha256: sha(base + '.plan.md'), seat: { seat_id: 'seat-x', family: 'openai' }, roster: ['seat-x'], excluded_seats: [],
+  prior_check_evidence: { plan_sha256: sha(base + '.plan.md'), seat: { seat_id: 'seat-x', family: 'openai' }, roster: [{ seat_id: 'seat-x', family: 'openai' }], excluded_seats: [],
     raw: JSON.stringify({ results: [{ id: 'b1', status: 'not_fixed', reason: 'still broken at the scope heading' }] }) } };
 new Function('block', mutate)(block);
 fs.writeFileSync(base + '.artifact.json', JSON.stringify({ artifact_type: 'plan_review_artifact', policy_version: 2, logical_plan_id: 'plan-conv', generation: 3,
@@ -212,5 +212,24 @@ node -e 'const fs=require("fs");const f=process.argv[1];const a=JSON.parse(fs.re
 OUT="$(check_case r2c)"; RC=$?
 assert_exit_code "$RC" "1" "R2-3 a block whose prior_checks omit an answered blocker fails the checker"
 assert_contains "$OUT" "cover" "R2-3 names the incomplete coverage"
+
+# --- R3 #10/#11/#12 ---------------------------------------------------------------------------------------------------
+build_case r3a 'block.prior_blockers.push({id:"b2",locus_key:"locus-b",kind:"accepted",status:"open"});' diverging
+OUT="$(check_case r3a)"; RC=$?
+assert_exit_code "$RC" "1" "R3#10 prior_checks that omit a prior blocker are refused ($OUT)"
+build_case r3b '' policy_stop
+patch_artifact r3b 'delete a.convergence; a.transport_status="policy_stop"; a.verdict="READY";'
+OUT="$(check_case r3b)"; RC=$?
+assert_exit_code "$RC" "1" "R3#11 a v2 READY artifact cannot skip its convergence block through policy_stop ($OUT)"
+build_case r3c '' diverging
+patch_artifact r3c 'delete a.policy_version;'
+SHA="$(sha256sum "$TEST_TMP/r3c.plan.md" | cut -d' ' -f1)"
+OUT="$(check_case r3c --pm-freeze "$PM_ID:$SHA")"; RC=$?
+assert_exit_code "$RC" "0" "R3#12 with the outer policy_version removed a v2 block is still frozen by v2 rules ($OUT)"
+build_case r3d 'block.generation=2; block.open_history=[1,1];' diverging
+patch_artifact r3d 'delete a.policy_version; a.generation=2;'
+SHA="$(sha256sum "$TEST_TMP/r3d.plan.md" | cut -d' ' -f1)"
+OUT="$(check_case r3d --pm-freeze "$PM_ID:$SHA")"; RC=$?
+assert_exit_code "$RC" "1" "R3#12 a g2 v2 block cannot take the v1 freeze branch ($OUT)"
 
 finalize_test

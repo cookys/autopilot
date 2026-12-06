@@ -69,7 +69,7 @@ import { normalizedPools } from './pages/quota-pick'
 import { consoleFleetCounts } from './pages/rows'
 import { KEEP_STEPS, petTag, serverToolMs, STEPS_SHAPE, stepRate, validSteps } from './speed'
 import type { Step } from './speed'
-import { COL_GAP, SPEED_ROWS, speedLabelParts, speedView } from './speedview'
+import { COL_GAP, SPEED_ROWS, speedLabelParts, speedLayout } from './speedview'
 import { addrSuggestions, makeAddrFeed } from './addrcomplete'
 import { FLEET_SUMMARY_V, fleetSummary, fleetView, makeFleetFeed, othersView, utf8Bytes } from './fleet'
 import type { FleetSummary, FleetTask, FleetView } from './fleet'
@@ -3319,7 +3319,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
       if (room >= SPEED_ROWS) {
         const stack = SPEED_PLACEMENT === 'stack'
         // total comes from the seat metrics ticket (01M959FKQ3); null until it lands
-        const view = speedView(steps, stack ? SPEED_ROWS : Math.min(room, FORGE_FULL_ROWS), columns, t, null)
+        const view = speedLayout(steps, Date.now(), room, columns, t, null)
         const belowRows = stack ? room - SPEED_ROWS : room
         const belowCols = stack ? columns : columns - view.used - COL_GAP
         let below: unknown | null = null

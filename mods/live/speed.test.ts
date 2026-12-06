@@ -6,7 +6,7 @@ import { makeT } from './i18n'
 import { isStep, fmtCount, fmtMs, fmtTps, KEEP_STEPS, MIN_DECODE_MS, petTag, recentTimed, serverToolMs, STEPS_SHAPE, stepRate, summarize, validSteps } from './speed'
 import type { Step } from './speed'
 import { agentRows, AGENT_ACTIVE_MS } from './speed'
-import { agentsColumn, COL_GAP, RECENT_W, recentColumn, SPEED_COL_W, SPEED_ROWS, speedColumn, speedLabelParts, speedView, sparkline } from './speedview'
+import { agentsColumn, COL_GAP, joinColumns, RECENT_W, recentColumn, SPEED_COL_W, SPEED_ROWS, speedColumn, speedLabelParts, speedLayout, speedView, sparkline } from './speedview'
 import * as ui from './ui'
 
 const textOf = (line: { text: string }[]) => line.map(g => g.text).join('')
@@ -355,4 +355,38 @@ test('agentsColumn: one line per agent, CJK name cut by display cells, floor not
   expect(text[4]).toContain('下限')
   const calm = agentsColumn([mk({ at: now })], now, t, 60).lines.map(l => l.map(x => x.text).join(''))
   expect(calm.join('\n')).not.toContain('下限')
+})
+
+// the speed tab's column planner: speed (with the total row) + agents + recent requests, 1 / 2 / 3 columns by width, nothing scrolls
+const layoutNow = 2_000_000
+const layoutSteps = (): Step[] => Array.from({ length: 20 }, (_, i) => mk({ at: layoutNow - (20 - i) * 1000, tps: 50 + i, ...(i % 4 === 3 ? { isSubagent: true, agentId: 'a' + (i % 3), agent: '子任務' + (i % 3) } : {}) }))
+for (const [cols, rows] of [[80, 22], [160, 48]] as const) {
+  test(`speedLayout ${cols}x${rows}: every block is drawn, the tallest column fits the rows, widths plus gaps fit the columns`, () => {
+    const steps = layoutSteps()
+    const view = speedLayout(steps, layoutNow, rows, cols, makeT('zh-TW'), 123)
+    const t = makeT('zh-TW')
+    const text = view.columns.map(c => c.lines.map(l => l.map(x => x.text).join('')))
+    const all = text.flat().join('\n')
+    expect(all).toContain(t('speed.title'))
+    expect(all).toContain(t('speed.total'))
+    expect(all).toContain(t('agents.title'))
+    expect(all).toContain(t('reqs.title'))
+    expect(Math.max(...view.columns.map(c => c.lines.length))).toBeLessThanOrEqual(rows)
+    expect(view.columns.reduce((n, c) => n + c.width, 0) + COL_GAP * (view.columns.length - 1)).toBeLessThanOrEqual(cols)
+    expect(view.used).toBeLessThanOrEqual(cols)
+    const agentLines = text.flat().filter(l => l.includes(t('agents.main')) || l.includes('子任務')).length
+    expect(agentLines, 'every agent row is drawn').toBe(agentRows(steps, layoutNow).length)
+    for (const l of joinColumns(view.columns)) expect(ui.displayWidth(l.map(x => x.text).join(''))).toBeLessThanOrEqual(cols)
+  })
+}
+test('speedLayout: three columns at 160, fewer at 80; a host too short for everything keeps the speed column and the agents header and drops the recent table', () => {
+  const steps = layoutSteps()
+  expect(speedLayout(steps, layoutNow, 48, 160, makeT('zh-TW')).columns.length).toBe(3)
+  expect(speedLayout(steps, layoutNow, 22, 80, makeT('zh-TW')).columns.length).toBeLessThan(3)
+  const tiny = speedLayout(steps, layoutNow, 10, 80, makeT('zh-TW'))
+  expect(Math.max(...tiny.columns.map(c => c.lines.length))).toBeLessThanOrEqual(10)
+  const txt = tiny.columns.flatMap(c => c.lines.map(l => l.map(x => x.text).join(''))).join('\n')
+  expect(txt).toContain(makeT('zh-TW')('speed.title'))
+  expect(txt).toContain(makeT('zh-TW')('agents.title'))
+  expect(speedLayout(steps, layoutNow, 22, 20, makeT('zh-TW')).columns).toEqual([])
 })

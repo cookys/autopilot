@@ -103,7 +103,7 @@ function tiersForKnownWindow(cfg, window, seat, acw) {
   // T2 = effective compaction point x context_budget.t2_ratio (PM ruling 2026-11-29). Only that formula branch
   // is then capped, and only when the formula exceeds the compaction point (t2 > point - 33k) and the absolute
   // cap is positive. A model window at or below the 200k base keeps the absolute cap: t2 becomes
-  // point - 33k - 50k (200k -> 117k, because 170k > 167k). A model window above 200k uses the ratio of the room
+  // point - 33k - 17k (200k -> 150k, because 170k > 150k). A model window above 200k uses the ratio of the room
   // under the compaction point instead: round((point - 33k) * t2Ratio) (1M model, autoCompactWindow 200k -> 141950).
   // Uncapped cases stay on the formula (autoCompactWindow 320k -> 272k, below 287k; 1M with none set -> 850k).
   // The compaction point is the seat's autoCompactWindow when one is set (never above the model window), else the
@@ -119,10 +119,10 @@ function tiersForKnownWindow(cfg, window, seat, acw) {
   if (formulaT2) {
     const { AUTOCOMPACT_BUFFER_TOKENS } = require('../scripts/lib/compaction-handoff.js');
     const over = point - AUTOCOMPACT_BUFFER_TOKENS;
-    const gap = Number.isFinite(cfg.gap) ? cfg.gap : 50_000;
+    const gap = Number.isFinite(cfg.gap) ? cfg.gap : 17_000;
     const cap = over - gap; // t2 + gap <= point - 33k (docs/guide/settings-reference.md)
     if (cap > 0 && t2 > cap) {
-      // A 1M model whose auto-compact point is 200k would otherwise land at the 200k absolute (117k),
+      // A 1M model whose auto-compact point is 200k would otherwise land at the 200k absolute (150k),
       // which that seat reaches at startup. Above the 200k base, take the ratio of the room under the point.
       // Only a point at or below the base keeps that ratio; a point above it (250k seat) takes the gap cap.
       t2 = Number.isFinite(window) && window > BASE_WINDOW && point <= BASE_WINDOW ? Math.round(over * cfg.t2Ratio) : cap;
@@ -137,7 +137,7 @@ function tiersForKnownWindow(cfg, window, seat, acw) {
     // T3 default: 70% of an exactly known window (budgetDecision ignores it unless it is above t2). On a window above
     // the 200K base the formula T2 can reach 85% of the compaction point, so T3 rides above it: at least 95% of that
     // point (1M seat without autoCompactWindow: T2 850k, T3 950k, instead of a dead 700k tier).
-    // The formula T2 cap does not change this T3 branch. A 200k window keeps the absolute cap (T2 117k, under T3 140k).
+    // The formula T2 cap does not change this T3 branch. A 200k window keeps the absolute cap (T2 150k, above the 70% T3 of 140k, so T3 is ignored there).
     // A model window above 200k, when the cap binds, uses round((point - 33k) * t2Ratio) (1M + autoCompactWindow 200k: T2 141950), still under T3.
     t3: cfg.explicitT3 ? cfg.t3 : (Number.isFinite(window) && window > 0
       ? Math.max(Math.round(window * T3_WINDOW_RATIO),

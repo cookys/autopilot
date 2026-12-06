@@ -411,21 +411,21 @@ test('RED/GREEN: 1M live file with no autoCompactWindow: T2 = 85% of the window 
 test('tiersForKnownWindow: T2 = min(autoCompactWindow, window) x t2_ratio; config t2 superseded; env t2 and no-ratio keep the absolute value', () => {
   const cfg = { t1: 100_000, t2: 177_000, explicitT2: true, envT2: false, t2Ratio: 0.85 };
   assert.strictEqual(tiersForKnownWindow(cfg, 1_000_000, null, 0).t2, 850_000, '1M, none set');
-  assert.strictEqual(tiersForKnownWindow(cfg, 200_000, null, 0).t2, 117_000, '200k');
-  assert.strictEqual(tiersForKnownWindow(cfg, 1_000_000, 'pm', 320_000).t2, 237_000, 'autoCompactWindow 320k (point - 33k - gap)');
-  assert.strictEqual(tiersForKnownWindow(cfg, 200_000, null, 500_000).t2, 117_000, 'acw above the window is capped');
+  assert.strictEqual(tiersForKnownWindow(cfg, 200_000, null, 0).t2, 150_000, '200k');
+  assert.strictEqual(tiersForKnownWindow(cfg, 1_000_000, 'pm', 320_000).t2, 270_000, 'autoCompactWindow 320k (point - 33k - gap)');
+  assert.strictEqual(tiersForKnownWindow(cfg, 200_000, null, 500_000).t2, 150_000, 'acw above the window is capped');
   assert.strictEqual(tiersForKnownWindow({ ...cfg, envT2: true }, 1_000_000, null, 0).t2, 177_000, 'env t2 wins');
   assert.strictEqual(tiersForKnownWindow({ ...cfg, t2Ratio: null }, 1_000_000, null, 0).t2, 177_000, 'no ratio (foreman-guard): absolute t2');
 });
 
-test('tiersForKnownWindow: formula T2 cap binds at 200k (117000), autoCompactWindow 320k caps at 237000, and does not bind at 1M (850000)', () => {
+test('tiersForKnownWindow: formula T2 cap binds at 200k (150000), autoCompactWindow 320k caps at 270000, and does not bind at 1M (850000)', () => {
   const cfg = { t1: 100_000, t2: 177_000, explicitT2: true, envT2: false, t2Ratio: 0.85 };
-  assert.strictEqual(tiersForKnownWindow(cfg, 200_000, null, 0).t2, 117_000);
-  assert.strictEqual(tiersForKnownWindow(cfg, 1_000_000, 'pm', 320_000).t2, 237_000);
+  assert.strictEqual(tiersForKnownWindow(cfg, 200_000, null, 0).t2, 150_000);
+  assert.strictEqual(tiersForKnownWindow(cfg, 1_000_000, 'pm', 320_000).t2, 270_000);
   assert.strictEqual(tiersForKnownWindow(cfg, 1_000_000, null, 0).t2, 850_000);
 });
 
-test('tiersForKnownWindow: model window above 200k uses the ratio cap, not the 117k absolute', () => {
+test('tiersForKnownWindow: model window above 200k uses the ratio cap, not the 150k absolute', () => {
   const cfg = { t1: 100_000, t2: 177_000, explicitT2: true, envT2: false, explicitT1: false, t2Ratio: 0.85, t3: 0, explicitT3: false, step: 0 };
   // 1M model, autoCompactWindow 200k: formula 170k exceeds point-33000, so T2 = round(167000 * 0.85) = 141950.
   const wide = tiersForKnownWindow(cfg, 1_000_000, null, 200_000);
@@ -433,8 +433,8 @@ test('tiersForKnownWindow: model window above 200k uses the ratio cap, not the 1
   const at117 = budgetDecision({ contextTokens: 117_000, calls: 9, lastT1Context: 0, lastT2Context: 0 }, wide);
   assert.notStrictEqual(at117.tier, 't2', '117k on a 1M seat with autoCompactWindow 200k is below the ratio cap');
   // A model window of 200k keeps the absolute cap, including when autoCompactWindow equals that window.
-  assert.strictEqual(tiersForKnownWindow(cfg, 200_000, null, 0).t2, 117_000);
-  assert.strictEqual(tiersForKnownWindow(cfg, 200_000, null, 200_000).t2, 117_000);
+  assert.strictEqual(tiersForKnownWindow(cfg, 200_000, null, 0).t2, 150_000);
+  assert.strictEqual(tiersForKnownWindow(cfg, 200_000, null, 200_000).t2, 150_000);
 });
 
 test('wrapper: 1M live window with autoCompactWindow 200k does not fire T2 at 117k', () => {
@@ -458,7 +458,7 @@ test('wrapper: 1M live window with autoCompactWindow 200k does not fire T2 at 11
   assert.doesNotMatch(r.stderr, /Context budget T2/);
 });
 
-test('tiersForKnownWindow: window 350000 -> T2 is window minus fixed margin (267000), not a fixed ratio', () => {
+test('tiersForKnownWindow: window 350000 -> T2 is window minus fixed margin (267000) under an explicit gap 50000, not a fixed ratio', () => {
   const cfg = { t1: 100_000, t2: 177_000, explicitT2: true, envT2: false, explicitT1: false, t2Ratio: 0.85, gap: 50_000 };
   for (const t of [tiersForKnownWindow(cfg, 350_000, null, 0), tiersForKnownWindow(cfg, 1_000_000, 'pm', 350_000)]) {
     assert.ok(t.t2 <= 300_000 && t.t2 < 317_000, `T2 ${t.t2}`);
@@ -469,7 +469,7 @@ test('tiersForKnownWindow: window 350000 -> T2 is window minus fixed margin (267
   assert.notStrictEqual(Math.round(350_000 * 0.85), 267_000);
 });
 
-test('tiersForKnownWindow: T2 leaves the gap (t2 + gap <= point - 33k): 250k -> 167k, 320k -> 237k, small window, 1M untouched', () => {
+test('tiersForKnownWindow: T2 leaves the gap (t2 + gap <= point - 33k): 250k -> 167k (explicit gap 50000), 320k -> 237k (explicit gap 50000), small window, 1M untouched', () => {
   const cfg = { t1: 100_000, t2: 177_000, explicitT2: true, envT2: false, explicitT1: false, t2Ratio: 0.85, gap: 50_000 };
   const t250 = tiersForKnownWindow(cfg, 250_000, null, 0);
   assert.ok(t250.t2 <= 167_000, `250k window T2 ${t250.t2} must be <= 167000`);
@@ -484,6 +484,23 @@ test('tiersForKnownWindow: T2 leaves the gap (t2 + gap <= point - 33k): 250k -> 
   const tight = tiersForKnownWindow(cfg, 183_000, null, 0);
   assert.ok(tight.t1 < tight.t2, `t1 ${tight.t1} < t2 ${tight.t2}`);
   assert.strictEqual(tiersForKnownWindow(cfg, 1_000_000, null, 0).t2, 850_000, '1M none set');
+});
+
+test('tiersForKnownWindow: default gap 17000 -> cap = point - 50000 (200k 150000, 250k 200000, 320k 270000); 350k at ratio 0.86 caps at 300000 and fires at 300000 not 299999', () => {
+  const cfg = { t1: 100_000, t2: 177_000, explicitT2: true, envT2: false, explicitT1: false, t2Ratio: 0.85 }; // no gap: the default applies
+  assert.strictEqual(tiersForKnownWindow(cfg, 200_000, null, 0).t2, 150_000);
+  assert.strictEqual(tiersForKnownWindow(cfg, 250_000, null, 0).t2, 200_000);
+  assert.strictEqual(tiersForKnownWindow(cfg, 1_000_000, 'pm', 320_000).t2, 270_000);
+  // 350k at the default ratio 0.85: formula 297500 is already under the cap 300000, so it stays on the formula
+  assert.strictEqual(tiersForKnownWindow(cfg, 1_000_000, 'pm', 350_000).t2, 297_500);
+  // 350k with ratio 0.86: formula 301000 exceeds the cap, T2 = 350000 - 33000 - 17000 = 300000
+  const capped = tiersForKnownWindow({ ...cfg, t2Ratio: 0.86 }, 1_000_000, 'pm', 350_000);
+  assert.strictEqual(capped.t2, 300_000);
+  const at = (n) => budgetDecision({ contextTokens: n, calls: 9, lastT1Context: 0, lastT2Context: 0 }, { ...capped, step: 0, inferredWindow: 1_000_000 }).tier;
+  assert.strictEqual(at(300_000), 't2');
+  assert.notStrictEqual(at(299_999), 't2');
+  // explicit gap still overrides the default
+  assert.strictEqual(tiersForKnownWindow({ ...cfg, gap: 50_000 }, 1_000_000, 'pm', 320_000).t2, 237_000);
 });
 
 test('tiersForKnownWindow: env t2 still wins at a 200k window', () => {
@@ -894,11 +911,11 @@ test('T3 rides above the window-derived T2: 1M without autoCompactWindow T2 850k
   assert.strictEqual(noAcw.t2, 850_000);
   assert.strictEqual(noAcw.t3, 950_000);
   assert.ok(noAcw.t3 > noAcw.t2);
-  // acw 320k: T3 stays at 70% of the window (700k), above T2 237k (point - 33k - gap cap)
+  // acw 320k: T3 stays at 70% of the window (700k), above T2 270k (point - 33k - gap cap)
   const acw = tiersForKnownWindow(dflt, 1_000_000, 'pm', 320_000);
-  assert.strictEqual(acw.t2, 237_000);
+  assert.strictEqual(acw.t2, 270_000);
   assert.strictEqual(acw.t3, 700_000);
-  // negative controls: a 200K window keeps T3 = 70% (140k), now above capped T2 117k; env T2 keeps 70%; explicit T3 wins
+  // negative controls: a 200K window keeps T3 = 70% (140k), now below capped T2 150k, so budgetDecision ignores it; env T2 keeps 70%; explicit T3 wins
   assert.strictEqual(tiersForKnownWindow(dflt, 200_000).t3, 140_000);
   assert.strictEqual(tiersForKnownWindow({ ...dflt, envT2: true }, 1_000_000).t3, 700_000);
   assert.strictEqual(tiersForKnownWindow({ ...dflt, explicitT3: true, t3: 600_000 }, 1_000_000).t3, 600_000);

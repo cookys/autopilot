@@ -116,7 +116,25 @@ function main() {
       `bg-quiet-sweep.js must be registered under exactly UserPromptSubmit and Stop, got: ${eventsWithSweep.join(', ')}`
     );
 
-    console.log('PASS: bg-quiet-sweep.test.js (4/4)');
+    // 5. (r8 loop g1 F2) the cancel timeout is read from one clock sample: a tick between the check and the spawn must not give timeout 0
+    // (0 disables the kill timer). Date.now is stubbed: base, base+499 (the budget has 1 ms left), then base+500.
+    const q5 = path.join(xdgDir, 'autopilot', 'bg-quiet', 'tick-sess');
+    fs.mkdirSync(q5, { recursive: true });
+    fs.writeFileSync(path.join(q5, 'j.json'), JSON.stringify({ id: 'j', watch_id: 'w-tick', label: 'tick' }));
+    fs.writeFileSync(path.join(q5, 'j.ok'), JSON.stringify({ id: 'j', rc: 0 }));
+    const rec = path.join(tmpRoot, 'timeouts.log');
+    const pre = path.join(tmpRoot, 'pre.js');
+    fs.writeFileSync(pre, `
+      const cp = require('child_process'); const fs = require('fs');
+      cp.execFileSync = (_f, _a, o) => { fs.appendFileSync(${JSON.stringify(rec)}, String(o.timeout) + '\\n'); return ''; };
+      let n = 0; const base = 1e12;
+      Date.now = () => { n += 1; return n === 1 ? base : n === 2 ? base + 499 : base + 500; };
+    `);
+    execFileSync(process.execPath, ['-r', pre, SWEEP_HOOK], { env: { ...process.env, ...env, CLAUDE_CODE_SESSION_ID: 'tick-sess' }, input: JSON.stringify({ hook_event_name: 'Stop', session_id: 'tick-sess' }), encoding: 'utf8' });
+    const seen = fs.existsSync(rec) ? fs.readFileSync(rec, 'utf8').trim().split('\n') : [];
+    assert.deepStrictEqual(seen, ['1'], `cancel timeout must stay >= 1 ms, got ${JSON.stringify(seen)}`);
+
+    console.log('PASS: bg-quiet-sweep.test.js (5/5)');
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

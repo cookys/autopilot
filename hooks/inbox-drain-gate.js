@@ -78,7 +78,12 @@ function main() {
 
   // R8: inbox-cli reads the same hub; while the hub-down breaker is open skip at once (same fail-open path as an adapter error).
   try {
-    if (require('../scripts/lib/fleet-hub-breaker.js').begin(process.env, process.env.FLEET_BIN || 'fleet').open) {
+    const breaker = require('../scripts/lib/fleet-hub-breaker.js');
+    const bin = process.env.FLEET_BIN || 'fleet';
+    const g = breaker.begin(process.env, bin);
+    // A probe handle is given back and the read skipped: inbox-cli is uncapped here, so it must not run as the probe.
+    breaker.release(process.env, bin, g);
+    if (g.open || g.probe) {
       process.stderr.write('inbox-drain-gate hub down (fail-open)\n');
       return;
     }

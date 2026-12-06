@@ -6,6 +6,11 @@
  * no_op_rerun.mode / AUTOPILOT_NO_OP_RERUN_MODE is block (default warn). (c) warns.
  * State files: $XDG_RUNTIME_DIR or /dev/shm, autopilot-noop-rerun/<sha256>.json.
  * AUTOPILOT_NO_OP_RERUN_MODE=off disables the guard.
+ *
+ * Transcript reads are incremental: cursor-<sha256(path)>.json in the same state dir
+ * keeps byte offset, user-turn count and first task id; any mismatch rescans from 0.
+ * Not detected: an in-place edit that keeps inode, line boundary and both hashed 4 KiB
+ * windows (transcripts are append-only).
  */
 'use strict';
 
@@ -14,10 +19,19 @@ require('./_shared/hook-log.js').armStats('no-op-rerun-guard', module);
 const { spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { record, callFields } = require('./_shared/hook-log.js');
 const {
   decideNoOpRerun, resolveMode, stateDir, REASON,
 } = require('../scripts/lib/no-op-rerun.js');
+
+const CHUNK_SIZE = 4 * 1024 * 1024;
+const FIRST_BACK_CHUNK = 64 * 1024;
+const HASH_SIZE = 4096;
+const CURSOR_VERSION = 1;
+const TASK_ID = /\b(01[0-9A-Z]{24})\b/;
+const USER_BYTES = Buffer.from('"user"');
+const ESCAPE_BYTES = Buffer.from('\\u');
 
 function readStdin() {
   try { return fs.readFileSync(0, 'utf8'); } catch { return ''; }
@@ -55,64 +69,290 @@ function textOf(content) {
   return content.map((part) => (part && part.type === 'text' && typeof part.text === 'string' ? part.text : '')).filter(Boolean).join('\n');
 }
 
-function readTranscript(input) {
-  const tp = input.transcript_path;
-  if (typeof tp !== 'string' || tp === '') return '';
-  try {
-    const st = fs.lstatSync(tp);
-    if (!st.isFile() || st.isSymbolicLink()) return '';
-    return fs.readFileSync(tp, 'utf8');
-  } catch {
-    return '';
-  }
-}
-
-function transcriptEntries(raw) {
-  const out = [];
-  for (const line of String(raw || '').split('\n')) {
-    if (!line.trim()) continue;
-    try { out.push(JSON.parse(line)); } catch { /* skip torn lines */ }
-  }
-  return out;
-}
-
 function entryRole(entry) {
   return entry && (entry.type || (entry.message && entry.message.role));
 }
 
-function lastAssistantText(raw) {
-  const entries = transcriptEntries(raw);
-  for (let i = entries.length - 1; i >= 0; i -= 1) {
-    const entry = entries[i];
-    const role = entryRole(entry);
-    const content = entry && entry.message && entry.message.content;
-    if (role === 'user') {
-      if (!onlyToolResult(content)) return '';
-      continue;
+function openTranscript(input) {
+  const tp = input.transcript_path;
+  if (typeof tp !== 'string' || tp === '') return null;
+  const st = fs.lstatSync(tp);
+  if (!st.isFile() || st.isSymbolicLink()) return null;
+  const fd = fs.openSync(tp, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+  try {
+    const opened = fs.fstatSync(fd);
+    if (!opened.isFile() || opened.dev !== st.dev || opened.ino !== st.ino) {
+      fs.closeSync(fd);
+      return null;
     }
-    if (role !== 'assistant') continue;
-    const text = textOf(content);
-    if (text.trim()) return text;
+    return { fd, st: opened };
+  } catch (err) {
+    fs.closeSync(fd);
+    throw err;
   }
-  return '';
 }
 
-function userTurnCount(raw) {
-  let n = 0;
-  for (const entry of transcriptEntries(raw)) {
-    if (entryRole(entry) !== 'user') continue;
-    const content = entry && entry.message && entry.message.content;
-    if (onlyToolResult(content)) continue;
-    n += 1;
+function readAt(fd, length, position) {
+  const buffer = Buffer.allocUnsafe(length);
+  let done = 0;
+  while (done < length) {
+    const n = fs.readSync(fd, buffer, done, length - done, position + done);
+    if (!n) throw new Error('short transcript read');
+    done += n;
   }
-  return n;
+  return buffer;
+}
+
+function hashAt(fd, start, length) {
+  return crypto.createHash('sha256').update(readAt(fd, length, start)).digest('hex');
+}
+
+function privateStateDir() {
+  const dir = stateDir(process.env);
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    let st = fs.lstatSync(dir);
+    if (!st.isDirectory() || st.isSymbolicLink() || st.uid !== process.getuid()) return null;
+    if ((st.mode & 0o777) !== 0o700) {
+      fs.chmodSync(dir, 0o700);
+      st = fs.lstatSync(dir);
+      if (!st.isDirectory() || st.isSymbolicLink() || st.uid !== process.getuid() ||
+          (st.mode & 0o777) !== 0o700) return null;
+    }
+    return dir;
+  } catch {
+    return null;
+  }
+}
+
+function cursorPath(dir, transcriptPath) {
+  const hash = crypto.createHash('sha256').update(transcriptPath).digest('hex');
+  return path.join(dir, `cursor-${hash}.json`);
+}
+
+function readCursor(file, fd, st, sessionId) {
+  try {
+    const lst = fs.lstatSync(file);
+    if (!lst.isFile() || lst.isSymbolicLink()) return null;
+    const cursorFd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+    let cursor;
+    try {
+      const opened = fs.fstatSync(cursorFd);
+      if (!opened.isFile() || opened.dev !== lst.dev || opened.ino !== lst.ino) return null;
+      cursor = JSON.parse(fs.readFileSync(cursorFd, 'utf8'));
+    } finally {
+      fs.closeSync(cursorFd);
+    }
+    if (!cursor || typeof cursor !== 'object' || cursor.version !== CURSOR_VERSION ||
+        !Number.isSafeInteger(cursor.dev) || cursor.dev < 0 || cursor.dev !== st.dev ||
+        !Number.isSafeInteger(cursor.ino) || cursor.ino < 0 || cursor.ino !== st.ino ||
+        typeof cursor.session_id !== 'string' || cursor.session_id !== sessionId ||
+        !Number.isSafeInteger(cursor.offset) || cursor.offset < 0 || cursor.offset > st.size ||
+        !Number.isSafeInteger(cursor.count) || cursor.count < 0 ||
+        typeof cursor.taskId !== 'string' || (cursor.taskId !== '' && !/^01[0-9A-Z]{24}$/.test(cursor.taskId)) ||
+        typeof cursor.headHash !== 'string' || !/^[0-9a-f]{64}$/.test(cursor.headHash) ||
+        typeof cursor.tailHash !== 'string' || !/^[0-9a-f]{64}$/.test(cursor.tailHash)) return null;
+    if (cursor.offset && readAt(fd, 1, cursor.offset - 1)[0] !== 0x0a) return null;
+    const length = Math.min(HASH_SIZE, cursor.offset);
+    if (cursor.headHash !== hashAt(fd, 0, length) ||
+        cursor.tailHash !== hashAt(fd, cursor.offset - length, length)) return null;
+    return cursor;
+  } catch {
+    return null;
+  }
+}
+
+function writeCursor(file, cursor) {
+  let tmp;
+  let fd;
+  try {
+    tmp = `${file}.${process.pid}.${crypto.randomBytes(12).toString('hex')}.tmp`;
+    fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
+    fs.writeFileSync(fd, JSON.stringify(cursor));
+    fs.closeSync(fd);
+    fd = undefined;
+    fs.renameSync(tmp, file);
+    tmp = undefined;
+  } catch { /* A cursor is only an optimization. */ } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+    }
+    if (tmp) {
+      try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+    }
+  }
+}
+
+let memoInput;
+let memoScan;
+
+function scanTranscript(input) {
+  if (memoInput === input && memoScan) return memoScan;
+  const empty = { count: 0, taskId: '' };
+  let transcript;
+  try {
+    transcript = openTranscript(input);
+    if (!transcript) {
+      memoInput = input;
+      memoScan = empty;
+      return empty;
+    }
+    const { fd, st } = transcript;
+    const sessionId = String(input.session_id || '');
+    const dir = privateStateDir();
+    const file = dir ? cursorPath(dir, input.transcript_path) : null;
+    const cursor = file ? readCursor(file, fd, st, sessionId) : null;
+    let offset = cursor ? cursor.offset : 0;
+    let count = cursor ? cursor.count : 0;
+    let taskId = cursor ? cursor.taskId : '';
+    let committedOffset = offset;
+    let committedCount = count;
+    let committedTaskId = taskId;
+    let parts = [];
+    let partsLength = 0;
+
+    function consume(line) {
+      if (!taskId) {
+        const match = line.toString('utf8').match(TASK_ID);
+        if (match) taskId = match[1];
+      }
+      if (line.indexOf(USER_BYTES) === -1 && line.indexOf(ESCAPE_BYTES) === -1) return;
+      try {
+        const entry = JSON.parse(line.toString('utf8'));
+        if (entryRole(entry) === 'user' &&
+            !onlyToolResult(entry && entry.message && entry.message.content)) count += 1;
+      } catch { /* Skip blank and unparseable lines. */ }
+    }
+
+    while (offset < st.size) {
+      const chunk = readAt(fd, Math.min(CHUNK_SIZE, st.size - offset), offset);
+      let start = 0;
+      for (;;) {
+        const end = chunk.indexOf(0x0a, start);
+        if (end === -1) break;
+        const segment = chunk.subarray(start, end);
+        let line = segment;
+        if (partsLength) {
+          parts.push(segment);
+          line = Buffer.concat(parts, partsLength + segment.length);
+        }
+        consume(line);
+        parts = [];
+        partsLength = 0;
+        committedOffset = offset + end + 1;
+        committedCount = count;
+        committedTaskId = taskId;
+        start = end + 1;
+      }
+      if (start < chunk.length) {
+        const segment = chunk.subarray(start);
+        parts.push(segment);
+        partsLength += segment.length;
+      }
+      offset += chunk.length;
+    }
+    if (partsLength) consume(parts.length === 1 ? parts[0] : Buffer.concat(parts, partsLength));
+
+    if (file) {
+      try {
+        const length = Math.min(HASH_SIZE, committedOffset);
+        writeCursor(file, {
+          version: CURSOR_VERSION,
+          dev: st.dev,
+          ino: st.ino,
+          session_id: sessionId,
+          offset: committedOffset,
+          count: committedCount,
+          taskId: committedTaskId,
+          headHash: hashAt(fd, 0, length),
+          tailHash: hashAt(fd, committedOffset - length, length),
+        });
+      } catch { /* A cursor is only an optimization. */ }
+    }
+    memoInput = input;
+    memoScan = { count, taskId };
+    return memoScan;
+  } catch {
+    memoInput = input;
+    memoScan = empty;
+    return empty;
+  } finally {
+    if (transcript) {
+      try { fs.closeSync(transcript.fd); } catch { /* ignore */ }
+    }
+  }
+}
+
+function lastAssistantText(input) {
+  let transcript;
+  try {
+    transcript = openTranscript(input);
+    if (!transcript) return '';
+    const { fd, st } = transcript;
+    let position = st.size;
+    let parts = [];
+    let partsLength = 0;
+
+    function inspect(line) {
+      try {
+        const entry = JSON.parse(line.toString('utf8'));
+        const role = entryRole(entry);
+        const content = entry && entry.message && entry.message.content;
+        if (role === 'user') return onlyToolResult(content) ? null : '';
+        if (role === 'assistant') {
+          const text = textOf(content);
+          if (text.trim()) return text;
+        }
+      } catch { /* Skip blank and unparseable lines. */ }
+      return null;
+    }
+
+    let window = FIRST_BACK_CHUNK;
+    while (position > 0) {
+      const start = Math.max(0, position - window);
+      window = Math.min(CHUNK_SIZE, window * 2);
+      const chunk = readAt(fd, position - start, start);
+      let end = chunk.length;
+      while (end > 0) {
+        // end > 0 matters: lastIndexOf with offset -1 would search from the end again.
+        const i = chunk.lastIndexOf(0x0a, end - 1);
+        if (i === -1) break;
+        const segment = chunk.subarray(i + 1, end);
+        const line = partsLength
+          ? Buffer.concat([segment, ...parts], segment.length + partsLength)
+          : segment;
+        const result = inspect(line);
+        if (result !== null) return result;
+        parts = [];
+        partsLength = 0;
+        end = i;
+      }
+      if (end) {
+        const segment = chunk.subarray(0, end);
+        parts.unshift(segment);
+        partsLength += segment.length;
+      }
+      position = start;
+    }
+    if (partsLength) {
+      const result = inspect(parts.length === 1 ? parts[0] : Buffer.concat(parts, partsLength));
+      if (result !== null) return result;
+    }
+    return '';
+  } catch {
+    return '';
+  } finally {
+    if (transcript) {
+      try { fs.closeSync(transcript.fd); } catch { /* ignore */ }
+    }
+  }
 }
 
 function stopBody(input) {
   if (typeof input.last_assistant_message === 'string' && input.last_assistant_message.trim()) {
     return input.last_assistant_message;
   }
-  const fromTranscript = lastAssistantText(readTranscript(input));
+  const fromTranscript = lastAssistantText(input);
   if (fromTranscript) return fromTranscript;
   return messageBody(input);
 }
@@ -121,16 +361,15 @@ function taskIdOf(input, body) {
   if (input.task_id) return String(input.task_id);
   const ti = input.tool_input || {};
   if (ti.task_id || ti.task) return String(ti.task_id || ti.task);
-  const m = String(body || '').match(/\b(01[0-9A-Z]{24})\b/);
+  const m = String(body || '').match(TASK_ID);
   if (m) return m[1];
-  const fromTranscript = readTranscript(input).match(/\b(01[0-9A-Z]{24})\b/);
-  return fromTranscript ? fromTranscript[1] : '';
+  return scanTranscript(input).taskId;
 }
 
 function turnOf(input) {
   const sid = String(input.session_id || '');
   if (input.turn_id) return `${sid}#${input.turn_id}`;
-  const turns = userTurnCount(readTranscript(input));
+  const turns = scanTranscript(input).count;
   if (turns > 0) return `${sid}#${turns}`;
   return '';
 }

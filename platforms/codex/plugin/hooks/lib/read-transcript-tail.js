@@ -86,7 +86,7 @@ function readScanOffset(filePath) {
 function writeScanOffset(filePath, offset) {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
-  const tmp = path.join(dir, `.${path.basename(filePath)}.${process.pid}.tmp`);
+  const tmp = path.join(dir, `.${path.basename(filePath)}.${process.pid}.${require('worker_threads').threadId}.tmp`);
   fs.writeFileSync(tmp, `${offset}\n`);
   fs.renameSync(tmp, filePath);
 }

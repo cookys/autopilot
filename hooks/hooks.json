@@ -453,19 +453,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-chain.js intent-capture audit-log log-error"
-          },
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/reload-watch.js"
-          },
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/failure-escalation.js"
-          },
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/opt-in-multiplexer.js PostToolUse"
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-chain.js --parallel intent-capture audit-log log-error reload-watch failure-escalation opt-in-multiplexer secret-output-redact no-op-rerun-guard suggest-compact pm-output-cap"
           },
           {
             "type": "command",
@@ -476,37 +464,6 @@
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js",
             "timeout": 8,
             "onFailure": "continue"
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/secret-output-redact.js",
-            "timeout": 5,
-            "onFailure": "continue"
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/no-op-rerun-guard.js",
-            "timeout": 5,
-            "onFailure": "continue"
-          }
-        ]
-      },
-      {
-        "matcher": "Write|Edit",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/suggest-compact.js"
           }
         ]
       },
@@ -525,17 +482,6 @@
           {
             "type": "command",
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/session-tasks.js"
-          }
-        ]
-      },
-      {
-        "matcher": "Bash|mcp__.*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/pm-output-cap.js",
-            "timeout": 5,
-            "onFailure": "continue"
           }
         ]
       },

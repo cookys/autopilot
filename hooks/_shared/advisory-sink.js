@@ -70,7 +70,7 @@ function writeAdvisory(opts) {
     try {
       if (fs.statSync(file).size > MAX_BYTES) {
         const keep = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).slice(-KEEP_ROWS);
-        const tmp = `${file}.tmp.${process.pid}`;
+        const tmp = `${file}.tmp.${process.pid}.${require('worker_threads').threadId}`;
         fs.writeFileSync(tmp, `${keep.join('\n')}\n`);
         fs.renameSync(tmp, file);
       }

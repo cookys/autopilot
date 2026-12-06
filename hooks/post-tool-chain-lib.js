@@ -115,33 +115,91 @@ function restoreProcess(snap) {
 }
 
 // Runs fn() with stdout/stderr/exit captured and process-wide state restored; returns { code, out, err }.
-function capture(fn) {
+// 'exit' listeners the member added run before the restore, as they would in its own process.
+// options.script: an uncaught error is that member's exit 1 (standalone behaviour) instead of fail-open.
+function capture(fn, options = {}) {
   const out = [];
   const err = [];
   const snap = snapshotProcess();
   const realOut = process.stdout.write;
   const realErr = process.stderr.write;
   const realExit = process.exit;
+  let code = 0;
+  let exiting = false;
+  let frozen = false;
+
   const sink = (list) => (chunk, encoding, cb) => {
-    list.push(toBuffer(chunk, encoding));
+    if (!frozen) list.push(toBuffer(chunk, encoding));
     const done = typeof encoding === 'function' ? encoding : cb;
     if (typeof done === 'function') done();
     return true;
   };
-  let code = 0;
+
+  const addedExitListeners = () => {
+    const previous = new Map();
+    for (const listener of snap.events.get('exit') || []) {
+      previous.set(listener, (previous.get(listener) || 0) + 1);
+    }
+    const added = [];
+    for (const listener of process.rawListeners('exit')) {
+      const count = previous.get(listener) || 0;
+      if (count) previous.set(listener, count - 1);
+      else added.push(listener);
+    }
+    return added;
+  };
+
+  const runExitListeners = (status, explicit) => {
+    exiting = true;
+    process.exitCode = status;
+    try {
+      for (const listener of addedExitListeners()) {
+        listener.call(process, toStatus());
+      }
+      if (!frozen) code = toStatus();
+    } catch (e) {
+      if (!frozen) {
+        // as node does: inside process.exit the status stands; on a natural end it is 1 unless a listener set one
+        code = explicit || toStatus() !== status ? toStatus() : 1;
+        err.push(Buffer.from(`${e && e.stack ? e.stack : e}\n`));
+      }
+    } finally {
+      frozen = true;
+    }
+  };
+
   process.stdout.write = sink(out);
   process.stderr.write = sink(err);
-  // same contract as Node: an argument (even undefined) goes through the process.exitCode setter, no argument keeps the
-  // current exitCode; the member is ended by a throw because the chain process must survive
   process.exit = function exit(...args) {
+    if (frozen) throw new MemberExit(code);
     if (args.length !== 0) process.exitCode = args[0];
-    throw new MemberExit(toStatus());
+    code = toStatus();
+    if (exiting) {
+      frozen = true;
+    } else {
+      runExitListeners(code, true);
+    }
+    throw new MemberExit(code);
   };
+
   try {
-    code = exitStatus(fn());
-  } catch (e) {
-    if (e instanceof MemberExit) code = e.code;
-    else err.push(Buffer.from(`post-tool-chain: member fail-open: ${e && e.message ? e.message : e}\n`));
+    try {
+      const result = fn();
+      if (!frozen) code = exitStatus(result);
+    } catch (e) {
+      if (!frozen) {
+        if (e instanceof MemberExit) {
+          code = e.code;
+        } else if (options.script) {
+          code = 1;
+          err.push(Buffer.from(`${e && e.stack ? e.stack : e}\n`));
+        } else {
+          code = 0;
+          err.push(Buffer.from(`post-tool-chain: member fail-open: ${e && e.message ? e.message : e}\n`));
+        }
+      }
+    }
+    if (!frozen) runExitListeners(code, false);
   } finally {
     process.stdout.write = realOut;
     process.stderr.write = realErr;
@@ -192,4 +250,365 @@ function readStdin() {
   catch { try { return fs.readFileSync('/dev/stdin', 'utf8'); } catch { return ''; } }
 }
 
-module.exports = { MEMBERS, runChain, readStdin, capture, MemberExit, exitStatus };
+// Formerly parallel PostToolUse registrations, in registration order (the `--parallel` set). Only hooks that finish all
+// their work synchronously belong here: the executor takes a returned load as completion, so a pending timer or I/O
+// would be lost. context-budget (own exit listener), subagent-refill, native-msg-flush, work-order-adopt and
+// lease-progress-emit (async/spawning code in their require closure) keep their own hooks.json registration.
+const PARALLEL_MEMBERS = [
+  'intent-capture', 'audit-log', 'log-error', 'reload-watch',
+  'failure-escalation', 'opt-in-multiplexer', 'secret-output-redact',
+  'no-op-rerun-guard', 'suggest-compact', 'pm-output-cap'
+];
+
+const PARALLEL_SPEC = {
+  'intent-capture': { matcher: '.*', timeoutMs: 60000, args: [] },
+  'audit-log': { matcher: '.*', timeoutMs: 60000, args: [] },
+  'log-error': { matcher: '.*', timeoutMs: 60000, args: [] },
+  'reload-watch': { matcher: '.*', timeoutMs: 60000, args: [] },
+  'failure-escalation': { matcher: '.*', timeoutMs: 60000, args: [] },
+  'opt-in-multiplexer': { matcher: '.*', timeoutMs: 590000, args: ['PostToolUse'] },
+  'secret-output-redact': { matcher: 'Bash', timeoutMs: 5000, args: [] },
+  'no-op-rerun-guard': { matcher: 'Bash', timeoutMs: 5000, args: [] },
+  'suggest-compact': { matcher: 'Write|Edit', timeoutMs: 60000, args: [] },
+  'pm-output-cap': { matcher: 'Bash|mcp__.*', timeoutMs: 5000, args: [] }
+};
+
+const { Worker, isMainThread, parentPort, workerData } = require('worker_threads');
+const { spawn } = require('child_process');
+const CHAIN_MEMBERS = ['intent-capture', 'audit-log', 'log-error'];
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function parseObjects(out) {
+  const text = out.toString('utf8').trim();
+  if (!text) return [];
+  try {
+    const value = JSON.parse(text);
+    return isPlainObject(value) ? [value] : null;
+  } catch {
+    const lines = text.split(/\r?\n/);
+    if (lines.length < 2) return null;
+    try {
+      const values = lines.map((line) => JSON.parse(line));
+      return values.every(isPlainObject) ? values : null;
+    } catch {
+      return null;
+    }
+  }
+}
+
+function mergeResults(results) {
+  const blockers = results.filter((r) => r.code === 2);
+  const jsons = [];
+  const plain = [];
+  for (const result of results) {
+    if (result.code !== 0) continue;
+    const objects = parseObjects(result.out);
+    if (objects === null) plain.push(result.out);
+    else for (const object of objects) jsons.push({ result, object });
+  }
+
+  if (!jsons.length) {
+    const code = blockers.length ? 2 : Math.max(0, ...results.map((r) => r.code));
+    return {
+      code,
+      out: code === 2 ? Buffer.alloc(0) : Buffer.concat(plain),
+      err: Buffer.concat((blockers.length ? blockers : results).map((r) => r.err))
+    };
+  }
+
+  const err = Buffer.concat(results.flatMap((r) => {
+    const output = r.code === 0 && parseObjects(r.out) === null ? [r.out] : [];
+    return [r.err, ...output];
+  }));
+
+  if (!blockers.length && jsons.length === 1) {
+    return { code: 0, out: jsons[0].result.out, err };
+  }
+
+  const merged = {};
+  const joined = new Set(['systemMessage', 'reason', 'stopReason']);
+  const join = (target, key, value) => {
+    if (typeof value === 'string' && typeof target[key] === 'string') {
+      target[key] += `\n${value}`;
+    } else if (!(key in target)) {
+      target[key] = value;
+    }
+  };
+
+  for (const { object } of jsons) {
+    for (const [key, value] of Object.entries(object)) {
+      if (key === 'hookSpecificOutput' && isPlainObject(value)) {
+        if (!isPlainObject(merged[key])) merged[key] = {};
+        for (const [hookKey, hookValue] of Object.entries(value)) {
+          if (hookKey === 'additionalContext') join(merged[key], hookKey, hookValue);
+          else if (!(hookKey in merged[key])) merged[key][hookKey] = hookValue;
+        }
+      } else if (joined.has(key)) {
+        join(merged, key, value);
+      } else if (key === 'decision' && value === 'block') {
+        merged[key] = value;
+      } else if (key === 'continue' && value === false) {
+        merged[key] = value;
+      } else if (key === 'stop_unknown' && value === true) {
+        merged[key] = value;
+      } else if (!(key in merged)) {
+        merged[key] = value;
+      }
+    }
+  }
+
+  const capped = jsons.find(({ result, object }) =>
+    result.stem === 'pm-output-cap' &&
+    isPlainObject(object.hookSpecificOutput) &&
+    Object.hasOwn(object.hookSpecificOutput, 'updatedToolOutput'));
+  const redacted = jsons.find(({ result, object }) =>
+    result.stem === 'secret-output-redact' &&
+    isPlainObject(object.hookSpecificOutput) &&
+    Object.hasOwn(object.hookSpecificOutput, 'updatedToolOutput'));
+  if (capped && redacted) {
+    const output = capped.object.hookSpecificOutput.updatedToolOutput;
+    const redact = require('./_shared/secret-patterns.js').redactOutput;
+    if (isPlainObject(output)) {
+      const safe = { ...output };
+      if (typeof safe.stdout === 'string') safe.stdout = redact(safe.stdout);
+      if (typeof safe.stderr === 'string') safe.stderr = redact(safe.stderr);
+      merged.hookSpecificOutput.updatedToolOutput = safe;
+    }
+  }
+
+  for (const blocker of blockers) {
+    merged.decision = 'block';
+    const reason = blocker.err.toString('utf8').trim();
+    if (reason) join(merged, 'reason', reason);
+  }
+
+  return { code: 0, out: Buffer.from(`${JSON.stringify(merged)}\n`), err };
+}
+
+function workerBootstrap(data) {
+  const originalRead = fs.readFileSync;
+  const originalWrite = fs.writeSync;
+  const input = Buffer.from(data.stdin);
+  fs.readFileSync = function (file, options) {
+    if (file !== 0 && file !== '/dev/stdin') return originalRead.apply(this, arguments);
+    const encoding = typeof options === 'string' ? options : options && options.encoding;
+    return encoding ? input.toString(encoding) : Buffer.from(input);
+  };
+  fs.writeSync = function (fd, value, offset, length, position) {
+    if (fd !== 1 && fd !== 2) return originalWrite.apply(this, arguments);
+    let bytes;
+    if (typeof value === 'string') {
+      const encoding = typeof offset === 'string' ? offset :
+        typeof length === 'string' ? length : 'utf8';
+      bytes = Buffer.from(value, encoding);
+    } else {
+      const start = offset === undefined ? 0 : offset;
+      const size = length === undefined ? value.byteLength - start : length;
+      bytes = Buffer.from(value.buffer, value.byteOffset + start, size);
+    }
+    (fd === 1 ? process.stdout : process.stderr).write(bytes);
+    return bytes.length;
+  };
+
+  for (let i = 0; i < data.units.length; i++) {
+    const unit = data.units[i];
+    parentPort.postMessage({ start: i });
+    const script = path.join(data.dir, `${unit.stem}.js`);
+    let result;
+    if (CHAIN_MEMBERS.includes(unit.stem)) {
+      result = capture(() => require(script).runHook(data.stdin));
+    } else {
+      const argv = process.argv;
+      try {
+        process.argv = [process.execPath, script, ...unit.args];
+        result = capture(() => {
+          delete require.cache[script];
+          require('module')._load(script, null, true);
+          return process.exitCode || 0;
+        }, { script: true });
+      } finally {
+        process.argv = argv;
+      }
+    }
+    parentPort.postMessage({ done: i, ...result });
+  }
+}
+
+if (!isMainThread && workerData && workerData.ptc) {
+  workerBootstrap(workerData.ptc);
+}
+
+function runExecutor(units, stdin, dir, results) {
+  return new Promise((resolve) => {
+    const launch = (first) => {
+      if (first >= units.length) {
+        resolve();
+        return;
+      }
+
+      const remaining = units.slice(first);
+      let worker;
+      let current = 0;
+      let timer;
+      let retired = false;
+
+      const fail = (error) => {
+        if (retired) return;
+        retired = true;
+        clearTimeout(timer);
+        const unit = remaining[current];
+        if (unit) {
+          const message = error && error.stack ? error.stack : String(error);
+          results[unit.index] = {
+            stem: unit.stem,
+            code: 1,
+            out: Buffer.alloc(0),
+            err: Buffer.from(`${message}\n`)
+          };
+        }
+        if (worker) worker.unref();
+        launch(first + current + 1);
+      };
+
+      try {
+        worker = new Worker(__filename, {
+          workerData: { ptc: { stdin, dir, units: remaining } },
+          stdout: true,
+          stderr: true
+        });
+      } catch (error) {
+        fail(error);
+        return;
+      }
+
+      worker.stdout.resume();
+      worker.stderr.resume();
+      worker.on('message', (message) => {
+        if (retired) return;
+        if (message.start !== undefined) {
+          if (message.start !== current || timer) return;
+          const unit = remaining[current];
+          timer = setTimeout(() => {
+            if (retired) return;
+            retired = true;
+            results[unit.index] = {
+              stem: unit.stem,
+              code: 0,
+              out: Buffer.alloc(0),
+              err: Buffer.from(`post-tool-chain: ${unit.stem} timed out after ${unit.timeoutMs}ms\n`)
+            };
+            worker.terminate();
+            worker.unref();
+            launch(first + current + 1);
+          }, unit.timeoutMs);
+        } else if (message.done !== undefined) {
+          if (message.done !== current || !timer) return;
+          clearTimeout(timer);
+          timer = undefined;
+          const unit = remaining[current];
+          results[unit.index] = {
+            stem: unit.stem,
+            code: message.code,
+            out: Buffer.from(message.out),
+            err: Buffer.from(message.err)
+          };
+          current++;
+          if (current === remaining.length) {
+            retired = true;
+            worker.unref();
+            resolve();
+          }
+        }
+      });
+      worker.on('error', fail);
+      worker.on('exit', (code) => {
+        if (!retired) fail(new Error(`Executor worker exited before completing its units (code ${code})`));
+      });
+    };
+
+    launch(0);
+  });
+}
+
+function runMultiplexer(unit, stdin, dir, timeoutMs) {
+  return new Promise((resolve) => {
+    const out = [];
+    const err = [];
+    const child = spawn(process.execPath, [path.join(dir, `${unit.stem}.js`), ...unit.args], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      detached: true
+    });
+    let settled = false;
+    let failed = false;
+    const finish = (code, output = out, errors = err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ stem: unit.stem, code, out: Buffer.concat(output), err: Buffer.concat(errors) });
+    };
+    const timer = setTimeout(() => {
+      try {
+        if (child.pid) process.kill(-child.pid, 'SIGKILL');
+      } catch {}
+      for (const stream of [child.stdout, child.stderr, child.stdin]) {
+        try { if (stream) stream.destroy(); } catch {}
+      }
+      try { child.unref(); } catch {}
+      finish(0, [], [Buffer.from(`post-tool-chain: ${unit.stem} timed out after ${timeoutMs}ms\n`)]);
+    }, timeoutMs);
+    child.stdout.on('data', (bytes) => out.push(bytes));
+    child.stderr.on('data', (bytes) => err.push(bytes));
+    child.stdin.on('error', () => {});
+    child.on('error', (error) => {
+      failed = true;
+      err.push(Buffer.from(`${error.stack}\n`));
+    });
+    child.on('close', (code) => finish(failed || code === null ? 1 : code));
+    child.stdin.end(stdin);
+  });
+}
+
+async function runParallel({ stdin, members = PARALLEL_MEMBERS }) {
+  const dir = process.env.AUTOPILOT_PTC_DIR || __dirname;
+  let toolName = '';
+  try { toolName = JSON.parse(stdin).tool_name || ''; } catch { /* unreadable payload: only the '.*' members run */ }
+  const capText = process.env.AUTOPILOT_PTC_TIMEOUT_MS || '';
+  const cap = /^[1-9]\d*$/.test(capText) ? Number(capText) : Infinity;
+  const selected = members.filter((stem) =>
+    new RegExp(`^(?:${PARALLEL_SPEC[stem].matcher})$`).test(toolName));
+  const units = [];
+
+  for (const stem of selected) {
+    if (stem === 'opt-in-multiplexer' &&
+        !require(path.join(dir, 'opt-in-multiplexer.js')).hasEnabled('PostToolUse', toolName)) {
+      continue;
+    }
+    units.push({ stem, ...PARALLEL_SPEC[stem] });
+  }
+
+  const results = new Array(units.length);
+  const executorUnits = [];
+  const pending = [];
+  for (let index = 0; index < units.length; index++) {
+    const unit = units[index];
+    const timeoutMs = Math.min(unit.timeoutMs, cap);
+    if (unit.stem === 'opt-in-multiplexer') {
+      pending.push(runMultiplexer(unit, stdin, dir, timeoutMs).then((result) => {
+        results[index] = result;
+      }));
+    } else {
+      executorUnits.push({ ...unit, index, timeoutMs });
+    }
+  }
+  pending.push(runExecutor(executorUnits, stdin, dir, results));
+  await Promise.all(pending);
+  return mergeResults(results);
+}
+
+module.exports = {
+  MEMBERS, runChain, readStdin, capture, MemberExit, exitStatus,
+  writeAll, PARALLEL_MEMBERS, PARALLEL_SPEC, mergeResults, runParallel
+};

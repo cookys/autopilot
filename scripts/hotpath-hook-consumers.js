@@ -6,7 +6,7 @@
 // Usage: hotpath-hook-consumers.js [--root <repo>] [--out <file>]   (default: stdout)
 const fs = require('fs');
 const path = require('path');
-const { unwrapHookCommand } = require('./lib/chain-command.js');
+const { parseChainCommand, unwrapHookCommand } = require('./lib/chain-command.js');
 
 function args(argv) {
   const o = { root: path.resolve(__dirname, '..'), out: null };
@@ -44,8 +44,11 @@ function wired(root) {
         cursor = Math.max(cursor, line + 1);
         const m = /hooks\/([\w.-]+\.js)/.exec(unwrapHookCommand(cmd));
         if (!m) continue;
-        if (!out.has(m[1])) out.set(m[1], []);
-        out.get(m[1]).push({ event, matcher: g.matcher || '*', line: line + 1 });
+        const chain = parseChainCommand(cmd); // a chain command wires its host script and every named member
+        for (const file of [m[1], ...(chain ? chain.members.map((s) => `${s}.js`) : [])]) {
+          if (!out.has(file)) out.set(file, []);
+          out.get(file).push({ event, matcher: g.matcher || '*', line: line + 1 });
+        }
       }
     }
   }

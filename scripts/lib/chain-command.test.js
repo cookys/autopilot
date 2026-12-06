@@ -80,3 +80,8 @@ test('unwraps fleet hook commands', () => {
   assert.equal(unwrapHookCommand('sh hooks/fleet-hook-run.sh invalid.name'), 'sh hooks/fleet-hook-run.sh invalid.name');
   assert.equal(unwrapHookCommand(null), '');
 });
+
+test('--parallel is a mode flag, not a member', () => {
+  assert.deepEqual(parseChainCommand('node /x/post-tool-chain.js --parallel intent-capture reload-watch'), { members: ['intent-capture', 'reload-watch'], parallel: true });
+  assert.throws(() => parseChainCommand('node /x/post-tool-chain.js --parallel'), /names no members/);
+});

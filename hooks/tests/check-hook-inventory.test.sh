@@ -173,17 +173,17 @@ assert_eq "0" "$MODULES_IN_BASELINE" "codex hook baseline carries no modules key
 # 17. guard-port chain (BL-0241): the chain's argv members count as wired; a chain that drops a member or a member
 #     registered twice must turn --check red (negative controls, shown red before the real tree is shown green)
 restore "hooks/hooks.json"
-grep -q 'post-tool-chain.js intent-capture audit-log log-error' "$SBX/hooks/hooks.json" || { echo "FATAL [$TEST_NAME] chain registration anchor missing" >&2; exit 1; }
+grep -q 'post-tool-chain.js --parallel intent-capture audit-log log-error' "$SBX/hooks/hooks.json" || { echo "FATAL [$TEST_NAME] chain registration anchor missing" >&2; exit 1; }
 OUT="$(node "$SCRIPT" --check 2>&1)"; assert_eq "0" "$?" "chain: shipped registration --check green"
-sed -i 's|post-tool-chain.js intent-capture audit-log log-error|post-tool-chain.js intent-capture audit-log|' "$SBX/hooks/hooks.json"
+sed -i 's|post-tool-chain.js --parallel intent-capture audit-log log-error|post-tool-chain.js --parallel intent-capture audit-log|' "$SBX/hooks/hooks.json"
 OUT="$(node "$SCRIPT" --check 2>&1)"; assert_eq "1" "$?" "chain: dropping one member (log-error becomes disabled) fails --check"
 assert_contains "$OUT" "log-error" "chain: the dropped member is named in the drift report"
 restore "hooks/hooks.json"
-sed -i 's|post-tool-chain.js intent-capture audit-log log-error|post-tool-chain.js intent-capture audit-log log-error audit-log|' "$SBX/hooks/hooks.json"
+sed -i 's|post-tool-chain.js --parallel intent-capture audit-log log-error|post-tool-chain.js --parallel intent-capture audit-log log-error audit-log|' "$SBX/hooks/hooks.json"
 OUT="$(node "$SCRIPT" --check 2>&1)"; assert_eq "1" "$?" "chain: a member listed twice fails --check"
 assert_contains "$OUT" "registered more than once" "chain: duplicate registration is named"
 restore "hooks/hooks.json"
-sed -i 's|post-tool-chain.js intent-capture audit-log log-error|post-tool-chain.js intent-capture audit-log log-error context-budget|' "$SBX/hooks/hooks.json"
+sed -i 's|post-tool-chain.js --parallel intent-capture audit-log log-error|post-tool-chain.js --parallel intent-capture audit-log log-error foreman-guard|' "$SBX/hooks/hooks.json"
 OUT="$(node "$SCRIPT" --check 2>&1)"; assert_eq "1" "$?" "chain: a stem outside the chain's MEMBERS fails --check"
 restore "hooks/hooks.json"
 node - "$SBX/hooks/hooks.json" <<'JS'
@@ -199,18 +199,18 @@ restore "hooks/hooks.json"
 
 chain_mutate() { restore "hooks/hooks.json"; sed -i "$1" "$SBX/hooks/hooks.json" || exit 1; }
 chain_mutate 's|node ${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-chain.js|node \\"${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-chain.js\\"|'
-grep -q 'node \\"${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-chain.js\\" intent-capture' "$SBX/hooks/hooks.json" || { echo "FATAL [$TEST_NAME] quoted-path anchor missing" >&2; exit 1; }
+grep -q 'node \\"${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-chain.js\\" --parallel intent-capture' "$SBX/hooks/hooks.json" || { echo "FATAL [$TEST_NAME] quoted-path anchor missing" >&2; exit 1; }
 OUT="$(node "$SCRIPT" --check 2>&1)"; assert_eq "$?" "0" "chain: a quoted script path parses and --check stays green"
-chain_mutate 's|post-tool-chain.js intent-capture audit-log log-error|post-tool-chain.js audit-log intent-capture log-error|'
+chain_mutate 's|post-tool-chain.js --parallel intent-capture audit-log log-error|post-tool-chain.js --parallel audit-log intent-capture log-error|'
 OUT="$(node "$SCRIPT" --check 2>&1)"; assert_eq "$?" "1" "chain: swapped member order fails --check"
 assert_contains "$OUT" "out of MEMBERS order" "chain: the order failure is named"
-chain_mutate 's|post-tool-chain.js intent-capture audit-log log-error|post-tool-chain.js intent-capture audit-log \\"log-error|'
+chain_mutate 's|post-tool-chain.js --parallel intent-capture audit-log log-error|post-tool-chain.js --parallel intent-capture audit-log \\"log-error|'
 OUT="$(node "$SCRIPT" --check 2>&1)"; assert_eq "$?" "1" "chain: an unparseable chain command fails --check"
 assert_contains "$OUT" "cannot be parsed" "chain: unparseable is reported, not defaulted"
-chain_mutate 's|post-tool-chain.js intent-capture audit-log log-error|post-tool-chain.js intent-capture audit-log log-eror|'
+chain_mutate 's|post-tool-chain.js --parallel intent-capture audit-log log-error|post-tool-chain.js --parallel intent-capture audit-log log-eror|'
 OUT="$(node "$SCRIPT" --check 2>&1)"; assert_eq "$?" "1" "chain: a misspelt member fails --check"
 assert_contains "$OUT" 'member "log-eror" is not in the chain' "chain: the misspelt member is named"
-chain_mutate 's|post-tool-chain.js intent-capture audit-log log-error|post-tool-chain.js|'
+chain_mutate 's|post-tool-chain.js --parallel intent-capture audit-log log-error|post-tool-chain.js|'
 OUT="$(node "$SCRIPT" --check 2>&1)"; assert_eq "$?" "1" "chain: a chain command naming no members fails --check (no silent default)"
 restore "hooks/hooks.json"
 

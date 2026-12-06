@@ -448,5 +448,16 @@ else
   no "inventory unwraps all four commands"
 fi
 
+# F5 (r8 loop g1): hookq and fleet-hook that ignore TERM must not add up past the 5 s hook limit before the node fallback starts.
+mkdir -p "$TEST_TMP/hung/hooks"
+echo 'console.log("node-ran")' >"$TEST_TMP/hung/hooks/hungname.js"
+printf '#!/bin/sh\ntrap "" TERM\nsleep 9\n' >"$TEST_TMP/hung/hookq"
+cp "$TEST_TMP/hung/hookq" "$TEST_TMP/hung/hook"
+chmod +x "$TEST_TMP/hung/hookq" "$TEST_TMP/hung/hook"
+t0=$(date +%s%N)
+out=$(printf '{}' | CLAUDE_PLUGIN_ROOT="$TEST_TMP/hung" FLEET_HOOKQ_BIN="$TEST_TMP/hung/hookq" FLEET_HOOK_BIN="$TEST_TMP/hung/hook" timeout 20 sh "$WRAP" hungname 2>/dev/null)
+ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+if [ "$out" = "node-ran" ] && [ "$ms" -lt 4600 ]; then ok "hung hookq+hook still reach node inside the shared budget (${ms}ms)"; else no "hung stages overran the shared budget (${ms}ms, out=$out)"; fi
+
 [ "$fail" -eq 0 ] || fail "fleet-hook-run: $fail check(s) failed"
 finalize_test

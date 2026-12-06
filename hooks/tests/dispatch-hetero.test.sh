@@ -1228,7 +1228,7 @@ assert_eq "false" "$([ -e "$TEST_TMP/captured_prompt.txt" ] && echo true || echo
 # "marker level is invalid" until the sweep removed the file, and the rerun passed.
 STAGE_EVENTS_DIR="$TEST_TMP/campaign-session-mode-stage-events"
 mkdir -p "$STAGE_EVENTS_DIR"
-printf '%s\n' '{"keys":{"T\nqc/fail\nabc":true}}' > "$STAGE_EVENTS_DIR/stage-events.json"
+printf '%s\n' '{"keys":{"T\nreview/qc-fail\nabc":true}}' > "$STAGE_EVENTS_DIR/stage-events.json"
 rm -f "$TEST_TMP/captured_prompt.txt"
 OUT="$(cd "$SBX" && AUTOPILOT_SESSION_MODE_DIR="$STAGE_EVENTS_DIR" \
   "$SCRIPT" --no-verify-tip --branch feat/campaign-stage-events --prompt-file "$PROMPT" \

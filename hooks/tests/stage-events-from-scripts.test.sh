@@ -59,7 +59,7 @@ reset_log
 QC_OUT="$(run_qc --fleet-task "$TASK" 2>"$TEST_TMP/qc.err")"
 QC_RC=$?
 assert_exit_code "$QC_RC" "0" "qc pass exits 0"
-assert_contains "$(cat "$FLEET_LOG")" "task update $TASK [stage:qc/pass] $HEAD_SHA" "qc pass writes [stage:qc/pass]"
+assert_contains "$(cat "$FLEET_LOG")" "task update $TASK [stage:review/qc-pass] $HEAD_SHA" "qc pass writes [stage:review/qc-pass]"
 BEFORE="$(updates)"
 run_qc --fleet-task "$TASK" >/dev/null 2>"$TEST_TMP/qc2.err"
 assert_eq "$(updates)" "$BEFORE" "qc rerun writes no second call"
@@ -77,13 +77,13 @@ assert_exit_code "$FAIL_RC" "0" "qc fleet failure keeps exit 0"
 assert_eq "$(grep -c '^stage-event: ' "$FAIL_ERR")" "1" "qc fleet failure is one stderr line"
 export FLEET_RC=0
 
-# refuse path still names qc/fail
+# refuse path still names review/qc-fail
 reset_log
 rm -f "$MODE/stage-events.json"
 node "$REPO_ROOT/scripts/check-test-outcome.js" --root "$QC_REPO" --base "$BASE_SHA" --head "$HEAD_SHA" --rerun none --record-file "$TEST_TMP/missing-record.json" --fleet-task "$TASK" >"$TEST_TMP/qc-red.out" 2>"$TEST_TMP/qc-red.err"
 RED_RC=$?
 assert_exit_code "$RED_RC" "1" "qc missing record stays exit 1"
-assert_contains "$(cat "$FLEET_LOG")" "task update $TASK [stage:qc/fail] $HEAD_SHA" "qc fail writes [stage:qc/fail]"
+assert_contains "$(cat "$FLEET_LOG")" "task update $TASK [stage:review/qc-fail] $HEAD_SHA" "qc fail writes [stage:review/qc-fail]"
 
 # --- land-branch ---
 reset_log

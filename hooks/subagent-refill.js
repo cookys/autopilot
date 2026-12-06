@@ -546,11 +546,12 @@ function onSubagentStop(payload) {
         const pool = runningRows.filter((row) => row && row.priority !== 'P0' && Number.isInteger(row.startedMs) && row.id);
         for (let i = 0; i < dueStops; i += 1) {
           const left = pool.filter((row) => !stoppedIds.includes(row.id) && !queuedIds.includes(row.id) && !newly.includes(row.id));
-          left.sort((a, b) => b.startedMs - a.startedMs);
+          // Reverse of the fill order: lowest priority (unset first), then latest-started.
+          left.sort((a, b) => (priorityRank(b.priority) - priorityRank(a.priority)) || (b.startedMs - a.startedMs));
           if (!left.length) break;
           newly.push(left[0].id);
         }
-        if (!newly.includes(lim.stopAgentId) && !stoppedIds.includes(lim.stopAgentId) && !queuedIds.includes(lim.stopAgentId)) newly.unshift(lim.stopAgentId);
+        if (!newly.length && !newly.includes(lim.stopAgentId) && !stoppedIds.includes(lim.stopAgentId) && !queuedIds.includes(lim.stopAgentId)) newly.unshift(lim.stopAgentId);
         if (newly.length) queuePressureStops(dir, newly, shrinkMinutes, now);
       }
       if (band === 'high') {
@@ -935,6 +936,34 @@ function rowWaitingOn(row) {
   return row && typeof row.waiting_on === 'string' ? row.waiting_on : '';
 }
 
+// Fill order for the non-P0 tasks a refill line names: P0 first, then P1 > P2 > P3 > unset; same priority:
+// higher fan_in first, then older created_at first. Priority, fan_in and created_at come from the hub row
+// (`fleet tasks --all --json`); the floor startable_tasks row carries none of them. A missing field sorts last.
+const PRIORITY_RANK = { P0: 0, P1: 1, P2: 2, P3: 3 };
+function priorityRank(priority) {
+  return Object.prototype.hasOwnProperty.call(PRIORITY_RANK, priority) ? PRIORITY_RANK[priority] : 4;
+}
+
+function orderByPriority(rows, hubRows) {
+  const map = Array.isArray(hubRows) ? hubById(hubRows) : null;
+  const keyed = rows.map((row, i) => {
+    const hub = map ? map.get(row.task_id) : null;
+    const priority = (hub && hub.priority) || row.priority || '';
+    const fanIn = hub && Number.isFinite(hub.fan_in) ? hub.fan_in : (Number.isFinite(row.fan_in) ? row.fan_in : 0);
+    const created = Date.parse((hub && hub.created_at) || row.created_at || '');
+    return { row: { ...row, priority }, i, fanIn, created: Number.isFinite(created) ? created : Infinity };
+  });
+  keyed.sort((a, b) => (priorityRank(a.row.priority) - priorityRank(b.row.priority))
+    || (b.fanIn - a.fanIn)
+    || (a.created === b.created ? 0 : (a.created < b.created ? -1 : 1))
+    || (a.i - b.i));
+  return keyed.map((k) => k.row);
+}
+
+function priorityLabel(row) {
+  return `(${Object.prototype.hasOwnProperty.call(PRIORITY_RANK, row.priority) ? row.priority : '未設'})`;
+}
+
 function dropHubHeld(listed, hubRows, me) {
   const map = Array.isArray(hubRows) ? hubById(hubRows) : null;
   return listed.filter((row) => {
@@ -1277,9 +1306,10 @@ function onStopFill(payload) {
       kept = work;
     }
     n = kept.length;
-    open = kept.map((row) => ({
+    open = orderByPriority(kept, hub.ok ? hub.rows : null).map((row) => ({
       task_id: row.task_id,
       title: String(row.title || '').slice(0, 80),
+      priority: row.priority,
     }));
   } else {
     noteLegacyFallback();
@@ -1333,7 +1363,7 @@ function onStopFill(payload) {
   }
   blocks += 1;
   const shown = open.slice(0, 20);
-  const listed = shown.map((row) => `- ${row.task_id || row.id || '?'}: ${row.title || '（無標題）'}`).join('\n');
+  const listed = shown.map((row) => `- ${row.task_id || row.id || '?'}${row.priority === undefined ? '' : priorityLabel(row)}: ${row.title || '（無標題）'}`).join('\n');
   const reason = [
     `本席可開工 ${n} 張、在跑 ${running} 條 subagent，缺 ${gap} 條。`,
     unverified ? `（hub ${unverified}：清單取自 floor，未經 hub 核對；開單前若 task show 顯示在等別人，跳過該張。）` : '',
@@ -1440,9 +1470,10 @@ function onUserPrompt(payload) {
   const startable = nameableStartable(seat, payload.session_id);
   let named = hub.ok ? dropHubHeld(startable, hub.rows, address) : startable;
   if (onCtlHost(address)) named = named.filter((row) => !isBuildTestRow(row));
+  named = orderByPriority(named, hub.ok ? hub.rows : null);
   const gap = named.length - running;
   if (!(gap > 0)) return;
-  const list = named.map((row) => `${row.task_id}（${row.title}）`).join('、');
+  const list = named.map((row) => `${row.task_id}${priorityLabel(row)}（${row.title}）`).join('、');
   const note = hub.ok ? '' : `（hub ${hub.degraded}：清單取自 floor，未經 hub 核對；開單前若 task show 顯示在等別人，跳過該張）`;
   writePromptNudge(`本席有 ${named.length} 張可開工、在跑 ${running} 條，缺 ${gap} 條,請當回合開 subagent${note}：${list}`);
 }

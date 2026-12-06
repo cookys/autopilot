@@ -1002,7 +1002,7 @@ echo "NO-FINDING-PROOF: checked=fixture; evidence=slice traced; conclusion=no bl
 echo "\$end"
 EOF
 chmod +x "$TEST_TMP/review-cc-stub"
-export AUTOPILOT_ENDPOINT_TESTEP_URL="http://127.0.0.1:9/v1"
+export AUTOPILOT_ENDPOINT_TESTEP_URL="http://127.0.0.1:9"
 export AUTOPILOT_ENDPOINT_TESTEP_TOKEN="t"
 OUT="$(AUTOPILOT_SETTLE_MS=0 \
   "$SCRIPT" --runner cc-shim --model mini --diff-file "$DIFF" --bin "$TEST_TMP/review-cc-stub" \

@@ -70,7 +70,7 @@ echo 'VERDICT: SHIP'; echo 'FINDINGS:'; echo none
 FAKE
 chmod +x "$FAKEBIN/claude"
 : > "$ARGV"
-env -u AUTOPILOT_SESSION_ID ARGV_LOG="$ARGV" AUTOPILOT_ENDPOINT_TESTEP_URL="http://127.0.0.1:9/v1" AUTOPILOT_ENDPOINT_TESTEP_TOKEN="t" \
+env -u AUTOPILOT_SESSION_ID ARGV_LOG="$ARGV" AUTOPILOT_ENDPOINT_TESTEP_URL="http://127.0.0.1:9" AUTOPILOT_ENDPOINT_TESTEP_TOKEN="t" \
   bash "$SB/dispatch-review.sh" --runner cc-shim --model GLM-5 --endpoint TESTEP --bin "$FAKEBIN/claude" --effort high --diff-file "$DIFF" > /dev/null 2>&1 < /dev/null
 assert_contains "$(cat "$ARGV")" '--effort high' "(e) cc-shim still passes claude --effort high"
 assert_not_contains "$(cat "$ARGV")" 'ARGV:' "(e) cc-shim never runs the anthropic-compatible runner"

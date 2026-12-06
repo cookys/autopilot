@@ -167,7 +167,7 @@ cat <<EOF > "$EXPECTED_PATH"
 - implementer_effort: high
 EOF
 
-ENDPOINT_URL_FIXTURE="https://api.unique-endpoint-fixture.xyz/v1"
+ENDPOINT_URL_FIXTURE="https://api.unique-endpoint-fixture.xyz"
 ENDPOINT_TOKEN_FIXTURE="secret-token-fixture-xyz-987654321"
 
 export AUTOPILOT_ENDPOINT_MY_UNIQUE_EP_URL="$ENDPOINT_URL_FIXTURE"

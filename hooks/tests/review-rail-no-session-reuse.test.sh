@@ -27,7 +27,7 @@ exit 0
 EOF
 chmod +x "$FAKEBIN/fake-runner"
 printf 'diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n' > "$TEST_TMP/review.diff"
-export AUTOPILOT_ENDPOINT_GUARDEP_URL="http://127.0.0.1:9/v1"
+export AUTOPILOT_ENDPOINT_GUARDEP_URL="http://127.0.0.1:9"
 export AUTOPILOT_ENDPOINT_GUARDEP_TOKEN="t"
 
 RESUME_RE='^(--resume|--continue|resume|--resume-session|--session|--fork-session)$|^--resume=|^--continue='

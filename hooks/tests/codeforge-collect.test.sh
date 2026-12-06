@@ -222,7 +222,7 @@ assert_eq "1" "$n" "9 twice: exactly one call"
 # marker, must see fd 3 closed, and must not inherit CODEFORGE_DATA_DIR.
 export PATH="$CF_BIN:$PATH"
 export AUTOPILOT_SETTLE_MS=0
-export AUTOPILOT_ENDPOINT_TESTEP_URL="http://127.0.0.1:9/v1"
+export AUTOPILOT_ENDPOINT_TESTEP_URL="http://127.0.0.1:9"
 export AUTOPILOT_ENDPOINT_TESTEP_TOKEN="t"
 export AUTOPILOT_ACCOUNTS_DIR="$TEST_TMP/no-accounts"
 mkdir -p "$AUTOPILOT_ACCOUNTS_DIR"

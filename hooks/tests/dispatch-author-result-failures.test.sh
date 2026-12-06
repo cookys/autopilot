@@ -196,7 +196,7 @@ validate_json_result "$OUT" "precondition_failed" "UNREADY_FAIL_EP" "$ABS_EXPECT
 cleanup_env
 
 # Ready unique endpoint
-EP_URL_FIXTURE2="https://api.ready-fail-fixture.org/v1"
+EP_URL_FIXTURE2="https://api.ready-fail-fixture.org"
 EP_TOKEN_FIXTURE2="endpoint-token-secret-fixture-456"
 export AUTOPILOT_ENDPOINT_READY_FAIL_EP_URL="$EP_URL_FIXTURE2"
 export AUTOPILOT_ENDPOINT_READY_FAIL_EP_TOKEN="$EP_TOKEN_FIXTURE2"
@@ -249,7 +249,7 @@ validate_json_result "$OUT" "runner_failed" "READY_FAIL_EP" "$ABS_EXPECTED_PATH2
 cleanup_env
 
 # Ready unique endpoint
-EP_URL_FIXTURE3="https://api.ready-empty-fixture.org/v1"
+EP_URL_FIXTURE3="https://api.ready-empty-fixture.org"
 EP_TOKEN_FIXTURE3="endpoint-token-secret-fixture-789"
 export AUTOPILOT_ENDPOINT_READY_EMPTY_EP_URL="$EP_URL_FIXTURE3"
 export AUTOPILOT_ENDPOINT_READY_EMPTY_EP_TOKEN="$EP_TOKEN_FIXTURE3"
@@ -299,7 +299,7 @@ validate_json_result "$OUT" "empty_output" "READY_EMPTY_EP" "$ABS_EXPECTED_PATH3
 
 # --- Case 4: truncated (exit 5) — non-empty output without the AUTHOR/END frame ---
 cleanup_env
-EP_URL_FIXTURE4="https://api.ready-trunc-fixture.org/v1"
+EP_URL_FIXTURE4="https://api.ready-trunc-fixture.org"
 EP_TOKEN_FIXTURE4="endpoint-token-secret-fixture-trunc"
 export AUTOPILOT_ENDPOINT_READY_TRUNC_EP_URL="$EP_URL_FIXTURE4"
 export AUTOPILOT_ENDPOINT_READY_TRUNC_EP_TOKEN="$EP_TOKEN_FIXTURE4"

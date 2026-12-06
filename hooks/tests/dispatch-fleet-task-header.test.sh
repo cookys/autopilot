@@ -107,7 +107,7 @@ end="\$(printf '%s\n' "\$PROMPT" | sed -n 's/^\(<<<AUTOPILOT-END-[0-9a-f]\{32\}>
 printf '%s\n%s\n%s\n' "\$begin" "one authored line" "\$end"
 EOF
 chmod +x "$TEST_TMP/claude-author"
-export AUTOPILOT_ENDPOINT_TESTEP_URL="http://127.0.0.1:9/v1"
+export AUTOPILOT_ENDPOINT_TESTEP_URL="http://127.0.0.1:9"
 export AUTOPILOT_ENDPOINT_TESTEP_TOKEN="t"
 
 # dispatch-review.sh cc-shim: allowlisted --endpoint -> the child env is exactly the header line.

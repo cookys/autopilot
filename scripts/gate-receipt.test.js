@@ -87,3 +87,12 @@ test('red receipt lands on refs/notes/merge-gate-receipts (the rollout-train rea
   assert.notStrictEqual(git(sb.origin, 'notes', '--ref=gate-receipts-full', 'show', sb.sha).status, 0);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
+
+test('the notes commit is authored by the gated commit\'s committer, never the merge-gate@localhost placeholder (pre-push test-identity gate refuses it)', () => {
+  const sb = sandbox();
+  const r = run(sb, ['--sha', sb.sha, '--result', 'green']);
+  assert.strictEqual(r.status, 0, r.stderr);
+  const who = git(sb.origin, 'log', '-1', '--format=%an <%ae>|%cn <%ce>', 'refs/notes/merge-gate-receipts').stdout.trim();
+  assert.strictEqual(who, 't <t@example.com>|t <t@example.com>');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});

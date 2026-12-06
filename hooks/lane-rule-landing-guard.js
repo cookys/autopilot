@@ -35,9 +35,9 @@ function realGit(repoPath, args) {
 // 即時，因為 task show 沒有 --max-age，落地比對要看當下的 assignee 與內文；同一次評估對同一個 task id 只讀一次。
 function realShowTask(id, env, showOnce) {
   if (showOnce.has(id)) return showOnce.get(id);
-  const r = spawnSync((env && env.FLEET_BIN) || 'fleet', ['task', 'show', id, '--json'], {
+  const r = require('../scripts/lib/task-show-cache.js').readTaskShow(id, { env: env || process.env, bin: (env && env.FLEET_BIN) || 'fleet', spawn: () => spawnSync((env && env.FLEET_BIN) || 'fleet', ['task', 'show', id, '--json'], {
     encoding: 'utf8', timeout: 8000, env: env, maxBuffer: 16 * 1024 * 1024,
-  });
+  }) });
   const err = String(r.stderr || '');
   const kind = classifyFleetRead(r);
   if (kind.kind !== 'ok') {

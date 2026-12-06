@@ -142,6 +142,8 @@ function kick(env = process.env, { force = false } = {}) {
  * past MAX_BYTES; task writes are never dropped.
  */
 function enqueue(row, { env = process.env } = {}) {
+  // A queued or sent write to a task makes its cached `task show` stale: drop it first (also when the outbox is off).
+  try { require('./task-show-cache.js').forgetTasksIn(row.argv || [], env); } catch { /* cache is optional */ }
   if (env.AUTOPILOT_WRITE_OUTBOX === '0') return { ok: false, why: 'off' };
   let fd;
   try {

@@ -192,16 +192,27 @@ function acceptSucceeded(payload) {
   return true;
 }
 
+function immutableShow(taskId) {
+  try {
+    const fleetBin = process.env.FINISH_TRIAGE_FLEET_BIN || 'fleet';
+    const r = require('../scripts/lib/task-show-cache.js').readTaskShow(taskId, { env: process.env, bin: fleetBin, immutableOnly: true, spawn: () => spawnSync(fleetBin, ['task', 'show', taskId, '--json'], {
+      encoding: 'utf8', timeout: TIMEOUTS_MS.show, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'] }) });
+    if (classifyFleetRead(r).kind !== 'ok') return null;
+    const task = JSON.parse(r.stdout || '');
+    return task && typeof task === 'object' && !Array.isArray(task) ? task : null;
+  } catch { return null; }
+}
+
 // 即時，因為 task show 沒有 --max-age，收據要看當下的單；同一次評估對同一個 task id 只讀一次。
 function showTask(taskId, showOnce) {
   if (showOnce.has(taskId)) return showOnce.get(taskId);
   const fleetBin = process.env.FINISH_TRIAGE_FLEET_BIN || 'fleet';
-  const res = spawnSync(fleetBin, ['task', 'show', taskId, '--json'], {
+  const res = require('../scripts/lib/task-show-cache.js').readTaskShow(taskId, { env: process.env, bin: fleetBin, spawn: () => spawnSync(fleetBin, ['task', 'show', taskId, '--json'], {
     encoding: 'utf8',
     timeout: TIMEOUTS_MS.show,
     killSignal: 'SIGKILL',
     stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  }) });
   let out;
   if (classifyFleetRead(res).kind !== 'ok') {
     const timedOut = res.error && res.error.code === 'ETIMEDOUT';
@@ -301,6 +312,10 @@ function main() {
 
 /** Returns the audit reason on failure, '' when done or not applicable. */
 function writeReceipt(taskId, cwd) {
+  // title/body (the Plan: line) cannot change in an accept: a plan-less task needs no post-write read (C2, 2 spawns per accept).
+  // The sha evidence (comments, journal, result, progress) can change, so a plan task still reads fresh below.
+  const early = immutableShow(taskId);
+  if (early && !carriesPlanPhase(early)) return '';
   const shown = showTask(taskId, new Map());
   if (!shown.ok) return shown.reason;
   if (!carriesPlanPhase(shown.task)) return '';

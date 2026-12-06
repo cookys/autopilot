@@ -104,7 +104,8 @@ function cachedFleetRead(argv, opts = {}) {
   const env = opts.env || process.env;
   const bin = opts.bin || env.FLEET_BIN || 'fleet';
   const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 5000;
-  const ttl = clampTtl(opts.ttlMs);
+  // shortTtlMs: explicit per-caller TTL below the 15 s clamp (task show); every other caller keeps the clamp.
+  const ttl = Number(opts.shortTtlMs) > 0 ? Number(opts.shortTtlMs) : clampTtl(opts.ttlMs);
   const maxBuffer = opts.maxBuffer || 64 * 1024 * 1024;
   const okStatuses = opts.okStatuses || [0];
   const fail = (why, extra = {}) => ({ ok: false, stdout: '', stderr: '', status: null, fromCache: false, ageMs: null, why, ...extra });
@@ -158,4 +159,37 @@ function cachedFleetRead(argv, opts = {}) {
   }
 }
 
-module.exports = { VERDICT_SOFT_MS: breaker.VERDICT_SOFT_MS, cachedFleetRead, callerDependent, clampTtl, cacheDir, TTL_DEFAULT_MS, TTL_MIN_MS, TTL_MAX_MS };
+// Spawn-less access for a caller that runs its own (verdict-class) spawn: peek a fresh entry, store a successful read,
+// forget an entry after a write. Same dir, key and entry format as cachedFleetRead.
+function entryFile(argv, opts) {
+  const env = opts.env || process.env;
+  const dir = cacheDir(env);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return path.join(dir, `${keyOf(argv, opts.bin || 'fleet', env, opts.scope)}.json`);
+}
+function peekEntry(argv, opts) {
+  try {
+    const e = readEntry(`${entryFile(argv, opts)}${opts.stale ? '.stale' : ''}`);
+    const age = e ? Date.now() - e.at : null;
+    return e && age >= 0 && age <= opts.ttlMs && (opts.binPath === undefined || e.bin === opts.binPath) ? { stdout: e.stdout, status: e.status, ageMs: age } : null;
+  } catch { return null; }
+}
+function storeEntry(argv, opts, r) {
+  try { writeEntry(entryFile(argv, opts), { at: Date.now(), argv, status: r.status, stdout: r.stdout, bin: opts.binPath }); } catch { /* cache is optional */ }
+}
+// forgetEntry keeps the dropped entry as `.stale` (the pre-write snapshot): only a reader of fields a write cannot
+// change (opts.stale) may use it, within the same TTL.
+// A forget also bumps a generation file: a reader that began its spawn before the write compares generations and skips its store.
+let genSeq = 0;
+function genOf(argv, opts) {
+  try { return fs.readFileSync(`${entryFile(argv, opts)}.gen`, 'utf8'); } catch { return ''; }
+}
+function forgetEntry(argv, opts) {
+  try {
+    const f = entryFile(argv, opts);
+    try { fs.writeFileSync(`${f}.gen`, `${Date.now()}-${process.pid}-${++genSeq}`, { mode: 0o600 }); } catch { /* ignore */ }
+    fs.renameSync(f, `${f}.stale`);
+  } catch { /* absent */ }
+}
+
+module.exports = { genOf, peekEntry, storeEntry, forgetEntry, VERDICT_SOFT_MS: breaker.VERDICT_SOFT_MS, cachedFleetRead, callerDependent, clampTtl, cacheDir, TTL_DEFAULT_MS, TTL_MIN_MS, TTL_MAX_MS };

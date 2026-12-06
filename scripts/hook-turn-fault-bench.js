@@ -67,6 +67,8 @@ case "$mode" in
   refuse) echo "fleet: connection refused" >&2; exit 1;;
 esac
 case "$*" in
+  *"task show"*) printf '{"task_id":"%s","state":"running","title":"bench","assignee":"fake/courier/seat--bench","result":"done. 後續: task: 01M9BENCH0000000000000001X","comments":[],"done_when_items":[]}\\n' "$3";;
+  *"tasks --root"*) echo "01M9BENCH0000000000000000T fake/courier/seat--bench running bench";;
   *"tasks"*|*"floor"*|*"console"*) echo '{"ok":true,"tasks":[],"floor":{"children":0}}';;
   *"task show"*|*"task count"*) echo '{"ok":true,"count":0}';;
   *) echo '{"ok":true}';;
@@ -146,13 +148,14 @@ function toolInput(name) {
   if (name === 'Bash') return { command: 'echo hi' };
   if (/^(Read|Edit|Write|Grep)$/.test(name)) return { file_path: '/dev/null', pattern: 'x', old_string: 'a', new_string: 'b', content: 'x' };
   if (/^(Task|Agent)$/.test(name)) return { description: 'bench', prompt: `Fleet-Task: ${BENCH_TASK}\nbench`, subagent_type: 'general-purpose' };
+  if (name === 'mcp__fleet__task_accept') return { task_id: BENCH_TASK, accept: true, note: 'bench' };
   if (name.startsWith('mcp__fleet__')) return { task_id: BENCH_TASK, message_id: BENCH_TASK, to: 'fake/courier/peer--bench', content: 'bench', result: 'in_progress', state: 'running', text: 'bench' };
   return {};
 }
 
-async function runEvent(event, toolName, sb, perHook, n) {
+async function runEvent(event, toolName, sb, perHook, input) {
   const payload = { hook_event_name: event, session_id: 'r8-bench-session', transcript_path: sb.transcript, cwd: sb.work,
-    prompt: 'bench prompt', tool_name: toolName, tool_input: toolInput(toolName), tool_response: {} };
+    prompt: 'bench prompt', tool_name: toolName, tool_input: input || toolInput(toolName), tool_response: {} };
   const entries = loadEntries(event, toolName);
   const res = await Promise.all(entries.map((e) => runHook(e, payload, sb)));
   res.forEach((r, i) => {
@@ -164,7 +167,34 @@ async function runEvent(event, toolName, sb, perHook, n) {
   return res.length ? Math.max(...res.map((r) => r.ms)) : 0;
 }
 
+// --count-spawns: one PreToolUse + PostToolUse pair per tool name, counting the fake fleet's FAKE_FLEET_CALLS lines.
+// Prints {tool: {pre, post, pair, pair_excl_whoami}}; with --max-spawns N exits 1 when any pair is over N.
+async function countSpawns() {
+  const sb = sandbox();
+  const calls = sb.env.FAKE_FLEET_CALLS;
+  const lines = () => { try { return fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean); } catch { return []; } };
+  const out = {}; const max = Number(arg('max-spawns', 0));
+  const cases = [...TOOLS.map((t) => [t, t, null]),
+    ['Bash:fleet-accept', 'Bash', { command: `fleet task accept ${BENCH_TASK}`, accept: true }],
+    ['Bash:fleet-cancel', 'Bash', { command: `fleet task cancel ${BENCH_TASK}` }]];
+  for (const [label, tool, input] of cases) {
+    fs.writeFileSync(calls, '');
+    fs.rmSync(path.join(sb.tmp, 'state', 'fleet-read-cache'), { recursive: true, force: true }); // each tool measured cold
+    const perHook = new Map();
+    await runEvent('PreToolUse', tool, sb, perHook, input);
+    const pre = lines().length;
+    await runEvent('PostToolUse', tool, sb, perHook, input);
+    const all = lines();
+    if (process.env.BENCH_DEBUG) console.error(label, all.map((l) => l.replace(/^\d+ /, '')).join(' | '));
+    out[label] = { pre, post: all.length - pre, pair: all.length, pair_excl_whoami: all.filter((l) => !/^\d+ \S+ whoami\b/.test(l)).length };
+  }
+  try { fs.rmSync(sb.tmp, { recursive: true, force: true }); } catch {}
+  console.log(JSON.stringify(out, null, 2));
+  process.exit(max && Object.values(out).some((v) => v.pair > max) ? 1 : 0);
+}
+
 async function main() {
+  if (arg('count-spawns', false)) return countSpawns();
   const sb = sandbox();
   const tools = TOOLS;
   const evWalls = {}; const turnTotals = []; const perHook = new Map();

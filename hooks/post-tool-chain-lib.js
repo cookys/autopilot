@@ -619,6 +619,14 @@ async function runParallel({ stdin, members, event = 'PostToolUse' }) {
   const dir = process.env.AUTOPILOT_PTC_DIR || __dirname;
   let toolName = '';
   try { toolName = JSON.parse(stdin).tool_name || ''; } catch { /* unreadable payload: only the '.*' members run */ }
+  // The tool itself may have written to a task (accept, cancel, comment ...): a cached `task show` for any id in its
+  // input predates that write, so drop it before any member reads (C2).
+  if (event === 'PostToolUse' && /^(?:mcp__fleet__.*|Bash)$/.test(toolName)) {
+    try {
+      const input = JSON.parse(stdin).tool_input;
+      require('../scripts/lib/task-show-cache.js').forgetTasksIn(input || {});
+    } catch { /* unreadable payload */ }
+  }
   const capText = process.env.AUTOPILOT_PTC_TIMEOUT_MS || '';
   const cap = /^[1-9]\d*$/.test(capText) ? Number(capText) : Infinity;
   const selected = members.filter((stem) =>

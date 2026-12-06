@@ -1244,21 +1244,20 @@ function onStopFill(payload) {
   if (seat && seat.capped === 'budget') { advisory('budget'); return; }
   let n;
   let open;
+  let unverified = '';
   if (seat && Array.isArray(seat.startable_tasks)) {
     const listed = seat.startable_tasks.filter((row) => row && typeof row.task_id === 'string' && row.task_id);
     const uncapped = listed.filter((row) => row.budget_capped !== true);
     if (listed.length > 0 && uncapped.length === 0) { advisory('budget'); return; }
     const hub = readHubRows(left());
+    // 01M914XN50: with the hub slow (tasks --all times out) a bare 狀態未知 block named no task, so seats
+    // opened nothing for hours. The floor list is this seat's own startable_tasks of this read, so it is
+    // named, marked unverified; the stall cap below still ends a loop that cannot fill.
     if (!hub.ok) {
       audit(sessionId, JSON.stringify({ ts: new Date().toISOString(), decision: 'degraded', reason: `hub ${hub.degraded}` }));
-      process.stdout.write(`${JSON.stringify({
-        decision: 'block',
-        reason: `狀態未知（hub ${hub.degraded}）。不沿用上一輪可開工判斷。補救：重跑 fleet tasks --all，或查 counts。`,
-      })}\n`);
-      return;
-    }
-    if (hub.incomplete) noteIncompleteHub(sessionId);
-    let kept = dropHubHeld(uncapped, hub.rows, address);
+      unverified = hub.degraded;
+    } else if (hub.incomplete) noteIncompleteHub(sessionId);
+    let kept = hub.ok ? dropHubHeld(uncapped, hub.rows, address) : uncapped;
     if (onCtlHost(address)) {
       const work = kept.filter((row) => !isBuildTestRow(row));
       if (kept.length > 0 && work.length === 0) { advisory('ctl-build'); return; }
@@ -1324,6 +1323,7 @@ function onStopFill(payload) {
   const listed = shown.map((row) => `- ${row.task_id || row.id || '?'}: ${row.title || '（無標題）'}`).join('\n');
   const reason = [
     `本席可開工 ${n} 張、在跑 ${running} 條 subagent，缺 ${gap} 條。`,
+    unverified ? `（hub ${unverified}：清單取自 floor，未經 hub 核對；開單前若 task show 顯示在等別人，跳過該張。）` : '',
     '請每張缺的單開一個 subagent，brief 裡寫一行 Fleet-Task，或交件。',
     listed ? `缺的單（前 ${shown.length} 張）：\n${listed}` : '',
   ].filter(Boolean).join('\n');
@@ -1420,20 +1420,18 @@ function onUserPrompt(payload) {
     return;
   }
   const hub = readHubRows(1500);
+  // 01M914XN50: a slow hub names the floor list, marked unverified, instead of a bare 狀態未知.
   if (!hub.ok) {
     audit(payload.session_id, JSON.stringify({ ts: new Date().toISOString(), decision: 'degraded', reason: `hub ${hub.degraded}` }));
-    const why = `狀態未知（hub ${hub.degraded}）。不沿用上一輪可開工判斷。補救：重跑 fleet tasks --all，或查 counts。`;
-    try { process.stderr.write(`subagent-refill: ${why}\n`); } catch { /* diagnostic only */ }
-    writePromptNudge(why);
-    return;
-  }
-  if (hub.incomplete) noteIncompleteHub(payload.session_id);
-  let named = dropHubHeld(nameableStartable(seat, payload.session_id), hub.rows, address);
+  } else if (hub.incomplete) noteIncompleteHub(payload.session_id);
+  const startable = nameableStartable(seat, payload.session_id);
+  let named = hub.ok ? dropHubHeld(startable, hub.rows, address) : startable;
   if (onCtlHost(address)) named = named.filter((row) => !isBuildTestRow(row));
   const gap = named.length - running;
   if (!(gap > 0)) return;
   const list = named.map((row) => `${row.task_id}（${row.title}）`).join('、');
-  writePromptNudge(`本席有 ${named.length} 張可開工、在跑 ${running} 條，缺 ${gap} 條,請當回合開 subagent：${list}`);
+  const note = hub.ok ? '' : `（hub ${hub.degraded}：清單取自 floor，未經 hub 核對；開單前若 task show 顯示在等別人，跳過該張）`;
+  writePromptNudge(`本席有 ${named.length} 張可開工、在跑 ${running} 條，缺 ${gap} 條,請當回合開 subagent${note}：${list}`);
 }
 
 function pauseMs(ms) {

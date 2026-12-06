@@ -120,6 +120,20 @@ test('--fast defers a suite over the per-suite cap and a serial suite with no du
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('--fast defers a suite headed `# fast-gate: full-only` that has no duration; a suite without the header still runs (negative control)', () => {
+  const dir = makeRepo({
+    ...GRAPH,
+    'hooks/tests/a.test.sh': '#!/usr/bin/env bash\n# fast-gate: full-only (heavy part)\nsource scripts/lib/x.sh\n',
+  });
+  try {
+    const tsv = path.join(dir, 'durs.tsv');
+    fs.writeFileSync(tsv, '');
+    const fast = runSel(dir, ['--files', 'scripts/lib/x.sh', '--fast', '--jobs', '2'], { AUTOPILOT_TEST_DURATIONS_FILE: tsv });
+    assert.match(fast.stdout, /deferred-to-post-merge: hooks\/tests\/a\.test\.sh \?s/);
+    assert.doesNotMatch(fast.stdout, /deferred-to-post-merge: hooks\/tests\/d\.test\.sh/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('--fast default cap is 10 s: a 15 s suite is deferred, a 5 s suite is kept (negative control for 60 s)', () => {
   const dir = makeRepo({ ...GRAPH });
   try {

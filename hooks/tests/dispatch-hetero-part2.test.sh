@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # suite-timeout-secs: 900
+# fast-gate: full-only (heavy part; runs in post-merge-suite, deferred by affected-suites --fast)
 # dispatch-hetero.sh integration test, part split out of dispatch-hetero.test.sh so the parts run in parallel (shared fixtures: lib/dispatch-hetero-prelude.sh)
 . "$(dirname "$0")/lib/dispatch-hetero-prelude.sh"
 # 9. agy directive carries the ABSOLUTE worktree anchor (v2.25.9 fix).

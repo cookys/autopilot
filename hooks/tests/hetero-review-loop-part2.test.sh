@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # suite-timeout-secs: 900
+# fast-gate: full-only (heavy part; runs in post-merge-suite, deferred by affected-suites --fast)
 # hetero-review-loop.sh part split out of hetero-review-loop.test.sh so the parts run in parallel (shared fixtures: lib/hetero-review-loop-prelude.sh)
 . "$(dirname "$0")/lib/hetero-review-loop-prelude.sh"
 # ─── finalize & opt-out ───

@@ -114,7 +114,7 @@
 // and UV_THREADPOOL_SIZE is set to that same number when the caller left it unset.
 // Drops a selected suite whose recorded duration is
 // above --fast-max-suite-seconds (default 10: every suite recorded above 10 s runs only in post-merge-suite), or that has no recorded duration and is listed in
-// serial-suites.txt, and then the slowest remaining suites until the estimate
+// serial-suites.txt or carries a `# fast-gate: full-only` line in its first 40 lines, and then the slowest remaining suites until the estimate
 // (sum of pool durations / jobs, plus the serial tail) fits --fast-budget-seconds (default 300).
 // Each drop prints `deferred-to-post-merge: <path> <secs>s` and is not run (post-merge-suite.sh runs
 // the full affected set). Deferral never exits 3. Prints `fast-gate: selected N of M (full mode would
@@ -942,6 +942,14 @@ function fastPick(changed, headTree) {
   return { suites, alwaysRun, total, fullCount };
 }
 
+// A suite whose first 40 lines carry `# fast-gate: full-only` is a heavy part that runs only in post-merge-suite:
+// --fast defers it when no duration is recorded yet (a recorded duration above the cap defers it anyway).
+function fullOnlyHeader(root, rel) {
+  try {
+    return /^# fast-gate: full-only\b/m.test(fs.readFileSync(path.join(root, rel), 'utf8').split('\n', 40).join('\n'));
+  } catch { return false; }
+}
+
 // Drop suites over the per-suite cap, serial suites with no recorded duration, then the slowest
 // remaining until sum(pool)/jobs + serial tail fits the budget. Missing duration counts as 0 in
 // the estimate (only a serial suite with no record is dropped up front).
@@ -954,7 +962,7 @@ function applyFastDeferral(root, suites, jobs, maxSuite, budget) {
     const has = hist.has(s);
     const secs = has ? hist.get(s) : null;
     if (has && secs > maxSuite) { deferred.push({ path: s, secs }); continue; }
-    if (!has && serial.has(s)) { deferred.push({ path: s, secs: null }); continue; }
+    if (!has && (serial.has(s) || fullOnlyHeader(root, s))) { deferred.push({ path: s, secs: null }); continue; }
     keep.push(s);
   }
   const dur = (s) => (hist.has(s) ? hist.get(s) : 0);

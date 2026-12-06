@@ -99,3 +99,13 @@ chmod +x "$TEST_TMP/bin/resolve-review-loop.sh"
 
 LEDGER="$TEST_TMP/ledger"
 mkdir -p "$LEDGER"
+# A copy of the scripts with ONE guard line removed: pk_mutant <name> <file> <exact old text> <new text>
+pk_mutant() {
+  local m="$TEST_TMP/mut-$1"
+  if [ ! -d "$m" ]; then mkdir -p "$m"; cp -r "$REPO_ROOT/scripts" "$m/scripts"; ln -s "$REPO_ROOT/src" "$m/src"; ln -s "$REPO_ROOT/project-config-template" "$m/project-config-template"; fi
+  node -e '
+    const fs = require("fs"); const f = process.argv[1], o = process.argv[2], n = process.argv[3];
+    const s = fs.readFileSync(f, "utf8"); if (s.split(o).length !== 2) { console.error("MUTATION TARGET NOT UNIQUE: " + o); process.exit(3); }
+    fs.writeFileSync(f, s.replace(o, () => n));' "$m/scripts/$2" "$3" "$4" || return 1
+  echo "$m"
+}

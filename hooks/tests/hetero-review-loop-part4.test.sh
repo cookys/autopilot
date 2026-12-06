@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # suite-timeout-secs: 900
+# fast-gate: full-only (heavy part; runs in post-merge-suite, deferred by affected-suites --fast)
 # hetero-review-loop.sh part split out of hetero-review-loop.test.sh so the parts run in parallel (shared fixtures: lib/hetero-review-loop-prelude.sh)
 . "$(dirname "$0")/lib/hetero-review-loop-prelude.sh"
 # ─── packet mode (plan docs/plans/_archive/2026/10/2026-10-11-review-packet-mode.md) ───
@@ -41,16 +42,6 @@ pk_finalize() { # <ledger> <packets-file> <packet> [generation]
 }
 pk_check() { # <script> <ledger> <packets-file>
   node "$1" --repo-root "$PK_REPO" --ledger "$2" --packets "$3" --branch work --phase-base "$PK_BASE" 2>&1
-}
-# A copy of the scripts with ONE guard line removed: pk_mutant <name> <file> <exact old text> <new text>
-pk_mutant() {
-  local m="$TEST_TMP/mut-$1"
-  if [ ! -d "$m" ]; then mkdir -p "$m"; cp -r "$REPO_ROOT/scripts" "$m/scripts"; ln -s "$REPO_ROOT/src" "$m/src"; ln -s "$REPO_ROOT/project-config-template" "$m/project-config-template"; fi
-  node -e '
-    const fs = require("fs"); const f = process.argv[1], o = process.argv[2], n = process.argv[3];
-    const s = fs.readFileSync(f, "utf8"); if (s.split(o).length !== 2) { console.error("MUTATION TARGET NOT UNIQUE: " + o); process.exit(3); }
-    fs.writeFileSync(f, s.replace(o, () => n));' "$m/scripts/$2" "$3" "$4" || return 1
-  echo "$m"
 }
 
 # P1: normal split — three packets, each its own phase, all pinned to the same full range

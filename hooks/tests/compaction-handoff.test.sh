@@ -417,7 +417,7 @@ assert_eq "$c_small" "nocut" "budget: a small note is not marked cut"
 cp "$REPO_ROOT/scripts/lib/autocompact-window.js" "$TEST_TMP/autocompact-window.js"
 cp "$REPO_ROOT/scripts/lib/runtime-paths.js" "$TEST_TMP/runtime-paths.js" # compaction-handoff.js requires it (BL-0336); the mutants live in $TEST_TMP
 cp "$REPO_ROOT/scripts/lib/handoff-cap.js" "$TEST_TMP/handoff-cap.js" # compaction-handoff.js requires it too
-for m in handoff-read handoff-store handoff-note-validate live-state-dir handoff-hub-ids fleet-task; do cp "$REPO_ROOT/scripts/lib/$m.js" "$TEST_TMP/$m.js"; done # modelNoteSection requires the shared read function (and its requires) at call time
+for m in handoff-read handoff-store handoff-note-validate live-state-dir handoff-hub-ids fleet-task fleet-hub-breaker fleet-identity-cache; do cp "$REPO_ROOT/scripts/lib/$m.js" "$TEST_TMP/$m.js"; done # modelNoteSection requires the shared read function (and its requires) at call time
 sed_mutant "$LIB" "$TEST_TMP/mut-fixed.js" 's/model: 4000 }/model: 2200 }/'
 sed_mutate "$TEST_TMP/mut-fixed.js" 's/Math.max(SECTION_CAPS.model, bodyCap - fixed - othersLen())/SECTION_CAPS.model/'
 read -r m_mut _ _ <<< "$(measure "$TEST_TMP/mut-fixed.js" 12000 full)"

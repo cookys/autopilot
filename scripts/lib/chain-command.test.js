@@ -6,7 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
-const { parseChainCommand } = require('./chain-command.js');
+const { parseChainCommand, unwrapHookCommand } = require('./chain-command.js');
 
 const REPO = path.resolve(__dirname, '..', '..');
 
@@ -70,4 +70,13 @@ test('M0: a stop-aggregator registration parses to its ordered members and is ta
   assert.equal(parseChainCommand('node /x/audit-log.js stop-aggregator.js'), null);
   assert.throws(() => parseChainCommand('node /x/stop-aggregator.js'), /names no members/);
   assert.throws(() => parseChainCommand('node /x/stop-aggregator.js a; b'), /shell syntax/);
+});
+
+test('unwraps fleet hook commands', () => {
+  assert.equal(unwrapHookCommand('${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh guard'), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/guard.js');
+  assert.equal(unwrapHookCommand('"/opt/plugin/hooks/fleet-hook-run.sh" guard-1 a "b c"'), 'node "/opt/plugin/hooks/guard-1.js" a "b c"');
+  assert.equal(unwrapHookCommand('hooks/fleet-hook-run.sh foo_bar'), 'node hooks/foo_bar.js');
+  assert.equal(unwrapHookCommand('echo x/hooks/fleet-hook-run.sh foo'), 'echo x/hooks/fleet-hook-run.sh foo');
+  assert.equal(unwrapHookCommand('hooks/fleet-hook-run.sh invalid.name'), 'hooks/fleet-hook-run.sh invalid.name');
+  assert.equal(unwrapHookCommand(null), '');
 });

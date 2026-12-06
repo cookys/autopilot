@@ -15,6 +15,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { unwrapHookCommand } = require('./lib/chain-command.js');
 const { spawnSync } = require('child_process');
 
 const RULE_LINE_RE = /\b(Never|must)\b|禁止|一律/;
@@ -64,7 +65,7 @@ function isHookWired(hooksMap, hookRelPath, event) {
   for (const entry of entries) {
     const list = entry.hooks || [];
     for (const h of list) {
-      if (typeof h.command === 'string' && h.command.includes(base)) {
+      if (typeof h.command === 'string' && unwrapHookCommand(h.command).includes(base)) {
         return true;
       }
     }
@@ -106,7 +107,7 @@ function isHookEnabledInSnapshot(snapshot, rule) {
       if (!ev || (Array.isArray(ev) && ev.length === 0)) return false;
       if (Array.isArray(ev)) {
         const base = path.basename(rule.hook);
-        return ev.some((e) => (e.hooks || []).some((h) => typeof h.command === 'string' && h.command.includes(base)));
+        return ev.some((e) => (e.hooks || []).some((h) => typeof h.command === 'string' && unwrapHookCommand(h.command).includes(base)));
       }
     }
     return true;

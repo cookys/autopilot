@@ -82,4 +82,14 @@ function parseChainCommand(cmd) {
   return name === 'post-tool-chain' ? { members } : { members, chain: name };
 }
 
-module.exports = { parseChainCommand, tokenize };
+// `<p>hooks/fleet-hook-run.sh <name> [args]` runs hooks/<name>.js (the wrapper's node fallback). Readers of
+// hooks.json command strings unwrap first, so a wrapped hook is still counted as <name>.
+function unwrapHookCommand(cmd) {
+  if (typeof cmd !== 'string') return '';
+  const match = cmd.match(/^(\s*)("(?:[^"]*\/)?hooks\/fleet-hook-run\.sh"|(?:[^\s"]*\/)?hooks\/fleet-hook-run\.sh)\s+([A-Za-z0-9_-]+)(?=\s|$)([\s\S]*)$/);
+  if (!match) return cmd;
+  const script = match[2].replace('hooks/fleet-hook-run.sh', `hooks/${match[3]}.js`);
+  return `${match[1]}node ${script}${match[4]}`;
+}
+
+module.exports = { parseChainCommand, tokenize, unwrapHookCommand };

@@ -195,7 +195,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/bash-test-timeout-guard.js",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh bash-test-timeout-guard",
             "timeout": 5,
             "onFailure": "continue"
           }
@@ -250,7 +250,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/waiting-typed-guard.js",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh waiting-typed-guard",
             "timeout": 5,
             "onFailure": "continue"
           }
@@ -415,7 +415,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-quota-wait-guard.js",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh fleet-quota-wait-guard",
             "timeout": 5,
             "onFailure": "continue"
           }
@@ -426,7 +426,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/promise-needs-id-guard.js",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh promise-needs-id-guard",
             "timeout": 5,
             "onFailure": "continue"
           }

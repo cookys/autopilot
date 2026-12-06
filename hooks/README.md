@@ -466,6 +466,8 @@ gate pass. Knobs: `AUTOPILOT_LIVE_DIR` (override base, still probed), `AUTOPILOT
 
 `hooks/hooks.json` carries no `"//"` comment keys: Claude Code 2.1.288 logs an `[ERROR] … unknown keys "//" … ignored` line per key on every start. The notes that used to sit inside the entries live here, in file order, keyed by event and command. Behaviour is unchanged.
 
+Four PreToolUse guards (`bash-test-timeout-guard`, `waiting-typed-guard`, `fleet-quota-wait-guard`, `promise-needs-id-guard`) are wired as `fleet-hook-run.sh <name>`. With no `fleet-hook` binary (`$FLEET_HOOK_BIN`, default under `~/.local/share/fleet/current/bin/`) or with a non-empty `FLEET_HOOK_OFF`, the wrapper runs `node hooks/<name>.js` as before; otherwise it execs `fleet-hook run <name>` (`FLEET_HOOK_NODE=<name>|all` forces node inside the binary). Tooling that reads command strings unwraps them with `unwrapHookCommand` (`scripts/lib/chain-command.js`).
+
 | Event | Command | Note |
 |-------|---------|------|
 | SessionStart | `version-drift-check.js` | version-drift-check: dev-clone-only advisory (silent no-op for release/marketplace users). Wired here — NOT in settings.example.json — because ${CLAUDE_PLUGIN_ROOT} only expands inside the plugin's own hooks.json, never in a user's settings.json. |

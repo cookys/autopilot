@@ -450,7 +450,7 @@ STUB
 chmod +x "$RAW_STUB"
 RAW_BINDIR="$RAW_FIXTURE_TMP/bin"; mkdir -p "$RAW_BINDIR"
 cp "$RAW_STUB" "$RAW_BINDIR/codex"; printf 'host\n' >"$RAW_BINDIR/codex-code-mode-host"
-RAW_OUT="$(AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 "$REPO_ROOT/scripts/dispatch-review.sh" \
+RAW_OUT="$(AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 AUTOPILOT_DISPATCH_USAGE=off "$REPO_ROOT/scripts/dispatch-review.sh" \
   --runner codex --model gpt-5.5 --diff-file "$RAW_DIFF" --bin "$RAW_BINDIR/codex" --raw-answer 2>&1)"; RC=$?
 assert_exit_code "$RC" "0" "raw recheck JSON traverses the real dispatch-review path"
 assert_eq "$(json_field "$RAW_OUT" answer)" '{"results":[{"id":"fixture-blocker","status":"fixed","reason":"repair is present"}]}' \

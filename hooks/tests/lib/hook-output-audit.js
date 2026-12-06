@@ -15,6 +15,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { unwrapHookCommand } = require('../../../scripts/lib/chain-command.js');
 const { spawnSync } = require('child_process');
 
 const CONTEXT_EVENTS = new Set(['SessionStart', 'UserPromptSubmit', 'UserPromptExpansion', 'PostModelSwitch']);
@@ -34,7 +35,7 @@ function eventsByFile(hooksDir) {
   const reg = JSON.parse(fs.readFileSync(path.join(hooksDir, 'hooks.json'), 'utf8'));
   for (const [ev, groups] of Object.entries(reg.hooks || reg)) {
     for (const g of groups) for (const h of g.hooks || []) {
-      const m = /hooks\/([\w.-]+\.js)/.exec(h.command || '');
+      const m = /hooks\/([\w.-]+\.js)/.exec(unwrapHookCommand(h.command || ''));
       if (m) add(m[1], ev);
     }
   }

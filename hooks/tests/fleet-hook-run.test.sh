@@ -1,0 +1,305 @@
+#!/usr/bin/env bash
+. "$(dirname "$0")/lib.sh"
+
+fail=0
+ok() { printf 'ok - %s\n' "$*"; }
+no() { printf 'not ok - %s\n' "$*" >&2; fail=$((fail + 1)); }
+
+export HOME="$TEST_TMP/home"
+mkdir -p "$HOME"
+unset FLEET_HOOK_OFF FLEET_HOOK_BIN FLEET_HOOK_NODE AUTOPILOT_BASH_TEST_TIMEOUT
+export CLAUDE_PLUGIN_ROOT="$REPO_ROOT" AUTOPILOT_GUARD_STATS=off TEST_TMP
+cd "$TEST_TMP" || exit 1
+
+WRAP="${FLEET_HOOK_RUN_UNDER_TEST:-$REPO_ROOT/hooks/fleet-hook-run.sh}"
+name=bash-test-timeout-guard
+allow='{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"true"}}'
+block='{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"npm test"}}'
+
+parity() {
+  local wrapper=$1 payload=$2
+  printf '%s' "$payload" | node "$REPO_ROOT/hooks/$name.js" \
+    >"$TEST_TMP/node.out" 2>"$TEST_TMP/node.err"
+  node_status=$?
+  printf '%s' "$payload" | timeout 10 sh "$wrapper" "$name" \
+    >"$TEST_TMP/wrap.out" 2>"$TEST_TMP/wrap.err"
+  wrap_status=$?
+  [ "$node_status" -eq "$wrap_status" ] &&
+    cmp -s "$TEST_TMP/node.out" "$TEST_TMP/wrap.out" &&
+    cmp -s "$TEST_TMP/node.err" "$TEST_TMP/wrap.err"
+}
+
+check_parity() {
+  local label=$1 payload=$2
+  if parity "$WRAP" "$payload"; then ok "$label parity"; else no "$label parity"; fi
+}
+
+export FLEET_HOOK_BIN="$TEST_TMP/no-such-bin"
+check_parity "missing binary allow" "$allow"
+check_parity "missing binary block" "$block"
+
+cp "$WRAP" "$TEST_TMP/non-executable-wrapper"
+chmod 644 "$TEST_TMP/non-executable-wrapper"
+if parity "$TEST_TMP/non-executable-wrapper" "$block" && [ "$wrap_status" -eq 2 ]; then
+  ok "non-executable wrapper blocks through sh"
+else
+  no "non-executable wrapper blocks through sh"
+fi
+
+mkdir -p "$TEST_TMP/plugin/hooks"
+cat >"$TEST_TMP/plugin/hooks/echoargs.js" <<'EOF'
+process.stdout.write(JSON.stringify(process.argv.slice(2)) + '\n');
+process.stdin.pipe(process.stdout);
+EOF
+printf 'input preserved\n' >"$TEST_TMP/args.stdin"
+printf '["a","b c"]\ninput preserved\n' >"$TEST_TMP/args.expected"
+CLAUDE_PLUGIN_ROOT="$TEST_TMP/plugin" sh "$WRAP" echoargs a "b c" \
+  <"$TEST_TMP/args.stdin" >"$TEST_TMP/args.out" 2>"$TEST_TMP/args.err"
+status=$?
+if [ "$status" -eq 0 ] && cmp -s "$TEST_TMP/args.expected" "$TEST_TMP/args.out" && [ ! -s "$TEST_TMP/args.err" ]; then
+  ok "fallback arguments and stdin pass through"
+else
+  no "fallback arguments and stdin pass through"
+fi
+
+cat >"$TEST_TMP/fake-bin" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$@" >"$TEST_TMP/fake.args"
+cat >"$TEST_TMP/fake.stdin"
+printf 'from-fake-out\n'
+printf 'from-fake-err\n' >&2
+exit "${FAKE_STATUS:-0}"
+EOF
+chmod +x "$TEST_TMP/fake-bin"
+export FLEET_HOOK_BIN="$TEST_TMP/fake-bin"
+printf 'binary input\n' >"$TEST_TMP/fake.expected.stdin"
+printf 'run\nbash-test-timeout-guard\nextra\n' >"$TEST_TMP/fake.expected.args"
+printf 'from-fake-out\n' >"$TEST_TMP/fake.expected.out"
+printf 'from-fake-err\n' >"$TEST_TMP/fake.expected.err"
+
+export FLEET_HOOK_OFF=1
+rm -f "$TEST_TMP/fake.args"
+check_parity "disabled block" "$block"
+if [ ! -e "$TEST_TMP/fake.args" ]; then ok "OFF=1 skips binary"; else no "OFF=1 skips binary"; fi
+
+for off in 0 ''; do
+  export FLEET_HOOK_OFF="$off"
+  rm -f "$TEST_TMP/fake.args"
+  FAKE_STATUS=0 sh "$WRAP" "$name" extra <"$TEST_TMP/fake.expected.stdin" \
+    >"$TEST_TMP/fake.out" 2>"$TEST_TMP/fake.err"
+  status=$?
+  if [ "$status" -eq 0 ] && [ -f "$TEST_TMP/fake.args" ]; then
+    ok "OFF='$off' runs binary"
+  else
+    no "OFF='$off' runs binary"
+  fi
+done
+unset FLEET_HOOK_OFF
+
+for expected_status in 0 2; do
+  FAKE_STATUS=$expected_status sh "$WRAP" "$name" extra <"$TEST_TMP/fake.expected.stdin" \
+    >"$TEST_TMP/fake.out" 2>"$TEST_TMP/fake.err"
+  status=$?
+  if [ "$status" -eq "$expected_status" ] &&
+     cmp -s "$TEST_TMP/fake.expected.args" "$TEST_TMP/fake.args" &&
+     cmp -s "$TEST_TMP/fake.expected.stdin" "$TEST_TMP/fake.stdin" &&
+     cmp -s "$TEST_TMP/fake.expected.out" "$TEST_TMP/fake.out" &&
+     cmp -s "$TEST_TMP/fake.expected.err" "$TEST_TMP/fake.err"; then
+    ok "binary exit $expected_status passes output, arguments and stdin"
+  else
+    no "binary exit $expected_status passes output, arguments and stdin"
+  fi
+done
+
+default_bin="$HOME/.local/share/fleet/current/bin/fleet-hook"
+mkdir -p "$(dirname "$default_bin")"
+cp "$TEST_TMP/fake-bin" "$default_bin"
+unset FLEET_HOOK_BIN
+rm -f "$TEST_TMP/fake.args"
+FAKE_STATUS=0 sh "$WRAP" "$name" extra <"$TEST_TMP/fake.expected.stdin" \
+  >"$TEST_TMP/fake.out" 2>"$TEST_TMP/fake.err"
+status=$?
+if [ "$status" -eq 0 ] &&
+   cmp -s "$TEST_TMP/fake.expected.args" "$TEST_TMP/fake.args" &&
+   cmp -s "$TEST_TMP/fake.expected.stdin" "$TEST_TMP/fake.stdin" &&
+   cmp -s "$TEST_TMP/fake.expected.out" "$TEST_TMP/fake.out" &&
+   cmp -s "$TEST_TMP/fake.expected.err" "$TEST_TMP/fake.err"; then
+  ok "default binary is used"
+else
+  no "default binary is used"
+fi
+rm -f "$default_bin"
+
+mkdir -p "$TEST_TMP/wtmp"
+tmp_empty() {
+  [ -z "$(ls -A "$TEST_TMP/wtmp")" ]
+}
+
+cat >"$TEST_TMP/broken-bin" <<'EOF'
+#!/bin/sh
+printf 'junk stdout\n'
+printf 'junk stderr\n' >&2
+case "$BROKEN_MODE" in
+  crash) kill -SEGV $$; exit 99 ;;
+  hang) sleep 30; exit 99 ;;
+  *) exit "$BROKEN_MODE" ;;
+esac
+EOF
+chmod +x "$TEST_TMP/broken-bin"
+: >"$TEST_TMP/not-executable"
+chmod 644 "$TEST_TMP/not-executable"
+
+guards=(
+  bash-test-timeout-guard
+  waiting-typed-guard
+  fleet-quota-wait-guard
+  promise-needs-id-guard
+)
+payloads=(
+  '{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"npm test"}}'
+  '{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"mcp__fleet__task_progress","tool_input":{"state":"waiting"}}'
+  '{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"mcp__fleet__send","tool_input":{"content":"等額度"}}'
+  '{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"mcp__fleet__send","tool_input":{"to":"pm/console","content":"操作員掛載步驟請 PM 轉交，等操作員"}}'
+)
+
+for i in "${!guards[@]}"; do
+  name=${guards[$i]}
+  payload=${payloads[$i]}
+  printf '%s' "$payload" >"$TEST_TMP/payload"
+  node "$REPO_ROOT/hooks/$name.js" <"$TEST_TMP/payload" \
+    >"$TEST_TMP/reference.out" 2>"$TEST_TMP/reference.err"
+  reference_status=$?
+  if { [ "$reference_status" -eq 2 ] && [ -s "$TEST_TMP/reference.err" ]; } ||
+     { [ "$reference_status" -eq 0 ] && grep -q '"permissionDecision"[[:space:]]*:[[:space:]]*"deny"' "$TEST_TMP/reference.out"; }; then
+    ok "$name direct Node hook blocks"
+  else
+    no "$name direct Node hook blocks"
+  fi
+
+  for mode in crash non-executable 1 7 126 127 hang; do
+    if [ "$mode" = non-executable ]; then
+      binary="$TEST_TMP/not-executable"
+    else
+      binary="$TEST_TMP/broken-bin"
+    fi
+    start=$(date +%s)
+    TMPDIR="$TEST_TMP/wtmp" FLEET_HOOK_BIN="$binary" BROKEN_MODE="$mode" \
+      timeout 10 sh "$WRAP" "$name" <"$TEST_TMP/payload" \
+      >"$TEST_TMP/matrix.out" 2>"$TEST_TMP/matrix.err"
+    status=$?
+    elapsed=$(( $(date +%s) - start ))
+    if [ "$status" -eq "$reference_status" ] &&
+       cmp -s "$TEST_TMP/reference.out" "$TEST_TMP/matrix.out" &&
+       cmp -s "$TEST_TMP/reference.err" "$TEST_TMP/matrix.err"; then
+      ok "$name $mode falls back to Node"
+    else
+      no "$name $mode falls back to Node"
+    fi
+    if [ "$mode" = hang ]; then
+      if [ "$elapsed" -lt 5 ]; then ok "$name hang returns within budget"; else no "$name hang returns within budget"; fi
+    fi
+    if [ "$mode" = crash ] || [ "$mode" = hang ]; then
+      if tmp_empty; then ok "$name $mode cleans temporary directory"; else no "$name $mode cleans temporary directory"; fi
+    fi
+  done
+done
+
+name=bash-test-timeout-guard
+printf '%s' "$block" >"$TEST_TMP/payload"
+cat >"$TEST_TMP/silent-bin" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+chmod +x "$TEST_TMP/silent-bin"
+TMPDIR="$TEST_TMP/wtmp" FLEET_HOOK_BIN="$TEST_TMP/silent-bin" \
+  timeout 10 sh "$WRAP" "$name" <"$TEST_TMP/payload" \
+  >"$TEST_TMP/success.out" 2>"$TEST_TMP/success.err"
+status=$?
+if [ "$status" -eq 0 ] && tmp_empty; then
+  ok "successful binary cleans temporary directory"
+else
+  no "successful binary cleans temporary directory"
+fi
+
+node "$REPO_ROOT/hooks/$name.js" <"$TEST_TMP/payload" \
+  >"$TEST_TMP/reference.out" 2>"$TEST_TMP/reference.err"
+reference_status=$?
+TMPDIR="$TEST_TMP/no/such/dir" FLEET_HOOK_BIN="$TEST_TMP/silent-bin" \
+  timeout 10 sh "$WRAP" "$name" <"$TEST_TMP/payload" \
+  >"$TEST_TMP/mktemp.out" 2>"$TEST_TMP/mktemp.err"
+status=$?
+if [ "$reference_status" -eq 2 ] && [ "$status" -eq "$reference_status" ] &&
+   cmp -s "$TEST_TMP/reference.out" "$TEST_TMP/mktemp.out" &&
+   cmp -s "$TEST_TMP/reference.err" "$TEST_TMP/mktemp.err"; then
+  ok "mktemp failure falls back and blocks"
+else
+  no "mktemp failure falls back and blocks"
+fi
+
+for hook in "${guards[@]}"; do
+  if grep -qF "\"command\": \"sh \${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh $hook\"" "$REPO_ROOT/hooks/hooks.json" &&
+     [ -f "$REPO_ROOT/hooks/$hook.js" ]; then
+    ok "$hook registration and script"
+  else
+    no "$hook registration and script"
+  fi
+done
+
+FLEET_HOOK_BIN="$TEST_TMP/no-such-bin" sh -c 'sh "${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh" bash-test-timeout-guard' \
+  <"$TEST_TMP/payload" >"$TEST_TMP/shell.out" 2>"$TEST_TMP/shell.err"
+status=$?
+if [ "$status" -eq 2 ]; then ok "hooks.json shell command blocks"; else no "hooks.json shell command blocks"; fi
+
+sed 's|^  exec node "${CLAUDE_PLUGIN_ROOT}/hooks/$name.js" "$@"$|  node "${CLAUDE_PLUGIN_ROOT}/hooks/$name.js" "$@"; exit 0|' \
+  "$WRAP" >"$TEST_TMP/mutant"
+if ! cmp -s "$WRAP" "$TEST_TMP/mutant"; then ok "mutant differs"; else no "mutant differs"; fi
+export FLEET_HOOK_BIN="$TEST_TMP/no-such-bin"
+if parity "$TEST_TMP/mutant" "$block"; then no "mutant fails parity"; else ok "mutant fails parity"; fi
+
+if node - "$REPO_ROOT" <<'EOF'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const root = process.argv[2];
+const { unwrapHookCommand } = require(path.join(root, 'scripts/lib/chain-command.js'));
+const manifest = require(path.join(root, 'hooks/hooks.json'));
+const commands = [];
+function visit(value) {
+  if (Array.isArray(value)) {
+    for (const item of value) visit(item);
+  } else if (value && typeof value === 'object') {
+    if (typeof value.command === 'string') commands.push(value.command);
+    for (const item of Object.values(value)) visit(item);
+  }
+}
+visit(manifest);
+for (const name of [
+  'bash-test-timeout-guard',
+  'waiting-typed-guard',
+  'fleet-quota-wait-guard',
+  'promise-needs-id-guard',
+]) {
+  const command = 'sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh ' + name;
+  assert.ok(commands.includes(command), `missing ${name}`);
+  assert.equal(unwrapHookCommand(command), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/' + name + '.js');
+}
+assert.equal(
+  unwrapHookCommand('sh "x/hooks/fleet-hook-run.sh" foo extra'),
+  'node "x/hooks/foo.js" extra'
+);
+assert.equal(
+  unwrapHookCommand('x/hooks/fleet-hook-run.sh foo'),
+  'x/hooks/fleet-hook-run.sh foo'
+);
+assert.equal(
+  unwrapHookCommand('echo sh x/hooks/fleet-hook-run.sh foo'),
+  'echo sh x/hooks/fleet-hook-run.sh foo'
+);
+assert.equal(unwrapHookCommand(null), '');
+EOF
+then
+  ok "inventory unwraps all four commands"
+else
+  no "inventory unwraps all four commands"
+fi
+
+exit "$fail"

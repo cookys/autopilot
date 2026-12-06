@@ -24,7 +24,7 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { parseChainCommand } = require('./lib/chain-command.js');
+const { parseChainCommand, unwrapHookCommand } = require('./lib/chain-command.js');
 // Paths come from the layout registry (scripts/lib/repo-layout.js), never from literals here.
 const LAYOUT = require('./lib/repo-layout.js');
 const HOOKS_DIR = LAYOUT.path('hooks_dir');
@@ -74,7 +74,7 @@ function registered(block) {
           }
           continue;
         }
-        const mm = HOOK_CMD_RE.exec(h.command || '');
+        const mm = HOOK_CMD_RE.exec(unwrapHookCommand(h.command || ''));
         if (!mm) continue;
         const stem = mm[1];
         if (!out.has(stem)) out.set(stem, new Set());

@@ -21,6 +21,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { unwrapHookCommand } = require('../../scripts/lib/chain-command.js');
 const { spawnSync, execFileSync } = require('child_process');
 
 const args = process.argv.slice(2);
@@ -64,13 +65,13 @@ function hooksFor(event, tool) {
     const hit = !m || m === '*' || new RegExp(`^(?:${m})$`).test(tool || '');
     if (!hit) continue;
     for (const h of g.hooks || []) {
-      if (EXCLUDE.some((s) => h.command.includes(`/hooks/${s}.js`))) continue;
+      if (EXCLUDE.some((s) => unwrapHookCommand(h.command).includes(`/hooks/${s}.js`))) continue;
       out.push(h.command);
     }
   }
   return out;
 }
-const short = (c) => c.replace(/^node \$\{CLAUDE_PLUGIN_ROOT\}\/hooks\//, '').replace(/\.js/, '');
+const short = (c) => unwrapHookCommand(c).replace(/^node \$\{CLAUDE_PLUGIN_ROOT\}\/hooks\//, '').replace(/\.js/, '');
 const sid = 'lat-session-0001';
 const post = (cwd, extra = {}) => JSON.stringify({
   session_id: sid, hook_event_name: 'PostToolUse', tool_name: 'Bash', cwd,

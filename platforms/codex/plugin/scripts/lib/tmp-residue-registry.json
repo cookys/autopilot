@@ -1026,6 +1026,13 @@
    "owner": "scripts/replay-hook-payloads.js",
    "retention_days": 1,
    "reason": "per-run sandbox dir; the script removes it on exit"
+  },
+  {
+   "pattern": "autopilot-fleet-hook.*",
+   "kind": "scratch",
+   "owner": "hooks/fleet-hook-run.sh",
+   "retention_days": 1,
+   "reason": "per-call stdin/stdout/stderr holder for the fleet-hook binary; removed by the EXIT trap or before exec of node"
   }
  ]
 }

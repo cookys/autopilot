@@ -7,6 +7,7 @@
 // Usage: check-no-new-node-hotpath.js [--root <repo>] [--baseline <file>] [--write-baseline]
 const fs = require('fs');
 const path = require('path');
+const { unwrapHookCommand } = require('./lib/chain-command.js');
 
 function args(argv) {
   const o = { root: path.resolve(__dirname, '..'), baseline: null, write: false };
@@ -29,7 +30,7 @@ function currentSet(root, unsupported = []) {
   for (const groups of Object.values(json.hooks)) {
     for (const g of groups) {
       for (const h of g.hooks) {
-        const cmd = h.command || '';
+        const cmd = unwrapHookCommand(h.command || '');
         for (const seg of cmd.split(/&&|\|\||;|\||\n/)) {
           // executable position only: skip VAR=value prefixes, then the first word must be node
           const words = seg.trim().split(/\s+/).filter(Boolean);

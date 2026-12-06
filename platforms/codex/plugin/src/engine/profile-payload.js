@@ -3,7 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const { TextDecoder } = require('util');
-const { parseChainCommand } = require('../../scripts/lib/chain-command.js');
+const { parseChainCommand, unwrapHookCommand } = require('../../scripts/lib/chain-command.js');
 const {
   canonicalJson,
   cloneCanonical,
@@ -331,7 +331,7 @@ function loadHookClasses(repoRoot = DEFAULT_REPO_ROOT) {
           for (const stem of chain.members) wired.push(stem);
           continue;
         }
-        const match =/\/hooks\/([A-Za-z0-9._-]+)\.js(?:\s|$)/u.exec(hook.command || '');
+        const match =/\/hooks\/([A-Za-z0-9._-]+)\.js(?:\s|$)/u.exec(unwrapHookCommand(hook.command || ''));
         if (!match) continue;
         if (match[1] === 'opt-in-multiplexer') {
           for (const stem of (MULTIPLEXER_EVENT_TABLE[eventName] || [])) {

@@ -6,6 +6,7 @@
 // Usage: hotpath-hook-consumers.js [--root <repo>] [--out <file>]   (default: stdout)
 const fs = require('fs');
 const path = require('path');
+const { unwrapHookCommand } = require('./lib/chain-command.js');
 
 function args(argv) {
   const o = { root: path.resolve(__dirname, '..'), out: null };
@@ -41,7 +42,7 @@ function wired(root) {
         let line = lines.findIndex((l, i) => i >= cursor && l.includes(JSON.stringify(cmd).slice(1, -1)));
         if (line < 0) line = lines.findIndex((l) => l.includes(JSON.stringify(cmd).slice(1, -1)));
         cursor = Math.max(cursor, line + 1);
-        const m = /hooks\/([\w.-]+\.js)/.exec(cmd);
+        const m = /hooks\/([\w.-]+\.js)/.exec(unwrapHookCommand(cmd));
         if (!m) continue;
         if (!out.has(m[1])) out.set(m[1], []);
         out.get(m[1]).push({ event, matcher: g.matcher || '*', line: line + 1 });

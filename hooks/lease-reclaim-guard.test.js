@@ -160,17 +160,17 @@ test('garbage stdin does not block', () => {
   assert.equal(r.stdout, '');
 });
 
-test('default mode warns with context and never denies', () => {
+test('default mode (env unset) denies a no-progress subagent', () => {
   const ctx = setup({ reclaimAs: 'claude-agent-a1' });
-  const out = run(ctx, { env: { AUTOPILOT_LEASE_RECLAIM_GUARD: '' } });
+  assert.equal(denied(run(ctx, { env: { AUTOPILOT_LEASE_RECLAIM_GUARD: '' } })), true);
+});
+
+test('warn mode only warns with context and never denies', () => {
+  const ctx = setup({ reclaimAs: 'claude-agent-a1' });
+  const out = run(ctx, { env: { AUTOPILOT_LEASE_RECLAIM_GUARD: 'warn' } });
   const j = JSON.parse(out);
   assert.equal(j.hookSpecificOutput.permissionDecision, undefined);
   assert.match(j.hookSpecificOutput.additionalContext, /回收：無進度/);
-});
-
-test('deny mode still denies (reverse of the warn default)', () => {
-  const ctx = setup({ reclaimAs: 'claude-agent-a1' });
-  assert.equal(denied(run(ctx, { env: { AUTOPILOT_LEASE_RECLAIM_GUARD: 'deny' } })), true);
 });
 
 test('active P0 is exempt and fleet is called as task show --json', () => {

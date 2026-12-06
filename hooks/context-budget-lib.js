@@ -105,7 +105,7 @@ function tiersForKnownWindow(cfg, window, seat, acw) {
   // cap is positive. A model window at or below the 200k base keeps the absolute cap: t2 becomes
   // point - 33k - 17k (200k -> 150k, because 170k > 150k). A model window above 200k uses the ratio of the room
   // under the compaction point instead: round((point - 33k) * t2Ratio) (1M model, autoCompactWindow 200k -> 141950).
-  // Uncapped cases stay on the formula (autoCompactWindow 320k -> 272k, below 287k; 1M with none set -> 850k).
+  // Uncapped cases stay on the formula (1M with none set -> 850k; 320k -> 270k and 350k -> 300000 take the fixed-margin branch below).
   // The compaction point is the seat's autoCompactWindow when one is set (never above the model window), else the
   // model window. Env AUTOPILOT_CONTEXT_BUDGET_T2 still wins; with no known window the configured t2 applies as before.
   const point = Number.isFinite(window) && window > 0

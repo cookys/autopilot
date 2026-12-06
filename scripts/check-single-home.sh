@@ -98,6 +98,21 @@ calm_scan() {
   if command -v ionice >/dev/null 2>&1; then
     ionice -c 3 -p $$ >/dev/null 2>&1 || true
   fi
+  if command -v taskset >/dev/null 2>&1; then
+    local c=${AUTOPILOT_SUITE_CPUS:-4} list part lo hi i out="" cnt=0
+    [[ "$c" =~ ^[1-9][0-9]*$ ]] || c=4
+    list=$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' "${AUTOPILOT_CPUS_ALLOWED_FILE:-/proc/self/status}" 2>/dev/null | head -n 1)
+    [ -n "$list" ] || return 0
+    local IFS=,
+    for part in $list; do
+      if [[ "$part" =~ ^([0-9]+)-([0-9]+)$ ]]; then lo=${BASH_REMATCH[1]}; hi=${BASH_REMATCH[2]}
+      elif [[ "$part" =~ ^[0-9]+$ ]]; then lo=$part; hi=$part
+      else return 0; fi
+      [ "$hi" -ge "$lo" ] || return 0
+      for ((i = lo; i <= hi && cnt < c; i++)); do out+="${out:+,}$i"; cnt=$((cnt + 1)); done
+    done
+    if [ -n "$out" ]; then taskset -cp "$out" $$ >/dev/null 2>&1 || true; fi
+  fi
 }
 
 scan_sunset() {

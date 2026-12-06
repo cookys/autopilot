@@ -108,7 +108,8 @@
 // (same-name rule), (b) suites that reach a changed file by STRONG edges only, at most 2 hops
 // (require/source; a weak name mention never counts), and (c) ALWAYS_RUN. Implies --jobs =
 // 2 unless --jobs or AUTOPILOT_TEST_JOBS is given. Each child is `nice -n 19` (AUTOPILOT_SUITE_NICE)
-// and `ionice -c 3` when ionice is on PATH. A node --test child also gets --test-concurrency
+// and `ionice -c 3` when ionice is on PATH, and `taskset -c <first N of Cpus_allowed_list>` on a hot host or when AUTOPILOT_SUITE_CPUS is set, taskset is on PATH and the list parses (default N 4).
+// A long (non --fast) --run exits 2 on a host listed in scripts/hot-hosts.txt (AUTOPILOT_HOT_HOSTS overrides; AUTOPILOT_ALLOW_LONG_SUITE=1 bypasses). A node --test child also gets --test-concurrency
 // (AUTOPILOT_SUITE_TEST_CONCURRENCY, default 1) so one suite does not fan out across every core,
 // and UV_THREADPOOL_SIZE is set to that same number when the caller left it unset.
 // Drops a selected suite whose recorded duration is
@@ -864,6 +865,43 @@ function suiteTestConcurrency() {
   return n < 1 ? 1 : n;
 }
 
+// CPUs a suite child is pinned to: the first AUTOPILOT_SUITE_CPUS (default 4) entries of Cpus_allowed_list in
+// /proc/self/status (AUTOPILOT_CPUS_ALLOWED_FILE overrides the path). Unreadable or unparsable: null, so no taskset.
+function allowedCpuList(text) {
+  const m = /^Cpus_allowed_list:\s*(\S+)\s*$/m.exec(text);
+  if (!m) return null;
+  const cpus = [];
+  for (const part of m[1].split(',')) {
+    const r = /^(\d+)(?:-(\d+))?$/.exec(part);
+    if (!r) return null;
+    const lo = Number(r[1]);
+    const hi = r[2] == null ? lo : Number(r[2]);
+    if (hi < lo || hi - lo > 100000) return null;
+    for (let c = lo; c <= hi && cpus.length < 4096; c++) cpus.push(c);
+  }
+  return cpus.length ? cpus : null;
+}
+function suiteCpuSet() {
+  let cpus;
+  try { cpus = allowedCpuList(fs.readFileSync(process.env.AUTOPILOT_CPUS_ALLOWED_FILE || '/proc/self/status', 'utf8')); } catch { return null; }
+  if (!cpus) return null;
+  const n = boundedInt(process.env.AUTOPILOT_SUITE_CPUS, 4, 4096);
+  return cpus.slice(0, n < 1 ? 4 : n).join(',');
+}
+
+// Hosts that refuse a long (non --fast) --run: AUTOPILOT_HOT_HOSTS (comma list; empty = none) else scripts/hot-hosts.txt.
+function hotHosts() {
+  const raw = process.env.AUTOPILOT_HOT_HOSTS;
+  if (raw != null) return raw.split(',').map((x) => x.trim()).filter(Boolean);
+  try {
+    return fs.readFileSync(path.join(__dirname, 'hot-hosts.txt'), 'utf8').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+  } catch { return []; }
+}
+function isHotHost() {
+  const host = (process.env.AUTOPILOT_HOSTNAME || os.hostname()).split('.')[0];
+  return hotHosts().includes(host);
+}
+
 function onPath(name) {
   return (process.env.PATH || '').split(path.delimiter).some((dir) => {
     if (!dir) return false;
@@ -1193,6 +1231,9 @@ function entryCommand(rel) {
   const front = [];
   if (onPath('nice')) front.push('nice', '-n', String(suiteNice()));
   if (onPath('ionice')) front.push('ionice', '-c', '3');
+  // pin only where a cap is wanted: a hot host, or an explicit AUTOPILOT_SUITE_CPUS; a big dev host keeps every core
+  const cpuSet = onPath('taskset') && (isHotHost() || process.env.AUTOPILOT_SUITE_CPUS) ? suiteCpuSet() : null;
+  if (cpuSet) front.push('taskset', '-c', cpuSet);
   if (!front.length) return { cmd, argv };
   return { cmd: front[0], argv: front.slice(1).concat(cmd, argv) };
 }
@@ -2005,6 +2046,10 @@ async function main(argv) {
   }
   if (a.budget != null && !a.run) {
     process.stderr.write('affected-suites: --budget-seconds requires --run\n');
+    return 2;
+  }
+  if (a.run && !a.fast && process.env.AUTOPILOT_ALLOW_LONG_SUITE !== '1' && isHotHost()) {
+    process.stderr.write('affected-suites: this host is on the hot-host list (scripts/hot-hosts.txt, AUTOPILOT_HOT_HOSTS); a long suite run is refused here. Run it on the dev host, or use --fast (<= 5 min).\n');
     return 2;
   }
   if (a.serial && a.jobs == null) a.jobs = 1;

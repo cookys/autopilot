@@ -3273,6 +3273,73 @@
       "note": "Niceness of each affected-suites child (nice -n). Default 19. Values above 19 are clamped. A non-integer falls back to 19."
     },
     {
+      "name": "AUTOPILOT_SUITE_CPUS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": "4",
+      "readers": [
+        "scripts/affected-suites.js",
+        "scripts/check-single-home.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Number of allowed CPUs (first N of Cpus_allowed_list) a suite child is pinned to. Default 4. Also read by check-single-home.sh."
+    },
+    {
+      "name": "AUTOPILOT_CPUS_ALLOWED_FILE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/affected-suites.js",
+        "scripts/check-single-home.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Path read for Cpus_allowed_list instead of /proc/self/status (tests)."
+    },
+    {
+      "name": "AUTOPILOT_HOT_HOSTS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/affected-suites.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Comma list of hosts where a long (non --fast) affected-suites --run is refused. Unset: read scripts/hot-hosts.txt. Empty string: no host is hot."
+    },
+    {
+      "name": "AUTOPILOT_HOSTNAME",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/affected-suites.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Overrides os.hostname() for the hot-host check (tests)."
+    },
+    {
+      "name": "AUTOPILOT_ALLOW_LONG_SUITE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/affected-suites.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Set to 1 to run a long affected-suites --run on a hot host anyway."
+    },
+    {
       "name": "AUTOPILOT_SUITE_TEST_CONCURRENCY",
       "kind": "env",
       "audience": "internal",

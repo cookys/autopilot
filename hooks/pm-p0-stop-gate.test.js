@@ -66,6 +66,7 @@ function run(dir, tasks, envExtra = {}, payloadExtra = {}) {
     AUTOPILOT_STOP_AUDIT: path.join(dir, 'audit.jsonl'),
     AUTOPILOT_FLEET_ADDRESS: 'cookys/hostx/pm--claude',
     FLEET_BIN: path.join(dir, 'fleet'),
+    AUTOPILOT_FLEET_READ_CACHE: '0',
     FLEET_STDOUT_FILE: fixture,
     FLEET_EXIT: '0',
     PATH: process.env.PATH,
@@ -212,7 +213,7 @@ test('negative control: a selectStalled that returns [] lets the stalled P0 thro
   const mutated = SRC.replace(
     'function selectStalled(tasks, nowMs = Date.now()) {',
     'function selectStalled(tasks, nowMs = Date.now()) { return []; void tasks; void nowMs;',
-  );
+  ).replace("require('../scripts/lib/fleet-read-cache.js')", `require(${JSON.stringify(path.join(__dirname, '..', 'scripts', 'lib', 'fleet-read-cache.js'))})`);
   assert.notEqual(mutated, SRC);
   const dir = sandbox();
   const file = path.join(dir, 'pm-p0-stop-gate.js');
@@ -230,6 +231,7 @@ test('negative control: a selectStalled that returns [] lets the stalled P0 thro
       AUTOPILOT_STOP_AUDIT: path.join(dir, 'audit.jsonl'),
       AUTOPILOT_FLEET_ADDRESS: 'cookys/hostx/pm--claude',
       FLEET_BIN: path.join(dir, 'fleet'),
+      AUTOPILOT_FLEET_READ_CACHE: '0',
       FLEET_STDOUT_FILE: fixture,
     },
   });

@@ -3,6 +3,20 @@
  "version": 1,
  "entries": [
   {
+   "pattern": "fleet-read-count.*",
+   "kind": "scratch",
+   "owner": "scripts/fleet-read-count.sh",
+   "retention_days": 1,
+   "reason": "argv log of the fleet call counter; read by its report step"
+  },
+  {
+   "pattern": "fleet-shim.*",
+   "kind": "scratch",
+   "owner": "scripts/fleet-read-count.sh",
+   "retention_days": 1,
+   "reason": "dir holding the logging fleet shim; `run` removes it on exit, `start` leaves it for the caller"
+  },
+  {
    "pattern": "hookq-parity.*",
    "kind": "scratch",
    "owner": "scripts/hookq-parity.sh",

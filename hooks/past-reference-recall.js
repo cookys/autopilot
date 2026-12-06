@@ -358,6 +358,13 @@ function recentTexts(fsImpl, tpath, prompt, n) {
 }
 
 function fleetJson(args, timeoutMs) {
+  // The list read (`tasks --all`) is shared through the short-TTL single-flight cache; `task show` stays live.
+  if (args[0] === 'tasks') {
+    const c = require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(args, { timeoutMs });
+    if (!c.ok) return { unknown: true, why: String(c.stderr || '').trim().split('\n').pop() || c.why || `exit ${c.status}` };
+    if (!c.stdout) return null;
+    try { return JSON.parse(c.stdout); } catch { return { unknown: true, why: 'bad json' }; }
+  }
   const r = spawnSync('fleet', args, { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 });
   const why = String(r.stderr || '').trim().split('\n').pop() || (r.error && (r.error.code || r.error.message)) || '';
   // Any failed listing or show is unknown. Exit 1 is not "no context".

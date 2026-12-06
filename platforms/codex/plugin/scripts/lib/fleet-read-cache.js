@@ -1,0 +1,138 @@
+'use strict';
+// Short-TTL, single-flight cache for read-only `fleet` list calls made by hooks.
+// Why: every Stop / UserPromptSubmit / PreToolUse hook used to spawn its own `fleet tasks --all` etc.,
+// which pegged the hub's main thread. Same account + same argv inside the TTL = one spawn.
+// Rules: only successful reads are cached. An expired entry is NEVER returned as a success: a failed
+// refresh returns {ok:false}, so callers keep their own "狀態未知" paths (unreadable != none).
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const { spawnSync } = require('child_process');
+
+const TTL_DEFAULT_MS = 20000;
+const TTL_MIN_MS = 15000;
+const TTL_MAX_MS = 30000;
+const POLL_MS = 25;
+
+function clampTtl(ttlMs) {
+  const n = Number(ttlMs);
+  if (!Number.isFinite(n) || n <= 0) return TTL_DEFAULT_MS;
+  return Math.min(TTL_MAX_MS, Math.max(TTL_MIN_MS, n));
+}
+
+function cacheDir(env) {
+  const live = env.AUTOPILOT_LIVE_DIR;
+  const base = live || (env.XDG_RUNTIME_DIR ? path.join(env.XDG_RUNTIME_DIR, 'autopilot') : path.join(os.tmpdir(), `autopilot-${process.getuid ? process.getuid() : 'u'}`));
+  return path.join(base, 'fleet-read-cache');
+}
+
+// Caller-dependent reads: `--mine` is the seat this shell runs under and `pm ...` answers for the calling seat.
+// Seats of one account share a uid and the hook env usually has no FLEET_ADDRESS, so these are cached only
+// under an explicit caller scope (the hook's session id); without one they are plain reads.
+function callerDependent(argv) { return argv.includes('--mine') || argv[0] === 'pm'; }
+
+function keyOf(argv, bin, env, scope) {
+  const ident = [bin, String(env.FLEET_ADDRESS || ''), String(process.getuid ? process.getuid() : ''), String(scope || ''), argv.join('\u0000')].join('\u0001');
+  return crypto.createHash('sha256').update(ident).digest('hex');
+}
+
+function sleep(ms) {
+  try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch { /* busy fallthrough */ }
+}
+
+function readEntry(file) {
+  try {
+    const e = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (e && typeof e.at === 'number' && typeof e.stdout === 'string' && Number.isInteger(e.status)) return e;
+  } catch { /* absent or torn */ }
+  return null;
+}
+
+function writeEntry(file, entry) {
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(entry), { mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch { try { fs.unlinkSync(tmp); } catch { /* ignore */ } }
+}
+
+function isJsonArgv(argv) { return argv.includes('--json'); }
+
+function spawnOnce(bin, argv, timeoutMs, maxBuffer, env, okStatuses) {
+  const r = spawnSync(bin, argv, { encoding: 'utf8', timeout: timeoutMs, maxBuffer, env, stdio: ['ignore', 'pipe', 'pipe'], killSignal: 'SIGKILL' });
+  const stderr = String(r.stderr || '');
+  if (r.error) return { ok: false, stdout: String(r.stdout || ''), stderr, status: r.status, why: r.error.code === 'ETIMEDOUT' ? 'timeout' : (r.error.code || 'error') };
+  if (r.status === null) return { ok: false, stdout: String(r.stdout || ''), stderr, status: null, why: r.signal ? `signal ${r.signal}` : 'timeout' };
+  if (!okStatuses.includes(r.status)) return { ok: false, stdout: String(r.stdout || ''), stderr, status: r.status, why: `rc ${r.status}` };
+  const stdout = String(r.stdout || '');
+  if (isJsonArgv(argv) && r.status === 0) {
+    try { JSON.parse(stdout); } catch { return { ok: false, stdout, stderr, status: r.status, why: 'unparseable' }; }
+  }
+  return { ok: true, stdout, stderr, status: r.status, why: '' };
+}
+
+/**
+ * cachedFleetRead(argv, {ttlMs, timeoutMs, env, bin, maxBuffer, okStatuses}) ->
+ *   {ok, stdout, stderr, status, fromCache, ageMs, why}
+ * okStatuses: exit codes treated as a readable result (default [0]); a caller that reads rc 3
+ * ("incomplete but readable") passes [0, 3].
+ */
+function cachedFleetRead(argv, opts = {}) {
+  const env = opts.env || process.env;
+  const bin = opts.bin || env.FLEET_BIN || 'fleet';
+  const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 5000;
+  const ttl = clampTtl(opts.ttlMs);
+  const maxBuffer = opts.maxBuffer || 64 * 1024 * 1024;
+  const okStatuses = opts.okStatuses || [0];
+  const fail = (why, extra = {}) => ({ ok: false, stdout: '', stderr: '', status: null, fromCache: false, ageMs: null, why, ...extra });
+  // AUTOPILOT_FLEET_READ_CACHE=0: plain read every time (rollback switch; also what test fixtures that
+  // rewrite their fake fleet between runs use).
+  if (env.AUTOPILOT_FLEET_READ_CACHE === '0' || (callerDependent(argv) && !opts.scope)) {
+    const r = spawnOnce(bin, argv, timeoutMs, maxBuffer, env, okStatuses);
+    return { ...r, fromCache: false, ageMs: 0 };
+  }
+  let dir; let file; let lock;
+  try {
+    dir = cacheDir(env);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const key = keyOf(argv, bin, env, opts.scope);
+    file = path.join(dir, `${key}.json`);
+    lock = `${file}.lock`;
+  } catch {
+    // Cache dir unusable: behave as a plain read, never as a failure.
+    const r = spawnOnce(bin, argv, timeoutMs, maxBuffer, env, okStatuses);
+    return { ...r, fromCache: false, ageMs: null };
+  }
+  const fresh = () => {
+    const e = readEntry(file);
+    const age = e ? Date.now() - e.at : null;
+    return e && age >= 0 && age <= ttl ? { e, age } : null;
+  };
+  const hit = (f) => ({ ok: true, stdout: f.e.stdout, stderr: '', status: f.e.status, fromCache: true, ageMs: f.age, why: '' });
+
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const f = fresh();
+    if (f) return hit(f);
+    let held = false;
+    try { fs.closeSync(fs.openSync(lock, 'wx', 0o600)); held = true; } catch { /* someone holds it */ }
+    if (held) {
+      try {
+        const left = Math.max(1, deadline - Date.now());
+        const r = spawnOnce(bin, argv, left, maxBuffer, env, okStatuses);
+        if (r.ok) writeEntry(file, { at: Date.now(), argv, status: r.status, stdout: r.stdout });
+        return { ...r, fromCache: false, ageMs: 0 };
+      } finally { try { fs.unlinkSync(lock); } catch { /* ignore */ } }
+    }
+    // Break a lock whose holder must already have timed out.
+    try {
+      const st = fs.statSync(lock);
+      if (Date.now() - st.mtimeMs > timeoutMs + 2000) { fs.unlinkSync(lock); continue; }
+    } catch { continue; }
+    if (Date.now() >= deadline) return fail('timeout');
+    sleep(POLL_MS);
+  }
+}
+
+module.exports = { cachedFleetRead, callerDependent, clampTtl, cacheDir, TTL_DEFAULT_MS, TTL_MIN_MS, TTL_MAX_MS };

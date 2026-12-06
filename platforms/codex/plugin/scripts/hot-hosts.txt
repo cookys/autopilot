@@ -1,0 +1,3 @@
+# Hosts where long (non --fast) suite runs are refused; run them on the dev host.
+# One hostname per line. AUTOPILOT_HOT_HOSTS (comma list, may be empty) overrides this file.
+aimax395

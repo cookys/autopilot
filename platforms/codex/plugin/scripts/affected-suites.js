@@ -108,7 +108,8 @@
 // (same-name rule), (b) suites that reach a changed file by STRONG edges only, at most 2 hops
 // (require/source; a weak name mention never counts), and (c) ALWAYS_RUN. Implies --jobs =
 // 2 unless --jobs or AUTOPILOT_TEST_JOBS is given. Each child is `nice -n 19` (AUTOPILOT_SUITE_NICE)
-// and `ionice -c 3` when ionice is on PATH. A node --test child also gets --test-concurrency
+// and `ionice -c 3` when ionice is on PATH, and `taskset -c 0-(N-1)` when taskset is on PATH (AUTOPILOT_SUITE_CPUS, default 4).
+// A long (non --fast) --run exits 2 on a host listed in scripts/hot-hosts.txt (AUTOPILOT_HOT_HOSTS overrides; AUTOPILOT_ALLOW_LONG_SUITE=1 bypasses). A node --test child also gets --test-concurrency
 // (AUTOPILOT_SUITE_TEST_CONCURRENCY, default 1) so one suite does not fan out across every core,
 // and UV_THREADPOOL_SIZE is set to that same number when the caller left it unset.
 // Drops a selected suite whose recorded duration is
@@ -864,6 +865,25 @@ function suiteTestConcurrency() {
   return n < 1 ? 1 : n;
 }
 
+// Cores a suite child may use (taskset -c 0..N-1). AUTOPILOT_SUITE_CPUS, default 4, capped at the host's cores.
+function suiteCpus() {
+  const n = boundedInt(process.env.AUTOPILOT_SUITE_CPUS, 4, 4096);
+  return Math.max(1, Math.min(n < 1 ? 4 : n, os.cpus().length || 1));
+}
+
+// Hosts that refuse a long (non --fast) --run: AUTOPILOT_HOT_HOSTS (comma list; empty = none) else scripts/hot-hosts.txt.
+function hotHosts() {
+  const raw = process.env.AUTOPILOT_HOT_HOSTS;
+  if (raw != null) return raw.split(',').map((x) => x.trim()).filter(Boolean);
+  try {
+    return fs.readFileSync(path.join(__dirname, 'hot-hosts.txt'), 'utf8').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+  } catch { return []; }
+}
+function isHotHost() {
+  const host = (process.env.AUTOPILOT_HOSTNAME || os.hostname()).split('.')[0];
+  return hotHosts().includes(host);
+}
+
 function onPath(name) {
   return (process.env.PATH || '').split(path.delimiter).some((dir) => {
     if (!dir) return false;
@@ -1193,6 +1213,7 @@ function entryCommand(rel) {
   const front = [];
   if (onPath('nice')) front.push('nice', '-n', String(suiteNice()));
   if (onPath('ionice')) front.push('ionice', '-c', '3');
+  if (onPath('taskset')) front.push('taskset', '-c', `0-${suiteCpus() - 1}`);
   if (!front.length) return { cmd, argv };
   return { cmd: front[0], argv: front.slice(1).concat(cmd, argv) };
 }
@@ -2005,6 +2026,10 @@ async function main(argv) {
   }
   if (a.budget != null && !a.run) {
     process.stderr.write('affected-suites: --budget-seconds requires --run\n');
+    return 2;
+  }
+  if (a.run && !a.fast && process.env.AUTOPILOT_ALLOW_LONG_SUITE !== '1' && isHotHost()) {
+    process.stderr.write('affected-suites: this host is on the hot-host list (scripts/hot-hosts.txt, AUTOPILOT_HOT_HOSTS); a long suite run is refused here. Run it on the dev host, or use --fast (<= 5 min).\n');
     return 2;
   }
   if (a.serial && a.jobs == null) a.jobs = 1;

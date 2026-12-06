@@ -98,6 +98,13 @@ calm_scan() {
   if command -v ionice >/dev/null 2>&1; then
     ionice -c 3 -p $$ >/dev/null 2>&1 || true
   fi
+  if command -v taskset >/dev/null 2>&1; then
+    local c=${AUTOPILOT_SUITE_CPUS:-4} total
+    [[ "$c" =~ ^[1-9][0-9]*$ ]] || c=4
+    total=$(nproc 2>/dev/null || echo 1)
+    if [ "$c" -gt "$total" ]; then c=$total; fi
+    taskset -cp "0-$((c - 1))" $$ >/dev/null 2>&1 || true
+  fi
 }
 
 scan_sunset() {

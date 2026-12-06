@@ -939,16 +939,30 @@ function taskState(row) {
 function isStartableTask(row, map, me) {
   const st = taskState(row);
   if (st !== 'running' && st !== 'queued') return false;
-  if (hubHolds(row)) return false;
+  if (hubHolds(row, me)) return false;
   if (foreignLiveWait(rowWaitingOn(row), map, me)) return false;
   return true;
 }
 
-// ball, when present, is the whole judgment (ball !== 'self'). result_reported is already handed in.
-function hubHolds(row) {
+// Live hub rows carry `ball_holder`: another seat's address (ns/courier/member) means the ball is theirs;
+// '', null, or a non-seat holder (timer:..., train:...) is not a hand-off. Legacy `ball` ('self'/other) stays
+// as a fallback for old fixtures. result_reported is already handed in.
+function hubHolds(row, me) {
   if (!row || typeof row !== 'object') return false;
-  if (typeof row.ball === 'string' && row.ball.trim() !== '') return row.ball.trim() !== 'self';
+  if (typeof row.ball_holder === 'string' && row.ball_holder.trim() !== '') {
+    const holder = row.ball_holder.trim();
+    if (holder.indexOf('/') >= 0 && me) return !sameSeat(holder, me);
+  } else if (typeof row.ball === 'string' && row.ball.trim() !== '') {
+    return row.ball.trim() !== 'self';
+  }
   return taskState(row) === 'result_reported';
+}
+
+// The seat that owns a hub row: live rows carry `assignee_addr`; `owner` is the legacy name.
+function rowOwner(row) {
+  if (!row) return '';
+  if (typeof row.assignee_addr === 'string' && row.assignee_addr) return row.assignee_addr;
+  return typeof row.owner === 'string' ? row.owner : '';
 }
 
 function hubById(rows) {
@@ -981,7 +995,7 @@ function foreignLiveWait(waitingOn, map, me) {
   if (!target) return false;
   const st = taskState(target);
   if (!st || st === 'waiting' || ENDED_TASK.has(st)) return false;
-  const owner = typeof target.owner === 'string' ? target.owner : '';
+  const owner = rowOwner(target);
   if (!owner || sameSeat(owner, me)) return false;
   return true;
 }
@@ -998,12 +1012,25 @@ function priorityRank(priority) {
   return Object.prototype.hasOwnProperty.call(PRIORITY_RANK, priority) ? PRIORITY_RANK[priority] : 4;
 }
 
+// Live hub rows have no fan_in key (census of 1006 rows, 2026-12-06): derive it as the number of open hub rows
+// whose waiting_on is task:<id>. An explicit numeric fan_in (legacy fixtures) still wins.
+function derivedFanIn(hubRows) {
+  const counts = new Map();
+  for (const row of hubRows) {
+    if (!row || ENDED_TASK.has(taskState(row))) continue;
+    const m = TASK_WAIT.exec(rowWaitingOn(row).trim());
+    if (m) counts.set(m[1], (counts.get(m[1]) || 0) + 1);
+  }
+  return counts;
+}
+
 function orderByPriority(rows, hubRows) {
   const map = Array.isArray(hubRows) ? hubById(hubRows) : null;
+  const derived = Array.isArray(hubRows) ? derivedFanIn(hubRows) : null;
   const keyed = rows.map((row, i) => {
     const hub = map ? map.get(row.task_id) : null;
     const priority = (hub && hub.priority) || row.priority || '';
-    const fanIn = hub && Number.isFinite(hub.fan_in) ? hub.fan_in : (Number.isFinite(row.fan_in) ? row.fan_in : 0);
+    const fanIn = hub && Number.isFinite(hub.fan_in) ? hub.fan_in : (Number.isFinite(row.fan_in) ? row.fan_in : ((derived && derived.get(row.task_id)) || 0));
     const created = Date.parse((hub && hub.created_at) || row.created_at || '');
     return { row: { ...row, priority }, i, fanIn, created: Number.isFinite(created) ? created : Infinity };
   });
@@ -1022,7 +1049,7 @@ function dropHubHeld(listed, hubRows, me) {
   const map = Array.isArray(hubRows) ? hubById(hubRows) : null;
   return listed.filter((row) => {
     const hub = map ? map.get(row.task_id) : null;
-    if (hubHolds(hub)) return false;
+    if (hubHolds(hub, me)) return false;
     if (foreignLiveWait(rowWaitingOn(hub) || rowWaitingOn(row), map, me)) return false;
     return true;
   });
@@ -1097,7 +1124,8 @@ function startableCount(seat, rows, me) {
   if (typeof seat.queued === 'number' && Array.isArray(rows)) {
     const released = rows.filter((row) => {
       const st = taskState(row);
-      if (typeof row.owner === 'string' && row.owner && !sameSeat(row.owner, me)) return false;
+      const rowOwnerAddr = rowOwner(row);
+      if (rowOwnerAddr && !sameSeat(rowOwnerAddr, me)) return false;
       return (st === 'running' || st === 'queued') && !isStartableTask(row, map, me);
     }).length;
     return seat.queued - released;
@@ -1315,6 +1343,31 @@ function noteToolLaunch(payload, phase) {
   }
 }
 
+// 01M914XN50: the fill paths named every startable task (16 for one seat). Same formula as slotDecision:
+// non-P0 target = min(startable, 8, pool, load); P0 rows are counted on top, never capped. Pool is not on the
+// floor read, so it is not applied. Load applies only with AUTOPILOT_SEAT_DISPATCH=on (reads /proc/pressure).
+function fillTarget(startable, p0, running) {
+  const sd = require('../scripts/lib/seat-dispatch');
+  const nonP0 = Math.max(0, startable - p0);
+  let L = null;
+  try {
+    if (sd.enabled(process.env)) {
+      const band = sd.hostBand({ env: process.env, platform: process.platform }).band;
+      L = sd.loadLimit({ band, runningNonP0: running, shrinkMinutes: 0, running: [] }).L;
+    }
+  } catch { /* load unknown: not capped by it */ }
+  const cap = sd.slotDecision({ enabled: true, S: nonP0, P: null, L, runningNonP0: 0, priority: 'normal' }).cap;
+  let by = '';
+  if (cap < nonP0) by = (L != null && L === cap && L < sd.HARD_CAP) ? '負載' : `上限 ${sd.HARD_CAP}`;
+  return { target: p0 + cap, by, startable, p0 };
+}
+
+function shrinkAdvice(ft, running) {
+  const over = running - ft.target;
+  const why = ft.by ? `可開工 ${ft.startable}、${ft.by}` : `可開工 ${ft.startable}、上限 8`;
+  return `本席在跑 ${running} 條、目標 ${ft.target} 條（${why}），超出 ${over} 條：先收掉沒綁單的或最低優先的（P0 不收）。`;
+}
+
 function onStopFill(payload) {
   if (stopFillOff()) return;
   const sessionId = payload.session_id;
@@ -1397,8 +1450,16 @@ function onStopFill(payload) {
     open = kept;
   }
   const running = liveChildCount(sessionId);
-  const gap = n - running;
-  // Running already covers the uncapped startable count. launched alone does not.
+  const ft = fillTarget(n, open.filter((row) => row && row.priority === 'P0').length, running);
+  if (running > ft.target) {
+    // Advisory only: never block Stop for being over.
+    const text = shrinkAdvice(ft, running);
+    advisory(text);
+    process.stdout.write(`${JSON.stringify({ systemMessage: text })}\n`);
+    return;
+  }
+  const gap = ft.target - running;
+  // Running already covers the capped target. launched alone does not.
   if (!(gap > 0)) return;
   const grew = state.lastRunning != null && running > state.lastRunning;
   let blocks = grew ? 0 : state.blocks;
@@ -1414,10 +1475,10 @@ function onStopFill(payload) {
     return;
   }
   blocks += 1;
-  const shown = open.slice(0, 20);
+  const shown = open.slice(0, Math.min(20, ft.target));
   const listed = shown.map((row) => `- ${row.task_id || row.id || '?'}${row.priority === undefined ? '' : priorityLabel(row)}: ${row.title || '（無標題）'}`).join('\n');
   const reason = [
-    `本席可開工 ${n} 張、在跑 ${running} 條 subagent，缺 ${gap} 條。`,
+    `本席可開工 ${n} 張${ft.by ? `（目標 ${ft.target} 條，${ft.by}）` : ''}、在跑 ${running} 條 subagent，缺 ${gap} 條。`,
     unverified ? `（hub ${unverified}：清單取自 floor，未經 hub 核對；開單前若 task show 顯示在等別人，跳過該張。）` : '',
     '請每張缺的單開一個 subagent，brief 裡寫一行 Fleet-Task，或交件。',
     listed ? `缺的單（前 ${shown.length} 張）：\n${listed}` : '',
@@ -1508,9 +1569,11 @@ function onUserPrompt(payload) {
   if (!Array.isArray(seat.startable_tasks)) {
     noteLegacyFallback();
     const n = legacyStartable(seat, null).count;
-    const gap = n - running;
+    const ftL = fillTarget(n, 0, running);
+    if (running > ftL.target) { writePromptNudge(shrinkAdvice(ftL, running)); return; }
+    const gap = ftL.target - running;
     if (!(gap > 0)) return;
-    writePromptNudge(`本席有 ${n} 張可開工、在跑 ${running} 條，缺 ${gap} 條,請當回合開 subagent`);
+    writePromptNudge(`本席有 ${n} 張可開工${ftL.by ? `（目標 ${ftL.target} 條，${ftL.by}）` : ''}、在跑 ${running} 條，缺 ${gap} 條,請當回合開 subagent`);
     return;
   }
   const hub = readHubRows(1500);
@@ -1522,11 +1585,13 @@ function onUserPrompt(payload) {
   let named = hub.ok ? dropHubHeld(startable, hub.rows, address) : startable;
   if (onCtlHost(address)) named = named.filter((row) => !isBuildTestRow(row));
   named = orderByPriority(named, hub.ok ? hub.rows : null);
-  const gap = named.length - running;
+  const ft = fillTarget(named.length, named.filter((row) => row.priority === 'P0').length, running);
+  if (running > ft.target) { writePromptNudge(shrinkAdvice(ft, running)); return; }
+  const gap = ft.target - running;
   if (!(gap > 0)) return;
-  const list = named.map((row) => `${row.task_id}${priorityLabel(row)}（${row.title}）`).join('、');
+  const list = named.slice(0, ft.target).map((row) => `${row.task_id}${priorityLabel(row)}（${row.title}）`).join('、');
   const note = hub.ok ? '' : `（hub ${hub.degraded}：清單取自 floor，未經 hub 核對；開單前若 task show 顯示在等別人，跳過該張）`;
-  writePromptNudge(`本席有 ${named.length} 張可開工、在跑 ${running} 條，缺 ${gap} 條,請當回合開 subagent${note}：${list}`);
+  writePromptNudge(`本席有 ${named.length} 張可開工${ft.by ? `（目標 ${ft.target} 條，${ft.by}）` : ''}、在跑 ${running} 條，缺 ${gap} 條,請當回合開 subagent${note}：${list}`);
 }
 
 function pauseMs(ms) {

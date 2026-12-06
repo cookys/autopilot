@@ -1879,7 +1879,7 @@ test('legacy count ignores other seats: a foreign queued row released by a live 
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
-test('Stop names up to 20 of the gap and omits the 21st', () => {
+test('Stop with 21 startable names only the capped 8 and omits the 9th', () => {
   const sb = sandbox();
   const rows = [];
   for (let i = 1; i <= 21; i += 1) {
@@ -1888,11 +1888,12 @@ test('Stop names up to 20 of the gap and omits the 21st', () => {
   const floor = seatFloor(sb, { startable: 21, startable_tasks: rows });
   const blocked = run(sb, { hook_event_name: 'Stop', session_id: 'sess-list' }, { FLOOR_JSON: floor });
   const body = JSON.parse(blocked.stdout);
-  assert.match(body.reason, /缺 21 條/);
-  assert.match(body.reason, /前 20 張/);
+  assert.match(body.reason, /可開工 21 張（目標 8 條，上限 8）/);
+  assert.match(body.reason, /缺 8 條/);
+  assert.match(body.reason, /前 8 張/);
   assert.match(body.reason, new RegExp(rows[0].task_id));
-  assert.match(body.reason, new RegExp(rows[19].task_id));
-  assert.doesNotMatch(body.reason, new RegExp(rows[20].task_id));
+  assert.match(body.reason, new RegExp(rows[7].task_id));
+  assert.doesNotMatch(body.reason, new RegExp(rows[8].task_id));
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
@@ -2333,5 +2334,97 @@ test('shrink order: lowest priority first (unset before P3 before P1), then late
   const queued = JSON.parse(fs.readFileSync(path.join(dir, 'pressure-stop-queue.json'), 'utf8'));
   assert.deepEqual(queued.ids.slice(0, 4), ['unsetearly', 'p3late', 'p3mid', 'p1late']);
   assert.equal(queued.ids.includes('p0'), false);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+// 01M914XN50FWCKTWYMRAPPCP5D: fill paths cap at min(startable, 8), live hub key names, shrink advisory.
+const CAPID = (n) => `01M8CAPFILL${String(n).padStart(15, '0')}`;
+function capRows(count, extra = () => ({})) {
+  return Array.from({ length: count }, (_, i) => ({ task_id: CAPID(i), title: `cap-${i}`, ...extra(i) }));
+}
+function capRun(count, runningN, sid, hubExtra) {
+  const sb = sandbox();
+  const floor = seatFloor(sb, { startable: count, startable_tasks: capRows(count, () => ({ budget_capped: false })) });
+  const tasks = tasksFile(sb, capRows(count, (i) => ({ state: 'queued', waiting_on: null, ...(hubExtra ? hubExtra(i) : {}) })));
+  for (let i = 0; i < runningN; i += 1) liveChild(sb, sid, `c${i}`);
+  const env = { FLOOR_JSON: floor, TASKS_JSON: tasks };
+  const prompt = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: sid }, env);
+  const stop = run(sb, { hook_event_name: 'Stop', session_id: sid }, env);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+  return { prompt, stop };
+}
+
+test('fill cap: 16 startable names at most 8 on prompt and Stop, cap factor stated', () => {
+  const { prompt, stop } = capRun(16, 0, 'sess-cap16');
+  const text = JSON.parse(prompt.stdout).hookSpecificOutput.additionalContext;
+  assert.match(text, /目標 8 條，上限 8/);
+  assert.match(text, /缺 8 條/);
+  assert.equal((text.match(/01M8CAPFILL/g) || []).length, 8);
+  const reason = JSON.parse(stop.stdout).reason;
+  assert.match(reason, /目標 8 條，上限 8/);
+  assert.match(reason, /缺 8 條/);
+  assert.equal((reason.match(/01M8CAPFILL/g) || []).length, 8);
+});
+
+test('fill cap: under the cap the wording is unchanged', () => {
+  const { prompt } = capRun(3, 0, 'sess-cap3');
+  const text = JSON.parse(prompt.stdout).hookSpecificOutput.additionalContext;
+  assert.doesNotMatch(text, /目標/);
+  assert.match(text, /缺 3 條/);
+});
+
+test('shrink advisory: running above target gives a count advisory; Stop never blocks', () => {
+  const { prompt, stop } = capRun(3, 5, 'sess-shrink');
+  const text = JSON.parse(prompt.stdout).hookSpecificOutput.additionalContext;
+  assert.match(text, /本席在跑 5 條、目標 3 條（可開工 3、上限 8），超出 2 條：先收掉沒綁單的或最低優先的/);
+  assert.equal(stop.status, 0);
+  const body = JSON.parse(stop.stdout);
+  assert.notEqual(body.decision, 'block');
+  assert.match(body.systemMessage, /超出 2 條/);
+});
+
+test('live hub row shape: ball_holder of another seat and assignee_addr are honoured', () => {
+  const sb = sandbox();
+  const mine = CAPID(1);
+  const theirs = CAPID(2);
+  const timer = CAPID(3);
+  const dep = CAPID(4);
+  const blocker = CAPID(5);
+  const floor = seatFloor(sb, {
+    startable: 4,
+    startable_tasks: [mine, theirs, timer, dep].map((id) => ({ task_id: id, title: id, budget_capped: false })),
+  });
+  const tasks = tasksFile(sb, [
+    { task_id: mine, title: mine, state: 'queued', waiting_on: null, ball_holder: ADDRESS, assignee_addr: ADDRESS },
+    { task_id: theirs, title: theirs, state: 'queued', waiting_on: null, ball_holder: 'ns/c/other', assignee_addr: ADDRESS },
+    { task_id: timer, title: timer, state: 'queued', waiting_on: null, ball_holder: 'timer:2026-12-06T10:00:00.000Z', assignee_addr: ADDRESS },
+    { task_id: dep, title: dep, state: 'queued', waiting_on: `task:${blocker}`, ball_holder: '', assignee_addr: ADDRESS },
+    { task_id: blocker, title: blocker, state: 'running', waiting_on: null, ball_holder: 'ns/c/other', assignee_addr: 'ns/c/other' },
+  ]);
+  const out = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: 'sess-live-shape' }, { FLOOR_JSON: floor, TASKS_JSON: tasks });
+  const text = JSON.parse(out.stdout).hookSpecificOutput.additionalContext;
+  assert.match(text, new RegExp(mine));
+  assert.match(text, new RegExp(timer));
+  assert.doesNotMatch(text, new RegExp(theirs));
+  assert.doesNotMatch(text, new RegExp(dep));
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('live hub row shape: fan_in is derived from waiting_on task: references', () => {
+  const sb = sandbox();
+  const a = CAPID(1);
+  const b = CAPID(2);
+  const w1 = CAPID(3);
+  const w2 = CAPID(4);
+  const floor = seatFloor(sb, { startable: 2, startable_tasks: [a, b].map((id) => ({ task_id: id, title: id, budget_capped: false })) });
+  const tasks = tasksFile(sb, [
+    { task_id: a, title: a, state: 'queued', waiting_on: null, priority: 'P1', created_at: '2026-01-01T00:00:00Z' },
+    { task_id: b, title: b, state: 'queued', waiting_on: null, priority: 'P1', created_at: '2026-02-01T00:00:00Z' },
+    { task_id: w1, title: w1, state: 'waiting', waiting_on: `task:${b}`, ball_holder: 'ns/c/other' },
+    { task_id: w2, title: w2, state: 'waiting', waiting_on: `task:${b}@merged`, ball_holder: 'ns/c/other' },
+  ]);
+  const out = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: 'sess-fanin' }, { FLOOR_JSON: floor, TASKS_JSON: tasks });
+  const text = JSON.parse(out.stdout).hookSpecificOutput.additionalContext;
+  assert.ok(text.indexOf(b) < text.indexOf(a), text);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });

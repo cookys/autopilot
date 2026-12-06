@@ -167,8 +167,9 @@ assert_eq 0 "$__RUN_EXIT" "empty-stdin: exit 0"
 assert_eq "" "$__RUN_STDOUT" "empty-stdin: silent stdout"
 
 # 8. Negative control: copy hook with ROLE_CLASS_MAP emptied -> all 4 mapping cases go RED, then GREEN on real hook
-mkdir -p "$TEST_TMP/hooks/lib"
+mkdir -p "$TEST_TMP/hooks/lib" "$TEST_TMP/hooks/_shared"
 cp "$REPO_ROOT/hooks/lib/gate-hint.js" "$TEST_TMP/hooks/lib/gate-hint.js"
+cp -R "$REPO_ROOT/hooks/_shared/." "$TEST_TMP/hooks/_shared/"
 mkdir -p "$TEST_TMP/scripts/lib"
 cp -R "$REPO_ROOT/scripts/lib/." "$TEST_TMP/scripts/lib/"
 MUTANT_HOOK="$TEST_TMP/hooks/fleet-dispatch-class.empty-map.js"

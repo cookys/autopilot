@@ -298,3 +298,32 @@ test('R8: a hung hub costs <1.5 s the first time and <300 ms with the breaker op
   assert.match(read(box.audit), /"reason":"breaker_open"/);
   assert.equal(read(box.triageLog), '');
 });
+
+test('R8: an expired breaker window never lets triage/comment run as the probe, and leaves no lock', () => {
+  const box = sandbox();
+  const hang = path.join(box.root, 'fleet-hang');
+  fs.writeFileSync(hang, '#!/bin/sh\nsleep 5\n');
+  fs.chmodSync(hang, 0o755);
+  box.env.FINISH_TRIAGE_FLEET_BIN = hang;
+  const breaker = require('../scripts/lib/fleet-hub-breaker.js');
+  const expire = () => {
+    breaker.recordFailure(box.env, hang, 'soft');
+    const dir = path.join(box.env.AUTOPILOT_LIVE_DIR, 'fleet-hub-breaker');
+    const st = path.join(dir, fs.readdirSync(dir).find((f) => f.endsWith('.json')));
+    fs.writeFileSync(st, JSON.stringify({ opened_at: 1, down_until: Date.now() - 1000 }));
+    return dir;
+  };
+  const locks = (dir) => fs.readdirSync(dir).filter((f) => f.endsWith('.probe'));
+  // unit: breakerOpen must refuse the probe slot and give the lock back
+  const dir = expire();
+  const runner = `const r = require(${JSON.stringify(HOOK)}).breakerOpen(); process.stdout.write(String(r));`;
+  const res = spawnSync(process.execPath, ['-e', runner], { env: box.env, encoding: 'utf8' });
+  assert.equal(res.stdout, 'true');
+  assert.equal(locks(dir).length, 0, 'breakerOpen left a probe lock');
+  // end to end with a hung hub
+  expire();
+  const t0 = Date.now();
+  run(box, planTask({ result: `merge ${short(box.newer)}` }));
+  assert.ok(Date.now() - t0 < 1500);
+  assert.equal(locks(dir).length, 0, 'no probe lock left');
+});

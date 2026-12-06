@@ -121,7 +121,13 @@ function report(env, bin, guard, failed, level) {
   else if (guard && (guard.probe || guard.soft)) recordSuccess(env, bin);
 }
 
+/** Give back a probe lock taken by begin() without recording an outcome (the caller chose not to probe). */
+function release(env, bin, guard) {
+  if (!guard || !guard.probe) return;
+  try { unlink(files(env, bin).lock); } catch { /* ignore */ }
+}
+
 // Verdict readers read live under a soft open, but a hung hub must still cost them under the 2 s per-event bar.
 const VERDICT_SOFT_MS = 1500;
 
-module.exports = { VERDICT_SOFT_MS, begin, recordFailure, recordSuccess, report, isHubFailure, stateBase, OPEN_MS, JITTER_MS, PROBE_TIMEOUT_MS };
+module.exports = { VERDICT_SOFT_MS, begin, release, recordFailure, recordSuccess, report, isHubFailure, stateBase, OPEN_MS, JITTER_MS, PROBE_TIMEOUT_MS };

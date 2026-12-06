@@ -245,7 +245,11 @@ function showTask(taskId, showOnce) {
 
 function breakerOpen() {
   const fleetBin = process.env.FINISH_TRIAGE_FLEET_BIN || 'fleet';
-  return require('../scripts/lib/fleet-hub-breaker.js').begin(process.env, fleetBin).open;
+  // Only the bounded hubSpawn reads (<= 1 s) may probe; triage / comment spawns must not run as the probe.
+  const breaker = require('../scripts/lib/fleet-hub-breaker.js');
+  const g = breaker.begin(process.env, fleetBin);
+  breaker.release(process.env, fleetBin, g);
+  return g.open || g.probe === true;
 }
 
 function runTriage(taskId, sha, repo) {
@@ -357,4 +361,4 @@ if (require.main === module) {
   process.exit(0);
 }
 
-module.exports = { TIMEOUTS_MS, writeReceipt };
+module.exports = { TIMEOUTS_MS, writeReceipt, breakerOpen };

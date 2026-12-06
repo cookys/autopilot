@@ -8,6 +8,11 @@ const { resolveStateDir, status } = require('../scripts/native-msg-outbox');
 const { mkdirp } = require('../scripts/lib/safe-mkdirp');
 
 function main() {
+  // R8 S3: also restart the fleet write-outbox drainer (no-op when it runs, none is pending, or it was kicked < 5 s ago).
+  try {
+    const wo = require('../scripts/lib/fleet-write-outbox.js');
+    if (wo.pending(process.env).length) wo.kick(process.env);
+  } catch { /* fail-open */ }
   try {
     const stateDir = resolveStateDir();
     const st = status(stateDir);

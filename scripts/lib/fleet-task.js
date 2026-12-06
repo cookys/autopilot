@@ -96,8 +96,12 @@ function oneToken(v) {
   return t || '-';
 }
 
-function dispatchEnding(taskId, { role, runId, status, sha, log } = {}, { timeoutMs = 3000 } = {}) {
-  const text = `[dispatch:${oneToken(role)}] ${oneToken(runId)} ${oneToken(status)} sha=${oneToken(sha)} log=${oneToken(log)}`;
+function dispatchEndingText({ role, runId, status, sha, log } = {}) {
+  return `[dispatch:${oneToken(role)}] ${oneToken(runId)} ${oneToken(status)} sha=${oneToken(sha)} log=${oneToken(log)}`;
+}
+
+function dispatchEnding(taskId, ending = {}, { timeoutMs = 3000 } = {}) {
+  const text = dispatchEndingText(ending);
   return run(['task', 'update', String(taskId), text], timeoutMs);
 }
 
@@ -147,4 +151,4 @@ function invalidateIdentity(sid, { binPath = bin(), env = process.env } = {}) {
   if (s) identityCache.invalidate(env, s, binPath);
 }
 
-module.exports = { invalidateIdentity, show, progress, dispatchEnding, blocked, ownerAddress, whoamiSession, bin };
+module.exports = { invalidateIdentity, show, progress, dispatchEnding, dispatchEndingText, blocked, ownerAddress, whoamiSession, bin };

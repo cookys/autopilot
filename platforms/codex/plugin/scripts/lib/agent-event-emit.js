@@ -61,7 +61,7 @@ function resolveSeat(env = process.env) {
   return 'unknown';
 }
 
-function createEmitter({ role = 'implementer', runner = 'claude', runId = '', taskId = '', env = process.env } = {}) {
+function createEmitter({ role = 'implementer', runner = 'claude', runId = '', taskId = '', env = process.env, queue = false } = {}) {
   let seq = 0;
   const resolvedRunId = runId || `run-${Date.now()}-${process.pid}`;
   const resolvedTaskId = taskId || env.AUTOPILOT_FLEET_TASK || env.AUTOPILOT_UPSTREAM_TASK_ID || '';
@@ -91,6 +91,10 @@ function createEmitter({ role = 'implementer', runner = 'claude', runId = '', ta
     if (state === 'ended') {
       payload.rc = Number.isInteger(extra.rc) ? extra.rc : (Number(extra.rc) || 0);
       if (extra.detail) payload.detail = String(extra.detail);
+    }
+    if (queue) { // opt-in (hook callers): local outbox, drained in order once the hub answers (R8 S3)
+      const q = require('./fleet-write-outbox.js').enqueue({ bin: fleetBin, argv: ['event', 'emit'], stdin: `${JSON.stringify(payload)}\n`, droppable: true }, { env });
+      if (q.ok) return;
     }
     try {
       const res = spawnSync(fleetBin, ['event', 'emit'], {

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 
+process.env.AUTOPILOT_WRITE_OUTBOX = '0'; // these suites assert the synchronous send; the outbox path is fleet-write-outbox.test.js
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

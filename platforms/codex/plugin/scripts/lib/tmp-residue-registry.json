@@ -3,6 +3,20 @@
  "version": 1,
  "entries": [
   {
+   "pattern": "wo-mut-*",
+   "kind": "scratch",
+   "owner": "scripts/lib/fleet-write-outbox.test.js",
+   "retention_days": 1,
+   "reason": "sandbox (fake fleet, outbox state) of the write-outbox suite"
+  },
+  {
+   "pattern": "wo-*",
+   "kind": "scratch",
+   "owner": "scripts/lib/fleet-write-outbox.test.js",
+   "retention_days": 1,
+   "reason": "sandbox (fake fleet, outbox state) of the write-outbox suite"
+  },
+  {
    "pattern": "fleet-read-count.*",
    "kind": "scratch",
    "owner": "scripts/fleet-read-count.sh",

@@ -264,6 +264,10 @@ function receiptText(result, sha) {
 
 function postComment(taskId, text) {
   const fleetBin = process.env.FINISH_TRIAGE_FLEET_BIN || 'fleet';
+  // R8 S3: the comment is a copy of the local receipt (the gate evidence), so it goes to the outbox; the
+  // `task show` read and finish-triage --accept stay synchronous.
+  const q = require('../scripts/lib/fleet-write-outbox.js').enqueue({ bin: fleetBin, argv: ['task', 'comment', taskId, text] });
+  if (q.ok) return '';
   const res = spawnSync(fleetBin, ['task', 'comment', taskId, text], {
     encoding: 'utf8',
     timeout: TIMEOUTS_MS.comment,

@@ -17,7 +17,7 @@
  *   encode(event, fields)   -> the message text (question cut to QUESTION_MAX)
  *   parse(content)          -> { ok: true, notice } | { ok: false, reason }   exact keys, exact shapes; anything else is refused whole
  *   parseFrom(from)         -> { namespace, courier, member, session } | null
- *   notify(event, fields)   -> { sent: boolean, why } ; never throws, never blocks long. Silent when there is no courier.
+ *   notify(event, fields, {queue})   -> { sent: boolean, why } (queue:true appends to the fleet write outbox: {sent:false, queued:true}) ; never throws, never blocks long. Silent when there is no courier.
  *
  * Knobs: AUTOPILOT_CARD_NOTIFY=off|0|false|no (no send; the hook suites export it), AUTOPILOT_CARD_NOTIFY_TO (target address; NO default: unset or empty sends nothing, each host supplies the PM address itself),
  * AUTOPILOT_FLEET_BIN (the fleet binary, as in fleet-decision.js). Node built-ins only.
@@ -78,13 +78,17 @@ function parseFrom(from) {
 }
 
 // Fire one `fleet send` (FYI: the PM needs no wake-up). Any failure is swallowed: opening or closing a card must never fail because of this.
-function notify(event, fields) {
+function notify(event, fields, { queue = false } = {}) {
   if (off()) return { sent: false, why: 'off' };
   if (process.env.NODE_TEST_CONTEXT && !process.env.AUTOPILOT_FLEET_BIN) return { sent: false, why: 'node test without a stub' };
   const to = String(process.env.AUTOPILOT_CARD_NOTIFY_TO || '').trim();
   if (!to) return { sent: false, why: 'no target' };
   if (/^(off|0|none)$/i.test(to)) return { sent: false, why: 'off' };
   try {
+    if (queue) { // hook callers: local outbox (R8 S3), the drainer sends it FYI-marked; falls through to the sync send if it cannot be written
+      const q = require('./fleet-write-outbox.js').enqueue({ bin: bin(), argv: ['send', to, encode(event, fields)], env: { FLEET_FYI: '1', FLEET_SEND_WAIT_MS: '4000' }, droppable: true });
+      if (q.ok) return { sent: false, queued: true, why: null };
+    }
     const r = spawnSync(bin(), ['send', to, encode(event, fields)], { encoding: 'utf8', timeout: 6000, env: { ...process.env, FLEET_FYI: '1', FLEET_SEND_WAIT_MS: '4000' } });
     if (r.error) return { sent: false, why: r.error.code === 'ENOENT' ? 'no fleet binary' : r.error.message };
     return r.status === 0 ? { sent: true, why: null } : { sent: false, why: `fleet send exit ${r.status}` };

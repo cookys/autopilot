@@ -13,7 +13,7 @@ const { resolveDir, firstUserMessage } = require('./subagent-budget.js');
 const { liveBase, readJsonFile } = require('./live-session-lib.js');
 const { sanitizeSessionId } = require('../scripts/lib/live-state-dir.js');
 const { findTaskId, isValidTaskId } = require('../scripts/lib/fleet-task-ref.js');
-const { dispatchEnding } = require('../scripts/lib/fleet-task.js');
+const { dispatchEnding, dispatchEndingText, bin: fleetBin } = require('../scripts/lib/fleet-task.js');
 
 const SAFE_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
 
@@ -103,13 +103,18 @@ function writeBack(payload, agentId, status) {
   if (!taskId) return;
   const t = Number(process.env.AUTOPILOT_FLEET_WRITEBACK_TIMEOUT_MS);
   try {
-    dispatchEnding(taskId, {
+    const ending = {
       role: roleOf(brief),
       runId: agentId,
       status,
       sha: transcript ? lastShaOf(transcript) : '-',
       log: transcript || '-',
-    }, Number.isFinite(t) && t > 0 ? { timeoutMs: t } : {});
+    };
+    // R8 S3: the write-back goes to the local outbox (text carries run id + status, so a replay is harmless);
+    // synchronous send only when the outbox cannot be written.
+    const text = dispatchEndingText(ending);
+    const q = require('../scripts/lib/fleet-write-outbox.js').enqueue({ bin: fleetBin(), argv: ['task', 'update', String(taskId), text] });
+    if (!q.ok) dispatchEnding(taskId, ending, Number.isFinite(t) && t > 0 ? { timeoutMs: t } : {});
   } catch { /* fail-soft */ }
 }
 

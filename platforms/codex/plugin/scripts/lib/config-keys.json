@@ -11176,6 +11176,78 @@
       "doc": null,
       "relates": [],
       "note": "Overrides scripts/lib/ls-observe-owners.json per item (LS_OWNER_STALE and the other item names)."
+    },
+    {
+      "name": "AUTOPILOT_WRITE_OUTBOX",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/lib/fleet-write-outbox.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_WRITE_OUTBOX_KICK",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/lib/fleet-write-outbox.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_OUTBOX_BACKOFF_MIN_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/fleet-outbox-drain.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_OUTBOX_BACKOFF_MAX_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/fleet-outbox-drain.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_OUTBOX_IDLE_EXIT_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/fleet-outbox-drain.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_OUTBOX_SEND_TIMEOUT_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/fleet-outbox-drain.js"
+      ],
+      "doc": null,
+      "relates": []
     }
   ]
 }

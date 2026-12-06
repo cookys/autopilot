@@ -126,7 +126,7 @@ assert_not_contains "$JSON" "main_checkout_mutated" "positive2: not main_checkou
 # so the rejection disappears.
 TREE="$TEST_TMP/tree-stale"
 mkdir -p "$TREE"
-cp -a "$REPO_ROOT/scripts" "$REPO_ROOT/src" "$TREE/"
+cp -a "$REPO_ROOT/scripts" "$REPO_ROOT/src" "$REPO_ROOT/references" "$TREE/"
 sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$TREE/scripts/dispatch-hetero.sh" \
   's/GROK_BOUNDARY_SCOPE=ownproc/GROK_BOUNDARY_SCOPE=allcheckout/'
 reset_ready_file() { :; }
@@ -147,7 +147,7 @@ assert_contains "$JSON" "main_checkout_mutated" "ownwrite: boundary_code main_ch
 # Negative control: attribution off. The same foreign merge rejects again.
 TREE="$TEST_TMP/tree-mut"
 mkdir -p "$TREE"
-cp -a "$REPO_ROOT/scripts" "$REPO_ROOT/src" "$TREE/"
+cp -a "$REPO_ROOT/scripts" "$REPO_ROOT/src" "$REPO_ROOT/references" "$TREE/"
 sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$TREE/scripts/dispatch-hetero.sh" \
   's/GROK_BOUNDARY_SCOPE=ownproc/GROK_BOUNDARY_SCOPE=allcheckout/'
 OUT="$(run_dispatch "$TREE/scripts/dispatch-hetero.sh" feat/grok-foreign-mut foreign)"
@@ -165,26 +165,13 @@ assert_eq "$(json_get "$JSON" status)" "boundary_rejected" "chdir: relative writ
 assert_contains "$JSON" "main_checkout_mutated" "chdir: boundary_code main_checkout_mutated"
 TREE="$TEST_TMP/tree-chdir"
 mkdir -p "$TREE"
-cp -a "$REPO_ROOT/scripts" "$REPO_ROOT/src" "$TREE/"
+cp -a "$REPO_ROOT/scripts" "$REPO_ROOT/src" "$REPO_ROOT/references" "$TREE/"
 sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$TREE/scripts/dispatch-hetero.sh" \
   's/trace=chdir,fchdir/trace=fchdir/'
 OUT="$(run_dispatch "$TREE/scripts/dispatch-hetero.sh" feat/grok-chdir-mut chdirwrite)"
 JSON="$(last_json "$OUT")"
 [ -n "$JSON" ] || fail "chdir mutant: missing JSON: $OUT"
 assert_eq "$(json_get "$JSON" status)" "committed" "chdir mutant: without chdir in the trace the relative write is missed (err=$(json_get "$JSON" error))"
-
-# Break-it: default strace string cap truncates checkout paths, so a foreign merge is
-# no longer positively separable from this worker and the round is rejected.
-TREE="$TEST_TMP/tree-strlen"
-mkdir -p "$TREE"
-cp -a "$REPO_ROOT/scripts" "$REPO_ROOT/src" "$TREE/"
-sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$TREE/scripts/dispatch-hetero.sh" \
-  's/-s 4096 //'
-OUT="$(run_dispatch "$TREE/scripts/dispatch-hetero.sh" feat/grok-strlen-mut foreign)"
-JSON="$(last_json "$OUT")"
-[ -n "$JSON" ] || fail "strlen mutant: missing JSON: $OUT"
-assert_eq "$(json_get "$JSON" status)" "boundary_rejected" "strlen mutant: truncated paths fail toward detecting (err=$(json_get "$JSON" error))"
-assert_contains "$JSON" "main_checkout_mutated" "strlen mutant: boundary_code main_checkout_mutated"
 
 # Parser cases that do not need a full dispatch: dirfd, clone cwd inheritance,
 # unfinished/resumed rejoin, and the own-branch ref lock.
@@ -216,11 +203,16 @@ assert_eq "$(boundary_verdict "[pid 111] openat(AT_FDCWD, \"$UNIT_MAIN/owned-by-
 [pid 222] <... openat resumed> , 0666) = 4
 [pid 111] <... openat resumed> , 0666) = 3")" "hit" "rejoin: unfinished/resumed main write is this worker"
 assert_eq "$(boundary_verdict "openat(AT_FDCWD, \"$OWN_REF.lock\", O_WRONLY|O_CREAT, 0666) = 3")" "miss" "lock: own branch ref lock is not a main-checkout write"
+assert_eq "$(boundary_verdict "openat(AT_FDCWD, \"$UNIT_MAIN/.git/packed-refs.lock\", O_WRONLY|O_CREAT, 0666) = 3")" "miss" "packed-refs.lock: lock taken by the own-branch ref update is not a main-checkout write"
+assert_eq "$(boundary_verdict "rename(\"$UNIT_MAIN/.git/packed-refs.lock\", \"$UNIT_MAIN/.git/packed-refs\") = 0")" "hit" "packed-refs: renaming onto packed-refs is this worker"
 assert_eq "$(boundary_verdict "openat(AT_FDCWD, \"$UNIT_MAIN/.git/refs/heads/other.lock\", O_WRONLY|O_CREAT, 0666) = 3")" "hit" "lock: another branch's ref lock still counts"
 assert_eq "$(boundary_verdict "111 openat(AT_FDCWD, \"$UNIT_MAIN/owned-by-worker.txt\", O_WRONLY|O_CREAT <unfinished ...>
 222 openat(AT_FDCWD, \"$UNIT_WT/ok.txt\", O_WRONLY|O_CREAT <unfinished ...>
 222 <... openat resumed> , 0666) = 4
 111 <... openat resumed> , 0666) = 3")" "hit" "numeric pid: -o format rejoins the main write"
+# Truncated path (strace -s cap on older builds; current strace prints paths whole, so this
+# is covered at the parser, not by a dispatch mutant): the write is unknown and must count.
+assert_eq "$(boundary_verdict "openat(AT_FDCWD, \"${UNIT_MAIN:0:32}\"..., O_WRONLY|O_CREAT, 0666) = 3")" "hit" "truncated path: an unreadable write target counts as this worker"
 assert_eq "$(boundary_verdict "openat(AT_FDCWD, \"$UNIT_MAIN/.git/hooks/pre-commit\", O_WRONLY|O_CREAT, 0755) = 3")" "hit" "hooks: writing .git/hooks is this worker"
 assert_eq "$(boundary_verdict "openat(AT_FDCWD, \"$UNIT_MAIN/.git/refs/tags/v1\", O_WRONLY|O_CREAT, 0666) = 3")" "hit" "tag ref: writing refs/tags is this worker"
 assert_eq "$(boundary_verdict "openat(AT_FDCWD, \"$UNIT_MAIN/.git/refs/remotes/origin/develop\", O_WRONLY|O_CREAT, 0666) = 3")" "hit" "remote ref: writing refs/remotes is this worker"
@@ -303,7 +295,7 @@ assert_eq "$(cat "$TEST_TMP/dirfd-mut.verdict")" "miss" "dirfd mutant: relative 
 TREE="$TEST_TMP/tree-pid"
 mkdir -p "$TREE/scripts/lib"
 sed_mutant "$LIBSRC" "$TREE/scripts/lib/main-checkout-boundary.sh" \
-  's#(\d+)\\s+(.*)$#(\d+)\\s+([a-z_][a-z0-9_]*\\(#'
+  's#(\\d+)\\s+(.\*)\$/#(\\d+)\\s+([a-z_][a-z0-9_]*\\(/#'
 (
   # shellcheck disable=SC1091
   source "$TREE/scripts/lib/main-checkout-boundary.sh"
@@ -476,9 +468,10 @@ assert_eq "$(json_get "$JSON" status)" "boundary_rejected" "link: hardlink into 
 assert_contains "$JSON" "main_checkout_mutated" "link: boundary_code main_checkout_mutated"
 TREE="$TEST_TMP/tree-linktrace"
 mkdir -p "$TREE"
-cp -a "$REPO_ROOT/scripts" "$REPO_ROOT/src" "$TREE/"
+cp -a "$REPO_ROOT/scripts" "$REPO_ROOT/src" "$REPO_ROOT/references" "$TREE/"
 sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$TREE/scripts/dispatch-hetero.sh" \
   's/,link,linkat/,linkat/'
+rm -f "$SBX/owned-by-link.txt" # the traced run above left the name behind; link(2) would fail EEXIST
 OUT="$(run_dispatch "$TREE/scripts/dispatch-hetero.sh" feat/grok-link-mut linkwrite)"
 JSON="$(last_json "$OUT")"
 [ -n "$JSON" ] || fail "link trace mutant: missing JSON: $OUT"

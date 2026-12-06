@@ -115,17 +115,19 @@ function isSeparatorRow(cells) {
 
 function unfencedLines(text) {
   const lines = String(text).split(/\r?\n/);
-  let fence = 0;
+  let fence = null; // { ch, len } of the open fence
   const out = [];
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (fence) {
-      if (new RegExp('^`{' + fence + ',}[ \\t]*$').test(line)) fence = 0;
+      // CommonMark: the closer uses the same character, at least as long as the opener, up to 3 leading spaces.
+      const closer = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
+      if (closer && closer[1][0] === fence.ch && closer[1].length >= fence.len) fence = null;
       continue;
     }
-    const opener = line.match(/^(`{3,})([^`]*)[ \t]*$/);
+    const opener = line.match(/^ {0,3}(`{3,})[^`]*$/) || line.match(/^ {0,3}(~{3,}).*$/);
     if (opener) {
-      fence = opener[1].length;
+      fence = { ch: opener[1][0], len: opener[1].length };
       continue;
     }
     out.push(line);
@@ -263,6 +265,9 @@ function parseLegacy(lines, directory) {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (!line.trim().startsWith('|')) continue;
+    // A legacy table starts a pipe block (header row, then a separator row); a body cell mentioning "owner" is not a header.
+    if (i > 0 && lines[i - 1].trim().startsWith('|')) continue;
+    if (i + 1 >= lines.length || !isSeparatorRow(splitRow(lines[i + 1]))) continue;
     const header = splitRow(line);
     const ownerIdx = header.findIndex((cell) => /歸屬|Owner/i.test(stripMarks(cell)));
     if (ownerIdx < 0) continue;

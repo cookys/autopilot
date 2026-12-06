@@ -479,8 +479,10 @@ function compareReceipts(a, b) {
   };
   const A = pick(a);
   const B = pick(b);
-  const pp = (k) => (A[k] == null || B[k] == null ? null : (B[k] - A[k]) * 100);
-  const pct = (k) => (A[k] == null || B[k] == null || A[k] === 0 ? null : ((B[k] - A[k]) / A[k]) * 100);
+  // The thresholds are inclusive: (18/20 - 19/20) * 100 is -4.999999999999993, so round away the float noise first.
+  const tidy = (x) => Math.round(x * 1e9) / 1e9;
+  const pp = (k) => (A[k] == null || B[k] == null ? null : tidy((B[k] - A[k]) * 100));
+  const pct = (k) => (A[k] == null || B[k] == null || A[k] === 0 ? null : tidy(((B[k] - A[k]) / A[k]) * 100));
   const metrics = {};
   for (const k of ['completion_rate', 'first_pass_rate', 'cache_hit_rate']) {
     metrics[k] = { a: A[k], b: B[k], delta: A[k] == null || B[k] == null ? null : B[k] - A[k], delta_pp: pp(k) };

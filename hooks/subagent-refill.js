@@ -516,6 +516,32 @@ function treeDirty(cwd) {
   }
 }
 
+// SubagentStop `background_tasks` is parent-scoped (evidence/2026-10-21-subagent-concurrency-advisory/07): it lists
+// siblings and the stopping agent itself. An entry is this agent's own background work only when it is still running,
+// is not the agent, and its id appears in the agent's own transcript (the tool result that started it names the id).
+function ownBackgroundAlive(payload, agentId) {
+  const tasks = Array.isArray(payload.background_tasks) ? payload.background_tasks : [];
+  const ids = tasks
+    .filter((row) => row && row.status === 'running' && typeof row.id === 'string' && row.id && row.id !== agentId)
+    .map((row) => row.id);
+  if (!ids.length || typeof payload.agent_transcript_path !== 'string' || !payload.agent_transcript_path) return false;
+  try {
+    const fd = fs.openSync(payload.agent_transcript_path, 'r');
+    try {
+      const size = fs.fstatSync(fd).size;
+      const len = Math.min(size, 8 * 1024 * 1024);
+      const buf = Buffer.alloc(len);
+      fs.readSync(fd, buf, 0, len, size - len);
+      const text = buf.toString('utf8');
+      return ids.some((id) => text.includes(id));
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
 function onSubagentStop(payload) {
   const sessionId = payload.session_id;
   const agentId = payload.agent_id;
@@ -526,6 +552,10 @@ function onSubagentStop(payload) {
   if (!address) return;
 
   const now = Date.now();
+  if (ownBackgroundAlive(payload, agentId)) {
+    auditDecision(sessionId, now, { alive: null, candidates: null, deficit: null, decision: 'skip', reason: 'background_alive' });
+    return;
+  }
   const floor = runFleet(fleetBin(), require('./lib/child-close.js').endArgs({ address, sessionId, agentId, status: 'ok', now }), 1500, 1024 * 1024);
   noteFloor(sessionId, floor);
 

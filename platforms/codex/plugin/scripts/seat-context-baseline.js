@@ -17,6 +17,12 @@ function parseArgs(argv) {
     tasksDir: null,
     now: null,
     transcriptsRoot: null,
+    seats: [],
+    since: null,
+    until: null,
+    pool: null,
+    cls: 'xs-s',
+    compare: null,
   };
   for (let i = 2; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -34,11 +40,24 @@ function parseArgs(argv) {
       args.tasksDir = argv[++i];
     } else if (arg === '--transcripts-root' && i + 1 < argv.length) {
       args.transcriptsRoot = argv[++i];
+    } else if (arg === '--seat' && i + 1 < argv.length) {
+      args.seats.push(argv[++i]);
+    } else if ((arg === '--since' || arg === '--until') && i + 1 < argv.length) {
+      const v = argv[++i];
+      if (!Number.isFinite(Date.parse(v))) throw new Error(`Invalid ${arg} ISO timestamp: ${v}`);
+      args[arg.slice(2)] = v;
+    } else if (arg === '--pool' && i + 1 < argv.length) {
+      args.pool = argv[++i];
+    } else if (arg === '--class' && i + 1 < argv.length) {
+      args.cls = argv[++i];
+      if (args.cls !== 'xs-s') throw new Error(`Unsupported --class: ${args.cls} (only xs-s)`);
+    } else if (arg === '--compare' && i + 2 < argv.length) {
+      args.compare = [argv[++i], argv[++i]];
     } else if (arg === '--now' && i + 1 < argv.length) {
       args.now = argv[++i];
     } else if (arg === '--help' || arg === '-h') {
       process.stdout.write(
-        'Usage: node seat-context-baseline.js [--days N=7] [--out FILE] [--ledger FILE]... [--tasks-dir DIR] [--transcripts-root DIR] [--now ISO]\n'
+        'Usage: node seat-context-baseline.js [--days N=7] [--out FILE] [--ledger FILE]... [--tasks-dir DIR] [--transcripts-root DIR] [--now ISO]\n  [--seat LABEL]... [--since ISO] [--until ISO] [--pool NAME] [--class xs-s]\n  node seat-context-baseline.js --compare A.json B.json   (exit 0 CONTINUE, 3 STOP, 4 INSUFFICIENT_N)\n'
       );
       process.exit(0);
     } else {
@@ -81,7 +100,7 @@ function summarizeLatency(values) {
   };
 }
 
-function readLedgerFiles(ledgerPaths, windowStartMs, nowMs) {
+function readLedgerFiles(ledgerPaths, windowStartMs, nowMs, pool) {
   const rows = [];
   for (const filePath of ledgerPaths) {
     if (!fs.existsSync(filePath)) continue;
@@ -100,6 +119,7 @@ function readLedgerFiles(ledgerPaths, windowStartMs, nowMs) {
       const tsMs = Date.parse(obj.ts);
       if (!Number.isFinite(tsMs)) continue;
       if (tsMs < windowStartMs || tsMs > nowMs) continue;
+      if (pool && obj.pool !== pool) continue;
       rows.push(obj);
     }
   }
@@ -225,6 +245,7 @@ function summarizeGroup(taskEntries) {
   const nTasks = taskEntries.length;
   let totalTokensSum = 0;
   let outputTokensSum = 0;
+  let ioTokensSum = 0;
   const firstProgressLatencies = [];
   const acceptedLatencies = [];
   const doneLatencies = [];
@@ -240,6 +261,7 @@ function summarizeGroup(taskEntries) {
     const { task, rows } = entry;
     let taskTotal = 0;
     let taskOutput = 0;
+    let taskIo = 0;
 
     for (const r of rows) {
       const inp = Number(r.input_tokens) || 0;
@@ -248,6 +270,7 @@ function summarizeGroup(taskEntries) {
       const cw = Number(r.cache_write_tokens) || 0;
       taskTotal += inp + out + cr + cw;
       taskOutput += out;
+      taskIo += inp + out;
       cacheReadSum += cr;
       cacheWriteSum += cw;
       inputSum += inp;
@@ -256,6 +279,7 @@ function summarizeGroup(taskEntries) {
 
     totalTokensSum += taskTotal;
     outputTokensSum += taskOutput;
+    ioTokensSum += taskIo;
 
     const createdMs = Date.parse(task.created_at);
     const journal0 = Array.isArray(task.journal) ? task.journal : [];
@@ -292,6 +316,7 @@ function summarizeGroup(taskEntries) {
     tokens_per_task: {
       mean_total: nTasks > 0 ? totalTokensSum / nTasks : null,
       mean_output: nTasks > 0 ? outputTokensSum / nTasks : null,
+      mean_io: nTasks > 0 ? ioTokensSum / nTasks : null,
       n: nTasks,
     },
     dispatch_to_first_progress_ms: summarizeLatency(firstProgressLatencies),
@@ -319,6 +344,10 @@ function compute(rows, tasksById, opts = {}) {
   const days = opts.days ?? 7;
   const windowStartMs = opts.windowStartMs ?? nowMs - days * DAY_MS;
   const sources = Array.isArray(opts.sources) ? opts.sources : [];
+  const seatFilter = Array.isArray(opts.seats) && opts.seats.length ? new Set(opts.seats) : null;
+  const sinceMs = opts.sinceMs ?? windowStartMs;
+  const untilMs = opts.untilMs ?? nowMs;
+  const allClasses = opts.cls === 'all';
 
   const rowsByTask = new Map();
   for (const row of rows) {
@@ -339,9 +368,9 @@ function compute(rows, tasksById, opts = {}) {
       tasksUnfetched += 1;
       continue;
     }
-    if (task.size !== 'XS' && task.size !== 'S') continue;
+    if (!allClasses && task.size !== 'XS' && task.size !== 'S') continue;
     const createdMs = Date.parse(task.created_at);
-    if (!Number.isFinite(createdMs) || createdMs < windowStartMs || createdMs > nowMs) {
+    if (!Number.isFinite(createdMs) || createdMs < sinceMs || createdMs > untilMs) {
       continue;
     }
 
@@ -360,6 +389,7 @@ function compute(rows, tasksById, opts = {}) {
       }
     }
 
+    if (seatFilter && !seatFilter.has(seatLabel)) continue;
     eligibleEntries.push({ taskId, task, rows: taskRows, seatLabel });
   }
 
@@ -408,7 +438,8 @@ function compute(rows, tasksById, opts = {}) {
     schema: SCHEMA,
     generated_at: new Date(nowMs).toISOString(),
     days,
-    window_start: new Date(windowStartMs).toISOString(),
+    window_start: new Date(sinceMs).toISOString(),
+    filters: { seats: seatFilter ? Array.from(seatFilter).sort() : null, since: opts.since || null, until: opts.until || null, pool: opts.pool || null, class: opts.cls || 'xs-s' },
     sources,
     ledger_span: { first_ts: rows.length ? rows.map((r) => r.ts).sort()[0] : null, last_ts: rows.length ? rows.map((r) => r.ts).sort().pop() : null, rows: rows.length },
     tasks_total_in_ledger: tasksTotalInLedger,
@@ -420,20 +451,106 @@ function compute(rows, tasksById, opts = {}) {
   };
 }
 
+function readJson(p) {
+  try {
+    return JSON.parse(fs.readFileSync(p, 'utf8'));
+  } catch (err) {
+    throw new Error(`Cannot read receipt ${path.basename(p)}: ${err.message}`);
+  }
+}
+
+const MIN_N = 20;
+
+// Stop-loss on B relative to A. Quota proxy = mean input+output tokens per task (cache excluded).
+function compareReceipts(a, b) {
+  const pick = (r) => {
+    const o = (r && r.overall) || {};
+    const tpt = o.tokens_per_task || {};
+    const n = o.n_tasks || 0;
+    const fp = o.first_pass_rate || {};
+    return {
+      n_tasks: n,
+      completion_rate: n > 0 && fp.n != null ? fp.n / n : null,
+      first_pass_rate: fp.rate ?? null,
+      cache_hit_rate: (o.cache_hit_rate || {}).rate ?? null,
+      tokens_per_task_io: tpt.mean_io ?? null,
+      tokens_per_task_total: tpt.mean_total ?? null,
+    };
+  };
+  const A = pick(a);
+  const B = pick(b);
+  const pp = (k) => (A[k] == null || B[k] == null ? null : (B[k] - A[k]) * 100);
+  const pct = (k) => (A[k] == null || B[k] == null || A[k] === 0 ? null : ((B[k] - A[k]) / A[k]) * 100);
+  const metrics = {};
+  for (const k of ['completion_rate', 'first_pass_rate', 'cache_hit_rate']) {
+    metrics[k] = { a: A[k], b: B[k], delta: A[k] == null || B[k] == null ? null : B[k] - A[k], delta_pp: pp(k) };
+  }
+  for (const k of ['tokens_per_task_io', 'tokens_per_task_total']) {
+    metrics[k] = { a: A[k], b: B[k], delta: A[k] == null || B[k] == null ? null : B[k] - A[k], delta_pct: pct(k) };
+  }
+  metrics.n_tasks = { a: A.n_tasks, b: B.n_tasks, delta: B.n_tasks - A.n_tasks };
+
+  const out = {
+    quota_proxy: 'tokens_per_task_io = mean (input+output) tokens per task, cache excluded; real quota is not in the receipt',
+    min_n: MIN_N,
+    metrics,
+    reasons: [],
+    verdict: 'CONTINUE',
+  };
+  if (A.n_tasks < MIN_N || B.n_tasks < MIN_N) {
+    out.verdict = 'INSUFFICIENT_N';
+    out.reasons.push(`n_tasks A=${A.n_tasks} B=${B.n_tasks}, need >= ${MIN_N} on both sides; no verdict`);
+    return out;
+  }
+  const m = metrics;
+  if (m.completion_rate.delta_pp != null && m.completion_rate.delta_pp <= -5) out.reasons.push(`completion down ${(-m.completion_rate.delta_pp).toFixed(1)}pp (>=5pp)`);
+  if (m.first_pass_rate.delta_pp != null && m.first_pass_rate.delta_pp <= -5) out.reasons.push(`first-pass down ${(-m.first_pass_rate.delta_pp).toFixed(1)}pp (>=5pp)`);
+  if (m.cache_hit_rate.delta_pp != null && m.cache_hit_rate.delta_pp <= -15) out.reasons.push(`cache hit down ${(-m.cache_hit_rate.delta_pp).toFixed(1)}pp (>=15pp)`);
+  const io = m.tokens_per_task_io.delta_pct;
+  if (io == null) {
+    out.reasons.push('tokens_per_task_io missing in receipt; cannot evaluate quota rules');
+  } else {
+    if (io >= 15) out.reasons.push(`io tokens/task up ${io.toFixed(1)}% (>=15%)`);
+    if (io > -30) out.reasons.push(`io tokens/task change ${io.toFixed(1)}%, not down >=30% at N>=${MIN_N}`);
+  }
+  if (out.reasons.length) out.verdict = 'STOP';
+  return out;
+}
+
+function renderCompare(res) {
+  const f = (v) => (v == null ? 'n/a' : Number.isInteger(v) ? String(v) : v.toFixed(4));
+  const lines = ['metric                  A            B            delta        delta_pp/%'];
+  for (const [k, v] of Object.entries(res.metrics)) {
+    const d = v.delta_pp != null ? v.delta_pp.toFixed(2) + 'pp' : v.delta_pct != null ? v.delta_pct.toFixed(2) + '%' : '';
+    lines.push(`${k.padEnd(23)} ${f(v.a).padEnd(12)} ${f(v.b).padEnd(12)} ${f(v.delta).padEnd(12)} ${d}`);
+  }
+  lines.push(`quota proxy: ${res.quota_proxy}`);
+  lines.push(`verdict: ${res.verdict}${res.reasons.length ? ' - ' + res.reasons.join('; ') : ''}`);
+  return lines.join('\n');
+}
+
 function main() {
   const args = parseArgs(process.argv);
+  if (args.compare) {
+    const res = compareReceipts(readJson(args.compare[0]), readJson(args.compare[1]));
+    process.stdout.write(renderCompare(res) + '\n' + JSON.stringify(res, null, 2) + '\n');
+    process.exit(res.verdict === 'STOP' ? 3 : res.verdict === 'INSUFFICIENT_N' ? 4 : 0);
+  }
   const nowMs = args.now ? Date.parse(args.now) : Date.now();
   if (!Number.isFinite(nowMs)) {
     throw new Error(`Invalid --now ISO timestamp: ${args.now}`);
   }
-  const windowStartMs = nowMs - args.days * DAY_MS;
+  let windowStartMs = nowMs - args.days * DAY_MS;
+  let untilMs = nowMs;
+  if (args.since) windowStartMs = Date.parse(args.since);
+  if (args.until) untilMs = Date.parse(args.until);
 
   const ledgerPaths =
     args.ledgers.length > 0
       ? args.ledgers
       : [path.join(os.homedir(), '.local', 'state', 'autopilot', 'costs', 'default.jsonl')];
 
-  const rows = readLedgerFiles(ledgerPaths, windowStartMs, nowMs);
+  const rows = readLedgerFiles(ledgerPaths, windowStartMs, untilMs, args.pool);
   const taskIds = new Set();
   for (const r of rows) {
     if (typeof r.fleet_task === 'string' && r.fleet_task) {
@@ -460,11 +577,18 @@ function main() {
     nowMs,
     days: args.days,
     windowStartMs,
+    untilMs,
+    sinceMs: windowStartMs,
+    seats: args.seats,
+    since: args.since,
+    until: args.until,
+    pool: args.pool,
+    cls: args.cls,
     sources: ledgerPaths.map((p) => `cost.turn ledger ${path.basename(p)}`).concat(['fleet task show --json (created_at, first_progress_at, accepted_at, state, size, journal)']),
   });
 
   if (args.transcriptsRoot) {
-    result.transcript_series = transcriptSeries(args.transcriptsRoot, windowStartMs, nowMs);
+    result.transcript_series = transcriptSeries(args.transcriptsRoot, windowStartMs, untilMs);
     result.sources.push('transcripts usage numeric fields (model, tokens, timestamp only)');
   } else {
     result.not_derivable.push('transcript_series: not requested (--transcripts-root)');
@@ -481,6 +605,7 @@ function main() {
 module.exports = {
   percentile,
   compute,
+  compareReceipts,
   transcriptSeries,
 };
 

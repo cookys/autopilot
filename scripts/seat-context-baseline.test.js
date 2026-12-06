@@ -57,5 +57,42 @@ assert.deepStrictEqual(Object.keys(j.per_seat), ['autopilot--claude']);
 assert.ok(!/secret|\/home|\/tmp|ns\/|hostacct/.test(txt), 'receipt leaks host/account/path');
 const e = compute([], new Map(), { nowMs: 0 });
 assert.ok(e.not_derivable.length >= 4);
+
+// filters: seat, pool, since/until
+const run = (...a) => spawnSync('node', [path.join(__dirname, 'seat-context-baseline.js'), '--ledger', path.join(dir, 'l.jsonl'), '--tasks-dir', tdir, '--now', '2026-12-06T00:00:00Z', ...a], { encoding: 'utf8' });
+assert.strictEqual(JSON.parse(run('--seat', 'nobody').stdout).overall.n_tasks, 0);
+assert.strictEqual(JSON.parse(run('--seat', 'autopilot--claude').stdout).overall.n_tasks, 2);
+assert.strictEqual(JSON.parse(run('--pool', 'p1').stdout).overall.n_tasks, 0); // rows carry no pool
+assert.strictEqual(JSON.parse(run('--since', '2026-12-05T09:30:00Z').stdout).overall.n_tasks, 0); // created_at 09:00 excluded
+assert.strictEqual(JSON.parse(run('--until', '2026-12-05T09:30:00Z').stdout).overall.n_tasks, 0); // ledger ts 10:00 excluded
+assert.strictEqual(JSON.parse(run('--since', '2026-12-05T08:00:00Z', '--until', '2026-12-05T12:00:00Z', '--class', 'xs-s').stdout).overall.n_tasks, 2);
+assert.notStrictEqual(run('--class', 'm').status, 0);
+
+// --compare stop-loss rules
+const rcpt = (o) => ({ overall: { n_tasks: o.n ?? 30, first_pass_rate: { rate: o.fp ?? 0.9, n: o.done ?? o.n ?? 30 }, cache_hit_rate: { rate: o.cache ?? 0.8 }, tokens_per_task: { mean_io: o.io ?? 1000, mean_total: 5000 } } });
+const wr = (n, o) => { const f = path.join(dir, n + '.json'); fs.writeFileSync(f, JSON.stringify(rcpt(o))); return f; };
+const cmp = (a, b) => spawnSync('node', [path.join(__dirname, 'seat-context-baseline.js'), '--compare', wr('a', a), wr('b', b)], { encoding: 'utf8' });
+const verdict = (r) => JSON.parse(r.stdout.slice(r.stdout.indexOf('\n{') + 1)).verdict;
+const good = { io: 600 }; // -40% io, others equal
+let c = cmp({}, good);
+assert.strictEqual(c.status, 0, c.stdout); assert.strictEqual(verdict(c), 'CONTINUE');
+c = cmp({}, { io: 600, fp: 0.84 }); // first-pass -6pp
+assert.strictEqual(c.status, 3); assert.strictEqual(verdict(c), 'STOP'); assert.match(c.stdout, /first-pass down/);
+c = cmp({}, { io: 600, done: 27 }); // completion 100% -> 90% = -10pp
+assert.strictEqual(c.status, 3); assert.match(c.stdout, /completion down/);
+c = cmp({}, { io: 600, cache: 0.64 }); // cache -16pp
+assert.strictEqual(c.status, 3); assert.match(c.stdout, /cache hit down/);
+c = cmp({}, { io: 600, cache: 0.66 }); // cache -14pp: not a stop
+assert.strictEqual(c.status, 0);
+c = cmp({}, { io: 1200 }); // +20% io
+assert.strictEqual(c.status, 3); assert.match(c.stdout, /up 20\.0%/);
+c = cmp({}, { io: 900 }); // -10%: not down 30%
+assert.strictEqual(c.status, 3); assert.match(c.stdout, /not down >=30%/);
+c = cmp({}, { io: 700 }); // exactly -30%
+assert.strictEqual(c.status, 0);
+c = cmp({}, { n: 19, io: 1200 }); // would STOP but N<20
+assert.strictEqual(c.status, 4); assert.strictEqual(verdict(c), 'INSUFFICIENT_N');
+c = cmp({ n: 5 }, good);
+assert.strictEqual(c.status, 4);
 fs.rmSync(dir, { recursive: true });
 console.log('seat-context-baseline: ok');

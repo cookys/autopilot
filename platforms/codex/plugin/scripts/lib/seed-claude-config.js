@@ -141,7 +141,7 @@ const tokenSeatEmptyOk = process.env.AUTOPILOT_TOKEN_SEAT === '1'
   && typeof process.env.CLAUDE_CODE_OAUTH_TOKEN === 'string'
   && process.env.CLAUDE_CODE_OAUTH_TOKEN.length > 0;
 if (!src && !tokenSeatEmptyOk) {
-  fail(`source credentials missing or unreadable: ${candidates[0]} (not a regular file)`);
+  fail(`source credentials missing or unreadable: ${candidates[0]} (not a regular file); inside a Claude Code session, run this pass with the Agent tool with model: fable instead of a claude-native runner, or ask the PM for an account-registry alias for this seat`);
 }
 if (check) process.exit(0);
 

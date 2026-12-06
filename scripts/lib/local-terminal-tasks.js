@@ -12,7 +12,8 @@ const path = require('path');
 
 const TERMINAL_STATES = new Set(['done', 'failed', 'cancelled', 'canceled', 'lost', 'declined', 'accepted', 'result_reported']);
 const RESULT_WORDS = new Set(['done', 'failed', 'declined', 'accepted']);
-const MAX_JSON = 64 * 1024 * 1024;
+// Bounded so a growing task store cannot eat the Stop budget: 16.5 MB parses in ~0.2 s, so 24 MB stays well under it.
+const MAX_JSON = 24 * 1024 * 1024;
 const EVENT_TAIL = 2 * 1024 * 1024;
 
 function fleetStateDir(env) {

@@ -58,7 +58,7 @@ test('git commit success emits progress:commit with a 16-char sha', () => {
   assert.equal(ev[0].state, 'stage');
   assert.equal(ev[0].detail, `progress:commit ${ctx.head.slice(0, 16)}`);
   assert.equal(ev[0].task_id, TASK);
-  assert.equal(ev[0].session_id, 'claude-a1');
+  assert.equal(ev[0].session_id, 'claude:a1');
   assert.ok(!/[0-9a-f]{17,}/.test(ev[0].detail));
 });
 
@@ -164,7 +164,7 @@ test('accepted: first PreToolUse sends once with task_id and lease_due_ms = now 
   const after = Date.now();
   assert.equal(ev.length, 1);
   assert.equal(ev[0].state, 'accepted');
-  assert.equal(ev[0].session_id, 'claude-a1');
+  assert.equal(ev[0].session_id, 'claude:a1');
   assert.equal(ev[0].task_id, TASK);
   assert.ok(ev[0].lease_due_ms >= before + 20 * 60000 && ev[0].lease_due_ms <= after + 20 * 60000);
   assert.equal(ev[0].lease_due_ms, ev[0].ts + 20 * 60000);

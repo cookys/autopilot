@@ -32,7 +32,7 @@ function needsSource(text) {
 
 function lastAssistantText(transcriptPath) {
   let raw;
-  try { raw = fs.readFileSync(transcriptPath, 'utf8'); } catch { return ''; }
+  try { raw = require('./transcript-reader-lib.js').readTranscriptTail(transcriptPath); } catch { return ''; }
   const lines = raw.split('\n');
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     if (!lines[i].trim()) continue;

@@ -64,3 +64,22 @@ test('seat-cap and pm-intake-c fail-opens are counted in the same window', () =>
   assert.equal(rows(sb.notices).length, 1, 'pm-intake-c fail-opens suppressed by the seat-cap window');
   assert.ok(JSON.stringify(JSON.parse(fs.readFileSync(stateFile(sb), 'utf8')).suppressed).includes('pm-intake-c'));
 });
+
+test('unknown_stop notices roll up in the window: N triggers give 1 line, then 1 rollup that keeps kind and count', () => {
+  const sb = sandbox();
+  const UNK = (n) => `const {notifyPatrol}=require(${JSON.stringify(LIB)});for(let i=0;i<${n};i++)notifyPatrol(process.env,'stop-aggregator','unknown_stop','01M96D9Y2QHQP8DW6WMHTG5D8M','unknown_stop');`;
+  session(sb, 'a', UNK(6));
+  const first = rows(sb.notices);
+  assert.equal(first.length, 1);
+  assert.equal(first[0].kind, 'unknown_stop');
+  const st = JSON.parse(fs.readFileSync(stateFile(sb), 'utf8'));
+  assert.equal(Object.values(st.suppressed)[0].n, 5);
+  st.window_start_ms = Date.now() - 3600001;
+  fs.writeFileSync(stateFile(sb), JSON.stringify(st));
+  session(sb, 'a', UNK(1));
+  const r = rows(sb.notices);
+  assert.equal(r.length, 2);
+  assert.equal(r[1].gate, 'rollup');
+  assert.equal(r[1].kind, 'unknown_stop');
+  assert.match(r[1].reason, /stop-aggregator\/unknown_stop x6/);
+});

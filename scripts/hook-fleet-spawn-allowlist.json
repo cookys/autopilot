@@ -85,6 +85,11 @@
     "reason": "PreToolUse chain, subagent reclaim path only: `task show` active-P0 check (read, uncached)"
   },
   {
+    "file": "lib/child-close.js",
+    "sites": 1,
+    "reason": "SubagentStop/TaskStop: `fleet child end/start` registry write through endChild (spawnSync, 1500ms cap, fail-soft)"
+  },
+  {
     "file": "lib/ask-guard.js",
     "sites": 2,
     "reason": "Pre AskUserQuestion (ask-decision): whoamiSession for the asking seat (identity cache)"
@@ -166,7 +171,7 @@
   },
   {
     "file": "subagent-fleet-task.js",
-    "sites": 2,
+    "sites": 6,
     "reason": "SubagentStop/TaskStop: outbox enqueue of task update (async drainer) + fleetBin resolve"
   },
   {

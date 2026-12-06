@@ -50,7 +50,7 @@ function envFor(extra = {}) {
   for (const k of Object.keys(env)) if (/^(FLEET|AUTOPILOT_|CLAUDE_CODE_SESSION)/.test(k)) delete env[k];
   return {
     ...env, HOME: SB, XDG_STATE_HOME: path.join(SB, 'xdg'), AUTOPILOT_LIVE_DIR: LIVE, AUTOPILOT_STOP_AUDIT: AUDIT,
-    AUTOPILOT_PATROL_NOTICES: PATROL, AUTOPILOT_CONFIG_FILE: CONFIG, AUTOPILOT_HOOK_LOG: 'off', AUTOPILOT_REPLY_LANGUAGE: 'off',
+    AUTOPILOT_PATROL_NOTICES: PATROL, AUTOPILOT_CONFIG_FILE: CONFIG, AUTOPILOT_HOOK_LOG: 'off', AUTOPILOT_PATROL_ROLLUP_MS: '0', AUTOPILOT_REPLY_LANGUAGE: 'off',
     AUTOPILOT_SESSION_MODE_DIR: path.join(SB, 'modes'), FLEET_BIN: '/bin/false', PM_HOST_DENY_FILE: path.join(SB, 'none'), ...extra,
   };
 }

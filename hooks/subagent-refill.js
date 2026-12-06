@@ -161,14 +161,16 @@ function rememberSeatViewRejected(bin) {
   } catch { /* the next call just tries the flag again */ }
 }
 
-function runConsole(bin) {
+// scope: `--seat-view` answers for the calling seat and seats of one account share a uid, so its cache entry is keyed
+// on this seat (address, else session id); the plain full console is the same for every caller and stays unscoped.
+function runConsole(bin, scope) {
   // Fallback branch below: remove it, and the reject marker, once fleet ships 7af5e28e everywhere.
-  if (seatViewRejected(bin)) return runFleet(bin, ['console', '--json'], 4000, CONSOLE_MAX_BUFFER);
-  const res = runFleet(bin, ['console', '--json', '--seat-view'], 4000, CONSOLE_MAX_BUFFER);
+  if (seatViewRejected(bin)) return runFleetCached(bin, ['console', '--json'], 4000, CONSOLE_MAX_BUFFER);
+  const res = runFleetCached(bin, ['console', '--json', '--seat-view'], 4000, CONSOLE_MAX_BUFFER, undefined, scope);
   const fastReject = !res.error && !res.signal && typeof res.status === 'number' && res.status !== 0 && FLAG_REJECTION.test(res.stderr || '');
   if (!fastReject) return res;
   rememberSeatViewRejected(bin);
-  return runFleet(bin, ['console', '--json'], 4000, CONSOLE_MAX_BUFFER);
+  return runFleetCached(bin, ['console', '--json'], 4000, CONSOLE_MAX_BUFFER);
 }
 
 function readPayload() {
@@ -403,10 +405,10 @@ function runFleet(binPath, args, timeoutMs, maxBuffer) {
 // pre-write floor for 20 s). Read-only hub list calls go through the shared short-TTL single-flight cache so every
 // Stop / UserPromptSubmit does not re-pull the hub. Returns a spawnSync-shaped result; a failed read
 // keeps its status/stdout/error so each caller's own 狀態未知 / fail-open path is unchanged.
-function runFleetCached(binPath, args, timeoutMs, maxBuffer, okStatuses) {
+function runFleetCached(binPath, args, timeoutMs, maxBuffer, okStatuses, scope) {
   timeoutMs = hubReadMs(timeoutMs);
   if (!(timeoutMs > 0)) return { status: null, stdout: '', stderr: '', error: { code: 'ETIMEDOUT' } };
-  const r = require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(args, { bin: binPath, timeoutMs, maxBuffer, okStatuses, env: process.env, cut: hookDeadline !== null,
+  const r = require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(args, { bin: binPath, timeoutMs, maxBuffer, okStatuses, scope, env: process.env, cut: hookDeadline !== null,
     // Outside Stop / prompt the probe may use up to 1.5 s so a slow but alive hub can close the breaker; under the hook
     // budget it is bounded by the same per-read cap (R8 per-event bar).
     probeCapMs: hookDeadline !== null ? HUB_READ_CAP_MS : callMs(1500) });
@@ -524,14 +526,7 @@ function onSubagentStop(payload) {
   if (!address) return;
 
   const now = Date.now();
-  const floor = runFleet(fleetBin(), [
-    'patrol', 'floor-event', 'child-stop',
-    '--seat', address,
-    '--session', sessionId,
-    '--child', agentId,
-    '--status', 'ok',
-    '--at', String(now),
-  ], 1500, 1024 * 1024);
+  const floor = runFleet(fleetBin(), require('./lib/child-close.js').endArgs({ address, sessionId, agentId, status: 'ok', now }), 1500, 1024 * 1024);
   noteFloor(sessionId, floor);
 
   // Dropped up front, under the generation claim: a failed or older query must not
@@ -543,7 +538,7 @@ function onSubagentStop(payload) {
     return;
   }
 
-  const consoleRun = runConsole(fleetBin());
+  const consoleRun = runConsole(fleetBin(), address || sessionId);
   if (consoleRun.error || consoleRun.status !== 0) {
     const why = consoleRun.error && consoleRun.error.code === 'ETIMEDOUT' ? 'timeout' : `rc ${consoleRun.status}`;
     audit(sessionId, `console ${why}`);
@@ -890,14 +885,7 @@ function reportChildStart(sessionId, agentId, taskId, now) {
   const { ownerAddress } = require('../scripts/lib/fleet-task.js');
   const address = ownerAddress();
   if (!address) return;
-  const args = [
-    'patrol', 'floor-event', 'child-start',
-    '--seat', address,
-    '--session', sessionId,
-    '--child', agentId,
-    '--task', taskId,
-    '--at-ms', String(now),
-  ];
+  const args = require('./lib/child-close.js').startArgs({ address, sessionId, agentId, taskId, now });
   noteFloor(sessionId, runFleet(fleetBin(), args, 1500, 1024 * 1024));
 }
 
@@ -1476,10 +1464,10 @@ function onStopFill(payload) {
     if (!hubLegacy.ok) {
       const why = hubLegacy.degraded;
       audit(sessionId, JSON.stringify({ ts: new Date().toISOString(), decision: 'degraded', reason: `hub ${why}` }));
-      process.stdout.write(`${JSON.stringify({
-        decision: 'block',
-        reason: `狀態未知（hub ${why}）。不沿用上一輪可開工判斷。補救：重跑 fleet tasks --all，或查 counts。`,
-      })}\n`);
+      // Same as the startable_tasks branch (6b6a114030): an unreadable hub costs one advisory line, never a
+      // blocked Stop. The per-read cap is 200 ms and a cold hub read takes 0.5-0.9 s, so blocking here stopped
+      // nearly every turn with 狀態未知 while the hub was healthy.
+      advisory(`狀態未知（hub ${why}），不沿用上一輪可開工判斷`);
       return;
     }
     if (hubLegacy.incomplete) noteIncompleteHub(sessionId);

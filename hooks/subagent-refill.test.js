@@ -25,7 +25,7 @@ function sandbox() {
   const stub = path.join(root, 'fleet');
   fs.writeFileSync(stub, `#!/bin/bash
 printf '%s\\n' "$*" >> ${JSON.stringify(argvLog)}
-if [ "$1" = "patrol" ]; then
+if [ "$1" = "patrol" ] || [ "$1" = "child" ]; then
   if [ -n "\${FLOOR_JSON:-}" ] && [ -f "\$FLOOR_JSON" ]; then cat "\$FLOOR_JSON"; fi
   exit "\${FLOOR_RC:-0}"
 fi
@@ -106,7 +106,7 @@ test('deficit: Stop names the task once; SubagentStop stdout stays empty; floor-
   assert.equal(wrote.status, 0);
   assert.equal(wrote.stdout, '');
   const args = fs.readFileSync(sb.argvLog, 'utf8');
-  assert.match(args, new RegExp(`patrol floor-event child-stop --seat ${ADDRESS} --session sess-1 --child child-1 --status ok --at \\d+`));
+  assert.match(args, new RegExp(`child end --seat ${ADDRESS} --session sess-1 --child child-1 --source in_process --engine claude --status ok --ended-at \\d+`));
   const pending = JSON.parse(fs.readFileSync(pendingFile(sb, 'sess-1'), 'utf8'));
   assert.equal(pending.task_id, TASK);
   assert.equal(pending.deficit, 1);
@@ -248,8 +248,19 @@ test('SubagentStart consumes a fresh delivered record and records child-start', 
   assert.equal(r.status, 0);
   assert.equal(r.stdout, '');
   const args = fs.readFileSync(sb.argvLog, 'utf8');
-  assert.match(args, new RegExp(`patrol floor-event child-start --seat ${ADDRESS} --session sess-9 --child child-9 --task ${TASK} --at-ms [0-9]+`));
+  assert.match(args, new RegExp(`child start --seat ${ADDRESS} --session sess-9 --child child-9 --task ${TASK} --source in_process --engine claude --started-at [0-9]+`));
   assert.equal(fs.existsSync(path.join(dir, 'delivered.json')), false);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('no retired floor-event verb is ever called', () => {
+  const sb = sandbox();
+  writeDelivered(sb, 'sess-13', { task_id: TASK, at_ms: Date.now() });
+  run(sb, { hook_event_name: 'SubagentStart', session_id: 'sess-13', agent_id: 'child-13' });
+  run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-13', agent_id: 'child-13' });
+  const args = fs.readFileSync(sb.argvLog, 'utf8');
+  assert.doesNotMatch(args, /floor-event/);
+  assert.match(args, /^child end /m);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
@@ -520,7 +531,7 @@ test('fill block: SubagentStart reports child-start once per listed task', () =>
   run(sb, { hook_event_name: 'Stop', session_id: 'sf3' });
   fs.writeFileSync(sb.argvLog, '');
   for (const child of ['n1', 'n2', 'n3', 'n4']) run(sb, { hook_event_name: 'SubagentStart', session_id: 'sf3', agent_id: child });
-  const starts = fs.readFileSync(sb.argvLog, 'utf8').split('\n').filter((l) => l.includes('child-start'));
+  const starts = fs.readFileSync(sb.argvLog, 'utf8').split('\n').filter((l) => l.startsWith('child start '));
   assert.equal(starts.length, 3);
   assert.match(starts[0], new RegExp(`--task ${F1}`));
   assert.match(starts[1], new RegExp(`--task ${F2}`));
@@ -569,8 +580,8 @@ test('plain brief: PreToolUse queues Fleet-Task; start and stop both report', ()
   assert.equal(stop.status, 0);
   assert.equal(stop.stdout, '');
   const args = fs.readFileSync(sb.argvLog, 'utf8');
-  assert.match(args, new RegExp(`patrol floor-event child-start --seat ${ADDRESS} --session sess-brief --child child-brief --task ${BRIEF_TASK} --at-ms [0-9]+`));
-  assert.match(args, new RegExp(`patrol floor-event child-stop --seat ${ADDRESS} --session sess-brief --child child-brief --status ok --at \\d+`));
+  assert.match(args, new RegExp(`child start --seat ${ADDRESS} --session sess-brief --child child-brief --task ${BRIEF_TASK} --source in_process --engine claude --started-at [0-9]+`));
+  assert.match(args, new RegExp(`child end --seat ${ADDRESS} --session sess-brief --child child-brief --source in_process --engine claude --status ok --ended-at \\d+`));
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
@@ -1852,7 +1863,7 @@ test('hub rc 3 with readable counts judges by counts and says the list is incomp
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
-test('legacy Stop branch (no startable_tasks): hub rc 3 with readable counts is incomplete, not 狀態未知; counts unreadable stays closed', () => {
+test('legacy Stop branch (no startable_tasks): hub rc 3 with readable counts is incomplete, not 狀態未知; counts unreadable passes with one advisory line', () => {
   const sb = sandbox();
   const floor = seatFloor(sb, { queued: 0, startable: undefined });
   const bigFile = path.join(sb.root, 'tasks-legacy-trunc.json');
@@ -1861,8 +1872,9 @@ test('legacy Stop branch (no startable_tasks): hub rc 3 with readable counts is 
   assert.equal(pass.status, 0, pass.stderr);
   assert.doesNotMatch(pass.stdout, /狀態未知/);
   assert.match(pass.stderr, /清單不完整，以 counts 為準/);
-  const closed = JSON.parse(run(sb, { hook_event_name: 'Stop', session_id: 'sess-legacy-nocount' }, { FLOOR_JSON: floor, TASKS_JSON: bigFile, TASKS_RC: '3', COUNT_RC: '4' }).stdout);
-  assert.match(closed.reason, /狀態未知/);
+  const open = run(sb, { hook_event_name: 'Stop', session_id: 'sess-legacy-nocount' }, { FLOOR_JSON: floor, TASKS_JSON: bigFile, TASKS_RC: '3', COUNT_RC: '4' });
+  assert.equal(open.stdout.trim(), '', 'an unreadable hub never blocks the Stop');
+  assert.match(open.stderr, /stop-fill 放行（狀態未知/);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
@@ -2524,4 +2536,30 @@ test('seat-view (c): a hanging fleet gets no fallback read and stays within the 
   assert.deepEqual(consoleCalls(sb), ['console --json --seat-view']);
   assert.ok(ms < 6000, `took ${ms} ms`);
   fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+// One seat's repeated SubagentStop runs share the console read: two runs inside the TTL spawn `fleet console` once.
+// `--seat-view` answers for the calling seat, so two seats of one account (same uid) must not share it: each spawns.
+// Negative control: with the cache bypassed (AUTOPILOT_FLEET_READ_CACHE=0) the same seat's two runs spawn it twice.
+function consoleCacheRuns(cacheEnv, seats = [ADDRESS, ADDRESS]) {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: 't', state: 'open' }], [{ agent_id: 'c1', state: 'running' }], 1));
+  seats.forEach((seat, i) => {
+    run(sb, { hook_event_name: 'SubagentStop', session_id: `sess-cc-${i}`, agent_id: 'c1' }, { FLOOR_RC: '3', AUTOPILOT_FLEET_READ_CACHE: cacheEnv, FLEET_ADDRESS: seat });
+  });
+  const n = fs.readFileSync(sb.argvLog, 'utf8').split('\n').filter((l) => l.startsWith('console --json')).length;
+  fs.rmSync(sb.root, { recursive: true, force: true });
+  return n;
+}
+
+test('console read is cached: two runs of one seat within the TTL run the fleet binary once', () => {
+  assert.equal(consoleCacheRuns(''), 1);
+});
+
+test('seat-view read is per seat: two seats of one account each run the fleet binary', () => {
+  assert.equal(consoleCacheRuns('', [ADDRESS, 'ns/c/seat2']), 2);
+});
+
+test('negative control: cache bypassed -> console runs twice', () => {
+  assert.equal(consoleCacheRuns('0'), 2);
 });

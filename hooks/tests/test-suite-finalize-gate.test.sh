@@ -71,18 +71,35 @@ finalizes() {
 
 violators=""
 stale=""
-for f in "$REPO_ROOT"/hooks/tests/*.test.sh; do
-  name="$(basename "$f")"
-  [ "$name" = "test-suite-finalize-gate.test.sh" ] && continue
-  # sources lib.sh (non-comment line) ...
-  grep -avE '^[[:space:]]*#' "$f" | grep -qE '(^|[;&[:space:]])(\.|source)[[:space:]]+.*lib\.sh' || continue
-  # ... and calls finalize_test as a command (non-comment line)
-  if finalizes "$f"; then
-    grep -qx "$name" <<<"$ALLOWLIST" && stale="$stale $name"
-    continue
-  fi
-  grep -qx "$name" <<<"$ALLOWLIST" || violators="$violators $name"
-done
+# Fast path (one grep each over all suites instead of ~6 forks per suite): files whose
+# non-comment lines call finalize_test / trap it on EXIT finalize by the same two regexes that
+# finalizes() tries first (both anchor at line start, so comment lines cannot match). Only the
+# rest go through the per-file recognizer. Portable ERE only (no grep -P); lists are NUL-delimited
+# so a checkout path with a space stays one element; grep status 2 (scan error) fails the gate
+# instead of reading as "no suite found".
+# A shard counts when it sources lib.sh directly or through a shared lib/*-prelude.sh.
+SRC_PAT='(\.|source)[[:space:]]+.*(lib|lib/[a-z-]+-prelude)\.sh'
+scan_suites() { # <dir>: sets violators / stale for the *.test.sh under <dir>; returns 2 on a scan error
+  local dir="$1" fin_file src_file rc f name
+  violators=""; stale=""
+  fin_file="$TEST_TMP/scan-fin.lst"; src_file="$TEST_TMP/scan-src.lst"
+  grep -alZE "^[[:space:]]*finalize_test([[:space:]]|\$)|^[[:space:]]*trap[[:space:]]+(finalize_test|'finalize_test'|\"finalize_test\")[[:space:]]+EXIT([[:space:]]|\$)" "$dir"/*.test.sh > "$fin_file"; rc=$?
+  [ "$rc" -le 1 ] || return 2
+  grep -alZE "^[[:space:]]*$SRC_PAT|^[[:space:]]*[^#[:space:]].*[;&[:space:]]$SRC_PAT" "$dir"/*.test.sh > "$src_file"; rc=$?
+  [ "$rc" -le 1 ] || return 2
+  local FIN_NL ALLOW_NL
+  FIN_NL=$'\n'"$(tr '\0' '\n' < "$fin_file")"$'\n'; ALLOW_NL=$'\n'"${ALLOWLIST#$'\n'}"
+  while IFS= read -r -d '' f; do
+    name="${f##*/}"
+    [ "$name" = "test-suite-finalize-gate.test.sh" ] && continue
+    if [[ "$FIN_NL" == *$'\n'"$f"$'\n'* ]] || finalizes "$f"; then
+      [[ "$ALLOW_NL" == *$'\n'"$name"$'\n'* ]] && stale="$stale $name"
+      continue
+    fi
+    [[ "$ALLOW_NL" == *$'\n'"$name"$'\n'* ]] || violators="$violators $name"
+  done < "$src_file"
+}
+scan_suites "$REPO_ROOT/hooks/tests"; assert_eq "0" "$?" "suite scan completes without a grep error"
 
 assert_eq "" "${violators# }" "every lib.sh suite calls finalize_test (or is on the frozen allowlist)"
 assert_eq "" "${stale# }" "allowlist holds no suite that now finalizes (shrink the list)"
@@ -135,4 +152,14 @@ done
 for n in bare commented printonly ownmid stubexit traponother trapcomment ownexit0 ownxecho ownxheredoc ownxfunc; do
   finalizes "$TEST_TMP/$n.sh"; assert_eq "1" "$?" "recognizer rejects the $n look-alike"
 done
+# NC (split shards): a shard that sources a prelude but dropped its finalize_test is reported; one
+# that finalizes is not; a checkout path containing a space stays one element; a scan error is not "clean".
+SPLIT_FX="$TEST_TMP/split fx dir"
+mkdir -p "$SPLIT_FX"
+printf '%s\n' '. "$(dirname "$0")/lib/hetero-review-loop-prelude.sh"' 'assert_eq 1 1 "x"' > "$SPLIT_FX/nofin-part2.test.sh"
+printf '%s\n' '. "$(dirname "$0")/lib/hetero-review-loop-prelude.sh"' 'assert_eq 1 1 "x"' 'finalize_test' > "$SPLIT_FX/fin-part3.test.sh"
+printf '%s\n' '# . "$(dirname "$0")/lib/hetero-review-loop-prelude.sh"' 'assert_eq 1 1 "x"' > "$SPLIT_FX/comment-part4.test.sh"
+scan_suites "$SPLIT_FX"; assert_eq "0" "$?" "split-shard fixture scan completes"
+assert_eq "nofin-part2.test.sh" "${violators# }" "a prelude-sourcing shard without finalize_test is a violator (finalizer kept, comment ignored, spaced path intact)"
+scan_suites "$TEST_TMP/no-such-dir" 2>/dev/null; assert_eq "2" "$?" "a scan error is reported, not read as an empty result"
 finalize_test

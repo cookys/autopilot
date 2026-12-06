@@ -182,8 +182,20 @@ HOOKS_TESTS="$REPO_ROOT/hooks/tests"
 # lib.sh (sourcing it would scrub the very leak it plants). It is exempt only while it sources the shared
 # scripts/lib/test-git-env.sh snippet instead; drop the snippet and the exemption stops applying.
 # Code lines only: a commented-out `# . lib.sh` must not count as a source (BL-0419).
+SRC_RE='^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*(\.|source)[[:space:]]+[^#]*'
+# A shared prelude only counts when it itself sources lib.sh (a prelude that dropped the import
+# leaves every shard without the identity setup).
+sources_lib_direct() {
+  grep -Eq "${SRC_RE}"'(^|[^A-Za-z-])lib\.sh' "$1"
+}
 sources_lib() {
-  grep -Eq '^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*(\.|source)[[:space:]]+[^#]*lib\.sh' "$1"
+  local dir; dir="$(dirname "$1")"
+  sources_lib_direct "$1" && return 0
+  local p
+  while IFS= read -r p; do
+    [ -n "$p" ] && [ -f "$dir/lib/$p" ] && sources_lib_direct "$dir/lib/$p" && return 0
+  done < <(grep -Eo "${SRC_RE}"'lib/[a-z-]+-prelude\.sh' "$1" | grep -Eo '[a-z-]+-prelude\.sh')
+  return 1
 }
 lib_exempt() {
   [ "$(basename "$1")" = "test-git-env-bash.test.sh" ] \
@@ -211,6 +223,15 @@ else assert_eq 0 0 "NC: live lib.sh source is accepted"; fi
 { printf '%s\n' '#!/usr/bin/env bash' 'git status'; head -c 200000 /dev/zero | tr '\0' 'x'; printf '\n'; } > "$LX_FX/big.test.sh"
 if lib_missing "$LX_FX/big.test.sh"; then assert_eq 0 0 "NC: large early-git file without lib.sh is reported missing"
 else fail "large early-git file without lib.sh slipped through (SIGPIPE)"; fi
+# NC: a prelude that dropped its lib.sh import must not vouch for its shards; one that sources it does.
+mkdir -p "$LX_FX/p/lib"
+printf '%s\n' '#!/usr/bin/env bash' '. "$(dirname "$0")/lib/x-prelude.sh"' 'git status' > "$LX_FX/p/shard.test.sh"
+printf '%s\n' ':' > "$LX_FX/p/lib/x-prelude.sh"
+if lib_missing "$LX_FX/p/shard.test.sh"; then assert_eq 0 0 "NC: shard behind a prelude without lib.sh is reported missing"
+else fail "prelude without lib.sh vouched for its shard"; fi
+printf '%s\n' '. "$(dirname "$0")/lib.sh"' > "$LX_FX/p/lib/x-prelude.sh"
+if lib_missing "$LX_FX/p/shard.test.sh"; then fail "shard behind a prelude that sources lib.sh wrongly reported missing"
+else assert_eq 0 0 "NC: shard behind a prelude that sources lib.sh is accepted"; fi
 mkdir -p "$LX_FX/c" "$LX_FX/l"
 printf '%s\n' '# . "$REPO_ROOT/scripts/lib/test-git-env.sh"' 'git status' > "$LX_FX/c/test-git-env-bash.test.sh"
 printf '%s\n' '. "$REPO_ROOT/scripts/lib/test-git-env.sh"' 'git status' > "$LX_FX/l/test-git-env-bash.test.sh"

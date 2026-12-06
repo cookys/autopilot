@@ -26,6 +26,15 @@ test('dispatch: a run wholly outside the window, and nothing at all, give 0', ()
   assert.strictEqual(T.dispatchRate([row({ started_at: NOW - 300, ended_at: NOW - 200, wall_secs: 100 })], ME, NOW).dispatch, 0);
   assert.strictEqual(T.dispatchRate([], ME, NOW).dispatch, 0);
 });
+test('dispatch: a row with a session id is matched on it, so two seats sharing a member name in different namespaces do not mix; no session id falls back to member', () => {
+  const mine = row({ requester: { member: 'seat--claude', session_id: 'sid-mine' }, started_at: NOW - 20, ended_at: NOW - 10, wall_secs: 10, usage: { output_tokens: 600 } });
+  const theirs = row({ requester: { member: 'seat--claude', session_id: 'sid-theirs' }, started_at: NOW - 20, ended_at: NOW - 10, wall_secs: 10, usage: { output_tokens: 6000 } });
+  assert.strictEqual(T.dispatchRate([mine, theirs], ME, NOW, 60, 'sid-mine').dispatch, 10);
+  assert.strictEqual(T.dispatchRate([mine, theirs], ME, NOW, 60, 'sid-theirs').dispatch, 100);
+  assert.strictEqual(T.dispatchRate([mine, theirs], ME, NOW, 60, null).dispatch, 0);
+  const legacy = row({ started_at: NOW - 20, ended_at: NOW - 10, wall_secs: 10, usage: { output_tokens: 600 } });
+  assert.strictEqual(T.dispatchRate([legacy], ME, NOW, 60, 'sid-mine').dispatch, 10);
+});
 test('dispatch: other seats are not counted', () => {
   assert.strictEqual(T.dispatchRate([row({ requester: { member: 'other--claude' } })], ME, NOW).dispatch, 0);
 });

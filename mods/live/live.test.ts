@@ -107,7 +107,10 @@ const ROOT = 'root-1'
 const SID_A = 'sid-aaaa'
 const SID_B = 'sid-bbbb'
 const BAND_FACTS = LIVE + '/autopilot/band-facts/' + SID_A + '.json'
-const isBandFactsWrite = (p: string) => p === BAND_FACTS || p === BAND_FACTS + '.tmp' || p.includes('/seat-tps/') // seat-tps/<sid>.json (the 15 s seat.tps hand-off) is the one other file the tick writes
+const SEAT_TPS_FILE = LIVE + '/seat-tps/' + SID_A + '.json'
+const isBandFactsWrite = (p: string) => p === BAND_FACTS || p === BAND_FACTS + '.tmp' || p === SEAT_TPS_FILE // the one other file the tick writes: the 15 s seat.tps hand-off, exactly this session's path
+// the one argv the tick may start besides the fleet reads; the `ran` filters drop only this exact line
+const isSeatTpsArgv = (line: string) => new RegExp('^node \\S+/scripts/seat-tps\\.js --file ' + (LIVE + '/seat-tps/' + SID_A + '.json').replace(/[.]/g, '\\.') + ' --session-id ' + SID_A + '$').test(line)
 const CWD = '/work/repo/sub'
 const PUBLISHED = '2026-10-04T10:00:00.000Z'
 const NOW_FRESH = Date.parse('2026-10-04T10:00:30.000Z')
@@ -2366,14 +2369,44 @@ test('seat.tps: every 15 s the tick writes seat-tps/<sid>.json {at_ms, main, sub
   const w = world(on, base())
   await start($, 'terminal')
   await w.clock.advance(20000)
-  const file = w.writes.find(p => p.includes('/seat-tps/'))
+  const file = w.writes.find(p => p === SEAT_TPS_FILE)
   expect(file).toBeDefined()
   const doc = JSON.parse(w.bodies[file as string]) as { at_ms: number; main: number; sub: number }
   expect([doc.main, doc.sub]).toEqual([0, 0])
   const kicks = ran.filter(a => a.includes('scripts/seat-tps.js'))
   expect(kicks.length).toBeGreaterThan(0)
   expect(kicks.length).toBeLessThanOrEqual(2)
-  expect(kicks[0]).toContain('--file ' + file)
+  expect(isSeatTpsArgv(kicks[0])).toBe(true)
+})
+
+test('seat.tps guard controls: a write to seat-tps-evil or other/seat-tps, or a seat-tps argv with other arguments, is not allowed', () => {
+  expect(isBandFactsWrite(LIVE + '/seat-tps-evil/x')).toBe(false)
+  expect(isBandFactsWrite(LIVE + '/other/seat-tps/' + SID_A + '.json')).toBe(false)
+  expect(isBandFactsWrite(LIVE + '/autopilot/seat-tps/other.json')).toBe(false)
+  expect(isSeatTpsArgv('node /p/scripts/seat-tps.js --file ' + SEAT_TPS_FILE + ' --session-id ' + SID_A)).toBe(true)
+  expect(isSeatTpsArgv('node /p/scripts/seat-tps.js --file /tmp/x --session-id ' + SID_A)).toBe(false)
+  expect(isSeatTpsArgv('node /p/scripts/seat-tps.js --file ' + SEAT_TPS_FILE + ' --session-id ' + SID_A + ' --extra')).toBe(false)
+  expect(isSeatTpsArgv('claude -p hi')).toBe(false)
+})
+
+test('seat.tps idle: with no output and dispatch 0 the tick stops spawning, but still publishes about once a minute', async ($, on) => {
+  const ran: string[] = []
+  on('process.run', ($$: any, e: any) => { ran.push(unnice(e.argv as string[]).join(' ')); return { value: { exitCode: 0, stdout: '{"main":0,"sub":0,"dispatch":0,"dispatch_uncounted":0,"total":0,"partial":0}\n', stderr: '' } } })
+  const w = world(on, base())
+  await start($, 'terminal')
+  await w.clock.advance(100_000)
+  const kicks = ran.filter(isSeatTpsArgv)
+  expect(kicks.length).toBeGreaterThanOrEqual(2)
+  expect(kicks.length).toBeLessThanOrEqual(3)
+})
+
+test('seat.tps idle control: a publish that carried dispatch above 0 keeps the 15 s cadence', async ($, on) => {
+  const ran: string[] = []
+  on('process.run', ($$: any, e: any) => { ran.push(unnice(e.argv as string[]).join(' ')); return { value: { exitCode: 0, stdout: '{"main":0,"sub":0,"dispatch":3,"dispatch_uncounted":0,"total":3,"partial":0}\n', stderr: '' } } })
+  const w = world(on, base())
+  await start($, 'terminal')
+  await w.clock.advance(100_000)
+  expect(ran.filter(isSeatTpsArgv).length).toBeGreaterThanOrEqual(5)
 })
 
 test('band facts: two ticks 5s apart both rewrite written_at_ms; cleanup retires a dead session and an old tmp', async ($, on) => {
@@ -3548,7 +3581,7 @@ const g33Str = async ($: any, maxRows = BAND_PROPS.maxRows, bodyColumns = BAND_P
 }
 const g33Ran = (on: On) => {
   const ran: string[] = []
-  on('process.run', ($$: any, e: any) => { { const line = unnice(e.argv as string[]).join(' '); if (!line.includes('scripts/pm-ask.js') && !line.includes('scripts/seat-tps.js')) ran.push(line) } return { value: { exitCode: 0, stdout: g23Tasks(NOW_FRESH), stderr: '' } } })
+  on('process.run', ($$: any, e: any) => { { const line = unnice(e.argv as string[]).join(' '); if (!line.includes('scripts/pm-ask.js') && !isSeatTpsArgv(line)) ran.push(line) } return { value: { exitCode: 0, stdout: g23Tasks(NOW_FRESH), stderr: '' } } })
   return ran
 }
 // PM G33 (TUI guideline 1.1 rule 3): an alive forge-stats whose heartbeat says `summary_row: true` is handed ONE row under the band's own two; anything else is never asked.
@@ -3745,7 +3778,7 @@ test('review fix: consolefeed-session-reset: a second session.start on the same 
 // C1 U6: the console pane's pages. The snapshot source answers null until C2, so team / quota / hosts say 無來源 (no table); 本席 folds this session's 現況, 派工 and 審查 under their names.
 test('C1 U6: console pane: 團隊 · 額度 · 主機 say 無來源 while there is no snapshot, and 本席 carries 現況 · 派工 · 審查 (terminal)', async ($, on) => {
   const ran: string[] = []
-  on('process.run', ($$: any, e: any) => { { const line = unnice(e.argv as string[]).join(' '); if (!line.includes('scripts/seat-tps.js')) ran.push(line) } return { value: { exitCode: 0, stdout: '[]', stderr: '' } } })
+  on('process.run', ($$: any, e: any) => { { const line = unnice(e.argv as string[]).join(' '); if (!isSeatTpsArgv(line)) ran.push(line) } return { value: { exitCode: 0, stdout: '[]', stderr: '' } } })
   const w = world(on, consoleFiles())
   await start($, 'terminal')
   await w.clock.advance(5_000) // the tick turns the mode on
@@ -3927,7 +3960,7 @@ test('G33a review g1: the heartbeat file is not the gate: a link, a non-file, an
 })
 test('G23 Fleet tab: a failing `fleet` says so; a tick while another tab shows still runs the CLI and the tab stays never-fetched (terminal)', async ($, on) => {
   const ran: string[] = []
-  on('process.run', ($$: any, e: any) => { { const line = unnice(e.argv as string[]).join(' '); if (!line.includes('scripts/pm-ask.js') && !line.includes('scripts/seat-tps.js')) ran.push(line) } return { value: { exitCode: 1, stdout: '', stderr: 'fleet: hub unreachable' } } })
+  on('process.run', ($$: any, e: any) => { { const line = unnice(e.argv as string[]).join(' '); if (!line.includes('scripts/pm-ask.js') && !isSeatTpsArgv(line)) ran.push(line) } return { value: { exitCode: 1, stdout: '', stderr: 'fleet: hub unreachable' } } })
   const w = worldEn(on, base())
   await start($, 'terminal')
   await paneParts($, 'terminal', 'now')

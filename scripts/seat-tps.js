@@ -9,7 +9,8 @@
 //   mod file   {at_ms, main, sub} written by mods/live (the only place that sees per-request output tokens);
 //              older than 30 s (or unreadable) => main and sub are null.
 //   ledger     <state dir>/dispatch-usage-YYYYMM.jsonl (schema dispatch_usage/1, scripts/lib/dispatch-usage.js),
-//              last row per run_id wins; only runs whose requester.member is this seat.
+//              last row per run_id wins; only runs of this seat: requester.session_id = --session-id (else $CLAUDE_CODE_SESSION_ID)
+//              when the row has one, else requester.member.
 // Dispatch rate (PM ruling A): an ended run with usage contributes output_tokens / wall_secs for each second of
 //   [started_at, ended_at] that falls in the last 60 s; dispatch = that sum / 60. A run still running, or ended
 //   without output_tokens, adds to dispatch_uncounted and is never estimated. No counted run in the window and
@@ -42,7 +43,7 @@ function modRates(doc, nowMs) {
 }
 
 // rows: parsed ledger rows (any order). me: member names that count as this seat. nowS: epoch seconds.
-function dispatchRate(rows, me, nowS, windowS = WINDOW_S) {
+function dispatchRate(rows, me, nowS, windowS = WINDOW_S, sessionId = null) {
   const byRun = new Map();
   rows.forEach((r, i) => {
     if (!r || r.schema !== 'dispatch_usage/1') return;
@@ -55,8 +56,10 @@ function dispatchRate(rows, me, nowS, windowS = WINDOW_S) {
   let uncounted = 0;
   let overlapped = false;
   for (const r of byRun.values()) {
-    const member = r.requester && r.requester.member;
-    if (!member || !me.includes(member)) continue;
+    const req = r.requester || {};
+    // a row that carries its requester session id is matched on it (members of different namespaces can share a name); only a row without one falls back to the member
+    if (req.session_id) { if (!sessionId || req.session_id !== sessionId) continue; }
+    else if (!req.member || !me.includes(req.member)) continue;
     const start = num(r.started_at);
     if (start === null || start > nowS) continue;
     const ended = num(r.ended_at);
@@ -136,20 +139,22 @@ function put(v, { bin = process.env.AUTOPILOT_FLEET_BIN || 'fleet', run = spawnS
 }
 
 function main(argv, env) {
-  const a = { file: null, print: false, now: null };
+  const a = { file: null, print: false, now: null, sid: env.CLAUDE_CODE_SESSION_ID || null };
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === '--file') a.file = argv[++i];
     else if (argv[i] === '--print') a.print = true;
+    else if (argv[i] === '--session-id') a.sid = argv[++i];
     else if (argv[i] === '--now') a.now = Number(argv[++i]);
   }
   const nowS = a.now !== null && Number.isFinite(a.now) ? a.now : Math.floor(Date.now() / 1000);
   let doc = null;
   try { doc = JSON.parse(fs.readFileSync(a.file, 'utf8')); } catch { /* absent or torn: stale */ }
   const dir = !env.AUTOPILOT_STATE_DIR && env.AUTOPILOT_LIVE_DIR ? env.AUTOPILOT_LIVE_DIR : stateDir(env);
-  const disp = dispatchRate(readRows(ledgerFiles(dir, nowS)), seatNames(env), nowS);
+  const disp = dispatchRate(readRows(ledgerFiles(dir, nowS)), seatNames(env), nowS, WINDOW_S, a.sid);
   const values = build(modRates(doc, nowS * 1000), disp);
   if (a.print) { process.stdout.write(`${JSON.stringify(values)}\n`); return 0; }
   put(values);
+  process.stdout.write(`${JSON.stringify(values)}\n`); // the mod reads dispatch from this line to skip idle publishes
   return 0;
 }
 

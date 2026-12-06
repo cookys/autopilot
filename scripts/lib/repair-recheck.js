@@ -19,8 +19,13 @@
 
 const POLICY_PASSED = 'generation_cap_repair_recheck_passed';
 const POLICY_ADJUDICATION = 'generation_cap_requires_depth_0_adjudication';
-// hetero-loops: "the cap stays two generations". Callers do not pass this number.
-const GENERATION_CAP = 2;
+// loop-convergence plan rule 4 / D9: cap 5 under policy_version 2; policy_version 1 (absent) keeps cap 2.
+// Callers do not pass this number; a gate judging a receipt picks it with generationCapFor().
+const GENERATION_CAP = 5;
+const LEGACY_GENERATION_CAP = 2;
+function generationCapFor(policyVersion) {
+  return policyVersion === undefined || policyVersion === null || policyVersion === 1 ? LEGACY_GENERATION_CAP : GENERATION_CAP;
+}
 const ANSWER_STATUSES = new Set(['fixed', 'not_fixed']);
 // D1 (policy_version 2): a refuted blocker candidate gets its own pair; a cross-kind status is invalid.
 const STATUS_PAIRS = Object.freeze({
@@ -100,6 +105,7 @@ function validateAnswer(parsed, blockerIds, kindById = {}) {
     }
     if (seen.has(item.id)) return { ok: false, error: `result id ${item.id} appears twice` };
     const kind = kindById[item.id] || 'accepted';
+    if (!STATUS_PAIRS[kind]) return { ok: false, error: `result ${item.id} belongs to a blocker of unknown kind ${JSON.stringify(kind)}` };
     if (!STATUS_PAIRS[kind].has(item.status)) {
       return { ok: false, error: `result ${item.id} status must be ${[...STATUS_PAIRS[kind]].join(' or ')} for a ${kind} blocker` };
     }
@@ -220,6 +226,7 @@ async function runRecheck({ kind, blockers, seats, implementerFamilies, familyOf
     const failed = notFixed.length + refutationFailed.length > 0;
     return finish(failed ? 'failed' : 'passed', {
       seat: seatInfo,
+      error: null,
       results: checked.results,
       not_fixed_ids: notFixed,
       refutation_failed_ids: refutationFailed,
@@ -251,6 +258,8 @@ function recheckBlock(run, extra = {}) {
 
 module.exports = {
   GENERATION_CAP,
+  LEGACY_GENERATION_CAP,
+  generationCapFor,
   STATUS_PAIRS,
   FAILING_STATUSES,
   POLICY_PASSED,

@@ -115,7 +115,7 @@ const ADJ_FOLLOWS = '01M90P27MG6F5FSGVVGADXYGSM';
 function adjudicatedReview(over = {}) {
   return {
     reviewer: 'astra', verdict: 'FIX', basis: 'pm_adjudicated', mechanism_id: 'M6',
-    generation: lib.GENERATION_CAP, generation_cap: lib.GENERATION_CAP, pm_msg: ADJ_PM, follows_task: ADJ_FOLLOWS,
+    policy_version: 2, generation: lib.GENERATION_CAP, generation_cap: lib.GENERATION_CAP, pm_msg: ADJ_PM, follows_task: ADJ_FOLLOWS,
     ...over,
   };
 }
@@ -132,6 +132,38 @@ test('pass: pm_adjudicated at the generation cap counts as implements and keeps 
 test('block: pm_adjudicated below the generation cap', () => {
   const r = adjudicatedGate({ generation: lib.GENERATION_CAP - 1 });
   assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'pm_adjudication_generation_not_at_cap');
+});
+
+test('pass: version-1 (absent policy_version) pm_adjudicated at generation 2 keeps cap-2 semantics (D9)', () => {
+  const r = adjudicatedGate({ policy_version: undefined, generation: 2, generation_cap: 2 });
+  assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'plan_receipt_ok');
+});
+
+test('block: version 2 pm_adjudicated at generation 2 without a re-derived handoff (NC4)', () => {
+  const r = adjudicatedGate({ generation: 2 });
+  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'pm_adjudication_generation_not_at_cap');
+});
+
+function divergingBlock(over = {}) {
+  const L = 'locus-a';
+  return {
+    policy_version: 2, generation: 3,
+    prior_blockers: [{ id: 'b1', locus_key: L, kind: 'accepted', status: 'open' }],
+    findings: [], changed_loci: [], prior_checks: [{ id: 'b1', status: 'not_fixed' }],
+    digest_unchanged: false, new_rejected_ids: [], open_history: [1, 1, 1],
+    open: { items: [{ id: 'b1', kind: 'accepted', reason: 'not_fixed' }], count: 1 },
+    handoff_reason: null, outcome: 'diverging', ...over,
+  };
+}
+
+test('pass: version 2 early handoff accepted when the re-derived outcome is diverging (D8)', () => {
+  const r = adjudicatedGate({ generation: 3, convergence: divergingBlock() });
+  assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'plan_receipt_ok');
+});
+
+test('block: version 2 early handoff with a hand-edited outcome (NC6 at the gate)', () => {
+  const r = adjudicatedGate({ generation: 3, convergence: divergingBlock({ open: { items: [], count: 0 }, outcome: 'converged' }) });
+  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'pm_adjudication_convergence_mismatch');
 });
 
 test('block: pm_adjudicated without a ruling ULID', () => {
@@ -461,6 +493,7 @@ const GATE_COPY = [
   'scripts/lib/pm-readback.js',
   'scripts/lib/live-state-dir.js',
   'scripts/lib/repair-recheck.js',
+  'scripts/lib/loop-convergence.js',
   'scripts/lib/config-path.js',
   'scripts/lib/managed-paths.json',
   'hooks/stop-aggregator-lib.js',

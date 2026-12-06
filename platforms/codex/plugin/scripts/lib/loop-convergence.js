@@ -174,7 +174,28 @@ function classifyFindings({ generation, findings, priorBlockers, locusChanged })
   });
 }
 
+const BLOCKER_KINDS = new Set(['accepted', 'refuted']);
+
+function assertBlockerKinds(priorBlockers) {
+  for (const blocker of priorBlockers || []) {
+    if (!BLOCKER_KINDS.has(blocker.kind)) {
+      throw new RangeError(`blocker ${blocker.id} has unknown kind ${JSON.stringify(blocker.kind)}; expected accepted or refuted`);
+    }
+  }
+}
+
+// Callers build reRaisedIds from this: only a blocking re_raised finding contests its prior blocker
+// (a non-blocking note at the locus must not reopen a fixed blocker).
+function reRaisedIdsOf(classified) {
+  const ids = new Set();
+  for (const finding of classified || []) {
+    if (finding.class === 're_raised' && finding.severity === 'blocking' && finding.joins !== undefined) ids.add(finding.joins);
+  }
+  return [...ids];
+}
+
 function evaluatePriorChecks({ priorBlockers, results, digestUnchanged, reRaisedIds = [] }) {
+  assertBlockerKinds(priorBlockers);
   const contested = new Set(reRaisedIds);
   if (results == null) {
     return {
@@ -188,9 +209,6 @@ function evaluatePriorChecks({ priorBlockers, results, digestUnchanged, reRaised
     if (!byId.has(blocker.id)) return { id: blocker.id, status: 'open' };
     const allowed = blocker.kind === 'accepted' ? ACCEPTED_STATUSES : REFUTED_STATUSES;
     const status = byId.get(blocker.id);
-    if (blocker.kind !== 'accepted' && blocker.kind !== 'refuted') {
-      throw new TypeError(`blocker ${blocker.id} kind ${blocker.kind} has no status pair`);
-    }
     if (!allowed.has(status)) {
       throw new TypeError(`status ${status} is not valid for ${blocker.kind} blocker ${blocker.id}`);
     }
@@ -244,7 +262,65 @@ function computeOutcome({ generation, openHistory, handoffReason = null }) {
   return 'continue';
 }
 
+// One generation, derived end to end. The loops call this when they write the receipt block and the
+// checker calls it again on the recorded inputs, so both sides use the same arithmetic.
+function deriveGeneration(input) {
+  const {
+    generation, findings, priorBlockers, changedLocusKeys, priorCheckResults,
+    digestUnchanged, newRejectedIds, openHistoryPrev, handoffReason,
+  } = input;
+  const changed = new Set(changedLocusKeys || []);
+  const classified = classifyFindings({
+    generation, findings, priorBlockers, locusChanged: (key) => changed.has(key),
+  });
+  const checks = evaluatePriorChecks({
+    priorBlockers,
+    results: priorCheckResults == null ? null : priorCheckResults,
+    digestUnchanged: Boolean(digestUnchanged),
+    reRaisedIds: reRaisedIdsOf(classified),
+  });
+  const open = computeOpen({ updated: checks.updated, priorBlockers, classified, newRejectedIds });
+  const openHistory = [...(openHistoryPrev || []), open.count];
+  const outcome = computeOutcome({ generation, openHistory, handoffReason: handoffReason || null });
+  return { classified, updated: checks.updated, unanswered: checks.unanswered, open, open_history: openHistory, outcome };
+}
+
+// Checker side: recompute a recorded convergence block and list every field that disagrees.
+function verifyConvergenceBlock(block) {
+  const mismatches = [];
+  let derived;
+  try {
+    derived = deriveGeneration({
+      generation: block.generation,
+      findings: (block.findings || []).map((f) => ({ ...f })),
+      priorBlockers: block.prior_blockers,
+      changedLocusKeys: block.changed_loci,
+      priorCheckResults: block.prior_checks == null ? null : block.prior_checks,
+      digestUnchanged: block.digest_unchanged,
+      newRejectedIds: block.new_rejected_ids,
+      openHistoryPrev: (block.open_history || []).slice(0, Math.max(0, (block.generation || 1) - 1)),
+      handoffReason: block.handoff_reason,
+    });
+  } catch (error) {
+    return { ok: false, mismatches: [`recompute_failed: ${error.message}`], derived: null };
+  }
+  const recorded = new Map((block.findings || []).map((f) => [f.id, f.class]));
+  for (const row of derived.classified) {
+    if (recorded.get(row.id) !== row.class) mismatches.push(`class of ${row.id}: recorded ${recorded.get(row.id)}, derived ${row.class}`);
+  }
+  const key = (items) => JSON.stringify((items || []).map((i) => [i.id, i.kind, i.reason]).sort());
+  if (!block.open || key(block.open.items) !== key(derived.open.items)) mismatches.push('open items differ from the recomputed set');
+  if (!block.open || block.open.count !== derived.open.count) mismatches.push(`open count: recorded ${block.open && block.open.count}, derived ${derived.open.count}`);
+  if (JSON.stringify(block.open_history) !== JSON.stringify(derived.open_history)) mismatches.push('open_history differs from the recomputed history');
+  if (block.outcome !== derived.outcome) mismatches.push(`outcome: recorded ${block.outcome}, derived ${derived.outcome}`);
+  return { ok: mismatches.length === 0, mismatches, derived };
+}
+
 module.exports = {
+  BLOCKER_KINDS,
+  reRaisedIdsOf,
+  deriveGeneration,
+  verifyConvergenceBlock,
   POLICY_VERSION,
   CAP,
   HANDOFF_REASONS,

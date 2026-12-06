@@ -37,7 +37,8 @@ const { spawnSync } = require('child_process');
 const stopLib = require('../../hooks/stop-aggregator-lib');
 const { classifyFleetRead } = require('./pm-readback');
 const { configPath } = require('./config-path');
-const { GENERATION_CAP } = require('./repair-recheck');
+const { GENERATION_CAP, generationCapFor } = require('./repair-recheck');
+const { verifyConvergenceBlock } = require('./loop-convergence');
 
 // Appended to every plan_repo_unreadable detail. Placeholders only; never a real local path.
 const PLAN_REPO_HINT = 'Set AUTOPILOT_PLAN_REPO to a local clone of the plan repo: export AUTOPILOT_PLAN_REPO="<path-to-plan-repo-clone>", or set {"m6":{"plan_repo":"<path-to-plan-repo-clone>"}} in ~/.autopilot/config.json';
@@ -243,8 +244,19 @@ function implReviewAccepted(ir) {
     if (ir.verdict !== 'implements') throw new Block('receipt_no_impl_review', 'impl_review must name a reviewer, verdict "implements" and this mechanism id');
     return;
   }
-  const atCap = Number.isInteger(ir.generation) && ir.generation_cap === GENERATION_CAP && ir.generation >= GENERATION_CAP;
-  if (!atCap) throw new Block('pm_adjudication_generation_not_at_cap', `pm_adjudicated needs generation >= ${GENERATION_CAP} and generation_cap ${GENERATION_CAP}`);
+  // D9: policy_version absent = 1 (cap 2). Version 2 uses cap 5 and, per D8, also accepts an integer generation >= 2
+  // whose RE-DERIVED outcome is `diverging` or a handoff `cap` (never a recorded claim alone).
+  const version = ir.policy_version === undefined ? 1 : ir.policy_version;
+  if (version !== 1 && version !== 2) throw new Block('pm_adjudication_policy_version', `policy_version must be 1 or 2, got ${JSON.stringify(version)}`);
+  const cap = generationCapFor(version);
+  let atCap = Number.isInteger(ir.generation) && ir.generation_cap === cap && ir.generation >= cap;
+  if (!atCap && version === 2 && Number.isInteger(ir.generation) && ir.generation >= 2 && ir.generation_cap === cap && ir.convergence) {
+    const checked = verifyConvergenceBlock(ir.convergence);
+    if (!checked.ok) throw new Block('pm_adjudication_convergence_mismatch', checked.mismatches.join('; '));
+    const d = checked.derived;
+    atCap = ir.convergence.generation === ir.generation && (d.outcome === 'diverging' || (d.outcome === 'cap' && Boolean(ir.convergence.handoff_reason)));
+  }
+  if (!atCap) throw new Block('pm_adjudication_generation_not_at_cap', `pm_adjudicated needs generation >= ${cap} and generation_cap ${cap} (policy_version ${version})`);
   if (!ulidOk(ir.pm_msg)) throw new Block('pm_adjudication_no_ruling', 'pm_adjudicated needs pm_msg as a 26-char ULID');
   if (!ulidOk(ir.follows_task)) throw new Block('pm_adjudication_no_follows', 'pm_adjudicated needs follows_task as a 26-char ULID');
 }

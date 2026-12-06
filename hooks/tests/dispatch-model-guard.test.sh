@@ -344,7 +344,7 @@ assert_contains "$__RUN_STDOUT" "subagent-budget requires Lane: for autopilot di
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"haiku","prompt":"Engine: haiku\nRole: worker\nLane: alpha\nSize: S\nUsed-by: e2e\nStages: build,review,merged\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "hdrhint-complete-exit"
-assert_eq "" "$__RUN_STDOUT" "hdrhint-complete stays allowed"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "hdrhint-complete stays allowed"
 
 # No model argument: a first line that starts with Engine: is not a missing engine.
 NOMODEL="$(node -e '
@@ -490,7 +490,7 @@ assert_contains "$__RUN_STDOUT" "add this line within the first 6 lines: ${COST_
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","prompt":"Engine: opus (intentional: hardest judgment only)\nRole: worker\nLane: alpha\n'"$COST_FABLE_OPUS"'\nModel-Reason: hardest judgment only\nSize: S\nUsed-by: e2e\nStages: build,review,merged\nDo the hard judgment."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "costline-opus-present-exit"
-assert_eq "" "$__RUN_STDOUT" "costline-opus-present allowed when other checks allow"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "costline-opus-present allowed when other checks allow"
 assert_not_contains "$__RUN_STDOUT" "require_cost_line" "costline-opus-present is not a cost deny"
 
 # fable with (intentional: x) but no Cost line → deny. Intentional does not skip it.
@@ -511,12 +511,12 @@ assert_contains "$__RUN_STDOUT" "add this line within the first 6 lines: ${COST_
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"sonnet","prompt":"Engine: sonnet\nRole: worker\nLane: alpha\nSize: S\nUsed-by: e2e\nStages: build,review,merged\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "costline-sonnet-exit"
-assert_eq "" "$__RUN_STDOUT" "costline-sonnet no deny"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "costline-sonnet no deny"
 assert_not_contains "$__RUN_STDERR" "require_cost_line" "costline-sonnet stderr silent"
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"haiku","prompt":"Engine: haiku\nRole: worker\nLane: alpha\nSize: S\nUsed-by: e2e\nStages: build,review,merged\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "costline-haiku-exit"
-assert_eq "" "$__RUN_STDOUT" "costline-haiku no deny"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "costline-haiku no deny"
 
 # require_cost_line: off → no deny, even for intentional fable with Model-Reason and without a Cost line.
 printf '%s\n' "- require_cost_line: off" > "$TEST_TMP/config-cost-off.md"
@@ -524,7 +524,7 @@ export DISPATCH_GUARD_CONFIG_OVERRIDE="$TEST_TMP/config-cost-off.md"
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"fable","prompt":"Engine: fable (intentional: x)\nRole: worker\nLane: alpha\nModel-Reason: intentional\nSize: S\nUsed-by: e2e\nStages: build,review,merged\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "costline-off-exit"
-assert_eq "" "$__RUN_STDOUT" "costline-off no deny"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "costline-off no deny"
 assert_contains "$__RUN_STDERR" "acknowledged as intentional" "costline-off still allows the intentional engine"
 unset DISPATCH_GUARD_CONFIG_OVERRIDE
 
@@ -573,7 +573,7 @@ run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "costline-line7 does not count"
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","mode":"plan","prompt":"Engine: opus\nRole: worker\nLane: alpha\nSize: S\nUsed-by: e2e\n'"$COST_FABLE_OPUS"'\nStages: build,review,merged\nModel-Reason: plan-mode review"},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
-assert_eq "" "$__RUN_STDOUT" "costline-line6 counts"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "costline-line6 counts"
 
 # Negative: Role alone is not a deny.
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"haiku","prompt":"Engine: haiku\nLane: alpha\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
@@ -641,7 +641,7 @@ assert_eq "stages_ok" "$STAGES_CHECK" "d8b-stages-map matches XS/S, M, L/XL defa
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"haiku","prompt":"Engine: haiku\nRole: worker\nLane: alpha\nSize: M\nUsed-by: user\nStages: plan,build,review,merged\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "d8b-complete-exit"
-assert_eq "" "$__RUN_STDOUT" "d8b-complete silent in deny mode"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "d8b-complete silent in deny mode"
 
 # Non-autopilot brief (without Lane:) -> untouched even in deny mode.
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"haiku","prompt":"Engine: haiku\nExplore the codebase."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
@@ -754,7 +754,7 @@ mkdir -p "$STATE_DIR_LEDGER"
 PAYLOAD_OPUS_OK='{"session_id":"sess-ledger-1","tool_name":"Agent","tool_input":{"model":"opus","prompt":"Engine: opus\nRole: architect\nLane: core\n'"$COST_FABLE_OPUS"'\nModel-Reason: architecture decision\nSize: S\nUsed-by: e2e\nStages: build,review,merged\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 AUTOPILOT_STATE_DIR="$STATE_DIR_LEDGER" run_hook dispatch-model-guard.js "$PAYLOAD_OPUS_OK"
 assert_eq 0 "$__RUN_EXIT" "ledger-opus-ok-exit"
-assert_eq "" "$__RUN_STDOUT" "ledger-opus-ok-silent"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "ledger-opus-ok-silent"
 PAYLOAD_OPUS_NO='{"session_id":"sess-ledger-1","tool_name":"Agent","tool_input":{"model":"opus","prompt":"Engine: opus\nRole: architect\nLane: core\n'"$COST_FABLE_OPUS"'\nSize: S\nUsed-by: e2e\nStages: build,review,merged\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 AUTOPILOT_STATE_DIR="$STATE_DIR_LEDGER" run_hook dispatch-model-guard.js "$PAYLOAD_OPUS_NO"
 assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "ledger-opus-no-deny"

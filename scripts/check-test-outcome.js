@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 // check-test-outcome.js — decide whether a pushed SHA has a trustworthy "tests ran green" outcome.
-// Stage event: `[stage:qc/pass] <head sha>` or `[stage:qc/fail] <head sha>` (scripts/lib/stage-event.js).
+// Stage event: `[stage:review/qc-pass] <head sha>` or `[stage:review/qc-fail] <head sha>` (fleet accepts only explore|plan|build|review|merged|shipped|used as the coarse stage) (scripts/lib/stage-event.js).
 //
 // Usage:
 //   node scripts/check-test-outcome.js --base <ref> --head <ref> [options]
@@ -120,7 +120,7 @@ function verdict(fields, lines, code) {
     try {
       require('./lib/stage-event').emitStage({
         taskId: outcomeArgs.fleetTask || '',
-        stage: fields.verdict === 'pass' ? 'qc/pass' : 'qc/fail',
+        stage: fields.verdict === 'pass' ? 'review/qc-pass' : 'review/qc-fail',
         sha: fields.head,
         detail: fields.head,
         repoRoot: outcomeArgs.root,

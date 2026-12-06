@@ -100,6 +100,7 @@ function derivePlanConvergence({ generation, findings, planText, planSha256, rub
     rows.push({
       id: f.fingerprint,
       locus_key: lc.planLocusKey(f.rubric_id, anchor),
+      anchor: located.anchor || null,
       severity: blocking ? 'blocking' : 'note',
       failure_scenario: f.failure_scenario || '',
       introduced_by_change: f.introduced_by_change === true,

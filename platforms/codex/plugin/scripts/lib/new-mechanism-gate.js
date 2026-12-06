@@ -250,11 +250,19 @@ function implReviewAccepted(ir) {
   if (version !== 1 && version !== 2) throw new Block('pm_adjudication_policy_version', `policy_version must be 1 or 2, got ${JSON.stringify(version)}`);
   const cap = generationCapFor(version);
   let atCap = Number.isInteger(ir.generation) && ir.generation_cap === cap && ir.generation >= cap;
-  if (!atCap && version === 2 && Number.isInteger(ir.generation) && ir.generation >= 2 && ir.generation_cap === cap && ir.convergence) {
+  // A version-2 receipt that carries a convergence block always has it re-derived, at the cap or not.
+  let derived = null;
+  if (version === 2 && ir.convergence) {
     const checked = verifyConvergenceBlock(ir.convergence);
     if (!checked.ok) throw new Block('pm_adjudication_convergence_mismatch', checked.mismatches.join('; '));
-    const d = checked.derived;
-    atCap = ir.convergence.generation === ir.generation && (d.outcome === 'diverging' || (d.outcome === 'cap' && Boolean(ir.convergence.handoff_reason)));
+    if (ir.convergence.generation !== ir.generation) throw new Block('pm_adjudication_convergence_mismatch', `convergence block generation ${ir.convergence.generation} != receipt generation ${ir.generation}`);
+    derived = checked.derived;
+  }
+  // Early handoff: only a re-derived diverging, or a cap whose re-derived reason is an unanswered / failed prior check.
+  // A recorded caller_generation_cap or plan_growth_hard_stop is a claim, not evidence.
+  if (!atCap && derived && Number.isInteger(ir.generation) && ir.generation >= 2 && ir.generation_cap === cap) {
+    atCap = derived.outcome === 'diverging'
+      || (derived.outcome === 'cap' && ['prior_checks_unanswered', 'refutation_fails'].includes(derived.handoff_reason));
   }
   if (!atCap) throw new Block('pm_adjudication_generation_not_at_cap', `pm_adjudicated needs generation >= ${cap} and generation_cap ${cap} (policy_version ${version})`);
   if (!ulidOk(ir.pm_msg)) throw new Block('pm_adjudication_no_ruling', 'pm_adjudicated needs pm_msg as a 26-char ULID');

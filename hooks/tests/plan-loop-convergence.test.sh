@@ -124,4 +124,11 @@ assert_contains "$OUT" "hard cap 5" "version 2 hard cap is 5 (generation 6 refus
 OUT="$(timeout 60 node "$SCRIPT" "${ARGS[@]}" --generation 3 --policy-version 2 2>&1)"
 case "$OUT" in *"hard cap"*) fail "version 2 generation 3 must pass the cap check: $OUT" ;; *) : ;; esac
 
+# --- review generation 2: the located anchor travels with every recorded finding row ------------------------------------
+OUT="$(probe "(() => { $PRE
+  const p=pc.derivePlanConvergence({generation:1,findings:[blk('c9',{disposition:null})],planText:'$PLAN1'.replace(/\\\\n/g,'\\n'),planSha256:'a',rubricIds:R,state:null});
+  return p.block.findings.map(x=>x.anchor);
+})()")"
+assert_eq "$OUT" '["design"]' "R2-2 a pending candidate's row records its resolved anchor"
+
 finalize_test

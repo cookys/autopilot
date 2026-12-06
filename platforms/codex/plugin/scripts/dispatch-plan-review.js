@@ -2662,11 +2662,11 @@ function main() {
           for (const finding of previous.findings) {
             if (!finding.candidate_blocker || known.has(finding.fingerprint)) continue;
             const row = prevRows.get(finding.fingerprint);
-            if (!row || !['accepted_blocker', 'rejected'].includes(finding.disposition)) continue;
+            if (!row || row.class !== 'new' || !['accepted_blocker', 'rejected'].includes(finding.disposition)) continue;
             folded.push({
               id: finding.fingerprint,
               locus_key: row.locus_key,
-              anchor: null,
+              anchor: row.anchor || null,
               kind: finding.disposition === 'rejected' ? 'refuted' : 'accepted',
               status: 'open',
             });

@@ -702,12 +702,22 @@ function validateModeB(flags) {
         process.exit(1);
       }
       const answered = new Map(evidence.results.map((row) => [row.id, row.status]));
+      const seenIds = new Set();
       for (const row of block.prior_checks) {
+        if (seenIds.has(row.id)) {
+          console.error(`rederive_mismatch: prior check ${row.id} appears more than once in the convergence block`);
+          process.exit(1);
+        }
+        seenIds.add(row.id);
         const raw = answered.get(row.id);
         if (raw !== row.status && !(raw === 'fixed' && row.status === 'not_fixed')) {
           console.error(`rederive_mismatch: prior check ${row.id} recorded ${row.status}, the recorded raw answer says ${raw}`);
           process.exit(1);
         }
+      }
+      if (seenIds.size !== answered.size) {
+        console.error(`rederive_mismatch: convergence block prior_checks cover ${seenIds.size} of the ${answered.size} blockers in the recorded raw answer`);
+        process.exit(1);
       }
     }
   }

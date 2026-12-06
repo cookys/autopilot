@@ -284,12 +284,21 @@ function deriveGeneration(input) {
   const openHistory = [...(openHistoryPrev || []), open.count];
   // D1/D2: unanswered checks after the retry, or a refutation that does not hold, hand the loop to the PM (cap).
   // plan_growth_hard_stop is an external fact passed in; the other two are derived here so the checker re-derives them.
-  let effectiveReason = handoffReason || null;
-  if (!effectiveReason && generation >= 2 && (priorBlockers || []).length > 0) {
-    if (checks.unanswered) effectiveReason = 'prior_checks_unanswered';
-    else if (checks.updated.some((row) => row.status === 'refutation_fails')) effectiveReason = 'refutation_fails';
-  }
   const pending = [...(pendingIds || [])];
+  let effectiveReason = null;
+  if (handoffReason === 'plan_growth_hard_stop') {
+    effectiveReason = handoffReason;
+  } else {
+    if (generation >= 2 && (priorBlockers || []).length > 0) {
+      if (checks.unanswered) effectiveReason = 'prior_checks_unanswered';
+      else if (checks.updated.some((row) => row.status === 'refutation_fails')) effectiveReason = 'refutation_fails';
+    }
+    // caller_generation_cap only turns a would-be `continue` into a handoff; it never masks converged or a derived reason.
+    if (!effectiveReason && handoffReason === 'caller_generation_cap'
+      && computeOutcome({ generation, openHistory, handoffReason: null, pendingCount: pending.length }) === 'continue') {
+      effectiveReason = handoffReason;
+    }
+  }
   const outcome = computeOutcome({
     generation, openHistory, handoffReason: effectiveReason, pendingCount: pending.length,
   });

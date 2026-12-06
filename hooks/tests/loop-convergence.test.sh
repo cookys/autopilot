@@ -196,4 +196,21 @@ assert_eq "$OUT" '["b1"]' "follow-up: reRaisedIds only from blocking re_raised f
 OUT="$(probe "lc.evaluatePriorChecks({priorBlockers:[{id:'x',kind:'weird',locus_key:'k'}],results:null,digestUnchanged:false})")"
 assert_contains "$OUT" "ERR:RangeError" "follow-up: unknown blocker.kind is an explicit RangeError"
 
+# --- review generation 2: caller cap never masks a converged or derived outcome ----------------------------------------
+OUT="$(probe "(() => { $PRE
+  const prior=[{id:'b1',locus_key:L1,kind:'accepted',status:'open'}];
+  const base={generation:2,findings:[],priorBlockers:prior,changedLocusKeys:[L1],digestUnchanged:false,newRejectedIds:[],openHistoryPrev:[1],handoffReason:'caller_generation_cap'};
+  const a=lc.deriveGeneration({...base,priorCheckResults:[{id:'b1',status:'fixed'}]});
+  const b=lc.deriveGeneration({...base,priorCheckResults:null});
+  const c=lc.deriveGeneration({...base,priorBlockers:[{id:'b1',locus_key:L1,kind:'refuted',status:'open'}],priorCheckResults:[{id:'b1',status:'refutation_fails'}]});
+  return [a.outcome,a.handoff_reason,b.outcome,b.handoff_reason,c.handoff_reason];
+})()")"
+assert_eq "$OUT" '["converged",null,"cap","prior_checks_unanswered","refutation_fails"]' "R2-1 caller cap keeps converged and the derived prior-check reasons"
+
+build_case r2c '' diverging
+node -e 'const fs=require("fs");const f=process.argv[1];const a=JSON.parse(fs.readFileSync(f));a.convergence.prior_checks=[];a.convergence.open.items.forEach(i=>{i.reason="open"});fs.writeFileSync(f,JSON.stringify(a))' "$TEST_TMP/r2c.artifact.json"
+OUT="$(check_case r2c)"; RC=$?
+assert_exit_code "$RC" "1" "R2-3 a block whose prior_checks omit an answered blocker fails the checker"
+assert_contains "$OUT" "cover" "R2-3 names the incomplete coverage"
+
 finalize_test

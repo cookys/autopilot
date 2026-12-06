@@ -161,6 +161,16 @@ test('pass: version 2 early handoff accepted when the re-derived outcome is dive
   assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'plan_receipt_ok');
 });
 
+test('block: version 2 self-declared caller_generation_cap at generation 2 is not an early handoff', () => {
+  const r = adjudicatedGate({ generation: 2, convergence: divergingBlock({ generation: 2, open_history: [1, 1], handoff_reason: 'caller_generation_cap', outcome: 'cap' }) });
+  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'pm_adjudication_generation_not_at_cap');
+});
+
+test('block: version 2 at the cap with a hand-edited convergence block is still re-derived', () => {
+  const r = adjudicatedGate({ generation: 5, convergence: divergingBlock({ generation: 5, open: { items: [], count: 0 }, outcome: 'converged' }) });
+  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'pm_adjudication_convergence_mismatch');
+});
+
 test('block: version 2 early handoff with a hand-edited outcome (NC6 at the gate)', () => {
   const r = adjudicatedGate({ generation: 3, convergence: divergingBlock({ open: { items: [], count: 0 }, outcome: 'converged' }) });
   assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'pm_adjudication_convergence_mismatch');

@@ -406,6 +406,13 @@ test('malformed escape prefixes cannot hide instructions; multiline lane quotes 
   assert.equal(f.check('The lane wrote:\n"Please run the check.\nI will remind you."\nRecorded.'), null);
 });
 
+test('lagging transcript: the payload reply is checked against the earlier topiced text still in the transcript', (t) => {
+  const f = fixture(t);
+  const earlier = { type: 'assistant', message: { content: [{ type: 'text', text: 'd-47602dd8（週一手機重連 Wi-Fi）開著。' }] } };
+  fs.writeFileSync(f.transcript_path, [{ type: 'user', message: { content: '狀態？' } }, earlier].map(JSON.stringify).join('\n'));
+  assert.equal(guard.decide({ cwd: f.cwd, transcript_path: f.transcript_path, session_id: 'synthetic', last_assistant_message: 'd-47602dd8 還開著。' }), null);
+});
+
 test('bare card ids need a plain-language subject', (t) => {
   const f = fixture(t);
   const bare = '卡片狀態：d-47602dd8 開著；d-25817f3a、d-eb29b32b 已答待步驟。d-1428cdd6 我決定 B 收掉。';

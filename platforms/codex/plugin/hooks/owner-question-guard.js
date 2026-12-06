@@ -29,6 +29,7 @@
 
 const fs = require('fs');
 const rules = require('./lib/owner-question-rules.js');
+const { readTranscriptTail } = require('./transcript-reader-lib.js');
 
 // Claude Code can run Stop hooks before the turn's final reply line reaches the transcript. When the newest
 // entry is not assistant text, re-read for up to READ_SETTLE_MS before deciding (a real session missed every reply).
@@ -50,11 +51,11 @@ function lastEntryIsAssistantText(raw) {
   return false;
 }
 function readSettledTranscript(tp, settleMs = READ_SETTLE_MS) {
-  let raw = fs.readFileSync(tp, 'utf8');
+  let raw = readTranscriptTail(tp);
   const until = Date.now() + settleMs;
   while (!lastEntryIsAssistantText(raw) && Date.now() < until) {
     sleepMs(READ_STEP_MS);
-    raw = fs.readFileSync(tp, 'utf8');
+    raw = readTranscriptTail(tp);
   }
   return { raw, waitedMs: settleMs - Math.max(0, until - Date.now()) };
 }
@@ -75,8 +76,13 @@ function decide(input, opts = {}) {
     if (langOn) logLanguage({ session: input.session_id || null, active: true, outcome: 'no_transcript_path' });
     return null;
   }
-  const { raw, waitedMs } = langOn ? readSettledTranscript(tp, opts.settleMs) : { raw: fs.readFileSync(tp, 'utf8'), waitedMs: 0 };
+  // The Stop payload carries this turn's final reply; with it there is nothing to wait for (the settle loop
+  // only covers a transcript that lags the reply). The transcript tail is still read for the previous text
+  // and the card history.
+  const direct = typeof input.last_assistant_message === 'string' && input.last_assistant_message.trim() ? input.last_assistant_message : null;
+  const { raw, waitedMs } = langOn && !direct ? readSettledTranscript(tp, opts.settleMs) : { raw: readTranscriptTail(tp), waitedMs: 0 };
   const texts = rules.assistantTextsThisTurn(raw);
+  if (direct && texts[texts.length - 1] !== direct) texts.push(direct);
   const text = texts.length ? texts[texts.length - 1] : null;
   const prev = texts.length >= 2 ? texts[texts.length - 2] : null;
   // S5b: the language check blocks at most once per turn; a retry (stop_hook_active) passes it.
@@ -91,7 +97,11 @@ function decide(input, opts = {}) {
   }
   if (!text) return null;
   if (!guardOn) return lang ? { decision: 'block', reason: lang.reason + require('./lib/gate-hint.js').gateHint('用正體中文重寫這段回覆（簡體字逐字改回正體）', 'references/owner-question-guard.md') } : null;
-  const history = rules.assistantTextsThisTurn(raw, true).slice(-201, -1);
+  // History comes from the same list as text: on a lagging transcript the payload reply is not in raw yet,
+  // and slicing raw alone would drop the real previous text (a false bare_card_id block).
+  const all = rules.assistantTextsThisTurn(raw, true);
+  if (direct && all[all.length - 1] !== direct) all.push(direct);
+  const history = all.slice(-201, -1);
   const reason = rules.reasonForTurn({ ...input, topicedCardIds: rules.topicedCardIds(history), ...(stopOnce ? { includeLanguage: false } : {}) }, text, prev);
   if (!reason) return null;
   return { decision: 'block', reason: reason + require('./lib/gate-hint.js').gateHint('照上面逐條修正回覆後再結束 turn', 'references/owner-question-guard.md') };

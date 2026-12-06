@@ -6055,6 +6055,18 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_STOP_TRANSCRIPT_TAIL_BYTES",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "hooks/transcript-reader-lib.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
       "name": "AUTOPILOT_TAIL_WINDOW_BYTES",
       "kind": "env",
       "audience": "internal",

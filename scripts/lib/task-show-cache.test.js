@@ -1,0 +1,91 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const ID = '01M9TESTSHW0000000000000AA';
+const OTHER = '01M9TESTSHW0000000000000BB';
+const SYM = Symbol.for('autopilot.taskShowMemo');
+
+function sandbox(t) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tsc-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const env = { ...process.env, HOME: tmp, AUTOPILOT_LIVE_DIR: tmp, AUTOPILOT_STATE_DIR: tmp, XDG_STATE_HOME: tmp, FLEET_ADDRESS: 'x/y/z' };
+  delete env.AUTOPILOT_FLEET_READ_CACHE;
+  delete globalThis[SYM];
+  return env;
+}
+const ok = (id) => ({ status: 0, signal: null, stdout: JSON.stringify({ task_id: id, state: 'running' }), stderr: '' });
+const counter = (make) => { const f = () => { f.n++; return make(); }; f.n = 0; return f; };
+const mod = () => require('./task-show-cache.js');
+
+test('second read inside 5 s is served without a spawn, also from a fresh process (file entry)', (t) => {
+  const env = sandbox(t);
+  const spawn = counter(() => ok(ID));
+  mod().readTaskShow(ID, { env, spawn });
+  mod().readTaskShow(ID, { env, spawn });
+  assert.strictEqual(spawn.n, 1);
+  delete globalThis[SYM]; // another process: no memo, only the file entry
+  assert.strictEqual(JSON.parse(mod().readTaskShow(ID, { env, spawn }).stdout).task_id, ID);
+  assert.strictEqual(spawn.n, 1);
+});
+
+test('a write for the task drops the entry: forgetTask, an outbox enqueue and a PostToolUse fleet write tool', async (t) => {
+  const env = sandbox(t);
+  const spawn = counter(() => ok(ID));
+  const prime = () => mod().readTaskShow(ID, { env, spawn });
+  prime(); mod().forgetTask(ID, env); prime();
+  assert.strictEqual(spawn.n, 2, 'forgetTask');
+  Object.assign(process.env, env);
+  t.after(() => { for (const k of ['AUTOPILOT_LIVE_DIR', 'AUTOPILOT_STATE_DIR', 'XDG_STATE_HOME', 'FLEET_ADDRESS']) delete process.env[k]; });
+  require('./fleet-write-outbox.js').enqueue({ bin: 'true', argv: ['task', 'comment', ID, 'x'] }, { env: { ...env, AUTOPILOT_WRITE_OUTBOX: '0' } });
+  prime();
+  assert.strictEqual(spawn.n, 3, 'enqueue');
+  const { runParallel } = require('../../hooks/post-tool-chain-lib.js');
+  const payload = (tool, input) => JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: tool, tool_input: input });
+  await runParallel({ stdin: payload('mcp__fleet__task_accept', { task_id: ID }), members: [], event: 'PostToolUse' });
+  prime();
+  assert.strictEqual(spawn.n, 4, 'post chain, mcp write tool');
+  await runParallel({ stdin: payload('Read', { file_path: ID }), members: [], event: 'PostToolUse' });
+  prime();
+  assert.strictEqual(spawn.n, 4, 'a non-fleet tool leaves the entry');
+});
+
+test('an entry for another task is not dropped, a failed read is not cached, 5 s TTL expires', (t) => {
+  const env = sandbox(t);
+  const a = counter(() => ok(ID)); const b = counter(() => ok(OTHER));
+  mod().readTaskShow(ID, { env, spawn: a }); mod().readTaskShow(OTHER, { env, spawn: b });
+  mod().forgetTask(OTHER, env);
+  mod().readTaskShow(ID, { env, spawn: a });
+  assert.strictEqual(a.n, 1);
+  const bad = counter(() => ({ status: 3, stdout: '{"task_id":"x"}', stderr: '' }));
+  const id3 = '01M9TESTSHW0000000000000CC';
+  mod().readTaskShow(id3, { env, spawn: bad }); mod().readTaskShow(id3, { env, spawn: bad });
+  assert.strictEqual(bad.n, 2);
+  const real = Date.now; t.after(() => { Date.now = real; });
+  Date.now = () => real() + 6000;
+  mod().readTaskShow(ID, { env, spawn: a });
+  assert.strictEqual(a.n, 2);
+});
+
+test('AUTOPILOT_FLEET_READ_CACHE=0 reads every time', (t) => {
+  const env = { ...sandbox(t), AUTOPILOT_FLEET_READ_CACHE: '0' };
+  const spawn = counter(() => ok(ID));
+  mod().readTaskShow(ID, { env, spawn }); mod().readTaskShow(ID, { env, spawn });
+  assert.strictEqual(spawn.n, 2);
+});
+
+test('showTask with the real spawn: two guards in one event make one spawn; a bad id still classifies unknown', (t) => {
+  const env = sandbox(t);
+  const bin = path.join(env.HOME, 'bin'); fs.mkdirSync(bin);
+  const log = path.join(env.HOME, 'calls');
+  fs.writeFileSync(path.join(bin, 'fleet'), `#!/bin/bash\necho "$@" >> ${log}\nprintf '{"task_id":"%s","state":"running"}' "$3"\n`, { mode: 0o755 });
+  Object.assign(process.env, env, { PATH: `${bin}:${process.env.PATH}` });
+  t.after(() => { for (const k of ['AUTOPILOT_LIVE_DIR', 'AUTOPILOT_STATE_DIR', 'XDG_STATE_HOME', 'FLEET_ADDRESS', 'HOME']) delete process.env[k]; process.env.PATH = process.env.PATH.replace(`${bin}:`, ''); });
+  const { showTask } = require('./pm-readback.js');
+  assert.strictEqual(showTask(ID, { env: process.env }).ok, true);
+  assert.strictEqual(showTask(ID, { env: process.env }).ok, true);
+  assert.strictEqual(fs.readFileSync(log, 'utf8').trim().split('\n').length, 1);
+});

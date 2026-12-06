@@ -162,8 +162,11 @@ function hubSpawn(bin, args, opts, run = spawnSync) {
   return r;
 }
 
-function showTask(id, { run = spawnSync, env = process.env, timeout = 20000 } = {}) {
-  const r = hubSpawn('fleet', ['task', 'show', id, '--json'], { encoding: 'utf8', timeout, env, maxBuffer: 16 * 1024 * 1024 }, run);
+// C2: `task show` is read through a 5 s cache keyed by task id (scripts/lib/task-show-cache.js) when the real spawn is used,
+// or when the caller passes cache:true with its own spawn wrapper. An injected test `run` is never cached.
+function showTask(id, { run = spawnSync, env = process.env, timeout = 20000, cache = run === spawnSync } = {}) {
+  const spawn = () => hubSpawn('fleet', ['task', 'show', id, '--json'], { encoding: 'utf8', timeout, env, maxBuffer: 16 * 1024 * 1024 }, run);
+  const r = cache ? require('./task-show-cache.js').readTaskShow(id, { env, spawn }) : spawn();
   // Exit 3 is an incomplete read (truncation or local fallback). Exit 4 means the source could not be read.
   // Both are unknown, same as a spawn error, a signal, or a null status. Callers that gate an action must block.
   // Keep the spawn error code even when stderr has an unrelated line, so ENOENT, ENOBUFS, and

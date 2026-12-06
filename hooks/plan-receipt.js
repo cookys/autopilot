@@ -196,12 +196,12 @@ function acceptSucceeded(payload) {
 function showTask(taskId, showOnce) {
   if (showOnce.has(taskId)) return showOnce.get(taskId);
   const fleetBin = process.env.FINISH_TRIAGE_FLEET_BIN || 'fleet';
-  const res = spawnSync(fleetBin, ['task', 'show', taskId, '--json'], {
+  const res = require('../scripts/lib/task-show-cache.js').readTaskShow(taskId, { env: process.env, spawn: () => spawnSync(fleetBin, ['task', 'show', taskId, '--json'], {
     encoding: 'utf8',
     timeout: TIMEOUTS_MS.show,
     killSignal: 'SIGKILL',
     stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  }) });
   let out;
   if (classifyFleetRead(res).kind !== 'ok') {
     const timedOut = res.error && res.error.code === 'ETIMEDOUT';

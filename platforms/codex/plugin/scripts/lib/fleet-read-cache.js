@@ -104,7 +104,8 @@ function cachedFleetRead(argv, opts = {}) {
   const env = opts.env || process.env;
   const bin = opts.bin || env.FLEET_BIN || 'fleet';
   const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 5000;
-  const ttl = clampTtl(opts.ttlMs);
+  // shortTtlMs: explicit per-caller TTL below the 15 s clamp (task show); every other caller keeps the clamp.
+  const ttl = Number(opts.shortTtlMs) > 0 ? Number(opts.shortTtlMs) : clampTtl(opts.ttlMs);
   const maxBuffer = opts.maxBuffer || 64 * 1024 * 1024;
   const okStatuses = opts.okStatuses || [0];
   const fail = (why, extra = {}) => ({ ok: false, stdout: '', stderr: '', status: null, fromCache: false, ageMs: null, why, ...extra });
@@ -158,4 +159,26 @@ function cachedFleetRead(argv, opts = {}) {
   }
 }
 
-module.exports = { VERDICT_SOFT_MS: breaker.VERDICT_SOFT_MS, cachedFleetRead, callerDependent, clampTtl, cacheDir, TTL_DEFAULT_MS, TTL_MIN_MS, TTL_MAX_MS };
+// Spawn-less access for a caller that runs its own (verdict-class) spawn: peek a fresh entry, store a successful read,
+// forget an entry after a write. Same dir, key and entry format as cachedFleetRead.
+function entryFile(argv, opts) {
+  const env = opts.env || process.env;
+  const dir = cacheDir(env);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return path.join(dir, `${keyOf(argv, opts.bin || 'fleet', env, opts.scope)}.json`);
+}
+function peekEntry(argv, opts) {
+  try {
+    const e = readEntry(entryFile(argv, opts));
+    const age = e ? Date.now() - e.at : null;
+    return e && age >= 0 && age <= opts.ttlMs ? { stdout: e.stdout, status: e.status, ageMs: age } : null;
+  } catch { return null; }
+}
+function storeEntry(argv, opts, r) {
+  try { writeEntry(entryFile(argv, opts), { at: Date.now(), argv, status: r.status, stdout: r.stdout }); } catch { /* cache is optional */ }
+}
+function forgetEntry(argv, opts) {
+  try { fs.unlinkSync(entryFile(argv, opts)); } catch { /* absent */ }
+}
+
+module.exports = { peekEntry, storeEntry, forgetEntry, VERDICT_SOFT_MS: breaker.VERDICT_SOFT_MS, cachedFleetRead, callerDependent, clampTtl, cacheDir, TTL_DEFAULT_MS, TTL_MIN_MS, TTL_MAX_MS };

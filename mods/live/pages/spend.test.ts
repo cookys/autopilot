@@ -545,8 +545,8 @@ const COLS_PACK = parseMeterPack(JSON.stringify({
   generated_at: '2026-11-27T00:15:00Z',
   coverage: {
     'host-a': { expected: 137, got: 88, missing: 49, retention_days: 7, no_data: false },
-    host-b: { expected: 81, got: 86, missing: 5, retention_days: 4, no_data: false },
-    host-c: { expected: 137, got: 125, missing: 12, retention_days: 7, no_data: false },
+    'host-b': { expected: 81, got: 86, missing: 5, retention_days: 4, no_data: false },
+    'host-c': { expected: 137, got: 125, missing: 12, retention_days: 7, no_data: false },
   },
   evidence: { lines: [] },
 }))

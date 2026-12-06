@@ -458,6 +458,17 @@ test('wrapper: 1M live window with autoCompactWindow 200k does not fire T2 at 11
   assert.doesNotMatch(r.stderr, /Context budget T2/);
 });
 
+test('tiersForKnownWindow: window 350000 -> T2 is window minus fixed margin (267000), not a fixed ratio', () => {
+  const cfg = { t1: 100_000, t2: 177_000, explicitT2: true, envT2: false, explicitT1: false, t2Ratio: 0.85, gap: 50_000 };
+  for (const t of [tiersForKnownWindow(cfg, 350_000, null, 0), tiersForKnownWindow(cfg, 1_000_000, 'pm', 350_000)]) {
+    assert.ok(t.t2 <= 300_000 && t.t2 < 317_000, `T2 ${t.t2}`);
+    assert.strictEqual(t.t2, 267_000);
+    assert.ok(t.t1 < t.t2);
+  }
+  // negative control: the old fixed-ratio value (0.85 x 350k = 297500) is not the answer
+  assert.notStrictEqual(Math.round(350_000 * 0.85), 267_000);
+});
+
 test('tiersForKnownWindow: T2 leaves the gap (t2 + gap <= point - 33k): 250k -> 167k, 320k -> 237k, small window, 1M untouched', () => {
   const cfg = { t1: 100_000, t2: 177_000, explicitT2: true, envT2: false, explicitT1: false, t2Ratio: 0.85, gap: 50_000 };
   const t250 = tiersForKnownWindow(cfg, 250_000, null, 0);

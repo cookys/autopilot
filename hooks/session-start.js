@@ -585,6 +585,8 @@ function run() {
     const source = payload.source || '';
     const cwd = payload.cwd || process.cwd();
 
+    // The session may have been resumed on another seat: drop its cached seat identity (fleet-identity-cache).
+    try { if (payload.session_id) require('../scripts/lib/fleet-task.js').invalidateIdentity(payload.session_id); } catch { /* fail-open */ }
     // PM tracking-loss M2/C1: a compaction opens a new epoch, which voids every earlier read-back credential.
     if (source === 'compact') {
       try { require('../scripts/lib/pm-readback.js').bumpEpoch(payload.session_id); } catch { /* fail-open */ }

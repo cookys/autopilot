@@ -88,6 +88,7 @@ test('negative control: a mutant that serves the stale entry on a failed refresh
   const anchor = "        if (r.ok) writeEntry(file, { at: Date.now(), argv, status: r.status, stdout: r.stdout });\n";
   assert.ok(src.includes(anchor));
   const mutant = path.join(sb.root, 'mutant.js');
+  fs.copyFileSync(path.join(__dirname, 'lib', 'fleet-hub-breaker.js'), path.join(sb.root, 'fleet-hub-breaker.js'));
   fs.writeFileSync(mutant, src.replace(anchor, `${anchor}        if (!r.ok) { const old = readEntry(file); if (old) return { ok: true, stdout: old.stdout, stderr: '', status: old.status, fromCache: true, ageMs: Date.now() - old.at, why: '' }; }\n`));
   assert.ok(callIn(sb, {}, mutant).ok);
   expire(sb);

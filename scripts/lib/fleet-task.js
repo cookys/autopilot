@@ -24,6 +24,8 @@
  */
 
 const { spawnSync } = require('child_process');
+const breaker = require('./fleet-hub-breaker.js');
+const identityCache = require('./fleet-identity-cache.js');
 
 // FLEET_BIN, else ~/.local/bin/fleet when it exists (hook processes often lack it on PATH,
 // which made the ask-guard whoami fallback fail as seat_unresolved), else `fleet` on PATH.
@@ -37,19 +39,26 @@ function bin(env = process.env) {
   return 'fleet';
 }
 
-function run(args, timeoutMs = 15000) {
-  const r = spawnSync(bin(), args, {
+// Hub-down breaker: reads (opts.read) return {ok:false, hubDown:true, error:'hub_down'} without spawning while it is open.
+// Writes are never short-circuited (they report into it: a write timeout opens it, an answered write closes a probe).
+function run(args, timeoutMs = 15000, opts = {}) {
+  const b = bin();
+  const g = breaker.begin(process.env, b);
+  if (g.open && opts.read) return { ok: false, status: null, timedOut: false, hubDown: true, error: 'hub_down' };
+  const to = timeoutMs; // the probe uses the caller's own timeout: a slow but alive hub must be able to close the breaker
+  const r = spawnSync(b, args, {
     encoding: 'utf8',
-    timeout: timeoutMs,
+    timeout: to,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+  breaker.report(process.env, b, g, Boolean(r.error ? (r.error.code === 'ETIMEDOUT') : r.signal));
   if (r.error) {
     const timedOut = r.error.code === 'ETIMEDOUT';
     return {
       ok: false,
       status: null,
       timedOut,
-      error: timedOut ? `timed out after ${timeoutMs}ms` : r.error.message,
+      error: timedOut ? `timed out after ${to}ms` : r.error.message,
     };
   }
   if (r.signal) {
@@ -64,7 +73,7 @@ function run(args, timeoutMs = 15000) {
 
 function show(taskId, opts = {}) {
   const timeoutMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : 1500;
-  const r = run(['task', 'show', String(taskId), '--json'], timeoutMs);
+  const r = run(['task', 'show', String(taskId), '--json'], timeoutMs, { read: true });
   if (!r.ok) return r;
   let task;
   try {
@@ -103,6 +112,8 @@ const ADDR_RE = /^[^/\s]+\/[^/\s]+\/[^/\s]+$/;
 function whoamiSession(sid, { binPath = bin(), timeoutMs = 3000, env = process.env } = {}) {
   const s = String(sid || '').trim();
   if (!s) return { ok: false, reason: 'no_session', address: null };
+  const cached = identityCache.get(env, s, binPath);
+  if (cached) return { ok: true, reason: 'ok', address: cached, cached: true };
   const r = spawnSync(binPath, ['whoami', '--session', s], {
     encoding: 'utf8',
     timeout: timeoutMs,
@@ -117,6 +128,7 @@ function whoamiSession(sid, { binPath = bin(), timeoutMs = 3000, env = process.e
   }
   const first = (r.stdout || '').split('\n')[0].trim().replace(/@.*$/, '');
   if (ADDR_RE.test(first)) {
+    identityCache.put(env, s, binPath, first);
     return { ok: true, reason: 'ok', address: first };
   }
   return { ok: false, reason: 'unresolved', status: 0, address: null };
@@ -129,4 +141,10 @@ function ownerAddress() {
   return r.ok ? r.address : null;
 }
 
-module.exports = { show, progress, dispatchEnding, blocked, ownerAddress, whoamiSession, bin };
+// Drop a session's cached identity (SessionStart: the session may have been resumed on another seat).
+function invalidateIdentity(sid, { binPath = bin(), env = process.env } = {}) {
+  const s = String(sid || '').trim();
+  if (s) identityCache.invalidate(env, s, binPath);
+}
+
+module.exports = { invalidateIdentity, show, progress, dispatchEnding, blocked, ownerAddress, whoamiSession, bin };

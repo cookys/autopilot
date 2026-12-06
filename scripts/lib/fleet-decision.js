@@ -18,6 +18,9 @@
  */
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
+const fs = require('fs');
+const path = require('path');
+const { stateBase } = require('./fleet-hub-breaker.js');
 
 const bin = () => process.env.AUTOPILOT_FLEET_BIN || 'fleet';
 
@@ -32,7 +35,36 @@ function run(args, timeout) {
 //   'supported'    fleet printed its usage with a `fleet decision` line
 //   'probe_error'  everything else (timeout, other spawn error, no usage text at all)
 // The exit status of `--help` is not read: today's fleet prints its usage and exits 1.
+// Verdicts 'supported' / 'unsupported' are cached on disk for 10 min, keyed by the binary (path + mtime + size), so every
+// UserPromptSubmit does not pay the 5 s `--help` probe; 'probe_error' is never cached.
+const PROBE_TTL_MS = 10 * 60 * 1000;
+function probeCacheFile() {
+  try {
+    const b = bin();
+    let id = b;
+    try { const st = fs.statSync(b); id = `${b}:${st.mtimeMs}:${st.size}`; } catch { /* bare name on PATH */ }
+    const dir = path.join(stateBase(process.env), 'fleet-decision-probe');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    return path.join(dir, `${crypto.createHash('sha256').update(id).digest('hex').slice(0, 32)}.json`);
+  } catch { return null; }
+}
+
 function probe() {
+  const cf = process.env.AUTOPILOT_PROBE_CACHE === '0' ? null : probeCacheFile();
+  if (cf) {
+    try {
+      const e = JSON.parse(fs.readFileSync(cf, 'utf8'));
+      if ((e.state === 'supported' || e.state === 'unsupported') && Date.now() - e.at >= 0 && Date.now() - e.at <= PROBE_TTL_MS) return e.state;
+    } catch { /* absent */ }
+  }
+  const state = probeUncached();
+  if (cf && (state === 'supported' || state === 'unsupported')) {
+    try { fs.writeFileSync(cf, JSON.stringify({ at: Date.now(), state }), { mode: 0o600 }); } catch { /* best effort */ }
+  }
+  return state;
+}
+
+function probeUncached() {
   const r = run(['--help'], 5000);
   if (r.missing) return 'unsupported';
   if (r.error) return 'probe_error';

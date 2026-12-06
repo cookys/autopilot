@@ -108,7 +108,7 @@
 // (same-name rule), (b) suites that reach a changed file by STRONG edges only, at most 2 hops
 // (require/source; a weak name mention never counts), and (c) ALWAYS_RUN. Implies --jobs =
 // 2 unless --jobs or AUTOPILOT_TEST_JOBS is given. Each child is `nice -n 19` (AUTOPILOT_SUITE_NICE)
-// and `ionice -c 3` when ionice is on PATH, and `taskset -c <first N of Cpus_allowed_list>` when taskset is on PATH and the list parses (AUTOPILOT_SUITE_CPUS, default 4).
+// and `ionice -c 3` when ionice is on PATH, and `taskset -c <first N of Cpus_allowed_list>` on a hot host or when AUTOPILOT_SUITE_CPUS is set, taskset is on PATH and the list parses (default N 4).
 // A long (non --fast) --run exits 2 on a host listed in scripts/hot-hosts.txt (AUTOPILOT_HOT_HOSTS overrides; AUTOPILOT_ALLOW_LONG_SUITE=1 bypasses). A node --test child also gets --test-concurrency
 // (AUTOPILOT_SUITE_TEST_CONCURRENCY, default 1) so one suite does not fan out across every core,
 // and UV_THREADPOOL_SIZE is set to that same number when the caller left it unset.
@@ -1231,7 +1231,8 @@ function entryCommand(rel) {
   const front = [];
   if (onPath('nice')) front.push('nice', '-n', String(suiteNice()));
   if (onPath('ionice')) front.push('ionice', '-c', '3');
-  const cpuSet = onPath('taskset') ? suiteCpuSet() : null;
+  // pin only where a cap is wanted: a hot host, or an explicit AUTOPILOT_SUITE_CPUS; a big dev host keeps every core
+  const cpuSet = onPath('taskset') && (isHotHost() || process.env.AUTOPILOT_SUITE_CPUS) ? suiteCpuSet() : null;
   if (cpuSet) front.push('taskset', '-c', cpuSet);
   if (!front.length) return { cmd, argv };
   return { cmd: front[0], argv: front.slice(1).concat(cmd, argv) };

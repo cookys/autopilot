@@ -35,10 +35,14 @@ function makeRepo() {
 
 const run = (dir, env, ...extra) => spawnSync('node', [SEL, '--root', dir, '--run', '--files', 'hooks/tests/a.test.sh', ...extra], { encoding: 'utf8', env });
 
-test('suite child is wrapped in taskset -c 0-3 by default and AUTOPILOT_SUITE_CPUS overrides', { skip: !REAL_TASKSET && 'no taskset' }, () => {
+test('no taskset on a non-hot host by default; a hot host pins 4 CPUs, AUTOPILOT_SUITE_CPUS pins N anywhere', { skip: !REAL_TASKSET && 'no taskset' }, () => {
   const dir = makeRepo(); const sb = sandbox();
   try {
-    let r = run(dir, sb.env);
+    // a big dev host keeps every core: pinning there only slows the merge gate
+    let r = run(dir, { ...sb.env, AUTOPILOT_HOSTNAME: 'devbox', AUTOPILOT_HOT_HOSTS: 'aimax395' });
+    assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+    assert.ok(!fs.existsSync(sb.log), 'non-hot host must not taskset');
+    r = run(dir, { ...sb.env, AUTOPILOT_HOSTNAME: 'aimax395', AUTOPILOT_HOT_HOSTS: 'aimax395' }, '--fast');
     assert.strictEqual(r.status, 0, r.stdout + r.stderr);
     const first = fs.readFileSync(sb.log, 'utf8').trim().split('\n');
     assert.ok(first.every((l) => /^-c \d+(,\d+){0,3} /.test(l)), first.join('|'));
@@ -81,7 +85,7 @@ test('taskset binds the first N CPUs of an injected Cpus_allowed_list (not 0-3);
     // 0-3 excluded; only the first 4 of 8,10-12,20,22 may be used. taskset itself is stubbed out by exit 0 so the
     // fake CPUs need not exist.
     fs.writeFileSync(path.join(sb.home, 'bin', 'taskset'), `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(sb.log)}\nshift 2\nexec "$@"\n`, { mode: 0o755 });
-    const env = { ...sb.env, AUTOPILOT_CPUS_ALLOWED_FILE: allowedFile(sb, '8,10-12,20,22') };
+    const env = { ...sb.env, AUTOPILOT_SUITE_CPUS: '4', AUTOPILOT_CPUS_ALLOWED_FILE: allowedFile(sb, '8,10-12,20,22') };
     let r = run(dir, env);
     assert.strictEqual(r.status, 0, r.stdout + r.stderr);
     assert.ok(fs.readFileSync(sb.log, 'utf8').trim().split('\n').every((l) => l.startsWith('-c 8,10,11,12 ')), fs.readFileSync(sb.log, 'utf8'));
@@ -90,11 +94,11 @@ test('taskset binds the first N CPUs of an injected Cpus_allowed_list (not 0-3);
     assert.ok(fs.readFileSync(sb.log, 'utf8').trim().split('\n').every((l) => l.startsWith('-c 8,10 ')));
     fs.rmSync(sb.log);
     for (const bad of ['garbage', '3-1', '1,,2']) {
-      r = run(dir, { ...sb.env, AUTOPILOT_CPUS_ALLOWED_FILE: allowedFile(sb, bad) });
+      r = run(dir, { ...sb.env, AUTOPILOT_SUITE_CPUS: '4', AUTOPILOT_CPUS_ALLOWED_FILE: allowedFile(sb, bad) });
       assert.strictEqual(r.status, 0, r.stdout + r.stderr);
       assert.ok(!fs.existsSync(sb.log), `bad list ${bad} must not taskset`);
     }
-    r = run(dir, { ...sb.env, AUTOPILOT_CPUS_ALLOWED_FILE: path.join(sb.home, 'nope') });
+    r = run(dir, { ...sb.env, AUTOPILOT_SUITE_CPUS: '4', AUTOPILOT_CPUS_ALLOWED_FILE: path.join(sb.home, 'nope') });
     assert.strictEqual(r.status, 0, r.stdout + r.stderr);
     assert.ok(!fs.existsSync(sb.log), 'missing file must not taskset');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(sb.home, { recursive: true, force: true }); }

@@ -7,7 +7,7 @@ const crypto = require('crypto');
 
 const POLICY_VERSION = 2;
 const CAP = 5;
-const HANDOFF_REASONS = ['refutation_fails', 'prior_checks_unanswered', 'plan_growth_hard_stop'];
+const HANDOFF_REASONS = ['refutation_fails', 'prior_checks_unanswered', 'plan_growth_hard_stop', 'caller_generation_cap'];
 const OUTCOMES = ['converged', 'continue', 'diverging', 'cap'];
 
 const ACCEPTED_STATUSES = new Set(['fixed', 'not_fixed']);
@@ -313,7 +313,7 @@ function verifyConvergenceBlock(block) {
       digestUnchanged: block.digest_unchanged,
       newRejectedIds: block.new_rejected_ids,
       openHistoryPrev: (block.open_history || []).slice(0, Math.max(0, (block.generation || 1) - 1)),
-      handoffReason: block.handoff_reason === 'plan_growth_hard_stop' ? block.handoff_reason : null,
+      handoffReason: ['plan_growth_hard_stop', 'caller_generation_cap'].includes(block.handoff_reason) ? block.handoff_reason : null,
       pendingIds: block.pending_ids,
     });
   } catch (error) {

@@ -678,6 +678,13 @@ function validateModeB(flags) {
       console.error(`convergence block does not re-derive (rederive_mismatch): ${checkedConvergence.mismatches.join('; ')}`);
       process.exit(1);
     }
+    // A v2 artifact that claims READY (or the converged reason) must carry a block that re-derives to converged.
+    if (planArtifact.policy_version === 2
+        && (planArtifact.verdict === 'READY' || planArtifact.policy_reason === 'converged_no_open_blockers')
+        && checkedConvergence.derived.outcome !== 'converged') {
+      console.error(`rederive_mismatch: policy_version 2 artifact claims ${planArtifact.verdict} / ${planArtifact.policy_reason} but its convergence block re-derives to outcome '${checkedConvergence.derived.outcome}', not converged`);
+      process.exit(1);
+    }
     // The prior checks the block recomputes from must come from recorded evidence (answering seat, snapshot, raw answer),
     // not from the block's own say-so.
     if (block.generation >= 2 && Array.isArray(block.prior_blockers) && block.prior_blockers.length > 0 && block.prior_checks != null) {
@@ -836,13 +843,13 @@ function writePmFreezeReceipt(flags, planArtifact, computedPlanSha) {
     process.exit(1);
   }
   // Branch on the frozen policy version. Version 1 (historical, no policy_version): cap reasons or a passed repair
-  // recheck at generation >= 2. Version 2: the re-derived outcome, generation and reason must agree exactly.
+  // recheck at generation 2. Version 2: the re-derived outcome, generation and reason must agree exactly.
   const version = planArtifact.policy_version === undefined ? 1 : planArtifact.policy_version;
   let allowed = false;
   if (version === 1) {
     allowed = CAP_POLICY_REASONS.has(planArtifact.policy_reason)
       || (planArtifact.policy_reason === 'generation_cap_repair_recheck_passed'
-        && Number.isInteger(planArtifact.generation) && planArtifact.generation >= 2
+        && Number.isInteger(planArtifact.generation) && planArtifact.generation === 2
         && planArtifact.recheck && planArtifact.recheck.status === 'passed');
   } else if (version === 2 && Number.isInteger(planArtifact.generation) && planArtifact.convergence) {
     const rederived = loopConvergence.verifyConvergenceBlock(planArtifact.convergence);
@@ -850,6 +857,7 @@ function writePmFreezeReceipt(flags, planArtifact, computedPlanSha) {
       const outcome = rederived.derived.outcome;
       const handoff = rederived.derived.handoff_reason;
       if (outcome === 'diverging') allowed = planArtifact.policy_reason === 'diverging' && planArtifact.generation >= 3;
+      else if (outcome === 'cap' && handoff === 'caller_generation_cap') allowed = planArtifact.policy_reason === handoff || CAP_POLICY_REASONS.has(planArtifact.policy_reason);
       else if (outcome === 'cap' && handoff) allowed = planArtifact.policy_reason === handoff;
       else if (outcome === 'cap') {
         allowed = planArtifact.generation === loopConvergence.CAP && CAP_POLICY_REASONS.has(planArtifact.policy_reason);
@@ -857,7 +865,7 @@ function writePmFreezeReceipt(flags, planArtifact, computedPlanSha) {
     }
   }
   if (!allowed) {
-    console.error(`--pm-freeze is only allowed at the frozen policy version's own handoff (version ${version}; version 1: generation_cap_with_accepted_blockers / generation_cap_requires_depth_0_adjudication or a passed repair recheck at generation >= 2; version 2: generation ${loopConvergence.CAP} with re-derived outcome cap and a cap reason, outcome diverging at generation >= 3 with reason diverging, or a handoff_reason that the convergence block re-derives and the policy_reason repeats; got '${planArtifact.policy_reason}' at generation ${planArtifact.generation})`);
+    console.error(`--pm-freeze is only allowed at the frozen policy version's own handoff (version ${version}; version 1: generation_cap_with_accepted_blockers / generation_cap_requires_depth_0_adjudication or a passed repair recheck at generation 2; version 2: generation ${loopConvergence.CAP} with re-derived outcome cap and a cap reason, outcome diverging at generation >= 3 with reason diverging, or a handoff_reason that the convergence block re-derives and the policy_reason repeats; got '${planArtifact.policy_reason}' at generation ${planArtifact.generation})`);
     process.exit(1);
   }
   if (flags['receipt-out'] !== undefined) {

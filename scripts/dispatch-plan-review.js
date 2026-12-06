@@ -72,6 +72,7 @@ const {
 } = require('./lib/plan-review-findings');
 const repairRecheck = require('./lib/repair-recheck');
 const planConvergence = require('./lib/plan-convergence');
+const loopConvergence = require('./lib/loop-convergence');
 const { effortSeatTimeoutSeconds } = require('./lib/plan-review-timeout');
 const { createPanelManifest } = require('./lib/plan-review-panel');
 const { stageWrite } = require('./lib/stage-write');
@@ -2971,7 +2972,8 @@ function main() {
           state: state.convergence || null,
           priorCheckResults,
           priorCheckEvidence,
-          handoffReason: null,
+          // a caller ceiling below the hard cap is a handoff: the outcome becomes cap, never a continue that cannot freeze
+          handoffReason: opts.generation >= state.max_generations && state.max_generations < loopConvergence.CAP ? 'caller_generation_cap' : null,
         });
         convergenceBlock = derived.block;
         convergenceNext = derived.next;

@@ -187,6 +187,8 @@ function stopDecision({ generation, maxGenerations, base, outcome, allReady = fa
     return { ...out, verdict: 'CONDITIONAL', terminal: true, reason: 'diverging', repairAuthorized: false };
   }
   if (outcome === 'cap' || generation >= maxGenerations) {
+    // a caller ceiling keeps the legacy cap reasons (accepted blockers -> STOP, candidates -> depth-0 adjudication)
+    if (handoffReason === 'caller_generation_cap' && base.terminal && base.verdict !== 'READY' && CAP_REASONS.has(base.reason)) return out;
     if (handoffReason) {
       return { ...out, verdict: 'CONDITIONAL', terminal: true, reason: handoffReason, repairAuthorized: false };
     }

@@ -134,6 +134,48 @@ SHA="$(sha256sum "$TEST_TMP/nc9e.plan.md" | cut -d' ' -f1)"
 OUT="$(check_case nc9e --pm-freeze "$PM_ID:$SHA")"; RC=$?
 assert_exit_code "$RC" "1" "NC9 a cap reason at g3 (derived diverging) is refused for v2"
 
+# --- review fix-ups M1/M2/M3 -------------------------------------------------------------------------------------
+# M1: a v2 artifact that claims READY must carry a block that re-derives to converged (negative control: g3 diverging block + READY).
+patch_artifact() { timeout 30 node -e 'const fs=require("fs");const f=process.argv[1];const a=JSON.parse(fs.readFileSync(f));new Function("a",process.argv[2])(a);fs.writeFileSync(f,JSON.stringify(a));' "$TEST_TMP/$1.artifact.json" "$2"; }
+build_case m1a '' diverging
+patch_artifact m1a 'a.verdict="READY"; a.policy_reason="converged_no_open_blockers";'
+OUT="$(check_case m1a)"; RC=$?
+assert_exit_code "$RC" "1" "M1 v2 READY with a diverging convergence block is refused ($OUT)"
+assert_contains "$OUT" "not converged" "M1 names the non-converged outcome"
+build_case m1b '' diverging
+patch_artifact m1b 'a.verdict="READY";'
+OUT="$(check_case m1b)"; RC=$?
+assert_exit_code "$RC" "1" "M1 v2 verdict READY alone (any policy_reason) is refused"
+build_case m1c '' diverging
+patch_artifact m1c 'a.verdict="CONDITIONAL";'
+OUT="$(check_case m1c)"; RC=$?
+assert_exit_code "$RC" "0" "M1 control: a non-READY v2 artifact with the same block still passes ($OUT)"
+
+# M2: the v1 repair-recheck freeze is only valid at generation 2 exactly.
+build_case m2a '' generation_cap_repair_recheck_passed
+patch_artifact m2a 'delete a.policy_version; delete a.convergence; a.recheck={status:"passed"};'
+SHA="$(sha256sum "$TEST_TMP/m2a.plan.md" | cut -d' ' -f1)"
+OUT="$(check_case m2a --pm-freeze "$PM_ID:$SHA")"; RC=$?
+assert_exit_code "$RC" "1" "M2 v1 recheck-passed freeze at generation 3 is refused ($OUT)"
+assert_contains "$OUT" "only allowed at the frozen policy version" "M2 names the policy refusal"
+build_case m2b '' generation_cap_repair_recheck_passed
+patch_artifact m2b 'delete a.policy_version; delete a.convergence; a.recheck={status:"passed"}; a.generation=2;'
+sed -i 's/"generation":3/"generation":2/' "$TEST_TMP/m2b.disp.json"
+SHA="$(sha256sum "$TEST_TMP/m2b.plan.md" | cut -d' ' -f1)"
+OUT="$(check_case m2b --pm-freeze "$PM_ID:$SHA")"; RC=$?
+assert_exit_code "$RC" "0" "M2 control: the same freeze at generation 2 passes ($OUT)"
+
+# M3: a caller ceiling below the hard cap is a handoff (cap), never a continue that cannot freeze.
+OUT="$(probe "(() => { $PRE
+  const prior=[{id:'b1',locus_key:L1,kind:'accepted',status:'open'}];
+  const input={generation:2,findings:[],priorBlockers:prior,changedLocusKeys:[L1],priorCheckResults:[{id:'b1',status:'not_fixed'}],digestUnchanged:false,newRejectedIds:[],openHistoryPrev:[1]};
+  const plain=lc.deriveGeneration({...input,handoffReason:null});
+  const d=lc.deriveGeneration({...input,handoffReason:'caller_generation_cap'});
+  const block={generation:2,prior_blockers:prior,findings:[],changed_loci:[L1],prior_checks:input.priorCheckResults,digest_unchanged:false,new_rejected_ids:[],open_history:d.open_history,open:d.open,handoff_reason:d.handoff_reason,outcome:d.outcome};
+  return [plain.outcome,d.outcome,d.handoff_reason,lc.verifyConvergenceBlock(block).ok];
+})()")"
+assert_eq "$OUT" '["continue","cap","caller_generation_cap",true]' "M3 caller_generation_cap turns continue into a re-derivable cap handoff"
+
 # --- NC4 ---------------------------------------------------------------------------------------------------------
 OUT="$(probe "[rr.GENERATION_CAP, rr.generationCapFor(1), rr.generationCapFor(undefined), rr.generationCapFor(2), lc.computeOutcome({generation:5,openHistory:[3,2,2,1,0]}), lc.computeOutcome({generation:5,openHistory:[3,2,2,1,1]})]")"
 assert_eq "$OUT" '[5,2,2,5,"converged","cap"]' "NC4 cap 5, version 1 keeps 2, g5 converged/cap"

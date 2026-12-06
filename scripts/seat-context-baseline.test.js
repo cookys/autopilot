@@ -90,6 +90,10 @@ c = cmp({}, { io: 900 }); // -10%: not down 30%
 assert.strictEqual(c.status, 3); assert.match(c.stdout, /not down >=30%/);
 c = cmp({}, { io: 700 }); // exactly -30%
 assert.strictEqual(c.status, 0);
+c = cmp({ n: 20, done: 19 }, { n: 20, done: 18, io: 600 }); // completion exactly -5pp (float: -4.999999999999993)
+assert.strictEqual(c.status, 3); assert.match(c.stdout, /completion down/);
+c = cmp({ cache: 0.7 }, { cache: 0.55, io: 600 }); // cache exactly -15pp (float: -14.999999999999991)
+assert.strictEqual(c.status, 3); assert.match(c.stdout, /cache hit down/);
 c = cmp({}, { n: 19, io: 1200 }); // would STOP but N<20
 assert.strictEqual(c.status, 4); assert.strictEqual(verdict(c), 'INSUFFICIENT_N');
 c = cmp({ n: 5 }, good);

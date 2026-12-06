@@ -5,27 +5,6 @@
 . "$(dirname "$0")/lib/hetero-review-loop-prelude.sh"
 # ─── finalize & opt-out ───
 
-# Section setup: helper to write topology for hands-brief test
-# The rung's runner must be a real implementer runner. finalize resolves
-# hetero_review_resolved_from through resolve-review-loop.sh, and the scratch repo has no
-# config, so the shipped template (`implementer_ladder: auto`) expands THIS topology; the
-# resolver refuses an auto-expanded rung with an unknown runner by design (43d91832: "a
-# stale topology file must not smuggle a bad runner past the resolver"). The former
-# "custom-runner" made every finalize below exit 2 before writing a receipt. The engine
-# name stays custom so the brief line still proves it came from the topology.
-TOPOLOGY_FILE="$TEST_TMP/topology.json"
-cat << 'TOPO_EOF' > "$TOPOLOGY_FILE"
-{
-  "implementer_ladder": [
-    {
-      "engine": "custom-engine",
-      "runner": "opencode",
-      "effort": "max"
-    }
-  ]
-}
-TOPO_EOF
-export AUTOPILOT_TOPOLOGY_FILE="$TOPOLOGY_FILE"
 
 # Case 1 (finalize): three seats' combined findings all disposed refuted -> exits 0, verdict: SHIP-AS-IS, no hands-brief.md written
 mkdir -p "$LEDGER/review-p_fin1/g1"

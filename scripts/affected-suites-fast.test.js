@@ -120,7 +120,7 @@ test('--fast defers a suite over the per-suite cap and a serial suite with no du
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('--fast defers a suite headed `# fast-gate: full-only` that has no duration; a suite without the header still runs (negative control)', () => {
+test('--fast defers a suite headed `# fast-gate: full-only` (no duration or a short one); an unmarked suite still runs (negative control)', () => {
   const dir = makeRepo({
     ...GRAPH,
     'hooks/tests/a.test.sh': '#!/usr/bin/env bash\n# fast-gate: full-only (heavy part)\nsource scripts/lib/x.sh\n',
@@ -129,8 +129,29 @@ test('--fast defers a suite headed `# fast-gate: full-only` that has no duration
     const tsv = path.join(dir, 'durs.tsv');
     fs.writeFileSync(tsv, '');
     const fast = runSel(dir, ['--files', 'scripts/lib/x.sh', '--fast', '--jobs', '2'], { AUTOPILOT_TEST_DURATIONS_FILE: tsv });
+    assert.strictEqual(fast.status, 0, fast.stderr);
     assert.match(fast.stdout, /deferred-to-post-merge: hooks\/tests\/a\.test\.sh \?s/);
     assert.doesNotMatch(fast.stdout, /deferred-to-post-merge: hooks\/tests\/d\.test\.sh/);
+    assert.match(fast.stdout, /^hooks\/tests\/c\.test\.sh$/m);
+    // marked suite with a short recorded duration is still deferred, duration kept in the report
+    fs.writeFileSync(tsv, 'hooks/tests/a.test.sh\t2\n');
+    const short = runSel(dir, ['--files', 'scripts/lib/x.sh', '--fast', '--jobs', '2'], { AUTOPILOT_TEST_DURATIONS_FILE: tsv });
+    assert.match(short.stdout, /deferred-to-post-merge: hooks\/tests\/a\.test\.sh 2s/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('--fast reads the full-only marker from the head tree, not the working checkout', () => {
+  const dir = makeRepo({ ...GRAPH });
+  try {
+    const git = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: dir, env: gitEnv(dir), encoding: 'utf8' });
+    fs.writeFileSync(path.join(dir, 'scripts/lib/x.sh'), ': changed\n');
+    assert.strictEqual(git('commit', '-qam', 'change x').status, 0);
+    // uncommitted marker must not defer a suite whose committed revision is unmarked
+    fs.writeFileSync(path.join(dir, 'hooks/tests/a.test.sh'), '#!/usr/bin/env bash\n# fast-gate: full-only\nsource scripts/lib/x.sh\n');
+    const fast = runSel(dir, ['--base', 'HEAD~1', '--fast', '--jobs', '2']);
+    assert.strictEqual(fast.status, 0, fast.stderr);
+    assert.doesNotMatch(fast.stdout, /deferred-to-post-merge: hooks\/tests\/a\.test\.sh/);
+    assert.match(fast.stdout, /^hooks\/tests\/a\.test\.sh$/m);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 

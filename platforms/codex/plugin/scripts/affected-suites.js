@@ -943,17 +943,16 @@ function fastPick(changed, headTree) {
 }
 
 // A suite whose first 40 lines carry `# fast-gate: full-only` is a heavy part that runs only in post-merge-suite:
-// --fast defers it when no duration is recorded yet (a recorded duration above the cap defers it anyway).
-function fullOnlyHeader(root, rel) {
-  try {
-    return /^(?:#|\/\/) fast-gate: full-only\b/m.test(fs.readFileSync(path.join(root, rel), 'utf8').split('\n', 40).join('\n'));
-  } catch { return false; }
+// --fast always defers it, read from the same head tree as the selection (recorded duration is kept in the report).
+function fullOnlyHeader(tree, rel) {
+  const text = tree.read(rel);
+  return text != null && /^(?:#|\/\/) fast-gate: full-only\b/m.test(text.split('\n', 40).join('\n'));
 }
 
 // Drop suites over the per-suite cap, serial suites with no recorded duration, then the slowest
 // remaining until sum(pool)/jobs + serial tail fits the budget. Missing duration counts as 0 in
 // the estimate (only a serial suite with no record is dropped up front).
-function applyFastDeferral(root, suites, jobs, maxSuite, budget) {
+function applyFastDeferral(root, tree, suites, jobs, maxSuite, budget) {
   const serial = loadSerialSuites(root);
   const hist = durationsApply(root) ? readDurations(durationsFile()) : new Map();
   const deferred = [];
@@ -961,8 +960,8 @@ function applyFastDeferral(root, suites, jobs, maxSuite, budget) {
   for (const s of suites) {
     const has = hist.has(s);
     const secs = has ? hist.get(s) : null;
-    if (has && secs > maxSuite) { deferred.push({ path: s, secs }); continue; }
-    if (!has && (serial.has(s) || fullOnlyHeader(root, s))) { deferred.push({ path: s, secs: null }); continue; }
+    if (fullOnlyHeader(tree, s) || (has && secs > maxSuite)) { deferred.push({ path: s, secs }); continue; }
+    if (!has && serial.has(s)) { deferred.push({ path: s, secs: null }); continue; }
     keep.push(s);
   }
   const dur = (s) => (hist.has(s) ? hist.get(s) : 0);
@@ -2183,7 +2182,7 @@ async function main(argv) {
       if (!tree) tree = gitTree(root, doc.head);
       if (!changed) changed = doc.changed;
       const picked = fastPick(changed, tree);
-      const deferred = applyFastDeferral(root, picked.suites, a.jobs, a.fastMax == null ? 10 : a.fastMax, a.fastBudget == null ? 300 : a.fastBudget);
+      const deferred = applyFastDeferral(root, tree, picked.suites, a.jobs, a.fastMax == null ? 10 : a.fastMax, a.fastBudget == null ? 300 : a.fastBudget);
       fastPlan = { ...deferred, total: picked.total, fullCount: picked.fullCount };
       const alwaysSet = new Set(picked.alwaysRun);
       doc.mode = 'selective';

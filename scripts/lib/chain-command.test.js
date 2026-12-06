@@ -73,10 +73,10 @@ test('M0: a stop-aggregator registration parses to its ordered members and is ta
 });
 
 test('unwraps fleet hook commands', () => {
-  assert.equal(unwrapHookCommand('${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh guard'), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/guard.js');
-  assert.equal(unwrapHookCommand('"/opt/plugin/hooks/fleet-hook-run.sh" guard-1 a "b c"'), 'node "/opt/plugin/hooks/guard-1.js" a "b c"');
-  assert.equal(unwrapHookCommand('hooks/fleet-hook-run.sh foo_bar'), 'node hooks/foo_bar.js');
-  assert.equal(unwrapHookCommand('echo x/hooks/fleet-hook-run.sh foo'), 'echo x/hooks/fleet-hook-run.sh foo');
-  assert.equal(unwrapHookCommand('hooks/fleet-hook-run.sh invalid.name'), 'hooks/fleet-hook-run.sh invalid.name');
+  assert.equal(unwrapHookCommand('sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh guard'), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/guard.js');
+  assert.equal(unwrapHookCommand('sh "/opt/plugin/hooks/fleet-hook-run.sh" guard-1 a "b c"'), 'node "/opt/plugin/hooks/guard-1.js" a "b c"');
+  assert.equal(unwrapHookCommand('sh hooks/fleet-hook-run.sh foo_bar'), 'node hooks/foo_bar.js');
+  assert.equal(unwrapHookCommand('echo sh x/hooks/fleet-hook-run.sh foo'), 'echo sh x/hooks/fleet-hook-run.sh foo');
+  assert.equal(unwrapHookCommand('sh hooks/fleet-hook-run.sh invalid.name'), 'sh hooks/fleet-hook-run.sh invalid.name');
   assert.equal(unwrapHookCommand(null), '');
 });

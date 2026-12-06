@@ -45,15 +45,23 @@ if ! cat >"$tmp/in"; then
   exit 2
 fi
 
+# hookq gets 1s per daemon read and 2.5s in all, so a hung daemon or a crash (status other than 0 or 2: signal, panic,
+# timeout 124) still leaves time for the fleet-hook / node path below inside the 5s hook limit, instead of failing open.
 if [ "${AUTOPILOT_HOOKQ:-}" != 0 ] && [ -f "$hookq" ] && [ -x "$hookq" ]; then
-  "$hookq" "$@" <"$tmp/in" >"$tmp/qout" 2>"$tmp/qerr"
-  qstatus=$?
-  cat "$tmp/qout"
-  case $(tail -n 1 "$tmp/qerr") in
-    "fleet-hook-ok v1 $name "*) sed '$d' "$tmp/qerr" >&2 ;;
-    *) cat "$tmp/qerr" >&2 ;;
+  {
+    FLEET_HOOKQ_TIMEOUT_MS=${FLEET_HOOKQ_TIMEOUT_MS:-1000} timeout -k 1 2.5 "$hookq" "$@" <"$tmp/in" >"$tmp/qout" 2>"$tmp/qerr"
+    qstatus=$?
+  } 2>/dev/null
+  case $qstatus in
+    0|2)
+      cat "$tmp/qout"
+      case $(tail -n 1 "$tmp/qerr") in
+        "fleet-hook-ok v1 $name "*) sed '$d' "$tmp/qerr" >&2 ;;
+        *) cat "$tmp/qerr" >&2 ;;
+      esac
+      exit "$qstatus"
+      ;;
   esac
-  exit "$qstatus"
 fi
 
 # The group redirect swallows the shell's own "Segmentation fault"/"Killed" report; binary stderr goes to $tmp/err.

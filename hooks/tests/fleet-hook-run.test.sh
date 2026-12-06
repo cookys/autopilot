@@ -368,6 +368,32 @@ if [ "$status" -eq 0 ] && [ ! -e "$TEST_TMP/hookq.calls" ] && [ ! -e "$TEST_TMP/
 else
   no "hookq: FLEET_HOOK_OFF=1 runs node only"
 fi
+# Review 01M94WNXCK: a crashed hookq (signal 137) and a hung one must fall back to fleet-hook, not fail open.
+rm -f "$TEST_TMP"/hookq.calls "$TEST_TMP"/hookq.node-ran "$TEST_TMP/fake.args"
+HQ_MARKER=0 HQ_STATUS=137 FAKE_STATUS=2 FAKE_DECISION=block CLAUDE_PLUGIN_ROOT="$TEST_TMP/hq-plugin" sh "$WRAP" hqhook <"$TEST_TMP/hq.stdin" \
+  >"$TEST_TMP/hq.out" 2>"$TEST_TMP/hq.err"
+status=$?
+if [ "$status" -eq 2 ] && [ -f "$TEST_TMP/fake.args" ] && cmp -s "$TEST_TMP/hq.stdin" "$TEST_TMP/fake.stdin" &&
+   [ "$(cat "$TEST_TMP/hq.out")" = from-fake-out ]; then
+  ok "hookq: a crashed hookq (137) falls back to fleet-hook and still blocks"
+else
+  no "hookq: a crashed hookq (137) falls back to fleet-hook and still blocks"
+fi
+
+printf '#!/bin/sh\ncat >/dev/null\nsleep 30\n' >"$TEST_TMP/hookq-hang"
+chmod +x "$TEST_TMP/hookq-hang"
+rm -f "$TEST_TMP/fake.args"
+t0=$(date +%s)
+FLEET_HOOKQ_BIN="$TEST_TMP/hookq-hang" FAKE_STATUS=2 FAKE_DECISION=block CLAUDE_PLUGIN_ROOT="$TEST_TMP/hq-plugin" sh "$WRAP" hqhook <"$TEST_TMP/hq.stdin" \
+  >"$TEST_TMP/hq.out" 2>"$TEST_TMP/hq.err"
+status=$?
+t1=$(date +%s)
+if [ "$status" -eq 2 ] && [ -f "$TEST_TMP/fake.args" ] && [ $((t1 - t0)) -lt 5 ]; then
+  ok "hookq: a hung hookq is cut at 2.5s and the fleet-hook path decides inside the 5s hook limit"
+else
+  no "hookq: a hung hookq is cut at 2.5s and the fleet-hook path decides inside the 5s hook limit (status=$status, $((t1 - t0))s)"
+fi
+
 export FLEET_HOOKQ_BIN="$TEST_TMP/no-such-hookq" FLEET_HOOK_BIN="$TEST_TMP/no-such-bin"
 
 sed 's|^  exec node "${CLAUDE_PLUGIN_ROOT}/hooks/$name.js" "$@"$|  node "${CLAUDE_PLUGIN_ROOT}/hooks/$name.js" "$@"; exit 0|' \

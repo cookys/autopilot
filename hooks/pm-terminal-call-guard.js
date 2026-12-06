@@ -453,8 +453,9 @@ function readbackDiversion(command, seen = new Set()) {
 }
 
 // M2/C1: a literal-id terminal call needs a same-epoch read-back credential whose version still matches the live task.
-// Shared 3.5s show. The action gate and the read-back check must use the same cap so a slow
-// show is 狀態未知 before the hook's 5s limit, and a second show is not issued for an id already marked unknown.
+// Shared per-show cap (SHOW_CAP_MS). The action gate and the read-back check use the same cap so a slow
+// show is 狀態未知 inside the decision budget, and a second show is not issued for an id already marked unknown.
+// 01M94P0FM2 (PM 01M94W47RR): hub show latency is 3s+ (cross-courier slower), so the cap is 10s, not 3.5s.
 function showForGuard(id, deps) {
   if (!deps._shown) deps._shown = new Map();
   if (deps._shown.has(id)) return deps._shown.get(id);
@@ -466,8 +467,8 @@ function showForGuard(id, deps) {
     return shown;
   }
   let shown;
-  // 3500 is the per-show cap. `left` is the shared decision budget, so a second hang cannot start another 3500ms.
-  try { shown = (deps.showTask || readback.showTask)(id, { timeout: Math.min(3500, left) }); }
+  // SHOW_CAP_MS is the per-show cap. `left` is the shared decision budget, so a second hang cannot start another full cap.
+  try { shown = (deps.showTask || readback.showTask)(id, { timeout: Math.min(SHOW_CAP_MS, left) }); }
   catch (e) {
     const code = (e && e.code) || 'ETIMEDOUT';
     shown = { ok: false, status: null, error: code, why: `${code}: ${e && e.message || e}` };
@@ -520,10 +521,12 @@ function readbackEnabled(env) {
 // or `task <id> not found`) keeps the old result: cancel refuses 不存在, accept fails open.
 // Unknown (exit 3 or 4, timeout, unparseable output, generic "source not found", or a standalone
 // archive hint) blocks with 狀態未知. The archive hint alone does not prove the task is gone.
-// The hook has a 5s cap: all show/list calls of one decision share this budget (each gets what is left, min 300ms).
-const CHECK_BUDGET_MS = 4200;
+// All show/list calls of one decision share CHECK_BUDGET_MS (each gets what is left, min 300ms); one show is at most SHOW_CAP_MS.
+// The PreToolUse chain entry has no timeout of its own (the harness default applies), so 20s is the slowest terminal call.
+const CHECK_BUDGET_MS = 20000;
+const SHOW_CAP_MS = 10000;
 let checkDeadline = 0;
-const LIST_RESERVE_MS = 1500;
+const LIST_RESERVE_MS = SHOW_CAP_MS;
 const slice = () => Math.max(300, checkDeadline - Date.now());
 const MERGE_INTO = /(?:併入|[Mm]erge into)[ \t:：]*([0-9A-HJKMNP-TV-Z]{26})(?![0-9A-Za-z])/g;
 // Real fleet absence: "no task '<id>' in this courier's table or at the hub".

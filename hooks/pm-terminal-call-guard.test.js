@@ -402,7 +402,7 @@ test('show-failure mutant allows a credential when fleet task show fails', () =>
   } finally { fs.rmSync(file, { force: true }); fs.rmSync(both, { force: true }); }
 });
 
-test('the guard show times out at 3.5s and then refuses; a 20s timeout would accept the same slow show', () => {
+test('01M94P0FM2: a 4s show (hub latency) passes; the old 3.5s cap refuses the same show', () => {
   const readback = require('../scripts/lib/pm-readback.js');
   const live = fs.mkdtempSync(path.join('/dev/shm', 'ptcg-live-'));
   const sid = 'show-slow';
@@ -412,12 +412,27 @@ test('the guard show times out at 3.5s and then refuses; a 20s timeout would acc
   const bin = fleetBin(dir, { sleepS: 4, task });
   const env = rbOn({ AUTOPILOT_LIVE_DIR: live, PATH: `${bin}:${process.env.PATH}`, FLEET_TASK_JSON: path.join(dir, 'task.json') });
   const input = { session_id: sid, tool_name: 'Bash', tool_input: { command: `fleet task accept ${A}` } };
-  const file = mutant('showtimeout', 'Math.min(3500, left)', 'Math.min(20000, left)');
+  const file = mutant('showtimeout', 'Math.min(SHOW_CAP_MS, left)', 'Math.min(3500, left)');
   try {
-    const real = run(input, { env, timeout: 8000 });
-    assert.ok(denied(real), real.stderr);
-    const slow = run(input, { env, hook: file, timeout: 12000 });
-    assert.ok(passed(slow), slow.stderr);
+    const real = run(input, { env, timeout: 15000 });
+    assert.ok(passed(real), real.stderr);
+    const old = run(input, { env, hook: file, timeout: 15000 });
+    assert.ok(denied(old), old.stderr);
+  } finally { fs.rmSync(file, { force: true }); }
+});
+
+test('01M94P0FM2: two 3s shows (accept + cross-courier follow-up) both fit; the old 4.2s budget refuses', () => {
+  const t = show({ task_id: A, result: '建議後續\n後續: task:' + X });
+  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: { slow: 3 }, [X]: { slow: 3 }, tasks: [] }) };
+  fs.writeFileSync(path.join(env.FAKE_FLEET_DIR, A + '.json'), JSON.stringify(t));
+  fs.writeFileSync(path.join(env.FAKE_FLEET_DIR, X + '.json'), JSON.stringify(show({ task_id: X, parent_task_id: A })));
+  const r = bash(`fleet task accept ${A}`, { env, timeout: 25000 });
+  assert.equal(r.status, 0, r.stderr);
+  const file = mutant('budget42', 'const CHECK_BUDGET_MS = 20000;', 'const CHECK_BUDGET_MS = 4200;');
+  try {
+    const old = bash(`fleet task accept ${A}`, { env, hook: file, timeout: 25000 });
+    assert.ok(denied(old), old.stderr);
+    assert.match(old.stderr, /狀態未知|ETIMEDOUT/);
   } finally { fs.rmSync(file, { force: true }); }
 });
 
@@ -709,8 +724,8 @@ test('sample 3: a successor disposition plus a 併入 id verifies the 併入 id 
 
 test('sample 3: a slow show is an unknown read and blocks', () => {
   const log = path.join(TMP, 'audit-slow.jsonl');
-  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', AUTOPILOT_HOOK_LOG: log, ...fakeDir({ [X]: { slow: 5 } }) };
-  const r = bash(cancelCmd(`併入 ${X}\n殘餘: successor:${X}`), { env, timeout: 9000 });
+  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', AUTOPILOT_HOOK_LOG: log, ...fakeDir({ [X]: { slow: 11 } }) };
+  const r = bash(cancelCmd(`併入 ${X}\n殘餘: successor:${X}`), { env, timeout: 25000 });
   assert.ok(denied(r), r.stderr);
   assert.match(r.stderr, /狀態未知/);
 });
@@ -868,7 +883,7 @@ test('B2 mutant: ignoring accept:false blocks the send-back', () => {
   } finally { fs.rmSync(file, { force: true }); }
 });
 
-test('worst accept path stays inside the 5s hook cap', () => {
+test('two 2s shows of an accept path finish well inside the budget', () => {
   const t = show({ task_id: A, result: '建議後續\n後續: task:' + X });
   const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: { slow: 2 }, [X]: { slow: 2 }, tasks: [] }) };
   fs.writeFileSync(path.join(env.FAKE_FLEET_DIR, A + '.json'), JSON.stringify(t));

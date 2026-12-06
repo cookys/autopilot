@@ -229,3 +229,41 @@ test('R3-4 attribute names are looked up whole, not inside another value', () =>
   const { json } = run([user(0, tag)]);
   assert.equal(json.p0_first_ack_seconds.seen, 1);
 });
+
+test('R4-1 only in-window denials qualify a resend', () => {
+  const task = `Fleet-Task: ${T1}`;
+  const json = runFiles({ 's.jsonl': [
+    asst(-84100, [use('d1', 'Agent', { prompt: task })]), user(-84000, [res('d1', true)]),
+    asst(-82000, [use('d2', 'Agent', { prompt: task })]), user(-81990, [res('d2', false)]),
+    asst(-1000, [use('d3', 'Agent', { prompt: task })]), user(-990, [res('d3', true)]),
+  ] }, ['--days', '1']);
+  assert.deepEqual([retr(json).n, retr(json).max], [1, 0]);
+});
+
+test('R4-3 a ULID with a hyphen suffix in a P0 body is not that ULID', () => {
+  const { json } = run([
+    user(0, chan('MSG-H', 'urgent', 'dispatch', `P0 Fleet-Task: ${T1}-old`)),
+    asst(5, [use('u1', 'mcp__fleet__task_progress', { task_id: T1 })]),
+  ]);
+  assert.equal(json.p0_first_ack_seconds.status, '未量到');
+});
+
+test('R4-4 the same tool_use id in two transcripts keeps its own result', () => {
+  const json = runFiles({
+    'a.jsonl': [asst(0, [use('x1', 'Agent', { prompt: `Fleet-Task: ${T1}` })]), user(1, [res('x1', true)])],
+    'b.jsonl': [asst(10, [use('x1', 'Bash', { command: 'true' })]), user(400, [res('x1', false)])],
+  });
+  assert.equal(retr(json).n, 1);
+  assert.equal(json.longest_foreground_wait.top[0].seconds, 390);
+});
+
+test('R4-2 a send older than the lookback still resolves its in-window error', () => {
+  const task = `Fleet-Task: ${T1}`;
+  const json = runFiles({ 's.jsonl': [
+    asst(-86400 * 3, [use('d1', 'Agent', { prompt: task }), use('b1', 'Bash', { command: 'x' })]),
+    user(-1000, [res('d1', true), res('b1', false)]),
+    asst(-990, [use('d2', 'Agent', { prompt: task })]), user(-980, [res('d2', false)]),
+  ] }, ['--days', '1']);
+  assert.deepEqual([retr(json).n, retr(json).max], [1, 1]);
+  assert.equal(json.longest_foreground_wait.top[0].tool, 'Agent');
+});

@@ -36,8 +36,15 @@ function loadEvents(dir, sinceMs, nowMs = Date.now()) {
       let j;
       try { j = JSON.parse(line); } catch { continue; }
       const t = Date.parse(j.timestamp);
-      if (!Number.isFinite(t) || t < sinceMs - DAY || t > nowMs) continue;
-      events.push({ t, idx: idx++, file: f, inWindow: t >= sinceMs, type: j.type, content: j.message && j.message.content });
+      if (!Number.isFinite(t) || t > nowMs) continue;
+      let content = j.message && j.message.content;
+      if (t < sinceMs - DAY) {
+        // older than the lookback: keep only send tool_use metadata, so an in-window error result still resolves
+        if (j.type !== 'assistant' || !Array.isArray(content)) continue;
+        content = content.filter((b) => b && b.type === 'tool_use' && SEND_TOOLS.has(b.name));
+        if (!content.length) continue;
+      }
+      events.push({ t, idx: idx++, file: f, inWindow: t >= sinceMs, type: j.type, content });
     }
   }
   return events.sort((a, b) => a.t - b.t || a.idx - b.idx);
@@ -66,7 +73,9 @@ function pctl(sorted, p) {
 
 function measure(events) {
   const uses = []; // {id,name,t,input}
-  const results = new Map(); // tool_use_id -> {t,isError}
+  const results = new Map(); // file + tool_use_id -> {t,isError}
+  const rkey = (f, id) => f + "\u0000" + id;
+  const resOf = (u) => results.get(rkey(u.file, u.id));
   const p0s = [];
   for (const e of events) {
     for (const b of blocks(e.content)) {
@@ -83,7 +92,7 @@ function measure(events) {
           const dispatchP0 = at.get('kind') === 'dispatch' && body.includes('P0');
           const id = at.get('message_id') ?? null;
           if (!(urgentP0 || dispatchP0)) continue;
-          const tasks = new Set(body.match(new RegExp(`\\b${TASK_ID}\\b`, 'g')) || []);
+          const tasks = new Set([...body.matchAll(new RegExp(`(?<![0-9A-Za-z_-])(${TASK_ID})(?![0-9A-Za-z_-])`, 'g'))].map((x) => x[1]));
           const tid = at.get('task_id');
           if (tid) tasks.add(tid);
           p0s.push({ id, t: e.t, idx: e.idx, file: e.file, tasks });
@@ -91,7 +100,7 @@ function measure(events) {
       } else if (e.type === 'assistant' && b.type === 'tool_use') {
         uses.push({ id: b.id, name: b.name, t: e.t, idx: e.idx, file: e.file, inWindow: e.inWindow, input: b.input || {} });
       } else if (e.type === 'user' && b.type === 'tool_result') {
-        results.set(b.tool_use_id, { t: e.t, idx: e.idx, file: e.file, inWindow: e.inWindow, isError: b.is_error === true });
+        results.set(rkey(e.file, b.tool_use_id), { t: e.t, idx: e.idx, file: e.file, inWindow: e.inWindow, isError: b.is_error === true });
       }
     }
   }
@@ -99,7 +108,7 @@ function measure(events) {
   // 1. P0 first-ack, bound to the same message id / ticket id
   const lat = [];
   for (const p of p0s) {
-    const ack = uses.find((u) => before(p, u) && !(results.get(u.id) && results.get(u.id).isError) && (
+    const ack = uses.find((u) => before(p, u) && !(resOf(u) && resOf(u).isError) && (
       (u.name === 'mcp__fleet__reply' && p.id && u.input.message_id === p.id) ||
       (u.name === 'mcp__fleet__task_result' && p.id && u.input.message_id === p.id) ||
       ((u.name === 'mcp__fleet__task_progress' || u.name === 'mcp__fleet__task_result') && p.tasks.has(u.input.task_id))));
@@ -120,17 +129,18 @@ function measure(events) {
     if (u.name === 'mcp__fleet__dispatch' && new RegExp(`^${TASK_ID}$`).test(u.input.task_id || '')) return u.input.task_id;
     return null;
   };
-  const sends = uses.filter((u) => SEND_TOOLS.has(u.name)).map((u) => ({ ...u, ticket: ticketOf(u), res: results.get(u.id) }));
+  const sends = uses.filter((u) => SEND_TOOLS.has(u.name)).map((u) => ({ ...u, ticket: ticketOf(u), res: resOf(u) }));
   let unattributed = 0;
   const counts = new Map(); // ticket -> retry count (denied tickets start at 0)
+  const denied = (q) => q.res && q.res.isError && q.res.inWindow;
   for (const s of sends) {
-    if (!(s.res && s.res.isError && s.res.inWindow)) continue;
+    if (!denied(s)) continue;
     if (!s.ticket) { unattributed++; continue; }
     if (!counts.has(s.ticket)) counts.set(s.ticket, 0);
   }
-    for (const s of sends) {
+  for (const s of sends) {
     if (!s.inWindow || !s.ticket || !counts.has(s.ticket)) continue;
-    const prior = sends.some((q) => q !== s && q.ticket === s.ticket && q.res && q.res.isError
+    const prior = sends.some((q) => q !== s && q.ticket === s.ticket && denied(q)
       && before(q.res, s) && s.t - q.res.t <= 86400000);
     if (prior) counts.set(s.ticket, counts.get(s.ticket) + 1);
   }
@@ -142,7 +152,7 @@ function measure(events) {
   // 3. longest foreground wait
   const waits = [];
   for (const u of uses) {
-    const r = results.get(u.id);
+    const r = resOf(u);
     if (!r || !u.inWindow) continue;
     if (u.name === 'Bash' && u.input.run_in_background) continue;
     waits.push({ tool: u.name, seconds: (r.t - u.t) / 1000 });

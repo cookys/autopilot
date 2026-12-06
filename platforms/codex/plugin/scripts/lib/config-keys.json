@@ -10958,6 +10958,42 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_HUB_BREAKER",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/lib/fleet-hub-breaker.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_IDENTITY_CACHE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/lib/fleet-identity-cache.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_PROBE_CACHE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/lib/fleet-decision.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
       "name": "AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS",
       "kind": "env",
       "audience": "internal",

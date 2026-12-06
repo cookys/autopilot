@@ -4,6 +4,7 @@
 // Shared Fleet-Task reference resolver, PM open-state gate, and fail-soft progress helper (Node built-ins only).
 
 const { spawnSync } = require('child_process');
+const breaker = require('./fleet-hub-breaker.js');
 const fs = require('fs');
 const path = require('path');
 
@@ -50,10 +51,13 @@ function checkTaskOpen(id, opts = {}) {
   }
 
   const bin = (opts.bin || process.env.FLEET_BIN || 'fleet').trim() || 'fleet';
+  const g = breaker.begin(process.env, bin);
+  if (g.open) return { state: 'unavailable', why: 'hub_down' };
   const r = spawnSync(bin, ['task', 'show', taskId, '--json'], {
     encoding: 'utf8',
-    timeout: timeoutMs,
+    timeout: g.probe ? Math.min(timeoutMs, g.probeTimeoutMs) : timeoutMs,
   });
+  breaker.report(process.env, bin, g, Boolean(r.error ? r.error.code === 'ETIMEDOUT' : r.signal));
 
   if (r.error || r.signal) {
     return { state: 'unavailable' };

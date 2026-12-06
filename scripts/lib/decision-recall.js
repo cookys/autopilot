@@ -15,6 +15,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const breaker = require('./fleet-hub-breaker.js');
 
 // Calibrated on the 搬遷後權限表 PM-address case: four phrasings of one question score >= 0.5, an unrelated question scores 0.
 const THRESHOLD = 0.4;
@@ -77,7 +78,10 @@ function questionText(card) {
 
 function defaultFleetCards(env, notes) {
   const bin = env.AUTOPILOT_DECISION_RECALL_FLEET_BIN || 'fleet';
-  const r = spawnSync(bin, ['decision', 'list', '--all', '--json'], { encoding: 'utf8', timeout: FLEET_TIMEOUT_MS, maxBuffer: FLEET_MAX_BUFFER, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'] });
+  const g = breaker.begin(env, bin);
+  if (g.open) { notes.push('fleet decision list skipped: hub_down'); return []; }
+  const r = spawnSync(bin, ['decision', 'list', '--all', '--json'], { encoding: 'utf8', timeout: g.probe ? Math.min(FLEET_TIMEOUT_MS, g.probeTimeoutMs) : FLEET_TIMEOUT_MS, maxBuffer: FLEET_MAX_BUFFER, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'] });
+  breaker.report(env, bin, g, Boolean(r.error ? r.error.code === 'ETIMEDOUT' : r.signal));
   if (r.error || r.status !== 0) { notes.push(`fleet decision list skipped: ${r.error ? r.error.message : `exit ${r.status}`}`); return []; }
   const j = JSON.parse(r.stdout);
   return Array.isArray(j.cards) ? j.cards : [];

@@ -31,107 +31,179 @@ const CURSOR_VERSION = 1;
 const TASK_ID = /\b(01[0-9A-Z]{24})\b/;
 const USER_BYTES = Buffer.from('"user"');
 const ESCAPE_BYTES = Buffer.from('\\u');
-const SHA = /^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/;
+// The file-based HEAD path accepts only the plain sha1 layout; anything else is git's call.
+const SHA = /^[0-9a-f]{40}$/;
+const NULL_SHA = '0'.repeat(40);
+const SAFE_EXTENSIONS = new Set(['worktreeconfig', 'partialclone', 'preciousobjects', 'noop']);
 
 function readStdin() {
   try { return fs.readFileSync(0, 'utf8'); } catch { return ''; }
 }
 
-function gitHead(cwd) {
-  function fallback() {
-    const { spawnSync } = require('child_process');
-    const r = spawnSync('git', ['-C', cwd, 'rev-parse', 'HEAD'], { encoding: 'utf8', timeout: 5000 });
-    if (r.status !== 0) return '';
-    return (r.stdout || '').trim();
+// Contents of a regular file, null when it does not exist. A symlink (git may read
+// it as a symbolic ref) or any other file type throws, which means "ask git".
+function readPlain(file) {
+  let st;
+  try { st = fs.lstatSync(file); } catch (err) {
+    if (err.code === 'ENOENT') return null;
+    throw err;
+  }
+  if (!st.isFile()) throw new Error('not a plain file');
+  return fs.readFileSync(file, 'utf8');
+}
+
+function isPlainDir(dir) {
+  return fs.lstatSync(dir).isDirectory();
+}
+
+// Repository format 0 (or 1 with ref-neutral extensions); reftable, sha256 and
+// anything unrecognised go to git.
+function plainRepoFormat(config) {
+  let section = '';
+  for (const raw of config.split('\n')) {
+    let line = raw.trim();
+    const header = /^\[\s*([A-Za-z0-9.-]+)(?:\s+"(?:[^"\\]|\\.)*")?\s*\](.*)$/.exec(line);
+    if (header) {
+      section = header[1].toLowerCase();
+      line = header[2].trim();
+    } else if (line.startsWith('[')) {
+      return false;
+    }
+    if (!line || line[0] === '#' || line[0] === ';') continue;
+    const key = line.split('=')[0].trim().toLowerCase();
+    if (section === 'extensions' && !SAFE_EXTENSIONS.has(key)) return false;
+    if (section === 'core' && key === 'repositoryformatversion' && !/=\s*[01]$/.test(line)) return false;
+  }
+  return true;
+}
+
+function safeRefName(ref) {
+  if (!/^refs\/[A-Za-z0-9._\/-]+$/.test(ref) || ref.includes('..') || ref.endsWith('.')) return false;
+  if (/^refs\/(?:bisect|worktree|rewritten)(?:\/|$)/.test(ref)) return false;
+  return ref.split('/').every((part) => part && !part.startsWith('.') && !part.endsWith('.lock'));
+}
+
+// sha of a loose or packed ref, or '' when git has to decide.
+function refSha(commonDir, ref) {
+  const parts = ref.split('/');
+  let dir = commonDir;
+  let missing = false;
+  for (const part of parts.slice(0, -1)) {
+    dir = path.join(dir, part);
+    try {
+      if (!isPlainDir(dir)) return '';
+    } catch (err) {
+      if (err.code !== 'ENOENT') return '';
+      missing = true;
+      break;
+    }
+  }
+  if (!missing) {
+    const loose = readPlain(path.join(commonDir, ref));
+    if (loose !== null) {
+      const sha = loose.replace(/\n$/, '');
+      return SHA.test(sha) ? sha : '';
+    }
+  }
+  const packed = readPlain(path.join(commonDir, 'packed-refs'));
+  if (packed === null || !packed.endsWith('\n')) return '';
+  let found = '';
+  let matches = 0;
+  // Validate every line: git rejects the whole file on a bad one.
+  for (const line of packed.slice(0, -1).split('\n')) {
+    if (/^#/.test(line) || /^\^[0-9a-f]{40}$/.test(line)) continue;
+    const item = /^([0-9a-f]{40}) (refs\/[^\s]+)$/.exec(line);
+    if (!item) return '';
+    if (item[2] === ref) {
+      found = item[1];
+      matches += 1;
+    }
+  }
+  return matches === 1 ? found : '';
+}
+
+// HEAD of the repository containing cwd, read from files; '' whenever in doubt.
+function headFromFiles(cwd) {
+  if (['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_CEILING_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_OBJECT_DIRECTORY']
+    .some((name) => Object.prototype.hasOwnProperty.call(process.env, name))) return '';
+
+  const uid = process.getuid();
+  let dir = fs.realpathSync(cwd);
+  // Inside a git dir, git's own discovery rules differ from the walk below.
+  if (dir.split(path.sep).includes('.git')) return '';
+  const startDev = fs.statSync(dir).dev;
+  let gitEntry;
+  for (;;) {
+    const st = fs.statSync(dir);
+    // git stops discovery at a filesystem boundary by default.
+    if (!st.isDirectory() || st.uid !== uid || st.dev !== startDev) return '';
+    const candidate = path.join(dir, '.git');
+    try {
+      fs.lstatSync(candidate);
+      gitEntry = candidate;
+      break;
+    } catch (err) {
+      if (err.code !== 'ENOENT') return '';
+    }
+    // A HEAD file without .git may be a bare repository that git would pick first.
+    if (fs.existsSync(path.join(dir, 'HEAD'))) return '';
+    const parent = path.dirname(dir);
+    if (parent === dir) return '';
+    dir = parent;
   }
 
+  const entryStat = fs.lstatSync(gitEntry);
+  if (entryStat.uid !== uid) return '';
+  let gitDir;
+  if (entryStat.isDirectory()) {
+    gitDir = gitEntry;
+  } else if (entryStat.isFile()) {
+    const match = /^gitdir: ([^\r\n]+)\n?$/.exec(fs.readFileSync(gitEntry, 'utf8'));
+    if (!match) return '';
+    gitDir = path.resolve(dir, match[1]);
+  } else {
+    return '';
+  }
+
+  const gitStat = fs.lstatSync(gitDir);
+  if (!gitStat.isDirectory() || gitStat.uid !== uid) return '';
+  let commonDir = gitDir;
+  const common = readPlain(path.join(gitDir, 'commondir'));
+  if (common !== null) {
+    const match = /^([^\r\n]+)\n?$/.exec(common);
+    if (!match) return '';
+    commonDir = path.resolve(gitDir, match[1]);
+  }
+  // git's own repository test needs HEAD, objects/ and refs/; without them it
+  // walks further up, so an incomplete directory must not answer here.
+  const commonStat = fs.lstatSync(commonDir);
+  if (!commonStat.isDirectory() || commonStat.uid !== uid) return '';
+  if (!fs.statSync(path.join(commonDir, 'objects')).isDirectory() || !isPlainDir(path.join(commonDir, 'refs'))) return '';
+  const config = readPlain(path.join(commonDir, 'config'));
+  if (config === null || !plainRepoFormat(config)) return '';
+  if (fs.existsSync(path.join(commonDir, 'reftable'))) return '';
+
+  const raw = readPlain(path.join(gitDir, 'HEAD'));
+  if (raw === null) return '';
+  const head = raw.replace(/\n$/, '');
+  let sha = head;
+  if (!SHA.test(head)) {
+    const match = /^ref: (.+)$/.exec(head);
+    if (!match || !safeRefName(match[1])) return '';
+    sha = refSha(commonDir, match[1]);
+  }
+  return sha === NULL_SHA ? '' : sha;
+}
+
+function gitHead(cwd) {
   try {
-    if (['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_CEILING_DIRECTORIES', 'GIT_NAMESPACE']
-      .some((name) => Object.prototype.hasOwnProperty.call(process.env, name))) return fallback();
-
-    const uid = process.getuid();
-    let dir = fs.realpathSync(cwd);
-    // Inside a git dir, git's own discovery rules differ from the walk below.
-    if (dir.split(path.sep).includes('.git')) return fallback();
-    const startDev = fs.statSync(dir).dev;
-    let gitEntry;
-    for (;;) {
-      const st = fs.statSync(dir);
-      // git stops discovery at a filesystem boundary by default.
-      if (!st.isDirectory() || st.uid !== uid || st.dev !== startDev) return fallback();
-      const candidate = path.join(dir, '.git');
-      try {
-        fs.lstatSync(candidate);
-        gitEntry = candidate;
-        break;
-      } catch (err) {
-        if (err.code !== 'ENOENT') return fallback();
-      }
-      // A HEAD file without .git may be a bare repository that git would pick first.
-      if (fs.existsSync(path.join(dir, 'HEAD'))) return fallback();
-      const parent = path.dirname(dir);
-      if (parent === dir) return fallback();
-      dir = parent;
-    }
-
-    const entryStat = fs.lstatSync(gitEntry);
-    if (entryStat.uid !== uid || entryStat.isSymbolicLink()) return fallback();
-    let gitDir;
-    if (entryStat.isDirectory()) {
-      gitDir = gitEntry;
-    } else if (entryStat.isFile()) {
-      const match = /^gitdir: ([^\r\n]+)\r?\n?$/.exec(fs.readFileSync(gitEntry, 'utf8'));
-      if (!match) return fallback();
-      gitDir = path.resolve(dir, match[1]);
-    } else {
-      return fallback();
-    }
-
-    const gitStat = fs.lstatSync(gitDir);
-    if (!gitStat.isDirectory() || gitStat.isSymbolicLink() || gitStat.uid !== uid) return fallback();
-    let commonDir = gitDir;
-    try {
-      const common = fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8');
-      const match = /^([^\r\n]+)\r?\n?$/.exec(common);
-      if (!match) return fallback();
-      commonDir = path.resolve(gitDir, match[1]);
-    } catch (err) {
-      if (err.code !== 'ENOENT') return fallback();
-    }
-    if (!fs.statSync(commonDir).isDirectory() || !fs.statSync(path.join(commonDir, 'objects')).isDirectory()) {
-      return fallback();
-    }
-    try {
-      fs.lstatSync(path.join(commonDir, 'reftable'));
-      return fallback();
-    } catch (err) {
-      if (err.code !== 'ENOENT') return fallback();
-    }
-
-    const head = fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8').trim();
-    if (SHA.test(head)) return head.toLowerCase();
-    const match = /^ref: (refs\/[^\s]+)$/.exec(head);
-    if (!match) return fallback();
-    const ref = match[1];
-    if (ref.includes('..') || ref.includes('\\') || ref.includes('//') ||
-        ref.endsWith('/') || ref.endsWith('.') ||
-        /^refs\/(?:bisect|worktree|rewritten)(?:\/|$)/.test(ref)) return fallback();
-    try {
-      const loose = fs.readFileSync(path.join(commonDir, ref), 'utf8').trim();
-      if (!SHA.test(loose)) return fallback();
-      return loose.toLowerCase();
-    } catch (err) {
-      if (err.code !== 'ENOENT') return fallback();
-    }
-    const packed = fs.readFileSync(path.join(commonDir, 'packed-refs'), 'utf8');
-    for (const line of packed.split('\n')) {
-      if (!line || line[0] === '#' || line[0] === '^') continue;
-      const item = /^([0-9a-fA-F]{40}|[0-9a-fA-F]{64}) ([^\s]+)\r?$/.exec(line);
-      if (!item) return fallback();
-      if (item[2] === ref) return item[1].toLowerCase();
-    }
-  } catch { /* Fall back for anything we cannot resolve confidently. */ }
-  return fallback();
+    const sha = headFromFiles(cwd);
+    if (sha) return sha;
+  } catch { /* Anything we cannot read confidently goes to git. */ }
+  const { spawnSync } = require('child_process');
+  const r = spawnSync('git', ['-C', cwd, 'rev-parse', 'HEAD'], { encoding: 'utf8', timeout: 5000 });
+  if (r.status !== 0) return '';
+  return (r.stdout || '').trim();
 }
 
 function exitCodeOf(input) {

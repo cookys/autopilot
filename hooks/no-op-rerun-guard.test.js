@@ -314,7 +314,7 @@ test('tail read: last assistant text is found behind a huge tool result; a real 
   assert.deepEqual(JSON.parse(msgRows(dir)[0].text).bodies, [emptyBody]);
 });
 
-test('HEAD: resolved from files like git rev-parse, without spawning rev-parse', () => {
+function headFixture() {
   const tmp = fs.realpathSync(scratch('noop-head-'));
   const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
   const shim = path.join(tmp, 'bin');
@@ -346,6 +346,11 @@ test('HEAD: resolved from files like git rev-parse, without spawning rev-parse',
     const n = fs.readFileSync(calls, 'utf8').split('\n').filter((l) => l.includes('rev-parse HEAD')).length;
     assert.equal(n, spawns, `${label}: rev-parse spawns`);
   };
+  return { tmp, repo, git, check, realGit, shim, calls, cleanEnv };
+}
+
+test('HEAD: resolved from files like git rev-parse, without spawning rev-parse', () => {
+  const { tmp, repo, git, check, shim, calls, cleanEnv } = headFixture();
   check('loose ref', repo);
   check('subdirectory', path.join(repo, 'sub'));
   git(repo, 'pack-refs', '--all');
@@ -378,3 +383,50 @@ test('HEAD: resolved from files like git rev-parse, without spawning rev-parse',
   }
   assert.equal(fs.readFileSync(calls, 'utf8').split('\n').filter((l) => l.includes('rev-parse HEAD')).length, 0);
 });
+
+// Each case: anything doubtful must be answered by git itself (one rev-parse spawn).
+const gitPath = (repo, ...p) => path.join(repo, '.git', ...p);
+const headSha = (git, repo) => git(repo, 'rev-parse', 'HEAD');
+
+test('HEAD fallback: a symlinked loose ref is not shadowed by a stale packed value', () => {
+  const { repo, git, check } = headFixture();
+  git(repo, 'pack-refs', '--all');
+  git(repo, 'commit', '-q', '--allow-empty', '-m', 'two');
+  fs.renameSync(gitPath(repo, 'refs', 'heads', 'main'), gitPath(repo, 'refs', 'heads', 'target'));
+  fs.symlinkSync('refs/heads/target', gitPath(repo, 'refs', 'heads', 'main'));
+  check('symlink alias', repo, 1);
+});
+
+test('HEAD fallback: a symlinked HEAD goes to git', () => {
+  const { repo, check } = headFixture();
+  fs.unlinkSync(gitPath(repo, 'HEAD'));
+  fs.symlinkSync('refs/heads/main', gitPath(repo, 'HEAD'));
+  check('symlink HEAD', repo, 1);
+});
+
+test('HEAD fallback: an incomplete nested .git (objects but no refs) is not trusted', () => {
+  const { repo, check } = headFixture();
+  const nested = path.join(repo, 'nested');
+  fs.mkdirSync(gitPath(nested, 'objects'), { recursive: true });
+  fs.writeFileSync(gitPath(nested, 'HEAD'), '1'.repeat(40) + '\n');
+  fs.copyFileSync(gitPath(repo, 'config'), gitPath(nested, 'config'));
+  check('nested incomplete', nested, 1);
+});
+
+for (const [label, damage] of [
+  ['HEAD with leading blanks', (repo, git) => fs.writeFileSync(gitPath(repo, 'HEAD'), '  ' + headSha(git, repo) + '\n')],
+  ['HEAD with extra lines', (repo, git) => fs.writeFileSync(gitPath(repo, 'HEAD'), headSha(git, repo) + '\n\n\n')],
+  ['loose ref with leading blanks', (repo, git) => fs.writeFileSync(gitPath(repo, 'refs', 'heads', 'main'), ' ' + headSha(git, repo) + '\n')],
+  ['reftable ref storage', (repo) => fs.appendFileSync(gitPath(repo, 'config'), '[core]\n\trepositoryformatversion = 1\n[extensions]\n\trefStorage = reftable\n')],
+  ['unknown repository format', (repo) => fs.appendFileSync(gitPath(repo, 'config'), '[core]\n\trepositoryformatversion = 99\n')],
+  ['broken packed-refs line after the match', (repo, git) => {
+    git(repo, 'pack-refs', '--all');
+    fs.appendFileSync(gitPath(repo, 'packed-refs'), 'broken line\n');
+  }],
+]) {
+  test(`HEAD fallback: ${label}`, () => {
+    const { repo, git, check } = headFixture();
+    damage(repo, git);
+    check(label, repo, 1);
+  });
+}

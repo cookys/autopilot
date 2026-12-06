@@ -67,7 +67,7 @@ import { bandExpandOnPageChange, bandExpandOnRefresh, bandExpandOnResize, bandSl
 import type { BandExpandState, BandSegmentId, OneRowInput } from './band-onerow'
 import { normalizedPools } from './pages/quota-pick'
 import { consoleFleetCounts } from './pages/rows'
-import { KEEP_STEPS, petTag, serverToolMs, STEPS_SHAPE, stepRate, validSteps } from './speed'
+import { KEEP_STEPS, petTag, serverToolMs, STEPS_SHAPE, stepRate, validSteps, windowTokenRates } from './speed'
 import type { Step } from './speed'
 import { COL_GAP, SPEED_ROWS, speedLabelParts, speedLayout } from './speedview'
 import { addrSuggestions, makeAddrFeed } from './addrcomplete'
@@ -526,6 +526,28 @@ async function fleetTick($: EngineInterface): Promise<void> {
   kickFleet($, nowMs) // the band's own fleet segment reads the summary this publishes; the feed's TTL spaces the runs
   kickV74($, nowMs)
   await shellTick($, nowMs).catch(() => undefined)
+  void seatTpsTick($, nowMs).catch(() => undefined)
+}
+// seat.tps (fleet 01M959FHK3): every SEAT_TPS_EVERY_MS the tick writes this session's 60 s main/sub output-token rates to `<live base>/seat-tps/<sid>.json` and starts
+// scripts/seat-tps.js on it in the background (it adds the dispatch part and runs `fleet metrics put`, 1 s limit, throttle and unknown command handled there). Tick only, never a render.
+// Idle: when main and sub are 0 and the last publish (its stdout line) carried dispatch 0, no file and no spawn, but one publish at least every SEAT_TPS_IDLE_MS so the metric stays fresh.
+const SEAT_TPS_EVERY_MS = 15_000
+const SEAT_TPS_IDLE_MS = 60_000
+let seatTpsMs = -Infinity
+let seatTpsPublishedMs = -Infinity
+let seatTpsLastDispatchZero = false
+async function seatTpsTick($: EngineInterface, nowMs: number): Promise<void> {
+  if (liveBaseSeen === null || nowMs - seatTpsMs < SEAT_TPS_EVERY_MS) return
+  seatTpsMs = nowMs
+  const rates = windowTokenRates(validSteps(await read($, STEPS)), Date.now())
+  if (rates.main === 0 && rates.sub === 0 && seatTpsLastDispatchZero && nowMs - seatTpsPublishedMs < SEAT_TPS_IDLE_MS) return
+  seatTpsPublishedMs = nowMs
+  const sid = await $.session.id()
+  const file = liveBaseSeen + '/seat-tps/' + sanitizeSid(sid) + '.json'
+  await $.fs.write(file, JSON.stringify({ at_ms: Date.now(), main: rates.main, sub: rates.sub }))
+  void $.process.run(['node', $.plugin.root + '/scripts/seat-tps.js', '--file', file, '--session-id', sid], { timeoutMs: 3000 }).then(r => {
+    try { seatTpsLastDispatchZero = (JSON.parse(r.stdout) as { dispatch?: unknown }).dispatch === 0 } catch (_e) { seatTpsLastDispatchZero = false }
+  }).catch(() => { seatTpsLastDispatchZero = false })
 }
 // ---- the O4 shell (shell.ts): the render never reads a file; the tick keeps what it draws from while the shell is on screen ----
 const SHELL_SEEN_MS = 15_000 // the shell counts as open while it was drawn this recently

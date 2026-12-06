@@ -47,7 +47,7 @@ function blocks(content) {
 }
 
 function attr(tag, name) {
-  const m = new RegExp(`\\b${name}="([^"]*)"`).exec(tag);
+  const m = new RegExp(`(?:^|\\s)${name}="([^"]*)"`).exec(tag);
   return m ? m[1] : null;
 }
 
@@ -63,7 +63,7 @@ function measure(events) {
   for (const e of events) {
     for (const b of blocks(e.content)) {
       if (e.type === 'user' && b.type === 'text' && typeof b.text === 'string') {
-        const re = /<channel\b([^>]*)>([\s\S]*?)(?:<\/channel>|$)/g;
+        const re = /(?:^\s*|\n[ \t]*)<channel\b((?:\s+[\w-]+="[^"]*")*)\s*>([\s\S]*?)(?:<\/channel>|$)/g;
         let m;
         while ((m = re.exec(b.text))) {
           if (attr(m[1], 'source') !== 'fleet') continue;
@@ -73,7 +73,7 @@ function measure(events) {
           const dispatchP0 = attr(m[1], 'kind') === 'dispatch' && body.includes('P0');
           const id = attr(m[1], 'message_id');
           if (!(urgentP0 || dispatchP0)) continue;
-          const tasks = new Set((body.match(new RegExp(`\\b${TASK_ID}\\b`, 'g')) || []).filter((x) => !id || x !== id));
+          const tasks = new Set(body.match(new RegExp(`\\b${TASK_ID}\\b`, 'g')) || []);
           const tid = attr(m[1], 'task_id');
           if (tid) tasks.add(tid);
           p0s.push({ id, t: e.t, idx: e.idx, tasks });
@@ -102,9 +102,11 @@ function measure(events) {
 
   // 2. dispatch retries after hook deny
   const ticketOf = (u) => {
-    const txt = JSON.stringify([u.input.prompt, u.input.task, u.input.description]);
-    const m = new RegExp(`Fleet-Task:\\s*(${TASK_ID})`).exec(txt);
-    if (m) return m[1];
+    const re = new RegExp(`Fleet-Task:[ \\t]*(${TASK_ID})(?![0-9A-Za-z])`);
+    for (const f of [u.input.prompt, u.input.task, u.input.description]) {
+      const m = typeof f === 'string' ? re.exec(f) : null;
+      if (m) return m[1];
+    }
     if (u.name === 'mcp__fleet__dispatch' && new RegExp(`^${TASK_ID}$`).test(u.input.task_id || '')) return u.input.task_id;
     return null;
   };

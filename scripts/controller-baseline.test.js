@@ -137,7 +137,8 @@ test('F4 body ULID equal to message id is kept when it is the task', () => {
     user(0, chan(T1, 'urgent', 'dispatch', `P0 ${T1}`)),
     asst(4, [use('u1', 'mcp__fleet__task_progress', { task_id: T1 })]),
   ]);
-  assert.equal(json.p0_first_ack_seconds.seen, 1);
+  assert.equal(json.p0_first_ack_seconds.n, 1);
+  assert.equal(json.p0_first_ack_seconds.max, 4);
 });
 
 test('F5 errored ack candidate is skipped', () => {
@@ -168,4 +169,26 @@ test('F8 future-dated events are excluded', () => {
     asst(36000, [use('u1', 'mcp__fleet__reply', { message_id: 'MSG-A' })]),
   ]);
   assert.equal(json.p0_first_ack_seconds.status, '未量到');
+});
+
+test('R2-2 Fleet-Task allows a tab, rejects a 27-char token', () => {
+  const { json } = run([
+    asst(0, [use('d1', 'Agent', { prompt: `Fleet-Task:\t${T1}` })]), user(1, [res('d1', true)]),
+    asst(2, [use('d2', 'Agent', { prompt: `Fleet-Task:\t${T1}` })]), user(3, [res('d2', false)]),
+    asst(4, [use('d3', 'Agent', { prompt: `Fleet-Task: ${T2}X` })]), user(5, [res('d3', true)]),
+  ]);
+  assert.deepEqual([retr(json).n, retr(json).max, retr(json).unattributed], [1, 1, 1]);
+});
+
+test('R2-3 quoted mid-text channel and data-source are not counted', () => {
+  const { json } = run([
+    user(0, `see this: ${chan('MSG-Q', 'urgent', 'dispatch', 'P0 x')}`),
+    user(1, '<channel data-source="fleet" message_id="MSG-D" priority="urgent" kind="dispatch">P0 y</channel>'),
+  ]);
+  assert.equal(json.p0_first_ack_seconds.seen, 0);
+});
+
+test('R2-3 channel after a newline or leading space still counts', () => {
+  const { json } = run([user(0, `hi\n${chan('MSG-N', 'urgent', 'dispatch', 'P0 x')}`), user(1, `  ${chan('MSG-M', 'urgent', 'dispatch', 'P0 y')}`)]);
+  assert.equal(json.p0_first_ack_seconds.seen, 2);
 });

@@ -121,6 +121,12 @@ function summarize(task) {
 const TASK_ABSENT = /no task '[0-9A-HJKMNP-TV-Z]{26}'|task_unknown|\btask [0-9A-HJKMNP-TV-Z]{26} not found\b/i;
 const READ_FAULT = /ETIMEDOUT|timed out|ENOBUFS|ENOENT|EAGAIN|EMFILE|maxBuffer/i;
 
+function jsonStdout(out) {
+  const t = String(out || '').trim();
+  if (!t || !/^[{[]/.test(t)) return false;
+  try { JSON.parse(t); return true; } catch { return false; }
+}
+
 function classifyFleetRead(r) {
   if (!r) return { kind: 'unknown', status: null, signal: null };
   const status = r.status === undefined ? null : r.status;
@@ -130,6 +136,9 @@ function classifyFleetRead(r) {
   const fault = Boolean(r.error) || Boolean(signal) || status === null || status === 3 || status === 4
     || READ_FAULT.test(`${stderr}\n${errText}`);
   if (!fault && status === 0) return { kind: 'ok', status: 0, signal: null };
+  // A clean exit with a whole JSON document on stdout is a successful read even when stderr carries a warning
+  // (e.g. "courier socket mismatch: using ... ignoring ..."): only rc, a spawn error, a signal or stdout decide.
+  if (status === 0 && !r.error && !signal && jsonStdout(r.stdout)) return { kind: 'ok', status: 0, signal: null };
   if (!fault && status !== 0 && TASK_ABSENT.test(stderr)) return { kind: 'absent', status, signal: null };
   return { kind: 'unknown', status, signal };
 }

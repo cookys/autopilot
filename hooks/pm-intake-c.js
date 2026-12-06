@@ -285,17 +285,7 @@ function deny(reason) {
 function noteConstraintsFailOpen(reason) {
   try {
     const agg = require('./stop-aggregator-lib.js');
-    const file = agg.patrolPath(process.env);
-    if (file) {
-      agg.appendRow(file, {
-        ts: new Date().toISOString(),
-        gate: 'pm-intake-c',
-        seat: agg.seatOf(process.env),
-        task_id: null,
-        reason,
-        kind: 'fail_open',
-      });
-    }
+    agg.notifyPatrol(process.env, 'pm-intake-c', reason);
   } catch { /* a notice must never throw */ }
   process.stderr.write(`pm-intake-c: fail-open: ${reason}\n`);
 }

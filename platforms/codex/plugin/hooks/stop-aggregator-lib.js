@@ -117,14 +117,14 @@ const PATROL_REASON_MAX = 500;
 const PATROL_LOCK_WAIT_MS = 200;
 const PATROL_LOCK_STALE_MS = 10000;
 
-// Session/host rollup state on tmpfs (live dir). AUTOPILOT_PATROL_ROLLUP_STATE overrides for tests.
+// Account-wide rollup state beside patrol-notices.jsonl (shared by every session of the account). AUTOPILOT_PATROL_ROLLUP_STATE overrides for tests.
 // Readers take an O_EXCL lock beside the state file and wait at most PATROL_LOCK_WAIT_MS.
 // A wait that expires does not take the lock: that event is appended on its own.
 // The lock file is removed as abandoned only when its mtime is older than PATROL_LOCK_STALE_MS AND its holder pid is gone.
 function rollupStatePath(env) {
   const over = env.AUTOPILOT_PATROL_ROLLUP_STATE && String(env.AUTOPILOT_PATROL_ROLLUP_STATE).trim();
   if (over) return over;
-  return path.join(require('./live-session-lib.js').liveBase(), 'patrol-rollup.json');
+  return path.join(path.dirname(patrolPath(env)), 'patrol-rollup.json');
 }
 
 function rollupWindowMs(env) {

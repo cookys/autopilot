@@ -83,3 +83,89 @@ test('output never contains message content', () => {
   ]);
   assert.ok(!raw.includes(SECRET));
 });
+
+const T2 = '3'.repeat(26);
+const retr = (j) => j.dispatch_retries;
+
+test('F1 retry window slides from the latest denial, not the first', () => {
+  const task = `Fleet-Task: ${T1}`;
+  const day = 86400;
+  const { json } = run([
+    asst(-2 * day, [use('d1', 'Agent', { prompt: task })]), user(-2 * day + 1, [res('d1', true)]),
+    asst(-0.9 * day, [use('d2', 'Agent', { prompt: task })]), user(-0.9 * day + 1, [res('d2', true)]),
+    asst(-0.9 * day + 10, [use('d3', 'Agent', { prompt: task })]), user(-0.9 * day + 11, [res('d3', false)]),
+  ], ['--days', '3']);
+  assert.equal(retr(json).max, 1);
+});
+
+test('F1 parallel send before the error result is not a retry', () => {
+  const task = `Fleet-Task: ${T1}`;
+  const { json } = run([
+    asst(0, [use('d1', 'Agent', { prompt: task }), use('d2', 'Agent', { prompt: task })]),
+    user(5, [res('d1', true), res('d2', false)]),
+  ]);
+  assert.equal(retr(json).max, 0);
+});
+
+test('F2 denied ticket with zero resends counts in the mean', () => {
+  const { json } = run([
+    asst(0, [use('d1', 'Agent', { prompt: `Fleet-Task: ${T1}` })]), user(1, [res('d1', true)]),
+    asst(2, [use('d2', 'Agent', { prompt: `Fleet-Task: ${T2}` })]), user(3, [res('d2', true)]),
+    asst(4, [use('d3', 'Agent', { prompt: `Fleet-Task: ${T2}` })]), user(5, [res('d3', false)]),
+    asst(6, [use('d4', 'Agent', { prompt: `Fleet-Task: ${T2}` })]), user(7, [res('d4', false)]),
+  ]);
+  assert.deepEqual([retr(json).n, retr(json).mean], [2, 1]);
+});
+
+test('F3 fleet dispatch does not take the first ULID in text as its ticket', () => {
+  const { json } = run([
+    asst(0, [use('d1', 'mcp__fleet__dispatch', { task: `depends on ${T1}` })]), user(1, [res('d1', true)]),
+    asst(2, [use('d2', 'mcp__fleet__dispatch', { task: `depends on ${T1}` })]), user(3, [res('d2', false)]),
+  ]);
+  assert.equal(retr(json).unattributed, 1);
+  assert.equal(retr(json).status, '未量到');
+});
+
+test('F4 P0 without message_id is recorded and acked by channel task_id', () => {
+  const tag = `<channel source="fleet" priority="urgent" kind="dispatch" task_id="${T1}">P0 go</channel>`;
+  const { json } = run([user(0, tag), asst(7, [use('u1', 'mcp__fleet__task_progress', { task_id: T1 })])]);
+  assert.equal(json.p0_first_ack_seconds.max, 7);
+});
+
+test('F4 body ULID equal to message id is kept when it is the task', () => {
+  const { json } = run([
+    user(0, chan(T1, 'urgent', 'dispatch', `P0 ${T1}`)),
+    asst(4, [use('u1', 'mcp__fleet__task_progress', { task_id: T1 })]),
+  ]);
+  assert.equal(json.p0_first_ack_seconds.seen, 1);
+});
+
+test('F5 errored ack candidate is skipped', () => {
+  const { json } = run([
+    user(0, chan('MSG-A', 'urgent', 'dispatch', 'P0 x')),
+    asst(5, [use('u1', 'mcp__fleet__reply', { message_id: 'MSG-A' })]), user(6, [res('u1', true)]),
+    asst(30, [use('u2', 'mcp__fleet__reply', { message_id: 'MSG-A' })]), user(31, [res('u2', false)]),
+  ]);
+  assert.equal(json.p0_first_ack_seconds.max, 30);
+});
+
+test('F6 ack recorded before the P0 at the same timestamp does not qualify', () => {
+  const { json } = run([
+    asst(0, [use('u1', 'mcp__fleet__reply', { message_id: 'MSG-A' })]),
+    user(0, chan('MSG-A', 'urgent', 'dispatch', 'P0 x')),
+  ]);
+  assert.equal(json.p0_first_ack_seconds.status, '未量到');
+});
+
+test('F7 dispatch P0 uses a literal substring', () => {
+  const { json } = run([user(0, chan('MSG-A', 'normal', 'dispatch', 'fix P0_hotfix'))]);
+  assert.equal(json.p0_first_ack_seconds.seen, 1);
+});
+
+test('F8 future-dated events are excluded', () => {
+  const { json } = run([
+    user(0, chan('MSG-A', 'urgent', 'dispatch', 'P0 x')),
+    asst(36000, [use('u1', 'mcp__fleet__reply', { message_id: 'MSG-A' })]),
+  ]);
+  assert.equal(json.p0_first_ack_seconds.status, '未量到');
+});

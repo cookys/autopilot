@@ -25,19 +25,20 @@ function parseArgs(argv) {
   return o;
 }
 
-function loadEvents(dir, sinceMs) {
+function loadEvents(dir, sinceMs, nowMs = Date.now()) {
   const events = [];
+  let idx = 0;
   for (const f of fs.readdirSync(dir).filter((n) => n.endsWith('.jsonl')).sort()) {
     for (const line of fs.readFileSync(path.join(dir, f), 'utf8').split('\n')) {
       if (!line.trim()) continue;
       let j;
       try { j = JSON.parse(line); } catch { continue; }
       const t = Date.parse(j.timestamp);
-      if (!Number.isFinite(t) || t < sinceMs) continue;
-      events.push({ t, type: j.type, content: j.message && j.message.content });
+      if (!Number.isFinite(t) || t < sinceMs || t > nowMs) continue;
+      events.push({ t, idx: idx++, type: j.type, content: j.message && j.message.content });
     }
   }
-  return events.sort((a, b) => a.t - b.t);
+  return events.sort((a, b) => a.t - b.t || a.idx - b.idx);
 }
 
 function blocks(content) {
@@ -69,16 +70,18 @@ function measure(events) {
           const body = m[2].trim();
           const first = body.split('\n')[0].trim();
           const urgentP0 = attr(m[1], 'priority') === 'urgent' && /^P0/.test(first);
-          const dispatchP0 = attr(m[1], 'kind') === 'dispatch' && /\bP0\b/.test(body);
+          const dispatchP0 = attr(m[1], 'kind') === 'dispatch' && body.includes('P0');
           const id = attr(m[1], 'message_id');
-          if (!(urgentP0 || dispatchP0) || !id) continue;
-          const tasks = new Set((body.match(new RegExp(`\\b${TASK_ID}\\b`, 'g')) || []).filter((x) => x !== id));
-          p0s.push({ id, t: e.t, tasks });
+          if (!(urgentP0 || dispatchP0)) continue;
+          const tasks = new Set((body.match(new RegExp(`\\b${TASK_ID}\\b`, 'g')) || []).filter((x) => !id || x !== id));
+          const tid = attr(m[1], 'task_id');
+          if (tid) tasks.add(tid);
+          p0s.push({ id, t: e.t, idx: e.idx, tasks });
         }
       } else if (e.type === 'assistant' && b.type === 'tool_use') {
-        uses.push({ id: b.id, name: b.name, t: e.t, input: b.input || {} });
+        uses.push({ id: b.id, name: b.name, t: e.t, idx: e.idx, input: b.input || {} });
       } else if (e.type === 'user' && b.type === 'tool_result') {
-        results.set(b.tool_use_id, { t: e.t, isError: b.is_error === true });
+        results.set(b.tool_use_id, { t: e.t, idx: e.idx, isError: b.is_error === true });
       }
     }
   }
@@ -86,9 +89,9 @@ function measure(events) {
   // 1. P0 first-ack, bound to the same message id / ticket id
   const lat = [];
   for (const p of p0s) {
-    const ack = uses.find((u) => u.t >= p.t && (
-      (u.name === 'mcp__fleet__reply' && u.input.message_id === p.id) ||
-      (u.name === 'mcp__fleet__task_result' && u.input.message_id === p.id) ||
+    const ack = uses.find((u) => (u.t > p.t || (u.t === p.t && u.idx > p.idx)) && !(results.get(u.id) && results.get(u.id).isError) && (
+      (u.name === 'mcp__fleet__reply' && p.id && u.input.message_id === p.id) ||
+      (u.name === 'mcp__fleet__task_result' && p.id && u.input.message_id === p.id) ||
       ((u.name === 'mcp__fleet__task_progress' || u.name === 'mcp__fleet__task_result') && p.tasks.has(u.input.task_id))));
     if (ack) lat.push((ack.t - p.t) / 1000);
   }
@@ -100,25 +103,29 @@ function measure(events) {
   // 2. dispatch retries after hook deny
   const ticketOf = (u) => {
     const txt = JSON.stringify([u.input.prompt, u.input.task, u.input.description]);
-    let m = new RegExp(`Fleet-Task:\\s*(${TASK_ID})`).exec(txt);
-    if (!m && u.name === 'mcp__fleet__dispatch') m = new RegExp(`\\b(${TASK_ID})\\b`).exec(JSON.stringify(u.input.task || ''));
-    return m ? m[1] : null;
+    const m = new RegExp(`Fleet-Task:\\s*(${TASK_ID})`).exec(txt);
+    if (m) return m[1];
+    if (u.name === 'mcp__fleet__dispatch' && new RegExp(`^${TASK_ID}$`).test(u.input.task_id || '')) return u.input.task_id;
+    return null;
   };
   const sends = uses.filter((u) => SEND_TOOLS.has(u.name)).map((u) => ({ ...u, ticket: ticketOf(u), res: results.get(u.id) }));
   let unattributed = 0;
-  const firstDeny = new Map();
+  const counts = new Map(); // ticket -> retry count (denied tickets start at 0)
   for (const s of sends) {
     if (!(s.res && s.res.isError)) continue;
     if (!s.ticket) { unattributed++; continue; }
-    if (!firstDeny.has(s.ticket)) firstDeny.set(s.ticket, s.t);
+    if (!counts.has(s.ticket)) counts.set(s.ticket, 0);
   }
-  const counts = [];
-  for (const [ticket, t0] of firstDeny) {
-    const n = sends.filter((s) => s.ticket === ticket && s.t > t0 && s.t <= t0 + 86400000).length;
-    if (n > 0) counts.push({ ticket, n });
+  const resultBefore = (r, s) => r.t < s.t || (r.t === s.t && r.idx < s.idx);
+  for (const s of sends) {
+    if (!s.ticket || !counts.has(s.ticket)) continue;
+    const prior = sends.some((q) => q !== s && q.ticket === s.ticket && q.res && q.res.isError
+      && resultBefore(q.res, s) && s.t - q.res.t <= 86400000);
+    if (prior) counts.set(s.ticket, counts.get(s.ticket) + 1);
   }
-  const retries = counts.length
-    ? { n: counts.length, mean: counts.reduce((a, c) => a + c.n, 0) / counts.length, max: Math.max(...counts.map((c) => c.n)), unattributed }
+  const ns = [...counts.values()];
+  const retries = ns.length
+    ? { n: ns.length, mean: ns.reduce((a, c) => a + c, 0) / ns.length, max: Math.max(...ns), unattributed }
     : { status: '未量到', unattributed };
 
   // 3. longest foreground wait
@@ -148,7 +155,7 @@ function render(seat, days, r) {
 
 function main(argv, now = Date.now()) {
   const o = parseArgs(argv);
-  const r = measure(loadEvents(o.transcripts, now - o.days * 86400000));
+  const r = measure(loadEvents(o.transcripts, now - o.days * 86400000, now));
   const out = { seat: o.seat, days: o.days, ...r };
   return o.json ? JSON.stringify(out) : render(o.seat, o.days, r);
 }

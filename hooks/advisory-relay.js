@@ -287,6 +287,13 @@ try {
   let payload;
   try { payload = JSON.parse(raw); } catch { process.exit(0); }
   try {
+    // Slim prefix: the blocks SessionStart parked for this session ride on its first prompt, once.
+    if (payload && typeof payload === 'object' && payload.session_id) {
+      const parked = require('./_shared/slim-prefix.js').takeVolatile(payload.session_id);
+      if (parked) ctxLines.push(parked);
+    }
+  } catch { /* fail-open */ }
+  try {
     if (payload && typeof payload === 'object') sysMsg = require('./awaiting-owner.js').onUserPromptSubmit(payload) || null;
   } catch (e) {
     process.stderr.write(`advisory-relay: live-state hosting fail-open: ${e && e.message ? e.message : e}\n`);

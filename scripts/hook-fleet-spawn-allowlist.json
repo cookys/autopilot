@@ -145,6 +145,11 @@
     "reason": "PreToolUse chain, only for task_cancel/accept/reject or Bash fleet cancel|accept|reject: `tasks --root` (read, 3.5s budget; task show goes through pm-readback)"
   },
   {
+    "file": "_shared/slim-prefix.js",
+    "sites": 1,
+    "reason": "SessionStart, switch on only: resolveFleetSeat (identity cache) to tell member seats from pm/lead; not a tool call"
+  },
+  {
     "file": "session-start.js",
     "sites": 1,
     "reason": "SessionStart: ownerAddress/resolveFleetSeat helpers (identity cache); not a tool call"

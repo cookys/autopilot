@@ -167,6 +167,16 @@ eq "null" "$(row_get 1 r.usage.input_tokens)" "author: unknown tokens are null, 
 eq "null" "$(row_get 1 r.account)" "author: codex account alias unknown is null"
 eq "lane-test" "$(row_get 1 r.requester.lane)" "author: lane"
 check_start "author"
+# DISPATCH_QUIET=1 keeps the ledger's warnings off the wrapper's stderr (callers digest it); the row is still written.
+QBIN="$TEST_TMP/quiet-bin"; mkdir -p "$QBIN"; printf '#!/bin/sh\necho "fleet: courier unreachable" >&2\nexit 3\n' > "$QBIN/fleet"; chmod +x "$QBIN/fleet"
+reset_rows
+QERR="$(DISPATCH_QUIET=1 FLEET_BIN="$QBIN/fleet" "$REPO_ROOT/scripts/dispatch-author.sh" --runner codex --model gpt-5.5 --prompt-file "$APROMPT" --bin "$FAKE_RUNNER" 2>&1 >/dev/null)"
+assert_not_contains "$QERR" "dispatch-usage: warn" "author quiet: no ledger warning on stderr when fleet whoami fails"
+eq "1" "$(nrows)" "author quiet: the ledger row is still written"
+# negative control: without DISPATCH_QUIET the same failing whoami does warn
+reset_rows
+LERR="$(env -u DISPATCH_QUIET FLEET_BIN="$QBIN/fleet" "$REPO_ROOT/scripts/dispatch-author.sh" --runner codex --model gpt-5.5 --prompt-file "$APROMPT" --bin "$FAKE_RUNNER" 2>&1 >/dev/null)"
+assert_contains "$LERR" "dispatch-usage: warn" "author loud (negative control): failing fleet whoami warns"
 reset_rows
 AUTOPILOT_DISPATCH_ROLE=plan-review "$REPO_ROOT/scripts/dispatch-author.sh" --runner codex --model gpt-5.5 --prompt-file "$APROMPT" --bin "$FAKE_RUNNER" >/dev/null 2>&1
 eq "plan-review" "$(row_get 1 r.role)" "author: a caller-stamped role (plan review) is the row's role"

@@ -325,7 +325,9 @@ function epochOrNull(v) {
   return v !== undefined && /^[0-9]+$/.test(String(v)) ? Number(v) : null;
 }
 
+// DISPATCH_QUIET=1: the caller reads the wrapper's stderr as data (dispatch-plan-review digests it), so warnings stay off it.
 function warn(msg) {
+  if (process.env.DISPATCH_QUIET) return;
   try { fs.writeSync(2, `dispatch-usage: warn: ${msg}\n`); } catch (_) { /* nothing left to do */ }
 }
 

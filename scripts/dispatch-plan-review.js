@@ -71,6 +71,7 @@ const {
   unresolvedCandidateFingerprints,
 } = require('./lib/plan-review-findings');
 const repairRecheck = require('./lib/repair-recheck');
+const planConvergence = require('./lib/plan-convergence');
 const { effortSeatTimeoutSeconds } = require('./lib/plan-review-timeout');
 const { createPanelManifest } = require('./lib/plan-review-panel');
 const { stageWrite } = require('./lib/stage-write');
@@ -209,6 +210,8 @@ function parseArgs(argv) {
     ['--deep-endpoint', 'deepEndpoint'],
     ['--state-dir', 'stateDir'],
     ['--max-generations', 'maxGenerations'],
+    ['--policy-version', 'policyVersion'],
+    ['--prior-checks-file', 'priorChecksFile'],
     ['--max-wall-seconds', 'maxWallSeconds'],
     ['--growth-warn-ratio', 'growthWarnRatio'],
     ['--growth-stop-ratio', 'growthStopRatio'],
@@ -254,12 +257,17 @@ function parseArgs(argv) {
     if (!opts[key]) throw new CliError(`missing required option: ${key}`);
   }
   opts.generation = positiveInteger(opts.generation, '--generation');
+  // Policy version 1 (default) keeps the legacy hard cap 2; version 2 uses loop-convergence (cap 5, open-blocker stop rule).
+  opts.policyVersion = opts.policyVersion === undefined ? 1 : positiveInteger(opts.policyVersion, '--policy-version');
+  if (opts.policyVersion !== 1 && opts.policyVersion !== 2) throw new CliError('--policy-version must be 1 or 2');
+  const hardCap = repairRecheck.generationCapFor(opts.policyVersion);
+  if (opts.policyVersion === 2 && !argv.includes('--max-generations')) opts.maxGenerations = hardCap;
   opts.maxGenerations = positiveInteger(opts.maxGenerations, '--max-generations');
   opts.maxWallSeconds = positiveInteger(opts.maxWallSeconds, '--max-wall-seconds');
   opts.growthWarnRatio = positiveNumber(opts.growthWarnRatio, '--growth-warn-ratio');
   opts.growthStopRatio = positiveNumber(opts.growthStopRatio, '--growth-stop-ratio');
-  if (opts.generation > 2) throw new CliError('generation exceeds hard cap 2', 3);
-  if (opts.maxGenerations > 2) throw new CliError('max-generations cannot exceed hard cap 2');
+  if (opts.generation > hardCap) throw new CliError(`generation exceeds hard cap ${hardCap}`, 3);
+  if (opts.maxGenerations > hardCap) throw new CliError(`max-generations cannot exceed hard cap ${hardCap}`);
   if (opts.maxWallSeconds > 7200) throw new CliError('max-wall-seconds cannot exceed hard cap 7200');
   if (opts.growthWarnRatio > 1.25 || opts.growthStopRatio > 1.5
       || opts.growthWarnRatio >= opts.growthStopRatio) {
@@ -2398,6 +2406,7 @@ function main() {
           started_at: now.toISOString(),
           deadline_at: new Date(now.getTime() + opts.maxWallSeconds * 1000).toISOString(),
           max_generations: opts.maxGenerations,
+          policy_version: opts.policyVersion,
           max_wall_seconds: opts.maxWallSeconds,
           growth_warn_ratio: opts.growthWarnRatio,
           growth_stop_ratio: opts.growthStopRatio,
@@ -2484,8 +2493,11 @@ function main() {
       }
       if (!Number.isInteger(state.max_generations)
           || state.max_generations < 1
-          || state.max_generations > DEFAULTS.maxGenerations) {
+          || state.max_generations > repairRecheck.generationCapFor(state.policy_version || 1)) {
         throw new CliError('durable generation ceiling is invalid', 3);
+      }
+      if ((state.policy_version || 1) !== opts.policyVersion) {
+        throw new CliError(`--policy-version ${opts.policyVersion} differs from the session's frozen policy version ${state.policy_version || 1}`, 3);
       }
       if (opts.maxGenerations > state.max_generations) {
         throw new CliError('max-generations cannot broaden the frozen session ceiling', 3);
@@ -2588,11 +2600,11 @@ function main() {
         early = policyArtifact(context, 'plan_growth_hard_stop');
       }
 
-      if (!early && opts.generation === 2 && !state.repair_authorized) {
-        const previous = JSON.parse(fs.readFileSync(artifactPath(sessionDir, 1), 'utf8'));
+      if (!early && (opts.policyVersion === 2 ? opts.generation >= 2 : opts.generation === 2) && !state.repair_authorized) {
+        const previous = JSON.parse(fs.readFileSync(artifactPath(sessionDir, opts.generation - 1), 'utf8'));
         const decisions = loadDispositionFile(opts.dispositionFile, {
           logicalPlanId: manifest.logical_plan_id,
-          generation: 1,
+          generation: opts.generation - 1,
         });
         if (!decisions) throw new CliError('generation 2 requires depth-0 disposition input', 3);
         applyDispositions(previous.findings, decisions);
@@ -2606,6 +2618,14 @@ function main() {
         const accepted = previous.findings.filter(
           (finding) => finding.disposition === 'accepted_blocker',
         );
+        if (opts.policyVersion === 2 && state.convergence) {
+          // depth-0 has now ruled on the previous generation's candidates: a rejected one becomes a refuted blocker,
+          // one ruled not blocking leaves the open set.
+          const ruled = new Map(previous.findings.map((finding) => [finding.fingerprint, finding.disposition]));
+          state.convergence.prior_blockers = state.convergence.prior_blockers
+            .filter((blocker) => !ruled.has(blocker.id) || ['accepted_blocker', 'rejected'].includes(ruled.get(blocker.id)))
+            .map((blocker) => (ruled.get(blocker.id) === 'rejected' ? { ...blocker, kind: 'refuted' } : blocker));
+        }
         if (accepted.length === 0) {
           early = {
             ...policyArtifact(context, 'no_accepted_blocker_authorizes_generation_2'),
@@ -2683,6 +2703,7 @@ function main() {
       seats: manifest.seats,
       now: clock.now,
     });
+    let convergenceNext = null;
     const seatReviews = [];
     const warnedTimeoutEfforts = new Set();
     enforceSameFamilyVote(manifest, opts);
@@ -2821,7 +2842,7 @@ function main() {
         legacyAutoAdmit: loaded.legacy,
       });
       // Post-admission, generation 2 only: a blocker with no reachable scenario is a note.
-      demoteNoReachableScenario(findings, opts.generation);
+      demoteNoReachableScenario(findings, opts.generation, opts.policyVersion);
       const accepted = findings.filter((finding) => finding.disposition === 'accepted_blocker');
       const unresolved = unresolvedCandidateFingerprints(findings);
       // Preserve whether any blocker candidates existed before disposition. Fully
@@ -2875,6 +2896,33 @@ function main() {
         terminal = true;
         reason = 'nonblocking_conditional';
       }
+      // Policy version 2: open-blocker accounting (lib/loop-convergence.js) decides whether the loop stops.
+      let convergenceBlock = null;
+      if (opts.policyVersion === 2) {
+        let priorCheckResults = null;
+        if (opts.priorChecksFile && opts.generation >= 2) {
+          priorCheckResults = JSON.parse(fs.readFileSync(opts.priorChecksFile, 'utf8'));
+        }
+        const derived = planConvergence.derivePlanConvergence({
+          generation: opts.generation,
+          findings,
+          planText: planBytes.toString('utf8'),
+          planSha256: planSha,
+          rubricIds,
+          state: state.convergence || null,
+          priorCheckResults,
+          handoffReason: null,
+        });
+        convergenceBlock = derived.block;
+        convergenceNext = derived.next;
+        const decided = planConvergence.stopDecision({
+          generation: opts.generation,
+          maxGenerations: state.max_generations,
+          base: { verdict, terminal, reason, repairAuthorized },
+          outcome: derived.block.outcome,
+        });
+        ({ verdict, terminal, reason, repairAuthorized } = decided);
+      }
       // Cross-family rule (see lib/review-family-gate.js): a passing READY needs a reviewed seat outside
       // Claude's family. Claude-only panels downgrade to the non-passing CONDITIONAL; only a sourced
       // --same-family-exception keeps READY, and it is recorded in the artifact.
@@ -2927,6 +2975,7 @@ function main() {
         backlog_candidates: backlogCandidates(findings),
         accepted_blocker_count: accepted.length,
         repair_authorized: repairAuthorized,
+        ...(convergenceBlock ? { policy_version: 2, convergence: convergenceBlock } : {}),
         next_generation: terminal ? null : opts.generation + 1,
         reviewed_at: context.now.toISOString(),
       };
@@ -2944,6 +2993,7 @@ function main() {
       atomicWriteJson(outPath, artifact);
       panel.end(artifact.verdict);
       state.active_claim = null;
+      if (convergenceNext) state.convergence = convergenceNext;
       state.artifacts.push(outPath);
       const claim = state.claims.find((item) => item.claim_id === claimId);
       if (claim) {

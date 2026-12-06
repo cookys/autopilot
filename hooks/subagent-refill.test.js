@@ -61,6 +61,7 @@ function envOf(sb, extra = {}) {
     HOME: sb.home,
     TMPDIR: sb.root,
     AUTOPILOT_LIVE_DIR: sb.live,
+    AUTOPILOT_FLEET_READ_CACHE: '0',
     AUTOPILOT_ACCOUNTS_DIR: sb.accounts,
     FLEET_BIN: sb.stub,
     AUTOPILOT_FLEET_BIN: sb.stub,

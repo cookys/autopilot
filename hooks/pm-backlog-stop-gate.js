@@ -72,6 +72,16 @@ const rowSig = (t) => JSON.stringify([t.state, t.owner, t.waiting_on, t.overdue,
 const memberOf = (a) => String(a || '').replace(/@.*$/, '').split('/').pop();
 
 function fleetJson(env, args) {
+  // `pm status` is the per-Stop list read: shared short-TTL single-flight cache. Failed reads are never cached or served stale.
+  if (args[0] === 'pm') {
+    const r = require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(args, { bin: env.FLEET_BIN || 'fleet', timeoutMs: Number(env.AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS) || FLEET_TIMEOUT_MS, env });
+    if (r.ok) {
+      try { return Promise.resolve({ ok: true, json: JSON.parse(r.stdout) }); } catch { return Promise.resolve({ ok: false, why: `${args.slice(0, 2).join(' ')}: unparseable JSON` }); }
+    }
+    const tail = String(r.stderr || '').trim().split('\n').pop() || '';
+    if (r.status === 3 || r.status === 4) return Promise.resolve({ ok: false, incomplete: true, why: `exit ${r.status}${tail ? `: ${tail}` : ''}` });
+    return Promise.resolve({ ok: false, why: `${args.slice(0, 2).join(' ')}: ${r.why === 'timeout' ? 'timeout' : r.why}` });
+  }
   return new Promise((resolve) => {
     execFile(env.FLEET_BIN || 'fleet', args, { env, timeout: Number(env.AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS) || FLEET_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8' }, (err, stdout, stderr) => {
       const code = err && Number.isInteger(err.code) ? err.code : (err ? null : 0);

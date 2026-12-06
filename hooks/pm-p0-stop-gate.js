@@ -39,26 +39,20 @@ function fleetTimeoutMs(env) {
 }
 
 function fleetJson(env) {
-  return new Promise((resolveRaw) => {
-    // Deadline independent of pipe closure: a descendant holding stdout open must not outlive the cap.
-    const timer = setTimeout(() => resolveRaw({ ok: false, why: 'timeout' }), fleetTimeoutMs(env));
-    const resolve = (v) => { clearTimeout(timer); resolveRaw(v); };
-    execFile(env.FLEET_BIN || 'fleet', ['tasks', '--all', '--json'], {
-      env, killSignal: 'SIGKILL', timeout: fleetTimeoutMs(env), maxBuffer: 32 * 1024 * 1024, encoding: 'utf8',
-    }, (err, stdout, stderr) => {
-      const code = err && Number.isInteger(err.code) ? err.code : (err ? null : 0);
-      const tail = String(stderr || '').trim().split('\n').pop() || '';
-      if (code === 3 || code === 4) { resolve({ ok: false, why: `exit ${code}${tail ? `: ${tail}` : ''}` }); return; }
-      if (err) {
-        resolve({ ok: false, why: err.killed ? 'timeout' : `exit ${err.code || err.message}` });
-        return;
-      }
-      let json;
-      try { json = JSON.parse(stdout); } catch { resolve({ ok: false, why: 'unparseable JSON' }); return; }
-      if (!Array.isArray(json)) { resolve({ ok: false, why: 'not an array' }); return; }
-      resolve({ ok: true, json });
-    });
-  });
+  // Shared short-TTL single-flight read (scripts/lib/fleet-read-cache.js): a failed or incomplete (rc 3/4)
+  // read is never cached and never served stale, so it stays 狀態未知 here.
+  const r = require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(['tasks', '--all', '--json'], { bin: env.FLEET_BIN || 'fleet', timeoutMs: fleetTimeoutMs(env), env });
+  if (!r.ok) {
+    if (r.status === 3 || r.status === 4) {
+      const tail = String(r.stderr || '').trim().split('\n').pop() || '';
+      return Promise.resolve({ ok: false, why: `exit ${r.status}${tail ? `: ${tail}` : ''}` });
+    }
+    return Promise.resolve({ ok: false, why: r.why === 'timeout' ? 'timeout' : (r.why === 'unparseable' ? 'unparseable JSON' : `exit ${r.status === null ? r.why : r.status}`) });
+  }
+  let json;
+  try { json = JSON.parse(r.stdout); } catch { return Promise.resolve({ ok: false, why: 'unparseable JSON' }); }
+  if (!Array.isArray(json)) return Promise.resolve({ ok: false, why: 'not an array' });
+  return Promise.resolve({ ok: true, json });
 }
 
 function endedAtEmpty(v) {

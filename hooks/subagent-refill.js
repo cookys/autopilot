@@ -323,6 +323,18 @@ function noteFloor(sessionId, floor) {
   }
 }
 
+// The floor read stays live (never cached) but honours the hub-down breaker: while it is open the read returns at once
+// as a timeout (callers keep their 狀態未知 / fail-open paths), so a hung hub costs one budget per outage, not one per
+// turn (R8). Writes (floor-event) keep runFleet and are never short-circuited.
+function runFloor(binPath, args, timeoutMs, maxBuffer) {
+  const breaker = require('../scripts/lib/fleet-hub-breaker.js');
+  const g = breaker.begin(process.env, binPath);
+  if (g.open) return { status: null, stdout: '', stderr: '', error: { code: 'ETIMEDOUT' } };
+  const r = runFleet(binPath, args, timeoutMs, maxBuffer);
+  breaker.report(process.env, binPath, g, Boolean((r.error && r.error.code === 'ETIMEDOUT') || r.signal));
+  return r;
+}
+
 function runFleet(binPath, args, timeoutMs, maxBuffer) {
   // Live reads (floor) share the Stop / UserPromptSubmit budget too; outside those events callMs is the plain cap.
   timeoutMs = callMs(timeoutMs);
@@ -1226,7 +1238,7 @@ function pendingTaskIds(pending) {
 // Unreadable floor is fail-open: 'fail-open' (advisory already written), not a silent block.
 // A fill list is narrowed to ids that are not budget_capped. All of them capped is a veto.
 function stopFloorVeto(address, pending) {
-  const floor = runFleet(fleetBin(), FLOOR_ARGV, 1500, 1024 * 1024);
+  const floor = runFloor(fleetBin(), FLOOR_ARGV, 1500, 1024 * 1024);
   const parsed = parseFleet(floor);
   // rc 0 with an empty body is not a failed read: the pending text still delivers.
   // A non-zero rc, a timeout, or illegal JSON is fail-open (advisory, no block).
@@ -1304,7 +1316,7 @@ function onStopFill(payload) {
   };
   const floorWait = left();
   const floor = typeof floorWait === 'number'
-    ? runFleet(fleetBin(), FLOOR_ARGV, floorWait, 1024 * 1024)
+    ? runFloor(fleetBin(), FLOOR_ARGV, floorWait, 1024 * 1024)
     : floorWait;
   const floorDoc = parseFleet(floor);
   if (!floorDoc.ok) { advisory(floorDoc.why); return; }
@@ -1467,7 +1479,7 @@ function writePromptNudge(text) {
 function onUserPrompt(payload) {
   const address = ownerAddressBudgeted();
   if (!address) return;
-  const floor = runFleet(fleetBin(), FLOOR_ARGV, 1500, 1024 * 1024);
+  const floor = runFloor(fleetBin(), FLOOR_ARGV, 1500, 1024 * 1024);
   if (floor.error || floor.status !== 0 || !floor.stdout) return;
   let doc;
   try {

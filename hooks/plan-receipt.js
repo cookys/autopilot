@@ -32,7 +32,8 @@ const { extractPhaseMarkers } = require('../scripts/plan-to-tasks');
 const PLUGIN_ROOT = process.env.CLAUDE_PLUGIN_ROOT || path.resolve(__dirname, '..');
 // The child budgets add up to less than the hooks.json timeout for this hook
 // (pinned by plan-receipt.test.js).
-const TIMEOUTS_MS = { show: 3000, repoSearch: 4000, triage: 8000, comment: 5000 };
+// R8: `show` is the budget for ALL hub reads of one run (shared, see hubSpawn), not per read.
+const TIMEOUTS_MS = { show: 1000, repoSearch: 4000, triage: 8000, comment: 5000 };
 const GIT_TIMEOUT_MS = 1000;
 const MAX_SIBLINGS = 64;
 const MAX_CANDIDATES = 40;
@@ -192,11 +193,25 @@ function acceptSucceeded(payload) {
   return true;
 }
 
+// R8: every hub read goes through the shared breaker (scripts/lib/fleet-hub-breaker.js) and one run-wide budget.
+// Open breaker: no spawn, result carries error.code 'hub_down'. A read cut by the budget records a SOFT failure.
+let hubDeadline = 0;
+function hubSpawn(fleetBin, argv, spawnOpts) {
+  const breaker = require('../scripts/lib/fleet-hub-breaker.js');
+  if (!hubDeadline) hubDeadline = Date.now() + TIMEOUTS_MS.show;
+  const left = hubDeadline - Date.now();
+  const g = left > 0 ? breaker.begin(process.env, fleetBin) : { open: true };
+  if (g.open) return { status: null, error: { code: 'hub_down' }, stdout: '', stderr: '' };
+  const r = spawnSync(fleetBin, argv, { ...spawnOpts, timeout: g.probe ? Math.min(left, g.probeTimeoutMs || left) : left });
+  breaker.report(process.env, fleetBin, g, breaker.isHubFailure({ error: r.error && (r.error.code || r.error.message), signal: r.signal, status: r.status }), 'soft');
+  return r;
+}
+
 function immutableShow(taskId) {
   try {
     const fleetBin = process.env.FINISH_TRIAGE_FLEET_BIN || 'fleet';
-    const r = require('../scripts/lib/task-show-cache.js').readTaskShow(taskId, { env: process.env, bin: fleetBin, immutableOnly: true, spawn: () => spawnSync(fleetBin, ['task', 'show', taskId, '--json'], {
-      encoding: 'utf8', timeout: TIMEOUTS_MS.show, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'] }) });
+    const r = require('../scripts/lib/task-show-cache.js').readTaskShow(taskId, { env: process.env, bin: fleetBin, immutableOnly: true, spawn: () => hubSpawn(fleetBin, ['task', 'show', taskId, '--json'], {
+      encoding: 'utf8', killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'] }) });
     if (classifyFleetRead(r).kind !== 'ok') return null;
     const task = JSON.parse(r.stdout || '');
     return task && typeof task === 'object' && !Array.isArray(task) ? task : null;
@@ -207,16 +222,15 @@ function immutableShow(taskId) {
 function showTask(taskId, showOnce) {
   if (showOnce.has(taskId)) return showOnce.get(taskId);
   const fleetBin = process.env.FINISH_TRIAGE_FLEET_BIN || 'fleet';
-  const res = require('../scripts/lib/task-show-cache.js').readTaskShow(taskId, { env: process.env, bin: fleetBin, spawn: () => spawnSync(fleetBin, ['task', 'show', taskId, '--json'], {
+  const res = require('../scripts/lib/task-show-cache.js').readTaskShow(taskId, { env: process.env, bin: fleetBin, spawn: () => hubSpawn(fleetBin, ['task', 'show', taskId, '--json'], {
     encoding: 'utf8',
-    timeout: TIMEOUTS_MS.show,
     killSignal: 'SIGKILL',
     stdio: ['ignore', 'pipe', 'pipe'],
   }) });
   let out;
   if (classifyFleetRead(res).kind !== 'ok') {
-    const timedOut = res.error && res.error.code === 'ETIMEDOUT';
-    out = { ok: false, reason: timedOut ? 'timeout' : 'fleet_show' };
+    const code = res.error && res.error.code;
+    out = { ok: false, reason: code === 'hub_down' ? 'breaker_open' : code === 'ETIMEDOUT' ? 'timeout' : 'fleet_show' };
   } else {
     try {
       const task = JSON.parse(res.stdout || '');
@@ -229,7 +243,13 @@ function showTask(taskId, showOnce) {
   return out;
 }
 
+function breakerOpen() {
+  const fleetBin = process.env.FINISH_TRIAGE_FLEET_BIN || 'fleet';
+  return require('../scripts/lib/fleet-hub-breaker.js').begin(process.env, fleetBin).open;
+}
+
 function runTriage(taskId, sha, repo) {
+  if (breakerOpen()) return { reason: 'breaker_open' };
   const script = process.env.PLAN_RECEIPT_TRIAGE_JS
     || path.join(PLUGIN_ROOT, 'scripts', 'finish-triage.js');
   const res = spawnSync(process.execPath, [
@@ -279,6 +299,7 @@ function postComment(taskId, text) {
   // `task show` read and finish-triage --accept stay synchronous.
   const q = require('../scripts/lib/fleet-write-outbox.js').enqueue({ bin: fleetBin, argv: ['task', 'comment', taskId, text] });
   if (q.ok) return '';
+  if (breakerOpen()) return 'breaker_open';
   const res = spawnSync(fleetBin, ['task', 'comment', taskId, text], {
     encoding: 'utf8',
     timeout: TIMEOUTS_MS.comment,
@@ -312,6 +333,7 @@ function main() {
 
 /** Returns the audit reason on failure, '' when done or not applicable. */
 function writeReceipt(taskId, cwd) {
+  hubDeadline = 0;
   // title/body (the Plan: line) cannot change in an accept: a plan-less task needs no post-write read (C2, 2 spawns per accept).
   // The sha evidence (comments, journal, result, progress) can change, so a plan task still reads fresh below.
   const early = immutableShow(taskId);

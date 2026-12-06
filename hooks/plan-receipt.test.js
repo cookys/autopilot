@@ -83,6 +83,7 @@ process.exit(Number(process.env.TRIAGE_RC));
     ...GIT_ENV,
     HOME: home,
     XDG_STATE_HOME: state,
+    AUTOPILOT_LIVE_DIR: path.join(root, 'live'),
     PLAN_RECEIPT_AUDIT: audit,
     FINISH_TRIAGE_FLEET_BIN: fleet,
     PLAN_RECEIPT_TRIAGE_JS: triage,
@@ -275,4 +276,25 @@ test('child timeouts fit inside the hooks.json timeout', () => {
     .find((h) => h.command.includes('plan-receipt.js'));
   const children = Object.values(TIMEOUTS_MS).reduce((a, b) => a + b, 0);
   assert.ok(children + 3000 <= entry.timeout * 1000, `${children}ms vs ${entry.timeout}s`);
+});
+
+test('R8: a hung hub costs <1.5 s the first time and <300 ms with the breaker open, and is audited', () => {
+  const box = sandbox();
+  const hang = path.join(box.root, 'fleet-hang');
+  fs.writeFileSync(hang, '#!/bin/sh\nsleep 5\n');
+  fs.chmodSync(hang, 0o755);
+  box.env.FINISH_TRIAGE_FLEET_BIN = hang;
+  box.env.FLEET_ADDRESS = 'r8/test/hang';
+  const timed = () => {
+    const t0 = Date.now();
+    run(box, planTask({ result: `merge ${short(box.newer)}` }));
+    return Date.now() - t0;
+  };
+  const first = timed();
+  assert.ok(first < 1500, `first run ${first} ms`);
+  assert.match(read(box.audit), /"reason":"(timeout|breaker_open)"/);
+  const second = timed();
+  assert.ok(second < 300, `second run ${second} ms`);
+  assert.match(read(box.audit), /"reason":"breaker_open"/);
+  assert.equal(read(box.triageLog), '');
 });

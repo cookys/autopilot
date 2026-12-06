@@ -134,6 +134,14 @@ assert_contains "$OUT" "without review evidence" "hook: normal tag push still pr
 OUT="$(run_ref refs/heads/archive/x "$TIP" "$BASE" "$TEST_TMP/block.md")"; EX=$?
 assert_eq "$EX" "1" "hook: branch named archive/x is not exempt"
 
+# T11b: a push of only the gate-receipt notes ref carries notes, not code: not range-checked.
+# Negative control: the same notes line next to a branch line is still checked and blocked.
+OUT="$(run_ref refs/notes/merge-gate-receipts "$TIP" "$BASE" "$TEST_TMP/block.md")"; EX=$?
+assert_eq "$EX" "0" "hook: notes-only gate-receipt push → exit 0"
+assert_not_contains "$OUT" "without review evidence" "hook: notes-only push not range-checked"
+OUT="$(printf 'refs/notes/merge-gate-receipts %s refs/notes/merge-gate-receipts %s\nrefs/heads/x %s refs/heads/x %s\n' "$TIP" "$BASE" "$TIP" "$BASE" | ( cd "$SBX" && QC_GATE_CONFIG_OVERRIDE="$TEST_TMP/block.md" bash .githooks/pre-push 2>&1 ))"; EX=$?
+assert_eq "$EX" "1" "hook: notes line plus a branch line → still blocked"
+
 # T12: PM adjudication at the generation cap counts; short of the cap, or a
 # missing/malformed required field, does not. A file with no basis still counts
 # by existence (T7's empty file, repeated here on its own commit).

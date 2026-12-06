@@ -51,7 +51,7 @@ function redLineAnchorError(notAuthorized, env = process.env) {
 function noHangarPath(v) {
   if (typeof v !== 'string') return false;
   const t = v.trim();
-  return t === 'none' || t.startsWith('機隊沒有路徑');
+  return t === 'none' || /^none\s*[:：]/.test(t) || t.startsWith('機隊沒有路徑');
 }
 
 function dispatchLine(ex) {

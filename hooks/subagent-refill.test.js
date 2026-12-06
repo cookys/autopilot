@@ -2563,3 +2563,41 @@ test('seat-view read is per seat: two seats of one account each run the fleet bi
 test('negative control: cache bypassed -> console runs twice', () => {
   assert.equal(consoleCacheRuns('0'), 2);
 });
+
+function bgPayload(sb, sid, agentId, tasks, transcriptText) {
+  const tr = path.join(sb.root, `${agentId}.jsonl`);
+  fs.writeFileSync(tr, transcriptText);
+  return { hook_event_name: 'SubagentStop', session_id: sid, agent_id: agentId, agent_transcript_path: tr, background_tasks: tasks };
+}
+
+test('own background work still running: no child end, no refill, audit skip background_alive', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: '補下一條', state: 'open' }], [], 0));
+  const tasks = [
+    { id: 'child-bg', type: 'subagent', status: 'running', description: 'self' },
+    { id: 'bvuzqc6ws', type: 'shell', status: 'running', description: 'sleep', command: 'sleep 40' },
+  ];
+  const r = run(sb, bgPayload(sb, 'sess-bg1', 'child-bg', tasks, '{"tool_result":"Command running in background with ID: bvuzqc6ws"}\n'));
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, '');
+  const argv = fs.existsSync(sb.argvLog) ? fs.readFileSync(sb.argvLog, 'utf8') : '';
+  assert.doesNotMatch(argv, /child end/);
+  assert.equal(fs.existsSync(pendingFile(sb, 'sess-bg1')), false);
+  const audit = fs.readFileSync(path.join(path.dirname(pendingFile(sb, 'sess-bg1')), 'audit.jsonl'), 'utf8');
+  assert.match(audit, /"decision":"skip","reason":"background_alive"/);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('background task of someone else (id absent from this agent transcript): behaves as before', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: '補下一條', state: 'open' }], [{ agent_id: 'child-fin', state: 'running' }], 1));
+  const tasks = [
+    { id: 'child-fin', type: 'subagent', status: 'running', description: 'self' },
+    { id: 'zzparentshell', type: 'shell', status: 'running', description: 'parent shell' },
+  ];
+  const r = run(sb, bgPayload(sb, 'sess-bg2', 'child-fin', tasks, '{"tool_result":"all done"}\n'));
+  assert.equal(r.status, 0);
+  assert.match(fs.readFileSync(sb.argvLog, 'utf8'), /child end .*--child child-fin .*--status ok/);
+  assert.equal(JSON.parse(fs.readFileSync(pendingFile(sb, 'sess-bg2'), 'utf8')).task_id, TASK);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});

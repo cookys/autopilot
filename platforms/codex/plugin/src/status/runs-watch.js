@@ -61,7 +61,7 @@ const { cleanGitEnv } = require('./git-env');
 const { createStageWalkPublisher } = require('./stage-walk');
 const { createSpendHistoryPublisher } = require('./spend-history');
 const { createCodeFingerprint, pluginIdentity } = require('./code-fingerprint');
-const { loadCostFuseConfig, costsFileOf, createTierSpendReader } = require('../../scripts/lib/brain-spend');
+const { loadCostFuseConfig, costsFileOf, costsFilesOf, createTierSpendReader } = require('../../scripts/lib/brain-spend');
 
 const SCHEMA = 'autopilot.runs-live/1';
 const VALID_FOR_S = 180;
@@ -265,10 +265,8 @@ function recentSessionRoots(env, key, nowMs, windowS, rootOf) {
 
 // --- cost aggregation from costs.jsonl (same path resolution as hooks/cost-tracker.js, which writes it, and hooks/cost-fuse.js) -------------------
 // Incremental: costs.jsonl is append-only, so only bytes past the last complete line are parsed.
-function createCostReader(env) {
-  const file = costsFileOf({ env, home: env.HOME || os.homedir() });
+function createFileCostState(file) {
   const st = { offset: 0, sessions: new Map(), byDay: new Map() };
-  const round = (n) => Math.round(n * 1e6) / 1e6;
   function refresh() {
     let size;
     try { size = fs.statSync(file).size; } catch (_error) { return false; }
@@ -303,21 +301,38 @@ function createCostReader(env) {
     }
     return true;
   }
-  // -> { sessions, host_today_usd, host_today_as_of }; host_today_* null when the file is unreadable.
+  return { refresh, st };
+}
+
+// One incremental state per ledger (costsFilesOf: the current one plus a registered legacy one); summary merges them.
+function createCostReader(env) {
+  const files = costsFilesOf({ env, home: env.HOME || os.homedir() });
+  const file = files[0];
+  const states = files.map((f) => createFileCostState(f));
+  const round = (n) => Math.round(n * 1e6) / 1e6;
+  // -> { sessions, host_today_usd, host_today_as_of }; host_today_* null when no ledger is readable.
   // sessions lists the ones active in the last 24 h plus those holding an unexpired marker of this project.
   function summary(nowMs, markerSessionIds) {
-    if (!refresh()) return { sessions: {}, host_today_usd: null, host_today_as_of: null };
+    const live = states.filter((x) => x.refresh());
+    if (live.length === 0) return { sessions: {}, host_today_usd: null, host_today_as_of: null };
     const asOf = new Date(nowMs).toISOString();
+    const merged = new Map();
+    let today = 0;
+    for (const x of live) {
+      for (const [sid, v] of x.st.sessions) {
+        const cur = merged.get(sid) || { usd: 0, lastMs: null };
+        cur.usd += v.usd;
+        if (v.lastMs !== null && (cur.lastMs === null || v.lastMs > cur.lastMs)) cur.lastMs = v.lastMs;
+        merged.set(sid, cur);
+      }
+      today += x.st.byDay.get(asOf.slice(0, 10)) || 0;
+    }
     const sessions = {};
-    for (const [sid, v] of st.sessions) {
+    for (const [sid, v] of merged) {
       const recent = v.lastMs !== null && nowMs - v.lastMs <= RECENT_SESSION_MS;
       if (recent || markerSessionIds.includes(sid)) sessions[sid] = { session_usd: round(v.usd), as_of: asOf };
     }
-    return {
-      sessions,
-      host_today_usd: round(st.byDay.get(asOf.slice(0, 10)) || 0),
-      host_today_as_of: asOf,
-    };
+    return { sessions, host_today_usd: round(today), host_today_as_of: asOf };
   }
   return { summary, file };
 }
@@ -332,8 +347,9 @@ function createBrainSpendReader(env) {
   let readerFile = null;
   function read() {
     const cfg = loadCostFuseConfig({ env, home });
-    const file = costsFileOf({ env, home });
-    if (!reader || readerFile !== file) { reader = createTierSpendReader(file); readerFile = file; }
+    const files = costsFilesOf({ env, home });
+    const file = files.join('\n');
+    if (!reader || readerFile !== file) { reader = createTierSpendReader(files); readerFile = file; }
     const r = reader.read();
     const usd = r.ok ? r.todaySpend(new Set(cfg.tiers)) : null;
     return { host_today_brain_usd: usd === null ? null : Math.round(usd * 100) / 100, brain_cap_usd: cfg.daily_usd_brain };

@@ -36,7 +36,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { costsFileOf } = require('./lib/config-path.js');
+const { costsFileOf, costsFilesOf } = require('./lib/config-path.js');
 
 /**
  * tierOf(model)
@@ -71,7 +71,7 @@ function printUsageAndExit(code) {
   const usageText = `Usage: node scripts/cost-digest.js [options]
 
 Options:
-  --file <path>              Path to costs.jsonl (defaults to $AUTOPILOT_COSTS_FILE or <CLAUDE_CONFIG_DIR or ~/.claude>/metrics/costs.jsonl)
+  --file <path>              Path to costs.jsonl (defaults to $AUTOPILOT_COSTS_FILE or <XDG_STATE_HOME or ~/.local/state>/autopilot/costs/<profile>.jsonl, plus the legacy <config dir>/metrics/costs.jsonl when registered)
   --since <N>                Include rows within last N days (inclusive of today, default: 7)
   --today                    Include only rows matching today's UTC day (shorthand; overrides --since)
   --by <day|model|session|tier|agent>
@@ -370,7 +370,10 @@ function run() {
   const todayDay = getUtcIsoDay(now);
   const sinceDay = args.today ? todayDay : computeSinceDay(args.since, now);
 
-  if (!fs.existsSync(resolvedPath)) {
+  // Default ledger: also merge the legacy per-profile ledger when the old writer registered it (--file names exactly one file).
+  const legacyPaths = args.file ? [] : costsFilesOf().slice(1).filter((f) => fs.existsSync(f));
+
+  if (!fs.existsSync(resolvedPath) && legacyPaths.length === 0) {
     process.stderr.write(`Warning: cost ledger file not found: ${resolvedPath}\n`);
     if (args.json) {
       process.stdout.write(JSON.stringify({
@@ -384,7 +387,11 @@ function run() {
 
   let content = '';
   try {
-    content = fs.readFileSync(resolvedPath, 'utf8');
+    for (const f of [resolvedPath, ...legacyPaths]) {
+      if (!fs.existsSync(f)) continue;
+      const text = fs.readFileSync(f, 'utf8');
+      content += (content && !content.endsWith('\n') ? '\n' : '') + text;
+    }
   } catch (err) {
     process.stderr.write(`Error reading file ${resolvedPath}: ${err.message}\n`);
     process.exit(1);

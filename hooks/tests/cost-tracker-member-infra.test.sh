@@ -10,7 +10,7 @@ export HOME="$TEST_TMP/home"; mkdir -p "$HOME"
 CFG="$TEST_TMP/infra-cfg"; mkdir -p "$CFG"
 trap cleanup_test_tmp EXIT
 unset XDG_RUNTIME_DIR AUTOPILOT_LANE AUTOPILOT_FLEET_TASK AUTOPILOT_UPSTREAM_TASK_ID AUTOPILOT_PARENT_RUN_ID FLEET_ADDRESS FLEET_MEMBER AUTOPILOT_FLEET_ADDRESS FLEET_SEAT 2>/dev/null || true
-LEDGER="$CFG/metrics/costs.jsonl"; TR="$TEST_TMP/transcript.jsonl"; CALLS="$TEST_TMP/calls"; : > "$CALLS"
+LEDGER="$(ledger_of "$CFG")"; TR="$TEST_TMP/transcript.jsonl"; CALLS="$TEST_TMP/calls"; : > "$CALLS"
 T1=01M8AAAAAAAAAAAAAAAAAAAAAA; T2=01M8BBBBBBBBBBBBBBBBBBBBBB
 FLEET="$TEST_TMP/fleet-seat"
 cat > "$FLEET" <<STUB

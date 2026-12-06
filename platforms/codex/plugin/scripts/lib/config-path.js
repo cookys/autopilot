@@ -17,6 +17,7 @@
 // value counts as explicit (never scaled with the window). Only t1 and t2 are accepted, as positive integers; anything
 // else is dropped with a warning. readContextBudget({ model }) applies it directly; applyPerModel(cfg, modelId) applies
 // it later, once the caller learns the model id.
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -27,17 +28,45 @@ function metricsDirOf(opts = {}) {
   return path.join(env.CLAUDE_CONFIG_DIR || path.join(opts.home || os.homedir(), '.claude'), 'metrics');
 }
 
-// Ledger path: the writer (hooks/cost-tracker.js) and every reader share this override.
+// State root shared by the ledger list and the default ledgers: <XDG_STATE_HOME or HOME/.local/state>/autopilot (outside the Claude config dir).
+function stateDirOf(opts = {}) {
+  const env = opts.env || process.env;
+  const state = env.XDG_STATE_HOME || path.join(opts.home || env.HOME || os.homedir(), '.local', 'state');
+  return path.join(state, 'autopilot');
+}
+
+// One ledger per Claude profile: `default` when CLAUDE_CONFIG_DIR is empty, else `p-` + first 12 hex of sha256(resolved config dir).
+function costsProfileOf(opts = {}) {
+  const env = opts.env || process.env;
+  if (!env.CLAUDE_CONFIG_DIR) return 'default';
+  return 'p-' + crypto.createHash('sha256').update(path.resolve(env.CLAUDE_CONFIG_DIR)).digest('hex').slice(0, 12);
+}
+
+// Ledger path: the writer (hooks/cost-tracker.js) and every reader share this override. The default lives outside the Claude
+// config dir, so cost.turn rows can be read without touching it: <state>/autopilot/costs/<profile>.jsonl.
 function costsFileOf(opts = {}) {
   const env = opts.env || process.env;
-  return env.AUTOPILOT_COSTS_FILE || path.join(metricsDirOf(opts), 'costs.jsonl');
+  return env.AUTOPILOT_COSTS_FILE || path.join(stateDirOf(opts), 'costs', `${costsProfileOf(opts)}.jsonl`);
+}
+
+// The pre-migration ledger (<config dir>/metrics/costs.jsonl). No longer written; readers reach it only through costsFilesOf.
+function legacyCostsFileOf(opts = {}) {
+  return path.join(metricsDirOf(opts), 'costs.jsonl');
+}
+
+// Every ledger a reader merges for this profile: the current one, plus the legacy one only when the old writer registered it in the
+// ledger list (so no config-dir path is read that was not read before). AUTOPILOT_COSTS_FILE names exactly one file.
+function costsFilesOf(opts = {}) {
+  const env = opts.env || process.env;
+  const primary = costsFileOf(opts);
+  if (env.AUTOPILOT_COSTS_FILE) return [primary];
+  const legacy = path.resolve(legacyCostsFileOf(opts));
+  return legacy !== path.resolve(primary) && readLedgerList(opts).includes(legacy) ? [primary, legacy] : [primary];
 }
 
 // Shared list of every account's ledger on this OS user (outside the Claude config dir): the writer registers, readers merge.
 function ledgerListFile(opts = {}) {
-  const env = opts.env || process.env;
-  const state = env.XDG_STATE_HOME || path.join(opts.home || env.HOME || os.homedir(), '.local', 'state');
-  return path.join(state, 'autopilot', 'cost-ledgers.list');
+  return path.join(stateDirOf(opts), 'cost-ledgers.list');
 }
 
 function readLedgerList(opts = {}) {
@@ -194,4 +223,4 @@ function readContextBudget(opts) {
   return o.model ? applyPerModel(cfg, o.model) : cfg;
 }
 
-module.exports = { configPath, metricsDirOf, costsFileOf, ledgerListFile, readLedgerList, registerLedger, readContextBudget, applyPerModel, matchPerModel, globToRegExp };
+module.exports = { configPath, metricsDirOf, costsFileOf, costsFilesOf, legacyCostsFileOf, costsProfileOf, stateDirOf, ledgerListFile, readLedgerList, registerLedger, readContextBudget, applyPerModel, matchPerModel, globToRegExp };

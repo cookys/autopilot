@@ -279,9 +279,11 @@ function plantLedgers(home, base, rec) {
   const oldDir = path.join(home, '.claude-profiles', 'stranity');
   const targetDir = path.join(home, '.claude-profiles', 'cookys');
   const homeDir = path.join(home, '.claude');
-  const oldCosts = path.join(oldDir, 'metrics', 'costs.jsonl');
-  const targetCosts = path.join(targetDir, 'metrics', 'costs.jsonl');
-  const homeCosts = path.join(homeDir, 'metrics', 'costs.jsonl');
+  // The ledgers live in the shared state dir (<home>/.local/state/autopilot/costs/<profile>.jsonl), keyed by the profile's config dir.
+  const { costsFileOf } = require('./config-path.js');
+  const oldCosts = costsFileOf({ env: { CLAUDE_CONFIG_DIR: oldDir }, home });
+  const targetCosts = costsFileOf({ env: { CLAUDE_CONFIG_DIR: targetDir }, home });
+  const homeCosts = costsFileOf({ env: {}, home });
   for (const file of [oldCosts, targetCosts, homeCosts]) fs.mkdirSync(path.dirname(file), { recursive: true });
   // The old profile's row would mismatch if confirm followed the caller's env.
   fs.writeFileSync(oldCosts, `${line(iso(SINCE_MS + 5000), OTHER)}\n`);
@@ -344,6 +346,28 @@ test('home profile reads ~/.claude even when CLAUDE_CONFIG_DIR points at another
     encoding: 'utf8',
     timeout: 5000,
   });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.deepStrictEqual(JSON.parse(r.stdout), { ok: true, account: ALIAS });
+});
+
+test('a legacy <config dir>/metrics ledger registered in cost-ledgers.list is still read', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lsc-legacy-'));
+  const base = path.join(home, 'cfg');
+  const planted = plantLedgers(home, base, REC);
+  // Only the legacy ledger holds the target's row: drop the new one, register the legacy one like the old writer did.
+  fs.rmSync(planted.targetCosts);
+  const legacy = path.join(planted.targetDir, 'metrics', 'costs.jsonl');
+  fs.mkdirSync(path.dirname(legacy), { recursive: true });
+  fs.writeFileSync(legacy, `${line(iso(SINCE_MS + 5000), ALIAS)}\n`);
+  const run = () => cp.spawnSync(process.execPath, [TOOL, '--lane', 'l1', '--since', SINCE, '--alias', ALIAS, '--profile', 'cookys'], {
+    env: { PATH: process.env.PATH, HOME: home, AUTOPILOT_LANE_BASE_DIR: base },
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  const list = path.join(home, '.local', 'state', 'autopilot', 'cost-ledgers.list');
+  fs.mkdirSync(path.dirname(list), { recursive: true });
+  fs.writeFileSync(list, `${legacy}\n`);
+  const r = run();
   assert.strictEqual(r.status, 0, r.stderr);
   assert.deepStrictEqual(JSON.parse(r.stdout), { ok: true, account: ALIAS });
 });

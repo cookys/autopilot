@@ -10,7 +10,7 @@ export HOME="$TEST_TMP/home"; mkdir -p "$HOME"
 CFG="$TEST_TMP/cfg"; mkdir -p "$CFG"
 export XDG_RUNTIME_DIR="$(mktemp -d -p /dev/shm autopilot-test-xdg-XXXXXX)"; chmod 700 "$XDG_RUNTIME_DIR"; trap 'rm -rf "$XDG_RUNTIME_DIR"; cleanup_test_tmp' EXIT
 unset AUTOPILOT_LANE AUTOPILOT_FLEET_TASK AUTOPILOT_UPSTREAM_TASK_ID AUTOPILOT_PARENT_RUN_ID FLEET_ADDRESS FLEET_MEMBER AUTOPILOT_FLEET_ADDRESS 2>/dev/null || true
-LEDGER="$CFG/metrics/costs.jsonl"
+LEDGER="$(ledger_of "$CFG")"
 TR="$TEST_TMP/transcript.jsonl"
 payload() { printf '{"session_id":"%s","transcript_path":"%s","hook_event_name":"Stop","cwd":"%s"}' "$1" "$TR" "$TEST_TMP"; }
 turn() { printf '{"type":"assistant","requestId":"%s","message":{"id":"%s","model":"claude-sonnet-5","usage":{"input_tokens":10,"output_tokens":7,"cache_read_input_tokens":100,"cache_creation_input_tokens":5}}}\n' "$1" "$1"; }

@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 /**
  * cost-tracker — Stop (default-on since v2.35.15; opt-in before)
- * Logs per-session token usage + estimated cost to $AUTOPILOT_COSTS_FILE, else <CLAUDE_CONFIG_DIR or ~/.claude>/metrics/costs.jsonl.
+ * Logs per-session token usage + estimated cost to $AUTOPILOT_COSTS_FILE, else <XDG_STATE_HOME or ~/.local/state>/autopilot/costs/<profile>.jsonl (profile = `default` without
+ * CLAUDE_CONFIG_DIR, else `p-` + 12 hex of sha256 of the config dir; outside the config dir, dir mode 0700). The legacy
+ * <config dir>/metrics/costs.jsonl is no longer written; readers still merge it when cost-ledgers.list registered it.
  * Opt-out: set the env var AUTOPILOT_COST_TRACKER=false (settings.json `env` block works; there is no
  * `autopilot.costTracker` setting).
  *
@@ -26,7 +28,7 @@
 'use strict';
 
 const fs = require('fs');
-const { configPath, metricsDirOf, costsFileOf, registerLedger } = require('../scripts/lib/config-path.js');
+const { configPath, metricsDirOf, costsFileOf, costsFilesOf, registerLedger } = require('../scripts/lib/config-path.js');
 const { claudeAccount } = require('../scripts/lib/account-alias.js');
 const { fromEnv: attributionFromEnv, memberFor, seatTaskFor } = require('../scripts/lib/event-attribution.js');
 const path = require('path');
@@ -173,8 +175,8 @@ try {
   };
   if (cursorExists && !validTotals) {
     if (corrupt) cursor = { turns: 0, agents: {} };
-    try {
-      readLines(costsFile, (line) => {
+    for (const ledger of costsFilesOf()) try {
+      readLines(ledger, (line) => {
         try {
           const r = JSON.parse(line);
           if (!r || r.session !== session) return;
@@ -295,7 +297,7 @@ try {
     }));
     for (const record of records) addRowToTotals(record);
     rows = records.map((record) => JSON.stringify(record)).join('\n') + '\n';
-    fs.mkdirSync(path.dirname(costsFile), { recursive: true });
+    fs.mkdirSync(path.dirname(costsFile), { recursive: true, mode: 0o700 });
   }
 
   writeCursor({

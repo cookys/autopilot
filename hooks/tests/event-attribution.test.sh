@@ -101,7 +101,7 @@ eq "$ULID" "$(mf_get "$MF6" fleet_task)" "brief ULID is what the manifest record
 eq "$INH" "$(from_env "$(grep '^AUTOPILOT_FLEET_TASK=' "$ENVDUMP" | cut -d= -f2)" "")" "...child env carries the bound parent task (env first)"
 
 # 4. cost-tracker with the env the rails export: costs.jsonl row -> cost.turn event
-TR="$TEST_TMP/transcript.jsonl"; CFG="$TEST_TMP/cfg"; mkdir -p "$CFG"; LEDGER="$CFG/metrics/costs.jsonl"
+TR="$TEST_TMP/transcript.jsonl"; CFG="$TEST_TMP/cfg"; mkdir -p "$CFG"; LEDGER="$(ledger_of "$CFG")"
 turn() { printf '{"type":"assistant","requestId":"%s","message":{"id":"%s","model":"claude-sonnet-5","usage":{"input_tokens":10,"output_tokens":7,"cache_read_input_tokens":100,"cache_creation_input_tokens":5}}}\n' "$1" "$1"; }
 payload() { printf '{"session_id":"%s","transcript_path":"%s","hook_event_name":"Stop","cwd":"%s"}' "$1" "$TR" "$SBX"; }
 turn a1 > "$TR"

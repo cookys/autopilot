@@ -7,7 +7,8 @@
 //
 //   loadCostFuseConfig({ env, home, defaultDailyUsdBrain? }) -> { mode, daily_usd_brain, tiers }   (~/.autopilot/config.json `cost_fuse`, then
 //                                        env overrides AUTOPILOT_COST_FUSE_MODE / AUTOPILOT_COST_FUSE_DAILY_USD)
-//   costsFileOf({ env, home })        -> costs.jsonl path (AUTOPILOT_COSTS_FILE else <CLAUDE_CONFIG_DIR or ~/.claude>/metrics/costs.jsonl)
+//   costsFileOf({ env, home })        -> ledger path (AUTOPILOT_COSTS_FILE else <XDG_STATE_HOME or ~/.local/state>/autopilot/costs/<profile>.jsonl)
+//   costsFilesOf({ env, home })       -> that path plus the legacy <config dir>/metrics/costs.jsonl when cost-ledgers.list registered it
 //   sumTodayTierSpend(file, tiersSet, onlySession?) -> USD summed over today's (UTC) rows whose model tier is in tiersSet
 //   createTierSpendReader(file)       -> incremental per-UTC-day, per-tier aggregate of the same rows (watcher; reads only appended
 //                                        bytes, resets on shrink / inode change); .read() -> { ok, todaySpend(tiersSet) }; ok=false when the
@@ -20,7 +21,7 @@
 const fs = require('fs');
 const os = require('os');
 const { tierOf } = require('../cost-digest.js');
-const { configPath, costsFileOf } = require('./config-path.js');
+const { configPath, costsFileOf, costsFilesOf } = require('./config-path.js');
 
 const DEFAULT_DAILY_USD_BRAIN = 150;
 const DEFAULT_MODE = 'warn';
@@ -90,6 +91,7 @@ function isSubagentRow(row) {
 }
 
 function sumTodayTierSpend(costsFile, tiersSet, onlySession) {
+  if (Array.isArray(costsFile)) return costsFile.reduce((n, f) => n + sumTodayTierSpend(f, tiersSet, onlySession), 0);
   if (!costsFile || !fs.existsSync(costsFile)) return 0;
   const todayPrefix = new Date().toISOString().slice(0, 10);
   let total = 0;
@@ -129,6 +131,14 @@ function sumTodayTierSpend(costsFile, tiersSet, onlySession) {
 // aggregated per day and tier so a tier-set change needs no re-read. Only bytes past the last complete line are parsed.
 // A shrunk file or a changed inode (rotation) triggers a full re-read. read() never throws.
 function createTierSpendReader(file) {
+  if (Array.isArray(file)) {
+    const readers = file.map((f) => createTierSpendReader(f));
+    return { read() {
+      const live = readers.map((r) => r.read()).filter((r) => r.ok);
+      if (live.length === 0) return { ok: false, todaySpend: () => null };
+      return { ok: true, todaySpend: (tiersSet) => live.reduce((n, r) => n + r.todaySpend(tiersSet), 0) };
+    } };
+  }
   const st = { offset: 0, ino: null, byDay: new Map() }; // day -> Map(tier -> usd)
   function reset() { st.offset = 0; st.byDay = new Map(); }
   function ingest(text) {
@@ -183,4 +193,4 @@ function createTierSpendReader(file) {
   return { read };
 }
 
-module.exports = { DEFAULT_DAILY_USD_BRAIN, loadCostFuseConfig, costsFileOf, safe, isSubagentRow, sumTodayTierSpend, createTierSpendReader };
+module.exports = { DEFAULT_DAILY_USD_BRAIN, loadCostFuseConfig, costsFileOf, costsFilesOf, safe, isSubagentRow, sumTodayTierSpend, createTierSpendReader };

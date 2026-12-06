@@ -140,4 +140,65 @@ newrow() { node -e 'const r=require("fs").readFileSync(process.argv[1],"utf8").s
 assert_eq "zzz" "$(newrow parent_agent_id)" "grown agent file: new row gets the rewritten sidecar's parent"
 assert_eq "x" "$(newrow agent_type)" "grown agent file: new row gets the rewritten sidecar's type"
 
+# ── 8. incremental main transcript: byte offset, no ledger rescan, recovery paths ──
+INC_TR="$TEST_TMP/inc-transcript.jsonl"
+INC_CUR="$METRICS/.cursors/ct-inc.json"
+IP="$(printf '{"session_id":"ct-inc","transcript_path":"%s","hook_event_name":"Stop","cwd":"%s"}' "$INC_TR" "$TEST_TMP")"
+inc_sum() { node -e 'const r=require("fs").readFileSync(process.argv[1],"utf8").split("\n").filter(Boolean).map(JSON.parse).filter(x=>x.session==="ct-inc");process.stdout.write(String(r.reduce((a,x)=>a+x[process.argv[2]],0)))' "$LEDGER" "$1"; }
+cur() { node -e 'const c=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(eval("c."+process.argv[2])))' "$INC_CUR" "$1"; }
+size() { wc -c < "$INC_TR" | tr -d ' '; }
+rm -f "$LEDGER"
+{ line m1 r1 10 100 1; line m2 r2 10 200 1; } > "$INC_TR"
+run_hook cost-tracker.js "$IP"
+assert_eq "$(size)" "$(cur main.offset)" "cursor records the consumed byte offset"
+assert_eq 300 "$(cur totals.cacheRead)" "cursor carries the session totals"
+# half-written last line: not consumed, counted once when completed
+FULL="$(line m3 r3 10 400 1)"
+printf '%s' "${FULL:0:40}" >> "$INC_TR"
+run_hook cost-tracker.js "$IP"
+assert_eq 300 "$(inc_sum cache_read_tokens)" "partial line adds nothing"
+printf '%s\n' "${FULL:40}" >> "$INC_TR"
+run_hook cost-tracker.js "$IP"
+assert_eq 700 "$(inc_sum cache_read_tokens)" "completed line counted once"
+# a repeat of an already-logged response in a later segment is not a new turn
+line m1 r1 10 100 1 >> "$INC_TR"
+run_hook cost-tracker.js "$IP"
+assert_eq 3 "$(inc_sum turns)" "cross-segment duplicate ignored"
+# totals come from the cursor, not from a ledger rescan
+: > "$LEDGER"
+line m4 r4 10 800 1 >> "$INC_TR"
+run_hook cost-tracker.js "$IP"
+assert_eq 1500 "$(cur totals.cacheRead)" "totals accumulate without re-reading the ledger"
+# legacy cursor: full scan, no double count, totals rebuilt from the ledger
+rm -f "$LEDGER" "$INC_CUR"
+run_hook cost-tracker.js "$IP"
+node -e 'const fs=require("fs"),f=process.argv[1],c=JSON.parse(fs.readFileSync(f,"utf8"));fs.writeFileSync(f,JSON.stringify({turns:c.turns,ts:c.ts}))' "$INC_CUR"
+line m5 r5 10 1000 1 >> "$INC_TR"
+run_hook cost-tracker.js "$IP"
+assert_eq 5 "$(inc_sum turns)" "legacy cursor: only the new turn appended"
+assert_eq 2500 "$(cur totals.cacheRead)" "legacy cursor: totals rebuilt from the ledger"
+# corrupt cursor: logged amount recovered from the ledger, nothing re-logged
+printf '{broken' > "$INC_CUR"
+line m6 r6 10 2000 1 >> "$INC_TR"
+run_hook cost-tracker.js "$IP"
+assert_eq 6 "$(inc_sum turns)" "corrupt cursor: no double count"
+assert_eq 4500 "$(inc_sum cache_read_tokens)" "corrupt cursor: usage logged once"
+# an older hook version advanced the cursor (turns/ts moved, main stale): full scan, no double count
+line m7 r7 10 3000 1 >> "$INC_TR"
+node -e 'const fs=require("fs"),f=process.argv[1],c=JSON.parse(fs.readFileSync(f,"utf8"));c.turns=7;c.ts="2000-01-01T00:00:00.000Z";fs.writeFileSync(f,JSON.stringify(c))' "$INC_CUR"
+run_hook cost-tracker.js "$IP"
+assert_eq 6 "$(inc_sum turns)" "stale main block: already-logged turn not re-logged"
+# truncation re-baselines, then appends count once
+{ line n1 s1 10 5 1; } > "$INC_TR"
+run_hook cost-tracker.js "$IP"
+assert_eq 6 "$(inc_sum turns)" "truncated transcript: nothing re-logged"
+assert_eq "$(size)" "$(cur main.offset)" "truncated transcript: offset follows the new file"
+line n2 s2 10 7 1 >> "$INC_TR"
+run_hook cost-tracker.js "$IP"
+assert_eq 7 "$(inc_sum turns)" "after truncation the next turn is logged once"
+# rewritten in place and longer (anchor mismatch): full scan under the old count rule
+{ line p1 t1 10 1 1; line p2 t2 10 1 1; line p3 t3 10 9 1; } > "$INC_TR"
+run_hook cost-tracker.js "$IP"
+assert_eq 8 "$(inc_sum turns)" "rewritten transcript: only turns past the cursor count"
+
 finalize_test

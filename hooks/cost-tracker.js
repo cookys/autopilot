@@ -8,8 +8,8 @@
  * The Stop hook fires once per assistant turn, but the 2.1.186 Stop payload has
  * NO usage field — so usage is summed from the transcript (`transcript_path` in
  * the payload). Because the transcript is cumulative and Stop fires per turn, a
- * per-session cursor (<CLAUDE_CONFIG_DIR or ~/.claude>/metrics/.cursors/<session>.json) tracks how many
- * assistant turns were already logged, and only NEW turns are appended each Stop.
+ * per-session cursor (<CLAUDE_CONFIG_DIR or ~/.claude>/metrics/.cursors/<session>.json) tracks the
+ * consumed byte offset, dedup keys and session totals: only new bytes are read, only NEW turns appended.
  * Summing every row in costs.jsonl then yields the true session cost with no
  * double-count. See cost-tracker-lib.js for the aggregation. One API response spans several
  * transcript lines, so turns are deduped by (message.id, requestId) first (a pre-dedup cursor
@@ -32,7 +32,7 @@ const { fromEnv: attributionFromEnv, memberFor, seatTaskFor } = require('../scri
 const path = require('path');
 // default-on since v2.35.15 (was opt-in); opt out with AUTOPILOT_COST_TRACKER=false.
 
-const { parseAssistantTurns, aggregateSince, readAgentTree, getRate, hasPriceRow } = require('./cost-tracker-lib');
+const { parseAssistantTurns, aggregateSince, readAgentTree, getRate, hasPriceRow, scanTranscript, prefixAnchor, readLines } = require('./cost-tracker-lib');
 const { resolveTranscriptPath } = require('./transcript-reader-lib');
 
 // Seat address of this session. The whoami answer is cached per session under the private runtime dir so a Stop hook
@@ -126,23 +126,87 @@ try {
   }
   if (!tpath) process.exit(0);
 
-  let transcript;
-  try { transcript = fs.readFileSync(tpath, 'utf8'); } catch { process.exit(0); }
-
-  const turns = parseAssistantTurns(transcript);
-  if (turns.length === 0) process.exit(0);
-
   const metricsDir = metricsDirOf();
   const cursorDir = path.join(metricsDir, '.cursors');
-  fs.mkdirSync(cursorDir, { recursive: true });
   const cursorFile = path.join(cursorDir, `${sanitizeSession(session)}.json`);
+  const costsFile = costsFileOf();
 
-  let processed = 0;
   let cursor = {};
-  try { cursor = JSON.parse(fs.readFileSync(cursorFile, 'utf8')) || {}; processed = Number(cursor.turns) || 0; }
-  catch { /* first run for this session → 0 */ }
+  let cursorExists = true;
+  let corrupt = false;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(cursorFile, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) corrupt = true;
+    else cursor = parsed;
+  } catch (e) {
+    if (e.code === 'ENOENT') cursorExists = false;
+    else corrupt = true;
+  }
+
+  // Session totals for the cache-read report live in the cursor. The ledger is read only to rebuild them (legacy or
+  // stale cursor) and, for a corrupt cursor, to recover what was already logged so nothing is logged twice.
+  const emptyTotals = () => ({ cacheRead: 0, calls: 0, readUsd: 0, totalUsd: 0, priced: true });
+  const validTotals = cursor.totals && typeof cursor.totals === 'object' &&
+    !Array.isArray(cursor.totals) && cursor.totals_stamp === cursor.ts &&
+    ['cacheRead', 'calls', 'readUsd', 'totalUsd'].every((k) => Number.isFinite(cursor.totals[k])) &&
+    typeof cursor.totals.priced === 'boolean';
+  const totals = validTotals ? { ...cursor.totals } : emptyTotals();
+  const addRowToTotals = (r) => {
+    const cr = Number(r.cache_read_tokens) || 0;
+    totals.cacheRead += cr;
+    totals.calls += Number(r.turns) || 0;
+    totals.totalUsd += Number(r.cost_usd) || 0;
+    if (!hasPriceRow(r.model)) totals.priced = false;
+    else totals.readUsd += cr * getRate(r.model).cacheRead / 1_000_000;
+  };
+  if (cursorExists && !validTotals) {
+    if (corrupt) cursor = { turns: 0, agents: {} };
+    try {
+      readLines(costsFile, (line) => {
+        let r;
+        try { r = JSON.parse(line); } catch { return; }
+        if (!r || r.session !== session) return;
+        addRowToTotals(r);
+        if (corrupt) {
+          const count = Number(r.turns) || 0;
+          if (r.agent_id) cursor.agents[r.agent_id] = (cursor.agents[r.agent_id] || 0) + count;
+          else cursor.turns += count;
+        }
+      });
+    } catch (e) {
+      if (e.code !== 'ENOENT') throw e;
+    }
+  }
+
+  // Incremental read: only bytes past main.offset, valid only while main still describes the same file and the same
+  // cursor state (an older plugin version moves turns/ts but preserves main). Otherwise full scan + the count rule.
+  // No batching: every Stop appends its own rows. Cursor first, then ledger (a crash between loses, never doubles).
+  let incremental = false;
+  let scan;
+  try {
+    const main = cursor.main;
+    const fd = fs.openSync(tpath, 'r');
+    try {
+      const stat = fs.fstatSync(fd);
+      incremental = !!main && main.path === tpath && main.ino === stat.ino &&
+        Number.isInteger(main.offset) && main.offset >= 0 && stat.size >= main.offset &&
+        typeof main.keys === 'string' && main.keys.length % 12 === 0 &&
+        main.turns === cursor.turns && main.stamp === cursor.ts &&
+        prefixAnchor(fd, main.offset) === main.anchor;
+    } finally { fs.closeSync(fd); }
+    const keys = incremental ? new Set(cursor.main.keys.match(/.{12}/g) || []) : new Set();
+    scan = scanTranscript(tpath, { offset: incremental ? cursor.main.offset : 0, keys });
+  } catch { process.exit(0); }
+
+  const agg = incremental
+    ? { totalTurns: cursor.turns + scan.turns.length, deltas: aggregateSince(scan.turns, 0).deltas }
+    : aggregateSince(scan.turns, Number(cursor.turns) || 0);
+  const { totalTurns, deltas } = agg;
+  if (totalTurns === 0) process.exit(0);
+
+  fs.mkdirSync(cursorDir, { recursive: true });
   // KNOWN, ACCEPTED (one-time): cursors written before dedup-by-(message.id, requestId) count RAW transcript
-  // lines, while `processed` is now compared against deduped turns. A session in progress at upgrade time
+  // lines, while `cursor.turns` is now compared against deduped turns. A session in progress at upgrade time
   // therefore skips a stretch of rows once (under-count, never double-count). Deliberately not migrated.
   // Cursor writes are tmp+rename and PRESERVE unrelated fields (cache_read_warned lives
   // here too; the plain overwrite reset it every turn — review round 1, gpt-5.6-sol).
@@ -152,8 +216,6 @@ try {
     fs.writeFileSync(tmp, JSON.stringify(cursor));
     fs.renameSync(tmp, cursorFile);
   };
-
-  const { totalTurns, deltas } = aggregateSince(turns, processed);
 
   // Always advance the cursor (covers the no-new-turns and shrink/re-baseline
   // cases) so a stuck cursor never re-logs. The cursor read→write + costs.jsonl
@@ -193,40 +255,47 @@ try {
     }
   } catch { /* no subagents dir → nothing to add */ }
 
-  writeCursor({ turns: totalTurns, ts, agents: agentCursor, agent_files: fileCursor });
+  let rows = '';
+  if (deltas.length || subDeltas.length) {
+    const cwd = input.cwd || process.cwd();
+    // account: the hash alias scripts/lib/account-alias.js gives this session's runner (never the email or the uuid).
+    const account = claudeAccount();
+    // run_id / fleet_task / pool / commit / lane: what the dispatch rails exported to this child (null at top level).
+    const attr = attributionFromEnv(process.env);
+    // member: the fleet seat address that spent this (env, else cached `fleet whoami --session`); null when unresolved, never guessed.
+    attr.member = resolveMember(session);
+    // fleet_task: the rail's env wins; a top-level seat session falls back to the seat's own open task.
+    if (!attr.fleet_task) attr.fleet_task = resolveSeatTask(session, attr.member);
+    const records = [...deltas, ...subDeltas].map((d) => ({
+      ts,
+      session,
+      account,
+      model: d.model,
+      ...(d.agentId ? { sidechain: true, agent_id: d.agentId } : {}),
+      ...(d.agentId && d.parentAgentId ? { parent_agent_id: d.parentAgentId } : {}),
+      ...(d.agentId && d.depth ? { depth: d.depth } : {}),
+      ...(d.agentId && d.agentType ? { agent_type: d.agentType } : {}),
+      input_tokens: d.input,
+      output_tokens: d.output,
+      cache_read_tokens: d.cacheRead,
+      cache_write_tokens: d.cacheWrite,
+      turns: d.turns,
+      cost_usd: d.cost_usd,
+      cwd,
+      ...attr,
+    }));
+    for (const record of records) addRowToTotals(record);
+    rows = records.map((record) => JSON.stringify(record)).join('\n') + '\n';
+    fs.mkdirSync(path.dirname(costsFile), { recursive: true });
+  }
 
-  if (deltas.length === 0 && subDeltas.length === 0) process.exit(0); // nothing new since last Stop
-
-  const cwd = input.cwd || process.cwd();
-  // account: the hash alias scripts/lib/account-alias.js gives this session's runner (never the email or the uuid).
-  const account = claudeAccount();
-  // run_id / fleet_task / pool / commit / lane: what the dispatch rails exported to this child (null at top level).
-  const attr = attributionFromEnv(process.env);
-  // member: the fleet seat address that spent this (env, else cached `fleet whoami --session`); null when unresolved, never guessed.
-  attr.member = resolveMember(session);
-  // fleet_task: the rail's env wins; a top-level seat session falls back to the seat's own open task.
-  if (!attr.fleet_task) attr.fleet_task = resolveSeatTask(session, attr.member);
-  const rows = [...deltas, ...subDeltas].map((d) => JSON.stringify({
-    ts,
-    session,
-    account,
-    model: d.model,
-    ...(d.agentId ? { sidechain: true, agent_id: d.agentId } : {}),
-    ...(d.agentId && d.parentAgentId ? { parent_agent_id: d.parentAgentId } : {}),
-    ...(d.agentId && d.depth ? { depth: d.depth } : {}),
-    ...(d.agentId && d.agentType ? { agent_type: d.agentType } : {}),
-    input_tokens: d.input,
-    output_tokens: d.output,
-    cache_read_tokens: d.cacheRead,
-    cache_write_tokens: d.cacheWrite,
-    turns: d.turns,
-    cost_usd: d.cost_usd,
-    cwd,
-    ...attr,
-  })).join('\n') + '\n';
-
-  const costsFile = costsFileOf();
-  fs.mkdirSync(path.dirname(costsFile), { recursive: true });
+  writeCursor({
+    turns: totalTurns, ts, agents: agentCursor, agent_files: fileCursor,
+    main: { path: tpath, ino: scan.ino, offset: scan.offset, anchor: scan.anchor,
+      keys: [...scan.keys].join(''), turns: totalTurns, stamp: ts },
+    totals, totals_stamp: ts,
+  });
+  if (!rows) process.exit(0); // nothing new since last Stop
   fs.appendFileSync(costsFile, rows);
   // Cumulative cache-read report (v2.35.15, <host> digest #6): the money is in cache_read
   // on long-lived sessions, and nobody saw it accumulate. Sum THIS session's rows and
@@ -245,24 +314,7 @@ try {
     // What this counts: the SUM of cache_read_tokens over every call of this session
     // (calls x window) — a spend figure, NOT how full the window is. Alongside it we gather
     // the call count and its dollar share, so the message can say so.
-    let cacheRead = 0;
-    let calls = 0;
-    let readUsd = 0;
-    let totalUsd = 0;
-    let priced = true;
-    for (const line of fs.readFileSync(costsFile, 'utf8').split('\n')) {
-      if (!line.trim()) continue;
-      try {
-        const r = JSON.parse(line);
-        if (r.session !== session) continue;
-        const cr = Number(r.cache_read_tokens) || 0;
-        cacheRead += cr;
-        calls += Number(r.turns) || 0;
-        totalUsd += Number(r.cost_usd) || 0;
-        if (!hasPriceRow(r.model)) priced = false;
-        else readUsd += (cr * getRate(r.model).cacheRead) / 1_000_000;
-      } catch { /* skip */ }
-    }
+    const { cacheRead, calls, readUsd, totalUsd, priced } = totals;
     const warned = Number(cursor.cache_read_warned) || 0;
     let next = warned ? warned * 2 : threshold;
     if (cacheRead >= next) {

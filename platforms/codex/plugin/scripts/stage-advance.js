@@ -89,6 +89,7 @@ const { spawnSync } = require('child_process');
 const { withWriteLock } = require('./lib/jsonl-store');
 const sessionMode = require('./session-mode');
 const fleetTask = require('./lib/fleet-task');
+const classEscalation = require('./lib/class-escalation');
 const { scopeFromCwd } = require('../src/status/project-key');
 const { pathFor } = require('./lib/repo-layout');
 
@@ -857,6 +858,12 @@ function checkWorkOrderImplementGate(marker, opts, repoRoot, from, to) {
     );
   }
 
+  // Class escalation: an escalated ticket needs a Measured baseline before any implement-or-later stage.
+  const baseline = classEscalation.baselineGate(marker.wo_escalation ? { escalated: true, measured_ok: marker.wo_escalation.measured_ok } : null);
+  if (!baseline.ok) {
+    return refuse(baseline.code, `${baseline.reason}; add it to fleet task ${marker.fleet_task_id} then run \`node scripts/session-mode.js set --fleet-task ${marker.fleet_task_id} --refresh\``);
+  }
+
   if (!['M', 'L', 'XL'].includes(marker.wo_size)) {
     return { ok: true, patch: {} };
   }
@@ -1160,4 +1167,5 @@ module.exports = {
   extractPlanInputsJson,
   findSessionPlanMarkdown,
   resolveInputsTarget,
+  checkWorkOrderImplementGate,
 };

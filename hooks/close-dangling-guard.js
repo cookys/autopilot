@@ -33,6 +33,7 @@ const { classifyFleetRead, parseRootTree, showTask, hubSpawn } = require('../scr
 const { logTarget } = require('./_shared/hook-log.js');
 const { lex, normalize, stripHeredocs, shellScriptBody } = require('./lib/bash-lexer.js');
 const dangling = require('../scripts/lib/dangling-close.js');
+const classEscalation = require('../scripts/lib/class-escalation.js');
 
 const HOOK = 'close-dangling-guard';
 const ID26 = /^[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -138,9 +139,28 @@ function fleetTasks(env, id, run = spawnSync) {
   return rows;
 }
 
+// Class escalation (plan 2026-12-07-class-escalation §6): closing an escalated (class_ticket) task as done needs a fault
+// class on the ticket or in the close text, so a non-code lane cannot close a recurring-patch ticket without naming its class.
+// A failed hub read skips this check (the dangling check below still blocks on its own reads).
+function classCloseProblem({ id, idLiteral, text }, deps) {
+  if (!idLiteral || !ID26.test(id) || typeof deps.show !== 'function') return null;
+  let task;
+  try {
+    const s = deps.show(id);
+    task = s && s.ok === true ? s.task : null;
+  } catch { return null; }
+  if (!task) return null;
+  const withText = Object.assign({}, task, { body: `${task.body || ''}\n${text || ''}` });
+  if (!classEscalation.readEscalation(withText).escalated && !(task.escalation && task.escalation.level === classEscalation.INTERFACE.ESCALATION_LEVEL_ON)) return null;
+  const gate = classEscalation.closeClassGate(withText);
+  return gate.ok ? null : `升級單（反覆補丁）結案前必須寫明故障類別：${gate.reason}`;
+}
+
 // -> null (allow) or [reasons]
 function judge({ id, idLiteral, text, unreadable }, deps) {
   if (unreadable) return ['結案文字由變數或命令替換組成，讀不到內容；請改成字面文字（heredoc 用 <<\'EOF\' 帶引號）'];
+  const classProblem = classCloseProblem({ id, idLiteral, text }, deps);
+  if (classProblem) return [classProblem];
   if (!dangling.mentionsFollowup(text)) return null;
   if (!idLiteral || !ID26.test(id)) return [`結案提到後續，但單號不是逐字 26 碼（「${id || '（空）'}」），無法驗證子單`];
   const rows = deps.tasks(id);

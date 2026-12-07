@@ -2,7 +2,12 @@
 # post-merge-suite.sh — full affected run after a merge. Start it in the background; it never pushes or reverts.
 #
 # Usage:
-#   scripts/post-merge-suite.sh --merged <sha> --base <sha> --notify <fleet address> [--out <dir>]
+#   scripts/post-merge-suite.sh --merged <sha> --base <sha> --notify <fleet address> [--out <dir>] [--max-min <n>]
+#
+# --max-min caps the whole affected run (default 90, or AUTOPILOT_POST_MERGE_MAX_MIN); past it the run's process
+# group is killed, the merge counts as red (receipt red, exit 3) and the notify address gets one
+#   post-merge TIMEOUT on <short> after <n> min: <k> suite(s) finished, <r> red so far; rerun or revert
+# line, so an unfinished run never lingers on the host for hours.
 #
 # In a detached worktree of <merged>, runs
 #   node scripts/affected-suites.js --base <base> --head <merged> --run --jobs <max(2, min(8, nproc/4)); AUTOPILOT_TEST_JOBS, then AUTOPILOT_POST_MERGE_JOBS override>
@@ -16,19 +21,20 @@
 #   fleet send <notify> "post-merge NEW red on <short>: <paths>; revert with git revert -m 1 <merged>"
 # Then writes a merge-gate receipt (scripts/gate-receipt.js: green = no new red, red = any new red) as a git note pushed to origin;
 # AUTOPILOT_GATE_RECEIPT=off skips it. If the fleet binary is not on PATH, prints that line and exits 4.
-# Exit: 0 no new red, 1 new red, 2 usage or a run that produced no rc lines, 4 fleet absent.
+# Exit: 0 no new red, 1 new red, 2 usage or a run that produced no rc lines, 3 timed out, 4 fleet absent.
 # Contract: this header. Called by the lane right after a merge (CLAUDE.md Process rules).
 
 set -u
 
-MERGED= BASE= NOTIFY= OUT=
+MERGED= BASE= NOTIFY= OUT= MAX_MIN=${AUTOPILOT_POST_MERGE_MAX_MIN:-90}
 while [ $# -gt 0 ]; do
   case "$1" in
     --merged) MERGED=${2:-}; shift 2 ;;
     --base) BASE=${2:-}; shift 2 ;;
     --notify) NOTIFY=${2:-}; shift 2 ;;
     --out) OUT=${2:-}; shift 2 ;;
-    --help|-h) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --max-min) MAX_MIN=${2:-}; shift 2 ;;
+    --help|-h) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "post-merge-suite: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -36,6 +42,10 @@ if [ -z "$MERGED" ] || [ -z "$BASE" ] || [ -z "$NOTIFY" ]; then
   echo "post-merge-suite: need --merged <sha> --base <sha> --notify <address>" >&2
   exit 2
 fi
+if ! [[ "$MAX_MIN" =~ ^[1-9][0-9]*$ ]]; then echo "post-merge-suite: --max-min needs a positive whole number of minutes" >&2; exit 2; fi
+# Test seam: AUTOPILOT_TEST_POST_MERGE_MAX_S replaces the cap in seconds.
+max_s=$((MAX_MIN * 60))
+if [[ "${AUTOPILOT_TEST_POST_MERGE_MAX_S:-}" =~ ^[1-9][0-9]*$ ]]; then max_s=$AUTOPILOT_TEST_POST_MERGE_MAX_S; fi
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 SCRIPT_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
@@ -67,8 +77,9 @@ git -C "$ROOT" worktree add --detach "$wt" "$full_m" >/dev/null || { echo "post-
 
 start=$(date +%s)
 log=$tmp/run.out
-hr=()
-if command -v heavy-run >/dev/null 2>&1; then hr=(heavy-run -m 4G --); fi
+# timeout runs the command in its own process group and signals the whole group on expiry (KILL 30 s later).
+hr=(timeout -k 30 "${max_s}s")
+if command -v heavy-run >/dev/null 2>&1; then hr+=(heavy-run -m 4G --); fi
 # Low CPU and IO priority so a parallel run does not starve other work on the host.
 if command -v nice >/dev/null 2>&1; then hr+=(nice -n 10); fi
 if command -v ionice >/dev/null 2>&1; then hr+=(ionice -c3); fi
@@ -80,6 +91,8 @@ else
   st=$?
 fi
 cat "$log"
+timed_out=0
+if [ "$st" -eq 124 ] || [ "$st" -eq 137 ]; then timed_out=1; fi
 
 declare -A RC
 order=()
@@ -94,6 +107,20 @@ while IFS= read -r line; do
       ;;
   esac
 done <"$log"
+
+if [ "$timed_out" -eq 1 ]; then
+  red_n=0
+  for p in "${order[@]+"${order[@]}"}"; do
+    if [ "${RC[$p]}" -ne 0 ]; then red_n=$((red_n + 1)); fi
+  done
+  line="post-merge TIMEOUT on ${short} after $((max_s / 60)) min: ${#order[@]} suite(s) finished, ${red_n} red so far; rerun or revert with git revert -m 1 ${short}"
+  if [ "${AUTOPILOT_GATE_RECEIPT:-on}" != off ]; then
+    node "$SCRIPT_ROOT/scripts/gate-receipt.js" --sha "$full_m" --result red --repo "$ROOT" >&2 || echo "post-merge-suite: gate-receipt exited non-zero (ignored)" >&2
+  fi
+  if ! command -v fleet >/dev/null 2>&1; then printf '%s\n' "$line"; exit 4; fi
+  fleet send "$NOTIFY" "$line"
+  exit 3
+fi
 
 if [ "${#order[@]}" -eq 0 ] && [ "$st" -ne 0 ]; then
   cat "$tmp/run.err" >&2

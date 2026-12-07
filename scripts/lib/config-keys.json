@@ -437,7 +437,9 @@
       "kind": "config_key",
       "audience": "user",
       "type": "array",
-      "default": ["llm-playground--claude-2"],
+      "default": [
+        "llm-playground--claude-2"
+      ],
       "readers": [
         "scripts/lib/config-path.js"
       ],
@@ -3302,6 +3304,34 @@
         "AUTOPILOT_TEST_JOBS"
       ],
       "note": "Parallel job count for post-merge-suite.sh. Default max(2, nproc/4). Wins over AUTOPILOT_TEST_JOBS."
+    },
+    {
+      "name": "AUTOPILOT_POST_MERGE_MAX_MIN",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/post-merge-suite.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_TEST_POST_MERGE_MAX_S"
+      ],
+      "note": "Whole-run cap in minutes for post-merge-suite.sh (default 90). --max-min wins. Past it the run is killed, the receipt is red and one TIMEOUT line is sent."
+    },
+    {
+      "name": "AUTOPILOT_TEST_POST_MERGE_MAX_S",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/post-merge-suite.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Replaces the post-merge whole-run cap in seconds; tests use a few seconds. Unset uses --max-min."
     },
     {
       "name": "AUTOPILOT_SUITE_NICE",

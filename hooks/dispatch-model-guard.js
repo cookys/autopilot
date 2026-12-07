@@ -632,12 +632,35 @@ function checkOverloadedClaudeMechanical(toolInput, prompt, advisories) {
     if (!Number.isFinite(genMs) || (Date.now() - genMs) > SEEN_AT_FRESH_MS) return;
   }
 
-  // Claude is overloaded only when every real Claude pool (a row with a numeric reading) is at the ceiling or in ALERT:
-  // one pool with headroom means the work can still land on Claude. Pseudo rows (no reading: "capacity headroom",
-  // "rebalance ...", "<pool> burn") never count, so a stale-capacity ALERT row or one full unrelated pool no longer
-  // blocks a seat whose own pool has room (BL-0533).
-  const claudeRows = pace.rows.filter((r) => r && r.class === 'claude'
-    && typeof r.used_pct === 'number' && Number.isFinite(r.used_pct));
+  // pace.v1 digest rows keep source even with a null reading. Derived rows use
+  // reserved pool labels (including pre-ceiling, which can carry a percentage).
+  // Keep unrecognized Claude rows: an unknown reading must fail open.
+  const claudeRows = pace.rows.filter(r => r && r.class === 'claude' &&
+    (r.source === 'digest.seven_day' || !/^(?:capacity headroom$|rebalance\s)| (?:burn|pre-ceiling)$/i.test(r.pool)));
+  const readings = claudeRows.map(r => ({
+    pool: r.pool, used_pct: r.used_pct ?? null, status: r.status ?? null, seen_at: r.seen_at ?? null,
+  }));
+  function logDecision(action, reason) {
+    try {
+      const dir = ensurePrivateDir(stateDir(process.env));
+      if (dir.ok) {
+        const entry = { at: new Date().toISOString(), rule: 'claude_pool_overload', action, reason, rows: readings };
+        fs.appendFileSync(path.join(dir.path, 'mechanical-reroute-shadow.jsonl'), JSON.stringify(entry) + '\n', { mode: 0o600 });
+      }
+    } catch {
+      // Logging is best effort and must not change the dispatch decision.
+    }
+  }
+  if (claudeRows.some(r => !Number.isFinite(r.used_pct) || r.stale === true || /^stale$/i.test(r.status))) {
+    logDecision('allow', 'uncertain_pool_reading');
+    return;
+  }
+  // Only an explicit, unique seat match may grant the own-pool exception.
+  const seat = process.env.FLEET_SEAT;
+  if (seat) {
+    const own = claudeRows.filter(r => r.seat === seat);
+    if (own.length === 1 && own[0].used_pct < 85) return;
+  }
   const claudeOverloaded = claudeRows.length > 0
     && claudeRows.every((r) => r.used_pct >= 85 || (typeof r.status === 'string' && /^ALERT_/i.test(r.status)));
   if (!claudeOverloaded) return;
@@ -694,10 +717,14 @@ function checkOverloadedClaudeMechanical(toolInput, prompt, advisories) {
     msg = `dispatch-model-guard: Claude pool is overloaded; mechanical subagent (Role: ${matchedRole}) must not land on Claude. Use ${suggested} instead (set AUTOPILOT_DISPATCH_MODEL_GUARD_MODE=warn to warn only).`
       + gateHint(`改派 ${suggested} 引擎；要降級為警示才設 AUTOPILOT_DISPATCH_MODEL_GUARD_MODE=warn`, 'hooks/README.md');
   }
+  msg += '\n' + readings.map(r =>
+    `${r.pool} used_pct=${r.used_pct} status=${r.status ?? 'unknown'} seen_at=${r.seen_at ?? 'unknown'}`
+  ).join('\n');
   if (process.env.AUTOPILOT_DISPATCH_MODEL_GUARD_MODE === 'warn') {
     advisories.push(msg);
     return;
   }
+  logDecision('deny', 'all_pools_overloaded');
   emitDeny(msg);
 }
 

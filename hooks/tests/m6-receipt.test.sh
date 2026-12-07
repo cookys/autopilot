@@ -93,8 +93,14 @@ neg "illegal --plan-repo-name with colon" "${OKARGS[@]}" --plan-repo-name 'a:b'
 # PM adjudication at the generation cap: a non-passing review is kept as given and the gate accepts it.
 FOLLOWS="01M90P27MG6F5FSGVVGADXYGSM"
 mkrevv "FIX" fix
+# #13: a v2 receipt at the cap must carry a convergence block that re-derives (here: a cap handoff at generation 5).
+node -e 'const fs=require("fs");const j=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));
+  j.convergence={policy_version:2,generation:5,prior_blockers:[{id:"b1",locus_key:"locus-a",kind:"accepted",status:"open"}],
+    findings:[],changed_loci:[],prior_checks:[{id:"b1",status:"not_fixed"}],digest_unchanged:false,new_rejected_ids:[],
+    open_history:[1,1,1,1,1],open:{items:[{id:"b1",kind:"accepted",reason:"not_fixed"}],count:1},handoff_reason:null,outcome:"cap"};
+  fs.writeFileSync(process.argv[2],JSON.stringify(j));' "$TEST_TMP/review-v-fix.json" "$TEST_TMP/review-cap.json"
 rm -rf "$OUT"
-o=$(run "${OKARGS[@]}" --review-json "$TEST_TMP/review-v-fix.json" --pm-adjudicated --generation 5 --follows "$FOLLOWS")
+o=$(run "${OKARGS[@]}" --review-json "$TEST_TMP/review-cap.json" --pm-adjudicated --generation 5 --follows "$FOLLOWS")
 assert_eq "$?" "0" "pm_adjudicated at cap: exit 0"
 node -e '
   const r = require(process.argv[1]);
@@ -110,6 +116,15 @@ printf 'Plan: autopilot:docs/plan.md@%s#demo\n' "$PLAN_SHA" > "$TEST_TMP/msg-adj
   "$REPO_ROOT/scripts/lib/new-mechanism-gate.js" "$R" "$OUT" "$TEST_TMP/msg-adj.txt" "$TEST_TMP" >"$TEST_TMP/gate-adj.out" 2>&1)
 assert_eq "$?" "0" "pm_adjudicated receipt passes the real M6 gate"
 assert_contains "$(cat "$TEST_TMP/gate-adj.out")" "plan_receipt_ok" "adjudicated gate verdict is plan_receipt_ok"
+# negative control (#13): the same cap receipt without its convergence block is blocked by the real gate.
+rm -rf "$OUT"
+o=$(run "${OKARGS[@]}" --review-json "$TEST_TMP/review-v-fix.json" --pm-adjudicated --generation 5 --follows "$FOLLOWS")
+(cd "$R" && node -e '
+  const g = require(process.argv[1]);
+  process.exit(g.run({ "repo-root": process.argv[2], base: "develop", tip: "feat", "plan-repo-root": process.argv[2], ledger: process.argv[3], "message-file": process.argv[4], "no-ticket": true }, { ...process.env, HOME: process.argv[5] }));' \
+  "$REPO_ROOT/scripts/lib/new-mechanism-gate.js" "$R" "$OUT" "$TEST_TMP/msg-adj.txt" "$TEST_TMP" >"$TEST_TMP/gate-noblock.out" 2>&1)
+assert_eq "$?" "1" "cap receipt without a convergence block: gate blocks"
+assert_contains "$(cat "$TEST_TMP/gate-noblock.out")" "pm_adjudication_convergence_mismatch" "cap receipt without a block: reason convergence_mismatch"
 
 # finding 10: a plain receipt is stamped with the default version 2; a review that carries convergence hands it to the gate field
 rm -rf "$OUT"

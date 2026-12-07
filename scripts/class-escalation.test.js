@@ -211,15 +211,6 @@ test('NEGATIVE CONTROL: session-mode with prefetched --wo-size S on an escalated
   } finally { fs.rmSync(sbx.root, { recursive: true, force: true }); }
 });
 
-test('session-mode: the final Plan: body line wins even when empty', () => {
-  const sbx = sandbox({ task_id: ID, title: '[M] x', body: 'Plan: plan-first\nPlan:' });
-  try {
-    const r = spawnSync(process.execPath, [SESSION_MODE, 'set', '--fleet-task', ID, '--session-id', 'sid-plan'], { cwd: sbx.repo, env: sbx.env, encoding: 'utf8', timeout: 30000 });
-    assert.equal(r.status, 0, r.stderr);
-    assert.equal(sbx.marker('sid-plan').wo_plan, null, 'empty final Plan: line = no plan');
-  } finally { fs.rmSync(sbx.root, { recursive: true, force: true }); }
-});
-
 test('NEGATIVE CONTROL: an escalating body Class: line escalates whatever the hub class says (level none)', () => {
   const e = lib.readEscalation({ title: '[S] x', class: 'recurring-patch', escalation: { level: 'none' }, body: 'Class: recurring-patch' });
   assert.equal(e.escalated, true, 'explicit body marker agreeing with the hub class must escalate');

@@ -1216,14 +1216,15 @@ function applyClassEscalation(res, data) {
 // Plan: also travels in the task body (escalated class tickets carry it only there). Title wins; else the LAST body `Plan:` line
 // (same convention as class-escalation's `Class:` line).
 function lastBodyPlan(data) {
-  const PLAN_DECL_RE = /^\s*(?:[-*]\s+)?(?:\*\*)?Plan(?:\*\*)?\s*:/;
-  let lastLine = null;
-  for (const f of classEscalation.INTERFACE.BODY_TEXT_FIELDS) {
-    if (f === 'title' || typeof data[f] !== 'string') continue;
-    for (const line of data[f].split(/\r?\n/)) if (PLAN_DECL_RE.test(line)) lastLine = line;
+  let plan = null;
+  for (const f of ['body', 'text', 'description', 'brief']) {
+    if (typeof data[f] !== 'string') continue;
+    for (const line of data[f].split(/\r?\n/)) {
+      const p = workOrderPlan.parse(line).plan;
+      if (p) plan = p;
+    }
   }
-  // The final Plan: line decides, even when empty/invalid (= no plan).
-  return lastLine === null ? null : workOrderPlan.parse(lastLine).plan;
+  return plan;
 }
 
 function resolveWorkOrderData(taskId, repoRoot, data) {

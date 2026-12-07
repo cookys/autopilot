@@ -659,7 +659,8 @@ function checkOverloadedClaudeMechanical(toolInput, prompt, advisories) {
   const seat = process.env.FLEET_SEAT;
   if (seat) {
     const own = claudeRows.filter(r => r.seat === seat);
-    if (own.length === 1 && own[0].used_pct < 85) return;
+    if (own.length === 1 && own[0].used_pct < 85
+      && !(typeof own[0].status === 'string' && /^ALERT_/i.test(own[0].status))) return;
   }
   const claudeOverloaded = claudeRows.length > 0
     && claudeRows.every((r) => r.used_pct >= 85 || (typeof r.status === 'string' && /^ALERT_/i.test(r.status)));

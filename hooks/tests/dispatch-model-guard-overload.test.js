@@ -96,9 +96,14 @@ test('one exhausted pool plus an uncertain real reading allows and records both 
   }
 });
 
-test('an explicitly matched seat with fresh headroom allows even with an alert', () => {
-  const own = { ...row('b', 30, 'ALERT_ahead'), seat: 'build' };
+test('an explicitly matched seat with fresh headroom and no alert allows', () => {
+  const own = { ...row('b', 30), seat: 'build' };
   assert.doesNotMatch(runWith([row('a', 100), own], { seat: 'build' }), /"permissionDecision":"deny"/);
+});
+
+test('an own seat pool in ALERT_ with low pct still denies', () => {
+  const own = { ...row('b', 30, 'ALERT_ahead'), seat: 'build' };
+  assert.match(runWith([row('a', 100), own], { seat: 'build' }), /Claude pool is overloaded/);
   assert.match(runWith([row('a', 100), own], { seat: 'elsewhere' }), /Claude pool is overloaded/);
 });
 

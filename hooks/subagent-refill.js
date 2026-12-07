@@ -1496,7 +1496,10 @@ function onStopFill(payload) {
     if (!hub.ok) {
       audit(sessionId, JSON.stringify({ ts: new Date().toISOString(), decision: 'degraded', reason: `hub ${hub.degraded}` }));
       unverified = hub.degraded;
-    } else if (hub.incomplete) noteIncompleteHub(sessionId);
+    } else {
+      resetUnknownRun(sessionId);
+      if (hub.incomplete) noteIncompleteHub(sessionId);
+    }
     let kept = hub.ok ? dropHubHeld(uncapped, hub.rows, address) : dropLocalTerminal(uncapped);
     if (onCtlHost(address)) {
       const work = kept.filter((row) => !isBuildTestRow(row));
@@ -1523,6 +1526,7 @@ function onStopFill(payload) {
       advisory(`狀態未知（hub ${why}），不沿用上一輪可開工判斷`);
       return;
     }
+    resetUnknownRun(sessionId);
     if (hubLegacy.incomplete) noteIncompleteHub(sessionId);
     const rows = hubLegacy.rows;
     const legacy = legacyStartable(seat, rows, address);
@@ -1572,8 +1576,15 @@ function onStopFill(payload) {
   if (unverified) {
     // Hub unreadable: state stays unknown. No floor-derived list is shown as fact; one background retry. Never blocks.
     advisory(`hub ${unverified}，狀態未知`);
-    scheduleHubRetry(sessionId);
-    process.stdout.write(`${JSON.stringify({ systemMessage: `狀態未知（hub ${unverified}）：可開工清單未核對，不沿用 floor 清單、不擋停；已排一次背景重試。` })}\n`);
+    const scheduled = scheduleHubRetry(sessionId);
+    const wdU = require('./lib/wake-digest.js');
+    const dU = wdU.decide({ dir: refillDir(sessionId), kind: 'stop', ids: ['unknown'], urgent: false });
+    if (!dU.emit) {
+      wdU.logWake({ session: sessionId, hook: 'subagent-refill', kind: 'digested_stop', why: dU.why });
+      return;
+    }
+    const text = unknownWindowText(sessionId, `狀態未知（hub ${unverified}）：可開工清單未核對，不沿用 floor 清單、不擋停；${retryNote(scheduled)}。`, unverified);
+    process.stdout.write(`${JSON.stringify({ systemMessage: text })}\n`);
     return;
   }
   {
@@ -1655,28 +1666,63 @@ function nameableStartable(seat, sessionId) {
 }
 
 // Digest: the same nudge (same task ids) is injected once per window; P0 and changed lists pass at once.
+// `text` may be a function, evaluated only when the digest decides to emit.
 function digestNudge(sessionId, text, ids, urgent) {
   const wd = require('./lib/wake-digest.js');
   const d = wd.decide({ dir: refillDir(sessionId), kind: 'notice', ids, urgent });
   if (!d.emit) { wd.logWake({ session: sessionId, hook: 'subagent-refill', kind: 'digested_notice', why: d.why }); return; }
   wd.logWake({ session: sessionId, hook: 'subagent-refill', kind: 'notice', why: d.why });
-  writePromptNudge(text);
+  writePromptNudge(typeof text === 'function' ? text() : text);
+}
+
+const UNKNOWN_ESCALATE_AT = 3;
+
+function unknownRunFile(sessionId) { return path.join(refillDir(sessionId), 'hub-unknown.json'); }
+
+// Consecutive emitted 狀態未知 windows (Stop and UserPromptSubmit share one count); a hub read resets it.
+function resetUnknownRun(sessionId) {
+  try { fs.unlinkSync(unknownRunFile(sessionId)); } catch { /* none */ }
+}
+
+// Called once per emitted window. The 3rd consecutive window escalates, once per run of failures.
+function unknownWindowText(sessionId, plain, lastError) {
+  let st = {};
+  try { st = JSON.parse(fs.readFileSync(unknownRunFile(sessionId), 'utf8')) || {}; } catch { /* first */ }
+  // Stop and UserPromptSubmit digest separately (kinds 'stop' and 'notice'), so one turn can emit twice in the
+  // same window: count a new window only when the last counted one is a full digest window old.
+  const now = Date.now();
+  const prevAt = Number(st.lastAt);
+  const newWindow = !(prevAt > 0) || now - prevAt >= require('./lib/wake-digest.js').windowMs();
+  const count = (Number(st.count) || 0) + (newWindow ? 1 : 0);
+  const escalate = newWindow && count >= UNKNOWN_ESCALATE_AT && st.escalated !== true;
+  try {
+    fs.mkdirSync(refillDir(sessionId), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(unknownRunFile(sessionId), JSON.stringify({ count, lastAt: newWindow ? now : prevAt, escalated: st.escalated === true || escalate }));
+  } catch { /* fail open */ }
+  if (!escalate) return plain;
+  require('./lib/wake-digest.js').logWake({ session: sessionId, hook: 'subagent-refill', kind: 'unknown_escalate', why: String(lastError || '') });
+  return `hub 連續 ${UNKNOWN_ESCALATE_AT} 個窗口讀不到，可開工狀態一直未知：請回報 PM（附席位與最後錯誤）`;
+}
+
+function retryNote(scheduled) {
+  return scheduled ? '已排一次背景重試' : '上次背景重試未滿 60 秒，這次不再排';
 }
 
 // Hub unreadable: the state stays unknown (no floor list is presented as fact); one detached read retries and
-// warms the shared read cache for the next turn. At most one retry per 60 s.
+// warms the shared read cache for the next turn. At most one retry per 60 s. Returns whether one was scheduled.
 function scheduleHubRetry(sessionId) {
   try {
     const dir = refillDir(sessionId);
     const mark = path.join(dir, 'hub-retry.mark');
-    try { if (Date.now() - fs.statSync(mark).mtimeMs < 60000) return; } catch { /* none yet */ }
+    try { if (Date.now() - fs.statSync(mark).mtimeMs < 60000) return false; } catch { /* none yet */ }
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     fs.writeFileSync(mark, '');
     const { spawn } = require('child_process');
     const child = spawn(process.execPath, [__filename, '--hub-retry'], { detached: true, stdio: 'ignore', env: process.env });
     child.unref();
     audit(sessionId, JSON.stringify({ ts: new Date().toISOString(), decision: 'hub-retry', reason: 'scheduled' }));
-  } catch { /* fail open */ }
+    return true;
+  } catch { return false; /* fail open */ }
 }
 
 function hubRetryMain() {
@@ -1722,7 +1768,10 @@ function onUserPrompt(payload) {
   // 01M914XN50: a slow hub names the floor list, marked unverified, instead of a bare 狀態未知.
   if (!hub.ok) {
     audit(payload.session_id, JSON.stringify({ ts: new Date().toISOString(), decision: 'degraded', reason: `hub ${hub.degraded}` }));
-  } else if (hub.incomplete) noteIncompleteHub(payload.session_id);
+  } else {
+    resetUnknownRun(payload.session_id);
+    if (hub.incomplete) noteIncompleteHub(payload.session_id);
+  }
   const startable = nameableStartable(seat, payload.session_id);
   let named = hub.ok ? dropHubHeld(startable, hub.rows, address) : dropLocalTerminal(startable);
   if (onCtlHost(address)) named = named.filter((row) => !isBuildTestRow(row));
@@ -1732,8 +1781,8 @@ function onUserPrompt(payload) {
   const gap = ft.target - running;
   if (!(gap > 0)) return;
   if (!hub.ok) {
-    scheduleHubRetry(payload.session_id);
-    digestNudge(payload.session_id, `狀態未知（hub ${hub.degraded}）：可開工清單未核對，不沿用 floor 清單；已排一次背景重試，下一輪再判斷。`, ['unknown'], false);
+    const scheduled = scheduleHubRetry(payload.session_id);
+    digestNudge(payload.session_id, () => unknownWindowText(payload.session_id, `狀態未知（hub ${hub.degraded}）：可開工清單未核對，不沿用 floor 清單；${retryNote(scheduled)}，下一輪再判斷。`, hub.degraded), ['unknown'], false);
     return;
   }
   const list = named.slice(0, ft.target).map((row) => `${row.task_id}${priorityLabel(row)}（${row.title}）`).join('、');

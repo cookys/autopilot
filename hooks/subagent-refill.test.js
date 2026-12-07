@@ -2739,3 +2739,102 @@ test('wake-digest: hub timeout on Stop stays unknown, shows no floor list, and s
   assert.ok(fs.existsSync(path.join(dir, 'hub-retry.mark')));
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
+
+// ---- hub offline: digest, escalation, honest retry wording (fix/refill-hub-offline) ----
+function hubDownSeat(sb) {
+  return seatFloor(sb, {
+    startable: 1,
+    startable_tasks: [{ task_id: '01M8HUBDOWN00000000000001', title: '可開', budget_capped: false }],
+  });
+}
+
+function hubDownEnv(sb, extra = {}) {
+  return { FLOOR_JSON: hubDownSeat(sb), TASKS_RC: '2', AUTOPILOT_WAKE_DIGEST: 'on', AUTOPILOT_WAKE_LOG: 'off', ...extra };
+}
+
+function expireWindow(sb, sid) {
+  const f = path.join(sb.live, 'subagent-refill', sid, 'wake-digest.json');
+  const st = JSON.parse(fs.readFileSync(f, 'utf8'));
+  for (const k of Object.keys(st)) st[k].at = 0;
+  fs.writeFileSync(f, JSON.stringify(st));
+  const u = path.join(sb.live, 'subagent-refill', sid, 'hub-unknown.json');
+  if (fs.existsSync(u)) fs.writeFileSync(u, JSON.stringify({ ...JSON.parse(fs.readFileSync(u, 'utf8')), lastAt: 1 }));
+}
+
+function stopDown(sb, sid, extra) {
+  return run(sb, { hook_event_name: 'Stop', session_id: sid }, hubDownEnv(sb, extra));
+}
+
+function promptDown(sb, sid, extra) {
+  return run(sb, { hook_event_name: 'UserPromptSubmit', session_id: sid }, hubDownEnv(sb, extra));
+}
+
+function promptText(r) {
+  return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.additionalContext : '';
+}
+
+test('hub down: two Stops in one window print 狀態未知 once; second prints nothing', () => {
+  const sb = sandbox();
+  const a = stopDown(sb, 'sess-hd-1');
+  assert.match(JSON.parse(a.stdout).systemMessage, /狀態未知/);
+  const b = stopDown(sb, 'sess-hd-1');
+  assert.equal(b.stdout, '');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('hub down: escalates on the 3rd window only (2 windows plain, 3rd escalates, 4th does not repeat, hub recovery resets)', () => {
+  const sb = sandbox();
+  const sid = 'sess-hd-2';
+  const ESC = /連續 3 個窗口讀不到/;
+  const msgs = [];
+  for (let i = 0; i < 4; i++) {
+    if (i > 0) expireWindow(sb, sid);
+    // mix Stop and UserPromptSubmit: they share one count
+    if (i % 2 === 0) msgs.push(JSON.parse(stopDown(sb, sid).stdout).systemMessage);
+    else msgs.push(promptText(promptDown(sb, sid)));
+  }
+  assert.doesNotMatch(msgs[0], ESC);
+  assert.doesNotMatch(msgs[1], ESC);
+  assert.match(msgs[1], /狀態未知/);
+  assert.match(msgs[2], ESC);
+  assert.match(msgs[2], /請回報 PM/);
+  assert.doesNotMatch(msgs[3], ESC);
+  assert.match(msgs[3], /狀態未知/);
+  // hub reads fine again: count resets, the next failure run escalates afresh only on its 3rd window
+  const okTasks = tasksFile(sb, [{ task_id: '01M8HUBDOWN00000000000001', title: '可開', state: 'queued', owner: ADDRESS }]);
+  run(sb, { hook_event_name: 'UserPromptSubmit', session_id: sid }, { FLOOR_JSON: hubDownSeat(sb), TASKS_JSON: okTasks, AUTOPILOT_WAKE_DIGEST: 'on', AUTOPILOT_WAKE_LOG: 'off' });
+  assert.equal(fs.existsSync(path.join(sb.live, 'subagent-refill', sid, 'hub-unknown.json')), false);
+  expireWindow(sb, sid);
+  assert.doesNotMatch(JSON.parse(stopDown(sb, sid).stdout).systemMessage, ESC);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('hub down: a prompt and a Stop in the same window count as one window (no early escalation)', () => {
+  const sb = sandbox();
+  const sid = 'sess-hd-4';
+  const ESC = /連續 3 個窗口讀不到/;
+  const unknownFile = path.join(sb.live, 'subagent-refill', sid, 'hub-unknown.json');
+  const seen = [];
+  for (let w = 0; w < 3; w++) {
+    if (w > 0) expireWindow(sb, sid);
+    seen.push(promptText(promptDown(sb, sid)));
+    seen.push(JSON.parse(stopDown(sb, sid).stdout).systemMessage);
+    assert.equal(JSON.parse(fs.readFileSync(unknownFile, 'utf8')).count, w + 1);
+  }
+  // windows 1-2 (4 emits) stay plain; only the 3rd window escalates, once
+  for (const m of seen.slice(0, 4)) assert.doesNotMatch(m, ESC);
+  assert.equal(seen.slice(4).filter((m) => ESC.test(m)).length, 1);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('hub down: a retry suppressed inside the 60 s mark never claims 已排', () => {
+  const sb = sandbox();
+  const off = { AUTOPILOT_WAKE_DIGEST: 'off' };
+  const first = JSON.parse(stopDown(sb, 'sess-hd-3', off).stdout);
+  assert.match(first.systemMessage, /已排一次背景重試/);
+  const second = JSON.parse(stopDown(sb, 'sess-hd-3', off).stdout);
+  assert.doesNotMatch(second.systemMessage, /已排/);
+  assert.match(second.systemMessage, /未滿 60 秒/);
+  assert.doesNotMatch(promptText(promptDown(sb, 'sess-hd-3', off)), /已排/);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});

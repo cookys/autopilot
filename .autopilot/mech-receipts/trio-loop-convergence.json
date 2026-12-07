@@ -1,4 +1,4 @@
 {
   "plan_sha256": "5ff261a295f1e7c3345ebee9b13c305af1bdf6ddec31140e2f1149f8880b0542",
-  "note": "Plan base 5d6c82960f78b81f9102afe04859d7d2acac0026 (A == B, no later plan edit); no trio plan review. PM ruling 01M95WQAKT6PB0B1RY6J91MWKD: one single-seat SHIP-AS-IS review (of 3f067b6df2632d3ee1c3b8399f61c28a701fcc1f) counts as implements."
+  "note": "Plan base 5d6c82960f78b81f9102afe04859d7d2acac0026 (A == B, no later plan edit); no trio plan review. conv-wire stage C: g3 repair recheck SHIP-AS-IS (codex gpt-6-astra, seat artifact bound); post-head 5d8bb0098f/49e6b51dcd/1f3f0d0c02 approved by PM 01M973BBC7"
 }

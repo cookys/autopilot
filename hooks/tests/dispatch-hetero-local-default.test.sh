@@ -380,7 +380,8 @@ RUNS="$TEST_TMP/runs-f1"; mkdir -p "$RUNS"; : > "$LEASE_LOG"
 export TMPDIR="$TEST_TMP"
 SLEEP_PID_CAPTURE="$TEST_TMP/f1-heartbeat-sleep-pid"
 (
-  for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  # Up to 10 s (200 x 0.05 s): on a busy host the heartbeat may write its sleep file later than 1 s in. Exits on first capture.
+  for _i in $(seq 1 200); do
     for _lease_sleep_file in "$TMPDIR"/autopilot-local-lease-heartbeat-sleep-*; do
       [ -f "$_lease_sleep_file" ] || continue
       [ -s "$_lease_sleep_file" ] && { cat "$_lease_sleep_file" > "$SLEEP_PID_CAPTURE"; exit 0; }
@@ -391,13 +392,15 @@ SLEEP_PID_CAPTURE="$TEST_TMP/f1-heartbeat-sleep-pid"
 SLEEP_PID_WATCHER=$!
 START_NS="$(date +%s%N)"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  AUTOPILOT_LOCAL_LEASE_TTL_S=18 LEASE_WORKER_SLEEP=1 \
+  AUTOPILOT_LOCAL_LEASE_TTL_S=90 LEASE_WORKER_SLEEP=1 \
   "$SCRIPT" --no-verify-tip --context-window off --branch feat/local-f1 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/f1.err")"
 EXIT=$?
 ELAPSED_MS=$((($(date +%s%N) - START_NS) / 1000000))
 assert_eq "0" "$EXIT" "f1: granted lease command substitution succeeds"
-# The point is returning well before the 18 s lease TTL; a full dispatch round takes ~4 s here.
-[ "$ELAPSED_MS" -lt 8000 ] && _f1_fast=true || _f1_fast=false
+# The point is returning well before the heartbeat sleep (TTL 90 s -> 30 s interval). A dispatch round takes ~4 s idle and
+# ~8 s at host load 54 (c28 post-merge: 8020/8040 ms, red on base too); 20 s leaves room for load, while a real
+# regression (waiting out the 30 s heartbeat sleep) still fails.
+[ "$ELAPSED_MS" -lt 20000 ] && _f1_fast=true || _f1_fast=false
 assert_eq "true" "$_f1_fast" "f1: command substitution returns promptly after worker (${ELAPSED_MS}ms)"
 wait "$SLEEP_PID_WATCHER" 2>/dev/null || true
 F1_SLEEP_PID="$(cat "$SLEEP_PID_CAPTURE" 2>/dev/null || true)"
@@ -414,7 +417,8 @@ timeout 120 tail -f /dev/null >/dev/null 2>&1 &  # bounded: a killed test run mu
 F1B_STANDIN_PID=$!
 F1B_SLEEP_PID_CAPTURE="$TEST_TMP/f1b-heartbeat-sleep-pid"
 (
-  for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  # Up to 10 s (200 x 0.05 s), as in f1: on a busy host the heartbeat may write its sleep file later than 1 s in.
+  for _i in $(seq 1 200); do
     for _lease_sleep_file in "$TMPDIR"/autopilot-local-lease-heartbeat-sleep-*; do
       [ -f "$_lease_sleep_file" ] || continue
       if [ -s "$_lease_sleep_file" ]; then

@@ -7394,6 +7394,62 @@
       "summary": "Environment override of reply_language (beats ~/.autopilot/config.json). Set to \"zh-Hant\" to require Traditional Chinese replies in owner-question-guard; any other value disables the check even when reply_language is set in config.json."
     },
     {
+      "name": "AUTOPILOT_WAKE_DIGEST",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "hooks/lib/wake-digest.js"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_WAKE_DIGEST_MIN"
+      ],
+      "note": "off, 0 or false restores one fill block / nudge per turn. Unset (default on) merges decision-free fill nudges: the same task list is shown once per window; P0 and a changed list always pass."
+    },
+    {
+      "name": "AUTOPILOT_WAKE_DIGEST_MIN",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "hooks/lib/wake-digest.js"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_WAKE_DIGEST"
+      ],
+      "note": "Digest window in minutes (default 15, clamped 1..60); it is also the bounded reconcile timer after which an unchanged list is shown again."
+    },
+    {
+      "name": "AUTOPILOT_HUB_RETRY_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "hooks/subagent-refill.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Timeout in ms of the detached background hub read that retries after a hub timeout (default 15000)."
+    },
+    {
+      "name": "AUTOPILOT_WAKE_LOG",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "hooks/lib/wake-digest.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Path of wake-log.jsonl (default under the autopilot state dir); off disables the wake log."
+    },
+    {
       "name": "AUTOPILOT_STOP_FILL",
       "kind": "env",
       "audience": "internal",

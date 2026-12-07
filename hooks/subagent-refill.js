@@ -1570,11 +1570,21 @@ function onStopFill(payload) {
   }
   const shown = open.slice(0, Math.min(20, ft.target));
   if (unverified) {
-    // Floor-only list (hub unreadable): only a hub-verified list may block Stop. One advisory line.
-    const names = shown.map((row) => `${row.task_id}${row.priority === undefined ? '' : priorityLabel(row)}（${row.title || '無標題'}）`).join('、');
-    advisory(`hub ${unverified}，清單未核對`);
-    process.stdout.write(`${JSON.stringify({ systemMessage: `本席可開工 ${n} 張、在跑 ${running} 條，缺 ${gap} 條（hub ${unverified}：清單取自 floor，未經 hub 核對，不擋停）。開單前先 task show 確認未結案：${names}` })}\n`);
+    // Hub unreadable: state stays unknown. No floor-derived list is shown as fact; one background retry. Never blocks.
+    advisory(`hub ${unverified}，狀態未知`);
+    scheduleHubRetry(sessionId);
+    process.stdout.write(`${JSON.stringify({ systemMessage: `狀態未知（hub ${unverified}）：可開工清單未核對，不沿用 floor 清單、不擋停；已排一次背景重試。` })}\n`);
     return;
+  }
+  {
+    const wd = require('./lib/wake-digest.js');
+    const d = wd.decide({ dir: refillDir(sessionId), kind: 'stop', ids: shown.map((row) => row.task_id), urgent: open.some((row) => row.priority === 'P0') });
+    if (!d.emit) {
+      wd.logWake({ session: sessionId, hook: 'subagent-refill', kind: 'digested_stop', why: d.why });
+      advisory('digest：同一清單本窗已提示過');
+      return;
+    }
+    wd.logWake({ session: sessionId, hook: 'subagent-refill', kind: 'stop_block', why: d.why });
   }
   blocks += 1;
   const listed = shown.map((row) => `- ${row.task_id || row.id || '?'}${row.priority === undefined ? '' : priorityLabel(row)}: ${row.title || '（無標題）'}`).join('\n');
@@ -1644,6 +1654,38 @@ function nameableStartable(seat, sessionId) {
   return out;
 }
 
+// Digest: the same nudge (same task ids) is injected once per window; P0 and changed lists pass at once.
+function digestNudge(sessionId, text, ids, urgent) {
+  const wd = require('./lib/wake-digest.js');
+  const d = wd.decide({ dir: refillDir(sessionId), kind: 'notice', ids, urgent });
+  if (!d.emit) { wd.logWake({ session: sessionId, hook: 'subagent-refill', kind: 'digested_notice', why: d.why }); return; }
+  wd.logWake({ session: sessionId, hook: 'subagent-refill', kind: 'notice', why: d.why });
+  writePromptNudge(text);
+}
+
+// Hub unreadable: the state stays unknown (no floor list is presented as fact); one detached read retries and
+// warms the shared read cache for the next turn. At most one retry per 60 s.
+function scheduleHubRetry(sessionId) {
+  try {
+    const dir = refillDir(sessionId);
+    const mark = path.join(dir, 'hub-retry.mark');
+    try { if (Date.now() - fs.statSync(mark).mtimeMs < 60000) return; } catch { /* none yet */ }
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(mark, '');
+    const { spawn } = require('child_process');
+    const child = spawn(process.execPath, [__filename, '--hub-retry'], { detached: true, stdio: 'ignore', env: process.env });
+    child.unref();
+    audit(sessionId, JSON.stringify({ ts: new Date().toISOString(), decision: 'hub-retry', reason: 'scheduled' }));
+  } catch { /* fail open */ }
+}
+
+function hubRetryMain() {
+  const timeoutMs = Number(process.env.AUTOPILOT_HUB_RETRY_MS) > 0 ? Number(process.env.AUTOPILOT_HUB_RETRY_MS) : 15000;
+  require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(HUB_TASKS_ARGV, {
+    bin: fleetBin(), timeoutMs, maxBuffer: HUB_MAX_BUFFER, okStatuses: [0, 3], env: process.env,
+  });
+}
+
 function writePromptNudge(text) {
   process.stdout.write(`${JSON.stringify({
     hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: text },
@@ -1670,10 +1712,10 @@ function onUserPrompt(payload) {
     noteLegacyFallback();
     const n = legacyStartable(seat, null).count;
     const ftL = fillTarget(n, 0, running);
-    if (running > ftL.target) { writePromptNudge(shrinkAdvice(ftL, running)); return; }
+    if (running > ftL.target) { digestNudge(payload.session_id, shrinkAdvice(ftL, running), ['shrink', String(ftL.target)], false); return; }
     const gap = ftL.target - running;
     if (!(gap > 0)) return;
-    writePromptNudge(`本席有 ${n} 張可開工${ftL.by ? `（目標 ${ftL.target} 條，${ftL.by}）` : ''}、在跑 ${running} 條，缺 ${gap} 條,請當回合開 subagent`);
+    digestNudge(payload.session_id, `本席有 ${n} 張可開工${ftL.by ? `（目標 ${ftL.target} 條，${ftL.by}）` : ''}、在跑 ${running} 條，缺 ${gap} 條,請當回合開 subagent`, ['legacy', String(n), String(ftL.target)], false);
     return;
   }
   const hub = readHubRows(1500);
@@ -1686,12 +1728,17 @@ function onUserPrompt(payload) {
   if (onCtlHost(address)) named = named.filter((row) => !isBuildTestRow(row));
   named = orderByPriority(named, hub.ok ? hub.rows : null);
   const ft = fillTarget(named.length, named.filter((row) => row.priority === 'P0').length, running);
-  if (running > ft.target) { writePromptNudge(shrinkAdvice(ft, running)); return; }
+  if (running > ft.target) { digestNudge(payload.session_id, shrinkAdvice(ft, running), ['shrink', String(ft.target)], false); return; }
   const gap = ft.target - running;
   if (!(gap > 0)) return;
+  if (!hub.ok) {
+    scheduleHubRetry(payload.session_id);
+    digestNudge(payload.session_id, `狀態未知（hub ${hub.degraded}）：可開工清單未核對，不沿用 floor 清單；已排一次背景重試，下一輪再判斷。`, ['unknown'], false);
+    return;
+  }
   const list = named.slice(0, ft.target).map((row) => `${row.task_id}${priorityLabel(row)}（${row.title}）`).join('、');
-  const note = hub.ok ? '' : `（hub ${hub.degraded}：清單取自 floor，未經 hub 核對；開單前若 task show 顯示在等別人，跳過該張）`;
-  writePromptNudge(`本席有 ${named.length} 張可開工${ft.by ? `（目標 ${ft.target} 條，${ft.by}）` : ''}、在跑 ${running} 條，缺 ${gap} 條,請當回合開 subagent${note}：${list}`);
+  const urgentRows = named.some((row) => row.priority === 'P0');
+  digestNudge(payload.session_id, `本席有 ${named.length} 張可開工${ft.by ? `（目標 ${ft.target} 條，${ft.by}）` : ''}、在跑 ${running} 條，缺 ${gap} 條,請當回合開 subagent：${list}`, named.slice(0, ft.target).map((row) => row.task_id), urgentRows);
 }
 
 function pauseMs(ms) {
@@ -1952,7 +1999,7 @@ module.exports = { runFloor, startBudget }; // tests
 
 if (require.main === module) {
   try {
-    main();
+    if (process.argv[2] === '--hub-retry') hubRetryMain(); else main();
   } catch {
     /* fail open */
   }

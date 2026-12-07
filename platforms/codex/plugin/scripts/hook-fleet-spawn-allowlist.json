@@ -181,8 +181,8 @@
   },
   {
     "file": "subagent-refill.js",
-    "sites": 21,
-    "reason": "runFleet/runFloor/runFleetCached helpers: floor + console reads and floor-event write on UserPromptSubmit, Stop, SubagentStart/Stop; reads are breakered or cached"
+    "sites": 23,
+    "reason": "runFleet/runFloor/runFleetCached helpers: floor + console reads and floor-event write on UserPromptSubmit, Stop, SubagentStart/Stop; reads are breakered or cached; +2: the detached --hub-retry child (one cachedFleetRead, off the hook budget, at most one per 60 s per session) and its fleetBin() lookup"
   },
   {
     "file": "unmerged-ship-advisory.js",

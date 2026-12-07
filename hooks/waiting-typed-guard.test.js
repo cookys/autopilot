@@ -113,6 +113,10 @@ test('courier wait types release:fleet@<hex> and go:<26-char id> pass; malformed
   assert.ok(passed(mcp('task_progress', { task_id: T, state: 'waiting', waiting_on: 'release:fleet@72d3e4adf' })));
   assert.ok(denied(bash(`fleet task progress ${T} waiting --waiting-on release:fleet@zz 等班車`)), 'non-hex release target');
   assert.ok(denied(bash(`fleet task progress ${T} waiting --waiting-on release:fleet@abc12 等班車`)), 'release hash under 7 chars');
+  assert.ok(passed(bash(`fleet task progress ${T} waiting --waiting-on release:autopilot@7a962614b`)), 'any component');
+  assert.ok(passed(mcp('task_progress', { task_id: T, state: 'waiting', waiting_on: 'release:hangar@7a962614b' })), 'any component (MCP)');
+  assert.ok(denied(bash(`fleet task progress ${T} waiting --waiting-on release:fleet@ 等班車`)), 'empty release hash');
+  assert.ok(denied(bash(`fleet task progress ${T} waiting --waiting-on release:@7a962614b 等班車`)), 'empty component');
   assert.ok(denied(bash(`fleet task progress ${T} waiting --waiting-on go:short 等 go`)), 'go target is not a 26-char id');
   assert.ok(denied(mcp('task_progress', { task_id: T, state: 'waiting', waiting_on: `go:${U}x` })));
 });

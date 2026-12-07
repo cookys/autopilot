@@ -164,7 +164,7 @@ function applyPerModel(cfg, modelId) {
 function readContextBudget(opts) {
   const o = opts || {};
   const env = o.env || process.env;
-  const cfg = { t1: 100_000, t2: 150_000, t3: 0, explicitT3: false, gap: 17_000, mode: 'warn', explicitT1: false, explicitT2: false, envT1: false, envT2: false, perModel: [], t2PctBySeat: { pm: 23 }, t2Ratio: 0.85, t2HardBlock: false, liveWrite: true, step: 50_000, warnings: [] };
+  const cfg = { t1: 100_000, t2: 150_000, t3: 0, explicitT3: false, gap: 17_000, mode: 'warn', explicitT1: false, explicitT2: false, envT1: false, envT2: false, perModel: [], t2PctBySeat: { pm: 23 }, t2Ratio: 0.85, t2HardBlock: false, liveWrite: true, autoRestart: false, autoRestartExclude: ['llm-playground--claude-2'], step: 50_000, warnings: [] };
   try {
     const user = JSON.parse(fs.readFileSync(configPath({ env, home: o.home }), 'utf8'));
     const cb = user && user.context_budget;
@@ -197,6 +197,8 @@ function readContextBudget(opts) {
         cfg.warnings.push(`context_budget t2_hard_block ${JSON.stringify(cb.t2_hard_block)} is not boolean, so it is ignored`);
       }
       if (cb.live_write === false) cfg.liveWrite = false;
+      if (typeof cb.auto_restart === 'boolean') cfg.autoRestart = cb.auto_restart;
+      if (Array.isArray(cb.auto_restart_exclude)) cfg.autoRestartExclude = cb.auto_restart_exclude.filter((x) => typeof x === 'string');
     }
   } catch { /* absent/corrupt config -> defaults */ }
   const envTier = (raw) => (raw === undefined || String(raw).trim() === '' ? NaN : Number(raw)); // '' is unset, not 0
@@ -218,6 +220,8 @@ function readContextBudget(opts) {
     cfg.warnings.push(`context_budget t1 ${cfg.t1} >= t2 ${cfg.t2}: T2 outranks T1, so T1 never fires (set t1 below t2)`);
   }
   // Opt-out for the live-context-file writer only (the hook keeps nudging).
+  if (env.AUTOPILOT_AUTO_RESTART === '1') cfg.autoRestart = true;
+  else if (env.AUTOPILOT_AUTO_RESTART === '0') cfg.autoRestart = false;
   const lw = env.AUTOPILOT_CONTEXT_BUDGET_LIVE_WRITE;
   if (lw === 'off' || lw === '0' || lw === 'false') cfg.liveWrite = false;
   return o.model ? applyPerModel(cfg, o.model) : cfg;

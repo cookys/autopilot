@@ -275,3 +275,68 @@ test('bad payload and non-ENOENT state access spool; a missing state file does n
     assert.strictEqual(stateRows.length, 1);
   } finally { rm(sb); }
 });
+
+// ---- auto restart (context_budget.auto_restart) ----
+const NOTE_JS = path.join(__dirname, '..', 'scripts', 'handoff-note.js');
+const RID = '01M8Q7AVS0DF2PRNWNXBK7J5H8';
+
+// Stub FLEET_BIN: records argv of `seat restart` calls (one line each); everything else prints nothing, exit 0.
+function restartSandbox({ enabled = true, exclude, valid = true } = {}) {
+  const sb = sandbox();
+  const calls = path.join(sb.work, 'calls.log');
+  const stub = path.join(sb.work, 'fleet');
+  fs.writeFileSync(stub, `#!/bin/sh\ncase "$1 $2" in\n  "seat restart") echo "$*" >> "${calls}" ;;\nesac\nexit 0\n`, { mode: 0o755 });
+  const cb = { t1: 100000, t2: 150000, step: 50000, auto_restart: enabled };
+  if (exclude) cb.auto_restart_exclude = exclude;
+  fs.writeFileSync(sb.configFile, JSON.stringify({ context_budget: cb }));
+  const root = path.join(sb.work, 'hroot');
+  const seat = 'worker--claude';
+  const env = { FLEET_ADDRESS: `cookys/testhost/${seat}`, AUTOPILOT_HANDOFF_ROOT: root, FLEET_BIN: stub };
+  const state = (sid) => writeState(sb, sid, { calls: 1, lastContext: 200000, landFire: { t2: { at: 1000, thr: 150000, blocks: 0 } } });
+  if (valid) {
+    const good = { intent: '把自動換 session 做完並驗證', next_steps: [{ kind: 'act', text: '跑測試', ref: RID }], decisions: [{ text: '用 fresh', ref: RID }], traps: ['x'], open_questions: ['y'], landing: ['none'] };
+    const r = spawnSync(process.execPath, [NOTE_JS, '--seat', seat, '--role', 'worker', '--trigger', 'stop', '--cwd', sb.work],
+      { env: { ...sb.env, ...env }, encoding: 'utf8', input: JSON.stringify(good) });
+    assert.strictEqual(r.status, 0, r.stderr);
+  }
+  const argv = () => (fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean) : []);
+  return { sb, env, state, argv, seat };
+}
+
+test('auto restart: landed + enabled sends exactly one fresh restart, a second landing within 10 min sends none', () => {
+  const t = restartSandbox();
+  try {
+    t.state('s1');
+    const r = stop(t.sb, 's1', t.env);
+    assert.strictEqual(r.status, 0);
+    assert.strictEqual(decision(r), null, r.stdout);
+    assert.deepStrictEqual(t.argv(), [`seat restart --member cookys/testhost/${t.seat} --mode fresh --source hook --reason autopilot context-land-gate t2`]);
+    assert.ok(!t.argv()[0].includes('--wait'));
+    const st = JSON.parse(fs.readFileSync(path.join(t.sb.stateDir, 's1.json'), 'utf8'));
+    assert.strictEqual(st.autoRestart.outcome, 'requested');
+    t.state('s2');
+    stop(t.sb, 's2', t.env);
+    assert.strictEqual(t.argv().length, 1);
+  } finally { rm(t.sb); }
+});
+
+test('auto restart: disabled and excluded member send nothing', () => {
+  const off = restartSandbox({ enabled: false });
+  try { off.state('s1'); stop(off.sb, 's1', off.env); assert.strictEqual(off.argv().length, 0); } finally { rm(off.sb); }
+  const ex = restartSandbox({ exclude: ['worker--claude'] });
+  try { ex.state('s1'); stop(ex.sb, 's1', ex.env); assert.strictEqual(ex.argv().length, 0); } finally { rm(ex.sb); }
+});
+
+test('auto restart negative control: note missing (give-up path) sends nothing', () => {
+  const t = restartSandbox({ valid: false });
+  try {
+    t.state('s1');
+    writeState(t.sb, 's1', { calls: 1, lastContext: 200000, landFire: { t2: { at: 1000, thr: 150000, blocks: 3 } } });
+    const r = stop(t.sb, 's1', t.env);
+    assert.strictEqual(r.status, 0);
+    assert.strictEqual(decision(r), null); // gave up and let go
+    const st = JSON.parse(fs.readFileSync(path.join(t.sb.stateDir, 's1.json'), 'utf8'));
+    assert.ok(st.landAudit && st.landAudit.length === 1, 'give-up branch was taken');
+    assert.strictEqual(t.argv().length, 0);
+  } finally { rm(t.sb); }
+});

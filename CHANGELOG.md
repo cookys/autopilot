@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- context-land-gate：handoff 模型段寫好（landed）後，可依 `context_budget.auto_restart`（預設 false，env `AUTOPILOT_AUTO_RESTART`）向 courier 要求 `fleet seat restart --mode fresh --source hook`（不帶 --wait、10 分鐘冷卻、`auto_restart_exclude` 排除、giveUp 路徑不呼叫；Fleet 01M97DSFKPQ7W0YRQ3JW7QJXF3）。
 - accept-dev-channel-prompt.sh 改走 courier 白名單動作 `devchannels.confirm`（Fleet 01M95WW0W7NN2TV25HKZNHJNQQ，no version bump）：不再用 tmux send-keys；先查畫面指紋，不符不按（exit 1，stderr 一行加 stdout `result=` 一行）；動作不可用 exit 4、不退回 send-keys；新增必填 `--seat`（拿掉 `--pane`）與 `--dry-run`，capture 用 `fleet seat screen`、按鍵用 `fleet seat action <seat> devchannels.confirm`；caller_not_allowed 回 exit 4；`lane-switch.js` 同步。
 - 成本帳本預設移出 Claude 設定目錄（Fleet 01M8XZ2F9PEHZ6K0VE7H40FK2M）：`hooks/cost-tracker.js` 改寫 `<XDG_STATE_HOME 或 ~/.local/state>/autopilot/costs/<profile>.jsonl`（`default`，或 `p-` + 設定目錄 sha256 前 12 碼；目錄 0700；`AUTOPILOT_COSTS_FILE` 仍優先）。舊的 `<設定目錄>/metrics/costs.jsonl` 不再寫入，但已登記在 `cost-ledgers.list` 的會由 cost-tracker、cost-digest、brain-tier-report、brain-spend、runs-watch、lane-switch-confirm 一併讀取（新增 `costsFilesOf`）。
 - 跨席 plan 收據（Fleet 01M90J6910MMBQKXJQD3EPBDWT）：`check-phase-review-receipt.js --seat-verdicts` 直接收別席原樣的 `plan_review_artifact`（plan／rubric／logical_plan_id 要相符，其 findings 也要有 disposition；只含 Claude 的 artifact 僅在本席已有非 Claude 席時採計）；`dispatch-plan-review.js --repair-recheck` 可用 `--dispositions` 交 g2 的裁定（含 `generation_cap_with_accepted_blockers`）；`--pm-freeze` 也收 recheck 已通過的 g2 artifact。

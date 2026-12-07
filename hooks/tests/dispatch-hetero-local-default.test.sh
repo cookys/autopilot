@@ -417,7 +417,8 @@ timeout 120 tail -f /dev/null >/dev/null 2>&1 &  # bounded: a killed test run mu
 F1B_STANDIN_PID=$!
 F1B_SLEEP_PID_CAPTURE="$TEST_TMP/f1b-heartbeat-sleep-pid"
 (
-  for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  # Up to 10 s (200 x 0.05 s), as in f1: on a busy host the heartbeat may write its sleep file later than 1 s in.
+  for _i in $(seq 1 200); do
     for _lease_sleep_file in "$TMPDIR"/autopilot-local-lease-heartbeat-sleep-*; do
       [ -f "$_lease_sleep_file" ] || continue
       if [ -s "$_lease_sleep_file" ]; then

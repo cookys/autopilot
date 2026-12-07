@@ -178,3 +178,44 @@ test('NEGATIVE CONTROL: hook adopt route (work-order-adopt) on an escalated [S] 
     assert.equal(g.result.out.code, 'BASELINE_REQUIRED');
   } finally { fs.rmSync(sbx.root, { recursive: true, force: true }); }
 });
+
+// ---- review fixes (fleet task 01M97SEK6K9TRETP6FTA2NG31J) ----
+test('NEGATIVE CONTROL: an empty/invalid FINAL Class:/Measured: line clears the earlier value', () => {
+  const m = lib.readEscalation({ title: '[S] x', body: 'Measured: p95=900ms\nMeasured:' });
+  assert.equal(m.measured_ok, false, 'empty final Measured: must not keep the old baseline');
+  const c = lib.readEscalation({ title: '[S] x', body: 'Class: recurring-patch\nClass:' });
+  assert.equal(c.escalated, false, 'empty final Class: must clear the marker');
+  assert.equal(c.class, null);
+  assert.equal(lib.readEscalation({ title: 'x', body: 'Class: recurring-patch\nClass: BAD Slug' }).escalated, false);
+});
+
+test('NEGATIVE CONTROL: hub class recurring-patch with escalation.level none and no body marker is NOT escalated', () => {
+  const e = lib.readEscalation({ title: '[S] x', class: 'recurring-patch', escalation: { level: 'none' } });
+  assert.equal(e.escalated, false);
+  assert.equal(e.level, 'none');
+});
+
+test('NEGATIVE CONTROL: session-mode with prefetched --wo-size S on an escalated hub ticket stores L + wo_escalation', () => {
+  const sbx = sandbox(Object.assign({}, HUB, { measured: undefined }));
+  try {
+    const run = (size, sid) => spawnSync(process.execPath, [SESSION_MODE, 'set', '--fleet-task', ID, '--size', size, '--wo-size', 'S', '--session-id', sid], { cwd: sbx.repo, env: sbx.env, encoding: 'utf8', timeout: 30000 });
+    const refused = run('S', 'sid-pre-s');
+    assert.notEqual(refused.status, 0, 'escalated ticket must not be accepted at --size S');
+    assert.match(refused.stderr, /requires at least L/);
+    const r = run('L', 'sid-pre');
+    assert.equal(r.status, 0, r.stderr);
+    const m = sbx.marker('sid-pre');
+    assert.equal(m.wo_size, 'L');
+    assert.ok(m.wo_escalation, 'prefetched path must carry wo_escalation');
+    assert.equal(m.wo_escalation.measured_ok, false);
+  } finally { fs.rmSync(sbx.root, { recursive: true, force: true }); }
+});
+
+test('session-mode: the final Plan: body line wins even when empty', () => {
+  const sbx = sandbox({ task_id: ID, title: '[M] x', body: 'Plan: plan-first\nPlan:' });
+  try {
+    const r = spawnSync(process.execPath, [SESSION_MODE, 'set', '--fleet-task', ID, '--session-id', 'sid-plan'], { cwd: sbx.repo, env: sbx.env, encoding: 'utf8', timeout: 30000 });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(sbx.marker('sid-plan').wo_plan, null, 'empty final Plan: line = no plan');
+  } finally { fs.rmSync(sbx.root, { recursive: true, force: true }); }
+});

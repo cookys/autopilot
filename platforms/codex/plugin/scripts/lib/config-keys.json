@@ -10595,6 +10595,18 @@
       "summary": "Read-only Role on a general-purpose subagent: off, shadow (default, logs to the hook log) or enforce (denies, naming the read-only type to use)."
     },
     {
+      "name": "AUTOPILOT_ALLOW_SUBAGENT_GATE",
+      "kind": "env",
+      "audience": "user",
+      "group": "hooks",
+      "default": "unset",
+      "readers": [
+        "hooks/subagent-gate-guard.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "summary": "1 lets a subagent run make gate, deploy/gate-select.sh or an unfiltered courier-test.sh; each allowed run logs one hook-log row."
+    },
+    {
       "name": "AUTOPILOT_MECHANICAL_REROUTE",
       "kind": "env",
       "audience": "user",

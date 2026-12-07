@@ -56,6 +56,7 @@
     "hooks/native-msg-flush.js",
     "hooks/native-msg-record.js",
     "hooks/no-op-rerun-guard.js",
+    "hooks/subagent-gate-guard.js",
     "hooks/operator-quote-source-guard.js",
     "hooks/opt-in-multiplexer.js",
     "hooks/orchestrator-edit-gate-lib.js",

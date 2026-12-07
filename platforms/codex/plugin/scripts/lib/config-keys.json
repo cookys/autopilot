@@ -3289,6 +3289,21 @@
       "note": "Test suite parallelism override for affected-suites --run. Default pool is 2. An explicit --jobs N wins. run.sh and suite-baseline keep their own cap of 6."
     },
     {
+      "name": "AUTOPILOT_POST_MERGE_JOBS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/post-merge-suite.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_TEST_JOBS"
+      ],
+      "note": "Parallel job count for post-merge-suite.sh. Default max(2, nproc/4). Wins over AUTOPILOT_TEST_JOBS."
+    },
+    {
       "name": "AUTOPILOT_SUITE_NICE",
       "kind": "env",
       "audience": "internal",

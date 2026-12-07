@@ -285,4 +285,33 @@ OUT="$(check_case g8c)"; RC=$?
 assert_exit_code "$RC" "1" "gen2#8 a rejected candidate in neither new_rejected_ids nor pending_ids blocks"
 assert_contains "$OUT" "neither new_rejected_ids nor pending_ids" "gen2#8 names the missing rejected id"
 
+# --- conv-wire g3 F1: a valid v2 artifact whose accepted candidate re-raises a prior blocker (joins) passes Mode B ----------
+reraise_case() {
+  local name="$1"
+  build_case "$name" '' diverging
+  timeout 60 node - "$TEST_TMP/$name" "$LC" <<'JS'
+const fs = require('fs'); const [base, lcPath] = process.argv.slice(2); const lc = require(lcPath);
+const art = JSON.parse(fs.readFileSync(base + '.artifact.json')); const disp = JSON.parse(fs.readFileSync(base + '.disp.json'));
+const L1 = lc.planLocusKey('R1', 'scope');
+art.findings = [{ fingerprint: 'rr1', candidate_blocker: true, disposition: null, rubric_id: 'R1', affected_surface: 'Scope' }];
+disp.findings = [{ fingerprint: 'rr1', candidate_blocker: true, disposition: 'accepted_blocker', rationale: 'still broken' }];
+const row = { id: 'rr1', locus_key: L1, severity: 'blocking', failure_scenario: 'x', introduced_by_change: false, cites_changed: false, disposition: 'accepted_blocker' };
+const input = { generation: 3, findings: [row], priorBlockers: art.convergence.prior_blockers, changedLocusKeys: [L1],
+  priorCheckResults: art.convergence.prior_checks, digestUnchanged: false, newRejectedIds: [], openHistoryPrev: [1, 1], handoffReason: null, pendingIds: [] };
+const d = lc.deriveGeneration(input);
+Object.assign(art.convergence, { findings: d.classified, new_rejected_ids: [], pending_ids: [], open_history: d.open_history, open: d.open, outcome: d.outcome, handoff_reason: d.handoff_reason });
+fs.writeFileSync(base + '.artifact.json', JSON.stringify(art)); fs.writeFileSync(base + '.disp.json', JSON.stringify(disp));
+JS
+}
+reraise_case cw1
+OUT="$(check_case cw1)"; RC=$?
+assert_exit_code "$RC" "0" "conv-wire g3 F1 an accepted re_raised candidate joining an open prior blocker reconciles ($OUT)"
+
+# --- conv-wire g3 F2a: with policy_version removed, a block that does not converge cannot back a READY claim --------------
+build_case cw2 '' diverging
+patch_artifact cw2 'delete a.policy_version; a.verdict="READY";'
+OUT="$(check_case cw2)"; RC=$?
+assert_exit_code "$RC" "1" "conv-wire g3 F2a v2 READY with policy_version deleted and a diverging block is refused ($OUT)"
+assert_contains "$OUT" "not converged" "conv-wire g3 F2a names the non-converged outcome"
+
 finalize_test

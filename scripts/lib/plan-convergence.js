@@ -202,6 +202,11 @@ function foldDeferredRulings({ priorBlockers, findings, rows }) {
           id: row.joins, locus_key: row.locus_key, anchor: row.anchor || null, kind: 'accepted', status: 'open',
         });
         known.add(row.joins);
+      } else if (finding.disposition === 'rejected') {
+        folded.push({
+          id: finding.fingerprint, locus_key: row.locus_key, anchor: row.anchor || null, kind: 'refuted', status: 'open',
+        });
+        known.add(finding.fingerprint);
       }
       continue;
     }

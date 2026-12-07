@@ -166,6 +166,12 @@ function divergingBlock(over = {}) {
   };
 }
 
+test('conv-wire g3 F2b: a pm_adjudicated receipt with a convergence block and policy_version deleted is judged as v2', () => {
+  // read as v1 the cap is 2 and generation 3 is refused; as v2 the re-derived diverging block is an early handoff.
+  const r = adjudicatedGate({ policy_version: undefined, generation: 3, convergence: divergingBlock() });
+  assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'plan_receipt_ok');
+});
+
 test('pass: version 2 early handoff accepted when the re-derived outcome is diverging (D8)', () => {
   const r = adjudicatedGate({ generation: 3, convergence: divergingBlock() });
   assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'plan_receipt_ok');

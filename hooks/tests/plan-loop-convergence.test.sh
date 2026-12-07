@@ -165,4 +165,12 @@ OUT="$(probe "(() => {
 })()")"
 assert_eq "$OUT" '[["b1","accepted","open"]]' "gen2#5 a reworded accepted ruling re-opens the original blocker id, not a second one under the new fingerprint"
 
+# --- conv-wire g3 F3: a deferred rejected re_raised candidate becomes a refuted open item ----------------------------------
+OUT="$(probe "(() => {
+  const rows=[{id:'w3',class:'re_raised',joins:'b1',locus_key:'[REDACTED]',anchor:'design'}];
+  const folded=pc.foldDeferredRulings({priorBlockers:[],findings:[{fingerprint:'w3',candidate_blocker:true,disposition:'rejected'}],rows});
+  return folded.map(b=>[b.id,b.kind,b.status]);
+})()")"
+assert_eq "$OUT" '[["w3","refuted","open"]]' "conv-wire g3 F3 a rejected re_raised candidate is kept as a refuted open item"
+
 finalize_test

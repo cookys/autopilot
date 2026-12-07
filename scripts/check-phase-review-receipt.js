@@ -694,6 +694,7 @@ function validateModeB(flags) {
       const rejected = new Set(block.new_rejected_ids || []);
       const pending = new Set(block.pending_ids || []);
       const openIds = new Set(((block.open || {}).items || []).map((item) => item.id));
+      const blockRowById = new Map((block.findings || []).map((row) => [row.id, row]));
       for (const row of block.findings || []) {
         const ruled = (dispMap.get(row.id) || {}).disposition;
         if (row.disposition && row.disposition !== ruled) fail(`block row ${row.id} records disposition ${row.disposition}, dispositions say ${ruled}`);
@@ -708,11 +709,18 @@ function validateModeB(flags) {
         if (finding.candidate_blocker !== true) continue;
         const ruled = (dispMap.get(id) || {}).disposition;
         if (ruled === 'rejected' && !rejected.has(id) && !pending.has(id)) fail(`rejected candidate ${id} is in neither new_rejected_ids nor pending_ids`);
-        if (ruled === 'accepted_blocker' && !pending.has(id) && !openIds.has(id)) fail(`accepted candidate ${id} is neither open nor pending in the block`);
+        if (ruled === 'accepted_blocker' && !pending.has(id)) {
+          const row = blockRowById.get(id) || {};
+          const placed = (row.class === 'new' && openIds.has(id))
+            || (row.class === 're_raised' && row.joins !== undefined && openIds.has(row.joins))
+            || row.class === 'out_of_scope';
+          if (!placed) fail(`accepted candidate ${id} is neither open nor pending in the block`);
+        }
       }
     }
     // A v2 artifact that claims READY (or the converged reason) must carry a block that re-derives to converged.
-    if (planArtifact.policy_version === 2
+    // #12: a block with the outer policy_version removed is judged as v2.
+    if ((planArtifact.policy_version === undefined ? (planArtifact.convergence ? 2 : 1) : planArtifact.policy_version) === 2
         && (planArtifact.verdict === 'READY' || planArtifact.policy_reason === 'converged_no_open_blockers')
         && checkedConvergence.derived.outcome !== 'converged') {
       console.error(`rederive_mismatch: policy_version 2 artifact claims ${planArtifact.verdict} / ${planArtifact.policy_reason} but its convergence block re-derives to outcome '${checkedConvergence.derived.outcome}', not converged`);

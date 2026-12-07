@@ -246,7 +246,7 @@ function implReviewAccepted(ir) {
   }
   // D9: policy_version absent = 1 (cap 2). Version 2 uses cap 5 and, per D8, also accepts an integer generation >= 2
   // whose RE-DERIVED outcome is `diverging` or a handoff `cap` (never a recorded claim alone).
-  const version = ir.policy_version === undefined ? 1 : ir.policy_version;
+  const version = ir.policy_version === undefined ? (ir.convergence ? 2 : 1) : ir.policy_version;
   if (version !== 1 && version !== 2) throw new Block('pm_adjudication_policy_version', `policy_version must be 1 or 2, got ${JSON.stringify(version)}`);
   const cap = generationCapFor(version);
   let atCap = Number.isInteger(ir.generation) && ir.generation_cap === cap && ir.generation === cap;

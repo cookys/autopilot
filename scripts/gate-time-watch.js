@@ -8,7 +8,8 @@
 // affected-suites.js --run), test-durations.tsv (`rel TAB seconds`) and test-reds.tsv (`<utc iso> TAB <path> TAB
 // <fail|timeout> TAB <sha>`), all in the directory of AUTOPILOT_TEST_DURATIONS_FILE (default
 // ${XDG_CACHE_HOME:-~/.cache}/autopilot/test-durations.tsv).
-// Trigger: over the last 20 gate runs, p50 > 300 s or any run > 600 s.
+// Trigger: over the last 20 gate runs (kind `fast` only: the pre-merge gate; `full`/`selective` rows are post-merge
+// whole-suite runs and never count), p50 > 300 s or any run > 600 s.
 // Deletion candidates: a suite above 10 s with no fail/timeout row in test-reds.tsv in the last 14 days.
 // On trigger it opens a task titled "gate 超時：砍測試" with the 10 slowest suites and the candidates, unless an open
 // task with that title already exists (`fleet tasks --mine --json`).
@@ -74,7 +75,7 @@ function reviewBody(sp, cap = 3500) {
 }
 
 function analyze(d, nowMs) {
-  const runs = rows(path.join(d.dir, 'gate-runs.tsv')).map((r) => Number(r[1])).filter((n) => Number.isFinite(n)).slice(-WINDOW);
+  const runs = rows(path.join(d.dir, 'gate-runs.tsv')).filter((r) => r[2] === 'fast').map((r) => Number(r[1])).filter((n) => Number.isFinite(n)).slice(-WINDOW);
   if (!runs.length) return { triggered: false };
   const sorted = runs.slice().sort((a, b) => a - b);
   const p50 = sorted[Math.floor((sorted.length - 1) / 2)];

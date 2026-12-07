@@ -29,7 +29,7 @@ test('reader: hub field wins; body Class: line is the fallback (last line wins)'
   assert.equal(body.source, 'body');
   const hubWins = lib.readEscalation({ class: 'one-off', escalation: { level: 'none' }, body: 'Class: recurring-patch' });
   assert.equal(hubWins.class, 'one-off');
-  assert.equal(hubWins.escalated, false, 'hub class wins over the body line');
+  assert.equal(hubWins.escalated, true, 'an escalating body Class: line is sufficient even when the hub class differs');
 });
 
 test('plain ticket is not escalated and keeps its size', () => {
@@ -220,11 +220,11 @@ test('session-mode: the final Plan: body line wins even when empty', () => {
   } finally { fs.rmSync(sbx.root, { recursive: true, force: true }); }
 });
 
-test('NEGATIVE CONTROL: hub class recurring-patch, level none, body Class: recurring-patch IS escalated; a contradicting hub class still wins', () => {
+test('NEGATIVE CONTROL: an escalating body Class: line escalates whatever the hub class says (level none)', () => {
   const e = lib.readEscalation({ title: '[S] x', class: 'recurring-patch', escalation: { level: 'none' }, body: 'Class: recurring-patch' });
   assert.equal(e.escalated, true, 'explicit body marker agreeing with the hub class must escalate');
   assert.equal(e.level, 'class_ticket');
-  assert.equal(lib.readEscalation({ class: 'one-off', escalation: { level: 'none' }, body: 'Class: recurring-patch' }).escalated, false);
+  assert.equal(lib.readEscalation({ class: 'one-off', escalation: { level: 'none' }, body: 'Class: recurring-patch' }).escalated, true);
 });
 
 test('NEGATIVE CONTROL: prefetched --wo-size S with an unreadable hub task fails closed (no resolved S work order)', () => {

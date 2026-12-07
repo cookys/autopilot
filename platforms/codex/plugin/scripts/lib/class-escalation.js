@@ -74,8 +74,8 @@ function readEscalation(task) {
   const bodyClass = lastMatch(text, INTERFACE.CLASS_DECL_RE, INTERFACE.CLASS_LINE_RE);
   const cls = hubClass || bodyClass;
   const hubOn = Boolean(esc && esc.level === INTERFACE.ESCALATION_LEVEL_ON);
-  // A body `Class:` line escalates unless the hub class contradicts it; a hub class alone (level none) never escalates.
-  const classOn = Boolean(bodyClass && INTERFACE.ESCALATING_CLASSES.includes(bodyClass) && (!hubClass || hubClass === bodyClass));
+  // An escalating body `Class:` line is sufficient on its own (spec: hub level OR body line); a hub class alone (level none) never escalates.
+  const classOn = Boolean(bodyClass && INTERFACE.ESCALATING_CLASSES.includes(bodyClass));
   const hubMeasured = t[INTERFACE.HUB_MEASURED_FIELD];
   const bodyMeasured = lastMatch(text, INTERFACE.MEASURED_DECL_RE, INTERFACE.MEASURED_LINE_RE);
   const escalated = hubOn || classOn;

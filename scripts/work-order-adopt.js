@@ -263,7 +263,8 @@ function adoptWorkOrder(argv = process.argv.slice(2)) {
   // a prefetched --wo-size would skip applyClassEscalation.
   const esc = classEscalation.readEscalation(shown.task);
   setArgs.push('--fleet-task', taskId, '--size', esc.escalated ? classEscalation.effectiveSize(tag.size, esc) : tag.size);
-  // --wo-escalation none: this hub read verified the ticket is not escalated, so session-mode need not re-read it.
+  // --wo-escalation none: this hub read verified the ticket is not escalated; session-mode still re-reads and only
+  // falls back to this hint when the hub is unreadable.
   if (!esc.escalated) setArgs.push('--wo-size', tag.size, '--wo-escalation', 'none');
   if (parsedPlan) {
     const woPlanArg = typeof parsedPlan === 'string' ? parsedPlan : `${parsedPlan.path}@${parsedPlan.sha}`;

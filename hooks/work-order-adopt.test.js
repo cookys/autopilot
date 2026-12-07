@@ -161,7 +161,7 @@ test('negative control: opt-in off does nothing and spawns zero fleet calls', ()
   }
 });
 
-test('mcp__fleet__task_progress: new id runs fleet task show once; same id with stage skips; same id without stage retries', () => {
+test('mcp__fleet__task_progress: new id adopts once (adopt + class re-read show); same id with stage skips; same id without stage retries', () => {
   const sbx = makeHookSandbox();
   try {
     sbx.setTasks({
@@ -194,7 +194,8 @@ test('mcp__fleet__task_progress: new id runs fleet task show once; same id with 
     assert.equal(m1.wo_size, 'M');
     assert.equal(m1.stage, 'plan');
     const showCalls1 = sbx.readFleetCalls().filter((c) => c[0] === 'task' && c[1] === 'show');
-    assert.equal(showCalls1.length, 1, 'adopt must query fleet task show strictly once');
+    // adopt reads once; session-mode re-reads once for class facts (a caller hint cannot vouch for non-escalation).
+    assert.equal(showCalls1.length, 2, 'adopt + session-mode class re-read: fleet task show exactly twice');
 
     // Second progress with the SAME task id AND non-empty stage -> NO adopt call at all
     sbx.clearFleetLog();
@@ -249,7 +250,7 @@ test('mcp__fleet__task_progress: new id runs fleet task show once; same id with 
     const mRetried = sbx.readMarker('sid-killed');
     assert.equal(mRetried.stage, 'implement', 'killed earlier run without stage must retry and set entry stage');
     const retryShowCalls = sbx.readFleetCalls().filter((c) => c[0] === 'task' && c[1] === 'show');
-    assert.equal(retryShowCalls.length, 1, 'retry must invoke fleet task show once');
+    assert.equal(retryShowCalls.length, 2, 'retry: adopt + session-mode class re-read');
   } finally {
     sbx.cleanup();
   }

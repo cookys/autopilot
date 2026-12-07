@@ -242,3 +242,12 @@ test('NEGATIVE CONTROL: a plain ticket prefetched by adopt (--wo-escalation none
     assert.notEqual(m.wo_state, 'unresolved');
   } finally { fs.rmSync(sbx.root, { recursive: true, force: true }); }
 });
+
+test('NEGATIVE CONTROL: --wo-escalation none cannot bypass escalation while the hub is readable', () => {
+  const sbx = sandbox(Object.assign({}, HUB, { measured: undefined }));
+  try {
+    const r = spawnSync(process.execPath, [SESSION_MODE, 'set', '--fleet-task', ID, '--size', 'S', '--wo-size', 'S', '--wo-escalation', 'none', '--session-id', 'sid-lie'], { cwd: sbx.repo, env: sbx.env, encoding: 'utf8', timeout: 30000 });
+    assert.notEqual(r.status, 0, 'escalated ticket must still be refused at --size S');
+    assert.match(r.stderr, /requires at least L/);
+  } finally { fs.rmSync(sbx.root, { recursive: true, force: true }); }
+});

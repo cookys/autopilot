@@ -1341,12 +1341,12 @@ function resolveWorkOrderForSet(args, taskId, repoRoot) {
   if (!taskId) return null;
   if (Object.prototype.hasOwnProperty.call(args, 'wo-size')) {
     const res = resolvePrefetchedWorkOrder(taskId, args['wo-size'], args['wo-plan'], repoRoot);
-    // The producer (work-order-adopt) already read the hub and vouches the ticket is not escalated: no second read.
-    if (args['wo-escalation'] === 'none') return res;
-    // Otherwise read the hub class facts so an escalated ticket cannot bypass the L floor / baseline gate;
-    // unverifiable escalation fails closed (same handling as a failed work-order fetch).
+    // Always re-read the hub class facts so an escalated ticket cannot bypass the L floor / baseline gate.
     const t = fetchTaskData(taskId);
-    return t.ok ? applyClassEscalation(res, t.data) : { ok: false, reason: `class facts unverifiable: ${t.reason}` };
+    if (t.ok) return applyClassEscalation(res, t.data);
+    // Hub unreadable: only adopt's own verified-not-escalated hint keeps the prefetched order; anything else fails closed.
+    if (args['wo-escalation'] === 'none') return res;
+    return { ok: false, reason: `class facts unverifiable: ${t.reason}` };
   }
   return fetchAndResolveWorkOrder(taskId, repoRoot);
 }

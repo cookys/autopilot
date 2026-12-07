@@ -1649,8 +1649,51 @@ function validateModeA(flags, opts = {}) {
       process.exit(1);
     }
 
+    // Generation-cap repair recheck (hetero-review-loop.js recheck): when the last generation is at or past
+    // generation 2 and both the receipt and the re-derived state say FIX-THEN-SHIP, a passed recheck artifact
+    // of that generation, re-checked here field by field, stands in for SHIP-AS-IS. Its seat must be outside
+    // the implementer's families and its repaired head must be on the branch; a tip past the reviewed head still
+    // needs the post-head ledger below.
+    let recheckAdopted = false;
+    if (receipt.verdict === 'FIX-THEN-SHIP' && derivedState.verdict === 'FIX-THEN-SHIP') {
+      const lastE = chain[chain.length - 1];
+      const lastGenN = lastE && lastE.generation;
+      const rcPath = path.join(reviewPhaseDir, `recheck-g${lastGenN}.json`);
+      if (Number.isInteger(lastGenN) && lastGenN >= 2 && fs.existsSync(rcPath)) {
+        const rbad = (msg) => { console.error(`Repair recheck ${rcPath} not adoptable: ${msg}`); process.exit(1); };
+        let rc;
+        try { rc = JSON.parse(fs.readFileSync(rcPath, 'utf8')); } catch (err) {
+          if (err instanceof ExitSignal) throw err;
+          rbad(`unreadable (${err.message})`);
+        }
+        const r = rc && rc.recheck;
+        if (!rc || rc.artifact_type !== 'code_review_recheck') rbad(`artifact_type is ${JSON.stringify(rc && rc.artifact_type)}`);
+        if (rc.phase !== phase) rbad(`phase ${JSON.stringify(rc.phase)} != ${JSON.stringify(phase)}`);
+        if (rc.generation !== lastGenN) rbad(`generation ${rc.generation} != last chain generation ${lastGenN}`);
+        if (rc.verdict !== 'SHIP-AS-IS' || rc.policy_reason !== 'generation_cap_repair_recheck_passed') rbad(`verdict/policy_reason ${rc.verdict}/${rc.policy_reason}`);
+        if (!r || r.status !== 'passed') rbad(`recheck.status is ${JSON.stringify(r && r.status)}`);
+        if (rc.reviewed_head !== lastE.head) rbad(`reviewed_head ${rc.reviewed_head} != last generation head ${lastE.head}`);
+        if (!Array.isArray(r.not_fixed_ids) || r.not_fixed_ids.length > 0) rbad('not_fixed_ids is not empty');
+        if (!Array.isArray(r.refutation_failed_ids) || r.refutation_failed_ids.length > 0) rbad('refutation_failed_ids is not empty');
+        const results = new Map((Array.isArray(r.results) ? r.results : []).map((x) => [x && x.id, x && x.status]));
+        for (const f of derivedState.open_findings) {
+          const st = results.get(f.id);
+          if (st !== 'fixed' && st !== 'refutation_holds') rbad(`open finding ${f.id} is ${JSON.stringify(st)} in the recheck, not fixed or refutation_holds`);
+        }
+        const seat = r.seat || {};
+        const seatFam = familyGate.seatFamily({ engine: [seat.model, seat.runner].filter(Boolean).join('@') });
+        const implFams = familyGate.familiesOfImplementer(familyGate.recordedImplementerEngines(chain).join(',')).families;
+        if (seatFam === 'unknown' || implFams.length === 0 || implFams.includes(seatFam)) rbad(`recheck seat family ${seatFam} is not outside the implementer families ${JSON.stringify(implFams)}`);
+        const tipRes = spawnSync('git', ['rev-parse', branch], { cwd: repoRoot, encoding: 'utf8' });
+        const anc = spawnSync('git', ['merge-base', '--is-ancestor', '--end-of-options', String(rc.repaired_head || ''), tipRes.stdout.trim()], { cwd: repoRoot, encoding: 'utf8' });
+        if (tipRes.status !== 0 || typeof rc.repaired_head !== 'string' || anc.status !== 0) rbad(`repaired_head ${rc.repaired_head} is not on ${branch}`);
+        recheckAdopted = true;
+        console.log(`Repair recheck adopted: ${rcPath} (generation ${lastGenN}, seat family ${seatFam})`);
+      }
+    }
+
     // Item 1: Require both recorded and re-derived SHIP-AS-IS
-    if (receipt.verdict !== 'SHIP-AS-IS' || derivedState.verdict !== 'SHIP-AS-IS') {
+    if (!recheckAdopted && (receipt.verdict !== 'SHIP-AS-IS' || derivedState.verdict !== 'SHIP-AS-IS')) {
       console.error(`Receipt verdict is not SHIP-AS-IS or re-derived verdict mismatch (receipt: '${receipt.verdict}', re-derived: '${derivedState.verdict}')`);
       process.exit(1);
     }

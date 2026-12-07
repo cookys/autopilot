@@ -526,12 +526,14 @@ const GATE_COPY = [
   'scripts/lib/repair-recheck.js',
   'scripts/lib/loop-convergence.js',
   'scripts/lib/plan-convergence.js',
+  'scripts/lib/fold-upstream.js', // required by check-phase-review-receipt.js once develop's fold-upstream lands
   'scripts/lib/config-path.js',
   'scripts/lib/managed-paths.json',
   'hooks/stop-aggregator-lib.js',
 ];
 function copyGateTree(root) {
   for (const f of GATE_COPY) {
+    if (!fs.existsSync(path.join(SRC_ROOT, f))) continue;
     const dest = path.join(root, f);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.copyFileSync(path.join(SRC_ROOT, f), dest);

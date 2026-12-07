@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- 反覆補丁根治 dev-flow 端（Fleet 01M97R217TB22D5HGXN07MRM5W，計畫 pm 9020ce94 §3/§5/§6/§7）：升級單（hub `escalation.level=class_ticket` 或 `Class: recurring-patch`）size 一律至少 L；開工前查 `measured`／`Measured:` 基線（`stage-advance.js` 擋 `BASELINE_REQUIRED`）；trio code loop 至少一席非 Google；每階段至多 2 輪；小類只派一席異質引擎、lead 簽；`close-dangling-guard` 結單時檢查 class。新增 `scripts/class-escalation.js` 與 `scripts/lib/class-escalation.js`（hub 欄位名只在 `INTERFACE`，與 fleet 暫定、未定案）。
+  prose-justification: 操作員要求被升級的單走 L 路徑；dev-flow 加 6 行規則（profiles 重釘 canonical rules 619 → 625、topology +6、guided 不變、`obsolete: 0` 保留）。
 - context-land-gate：handoff 模型段寫好（landed）後，可依 `context_budget.auto_restart`（預設 false，env `AUTOPILOT_AUTO_RESTART`）向 courier 要求 `fleet seat restart --mode fresh --source hook`（不帶 --wait、10 分鐘冷卻、`auto_restart_exclude` 排除、giveUp 路徑不呼叫；Fleet 01M97DSFKPQ7W0YRQ3JW7QJXF3）。
 - accept-dev-channel-prompt.sh 改走 courier 白名單動作 `devchannels.confirm`（Fleet 01M95WW0W7NN2TV25HKZNHJNQQ，no version bump）：不再用 tmux send-keys；先查畫面指紋，不符不按（exit 1，stderr 一行加 stdout `result=` 一行）；動作不可用 exit 4、不退回 send-keys；新增必填 `--seat`（拿掉 `--pane`）與 `--dry-run`，capture 用 `fleet seat screen`、按鍵用 `fleet seat action <seat> devchannels.confirm`；caller_not_allowed 回 exit 4；`lane-switch.js` 同步。
 - 成本帳本預設移出 Claude 設定目錄（Fleet 01M8XZ2F9PEHZ6K0VE7H40FK2M）：`hooks/cost-tracker.js` 改寫 `<XDG_STATE_HOME 或 ~/.local/state>/autopilot/costs/<profile>.jsonl`（`default`，或 `p-` + 設定目錄 sha256 前 12 碼；目錄 0700；`AUTOPILOT_COSTS_FILE` 仍優先）。舊的 `<設定目錄>/metrics/costs.jsonl` 不再寫入，但已登記在 `cost-ledgers.list` 的會由 cost-tracker、cost-digest、brain-tier-report、brain-spend、runs-watch、lane-switch-confirm 一併讀取（新增 `costsFilesOf`）。

@@ -541,12 +541,30 @@ OUT="$(run_manifest panel 2 "$PANEL_MANIFEST" "$GEN2_SEQUENCE" "$DISPOSITION")";
 assert_exit_code "$EXIT" "0" "accepted blocker authorizes generation 2"
 assert_eq "$(json_field "$OUT" generation)" "2" "repair review is generation 2"
 assert_eq "$(json_field "$OUT" terminal)" "true" "generation 2 is terminal"
-assert_eq "$(json_field "$OUT" verdict)" "READY" "clean generation 2 is READY"
+# v2: the generation-1 blocker is a prior blocker; with no prior-check answer the loop hands off instead of freezing READY
+# (READY after a fixed prior check is covered by plan-loop-convergence.test.sh).
+assert_eq "$(json_field "$OUT" verdict)" "CONDITIONAL" "clean generation 2 without a prior-check answer is a CONDITIONAL handoff"
 assert_artifact_schema "$OUT" "generation-2 artifact matches schema"
+# gen-2 review #2: with no --prior-checks-file, generation 2 runs the bounded recheck on a cross-family seat and records
+# the answering seat and its raw answer as evidence; an unusable file is a structured stderr line, never a stack trace.
+RC_MANIFEST="$TEST_TMP/panel-rc-manifest.json"
+copy_manifest prs-fixture-plan-rc "$RC_MANIFEST"
+OUT="$(run_manifest panelrc 1 "$RC_MANIFEST" "$PANEL_SEQUENCE")"; EXIT=$?
+RC_FP="$(json_field "$OUT" findings.0.fingerprint)"
+RC_DISP="$TEST_TMP/disposition-rc.json"
+sed -e "s/prs-fixture-plan/prs-fixture-plan-rc/" -e "s/$FINGERPRINT/$RC_FP/" "$DISPOSITION" >"$RC_DISP"
+RC_ANSWER="$TEST_TMP/recheck-answer.json"
+printf '{"results":[{"id":"%s","status":"not_fixed","reason":"the section is unchanged"}]}\n' "$RC_FP" >"$RC_ANSWER"
+RC_SEQ="$(sequence "recheck_architect=$RC_ANSWER" "recheck_operations=$RC_ANSWER" "recheck_skeptic=$RC_ANSWER" "recheck_product=$RC_ANSWER" \
+  "architect=$READY" "operations=$READY" "skeptic=$READY" "product=$READY")"
+OUT="$(run_manifest_options panelrc 2 "$RC_MANIFEST" "$RC_SEQ" --disposition-file "$RC_DISP" --prior-checks-file "$TEST_TMP/missing-prior-checks.json" 2>"$TEST_TMP/rc.err")"; EXIT=$?
+assert_eq "$(json_field "$OUT" convergence.prior_check_evidence.seat.seat_id | cut -c1-8)" "recheck_" "gen2#2 a bad prior-checks file falls back to the bounded recheck, which answers with evidence"
+assert_contains "$(cat "$TEST_TMP/rc.err")" "prior_checks" "gen2#2 the unusable file is a structured stderr line"
+case "$(cat "$TEST_TMP/rc.err")" in *"at "*".js:"*) fail "gen2#2 a bad file must not print a stack trace" ;; *) : ;; esac
 OUT="$(run_manifest panel 2 "$PANEL_MANIFEST" "$GEN2_SEQUENCE" "$DISPOSITION" 2>&1)"; EXIT=$?
 assert_exit_code "$EXIT" "3" "terminal logical plan cannot reacquire"
 assert_contains "$OUT" "already terminal" "terminal cap is durable"
-assert_contains "$OUT" "ticket_session_already_terminal: prs-fixture-plan READY" \
+assert_contains "$OUT" "ticket_session_already_terminal: prs-fixture-plan CONDITIONAL" \
   "terminal reuse names the condition, logical id and old verdict (BL-0102)"
 assert_contains "$OUT" "0 seat calls" "terminal reuse states that no seat was called (BL-0102)"
 
@@ -1204,18 +1222,19 @@ assert_exit_code "$EXIT" "0" "raw generation-2 blocker is terminal conditional"
 assert_eq "$(json_field "$OUT" verdict)" "CONDITIONAL" \
   "generation-2 reviewer cannot self-authorize STOP"
 assert_eq "$(json_field "$OUT" terminal)" "true" "generation 2 remains the hard terminal cap"
-assert_eq "$(json_field "$OUT" policy_reason)" "generation_cap_requires_depth_0_adjudication" \
-  "generation-2 candidate is handed to depth-0"
+assert_eq "$(json_field "$OUT" policy_reason)" "prior_checks_unanswered" \
+  "generation-2 candidate is handed to depth-0 under its v2 handoff reason"
 assert_eq "$(json_field "$OUT" next_generation)" "null" "generation 3 is never scheduled"
 assert_neq "$(json_field "$OUT" growth_ratio.numerator)" \
   "$(json_field "$OUT" growth_ratio.denominator)" \
   "non-integral plan growth is represented as a lossless rational"
 assert_artifact_schema "$OUT" "generation-2 candidate artifact matches schema"
 
-OUT="$(run_manifest_options impossible-generation 3 "$GEN2_AUTH_MANIFEST" "$NO_REDISPATCH" 2>&1)"
+# v2 hard cap is 5 (v1 was 2): generation 6 is rejected before any dispatch.
+OUT="$(run_manifest_options impossible-generation 6 "$GEN2_AUTH_MANIFEST" "$NO_REDISPATCH" 2>&1)"
 EXIT=$?
-assert_exit_code "$EXIT" "3" "generation 3 is rejected before dispatch"
-assert_contains "$OUT" "generation exceeds hard cap 2" "generation-3 rejection is explicit"
+assert_exit_code "$EXIT" "3" "generation 6 is rejected before dispatch"
+assert_contains "$OUT" "generation exceeds hard cap 5" "generation-6 rejection is explicit"
 
 # partial-depth0-disposition: every blocker candidate needs a disposition.
 # Mixed accepted + undispositioned must not authorize generation 2.
@@ -1312,16 +1331,17 @@ OUT="$(run_manifest reject-all-run 1 "$REJECT_RUN_MANIFEST" \
 assert_exit_code "$EXIT" "0" "complete all-rejected disposition executes"
 assert_eq "$(json_field "$OUT" verdict)" "CONDITIONAL" \
   "all-rejected complete disposition is conditional"
-assert_eq "$(json_field "$OUT" terminal)" "true" \
-  "all-rejected complete disposition is terminal"
+# v2: a rejection is unverified until a cross-family seat re-checks it, so generation 1 stays open for generation 2.
+assert_eq "$(json_field "$OUT" terminal)" "false" \
+  "all-rejected complete disposition stays open for the rejection recheck (v2)"
 assert_neq "$(json_field "$OUT" policy_reason)" "depth_0_adjudication_required" \
   "fully dispositioned zero-accept does not request further adjudication"
-assert_eq "$(json_field "$OUT" repair_authorized)" "false" \
-  "all-rejected disposition cannot authorize generation 2"
+assert_eq "$(json_field "$OUT" repair_authorized)" "true" \
+  "all-rejected disposition authorizes generation 2 only to verify the rejections (v2)"
 assert_eq "$(json_field "$OUT" accepted_blocker_count)" "0" \
   "all-rejected leaves zero accepted blockers"
-assert_eq "$(json_field "$OUT" next_generation)" "null" \
-  "all-rejected does not schedule generation 2"
+assert_eq "$(json_field "$OUT" next_generation)" "2" \
+  "all-rejected schedules generation 2 for the rejection recheck (v2)"
 assert_artifact_schema "$OUT" "all-rejected disposition artifact matches schema"
 
 # all-rejected-ready-leak: READY seat verdicts alongside blocker findings must not
@@ -1364,16 +1384,17 @@ OUT="$(run_manifest ready-leak-run 1 "$READY_LEAK_RUN_MANIFEST" \
 assert_exit_code "$EXIT" "0" "all-rejected ready-with-blocker disposition executes"
 assert_eq "$(json_field "$OUT" verdict)" "CONDITIONAL" \
   "rejected blocker candidates never leak READY despite READY seat verdicts"
-assert_eq "$(json_field "$OUT" terminal)" "true" \
-  "zero-accept after blocker candidates is terminal"
+# v2: a rejection is unverified until a cross-family seat re-checks it, so generation 1 stays open for generation 2.
+assert_eq "$(json_field "$OUT" terminal)" "false" \
+  "zero-accept after blocker candidates stays open for the rejection recheck (v2)"
 assert_neq "$(json_field "$OUT" policy_reason)" "depth_0_adjudication_required" \
   "complete zero-accept does not re-open depth-0 adjudication"
-assert_eq "$(json_field "$OUT" repair_authorized)" "false" \
-  "zero-accept after blockers cannot authorize generation 2"
+assert_eq "$(json_field "$OUT" repair_authorized)" "true" \
+  "zero-accept after blockers authorizes generation 2 only to verify the rejections (v2)"
 assert_eq "$(json_field "$OUT" accepted_blocker_count)" "0" \
   "ready-leak rejection leaves zero accepted blockers"
-assert_eq "$(json_field "$OUT" next_generation)" "null" \
-  "ready-leak rejection does not schedule generation 2"
+assert_eq "$(json_field "$OUT" next_generation)" "2" \
+  "ready-leak rejection schedules generation 2 for the rejection recheck (v2)"
 assert_artifact_schema "$OUT" "ready-leak disposition artifact matches schema"
 
 # all-rejected-gen2-coverage: exercise the real post-generation-1 authorization
@@ -1423,8 +1444,8 @@ assert_eq "$(json_field "$OUT" verdict)" "CONDITIONAL" \
   "post-gen1 complete zero-accept terminates conditional"
 assert_eq "$(json_field "$OUT" terminal)" "true" \
   "post-gen1 complete zero-accept is terminal"
-assert_eq "$(json_field "$OUT" policy_reason)" "no_accepted_blocker_authorizes_generation_2" \
-  "post-gen1 zero-accept uses the generation-2 authorization gate"
+assert_eq "$(json_field "$OUT" policy_reason)" "prior_checks_unanswered" \
+  "post-gen1 zero-accept with unverified rejections hands off under its v2 reason"
 assert_neq "$(json_field "$OUT" policy_reason)" "depth_0_adjudication_required" \
   "complete rejections do not re-open depth-0 adjudication at generation 2"
 assert_eq "$(json_field "$OUT" repair_authorized)" "false" \
@@ -1433,8 +1454,8 @@ assert_eq "$(json_field "$OUT" accepted_blocker_count)" "0" \
   "generation-2 zero-accept gate leaves zero accepted blockers"
 assert_eq "$(json_field "$OUT" next_generation)" "null" \
   "generation-2 zero-accept does not schedule another generation"
-assert_eq "$(json_length "$OUT" attempts)" "0" \
-  "generation-2 zero-accept does not dispatch reviewer attempts"
+assert_eq "$(json_length "$OUT" attempts)" "4" \
+  "generation 2 dispatches the panel to verify the rejections (v2)"
 assert_artifact_schema "$OUT" "generation-2 zero-accept gate artifact matches schema"
 
 # ── verdict-bytes preservation (v2.34.33): unratified salvage carry + aggregation

@@ -78,6 +78,7 @@ function normalizeAndDedupeFindings(seatReviews, rubricIds) {
         class: typeof raw.class === 'string' ? raw.class : null,
         severity: raw.severity,
         affected_surface: raw.affected_surface,
+        ...(typeof raw.section_anchor === 'string' && raw.section_anchor ? { section_anchor: raw.section_anchor } : {}),
         claim: raw.claim,
         evidence: raw.evidence,
         evidence_reference: raw.evidence_reference,
@@ -201,8 +202,8 @@ function unresolvedCandidateFingerprints(findings) {
  * note. Failure it prevents: a cap-generation finding with no way to happen costing the PM an
  * adjudication. Generation 1 never calls this. Provenance records why.
  */
-function demoteNoReachableScenario(findings, generation) {
-  if (generation !== 2) return findings;
+function demoteNoReachableScenario(findings, generation, policyVersion = 1) {
+  if (policyVersion === 2 ? generation < 2 : generation !== 2) return findings;
   for (const finding of findings) {
     if (!finding.candidate_blocker) continue;
     if (typeof finding.failure_scenario === 'string' && finding.failure_scenario.trim() !== '') continue;

@@ -20,7 +20,7 @@ Both loops stop at generation 2 and count only NEW blockers, so a failed repair 
 
 ```yaml
 scope:
-  - { id: loop-convergence, repo: autopilot, paths: [scripts/lib/loop-convergence.js, scripts/lib/repair-recheck.js, scripts/lib/plan-review-findings.js, scripts/dispatch-plan-review.js, scripts/hetero-review-loop.js, scripts/check-phase-review-receipt.js, scripts/m6-receipt.sh, scripts/lib/new-mechanism-gate.js] }
+  - { id: loop-convergence, repo: autopilot, paths: [scripts/lib/loop-convergence.js, scripts/lib/repair-recheck.js, scripts/lib/plan-review-findings.js, scripts/dispatch-plan-review.js, scripts/hetero-review-loop.js, scripts/check-phase-review-receipt.js, scripts/m6-receipt.sh, scripts/lib/new-mechanism-gate.js, scripts/lib/plan-convergence.js, scripts/CLAUDE.md] }
 ```
 
 ## Touch list

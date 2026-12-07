@@ -235,7 +235,10 @@ assert_contains "$OUT2" "generation_2_demotion" "(e) the demotion is recorded in
 assert_eq "$(json_field "$OUT2" accepted_blocker_count)" "0" "(e) no blocker left to adjudicate"
 OUT3="$(plan_run demo-scenario 2 "$BLOCKER_SCENARIO")"
 assert_eq "$(json_field "$OUT3" findings.0.candidate_blocker)" "true" "(e) gen 2 with a reachable scenario stays a blocker"
-assert_eq "$(json_field "$OUT3" policy_reason)" "generation_cap_requires_depth_0_adjudication" "(e) it still goes to the PM"
+# v2 (cap 5): generation 2 is not the cap; an unanswered prior check hands the blocker to the PM under its derived reason.
+assert_eq "$(json_field "$OUT3" policy_reason)" "prior_checks_unanswered" "(e) it still goes to the PM (v2 handoff reason)"
+assert_eq "$(json_field "$OUT3" verdict)" "CONDITIONAL" "(e) the handoff is a CONDITIONAL, never a self-authorized STOP"
+assert_eq "$(json_field "$OUT3" terminal)" "true" "(e) the handoff is terminal"
 node "$SCHEMA_CHECK" --schema "$ARTIFACT_SCHEMA" --document <(printf '%s' "$OUT2") >"$WORK/e.schema" 2>&1
 assert_exit_code "$?" "0" "(e) demoted artifact matches the schema: $(cat "$WORK/e.schema")"
 # (f) the normal path carries usage/duration too

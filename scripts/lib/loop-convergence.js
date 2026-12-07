@@ -7,7 +7,7 @@ const crypto = require('crypto');
 
 const POLICY_VERSION = 2;
 const CAP = 5;
-const HANDOFF_REASONS = ['refutation_fails', 'prior_checks_unanswered', 'plan_growth_hard_stop'];
+const HANDOFF_REASONS = ['refutation_fails', 'prior_checks_unanswered', 'plan_growth_hard_stop', 'caller_generation_cap'];
 const OUTCOMES = ['converged', 'continue', 'diverging', 'cap'];
 
 const ACCEPTED_STATUSES = new Set(['fixed', 'not_fixed']);
@@ -174,7 +174,28 @@ function classifyFindings({ generation, findings, priorBlockers, locusChanged })
   });
 }
 
+const BLOCKER_KINDS = new Set(['accepted', 'refuted']);
+
+function assertBlockerKinds(priorBlockers) {
+  for (const blocker of priorBlockers || []) {
+    if (!BLOCKER_KINDS.has(blocker.kind)) {
+      throw new RangeError(`blocker ${blocker.id} has unknown kind ${JSON.stringify(blocker.kind)}; expected accepted or refuted`);
+    }
+  }
+}
+
+// Callers build reRaisedIds from this: only a blocking re_raised finding contests its prior blocker
+// (a non-blocking note at the locus must not reopen a fixed blocker).
+function reRaisedIdsOf(classified) {
+  const ids = new Set();
+  for (const finding of classified || []) {
+    if (finding.class === 're_raised' && finding.severity === 'blocking' && finding.joins !== undefined) ids.add(finding.joins);
+  }
+  return [...ids];
+}
+
 function evaluatePriorChecks({ priorBlockers, results, digestUnchanged, reRaisedIds = [] }) {
+  assertBlockerKinds(priorBlockers);
   const contested = new Set(reRaisedIds);
   if (results == null) {
     return {
@@ -188,9 +209,6 @@ function evaluatePriorChecks({ priorBlockers, results, digestUnchanged, reRaised
     if (!byId.has(blocker.id)) return { id: blocker.id, status: 'open' };
     const allowed = blocker.kind === 'accepted' ? ACCEPTED_STATUSES : REFUTED_STATUSES;
     const status = byId.get(blocker.id);
-    if (blocker.kind !== 'accepted' && blocker.kind !== 'refuted') {
-      throw new TypeError(`blocker ${blocker.id} kind ${blocker.kind} has no status pair`);
-    }
     if (!allowed.has(status)) {
       throw new TypeError(`status ${status} is not valid for ${blocker.kind} blocker ${blocker.id}`);
     }
@@ -227,7 +245,7 @@ function computeOpen({ updated, priorBlockers, classified, newRejectedIds }) {
   return { items, count: items.length };
 }
 
-function computeOutcome({ generation, openHistory, handoffReason = null }) {
+function computeOutcome({ generation, openHistory, handoffReason = null, pendingCount = 0 }) {
   if (!Number.isInteger(generation) || generation < 1 || generation > CAP) {
     throw new RangeError(`generation ${generation} is outside 1..${CAP}`);
   }
@@ -238,13 +256,124 @@ function computeOutcome({ generation, openHistory, handoffReason = null }) {
     throw new RangeError(`openHistory must cover generations 1..${generation}`);
   }
   const openG = openHistory[generation - 1];
-  if (openG === 0 && !handoffReason) return 'converged';
-  if (handoffReason || (generation >= CAP && openG > 0)) return 'cap';
-  if (generation >= 3 && openG >= openHistory[generation - 2]) return 'diverging';
+  // pendingCount: candidates depth-0 has not ruled on yet; they are not open blockers but never converge the loop.
+  if (openG === 0 && pendingCount === 0 && !handoffReason) return 'converged';
+  if (handoffReason || generation >= CAP) return 'cap';
+  if (generation >= 3 && openG > 0 && openG >= openHistory[generation - 2]) return 'diverging';
   return 'continue';
 }
 
+// One generation, derived end to end. The loops call this when they write the receipt block and the
+// checker calls it again on the recorded inputs, so both sides use the same arithmetic.
+function deriveGeneration(input) {
+  const {
+    generation, findings, priorBlockers, changedLocusKeys, priorCheckResults,
+    digestUnchanged, newRejectedIds, openHistoryPrev, handoffReason, pendingIds,
+  } = input;
+  const changed = new Set(changedLocusKeys || []);
+  const classified = classifyFindings({
+    generation, findings, priorBlockers, locusChanged: (key) => changed.has(key),
+  });
+  const checks = evaluatePriorChecks({
+    priorBlockers,
+    results: priorCheckResults == null ? null : priorCheckResults,
+    digestUnchanged: Boolean(digestUnchanged),
+    reRaisedIds: reRaisedIdsOf(classified),
+  });
+  const open = computeOpen({ updated: checks.updated, priorBlockers, classified, newRejectedIds });
+  const openHistory = [...(openHistoryPrev || []), open.count];
+  // D1/D2: unanswered checks after the retry, or a refutation that does not hold, hand the loop to the PM (cap).
+  // plan_growth_hard_stop is an external fact passed in; the other two are derived here so the checker re-derives them.
+  const pending = [...(pendingIds || [])];
+  let effectiveReason = null;
+  if (handoffReason === 'plan_growth_hard_stop') {
+    effectiveReason = handoffReason;
+  } else {
+    if (generation >= 2 && (priorBlockers || []).length > 0) {
+      if (checks.unanswered) effectiveReason = 'prior_checks_unanswered';
+      else if (checks.updated.some((row) => row.status === 'refutation_fails')) effectiveReason = 'refutation_fails';
+    }
+    // caller_generation_cap only turns a would-be `continue` into a handoff; it never masks converged or a derived reason.
+    if (!effectiveReason && handoffReason === 'caller_generation_cap'
+      && computeOutcome({ generation, openHistory, handoffReason: null, pendingCount: pending.length }) === 'continue') {
+      effectiveReason = handoffReason;
+    }
+  }
+  const outcome = computeOutcome({
+    generation, openHistory, handoffReason: effectiveReason, pendingCount: pending.length,
+  });
+  return {
+    classified, updated: checks.updated, unanswered: checks.unanswered, open, open_history: openHistory, outcome,
+    handoff_reason: effectiveReason, pending_ids: pending,
+  };
+}
+
+// plan_growth_hard_stop and caller_generation_cap are caller-attested; the checker tests the recorded facts against the
+// hard limits instead of trusting the reason. growth: ratio strictly above its stop ratio, which can only be lowered below
+// the 1.5 hard ceiling; cap: a ceiling under the hard CAP that this generation has reached. Returns an error text or null.
+const GROWTH_CEILING = 1.5;
+function handoffThresholdError(block) {
+  const reason = block.handoff_reason;
+  if (reason !== 'plan_growth_hard_stop' && reason !== 'caller_generation_cap') return null;
+  const t = block.handoff_threshold;
+  if (!t || typeof t !== 'object') return `${reason} needs a recorded handoff_threshold`;
+  if (reason === 'caller_generation_cap') {
+    if (!Number.isInteger(t.max_generations) || t.max_generations < 1 || t.max_generations >= CAP) {
+      return `caller_generation_cap needs max_generations in 1..${CAP - 1}, recorded ${t.max_generations}`;
+    }
+    return block.generation >= t.max_generations ? null : `generation ${block.generation} has not reached max_generations ${t.max_generations}`;
+  }
+  const g = t.growth_ratio;
+  const stop = t.growth_stop_ratio;
+  if (!g || !Number.isSafeInteger(g.numerator) || !Number.isSafeInteger(g.denominator) || g.numerator <= 0 || g.denominator <= 0) {
+    return 'plan_growth_hard_stop needs an integer growth_ratio';
+  }
+  if (typeof stop !== 'number' || !(stop > 1) || stop > GROWTH_CEILING) {
+    return `plan_growth_hard_stop needs growth_stop_ratio in (1, ${GROWTH_CEILING}], recorded ${stop}`;
+  }
+  return g.numerator / g.denominator > stop ? null : `growth ${g.numerator}/${g.denominator} does not exceed the stop ratio ${stop}`;
+}
+
+// Checker side: recompute a recorded convergence block and list every field that disagrees.
+function verifyConvergenceBlock(block) {
+  const mismatches = [];
+  let derived;
+  try {
+    derived = deriveGeneration({
+      generation: block.generation,
+      findings: (block.findings || []).map((f) => ({ ...f })),
+      priorBlockers: block.prior_blockers,
+      changedLocusKeys: block.changed_loci,
+      priorCheckResults: block.prior_checks == null ? null : block.prior_checks,
+      digestUnchanged: block.digest_unchanged,
+      newRejectedIds: block.new_rejected_ids,
+      openHistoryPrev: (block.open_history || []).slice(0, Math.max(0, (block.generation || 1) - 1)),
+      handoffReason: ['plan_growth_hard_stop', 'caller_generation_cap'].includes(block.handoff_reason) ? block.handoff_reason : null,
+      pendingIds: block.pending_ids,
+    });
+  } catch (error) {
+    return { ok: false, mismatches: [`recompute_failed: ${error.message}`], derived: null };
+  }
+  const thresholdError = handoffThresholdError(block);
+  if (thresholdError) mismatches.push(`handoff_threshold: ${thresholdError}`);
+  const recorded = new Map((block.findings || []).map((f) => [f.id, f.class]));
+  for (const row of derived.classified) {
+    if (recorded.get(row.id) !== row.class) mismatches.push(`class of ${row.id}: recorded ${recorded.get(row.id)}, derived ${row.class}`);
+  }
+  const key = (items) => JSON.stringify((items || []).map((i) => [i.id, i.kind, i.reason]).sort());
+  if (!block.open || key(block.open.items) !== key(derived.open.items)) mismatches.push('open items differ from the recomputed set');
+  if (!block.open || block.open.count !== derived.open.count) mismatches.push(`open count: recorded ${block.open && block.open.count}, derived ${derived.open.count}`);
+  if (JSON.stringify(block.open_history) !== JSON.stringify(derived.open_history)) mismatches.push('open_history differs from the recomputed history');
+  if ((block.handoff_reason || null) !== derived.handoff_reason) mismatches.push(`handoff_reason: recorded ${block.handoff_reason || null}, derived ${derived.handoff_reason}`);
+  if (block.outcome !== derived.outcome) mismatches.push(`outcome: recorded ${block.outcome}, derived ${derived.outcome}`);
+  return { ok: mismatches.length === 0, mismatches, derived };
+}
+
 module.exports = {
+  BLOCKER_KINDS,
+  reRaisedIdsOf,
+  deriveGeneration,
+  verifyConvergenceBlock,
   POLICY_VERSION,
   CAP,
   HANDOFF_REASONS,

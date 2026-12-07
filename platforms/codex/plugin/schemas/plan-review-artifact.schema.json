@@ -72,6 +72,8 @@
     },
     "terminal": { "type": "boolean" },
     "policy_reason": { "type": "string", "minLength": 1, "maxLength": 512 },
+    "policy_version": { "type": "integer", "enum": [2] },
+    "convergence": { "type": "object" },
     "attempts": {
       "type": "array",
       "maxItems": 8,

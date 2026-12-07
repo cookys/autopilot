@@ -219,3 +219,23 @@ test('session-mode: the final Plan: body line wins even when empty', () => {
     assert.equal(sbx.marker('sid-plan').wo_plan, null, 'empty final Plan: line = no plan');
   } finally { fs.rmSync(sbx.root, { recursive: true, force: true }); }
 });
+
+test('NEGATIVE CONTROL: hub class recurring-patch, level none, body Class: recurring-patch IS escalated; a contradicting hub class still wins', () => {
+  const e = lib.readEscalation({ title: '[S] x', class: 'recurring-patch', escalation: { level: 'none' }, body: 'Class: recurring-patch' });
+  assert.equal(e.escalated, true, 'explicit body marker agreeing with the hub class must escalate');
+  assert.equal(e.level, 'class_ticket');
+  assert.equal(lib.readEscalation({ class: 'one-off', escalation: { level: 'none' }, body: 'Class: recurring-patch' }).escalated, false);
+});
+
+test('NEGATIVE CONTROL: prefetched --wo-size S with an unreadable hub task fails closed (no resolved S work order)', () => {
+  const sbx = sandbox(HUB);
+  try {
+    fs.writeFileSync(path.join(sbx.root, 'fleet-stub'), `#!${process.execPath}\nprocess.stderr.write('hub ETIMEDOUT\\n');\nprocess.exit(1);\n`, { mode: 0o755 });
+    const r = spawnSync(process.execPath, [SESSION_MODE, 'set', '--fleet-task', ID, '--size', 'S', '--wo-size', 'S', '--session-id', 'sid-down'], { cwd: sbx.repo, env: sbx.env, encoding: 'utf8', timeout: 30000 });
+    assert.equal(r.status, 0, r.stderr);
+    const m = sbx.marker('sid-down');
+    assert.equal(m.wo_state, 'unresolved');
+    assert.equal(m.wo_size, null, 'unverified escalation must not store the prefetched S');
+    assert.match(r.stderr, /class facts unverifiable/);
+  } finally { fs.rmSync(sbx.root, { recursive: true, force: true }); }
+});

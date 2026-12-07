@@ -417,6 +417,37 @@
       "summary": "When true, context-land-gate keeps blocking Stop after T2 with no block cap for seats listed in t2_pct_by_seat (the PM seat by default) until the handoff is written; default false caps Stop blocks at 2."
     },
     {
+      "name": "context_budget.auto_restart",
+      "kind": "config_key",
+      "audience": "user",
+      "type": "boolean",
+      "default": false,
+      "readers": [
+        "scripts/lib/config-path.js",
+        "hooks/lib/seat-auto-restart.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "context_budget.t2_hard_block"
+      ],
+      "summary": "When true, context-land-gate asks the courier for a fresh seat restart once a valid handoff note has landed (10 min cooldown; never when the gate gave up)."
+    },
+    {
+      "name": "context_budget.auto_restart_exclude",
+      "kind": "config_key",
+      "audience": "user",
+      "type": "array",
+      "default": ["llm-playground--claude-2"],
+      "readers": [
+        "scripts/lib/config-path.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "context_budget.auto_restart"
+      ],
+      "summary": "Seat names that never auto-restart."
+    },
+    {
       "name": "accounts.quota_probe_demand",
       "kind": "config_key",
       "audience": "user",
@@ -6890,6 +6921,21 @@
         "context_budget.live_write"
       ],
       "summary": "off, 0 or false stops the live context file write."
+    },
+    {
+      "name": "AUTOPILOT_AUTO_RESTART",
+      "kind": "env",
+      "audience": "user",
+      "group": "context",
+      "default": null,
+      "readers": [
+        "scripts/lib/config-path.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "context_budget.auto_restart"
+      ],
+      "summary": "1 or 0 overrides context_budget.auto_restart."
     },
     {
       "name": "AUTOPILOT_CONTEXT_BUDGET_MODE",

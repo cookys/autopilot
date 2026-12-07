@@ -711,6 +711,7 @@ function validateModeB(flags) {
         if (ruled === 'rejected' && !rejected.has(id) && !pending.has(id)) fail(`rejected candidate ${id} is in neither new_rejected_ids nor pending_ids`);
         if (ruled === 'accepted_blocker' && !pending.has(id)) {
           const row = blockRowById.get(id) || {};
+          if (row.severity !== 'blocking') fail(`accepted candidate ${id} is not marked blocking in the block (severity ${row.severity})`);
           const placed = (row.class === 'new' && openIds.has(id))
             || (row.class === 're_raised' && row.joins !== undefined && openIds.has(row.joins))
             || row.class === 'out_of_scope';

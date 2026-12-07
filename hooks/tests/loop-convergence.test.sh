@@ -287,15 +287,15 @@ assert_contains "$OUT" "neither new_rejected_ids nor pending_ids" "gen2#8 names 
 
 # --- conv-wire g3 F1: a valid v2 artifact whose accepted candidate re-raises a prior blocker (joins) passes Mode B ----------
 reraise_case() {
-  local name="$1"
+  local name="$1" sev="${2:-blocking}"
   build_case "$name" '' diverging
-  timeout 60 node - "$TEST_TMP/$name" "$LC" <<'JS'
-const fs = require('fs'); const [base, lcPath] = process.argv.slice(2); const lc = require(lcPath);
+  timeout 60 node - "$TEST_TMP/$name" "$LC" "$sev" <<'JS'
+const fs = require('fs'); const [base, lcPath, sev] = process.argv.slice(2); const lc = require(lcPath);
 const art = JSON.parse(fs.readFileSync(base + '.artifact.json')); const disp = JSON.parse(fs.readFileSync(base + '.disp.json'));
 const L1 = lc.planLocusKey('R1', 'scope');
 art.findings = [{ fingerprint: 'rr1', candidate_blocker: true, disposition: null, rubric_id: 'R1', affected_surface: 'Scope' }];
 disp.findings = [{ fingerprint: 'rr1', candidate_blocker: true, disposition: 'accepted_blocker', rationale: 'still broken' }];
-const row = { id: 'rr1', locus_key: L1, severity: 'blocking', failure_scenario: 'x', introduced_by_change: false, cites_changed: false, disposition: 'accepted_blocker' };
+const row = { id: 'rr1', locus_key: L1, severity: sev, failure_scenario: 'x', introduced_by_change: false, cites_changed: false, disposition: 'accepted_blocker' };
 const input = { generation: 3, findings: [row], priorBlockers: art.convergence.prior_blockers, changedLocusKeys: [L1],
   priorCheckResults: art.convergence.prior_checks, digestUnchanged: false, newRejectedIds: [], openHistoryPrev: [1, 1], handoffReason: null, pendingIds: [] };
 const d = lc.deriveGeneration(input);
@@ -313,5 +313,15 @@ patch_artifact cw2 'delete a.policy_version; a.verdict="READY";'
 OUT="$(check_case cw2)"; RC=$?
 assert_exit_code "$RC" "1" "conv-wire g3 F2a v2 READY with policy_version deleted and a diverging block is refused ($OUT)"
 assert_contains "$OUT" "not converged" "conv-wire g3 F2a names the non-converged outcome"
+
+# --- conv-wire g3 71427de3: an accepted candidate must be marked blocking in the block; negative control + mutant ---------
+reraise_case cw3 note
+OUT="$(check_case cw3)"; RC=$?
+assert_exit_code "$RC" "1" "conv-wire g3 71427de3 an accepted candidate downgraded to note in the block is refused ($OUT)"
+assert_contains "$OUT" "not marked blocking" "conv-wire g3 71427de3 names the severity mismatch"
+MUT="$TEST_TMP/mut_sev"; mkdir -p "$MUT" && cp -r "$REPO_ROOT/scripts" "$MUT/"
+timeout 30 node -e 'const fs=require("fs");const p=process.argv[1];fs.writeFileSync(p,fs.readFileSync(p,"utf8").split("\n").filter(l=>!l.includes("is not marked blocking")).join("\n"))' "$MUT/scripts/check-phase-review-receipt.js"
+OUT="$(CHK="$MUT/scripts/check-phase-review-receipt.js" check_case cw3)"; RC=$?
+assert_exit_code "$RC" "0" "conv-wire g3 71427de3 mutant without the severity check lets the downgraded block through ($OUT)"
 
 finalize_test

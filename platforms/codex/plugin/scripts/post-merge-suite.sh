@@ -5,7 +5,7 @@
 #   scripts/post-merge-suite.sh --merged <sha> --base <sha> --notify <fleet address> [--out <dir>]
 #
 # In a detached worktree of <merged>, runs
-#   node scripts/affected-suites.js --base <base> --head <merged> --run --jobs <max(2, nproc/4); AUTOPILOT_TEST_JOBS, then AUTOPILOT_POST_MERGE_JOBS override>
+#   node scripts/affected-suites.js --base <base> --head <merged> --run --jobs <max(2, min(8, nproc/4)); AUTOPILOT_TEST_JOBS, then AUTOPILOT_POST_MERGE_JOBS override>
 # (affected-suites runs the entries in that many parallel jobs, each with its own TMPDIR, under nice -n 10 / ionice -c3 here; its output lists stay in selection order)
 # (wrapped in `heavy-run -m 4G --` when heavy-run is on PATH, so an OOM or CPU hog stays in its own scope)
 # (the copy inside that worktree when it exists, otherwise this repo's script with --root).
@@ -49,6 +49,7 @@ short=$(git -C "$ROOT" rev-parse --short "$full_m")
 jobs=$(nproc 2>/dev/null || echo 2)
 jobs=$((jobs / 4))
 if [ "$jobs" -lt 2 ]; then jobs=2; fi
+if [ "$jobs" -gt 8 ]; then jobs=8; fi  # ceiling: full mode shares HOME across jobs, and IO per 15 min is what the courier runaway alarm counts
 if [[ "${AUTOPILOT_TEST_JOBS:-}" =~ ^[1-9][0-9]*$ ]]; then jobs=$AUTOPILOT_TEST_JOBS; fi
 if [[ "${AUTOPILOT_POST_MERGE_JOBS:-}" =~ ^[1-9][0-9]*$ ]]; then jobs=$AUTOPILOT_POST_MERGE_JOBS; fi
 

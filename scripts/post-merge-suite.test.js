@@ -130,7 +130,7 @@ test('wall over 5400s asks the fleet stub for the over-90 line (clock injected)'
 
 // Runs the script (or a patched copy) against a repo whose affected-suites.js stub records its argv;
 // a fake nproc reports 32 CPUs so the default would be 16 without the cap, and a fake heavy-run is optional.
-function runCapProbe({ script = SH, withHeavyRun = false } = {}) {
+function runCapProbe({ script = SH, withHeavyRun = false, cpus = 32 } = {}) {
   const dir = repo({
     'scripts/seed.js': 'v1\n',
     'scripts/affected-suites.js': "require('fs').appendFileSync(process.env.PROBE_LOG, 'affected ' + process.argv.slice(2).join(' ') + '\\n');\n",
@@ -139,7 +139,7 @@ function runCapProbe({ script = SH, withHeavyRun = false } = {}) {
   const probe = path.join(dir, 'probe.log');
   const e = envWithFleet(log);
   const bin = e.PATH.split(':')[0];
-  fs.writeFileSync(path.join(bin, 'nproc'), '#!/bin/sh\necho 32\n');
+  fs.writeFileSync(path.join(bin, 'nproc'), `#!/bin/sh\necho ${cpus}\n`);
   fs.chmodSync(path.join(bin, 'nproc'), 0o755);
   if (withHeavyRun) {
     fs.writeFileSync(path.join(bin, 'heavy-run'), `#!/bin/sh\necho "heavy-run $*" >> ${JSON.stringify(probe)}\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n`);
@@ -170,6 +170,16 @@ test('jobs default to nproc/4 (min 2): 32 CPUs gives 8; heavy-run wraps the run 
   assert.strictEqual(jobsOf(lines), 8);
   assert.match(lines.find((l) => l.startsWith('heavy-run')), /^heavy-run -m 4G -- (nice -n 10 )?(ionice -c3 )?node /);
   assert.ok(lines.findIndex((l) => l.startsWith('heavy-run')) < lines.findIndex((l) => l.startsWith('affected ')));
+});
+
+test('jobs are capped at 8 on big hosts (224 CPUs); negative control: a copy without the ceiling gives 56', () => {
+  assert.strictEqual(jobsOf(runCapProbe({ cpus: 224 }).lines), 8);
+  const patched = path.join(os.tmpdir(), `pms-noceil-${process.pid}.sh`);
+  const orig = fs.readFileSync(SH, 'utf8');
+  const src = orig.replace(/^if \[ "\$jobs" -gt 8 \].*\n/m, '');
+  assert.notStrictEqual(src, orig);
+  fs.writeFileSync(patched, src);
+  try { assert.strictEqual(jobsOf(runCapProbe({ script: patched, cpus: 224 }).lines), 56); } finally { fs.rmSync(patched, { force: true }); }
 });
 
 test('without heavy-run the run proceeds unwrapped and without error', () => {

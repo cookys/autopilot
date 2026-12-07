@@ -8,7 +8,7 @@
 # one deadline. Past it the running process group is killed, the merge counts as red (receipt red, exit 3), post-merge.json
 # still gets written (timed_out:true, not_finished:[paths, base reruns as base:<path>]), gate-time-watch still runs, and
 # the notify address gets one
-#   post-merge TIMEOUT on <short> after <n> min: <k> suite(s) finished, <r> red so far; not finished: <paths>; red: <paths>; rerun or revert ...
+#   post-merge TIMEOUT on <short> after <n> min: <k> suite(s) finished, <r> red so far; not finished: <paths>; red: <paths>; new red: <paths>; rerun or revert ...
 # line, so an unfinished run never lingers on the host for hours. not_finished comes from one bounded (120 s) re-read of
 # the selection. A kill counts as a timeout only on timeout's 124, or a 137 at or past the deadline (an OOM kill earlier is not).
 #
@@ -24,7 +24,7 @@
 #   fleet send <notify> "post-merge NEW red on <short>: <paths>; revert with git revert -m 1 <merged>"
 # Then writes a merge-gate receipt (scripts/gate-receipt.js: green = no new red, red = any new red) as a git note pushed to origin;
 # AUTOPILOT_GATE_RECEIPT=off skips it. If the fleet binary is not on PATH, prints that line and exits 4.
-# Exit: 0 no new red, 1 new red, 2 usage or a run that produced no rc lines, 3 timed out, 4 fleet absent.
+# Exit: 0 no new red, 1 new red, 2 usage or a run that produced no rc lines, 3 timed out, 4 fleet absent, 143/130 stopped by TERM/INT (child group killed, worktrees removed).
 # Contract: this header. Called by the lane right after a merge (CLAUDE.md Process rules).
 
 set -u
@@ -75,6 +75,27 @@ cleanup() {
   rm -rf "$tmp"
 }
 trap cleanup EXIT
+# TERM/INT (kill, TaskStop, Ctrl-C): every long child runs in the background under `wait`, so the trap fires at once. It
+# signals the child's own process group (timeout makes itself a group leader, so killing this shell alone left the
+# suites running for hours), waits up to 5 s, KILLs the group, removes this run's worktrees and exits 143/130.
+child=
+on_signal() {
+  trap - TERM INT
+  if [ -n "$child" ]; then
+    kill -TERM -- "-$child" 2>/dev/null || kill -TERM "$child" 2>/dev/null
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50; do
+      kill -0 "$child" 2>/dev/null || break
+      sleep 0.1
+    done
+    kill -KILL -- "-$child" 2>/dev/null || kill -KILL "$child" 2>/dev/null
+  fi
+  cleanup
+  exit "$1"
+}
+trap 'on_signal 143' TERM
+trap 'on_signal 130' INT
+# Runs "$@" in the background and waits, so a TERM/INT reaches on_signal without waiting for the child to end.
+run_bg() { "$@" & child=$!; wait "$child"; local rc=$?; child=; return "$rc"; }
 
 git -C "$ROOT" worktree add --detach "$wt" "$full_m" >/dev/null || { echo "post-merge-suite: worktree add failed for $full_m" >&2; exit 2; }
 
@@ -96,7 +117,7 @@ if [ -f "$wt/scripts/affected-suites.js" ]; then
 else
   sel=(node "$SCRIPT_ROOT/scripts/affected-suites.js" --root "$wt" --base "$full_b" --head "$full_m")
 fi
-"${hr[@]}" "${sel[@]}" --run --jobs "$jobs" >"$log" 2>"$tmp/run.err"
+run_bg "${hr[@]}" "${sel[@]}" --run --jobs "$jobs" >"$log" 2>"$tmp/run.err"
 st=$?
 cat "$log"
 timed_out=0
@@ -131,7 +152,7 @@ new_red=()
 not_finished=()
 if [ "$run_cut" -eq 1 ]; then
   # The affected run was cut: the selected entries that printed no rc line are not finished (one bounded selection re-read).
-  timeout -k 5 120 "${sel[@]}" --json >"$tmp/sel.json" 2>/dev/null
+  run_bg timeout -k 5 120 "${sel[@]}" --json >"$tmp/sel.json" 2>/dev/null
   while IFS= read -r p; do
     if [ -n "$p" ] && [ -z "${RC[$p]+x}" ]; then not_finished+=("$p"); fi
   done < <(node -e '
@@ -146,11 +167,9 @@ elif [ "${#red[@]}" -gt 0 ]; then
     if [ ! -f "$basewt/$p" ]; then new_red+=("$p"); continue; fi
     rem=$(left)
     if [ "$rem" -le 0 ]; then timed_out=1; not_finished+=("base:$p"); continue; fi
-    (
-      cd "$basewt" || exit 99
-      if [[ "$p" == *.test.js ]]; then exec timeout -k 10 "${rem}s" node --test "$p"; else exec timeout -k 10 "${rem}s" bash "$p"; fi
-    ) >"$tmp/base.out" 2>"$tmp/base.err"
-    brc=$?
+    if [[ "$p" == *.test.js ]]; then rr=(node --test "$p"); else rr=(bash "$p"); fi
+    (cd "$basewt" && exec timeout -k 10 "${rem}s" "${rr[@]}") >"$tmp/base.out" 2>"$tmp/base.err" &
+    child=$!; wait "$child"; brc=$?; child=
     if is_cap "$brc"; then timed_out=1; not_finished+=("base:$p"); continue; fi
     if [ "$brc" -eq 0 ]; then new_red+=("$p"); fi
   done
@@ -195,7 +214,8 @@ JS
 if [ "$timed_out" -eq 1 ]; then
   nf=$(IFS=' '; echo "${not_finished[*]+"${not_finished[*]}"}")
   rs=$(IFS=' '; echo "${red[*]+"${red[*]}"}")
-  line="post-merge TIMEOUT on ${short} after $((max_s / 60)) min: ${#order[@]} suite(s) finished, ${#red[@]} red so far; not finished: ${nf:-(none listed)}; red: ${rs:-none}; rerun or revert with git revert -m 1 ${short}"
+  ns=$(IFS=' '; echo "${new_red[*]+"${new_red[*]}"}")
+  line="post-merge TIMEOUT on ${short} after $((max_s / 60)) min: ${#order[@]} suite(s) finished, ${#red[@]} red so far; not finished: ${nf:-(none listed)}; red: ${rs:-none}; new red: ${ns:-none}; rerun or revert with git revert -m 1 ${short}"
   if ! command -v fleet >/dev/null 2>&1; then printf '%s\n' "$line"; exit 4; fi
   fleet send "$NOTIFY" "$line"
   exit 3

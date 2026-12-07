@@ -320,7 +320,7 @@ test('a run past the cap is killed: exit 3, one TIMEOUT line, red receipt; negat
   assert.strictEqual(cut.r.status, 3, cut.r.stdout + cut.r.stderr);
   assert.ok(cut.secs < 5.5, `capped run took ${cut.secs}s`);
   assert.strictEqual(cut.sent.length, 1);
-  assert.match(cut.sent[0], /^send ns\/courier\/member post-merge TIMEOUT on [0-9a-f]+ after 0 min: 0 suite\(s\) finished, 0 red so far; not finished: hooks\/tests\/hang\.test\.sh; red: none; rerun or revert with git revert -m 1 [0-9a-f]{7,12}$/);
+  assert.match(cut.sent[0], /^send ns\/courier\/member post-merge TIMEOUT on [0-9a-f]+ after 0 min: 0 suite\(s\) finished, 0 red so far; not finished: hooks\/tests\/hang\.test\.sh; red: none; new red: none; rerun or revert with git revert -m 1 [0-9a-f]{7,12}$/);
   assert.strictEqual(cut.rec.result, 'red');
   const wide = run(60);
   assert.strictEqual(wide.r.status, 0, wide.r.stdout + wide.r.stderr);
@@ -391,7 +391,7 @@ function assertStuckCut(s) {
   assert.ok(s.secs < 60, `took ${s.secs}s`);
   assert.strictEqual(s.left, '', 'the stuck suite process is gone');
   assert.strictEqual(s.sent.length, 1);
-  assert.match(s.sent[0], /^send ns\/courier\/member post-merge TIMEOUT on [0-9a-f]+ after 0 min: 1 suite\(s\) finished, 0 red so far; not finished: hooks\/tests\/stuck\.test\.sh; red: none; rerun or revert with git revert -m 1 [0-9a-f]{7,12}$/);
+  assert.match(s.sent[0], /^send ns\/courier\/member post-merge TIMEOUT on [0-9a-f]+ after 0 min: 1 suite\(s\) finished, 0 red so far; not finished: hooks\/tests\/stuck\.test\.sh; red: none; new red: none; rerun or revert with git revert -m 1 [0-9a-f]{7,12}$/);
   assert.strictEqual(s.doc.timed_out, true);
   assert.deepStrictEqual(s.doc.not_finished, ['hooks/tests/stuck.test.sh']);
   assert.strictEqual(s.rec.result, 'red');
@@ -422,7 +422,9 @@ test('negative control: a copy without the cap is still running when the 15s har
   const p = patchedCopy('hr=(timeout -k 30 "${max_s}s")', 'hr=()');
   try {
     const s = capRun({ ...STUCK, script: p.copy, killAfterMs: 15000 });
-    assert.strictEqual(s.r.status, null, 'killed by the harness, not finished by itself');
+    // The harness TERM now hits the TERM trap (exit 143); what matters is that the copy ran until that kill, not its cap.
+    assert.ok(s.r.status === null || s.r.status === 143, `stopped from outside, got ${s.r.status}`);
+    assert.ok(s.secs >= 14, `ran until the harness limit (${s.secs}s)`);
     assert.ok(!s.sent.some((l) => /TIMEOUT/.test(l)));
   } finally { p.done(); }
 });
@@ -441,7 +443,7 @@ test('a base rerun shares the deadline: stuck on base -> base:<path> not finishe
   assert.deepStrictEqual(s.doc.not_finished, ['base:hooks/tests/flip.test.sh']);
   assert.deepStrictEqual(s.doc.red, ['hooks/tests/flip.test.sh']);
   assert.strictEqual(s.doc.timed_out, true);
-  assert.match(s.sent[0], /not finished: base:hooks\/tests\/flip\.test\.sh; red: hooks\/tests\/flip\.test\.sh;/);
+  assert.match(s.sent[0], /not finished: base:hooks\/tests\/flip\.test\.sh; red: hooks\/tests\/flip\.test\.sh; new red: none;/);
   assert.strictEqual(s.rec.result, 'red');
 });
 
@@ -477,4 +479,108 @@ test('the timeout path still runs gate-time-watch; negative control: a copy that
   // the negative control is a copy that leaves on timeout before the summary, the way develop 9c9d47b815 did
   const early = patchedCopy('if [ "${#order[@]}" -eq 0 ] && [ "$st" -ne 0 ] && [ "$timed_out" -eq 0 ]; then', 'if [ "$timed_out" -eq 1 ]; then fleet send "$NOTIFY" "post-merge TIMEOUT early"; exit 3; fi\nif [ "${#order[@]}" -eq 0 ] && [ "$st" -ne 0 ] && [ "$timed_out" -eq 0 ]; then');
   try { assert.strictEqual(probe(early.copy), false); } finally { early.done(); }
+});
+
+// 01M983CY5B: TERM/INT kills the child group and removes this run's worktrees; TIMEOUT names the new reds already found.
+function termRun({ script = SH, jobs = 1, sig = 'SIGTERM' }) {
+  const marker = `pmterm${process.pid}x${Math.random().toString(36).slice(2, 8)}`;
+  const dir = repo({
+    'scripts/seed.js': 'v1\n',
+    'hooks/tests/stuck.test.sh': `#!/usr/bin/env bash\n: scripts/seed.js\nexec -a ${marker} sleep 300\n`,
+  });
+  const log = path.join(dir, 'fleet.log');
+  const e = envWithFleet(log);
+  const bin = e.PATH.split(':')[0];
+  const tmpd = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-termtmp-'));
+  e.TMPDIR = tmpd;
+  e.AUTOPILOT_POST_MERGE_JOBS = String(jobs);
+  e.AUTOPILOT_ALLOW_LONG_SUITE = '1';
+  e.AUTOPILOT_GATE_RECEIPT = 'off';
+  e.PM_MARKER = marker;
+  try {
+    git(dir, e, ['init', '-q']);
+    git(dir, e, ['add', '-A']);
+    git(dir, e, ['commit', '-qm', 'base']);
+    const base = git(dir, e, ['rev-parse', 'HEAD']);
+    fs.writeFileSync(path.join(dir, 'scripts/seed.js'), 'v2\n');
+    git(dir, e, ['add', '-A']);
+    git(dir, e, ['commit', '-qm', 'merged']);
+    const merged = git(dir, e, ['rev-parse', 'HEAD']);
+    // node driver (a bash `&` job starts with SIGINT ignored, so INT could not be trapped): start, wait for the stuck suite,
+    // signal, wait for exit, then count what is left.
+    const driver = `
+      const { spawn, spawnSync } = require('child_process');
+      const fs = require('fs');
+      const c = spawn('bash', [${JSON.stringify(script)}, '--merged', '${merged}', '--base', '${base}', '--notify', 'ns/courier/member', '--out', ${JSON.stringify(path.join(dir, 'out'))}], { stdio: 'ignore' });
+      const has = () => spawnSync('pgrep', ['-f', process.env.PM_MARKER]).status === 0;
+      const t = Date.now();
+      const poll = setInterval(() => {
+        if (!has() && Date.now() - t < 10000) return;
+        clearInterval(poll);
+        const t0 = Date.now();
+        c.kill('${sig}');
+        c.on('exit', (code, signal) => {
+          const ms = Date.now() - t0;
+          setTimeout(() => {
+            const left = (spawnSync('pgrep', ['-f', process.env.PM_MARKER], { encoding: 'utf8' }).stdout.trim().split('\\n').filter(Boolean)).length;
+            const wt = spawnSync('git', ['worktree', 'list'], { encoding: 'utf8' }).stdout.trim().split('\\n').length - 1;
+            const tmp = fs.readdirSync(${JSON.stringify(tmpd)}).filter((n) => n.startsWith('post-merge-suite.')).length;
+            console.log('rc=' + (code === null ? 128 + require('os').constants.signals[signal] : code) + ' ms=' + ms + ' left=' + left + ' wt=' + wt + ' tmp=' + tmp);
+          }, 1000);
+        });
+      }, 50);`;
+    const r = spawnSync(process.execPath, ['-e', driver], { cwd: dir, env: e, encoding: 'utf8', timeout: 60000 });
+    const kv = Object.fromEntries((r.stdout.match(/(\w+)=(\d+)/g) || []).map((x) => x.split('=')).map(([k, v]) => [k, Number(v)]));
+    return { r, kv };
+  } finally {
+    spawnSync('pkill', ['-9', '-f', marker]);
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(tmpd, { recursive: true, force: true });
+    fs.rmSync(bin, { recursive: true, force: true });
+  }
+}
+
+for (const [jobs, sig, code] of [[1, 'SIGTERM', 143], [2, 'SIGTERM', 143], [1, 'SIGINT', 130]]) {
+  test(`${sig} (jobs=${jobs}) stops at once: exit ${code}, the stuck suite is killed, no worktree or temp dir left`, () => {
+    const { r, kv } = termRun({ jobs, sig });
+    assert.strictEqual(kv.rc, code, r.stdout + r.stderr);
+    assert.ok(kv.ms < 10000, `took ${kv.ms}ms`);
+    assert.strictEqual(kv.left, 0, 'the stuck suite process is gone');
+    assert.strictEqual(kv.wt, 0, 'no registered worktree left');
+    assert.strictEqual(kv.tmp, 0, 'no post-merge-suite temp dir left');
+  });
+}
+
+test('negative control: a copy without the TERM/INT trap leaves the stuck suite running', () => {
+  const src = fs.readFileSync(SH, 'utf8');
+  const traps = "trap 'on_signal 143' TERM\ntrap 'on_signal 130' INT\n";
+  assert.ok(src.includes(traps));
+  const copyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-notrap-'));
+  fs.mkdirSync(path.join(copyDir, 'scripts'));
+  const copy = path.join(copyDir, 'scripts', 'post-merge-suite.sh');
+  fs.writeFileSync(copy, src.replace(traps, ''));
+  for (const f of ['affected-suites.js', 'gate-time-watch.js', 'gate-receipt.js', 'lib']) fs.symlinkSync(path.join(path.dirname(SH), f), path.join(copyDir, 'scripts', f));
+  try {
+    const { r, kv } = termRun({ script: copy });
+    assert.ok(kv.left >= 1, `the suite outlives the stopped script (${r.stdout})`);
+  } finally { fs.rmSync(copyDir, { recursive: true, force: true }); }
+});
+
+test('TIMEOUT during base reruns names the new reds already found (as post-merge.json does)', () => {
+  const s = capRun({
+    baseFiles: {
+      'scripts/seed.js': 'v1\n',
+      'hooks/tests/a-new.test.sh': '#!/usr/bin/env bash\n: scripts/seed.js\nexit 0\n',
+      'hooks/tests/b-flip.test.sh': '#!/usr/bin/env bash\n: scripts/seed.js\nexec -a MARKER sleep 300\n',
+    },
+    mergedFiles: {
+      'scripts/seed.js': 'v2\n',
+      'hooks/tests/a-new.test.sh': '#!/usr/bin/env bash\n: scripts/seed.js\nexit 1\n',
+      'hooks/tests/b-flip.test.sh': '#!/usr/bin/env bash\n: scripts/seed.js\nexit 1\n',
+    },
+  });
+  assert.strictEqual(s.r.status, 3, s.r.stdout + s.r.stderr);
+  assert.deepStrictEqual(s.doc.new_red, ['hooks/tests/a-new.test.sh']);
+  assert.deepStrictEqual(s.doc.not_finished, ['base:hooks/tests/b-flip.test.sh']);
+  assert.match(s.sent[0], /; new red: hooks\/tests\/a-new\.test\.sh; rerun or revert/);
 });

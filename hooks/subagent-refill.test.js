@@ -2757,6 +2757,8 @@ function expireWindow(sb, sid) {
   const st = JSON.parse(fs.readFileSync(f, 'utf8'));
   for (const k of Object.keys(st)) st[k].at = 0;
   fs.writeFileSync(f, JSON.stringify(st));
+  const u = path.join(sb.live, 'subagent-refill', sid, 'hub-unknown.json');
+  if (fs.existsSync(u)) fs.writeFileSync(u, JSON.stringify({ ...JSON.parse(fs.readFileSync(u, 'utf8')), lastAt: 1 }));
 }
 
 function stopDown(sb, sid, extra) {
@@ -2804,6 +2806,24 @@ test('hub down: escalates on the 3rd window only (2 windows plain, 3rd escalates
   assert.equal(fs.existsSync(path.join(sb.live, 'subagent-refill', sid, 'hub-unknown.json')), false);
   expireWindow(sb, sid);
   assert.doesNotMatch(JSON.parse(stopDown(sb, sid).stdout).systemMessage, ESC);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('hub down: a prompt and a Stop in the same window count as one window (no early escalation)', () => {
+  const sb = sandbox();
+  const sid = 'sess-hd-4';
+  const ESC = /連續 3 個窗口讀不到/;
+  const unknownFile = path.join(sb.live, 'subagent-refill', sid, 'hub-unknown.json');
+  const seen = [];
+  for (let w = 0; w < 3; w++) {
+    if (w > 0) expireWindow(sb, sid);
+    seen.push(promptText(promptDown(sb, sid)));
+    seen.push(JSON.parse(stopDown(sb, sid).stdout).systemMessage);
+    assert.equal(JSON.parse(fs.readFileSync(unknownFile, 'utf8')).count, w + 1);
+  }
+  // windows 1-2 (4 emits) stay plain; only the 3rd window escalates, once
+  for (const m of seen.slice(0, 4)) assert.doesNotMatch(m, ESC);
+  assert.equal(seen.slice(4).filter((m) => ESC.test(m)).length, 1);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 

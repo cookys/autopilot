@@ -1526,6 +1526,7 @@ function onStopFill(payload) {
       advisory(`狀態未知（hub ${why}），不沿用上一輪可開工判斷`);
       return;
     }
+    resetUnknownRun(sessionId);
     if (hubLegacy.incomplete) noteIncompleteHub(sessionId);
     const rows = hubLegacy.rows;
     const legacy = legacyStartable(seat, rows, address);
@@ -1687,11 +1688,16 @@ function resetUnknownRun(sessionId) {
 function unknownWindowText(sessionId, plain, lastError) {
   let st = {};
   try { st = JSON.parse(fs.readFileSync(unknownRunFile(sessionId), 'utf8')) || {}; } catch { /* first */ }
-  const count = (Number(st.count) || 0) + 1;
-  const escalate = count >= UNKNOWN_ESCALATE_AT && st.escalated !== true;
+  // Stop and UserPromptSubmit digest separately (kinds 'stop' and 'notice'), so one turn can emit twice in the
+  // same window: count a new window only when the last counted one is a full digest window old.
+  const now = Date.now();
+  const prevAt = Number(st.lastAt);
+  const newWindow = !(prevAt > 0) || now - prevAt >= require('./lib/wake-digest.js').windowMs();
+  const count = (Number(st.count) || 0) + (newWindow ? 1 : 0);
+  const escalate = newWindow && count >= UNKNOWN_ESCALATE_AT && st.escalated !== true;
   try {
     fs.mkdirSync(refillDir(sessionId), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(unknownRunFile(sessionId), JSON.stringify({ count, escalated: st.escalated === true || escalate }));
+    fs.writeFileSync(unknownRunFile(sessionId), JSON.stringify({ count, lastAt: newWindow ? now : prevAt, escalated: st.escalated === true || escalate }));
   } catch { /* fail open */ }
   if (!escalate) return plain;
   require('./lib/wake-digest.js').logWake({ session: sessionId, hook: 'subagent-refill', kind: 'unknown_escalate', why: String(lastError || '') });

@@ -62,6 +62,8 @@ function envOf(sb, extra = {}) {
     TMPDIR: sb.root,
     AUTOPILOT_LIVE_DIR: sb.live,
     AUTOPILOT_FLEET_READ_CACHE: '0',
+    AUTOPILOT_WAKE_DIGEST: 'off',
+    AUTOPILOT_HUB_RETRY_MS: '200',
     AUTOPILOT_ACCOUNTS_DIR: sb.accounts,
     FLEET_BIN: sb.stub,
     AUTOPILOT_FLEET_BIN: sb.stub,
@@ -1793,9 +1795,9 @@ test('only a live other-seat task: wait releases; fleet-internal external, self,
   });
   const unreadBody = JSON.parse(unread.stdout);
   assert.equal(unreadBody.decision, undefined, 'floor-only list never blocks Stop');
-  // 01M914XN50: a slow hub still names the floor list (marked unverified) as one advisory line.
-  assert.match(unreadBody.systemMessage, /未經 hub 核對/);
-  assert.match(unreadBody.systemMessage, new RegExp(mine));
+  // wake-digest: hub unreadable keeps the state unknown; the floor list is not shown as fact.
+  assert.match(unreadBody.systemMessage, /狀態未知/);
+  assert.doesNotMatch(unreadBody.systemMessage, new RegExp(mine));
   const unreadAudit = fs.readFileSync(path.join(sb.live, 'subagent-refill', 'sess-hub-down', 'audit.jsonl'), 'utf8');
   assert.match(unreadAudit, /"decision":"degraded"/);
   fs.rmSync(sb.root, { recursive: true, force: true });
@@ -1823,8 +1825,8 @@ test('a 2MB hub table is read, and exit 3 records degraded and names the floor l
   });
   const body = JSON.parse(trunc.stdout);
   assert.equal(body.decision, undefined);
-  assert.match(body.systemMessage, /未經 hub 核對/);
-  assert.match(body.systemMessage, new RegExp(id));
+  assert.match(body.systemMessage, /狀態未知/);
+  assert.doesNotMatch(body.systemMessage, new RegExp(id));
   const audit = fs.readFileSync(path.join(sb.live, 'subagent-refill', 'sess-trunc', 'audit.jsonl'), 'utf8');
   assert.match(audit, /"decision":"degraded"/);
   fs.rmSync(sb.root, { recursive: true, force: true });
@@ -1851,11 +1853,11 @@ test('hub rc 3 with readable counts judges by counts and says the list is incomp
   // rc 3 + counts unreadable: no block, advisory naming the floor list as unverified (01M914XN50)
   const closed = JSON.parse(run(sb, { hook_event_name: 'Stop', session_id: 'sess-rc3-nocount' }, { FLOOR_JSON: some, TASKS_JSON: bigFile, TASKS_RC: '3', COUNT_RC: '4' }).stdout);
   assert.equal(closed.decision, undefined);
-  assert.match(closed.systemMessage, /未經 hub 核對/);
+  assert.match(closed.systemMessage, /狀態未知/);
   // rc 4 on the list: advisory the same way even though counts are readable
   const rc4 = JSON.parse(run(sb, { hook_event_name: 'Stop', session_id: 'sess-rc4' }, { FLOOR_JSON: some, TASKS_JSON: bigFile, TASKS_RC: '4' }).stdout);
   assert.equal(rc4.decision, undefined);
-  assert.match(rc4.systemMessage, /未經 hub 核對/);
+  assert.match(rc4.systemMessage, /狀態未知/);
   // rc 0: unchanged, no incomplete marker
   const ok = run(sb, { hook_event_name: 'Stop', session_id: 'sess-rc0' }, { FLOOR_JSON: none, TASKS_JSON: bigFile });
   assert.equal(ok.status, 0);
@@ -2245,9 +2247,8 @@ test('UserPromptSubmit with the hub down names the floor list as unverified inst
   });
   const prompt = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: 'sess-prompt-hub-down' }, { FLOOR_JSON: floor, TASKS_RC: '2' });
   const text = JSON.parse(prompt.stdout).hookSpecificOutput.additionalContext;
-  assert.match(text, new RegExp(id));
-  assert.match(text, /未經 hub 核對/);
-  assert.doesNotMatch(text, /狀態未知/);
+  assert.match(text, /狀態未知/);
+  assert.doesNotMatch(text, new RegExp(id));
   const audit = fs.readFileSync(path.join(sb.live, 'subagent-refill', 'sess-prompt-hub-down', 'audit.jsonl'), 'utf8');
   assert.match(audit, /"decision":"degraded"/);
   fs.rmSync(sb.root, { recursive: true, force: true });
@@ -2476,7 +2477,8 @@ test('hub down: floor list drops a locally-terminal task, names the live one, St
   const body = JSON.parse(res.stdout);
   assert.equal(body.decision, undefined, 'floor-only list must not block Stop');
   assert.doesNotMatch(body.systemMessage, new RegExp(dead));
-  assert.match(body.systemMessage, new RegExp(live));
+  assert.doesNotMatch(body.systemMessage, new RegExp(live), 'floor list is not presented as fact');
+  assert.match(body.systemMessage, /狀態未知/);
   assert.equal(res.stdout.trim().split('\n').length, 1, 'one advisory line');
   // outbox record of this seat's own task result also drops a task
   const ob = path.join(sb.live, 'fleet-write-outbox');
@@ -2645,5 +2647,95 @@ test('own background task already completed: child end is sent and recorded in c
   assert.match(fs.readFileSync(sb.argvLog, 'utf8'), /child end .*--child child-done/);
   const row = JSON.parse(fs.readFileSync(path.join(path.dirname(pendingFile(sb, 'sess-bg5')), 'child-end.jsonl'), 'utf8').trim());
   assert.deepEqual([row.agent_id, row.bg, row.transcript], ['child-done', [['bdone1', 'shell', 'completed']], true]);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+// ---- wake-digest: decision-free nudges merge into one per window (Fleet-Task 01M97S9202ZGTMHRS3VJWVZ209) ----
+
+function digestTurn(sb, extra = {}, tasks) {
+  const floor = floorFile(sb, { seats: [{ seat: 'seat1', startable: 2, queued: 2, productive: 0 }] });
+  const t = tasksFile(sb, tasks || [
+    { task_id: FILL_A, title: '先補這張', state: 'queued', waiting_on: null },
+    { task_id: FILL_B, title: '第二張', state: 'running', waiting_on: '' },
+  ]);
+  return run(sb, { hook_event_name: 'Stop', session_id: 'sess-digest', stop_hook_active: false }, {
+    FLOOR_JSON: floor, TASKS_JSON: t, AUTOPILOT_WAKE_DIGEST: '', AUTOPILOT_WAKE_LOG: path.join(sb.root, 'wake-log.jsonl'), ...extra,
+  });
+}
+
+function wakeKinds(sb) {
+  const f = path.join(sb.root, 'wake-log.jsonl');
+  return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l).kind) : [];
+}
+
+test('wake-digest: the same list inside the window blocks once; the repeat is absorbed and logged', () => {
+  const sb = sandbox();
+  assert.equal(JSON.parse(digestTurn(sb).stdout).decision, 'block');
+  // resetStopFill runs on every prompt, so the old path would block again here; the digest absorbs it
+  run(sb, { hook_event_name: 'UserPromptSubmit', session_id: 'sess-digest' }, { AUTOPILOT_WAKE_DIGEST: '' });
+  const again = digestTurn(sb);
+  assert.equal(again.stdout.includes('"decision":"block"'), false);
+  assert.deepEqual(wakeKinds(sb).filter((k) => k.endsWith('_stop') || k === 'stop_block'), ['stop_block', 'digested_stop']);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('wake-digest: re-emits when the window expired (bounded reconcile) or the list changed', () => {
+  const sb = sandbox();
+  digestTurn(sb);
+  const stateFile = path.join(sb.live, 'subagent-refill', 'sess-digest', 'wake-digest.json');
+  const st = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  st.stop.at -= 16 * 60 * 1000;
+  fs.writeFileSync(stateFile, JSON.stringify(st));
+  run(sb, { hook_event_name: 'UserPromptSubmit', session_id: 'sess-digest' }, { AUTOPILOT_WAKE_DIGEST: '' });
+  assert.equal(JSON.parse(digestTurn(sb).stdout).decision, 'block', 'window expired');
+  run(sb, { hook_event_name: 'UserPromptSubmit', session_id: 'sess-digest' }, { AUTOPILOT_WAKE_DIGEST: '' });
+  const changed = digestTurn(sb, {}, [{ task_id: FILL_A, title: '先補這張', state: 'queued', waiting_on: null }]);
+  assert.equal(JSON.parse(changed.stdout).decision, 'block', 'changed list');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('wake-digest: a P0 row is never absorbed', () => {
+  const sb = sandbox();
+  const p0 = [{ task_id: FILL_A, title: '急件', state: 'queued', waiting_on: null, priority: 'P0' }];
+  assert.equal(JSON.parse(digestTurn(sb, {}, p0).stdout).decision, 'block');
+  run(sb, { hook_event_name: 'UserPromptSubmit', session_id: 'sess-digest' }, { AUTOPILOT_WAKE_DIGEST: '' });
+  assert.equal(JSON.parse(digestTurn(sb, {}, p0).stdout).decision, 'block');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('wake-digest: AUTOPILOT_WAKE_DIGEST=off keeps the old behaviour (negative control: repeat blocks again)', () => {
+  const sb = sandbox();
+  assert.equal(JSON.parse(digestTurn(sb, { AUTOPILOT_WAKE_DIGEST: 'off' }).stdout).decision, 'block');
+  run(sb, { hook_event_name: 'UserPromptSubmit', session_id: 'sess-digest' }, { AUTOPILOT_WAKE_DIGEST: 'off' });
+  assert.equal(JSON.parse(digestTurn(sb, { AUTOPILOT_WAKE_DIGEST: 'off' }).stdout).decision, 'block');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('wake-digest: the per-prompt nudge is injected once per window', () => {
+  const sb = sandbox();
+  const floor = floorFile(sb, { seats: [{ seat: 'seat1', startable: 2, queued: 2, productive: 0 }] });
+  const tasks = tasksFile(sb, [
+    { task_id: FILL_A, title: '先補這張', state: 'queued', waiting_on: null },
+    { task_id: FILL_B, title: '第二張', state: 'queued', waiting_on: null },
+  ]);
+  const env = { FLOOR_JSON: floor, TASKS_JSON: tasks, AUTOPILOT_WAKE_DIGEST: '', AUTOPILOT_WAKE_LOG: path.join(sb.root, 'wake-log.jsonl') };
+  const p = { hook_event_name: 'UserPromptSubmit', session_id: 'sess-digest-prompt' };
+  assert.match(run(sb, p, env).stdout, /subagent/);
+  assert.equal(run(sb, p, env).stdout.trim(), '');
+  assert.deepEqual(wakeKinds(sb), ['notice', 'digested_notice']);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('wake-digest: hub timeout on Stop stays unknown, shows no floor list, and schedules one background retry', () => {
+  const sb = sandbox();
+  const floor = seatFloor(sb, { startable: 1, startable_tasks: [{ task_id: FILL_A, title: '在等', budget_capped: false }] });
+  const res = run(sb, { hook_event_name: 'Stop', session_id: 'sess-digest-hub' }, { FLOOR_JSON: floor, TASKS_RC: '2', AUTOPILOT_WAKE_DIGEST: '' });
+  const body = JSON.parse(res.stdout);
+  assert.equal(body.decision, undefined);
+  assert.match(body.systemMessage, /狀態未知/);
+  assert.doesNotMatch(body.systemMessage, new RegExp(FILL_A));
+  const dir = path.join(sb.live, 'subagent-refill', 'sess-digest-hub');
+  assert.match(fs.readFileSync(path.join(dir, 'audit.jsonl'), 'utf8'), /"decision":"hub-retry"/);
+  assert.ok(fs.existsSync(path.join(dir, 'hub-retry.mark')));
   fs.rmSync(sb.root, { recursive: true, force: true });
 });

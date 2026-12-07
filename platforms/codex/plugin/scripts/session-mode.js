@@ -1195,7 +1195,7 @@ function fetchTaskData(taskId) {
 
 function fetchAndResolveWorkOrder(taskId, repoRoot) {
   const t = fetchTaskData(taskId);
-  if (!t.ok) return t;
+  if (!t.ok) return Object.assign({}, t, { hub_unreadable: true });
   return applyClassEscalation(resolveWorkOrderData(taskId, repoRoot, t.data), t.data);
 }
 
@@ -1342,11 +1342,11 @@ function resolveWorkOrderForSet(args, taskId, repoRoot) {
   if (Object.prototype.hasOwnProperty.call(args, 'wo-size')) {
     const res = resolvePrefetchedWorkOrder(taskId, args['wo-size'], args['wo-plan'], repoRoot);
     // Always re-read the hub class facts so an escalated ticket cannot bypass the L floor / baseline gate.
+    // Hub unreadable: fail closed (PM ruling 01M97VYVM5, option B); no caller hint is trusted. The marker keeps
+    // wo_hub_unreadable so hooks/work-order-adopt.js re-judges it once the hub answers again.
     const t = fetchTaskData(taskId);
     if (t.ok) return applyClassEscalation(res, t.data);
-    // Hub unreadable: only adopt's own verified-not-escalated hint keeps the prefetched order; anything else fails closed.
-    if (args['wo-escalation'] === 'none') return res;
-    return { ok: false, reason: `class facts unverifiable: ${t.reason}` };
+    return { ok: false, reason: `class facts unverifiable: ${t.reason}`, hub_unreadable: true };
   }
   return fetchAndResolveWorkOrder(taskId, repoRoot);
 }
@@ -1362,6 +1362,7 @@ function applyWorkOrderToMarker(marker, taskId, fetchRes, prior, repoRoot) {
       marker.wo_size = prior.wo_size;
       marker.wo_plan = prior.wo_plan;
       marker.wo_state = 'resolved';
+      delete marker.wo_hub_unreadable;
       if (prior.wo_escalation) marker.wo_escalation = prior.wo_escalation;
       else delete marker.wo_escalation;
       marker.wo_fetched_at = prior.wo_fetched_at;
@@ -1374,11 +1375,14 @@ function applyWorkOrderToMarker(marker, taskId, fetchRes, prior, repoRoot) {
     marker.wo_plan = null;
     marker.wo_state = 'unresolved';
     marker.wo_fetched_at = nowIso;
+    if (fetchRes.hub_unreadable) marker.wo_hub_unreadable = true;
+    else delete marker.wo_hub_unreadable;
     delete marker.wo_escalation;
     delete marker.plan_receipt;
     return `session-mode: fleet task ${taskId} fetch failed (${fetchRes.reason}); stored wo_state: unresolved\n`;
   }
 
+  delete marker.wo_hub_unreadable;
   marker.wo_task = taskId;
   marker.wo_size = fetchRes.wo_size;
   marker.wo_plan = fetchRes.wo_plan;

@@ -231,19 +231,21 @@ test('NEGATIVE CONTROL: prefetched --wo-size S with an unreadable hub task fails
   } finally { fs.rmSync(sbx.root, { recursive: true, force: true }); }
 });
 
-test('NEGATIVE CONTROL: a plain ticket prefetched by adopt (--wo-escalation none) still resolves locally during a hub outage', () => {
+test('NEGATIVE CONTROL: a caller hint (--wo-escalation none) is not trusted during a hub outage: fails closed and flags the marker for re-check', () => {
   const sbx = sandbox({ task_id: ID, title: '[S] plain' });
   try {
     fs.writeFileSync(path.join(sbx.root, 'fleet-stub'), `#!${process.execPath}\nprocess.stderr.write('hub ETIMEDOUT\\n');\nprocess.exit(1);\n`, { mode: 0o755 });
     const r = spawnSync(process.execPath, [SESSION_MODE, 'set', '--fleet-task', ID, '--size', 'S', '--wo-size', 'S', '--wo-escalation', 'none', '--session-id', 'sid-plain-down'], { cwd: sbx.repo, env: sbx.env, encoding: 'utf8', timeout: 30000 });
     assert.equal(r.status, 0, r.stderr);
     const m = sbx.marker('sid-plain-down');
-    assert.equal(m.wo_size, 'S');
-    assert.notEqual(m.wo_state, 'unresolved');
+    assert.equal(m.wo_state, 'unresolved', 'PM ruling 01M97VYVM5 (B): no hint keeps a work order while the hub is unreadable');
+    assert.equal(m.wo_size, null);
+    assert.equal(m.wo_hub_unreadable, true, 'marker must say why, so the adopt hook re-judges it after the hub recovers');
+    assert.match(r.stderr, /class facts unverifiable/);
   } finally { fs.rmSync(sbx.root, { recursive: true, force: true }); }
 });
 
-test('NEGATIVE CONTROL: --wo-escalation none cannot bypass escalation while the hub is readable', () => {
+test('NEGATIVE CONTROL: a stray --wo-escalation none cannot bypass escalation while the hub is readable', () => {
   const sbx = sandbox(Object.assign({}, HUB, { measured: undefined }));
   try {
     const r = spawnSync(process.execPath, [SESSION_MODE, 'set', '--fleet-task', ID, '--size', 'S', '--wo-size', 'S', '--wo-escalation', 'none', '--session-id', 'sid-lie'], { cwd: sbx.repo, env: sbx.env, encoding: 'utf8', timeout: 30000 });

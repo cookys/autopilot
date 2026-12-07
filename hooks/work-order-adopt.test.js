@@ -9,7 +9,9 @@
  *   - mcp__fleet__task_progress with same id and non-empty `stage` -> no adopt call;
  *   - mcp__fleet__task_progress with same id when marker has NO `stage` (killed earlier run) -> retries adopt;
  *   - Bash `fleet task progress <id>` with new id -> one adopt call, marker updated, stdout empty, exit 0;
- *   - unresolved task (exit 2 inside work-order-adopt.js) -> hook still exits 0 with empty stdout.
+ *   - unresolved task (exit 2 inside work-order-adopt.js) -> hook still exits 0 with empty stdout;
+ *   - hub outage during session-mode's class re-read -> unresolved + wo_hub_unreadable; once the hub answers,
+ *     the next task_progress or a later Bash call re-judges it without anyone re-adopting by hand.
  */
 
 require('../scripts/lib/test-git-env');
@@ -56,6 +58,11 @@ if (process.env.TEST_FLEET_LOG) {
   fs.appendFileSync(process.env.TEST_FLEET_LOG, JSON.stringify(args) + '\\n');
 }
 if (args[0] === 'task' && args[1] === 'show') {
+  if (process.env.TEST_FLEET_DOWN_FROM) {
+    const n = (fs.existsSync(process.env.TEST_FLEET_COUNT) ? Number(fs.readFileSync(process.env.TEST_FLEET_COUNT, 'utf8')) : 0) + 1;
+    fs.writeFileSync(process.env.TEST_FLEET_COUNT, String(n));
+    if (n >= Number(process.env.TEST_FLEET_DOWN_FROM)) { process.stderr.write('hub ETIMEDOUT\\n'); process.exit(1); }
+  }
   const db = JSON.parse(fs.readFileSync(process.env.TEST_FLEET_TASKS, 'utf8'));
   const item = db[args[2]];
   if (!item) process.exit(2);
@@ -104,6 +111,7 @@ process.exit(0);
       FLEET_BIN: fleetStub,
       TEST_FLEET_LOG: fleetLog,
       TEST_FLEET_TASKS: tasksFile,
+      TEST_FLEET_COUNT: path.join(root, 'show-count'),
       AUTOPILOT_SESSION_MODE_DIR: markerDir,
       AUTOPILOT_CONFIG_FILE: configPath,
       AUTOPILOT_RUNS_WATCH_AUTOSTART: '0',
@@ -300,6 +308,69 @@ test('Bash `fleet task progress <id>` adopts a new task and never blocks even on
     const mUnres = sbx.readMarker('sid-bash');
     assert.equal(mUnres.fleet_task_id, '01M7BASHNOSIZE000000000002');
     assert.equal(mUnres.wo_state, 'unresolved');
+  } finally {
+    sbx.cleanup();
+  }
+});
+
+test('hub outage: the work order fails closed, then is re-judged automatically once the hub answers again', () => {
+  const sbx = makeHookSandbox();
+  const ID = '01M7HUBDOWN000000000000001';
+  try {
+    sbx.setTasks({ [ID]: { id: ID, title: '[S] Plain ticket during hub outage' } });
+    const progress = (sid) => ({
+      hook_event_name: 'PostToolUse',
+      session_id: sid,
+      cwd: sbx.repo,
+      tool_name: 'mcp__fleet__task_progress',
+      tool_input: { task_id: ID, note: 'working' },
+    });
+    const bash = (sid) => ({ hook_event_name: 'PostToolUse', session_id: sid, cwd: sbx.repo, tool_name: 'Bash', tool_input: { command: 'git status' } });
+    const on = { AUTOPILOT_HOOK_WORK_ORDER_ADOPT: '1' };
+
+    // adopt's own read succeeds, session-mode's class re-read hits the outage -> fail closed, flagged.
+    sbx.runHook(progress('sid-down'), { ...on, TEST_FLEET_DOWN_FROM: '2' });
+    const down = sbx.readMarker('sid-down');
+    assert.equal(down.fleet_task_id, ID);
+    assert.equal(down.wo_state, 'unresolved');
+    assert.equal(down.wo_size, null);
+    assert.equal(down.wo_hub_unreadable, true);
+
+    // NEGATIVE CONTROL: a Bash call right after the outage (inside the retry window) does not hammer the hub.
+    sbx.clearFleetLog();
+    sbx.runHook(bash('sid-down'), on);
+    assert.equal(sbx.readFleetCalls().length, 0, 'retry waits out HUB_RETRY_MS');
+
+    // Hub back: the next task_progress on the SAME ticket re-judges it (stage already set does not skip it).
+    sbx.runHook(progress('sid-down'), on);
+    const up = sbx.readMarker('sid-down');
+    assert.equal(up.wo_state, 'resolved');
+    assert.equal(up.wo_size, 'S');
+    assert.equal(up.wo_hub_unreadable, undefined, 'flag cleared once resolved');
+
+    // Same outage, but recovery arrives through an ordinary Bash call after the retry window.
+    // This time adopt's OWN hub read fails: it still records the ticket as unresolved + flagged.
+    sbx.runHook(progress('sid-bash-recover'), { ...on, TEST_FLEET_DOWN_FROM: '1' });
+    const flagged = sbx.readMarker('sid-bash-recover');
+    assert.equal(flagged.fleet_task_id, ID);
+    assert.equal(flagged.wo_state, 'unresolved');
+    assert.equal(flagged.wo_hub_unreadable, true);
+    flagged.wo_fetched_at = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+    fs.writeFileSync(path.join(sbx.markerDir, 'sid-bash-recover.json'), `${JSON.stringify(flagged, null, 2)}\n`);
+    sbx.runHook(bash('sid-bash-recover'), on);
+    const healed = sbx.readMarker('sid-bash-recover');
+    assert.equal(healed.wo_state, 'resolved');
+    assert.equal(healed.wo_size, 'S');
+
+    // NEGATIVE CONTROL: an unresolved marker WITHOUT the outage flag (e.g. a ticket with no Size) is left alone.
+    sbx.setTasks({ [ID]: { id: ID, title: 'no size here' } });
+    healed.wo_state = 'unresolved';
+    healed.wo_fetched_at = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+    delete healed.wo_hub_unreadable;
+    fs.writeFileSync(path.join(sbx.markerDir, 'sid-bash-recover.json'), `${JSON.stringify(healed, null, 2)}\n`);
+    sbx.clearFleetLog();
+    sbx.runHook(bash('sid-bash-recover'), on);
+    assert.equal(sbx.readFleetCalls().length, 0, 'no outage flag -> no automatic re-adopt');
   } finally {
     sbx.cleanup();
   }

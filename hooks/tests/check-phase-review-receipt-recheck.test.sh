@@ -38,12 +38,17 @@ assert_contains "$(cat "$L/receipt-P.json")" '"verdict": "FIX-THEN-SHIP"' "fixtu
 # rc <jq-free mutation js> : write recheck-g2.json from the good template, then apply the mutation to object r
 rc() {
   node -e '
-    const fs = require("fs"); const [out, head, fix, open, mut] = process.argv.slice(1);
+    const fs = require("fs"); const crypto = require("crypto"); const [out, head, fix, open, mut] = process.argv.slice(1);
     const r = { schema_version: 1, artifact_type: "code_review_recheck", phase: "P", generation: 2, reviewed_head: head, repaired_head: fix,
       verdict: "SHIP-AS-IS", policy_reason: "generation_cap_repair_recheck_passed", terminal: true, findings: [],
       recheck: { status: "passed", seat: { id: "s0", family: "openai", runner: "codex", model: "gpt-6-astra", effort: "medium" },
         results: open.split(",").map((id) => ({ id, status: "fixed" })), not_fixed_ids: [], refutation_failed_ids: [] } };
-    new Function("r", mut)(r);
+    // the seat output the recheck relies on: a JSON answer listing every id, bound by path + sha256
+    const ap = out.replace(/recheck-g2\.json$/, "seat-answer.json");
+    const body = JSON.stringify({ results: open.split(",").map((id) => ({ id, status: "fixed" })) }) + "\n";
+    fs.writeFileSync(ap, body);
+    r.recheck.seat.artifact = { path: "review-P/seat-answer.json", sha256: crypto.createHash("sha256").update(body).digest("hex") };
+    new Function("r", "fs", "ap", "crypto", mut)(r, fs, ap, crypto);
     fs.writeFileSync(out, JSON.stringify(r, null, 2) + "\n");' "$L/review-P/recheck-g2.json" "$H2" "${FIXV:-$FIX}" "$OPEN" "${1:-}"
 }
 PH="$TEST_TMP/ph.json"
@@ -75,4 +80,8 @@ FIXV=$B0 neg R9-repaired-is-base "" "is not a repair commit after the reviewed h
 neg R10-duplicate-result "r.recheck.results.push({ id: r.recheck.results[0].id, status: \"fixed\" })" "is missing or duplicated"
 neg R11-extra-not-fixed "r.recheck.results.push({ id: \"other\", status: \"not_fixed\" })" "is \"not_fixed\", not fixed or refutation_holds"
 neg R12-codex-runs-claude "r.recheck.seat = { id: \"s0\", runner: \"codex\", model: \"claude-haiku-5\" }" "is not outside the implementer families"
+neg R13-no-artifact "delete r.recheck.seat.artifact" "seat artifact"
+neg R14-artifact-sha-mismatch "r.recheck.seat.artifact.sha256 = \"0\".repeat(64)" "seat artifact sha256 mismatch"
+neg R15-artifact-unanswered-id "const b = JSON.stringify({ results: [{ id: \"zz-unanswered\", status: \"fixed\" }].concat(JSON.parse(fs.readFileSync(ap, \"utf8\")).results) }) + \"\\n\"; fs.writeFileSync(ap, b); r.recheck.seat.artifact.sha256 = crypto.createHash(\"sha256\").update(b).digest(\"hex\")" "has no result entry in the recheck"
+neg R16-artifact-missing "r.recheck.seat.artifact.path = \"review-P/nope.json\"" "does not exist"
 finalize_test

@@ -1689,6 +1689,23 @@ function validateModeA(flags, opts = {}) {
         const seatFam = familyGate.seatFamily({ engine: String(seat.model || seat.runner || '') })  // the model decides; a runner name (codex) must not mask a claude model;
         const implFams = familyGate.familiesOfImplementer(familyGate.recordedImplementerEngines(chain).join(',')).families;
         if (seatFam === 'unknown' || implFams.length === 0 || implFams.includes(seatFam)) rbad(`recheck seat family ${seatFam} is not outside the implementer families ${JSON.stringify(implFams)}`);
+        // The recheck must bind to the seat output it relies on: seat.artifact {path, sha256}, re-derived here.
+        const art = seat.artifact;
+        if (!art || typeof art.path !== 'string' || !art.path) rbad('seat artifact missing (recheck.seat.artifact.path)');
+        const artPath = path.isAbsolute(art.path) ? art.path : path.join(ledgerDir, art.path);
+        if (!fs.existsSync(artPath)) rbad(`seat artifact ${artPath} does not exist`);
+        const artBuf = fs.readFileSync(artPath);
+        const artSha = crypto.createHash('sha256').update(artBuf).digest('hex');
+        if (typeof art.sha256 !== 'string' || art.sha256.toLowerCase() !== artSha) rbad(`seat artifact sha256 mismatch (recorded ${art.sha256}, actual ${artSha})`);
+        let artJson = null;
+        try { artJson = JSON.parse(artBuf.toString('utf8')); } catch (_e) { /* non-JSON artifact: sha binding only */ }
+        const artList = artJson && (Array.isArray(artJson.results) ? artJson.results : Array.isArray(artJson.findings) ? artJson.findings : null);
+        if (artList) {
+          for (const x of artList) {
+            const aid = typeof x === 'string' ? x : x && x.id;
+            if (typeof aid === 'string' && !results.has(aid)) rbad(`seat artifact id ${aid} has no result entry in the recheck`);
+          }
+        }
         const tipRes = spawnSync('git', ['rev-parse', branch], { cwd: repoRoot, encoding: 'utf8' });
         const anc = spawnSync('git', ['merge-base', '--is-ancestor', '--end-of-options', String(rc.repaired_head || ''), tipRes.stdout.trim()], { cwd: repoRoot, encoding: 'utf8' });
         if (tipRes.status !== 0 || typeof rc.repaired_head !== 'string' || anc.status !== 0) rbad(`repaired_head ${rc.repaired_head} is not on ${branch}`);

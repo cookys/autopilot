@@ -163,3 +163,18 @@ test('hook close-dangling-guard: escalated task close without class is blocked, 
   const plain = hook.decide(input('done'), {}, { show: show({ task_id: ID, title: 'x' }), tasks: () => [] });
   assert.equal(plain, null);
 });
+
+test('NEGATIVE CONTROL: hook adopt route (work-order-adopt) on an escalated [S] ticket still floors to L and arms the baseline gate', () => {
+  const sbx = sandbox(Object.assign({}, HUB, { measured: undefined }));
+  try {
+    const adopt = path.resolve(__dirname, 'work-order-adopt.js');
+    const r = spawnSync(process.execPath, [adopt, '--task', ID, '--session-id', 'sid-adopt', '--repo-root', sbx.repo], { cwd: sbx.repo, env: sbx.env, encoding: 'utf8', timeout: 30000 });
+    assert.ok(fs.existsSync(path.join(sbx.root, 'markers', 'sid-adopt.json')), `adopt wrote no marker rc=${r.status} ${r.stderr}`);
+    const m = sbx.marker('sid-adopt');
+    assert.equal(m.wo_size, 'L',`adopt must not keep S (rc=${r.status}) ${r.stderr}`);
+    assert.equal(m.wo_escalation.measured_ok, false);
+    const { checkWorkOrderImplementGate } = require('./stage-advance');
+    const g = checkWorkOrderImplementGate(m, {}, os.tmpdir(), 'plan', 'implement');
+    assert.equal(g.result.out.code, 'BASELINE_REQUIRED');
+  } finally { fs.rmSync(sbx.root, { recursive: true, force: true }); }
+});

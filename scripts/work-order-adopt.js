@@ -39,6 +39,7 @@ const path = require('path');
 const { execFileSync, spawnSync } = require('child_process');
 const fleetTask = require('./lib/fleet-task');
 const workOrderPlan = require('./lib/work-order-plan');
+const classEscalation = require('./lib/class-escalation');
 const { withWriteLock } = require('./lib/jsonl-store');
 const sessionMode = require('./session-mode');
 const stageGraph = require('./stage-graph');
@@ -258,7 +259,11 @@ function adoptWorkOrder(argv = process.argv.slice(2)) {
 
   const setArgs = [SESSION_MODE_SCRIPT, 'set'];
   if (needsNewTask) setArgs.push('--new-task');
-  setArgs.push('--fleet-task', taskId, '--size', tag.size, '--wo-size', tag.size);
+  // An escalated class ticket must go through session-mode's own fetch path (size floor L + baseline gate);
+  // a prefetched --wo-size would skip applyClassEscalation.
+  const esc = classEscalation.readEscalation(shown.task);
+  setArgs.push('--fleet-task', taskId, '--size', esc.escalated ? classEscalation.effectiveSize(tag.size, esc) : tag.size);
+  if (!esc.escalated) setArgs.push('--wo-size', tag.size);
   if (parsedPlan) {
     const woPlanArg = typeof parsedPlan === 'string' ? parsedPlan : `${parsedPlan.path}@${parsedPlan.sha}`;
     setArgs.push('--wo-plan', woPlanArg);

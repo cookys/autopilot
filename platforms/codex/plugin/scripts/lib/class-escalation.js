@@ -26,6 +26,8 @@ const INTERFACE = Object.freeze({
   BODY_TEXT_FIELDS: Object.freeze(['body', 'text', 'description', 'brief', 'title']),
   CLASS_SLUG_RE: /^[a-z0-9-]{1,40}$/,
   CLASS_LINE_RE: /^[ \t]*Class:[ \t]*([a-z0-9-]{1,40})[ \t]*$/,
+  CLASS_DECL_RE: /^[ \t]*Class:/,
+  MEASURED_DECL_RE: /^[ \t]*Measured:/,
   MEASURED_LINE_RE: /^[ \t]*Measured:[ \t]*(\S.*)$/,
   // A body-line class alone escalates only for these slugs; a hub escalation.level of ESCALATION_LEVEL_ON always does.
   ESCALATING_CLASSES: Object.freeze(['recurring-patch']),
@@ -45,13 +47,13 @@ function bodyText(task) {
   return parts.join('\n');
 }
 
-function lastMatch(text, re) {
-  let hit = null;
-  for (const line of text.split(/\r?\n/)) {
-    const m = re.exec(line);
-    if (m) hit = m[1];
-  }
-  return hit;
+// The FINAL declaration line (decl) decides; its value is validated afterwards (re). An empty/invalid final line = none.
+function lastMatch(text, declRe, re) {
+  let last = null;
+  for (const line of text.split(/\r?\n/)) if (declRe.test(line)) last = line;
+  if (last === null) return null;
+  const m = re.exec(last);
+  return m ? m[1] : null;
 }
 
 function measuredOk(m) {
@@ -69,12 +71,13 @@ function readEscalation(task) {
     ? t[INTERFACE.HUB_CLASS_FIELD] : null;
   const esc = isObj(t[INTERFACE.HUB_ESCALATION_FIELD]) ? t[INTERFACE.HUB_ESCALATION_FIELD] : null;
   const text = bodyText(t);
-  const bodyClass = lastMatch(text, INTERFACE.CLASS_LINE_RE);
+  const bodyClass = lastMatch(text, INTERFACE.CLASS_DECL_RE, INTERFACE.CLASS_LINE_RE);
   const cls = hubClass || bodyClass;
   const hubOn = Boolean(esc && esc.level === INTERFACE.ESCALATION_LEVEL_ON);
-  const classOn = Boolean(cls && INTERFACE.ESCALATING_CLASSES.includes(cls));
+  // An escalating body `Class:` line is sufficient on its own (spec: hub level OR body line); a hub class alone (level none) never escalates.
+  const classOn = Boolean(bodyClass && INTERFACE.ESCALATING_CLASSES.includes(bodyClass));
   const hubMeasured = t[INTERFACE.HUB_MEASURED_FIELD];
-  const bodyMeasured = lastMatch(text, INTERFACE.MEASURED_LINE_RE);
+  const bodyMeasured = lastMatch(text, INTERFACE.MEASURED_DECL_RE, INTERFACE.MEASURED_LINE_RE);
   const escalated = hubOn || classOn;
   return {
     class: cls,

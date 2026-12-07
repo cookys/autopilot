@@ -29,7 +29,7 @@ test('reader: hub field wins; body Class: line is the fallback (last line wins)'
   assert.equal(body.source, 'body');
   const hubWins = lib.readEscalation({ class: 'one-off', escalation: { level: 'none' }, body: 'Class: recurring-patch' });
   assert.equal(hubWins.class, 'one-off');
-  assert.equal(hubWins.escalated, false, 'hub class wins over the body line');
+  assert.equal(hubWins.escalated, true, 'an escalating body Class: line is sufficient even when the hub class differs');
 });
 
 test('plain ticket is not escalated and keeps its size', () => {
@@ -176,5 +176,80 @@ test('NEGATIVE CONTROL: hook adopt route (work-order-adopt) on an escalated [S] 
     const { checkWorkOrderImplementGate } = require('./stage-advance');
     const g = checkWorkOrderImplementGate(m, {}, os.tmpdir(), 'plan', 'implement');
     assert.equal(g.result.out.code, 'BASELINE_REQUIRED');
+  } finally { fs.rmSync(sbx.root, { recursive: true, force: true }); }
+});
+
+// ---- review fixes (fleet task 01M97SEK6K9TRETP6FTA2NG31J) ----
+test('NEGATIVE CONTROL: an empty/invalid FINAL Class:/Measured: line clears the earlier value', () => {
+  const m = lib.readEscalation({ title: '[S] x', body: 'Measured: p95=900ms\nMeasured:' });
+  assert.equal(m.measured_ok, false, 'empty final Measured: must not keep the old baseline');
+  const c = lib.readEscalation({ title: '[S] x', body: 'Class: recurring-patch\nClass:' });
+  assert.equal(c.escalated, false, 'empty final Class: must clear the marker');
+  assert.equal(c.class, null);
+  assert.equal(lib.readEscalation({ title: 'x', body: 'Class: recurring-patch\nClass: BAD Slug' }).escalated, false);
+});
+
+test('NEGATIVE CONTROL: hub class recurring-patch with escalation.level none and no body marker is NOT escalated', () => {
+  const e = lib.readEscalation({ title: '[S] x', class: 'recurring-patch', escalation: { level: 'none' } });
+  assert.equal(e.escalated, false);
+  assert.equal(e.level, 'none');
+});
+
+test('NEGATIVE CONTROL: session-mode with prefetched --wo-size S on an escalated hub ticket stores L + wo_escalation', () => {
+  const sbx = sandbox(Object.assign({}, HUB, { measured: undefined }));
+  try {
+    const run = (size, sid) => spawnSync(process.execPath, [SESSION_MODE, 'set', '--fleet-task', ID, '--size', size, '--wo-size', 'S', '--session-id', sid], { cwd: sbx.repo, env: sbx.env, encoding: 'utf8', timeout: 30000 });
+    const refused = run('S', 'sid-pre-s');
+    assert.notEqual(refused.status, 0, 'escalated ticket must not be accepted at --size S');
+    assert.match(refused.stderr, /requires at least L/);
+    const r = run('L', 'sid-pre');
+    assert.equal(r.status, 0, r.stderr);
+    const m = sbx.marker('sid-pre');
+    assert.equal(m.wo_size, 'L');
+    assert.ok(m.wo_escalation, 'prefetched path must carry wo_escalation');
+    assert.equal(m.wo_escalation.measured_ok, false);
+  } finally { fs.rmSync(sbx.root, { recursive: true, force: true }); }
+});
+
+test('NEGATIVE CONTROL: an escalating body Class: line escalates whatever the hub class says (level none)', () => {
+  const e = lib.readEscalation({ title: '[S] x', class: 'recurring-patch', escalation: { level: 'none' }, body: 'Class: recurring-patch' });
+  assert.equal(e.escalated, true, 'explicit body marker agreeing with the hub class must escalate');
+  assert.equal(e.level, 'class_ticket');
+  assert.equal(lib.readEscalation({ class: 'one-off', escalation: { level: 'none' }, body: 'Class: recurring-patch' }).escalated, true);
+});
+
+test('NEGATIVE CONTROL: prefetched --wo-size S with an unreadable hub task fails closed (no resolved S work order)', () => {
+  const sbx = sandbox(HUB);
+  try {
+    fs.writeFileSync(path.join(sbx.root, 'fleet-stub'), `#!${process.execPath}\nprocess.stderr.write('hub ETIMEDOUT\\n');\nprocess.exit(1);\n`, { mode: 0o755 });
+    const r = spawnSync(process.execPath, [SESSION_MODE, 'set', '--fleet-task', ID, '--size', 'S', '--wo-size', 'S', '--session-id', 'sid-down'], { cwd: sbx.repo, env: sbx.env, encoding: 'utf8', timeout: 30000 });
+    assert.equal(r.status, 0, r.stderr);
+    const m = sbx.marker('sid-down');
+    assert.equal(m.wo_state, 'unresolved');
+    assert.equal(m.wo_size, null, 'unverified escalation must not store the prefetched S');
+    assert.match(r.stderr, /class facts unverifiable/);
+  } finally { fs.rmSync(sbx.root, { recursive: true, force: true }); }
+});
+
+test('NEGATIVE CONTROL: a caller hint (--wo-escalation none) is not trusted during a hub outage: fails closed and flags the marker for re-check', () => {
+  const sbx = sandbox({ task_id: ID, title: '[S] plain' });
+  try {
+    fs.writeFileSync(path.join(sbx.root, 'fleet-stub'), `#!${process.execPath}\nprocess.stderr.write('hub ETIMEDOUT\\n');\nprocess.exit(1);\n`, { mode: 0o755 });
+    const r = spawnSync(process.execPath, [SESSION_MODE, 'set', '--fleet-task', ID, '--size', 'S', '--wo-size', 'S', '--wo-escalation', 'none', '--session-id', 'sid-plain-down'], { cwd: sbx.repo, env: sbx.env, encoding: 'utf8', timeout: 30000 });
+    assert.equal(r.status, 0, r.stderr);
+    const m = sbx.marker('sid-plain-down');
+    assert.equal(m.wo_state, 'unresolved', 'PM ruling 01M97VYVM5 (B): no hint keeps a work order while the hub is unreadable');
+    assert.equal(m.wo_size, null);
+    assert.equal(m.wo_hub_unreadable, true, 'marker must say why, so the adopt hook re-judges it after the hub recovers');
+    assert.match(r.stderr, /class facts unverifiable/);
+  } finally { fs.rmSync(sbx.root, { recursive: true, force: true }); }
+});
+
+test('NEGATIVE CONTROL: a stray --wo-escalation none cannot bypass escalation while the hub is readable', () => {
+  const sbx = sandbox(Object.assign({}, HUB, { measured: undefined }));
+  try {
+    const r = spawnSync(process.execPath, [SESSION_MODE, 'set', '--fleet-task', ID, '--size', 'S', '--wo-size', 'S', '--wo-escalation', 'none', '--session-id', 'sid-lie'], { cwd: sbx.repo, env: sbx.env, encoding: 'utf8', timeout: 30000 });
+    assert.notEqual(r.status, 0, 'escalated ticket must still be refused at --size S');
+    assert.match(r.stderr, /requires at least L/);
   } finally { fs.rmSync(sbx.root, { recursive: true, force: true }); }
 });

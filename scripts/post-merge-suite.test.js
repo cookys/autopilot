@@ -320,7 +320,7 @@ test('a run past the cap is killed: exit 3, one TIMEOUT line, red receipt; negat
   assert.strictEqual(cut.r.status, 3, cut.r.stdout + cut.r.stderr);
   assert.ok(cut.secs < 5.5, `capped run took ${cut.secs}s`);
   assert.strictEqual(cut.sent.length, 1);
-  assert.match(cut.sent[0], /^send ns\/courier\/member post-merge TIMEOUT on [0-9a-f]+ after 0 min: 0 suite\(s\) finished, 0 red so far; rerun or revert with git revert -m 1 [0-9a-f]{7,12}$/);
+  assert.match(cut.sent[0], /^send ns\/courier\/member post-merge TIMEOUT on [0-9a-f]+ after 0 min: 0 suite\(s\) finished, 0 red so far; not finished: hooks\/tests\/hang\.test\.sh; red: none; rerun or revert with git revert -m 1 [0-9a-f]{7,12}$/);
   assert.strictEqual(cut.rec.result, 'red');
   const wide = run(60);
   assert.strictEqual(wide.r.status, 0, wide.r.stdout + wide.r.stderr);
@@ -332,4 +332,149 @@ test('--max-min rejects a non-number', () => {
   const r = spawnSync('bash', [SH, '--merged', 'a', '--base', 'b', '--notify', 'n/c/m', '--max-min', 'x'], { encoding: 'utf8' });
   assert.strictEqual(r.status, 2);
   assert.match(r.stderr, /--max-min needs a positive whole number/);
+});
+
+// 01M982799W: the timeout path records everything. Shared fixture: base and merged trees, optional heavy-run stand-in.
+function capRun({ script = SH, baseFiles, mergedFiles, jobs = 1, capS = 4, heavyRun = null, killAfterMs = 90000 }) {
+  const marker = `pmcap${process.pid}x${Math.random().toString(36).slice(2, 8)}`;
+  const sub = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v.replace(/MARKER/g, marker)]));
+  const dir = repo(sub(baseFiles));
+  const log = path.join(dir, 'fleet.log');
+  const e = envWithFleet(log);
+  e.AUTOPILOT_TEST_POST_MERGE_MAX_S = String(capS);
+  e.AUTOPILOT_POST_MERGE_JOBS = String(jobs);
+  e.AUTOPILOT_ALLOW_LONG_SUITE = '1';
+  const bin = e.PATH.split(':')[0];
+  if (heavyRun) {
+    fs.writeFileSync(path.join(bin, 'heavy-run'), heavyRun);
+    fs.chmodSync(path.join(bin, 'heavy-run'), 0o755);
+  }
+  const out = path.join(dir, 'out');
+  try {
+    git(dir, e, ['init', '-q']);
+    git(dir, e, ['add', '-A']);
+    git(dir, e, ['commit', '-qm', 'base']);
+    const base = git(dir, e, ['rev-parse', 'HEAD']);
+    for (const [p, body] of Object.entries(sub(mergedFiles))) fs.writeFileSync(path.join(dir, p), body);
+    git(dir, e, ['add', '-A']);
+    git(dir, e, ['commit', '-qm', 'merged']);
+    const merged = git(dir, e, ['rev-parse', 'HEAD']);
+    const t0 = Date.now();
+    const r = spawnSync('bash', [script, '--merged', merged, '--base', base, '--notify', 'ns/courier/member', '--out', out], { cwd: dir, env: e, encoding: 'utf8', timeout: killAfterMs });
+    const secs = (Date.now() - t0) / 1000;
+    spawnSync('sleep', ['1']);
+    const left = spawnSync('pgrep', ['-f', marker], { encoding: 'utf8' }).stdout.trim();
+    spawnSync('pkill', ['-9', '-f', marker]);
+    const sent = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean) : [];
+    const jsonFile = path.join(out, 'post-merge.json');
+    const doc = fs.existsSync(jsonFile) ? JSON.parse(fs.readFileSync(jsonFile, 'utf8')) : null;
+    let rec = null;
+    try { rec = JSON.parse(git(dir, e, ['notes', '--ref=merge-gate-receipts', 'show', merged])); } catch { /* none */ }
+    return { r, secs, left, sent, doc, rec };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(bin, { recursive: true, force: true });
+  }
+}
+
+const STUCK = {
+  baseFiles: {
+    'scripts/seed.js': 'v1\n',
+    'hooks/tests/ok.test.sh': '#!/usr/bin/env bash\n: scripts/seed.js\nexit 0\n',
+    'hooks/tests/stuck.test.sh': '#!/usr/bin/env bash\n: scripts/seed.js\nexec -a MARKER sleep 300\n',
+  },
+  mergedFiles: { 'scripts/seed.js': 'v2\n' },
+};
+
+function assertStuckCut(s) {
+  assert.strictEqual(s.r.status, 3, s.r.stdout + s.r.stderr);
+  assert.ok(s.secs < 60, `took ${s.secs}s`);
+  assert.strictEqual(s.left, '', 'the stuck suite process is gone');
+  assert.strictEqual(s.sent.length, 1);
+  assert.match(s.sent[0], /^send ns\/courier\/member post-merge TIMEOUT on [0-9a-f]+ after 0 min: 1 suite\(s\) finished, 0 red so far; not finished: hooks\/tests\/stuck\.test\.sh; red: none; rerun or revert with git revert -m 1 [0-9a-f]{7,12}$/);
+  assert.strictEqual(s.doc.timed_out, true);
+  assert.deepStrictEqual(s.doc.not_finished, ['hooks/tests/stuck.test.sh']);
+  assert.strictEqual(s.rec.result, 'red');
+}
+
+for (const jobs of [1, 2]) {
+  test(`stuck suite (jobs=${jobs}): cut inside the cap, TIMEOUT names it, post-merge.json written, red receipt, no leftover process`, () => {
+    assertStuckCut(capRun({ ...STUCK, jobs }));
+  });
+}
+
+test('heavy-run stand-in on PATH: the cap still cuts the run (timeout wraps heavy-run)', () => {
+  assertStuckCut(capRun({ ...STUCK, heavyRun: '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done\nshift\n"$@"\n' }));
+});
+
+function patchedCopy(from, to) {
+  const src = fs.readFileSync(SH, 'utf8');
+  assert.ok(src.includes(from));
+  const copyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-patched-'));
+  fs.mkdirSync(path.join(copyDir, 'scripts'));
+  const copy = path.join(copyDir, 'scripts', 'post-merge-suite.sh');
+  fs.writeFileSync(copy, src.replace(from, to));
+  for (const f of ['affected-suites.js', 'gate-time-watch.js', 'gate-receipt.js', 'lib']) fs.symlinkSync(path.join(path.dirname(SH), f), path.join(copyDir, 'scripts', f));
+  return { copy, done: () => fs.rmSync(copyDir, { recursive: true, force: true }) };
+}
+
+test('negative control: a copy without the cap is still running when the 15s harness limit kills it', () => {
+  const p = patchedCopy('hr=(timeout -k 30 "${max_s}s")', 'hr=()');
+  try {
+    const s = capRun({ ...STUCK, script: p.copy, killAfterMs: 15000 });
+    assert.strictEqual(s.r.status, null, 'killed by the harness, not finished by itself');
+    assert.ok(!s.sent.some((l) => /TIMEOUT/.test(l)));
+  } finally { p.done(); }
+});
+
+test('a base rerun shares the deadline: stuck on base -> base:<path> not finished, exit 3, json and receipt written', () => {
+  const s = capRun({
+    baseFiles: {
+      'scripts/seed.js': 'v1\n',
+      'hooks/tests/flip.test.sh': '#!/usr/bin/env bash\n: scripts/seed.js\nexec -a MARKER sleep 300\n',
+    },
+    mergedFiles: { 'scripts/seed.js': 'v2\n', 'hooks/tests/flip.test.sh': '#!/usr/bin/env bash\n: scripts/seed.js\nexit 1\n' },
+  });
+  assert.strictEqual(s.r.status, 3, s.r.stdout + s.r.stderr);
+  assert.ok(s.secs < 60, `took ${s.secs}s`);
+  assert.strictEqual(s.left, '', 'the stuck base rerun is gone');
+  assert.deepStrictEqual(s.doc.not_finished, ['base:hooks/tests/flip.test.sh']);
+  assert.deepStrictEqual(s.doc.red, ['hooks/tests/flip.test.sh']);
+  assert.strictEqual(s.doc.timed_out, true);
+  assert.match(s.sent[0], /not finished: base:hooks\/tests\/flip\.test\.sh; red: hooks\/tests\/flip\.test\.sh;/);
+  assert.strictEqual(s.rec.result, 'red');
+});
+
+test('a 137 before the deadline is an OOM kill, not a timeout; negative control: the old "any 137" rule calls it TIMEOUT', () => {
+  const oom = '#!/bin/sh\nexit 137\n';
+  const real = capRun({ ...STUCK, heavyRun: oom, capS: 60 });
+  assert.notStrictEqual(real.r.status, 3, real.r.stdout + real.r.stderr);
+  assert.ok(!real.sent.some((l) => /TIMEOUT/.test(l)));
+  const p = patchedCopy('is_cap() { [ "$1" -eq 124 ] || { [ "$1" -eq 137 ] && [ "$(date +%s)" -ge "$deadline" ]; }; }', 'is_cap() { [ "$1" -eq 124 ] || [ "$1" -eq 137 ]; }');
+  try {
+    const old = capRun({ ...STUCK, script: p.copy, heavyRun: oom, capS: 60 });
+    assert.strictEqual(old.r.status, 3);
+    assert.ok(old.sent.some((l) => /TIMEOUT/.test(l)));
+  } finally { p.done(); }
+});
+
+test('the timeout path still runs gate-time-watch; negative control: a copy that exits before it does not', () => {
+  const probe = (script) => {
+    const gw = path.join(os.tmpdir(), `pm-gw-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-gwcopy-'));
+    fs.mkdirSync(path.join(dir, 'scripts'));
+    const copy = path.join(dir, 'scripts', 'post-merge-suite.sh');
+    fs.writeFileSync(copy, fs.readFileSync(script, 'utf8'));
+    fs.writeFileSync(path.join(dir, 'scripts', 'gate-time-watch.js'), `require('fs').writeFileSync(${JSON.stringify(gw)}, 'ran');\n`);
+    for (const f of ['affected-suites.js', 'gate-receipt.js', 'lib']) fs.symlinkSync(path.join(path.dirname(SH), f), path.join(dir, 'scripts', f));
+    try {
+      const s = capRun({ ...STUCK, script: copy });
+      assert.strictEqual(s.r.status, 3, s.r.stdout + s.r.stderr);
+      return fs.existsSync(gw);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(gw, { force: true }); }
+  };
+  assert.strictEqual(probe(SH), true);
+  // the negative control is a copy that leaves on timeout before the summary, the way develop 9c9d47b815 did
+  const early = patchedCopy('if [ "${#order[@]}" -eq 0 ] && [ "$st" -ne 0 ] && [ "$timed_out" -eq 0 ]; then', 'if [ "$timed_out" -eq 1 ]; then fleet send "$NOTIFY" "post-merge TIMEOUT early"; exit 3; fi\nif [ "${#order[@]}" -eq 0 ] && [ "$st" -ne 0 ] && [ "$timed_out" -eq 0 ]; then');
+  try { assert.strictEqual(probe(early.copy), false); } finally { early.done(); }
 });

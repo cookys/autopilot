@@ -4,10 +4,13 @@
 # Usage:
 #   scripts/post-merge-suite.sh --merged <sha> --base <sha> --notify <fleet address> [--out <dir>] [--max-min <n>]
 #
-# --max-min caps the whole affected run (default 90, or AUTOPILOT_POST_MERGE_MAX_MIN); past it the run's process
-# group is killed, the merge counts as red (receipt red, exit 3) and the notify address gets one
-#   post-merge TIMEOUT on <short> after <n> min: <k> suite(s) finished, <r> red so far; rerun or revert
-# line, so an unfinished run never lingers on the host for hours.
+# --max-min caps the whole run (default 90, or AUTOPILOT_POST_MERGE_MAX_MIN): the affected run and every base rerun share
+# one deadline. Past it the running process group is killed, the merge counts as red (receipt red, exit 3), post-merge.json
+# still gets written (timed_out:true, not_finished:[paths, base reruns as base:<path>]), gate-time-watch still runs, and
+# the notify address gets one
+#   post-merge TIMEOUT on <short> after <n> min: <k> suite(s) finished, <r> red so far; not finished: <paths>; red: <paths>; rerun or revert ...
+# line, so an unfinished run never lingers on the host for hours. not_finished comes from one bounded (120 s) re-read of
+# the selection. A kill counts as a timeout only on timeout's 124, or a 137 at or past the deadline (an OOM kill earlier is not).
 #
 # In a detached worktree of <merged>, runs
 #   node scripts/affected-suites.js --base <base> --head <merged> --run --jobs <max(2, min(8, nproc/4)); AUTOPILOT_TEST_JOBS, then AUTOPILOT_POST_MERGE_JOBS override>
@@ -16,7 +19,7 @@
 # (the copy inside that worktree when it exists, otherwise this repo's script with --root).
 # Every red is rerun once, alone, in a detached worktree of <base>. A red that is green on base
 # (or absent there) is NEW. Writes <out>/post-merge.json:
-#   {merged, base, selected, red, new_red:[paths], wall_s}
+#   {merged, base, selected, red, new_red:[paths], wall_s, timed_out, not_finished:[paths]}
 # When new_red is non-empty, runs
 #   fleet send <notify> "post-merge NEW red on <short>: <paths>; revert with git revert -m 1 <merged>"
 # Then writes a merge-gate receipt (scripts/gate-receipt.js: green = no new red, red = any new red) as a git note pushed to origin;
@@ -34,7 +37,7 @@ while [ $# -gt 0 ]; do
     --notify) NOTIFY=${2:-}; shift 2 ;;
     --out) OUT=${2:-}; shift 2 ;;
     --max-min) MAX_MIN=${2:-}; shift 2 ;;
-    --help|-h) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --help|-h) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "post-merge-suite: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -76,6 +79,11 @@ trap cleanup EXIT
 git -C "$ROOT" worktree add --detach "$wt" "$full_m" >/dev/null || { echo "post-merge-suite: worktree add failed for $full_m" >&2; exit 2; }
 
 start=$(date +%s)
+deadline=$((start + max_s))
+# Seconds left before the shared deadline (0 when spent).
+left() { local n=$((deadline - $(date +%s))); if [ "$n" -lt 0 ]; then n=0; fi; echo "$n"; }
+# A kill is the cap only on timeout's own 124, or a 137 (KILL after -k) at or past the deadline; an earlier 137 is an OOM kill.
+is_cap() { [ "$1" -eq 124 ] || { [ "$1" -eq 137 ] && [ "$(date +%s)" -ge "$deadline" ]; }; }
 log=$tmp/run.out
 # timeout runs the command in its own process group and signals the whole group on expiry (KILL 30 s later).
 hr=(timeout -k 30 "${max_s}s")
@@ -84,15 +92,16 @@ if command -v heavy-run >/dev/null 2>&1; then hr+=(heavy-run -m 4G --); fi
 if command -v nice >/dev/null 2>&1; then hr+=(nice -n 10); fi
 if command -v ionice >/dev/null 2>&1; then hr+=(ionice -c3); fi
 if [ -f "$wt/scripts/affected-suites.js" ]; then
-  "${hr[@]}" node "$wt/scripts/affected-suites.js" --base "$full_b" --head "$full_m" --run --jobs "$jobs" >"$log" 2>"$tmp/run.err"
-  st=$?
+  sel=(node "$wt/scripts/affected-suites.js" --base "$full_b" --head "$full_m")
 else
-  "${hr[@]}" node "$SCRIPT_ROOT/scripts/affected-suites.js" --root "$wt" --base "$full_b" --head "$full_m" --run --jobs "$jobs" >"$log" 2>"$tmp/run.err"
-  st=$?
+  sel=(node "$SCRIPT_ROOT/scripts/affected-suites.js" --root "$wt" --base "$full_b" --head "$full_m")
 fi
+"${hr[@]}" "${sel[@]}" --run --jobs "$jobs" >"$log" 2>"$tmp/run.err"
+st=$?
 cat "$log"
 timed_out=0
-if [ "$st" -eq 124 ] || [ "$st" -eq 137 ]; then timed_out=1; fi
+run_cut=0
+if is_cap "$st"; then timed_out=1; run_cut=1; fi
 
 declare -A RC
 order=()
@@ -108,21 +117,7 @@ while IFS= read -r line; do
   esac
 done <"$log"
 
-if [ "$timed_out" -eq 1 ]; then
-  red_n=0
-  for p in "${order[@]+"${order[@]}"}"; do
-    if [ "${RC[$p]}" -ne 0 ]; then red_n=$((red_n + 1)); fi
-  done
-  line="post-merge TIMEOUT on ${short} after $((max_s / 60)) min: ${#order[@]} suite(s) finished, ${red_n} red so far; rerun or revert with git revert -m 1 ${short}"
-  if [ "${AUTOPILOT_GATE_RECEIPT:-on}" != off ]; then
-    node "$SCRIPT_ROOT/scripts/gate-receipt.js" --sha "$full_m" --result red --repo "$ROOT" >&2 || echo "post-merge-suite: gate-receipt exited non-zero (ignored)" >&2
-  fi
-  if ! command -v fleet >/dev/null 2>&1; then printf '%s\n' "$line"; exit 4; fi
-  fleet send "$NOTIFY" "$line"
-  exit 3
-fi
-
-if [ "${#order[@]}" -eq 0 ] && [ "$st" -ne 0 ]; then
+if [ "${#order[@]}" -eq 0 ] && [ "$st" -ne 0 ] && [ "$timed_out" -eq 0 ]; then
   cat "$tmp/run.err" >&2
   exit "$st"
 fi
@@ -133,15 +128,30 @@ for p in "${order[@]+"${order[@]}"}"; do
 done
 
 new_red=()
-if [ "${#red[@]}" -gt 0 ]; then
+not_finished=()
+if [ "$run_cut" -eq 1 ]; then
+  # The affected run was cut: the selected entries that printed no rc line are not finished (one bounded selection re-read).
+  timeout -k 5 120 "${sel[@]}" --json >"$tmp/sel.json" 2>/dev/null
+  while IFS= read -r p; do
+    if [ -n "$p" ] && [ -z "${RC[$p]+x}" ]; then not_finished+=("$p"); fi
+  done < <(node -e '
+    try {
+      const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+      const list = d.mode === "full" ? [...(d.always_run || []), ...(d.extra_runners || [])] : [...(d.suites || []), ...(d.extra_runners || [])];
+      for (const e of list) console.log(typeof e === "string" ? e : e.path);
+    } catch { console.log("(selection unreadable)"); }' "$tmp/sel.json")
+elif [ "${#red[@]}" -gt 0 ]; then
   git -C "$ROOT" worktree add --detach "$basewt" "$full_b" >/dev/null || { echo "post-merge-suite: worktree add failed for $full_b" >&2; exit 2; }
   for p in "${red[@]}"; do
     if [ ! -f "$basewt/$p" ]; then new_red+=("$p"); continue; fi
+    rem=$(left)
+    if [ "$rem" -le 0 ]; then timed_out=1; not_finished+=("base:$p"); continue; fi
     (
       cd "$basewt" || exit 99
-      if [[ "$p" == *.test.js ]]; then node --test "$p"; else bash "$p"; fi
+      if [[ "$p" == *.test.js ]]; then exec timeout -k 10 "${rem}s" node --test "$p"; else exec timeout -k 10 "${rem}s" bash "$p"; fi
     ) >"$tmp/base.out" 2>"$tmp/base.err"
     brc=$?
+    if is_cap "$brc"; then timed_out=1; not_finished+=("base:$p"); continue; fi
     if [ "$brc" -eq 0 ]; then new_red+=("$p"); fi
   done
 fi
@@ -152,12 +162,14 @@ wall=$((end - start))
 gate_wall=$wall
 if [ -n "${AUTOPILOT_TEST_POST_MERGE_WALL_S:-}" ]; then gate_wall=$AUTOPILOT_TEST_POST_MERGE_WALL_S; fi
 over_line=
-if [ "$gate_wall" -gt 5400 ]; then
+if [ "$gate_wall" -gt 5400 ] && [ "$timed_out" -eq 0 ]; then
   over_min=$((gate_wall / 60))
   over_line="post-merge suite took ${over_min} min on ${short}, over 90"
 fi
 : >"$tmp/red.list"
 : >"$tmp/new.list"
+: >"$tmp/nf.list"
+if [ "${#not_finished[@]}" -gt 0 ]; then printf '%s\n' "${not_finished[@]}" >"$tmp/nf.list"; fi
 if [ "${#red[@]}" -gt 0 ]; then printf '%s\n' "${red[@]}" >"$tmp/red.list"; fi
 if [ "${#new_red[@]}" -gt 0 ]; then printf '%s\n' "${new_red[@]}" >"$tmp/new.list"; fi
 
@@ -165,19 +177,29 @@ node "$SCRIPT_ROOT/scripts/gate-time-watch.js" >&2 || echo "post-merge-suite: ga
 
 # Merge-gate receipt for the fleet rollout train: green = no NEW red, red = any NEW red. A failed receipt write never changes this script's verdict.
 receipt_result=green
-if [ "${#new_red[@]}" -gt 0 ]; then receipt_result=red; fi
+if [ "${#new_red[@]}" -gt 0 ] || [ "$timed_out" -eq 1 ]; then receipt_result=red; fi
 if [ "${AUTOPILOT_GATE_RECEIPT:-on}" != off ]; then
   node "$SCRIPT_ROOT/scripts/gate-receipt.js" --sha "$full_m" --result "$receipt_result" --repo "$ROOT" >&2 || echo "post-merge-suite: gate-receipt exited non-zero (ignored)" >&2
 fi
 
-node - "$OUT/post-merge.json" "$full_m" "$full_b" "$wall" "${#order[@]}" "$tmp/red.list" "$tmp/new.list" <<'JS'
+node - "$OUT/post-merge.json" "$full_m" "$full_b" "$wall" "${#order[@]}" "$tmp/red.list" "$tmp/new.list" "$timed_out" "$tmp/nf.list" <<'JS'
 const fs = require('fs');
-const [out, merged, base, wall, selected, redFile, newFile] = process.argv.slice(2);
+const [out, merged, base, wall, selected, redFile, newFile, timedOut, nfFile] = process.argv.slice(2);
 const lines = (f) => fs.readFileSync(f, 'utf8').split('\n').filter(Boolean);
 fs.writeFileSync(out, JSON.stringify({
   merged, base, selected: Number(selected), red: lines(redFile), new_red: lines(newFile), wall_s: Number(wall),
+  timed_out: timedOut === '1', not_finished: lines(nfFile),
 }) + '\n');
 JS
+
+if [ "$timed_out" -eq 1 ]; then
+  nf=$(IFS=' '; echo "${not_finished[*]+"${not_finished[*]}"}")
+  rs=$(IFS=' '; echo "${red[*]+"${red[*]}"}")
+  line="post-merge TIMEOUT on ${short} after $((max_s / 60)) min: ${#order[@]} suite(s) finished, ${#red[@]} red so far; not finished: ${nf:-(none listed)}; red: ${rs:-none}; rerun or revert with git revert -m 1 ${short}"
+  if ! command -v fleet >/dev/null 2>&1; then printf '%s\n' "$line"; exit 4; fi
+  fleet send "$NOTIFY" "$line"
+  exit 3
+fi
 
 if [ -n "$over_line" ] || [ "${#new_red[@]}" -gt 0 ]; then
   new_line=

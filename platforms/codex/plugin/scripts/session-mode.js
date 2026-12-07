@@ -1207,8 +1207,23 @@ function applyClassEscalation(res, data) {
   });
 }
 
+// Plan: also travels in the task body (escalated class tickets carry it only there). Title wins; else the LAST body `Plan:` line
+// (same convention as class-escalation's `Class:` line).
+function lastBodyPlan(data) {
+  let plan = null;
+  for (const f of ['body', 'text', 'description', 'brief']) {
+    if (typeof data[f] !== 'string') continue;
+    for (const line of data[f].split(/\r?\n/)) {
+      const p = workOrderPlan.parse(line).plan;
+      if (p) plan = p;
+    }
+  }
+  return plan;
+}
+
 function resolveWorkOrderData(taskId, repoRoot, data) {
   const parsed = workOrderPlan.parse(data.title);
+  if (!parsed.plan) parsed.plan = lastBodyPlan(data);
   if (parsed.size === 'conflict') {
     return {
       ok: true,
@@ -1225,7 +1240,7 @@ function resolveWorkOrderData(taskId, repoRoot, data) {
       wo_size: null,
       wo_plan: parsed.plan,
       wo_state: 'unresolved',
-      plan_receipt: null,
+      plan_receipt: parsed.plan && typeof parsed.plan === 'object' ? derivePlanReceiptFromGit(repoRoot, parsed.plan.sha, parsed.plan.path) : null,
       stderr: `session-mode: fleet task ${taskId}: no Size in work order; stored wo_state: unresolved\n`,
     };
   }

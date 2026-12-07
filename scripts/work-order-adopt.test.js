@@ -519,3 +519,29 @@ test('negative control: refuses inherited parent session id without explicit --s
     sbx.cleanup();
   }
 });
+
+test('Plan: only in the task body is parsed into wo_plan (last body line wins; title Plan: wins over body)', () => {
+  const sbx = makeSandbox();
+  try {
+    sbx.setTasks({
+      '01M7BODYPLAN00000000000001': {
+        id: '01M7BODYPLAN00000000000001',
+        title: '[L] Escalated class ticket',
+        body: 'Plan: docs/a.md@aaaaaaa\nnotes\nPlan: docs/b.md@bbbbbbb',
+      },
+      '01M7TITLEPLAN0000000000002': {
+        id: '01M7TITLEPLAN0000000000002',
+        title: '[L] Title plan\nPlan: docs/t.md@ccccccc',
+        body: 'Plan: docs/b.md@bbbbbbb',
+      },
+    });
+    const r1 = sbx.runSessionMode(['set', '--fleet-task', '01M7BODYPLAN00000000000001', '--session-id', 'sid-body-plan']);
+    assert.equal(r1.status, 0, `stderr: ${r1.stderr}`);
+    assert.deepEqual(sbx.readMarker('sid-body-plan').wo_plan, { path: 'docs/b.md', sha: 'bbbbbbb' });
+    const r2 = sbx.runSessionMode(['set', '--fleet-task', '01M7TITLEPLAN0000000000002', '--session-id', 'sid-title-plan']);
+    assert.equal(r2.status, 0, `stderr: ${r2.stderr}`);
+    assert.deepEqual(sbx.readMarker('sid-title-plan').wo_plan, { path: 'docs/t.md', sha: 'ccccccc' });
+  } finally {
+    sbx.cleanup();
+  }
+});

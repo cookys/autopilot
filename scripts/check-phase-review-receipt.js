@@ -1675,18 +1675,26 @@ function validateModeA(flags, opts = {}) {
         if (rc.reviewed_head !== lastE.head) rbad(`reviewed_head ${rc.reviewed_head} != last generation head ${lastE.head}`);
         if (!Array.isArray(r.not_fixed_ids) || r.not_fixed_ids.length > 0) rbad('not_fixed_ids is not empty');
         if (!Array.isArray(r.refutation_failed_ids) || r.refutation_failed_ids.length > 0) rbad('refutation_failed_ids is not empty');
-        const results = new Map((Array.isArray(r.results) ? r.results : []).map((x) => [x && x.id, x && x.status]));
+        const results = new Map();
+        for (const x of (Array.isArray(r.results) ? r.results : [])) {
+          if (!x || typeof x.id !== 'string' || results.has(x.id)) rbad(`results entry ${JSON.stringify(x && x.id)} is missing or duplicated`);
+          if (x.status !== 'fixed' && x.status !== 'refutation_holds') rbad(`results entry ${x.id} is ${JSON.stringify(x.status)}, not fixed or refutation_holds`);
+          results.set(x.id, x.status);
+        }
         for (const f of derivedState.open_findings) {
           const st = results.get(f.id);
           if (st !== 'fixed' && st !== 'refutation_holds') rbad(`open finding ${f.id} is ${JSON.stringify(st)} in the recheck, not fixed or refutation_holds`);
         }
         const seat = r.seat || {};
-        const seatFam = familyGate.seatFamily({ engine: [seat.model, seat.runner].filter(Boolean).join('@') });
+        const seatFam = familyGate.seatFamily({ engine: String(seat.model || seat.runner || '') })  // the model decides; a runner name (codex) must not mask a claude model;
         const implFams = familyGate.familiesOfImplementer(familyGate.recordedImplementerEngines(chain).join(',')).families;
         if (seatFam === 'unknown' || implFams.length === 0 || implFams.includes(seatFam)) rbad(`recheck seat family ${seatFam} is not outside the implementer families ${JSON.stringify(implFams)}`);
         const tipRes = spawnSync('git', ['rev-parse', branch], { cwd: repoRoot, encoding: 'utf8' });
         const anc = spawnSync('git', ['merge-base', '--is-ancestor', '--end-of-options', String(rc.repaired_head || ''), tipRes.stdout.trim()], { cwd: repoRoot, encoding: 'utf8' });
         if (tipRes.status !== 0 || typeof rc.repaired_head !== 'string' || anc.status !== 0) rbad(`repaired_head ${rc.repaired_head} is not on ${branch}`);
+        const fwd = spawnSync('git', ['merge-base', '--is-ancestor', '--end-of-options', String(lastE.head), rc.repaired_head], { cwd: repoRoot, encoding: 'utf8' });
+        const same = spawnSync('git', ['rev-parse', '--verify', '--end-of-options', `${rc.repaired_head}^{commit}`], { cwd: repoRoot, encoding: 'utf8' });
+        if (fwd.status !== 0 || same.status !== 0 || same.stdout.trim() === lastE.head) rbad(`repaired_head ${rc.repaired_head} is not a repair commit after the reviewed head ${lastE.head}`);
         recheckAdopted = true;
         console.log(`Repair recheck adopted: ${rcPath} (generation ${lastGenN}, seat family ${seatFam})`);
       }

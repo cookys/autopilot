@@ -468,6 +468,7 @@ codex_transport_run() {
       systemd-run --user --scope --quiet --unit="$CODEX_CGROUP_UNIT" -- \
         env -C "$trusted_cwd" setsid ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} "$bin" exec --model "$model" \
         --sandbox read-only \
+        -c 'approval_policy="never"' \
         --skip-git-repo-check \
         -c "model_reasoning_effort=\"$effort\"" \
         "${_cnf_args[@]}" \
@@ -477,6 +478,7 @@ codex_transport_run() {
       systemd-run --user --scope --quiet --unit="$CODEX_CGROUP_UNIT" -- \
         setsid ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} "$bin" exec --model "$model" \
         --sandbox read-only \
+        -c 'approval_policy="never"' \
         --skip-git-repo-check \
         -c "model_reasoning_effort=\"$effort\"" \
         "${_cnf_args[@]}" \
@@ -487,6 +489,7 @@ codex_transport_run() {
     if [ -n "$trusted_cwd" ]; then
       env -C "$trusted_cwd" setsid ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} "$bin" exec --model "$model" \
         --sandbox read-only \
+        -c 'approval_policy="never"' \
         --skip-git-repo-check \
         -c "model_reasoning_effort=\"$effort\"" \
         "${_cnf_args[@]}" \
@@ -495,6 +498,7 @@ codex_transport_run() {
     else
       setsid ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} "$bin" exec --model "$model" \
         --sandbox read-only \
+        -c 'approval_policy="never"' \
         --skip-git-repo-check \
         -c "model_reasoning_effort=\"$effort\"" \
         "${_cnf_args[@]}" \
@@ -728,13 +732,26 @@ const isTrace = (s) => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z[ \t]+(?:
 let i = 0;
 while (i < lines.length && strip(lines[i]) === "") i++;
 if (i >= lines.length) process.exit(1);
-while (i < lines.length && isTrace(strip(lines[i]))) i++;
+// codex 0.174 prints a WARNING block (approval) before the banner: a
+// "WARNING:" line plus its "- " or indented continuation lines.
+const skipPre = () => {
+  for (;;) {
+    while (i < lines.length && isTrace(strip(lines[i]))) i++;
+    if (i < lines.length && /^WARNING:/.test(strip(lines[i]))) {
+      i++;
+      while (i < lines.length && /^(?:- |[ \t]+\S)/.test(strip(lines[i]))) i++;
+      continue;
+    }
+    return;
+  }
+};
+skipPre();
 if (i >= lines.length) process.exit(1);
 let hasPromptSourceLine = false;
 if (strip(lines[i]) === "Reading prompt from stdin...") {
   hasPromptSourceLine = true;
   i += 1;
-  while (i < lines.length && isTrace(strip(lines[i]))) i++;
+  skipPre();
   if (i >= lines.length) process.exit(1);
 }
 const banner = strip(lines[i]);

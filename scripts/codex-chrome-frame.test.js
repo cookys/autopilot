@@ -103,3 +103,24 @@ test('empty file is rejected', () => {
   const f = stderrFile('empty.txt', '');
   assert.equal(hasFrame(f), false);
 });
+
+test('codex 0.174 approval WARNING block before the banner (real stderr sample)', () => {
+  const sample = path.join(__dirname, 'fixtures/codex-0174-approval-warning-stderr.txt');
+  assert.equal(hasFrame(sample), true);
+});
+
+test('WARNING with continuation lines between Reading prompt and banner', () => {
+  const f = stderrFile(
+    'warning-block.txt',
+    'Reading prompt from stdin...\nWARNING: ask a human\n- one\n  indented\n' + 'OpenAI Codex v0.174.0\n--------\nbody\n--------\n',
+  );
+  assert.equal(hasFrame(f), true);
+});
+
+test('WARNING block without a banner is still rejected', () => {
+  const f = stderrFile(
+    'warning-no-banner.txt',
+    'Reading prompt from stdin...\nWARNING: ask a human\n- one\nsomething else\n--------\nbody\n--------\n',
+  );
+  assert.equal(hasFrame(f), false);
+});

@@ -164,31 +164,83 @@ function runCapProbe({ script = SH, withHeavyRun = false } = {}) {
 
 const jobsOf = (lines) => Number((lines.find((l) => l.startsWith('affected ')) || '').match(/--jobs (\d+)/)?.[1]);
 
-test('jobs are capped at 2 even on a many-CPU host; heavy-run wraps the run when present', () => {
+test('jobs default to nproc/4 (min 2): 32 CPUs gives 8; heavy-run wraps the run when present', () => {
   const { r, lines } = runCapProbe({ withHeavyRun: true });
   assert.strictEqual(r.status, 0, r.stdout + r.stderr);
-  assert.strictEqual(jobsOf(lines), 2);
-  assert.ok(lines.includes('heavy-run -m 4G -- node ' + lines.find((l) => l.startsWith('heavy-run')).split('-- node ')[1]));
+  assert.strictEqual(jobsOf(lines), 8);
+  assert.match(lines.find((l) => l.startsWith('heavy-run')), /^heavy-run -m 4G -- (nice -n 10 )?(ionice -c3 )?node /);
   assert.ok(lines.findIndex((l) => l.startsWith('heavy-run')) < lines.findIndex((l) => l.startsWith('affected ')));
 });
 
 test('without heavy-run the run proceeds unwrapped and without error', () => {
   const { r, lines } = runCapProbe();
   assert.strictEqual(r.status, 0, r.stdout + r.stderr);
-  assert.strictEqual(jobsOf(lines), 2);
+  assert.strictEqual(jobsOf(lines), 8);
   assert.strictEqual(lines.filter((l) => l.startsWith('heavy-run')).length, 0);
 });
 
-test('negative control: a copy with the cap raised to 6 is detected as over 2', () => {
-  const patched = path.join(os.tmpdir(), `pms-cap6-${process.pid}.sh`);
-  const src = fs.readFileSync(SH, 'utf8').replace('if [ "$jobs" -gt 2 ]; then jobs=2; fi', 'if [ "$jobs" -gt 6 ]; then jobs=6; fi');
-  assert.notStrictEqual(src, fs.readFileSync(SH, 'utf8'));
-  fs.writeFileSync(patched, src);
+test('AUTOPILOT_POST_MERGE_JOBS overrides the default; negative control: a copy without the override line ignores it', () => {
+  const prev = process.env.AUTOPILOT_POST_MERGE_JOBS;
+  process.env.AUTOPILOT_POST_MERGE_JOBS = '3';
   try {
-    const { lines } = runCapProbe({ script: patched });
-    assert.strictEqual(jobsOf(lines), 6);
-    assert.ok(jobsOf(lines) > 2, 'cap 6 must exceed 2, which the real-script test rejects');
-  } finally { fs.rmSync(patched, { force: true }); }
+    assert.strictEqual(jobsOf(runCapProbe().lines), 3);
+    const patched = path.join(os.tmpdir(), `pms-nojobs-${process.pid}.sh`);
+    const orig = fs.readFileSync(SH, 'utf8');
+    const src = orig.replace(/^if \[\[ "\$\{AUTOPILOT_POST_MERGE_JOBS.*\n/m, '');
+    assert.notStrictEqual(src, orig);
+    fs.writeFileSync(patched, src);
+    try { assert.strictEqual(jobsOf(runCapProbe({ script: patched }).lines), 8); } finally { fs.rmSync(patched, { force: true }); }
+  } finally {
+    if (prev === undefined) delete process.env.AUTOPILOT_POST_MERGE_JOBS; else process.env.AUTOPILOT_POST_MERGE_JOBS = prev;
+  }
+});
+
+function runSleepers(jobs, extra = {}) {
+  const dir = repo({
+    'scripts/seed.js': 'v1\n',
+    'hooks/tests/a.test.sh': '#!/usr/bin/env bash\n: scripts/seed.js\nsleep 2\nexit 0\n',
+    'hooks/tests/b.test.sh': '#!/usr/bin/env bash\n: scripts/seed.js\nsleep 2\nexit 0\n',
+    ...extra,
+  });
+  const e = envWithFleet(path.join(dir, 'fleet.log'));
+  e.AUTOPILOT_POST_MERGE_JOBS = String(jobs);
+  e.AUTOPILOT_ALLOW_LONG_SUITE = '1';
+  e.AUTOPILOT_GATE_RECEIPT = 'off';
+  delete e.AUTOPILOT_TEST_JOBS;
+  try {
+    git(dir, e, ['init', '-q']);
+    git(dir, e, ['add', '-A']);
+    git(dir, e, ['commit', '-qm', 'base']);
+    const base = git(dir, e, ['rev-parse', 'HEAD']);
+    fs.writeFileSync(path.join(dir, 'scripts/seed.js'), 'v2\n');
+    git(dir, e, ['add', '-A']);
+    git(dir, e, ['commit', '-qm', 'merged']);
+    const merged = git(dir, e, ['rev-parse', 'HEAD']);
+    const t0 = Date.now();
+    const r = spawnSync('bash', [SH, '--merged', merged, '--base', base, '--notify', 'ns/courier/member', '--out', path.join(dir, 'out')], { cwd: dir, env: e, encoding: 'utf8' });
+    const secs = (Date.now() - t0) / 1000;
+    const doc = JSON.parse(fs.readFileSync(path.join(dir, 'out', 'post-merge.json'), 'utf8'));
+    return { r, secs, doc };
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+test('JOBS=2 runs two 2s suites in parallel (< 3.5s); negative control: JOBS=1 takes >= 4s', () => {
+  const par = runSleepers(2);
+  assert.strictEqual(par.r.status, 0, par.r.stdout + par.r.stderr);
+  assert.ok(par.doc.selected >= 2);
+  assert.ok(par.secs < 3.5, `parallel took ${par.secs}s`);
+  const ser = runSleepers(1);
+  assert.ok(ser.secs >= 4, `serial took ${ser.secs}s`);
+});
+
+test('red detection still works with parallel jobs; lists are sorted', () => {
+  const { r, doc } = runSleepers(2, {
+    'hooks/tests/c.test.sh': '#!/usr/bin/env bash\n: scripts/seed.js\n[ -f scripts/seed.js ] && grep -q v2 scripts/seed.js && exit 1\nexit 0\n',
+    'hooks/tests/d.test.sh': '#!/usr/bin/env bash\n: scripts/seed.js\n[ -f scripts/seed.js ] && grep -q v2 scripts/seed.js && exit 1\nexit 0\n',
+  });
+  assert.strictEqual(r.status, 1, r.stdout + r.stderr);
+  assert.deepStrictEqual(doc.new_red, ['hooks/tests/c.test.sh', 'hooks/tests/d.test.sh']);
+  assert.deepStrictEqual(doc.red, [...doc.red].sort());
 });
 
 test('calls gate-time-watch: slow gate-runs open one task, and a failing watcher never changes the exit', () => {

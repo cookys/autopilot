@@ -5,7 +5,8 @@
 #   scripts/post-merge-suite.sh --merged <sha> --base <sha> --notify <fleet address> [--out <dir>]
 #
 # In a detached worktree of <merged>, runs
-#   node scripts/affected-suites.js --base <base> --head <merged> --run --jobs <min(2, nproc/2), or AUTOPILOT_TEST_JOBS>
+#   node scripts/affected-suites.js --base <base> --head <merged> --run --jobs <max(2, nproc/4); AUTOPILOT_TEST_JOBS, then AUTOPILOT_POST_MERGE_JOBS override>
+# (affected-suites runs the entries in that many parallel jobs, each with its own TMPDIR, under nice -n 10 / ionice -c3 here; its output lists stay in selection order)
 # (wrapped in `heavy-run -m 4G --` when heavy-run is on PATH, so an OOM or CPU hog stays in its own scope)
 # (the copy inside that worktree when it exists, otherwise this repo's script with --root).
 # Every red is rerun once, alone, in a detached worktree of <base>. A red that is green on base
@@ -46,10 +47,10 @@ full_m=$(git -C "$ROOT" rev-parse "$MERGED") || exit 2
 full_b=$(git -C "$ROOT" rev-parse "$BASE") || exit 2
 short=$(git -C "$ROOT" rev-parse --short "$full_m")
 jobs=$(nproc 2>/dev/null || echo 2)
-jobs=$((jobs / 2))
-if [ "$jobs" -lt 1 ]; then jobs=1; fi
-if [ "$jobs" -gt 2 ]; then jobs=2; fi
+jobs=$((jobs / 4))
+if [ "$jobs" -lt 2 ]; then jobs=2; fi
 if [[ "${AUTOPILOT_TEST_JOBS:-}" =~ ^[1-9][0-9]*$ ]]; then jobs=$AUTOPILOT_TEST_JOBS; fi
+if [[ "${AUTOPILOT_POST_MERGE_JOBS:-}" =~ ^[1-9][0-9]*$ ]]; then jobs=$AUTOPILOT_POST_MERGE_JOBS; fi
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/post-merge-suite.XXXXXX")
 wt=$tmp/merged
@@ -67,6 +68,9 @@ start=$(date +%s)
 log=$tmp/run.out
 hr=()
 if command -v heavy-run >/dev/null 2>&1; then hr=(heavy-run -m 4G --); fi
+# Low CPU and IO priority so a parallel run does not starve other work on the host.
+if command -v nice >/dev/null 2>&1; then hr+=(nice -n 10); fi
+if command -v ionice >/dev/null 2>&1; then hr+=(ionice -c3); fi
 if [ -f "$wt/scripts/affected-suites.js" ]; then
   "${hr[@]}" node "$wt/scripts/affected-suites.js" --base "$full_b" --head "$full_m" --run --jobs "$jobs" >"$log" 2>"$tmp/run.err"
   st=$?

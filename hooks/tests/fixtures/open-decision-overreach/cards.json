@@ -40,6 +40,7 @@
         "tier": "2",
         "scope": "external",
         "hangar-path": "none",
+        "cookys-path-tried": "01M97NVZ07R4D4660985655W3E",
         "kind": "decide",
         "title": "要到場嗎",
         "question": "手機按允許並且搬走資料夾嗎？",
@@ -179,7 +180,7 @@
       "question": "在手機上按允許",
       "executor": "ns/cc/exec--claude",
       "operator-step-none": "test fixture: fields carry the step",
-      "device": "phone-1",
+      "device": "physical:phone-1",
       "location": "example-host lab bench",
       "screen-text": "允許",
       "verification": "畫面出現已允許"

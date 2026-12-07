@@ -149,6 +149,20 @@ function preOpenOverreach(args, ex, env = process.env) {
       return { code: 7, message: `open-decision: 拒絕開卡：--kind step 必填 ${gap.map((k) => `--${k}`).join('、')}；沒有寫入任何東西` };
     }
   }
+  // presence 卡或 --kind step 卡寫「機隊沒有路徑」時，必須附上「已先派 hangar 走 cookys→sudo 試過且失敗」的實證 id。
+  // 豁免：identity（操作員本人的登入）；--device 以 physical: 或「實體」開頭（實體、非主機的東西）。
+  if ((ex.category === 'presence' || args.kind === 'step') && ex.category !== 'identity' && noHangarPath(ex['hangar-path'])) {
+    const dev = typeof ex.device === 'string' ? ex.device.trim() : '';
+    if (!(dev.startsWith('physical:') || dev.startsWith('實體'))) {
+      const tried = ex['cookys-path-tried'];
+      if (typeof tried !== 'string' || !tried.trim()) {
+        return { code: 7, message: `open-decision: 拒絕開卡：缺 --cookys-path-tried <26 碼單號或訊息 id>。先派 hangar 走 cookys→sudo 試，拿失敗實證再開卡；沒有寫入任何東西` };
+      }
+      if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(tried.trim())) {
+        return { code: 7, message: `open-decision: 拒絕開卡：--cookys-path-tried 必須是 26 碼 Crockford id（單號或訊息 id）。先派 hangar 走 cookys→sudo 試，拿失敗實證再開卡；沒有寫入任何東西` };
+      }
+    }
+  }
   const nab = ex['not-answered-before'];
   const hit = precedentHit(ex, env);
   if (hit && hit.error) {

@@ -3030,6 +3030,7 @@ async function handleRecheck(flags) {
   fs.mkdirSync(recheckDir, { recursive: true });
   const timeout = flags.timeout || '20m';
   const nonce = crypto.randomBytes(12).toString('hex');
+  const seatAnswers = {};  // seat id -> last accepted answer text; becomes recheck.seat.artifact
   const ask = async (seat, prompt) => {
     const specFile = path.join(recheckDir, `question-${seat.id}.md`);
     writeFileSyncAtomic(specFile, `${prompt}\n`);
@@ -3037,6 +3038,7 @@ async function handleRecheck(flags) {
     const res = await runSeatDispatch(seat, repoRoot, recheckDir, specFile, timeout, implementerFamilies.join(','), true);
     const raw = res.rawOutput && typeof res.rawOutput === 'object' ? res.rawOutput : {};
     const ok = res.status === 'reviewed' && typeof raw.answer === 'string';
+    if (ok) seatAnswers[seat.id] = raw.answer;
     return {
       ok,
       text: ok ? raw.answer : '',
@@ -3064,6 +3066,15 @@ async function handleRecheck(flags) {
   }
   const passed = run.status === 'passed';
   const listed = run.status === 'failed' ? blockersRaw.filter((f) => run.not_fixed_ids.includes(f.id)) : blockersRaw;
+  const recheckBlockOut = repairRecheck.recheckBlock(run);
+  if (passed && recheckBlockOut.seat && typeof seatAnswers[recheckBlockOut.seat.id] === 'string') {
+    const ansRel = path.join(`recheck-g${generation}`, `answer-${recheckBlockOut.seat.id}.txt`);
+    writeFileSyncAtomic(path.join(reviewPhaseDir, ansRel), seatAnswers[recheckBlockOut.seat.id]);
+    recheckBlockOut.seat.artifact = {
+      path: path.join(`review-${phase}`, ansRel),
+      sha256: crypto.createHash('sha256').update(seatAnswers[recheckBlockOut.seat.id]).digest('hex'),
+    };
+  }
   const out = {
     schema_version: 1,
     artifact_type: 'code_review_recheck',
@@ -3076,7 +3087,7 @@ async function handleRecheck(flags) {
       : (run.status === 'failed' ? repairRecheck.POLICY_ADJUDICATION : `recheck_${run.status}`),
     terminal: passed,
     findings: passed ? [] : listed,
-    recheck: repairRecheck.recheckBlock(run),
+    recheck: recheckBlockOut,
     usage: run.usage,
     duration_ms: run.duration_ms,
   };

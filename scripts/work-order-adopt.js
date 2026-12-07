@@ -14,7 +14,7 @@
  *      scripts/lib/work-order-plan.js.
  *   2. If the live marker has any non-empty task-scoped field (`sessionMode.NEW_TASK_CLEARED`) and
  *      its `wo_task` (else `fleet_task_id`) differs from `<id>`, invokes:
- *        `session-mode.js set --new-task --fleet-task <id> --size <S> --wo-size <S> [--wo-plan <P>] [--bug] [--urgent]`
+ *        `session-mode.js set --new-task --fleet-task <id> --size <S> --wo-size <S> --wo-escalation none [--wo-plan <P>] [--bug] [--urgent]`
  *      otherwise omits `--new-task`. Passing `--wo-size` (and `--wo-plan`) avoids a second
  *      `fleet task show` spawn inside `session-mode.js`.
  *   3. Queries `stage-graph.js` for `<entry>` of `{ size, bug, urgent }` and invokes:
@@ -263,7 +263,8 @@ function adoptWorkOrder(argv = process.argv.slice(2)) {
   // a prefetched --wo-size would skip applyClassEscalation.
   const esc = classEscalation.readEscalation(shown.task);
   setArgs.push('--fleet-task', taskId, '--size', esc.escalated ? classEscalation.effectiveSize(tag.size, esc) : tag.size);
-  if (!esc.escalated) setArgs.push('--wo-size', tag.size);
+  // --wo-escalation none: this hub read verified the ticket is not escalated, so session-mode need not re-read it.
+  if (!esc.escalated) setArgs.push('--wo-size', tag.size, '--wo-escalation', 'none');
   if (parsedPlan) {
     const woPlanArg = typeof parsedPlan === 'string' ? parsedPlan : `${parsedPlan.path}@${parsedPlan.sha}`;
     setArgs.push('--wo-plan', woPlanArg);

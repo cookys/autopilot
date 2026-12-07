@@ -230,3 +230,15 @@ test('NEGATIVE CONTROL: prefetched --wo-size S with an unreadable hub task fails
     assert.match(r.stderr, /class facts unverifiable/);
   } finally { fs.rmSync(sbx.root, { recursive: true, force: true }); }
 });
+
+test('NEGATIVE CONTROL: a plain ticket prefetched by adopt (--wo-escalation none) still resolves locally during a hub outage', () => {
+  const sbx = sandbox({ task_id: ID, title: '[S] plain' });
+  try {
+    fs.writeFileSync(path.join(sbx.root, 'fleet-stub'), `#!${process.execPath}\nprocess.stderr.write('hub ETIMEDOUT\\n');\nprocess.exit(1);\n`, { mode: 0o755 });
+    const r = spawnSync(process.execPath, [SESSION_MODE, 'set', '--fleet-task', ID, '--size', 'S', '--wo-size', 'S', '--wo-escalation', 'none', '--session-id', 'sid-plain-down'], { cwd: sbx.repo, env: sbx.env, encoding: 'utf8', timeout: 30000 });
+    assert.equal(r.status, 0, r.stderr);
+    const m = sbx.marker('sid-plain-down');
+    assert.equal(m.wo_size, 'S');
+    assert.notEqual(m.wo_state, 'unresolved');
+  } finally { fs.rmSync(sbx.root, { recursive: true, force: true }); }
+});

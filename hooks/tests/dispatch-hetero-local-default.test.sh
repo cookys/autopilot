@@ -410,7 +410,7 @@ assert_eq "false" "$_f1_sleep_alive" "f1: heartbeat sleep pid is no longer alive
 PROMPT="$TEST_TMP/prompt-f1b.txt"
 printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nTask-Class: simple-script\nedit ok.txt\n' > "$PROMPT"
 RUNS="$TEST_TMP/runs-f1b"; mkdir -p "$RUNS"; : > "$LEASE_LOG"
-tail -f /dev/null >/dev/null 2>&1 &
+timeout 120 tail -f /dev/null >/dev/null 2>&1 &  # bounded: a killed test run must not leave an orphan tail
 F1B_STANDIN_PID=$!
 F1B_SLEEP_PID_CAPTURE="$TEST_TMP/f1b-heartbeat-sleep-pid"
 (

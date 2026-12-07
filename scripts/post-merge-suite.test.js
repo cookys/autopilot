@@ -288,3 +288,48 @@ test('calls gate-time-watch: slow gate-runs open one task, and a failing watcher
     assert.strictEqual(fs.existsSync(opened), false);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a run past the cap is killed: exit 3, one TIMEOUT line, red receipt; negative control: the same run under a wide cap finishes green', () => {
+  const run = (capS) => {
+    const dir = repo({
+      'scripts/seed.js': 'v1\n',
+      'hooks/tests/hang.test.sh': '#!/usr/bin/env bash\n: scripts/seed.js\nsleep 6\nexit 0\n',
+    });
+    const log = path.join(dir, 'fleet.log');
+    const e = envWithFleet(log);
+    e.AUTOPILOT_TEST_POST_MERGE_MAX_S = String(capS);
+    e.AUTOPILOT_ALLOW_LONG_SUITE = '1';
+    try {
+      git(dir, e, ['init', '-q']);
+      git(dir, e, ['add', '-A']);
+      git(dir, e, ['commit', '-qm', 'base']);
+      const base = git(dir, e, ['rev-parse', 'HEAD']);
+      fs.writeFileSync(path.join(dir, 'scripts/seed.js'), 'v2\n');
+      git(dir, e, ['add', '-A']);
+      git(dir, e, ['commit', '-qm', 'merged']);
+      const merged = git(dir, e, ['rev-parse', 'HEAD']);
+      const t0 = Date.now();
+      const r = spawnSync('bash', [SH, '--merged', merged, '--base', base, '--notify', 'ns/courier/member', '--out', path.join(dir, 'out')], { cwd: dir, env: e, encoding: 'utf8' });
+      const secs = (Date.now() - t0) / 1000;
+      const sent = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [];
+      const rec = JSON.parse(git(dir, e, ['notes', '--ref=merge-gate-receipts', 'show', merged]));
+      return { r, secs, sent, rec };
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  };
+  const cut = run(2);
+  assert.strictEqual(cut.r.status, 3, cut.r.stdout + cut.r.stderr);
+  assert.ok(cut.secs < 5.5, `capped run took ${cut.secs}s`);
+  assert.strictEqual(cut.sent.length, 1);
+  assert.match(cut.sent[0], /^send ns\/courier\/member post-merge TIMEOUT on [0-9a-f]+ after 0 min: 0 suite\(s\) finished, 0 red so far; rerun or revert with git revert -m 1 [0-9a-f]{7,12}$/);
+  assert.strictEqual(cut.rec.result, 'red');
+  const wide = run(60);
+  assert.strictEqual(wide.r.status, 0, wide.r.stdout + wide.r.stderr);
+  assert.deepStrictEqual(wide.sent, []);
+  assert.strictEqual(wide.rec.result, 'green');
+});
+
+test('--max-min rejects a non-number', () => {
+  const r = spawnSync('bash', [SH, '--merged', 'a', '--base', 'b', '--notify', 'n/c/m', '--max-min', 'x'], { encoding: 'utf8' });
+  assert.strictEqual(r.status, 2);
+  assert.match(r.stderr, /--max-min needs a positive whole number/);
+});

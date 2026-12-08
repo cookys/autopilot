@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 
 const SB = fs.mkdtempSync(path.join(os.tmpdir(), 'tri-state-'));
 process.on('exit', () => fs.rmSync(SB, { recursive: true, force: true }));
@@ -13,6 +13,14 @@ process.env.AUTOPILOT_LIVE_DIR = path.join(SB, 'live');
 fs.mkdirSync(process.env.AUTOPILOT_LIVE_DIR, { mode: 0o700 });
 const tri = require('./tri-state.js');
 const NOW = 1796688000000;
+function hintRows(session) {
+  const dir = path.join(process.env.AUTOPILOT_LIVE_DIR, 'advisory-queue');
+  try {
+    return fs.readdirSync(dir).filter((name) => name.startsWith(`${session}.`) && /\.\d+\.[0-9a-f]{12}\.jsonl$/.test(name))
+      .flatMap((name) => fs.readFileSync(path.join(dir, name), 'utf8').trim().split('\n').map(JSON.parse))
+      .sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
+  } catch { return []; }
+}
 
 test('fresh: 60 s is the limit; a read from the future is not evidence', () => {
   assert.equal(tri.fresh(NOW - 60000, NOW), true);
@@ -36,7 +44,7 @@ test('evidenceLine names the source, the wall time and the age', () => {
 });
 
 test('hint: queued once per 10 minutes per session and content; another session or content is queued', () => {
-  const q = (s) => { try { return fs.readFileSync(path.join(process.env.AUTOPILOT_LIVE_DIR, 'advisory-queue', `${s}.jsonl`), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+  const q = hintRows;
   assert.equal(tri.hint(process.env, { session: 's1', gate: 'g', text: 'A', nowMs: NOW }), 'queued');
   assert.equal(tri.hint(process.env, { session: 's1', gate: 'g', text: 'A', nowMs: NOW + 9 * 60000 }), 'deduped');
   assert.equal(tri.hint(process.env, { session: 's1', gate: 'g', text: 'B', nowMs: NOW + 1 }), 'queued');
@@ -62,12 +70,7 @@ process.stdout.write(tri.hint(process.env, {
   nowMs: Number(process.env.RACE_NOW),
 }));
 `);
-  const textsOf = (session) => {
-    try {
-      return fs.readFileSync(path.join(process.env.AUTOPILOT_LIVE_DIR, 'advisory-queue', `${session}.jsonl`), 'utf8')
-        .split('\n').filter(Boolean).map((l) => JSON.parse(l).text);
-    } catch { return []; }
-  };
+  const textsOf = (session) => hintRows(session).map((row) => row.text);
   const N = 40;
   for (let i = 0; i < N; i++) {
     const session = `conc${i}`;
@@ -119,8 +122,14 @@ process.stdout.write(tri.hint(process.env, {
 }));
 `);
   const rowsOf = (session) => {
-    const file = path.join(process.env.AUTOPILOT_LIVE_DIR, 'advisory-queue', `${session}.jsonl`);
-    return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    const dir = path.join(process.env.AUTOPILOT_LIVE_DIR, 'advisory-queue');
+    assert.equal(fs.readdirSync(dir).filter((name) => new RegExp(`^${session}\\.\\d+\\.[0-9a-f]{12}\\.jsonl$`).test(name)).length, 45);
+    const relay = spawnSync(process.execPath, [path.join(process.cwd(), 'hooks/advisory-relay.js')], {
+      input: JSON.stringify({ session_id: session }), encoding: 'utf8', env: { ...process.env, HOME: SB },
+    });
+    assert.equal(relay.status, 0, relay.stderr);
+    const context = JSON.parse(relay.stdout).hookSpecificOutput.additionalContext;
+    return context.split('\n').filter((text) => /^t\d+$/.test(text)).map((text) => ({ source: `g${text.slice(1)}` }));
   };
   const N = 45;
   const rounds = 2;
@@ -143,7 +152,7 @@ process.stdout.write(tri.hint(process.env, {
             RACE_READY: path.join(readyDir, String(i)),
             RACE_GO: goFile,
             RACE_SESSION: session,
-            RACE_NOW: String(NOW + round),
+            RACE_NOW: String(Date.now()),
             RACE_GATE: `g${i}`,
             RACE_TEXT: `t${i}`,
           },
@@ -190,4 +199,94 @@ test('shared Stop reminder cold-read budget: defaults to STOP_REMINDER_BUDGET_MS
   assert.equal(tri.stopReminderDeadline({ [tri.STOP_REMINDER_DEADLINE_ENV]: String(NOW + 75) }, NOW), NOW + 75);
   assert.equal(tri.stopReminderLeftMs({ [tri.STOP_REMINDER_DEADLINE_ENV]: String(NOW + 75) }, NOW), 75);
   assert.equal(tri.stopReminderLeftMs({ [tri.STOP_REMINDER_DEADLINE_ENV]: String(NOW - 50) }, NOW), 0);
+});
+
+test('hint: exclusive marker deduplicates and expires per gate', () => {
+  const session = 'marker-expiry';
+  const hint = (gate) => tri.hint(process.env, { session, gate, text: 'same text' });
+  assert.equal(hint('first'), 'queued');
+  assert.equal(hint('first'), 'deduped');
+  const dir = path.join(process.env.AUTOPILOT_LIVE_DIR, 'gate-hints');
+  const markers = fs.readdirSync(dir).filter((name) => /^marker-expiry\.seen\.[0-9a-f]{24}$/.test(name));
+  assert.equal(markers.length, 1);
+  const old = new Date(Date.now() - 11 * 60000);
+  fs.utimesSync(path.join(dir, markers[0]), old, old);
+  assert.equal(hint('first'), 'queued');
+  assert.equal(hint('second'), 'queued');
+});
+
+test('hint: killed writer leaves a young temp ignored, old temp cleaned', async () => {
+  const session = 'killed-writer';
+  const driver = path.join(SB, 'killed-writer.js');
+  fs.writeFileSync(driver, `const fs = require('fs');
+const rename = fs.renameSync;
+fs.renameSync = (...args) => {
+  if (/\\.\\d+\\.[0-9a-f]{12}\\.tmp$/.test(args[0])) {
+    fs.writeFileSync(process.env.READY, args[0]);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10000);
+  }
+  return rename(...args);
+};
+require(${JSON.stringify(path.join(__dirname, 'tri-state.js'))}).hint(process.env, {session: '${session}', gate: 'dead', text: 'partial'});
+`);
+  const ready = path.join(SB, 'killed-ready');
+  const child = spawn(process.execPath, [driver], { env: { ...process.env, HOME: SB, READY: ready } });
+  const exited = new Promise((resolve) => child.on('close', resolve));
+  for (let i = 0; i < 100 && !fs.existsSync(ready) && child.exitCode === null; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  const present = fs.existsSync(ready);
+  child.kill('SIGKILL');
+  await exited;
+  assert.ok(present, 'writer reached temp-before-rename seam');
+  const temp = fs.readFileSync(ready, 'utf8');
+  assert.equal(tri.hint(process.env, { session, gate: 'live', text: 'complete' }), 'queued');
+  const drain = () => spawnSync(process.execPath, [path.join(process.cwd(), 'hooks/advisory-relay.js')], {
+    input: JSON.stringify({ session_id: session }), encoding: 'utf8', env: { ...process.env, HOME: SB },
+  });
+  const first = drain();
+  assert.equal(first.status, 0);
+  assert.match(JSON.parse(first.stdout).hookSpecificOutput.additionalContext, /complete/);
+  assert.ok(fs.existsSync(temp), 'young temp survives');
+  const old = new Date(Date.now() - 2 * 3600000);
+  fs.utimesSync(temp, old, old);
+  assert.equal(drain().status, 0);
+  assert.ok(!fs.existsSync(temp), 'old temp removed');
+});
+
+test('relay: isolates sessions, preserves post-listing arrivals and caps newest 50', () => {
+  const dir = path.join(process.env.AUTOPILOT_LIVE_DIR, 'advisory-queue');
+  fs.mkdirSync(dir, { recursive: true });
+  const session = 'reader-session';
+  const row = (i) => JSON.stringify({ ts: new Date(Date.now() - (60 - i) * 1000).toISOString(), text: `row-${i}` }) + '\n';
+  for (let i = 0; i < 52; i++) fs.writeFileSync(path.join(dir, `${session}.${i + 1}.${i.toString(16).padStart(12, '0')}.jsonl`), row(i));
+  const foreign = path.join(dir, `${session}-other.1.abcdefabcdef.jsonl`);
+  fs.writeFileSync(foreign, row(55));
+  const late = path.join(dir, `${session}.999.abcdefabcdef.jsonl`);
+  const shim = path.join(SB, 'relay-list-shim.js');
+  fs.writeFileSync(shim, `const fs = require('fs'); const original = fs.readdirSync;
+fs.readdirSync = function(p, ...args) { const entries = original.call(this, p, ...args); if (p === ${JSON.stringify(dir)}) fs.writeFileSync(${JSON.stringify(late)}, ${JSON.stringify(row(59))}); return entries; };`);
+  const run = (env) => spawnSync(process.execPath, [path.join(process.cwd(), 'hooks/advisory-relay.js')], {
+    input: JSON.stringify({ session_id: session }), encoding: 'utf8', env: { ...process.env, HOME: SB, ...env },
+  });
+  const first = run({ NODE_OPTIONS: `--require=${shim}` });
+  assert.equal(first.status, 0, first.stderr);
+  assert.ok(first.stdout, 'relay returned this session’s rows');
+  const texts = JSON.parse(first.stdout).hookSpecificOutput.additionalContext.split('\n').filter((x) => /^row-\d+$/.test(x));
+  assert.deepEqual(texts, Array.from({ length: 50 }, (_, i) => `row-${i + 2}`));
+  assert.ok(fs.existsSync(foreign));
+  assert.ok(fs.existsSync(late));
+  const second = run({ NODE_OPTIONS: '' });
+  assert.match(JSON.parse(second.stdout).hookSpecificOutput.additionalContext, /row-59/);
+  assert.ok(fs.existsSync(foreign));
+});
+
+test('hint: unavailable marker directory does not lose a writable hint', () => {
+  const live = path.join(SB, 'unavailable-marker');
+  fs.mkdirSync(live);
+  fs.writeFileSync(path.join(live, 'gate-hints'), 'not a directory');
+  const previous = process.env.AUTOPILOT_LIVE_DIR;
+  process.env.AUTOPILOT_LIVE_DIR = live;
+  try {
+    assert.equal(tri.hint(process.env, { session: 'marker-unavailable', gate: 'g', text: 'kept' }), 'queued');
+    assert.equal(hintRows('marker-unavailable')[0].text, 'kept');
+  } finally { process.env.AUTOPILOT_LIVE_DIR = previous; }
 });

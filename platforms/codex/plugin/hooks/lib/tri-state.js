@@ -85,132 +85,43 @@ function liveBase() {
   return require('../../scripts/lib/live-state-dir.js').resolveLiveDir({ warn: () => {} }).base;
 }
 
-function sleepMs(ms) {
-  try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch { /* ignore */ }
-}
-
-function readLockToken(file) {
-  return String(fs.readFileSync(file, 'utf8')).trim();
-}
-
-function tokenPid(token) {
-  const pid = Number(String(token || '').split('.')[0]);
-  return Number.isInteger(pid) && pid > 0 ? pid : null;
-}
-
-function pidAlive(pid) {
-  try { process.kill(pid, 0); return true; }
-  catch (e) { return !(e && e.code === 'ESRCH'); }
-}
-
-// ENOENT means the lock vanished between the stat and the read (the holder released, or a
-// waiter is about to create it). That is not a dead holder: return false so the caller retries
-// the create instead of unlinking a lock another process just made.
-function hintHolderGone(lock) {
-  let pid;
-  try { pid = tokenPid(readLockToken(lock)); }
-  catch { return false; }
-  if (pid === null) return false;
-  return !pidAlive(pid);
-}
-
-// Per-session lock around the seen file and the queue. A dead holder is taken over at once;
-// a lock older than HINT_LOCK_STALE_MS is taken over too, by renaming that exact file to a
-// unique tombstone and rechecking its pid/token. Waiters retry until HINT_LOCK_WAIT_MS.
-// Only past that bound does the caller fall open to the unlocked update (acquireHintLock
-// returns null). 45 waiters polling every 5 ms overrun the old 200 ms bound and the unlocked
-// write drops rows, so the bound covers that burst.
-const HINT_LOCK_WAIT_MS = 1500;
-const HINT_LOCK_STALE_MS = 2000;
-
-function acquireHintLock(lock) {
-  const deadline = Date.now() + HINT_LOCK_WAIT_MS;
-  const giveUp = () => Date.now() >= deadline;
-  for (;;) {
-    const token = `${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
-    try {
-      const fd = fs.openSync(lock, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
-      try { fs.writeSync(fd, token); } catch { /* token only helps a later takeover */ }
-      return { fd, lock, token };
-    } catch (err) {
-      if (!err || err.code !== 'EEXIST') {
-        if (giveUp()) return null;
-        sleepMs(5);
-        continue;
-      }
-      let observed = null;
-      let stale = false;
+function writeHint(base, sid, gate, text, key, nowMs) {
+  const seenDir = path.join(base, 'gate-hints');
+  const hash = crypto.createHash('sha256').update(`${gate}\u0000${key === undefined ? text : key}`).digest('hex').slice(0, 24);
+  const marker = path.join(seenDir, `${sid}.seen.${hash}`);
+  try {
+    const fd = fs.openSync(marker, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
+    fs.closeSync(fd);
+    fs.utimesSync(marker, new Date(nowMs), new Date(nowMs));
+  } catch (err) {
+    if (err && err.code === 'EEXIST') {
       try {
-        const st = fs.statSync(lock);
-        observed = readLockToken(lock);
-        stale = Date.now() - st.mtimeMs > HINT_LOCK_STALE_MS || hintHolderGone(lock);
-      } catch (e) {
-        if (e && e.code === 'ENOENT') continue;
-        if (giveUp()) return null;
-        sleepMs(5);
-        continue;
-      }
-      if (stale) {
-        const tomb = `${lock}.tomb.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
-        try { fs.renameSync(lock, tomb); }
-        catch {
-          if (giveUp()) return null;
-          sleepMs(5);
-          continue;
-        }
-        let moved = null;
-        try { moved = readLockToken(tomb); } catch { moved = null; }
-        if (moved !== observed) {
-          try { fs.renameSync(tomb, lock); } catch { /* a newer lock owns the path */ }
-          if (giveUp()) return null;
-          sleepMs(5);
-          continue;
-        }
-        try { fs.unlinkSync(tomb); } catch { /* already gone */ }
-        continue;
-      }
-      if (giveUp()) return null;
-      sleepMs(5);
+        const age = nowMs - fs.statSync(marker).mtimeMs;
+        if (age >= 0 && age < HINT_DEDUPE_MS) return 'deduped';
+        fs.utimesSync(marker, new Date(nowMs), new Date(nowMs));
+      } catch { /* a duplicate is safer than losing a hint */ }
     }
   }
-}
-
-function releaseHintLock(held) {
-  if (!held) return;
-  try { fs.closeSync(held.fd); } catch { /* already closed */ }
-  // A stale takeover may already own this path. Unlink only while it still holds our token.
   try {
-    if (readLockToken(held.lock) === held.token) fs.unlinkSync(held.lock);
-  } catch { /* taken over or already gone */ }
-}
-
-function writeHint(base, sid, gate, text, key, nowMs) {
-  const seenFile = path.join(base, 'gate-hints', `${sid}.json`);
-  let seen = {};
-  try { const j = JSON.parse(fs.readFileSync(seenFile, 'utf8')); if (j && typeof j === 'object' && !Array.isArray(j)) seen = j; } catch { /* first hint */ }
-  const h = crypto.createHash('sha256').update(`${gate}\u0000${key === undefined ? text : key}`).digest('hex').slice(0, 24);
-  if (Number.isFinite(seen[h]) && nowMs - seen[h] >= 0 && nowMs - seen[h] < HINT_DEDUPE_MS) return 'deduped';
-  for (const k of Object.keys(seen)) if (!(nowMs - seen[k] < HINT_DEDUPE_MS)) delete seen[k];
-  seen[h] = nowMs;
-  const qfile = path.join(base, 'advisory-queue', `${sid}.jsonl`);
-  let rows = [];
-  try { rows = fs.readFileSync(qfile, 'utf8').split('\n').filter(Boolean); } catch { rows = []; }
-  rows.push(JSON.stringify({ ts: new Date(nowMs).toISOString(), source: gate, text }));
-  const tmp = `${qfile}.tmp.${process.pid}`;
-  fs.writeFileSync(tmp, `${rows.slice(-QUEUE_MAX_ENTRIES).join('\n')}\n`, { mode: 0o600 });
-  fs.renameSync(tmp, qfile);
-  const stmp = `${seenFile}.tmp.${process.pid}`;
-  fs.writeFileSync(stmp, JSON.stringify(seen), { mode: 0o600 });
-  fs.renameSync(stmp, seenFile);
+    const prefix = `${sid}.seen.`;
+    for (const name of fs.readdirSync(seenDir)) {
+      if (!name.startsWith(prefix) || name === `${prefix}${hash}` || !/^[0-9a-f]{24}$/.test(name.slice(prefix.length))) continue;
+      const file = path.join(seenDir, name);
+      try { if (nowMs - fs.statSync(file).mtimeMs >= HINT_DEDUPE_MS) fs.unlinkSync(file); } catch { /* raced */ }
+    }
+  } catch { /* cleanup is best effort */ }
+  const qdir = path.join(base, 'advisory-queue');
+  const name = `${sid}.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
+  const tmp = path.join(qdir, `${name}.tmp`);
+  fs.writeFileSync(tmp, `${JSON.stringify({ ts: new Date(nowMs).toISOString(), source: gate, text })}\n`, { mode: 0o600, flag: 'wx' });
+  fs.renameSync(tmp, path.join(qdir, `${name}.jsonl`));
   return 'queued';
 }
 
 /**
  * Queue one hint for the session. Returns 'queued' | 'deduped' | 'skipped' (no session id, or the queue is unwritable).
  * key: what identifies "the same content" (default: the text).
- * The seen file and the advisory-queue row are one read-modify-write under a per-session lock, so two
- * gates of the same session cannot drop a row and then have dedupe hide it. Waiters retry until
- * HINT_LOCK_WAIT_MS. Only after that bound is the update left to the unlocked write.
+ * A per-hash marker deduplicates; each accepted row is published in its own atomic file.
  */
 function hint(env, { session, gate, text, key, nowMs = Date.now() }) {
   try {
@@ -220,17 +131,16 @@ function hint(env, { session, gate, text, key, nowMs = Date.now() }) {
     if (!sid) return 'skipped';
     const base = liveBase();
     const seenDir = path.join(base, 'gate-hints');
-    fs.mkdirSync(seenDir, { recursive: true, mode: 0o700 });
+    try { fs.mkdirSync(seenDir, { recursive: true, mode: 0o700 }); } catch { /* queue even when markers are unavailable */ }
     fs.mkdirSync(path.join(base, 'advisory-queue'), { recursive: true, mode: 0o700 });
-    const held = acquireHintLock(path.join(seenDir, `${sid}.lock`));
-    try { return writeHint(base, sid, gate, text, key, nowMs); }
-    finally { releaseHintLock(held); }
+    return writeHint(base, sid, gate, text, key, nowMs);
   } catch { return 'skipped'; }
 }
 
 module.exports = {
   FRESH_MS,
   HINT_DEDUPE_MS,
+  QUEUE_MAX_ENTRIES,
   STOP_REMINDER_BUDGET_MS,
   STOP_REMINDER_DEADLINE_ENV,
   stopReminderDeadline,

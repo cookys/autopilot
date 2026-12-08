@@ -78,9 +78,13 @@ function runHook(file, tp, env, session = sid('s')) {
   const json = stdout ? JSON.parse(stdout) : (hint ? { hinted: true, reason: hint } : null);
   return { out: stdout || (hint ? 'HINT' : ''), stdout, hint, json, stderr: r.stderr, session };
 }
+function queueRows(session) {
+  const dir = path.join(LIVE, 'advisory-queue');
+  try { return fs.readdirSync(dir).filter((name) => name.startsWith(`${session}.`) && /\.\d+\.[0-9a-f]{12}\.jsonl$/.test(name)).flatMap((name) => rows(path.join(dir, name))); }
+  catch { return []; }
+}
 function queuedHint(session) {
-  const q = path.join(LIVE, 'advisory-queue', `${session}.jsonl`);
-  const got = rows(q).filter((x) => x.source === 'pm-backlog-stop-gate').map((x) => x.text);
+  const got = queueRows(session).filter((x) => x.source === 'pm-backlog-stop-gate').map((x) => x.text);
   return got.length ? got.join('\n') : null;
 }
 const core = (text) => String(text || '').split('\n').filter((l) => !l.startsWith('依據：')).join('\n');
@@ -348,7 +352,7 @@ test('the same RED list is hinted once per 10 minutes per session', () => {
   fresh(); setFleet([task({ overdue: true })]);
   const s = sid('dedupe'); const tp = transcript(WAKE);
   runHook(REAL, tp, envFor(), s); runHook(REAL, tp, envFor(), s);
-  assert.equal(rows(path.join(LIVE, 'advisory-queue', `${s}.jsonl`)).length, 1);
+  assert.equal(queueRows(s).length, 1);
   assert.deepEqual(rows(AUDIT).filter((x) => x.session === s && x.verdict === 'hint').map((x) => x.hint), ['queued', 'deduped']);
 });
 test('negative control: allowing an unreadable fleet without the audit row is caught', () => {

@@ -58,9 +58,9 @@ exit 2
 let runSeq = 0;
 // Hook-slim C2: the gate is hint-only. stdout never carries a decision; a stalled P0 is one row in the advisory queue.
 function queued(dir, session) {
-  const q = path.join(dir, 'live', 'advisory-queue', `${session}.jsonl`);
-  if (!fs.existsSync(q)) return [];
-  return fs.readFileSync(q, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  const qdir = path.join(dir, 'live', 'advisory-queue');
+  try { return fs.readdirSync(qdir).filter((name) => name.startsWith(`${session}.`) && /\.\d+\.[0-9a-f]{12}\.jsonl$/.test(name)).flatMap((name) => fs.readFileSync(path.join(qdir, name), 'utf8').split('\n').filter(Boolean).map(JSON.parse)); }
+  catch { return []; }
 }
 function run(dir, tasks, envExtra = {}, payloadExtra = {}) {
   const fixture = path.join(dir, 'tasks.json');

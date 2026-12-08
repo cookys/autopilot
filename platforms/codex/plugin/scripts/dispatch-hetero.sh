@@ -4023,7 +4023,11 @@ if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_S
         local_lease_heartbeat_loop >/dev/null 2>&1 & LOCAL_LEASE_HEARTBEAT_PID=$!
       fi
       RUNNER="local"
-      MODEL="$_slot_family"
+      # The id the endpoint serves (its _MODEL, health mode) when the slot reports one; the
+      # family name otherwise. The pre-probe and the worker both need the served id: a family
+      # name that the server does not list reads as unreachable (01M99NQP8Z, glm_local).
+      _slot_model="$(node -e 'try { const o=JSON.parse(process.argv[1]); process.stdout.write(typeof o.model === "string" ? o.model : ""); } catch (_) {}' "$_slot_line")"
+      MODEL="${_slot_model:-$_slot_family}"
       if [ "$EFFORT_EXPLICIT" -eq 0 ]; then CLAUDE_EFFORT_ARG="medium"; fi
       ENDPOINT_SUPPLIED=1
       IMPLICIT_LOCAL_DEFAULT=1
@@ -4128,7 +4132,7 @@ if [ "$RUNNER" = "local" ]; then
 fi
 # --runner local (explicit or the implementer default) with no --model uses the selected endpoint family. An explicit --model wins.
 if [ "$LOCAL_RUNNER" -eq 1 ] && [ "$MODEL_SUPPLIED" -eq 0 ]; then
-  MODEL="${_slot_family:-qwen}"
+  MODEL="${_slot_model:-${_slot_family:-qwen}}"
   MODEL_IS_DEFAULT=0
 fi
 # The reviewed run's actual seat (implicit local or the cloud seat this invocation
@@ -4541,7 +4545,10 @@ if [ -n "$ENDPOINT" ]; then
       fi
       unset _gw_raw
     fi
-    if [[ -z "$ANTHROPIC_AUTH_TOKEN" && "$_ep_json" == *'"token_present":false,'* && "$_ep_json" == *'"transport_security":"plaintext_private"'* ]]; then
+    # Tokenless: a private-range plaintext endpoint, or a loopback one (127.0.0.1, ::1); the local
+    # health-probe services carry no bearer (01M99NQP8Z, glm_local resolves as loopback).
+    if [[ -z "$ANTHROPIC_AUTH_TOKEN" && "$_ep_json" == *'"token_present":false,'* \
+          && ( "$_ep_json" == *'"transport_security":"plaintext_private"'* || "$_ep_json" == *'"transport_security":"loopback"'* ) ]]; then
       CCSHIM_TOKENLESS=1
     fi
     unset _gw_lane _gw_dir _gw_file

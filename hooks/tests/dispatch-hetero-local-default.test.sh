@@ -30,6 +30,7 @@ const server = http.createServer((req, res) => {
   const chunks=[]; req.on('data', c=>chunks.push(c)); req.on('end', ()=>{
     fs.appendFileSync(logFile, JSON.stringify({method:req.method,url:req.url})+'\n');
     if (req.method === 'GET' && req.url === '/v1/models' && fs.readFileSync(busyFile,'utf8').trim() === 'busy') { res.writeHead(503); res.end(); return; }
+    if (req.method === 'GET' && req.url === '/v1/models') { res.writeHead(200, {'content-type':'application/json'}); res.end(JSON.stringify({data:[{id:'GLM-5.3-Flash-NVFP4'}]})); return; }
     if (req.method === 'POST' && req.url === '/v1/local/lease') {
       const status = Number(fs.readFileSync(statusFile,'utf8').trim());
       if (status !== 201) { res.writeHead(status); res.end('{}'); return; }
@@ -710,6 +711,29 @@ assert_eq "$(node -e 'const o=JSON.parse(require("fs").readFileSync(process.argv
 assert_not_contains "$(node -e 'process.stdout.write(require("fs").readFileSync(process.argv[1],"utf8"))' "$MF")" '"engine_choice"' "n4: engine_choice cleared on the expensive fallback"
 
 # negative control: a copy with the pace fallback hardcoded back to codex turns n1 red.
+# (sm) Health mode, tokenless loopback GLM whose _MODEL is the served id (not the family name):
+# the implicit local run carries the served id to the pre-probe, the worker and the manifest.
+# RED before fix/local-served-model: MODEL stayed "glm", the pre-probe read "model glm is not in
+# the /models list" and the run retreated to a cloud seat (01M99NQP8Z, run hetero-1796764148).
+PROMPT="$TEST_TMP/prompt-sm.txt"
+printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nSize: XS\nRole: implementer\nTask-Class: simple-script\nedit ok.txt\n' > "$PROMPT"
+RUNS="$TEST_TMP/runs-sm"; mkdir -p "$RUNS"
+OUT="$(cd "$SBX" && env -u AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN -u AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN -u AUTOPILOT_LOCAL_SLOTS_CMD \
+  PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" \
+  AUTOPILOT_ENDPOINTS_ENV="$TEST_TMP/absent-endpoints.env" AUTOPILOT_ENDPOINT_PREPROBE=on \
+  AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL= \
+  AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:${LEASE_PORT}" AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private \
+  AUTOPILOT_ENDPOINT_GLM_LOCAL_MODEL=GLM-5.3-Flash-NVFP4 \
+  "$SCRIPT" --no-verify-tip --context-window off --branch feat/local-sm --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/sm.err")"; EXIT=$?
+ERR="$(cat "$TEST_TMP/sm.err" 2>/dev/null || true)"
+MF="$(manifest_in "$RUNS")"
+[ "$EXIT" -eq 0 ] || printf 'local-default diagnostic (sm): %s\n%s\n' "$OUT" "$ERR" >&2
+assert_eq "GLM-5.3-Flash-NVFP4" "$(json_get "$OUT" model)" "sm: result model is the served id"
+assert_not_contains "$ERR" "is not in the /models list" "sm: pre-probe finds the served id"
+assert_not_contains "$ERR" "retreating once to cloud rung" "sm: no cloud retreat"
+assert_eq "glm_local" "$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).endpoint||"")' "$MF")" "sm: manifest endpoint is glm_local"
+assert_eq "0" "$EXIT" "sm: tokenless loopback local run exits 0 (no bearer needed on 127.0.0.1)"
+
 MUT_DH="$TEST_TMP/dispatch-hetero.nopace.sh"
 node -e '
 const fs = require("fs");

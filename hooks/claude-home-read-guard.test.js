@@ -15,10 +15,10 @@ fs.mkdirSync(cwd, { recursive: true });
 const ownHash = cwd.replace(/[^a-zA-Z0-9]/g, '-');
 const env = { HOME: home, AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(temp, 'homes'), CLAUDE_PROJECT_DIR: cwd };
 const { handle } = require('./claude-home-read-guard.js');
-function call(tool_name, tool_input, extraEnv = {}) {
+function call(tool_name, tool_input, extraEnv = {}, cwdOverride = cwd) {
   const old = {};
   for (const [k, v] of Object.entries({ ...env, ...extraEnv })) { old[k] = process.env[k]; process.env[k] = v; }
-  try { return handle({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd }); }
+  try { return handle({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd: cwdOverride }); }
   finally { for (const k of Object.keys({ ...env, ...extraEnv })) { if (old[k] === undefined) delete process.env[k]; else process.env[k] = old[k]; } }
 }
 function denied(result) { assert.equal(result?.hookSpecificOutput?.permissionDecision, 'deny'); }
@@ -439,4 +439,62 @@ test('globstar-substring: only a segment equal to ** is a globstar; a real ** wr
   denied(call('Bash', { command: `node -e "require('fs').writeFileSync('${home}/**/settings.json','{}')"` }));
   denied(call('Glob', { path: home, pattern: '**/settings.json' }));
   denied(call('Bash', { command: `python3 -c "open('${home}/**/settings.json','w').write('x')"` }));
+});
+
+test('whitespace-glob-fail-open: a wildcard segment with space, quote or backslash still resolves a symlink into the config dir', () => {
+  const prof = path.join(temp, 'ws-glob');
+  fs.mkdirSync(prof, { recursive: true });
+  const target = path.join(operator, '.claude', 'settings.json');
+  fs.writeFileSync(target, '{}\n');
+  const cases = [
+    ['a b.json', `${prof}/* *.json`],
+    ['a"b.json', `${prof}/a"*.json`],
+    ['a\\b.json', `${prof}/a\\*.json`],
+    ['ab.json', `${prof}/a*.json`],
+  ];
+  for (const [name, pattern] of cases) {
+    const link = path.join(prof, name);
+    fs.symlinkSync(target, link);
+    denied(call('Glob', { path: prof, pattern }));
+    fs.unlinkSync(link);
+  }
+  fs.writeFileSync(path.join(prof, 'ok.json'), '{}\n');
+  allowed(call('Glob', { path: prof, pattern: `${prof}/*.json` }));
+});
+
+test('jsdoc-glob-deny: a block comment whose body contains * is not a glob when cwd is the protected home', () => {
+  const note = path.join(profileDir, 'jsdoc-note.txt');
+  const nl = String.fromCharCode(10);
+  const shapes = [
+    `node -e '/**${nl} * write note${nl} */${nl}const fs=require("fs");fs.writeFileSync("${note}","x")'`,
+    `node -e '/** text * more */ const fs=require("fs");fs.writeFileSync("${note}","x")'`,
+  ];
+  for (const command of shapes) allowed(call('Bash', { command }, {}, home));
+  const stars = `/${home.split('/').filter(Boolean).map(() => '*').join('/')}/.claude/settings.json`;
+  denied(call('Bash', { command: `python3 -c "open('${stars}','w').write('x')"`, }, {}, home));
+  denied(call('Bash', { command: `python3 -c "open('/**/.claude/settings.json','w').write('x')"`, }, {}, home));
+  denied(call('Bash', { command: `node -e "require('fs').writeFileSync('/*/*/.claude/settings.json','{}')"`, }, {}, home));
+  denied(call('Bash', { command: `node -e "require('fs').writeFileSync('${operator}/.claude/settings.json','{}')"`, }, {}, home));
+});
+
+test('symlink-reuse: the same symlink twice is allowed; a real loop and a 41-hop chain stay denied', () => {
+  const root = fs.mkdtempSync(path.join(temp, 'reuse-'));
+  const ok = path.join(root, 'ok');
+  fs.mkdirSync(ok);
+  fs.writeFileSync(path.join(ok, 'f'), '1\n');
+  fs.symlinkSync(ok, path.join(root, 'dir'));
+  allowed(call('Read', { file_path: `${root}/dir/../dir/f` }));
+  fs.mkdirSync(path.join(ok, 'sub'));
+  fs.symlinkSync('..', path.join(ok, 'sub', 'up'));
+  allowed(call('Read', { file_path: `${ok}/sub/up/sub/up/f` }));
+  const harmless = path.join(root, 'harmless.txt');
+  fs.writeFileSync(harmless, 'ok\n');
+  allowed(call('Read', { file_path: symlinkChain(harmless, 2) }));
+  allowed(call('Read', { file_path: symlinkChain(harmless, 39) }));
+  denied(call('Read', { file_path: symlinkChain(harmless, 41) }));
+  const loopA = path.join(root, 'a');
+  const loopB = path.join(root, 'b');
+  fs.symlinkSync(loopB, loopA);
+  fs.symlinkSync(loopA, loopB);
+  denied(call('Read', { file_path: loopA }));
 });

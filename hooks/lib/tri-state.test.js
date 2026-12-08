@@ -102,6 +102,78 @@ process.stdout.write(tri.hint(process.env, {
   }
 });
 
+test('hint: 45 concurrent processes for one session keep every row', async () => {
+  const driver = path.join(SB, 'hint-burst.js');
+  fs.writeFileSync(driver, `'use strict';
+const fs = require('node:fs');
+const tri = require(${JSON.stringify(path.join(__dirname, 'tri-state.js'))});
+fs.writeFileSync(process.env.RACE_READY, '1');
+const deadline = Date.now() + 2000;
+const nap = () => { try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2); } catch { /* ignore */ } };
+while (!fs.existsSync(process.env.RACE_GO) && Date.now() < deadline) nap();
+process.stdout.write(tri.hint(process.env, {
+  session: process.env.RACE_SESSION,
+  gate: process.env.RACE_GATE,
+  text: process.env.RACE_TEXT,
+  nowMs: Number(process.env.RACE_NOW),
+}));
+`);
+  const rowsOf = (session) => {
+    const file = path.join(process.env.AUTOPILOT_LIVE_DIR, 'advisory-queue', `${session}.jsonl`);
+    return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  };
+  const N = 45;
+  const rounds = 2;
+  const started = Date.now();
+  for (let round = 0; round < rounds; round++) {
+    const session = `burst${round}`;
+    const readyDir = path.join(SB, `ready-${round}`);
+    const goFile = path.join(SB, `go-${round}`);
+    const roundStart = Date.now();
+    fs.mkdirSync(readyDir);
+    const outs = await new Promise((resolve, reject) => {
+      let pending = N;
+      const got = [];
+      const timer = setTimeout(() => reject(new Error(`burst ${round} hung`)), 8000);
+      for (let i = 0; i < N; i++) {
+        const c = spawn(process.execPath, [driver], {
+          env: {
+            ...process.env,
+            HOME: SB,
+            RACE_READY: path.join(readyDir, String(i)),
+            RACE_GO: goFile,
+            RACE_SESSION: session,
+            RACE_NOW: String(NOW + round),
+            RACE_GATE: `g${i}`,
+            RACE_TEXT: `t${i}`,
+          },
+          timeout: 5000,
+        });
+        let buf = '';
+        c.stdout.on('data', (d) => { buf += d; });
+        c.on('close', () => {
+          got.push(buf.trim());
+          if (--pending === 0) { clearTimeout(timer); resolve(got); }
+        });
+      }
+      const waitReady = () => {
+        let n = 0;
+        try { n = fs.readdirSync(readyDir).length; } catch { n = 0; }
+        if (n >= N) { fs.writeFileSync(goFile, '1'); return; }
+        if (Date.now() - roundStart > 2000) { fs.writeFileSync(goFile, '1'); return; }
+        setTimeout(waitReady, 5);
+      };
+      waitReady();
+    });
+    assert.equal(outs.filter((s) => s === 'queued').length, N, `round ${round} statuses ${outs.join(',')}`);
+    const rows = rowsOf(session);
+    assert.equal(rows.length, N, `round ${round} kept ${rows.length} of ${N}`);
+    assert.deepEqual(rows.map((r) => r.source).sort(), Array.from({ length: N }, (_, i) => `g${i}`).sort());
+  }
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 3000, `45-way hint race took ${elapsed}ms`);
+});
+
 test('auditUnknownAllow writes one unknown_allow row', () => {
   const audit = path.join(SB, 'audit.jsonl');
   assert.equal(tri.auditUnknownAllow({ AUTOPILOT_STOP_AUDIT: audit }, 'some-gate', 'timeout', { age_ms: 75000 }), true);

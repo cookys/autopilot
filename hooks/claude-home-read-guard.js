@@ -63,7 +63,6 @@ function realOrLexical(p, cwd = process.cwd()) {
   let queue = raw.split('/').filter((s) => s !== '' && s !== '.');
   let resolved = '/';
   let hops = 0;
-  const seenLinks = new Set();
   let existing = true;
   while (queue.length) {
     const seg = queue.shift();
@@ -81,8 +80,9 @@ function realOrLexical(p, cwd = process.cwd()) {
       if (st && st.isSymbolicLink()) {
         // A loop or a chain longer than 40 hops does not resolve. Fail closed: return the
         // sentinel so every caller denies, instead of the still-unresolved link path.
-        if (seenLinks.has(next) || ++hops > 40) return unresolvedPath(next);
-        seenLinks.add(next);
+        // The same symlink may appear twice on a path that is not a loop (`<L>/dir/../dir/f`);
+        // the hop cap is what closes a real cycle.
+        if (++hops > 40) return unresolvedPath(next);
         let target;
         try { target = fs.readlinkSync(next); } catch { existing = false; resolved = next; continue; }
         const targetSegs = target.split('/').filter((s) => s !== '' && s !== '.');
@@ -687,13 +687,15 @@ function globReachesConfig(pattern, root, homes, payload = null, targetOpts = un
   }
   // Lexical comparison misses a wildcard entry whose symlink target lies in a config dir
   // (`<profiles>/*/*.json` -> ~/.claude/settings.json). Expand bounded directory entries and resolve each match.
-  if (rest.some((s) => s === '**' || (HAS_GLOB.test(s) && !/[\s'"\\]/.test(s)))) {
+  // Whitespace, quotes and backslashes are literal characters in the segment (globSegMatches);
+  // skipping them let `<profiles>/* *.json` follow a symlink named `a b.json` into the config dir.
+  if (rest.some((s) => s === '**' || HAS_GLOB.test(s))) {
     if (globWildReaches(cur, rest, 0, { used: 0, seen: new Set() }, inProtected)) return true;
   }
   return false;
 }
 // A few hundred entries and a depth cap. Past either bound the walk cannot prove the glob misses
-// the config dir, so it fails closed. A segment with whitespace is not a filesystem glob (JSDoc text).
+// the config dir, so it fails closed.
 const GLOB_EXPAND_MAX_ENTRIES = 256;
 const GLOB_EXPAND_MAX_DEPTH = 8;
 function readGlobEntries(dir, budget) {
@@ -720,7 +722,6 @@ function globWildReaches(cur, rest, depth, budget, inProtected) {
     if (isUnresolvedPath(next) || inProtected(next)) return true;
     return globWildReaches(next, tail, depth + 1, budget, inProtected);
   }
-  if (seg !== '**' && /[\s'"\\]/.test(seg)) return false;
   if (seg === '**') {
     if (globWildReaches(cur, tail, depth, budget, inProtected)) return true;
     const ents = readGlobEntries(cur, budget);
@@ -770,13 +771,15 @@ function unwrapCommand(ws, depth = 0) {
 }
 const HOME_EXPR_RE = /\b(?:process\.env\.HOME|os\.homedir\s*\(\s*\)|os\.environ(?:\.get)?\s*[\[(]\s*['"]HOME['"]|Path\.home\s*\(\s*\)|expanduser\s*\(\s*['"]~['"]\s*\)|ENV\s*\[\s*['"]HOME['"]\s*\])/;
 const HOME_JOIN_RE = /(?:(?:os\.path\.join|path\.join)\s*\([^)\n]*(?:HOME|homedir\s*\(\s*\)|expanduser\s*\(\s*['"]~['"]\s*\)|Path\.home\s*\(\s*\))[^)\n]*,\s*|Path\.home\s*\(\s*\)\s*\/\s*)(['"])([^'"\n\r]{1,256})\1/g;
-// A token that is only a block comment (`/* note */`, `/** note */`). An absolute glob
-// that merely starts with `/*` (`/**/.claude/settings.json`, `/*/*/.claude/settings.json`) is a path.
-function isPureBlockComment(token) { return /^\/\*+[^*]*\*+\/$/.test(token); }
-// `/**` pulled out of `/** write note */` is the comment opener, not a glob. The token is only
-// slashes and stars, and the source from that point actually closes the comment.
+// A token that is only a complete block comment. A comment ends at the first `*/`, and a `*`
+// inside the body (`/** text * more */`) is still part of the comment. The `$` keeps a path that
+// merely starts with `/*` (`/**/.claude/settings.json`, `/*/*/.claude/settings.json`) a path.
+function isPureBlockComment(token) { return /^\/\*+(?:[^*]|\*(?!\/))*\*+\/$/.test(token); }
+// `/**` pulled out of `/**\n * write note\n */` is the comment opener, not a glob. The token is
+// only slashes and stars, and the source from that point is a complete comment. An absolute glob
+// whose token continues past the opener is not skipped.
 function isBlockCommentFragment(text, index, token) {
-  return /^\/\*+$/.test(token) && /^\/\*+[^*]*\*+\//.test(String(text).slice(index));
+  return /^\/\*+$/.test(token) && /^\/\*+(?:[^*]|\*(?!\/))*\*+\//.test(String(text).slice(index));
 }
 function extractPathCandidates(text) {
   const out = new Set();

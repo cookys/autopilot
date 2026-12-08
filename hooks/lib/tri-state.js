@@ -89,43 +89,87 @@ function sleepMs(ms) {
   try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch { /* ignore */ }
 }
 
+function readLockToken(file) {
+  return String(fs.readFileSync(file, 'utf8')).trim();
+}
+
+function tokenPid(token) {
+  const pid = Number(String(token || '').split('.')[0]);
+  return Number.isInteger(pid) && pid > 0 ? pid : null;
+}
+
+function pidAlive(pid) {
+  try { process.kill(pid, 0); return true; }
+  catch (e) { return !(e && e.code === 'ESRCH'); }
+}
+
+// ENOENT means the lock vanished between the stat and the read (the holder released, or a
+// waiter is about to create it). That is not a dead holder: return false so the caller retries
+// the create instead of unlinking a lock another process just made.
 function hintHolderGone(lock) {
   let pid;
-  try { pid = Number(String(fs.readFileSync(lock, 'utf8')).trim()); }
-  catch (e) { return !!(e && e.code === 'ENOENT'); }
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return false; }
-  catch (e) { return !!(e && e.code === 'ESRCH'); }
+  try { pid = tokenPid(readLockToken(lock)); }
+  catch { return false; }
+  if (pid === null) return false;
+  return !pidAlive(pid);
 }
 
 // Per-session lock around the seen file and the queue. A dead holder is taken over at once;
-// a lock older than HINT_LOCK_STALE_MS is taken over too. Past HINT_LOCK_WAIT_MS the caller
-// falls open to the unlocked update (acquireHintLock returns null).
-const HINT_LOCK_WAIT_MS = 200;
+// a lock older than HINT_LOCK_STALE_MS is taken over too, by renaming that exact file to a
+// unique tombstone and rechecking its pid/token. Waiters retry until HINT_LOCK_WAIT_MS.
+// Only past that bound does the caller fall open to the unlocked update (acquireHintLock
+// returns null). 45 waiters polling every 5 ms overrun the old 200 ms bound and the unlocked
+// write drops rows, so the bound covers that burst.
+const HINT_LOCK_WAIT_MS = 1500;
 const HINT_LOCK_STALE_MS = 2000;
 
 function acquireHintLock(lock) {
   const deadline = Date.now() + HINT_LOCK_WAIT_MS;
+  const giveUp = () => Date.now() >= deadline;
   for (;;) {
+    const token = `${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
     try {
       const fd = fs.openSync(lock, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
-      try { fs.writeSync(fd, String(process.pid)); } catch { /* pid only helps a later takeover */ }
-      return { fd, lock };
+      try { fs.writeSync(fd, token); } catch { /* token only helps a later takeover */ }
+      return { fd, lock, token };
     } catch (err) {
-      if (!err || err.code !== 'EEXIST') return null;
+      if (!err || err.code !== 'EEXIST') {
+        if (giveUp()) return null;
+        sleepMs(5);
+        continue;
+      }
+      let observed = null;
       let stale = false;
       try {
         const st = fs.statSync(lock);
+        observed = readLockToken(lock);
         stale = Date.now() - st.mtimeMs > HINT_LOCK_STALE_MS || hintHolderGone(lock);
       } catch (e) {
         if (e && e.code === 'ENOENT') continue;
-        return null;
-      }
-      if (stale) {
-        try { fs.unlinkSync(lock); } catch { /* another waiter took it */ }
+        if (giveUp()) return null;
+        sleepMs(5);
         continue;
       }
-      if (Date.now() >= deadline) return null;
+      if (stale) {
+        const tomb = `${lock}.tomb.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
+        try { fs.renameSync(lock, tomb); }
+        catch {
+          if (giveUp()) return null;
+          sleepMs(5);
+          continue;
+        }
+        let moved = null;
+        try { moved = readLockToken(tomb); } catch { moved = null; }
+        if (moved !== observed) {
+          try { fs.renameSync(tomb, lock); } catch { /* a newer lock owns the path */ }
+          if (giveUp()) return null;
+          sleepMs(5);
+          continue;
+        }
+        try { fs.unlinkSync(tomb); } catch { /* already gone */ }
+        continue;
+      }
+      if (giveUp()) return null;
       sleepMs(5);
     }
   }
@@ -134,9 +178,9 @@ function acquireHintLock(lock) {
 function releaseHintLock(held) {
   if (!held) return;
   try { fs.closeSync(held.fd); } catch { /* already closed */ }
-  // A stale takeover may already own this path. Unlink only while it still names us.
+  // A stale takeover may already own this path. Unlink only while it still holds our token.
   try {
-    if (String(fs.readFileSync(held.lock, 'utf8')).trim() === String(process.pid)) fs.unlinkSync(held.lock);
+    if (readLockToken(held.lock) === held.token) fs.unlinkSync(held.lock);
   } catch { /* taken over or already gone */ }
 }
 
@@ -165,8 +209,8 @@ function writeHint(base, sid, gate, text, key, nowMs) {
  * Queue one hint for the session. Returns 'queued' | 'deduped' | 'skipped' (no session id, or the queue is unwritable).
  * key: what identifies "the same content" (default: the text).
  * The seen file and the advisory-queue row are one read-modify-write under a per-session lock, so two
- * gates of the same session cannot drop a row and then have dedupe hide it. If the lock is not taken
- * within HINT_LOCK_WAIT_MS, the update falls open to the unlocked write.
+ * gates of the same session cannot drop a row and then have dedupe hide it. Waiters retry until
+ * HINT_LOCK_WAIT_MS. Only after that bound is the update left to the unlocked write.
  */
 function hint(env, { session, gate, text, key, nowMs = Date.now() }) {
   try {

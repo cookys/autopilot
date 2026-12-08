@@ -53,7 +53,8 @@ test('counts each column and emits only the requested TSV', t => {
 });
 
 test('merge-base and merge-tree do not increment git_merge', t => {
-  const dir = fixture(t, { 'negative.jsonl': [row([bash('git merge-base a b'), bash('git merge-tree a b'), tool('Task', {})])] });
+  const dir = fixture(t, { 'negative.jsonl': [row([bash('git merge-base a b'), bash('git merge-tree a b'),
+    bash('git merge-base HEAD feature/merge'), bash('git merge-tree HEAD topic/merge'), tool('Task', {})])] });
   const result = run('--dir', dir, '--now', now, '--days', '1');
   assert.equal(result.status, 0);
   const fields = result.stdout.trimEnd().split('\t');
@@ -68,4 +69,20 @@ test('missing and inaccessible directories return usage status', t => {
     assert.equal(result.status, 2);
     assert.equal(result.stdout + result.stderr, '');
   }
+});
+
+test('session_mode_level needs --level on the same set command', t => {
+  const dir = fixture(t, { 's.jsonl': [row([bash('node scripts/session-mode.js set --new-task && other --level l5'),
+    bash('node scripts/session-mode.js set --level=l4 --size XS')])] });
+  const fields = run('--dir', dir, '--now', now, '--days', '1').stdout.trimEnd().split('\t');
+  assert.equal(fields[header.indexOf('session_mode_level')], '1');
+});
+
+test('non-ISO timestamps are skipped and a non-ISO --now is a usage error', t => {
+  const dir = fixture(t, { 'n.jsonl': [row([tool('Task', {})], 'Nov 7 2026 12:00:00 GMT')] });
+  const ok = run('--dir', dir, '--now', now, '--days', '7');
+  const fields = ok.stdout.trimEnd().split('\t');
+  assert.equal(fields[header.indexOf('sessions')], '0');
+  assert.equal(fields[header.indexOf('subagents')], '0');
+  assert.equal(run('--dir', dir, '--now', 'Nov 8 2026 00:00:00 GMT').status, 2);
 });

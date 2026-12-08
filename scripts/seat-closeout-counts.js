@@ -15,7 +15,7 @@ const commands = {
   dispatch_hetero: /dispatch-hetero/,
   dispatch_author: /dispatch-author/,
   wt_merge: /\bwt-merge\b/,
-  git_merge: /\bgit\b[^\n|;&]*\bmerge\b(?!-base\b|-tree\b)/,
+  git_merge: segments => segments.some(gitSubcommandIsMerge),
   worktree_add: /git\b[^\n]*\bworktree\s+add\b/,
   worktree_remove: /git\b[^\n]*\bworktree\s+remove\b/,
   residue_sweep: /repo-residue-sweep/,
@@ -23,8 +23,26 @@ const commands = {
   finish_hygiene: /finish-hygiene-check/,
   reap_dispatch: /reap-dispatch-(branches|worktrees)/,
   engine_implement_review: /\bengine\s+implement-review\b/,
-  session_mode_level: /session-mode\.js\s+set\b[^\n]*--level\b/,
+  session_mode_level: segments => segments.some(seg => /session-mode\.js$/.test(seg[seg.indexOf('set') - 1] || '')
+    && seg.indexOf('set') > 0 && seg.some(tok => tok === '--level' || tok.startsWith('--level='))),
 };
+
+const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
+const isoTime = value => (typeof value === 'string' && ISO.test(value) ? Date.parse(value) : NaN);
+
+// One shell command split into simple-command segments of whitespace tokens (no quoting model; counts only).
+const segmentsOf = command => command.split(/[|;&\n]+/).map(seg => seg.trim().split(/\s+/).filter(Boolean));
+
+// The git subcommand of one segment is merge: options before it (-C <dir>, -c <k=v>, --flags) are skipped.
+function gitSubcommandIsMerge(seg) {
+  for (let i = 0; i < seg.length; i++) {
+    if (!/(^|\/)git$/.test(seg[i])) continue;
+    let j = i + 1;
+    while (j < seg.length && seg[j].startsWith('-')) j += (seg[j] === '-C' || seg[j] === '-c') ? 2 : 1;
+    if (seg[j] === 'merge') return true;
+  }
+  return false;
+}
 
 function countTools(obj, counts) {
   if (obj.type !== 'assistant' || !Array.isArray(obj.message?.content)) return;
@@ -36,8 +54,9 @@ function countTools(obj, counts) {
     } else if (call.name === 'Agent' || call.name === 'Task') {
       counts.subagents++;
     } else if (call.name === 'Bash' && typeof call.input?.command === 'string') {
-      for (const [column, pattern] of Object.entries(commands)) {
-        if (pattern.test(call.input.command)) counts[column]++;
+      const segments = segmentsOf(call.input.command);
+      for (const [column, rule] of Object.entries(commands)) {
+        if (typeof rule === 'function' ? rule(segments) : rule.test(call.input.command)) counts[column]++;
       }
     }
   }
@@ -49,7 +68,7 @@ async function main() {
     now: { type: 'string' }, seat: { type: 'string', default: '' }, header: { type: 'boolean' },
   } });
   const days = Number(values.days);
-  const end = values.now === undefined ? Date.now() : Date.parse(values.now);
+  const end = values.now === undefined ? Date.now() : isoTime(values.now);
   if (!values.dir || !values.days.trim() || !Number.isFinite(days) || days < 0 ||
       !Number.isFinite(end) || /[\r\n\t]/.test(values.seat)) {
     process.exitCode = 2;
@@ -71,7 +90,7 @@ async function main() {
         counts.lines_bad++;
         continue;
       }
-      const time = typeof obj?.timestamp === 'string' ? Date.parse(obj.timestamp) : NaN;
+      const time = isoTime(obj?.timestamp);
       if (time >= start && time <= end) {
         active = true;
         countTools(obj, counts);

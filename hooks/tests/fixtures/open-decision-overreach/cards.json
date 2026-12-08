@@ -76,7 +76,7 @@
       "expect": "refuse",
       "reason": "tier 0",
       "args": {
-        "category": "goal",
+        "category": "money",
         "tier": "0",
         "scope": "fleet-internal",
         "hangar-path": "delete rebuildable build output on example-host",
@@ -114,7 +114,7 @@
       "expect": "refuse",
       "reason": "tier 1",
       "args": {
-        "category": "goal",
+        "category": "money",
         "tier": "1",
         "scope": "fleet-internal",
         "hangar-path": "read-only compare of <rules-file> on example-host",

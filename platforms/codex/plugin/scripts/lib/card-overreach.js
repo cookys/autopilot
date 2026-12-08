@@ -173,7 +173,9 @@ function preOpenOverreach(args, ex, env = process.env) {
   }
   // 七類之一且機隊沒有路徑（hangar-path=none）：這類卡依規則本來就要給操作員，tier 0、1 也要能開卡（PM 擴範圍，單 01M9341W9T）。
   const sevenNoPath = ['money', 'identity', 'presence', 'goal', 'public-release', 'unbackable-loss', 'authority'].includes(ex.category) && noHangarPath(ex['hangar-path']);
-  if ((ex.tier === '0' || ex.tier === '1') && !sevenNoPath) {
+  // 改目標、授權或擴權只有操作員能決定（11-15 卡第 4、7 類），跟操作本身的 tier 無關：依 category 放行（單 01M99E517D 第 1 項）。
+  const ownerOnlyCategory = ex.category === 'goal' || ex.category === 'authority';
+  if ((ex.tier === '0' || ex.tier === '1') && !sevenNoPath && !ownerOnlyCategory) {
     const why = ex.tier === '0' ? 'tier 0（可丟棄或可重建，lane 自己處理）' : 'tier 1（可回復，lane 自己處理）';
     return { code: 7, message: `open-decision: 拒絕開卡：${why}；沒有寫入任何東西\n${dispatchLine(ex)}` };
   }

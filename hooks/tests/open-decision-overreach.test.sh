@@ -83,8 +83,11 @@ node "$OD" open --category presence --kind step --tier 1 --scope external --hang
 assert_eq "$?" 7 "presence step tier 1 with a concrete hangar-path is still refused"
 assert_contains "$(cat "$TEST_TMP/t1path.err")" "tier 1" "the refusal names tier 1"
 node "$OD" open --category goal --tier 1 --scope external --hangar-path "lane 可自己做" --cwd "$R" --executor ns/cc/exec--claude --title '要改嗎' --question '要改嗎？' --option A::a --option B::b --recommendation A --not-authorized irreversible >"$TEST_TMP/dec1.out" 2>"$TEST_TMP/dec1.err"
-assert_eq "$?" 7 "a decision card at tier 1 with a concrete hangar-path is still refused"
-assert_contains "$(cat "$TEST_TMP/dec1.err")" "tier 1" "the decision refusal names tier 1"
+rc=$?; assert_eq "$rc" 0 "a goal card at tier 1 with a concrete hangar-path opens: goal/authority are owner-only whatever the tier (01M99E517D #1); err: $(head -c 300 "$TEST_TMP/dec1.err")"
+assert_contains "$(cat "$TEST_TMP/dec1.out")" "d-" "the goal card prints an id"
+node "$OD" open --category authority --tier 0 --scope external --hangar-path "lane 可自己做" --cwd "$R" --executor ns/cc/exec--claude --title '要授權嗎' --question '要授權嗎？' --option A::a --option B::b --recommendation A --not-authorized irreversible >"$TEST_TMP/auth0.out" 2>"$TEST_TMP/auth0.err"
+rc=$?; assert_eq "$rc" 0 "an authority card at tier 0 opens; err: $(head -c 300 "$TEST_TMP/auth0.err")"
+assert_contains "$(head -n 1 "$TEST_TMP/t1path.err")" "goal-change" "the tier refusal lists the legal --not-authorized values on its first line"
 # hangar-path 寫「none: <理由>」也算沒有路徑（單 01M96NCFJV：pico 修復 presence/identity 被擋）
 node "$OD" open --category presence --kind step --tier 1 --scope external --hangar-path "none: 機隊沒有 console 路徑，需操作員自己的 key 或供應商 VNC" --cwd "$R" --root-run-id root-t --executor ns/cc/exec--claude --operator-step-none "test fixture" --question "VNC 登入" "${STEP_F[@]}" "${CPT[@]}" >"$TEST_TMP/t1nonec.out" 2>"$TEST_TMP/t1nonec.err"
 assert_eq "$?" 0 "presence step tier 1 with hangar-path 'none: reason' opens"

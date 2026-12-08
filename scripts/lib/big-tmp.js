@@ -10,6 +10,10 @@
 // Callers allocate with mkdtemp under the root and remove what they made (trap / finally). This module deletes
 // nothing: a SIGKILLed run's leftover stays on the big disk for the host's daily cleanup timer (hangar).
 // Not for unix sockets: the per-entry TMPDIR that affected-suites hands a suite stays short under /tmp.
+// Known limits (hetero review g2 recheck, PM ruling 01M9BB5TF9, fleet 01M9B7K6HT): only the root itself is checked,
+// not its ancestors (another fleet account replacing a parent is not a threat on these hosts); a run killed
+// before its trap leaves its mkdtemp dir behind, unmarked, on the /fast root or on os.tmpdir(). Clearing those
+// leftovers belongs to hangar's daily host clean timer (removes only what no live process holds), not here.
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');

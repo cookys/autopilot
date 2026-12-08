@@ -1107,8 +1107,7 @@ test('SubagentStop records a hint as suggested only after the advisory sink acce
   assert.equal(fs.existsSync(path.join(dir, 'delivered.json')), false, 'rejected hint must not write delivered.json');
   // Once the sink is writable, the next SubagentStop delivers and records it.
   fs.unlinkSync(blocker);
-  writeConsole(sb, consoleDoc([{ task_id: TASK, title: '被拒不該記成已提示', state: 'open' }], [{ agent_id: 'c2', state: 'running' }], 1));
-  const accepted = run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'c2' }, quiet);
+  const accepted = run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'c1' }, quiet);
   assert.equal(accepted.status, 0);
   assert.equal(hints(sb, sid).length, 1);
   assert.ok(JSON.parse(fs.readFileSync(path.join(dir, 'suggested.json'), 'utf8')).ids[TASK], 'accepted hint is recorded in suggested.json');

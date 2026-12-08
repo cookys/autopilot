@@ -57,6 +57,39 @@ test('hint: queued once per 10 minutes per session and content; another session 
   assert.equal(q('s2').length, 1);
 });
 
+test('hint: retry the same row after publication fails', () => {
+  const args = { session: 'retry-publish', gate: 'retry-gate', text: 'retry text', nowMs: Date.now() };
+  const write = fs.writeFileSync;
+  fs.writeFileSync = function(file, ...rest) {
+    if (String(file).endsWith('.tmp') && String(file).includes('advisory-queue')) throw Object.assign(new Error('unwritable queue'), { code: 'EACCES' });
+    return write.call(this, file, ...rest);
+  };
+  try { assert.equal(tri.hint(process.env, args), 'skipped'); } finally { fs.writeFileSync = write; }
+  assert.equal(tri.hint(process.env, args), 'queued');
+  const relay = spawnSync(process.execPath, [path.join(process.cwd(), 'hooks/advisory-relay.js')], {
+    input: JSON.stringify({ session_id: args.session }), encoding: 'utf8', env: { ...process.env, HOME: SB },
+  });
+  assert.equal(relay.status, 0, relay.stderr);
+  assert.match(JSON.parse(relay.stdout).hookSpecificOutput.additionalContext, /retry text/);
+});
+
+test('hint: failed rename removes its temp and refreshed marker, while fresh duplicates stay deduped', () => {
+  const args = { session: 'retry-rename', gate: 'rename-gate', text: 'rename text', nowMs: Date.now() };
+  assert.equal(tri.hint(process.env, args), 'queued');
+  assert.equal(tri.hint(process.env, args), 'deduped');
+  const rename = fs.renameSync;
+  fs.renameSync = function(from, ...rest) {
+    if (String(from).endsWith('.tmp') && String(from).includes('advisory-queue')) throw Object.assign(new Error('rename failed'), { code: 'EEXIST' });
+    return rename.call(this, from, ...rest);
+  };
+  const expired = { ...args, nowMs: args.nowMs + tri.HINT_DEDUPE_MS };
+  try { assert.equal(tri.hint(process.env, expired), 'skipped'); } finally { fs.renameSync = rename; }
+  const dir = path.join(process.env.AUTOPILOT_LIVE_DIR, 'advisory-queue');
+  assert.deepEqual(fs.readdirSync(dir).filter((name) => name.startsWith(`${args.session}.`) && name.endsWith('.tmp')), []);
+  assert.equal(tri.hint(process.env, expired), 'queued');
+  assert.equal(hintRows(args.session).length, 2);
+});
+
 test('hint: two processes for one session both keep a row', async () => {
   const driver = path.join(SB, 'hint-race.js');
   fs.writeFileSync(driver, `'use strict';

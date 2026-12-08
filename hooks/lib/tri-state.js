@@ -89,8 +89,10 @@ function writeHint(base, sid, gate, text, key, nowMs) {
   const seenDir = path.join(base, 'gate-hints');
   const hash = crypto.createHash('sha256').update(`${gate}\u0000${key === undefined ? text : key}`).digest('hex').slice(0, 24);
   const marker = path.join(seenDir, `${sid}.seen.${hash}`);
+  let marked = false;
   try {
     const fd = fs.openSync(marker, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
+    marked = true;
     fs.closeSync(fd);
     fs.utimesSync(marker, new Date(nowMs), new Date(nowMs));
   } catch (err) {
@@ -99,6 +101,7 @@ function writeHint(base, sid, gate, text, key, nowMs) {
         const age = nowMs - fs.statSync(marker).mtimeMs;
         if (age >= 0 && age < HINT_DEDUPE_MS) return 'deduped';
         fs.utimesSync(marker, new Date(nowMs), new Date(nowMs));
+        marked = true;
       } catch { /* a duplicate is safer than losing a hint */ }
     }
   }
@@ -113,9 +116,17 @@ function writeHint(base, sid, gate, text, key, nowMs) {
   const qdir = path.join(base, 'advisory-queue');
   const name = `${sid}.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
   const tmp = path.join(qdir, `${name}.tmp`);
-  fs.writeFileSync(tmp, `${JSON.stringify({ ts: new Date(nowMs).toISOString(), source: gate, text })}\n`, { mode: 0o600, flag: 'wx' });
-  fs.renameSync(tmp, path.join(qdir, `${name}.jsonl`));
-  return 'queued';
+  let written = false;
+  try {
+    fs.writeFileSync(tmp, `${JSON.stringify({ ts: new Date(nowMs).toISOString(), source: gate, text })}\n`, { mode: 0o600, flag: 'wx' });
+    written = true;
+    fs.renameSync(tmp, path.join(qdir, `${name}.jsonl`));
+    return 'queued';
+  } catch (err) {
+    if (written || !err || err.code !== 'EEXIST') { try { fs.unlinkSync(tmp); } catch { /* best effort */ } }
+    if (marked) { try { fs.unlinkSync(marker); } catch { /* best effort */ } }
+    return 'skipped';
+  }
 }
 
 /**

@@ -640,6 +640,8 @@ EFFORT="xhigh"
 EFFORT_EXPLICIT=0
 ENDPOINT=""          # optional named endpoint (cc-shim only) → resolve-endpoint.sh
 ENDPOINT_SUPPLIED=0
+CCSHIM_CONFIG_TMP=""
+CCSHIM_TOKENLESS=0
 LOCAL_RUNNER=0       # --runner local: public name stays local; the rail is cc-shim
 GATEWAY_TOKEN_SOURCE="" # local only: lane-file | endpoint. Never the token bytes.
 LOCAL_LEASE_ID="" LOCAL_LEASE_URL="" LOCAL_LEASE_TOKEN_ENV=""
@@ -4484,6 +4486,9 @@ if [ -n "$ENDPOINT" ]; then
       fi
       unset _gw_raw
     fi
+    if [[ -z "$ANTHROPIC_AUTH_TOKEN" && "$_ep_json" == *'"token_present":false,'* && "$_ep_json" == *'"transport_security":"plaintext_private"'* ]]; then
+      CCSHIM_TOKENLESS=1
+    fi
     unset _gw_lane _gw_dir _gw_file
   fi
   # The resolver's own stderr was discarded above (2>/dev/null keeps stdout the JSON contract);
@@ -4559,7 +4564,7 @@ elif [ "$IS_CCSHIM" -eq 1 ]; then
   # ANTHROPIC_API_KEY: the dispatch deliberately `env -u ANTHROPIC_API_KEY`s so a user's
   # real-Anthropic key can't take precedence over the shim token — so accepting API_KEY
   # here would pass the precondition then leave the run with no usable auth (gpt-5.5 review).
-  [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] || die_precondition "cc-shim requires ANTHROPIC_AUTH_TOKEN in env (the shim's bearer token; ANTHROPIC_API_KEY is intentionally NOT used — it is unset before launching claude so it cannot override the shim token)"
+  [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] || [ "$CCSHIM_TOKENLESS" -eq 1 ] || die_precondition "cc-shim requires ANTHROPIC_AUTH_TOKEN in env (the shim's bearer token; ANTHROPIC_API_KEY is intentionally NOT used — it is unset before launching claude so it cannot override the shim token)"
   # Endpoint vars are not probed here. sudo env_reset drops them for every runner; only
   # cc-shim needs them, and run_agent writes a 0600 file that the post-drop command reads.
   # The post-condition (AUTOPILOT_ENV_PROBE) refuses if they still do not arrive.
@@ -6271,6 +6276,10 @@ cleanup_managed_codex_home() {
 
 # Only the mktemp dir this run created. Called from EXIT cleanup and abort_dispatch.
 _reap_ccshim_env_dir() {
+  case "${CCSHIM_CONFIG_TMP:-}" in
+    "${TMPDIR:-/tmp}"/dispatch-hetero-ccshim-config-*) rm -rf -- "$CCSHIM_CONFIG_TMP" ;;
+  esac
+  CCSHIM_CONFIG_TMP=""
   [ -n "${CCSHIM_ENV_DIR:-}" ] || return 0
   case "$CCSHIM_ENV_DIR" in
     "${TMPDIR:-/tmp}"/dispatch-hetero-ccshim-env-*|"${SANDBOX_TMP:-/nonexistent}"/dispatch-hetero-ccshim-env-*)
@@ -7221,6 +7230,12 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
         "$ANTHROPIC_BASE_URL" "$ANTHROPIC_AUTH_TOKEN" > "$CCSHIM_ENV_FILE"
     ) || die_precondition "cc-shim 拒絕啟動：無法寫入端點環境檔"
     chmod 600 "$CCSHIM_ENV_FILE" || die_precondition "cc-shim 拒絕啟動：無法保護端點環境檔"
+    _ccshim_config="${SCRATCH_CONFIG_DIR:-${SANDBOX_TMP:+$SANDBOX_TMP/claude-config}}"
+    if [ -z "$_ccshim_config" ]; then
+      CCSHIM_CONFIG_TMP="$(mktemp -d "${TMPDIR:-/tmp}/dispatch-hetero-ccshim-config-XXXXXX")" \
+        || die_precondition "cc-shim could not isolate Claude config"
+      _ccshim_config="$CCSHIM_CONFIG_TMP"
+    fi
     run_worker bash -c 'cd "$1" || exit 1
         _ccshim_env_file="$9"
         # ccshim-env-load
@@ -7230,16 +7245,23 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
           set -a
           . "$_ccshim_env_file"
           set +a
+          if [ "${13}" = 1 ]; then
+            set +x
+            # Detached workers serialize this shell body. Construct the value only here.
+            printf -v ANTHROPIC_AUTH_TOKEN "%s-%s" local no-auth
+            export ANTHROPIC_AUTH_TOKEN
+          fi
           rm -f -- "$_ccshim_env_file"
           rmdir "${_ccshim_env_file%/*}" 2>/dev/null || true
         fi
         _ccshim_env_probe="${ANTHROPIC_BASE_URL:+1}"
         [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] && [ "$_ccshim_env_probe" = "1" ] || { printf "%s\n" "cc-shim 拒絕啟動：mount 隔離前綴不會保留環境變數，端點環境變數（ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN）將被清空" >&2; exit 2; }
         # ccshim-env-load-end
-        exec env -u ANTHROPIC_API_KEY -u ANTHROPIC_CUSTOM_HEADERS HOME="${11:-$HOME}" CLAUDE_CONFIG_DIR="${12:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}}" ${8:+ANTHROPIC_CUSTOM_HEADERS="$8"} ${10:+ENABLE_TOOL_SEARCH=false} claude -p ${4:+--session-id "$4"} --model "$2" \
+        exec env -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR -u ANTHROPIC_CUSTOM_HEADERS HOME="${11:-$HOME}" CLAUDE_CONFIG_DIR="${12}" ${8:+ANTHROPIC_CUSTOM_HEADERS="$8"} ${10:+ENABLE_TOOL_SEARCH=false} claude -p ${4:+--session-id "$4"} --model "$2" \
         --strict-mcp-config --dangerously-skip-permissions --disallowedTools TaskCreate,TaskUpdate,TaskGet,TaskList \
         ${5:+--effort "$5"} ${7:+--settings "$7"} --output-format json < "$3" >"$6"' \
-        _ "${WORKER_CWD:-$WT}" "$MODEL" "$CCSHIM_PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "$CCSHIM_ENVELOPE" "${GATE_ARGV[0]-}" "$FLEET_TASK_HEADER" "$CCSHIM_ENV_FILE" "$([ "${LOCAL_RUNNER:-0}" -eq 1 ] && printf 1)" "${SCRATCH_HOME:-$HOME}" "${SCRATCH_CONFIG_DIR:-${SANDBOX_TMP:+$SANDBOX_TMP/claude-config}}"
+        _ "${WORKER_CWD:-$WT}" "$MODEL" "$CCSHIM_PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "$CCSHIM_ENVELOPE" "${GATE_ARGV[0]-}" "$FLEET_TASK_HEADER" "$CCSHIM_ENV_FILE" "$([ "${LOCAL_RUNNER:-0}" -eq 1 ] && printf 1)" "${SCRATCH_HOME:-$HOME}" "$_ccshim_config" "$CCSHIM_TOKENLESS"
+    _reap_ccshim_env_dir
   fi
   # The worker is done (success, failure or timeout): the gate file and the settings file go now.
   if [ -n "${GATE_ARMED_SESSION:-}" ]; then
@@ -9204,7 +9226,7 @@ dispatch_detached_run() {
     declare -p WT_GITFILE_EXPECTED WT_GITFILE_ERROR 2>/dev/null || true
     # lease progress (lib/agent-event-emit.sh): the detached child runs the worker, so it needs the emitter state
     declare -p _AEE_SEQ _AEE_RUN_ID _AEE_TASK_ID _AEE_FLEET_TASK_ID _AEE_STAGE _AEE_RUNNER _AEE_SEAT 2>/dev/null || true
-    declare -p SANDBOX SANDBOX_ARGV SANDBOX_TMP SANDBOX_TMP_PATH SANDBOX_WT_PATH SANDBOX_DENIED SANDBOX_BLOCKED SANDBOX_BLOCKED_SAMPLES SANDBOX_FAIL WORKTREE_PARENT FELL_BACK_JSON FELL_BACK_LOGGED LOCAL_RUNNER GATEWAY_TOKEN_SOURCE 2>/dev/null || true
+    declare -p SANDBOX SANDBOX_ARGV SANDBOX_TMP SANDBOX_TMP_PATH SANDBOX_WT_PATH SANDBOX_DENIED SANDBOX_BLOCKED SANDBOX_BLOCKED_SAMPLES SANDBOX_FAIL WORKTREE_PARENT FELL_BACK_JSON FELL_BACK_LOGGED LOCAL_RUNNER CCSHIM_TOKENLESS CCSHIM_CONFIG_TMP GATEWAY_TOKEN_SOURCE 2>/dev/null || true
     declare -p ROLE_KIT_DIR ROLE_KIT_ACTIVE ROLE_KIT_TOOLS ROLE_KIT_EXTRA ROLE_KIT_ARGV ROLE_KIT_JSON 2>/dev/null || true
     declare -p ENGINE_CAPABILITY_DIR 2>/dev/null || true
     declare -p CAPABILITY_WRITE_GUARD CAPABILITY_WRITE_SUPPRESSED _CAPABILITY_WRITE_NOTE_DONE 2>/dev/null || true
@@ -9215,7 +9237,7 @@ dispatch_detached_run() {
     declare -f current_runner_name sandbox_preflight sandbox_nested_repo sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir 2>/dev/null || true
     # token_seat_guard (lib/token-seat.sh) is called inside run_agent's claude branches; without it the
     # detached child dies with "command not found" before the claude worker starts.
-    declare -f token_seat_guard 2>/dev/null || true
+    declare -f token_seat_guard _reap_ccshim_env_dir 2>/dev/null || true
     # detached_main releases the local lease and runs the fixture-literal advisory; both must cross the setsid boundary.
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f agy_print_timeout agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds run_worker run_agent compute_artifacts capture_structured_provider_error _prefer_structured_classified_error passive_capture \

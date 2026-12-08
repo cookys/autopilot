@@ -293,7 +293,8 @@ check_reference "code-review→blind-dispatch/VerifierIsolation" \
 # subtree (kept byte-equal to canonical by sync-codex-plugin-skills --check — the
 # narrower seed is deliberate: platform-NATIVE sources like platforms/codex/hooks/*
 # have no canonical counterpart and no parity gate, so they stay OUTSIDE the
-# allowlist; round-1 review 2026-08-21), tests, and docs. Everything else that
+# allowlist; round-1 review 2026-08-21), tests, docs, and recorded eval outputs
+# (evals/*/results/*/review.stdout.json: raw reviewer stdout kept as evidence, read by humans only). Everything else that
 # mentions the token is a rogue consumer.
 # Docs of this repo = docs/ plus the top directory of every work-record path the layout registry names
 # (plans, projects, backlog: docs/ at bootstrap, project/ from P1), so the allowlist follows a relayout.
@@ -316,6 +317,7 @@ check_reader_allowlist "unratified-columns" \
   "platforms/codex/plugin/*" \
   "hooks/tests/*" \
   "evidence/*" \
+  "evals/*/results/*/review.stdout.json" \
   "${DOC_GLOBS[@]}" \
   "CHANGELOG.md" \
   "README.md" \

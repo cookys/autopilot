@@ -123,14 +123,18 @@ test('decision reserves the GLM backend and preserves fallback provenance', asyn
   } finally { srv.close(); }
 });
 
+const NO_ENDPOINTS_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'lis-noep-'));
+process.on('exit', () => { try { fs.rmSync(NO_ENDPOINTS_DIR, { recursive: true, force: true }); } catch { /* best effort */ } });
+
 function readyEnv(extra = {}) {
   const env = {
     ...process.env,
     AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: 'http://127.0.0.1:9/v1',
     AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN: 'fake-test-token',
     AUTOPILOT_CONFIG_FILE: path.join(os.tmpdir(), 'local-impl-slot-missing-config.json'),
-    // never read the real ~/.autopilot/endpoints.env (resolve-endpoint.sh and endpointFileMeta both load it)
-    AUTOPILOT_ENDPOINTS_ENV: path.join(os.tmpdir(), 'local-impl-slot-missing-endpoints.env'),
+    // never read the real ~/.autopilot/endpoints.env (resolve-endpoint.sh and endpointFileMeta both load it):
+    // an absent child of a fresh per-run directory, removed when the process exits
+    AUTOPILOT_ENDPOINTS_ENV: path.join(NO_ENDPOINTS_DIR, 'absent-endpoints.env'),
   };
   delete env.AUTOPILOT_LOCAL_SLOTS_CMD;
   delete env.AUTOPILOT_LOCAL_SLOTS_URL;

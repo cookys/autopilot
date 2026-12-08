@@ -271,19 +271,21 @@ assert_contains "$jsout" '"trx":""' "js twin rejects near-miss suffixes"
 # RED before fix/endpoints-model-key: MD=[] and "md":"" (the loader dropped the key, so the
 # health probe compared against the default id and returned model_missing).
 f="$WORK/model.env"
-printf 'AUTOPILOT_ENDPOINT_GLM_LOCAL_URL=http://<private-ip>\nAUTOPILOT_ENDPOINT_GLM_LOCAL_MODEL=GLM-5.3-Flash-NVFP4\nAUTOPILOT_ENDPOINT_GLM_LOCAL_MODELX=nope\n' >"$f"
+printf 'AUTOPILOT_ENDPOINT_GLM_LOCAL_URL=http://<private-ip>\nAUTOPILOT_ENDPOINT_GLM_LOCAL_MODEL=GLM-5.3-Flash-NVFP4\nAUTOPILOT_ENDPOINT_GLM_LOCAL_MODELX=nope\nAUTOPILOT_ENDPOINT__MODEL_URL=http://<private-ip>\n' >"$f"
 chmod 600 "$f"
-out="$(env -i HOME="$WORK/home" PATH="$PATH" AUTOPILOT_ENDPOINTS_ENV="$f" bash -c '. "'"$SH"'" && autopilot_load_endpoints_env; echo "MD=[${AUTOPILOT_ENDPOINT_GLM_LOCAL_MODEL:-}]"; echo "MDX=[${AUTOPILOT_ENDPOINT_GLM_LOCAL_MODELX:-}]"' 2>&1)"
+out="$(env -i HOME="$WORK/home" PATH="$PATH" AUTOPILOT_ENDPOINTS_ENV="$f" bash -c '. "'"$SH"'" && autopilot_load_endpoints_env; echo "MD=[${AUTOPILOT_ENDPOINT_GLM_LOCAL_MODEL:-}]"; echo "MDX=[${AUTOPILOT_ENDPOINT_GLM_LOCAL_MODELX:-}]"; echo "UM=[${AUTOPILOT_ENDPOINT__MODEL_URL:-}]"' 2>&1)"
 assert_contains "$out" 'MD=[GLM-5.3-Flash-NVFP4]' "bash loader allowlists _MODEL"
 assert_contains "$out" 'MDX=[]' "bash loader rejects _MODEL near-miss"
+assert_contains "$out" 'UM=[http://<private-ip>]' "bash loader strips only the final suffix (endpoint named _MODEL keeps its _URL, parity with js)"
 jsout="$(node -e '
   const { loadEndpointsEnv } = require(process.argv[1]);
   const env = {};
   loadEndpointsEnv({ path: process.argv[2], env, warn: () => {} });
-  console.log(JSON.stringify({ md: env.AUTOPILOT_ENDPOINT_GLM_LOCAL_MODEL||"", mdx: env.AUTOPILOT_ENDPOINT_GLM_LOCAL_MODELX||"" }));
+  console.log(JSON.stringify({ md: env.AUTOPILOT_ENDPOINT_GLM_LOCAL_MODEL||"", mdx: env.AUTOPILOT_ENDPOINT_GLM_LOCAL_MODELX||"", um: env.AUTOPILOT_ENDPOINT__MODEL_URL||"" }));
 ' "$JS" "$f")"
 assert_contains "$jsout" '"md":"GLM-5.3-Flash-NVFP4"' "js twin allowlists _MODEL"
 assert_contains "$jsout" '"mdx":""' "js twin rejects _MODEL near-miss"
+assert_contains "$jsout" '"um":"http://<private-ip>"' "js twin keeps the _MODEL-named endpoint URL"
 
 # RED at 8a338ccb (--help expected exit 9; the old unconditional "all assertions passed" line exited 0):
 #   FAIL [load-endpoints-env] 67 passed, 1 failed   (rc=1)

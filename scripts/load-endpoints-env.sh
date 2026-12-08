@@ -55,7 +55,7 @@ _autopilot_endpoints_key_allowed() {
   case "$1" in
     AUTOPILOT_ENDPOINT_*_URL|AUTOPILOT_ENDPOINT_*_TOKEN|AUTOPILOT_ENDPOINT_*_TRANSPORT|AUTOPILOT_ENDPOINT_*_MODEL)
       local base="${1#AUTOPILOT_ENDPOINT_}"
-      base="${base%_URL}"; base="${base%_TOKEN}"; base="${base%_TRANSPORT}"; base="${base%_MODEL}"
+      base="${base%_*}"   # strip only the final suffix (the case above fixed it to one of the four)
       [[ "$base" =~ ^[A-Za-z0-9_]+$ ]] && return 0 ;;
   esac
   return 1

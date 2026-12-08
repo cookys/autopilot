@@ -9,7 +9,7 @@ const { spawnSync } = require('node:child_process');
 
 const now = '2026-11-08T00:00:00Z';
 const secret = 'FAKE_PRIVATE_8d17ac';
-const header = 'seat days sessions dev-flow finish-flow quality-pipeline hetero-review handoff skill_other subagents dispatch wt_merge git_merge worktree_add worktree_remove residue_sweep scratch_closeout finish_hygiene reap_dispatch lines_bad'.split(' ');
+const header = 'seat days sessions dev-flow finish-flow quality-pipeline hetero-review handoff skill_other subagents dispatch_hetero dispatch_author wt_merge git_merge worktree_add worktree_remove residue_sweep scratch_closeout finish_hygiene reap_dispatch engine_implement_review session_mode_level lines_bad'.split(' ');
 const tool = (name, input) => ({ type: 'tool_use', name, input });
 const bash = command => tool('Bash', { command });
 const row = (content, timestamp = now, type = 'assistant') =>
@@ -31,9 +31,11 @@ function run(...args) {
 
 test('counts each column and emits only the requested TSV', t => {
   const skills = ['dev-flow', 'finish-flow', 'quality-pipeline', 'hetero-review', 'handoff', 'custom'];
-  const commands = ['dispatch-author dispatch-hetero', 'wt-merge', 'git -C fake merge topic',
+  const commands = ['dispatch-author', 'dispatch-hetero', 'wt-merge', 'git -C fake merge topic',
     'git worktree add fake', 'git worktree remove fake', 'repo-residue-sweep', 'scratch-closeout',
-    'finish-hygiene-check', 'reap-dispatch-branches reap-dispatch-worktrees', 'echo ' + secret];
+    'finish-hygiene-check', 'reap-dispatch-branches reap-dispatch-worktrees',
+    'node bin/autopilot.js engine implement-review --campaign-contract c.json',
+    'node scripts/session-mode.js set --level l5 --size XS', 'node scripts/session-mode.js set --new-task --size XS', 'echo ' + secret];
   const dir = fixture(t, {
     'active.jsonl': [row([{ type: 'text', text: secret }, tool('Agent', {}),
       ...skills.map(skill => tool('Skill', { skill: 'autopilot:' + skill })), ...commands.map(bash)],
@@ -41,7 +43,7 @@ test('counts each column and emits only the requested TSV', t => {
     'old.jsonl': [row([tool('Task', {})], '2026-10-31T23:59:59Z')],
     'future.jsonl': [row([tool('Task', {})], '2026-11-08T00:00:01Z')],
   });
-  const data = ['demo', 7, ...Array(18).fill(1)].join('\t');
+  const data = ['demo', 7, ...Array(21).fill(1)].join('\t');
   for (const withHeader of [false, true]) {
     const result = run('--dir', dir, '--seat', 'demo', '--now', now, ...(withHeader ? ['--header'] : []));
     assert.equal(result.status, 0);

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Count closeout tool calls in session JSONL files. Fleet 01M9BBWQRG.
+// Count closeout tool calls in session JSONL files. Fleet 01M9BBWQRG (item 5: L5 entry columns, PM 01M9BCTKF0).
 // Usage: seat-closeout-counts.js --dir DIR [--days N] [--now ISO] [--seat LABEL] [--header]
 // Privacy: output counts only, alongside the supplied seat label and optional column header.
 'use strict';
@@ -12,7 +12,8 @@ const { createInterface } = require('node:readline');
 
 const skills = new Set(['dev-flow', 'finish-flow', 'quality-pipeline', 'hetero-review', 'handoff']);
 const commands = {
-  dispatch: /dispatch-hetero|dispatch-author/,
+  dispatch_hetero: /dispatch-hetero/,
+  dispatch_author: /dispatch-author/,
   wt_merge: /\bwt-merge\b/,
   git_merge: /\bgit\b[^\n|;&]*\bmerge\b(?!-base\b|-tree\b)/,
   worktree_add: /git\b[^\n]*\bworktree\s+add\b/,
@@ -21,6 +22,8 @@ const commands = {
   scratch_closeout: /scratch-closeout/,
   finish_hygiene: /finish-hygiene-check/,
   reap_dispatch: /reap-dispatch-(branches|worktrees)/,
+  engine_implement_review: /\bengine\s+implement-review\b/,
+  session_mode_level: /session-mode\.js\s+set\b[^\n]*--level\b/,
 };
 
 function countTools(obj, counts) {

@@ -178,6 +178,8 @@ function main() {
       inventory_present: inventoryText !== null,
       total_bytes: totalBytes,
       max_total_bytes: maxTotalBytes,
+      index_bytes: indexBytes,
+      max_index_bytes: MAX_INDEX_BYTES,
       root_claude_bytes: rootBytes,
       max_root_bytes: maxRootBytes,
       root_agents_bytes: agentsBytes,

@@ -172,6 +172,9 @@ assert_contains "$OUT" "40000-byte cap" "names the 40000-byte cap"
 printf 'check-claude-md-inventory.js\nrepo-layout.js\n' > "$SBX/docs/dev/scripts-index.md"
 node "$SCRIPT" >/dev/null 2>&1
 assert_eq "0" "$?" "scripts-index.md under cap -> green"
+OUT="$(node "$SCRIPT" --json 2>&1)"
+assert_contains "$OUT" '"index_bytes":' "json reports index_bytes"
+assert_contains "$OUT" '"max_index_bytes":40000' "json reports max_index_bytes"
 rm "$SBX/docs/dev/scripts-index.md"
 OUT="$(node "$SCRIPT" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "missing index is an input error"

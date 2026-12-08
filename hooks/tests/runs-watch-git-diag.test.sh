@@ -16,7 +16,7 @@ LIVE="$(mktemp -d -p /dev/shm autopilot-test-rwgd-XXXXXX)"; chmod 700 "$LIVE"
 trap 'rm -rf "$LIVE"; [ -n "${KEEP:-}" ] || cleanup_test_tmp' EXIT
 REPO="$SB/repo"; mkdir -p "$REPO"
 git -C "$REPO" init -q
-git -C "$REPO" -c user.name=t -c user.email=<email> commit -q --allow-empty -m init
+git -C "$REPO" commit -q --allow-empty -m init || exit 1
 
 cat > "$SB/drv.js" <<'JS'
 const fs = require('fs'); const path = require('path');
@@ -111,7 +111,8 @@ const out = (k, v) => process.stdout.write(`${k}=${v}\n`);
 const sweep = path.join(sb, 'sweep.js');
 const logs = [];
 const runsDir = path.join(live, 'runs2'); fs.mkdirSync(runsDir, { recursive: true });
-const pub = createResiduePublisher({ runsDir, key: 'k2', repo, writeAtomic: (f, t) => fs.writeFileSync(f, t), log: (m) => logs.push(m), now: () => 0, throttleS: 0, sweep });
+// Each step must run the fake sweep, including the failure immediately after a successful scan.
+const pub = createResiduePublisher({ runsDir, key: 'k2', repo, writeAtomic: (f, t) => fs.writeFileSync(f, t), log: (m) => logs.push(m), now: () => 0, throttleS: 0, maxAgeS: 0, sweep });
 let n = 0;
 const step = async (mode) => { fs.writeFileSync(sweep + '.mode', mode); n += 1; await pub.publish({ nowMs: n }); return logs.filter((l) => /residue scan failed/.test(l)).length; };
 (async () => {

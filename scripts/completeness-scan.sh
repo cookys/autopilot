@@ -112,42 +112,36 @@ is_scannable() {
 # Three to five X in a row is a marker; six or more is a mktemp template, not a marker.
 # Built from pieces so this definition line never matches its own scan.
 PAT_MARKER='(TO''DO|FIX''ME|HA''CK|TE''MP)\b|(^|[^X])X{3,5}\b'
-# 01M9AP11S8: a temp-file template (an X run inside the operands of a mktemp / mkdtemp / mkstemp
-# call) is not a marker. strip_templates prints the file with those runs removed, one output line
-# per input line: it tracks quotes, stops at a comment (an unquoted # after a blank, or //), ends a
-# call at an unquoted ; | & or its closing paren, handles several calls per line, and carries a call
-# whose parens are still open onto the next line. Markers are matched on this output; the finding
-# keeps the original line number and text.
+# 01M9AP11S8: a temp-file template is not a marker. strip_templates prints the file line for line
+# with template X runs masked to lowercase (masking, not deleting, so no word boundary is invented).
+# Deliberately narrow, no parsing: only on a line with a temp-file call in call position (mktemp /
+# mkdtemp / mkstemp, optional Sync, then a blank or a paren), or a line continuing one (previous call
+# line ends in a backslash, an open paren or a comma). On such a line an X run counts as a template
+# when it is glued to a path character (dash, dot, underscore, letter, digit, brace, or a single
+# slash: not a double slash or a block-comment star), or is the quoted first operand right after
+# the call. A blank-separated marker word, as in a comment, is never masked.
 strip_templates() {
-  awk '
-  {
-    line = $0; out = ""; n = length(line); i = 1; q = ""
-    if (!(incall && depth > 0)) { incall = 0; depth = 0 }
-    while (i <= n) {
-      c = substr(line, i, 1)
-      if (q == "") {
-        if (c == "#" && (i == 1 || substr(line, i - 1, 1) ~ /[ \t]/)) { out = out substr(line, i); break }
-        if (c == "/" && substr(line, i + 1, 1) == "/") { out = out substr(line, i); break }
-        if (c == "\047" || c == "\"" || c == "`") { q = c; out = out c; i++; continue }
-        if ((c == ";" || c == "|" || c == "&") && depth == 0) incall = 0
-        if (c == "(" && incall) depth++
-        if (c == ")" && incall) { if (depth > 0) depth--; if (depth == 0) incall = 0 }
-        rest = substr(line, i)
-        if (rest ~ /^mk(s|d)?temp/ && (i == 1 || substr(line, i - 1, 1) !~ /[A-Za-z0-9_]/)) {
-          match(rest, /^mk(s|d)?temp[A-Za-z]*/); incall = 1; depth = 0
-          out = out substr(line, i, RLENGTH); i += RLENGTH; continue
-        }
-      } else if (c == "\\") { out = out substr(line, i, 2); i += 2; continue }
-      else if (c == q) q = ""
-      if (incall && c == "X") {
-        match(substr(line, i), /^X+/)
-        if (RLENGTH < 3) out = out substr(line, i, RLENGTH)
-        i += RLENGTH; continue
-      }
-      out = out c; i++
+  awk -v xx="XX" '
+  function mask(s, re,   out, m) {
+    out = ""
+    while (match(s, re)) {
+      m = substr(s, RSTART, RLENGTH); gsub(/X/, "x", m)
+      out = out substr(s, 1, RSTART - 1) m; s = substr(s, RSTART + RLENGTH)
     }
-    print out
-  }' "$1"
+    return out s
+  }
+  BEGIN {
+    call = "(^|[^A-Za-z0-9_])mk(s|d)?temp(Sync)?([ \t(]|$)"
+    glued = "[-._A-Za-z0-9}]" xx "X+"
+    slash = "(^|[^/*])/" xx "X+"
+    quoted = "mk(s|d)?temp(Sync)?(\\(|[ \t]+)[\047\"]" xx "X+"
+  }
+  {
+    line = $0; incall = (line ~ call)
+    if (incall || carry) line = mask(mask(mask(line, glued), slash), quoted)
+    carry = (incall || carry) && ($0 ~ /(\\|\(|,)[ \t]*$/)
+    print line
+  }' < "$1"
 }
 
 PAT_EMPTY_IMPL='^[[:space:]]*return[[:space:]]+(\{\}|0)[[:space:]]*;[[:space:]]*$'

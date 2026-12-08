@@ -127,6 +127,23 @@ assert_eq "$(count "$out")" "1" "mktemp mentioned inside a comment does not hide
 out="$(bash "$SCAN" --files c5.js 2>/dev/null)"
 assert_eq "$(count "$out")" "1" "multi-line mkdtemp operand is not a marker; the later comment marker is"
 assert_contains "$out" '"line":3' "the remaining finding keeps its original line number"
+# (3d) g3: quoted substitution, continuation, comment boundaries, call position, masking, odd file names
+printf 'tmp="$(mktemp /tmp/run.%s)"\n' "$X3" > d1.sh
+printf 'd=$(mktemp -d \\\n  /tmp/run.%s)\n' "$X3" > d2.sh
+printf 'mktemp /tmp//run.%s\n' "$X3" > d3.sh
+printf 'mktemp /tmp/TO%s%s\n' DO "$X3" > d4.sh
+for f in d1.sh d2.sh d3.sh d4.sh; do
+  out="$(bash "$SCAN" --files "$f" 2>/dev/null)"
+  assert_eq "$(count "$out")" "0" "template in $f is not a marker"
+done
+printf "fs.mkdtempSync(/* %s fix later */ 'tmp.%s');\n" "$X3" "$X3" > d5.js
+printf 'const mktempLabel = "%s";\n' "$X3" > d6.js
+printf 'fs.mkdtemp(prefix, () => log("%s"));\n' "$X3" > d7.js
+printf '# %s fix later\n' "$X3" > 'a=b.sh'
+for f in d5.js d6.js d7.js a=b.sh; do
+  out="$(bash "$SCAN" --files "$f" 2>/dev/null)"
+  assert_eq "$(count "$out")" "1" "marker in $f is still reported"
+done
 printf '# %s fix later\n' "$X3" > cm.sh
 out="$(bash "$SCAN" --files cm.sh 2>/dev/null)"
 assert_eq "$(count "$out")" "1" "plain comment marker is still a marker"

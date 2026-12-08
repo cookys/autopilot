@@ -1,0 +1,84 @@
+{
+  "plan": "autopilot:project/plans/2026-12-09-big-tmp.md@09af636f087674e3c70e039ebc79f7fbfb13b28d#big-tmp",
+  "plan_base_sha": "09af636f087674e3c70e039ebc79f7fbfb13b28d",
+  "trio_artifact": "trio-big-tmp.json",
+  "pm_ruling": "01M9BB5TF9W2NN5WTHYAEDX8QY",
+  "note": "g2 cap; recheck 5/8 fixed; 3 Majors accepted as known limits by PM ruling A",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.2-astra",
+    "verdict": "FIX-THEN-SHIP",
+    "mechanism_id": "big-tmp",
+    "source_verdict": "FIX-THEN-SHIP",
+    "source_head_sha": "1cb65b9ba965c8e5fc8118fc6d3ee43c860eb3f2",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.2-astra",
+      "status": "reviewed",
+      "verdict": "FIX-THEN-SHIP",
+      "head_sha": "1cb65b9ba965c8e5fc8118fc6d3ee43c860eb3f2",
+      "findings": "3 not_fixed (PM adjudicated A)",
+      "findings_list": [
+        "2d345085da5ecbfec09d0f1ca5503c62086c49de60f997373fce9dfecc0c0fe4",
+        "7567119a37edc5b48bc45624e55227d163d356257e83797c632d01a930e075e1",
+        "6cc717023f434525316655ab7d66aaae6c074390474b848a46a0aa4d22685f5c"
+      ],
+      "source": "review-bigtmp/recheck-g2.json"
+    },
+    "policy_version": 2,
+    "basis": "pm_adjudicated",
+    "generation": 2,
+    "generation_cap": 5,
+    "pm_msg": "01M9BB5TF9W2NN5WTHYAEDX8QY",
+    "follows_task": "01M9B7K6HTT5TX37AWTA3RKAZD"
+  },
+  "files": [
+    {
+      "path": "scripts/CLAUDE.md",
+      "mode": "100644",
+      "before": "38757bcaa47140a248b1aae00a3a8de89584a598",
+      "after": "aa9e10e6d4658a3cf58f670151dc037f311190e0"
+    },
+    {
+      "path": "scripts/affected-suites.js",
+      "mode": "100755",
+      "before": "3e7ccd4cde002e94c32a8696e31c2d6a80c3091b",
+      "after": "6ab23ce5bad7dd2f3398cc9d89abe4bc2d38824b"
+    },
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "4221a0f505ff675c047d62d69bb05816210b1039",
+      "after": "0e621cf5256780cf432d698f708b2cebfba4463e"
+    },
+    {
+      "path": "scripts/lib/big-tmp.js",
+      "mode": "100644",
+      "before": null,
+      "after": "8f26c790ec1ece524746a01dfb852a0a60c15336"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "7d0525cb8fe2acbb3f5177ca52fe94fa5a856c1d",
+      "after": "0c4398b0997971838c7e64419558bc9a523a7fbd"
+    },
+    {
+      "path": "scripts/lib/tmp-residue-registry.json",
+      "mode": "100644",
+      "before": "531d93ac1bf6657879df11ce79bb82cffa9f5939",
+      "after": "a7a52657f2aac6f55f42e7860c7a262118acc355"
+    },
+    {
+      "path": "scripts/post-merge-suite.sh",
+      "mode": "100755",
+      "before": "52f2f78306192074433cfba3ce5038ce015a96eb",
+      "after": "a425dd8bb3140308087130a797571a3ace7cd974"
+    },
+    {
+      "path": "scripts/tmp-residue-allowlist.json",
+      "mode": "100644",
+      "before": "c80e982e5f805fb683db42746d327058a27f74de",
+      "after": "e5b0ef02d074d3ffdfb7730bfa1a86d14f8e98d8"
+    }
+  ]
+}

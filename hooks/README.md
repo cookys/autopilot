@@ -6,7 +6,18 @@ Every hook knob (config.json keys and environment variables) is indexed in [docs
 
 ## Fleet process counts
 
-Run `node scripts/hook-fleet-spawn-count.js --json` before and after changing fleet reads. Each JSON line records the seat, event, number of fake fleet invocations, and argument vectors. Stop uses the configured aggregator members. UserPromptSubmit runs past-reference-recall and bg-quiet-sweep with an empty prompt and receipt queue. Each seat starts with a fresh HOME and default hook settings.
+Run `node scripts/hook-fleet-spawn-count.js --json` before and after changing fleet reads; set `AUTOPILOT_SPAWN_COUNT_ROOT=<other checkout>` to measure another revision (an invalid path is an error, never a silent fallback). Each JSON line records the seat, workload, `fleet` and `inbox-cli` invocation counts, and argument vectors. Every hook the checkout registers in `hooks.json` for the event runs with the same payload, in a fresh HOME with default settings and a fresh read cache per row. Workloads: one Stop, one empty UserPromptSubmit, two Stops inside the read-cache TTL, and two challenge prompts naming one task.
+
+Observed counts (fleet/inbox-cli), 2026-12-08, Fleet-Task 01M9AMDHCE:
+
+| seat | workload | before (develop 664c50ed27) | after |
+|---|---|---|---|
+| pm--claude | Stop | 2/1 | 2/1 |
+| pm--claude | UserPromptSubmit | 0/0 | 0/0 |
+| pm--claude | Stop x2 | 2/2 | 2/1 |
+| pm--claude | UserPromptSubmit challenge x2 | 2/0 | 1/0 |
+| autopilot--claude | Stop, UserPromptSubmit, Stop x2 | 0/0 | 0/0 |
+| autopilot--claude | UserPromptSubmit challenge x2 | 2/0 | 1/0 |
 
 ## Tool-event stdin: the `/dev/stdin` path is broken, but **fd 0 works** (fd-0 fix)
 

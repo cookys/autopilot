@@ -3,11 +3,8 @@
 
 // check-claude-md-inventory.js — membership + size gate for the CLAUDE.md entry docs.
 //
-// Membership: every shipped script basename must be NAMED somewhere in scripts/CLAUDE.md
-// (BL-0383 option A: the grouped name list lives in the subdirectory file, which Claude
-// Code loads when a session touches scripts/), so the inventory cannot silently fall
-// behind scripts/. A new script that is dead code (undiscoverable by future sessions)
-// fails this check. The root CLAUDE.md is NOT searched: a name there does not count.
+// Membership: every shipped script must be named in scripts/CLAUDE.md or
+// docs/dev/scripts-index.md. The root CLAUDE.md is not searched.
 //
 // Size: the root CLAUDE.md and AGENTS.md are loaded in FULL into every session in this
 // repo (including every dispatched foreman/leaf). History shows the failure mode: release
@@ -16,7 +13,7 @@
 // So this gate enforces:
 //   - root CLAUDE.md byte cap   (default 10240 — the entry-doc target)
 //   - root AGENTS.md byte cap   (default 10240)
-//   - scripts/CLAUDE.md byte cap (default 40000 — the harness warning threshold)
+//   - scripts/CLAUDE.md byte cap (default 6000; the name list lives in docs/dev/scripts-index.md, also checked for membership, 40000 cap)
 //   - per-line byte cap on root CLAUDE.md and scripts/CLAUDE.md (default 800 — a row is an
 //     index entry: what it does + when to call it + pointer; version history belongs in
 //     CHANGELOG.md, details in references/ or the script header)
@@ -24,7 +21,7 @@
 // Scope (matches scripts/sync-manifest.json check-claude-md-inventory row):
 //   - scripts/*.sh and scripts/*.js  (excluding *.test.sh / *.test.js)
 //   - scripts/lib/*                   (every file, excluding *.test.*)
-// A basename "appears" if its exact string is a substring of scripts/CLAUDE.md.
+// Use a complete path from the repo or scripts directory, or a unique basename.
 //
 // Usage:  node scripts/check-claude-md-inventory.js [--json]
 //                 [--max-total-bytes N] [--max-line-bytes N]
@@ -35,7 +32,8 @@ const fs = require('fs');
 const path = require('path');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
-const DEFAULT_MAX_TOTAL_BYTES = 40000;
+const DEFAULT_MAX_TOTAL_BYTES = 6000;
+const MAX_INDEX_BYTES = 40000;
 const DEFAULT_MAX_LINE_BYTES = 800;
 const DEFAULT_MAX_ROOT_BYTES = 10240;
 const DEFAULT_MAX_AGENTS_BYTES = 10240;
@@ -112,7 +110,10 @@ function main() {
   };
   const rootText = readOrDie('CLAUDE.md');
   const agentsText = readOrDie('AGENTS.md');
-  const text = readOrDie('scripts/CLAUDE.md'); // the grouped name list (membership source)
+  const dirText = readOrDie('scripts/CLAUDE.md'); // always-loaded rules (size-capped)
+  // Grouped name list: docs/dev/scripts-index.md (membership source, with scripts/CLAUDE.md).
+  const indexText = readOrDie('docs/dev/scripts-index.md');
+  const text = dirText + '\n' + indexText;
 
   // The per-script DESCRIPTIONS live in docs/scripts-inventory.md; CLAUDE.md keeps
   // only the grouped name list. Both need the membership check, and the second one
@@ -131,19 +132,30 @@ function main() {
   }
 
   const scripts = collect();
+  // `+` and `@` are legal in file names: keep them inside a token so `worker+gpu.js` never yields `gpu.js`.
+  const entries = new Set(text.match(/[\w.+@/-]+/g));
+  const counts = new Map();
+  for (const rel of scripts) {
+    const base = path.basename(rel);
+    counts.set(base, (counts.get(base) || 0) + 1);
+  }
   const missing = [];
   const missingFromInventory = [];
   for (const rel of scripts) {
     const base = path.basename(rel);
-    if (!text.includes(base)) missing.push(rel);
+    const local = path.relative('scripts', rel).split(path.sep).join('/'); // index entries use '/'
+    const listed = entries.has(rel.split(path.sep).join('/')) || (local !== base && entries.has(local))
+      || (counts.get(base) === 1 && entries.has(base));
+    if (!listed) missing.push(rel);
     if (inventoryText !== null && !inventoryText.includes(base)) missingFromInventory.push(rel);
   }
 
-  const totalBytes = Buffer.byteLength(text, 'utf8');
+  const totalBytes = Buffer.byteLength(dirText, 'utf8');
+  const indexBytes = Buffer.byteLength(indexText, 'utf8');
   const rootBytes = Buffer.byteLength(rootText, 'utf8');
   const agentsBytes = Buffer.byteLength(agentsText, 'utf8');
   const longLines = [];
-  for (const [file, body] of [['CLAUDE.md', rootText], ['scripts/CLAUDE.md', text]]) {
+  for (const [file, body] of [['CLAUDE.md', rootText], ['scripts/CLAUDE.md', dirText], ['docs/dev/scripts-index.md', indexText]]) {
     body.split('\n').forEach((line, idx) => {
       const bytes = Buffer.byteLength(line, 'utf8');
       if (bytes > maxLineBytes) longLines.push({ file, line: idx + 1, bytes });
@@ -154,7 +166,7 @@ function main() {
   // description-table check go dark the moment the file moved or was deleted.
   const inventoryMissing = inventoryText === null;
   const ok = missing.length === 0 && missingFromInventory.length === 0 && !inventoryMissing
-    && totalBytes <= maxTotalBytes && rootBytes <= maxRootBytes && agentsBytes <= maxAgentsBytes
+    && totalBytes <= maxTotalBytes && indexBytes <= MAX_INDEX_BYTES && rootBytes <= maxRootBytes && agentsBytes <= maxAgentsBytes
     && longLines.length === 0;
 
   if (json) {
@@ -166,6 +178,8 @@ function main() {
       inventory_present: inventoryText !== null,
       total_bytes: totalBytes,
       max_total_bytes: maxTotalBytes,
+      index_bytes: indexBytes,
+      max_index_bytes: MAX_INDEX_BYTES,
       root_claude_bytes: rootBytes,
       max_root_bytes: maxRootBytes,
       root_agents_bytes: agentsBytes,
@@ -181,7 +195,7 @@ function main() {
         `CLAUDE.md inventory drift: ${missing.length} script(s) not named in scripts/CLAUDE.md:\n`);
       for (const m of missing) process.stderr.write(`  - ${m}\n`);
       process.stderr.write(
-        'To fix: add each basename to the matching group in scripts/CLAUDE.md (the root CLAUDE.md is not searched).\n');
+        'To fix: add each missing path to the matching group in docs/dev/scripts-index.md (the root CLAUDE.md is not searched).\n');
     }
     if (inventoryText === null) {
       process.stderr.write('docs/scripts-inventory.md is MISSING — the description table is the canonical index; the check cannot pass without it.\n');
@@ -197,9 +211,14 @@ function main() {
     if (totalBytes > maxTotalBytes) {
       process.stderr.write(
         `scripts/CLAUDE.md size: ${totalBytes} bytes exceeds the ${maxTotalBytes}-byte cap ` +
-        '(the harness warns past 40k).\n');
+        '(it loads in full whenever scripts/ is touched; move names to docs/dev/scripts-index.md).\n');
     } else {
       process.stdout.write(`scripts/CLAUDE.md size: ${totalBytes}/${maxTotalBytes} bytes\n`);
+    }
+    if (indexBytes > MAX_INDEX_BYTES) {
+      process.stderr.write(
+        `docs/dev/scripts-index.md size: ${indexBytes} bytes exceeds the ${MAX_INDEX_BYTES}-byte cap ` +
+        '(split the name list or drop per-script prose; descriptions belong in docs/scripts-inventory.md).\n');
     }
     for (const [label, bytes, cap] of [['root CLAUDE.md', rootBytes, maxRootBytes], ['root AGENTS.md', agentsBytes, maxAgentsBytes]]) {
       if (bytes > cap) {

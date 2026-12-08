@@ -166,12 +166,20 @@ test('pm-terminal-call-guard read-back joins an existing problem', () => {
 
   const guard = require('./pm-terminal-call-guard.js');
   const readback = require('../scripts/lib/pm-readback.js');
-  const idOnly = guard.decide({
-    session_id: 'sid1',
-    tool_name: 'mcp__fleet__task_cancel',
-    tool_input: { task_id: 'short', note: '殘餘: done_elsewhere:evidence' },
-  }, env, { showTask: () => ({ ok: false }) });
-  assert.ok(idOnly && idOnly.length === 1);
+  // PM ruling 01M9A5NNTH: unreadable state (short id, unreadable list) allows and logs; it no longer refuses.
+  const captured = [];
+  const origWrite = process.stderr.write;
+  process.stderr.write = (c) => { captured.push(String(c)); return true; };
+  let idOnly;
+  try {
+    idOnly = guard.decide({
+      session_id: 'sid1',
+      tool_name: 'mcp__fleet__task_cancel',
+      tool_input: { task_id: '01M99C', note: '殘餘: done_elsewhere:evidence' },
+    }, env, { showTask: () => ({ ok: false }), listAll: () => ({ ok: false, why: 'cache unreadable' }) });
+  } finally { process.stderr.write = origWrite; }
+  assert.equal(idOnly, null);
+  assert.ok(captured.some((l) => /pm-terminal-call-guard/.test(l)), `expected a log line, got ${JSON.stringify(captured)}`);
 
   const task = { id: TASK26, state: 'running' };
   readback.recordCred('sid1', TASK26, readback.version(task), env);
@@ -181,10 +189,13 @@ test('pm-terminal-call-guard read-back joins an existing problem', () => {
     tool_input: { task_id: TASK26, note: '殘餘: done_elsewhere:evidence' },
   };
   assert.equal(guard.decide(accepted, env, { showTask: () => ({ ok: true, task }) }), null);
-  // M2: a held credential no longer passes when the live show fails; it refuses.
-  const unreadable = guard.decide(accepted, env, { showTask: () => ({ ok: false }) });
-  assert.ok(unreadable && unreadable.length === 1);
-  assert.match(unreadable[0], /狀態未知/);
+  // PM ruling 01M9A5NNTH: a failing live show allows (and logs); it no longer refuses with 狀態未知.
+  const captured2 = [];
+  process.stderr.write = (c) => { captured2.push(String(c)); return true; };
+  let unreadable;
+  try { unreadable = guard.decide(accepted, env, { showTask: () => ({ ok: false }) }); }
+  finally { process.stderr.write = origWrite; }
+  assert.equal(unreadable, null);
 
   const noteOnly = runNode(script, JSON.stringify({
     session_id: 'sid1',

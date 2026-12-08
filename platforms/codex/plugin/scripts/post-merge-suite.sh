@@ -70,6 +70,8 @@ if [[ "${AUTOPILOT_POST_MERGE_JOBS:-}" =~ ^[1-9][0-9]*$ ]]; then jobs=$AUTOPILOT
 big_tmp=$(node "$SCRIPT_DIR/lib/big-tmp.js" --prune post-merge-suite. 2>/dev/null) || big_tmp=""
 [ -n "$big_tmp" ] && [ -d "$big_tmp" ] || big_tmp="${TMPDIR:-/tmp}"
 tmp=$(mktemp -d "$big_tmp/post-merge-suite.XXXXXX")
+# Owner marker: the stale prune above removes only dirs whose owning process is gone.
+node "$SCRIPT_DIR/lib/big-tmp.js" --claim "$tmp" --pid "$$" 2>/dev/null || true
 wt=$tmp/merged
 basewt=$tmp/base
 cleanup() {

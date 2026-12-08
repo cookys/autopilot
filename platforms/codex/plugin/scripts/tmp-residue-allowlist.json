@@ -630,7 +630,7 @@
   },
   {
    "file": "scripts/lib/dispatch-author-codex-transport.sh",
-   "match": "find \"${TMPDIR:-/tmp}\" -maxdepth 1 -type d -name 'dispatch-author-codex-*'",
+   "match": "find \"${TMPDIR:-/tmp}\" -mindepth 1 -maxdepth 1 -type d -user",
    "reason": "Age prune of the registered dispatch-author-codex-* prefix; it allocates nothing."
   }
  ]

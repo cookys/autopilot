@@ -6907,7 +6907,7 @@ grok_boundary_arm() {
   [ "$GROK_BOUNDARY_SCOPE" = ownproc ] || return 0
   command -v strace >/dev/null 2>&1 || return 0
   # strace -f of a whole worker round can run to gigabytes: big-scratch disk, removed by cleanup() on exit.
-  local _gb_root; _gb_root="$(node "$SELF_DIR/lib/big-tmp.js" --prune dispatch-hetero-grok-boundary- 2>/dev/null)" || _gb_root=""
+  local _gb_root; _gb_root="$(node "$SELF_DIR/lib/big-tmp.js" 2>/dev/null)" || _gb_root=""
   [ -n "$_gb_root" ] && [ -d "$_gb_root" ] || _gb_root="${TMPDIR:-/tmp}"
   GROK_BOUNDARY_LOG="$(mktemp "$_gb_root/dispatch-hetero-grok-boundary-XXXXXX")" || { GROK_BOUNDARY_LOG=""; return 0; }
   # -s 4096: the default 32-byte string cap truncates checkout paths, and a truncated

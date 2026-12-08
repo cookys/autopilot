@@ -221,7 +221,7 @@ const fs = require('fs');
 const path = require('path');
 // Paths come from the layout registry (scripts/lib/repo-layout.js), never from literals here.
 const LAYOUT = require('./lib/repo-layout.js');
-const { bigTmpRoot, pruneStale } = require('./lib/big-tmp.js');
+const { bigTmpRoot, pruneStale, claim } = require('./lib/big-tmp.js');
 const HOOKS_DIR = LAYOUT.path('hooks_dir');
 const HOOKS_JSON = LAYOUT.path('hooks_json');
 const HOOK_TESTS_DIR = LAYOUT.path('hook_tests_dir');
@@ -1623,7 +1623,8 @@ function removeFastWorktree(root, wt) {
 }
 
 // Worktrees (about 200 MB each, up to 8 at once) go to the big-scratch disk, not the root partition's /tmp
-// (fleet 01M97NTZ8X: the root filled to 100%). Leftovers of a SIGKILLed run older than a day are pruned at start.
+// (fleet 01M97NTZ8X: the root filled to 100%). Leftovers of a SIGKILLed run (owner marker's process gone, older
+// than a day) are pruned at start; see lib/big-tmp.js.
 const STALE_SCRATCH_PREFIXES = ['asw-', 'affected-suites-base-'];
 const STALE_SCRATCH_MS = 24 * 3600 * 1000;
 function bigScratchRoot() {
@@ -1665,7 +1666,9 @@ async function runPool(root, doc, alwaysRun, jobs, entryTimeout, fast) {
     let wt = null;
     if (fast && FAST_WORKTREE.has(rel)) {
       try {
-        wt = path.join(fs.mkdtempSync(path.join(bigScratchRoot(), 'asw-')), 'wt');
+        const aswDir = fs.mkdtempSync(path.join(bigScratchRoot(), 'asw-'));
+        claim(aswDir); // owner marker: a stale-prune never removes a live run's worktree
+        wt = path.join(aswDir, 'wt');
         execFileSync('git', ['worktree', 'add', '--detach', wt, 'HEAD'], { cwd: root, stdio: 'pipe', timeout: gitTimeoutMs(), killSignal: 'SIGKILL' });
         FAST_WTS.push({ root, wt });
         cwd = wt;
@@ -1856,6 +1859,7 @@ async function attribute(root, baseSha, results, entryTimeout) {
   SIG_CLEANUP = () => { if (tmp) removeWorktree(root, tmp, wt); };
   try {
     tmp = fs.mkdtempSync(path.join(bigScratchRoot(), 'affected-suites-base-'));
+    claim(tmp);
     wt = path.join(tmp, 'base');
     execFileSync('git', ['worktree', 'add', '--detach', wt, baseSha], { cwd: root, stdio: 'pipe', timeout: gitTimeoutMs(), killSignal: 'SIGKILL' });
     for (const r of failing) {

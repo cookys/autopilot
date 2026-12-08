@@ -57,6 +57,60 @@ test('hint: queued once per 10 minutes per session and content; another session 
   assert.equal(q('s2').length, 1);
 });
 
+test('hint: backlog cap removes only oldest finished files for this session', () => {
+  const session = 'cap-session';
+  const dir = path.join(process.env.AUTOPILOT_LIVE_DIR, 'advisory-queue');
+  fs.mkdirSync(dir, { recursive: true });
+  const protectedNames = [`${session}.7.abcdefabcdef.tmp`, `${session}.7.abcdefabcdef.jsonl.drain.1`, `${session}.jsonl`];
+  for (const other of [`${session}.123`, 'unrelated']) {
+    for (let i = 0; i < 210; i++) protectedNames.push(`${other}.${i + 1}.${i.toString(16).padStart(12, '0')}.jsonl`);
+  }
+  for (const name of protectedNames) fs.writeFileSync(path.join(dir, name), 'protected');
+  const originalRead = fs.readdirSync;
+  const originalStderr = process.stderr.write;
+  const messages = [];
+  const written = [];
+  process.stderr.write = (chunk) => { messages.push(String(chunk)); return true; };
+  try {
+    for (let i = 0; i < 205; i++) {
+      // Simulate an accumulated backlog without letting previous writers trim it.
+      if (i < 204) fs.readdirSync = function(p, ...args) { return p === dir ? [] : originalRead.call(this, p, ...args); };
+      else fs.readdirSync = originalRead;
+      assert.equal(tri.hint(process.env, { session, gate: 'g', text: `cap-${i}` }), 'queued');
+      const names = originalRead(dir).filter((name) => /^cap-session\.\d+\.[0-9a-f]{12}\.jsonl$/.test(name));
+      const name = names.find((n) => !written.includes(n));
+      assert.ok(name, `new row ${i}`);
+      written.push(name);
+      if (i < 204) { const old = new Date(1000000000000 + i * 1000); fs.utimesSync(path.join(dir, name), old, old); }
+    }
+  } finally { fs.readdirSync = originalRead; process.stderr.write = originalStderr; }
+  const remaining = originalRead(dir);
+  assert.equal(remaining.filter((name) => /^cap-session\.\d+\.[0-9a-f]{12}\.jsonl$/.test(name)).length, 200);
+  for (const name of written.slice(0, 5)) assert.ok(!remaining.includes(name), `oldest removed: ${name}`);
+  for (const name of written.slice(5)) assert.ok(remaining.includes(name), `newer retained: ${name}`);
+  for (const name of protectedNames) assert.equal(fs.readFileSync(path.join(dir, name), 'utf8'), 'protected');
+  assert.deepEqual(messages, [`tri-state: debug dropped 5 advisory-queue files over backlog cap ${session}\n`]);
+});
+
+test('hint: below cap retains rows, and cleanup failures do not lose new hints', () => {
+  const session = 'cap-under';
+  const dir = path.join(process.env.AUTOPILOT_LIVE_DIR, 'advisory-queue');
+  const messages = [];
+  const stderr = process.stderr.write;
+  process.stderr.write = (chunk) => { messages.push(String(chunk)); return true; };
+  try {
+    assert.equal(tri.hint(process.env, { session, gate: 'g', text: 'first' }), 'queued');
+    assert.equal(tri.hint(process.env, { session, gate: 'g', text: 'second' }), 'queued');
+    assert.deepEqual(hintRows(session).map((r) => r.text).sort(), ['first', 'second']);
+    const read = fs.readdirSync;
+    fs.readdirSync = function(p, ...args) { if (p === dir) throw new Error('cleanup failed'); return read.call(this, p, ...args); };
+    try { assert.equal(tri.hint(process.env, { session, gate: 'g', text: 'third' }), 'queued'); }
+    finally { fs.readdirSync = read; }
+    assert.deepEqual(hintRows(session).map((r) => r.text).sort(), ['first', 'second', 'third']);
+    assert.deepEqual(messages, []);
+  } finally { process.stderr.write = stderr; }
+});
+
 test('hint: retry the same row after publication fails', () => {
   const args = { session: 'retry-publish', gate: 'retry-gate', text: 'retry text', nowMs: Date.now() };
   const write = fs.writeFileSync;

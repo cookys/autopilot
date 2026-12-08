@@ -23,6 +23,7 @@ const crypto = require('crypto');
 const FRESH_MS = 60 * 1000;
 const HINT_DEDUPE_MS = 10 * 60 * 1000;
 const QUEUE_MAX_ENTRIES = 50;
+const QUEUE_BACKLOG_MAX = 200;
 // One shared cold-read budget for Stop reminders (hook-slim): stop-aggregator starts one wall-clock deadline
 // before spawning its members so every Stop reminder shares that budget instead of each paying a full 1 s timeout.
 const STOP_REMINDER_BUDGET_MS = 200;
@@ -85,6 +86,33 @@ function liveBase() {
   return require('../../scripts/lib/live-state-dir.js').resolveLiveDir({ warn: () => {} }).base;
 }
 
+function trimBacklog(qdir, sid, published) {
+  let dropped = 0;
+  try {
+    const escaped = sid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pattern = new RegExp(`^${escaped}\\.\\d+\\.[0-9a-f]{12}\\.jsonl$`);
+    const files = [];
+    for (const name of fs.readdirSync(qdir)) {
+      if (!pattern.test(name)) continue;
+      try { files.push({ name, mtime: fs.statSync(path.join(qdir, name)).mtimeMs }); }
+      catch (err) { if (err.code !== 'ENOENT') throw err; }
+    }
+    let excess = files.length - QUEUE_BACKLOG_MAX;
+    files.sort((a, b) => a.mtime - b.mtime || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const file of files) {
+      if (excess <= 0) break;
+      if (file.name === published) continue;
+      try { fs.unlinkSync(path.join(qdir, file.name)); dropped++; }
+      catch (err) { if (err.code !== 'ENOENT') throw err; }
+      excess--;
+    }
+  } catch { /* cleanup must never affect publication */ }
+  if (dropped > 0) {
+    try { process.stderr.write(`tri-state: debug dropped ${dropped} advisory-queue files over backlog cap ${sid}\n`); }
+    catch { /* logging is best effort too */ }
+  }
+}
+
 function writeHint(base, sid, gate, text, key, nowMs) {
   const seenDir = path.join(base, 'gate-hints');
   const hash = crypto.createHash('sha256').update(`${gate}\u0000${key === undefined ? text : key}`).digest('hex').slice(0, 24);
@@ -121,6 +149,7 @@ function writeHint(base, sid, gate, text, key, nowMs) {
     fs.writeFileSync(tmp, `${JSON.stringify({ ts: new Date(nowMs).toISOString(), source: gate, text })}\n`, { mode: 0o600, flag: 'wx' });
     written = true;
     fs.renameSync(tmp, path.join(qdir, `${name}.jsonl`));
+    trimBacklog(qdir, sid, `${name}.jsonl`);
     return 'queued';
   } catch (err) {
     if (written || !err || err.code !== 'EEXIST') { try { fs.unlinkSync(tmp); } catch { /* best effort */ } }
@@ -152,6 +181,7 @@ module.exports = {
   FRESH_MS,
   HINT_DEDUPE_MS,
   QUEUE_MAX_ENTRIES,
+  QUEUE_BACKLOG_MAX,
   STOP_REMINDER_BUDGET_MS,
   STOP_REMINDER_DEADLINE_ENV,
   stopReminderDeadline,

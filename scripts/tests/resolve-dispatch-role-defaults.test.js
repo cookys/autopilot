@@ -56,3 +56,72 @@ test('project override still wins over the implementer default', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('hands uses healthy local model and falls back to haiku', async (t) => {
+  let status = 200;
+  const server = require('node:http').createServer((req, res) => {
+    res.writeHead(status).end(JSON.stringify({ data: [{ id: 'glm-fixture' }] }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const exec = require('node:util').promisify(require('node:child_process').execFile);
+  const env = { ...process.env, AUTOPILOT_POOL_MECH_ROUTE: '0', AUTOPILOT_LOCAL_FIRST: '1',
+    MODEL_ROUTING_CONFIG_OVERRIDE: '/dev/null',
+    // Load routing never fires (strict >, max 100): the haiku asserts must not depend on host quota.
+    AUTOPILOT_CLAUDE_LOAD_THRESHOLD: '100', AUTOPILOT_CLAUDE_LOAD_THRESHOLD_7D: '100', AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: 'http://127.0.0.1:9',
+    AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN: '', AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN: '',
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT: 'plaintext-private', AUTOPILOT_ENDPOINT_GLM_LOCAL_MODEL: 'glm-fixture',
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_URL: 'http://127.0.0.1:'+server.address().port };
+  async function role(name) {
+    const { stdout } = await exec('bash', [RESOLVE, '--role', name], { env, cwd: ROOT });
+    return JSON.parse(stdout);
+  }
+  const got = await role('hands');
+  assert.equal(got.runner, 'local');
+  assert.equal(got.model, 'glm-fixture');
+  assert.match((await role('implementer')).model, /grok/);
+  env.AUTOPILOT_LOCAL_FIRST = '0';
+  assert.equal((await role('hands')).model, 'haiku');
+  env.AUTOPILOT_LOCAL_FIRST = '1';
+  status = 503;
+  assert.equal((await role('hands')).model, 'haiku');
+});
+
+async function probedHands(t, extraEnv, args = []) {
+  const model = extraEnv.AUTOPILOT_ENDPOINT_GLM_LOCAL_MODEL || 'glm-5.3-flash';
+  const server = require('node:http').createServer((req, res) =>
+    res.end(JSON.stringify({ data: [{ id: model }] })));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const exec = require('node:util').promisify(require('node:child_process').execFile);
+  return exec('bash', [RESOLVE, '--role', 'hands', ...args], { cwd: ROOT, env: {
+    ...process.env, MODEL_ROUTING_CONFIG_OVERRIDE: '/dev/null',
+    // Load routing never fires (strict >, max 100): the haiku asserts must not depend on host quota.
+    AUTOPILOT_CLAUDE_LOAD_THRESHOLD: '100', AUTOPILOT_CLAUDE_LOAD_THRESHOLD_7D: '100', AUTOPILOT_LOCAL_FIRST: '1',
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN: '', AUTOPILOT_ENDPOINT_GLM_LOCAL_MODEL: model,
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT: 'plaintext-private',
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_URL: 'http://127.0.0.1:' + server.address().port,
+    ...extraEnv,
+  } });
+}
+
+test('local-route-gate-input', async t => {
+  // The endpoint is barred for transcript even when the caller supplies a different endpoint.
+  const result = await probedHands(t, { AUTOPILOT_POOL_MECH_ROUTE: '0', AUTOPILOT_LANE: '308' },
+    ['--endpoint', 'opus', '--data-class', 'transcript']);
+  assert.match(result.stderr, /refused glm-5\.3-flash/);
+  assert.equal(JSON.parse(result.stdout).model, 'haiku');
+  const endpointCheck = await probedHands(t, { AUTOPILOT_POOL_MECH_ROUTE: '0',
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_MODEL: 'opus' }, ['--endpoint', 'opus', '--data-class', 'transcript']);
+  assert.match(endpointCheck.stderr, /refused endpoint glm_local/);
+  assert.equal(JSON.parse(endpointCheck.stdout).model, 'haiku');
+  const allowed = await probedHands(t, { AUTOPILOT_POOL_MECH_ROUTE: '0', AUTOPILOT_LANE: '308' });
+  assert.equal(JSON.parse(allowed.stdout).model, 'glm-5.3-flash');
+});
+
+test('rejected-local-fallback', async t => {
+  const result = await probedHands(t, { AUTOPILOT_POOL_MECH_ROUTE: '1',
+    AUTOPILOT_ACCOUNT: 'singularaion', AUTOPILOT_LANE: '308' }, ['--data-class', 'transcript']);
+  assert.match(result.stderr, /refused glm-5\.3-flash/);
+  assert.equal(JSON.parse(result.stdout).source, 'pool-route');
+});

@@ -471,3 +471,133 @@ test('gateway down returns quickly without blocking', async () => {
   assert.match(result.detail, /^lease_query_failed:/);
   assert.ok(Date.now() - started < 5000);
 });
+
+for (const [label, glmStatus, qwenStatus, family] of [
+  ['healthy GLM wins without a lease', 200, 200, 'glm'],
+  ['unavailable GLM falls back to qwen', 503, 200, 'qwen'],
+  ['both health probes fail', 503, 502, null],
+]) {
+  test(label, async (t) => {
+    const env = readyEnv();
+    const requests = [];
+    for (const [name, status] of [['glm', glmStatus], ['qwen', qwenStatus]]) {
+      const server = http.createServer((req, res) => {
+        requests.push([name, req.method, req.url, req.headers.authorization]);
+        res.writeHead(status).end(JSON.stringify({ data: [{ id: name }] }));
+      });
+      await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+      t.after(() => server.close());
+      const prefix = 'AUTOPILOT_ENDPOINT_' + name.toUpperCase() + '_LOCAL_';
+      Object.assign(env, { [prefix+'URL']: 'http://127.0.0.1:'+server.address().port+'/v1',
+        [prefix+'MODEL']: name, [prefix+'TOKEN']: '', [prefix+'TRANSPORT']: 'plaintext-private' });
+    }
+    const got = await decide({ env });
+    assert.equal(got.choose, !!family);
+    if (family) {
+      assert.equal(got.family, family);
+      assert.equal(got.endpoint, family+'_local');
+      assert.deepEqual(got.local_lease, { id: null, granted: false, mode: 'health', status: 200,
+        heartbeats: 0, released: false, detail: null });
+    } else {
+      assert.equal(got.reason, 'no_free_slot');
+      assert.match(got.detail, /^health_probe_failed:.*503;.*502$/);
+    }
+    assert.deepEqual(requests, (family === 'glm' ? ['glm'] : ['glm','qwen'])
+      .map(name => [name, 'GET', '/v1/models', undefined]));
+  });
+}
+
+test('--probe-only exits 1 when no local endpoint is healthy', async (t) => {
+  const env = readyEnv();
+  const server = http.createServer((req, res) => res.writeHead(503).end('{}'));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  for (const name of ['glm', 'qwen']) {
+    const prefix = 'AUTOPILOT_ENDPOINT_' + name.toUpperCase() + '_LOCAL_';
+    Object.assign(env, { [prefix+'URL']: 'http://127.0.0.1:'+server.address().port+'/v1',
+      [prefix+'MODEL']: name, [prefix+'TOKEN']: '', [prefix+'TRANSPORT']: 'plaintext-private' });
+  }
+  const { spawn } = require('child_process');
+  const child = spawn(process.execPath, [require('path').join(__dirname, 'local-impl-slot.js'), '--probe-only', '--role', 'hands'], { env: { ...process.env, ...env } });
+  let out = '';
+  child.stdout.on('data', d => { out += d; });
+  const code = await new Promise(resolve => child.on('close', resolve));
+  assert.equal(code, 1);
+  assert.equal(JSON.parse(out).choose, false);
+});
+
+async function healthFixture(t, name, body) {
+  const { srv, requests } = await leaseServer(200, body);
+  t.after(() => srv.close());
+  const prefix = 'AUTOPILOT_ENDPOINT_' + name.toUpperCase() + '_LOCAL_';
+  return { requests, env: {
+    [prefix + 'URL']: 'http://127.0.0.1:' + srv.address().port,
+    [prefix + 'TOKEN']: '', [prefix + 'TRANSPORT']: 'plaintext-private',
+    [prefix + 'MODEL']: '',
+  } };
+}
+
+test('health-model-match', async t => {
+  for (const [body, expected] of [
+    ['{"data":[]}', false], ['invalid', false], ['{"data":[{"id":"glm-other"}]}', false],
+    ['{"data":[{"id":"glm-other"},{"id":"glm"}]}', true],
+  ]) {
+    const glm = await healthFixture(t, 'glm', body);
+    const result = await decide({ env: readyEnv({ ...glm.env, AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: '' }) });
+    assert.equal(result.choose, expected, body);
+    if (expected) assert.equal(result.model, 'glm');
+  }
+});
+
+test('mixed-endpoint-selection', async t => {
+  const glm = await healthFixture(t, 'glm', '{"data":[{"id":"glm"}]}');
+  const qwen = await leaseServer(429);
+  t.after(() => qwen.srv.close());
+  const result = await decide({ env: leaseEnv(qwen.srv.address().port, glm.env) });
+  assert.equal(result.family, 'glm');
+  assert.equal(result.local_lease.mode, 'health');
+  assert.equal(qwen.requests.length, 0);
+});
+
+test('slot-selection-discarded', async t => {
+  const glm = await healthFixture(t, 'glm', '{"data":[{"id":"glm"}]}');
+  const qwen = await healthFixture(t, 'qwen', '{"data":[{"id":"qwen"}]}');
+  const result = await decide({ env: readyEnv({ ...glm.env, ...qwen.env,
+    AUTOPILOT_LOCAL_SLOTS_CMD: `echo '{"endpoints":[{"id":"qwen-a","state":"up","free":2}]}'`,
+  }) });
+  assert.equal(result.endpoint, 'qwen_local');
+  assert.equal(result.local_slots.free, 2);
+  assert.equal(result.backend, 'qwen-a');
+  assert.equal(result.local_lease.mode, 'health');
+  assert.equal(glm.requests.length, 0);
+});
+
+test('no ready endpoint keeps endpoint_not_ready without probing', async () => {
+  const env = readyEnv();
+  for (const name of ['GLM', 'QWEN']) {
+    env['AUTOPILOT_ENDPOINT_' + name + '_LOCAL_URL'] = '';
+    env['AUTOPILOT_ENDPOINT_' + name + '_LOCAL_TRANSPORT'] = 'plaintext-private';
+  }
+  const got = await decide({ env });
+  assert.equal(got.choose, false);
+  assert.equal(got.reason, 'no_free_slot');
+  assert.equal(got.detail, 'endpoint_not_ready');
+  assert.equal(got.local_slots, null);
+});
+
+test('mixed-failure-detail', async t => {
+  const glmSrv = await leaseServer(503, '{}');
+  t.after(() => glmSrv.srv.close());
+  const glm = { env: { AUTOPILOT_ENDPOINT_GLM_LOCAL_URL: 'http://127.0.0.1:' + glmSrv.srv.address().port,
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN: '', AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT: 'plaintext-private',
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_MODEL: 'glm' } };
+  const qwen = await leaseServer(429);
+  t.after(() => qwen.srv.close());
+  const result = await decide({ env: leaseEnv(qwen.srv.address().port, glm.env) });
+  assert.equal(result.choose, false);
+  assert.equal(result.reason, 'no_free_slot');
+  assert.equal(result.local_lease.status, 429);
+  assert.equal(result.local_lease.granted, false);
+  assert.equal(result.detail, 'glm=http_503;qwen=lease_429');
+  assert.equal(qwen.requests.length, 1);
+});

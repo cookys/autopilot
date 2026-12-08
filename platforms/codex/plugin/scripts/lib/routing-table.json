@@ -301,6 +301,12 @@
     },
     "PACE_CEILING_PCT": 85
   },
+  "local_first": {
+    "_why": "PM 01M9AHW4FQ 裁 A：讀檔整理類子代理本地 ready 走本地，否則照表",
+    "enabled": true,
+    "roles": ["hands"],
+    "endpoints": ["glm_local", "qwen_local"]
+  },
   "pool_mech_route": {
     "_why": "Fleet 01M883AEHTJWZH95JSY1MSKEFX (PM ruling): seats of the singularaion account pool hit the Claude cap before reset, so their mechanical roles resolve to a non-Claude engine. Engines in order: agy first (pace-roles.json priority, carbon pool), then the scarce codex pools codex A and codex B (model/runner as in pace-roles.json pools). Judgment, merge and review roles stay on Claude. Private lanes may resolve to codex, agy, grok or Claude (PM ruling 01M8P6KWST); cloud Chinese models stay barred, local self-hosted models are allowed. Switch off: set enabled false here, or AUTOPILOT_POOL_MECH_ROUTE=0 in the environment. Pool is read from AUTOPILOT_ACCOUNT, else from CLAUDE_CONFIG_DIR=.../.claude-profiles/<name>.",
     "enabled": true,

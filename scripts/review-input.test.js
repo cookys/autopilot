@@ -150,7 +150,7 @@ function watcherCtx() {
   const repo = path.join(base, 'repo');
   fs.mkdirSync(repo);
   spawnSync('git', ['init', '-q'], { cwd: repo });
-  spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=<email>', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: repo });
+  spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: repo });
   const scope = scopeFromCwd(repo);
   const planRoot = path.join(base, 'plan-review');
   fs.mkdirSync(planRoot);

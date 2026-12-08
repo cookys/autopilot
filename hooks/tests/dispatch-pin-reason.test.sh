@@ -7,7 +7,7 @@ export AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/session" ENGINE_CAPABILITY_DIR="$TE
 export AUTOPILOT_PACE_FILE="$REPO_ROOT/scripts/fixtures/pace-select/scarce-codex.json" AUTOPILOT_QUALIFIED_FILE="$TEST_TMP/missing"
 mkdir -p "$TEST_TMP/repo" "$AUTOPILOT_SESSION_MODE_DIR" "$ENGINE_CAPABILITY_DIR" "$AUTOPILOT_DISPATCH_RUNS_DIR"
 git -C "$TEST_TMP/repo" init -q -b develop
-git -C "$TEST_TMP/repo" -c user.name=test -c user.email=<email> commit -q --allow-empty -m base
+git -C "$TEST_TMP/repo" -c user.name=test -c user.email=t@t commit -q --allow-empty -m base
 printf 'fixture\n' > "$TEST_TMP/prompt"
 cat > "$TEST_TMP/codex" <<'STUB'
 #!/usr/bin/env bash

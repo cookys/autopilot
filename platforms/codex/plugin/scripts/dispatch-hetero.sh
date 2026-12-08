@@ -18,8 +18,11 @@
 # bypass pre-commit hooks, so single-writer drift is boundary_rejected with
 # boundary_code backlog_single_writer). See references/hetero-dispatch.md.
 #
-# BENCH WINDOW: while fleet lock strix-bench-window is ACTIVE every dispatch waits (max 50 min,
-# exit 75). `--wait-bench-window` (first argument only) runs just that wait; no dispatch.
+# BENCH WINDOW: while fleet lock strix-bench-window is ACTIVE, a dispatch that may run on the Strix GPU
+# (runner local, runner auto which can resolve to the local model, or cc-shim / pi with a listed local endpoint) waits
+# (max 50 min, exit 75; the wait line names the lock, its holder and its expiry). A cloud runner (codex, agy,
+# grok, cursor, opencode, kimi, claude-native, qoderclicn) does not query the lock (fleet 01M9BB6PEJ).
+# `--wait-bench-window` (first argument only) runs just that wait; no dispatch.
 #
 # USAGE:
 #   scripts/dispatch-hetero.sh --branch <name> --prompt-file <file>
@@ -446,7 +449,7 @@ set -uo pipefail
 # Read-only yield for the GPU bench window. Never acquires or releases the lock.
 # Fail open (one stderr hint) when fleet is missing or the query fails.
 bench_window_wait() {
-  local fleet poll maxs start now out rc announced held
+  local fleet poll maxs start now out rc announced held info nrc
   fleet="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
   poll="${AUTOPILOT_BENCH_WINDOW_POLL_S:-15}"
   maxs="${AUTOPILOT_BENCH_WINDOW_MAX_S:-3000}"
@@ -472,21 +475,21 @@ bench_window_wait() {
       return 0
     fi
     held=0
-    printf '%s\n' "$out" | node -e '
-let s = "";
-process.stdin.on("data", (d) => { s += d; });
-process.stdin.on("end", () => {
-  let held = false;
-  for (const line of s.split(/\n/)) {
-    if (!line.trim()) continue;
-    let o;
-    try { o = JSON.parse(line); } catch { continue; }
-    if (o && o.name === "strix-bench-window" && o.state === "ACTIVE") held = true;
-  }
-  process.exit(held ? 0 : 1);
-});
-'
-    nrc=${PIPESTATUS[1]}
+    info="$(printf '%s\n' "$out" | node -e '
+let held = null;
+for (const line of require("fs").readFileSync(0, "utf8").split(/\n/)) {
+  if (!line.trim()) continue;
+  let o;
+  try { o = JSON.parse(line); } catch { continue; }
+  if (o && o.name === "strix-bench-window" && o.state === "ACTIVE") held = o;
+}
+if (held) {
+  const one = (v) => String(v == null ? "?" : v).replace(/[^\x21-\x7e]/g, "?").slice(0, 120);
+  process.stdout.write(`holder=${one(held.holder)} member=${one(held.member)} until=${one(held.expires_at)}`);
+}
+process.exit(held ? 0 : 1);
+' 2>/dev/null)"
+    nrc=$?
     if [ "$nrc" -eq 0 ]; then
       held=1
     elif [ "$nrc" -ne 1 ]; then
@@ -501,17 +504,36 @@ process.stdin.on("end", () => {
     fi
     now="$(date +%s)"
     if [ $((now - start)) -ge "$maxs" ]; then
-      echo "bench-window: strix-bench-window still held after ${maxs}s" >&2
+      echo "bench-window: strix-bench-window still held after ${maxs}s (${info}); rerun with a cloud runner or later" >&2
       return 75
     fi
     if [ "$announced" -eq 0 ]; then
-      echo "bench-window: waiting on strix-bench-window" >&2
+      echo "bench-window: waiting on strix-bench-window (${info})" >&2
       announced=1
     fi
     # never sleep past the deadline
     [ "$poll" -le $((maxs - (now - start))) ] || poll=$((maxs - (now - start)))
     sleep "$poll"
   done
+}
+
+# Does this dispatch's own runner reach the Strix GPU? The runner decides first: local always runs the
+# local model; auto can resolve to it; cc-shim and pi reach it only through a listed local endpoint
+# (scripts/lib/local-sandbox-endpoints.json); every other runner is a cloud seat and never waits.
+bench_window_applies() {
+  case "${RUNNER:-auto}" in
+    local) return 0 ;;
+    auto|'')
+      # auto with an explicit cloud model routes to that model's cloud runner; only a local family
+      # (or no model, which defaults to the local qwen seat) can land on Strix.
+      [ "${MODEL_SUPPLIED:-0}" -eq 1 ] || return 0
+      case "$(printf '%s' "${MODEL:-}" | tr '[:upper:]' '[:lower:]')" in
+        qwen*|glm*|*local*|'') return 0 ;;
+        *) return 1 ;;
+      esac ;;
+    cc-shim|pi) [ -n "${ENDPOINT:-}" ] || return 1; local_sandbox_endpoint_listed "$ENDPOINT"; [ $? -ne 1 ] ;;  # an unreadable list waits
+    *) return 1 ;;
+  esac
 }
 
 if [ "${1:-}" = "--wait-bench-window" ]; then
@@ -3395,7 +3417,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-bench_window_wait || exit $?
+if bench_window_applies; then bench_window_wait || exit $?; fi
 
 if [ "$PIN_REASON_SUPPLIED" -eq 1 ]; then
   if [ -z "$PIN_REASON" ] || [ "${#PIN_REASON}" -gt 200 ] || [[ "$PIN_REASON" == *$'\n'* || "$PIN_REASON" == *$'\r'* ]]; then

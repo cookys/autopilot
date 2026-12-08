@@ -1568,7 +1568,7 @@ function main(argv) {
   if (args['waiting-task'].some((id) => !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id))) return usage('--waiting-task needs a 26-character uppercase Crockford base32 task id');
   if (typeof args.question !== 'string' || !args.question.trim()) return usage('open needs a non-empty --question');
   const overreach = require('./lib/card-overreach.js').preOpenOverreach(args, ex);
-  if (overreach) { process.stderr.write(`${overreach.message}\n`); return overreach.code; } // OVERREACH_TIER_GATE
+  if (overreach) { const [first, ...rest] = overreach.message.split('\n'); process.stderr.write(`${[`${first}；--not-authorized 合法值：${boundaryList()}`, ...rest].join('\n')}\n`); return overreach.code; } // OVERREACH_TIER_GATE
   const found = openPreflight(args, ex);
   if (found.length >= 2) {
     process.stderr.write(`open-decision: ${found.length} 個問題一次列齊，全部修好再開卡；沒有寫入任何東西\n`);

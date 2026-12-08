@@ -173,7 +173,13 @@ function preOpenOverreach(args, ex, env = process.env) {
   }
   // 七類之一且機隊沒有路徑（hangar-path=none）：這類卡依規則本來就要給操作員，tier 0、1 也要能開卡（PM 擴範圍，單 01M9341W9T）。
   const sevenNoPath = ['money', 'identity', 'presence', 'goal', 'public-release', 'unbackable-loss', 'authority'].includes(ex.category) && noHangarPath(ex['hangar-path']);
-  if ((ex.tier === '0' || ex.tier === '1') && !sevenNoPath) {
+  // 改目標、授權或擴權只有操作員能決定（11-15 卡第 4、7 類），跟操作本身的 tier 無關（單 01M99E517D 第 1 項）。
+  // 類別是 lane 自己填的標籤，單靠它不能放行：goal 卡的越權邊界必須是 goal-change，authority 卡必須是
+  // scope-expansion（hetero 審查 pmtooldefects g1：把唯讀比對改標成 goal 就能繞過 tier 擋）。
+  const naRaw = typeof args['not-authorized'] === 'string' ? args['not-authorized'].trim() : '';
+  const naId = (naRaw.indexOf(':') < 0 ? naRaw : naRaw.slice(0, naRaw.indexOf(':'))).trim().toLowerCase();
+  const ownerOnlyCategory = (ex.category === 'goal' && naId === 'goal-change') || (ex.category === 'authority' && naId === 'scope-expansion');
+  if ((ex.tier === '0' || ex.tier === '1') && !sevenNoPath && !ownerOnlyCategory) {
     const why = ex.tier === '0' ? 'tier 0（可丟棄或可重建，lane 自己處理）' : 'tier 1（可回復，lane 自己處理）';
     return { code: 7, message: `open-decision: 拒絕開卡：${why}；沒有寫入任何東西\n${dispatchLine(ex)}` };
   }

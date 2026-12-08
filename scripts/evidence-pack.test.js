@@ -14,7 +14,7 @@ const { buildPack, showPack, parseNotes, loadHighRiskGlobs, matchHighRiskPaths }
 function git(cwd, args) {
   return execFileSync(
     'git',
-    ['-C', cwd, '-c', 'user.email=<email>', '-c', 'user.name=Test', '-c', 'commit.gpgsign=false', ...args],
+    ['-C', cwd, '-c', 'user.email=t@t', '-c', 'user.name=Test', '-c', 'commit.gpgsign=false', ...args],
     { encoding: 'utf8' }
   ).trim();
 }

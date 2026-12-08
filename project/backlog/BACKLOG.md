@@ -156,19 +156,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: BL-0374 結案時留下的後續（cd7f28002）
 - **Pointer**: project/backlog/g40-mirror-oslock-macos-perl-unverified.md
 
-### develop 上五支測試套件在 base 就是紅的
-- **Id**: BL-0366
-- **Status**: open
-- **Since**: 2026-11-01
-- **Origin**: self
-- **Problem**: 五支測試套件在主線的基準點就失敗，不在已知紅名單裡，也不知道從哪個提交開始紅；驗收時在基準與修改後各跑一次，失敗相同。
-- **Impact**: 完整套件跑出紅燈，真正的新壞掉會被這五支蓋住。
-- **Trigger**: next touch of runs-watch, the status CLI or the review rail, or the full-suite run before the 3.0.0 release
-- **Trigger-Type**: event
-- **Effort**: M
-- **Source**: sealbase acceptance runs cv1 and cv2, 2026-11-01
-- **Pointer**: project/backlog/four-suites-red-on-develop-base.md
-
 ### live pane 在來源沒變時仍顯示「資料過舊」
 - **Id**: BL-0365
 - **Status**: open
@@ -585,19 +572,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: XS
 - **Source**: bldone9 2026-10-24 observations on CC 2.1.309
 - **Pointer**: project/backlog/claude-code-upstream-report-draft.md
-
-### bash-launch-guard test timing assertion fails under high host load
-- **Id**: BL-0305
-- **Status**: open
-- **Since**: 2026-10-25
-- **Origin**: self
-- **Problem**: 其中一條防護測試要求長輸入（16000 字元與 64 KB）各在 100 毫秒內處理完。主機負載高（約 35）時穩定失敗：10/25 量到 121 與 106 毫秒，三次重跑都紅；負載正常時是綠的。
-- **Impact**: 推送前跑套件會出現和改動無關的紅，要人工判讀是不是真的有問題。
-- **Trigger**: next time the suite is run before a push, or the test file is edited
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: 2026-10-25 pre-push suite runs at 670b3ffaf and 1d38cfefb
-- **Pointer**: project/backlog/bash-launch-guard-timing-assertion-load.md
 
 ### dev-setup --harness agy --install fails validation on agy 1.4.7
 - **Id**: BL-0308
@@ -1088,19 +1062,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: wfix merge 8c0d36273
 - **Pointer**: project/backlog/d0gate-stub-repin-on-new-round.md
 
-### 公開匯出工具要排除本機 hippo 資料夾
-- **Id**: BL-0403
-- **Status**: open
-- **Since**: 2026-11-05
-- **Origin**: self
-- **Problem**: 第二階段公開匯出工具還沒明文排除本機 hippo 資料夾，版面清單也還沒登記它。沒排除，本機資料可能被帶進公開匯出。
-- **Impact**: 本機資料夾可能混進公開匯出。
-- **Trigger**: relayout C2 export tool
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: relayout plan amendment E1 review 2026-11-05
-- **Pointer**: project/backlog/relayout-c2-export-hippo.md
-
 ### 即時面板輸入雙 @ 時自動補全席位名稱
 - **Id**: BL-0404
 - **Status**: open
@@ -1547,19 +1508,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: autopilot lane 2026-11-16
 - **Pointer**: none
 
-### ctx 第二輪提交訊息數字不準且遠端功能分支刪不掉
-- **Id**: BL-0488
-- **Status**: open
-- **Since**: 2026-11-21
-- **Origin**: self
-- **Problem**: 上下文覆蓋第二輪的提交訊息裡數字與實際不符，且兩條遠端功能分支刪除失敗仍掛在 origin。
-- **Impact**: 審查與清庫會被誤導，孤枝分支持續堆積。
-- **Trigger**: 整理上下文第二輪落地證據與遠端分支衛生時
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: autopilot lane 2026-11-16
-- **Pointer**: none
-
 ### rc-alarm 同名 label 跨 lane 共用計數
 - **Id**: BL-0489
 - **Status**: open
@@ -1645,19 +1593,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: autopilot lane, 2026-11-22 (01M801WE / 01M7V30B / 01M802A25 follow-ups)
 - **Pointer**: none
 - **Context**: 修正已合併（bb3c0bc37）：明確宣告且走本地 proxy 的 Claude 座次 不再視為 local。剩餘：只設 proxy URL、沒有宣告的 座次 仍被當成 local。
-
-### hetero 沙箱套件兩例 transcript 用例在基線已紅
-- **Id**: BL-0496
-- **Status**: open
-- **Since**: 2026-11-22
-- **Origin**: self
-- **Problem**: 派工 hetero 沙箱套件的 transcript 與 transcript-symlink 兩例在基線提交上已經是紅的，不是本次改動引入。
-- **Impact**: 這兩例修好前，套件抓不到那兩條路徑的新回歸。
-- **Trigger**: 下次修改 hetero 沙箱套件的 transcript 用例時
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: autopilot lane, 2026-11-22 (01M801WE / 01M7V30B / 01M802A25 follow-ups)
-- **Pointer**: none
 
 ### 端點預探測放過以 /v1 結尾的錯誤端點
 - **Id**: BL-0497
@@ -1861,23 +1796,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: S
 - **Source**: PM 裁定 01M89NZGZZ（單 01M83BNDZB）；第 5 輪結果見單留言
 - **Pointer**: evidence/2026-11-25-glm-qualify-r5/README.md
-
-### dispatch-review 判決 JSON 沒記審的是哪個版本
-- **Id**: BL-0524
-- **Status**: open
-- **Since**: 2026-11-26
-- **Origin**: peer
-- **Reporter**: cookys/twgs-revival-twgs-dev/twgameproject--claude
-- **Report**: 01M8B5X08Z3VJ54SA8M536R0XG
-- **Reply**: none
-- **Problem**: dispatch-review.sh 判決 JSON 沒有 reviewed_sha／range，判決檔無法單獨證明審的是哪一版。建議加 reviewed_sha，可加 range 與 diff sha16；輸出讀者集合封閉（review-result schema），要一起改。
-- **Impact**: 消費端做舉證時只能另外在附錄補寫基準 sha。
-- **Trigger**: 下次改 dispatch-review 輸出欄位，或消費端要靠判決檔舉證時
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: PM 裁定 01M8B5SZ 記 BL；對方 BL-0096（develop 9e28791ce）
-- **Pointer**: none
-- **Context**: 已合併（6c159b6ac）：verdict JSON 記錄 diff_sha256 與可選的 --head-sha。剩餘：尚無呼叫端傳 --head-sha；尚未回覆回報者。
 
 ### known-flaky：62 組首跑紅、重跑綠
 - **Id**: BL-0525

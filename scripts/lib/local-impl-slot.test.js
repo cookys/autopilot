@@ -123,6 +123,12 @@ test('decision reserves the GLM backend and preserves fallback provenance', asyn
   } finally { srv.close(); }
 });
 
+// Drop every inherited AUTOPILOT_ENDPOINT_* key before any test: a dispatch tip-verify runs with the
+// live endpoint exported (glm_local on 127.0.0.1:8010), and childEnv() layers process.env under each
+// test's env, so an inherited key reached the real service instead of the stub
+// (01M99NQP8Z, run hetero-1796764148 verify_failed).
+for (const k of Object.keys(process.env)) if (k.startsWith('AUTOPILOT_ENDPOINT_')) delete process.env[k];
+
 const NO_ENDPOINTS_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'lis-noep-'));
 process.on('exit', () => { try { fs.rmSync(NO_ENDPOINTS_DIR, { recursive: true, force: true }); } catch { /* best effort */ } });
 
@@ -570,14 +576,15 @@ async function healthFixture(t, name, body) {
 }
 
 test('health-model-match', async t => {
-  for (const [body, expected] of [
-    ['{"data":[]}', false], ['invalid', false], ['{"data":[{"id":"glm-other"}]}', false],
-    ['{"data":[{"id":"glm-other"},{"id":"glm"}]}', true],
+  // PM 01M9BRXSMN 3: any listed model is reachable; the configured id wins when listed, else the first id.
+  for (const [body, expected, model] of [
+    ['{"data":[]}', false], ['invalid', false], ['{"data":[{"id":"glm-other"}]}', true, 'glm-other'],
+    ['{"data":[{"id":"glm-other"},{"id":"glm"}]}', true, 'glm'],
   ]) {
     const glm = await healthFixture(t, 'glm', body);
     const result = await decide({ env: readyEnv({ ...glm.env, AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: '' }) });
     assert.equal(result.choose, expected, body);
-    if (expected) assert.equal(result.model, 'glm');
+    if (expected) assert.equal(result.model, model, body);
   }
 });
 

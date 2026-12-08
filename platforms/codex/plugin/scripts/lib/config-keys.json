@@ -3498,6 +3498,21 @@
       "note": "Multiplier suites apply to upper-bound timing assertions. run.sh --parallel N and affected-suites --jobs N default it to N for pooled suites and 1 for the serial part; a value already in the environment wins."
     },
     {
+      "name": "AUTOPILOT_BENCH_WINDOW_LOOPBACK",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": "0",
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "bench_window_loopback"
+      ],
+      "note": "Env override of config key bench_window_loopback (1 = this host is the Strix bench host, so a loopback local endpoint yields to the bench window). Tests set it per run."
+    },
+    {
       "name": "AUTOPILOT_BENCH_WINDOW_MAX_S",
       "kind": "env",
       "audience": "internal",
@@ -9874,6 +9889,22 @@
       ],
       "summary": "Per-host gateway hostnames, or RFC1918 IPv4 addresses, unioned with the tracked list. A missing or unparsable config adds nothing. Public IPv4 stays refused.",
       "type": "array"
+    },
+    {
+      "name": "bench_window_loopback",
+      "kind": "config_key",
+      "audience": "user",
+      "group": "dispatch",
+      "default": 0,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_BENCH_WINDOW_LOOPBACK"
+      ],
+      "summary": "Set to 1 on the host that serves the Strix bench model: a local-endpoint dispatch whose endpoint is loopback then yields to strix-bench-window. Elsewhere loopback is that host's own model and never waits.",
+      "type": "number"
     },
     {
       "name": "local_context_bytes",

@@ -675,6 +675,61 @@
    "path": "scripts/personal-data-redact.test.js",
    "category": "private_ip",
    "reason": "test fixture restored from 9f85bd3fe9 redaction; the values are the subject under test"
+  },
+  {
+   "path": "docs/guide/settings-reference.md",
+   "category": "host",
+   "reason": "機隊 PM 位址，功能值"
+  },
+  {
+   "path": "hooks/subagent-refill.js",
+   "category": "host",
+   "reason": "機隊 PM 位址，功能值"
+  },
+  {
+   "path": "hooks/subagent-refill.test.js",
+   "category": "host",
+   "reason": "機隊 PM 位址，功能值"
+  },
+  {
+   "path": "hooks/tests/context-land-gate.test.sh",
+   "category": "host",
+   "reason": "機隊 PM 位址，功能值"
+  },
+  {
+   "path": "platforms/codex/plugin/scripts/lib/config-keys.json",
+   "category": "host",
+   "reason": "機隊 PM 位址，功能值"
+  },
+  {
+   "path": "platforms/codex/plugin/scripts/list-lane-cards.js",
+   "category": "host",
+   "reason": "機隊 PM 位址，功能值"
+  },
+  {
+   "path": "platforms/codex/plugin/scripts/open-decision.js",
+   "category": "host",
+   "reason": "機隊 PM 位址，功能值"
+  },
+  {
+   "path": "scripts/lib/config-keys.json",
+   "category": "host",
+   "reason": "機隊 PM 位址，功能值"
+  },
+  {
+   "path": "scripts/list-lane-cards.js",
+   "category": "host",
+   "reason": "機隊 PM 位址，功能值"
+  },
+  {
+   "path": "scripts/open-decision.js",
+   "category": "host",
+   "reason": "機隊 PM 位址，功能值"
+  },
+  {
+   "path": "tests/open-decision-pm-forward-target.test.js",
+   "category": "host",
+   "reason": "機隊 PM 位址，功能值"
   }
  ]
 }

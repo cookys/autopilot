@@ -99,6 +99,10 @@ SCRIPT_EXCLUDES=(
   "ticket-claude-usage.js"
   "wasted-turns-report.js"
   "seat-closeout-counts.js"
+  # Host-scheduled Claude transcript reporting runs from the checkout.
+  "usage-week-collect.js"
+  "usage-week-export.sh"
+  "usage-week-report.js"
   "wasted-turns-classify.js"
   "sync-opencode-plugin.sh"
   # BL-0383: directory entry docs. They steer sessions working IN this repo; the

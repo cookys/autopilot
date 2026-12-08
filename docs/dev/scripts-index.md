@@ -26,6 +26,9 @@ Shared Cursor/Kimi broker transport and clone rail use the cursor-named helpers;
 **Mission, campaign & session state** — `check-blueprint-conformance.js` `decision-ledger.js` `open-decision.js` `lib/decision-recall.js` `lib/decision-recall-embed.js` `list-lane-cards.js` `lib/operator-step-check.js` `decision-claim.js` `card-exception-grant.js` `fleet-card-mirror.js` `lib/card-notice.js` `probe-unknown.js` `build-rehydration-bundle.js` `build-check-lane-bundle.js` `check-stall-fuse.js` `next-pick.js` `seat-close-handoff.js` `tool-exam.js`
 
 **Session efficiency** — `wasted-turns-report.js` `wake-turns-report.js` `wake-turns-report.test.js` `lib/wasted-turns-classify.js` `wasted-turns-report.test.js` `lib/no-op-rerun.js` `lib/no-op-rerun.test.js` `lib/seat-dispatch.js` `seat-closeout-counts.js` `seat-closeout-counts.test.js`
+
+**Weekly usage** — `usage-week-collect.js` `usage-week-collect.test.js` `usage-week-export.sh` `usage-week-report.js` `usage-week-report.test.js`
+
 **Rule landing** — `rule-landing-inventory.js` `rule-landing-inventory.test.js`
 **Mission, campaign & session state (cont.)** — `pm-ledger.js`
 **Mission, campaign & session state (cont.)** — `pm-intake-verdict.sh` `pm-act.js` `backfill-decision-card-ref.js`

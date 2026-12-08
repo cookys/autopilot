@@ -3891,6 +3891,19 @@
       "note": "Caps the size of the agy prompt fallback file in bytes."
     },
     {
+      "name": "AUTOPILOT_AGY_EDIT_ONLY",
+      "kind": "env",
+      "audience": "user",
+      "default": "0",
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": "references/hetero-dispatch.md",
+      "relates": [],
+      "summary": "Set to 1 to send agy the edit-only directive (no shell, no git; the wrapper commits) on every dispatch, same as --agy-edit-only.",
+      "note": "Default 0 since 2026-12-09: agy may run short foreground shell and local git (measured 4/4, PM 01M9BER2FK). Use 1 for tasks that start long-running or background commands."
+    },
+    {
       "name": "AUTOPILOT_AGY_STDIN_MAX_BYTES",
       "kind": "env",
       "audience": "internal",

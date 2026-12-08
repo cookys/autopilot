@@ -97,15 +97,21 @@ test('negative control: a mutant that serves the stale entry on a failed refresh
   assert.strictEqual(callIn(sb).ok, false, 'real module refuses');
 });
 
-test('hook still reports 狀態未知 when the entry is expired and fleet fails', () => {
+// Since hook slim (f015d01284) an unreadable state is fail-open: the Stop passes and one audit row
+// `unknown_allow` is written. The invariant here: an expired entry is never served when fleet fails.
+test('hook records unknown_allow (never the stale entry) when the entry is expired and fleet fails', () => {
   const sb = sandbox();
-  const env = { ...sb.env, XDG_STATE_HOME: path.join(sb.root, 'state'), AUTOPILOT_STOP_AUDIT: path.join(sb.root, 'audit.jsonl'), AUTOPILOT_FLEET_ADDRESS: 'cookys/hostx/pm--claude' };
+  const audit = path.join(sb.root, 'audit.jsonl');
+  const env = { ...sb.env, XDG_STATE_HOME: path.join(sb.root, 'state'), AUTOPILOT_STOP_AUDIT: audit, AUTOPILOT_FLEET_ADDRESS: 'cookys/hostx/pm--claude' };
   const run = () => spawnSync(process.execPath, [P0_HOOK], { input: JSON.stringify({ session_id: 'sess-frc' }), env, encoding: 'utf8' });
   assert.strictEqual(run().stdout.trim(), '', 'readable empty list is silent');
+  const auditRows = () => (fs.existsSync(audit) ? fs.readFileSync(audit, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+  assert.ok(!auditRows().some((r) => /unknown_allow/.test(JSON.stringify(r))), 'a readable read is not unknown');
   expire(sb);
   fs.writeFileSync(path.join(sb.root, 'fail'), '');
-  const out = run().stdout;
-  assert.match(out, /狀態未知/);
+  const r = run();
+  assert.strictEqual(r.status, 0, 'unknown state never blocks');
+  assert.ok(auditRows().some((row) => /unknown_allow/.test(JSON.stringify(row))), 'the failed read is audited as unknown_allow, not served from the expired entry');
 });
 
 test('ttl clamp: default 20s, floor 15s, ceiling 30s', () => {

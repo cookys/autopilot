@@ -126,7 +126,7 @@ function endpointInfo(env, endpoint = 'qwen_local') {
   if (!line) return { ready: false, baseUrl: '', tokenEnv: '' };
   try {
     const o = JSON.parse(line);
-    return { model: env[`AUTOPILOT_ENDPOINT_${endpoint.toUpperCase()}_MODEL`] || '',
+    return { model: env[`AUTOPILOT_ENDPOINT_${endpoint.toUpperCase()}_MODEL`] || endpoint.replace(/_local$/, ''),
       health: !o.token_present && (o.transport_security === 'plaintext_private' ||
         (o.transport_security === 'loopback' && env[`AUTOPILOT_ENDPOINT_${endpoint.toUpperCase()}_TRANSPORT`] === 'plaintext-private')),
       ready: !!(o && o.ready === true), baseUrl: o && typeof o.base_url === 'string' ? o.base_url : '', tokenEnv: o && typeof o.token_env === 'string' ? o.token_env : '' };
@@ -407,27 +407,32 @@ async function probeLocalHealth(info, timeoutMs = HTTP_TIMEOUT_MS) {
   if (result.status < 200 || result.status >= 300) return { error: `http_${result.status}` };
   let models;
   try { models = JSON.parse(result.body)?.data; } catch {
-    if (info.model) return { error: 'malformed' };
+    return { error: 'malformed' };
   }
-  if (info.model) {
-    if (!Array.isArray(models) || !models.some(m => m?.id === info.model)) return { error: 'model_missing' };
-  }
-  const advertised = Array.isArray(models) && models.find(m => typeof m?.id === 'string' && m.id);
-  return { status: result.status, model: info.model || advertised?.id };
+  if (!Array.isArray(models) || !models.some(m => m?.id === info.model)) return { error: 'model_missing' };
+  return { status: result.status, model: info.model };
 }
 
-async function chooseHealthy(env, endpoints, qwen) {
+async function chooseEndpoint(env, endpoints, knownEndpoints = {}, leaseConfig) {
   const failures = [];
+  let leaseFailure;
   for (const endpoint of endpoints) {
-    const info = endpoint === 'qwen_local' && qwen ? qwen : endpointInfo(env, endpoint);
+    const info = knownEndpoints[endpoint] || endpointInfo(env, endpoint);
     const family = endpoint.split('_')[0];
+    if (info.ready && !info.health && leaseConfig) {
+      const lease = await acquireLocalLease({ env, cfg: leaseConfig, endpoint: info, family });
+      if (lease.choose) return { ...lease, family, endpoint };
+      leaseFailure = lease;
+      failures.push(`${family}=${lease.detail}`);
+      continue;
+    }
     const result = info.ready && info.health ? await probeLocalHealth(info) : { error: 'endpoint_not_ready' };
-    if (!result.error) return { choose: true, family, endpoint, model: result.model || family,
+    if (!result.error) return { choose: true, family, endpoint, model: result.model,
       local_lease: { id: null, granted: false, mode: 'health', status: result.status,
         heartbeats: 0, released: false, detail: null } };
     failures.push(`${family}=${result.error}`);
   }
-  return { choose: false, reason: 'no_free_slot', detail: 'health_probe_failed:' + failures.join(';') };
+  return leaseFailure || { choose: false, reason: 'no_free_slot', detail: 'health_probe_failed:' + failures.join(';') };
 }
 
 async function slotsFromHttp(urlStr, env = process.env) {
@@ -504,17 +509,15 @@ async function decide(opts = {}) {
   const cmd = Object.prototype.hasOwnProperty.call(env, 'AUTOPILOT_LOCAL_SLOTS_CMD') ? String(env.AUTOPILOT_LOCAL_SLOTS_CMD).trim() : String(cfg.local_slots_cmd || '').trim();
   const explicitSlotsUrl = Object.prototype.hasOwnProperty.call(env, 'AUTOPILOT_LOCAL_SLOTS_URL') || String(cfg.local_slots_url || '').trim();
   if (!cmd && !explicitSlotsUrl) {
-    if (!info.ready || info.health) {
-      return chooseHealthy(env, ['glm_local', 'qwen_local'], info);
-    }
-    return acquireLocalLease({ env, cfg, endpoint: info, family: 'qwen' });
+    return chooseEndpoint(env, ['glm_local', 'qwen_local'], { qwen_local: info }, cfg);
   }
   const slot = await acquireLocalSlot({ env, cfg, endpoint: info });
   if (!slot.local) return { choose: false, reason: slot.fallback.reason, detail: slot.fallback.detail, local_slots: slotView(slot), family: slot.family || null };
   const leaseInfo = slot.family === 'glm' ? endpointInfo(env, 'glm_local') : info;
   if (!leaseInfo.ready) return { choose: false, reason: 'no_free_slot', detail: 'endpoint_not_ready', family: slot.family, endpoint: slot.endpoint, local_slots: slotView(slot) };
-  if (leaseInfo.health) return chooseHealthy(env, ['glm_local', 'qwen_local'], info);
-  const lease = await acquireLocalLease({ env, cfg, endpoint: leaseInfo, family: slot.family, backend: slot.backend });
+  const lease = leaseInfo.health
+    ? await chooseEndpoint(env, [slot.endpoint], { [slot.endpoint]: leaseInfo })
+    : await acquireLocalLease({ env, cfg, endpoint: leaseInfo, family: slot.family, backend: slot.backend });
   return { ...lease, family: slot.family, endpoint: slot.endpoint, backend: slot.backend, free: slot.free,
     local_fallback_from: slot.local_fallback_from || null, local_slots: slotView(slot) };
 }
@@ -527,7 +530,7 @@ async function main() {
       process.exitCode = 1;
       return;
     }
-    const result = await chooseHealthy(process.env, config?.endpoints || ['glm_local', 'qwen_local']);
+    const result = await chooseEndpoint(process.env, config?.endpoints || ['glm_local', 'qwen_local']);
     console.log(JSON.stringify(result));
     // Not chosen exits 1, so resolve-dispatch keeps pool and load routing for this role.
     if (!result.choose) process.exitCode = 1;

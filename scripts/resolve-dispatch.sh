@@ -52,15 +52,19 @@ DATA_CLASS_JS="$SCRIPT_DIR/lib/data-class-policy.js"
 
 # Print the resolved JSON. When --data-class is set, refuse first (exit 3, reason on stderr).
 # The gate reads only the policy file. A non-zero node status is this script's status.
-finish_ok() {
-  local model="$1" json="$2" rc=0
+check_data_class() {
+  local model="$1" endpoint="$2"
   if [[ -n "$DATA_CLASS" ]]; then
     local -a args=(check --engine "$model" --data-class "$DATA_CLASS")
     [[ -n "$MODEL_PROBE" ]] && args+=(--model "$MODEL_PROBE")
-    [[ -n "$ENDPOINT" ]] && args+=(--endpoint "$ENDPOINT")
-    node "$DATA_CLASS_JS" "${args[@]}" || rc=$?
-    [[ "$rc" -eq 0 ]] || exit "$rc"
+    [[ -n "$endpoint" ]] && args+=(--endpoint "$endpoint")
+    node "$DATA_CLASS_JS" "${args[@]}"
   fi
+}
+
+finish_ok() {
+  local model="$1" json="$2"
+  check_data_class "$model" "$ENDPOINT" || exit $?
   printf '%s\n' "$json"
   exit 0
 }
@@ -183,7 +187,18 @@ POOL_ROUTE_JS="$(dirname "$0")/lib/pool-mech-route.js"
 local_first=0
 if [[ "${AUTOPILOT_LOCAL_FIRST:-1}" != 0 ]] &&
    probe="$(node "$SCRIPT_DIR/lib/local-impl-slot.js" --probe-only --role "$ROLE")"; then
-  local_first=1
+  if local_route="$(node -e '
+    const r = JSON.parse(process.argv[1]);
+    if (!r.choose) process.exit(1);
+    console.log(JSON.stringify({runner:"local", model:r.model, endpoint:r.endpoint, mode:"default", agent:"", source:"local-first"}));
+  ' "$probe")"; then
+    local_model="$(node -p 'JSON.parse(process.argv[1]).model' "$local_route")"
+    local_endpoint="$(node -p 'JSON.parse(process.argv[1]).endpoint' "$local_route")"
+    if node "$POOL_ROUTE_JS" private-model-ok --model "$local_model" &&
+       check_data_class "$local_model" "$local_endpoint"; then
+      local_first=1
+    fi
+  fi
 fi
 if [[ "$local_first" == 0 ]] && routed="$(node "$POOL_ROUTE_JS" route --role "$ROLE" 2>/dev/null)"; then
   # Same data-class gate as every other success path (finish_ok exits).
@@ -216,24 +231,15 @@ if [[ -f "$CONFIG" ]]; then
 fi
 
 if [[ "$local_first" == 1 ]]; then
-  if local_route="$(node -e '
-    const r = JSON.parse(process.argv[1]);
-    if (!r.choose) process.exit(1);
-    console.log(JSON.stringify({runner:"local", model:r.model, endpoint:r.endpoint, mode:"default", agent:"", source:"local-first"}));
-  ' "$probe")"; then
-    family="$(node -p 'JSON.parse(process.argv[1]).family' "$probe")"
-    if node "$POOL_ROUTE_JS" private-model-ok --model "$family"; then
-      ENDPOINT="${ENDPOINT:-${family}_local}"
-      finish_ok "$family" "$local_route"
-    fi
-  fi
+  printf '%s\n' "$local_route"
+  exit 0
 fi
 
 # Load-aware routing (fleet 01M8S50M04MGC2515NJ8TM2BBX): on any pool, implementer and the mechanical
 # roles go to grok (then agy, codex) when the Claude 5H usage read from `fleet seats --quota --json` is over the threshold
 # (default 70). Unreadable usage or a low reading falls through to the table default.
 # After the project override, so an explicit row still wins. Off: AUTOPILOT_POOL_MECH_ROUTE=0.
-if [[ "$local_first" == 0 ]] && routed="$(node "$POOL_ROUTE_JS" route --load --role "$ROLE" 2>/dev/null)"; then
+if routed="$(node "$POOL_ROUTE_JS" route --load --role "$ROLE" 2>/dev/null)"; then
   _routed_engine="$(printf '%s' "$routed" | sed -n 's/.*"model":"\([^"]*\)".*/\1/p')"
   finish_ok "$_routed_engine" "$routed"
 fi

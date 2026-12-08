@@ -525,3 +525,49 @@ test('--probe-only exits 1 when no local endpoint is healthy', async (t) => {
   assert.equal(code, 1);
   assert.equal(JSON.parse(out).choose, false);
 });
+
+async function healthFixture(t, name, body) {
+  const { srv, requests } = await leaseServer(200, body);
+  t.after(() => srv.close());
+  const prefix = 'AUTOPILOT_ENDPOINT_' + name.toUpperCase() + '_LOCAL_';
+  return { requests, env: {
+    [prefix + 'URL']: 'http://127.0.0.1:' + srv.address().port,
+    [prefix + 'TOKEN']: '', [prefix + 'TRANSPORT']: 'plaintext-private',
+    [prefix + 'MODEL']: '',
+  } };
+}
+
+test('health-model-match', async t => {
+  for (const [body, expected] of [
+    ['{"data":[]}', false], ['invalid', false], ['{"data":[{"id":"glm-other"}]}', false],
+    ['{"data":[{"id":"glm-other"},{"id":"glm"}]}', true],
+  ]) {
+    const glm = await healthFixture(t, 'glm', body);
+    const result = await decide({ env: readyEnv({ ...glm.env, AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: '' }) });
+    assert.equal(result.choose, expected, body);
+    if (expected) assert.equal(result.model, 'glm');
+  }
+});
+
+test('mixed-endpoint-selection', async t => {
+  const glm = await healthFixture(t, 'glm', '{"data":[{"id":"glm"}]}');
+  const qwen = await leaseServer(429);
+  t.after(() => qwen.srv.close());
+  const result = await decide({ env: leaseEnv(qwen.srv.address().port, glm.env) });
+  assert.equal(result.family, 'glm');
+  assert.equal(result.local_lease.mode, 'health');
+  assert.equal(qwen.requests.length, 0);
+});
+
+test('slot-selection-discarded', async t => {
+  const glm = await healthFixture(t, 'glm', '{"data":[{"id":"glm"}]}');
+  const qwen = await healthFixture(t, 'qwen', '{"data":[{"id":"qwen"}]}');
+  const result = await decide({ env: readyEnv({ ...glm.env, ...qwen.env,
+    AUTOPILOT_LOCAL_SLOTS_CMD: `echo '{"endpoints":[{"id":"qwen-a","state":"up","free":2}]}'`,
+  }) });
+  assert.equal(result.endpoint, 'qwen_local');
+  assert.equal(result.local_slots.free, 2);
+  assert.equal(result.backend, 'qwen-a');
+  assert.equal(result.local_lease.mode, 'health');
+  assert.equal(glm.requests.length, 0);
+});

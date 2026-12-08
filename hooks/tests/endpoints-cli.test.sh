@@ -361,4 +361,16 @@ assert_exit_code "$ec" 2 "set rejects an unknown --transport value"
 pt_order="$(run set lan4 --transport plaintext-private --url http://10.0.0.9 2>&1)"; ec=$?
 assert_exit_code "$ec" 0 "set accepts --transport before --url"
 
+# ── 11. doctor: a tokenless plaintext-private local endpoint is healthy; a URL without TOKEN otherwise is half-set ──
+# RED before fix/endpoints-model-key: doctor exited 1 with "glm_local: token missing" for the tokenless local service.
+B11="$WORK/doc11.env"
+printf 'AUTOPILOT_ENDPOINT_GLM_LOCAL_URL=http://127.0.0.1:8010/v1\nAUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private\nAUTOPILOT_ENDPOINT_GLM_LOCAL_MODEL=GLM-5.3-Flash-NVFP4\n' > "$B11"; chmod 600 "$B11"
+d11="$(env HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$B11" node "$CLI" endpoints doctor 2>&1)"; ec=$?
+assert_exit_code "$ec" 0 "doctor: tokenless plaintext-private local endpoint is healthy"
+assert_contains "$d11" 'glm_local: no token — tokenless local endpoint' "doctor names the tokenless local endpoint"
+printf 'AUTOPILOT_ENDPOINT_HALF_URL=https://half.example\n' >> "$B11"
+d11b="$(env HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$B11" node "$CLI" endpoints doctor 2>&1)"; ec=$?
+assert_exit_code "$ec" 1 "doctor: a TLS URL without TOKEN still fails"
+assert_contains "$d11b" 'half: token missing (half-set: URL without TOKEN)' "doctor calls a URL without TOKEN half-set"
+
 finalize_test

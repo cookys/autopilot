@@ -4,9 +4,9 @@
 // (fleet 01M97NTZ8X), so the default is the per-account directory on the fast scratch disk.
 // Resolution, first that passes (absolute path; a real directory, not a symlink, owned by this uid, not group- or
 // world-writable):
-//   1. $AUTOPILOT_BIG_TMP (created 0700 if missing; made absolute)
+//   1. $AUTOPILOT_BIG_TMP (created 0700 with any missing parents; made absolute)
 //   2. /fast/<user>/autopilot-tmp, only when /fast/<user> passes the same checks
-//   3. os.tmpdir()
+//   3. os.tmpdir(), made absolute
 // Callers allocate with mkdtemp under the root and remove what they made (trap / finally). This module deletes
 // nothing: a SIGKILLed run's leftover stays on the big disk for the host's daily cleanup timer (hangar).
 // Not for unix sockets: the per-entry TMPDIR that affected-suites hands a suite stays short under /tmp.
@@ -31,14 +31,14 @@ function privateDir(dir) {
   } catch { return false; }
 }
 
-function tryDir(dir) {
-  try { fs.mkdirSync(dir, { mode: 0o700 }); } catch (e) { if (e.code !== 'EEXIST') return null; }
+function tryDir(dir, recursive = false) {
+  try { fs.mkdirSync(dir, { mode: 0o700, recursive }); } catch (e) { if (e.code !== 'EEXIST') return null; }
   return privateDir(dir) ? dir : null;
 }
 
 function bigTmpRoot(env = process.env) {
   if (env.AUTOPILOT_BIG_TMP) {
-    const d = tryDir(path.resolve(env.AUTOPILOT_BIG_TMP));
+    const d = tryDir(path.resolve(env.AUTOPILOT_BIG_TMP), true); // missing parents are created; the leaf is checked
     if (d) return d;
   }
   let user = '';
@@ -50,7 +50,7 @@ function bigTmpRoot(env = process.env) {
       if (d) return d;
     }
   }
-  return os.tmpdir();
+  return path.resolve(os.tmpdir()); // a relative TMPDIR must not reach git worktree add
 }
 
 module.exports = { bigTmpRoot };

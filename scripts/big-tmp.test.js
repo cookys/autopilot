@@ -24,6 +24,29 @@ test('AUTOPILOT_BIG_TMP wins and is created 0700', () => {
   assert.equal(fs.statSync(d).mode & 0o777, 0o700);
 });
 
+test('AUTOPILOT_BIG_TMP with missing parents is created, not skipped', () => {
+  const d = path.join(SCRATCH, 'nested', 'a', 'b');
+  assert.equal(bigTmpRoot({ AUTOPILOT_BIG_TMP: d, AUTOPILOT_BIG_TMP_FAST_BASE: ABSENT }), d);
+  assert.equal(fs.statSync(d).mode & 0o777, 0o700);
+});
+
+test('relative TMPDIR with no fast dir: the os.tmpdir() fallback is returned absolute', () => {
+  const saved = process.env.TMPDIR;
+  process.env.TMPDIR = 'rel-tmpdir';
+  try {
+    const got = bigTmpRoot({ AUTOPILOT_BIG_TMP_FAST_BASE: ABSENT });
+    assert.ok(path.isAbsolute(got), got);
+    assert.equal(got, path.resolve('rel-tmpdir'));
+  } finally {
+    if (saved === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = saved;
+  }
+});
+
+test('post-merge-suite makes a relative TMPDIR fallback absolute', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'post-merge-suite.sh'), 'utf8');
+  assert.match(src, /case "\$big_tmp" in \/\*\) ;; \*\) big_tmp="\$PWD\/\$big_tmp" ;; esac/);
+});
+
 test('a relative AUTOPILOT_BIG_TMP is returned absolute', () => {
   const rel = path.relative(process.cwd(), path.join(SCRATCH, 'rel'));
   const got = bigTmpRoot({ AUTOPILOT_BIG_TMP: rel });

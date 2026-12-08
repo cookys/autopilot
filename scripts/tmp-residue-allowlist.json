@@ -610,7 +610,7 @@
   },
   {
    "file": "scripts/lib/big-tmp.js",
-   "match": "return os.tmpdir();",
+   "match": "return path.resolve(os.tmpdir());",
    "reason": "Returns the fallback big-scratch root; it allocates nothing (callers allocate registered prefixes: asw-*, affected-suites-base-*, post-merge-suite.*, dispatch-hetero-grok-boundary-*)."
   },
   {

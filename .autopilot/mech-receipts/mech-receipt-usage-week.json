@@ -1,0 +1,62 @@
+{
+  "plan": "autopilot:project/plans/2026-12-09-usage-stats.md@c1e536818aeadc5c68a643c03419ffe381be96ce#usage-week",
+  "plan_base_sha": "c1e536818aeadc5c68a643c03419ffe381be96ce",
+  "trio_artifact": "trio-usage-week.json",
+  "pm_ruling": "01M9BQKX2JAVQHT0H5NWK7SQ5Y",
+  "note": "PM ruling 01M9BQKX2JAVQHT0H5NWK7SQ5Y: g6 reviews only the r6 delta and is the last generation; its SHIP-AS-IS (of 2e472b0291) counts as implements. Earlier generations g1-g5 fixed in r1-r5.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.2-astra",
+    "verdict": "implements",
+    "mechanism_id": "usage-week",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "2e472b0291c78b7f0af5e9736391a6164d956112",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.2-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=directory-only 席的建列路徑,重複 member,閒置判斷及回歸測試;依據限於所附 diff; evidence=新迴圈走訪 sessions 和 projects.跨兩邊的 member 會呼叫 seat(member, true) 兩次,但這不等於報告有兩列.diff 未含 seat 定義,無法確認第二參數的語義或它對閒置判斷的影響.測試只提供帶 project,無 session ID 的 listed 紀錄;依題述映射,舊迴圈漏掉 listed,第一個 assert.ok 就會失敗.這是靜態推導,未實跑紅燈.第二個斷言逐項檢查三個指令數皆為 unavailable; conclusion=r6 補上原先漏走的 projects 路徑,所附差異未顯示可重現的阻擋缺陷",
+      "raw_log": "/tmp/dispatch-review-log-qiiKSz",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "diff_sha256": "e0b7f33133a35fe1e78b9c97a8142d92198f5e0c2f8841134102adabf1a760cd",
+      "head_sha": "2e472b0291c78b7f0af5e9736391a6164d956112"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "3f99872d6b938d4a51f831a84edb6b1da95d2196",
+      "after": "3c09b90c467979761e52f06404b1e2d5645ff81c"
+    },
+    {
+      "path": "scripts/sync-codex-plugin-skills.sh",
+      "mode": "100755",
+      "before": "f4437b3aced916555e8c1676426840abc78a1a7c",
+      "after": "05812cbf4017fff14dab3381a07483476ba5ef29"
+    },
+    {
+      "path": "scripts/usage-week-collect.js",
+      "mode": "100755",
+      "before": null,
+      "after": "9a3b353a9135427e78c8619653da95ccc3b284bb"
+    },
+    {
+      "path": "scripts/usage-week-export.sh",
+      "mode": "100755",
+      "before": null,
+      "after": "6f84efe2c0ed7b3769604ce5527f7de7c2b857eb"
+    },
+    {
+      "path": "scripts/usage-week-report.js",
+      "mode": "100755",
+      "before": null,
+      "after": "985c35e8e6b6ce2a4eba681c84d4bc7c311933d8"
+    }
+  ]
+}

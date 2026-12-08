@@ -119,6 +119,7 @@ Claude Code compacts when the context reaches **`autoCompactWindow` minus a fixe
 | `AUTOPILOT_SCHEDULED_WAKEUP_GUARD` | Set to "off" to stop the hook that marks a self-scheduled wakeup as not an authorisation, and that warns when a ScheduleWakeup prompt contains a go, an approval word (核准, 批准, 授權), or a card id. | on |  |
 | `AUTOPILOT_DECIDE_REPLY_CLOSE` | Set to "off" to stop a live-panel reply whose first line is [待決回覆] from closing the decision cards it names. | on |  |
 | `AUTOPILOT_QUOTA_WAIT_GUARD_MODE` | Controls the `fleet-quota-wait-guard` PreToolUse hook: `block` (default) denies, `warn` injects an advisory, `off` disables. | `block` |  |
+| `AUTOPILOT_AGY_EDIT_ONLY` | Set to `1` to send agy the edit-only directive (no shell, no git; the wrapper commits) on every dispatch, same as `--agy-edit-only`. Use it for tasks that start long-running or background commands. | `0` | |
 | `AUTOPILOT_AGY_FILE_FALLBACK` | Writes an over-ceiling agy prompt to a mode-0600 dot file in the cwd and sends a short pointer; set to `0`, `false`, `no`, or `off` to disable. | on | |
 | `AUTOPILOT_AGY_FILE_MAX_BYTES` | Caps the agy prompt fallback file in bytes; invalid or non-positive values use the default. | `2097152` (2 MiB) | |
 | `AUTOPILOT_HETERO_RUNS_DIR` | Overrides the directory for hetero run registry entries. | sibling `hetero-runs` of the dispatch runs directory | |

@@ -74,10 +74,13 @@ test('missing and inaccessible directories return usage status', t => {
 test('session_mode_level needs --level on the same set command', t => {
   const dir = fixture(t, { 's.jsonl': [row([bash('node scripts/session-mode.js set --new-task && other --level l5'),
     bash('node scripts/session-mode.js set --level=l4 --size XS'), bash('node "scripts/session-mode.js" set --level l5'),
-    bash('node scripts/other-session-mode.js set --level l5'), bash('git --git-dir repo.git merge topic')])] });
+    bash('node scripts/other-session-mode.js set --level l5'), bash('git --git-dir repo.git merge topic'),
+    bash('out=$(git merge --ff-only topic 2>&1)'), bash('node scripts/session-mode.js set \\\n  --level l5'),
+    bash('node bin/autopilot.js engine \\\n  implement-review --campaign-contract c.json')])] });
   const fields = run('--dir', dir, '--now', now, '--days', '1').stdout.trimEnd().split('\t');
-  assert.equal(fields[header.indexOf('session_mode_level')], '2');
-  assert.equal(fields[header.indexOf('git_merge')], '1');
+  assert.equal(fields[header.indexOf('session_mode_level')], '3');
+  assert.equal(fields[header.indexOf('git_merge')], '2');
+  assert.equal(fields[header.indexOf('engine_implement_review')], '1');
 });
 
 test('non-ISO timestamps are skipped and a non-ISO --now is a usage error', t => {

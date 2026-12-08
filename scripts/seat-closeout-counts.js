@@ -33,7 +33,7 @@ const isoTime = value => (typeof value === 'string' && ISO.test(value)
 
 // One shell command split into simple-command segments of whitespace tokens (no quoting model; counts only).
 // Known limit: no quoting model, so a separator inside quotes splits a segment; quotes are stripped from tokens.
-const segmentsOf = command => command.split(/[|;&\n]+/)
+const segmentsOf = command => command.replace(/\\\r?\n/g, ' ').split(/[|;&\n]+|\$\(|`|\(/)
   .map(seg => seg.trim().split(/\s+/).map(tok => tok.replace(/^['"]+|['"]+$/g, '')).filter(Boolean));
 const GIT_ARG_OPTS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env']);
 
@@ -60,7 +60,7 @@ function countTools(obj, counts) {
     } else if (call.name === 'Bash' && typeof call.input?.command === 'string') {
       const segments = segmentsOf(call.input.command);
       for (const [column, rule] of Object.entries(commands)) {
-        if (typeof rule === 'function' ? rule(segments) : rule.test(call.input.command)) counts[column]++;
+        if (typeof rule === 'function' ? rule(segments) : rule.test(call.input.command.replace(/\\\r?\n/g, ' '))) counts[column]++;
       }
     }
   }

@@ -61,7 +61,8 @@ Fleet-Task: 01M9BD3C4R8MSM7APD6ZWPYW6W
 ## 2.5 Global Constraints
 
 - 遠端分支永遠不刪（land-branch.js 既有的 remote-prune 不經本計畫的路徑呼叫）。
-- 本地分支只在以下全部成立時才刪；先逐項比對，最後用 `git branch -d <b>` 刪（Git 自己再驗一次已併入；Git 拒刪就保留，把 Git 的訊息寫進記錄）：
+- 未合併的本地分支只走 §2.7 第 3 點的「遠端封存並讀回相符」路徑才刪（PM 01M9BW6NPJ），其餘情況不刪。
+- 已合併的本地分支只在以下全部成立時才刪；先逐項比對，最後用 `git branch -d <b>` 刪（Git 自己再驗一次已併入；Git 拒刪就保留，把 Git 的訊息寫進記錄）：
   - 是本輪記錄擁有的分支；
   - 現在的 tip 等於記錄的 tip；
   - 分支沒有設 upstream，或 upstream 就是整合分支（`git branch -d` 會改用 upstream 驗證；upstream 指向別的 ref 時保留並記錄，避免祖先檢查和刪除之間被快轉到未整合的 commit 時誤刪）；

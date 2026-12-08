@@ -3,6 +3,13 @@
 Fleet-Task: 01M9BBWQRG9Z37N9MVQP7E7FQ5
 狀態：計畫（最小版，PM 01M9BGM9Z0 裁定 A：當用量統計 01M9BD3RJ1 的校對基準，走正常 M6 收據）
 
+## Scope
+
+```yaml
+scope:
+  - { id: seat-closeout-counts, repo: autopilot, paths: [scripts/seat-closeout-counts.js, scripts/seat-closeout-counts.test.js, scripts/sync-codex-plugin-skills.sh, platforms/codex/plugin/scripts/sync-codex-plugin-skills.sh, docs/scripts-inventory.md, docs/dev/scripts-index.md] }
+```
+
 ## 它數什麼
 
 `scripts/seat-closeout-counts.js --dir <本席 session 目錄> [--days 7] [--now ISO] [--seat <席名>] [--header]`，唯讀，輸出一行 TSV，只有計數。

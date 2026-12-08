@@ -73,9 +73,11 @@ test('missing and inaccessible directories return usage status', t => {
 
 test('session_mode_level needs --level on the same set command', t => {
   const dir = fixture(t, { 's.jsonl': [row([bash('node scripts/session-mode.js set --new-task && other --level l5'),
-    bash('node scripts/session-mode.js set --level=l4 --size XS')])] });
+    bash('node scripts/session-mode.js set --level=l4 --size XS'), bash('node "scripts/session-mode.js" set --level l5'),
+    bash('node scripts/other-session-mode.js set --level l5'), bash('git --git-dir repo.git merge topic')])] });
   const fields = run('--dir', dir, '--now', now, '--days', '1').stdout.trimEnd().split('\t');
-  assert.equal(fields[header.indexOf('session_mode_level')], '1');
+  assert.equal(fields[header.indexOf('session_mode_level')], '2');
+  assert.equal(fields[header.indexOf('git_merge')], '1');
 });
 
 test('non-ISO timestamps are skipped and a non-ISO --now is a usage error', t => {
@@ -85,4 +87,7 @@ test('non-ISO timestamps are skipped and a non-ISO --now is a usage error', t =>
   assert.equal(fields[header.indexOf('sessions')], '0');
   assert.equal(fields[header.indexOf('subagents')], '0');
   assert.equal(run('--dir', dir, '--now', 'Nov 8 2026 00:00:00 GMT').status, 2);
+  const off = fixture(t, { 'o.jsonl': [row([tool('Task', {})], '2026-11-08T01:00:00+0100')] });
+  const f2 = run('--dir', off, '--now', '2026-11-08T01:00:00+0100', '--days', '1').stdout.trimEnd().split('\t');
+  assert.equal(f2[header.indexOf('subagents')], '1');
 });

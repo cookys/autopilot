@@ -23,22 +23,26 @@ const commands = {
   finish_hygiene: /finish-hygiene-check/,
   reap_dispatch: /reap-dispatch-(branches|worktrees)/,
   engine_implement_review: /\bengine\s+implement-review\b/,
-  session_mode_level: segments => segments.some(seg => /session-mode\.js$/.test(seg[seg.indexOf('set') - 1] || '')
+  session_mode_level: segments => segments.some(seg => /(^|\/)session-mode\.js$/.test(seg[seg.indexOf('set') - 1] || '')
     && seg.indexOf('set') > 0 && seg.some(tok => tok === '--level' || tok.startsWith('--level='))),
 };
 
-const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
-const isoTime = value => (typeof value === 'string' && ISO.test(value) ? Date.parse(value) : NaN);
+const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/;
+const isoTime = value => (typeof value === 'string' && ISO.test(value)
+  ? Date.parse(value.replace(/([+-]\d{2})(\d{2})$/, '$1:$2')) : NaN);
 
 // One shell command split into simple-command segments of whitespace tokens (no quoting model; counts only).
-const segmentsOf = command => command.split(/[|;&\n]+/).map(seg => seg.trim().split(/\s+/).filter(Boolean));
+// Known limit: no quoting model, so a separator inside quotes splits a segment; quotes are stripped from tokens.
+const segmentsOf = command => command.split(/[|;&\n]+/)
+  .map(seg => seg.trim().split(/\s+/).map(tok => tok.replace(/^['"]+|['"]+$/g, '')).filter(Boolean));
+const GIT_ARG_OPTS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env']);
 
 // The git subcommand of one segment is merge: options before it (-C <dir>, -c <k=v>, --flags) are skipped.
 function gitSubcommandIsMerge(seg) {
   for (let i = 0; i < seg.length; i++) {
     if (!/(^|\/)git$/.test(seg[i])) continue;
     let j = i + 1;
-    while (j < seg.length && seg[j].startsWith('-')) j += (seg[j] === '-C' || seg[j] === '-c') ? 2 : 1;
+    while (j < seg.length && seg[j].startsWith('-')) j += GIT_ARG_OPTS.has(seg[j]) ? 2 : 1;
     if (seg[j] === 'merge') return true;
   }
   return false;

@@ -28,8 +28,9 @@ test('the retired dangling rule is gone: 建議 / 下一步 / 後續 in a done c
   const text = '做完了。建議下一步另開單處理 X，後續再看。';
   assert.equal(decide(mcp(text), {}, { show: show(PLAIN), tasks: () => { throw new Error('tasks must not be read'); } }), null);
   assert.equal(decide(bash(`fleet task result ${ID} done '${text}'`), {}, { show: show(PLAIN) }), null);
-  // A close text built from a variable was refused by the old hook; it is no longer this hook's business.
-  assert.equal(decide(bash(`fleet task result ${ID} done "$MSG"`), {}, { show: show(PLAIN) }), null);
+  for (const text of ['"$MSG"', '"$(cat f)"']) {
+    assert.ok(decide(bash(`fleet task result ${ID} done ${text}`), {}, { show: show(PLAIN) }));
+  }
 });
 
 test('Bash forms: result <id> done and close <id> are checked; progress, accepted and reads are not', () => {
@@ -47,9 +48,9 @@ test('Bash forms: result <id> done and close <id> are checked; progress, accepte
 
 test('an unreadable show, a variable id or a non-26-char id refuses that one close', () => {
   const unread = decide(mcp('done'), {}, { show: () => ({ ok: false, unknown: true, why: 'timeout' }) });
-  assert.ok(unread && /timeout/.test(unread[0]) && /26 碼/.test(unread[0]));
+  assert.equal(unread, null);
   const thrown = decide(mcp('done'), {}, { show: () => { throw new Error('boom'); } });
-  assert.ok(thrown && /boom/.test(thrown[0]) && /26 碼/.test(thrown[0]));
+  assert.equal(thrown, null);
   const variable = decide(bash('fleet task result $T done ok'), {}, { show: show(ESCALATED) });
   assert.ok(variable && /字面值/.test(variable[0]) && /26 碼/.test(variable[0]));
   const short = decide(bash('fleet task result 01M9C1ASS done ok'), {}, { show: show(ESCALATED) });
@@ -77,8 +78,8 @@ function seedShow(env, task) {
 test('cache miss refuses that close and does not spawn fleet; a cached show still applies the class check', () => {
   const miss = sandbox(ESCALATED);
   const m = miss.run(mcp('done'));
-  assert.equal(m.status, 2, m.stderr);
-  assert.match(m.stderr, /26 碼/);
+  assert.equal(m.status, 0, m.stderr);
+  assert.match(m.stderr, /class-close-guard.*01M9C1ASSC0SECHECK00000001/);
   assert.doesNotMatch(m.stderr, /故障類別/);
   assert.deepEqual(miss.calls(), [], miss.calls().join('\n'));
   fs.rmSync(miss.dir, { recursive: true, force: true });

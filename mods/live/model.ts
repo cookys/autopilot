@@ -19,7 +19,10 @@ import { PALETTE } from '../tux/palette.ts'
 import { cellWidth, displayWidth } from '../tux/width.ts'
 import { STATES, carry, isStale, stateOf, ansiSpans, urlSpans } from './ui.ts'
 import { ratioLevel, floorPercent, BAND_CONTRACT } from './band-contract.ts'
+import { cleanLookTarget } from './look-target.ts'
+import type { LookTarget } from './look-target.ts'
 export { BAND_CONTRACT }
+export type { LookTarget }
 const GS = GLYPHS.state
 const GT = GLYPHS.structure
 const GC = GLYPHS.chart
@@ -54,10 +57,6 @@ export type LiveGateRow = {
   verdict: string | null
   status: string | null
 }
-
-export type LookTarget =
-  | { kind: 'path'; path: string; start: number | null; end: number | null; tail?: boolean }
-  | { kind: 'diff'; args: string[] }
 
 // one open owner question or operator step/look item (autopilot.decision/2 entry, as the job model or durable store carries it): the full context the owner needs without scrolling back
 export type LiveDecision = {
@@ -1064,25 +1063,8 @@ function parseAttachments(v: unknown): string[] {
   return Array.isArray(v) ? v.filter((a): a is string => typeof a === 'string' && a.trim() !== '').map(a => a.trim()) : []
 }
 
-// Same character class as scripts/lib/card-notice.js CONTROL (TITLE_CONTROL in src/status/decision-input.js cleanLookTarget). A mod cannot require that file.
-const TITLE_CONTROL = /[\u0000-\u001f\u007f\u2028\u2029]/
-
-export function parseLookTarget(v: unknown): LookTarget | null {
-  if (!isObject(v)) return null
-  if (v.kind === 'path' && typeof v.path === 'string' && v.path.trim() !== '' && !TITLE_CONTROL.test(v.path)) {
-    return {
-      kind: 'path',
-      path: v.path.trim(),
-      start: Number.isInteger(v.start) && (v.start as number) >= 1 ? (v.start as number) : null,
-      end: Number.isInteger(v.end) && (v.end as number) >= 1 ? (v.end as number) : null,
-      ...(v.tail === true ? { tail: true } : {}),
-    }
-  }
-  if (v.kind === 'diff' && Array.isArray(v.args)) {
-    return { kind: 'diff', args: v.args.filter((a): a is string => typeof a === 'string' && !TITLE_CONTROL.test(a)) }
-  }
-  return null
-}
+// Canonical implementation generated from src/status/look-target.js into ./look-target.ts (node mods/live/gen-look-target.js).
+export const parseLookTarget: (v: unknown) => LookTarget | null = cleanLookTarget
 
 // Direct read of <git-common-dir>/autopilot/decisions/<scope>.json (the durable store scripts/open-decision.js writes), so cards and `給你看` items appear at once and survive
 // pane reload even before the watcher republishes model.json; closed entries shadow any older open copy in model.json.

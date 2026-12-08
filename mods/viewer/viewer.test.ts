@@ -6,7 +6,8 @@
 // "model never reads the text" cases turn red.
 import type { On } from 'claude-code'
 import { test, expect } from 'claude-code/testing'
-import { currentView, reopenWindow, show } from './show'
+import { currentView, reopenLook, reopenWindow, show } from './show'
+import { parseLookTarget } from '../live/model'
 import { makeVT } from './strings'
 import { displayWidth } from '../tux/width.ts'
 
@@ -321,6 +322,56 @@ test('a press-opened window that fails puts the previous window back (what a bar
   expect(closes).toBe(2)
   expect(await reopenWindow($)).toBe(true)
   expect(opens[opens.length - 1]).toBe('a.md')
+})
+
+test('reopenLook: a normalized path target from parseLookTarget opens the trimmed path and exact line range (and tail range)', async (_$, _on) => {
+  const sample = ['l1', 'l2', 'l3', 'l4', 'l5'].join('\n') + '\n'
+  const log = Array.from({ length: 50 }, (_, i) => 'log ' + (i + 1)).join('\n') + '\n'
+  const files: Record<string, string> = { [CWD + '/src/a.ts']: sample, [CWD + '/logs/out.log']: log }
+  const reads: string[] = []
+  const opens: string[] = []
+  const toasts: string[] = []
+  const $ = {
+    env: { get: async () => undefined },
+    fs: {
+      read: async (p: string) => { reads.push(p); if (files[p] === undefined) throw new Error('ENOENT'); return files[p] },
+      stat: async (p: string) => { if (files[p] === undefined) throw new Error('ENOENT'); return { kind: 'file', size: files[p].length, mtimeMs: 0, isLink: false } },
+    },
+    config: { list: async () => [] },
+    session: { cwd: async () => CWD },
+    ui: { invalidate: () => {}, toast: (t: string) => { toasts.push(t) }, open: async (a: { title: string }) => { opens.push(a.title); return { isPlaced: true } }, close: async () => {} },
+  } as never
+
+  const ranged = parseLookTarget({ kind: 'path', path: '  src/a.ts  ', start: 2, end: 4 })
+  expect(ranged).toEqual({ kind: 'path', path: 'src/a.ts', start: 2, end: 4 })
+  await reopenLook($, ranged!)
+  expect(toasts).toEqual([])
+  expect(opens[opens.length - 1]).toBe('src/a.ts')
+  expect(reads[reads.length - 1]).toBe(CWD + '/src/a.ts')
+  const cur = currentView()
+  expect(cur?.title).toBe('src/a.ts')
+  expect(cur?.shown.kind).toBe('file')
+  if (cur?.shown.kind === 'file') {
+    expect(cur.shown.view.path).toBe('src/a.ts')
+    expect(cur.shown.view.first).toBe(2)
+    expect(cur.shown.view.last).toBe(4)
+    expect(cur.shown.view.source).toBe('l2\nl3\nl4')
+  }
+
+  // Normalized tail target: invalid start/end collapse to null and tail: true shows the last TAIL_LINES lines.
+  const tailed = parseLookTarget({ kind: 'path', path: '  logs/out.log  ', start: 0, end: 1.5, tail: true })
+  expect(tailed).toEqual({ kind: 'path', path: 'logs/out.log', start: null, end: null, tail: true })
+  await reopenLook($, tailed!)
+  expect(toasts).toEqual([])
+  expect(opens[opens.length - 1]).toBe('logs/out.log')
+  expect(reads[reads.length - 1]).toBe(CWD + '/logs/out.log')
+  const curTail = currentView()
+  expect(curTail?.shown.kind).toBe('file')
+  if (curTail?.shown.kind === 'file') {
+    expect(curTail.shown.view.path).toBe('logs/out.log')
+    expect(curTail.shown.view.first).toBe(11)
+    expect(curTail.shown.view.last).toBe(50)
+  }
 })
 
 // ---- the scrolling window (design plan §12.10): the head, a scrolling content, a rule and a fixed action strip ----

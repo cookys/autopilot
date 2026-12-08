@@ -24,6 +24,8 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 node "$here/gen-locales.js" --check
 # the shared contract: band-contract-data.ts must match band-statusline-contract.json (a hooks module cannot import the JSON)
 node "$here/gen-band-contract.js" --check
+# the shared LookTarget cleaner: look-target.ts must match src/status/look-target.js (a hooks module cannot require src/)
+node "$here/gen-look-target.js" --check
 node --test "$here/gen-locales.test.js"
 node --test "$here/look-target.test.js"
 # the glyph tables, vocabulary and the all-mod design lints (L3, I5 (a), I20, L1b-L9 over every mods/* source): imports the real ui.ts, so the tables it lints are the ones the pane draws

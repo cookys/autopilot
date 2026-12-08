@@ -26,6 +26,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { scopeKeyOf, listScopeFiles, readScopeFile, isClosedEntry, cardState, pickCards, dueState, dueRank } = require('./scope-key');
+const { cleanLookTarget } = require('./look-target');
 
 const STALE_MS = 7 * 86400 * 1000;
 const FUTURE_SLACK_MS = 5 * 60 * 1000;
@@ -54,23 +55,6 @@ function sessionGone(e, liveBase) {
 function cleanAttachments(raw) {
   if (!Array.isArray(raw)) return [];
   return raw.filter((x) => typeof x === 'string' && x.trim() && !TITLE_CONTROL.test(x)).map((x) => x.trim());
-}
-
-function cleanLookTarget(raw) {
-  if (!raw || typeof raw !== 'object') return null;
-  if (raw.kind === 'path' && typeof raw.path === 'string' && raw.path.trim() && !TITLE_CONTROL.test(raw.path)) {
-    return {
-      kind: 'path',
-      path: raw.path.trim(),
-      start: Number.isInteger(raw.start) && raw.start >= 1 ? raw.start : null,
-      end: Number.isInteger(raw.end) && raw.end >= 1 ? raw.end : null,
-      ...(raw.tail === true ? { tail: true } : {}),
-    };
-  }
-  if (raw.kind === 'diff' && Array.isArray(raw.args)) {
-    return { kind: 'diff', args: raw.args.filter((x) => typeof x === 'string' && !TITLE_CONTROL.test(x)) };
-  }
-  return null;
 }
 
 function viewOf(e, nowMs, liveBase) {

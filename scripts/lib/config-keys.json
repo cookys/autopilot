@@ -8475,17 +8475,77 @@
       "summary": "Set to \"off\" (or 0, false, no) to stop open-decision.js from sending the card open/close notice to the program PM."
     },
     {
+      "name": "AUTOPILOT_USAGE_COURIER",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/usage-week-collect.js"
+      ]
+    },
+    {
+      "name": "AUTOPILOT_USAGE_HOST",
+      "kind": "env",
+      "audience": "user",
+      "group": "ui",
+      "default": null,
+      "readers": [
+        "scripts/usage-week-collect.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Host label written into the weekly usage bundle; defaults to the machine hostname."
+    },
+    {
+      "name": "AUTOPILOT_USAGE_PM_TO",
+      "kind": "env",
+      "audience": "user",
+      "group": "ui",
+      "default": null,
+      "readers": [
+        "scripts/usage-week-report.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Fleet address (namespace/courier/member) that receives the weekly usage report from usage-week-report.js build --send."
+    },
+    {
+      "name": "AUTOPILOT_USAGE_RETRY_SECONDS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": "1800",
+      "readers": [
+        "scripts/usage-week-export.sh"
+      ]
+    },
+    {
+      "name": "AUTOPILOT_USAGE_ROSTER",
+      "kind": "env",
+      "audience": "user",
+      "group": "ui",
+      "default": null,
+      "readers": [
+        "scripts/usage-week-report.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Comma- or space-separated host labels expected to send a weekly usage bundle; missing hosts are marked in the report."
+    },
+    {
       "name": "AUTOPILOT_USAGE_PUSH_TO",
       "kind": "env",
       "audience": "user",
       "group": "ui",
       "default": null,
       "readers": [
-        "scripts/dispatch-usage-push.sh"
+        "scripts/dispatch-usage-push.sh",
+        "scripts/usage-week-export.sh"
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
-      "summary": "Fleet address receiving the daily dispatch usage snapshot; unset or empty disables sending."
+      "summary": "Fleet address of the data seat: receives the daily dispatch usage snapshot and the weekly usage bundle; dispatch-usage-push skips when unset, usage-week-export refuses."
     },
     {
       "name": "AUTOPILOT_CARD_NOTIFY_TO",

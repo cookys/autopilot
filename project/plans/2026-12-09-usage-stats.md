@@ -94,7 +94,7 @@ v1 不改任何 hook，也不在 hook 熱路徑上開 hub 連線。
 
 ```yaml
 scope:
-  - { id: usage-week, repo: autopilot, paths: [scripts/usage-week-collect.js, scripts/usage-week-collect.test.js, scripts/usage-week-export.sh, hooks/tests/usage-week-export.test.sh, scripts/usage-week-report.js, scripts/usage-week-report.test.js, docs/guide/usage-week.md, docs/scripts-inventory.md, docs/dev/scripts-index.md, scripts/sync-codex-plugin-skills.sh, platforms/codex/plugin/scripts/sync-codex-plugin-skills.sh] }
+  - { id: usage-week, repo: autopilot, paths: [scripts/usage-week-collect.js, scripts/usage-week-collect.test.js, scripts/usage-week-export.sh, hooks/tests/usage-week-export.test.sh, scripts/usage-week-report.js, scripts/usage-week-report.test.js, docs/guide/usage-week.md, docs/scripts-inventory.md, docs/dev/scripts-index.md, scripts/sync-codex-plugin-skills.sh, platforms/codex/plugin/scripts/sync-codex-plugin-skills.sh, scripts/lib/config-keys.json, platforms/codex/plugin/scripts/lib/config-keys.json, docs/guide/settings-reference.md] }
 ```
 
 ## 8. 已知限制

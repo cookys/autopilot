@@ -32,7 +32,9 @@ const isoTime = value => (typeof value === 'string' && ISO.test(value)
   ? Date.parse(value.replace(/([+-]\d{2})(\d{2})$/, '$1:$2')) : NaN);
 
 // One shell command split into simple-command segments of whitespace tokens (no quoting model; counts only).
-// Known limit: no quoting model, so a separator inside quotes splits a segment; quotes are stripped from tokens.
+// Known limits (PM ruling 01M9BDB6KV, review capped): no quoting model, so a separator inside quotes splits a
+// segment; quotes are stripped from tokens; a variable or array expansion among git's options (git "${a[@]}" merge)
+// stops the subcommand scan, so that merge is not counted.
 const segmentsOf = command => command.replace(/\\\r?\n/g, ' ').split(/[|;&\n]+|\$\(|`|\(/)
   .map(seg => seg.trim().split(/\s+/).map(tok => tok.replace(/^['"]+|['"]+$/g, '')).filter(Boolean));
 const GIT_ARG_OPTS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env']);

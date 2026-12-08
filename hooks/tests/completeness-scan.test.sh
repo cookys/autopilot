@@ -112,6 +112,21 @@ assert_eq "$(count "$out")" "0" "quoted bare mktemp template is not a marker"
 printf "const d = fs.mkdtempSync('tmp.%s'); //%s fix later\n" "$X3" "$X3" > mtj.js
 out="$(bash "$SCAN" --files mtj.js 2>/dev/null)"
 assert_eq "$(count "$out")" "1" "line comment after a mkdtemp call keeps its marker"
+# (3c) g2: comments, quoted ;, several calls, any predecessor, multi-line calls
+printf '# mktemp %s fix later\n' "$X3" > c1.sh
+printf "a=\$(mktemp '/tmp/a;b%s')\n" "$X3" > c2.sh
+printf 'mktemp /tmp/a%s; mktemp /tmp/b%s\n' "$X3" "$X3" > c3.sh
+printf 'mktemp "${prefix}%s"\n' "$X3" > c4.sh
+printf "const d = fs.mkdtempSync(\n  'tmp.%s');\nconst e = 1; // %s fix later\n" "$X3" "$X3" > c5.js
+for f in c2.sh c3.sh c4.sh; do
+  out="$(bash "$SCAN" --files "$f" 2>/dev/null)"
+  assert_eq "$(count "$out")" "0" "template in $f is not a marker"
+done
+out="$(bash "$SCAN" --files c1.sh 2>/dev/null)"
+assert_eq "$(count "$out")" "1" "mktemp mentioned inside a comment does not hide its marker"
+out="$(bash "$SCAN" --files c5.js 2>/dev/null)"
+assert_eq "$(count "$out")" "1" "multi-line mkdtemp operand is not a marker; the later comment marker is"
+assert_contains "$out" '"line":3' "the remaining finding keeps its original line number"
 printf '# %s fix later\n' "$X3" > cm.sh
 out="$(bash "$SCAN" --files cm.sh 2>/dev/null)"
 assert_eq "$(count "$out")" "1" "plain comment marker is still a marker"

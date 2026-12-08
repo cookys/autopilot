@@ -112,23 +112,44 @@ is_scannable() {
 # Three to five X in a row is a marker; six or more is a mktemp template, not a marker.
 # Built from pieces so this definition line never matches its own scan.
 PAT_MARKER='(TO''DO|FIX''ME|HA''CK|TE''MP)\b|(^|[^X])X{3,5}\b'
-# 01M9AP11S8: on a temp-file call, an X run inside the call's arguments (glued to a separator,
-# name character, quote, paren or space) is its template. The arguments end at the first ;
-# or a comment opener (space-hash, //), so a comment after the call keeps its markers.
-PAT_TEMPLATE_CALL='mk(s|d)?temp'
-strip_template_args() {
-  awk '{
-    line = $0
-    if (!match(line, /mk(s|d)?temp/)) { print line; next }
-    pre = substr(line, 1, RSTART + RLENGTH - 1); rest = substr(line, RSTART + RLENGTH)
-    end = length(rest) + 1
-    if (match(rest, /;|[ \t]#|\/\//) && RSTART < end) end = RSTART
-    seg = substr(rest, 1, end - 1); post = substr(rest, end)
-    tmpl = "[-._/A-Za-z0-9\047\"( ]" "XX" "X+"   # built in pieces so this line is not a marker itself
-    while (match(seg, tmpl)) seg = substr(seg, 1, RSTART) substr(seg, RSTART + RLENGTH)
-    print pre seg post
-  }'
+# 01M9AP11S8: a temp-file template (an X run inside the operands of a mktemp / mkdtemp / mkstemp
+# call) is not a marker. strip_templates prints the file with those runs removed, one output line
+# per input line: it tracks quotes, stops at a comment (an unquoted # after a blank, or //), ends a
+# call at an unquoted ; | & or its closing paren, handles several calls per line, and carries a call
+# whose parens are still open onto the next line. Markers are matched on this output; the finding
+# keeps the original line number and text.
+strip_templates() {
+  awk '
+  {
+    line = $0; out = ""; n = length(line); i = 1; q = ""
+    if (!(incall && depth > 0)) { incall = 0; depth = 0 }
+    while (i <= n) {
+      c = substr(line, i, 1)
+      if (q == "") {
+        if (c == "#" && (i == 1 || substr(line, i - 1, 1) ~ /[ \t]/)) { out = out substr(line, i); break }
+        if (c == "/" && substr(line, i + 1, 1) == "/") { out = out substr(line, i); break }
+        if (c == "\047" || c == "\"" || c == "`") { q = c; out = out c; i++; continue }
+        if ((c == ";" || c == "|" || c == "&") && depth == 0) incall = 0
+        if (c == "(" && incall) depth++
+        if (c == ")" && incall) { if (depth > 0) depth--; if (depth == 0) incall = 0 }
+        rest = substr(line, i)
+        if (rest ~ /^mk(s|d)?temp/ && (i == 1 || substr(line, i - 1, 1) !~ /[A-Za-z0-9_]/)) {
+          match(rest, /^mk(s|d)?temp[A-Za-z]*/); incall = 1; depth = 0
+          out = out substr(line, i, RLENGTH); i += RLENGTH; continue
+        }
+      } else if (c == "\\") { out = out substr(line, i, 2); i += 2; continue }
+      else if (c == q) q = ""
+      if (incall && c == "X") {
+        match(substr(line, i), /^X+/)
+        if (RLENGTH < 3) out = out substr(line, i, RLENGTH)
+        i += RLENGTH; continue
+      }
+      out = out c; i++
+    }
+    print out
+  }' "$1"
 }
+
 PAT_EMPTY_IMPL='^[[:space:]]*return[[:space:]]+(\{\}|0)[[:space:]]*;[[:space:]]*$'
 PAT_DISABLED_TEST='(\bDISABLED_[A-Za-z0-9_]+|GTEST_SKIP\(\)|^[[:space:]]*//[[:space:]]*TEST[[:space:]]*\()'
 PAT_PLACEHOLDER_ASSERT='EXPECT_TRUE\([[:space:]]*true[[:space:]]*\)|assert\([[:space:]]*True[[:space:]]*\)'
@@ -181,13 +202,9 @@ emit_finding() {
 scan_file() {
   local file="$1"
   # marker
-  grep -nE "$PAT_MARKER" -- "$file" 2>/dev/null | while IFS=: read -r ln rest; do
-    # A temp-file template (mktemp/mkdtemp/mkstemp, X run right after a separator or
-    # name character, as in a dash or dot followed by the X run) is not a marker; anything left on the line still is.
-    if printf '%s' "$rest" | grep -qE "$PAT_TEMPLATE_CALL" \
-      && ! printf '%s\n' "$rest" | strip_template_args | grep -qE "$PAT_MARKER"; then
-      continue
-    fi
+  # Matched on the template-stripped copy; the finding carries the original line.
+  strip_templates "$file" 2>/dev/null | grep -nE "$PAT_MARKER" 2>/dev/null | while IFS=: read -r ln _; do
+    rest="$(sed -n "${ln}p" -- "$file")"
     emit_finding "$file" "$ln" "marker" "${rest#"${rest%%[![:space:]]*}"}"
   done
   # empty_impl

@@ -132,7 +132,8 @@ function main() {
   }
 
   const scripts = collect();
-  const entries = new Set(text.match(/[\w./-]+/g));
+  // `+` and `@` are legal in file names: keep them inside a token so `worker+gpu.js` never yields `gpu.js`.
+  const entries = new Set(text.match(/[\w.+@/-]+/g));
   const counts = new Map();
   for (const rel of scripts) {
     const base = path.basename(rel);
@@ -142,8 +143,8 @@ function main() {
   const missingFromInventory = [];
   for (const rel of scripts) {
     const base = path.basename(rel);
-    const local = path.relative('scripts', rel);
-    const listed = entries.has(rel) || (local !== base && entries.has(local))
+    const local = path.relative('scripts', rel).split(path.sep).join('/'); // index entries use '/'
+    const listed = entries.has(rel.split(path.sep).join('/')) || (local !== base && entries.has(local))
       || (counts.get(base) === 1 && entries.has(base));
     if (!listed) missing.push(rel);
     if (inventoryText !== null && !inventoryText.includes(base)) missingFromInventory.push(rel);

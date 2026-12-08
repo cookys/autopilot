@@ -190,4 +190,14 @@ OUT="$(node "$SCRIPT" --json)"; EXIT=$?
 assert_eq "1" "$EXIT" "colliding names cannot cover removed index entry"
 assert_contains "$OUT" '"missing":["scripts/tree.js"]' "only removed path is missing"
 
+# A `+` in a file name stays inside the token: `worker+gpu.js` must not cover an unlisted `gpu.js`.
+rm -f "$SBX/scripts/tree.js" "$SBX/scripts/dispatch-tree.js" "$SBX/scripts/lib/tree.js"
+write_fixture
+touch "$SBX/scripts/worker+gpu.js" "$SBX/scripts/gpu.js"
+printf '%s\n' worker+gpu.js gpu.js >> "$SBX/$INV_REL"
+printf '%s\n' '`worker+gpu.js`' > "$SBX/docs/dev/scripts-index.md"
+OUT="$(node "$SCRIPT" --json)"; EXIT=$?
+assert_eq "1" "$EXIT" "worker+gpu.js entry does not cover gpu.js"
+assert_contains "$OUT" '"missing":["scripts/gpu.js"]' "only gpu.js is missing"
+
 finalize_test

@@ -20,7 +20,7 @@ If you replace an LLM-judgment step with a script, **wire it in**:
 1. The reference doc (`skills/quality-pipeline/references/*.md` or equivalent): what it does and when to call it.
 2. The relevant `SKILL.md`: a row in its "Available Scripts" table (if it has one) or an inline reference.
 3. [`docs/scripts-inventory.md`](../docs/scripts-inventory.md): one row (what it does, when to call it, pointer to its contract).
-4. [`docs/dev/scripts-index.md`](../docs/dev/scripts-index.md): add the basename to its group. `check-claude-md-inventory.js` enforces that every shipped script is named in this file or the index.
+4. [`docs/dev/scripts-index.md`](../docs/dev/scripts-index.md): add the basename to its group, or the path from `scripts/` (e.g. `lib/tree.js`, `scripts/tree.js`) when another script shares that basename. `check-claude-md-inventory.js` enforces that every shipped script is named in this file or the index.
 
 Without all four the script is dead code. Discovery is not the whole job: a script wired in but switched off is dead code that looks alive.
 

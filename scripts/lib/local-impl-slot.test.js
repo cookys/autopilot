@@ -123,12 +123,18 @@ test('decision reserves the GLM backend and preserves fallback provenance', asyn
   } finally { srv.close(); }
 });
 
+const NO_ENDPOINTS_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'lis-noep-'));
+process.on('exit', () => { try { fs.rmSync(NO_ENDPOINTS_DIR, { recursive: true, force: true }); } catch { /* best effort */ } });
+
 function readyEnv(extra = {}) {
   const env = {
     ...process.env,
     AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: 'http://127.0.0.1:9/v1',
     AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN: 'fake-test-token',
     AUTOPILOT_CONFIG_FILE: path.join(os.tmpdir(), 'local-impl-slot-missing-config.json'),
+    // never read the real ~/.autopilot/endpoints.env (resolve-endpoint.sh and endpointFileMeta both load it):
+    // an absent child of a fresh per-run directory, removed when the process exits
+    AUTOPILOT_ENDPOINTS_ENV: path.join(NO_ENDPOINTS_DIR, 'absent-endpoints.env'),
   };
   delete env.AUTOPILOT_LOCAL_SLOTS_CMD;
   delete env.AUTOPILOT_LOCAL_SLOTS_URL;
@@ -524,6 +530,32 @@ test('--probe-only exits 1 when no local endpoint is healthy', async (t) => {
   const code = await new Promise(resolve => child.on('close', resolve));
   assert.equal(code, 1);
   assert.equal(JSON.parse(out).choose, false);
+});
+
+test('_MODEL and _TRANSPORT that live only in the endpoints env file reach the health probe (fix/endpoints-model-key)', async (t) => {
+  // RED before the fix: the caller env lacked both keys, so the probe expected id "glm"
+  // (model_missing) and a loopback URL was never health-eligible (endpoint_not_ready).
+  const served = 'GLM-5.3-Flash-NVFP4';
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    requests.push([req.method, req.url]);
+    res.writeHead(200).end(JSON.stringify({ data: [{ id: served }] }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lis-epfile-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'endpoints.env');
+  fs.writeFileSync(file, 'AUTOPILOT_ENDPOINT_GLM_LOCAL_URL=http://127.0.0.1:' + server.address().port + '/v1\n'
+    + 'AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private\n'
+    + 'AUTOPILOT_ENDPOINT_GLM_LOCAL_MODEL=' + served + '\n', { mode: 0o600 });
+  const env = readyEnv({ AUTOPILOT_ENDPOINTS_ENV: file });
+  for (const k of Object.keys(env)) if (/^AUTOPILOT_ENDPOINT_GLM_LOCAL_/.test(k)) delete env[k];
+  const got = await decide({ env });
+  assert.equal(got.choose, true, JSON.stringify(got));
+  assert.equal(got.endpoint, 'glm_local');
+  assert.equal(got.model, served);
+  assert.deepEqual(requests, [['GET', '/v1/models']]);
 });
 
 async function healthFixture(t, name, body) {

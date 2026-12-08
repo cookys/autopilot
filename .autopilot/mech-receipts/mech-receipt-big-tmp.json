@@ -1,0 +1,69 @@
+{
+  "plan": "autopilot:project/plans/2026-12-09-big-tmp.md@d35bae78457171d91c8432f82ec1e503a01a42eb#big-tmp",
+  "plan_base_sha": "d35bae78457171d91c8432f82ec1e503a01a42eb",
+  "trio_artifact": "trio-big-tmp.json",
+  "pm_ruling": "01M9BDG4CKP3KHXQ7FG7BG87X6",
+  "note": "review phase bigtmpfinal (full range from 4f0a327b8b) converged SHIP-AS-IS at g3; branch then merged origin/develop (b0ceacdd1a) only to resolve the scripts/CLAUDE.md conflict with slim; acceptance test scripts/big-tmp.test.js blob df9a7dba11c46fe65b1620af9814cf3e02ec3a3c",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.2-astra",
+    "verdict": "implements",
+    "mechanism_id": "big-tmp",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "69a8861edfa632a87749fc8f23194f24db043fdc",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.2-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "head_sha": "69a8861edfa632a87749fc8f23194f24db043fdc",
+      "findings": "none open",
+      "findings_list": [],
+      "source": "review-bigtmpfinal receipt (g1 4 findings: 2 fixed+resolved, 2 downgraded impact_bounded; g2 1 downgraded impact_bounded (root-only false red); g3 2 downgraded impact_bounded (receipt pin regenerated before merge, gate fail-closed; generator format unchanged); raw findings verbatim in ledger g1-g3/findings.json)"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/affected-suites.js",
+      "mode": "100755",
+      "before": "3e7ccd4cde002e94c32a8696e31c2d6a80c3091b",
+      "after": "6ab23ce5bad7dd2f3398cc9d89abe4bc2d38824b"
+    },
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "062951e92b81ff3322070a5cb911756d715f3199",
+      "after": "f2a36646a60c2d04ffce3ee110f95582b74773c8"
+    },
+    {
+      "path": "scripts/lib/big-tmp.js",
+      "mode": "100644",
+      "before": null,
+      "after": "b0e8f68169df1d32e00bb4f796007f11a90dde46"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "7d0525cb8fe2acbb3f5177ca52fe94fa5a856c1d",
+      "after": "0c4398b0997971838c7e64419558bc9a523a7fbd"
+    },
+    {
+      "path": "scripts/lib/tmp-residue-registry.json",
+      "mode": "100644",
+      "before": "531d93ac1bf6657879df11ce79bb82cffa9f5939",
+      "after": "a7a52657f2aac6f55f42e7860c7a262118acc355"
+    },
+    {
+      "path": "scripts/post-merge-suite.sh",
+      "mode": "100755",
+      "before": "52f2f78306192074433cfba3ce5038ce015a96eb",
+      "after": "3b9053bb87bf6159c80c1f0fafdd0de09b9a8091"
+    },
+    {
+      "path": "scripts/tmp-residue-allowlist.json",
+      "mode": "100644",
+      "before": "c80e982e5f805fb683db42746d327058a27f74de",
+      "after": "262eeabf6a6fc0b561309ad5983897ac3b843722"
+    }
+  ]
+}

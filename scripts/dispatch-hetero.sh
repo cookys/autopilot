@@ -181,6 +181,14 @@
 #       [--qoder-bin qoderclicn]               # alternate/pinned Qoder CLI CN (test seam)
 #       [--qoder-config-dir <dir>]             # passed as --config-dir only when set
 #       [--cursor-fast]                        # retained legacy option; refused by the broker
+#       [--agy-edit-only]                      # agy only: forbid shell and git in the worker turn
+#                                              #   (edit files only; the wrapper commits). Default
+#                                              #   off since 2026-12-09: agy runs a short
+#                                              #   foreground test and its own local git commit
+#                                              #   reliably (4/4, PM 01M9BER2FK). Use it when the
+#                                              #   task would start a long-running or background
+#                                              #   command (a full suite, a server, a watcher).
+#                                              #   Also AUTOPILOT_AGY_EDIT_ONLY=1.
 #       [--no-campaign]                        # ordinary backlog work outside any campaign.
 #                                              #   Under Mission enforce this admits the dispatch
 #                                              #   and records campaign_scope=none_declared plus
@@ -778,6 +786,7 @@ AGY_ENVELOPE=""       # private native JSON stdout; never exposed as agent_log
 CCSHIM_ENVELOPE=""    # private claude -p --output-format json stdout; result text is what reaches LOG
 SANDBOX="off"          # --sandbox off|bwrap (cc-shim, or the one cloud fallback re-exec)
 SANDBOX_SUPPLIED=0
+AGY_EDIT_ONLY_MODE="${AUTOPILOT_AGY_EDIT_ONLY:-0}"  # --agy-edit-only (agy only)
 SANDBOX_TMP=""         # bwrap: this dispatch's own writable scratch dir (made by the cc-shim arm, removed after the worker)
 # BL-0435: set on the cloud-seat re-exec after a failed endpoint pre-probe. Empty on the first attempt.
 FELL_BACK_JSON="${AUTOPILOT_HETERO_FELL_BACK_JSON:-}"
@@ -983,6 +992,7 @@ cleanup() {
   [ -n "${AGY_STDERR:-}" ] && rm -f "$AGY_STDERR"
   [ -n "${AGY_PARSED:-}" ] && rm -f "$AGY_PARSED"
   [ -n "${CCSHIM_ENVELOPE:-}" ] && rm -f "$CCSHIM_ENVELOPE"
+  [ -n "${GROK_BOUNDARY_LOG:-}" ] && rm -f -- "$GROK_BOUNDARY_LOG"
   [ -n "${SCRATCH_DIR:-}" ] && rm -rf -- "$SCRATCH_DIR"
   declare -F _reap_ccshim_env_dir >/dev/null 2>&1 && _reap_ccshim_env_dir
   reap_cnative_config_dir || true
@@ -1088,12 +1098,15 @@ usage() { awk 'NR>1 { if ($0 !~ /^#/) exit; print }' "$0" | sed 's/^# \{0,1\}//'
 # shellcheck source=lib/local-sandbox-endpoint.sh
 . "$SELF_DIR/lib/local-sandbox-endpoint.sh"
 
-# agy_edit_only_directive <worktree> — the harness directive prepended to every agy task
-# prompt. A FUNCTION, not an inline string, because the argv-ceiling guard has to measure the
-# exact bytes that will be exec'd and it runs before the worktree exists; a second copy of
+# agy_edit_only_directive <worktree> [edit-only 0|1] — the harness directive prepended to every
+# agy task prompt. A FUNCTION, not an inline string, because the argv-ceiling guard has to measure
+# the exact bytes that will be exec'd and it runs before the worktree exists; a second copy of
 # this text would let the guard measure something the dispatch does not actually send.
+# The absolute-worktree anchor is always sent. The no-shell / no-git paragraph is sent only in
+# edit-only mode (--agy-edit-only): measured 2026-12-09, agy ran a short foreground test and its
+# own local git commit in 4 of 4 runs without it (PM 01M9BER2FK).
 agy_edit_only_directive() {
-  local WT="$1"
+  local WT="$1" EDIT_ONLY="${2:-0}"
   printf '%s' "=== HARNESS DIRECTIVE (overrides any conflicting instruction in the task) ===
 Your ABSOLUTE working directory is: $WT
 Every file path in the task below resolves UNDER this directory. Convert every relative
@@ -1102,7 +1115,9 @@ path to absolute by prefixing it with '$WT/', and read/write ONLY absolute paths
 directory, NEVER use ~/.gemini, NEVER initialise a new git repo — edit the existing files
 in place at '$WT'. (agy -p does not honor the process cwd, so this absolute anchor is the
 only thing that points your edits at the real worktree instead of an invented scratch dir.)
-
+"
+  if [ "$EDIT_ONLY" = "1" ]; then
+    printf '%s' "
 You run in ONE non-interactive turn and you CANNOT wait for any background task. Therefore
 do NOT use run_command / the shell AT ALL — no search, grep, find, ls, cat, install, build,
 test, lint, or git. ANY shell command is moved to the background and your turn ends before
@@ -1110,7 +1125,17 @@ your edits are saved (that is the #1 cause of lost work here). Use ONLY your fil
 tools, on the exact paths named in the task. Make all file edits, then stop. The harness
 commits your edits and a separate review verifies them — ignore any instruction below to
 run build/test or to commit.
-===
+"
+  else
+    printf '%s' "
+You run in ONE non-interactive turn. You MAY use the shell in the foreground for short
+commands (search, a focused test, local git status/add/commit) inside '$WT'. Do NOT start
+long-running or background commands (a full test suite, a server, a watcher): your turn can
+end before they finish. You cannot reach any git remote (no fetch, pull or push); the refs
+you need are already present. If you leave edits uncommitted, the harness commits them.
+"
+  fi
+  printf '%s' "===
 
 "
 }
@@ -3313,6 +3338,7 @@ while [ $# -gt 0 ]; do
     --exam) EXAM=1; shift ;;
     --scaffold-tier) SCAFFOLD_TIER_ARG="${2:-}"; shift 2 ;;
     --no-campaign) NO_CAMPAIGN=1; shift ;;
+    --agy-edit-only) AGY_EDIT_ONLY_MODE=1; shift ;;
     --campaign-contract) CAMPAIGN_CONTRACT_FILE="${2:-}"; shift 2 ;;
     --campaign-contract-sha256) CAMPAIGN_CONTRACT_SHA256="${2:-}"; shift 2 ;;
     --campaign-seal) CAMPAIGN_SEAL_FILE="${2:-}"; shift 2 ;;
@@ -6927,7 +6953,10 @@ grok_boundary_arm() {
   [ "${IS_GROK:-0}" -eq 1 ] || return 0
   [ "$GROK_BOUNDARY_SCOPE" = ownproc ] || return 0
   command -v strace >/dev/null 2>&1 || return 0
-  GROK_BOUNDARY_LOG="$(mktemp -t dispatch-hetero-grok-boundary-XXXXXX)" || { GROK_BOUNDARY_LOG=""; return 0; }
+  # strace -f of a whole worker round can run to gigabytes: big-scratch disk, removed by cleanup() on exit.
+  local _gb_root; _gb_root="$(node "$SELF_DIR/lib/big-tmp.js" 2>/dev/null)" || _gb_root=""
+  [ -n "$_gb_root" ] && [ -d "$_gb_root" ] || _gb_root="${TMPDIR:-/tmp}"
+  GROK_BOUNDARY_LOG="$(mktemp "$_gb_root/dispatch-hetero-grok-boundary-XXXXXX")" || { GROK_BOUNDARY_LOG=""; return 0; }
   # -s 4096: the default 32-byte string cap truncates checkout paths, and a truncated
   # write is then invisible. chdir/fchdir/clone/vfork/fork feed the per-pid cwd.
   # link and openat2 are mutation routes (linkat, symlinkat, renameat2, truncate already are).
@@ -7606,18 +7635,20 @@ NODE
     run_worker bash -c 'cd "$1" && exec node "$2" --pi-bin "$3" --provider "$4" --model "$5" --cwd "$1" --prompt-file "$6"' _ "$WT" "$SELF_DIR/lib/pi-rpc-run.js" "$PI_BIN" "${PI_RPC_PROVIDER:-minimax}" "$MODEL" "$PROMPT_FILE"
   fi
 else
-  printf '%s\n' "dispatch-hetero: NOTE — agy/Gemini directory-targeting is now RELIABLE: the directive below PREPENDS an absolute-worktree anchor (agy -p ignores process cwd, so a relative-path prompt made it invent a scratch project = the old no_op; the anchor points its edits at the real worktree — verified single- and multi-file). agy stays EDIT-ONLY for a DIFFERENT reason: run_command foreground-caps at ~10s then AUTO-BACKGROUNDS longer commands and waits (empirically a 75s command DID complete and return stdout, bounded by --print-timeout — the old 'hard 10s cap / cannot run build/test' framing is REFUTED, agy 1.0.14 2026-07-02); what stays unreliable is chaining run-long-command THEN git-commit in ONE -p turn (the turn can yield after the backgrounded task). So agy edits, the wrapper commits, the reviewer verifies. For tasks where the agent itself must run build/test AND self-commit mid-flight, prefer --model gpt-5.5 (codex). See memory: agy-writes-install-dir (RESOLVED)." >&2
+  printf '%s\n' "dispatch-hetero: NOTE — agy gets an absolute-worktree anchor (agy -p ignores process cwd). Since 2026-12-09 agy may run short foreground shell commands and its own local git commit (measured 4/4, PM 01M9BER2FK); pass --agy-edit-only (or AUTOPILOT_AGY_EDIT_ONLY=1) for tasks that would start a long-running or background command — then agy edits only and the wrapper commits. Edit-only now: ${AGY_EDIT_ONLY_MODE}." >&2
   # agy (Gemini) in -p print mode CANNOT reliably run a long command THEN commit in
   # one turn: run_command foreground-caps at ~10s and AUTO-BACKGROUNDS longer commands
   # (it DOES complete them and return stdout, bounded by --print-timeout — the '10s
   # wall / cannot run build/test' claim is REFUTED, agy 1.0.14 2026-07-02); but the
   # single print turn can yield ("you'll be notified, stop calling tools") after the
   # backgrounded task, before a follow-up commit runs → silent no_op/hallucination.
-  # So we run agy EDIT-ONLY and the wrapper commits its edits below; verify by
-  # artifact. (gotcha: agy-headless-dispatch-unreliable.)
+  # That risk applies to LONG commands. Measured 2026-12-09 (PM 01M9BER2FK): with the ban removed,
+  # agy ran a short foreground test and its own local commit in 4 of 4 runs. So the ban is now
+  # opt-in (--agy-edit-only); by default agy may use short foreground shell and local git, and the
+  # wrapper still commits anything left uncommitted. (gotcha: agy-headless-dispatch-unreliable.)
   # $(...) strips trailing newlines, so the directive's terminating blank line is re-appended
   # here: it is what separates the directive from the task prompt in the bytes agy receives.
-  AGY_EDIT_ONLY="$(agy_edit_only_directive "$WT")"$'\n\n'
+  AGY_EDIT_ONLY="$(agy_edit_only_directive "$WT" "$AGY_EDIT_ONLY_MODE")"$'\n\n'
   AGY_PARSED="$(mktemp -t dispatch-hetero-agy-parsed-XXXXXX)"
   AGY_USAGE_JSON="null"
   # --new-project is the MECHANISM behind the directive above. Measured 2026-09-13 (308-8f's

@@ -67,9 +67,9 @@ test('no fast disk for this account: falls back to os.tmpdir()', () => {
   assert.equal(bigTmpRoot({ AUTOPILOT_BIG_TMP_FAST_BASE: ABSENT }), os.tmpdir());
 });
 
-test('runCleanup hands the child only PATH and the log path', () => {
+test('runCleanup hands the child only PATH, the accounts dir and the log path', () => {
   const src = fs.readFileSync(__filename, 'utf8');
-  assert.match(src, /env: \{ PATH: process\.env\.PATH, BIG_TMP_TEST_LOG: logFile \} \}\);/);
+  assert.match(src, /env: \{ PATH: process\.env\.PATH, AUTOPILOT_ACCOUNTS_DIR: process\.env\.AUTOPILOT_ACCOUNTS_DIR \|\| path\.join\(SCRATCH, "accounts"\), BIG_TMP_TEST_LOG: logFile \} \}\);/);
 });
 
 test('an owned 0600 directory (writable, not searchable) is refused', () => {
@@ -114,7 +114,7 @@ function runCleanup(src, logFile) {
   const m = src.match(/^cleanup\(\) \{\n[\s\S]*?\n\}\n/m);
   assert.ok(m, 'cleanup() not found in dispatch-hetero.sh');
   const script = `${m[0]}\nrelease_local_lease() { :; }\nreap_cnative_config_dir() { :; }\nreap_sandbox_config_dir() { :; }\nLOCAL_LEASE_GRANTED=0\nGROK_BOUNDARY_LOG="$BIG_TMP_TEST_LOG"\ncleanup\n`;
-  return spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { PATH: process.env.PATH, BIG_TMP_TEST_LOG: logFile } }); // nothing else: cleanup() rm -rf's caller paths
+  return spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { PATH: process.env.PATH, AUTOPILOT_ACCOUNTS_DIR: process.env.AUTOPILOT_ACCOUNTS_DIR || path.join(SCRATCH, "accounts"), BIG_TMP_TEST_LOG: logFile } }); // nothing else: cleanup() rm -rf's caller paths
 }
 
 test('dispatch-hetero cleanup() removes the grok strace log; negative control without the line keeps it', () => {

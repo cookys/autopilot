@@ -571,3 +571,16 @@ test('slot-selection-discarded', async t => {
   assert.equal(result.local_lease.mode, 'health');
   assert.equal(glm.requests.length, 0);
 });
+
+test('no ready endpoint keeps endpoint_not_ready without probing', async () => {
+  const env = readyEnv();
+  for (const name of ['GLM', 'QWEN']) {
+    env['AUTOPILOT_ENDPOINT_' + name + '_LOCAL_URL'] = '';
+    env['AUTOPILOT_ENDPOINT_' + name + '_LOCAL_TRANSPORT'] = 'plaintext-private';
+  }
+  const got = await decide({ env });
+  assert.equal(got.choose, false);
+  assert.equal(got.reason, 'no_free_slot');
+  assert.equal(got.detail, 'endpoint_not_ready');
+  assert.equal(got.local_slots, null);
+});

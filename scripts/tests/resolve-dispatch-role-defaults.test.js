@@ -66,7 +66,9 @@ test('hands uses healthy local model and falls back to haiku', async (t) => {
   t.after(() => server.close());
   const exec = require('node:util').promisify(require('node:child_process').execFile);
   const env = { ...process.env, AUTOPILOT_POOL_MECH_ROUTE: '0', AUTOPILOT_LOCAL_FIRST: '1',
-    MODEL_ROUTING_CONFIG_OVERRIDE: '/dev/null', AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: 'http://127.0.0.1:9',
+    MODEL_ROUTING_CONFIG_OVERRIDE: '/dev/null',
+    // Load routing never fires (strict >, max 100): the haiku asserts must not depend on host quota.
+    AUTOPILOT_CLAUDE_LOAD_THRESHOLD: '100', AUTOPILOT_CLAUDE_LOAD_THRESHOLD_7D: '100', AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: 'http://127.0.0.1:9',
     AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN: '', AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN: '',
     AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT: 'plaintext-private', AUTOPILOT_ENDPOINT_GLM_LOCAL_MODEL: 'glm-fixture',
     AUTOPILOT_ENDPOINT_GLM_LOCAL_URL: 'http://127.0.0.1:'+server.address().port };
@@ -93,7 +95,9 @@ async function probedHands(t, extraEnv, args = []) {
   t.after(() => server.close());
   const exec = require('node:util').promisify(require('node:child_process').execFile);
   return exec('bash', [RESOLVE, '--role', 'hands', ...args], { cwd: ROOT, env: {
-    ...process.env, MODEL_ROUTING_CONFIG_OVERRIDE: '/dev/null', AUTOPILOT_LOCAL_FIRST: '1',
+    ...process.env, MODEL_ROUTING_CONFIG_OVERRIDE: '/dev/null',
+    // Load routing never fires (strict >, max 100): the haiku asserts must not depend on host quota.
+    AUTOPILOT_CLAUDE_LOAD_THRESHOLD: '100', AUTOPILOT_CLAUDE_LOAD_THRESHOLD_7D: '100', AUTOPILOT_LOCAL_FIRST: '1',
     AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN: '', AUTOPILOT_ENDPOINT_GLM_LOCAL_MODEL: model,
     AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT: 'plaintext-private',
     AUTOPILOT_ENDPOINT_GLM_LOCAL_URL: 'http://127.0.0.1:' + server.address().port,

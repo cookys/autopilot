@@ -432,7 +432,12 @@ async function chooseEndpoint(env, endpoints, knownEndpoints = {}, leaseConfig) 
         heartbeats: 0, released: false, detail: null } };
     failures.push(`${family}=${result.error}`);
   }
-  return leaseFailure || { choose: false, reason: 'no_free_slot', detail: 'health_probe_failed:' + failures.join(';') };
+  if (leaseFailure) return leaseFailure;
+  // No endpoint ready means no probe ran: keep the endpoint_not_ready contract.
+  if (failures.every((f) => f.endsWith('=endpoint_not_ready'))) {
+    return { choose: false, reason: 'no_free_slot', detail: 'endpoint_not_ready', local_slots: null };
+  }
+  return { choose: false, reason: 'no_free_slot', detail: 'health_probe_failed:' + failures.join(';') };
 }
 
 async function slotsFromHttp(urlStr, env = process.env) {

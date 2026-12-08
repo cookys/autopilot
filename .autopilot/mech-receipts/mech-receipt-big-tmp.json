@@ -3,22 +3,22 @@
   "plan_base_sha": "d35bae78457171d91c8432f82ec1e503a01a42eb",
   "trio_artifact": "trio-big-tmp.json",
   "pm_ruling": "01M9BDG4CKP3KHXQ7FG7BG87X6",
-  "note": "review phase bigtmpfinal (full range from 4f0a327b8b) converged SHIP-AS-IS at g2 after the bigtmp g1-g5 loop; acceptance test scripts/big-tmp.test.js blob 8bceb911b2b0ea43c6e9a7da0fc9abb87976c9b0",
+  "note": "review phase bigtmpfinal (full range from 4f0a327b8b) converged SHIP-AS-IS at g3; acceptance test scripts/big-tmp.test.js blob df9a7dba11c46fe65b1620af9814cf3e02ec3a3c",
   "impl_review": {
     "reviewer": "codex/gpt-6.2-astra",
     "verdict": "implements",
     "mechanism_id": "big-tmp",
     "source_verdict": "SHIP-AS-IS",
-    "source_head_sha": "29c92bf2628c42e656f3dbc0b0ce2786d5f5e9c9",
+    "source_head_sha": "69a8861edfa632a87749fc8f23194f24db043fdc",
     "review_verbatim": {
       "runner": "codex",
       "model": "gpt-6.2-astra",
       "status": "reviewed",
       "verdict": "SHIP-AS-IS",
-      "head_sha": "29c92bf2628c42e656f3dbc0b0ce2786d5f5e9c9",
+      "head_sha": "69a8861edfa632a87749fc8f23194f24db043fdc",
       "findings": "none open",
       "findings_list": [],
-      "source": "review-bigtmpfinal receipt (g1 4 findings: 2 fixed+resolved, 2 downgraded impact_bounded; g2 1 downgraded)"
+      "source": "review-bigtmpfinal receipt (g1 4 findings: 2 fixed+resolved, 2 downgraded impact_bounded; g2 1 downgraded impact_bounded (root-only false red); g3 2 downgraded impact_bounded (receipt pin regenerated before merge, gate fail-closed; generator format unchanged); raw findings verbatim in ledger g1-g3/findings.json)"
     },
     "policy_version": 2
   },

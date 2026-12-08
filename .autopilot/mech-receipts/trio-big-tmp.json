@@ -1,4 +1,4 @@
 {
   "plan_sha256": "e234dbdd9f0b2f6489ccae1693bfb774acfceb3e33a8ac5f195f27dc1909f93b",
-  "note": "Plan base d35bae78457171d91c8432f82ec1e503a01a42eb (A == B, no later plan edit); no trio plan review. review phase bigtmpfinal (full range from 4f0a327b8b) converged SHIP-AS-IS at g2 after the bigtmp g1-g5 loop; acceptance test scripts/big-tmp.test.js blob 8bceb911b2b0ea43c6e9a7da0fc9abb87976c9b0"
+  "note": "Plan base d35bae78457171d91c8432f82ec1e503a01a42eb (A == B, no later plan edit); no trio plan review. review phase bigtmpfinal (full range from 4f0a327b8b) converged SHIP-AS-IS at g3; acceptance test scripts/big-tmp.test.js blob df9a7dba11c46fe65b1620af9814cf3e02ec3a3c"
 }

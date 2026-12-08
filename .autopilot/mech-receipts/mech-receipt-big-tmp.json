@@ -1,6 +1,6 @@
 {
-  "plan": "autopilot:project/plans/2026-12-09-big-tmp.md@09af636f087674e3c70e039ebc79f7fbfb13b28d#big-tmp",
-  "plan_base_sha": "09af636f087674e3c70e039ebc79f7fbfb13b28d",
+  "plan": "autopilot:project/plans/2026-12-09-big-tmp.md@d35bae78457171d91c8432f82ec1e503a01a42eb#big-tmp",
+  "plan_base_sha": "d35bae78457171d91c8432f82ec1e503a01a42eb",
   "trio_artifact": "trio-big-tmp.json",
   "pm_ruling": "01M9BB5TF9W2NN5WTHYAEDX8QY",
   "note": "g2 cap; recheck 5/8 fixed; 3 Majors accepted as known limits by PM ruling A",

@@ -112,9 +112,23 @@ is_scannable() {
 # Three to five X in a row is a marker; six or more is a mktemp template, not a marker.
 # Built from pieces so this definition line never matches its own scan.
 PAT_MARKER='(TO''DO|FIX''ME|HA''CK|TE''MP)\b|(^|[^X])X{3,5}\b'
-# 01M9AP11S8: on a temp-file call, an X run glued to a separator or name character is its template.
+# 01M9AP11S8: on a temp-file call, an X run inside the call's arguments (glued to a separator,
+# name character, quote, paren or space) is its template. The arguments end at the first ;
+# or a comment opener (space-hash, //), so a comment after the call keeps its markers.
 PAT_TEMPLATE_CALL='mk(s|d)?temp'
-PAT_TEMPLATE_X='([-._/A-Za-z0-9])X{3,}'
+strip_template_args() {
+  awk '{
+    line = $0
+    if (!match(line, /mk(s|d)?temp/)) { print line; next }
+    pre = substr(line, 1, RSTART + RLENGTH - 1); rest = substr(line, RSTART + RLENGTH)
+    end = length(rest) + 1
+    if (match(rest, /;|[ \t]#|\/\//) && RSTART < end) end = RSTART
+    seg = substr(rest, 1, end - 1); post = substr(rest, end)
+    tmpl = "[-._/A-Za-z0-9\047\"( ]" "XX" "X+"   # built in pieces so this line is not a marker itself
+    while (match(seg, tmpl)) seg = substr(seg, 1, RSTART) substr(seg, RSTART + RLENGTH)
+    print pre seg post
+  }'
+}
 PAT_EMPTY_IMPL='^[[:space:]]*return[[:space:]]+(\{\}|0)[[:space:]]*;[[:space:]]*$'
 PAT_DISABLED_TEST='(\bDISABLED_[A-Za-z0-9_]+|GTEST_SKIP\(\)|^[[:space:]]*//[[:space:]]*TEST[[:space:]]*\()'
 PAT_PLACEHOLDER_ASSERT='EXPECT_TRUE\([[:space:]]*true[[:space:]]*\)|assert\([[:space:]]*True[[:space:]]*\)'
@@ -171,7 +185,7 @@ scan_file() {
     # A temp-file template (mktemp/mkdtemp/mkstemp, X run right after a separator or
     # name character, as in a dash or dot followed by the X run) is not a marker; anything left on the line still is.
     if printf '%s' "$rest" | grep -qE "$PAT_TEMPLATE_CALL" \
-      && ! printf '%s' "$rest" | sed -E "s/$PAT_TEMPLATE_X//g" | grep -qE "$PAT_MARKER"; then
+      && ! printf '%s\n' "$rest" | strip_template_args | grep -qE "$PAT_MARKER"; then
       continue
     fi
     emit_finding "$file" "$ln" "marker" "${rest#"${rest%%[![:space:]]*}"}"

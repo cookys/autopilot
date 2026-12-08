@@ -106,6 +106,12 @@ done
 printf 'run=$(mktemp -d "/tmp/mm-%s") # %s fix later\n' "$X4" "$X3" > mtc.sh
 out="$(bash "$SCAN" --files mtc.sh 2>/dev/null)"
 assert_eq "$(count "$out")" "1" "comment marker on a mktemp line is still a marker"
+printf "f=\$(mktemp '%s')\n" "$X3" > mtq.sh
+out="$(bash "$SCAN" --files mtq.sh 2>/dev/null)"
+assert_eq "$(count "$out")" "0" "quoted bare mktemp template is not a marker"
+printf "const d = fs.mkdtempSync('tmp.%s'); //%s fix later\n" "$X3" "$X3" > mtj.js
+out="$(bash "$SCAN" --files mtj.js 2>/dev/null)"
+assert_eq "$(count "$out")" "1" "line comment after a mkdtemp call keeps its marker"
 printf '# %s fix later\n' "$X3" > cm.sh
 out="$(bash "$SCAN" --files cm.sh 2>/dev/null)"
 assert_eq "$(count "$out")" "1" "plain comment marker is still a marker"

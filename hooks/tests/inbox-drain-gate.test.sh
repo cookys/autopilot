@@ -147,6 +147,12 @@ retry_out="$(run_gate "$SID" true)"
 unset INBOX_EMPTY
 assert_eq "$(wc -l < "$INBOX_CALL_LOG" | tr -d ' ')" '2' "retry Stop (stop_hook_active) skips the cache and reads inbox-cli again"
 assert_eq "" "$retry_out" "retry Stop after the drain is not blocked by the cached item"
+# A later ordinary Stop inside the TTL reads the cache; the live read must have replaced the stale list.
+export INBOX_EMPTY=1
+third_out="$(run_gate "$SID" false)"
+unset INBOX_EMPTY
+assert_eq "" "$third_out" "ordinary Stop after a live retry uses the refreshed cache, not the drained item"
+assert_eq "$(wc -l < "$INBOX_CALL_LOG" | tr -d ' ')" '2' "ordinary Stop after the live retry is served from the cache"
 
 other_out="$(FLEET_PLUGIN_STATE_DIR="$TEST_TMP/other-message" run_gate "$SID")"
 assert_contains "$other_out" 'other-message' "inbox cache isolates different fleet state directories"

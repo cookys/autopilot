@@ -112,6 +112,9 @@ is_scannable() {
 # Three to five X in a row is a marker; six or more is a mktemp template, not a marker.
 # Built from pieces so this definition line never matches its own scan.
 PAT_MARKER='(TO''DO|FIX''ME|HA''CK|TE''MP)\b|(^|[^X])X{3,5}\b'
+# 01M9AP11S8: on a temp-file call, an X run glued to a separator or name character is its template.
+PAT_TEMPLATE_CALL='mk(s|d)?temp'
+PAT_TEMPLATE_X='([-._/A-Za-z0-9])X{3,}'
 PAT_EMPTY_IMPL='^[[:space:]]*return[[:space:]]+(\{\}|0)[[:space:]]*;[[:space:]]*$'
 PAT_DISABLED_TEST='(\bDISABLED_[A-Za-z0-9_]+|GTEST_SKIP\(\)|^[[:space:]]*//[[:space:]]*TEST[[:space:]]*\()'
 PAT_PLACEHOLDER_ASSERT='EXPECT_TRUE\([[:space:]]*true[[:space:]]*\)|assert\([[:space:]]*True[[:space:]]*\)'
@@ -165,6 +168,12 @@ scan_file() {
   local file="$1"
   # marker
   grep -nE "$PAT_MARKER" -- "$file" 2>/dev/null | while IFS=: read -r ln rest; do
+    # A temp-file template (mktemp/mkdtemp/mkstemp, X run right after a separator or
+    # name character, as in a dash or dot followed by the X run) is not a marker; anything left on the line still is.
+    if printf '%s' "$rest" | grep -qE "$PAT_TEMPLATE_CALL" \
+      && ! printf '%s' "$rest" | sed -E "s/$PAT_TEMPLATE_X//g" | grep -qE "$PAT_MARKER"; then
+      continue
+    fi
     emit_finding "$file" "$ln" "marker" "${rest#"${rest%%[![:space:]]*}"}"
   done
   # empty_impl

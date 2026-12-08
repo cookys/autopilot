@@ -95,6 +95,21 @@ done
 out="$(bash "$SCAN" --files x6.sh 2>/dev/null)"
 assert_eq "$(count "$out")" "0" "6 X is a template, not a marker"
 
+# (3b) 01M9AP11S8: a mktemp/mkdtemp template with 3-5 X is not a marker; a comment marker on such a line still is
+printf 'run=$(mktemp -d "/tmp/mm-$s-%s")\n' "$X4" > mt4.sh
+printf "const d = fs.mkdtempSync(path.join(os.tmpdir(), 'cs.%s'));\n" "$X5" > mt5.js
+printf 'f=$(mktemp /tmp/a%s)\n' "$X3" > mt3.sh
+for f in mt4.sh mt5.js mt3.sh; do
+  out="$(bash "$SCAN" --files "$f" 2>/dev/null)"
+  assert_eq "$(count "$out")" "0" "short mktemp template in $f is not a marker"
+done
+printf 'run=$(mktemp -d "/tmp/mm-%s") # %s fix later\n' "$X4" "$X3" > mtc.sh
+out="$(bash "$SCAN" --files mtc.sh 2>/dev/null)"
+assert_eq "$(count "$out")" "1" "comment marker on a mktemp line is still a marker"
+printf '# %s fix later\n' "$X3" > cm.sh
+out="$(bash "$SCAN" --files cm.sh 2>/dev/null)"
+assert_eq "$(count "$out")" "1" "plain comment marker is still a marker"
+
 # (4) BL-0159(1): a --files list with no existing regular file is a usage error, not a pass
 bash "$SCAN" --files nope1.sh nope2.sh >/dev/null 2>&1; rc=$?
 assert_eq "$rc" "2" "all --files pieces missing exits 2"

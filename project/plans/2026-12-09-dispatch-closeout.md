@@ -6,6 +6,7 @@ Fleet-Task: 01M9BD3C4R8MSM7APD6ZWPYW6W
 - PM 01M9BD3C4R（本單）
 - PM 01M9BD51D9（單席與機隊分層）
 - PM 01M9BDXCT4（派前能力檢查）
+- PM 01M9BHCC0W、01M9BHESRG（收尾預設刪已併入的本地分支、文件與行為一致、派前檢查清單）
 - 事實依據 FINISH-HISTORY-REPORT.md（25c61bb3f7）
 
 ## 0. Context / thesis
@@ -66,7 +67,12 @@ Fleet-Task: 01M9BD3C4R8MSM7APD6ZWPYW6W
   - 一律不用 `-D`，也不用 `worktree remove --force`。
 - 永不刪：develop、main、master、`release/*`、目前的 HEAD 分支、`origin/HEAD` 指向的分支、`--integration-ref` 本身。
 - dirty worktree、還沒到期的 retention lease、`--reuse-worktree`、detach 移交出去的 worktree：一律保留，寫進記錄並註明原因。
-- 本計畫在派工範圍內刪「已併入」的分支，這是 PM 01M9BD3C4R 的指示，不讀 `residue.delete_branches`（那是 sweep 的開關，維持原樣）；文件裡寫明。
+- **預設就刪**（PM 01M9BHCC0W 第 1 點、01M9BHESRG）：派工收尾時，本地分支的 tip 已是整合分支的祖先，就刪，不需要 opt-in。遠端分支和主幹類分支（上一條的名單）一律不刪。這是 PM 在本單把 2fbaf1afc2（11-11）改成 opt-in 的預設改回來；本計畫不讀 `residue.delete_branches`（那是 sweep 的開關，維持原樣），文件裡寫明。
+- **說到做到**（PM 01M9BHCC0W 第 2 點）：
+  - finish-flow 印出的指令和文件，要跟實際行為一致：寫「會刪」的就真的刪。
+  - 保留下來的項目逐條列出原因（dirty、lease、未併入、tip 被移動、有 live pid、受保護名），exit code 非零或在輸出明確印 `kept=<N>`。不准有保留項目卻安靜回 0。
+  - `skills/finish-flow/SKILL.md:63` 的 close-session 指令和 `repo-residue-sweep.js close-session` 的預設一起改，兩邊各加一個測試斷言對方的說法。
+- **單人使用路徑的預設**：放到「單席與機隊分層」一節一起裁定；裁定前，單人使用路徑的行為不變。
 - 收尾和閘門自己出錯時（逾時、node 崩潰、讀不到 ledger），一律放行並留一行 log。只有「確定是 M、而且確定沒有有效收據」才擋。這兩種情況用不同的 exit code 區分。
 - hook 不連 hub：新的檢查不呼叫 `new-mechanism-gate.js` 的 fleetRun/notifyPatrol，也不呼叫 `fleet task show`。用錄製 fleet 呼叫的 stub 測試，期望次數為 0。
 - 從 git hook 呼叫時，先清掉 `GIT_DIR`、`GIT_WORK_TREE`、`GIT_INDEX_FILE`、`GIT_COMMON_DIR`（比照 new-mechanism-gate.js:55）。
@@ -94,6 +100,8 @@ Fleet-Task: 01M9BD3C4R8MSM7APD6ZWPYW6W
 | `scripts/lib/runner-capabilities.json`（新）加 `runner-binary.js` 匯出 | 能力分 worker 端（shell、git、network）和 harness 端（wrapper-commit、tip-verify、prefetch）。每列附出處。`--needs` 只能增加需求，不能降低已知需求。 |
 | `hooks/lib/brief-header-template.js` | brief 已有 Size:；加一行固定文字「refs 已由派工端備好，不要 git fetch」。 |
 | `scripts/install-hooks.sh` | 加上 commit-msg 的 bridge。 |
+| `scripts/repo-residue-sweep.js`、`skills/finish-flow/SKILL.md` | close-session 預設刪已併入的本地分支；保留項目逐條列原因，印 `kept=<N>` 並在 N>0 時回非零（§2.5「說到做到」）。 |
+| `scripts/dispatch-precheck.js`（新，派前檢查清單） | 見 §5.5。在 dispatch-hetero 建 worktree 前跑，零 LLM、不連 hub。 |
 | `scripts/lib/fleet-task-ref.js` 呼叫點（dispatch-hetero.sh:4152） | pm-check 只在機隊模式下強制。機隊模式的判定只看本機：有 `FLEET_SEAT` 環境變數或 courier socket，不連 hub。新設定鍵登錄到 `scripts/lib/config-keys.json` 和 `docs/guide/settings-reference.md`。機隊專屬程式沿用 `scripts/lib/fleet-*.js`，不另開 `scripts/fleet/`。 |
 
 managed paths（`scripts/lib/managed-paths.json`）涵蓋 scripts 和 .githooks，所以合併時需要 M6 收據和 `Plan:` trailer。
@@ -108,9 +116,11 @@ managed paths（`scripts/lib/managed-paths.json`）涵蓋 scripts 和 .githooks�
 | P2 | S | - | timeout 120 node --test scripts/lib/runner-capabilities.test.js | no | 能力表、選定 runner 後的派前拒派、--prefetch-ref |
 | P3 | M | P1 | timeout 300 bash hooks/tests/merge-receipt-gate.test.sh | no | commit-msg、land-branch、pre-push 三處收據檢查 |
 | P4 | S | P1,P3 | timeout 120 bash hooks/tests/fleet-mode-local.test.sh | no | 單席與機隊判定只看本機；hook 的 fleet 呼叫數為 0 |
+| P5 | S | - | timeout 300 bash hooks/tests/residue-sweep-closeout-default.test.sh | no | close-session 預設刪已併入本地分支、保留項目列原因與 kept 計數、finish-flow 文件一致 |
+| P6 | S | - | timeout 120 node --test scripts/dispatch-precheck.test.js | no | 派前檢查清單（§5.5 四條） |
 <!-- /phases -->
 
-P0、P1、P2 同一批上線（PM 01M9BDXCT4）。P3 和 P4 等前一批上線後再開。
+P0、P1、P2、P5、P6 同一批上線（PM 01M9BDXCT4、01M9BHCC0W）。P3 和 P4 等前一批上線後再開。
 
 ## 5. Test / validation
 
@@ -139,6 +149,17 @@ P0、P1、P2 同一批上線（PM 01M9BDXCT4）。P3 和 P4 等前一批上線�
   - fast-forward 推送 → pre-push 擋。
 - **P4**：裝好的 hook 加上錄製用的 fleet stub，涵蓋 Fix-of 路徑，以及有 courier 的單席環境；期望 fleet 呼叫數為 0。單席沒有 Fleet-Task 時，dispatch-hetero 照常派出。
 - KR1 到 KR4 都用真的派工、真的合併、真的主機讀回來驗，由本席執行。
+
+## 5.5 派前檢查清單（PM 01M9BHCC0W 第 4 點）
+
+今天（12-09）實際碰到的派工摩擦，每條一行處置。檢查都在建 worktree 前做，失敗就印出處置指令，不讓派工跑到一半才死。
+
+| 摩擦 | 處置 |
+|---|---|
+| mission enforce 模式下沒帶 campaign 就拒跑（`precondition_failed`） | 拒跑訊息直接印出兩條路：帶 `--campaign <id>`，或一般 backlog 工作加 `--no-campaign`；PM 01M9BBWQRG 結論頁已記這是最常見的摩擦 |
+| 邊界檢查把同一個 repo 的任何 ref 變動都算成「主 checkout 被改」，派工期間在別的 worktree 合併或推送，這一輪就作廢（今天兩輪 boundary_rejected） | 邊界檢查只看派工來源 checkout 自己的 HEAD 和 index，以及派工分支本身；其他 worktree 的 ref 變動只記 log 不作廢。改之前，派前檢查先警告「同 repo 有其他 worktree 正在動 ref 時本輪會作廢」 |
+| pre-merge-commit 看不到 `git merge -F` 的訊息，帶了 `Plan:` trailer 還是被擋 | 收據檢查改在 commit-msg 讀最終訊息（§3 已列）；在那之前，文件寫明替代做法：`merge --no-commit` 再 `commit -F` |
+| M6 的 no_plan 要到推送才擋（seat-closeout-counts 審了四輪才發現） | 派前檢查：改動路徑落在 managed paths 的新機制、又找不到含它的 scope 計畫檔，就在派工時（以及第一次派審查時）提醒作者缺計畫檔；只提醒不擋 |
 
 ## 6. Risks + inversion
 
@@ -182,7 +203,7 @@ P0、P1、P2 同一批上線（PM 01M9BDXCT4）。P3 和 P4 等前一批上線�
 | 限制 | 理由 | 加入日期（commit） | 現在還有效嗎 |
 |---|---|---|---|
 | worker 的 git 禁遠端協定（`protocol.*.allow=never`，`build_hands_git_env`） | worker 不得自行 fetch/push，避免動到遠端與共用分支 | 2026-09-13（1fc75543d7） | 有效，保留（01M9BER2FK (a)）。實測：astra `git ls-remote` rc128「transport 'ssh' not allowed」 |
-| agy 只改檔指令（`agy_edit_only_directive`，禁 shell 與 git） | agy 早期版本長指令轉背景後回合先結束，改檔沒存 | 2026-09-02（fa9b4a64d9） | 待 (b) 五連測定案；實測：有此指令時 neon 0 次 shell |
+| agy 只改檔指令（`agy_edit_only_directive`，禁 shell 與 git） | agy 早期版本長指令轉背景後回合先結束，改檔沒存 | 2026-09-02（fa9b4a64d9） | 已改：預設允許前景 shell 與本地 git，只改檔改成 `--agy-edit-only` 才加（PM 01M9BFCFM3，develop 852fdd8dee） |
 | codex 用受管 Codex home + bwrap 沙盒 | 不讓 worker 讀到真實設定與憑證 | 2026-11-09（86cd7ea8e0） | 有效 |
 | worker git 不讀全域設定（`GIT_CONFIG_GLOBAL=/dev/null`） | 隔離操作員的全域 git 設定與 hook | 2026-11-27（ecc7f5f21a） | 有效 |
 | Strix 量測窗等待（`strix-bench-window`） | 量測期間不讓派工搶資源 | 2026-12-03（8316b38e82） | 範圍過寬，01M9BB6PEJ 改成只對用 Strix 的派工生效 |
@@ -193,9 +214,15 @@ P0、P1、P2 同一批上線（PM 01M9BDXCT4）。P3 和 P4 等前一批上線�
 |---|---|---|---|---|
 | codex（astra） | 有（echo rc0） | 有（status rc0） | 無，wrapper 擋（見附錄 A 第 1 列） | probe/cap-astra c16dbd852b |
 | agy（neon），帶只改檔指令 | 0 次（指令禁止） | 0 次（指令禁止） | 同上 | probe/cap-neon 65efa2461c |
-| agy（neon），拿掉指令 | 待 (b) | 待 (b) | 同上 | probe/agy-shell-1..5 |
+| agy（neon），拿掉指令 | 有，4/4（跑 node 測試） | 有，4/4（自己 commit） | 同上 | probe/agy-shell-1..5；之後三條真實重套與 bl-0452 修正也由 neon 自跑測試並 commit |
 
 `runner-capabilities.json` 只填這張表的實測值，不抄其他席的回報。
+
+## 附錄 C：分支刪除預設的來源
+
+- 2fbaf1afc2（2026-11-11）把 ordinary reap、automatic reap 和 close-session 刪分支改成 opt-in。
+- 源頭是 PM 一則訊息（前綴 01M74DH2FF），內文與理由查不到（PM 01M9BHESRG 已查任務庫、封存、pm repo 歷史與 go 紀錄）。
+- PM 在本單把預設改回：派工收尾預設刪已併入的本地分支（§2.5）。
 
 ## Review log
 

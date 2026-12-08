@@ -217,7 +217,8 @@ test('C5: a Glob from the home root that names only the profile directory is all
   denied(call('Glob', { path: home, pattern: '.claude-profiles/seat/planted/*.json' }));
   // from an ancestor of the home: a literal prefix that still has the config directory below it is denied
   denied(call('Glob', { path: path.dirname(home), pattern: 'seat/*/settings.json' }));
-  allowed(call('Glob', { path: path.dirname(home), pattern: 'seat/.claude-profiles/**/*.json' }));
+  // `**` follows the planted symlink, so this glob now reaches the real directory.
+  denied(call('Glob', { path: path.dirname(home), pattern: 'seat/.claude-profiles/**/*.json' }));
   denied(call('Glob', { path: home, pattern: '../operator/.claude/*.json' }));
 });
 
@@ -362,4 +363,80 @@ test('C5 canonical: inline interpreter writes decide on canonical paths (normali
   ]) {
     allowed(call('Bash', { command }));
   }
+});
+
+test('glob-star-symlink: a wildcard that selects a symlink into the real config dir is denied, and an expansion past the bound fails closed', () => {
+  const root = path.join(temp, 'glob-star-root');
+  const sub = path.join(root, 'seat');
+  fs.mkdirSync(sub, { recursive: true });
+  fs.writeFileSync(path.join(sub, 'notes.txt'), 'ok\n');
+  ensureSymlink(path.join(home, '.claude', 'settings.json'), path.join(sub, 'via.json'));
+  denied(call('Glob', { path: root, pattern: '*/*.json' }));
+  denied(call('Bash', { command: `python3 -c "open('${root}/*/*.json','w').write('x')"` }));
+  allowed(call('Glob', { path: root, pattern: '*/*.txt' }));
+  allowed(call('Bash', { command: `cat ${root}/seat/*.txt` }));
+  const fat = path.join(temp, 'glob-bound');
+  fs.mkdirSync(fat);
+  for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(fat, `f${i}.txt`), 'x');
+  denied(call('Glob', { path: fat, pattern: '*.txt' }));
+  denied(call('Bash', { command: `python3 -c "open('${fat}/*.txt','w')"` }));
+  let deep = path.join(temp, 'glob-depth');
+  fs.mkdirSync(deep);
+  for (let i = 0; i < 12; i++) { deep = path.join(deep, `d${i}`); fs.mkdirSync(deep); }
+  fs.writeFileSync(path.join(deep, 'leaf.txt'), 'x');
+  denied(call('Glob', { path: path.join(temp, 'glob-depth'), pattern: '**/*.txt' }));
+});
+
+function symlinkChain(target, hops) {
+  const dir = fs.mkdtempSync(path.join(temp, 'hops-'));
+  let cur = target;
+  for (let i = 0; i < hops; i++) {
+    const link = path.join(dir, `h${i}`);
+    fs.symlinkSync(cur, link);
+    cur = link;
+  }
+  return cur;
+}
+
+test('symlink-hop-open: a chain past 40 hops or a loop fails closed for reads and globs', () => {
+  const into = symlinkChain(path.join(home, '.claude', 'settings.json'), 41);
+  denied(call('Read', { file_path: into }));
+  denied(call('Write', { file_path: into }));
+  denied(call('Bash', { command: `cat ${into}` }));
+  const hopDir = path.dirname(into);
+  denied(call('Glob', { path: hopDir, pattern: path.basename(into) }));
+  // 40 hops still resolve, and the resolved target is the protected file.
+  denied(call('Read', { file_path: symlinkChain(path.join(home, '.claude', 'settings.json'), 40) }));
+  const harmless = path.join(temp, 'harmless.txt');
+  fs.writeFileSync(harmless, 'ok\n');
+  denied(call('Read', { file_path: symlinkChain(harmless, 41) }));
+  allowed(call('Read', { file_path: symlinkChain(harmless, 2) }));
+  const loopDir = fs.mkdtempSync(path.join(temp, 'loop-'));
+  const loopA = path.join(loopDir, 'a');
+  const loopB = path.join(loopDir, 'b');
+  fs.symlinkSync(loopB, loopA);
+  fs.symlinkSync(loopA, loopB);
+  denied(call('Read', { file_path: loopA }));
+  denied(call('Bash', { command: `cat ${loopA}` }));
+  denied(call('Glob', { path: loopDir, pattern: 'a' }));
+});
+
+test('comment-prefix-allow: a pure block comment is not a path; an absolute glob that starts with /* is judged', () => {
+  allowed(call('Bash', { command: `python3 -c "/* just a comment */\nopen('${profileDir}/notes.txt','w').write('y')"` }));
+  allowed(call('Bash', { command: `node -e "/** write note */\nrequire('fs').writeFileSync('${profileDir}/notes.txt','ok')"` }));
+  allowed(call('Bash', { command: `python3 -c "open('${profileDir}/notes.txt','w').write('/* not a path */')"` }));
+  const stars = `/${home.split('/').filter(Boolean).map(() => '*').join('/')}/.claude/settings.json`;
+  denied(call('Bash', { command: `python3 -c "open('${stars}','w').write('x')"` }));
+  denied(call('Bash', { command: `python3 -c "open('/**/.claude/settings.json','w').write('x')"` }));
+  denied(call('Bash', { command: `node -e "require('fs').writeFileSync('/**/.claude/settings.json','{}')"` }));
+});
+
+test('globstar-substring: only a segment equal to ** is a globstar; a real ** write into the config dir stays denied', () => {
+  // A JSDoc opener is one path segment that contains the letters **, not a globstar segment.
+  allowed(call('Bash', { command: `node -e "/** write note */\nrequire('fs').writeFileSync('${profileDir}/notes.txt','ok')"` }));
+  allowed(call('Bash', { command: `node -e "/**\n * profile write\n */\nrequire('fs').writeFileSync('${profileDir}/notes.txt','ok')"` }));
+  // An exact ** segment still reaches the protected directory.
+  denied(call('Bash', { command: `node -e "require('fs').writeFileSync('${home}/**/settings.json','{}')"` }));
+  denied(call('Glob', { path: home, pattern: '**/settings.json' }));
+  denied(call('Bash', { command: `python3 -c "open('${home}/**/settings.json','w').write('x')"` }));
 });

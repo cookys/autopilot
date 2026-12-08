@@ -202,18 +202,29 @@ function resolvePrefix(prefix, env, deps) {
   return { refuse: `單號前綴「${prefix}」查不到任何單（未啟動 hub 查詢）；請改寫完整 26 碼單號再試` };
 }
 
+// A full 26-char id is already canonical. Anything shorter is a prefix of a task id and must
+// become that full id before equality and show checks, or stay unresolved and be refused.
+function applyResolvedId(raw, assign, problems, env, deps) {
+  const s = String(raw);
+  if (ID26.test(s)) return;
+  const r = resolvePrefix(s, env, deps);
+  if (r.refuse) {
+    if (r.unknown) audit('prefix-unknown', 'block', true, env);
+    problems.push(r.refuse);
+  } else if (r.id) {
+    assign(r.id);
+  }
+}
+
 function checkCall(c, problems, env, deps = {}) {
   if (c.why) problems.push(WHY[c.why]);
   if (c.verb !== '?') {
     if (c.idDyn) problems.push(`單號是變數或命令替換，無法靜態確認，現為「${c.id || '（空）'}」`);
-    else if (!ID26.test(c.id)) {
-      const r = resolvePrefix(c.id, env, deps);
-      if (r.refuse) {
-        if (r.unknown) audit('prefix-unknown', 'block', true, env);
-        problems.push(r.refuse);
-      } else if (r.id) {
-        c.id = r.id; // the checks below read the full id
-      }
+    else applyResolvedId(c.id, (id) => { c.id = id; }, problems, env, deps);
+    // The successor is a task id too. Leave an empty one alone. A unique prefix of the
+    // cancelled task must compare equal to the full id in checkDisposition.
+    if (c.verb === 'cancel' && c.successor !== undefined && c.successor !== null && String(c.successor) !== '') {
+      applyResolvedId(c.successor, (id) => { c.successor = id; }, problems, env, deps);
     }
   }
   if (c.verb === 'cancel') checkDisposition(c, problems);
@@ -652,7 +663,7 @@ function decide(input, env, deps = {}) {
     // reopen:true puts the task back to running: not a terminal call, so no done_when / follow-up check.
     const reopen = verb === 'accept' && ti.reopen === true;
     if (!problems.length && !sendBack && !reopen && ID26.test(call.id)) {
-      showCheckProblems({ verb, id: call.id, note: call.note, successor: ti.successor }, env, deps, problems);
+      showCheckProblems({ verb, id: call.id, note: call.note, successor: call.successor }, env, deps, problems);
     }
     if (readbackEnabled(env)) readbackProblems([call.id], input.session_id, env, problems, deps);
   } else if (tool === 'Bash' && typeof ti.command === 'string') {

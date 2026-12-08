@@ -969,3 +969,45 @@ test('C4: a cancel needs no 殘餘 line; a successor that is the cancelled task 
   assert.match(blocked.stderr, /node scripts\/pm-task-readback\.js <ids\.\.\.>/);
   assert.doesNotMatch(blocked.stderr, /26 碼|殘餘:/, 'the block text no longer demands the removed formats');
 });
+
+test('c4-successor-identity: a unique prefix successor is the same task as the cancelled id', () => {
+  const self = board();
+  const r1 = bash(`fleet task cancel ${P1} --successor 01M9PREF1XA`, { env: self.env });
+  assert.ok(denied(r1), r1.stderr);
+  assert.match(r1.stderr, /successor 不能等於被取消的單號/);
+
+  const both = board();
+  const r2 = bash('fleet task cancel 01M9PREF1XA --successor 01M9PREF1XA', { env: both.env });
+  assert.ok(denied(r2), r2.stderr);
+  assert.match(r2.stderr, /successor 不能等於被取消的單號/);
+
+  const mcpb = board();
+  const r3 = mcp('cancel', { task_id: P1, successor: '01M9PREF1XA' }, { env: mcpb.env });
+  assert.ok(denied(r3), r3.stderr);
+  assert.match(r3.stderr, /successor 不能等於被取消的單號/);
+
+  const mcpBoth = board();
+  const r3b = mcp('cancel', { task_id: '01M9PREF1XA', successor: '01M9PREF1XA' }, { env: mcpBoth.env });
+  assert.ok(denied(r3b), r3b.stderr);
+  assert.match(r3b.stderr, /successor 不能等於被取消的單號/);
+
+  // A unique prefix of a different task resolves to that full id; the show uses the full id.
+  const other = board();
+  const r4 = bash(`fleet task cancel ${P1} --successor 01M9PREF1XB`, { env: other.env });
+  assert.ok(passed(r4), r4.stderr);
+  assert.ok(other.calls().some((l) => l.includes(`task show ${P2}`)), other.calls().join('\n'));
+
+  const amb = board();
+  const r5 = bash(`fleet task cancel ${P1} --successor 01M9PREF1X`, { env: amb.env });
+  assert.ok(denied(r5), r5.stderr);
+  assert.match(r5.stderr, /不唯一/);
+  assert.deepEqual(amb.calls(), []);
+
+  const log = path.join(TMP, `hooklog-succ-${Date.now()}.jsonl`);
+  const missing = board({}, null);
+  const r6 = bash(`fleet task cancel ${P1} --successor 01M9PREF1XA`, { env: { ...missing.env, AUTOPILOT_HOOK_LOG: log } });
+  assert.ok(denied(r6), r6.stderr);
+  assert.match(r6.stderr, /狀態未知/);
+  const rows = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+  assert.ok(rows.some((x) => x.hook === 'pm-terminal-call-guard' && x.rule === 'prefix-unknown' && x.decision === 'block'), JSON.stringify(rows));
+});

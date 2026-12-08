@@ -63,6 +63,7 @@ function realOrLexical(p, cwd = process.cwd()) {
   let queue = raw.split('/').filter((s) => s !== '' && s !== '.');
   let resolved = '/';
   let hops = 0;
+  const seenLinks = new Set();
   let existing = true;
   while (queue.length) {
     const seg = queue.shift();
@@ -78,7 +79,10 @@ function realOrLexical(p, cwd = process.cwd()) {
       let st = null;
       try { st = fs.lstatSync(next); } catch { st = null; }
       if (st && st.isSymbolicLink()) {
-        if (++hops > 40) return path.normalize(queue.length ? `${next}/${queue.join('/')}` : next);
+        // A loop or a chain longer than 40 hops does not resolve. Fail closed: return the
+        // sentinel so every caller denies, instead of the still-unresolved link path.
+        if (seenLinks.has(next) || ++hops > 40) return unresolvedPath(next);
+        seenLinks.add(next);
         let target;
         try { target = fs.readlinkSync(next); } catch { existing = false; resolved = next; continue; }
         const targetSegs = target.split('/').filter((s) => s !== '' && s !== '.');
@@ -95,6 +99,11 @@ function realOrLexical(p, cwd = process.cwd()) {
   }
   return path.normalize(resolved);
 }
+// An unresolvable symlink (hop limit or a loop) is not a path the guard may treat as "outside".
+// Callers see this sentinel and deny. A normal resolved path never carries the mark.
+const UNRESOLVED_MARK = '\0unresolved-symlink:';
+function unresolvedPath(p) { return UNRESOLVED_MARK + String(p); }
+function isUnresolvedPath(p) { return typeof p === 'string' && p.startsWith(UNRESOLVED_MARK); }
 function expandHomeVars(raw) {
   let p = String(raw || '');
   const home = process.env.HOME || require('node:os').homedir();
@@ -129,6 +138,7 @@ function protectedConfigDirs(homes) {
   return [...dirs];
 }
 function configRoot(p, homes) {
+  if (isUnresolvedPath(p)) return p;
   for (const h of homes) {
     const lex = path.join(h, '.claude');
     if (p === lex || p.startsWith(lex + path.sep)) return h;
@@ -460,7 +470,9 @@ function ownProjectRoots(payload) {
 }
 function targetDecision(raw, payload, { write = false, hooksRead = true } = {}) {
   if (typeof raw !== 'string' || !raw) return null;
-  const p = expand(raw, payload.cwd || process.cwd()); const homes = protectedHomes(); const root = configRoot(p, homes);
+  const p = expand(raw, payload.cwd || process.cwd());
+  if (isUnresolvedPath(p)) return p;
+  const homes = protectedHomes(); const root = configRoot(p, homes);
   if (!root) return null;
   const mode = process.env.AUTOPILOT_CLAUDE_HOME_EXCEPTION;
   for (const own of ownProjectRoots(payload)) {
@@ -521,7 +533,9 @@ function globPathCanReach(patSegs, targetSegs) {
     const key = `${pi}:${ti}`;
     if (seen.has(key)) return false;
     seen.add(key);
-    if (patSegs[pi].includes('**')) return true;
+    // A globstar is a segment that is exactly `**`. A longer segment that merely
+    // contains those letters (`** write note *` from a JSDoc opener) is not one.
+    if (patSegs[pi] === '**') return true;
     return globSegMatches(patSegs[pi], targetSegs[ti]) && walk(pi + 1, ti + 1);
   };
   return walk(0, 0);
@@ -643,10 +657,12 @@ function globReachesConfig(pattern, root, homes, payload = null, targetOpts = un
   const pat = expandHomeVars(pattern || '');
   if (!pat) return false;
   let cur = path.isAbsolute(pat) ? '/' : realOrLexical(root);
+  if (isUnresolvedPath(cur)) return true;
   const segs = pat.split('/').filter((x) => x !== '' && x !== '.');
   let k = 0;
   while (k < segs.length && !HAS_GLOB.test(segs[k])) {
     cur = segs[k] === '..' ? path.dirname(cur) : realOrLexical(segs[k], cur);
+    if (isUnresolvedPath(cur)) return true;
     k += 1;
   }
   const rest = segs.slice(k);
@@ -668,6 +684,62 @@ function globReachesConfig(pattern, root, homes, payload = null, targetOpts = un
     if (!cfg.startsWith(curPrefix)) continue;
     const rel = path.relative(cur, cfg).split('/').filter(Boolean);
     if (globPathCanReach(rest, rel)) return true;
+  }
+  // Lexical comparison misses a wildcard entry whose symlink target lies in a config dir
+  // (`<profiles>/*/*.json` -> ~/.claude/settings.json). Expand bounded directory entries and resolve each match.
+  if (rest.some((s) => s === '**' || (HAS_GLOB.test(s) && !/[\s'"\\]/.test(s)))) {
+    if (globWildReaches(cur, rest, 0, { used: 0, seen: new Set() }, inProtected)) return true;
+  }
+  return false;
+}
+// A few hundred entries and a depth cap. Past either bound the walk cannot prove the glob misses
+// the config dir, so it fails closed. A segment with whitespace is not a filesystem glob (JSDoc text).
+const GLOB_EXPAND_MAX_ENTRIES = 256;
+const GLOB_EXPAND_MAX_DEPTH = 8;
+function readGlobEntries(dir, budget) {
+  let ents;
+  try { ents = fs.readdirSync(dir, { withFileTypes: true }); }
+  catch (e) { return e && e.code === 'ENOENT' ? [] : null; }
+  if (budget.used + ents.length > GLOB_EXPAND_MAX_ENTRIES) return null;
+  budget.used += ents.length;
+  return ents;
+}
+function globWildReaches(cur, rest, depth, budget, inProtected) {
+  if (isUnresolvedPath(cur)) return true;
+  if (depth > GLOB_EXPAND_MAX_DEPTH) return true;
+  if (budget.used > GLOB_EXPAND_MAX_ENTRIES) return true;
+  const mark = `${cur}\0${rest.join('\0')}`;
+  if (budget.seen.has(mark)) return false;
+  budget.seen.add(mark);
+  if (!rest.length) return inProtected(cur);
+  const seg = rest[0];
+  const tail = rest.slice(1);
+  if (seg === '..') return globWildReaches(path.dirname(cur), tail, depth, budget, inProtected);
+  if (!HAS_GLOB.test(seg)) {
+    const next = realOrLexical(seg, cur);
+    if (isUnresolvedPath(next) || inProtected(next)) return true;
+    return globWildReaches(next, tail, depth + 1, budget, inProtected);
+  }
+  if (seg !== '**' && /[\s'"\\]/.test(seg)) return false;
+  if (seg === '**') {
+    if (globWildReaches(cur, tail, depth, budget, inProtected)) return true;
+    const ents = readGlobEntries(cur, budget);
+    if (ents === null) return true;
+    for (const ent of ents) {
+      if (!(ent.isDirectory() || ent.isSymbolicLink())) continue;
+      const next = realOrLexical(ent.name, cur);
+      if (isUnresolvedPath(next) || inProtected(next)) return true;
+      if (globWildReaches(next, rest, depth + 1, budget, inProtected)) return true;
+    }
+    return false;
+  }
+  const ents = readGlobEntries(cur, budget);
+  if (ents === null) return true;
+  for (const ent of ents) {
+    if (!globSegMatches(seg, ent.name)) continue;
+    const next = realOrLexical(ent.name, cur);
+    if (isUnresolvedPath(next) || inProtected(next)) return true;
+    if (globWildReaches(next, tail, depth + 1, budget, inProtected)) return true;
   }
   return false;
 }
@@ -698,6 +770,14 @@ function unwrapCommand(ws, depth = 0) {
 }
 const HOME_EXPR_RE = /\b(?:process\.env\.HOME|os\.homedir\s*\(\s*\)|os\.environ(?:\.get)?\s*[\[(]\s*['"]HOME['"]|Path\.home\s*\(\s*\)|expanduser\s*\(\s*['"]~['"]\s*\)|ENV\s*\[\s*['"]HOME['"]\s*\])/;
 const HOME_JOIN_RE = /(?:(?:os\.path\.join|path\.join)\s*\([^)\n]*(?:HOME|homedir\s*\(\s*\)|expanduser\s*\(\s*['"]~['"]\s*\)|Path\.home\s*\(\s*\))[^)\n]*,\s*|Path\.home\s*\(\s*\)\s*\/\s*)(['"])([^'"\n\r]{1,256})\1/g;
+// A token that is only a block comment (`/* note */`, `/** note */`). An absolute glob
+// that merely starts with `/*` (`/**/.claude/settings.json`, `/*/*/.claude/settings.json`) is a path.
+function isPureBlockComment(token) { return /^\/\*+[^*]*\*+\/$/.test(token); }
+// `/**` pulled out of `/** write note */` is the comment opener, not a glob. The token is only
+// slashes and stars, and the source from that point actually closes the comment.
+function isBlockCommentFragment(text, index, token) {
+  return /^\/\*+$/.test(token) && /^\/\*+[^*]*\*+\//.test(String(text).slice(index));
+}
 function extractPathCandidates(text) {
   const out = new Set();
   const hasHomeExpr = HOME_EXPR_RE.test(text);
@@ -724,7 +804,7 @@ function extractPathCandidates(text) {
   const ure = /(?:~[A-Za-z0-9_-]*|\$\{HOME\}|\$HOME(?![A-Za-z0-9_])|\.{1,2}|[A-Za-z0-9._+-]*)\/[^\s'"\`;|&()<>\\,]+|~[A-Za-z0-9_-]*|\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g;
   while ((m = ure.exec(text)) !== null) {
     const s = m[0];
-    if (s && !s.startsWith('/*') && s !== '//') out.add(s);
+    if (s && s !== '//' && !isPureBlockComment(s) && !isBlockCommentFragment(text, m.index, s)) out.add(s);
   }
   return [...out];
 }
@@ -736,7 +816,7 @@ function textWriteDecision(text, payload) {
   const homes = protectedHomes();
   for (const cand of extractPathCandidates(text)) {
     if (HAS_GLOB.test(cand)) {
-      if (cand.startsWith('/*')) continue;
+      if (isPureBlockComment(cand)) continue;
       const exp = expandHomeVars(cand);
       const anchored = exp !== cand || cand.includes('..') || /claud/i.test(cand)
         || homes.some((h) => exp === h || exp.startsWith(`${h}/`))

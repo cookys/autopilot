@@ -114,14 +114,18 @@ is_scannable() {
 PAT_MARKER='(TO''DO|FIX''ME|HA''CK|TE''MP)\b|(^|[^X])X{3,5}\b'
 # 01M9AP11S8: a temp-file template is not a marker. strip_templates prints the file line for line
 # with template X runs masked to lowercase (masking, not deleting, so no word boundary is invented).
-# Deliberately narrow, no parsing: only on a line with a temp-file call in call position (mktemp /
-# mkdtemp / mkstemp, optional Sync, then a blank or a paren), or a line continuing one (previous call
-# line ends in a backslash, an open paren or a comma). On such a line an X run counts as a template
-# when it is glued to a path character (dash, dot, underscore, letter, digit, brace, or a single
-# slash: not a double slash or a block-comment star), or is the quoted first operand right after
-# the call. A blank-separated marker word, as in a comment, is never masked.
+# Deliberately narrow, no parsing. Each line is split at its comment (JS/TS family: // or /*; other
+# files: # at line start or after a blank); only the code before it is looked at, so a comment keeps
+# every marker. The code part is handled when it holds a temp-file call in call position (mktemp /
+# mkdtemp / mkstemp, optional Sync, then a blank or a paren) or continues one (the previous code line
+# ended in a backslash, open paren or comma; blank and comment-only lines in between keep it open).
+# There an X run is a template when it is glued to a path character (dash, dot, underscore, letter,
+# digit, brace, or a single slash), or is the first operand after the call and its options, bare or
+# quoted. A blank-separated marker word elsewhere is never masked.
 strip_templates() {
-  awk -v xx="XX" '
+  local lang=sh
+  case "$1" in *.js|*.mjs|*.cjs|*.ts|*.tsx|*.jsx) lang=js ;; esac
+  awk -v xx="XX" -v lang="$lang" '
   function mask(s, re,   out, m) {
     out = ""
     while (match(s, re)) {
@@ -130,17 +134,29 @@ strip_templates() {
     }
     return out s
   }
+  function comment_at(s,   a, b) {
+    if (lang == "js") {
+      a = index(s, "//"); b = index(s, "/*")
+      if (a && b) return a < b ? a : b
+      return a ? a : b
+    }
+    if (substr(s, 1, 1) == "#") return 1
+    return match(s, /[ \t]#/) ? RSTART + 1 : 0
+  }
   BEGIN {
     call = "(^|[^A-Za-z0-9_])mk(s|d)?temp(Sync)?([ \t(]|$)"
     glued = "[-._A-Za-z0-9}]" xx "X+"
-    slash = "(^|[^/*])/" xx "X+"
-    quoted = "mk(s|d)?temp(Sync)?(\\(|[ \t]+)[\047\"]" xx "X+"
+    slash = "(^|[^/])/" xx "X+"
+    first = "mk(s|d)?temp(Sync)?(\\(|[ \t]+)([ \t]*-[A-Za-z]+[ \t]+)*[\047\"]?" xx "X+"
   }
   {
-    line = $0; incall = (line ~ call)
-    if (incall || carry) line = mask(mask(mask(line, glued), slash), quoted)
-    carry = (incall || carry) && ($0 ~ /(\\|\(|,)[ \t]*$/)
-    print line
+    c = comment_at($0)
+    code = c ? substr($0, 1, c - 1) : $0; note = c ? substr($0, c) : ""
+    if (code ~ /^[ \t]*$/) { print $0; next }      # blank or comment-only: carry stays as it is
+    incall = (code ~ call)
+    if (incall || carry) code = mask(mask(mask(code, first), glued), slash)
+    carry = (incall || carry) && (code ~ /(\\|\(|,)[ \t]*$/)
+    print code note
   }' < "$1"
 }
 

@@ -144,6 +144,24 @@ for f in d5.js d6.js d7.js a=b.sh; do
   out="$(bash "$SCAN" --files "$f" 2>/dev/null)"
   assert_eq "$(count "$out")" "1" "marker in $f is still reported"
 done
+# (3e) g4: comments keep markers, bare operands after options, multi-line with blank and comment lines
+printf 'mktemp /tmp/a%s # fix-%s\n' "$X3" "$X3" > e1.sh
+printf '# mktemp /tmp/a%s\n' "$X3" > e2.sh
+for f in e1.sh e2.sh; do
+  out="$(bash "$SCAN" --files "$f" 2>/dev/null)"
+  assert_eq "$(count "$out")" "1" "comment marker in $f is still reported"
+done
+printf 'mktemp %s\n' "$X3" > e3.sh
+printf "mktemp -d '%s'\n" "$X3" > e4.sh
+printf "const d = fs.mkdtempSync(\n\n  // pick a prefix\n  'tmp.%s');\n" "$X3" > e5.js
+for f in e3.sh e4.sh e5.js; do
+  out="$(bash "$SCAN" --files "$f" 2>/dev/null)"
+  assert_eq "$(count "$out")" "0" "template in $f is not a marker"
+done
+printf "const d = fs.mkdtempSync(\n  // %s pick a prefix\n  'tmp.%s');\n" "$X3" "$X3" > e6.js
+out="$(bash "$SCAN" --files e6.js 2>/dev/null)"
+assert_eq "$(count "$out")" "1" "comment line inside a multi-line call keeps its marker"
+assert_contains "$out" '"line":2' "that marker keeps its original line number"
 printf '# %s fix later\n' "$X3" > cm.sh
 out="$(bash "$SCAN" --files cm.sh 2>/dev/null)"
 assert_eq "$(count "$out")" "1" "plain comment marker is still a marker"

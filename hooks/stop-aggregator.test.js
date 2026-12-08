@@ -70,6 +70,7 @@ function mutant(name, from, to) {
   fs.mkdirSync(dir, { recursive: true });
   const lib = LIB_SRC.replace(from, to)
     .replace(/require\('\.\/live-session-lib\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, 'live-session-lib.js'))})`)
+    .replace(/require\('\.\/lib\/tri-state\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, 'lib', 'tri-state.js'))})`)
     .replace(/require\('\.\/_shared\/hook-log\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'hook-log.js'))})`)
     .replace(/require\('\.\.\/scripts\/lib\/live-state-dir\.js'\)/g, `require(${JSON.stringify(path.join(REPO, 'scripts', 'lib', 'live-state-dir.js'))})`)
     .replace("const dir = opts.dir || __dirname;", `const dir = opts.dir || ${JSON.stringify(HOOKS)};`);
@@ -154,7 +155,7 @@ test('e2e positive block: one hit blocks, is charged once and audited', () => as
 test('e2e correct release: no hit -> silent, counter 0, one allow row', () => assert.ok(scenarioCleanAllow(real())));
 test('e2e two hooks hit the same Stop -> ONE merged block, charged once, safety listed before consistency', () => assert.ok(scenarioTwoHitsOneCharge(real())));
 test('e2e the 3rd Stop of one input is released (cap 2), audited as release/cap', () => assert.ok(scenarioThirdReleases(real())));
-test('four consecutive unknown stops: block through the cap, then unknown_stop audit and patrol on each release', async () => {
+test('tri-state: four consecutive unknown stops never block; each writes one unknown_allow audit row and no patrol alert', async () => {
   const { run } = require('./stop-aggregator-lib.js');
   const dir = path.join(SB, 'unk-member');
   fs.mkdirSync(dir, { recursive: true });
@@ -167,21 +168,63 @@ test('four consecutive unknown stops: block through the cap, then unknown_stop a
   fs.mkdirSync(live, { recursive: true });
   const env = envFor({ AUTOPILOT_STOP_AUDIT: audit, AUTOPILOT_PATROL_NOTICES: patrol, AUTOPILOT_LIVE_DIR: live });
   const s = sid('unk');
-  const outs = [];
   for (let i = 0; i < 4; i += 1) {
     const r = await run(JSON.stringify({ session_id: s, stop_hook_active: i > 0 }), { env, dir, members: ['pm-backlog-stop-gate'] });
-    outs.push(r.stdout);
+    assert.equal(r.stdout, '', `stop ${i} is allowed`);
   }
-  assert.match(outs[0], /"decision":"block"/);
-  assert.match(outs[1], /"decision":"block"/);
-  assert.equal(outs[2], '');
-  assert.equal(outs[3], '');
-  const auditRows = fs.readFileSync(audit, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((x) => x.verdict === 'unknown_stop');
-  const alerts = fs.readFileSync(patrol, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((x) => x.kind === 'unknown_stop');
-  assert.equal(auditRows.length, 2);
-  assert.equal(alerts.length, 2);
+  const rows = fs.readFileSync(audit, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  assert.equal(rows.filter((x) => x.gate === 'pm-backlog-stop-gate' && x.verdict === 'unknown_allow').length, 4);
+  assert.equal(rows.filter((x) => x.verdict === 'block' || x.verdict === 'unknown_stop').length, 0);
+  assert.equal(rows.filter((x) => x.gate === 'stop-aggregator' && x.verdict === 'allow' && x.reason === 'unknown_allow' && x.counter === 0).length, 4);
+  assert.ok(!fs.existsSync(patrol) || !/unknown_stop/.test(fs.readFileSync(patrol, 'utf8')));
 });
-test('A9 stop-class member hang: timeout blocks until the cap, then unknown_stop audit and patrol', async () => {
+
+// Total gate (hooks/lib/tri-state.js): a block must cite a read of the last 60 s. Fake members stand in for the real stems.
+async function evidenceCase(tag, stem, memberOut) {
+  const { run } = require('./stop-aggregator-lib.js');
+  const dir = path.join(SB, `ev-${tag}`);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${stem}.js`), `process.stdout.write(JSON.stringify(${memberOut})+"\\n")\n`);
+  const audit = path.join(SB, `ev-${tag}-audit.jsonl`);
+  fs.rmSync(audit, { force: true });
+  const live = path.join(SB, `ev-${tag}-live`);
+  fs.mkdirSync(live, { recursive: true });
+  const s = sid(tag);
+  const r = await run(JSON.stringify({ session_id: s, stop_hook_active: false }), { env: envFor({ AUTOPILOT_STOP_AUDIT: audit, AUTOPILOT_LIVE_DIR: live }), dir, members: [stem] });
+  return { stdout: r.stdout, rows: fs.readFileSync(audit, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) };
+}
+test('tri-state total gate: fresh evidence blocks and the reason ends by citing the read; stale or missing evidence allows with unknown_allow', async () => {
+  const freshOut = await evidenceCase('fresh', 'fleet-stop', '{decision:"block",reason:"單沒交件",evidence_at_ms:Date.now()-5000,evidence_source:"tasks.json"}');
+  const j = JSON.parse(freshOut.stdout);
+  assert.equal(j.decision, 'block');
+  assert.match(j.reason, /單沒交件\n依據：tasks\.json 產生於 \d\d:\d\d:\d\d（5 秒前）\n/);
+  assert.ok(freshOut.rows.some((x) => x.gate === 'fleet-stop' && x.verdict === 'block'));
+
+  const stale = await evidenceCase('stale', 'fleet-stop', '{decision:"block",reason:"單沒交件",evidence_at_ms:Date.now()-61000,evidence_source:"tasks.json"}');
+  assert.equal(stale.stdout, '', 'a 61 s old read cannot hold a Stop');
+  const row = stale.rows.find((x) => x.gate === 'fleet-stop');
+  assert.equal(row.verdict, 'unknown_allow');
+  assert.match(row.reason, /evidence is 61 s old/);
+  assert.ok(row.age_ms >= 61000);
+
+  // A member that judges hub state only (requireEvidence) cannot block without citing a read at all.
+  const bare = await evidenceCase('bare', 'pm-p0-stop-gate', '{decision:"block",reason:"P0 停滯"}');
+  assert.equal(bare.stdout, '');
+  assert.equal(bare.rows.find((x) => x.gate === 'pm-p0-stop-gate').verdict, 'unknown_allow');
+  // A local-state member (no hub read) still blocks without evidence.
+  const local = await evidenceCase('local', 'per-turn-gate', '{decision:"block",reason:"本地規則"}');
+  assert.equal(JSON.parse(local.stdout).decision, 'block');
+});
+test('negative control: without the 60 s check a stale read blocks the Stop again', async () => {
+  const tri = require('./lib/tri-state.js');
+  const real = tri.judgeBlock;
+  tri.judgeBlock = (m) => (m.unknown ? { verdict: 'unknown', why: 'x' } : { verdict: 'block' });
+  try {
+    const stale = await evidenceCase('stale-neg', 'fleet-stop', '{decision:"block",reason:"單沒交件",evidence_at_ms:Date.now()-61000,evidence_source:"tasks.json"}');
+    assert.match(stale.stdout, /"decision":"block"/);
+  } finally { tri.judgeBlock = real; }
+});
+test('A9 stop-class member hang: a timeout is unknown, the Stop is allowed and audited as unknown_allow', async () => {
   const { run } = require('./stop-aggregator-lib.js');
   const dir = path.join(SB, 'a9-stop-hang');
   fs.mkdirSync(dir, { recursive: true });
@@ -200,23 +243,15 @@ test('A9 stop-class member hang: timeout blocks until the cap, then unknown_stop
     AUTOPILOT_STOP_MEMBER_TIMEOUT_MS: '80',
   });
   const s = sid('a9s');
-  const outs = [];
   for (let i = 0; i < 3; i += 1) {
     const r = await run(JSON.stringify({ session_id: s, stop_hook_active: i > 0 }), { env, dir, members: ['pm-intake-b'] });
-    outs.push(r.stdout);
+    assert.equal(r.stdout, '', `stop ${i} is allowed`);
   }
-  assert.match(outs[0], /"decision":"block"/);
-  assert.match(outs[0], /pm-intake-b/);
-  assert.match(outs[0], /狀態未知/);
-  assert.match(outs[0], /重讀或查 counts/);
-  assert.match(outs[1], /"decision":"block"/);
-  assert.equal(outs[2], '');
   const rows = fs.readFileSync(audit, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
-  const unknownStop = rows.filter((x) => x.verdict === 'unknown_stop');
-  const alerts = fs.readFileSync(patrol, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((x) => x.kind === 'unknown_stop');
-  assert.equal(unknownStop.length, 1);
-  assert.equal(alerts.length, 1);
-  assert.match(unknownStop[0].reason, /unknown_stop/);
+  const unknown = rows.filter((x) => x.gate === 'pm-intake-b' && x.verdict === 'unknown_allow');
+  assert.equal(unknown.length, 3);
+  assert.match(unknown[0].reason, /unknown_allow: 成員 pm-intake-b 逾時（timeout after 80ms）/);
+  assert.equal(rows.filter((x) => x.verdict === 'unknown_stop' || x.verdict === 'block').length, 0);
 });
 test('A9 record-class member hang: timeout writes an unknown audit row and a patrol alert, and does not block', async () => {
   const { run } = require('./stop-aggregator-lib.js');
@@ -363,6 +398,7 @@ function mutantLib(name, from, to) {
   fs.mkdirSync(dir, { recursive: true });
   const lib = LIB_SRC.replace(from, to)
     .replace(/require\('\.\/live-session-lib\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, 'live-session-lib.js'))})`)
+    .replace(/require\('\.\/lib\/tri-state\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, 'lib', 'tri-state.js'))})`)
     .replace(/require\('\.\/_shared\/hook-log\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'hook-log.js'))})`)
     .replace(/require\('\.\.\/scripts\/lib\/live-state-dir\.js'\)/g, `require(${JSON.stringify(path.join(REPO, 'scripts', 'lib', 'live-state-dir.js'))})`);
   const file = path.join(dir, 'stop-aggregator-lib.js');
@@ -677,4 +713,45 @@ test('fail-open patrol rollup: many members keep the full total, top counts, and
 test('negative control: dropping the remainder clause from a long rollup is red', () => {
   const lib = mutantLib('cut-members', '其餘 ${rest.length} 個成員共 ${rest.reduce((s, [, n]) => s + n, 0)} 次', '');
   assert.equal(scenarioRollupCounts(lib), false);
+});
+
+test('slow hub: Stop reminders share one short cold-read budget and never block', async () => {
+  const { run } = require('./stop-aggregator-lib.js');
+  const slowBin = path.join(SB, 'slow-fleet.sh');
+  const callsLog = path.join(SB, 'slow-fleet-calls.log');
+  fs.rmSync(callsLog, { force: true });
+  fs.writeFileSync(slowBin, '#!/bin/sh\necho "$*" >> "$SLOW_FLEET_LOG"\nsleep 3\n', { mode: 0o755 });
+  const audit = path.join(SB, 'slow-audit.jsonl');
+  const live = path.join(SB, 'slow-live');
+  fs.rmSync(audit, { force: true });
+  fs.rmSync(live, { recursive: true, force: true });
+  fs.mkdirSync(live, { recursive: true });
+  const s = sid('slow-budget');
+  const tp = transcript(s, CLEAN);
+  const env = envFor({
+    AUTOPILOT_STOP_AUDIT: audit,
+    AUTOPILOT_LIVE_DIR: live,
+    AUTOPILOT_FLEET_ADDRESS: 'cookys/hostx/pm--claude',
+    FLEET_BIN: slowBin,
+    SLOW_FLEET_LOG: callsLog,
+  });
+  const t0 = Date.now();
+  const r = await run(JSON.stringify(payloadOf(s, tp, false)), { env, dir: HOOKS, members: ['pm-p0-stop-gate', 'pm-backlog-stop-gate'] });
+  const elapsed = Date.now() - t0;
+  assert.equal(r.stdout, '', 'slow-hub Stop reminders never block');
+  assert.ok(elapsed < 700, `shared 200 ms cold-read budget must finish well under 700 ms (got ${elapsed} ms)`);
+  const rows = readRows(audit).filter((x) => x.session === s);
+  assert.ok(rows.some((x) => x.gate === 'pm-p0-stop-gate' && x.verdict === 'unknown_allow'));
+  assert.ok(rows.some((x) => x.gate === 'pm-backlog-stop-gate' && x.verdict === 'unknown_allow'));
+
+  // An already-spent shared deadline starts zero fleet processes and allows immediately.
+  fs.rmSync(callsLog, { force: true });
+  const s2 = sid('slow-spent');
+  const r2 = await run(JSON.stringify(payloadOf(s2, tp, false)), {
+    env: { ...env, AUTOPILOT_STOP_REMINDER_DEADLINE_MS: String(Date.now() - 10) },
+    dir: HOOKS,
+    members: ['pm-p0-stop-gate', 'pm-backlog-stop-gate'],
+  });
+  assert.equal(r2.stdout, '');
+  assert.equal(fs.existsSync(callsLog), false, 'spent shared deadline must not start any fleet read');
 });

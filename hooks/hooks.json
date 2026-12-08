@@ -145,12 +145,6 @@
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/pm-intake-a.js",
             "timeout": 8,
             "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js",
-            "timeout": 2,
-            "onFailure": "continue"
           }
         ]
       },
@@ -172,7 +166,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-chain.js --pre opt-in-multiplexer lease-progress-emit foreman-guard pm-intake-c bash-workdir-prefix pm-terminal-call-guard close-dangling-guard patrol-retire-guard decision-gate-guard decision-recall-guard cn-cli-outbound-guard depth0-delegate-gate claude-home-read-guard lease-reclaim-guard"
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-chain.js --pre opt-in-multiplexer lease-progress-emit foreman-guard pm-intake-c bash-workdir-prefix pm-terminal-call-guard class-close-guard patrol-retire-guard decision-gate-guard decision-recall-guard cn-cli-outbound-guard depth0-delegate-gate claude-home-read-guard lease-reclaim-guard"
           }
         ]
       },
@@ -342,12 +336,6 @@
           {
             "type": "command",
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/context-budget.js"
-          },
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js",
-            "timeout": 8,
-            "onFailure": "continue"
           }
         ]
       },
@@ -572,17 +560,6 @@
             "type": "command",
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/bg-quiet-sweep.js",
             "timeout": 2,
-            "onFailure": "continue"
-          }
-        ]
-      },
-      {
-        "matcher": "",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js",
-            "timeout": 3,
             "onFailure": "continue"
           }
         ]

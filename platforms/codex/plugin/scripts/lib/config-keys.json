@@ -10825,13 +10825,13 @@
       "relates": []
     },
     {
-      "name": "AUTOPILOT_CLOSE_DANGLING_GUARD",
+      "name": "AUTOPILOT_CLASS_CLOSE_GUARD",
       "kind": "env",
       "audience": "internal",
       "class": "plumbing",
       "default": "on",
       "readers": [
-        "hooks/close-dangling-guard.js"
+        "hooks/class-close-guard.js"
       ],
       "doc": null,
       "relates": []
@@ -11450,6 +11450,18 @@
       ],
       "note": "Canary for a byte-stable SessionStart prefix on member seats (not pm/lead): fixed template text, per-session blocks delivered once with the first prompt. Default off.",
       "type": "boolean"
+    },
+    {
+      "name": "AUTOPILOT_STOP_REMINDER_DEADLINE_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "hooks/lib/tri-state.js"
+      ],
+      "doc": null,
+      "relates": []
     }
   ]
 }

@@ -55,15 +55,23 @@ exit 2
   return dir;
 }
 
+let runSeq = 0;
+// Hook-slim C2: the gate is hint-only. stdout never carries a decision; a stalled P0 is one row in the advisory queue.
+function queued(dir, session) {
+  const qdir = path.join(dir, 'live', 'advisory-queue');
+  try { return fs.readdirSync(qdir).filter((name) => name.startsWith(`${session}.`) && /\.\d+\.[0-9a-f]{12}\.jsonl$/.test(name)).flatMap((name) => fs.readFileSync(path.join(qdir, name), 'utf8').split('\n').filter(Boolean).map(JSON.parse)); }
+  catch { return []; }
+}
 function run(dir, tasks, envExtra = {}, payloadExtra = {}) {
   const fixture = path.join(dir, 'tasks.json');
   if (tasks !== undefined) fs.writeFileSync(fixture, typeof tasks === 'string' ? tasks : JSON.stringify(tasks));
-  const payload = { session_id: 'sess-p0', ...payloadExtra };
+  const payload = { session_id: `sess-p0-${++runSeq}`, ...payloadExtra };
   const env = {
     ...process.env,
     HOME: dir,
     XDG_STATE_HOME: path.join(dir, 'state'),
     AUTOPILOT_STOP_AUDIT: path.join(dir, 'audit.jsonl'),
+    AUTOPILOT_LIVE_DIR: path.join(dir, 'live'),
     AUTOPILOT_FLEET_ADDRESS: 'cookys/hostx/pm--claude',
     FLEET_BIN: path.join(dir, 'fleet'),
     AUTOPILOT_FLEET_READ_CACHE: '0',
@@ -76,10 +84,11 @@ function run(dir, tasks, envExtra = {}, payloadExtra = {}) {
   if (envExtra.AUTOPILOT_PM_P0_STOP_GATE !== undefined) env.AUTOPILOT_PM_P0_STOP_GATE = envExtra.AUTOPILOT_PM_P0_STOP_GATE;
   const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(payload), env, encoding: 'utf8' });
   const errLines = (r.stderr || '').split('\n').filter((l) => l.length > 0);
-  let json = null;
   const out = (r.stdout || '').trim();
-  if (out) json = JSON.parse(out);
-  return { status: r.status, json, out, errLines, audit: dir };
+  assert.equal(out, '', 'a reminder gate writes nothing to stdout (no decision, no block)');
+  const hints = queued(dir, payload.session_id).filter((x) => x.source === 'pm-p0-stop-gate').map((x) => x.text);
+  const json = hints.length ? { hinted: true, reason: hints.join('\n') } : null;
+  return { status: r.status, json, out, errLines, audit: dir, session: payload.session_id };
 }
 
 function auditRows(dir) {
@@ -88,11 +97,11 @@ function auditRows(dir) {
   return fs.readFileSync(p, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
 }
 
-test('stalled P0 requested by the PM blocks and names the four dispositions', () => {
+test('stalled P0 requested by the PM is hinted (not blocked), names the four dispositions and cites the read', () => {
   const dir = sandbox();
   const r = run(dir, [task({})]);
   assert.equal(r.status, 0);
-  assert.equal(r.json.decision, 'block');
+  assert.equal(r.json.hinted, true);
   assert.match(r.json.reason, /01M9P0TASKAAAAAAAAAAAAAAAA1/);
   assert.match(r.json.reason, new RegExp(STALE));
   assert.match(r.json.reason, /卡在核對範圍/);
@@ -101,16 +110,18 @@ test('stalled P0 requested by the PM blocks and names the four dispositions', ()
   assert.match(r.json.reason, /改派/);
   assert.match(r.json.reason, /預授 go/);
   assert.match(r.json.reason, /救席/);
+  assert.match(r.json.reason, /依據：fleet tasks --all --json（讀取快取） 產生於 \d\d:\d\d:\d\d（\d+ 秒前）$/);
+  assert.ok(auditRows(dir).some((row) => row.gate === 'pm-p0-stop-gate' && row.verdict === 'hint' && row.hint === 'queued' && Number.isFinite(row.evidence_at_ms)));
   assert.equal(r.errLines.length, 0);
 });
 
-test('waiting_on person:...pm--claude blocks even when the requester is not the PM', () => {
+test('waiting_on person:...pm--claude is hinted even when the requester is not the PM', () => {
   const dir = sandbox();
   const r = run(dir, [task({
     requester_addr: 'cookys/hostx/worker--claude',
     waiting_on: 'person:cookys/hostx/pm--claude',
   })]);
-  assert.equal(r.json.decision, 'block');
+  assert.equal(r.json.hinted, true);
   assert.match(r.json.reason, /person:cookys\/hostx\/pm--claude/);
 });
 
@@ -121,10 +132,10 @@ test('a fresh P0 allows', () => {
   assert.equal(r.out, '');
 });
 
-test('next_evidence_due in the past blocks even with fresh progress', () => {
+test('next_evidence_due in the past is hinted even with fresh progress', () => {
   const dir = sandbox();
   const r = run(dir, [task({ last_progress_at: FRESH, next_evidence_due: PAST_DUE })]);
-  assert.equal(r.json.decision, 'block');
+  assert.equal(r.json.hinted, true);
 });
 
 test('non-PM requester and waiting_on elsewhere allows', () => {
@@ -156,7 +167,7 @@ test('a non-PM seat allows and does not need a fleet answer', () => {
   assert.equal(r.errLines.length, 0);
 });
 
-test('hub failure blocks as 狀態未知 (exit 3/4, timeout, bad JSON, non-array)', () => {
+test('hub failure is unknown: allowed, no hint, one unknown_allow audit row (exit 3/4, timeout, bad JSON, non-array)', () => {
   const cases = [
     { env: { FLEET_EXIT: '3' }, body: '[]' },
     { env: { FLEET_EXIT: '4' }, body: '' },
@@ -174,20 +185,39 @@ test('hub failure blocks as 狀態未知 (exit 3/4, timeout, bad JSON, non-array
     if (c.timeout) extra.AUTOPILOT_PM_P0_FLEET_TIMEOUT_MS = c.timeout;
     const r = run(dir, c.body, extra);
     assert.equal(r.status, 0, c.body);
-    assert.equal(r.json && r.json.decision, 'block', c.body);
-    assert.equal(r.json.stop_unknown, true, c.body);
-    assert.match(r.json.reason, /狀態未知/);
-    assert.match(r.json.reason, /重讀或查 counts/);
-    assert.ok(auditRows(dir).some((row) => row.gate === 'pm-p0-stop-gate' && row.verdict === 'block'));
+    assert.equal(r.json, null, c.body);
+    const audit = auditRows(dir).filter((row) => row.gate === 'pm-p0-stop-gate');
+    assert.deepEqual(audit.map((row) => row.verdict), ['unknown_allow'], c.body);
+    assert.match(audit[0].reason, /^unknown_allow: \S/);
   }
 });
 
-test('25 consecutive stops all block, including stop_hook_active', () => {
+test('25 consecutive stops of one session never block; the same list is hinted once per 10 minutes', () => {
   const dir = sandbox();
   for (let i = 0; i < 25; i += 1) {
-    const r = run(dir, [task({})], {}, i % 2 === 0 ? { stop_hook_active: true } : {});
-    assert.equal(r.json && r.json.decision, 'block', `run ${i}`);
+    const r = run(dir, [task({})], {}, { session_id: 'sess-same', ...(i % 2 === 0 ? { stop_hook_active: true } : {}) });
+    assert.equal(r.status, 0, `run ${i}`);
   }
+  assert.equal(queued(dir, 'sess-same').length, 1);
+  const verdicts = auditRows(dir).map((row) => row.hint);
+  assert.equal(verdicts.filter((v) => v === 'queued').length, 1);
+  assert.equal(verdicts.filter((v) => v === 'deduped').length, 24);
+});
+
+test('negative control: a gate that blocks again (decision on stdout) is caught by the stdout assert', () => {
+  const dir = sandbox();
+  const file = path.join(dir, 'pm-p0-stop-gate.js');
+  const mutated = SRC.replace("auditRow(env, payload, 'hint', reason, { hint: queued, evidence_at_ms: st.readAtMs });\n  return null;", "return { decision: 'block', reason };")
+    .replace("require('../scripts/lib/fleet-read-cache.js')", `require(${JSON.stringify(path.join(__dirname, '..', 'scripts', 'lib', 'fleet-read-cache.js'))})`)
+    .replace(/require\('\.\/lib\/tri-state\.js'\)/g, `require(${JSON.stringify(path.join(__dirname, 'lib', 'tri-state.js'))})`);
+  assert.notEqual(mutated, SRC);
+  fs.writeFileSync(file, mutated);
+  fs.copyFileSync(path.join(__dirname, 'stop-aggregator-lib.js'), path.join(dir, 'stop-aggregator-lib.js'));
+  const fixture = path.join(dir, 'tasks.json');
+  fs.writeFileSync(fixture, JSON.stringify([task({})]));
+  const r = spawnSync(process.execPath, [file], { input: JSON.stringify({ session_id: 'neg' }), encoding: 'utf8', env: { ...process.env, HOME: dir, XDG_STATE_HOME: path.join(dir, 'state'), AUTOPILOT_LIVE_DIR: path.join(dir, 'live'),
+    AUTOPILOT_STOP_AUDIT: path.join(dir, 'audit.jsonl'), AUTOPILOT_FLEET_ADDRESS: 'cookys/hostx/pm--claude', FLEET_BIN: path.join(dir, 'fleet'), AUTOPILOT_FLEET_READ_CACHE: '0', FLEET_STDOUT_FILE: fixture } });
+  assert.match(r.stdout, /"decision":"block"/, 'the mutant blocks, so the run() assert on empty stdout is a live check');
 });
 
 test('override env allows and writes an audit row', () => {
@@ -213,7 +243,8 @@ test('negative control: a selectStalled that returns [] lets the stalled P0 thro
   const mutated = SRC.replace(
     'function selectStalled(tasks, nowMs = Date.now()) {',
     'function selectStalled(tasks, nowMs = Date.now()) { return []; void tasks; void nowMs;',
-  ).replace("require('../scripts/lib/fleet-read-cache.js')", `require(${JSON.stringify(path.join(__dirname, '..', 'scripts', 'lib', 'fleet-read-cache.js'))})`);
+  ).replace("require('../scripts/lib/fleet-read-cache.js')", `require(${JSON.stringify(path.join(__dirname, '..', 'scripts', 'lib', 'fleet-read-cache.js'))})`)
+    .replace(/require\('\.\/lib\/tri-state\.js'\)/g, `require(${JSON.stringify(path.join(__dirname, 'lib', 'tri-state.js'))})`);
   assert.notEqual(mutated, SRC);
   const dir = sandbox();
   const file = path.join(dir, 'pm-p0-stop-gate.js');
@@ -222,7 +253,7 @@ test('negative control: a selectStalled that returns [] lets the stalled P0 thro
   const fixture = path.join(dir, 'tasks.json');
   fs.writeFileSync(fixture, JSON.stringify([task({})]));
   const r = spawnSync(process.execPath, [file], {
-    input: '{}',
+    input: JSON.stringify({ session_id: 'mut' }),
     encoding: 'utf8',
     env: {
       ...process.env,
@@ -232,10 +263,12 @@ test('negative control: a selectStalled that returns [] lets the stalled P0 thro
       AUTOPILOT_FLEET_ADDRESS: 'cookys/hostx/pm--claude',
       FLEET_BIN: path.join(dir, 'fleet'),
       AUTOPILOT_FLEET_READ_CACHE: '0',
+      AUTOPILOT_LIVE_DIR: path.join(dir, 'live'),
       FLEET_STDOUT_FILE: fixture,
     },
   });
   assert.equal((r.stdout || '').trim(), '');
+  assert.equal(queued(dir, 'mut').length, 0, 'the mutant queues no hint; the real hook does (first test)');
   assert.equal(r.status, 0);
 });
 

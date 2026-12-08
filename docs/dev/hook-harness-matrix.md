@@ -16,8 +16,8 @@ In `hooks/harness-support-evidence.json`, a `fired` row (a probe run saw the eve
 | `bash-test-timeout-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `bash-workdir-prefix` | PreToolUse<br>未驗證 | — | — | — |
 | `bg-quiet-sweep` | Stop, UserPromptSubmit<br>未驗證 | — | — | — |
+| `class-close-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `claude-home-read-guard` | PreToolUse<br>未驗證 | — | — | — |
-| `close-dangling-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `cn-cli-outbound-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `context-budget` | PostToolUse<br>未驗證 | — | — | — |
 | `context-land-gate` | Stop<br>未驗證 | — | — | — |
@@ -78,7 +78,7 @@ In `hooks/harness-support-evidence.json`, a `fired` row (a probe run saw the eve
 | `stop-aggregator` | Stop<br>未驗證 | — | — | — |
 | `subagent-budget` | PostToolUse, PreToolUse, SubagentStop<br>未驗證 | — | — | — |
 | `subagent-fleet-task` | PostToolUse, SessionEnd, SessionStart, SubagentStop<br>未驗證 | — | — | — |
-| `subagent-refill` | PostToolUse, PreToolUse, Stop, SubagentStart, SubagentStop, UserPromptSubmit<br>未驗證 | — | — | — |
+| `subagent-refill` | PreToolUse, SubagentStart, SubagentStop<br>未驗證 | — | — | — |
 | `suggest-compact` | PostToolUse<br>未驗證 | — | — | — |
 | `unmerged-ship-advisory` | Stop<br>未驗證 | — | — | — |
 | `version-drift-check` | SessionStart<br>未驗證 | — | — | — |

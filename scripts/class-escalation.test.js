@@ -151,8 +151,8 @@ test('stage-advance gate: escalated marker without measured baseline refuses imp
   assert.equal(next.result.out.code, 'PLAN_RECEIPT_REQUIRED', 'an L ticket still needs the frozen plan receipt');
 });
 
-test('hook close-dangling-guard: escalated task close without class is blocked, with class allowed', () => {
-  const hook = require('../hooks/close-dangling-guard.js');
+test('hook class-close-guard: escalated task close without class is blocked, with class allowed', () => {
+  const hook = require('../hooks/class-close-guard.js');
   const show = (task) => () => ({ ok: true, task });
   const input = (text) => ({ tool_name: 'mcp__fleet__task_result', tool_input: { message_id: ID, result: 'done', content: text } });
   const escalatedNoClass = { task_id: ID, escalation: { level: 'class_ticket' } };

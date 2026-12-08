@@ -5103,6 +5103,17 @@
       "summary": "JSON local_fallback object a busy re-dispatch child prints. Set only by dispatch-hetero.sh itself."
     },
     {
+      "name": "AUTOPILOT_LOCAL_FIRST",
+      "kind": "env",
+      "audience": "user",
+      "group": "dispatch",
+      "default": "1",
+      "readers": ["scripts/resolve-dispatch.sh"],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Set to 0 to disable local-first routing for hands."
+    },
+    {
       "name": "AUTOPILOT_LOCAL_LEASE_TTL_S",
       "kind": "env",
       "audience": "user",

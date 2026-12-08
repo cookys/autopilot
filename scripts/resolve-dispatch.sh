@@ -180,7 +180,12 @@ ROUTING_TABLE_JS="$SCRIPT_DIR/lib/routing-table.js"
 # pool (routing-table.json pool_mech_route) the mechanical roles resolve to agy / codex A / codex B.
 # Off: AUTOPILOT_POOL_MECH_ROUTE=0 or "enabled": false in that section. Not applied to --tree.
 POOL_ROUTE_JS="$(dirname "$0")/lib/pool-mech-route.js"
-if routed="$(node "$POOL_ROUTE_JS" route --role "$ROLE" 2>/dev/null)"; then
+local_first=0
+if [[ "${AUTOPILOT_LOCAL_FIRST:-1}" != 0 ]] &&
+   probe="$(node "$SCRIPT_DIR/lib/local-impl-slot.js" --probe-only --role "$ROLE")"; then
+  local_first=1
+fi
+if [[ "$local_first" == 0 ]] && routed="$(node "$POOL_ROUTE_JS" route --role "$ROLE" 2>/dev/null)"; then
   # Same data-class gate as every other success path (finish_ok exits).
   _routed_engine="$(printf '%s' "$routed" | sed -n 's/.*"model":"\([^"]*\)".*/\1/p')"
   finish_ok "$_routed_engine" "$routed"
@@ -210,11 +215,25 @@ if [[ -f "$CONFIG" ]]; then
   fi
 fi
 
+if [[ "$local_first" == 1 ]]; then
+  if local_route="$(node -e '
+    const r = JSON.parse(process.argv[1]);
+    if (!r.choose) process.exit(1);
+    console.log(JSON.stringify({runner:"local", model:r.model, endpoint:r.endpoint, mode:"default", agent:"", source:"local-first"}));
+  ' "$probe")"; then
+    family="$(node -p 'JSON.parse(process.argv[1]).family' "$probe")"
+    if node "$POOL_ROUTE_JS" private-model-ok --model "$family"; then
+      ENDPOINT="${ENDPOINT:-${family}_local}"
+      finish_ok "$family" "$local_route"
+    fi
+  fi
+fi
+
 # Load-aware routing (fleet 01M8S50M04MGC2515NJ8TM2BBX): on any pool, implementer and the mechanical
 # roles go to grok (then agy, codex) when the Claude 5H usage read from `fleet seats --quota --json` is over the threshold
 # (default 70). Unreadable usage or a low reading falls through to the table default.
 # After the project override, so an explicit row still wins. Off: AUTOPILOT_POOL_MECH_ROUTE=0.
-if routed="$(node "$POOL_ROUTE_JS" route --load --role "$ROLE" 2>/dev/null)"; then
+if [[ "$local_first" == 0 ]] && routed="$(node "$POOL_ROUTE_JS" route --load --role "$ROLE" 2>/dev/null)"; then
   _routed_engine="$(printf '%s' "$routed" | sed -n 's/.*"model":"\([^"]*\)".*/\1/p')"
   finish_ok "$_routed_engine" "$routed"
 fi

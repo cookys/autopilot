@@ -471,3 +471,38 @@ test('gateway down returns quickly without blocking', async () => {
   assert.match(result.detail, /^lease_query_failed:/);
   assert.ok(Date.now() - started < 5000);
 });
+
+for (const [label, glmStatus, qwenStatus, family] of [
+  ['healthy GLM wins without a lease', 200, 200, 'glm'],
+  ['unavailable GLM falls back to qwen', 503, 200, 'qwen'],
+  ['both health probes fail', 503, 502, null],
+]) {
+  test(label, async (t) => {
+    const env = readyEnv();
+    const requests = [];
+    for (const [name, status] of [['glm', glmStatus], ['qwen', qwenStatus]]) {
+      const server = http.createServer((req, res) => {
+        requests.push([name, req.method, req.url, req.headers.authorization]);
+        res.writeHead(status).end(JSON.stringify({ data: [{ id: name }] }));
+      });
+      await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+      t.after(() => server.close());
+      const prefix = 'AUTOPILOT_ENDPOINT_' + name.toUpperCase() + '_LOCAL_';
+      Object.assign(env, { [prefix+'URL']: 'http://127.0.0.1:'+server.address().port+'/v1',
+        [prefix+'MODEL']: name, [prefix+'TOKEN']: '', [prefix+'TRANSPORT']: 'plaintext-private' });
+    }
+    const got = await decide({ env });
+    assert.equal(got.choose, !!family);
+    if (family) {
+      assert.equal(got.family, family);
+      assert.equal(got.endpoint, family+'_local');
+      assert.deepEqual(got.local_lease, { id: null, granted: false, mode: 'health', status: 200,
+        heartbeats: 0, released: false, detail: null });
+    } else {
+      assert.equal(got.reason, 'no_free_slot');
+      assert.match(got.detail, /^health_probe_failed:.*503;.*502$/);
+    }
+    assert.deepEqual(requests, (family === 'glm' ? ['glm'] : ['glm','qwen'])
+      .map(name => [name, 'GET', '/v1/models', undefined]));
+  });
+}

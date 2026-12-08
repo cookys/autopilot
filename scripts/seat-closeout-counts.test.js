@@ -1,0 +1,69 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { mkdtempSync, writeFileSync, rmSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+const now = '2026-11-08T00:00:00Z';
+const secret = 'FAKE_PRIVATE_8d17ac';
+const header = 'seat days sessions dev-flow finish-flow quality-pipeline hetero-review handoff skill_other subagents dispatch wt_merge git_merge worktree_add worktree_remove residue_sweep scratch_closeout finish_hygiene reap_dispatch lines_bad'.split(' ');
+const tool = (name, input) => ({ type: 'tool_use', name, input });
+const bash = command => tool('Bash', { command });
+const row = (content, timestamp = now, type = 'assistant') =>
+  JSON.stringify({ type, timestamp, message: { content } });
+
+function fixture(t, files) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'fake-closeout-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const [name, rows] of Object.entries(files)) {
+    writeFileSync(path.join(dir, name), rows.join('\n') + '\n');
+  }
+  return dir;
+}
+
+function run(...args) {
+  return spawnSync(process.execPath, [path.join(__dirname, 'seat-closeout-counts.js'), ...args],
+    { encoding: 'utf8' });
+}
+
+test('counts each column and emits only the requested TSV', t => {
+  const skills = ['dev-flow', 'finish-flow', 'quality-pipeline', 'hetero-review', 'handoff', 'custom'];
+  const commands = ['dispatch-author dispatch-hetero', 'wt-merge', 'git -C fake merge topic',
+    'git worktree add fake', 'git worktree remove fake', 'repo-residue-sweep', 'scratch-closeout',
+    'finish-hygiene-check', 'reap-dispatch-branches reap-dispatch-worktrees', 'echo ' + secret];
+  const dir = fixture(t, {
+    'active.jsonl': [row([{ type: 'text', text: secret }, tool('Agent', {}),
+      ...skills.map(skill => tool('Skill', { skill: 'autopilot:' + skill })), ...commands.map(bash)],
+    '2026-11-01T00:00:00Z'), row([tool('Task', {})], now, 'user'), 'broken json'],
+    'old.jsonl': [row([tool('Task', {})], '2026-10-31T23:59:59Z')],
+    'future.jsonl': [row([tool('Task', {})], '2026-11-08T00:00:01Z')],
+  });
+  const data = ['demo', 7, ...Array(18).fill(1)].join('\t');
+  for (const withHeader of [false, true]) {
+    const result = run('--dir', dir, '--seat', 'demo', '--now', now, ...(withHeader ? ['--header'] : []));
+    assert.equal(result.status, 0);
+    assert.ok(!result.stdout.includes(secret));
+    assert.equal(result.stdout, (withHeader ? header.join('\t') + '\n' : '') + data + '\n');
+  }
+});
+
+test('merge-base and merge-tree do not increment git_merge', t => {
+  const dir = fixture(t, { 'negative.jsonl': [row([bash('git merge-base a b'), bash('git merge-tree a b'), tool('Task', {})])] });
+  const result = run('--dir', dir, '--now', now, '--days', '1');
+  assert.equal(result.status, 0);
+  const fields = result.stdout.trimEnd().split('\t');
+  assert.equal(fields[header.indexOf('git_merge')], '0');
+  assert.equal(fields[header.indexOf('subagents')], '1');
+});
+
+test('missing and inaccessible directories return usage status', t => {
+  const dir = fixture(t, {});
+  for (const args of [[], ['--dir', path.join(dir, 'absent')]]) {
+    const result = run(...args);
+    assert.equal(result.status, 2);
+    assert.equal(result.stdout + result.stderr, '');
+  }
+});

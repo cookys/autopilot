@@ -15,6 +15,8 @@ cp "$REPO_ROOT/scripts/lib/repo-layout.js" "$SBX/scripts/lib/"
 SCRIPT="$SBX/scripts/check-claude-md-inventory.js"
 
 write_fixture() {
+  mkdir -p "$SBX/docs/dev"
+  : > "$SBX/docs/dev/scripts-index.md"
   # F5: the inventory file must exist (a missing one is red), and name every script in the sandbox.
   INV_REL="$(layout_path scripts_inventory_doc)"
   mkdir -p "$SBX/$(dirname "$INV_REL")"
@@ -170,6 +172,22 @@ assert_contains "$OUT" "40000-byte cap" "names the 40000-byte cap"
 printf 'check-claude-md-inventory.js\nrepo-layout.js\n' > "$SBX/docs/dev/scripts-index.md"
 node "$SCRIPT" >/dev/null 2>&1
 assert_eq "0" "$?" "scripts-index.md under cap -> green"
-rm -rf "$SBX/docs/dev/scripts-index.md"
+rm "$SBX/docs/dev/scripts-index.md"
+OUT="$(node "$SCRIPT" 2>&1)"; EXIT=$?
+assert_eq "2" "$EXIT" "missing index is an input error"
+assert_contains "$OUT" "cannot read docs/dev/scripts-index.md" "error identifies required index"
+
+# An index-only entry must survive both suffix and directory-name collisions.
+write_fixture
+touch "$SBX/scripts/tree.js" "$SBX/scripts/dispatch-tree.js" "$SBX/scripts/lib/tree.js"
+printf '%s\n' tree.js dispatch-tree.js >> "$SBX/$INV_REL"
+printf '%s\n' dispatch-tree.js lib/tree.js >> "$SBX/scripts/CLAUDE.md"
+printf '%s\n' scripts/tree.js > "$SBX/docs/dev/scripts-index.md"
+node "$SCRIPT" >/dev/null 2>&1
+assert_eq "0" "$?" "index-only path completes inventory"
+: > "$SBX/docs/dev/scripts-index.md"
+OUT="$(node "$SCRIPT" --json)"; EXIT=$?
+assert_eq "1" "$EXIT" "colliding names cannot cover removed index entry"
+assert_contains "$OUT" '"missing":["scripts/tree.js"]' "only removed path is missing"
 
 finalize_test

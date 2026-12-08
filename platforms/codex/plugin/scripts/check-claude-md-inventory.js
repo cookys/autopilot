@@ -3,11 +3,8 @@
 
 // check-claude-md-inventory.js — membership + size gate for the CLAUDE.md entry docs.
 //
-// Membership: every shipped script basename must be NAMED somewhere in scripts/CLAUDE.md
-// (BL-0383 option A: the grouped name list lives in the subdirectory file, which Claude
-// Code loads when a session touches scripts/), so the inventory cannot silently fall
-// behind scripts/. A new script that is dead code (undiscoverable by future sessions)
-// fails this check. The root CLAUDE.md is NOT searched: a name there does not count.
+// Membership: every shipped script must be named in scripts/CLAUDE.md or
+// docs/dev/scripts-index.md. The root CLAUDE.md is not searched.
 //
 // Size: the root CLAUDE.md and AGENTS.md are loaded in FULL into every session in this
 // repo (including every dispatched foreman/leaf). History shows the failure mode: release
@@ -24,7 +21,7 @@
 // Scope (matches scripts/sync-manifest.json check-claude-md-inventory row):
 //   - scripts/*.sh and scripts/*.js  (excluding *.test.sh / *.test.js)
 //   - scripts/lib/*                   (every file, excluding *.test.*)
-// A basename "appears" if its exact string is a substring of scripts/CLAUDE.md.
+// Use a complete path from the repo or scripts directory, or a unique basename.
 //
 // Usage:  node scripts/check-claude-md-inventory.js [--json]
 //                 [--max-total-bytes N] [--max-line-bytes N]
@@ -115,8 +112,7 @@ function main() {
   const agentsText = readOrDie('AGENTS.md');
   const dirText = readOrDie('scripts/CLAUDE.md'); // always-loaded rules (size-capped)
   // Grouped name list: docs/dev/scripts-index.md (membership source, with scripts/CLAUDE.md).
-  let indexText = '';
-  try { indexText = fs.readFileSync(path.join(REPO_ROOT, 'docs/dev/scripts-index.md'), 'utf8'); } catch (e) { /* optional */ }
+  const indexText = readOrDie('docs/dev/scripts-index.md');
   const text = dirText + '\n' + indexText;
 
   // The per-script DESCRIPTIONS live in docs/scripts-inventory.md; CLAUDE.md keeps
@@ -136,11 +132,20 @@ function main() {
   }
 
   const scripts = collect();
+  const entries = new Set(text.match(/[\w./-]+/g));
+  const counts = new Map();
+  for (const rel of scripts) {
+    const base = path.basename(rel);
+    counts.set(base, (counts.get(base) || 0) + 1);
+  }
   const missing = [];
   const missingFromInventory = [];
   for (const rel of scripts) {
     const base = path.basename(rel);
-    if (!text.includes(base)) missing.push(rel);
+    const local = path.relative('scripts', rel);
+    const listed = entries.has(rel) || (local !== base && entries.has(local))
+      || (counts.get(base) === 1 && entries.has(base));
+    if (!listed) missing.push(rel);
     if (inventoryText !== null && !inventoryText.includes(base)) missingFromInventory.push(rel);
   }
 
@@ -187,7 +192,7 @@ function main() {
         `CLAUDE.md inventory drift: ${missing.length} script(s) not named in scripts/CLAUDE.md:\n`);
       for (const m of missing) process.stderr.write(`  - ${m}\n`);
       process.stderr.write(
-        'To fix: add each basename to the matching group in docs/dev/scripts-index.md (the root CLAUDE.md is not searched).\n');
+        'To fix: add each missing path to the matching group in docs/dev/scripts-index.md (the root CLAUDE.md is not searched).\n');
     }
     if (inventoryText === null) {
       process.stderr.write('docs/scripts-inventory.md is MISSING — the description table is the canonical index; the check cannot pass without it.\n');

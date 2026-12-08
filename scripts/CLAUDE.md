@@ -4,7 +4,7 @@ Loaded when a session reads or edits a file under `scripts/`. Root `CLAUDE.md` k
 
 ## Scripts inventory (prefer over LLM judgment)
 
-`scripts/` ships deterministic tooling. **Before hand-coding any mechanical step, check whether a script already covers it.** Grouped name list: [`docs/dev/scripts-index.md`](../docs/dev/scripts-index.md) (grep it for a name). Descriptions (purpose, when to call, contract pointer): [`docs/scripts-inventory.md`](../docs/scripts-inventory.md). Check a script's header comment or `--help` first, but 37 scripts do not parse argv and some are installers that act at once, so `--help` runs them.
+`scripts/` ships deterministic tooling. **Before hand-coding any mechanical step, check whether a script already covers it.** Grouped name list: [`docs/dev/scripts-index.md`](../docs/dev/scripts-index.md) (grep it for a name). Descriptions (purpose, when to call, contract pointer): [`docs/scripts-inventory.md`](../docs/scripts-inventory.md). Read an unfamiliar script's header comment before running it. Some installers execute immediately even with `--help`.
 
 Group index (all names live in the index file): Dispatch rails; Routing & config resolution; Capacity advice; Worktree & branch lifecycle; Mission, campaign & session state; Session efficiency; Engine capability & qualification; Execution profiles; Root-scan guard; Diff scanning & anti-gaming; Verification & review synthesis; Task tree & risk; Single home; Sync, drift & release gates; Setup & install; Skills tooling, evals & measurement; Shared JSON & store primitives; Review family gate; Transcript data class; Line-status observation; PM, seat & operator-card tooling; Test helpers.
 
@@ -41,4 +41,4 @@ Rule of thumb: **if it parses JSON or could run under agy, write it in Node; oth
 ## Hooks testing
 
 - **Hooks runtime smoke test**: `CLAUDE_PLUGIN_ROOT=$(pwd) node hooks/intent-capture.js < /dev/null` should write to `~/.autopilot/intent/` without throwing.
-- `node scripts/fleet-tools-regress.js` checks fleet upload, fetch, and watch registration/cancellation; hangar's updater calls it after each harness update.
+- `node scripts/fleet-tools-regress.js` checks fleet upload, fetch, and watch registration/cancellation. It is intended for hangar's updater to call after a harness update.

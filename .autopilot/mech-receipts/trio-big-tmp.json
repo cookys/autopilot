@@ -1,4 +1,4 @@
 {
   "plan_sha256": "e234dbdd9f0b2f6489ccae1693bfb774acfceb3e33a8ac5f195f27dc1909f93b",
-  "note": "Plan base d35bae78457171d91c8432f82ec1e503a01a42eb (A == B, no later plan edit); no trio plan review. g5 cap; g1-g4 Majors fixed and resolved in the ledger addendum; g5 drive-relative Windows path downgraded unreachable; acceptance test scripts/big-tmp.test.js (new file) blob e26efbd23019ba3d40649f5d53b185794f51ebd2, pinned here because tests are outside M6 managed files[]"
+  "note": "Plan base d35bae78457171d91c8432f82ec1e503a01a42eb (A == B, no later plan edit); no trio plan review. review phase bigtmpfinal (full range from 4f0a327b8b) converged SHIP-AS-IS at g2 after the bigtmp g1-g5 loop; acceptance test scripts/big-tmp.test.js blob 8bceb911b2b0ea43c6e9a7da0fc9abb87976c9b0"
 }

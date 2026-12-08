@@ -2,31 +2,25 @@
   "plan": "autopilot:project/plans/2026-12-09-big-tmp.md@d35bae78457171d91c8432f82ec1e503a01a42eb#big-tmp",
   "plan_base_sha": "d35bae78457171d91c8432f82ec1e503a01a42eb",
   "trio_artifact": "trio-big-tmp.json",
-  "pm_ruling": "01M9BBJRACGA7DMPEAVBXFNSFG",
-  "note": "g5 cap; g1-g4 Majors fixed and resolved in the ledger addendum; g5 drive-relative Windows path downgraded unreachable; acceptance test scripts/big-tmp.test.js (new file) blob e26efbd23019ba3d40649f5d53b185794f51ebd2, pinned here because tests are outside M6 managed files[]",
+  "pm_ruling": "01M9BDG4CKP3KHXQ7FG7BG87X6",
+  "note": "review phase bigtmpfinal (full range from 4f0a327b8b) converged SHIP-AS-IS at g2 after the bigtmp g1-g5 loop; acceptance test scripts/big-tmp.test.js blob 8bceb911b2b0ea43c6e9a7da0fc9abb87976c9b0",
   "impl_review": {
     "reviewer": "codex/gpt-6.2-astra",
-    "verdict": "FIX-THEN-SHIP",
+    "verdict": "implements",
     "mechanism_id": "big-tmp",
-    "source_verdict": "FIX-THEN-SHIP",
-    "source_head_sha": "b53bb12046e7917c6268d9f9299241e1b6d3965d",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "29c92bf2628c42e656f3dbc0b0ce2786d5f5e9c9",
     "review_verbatim": {
       "runner": "codex",
       "model": "gpt-6.2-astra",
       "status": "reviewed",
-      "verdict": "FIX-THEN-SHIP",
-      "head_sha": "b53bb12046e7917c6268d9f9299241e1b6d3965d",
-      "findings": "🟠 [drive-relative-tmp] MUST-FIX On Windows, `TEMP=D:scratch` is drive-relative. From `C:\\repo`, the new fallback returns `C:\\repo\\D:scratch`, which contains an invalid path component and prevents scratch allocation. Use `path.resolve(t)` for Windows drive-relative inputs and add a regression test for that case.\nclass: drive-relative-path\nclass_sites: [\"scripts/lib/big-tmp.js:56\", \"platforms/codex/plugin/scripts/lib/big-tmp.js:56\"]",
-      "findings_list": [
-        "🟠 [drive-relative-tmp] MUST-FIX On Windows, `TEMP=D:scratch` is drive-relative. From `C:\\repo`, the new fallback returns `C:\\repo\\D:scratch`, which contains an invalid path component and prevents scratch allocation. Use `path.resolve(t)` for Windows drive-relative inputs and add a regression test for that case.\nclass: drive-relative-path\nclass_sites: [\"scripts/lib/big-tmp.js:56\", \"platforms/codex/plugin/scripts/lib/big-tmp.js:56\"]"
-      ]
+      "verdict": "SHIP-AS-IS",
+      "head_sha": "29c92bf2628c42e656f3dbc0b0ce2786d5f5e9c9",
+      "findings": "none open",
+      "findings_list": [],
+      "source": "review-bigtmpfinal receipt (g1 4 findings: 2 fixed+resolved, 2 downgraded impact_bounded; g2 1 downgraded)"
     },
-    "policy_version": 2,
-    "basis": "pm_adjudicated",
-    "generation": 5,
-    "generation_cap": 5,
-    "pm_msg": "01M9BBJRACGA7DMPEAVBXFNSFG",
-    "follows_task": "01M9B7K6HTT5TX37AWTA3RKAZD"
+    "policy_version": 2
   },
   "files": [
     {
@@ -51,7 +45,7 @@
       "path": "scripts/lib/big-tmp.js",
       "mode": "100644",
       "before": null,
-      "after": "07e91a0faefa4220cfa25aac14bead981209cbd3"
+      "after": "b0e8f68169df1d32e00bb4f796007f11a90dde46"
     },
     {
       "path": "scripts/lib/config-keys.json",

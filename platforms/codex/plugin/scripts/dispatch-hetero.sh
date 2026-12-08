@@ -19,7 +19,7 @@
 # boundary_code backlog_single_writer). See references/hetero-dispatch.md.
 #
 # BENCH WINDOW: while fleet lock strix-bench-window is ACTIVE, a dispatch that may run on the Strix GPU
-# (runner local / cc-shim / pi, an --endpoint, or runner auto, which can resolve to the local model) waits
+# (runner local, runner auto which can resolve to the local model, or cc-shim / pi with a listed local endpoint) waits
 # (max 50 min, exit 75; the wait line names the lock, its holder and its expiry). A cloud runner (codex, agy,
 # grok, cursor, opencode, kimi, claude-native, qoderclicn) does not query the lock (fleet 01M9BB6PEJ).
 # `--wait-bench-window` (first argument only) runs just that wait; no dispatch.
@@ -475,9 +475,9 @@ bench_window_wait() {
       return 0
     fi
     held=0
-    info="$(BW_LOCKS="$out" node -e '
+    info="$(printf '%s\n' "$out" | node -e '
 let held = null;
-for (const line of String(process.env.BW_LOCKS || "").split(/\n/)) {
+for (const line of require("fs").readFileSync(0, "utf8").split(/\n/)) {
   if (!line.trim()) continue;
   let o;
   try { o = JSON.parse(line); } catch { continue; }
@@ -517,11 +517,13 @@ process.exit(held ? 0 : 1);
   done
 }
 
-# Does this dispatch's own runner/endpoint reach the Strix GPU? Cloud runners never do.
+# Does this dispatch's own runner reach the Strix GPU? The runner decides first: local always runs the
+# local model; auto can resolve to it; cc-shim and pi reach it only through a listed local endpoint
+# (scripts/lib/local-sandbox-endpoints.json); every other runner is a cloud seat and never waits.
 bench_window_applies() {
-  [ -n "${ENDPOINT:-}" ] && return 0
   case "${RUNNER:-auto}" in
-    local|cc-shim|pi|auto|'') return 0 ;;
+    local|auto|'') return 0 ;;
+    cc-shim|pi) [ -n "${ENDPOINT:-}" ] || return 1; local_sandbox_endpoint_listed "$ENDPOINT"; [ $? -ne 1 ] ;;  # an unreadable list waits
     *) return 1 ;;
   esac
 }

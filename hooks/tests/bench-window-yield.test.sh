@@ -97,6 +97,39 @@ assert_eq "$?" 2 "codex dispatch reaches the precondition at once while the clai
 assert_not_contains "$(cat "$cerr")" "strix-bench-window" "codex dispatch prints no bench-window line"
 assert_not_contains "$(cat "$LOG")" "lock list" "codex dispatch never queries the lock"
 
+# --- cc-shim / codex with an endpoint that is not a listed local one: no lock query, no wait ---
+for args in "--runner cc-shim --endpoint some_cloud_gw" "--runner codex --model gpt-6.2-astra --endpoint qwen_local"; do
+  : >"$LOG"
+  # shellcheck disable=SC2086
+  timeout 30 bash "$SCRIPT" $args --no-verify-tip --verify-cmd true >/dev/null 2>"$TEST_TMP/ep.err"
+  assert_not_contains "$(cat "$LOG")" "lock list" "$args never queries the lock"
+  assert_not_contains "$(cat "$TEST_TMP/ep.err")" "waiting on strix-bench-window" "$args does not wait"
+done
+
+# --- acceptance: a full cloud dispatch runs while the lock is ACTIVE and its fleet events still go out ---
+GIT="git -c user.email=t@t -c user.name=t -c init.defaultBranch=develop -c commit.gpgsign=false"
+SBX="$TEST_TMP/repo"; mkdir -p "$SBX"; $GIT -C "$SBX" init -q; $GIT -C "$SBX" commit -q --allow-empty -m base
+BINDIR="$TEST_TMP/bin"; mkdir -p "$BINDIR"
+cat >"$BINDIR/claude" <<'EOS'
+#!/usr/bin/env bash
+cat >/dev/null
+echo edited > bench-edit.txt
+printf '%s' '{"type":"result","is_error":false,"result":"ok","usage":{"input_tokens":1,"output_tokens":1}}'
+EOS
+chmod +x "$BINDIR/claude"
+echo "say ok" >"$TEST_TMP/prompt.txt"
+held_json >"$STATE"
+: >"$LOG"
+frc=0
+(cd "$SBX" && timeout 120 env -u REPO_ROOT -u CONSUMING_REPO_ROOT ANTHROPIC_BASE_URL=https://api.anthropic.invalid ANTHROPIC_AUTH_TOKEN=dummy-test-token PATH="$BINDIR:$PATH" AUTOPILOT_FLEET_TASK=01M9BB6PEJXW8TJTXASDCM3YF6 \
+  bash "$SCRIPT" --no-verify-tip --runner cc-shim --model claude-sonnet-5-5 --pin-reason "bench-window test" --prompt-file "$TEST_TMP/prompt.txt" \
+  --context-window off --branch "feat/bench-$RANDOM" >"$TEST_TMP/full.out" 2>"$TEST_TMP/full.err") || frc=$?
+assert_eq "$frc" 0 "cloud cc-shim dispatch completes while the claim is ACTIVE ($(tail -c 200 "$TEST_TMP/full.err"))"
+assert_not_contains "$(cat "$TEST_TMP/full.err")" "strix-bench-window" "full cloud dispatch prints no bench-window line"
+assert_not_contains "$(cat "$LOG")" "lock list" "full cloud dispatch never queries the lock"
+assert_contains "$(cat "$LOG")" "event emit" "the run emitted its lane event through the working stub"
+assert_contains "$(cat "$LOG")" "task update 01M9BB6PEJXW8TJTXASDCM3YF6 [dispatch:implementer" "the run reported its dispatch on the fleet task"
+
 # --- a Strix runner (local, or any --endpoint) still waits and names holder and expiry ---
 for args in "--runner local" "--runner cc-shim --endpoint qwen_local"; do
   lerr="$TEST_TMP/local.err"; : >"$lerr"

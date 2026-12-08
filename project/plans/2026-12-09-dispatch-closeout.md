@@ -117,10 +117,21 @@ managed paths（`scripts/lib/managed-paths.json`）涵蓋 scripts 和 .githooks�
 | P3 | M | P1 | timeout 300 bash hooks/tests/merge-receipt-gate.test.sh | no | commit-msg、land-branch、pre-push 三處收據檢查 |
 | P4 | S | P1,P3 | timeout 120 bash hooks/tests/fleet-mode-local.test.sh | no | 單席與機隊判定只看本機；hook 的 fleet 呼叫數為 0 |
 | P5 | S | - | timeout 300 bash hooks/tests/residue-sweep-closeout-default.test.sh | no | close-session 預設刪已併入本地分支、保留項目列原因與 kept 計數、finish-flow 文件一致 |
-| P6 | S | - | timeout 120 node --test scripts/dispatch-precheck.test.js | no | 派前檢查清單（§5.5 四條） |
+| P6 | S | - | timeout 120 node --test scripts/dispatch-precheck.test.js | no | 派前檢查清單（§5.5 四條，加附錄 D 的 Size→timeout） |
 <!-- /phases -->
 
 P0、P1、P2、P5、P6 同一批上線（PM 01M9BDXCT4、01M9BHCC0W）。P3 和 P4 等前一批上線後再開。
+
+```yaml
+scope:
+  - { id: P0, repo: autopilot, paths: [scripts/dispatch-hetero.sh, hooks/tests/dispatch-abort-preserve.test.sh] }
+  - { id: P1, repo: autopilot, paths: [scripts/dispatch-hetero.sh, scripts/lib/dispatch-residue.js, scripts/lib/dispatch-residue.test.js, .githooks/post-merge, hooks/git/post-merge, hooks/tests/dispatch-closeout.test.sh, platforms/codex/plugin/scripts/dispatch-hetero.sh, platforms/codex/plugin/scripts/lib/dispatch-residue.js] }
+  - { id: P2, repo: autopilot, paths: [scripts/lib/runner-capabilities.json, scripts/lib/runner-capabilities.test.js, scripts/lib/runner-binary.js, scripts/dispatch-hetero.sh, hooks/lib/brief-header-template.js, platforms/codex/plugin/scripts/lib/runner-capabilities.json, platforms/codex/plugin/scripts/lib/runner-binary.js] }
+  - { id: P3, repo: autopilot, paths: [.githooks/commit-msg, .githooks/pre-push, scripts/land-branch.js, scripts/lib/merge-receipt-check.js, scripts/install-hooks.sh, hooks/tests/merge-receipt-gate.test.sh] }
+  - { id: P4, repo: autopilot, paths: [scripts/lib/fleet-task-ref.js, scripts/dispatch-hetero.sh, scripts/lib/config-keys.json, platforms/codex/plugin/scripts/lib/config-keys.json, docs/guide/settings-reference.md, hooks/tests/fleet-mode-local.test.sh] }
+  - { id: P5, repo: autopilot, paths: [scripts/repo-residue-sweep.js, skills/finish-flow/SKILL.md, platforms/codex/plugin/skills/finish-flow/SKILL.md, hooks/tests/residue-sweep-closeout-default.test.sh] }
+  - { id: P6, repo: autopilot, paths: [scripts/dispatch-precheck.js, scripts/dispatch-precheck.test.js, scripts/dispatch-hetero.sh, docs/scripts-inventory.md, docs/dev/scripts-index.md, scripts/lib/config-keys.json, platforms/codex/plugin/scripts/lib/config-keys.json] }
+```
 
 ## 5. Test / validation
 
@@ -223,6 +234,22 @@ P0、P1、P2、P5、P6 同一批上線（PM 01M9BDXCT4、01M9BHCC0W）。P3 和 
 - 2fbaf1afc2（2026-11-11）把 ordinary reap、automatic reap 和 close-session 刪分支改成 opt-in。
 - 源頭是 PM 一則訊息（前綴 01M74DH2FF），內文與理由查不到（PM 01M9BHESRG 已查任務庫、封存、pm repo 歷史與 go 紀錄）。
 - PM 在本單把預設改回：派工收尾預設刪已併入的本地分支（§2.5）。
+
+## 附錄 D：依 Size 給 timeout，派前能力表的牆鐘列（PM 01M9BJS2R1）
+
+- 事實：dispatch-hetero 預設 `TIMEOUT="9m"`（`scripts/dispatch-hetero.sh:565`，84ee72f0f5，2026-06-11），所有 runner 共用；預設 effort=low。bl-0452 重套時 neon 跑了 540 秒，剛好撞上 9 分鐘上限，靠 wrapper 存下的候選 commit 才救回來。
+- 誰定的：9m 是 84ee72f0f5 首版 dispatch-hetero（v2.15.0，作者 cookys，Claude Fable 5 協作）帶進來的預設。commit 訊息沒寫 9m 的理由，之後也沒有任何 commit 依單的大小調整過（`git log -S 'TIMEOUT="9m"'` 只有這一筆）。
+- 規則（P6 派前檢查清單加第五條）：
+
+| brief 的 Size | 預設 `--timeout` | effort | neon（agy） |
+|---|---|---|---|
+| XS | 9m | low | 可派 |
+| S | 20m | high | 可派 |
+| M | 45m | high | 不派 neon，或者先拆成 S |
+| L 以上 | 不直接派，先拆單 | - | - |
+
+- 沒帶 `--timeout` 而 Size 大於 XS 時，dispatch-precheck 印警告，並且自動套用上表的值，不會靜默用 9m。
+- wrapper 存候選 commit 只當保底，不算數：撞到 timeout 一律記為 timed_out，要重新審查，不能當成交件。
 
 ## Review log
 

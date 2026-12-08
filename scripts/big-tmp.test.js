@@ -36,7 +36,10 @@ test('relative TMPDIR with no fast dir: the os.tmpdir() fallback is returned abs
   try {
     const got = bigTmpRoot({ AUTOPILOT_BIG_TMP_FAST_BASE: ABSENT });
     assert.ok(path.isAbsolute(got), got);
-    assert.equal(got, path.resolve('rel-tmpdir'));
+    assert.equal(got, `${process.cwd()}${path.sep}rel-tmpdir`);
+    const dotted = path.join(SCRATCH, 'link') + '/../scratch';
+    process.env.TMPDIR = dotted;
+    assert.equal(bigTmpRoot({ AUTOPILOT_BIG_TMP_FAST_BASE: ABSENT }), dotted, 'absolute TMPDIR kept verbatim');
   } finally {
     if (saved === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = saved;
   }

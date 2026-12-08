@@ -50,7 +50,10 @@ function bigTmpRoot(env = process.env) {
       if (d) return d;
     }
   }
-  return path.resolve(os.tmpdir()); // a relative TMPDIR must not reach git worktree add
+  // An absolute TMPDIR is kept verbatim (no '..' collapsing across symlinks); a relative one gets the cwd prefix,
+  // as post-merge-suite.sh does, so it never reaches git worktree add relative.
+  const t = os.tmpdir();
+  return path.isAbsolute(t) ? t : `${process.cwd()}${path.sep}${t}`;
 }
 
 module.exports = { bigTmpRoot };

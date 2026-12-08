@@ -21,8 +21,15 @@ endpoint_preprobe() {
   parsed="$(node -e '
 let j; try { j = JSON.parse(process.argv[1]); } catch { process.exit(0); }
 const f = (v) => (v === null || v === undefined ? "" : String(v)).replace(/[|\n]/g, " ");
-process.stdout.write([j.decision, j.class, j.status, j.ms, j.reason, j.served_model].map(f).join("|"));
+process.stdout.write([j.decision, j.class, j.status, j.ms, j.reason].map(f).join("|"));
 ' "$PROBE_JSON" 2>/dev/null)" || parsed=""
-  IFS='|' read -r PROBE_DECISION PROBE_CLASS PROBE_STATUS PROBE_MS PROBE_REASON PROBE_SERVED_MODEL <<< "$parsed"
+  IFS='|' read -r PROBE_DECISION PROBE_CLASS PROBE_STATUS PROBE_MS PROBE_REASON <<< "$parsed"
+  # The served id travels unaltered, outside the delimiter-sanitized fields; an id with whitespace or a
+  # control character is not usable as an argv model and is dropped (the run keeps its own model).
+  PROBE_SERVED_MODEL="$(node -e '
+let j; try { j = JSON.parse(process.argv[1]); } catch { process.exit(0); }
+const m = j.served_model;
+if (typeof m === "string" && /^[\x21-\x7e]{1,200}$/.test(m)) process.stdout.write(m);
+' "$PROBE_JSON" 2>/dev/null)" || PROBE_SERVED_MODEL=""
   return 0
 }

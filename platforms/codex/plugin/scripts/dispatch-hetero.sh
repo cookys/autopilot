@@ -543,12 +543,14 @@ bench_window_applies() {
     \[*\]*) host="${host%%]*}"; host="${host#[}" ;;
     *) host="${host%%:*}" ;;
   esac
-  case "$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')" in
-    localhost|127.*|::1)
-      loopback="$(target_precommit_setting bench_window_loopback AUTOPILOT_BENCH_WINDOW_LOOPBACK 0)"
-      [ "$loopback" = "1" ] ;;
-    *) return 0 ;;
-  esac
+  host="$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')"
+  # loopback is localhost, ::1 or a dotted-quad 127/8 address; a DNS name such as 127.gpu.example.org is remote.
+  if [ "$host" = "localhost" ] || [ "$host" = "::1" ] || [[ "$host" =~ ^127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]; then
+    loopback="$(target_precommit_setting bench_window_loopback AUTOPILOT_BENCH_WINDOW_LOOPBACK 0)"
+    [ "$loopback" = "1" ]
+    return
+  fi
+  return 0
 }
 
 if [ "${1:-}" = "--wait-bench-window" ]; then

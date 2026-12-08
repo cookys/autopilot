@@ -133,7 +133,7 @@ export AUTOPILOT_ENDPOINT_PREPROBE=off AUTOPILOT_ENDPOINTS_ENV="$TEST_TMP/absent
 export AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=[REDACTED] AUTOPILOT_ENDPOINT_QWEN_LOCAL_TRANSPORT=plaintext-private
 export AUTOPILOT_CONFIG_FILE="$TEST_TMP/absent-config.json"
 ep_run() { # url loopback-setting -> runs one dispatch in the background, pid in $lpid
-  (cd "$SBX" && exec env AUTOPILOT_FLEET_TASK=01M9BB6PEJXW8TJTXASDCM3YF6 AUTOPILOT_LOCAL_GATEWAY_HOSTS=10.9.9.9 AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL="$1" AUTOPILOT_BENCH_WINDOW_LOOPBACK="$2" DISPATCH_DETACH=0 \
+  (cd "$SBX" && exec env AUTOPILOT_FLEET_TASK=01M9BB6PEJXW8TJTXASDCM3YF6 AUTOPILOT_LOCAL_GATEWAY_HOSTS=10.9.9.9,127.gpu.example.org AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL="$1" AUTOPILOT_BENCH_WINDOW_LOOPBACK="$2" DISPATCH_DETACH=0 \
     bash "$SCRIPT" --no-campaign --no-verify-tip --runner cc-shim --endpoint qwen_local --sandbox bwrap \
     --model qwen --pin-reason "bench-window test" --prompt-file "$TEST_TMP/prompt.txt" --timeout 30s --branch "feat/bench-ep-$RANDOM" \
     >/dev/null 2>"$lerr") &
@@ -147,7 +147,7 @@ saw_wait() {
     sleep 1
   done
 }
-for case_ in "http://10.9.9.9:9|0|1|remote listed endpoint" "http://127.0.0.1:9|1|1|loopback on the configured bench host"; do
+for case_ in "http://10.9.9.9:9|0|1|remote listed endpoint" "https://127.gpu.example.org|0|1|a DNS name that starts with 127. (remote)" "http://127.0.0.1:9|1|1|loopback on the configured bench host"; do
   IFS='|' read -r url lb want label <<<"$case_"
   held_json >"$STATE"; : >"$LOG"
   lerr="$TEST_TMP/local.err"; : >"$lerr"

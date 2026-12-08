@@ -983,6 +983,7 @@ cleanup() {
   [ -n "${AGY_STDERR:-}" ] && rm -f "$AGY_STDERR"
   [ -n "${AGY_PARSED:-}" ] && rm -f "$AGY_PARSED"
   [ -n "${CCSHIM_ENVELOPE:-}" ] && rm -f "$CCSHIM_ENVELOPE"
+  [ -n "${GROK_BOUNDARY_LOG:-}" ] && rm -f -- "$GROK_BOUNDARY_LOG"
   [ -n "${SCRATCH_DIR:-}" ] && rm -rf -- "$SCRATCH_DIR"
   declare -F _reap_ccshim_env_dir >/dev/null 2>&1 && _reap_ccshim_env_dir
   reap_cnative_config_dir || true
@@ -6927,7 +6928,10 @@ grok_boundary_arm() {
   [ "${IS_GROK:-0}" -eq 1 ] || return 0
   [ "$GROK_BOUNDARY_SCOPE" = ownproc ] || return 0
   command -v strace >/dev/null 2>&1 || return 0
-  GROK_BOUNDARY_LOG="$(mktemp -t dispatch-hetero-grok-boundary-XXXXXX)" || { GROK_BOUNDARY_LOG=""; return 0; }
+  # strace -f of a whole worker round can run to gigabytes: big-scratch disk, removed by cleanup() on exit.
+  local _gb_root; _gb_root="$(node "$SELF_DIR/lib/big-tmp.js" 2>/dev/null)" || _gb_root=""
+  [ -n "$_gb_root" ] && [ -d "$_gb_root" ] || _gb_root="${TMPDIR:-/tmp}"
+  GROK_BOUNDARY_LOG="$(mktemp "$_gb_root/dispatch-hetero-grok-boundary-XXXXXX")" || { GROK_BOUNDARY_LOG=""; return 0; }
   # -s 4096: the default 32-byte string cap truncates checkout paths, and a truncated
   # write is then invisible. chdir/fchdir/clone/vfork/fork feed the per-pid cwd.
   # link and openat2 are mutation routes (linkat, symlinkat, renameat2, truncate already are).

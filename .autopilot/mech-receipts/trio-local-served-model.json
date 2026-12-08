@@ -1,0 +1,4 @@
+{
+  "plan_sha256": "ccdc498f85139d06315b8107ea69001423a76504aebab1359e845e4dd374dbf3",
+  "note": "Plan base 62f3bdd64bdd9961a8c30f95a1e42abffb141ab6 (A == B, no later plan edit); no trio plan review. PM ruling 01M9BVG97BGG6QDB3XSAZCQX6T: g2 (FIX-THEN-SHIP @5bf270d851) plus the two red-then-green fixes in 932bd29392 count as implements; includes 01M9BB6PEJXW8TJTXASDCM3YF6."
+}

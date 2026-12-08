@@ -39,7 +39,7 @@ function mk() {
   fs.mkdirSync(repo);
   const g = (...a) => spawnSync('git', a, { cwd: repo, encoding: 'utf8' });
   g('init', '-q');
-  g('-c', 'user.name=t', '-c', 'user.email=<email>', 'commit', '-q', '--allow-empty', '-m', 'init');
+  g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init');
   const scope = scopeFromCwd(repo);
   const common = scope.repo_identity.replace(/^git-common-dir:/, '');
   const env = {

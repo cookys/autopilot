@@ -547,7 +547,7 @@ case "${PROJECTION_ACTION:-ok}" in
   *) printf 'ok\n' > src/out.txt ;;
 esac
 git add -A
-git -c user.email=<email> -c user.name=Projection \
+git -c user.email=t@t -c user.name=Projection \
   commit -qm projection
 STUB
 chmod +x "$STUB"

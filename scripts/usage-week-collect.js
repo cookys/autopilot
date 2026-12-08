@@ -312,9 +312,12 @@ async function collect(args) {
         const blocks = Array.isArray(msg.content) ? msg.content : [];
         for (const block of blocks) {
           if (!block) continue;
-          if (row.type === 'user' && dated && block.type === 'tool_result' && block.tool_use_id) {
+          if (row.type === 'user' && block.type === 'tool_result' && block.tool_use_id) {
             const to = transition(block);
-            if (to !== null || results.get(block.tool_use_id)?.to == null) {
+            const known = results.get(block.tool_use_id)?.to != null;
+            // A denial or same-node result needs no reporting week. Prefer a dated, decoded copy.
+            if (!dated && (to !== false || known)) continue;
+            if (to !== null || !known) {
               results.set(block.tool_use_id, { to, within });
             }
           }

@@ -48,8 +48,17 @@ const isCell = c => keysOnly(c, ['value', 'flag', 'partial']) && (c.partial === 
   (c.flag === 'measured' ? Number.isSafeInteger(c.value) && c.value >= 0 : c.flag === 'unavailable' && c.value === null);
 const countMap = m => namedMap(m, isCell);
 const ledgerKeys = [...transcriptKeys, 'reasoning_tokens'];
-const iso = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3}0*)?)?(?:Z|[+-]\d{2}:?\d{2})$/.test(v) && Number.isFinite(Date.parse(v));
 const tokenMap = m => keysOnly(m, ledgerKeys) && countMap(m);
+
+function iso(v) {
+  if (typeof v !== 'string') return false;
+  const match = /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3}0*)?)?(?:Z|[+-]\d{2}:?\d{2})$/.exec(v);
+  if (!match) return false;
+  const month = Number(match[2]) - 1, day = Number(match[3]);
+  const date = new Date(0);
+  date.setUTCFullYear(Number(match[1]), month, day);
+  return date.getUTCMonth() === month && date.getUTCDate() === day && Number.isFinite(Date.parse(v));
+}
 
 function validSeat(s) {
   if (!keysOnly(s, ['skills', 'nodes', 'commands', 'tokens_by_model', 'flags'])) return false;
@@ -79,8 +88,8 @@ function validBundle(b) {
       Object.values(b.diagnostics).every(d => keysOnly(d, ['missing_time', 'malformed']) && countMap(d))));
 }
 
-function readBundle(file, expected) {
-  const b = JSON.parse(fs.readFileSync(file, 'utf8'));
+function parseBundle(text, expected) {
+  const b = JSON.parse(text);
   if (!validBundle(b)) fail('invalid bundle');
   const start = weekStart(b.week);
   if (b.period && !b.period.sample &&
@@ -89,6 +98,26 @@ function readBundle(file, expected) {
   }
   if (expected && expected !== b.week) fail('bundle week mismatch');
   return b;
+}
+
+function readBundle(file, expected) {
+  return parseBundle(fs.readFileSync(file, 'utf8'), expected);
+}
+
+function readStoredBundle(file, week) {
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    if (err.code === 'ENOENT') return null;
+    throw err;
+  }
+  try {
+    const b = parseBundle(text, week);
+    return !b.period?.sample && path.basename(file) === b.host + '.json' ? b : null;
+  } catch {
+    return null;
+  }
 }
 
 function add(root, args) {
@@ -104,7 +133,8 @@ function add(root, args) {
     const inbox = path.join(root, b.week);
     locked(inbox, () => {
       const dest = path.join(inbox, b.host + '.json');
-      if (fs.existsSync(dest) && Date.parse(readBundle(dest, b.week).exported_at) >= Date.parse(b.exported_at)) return;
+      const stored = readStoredBundle(dest, b.week);
+      if (stored && Date.parse(stored.exported_at) >= Date.parse(b.exported_at)) return;
       fs.chmodSync(file, 0o600);
       fs.renameSync(file, dest);
     });
@@ -256,17 +286,17 @@ function main() {
   if (samples?.some(b => b.week !== week)) fail('sample week mismatch');
   const inbox = path.join(root, week);
   locked(inbox, () => {
-    const files = fs.readdirSync(inbox).filter(f => f.endsWith('.json'));
-    if (cmd === 'missing') {
-      for (const name of missingHosts(new Set(files.map(f => f.slice(0, -5))))) console.log(name);
-      return;
-    }
     const marker = path.join(inbox, 'sent');
     const pending = path.join(inbox, '.sending');
     if (args.send && fs.existsSync(marker)) return;
     if (args.send && fs.existsSync(pending)) fail('unconfirmed delivery; reconcile before retry');
-    const bundles = freshest(samples || files.map(f => readBundle(path.join(inbox, f), week)));
-    const report = render(week, bundles, !!args.sample);
+    const bundles = samples || fs.readdirSync(inbox).filter(f => f.endsWith('.json'))
+      .map(f => readStoredBundle(path.join(inbox, f), week)).filter(Boolean);
+    if (cmd === 'missing') {
+      for (const name of missingHosts(new Set(bundles.map(b => b.host)))) console.log(name);
+      return;
+    }
+    const report = render(week, freshest(bundles), !!args.sample);
     const out = path.join(inbox, args.sample ? 'sample' : 'output');
     mkdir(out);
     const md = path.join(out, 'usage-week.md'), json = path.join(out, 'usage-week.json');

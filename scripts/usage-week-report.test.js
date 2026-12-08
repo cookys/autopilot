@@ -73,6 +73,37 @@ test('collects newest of two hosts, reports missing roster member, sends once ac
   assert.equal(calls().filter(([c]) => c === 'send').length, 1);
 });
 
+test('missing, build and add recover from the same invalid stored period', async t => {
+  const { run, inbox, bundle, blob } = await setup(t);
+  const valid = { ...bundle, host: 'alpha' };
+  const file = path.join(inbox, 'alpha.json');
+  fs.mkdirSync(inbox, { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ ...valid, period: { ...valid.period, start: valid.period.end } }));
+  const missing = ['absent', 'alpha', 'beta'];
+  await t.test('missing lists the host', async () => {
+    assert.deepEqual((await run('missing', '--week', week)).trim().split('\n'), missing);
+  });
+  await t.test('build reports the host as missing', async () => {
+    await run('build', '--week', week);
+    const report = JSON.parse(fs.readFileSync(path.join(inbox, 'output/usage-week.json')));
+    assert.deepEqual(report.missing, missing);
+    assert.deepEqual(report.bundles, []);
+  });
+  await t.test('add replaces the invalid file', async () => {
+    await run('add', '--ref', blob(valid));
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)), valid);
+    assert.deepEqual((await run('missing', '--week', week)).trim().split('\n'), ['absent', 'beta']);
+  });
+});
+
+test('stored bundle I/O errors propagate through missing, build and add', async t => {
+  const { run, inbox, bundle, blob } = await setup(t);
+  fs.mkdirSync(path.join(inbox, 'alpha.json'), { recursive: true });
+  await assert.rejects(run('missing', '--week', week), /I\/O failure/);
+  await assert.rejects(run('build', '--week', week), /I\/O failure/);
+  await assert.rejects(run('add', '--ref', blob({ ...bundle, host: 'alpha' })), /I\/O failure/);
+});
+
 test('sample builds from named bundles only, shows unavailable cells without a fabricated zero', async t => {
   const { run, dir, inbox, bundle, blob } = await setup(t);
   const file = blob({ ...bundle, host: 'alpha' });
@@ -190,6 +221,16 @@ test('official period must match both ISO week endpoints before replacing a subm
   delete legacy.period;
   await run('add', '--ref', blob(legacy));
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(inbox, 'fixture.json'))), legacy);
+});
+
+test('a nonexistent calendar day cannot replace a valid official submission', async t => {
+  const { run, dir, bundle, blob } = await setup(t);
+  const valid = { ...bundle, week: '2026-W10',
+    period: { start: '2026-03-02T00:00:00Z', end: '2026-03-09T00:00:00Z', sample: false } };
+  await run('add', '--ref', blob(valid));
+  const newer = { ...valid, exported_at: '2026-12-10T00:00:00Z', period: { ...valid.period, start: '2026-02-30T00:00:00Z' } };
+  await assert.rejects(run('add', '--ref', blob(newer)), /invalid bundle/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'usage-week', valid.week, valid.host + '.json'))), valid);
 });
 
 test('two exports in one millisecond require exact millisecond precision for inbox and sample', async t => {

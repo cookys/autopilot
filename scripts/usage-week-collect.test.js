@@ -285,6 +285,19 @@ test('stage results own the transition week across the Monday boundary', t => {
   assert.deepEqual(monday.flags.unavailable_nodes, measured(0));
 });
 
+for (const [outcome, result] of Object.entries({
+  denial: { allowed: false }, 'same-node update': { allowed: true, from: 'verify', to: 'verify' },
+})) {
+  test('a dated call with an undated ' + outcome + ' contributes zero unavailable nodes', t => {
+    const { collect, rows } = fixture(t);
+    rows(project + 'parent.jsonl', assistant('calls', 'model', {}, [stageCall('stage')]),
+      { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'stage', content: JSON.stringify(result) }] } });
+    const seat = collect().seats.first;
+    assert.deepEqual(seat.flags.unavailable_nodes, measured(0));
+    assert.deepEqual(seat.nodes.verify, measured(0));
+  });
+}
+
 test('an undecodable result copy preserves an earlier denial or transition and its week', t => {
   const { collect, rows } = fixture(t);
   const result = (id, content) => ({ type: 'tool_result', tool_use_id: id, content });

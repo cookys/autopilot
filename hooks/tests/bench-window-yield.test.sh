@@ -64,28 +64,13 @@ assert_eq "$rc" 0 "wait-bench-window exits 0 after release"
 assert_contains "$(cat "$err")" "released; continuing" "resume line after release"
 assert_eq "$(wc -c <"$out" | tr -d ' ')" 0 "wait-bench-window never writes stdout"
 
-# --- same hold blocks a real dispatch until release; precondition JSON only after ---
+# --- 01M9BB6PEJ: the window is decided after the endpoint resolves; a run that fails its own
+# preconditions first never queries the lock ---
 held_json >"$STATE"
-dout="$TEST_TMP/disp.out"
-derr="$TEST_TMP/disp.err"
-bash "$SCRIPT" --no-verify-tip --verify-cmd true >"$dout" 2>"$derr" &
-dpid=$!
-dseen=0
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-  if grep -q 'waiting on strix-bench-window' "$derr" 2>/dev/null; then dseen=1; break; fi
-  if ! kill -0 "$dpid" 2>/dev/null; then break; fi
-  sleep 1
-done
-assert_eq "$dseen" 1 "dispatch stays waiting while the claim is ACTIVE"
-assert_not_contains "$(cat "$dout" 2>/dev/null || true)" "precondition_failed" "no precondition JSON while held"
-kill -0 "$dpid" 2>/dev/null
-assert_eq "$?" 0 "dispatch process still running while held"
-expired_json >"$STATE"
-wait "$dpid"
-drc=$?
-assert_eq "$drc" 2 "dispatch reaches the post-parse precondition after release"
-assert_contains "$(cat "$dout")" "precondition_failed" "precondition JSON appears after release"
-assert_contains "$(cat "$derr")" "released; continuing" "dispatch prints a resume line"
+: >"$LOG"
+timeout 30 bash "$SCRIPT" --no-verify-tip --verify-cmd true >"$TEST_TMP/disp.out" 2>"$TEST_TMP/disp.err"
+assert_eq "$?" 2 "a bare dispatch reaches its precondition at once while the claim is ACTIVE"
+assert_not_contains "$(cat "$TEST_TMP/disp.err")" "strix-bench-window" "a bare dispatch prints no bench-window line"
 
 # --- fleet 01M9BB6PEJ: a cloud runner never queries the lock and never waits ---
 held_json >"$STATE"
@@ -142,24 +127,43 @@ assert_not_contains "$(cat "$LOG")" "lock list" "full codex dispatch never queri
 assert_contains "$(cat "$LOG")" "event emit" "the run emitted its lane event through the working stub"
 assert_contains "$(cat "$LOG")" "task update 01M9BB6PEJXW8TJTXASDCM3YF6 [dispatch:implementer" "the run reported its dispatch on the fleet task"
 
-# --- a Strix runner (local, or any --endpoint) still waits and names holder and expiry ---
-for args in "--runner local" "--runner cc-shim --endpoint qwen_local"; do
-  lerr="$TEST_TMP/local.err"; : >"$lerr"
-  # shellcheck disable=SC2086
-  bash "$SCRIPT" $args --no-verify-tip --verify-cmd true >/dev/null 2>"$lerr" &
+# --- a listed local endpoint: a remote host is the bench host and waits; loopback is this host's own
+# model and waits only where this host is configured as the bench host (01M9BB6PEJ) ---
+export AUTOPILOT_ENDPOINT_PREPROBE=off AUTOPILOT_ENDPOINTS_ENV="$TEST_TMP/absent-endpoints.env"
+export AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=[REDACTED] AUTOPILOT_ENDPOINT_QWEN_LOCAL_TRANSPORT=plaintext-private
+export AUTOPILOT_CONFIG_FILE="$TEST_TMP/absent-config.json"
+ep_run() { # url loopback-setting -> runs one dispatch in the background, pid in $lpid
+  (cd "$SBX" && exec env AUTOPILOT_FLEET_TASK=01M9BB6PEJXW8TJTXASDCM3YF6 AUTOPILOT_LOCAL_GATEWAY_HOSTS=10.9.9.9 AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL="$1" AUTOPILOT_BENCH_WINDOW_LOOPBACK="$2" DISPATCH_DETACH=0 \
+    bash "$SCRIPT" --no-campaign --no-verify-tip --runner cc-shim --endpoint qwen_local --sandbox bwrap \
+    --model qwen --pin-reason "bench-window test" --prompt-file "$TEST_TMP/prompt.txt" --timeout 30s --branch "feat/bench-ep-$RANDOM" \
+    >/dev/null 2>"$lerr") &
   lpid=$!
+}
+saw_wait() {
   lseen=0
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
     if grep -q 'waiting on strix-bench-window' "$lerr" 2>/dev/null; then lseen=1; break; fi
     if ! kill -0 "$lpid" 2>/dev/null; then break; fi
     sleep 1
   done
-  assert_eq "$lseen" 1 "$args waits while the claim is ACTIVE"
-  assert_contains "$(cat "$lerr")" "holder=x member=? until=2026-12-04T20:33:39.081Z" "$args wait line names holder and expiry"
+}
+for case_ in "http://10.9.9.9:9|0|1|remote listed endpoint" "http://127.0.0.1:9|1|1|loopback on the configured bench host"; do
+  IFS='|' read -r url lb want label <<<"$case_"
+  held_json >"$STATE"; : >"$LOG"
+  lerr="$TEST_TMP/local.err"; : >"$lerr"
+  ep_run "$url" "$lb"; saw_wait
+  assert_eq "$lseen" "$want" "$label waits while the claim is ACTIVE ($(tail -c 300 "$lerr"))"
+  assert_contains "$(cat "$lerr")" "holder=x member=? until=2026-12-04T20:33:39.081Z" "$label wait line names holder and expiry"
   expired_json >"$STATE"
   wait "$lpid"
-  held_json >"$STATE"
 done
+held_json >"$STATE"; : >"$LOG"
+lerr="$TEST_TMP/local.err"; : >"$lerr"
+ep_run "http://127.0.0.1:9" ""; saw_wait; wait "$lpid"
+assert_eq "$lseen" 0 "loopback listed endpoint on a host that is not the bench host does not wait"
+assert_not_contains "$(cat "$LOG")" "lock list" "loopback listed endpoint never queries the lock"
+assert_contains "$(cat "$lerr")" "cc-shim" "the loopback run went past the window to its runner"
+unset AUTOPILOT_ENDPOINT_PREPROBE AUTOPILOT_ENDPOINTS_ENV AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN AUTOPILOT_ENDPOINT_QWEN_LOCAL_TRANSPORT AUTOPILOT_CONFIG_FILE
 
 # --- EXPIRED passes immediately and prints nothing ---
 expired_json >"$STATE"

@@ -525,22 +525,29 @@ process.exit(held ? 0 : 1);
   done
 }
 
-# Does this dispatch's own runner reach the Strix GPU? The runner decides first: local always runs the
-# local model; auto can resolve to it; cc-shim and pi reach it only through a listed local endpoint
-# (scripts/lib/local-sandbox-endpoints.json); every other runner is a cloud seat and never waits.
+# Does this dispatch's own worker reach the Strix GPU? Decided after the runner and endpoint are
+# resolved (01M9BB6PEJ, PM 01M9BSPCJC 2: only work that really uses that host waits): a cloud runner
+# or an endpoint outside scripts/lib/local-sandbox-endpoints.json never waits; a listed endpoint on a
+# remote host waits; a listed endpoint on loopback is this host's own model and waits only where this
+# host is the bench host (AUTOPILOT_BENCH_WINDOW_LOOPBACK=1, or "bench_window_loopback": 1 in
+# ~/.autopilot/config.json). An unreadable list waits.
 bench_window_applies() {
-  case "${RUNNER:-auto}" in
-    local) return 0 ;;
-    auto|'')
-      # auto with an explicit cloud model routes to that model's cloud runner; only a local family
-      # (or no model, which defaults to the local qwen seat) can land on Strix.
-      [ "${MODEL_SUPPLIED:-0}" -eq 1 ] || return 0
-      case "$(printf '%s' "${MODEL:-}" | tr '[:upper:]' '[:lower:]')" in
-        qwen*|glm*|*local*|'') return 0 ;;
-        *) return 1 ;;
-      esac ;;
-    cc-shim|pi) [ -n "${ENDPOINT:-}" ] || return 1; local_sandbox_endpoint_listed "$ENDPOINT"; [ $? -ne 1 ] ;;  # an unreadable list waits
-    *) return 1 ;;
+  [ -n "${ENDPOINT:-}" ] || return 1
+  local listed=0 url host loopback
+  local_sandbox_endpoint_listed "$ENDPOINT" || listed=$?
+  [ "$listed" -ne 1 ] || return 1
+  [ "$listed" -eq 0 ] || return 0
+  url="${BENCH_EP_URL:-}"
+  host="${url#*://}"; host="${host%%/*}"; host="${host##*@}"
+  case "$host" in
+    \[*\]*) host="${host%%]*}"; host="${host#[}" ;;
+    *) host="${host%%:*}" ;;
+  esac
+  case "$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')" in
+    localhost|127.*|::1)
+      loopback="$(target_precommit_setting bench_window_loopback AUTOPILOT_BENCH_WINDOW_LOOPBACK 0)"
+      [ "$loopback" = "1" ] ;;
+    *) return 0 ;;
   esac
 }
 
@@ -3442,8 +3449,6 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-if bench_window_applies; then bench_window_wait || exit $?; fi
-
 if [ "$PIN_REASON_SUPPLIED" -eq 1 ]; then
   if [ -z "$PIN_REASON" ] || [ "${#PIN_REASON}" -gt 200 ] || [[ "$PIN_REASON" == *$'\n'* || "$PIN_REASON" == *$'\r'* ]]; then
     die_precondition "--pin-reason requires 1..200 characters on one line"
@@ -4514,6 +4519,7 @@ if [ -n "$ENDPOINT" ]; then
   _ep_json="$("$SELF_DIR/resolve-endpoint.sh" "$ENDPOINT" 2>/dev/null)"; _ep_rc=$?
   [ "$_ep_rc" -eq 0 ] || die_precondition "--endpoint '$ENDPOINT' not ready: $(printf '%s' "$_ep_json" | sed -n 's/.*\("missing":\[[^]]*\]\).*/\1/p')"
   _ep_url="$(printf '%s' "$_ep_json" | sed -n 's/.*"base_url":"\([^"]*\)".*/\1/p')"
+  BENCH_EP_URL="$_ep_url"
   _ep_tokenv="$(printf '%s' "$_ep_json" | sed -n 's/.*"token_env":"\([^"]*\)".*/\1/p')"
   # fail closed if extraction yielded nothing — never silently fall through to ambient env (R6)
   { [ -n "$_ep_url" ] && [ -n "$_ep_tokenv" ]; } || die_precondition "--endpoint '$ENDPOINT' resolved an empty base_url/token_env"
@@ -4590,6 +4596,8 @@ if [ -n "$ENDPOINT" ]; then
     *) echo "dispatch-hetero: endpoint pre-probe ${ENDPOINT}: ${PROBE_DECISION} (${PROBE_REASON}); dispatching to local endpoint ${ENDPOINT}" >&2 ;;
   esac
 fi
+# Strix bench window: only a worker that really reaches the bench host yields (see bench_window_applies).
+if bench_window_applies; then bench_window_wait || exit $?; fi
 # Heads-up on stderr ONLY (stdout carries the JSON contract): the implementer run below can
 # take many minutes. Under Claude Code's Bash tool the 120s default timeout will SIGTERM it
 # (exit 143). Raise BASH_DEFAULT_TIMEOUT_MS (~/.claude/settings.json env) or pass a high

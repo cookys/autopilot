@@ -129,7 +129,7 @@ chk() { # chk <expect-rc> <label> <text>
 }
 chk 1 "tmp/claude-<n> path" "see $TMPCL"
 chk 1 "/run/user/<n> path" "see $RUNUSER"
-chk 1 "private 192.168" "ip 192.168.101.7"
+chk 1 "private 192.168" "ip 192.168.1.7"
 chk 1 "private 10/8" "ip 10.1.2.3"
 chk 1 "private 172.16/12" "ip 172.20.0.9"
 chk 1 "private 100.64/10" "ip 100.100.1.1"
@@ -203,7 +203,7 @@ assert_eq "$?" "0" "wiring: the shipped registry parses and validates"
 
 # ── redactor ──
 RT="$TEST_TMP/rt"; mkdir -p "$RT"
-printf 'a %s/p\nb %s\nc 192.168.101.7\nd %s\ne %s\nf @%s\n' "$PERSONAL" "$TMPCL" "$SK" "$RUNUSER" "$HOSTA" > "$RT/in.md"
+printf 'a %s/p\nb %s\nc 192.168.1.7\nd %s\ne %s\nf @%s\n' "$PERSONAL" "$TMPCL" "$SK" "$RUNUSER" "$HOSTA" > "$RT/in.md"
 cp "$RT/in.md" "$RT/orig.md"
 chmod 640 "$RT/in.md"
 node "$REDACT" --check "$RT/in.md" >/dev/null 2>&1; assert_eq "$?" "1" "redact: --check reports hits (exit 1)"
@@ -212,7 +212,7 @@ node "$REDACT" --dry-run "$RT/in.md" >/dev/null 2>&1; assert_eq "$?" "0" "redact
 assert_eq "$(cmp -s "$RT/in.md" "$RT/orig.md"; echo $?)" "0" "redact: --dry-run wrote nothing"
 node "$REDACT" "$RT/in.md" >/dev/null 2>&1; assert_eq "$?" "0" "redact: write mode exits 0"
 RED="$(cat "$RT/in.md")"
-for orig in "$PERSONAL" "$TMPCL" "192.168.101.7" "$SK" "$RUNUSER" "@$HOSTA"; do
+for orig in "$PERSONAL" "$TMPCL" "192.168.1.7" "$SK" "$RUNUSER" "@$HOSTA"; do
   assert_not_contains "$RED" "$orig" "redact: output has no original value ($(printf '%s' "$orig" | cut -c1-6)...)"
 done
 for ph in '$HOME/proj' '/tmp/claude-<uid>' '<private-ip>' '<redacted-secret>' '/run/user/<uid>' '@<host>'; do

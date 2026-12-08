@@ -122,6 +122,11 @@ PAT_MARKER='(TO''DO|FIX''ME|HA''CK|TE''MP)\b|(^|[^X])X{3,5}\b'
 # or comment-only lines, then treats the next token as the operand up to its end (an unquoted blank,
 # ; | & , or the closing paren at its own depth). Comment text is copied unchanged, so a comment keeps
 # every marker.
+# Known limits (PM ruling 01M9AQ41X7, 01M9AP11S8): this is a line-level heuristic, not a shell or JS
+# parser. Contrived forms can still be marked or missed: `;#` comments, `//` comments in C-family
+# files, `mktemp --` / `mktemp -p DIR`, escaped blanks or `base + '...'` concatenation in the operand,
+# `echo mktemp ...`, unquoted or nested backticks, and `/*` inside a JS string. None occurs in the repo
+# or fleet; the cost is at most one extra or missing advisory marker.
 strip_templates() {
   local lang=sh
   case "$1" in *.js|*.mjs|*.cjs|*.ts|*.tsx|*.jsx) lang=js ;; esac

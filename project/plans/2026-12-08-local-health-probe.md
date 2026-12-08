@@ -19,3 +19,12 @@ Fleet-Task: 01M99NQP8Z2JJ1959P3G58A98J · PM 裁定 A：01M9AHW4FQ8T3CZJ8AXYFDK7
 - 上線：換版後讀回一張真單的 hands 子工作經本地端點完成，0 雲端額度。
 
 回滾：`AUTOPILOT_LOCAL_FIRST=0`（只關路由），或 revert 合併 commit。
+
+## 範圍
+
+```yaml
+scope:
+  - { id: local-health-probe, repo: autopilot, paths: [scripts/lib/local-impl-slot.js, scripts/resolve-dispatch.sh, scripts/dispatch-hetero.sh, scripts/lib/routing-table.json, scripts/lib/config-keys.json, docs/scripts-inventory.md, docs/guide/settings-reference.md] }
+```
+
+Codex 鏡像（platforms/codex/plugin/scripts/ 下同名檔）隨之同步。

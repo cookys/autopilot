@@ -12,9 +12,10 @@
  * `fleet task close <id> ...`. MCP text = `content ?? text`; id = `task_id ?? message_id`. Bash text = every word after
  * the id (minus the status word) plus heredoc bodies. Only a literal 26-char id is checked.
  *
- * Read: one `fleet task show <id> --json` through the task-show cache (scripts/lib/task-show-cache.js), only for a done
- * close. Class: action-guard for the close it denies, but with its original read rule kept: a failed or unreadable show
- * skips the check (allow), it never blocks on unknown state and never touches a Stop (docs/hook-gate-classes.md).
+ * Read: one `fleet task show <id> --json` from the local fleet-read cache only (peekEntry). A cache miss never
+ * starts a hub read. Class: action-guard. A close target that is not a literal 26-character id, or whose show is
+ * missing, unreadable or not in that cache, refuses this one close and names the retry (the full 26-character id).
+ * It never blocks a Stop. An unrelated internal error still fail-opens (docs/hook-gate-classes.md).
  * Opt-out: AUTOPILOT_CLASS_CLOSE_GUARD=off|0|false|no (the skip writes an audit row).
  * Internal errors: one stderr line, one audit row, exit 0.
  */
@@ -23,7 +24,6 @@ require('./_shared/hook-log.js').armStats('class-close-guard', module);
 
 const fs = require('fs');
 const path = require('path');
-const { showTask, hubSpawn } = require('../scripts/lib/pm-readback.js');
 const { logTarget } = require('./_shared/hook-log.js');
 const { lex, normalize, stripHeredocs, shellScriptBody } = require('./lib/bash-lexer.js');
 const classEscalation = require('../scripts/lib/class-escalation.js');
@@ -96,15 +96,55 @@ function bashCalls(command, out) {
   for (const inner of subs) bashCalls(inner, out);
 }
 
-// A failed hub read skips the check.
-function classCloseProblem({ id, idLiteral, text }, deps) {
-  if (!idLiteral || !ID26.test(id) || typeof deps.show !== 'function') return null;
-  let task;
+function unresolved(reason) {
+  return `結案目標無法確認（${reason}）。請改用完整 26 碼單號再試`;
+}
+
+// Local cache only. The same 60 s window as hooks/lib/tri-state.js FRESH_MS. A miss returns
+// not-ok and never falls through to a hub spawn.
+function showCachedOnly(id, env) {
+  const frc = require('../scripts/lib/fleet-read-cache.js');
+  const argv = ['task', 'show', String(id), '--json'];
+  let extra = [];
+  try { extra = [require('../scripts/lib/fleet-task.js').bin(env)]; } catch { extra = []; }
+  const bins = [...new Set([env.FLEET_BIN, ...extra, 'fleet', 'task-show'].filter(Boolean))];
+  const envs = env.FLEET_ADDRESS ? [env, { ...env, FLEET_ADDRESS: '' }] : [env];
+  const ttlMs = 60000;
+  let hit = null;
+  for (const e of envs) {
+    for (const bin of bins) {
+      const opts = { env: e, bin, ttlMs };
+      if (bin === 'task-show') opts.binPath = String(env.FLEET_BIN || 'fleet');
+      hit = frc.peekEntry(argv, opts);
+      if (hit) break;
+    }
+    if (hit) break;
+  }
+  if (!hit || hit.status !== 0 || typeof hit.stdout !== 'string') {
+    return { ok: false, why: !hit ? '本機快取沒有這張單' : `cached task show exit ${hit.status}` };
+  }
   try {
-    const s = deps.show(id);
-    task = s && s.ok === true ? s.task : null;
-  } catch { return null; }
-  if (!task) return null;
+    const task = JSON.parse(hit.stdout);
+    if (!task || typeof task !== 'object' || Array.isArray(task)) return { ok: false, why: 'not a task' };
+    const tid = String(task.task_id || task.id || '');
+    if (tid && tid !== String(id)) return { ok: false, why: 'task_id mismatch' };
+    return { ok: true, task };
+  } catch (err) { return { ok: false, why: `bad json: ${err.message}` }; }
+}
+
+// A target that cannot be resolved refuses this one close. Only the show call is caught here;
+// anything else still reaches main()'s fail-open path.
+function classCloseProblem({ id, idLiteral, text }, deps) {
+  if (!idLiteral) return unresolved('單號不是字面值');
+  if (!ID26.test(id)) return unresolved(`單號「${id || '（空）'}」不是完整 26 碼`);
+  if (typeof deps.show !== 'function') return unresolved('沒有可用的本機讀取');
+  let s;
+  try { s = deps.show(id); } catch (e) { return unresolved(`本機快取讀取失敗：${(e && e.message) || e}`); }
+  if (!s || s.ok !== true || !s.task) {
+    const why = (s && (s.why || s.reason)) || '本機快取沒有這張單';
+    return unresolved(String(why));
+  }
+  const task = s.task;
   const withText = Object.assign({}, task, { body: `${task.body || ''}\n${text || ''}` });
   if (!classEscalation.readEscalation(withText).escalated && !(task.escalation && task.escalation.level === classEscalation.INTERFACE.ESCALATION_LEVEL_ON)) return null;
   const gate = classEscalation.closeClassGate(withText);
@@ -112,6 +152,7 @@ function classCloseProblem({ id, idLiteral, text }, deps) {
 }
 
 function decide(input, env, deps = {}) {
+  if (input && input.hook_event_name === 'Stop') return null;
   const tool = input && input.tool_name;
   const ti = (input && input.tool_input) || {};
   const calls = [];
@@ -127,7 +168,7 @@ function decide(input, env, deps = {}) {
     for (const c of calls) c.text = [c.text, bodies].filter(Boolean).join('\n');
   } else return null;
   const dep = {
-    show: deps.show || ((x) => showTask(String(x), { run: (_c, args, o) => hubSpawn(env.FLEET_BIN || 'fleet', args, o), env, timeout: 3500, cache: true })),
+    show: deps.show || ((x) => showCachedOnly(String(x), env)),
   };
   const problems = [];
   for (const c of calls) {

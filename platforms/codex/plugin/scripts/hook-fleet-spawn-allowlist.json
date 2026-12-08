@@ -30,11 +30,6 @@
     "reason": "PreToolUse chain, only for paths under the real claude home with a card grant: `decision verify` + `decision show` (3s each, reads)"
   },
   {
-    "file": "class-close-guard.js",
-    "sites": 1,
-    "reason": "PreToolUse chain, only for task_result done / Bash fleet result|close: one `task show` through the task-show cache (read; the class-escalation close check kept from the retired close-dangling-guard)"
-  },
-  {
     "file": "context-budget-lib.js",
     "sites": 1,
     "reason": "Post .*: ownerAddress (whoami, identity-cached) for the seat budget"

@@ -970,44 +970,50 @@ test('C4: a cancel needs no 殘餘 line; a successor that is the cancelled task 
   assert.doesNotMatch(blocked.stderr, /26 碼|殘餘:/, 'the block text no longer demands the removed formats');
 });
 
-test('c4-successor-identity: a unique prefix successor is the same task as the cancelled id', () => {
+test('c4-successor-identity: a successor is upper-cased and must already be the full 26 characters', () => {
   const self = board();
-  const r1 = bash(`fleet task cancel ${P1} --successor 01M9PREF1XA`, { env: self.env });
+  const r1 = bash(`fleet task cancel ${P1} --successor ${P1.toLowerCase()}`, { env: self.env });
   assert.ok(denied(r1), r1.stderr);
   assert.match(r1.stderr, /successor 不能等於被取消的單號/);
 
-  const both = board();
-  const r2 = bash('fleet task cancel 01M9PREF1XA --successor 01M9PREF1XA', { env: both.env });
+  const mcpSelf = board();
+  const r1b = mcp('cancel', { task_id: P1, successor: P1.toLowerCase() }, { env: mcpSelf.env });
+  assert.ok(denied(r1b), r1b.stderr);
+  assert.match(r1b.stderr, /successor 不能等於被取消的單號/);
+
+  // A short prefix of the cancelled task is not resolved. Retry with the full id.
+  const shortSelf = board();
+  const r2 = bash(`fleet task cancel ${P1} --successor 01M9PREF1XA`, { env: shortSelf.env });
   assert.ok(denied(r2), r2.stderr);
-  assert.match(r2.stderr, /successor 不能等於被取消的單號/);
+  assert.match(r2.stderr, /完整 26 碼/);
+  assert.doesNotMatch(r2.stderr, /不能等於/);
+  assert.deepEqual(shortSelf.calls(), []);
 
-  const mcpb = board();
-  const r3 = mcp('cancel', { task_id: P1, successor: '01M9PREF1XA' }, { env: mcpb.env });
+  const shortOther = board();
+  const r3 = bash(`fleet task cancel ${P1} --successor 01M9PREF1XB`, { env: shortOther.env });
   assert.ok(denied(r3), r3.stderr);
-  assert.match(r3.stderr, /successor 不能等於被取消的單號/);
+  assert.match(r3.stderr, /完整 26 碼/);
+  assert.ok(!shortOther.calls().some((l) => l.includes('task show')), shortOther.calls().join('\n'));
 
-  const mcpBoth = board();
-  const r3b = mcp('cancel', { task_id: '01M9PREF1XA', successor: '01M9PREF1XA' }, { env: mcpBoth.env });
-  assert.ok(denied(r3b), r3b.stderr);
-  assert.match(r3b.stderr, /successor 不能等於被取消的單號/);
+  const mcpShort = board();
+  const r4 = mcp('cancel', { task_id: P1, successor: '01m9pref1xb' }, { env: mcpShort.env });
+  assert.ok(denied(r4), r4.stderr);
+  assert.match(r4.stderr, /完整 26 碼/);
+  assert.deepEqual(mcpShort.calls(), []);
 
-  // A unique prefix of a different task resolves to that full id; the show uses the full id.
-  const other = board();
-  const r4 = bash(`fleet task cancel ${P1} --successor 01M9PREF1XB`, { env: other.env });
-  assert.ok(passed(r4), r4.stderr);
+  // The cancelled id may still be a prefix. It is resolved, then compared to the full successor.
+  const resolved = board();
+  const r5 = bash(`fleet task cancel 01M9PREF1XA --successor ${P1.toLowerCase()}`, { env: resolved.env });
+  assert.ok(denied(r5), r5.stderr);
+  assert.match(r5.stderr, /successor 不能等於被取消的單號/);
+
+  const other = board({ [P2]: { task_id: P2, state: 'running' } });
+  const r6 = bash(`fleet task cancel ${P1} --successor ${P2.toLowerCase()}`, { env: other.env });
+  assert.ok(passed(r6), r6.stderr);
   assert.ok(other.calls().some((l) => l.includes(`task show ${P2}`)), other.calls().join('\n'));
 
-  const amb = board();
-  const r5 = bash(`fleet task cancel ${P1} --successor 01M9PREF1X`, { env: amb.env });
-  assert.ok(denied(r5), r5.stderr);
-  assert.match(r5.stderr, /不唯一/);
-  assert.deepEqual(amb.calls(), []);
-
-  const log = path.join(TMP, `hooklog-succ-${Date.now()}.jsonl`);
-  const missing = board({}, null);
-  const r6 = bash(`fleet task cancel ${P1} --successor 01M9PREF1XA`, { env: { ...missing.env, AUTOPILOT_HOOK_LOG: log } });
-  assert.ok(denied(r6), r6.stderr);
-  assert.match(r6.stderr, /狀態未知/);
-  const rows = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
-  assert.ok(rows.some((x) => x.hook === 'pm-terminal-call-guard' && x.rule === 'prefix-unknown' && x.decision === 'block'), JSON.stringify(rows));
+  const note = board();
+  const r7 = bash(`fleet task cancel ${P1} --note '殘餘: successor:${P1.toLowerCase()}'`, { env: note.env });
+  assert.ok(denied(r7), r7.stderr);
+  assert.match(r7.stderr, /successor 不能等於被取消的單號/);
 });

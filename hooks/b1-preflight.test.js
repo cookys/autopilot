@@ -151,15 +151,17 @@ test('pm-terminal-call-guard read-back joins an existing problem', () => {
     AUTOPILOT_PM_READBACK: '1',
     AUTOPILOT_CONFIG_FILE: path.join(HOME, 'no-such-autopilot-config.json'),
   });
+  // C4 dropped the mandatory 殘餘 line (already gone at 68afd3f87a; round 1's applyResolvedId
+  // did not remove it). The problem the read-back line joins is the self-successor rule, which stayed.
   const input = {
     session_id: 'sid1',
     tool_name: 'mcp__fleet__task_cancel',
-    tool_input: { task_id: TASK26, note: 'x' },
+    tool_input: { task_id: TASK26, successor: TASK26, note: 'x' },
   };
   const both = runNode(script, JSON.stringify(input), env);
   assert.equal(both.status, 2);
   assert.match(both.stderr, /BLOCKED/);
-  assert.match(both.stderr, /殘餘:/);
+  assert.match(both.stderr, /successor 不能等於被取消的單號/);
   assert.match(both.stderr, /讀回/);
 
   const guard = require('./pm-terminal-call-guard.js');
@@ -187,11 +189,11 @@ test('pm-terminal-call-guard read-back joins an existing problem', () => {
   const noteOnly = runNode(script, JSON.stringify({
     session_id: 'sid1',
     tool_name: 'mcp__fleet__task_cancel',
-    tool_input: { task_id: TASK26, note: 'x' },
+    tool_input: { task_id: TASK26, successor: TASK26, note: 'x' },
   }), Object.assign({}, env, { AUTOPILOT_PM_READBACK: '0' }));
   assert.equal(noteOnly.status, 2);
   assert.match(noteOnly.stderr, /BLOCKED/);
-  assert.match(noteOnly.stderr, /殘餘:/);
+  assert.match(noteOnly.stderr, /successor 不能等於被取消的單號/);
   assert.doesNotMatch(noteOnly.stderr, /讀回/);
 });
 

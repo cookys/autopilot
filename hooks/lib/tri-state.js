@@ -85,9 +85,88 @@ function liveBase() {
   return require('../../scripts/lib/live-state-dir.js').resolveLiveDir({ warn: () => {} }).base;
 }
 
+function sleepMs(ms) {
+  try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch { /* ignore */ }
+}
+
+function hintHolderGone(lock) {
+  let pid;
+  try { pid = Number(String(fs.readFileSync(lock, 'utf8')).trim()); }
+  catch (e) { return !!(e && e.code === 'ENOENT'); }
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return false; }
+  catch (e) { return !!(e && e.code === 'ESRCH'); }
+}
+
+// Per-session lock around the seen file and the queue. A dead holder is taken over at once;
+// a lock older than HINT_LOCK_STALE_MS is taken over too. Past HINT_LOCK_WAIT_MS the caller
+// falls open to the unlocked update (acquireHintLock returns null).
+const HINT_LOCK_WAIT_MS = 200;
+const HINT_LOCK_STALE_MS = 2000;
+
+function acquireHintLock(lock) {
+  const deadline = Date.now() + HINT_LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      const fd = fs.openSync(lock, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
+      try { fs.writeSync(fd, String(process.pid)); } catch { /* pid only helps a later takeover */ }
+      return { fd, lock };
+    } catch (err) {
+      if (!err || err.code !== 'EEXIST') return null;
+      let stale = false;
+      try {
+        const st = fs.statSync(lock);
+        stale = Date.now() - st.mtimeMs > HINT_LOCK_STALE_MS || hintHolderGone(lock);
+      } catch (e) {
+        if (e && e.code === 'ENOENT') continue;
+        return null;
+      }
+      if (stale) {
+        try { fs.unlinkSync(lock); } catch { /* another waiter took it */ }
+        continue;
+      }
+      if (Date.now() >= deadline) return null;
+      sleepMs(5);
+    }
+  }
+}
+
+function releaseHintLock(held) {
+  if (!held) return;
+  try { fs.closeSync(held.fd); } catch { /* already closed */ }
+  // A stale takeover may already own this path. Unlink only while it still names us.
+  try {
+    if (String(fs.readFileSync(held.lock, 'utf8')).trim() === String(process.pid)) fs.unlinkSync(held.lock);
+  } catch { /* taken over or already gone */ }
+}
+
+function writeHint(base, sid, gate, text, key, nowMs) {
+  const seenFile = path.join(base, 'gate-hints', `${sid}.json`);
+  let seen = {};
+  try { const j = JSON.parse(fs.readFileSync(seenFile, 'utf8')); if (j && typeof j === 'object' && !Array.isArray(j)) seen = j; } catch { /* first hint */ }
+  const h = crypto.createHash('sha256').update(`${gate}\u0000${key === undefined ? text : key}`).digest('hex').slice(0, 24);
+  if (Number.isFinite(seen[h]) && nowMs - seen[h] >= 0 && nowMs - seen[h] < HINT_DEDUPE_MS) return 'deduped';
+  for (const k of Object.keys(seen)) if (!(nowMs - seen[k] < HINT_DEDUPE_MS)) delete seen[k];
+  seen[h] = nowMs;
+  const qfile = path.join(base, 'advisory-queue', `${sid}.jsonl`);
+  let rows = [];
+  try { rows = fs.readFileSync(qfile, 'utf8').split('\n').filter(Boolean); } catch { rows = []; }
+  rows.push(JSON.stringify({ ts: new Date(nowMs).toISOString(), source: gate, text }));
+  const tmp = `${qfile}.tmp.${process.pid}`;
+  fs.writeFileSync(tmp, `${rows.slice(-QUEUE_MAX_ENTRIES).join('\n')}\n`, { mode: 0o600 });
+  fs.renameSync(tmp, qfile);
+  const stmp = `${seenFile}.tmp.${process.pid}`;
+  fs.writeFileSync(stmp, JSON.stringify(seen), { mode: 0o600 });
+  fs.renameSync(stmp, seenFile);
+  return 'queued';
+}
+
 /**
  * Queue one hint for the session. Returns 'queued' | 'deduped' | 'skipped' (no session id, or the queue is unwritable).
  * key: what identifies "the same content" (default: the text).
+ * The seen file and the advisory-queue row are one read-modify-write under a per-session lock, so two
+ * gates of the same session cannot drop a row and then have dedupe hide it. If the lock is not taken
+ * within HINT_LOCK_WAIT_MS, the update falls open to the unlocked write.
  */
 function hint(env, { session, gate, text, key, nowMs = Date.now() }) {
   try {
@@ -98,26 +177,10 @@ function hint(env, { session, gate, text, key, nowMs = Date.now() }) {
     const base = liveBase();
     const seenDir = path.join(base, 'gate-hints');
     fs.mkdirSync(seenDir, { recursive: true, mode: 0o700 });
-    const seenFile = path.join(seenDir, `${sid}.json`);
-    let seen = {};
-    try { const j = JSON.parse(fs.readFileSync(seenFile, 'utf8')); if (j && typeof j === 'object' && !Array.isArray(j)) seen = j; } catch { /* first hint */ }
-    const h = crypto.createHash('sha256').update(`${gate}\u0000${key === undefined ? text : key}`).digest('hex').slice(0, 24);
-    if (Number.isFinite(seen[h]) && nowMs - seen[h] >= 0 && nowMs - seen[h] < HINT_DEDUPE_MS) return 'deduped';
-    for (const k of Object.keys(seen)) if (!(nowMs - seen[k] < HINT_DEDUPE_MS)) delete seen[k];
-    seen[h] = nowMs;
-    const qdir = path.join(base, 'advisory-queue');
-    fs.mkdirSync(qdir, { recursive: true, mode: 0o700 });
-    const qfile = path.join(qdir, `${sid}.jsonl`);
-    let rows = [];
-    try { rows = fs.readFileSync(qfile, 'utf8').split('\n').filter(Boolean); } catch { rows = []; }
-    rows.push(JSON.stringify({ ts: new Date(nowMs).toISOString(), source: gate, text }));
-    const tmp = `${qfile}.tmp.${process.pid}`;
-    fs.writeFileSync(tmp, `${rows.slice(-QUEUE_MAX_ENTRIES).join('\n')}\n`, { mode: 0o600 });
-    fs.renameSync(tmp, qfile);
-    const stmp = `${seenFile}.tmp.${process.pid}`;
-    fs.writeFileSync(stmp, JSON.stringify(seen), { mode: 0o600 });
-    fs.renameSync(stmp, seenFile);
-    return 'queued';
+    fs.mkdirSync(path.join(base, 'advisory-queue'), { recursive: true, mode: 0o700 });
+    const held = acquireHintLock(path.join(seenDir, `${sid}.lock`));
+    try { return writeHint(base, sid, gate, text, key, nowMs); }
+    finally { releaseHintLock(held); }
   } catch { return 'skipped'; }
 }
 

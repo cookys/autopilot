@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { spawn } = require('node:child_process');
 
 const SB = fs.mkdtempSync(path.join(os.tmpdir(), 'tri-state-'));
 process.on('exit', () => fs.rmSync(SB, { recursive: true, force: true }));
@@ -46,6 +47,59 @@ test('hint: queued once per 10 minutes per session and content; another session 
   assert.equal(q('s1')[0].source, 'g');
   assert.ok(Number.isFinite(Date.parse(q('s1')[0].ts)), 'advisory-relay drops rows without a parseable ts');
   assert.equal(q('s2').length, 1);
+});
+
+test('hint: two processes for one session both keep a row', async () => {
+  const driver = path.join(SB, 'hint-race.js');
+  fs.writeFileSync(driver, `'use strict';
+const tri = require(${JSON.stringify(path.join(__dirname, 'tri-state.js'))});
+const start = Number(process.env.RACE_AT);
+while (Date.now() < start) {}
+process.stdout.write(tri.hint(process.env, {
+  session: process.env.RACE_SESSION,
+  gate: process.env.RACE_GATE,
+  text: process.env.RACE_TEXT,
+  nowMs: Number(process.env.RACE_NOW),
+}));
+`);
+  const textsOf = (session) => {
+    try {
+      return fs.readFileSync(path.join(process.env.AUTOPILOT_LIVE_DIR, 'advisory-queue', `${session}.jsonl`), 'utf8')
+        .split('\n').filter(Boolean).map((l) => JSON.parse(l).text);
+    } catch { return []; }
+  };
+  const N = 40;
+  for (let i = 0; i < N; i++) {
+    const session = `conc${i}`;
+    const startAt = Date.now() + 30;
+    const outs = await new Promise((resolve, reject) => {
+      let pending = 2;
+      const got = [];
+      const timer = setTimeout(() => reject(new Error(`race children hung at ${i}`)), 8000);
+      for (const [gate, text] of [['gateA', `A${i}`], ['gateB', `B${i}`]]) {
+        const c = spawn(process.execPath, [driver], {
+          env: {
+            ...process.env,
+            HOME: SB,
+            RACE_AT: String(startAt),
+            RACE_SESSION: session,
+            RACE_NOW: String(NOW),
+            RACE_GATE: gate,
+            RACE_TEXT: text,
+          },
+          timeout: 5000,
+        });
+        let buf = '';
+        c.stdout.on('data', (d) => { buf += d; });
+        c.on('close', () => {
+          got.push(buf.trim());
+          if (--pending === 0) { clearTimeout(timer); resolve(got); }
+        });
+      }
+    });
+    assert.deepEqual(outs.sort(), ['queued', 'queued'], `iteration ${i} statuses ${outs.join(',')}`);
+    assert.deepEqual(textsOf(session).sort(), [`A${i}`, `B${i}`], `lost update on iteration ${i}`);
+  }
 });
 
 test('auditUnknownAllow writes one unknown_allow row', () => {

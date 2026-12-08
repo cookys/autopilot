@@ -45,11 +45,15 @@ test('Bash forms: result <id> done and close <id> are checked; progress, accepte
   assert.deepEqual(calls.map((c) => [c.id, c.idLiteral, c.text]), [[ID, true, 'a b']]);
 });
 
-test('an unreadable show, a variable id or a non-26-char id skips the check (allow)', () => {
-  assert.equal(decide(mcp('done'), {}, { show: () => ({ ok: false, unknown: true, why: 'timeout' }) }), null);
-  assert.equal(decide(mcp('done'), {}, { show: () => { throw new Error('boom'); } }), null);
-  assert.equal(decide(bash('fleet task result $T done ok'), {}, { show: show(ESCALATED) }), null);
-  assert.equal(decide(bash('fleet task result 01M9C1ASS done ok'), {}, { show: show(ESCALATED) }), null);
+test('an unreadable show, a variable id or a non-26-char id refuses that one close', () => {
+  const unread = decide(mcp('done'), {}, { show: () => ({ ok: false, unknown: true, why: 'timeout' }) });
+  assert.ok(unread && /timeout/.test(unread[0]) && /26 碼/.test(unread[0]));
+  const thrown = decide(mcp('done'), {}, { show: () => { throw new Error('boom'); } });
+  assert.ok(thrown && /boom/.test(thrown[0]) && /26 碼/.test(thrown[0]));
+  const variable = decide(bash('fleet task result $T done ok'), {}, { show: show(ESCALATED) });
+  assert.ok(variable && /字面值/.test(variable[0]) && /26 碼/.test(variable[0]));
+  const short = decide(bash('fleet task result 01M9C1ASS done ok'), {}, { show: show(ESCALATED) });
+  assert.ok(short && /不是完整 26 碼/.test(short[0]) && /26 碼/.test(short[0]));
 });
 
 function sandbox(task) {
@@ -62,16 +66,40 @@ function sandbox(task) {
   const run = (input, extra = {}) => spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8', env: { ...env, ...extra }, timeout: 20000 });
   const log = () => (fs.existsSync(env.AUTOPILOT_HOOK_LOG) ? fs.readFileSync(env.AUTOPILOT_HOOK_LOG, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
   const calls = () => (fs.existsSync(path.join(dir, 'calls.log')) ? fs.readFileSync(path.join(dir, 'calls.log'), 'utf8').split('\n').filter(Boolean) : []);
-  return { dir, run, log, calls };
+  return { dir, run, log, calls, env };
 }
 
-test('process: blocks with exit 2 and an audit row; the off switch allows and is audited; one show, no tasks read', () => {
+function seedShow(env, task) {
+  const frc = require('../scripts/lib/fleet-read-cache.js');
+  frc.storeEntry(['task', 'show', task.task_id, '--json'], { env, bin: 'fleet' }, { status: 0, stdout: JSON.stringify(task) });
+}
+
+test('cache miss refuses that close and does not spawn fleet; a cached show still applies the class check', () => {
+  const miss = sandbox(ESCALATED);
+  const m = miss.run(mcp('done'));
+  assert.equal(m.status, 2, m.stderr);
+  assert.match(m.stderr, /26 碼/);
+  assert.doesNotMatch(m.stderr, /故障類別/);
+  assert.deepEqual(miss.calls(), [], miss.calls().join('\n'));
+  fs.rmSync(miss.dir, { recursive: true, force: true });
+
+  const hit = sandbox(ESCALATED);
+  seedShow(hit.env, ESCALATED);
+  const h = hit.run(mcp('done'));
+  assert.equal(h.status, 2, h.stderr);
+  assert.match(h.stderr, /故障類別/);
+  assert.deepEqual(hit.calls(), [], hit.calls().join('\n'));
+  fs.rmSync(hit.dir, { recursive: true, force: true });
+});
+
+test('process: blocks with exit 2 and an audit row; the off switch allows and is audited; the cached show spawns no fleet', () => {
   const sb = sandbox(ESCALATED);
+  seedShow(sb.env, ESCALATED);
   const r = sb.run(mcp('done'));
   assert.equal(r.status, 2, r.stderr);
   assert.match(r.stderr, /^BLOCKED: 升級單（反覆補丁）結案前必須寫明故障類別/);
   assert.ok(sb.log().some((x) => x.hook === 'class-close-guard' && x.rule === 'class_close' && x.decision === 'block'));
-  assert.deepEqual(sb.calls(), [`task show ${ID} --json`]);
+  assert.deepEqual(sb.calls(), []);
   const off = sb.run(mcp('done'), { AUTOPILOT_CLASS_CLOSE_GUARD: 'off' });
   assert.equal(off.status, 0);
   assert.ok(sb.log().some((x) => x.rule === 'off' && x.decision === 'allow'));
@@ -86,6 +114,23 @@ test('process: a Bash command that is not a fleet result/close starts no fleet p
   assert.equal(sb.run(bash('fleet tasks --mine')).status, 0);
   assert.deepEqual(sb.calls(), []);
   fs.rmSync(sb.dir, { recursive: true, force: true });
+});
+
+test('negative control: allowing an unresolved close is the bug; Stop and a plain cached task are not refused', () => {
+  const short = bash('fleet task result 01M9C1ASS done ok');
+  assert.ok(decide(short, {}, { show: show(ESCALATED) }));
+  const src = fs.readFileSync(HOOK, 'utf8');
+  const from = /return unresolved\([\s\S]*?\);/g;
+  assert.ok(from.test(src), 'mutant anchor missing');
+  const file = path.join(__dirname, `.mut-class-close-${process.pid}.js`);
+  fs.writeFileSync(file, src.replace(from, 'return null;'));
+  try {
+    const mut = require(file);
+    assert.equal(mut.decide(short, {}, { show: show(ESCALATED) }), null, 'mutant lets a short id through');
+  } finally { fs.rmSync(file, { force: true }); }
+  assert.equal(decide({ hook_event_name: 'Stop', ...mcp('done') }, {}, { show: show(ESCALATED) }), null);
+  assert.equal(decide(mcp('done'), {}, { show: show(PLAIN) }), null);
+  assert.equal(decide(bash(`fleet task show ${ID}`), {}, { show: show(ESCALATED) }), null);
 });
 
 test('retired: close-dangling-guard has no file and no registration; class-close-guard holds its chain slot', () => {

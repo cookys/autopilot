@@ -22,8 +22,10 @@
  * Removed in C4 (format rules, 224 of 331 blocks in the PM audit): the 26-char requirement, the mandatory
  * `殘餘:` destination line of a cancel note and its one-destination / successor-format rules, and the refusal of an
  * accept whose closing text contains 建議 / 下一步 / 後續 without a follow-up task (false block 01M9673ZNBAV9Y1YJDVM5ATQRZ).
- * Kept: a successor (flag, MCP field or `殘餘: successor:` line) must not be the cancelled task itself, and the
- * show-based checks: cancel `併入 <id>` / `merge into <id>` / successor targets must exist and not be terminal; an
+ * Kept: a `--successor` or MCP `successor` is upper-cased and must already be the full 26 characters (a short
+ * value refuses this one call and is not prefix-resolved). A successor named that way, or by a `殘餘: successor:`
+ * line, must not be the cancelled task itself, and the show-based checks: cancel `併入 <id>` / `merge into <id>` /
+ * successor targets must exist and not be terminal; an
  * accept's done_when items need refs. Class: action-guard (docs/hook-gate-classes.md): an unreadable `task show` in
  * those checks refuses this one call (狀態未知) and never blocks a Stop. The block names `node scripts/pm-task-readback.js <ids...>`.
  *
@@ -125,14 +127,14 @@ let ctxRaw = '';
 
 // A required destination starts its own line. A successor id is exactly 26 chars and then ends
 // (end, whitespace, or ; , ； ， 。). A longer token is not a destination.
-const DEST_LINE = /(?:^|\n)[ \t]*殘餘:[ \t]*(successor:([0-9A-HJKMNP-TV-Z]{26})(?=$|[\s;,；，。])|done_elsewhere:\S+|obsolete:\S+)/g;
+const DEST_LINE = /(?:^|\n)[ \t]*殘餘:[ \t]*(successor:([0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{26})(?=$|[\s;,；，。])|done_elsewhere:\S+|obsolete:\S+)/g;
 
 function destinations(text) {
   const out = [];
   const re = new RegExp(DEST_LINE.source, 'g');
   let m;
   while ((m = re.exec(text || ''))) {
-    if (m[2]) out.push({ kind: 'successor', id: m[2] });
+    if (m[2]) out.push({ kind: 'successor', id: m[2].toUpperCase() });
     else if (m[1].startsWith('done_elsewhere:')) out.push({ kind: 'done_elsewhere' });
     else out.push({ kind: 'obsolete' });
   }
@@ -146,11 +148,21 @@ function cancelNote(note) {
   return ctxRaw || n;
 }
 
+// A successor flag or MCP field is not a prefix. Upper-case it and require the full 26 characters.
+// A short value is refused; it is not resolved from the cache. Empty is left for the caller to skip.
+function canonicalSuccessor(raw) {
+  const shown = String(raw).trim();
+  const id = shown.toUpperCase();
+  if (!ID26.test(id)) return { refuse: `successor「${shown || '（空）'}」不是完整 26 碼單號。請改用完整 26 碼單號再試` };
+  return { id };
+}
+
 // The `殘餘:` line is optional (C4). When a successor is named, by flag / MCP field or by that line, it must not be the
-// cancelled task itself; nothing else about the note's form is checked.
+// cancelled task itself; nothing else about the note's form is checked. Both ids are full 26-character upper-case
+// by the time this runs (the cancelled id may have been prefix-resolved; the successor is never prefix-resolved).
 function checkDisposition(c, problems) {
   const dests = destinations(cancelNote(c.note));
-  const succ = c.successor !== undefined && c.successor !== null ? String(c.successor) : '';
+  const succ = c.successor !== undefined && c.successor !== null ? String(c.successor).trim().toUpperCase() : '';
   if ((succ && succ === c.id) || dests.some((d) => d.kind === 'successor' && d.id === c.id)) problems.push('successor 不能等於被取消的單號');
 }
 
@@ -221,10 +233,15 @@ function checkCall(c, problems, env, deps = {}) {
   if (c.verb !== '?') {
     if (c.idDyn) problems.push(`單號是變數或命令替換，無法靜態確認，現為「${c.id || '（空）'}」`);
     else applyResolvedId(c.id, (id) => { c.id = id; }, problems, env, deps);
-    // The successor is a task id too. Leave an empty one alone. A unique prefix of the
-    // cancelled task must compare equal to the full id in checkDisposition.
-    if (c.verb === 'cancel' && c.successor !== undefined && c.successor !== null && String(c.successor) !== '') {
-      applyResolvedId(c.successor, (id) => { c.successor = id; }, problems, env, deps);
+    // The successor is not a prefix. Leave an empty one alone. A short or non-26 value is
+    // refused with a retry; it is not resolved, so it cannot escape the self-successor check
+    // by failing to equal the cancelled task's full id.
+    if (c.verb === 'cancel' && c.successor !== undefined && c.successor !== null && String(c.successor).trim() !== '') {
+      const n = canonicalSuccessor(c.successor);
+      if (n.refuse) {
+        problems.push(n.refuse);
+        c.successor = undefined;
+      } else c.successor = n.id;
     }
   }
   if (c.verb === 'cancel') checkDisposition(c, problems);
@@ -622,7 +639,8 @@ function showCheckProblems(c, env, deps, problems) {
     const note = cancelNote(c.note);
     const ids = new Set(mergeTargets(note));
     for (const d of destinations(note)) if (d.kind === 'successor') ids.add(d.id);
-    if (c.successor && ID26.test(String(c.successor))) ids.add(String(c.successor));
+    const succNorm = c.successor !== undefined && c.successor !== null ? String(c.successor).trim().toUpperCase() : '';
+    if (succNorm && ID26.test(succNorm)) ids.add(succNorm);
     ids.delete(c.id);
     for (const id of ids) {
       const r = show(id);

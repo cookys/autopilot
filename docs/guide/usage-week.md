@@ -17,7 +17,7 @@ node scripts/usage-week-report.js build --week 2026-W49 --send
 
 各主機的 export 會上傳 bundle，送出的訊息只有 `[usage-week] <host> <week>`，ref 走附件。第一次失敗後等 30 分鐘重試一次，兩次都失敗會以非零結束並寫一行到本機 service journal。收到附件的資料席執行 add，由 fleet fetch 驗 SHA。已知目標週時可加 `--week` 核對附件。
 
-收件、查缺和建表共用 `<state-dir>/usage-week/<W>/`。每個主機一個 `<host>.json`，僅在新件的 `exported_at` 較晚時替換。build 將 Markdown 印到 stdout，並寫入 `output/usage-week.md` 與 `output/usage-week.json`。06:00 依當時的收件狀態送出，名冊中未到的主機列為「缺件」。同週的 add 和 build 以 Linux `flock` 序列化。成功傳送後留下 `sent`，晚到件照常入檔。若 fleet 執行檔遺失或無執行權限，修復後可直接重試。若傳送結果不明且只留下 `.sending`，應核對 courier 是否已接受訊息；已送達就將該檔改名為 `sent`，確認未送達才移除並重跑。
+收件、查缺和建表共用 `<state-dir>/usage-week/<W>/`。每個主機一個 `<host>.json`，僅在新件的 `exported_at` 較晚時替換。正式收件和樣張都要求 `exported_at` 與週期起訖時間能精確表示到毫秒。例如 `.123000Z` 可收，`.123001Z` 會被拒收。build 將 Markdown 印到 stdout，並寫入 `output/usage-week.md` 與 `output/usage-week.json`。06:00 依當時的收件狀態送出，名冊中未到的主機列為「缺件」。同週的 add 和 build 以 Linux `flock` 序列化。成功傳送後留下 `sent`，晚到件照常入檔。若 fleet 執行檔遺失或無執行權限，修復後可直接重試。若傳送結果不明且只留下 `.sending`，應核對 courier 是否已接受訊息；已送達就將該檔改名為 `sent`，確認未送達才移除並重跑。
 
 ## 樣張與讀數
 
@@ -30,7 +30,8 @@ node scripts/usage-week-report.js build --sample --bundle sample.json
 
 - 「0 實測」表示讀到來源、該項沒有事件。「數不到」表示來源或數值缺失。「N 實測 + 數不到」保留已讀到的部分。表一把同次數的名字並列，包含 repo 的技能、本週觀察到的其他技能與 stage graph 節點。表一的「直接指令」子表逐席列出 `dispatch_hetero`、`dispatch_author`、`dispatch_review`。每筆 assistant Bash 呼叫依呼叫時間歸週，指令文字每符合一種派工腳本名稱就為該欄加一，同一訊息與工具 ID 的跨檔副本只算一次。舊版附件缺此欄時顯示「數不到」。
 - 歸席以本 courier 的 session ID 優先，子代理繼承父 session。專案僅對到一席時採用該席，多席或無席則顯示「歸席數不到」。派工暫存目錄另列。閘門依主機彙整，包括 native 與 JS guard。
-- 節點只採用配對成功的 stage-advance 回傳，依結果時間計入轉入的節點；缺結果時依呼叫時間歸週。可辨識的拒絕、同節點更新及 `--coarse`、`--resume-from` 指令略過。一般轉移呼叫缺少結果或無法判讀時，列入「節點數不到筆數」。token 按訊息 ID 去重。派工帳本按 run ID 取最後一列，優先採用實際服務引擎與模型。重疊 session 優先保留有 token 的帳本列，帳本全空才取 transcript 實測值。
+- 節點只採用配對成功的 stage-advance 回傳，依結果時間計入轉入的節點；呼叫缺時間但有工具 ID 時，仍可配對。缺結果時依呼叫時間歸週。可辨識的拒絕、同節點更新及 `--coarse`、`--resume-from` 指令略過。一般轉移呼叫缺少結果或無法判讀時，列入「節點數不到筆數」。同一結果有多份副本時，保留可判讀的拒絕或轉移。
+- token 按訊息 ID 去重。派工帳本按 run ID 取最後一列，優先採用實際服務引擎與模型。只要訊息的任一副本來自帳本已有 token 的 session，所有副本都略過 token 計數。帳本全空才取 transcript 實測值。帳本覆蓋只看報告週所跨的月份檔是否可讀。
 - Token 合計加總輸入、輸出、快取讀與快取寫。帳本另有推理 token 時單列，避免重複加進輸出。合成訊息、缺 usage 與缺時間的筆數留在 bundle 的 `flags` 或 `diagnostics`。收集器只輸出名稱、計數、統計範圍與量測狀態。
 
 ## 環境與路徑

@@ -48,7 +48,7 @@ const isCell = c => keysOnly(c, ['value', 'flag', 'partial']) && (c.partial === 
   (c.flag === 'measured' ? Number.isSafeInteger(c.value) && c.value >= 0 : c.flag === 'unavailable' && c.value === null);
 const countMap = m => namedMap(m, isCell);
 const ledgerKeys = [...transcriptKeys, 'reasoning_tokens'];
-const iso = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/.test(v) && Number.isFinite(Date.parse(v));
+const iso = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3}0*)?)?(?:Z|[+-]\d{2}:?\d{2})$/.test(v) && Number.isFinite(Date.parse(v));
 const tokenMap = m => keysOnly(m, ledgerKeys) && countMap(m);
 
 function validSeat(s) {

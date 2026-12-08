@@ -8,6 +8,7 @@ const path = require('node:path');
 const readline = require('node:readline');
 const { execFileSync } = require('node:child_process');
 const { parseArgs } = require('node:util');
+const { lex, normalize } = require('../hooks/lib/bash-lexer');
 const { statsPath } = require('../hooks/_shared/hook-log');
 const { parsePeers } = require('./lib/fleet-peers');
 const { USAGE_KEYS } = require('./lib/dispatch-usage');
@@ -169,14 +170,13 @@ async function readLedger(dir, window, diag) {
   const last = new Map();
   const files = list(dir)?.filter(f => f.isFile() && /^dispatch-usage-\d{6}\.jsonl$/.test(f.name)) || [];
   const readable = new Set();
-  let complete = true;
   for (const f of files) {
     const ok = await readRows(path.join(dir, f.name), diag, row => {
       if (typeof row.run_id === 'string' && row.run_id) last.set(row.run_id, row);
     });
     if (ok) readable.add(f.name);
-    else complete = false;
   }
+  let complete = true;
   const month = new Date(window.start);
   month.setUTCDate(1);
   month.setUTCHours(0, 0, 0, 0);
@@ -202,8 +202,15 @@ const commandRules = {
 const commandKeys = Object.keys(commandRules);
 const transcriptKeys = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'];
 const hasUsage = (usage, keys) => keys.some(k => numeric(usage?.[k]));
-// Match the executable position, including a node script after a shell separator.
-const stageCommand = /(?:^|[;&|\n])\s*(?:(?:\w+=\S+|env)\s+)*(?:(?:[^\s;&|]*\/)?node\s+)?(?:"(?:[^"\n]*\/)?stage-advance\.js"|'(?:[^'\n]*\/)?stage-advance\.js'|(?:[^\s;"'&|]*\/)?stage-advance\.js)(?=\s|$)/;
+function isStageCommand(command) {
+  if (!command.includes('stage-advance.js')) return false;
+  return lex(command).segs.some(({ words }) => {
+    const argv = normalize(words).map(word => word.text);
+    const script = path.basename(argv[0] || '') === 'node' ? 1 : 0;
+    return path.basename(argv[script] || '') === 'stage-advance.js' &&
+      !argv.slice(script + 1).some(arg => /^--(?:coarse|resume-from)(?:=|$)/.test(arg));
+  });
+}
 
 function transition(block) {
   const content = block.content;
@@ -239,8 +246,9 @@ async function collect(args) {
   let readableTranscripts = false;
   const incomplete = new Set();
   const messages = new Map();
+  const coveredMessageIds = new Set();
   const assigned = new Map();
-  const calls = [];
+  const calls = new Map();
   const results = new Map();
   const seenTools = new Set();
 
@@ -290,20 +298,25 @@ async function collect(args) {
         only(directory.projects.get(project) || directory.projects.get(projectName)));
       const key = member || projectSeat(temp ? '派工暫存' : project);
       const s = seat(key, member);
+      const coveredSession = ledger.providerIds.has(sid);
       if (member) addMember(assigned, sid, member);
       const ok = await readRows(file, diagnostics.transcript, row => {
         const time = Date.parse(row.timestamp);
+        const dated = Number.isFinite(time);
         const within = inWindow(time, window, diagnostics.transcript);
-        if (row.type === 'assistant' && Number.isFinite(time) && row.message?.model !== '<synthetic>' &&
+        if (coveredSession && row.type === 'assistant' && row.message?.id) coveredMessageIds.add(row.message.id);
+        if (row.type === 'assistant' && dated && row.message?.model !== '<synthetic>' &&
             hasUsage(row.message?.usage, transcriptKeys)) measuredSessions.add(sid);
-        if (!Number.isFinite(time) || !row.message) return;
+        if (!row.message) return;
         const msg = row.message;
         const blocks = Array.isArray(msg.content) ? msg.content : [];
         for (const block of blocks) {
           if (!block) continue;
-          if (row.type === 'user' && block.type === 'tool_result' && block.tool_use_id) {
+          if (row.type === 'user' && dated && block.type === 'tool_result' && block.tool_use_id) {
             const to = transition(block);
-            results.set(block.tool_use_id, { to, within });
+            if (to !== null || results.get(block.tool_use_id)?.to == null) {
+              results.set(block.tool_use_id, { to, within });
+            }
           }
           if (row.type !== 'assistant' || block.type !== 'tool_use') continue;
           if (within && block.name === 'Skill' && name(block.input?.skill)) {
@@ -313,19 +326,23 @@ async function collect(args) {
           if (block.name === 'Bash' && typeof block.input?.command === 'string') {
             const command = block.input.command;
             const direct = within ? commandKeys.filter(key => commandRules[key].test(command)) : [];
-            const stage = stageCommand.test(command) && !/(?:^|\s)--(?:coarse|resume-from)(?:[=\s]|$)/.test(command);
-            if ((!stage && !direct.length) || !firstToolUse(msg.id, block.id)) continue;
-            for (const key of direct) increment(s.commands, key);
-            if (stage) calls.push({ id: block.id, s, within });
+            if (direct.length && firstToolUse(msg.id, block.id)) {
+              for (const key of direct) increment(s.commands, key);
+            }
+            if ((block.id || within) && isStageCommand(command)) {
+              const key = block.id ? JSON.stringify([msg.id, block.id]) : Symbol();
+              const previous = calls.get(key);
+              if (!previous || (!previous.dated && dated)) calls.set(key, { id: block.id, s, within, dated });
+            }
           }
         }
-        if (!within || row.type !== 'assistant') return;
+        if (!within || row.type !== 'assistant' || coveredSession) return;
         // Keep only the projected token fields. A later measured copy can fill a streaming placeholder.
         const id = msg.id || Symbol();
         if (messages.has(id) && !hasUsage(msg.usage, transcriptKeys)) return;
         const model = msg.model === '<synthetic>' ? msg.model : name(msg.model) ? msg.model : 'unknown';
         const usage = Object.fromEntries(transcriptKeys.filter(k => numeric(msg.usage?.[k])).map(k => [k, msg.usage[k]]));
-        messages.set(id, { sid, s, model, usage });
+        messages.set(id, { s, model, usage });
       });
       if (ok) { markReadable(s); readableTranscripts = true; }
       else incomplete.add(s);
@@ -340,17 +357,17 @@ async function collect(args) {
   }
   if (!Object.keys(seats).length) seat(host + '/未歸席', false);
 
-  for (const { id, s, within } of calls) {
+  for (const { id, s, within } of calls.values()) {
     const result = results.get(id);
     if (!(result ? result.within : within)) continue;
     if (result?.to) increment(s.nodes, result.to);
     else if (result?.to !== false) increment(s.flags, 'unavailable_nodes');
   }
-  for (const { sid, s, model, usage } of messages.values()) {
+  for (const [id, { s, model, usage }] of messages) {
+    if (coveredMessageIds.has(id)) continue;
     if (model === '<synthetic>') increment(s.flags, 'synthetic');
     else if (!hasUsage(usage, transcriptKeys)) increment(s.flags, 'missing_usage');
     else {
-      if (ledger.providerIds.has(sid)) continue;
       addUsage(s.tokens_by_model[model] ||= dict(), usage, transcriptKeys);
     }
   }

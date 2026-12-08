@@ -22,7 +22,8 @@ async function setup(t) {
     "else if (cmd === 'send') { for (let i=2;i<args.length;i+=2) { if(args[i]!=='--attach')process.exit(7); fs.accessSync(args[i+1]); } }",
     'else process.exit(9);',
   ].join('\n'), { mode: 0o755 });
-  const env = { PATH: process.env.PATH, HOME: dir, FLEET_BIN: bin, AUTOPILOT_USAGE_HOST: 'fixture',
+  const env = { PATH: process.env.PATH, HOME: dir, AUTOPILOT_ACCOUNTS_DIR: path.join(dir, 'accounts'),
+    FLEET_BIN: bin, AUTOPILOT_USAGE_HOST: 'fixture',
     AUTOPILOT_USAGE_ROSTER: 'alpha,beta,absent', AUTOPILOT_USAGE_PM_TO: 'example/group/recipient' };
   const options = { cwd: dir, env };
   const run = async (...args) => (await exec(process.execPath, [script, ...args, '--state-dir', dir], options)).stdout;
@@ -178,6 +179,7 @@ test('official period must match both ISO week endpoints before replacing a subm
   await run('add', '--ref', blob(bundle));
   for (const period of [
     { ...bundle.period, start: '2026-11-30T00:00:01Z' },
+    { ...bundle.period, end: '2026-12-07T00:00:00.0009Z' },
     { ...bundle.period, end: '2026-12-06T23:59:59Z' }, null,
   ]) {
     const newer = { ...bundle, exported_at: '2026-12-10T00:00:00Z', period };
@@ -188,6 +190,17 @@ test('official period must match both ISO week endpoints before replacing a subm
   delete legacy.period;
   await run('add', '--ref', blob(legacy));
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(inbox, 'fixture.json'))), legacy);
+});
+
+test('two exports in one millisecond require exact millisecond precision for inbox and sample', async t => {
+  const { run, inbox, bundle, blob } = await setup(t);
+  const exact = { ...bundle, exported_at: '2026-12-09T00:00:00.123000Z' };
+  const first = blob(exact);
+  const later = blob({ ...bundle, exported_at: '2026-12-09T00:00:00.123001Z' });
+  await run('add', '--ref', first);
+  await assert.rejects(run('add', '--ref', later), /invalid bundle/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(inbox, 'fixture.json'))), exact);
+  await assert.rejects(run('build', '--sample', '--bundle', first, '--bundle', later), /invalid bundle/);
 });
 
 test('confirmed fleet launch failures allow retry while ambiguous sends remain pending', async t => {

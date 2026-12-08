@@ -31,8 +31,8 @@ function fixture(t) {
     { member: 'remote', sub: 'foreign', courier: 'other' },
   ] }));
   put('directory', 'first kind=Session project=shared\nsecond kind=Session project=shared\nthird kind=Session project=unique\n');
-  function run(args, liveLookup = false) {
-    const out = execFileSync(process.execPath, [path.join(__dirname, 'usage-week-collect.js'),
+  function run(args, liveLookup = false, nodeArgs = []) {
+    const out = execFileSync(process.execPath, [...nodeArgs, path.join(__dirname, 'usage-week-collect.js'),
       '--projects-dir', 'projects', '--skills-dir', 'skills', '--state-dir', 'state',
       ...(liveLookup ? [] : ['--peers-json', 'peers', '--directory-text', 'directory']), '--now', end, ...args], {
       cwd: root, env: { PATH: process.env.PATH, HOME: root, AUTOPILOT_ACCOUNTS_DIR: path.join(root, 'accounts'), FLEET_BIN: path.join(root, 'fleet'),
@@ -41,7 +41,7 @@ function fixture(t) {
     assert.doesNotMatch(out, /PRIVATE_PAYLOAD|stage-advance\.js/);
     return JSON.parse(out);
   }
-  return { put, rows, collect: (...args) => run(args), lookup: () => run([], true), root };
+  return { put, rows, run, collect: (...args) => run(args), lookup: () => run([], true), root };
 }
 
 function assistant(id, model, usage, content = [], timestamp = start) {
@@ -92,6 +92,21 @@ test('recursive transcripts, local attribution, counters, UTC window and paired 
   assert.equal(b.seats['fixture/派工暫存'].flags.attribution, 'unavailable');
   assert.equal(b.seats.third.flags.attribution, 'measured');
   assert.equal(b.seats.remote, undefined);
+});
+
+test('quoted coarse and resume options apply only to their stage invocation', t => {
+  const { collect, rows } = fixture(t);
+  const bash = (id, args) => call(id, 'Bash', { command: 'node scripts/stage-advance.js ' + args });
+  rows(project + 'parent.jsonl', assistant('calls', 'model', {}, [
+    bash('coarse', "'--coarse' build"), bash('resume', '"--resume-from" old'),
+    bash('real', "--to verify && echo '--coarse'"),
+  ]), { type: 'user', timestamp: start, message: { content: [
+    { type: 'tool_result', tool_use_id: 'coarse', content: '{"allowed":true,"coarse_stage":"build"}' },
+    { type: 'tool_result', tool_use_id: 'resume', content: '{"allowed":true,"resumed_from":"old"}' },
+  ] } }, stageResult('real', start));
+  const s = collect().seats.first;
+  assert.deepEqual(s.nodes.verify, measured(1));
+  assert.deepEqual(s.flags.unavailable_nodes, measured(0));
 });
 
 test('ledger selects the last row before dates, prefers measured provider usage, resolves requester', t => {
@@ -198,6 +213,22 @@ test('ledger coverage requires each UTC month intersecting the half-open week', 
   assert.equal(collect('--week', '2026-W49').dispatch.flag, 'measured');
 });
 
+test('an unreadable historical ledger does not reduce coverage of a readable reporting month', t => {
+  const { run, put } = fixture(t);
+  put('state/dispatch-usage-202610.jsonl', '');
+  put('state/dispatch-usage-202612.jsonl', '');
+  // Remove the listed file just before open. This produces a real read error even as root.
+  put('expire-ledger.cjs', [
+    "const fs = require('node:fs');",
+    'const open = fs.createReadStream;',
+    'fs.createReadStream = (file, options) => {',
+    "  if (file.endsWith('dispatch-usage-202610.jsonl')) fs.unlinkSync(file);",
+    '  return open(file, options);',
+    '};',
+  ].join('\n'));
+  assert.equal(run(['--week', '2026-W50'], false, ['--require', './expire-ledger.cjs']).dispatch.flag, 'measured');
+});
+
 test('provider overlap is resolved before adjacent reports partition both sources', t => {
   const { collect, rows } = fixture(t);
   const run = { run_id: 'dispatch', runner: 'claude', model: 'model', started_at: Date.parse(end) / 1000 - 1 };
@@ -215,6 +246,25 @@ test('provider overlap is resolved before adjacent reports partition both source
   assert.deepEqual(after.seats.second.tokens_by_model.model.input_tokens, measured(7));
 });
 
+test('a ledger-covered copy suppresses a message across session files in either scan order', t => {
+  const { collect, rows } = fixture(t);
+  const sunday = '2026-12-06T23:59:59Z';
+  const copy = (id, timestamp = end) => assistant(id, 'model', { input_tokens: 7 }, [], timestamp);
+  rows('state/dispatch-usage-202611.jsonl');
+  rows('state/dispatch-usage-202612.jsonl', { run_id: 'r', provider_session_id: 'parent',
+    started_at: Date.parse(sunday) / 1000, runner: 'claude', model: 'model', usage: { input_tokens: 21 } });
+  rows(project + 'a.jsonl', copy('covered-last'));
+  rows(project + 'parent.jsonl', copy('covered-first'), copy('covered-last'), copy('earlier-week', sunday));
+  rows(project + 'z.jsonl', copy('covered-first'), copy('earlier-week'));
+  const before = collect('--week', '2026-W49');
+  const after = collect('--week', '2026-W50');
+  assert.deepEqual(before.dispatch.by_engine.claude.model.input_tokens, measured(21));
+  assert.deepEqual(after.dispatch.by_engine, {});
+  for (const b of [before, after]) {
+    for (const s of Object.values(b.seats)) assert.deepEqual(s.tokens_by_model, {});
+  }
+});
+
 const stageCall = id => call(id, 'Bash', { command: 'node scripts/stage-advance.js --to verify' });
 const stageResult = (id, timestamp) => ({ type: 'user', timestamp, message: { content: [
   { type: 'tool_result', tool_use_id: id, content: JSON.stringify({ allowed: true, from: 'implement', to: 'verify' }) },
@@ -222,14 +272,33 @@ const stageResult = (id, timestamp) => ({ type: 'user', timestamp, message: { co
 
 test('stage results own the transition week across the Monday boundary', t => {
   const { collect, rows } = fixture(t);
-  rows(project + 'parent.jsonl', assistant('sun', 'model', {}, [stageCall('stage')], '2026-12-06T23:59:59Z'),
-    stageResult('stage', end));
+  const undated = assistant('no-date', 'model', {}, [stageCall('linked'), stageCall('unmatched')]);
+  delete undated.timestamp;
+  rows(project + 'parent.jsonl', undated, assistant('sun', 'model', {}, [stageCall('stage')], '2026-12-06T23:59:59Z'),
+    assistant('no-date', 'model', {}, [stageCall('unmatched')], '2026-12-06T23:59:59Z'),
+    stageResult('stage', end), stageResult('linked', end));
   const sunday = collect('--week', '2026-W49').seats.first;
   const monday = collect('--week', '2026-W50').seats.first;
-  assert.deepEqual(sunday.flags.unavailable_nodes, measured(0));
+  assert.deepEqual(sunday.flags.unavailable_nodes, measured(1));
   assert.deepEqual(sunday.nodes.verify, measured(0));
-  assert.deepEqual(monday.nodes.verify, measured(1));
+  assert.deepEqual(monday.nodes.verify, measured(2));
   assert.deepEqual(monday.flags.unavailable_nodes, measured(0));
+});
+
+test('an undecodable result copy preserves an earlier denial or transition and its week', t => {
+  const { collect, rows } = fixture(t);
+  const result = (id, content) => ({ type: 'tool_result', tool_use_id: id, content });
+  rows(project + 'parent.jsonl', assistant('calls', 'model', {}, [stageCall('denied'), stageCall('ok')]),
+    { type: 'user', timestamp: start, message: { content: [result('denied', '{"allowed":false}')] } },
+    stageResult('ok', start));
+  rows(project + 'z.jsonl', { type: 'user', timestamp: end, message: { content: [
+    result('denied', 'unreadable'), result('ok', 'unreadable'),
+  ] } });
+  const before = collect('--week', '2026-W49').seats.first;
+  const after = collect('--week', '2026-W50').seats.first;
+  assert.deepEqual(before.nodes.verify, measured(1));
+  assert.deepEqual(before.flags.unavailable_nodes, measured(0));
+  assert.deepEqual(after.flags.unavailable_nodes, measured(0));
 });
 
 test('transcript copies share activity identities and pair results from either file', t => {

@@ -89,11 +89,15 @@ Fleet-Task: 01M9BD3C4R8MSM7APD6ZWPYW6W
 2. **登記**：派工建立的每個工作目錄與分支，都寫進 `dispatch-residue.js` 的每單登記（repo、路徑、分支、建立時間、run-id），以單號為鍵；同一份登記同時寫一行到 fleet 單（`fleet task comment`，只在派工端寫，hook 不連 hub，維持 R6）。
 3. **終態機器收尾**：`ticket-closeout.js --task <id>` 讀登記逐項處理：
    - 已合進整合分支 → 刪本地分支（`git branch -d`）與工作目錄；
-   - 沒合進（取消、退回、被取代）→ 把 tip 寫成 `refs/archive/<branch>`（讀回 sha 相符），移除乾淨的工作目錄；**本地分支保留**並寫進 residue（R2：tip 不是整合分支的祖先就不刪，封存 ref 不改變這一點）；
+   - 沒合進（取消、退回、被取代）→ 先封存再刪（PM 01M9BW6NPJ：R2 保護的是「沒進主幹的工作不能消失」，不是本地分支名）：
+     - 封存命名與還原指令跟存量清理（01M9BQHZ72，hangar `runbooks/branch-archive-sweep.md`）共用同一套：`refs/archive/<YYYY-MM-DD>/<原分支名>`，不另立一套；
+     - 封存成功的定義寫死：封存 ref 已推到遠端，**而且** `git ls-remote` 讀回的 sha 等於本地 tip。兩者都成立才刪本地分支（`git branch -D` 只用在這條已驗證封存的路徑）和工作目錄，residue 記一行：原分支名、封存 ref、tip、單號、還原指令一行；
+     - 推不上去或讀回不符：保留本地分支，residue 標「封存失敗」。只有這一類算殘留，計入背壓門檻；
+     - residue 裡「已封存未合併」的列不計入背壓，由用量週報每週列出各線有幾條，交該線組長決定要不要撿回來；「先不合併必須留下有期限的單」（01M9BD423Z）讀的是同一個檔；
    - 工作目錄有未提交變更 → 不刪，只寫進本機 residue；courier 讀 residue 後在單上留言、通知該線（hook 與 closeout 本身不連 hub，R6）。
    - 觸發：單轉終態時由 courier 呼叫（fleet 席接線，介面就是這支指令）；另由 post-merge 與 `repo-residue-sweep.js` 兜底。兩個兜底入口不靠 `ORIG_HEAD..HEAD`，而是讀本機登記找出「單已終態、登記還在」的項目（courier 會把終態寫進本機登記），所以漏接 courier 通知的取消單也收得到。
 4. **背壓**：派工前數這條線「單已終態但分支或工作目錄還在」的件數，超過門檻（設定鍵 `AUTOPILOT_DISPATCH_RESIDUE_MAX`，預設 10，登錄 config-keys）就拒開新工作目錄（exit 6 之外另給 exit 7），訊息列出要先收哪幾條與收尾指令。讀不到登記時放行並留 log（R5）。
-5. **子代理工作目錄**：SubagentStop hook（`hooks/subagent-worktree-reap.js`）在子代理結束時移除它的隔離工作目錄；有未合併的 commit 照第 3 點先封存、保留分支並記錄；有未提交變更就保留並記錄。
+5. **子代理工作目錄**：SubagentStop hook（`hooks/subagent-worktree-reap.js`）在子代理結束時移除它的隔離工作目錄；有未合併的 commit 照第 3 點先封存（成功才刪，失敗就保留並標封存失敗）；有未提交變更就保留並記錄。
 
 **這五點各擋哪一種殘留（對照盤點）：**
 
@@ -195,10 +199,10 @@ scope:
 - **P7**：
   - 同一張單派兩次（第二次帶修審查的 brief），斷言只有一條分支、一個工作目錄，第二輪的 commit 接在第一輪之上；
   - 登記檔逐項列出 repo、路徑、分支、建立時間；
-  - `ticket-closeout.js`：已合併 → 分支與目錄都刪；取消 → `refs/archive/<branch>` 存在且 sha 相符，工作目錄移除，**原分支仍指向該 tip**；dirty → 保留並記一筆，fleet 呼叫數為 0；
+  - `ticket-closeout.js`：已合併 → 分支與目錄都刪；取消 → 遠端 `refs/archive/<YYYY-MM-DD>/<branch>` 經 ls-remote 讀回 sha 等於 tip 之後，本地分支與工作目錄才刪，residue 有一行含還原指令；照那行還原指令跑一次，分支回到原 tip；dirty → 保留並記一筆，fleet 呼叫數為 0；
   - 漏接 courier：取消單不呼叫 courier，分別從 post-merge 與 `repo-residue-sweep.js` 兩個真正的入口跑，斷言仍完成收尾；
   - 分支 upstream 指向其他 ref → 保留不刪；
-  - 負對照：封存 ref 寫入失敗時不刪分支；
+  - 負對照：封存推送失敗、或 ls-remote 讀回的 sha 不符時，不刪分支，residue 標封存失敗並計入背壓；已封存未合併的列不計入背壓；
   - 背壓：造 11 筆終態殘留，第 12 次派工 exit 7 並列出 11 筆；登記讀不到時放行；
   - SubagentStop：乾淨目錄被移除；有未合併 commit 的先封存再移除；dirty 的保留。
 - **P4**：裝好的 hook 加上錄製用的 fleet stub，涵蓋 Fix-of 路徑，以及有 courier 的單席環境；期望 fleet 呼叫數為 0。單席沒有 Fleet-Task 時，dispatch-hetero 照常派出。
@@ -303,7 +307,7 @@ scope:
 
 ## Review log
 
-- g2（cabf5a5e32 → 本版）：astra FIX-THEN-SHIP 5 條，全數併入：封存不等於併入，未合併分支保留（R2）；dirty 通知改由 courier 讀 residue（R6）；P7 接上 post-merge 與 sweep 兩個兜底入口，從本機登記找終態單；`git branch -d` 的 upstream 競態；pre-push 查整段新可達 commit。依附錄 E 不送第三代，由 PM 定稿。
+- g2（cabf5a5e32 → 本版）：astra FIX-THEN-SHIP 5 條，全數併入：封存不等於併入，未合併分支保留（R2）；dirty 通知改由 courier 讀 residue（R6）；P7 接上 post-merge 與 sweep 兩個兜底入口，從本機登記找終態單；`git branch -d` 的 upstream 競態；pre-push 查整段新可達 commit。依附錄 E 不送第三代。PM 01M9BW6NPJ 定稿：第 2 到 5 條照改；第 1 條改回「遠端封存並讀回相符才刪，失敗才保留」，封存命名與存量清理共用。
 
 - R0 作者：autopilot--claude（opus）。
 - R1（6517d85e80）：astra 判 NOT-READY（2 Critical、7 Major），neon 判 NOT-READY（5 Critical、多條 Major、1 Minor）。全部 accept-and-fold 進本版：

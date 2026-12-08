@@ -7797,7 +7797,7 @@
       "relates": [
         "AUTOPILOT_ENDPOINTS_ENV"
       ],
-      "summary": "Per-endpoint settings loaded from the endpoints env file: AUTOPILOT_ENDPOINT_<NAME>_URL and AUTOPILOT_ENDPOINT_<NAME>_TOKEN. An HTTP seat appears in the topology only when its URL is set."
+      "summary": "Per-endpoint settings loaded from the endpoints env file: AUTOPILOT_ENDPOINT_<NAME>_URL and AUTOPILOT_ENDPOINT_<NAME>_TOKEN, plus the non-secret _TRANSPORT and _MODEL (the served model id the local health probe expects). An HTTP seat appears in the topology only when its URL is set."
     },
     {
       "name": "AUTOPILOT_ENDPOINTS_ENV",

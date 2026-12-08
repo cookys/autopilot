@@ -57,7 +57,8 @@ function run(input, { env = {}, hook = SRC, config, timeout = 5000 } = {}) {
   if (config) fs.writeFileSync(cfg, JSON.stringify(config));
   const r = spawnSync(process.execPath, [hook], {
     input: JSON.stringify(input), encoding: 'utf8', timeout,
-    env: { PATH: `${DEFBIN}:${process.env.PATH}`, HOME: TMP, AUTOPILOT_CONFIG_FILE: config ? cfg : path.join(TMP, 'none.json'), ...env },
+    // A fresh live dir per call: the hub breaker and the read cache (the prefix lookup reads `tasks --all` through it) must not leak between cases.
+    env: { PATH: `${DEFBIN}:${process.env.PATH}`, HOME: TMP, AUTOPILOT_LIVE_DIR: fs.mkdtempSync(path.join(TMP, 'live-')), AUTOPILOT_CONFIG_FILE: config ? cfg : path.join(TMP, 'none.json'), ...env },
   });
   return r;
 }
@@ -82,13 +83,10 @@ const DENY = [
   ['call inside substitution', `echo $(fleet task accept ${A})`],
   ['pipe into xargs', `cat ids.txt | xargs -n1 fleet task accept`],
   ['piped call', `fleet task accept ${A} | tee out.txt`],
-  ['short code', `fleet task accept 01M895DH0Z`],
   ['two literal ids', `fleet task accept ${A} && fleet task accept ${B}`],
   ['bash -c string', `bash -c 'fleet task reject ${A}'`],
   ['eval string', `eval "fleet task accept ${A}"`],
   ['while loop', `while read t; do fleet task reject "$t"; done < ids.txt`],
-  ['cancel without 殘餘', `fleet task cancel ${A} --note 'x'`],
-  ['cancel with empty disposition', `fleet task cancel ${A} --note '殘餘: none'`],
   ['backslash-newline split', `fleet task \\\n accept $t`],
   ['heredoc into bash', `cat <<EOF | bash\nfleet task accept $t\nEOF`],
   ['here-string into bash', `bash <<< 'fleet task accept $t'`],
@@ -103,13 +101,7 @@ const DENY = [
   ['function body', `x() { fleet task accept $1; }; x $t`],
   ['case arm', `case $x in a) fleet task accept $t;; esac`],
   ['redirect then pipe', `fleet task accept ${A} 2>&1 | tail -3`],
-  ['two destinations in one note', `fleet task cancel ${A} --note '殘餘: successor:${B} 殘餘: done_elsewhere:sha1'`],
-  ['two successors', `fleet task cancel ${A} --note '殘餘: successor:${B} 殘餘: successor:${C}'`],
   ['successor equals the cancelled task', `fleet task cancel ${A} --note '殘餘: successor:${A}'`],
-  ['successor flag does not match the note', `fleet task cancel --successor ${A} ${B} --note '殘餘: successor:${C}'`],
-  ['successor together with drop-reason', `fleet task cancel ${A} --successor ${B} --drop-reason gone --note '殘餘: successor:${B}'`],
-  ['successor plus another destination kind', `fleet task cancel ${A} --successor ${B} --note '殘餘: successor:${B} 殘餘: obsolete:d-1'`],
-  ['successor flag is not a 26-char id', `fleet task cancel ${A} --successor short --note '殘餘: successor:short'`],
 ];
 const PASS = [
   ['single literal accept', `fleet task accept ${A}`],
@@ -131,6 +123,11 @@ const PASS = [
   ['redirect no pipe', `fleet task accept ${A} 2>&1`],
   ['successor flag names the other task, target stays A', `fleet task cancel --successor ${B} ${A} --note '殘餘: successor:${B}'`],
   ['successor equals form', `fleet task cancel ${A} --successor=${B} --note '殘餘: successor:${B}'`],
+  // hook-slim C4: the 殘餘 line and its format rules are gone; these were format-only denials.
+  ['cancel with a plain note (no 殘餘 line)', `fleet task cancel ${A} --note 'x'`],
+  ['cancel with two destination mentions', `fleet task cancel ${A} --note '殘餘: successor:${B} 殘餘: done_elsewhere:sha1'`],
+  ['successor flag differing from the note', `fleet task cancel --successor ${A} ${B} --note '殘餘: successor:${C}'`],
+  ['successor together with drop-reason', `fleet task cancel ${A} --successor ${B} --drop-reason gone --note '殘餘: successor:${B}'`],
   ['drop-reason alone with one destination', `fleet task cancel ${A} --drop-reason gone --note '殘餘: obsolete:d-1'`],
 ];
 
@@ -146,44 +143,8 @@ test('default on, off with =0/off/false/no, off via config false', () => {
   assert.ok(passed(run({ tool_name: 'Bash', tool_input: { command: cmd } }, { config: { pm_terminal_guard: false } })));
 });
 
-test('mcp: short id denied, full id passes, cancel needs 殘餘', () => {
-  assert.ok(denied(mcp('accept', { task_id: '01M895DH0Z' })));
-  assert.ok(passed(mcp('accept', { task_id: A })));
-  assert.ok(denied(mcp('cancel', { task_id: A, note: 'plain' })));
-  assert.ok(passed(mcp('cancel', { task_id: A, note: `背景\n殘餘: successor:${B}` })));
-});
 
-test('cancel destination is one own-line 殘餘, and a 26-char successor id must end there', () => {
-  const bad = [
-    `fleet task cancel ${A} --note '見殘餘: successor:${B} 於正文'`,
-    `fleet task cancel ${A} --note '殘餘: successor:${B}X'`,
-    `fleet task cancel ${A} --successor ${B} --note '殘餘: successor:${B}X'`,
-    `fleet task cancel ${A} --note '殘餘: successor:${B} obsolete:x'`,
-  ];
-  for (const cmd of bad) assert.ok(denied(bash(cmd)), cmd);
-  const good = [
-    `fleet task cancel ${A} --note '背景\n  殘餘: successor:${B}'`,
-    `fleet task cancel ${A} --note '殘餘: successor:${B};'`,
-    `fleet task cancel ${A} --note '殘餘: successor:${B}。'`,
-    `fleet task cancel ${A} --note "$(cat <<'EOF'\n背景\n殘餘: obsolete:x\nEOF\n)"`,
-  ];
-  for (const cmd of good) {
-    const r = bash(cmd);
-    assert.ok(passed(r), `${cmd}\n${r.stderr}`);
-  }
-});
 
-test('mcp cancel: one successor destination passes, a second destination or a mismatched field is refused', () => {
-  assert.ok(passed(mcp('cancel', { task_id: A, successor: B, note: `殘餘: successor:${B}` })));
-  assert.ok(denied(mcp('cancel', { task_id: A, successor: B, drop_reason: 'gone', note: `殘餘: successor:${B}` })));
-  assert.ok(denied(mcp('cancel', { task_id: A, successor: A, note: `殘餘: successor:${A}` })));
-  assert.ok(denied(mcp('cancel', { task_id: A, successor: B, note: `殘餘: done_elsewhere:ev` })));
-  assert.ok(denied(mcp('cancel', { task_id: A, successor: B, note: `殘餘: successor:${C}` })));
-  assert.ok(denied(mcp('cancel', { task_id: A, successor: 'short', note: '殘餘: successor:short' })));
-  assert.ok(denied(mcp('cancel', { task_id: A, note: `殘餘: successor:${B}\n殘餘: obsolete:x` })));
-  const blockedNote = mcp('cancel', { task_id: A, note: 'plain' });
-  assert.match(blockedNote.stderr, /node scripts\/pm-task-readback\.js <ids\.\.\.>/);
-});
 
 test('garbage input fails open', () => {
   const r = spawnSync(process.execPath, [SRC], { input: 'not json', encoding: 'utf8', env: { PATH: process.env.PATH, AUTOPILOT_PM_TERMINAL_GUARD: '1' } });
@@ -194,16 +155,9 @@ test('garbage input fails open', () => {
 test('mutants: breaking a check lets the bad call through', () => {
   const cases = [
     ['noloop', "loop > 0 ? 'loop'", "false ? 'loop'", `for t in a; do fleet task accept ${A}; done`],
-    ['noid', "(c.idDyn || !ID26.test(c.id))", "(false)", 'fleet task accept 01M895DH0Z'],
     ['nopipe', "const piped = s.before === '|' || s.after === '|';", "const piped = false;", `fleet task accept ${A} | tee o`],
-    ['nonote', 'if (!dests.length) problems.push(MISSING_DEST);', 'if (false) problems.push(MISSING_DEST);', `fleet task cancel ${A} --note x`],
-    ['multidest', 'if (mentionCount(text) > 1)', 'if (false)', `fleet task cancel ${A} --note '殘餘: successor:${B} 殘餘: obsolete:x'`],
-    ['selfsucc', "d.kind === 'successor' && d.id === c.id", "d.kind === 'successor' && false", `fleet task cancel ${A} --successor=${A} --note '殘餘: successor:${A}'`, true],
-    ['succdrop', 'if (hasSucc && hasDrop)', 'if (false)', `fleet task cancel ${A} --successor ${B} --drop-reason gone --note '殘餘: successor:${B}'`],
-    ['succnote', 'if (tokens.length !== 1 || tokens[0] !== succ)', 'if (false)', `fleet task cancel --successor ${B} ${A} --note '殘餘: successor:${C}'`],
-    ['succkind', 'if (mentionCount(text) > 1)', 'if (false)', `fleet task cancel ${A} --successor ${B} --note '殘餘: successor:${B} 殘餘: obsolete:d-1'`],
-    ['succid', 'if (hasSucc && !ID26.test(succ))', 'if (false)', `fleet task cancel ${A} --successor short --note '殘餘: successor:short'`],
-    ['succflag', "t === '--successor' || t.startsWith('--successor=')", 'false', `fleet task cancel --successor ${A} ${B} --note '殘餘: successor:${C}'`],
+    ['selfsucc', "d.kind === 'successor' && d.id === c.id", "d.kind === 'successor' && false", `fleet task cancel ${A} --note '殘餘: successor:${A}'`, true],
+    ['selfsuccflag', '(succ && succ === c.id) ||', '', `fleet task cancel ${A} --successor=${A} --note x`],
     ['nostring', "if (CALL_TEXT.test(body))", "if (false)", `bash -c 'fleet task reject ${A}'`],
     ['nomulti', "if (found.length > 1)", "if (false)", `fleet task accept ${A}; fleet task accept ${B}`],
   ];
@@ -421,20 +375,6 @@ test('01M94P0FM2: a 4s show (hub latency) passes; the old 3.5s cap refuses the s
   } finally { fs.rmSync(file, { force: true }); }
 });
 
-test('01M94P0FM2: two 3s shows (accept + cross-courier follow-up) both fit; the old 4.2s budget refuses', () => {
-  const t = show({ task_id: A, result: '建議後續\n後續: task:' + X });
-  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: { slow: 3 }, [X]: { slow: 3 }, tasks: [] }) };
-  fs.writeFileSync(path.join(env.FAKE_FLEET_DIR, A + '.json'), JSON.stringify(t));
-  fs.writeFileSync(path.join(env.FAKE_FLEET_DIR, X + '.json'), JSON.stringify(show({ task_id: X, parent_task_id: A })));
-  const r = bash(`fleet task accept ${A}`, { env, timeout: 25000 });
-  assert.equal(r.status, 0, r.stderr);
-  const file = mutant('budget42', 'const CHECK_BUDGET_MS = 20000;', 'const CHECK_BUDGET_MS = 4200;');
-  try {
-    const old = bash(`fleet task accept ${A}`, { env, hook: file, timeout: 25000 });
-    assert.ok(denied(old), old.stderr);
-    assert.match(old.stderr, /狀態未知|ETIMEDOUT/);
-  } finally { fs.rmSync(file, { force: true }); }
-});
 
 test('read-back on: a redirected shell wrapper that only names the script passes', () => {
   const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', AUTOPILOT_PM_READBACK: '1' };
@@ -730,16 +670,10 @@ test('sample 3: a slow show is an unknown read and blocks', () => {
   assert.match(r.stderr, /狀態未知/);
 });
 
-test('truncation of a cancel target show or the accept task list blocks', () => {
+test('truncation of a cancel target show blocks that call (action-guard: deny on unknown)', () => {
   const cancel = bash(cancelCmd(`併入 ${X}\n殘餘: successor:${X}`), { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [X]: 'trunc' }) } });
   assert.ok(denied(cancel), cancel.stderr);
   assert.match(cancel.stderr, /狀態未知/);
-  const t = show({ task_id: A, result: { text: '做完了，建議下一步另開單處理 X' } });
-  const accept = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: t, tasks: 'trunc' }) } });
-  assert.ok(denied(accept), accept.stderr);
-  // W5: the cut task list degrades to the single-task judgement, which still refuses a dangling result (as 建議／下一步, not 狀態未知)
-  assert.match(accept.stderr, /建議／下一步/);
-  assert.doesNotMatch(accept.stderr, /failed-open/);
 });
 
 test('guard =off writes an audit row', () => {
@@ -771,41 +705,8 @@ test('sample 4: a show failure on accept fails open', () => {
   assert.ok(passed(r), r.stderr);
 });
 
-test('sample 2: accept whose result says 建議/下一步 with no child and no 後續 line is refused', () => {
-  const t = show({ task_id: A, result: { text: '做完了，建議下一步另開單處理 X' } });
-  const r = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: t, tasks: [] }) } });
-  assert.ok(denied(r), r.stderr);
-  assert.match(r.stderr, /建議／下一步/);
-});
 
-test('sample 2: a live child (A1) or a 後續 line to a live related task (A2) lets the accept pass', () => {
-  const t = show({ task_id: A, result: { text: '做完了，建議下一步另開單處理 X' } });
-  const child = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: t, tasks: [G.tasksRow(X, 'running', A)] }) } });
-  assert.ok(passed(child), child.stderr);
-  const t2 = show({ task_id: A, result: `做完了，建議下一步另開單\n後續: task:${X}` });
-  const a2 = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: t2, tasks: [], [X]: show({ task_id: X, state: 'running', parent_task_id: A }) }) } });
-  assert.ok(passed(a2), a2.stderr);
-  const dead = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: t2, tasks: [], [X]: show({ task_id: X, state: 'cancelled', parent_task_id: A }) }) } });
-  assert.ok(denied(dead), dead.stderr);
-  // PM 裁定 B：連到本單且已 done 的後續單算有後續；沒連到本單的 done 單仍擋
-  const finished = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: t2, tasks: [], [X]: show({ task_id: X, state: 'done', parent_task_id: A }) }) } });
-  assert.ok(passed(finished), finished.stderr);
-  const unlinked = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: t2, tasks: [], [X]: show({ task_id: X, state: 'done' }) }) } });
-  assert.ok(denied(unlinked), unlinked.stderr);
-});
 
-test('sample 2: an accept note that carries 後續: task:<26> lets a suggestive result through; a note that only says 後續 does not', () => {
-  const t = show({ task_id: A, result: { text: '做完了，建議下一步另開單處理 X' } });
-  const live = { [A]: t, tasks: [], [X]: show({ task_id: X, state: 'running', parent_task_id: A }) };
-  const note = `驗收通過\n後續: task:${X}`;
-  const ok = bash(`fleet task accept ${A} --note '${note}'`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir(live) } });
-  assert.ok(passed(ok), ok.stderr);
-  const mcpOk = mcp('accept', { task_id: A, note }, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir(live) } });
-  assert.ok(passed(mcpOk), mcpOk.stderr);
-  const bare = bash(`fleet task accept ${A} --note '還有後續，但沒寫單號'`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir(live) } });
-  assert.ok(denied(bare), bare.stderr);
-  assert.match(bare.stderr, /建議／下一步/);
-});
 
 test('sample 2: a negated mention, no mention, or no result passes (false-block surface)', () => {
   for (const result of ['全部完成，無後續', 'dispatch 回執: 已收到，PASS', null]) {
@@ -818,12 +719,10 @@ test('G6 P1 mutants: breaking each new check lets its bad case through', () => {
   const badCancel = { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [X]: show({ task_id: X, state: 'done' }) }) } };
   const cmdC = cancelCmd(`併入 ${X}\n殘餘: successor:${X}`);
   const badAccept = { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, done_when_items: [noRef('缺')] }) }) } };
-  const badClose = { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, result: '建議另開單' }), tasks: [] }) } };
   const cases = [
     ['terminal', 'F.TERMINAL_STATES.has(r.task.state)', 'false', cmdC, badCancel],
     ['notfound', 'NOT_FOUND.test(r.why || \'\')) problems.push(`併入', 'false) problems.push(`併入', cancelCmd(`併入 ${X}\n殘餘: successor:${X}`), { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [X]: 'notfound' }) } }],
     ['hasref', 'F.itemsOf(r.task).filter((it) => !F.hasRef(it))', '[]', `fleet task accept ${A}`, badAccept],
-    ['dangling', 'if (!res.ok) problems.push', 'if (false) problems.push', `fleet task accept ${A}`, badClose],
   ];
   for (const [name, from, to, cmd, opts] of cases) {
     const file = mutant(`g6-${name}`, from, to);
@@ -894,25 +793,7 @@ test('two 2s shows of an accept path finish well inside the budget', () => {
   assert.equal(r.status, 0);
 });
 
-test('the "N unlabeled observed runs hidden" stderr note on an exit-0 read is not a truncation: accept passes; a real exit-3 truncation still blocks', () => {
-  const t = show({ task_id: A, result: { text: '做完了，建議下一步另開單處理 X' } });
-  const withChild = fakeDir({ [A]: t, tasks: [G.tasksRow(X, 'running', A)] });
-  const ok = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', FAKE_HIDDEN_NOTE: '1', ...withChild } });
-  assert.ok(passed(ok), ok.stderr);
-  const trunc = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', FAKE_HIDDEN_NOTE: '1', ...fakeDir({ [A]: t, tasks: 'trunc' }) } });
-  assert.ok(denied(trunc), 'exit 3 with the hidden note is still unknown and blocks');
-});
 
-test('a whole-board list cut at the hub limit (--all exit 3) does not block one accept: only this task tree is read', () => {
-  const t = show({ task_id: A, result: { text: '做完了，建議下一步另開單處理 X' } });
-  const withChild = fakeDir({ [A]: t, tasks: [G.tasksRow(X, 'running', A)] });
-  const ok = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', FAKE_ALL_EXIT: '3', ...withChild } });
-  assert.ok(passed(ok), ok.stderr);
-  const noChild = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', FAKE_ALL_EXIT: '3', ...fakeDir({ [A]: t, tasks: [] }) } });
-  assert.ok(denied(noChild), 'a real dangling accept still blocks');
-  const showFail = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', FAKE_ALL_EXIT: '3', ...fakeDir({ [A]: 'trunc' }) } });
-  assert.ok(denied(showFail), 'the single task show failing still blocks');
-});
 
 test('parseRootTree reads the live `fleet tasks --root` text tree (the CLI prints text even with --json)', () => {
   const { parseRootTree } = require('../scripts/lib/pm-readback.js');
@@ -930,59 +811,9 @@ test('parseRootTree reads the live `fleet tasks --root` text tree (the CLI print
 });
 
 // W5: a --root tree that cannot be read degrades to a single-task judgement (the show already read), with an audit row.
-test('W5: truncated or unparseable --root tree falls back to the single-task judgement and audits; both reads failing, or a missing read-back, still blocks', () => {
-  const t = show({ task_id: A, result: `做完了，建議下一步另開單\n後續: task:${X}` });
-  const x = show({ task_id: X, state: 'running', parent_task_id: A });
-  const log = path.join(TMP, 'audit-w5.jsonl');
-  const env = (extra) => ({ AUTOPILOT_PM_TERMINAL_GUARD: '1', AUTOPILOT_HOOK_LOG: log, ...extra });
-  const lastRule = () => JSON.parse(fs.readFileSync(log, 'utf8').trim().split('\n').pop()).rule;
-  fs.rmSync(log, { force: true });
-  const trunc = bash(`fleet task accept ${A}`, { env: env(fakeDir({ [A]: t, [X]: x, tasks: 'trunc' })) });
-  assert.ok(passed(trunc), trunc.stderr);
-  assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 1);
-  assert.equal(lastRule(), 'tree-degraded-single');
-  // unparseable: FAKE_ROOT_GARBAGE makes the fake print non-tree text for --root
-  const garbage = bash(`fleet task accept ${A}`, { env: env({ ...fakeDir({ [A]: t, [X]: x, tasks: [] }), FAKE_ROOT_GARBAGE: '1' }) });
-  assert.ok(passed(garbage), garbage.stderr);
-  assert.equal(lastRule(), 'tree-degraded-single');
-  // a dangling result with no 後續 line is still refused in single mode
-  const dang = show({ task_id: A, result: { text: '做完了，建議下一步另開單處理 X' } });
-  assert.ok(denied(bash(`fleet task accept ${A}`, { env: env(fakeDir({ [A]: dang, tasks: 'trunc' })) })));
-  // single read also fails -> unknown, blocked
-  const both = bash(`fleet task accept ${A}`, { env: env(fakeDir({ [A]: 'trunc', tasks: 'trunc' })) });
-  assert.ok(denied(both), both.stderr);
-  assert.match(both.stderr, /狀態未知/);
-  // a task with no read-back credential still blocks even when the tree read degrades
-  const noCred = run({ session_id: 'w5-nocred', tool_name: 'Bash', tool_input: { command: `fleet task accept ${A}` } }, { env: rbOn(env({ AUTOPILOT_LIVE_DIR: fs.mkdtempSync(path.join('/dev/shm', 'w5-live-')), ...fakeDir({ [A]: t, [X]: x, tasks: 'trunc' }) })) });
-  assert.ok(denied(noCred), noCred.stderr);
-  assert.match(noCred.stderr, /尚未讀回/);
-});
 
-test('W5 mutant: removing the degrade branch turns the truncated-tree accept red', () => {
-  const t = show({ task_id: A, result: `做完了，建議下一步另開單\n後續: task:${X}` });
-  const x = show({ task_id: X, state: 'running', parent_task_id: A });
-  const file = mutant('w5', "else audit('tree-degraded-single', 'degrade', false, env);", "else { problems.push(unknownProblem('fleet tasks --root', c.id, listed && listed.why)); return; }");
-  try {
-    const r = bash(`fleet task accept ${A}`, { hook: file, env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: t, [X]: x, tasks: 'trunc' }) } });
-    assert.ok(denied(r), 'mutant blocks where the real hook degrades and passes');
-  } finally { fs.rmSync(file, { force: true }); }
-});
 
 // W5 follow-up: fleet exposes no relates, so a follow-up that is an ancestor of the accepted task counts as connected.
-test('W5 follow-up: accept passes when the 後續 task is a live ancestor; unrelated, cancelled or unreadable-chain ancestors still block', () => {
-  const P = G.fakeId(31); const Y = G.fakeId(32);
-  const t = show({ task_id: A, parent_task_id: P, result: `做完了，建議下一步另開單\n後續: task:${P}` });
-  const env = (spec) => ({ AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir(spec) });
-  const ok = bash(`fleet task accept ${A}`, { env: env({ [A]: t, [P]: show({ task_id: P, state: 'running' }), tasks: [] }) });
-  assert.ok(passed(ok), ok.stderr);
-  const ancTrunc = bash(`fleet task accept ${A}`, { env: env({ [A]: t, [P]: show({ task_id: P, state: 'running' }), tasks: 'trunc' }) });
-  assert.ok(passed(ancTrunc), ancTrunc.stderr);
-  const unrelated = show({ task_id: A, parent_task_id: P, result: `做完了，建議下一步另開單\n後續: task:${Y}` });
-  assert.ok(denied(bash(`fleet task accept ${A}`, { env: env({ [A]: unrelated, [P]: show({ task_id: P }), [Y]: show({ task_id: Y, state: 'running' }), tasks: [] }) })), 'a live non-ancestor is refused');
-  assert.ok(denied(bash(`fleet task accept ${A}`, { env: env({ [A]: t, [P]: show({ task_id: P, state: 'cancelled' }), tasks: [] }) })), 'a cancelled ancestor is refused');
-  const noParent = show({ task_id: A, result: `做完了，建議下一步另開單\n後續: task:${P}` });
-  assert.ok(denied(bash(`fleet task accept ${A}`, { env: env({ [A]: noParent, [P]: show({ task_id: P, state: 'running' }), tasks: [] }) })), 'a task with no parent chain has no ancestor to name');
-});
 
 // 01M94P0FM2: a slow `fleet tasks --root` (the subtree aid) must not eat the budget the follow-up show needs.
 // Old code gave the list the whole budget: it slept, then the follow-up show hit "budget exhausted" and the accept was blocked.
@@ -991,4 +822,87 @@ test('accept with a 後續 line: a slow subtree list leaves budget for the follo
   const r = mcp('accept', { task_id: A, note: `後續: task:${C}` }, { env, timeout: 8000 });
   assert.ok(passed(r), r.stderr);
   assert.doesNotMatch(r.stderr, /budget exhausted/);
+});
+
+
+// ---- hook-slim C4 (PM ruling 01M99DS50K point 7): format rules removed, a unique id prefix is accepted ----
+const P1 = '01M9PREF1XAAAAAAAAAAAAAAA1';
+const P2 = '01M9PREF1XBBBBBBBBBBBBBBB2';
+const P3 = '01M9ZZZZZZCCCCCCCCCCCCCCC3';
+const board = (extra = {}) => ({ env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ tasks: [{ id: P1, state: 'running' }, { id: P2, state: 'running' }, { task_id: P3, state: 'result_reported' }], ...extra }) } });
+
+test('C4 prefix: an 8-char unique prefix passes on Bash and MCP; the full id still passes', () => {
+  for (const id of ['01M9ZZZZ', P3, '01M9PREF1XA']) {
+    const r = bash(`fleet task accept ${id}`, board());
+    assert.ok(passed(r), `${id}: ${r.stderr}`);
+  }
+  assert.ok(passed(mcp('accept', { task_id: '01M9ZZZZ' }, board())));
+  assert.ok(passed(bash(`fleet task cancel 01M9ZZZZ --note 'x'`, board())));
+});
+
+test('C4 prefix: a prefix shared by two tasks is refused and both are listed', () => {
+  const r = bash('fleet task accept 01M9PREF1X', board());
+  assert.ok(denied(r), r.stderr);
+  assert.match(r.stderr, /單號前綴「01M9PREF1X」不唯一，有 2 張/);
+  assert.ok(r.stderr.includes(P1) && r.stderr.includes(P2));
+  assert.ok(denied(mcp('reject', { task_id: '01M9PREF1X' }, board())));
+});
+
+test('C4 prefix: a prefix no task has is refused (list miss confirmed by one show); a non-id word is refused', () => {
+  const r = bash('fleet task accept 01M9N0PE', board({ '01M9N0PE': 'notfound' }));
+  assert.ok(denied(r), r.stderr);
+  assert.match(r.stderr, /單號前綴「01M9N0PE」查不到任何單/);
+  const word = bash('fleet task accept done-task', board());
+  assert.ok(denied(word), word.stderr);
+  assert.match(word.stderr, /查不到/);
+});
+
+test('C4 prefix: the unique prefix is resolved to the full id for the show-based checks', () => {
+  const noRefItem = { [P3]: { task_id: P3, state: 'result_reported', done_when_items: [{ text: '第二項缺證據', checked: false }] } };
+  const r = bash('fleet task accept 01M9ZZZZ', board(noRefItem));
+  assert.ok(denied(r), 'the done_when check ran on the resolved task');
+  assert.match(r.stderr, new RegExp(`fleet task done-when ${P3} attach`));
+});
+
+test('C4 prefix: an unreadable or truncated task list is unknown: the call is allowed and one prefix-unknown row is logged', () => {
+  const log = path.join(TMP, `hooklog-${Date.now()}.jsonl`);
+  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', AUTOPILOT_HOOK_LOG: log, FAKE_ALL_EXIT: '3', ...fakeDir({ tasks: 'trunc' }) };
+  const r = bash('fleet task accept 01M9PREF1X', { env });
+  assert.ok(passed(r), r.stderr);
+  const rows = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+  assert.ok(rows.some((x) => x.hook === 'pm-terminal-call-guard' && x.rule === 'prefix-unknown' && x.decision === 'allow'), JSON.stringify(rows));
+});
+
+test('C4 negative controls: a prefix check that allows everything, or that ignores ambiguity, is caught', () => {
+  const any = mutant('prefix-any', 'if (r.refuse) problems.push(r.refuse);', 'if (false) problems.push(r.refuse);');
+  const first = mutant('prefix-first', 'if (hits.length === 1) return { id: hits[0] };', 'if (hits.length >= 1) return { id: hits[0] };');
+  try {
+    assert.ok(denied(bash('fleet task accept 01M9N0PE', board({ '01M9N0PE': 'notfound' }))));
+    assert.ok(passed(bash('fleet task accept 01M9N0PE', { ...board({ '01M9N0PE': 'notfound' }), hook: any })), 'mutant lets a missing prefix through');
+    assert.ok(denied(bash('fleet task accept 01M9PREF1X', board())));
+    assert.ok(passed(bash('fleet task accept 01M9PREF1X', { ...board(), hook: any })), 'mutant lets an ambiguous prefix through');
+    assert.ok(passed(bash('fleet task accept 01M9PREF1X', { ...board(), hook: first })), 'mutant picks the first of two');
+  } finally { fs.rmSync(any, { force: true }); fs.rmSync(first, { force: true }); }
+});
+
+test('C4 regression 01M9673ZNBAV9Y1YJDVM5ATQRZ: an accept whose closing text says 建議 / 下一步 / 後續 is not refused', () => {
+  const HANGAR = '01M9673ZNBAV9Y1YJDVM5ATQRZ';
+  const closing = '已完成並驗證。建議後續把同一套檢查搬到另一台；下一步由 hangar 席排程。';
+  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [HANGAR]: { task_id: HANGAR, state: 'result_reported', done_when_items: [], result: closing }, tasks: [] }) };
+  const r = bash(`fleet task accept ${HANGAR}`, { env });
+  assert.ok(passed(r), r.stderr);
+  assert.ok(passed(mcp('accept', { task_id: HANGAR, note: '建議：下一步再看' }, { env })));
+  assert.ok(passed(bash('fleet task accept 01M9673ZNBAV9Y1', { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [HANGAR]: { task_id: HANGAR, state: 'result_reported', done_when_items: [], result: closing }, tasks: [{ id: HANGAR }] }) } })), 'the 15-char prefix of the same task');
+});
+
+test('C4: a cancel needs no 殘餘 line; a successor that is the cancelled task itself is still refused; MCP the same', () => {
+  assert.ok(passed(mcp('cancel', { task_id: A, note: 'plain' })));
+  assert.ok(passed(mcp('cancel', { task_id: A, successor: B, drop_reason: 'gone', note: 'x' })));
+  assert.ok(passed(mcp('cancel', { task_id: A, successor: B, note: `殘餘: successor:${C}` })));
+  assert.ok(denied(mcp('cancel', { task_id: A, successor: A, note: 'x' })));
+  assert.ok(denied(mcp('cancel', { task_id: A, note: `殘餘: successor:${A}` })));
+  const blocked = mcp('cancel', { task_id: A, successor: A });
+  assert.match(blocked.stderr, /successor 不能等於被取消的單號/);
+  assert.match(blocked.stderr, /node scripts\/pm-task-readback\.js <ids\.\.\.>/);
+  assert.doesNotMatch(blocked.stderr, /26 碼|殘餘:/, 'the block text no longer demands the removed formats');
 });

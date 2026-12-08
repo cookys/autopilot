@@ -71,13 +71,23 @@ function envFor(extra = {}) {
 function runHook(file, tp, env, session = sid('s')) {
   const r = spawnSync(process.execPath, [file], { input: JSON.stringify({ hook_event_name: 'Stop', session_id: session, transcript_path: tp, stop_hook_active: false }), encoding: 'utf8', env, cwd: SB, timeout: 60000 });
   assert.equal(r.status, 0, `exit 0 (stderr: ${r.stderr})`);
-  const out = r.stdout.trim();
-  return { out, json: out ? JSON.parse(out) : null, stderr: r.stderr, session };
+  const stdout = r.stdout.trim();
+  // Hook-slim C2: the gate is hint-only. Its stdout never carries a decision; the RED list goes to the advisory queue.
+  assert.ok(!/"decision"/.test(stdout), `reminder gate must not emit a decision: ${stdout}`);
+  const hint = queuedHint(session);
+  const json = stdout ? JSON.parse(stdout) : (hint ? { hinted: true, reason: hint } : null);
+  return { out: stdout || (hint ? 'HINT' : ''), stdout, hint, json, stderr: r.stderr, session };
 }
+function queuedHint(session) {
+  const q = path.join(LIVE, 'advisory-queue', `${session}.jsonl`);
+  const got = rows(q).filter((x) => x.source === 'pm-backlog-stop-gate').map((x) => x.text);
+  return got.length ? got.join('\n') : null;
+}
+const core = (text) => String(text || '').split('\n').filter((l) => !l.startsWith('依據：')).join('\n');
 function mutant(name, from, to) {
   assert.ok(SRC.includes(from), `mutation anchor present for ${name}`);
   const dir = path.join(SB, `mut-${name}`); fs.mkdirSync(dir, { recursive: true });
-  const src = SRC.replace(from, to).replace(/require\('\.\/(stop-aggregator-lib|live-session-lib)\.js'\)/g, (_m, n) => `require(${JSON.stringify(path.join(HOOKS, `${n}.js`))})`).replace(/require\('\.\.\/scripts\/lib\/fleet-read-cache\.js'\)/g, `require(${JSON.stringify(path.join(REPO, 'scripts', 'lib', 'fleet-read-cache.js'))})`).replace("require('../scripts/pm-ask.js')", `require(${JSON.stringify(path.join(REPO, 'scripts', 'pm-ask.js'))})`);
+  const src = SRC.replace(from, to).replace(/require\('\.\/(stop-aggregator-lib|live-session-lib)\.js'\)/g, (_m, n) => `require(${JSON.stringify(path.join(HOOKS, `${n}.js`))})`).replace(/require\('\.\/lib\/tri-state\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, 'lib', 'tri-state.js'))})`).replace(/require\('\.\.\/scripts\/lib\/fleet-read-cache\.js'\)/g, `require(${JSON.stringify(path.join(REPO, 'scripts', 'lib', 'fleet-read-cache.js'))})`).replace("require('../scripts/pm-ask.js')", `require(${JSON.stringify(path.join(REPO, 'scripts', 'pm-ask.js'))})`);
   const f = path.join(dir, 'pm-backlog-stop-gate.js'); fs.writeFileSync(f, src); return f;
 }
 const calls = () => (fs.existsSync(path.join(STUBDIR, 'calls.log')) ? fs.readFileSync(path.join(STUBDIR, 'calls.log'), 'utf8').split('\n').filter(Boolean) : []);
@@ -114,16 +124,16 @@ function scShowCache(f) { // perf: pm status is live (no --max-age); cached task
   const c4 = calls();
   const shows = (cs) => cs.filter((l) => l.startsWith('task show'));
   return Boolean(
-    a.json && a.json.decision === 'block' && /01M8T0/.test(a.json.reason) && /01M8T2/.test(a.json.reason)
+    a.json && a.json.hinted === true && /01M8T0/.test(a.json.reason) && /01M8T2/.test(a.json.reason)
     && shows(c1).length === 3 && c1.some((l) => l === 'pm status --json') && !c1.some((l) => /--max-age/.test(l))
-    && shows(c2).length === 0 && c2.length === 1 && b.json && b.json.decision === 'block' && b.json.reason === a.json.reason
+    && shows(c2).length === 0 && c2.length === 1 && b.json && b.json.hinted === true && core(b.json.reason) === core(a.json.reason) && /依據：fleet pm status/.test(a.json.reason)
     && shows(c3).length === 0 && c.json && !/01M8T1/.test(c.json.reason) && /01M8T0/.test(c.json.reason) && /01M8T2/.test(c.json.reason) // #2 left RED: nothing to read
     && shows(c4).some((l) => l.includes(ids[2])) && d.json && /01M8T0/.test(d.json.reason) && /01M8T1/.test(d.json.reason) && !/01M8T2/.test(d.json.reason)); // #3 row changed -> re-read -> PM extension seen -> disposed
 }
 function scBlock(f) { // wake turn, PM's own overdue task with nothing done -> block naming it
   fresh(); setFleet([task({ overdue: true })]);
   const r = runHook(f, transcript(WAKE), envFor());
-  return Boolean(r.json && r.json.decision === 'block' && /01M8TASK/.test(r.json.reason));
+  return Boolean(r.json && r.json.hinted === true && /01M8TASK/.test(r.json.reason));
 }
 function scFlagOnWaiting(f) { // overdue/stuck are booleans that co-exist with state waiting: still RED
   fresh(); setFleet([task({ state: 'waiting', overdue: true, waiting_on: 'task:01M8OTHERAAAAAAAAAAAAAAAAA' }), task({ id: '01M8TASKAAAAAAAAAAAAAAAAA2', short_id: '01M8TASK2', state: 'waiting', stuck: true, waiting_on: 'task:01M8OTHERAAAAAAAAAAAAAAAAA' })]);
@@ -133,19 +143,19 @@ function scFlagOnWaiting(f) { // overdue/stuck are booleans that co-exist with s
 function scResultReported(f) { // result_reported waits for accept/reject
   fresh(); setFleet([task({ state: 'result_reported', owner: 'ns/courier/w--claude' })]);
   const r = runHook(f, transcript(WAKE), envFor());
-  return Boolean(r.json && r.json.decision === 'block' && /result_reported/.test(r.json.reason));
+  return Boolean(r.json && r.json.hinted === true && /result_reported/.test(r.json.reason));
 }
 function manyAwaiting(n) { return Array.from({ length: n }, (_x, i) => task({ id: `01M8ACCEPTAAAAAAAAAAAAAA${String(i).padStart(2, '0')}`, short_id: `ACC${i}`, state: 'result_reported', owner: 'ns/courier/w--claude' })); }
 function scAcceptDrain(f, n) { // > 5 awaiting-accept tasks: block reason carries ready Agent calls from pm-accept-drain.sh
   fresh(); setFleet(manyAwaiting(n));
   const r = runHook(f, transcript(WAKE), envFor());
-  return Boolean(r.json && r.json.decision === 'block' && /Agent\(description="accept queue 1\//.test(r.json.reason));
+  return Boolean(r.json && r.json.hinted === true && /Agent\(description="accept queue 1\//.test(r.json.reason));
 }
 function scDriftOnly(f) { // 3 result_reported in status but already done per task show, plus 1 real: only the real one is listed
   fresh(); const ts = manyAwaiting(4); const shows = {}; ts.slice(0, 3).forEach((t) => { shows[t.id] = { state: 'done' }; });
   setFleet(ts, shows);
   const r = runHook(f, transcript(WAKE), envFor());
-  return Boolean(r.json && r.json.decision === 'block' && /ACC3/.test(r.json.reason) && !/ACC[012]\b/.test(r.json.reason));
+  return Boolean(r.json && r.json.hinted === true && /ACC3/.test(r.json.reason) && !/ACC[012]\b/.test(r.json.reason));
 }
 function scDriftAll(f) { // every result_reported row is already done per task show -> silent, nothing to accept
   fresh(); const ts = manyAwaiting(3); const shows = {}; ts.forEach((t) => { shows[t.id] = { state: 'done' }; });
@@ -171,22 +181,23 @@ function scDisposed(f) { // PM extended the evidence due after the task went RED
 function scStaleDisposition(f) { // an extension made BEFORE it went RED, or by someone else, is not a disposition
   fresh(); const t = task({ overdue: true }); setFleet([t], { [t.id]: { evidence_extensions: [{ at_ms: NOW - 9 * HOUR, by: 'pm--claude' }, { at_ms: NOW - 1 * HOUR, by: 'worker--claude' }] } });
   const r = runHook(f, transcript(WAKE), envFor());
-  return Boolean(r.json && r.json.decision === 'block');
+  return Boolean(r.json && r.json.hinted === true);
 }
 function scOperatorTurn(f) { // operator-typed turn, fully inspected: reminder only
   fresh(); setFleet([task({ overdue: true })]);
   const r = runHook(f, transcript(OPER), envFor());
   return Boolean(r.json && !r.json.decision && /01M8TASK/.test(r.json.systemMessage) && rows(AUDIT).some((x) => x.gate === 'pm-backlog-stop-gate' && x.verdict === 'remind'));
 }
-function scOperatorUnseen(f) { // >25 RED left uninspected: operator-typed turn still blocks
+function scOperatorUnseen(f) { // >25 RED left uninspected: operator-typed turn is reminded of the uninspected rest, never blocked
   fresh(); setFleet(manyAwaiting(30));
   const r = runHook(f, transcript(OPER), envFor());
-  return Boolean(r.json && r.json.decision === 'block' && r.json.stop_unknown === true && /另有 5 張未檢/.test(r.json.reason));
+  return Boolean(r.json && !r.json.decision && /另有 5 張未檢/.test(r.json.systemMessage || ''));
 }
-function scFleetFails(f, mode) { // unreadable fleet is Stop-type unknown: block, never an empty allow
+function scFleetFails(f, mode) { // unreadable fleet is unknown: the Stop is allowed and ONE unknown_allow audit row says why
   fresh(); setFleet([task({ overdue: true })]);
   const r = runHook(f, transcript(WAKE), envFor({ STUB_MODE: mode }));
-  return Boolean(r.json && r.json.decision === 'block' && r.json.stop_unknown === true && /狀態未知/.test(r.json.reason) && /重讀或查 counts/.test(r.json.reason));
+  const audit = rows(AUDIT).filter((x) => x.session === r.session && x.gate === 'pm-backlog-stop-gate');
+  return Boolean(r.stdout === '' && r.hint === null && audit.length === 1 && audit[0].verdict === 'unknown_allow' && /^unknown_allow: \S/.test(audit[0].reason));
 }
 function scTypedWait(f) { // PM wrote a typed waiting_on after the first RED sighting -> disposed; an untyped one is not
   fresh(); const t = task({ overdue: true }); setFleet([t]);
@@ -218,13 +229,14 @@ test('release: PM extended the due after RED -> effective disposition', () => as
 test('block: extension before RED or by another member is not a disposition', () => assert.ok(scStaleDisposition(REAL)));
 test('release: typed waiting_on written after RED is a disposition, an untyped one is not', () => assert.ok(scTypedWait(REAL)));
 test('operator-typed turn only reminds (systemMessage + remind audit row), never blocks', () => assert.ok(scOperatorTurn(REAL)));
-test('operator-typed turn with RED left uninspected still blocks', () => assert.ok(scOperatorUnseen(REAL)));
-for (const mode of ['fail', 'garbage', 'hang', 'exit3', 'exit4']) test(`fleet ${mode} -> block 狀態未知`, () => assert.ok(scFleetFails(REAL, mode)));
-test('30 RED rows block and name the 5 left uninspected', () => {
+test('operator-typed turn with RED left uninspected is reminded of the rest (systemMessage), not blocked', () => assert.ok(scOperatorUnseen(REAL)));
+for (const mode of ['fail', 'garbage', 'hang', 'exit3', 'exit4']) test(`fleet ${mode} -> allowed, one unknown_allow audit row, no hint`, () => assert.ok(scFleetFails(REAL, mode)));
+test('30 RED rows hint and name the 5 left uninspected, ending with the evidence line', () => {
   fresh(); setFleet(manyAwaiting(30));
   const r = runHook(REAL, transcript(WAKE), envFor());
-  assert.equal(r.json && r.json.decision, 'block');
-  assert.match(r.json.reason, /另有 5 張未檢/);
+  assert.equal(r.stdout, '');
+  assert.match(r.hint, /另有 5 張未檢/);
+  assert.match(r.hint, /依據：fleet pm status --json（讀取快取） 產生於 \d\d:\d\d:\d\d（\d+ 秒前）$/);
 });
 
 test('waiting_on cleared restarts red_since: an older extension no longer counts (pure)', () => {
@@ -244,17 +256,17 @@ test('M1 slot: backlog class sits after consistency and the gate is the last mem
   assert.deepEqual(CLASS_ORDER, ['safety', 'consistency', 'backlog']);
 });
 
-test('e2e through the registered aggregator: block is merged, charged once, audited under the gate id', () => {
+test('e2e through the registered aggregator: a RED backlog does not block the Stop; the hint is queued and audited', () => {
   fresh(); setFleet([task({ overdue: true })]);
   const stop = JSON.parse(fs.readFileSync(path.join(REPO, 'hooks', 'hooks.json'), 'utf8')).hooks.Stop;
   const cmd = stop.flatMap((g) => g.hooks.map((h) => h.command)).find((c) => /stop-aggregator\.js/.test(c)).replace('${CLAUDE_PLUGIN_ROOT}', REPO);
   const s = sid('agg');
   const r = spawnSync('sh', ['-c', cmd], { input: JSON.stringify({ hook_event_name: 'Stop', session_id: s, transcript_path: transcript(WAKE), cwd: SB, stop_hook_active: false }), encoding: 'utf8', env: envFor({ AUTOPILOT_CONFIG_FILE: path.join(SB, 'none.json'), AUTOPILOT_SESSION_MODE_DIR: path.join(SB, 'modes') }), cwd: SB, timeout: 90000 });
   assert.equal(r.status, 0, r.stderr);
-  const j = JSON.parse(r.stdout.trim());
-  assert.equal(j.decision, 'block');
-  assert.match(j.reason, /pm-backlog-stop-gate/);
-  assert.ok(rows(AUDIT).some((x) => x.session === s && x.gate === 'pm-backlog-stop-gate' && x.verdict === 'block' && x.counter === 1));
+  assert.ok(!/"decision"/.test(r.stdout), `the Stop is not blocked: ${r.stdout}`);
+  assert.match(queuedHint(s), /01M8TASK/);
+  assert.ok(rows(AUDIT).some((x) => x.session === s && x.gate === 'pm-backlog-stop-gate' && x.verdict === 'hint' && x.hint === 'queued'));
+  assert.ok(!rows(AUDIT).some((x) => x.session === s && x.verdict === 'block'));
 });
 
 // ---- (a) patrol format, rotation (b) task id derivation (c) override audit ----
@@ -323,13 +335,24 @@ test('negative control: counting any extension (ignoring red_since) is caught by
   assert.ok(!scStaleDisposition(mutant('nosince', 'x.at_ms >= since &&', '')));
 });
 test('negative control: blocking operator-typed turns is caught by the operator-turn case', () => {
-  assert.ok(!scOperatorTurn(mutant('alwayswake', 'if (wake !== true && unseen === 0) {', 'if (false) {')));
+  assert.ok(!scOperatorTurn(mutant('alwayswake', 'if (wake !== true) {', 'if (false) {')));
 });
-test('negative control: reminding an operator turn while RED rows are uninspected is caught', () => {
-  assert.ok(!scOperatorUnseen(mutant('ignoreunseen', 'if (wake !== true && unseen === 0) {', 'if (wake !== true) {')));
+test('negative control: dropping the uninspected count from the reminder is caught', () => {
+  assert.ok(!scOperatorUnseen(mutant('ignoreunseen', "const unseenNote = unseen > 0 ? `另有 ${unseen} 張未檢` : '';", "const unseenNote = '';")));
 });
-test('negative control: failing open when fleet is unreadable is caught', () => {
-  assert.ok(!scFleetFails(mutant('open', 'const out = unknownBlock(why, staleAsks);\n    auditRow(env, payload, \'block\', out.reason);\n    return out;', 'return null;'), 'fail'));
+test('negative control: a wake turn that blocks again (decision in stdout) is caught', () => {
+  const f = mutant('reblock', "auditRow(env, payload, 'hint', `wake turn: ${nOpen} RED items`", "if (queued) return { decision: 'block', reason };\n  auditRow(env, payload, 'hint', `wake turn: ${nOpen} RED items`");
+  assert.throws(() => scBlock(f), /must not emit a decision/);
+});
+test('the same RED list is hinted once per 10 minutes per session', () => {
+  fresh(); setFleet([task({ overdue: true })]);
+  const s = sid('dedupe'); const tp = transcript(WAKE);
+  runHook(REAL, tp, envFor(), s); runHook(REAL, tp, envFor(), s);
+  assert.equal(rows(path.join(LIVE, 'advisory-queue', `${s}.jsonl`)).length, 1);
+  assert.deepEqual(rows(AUDIT).filter((x) => x.session === s && x.verdict === 'hint').map((x) => x.hint), ['queued', 'deduped']);
+});
+test('negative control: allowing an unreadable fleet without the audit row is caught', () => {
+  assert.ok(!scFleetFails(mutant('open', "auditRow(env, payload, 'unknown_allow', `unknown_allow: ${why}`);", ''), 'fail'));
 });
 test('negative control: ignoring the requester scope is caught by the other-requester case', () => {
   assert.ok(!scOtherRequester(mutant('noscope', 'memberOf(show.requester) !== me', 'false')));
@@ -344,7 +367,7 @@ test('negative control: any waiting_on text counted as typed is caught by the ty
 // ---- G6 P3: sample 5(a) wait_untyped ----
 const FUTURE = NOW + 6 * HOUR;
 function waitTask(over = {}) { return task({ state: 'waiting', overdue: false, next_evidence_due_ms: null, waiting_on: null, ...over }); }
-const blocksOn = (r, why) => Boolean(r.json && r.json.decision === 'block' && new RegExp(`\\[${why}\\]`).test(r.json.reason));
+const blocksOn = (r, why) => Boolean(r.json && r.json.hinted === true && r.stdout === '' && new RegExp(`\\[${why}\\]`).test(r.json.reason));
 function scWaitUntyped(f, over) { fresh(); setFleet([waitTask(over)]); return runHook(f, transcript(WAKE), envFor()); }
 test('wait_untyped: waiting with no waiting_on is RED and blocks the wake turn', () => assert.ok(blocksOn(scWaitUntyped(REAL, {}), 'wait_untyped')));
 test('wait_untyped: waiting_on not of a typed form is RED', () => assert.ok(blocksOn(scWaitUntyped(REAL, { waiting_on: 'soonish', next_evidence_due_ms: FUTURE }), 'wait_untyped')));
@@ -406,7 +429,7 @@ test('ask source: fleet status unreadable does not hide a stale ask', () => {
   fresh(); setFleet([]); setAsks([ASK('a-aaaaaaa7', 50)]);
   const r = runHook(REAL, transcript(WAKE), envFor({ AUTOPILOT_STATE_DIR: path.join(SB, 'askstate'), STUB_MODE: 'fail' }));
   assert.ok(blocksOn(r, 'ask_open'));
-  assert.equal(r.json.stop_unknown, true);
+  assert.ok(rows(AUDIT).some((x) => x.session === r.session && x.verdict === 'unknown_allow'));
 });
 test('negative control: ask source removed / 30-minute threshold dropped is caught', () => {
   assert.ok(!blocksOn(scAsk(mutant('noask', 'return asks.filter((e) => {', 'return [].filter((e) => {'), [ASK('a-aaaaaaa8', 31)]), 'ask_open'));

@@ -30,9 +30,9 @@
     "reason": "PreToolUse chain, only for paths under the real claude home with a card grant: `decision verify` + `decision show` (3s each, reads)"
   },
   {
-    "file": "close-dangling-guard.js",
-    "sites": 3,
-    "reason": "PreToolUse chain, only for task_result done / Bash fleet result|close: `tasks --root` then single `task show` fallback (reads)"
+    "file": "class-close-guard.js",
+    "sites": 1,
+    "reason": "PreToolUse chain, only for task_result done / Bash fleet result|close: one `task show` through the task-show cache (read; the class-escalation close check kept from the retired close-dangling-guard)"
   },
   {
     "file": "context-budget-lib.js",
@@ -181,8 +181,8 @@
   },
   {
     "file": "subagent-refill.js",
-    "sites": 23,
-    "reason": "runFleet/runFloor/runFleetCached helpers: floor + console reads and floor-event write on UserPromptSubmit, Stop, SubagentStart/Stop; reads are breakered or cached; +2: the detached --hub-retry child (one cachedFleetRead, off the hook budget, at most one per 60 s per session) and its fleetBin() lookup"
+    "sites": 24,
+    "reason": "runFleet/runFloor/runFleetCached helpers: floor + console reads and floor-event write on UserPromptSubmit, Stop, SubagentStart/Stop; reads are breakered or cached; +2: the detached --hub-retry child (one cachedFleetRead, off the hook budget, at most one per 60 s per session) and its fleetBin() lookup Hook-slim C3: registered on dispatch PreToolUse, SubagentStart and SubagentStop only; SubagentStart reaches none of these sites (child start goes to the write outbox: the one added site); the Stop / UserPromptSubmit sites are unreachable and are removed in C6."
   },
   {
     "file": "unmerged-ship-advisory.js",

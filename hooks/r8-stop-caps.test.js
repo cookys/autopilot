@@ -111,12 +111,11 @@ test('cost-tracker: hung whoami + tasks -> row still written, member and fleet_t
   assert.equal(last.fleet_task, null);
 });
 
-test('pm-backlog-stop-gate: hung `pm status` -> 狀態未知 block within the cap (not an empty backlog)', () => {
+test('pm-backlog-stop-gate: hung `pm status` -> allowed as unknown within the cap', () => {
   const addr = 'ns/courier/pm--claude';
   const r = run('pm-backlog-stop-gate.js', { hook_event_name: 'Stop', session_id: 's-pb', transcript_path: path.join(SB, 'none.jsonl') }, env({ AUTOPILOT_FLEET_ADDRESS: addr }));
   assert.equal(r.status, 0);
-  assert.match(r.out, /狀態未知/);
-  assert.match(r.out, /"decision":"block"/);
+  assert.equal(r.out.trim(), '', 'unknown state allows the Stop (tri-state); the unknown_allow audit row is asserted in pm-backlog-stop-gate.test.js');
   assert.ok(r.ms < STOP_CAP_MS, `took ${r.ms} ms`);
 });
 

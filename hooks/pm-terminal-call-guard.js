@@ -10,20 +10,22 @@
  * Bash: the command is lexed statically (never executed, never expanded, no file read). A terminal call is a simple
  * command `fleet task cancel|accept|reject <id> ...`. The whole command is refused (zero writes) when a terminal call
  * sits in a loop / `$(...)` / backticks / a `bash -c` or `eval` string / either side of a pipe or under xargs, when
- * its id is not a literal 26-char id, or when the command holds more than one terminal call. One literal call, queries
- * and text that merely quotes the words all pass. A cancel has exactly one destination. That line must start
- * its own line (leading spaces or tabs allowed): `殘餘: successor:<26-char id>`, `殘餘: done_elsewhere:<evidence>`
- * or `殘餘: obsolete:<authorization>` (the P0 carrier of the per-item disposition). A mention inside a sentence
- * does not satisfy it. The successor id ends at the end of the note, whitespace, or ; , ； ， 。 — a longer token
- * is refused. Every `successor:` / `done_elsewhere:` / `obsolete:` anywhere in the note counts, so a second kind
- * on the same line is two destinations and is refused. The successor id must differ from the task being cancelled.
- * MCP `successor` /
- * `drop_reason` and Bash `--successor` / `--drop-reason` (including `--successor=<id>`) are that same destination:
- * a set successor must be a literal 26-char id, match the note's `殘餘: successor:` line, and cannot be combined
- * with drop_reason. The block also names `node scripts/pm-task-readback.js <ids...>`.
- * MCP: the same id and 殘餘 rules on task_id / note.
+ * its id is a variable, or when the command holds more than one terminal call. One literal call, queries and text that
+ * merely quotes the words all pass.
  *
- * G6 P1 additions: cancel `併入 <id>` / `merge into <id>` / successor targets and accept's done_when refs and dangling follow-ups are checked via show.
+ * Task id (hook-slim C4, PM ruling 01M99DS50K point 7): a full 26-char id passes as before. A shorter id is a prefix:
+ * it is matched against one `fleet tasks --all --json` read (shared read cache). Exactly one task -> allowed, and the
+ * checks below use the full id. No task (also not by `fleet task show <prefix>`) or two or more tasks -> refused, with
+ * the candidates listed. The list unreadable or truncated -> allowed, with one audit row (`prefix-unknown`): the fleet
+ * CLI resolves the prefix itself and refuses an ambiguous one.
+ *
+ * Removed in C4 (format rules, 224 of 331 blocks in the PM audit): the 26-char requirement, the mandatory
+ * `殘餘:` destination line of a cancel note and its one-destination / successor-format rules, and the refusal of an
+ * accept whose closing text contains 建議 / 下一步 / 後續 without a follow-up task (false block 01M9673ZNBAV9Y1YJDVM5ATQRZ).
+ * Kept: a successor (flag, MCP field or `殘餘: successor:` line) must not be the cancelled task itself, and the
+ * show-based checks: cancel `併入 <id>` / `merge into <id>` / successor targets must exist and not be terminal; an
+ * accept's done_when items need refs. Class: action-guard (docs/hook-gate-classes.md): an unreadable `task show` in
+ * those checks refuses this one call (狀態未知) and never blocks a Stop. The block names `node scripts/pm-task-readback.js <ids...>`.
  *
  * SUNSET: P1 — the fleet authoritative writer validates ids and dispositions at the commit point; remove this copy then.
  * Opt-out: AUTOPILOT_PM_TERMINAL_GUARD=off|0|false|no (writes an audit row). Fail-open: any internal error -> one stderr line, exit 0.
@@ -36,7 +38,6 @@ const { configPath } = require('../scripts/lib/config-path.js');
 const readback = require('../scripts/lib/pm-readback.js');
 const { classifyFleetRead } = readback;
 const { spawnSync } = require('child_process');
-const dangling = require('../scripts/lib/dangling-close.js');
 const F = require('../scripts/lib/g6-fleet-fields.js');
 const { lex, normalize, stripHeredocs, commandText, stdoutDiverted, shellScriptBody, matchParen, SHELLS } = require('./lib/bash-lexer.js');
 
@@ -126,8 +127,6 @@ let ctxRaw = '';
 // A required destination starts its own line. A successor id is exactly 26 chars and then ends
 // (end, whitespace, or ; , ； ， 。). A longer token is not a destination.
 const DEST_LINE = /(?:^|\n)[ \t]*殘餘:[ \t]*(successor:([0-9A-HJKMNP-TV-Z]{26})(?=$|[\s;,；，。])|done_elsewhere:\S+|obsolete:\S+)/g;
-const SUCC_TOKEN = /(?:^|\n)[ \t]*殘餘:[ \t]*successor:([^\s;,；，。]*)/g;
-const DEST_MENTION = /successor:|done_elsewhere:|obsolete:/g;
 
 function destinations(text) {
   const out = [];
@@ -141,18 +140,6 @@ function destinations(text) {
   return out;
 }
 
-function successorTokens(text) {
-  const out = [];
-  const re = new RegExp(SUCC_TOKEN.source, 'g');
-  let m;
-  while ((m = re.exec(text || ''))) out.push(m[1]);
-  return out;
-}
-
-function mentionCount(text) {
-  return ((text || '').match(DEST_MENTION) || []).length;
-}
-
 // A heredoc note is stripped before lexing; the body still sits in the raw command.
 function cancelNote(note) {
   const n = note || '';
@@ -160,31 +147,62 @@ function cancelNote(note) {
   return ctxRaw || n;
 }
 
-const MISSING_DEST = 'cancel 的 note 缺「殘餘: successor:<26 碼單號>」「殘餘: done_elsewhere:<完成證據>」或「殘餘: obsolete:<授權紀錄>」其中一行';
-
+// The `殘餘:` line is optional (C4). When a successor is named, by flag / MCP field or by that line, it must not be the
+// cancelled task itself; nothing else about the note's form is checked.
 function checkDisposition(c, problems) {
-  const text = cancelNote(c.note);
-  const dests = destinations(text);
-  const hasSucc = c.successor !== undefined && c.successor !== null && String(c.successor) !== '';
-  const hasDrop = c.dropReason !== undefined && c.dropReason !== null && String(c.dropReason) !== '';
-  if (mentionCount(text) > 1) problems.push('cancel 的 note 有多於一個處置去向（successor、done_elsewhere、obsolete 只能留一行）');
-  if (!hasSucc) {
-    if (!dests.length) problems.push(MISSING_DEST);
-    if (dests.some((d) => d.kind === 'successor' && d.id === c.id)) problems.push('successor 不能等於被取消的單號');
-    return;
-  }
-  const succ = String(c.successor);
-  if (hasSucc && !ID26.test(succ)) problems.push(`successor 必須逐字寫出完整 26 碼，現為「${succ}」`);
-  if (dests.some((d) => d.kind === 'successor' && d.id === c.id)) problems.push('successor 不能等於被取消的單號');
-  if (hasSucc && hasDrop) problems.push('successor 與 drop_reason 不能同時指定');
-  if (dests.some((d) => d.kind !== 'successor')) problems.push('已指定 successor，note 再寫別種處置就是兩個去向');
-  const tokens = successorTokens(text);
-  if (tokens.length !== 1 || tokens[0] !== succ) problems.push('note 的「殘餘: successor:」必須等於指定的 successor');
+  const dests = destinations(cancelNote(c.note));
+  const succ = c.successor !== undefined && c.successor !== null ? String(c.successor) : '';
+  if ((succ && succ === c.id) || dests.some((d) => d.kind === 'successor' && d.id === c.id)) problems.push('successor 不能等於被取消的單號');
 }
 
-function checkCall(c, problems) {
+const ID_PREFIX = /^[0-9A-HJKMNP-TV-Z]{1,25}$/;
+
+// Every task id of one `fleet tasks --all --json` read through the shared read cache. {ok, ids} | {ok:false, why}.
+// Exit 3 (truncated list) is not ok: a truncated list cannot prove a prefix unique.
+function listAllDefault(env) {
+  const frc = require('../scripts/lib/fleet-read-cache.js');
+  const r = frc.cachedFleetRead(['tasks', '--all', '--json'], { bin: env.FLEET_BIN || 'fleet', timeoutMs: 3000, env, probeCapMs: frc.VERDICT_SOFT_MS });
+  if (!r.ok) return { ok: false, why: r.why || `exit ${r.status}` };
+  try {
+    const doc = JSON.parse(r.stdout);
+    const rows = Array.isArray(doc) ? doc : (doc && Array.isArray(doc.tasks) ? doc.tasks : null);
+    if (!rows) return { ok: false, why: 'not a task list' };
+    return { ok: true, ids: rows.map((t) => String((t && (t.id || t.task_id)) || '')).filter(Boolean) };
+  } catch { return { ok: false, why: 'unparseable JSON' }; }
+}
+
+// A shorter id is a prefix. Returns {id} (unique: the full id), {refuse: text} (not found / ambiguous) or
+// {unknown: why} (cannot tell: the caller allows and logs).
+function resolvePrefix(prefix, env, deps) {
+  const p = String(prefix || '').toUpperCase();
+  if (!ID_PREFIX.test(p)) return { refuse: `單號「${prefix || '（空）'}」查不到（不是單號或單號前綴）` };
+  let listed;
+  try { listed = (deps.listAll || listAllDefault)(env); } catch (e) { listed = { ok: false, why: e && e.message }; }
+  if (!listed || listed.ok !== true) return { unknown: (listed && listed.why) || 'list unreadable' };
+  const hits = [...new Set(listed.ids.filter((id) => id.toUpperCase().startsWith(p)))];
+  if (hits.length === 1) return { id: hits[0] };
+  if (hits.length > 1) return { refuse: `單號前綴「${prefix}」不唯一，有 ${hits.length} 張：${hits.slice(0, 8).join('、')}${hits.length > 8 ? ' …' : ''}。寫長一點再試` };
+  // Not in the list (it may be archived or outside the list's window): one direct show decides.
+  const shown = showForGuard(p, deps);
+  if (shown && shown.ok === true && shown.task) {
+    const full = String(shown.task.task_id || shown.task.id || '');
+    return ID26.test(full) ? { id: full } : { unknown: 'show returned no task id' };
+  }
+  if (readKind(shown) === 'absent') return { refuse: `單號前綴「${prefix}」查不到任何單` };
+  return { unknown: (shown && shown.why) || 'show unreadable' };
+}
+
+function checkCall(c, problems, env, deps = {}) {
   if (c.why) problems.push(WHY[c.why]);
-  if (c.verb !== '?' && (c.idDyn || !ID26.test(c.id))) problems.push(`單號必須逐字寫出完整 26 碼，現為「${c.id || '（空）'}」`);
+  if (c.verb !== '?') {
+    if (c.idDyn) problems.push(`單號是變數或命令替換，無法靜態確認，現為「${c.id || '（空）'}」`);
+    else if (!ID26.test(c.id)) {
+      const r = resolvePrefix(c.id, env, deps);
+      if (r.refuse) problems.push(r.refuse);
+      else if (r.id) c.id = r.id; // the checks below read the full id
+      else audit('prefix-unknown', 'allow', false, env); // unknown: allow and log; the fleet CLI resolves the prefix itself
+    }
+  }
   if (c.verb === 'cancel') checkDisposition(c, problems);
 }
 
@@ -526,8 +544,6 @@ function readbackEnabled(env) {
 const CHECK_BUDGET_MS = 20000;
 const SHOW_CAP_MS = 10000;
 let checkDeadline = 0;
-const LIST_RESERVE_MS = SHOW_CAP_MS;
-const slice = () => Math.max(300, checkDeadline - Date.now());
 const MERGE_INTO = /(?:併入|[Mm]erge into)[ \t:：]*([0-9A-HJKMNP-TV-Z]{26})(?![0-9A-Za-z])/g;
 // Real fleet absence: "no task '<id>' in this courier's table or at the hub".
 // The archive hint that sometimes follows it is not itself absence; only the task-specific lines count.
@@ -569,35 +585,10 @@ function mergeTargets(note) {
   return out;
 }
 
-// Flatten whatever string content a show's `result` carries (string, or object with text/content fields).
-function resultText(task) {
-  const out = [];
-  const walk = (v) => {
-    if (typeof v === 'string') out.push(v);
-    else if (Array.isArray(v)) v.forEach(walk);
-    else if (v && typeof v === 'object') Object.values(v).forEach(walk);
-  };
-  walk(task && task.result);
-  return out.join('\n');
-}
-
 function unknownProblem(what, id, why) {
   const tail = why ? `（${String(why).replace(/\s+/g, ' ').slice(0, 180)}）` : '';
   const who = id ? `${what} ${id}` : what;
   return `狀態未知：${who} 讀失敗或截斷${tail}。補救：重跑同一條 fleet 讀取，或查 fleet tasks 的 counts。`;
-}
-
-function listTasksDefault(opts = {}) {
-  // 即時，因為終態 guard 要對當下的單狀態下判決；讀舊的 tasks 全表會把已結或已改期的單當成仍需阻擋。
-  // 只讀這張單的子樹（--root）：全表在 hub 上限被截斷會回 exit 3，不能因此擋單張的 accept。
-  const r = readback.hubSpawn('fleet', ['tasks', '--root', String(opts.root)], { encoding: 'utf8', timeout: opts.timeout || CHECK_BUDGET_MS, maxBuffer: 16 * 1024 * 1024 });
-  const status = r.status;
-  if (status === 3 || status === 4 || classifyFleetRead(r).kind !== 'ok') {
-    return { ok: false, why: (r.stderr || '').trim().split('\n').pop() || (r.error && r.error.code) || `exit ${r.status}` };
-  }
-  // --root prints a text tree even with --json, so --json is not passed and the text is parsed.
-  const rows = readback.parseRootTree(r.stdout);
-  return rows ? { ok: true, rows } : { ok: false, why: 'unparseable --root output' };
 }
 
 function showCheckProblems(c, env, deps, problems) {
@@ -627,32 +618,6 @@ function showCheckProblems(c, env, deps, problems) {
     if (missing.length) {
       problems.push(`done_when 有 ${missing.length} 項沒有 ref（先 fleet task done-when ${c.id} attach <n> <ref>）：${missing.map((it) => it.text || JSON.stringify(it)).join('；')}`);
     }
-    // The follow-up line is often only on the accept note, not in the stored result.
-    const text = [resultText(r.task), c.note].filter(Boolean).join('\n');
-    if (text && dangling.mentionsFollowup(text)) {
-      // The subtree list is only an aid (a failure degrades to single-task checks), and `fleet tasks` can be slow
-      // while `fleet task show` is fast: leave LIST_RESERVE_MS of the budget for the follow-up shows that decide.
-      const listed = (deps.listTasks || listTasksDefault)({ timeout: Math.max(300, slice() - LIST_RESERVE_MS), root: c.id });
-      // 子樹讀失敗、截斷或解析不了：降級成單張判定（只用已讀到的 show；沒有子單資料，後續要靠 後續: task: 行與逐筆 show）。
-      // 單張也讀不到的情況已在上面的 show 擋下（狀態未知）。
-      let children = [];
-      if (listed && listed.ok === true) children = listed.rows.filter((t) => (t.parent_task_id || t.parent_id) === c.id);
-      else audit('tree-degraded-single', 'degrade', false, env);
-      const res = dangling.checkDangling({
-        text, taskId: c.id, children, ancestors: dangling.lazyAncestors(c.id, show),
-        lookup: (id) => {
-          const s = show(id);
-          if (s && s.ok === true) return s.task;
-          if (readKind(s) === 'unknown') {
-            problems.push(unknownProblem('fleet task show', id, s && s.why));
-            return { task_id: id, state: 'unknown', parent_task_id: c.id };
-          }
-          if (s && NOT_FOUND.test(s.why || '')) return null;
-          return null;
-        },
-      });
-      if (!res.ok) problems.push(`被 accept 的單結案文字寫了建議／下一步卻沒有後續：${res.reasons.join('；')}`);
-    }
   }
 }
 
@@ -664,18 +629,19 @@ function decide(input, env, deps = {}) {
   if (typeof tool === 'string' && /^mcp__fleet__task_(cancel|accept|reject)$/.test(tool)) {
     const verb = tool.slice('mcp__fleet__task_'.length);
     ctxRaw = '';
-    checkCall({
+    const call = {
       verb, id: String(ti.task_id || ''), idDyn: false, note: ti.note ? String(ti.note) : '',
       successor: ti.successor, dropReason: ti.drop_reason, why: null,
-    }, problems);
+    };
+    checkCall(call, problems, env, deps);
     // accept:false is a send-back, not an accept. accept with waive is still an accept: the plan (§2 sample 4) has no waive exit.
     const sendBack = verb === 'accept' && ti.accept === false;
     // reopen:true puts the task back to running: not a terminal call, so no done_when / follow-up check.
     const reopen = verb === 'accept' && ti.reopen === true;
-    if (!problems.length && !sendBack && !reopen && ID26.test(String(ti.task_id || ''))) {
-      showCheckProblems({ verb, id: String(ti.task_id), note: ti.note ? String(ti.note) : '', successor: ti.successor }, env, deps, problems);
+    if (!problems.length && !sendBack && !reopen && ID26.test(call.id)) {
+      showCheckProblems({ verb, id: call.id, note: call.note, successor: ti.successor }, env, deps, problems);
     }
-    if (readbackEnabled(env)) readbackProblems([String(ti.task_id || '')], input.session_id, env, problems, deps);
+    if (readbackEnabled(env)) readbackProblems([call.id], input.session_id, env, problems, deps);
   } else if (tool === 'Bash' && typeof ti.command === 'string') {
     if (readbackEnabled(env)) {
       const lost = readbackDiversion(ti.command);
@@ -689,7 +655,7 @@ function decide(input, env, deps = {}) {
     if (CALL_TEXT.test(ti.command) && SHELL_READER.test(ti.command)) found.push({ verb: '?', id: '', idDyn: true, note: null, why: 'string' });
     ctxRaw = ti.command;
     if (found.length > 1) problems.push(`一個指令內有 ${found.length} 個終態呼叫，只能一次一筆`);
-    for (const c of found) checkCall(c, problems);
+    for (const c of found) checkCall(c, problems, env, deps);
     if (!problems.length) for (const c of found) if (c.verb !== '?' && ID26.test(c.id)) showCheckProblems(c, env, deps, problems);
     if (readbackEnabled(env)) readbackProblems(found.map((c) => c.id), input.session_id, env, problems, deps);
   } else return null;
@@ -715,8 +681,8 @@ function main() {
   if (!problems) return;
   process.stderr.write(
     `BLOCKED: fleet 終態呼叫（cancel／accept／reject）被擋，整批零筆寫入：${problems.join('；')}。`
-    + '改成一次一筆、逐字寫出完整 26 碼單號的 CLI 或 MCP 呼叫；cancel 的 note 要有「殘餘:」逐項處置行。'
-    + '先跑 node scripts/pm-task-readback.js <ids...>。\n'
+    + '改成一次一筆的 CLI 或 MCP 呼叫，單號寫字面值（完整單號或唯一前綴）。'
+    + '可先跑 node scripts/pm-task-readback.js <ids...>。\n'
   );
   process.exit(2);
 }

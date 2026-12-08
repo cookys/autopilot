@@ -417,7 +417,11 @@ function targetDecision(raw, payload, { write = false, hooksRead = true } = {}) 
   if (editGrantCovers(p)) return null;
   return p;
 }
-function globCanReachClaude(pattern) { return /(?:^|\/)(?:\.claude|\*\*|\*)/.test(pattern || ''); }
+// Path boundary after the directory name (hook-slim C5): `.claude` followed by a name character is another directory
+// (a seat's `.claude-profiles`), not the config directory. Anything else after it counts as the real name: `/`, the end,
+// a quote or shell terminator, and also a glob or expansion character (`*`, `?`, `[`, `{`, `$`), which can still expand to it.
+const NAME_CONTINUES = '[A-Za-z0-9._-]';
+function globCanReachClaude(pattern) { return new RegExp(`(?:^|/)(?:\\.claude(?!${NAME_CONTINUES})|\\*\\*|\\*)`).test(pattern || ''); }
 function shortFlag(arg, flag) { return /^-[A-Za-z]+$/.test(arg) && arg.slice(1).includes(flag); }
 const OPERAND_OPTIONS = {
   grep: { value: { e: 'pattern', regexp: 'pattern', f: 'pattern-path', file: 'pattern-path', g: 'glob', glob: 'glob', include: 'glob', exclude: 'glob', 'exclude-dir': 'glob', m: 'value', A: 'value', B: 'value', C: 'value', 'max-count': 'value', 'after-context': 'value', 'before-context': 'value', context: 'value' } },
@@ -524,6 +528,23 @@ function ancestorOfHome(p, homes) {
   for (const h of homes) { let cur = h; while (true) { ancestors.add(cur); const up = path.dirname(cur); if (up === cur) break; cur = up; } }
   return ancestors.has(p);
 }
+// A Glob rooted at an ancestor of a home reaches a config directory unless its literal leading directories prove otherwise.
+// The leading run of plain names is resolved (symlinks included): inside a config directory -> reaches; otherwise the
+// rest of the pattern can only match below that directory, so it reaches only when a config directory lies below it.
+// A pattern that starts with a glob segment, `..`, `/` or `~` is judged as before (reaches).
+const PLAIN_SEGMENT = /^[A-Za-z0-9._+@%,=:-]+$/;
+function globReachesConfig(pattern, root, homes) {
+  if (!globCanReachClaude(pattern) || !ancestorOfHome(root, homes)) return false;
+  const pat = String(pattern || '');
+  if (/^[/~]/.test(pat)) return true;
+  const segs = pat.split('/').filter((x) => x !== '' && x !== '.');
+  let k = 0;
+  while (k < segs.length && segs[k] !== '..' && PLAIN_SEGMENT.test(segs[k])) k += 1;
+  if (k === 0) return true;
+  const prefix = realOrLexical(path.join(root, ...segs.slice(0, k)));
+  if (configRoot(prefix, homes)) return true;
+  return homes.some((h) => path.join(h, '.claude').startsWith(prefix + path.sep));
+}
 function unwrapCommand(ws, depth = 0) {
   let i = 0;
   while (i < ws.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(ws[i])) i++;
@@ -555,7 +576,7 @@ function textWriteDecision(text, payload) {
   if (typeof text !== 'string' || !WRITE_HINT.test(text)) return null;
   const homes = protectedHomes();
   const alts = [...homes.map(escapeRe), '~[A-Za-z0-9_-]*', '\\$\\{HOME\\}', '\\$HOME', '/home/[^/\\s\'"]+', '/root'];
-  const re = new RegExp(`(?:${alts.join('|')})/\\.claude(?:/[^\\s'"\`;|&)<>\\\\]*)?`, 'g');
+  const re = new RegExp(`(?:${alts.join('|')})/\\.claude(?!${NAME_CONTINUES})(?:/[^\\s'"\`;|&)<>\\\\]*)?`, 'g');
   for (const m of text.match(re) || []) { const t = targetDecision(m, payload, { write: true, hooksRead: false }); if (t) return t; }
   return null;
 }
@@ -694,7 +715,7 @@ function handle(payload) {
   else if (name === 'Grep' || name === 'Glob') {
     const root = expand(input.path || payload.cwd || '.', payload.cwd || process.cwd());
     hit = targetDecision(root, payload);
-    if (!hit && name === 'Glob' && globCanReachClaude(input.pattern) && ancestorOfHome(root, protectedHomes())) hit = root;
+    if (!hit && name === 'Glob' && globReachesConfig(input.pattern, root, protectedHomes())) hit = root;
     if (!hit && name === 'Grep' && ancestorOfHome(root, protectedHomes())) hit = root;
   }
   if (hit && name === 'Bash' && /^\s*(?:tar|find|sha256sum)\s/.test(input.command || '') &&

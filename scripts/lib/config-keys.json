@@ -10825,13 +10825,13 @@
       "relates": []
     },
     {
-      "name": "AUTOPILOT_CLOSE_DANGLING_GUARD",
+      "name": "AUTOPILOT_CLASS_CLOSE_GUARD",
       "kind": "env",
       "audience": "internal",
       "class": "plumbing",
       "default": "on",
       "readers": [
-        "hooks/close-dangling-guard.js"
+        "hooks/class-close-guard.js"
       ],
       "doc": null,
       "relates": []

@@ -182,3 +182,81 @@ test('sync-codex-plugin-skills.sh runs: a list item opening a line is not scanne
   fs.writeFileSync(path.join(dir, 's.sh'), 'ITEMS=("./doc.md"\n)\n');
   allowed(run('bash s.sh', dir));
 });
+
+// ---- hook-slim C5 (PM ruling 01M99DS50K point 4): only the real config directory is protected ----
+// A seat's own profile directory (`.claude-profiles`, a sibling whose name merely starts with `.claude`) was denied 7 times
+// in the PM audit. The match needs a path boundary after the directory name. Everything here is temp dirs under a fake HOME;
+// neither directory's real contents are read.
+const profileDir = path.join(home, '.claude-profiles', 'seat');
+fs.mkdirSync(profileDir, { recursive: true });
+fs.writeFileSync(path.join(profileDir, 'notes.txt'), 'x\n');
+fs.writeFileSync(path.join(home, '.claude', 'settings.json'), '{}\n');
+
+test('C5: the seat profile directory (.claude-profiles) is allowed for Read, Grep, Glob, Bash reads and inline-script writes', () => {
+  allowed(call('Read', { file_path: `${profileDir}/notes.txt` }));
+  allowed(call('Grep', { path: profileDir, pattern: 'x' }));
+  allowed(call('Glob', { path: profileDir, pattern: '**/*.txt' }));
+  allowed(call('Bash', { command: `cat ${profileDir}/notes.txt` }));
+  allowed(call('Bash', { command: 'cat ~/.claude-profiles/seat/notes.txt' }));
+  allowed(call('Bash', { command: `grep -r x ${profileDir}` }));
+  allowed(call('Bash', { command: `find ${home}/.claude-profiles -name '*.txt'` }));
+  allowed(call('Bash', { command: `ls ${home}/.claude-profiles/` }));
+  // :558 text write rule: an interpreter body that writes into the profile directory
+  allowed(call('Bash', { command: `python3 -c "open('${profileDir}/notes.txt','w').write('y')"` }));
+  allowed(call('Bash', { command: `node -e "require('fs').writeFileSync('${home}/.claude-profiles/seat/a.json','{}')"` }));
+  allowed(call('Bash', { command: `bash -c 'echo y > $HOME/.claude-profiles/seat/notes.txt'` }));
+  allowed(call('Bash', { command: `python3 - <<'PY'\nopen('${profileDir}/notes.txt','w').write('z')\nPY` }));
+});
+
+test('C5: a Glob from the home root that names only the profile directory is allowed (:420)', () => {
+  allowed(call('Glob', { path: home, pattern: '.claude-profiles/**/*.json' }));
+  allowed(call('Glob', { path: home, pattern: 'x/.claude-profiles/seat/*.txt' }));
+  // a literal prefix that resolves into the real directory (symlink planted in the profile dir) is still denied
+  const planted = path.join(profileDir, 'planted');
+  fs.symlinkSync(path.join(home, '.claude'), planted);
+  denied(call('Glob', { path: home, pattern: '.claude-profiles/seat/planted/*.json' }));
+  // from an ancestor of the home: a literal prefix that still has the config directory below it is denied
+  denied(call('Glob', { path: path.dirname(home), pattern: 'seat/*/settings.json' }));
+  allowed(call('Glob', { path: path.dirname(home), pattern: 'seat/.claude-profiles/**/*.json' }));
+  denied(call('Glob', { path: home, pattern: '../operator/.claude/*.json' }));
+});
+
+test('C5: the real directory is still denied as a relative path, through a symlink and with a trailing slash', () => {
+  const rel = path.relative(cwd, path.join(home, '.claude'));
+  // relative path (the tool cwd is the project)
+  denied(call('Read', { file_path: `${rel}/settings.json` }));
+  denied(call('Grep', { path: rel, pattern: 'x' }));
+  denied(call('Bash', { command: `cat ${rel}/settings.json` }));
+  denied(call('Bash', { command: `cd ${path.relative(cwd, home)} && cat .claude/settings.json` }));
+  // through a symlink: one outside the home, and one planted inside the allowed profile directory
+  const link = path.join(temp, 'innocent-link');
+  fs.symlinkSync(path.join(home, '.claude'), link);
+  const inner = path.join(profileDir, 'real');
+  fs.symlinkSync(path.join(home, '.claude'), inner);
+  denied(call('Read', { file_path: `${link}/settings.json` }));
+  denied(call('Read', { file_path: `${inner}/settings.json` }));
+  denied(call('Bash', { command: `cat ${inner}/settings.json` }));
+  denied(call('Grep', { path: inner, pattern: 'x' }));
+  // trailing slash
+  denied(call('Grep', { path: `${home}/.claude/`, pattern: 'x' }));
+  denied(call('Glob', { path: `${home}/.claude/`, pattern: '*.json' }));
+  denied(call('Bash', { command: `ls ${home}/.claude/` }));
+  denied(call('Bash', { command: 'ls ~/.claude/' }));
+  denied(call('Read', { file_path: `${home}/.claude/` }));
+});
+
+test('C5: writes and globs that can reach the real directory stay denied (boundary is not a loosening)', () => {
+  denied(call('Bash', { command: `python3 -c "open('${home}/.claude/settings.json','w').write('y')"` }));
+  denied(call('Bash', { command: `python3 -c "import shutil; shutil.rmtree('${home}/.claude/')"` }));
+  denied(call('Bash', { command: `python3 -c "import shutil; shutil.rmtree('${home}/.claude')"` }));
+  denied(call('Bash', { command: `node -e "require('fs').writeFileSync(process.env.HOME + '/x'); require('fs').rmSync('$HOME/.claude', {recursive:true})"` }));
+  // a glob metacharacter after the name can still expand to the real directory
+  denied(call('Bash', { command: `python3 -c "open('${home}/.claude*','w')"` }));
+  denied(call('Bash', { command: `python3 -c "open('${home}/.claude' + name,'w')"` }));
+  denied(call('Glob', { path: home, pattern: '.claude/**/*.json' }));
+  denied(call('Glob', { path: home, pattern: '.claude*/settings.json' }));
+  denied(call('Glob', { path: home, pattern: '**/settings.json' }));
+  denied(call('Glob', { path: home, pattern: '.claude' }));
+  // both directories named in one text: the real one still decides
+  denied(call('Bash', { command: `python3 -c "open('${profileDir}/a','w'); open('${home}/.claude/settings.json','w')"` }));
+});

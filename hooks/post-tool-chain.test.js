@@ -622,7 +622,7 @@ function runWiring(scripts) {
 
 test('parallel: delayed output (pending timer / async I/O after load) is not lost for the hooks that do async work', () => {
   const later = (t) => `setTimeout(()=>{${ctxScript(t)}},50);`;
-  assert.strictEqual(runWiring({ 'subagent-refill': later('late-timer') }).context, 'late-timer');
+  assert.strictEqual(runWiring({ 'context-budget': later('late-timer') }).context, 'late-timer'); // subagent-refill left PostToolUse (hook-slim C3)
   assert.strictEqual(runWiring({ 'lease-progress-emit': `fs.readFile(__filename,()=>{${ctxScript('late-io')}});` }).context, 'late-io');
 });
 

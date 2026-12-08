@@ -20,7 +20,7 @@ EMPTY_ENV="$TEST_TMP/nonexistent-endpoints.env"
 rc=0
 out="$(
   AUTOPILOT_ENDPOINTS_ENV="$EMPTY_ENV" \
-  AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://<private-ip>:8780" \
+  AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://10.1.2.3:8780" \
   AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN="fake-token-not-a-secret" \
   AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT="plaintext-private" \
   bash "$RESOLVE_SH" glm_local 2>/dev/null
@@ -34,7 +34,7 @@ assert_contains "$out" '"transport_security":"plaintext_private"' "private-range
 rc=0
 out="$(
   AUTOPILOT_ENDPOINTS_ENV="$EMPTY_ENV" \
-  AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://<private-ip>:8780" \
+  AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://10.1.2.3:8780" \
   AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN="fake-token-not-a-secret" \
   bash "$RESOLVE_SH" glm_local 2>/dev/null
 )" || rc=$?
@@ -84,14 +84,14 @@ assert_contains "$out" '"ready":true' "no token: loopback http is ready:true"
 assert_contains "$out" '"token_present":false' "no token: loopback http still reports token_present:false"
 res nt_loop6 "http://[::1]:8780"
 assert_contains "$out" '"ready":true' "no token: loopback IPv6 is ready:true"
-res nt_priv "http://<private-ip>:8780" plaintext-private
+res nt_priv "http://10.1.2.3:8780" plaintext-private
 assert_eq "0" "$rc" "no token: private-range http with opt-in exits 0"
 assert_contains "$out" '"ready":true' "no token: private-range http with opt-in is ready:true"
 # reverse probes: the token is still required wherever the transport is not local
 res nt_pub "https://api.example.com/anthropic"
 assert_eq "1" "$rc" "no token: public https exits 1"
 assert_contains "$out" '"ready":false' "no token: public https is ready:false"
-res nt_privnooptin "http://<private-ip>:8780"
+res nt_privnooptin "http://10.1.2.3:8780"
 assert_contains "$out" '"ready":false' "no token: private-range http without opt-in is ready:false"
 res nt_pubhttp "http://8.8.8.8:8780" plaintext-private
 assert_contains "$out" '"ready":false' "no token: public IP over plaintext is ready:false"

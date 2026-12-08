@@ -10,11 +10,11 @@ const { classifyTransport } = require('../src/engine/local-deployment.js');
 const SH = path.join(__dirname, 'resolve-endpoint.sh');
 const URLS = [
   'https://api.example.com/v1', 'https://localhost:8000', 'http://localhost:8000', 'http://127.0.0.1:1234/v1',
-  'http://[::1]:8000', 'http://<private-ip>:8000', 'http://<private-ip>', 'http://<private-ip>:80/x', 'http://172.32.0.1',
-  'http://172.15.0.1', 'http://<private-ip>', 'http://<private-ip>:8001', 'http://169.254.1.1', 'http://8.8.8.8',
+  'http://[::1]:8000', 'http://10.1.2.3:8000', 'http://172.16.0.1', 'http://172.31.255.1:80/x', 'http://172.32.0.1',
+  'http://172.15.0.1', 'http://172.016.0.1', 'http://192.168.1.5:8001', 'http://169.254.1.1', 'http://8.8.8.8',
   'http://10.1', 'http://example.lan', 'http://[fd00::1]:8000', 'http://[fe80::1]', 'http://[2001:db8::1]',
   'http://[fd00:1:2:3:4:5:6::]', 'http://[fd00::1::2]', 'http://999.1.1.1', 'http://10.0.0.256',
-  'HTTP://LOCALHOST', 'ftp://<private-ip>', 'http://<private-ip> /x', 'http://<private-ip>/"x',
+  'HTTP://LOCALHOST', 'ftp://10.0.0.1', 'http://10.0.0.1 /x', 'http://10.0.0.1/"x',
 ];
 const TRANSPORTS = ['', 'tls', 'plaintext-private', 'bogus'];
 
@@ -36,6 +36,6 @@ for (const url of URLS) {
   }
 }
 // the opt-in case the pre-BL-0034 rule rejected outright must now be accepted on both sides
-assert.equal(classifyTransport('http://<private-ip>:8000', 'plaintext-private').class, 'plaintext_private');
-assert.equal(classifyTransport('http://<private-ip>:8000', '').safe, false);
+assert.equal(classifyTransport('http://10.1.2.3:8000', 'plaintext-private').class, 'plaintext_private');
+assert.equal(classifyTransport('http://10.1.2.3:8000', '').safe, false);
 console.log(`local-deployment transport parity: ${n} cases agree`);

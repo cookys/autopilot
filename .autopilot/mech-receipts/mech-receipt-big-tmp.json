@@ -2,33 +2,30 @@
   "plan": "autopilot:project/plans/2026-12-09-big-tmp.md@d35bae78457171d91c8432f82ec1e503a01a42eb#big-tmp",
   "plan_base_sha": "d35bae78457171d91c8432f82ec1e503a01a42eb",
   "trio_artifact": "trio-big-tmp.json",
-  "pm_ruling": "01M9BB5TF9W2NN5WTHYAEDX8QY",
-  "note": "g2 cap; recheck 5/8 fixed; 3 Majors accepted as known limits by PM ruling A",
+  "pm_ruling": "01M9BBJRACGA7DMPEAVBXFNSFG",
+  "note": "g5 cap; g1-g4 Majors fixed and resolved in the ledger addendum; g5 drive-relative Windows path downgraded unreachable; acceptance test scripts/big-tmp.test.js (new file) blob e26efbd23019ba3d40649f5d53b185794f51ebd2, pinned here because tests are outside M6 managed files[]",
   "impl_review": {
     "reviewer": "codex/gpt-6.2-astra",
     "verdict": "FIX-THEN-SHIP",
     "mechanism_id": "big-tmp",
     "source_verdict": "FIX-THEN-SHIP",
-    "source_head_sha": "1cb65b9ba965c8e5fc8118fc6d3ee43c860eb3f2",
+    "source_head_sha": "b53bb12046e7917c6268d9f9299241e1b6d3965d",
     "review_verbatim": {
       "runner": "codex",
       "model": "gpt-6.2-astra",
       "status": "reviewed",
       "verdict": "FIX-THEN-SHIP",
-      "head_sha": "1cb65b9ba965c8e5fc8118fc6d3ee43c860eb3f2",
-      "findings": "3 not_fixed (PM adjudicated A)",
+      "head_sha": "b53bb12046e7917c6268d9f9299241e1b6d3965d",
+      "findings": "🟠 [drive-relative-tmp] MUST-FIX On Windows, `TEMP=D:scratch` is drive-relative. From `C:\\repo`, the new fallback returns `C:\\repo\\D:scratch`, which contains an invalid path component and prevents scratch allocation. Use `path.resolve(t)` for Windows drive-relative inputs and add a regression test for that case.\nclass: drive-relative-path\nclass_sites: [\"scripts/lib/big-tmp.js:56\", \"platforms/codex/plugin/scripts/lib/big-tmp.js:56\"]",
       "findings_list": [
-        "2d345085da5ecbfec09d0f1ca5503c62086c49de60f997373fce9dfecc0c0fe4",
-        "7567119a37edc5b48bc45624e55227d163d356257e83797c632d01a930e075e1",
-        "6cc717023f434525316655ab7d66aaae6c074390474b848a46a0aa4d22685f5c"
-      ],
-      "source": "review-bigtmp/recheck-g2.json"
+        "🟠 [drive-relative-tmp] MUST-FIX On Windows, `TEMP=D:scratch` is drive-relative. From `C:\\repo`, the new fallback returns `C:\\repo\\D:scratch`, which contains an invalid path component and prevents scratch allocation. Use `path.resolve(t)` for Windows drive-relative inputs and add a regression test for that case.\nclass: drive-relative-path\nclass_sites: [\"scripts/lib/big-tmp.js:56\", \"platforms/codex/plugin/scripts/lib/big-tmp.js:56\"]"
+      ]
     },
     "policy_version": 2,
     "basis": "pm_adjudicated",
-    "generation": 2,
+    "generation": 5,
     "generation_cap": 5,
-    "pm_msg": "01M9BB5TF9W2NN5WTHYAEDX8QY",
+    "pm_msg": "01M9BBJRACGA7DMPEAVBXFNSFG",
     "follows_task": "01M9B7K6HTT5TX37AWTA3RKAZD"
   },
   "files": [
@@ -54,7 +51,7 @@
       "path": "scripts/lib/big-tmp.js",
       "mode": "100644",
       "before": null,
-      "after": "8f26c790ec1ece524746a01dfb852a0a60c15336"
+      "after": "07e91a0faefa4220cfa25aac14bead981209cbd3"
     },
     {
       "path": "scripts/lib/config-keys.json",
@@ -72,13 +69,13 @@
       "path": "scripts/post-merge-suite.sh",
       "mode": "100755",
       "before": "52f2f78306192074433cfba3ce5038ce015a96eb",
-      "after": "a425dd8bb3140308087130a797571a3ace7cd974"
+      "after": "3b9053bb87bf6159c80c1f0fafdd0de09b9a8091"
     },
     {
       "path": "scripts/tmp-residue-allowlist.json",
       "mode": "100644",
       "before": "c80e982e5f805fb683db42746d327058a27f74de",
-      "after": "e5b0ef02d074d3ffdfb7730bfa1a86d14f8e98d8"
+      "after": "262eeabf6a6fc0b561309ad5983897ac3b843722"
     }
   ]
 }

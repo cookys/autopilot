@@ -44,85 +44,108 @@ Fleet-Task: 01M9BD3C4R8MSM7APD6ZWPYW6W
 
 ## 2. KRs
 
-- **KR1**：真跑一張 XS 單，派工前後 `git worktree list` 和 `git branch --list` 的差都是 0，結果 JSON 的 `zero_residue=true`，`residue_file` 存在。
-- **KR2**：真跑一張 M 單：
-  - 合併訊息沒有 `Review-Receipt:` 時，被 pre-merge-commit 擋下（附 stderr）；
-  - 附上通過的收據後放行。
-- **KR3**（拒派負對照）：用 agy runner 派一張需要 shell 的單，在開 worktree 之前就 exit 6，stderr 寫 `capability_missing: agy lacks shell`。
-- **KR4**：每台主機都 live pin 到合併 sha，各附 sha16。
+- **KR1（XS 單，兩個觀察時點）**
+  - (a) 派工結束時，結果 JSON 為 `worktree.kept=false`、`branch.state=awaiting_merge`，per-run 記錄檔已存在。
+  - (b) 這張單經真正的合併入口（land-branch.js 或 `git merge --no-ff`）併入整合分支後，post-merge 收尾執行完，同一份記錄改為 `zero_residue=true`；以派工前為基準，`git worktree list` 與 `git branch --list` 的差都是 0。
+  - 不接受 sealed no-op（`dispatcher_called=false`）當成 KR1 的證據。
+- **KR2（M 單）**：同一個派出的 tip，經真的 land-branch.js 各跑一次：
+  - 沒有收據 → 被擋（附 stderr）；
+  - 附上通過的收據 → 放行。
+  - 另外跑一次 fast-forward 推送，pre-push 必須擋下。
+- **KR3**：agy 派一張需要 worker 跑 shell 的單，在建立 worktree 前就 exit 6，訊息點名 shell。agy 派一張只需改檔的單，照常成功。
+- **KR4**：事先列出目標主機清單（hangar 盤點上每台主機的每個 autopilot 安裝）。每台各自讀回一次，確認合併 sha 前 16 碼；若有新 hook 檔，也確認 `install-hooks.sh` 的 bridge 已建好。缺一台、或任何一台 sha 對不上，KR4 都不算完成。
 
 ## 2.5 Global Constraints
 
-- 遠端分支永遠不刪。
-- 本地分支只在 tip 是整合分支的祖先時，才用 `git branch -d` 刪；不用 `-D`。
-- 主幹分支（develop、main、master、`release/*`）永遠不刪。
-- dirty 的 worktree 保留，寫進 residue.json。
-- 收尾和閘門自己出錯時，一律放行並留一行 log；只有「確定是 M 而且確定沒有收據」才擋。
-- hook 不連 hub，只讀本機檔案。
-- 測試用沙箱 HOME 和暫存 repo，不碰 live 設定。
-- Node ≥ 20，只用內建模組。
+- 遠端分支永遠不刪（land-branch.js 既有的 remote-prune 不經本計畫的路徑呼叫）。
+- 本地分支只在以下全部成立時才刪，用 compare-and-delete（`git update-ref -d refs/heads/<b> <記錄的 tip>`）：
+  - 是本輪記錄擁有的分支；
+  - 現在的 tip 等於記錄的 tip；
+  - tip 是整合 ref 的祖先；
+  - 沒有任何 worktree checkout 它。
+  - 一律不用 `-D`，也不用 `worktree remove --force`。
+- 永不刪：develop、main、master、`release/*`、目前的 HEAD 分支、`origin/HEAD` 指向的分支、`--integration-ref` 本身。
+- dirty worktree、還沒到期的 retention lease、`--reuse-worktree`、detach 移交出去的 worktree：一律保留，寫進記錄並註明原因。
+- 本計畫在派工範圍內刪「已併入」的分支，這是 PM 01M9BD3C4R 的指示，不讀 `residue.delete_branches`（那是 sweep 的開關，維持原樣）；文件裡寫明。
+- 收尾和閘門自己出錯時（逾時、node 崩潰、讀不到 ledger），一律放行並留一行 log。只有「確定是 M、而且確定沒有有效收據」才擋。這兩種情況用不同的 exit code 區分。
+- hook 不連 hub：新的檢查不呼叫 `new-mechanism-gate.js` 的 fleetRun/notifyPatrol，也不呼叫 `fleet task show`。用錄製 fleet 呼叫的 stub 測試，期望次數為 0。
+- 從 git hook 呼叫時，先清掉 `GIT_DIR`、`GIT_WORK_TREE`、`GIT_INDEX_FILE`、`GIT_COMMON_DIR`（比照 new-mechanism-gate.js:55）。
+- 測試用沙箱 HOME 和暫存 repo，只用 Node ≥ 20 的內建模組。
 
 ## 2.6 Change-policy decisions
 
 - **Compatibility impact**：internal-only。
-  - dispatch-hetero 的結果 JSON 新增兩個欄位，不改舊欄位。
-  - 新增的 exit 6 只在 runner 能力不符時出現；舊呼叫端原本就會在那種情況失敗，只是現在提早。
-- **Dependency decision**：existing，沿用 `check-phase-review-receipt.js`、`runner-binary.js` 和 `.githooks/`。
+  - 結果 JSON 新增欄位，舊欄位不變；verify_failed 仍是 exit 3，一般 no-op 仍是 exit 1。
+  - 新增 exit 6（能力不符），在建立 worktree 前回報。
+  - INT/TERM 不再強刪：從「強刪」改為「保留並記錄」，這是更安全的方向。
+- **Dependency decision**：existing。沿用 reap-dispatch-branches.sh 的 exact-tip 刪除、worktree-reap.sh 的 flock 與 live-pid 檢查、check-phase-review-receipt.js Mode A、runner-binary.js、install-hooks.sh 的 bridge。
 
 ## 3. File-structure map
 
 | 檔案 | 責任 |
 |---|---|
-| `scripts/dispatch-hetero.sh` | 新增 `closeout()`，結束時和 EXIT trap 都會呼叫；寫 `<run-dir>/residue.json`；新增 `--needs`、`--size`、`--prefetch-ref`、`--integration-ref` |
-| `scripts/dispatch-closeout.js`（新） | 依 residue.json 做收尾，只動記錄中的分支和 worktree；刪之前再確認一次祖先關係 |
-| `.githooks/post-merge`（新或延伸） | 合併後，依合併進來的 tip 找出對應的 residue.json 並呼叫 closeout |
-| `.githooks/pre-merge-commit` | 合併訊息有 `Size: M`（或更大）時，要求 `Review-Receipt:`，再交給 check-phase-review-receipt 檢查 |
-| `scripts/lib/runner-capabilities.json`（新） | 能力表的單一來源：每個 runner 的 `network`、`shell`、`git`，可依 engine 覆寫；每列附出處 |
-| `scripts/lib/runner-binary.js` | 匯出能力表；topology 解析器讀同一份 |
-| brief 範本（dispatch-hetero 內建） | 由派工端自動填 `Size:`，並寫明「refs 已備好，不要 git fetch」 |
-| `scripts/fleet/`（新目錄） | 機隊專屬功能，例如回寫 hub 的 residue 摘要；只在 `AUTOPILOT_FLEET=1` 或偵測到 courier 時啟用 |
+| `scripts/dispatch-hetero.sh` | (1) `abort_dispatch` 的 unmanaged 分支改成不用 `--force`、不用 `-D`：保留 worktree 和 ref，寫記錄。(2) `closeout()` 在 `emit()` **之前**執行，由擁有 worktree 的那個行程跑：inline 模式是本行程，detach 模式是 `detached_main`（以 `declare -f` 序列化）；父行程移交後跳過（比照 `_CONT_WO_PARENT_TRANSFERRED`）。EXIT trap 只做冪等補救。(3) 依 outcome 對照表決定去留：committed、verify_failed、question_suspected、engine_unavailable、failure、boundary_rejected、target_precommit_failed、sealed 或一般 no_op、detach_keep、lease、reuse。(4) 在選定 runner **之後**做能力檢查。 |
+| `scripts/lib/dispatch-residue.js`（新） | 每輪一筆記錄，放在 `<git-common-dir>/autopilot/residue/<run-id>.json`，另有一份以 tip sha 為鍵的索引。欄位：run_id、branch、recorded_tip、worktree、size（取自 brief 的 Size:，3862 行既有的解析）、integration_ref、state、reasons、zero_residue。提供 `closeout --run <id>`，沿用 exact-tip、flock、live-pid、清 env 這幾項檢查。 |
+| `.githooks/post-merge` 加 `hooks/git/post-merge` | 依 `ORIG_HEAD..HEAD` 新進的 commit 找出索引裡命中的記錄，呼叫 closeout。整合分支改讀記錄裡的 integration_ref，不再寫死 develop/main。fast-forward 也要處理（不要求 `HEAD^2`）。`hooks/git/post-merge` 要轉接到 `.githooks/post-merge`。 |
+| `.githooks/commit-msg`（新）加 bridge | 有 `MERGE_HEAD` 時讀 `$1`（最終訊息）。被併入的 tip 若在索引裡記為 M（或沒有記錄但 trailer 寫 `Size: M`），就要求 `Review-Receipt:`。 |
+| `scripts/land-branch.js` | 落地入口在 `merge --no-commit` 之後、`commit -F` 之前，用同一個函式驗收據。 |
+| `.githooks/pre-push` | fast-forward 的後備檢查：推上整合分支的新 commit 若含索引記為 M 的 tip、又沒有帶收據的合併 commit，就擋。 |
+| `scripts/lib/merge-receipt-check.js`（新） | 共用函式。`Review-Receipt: <ledger-dir>#<phase>@<phase-base-sha>`，用 Mode A 檢查被併入的 tip。exit 1 = 確定違規；其他錯誤 = 放行並留 log。 |
+| `scripts/lib/runner-capabilities.json`（新）加 `runner-binary.js` 匯出 | 能力分 worker 端（shell、git、network）和 harness 端（wrapper-commit、tip-verify、prefetch）。每列附出處。`--needs` 只能增加需求，不能降低已知需求。 |
+| `hooks/lib/brief-header-template.js` | brief 已有 Size:；加一行固定文字「refs 已由派工端備好，不要 git fetch」。 |
+| `scripts/install-hooks.sh` | 加上 commit-msg 的 bridge。 |
+| `scripts/lib/fleet-task-ref.js` 呼叫點（dispatch-hetero.sh:4152） | pm-check 只在機隊模式下強制。機隊模式的判定只看本機：有 `FLEET_SEAT` 環境變數或 courier socket，不連 hub。新設定鍵登錄到 `scripts/lib/config-keys.json` 和 `docs/guide/settings-reference.md`。機隊專屬程式沿用 `scripts/lib/fleet-*.js`，不另開 `scripts/fleet/`。 |
+
+managed paths（`scripts/lib/managed-paths.json`）涵蓋 scripts 和 .githooks，所以合併時需要 M6 收據和 `Plan:` trailer。
 
 ## 4. Phases
 
 <!-- phases:v1 -->
 | id | size | depends_on | acceptance_cmd | needs_look | title |
 |----|------|------------|----------------|------------|-------|
-| P1 | M | - | timeout 300 bash hooks/tests/dispatch-closeout.test.sh | no | closeout()、residue.json、dispatch-closeout.js、post-merge 收尾 |
-| P2 | S | - | timeout 120 node --test scripts/lib/runner-capabilities.test.js | no | 能力表加上派前拒派（exit 6）、--prefetch-ref |
-| P3 | S | P1 | timeout 300 bash hooks/tests/pre-merge-receipt-size.test.sh | no | 合併入口：Size trailer 加上 Review-Receipt 檢查 |
+| P0 | S | - | timeout 300 bash hooks/tests/dispatch-abort-preserve.test.sh | no | INT/TERM 改為保留並記錄（拿掉 force 和 -D） |
+| P1 | M | P0 | timeout 600 bash hooks/tests/dispatch-closeout.test.sh | no | per-run 記錄、closeout()、outcome 對照表、post-merge 收尾 |
+| P2 | S | - | timeout 120 node --test scripts/lib/runner-capabilities.test.js | no | 能力表、選定 runner 後的派前拒派、--prefetch-ref |
+| P3 | M | P1 | timeout 300 bash hooks/tests/merge-receipt-gate.test.sh | no | commit-msg、land-branch、pre-push 三處收據檢查 |
+| P4 | S | P1,P3 | timeout 120 bash hooks/tests/fleet-mode-local.test.sh | no | 單席與機隊判定只看本機；hook 的 fleet 呼叫數為 0 |
 <!-- /phases -->
 
-P1 和 P2 同一批上線（PM 01M9BDXCT4）。P3 等 P1 上線後再開。
+P0、P1、P2 同一批上線（PM 01M9BDXCT4）。P3 和 P4 等前一批上線後再開。
 
 ## 5. Test / validation
 
-- **P1 測試**
-  - 在暫存 repo 裡模擬 5 種結尾：成功、verify_fail、dirty、no-op、INT。
-  - 逐一斷言 worktree 和分支的去留，以及 residue.json 的內容。
-  - 負對照：分支 tip 不是祖先，就不能被刪。
-- **P2 測試**
-  - 能力表 schema 檢查。
-  - 負對照：agy 派一張需要 shell 的單，要 exit 6。
-  - 能力相符時照常派出。
-- **P3 測試**
-  - `Size: M` 而且沒有收據 → 擋；有收據 → 放行。
-  - `Size: S` → 不查。
-  - 讀不到 ledger → 放行並留 log。
-- **KR1 到 KR3** 用真的派工單驗，KR4 用 live pin 記錄驗。這幾項由本席執行，不靠腳本判定。
+- **P0**：INT、TERM 各跑一次，worktree 裡放一個 untracked 檔，加一個沒合併的 commit。斷言檔案、ref 和記錄都還在。
+- **P1**：
+  - outcome 對照表每一列至少一個案例，另外再測以下狀況：
+    - 父行程 TERM 時子行程仍在跑；
+    - resume；
+    - 尚未到期的 lease；
+    - reuse；
+    - tip 被移動過；
+    - worktree 路徑被重用；
+    - 受保護分支；
+    - 遠端有同名 ref；
+    - 有 live pid 的 worktree。
+  - 負對照：tip 不是祖先就不能刪；tip 被移動過就不能刪。
+- **P2**：
+  - agy 加 shell 需求要 exit 6；codex 加 worker network 需求要 exit 6；agy 只改檔要成功（全部經 dispatch-hetero.sh 跑）。
+  - 用 `--needs` 降低需求要被拒。
+- **P3**：
+  - 索引記為 M、但沒有 Size trailer → 擋；
+  - 記為 M、但 trailer 把 size 寫低 → 擋；
+  - 收據對應的是別的 tip → 擋；
+  - 有效收據 → 放行；
+  - ledger 讀不到或 validator 逾時 → 放行並留 log；
+  - fast-forward 推送 → pre-push 擋。
+- **P4**：裝好的 hook 加上錄製用的 fleet stub，涵蓋 Fix-of 路徑，以及有 courier 的單席環境；期望 fleet 呼叫數為 0。單席沒有 Fleet-Task 時，dispatch-hetero 照常派出。
+- KR1 到 KR4 都用真的派工、真的合併、真的主機讀回來驗，由本席執行。
 
 ## 6. Risks + inversion
 
-- **誤刪未合併的工作。**
-  - 防法：只用 `branch -d`，刪之前再確認一次祖先關係；只動 residue.json 記錄的分支。
-  - 負對照測試必備。
-- **收尾卡住派工或合併。**
-  - 防法：一律放行並留 log，加上 timeout。
-- **能力表過時，誤拒派。**
-  - 防法：每列附出處；拒派訊息寫出改哪一列。
-  - 用 `--needs` 明確指定時，覆寫推得的需求。
-- **Size trailer 被漏寫。**
-  - 合併樣板自動帶 Size；派工時記下的 size 寫在 residue.json，可交叉核對。
-  - 沒有 Size 時不擋（屬於已知缺口，在 P3 驗收裡量測漏寫率）。
+- 誤刪：compare-and-delete，只動本輪擁有的項目，必做負對照。
+- 收尾卡住派工或合併：一律放行並留 log，加 timeout，用不同 exit code 區分。
+- 能力表過時：每列附出處；拒派訊息寫出要改哪一列。
+- 繞過合併入口（手動 commit、cherry-pick）：pre-push 做後備；仍會漏掉的情況列為已知缺口，在 KR2 的驗收裡量測。
 
 ## 單席與機隊分層（PM 01M9BD51D9）
 
@@ -132,7 +155,7 @@ P1 和 P2 同一批上線（PM 01M9BDXCT4）。P3 等 P1 上線後再開。
 | post-merge 收尾 | | | ✓ |
 | 派前能力檢查與 runner-capabilities.json | | | ✓ |
 | 合併入口收據檢查（Size trailer） | | | ✓（單席沒有 Fleet-Task 時，Size 由合併樣板詢問） |
-| Fleet-Task trailer；hub 回寫 residue 摘要 | ✓ | | |
+| Fleet-Task 強制（pm-check）；hub 回寫 residue 摘要 | ✓ | | |
 | seat.ap_usage_day 統計（01M9BD3RJ1） | ✓ | | |
 
 **對操作員單席使用的影響**
@@ -141,7 +164,7 @@ P1 和 P2 同一批上線（PM 01M9BDXCT4）。P3 等 P1 上線後再開。
 
 **建議：同一個 repo，分層放。** 不拆成兩個 plugin，也不另開 repo。
 - 理由：共用部分超過八成；拆開的話，dispatch-hetero 要維護兩份。
-- 機隊專屬的程式放 `scripts/fleet/`，沒啟用時整段跳過，留一行 log。
+- 機隊專屬的程式沿用 `scripts/lib/fleet-*.js`；機隊模式只靠本機判定，沒啟用時整段跳過，留一行 log。
 
 ## 7. Out of scope
 
@@ -156,4 +179,15 @@ P1 和 P2 同一批上線（PM 01M9BDXCT4）。P3 等 P1 上線後再開。
 
 ## Review log
 
-- R0 作者：autopilot--claude（opus）。計畫審查由 astra（codex）和 neon（agy）各審一輪。
+- R0 作者：autopilot--claude（opus）。
+- R1（6517d85e80）：astra 判 NOT-READY（2 Critical、7 Major），neon 判 NOT-READY（5 Critical、多條 Major、1 Minor）。全部 accept-and-fold 進本版：
+  - INT/TERM 強刪 → 新增 P0；
+  - pre-merge-commit 讀不到合併訊息、fast-forward 會跳過 → 改用 commit-msg、land-branch、pre-push 三處檢查；
+  - KR1 的觀察時點 → 拆成兩個時點；
+  - detach、lease、reuse 的擁有權 → outcome 對照表；
+  - 刪除時的擁有權 → exact-tip compare-and-delete；
+  - size 和收據要有本機查表 → per-run 索引，加上 Review-Receipt 語法；
+  - hook 連 hub → 測試期望呼叫數為 0；
+  - pm-check 擋住單席 → 機隊模式本機判定；
+  - KR4 → 主機清單逐台讀回；
+  - brief 範本的實際檔案、install-hooks 的 bridge、M6 managed paths → 都寫進 §3。

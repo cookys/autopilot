@@ -129,6 +129,27 @@
    "reason": "affected-suites --jobs per-run TMPDIR base (and the private XDG_RUNTIME_DIR base); removed in runPool's finally and on TERM/INT"
   },
   {
+   "pattern": "asw-*",
+   "kind": "worktree",
+   "owner": "scripts/affected-suites.js",
+   "retention_days": null,
+   "reason": "affected-suites --fast per-entry detached worktree parent under lib/big-tmp.js's root (/fast/<user>/autopilot-tmp); removed with the worktree after the entry and on TERM/INT; a SIGKILLed run's leftover older than a day is pruned at the next start"
+  },
+  {
+   "pattern": "dispatch-hetero-grok-boundary-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-hetero.sh",
+   "retention_days": 1,
+   "reason": "grok strace log of one worker round under lib/big-tmp.js's root; removed by cleanup() (EXIT trap); leftovers older than a day pruned when the next one is armed"
+  },
+  {
+   "pattern": "dispatch-author-codex-*",
+   "kind": "evidence",
+   "owner": "scripts/lib/dispatch-author-codex-transport.sh",
+   "retention_days": 3,
+   "reason": "codex author run dir (stdout, stderr, last-message) kept after exit for raw_log readers; this uid's ones older than 3 days removed when a new one is created"
+  },
+  {
    "pattern": "land-branch-*",
    "kind": "scratch",
    "owner": "scripts/land-branch.js",

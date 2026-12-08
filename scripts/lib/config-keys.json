@@ -11490,6 +11490,32 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_BIG_TMP",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "platforms/codex/plugin/scripts/lib/big-tmp.js",
+        "scripts/lib/big-tmp.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_BIG_TMP_FAST_BASE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "platforms/codex/plugin/scripts/lib/big-tmp.js",
+        "scripts/lib/big-tmp.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
       "name": "AUTOPILOT_SPAWN_COUNT_ROOT",
       "kind": "env",
       "audience": "internal",

@@ -355,7 +355,7 @@ async function collect(args) {
   for (const f of list(projectsDir) || []) {
     if (f.isDirectory() && !await walk(path.join(projectsDir, f.name), f.name)) seat(projectSeat(f.name), false);
   }
-  for (const members of directory.sessions.values()) {
+  for (const members of [...directory.sessions.values(), ...directory.projects.values()]) {
     for (const member of members) seat(member, true);
   }
   if (!Object.keys(seats).length) seat(host + '/未歸席', false);

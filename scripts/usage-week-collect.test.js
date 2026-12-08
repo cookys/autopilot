@@ -355,6 +355,16 @@ test('weekly skill union fills readable and unavailable seats', t => {
   assert.deepEqual(seats.second.skills.extra, unavailable);
 });
 
+test('a directory-only seat without a transcript has unavailable direct command counts', t => {
+  const { put, collect } = fixture(t);
+  put('directory', 'listed kind=Session project=unobserved\n');
+  const { seats } = collect();
+  assert.ok(seats.listed, 'directory-only seat is present');
+  assert.deepEqual(seats.listed.commands, {
+    dispatch_hetero: unavailable, dispatch_author: unavailable, dispatch_review: unavailable,
+  });
+});
+
 test('direct dispatch commands count Bash tool uses once across copies in their own week', t => {
   const { rows, collect } = fixture(t);
   const bash = (id, command) => call(id, 'Bash', { command });

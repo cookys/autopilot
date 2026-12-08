@@ -64,6 +64,7 @@ Fleet-Task: 01M9BD3C4R8MSM7APD6ZWPYW6W
 - 本地分支只在以下全部成立時才刪；先逐項比對，最後用 `git branch -d <b>` 刪（Git 自己再驗一次已併入；Git 拒刪就保留，把 Git 的訊息寫進記錄）：
   - 是本輪記錄擁有的分支；
   - 現在的 tip 等於記錄的 tip；
+  - 分支沒有設 upstream，或 upstream 就是整合分支（`git branch -d` 會改用 upstream 驗證；upstream 指向別的 ref 時保留並記錄，避免祖先檢查和刪除之間被快轉到未整合的 commit 時誤刪）；
   - tip 是整合 ref 的祖先；
   - 沒有任何 worktree checkout 它。
   - 一律不用 `-D`，也不用 `worktree remove --force`。
@@ -88,11 +89,11 @@ Fleet-Task: 01M9BD3C4R8MSM7APD6ZWPYW6W
 2. **登記**：派工建立的每個工作目錄與分支，都寫進 `dispatch-residue.js` 的每單登記（repo、路徑、分支、建立時間、run-id），以單號為鍵；同一份登記同時寫一行到 fleet 單（`fleet task comment`，只在派工端寫，hook 不連 hub，維持 R6）。
 3. **終態機器收尾**：`ticket-closeout.js --task <id>` 讀登記逐項處理：
    - 已合進整合分支 → 刪本地分支（`git branch -d`）與工作目錄；
-   - 沒合進（取消、退回、被取代）→ 先把 tip 寫成 `refs/archive/<branch>` 再刪分支與工作目錄（先寫 ref、讀回 sha 相符才刪，tier 1）；
-   - 工作目錄有未提交變更 → 不刪，在單上留一筆並通知該線。
-   - 觸發：單轉終態時由 courier 呼叫（fleet 席接線，介面就是這支指令）；另由 post-merge 與 `repo-residue-sweep.js` 兜底，不靠席位記得。
+   - 沒合進（取消、退回、被取代）→ 把 tip 寫成 `refs/archive/<branch>`（讀回 sha 相符），移除乾淨的工作目錄；**本地分支保留**並寫進 residue（R2：tip 不是整合分支的祖先就不刪，封存 ref 不改變這一點）；
+   - 工作目錄有未提交變更 → 不刪，只寫進本機 residue；courier 讀 residue 後在單上留言、通知該線（hook 與 closeout 本身不連 hub，R6）。
+   - 觸發：單轉終態時由 courier 呼叫（fleet 席接線，介面就是這支指令）；另由 post-merge 與 `repo-residue-sweep.js` 兜底。兩個兜底入口不靠 `ORIG_HEAD..HEAD`，而是讀本機登記找出「單已終態、登記還在」的項目（courier 會把終態寫進本機登記），所以漏接 courier 通知的取消單也收得到。
 4. **背壓**：派工前數這條線「單已終態但分支或工作目錄還在」的件數，超過門檻（設定鍵 `AUTOPILOT_DISPATCH_RESIDUE_MAX`，預設 10，登錄 config-keys）就拒開新工作目錄（exit 6 之外另給 exit 7），訊息列出要先收哪幾條與收尾指令。讀不到登記時放行並留 log（R5）。
-5. **子代理工作目錄**：SubagentStop hook（`hooks/subagent-worktree-reap.js`）在子代理結束時移除它的隔離工作目錄；有未合併的 commit 照第 3 點先封存，有未提交變更就保留並記錄。
+5. **子代理工作目錄**：SubagentStop hook（`hooks/subagent-worktree-reap.js`）在子代理結束時移除它的隔離工作目錄；有未合併的 commit 照第 3 點先封存、保留分支並記錄；有未提交變更就保留並記錄。
 
 **這五點各擋哪一種殘留（對照盤點）：**
 
@@ -122,7 +123,7 @@ Fleet-Task: 01M9BD3C4R8MSM7APD6ZWPYW6W
 | `.githooks/commit-msg`（新）加 bridge | 有 `MERGE_HEAD` 時讀 `$1`（最終訊息）。被併入的 tip 若在索引裡記為 M（或沒有記錄但 trailer 寫 `Size: M`），就要求 `Review-Receipt:`。既有 `.githooks/pre-merge-commit` 裡依賴最終訊息的判定（`Plan:` trailer 等）一併移到這裡；M6 的驗證本身保留不變。 |
 | `.githooks/pre-merge-commit` | 拿掉依賴最終訊息的判定（改由 commit-msg 做），其餘檢查不動。 |
 | `scripts/land-branch.js` | 落地入口在 `merge --no-commit` 之後、`commit -F` 之前，用同一個函式驗收據。 |
-| `.githooks/pre-push` | fast-forward 的後備檢查：對推上整合分支的每個新 tip，用 `merge-receipt-check.js` 同一個函式驗「這個 tip 有沒有對應的有效收據」（收據可以在合併 commit，也可以在 tip 本身的 trailer），不要求一定要有合併 commit。Size 判定與 commit-msg 相同：先查索引，索引沒有這筆時讀待推 tip 的 `Size:` trailer。 |
+| `.githooks/pre-push` | fast-forward 的後備檢查：對這次更新中新變成可達的**每一個 commit**（`<remote-old>..<local-new>`，不只最後的 tip）查索引，命中的 M tip 逐一用 `merge-receipt-check.js` 同一個函式驗「這個 tip 有沒有對應的有效收據」（收據可以在合併 commit，也可以在 tip 本身的 trailer），不要求一定要有合併 commit。Size 判定與 commit-msg 相同：先查索引，索引沒有這筆時讀待推 tip 的 `Size:` trailer。 |
 | `scripts/lib/merge-receipt-check.js`（新） | 共用函式。`Review-Receipt: <ledger-dir>#<phase>@<phase-base-sha>`，用 Mode A 檢查被併入的 tip。結果以 stdout 的一行 JSON 判定：只有驗證器自己印出 `{"verdict":"block","reason":"m_without_valid_receipt"}` 才擋；exit code 不當成判定依據（Node 未捕捉例外也回 1），其他任何情況（崩潰、逾時、無法解析）一律放行並留一行 log。 |
 | `scripts/lib/runner-capabilities.json`（新）加 `runner-binary.js` 匯出 | 能力分 worker 端（shell、git、network）和 harness 端（wrapper-commit、tip-verify、prefetch）。每列附出處。`--needs` 只能增加需求，不能降低已知需求。 |
 | `hooks/lib/brief-header-template.js` | brief 已有 Size:；加一行固定文字「refs 已由派工端備好，不要 git fetch」。 |
@@ -158,7 +159,7 @@ scope:
   - { id: P3, repo: autopilot, paths: [.githooks/commit-msg, .githooks/pre-merge-commit, .githooks/pre-push, scripts/land-branch.js, scripts/lib/merge-receipt-check.js, scripts/install-hooks.sh, hooks/tests/merge-receipt-gate.test.sh] }
   - { id: P4, repo: autopilot, paths: [scripts/lib/fleet-task-ref.js, scripts/dispatch-hetero.sh, scripts/lib/config-keys.json, platforms/codex/plugin/scripts/lib/config-keys.json, docs/guide/settings-reference.md, hooks/tests/fleet-mode-local.test.sh] }
   - { id: P5, repo: autopilot, paths: [scripts/repo-residue-sweep.js, skills/finish-flow/SKILL.md, platforms/codex/plugin/skills/finish-flow/SKILL.md, hooks/tests/residue-sweep-closeout-default.test.sh] }
-  - { id: P7, repo: autopilot, paths: [scripts/dispatch-hetero.sh, scripts/lib/dispatch-residue.js, scripts/lib/dispatch-residue.test.js, scripts/lib/ticket-closeout.js, scripts/lib/ticket-closeout.test.js, hooks/subagent-worktree-reap.js, hooks/hooks.json, hooks/tests/ticket-branch-lifecycle.test.sh, scripts/lib/config-keys.json, platforms/codex/plugin/scripts/lib/config-keys.json, docs/guide/settings-reference.md, platforms/codex/plugin/scripts/dispatch-hetero.sh, platforms/codex/plugin/scripts/lib/dispatch-residue.js] }
+  - { id: P7, repo: autopilot, paths: [scripts/dispatch-hetero.sh, scripts/lib/dispatch-residue.js, scripts/lib/dispatch-residue.test.js, scripts/lib/ticket-closeout.js, scripts/lib/ticket-closeout.test.js, hooks/subagent-worktree-reap.js, hooks/hooks.json, hooks/tests/ticket-branch-lifecycle.test.sh, .githooks/post-merge, hooks/git/post-merge, scripts/repo-residue-sweep.js, scripts/lib/config-keys.json, platforms/codex/plugin/scripts/lib/config-keys.json, docs/guide/settings-reference.md, platforms/codex/plugin/scripts/dispatch-hetero.sh, platforms/codex/plugin/scripts/lib/dispatch-residue.js] }
   - { id: P6, repo: autopilot, paths: [scripts/dispatch-precheck.js, scripts/dispatch-precheck.test.js, scripts/dispatch-hetero.sh, docs/scripts-inventory.md, docs/dev/scripts-index.md, scripts/lib/config-keys.json, platforms/codex/plugin/scripts/lib/config-keys.json] }
 ```
 
@@ -189,11 +190,14 @@ scope:
   - ledger 讀不到或 validator 逾時 → 放行並留 log；
   - validator 拋出未捕捉例外（exit 1、沒有 block 判定行）→ 放行並留 log；
   - 同一個 M tip 直接 fast-forward 推送：缺收據 → pre-push 擋；收據有效 → 放行；
+  - 缺收據的 M tip 之上再加一個普通 commit，兩個一次 fast-forward 推上 → pre-push 擋；
   - 沒有索引的暫存 clone，推送一個 trailer 明載 `Size: M`、缺收據的 tip → pre-push 擋。
 - **P7**：
   - 同一張單派兩次（第二次帶修審查的 brief），斷言只有一條分支、一個工作目錄，第二輪的 commit 接在第一輪之上；
   - 登記檔逐項列出 repo、路徑、分支、建立時間；
-  - `ticket-closeout.js`：已合併 → 分支與目錄都刪；取消 → `refs/archive/<branch>` 存在且 sha 相符後才刪；dirty → 保留並記一筆；
+  - `ticket-closeout.js`：已合併 → 分支與目錄都刪；取消 → `refs/archive/<branch>` 存在且 sha 相符，工作目錄移除，**原分支仍指向該 tip**；dirty → 保留並記一筆，fleet 呼叫數為 0；
+  - 漏接 courier：取消單不呼叫 courier，分別從 post-merge 與 `repo-residue-sweep.js` 兩個真正的入口跑，斷言仍完成收尾；
+  - 分支 upstream 指向其他 ref → 保留不刪；
   - 負對照：封存 ref 寫入失敗時不刪分支；
   - 背壓：造 11 筆終態殘留，第 12 次派工 exit 7 並列出 11 筆；登記讀不到時放行；
   - SubagentStop：乾淨目錄被移除；有未合併 commit 的先封存再移除；dirty 的保留。
@@ -298,6 +302,8 @@ scope:
 - 出處：usage-week 審到第五代（每週報表），操作員 2026-12-08T21:15Z 點名的燒 token 流程缺陷。P6 的派前檢查在 brief 標了小工具類時，把審查上限 2 寫進派工記錄。
 
 ## Review log
+
+- g2（cabf5a5e32 → 本版）：astra FIX-THEN-SHIP 5 條，全數併入：封存不等於併入，未合併分支保留（R2）；dirty 通知改由 courier 讀 residue（R6）；P7 接上 post-merge 與 sweep 兩個兜底入口，從本機登記找終態單；`git branch -d` 的 upstream 競態；pre-push 查整段新可達 commit。依附錄 E 不送第三代，由 PM 定稿。
 
 - R0 作者：autopilot--claude（opus）。
 - R1（6517d85e80）：astra 判 NOT-READY（2 Critical、7 Major），neon 判 NOT-READY（5 Critical、多條 Major、1 Minor）。全部 accept-and-fold 進本版：

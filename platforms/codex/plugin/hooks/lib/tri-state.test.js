@@ -119,6 +119,7 @@ test('hint: retry the same row after publication fails', () => {
     return write.call(this, file, ...rest);
   };
   try { assert.equal(tri.hint(process.env, args), 'skipped'); } finally { fs.writeFileSync = write; }
+  assert.deepEqual(fs.readdirSync(path.join(process.env.AUTOPILOT_LIVE_DIR, 'gate-hints')).filter((n) => n.startsWith(`${args.session}.seen.`)), []);
   assert.equal(tri.hint(process.env, args), 'queued');
   const relay = spawnSync(process.execPath, [path.join(process.cwd(), 'hooks/advisory-relay.js')], {
     input: JSON.stringify({ session_id: args.session }), encoding: 'utf8', env: { ...process.env, HOME: SB },
@@ -127,7 +128,7 @@ test('hint: retry the same row after publication fails', () => {
   assert.match(JSON.parse(relay.stdout).hookSpecificOutput.additionalContext, /retry text/);
 });
 
-test('hint: failed rename removes its temp and refreshed marker, while fresh duplicates stay deduped', () => {
+test('hint: failed rename removes its temp and preserves the expired marker', () => {
   const args = { session: 'retry-rename', gate: 'rename-gate', text: 'rename text', nowMs: Date.now() };
   assert.equal(tri.hint(process.env, args), 'queued');
   assert.equal(tri.hint(process.env, args), 'deduped');
@@ -136,9 +137,13 @@ test('hint: failed rename removes its temp and refreshed marker, while fresh dup
     if (String(from).endsWith('.tmp') && String(from).includes('advisory-queue')) throw Object.assign(new Error('rename failed'), { code: 'EEXIST' });
     return rename.call(this, from, ...rest);
   };
+  const markerDir = path.join(process.env.AUTOPILOT_LIVE_DIR, 'gate-hints');
+  const marker = path.join(markerDir, fs.readdirSync(markerDir).find((n) => n.startsWith(`${args.session}.seen.`)));
+  const previousMtime = fs.statSync(marker).mtimeMs;
   const expired = { ...args, nowMs: args.nowMs + tri.HINT_DEDUPE_MS };
   try { assert.equal(tri.hint(process.env, expired), 'skipped'); } finally { fs.renameSync = rename; }
   const dir = path.join(process.env.AUTOPILOT_LIVE_DIR, 'advisory-queue');
+  assert.equal(fs.statSync(marker).mtimeMs, previousMtime);
   assert.deepEqual(fs.readdirSync(dir).filter((name) => name.startsWith(`${args.session}.`) && name.endsWith('.tmp')), []);
   assert.equal(tri.hint(process.env, expired), 'queued');
   assert.equal(hintRows(args.session).length, 2);
@@ -302,6 +307,43 @@ test('hint: exclusive marker deduplicates and expires per gate', () => {
   assert.equal(hint('second'), 'queued');
 });
 
+
+test('hint: concurrent identical writers retain one or two rows through drain', async () => {
+  const session = 'identical-race';
+  const driver = path.join(SB, 'identical-race.js');
+  fs.writeFileSync(driver, `const fs = require('fs');
+const rename = fs.renameSync;
+fs.renameSync = (...args) => {
+  if (/\\.\\d+\\.[0-9a-f]{12}\\.tmp$/.test(args[0])) {
+    fs.writeFileSync(process.env.READY, 'ready');
+    while (!fs.existsSync(process.env.GO)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+  }
+  return rename(...args);
+};
+process.stdout.write(require(${JSON.stringify(path.join(__dirname, 'tri-state.js'))}).hint(process.env, {session: '${session}', gate: 'same', text: 'race text'}));
+`);
+  const go = path.join(SB, 'race-go');
+  const children = [0, 1].map((i) => {
+    const ready = path.join(SB, `race-ready-${i}`);
+    const child = spawn(process.execPath, [driver], { env: { ...process.env, HOME: SB, READY: ready, GO: go } });
+    let out = '';
+    child.stdout.on('data', (chunk) => { out += chunk; });
+    return { child, ready, done: new Promise((resolve) => child.on('close', (code) => resolve({ code, out }))) };
+  });
+  try {
+    for (let i = 0; i < 500 && !children.every((c) => fs.existsSync(c.ready) || c.child.exitCode !== null); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    fs.writeFileSync(go, 'go');
+    const results = await Promise.all(children.map((c) => c.done));
+    assert.ok(results.every((r) => r.code === 0 && ['queued', 'deduped'].includes(r.out)), JSON.stringify(results));
+    const relay = spawnSync(process.execPath, [path.join(process.cwd(), 'hooks/advisory-relay.js')], {
+      input: JSON.stringify({ session_id: session }), encoding: 'utf8', env: { ...process.env, HOME: SB },
+    });
+    assert.equal(relay.status, 0, relay.stderr);
+    const rows = JSON.parse(relay.stdout).hookSpecificOutput.additionalContext.split('\n').filter((x) => x === 'race text');
+    assert.ok(rows.length >= 1 && rows.length <= 2, `drained ${rows.length} rows`);
+  } finally { for (const { child } of children) if (child.exitCode === null) child.kill('SIGKILL'); }
+});
+
 test('hint: killed writer leaves a young temp ignored, old temp cleaned', async () => {
   const session = 'killed-writer';
   const driver = path.join(SB, 'killed-writer.js');
@@ -325,6 +367,10 @@ require(${JSON.stringify(path.join(__dirname, 'tri-state.js'))}).hint(process.en
   await exited;
   assert.ok(present, 'writer reached temp-before-rename seam');
   const temp = fs.readFileSync(ready, 'utf8');
+  const markers = fs.readdirSync(path.join(process.env.AUTOPILOT_LIVE_DIR, 'gate-hints')).filter((n) => n.startsWith(`${session}.seen.`));
+  assert.deepEqual(markers, []);
+  assert.deepEqual(hintRows(session), []);
+  assert.equal(tri.hint(process.env, { session, gate: 'dead', text: 'partial' }), 'queued');
   assert.equal(tri.hint(process.env, { session, gate: 'live', text: 'complete' }), 'queued');
   const drain = () => spawnSync(process.execPath, [path.join(process.cwd(), 'hooks/advisory-relay.js')], {
     input: JSON.stringify({ session_id: session }), encoding: 'utf8', env: { ...process.env, HOME: SB },

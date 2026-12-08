@@ -13,7 +13,7 @@
  *   action-guard  deny-on-unknown, but it denies only the tool call it guards (PreToolUse); it never blocks a Stop.
  *
  * hint(): one row in the session's advisory queue (hooks/advisory-relay.js hands it to the model on the next
- * UserPromptSubmit). The same gate + text is queued at most once per HINT_DEDUPE_MS per session.
+ * UserPromptSubmit). Sequential calls for the same gate + text are deduplicated for HINT_DEDUPE_MS per session.
  * Nothing here throws and nothing here starts a process.
  */
 const fs = require('fs');
@@ -117,22 +117,10 @@ function writeHint(base, sid, gate, text, key, nowMs) {
   const seenDir = path.join(base, 'gate-hints');
   const hash = crypto.createHash('sha256').update(`${gate}\u0000${key === undefined ? text : key}`).digest('hex').slice(0, 24);
   const marker = path.join(seenDir, `${sid}.seen.${hash}`);
-  let marked = false;
   try {
-    const fd = fs.openSync(marker, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
-    marked = true;
-    fs.closeSync(fd);
-    fs.utimesSync(marker, new Date(nowMs), new Date(nowMs));
-  } catch (err) {
-    if (err && err.code === 'EEXIST') {
-      try {
-        const age = nowMs - fs.statSync(marker).mtimeMs;
-        if (age >= 0 && age < HINT_DEDUPE_MS) return 'deduped';
-        fs.utimesSync(marker, new Date(nowMs), new Date(nowMs));
-        marked = true;
-      } catch { /* a duplicate is safer than losing a hint */ }
-    }
-  }
+    const age = nowMs - fs.statSync(marker).mtimeMs;
+    if (age >= 0 && age < HINT_DEDUPE_MS) return 'deduped';
+  } catch { /* a duplicate is safer than losing a hint */ }
   try {
     const prefix = `${sid}.seen.`;
     for (const name of fs.readdirSync(seenDir)) {
@@ -149,11 +137,15 @@ function writeHint(base, sid, gate, text, key, nowMs) {
     fs.writeFileSync(tmp, `${JSON.stringify({ ts: new Date(nowMs).toISOString(), source: gate, text })}\n`, { mode: 0o600, flag: 'wx' });
     written = true;
     fs.renameSync(tmp, path.join(qdir, `${name}.jsonl`));
+    try {
+      const fd = fs.openSync(marker, fs.constants.O_CREAT | fs.constants.O_WRONLY, 0o600);
+      fs.closeSync(fd);
+      fs.utimesSync(marker, new Date(nowMs), new Date(nowMs));
+    } catch { /* a missing marker may only cause a duplicate */ }
     trimBacklog(qdir, sid, `${name}.jsonl`);
     return 'queued';
   } catch (err) {
     if (written || !err || err.code !== 'EEXIST') { try { fs.unlinkSync(tmp); } catch { /* best effort */ } }
-    if (marked) { try { fs.unlinkSync(marker); } catch { /* best effort */ } }
     return 'skipped';
   }
 }
@@ -161,7 +153,8 @@ function writeHint(base, sid, gate, text, key, nowMs) {
 /**
  * Queue one hint for the session. Returns 'queued' | 'deduped' | 'skipped' (no session id, or the queue is unwritable).
  * key: what identifies "the same content" (default: the text).
- * A per-hash marker deduplicates; each accepted row is published in its own atomic file.
+ * A per-hash marker deduplicates after publication; concurrent identical calls may publish duplicate rows.
+ * Each accepted row is published in its own atomic file.
  */
 function hint(env, { session, gate, text, key, nowMs = Date.now() }) {
   try {

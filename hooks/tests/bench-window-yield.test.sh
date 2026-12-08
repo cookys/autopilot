@@ -106,27 +106,39 @@ for args in "--runner cc-shim --endpoint some_cloud_gw" "--runner codex --model 
   assert_not_contains "$(cat "$TEST_TMP/ep.err")" "waiting on strix-bench-window" "$args does not wait"
 done
 
-# --- acceptance: a full cloud dispatch runs while the lock is ACTIVE and its fleet events still go out ---
+# --- auto with an explicit cloud model does not query the lock ---
+: >"$LOG"
+timeout 30 bash "$SCRIPT" --runner auto --model gpt-6.2-astra --no-verify-tip --verify-cmd true >/dev/null 2>"$TEST_TMP/auto.err"
+assert_not_contains "$(cat "$LOG")" "lock list" "auto + cloud model never queries the lock"
+
+# --- acceptance: a full codex dispatch runs while the lock is ACTIVE; its fleet events still go out ---
 GIT="git -c user.email=t@t -c user.name=t -c init.defaultBranch=develop -c commit.gpgsign=false"
 SBX="$TEST_TMP/repo"; mkdir -p "$SBX"; $GIT -C "$SBX" init -q; $GIT -C "$SBX" commit -q --allow-empty -m base
-BINDIR="$TEST_TMP/bin"; mkdir -p "$BINDIR"
-cat >"$BINDIR/claude" <<'EOS'
+mkdir -p "$TEST_TMP/codex-home"; echo '{}' >"$TEST_TMP/codex-home/auth.json"
+STUB_CODEX="$TEST_TMP/codex"; CODEX_ARGV="$TEST_TMP/codex.argv"; : >"$CODEX_ARGV"
+cat >"$STUB_CODEX" <<'EOS'
 #!/usr/bin/env bash
-cat >/dev/null
+case "$*" in
+  *"exec --help"*) printf -- '--dangerously-bypass-approvals-and-sandbox\n--dangerously-bypass-hook-trust\n'; exit 0 ;;
+  *"--version"*) echo "codex-cli 9.9.9 (test stub)"; exit 0 ;;
+esac
+printf '%s\n' "$@" >"${BENCH_CODEX_ARGV:?}"
 echo edited > bench-edit.txt
-printf '%s' '{"type":"result","is_error":false,"result":"ok","usage":{"input_tokens":1,"output_tokens":1}}'
 EOS
-chmod +x "$BINDIR/claude"
+chmod +x "$STUB_CODEX"
 echo "say ok" >"$TEST_TMP/prompt.txt"
 held_json >"$STATE"
 : >"$LOG"
 frc=0
-(cd "$SBX" && timeout 120 env -u REPO_ROOT -u CONSUMING_REPO_ROOT ANTHROPIC_BASE_URL=https://api.anthropic.invalid ANTHROPIC_AUTH_TOKEN=dummy-test-token PATH="$BINDIR:$PATH" AUTOPILOT_FLEET_TASK=01M9BB6PEJXW8TJTXASDCM3YF6 \
-  bash "$SCRIPT" --no-verify-tip --runner cc-shim --model claude-sonnet-5-5 --pin-reason "bench-window test" --prompt-file "$TEST_TMP/prompt.txt" \
-  --context-window off --branch "feat/bench-$RANDOM" >"$TEST_TMP/full.out" 2>"$TEST_TMP/full.err") || frc=$?
-assert_eq "$frc" 0 "cloud cc-shim dispatch completes while the claim is ACTIVE ($(tail -c 200 "$TEST_TMP/full.err"))"
-assert_not_contains "$(cat "$TEST_TMP/full.err")" "strix-bench-window" "full cloud dispatch prints no bench-window line"
-assert_not_contains "$(cat "$LOG")" "lock list" "full cloud dispatch never queries the lock"
+(cd "$SBX" && timeout 120 env -u REPO_ROOT -u CONSUMING_REPO_ROOT CODEX_HOME="$TEST_TMP/codex-home" BENCH_CODEX_ARGV="$CODEX_ARGV" \
+  DISPATCH_DETACH=0 AUTOPILOT_SETTLE_MS=0 AUTOPILOT_FLEET_TASK=01M9BB6PEJXW8TJTXASDCM3YF6 \
+  bash "$SCRIPT" --no-campaign --no-verify-tip --runner codex --model gpt-6.2-astra --pin-reason "bench-window test" \
+  --codex-bin "$STUB_CODEX" --timeout 30s --prompt-file "$TEST_TMP/prompt.txt" --branch "feat/bench-$RANDOM" \
+  >"$TEST_TMP/full.out" 2>"$TEST_TMP/full.err") || frc=$?
+assert_eq "$frc" 0 "codex dispatch completes while the claim is ACTIVE ($(tail -c 300 "$TEST_TMP/full.out"))"
+[ -s "$CODEX_ARGV" ]; assert_eq "$?" 0 "the codex runner was invoked"
+assert_not_contains "$(cat "$TEST_TMP/full.err")" "strix-bench-window" "full codex dispatch prints no bench-window line"
+assert_not_contains "$(cat "$LOG")" "lock list" "full codex dispatch never queries the lock"
 assert_contains "$(cat "$LOG")" "event emit" "the run emitted its lane event through the working stub"
 assert_contains "$(cat "$LOG")" "task update 01M9BB6PEJXW8TJTXASDCM3YF6 [dispatch:implementer" "the run reported its dispatch on the fleet task"
 

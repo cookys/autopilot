@@ -522,7 +522,15 @@ process.exit(held ? 0 : 1);
 # (scripts/lib/local-sandbox-endpoints.json); every other runner is a cloud seat and never waits.
 bench_window_applies() {
   case "${RUNNER:-auto}" in
-    local|auto|'') return 0 ;;
+    local) return 0 ;;
+    auto|'')
+      # auto with an explicit cloud model routes to that model's cloud runner; only a local family
+      # (or no model, which defaults to the local qwen seat) can land on Strix.
+      [ "${MODEL_SUPPLIED:-0}" -eq 1 ] || return 0
+      case "$(printf '%s' "${MODEL:-}" | tr '[:upper:]' '[:lower:]')" in
+        qwen*|glm*|*local*|'') return 0 ;;
+        *) return 1 ;;
+      esac ;;
     cc-shim|pi) [ -n "${ENDPOINT:-}" ] || return 1; local_sandbox_endpoint_listed "$ENDPOINT"; [ $? -ne 1 ] ;;  # an unreadable list waits
     *) return 1 ;;
   esac

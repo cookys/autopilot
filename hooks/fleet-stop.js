@@ -6,6 +6,8 @@
  * task_result / blocked gets sent back. Default OFF: does nothing until `hooks.fleet-stop` is enabled
  * (opt-in.js: ~/.autopilot/config.json {"hooks":{"fleet-stop":true}} or AUTOPILOT_HOOK_FLEET_STOP=1;
  * scripts/dev-setup.sh turns it on for hosts that have `fleet`).
+ * Fleet courier/crates/cli/src/hook.rs evaluates transcript claims against live task IDs
+ * and emits a block decision for an unreported result, so fleet hosts enable this check.
  *
  * Pipes the Stop payload (stdin, byte-identical) to `fleet hook stop` and passes its stdout, stderr and
  * exit status through. `fleet` missing from PATH, or any error in this wrapper, exits 0 (fail-open). The call is capped at 1 s (R8): a hung hub times out into the same fail-open exit 0.

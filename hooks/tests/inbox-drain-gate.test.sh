@@ -115,4 +115,26 @@ err_msg="$(cat "$TEST_TMP/gate.err")"
 assert_eq "" "$out_err" "adapter failure does not block"
 assert_contains "$err_msg" "inbox-drain-gate adapter error" "adapter failure prints to stderr"
 
+# 6. The gate processes both Stops while sharing one read across processes.
+mkdir -p "$TEST_TMP/bin"
+cat > "$TEST_TMP/bin/inbox-cli" <<'SH'
+#!/bin/sh
+echo "$*" >> "$INBOX_CALL_LOG"
+printf '[{"id":"%s","created_at":"2000-01-01T00:00:00Z","disposition":"unread"}]\n' "$(basename "$FLEET_PLUGIN_STATE_DIR")"
+SH
+chmod +x "$TEST_TMP/bin/inbox-cli"
+export PATH="$TEST_TMP/bin:$PATH" INBOX_CALL_LOG="$TEST_TMP/inbox-calls"
+export AUTOPILOT_PM_INBOX_ADAPTER=fleet AUTOPILOT_FLEET_ADDRESS=cookys/openclaw/pm--claude
+export AUTOPILOT_FLEET_READ_CACHE=1 AUTOPILOT_PM_INBOX_MEMBER=pm--claude
+export FLEET_PLUGIN_STATE_DIR="$TEST_TMP/cached-message"
+for attempt in 1 2; do
+  cached_out="$(run_gate "$SID")"
+  assert_contains "$cached_out" 'cached-message' "PM Stop $attempt evaluates cached inbox contents"
+done
+assert_eq "$(cat "$INBOX_CALL_LOG")" 'list --member pm--claude --disposition unread --json' \
+  "two PM Stops within TTL spawn inbox-cli once"
+
+other_out="$(FLEET_PLUGIN_STATE_DIR="$TEST_TMP/other-message" run_gate "$SID")"
+assert_contains "$other_out" 'other-message' "inbox cache isolates different fleet state directories"
+
 finalize_test

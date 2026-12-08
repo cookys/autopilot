@@ -4,6 +4,10 @@ Every hook knob (config.json keys and environment variables) is indexed in [docs
 
 88 Claude Code hooks for runtime enforcement of development discipline: **70 default-on** (Tier A) + **18 opt-in** (Tier B). Active hooks are wired in `hooks.json` (the only place `${CLAUDE_PLUGIN_ROOT}` expands and where the path auto-tracks plugin updates); the 20 opt-in ones **self-gate default-OFF** via `_shared/opt-in.js` and do nothing until enabled in `~/.autopilot/config.json`. (Two Tier-A hooks are also inert by default: `session-handoff` needs handoff enabled; `version-drift-check` is silent outside a behind-upstream dev clone.) The canonical tally is derived from `hooks.json` (all wired hooks) + `opt-in-manifest.json` (which are opt-in) by [`../scripts/check-hook-inventory.js`](../scripts/check-hook-inventory.js) — run it to regenerate these tables, `--check` gates drift.
 
+## Fleet process counts
+
+Run `node scripts/hook-fleet-spawn-count.js --json` before and after changing fleet reads. Each JSON line records the seat, event, number of fake fleet invocations, and argument vectors. Stop uses the configured aggregator members. UserPromptSubmit runs past-reference-recall and bg-quiet-sweep with an empty prompt and receipt queue. Each seat starts with a fresh HOME and default hook settings.
+
 ## Tool-event stdin: the `/dev/stdin` path is broken, but **fd 0 works** (fd-0 fix)
 
 2026-05-14 diagnostic (re-confirmed at 2.1.159) found hook scripts that open the

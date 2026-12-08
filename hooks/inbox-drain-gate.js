@@ -92,7 +92,7 @@ function main() {
   let items;
   try {
     const adapter = createAdapter(process.env);
-    items = adapter.listUnread();
+    items = adapter.listUnread({ cached: true });
   } catch (err) {
     process.stderr.write(`inbox-drain-gate adapter error (fail-open): ${err && err.message ? err.message : String(err)}\n`);
     return;

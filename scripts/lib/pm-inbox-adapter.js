@@ -336,7 +336,7 @@ function createFleetAdapter(env, member) {
   const acceptArgv = parseCmdArgv(env.AUTOPILOT_PM_ACCEPT_CMD, 'AUTOPILOT_PM_ACCEPT_CMD', 'INVALID_ACCEPT_CMD');
   const taskShowArgv = parseCmdArgv(env.AUTOPILOT_PM_TASK_SHOW_CMD, 'AUTOPILOT_PM_TASK_SHOW_CMD', 'INVALID_TASK_SHOW_CMD');
 
-  function runInboxCli(cliArgs) {
+  function runInboxCli(cliArgs, cached = false) {
     if (!fs.existsSync(cliPath)) {
       const err = adapterError(`inbox-cli not found on PATH and fleet inbox CLI not found at ${cliPath}`, 3, 'FLEET_CLI_MISSING');
       err.cliPath = cliPath;
@@ -344,8 +344,16 @@ function createFleetAdapter(env, member) {
     }
     const cmd = useNodeTransform ? process.execPath : cliPath;
     const args = useNodeTransform ? ['--experimental-transform-types', cliPath, ...cliArgs] : cliArgs;
+    const childEnv = cleanChildEnv(env);
+    if (cached) {
+      const { cachedFleetRead } = require('./fleet-read-cache.js');
+      const scope = JSON.stringify([childEnv.AUTOPILOT_FLEET_ADDRESS, childEnv.FLEET_PLUGIN_STATE_DIR, childEnv.HOME]);
+      const read = cachedFleetRead(args, { bin: cmd, env: childEnv, scope, timeoutMs: 30000 });
+      if (!read.ok) throw adapterError(`inbox-cli list failed: ${read.stderr || read.why}`, read.status === 2 ? 2 : 1, 'FLEET_CLI_FAILED');
+      return read.stdout;
+    }
     const res = spawnSync(cmd, args, {
-      env: cleanChildEnv(env),
+      env: childEnv,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 30000,
@@ -372,8 +380,8 @@ function createFleetAdapter(env, member) {
       if (typeof taskId !== 'string' || taskId.trim() === '') return null;
       return runTaskShowArgv(taskShowArgv, taskId.trim(), env);
     },
-    listUnread() {
-      const stdout = runInboxCli(['list', '--member', member, '--disposition', 'unread', '--json']);
+    listUnread({ cached = false } = {}) {
+      const stdout = runInboxCli(['list', '--member', member, '--disposition', 'unread', '--json'], cached);
       let parsed;
       try {
         parsed = JSON.parse(stdout);

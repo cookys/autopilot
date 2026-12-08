@@ -63,6 +63,8 @@ performance problem?
 
 ### 1. Establish Baseline
 
+For fleet CLI process counts in Stop and UserPromptSubmit hooks, run `node scripts/hook-fleet-spawn-count.js --json` before and after the change.
+
 Before changing anything, measure current state. Use project-specific commands from config, or:
 ```bash
 # Generic: check process CPU/memory

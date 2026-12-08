@@ -390,3 +390,21 @@ test('same session never gets the same hit twice; another session still does (S1
   assert.equal(call('s1').context, null, 'second injection in the same session is suppressed');
   assert.match(call('s2').context, /d-47602dd8 開著/);
 });
+
+test('two challenge hooks for the same task share one task show inside the TTL', (t) => {
+  const dir = tmp();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const fleet = path.join(dir, 'fleet');
+  fs.writeFileSync(fleet, `#!/bin/sh
+echo "$*" >> "$HOME/calls"
+printf '{"task_id":"%s","title":"cache fixture"}\\n' "$3"
+`, { mode: 0o755 });
+  const env = { HOME: dir, PATH: dir, FLEET_BIN: fleet, XDG_RUNTIME_DIR: dir, AUTOPILOT_RECALL_RECORDS_DIR: dir };
+  const id = '01M9AMDHCERWP357JBFNM39VVY';
+  const input = JSON.stringify({ prompt: id + ' 誰結的', hook_event_name: 'UserPromptSubmit' });
+  for (let i = 0; i < 2; i++) {
+    const run = spawnSync(process.execPath, [HOOK], { input, env, cwd: dir, encoding: 'utf8', timeout: 5000 });
+    assert.match(contextOf(run), /cache fixture/);
+  }
+  assert.deepStrictEqual(fs.readFileSync(path.join(dir, 'calls'), 'utf8').trim().split('\n'), ['task show ' + id + ' --json']);
+});

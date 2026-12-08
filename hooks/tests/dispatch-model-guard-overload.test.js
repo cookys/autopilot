@@ -11,11 +11,11 @@ const { spawnSync } = require('node:child_process');
 const GUARD = path.resolve(__dirname, '..', 'dispatch-model-guard.js');
 const TASK = '01M8F0D8E9F7K4GPR06452VPZJ';
 
-function runWith(rows) {
+function runWith(rows, { checkLog, paceFields, missing, seat } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dmg-ov-'));
   const pace = path.join(home, 'pace.json');
-  fs.writeFileSync(pace, JSON.stringify({ schema: 'pace.v1', generated_at: new Date().toISOString(), rows,
-    hetero_reserve: { pct: 50 } }));
+  if (!missing) fs.writeFileSync(pace, JSON.stringify({ schema: 'pace.v1', generated_at: new Date().toISOString(), rows,
+    hetero_reserve: { pct: 50 }, ...paceFields }));
   const env = { ...process.env, HOME: home, XDG_STATE_HOME: path.join(home, 'state'), XDG_RUNTIME_DIR: path.join(home, 'run'),
     AUTOPILOT_STATE_DIR: path.join(home, 'astate'), AUTOPILOT_HOOK_LOG: path.join(home, 'hook-log.jsonl'),
     AUTOPILOT_PACE_FILE: pace, AUTOPILOT_DISPATCH_MODEL_GUARD_MODE: 'enforce' };
@@ -24,10 +24,18 @@ function runWith(rows) {
   const stub = path.join(home, 'fleet');
   fs.writeFileSync(stub, "#!/bin/sh\necho '{\"status\":\"in_progress\"}'\n", { mode: 0o755 });
   env.FLEET_BIN = stub;
+  if (seat) env.FLEET_SEAT = seat;
   const toolInput = { subagent_type: 'general-purpose', model: 'sonnet',
     prompt: `Engine: sonnet\nRole: implementer\nLane: autopilot\nFleet-Task: ${TASK}\nedit a file` };
   const r = spawnSync('node', [GUARD], { input: JSON.stringify({ tool_name: 'Agent', hook_event_name: 'PreToolUse', cwd: home, tool_input: toolInput }), env, encoding: 'utf8' });
-  return `${r.stdout}${r.stderr}`;
+  assert.strictEqual(r.status, 0, r.stderr);
+  if (checkLog) {
+    const log = path.join(env.AUTOPILOT_STATE_DIR, 'mechanical-reroute-shadow.jsonl');
+    const records = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse) : [];
+    checkLog(records.filter(record => record.rule === 'claude_pool_overload'));
+  }
+  fs.rmSync(home, { recursive: true, force: true });
+  return r.stdout;
 }
 const row = (pool, used_pct, status = 'ok', cls = 'claude') => ({ pool, class: cls, used_pct, status });
 
@@ -73,4 +81,51 @@ test('no Lane: header in an autopilot checkout is an internal lane, not private'
 test('negative control: an unregistered repo directory and the 308 lane stay Claude-only', () => {
   assert.match(runLane('some-unregistered-repo'), /private lane \(some-unregistered-repo\)/);
   assert.match(runLane('308'), /private lane \(308\)/);
+});
+
+test('one exhausted pool plus an uncertain real reading allows and records both pools', () => {
+  for (const uncertain of [row('b', null, 'stale'), row('b', 100, 'stale'), row('b', '100')]) {
+    const output = runWith([row('a', 100), uncertain, row('rebalance example', null)], {
+      checkLog(records) {
+        assert.strictEqual(records.length, 1);
+        assert.strictEqual(records[0].reason, 'uncertain_pool_reading');
+        assert.deepStrictEqual(records[0].rows.map(r => r.pool), ['a', 'b']);
+      },
+    });
+    assert.doesNotMatch(output, /"permissionDecision":"deny"/);
+  }
+});
+
+test('an explicitly matched seat with fresh headroom and no alert allows', () => {
+  const own = { ...row('b', 30), seat: 'build' };
+  assert.doesNotMatch(runWith([row('a', 100), own], { seat: 'build' }), /"permissionDecision":"deny"/);
+});
+
+test('an own seat pool in ALERT_ with low pct still denies', () => {
+  const own = { ...row('b', 30, 'ALERT_ahead'), seat: 'build' };
+  assert.match(runWith([row('a', 100), own], { seat: 'build' }), /Claude pool is overloaded/);
+  assert.match(runWith([row('a', 100), own], { seat: 'elsewhere' }), /Claude pool is overloaded/);
+});
+
+test('all full or alert pools deny with each reading in the message and log', () => {
+  const seen_at = new Date().toISOString();
+  const rows = [row('alpha', 85), row('beta', 80, 'ALERT_ahead')].map(r => ({ ...r, seen_at }));
+  const output = runWith([...rows, row('capacity headroom', null), row('alpha burn', null)], {
+    checkLog(records) {
+      assert.strictEqual(records.length, 1);
+      assert.strictEqual(records[0].action, 'deny');
+      assert.deepStrictEqual(records[0].rows, rows.map(({ class: cls, ...reading }) => reading));
+    },
+  });
+  const decision = JSON.parse(output).hookSpecificOutput;
+  assert.strictEqual(decision.permissionDecision, 'deny');
+  for (const r of rows) {
+    assert.ok(decision.permissionDecisionReason.includes(`${r.pool} used_pct=${r.used_pct} status=${r.status} seen_at=${seen_at}`));
+  }
+});
+
+test('a missing, expired, or stale pace file allows', () => {
+  for (const options of [{ missing: true }, { paceFields: { stale: true } }, { paceFields: { generated_at: '2000-01-01T00:00:00Z' } }]) {
+    assert.doesNotMatch(runWith([row('a', 100)], options), /"permissionDecision":"deny"/);
+  }
 });

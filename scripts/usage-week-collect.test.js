@@ -35,7 +35,7 @@ function fixture(t) {
     const out = execFileSync(process.execPath, [path.join(__dirname, 'usage-week-collect.js'),
       '--projects-dir', 'projects', '--skills-dir', 'skills', '--state-dir', 'state',
       ...(liveLookup ? [] : ['--peers-json', 'peers', '--directory-text', 'directory']), '--now', end, ...args], {
-      cwd: root, env: { PATH: process.env.PATH, HOME: root, FLEET_BIN: path.join(root, 'fleet'),
+      cwd: root, env: { PATH: process.env.PATH, HOME: root, AUTOPILOT_ACCOUNTS_DIR: path.join(root, 'accounts'), FLEET_BIN: path.join(root, 'fleet'),
         AUTOPILOT_USAGE_COURIER: liveLookup ? '' : 'local', AUTOPILOT_USAGE_HOST: 'fixture' }, encoding: 'utf8',
     });
     assert.doesNotMatch(out, /PRIVATE_PAYLOAD|stage-advance\.js/);

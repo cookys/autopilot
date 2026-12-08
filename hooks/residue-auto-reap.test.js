@@ -45,7 +45,7 @@ function fixture(opts = {}) {
   fs.mkdirSync(path.join(home, '.autopilot'), { recursive: true });
   fs.mkdirSync(repo);
   sh('git', ['init', '-q', '-b', 'main'], repo);
-  sh('git', ['-c', 'user.name=t', '-c', 'user.email=<email>', 'commit', '-q', '--allow-empty', '-m', 'init'], repo);
+  sh('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init'], repo);
   if (opts.config) fs.writeFileSync(path.join(home, '.autopilot', 'config.json'), JSON.stringify(opts.config));
   const sweep = stubSweep(root, opts.sweep);
   const env = {

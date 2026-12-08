@@ -16,7 +16,7 @@ LIVE="$(mktemp -d -p /dev/shm autopilot-test-rwgd-XXXXXX)"; chmod 700 "$LIVE"
 trap 'rm -rf "$LIVE"; [ -n "${KEEP:-}" ] || cleanup_test_tmp' EXIT
 REPO="$SB/repo"; mkdir -p "$REPO"
 git -C "$REPO" init -q
-git -C "$REPO" -c user.name=t -c user.email=<email> commit -q --allow-empty -m init
+git -C "$REPO" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
 
 cat > "$SB/drv.js" <<'JS'
 const fs = require('fs'); const path = require('path');

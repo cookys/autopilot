@@ -11,7 +11,7 @@ WT="$TEST_TMP/wt"
 SCRATCH="$TEST_TMP/scratch"
 mkdir -p "$REAL" "$SCRATCH"
 git -C "$REAL" init -q
-git -C "$REAL" -c user.name=seed -c user.email=<email> commit -q --allow-empty -m seed
+git -C "$REAL" -c user.name=seed -c user.email=t@t commit -q --allow-empty -m seed
 git -C "$REAL" worktree add -q "$WT" -b wt-branch
 WT_GITDIR="$(git -C "$WT" rev-parse --absolute-git-dir)"
 

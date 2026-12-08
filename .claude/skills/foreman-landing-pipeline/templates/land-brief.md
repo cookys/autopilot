@@ -7,7 +7,7 @@ Do NOT work in `{{REPO}}` (the main checkout). Run every long command in the FOR
 Prefix every suite, rail, and review command with `env -u AUTOPILOT_SESSION_ID -u CLAUDE_CODE_SESSION_ID` and suffix it with `< /dev/null`.
 
 ## 1. Setup and picks
-`git clone -q {{REPO}} $B/land && cd $B/land && git remote set-url origin "$(git -C {{REPO}} remote get-url origin)" && git fetch -q origin && git checkout -q -B {{RELEASE_BRANCH}} origin/develop && git config core.hooksPath .githooks && git config user.name cookys && git config user.email <email> && git remote add unit $B/clone && git fetch -q unit 'refs/heads/hands/*:refs/remotes/unit/hands/*'`
+`git clone -q {{REPO}} $B/land && cd $B/land && git remote set-url origin "$(git -C {{REPO}} remote get-url origin)" && git fetch -q origin && git checkout -q -B {{RELEASE_BRANCH}} origin/develop && git config core.hooksPath .githooks && git config user.name cookys && git config user.email t@t && git remote add unit $B/clone && git fetch -q unit 'refs/heads/hands/*:refs/remotes/unit/hands/*'`
 
 **`git config core.hooksPath .githooks` must run in this same setup line, before any pick or commit.** A landing clone without it never runs the pre-push qc-gate, and a release can ship with a broken trailer unnoticed (this happened once — see the skill's Rules learned).
 

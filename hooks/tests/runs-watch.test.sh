@@ -34,7 +34,7 @@ trap 'cleanup_w; cleanup_test_tmp' EXIT
 
 for r in "$REPO_A" "$REPO_B"; do
   git -C "$r" init -q
-  git -C "$r" -c user.name=t -c user.email=<email> commit -q --allow-empty -m init
+  git -C "$r" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
 done
 git -C "$REPO_A" worktree add -q "$SB/repo-a-wt" -b wt-branch 2> /dev/null
 scope_of() { (cd "$1" && node -e 'const s=require(process.argv[1]).scopeFromCwd(process.cwd());process.stdout.write(s[process.argv[2]])' "$REPO_ROOT/src/status/project-key.js" "$2"); }

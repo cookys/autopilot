@@ -94,6 +94,16 @@ else
   echo "SKIP (d): running as root or /etc/passwd unusable"
 fi
 
+# (f) tokenless private-LAN endpoint: _TRANSPORT read from the file too (plaintext-private, no token)
+drop "$EF"
+printf 'AUTOPILOT_ENDPOINT_GLM_LOCAL_URL=http://10.0.0.9:8000\nAUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private\n' > "$EF"; chmod 600 "$EF"
+OUT="$(env -i PATH="$PATH" HOME="$HOMEDIR" bash "$R" glm_local 2>"$WORK/err")"
+assert_contains "$OUT" '"ready":true' "(f) glm_local ready from file without a pre-load"
+mutant transport "s/_(URL|TOKEN|TRANSPORT)\\\$'/_(URL|TOKEN)\\$'/"
+OUT="$(env -i PATH="$PATH" HOME="$HOMEDIR" bash "$MUT" glm_local 2>"$WORK/err")"
+assert_contains "$OUT" '"ready":false' "(f) NEG: without _TRANSPORT in the key pattern it is not ready"
+write_good
+
 # (e) env already has the values -> env wins, file not used
 write_good
 run_r "$R" AUTOPILOT_ENDPOINT_GLM_URL=https://env.example.invalid/x AUTOPILOT_ENDPOINT_GLM_TOKEN=FAKE-ENV-TOKEN

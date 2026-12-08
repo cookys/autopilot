@@ -216,7 +216,7 @@ is_url_safe() {
 # a regular non-symlink file owned by the current uid with mode exactly 0600, otherwise NOTHING is
 # read and one reason line (never content) goes to stderr. Line-parsed, never sourced/evaled; only
 # `[export ]KEY=VALUE` with KEY matching the pattern below; a var already SET in the process wins.
-ENDPOINT_KEY_RE='^AUTOPILOT_ENDPOINT_[A-Z0-9_]+_(URL|TOKEN)$'
+ENDPOINT_KEY_RE='^AUTOPILOT_ENDPOINT_[A-Z0-9_]+_(URL|TOKEN|TRANSPORT)$'
 endpoints_file_fallback() {
   local f="${AUTOPILOT_ENDPOINTS_ENV:-${HOME:-}/.autopilot/endpoints.env}"
   if [ -L "$f" ]; then printf 'resolve-endpoint: endpoints.env is a symlink, refusing\n' >&2; return 1; fi

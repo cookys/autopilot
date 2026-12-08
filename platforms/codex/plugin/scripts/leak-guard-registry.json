@@ -17,6 +17,11 @@
    "reason": "codex mirror of scripts/endpoints.env.example"
   },
   {
+   "path": "hooks/tests/resolve-endpoint-file.test.sh",
+   "category": "private_ip",
+   "reason": "fixture: plaintext-private transport needs a made-up private-range URL"
+  },
+  {
    "path": "hooks/tests/endpoints-cli.test.sh",
    "category": "private_ip",
    "reason": "test asserts that a private-range LAN address is accepted while public ones are refused; the address shape is the subject under test"

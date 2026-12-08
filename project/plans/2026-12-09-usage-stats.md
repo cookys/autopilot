@@ -1,185 +1,124 @@
-# autopilot 用量統計上 fleet bus，加每週報表（01M9BD3RJ1）
+# autopilot 用量週報 v1（01M9BD3RJ1）
 
 Fleet-Task: 01M9BD3RJ1M44G93897KYES7WP
-狀態：計畫 R2。R0、R1 兩席都是 NOT-READY；R1 的意見在本版逐條處理，對照表見 §9。
 
-## 0. Context / thesis
+狀態：v1 計畫。
+- R0–R2 是完整版（hook 計數加即時 metric），三輪審查兩席都判 NOT-READY。
+- PM 01M9BHS8EA 裁定縮成 v1 週報，完整版不再審。R2 全文留在本檔的 git 歷史。
+- v1 由 astra 審一輪（v1-r1：NOT-READY，5 Major 1 Minor，本版逐條修，見 §9），通過就做。
 
-PM 每週要看三件事，拿來決定技能怎麼改：
+## 0. 要回答什麼
 
-- 哪些技能和流程節點真的有人用；
-- 花了多少；
-- 閘門擋下了什麼。
+PM 每週看一頁，裡面三張表。每個數字旁標「實測」或「數不到」：
 
-01M9BBWQRG 讀逐字稿數出本席 7 天 finish-flow 0 次、dispatch_hetero 153 次。這是一次性的數字。數它的腳本 `seat-closeout-counts.js` 已合進 develop（1f04c3e904），之後拿來當校對基準。
+1. **哪些技能和流程節點有人用**：列出全部技能（含 0 次的），以及流程節點的轉換次數。
+2. **各席、各引擎的 token**：只報 token 數，依模型分。不換算金額。沒有定價的模型，不准用退路費率寫出錢。
+3. **閘門擋了幾次**：以主機為單位，分不到席就不分。
 
-介面依 fleet 席的回覆（01M9BD4DP5），分兩條：
+## 1. 不做（v2，記 backlog，不排期）
 
-- **即時**：seat metric `seat.ap_usage_day`，最多 16 個 key，值是數字或 null，`window_s` 86400。courier 只留 30 分鐘，hub 只留最新一筆。它只放今天到目前為止的粗計數，週報不靠它。
-- **週報**：各席把計數寫進本機日誌。每週一由各主機的零 LLM 排程匯出，再由資料席彙總成一頁交給 PM。
+v2 的內容：按席分的閘門數字；即時 metric（`seat.*`）；成本歸席與金額。PM 看過 v1 兩週的報表，再決定做不做。
 
-## 0.5 既有計畫盤點
+v1 不改任何 hook，也不在 hook 熱路徑上開 hub 連線。
 
-- **盤點範圍（R1 審查核對過）**：
-  - `scripts/lib/dispatch-usage.js` 帳本 `dispatch-usage-YYYYMM.jsonl`：
-    - 每筆派工一列，`run_id` 去重，同一 run 取最後一列；
-    - 帶 `role`、token、`usd`；`usd` 可能是 null，表示價格未知；
-    - **`requester.member` 在真實資料上是 null**：沒有任何派工軌設 `--requester-member`。`requester.session_id` 取自 `CLAUDE_CODE_SESSION_ID`。
-  - `scripts/dispatch-usage-report.js`：沿用它的彙總邏輯（同一 run_id 取最後一列、時間戳退路、未知 USD 另計）。
-  - `hooks/_shared/hook-log.js` 的 `recordStat`：只看得到 JS guard，拿不到 payload，也沒有 session。
-  - Native `fleet-hookq` 的決定不經過 JS。Stop 聚合器記的是各成員自己的結果，之後還會再釋放或改判，所以「最後擋下了沒」要以聚合器的最終決定為準。
-  - `hooks/cost-tracker.js` 的成本列帶 `member`、`session`、`run_id`。帳本路徑可能被改寫，也可能是舊路徑，由 `scripts/lib/config-path.js` 和 cost-ledgers.list 登記。
-  - `hooks/audit-log.js`：既有的 PostToolUse 成員，已經依 `tool_name` 在行程內掛了好幾條輕量支線。
-  - `mods/live/register.ts`：每個 tick 在背景啟動 `scripts/seat-tps.js`，用 session 本身的身分跑 `fleet metrics put`。
-  - `hooks/stop-aggregator-lib.js` 的 `seatOf(env)`，以及 `scripts/lib/fleet-identity-cache.js`：既有的離線 member 解析，依 session_id 查，不 spawn fleet。
-  - `scripts/stage-advance.js`：流程節點真正寫入的地方。
-- **重疊群組與裁決**：
-  - (a) 派工次數和 USD：唯一來源是 dispatch-usage 帳本。修 `dispatch-usage.js`，讓 `requester.member` 用 §3 的離線解析器補上（新資料）。舊資料 member 為 null 的，用 `requester.session_id` 對到日誌裡的 session→seat 對照；對不到的列為「未歸席」。
-  - (b) 閘門：
-    - PreToolUse、PostToolUse 的 JS guard 在 `recordStat` 計；
-    - Stop 在聚合器做完最終決定後計；
-    - native fleet-hookq 的決定不計。週報標明「只含 JS 閘門」，這列為已知限制。
-  - (c) 技能、子代理：放在 `hooks/audit-log.js` 的 PostToolUse 支線，只數實際完成的呼叫。流程節點：`stage-advance.js` 在真正轉換節點（from ≠ to）時計。
-  - (d) session 成本：讀 config-path 登記的所有成本帳本，依 `member` 歸席；價格未知的筆數另計。
-- **seat-closeout-counts.js**：已合併。上線第一個完整週，拿它對本席同一個 UTC 週的逐字稿跑一次，比對 skill 和 subagents 數，差距寫進驗收。
+## 2. 資料來源（全是現成的，只讀）
 
-## 1. Problem
+| 表 | 來源 | 粒度 | 標記規則 |
+|---|---|---|---|
+| 1 技能 | 本機 `~/.claude/projects/<dir>/**/*.jsonl` 裡的 `Skill` tool_use，計 `input.skill`（去掉 `plugin:` 前綴） | session 目錄 → 席（§3） | 讀到檔就是實測；目錄不存在或讀不到，標數不到 |
+| 1 節點 | 同上，取 `stage-advance.js` 那次 Bash 呼叫的 tool_result：輸出是 JSON 且 `allowed:true`、`from` ≠ `to`，才算一次轉換，計在 `to` 名下。遭拒、同節點更新、`--coarse`、`--resume-from` 都不算轉換 | 同上 | 有結果可解析：實測。有呼叫但結果缺失或不是 JSON：該呼叫計入「節點數不到」筆數 |
+| 2 席的 token | 同上，取 assistant 訊息的 `message.model` 與 `message.usage`（input、output、cache_read、cache_creation），依 `message.id` 去重 | 席 × 引擎（claude）× 模型 | 實測；`<synthetic>` 和沒有 usage 的列另計筆數。**跨來源去重**：某個 session id 等於帳本某列的 `provider_session_id` 時，只計一份：帳本該 run 的最後一列有 token 就用帳本，transcript 不計；帳本 token 全是 null 就用 transcript 的實測值，帳本那列不計 |
+| 2 派工引擎的 token | `dispatch-usage-YYYYMM.jsonl`（同一個 `run_id` 取最後一列），依實際服務的 `served_by.runner`／`served_by.model` 分（缺值才用請求的 runner／model） | 主機；`requester.session_id` 對得到 §3 的席就歸席，對不到的列為「未歸席」 | 帳本有 token 就是實測；token 為 null 標數不到 |
+| 3 閘門 | `guard-stats.jsonl`（`hook-log.js` 的 `statsPath`），取 `result=block`，依 hook 分。JS guard 和 native fleet-hookq daemon（`record_stat`）都寫同一份檔 | 主機（該 OS 使用者） | 讀到檔就是實測（含 native）；缺檔或讀不到標數不到 |
 
-技能用量沒有常態紀錄。閘門擋下的次數分散在各主機，分不出是哪一席。派工量只有主機層級的 7 天推送，而且歸不到席。PM 沒有週表可看。
+**統計範圍**：剛結束的那個 UTC 週，從週一 00:00 到下週一 00:00，含起點、不含終點。各來源的時間欄不同，各取各的，再套同一個區間：
 
-## 2. KRs
+- transcript：`timestamp`（ISO）；
+- guard-stats：`at`（ISO）；
+- 派工帳本：沿用 `dispatch-usage-report.js` 的順序，先每個 `run_id` 取最後一列，再取 `started_at`（epoch 秒），缺值才用 `ended_at`。
 
-- **KR1**：活席的 `seat.ap_usage_day` 在 hub 看得到，新鮮度在 30 分鐘內。這裡的活席指 mods/live 有在 tick 的 Claude 席。
-- **KR2**：日誌、匯出 bundle、metric、週報 JSON，每一種都有自己的 schema。隱私測試逐一檢查：
-  - key 只能是允許清單或指定 pattern；
-  - 計數是非負整數，USD 是非負數字，未知時為 null；
-  - 字串欄位只能是列舉值或指定 pattern（host、week、seat-key、date）。
-- **KR3**：每週一 UTC 08:00 前，PM 收到一頁 Markdown，附 JSON。內容：
-  - 技能使用排名，「從未用過」只算有覆蓋的席，見 §6；
-  - 流程節點使用排名；
-  - 擋下最多的閘門；
-  - 各席 7 天合計；
-  - 派工 USD 和 session 估算 USD，各自附上未知價格的筆數；
-  - 缺席和未覆蓋的席，對照名冊。
-- **KR4**：計數不新增任何 node 程序，也不新增 hook 檔或 hooks.json 項目。驗證方式：
-  - 用註冊的確切指令跑合成 payload，量 PostToolUse 鏈的 p95，計數開和關的差 ≤ 3 ms；
-  - 同一組 payload 下，一個 Skill 事件要剛好產生一筆計數，避免兩邊都沒數卻量出相同 p95；
-  - 寫入失敗一律放行。
+沒有時間的列不計入，只記筆數。**缺檔和實測零次要分開**：`readStats` 遇到缺檔會回空陣列，所以 collect 先自己檢查檔案在不在，缺檔標「數不到（缺檔）」，不寫 0。
 
-## 2.5 Global Constraints
+**零次列**：技能名單在執行時動態列舉 repo 的 `skills/*/SKILL.md`，再加上本週有讀到、但不在名單上的名字（例如別的 plugin 的技能）；節點名單取 stage graph 的 `node_ids`（`scripts/stage-graph.js`）。兩者 0 次的都會列出來。
 
-- 只記計數，不記內容。技能名只接受 `skills/*/SKILL.md` 的固定名單，名單外記成 `other`。閘門名只接受固定名單（hook 檔名）。參數、指令、路徑、prompt、reason 一律不寫。
-- hook 不連 hub，只寫本機日誌。即時推送由 mods/live 的 tick 在背景執行，和 seat-tps 同一路。
-- 常態收集不讀 `~/.claude` 的逐字稿。
-- 日期一律 UTC。
-- 測試用沙箱 HOME，fleet 用假的執行檔。Node ≥ 20，只用內建模組。
-- 不新增 `hooks/*.js`，不改 `PARALLEL_MEMBERS`，不在 hooks.json 新增項目。
+## 3. 席的歸屬
 
-## 2.6 Change-policy decisions
+匯出時查兩個現成的來源（`fleet directory --local` 不能加 `--json`，CLI 會拒絕）：
 
-- **Compatibility impact**：internal-only。`dispatch-usage.js` 的 `requester.member` 從固定 null 改成有值，讀的人原本就把它當可選欄位。
-- **Dependency decision**：existing。沿用 audit-log、seat-tps 與 mods/live tick、fleet-identity-cache、config-path、dispatch-usage-report 的彙總邏輯、dispatch-usage-push 的匯出和 timer 模式。
+1. `fleet peers --json`，用 `scripts/lib/fleet-peers.js` 解析，取本 courier 各列的 `member` 與 `sub`（Claude session id）。jsonl 檔名的 session id 等於某席的 `sub`，就歸那一席。
+   子代理檔 `<session-id>/subagents/agent-<id>.jsonl` 不拿自己的檔名比，一律繼承父目錄 `<session-id>` 的歸屬。
+2. 對不上的 session，再看 `fleet directory --local` 純文字輸出每列的 `project=` 欄，去對 session 目錄名（`-home-<user>-projects-<project>`）：
+   - 一個專案只對到一席：歸那一席。
+   - 一個專案對到多席，或一席都對不到：歸「主機／目錄名」，並標「歸席數不到」。
 
-## 3. File-structure map
+兩個指令都失敗時，整台主機的 session 都標「歸席數不到」，數字照樣計入主機合計。
+- 派工子程序的暫存目錄（`-tmp-…`、`-fast-…-wt-…`）一律歸「主機／派工暫存」，不去猜是誰的。
 
-| 檔案 | 責任 |
+## 4. 新檔
+
+| 檔案 | 做什麼 |
 |---|---|
-| `scripts/lib/usage-day.js`（新） | 唯一的 schema 和寫入點。<br>• **離線席位解析** `seatKey(env, sessionId)`，依序取：`AUTOPILOT_FLEET_ADDRESS`、`FLEET_ADDRESS`、`FLEET_MEMBER`、`FLEET_SEAT` 的 member 段（同 `seatOf`）；再來是 `fleet-identity-cache.js` 依 session_id 唯讀查詢，零 spawn；都沒有就用 `session-<sid 前 12 碼>`；連 sid 也沒有就是 `unattributed`。結果只收 `[a-z0-9-]{1,64}`，其他一律視為 `unattributed`，防止路徑穿越。<br>• **日誌**：`<state-dir>/usage-day/<seat-key>/<YYYY-MM-DD>.jsonl`，每行 `{k, n}`，`k` 必須在允許清單或 pattern 內。開檔用 `O_APPEND\|O_NONBLOCK`，並先確認 `fstatSync(fd).isFile()`。不合併、不改寫，讀的人自己加總。<br>• 每席每天第一次寫入時，加一行 `{k:'observed', n:1, harness:'claude'}`，作為覆蓋證明。<br>• 每天第一次寫 session 時，記一行 `{k:'session', sid12}`，供 (a) 的對照使用；sid12 是 session id 的前 12 碼，不是內容。<br>• **共用讀取器** `readSeatDay(seat, date)`：合併日誌計數，再加上帳本計數（依 seat 或 sid12 歸屬，`run_id` 去重，邏輯抽自 dispatch-usage-report）。即時推送和週匯出都用它。 |
-| `hooks/audit-log.js` | PostToolUse 支線，加一個 `try` 區塊，fail-open：<br>• `tool_name === 'Skill'`：先去掉 plugin 前綴，記 `skill:<名單名>`；<br>• `tool_name` 是 `Agent` 或 `Task`：記 `subagents`。<br>seat 用 payload 的 `session_id` 解析。可用 `AUTOPILOT_USAGE_DAY=off` 關閉。 |
-| `hooks/_shared/hook-log.js` | `recordStat` 遇到 PreToolUse 或 PostToolUse 的 block 或 deny 時，記一筆 `gate_block:<hook>`。session 取自 `CLAUDE_CODE_SESSION_ID`，取不到就記到 `unattributed`。allow 不另寫，因為 allow 太頻繁，週報不需要。 |
-| `hooks/stop-aggregator-lib.js` | 最終決定是 block 時，用 `payload.session_id` 記 `gate_block:<最終擋下的 stem>`。 |
-| `scripts/stage-advance.js` | 節點真正轉換（from ≠ to）寫入成功後，記 `node:<節點名>`。節點名取自 stage-graph 的固定名單。只是標註、或粗略更新同一節點，都不算。 |
-| `scripts/lib/dispatch-usage.js` | `requester.member` 用 `seatKey` 補上，只限新資料。 |
-| `scripts/usage-day-push.js`（新） | 用 `readSeatDay(今天)` 投影成 16 個 key，執行 `fleet metrics put seat.ap_usage_day … --window-s 86400`，1 秒逾時。由 mods/live 的 tick 每 15 分鐘在背景啟動一次，和 seat-tps 同一路，用 session 本身的身分。 |
-| `scripts/usage-week-export.js`（新） | 每台主機的 systemd timer 在**週一 UTC 00:30** 執行，零 LLM。<br>• 範圍：剛結束的 UTC 週（週一到週日）。<br>• 對每個 seat-key 跑 `readSeatDay` 7 次。<br>• 成本：config-path 登記的成本帳本依 member 歸席，另計未知價格的筆數。<br>• bundle：`{schema:'usage-week-bundle/1', host, week, exported_at, seats:{…}}`，chmod 0644 後 `fleet upload`。<br>• 寄送：`fleet send` 給 `AUTOPILOT_USAGE_PUSH_TO`（資料席），內文一行 `[usage-week] <host> <week> ref=<sha>`，同 dispatch-usage-push 的寫法。<br>• 失敗時在 30 分鐘後重試一次。 |
-| `scripts/usage-week-report.js`（新） | 兩個子指令：<br>• `add --ref <sha>`：資料席收到 `[usage-week]` 訊息時執行，把 ref 存進 `<state-dir>/usage-week/<week>/refs.txt`，這一步是確定性的指令，不需要判斷；<br>• `build --week <W>`：由資料主機的 timer 在**週一 UTC 06:00** 執行。依 refs.txt 逐一 `fleet fetch` 並驗 sha256。同一個 (seat, date) 有多筆時，取 `exported_at` 較新的那筆。對照名冊 `AUTOPILOT_USAGE_ROSTER`，標出缺席和未覆蓋的席，產生 Markdown 和 JSON，再 `fleet send --attach` 給 `AUTOPILOT_USAGE_REPORT_TO`（PM）。build 失敗時，07:00 重試一次。 |
-| `scripts/systemd/usage-week-{export,report}.{service,timer}`（新） | 照 dispatch-usage-push 的單元寫法。安裝由 hangar 照既有流程處理，不在本計畫內。 |
-| 文件和閘門 | 要同步更新的檔案：<br>• `scripts/lib/config-keys.json` 和 `docs/guide/settings-reference.md`：加入 `AUTOPILOT_USAGE_DAY`、`AUTOPILOT_USAGE_ROSTER`、`AUTOPILOT_USAGE_REPORT_TO`；<br>• `docs/dev/scripts-index.md`：加入三支新腳本。<br>沒有新 hook，hook-inventory 不變。 |
+| `scripts/usage-week-collect.js` | 零 LLM。<br>• 輸入：`--week <YYYY-Www>`（預設剛結束的週）、`--days N`（樣張用）、`--projects-dir`（預設 `~/.claude/projects`）、`--state-dir`、`--ledger-dir`、`--now`。<br>• 輸出一個 bundle JSON：`{schema:'usage-week-bundle/1', host, week, exported_at, seats:{<席或目錄>:{skills, nodes, tokens_by_model, flags}}, dispatch:{by_engine, unattributed}, gates:{by_hook, flag}}`。<br>• **只輸出計數和名字，不輸出任何訊息內文。** |
+| `scripts/usage-week-export.sh` | 由主機排程呼叫。<br>• 收件地址 `AUTOPILOT_USAGE_PUSH_TO` 必須是完整 fleet 地址（`namespace/courier/member`），沒設或格式不對就 exit 非零、不送；unit 範本把它列為必填。<br>• 依序：跑 collect → `fleet upload` 上傳 bundle → `fleet send --attach <ref>` 給 `AUTOPILOT_USAGE_PUSH_TO`。<br>• 訊息內文只寫一行 `[usage-week] <host> <week>`。**ref 走附件，不放內文**：完整的 64 位 hex 放在內文會被當成機密擋下。<br>• 失敗時，30 分鐘後重試一次；第二次再失敗就 exit 非零，並在本機 log 寫一行。 |
+| `scripts/usage-week-report.js` | 三個子指令，共用同一個收件夾 `<state-dir>/usage-week/<W>/`：<br>• `add --ref <sha>`：資料席收到 `[usage-week]` 附件時執行。自己 `fleet fetch`（會驗 sha），檢查 schema 和 week，存成 `<host>.json`；同一主機再到件，`exported_at` 較新才覆蓋。只收件，不送任何東西。<br>• `missing --week <W>`：讀同一個收件夾，對照名冊 `AUTOPILOT_USAGE_ROSTER`（主機清單），列出還沒交件的主機。<br>• `build --week <W> [--send]`：讀同一個收件夾，產生一頁 Markdown（三張表，缺件主機標「缺件」）和一份 JSON；`--send` 時 `fleet send --attach` 給 PM，並在收件夾寫 `sent` 標記，同一週只送一次。加 `--sample --bundle <file>…` 時直接讀給定的檔案，範圍可以不完整，標成樣張。 |
+| 三支各自的測試 | 用假資料，至少涵蓋：<br>• 同一個專案對到兩席；<br>• `<synthetic>` 模型；<br>• 同一個 `message.id` 重複出現；<br>• 列的時間戳正好落在週界上；<br>• 帳本的 token 是 null；<br>• guard-stats 裡有損壞的行；<br>• 名冊上缺一台主機；<br>• 整份 bundle 全都讀不到。 |
 
-`seat.ap_usage_day` 的 16 個 key（即時投影，週報用日誌的完整 key）：
+## 5. 觸發（由機器做，不靠人記得）
 
-`dev_flow, finish_flow, quality_pipeline, hetero_review, skill_other, subagents, stage_nodes, gate_block, dispatch, dispatch_author, plan_review, code_review, usd_dispatch, usd_unknown, zero_residue_false, write_errors`
+- **各主機**：週一 00:30 UTC，用 systemd user timer 跑 `usage-week-export.sh`。timer 的安裝交給 hangar，走它既有的每日排程流程（同 01M97NTZ8X）。本計畫只提供腳本，以及放在 `docs/guide/usage-week.md` 的 unit 範本。
+- **資料席**：`AUTOPILOT_USAGE_PUSH_TO` 設為本席的完整地址（`<namespace>/<資料主機 courier>/autopilot--claude`，部署時填），沒有預設值。附件到達時，courier 會叫醒本席，本席只跑一個確定性的指令 `usage-week-report.js add --ref <sha>`，只收件。
+- **送 PM，一週一份**：資料主機 06:00 UTC 的 timer 跑 `build --week <W> --send`。收齊與否都在這時送出唯一的一份；缺件主機在表上標「缺件」，訊息內文一行寫三張表各自的總數和缺件主機名。06:00 之後才到的件只入收件夾，不自動重送；要補送由 PM 決定。
 
-- 有 5 個 key 來自帳本，透過共用讀取器取得：`dispatch`、`dispatch_author`、`plan_review`、`code_review`、`usd_dispatch`。
-- `usd_unknown` 是價格未知的筆數。
-- `zero_residue_false` 在 01M9BD3C4R 的 residue.json 上線前，一律是 null。
-- 16 個 key 已全部分配；之後要加 key，就替換掉 `skill_other`。
+**權限前提**：collect 讀的是本機、自己這個 OS 使用者的 session 目錄，而且只輸出計數。這和 01M9BC0FXT 授權各席自己跑的 seat-closeout-counts 是同一類。
 
-## 4. Phases
+**替代做法**：如果 PM 認為「主機排程代席讀取」不算「席自己跑」，就改成由 courier 在週一叫醒各席，各席自己跑同一支腳本，其他都不變。
 
-<!-- phases:v1 -->
-| id | size | depends_on | acceptance_cmd | needs_look | title |
-|----|------|------------|----------------|------------|-------|
-| P1 | S | - | timeout 180 node --test scripts/lib/usage-day.test.js hooks/tests/audit-log-usage-day.test.js scripts/lib/dispatch-usage.test.js && timeout 60 node scripts/check-no-new-node-hotpath.js && timeout 60 node scripts/check-hook-inventory.js --check | no | 日誌、解析器和計數點（audit-log、recordStat、Stop 最終決定、stage-advance、帳本 member） |
-| P2 | S | P1 | timeout 120 node --test scripts/usage-day-push.test.js | no | seat.ap_usage_day 推送（mods/live tick、帳本欄、null、假 fleet） |
-| P3 | M | P1 | timeout 180 node --test scripts/usage-week-export.test.js scripts/usage-week-report.test.js && timeout 60 node scripts/check-config-docs.js | no | 週匯出和週報（去重、缺席與未覆蓋、交件、重試） |
-<!-- /phases -->
+## 6. 驗收
 
-## 5. Test / validation
+1. **樣張（下週一之前）**：今晚對建置主機現有的六席，跑 `collect --days 7` 和 `build --sample`，交一頁樣張給 PM 看格式。樣張要逐席列出：已歸席，或「歸席數不到」。
+2. **第一份正式週報**：2026-12-14 週一，由 timer 觸發，不靠人手動跑。
+3. **反向探測**：在名冊放一台不存在的主機。`missing` 要報出它，06:00 的報表上要標「缺件」。
+4. **收件測試**：兩台主機先後到件（同一台到兩次，取較新的）、一台缺件，`build --send` 只送出一份，再跑一次不重送。
+5. **每個數字都要標實測或數不到**。「全都讀不到」的 bundle，產出的報表上不能出現沒有標記的 0。
 
-- **隱私（每一層各自的 schema）**：
-  - 準備五個不同的祕密標記，分別放進技能參數、Bash 指令、檔案路徑、Agent prompt 和 description、guard reason；
-  - 再在 `FLEET_ADDRESS` 和 session_id 注入 `../secret` 與控制字元；
-  - 檢查範圍：日誌原始行、bundle、metric 參數、週報 JSON 和 Markdown、錯誤路徑的 stderr。這些地方都不能出現任何標記，而且都要通過各自的 schema；
-  - 負對照：多塞一個 key、塞一個字串計數、或 seat-key 帶 `/`，都必須轉紅。
-- **確實有數到**：用 hooks.json 註冊的確切 PostToolUse 指令餵一個 Skill payload，日誌要剛好多一筆。負對照：拿掉 audit-log 支線就轉紅。
-- **計數正確**：
-  - 兩個行程各寫 1000 行，總數要是 2000；
-  - 跨 UTC 午夜的寫入要分到兩個檔；
-  - 帳本同一個 `run_id` 出現多列，只算一次；
-  - member 是 null 但 sid12 對得上的列，要歸到對的席；
-  - Stop 成員各自 block 但聚合器最終釋放的，不算。
-- **週報**：fixture 放兩台主機、三席：
-  - 一席缺一天；
-  - 一台主機重送 bundle；
-  - 一席是 codex（沒有 observed 行）；
-  - 結果要標出缺席和未覆蓋，數字不能翻倍，未覆蓋的席不能出現在「從未用過」。
-- **即時推送**：用假 fleet 跑一席「只有派工、沒有技能事件」的情境，送出的值要和帳本一致；null 原樣送出；參數是 `--window-s 86400`。
-- **延遲**：見 KR4，每種 payload 各跑 200 次。
-- **失敗放行**：日誌目錄唯讀、是 FIFO、ENOSPC 三種情況下，hook 都要 exit 0，而且沒有任何 fleet 呼叫。
-- **真實驗收**：
-  - KR1：上線後讀一次 hub；
-  - KR3：第一個真實週一收到週報後，用 seat-closeout-counts 跑本席同一週的逐字稿比對，差距寫進驗收。由本席執行。
+## 7. 任務與驗證
 
-## 6. Risks + inversion
+| 節點 | 大小 | 驗證 |
+|---|---|---|
+| P1 collect + 測試 | S | `timeout 120 node --test scripts/usage-week-collect.test.js` |
+| P2 export、report + 測試 | S | `timeout 120 node --test scripts/usage-week-report.test.js && timeout 60 bash hooks/tests/usage-week-export.test.sh` |
+| P3 文件、inventory、codex 鏡像 | XS | `timeout 60 bash scripts/sync-codex-plugin-skills.sh --check` |
+| P4 樣張交 PM | XS | 一頁 Markdown 交給 PM |
 
-- **「從未用過」被誤判**：沒有 observed 行的日子算「未覆蓋」，不算 0。codex 和其他 harness 目前沒有 PostToolUse 收集器，週報把它們列為未覆蓋。「從未用過」只在有覆蓋的席之間計算。
-- **歸席錯誤**：
-  - 不同主機可能有同名 member，所以 bundle 的鍵是 host + seat-key，週報也照這樣分列；
-  - 未歸席和 `unattributed` 另外列出，不併到任何一席。
-- **閘門低估**：native fleet-hookq 的決定不計。週報表頭寫明「只含 JS 閘門與 Stop 最終決定」。
-- **write_errors 低估**：計數存在行程內，行程結束後就沒了。下一次成功寫入時會補一行，但如果之後一直沒有成功寫入，或行程先結束，就會漏掉。這是已知限制；週報只當它是下限。
-- **週一有主機離線**：該主機的 bundle 會缺，週報標出來，不補估。每週只匯出固定的 7 天。
-- **日誌保存**：匯出成功後，刪掉 35 天前的日誌。這是 tier 0：只是可以重建的計數。
+實作派 astra（`dispatch-hetero --no-campaign`），本席只負責審查與合併。
 
-## 7. Out of scope
+```yaml
+scope:
+  - { id: usage-week, repo: autopilot, paths: [scripts/usage-week-collect.js, scripts/usage-week-collect.test.js, scripts/usage-week-export.sh, hooks/tests/usage-week-export.test.sh, scripts/usage-week-report.js, scripts/usage-week-report.test.js, docs/guide/usage-week.md, docs/scripts-inventory.md, docs/dev/scripts-index.md, scripts/sync-codex-plugin-skills.sh, platforms/codex/plugin/scripts/sync-codex-plugin-skills.sh] }
+```
 
-- courier 端的長期保留。
-- native fleet-hookq 閘門的計數（屬於 fleet 端，要時另開單）。
-- codex 和其他 harness 的收集器。
-- PM 席的加權 token 成本。
-- systemd 單元的安裝（hangar 照既有流程處理）。
+## 8. 已知限制
 
-## 8. Open questions
+- **席的歸屬靠「專案對應到席」**。同一個專案有兩席時歸不到席，報表會照實標出。
+- **子代理的 jsonl 放在 session 目錄的下一層**。collect 會遞迴讀，所以數到的會比 seat-closeout-counts 多（後者只讀第一層）。
+- **token 的來源只有兩個**：Claude 的 transcript 和派工帳本。codex、agy 等引擎自己的 session 檔，v1 不讀。
 
-無。
+## 9. v1-r1 審查對照（astra）
 
-## 9. R1 審查對照（R0 對照見前一版 aa8e5e82e9）
-
-| 發現 | 處理 |
+| 發現 | 本版處理 |
 |---|---|
-| 加進 CHAIN_MEMBERS 不會執行，加進 hooks.json 又違反閘門（neon 1、astra 1） | 改成 `hooks/audit-log.js` 內的支線，不動 member 清單和 hooks.json；KR4 和 §5 改用確切指令驗證「確實有數到」 |
-| 帳本 requester.member 是 null（neon 2、astra 9） | 修 dispatch-usage.js 補 member；舊資料用 sid12 對照；有 5 個帳本 key 走共用讀取器 |
-| 離線解析引錯 helper；recordStat 沒有 session（neon 3、astra 5） | 改用 seatOf 加 fleet-identity-cache 的鏈；recordStat 用 env session，拿不到就記 unattributed；主機加 seat 當鍵 |
-| Stop 觸發推送會多一個程序，也保證不了新鮮度（astra 2、neon 9） | 改由 mods/live tick 推送，和 seat-tps 同一路 |
-| 週一收集的路徑不完整（astra 3、neon 7） | 週一 00:30 匯出，資料席 add ref，06:00 build，07:00 重試；收件人和名冊都有設定鍵 |
-| 隱私 schema 跟 USD 和字串欄位矛盾（astra 4、neon 4） | 每種產出各有 schema；USD 是非負數字或 null；字串欄位限列舉或 pattern |
-| recordStat 不等於真的擋下（astra 6、neon 5） | 改看 Stop 最終決定；native 的不計並寫明 |
-| 週報沒有流程節點；stage-advance 的語意（astra 7、neon 10） | KR3 加節點排名；只算 from ≠ to 的轉換 |
-| 沒有觀測被當成從未使用（astra 8） | 加 observed 行；沒有的算未覆蓋 |
-| 成本少算，或把未知價格當成已定價（astra 10、neon 6） | 讀登記的所有帳本，依 member 歸席；未知價格另計 |
-| gate_allow 的 I/O 說法錯（neon 8） | 拿掉 gate_allow |
-| write_errors 會消失（astra 11、neon 11） | 列為已知限制，週報當下限 |
-| 依賴 seat-closeout-counts（astra 12） | 已在 1f04c3e904 合併，比對同一個 UTC 週 |
-| spawn lint 和接線（neon 9） | 不從 hook spawn，lint 不適用 |
-| seat-key 要淨化（neon 12） | 只接受 `[a-z0-9-]{1,64}`，§5 加穿越注入測試 |
+| 1 週界只寫 `timestamp`，帳本和 guard-stats 的時間欄不同；缺檔會被當成 0 | §2 各來源各取時間欄，帳本沿用 dispatch-usage-report 的順序；缺檔標「數不到（缺檔）」 |
+| 2 `fleet directory --local --json` 不能合用 | §3 改用 `fleet peers --json`（fleet-peers.js）的 `sub` 對 session，再退到 `directory --local` 純文字的 `project=` |
+| 3 Claude 派工可能在 transcript 和帳本重算；模型取請求值會歸錯 | §2 用 `provider_session_id` 跨來源去重，帳本優先；引擎與模型取 `served_by` |
+| 4 節點不能只看 Bash 參數；節點缺零次列 | §2 只計 tool_result `allowed:true` 且 from ≠ to；零次列取 stage graph 的 `node_ids` |
+| 5 資料席收件夾、送 PM 的時點沒定 | §4 add／missing／build 共用 `<state-dir>/usage-week/<W>/`；§5 06:00 `build --send` 只送一份；§6 加收件測試 |
+| 6 技能數寫 34，實際 32 | 改成動態列舉，不寫死數字 |
+
+### v1-r2 審查對照（astra）
+
+| 發現 | 本版處理 |
+|---|---|
+| 1 席名不是可解析的 fleet 地址 | §4、§5 收件地址必填完整地址，格式不對 exit 非零 |
+| 2 帳本 token 為 null 時捨棄 transcript 會丟實測值 | §2 去重改成保留有實測值的那一份 |
+| 3 子代理檔名是 agent id，對不到 `sub` | §3 子代理檔繼承父 session 的歸屬 |
+| 4 native fleet-hookq 也寫 guard-stats | §2、§4 表 3 讀到就是實測，含 native |

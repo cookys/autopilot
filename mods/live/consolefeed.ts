@@ -14,6 +14,15 @@ export const CONSOLE_STALE_MS = 5 * 60_000 // a fallback file older than this is
 export const CONSOLE_MAX_BYTES = 2_000_000
 export const CONSOLE_FILE = '.local/state/fleet/console.json' // under the state home's parent: HOME/.local/state/fleet/console.json
 
+export function consoleFeedEnabled(seat: unknown, cfg: unknown): boolean {
+  if (typeof seat !== 'string' || seat.length === 0 || /[@#]/.test(seat)) return false
+  if (!cfg || typeof cfg !== 'object' || !('live' in cfg)) return false
+  const live = cfg.live
+  if (!live || typeof live !== 'object' || !('consolefeed_seats' in live)) return false
+  const seats = live.consolefeed_seats
+  return Array.isArray(seats) && seats.every(item => typeof item === 'string') && seats.includes(seat)
+}
+
 export function sanitizeIngestFrom(v: unknown): string | null {
   if (typeof v !== 'string') return null
   const kept = v.split(/\s+/).filter(tok => INGEST_FROM_TOKEN.test(tok))
@@ -32,7 +41,7 @@ export type ConsoleFeed = {
   // updates the untrusted ingest_from value from .claude/console.json for subsequent command runs
   setIngestFrom: (ingestFrom: unknown) => void
   // runs the command (else reads the file) when the interval has passed and none is in flight; true when it ran
-  refresh: (run: ConsoleRunner, readFile: () => Promise<string | null>, parse: (text: string) => ConsoleSnapshot | null, nowMs: number) => Promise<boolean>
+  refresh: (run: ConsoleRunner | null, readFile: () => Promise<string | null>, parse: (text: string) => ConsoleSnapshot | null, nowMs: number) => Promise<boolean>
 }
 
 // every source that says ok is said stale (its own at_ms stays, so the age line shows how old); expired and no_source stay as they were
@@ -81,7 +90,7 @@ export function makeConsoleFeed(everyMs = CONSOLE_EVERY_MS, staleMs = CONSOLE_ST
       try {
         let got: ConsoleSnapshot | null = null
         let text: string | null = null
-        try {
+        if (run !== null) try {
           const r = await run(argv)
           if (r.exitCode === 0 && r.isStdoutTruncated !== true && r.stdout.length <= CONSOLE_MAX_BYTES) { text = r.stdout; got = parse(text) }
         } catch (_e) {

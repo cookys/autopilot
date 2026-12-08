@@ -20,6 +20,7 @@ const buttons = (n: any): Node[] => walk(n).filter(n => n.type === 'Button')
 
 function host(on: On, now = NOW, expiredConsole = false, consoleMode = expiredConsole, consoleFixture?: unknown) {
   const files: Record<string, string> = {
+    [HOME + '/.autopilot/config.json']: JSON.stringify({ live: { consolefeed_seats: ['pm--claude'] } }),
     [HOME + '/.autopilot/live-pointer.json']: JSON.stringify({ schema: 'autopilot.live-pointer/1', live_base: LIVE, autopilot_home: HOME + '/.autopilot' }),
     [HOME + '/.autopilot/session-mode/' + SID + '.json']: JSON.stringify({ session_id: SID, project_key: KEY, expires_at: '2026-10-05T10:00:00.000Z' }),
     [LIVE + '/runs/' + KEY + '.json']: JSON.stringify({ schema: 'autopilot.runs-live/1', scope: { project_key: KEY, root_run_id: null }, published_at: PUBLISHED, valid_for_s: 180, runs: [], counts: { confirmed_live: 0, exited: 0, unknown: 0 } }),
@@ -29,7 +30,7 @@ function host(on: On, now = NOW, expiredConsole = false, consoleMode = expiredCo
   let open = false
   const scrolls: any[] = []
   const clock = mock.clock(on, { now })
-  on('env.get', (_, e) => ({ value: e.name === 'HOME' ? HOME : e.name === 'AUTOPILOT_LOCALE' ? 'zh-TW' : undefined }))
+  on('env.get', (_, e) => ({ value: ({ HOME, FLEET_SEAT: 'pm--claude', AUTOPILOT_LOCALE: 'zh-TW' } as Record<string, string>)[e.name] }))
   on('fs.read', (_, e) => { if (!(e.path in files)) throw new Error('ENOENT'); return { value: files[e.path] } })
   on('fs.exists', (_, e) => ({ value: e.path in files }))
   on('fs.write', () => ({ value: undefined }))

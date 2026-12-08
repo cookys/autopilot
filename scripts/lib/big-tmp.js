@@ -26,7 +26,7 @@ function privateDir(dir) {
     if (!st.isDirectory()) return false; // a symlink is not a directory under lstat
     if (uid() !== null && st.uid !== uid()) return false;
     if (st.mode & 0o022) return false;
-    fs.accessSync(dir, fs.constants.W_OK);
+    fs.accessSync(dir, fs.constants.W_OK | fs.constants.X_OK); // must be able to create entries in it
     return true;
   } catch { return false; }
 }

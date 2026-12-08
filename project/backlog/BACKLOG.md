@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0607 -->
+<!-- next-id: BL-0608 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2788,3 +2788,19 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: M
 - **Source**: 01M8TV9A8GR4C1HRP6M31NBPN9
 - **Pointer**: none
+
+### 清逾期派工只看硬交期，不認已附原因的證據時間
+- **Id**: BL-0607
+- **Status**: open
+- **Since**: 2026-12-08
+- **Origin**: peer
+- **Reporter**: cookys/cookys-ctl/pm--claude
+- **Report**: 01M9A4AAWX1KBJXG0BBWM2SNXQ
+- **Reply**: none
+- **Source**: 01M9A4AAWX1KBJXG0BBWM2SNXQ
+- **Pointer**: none
+- **Problem**: 清逾期派工判定逾期只看硬交期；assignee 已設附原因的證據時間（如依 PM 裁定停到額度重置）仍被列逾期，而硬交期只有 requester 能改。修法：逾期判定取硬交期與有原因的證據時間兩者較晚的。
+- **Impact**: 12-08 同一批 12 張 30 分鐘內被派三次清逾期，每次 1 小時未清就升級 PM，空耗兩席額度
+- **Trigger**: 清逾期派工的判定程式（fleet 側）下次修改時，或 PM 指派
+- **Trigger-Type**: ready
+- **Effort**: S

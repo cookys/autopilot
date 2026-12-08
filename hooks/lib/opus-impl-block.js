@@ -1,10 +1,10 @@
 'use strict';
 
 // Guard execution roles on opus/fable. Pure: no IO.
-const DENY = '請改用 astra 或 neon 或本地模型。';
+const DENY = '實作、寫定案文件、修審查意見請改用 astra 或 neon 或本地模型；盤點用 haiku。要越過請加一行 Engine-Exception: <operator card d-xxxxxxxx 或 msg id>。';
 
 const TOOLS = new Set(['Agent', 'Task', 'mcp__fleet__dispatch']);
-const GUARD_ROLES = new Set(['hands', 'implementer', 'inventory', 'test-gen', 'decision-writer', 'review-fix']);
+const GUARD_ROLES = new Set(['hands', 'implementer', 'inventory', 'test-gen', 'decision-writer', 'doc-writer', 'review-fix', 'fixer']);
 const GUARD_CLASS = new Set(['implement', 'inventory', 'test-gen']);
 // Only the engine named first counts: "Engine: haiku (intentional: cheaper than opus)" is haiku.
 const ENGINE_RE = /^(?:claude[-\s]?)?(opus|fable)\b/i;

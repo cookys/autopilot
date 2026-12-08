@@ -145,7 +145,7 @@ t('hooks.json registers mcp__fleet__dispatch on the dispatch-model-guard matcher
   assert.ok(entries[0].matcher.split('|').includes('mcp__fleet__dispatch'), entries[0].matcher);
 });
 
-const executionRoles = ['implementer', 'decision-writer', 'review-fix'];
+const executionRoles = ['implementer', 'decision-writer', 'doc-writer', 'review-fix', 'fixer'];
 const inputs = {
   Agent: prompt => ({ prompt }),
   mcp__fleet__dispatch: task => ({ task }),
@@ -156,7 +156,7 @@ for (const [tool, input] of Object.entries(inputs)) {
     t(`BLOCK ${tool} fable ${role} with one routing instruction`, () => {
       const out = run(tool, input(header('fable', role)));
       assert.strictEqual(out.permissionDecision, 'deny');
-      assert.strictEqual(out.permissionDecisionReason, '請改用 astra 或 neon 或本地模型。');
+      assert.match(out.permissionDecisionReason, /^[^\n]*astra 或 neon 或本地模型[^\n]*$/);
     });
   }
 }

@@ -3,7 +3,7 @@
   "plan_base_sha": "d35bae78457171d91c8432f82ec1e503a01a42eb",
   "trio_artifact": "trio-big-tmp.json",
   "pm_ruling": "01M9BDG4CKP3KHXQ7FG7BG87X6",
-  "note": "review phase bigtmpfinal (full range from 4f0a327b8b) converged SHIP-AS-IS at g3; acceptance test scripts/big-tmp.test.js blob df9a7dba11c46fe65b1620af9814cf3e02ec3a3c",
+  "note": "review phase bigtmpfinal (full range from 4f0a327b8b) converged SHIP-AS-IS at g3; branch then merged origin/develop (b0ceacdd1a) only to resolve the scripts/CLAUDE.md conflict with slim; acceptance test scripts/big-tmp.test.js blob df9a7dba11c46fe65b1620af9814cf3e02ec3a3c",
   "impl_review": {
     "reviewer": "codex/gpt-6.2-astra",
     "verdict": "implements",
@@ -23,12 +23,6 @@
     "policy_version": 2
   },
   "files": [
-    {
-      "path": "scripts/CLAUDE.md",
-      "mode": "100644",
-      "before": "38757bcaa47140a248b1aae00a3a8de89584a598",
-      "after": "aa9e10e6d4658a3cf58f670151dc037f311190e0"
-    },
     {
       "path": "scripts/affected-suites.js",
       "mode": "100755",

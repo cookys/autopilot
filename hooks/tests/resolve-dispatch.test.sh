@@ -7,6 +7,10 @@
 
 SCRIPT="$REPO_ROOT/scripts/resolve-dispatch.sh"
 
+# The legacy table assertions must not depend on a live local endpoint on this host:
+# local-first routing (hands) has its own tests in resolve-dispatch-role-defaults.test.js.
+export AUTOPILOT_LOCAL_FIRST=0
+
 # Wrapper: run script with MODEL_ROUTING_CONFIG_OVERRIDE pointing at a temp
 # config file (or /dev/null/nonexistent to suppress project override).
 run_dispatch() {

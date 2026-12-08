@@ -529,6 +529,8 @@ async function main() {
     }
     const result = await chooseHealthy(process.env, config?.endpoints || ['glm_local', 'qwen_local']);
     console.log(JSON.stringify(result));
+    // Not chosen exits 1, so resolve-dispatch keeps pool and load routing for this role.
+    if (!result.choose) process.exitCode = 1;
     return;
   }
   const op = process.argv.indexOf('--lease-operation');

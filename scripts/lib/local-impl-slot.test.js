@@ -506,3 +506,22 @@ for (const [label, glmStatus, qwenStatus, family] of [
       .map(name => [name, 'GET', '/v1/models', undefined]));
   });
 }
+
+test('--probe-only exits 1 when no local endpoint is healthy', async (t) => {
+  const env = readyEnv();
+  const server = http.createServer((req, res) => res.writeHead(503).end('{}'));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  for (const name of ['glm', 'qwen']) {
+    const prefix = 'AUTOPILOT_ENDPOINT_' + name.toUpperCase() + '_LOCAL_';
+    Object.assign(env, { [prefix+'URL']: 'http://127.0.0.1:'+server.address().port+'/v1',
+      [prefix+'MODEL']: name, [prefix+'TOKEN']: '', [prefix+'TRANSPORT']: 'plaintext-private' });
+  }
+  const { spawn } = require('child_process');
+  const child = spawn(process.execPath, [require('path').join(__dirname, 'local-impl-slot.js'), '--probe-only', '--role', 'hands'], { env: { ...process.env, ...env } });
+  let out = '';
+  child.stdout.on('data', d => { out += d; });
+  const code = await new Promise(resolve => child.on('close', resolve));
+  assert.equal(code, 1);
+  assert.equal(JSON.parse(out).choose, false);
+});

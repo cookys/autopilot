@@ -220,6 +220,27 @@ echo "$*|" >> "${path.join(b.root, 'sent.log')}"
   assert.deepEqual(b.sent().map((l) => l.split('|')[0]), ['task update T2 two']);
 });
 
+test('a parked child start keeps child end of the same child behind it while another child passes', () => {
+  const b = box();
+  fs.writeFileSync(b.fleet, `#!/usr/bin/env bash
+if [ "$1" = "child" ] && [ "$2" = "start" ] && [[ " $* " == *" --child c1 "* ]]; then exit 1; fi
+echo "$*|" >> "${path.join(b.root, 'sent.log')}"
+`, { mode: 0o755 });
+  enqueueIn(b, [
+    ['child', 'start', '--seat', 'ns/c/s1', '--session', 'sess1', '--child', 'c1', '--task', 'T1'],
+    ['child', 'start', '--seat', 'ns/c/s1', '--session', 'sess1', '--child', 'c2', '--task', 'T2'],
+    ['child', 'end', '--seat', 'ns/c/s1', '--session', 'sess1', '--child', 'c1', '--status', 'ok'],
+  ]);
+  const d = spawn(process.execPath, [DRAIN], { env: b.env, stdio: 'ignore' });
+  assert.ok(waitFor(() => b.sent().length >= 1, 10000));
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+  d.kill('SIGKILL');
+  assert.deepEqual(
+    b.sent().map((l) => l.split('|')[0]),
+    ['child start --seat ns/c/s1 --session sess1 --child c2 --task T2'],
+  );
+});
+
 test('lock: a fresh empty lock is held, a reused pid with another start time is stale, two drainers run once', async () => {
   const o = require(LIB);
   const dirp = fs.mkdtempSync(path.join(os.tmpdir(), 'wo-lk-'));

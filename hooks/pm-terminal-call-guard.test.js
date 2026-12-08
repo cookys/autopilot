@@ -23,6 +23,7 @@ fs.mkdirSync(DEFBIN, { recursive: true });
 const FAKE_FLEET = [
   "const fs = require('fs'); const path = require('path');",
   "const a = process.argv.slice(2); const d = process.env.FAKE_FLEET_DIR || '';",
+  "if (process.env.FAKE_FLEET_LOG) fs.appendFileSync(process.env.FAKE_FLEET_LOG, a.join(' ') + '\\n');",
   "const has = (f) => d && fs.existsSync(path.join(d, f));",
   "if (a[0] === 'tasks' && a.includes('--all') && process.env.FAKE_ALL_EXIT) { process.stderr.write('fleet: the hub list was cut at its limit\\n'); process.exit(Number(process.env.FAKE_ALL_EXIT)); }",
   "if (a[0] === 'tasks' && process.env.FAKE_HIDDEN_NOTE) process.stderr.write('fleet: 822 unlabeled observed runs hidden (--runs shows them)\\n');",
@@ -825,63 +826,124 @@ test('accept with a 後續 line: a slow subtree list leaves budget for the follo
 });
 
 
-// ---- hook-slim C4 (PM ruling 01M99DS50K point 7): format rules removed, a unique id prefix is accepted ----
+// ---- hook-slim C4: format rules removed; short-id prefix resolves ONLY from the local cache, refuses on unknown/unresolvable ----
 const P1 = '01M9PREF1XAAAAAAAAAAAAAAA1';
 const P2 = '01M9PREF1XBBBBBBBBBBBBBBB2';
 const P3 = '01M9ZZZZZZCCCCCCCCCCCCCCC3';
-const board = (extra = {}) => ({ env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ tasks: [{ id: P1, state: 'running' }, { id: P2, state: 'running' }, { task_id: P3, state: 'result_reported' }], ...extra }) } });
-
-test('C4 prefix: an 8-char unique prefix passes on Bash and MCP; the full id still passes', () => {
-  for (const id of ['01M9ZZZZ', P3, '01M9PREF1XA']) {
-    const r = bash(`fleet task accept ${id}`, board());
-    assert.ok(passed(r), `${id}: ${r.stderr}`);
+const fleetReadCache = require('../scripts/lib/fleet-read-cache.js');
+function seedTaskCache(live, rows, { status = 0, ageMs = 0, raw } = {}) {
+  const env = { AUTOPILOT_LIVE_DIR: live };
+  const argv = ['tasks', '--all', '--json'];
+  const stdout = raw !== undefined ? raw : JSON.stringify(rows);
+  fleetReadCache.storeEntry(argv, { env, bin: 'fleet' }, { status, stdout });
+  if (ageMs > 0) {
+    const dir = fleetReadCache.cacheDir(env);
+    for (const f of fs.readdirSync(dir)) {
+      if (!f.endsWith('.json')) continue;
+      const p = path.join(dir, f);
+      const e = JSON.parse(fs.readFileSync(p, 'utf8'));
+      e.at = Date.now() - ageMs;
+      fs.writeFileSync(p, JSON.stringify(e));
+    }
   }
-  assert.ok(passed(mcp('accept', { task_id: '01M9ZZZZ' }, board())));
-  assert.ok(passed(bash(`fleet task cancel 01M9ZZZZ --note 'x'`, board())));
+}
+const DEFAULT_BOARD_ROWS = [{ id: P1, state: 'running' }, { id: P2, state: 'running' }, { task_id: P3, state: 'result_reported' }];
+function board(extra = {}, cacheOpts = {}) {
+  const live = fs.mkdtempSync(path.join(TMP, 'live-board-'));
+  const log = path.join(live, 'fleet.calls');
+  if (cacheOpts !== null) seedTaskCache(live, cacheOpts.rows || DEFAULT_BOARD_ROWS, cacheOpts);
+  return {
+    env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', AUTOPILOT_LIVE_DIR: live, FAKE_FLEET_LOG: log, ...fakeDir(extra) },
+    calls: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : []),
+  };
+}
+
+test('C4 prefix: an 8-char unique prefix in local cache passes on Bash and MCP without starting a hub tasks read; full id passes', () => {
+  for (const id of ['01M9ZZZZ', P3, '01M9PREF1XA']) {
+    const b = board();
+    const r = bash(`fleet task accept ${id}`, { env: b.env });
+    assert.ok(passed(r), `${id}: ${r.stderr}`);
+    assert.ok(!b.calls().some((l) => l.startsWith('tasks ')), `${id} must not spawn fleet tasks: ${b.calls()}`);
+  }
+  const bm = board();
+  assert.ok(passed(mcp('accept', { task_id: '01M9ZZZZ' }, { env: bm.env })));
+  assert.ok(!bm.calls().some((l) => l.startsWith('tasks ')));
+  // reject with a short id needs no task show either: zero fleet processes at all
+  const br = board();
+  assert.ok(passed(bash('fleet task reject 01M9ZZZZ --note x', { env: br.env })));
+  assert.deepEqual(br.calls(), [], 'short-id reject spawns zero fleet calls');
+  const bc = board();
+  assert.ok(passed(bash(`fleet task cancel 01M9ZZZZ --note 'x'`, { env: bc.env })));
+  assert.deepEqual(bc.calls(), [], 'short-id cancel without target spawns zero fleet calls');
 });
 
-test('C4 prefix: a prefix shared by two tasks is refused and both are listed', () => {
-  const r = bash('fleet task accept 01M9PREF1X', board());
+test('C4 prefix: a prefix shared by two tasks is refused with both listed and starts no hub read', () => {
+  const b1 = board();
+  const r = bash('fleet task accept 01M9PREF1X', { env: b1.env });
   assert.ok(denied(r), r.stderr);
   assert.match(r.stderr, /單號前綴「01M9PREF1X」不唯一，有 2 張/);
   assert.ok(r.stderr.includes(P1) && r.stderr.includes(P2));
-  assert.ok(denied(mcp('reject', { task_id: '01M9PREF1X' }, board())));
+  assert.deepEqual(b1.calls(), [], 'ambiguous short id starts zero fleet calls');
+  const b2 = board();
+  assert.ok(denied(mcp('reject', { task_id: '01M9PREF1X' }, { env: b2.env })));
+  assert.deepEqual(b2.calls(), []);
 });
 
-test('C4 prefix: a prefix no task has is refused (list miss confirmed by one show); a non-id word is refused', () => {
-  const r = bash('fleet task accept 01M9N0PE', board({ '01M9N0PE': 'notfound' }));
+test('C4 prefix: a prefix absent from the local list is refused without starting any hub read; a non-id word is refused', () => {
+  const b1 = board({ '01M9N0PE': 'notfound' });
+  const r = bash('fleet task accept 01M9N0PE', { env: b1.env });
   assert.ok(denied(r), r.stderr);
   assert.match(r.stderr, /單號前綴「01M9N0PE」查不到任何單/);
-  const word = bash('fleet task accept done-task', board());
+  assert.deepEqual(b1.calls(), [], 'absent short id must not spawn fleet tasks or fleet task show');
+  const b2 = board();
+  const word = bash('fleet task accept done-task', { env: b2.env });
   assert.ok(denied(word), word.stderr);
   assert.match(word.stderr, /查不到/);
+  assert.deepEqual(b2.calls(), []);
 });
 
 test('C4 prefix: the unique prefix is resolved to the full id for the show-based checks', () => {
   const noRefItem = { [P3]: { task_id: P3, state: 'result_reported', done_when_items: [{ text: '第二項缺證據', checked: false }] } };
-  const r = bash('fleet task accept 01M9ZZZZ', board(noRefItem));
+  const b = board(noRefItem);
+  const r = bash('fleet task accept 01M9ZZZZ', { env: b.env });
   assert.ok(denied(r), 'the done_when check ran on the resolved task');
   assert.match(r.stderr, new RegExp(`fleet task done-when ${P3} attach`));
+  assert.ok(!b.calls().some((l) => l.startsWith('tasks ')), 'list read stayed local');
 });
 
-test('C4 prefix: an unreadable or truncated task list is unknown: the call is allowed and one prefix-unknown row is logged', () => {
-  const log = path.join(TMP, `hooklog-${Date.now()}.jsonl`);
-  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', AUTOPILOT_HOOK_LOG: log, FAKE_ALL_EXIT: '3', ...fakeDir({ tasks: 'trunc' }) };
-  const r = bash('fleet task accept 01M9PREF1X', { env });
-  assert.ok(passed(r), r.stderr);
-  const rows = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
-  assert.ok(rows.some((x) => x.hook === 'pm-terminal-call-guard' && x.rule === 'prefix-unknown' && x.decision === 'allow'), JSON.stringify(rows));
+test('C4 prefix: missing, stale, truncated, or corrupt id list refuses that one terminal write, logs prefix-unknown block, starts no hub read, and never blocks Stop', () => {
+  const cases = [
+    ['missing cache', null],
+    ['stale cache (>60s)', { ageMs: 65000 }],
+    ['truncated cache (rc 3)', { status: 3 }],
+    ['corrupt JSON', { raw: '{bad json' }],
+  ];
+  for (const [label, cacheOpts] of cases) {
+    const log = path.join(TMP, `hooklog-${Date.now()}-${Math.random().toString(36).slice(2)}.jsonl`);
+    const b = board({}, cacheOpts);
+    const r = bash('fleet task accept 01M9PREF1XA', { env: { ...b.env, AUTOPILOT_HOOK_LOG: log } });
+    assert.ok(denied(r), `${label}: must refuse single terminal write (${r.stderr})`);
+    assert.match(r.stderr, /狀態未知/, label);
+    assert.deepEqual(b.calls(), [], `${label}: must start zero hub reads for short id`);
+    const rows = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+    assert.ok(rows.some((x) => x.hook === 'pm-terminal-call-guard' && x.rule === 'prefix-unknown' && x.decision === 'block' && x.intercepted === true), `${label}: ${JSON.stringify(rows)}`);
+  }
+  // Never blocks Stop
+  const stopRes = run({ hook_event_name: 'Stop', session_id: 's-stop' }, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1' } });
+  assert.ok(passed(stopRes), stopRes.stderr);
 });
 
-test('C4 negative controls: a prefix check that allows everything, or that ignores ambiguity, is caught', () => {
-  const any = mutant('prefix-any', 'if (r.refuse) problems.push(r.refuse);', 'if (false) problems.push(r.refuse);');
-  const first = mutant('prefix-first', 'if (hits.length === 1) return { id: hits[0] };', 'if (hits.length >= 1) return { id: hits[0] };');
+test('C4 negative controls: a prefix check that allows unreadable/unresolved prefixes, or ignores ambiguity, is caught', () => {
+  const any = mutant('prefix-any', 'problems.push(r.refuse);', '/* dropped refuse */');
+  const first = mutant('prefix-first', 'if (hits.length === 1) {', 'if (hits.length >= 1) {');
   try {
-    assert.ok(denied(bash('fleet task accept 01M9N0PE', board({ '01M9N0PE': 'notfound' }))));
-    assert.ok(passed(bash('fleet task accept 01M9N0PE', { ...board({ '01M9N0PE': 'notfound' }), hook: any })), 'mutant lets a missing prefix through');
-    assert.ok(denied(bash('fleet task accept 01M9PREF1X', board())));
-    assert.ok(passed(bash('fleet task accept 01M9PREF1X', { ...board(), hook: any })), 'mutant lets an ambiguous prefix through');
-    assert.ok(passed(bash('fleet task accept 01M9PREF1X', { ...board(), hook: first })), 'mutant picks the first of two');
+    assert.ok(denied(bash('fleet task accept 01M9N0PE', { env: board().env })));
+    assert.ok(passed(bash('fleet task accept 01M9N0PE', { env: board().env, hook: any })), 'mutant lets a missing prefix through');
+    assert.ok(denied(bash('fleet task accept 01M9PREF1XA', { env: board({}, null).env })));
+    assert.ok(passed(bash('fleet task accept 01M9PREF1XA', { env: board({}, null).env, hook: any })), 'mutant lets an unreadable-list prefix through');
+    assert.ok(denied(bash('fleet task accept 01M9PREF1X', { env: board().env })));
+    assert.ok(passed(bash('fleet task accept 01M9PREF1X', { env: board().env, hook: any })), 'mutant lets an ambiguous prefix through');
+    assert.ok(passed(bash('fleet task accept 01M9PREF1X', { env: board().env, hook: first })), 'mutant picks the first of two');
   } finally { fs.rmSync(any, { force: true }); fs.rmSync(first, { force: true }); }
 });
 
@@ -892,7 +954,8 @@ test('C4 regression 01M9673ZNBAV9Y1YJDVM5ATQRZ: an accept whose closing text say
   const r = bash(`fleet task accept ${HANGAR}`, { env });
   assert.ok(passed(r), r.stderr);
   assert.ok(passed(mcp('accept', { task_id: HANGAR, note: '建議：下一步再看' }, { env })));
-  assert.ok(passed(bash('fleet task accept 01M9673ZNBAV9Y1', { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [HANGAR]: { task_id: HANGAR, state: 'result_reported', done_when_items: [], result: closing }, tasks: [{ id: HANGAR }] }) } })), 'the 15-char prefix of the same task');
+  const b = board({ [HANGAR]: { task_id: HANGAR, state: 'result_reported', done_when_items: [], result: closing } }, { rows: [{ id: HANGAR }] });
+  assert.ok(passed(bash('fleet task accept 01M9673ZNBAV9Y1', { env: b.env })), 'the 15-char prefix of the same task');
 });
 
 test('C4: a cancel needs no 殘餘 line; a successor that is the cancelled task itself is still refused; MCP the same', () => {

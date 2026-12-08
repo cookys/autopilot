@@ -18,7 +18,8 @@
  * queued at most once per 10 minutes per session) and one audit row `verdict: hint` is written.
  * Query failure (exit 3 incomplete, exit 4 unreadable, timeout, other non-zero, bad JSON, non-array) is unknown
  * state: the Stop is allowed and one audit row `verdict: unknown_allow` is written. The read is the shared
- * read cache (scripts/lib/fleet-read-cache.js), bounded at 1 s. Override
+ * read cache (scripts/lib/fleet-read-cache.js); a warm entry is used directly and a cold read shares the
+ * Stop reminder budget (hooks/lib/tri-state.js, AUTOPILOT_STOP_REMINDER_DEADLINE_MS, capped at 1 s). Override
  * AUTOPILOT_PM_P0_STOP_GATE=off|0|false|no is audited. Always exits 0.
  * Node >= 20.10, built-ins only.
  */
@@ -36,14 +37,24 @@ const memberOf = (a) => String(a || '').replace(/@.*$/, '').split('/').pop();
 function fleetTimeoutMs(env) {
   const n = Number(env.AUTOPILOT_PM_P0_FLEET_TIMEOUT_MS);
   if (Number.isFinite(n) && n > 0 && n < FLEET_TIMEOUT_CAP_MS) return n;
-  return FLEET_TIMEOUT_CAP_MS;
+  return Math.min(FLEET_TIMEOUT_CAP_MS, require('./lib/tri-state.js').stopReminderLeftMs(env));
 }
 
 function fleetJson(env) {
   // Shared short-TTL single-flight read (scripts/lib/fleet-read-cache.js): a failed or incomplete (rc 3/4)
   // read is never cached and never served stale, so it stays 狀態未知 here.
   const frc = require('../scripts/lib/fleet-read-cache.js');
-  const r = frc.cachedFleetRead(['tasks', '--all', '--json'], { bin: env.FLEET_BIN || 'fleet', timeoutMs: fleetTimeoutMs(env), env, probeCapMs: Math.min(fleetTimeoutMs(env), frc.VERDICT_SOFT_MS) });
+  const bin = env.FLEET_BIN || 'fleet';
+  let r;
+  if (env.AUTOPILOT_FLEET_READ_CACHE !== '0') {
+    const hit = frc.peekEntry(['tasks', '--all', '--json'], { env, bin, ttlMs: frc.TTL_DEFAULT_MS });
+    if (hit && hit.status === 0) r = { ok: true, stdout: hit.stdout, stderr: '', status: hit.status, ageMs: hit.ageMs, why: '' };
+  }
+  if (!r) {
+    const ms = fleetTimeoutMs(env);
+    if (!(ms > 0)) return Promise.resolve({ ok: false, why: 'timeout' });
+    r = frc.cachedFleetRead(['tasks', '--all', '--json'], { bin, timeoutMs: ms, env, probeCapMs: Math.min(ms, frc.VERDICT_SOFT_MS), cut: true });
+  }
   if (!r.ok) {
     if (r.status === 3 || r.status === 4) {
       const tail = String(r.stderr || '').trim().split('\n').pop() || '';

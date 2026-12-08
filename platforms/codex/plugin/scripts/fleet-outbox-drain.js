@@ -37,8 +37,18 @@ function compact(env) {
   } catch { /* lock busy: compact next round */ }
 }
 
-// Rows of one task keep their order; other rows may pass a parked one. Non-task rows have no neighbours.
-const taskKey = (r) => (r.argv && r.argv[0] === 'task' && r.argv[2] ? `task:${r.argv[2]}` : `row:${r.id}`);
+// Rows of one task or one child keep their order (child start before child end); other rows may pass a parked one.
+function taskKey(r) {
+  const a = r && r.argv;
+  if (!Array.isArray(a) || !a.length) return `row:${r && r.id}`;
+  if (a[0] === 'task' && a[2]) return `task:${a[2]}`;
+  if (a[0] === 'child') {
+    const flag = (k) => { const i = a.indexOf(k); return i >= 0 && i + 1 < a.length ? String(a[i + 1]) : ''; };
+    const child = flag('--child');
+    if (child) return `child:${flag('--seat')}:${flag('--session')}:${child}`;
+  }
+  return `row:${r.id}`;
+}
 
 function main(env = process.env) {
   const p = outbox.paths(env);

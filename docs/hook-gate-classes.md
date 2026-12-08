@@ -21,7 +21,7 @@ Rule for every Stop member, whatever its class: an unknown state never holds a S
 | `claude-home-read-guard` authorization (`fleet decision verify` for a card grant) | PreToolUse | action-guard | deny: an unreadable verification is not a grant. Explicit exception to "no hook contacts the hub" (PM ruling point 2) | unchanged; C5 only narrowed the path match |
 | `lease-reclaim-guard` | PreToolUse | action-guard | a reclaim record denies the subagent's tool call; the P0 exemption needs a readable `task show`, so an unreadable one keeps the deny. Never a Stop | unchanged (PM ruling point 6: stays deny) |
 | `pm-terminal-call-guard` show checks (cancel target exists and is not terminal; accept done_when refs) | PreToolUse | action-guard | deny that one call (`狀態未知`) | unchanged in C4 |
-| `pm-terminal-call-guard` id prefix lookup | PreToolUse | action-guard, with the ruled exception | allow and log (`prefix-unknown`): PM ruling point 7 refuses only "not found" or "ambiguous"; the fleet CLI resolves the prefix itself | C4 |
+| `pm-terminal-call-guard` id prefix lookup | PreToolUse | action-guard | deny that one call (`狀態未知`, audited as `prefix-unknown`) when the local cached id list is absent/stale/truncated/unreadable or the prefix cannot be uniquely resolved; starts no hub reads for short ids; never blocks Stop | C4 |
 | `class-close-guard` (class-escalation close check; formerly inside `close-dangling-guard`) | PreToolUse | action-guard | allow: an unreadable `task show` skips the check (its original rule, kept as is) | C4 (re-homed, rule unchanged) |
 | `waiting-typed-guard` | PreToolUse | action-guard | judges the command text only; no fleet read | not touched |
 | `lane-rule-landing-guard` | PreToolUse | action-guard | not changed in C1 to C5 | C6 |

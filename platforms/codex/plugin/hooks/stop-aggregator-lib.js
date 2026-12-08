@@ -460,13 +460,18 @@ async function run(stdinText, opts = {}) {
     // Members are separate parallel processes; resolve the seat once here so they all hit the identity cache (success or failure) instead of each asking the courier.
     // Skipped when the env already names the seat (members read it from there) or the hub breaker is not closed; the cap is the
     // per-read hub cap (200 ms), not a fixed 1.5 s, so a hung hub costs a Stop at most one short read before the breaker opens (R8).
+    // One shared cold-read deadline for all Stop reminder members (pm-p0-stop-gate, pm-backlog-stop-gate) so a slow hub
+    // costs the Stop at most one short cold-read slice instead of 1 s per reminder.
+    const tri = require('./lib/tri-state.js');
+    const reminderEnv = env[tri.STOP_REMINDER_DEADLINE_ENV]
+      ? env
+      : { ...env, [tri.STOP_REMINDER_DEADLINE_ENV]: String(tri.stopReminderDeadline(env)) };
     try { preResolveSeat(env, payload); } catch { /* members resolve for themselves */ }
-    const results = await Promise.all(table.map((m) => runMember(m, stdinText, dir, env)));
+    const results = await Promise.all(table.map((m) => runMember(m, stdinText, dir, reminderEnv)));
     // Tri-state total gate. Unknown never holds a Stop: a Stop-class member timeout, a block marked stop_unknown, a
     // block whose evidence is older than 60 s, and an evidence-less block from a requireEvidence member all become
     // kind 'unknown' (allowed, audited as unknown_allow below). Record-class (safety) timeouts stay an error and are
     // audited as `unknown` below. A block with fresh evidence gets the fixed evidence line.
-    const tri = require('./lib/tri-state.js');
     const nowMs = Date.now();
     for (const r of results) {
       const meta = MEMBER_TABLE.find((m) => m.stem === r.stem) || {};

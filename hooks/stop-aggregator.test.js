@@ -70,6 +70,7 @@ function mutant(name, from, to) {
   fs.mkdirSync(dir, { recursive: true });
   const lib = LIB_SRC.replace(from, to)
     .replace(/require\('\.\/live-session-lib\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, 'live-session-lib.js'))})`)
+    .replace(/require\('\.\/lib\/tri-state\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, 'lib', 'tri-state.js'))})`)
     .replace(/require\('\.\/_shared\/hook-log\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'hook-log.js'))})`)
     .replace(/require\('\.\.\/scripts\/lib\/live-state-dir\.js'\)/g, `require(${JSON.stringify(path.join(REPO, 'scripts', 'lib', 'live-state-dir.js'))})`)
     .replace("const dir = opts.dir || __dirname;", `const dir = opts.dir || ${JSON.stringify(HOOKS)};`);
@@ -397,6 +398,7 @@ function mutantLib(name, from, to) {
   fs.mkdirSync(dir, { recursive: true });
   const lib = LIB_SRC.replace(from, to)
     .replace(/require\('\.\/live-session-lib\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, 'live-session-lib.js'))})`)
+    .replace(/require\('\.\/lib\/tri-state\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, 'lib', 'tri-state.js'))})`)
     .replace(/require\('\.\/_shared\/hook-log\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'hook-log.js'))})`)
     .replace(/require\('\.\.\/scripts\/lib\/live-state-dir\.js'\)/g, `require(${JSON.stringify(path.join(REPO, 'scripts', 'lib', 'live-state-dir.js'))})`);
   const file = path.join(dir, 'stop-aggregator-lib.js');
@@ -711,4 +713,45 @@ test('fail-open patrol rollup: many members keep the full total, top counts, and
 test('negative control: dropping the remainder clause from a long rollup is red', () => {
   const lib = mutantLib('cut-members', '其餘 ${rest.length} 個成員共 ${rest.reduce((s, [, n]) => s + n, 0)} 次', '');
   assert.equal(scenarioRollupCounts(lib), false);
+});
+
+test('slow hub: Stop reminders share one short cold-read budget and never block', async () => {
+  const { run } = require('./stop-aggregator-lib.js');
+  const slowBin = path.join(SB, 'slow-fleet.sh');
+  const callsLog = path.join(SB, 'slow-fleet-calls.log');
+  fs.rmSync(callsLog, { force: true });
+  fs.writeFileSync(slowBin, '#!/bin/sh\necho "$*" >> "$SLOW_FLEET_LOG"\nsleep 3\n', { mode: 0o755 });
+  const audit = path.join(SB, 'slow-audit.jsonl');
+  const live = path.join(SB, 'slow-live');
+  fs.rmSync(audit, { force: true });
+  fs.rmSync(live, { recursive: true, force: true });
+  fs.mkdirSync(live, { recursive: true });
+  const s = sid('slow-budget');
+  const tp = transcript(s, CLEAN);
+  const env = envFor({
+    AUTOPILOT_STOP_AUDIT: audit,
+    AUTOPILOT_LIVE_DIR: live,
+    AUTOPILOT_FLEET_ADDRESS: 'cookys/hostx/pm--claude',
+    FLEET_BIN: slowBin,
+    SLOW_FLEET_LOG: callsLog,
+  });
+  const t0 = Date.now();
+  const r = await run(JSON.stringify(payloadOf(s, tp, false)), { env, dir: HOOKS, members: ['pm-p0-stop-gate', 'pm-backlog-stop-gate'] });
+  const elapsed = Date.now() - t0;
+  assert.equal(r.stdout, '', 'slow-hub Stop reminders never block');
+  assert.ok(elapsed < 700, `shared 200 ms cold-read budget must finish well under 700 ms (got ${elapsed} ms)`);
+  const rows = readRows(audit).filter((x) => x.session === s);
+  assert.ok(rows.some((x) => x.gate === 'pm-p0-stop-gate' && x.verdict === 'unknown_allow'));
+  assert.ok(rows.some((x) => x.gate === 'pm-backlog-stop-gate' && x.verdict === 'unknown_allow'));
+
+  // An already-spent shared deadline starts zero fleet processes and allows immediately.
+  fs.rmSync(callsLog, { force: true });
+  const s2 = sid('slow-spent');
+  const r2 = await run(JSON.stringify(payloadOf(s2, tp, false)), {
+    env: { ...env, AUTOPILOT_STOP_REMINDER_DEADLINE_MS: String(Date.now() - 10) },
+    dir: HOOKS,
+    members: ['pm-p0-stop-gate', 'pm-backlog-stop-gate'],
+  });
+  assert.equal(r2.stdout, '');
+  assert.equal(fs.existsSync(callsLog), false, 'spent shared deadline must not start any fleet read');
 });

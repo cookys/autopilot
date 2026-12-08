@@ -185,6 +185,35 @@ function runConsole(bin, scope) {
   return runFleetCached(bin, ['console', '--json'], 4000, CONSOLE_MAX_BUFFER);
 }
 
+// Local-cache-only console read for SubagentStop (hook-slim): never spawns a fleet process.
+// Checks fresh cached `console --json --seat-view` (scoped to this seat) first, then plain `console --json`.
+function readCachedConsole(bin, scope) {
+  const frc = require('../scripts/lib/fleet-read-cache.js');
+  const tri = require('./lib/tri-state.js');
+  const env = process.env;
+  const bins = [...new Set([bin, env.FLEET_BIN || '', 'fleet'].filter(Boolean))];
+  const probes = scope
+    ? [
+      { argv: ['console', '--json', '--seat-view'], scope },
+      { argv: ['console', '--json'], scope: undefined },
+    ]
+    : [{ argv: ['console', '--json'], scope: undefined }];
+  for (const probe of probes) {
+    for (const b of bins) {
+      const hit = frc.peekEntry(probe.argv, { env, bin: b, scope: probe.scope, ttlMs: tri.FRESH_MS });
+      if (hit && hit.status === 0) return { ok: true, stdout: hit.stdout, ageMs: hit.ageMs };
+    }
+    if (env.FLEET_ADDRESS) {
+      const envNoAddr = { ...env, FLEET_ADDRESS: '' };
+      for (const b of bins) {
+        const hit = frc.peekEntry(probe.argv, { env: envNoAddr, bin: b, scope: probe.scope, ttlMs: tri.FRESH_MS });
+        if (hit && hit.status === 0) return { ok: true, stdout: hit.stdout, ageMs: hit.ageMs };
+      }
+    }
+  }
+  return { ok: false, why: 'cache_miss' };
+}
+
 function readPayload() {
   let raw = '';
   try {
@@ -490,7 +519,7 @@ function sendText(event, sessionId, text, key) {
     process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: text } }));
     return true;
   }
-  const r = require('./lib/tri-state.js').hint(undefined, { session: sessionId, gate: 'subagent-refill', text: `[補位提醒，不擋停] ${text}`, key });
+  const r = require('./lib/tri-state.js').hint(process.env, { session: sessionId, gate: 'subagent-refill', text: `[補位提醒，不擋停] ${text}`, key });
   return r === 'queued' || r === 'deduped';
 }
 function flushContext() {
@@ -590,9 +619,11 @@ function onSubagentStop(payload) {
   const agentId = payload.agent_id;
   if (typeof sessionId !== 'string' || !sessionId || typeof agentId !== 'string' || !agentId) return;
 
-  const { ownerAddress } = require('../scripts/lib/fleet-task.js');
-  const address = ownerAddress();
-  if (!address) return;
+  const address = cachedOwnerAddress(sessionId);
+  if (!address) {
+    audit(sessionId, 'subagent-stop skipped address not cached');
+    return;
+  }
 
   const now = Date.now();
   if (ownBackgroundAlive(payload, agentId)) {
@@ -606,9 +637,12 @@ function onSubagentStop(payload) {
     fs.mkdirSync(refillDir(sessionId), { recursive: true, mode: 0o700 });
     fs.appendFileSync(path.join(refillDir(sessionId), 'child-end.jsonl'), `${JSON.stringify({ ts: new Date(now).toISOString(), agent_id: agentId, bg, transcript: typeof payload.agent_transcript_path === 'string' && payload.agent_transcript_path !== '' })}\n`);
   } catch { /* diagnostics only */ }
-  // Same outbox as child start, so an end never overtakes its queued start; a row that cannot be queued is sent here.
+  // Same outbox as child start, so an end never overtakes its queued start; sync send only for AUTOPILOT_WRITE_OUTBOX=0.
   const endArgs = require('./lib/child-close.js').endArgs({ address, sessionId, agentId, status: 'ok', now });
-  if (!queueChildWrite(endArgs)) noteFloor(sessionId, runFleet(fleetBin(), endArgs, 1500, 1024 * 1024));
+  if (!queueChildWrite(endArgs)) {
+    if (process.env.AUTOPILOT_WRITE_OUTBOX === '0') noteFloor(sessionId, runFleet(fleetBin(), endArgs, 1500, 1024 * 1024));
+    else audit(sessionId, 'child-end not queued');
+  }
 
   // Dropped up front, under the generation claim: a failed or older query must not
   // leave an earlier instruction, and must not republish over a newer conclusion.
@@ -619,10 +653,9 @@ function onSubagentStop(payload) {
     return;
   }
 
-  const consoleRun = runConsole(fleetBin(), address || sessionId);
-  if (consoleRun.error || consoleRun.status !== 0) {
-    const why = consoleRun.error && consoleRun.error.code === 'ETIMEDOUT' ? 'timeout' : `rc ${consoleRun.status}`;
-    audit(sessionId, `console ${why}`);
+  const consoleRun = readCachedConsole(fleetBin(), address || sessionId);
+  if (!consoleRun.ok) {
+    audit(sessionId, `console ${consoleRun.why || 'cache_miss'}`);
     return;
   }
 
@@ -964,11 +997,11 @@ function markerTaskId(sessionId) {
 
 // Seat address without a fleet process: FLEET_ADDRESS, else the identity cache that a SessionStart / PreToolUse whoami
 // already filled. Null when neither has it (the caller skips; nothing is spawned to find out).
-function cachedOwnerAddress() {
+function cachedOwnerAddress(sessionId) {
   const env = (process.env.FLEET_ADDRESS || '').trim().replace(/@.*$/, '');
   if (/^[^/\s]+\/[^/\s]+\/[^/\s]+$/.test(env)) return env;
   try {
-    const sid = String(process.env.CLAUDE_CODE_SESSION_ID || '').trim();
+    const sid = String(sessionId || process.env.CLAUDE_CODE_SESSION_ID || '').trim();
     if (!sid) return null;
     return require('../scripts/lib/fleet-identity-cache.js').get(process.env, sid, fleetBin()) || null;
   } catch { return null; }
@@ -984,7 +1017,7 @@ function queueChildWrite(args) {
 }
 
 function reportChildStart(sessionId, agentId, taskId, now) {
-  const address = cachedOwnerAddress();
+  const address = cachedOwnerAddress(sessionId);
   if (!address) { audit(sessionId, 'child-start skipped address not cached'); return; }
   const args = require('./lib/child-close.js').startArgs({ address, sessionId, agentId, taskId, now });
   if (queueChildWrite(args)) return;
@@ -1920,8 +1953,12 @@ function onSubagentStart(payload) {
 }
 
 // Exclusive create is the one step two concurrent hooks cannot both pass.
+function reserveFile(dir, taskId) {
+  return path.join(dir, `sent-${taskId.replace(/[^A-Za-z0-9_-]/g, '_')}`);
+}
+
 function reserve(dir, taskId, now) {
-  const file = path.join(dir, `sent-${taskId.replace(/[^A-Za-z0-9_-]/g, '_')}`);
+  const file = reserveFile(dir, taskId);
   try {
     if (now - fs.statSync(file).mtimeMs >= TEN_MIN_MS) fs.unlinkSync(file);
   } catch { /* not reserved yet */ }
@@ -1932,6 +1969,10 @@ function reserve(dir, taskId, now) {
     if (err.code === 'EEXIST') return false;
     throw err;
   }
+}
+
+function unreserve(dir, taskId) {
+  try { fs.unlinkSync(reserveFile(dir, taskId)); } catch { /* gone */ }
 }
 
 function stopBudgetOpen(sessionId) {
@@ -1993,13 +2034,23 @@ function deliver(payload, event) {
   } else if (recent.has(pending.task_id) || !reserve(dir, pending.task_id, now)) {
     return false;
   }
-  for (const id of taken) keep[id] = now;
-  writeSuggested(dir, keep);
   const text = textFor(pending);
   // Never a Stop block: PreToolUse / PostToolUse get additionalContext, SubagentStop and Stop get a queued hint.
-  const sent = sendText(event, sessionId, text, `pending:${taken.join(',')}:${pending.at_ms}`);
+  // Record as suggested / delivered only after the sink accepted the hint.
+  let sent = false;
+  try {
+    sent = sendText(event, sessionId, text, `pending:${taken.join(',')}:${pending.at_ms}`);
+  } catch {
+    sent = false;
+  }
   // One line per delivery beside audit.jsonl: which pending record went out, on which event, and whether the sink took it.
   try { fs.appendFileSync(path.join(dir, 'delivered.jsonl'), `${JSON.stringify({ ts: new Date(now).toISOString(), event, sent, taken, pending: published })}\n`); } catch { /* diagnostics only */ }
+  if (!sent) {
+    for (const id of taken) unreserve(dir, id);
+    return false;
+  }
+  for (const id of taken) keep[id] = now;
+  writeSuggested(dir, keep);
   if (pending.kind === 'fill') writeDelivered(dir, { task_id: taken[0], task_ids: taken, at_ms: now });
   else if (pending.kind !== 'ready') writeDelivered(dir, { task_id: pending.task_id, at_ms: now });
   return true;

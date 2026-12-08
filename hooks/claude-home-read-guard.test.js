@@ -260,3 +260,106 @@ test('C5: writes and globs that can reach the real directory stay denied (bounda
   // both directories named in one text: the real one still decides
   denied(call('Bash', { command: `python3 -c "open('${profileDir}/a','w'); open('${home}/.claude/settings.json','w')"` }));
 });
+
+function ensureSymlink(target, link) {
+  try { fs.symlinkSync(target, link); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+}
+
+test('C5 canonical: redundant slashes, dot segments, .. traversals, symlink/.. and dangling symlinks are denied while sibling profile stays allowed', () => {
+  // Normalized spellings of the protected config dir
+  for (const p of [
+    `${home}//.claude/settings.json`,
+    `${home}/./.claude/settings.json`,
+    `${home}/.claude-profiles/../.claude/settings.json`,
+    `${home}/.claude-profiles/seat/../../.claude/settings.json`,
+    `${operator}//./.claude/settings.json`,
+  ]) {
+    denied(call('Read', { file_path: p }));
+    denied(call('Write', { file_path: p }));
+    denied(call('Bash', { command: `cat ${p}` }));
+  }
+  // symlink/..: resolving the symlink BEFORE `..` lands inside protected `.claude`
+  const deepDir = path.join(home, '.claude', 'projects');
+  const deepLink = path.join(profileDir, 'deep-link');
+  ensureSymlink(deepDir, deepLink);
+  denied(call('Read', { file_path: `${deepLink}/../settings.json` }));
+  denied(call('Write', { file_path: `${deepLink}/../settings.json` }));
+  denied(call('Bash', { command: `cat ${deepLink}/../settings.json` }));
+  // Dangling symlink whose target lies inside protected `.claude` (nonexistent leaf)
+  const dangling = path.join(profileDir, 'dangling-cfg');
+  ensureSymlink(path.join(home, '.claude', 'nonexistent-dir', 'new.json'), dangling);
+  denied(call('Read', { file_path: dangling }));
+  denied(call('Write', { file_path: dangling }));
+  denied(call('Bash', { command: `echo x > ${dangling}` }));
+  // Sibling profile directory with normalization stays allowed
+  allowed(call('Read', { file_path: `${home}//./.claude-profiles/seat/notes.txt` }));
+  allowed(call('Write', { file_path: `${home}/.claude-profiles/seat/../seat/notes.txt` }));
+});
+
+test('C5 canonical: glob patterns decide on canonical paths including .., symlinks, character classes and braces', () => {
+  const planted = path.join(profileDir, 'planted');
+  ensureSymlink(path.join(home, '.claude'), planted);
+  const deepLink = path.join(profileDir, 'deep-link');
+  ensureSymlink(path.join(home, '.claude', 'projects'), deepLink);
+  // Glob rooted inside the allowed profile dir cannot escape via `..` or a symlink
+  denied(call('Glob', { path: profileDir, pattern: '../../.claude/*.json' }));
+  denied(call('Glob', { path: profileDir, pattern: 'planted/*.json' }));
+  denied(call('Glob', { path: profileDir, pattern: 'deep-link/../*.json' }));
+  // Glob rooted in project cwd cannot escape via absolute/tilde/relative pattern
+  denied(call('Glob', { path: cwd, pattern: `${home}/.claude/*.json` }));
+  denied(call('Glob', { path: cwd, pattern: '~/.claude/*.json' }));
+  // `..` after a literal prefix in the pattern still canonicalizes to `.claude`
+  denied(call('Glob', { path: home, pattern: '.claude-profiles/../.claude/*.json' }));
+  denied(call('Glob', { path: home, pattern: '.claude-profiles/seat/../../.claude/*.json' }));
+  denied(call('Glob', { path: home, pattern: '.claude-profiles/../*/*.json' }));
+  // Glob metacharacters beyond `*` (?, [...], {...}) that can match `.claude`
+  denied(call('Glob', { path: home, pattern: '.claud?/settings.json' }));
+  denied(call('Glob', { path: home, pattern: '.[c]laude/settings.json' }));
+  denied(call('Glob', { path: home, pattern: '.{claude,other}/settings.json' }));
+  denied(call('Glob', { path: home, pattern: '.claude{,-profiles}/settings.json' }));
+  // Bash glob operands targeting `.claude` are denied; profile globs stay allowed
+  denied(call('Bash', { command: 'cat ~/.claude*/settings.json' }));
+  denied(call('Bash', { command: 'cat ~/.claud?/settings.json' }));
+  allowed(call('Bash', { command: 'cat ~/.claude-profiles/seat/*.txt' }));
+  // Profile globs stay allowed
+  allowed(call('Glob', { path: home, pattern: '.claude-profiles/*/settings.json' }));
+  allowed(call('Glob', { path: home, pattern: '.claude-profiles*/*.txt' }));
+  allowed(call('Glob', { path: home, pattern: '*.json' }));
+});
+
+test('C5 canonical: inline interpreter writes decide on canonical paths (normalizations, relative, symlinks, globs)', () => {
+  const rel = path.relative(cwd, path.join(home, '.claude'));
+  const inner = path.join(profileDir, 'real');
+  ensureSymlink(path.join(home, '.claude'), inner);
+  const deepLink = path.join(profileDir, 'deep-link');
+  ensureSymlink(path.join(home, '.claude', 'projects'), deepLink);
+  const dangling = path.join(profileDir, 'dangling-cfg');
+  ensureSymlink(path.join(home, '.claude', 'nonexistent-dir', 'new.json'), dangling);
+  for (const command of [
+    `python3 -c "open('${home}//.claude/settings.json','w').write('x')"`,
+    `python3 -c "open('${home}/./.claude/settings.json','w').write('x')"`,
+    `python3 -c "open('${home}/.claude-profiles/../.claude/settings.json','w').write('x')"`,
+    `python3 -c "open('${rel}/settings.json','w').write('x')"`,
+    `python3 -c "open('${inner}/settings.json','w').write('x')"`,
+    `python3 -c "open('${deepLink}/../settings.json','w').write('x')"`,
+    `python3 -c "open('${dangling}','w').write('x')"`,
+    `node -e "require('fs').writeFileSync('${home}/.claude-profiles/../.claude/settings.json','{}')"`,
+    `node -e "require('fs').writeFileSync(process.env.HOME + '/.claude/settings.json','{}')"`,
+    `python3 -c "import pathlib; (pathlib.Path.home() / '.claude' / 'settings.json').write_text('{}')"`,
+    `python3 -c "open('${home}/.claud?/settings.json','w')"`,
+    `cd ${home} && python3 -c "import shutil; shutil.rmtree('.claude')"`,
+  ]) {
+    denied(call('Bash', { command }));
+  }
+  // Inline writes to the sibling profile dir and unrelated scripts with JSDoc comments stay allowed
+  for (const command of [
+    `python3 -c "open('${home}//.claude-profiles/seat/notes.txt','w').write('y')"`,
+    `python3 -c "open('${home}/.claude-profiles/seat/../seat/notes.txt','w').write('y')"`,
+    `node -e "require('fs').writeFileSync(process.env.HOME + '/.claude-profiles/seat/notes.txt','ok')"`,
+    `python3 -c "import pathlib; (pathlib.Path.home() / '.claude-profiles' / 'seat' / 'notes.txt').write_text('ok')"`,
+    `node -e "/** write note */\nrequire('fs').writeFileSync('${profileDir}/notes.txt','ok')"`,
+    `cd ${home} && python3 -c "import shutil; shutil.rmtree('.claude-profiles/tmp')"`,
+  ]) {
+    allowed(call('Bash', { command }));
+  }
+});

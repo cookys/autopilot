@@ -9,6 +9,7 @@ const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 
 const HOOK = path.join(__dirname, 'subagent-refill.js');
+const frc = require('../scripts/lib/fleet-read-cache.js');
 const ADDRESS = 'ns/c/seat1';
 const TASK = '01REFILLTASK00000000000001';
 
@@ -90,8 +91,29 @@ function consoleDoc(open, subagents, runningTasks = 0, ready = []) {
   };
 }
 
-function writeConsole(sb, doc) {
-  fs.writeFileSync(sb.consoleFile, JSON.stringify(doc));
+function writeConsole(sb, doc, opts = {}) {
+  const body = opts.raw !== undefined ? opts.raw : JSON.stringify(doc);
+  fs.writeFileSync(sb.consoleFile, body);
+  const addr = opts.address !== undefined ? opts.address : ADDRESS;
+  const env = { AUTOPILOT_LIVE_DIR: sb.live, HOME: sb.home, FLEET_ADDRESS: opts.envAddress !== undefined ? opts.envAddress : addr };
+  const bin = opts.bin || sb.stub;
+  const argv = opts.full ? ['console', '--json'] : ['console', '--json', '--seat-view'];
+  const scope = opts.full ? undefined : (opts.scope !== undefined ? opts.scope : addr);
+  frc.storeEntry(argv, { env, bin, scope }, { status: opts.status !== undefined ? opts.status : 0, stdout: body });
+  if (Number.isFinite(opts.ageMs) && opts.ageMs > 0) {
+    const dir = frc.cacheDir(env);
+    for (const name of fs.readdirSync(dir)) {
+      if (!name.endsWith('.json')) continue;
+      const f = path.join(dir, name);
+      try {
+        const e = JSON.parse(fs.readFileSync(f, 'utf8'));
+        if (e && e.stdout === body && JSON.stringify(e.argv) === JSON.stringify(argv)) {
+          e.at = Date.now() - opts.ageMs;
+          fs.writeFileSync(f, JSON.stringify(e), { mode: 0o600 });
+        }
+      } catch { /* ignore */ }
+    }
+  }
 }
 
 // Hook-slim C3: SubagentStop delivers the pending record at once (a hint in the advisory queue), so pending.json is
@@ -144,18 +166,19 @@ test('all waiting: no candidates, no output', () => {
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
-test('console failure: one audit line, no stdout, stale pending dropped', () => {
+test('console cache miss: one audit line, no stdout, stale pending dropped, no fleet console spawned', () => {
   const sb = sandbox();
   const dir = path.dirname(pendingFile(sb, 'sess-5'));
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const seeded = { task_id: TASK, title: '舊的', deficit: 1, at_ms: Date.now() };
   fs.writeFileSync(pendingFile(sb, 'sess-5'), `${JSON.stringify(seeded)}\n`);
-  const r = run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-5', agent_id: 'child-5' }, { CONSOLE_FAIL: '2' });
+  const r = run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-5', agent_id: 'child-5' }, { AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' });
   assert.equal(r.status, 0);
   assert.equal(r.stdout, '');
   assert.equal(fs.existsSync(pendingFile(sb, 'sess-5')) || hints(sb, 'sess-5').length > 0, false);
+  assert.equal(fs.existsSync(sb.argvLog), false, 'cache miss must not spawn fleet console');
   const audit = fs.readFileSync(path.join(dir, 'audit.jsonl'), 'utf8');
-  assert.match(audit, /console rc 2/);
+  assert.match(audit, /console cache_miss/);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
@@ -260,27 +283,18 @@ test('a fresh held lock makes SubagentStop exit 0 with no stdout and no pending.
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
-test('an older SubagentStop finishing late does not override a newer no-deficit result', async () => {
+test('an older SubagentStop generation cannot override a newer no-deficit result', () => {
   const sb = sandbox();
-  const hold = path.join(sb.root, 'hold');
-  writeConsole(sb, consoleDoc([{ task_id: TASK, title: '舊快照', state: 'open' }], []));
-  const older = spawn(process.execPath, [HOOK], {
-    env: envOf(sb, { CONSOLE_HOLD: hold }),
-    stdio: ['pipe', 'ignore', 'ignore'],
-    timeout: 10000,
-  });
-  const done = new Promise((resolve) => older.on('exit', resolve));
-  older.stdin.end(JSON.stringify({ hook_event_name: 'SubagentStop', session_id: 'sess-race', agent_id: 'c1' }));
-  for (let i = 0; i < 200 && !fs.existsSync(`${hold}.reached`); i += 1) {
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
-  assert.equal(fs.existsSync(`${hold}.reached`), true);
   writeConsole(sb, consoleDoc([], []));
-  run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-race', agent_id: 'c2' });
-  fs.writeFileSync(`${hold}.release`, '');
-  assert.equal(await done, 0);
+  const r = run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-race', agent_id: 'c2' });
+  assert.equal(r.status, 0);
+  // A stale pending written by an older generation is fenced off by stop-generation and dropped without delivery.
+  const dir = path.dirname(pendingFile(sb, 'sess-race'));
+  fs.writeFileSync(pendingFile(sb, 'sess-race'), JSON.stringify({ task_id: TASK, title: '舊快照', deficit: 1, at_ms: Date.now(), gen: 'stale-gen' }));
+  const pre = run(sb, { hook_event_name: 'PreToolUse', session_id: 'sess-race', tool_name: 'Agent', tool_use_id: 'tu-race', tool_input: { prompt: 'x' } });
+  assert.equal(pre.stdout, '');
   assert.equal(fs.existsSync(pendingFile(sb, 'sess-race')) || hints(sb, 'sess-race').length > 0, false);
-  assert.equal(run(sb, { hook_event_name: 'Stop', session_id: 'sess-race' }).stdout, '');
+  assert.equal(fs.existsSync(path.join(dir, 'suggested.json')), false);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
@@ -1022,81 +1036,96 @@ function capRun(count, runningN, sid, hubExtra) {
 // 01M955381X: floor-sourced list (hub read timed out) must drop tasks local records show terminal, and never block Stop.
 // (tests of the removed Stop / UserPromptSubmit / PostToolUse events were deleted here: hook-slim C3)
 
-// fleet 7af5e28e: console --json --seat-view, with one fast-rejection fallback for an older fleet.
-function seatViewStub(sb, mode) {
-  const body = {
-    new: 'printf "%s" "$(cat CONSOLE)"; exit 0',
-    old: 'case " $* " in *" --seat-view "*) echo "error: unexpected argument \'--seat-view\' found" >&2; echo "Usage: fleet console [OPTIONS]" >&2; exit 2;; esac; printf "%s" "$(cat CONSOLE)"; exit 0',
-    hang: 'sleep 30; exit 0',
-  }[mode].replace('CONSOLE', JSON.stringify(sb.consoleFile));
-  fs.writeFileSync(sb.stub, `#!/bin/bash
-printf '%s\\n' "$*" >> ${JSON.stringify(sb.argvLog)}
-if [ "$1" = "patrol" ]; then exit 3; fi
-if [ "$1" = "console" ]; then ${body}; fi
-exit 99
-`, { mode: 0o755 });
-}
-
-function consoleCalls(sb) {
-  return fs.readFileSync(sb.argvLog, 'utf8').split('\n').filter((l) => l.startsWith('console'));
-}
-
-function seatViewRun(mode, extra) {
+// Hook-slim: SubagentStop reads local console cache only (zero fleet processes), records suggested only after acceptance,
+// and keeps child start/end outbox-ordered.
+test('SubagentStop reads cached --seat-view without starting any fleet process', () => {
   const sb = sandbox();
   writeConsole(sb, consoleDoc([{ task_id: TASK, title: '補下一條', state: 'open' }], [{ agent_id: 'child-1', state: 'running' }], 1));
-  seatViewStub(sb, mode);
-  const t0 = Date.now();
-  const r = run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-sv', agent_id: 'child-1' }, extra);
-  return { sb, r, ms: Date.now() - t0 };
-}
-
-test('seat-view (a): new fleet gets one console call with --seat-view and the result is used', () => {
-  const { sb } = seatViewRun('new');
-  assert.deepEqual(consoleCalls(sb), ['console --json --seat-view']);
+  const r = run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-sv', agent_id: 'child-1' }, { AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' });
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, '');
+  assert.equal(fs.existsSync(sb.argvLog), false, 'SubagentStop must start no fleet process');
   assert.equal(published(sb, 'sess-sv').task_id, TASK);
+  assert.equal(hints(sb, 'sess-sv').length, 1);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
-test('seat-view (b): old fleet rejects the flag once, falls back to the plain form, later calls skip the flag', () => {
-  const { sb } = seatViewRun('old');
-  assert.deepEqual(consoleCalls(sb), ['console --json --seat-view', 'console --json']);
-  assert.equal(published(sb, 'sess-sv').task_id, TASK);
-  run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-sv2', agent_id: 'child-1' });
-  assert.deepEqual(consoleCalls(sb).slice(2), ['console --json']);
+test('SubagentStop falls back to cached plain console --json when --seat-view cache is absent (zero fleet processes)', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: '補下一條', state: 'open' }], [{ agent_id: 'child-1', state: 'running' }], 1), { full: true });
+  const r = run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-full', agent_id: 'child-1' }, { AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' });
+  assert.equal(r.status, 0);
+  assert.equal(fs.existsSync(sb.argvLog), false, 'fallback reads local cache only');
+  assert.equal(published(sb, 'sess-full').task_id, TASK);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
-test('seat-view (c): a hanging fleet gets no fallback read and stays within the cap', () => {
-  const { sb, ms } = seatViewRun('hang');
-  assert.deepEqual(consoleCalls(sb), ['console --json --seat-view']);
-  assert.ok(ms < 6000, `took ${ms} ms`);
-  fs.rmSync(sb.root, { recursive: true, force: true });
-});
-
-// One seat's repeated SubagentStop runs share the console read: two runs inside the TTL spawn `fleet console` once.
-// `--seat-view` answers for the calling seat, so two seats of one account (same uid) must not share it: each spawns.
-// Negative control: with the cache bypassed (AUTOPILOT_FLEET_READ_CACHE=0) the same seat's two runs spawn it twice.
-function consoleCacheRuns(cacheEnv, seats = [ADDRESS, ADDRESS]) {
+test('SubagentStop local --seat-view cache is isolated per seat and ignores expired (>60s) entries', () => {
   const sb = sandbox();
   writeConsole(sb, consoleDoc([{ task_id: TASK, title: 't', state: 'open' }], [{ agent_id: 'c1', state: 'running' }], 1));
-  seats.forEach((seat, i) => {
-    run(sb, { hook_event_name: 'SubagentStop', session_id: `sess-cc-${i}`, agent_id: 'c1' }, { FLOOR_RC: '3', AUTOPILOT_FLEET_READ_CACHE: cacheEnv, FLEET_ADDRESS: seat });
-  });
-  const n = fs.readFileSync(sb.argvLog, 'utf8').split('\n').filter((l) => l.startsWith('console --json')).length;
+  const quiet = { AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' };
+  const other = run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-other-seat', agent_id: 'c1' }, { ...quiet, FLEET_ADDRESS: 'ns/c/seat2' });
+  assert.equal(other.status, 0);
+  assert.equal(hints(sb, 'sess-other-seat').length, 0);
+  assert.match(fs.readFileSync(path.join(path.dirname(pendingFile(sb, 'sess-other-seat')), 'audit.jsonl'), 'utf8'), /console cache_miss/);
+
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: 'stale', state: 'open' }], [{ agent_id: 'c2', state: 'running' }], 1), { ageMs: 65000 });
+  const stale = run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-stale-cache', agent_id: 'c2' }, quiet);
+  assert.equal(stale.status, 0);
+  assert.equal(hints(sb, 'sess-stale-cache').length, 0);
+  assert.match(fs.readFileSync(path.join(path.dirname(pendingFile(sb, 'sess-stale-cache')), 'audit.jsonl'), 'utf8'), /console cache_miss/);
+  assert.equal(fs.existsSync(sb.argvLog), false, 'neither miss starts a fleet process');
   fs.rmSync(sb.root, { recursive: true, force: true });
-  return n;
-}
-
-test('console read is cached: two runs of one seat within the TTL run the fleet binary once', () => {
-  assert.equal(consoleCacheRuns(''), 1);
 });
 
-test('seat-view read is per seat: two seats of one account each run the fleet binary', () => {
-  assert.equal(consoleCacheRuns('', [ADDRESS, 'ns/c/seat2']), 2);
+test('SubagentStop without a cached seat address skips without spawning whoami', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: 't', state: 'open' }], [{ agent_id: 'c1', state: 'running' }], 1));
+  const r = run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-no-addr', agent_id: 'c1' }, { FLEET_ADDRESS: '', CLAUDE_CODE_SESSION_ID: 'sess-no-addr', AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' });
+  assert.equal(r.status, 0);
+  assert.equal(fs.existsSync(sb.argvLog), false, 'no whoami or console spawn');
+  assert.match(fs.readFileSync(path.join(path.dirname(pendingFile(sb, 'sess-no-addr')), 'audit.jsonl'), 'utf8'), /subagent-stop skipped address not cached/);
+  fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
-test('negative control: cache bypassed -> console runs twice', () => {
-  assert.equal(consoleCacheRuns('0'), 2);
+test('SubagentStop records a hint as suggested only after the advisory sink accepts it', () => {
+  const sb = sandbox();
+  const sid = 'sess-sink-reject';
+  const dir = path.dirname(pendingFile(sb, sid));
+  const quiet = { AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' };
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: '被拒不該記成已提示', state: 'open' }], [{ agent_id: 'c1', state: 'running' }], 1));
+  // Block advisory-queue directory creation with a regular file so tri-state.hint() returns 'skipped'.
+  const blocker = path.join(sb.live, 'advisory-queue');
+  fs.writeFileSync(blocker, 'not-a-dir');
+  const rejected = run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'c1' }, quiet);
+  assert.equal(rejected.status, 0);
+  const rows = fs.readFileSync(path.join(dir, 'delivered.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(rows[0].sent, false, 'sink rejected the hint');
+  assert.equal(fs.existsSync(path.join(dir, 'suggested.json')), false, 'rejected hint must not be recorded in suggested.json');
+  assert.equal(fs.existsSync(path.join(dir, `sent-${TASK}`)), false, 'rejected hint must release its reservation');
+  assert.equal(fs.existsSync(path.join(dir, 'delivered.json')), false, 'rejected hint must not write delivered.json');
+  // Once the sink is writable, the next SubagentStop delivers and records it.
+  fs.unlinkSync(blocker);
+  const accepted = run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'c2' }, quiet);
+  assert.equal(accepted.status, 0);
+  assert.equal(hints(sb, sid).length, 1);
+  assert.ok(JSON.parse(fs.readFileSync(path.join(dir, 'suggested.json'), 'utf8')).ids[TASK], 'accepted hint is recorded in suggested.json');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'delivered.json'), 'utf8')).task_id, TASK);
+  assert.equal(fs.existsSync(sb.argvLog), false, 'still zero fleet processes');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('SubagentStop does not bypass the write outbox with a sync child end when enqueue fails', () => {
+  const sb = sandbox();
+  const sid = 'sess-ob-fail';
+  writeConsole(sb, consoleDoc([], [{ agent_id: 'c1', state: 'running' }], 0));
+  // Make outbox.jsonl a directory so enqueue fails.
+  fs.mkdirSync(path.join(sb.live, 'fleet-write-outbox', 'outbox.jsonl'), { recursive: true });
+  const r = run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'c1' }, { AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' });
+  assert.equal(r.status, 0);
+  assert.equal(fs.existsSync(sb.argvLog), false, 'failed outbox enqueue must not sync-spawn child end and overtake child start');
+  assert.match(fs.readFileSync(path.join(path.dirname(pendingFile(sb, sid)), 'audit.jsonl'), 'utf8'), /child-end not queued/);
+  fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
 function bgPayload(sb, sid, agentId, tasks, transcriptText) {
@@ -1331,7 +1360,7 @@ test('C3: SubagentStart starts no fleet process: child start is queued in the wr
   run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-ob', agent_id: 'child-ob' }, quiet);
   rows = outboxRows(sb);
   assert.deepEqual(rows.map((r) => r.argv.slice(0, 2).join(' ')), ['child start', 'child end']);
-  assert.ok(!fs.readFileSync(sb.argvLog, 'utf8').split('\n').some((l) => l.startsWith('child ')), 'child writes went to the outbox, not to a fleet process');
+  assert.equal(fs.existsSync(sb.argvLog), false, 'neither SubagentStart nor SubagentStop starts a fleet process');
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 

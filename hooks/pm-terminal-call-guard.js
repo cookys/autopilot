@@ -14,10 +14,10 @@
  * merely quotes the words all pass.
  *
  * Task id (hook-slim C4, PM ruling 01M99DS50K point 7): a full 26-char id passes as before. A shorter id is a prefix:
- * it is matched against one `fleet tasks --all --json` read (shared read cache). Exactly one task -> allowed, and the
- * checks below use the full id. No task (also not by `fleet task show <prefix>`) or two or more tasks -> refused, with
- * the candidates listed. The list unreadable or truncated -> allowed, with one audit row (`prefix-unknown`): the fleet
- * CLI resolves the prefix itself and refuses an ambiguous one.
+ * it is matched ONLY against the local read cache (`tasks --all --json`, fresh <= 60 s, status 0) and never starts a
+ * hub read (`fleet tasks` or `fleet task show`) for a short id. Exactly one task -> allowed, and the checks below use
+ * the full id. No task, two or more tasks, or an absent / stale / truncated / unreadable id list -> refuses this one
+ * terminal write (action-guard: deny-on-unknown; never blocks a Stop), listing candidates when ambiguous.
  *
  * Removed in C4 (format rules, 224 of 331 blocks in the PM audit): the 26-char requirement, the mandatory
  * `殘餘:` destination line of a cancel note and its one-destination / successor-format rules, and the refusal of an
@@ -37,7 +37,6 @@ const fs = require('fs');
 const { configPath } = require('../scripts/lib/config-path.js');
 const readback = require('../scripts/lib/pm-readback.js');
 const { classifyFleetRead } = readback;
-const { spawnSync } = require('child_process');
 const F = require('../scripts/lib/g6-fleet-fields.js');
 const { lex, normalize, stripHeredocs, commandText, stdoutDiverted, shellScriptBody, matchParen, SHELLS } = require('./lib/bash-lexer.js');
 
@@ -157,48 +156,50 @@ function checkDisposition(c, problems) {
 
 const ID_PREFIX = /^[0-9A-HJKMNP-TV-Z]{1,25}$/;
 
-// Every task id of one `fleet tasks --all --json` read through the shared read cache. {ok, ids} | {ok:false, why}.
-// Exit 3 (truncated list) is not ok: a truncated list cannot prove a prefix unique.
+// Task ids from the local read cache only (no fleet / hub process).
+// Only a fresh (<= FRESH_MS), complete (status === 0) cached `tasks --all --json` entry is accepted;
+// a missing, stale, truncated (rc 3) or unparseable cache returns { ok: false, why }.
 function listAllDefault(env) {
   const frc = require('../scripts/lib/fleet-read-cache.js');
-  const r = frc.cachedFleetRead(['tasks', '--all', '--json'], { bin: env.FLEET_BIN || 'fleet', timeoutMs: 3000, env, probeCapMs: frc.VERDICT_SOFT_MS });
-  if (!r.ok) return { ok: false, why: r.why || `exit ${r.status}` };
+  const { FRESH_MS } = require('./lib/tri-state.js');
+  const argv = ['tasks', '--all', '--json'];
+  const bins = [...new Set([env.FLEET_BIN, require('../scripts/lib/fleet-task.js').bin(env), 'fleet'].filter(Boolean))];
+  const envs = env.FLEET_ADDRESS ? [env, { ...env, FLEET_ADDRESS: '' }] : [env];
+  let hit = null;
+  for (const e of envs) {
+    for (const bin of bins) {
+      hit = frc.peekEntry(argv, { env: e, bin, ttlMs: FRESH_MS });
+      if (hit) break;
+    }
+    if (hit) break;
+  }
+  if (!hit) return { ok: false, why: '本機任務清單快取不存在或已過期' };
+  if (hit.status !== 0) return { ok: false, why: `cached tasks exit ${hit.status}` };
   try {
-    const doc = JSON.parse(r.stdout);
+    const doc = JSON.parse(hit.stdout);
     const rows = Array.isArray(doc) ? doc : (doc && Array.isArray(doc.tasks) ? doc.tasks : null);
     if (!rows) return { ok: false, why: 'not a task list' };
     return { ok: true, ids: rows.map((t) => String((t && (t.id || t.task_id)) || '')).filter(Boolean) };
   } catch { return { ok: false, why: 'unparseable JSON' }; }
 }
 
-// The shared absence patterns name a full 26-char id; fleet answers a prefix nobody has with the prefix itself
-// ("no task '<prefix>' ..."). Absent only on a clean non-zero exit that names this prefix; a fault stays unknown.
-function prefixAbsent(shown, p) {
-  if (!shown || shown.ok !== false || shown.error || shown.signal) return false;
-  if (typeof shown.status !== 'number' || [0, 3, 4].includes(shown.status)) return false;
-  const why = String(shown.why || '');
-  return why.toLowerCase().includes(`no task '${p.toLowerCase()}'`) && !/ETIMEDOUT|timed out|ENOBUFS|ENOENT|EAGAIN|EMFILE|maxBuffer|spawn/i.test(why);
-}
-
-// A shorter id is a prefix. Returns {id} (unique: the full id), {refuse: text} (not found / ambiguous) or
-// {unknown: why} (cannot tell: the caller allows and logs).
+// A shorter id is a prefix resolved ONLY from the local id list (never starts a hub read).
+// Returns { id } (unique 26-char id) or { refuse: text, unknown?: boolean } (not found / ambiguous / list unreadable).
 function resolvePrefix(prefix, env, deps) {
   const p = String(prefix || '').toUpperCase();
   if (!ID_PREFIX.test(p)) return { refuse: `單號「${prefix || '（空）'}」查不到（不是單號或單號前綴）` };
   let listed;
   try { listed = (deps.listAll || listAllDefault)(env); } catch (e) { listed = { ok: false, why: e && e.message }; }
-  if (!listed || listed.ok !== true) return { unknown: (listed && listed.why) || 'list unreadable' };
-  const hits = [...new Set(listed.ids.filter((id) => id.toUpperCase().startsWith(p)))];
-  if (hits.length === 1) return { id: hits[0] };
-  if (hits.length > 1) return { refuse: `單號前綴「${prefix}」不唯一，有 ${hits.length} 張：${hits.slice(0, 8).join('、')}${hits.length > 8 ? ' …' : ''}。寫長一點再試` };
-  // Not in the list (it may be archived or outside the list's window): one direct show decides.
-  const shown = showForGuard(p, deps);
-  if (shown && shown.ok === true && shown.task) {
-    const full = String(shown.task.task_id || shown.task.id || '');
-    return ID26.test(full) ? { id: full } : { unknown: 'show returned no task id' };
+  if (!listed || listed.ok !== true) {
+    const why = (listed && listed.why) || 'list unreadable';
+    return { unknown: true, refuse: `狀態未知：無法讀取本機任務清單（${why}），不能解析單號前綴「${prefix}」。請改寫完整 26 碼單號再試` };
   }
-  if (readKind(shown) === 'absent' || prefixAbsent(shown, p)) return { refuse: `單號前綴「${prefix}」查不到任何單` };
-  return { unknown: (shown && shown.why) || 'show unreadable' };
+  const hits = [...new Set(listed.ids.filter((id) => id.toUpperCase().startsWith(p)))];
+  if (hits.length === 1) {
+    return ID26.test(hits[0]) ? { id: hits[0] } : { unknown: true, refuse: `狀態未知：單號前綴「${prefix}」對應到無效單號「${hits[0]}」，請改寫完整 26 碼單號再試` };
+  }
+  if (hits.length > 1) return { refuse: `單號前綴「${prefix}」不唯一，有 ${hits.length} 張：${hits.slice(0, 8).join('、')}${hits.length > 8 ? ' …' : ''}。寫長一點再試` };
+  return { refuse: `單號前綴「${prefix}」查不到任何單（未啟動 hub 查詢）；請改寫完整 26 碼單號再試` };
 }
 
 function checkCall(c, problems, env, deps = {}) {
@@ -207,9 +208,12 @@ function checkCall(c, problems, env, deps = {}) {
     if (c.idDyn) problems.push(`單號是變數或命令替換，無法靜態確認，現為「${c.id || '（空）'}」`);
     else if (!ID26.test(c.id)) {
       const r = resolvePrefix(c.id, env, deps);
-      if (r.refuse) problems.push(r.refuse);
-      else if (r.id) c.id = r.id; // the checks below read the full id
-      else audit('prefix-unknown', 'allow', false, env); // unknown: allow and log; the fleet CLI resolves the prefix itself
+      if (r.refuse) {
+        if (r.unknown) audit('prefix-unknown', 'block', true, env);
+        problems.push(r.refuse);
+      } else if (r.id) {
+        c.id = r.id; // the checks below read the full id
+      }
     }
   }
   if (c.verb === 'cancel') checkDisposition(c, problems);

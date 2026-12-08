@@ -57,3 +57,11 @@ test('auditUnknownAllow writes one unknown_allow row', () => {
   assert.equal(row.age_ms, 75000);
   assert.match(row.reason, /^unknown_allow: timeout$/);
 });
+
+test('shared Stop reminder cold-read budget: defaults to STOP_REMINDER_BUDGET_MS and honours an existing deadline', () => {
+  assert.equal(tri.stopReminderDeadline({}, NOW), NOW + tri.STOP_REMINDER_BUDGET_MS);
+  assert.equal(tri.stopReminderLeftMs({}, NOW), tri.STOP_REMINDER_BUDGET_MS);
+  assert.equal(tri.stopReminderDeadline({ [tri.STOP_REMINDER_DEADLINE_ENV]: String(NOW + 75) }, NOW), NOW + 75);
+  assert.equal(tri.stopReminderLeftMs({ [tri.STOP_REMINDER_DEADLINE_ENV]: String(NOW + 75) }, NOW), 75);
+  assert.equal(tri.stopReminderLeftMs({ [tri.STOP_REMINDER_DEADLINE_ENV]: String(NOW - 50) }, NOW), 0);
+});

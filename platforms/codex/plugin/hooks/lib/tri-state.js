@@ -23,6 +23,23 @@ const crypto = require('crypto');
 const FRESH_MS = 60 * 1000;
 const HINT_DEDUPE_MS = 10 * 60 * 1000;
 const QUEUE_MAX_ENTRIES = 50;
+// One shared cold-read budget for Stop reminders (hook-slim): stop-aggregator starts one wall-clock deadline
+// before spawning its members so every Stop reminder shares that budget instead of each paying a full 1 s timeout.
+const STOP_REMINDER_BUDGET_MS = 200;
+const STOP_REMINDER_DEADLINE_ENV = 'AUTOPILOT_STOP_REMINDER_DEADLINE_MS';
+
+function stopReminderDeadline(env = process.env, nowMs = Date.now()) {
+  const raw = env && env[STOP_REMINDER_DEADLINE_ENV];
+  if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
+    const n = Number(String(raw).trim());
+    if (Number.isFinite(n) && n > 0) return n;
+  }
+  return nowMs + STOP_REMINDER_BUDGET_MS;
+}
+
+function stopReminderLeftMs(env = process.env, nowMs = Date.now()) {
+  return Math.max(0, stopReminderDeadline(env, nowMs) - nowMs);
+}
 
 /** True when a read that succeeded at atMs may still back a block at nowMs. */
 function fresh(atMs, nowMs = Date.now()) {
@@ -104,4 +121,16 @@ function hint(env, { session, gate, text, key, nowMs = Date.now() }) {
   } catch { return 'skipped'; }
 }
 
-module.exports = { FRESH_MS, HINT_DEDUPE_MS, fresh, evidenceLine, judgeBlock, auditUnknownAllow, hint };
+module.exports = {
+  FRESH_MS,
+  HINT_DEDUPE_MS,
+  STOP_REMINDER_BUDGET_MS,
+  STOP_REMINDER_DEADLINE_ENV,
+  stopReminderDeadline,
+  stopReminderLeftMs,
+  fresh,
+  evidenceLine,
+  judgeBlock,
+  auditUnknownAllow,
+  hint,
+};

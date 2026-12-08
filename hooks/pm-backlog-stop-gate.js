@@ -44,11 +44,17 @@ const path = require('path');
 const { appendRow, auditPath, notifyPatrol, auditOverride, deriveTaskId } = require('./stop-aggregator-lib.js');
 
 const GATE = 'pm-backlog-stop-gate';
-const FLEET_TIMEOUT_MS = 1000; // R8: one budget for every fleet read of this run; AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS overrides (tests)
+// Shared cold-read deadline across all Stop reminders (hooks/lib/tri-state.js, AUTOPILOT_STOP_REMINDER_DEADLINE_MS);
+// AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS overrides (tests).
 let fleetBudgetEnd = null;
 /** Ms left of the shared fleet budget (started by the first read); <= 0 means spent: the read counts as a timeout. */
 function fleetLeftMs(env) {
-  if (fleetBudgetEnd === null) fleetBudgetEnd = Date.now() + (Number(env.AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS) || FLEET_TIMEOUT_MS);
+  if (fleetBudgetEnd === null) {
+    const over = Number(env.AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS);
+    fleetBudgetEnd = Number.isFinite(over) && over > 0
+      ? Date.now() + over
+      : require('./lib/tri-state.js').stopReminderDeadline(env);
+  }
   return fleetBudgetEnd - Date.now();
 }
 const MAX_SHOWS = 25;
@@ -81,12 +87,20 @@ const rowSig = (t) => JSON.stringify([t.state, t.owner, t.waiting_on, t.overdue,
 const memberOf = (a) => String(a || '').replace(/@.*$/, '').split('/').pop();
 
 function fleetJson(env, args, scope) {
-  const leftMs = fleetLeftMs(env);
-  if (!(leftMs > 0)) return Promise.resolve({ ok: false, why: `${args.slice(0, 2).join(' ')}: timeout` });
+  const frc = require('../scripts/lib/fleet-read-cache.js');
+  const bin = env.FLEET_BIN || 'fleet';
   // `pm status` is the per-Stop list read: shared short-TTL single-flight cache. Failed reads are never cached or served stale.
   if (args[0] === 'pm') {
-    const frc = require('../scripts/lib/fleet-read-cache.js');
-    const r = frc.cachedFleetRead(args, { bin: env.FLEET_BIN || 'fleet', timeoutMs: leftMs, env, scope, probeCapMs: Math.min(leftMs, frc.VERDICT_SOFT_MS) });
+    let r;
+    if (env.AUTOPILOT_FLEET_READ_CACHE !== '0' && scope) {
+      const hit = frc.peekEntry(args, { env, bin, scope, ttlMs: frc.TTL_DEFAULT_MS });
+      if (hit && hit.status === 0) r = { ok: true, stdout: hit.stdout, stderr: '', status: hit.status, ageMs: hit.ageMs, why: '' };
+    }
+    if (!r) {
+      const leftMs = fleetLeftMs(env);
+      if (!(leftMs > 0)) return Promise.resolve({ ok: false, why: `${args.slice(0, 2).join(' ')}: timeout` });
+      r = frc.cachedFleetRead(args, { bin, timeoutMs: leftMs, env, scope, probeCapMs: Math.min(leftMs, frc.VERDICT_SOFT_MS), cut: true });
+    }
     if (r.ok) {
       try { return Promise.resolve({ ok: true, json: JSON.parse(r.stdout), readAtMs: Date.now() - (Number.isFinite(r.ageMs) ? r.ageMs : 0) }); } catch { return Promise.resolve({ ok: false, why: `${args.slice(0, 2).join(' ')}: unparseable JSON` }); }
     }
@@ -96,8 +110,16 @@ function fleetJson(env, args, scope) {
   }
   // `task show`: the same read cache, 5 s entry per task id (one spawn per id across the hooks of a Stop). Exit 3/4 and a
   // failed read are never cached, so a truncated answer is never read as "no RED".
-  const frc = require('../scripts/lib/fleet-read-cache.js');
-  const r = frc.cachedFleetRead(args, { bin: env.FLEET_BIN || 'fleet', timeoutMs: leftMs, env, shortTtlMs: 5000, maxBuffer: 32 * 1024 * 1024, probeCapMs: Math.min(leftMs, frc.VERDICT_SOFT_MS) });
+  let r;
+  if (env.AUTOPILOT_FLEET_READ_CACHE !== '0') {
+    const hit = frc.peekEntry(args, { env, bin, ttlMs: 5000 });
+    if (hit && hit.status === 0) r = { ok: true, stdout: hit.stdout, stderr: '', status: hit.status, ageMs: hit.ageMs, why: '' };
+  }
+  if (!r) {
+    const leftMs = fleetLeftMs(env);
+    if (!(leftMs > 0)) return Promise.resolve({ ok: false, why: `${args.slice(0, 2).join(' ')}: timeout` });
+    r = frc.cachedFleetRead(args, { bin, timeoutMs: leftMs, env, shortTtlMs: 5000, maxBuffer: 32 * 1024 * 1024, probeCapMs: Math.min(leftMs, frc.VERDICT_SOFT_MS), cut: true });
+  }
   if (r.ok) {
     try { return Promise.resolve({ ok: true, json: JSON.parse(r.stdout) }); } catch { return Promise.resolve({ ok: false, why: `${args.slice(0, 2).join(' ')}: unparseable JSON` }); }
   }

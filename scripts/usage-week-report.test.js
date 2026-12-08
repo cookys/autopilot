@@ -63,7 +63,7 @@ test('collects newest of two hosts, reports missing roster member, sends once ac
   const md = fs.readFileSync(attachments[1], 'utf8');
   const json = JSON.parse(fs.readFileSync(attachments[3], 'utf8'));
   assert.deepEqual(json.missing, ['absent']);
-  assert.equal((md.match(/^\|[ -]*---/gm) || []).length, 3);
+  assert.equal((md.match(/^## /gm) || []).length, 3);
   assert.match(md, /absent.*缺件/);
   assert.match(md, /native.*3 實測/);
   await run('add', '--ref', blob(make('absent', 3, 8)));
@@ -81,7 +81,7 @@ test('sample builds from named bundles only, shows unavailable cells without a f
   assert.match(md, /alpha/);
   assert.match(md, /beta/);
   assert.match(md, /缺件/);
-  assert.equal((md.match(/^\|[ -]*---/gm) || []).length, 3);
+  assert.equal((md.match(/^## /gm) || []).length, 3);
   assert.doesNotMatch(md, /\b0\b/);
   assert.ok(!fs.existsSync(path.join(dir, 'calls')));
   assert.ok(!fs.existsSync(path.join(inbox, 'sent')));
@@ -117,4 +117,119 @@ test('mixed coverage preserves measured token subtotal and leaves an all-null di
   const report = JSON.parse(fs.readFileSync(path.join(inbox, 'sample/usage-week.json')));
   assert.deepEqual(report.totals.tokens, { value: 17, flag: 'measured', partial: true });
   assert.ok(!fs.existsSync(path.join(dir, 'calls')));
+});
+
+test('token table merges direct and dispatched contributions once per seat and model', async t => {
+  const { run, inbox, bundle, blob } = await setup(t);
+  const m = value => ({ flag: 'measured', value });
+  const direct = { input_tokens: m(2), output_tokens: m(3), cache_creation_input_tokens: m(0),
+    cache_read_input_tokens: { ...m(1), partial: true } };
+  const dispatched = { ...direct, input_tokens: m(7), output_tokens: { flag: 'unavailable', value: null },
+    reasoning_tokens: m(1) };
+  const seat = Object.values(bundle.seats)[0];
+  const md = await run('build', '--sample', '--bundle', blob({ ...bundle, host: 'alpha',
+    seats: { first: { ...seat, flags: { ...seat.flags, attribution: 'measured' }, tokens_by_model: { model: direct } } },
+    dispatch: { flag: 'measured', by_engine: { claude: { model: { ...dispatched, by_seat: { first: dispatched } } } },
+      unattributed: {} } }));
+  const rows = md.split('\n').filter(line => line.includes('| claude | model |'));
+  assert.equal(rows.length, 1);
+  assert.match(rows[0], /first（已歸席）.*9 實測 \| 3 實測 \+ 數不到 \| 2 實測 \+ 數不到 .*14 實測 \+ 數不到/);
+  const json = JSON.parse(fs.readFileSync(path.join(inbox, 'sample/usage-week.json')));
+  assert.deepEqual(json.totals.tokens, { ...m(14), partial: true });
+});
+
+test('weekly skill union spans host attachments in table one', async t => {
+  const { run, bundle, blob } = await setup(t);
+  const seat = Object.values(bundle.seats)[0];
+  const sample = (host, readable, skills) => blob({ ...bundle, host, seats: {
+    member: { ...seat, skills, flags: { ...seat.flags, transcript: readable ? 'measured' : 'unavailable' } },
+  } });
+  const md = await run('build', '--sample', '--bundle', sample('alpha', true, { external: { flag: 'measured', value: 1 } }),
+    '--bundle', sample('beta', true, {}), '--bundle', sample('absent', false, {}));
+  assert.match(md, /\| beta \| member[^\n]*external 0 實測/);
+  assert.match(md, /\| absent \| member[^\n]*external 數不到/);
+});
+
+test('attachment labels and diagnostic fields are checked before filing', async t => {
+  const { run, inbox, bundle, blob } = await setup(t);
+  const seat = Object.values(bundle.seats)[0];
+  const label = 'private message text';
+  const value = { value: 1, flag: 'measured' };
+  const group = { input_tokens: value, by_seat: {} };
+  const seatField = (key, data) => ({ seats: { first: { ...seat, [key]: data } } });
+  const dispatchField = (key, data) => ({ dispatch: { ...bundle.dispatch, [key]: data } });
+  const cases = [
+    { seats: { [label]: seat } }, seatField('skills', { [label]: value }), seatField('nodes', { [label]: value }),
+    seatField('tokens_by_model', { [label]: {} }), { gates: { ...bundle.gates, by_hook: { [label]: value } } },
+    dispatchField('by_engine', { [label]: { model: group } }), dispatchField('by_engine', { runner: { [label]: group } }),
+    dispatchField('by_engine', { runner: { model: { ...group, by_seat: { [label]: {} } } } }),
+    dispatchField('unattributed', { [label]: { model: {} } }), dispatchField('unattributed', { runner: { [label]: {} } }),
+    { diagnostics: { extra: { malformed: value } } }, { diagnostics: { transcript: { extra: value } } },
+    { exported_at: '2026-12-09T00:00:00Z (private message text)' },
+  ];
+  for (const change of cases) {
+    await assert.rejects(run('add', '--ref', blob({ ...bundle, ...change })), /invalid bundle/);
+    assert.ok(!fs.existsSync(path.join(inbox, 'fixture.json')));
+  }
+});
+
+test('official period must match both ISO week endpoints before replacing a submission', async t => {
+  const { run, inbox, bundle, blob } = await setup(t);
+  await run('add', '--ref', blob(bundle));
+  for (const period of [
+    { ...bundle.period, start: '2026-11-30T00:00:01Z' },
+    { ...bundle.period, end: '2026-12-06T23:59:59Z' }, null,
+  ]) {
+    const newer = { ...bundle, exported_at: '2026-12-10T00:00:00Z', period };
+    await assert.rejects(run('add', '--week', week, '--ref', blob(newer)));
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(inbox, 'fixture.json'))), bundle);
+  }
+  const legacy = { ...bundle, exported_at: '2026-12-11T00:00:00Z' };
+  delete legacy.period;
+  await run('add', '--ref', blob(legacy));
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(inbox, 'fixture.json'))), legacy);
+});
+
+test('confirmed fleet launch failures allow retry while ambiguous sends remain pending', async t => {
+  const { run, dir, inbox, calls } = await setup(t);
+  const bin = path.join(dir, 'fleet');
+  const pending = path.join(inbox, '.sending');
+  const send = () => run('build', '--week', week, '--send');
+  fs.renameSync(bin, bin + '.saved');
+  await assert.rejects(send(), /fleet send failed/);
+  assert.ok(!fs.existsSync(pending));
+  fs.renameSync(bin + '.saved', bin);
+  fs.chmodSync(bin, 0o644);
+  await assert.rejects(send(), /fleet send failed/);
+  assert.ok(!fs.existsSync(pending));
+  fs.chmodSync(bin, 0o755);
+  await send();
+  await send();
+  assert.equal(calls().filter(([c]) => c === 'send').length, 1);
+  assert.ok(fs.existsSync(path.join(inbox, 'sent')));
+
+  fs.writeFileSync(bin, '#!/bin/sh\nexit 9\n');
+  const uncertain = () => run('build', '--week', '2026-W50', '--send');
+  await assert.rejects(uncertain(), /fleet send failed/);
+  assert.ok(fs.existsSync(path.join(dir, 'usage-week', '2026-W50', '.sending')));
+  await assert.rejects(uncertain(), /unconfirmed delivery/);
+});
+
+test('direct dispatch command subtable shows measured counts and legacy coverage in sample Markdown', async t => {
+  const { run, bundle, blob, inbox } = await setup(t);
+  const seat = Object.values(bundle.seats)[0];
+  const m = value => ({ value, flag: 'measured' });
+  const legacy = { ...seat, flags: { ...seat.flags, transcript: 'measured' } };
+  delete legacy.commands;
+  const commands = { dispatch_hetero: m(0), dispatch_author: m(2), dispatch_review: m(1) };
+  const sample = { ...bundle, seats: { legacy, active: { ...legacy, commands }, idle: seat } };
+  await run('build', '--sample', '--bundle', blob(sample));
+  const md = fs.readFileSync(path.join(inbox, 'sample/usage-week.md'), 'utf8');
+  const subtable = md.split('### 直接指令')[1]?.split('## Token')[0];
+  assert.ok(subtable);
+  assert.match(subtable, /dispatch_hetero \| dispatch_author \| dispatch_review/);
+  assert.match(subtable, /active[^\n]*\| 0 實測 \| 2 實測 \| 1 實測/);
+  for (const key of ['legacy', 'idle']) assert.match(subtable, new RegExp(key + '[^\\n]*數不到 \\| 數不到 \\| 數不到'));
+  const bad = { ...legacy, commands: { ...commands, unknown: m(0) } };
+  await assert.rejects(run('add', '--ref', blob({ ...bundle, seats: { active: bad } })), /invalid bundle/);
 });

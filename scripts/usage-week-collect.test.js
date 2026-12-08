@@ -49,7 +49,7 @@ function assistant(id, model, usage, content = [], timestamp = start) {
 }
 const call = (id, name, input) => ({ type: 'tool_use', id, name, input });
 const skill = name => call('skill-' + name, 'Skill', { skill: name, args: 'PRIVATE_PAYLOAD' });
-const project = 'projects/-home-<user>-projects-shared/';
+const project = 'projects/shared/';
 
 test('recursive transcripts, local attribution, counters, UTC window and paired stage results', t => {
   const { collect, rows } = fixture(t);
@@ -82,13 +82,13 @@ test('recursive transcripts, local attribution, counters, UTC window and paired 
   assert.equal(s.skills.outside, undefined);
   assert.deepEqual(s.nodes.verify, measured(1));
   assert.deepEqual(s.nodes.implement, measured(0));
-  assert.deepEqual(s.flags.unavailable_nodes, measured(6));
+  assert.deepEqual(s.flags.unavailable_nodes, measured(2));
   assert.deepEqual(s.flags.synthetic, measured(1));
   assert.deepEqual(s.flags.missing_usage, measured(1));
   assert.deepEqual(b.diagnostics.transcript.missing_time, measured(1));
   for (const [k, v] of Object.entries(usage)) assert.deepEqual(s.tokens_by_model.model[k], measured(2 * v));
   assert.equal(s.flags.attribution, 'measured');
-  assert.equal(b.seats['fixture/-home-<user>-projects-shared'].flags.attribution, 'unavailable');
+  assert.equal(b.seats['fixture/shared'].flags.attribution, 'unavailable');
   assert.equal(b.seats['fixture/派工暫存'].flags.attribution, 'unavailable');
   assert.equal(b.seats.third.flags.attribution, 'measured');
   assert.equal(b.seats.remote, undefined);
@@ -108,7 +108,7 @@ test('ledger selects the last row before dates, prefers measured provider usage,
     { run_id: 'no-date' });
   const b = collect('--week', '2026-W49');
   assert.deepEqual(b.seats.first.tokens_by_model, {});
-  assert.deepEqual(b.seats['fixture/-home-<user>-projects-shared'].tokens_by_model.transcript.input_tokens, measured(6));
+  assert.deepEqual(b.seats['fixture/shared'].tokens_by_model.transcript.input_tokens, measured(6));
   const g = b.dispatch.by_engine.served.actual;
   assert.deepEqual(g.by_seat.first.input_tokens, measured(8));
   assert.deepEqual(g.input_tokens, measured(8));
@@ -136,18 +136,18 @@ test('missing, readable zero, corrupt and native guards, both fleet lookups unav
   assert.deepEqual(b.diagnostics.gates.missing_time, measured(1));
   assert.deepEqual(b.diagnostics.gates.malformed, measured(1));
   assert.equal(b.gates.by_hook.js?.value || 0, 0);
-  assert.equal(b.seats['fixture/-home-<user>-projects-shared'].flags.attribution, 'unavailable');
+  assert.equal(b.seats['fixture/shared'].flags.attribution, 'unavailable');
   assert.deepEqual(collect('--days', '1').gates.by_hook, {});
 });
 
 test('absolute project metadata, unreadable project, valid ISO week-year and Monday default', t => {
   const { collect, put, rows } = fixture(t);
   put('directory', 'third kind=Session project=/home/<user>/projects/unique\n');
-  put('projects/-home-<user>-projects-empty/.keep', '');
+  put('projects/empty/.keep', '');
   rows('projects/-home-<user>-projects-unique/random.jsonl', assistant('m', 'model', { input_tokens: 1 }));
   const b = collect();
   assert.equal(b.seats.third?.flags.attribution, 'measured');
-  assert.equal(b.seats['fixture/-home-<user>-projects-empty']?.flags.transcript, 'unavailable');
+  assert.equal(b.seats['fixture/empty']?.flags.transcript, 'unavailable');
   assert.equal(collect('--now', '2021-01-04T00:00:00Z').week, '2020-W53');
   assert.deepEqual(collect('--days', '2').period, { start: '2026-12-05T00:00:00.000Z',
     end: '2026-12-07T00:00:00.000Z', sample: true });
@@ -185,4 +185,91 @@ test('observed stage destinations survive graph changes and result order', t => 
       content: JSON.stringify({ allowed: true, from: 'plan', to: 'historical' }) }] } },
     assistant('id', 'model', {}, [call('stage', 'Bash', { command: 'cd repo && node scripts/stage-advance.js --to historical' })]));
   assert.deepEqual(collect().seats.first.nodes.historical, measured(1));
+});
+
+test('ledger coverage requires each UTC month intersecting the half-open week', t => {
+  const { collect, put } = fixture(t);
+  put('state/dispatch-usage-202610.jsonl', '');
+  assert.equal(collect('--week', '2026-W50').dispatch.flag, 'unavailable');
+  put('state/dispatch-usage-202612.jsonl', '');
+  assert.equal(collect('--week', '2026-W49').dispatch.flag, 'unavailable');
+  assert.equal(collect('--week', '2026-W50').dispatch.flag, 'measured');
+  put('state/dispatch-usage-202611.jsonl', '');
+  assert.equal(collect('--week', '2026-W49').dispatch.flag, 'measured');
+});
+
+test('provider overlap is resolved before adjacent reports partition both sources', t => {
+  const { collect, rows } = fixture(t);
+  const run = { run_id: 'dispatch', runner: 'claude', model: 'model', started_at: Date.parse(end) / 1000 - 1 };
+  rows('state/dispatch-usage-202612.jsonl', { ...run, provider_session_id: 'parent', usage: { input_tokens: 7 } },
+    { ...run, run_id: 'fallback', model: 'fallback', provider_session_id: 'elsewhere', usage: {} });
+  for (const sid of ['parent', 'elsewhere']) {
+    rows(project + sid + '.jsonl', assistant(sid, 'model', { input_tokens: 7 }, [], end));
+  }
+  const before = collect('--week', '2026-W49');
+  const after = collect('--week', '2026-W50');
+  assert.deepEqual(before.dispatch.by_engine.claude.model.input_tokens, measured(7));
+  assert.deepEqual(after.dispatch.by_engine, {});
+  assert.deepEqual(after.seats.first.tokens_by_model, {});
+  assert.equal(before.dispatch.by_engine.claude.fallback, undefined);
+  assert.deepEqual(after.seats.second.tokens_by_model.model.input_tokens, measured(7));
+});
+
+const stageCall = id => call(id, 'Bash', { command: 'node scripts/stage-advance.js --to verify' });
+const stageResult = (id, timestamp) => ({ type: 'user', timestamp, message: { content: [
+  { type: 'tool_result', tool_use_id: id, content: JSON.stringify({ allowed: true, from: 'implement', to: 'verify' }) },
+] } });
+
+test('stage results own the transition week across the Monday boundary', t => {
+  const { collect, rows } = fixture(t);
+  rows(project + 'parent.jsonl', assistant('sun', 'model', {}, [stageCall('stage')], '2026-12-06T23:59:59Z'),
+    stageResult('stage', end));
+  const sunday = collect('--week', '2026-W49').seats.first;
+  const monday = collect('--week', '2026-W50').seats.first;
+  assert.deepEqual(sunday.flags.unavailable_nodes, measured(0));
+  assert.deepEqual(sunday.nodes.verify, measured(0));
+  assert.deepEqual(monday.nodes.verify, measured(1));
+  assert.deepEqual(monday.flags.unavailable_nodes, measured(0));
+});
+
+test('transcript copies share activity identities and pair results from either file', t => {
+  const { rows, collect } = fixture(t);
+  const msg = assistant('original', 'model', {}, [skill('vendor:extra'), stageCall('both'), stageCall('split')]);
+  rows(project + 'parent.jsonl', msg, stageResult('both', start));
+  rows(project + 'parent/subagents/agent-copy.jsonl', msg, stageResult('both', start), stageResult('split', start),
+    assistant('distinct', 'model', {}, [skill('vendor:extra')]));
+  const s = collect().seats.first;
+  assert.deepEqual(s.skills.extra, measured(2));
+  assert.deepEqual(s.nodes.verify, measured(2));
+  assert.deepEqual(s.flags.unavailable_nodes, measured(0));
+});
+
+test('weekly skill union fills readable and unavailable seats', t => {
+  const { rows, collect } = fixture(t);
+  rows(project + 'parent.jsonl', assistant('id', 'model', {}, [skill('vendor:extra')]));
+  rows('projects/-home-<user>-projects-unique/random.jsonl', assistant('other', 'model', {}));
+  const { seats } = collect();
+  assert.deepEqual(seats.first.skills.extra, measured(1));
+  assert.deepEqual(seats.third.skills.extra, measured(0));
+  assert.deepEqual(seats.second.skills.extra, unavailable);
+});
+
+test('direct dispatch commands count Bash tool uses once across copies in their own week', t => {
+  const { rows, collect } = fixture(t);
+  const bash = (id, command) => call(id, 'Bash', { command });
+  const msg = assistant('cmds', 'model', {}, [
+    bash('two', 'scripts/dispatch-hetero.sh && dispatch-author && dispatch-author'), bash('review', 'dispatch-review.sh'),
+    call('other', 'Read', { command: 'dispatch-review' }), bash('none', 'dispatch-explore'),
+  ]);
+  const placeholder = assistant('cmds', 'model', {}, [call('two', 'Bash', {})]);
+  rows(project + 'parent.jsonl', placeholder, msg, assistant('late', 'model', {}, [bash('next', 'dispatch-review')], end),
+    { type: 'user', timestamp: start, message: { content: [bash('user', 'dispatch-author')] } });
+  rows(project + 'parent/subagents/agent-copy.jsonl', placeholder, msg);
+  rows('projects/-home-<user>-projects-unique/random.jsonl', assistant('idle', 'model', {}));
+  const { seats } = collect('--week', '2026-W49');
+  const expected = (h, a, r) => ({ dispatch_hetero: h, dispatch_author: a, dispatch_review: r });
+  assert.deepEqual(seats.first.commands, expected(measured(1), measured(1), measured(1)));
+  assert.deepEqual(seats.third.commands, expected(measured(0), measured(0), measured(0)));
+  assert.deepEqual(seats.second.commands, expected(unavailable, unavailable, unavailable));
+  assert.deepEqual(collect('--week', '2026-W50').seats.first.commands, expected(measured(0), measured(0), measured(1)));
 });

@@ -8,14 +8,14 @@ const { spawnSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { parseArgs } = require('node:util');
 const { stateDir } = require('./lib/state-dir');
-const { SCHEMA, validHost, weekStart, windowFor, transcriptKeys, cell } = require('./usage-week-collect');
+const { SCHEMA, validHost, validSeatName, name, weekStart, windowFor, transcriptKeys, cell, fillSkillRows, commandKeys } = require('./usage-week-collect');
 
 function fail(message) { throw new Error(message); }
 function mkdir(dir) { fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); }
 
 function fleet(args) {
   const p = spawnSync(process.env.FLEET_BIN || 'fleet', args, { stdio: 'ignore', timeout: 60000 });
-  if (p.status !== 0) fail('fleet ' + args[0] + ' failed');
+  if (p.status !== 0) throw new Error('fleet ' + args[0] + ' failed', { cause: p.error });
 }
 
 function locked(dir, fn) {
@@ -41,19 +41,21 @@ function atomic(file, text, mode) {
 // The JSON attachment goes to another seat. Validate the count-only wire schema before storing or forwarding it.
 const record = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const keysOnly = (v, keys) => record(v) && Object.keys(v).every(k => keys.includes(k));
-const valuesMeet = (v, check) => record(v) && Object.values(v).every(check);
+const namedMap = (v, check, validKey = name) =>
+  record(v) && Object.entries(v).every(([key, value]) => validKey(key) && check(value));
 const flag = v => v === 'measured' || v === 'unavailable';
 const isCell = c => keysOnly(c, ['value', 'flag', 'partial']) && (c.partial === undefined || c.partial === true) &&
   (c.flag === 'measured' ? Number.isSafeInteger(c.value) && c.value >= 0 : c.flag === 'unavailable' && c.value === null);
-const countMap = m => valuesMeet(m, isCell);
+const countMap = m => namedMap(m, isCell);
 const ledgerKeys = [...transcriptKeys, 'reasoning_tokens'];
-const iso = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(v) && Number.isFinite(Date.parse(v));
+const iso = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/.test(v) && Number.isFinite(Date.parse(v));
 const tokenMap = m => keysOnly(m, ledgerKeys) && countMap(m);
 
 function validSeat(s) {
-  if (!keysOnly(s, ['skills', 'nodes', 'tokens_by_model', 'flags'])) return false;
+  if (!keysOnly(s, ['skills', 'nodes', 'commands', 'tokens_by_model', 'flags'])) return false;
   const f = s.flags;
-  return countMap(s.skills) && countMap(s.nodes) && valuesMeet(s.tokens_by_model, tokenMap) &&
+  if (s.commands !== undefined && !(keysOnly(s.commands, commandKeys) && commandKeys.every(k => isCell(s.commands[k])))) return false;
+  return countMap(s.skills) && countMap(s.nodes) && namedMap(s.tokens_by_model, tokenMap) &&
     keysOnly(f, ['transcript', 'attribution', 'unavailable_nodes', 'synthetic', 'missing_usage']) &&
     flag(f.transcript) && flag(f.attribution) && [f.unavailable_nodes, f.synthetic, f.missing_usage].every(isCell);
 }
@@ -61,25 +63,30 @@ function validSeat(s) {
 function validGroup(g) {
   if (!record(g)) return false;
   const { by_seat, ...usage } = g;
-  return tokenMap(usage) && valuesMeet(by_seat, tokenMap);
+  return tokenMap(usage) && namedMap(by_seat, tokenMap, validSeatName);
 }
 
 function validBundle(b) {
   if (!keysOnly(b, ['schema', 'week', 'host', 'exported_at', 'seats', 'gates', 'dispatch', 'diagnostics', 'period']) ||
-      b.schema !== SCHEMA || !validHost(b.host) || !iso(b.exported_at) || !valuesMeet(b.seats, validSeat)) return false;
+      b.schema !== SCHEMA || !validHost(b.host) || !iso(b.exported_at) || !namedMap(b.seats, validSeat, validSeatName)) return false;
   const g = b.gates, d = b.dispatch, p = b.period;
   return keysOnly(g, ['by_hook', 'flag']) && flag(g.flag) && countMap(g.by_hook) &&
     keysOnly(d, ['by_engine', 'unattributed', 'flag']) && flag(d.flag) &&
-    valuesMeet(d.by_engine, models => valuesMeet(models, validGroup)) &&
-    valuesMeet(d.unattributed, models => valuesMeet(models, tokenMap)) &&
-    (!p || (keysOnly(p, ['start', 'end', 'sample']) && iso(p.start) && iso(p.end) && typeof p.sample === 'boolean')) &&
-    (!b.diagnostics || valuesMeet(b.diagnostics, countMap));
+    namedMap(d.by_engine, models => namedMap(models, validGroup)) &&
+    namedMap(d.unattributed, models => namedMap(models, tokenMap)) &&
+    (p === undefined || (keysOnly(p, ['start', 'end', 'sample']) && iso(p.start) && iso(p.end) && typeof p.sample === 'boolean')) &&
+    (b.diagnostics === undefined || (keysOnly(b.diagnostics, ['transcript', 'dispatch', 'gates']) &&
+      Object.values(b.diagnostics).every(d => keysOnly(d, ['missing_time', 'malformed']) && countMap(d))));
 }
 
 function readBundle(file, expected) {
   const b = JSON.parse(fs.readFileSync(file, 'utf8'));
   if (!validBundle(b)) fail('invalid bundle');
-  weekStart(b.week);
+  const start = weekStart(b.week);
+  if (b.period && !b.period.sample &&
+      (Date.parse(b.period.start) !== start || Date.parse(b.period.end) !== start + 7 * 86400000)) {
+    fail('bundle week mismatch');
+  }
   if (expected && expected !== b.week) fail('bundle week mismatch');
   return b;
 }
@@ -152,24 +159,30 @@ function counts(map, flag) {
 
 function render(week, bundles, sample) {
   const missing = missingHosts(new Set(bundles.map(b => b.host)));
+  fillSkillRows(bundles.flatMap(b => Object.values(b.seats)));
   const parts = { skills: [], nodes: [], tokens: [], gates: [] };
-  const activity = [], tokens = [], guards = [];
-  function tokenRow(host, seat, runner, model, data, keys) {
-    const values = keys.map(k => data[k]);
-    // Reasoning, when separately available, is a detail of output and is not summed a second time.
-    const subtotal = sum(transcriptKeys.map(k => data[k]));
-    parts.tokens.push(subtotal);
-    tokens.push([host, seat, runner, model, ...values.map(show), ...(keys.length === 4 ? ['—'] : []), show(subtotal)]);
-  }
+  const activity = [], commands = [], tokens = [], guards = [];
   for (const b of bundles) {
     const host = esc(b.host);
+    const tokenGroups = new Map();
+    function addTokens(seat, runner, model, data) {
+      const key = JSON.stringify([seat, runner, model]);
+      if (!tokenGroups.has(key)) tokenGroups.set(key, { seat, runner, model, sources: [] });
+      tokenGroups.get(key).sources.push(data);
+    }
+    function seatLabel(seat) {
+      if (seat === null) return '未歸席';
+      if (!Object.hasOwn(b.seats, seat)) return esc(seat);
+      return esc(seat) + (b.seats[seat].flags.attribution === 'measured' ? '（已歸席）' : '（歸席數不到）');
+    }
     for (const [seat, s] of Object.entries(b.seats)) {
-      const owner = esc(seat) + (s.flags.attribution === 'measured' ? '（已歸席）' : '（歸席數不到）');
+      const owner = seatLabel(seat);
       const flag = s.flags.transcript;
       for (const field of ['skills', 'nodes']) parts[field].push(sum([empty(flag), ...Object.values(s[field])]));
       if (s.flags.unavailable_nodes?.value) parts.nodes.push(cell());
       activity.push([host, owner, counts(s.skills, flag), counts(s.nodes, flag), show(s.flags.unavailable_nodes)]);
-      for (const [model, data] of Object.entries(s.tokens_by_model)) tokenRow(host, owner, 'claude', esc(model), data, transcriptKeys);
+      commands.push([host, owner, ...commandKeys.map(key => show(s.commands?.[key]))]);
+      for (const [model, data] of Object.entries(s.tokens_by_model)) addTokens(seat, 'claude', model, data);
       if (!Object.keys(s.tokens_by_model).length || s.flags.missing_usage?.value) {
         const subtotal = s.flags.missing_usage?.value ? cell() : empty(flag);
         parts.tokens.push(subtotal);
@@ -182,14 +195,23 @@ function render(week, bundles, sample) {
     }
     for (const [runner, models] of Object.entries(b.dispatch.by_engine)) {
       for (const [model, group] of Object.entries(models)) {
-        for (const [seat, data] of Object.entries(group.by_seat)) tokenRow(host, esc(seat), esc(runner), esc(model), data, ledgerKeys);
-        const unassigned = Object.hasOwn(b.dispatch.unattributed, runner) && b.dispatch.unattributed[runner][model];
-        if (unassigned) tokenRow(host, '未歸席', esc(runner), esc(model), unassigned, ledgerKeys);
+        for (const [seat, data] of Object.entries(group.by_seat)) addTokens(seat, runner, model, data);
+        const unattributed = Object.hasOwn(b.dispatch.unattributed, runner) && b.dispatch.unattributed[runner];
+        const unassigned = unattributed && Object.hasOwn(unattributed, model) && unattributed[model];
+        if (unassigned) addTokens(null, runner, model, unassigned);
       }
+    }
+    for (const { seat, runner, model, sources } of tokenGroups.values()) {
+      const values = transcriptKeys.map(k => sum(sources.map(data => data[k])));
+      const subtotal = sum(values);
+      const reasoning = sources.some(data => Object.hasOwn(data, 'reasoning_tokens'))
+        ? show(sum(sources.map(data => data.reasoning_tokens))) : '—';
+      tokens.push([host, seatLabel(seat), esc(runner), esc(model), ...values.map(show), reasoning, show(subtotal)]);
+      parts.tokens.push(subtotal);
     }
     if (!Object.keys(b.dispatch.by_engine).length || b.dispatch.flag === 'unavailable') {
       const subtotal = empty(b.dispatch.flag);
-      tokens.push([host, '派工帳本', '—', '—', '—', '—', '—', '—', '—', show(subtotal)]);
+      tokens.push([host, '派工帳本', '—', '—', '—', '—', '—', '—', '—', b.dispatch.flag === 'unavailable' ? '數不到（缺檔）' : show(subtotal)]);
       parts.tokens.push(subtotal);
     }
     const g = b.gates;
@@ -199,6 +221,7 @@ function render(week, bundles, sample) {
   }
   for (const host of missing) {
     activity.push([host, '缺件', '數不到', '數不到', '數不到']);
+    commands.push([host, '缺件', ...commandKeys.map(() => '數不到')]);
     tokens.push([host, '缺件', '—', '—', '數不到', '數不到', '數不到', '數不到', '數不到', '數不到']);
     guards.push([host, '缺件', '數不到']);
     for (const values of Object.values(parts)) values.push(cell());
@@ -207,11 +230,12 @@ function render(week, bundles, sample) {
   const summary = '技能 ' + show(totals.skills) + '、節點 ' + show(totals.nodes) + '、token ' + show(totals.tokens) +
     '、閘門 ' + show(totals.gates) + '。缺件 ' + (missing.join('、') || '無');
   const row = fields => '| ' + fields.join(' | ') + ' |';
-  function table(title, headers, rows) {
-    return ['## ' + title, '', row(headers), row(headers.map(() => '---')), ...rows.map(row), ''].join('\n');
+  function table(title, headers, rows, heading = '##') {
+    return [heading + ' ' + title, '', row(headers), row(headers.map(() => '---')), ...rows.map(row), ''].join('\n');
   }
   const markdown = ['# ' + week + ' 用量週報' + (sample ? '（樣張）' : ''), '', summary, '',
     table('技能與節點', ['主機', '席', '技能次數', '轉入節點次數', '節點數不到筆數'], activity),
+    table('直接指令', ['主機', '席', ...commandKeys], commands, '###'),
     table('Token', ['主機', '席', '引擎', '模型', '輸入', '輸出', '快取讀', '快取寫', '推理', '合計'], tokens),
     table('閘門', ['主機', '各 hook 擋下次數', '合計'], guards)].join('\n');
   return { markdown, summary, json: { schema: 'usage-week-report/1', week, sample, missing, totals, bundles } };
@@ -254,7 +278,12 @@ function main() {
       if (/[a-f0-9]{64}/i.test(report.summary)) fail('invalid summary');
       // A crash after courier acceptance cannot safely be retried automatically.
       atomic(pending, new Date().toISOString() + '\n', 0o600);
-      fleet(['send', to, report.summary, '--attach', md, '--attach', json]);
+      try {
+        fleet(['send', to, report.summary, '--attach', md, '--attach', json]);
+      } catch (err) {
+        if (['ENOENT', 'EACCES'].includes(err.cause?.code)) fs.unlinkSync(pending);
+        throw err;
+      }
       fs.renameSync(pending, marker);
     }
     process.stdout.write(report.markdown);

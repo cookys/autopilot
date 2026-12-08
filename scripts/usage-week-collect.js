@@ -21,6 +21,12 @@ const cell = (value = null) => ({ value, flag: value === null ? 'unavailable' : 
 const numeric = v => Number.isSafeInteger(v) && v >= 0;
 const name = v => typeof v === 'string' && /^[\p{L}\p{N}_][\p{L}\p{N}_.:/@+-]{0,254}$/u.test(v);
 const validHost = v => typeof v === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,252}$/.test(v);
+// Project directory names are single filesystem components; the host prefix has its own limit.
+const projectName = v => typeof v === 'string' && /^[\p{L}\p{N}_.:@+-]{1,255}$/u.test(v);
+function validSeatName(key) {
+  const slash = key.indexOf('/');
+  return name(key) || (slash > 0 && validHost(key.slice(0, slash)) && projectName(key.slice(slash + 1)));
+}
 const monday = t => Math.floor(t / DAY) * DAY - ((new Date(t).getUTCDay() + 6) % 7) * DAY;
 const firstMonday = year => monday(Date.parse(year + '-01-04T00:00:00Z'));
 
@@ -60,6 +66,14 @@ function counters(keys, value) {
   const out = dict();
   for (const key of keys) out[key] = cell(value);
   return out;
+}
+
+function fillSkillRows(seats) {
+  const skills = new Set(seats.flatMap(s => Object.keys(s.skills)));
+  for (const s of seats) {
+    s.skills = Object.fromEntries(Array.from(skills, key => [key, Object.hasOwn(s.skills, key)
+      ? s.skills[key] : cell(s.flags.transcript === 'measured' ? 0 : null)]));
+  }
 }
 
 function addUsage(group, usage, keys) {
@@ -154,33 +168,53 @@ function seatDirectory(args) {
 async function readLedger(dir, window, diag) {
   const last = new Map();
   const files = list(dir)?.filter(f => f.isFile() && /^dispatch-usage-\d{6}\.jsonl$/.test(f.name)) || [];
-  let complete = files.length > 0;
+  const readable = new Set();
+  let complete = true;
   for (const f of files) {
     const ok = await readRows(path.join(dir, f.name), diag, row => {
       if (typeof row.run_id === 'string' && row.run_id) last.set(row.run_id, row);
     });
-    if (!ok) complete = false;
+    if (ok) readable.add(f.name);
+    else complete = false;
   }
-  const rows = [...last.values()].filter(row => {
+  const month = new Date(window.start);
+  month.setUTCDate(1);
+  month.setUTCHours(0, 0, 0, 0);
+  while (complete && month.getTime() < window.end) {
+    const key = month.toISOString().slice(0, 7).replace('-', '');
+    complete = readable.has('dispatch-usage-' + key + '.jsonl');
+    month.setUTCMonth(month.getUTCMonth() + 1);
+  }
+  const finalRows = [...last.values()];
+  const providerIds = new Set(finalRows.filter(r => hasUsage(r.usage, USAGE_KEYS)).map(r => r.provider_session_id));
+  const rows = finalRows.filter(row => {
     const epoch = typeof row.started_at === 'number' ? row.started_at : row.ended_at;
     return inWindow(typeof epoch === 'number' ? epoch * 1000 : NaN, window, diag);
   });
-  return { rows, flag: complete ? 'measured' : 'unavailable' };
+  return { rows, providerIds, flag: complete ? 'measured' : 'unavailable' };
 }
 
+const commandRules = {
+  dispatch_hetero: /dispatch-hetero/,
+  dispatch_author: /dispatch-author/,
+  dispatch_review: /dispatch-review/,
+};
+const commandKeys = Object.keys(commandRules);
 const transcriptKeys = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'];
 const hasUsage = (usage, keys) => keys.some(k => numeric(usage?.[k]));
 // Match the executable position, including a node script after a shell separator.
 const stageCommand = /(?:^|[;&|\n])\s*(?:(?:\w+=\S+|env)\s+)*(?:(?:[^\s;&|]*\/)?node\s+)?(?:"(?:[^"\n]*\/)?stage-advance\.js"|'(?:[^'\n]*\/)?stage-advance\.js'|(?:[^\s;"'&|]*\/)?stage-advance\.js)(?=\s|$)/;
 
 function transition(block) {
-  if (block.is_error) return null;
   const content = block.content;
   const text = Array.isArray(content) ? content.filter(c => c?.type === 'text').map(c => c.text).join('\n') : content;
   try {
     if (typeof text !== 'string' || !text.trimStart().startsWith('{')) return null;
     const result = JSON.parse(text);
-    if (result?.allowed === true && Object.hasOwn(result, 'from') && result.from !== result.to && name(result.to)) return result.to;
+    if (result?.allowed === false) return false;
+    if (!block.is_error && result?.allowed === true && Object.hasOwn(result, 'from') && name(result.to)) {
+      return result.from === result.to ? false : result.to;
+    }
   } catch { /* missing, failed and unparseable calls have a separate count */ }
   return null;
 }
@@ -191,7 +225,7 @@ async function collect(args) {
   if (!validHost(host)) throw Error('invalid host');
   const skillsDir = args['skills-dir'] || path.join(repo, 'skills');
   const skills = fs.readdirSync(skillsDir, { withFileTypes: true })
-    .filter(e => e.isDirectory() && fs.existsSync(path.join(skillsDir, e.name, 'SKILL.md'))).map(e => e.name);
+    .filter(e => e.isDirectory() && name(e.name) && fs.existsSync(path.join(skillsDir, e.name, 'SKILL.md'))).map(e => e.name);
   const nodes = JSON.parse(fs.readFileSync(path.join(repo, 'references/stage-graph.json'), 'utf8')).node_ids;
   const state = args['state-dir'] || stateDir();
   const projectsDir = args['projects-dir'] || path.join(os.homedir(), '.claude', 'projects');
@@ -199,7 +233,6 @@ async function collect(args) {
   for (const source of ['transcript', 'dispatch', 'gates']) diagnostics[source] = counters(['missing_time', 'malformed'], 0);
   const defaultLedger = !process.env.AUTOPILOT_STATE_DIR && process.env.AUTOPILOT_LIVE_DIR || state;
   const ledger = await readLedger(args['ledger-dir'] || args['state-dir'] || defaultLedger, window, diagnostics.dispatch);
-  const providerIds = new Set(ledger.rows.filter(r => hasUsage(r.usage, USAGE_KEYS)).map(r => r.provider_session_id));
   const measuredSessions = new Set();
   const directory = seatDirectory(args);
   const seats = dict();
@@ -207,10 +240,21 @@ async function collect(args) {
   const incomplete = new Set();
   const messages = new Map();
   const assigned = new Map();
+  const calls = [];
+  const results = new Map();
+  const seenTools = new Set();
 
+  function firstToolUse(messageId, toolId) {
+    if (!toolId) return true;
+    const key = JSON.stringify([messageId, toolId]);
+    if (seenTools.has(key)) return false;
+    seenTools.add(key);
+    return true;
+  }
+  const projectSeat = project => host + '/' + (projectName(project) ? project : '未歸席');
   function seat(key, attributed) {
     return seats[key] ||= {
-      skills: counters(skills, null), nodes: counters(nodes, null), tokens_by_model: dict(),
+      skills: counters(skills, null), nodes: counters(nodes, null), commands: counters(commandKeys, null), tokens_by_model: dict(),
       flags: { attribution: attributed ? 'measured' : 'unavailable', transcript: 'unavailable',
         ...counters(['unavailable_nodes', 'synthetic', 'missing_usage'], null) },
     };
@@ -218,7 +262,7 @@ async function collect(args) {
   function markReadable(s) {
     if (s.flags.transcript === 'measured') return;
     s.flags.transcript = 'measured';
-    for (const map of [s.skills, s.nodes, s.flags]) {
+    for (const map of [s.skills, s.nodes, s.commands, s.flags]) {
       for (const value of Object.values(map)) if (value?.value === null) Object.assign(value, cell(0));
     }
   }
@@ -226,7 +270,7 @@ async function collect(args) {
   async function walk(dir, project) {
     const entries = list(dir);
     if (!entries) {
-      incomplete.add(seat(host + '/' + project, false));
+      incomplete.add(seat(projectSeat(project), false));
       return false;
     }
     let found = false;
@@ -244,34 +288,38 @@ async function collect(args) {
       const projectName = /^-home-.+?-projects-(.+)$/.exec(project)?.[1];
       const member = !temp && (only(directory.sessions.get(sid)) ||
         only(directory.projects.get(project) || directory.projects.get(projectName)));
-      const key = member || host + '/' + (temp ? '派工暫存' : project);
+      const key = member || projectSeat(temp ? '派工暫存' : project);
       const s = seat(key, member);
       if (member) addMember(assigned, sid, member);
-      const calls = new Map();
-      const results = new Map();
-      const seenTools = new Set();
       const ok = await readRows(file, diagnostics.transcript, row => {
-        const within = inWindow(Date.parse(row.timestamp), window, diagnostics.transcript);
-        if (!within || !row.message) return;
+        const time = Date.parse(row.timestamp);
+        const within = inWindow(time, window, diagnostics.transcript);
+        if (row.type === 'assistant' && Number.isFinite(time) && row.message?.model !== '<synthetic>' &&
+            hasUsage(row.message?.usage, transcriptKeys)) measuredSessions.add(sid);
+        if (!Number.isFinite(time) || !row.message) return;
         const msg = row.message;
         const blocks = Array.isArray(msg.content) ? msg.content : [];
         for (const block of blocks) {
           if (!block) continue;
           if (row.type === 'user' && block.type === 'tool_result' && block.tool_use_id) {
             const to = transition(block);
-            if (to) results.set(block.tool_use_id, to);
+            results.set(block.tool_use_id, { to, within });
           }
-          if (row.type !== 'assistant' || block.type !== 'tool_use' || seenTools.has(block.id)) continue;
-          if (block.id) seenTools.add(block.id);
-          if (block.name === 'Skill' && name(block.input?.skill)) {
+          if (row.type !== 'assistant' || block.type !== 'tool_use') continue;
+          if (within && block.name === 'Skill' && name(block.input?.skill)) {
             const skill = block.input.skill.replace(/^[^:]+:/, '');
-            if (name(skill)) increment(s.skills, skill);
+            if (name(skill) && firstToolUse(msg.id, block.id)) increment(s.skills, skill);
           }
-          if (block.name === 'Bash' && typeof block.input?.command === 'string' && stageCommand.test(block.input.command)) {
-            calls.set(block.id || Symbol(), !/(?:^|\s)--(?:coarse|resume-from)(?:[=\s]|$)/.test(block.input.command));
+          if (block.name === 'Bash' && typeof block.input?.command === 'string') {
+            const command = block.input.command;
+            const direct = within ? commandKeys.filter(key => commandRules[key].test(command)) : [];
+            const stage = stageCommand.test(command) && !/(?:^|\s)--(?:coarse|resume-from)(?:[=\s]|$)/.test(command);
+            if ((!stage && !direct.length) || !firstToolUse(msg.id, block.id)) continue;
+            for (const key of direct) increment(s.commands, key);
+            if (stage) calls.push({ id: block.id, s, within });
           }
         }
-        if (row.type !== 'assistant') return;
+        if (!within || row.type !== 'assistant') return;
         // Keep only the projected token fields. A later measured copy can fill a streaming placeholder.
         const id = msg.id || Symbol();
         if (messages.has(id) && !hasUsage(msg.usage, transcriptKeys)) return;
@@ -279,39 +327,40 @@ async function collect(args) {
         const usage = Object.fromEntries(transcriptKeys.filter(k => numeric(msg.usage?.[k])).map(k => [k, msg.usage[k]]));
         messages.set(id, { sid, s, model, usage });
       });
-      for (const [id, normal] of calls) {
-        const to = normal && results.get(id);
-        if (to) increment(s.nodes, to);
-        else increment(s.flags, 'unavailable_nodes');
-      }
       if (ok) { markReadable(s); readableTranscripts = true; }
       else incomplete.add(s);
     }
     return found;
   }
   for (const f of list(projectsDir) || []) {
-    if (f.isDirectory() && !await walk(path.join(projectsDir, f.name), f.name)) seat(host + '/' + f.name, false);
+    if (f.isDirectory() && !await walk(path.join(projectsDir, f.name), f.name)) seat(projectSeat(f.name), false);
   }
   for (const members of directory.sessions.values()) {
     for (const member of members) seat(member, true);
   }
   if (!Object.keys(seats).length) seat(host + '/未歸席', false);
 
+  for (const { id, s, within } of calls) {
+    const result = results.get(id);
+    if (!(result ? result.within : within)) continue;
+    if (result?.to) increment(s.nodes, result.to);
+    else if (result?.to !== false) increment(s.flags, 'unavailable_nodes');
+  }
   for (const { sid, s, model, usage } of messages.values()) {
     if (model === '<synthetic>') increment(s.flags, 'synthetic');
     else if (!hasUsage(usage, transcriptKeys)) increment(s.flags, 'missing_usage');
     else {
-      measuredSessions.add(sid);
-      if (providerIds.has(sid)) continue;
+      if (ledger.providerIds.has(sid)) continue;
       addUsage(s.tokens_by_model[model] ||= dict(), usage, transcriptKeys);
     }
   }
   for (const s of incomplete) {
     s.flags.transcript = 'unavailable';
-    for (const map of [s.skills, s.nodes, s.flags, ...Object.values(s.tokens_by_model)]) {
+    for (const map of [s.skills, s.nodes, s.commands, s.flags, ...Object.values(s.tokens_by_model)]) {
       for (const c of Object.values(map)) if (c?.flag === 'measured') c.partial = true;
     }
   }
+  fillSkillRows(Object.values(seats));
   const dispatch = { by_engine: dict(), unattributed: dict(), flag: ledger.flag };
   for (const r of ledger.rows) {
     if (!hasUsage(r.usage, USAGE_KEYS) && measuredSessions.has(r.provider_session_id)) continue;
@@ -349,4 +398,4 @@ if (require.main === module) {
   Promise.resolve().then(() => collect(parseArgs({ options }).values)).then(b => console.log(JSON.stringify(b)))
     .catch(() => { console.error('usage-week-collect: invalid options or unreadable configuration'); process.exitCode = 1; });
 }
-module.exports = { SCHEMA, weekStart, windowFor, validHost, transcriptKeys, cell };
+module.exports = { SCHEMA, weekStart, windowFor, validHost, validSeatName, name, transcriptKeys, cell, fillSkillRows, commandKeys };

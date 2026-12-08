@@ -162,6 +162,21 @@ printf "const d = fs.mkdtempSync(\n  // %s pick a prefix\n  'tmp.%s');\n" "$X3" 
 out="$(bash "$SCAN" --files e6.js 2>/dev/null)"
 assert_eq "$(count "$out")" "1" "comment line inside a multi-line call keeps its marker"
 assert_contains "$out" '"line":2' "that marker keeps its original line number"
+# (3f) g5: only the first operand is masked; any X run in it; quotes and comments around it
+printf 'fs.mkdtemp(prefix, () => log("fix-%s"));\n' "$X3" > f1.js
+printf "/*\n fs.mkdtemp('tmp.%s') %s later\n*/\n" "$X3" "$X3" > f2.js
+for f in f1.js f2.js; do
+  out="$(bash "$SCAN" --files "$f" 2>/dev/null)"
+  assert_eq "$(count "$out")" "1" "marker outside the template operand in $f is still reported"
+done
+printf "mktemp '/tmp/run+%s'\n" "$X3" > f3.sh
+printf 'mktemp -d \\\n  %s\n' "$X3" > f4.sh
+printf "mktemp '/tmp/a # b.%s'\n" "$X3" > f5.sh
+printf "fs.mkdtempSync(/* prefix */ 'tmp.%s');\n" "$X3" > f6.js
+for f in f3.sh f4.sh f5.sh f6.js; do
+  out="$(bash "$SCAN" --files "$f" 2>/dev/null)"
+  assert_eq "$(count "$out")" "0" "template operand in $f is not a marker"
+done
 printf '# %s fix later\n' "$X3" > cm.sh
 out="$(bash "$SCAN" --files cm.sh 2>/dev/null)"
 assert_eq "$(count "$out")" "1" "plain comment marker is still a marker"

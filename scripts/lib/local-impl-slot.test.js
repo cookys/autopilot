@@ -584,3 +584,20 @@ test('no ready endpoint keeps endpoint_not_ready without probing', async () => {
   assert.equal(got.detail, 'endpoint_not_ready');
   assert.equal(got.local_slots, null);
 });
+
+test('mixed-failure-detail', async t => {
+  const glmSrv = await leaseServer(503, '{}');
+  t.after(() => glmSrv.srv.close());
+  const glm = { env: { AUTOPILOT_ENDPOINT_GLM_LOCAL_URL: 'http://127.0.0.1:' + glmSrv.srv.address().port,
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN: '', AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT: 'plaintext-private',
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_MODEL: 'glm' } };
+  const qwen = await leaseServer(429);
+  t.after(() => qwen.srv.close());
+  const result = await decide({ env: leaseEnv(qwen.srv.address().port, glm.env) });
+  assert.equal(result.choose, false);
+  assert.equal(result.reason, 'no_free_slot');
+  assert.equal(result.local_lease.status, 429);
+  assert.equal(result.local_lease.granted, false);
+  assert.equal(result.detail, 'glm=http_503;qwen=lease_429');
+  assert.equal(qwen.requests.length, 1);
+});

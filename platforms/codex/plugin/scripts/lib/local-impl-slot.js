@@ -432,7 +432,9 @@ async function chooseEndpoint(env, endpoints, knownEndpoints = {}, leaseConfig) 
         heartbeats: 0, released: false, detail: null } };
     failures.push(`${family}=${result.error}`);
   }
-  if (leaseFailure) return leaseFailure;
+  // Mixed failure (one probe, one lease): keep the lease fields and name every endpoint's error.
+  const tried = failures.filter((f) => !f.endsWith('=endpoint_not_ready'));
+  if (leaseFailure) return tried.length > 1 ? { ...leaseFailure, detail: tried.join(';') } : leaseFailure;
   // No endpoint ready means no probe ran: keep the endpoint_not_ready contract.
   if (failures.every((f) => f.endsWith('=endpoint_not_ready'))) {
     return { choose: false, reason: 'no_free_slot', detail: 'endpoint_not_ready', local_slots: null };

@@ -315,8 +315,8 @@ async function collect(args) {
           if (row.type === 'user' && block.type === 'tool_result' && block.tool_use_id) {
             const to = transition(block);
             const known = results.get(block.tool_use_id)?.to != null;
-            // A denial or same-node result needs no reporting week. Prefer a dated, decoded copy.
-            if (!dated && (to !== false || known)) continue;
+            // Keep an undated decoded outcome until a dated decoded copy is available.
+            if (!dated && (to === null || known)) continue;
             if (to !== null || !known) {
               results.set(block.tool_use_id, { to, within });
             }

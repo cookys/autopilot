@@ -287,14 +287,33 @@ test('stage results own the transition week across the Monday boundary', t => {
 
 for (const [outcome, result] of Object.entries({
   denial: { allowed: false }, 'same-node update': { allowed: true, from: 'verify', to: 'verify' },
+  transition: { allowed: true, from: 'implement', to: 'verify' },
 })) {
   test('a dated call with an undated ' + outcome + ' contributes zero unavailable nodes', t => {
     const { collect, rows } = fixture(t);
     rows(project + 'parent.jsonl', assistant('calls', 'model', {}, [stageCall('stage')]),
       { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'stage', content: JSON.stringify(result) }] } });
-    const seat = collect().seats.first;
+    const bundle = collect();
+    const seat = bundle.seats.first;
+    assert.deepEqual(bundle.diagnostics.transcript.missing_time, measured(1));
     assert.deepEqual(seat.flags.unavailable_nodes, measured(0));
     assert.deepEqual(seat.nodes.verify, measured(0));
+  });
+}
+
+for (const datedFirst of [false, true]) {
+  test('a dated transition copy owns the week when read ' + (datedFirst ? 'first' : 'last'), t => {
+    const { collect, rows } = fixture(t);
+    const undated = stageResult('stage');
+    const dated = stageResult('stage', end);
+    rows(project + 'parent.jsonl', assistant('calls', 'model', {}, [stageCall('stage')]),
+      ...(datedFirst ? [dated, undated] : [undated, dated]));
+    const callWeek = collect('--week', '2026-W49').seats.first;
+    const resultWeek = collect('--week', '2026-W50').seats.first;
+    assert.deepEqual(callWeek.nodes.verify, measured(0));
+    assert.deepEqual(resultWeek.nodes.verify, measured(1));
+    assert.deepEqual(callWeek.flags.unavailable_nodes, measured(0));
+    assert.deepEqual(resultWeek.flags.unavailable_nodes, measured(0));
   });
 }
 

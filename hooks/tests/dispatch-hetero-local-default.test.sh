@@ -28,9 +28,10 @@ const http = require('http'), fs = require('fs');
 const [statusFile, logFile, portFile, busyFile] = process.argv.slice(2);
 const server = http.createServer((req, res) => {
   const chunks=[]; req.on('data', c=>chunks.push(c)); req.on('end', ()=>{
-    fs.appendFileSync(logFile, JSON.stringify({method:req.method,url:req.url})+'\n');
+    let bodyModel = null; try { bodyModel = JSON.parse(Buffer.concat(chunks).toString('utf8')).model || null; } catch (_) {}
+    fs.appendFileSync(logFile, JSON.stringify({method:req.method,url:req.url,auth:req.headers.authorization||null,model:bodyModel})+'\n');
     if (req.method === 'GET' && req.url === '/v1/models' && fs.readFileSync(busyFile,'utf8').trim() === 'busy') { res.writeHead(503); res.end(); return; }
-    if (req.method === 'GET' && req.url === '/v1/models') { res.writeHead(200, {'content-type':'application/json'}); res.end(JSON.stringify({data:[{id:'GLM-5.3-Flash-NVFP4'}]})); return; }
+    if (req.method === 'GET' && req.url === '/v1/models') { let ids = ['GLM-5.3-Flash-NVFP4']; try { ids = fs.readFileSync(busyFile + '.models','utf8').split(/\s+/).filter(Boolean); } catch (_) {} res.writeHead(200, {'content-type':'application/json'}); res.end(JSON.stringify({data:ids.map(id=>({id}))})); return; }
     if (req.method === 'POST' && req.url === '/v1/local/lease') {
       const status = Number(fs.readFileSync(statusFile,'utf8').trim());
       if (status !== 201) { res.writeHead(status); res.end('{}'); return; }
@@ -75,6 +76,7 @@ cat > "$STUB_CLAUDE" <<'EOF'
 cat > got-prompt.txt
 pwd > worktree-pwd.txt
 printf '%s\n' "$@" > local-argv.txt
+printf 'base=%s\ntoken=%s\n' "${ANTHROPIC_BASE_URL:-}" "${ANTHROPIC_AUTH_TOKEN:-}" >> local-argv.txt
 [ -z "${LEASE_WORKER_SLEEP:-}" ] || sleep "$LEASE_WORKER_SLEEP"
 printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
 EOF
@@ -546,6 +548,7 @@ cat > "$STUB_CLAUDE" <<'EOF'
 cat > got-prompt.txt
 pwd > worktree-pwd.txt
 printf '%s\n' "$@" > local-argv.txt
+printf 'base=%s\ntoken=%s\n' "${ANTHROPIC_BASE_URL:-}" "${ANTHROPIC_AUTH_TOKEN:-}" >> local-argv.txt
 [ -z "${LEASE_WORKER_SLEEP:-}" ] || sleep "$LEASE_WORKER_SLEEP"
 printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
 EOF
@@ -572,6 +575,7 @@ cat > "$STUB_CLAUDE" <<'EOF'
 cat > got-prompt.txt
 pwd > worktree-pwd.txt
 printf '%s\n' "$@" > local-argv.txt
+printf 'base=%s\ntoken=%s\n' "${ANTHROPIC_BASE_URL:-}" "${ANTHROPIC_AUTH_TOKEN:-}" >> local-argv.txt
 printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
 EOF
 chmod +x "$STUB_CLAUDE"
@@ -733,6 +737,33 @@ assert_not_contains "$ERR" "is not in the /models list" "sm: pre-probe finds the
 assert_not_contains "$ERR" "retreating once to cloud rung" "sm: no cloud retreat"
 assert_eq "glm_local" "$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).endpoint||"")' "$MF")" "sm: manifest endpoint is glm_local"
 assert_eq "0" "$EXIT" "sm: tokenless loopback local run exits 0 (no bearer needed on 127.0.0.1)"
+SM_CALL="$(git -C "$SBX" show "feat/local-sm:local-argv.txt" 2>/dev/null)"
+assert_contains "$SM_CALL" "$(printf -- '--model\nGLM-5.3-Flash-NVFP4')" "sm: the local worker is launched with the served id"
+assert_contains "$SM_CALL" "base=http://127.0.0.1:${LEASE_PORT}" "sm: the worker points at the loopback endpoint"
+assert_contains "$SM_CALL" "token=local-no-auth" "sm: tokenless placeholder, never a real bearer"
+# (sm-other) The configured id is absent from /models but the endpoint lists another model: reachable
+# (PM 01M9BRXSMN 3), and the unpinned run carries the served id to the worker.
+printf 'some-other-model\n' > "$LEASE_BUSY_FILE.models"
+SM_BEFORE="$(grep -c '"url":"/v1/messages"' "$LEASE_LOG" || true)"
+RUNS="$TEST_TMP/runs-smneg"; mkdir -p "$RUNS"
+OUT="$(cd "$SBX" && env -u AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN -u AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN -u AUTOPILOT_LOCAL_SLOTS_CMD \
+  PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" \
+  AUTOPILOT_ENDPOINTS_ENV="$TEST_TMP/absent-endpoints.env" AUTOPILOT_ENDPOINT_PREPROBE=on \
+  AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL= \
+  AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:${LEASE_PORT}" AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private \
+  AUTOPILOT_ENDPOINT_GLM_LOCAL_MODEL=GLM-5.3-Flash-NVFP4 \
+  "$SCRIPT" --no-verify-tip --context-window off --branch feat/local-smneg --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/smneg.err")"; EXIT=$?
+rm -f "$LEASE_BUSY_FILE.models"
+assert_eq "some-other-model" "$(json_get "$OUT" model)" "sm-other: run takes the served id"
+assert_contains "$(git -C "$SBX" show "feat/local-smneg:local-argv.txt" 2>/dev/null)" "$(printf -- '--model\nsome-other-model')" "sm-other: worker is launched with the served id"
+# (sm-neg) /models lists no model at all: the pre-probe is unreachable (no local inference follows).
+printf '\n' > "$LEASE_BUSY_FILE.models"
+SMNEG="$(env -u AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN AUTOPILOT_ENDPOINTS_ENV="$TEST_TMP/absent-endpoints.env" \
+  AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:${LEASE_PORT}" AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private \
+  timeout 10 node "$(dirname "$SCRIPT")/lib/endpoint-probe.js" --endpoint glm_local --model GLM-5.3-Flash-NVFP4)"
+rm -f "$LEASE_BUSY_FILE.models"
+assert_contains "$SMNEG" '"decision":"unreachable"' "sm-neg: empty /models is unreachable"
+assert_contains "$SMNEG" "lists no model" "sm-neg: the reason names the empty list"
 
 MUT_DH="$TEST_TMP/dispatch-hetero.nopace.sh"
 node -e '

@@ -422,8 +422,11 @@ async function probeLocalHealth(info, timeoutMs = HTTP_TIMEOUT_MS) {
   try { models = JSON.parse(result.body)?.data; } catch {
     return { error: 'malformed' };
   }
-  if (!Array.isArray(models) || !models.some(m => m?.id === info.model)) return { error: 'model_missing' };
-  return { status: result.status, model: info.model };
+  // Any listed model means reachable (PM 01M9BRXSMN 3): the configured id when it is listed,
+  // otherwise the first served id, so a renamed model file does not take the slot down.
+  const ids = Array.isArray(models) ? models.map(m => m?.id).filter(id => typeof id === 'string' && id) : [];
+  if (ids.length === 0) return { error: 'model_missing' };
+  return { status: result.status, model: ids.includes(info.model) ? info.model : ids[0] };
 }
 
 async function chooseEndpoint(env, endpoints, knownEndpoints = {}, leaseConfig) {

@@ -576,14 +576,15 @@ async function healthFixture(t, name, body) {
 }
 
 test('health-model-match', async t => {
-  for (const [body, expected] of [
-    ['{"data":[]}', false], ['invalid', false], ['{"data":[{"id":"glm-other"}]}', false],
-    ['{"data":[{"id":"glm-other"},{"id":"glm"}]}', true],
+  // PM 01M9BRXSMN 3: any listed model is reachable; the configured id wins when listed, else the first id.
+  for (const [body, expected, model] of [
+    ['{"data":[]}', false], ['invalid', false], ['{"data":[{"id":"glm-other"}]}', true, 'glm-other'],
+    ['{"data":[{"id":"glm-other"},{"id":"glm"}]}', true, 'glm'],
   ]) {
     const glm = await healthFixture(t, 'glm', body);
     const result = await decide({ env: readyEnv({ ...glm.env, AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: '' }) });
     assert.equal(result.choose, expected, body);
-    if (expected) assert.equal(result.model, 'glm');
+    if (expected) assert.equal(result.model, model, body);
   }
 });
 

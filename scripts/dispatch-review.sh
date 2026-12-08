@@ -1107,7 +1107,7 @@ process.stdout.write(row.map(clean).join("|"));
         _rv_apply=1
       fi
       if [[ "$_rv_apply" -eq 1 && "$_rv_pol" == "cloud-fallback" ]]; then
-        endpoint_preprobe "$ENDPOINT" "$MODEL"
+        endpoint_preprobe "$ENDPOINT" "$MODEL" pin
         if [[ -n "$PROBE_JSON" ]]; then
           SERVED_BY="$ENDPOINT"
           case "$PROBE_DECISION" in

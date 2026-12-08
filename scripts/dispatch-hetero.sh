@@ -4132,7 +4132,7 @@ if [ "$RUNNER" = "local" ]; then
 fi
 # --runner local (explicit or the implementer default) with no --model uses the selected endpoint family. An explicit --model wins.
 if [ "$LOCAL_RUNNER" -eq 1 ] && [ "$MODEL_SUPPLIED" -eq 0 ]; then
-  MODEL="${_slot_model:-${_slot_family:-qwen}}"
+  if [ "${IMPLICIT_LOCAL_DEFAULT:-0}" = "1" ]; then MODEL="${_slot_model:-${_slot_family:-qwen}}"; else MODEL="${_slot_family:-qwen}"; fi
   MODEL_IS_DEFAULT=0
 fi
 # The reviewed run's actual seat (implicit local or the cloud seat this invocation
@@ -4567,7 +4567,8 @@ if [ -n "$ENDPOINT" ]; then
   # nothing is recorded about the endpoint, so the next dispatch probes it afresh.
   # shellcheck source=lib/endpoint-probe.sh
   . "$SELF_DIR/lib/endpoint-probe.sh"
-  endpoint_preprobe "$ENDPOINT" "$MODEL"
+  _pp_pin=""; [ "$MODEL_SUPPLIED" -eq 1 ] && _pp_pin=pin   # an explicit --model is pinned: unlisted means unreachable
+  endpoint_preprobe "$ENDPOINT" "$MODEL" "$_pp_pin"; unset _pp_pin
   case "$PROBE_DECISION" in
     unreachable|busy)
       if [ "$PROBE_DECISION" = "busy" ]; then
@@ -4576,7 +4577,15 @@ if [ -n "$ENDPOINT" ]; then
       hetero_endpoint_cloud_fallback
       echo "dispatch-hetero: endpoint pre-probe ${ENDPOINT}: ${PROBE_DECISION} (status ${PROBE_STATUS:-none}, ${PROBE_MS:-0} ms, ${PROBE_REASON}); no worker started" >&2
       die_probe_unavailable ;;
-    ok) echo "dispatch-hetero: endpoint pre-probe ${ENDPOINT}: ok (status ${PROBE_STATUS}, ${PROBE_MS} ms); served by local endpoint ${ENDPOINT}" >&2 ;;
+    ok)
+      # The endpoint serves a different id than the one this run carried: an unpinned run takes the
+      # served id (PM 01M9BRXSMN 3: reachability is "lists any model", never a family-name match).
+      if [ -n "${PROBE_SERVED_MODEL:-}" ] && [ "$MODEL_SUPPLIED" -eq 0 ]; then
+        echo "dispatch-hetero: endpoint pre-probe ${ENDPOINT}: ${MODEL} is not listed; using served model ${PROBE_SERVED_MODEL}" >&2
+        MODEL="$PROBE_SERVED_MODEL"
+        export AUTOPILOT_REVIEWED_IMPLEMENTER_MODEL="$MODEL"
+      fi
+      echo "dispatch-hetero: endpoint pre-probe ${ENDPOINT}: ok (status ${PROBE_STATUS}, ${PROBE_MS} ms); served by local endpoint ${ENDPOINT}" >&2 ;;
     "") ;;
     *) echo "dispatch-hetero: endpoint pre-probe ${ENDPOINT}: ${PROBE_DECISION} (${PROBE_REASON}); dispatching to local endpoint ${ENDPOINT}" >&2 ;;
   esac
@@ -5071,6 +5080,9 @@ if (!Array.isArray(cmds) || cmds.length === 0) {
 }
 const env = Object.assign({}, process.env);
 delete env.AUTOPILOT_SESSION_ID;
+// The tip's tests must reach their own stubs, never the live endpoint this dispatch resolved
+// (01M99NQP8Z: inherited AUTOPILOT_ENDPOINT_GLM_LOCAL_* sent local-impl-slot tests to 127.0.0.1:8010).
+for (const k of Object.keys(env)) if (k.startsWith("AUTOPILOT_ENDPOINT_")) delete env[k];
 let devnull = null;
 try { devnull = fs.openSync("/dev/null", "r"); } catch (e) { devnull = "ignore"; }
 function combinedText(out, err) {

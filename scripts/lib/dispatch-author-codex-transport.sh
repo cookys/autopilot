@@ -14,15 +14,6 @@
 # Sets: CODEX_RUN_DIR, CODEX_STDOUT, CODEX_STDERR, CODEX_SIDECAR
 codex_transport_create_artifacts() {
   local dir f
-  # These run dirs are kept after exit for raw_log readers, so no trap removes them; this uid's ones
-  # untouched for 3 days are removed here instead (fleet 01M97NTZ8X: they piled up in /tmp). Only real
-  # directories (find does not follow links) named exactly like mktemp made them, below the root
-  # (-mindepth 1), with no file inside written in the last 3 days (a live run keeps writing stdout).
-  local _old
-  while IFS= read -r -d '' _old; do
-    [ -z "$(find "$_old" -mindepth 1 -mmin -4320 -print -quit 2>/dev/null)" ] && rm -rf -- "$_old"
-  done < <(find "${TMPDIR:-/tmp}" -mindepth 1 -maxdepth 1 -type d -user "$(id -u)" -mmin +4320 \
-    -regextype posix-extended -regex '.*/dispatch-author-codex-[A-Za-z0-9]{6}' -print0 2>/dev/null)
   dir="$(mktemp -d -t dispatch-author-codex-XXXXXX)" || return 1
   chmod 700 "$dir" || { rm -rf "$dir"; return 1; }
   # Owner must be the invoking uid (mktemp default); refuse anything else.

@@ -67,11 +67,9 @@ if [[ "${AUTOPILOT_TEST_JOBS:-}" =~ ^[1-9][0-9]*$ ]]; then jobs=$AUTOPILOT_TEST_
 if [[ "${AUTOPILOT_POST_MERGE_JOBS:-}" =~ ^[1-9][0-9]*$ ]]; then jobs=$AUTOPILOT_POST_MERGE_JOBS; fi
 
 # Two full worktrees (about 200 MB each) plus logs: on the big-scratch disk, not the root partition (fleet 01M97NTZ8X).
-big_tmp=$(node "$SCRIPT_DIR/lib/big-tmp.js" --prune post-merge-suite. 2>/dev/null) || big_tmp=""
+big_tmp=$(node "$SCRIPT_DIR/lib/big-tmp.js" 2>/dev/null) || big_tmp=""
 [ -n "$big_tmp" ] && [ -d "$big_tmp" ] || big_tmp="${TMPDIR:-/tmp}"
 tmp=$(mktemp -d "$big_tmp/post-merge-suite.XXXXXX")
-# Owner marker: the stale prune above removes only dirs whose owning process is gone.
-node "$SCRIPT_DIR/lib/big-tmp.js" --claim "$tmp" --pid "$$" 2>/dev/null || true
 wt=$tmp/merged
 basewt=$tmp/base
 cleanup() {

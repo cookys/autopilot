@@ -115,3 +115,22 @@ test('isoWeekFile 取 ISO 週', () => {
   assert.equal(isoWeekFile(new Date('2026-12-08T00:00:00Z')), '2026-W50-go-ledger.md');
   assert.equal(isoWeekFile(new Date('2026-11-09T00:00:00Z')), '2026-W46-go-ledger.md');
 });
+
+test('換行輸入被拒,fleet 與 ledger 都沒被呼叫', () => {
+  for (const [flag, val] of [['--scope-text', '甲\n乙'], ['--branch', 'develop\nx'], ['--executors', 'ns/c/a\nns/c/b']]) {
+    const s = setup();
+    const args = giveArgs(s.ledger);
+    args[args.indexOf(flag) + 1] = val;
+    assert.equal(main(args, s.ctx), 2, flag);
+    assert.equal(s.f.calls.length, 0, flag);
+    assert.ok(!fs.existsSync(s.ledger), flag);
+  }
+});
+
+test('--branch 含 40 碼被拒,且在步驟 1 之前', () => {
+  const s = setup();
+  const args = giveArgs(s.ledger);
+  args[args.indexOf('--branch') + 1] = `x/${FULL}`;
+  assert.equal(main(args, s.ctx), 2);
+  assert.equal(s.f.calls.length, 0);
+});

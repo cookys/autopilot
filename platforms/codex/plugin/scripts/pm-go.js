@@ -63,7 +63,13 @@ function give(opts, ctx) {
   if (!PREFIX_RE.test(opts.sha)) { io.err('--sha 要 7 至 40 碼十六進位前綴'); return 2; }
   const executors = opts.executors.split(',').map((s) => s.trim()).filter(Boolean);
   if (!executors.length) { io.err('--executors 至少一個位址'); return 2; }
-  try { assertNo40Hex('--scope-text', opts.scopeText); } catch (e) { io.err(e.message); return 2; }
+  for (const k of ['task', 'branch', 'executors', 'scopeText']) {
+    if (/[\r\n]/.test(opts[k])) { io.err(`--${k.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase())} 不可含換行`); return 2; }
+  }
+  try {
+    assertNo40Hex('--scope-text', opts.scopeText);
+    assertNo40Hex('--branch', opts.branch);
+  } catch (e) { io.err(e.message); return 2; }
   const dry = !!opts.dryRun;
   const ledger = opts.ledger || path.join(process.env.PM_LOG_DIR || DEFAULT_LOG_DIR, isoWeekFile(now()));
 
@@ -123,6 +129,7 @@ function reply(opts, ctx) {
   const { runner, io } = ctx;
   for (const k of ['task', 'to', 'text']) if (!opts[k]) { io.err(`缺少參數 --${k}`); return 2; }
   if (!ULID_RE.test(opts.task)) { io.err('--task 要 26 碼單號'); return 2; }
+  if (/[\r\n]/.test(opts.to)) { io.err('--to 不可含換行'); return 2; }
   if (HEX40_RE.test(opts.text)) { io.err('--text 含 40 碼十六進位,請改用 12 碼前綴'); return 2; }
   const body = `${opts.task}\n${opts.text}`;
   if (opts.dryRun) { io.out(`dry-run: fleet send ${opts.to} <<\n${body}`); return 0; }

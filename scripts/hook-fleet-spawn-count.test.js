@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 'use strict';
+// fast-gate: full-only (runs every registered hook for real, ~35 s; covered by the full suite)
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { execFileSync, spawnSync } = require('node:child_process');

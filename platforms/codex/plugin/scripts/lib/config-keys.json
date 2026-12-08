@@ -11477,6 +11477,19 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_SPAWN_COUNT_HOOK_TIMEOUT_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "platforms/codex/plugin/scripts/hook-fleet-spawn-count.js",
+        "scripts/hook-fleet-spawn-count.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
       "name": "AUTOPILOT_SPAWN_COUNT_ROOT",
       "kind": "env",
       "audience": "internal",

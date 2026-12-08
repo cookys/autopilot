@@ -101,3 +101,53 @@ test('hooks of one event start together: two 1.3 s prompt hooks keep the two-pro
     assert.ok(challenge.window_ms < 5000, `window ${challenge.window_ms} ms`);
   } finally { fx.cleanup(); }
 });
+
+test('a hook timeout kills the whole hook process group, not only sh', () => {
+  const fs = require('node:fs');
+  const fx = fixtureCheckout({ Stop: [], UserPromptSubmit: [] });
+  const pidFile = path.join(fx.dir, 'child.pid');
+  fs.writeFileSync(path.join(fx.dir, 'hooks/hooks.json'), JSON.stringify({ hooks: {
+    Stop: [{ matcher: '', hooks: [{ type: 'command', command: `sh -c 'sleep 60 & echo $! > ${pidFile}; wait'` }] }],
+    UserPromptSubmit: [{ matcher: '', hooks: [{ type: 'command', command: 'true' }] }] } }));
+  try {
+    const r = spawnSync(process.execPath, [path.join(__dirname, 'hook-fleet-spawn-count.js')], { encoding: 'utf8', timeout: 60000,
+      env: { ...cleanEnv(), AUTOPILOT_SPAWN_COUNT_ROOT: fx.dir, AUTOPILOT_SPAWN_COUNT_HOOK_TIMEOUT_MS: '1500' } });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /Stop hook failed \(signal SIGKILL\)/);
+    const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, `grandchild ${pid} outlived the hook timeout`);
+  } finally { fx.cleanup(); }
+});
+
+test('a failing hook waits for its siblings before the sample HOME is removed', () => {
+  const fs = require('node:fs');
+  const fx = fixtureCheckout({ Stop: [], UserPromptSubmit: [] });
+  const mark = path.join(fx.dir, 'sibling');
+  fs.writeFileSync(path.join(fx.dir, 'hooks/hooks.json'), JSON.stringify({ hooks: {
+    Stop: [{ matcher: '', hooks: [{ type: 'command', command: 'exit 1' },
+      { type: 'command', command: `sleep 1; if [ -d "$HOME" ]; then echo home > ${mark}; else echo gone > ${mark}; fi` }] }],
+    UserPromptSubmit: [{ matcher: '', hooks: [{ type: 'command', command: 'true' }] }] } }));
+  try {
+    const r = countWith(fx.dir);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /Stop hook failed \(exit 1\): exit 1/);
+    assert.equal(fs.readFileSync(mark, 'utf8').trim(), 'home', 'HOME was removed while a sibling hook still ran');
+  } finally { fx.cleanup(); }
+});
+
+test('one recorded call keeps arguments holding a newline or 0x1f intact', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const { recorder, parseLog } = require('./hook-fleet-spawn-count.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-fleet-count-fixture-'));
+  try {
+    const bin = path.join(dir, 'fleet');
+    const log = path.join(dir, 'argv');
+    fs.writeFileSync(bin, recorder('fleet', 'true'), { mode: 0o755 });
+    const args = ['task', 'a\nb', 'c\x1fd', ''];
+    execFileSync(bin, args, { env: { PATH: '/usr/bin:/bin', SPAWN_LOG: log } });
+    execFileSync(bin, [], { env: { PATH: '/usr/bin:/bin', SPAWN_LOG: log } });
+    assert.deepEqual(parseLog(fs.readFileSync(log, 'utf8')), [['fleet', ...args], ['fleet']]);
+    assert.throws(() => parseLog('2\0fleet\0x\0'), /malformed/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

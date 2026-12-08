@@ -39,12 +39,25 @@ const challenge = `為什麼結了 ${TASK}`;
 
 // The fakes are plain sh: the argv line is appended as the first command, before any other work and
 // without an interpreter start-up, so a caller that kills the fake on its timeout still finds it counted.
-// Fields are joined with the unit separator (0x1f) and written with one printf.
-const US = '\x1f';
+// One record per call, written with one printf: NUL-terminated fields, the argument count first, then
+// the binary and every argument, so an argument holding a newline or any other byte cannot split a record.
 const recorder = (bin, reply) => `#!/bin/sh
-line=${bin}; for a in "$@"; do line="$line${US}$a"; done; printf '%s\\n' "$line" >> "$SPAWN_LOG"
+printf '%s\\0' "$#" ${bin} "$@" >> "$SPAWN_LOG"
 ${reply}
 `;
+// Parse a log of such records into [bin, ...args] entries; a truncated record is an error, not a short count.
+function parseLog(text) {
+  const fields = text.split('\0');
+  if (fields.pop() !== '') throw new Error('hook-fleet-spawn-count: spawn log ends inside a field');
+  const calls = [];
+  for (let i = 0; i < fields.length;) {
+    const argc = Number(fields[i]);
+    if (!/^\d+$/.test(fields[i]) || i + 2 + argc > fields.length) throw new Error('hook-fleet-spawn-count: malformed spawn log record');
+    calls.push(fields.slice(i + 1, i + 2 + argc));
+    i += 2 + argc;
+  }
+  return calls;
+}
 const FLEET_REPLY = `case "$1" in
   tasks) echo '[]' ;;
   pm) echo '{"projects":[]}' ;;
@@ -53,11 +66,13 @@ const FLEET_REPLY = `case "$1" in
 esac`;
 
 // Run one hook command; resolve with its exit status (0 passes, 2 blocks), reject on anything else.
+// Each hook leads its own process group, so the timeout kills the hook's children too, not only sh.
+const HOOK_TIMEOUT_MS = Number(process.env.AUTOPILOT_SPAWN_COUNT_HOOK_TIMEOUT_MS) || 30000;
 function runHook(command, hookEvent, input, env) {
   return new Promise((resolve, reject) => {
-    const child = spawn('sh', ['-c', command], { cwd: env.HOME, env: { ...env, CLAUDE_PLUGIN_ROOT: root }, stdio: ['pipe', 'ignore', 'pipe'] });
+    const child = spawn('sh', ['-c', command], { cwd: env.HOME, env: { ...env, CLAUDE_PLUGIN_ROOT: root }, stdio: ['pipe', 'ignore', 'pipe'], detached: true });
     let stderr = '';
-    const timer = setTimeout(() => child.kill('SIGKILL'), 30000);
+    const timer = setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* group already gone */ } }, HOOK_TIMEOUT_MS);
     child.stderr.on('data', (d) => { stderr += d; });
     child.on('error', (err) => { clearTimeout(timer); reject(new Error(`hook-fleet-spawn-count: ${hookEvent} hook failed (${err.message}): ${command}`)); });
     child.on('close', (status, signal) => {
@@ -107,10 +122,13 @@ for (const seat of ['pm--claude', 'autopilot--claude']) {
       const started = Date.now();
       for (const [hookEvent, prompt] of runs) {
         const input = JSON.stringify({ session_id: 'spawn-count', cwd: home, hook_event_name: hookEvent, prompt });
-        await Promise.all(commandsFor(hookEvent).map(command => runHook(command, hookEvent, input, env)));
+        // Wait for every hook before failing, so HOME is not removed under a sibling that still runs.
+        const settled = await Promise.allSettled(commandsFor(hookEvent).map(command => runHook(command, hookEvent, input, env)));
+        const failed = settled.find(r => r.status === 'rejected');
+        if (failed) throw failed.reason;
       }
       const windowMs = Date.now() - started;
-      const argv = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map(line => line.split(US));
+      const argv = parseLog(fs.readFileSync(log, 'utf8'));
       return { argv, windowMs };
     };
     for (const [event, runs, ttlMs] of workloads) {
@@ -129,4 +147,5 @@ for (const seat of ['pm--claude', 'autopilot--claude']) {
 }
 }
 
-main().catch((err) => { console.error(err.message); process.exitCode = 1; });
+if (require.main === module) main().catch((err) => { console.error(err.message); process.exitCode = 1; });
+module.exports = { recorder, parseLog };

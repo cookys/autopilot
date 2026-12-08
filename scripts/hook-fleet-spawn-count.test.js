@@ -5,12 +5,31 @@ const { test } = require('node:test');
 const { execFileSync } = require('node:child_process');
 const path = require('node:path');
 
-test('measurement reports both events for both seats with the recorded argv', () => {
-  const output = execFileSync(process.execPath, [path.join(__dirname, 'hook-fleet-spawn-count.js'), '--json'], { encoding: 'utf8', timeout: 30000 });
-  const rows = output.trim().split('\n').map(line => JSON.parse(line));
+const EVENTS = ['Stop', 'UserPromptSubmit', 'Stop x2', 'UserPromptSubmit challenge x2'];
+const run = (script) => execFileSync(process.execPath, [script, '--json'], { encoding: 'utf8', timeout: 60000 })
+  .trim().split('\n').map(line => JSON.parse(line));
+const row = (rows, seat, event) => rows.find(r => r.seat === seat && r.event === event);
+
+test('measurement reports every workload for both seats with the recorded argv', () => {
+  const rows = run(path.join(__dirname, 'hook-fleet-spawn-count.js'));
   assert.deepEqual(rows.map(r => [r.seat, r.event]), ['pm--claude', 'autopilot--claude'].flatMap(seat =>
-    ['Stop', 'UserPromptSubmit'].map(event => [seat, event])));
-  for (const r of rows) assert.equal(r.spawns, r.argv.length);
-  assert.equal(rows[0].spawns, 2, "PM Stop keeps both baseline fleet reads");
-  assert.equal(rows[2].spawns, 0, "non-PM Stop calls neither PM gate fleet reader");
+    EVENTS.map(event => [seat, event])));
+  for (const r of rows) {
+    assert.equal(r.spawns, r.argv.length);
+    assert.equal(r.spawns, r.fleet + r.inbox, 'every recorded call is fleet or inbox-cli');
+  }
+  const pmStop = row(rows, 'pm--claude', 'Stop');
+  assert.equal(pmStop.fleet, 2, 'PM Stop keeps both baseline fleet reads');
+  assert.equal(pmStop.inbox, 1, 'PM Stop reads the inbox through inbox-cli once');
+  assert.equal(row(rows, 'autopilot--claude', 'Stop').spawns, 0, 'non-PM Stop calls neither PM gate fleet reader');
+  assert.equal(row(rows, 'pm--claude', 'Stop x2').inbox, 1, 'two PM Stops inside the TTL share one inbox-cli read');
+  for (const seat of ['pm--claude', 'autopilot--claude']) {
+    assert.equal(row(rows, seat, 'UserPromptSubmit challenge x2').fleet, 1, 'two challenges for one task share one task show');
+  }
+});
+
+test('the Codex mirror resolves the source checkout hooks and reports the same rows', () => {
+  const rows = run(path.join(__dirname, '../platforms/codex/plugin/scripts/hook-fleet-spawn-count.js'));
+  assert.deepEqual(rows.map(r => [r.seat, r.event, r.fleet, r.inbox]),
+    run(path.join(__dirname, 'hook-fleet-spawn-count.js')).map(r => [r.seat, r.event, r.fleet, r.inbox]));
 });

@@ -120,6 +120,7 @@ mkdir -p "$TEST_TMP/bin"
 cat > "$TEST_TMP/bin/inbox-cli" <<'SH'
 #!/bin/sh
 echo "$*" >> "$INBOX_CALL_LOG"
+[ -n "$INBOX_EMPTY" ] && { echo '[]'; exit 0; }
 printf '[{"id":"%s","created_at":"2000-01-01T00:00:00Z","disposition":"unread"}]\n' "$(basename "$FLEET_PLUGIN_STATE_DIR")"
 SH
 chmod +x "$TEST_TMP/bin/inbox-cli"
@@ -140,8 +141,12 @@ assert_eq "$(cat "$INBOX_CALL_LOG")" 'list --member pm--claude --disposition unr
 export FLEET_PLUGIN_STATE_DIR="$TEST_TMP/retry-message"
 first_out="$(run_gate "$SID" false)"
 assert_contains "$first_out" 'retry-message' "first Stop sees the unread item"
+# The seat drains its inbox before the retry: the live inbox is now empty.
+export INBOX_EMPTY=1
 retry_out="$(run_gate "$SID" true)"
+unset INBOX_EMPTY
 assert_eq "$(wc -l < "$INBOX_CALL_LOG" | tr -d ' ')" '2' "retry Stop (stop_hook_active) skips the cache and reads inbox-cli again"
+assert_eq "" "$retry_out" "retry Stop after the drain is not blocked by the cached item"
 
 other_out="$(FLEET_PLUGIN_STATE_DIR="$TEST_TMP/other-message" run_gate "$SID")"
 assert_contains "$other_out" 'other-message' "inbox cache isolates different fleet state directories"

@@ -5108,7 +5108,9 @@
       "audience": "user",
       "group": "dispatch",
       "default": "1",
-      "readers": ["scripts/resolve-dispatch.sh"],
+      "readers": [
+        "scripts/resolve-dispatch.sh"
+      ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
       "summary": "Set to 0 to disable local-first routing for hands."
@@ -11470,6 +11472,19 @@
       "default": null,
       "readers": [
         "hooks/lib/tri-state.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_SPAWN_COUNT_ROOT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "platforms/codex/plugin/scripts/hook-fleet-spawn-count.js",
+        "scripts/hook-fleet-spawn-count.js"
       ],
       "doc": null,
       "relates": []

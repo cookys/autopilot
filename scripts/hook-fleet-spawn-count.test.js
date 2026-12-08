@@ -45,3 +45,46 @@ test('an explicit root override is resolved to an absolute path and must hold th
   assert.equal(rel.status, 0, rel.stderr);
   assert.equal(rel.stdout.trim().split('\n').length, 8, 'a relative override measures that checkout');
 });
+
+// A throwaway checkout: real cache libraries, a hooks.json under test, and an empty aggregator.
+function fixtureCheckout(registered) {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-fleet-count-fixture-'));
+  fs.mkdirSync(path.join(dir, 'hooks'));
+  fs.symlinkSync(path.join(__dirname), path.join(dir, 'scripts'));
+  fs.writeFileSync(path.join(dir, 'hooks/stop-aggregator.js'), '');
+  const group = (cmds) => [{ matcher: '', hooks: cmds.map(command => ({ type: 'command', command })) }];
+  fs.writeFileSync(path.join(dir, 'hooks/hooks.json'), JSON.stringify({ hooks: {
+    Stop: group(registered.Stop), UserPromptSubmit: group(registered.UserPromptSubmit) } }));
+  return { dir, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+}
+const countWith = (root) => spawnSync(process.execPath, [path.join(__dirname, 'hook-fleet-spawn-count.js')],
+  { encoding: 'utf8', timeout: 120000, env: { ...process.env, AUTOPILOT_SPAWN_COUNT_ROOT: root } });
+
+test('a registered hook that fails to run aborts the sample and names the command', () => {
+  const fx = fixtureCheckout({ Stop: ['node ${CLAUDE_PLUGIN_ROOT}/hooks/missing-hook.js'], UserPromptSubmit: ['true'] });
+  try {
+    const r = countWith(fx.dir);
+    assert.notEqual(r.status, 0, 'a missing hook script must not read as zero spawns');
+    assert.match(r.stderr, /Stop hook failed \(exit \d+\): node \$\{CLAUDE_PLUGIN_ROOT\}\/hooks\/missing-hook\.js/);
+  } finally { fx.cleanup(); }
+});
+
+test('a blocking hook (exit 2) is a valid sample', () => {
+  const fx = fixtureCheckout({ Stop: ['exit 2'], UserPromptSubmit: ['true'] });
+  try {
+    const r = countWith(fx.dir);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim().split('\n').length, 8);
+  } finally { fx.cleanup(); }
+});
+
+test('a warm row that outlasts its cache TTL fails instead of reporting a count', () => {
+  const fx = fixtureCheckout({ Stop: ['true'], UserPromptSubmit: ['sleep 2.6'] });
+  try {
+    const r = countWith(fx.dir);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /UserPromptSubmit challenge x2 took \d+ ms, over the 5000 ms cache TTL in 3 tries/);
+  } finally { fx.cleanup(); }
+});

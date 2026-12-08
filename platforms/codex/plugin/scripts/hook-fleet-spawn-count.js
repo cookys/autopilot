@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 'use strict';
 // Count the CLI processes that Stop and UserPromptSubmit hooks start, per seat and workload.
-// One JSON line per row: {seat, event, spawns, fleet, inbox, argv}. argv entries are [bin, ...args].
+// One JSON line per row: {seat, event, spawns, fleet, inbox, window_ms, ttl_ms, argv}. argv entries are [bin, ...args].
+// A hook that fails to run (not exit 0 or 2) aborts the sample and names the command.
 // Every hook the checkout registers for the event runs, with the same payload.
 // Cold rows run each event once. Warm rows repeat the event inside the read-cache TTL, so the
 // cache savings show up as a lower count. --json selects the same format (kept for callers).
@@ -30,6 +31,9 @@ const root = sourceRoot();
 const registered = JSON.parse(fs.readFileSync(path.join(root, 'hooks/hooks.json'), 'utf8')).hooks;
 // Every command the checkout registers for an event (empty matcher = all seats), run as Claude Code would.
 const commandsFor = (event) => registered[event].flatMap(group => group.hooks.map(entry => entry.command));
+// TTLs of the measured checkout's caches (the shortest one a warm row relies on).
+const READ_CACHE_TTL_MS = require(path.join(root, 'scripts/lib/fleet-read-cache.js')).TTL_MIN_MS;
+const TASK_SHOW_TTL_MS = require(path.join(root, 'scripts/lib/task-show-cache.js')).TTL_MS;
 const TASK = '01M9AMDHCERWP357JBFNM39VVY';
 const challenge = `為什麼結了 ${TASK}`;
 
@@ -56,28 +60,44 @@ for (const seat of ['pm--claude', 'autopilot--claude']) {
       AUTOPILOT_PM_P0_FLEET_TIMEOUT_MS: '900', AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS: '3000',
       AUTOPILOT_PM_INBOX_ADAPTER: 'fleet', AUTOPILOT_PM_INBOX_MEMBER: seat,
       AUTOPILOT_FLEET_ADDRESS: 'cookys/h/' + seat, FLEET_SEAT: seat, FLEET_BIN: fleet, SPAWN_LOG: log };
+    // Warm rows must finish inside the shortest TTL of the cache they exercise, or a correct cache reads twice.
     const workloads = [
-      ['Stop', [['Stop', '']]],
-      ['UserPromptSubmit', [['UserPromptSubmit', '']]],
+      ['Stop', [['Stop', '']], null],
+      ['UserPromptSubmit', [['UserPromptSubmit', '']], null],
       // Warm: two Stops inside the TTL (inbox gate on for pm/lead seats) and two challenge prompts for one task.
-      ['Stop x2', [['Stop', ''], ['Stop', '']]],
-      ['UserPromptSubmit challenge x2', [['UserPromptSubmit', challenge], ['UserPromptSubmit', challenge]]],
+      ['Stop x2', [['Stop', ''], ['Stop', '']], READ_CACHE_TTL_MS],
+      ['UserPromptSubmit challenge x2', [['UserPromptSubmit', challenge], ['UserPromptSubmit', challenge]], TASK_SHOW_TTL_MS],
     ];
-    for (const [event, runs] of workloads) {
+    const runRow = (runs) => {
       fs.writeFileSync(log, '');
       // Each row starts with an empty read cache so rows do not share reads (removed with home).
       env.XDG_RUNTIME_DIR = env.TMPDIR = path.join(home, `state${++rowNo}`);
       fs.mkdirSync(env.XDG_RUNTIME_DIR);
+      const started = Date.now();
       for (const [hookEvent, prompt] of runs) {
         const input = JSON.stringify({ session_id: 'spawn-count', cwd: home, hook_event_name: hookEvent, prompt });
         for (const command of commandsFor(hookEvent)) {
-          // A hook may block (exit 2) or fail; only the processes it starts are counted.
-          spawnSync('sh', ['-c', command], { cwd: home, env: { ...env, CLAUDE_PLUGIN_ROOT: root }, input, timeout: 30000, stdio: ['pipe', 'ignore', 'ignore'] });
+          const r = spawnSync('sh', ['-c', command], { cwd: home, env: { ...env, CLAUDE_PLUGIN_ROOT: root }, input, timeout: 30000, stdio: ['pipe', 'ignore', 'pipe'], encoding: 'utf8' });
+          // Exit 0 passes and exit 2 blocks; anything else means the hook did not run, which must not read as zero spawns.
+          if (r.error || r.signal || ![0, 2].includes(r.status)) {
+            const why = r.error ? r.error.message : r.signal ? `signal ${r.signal}` : `exit ${r.status}`;
+            throw new Error(`hook-fleet-spawn-count: ${hookEvent} hook failed (${why}): ${command}\n${String(r.stderr || '').trim().split('\n').slice(-3).join('\n')}`);
+          }
         }
       }
+      const windowMs = Date.now() - started;
       const argv = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
-      const count = (bin) => argv.filter(a => a[0] === bin).length;
-      console.log(JSON.stringify({ seat, event, spawns: argv.length, fleet: count('fleet'), inbox: count('inbox-cli'), argv }));
+      return { argv, windowMs };
+    };
+    for (const [event, runs, ttlMs] of workloads) {
+      let row = runRow(runs);
+      for (let retry = 0; ttlMs && row.windowMs > ttlMs && retry < 2; retry++) row = runRow(runs);
+      if (ttlMs && row.windowMs > ttlMs) {
+        throw new Error(`hook-fleet-spawn-count: ${seat} ${event} took ${row.windowMs} ms, over the ${ttlMs} ms cache TTL in 3 tries; the warm count would not measure the cache`);
+      }
+      const count = (bin) => row.argv.filter(a => a[0] === bin).length;
+      console.log(JSON.stringify({ seat, event, spawns: row.argv.length, fleet: count('fleet'), inbox: count('inbox-cli'),
+        window_ms: row.windowMs, ttl_ms: ttlMs, argv: row.argv }));
     }
   } finally {
     if (home) fs.rmSync(home, { recursive: true, force: true });

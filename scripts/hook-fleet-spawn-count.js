@@ -10,7 +10,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { spawn } = require('node:child_process');
 
 // The Codex package mirrors this script without the Claude hooks; resolve a source checkout that has them.
 // An explicit override must name such a checkout: a typo must not silently measure the candidate twice.
@@ -37,13 +37,44 @@ const TASK_SHOW_TTL_MS = require(path.join(root, 'scripts/lib/task-show-cache.js
 const TASK = '01M9AMDHCERWP357JBFNM39VVY';
 const challenge = `為什麼結了 ${TASK}`;
 
-const recorder = (bin, reply) => `#!/usr/bin/env node
-const args = process.argv.slice(2);
-require('node:fs').appendFileSync(process.env.SPAWN_LOG, JSON.stringify([${JSON.stringify(bin)}, ...args]) + '\\n');
+// The fakes are plain sh: the argv line is appended as the first command, before any other work and
+// without an interpreter start-up, so a caller that kills the fake on its timeout still finds it counted.
+// Fields are joined with the unit separator (0x1f) and written with one printf.
+const US = '\x1f';
+const recorder = (bin, reply) => `#!/bin/sh
+line=${bin}; for a in "$@"; do line="$line${US}$a"; done; printf '%s\\n' "$line" >> "$SPAWN_LOG"
 ${reply}
 `;
+const FLEET_REPLY = `case "$1" in
+  tasks) echo '[]' ;;
+  pm) echo '{"projects":[]}' ;;
+  task) if [ "$2" = show ]; then printf '{"task_id":"%s","title":"t","state":"done","comments":[]}\\n' "$3"; else echo '{}'; fi ;;
+  *) echo '{}' ;;
+esac`;
+
+// Run one hook command; resolve with its exit status (0 passes, 2 blocks), reject on anything else.
+function runHook(command, hookEvent, input, env) {
+  return new Promise((resolve, reject) => {
+    const child = spawn('sh', ['-c', command], { cwd: env.HOME, env: { ...env, CLAUDE_PLUGIN_ROOT: root }, stdio: ['pipe', 'ignore', 'pipe'] });
+    let stderr = '';
+    const timer = setTimeout(() => child.kill('SIGKILL'), 30000);
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.on('error', (err) => { clearTimeout(timer); reject(new Error(`hook-fleet-spawn-count: ${hookEvent} hook failed (${err.message}): ${command}`)); });
+    child.on('close', (status, signal) => {
+      clearTimeout(timer);
+      // Exit 0 passes and exit 2 blocks; anything else means the hook did not run, which must not read as zero spawns.
+      if (signal || ![0, 2].includes(status)) {
+        const why = signal ? `signal ${signal}` : `exit ${status}`;
+        reject(new Error(`hook-fleet-spawn-count: ${hookEvent} hook failed (${why}): ${command}\n${stderr.trim().split('\n').slice(-3).join('\n')}`));
+      } else resolve(status);
+    });
+    child.stdin.on('error', () => { /* a hook that does not read stdin */ });
+    child.stdin.end(input);
+  });
+}
 
 let rowNo = 0;
+async function main() {
 for (const seat of ['pm--claude', 'autopilot--claude']) {
   let home;
   try {
@@ -51,10 +82,9 @@ for (const seat of ['pm--claude', 'autopilot--claude']) {
     const fleet = path.join(home, 'fleet');
     const log = path.join(home, 'argv');
     fs.symlinkSync(process.execPath, path.join(home, 'node'));
-    fs.writeFileSync(fleet, recorder('fleet', `console.log(args[0] === 'tasks' ? '[]' : args[0] === 'pm' ? '{"projects":[]}'
-  : args[0] === 'task' && args[1] === 'show' ? JSON.stringify({ task_id: args[2], title: 't', state: 'done', comments: [] }) : '{}');`), { mode: 0o755 });
+    fs.writeFileSync(fleet, recorder('fleet', FLEET_REPLY), { mode: 0o755 });
     // The inbox adapter runs the fleet project's separate inbox-cli; record it beside fleet.
-    fs.writeFileSync(path.join(home, 'inbox-cli'), recorder('inbox-cli', "console.log('[]');"), { mode: 0o755 });
+    fs.writeFileSync(path.join(home, 'inbox-cli'), recorder('inbox-cli', "echo '[]'"), { mode: 0o755 });
     const env = { HOME: home, PATH: home + ':/usr/bin:/bin', TMPDIR: home, XDG_RUNTIME_DIR: home,
       // Keep process scheduling under load from consuming the two read budgets before either fake starts.
       AUTOPILOT_PM_P0_FLEET_TIMEOUT_MS: '900', AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS: '3000',
@@ -68,7 +98,8 @@ for (const seat of ['pm--claude', 'autopilot--claude']) {
       ['Stop x2', [['Stop', ''], ['Stop', '']], READ_CACHE_TTL_MS],
       ['UserPromptSubmit challenge x2', [['UserPromptSubmit', challenge], ['UserPromptSubmit', challenge]], TASK_SHOW_TTL_MS],
     ];
-    const runRow = (runs) => {
+    // Claude Code starts every hook of an event at once; so does the sampler, then waits for all of them.
+    const runRow = async (runs) => {
       fs.writeFileSync(log, '');
       // Each row starts with an empty read cache so rows do not share reads (removed with home).
       env.XDG_RUNTIME_DIR = env.TMPDIR = path.join(home, `state${++rowNo}`);
@@ -76,22 +107,15 @@ for (const seat of ['pm--claude', 'autopilot--claude']) {
       const started = Date.now();
       for (const [hookEvent, prompt] of runs) {
         const input = JSON.stringify({ session_id: 'spawn-count', cwd: home, hook_event_name: hookEvent, prompt });
-        for (const command of commandsFor(hookEvent)) {
-          const r = spawnSync('sh', ['-c', command], { cwd: home, env: { ...env, CLAUDE_PLUGIN_ROOT: root }, input, timeout: 30000, stdio: ['pipe', 'ignore', 'pipe'], encoding: 'utf8' });
-          // Exit 0 passes and exit 2 blocks; anything else means the hook did not run, which must not read as zero spawns.
-          if (r.error || r.signal || ![0, 2].includes(r.status)) {
-            const why = r.error ? r.error.message : r.signal ? `signal ${r.signal}` : `exit ${r.status}`;
-            throw new Error(`hook-fleet-spawn-count: ${hookEvent} hook failed (${why}): ${command}\n${String(r.stderr || '').trim().split('\n').slice(-3).join('\n')}`);
-          }
-        }
+        await Promise.all(commandsFor(hookEvent).map(command => runHook(command, hookEvent, input, env)));
       }
       const windowMs = Date.now() - started;
-      const argv = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
+      const argv = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map(line => line.split(US));
       return { argv, windowMs };
     };
     for (const [event, runs, ttlMs] of workloads) {
-      let row = runRow(runs);
-      for (let retry = 0; ttlMs && row.windowMs > ttlMs && retry < 2; retry++) row = runRow(runs);
+      let row = await runRow(runs);
+      for (let retry = 0; ttlMs && row.windowMs > ttlMs && retry < 2; retry++) row = await runRow(runs);
       if (ttlMs && row.windowMs > ttlMs) {
         throw new Error(`hook-fleet-spawn-count: ${seat} ${event} took ${row.windowMs} ms, over the ${ttlMs} ms cache TTL in 3 tries; the warm count would not measure the cache`);
       }
@@ -103,3 +127,6 @@ for (const seat of ['pm--claude', 'autopilot--claude']) {
     if (home) fs.rmSync(home, { recursive: true, force: true });
   }
 }
+}
+
+main().catch((err) => { console.error(err.message); process.exitCode = 1; });

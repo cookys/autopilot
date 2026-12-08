@@ -6,7 +6,10 @@ const { execFileSync, spawnSync } = require('node:child_process');
 const path = require('node:path');
 
 const EVENTS = ['Stop', 'UserPromptSubmit', 'Stop x2', 'UserPromptSubmit challenge x2'];
-const run = (script) => execFileSync(process.execPath, [script, '--json'], { encoding: 'utf8', timeout: 60000 })
+// The candidate and mirror runs measure the checkout the script resolves itself: an inherited
+// AUTOPILOT_SPAWN_COUNT_ROOT (e.g. left pointing at a develop baseline) must not leak in.
+const cleanEnv = () => { const env = { ...process.env }; delete env.AUTOPILOT_SPAWN_COUNT_ROOT; return env; };
+const run = (script) => execFileSync(process.execPath, [script, '--json'], { encoding: 'utf8', timeout: 60000, env: cleanEnv() })
   .trim().split('\n').map(line => JSON.parse(line));
 const row = (rows, seat, event) => rows.find(r => r.seat === seat && r.event === event);
 
@@ -37,11 +40,11 @@ test('the Codex mirror resolves the source checkout hooks and reports the same r
 test('an explicit root override is resolved to an absolute path and must hold the hooks', () => {
   const script = path.join(__dirname, 'hook-fleet-spawn-count.js');
   const bad = spawnSync(process.execPath, [script], { encoding: 'utf8', timeout: 30000,
-    env: { ...process.env, AUTOPILOT_SPAWN_COUNT_ROOT: path.join(__dirname, 'no-such-checkout') } });
+    env: { ...cleanEnv(), AUTOPILOT_SPAWN_COUNT_ROOT: path.join(__dirname, 'no-such-checkout') } });
   assert.notEqual(bad.status, 0, 'an invalid override fails instead of measuring this checkout');
   assert.match(bad.stderr, /AUTOPILOT_SPAWN_COUNT_ROOT=.*no-such-checkout/);
   const rel = spawnSync(process.execPath, [script], { encoding: 'utf8', timeout: 60000, cwd: path.join(__dirname, '..', '..'),
-    env: { ...process.env, AUTOPILOT_SPAWN_COUNT_ROOT: path.basename(path.join(__dirname, '..')) } });
+    env: { ...cleanEnv(), AUTOPILOT_SPAWN_COUNT_ROOT: path.basename(path.join(__dirname, '..')) } });
   assert.equal(rel.status, 0, rel.stderr);
   assert.equal(rel.stdout.trim().split('\n').length, 8, 'a relative override measures that checkout');
 });
@@ -60,7 +63,7 @@ function fixtureCheckout(registered) {
   return { dir, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 const countWith = (root) => spawnSync(process.execPath, [path.join(__dirname, 'hook-fleet-spawn-count.js')],
-  { encoding: 'utf8', timeout: 120000, env: { ...process.env, AUTOPILOT_SPAWN_COUNT_ROOT: root } });
+  { encoding: 'utf8', timeout: 120000, env: { ...cleanEnv(), AUTOPILOT_SPAWN_COUNT_ROOT: root } });
 
 test('a registered hook that fails to run aborts the sample and names the command', () => {
   const fx = fixtureCheckout({ Stop: ['node ${CLAUDE_PLUGIN_ROOT}/hooks/missing-hook.js'], UserPromptSubmit: ['true'] });
@@ -86,5 +89,15 @@ test('a warm row that outlasts its cache TTL fails instead of reporting a count'
     const r = countWith(fx.dir);
     assert.notEqual(r.status, 0);
     assert.match(r.stderr, /UserPromptSubmit challenge x2 took \d+ ms, over the 5000 ms cache TTL in 3 tries/);
+  } finally { fx.cleanup(); }
+});
+
+test('hooks of one event start together: two 1.3 s prompt hooks keep the two-prompt row inside the 5 s TTL', () => {
+  const fx = fixtureCheckout({ Stop: ['true'], UserPromptSubmit: ['sleep 1.3', 'sleep 1.3'] });
+  try {
+    const r = countWith(fx.dir);
+    assert.equal(r.status, 0, r.stderr);
+    const challenge = r.stdout.trim().split('\n').map(l => JSON.parse(l)).find(x => x.event === 'UserPromptSubmit challenge x2');
+    assert.ok(challenge.window_ms < 5000, `window ${challenge.window_ms} ms`);
   } finally { fx.cleanup(); }
 });

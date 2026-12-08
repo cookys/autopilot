@@ -134,6 +134,15 @@ done
 assert_eq "$(cat "$INBOX_CALL_LOG")" 'list --member pm--claude --disposition unread --json' \
   "two PM Stops within TTL spawn inbox-cli once"
 
+
+# 7. A retry after a block reads live: the drain that happened after the first Stop must be seen.
+: > "$INBOX_CALL_LOG"
+export FLEET_PLUGIN_STATE_DIR="$TEST_TMP/retry-message"
+first_out="$(run_gate "$SID" false)"
+assert_contains "$first_out" 'retry-message' "first Stop sees the unread item"
+retry_out="$(run_gate "$SID" true)"
+assert_eq "$(wc -l < "$INBOX_CALL_LOG" | tr -d ' ')" '2' "retry Stop (stop_hook_active) skips the cache and reads inbox-cli again"
+
 other_out="$(FLEET_PLUGIN_STATE_DIR="$TEST_TMP/other-message" run_gate "$SID")"
 assert_contains "$other_out" 'other-message' "inbox cache isolates different fleet state directories"
 

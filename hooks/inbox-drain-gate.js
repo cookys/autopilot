@@ -92,7 +92,9 @@ function main() {
   let items;
   try {
     const adapter = createAdapter(process.env);
-    items = adapter.listUnread({ cached: true });
+    // A retry after a block (stop_hook_active) reads live: the seat has just drained, and a cached
+    // unread list from before the drain would block it again.
+    items = adapter.listUnread({ cached: payload.stop_hook_active !== true });
   } catch (err) {
     process.stderr.write(`inbox-drain-gate adapter error (fail-open): ${err && err.message ? err.message : String(err)}\n`);
     return;

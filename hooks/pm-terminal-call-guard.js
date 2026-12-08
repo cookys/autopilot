@@ -171,6 +171,15 @@ function listAllDefault(env) {
   } catch { return { ok: false, why: 'unparseable JSON' }; }
 }
 
+// The shared absence patterns name a full 26-char id; fleet answers a prefix nobody has with the prefix itself
+// ("no task '<prefix>' ..."). Absent only on a clean non-zero exit that names this prefix; a fault stays unknown.
+function prefixAbsent(shown, p) {
+  if (!shown || shown.ok !== false || shown.error || shown.signal) return false;
+  if (typeof shown.status !== 'number' || [0, 3, 4].includes(shown.status)) return false;
+  const why = String(shown.why || '');
+  return why.toLowerCase().includes(`no task '${p.toLowerCase()}'`) && !/ETIMEDOUT|timed out|ENOBUFS|ENOENT|EAGAIN|EMFILE|maxBuffer|spawn/i.test(why);
+}
+
 // A shorter id is a prefix. Returns {id} (unique: the full id), {refuse: text} (not found / ambiguous) or
 // {unknown: why} (cannot tell: the caller allows and logs).
 function resolvePrefix(prefix, env, deps) {
@@ -188,7 +197,7 @@ function resolvePrefix(prefix, env, deps) {
     const full = String(shown.task.task_id || shown.task.id || '');
     return ID26.test(full) ? { id: full } : { unknown: 'show returned no task id' };
   }
-  if (readKind(shown) === 'absent') return { refuse: `單號前綴「${prefix}」查不到任何單` };
+  if (readKind(shown) === 'absent' || prefixAbsent(shown, p)) return { refuse: `單號前綴「${prefix}」查不到任何單` };
   return { unknown: (shown && shown.why) || 'show unreadable' };
 }
 

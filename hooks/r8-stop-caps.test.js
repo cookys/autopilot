@@ -42,20 +42,26 @@ function run(file, payload, e) {
 
 const ADDR = 'ns/courier/seat--claude';
 
-test('subagent-refill Stop: whoami hangs -> no address -> silent, within the cap', () => {
-  const r = run('subagent-refill.js', { hook_event_name: 'Stop', session_id: 's-stop-a' }, env());
+// hook-slim C3 (PM ruling 01M99DS50K point 3): subagent-refill reads the cache only. With the hub hung it starts no
+// fleet process on Stop, so each case gets its own call log and that log must stay absent.
+const noFleet = (log) => !fs.existsSync(log) || fs.readFileSync(log, 'utf8') === '';
+
+test('subagent-refill Stop: no address -> silent, within the cap, no fleet process started', () => {
+  const log = path.join(SB, 'calls-stop-a.log');
+  const r = run('subagent-refill.js', { hook_event_name: 'Stop', session_id: 's-stop-a' }, env({ FAKE_FLEET_LOG: log }));
   assert.equal(r.status, 0);
   assert.equal(r.out, '');
   assert.ok(r.ms < STOP_CAP_MS, `took ${r.ms} ms`);
-  assert.match(fs.readFileSync(LOG, 'utf8'), /whoami/);
+  assert.ok(noFleet(log), `fleet was started: ${fs.existsSync(log) && fs.readFileSync(log, 'utf8')}`);
 });
 
-test('subagent-refill Stop: floor hangs -> advisory, not an empty floor, no block', () => {
-  const r = run('subagent-refill.js', { hook_event_name: 'Stop', session_id: 's-stop-b' }, env({ FLEET_ADDRESS: ADDR }));
+test('subagent-refill Stop: with an address and a hung hub -> no block, no fleet process started', () => {
+  const log = path.join(SB, 'calls-stop-b.log');
+  const r = run('subagent-refill.js', { hook_event_name: 'Stop', session_id: 's-stop-b' }, env({ FLEET_ADDRESS: ADDR, FAKE_FLEET_LOG: log }));
   assert.equal(r.status, 0);
   assert.doesNotMatch(r.out, /"decision":"block"/);
   assert.ok(r.ms < STOP_CAP_MS, `took ${r.ms} ms`);
-  assert.match(fs.readFileSync(LOG, 'utf8'), /patrol floor/);
+  assert.ok(noFleet(log), `fleet was started: ${fs.existsSync(log) && fs.readFileSync(log, 'utf8')}`);
 });
 
 test('subagent-refill UserPromptSubmit: whoami hangs and floor hangs both stay under 1 s', () => {
@@ -143,23 +149,16 @@ test('subagent-refill: after one hung floor read the breaker makes the next Stop
   assert.doesNotMatch(stop.out + prompt.out, /本席有 0 張|可開工 0 張/);
 });
 
-// R8 probe bound: with the soft-open window over, the one probing Stop / prompt used to take the rest of the 1 s budget
-// (every Stop after a >= 10 s turn cost ~1 s). The probe is now bounded by the per-read cap and the hook still allows.
-test('subagent-refill: the breaker probe under the Stop / prompt budget stays under 300 ms and keeps the advisory path', () => {
-  const e = env({ FLEET_ADDRESS: ADDR });
-  const first = run('subagent-refill.js', { hook_event_name: 'Stop', session_id: 's-pr' }, e);
-  assert.ok(first.ms < 1200, `first took ${first.ms} ms`);
-  const dir = path.join(e.AUTOPILOT_LIVE_DIR, 'fleet-hub-breaker');
-  const f = fs.readdirSync(dir).find((n) => n.endsWith('.json'));
-  assert.ok(f, 'breaker state written by the cut read');
-  const st = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
-  fs.writeFileSync(path.join(dir, f), JSON.stringify({ ...st, down_until: Date.now() - 1000 }));
-  const probe = run('subagent-refill.js', { hook_event_name: 'Stop', session_id: 's-pr' }, e);
-  assert.ok(probe.ms < 300, `probing Stop took ${probe.ms} ms`);
-  assert.doesNotMatch(probe.out, /"decision":"block"/);
-  fs.writeFileSync(path.join(dir, f), JSON.stringify({ ...st, down_until: Date.now() - 1000 }));
-  const pp = run('subagent-refill.js', { hook_event_name: 'UserPromptSubmit', session_id: 's-pr' }, e);
-  assert.ok(pp.ms < 300, `probing prompt took ${pp.ms} ms`);
-  const again = run('subagent-refill.js', { hook_event_name: 'Stop', session_id: 's-pr' }, e);
-  assert.ok(again.ms < 300, `Stop after the probe took ${again.ms} ms`);
+// R8 probe bound, after hook-slim C3: the hook no longer reads the hub, so there is no breaker state to probe. With the
+// hub hung, repeated Stop / prompt events each stay under 300 ms, never block, and start no fleet process.
+test('subagent-refill: repeated Stop / prompt with a hung hub stay under 300 ms, do not block, and start no fleet process', () => {
+  const log = path.join(SB, 'calls-probe.log');
+  const e = env({ FLEET_ADDRESS: ADDR, FAKE_FLEET_LOG: log });
+  for (const ev of ['Stop', 'Stop', 'UserPromptSubmit', 'Stop']) {
+    const r = run('subagent-refill.js', { hook_event_name: ev, session_id: 's-pr' }, e);
+    assert.equal(r.status, 0);
+    assert.ok(r.ms < 300, `${ev} took ${r.ms} ms`);
+    assert.doesNotMatch(r.out, /"decision":"block"/);
+  }
+  assert.ok(noFleet(log), `fleet was started: ${fs.existsSync(log) && fs.readFileSync(log, 'utf8')}`);
 });

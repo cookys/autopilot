@@ -4,6 +4,21 @@ Every hook knob (config.json keys and environment variables) is indexed in [docs
 
 88 Claude Code hooks for runtime enforcement of development discipline: **70 default-on** (Tier A) + **18 opt-in** (Tier B). Active hooks are wired in `hooks.json` (the only place `${CLAUDE_PLUGIN_ROOT}` expands and where the path auto-tracks plugin updates); the 20 opt-in ones **self-gate default-OFF** via `_shared/opt-in.js` and do nothing until enabled in `~/.autopilot/config.json`. (Two Tier-A hooks are also inert by default: `session-handoff` needs handoff enabled; `version-drift-check` is silent outside a behind-upstream dev clone.) The canonical tally is derived from `hooks.json` (all wired hooks) + `opt-in-manifest.json` (which are opt-in) by [`../scripts/check-hook-inventory.js`](../scripts/check-hook-inventory.js) — run it to regenerate these tables, `--check` gates drift.
 
+## Fleet process counts
+
+Run `node scripts/hook-fleet-spawn-count.js --json` before and after changing fleet reads; set `AUTOPILOT_SPAWN_COUNT_ROOT=<other checkout>` to measure another revision (an invalid path is an error, never a silent fallback). Each JSON line records the seat, workload, `fleet` and `inbox-cli` invocation counts, the elapsed window and the cache TTL it must stay under, and argument vectors. Every hook the checkout registers in `hooks.json` for the event starts at the same time with the same payload, as Claude Code starts them, and the sampler waits for all of them; a hook that does not exit 0 or 2 aborts the sample and names the command. The fakes are plain `sh`: each appends its argv line as its first command, so a hook that kills a fake on its timeout still finds it counted. Conditions: each seat gets one fresh sandbox HOME and session id shared by its four rows; each row gets a fresh `XDG_RUNTIME_DIR`/`TMPDIR` (empty read cache); fake `fleet` and `inbox-cli` (sh) record their argv; the runner sets `AUTOPILOT_PM_INBOX_ADAPTER=fleet`, `AUTOPILOT_PM_INBOX_MEMBER`, `AUTOPILOT_FLEET_ADDRESS`, `FLEET_SEAT`, `AUTOPILOT_PM_P0_FLEET_TIMEOUT_MS=900` and `AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS=3000`; every other setting is default. Workloads: one Stop, one empty UserPromptSubmit, two Stops that must finish inside the read-cache minimum TTL (15 s), and two challenge prompts naming one task that must finish inside the task-show TTL (5 s); a warm row over its TTL is retried twice, then the run fails.
+
+Observed counts (fleet/inbox-cli), 2026-12-08, Fleet-Task 01M9AMDHCE:
+
+| seat | workload | before (develop 664c50ed27) | after |
+|---|---|---|---|
+| pm--claude | Stop | 2/1 | 2/1 |
+| pm--claude | UserPromptSubmit | 0/0 | 0/0 |
+| pm--claude | Stop x2 | 2/2 | 2/1 |
+| pm--claude | UserPromptSubmit challenge x2 | 2/0 | 1/0 |
+| autopilot--claude | Stop, UserPromptSubmit, Stop x2 | 0/0 | 0/0 |
+| autopilot--claude | UserPromptSubmit challenge x2 | 2/0 | 1/0 |
+
 ## Tool-event stdin: the `/dev/stdin` path is broken, but **fd 0 works** (fd-0 fix)
 
 2026-05-14 diagnostic (re-confirmed at 2.1.159) found hook scripts that open the

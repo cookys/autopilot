@@ -390,3 +390,49 @@ test('same session never gets the same hit twice; another session still does (S1
   assert.equal(call('s1').context, null, 'second injection in the same session is suppressed');
   assert.match(call('s2').context, /d-47602dd8 開著/);
 });
+
+test('two challenge hooks for the same task share one task show inside the TTL', (t) => {
+  const dir = tmp();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const fleet = path.join(dir, 'fleet');
+  fs.writeFileSync(fleet, `#!/bin/sh
+echo "$*" >> "$HOME/calls"
+printf '{"task_id":"%s","title":"cache fixture"}\\n' "$3"
+`, { mode: 0o755 });
+  const env = { HOME: dir, PATH: dir, FLEET_BIN: fleet, XDG_RUNTIME_DIR: dir, AUTOPILOT_RECALL_RECORDS_DIR: dir };
+  const id = '01M9AMDHCERWP357JBFNM39VVY';
+  const input = JSON.stringify({ prompt: id + ' 誰結的', hook_event_name: 'UserPromptSubmit' });
+  for (let i = 0; i < 2; i++) {
+    const run = spawnSync(process.execPath, [HOOK], { input, env, cwd: dir, encoding: 'utf8', timeout: 5000 });
+    assert.match(contextOf(run), /cache fixture/);
+  }
+  assert.deepStrictEqual(fs.readFileSync(path.join(dir, 'calls'), 'utf8').trim().split('\n'), ['task show ' + id + ' --json']);
+});
+
+test('task show uses its own short TTL: an entry older than it but younger than the default TTL is read again', (t) => {
+  const dir = tmp();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const fleet = path.join(dir, 'fleet');
+  fs.writeFileSync(path.join(dir, 'title'), 'first state');
+  fs.writeFileSync(fleet, `#!/bin/sh
+echo "$*" >> "$HOME/calls"
+printf '{"task_id":"%s","title":"%s"}\\n' "$3" "$(cat "$HOME/title")"
+`, { mode: 0o755 });
+  const env = { HOME: dir, PATH: '/usr/bin:/bin', FLEET_BIN: fleet, XDG_RUNTIME_DIR: dir, AUTOPILOT_RECALL_RECORDS_DIR: dir };
+  const id = '01M9AMDHCERWP357JBFNM39VVY';
+  const input = JSON.stringify({ prompt: id + ' 誰結的', hook_event_name: 'UserPromptSubmit' });
+  const run = () => spawnSync(process.execPath, [HOOK], { input, env, cwd: dir, encoding: 'utf8', timeout: 5000 });
+  assert.match(contextOf(run()), /first state/);
+  // Age every cached entry to 7 s: past the 5 s task-show TTL, inside the 15 s minimum of the default TTL.
+  const cacheDir = path.join(dir, 'autopilot', 'fleet-read-cache');
+  const entries = fs.readdirSync(cacheDir).filter(f => f.endsWith('.json'));
+  assert.ok(entries.length > 0, 'the first read stored a cache entry');
+  for (const f of entries) {
+    const e = JSON.parse(fs.readFileSync(path.join(cacheDir, f), 'utf8'));
+    e.at = Date.now() - 7000;
+    fs.writeFileSync(path.join(cacheDir, f), JSON.stringify(e));
+  }
+  fs.writeFileSync(path.join(dir, 'title'), 'second state');
+  assert.match(contextOf(run()), /second state/, 'an expired task show is read again');
+  assert.equal(fs.readFileSync(path.join(dir, 'calls'), 'utf8').trim().split('\n').length, 2);
+});

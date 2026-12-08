@@ -111,8 +111,8 @@
   },
   {
     "file": "past-reference-recall.js",
-    "sites": 2,
-    "reason": "UserPromptSubmit: `tasks --all` cached via cachedFleetRead, `task show` live (reads)"
+    "sites": 1,
+    "reason": "UserPromptSubmit: tasks list and task show share the cachedFleetRead call in fleetJson"
   },
   {
     "file": "plan-receipt.js",

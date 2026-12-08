@@ -21,7 +21,7 @@ Fleet-Task: 01M9AMDHCERWP357JBFNM39VVY · 來源：PM 裁定 01M9ADEV4VWYW5CRZ1G
 
 ```yaml
 scope:
-  - { id: hook-fleet-spawns, repo: autopilot, paths: [scripts/hook-fleet-spawn-count.js, scripts/lib/pm-inbox-adapter.js, scripts/hook-fleet-spawn-allowlist.json, hooks/inbox-drain-gate.js, hooks/past-reference-recall.js, hooks/fleet-stop.js, hooks/README.md, scripts/CLAUDE.md, docs/scripts-inventory.md, skills/profiling/SKILL.md] }
+  - { id: hook-fleet-spawns, repo: autopilot, paths: [scripts/hook-fleet-spawn-count.js, scripts/lib/pm-inbox-adapter.js, scripts/hook-fleet-spawn-allowlist.json, hooks/inbox-drain-gate.js, hooks/past-reference-recall.js, hooks/fleet-stop.js, hooks/README.md, scripts/CLAUDE.md, docs/scripts-inventory.md, skills/profiling/SKILL.md, scripts/lib/fleet-read-cache.js, scripts/lib/config-keys.json] }
 ```
 
 Codex 鏡像（platforms/codex/plugin/ 下同名檔）隨之同步。

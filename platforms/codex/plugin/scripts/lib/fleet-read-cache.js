@@ -99,6 +99,8 @@ function guardedSpawn(bin, argv, timeoutMs, maxBuffer, env, okStatuses, probeCap
  *   {ok, stdout, stderr, status, fromCache, ageMs, why}
  * okStatuses: exit codes treated as a readable result (default [0]); a caller that reads rc 3
  * ("incomplete but readable") passes [0, 3].
+ * force: skip a fresh entry and read live, still under the per-key lock, then store the result. A fill
+ * already in flight finishes first, so the forced (newer) read is the one left in the cache.
  */
 function cachedFleetRead(argv, opts = {}) {
   const env = opts.env || process.env;
@@ -136,7 +138,7 @@ function cachedFleetRead(argv, opts = {}) {
 
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const f = fresh();
+    const f = opts.force ? null : fresh();
     if (f) return hit(f);
     let held = false;
     try { const fd = fs.openSync(lock, 'wx', 0o600); fs.writeSync(fd, String(process.pid)); fs.closeSync(fd); held = true; } catch { /* someone holds it */ }

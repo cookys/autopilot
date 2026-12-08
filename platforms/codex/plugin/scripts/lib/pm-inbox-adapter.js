@@ -346,9 +346,12 @@ function createFleetAdapter(env, member) {
     const args = useNodeTransform ? ['--experimental-transform-types', cliPath, ...cliArgs] : cliArgs;
     const childEnv = cleanChildEnv(env);
     const scope = JSON.stringify([childEnv.AUTOPILOT_FLEET_ADDRESS, childEnv.FLEET_PLUGIN_STATE_DIR, childEnv.HOME]);
-    if (cached) {
+    // list goes through the read cache: cached Stops share one read inside the TTL; a live read (the retry after a
+    // block) is forced, and it reads and stores under the cache's per-key lock, so an older read still in flight
+    // cannot overwrite its newer result (a drained inbox stays drained for the next cached Stop).
+    if (cliArgs[0] === 'list' && (cached || env.AUTOPILOT_FLEET_READ_CACHE !== '0')) {
       const { cachedFleetRead } = require('./fleet-read-cache.js');
-      const read = cachedFleetRead(args, { bin: cmd, env: childEnv, scope, timeoutMs: 30000 });
+      const read = cachedFleetRead(args, { bin: cmd, env: childEnv, scope, timeoutMs: 30000, force: !cached });
       if (!read.ok) throw adapterError(`inbox-cli list failed: ${read.stderr || read.why}`, read.status === 2 ? 2 : 1, 'FLEET_CLI_FAILED');
       return read.stdout;
     }
@@ -362,11 +365,6 @@ function createFleetAdapter(env, member) {
       const detail = (res.stderr && res.stderr.trim()) || (res.error && res.error.message) || `rc=${res.status}`;
       const code = Number.isInteger(res.status) && res.status === 2 ? 2 : 1;
       throw adapterError(`inbox-cli ${cliArgs[0]} failed: ${detail}`, code, 'FLEET_CLI_FAILED');
-    }
-    // A live list (the retry after a block) replaces the cached one, so a later cached Stop inside the TTL
-    // does not block again on items the seat has since drained.
-    if (cliArgs[0] === 'list' && env.AUTOPILOT_FLEET_READ_CACHE !== '0') {
-      require('./fleet-read-cache.js').storeEntry(args, { bin: cmd, env: childEnv, scope }, { status: 0, stdout: res.stdout || '' });
     }
     return res.stdout || '';
   }

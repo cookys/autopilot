@@ -112,6 +112,90 @@ is_scannable() {
 # Three to five X in a row is a marker; six or more is a mktemp template, not a marker.
 # Built from pieces so this definition line never matches its own scan.
 PAT_MARKER='(TO''DO|FIX''ME|HA''CK|TE''MP)\b|(^|[^X])X{3,5}\b'
+# 01M9AP11S8: a temp-file template is not a marker. strip_templates prints the file line for line
+# with X runs (three or more) masked to lowercase inside the FIRST OPERAND of a temp-file call, and
+# nowhere else (masking, not deleting, so no word boundary is invented). A small state machine over
+# the whole file: it tracks quotes and comments (JS/TS family: // and /* */ across lines; other
+# files: # at line start or after a blank), recognises a call in code position (mktemp / mkdtemp /
+# mkstemp, optional Sync, then a blank, a paren or end of line, also inside "$( )" and backticks),
+# skips blanks, the opening paren, options (-d), block comments, continuation backslashes, and blank
+# or comment-only lines, then treats the next token as the operand up to its end (an unquoted blank,
+# ; | & , or the closing paren at its own depth). Comment text is copied unchanged, so a comment keeps
+# every marker.
+# Known limits (PM ruling 01M9AQ41X7, 01M9AP11S8): this is a line-level heuristic, not a shell or JS
+# parser. Contrived forms can still be marked or missed: `;#` comments, `//` comments in C-family
+# files, `mktemp --` / `mktemp -p DIR`, escaped blanks or `base + '...'` concatenation in the operand,
+# `echo mktemp ...`, unquoted or nested backticks, and `/*` inside a JS string. None occurs in the repo
+# or fleet; the cost is at most one extra or missing advisory marker.
+strip_templates() {
+  local lang=sh
+  case "$1" in *.js|*.mjs|*.cjs|*.ts|*.tsx|*.jsx) lang=js ;; esac
+  awk -v lang="$lang" '
+  function iskw(s, i,   pre, r) {
+    pre = i > 1 ? substr(s, i - 1, 1) : ""
+    if (pre ~ /[A-Za-z0-9_$.]/ && pre != ".") return 0
+    r = substr(s, i)
+    if (!match(r, /^mk(s|d)?temp(Sync)?/)) return 0
+    nx = substr(r, RLENGTH + 1, 1)
+    return (nx == "" || nx == " " || nx == "\t" || nx == "(") ? RLENGTH : 0
+  }
+  {
+    line = $0; n = length(line); out = ""; i = 1; code_seen = 0
+    while (i <= n) {
+      c = substr(line, i, 1); c2 = substr(line, i, 2)
+      if (inblock) {
+        if (c2 == "*/") { out = out c2; i += 2; inblock = 0; continue }
+        out = out c; i++; continue
+      }
+      inquote = (mode == 2) ? (opq != "") : (q != "" && q != "\"")
+      if (!inquote && !(mode == 2 && opq != "")) {
+        if (lang == "js" && c2 == "/*") { inblock = 1; out = out c2; i += 2; continue }
+        if (lang == "js" && c2 == "//" && q == "") { out = out substr(line, i); break }
+        if (lang != "js" && c == "#" && q == "" && (i == 1 || substr(line, i - 1, 1) ~ /[ \t]/)) { out = out substr(line, i); break }
+      }
+      if (c != " " && c != "\t") code_seen = 1
+      if (mode == 0) {
+        if (q != "") {
+          if (c == "\\" ) { out = out substr(line, i, 2); i += 2; continue }
+          if (c == q) { q = ""; out = out c; i++; continue }
+          if (q == "\"" && (c2 == "$(" || c == "`")) { k = (c == "`") ? 1 : 2; out = out substr(line, i, k); i += k
+            while (substr(line, i, 1) == " ") { out = out " "; i++ }
+            if ((L = iskw(line, i))) { out = out substr(line, i, L); i += L; mode = 1; pdepth = 0 }
+            continue }
+          out = out c; i++; continue
+        }
+        if (c == "\047" || c == "\"" || c == "`") { q = c; out = out c; i++; continue }
+        if ((L = iskw(line, i))) { out = out substr(line, i, L); i += L; mode = 1; pdepth = 0; continue }
+        out = out c; i++; continue
+      }
+      if (mode == 1) {
+        if (c == " " || c == "\t" || c == "\\") { out = out c; i++; continue }
+        if (c == "(" && pdepth == 0) { pdepth = 1; out = out c; i++; continue }
+        if (c == "-" && match(substr(line, i), /^-[A-Za-z]+[ \t]/)) { out = out substr(line, i, RLENGTH); i += RLENGTH; continue }
+        mode = 2; opq = ""; opdepth = 0
+      }
+      # mode 2: inside the first operand
+      if (opq != "") {
+        if (c == "\\") { out = out substr(line, i, 2); i += 2; continue }
+        if (c == opq) { opq = ""; out = out c; i++; continue }
+      } else {
+        if (c == "\047" || c == "\"" || c == "`") { opq = c; out = out c; i++; continue }
+        if (c == "(") { opdepth++; out = out c; i++; continue }
+        if (opdepth > 0 && c == ")") { opdepth--; out = out c; i++; continue }
+        if (opdepth == 0 && (c == ")" || c == "," || c == ";" || c == "|" || c == "&" || c == " " || c == "\t")) { mode = 0; continue }
+      }
+      if (c == "X" && match(substr(line, i), /^X+/) && RLENGTH >= 3) { m = substr(line, i, RLENGTH); gsub(/X/, "x", m); out = out m; i += RLENGTH; continue }
+      out = out c; i++
+    }
+    # End of line: an awaited operand survives a continuation backslash, an open call paren, or a
+    # line with no code (blank or comment only); an operand survives an open quote or paren.
+    if (mode == 1 && code_seen && !(pdepth > 0 || line ~ /\\[ \t]*$/)) mode = 0
+    if (mode == 2 && opq == "" && opdepth == 0 && line !~ /\\[ \t]*$/) mode = 0
+    if (lang != "js" && mode == 0) q = ""
+    print out
+  }' < "$1"
+}
+
 PAT_EMPTY_IMPL='^[[:space:]]*return[[:space:]]+(\{\}|0)[[:space:]]*;[[:space:]]*$'
 PAT_DISABLED_TEST='(\bDISABLED_[A-Za-z0-9_]+|GTEST_SKIP\(\)|^[[:space:]]*//[[:space:]]*TEST[[:space:]]*\()'
 PAT_PLACEHOLDER_ASSERT='EXPECT_TRUE\([[:space:]]*true[[:space:]]*\)|assert\([[:space:]]*True[[:space:]]*\)'
@@ -164,7 +248,11 @@ emit_finding() {
 scan_file() {
   local file="$1"
   # marker
-  grep -nE "$PAT_MARKER" -- "$file" 2>/dev/null | while IFS=: read -r ln rest; do
+  # Matched on the template-stripped copy; the finding carries the original line.
+  local -a orig=()
+  mapfile -t orig < "$file" 2>/dev/null || true
+  strip_templates "$file" 2>/dev/null | grep -nE "$PAT_MARKER" 2>/dev/null | while IFS=: read -r ln _; do
+    rest="${orig[ln - 1]}"
     emit_finding "$file" "$ln" "marker" "${rest#"${rest%%[![:space:]]*}"}"
   done
   # empty_impl

@@ -30,13 +30,13 @@ test('redactText: benign prose unchanged', () => {
 });
 
 test('redactText: home path and private IP become placeholders', () => {
-  const src = 'log at $HOME/project/cache and gw <private-ip>\n';
+  const src = 'log at /home/synthuser/project/cache and gw 192.168.55.10\n';
   const { text, hits } = redactText(src);
   assert.ok(hits.length >= 2);
   assert.ok(text.includes('$HOME'));
   assert.ok(text.includes('<private-ip>'));
-  assert.equal(text.includes('$HOME'), false);
-  assert.equal(text.includes('<private-ip>'), false);
+  assert.equal(text.includes('/home/synthuser'), false);
+  assert.equal(text.includes('192.168.55.10'), false);
 });
 
 test('redactFile: binary file skipped', () => {
@@ -50,7 +50,7 @@ test('redactFile: binary file skipped', () => {
 
 test('redactFile: check mode reports hits but does not write', () => {
   const f = path.join(TMP, 'check-only.txt');
-  const body = 'under $HOME/tmp\n';
+  const body = 'under /home/checkuser/tmp\n';
   fs.writeFileSync(f, body);
   const before = fs.readFileSync(f, 'utf8');
   const r = redactFile(f, 'check');
@@ -61,7 +61,7 @@ test('redactFile: check mode reports hits but does not write', () => {
 
 test('redactFile: dry-run does not write', () => {
   const f = path.join(TMP, 'dry.txt');
-  fs.writeFileSync(f, 'ip <private-ip>\n');
+  fs.writeFileSync(f, 'ip 10.0.0.5\n');
   const before = fs.readFileSync(f, 'utf8');
   const r = redactFile(f, 'dry-run');
   assert.equal(r.changed, true);
@@ -70,10 +70,10 @@ test('redactFile: dry-run does not write', () => {
 
 test('redactFile: write mode rewrites in place via temp file', () => {
   const f = path.join(TMP, 'write-me.txt');
-  fs.writeFileSync(f, 'see $HOME/data\n', { mode: 0o644 });
+  fs.writeFileSync(f, 'see /home/writer/data\n', { mode: 0o644 });
   const r = redactFile(f, 'write');
   assert.equal(r.changed, true);
   const after = fs.readFileSync(f, 'utf8');
   assert.ok(after.includes('$HOME'));
-  assert.equal(after.includes('$HOME'), false);
+  assert.equal(after.includes('/home/writer'), false);
 });

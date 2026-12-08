@@ -107,7 +107,7 @@ test('scrub rejects with the position, writes nothing, and does not mask (bad wa
 
   const sb2 = sandbox();
   const note = path.join(sb2.d, 'n.md');
-  fs.writeFileSync(note, '第一行\n見 $HOME/x 與 <private-ip>\n');
+  fs.writeFileSync(note, '第一行\n見 /home/bob/x 與 192.168.0.5\n');
   const r2 = sb2.run(['--trigger', 'manual', '--model-note-file', note]);
   assert.strictEqual(r2.status, 2);
   assert.match(r2.stderr, /model_note:2:\d+ home_path "\/home\/bob"/);

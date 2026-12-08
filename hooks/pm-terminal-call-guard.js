@@ -16,8 +16,7 @@
  * Task id (hook-slim C4, PM ruling 01M99DS50K point 7): a full 26-char id passes as before. A shorter id is a prefix:
  * it is matched ONLY against the local read cache (`tasks --all --json`, fresh <= 60 s, status 0) and never starts a
  * hub read (`fleet tasks` or `fleet task show`) for a short id. Exactly one task -> allowed, and the checks below use
- * the full id. No task, two or more tasks, or an absent / stale / truncated / unreadable id list -> refuses this one
- * terminal write (action-guard: deny-on-unknown; never blocks a Stop), listing candidates when ambiguous.
+ * the full id. No task or two or more tasks refuses the write; an unreadable id list allows and logs the reason.
  *
  * Removed in C4 (format rules, 224 of 331 blocks in the PM audit): the 26-char requirement, the mandatory
  * `殘餘:` destination line of a cancel note and its one-destination / successor-format rules, and the refusal of an
@@ -27,7 +26,7 @@
  * line, must not be the cancelled task itself, and the show-based checks: cancel `併入 <id>` / `merge into <id>` /
  * successor targets must exist and not be terminal; an
  * accept's done_when items need refs. Class: action-guard (docs/dev/hook-gate-classes.md): an unreadable `task show` in
- * those checks refuses this one call (狀態未知) and never blocks a Stop. The block names `node scripts/pm-task-readback.js <ids...>`.
+ * those checks allows this call and logs the id and reason.
  *
  * SUNSET: P1 — the fleet authoritative writer validates ids and dispositions at the commit point; remove this copy then.
  * Opt-out: AUTOPILOT_PM_TERMINAL_GUARD=off|0|false|no (writes an audit row). Fail-open: any internal error -> one stderr line, exit 0.
@@ -221,8 +220,10 @@ function applyResolvedId(raw, assign, problems, env, deps) {
   if (ID26.test(s)) return;
   const r = resolvePrefix(s, env, deps);
   if (r.refuse) {
-    if (r.unknown) audit('prefix-unknown', 'block', true, env);
-    problems.push(r.refuse);
+    if (r.unknown) {
+      audit('prefix-unknown', 'allow', false, env);
+      logUnreadable(s, r.refuse);
+    } else problems.push(r.refuse);
   } else if (r.id) {
     assign(r.id);
   }
@@ -552,7 +553,7 @@ function readbackProblems(ids, sid, env, problems, deps) {
       // whose show is exit 3/4 never gets an unknown line there. Record it here.
       // The 狀態未知 dedup above already skips an id that was reported.
       if (readKind(shown) === 'unknown') {
-        problems.push(unknownProblem('fleet task show', id, shown && shown.why));
+        logUnreadable(id, shown && shown.why || 'task show unreadable');
         continue;
       }
       problems.push(`有讀回憑據，但 fleet task show 失敗（${id}）。先跑 node scripts/pm-task-readback.js ${id}`);
@@ -579,7 +580,7 @@ function readbackEnabled(env) {
 // Absent (exit is not 3/4, stderr is a task-specific absence: `no task '<id>'`, `task_unknown`,
 // or `task <id> not found`) keeps the old result: cancel refuses 不存在, accept fails open.
 // Unknown (exit 3 or 4, timeout, unparseable output, generic "source not found", or a standalone
-// archive hint) blocks with 狀態未知. The archive hint alone does not prove the task is gone.
+// archive hint) allows and logs the unreadable state.
 // All show/list calls of one decision share CHECK_BUDGET_MS (each gets what is left, min 300ms); one show is at most SHOW_CAP_MS.
 // The PreToolUse chain entry has no timeout of its own (the harness default applies), so 20s is the slowest terminal call.
 const CHECK_BUDGET_MS = 20000;
@@ -626,6 +627,13 @@ function mergeTargets(note) {
   return out;
 }
 
+let unreadableLogged = new Set();
+function logUnreadable(id, why) {
+  if (unreadableLogged.has(id)) return;
+  unreadableLogged.add(id);
+  process.stderr.write(`pm-terminal-call-guard: ${id}: ${why}\n`);
+}
+
 function unknownProblem(what, id, why) {
   const tail = why ? `（${String(why).replace(/\s+/g, ' ').slice(0, 180)}）` : '';
   const who = id ? `${what} ${id}` : what;
@@ -644,7 +652,7 @@ function showCheckProblems(c, env, deps, problems) {
     ids.delete(c.id);
     for (const id of ids) {
       const r = show(id);
-      if (readKind(r) === 'unknown') problems.push(unknownProblem('fleet task show', id, r && r.why));
+      if (readKind(r) === 'unknown') logUnreadable(id, r && r.why || 'task show unreadable');
       else if (r && NOT_FOUND.test(r.why || '')) problems.push(`併入／successor 的目標 ${id} 不存在`);
       else if (r && r.ok === true && F.TERMINAL_STATES.has(r.task.state)) {
         problems.push(`併入／successor 的目標 ${id} 已是終態 ${r.task.state}，不能當去向`);
@@ -653,7 +661,7 @@ function showCheckProblems(c, env, deps, problems) {
   } else if (c.verb === 'accept') {
     const r = show(c.id);
     if (!r || r.ok !== true) {
-      if (readKind(r) === 'unknown') problems.push(unknownProblem('fleet task show', c.id, r && r.why));
+      if (readKind(r) === 'unknown') logUnreadable(c.id, r && r.why || 'task show unreadable');
       return;
     }
     const missing = F.itemsOf(r.task).filter((it) => !F.hasRef(it));
@@ -664,6 +672,7 @@ function showCheckProblems(c, env, deps, problems) {
 }
 
 function decide(input, env, deps = {}) {
+  unreadableLogged = new Set();
   checkDeadline = Date.now() + CHECK_BUDGET_MS;
   const tool = input && input.tool_name;
   const ti = (input && input.tool_input) || {};

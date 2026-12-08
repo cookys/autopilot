@@ -927,12 +927,26 @@ function bashDecision(command, payload, depth = 0) {
       let pathArgs;
       if (cmd === 'find') {
         pathArgs = [];
-        let seenPath = false;
-        for (const a of ws.slice(1)) {
-          if (!seenPath && /^-[HLP]+$/.test(a)) continue;
-          if (/^(?:-|!$|\($)/.test(a)) break;
-          seenPath = true;
-          pathArgs.push(a);
+        const args = ws.slice(1);
+        for (let i = 0; i < args.length; i++) {
+          const a = args[i];
+          if (a === '-D') { i++; continue; }
+          if (/^-(?:[HLP]+|O[0-9]+)$/.test(a)) continue;
+          if (['-exec', '-execdir', '-ok', '-okdir'].includes(a)) {
+            const nested = [];
+            while (++i < args.length && args[i] !== ';' && args[i] !== '+') {
+              const word = args[i].replace(/\{\}/g, 'placeholder');
+              nested.push(word);
+              if (!word.startsWith('-')) pathArgs.push(word);
+            }
+            if (nested.length && depth < 3) {
+              const shellWords = nested.map((x) => "'" + x.replace(/'/g, "'\\''") + "'").join(' ');
+              const hit = bashDecision(shellWords, { ...payload, cwd }, depth + 1);
+              if (hit) return hit;
+            }
+            continue;
+          }
+          if (!a.startsWith('-') && !['!', '(', ')', ';', '+'].includes(a)) pathArgs.push(a);
         }
       } else {
         pathArgs = classifyOperands(cmd, ws.slice(1)).paths;

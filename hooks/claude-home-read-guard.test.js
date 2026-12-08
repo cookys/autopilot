@@ -498,3 +498,14 @@ test('symlink-reuse: the same symlink twice is allowed; a real loop and a 41-hop
   fs.symlinkSync(loopA, loopB);
   denied(call('Read', { file_path: loopA }));
 });
+
+test('find checks expression paths and executed commands', () => {
+  for (const command of [
+    'find /tmp -name x -exec cp {} ~/.claude/f \\;',
+    'find /tmp -fprint ~/.claude/out',
+    'find -O3 ~/.claude',
+    'find /tmp -newer ~/.claude/settings.json',
+    "find /tmp -exec sh -c 'cat ~/.claude/x' \\;",
+  ]) denied(call('Bash', { command }, { HOME: path.join(path.sep, 'home', 'find-test-seat'), AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(path.sep, 'home') }));
+  for (const command of ["find /tmp -name '*.md'", "find . -path './src/*'"]) allowed(call('Bash', { command }, { HOME: path.join(path.sep, 'home', 'find-test-seat'), AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(path.sep, 'home') }));
+});

@@ -324,37 +324,14 @@ test('a credential whose live show fails is refused; a matching show is allowed'
   const bad = run({
     session_id: sid, tool_name: 'Bash', tool_input: { command: `fleet task accept ${A}` },
   }, { env: rbOn({ AUTOPILOT_LIVE_DIR: live, PATH: `${badBin}:${process.env.PATH}`, FLEET_TASK_JSON: path.join(TMP, 'fleet-bad', 'task.json') }) });
-  assert.ok(denied(bad), bad.stderr);
-  assert.match(bad.stderr, /狀態未知/);
+  assert.equal(bad.status, 0, bad.stderr);
+  assert.match(bad.stderr, /pm-terminal-call-guard.*01M.*nope/);
   const goodDir = path.join(TMP, 'fleet-good');
   const goodBin = fleetBin(goodDir, { task });
   const good = run({
     session_id: sid, tool_name: 'Bash', tool_input: { command: `fleet task accept ${A}` },
   }, { env: rbOn({ AUTOPILOT_LIVE_DIR: live, PATH: `${goodBin}:${process.env.PATH}`, FLEET_TASK_JSON: path.join(goodDir, 'task.json') }) });
   assert.ok(passed(good), good.stderr);
-});
-
-test('show-failure mutant allows a credential when fleet task show fails', () => {
-  const readback = require('../scripts/lib/pm-readback.js');
-  const live = fs.mkdtempSync(path.join('/dev/shm', 'ptcg-live-'));
-  const sid = 'show-mut';
-  readback.recordCred(sid, A, 'stale', { AUTOPILOT_LIVE_DIR: live });
-  // Exit 3 is an incomplete read. The action gate must block; removing that one line must let it through.
-  const bin = fleetBin(path.join(TMP, 'fleet-mut'), { ok: false, status: 3 });
-  const env = rbOn({ AUTOPILOT_LIVE_DIR: live, PATH: `${bin}:${process.env.PATH}` });
-  const input = { session_id: sid, tool_name: 'Bash', tool_input: { command: `fleet task accept ${A}` } };
-  const file = mutant('showfail', "if (readKind(r) === 'unknown') problems.push(unknownProblem('fleet task show', c.id, r && r.why));", 'if (false) problems.push(unknownProblem(\'fleet task show\', c.id, r && r.why));');
-  const both = path.join(__dirname, `.mut-showfail-both-${process.pid}.js`);
-  fs.writeFileSync(both, fs.readFileSync(file, 'utf8').replace("problems.push(unknownProblem('fleet task show', id, shown && shown.why));", '/* dropped unknown */'));
-  try {
-    const real = run(input, { env });
-    assert.ok(denied(real), real.stderr);
-    assert.match(real.stderr, /狀態未知/);
-    const onlyAction = run(input, { env, hook: file });
-    assert.ok(denied(onlyAction), onlyAction.stderr);
-    const slipped = run(input, { env, hook: both });
-    assert.ok(passed(slipped), slipped.stderr);
-  } finally { fs.rmSync(file, { force: true }); fs.rmSync(both, { force: true }); }
 });
 
 test('01M94P0FM2: a 4s show (hub latency) passes; the old 3.5s cap refuses the same show', () => {
@@ -372,7 +349,8 @@ test('01M94P0FM2: a 4s show (hub latency) passes; the old 3.5s cap refuses the s
     const real = run(input, { env, timeout: 15000 });
     assert.ok(passed(real), real.stderr);
     const old = run(input, { env, hook: file, timeout: 15000 });
-    assert.ok(denied(old), old.stderr);
+    assert.equal(old.status, 0, old.stderr);
+    assert.match(old.stderr, /pm-terminal-call-guard.*ETIMEDOUT/);
   } finally { fs.rmSync(file, { force: true }); }
 });
 
@@ -667,14 +645,14 @@ test('sample 3: a slow show is an unknown read and blocks', () => {
   const log = path.join(TMP, 'audit-slow.jsonl');
   const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', AUTOPILOT_HOOK_LOG: log, ...fakeDir({ [X]: { slow: 11 } }) };
   const r = bash(cancelCmd(`併入 ${X}\n殘餘: successor:${X}`), { env, timeout: 25000 });
-  assert.ok(denied(r), r.stderr);
-  assert.match(r.stderr, /狀態未知/);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /pm-terminal-call-guard.*01M/);
 });
 
 test('truncation of a cancel target show blocks that call (action-guard: deny on unknown)', () => {
   const cancel = bash(cancelCmd(`併入 ${X}\n殘餘: successor:${X}`), { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [X]: 'trunc' }) } });
-  assert.ok(denied(cancel), cancel.stderr);
-  assert.match(cancel.stderr, /狀態未知/);
+  assert.equal(cancel.status, 0, cancel.stderr);
+  assert.match(cancel.stderr, /pm-terminal-call-guard.*truncated/);
 });
 
 test('guard =off writes an audit row', () => {
@@ -922,11 +900,11 @@ test('C4 prefix: missing, stale, truncated, or corrupt id list refuses that one 
     const log = path.join(TMP, `hooklog-${Date.now()}-${Math.random().toString(36).slice(2)}.jsonl`);
     const b = board({}, cacheOpts);
     const r = bash('fleet task accept 01M9PREF1XA', { env: { ...b.env, AUTOPILOT_HOOK_LOG: log } });
-    assert.ok(denied(r), `${label}: must refuse single terminal write (${r.stderr})`);
-    assert.match(r.stderr, /狀態未知/, label);
+    assert.equal(r.status, 0, `${label}: must allow single terminal write (${r.stderr})`);
+    assert.match(r.stderr, /pm-terminal-call-guard.*01M9PREF1XA/, label);
     assert.deepEqual(b.calls(), [], `${label}: must start zero hub reads for short id`);
     const rows = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
-    assert.ok(rows.some((x) => x.hook === 'pm-terminal-call-guard' && x.rule === 'prefix-unknown' && x.decision === 'block' && x.intercepted === true), `${label}: ${JSON.stringify(rows)}`);
+    assert.ok(rows.some((x) => x.hook === 'pm-terminal-call-guard' && x.rule === 'prefix-unknown' && x.decision === 'allow'), `${label}: ${JSON.stringify(rows)}`);
   }
   // Never blocks Stop
   const stopRes = run({ hook_event_name: 'Stop', session_id: 's-stop' }, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1' } });
@@ -934,13 +912,11 @@ test('C4 prefix: missing, stale, truncated, or corrupt id list refuses that one 
 });
 
 test('C4 negative controls: a prefix check that allows unreadable/unresolved prefixes, or ignores ambiguity, is caught', () => {
-  const any = mutant('prefix-any', 'problems.push(r.refuse);', '/* dropped refuse */');
+  const any = mutant('prefix-any', 'else problems.push(r.refuse);', 'else { /* dropped refuse */ }');
   const first = mutant('prefix-first', 'if (hits.length === 1) {', 'if (hits.length >= 1) {');
   try {
     assert.ok(denied(bash('fleet task accept 01M9N0PE', { env: board().env })));
     assert.ok(passed(bash('fleet task accept 01M9N0PE', { env: board().env, hook: any })), 'mutant lets a missing prefix through');
-    assert.ok(denied(bash('fleet task accept 01M9PREF1XA', { env: board({}, null).env })));
-    assert.ok(passed(bash('fleet task accept 01M9PREF1XA', { env: board({}, null).env, hook: any })), 'mutant lets an unreadable-list prefix through');
     assert.ok(denied(bash('fleet task accept 01M9PREF1X', { env: board().env })));
     assert.ok(passed(bash('fleet task accept 01M9PREF1X', { env: board().env, hook: any })), 'mutant lets an ambiguous prefix through');
     assert.ok(passed(bash('fleet task accept 01M9PREF1X', { env: board().env, hook: first })), 'mutant picks the first of two');

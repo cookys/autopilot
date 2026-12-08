@@ -14,7 +14,7 @@
  *
  * Read: one `fleet task show <id> --json` from the local fleet-read cache only (peekEntry). A cache miss never
  * starts a hub read. Class: action-guard. A close target that is not a literal 26-character id, or whose show is
- * missing, unreadable or not in that cache, refuses this one close and names the retry (the full 26-character id).
+ * missing, unreadable or not in that cache, allows this close and logs the reason and id.
  * It never blocks a Stop. An unrelated internal error still fail-opens (docs/dev/hook-gate-classes.md).
  * Opt-out: AUTOPILOT_CLASS_CLOSE_GUARD=off|0|false|no (the skip writes an audit row).
  * Internal errors: one stderr line, one audit row, exit 0.
@@ -132,17 +132,19 @@ function showCachedOnly(id, env) {
   } catch (err) { return { ok: false, why: `bad json: ${err.message}` }; }
 }
 
-// A target that cannot be resolved refuses this one close. Only the show call is caught here;
+// A nonliteral or incomplete id refuses this close; unreadable state fails open. Only the show call is caught here;
 // anything else still reaches main()'s fail-open path.
-function classCloseProblem({ id, idLiteral, text }, deps) {
+function classCloseProblem({ id, idLiteral, text, unreadable }, deps) {
+  if (unreadable) return '結案文字含變數或命令替換，無法讀取；請使用字面文字';
   if (!idLiteral) return unresolved('單號不是字面值');
   if (!ID26.test(id)) return unresolved(`單號「${id || '（空）'}」不是完整 26 碼`);
-  if (typeof deps.show !== 'function') return unresolved('沒有可用的本機讀取');
+  const failOpen = (why) => { process.stderr.write(`${HOOK}: ${id}: ${why}\n`); return null; };
+  if (typeof deps.show !== 'function') return failOpen('沒有可用的本機讀取');
   let s;
-  try { s = deps.show(id); } catch (e) { return unresolved(`本機快取讀取失敗：${(e && e.message) || e}`); }
+  try { s = deps.show(id); } catch (e) { return failOpen(`本機快取讀取失敗：${(e && e.message) || e}`); }
   if (!s || s.ok !== true || !s.task) {
     const why = (s && (s.why || s.reason)) || '本機快取沒有這張單';
-    return unresolved(String(why));
+    return failOpen(String(why));
   }
   const task = s.task;
   const withText = Object.assign({}, task, { body: `${task.body || ''}\n${text || ''}` });

@@ -177,6 +177,26 @@ P0、P1、P2 同一批上線（PM 01M9BDXCT4）。P3 和 P4 等前一批上線�
 
 無。
 
+## 附錄 A：wrapper 加上的限制（PM 01M9BER2FK (c)）
+
+| 限制 | 理由 | 加入日期（commit） | 現在還有效嗎 |
+|---|---|---|---|
+| worker 的 git 禁遠端協定（`protocol.*.allow=never`，`build_hands_git_env`） | worker 不得自行 fetch/push，避免動到遠端與共用分支 | 2026-09-13（1fc75543d7） | 有效，保留（01M9BER2FK (a)）。實測：astra `git ls-remote` rc128「transport 'ssh' not allowed」 |
+| agy 只改檔指令（`agy_edit_only_directive`，禁 shell 與 git） | agy 早期版本長指令轉背景後回合先結束，改檔沒存 | 2026-09-02（fa9b4a64d9） | 待 (b) 五連測定案；實測：有此指令時 neon 0 次 shell |
+| codex 用受管 Codex home + bwrap 沙盒 | 不讓 worker 讀到真實設定與憑證 | 2026-11-09（86cd7ea8e0） | 有效 |
+| worker git 不讀全域設定（`GIT_CONFIG_GLOBAL=/dev/null`） | 隔離操作員的全域 git 設定與 hook | 2026-11-27（ecc7f5f21a） | 有效 |
+| Strix 量測窗等待（`strix-bench-window`） | 量測期間不讓派工搶資源 | 2026-12-03（8316b38e82） | 範圍過寬，01M9BB6PEJ 改成只對用 Strix 的派工生效 |
+
+## 附錄 B：runner 能力實測（PM 01M9BEPR78，經 dispatch-hetero 實跑，同主機）
+
+| runner | shell | 本地 git | 遠端 git | 出處 |
+|---|---|---|---|---|
+| codex（astra） | 有（echo rc0） | 有（status rc0） | 無，wrapper 擋（見附錄 A 第 1 列） | probe/cap-astra c16dbd852b |
+| agy（neon），帶只改檔指令 | 0 次（指令禁止） | 0 次（指令禁止） | 同上 | probe/cap-neon 65efa2461c |
+| agy（neon），拿掉指令 | 待 (b) | 待 (b) | 同上 | probe/agy-shell-1..5 |
+
+`runner-capabilities.json` 只填這張表的實測值，不抄其他席的回報。
+
 ## Review log
 
 - R0 作者：autopilot--claude（opus）。

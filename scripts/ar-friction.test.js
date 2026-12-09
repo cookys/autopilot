@@ -96,7 +96,7 @@ test('extracts block, retry, tool failure, and leftover worktree with minutes', 
 
 test('quoted or path desc from the stub is cleared', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ar-friction-'));
-  const { rows } = extract(dir, `
+  const { res, out } = extract(dir, `
 let s = '';
 process.stdin.on('data', (d) => { s += d; });
 process.stdin.on('end', () => {
@@ -106,8 +106,9 @@ process.stdin.on('end', () => {
   }))));
 });
 `);
-  assert.ok(rows.length > 0);
-  for (const row of rows) assert.equal(row.desc, '');
+  assert.equal(res.status, 4);
+  assert.equal(res.stdout, '');
+  assert.equal(fs.existsSync(out), false);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -439,12 +440,9 @@ process.stdin.on('end', () => {
     ['extract', '--transcript', transcript, '--seat', 'seat-a', '--since', SINCE, '--out', out],
     { AR_FRICTION_LLM_CMD: stub }
   );
-  assert.equal(filed.status, 0, filed.stderr);
-  const written = fs.readFileSync(out, 'utf8');
-  assert.equal(written.includes(host), false);
-  const rows = readOut(out);
-  assert.ok(rows.length > 0);
-  for (const row of rows) assert.equal(row.desc, '');
+  assert.equal(filed.status, 4);
+  assert.equal(filed.stdout, '');
+  assert.equal(fs.existsSync(out), false);
   const printed = run(
     ['extract', '--transcript', transcript, '--seat', 'seat-a', '--since', SINCE],
     { AR_FRICTION_LLM_CMD: stub }
@@ -452,6 +450,145 @@ process.stdin.on('end', () => {
   assert.equal(printed.status, 4);
   assert.equal(printed.stdout, '');
   assert.equal(printed.stdout.includes(host), false);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('a model command that closes stdin does not crash the extract', async () => {
+  const { callModel } = require('./ar-friction.js');
+  const previous = process.env.AR_FRICTION_LLM_CMD;
+  process.env.AR_FRICTION_LLM_CMD = '/bin/true';
+  const events = Array.from({ length: 1200 }, () => ({
+    category: 'tool_fail', tool: 'Bash', gate: '', count: 1, minutes: 1, turns: 1, desc: 'padding-text',
+  }));
+  try {
+    const notes = await callModel(events, '');
+    assert.equal(notes, null);
+    const src = fs.readFileSync(SCRIPT, 'utf8');
+    const body = src.slice(src.indexOf('function spawnCapture'), src.indexOf('async function callModel'));
+    assert.match(body, /child\.stdin\.on\('error'/);
+  } finally {
+    if (previous === undefined) delete process.env.AR_FRICTION_LLM_CMD;
+    else process.env.AR_FRICTION_LLM_CMD = previous;
+  }
+});
+
+test('spawnCapture keeps utf8 text, drops stderr, and reports stdout overflow', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ar-friction-'));
+  const { spawnCapture } = require('./ar-friction.js');
+  const big = writeStub(dir, `
+process.stdout.write('x'.repeat(1100000), () => process.exit(0));
+process.stderr.write('e'.repeat(80000));
+`);
+  const overflowed = await spawnCapture(big, [], 'prompt');
+  assert.ok(overflowed.error);
+  assert.equal(overflowed.stdout, '');
+  assert.equal(overflowed.stderr, '');
+  const utf = writeStub(dir, `
+const payload = Buffer.from('中文摩擦');
+let i = 0;
+function writeNext() {
+  if (i >= payload.length) return process.exit(0);
+  if (!process.stdout.write(payload.subarray(i, i + 1))) {
+    process.stdout.once('drain', () => { i += 1; writeNext(); });
+    return;
+  }
+  i += 1;
+  setImmediate(writeNext);
+}
+writeNext();
+process.stderr.write('noise');
+`);
+  const text = await spawnCapture(utf, [], '');
+  assert.equal(text.error, null);
+  assert.equal(text.stdout, '中文摩擦');
+  assert.equal(text.stderr, '');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('model stdout split across utf8 bytes survives and oversize stdout is dropped', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ar-friction-'));
+  const transcript = path.join(dir, 'session.jsonl');
+  writeJsonl(transcript, frictionSession());
+  const stub = writeStub(dir, `
+const payload = JSON.stringify([{ n: 0, desc: '中文摩擦', verdict: 'unknown' }]);
+process.stdout.write(payload, () => {
+  process.stdout.write('x'.repeat(1100000), () => process.exit(0));
+});
+process.stderr.write('e'.repeat(200000));
+`);
+  const out = path.join(dir, 'out.jsonl');
+  const overflowed = run(
+    ['extract', '--transcript', transcript, '--seat', 'seat-a', '--since', SINCE, '--out', out, '--task', 'TASK1'],
+    { AR_FRICTION_LLM_CMD: stub }
+  );
+  assert.equal(overflowed.status, 0, overflowed.stderr);
+  const overflowRows = readOut(out);
+  assert.ok(overflowRows.length > 0);
+  assert.equal(overflowRows.some((row) => row.desc === '中文摩擦'), false);
+
+  const utfStub = writeStub(dir, `
+const payload = Buffer.from(JSON.stringify([{ n: 0, desc: '中文摩擦', verdict: 'unknown' }]));
+let i = 0;
+function writeNext() {
+  if (i >= payload.length) return process.exit(0);
+  if (!process.stdout.write(payload.subarray(i, i + 1))) {
+    process.stdout.once('drain', () => { i += 1; writeNext(); });
+    return;
+  }
+  i += 1;
+  setImmediate(writeNext);
+}
+writeNext();
+`);
+  const utf = run(
+    ['extract', '--transcript', transcript, '--seat', 'seat-a', '--since', SINCE, '--out', out, '--task', 'TASK1'],
+    { AR_FRICTION_LLM_CMD: utfStub }
+  );
+  assert.equal(utf.status, 0, utf.stderr);
+  const utfRows = readOut(out);
+  assert.equal(utfRows.some((row) => row.desc === '中文摩擦'), true);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('gate strips a relative path and a long hostname label', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ar-friction-'));
+  const rel = 'private-repo/secret.env';
+  const host = 'prod-internal-service-cluster-001.example.com';
+  const transcript = path.join(dir, 'session.jsonl');
+  writeJsonl(transcript, [
+    line('assistant', '2026-12-09T02:20:00.000Z', [toolUse('g1', 'Bash', { command: 'cat secret' })]),
+    line('user', '2026-12-09T02:24:00.000Z', [toolResult(
+      'g1',
+      `hook error: PreToolUse BLOCKED by claude-home-read-guard reading ${rel} host ${host}`,
+      true
+    )]),
+  ]);
+  const promptFile = path.join(dir, 'prompt.txt');
+  const stub = writeStub(dir, `
+let s = '';
+process.stdin.on('data', (d) => { s += d; });
+process.stdin.on('end', () => {
+  require('node:fs').writeFileSync(${JSON.stringify(promptFile)}, s);
+  const raw = s.slice(s.indexOf('['));
+  const events = JSON.parse(raw.slice(0, raw.lastIndexOf(']') + 1));
+  process.stdout.write(JSON.stringify(events.map((e) => ({ n: e.n, desc: '合成事件', verdict: 'right' }))));
+});
+`);
+  const out = path.join(dir, 'out.jsonl');
+  const res = run(
+    ['extract', '--transcript', transcript, '--seat', 'seat-a', '--since', SINCE, '--out', out, '--task', 'TASKGATE'],
+    { AR_FRICTION_LLM_CMD: stub }
+  );
+  assert.equal(res.status, 0, res.stderr);
+  const gate = readOut(out).find((r) => r.category === 'gate_block');
+  assert.ok(gate);
+  assert.equal(gate.gate, 'claude-home-read-guard');
+  const blob = fs.readFileSync(out, 'utf8') + fs.readFileSync(promptFile, 'utf8');
+  assert.equal(blob.includes(rel), false);
+  assert.equal(blob.includes('private-repo'), false);
+  assert.equal(blob.includes('secret.env'), false);
+  assert.equal(blob.includes(host), false);
+  assert.equal(blob.includes('prod-internal-service-cluster-001'), false);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

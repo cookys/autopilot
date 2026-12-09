@@ -90,8 +90,8 @@ function gateName(text) {
     return '';
   }
   cleaned = cleaned
-    .replace(/\/[^\s"'`]+/g, ' ')
-    .replace(/\b(?:[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?\.)+[a-z]{2,}\b/gi, ' ');
+    .replace(/[^\s"'`]*\/[^\s"'`]*/g, ' ')
+    .replace(/\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}\b/gi, ' ');
   const names = cleaned.match(/[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+/g) || [];
   const gate = names.length ? names[names.length - 1] : '';
   if (!gate || textForbidden(gate)) return '';
@@ -339,32 +339,48 @@ function parseModel(stdout) {
 function spawnCapture(command, args, input) {
   return new Promise((resolve) => {
     let stdout = '';
-    let stderr = '';
+    let overflow = false;
+    let settled = false;
     let child;
+    let timer;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
     try {
       child = spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'] });
     } catch (error) {
       resolve({ error, status: null, stdout: '', stderr: '' });
       return;
     }
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       child.kill('SIGKILL');
     }, 25000);
+    child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk) => {
+      if (overflow) return;
       stdout += chunk;
-      if (stdout.length > 1_000_000) child.kill('SIGKILL');
+      if (stdout.length > 1_000_000) {
+        overflow = true;
+        stdout = '';
+        child.kill('SIGKILL');
+      }
     });
-    child.stderr.on('data', (chunk) => {
-      stderr += chunk;
-    });
+    child.stderr.resume();
     child.on('error', (error) => {
-      clearTimeout(timer);
-      resolve({ error, status: null, stdout, stderr });
+      finish({ error, status: null, stdout: '', stderr: '' });
     });
     child.on('close', (status) => {
-      clearTimeout(timer);
-      resolve({ error: null, status, stdout, stderr });
+      finish({
+        error: overflow ? new Error('stdout exceeded 1000000 bytes') : null,
+        status,
+        stdout: overflow ? '' : stdout,
+        stderr: '',
+      });
     });
+    child.stdin.on('error', () => {});
     if (input === undefined) child.stdin.end();
     else child.stdin.end(input);
   });
@@ -729,7 +745,7 @@ async function extractMain(argv) {
 
   // --out 與 stdout 用同一套 textForbidden：desc 已清空才寫檔；stdout 整次拒絕。
   if (rows.some((row) => textForbidden(typeof row.desc === 'string' ? row.desc : ''))) return 4;
-  if (!out && leak) return 4;
+  if (leak) return 4;
 
   const body = rows.map((row) => JSON.stringify(row)).join('\n');
   if (out) {
@@ -822,4 +838,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { main, callModel };
+module.exports = { main, callModel, spawnCapture };

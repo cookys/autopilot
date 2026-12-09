@@ -4494,7 +4494,8 @@ if [ "${#PREFETCH_REFS[@]}" -gt 0 ]; then
   _pf_top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
   [ -n "$_pf_top" ] || die_capability "prefetch_failed: not a git repository"
   for _pf_ref in "${PREFETCH_REFS[@]}"; do
-    git -C "$_pf_top" fetch --no-tags origin "$_pf_ref" >&2 || die_capability "prefetch_failed: ${_pf_ref}"
+    case "$_pf_ref" in -*) die_capability "prefetch_failed: ${_pf_ref} (a ref must not start with -)" ;; esac
+    git -C "$_pf_top" fetch --no-tags -- origin "$_pf_ref" >&2 || die_capability "prefetch_failed: ${_pf_ref}"
   done
   unset _pf_top _pf_ref
 fi

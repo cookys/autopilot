@@ -150,4 +150,44 @@ assert_eq "$RC" 6 "lowering brief Needs is refused"
 assert_eq "$BEFORE" "$(wt_count)" "lowered needs creates no worktree"
 assert_not_contains "$(head -1 "$TEST_TMP/e5")" "capability_missing: shell" "reduction is not reported as a missing shell"
 
+# 6. brief-only Needs: git_remote on codex is refused (no --needs flag)
+BEFORE="$(wt_count)"
+PROMPT="$TEST_TMP/p6.txt"
+printf 'Engine: codex\nRole: implementer\nLane: p2\nSize: S\nUsed-by: e2e\nNeeds: git_remote\nedit\n' > "$PROMPT"
+run_dispatch "$TEST_TMP/e6" --runner codex --pin-reason "test fixture" --model gpt-6.1-terra \
+  --codex-bin "$CODEX" --branch feat/cap-brief-remote --prompt-file "$PROMPT"
+RC=$?
+assert_eq "$RC" 6 "brief-only Needs: git_remote on codex exits 6"
+assert_contains "$(head -1 "$TEST_TMP/e6")" "capability_missing: git_remote" "brief Needs names git_remote"
+assert_eq "$BEFORE" "$(wt_count)" "brief-only refusal creates no worktree"
+
+# 7. --prefetch-ref fetches from origin into the source repo before the worktree
+ORIGIN="$TEST_TMP/origin.git"
+git init -q --bare "$ORIGIN"
+git -C "$SBX" remote add origin "$ORIGIN"
+git -C "$SBX" push -q origin develop:feat/pf-ref
+PROMPT="$TEST_TMP/p7.txt"
+printf 'create ok.txt\n' > "$PROMPT"
+run_dispatch "$TEST_TMP/e7" --runner agy --pin-reason "test fixture" --prefetch-ref feat/pf-ref \
+  --agy-bin "$AGY" --branch feat/cap-prefetch-ok --prompt-file "$PROMPT"
+RC=$?
+assert_eq "$RC" 0 "--prefetch-ref success dispatches ($TEST_TMP/e7)"
+assert_eq "$(git -C "$SBX" rev-parse develop)" "$(git -C "$SBX" rev-parse --verify refs/remotes/origin/feat/pf-ref)" "prefetched ref landed in the source repo"
+WT="$(node -e 'const o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.stdout.write(o.worktree||"")' "$TEST_TMP/out.json")"
+[ -z "$WT" ] || git -C "$SBX" worktree remove --force "$WT" >/dev/null 2>&1 || true
+
+# 8. --prefetch-ref failure and a leading-dash ref are refused before any worktree
+for pf in feat/no-such-ref "--upload-pack=touch $TEST_TMP/evil-marker"; do
+  BEFORE="$(wt_count)"
+  run_dispatch "$TEST_TMP/e8" --runner agy --pin-reason "test fixture" --prefetch-ref "$pf" \
+    --agy-bin "$AGY" --branch feat/cap-prefetch-bad --prompt-file "$PROMPT"
+  RC=$?
+  assert_eq "$RC" 6 "--prefetch-ref $pf exits 6"
+  assert_contains "$(cat "$TEST_TMP/out.json")" '"status": "capability_refused"' "prefetch failure status ($pf)"
+  assert_contains "$(cat "$TEST_TMP/e8")" "prefetch_failed" "stderr names prefetch_failed ($pf)"
+  assert_eq "$BEFORE" "$(wt_count)" "prefetch refusal creates no worktree ($pf)"
+done
+assert_eq "no" "$([ -e "$TEST_TMP/evil-marker" ] && echo yes || echo no)" "leading-dash ref is not run as an option"
+assert_eq "0" "$(git -C "$SBX" branch --list feat/cap-prefetch-bad | wc -l | tr -d ' ')" "prefetch refusal creates no branch"
+
 finalize_test

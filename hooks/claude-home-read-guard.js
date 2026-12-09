@@ -21,8 +21,8 @@ const WRITE_HINT = /(?:\bopen\s*\([^)]*,\s*['"][^'"]*[wax+]|\bwrite|appendFile|c
 const HOOKS_READ_SAFE = new Set('cat head tail grep egrep jq ls stat du diff strings wc'.split(' '));   // only commands with no output-file, exec or compile flag (review: tree -o, rg --pre, file -C wrote)
 
 function unquote(s) { return String(s).replace(/^(['"])(.*)\1$/, '$2'); }
-function splitCommandsWithSep(src) {
-  const out = []; let cur = ''; let quote = ''; let escaped = false; let prevSep = '';
+function splitCommands(src) {
+  const out = []; let cur = ''; let quote = ''; let escaped = false;
   for (let i = 0; i < src.length; i++) {
     const c = src[i];
     if (escaped) { cur += c; escaped = false; continue; }
@@ -33,19 +33,15 @@ function splitCommandsWithSep(src) {
     if (c === "'" || c === '"') { quote = c; cur += c; continue; }
     if ((c === '|' && cur.endsWith('>')) || (c === '&' && (cur.endsWith('>') || src[i + 1] === '>'))) { cur += c; continue; }
     if (c === ';' || c === '\n' || c === '|' || c === '&') {
-      let sep = c;
-      if ((c === '|' || c === '&') && src[i + 1] === c) { sep = c + c; i++; }
-      if (cur.trim()) out.push({ text: cur.trim(), prevSep });
-      cur = '';
-      prevSep = sep;
+      if (cur.trim()) out.push(cur.trim()); cur = '';
+      if ((c === '|' || c === '&') && src[i + 1] === c) i++;
       continue;
     }
     cur += c;
   }
-  if (cur.trim()) out.push({ text: cur.trim(), prevSep });
+  if (cur.trim()) out.push(cur.trim());
   return out;
 }
-function splitCommands(src) { return splitCommandsWithSep(src).map((s) => s.text); }
 function words(src) {
   const out = []; let cur = ''; let q = ''; let escaped = false;
   for (const c of src) {
@@ -199,41 +195,45 @@ function opaqueAdjacentProtected(s, vars = null) {
   }
   return false;
 }
+// Deny-only variable substitution: always retain the raw unsubstituted form
+// (and intermediate forms) so tracked values can only add deny candidates
+// and never suppress baseline fail-closed checks.
 function substituteShellVars(raw, vars) {
   if (!vars || !vars.size || !raw.includes('$')) return [raw];
   const varRe = /\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-+?])([^{}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_])/g;
-  let variants = [raw];
-  for (let pass = 0; pass < 4 && variants.length <= 32; pass++) {
+  const all = new Set([raw]);
+  let frontier = [raw];
+  for (let pass = 0; pass < 4 && frontier.length && all.size < 32; pass++) {
     const next = [];
-    let changed = false;
-    for (const item of variants) {
+    for (const item of frontier) {
       varRe.lastIndex = 0;
-      let match = null;
       let m;
       while ((m = varRe.exec(item)) !== null) {
         const name = m[1] || m[4];
-        if (name !== 'HOME' && vars.has(name)) { match = m; break; }
-      }
-      if (!match) { next.push(item); continue; }
-      changed = true;
-      const name = match[1] || match[4];
-      const op = match[2] || '';
-      const head = item.slice(0, match.index);
-      const tail = item.slice(match.index + match[0].length);
-      if (op.endsWith('+')) {
-        next.push(head + (match[3] || '') + tail, head + tail);
-      } else {
-        for (const val of vars.get(name)) {
-          next.push(head + val + tail);
-          if (next.length >= 32) break;
+        if (name === 'HOME' || !vars.has(name)) continue;
+        const op = m[2] || '';
+        const head = item.slice(0, m.index);
+        const tail = item.slice(m.index + m[0].length);
+        const add = (cand) => {
+          if (all.size < 32 && !all.has(cand)) { all.add(cand); next.push(cand); }
+        };
+        if (op.endsWith('+')) {
+          add(head + (m[3] || '') + tail);
+          add(head + tail);
+        } else {
+          for (const val of vars.get(name)) {
+            add(head + val + tail);
+            if (all.size >= 32) break;
+          }
+          if (op) add(head + (m[3] || '') + tail);
         }
-        if (op && next.length < 32) next.push(head + (match[3] || '') + tail);
+        if (all.size >= 32) break;
       }
+      if (all.size >= 32) break;
     }
-    variants = [...new Set(next)];
-    if (!changed) break;
+    frontier = next;
   }
-  return variants.length ? variants : [raw];
+  return [...all];
 }
 function expandArgVariants(raw, homeOverride = null, vars = null) {
   let p = String(raw || '');
@@ -1105,6 +1105,7 @@ const JS_REGEX_PREFIX_KW = new Set(['return', 'throw', 'case', 'delete', 'void',
 const JS_STMT_COND_KW = new Set(['if', 'while', 'for', 'with']);
 // Mask JavaScript // and /* ... */ comments (plus leading #! shebang) while preserving strings,
 // template literals, and regex literals so `/[/*]/` or unterminated `/*` can never hide code.
+// Known limitation: regex-vs-division disambiguation is heuristic (not a full JS parser), so edge-case `/` tokens may be misclassified.
 function maskJsComments(text) {
   const src = String(text);
   let out = '';
@@ -1369,22 +1370,23 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
   let shellHome = ctx.home || null;
   const homes = protectedHomes();
   const vars = new Map(ctx.vars ? [...ctx.vars.entries()].map(([k, s]) => [k, new Set(s)]) : []);
-  const hasProtectedVal = (set) => {
-    if (!set) return false;
-    for (const v of set) {
-      const rp = realOrLexical(v);
-      if (v.includes('.claude') || configRoot(rp, homes) || ancestorOfHome(rp, homes)) return true;
-    }
-    return false;
+  const isProtectedVal = (v) => {
+    const rp = realOrLexical(v);
+    return v.includes('.claude') || Boolean(configRoot(rp, homes) || ancestorOfHome(rp, homes));
   };
-  const recordVar = (name, rawVal, conditional, targetMap = vars) => {
+  const recordVar = (name, rawVal, targetMap = vars) => {
     if (!name || name === 'HOME') return;
-    const expanded = expandArgVariants(rawVal, shellHome, vars).slice(0, 8);
-    const existing = targetMap.get(name);
-    if (existing && (conditional || hasProtectedVal(existing))) {
-      for (const v of expanded) { if (existing.size < 8) existing.add(v); }
-    } else {
-      targetMap.set(name, new Set(expanded));
+    const expanded = expandArgVariants(rawVal, shellHome, vars);
+    let existing = targetMap.get(name);
+    if (!existing) { existing = new Set(); targetMap.set(name, existing); }
+    for (const v of expanded) {
+      if (existing.has(v)) continue;
+      if (existing.size < 8) { existing.add(v); continue; }
+      if (isProtectedVal(v)) {
+        for (const prev of existing) {
+          if (!isProtectedVal(prev)) { existing.delete(prev); existing.add(v); break; }
+        }
+      }
     }
   };
   if (depth < 4) {
@@ -1396,16 +1398,14 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     }
   }
   let cwd = payload.cwd || process.cwd(); let entered = null;
-  const segObjs = splitCommandsWithSep(command);
-  const segments = segObjs.map((s) => s.text);
-  for (let si = 0; si < segObjs.length; si++) {
-    const segment = segObjs[si].text;
-    const conditional = ['&&', '||', '|', '&'].includes(segObjs[si].prevSep);
+  const segments = splitCommands(command);
+  for (let si = 0; si < segments.length; si++) {
+    const segment = segments[si];
     let ws = words(segment); if (!ws.length) continue;
     const parsed = unwrapCommand(ws, depth); let cmd = parsed.cmd;
     if (!cmd) {
       if (shellHome && parsed.homeOverride !== null) shellHome = null;
-      for (const [k, v] of parsed.prefixAssignments) recordVar(k, v, conditional);
+      for (const [k, v] of parsed.prefixAssignments) recordVar(k, v);
       continue;
     }
     ws = ws.slice(parsed.commandIndex);
@@ -1413,7 +1413,6 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       for (const a of ws.slice(1)) {
         if (a.startsWith('-')) continue;
         if (a === 'HOME') shellHome = null;
-        else if (!conditional && !hasProtectedVal(vars.get(a))) vars.delete(a);
       }
       continue;
     }
@@ -1428,7 +1427,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
           const val = a.slice(eq + 1);
           if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) continue;
           if (name === 'HOME') { if (shellHome) shellHome = null; }
-          else recordVar(name, val, conditional);
+          else recordVar(name, val);
         }
       }
       continue;
@@ -1437,8 +1436,13 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       const target = ws[1] === '--' ? ws[2] : ws[1];
       if (!target) { cwd = realOrLexical(shellHome || process.env.HOME || require('node:os').homedir()); continue; }
       const cands = expandArgVariants(target, shellHome, vars);
-      for (const v of cands) { const p = expand(v, cwd, shellHome); if (configRoot(p, homes)) { entered = p; break; } }
-      if (!entered) cwd = expand(cands[0], cwd, shellHome);
+      let homeCand = null;
+      for (const v of cands) {
+        const p = expand(v, cwd, shellHome);
+        if (configRoot(p, homes)) { entered = p; break; }
+        if (!homeCand && (homes.includes(p) || ancestorOfHome(p, homes))) homeCand = p;
+      }
+      if (!entered) cwd = homeCand || expand(cands[0], cwd, shellHome);
       continue;
     }
     if (entered) return entered;
@@ -1455,7 +1459,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     const buildChildVars = () => {
       if (!parsed.prefixAssignments.length) return vars;
       const cv = new Map([...vars.entries()].map(([k, s]) => [k, new Set(s)]));
-      for (const [k, v] of parsed.prefixAssignments) recordVar(k, v, false, cv);
+      for (const [k, v] of parsed.prefixAssignments) recordVar(k, v, cv);
       return cv;
     };
     if (depth < 3 && SHELLS.has(cmd)) {

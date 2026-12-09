@@ -64,13 +64,28 @@ nonclaude_home_deny_prepare_scratch_tmp() {
   return 0
 }
 
+# nonclaude_home_deny_require_regular_auth <src>
+# Shared fail-closed check for every auth.json copy. A symlink (including one
+# aimed at a Claude home) or a non-regular file is refused: one stderr line,
+# NONCLAUDE_HOME_DENY_ERR set, return 1. Callers must not copy after that.
+nonclaude_home_deny_require_regular_auth() {
+  local src="${1:-}"
+  if [ -L "$src" ] || [ ! -f "$src" ]; then
+    NONCLAUDE_HOME_DENY_ERR="nonclaude_home_deny_auth_symlink"
+    printf '%s\n' "$NONCLAUDE_HOME_DENY_ERR" >&2
+    return 1
+  fi
+  return 0
+}
+
 # nonclaude_home_deny_prepare_codex_home
 # Allocates a throwaway per-run CODEX_HOME (mode 0700) copying ONLY auth.json
 # (mode 0600) from ${CODEX_HOME:-$HOME/.codex}, matching
-# dispatch-hetero.sh's prepare_managed_codex_home. The source must be a regular
-# non-symlink whose realpath stays inside that controller home. A symlink
-# (including one aimed at ~/.claude) is not followed and fails closed.
-# Never reads or copies any other private file. Idempotent per run.
+# dispatch-hetero.sh's prepare_managed_codex_home. auth.json itself must be a
+# regular non-symlink. The controller directory may be a symlink: both sides of
+# the inside-home check are fully resolved, so a regular auth.json behind a
+# symlinked ~/.codex or CODEX_HOME is accepted. Never reads or copies any other
+# private file. Idempotent per run.
 nonclaude_home_deny_prepare_codex_home() {
   if [ -n "${NONCLAUDE_HOME_DENY_CODEX_HOME:-}" ] && [ -d "$NONCLAUDE_HOME_DENY_CODEX_HOME" ]; then
     return 0
@@ -82,11 +97,16 @@ nonclaude_home_deny_prepare_codex_home() {
   local src="${controller_home}/auth.json"
   if [ -e "$src" ] || [ -L "$src" ]; then
     local real_src="" real_home=""
+    if ! nonclaude_home_deny_require_regular_auth "$src"; then
+      rm -rf -- "$dir"
+      return 1
+    fi
     real_home="$(_nonclaude_home_deny_real_dir "$controller_home" 2>/dev/null || true)"
-    real_src="$(realpath -s "$src" 2>/dev/null || readlink -f "$src" 2>/dev/null || true)"
-    # realpath -s does not resolve the final symlink; a symlink must fail before copy.
-    if [ -L "$src" ] || [ ! -f "$src" ] || [ -z "$real_home" ] || [ -z "$real_src" ]; then
-      NONCLAUDE_HOME_DENY_ERR="nonclaude_home_deny_auth_symlink"
+    # Full resolution, not realpath -s. -s keeps the literal path, so a
+    # symlinked controller home never shares a prefix with its resolved dir.
+    real_src="$(realpath "$src" 2>/dev/null || readlink -f "$src" 2>/dev/null || true)"
+    if [ -z "$real_home" ] || [ -z "$real_src" ]; then
+      NONCLAUDE_HOME_DENY_ERR="nonclaude_home_deny_auth_outside_home"
       rm -rf -- "$dir"
       return 1
     fi

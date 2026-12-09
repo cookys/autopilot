@@ -6362,8 +6362,16 @@ prepare_managed_codex_home() {
   # CODEX_HOME. Copy only that credential file: plugin/config/session state is
   # deliberately excluded so the controller's PreToolUse hook cannot intercept
   # the managed implementer.
-  if [ -r "$controller_home/auth.json" ]; then
-    cp "$controller_home/auth.json" "$MANAGED_CODEX_HOME/auth.json" \
+  local auth_src="$controller_home/auth.json"
+  if [ -e "$auth_src" ] || [ -L "$auth_src" ]; then
+    # Same predicate as nonclaude_home_deny_prepare_codex_home. Do not follow a
+    # symlink into another home (the lib is sourced above this function).
+    if ! nonclaude_home_deny_require_regular_auth "$auth_src"; then
+      rm -rf -- "$MANAGED_CODEX_HOME"
+      MANAGED_CODEX_HOME=""
+      exit 1
+    fi
+    cp -P -- "$auth_src" "$MANAGED_CODEX_HOME/auth.json" \
       || die_precondition "cannot stage managed Codex authentication"
     chmod 600 "$MANAGED_CODEX_HOME/auth.json" \
       || die_precondition "cannot protect managed Codex authentication"
@@ -9357,7 +9365,7 @@ dispatch_detached_run() {
     declare -p PI_RPC_DIRECTIVE_POLL_SECS PI_RPC_STALL_PROBE_SECS PI_RPC_MAX_SECS PI_RPC_PROVIDER PI_MODELS_JSON 2>/dev/null || true
     declare -p STRIKE_DETECTOR_VERSION EVIDENCE_PACK_FILE AUTOPILOT_EVIDENCE_NOTES EVIDENCE_PACK_WRITTEN 2>/dev/null || true
     declare -p NONCLAUDE_HOME_DENY_LIB_DIR NONCLAUDE_HOME_DENY_JS NONCLAUDE_HOME_DENY_ACTIVE NONCLAUDE_HOME_DENY_DISABLED NONCLAUDE_HOME_DENY_PREPARED NONCLAUDE_HOME_DENY_RUNNER NONCLAUDE_HOME_DENY_BWRAP_BIN NONCLAUDE_HOME_DENY_BWRAP_ARGS NONCLAUDE_HOME_DENY_WRITABLE NONCLAUDE_HOME_DENY_PREFIX NONCLAUDE_HOME_DENY_TARGETS NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR NONCLAUDE_HOME_DENY_TMPDIR NONCLAUDE_HOME_DENY_CODEX_HOME NONCLAUDE_HOME_DENY_ERR CLAUDE_HOME_DENY_HITS CLAUDE_HOME_DENY_SCANNED 2>/dev/null || true
-    declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs 2>/dev/null || true
+    declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_require_regular_auth nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs 2>/dev/null || true
     declare -f wt_gitfile_check _wt_git target_precommit_setting target_precommit_json run_target_precommit 2>/dev/null || true
     declare -f current_runner_name sandbox_preflight sandbox_nested_repo sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir 2>/dev/null || true
     # token_seat_guard (lib/token-seat.sh) is called inside run_agent's claude branches; without it the

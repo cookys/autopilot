@@ -145,12 +145,31 @@ function readLedgerSearchPattern(env) {
   }
 }
 
+function readCapConfig(env) {
+  try {
+    const cfg = JSON.parse(fs.readFileSync(configPath({ env }), 'utf8'));
+    return cfg && cfg.pm_output_cap && typeof cfg.pm_output_cap === 'object' ? cfg.pm_output_cap : {};
+  } catch {
+    return {};
+  }
+}
+
+// pm_output_cap.max_lines / max_chars: lower the PM-seat spill thresholds (defaults unchanged: 40 lines, 6000 chars).
+function maxCharsFor(env) {
+  const n = readCapConfig(env).max_chars;
+  return Number.isInteger(n) && n >= 500 ? n : null; // null = knob unset: legacy behaviour byte for byte
+}
+
 function lineCapFor(toolName, command, env) {
   const re = readLedgerSearchPattern(env);
-  if (!re) return DEFAULT_MAX_LINES;
-  if (typeof command === 'string' && re.test(command)) return LEDGER_SEARCH_MAX_LINES;
-  if (typeof toolName === 'string' && re.test(toolName)) return LEDGER_SEARCH_MAX_LINES;
-  return DEFAULT_MAX_LINES;
+  const cfgLines = readCapConfig(env).max_lines;
+  const valid = Number.isInteger(cfgLines) && cfgLines >= 8;
+  const base = valid ? cfgLines : DEFAULT_MAX_LINES;
+  if (!re) return base;
+  const ledgerCap = valid ? Math.min(LEDGER_SEARCH_MAX_LINES, base) : LEDGER_SEARCH_MAX_LINES;
+  if (typeof command === 'string' && re.test(command)) return ledgerCap;
+  if (typeof toolName === 'string' && re.test(toolName)) return ledgerCap;
+  return base;
 }
 
 function isTargetPostTool(toolName) {
@@ -229,13 +248,18 @@ function truncateLines(lines, cap, filePath) {
   return [...head, marker, ...mid, ...tail].join('\n');
 }
 
-function clipChars(text, filePath) {
+function clipChars(text, filePath, customMax = null) {
+  const maxChars = customMax === null ? MAX_OUTPUT_CHARS : customMax;
   const clipped = text.split('\n')
     .map((l) => (l.length > MAX_LINE_CHARS ? `${l.slice(0, MAX_LINE_CHARS)}…` : l))
     .join('\n');
-  if (clipped.length <= MAX_OUTPUT_CHARS) return clipped;
-  const cut = clipped.length - KEEP_HEAD_CHARS - KEEP_TAIL_CHARS;
-  return `${clipped.slice(0, KEEP_HEAD_CHARS)}\n… ${cut} 字元已截斷，全文：${filePath}\n${clipped.slice(-KEEP_TAIL_CHARS)}`;
+  if (clipped.length <= maxChars) return clipped;
+  // Proportional shrink only when a custom cap is below the legacy head+tail window.
+  const shrink = customMax !== null && customMax < KEEP_HEAD_CHARS + KEEP_TAIL_CHARS;
+  const head = shrink ? Math.floor(customMax * 0.66) : KEEP_HEAD_CHARS;
+  const tail = shrink ? Math.floor(customMax * 0.25) : KEEP_TAIL_CHARS;
+  const cut = clipped.length - head - tail;
+  return `${clipped.slice(0, head)}\n… ${cut} 字元已截斷，全文：${filePath}\n${clipped.slice(-tail)}`;
 }
 
 function wrapPreToolCommand(command, outFile, cap) {
@@ -288,7 +312,8 @@ function handlePostToolUse(input, env) {
     ? input.tool_input.command
     : '';
   const cap = lineCapFor(toolName, command, env);
-  if (lines.length <= cap && fullText.length <= MAX_OUTPUT_CHARS) return null;
+  const maxChars = maxCharsFor(env);
+  if (lines.length <= cap && fullText.length <= (maxChars === null ? MAX_OUTPUT_CHARS : maxChars)) return null;
 
   const dir = resolveOutputDir(env);
   ensurePrivateOutputDir(dir);
@@ -299,6 +324,7 @@ function handlePostToolUse(input, env) {
   const truncated = clipChars(
     lines.length > cap ? truncateLines(lines, cap, filePath) : lines.join('\n'),
     filePath,
+    maxChars,
   );
   const field = toolName === 'Bash' ? 'updatedToolOutput' : 'updatedMCPToolOutput';
   return {

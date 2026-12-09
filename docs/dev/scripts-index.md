@@ -98,3 +98,5 @@ Shared Cursor/Kimi broker transport and clone rail use the cursor-named helpers;
 **Setup & install (cont.)** — `acp-usage-probe.js` `lib/grok-live-probe.js` `lib/seat-decl.js` `measure-cn-shingle-build.js` `implementer-ctx-stats.js` `implementer-ctx-stats.test.js` `operator-stuck-no-card.js` `plan-sync-run.sh` `pm-handoff-write.js`
 
 `lib/loop-convergence.js` `lib/routing-table.js` `lib/state-dir.js`
+
+**PM inbox index** — `scripts/pm-inbox-index.js` `lib/pm-inbox-index.js` `pm-inbox-index.test.js`

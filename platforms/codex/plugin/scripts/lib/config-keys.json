@@ -10413,6 +10413,65 @@
       "type": "string"
     },
     {
+      "name": "pm_output_cap.max_lines",
+      "kind": "config_key",
+      "audience": "user",
+      "group": "hooks",
+      "default": 40,
+      "readers": [
+        "hooks/pm-output-cap.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "pm_output_cap.ledger_search_pattern"
+      ],
+      "summary": "Line threshold above which opt-in pm-output-cap spills a PM console tool output to disk and keeps head, errors, tail plus a path pointer (default 40; integers below 8 are ignored). The ledger_search_pattern cap of 30 never exceeds it.",
+      "type": "number"
+    },
+    {
+      "name": "pm_output_cap.max_chars",
+      "kind": "config_key",
+      "audience": "user",
+      "group": "hooks",
+      "default": 6000,
+      "readers": [
+        "hooks/pm-output-cap.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "pm_output_cap.max_lines"
+      ],
+      "summary": "Character threshold above which opt-in pm-output-cap clips a PM console tool output and spills the full text to disk (default 6000; integers below 500 are ignored).",
+      "type": "number"
+    },
+    {
+      "name": "pm_inbox_index.max_summary",
+      "kind": "config_key",
+      "audience": "user",
+      "group": "hooks",
+      "default": 80,
+      "readers": [
+        "scripts/pm-inbox-index.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Characters kept per routine item line by scripts/pm-inbox-index.js, which prints the PM unread inbox as an index (full bodies spilled to 0600 files) while operator words and decision items stay whole (default 80).",
+      "type": "number"
+    },
+    {
+      "name": "AUTOPILOT_PM_INBOX_INDEX",
+      "kind": "env",
+      "audience": "user",
+      "group": "hooks",
+      "default": "on",
+      "readers": [
+        "scripts/pm-inbox-index.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Set to off to make scripts/pm-inbox-index.js print the old full JSON inbox dump instead of the index."
+    },
+    {
       "name": "AUTOPILOT_WAIT_RESULTS_BIN",
       "kind": "env",
       "audience": "internal",

@@ -701,7 +701,7 @@ test('G6 P1 mutants: breaking each new check lets its bad case through', () => {
   const cases = [
     ['terminal', 'F.TERMINAL_STATES.has(r.task.state)', 'false', cmdC, badCancel],
     ['notfound', 'NOT_FOUND.test(r.why || \'\')) problems.push(`併入', 'false) problems.push(`併入', cancelCmd(`併入 ${X}\n殘餘: successor:${X}`), { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [X]: 'notfound' }) } }],
-    ['hasref', 'F.itemsOf(r.task).filter((it) => !F.hasRef(it))', '[]', `fleet task accept ${A}`, badAccept],
+    ['hasref', '.filter(({ it, n }) => !F.hasRef(it) && !waived.has(n))', '.filter(() => false)', `fleet task accept ${A}`, badAccept],
   ];
   for (const [name, from, to, cmd, opts] of cases) {
     const file = mutant(`g6-${name}`, from, to);
@@ -720,6 +720,86 @@ test('B1: the real fleet not-found / archived messages are refused as a target (
   const f = fs.readFileSync(path.join(TMP, 'defbin', 'fleet'), 'utf8');
   assert.match(f, /no task '/);
   assert.match(f, /archived/);
+});
+
+// ---- PM ruling A (Fleet-Task 01M9CY737K7T7JEJ22JJXY1KHC): the server-side waive channel on task_accept ----
+// One waive entry is "<n>:<reason>": n is the 1-based done_when item number (F.itemsOf order).
+const WAIVE_SHOW = () => show({ task_id: A, done_when_items: [ref('一'), ref('二'), ref('三'), noRef('四')], done_when: { total: 4, checked: 3 } });
+const WAIVE_ENV = () => ({ AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: WAIVE_SHOW() }) });
+
+test('waive red-before-green: item 4 waived with a non-blank reason passes while the other items keep their refs', () => {
+  const env = WAIVE_ENV();
+  const ok = mcp('accept', { task_id: A, waive: ['4:PM 裁定 A，理由已錄'] }, { env });
+  assert.ok(passed(ok), ok.stderr);
+  const bashOk = bash(`fleet task accept ${A} --waive '4:PM 裁定 A'`, { env });
+  assert.ok(passed(bashOk), bashOk.stderr);
+});
+
+test('waive red-before-green: the same accept without waive is still denied', () => {
+  const env = WAIVE_ENV();
+  assert.ok(denied(mcp('accept', { task_id: A }, { env })));
+  assert.ok(denied(bash(`fleet task accept ${A}`, { env })));
+});
+
+test('waive: a blank reason is refused and names the entry', () => {
+  const env = WAIVE_ENV();
+  const bad = mcp('accept', { task_id: A, waive: ['4:   '] }, { env });
+  assert.ok(denied(bad), bad.stderr);
+  assert.match(bad.stderr, /waive 第 1 條/);
+  assert.ok(denied(bash(`fleet task accept ${A} --waive '4:'`, { env })));
+});
+
+test('waive: an out-of-range number and a malformed entry are refused, naming the entry', () => {
+  const env = WAIVE_ENV();
+  for (const w of ['5:理由', '0:理由', 'abc', '4']) {
+    const bad = mcp('accept', { task_id: A, waive: [w] }, { env });
+    assert.ok(denied(bad), `${w}: ${bad.stderr}`);
+    assert.match(bad.stderr, /waive 第 1 條/);
+  }
+});
+
+test('waive: item 4 waived but item 2 without a ref is refused and names item 2 only', () => {
+  const items = [ref('一'), noRef('二缺'), ref('三'), noRef('四')];
+  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, done_when_items: items, done_when: { total: 4, checked: 1 } }) }) };
+  const bad = mcp('accept', { task_id: A, waive: ['4:PM 裁定 A'] }, { env });
+  assert.ok(denied(bad), bad.stderr);
+  assert.match(bad.stderr, /二缺/);
+  assert.doesNotMatch(bad.stderr, /四/);
+});
+
+test('waive: two waived items are both exempted', () => {
+  const items = [ref('一'), noRef('二'), ref('三'), noRef('四')];
+  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, done_when_items: items, done_when: { total: 4, checked: 1 } }) }) };
+  const ok = mcp('accept', { task_id: A, waive: ['2:ok', '4:also ok'] }, { env });
+  assert.ok(passed(ok), ok.stderr);
+});
+
+test('waive: a variable reason on Bash cannot be read statically and is refused', () => {
+  const env = WAIVE_ENV();
+  assert.ok(denied(bash(`fleet task accept ${A} --waive "$REASON"`, { env })));
+  assert.ok(denied(bash(`fleet task accept ${A} --waive $REASON`, { env })));
+});
+
+test('waive: a passed waive writes one audit row with the task id and the waived numbers', () => {
+  const log = path.join(TMP, 'waive-audit.jsonl');
+  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', AUTOPILOT_HOOK_LOG: log, ...fakeDir({ [A]: WAIVE_SHOW() }) };
+  const ok = mcp('accept', { task_id: A, waive: ['4:PM 裁定 A'] }, { env });
+  assert.ok(passed(ok), ok.stderr);
+  const rows = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const row = rows.find((r) => r.rule === 'waive_accept');
+  assert.ok(row, JSON.stringify(rows));
+  assert.equal(row.decision, 'allow');
+  assert.equal(row.task_id, A);
+  assert.deepEqual(row.waived, [4]);
+});
+
+test('waive: a blocked waive accept writes no waive_accept audit row', () => {
+  const log = path.join(TMP, 'waive-audit-blocked.jsonl');
+  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', AUTOPILOT_HOOK_LOG: log, ...fakeDir({ [A]: WAIVE_SHOW() }) };
+  const badBash = bash(`fleet task accept ${A} --waive '9:ok'`, { env });
+  assert.ok(denied(badBash), badBash.stderr);
+  const rows = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
+  assert.ok(!rows.some((r) => r.rule === 'waive_accept'), JSON.stringify(rows));
 });
 
 test('B2: MCP accept:false (send back) is not checked; accept:true and accept+waive still are', () => {

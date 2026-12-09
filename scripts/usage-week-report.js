@@ -76,7 +76,7 @@ function validGroup(g) {
 }
 
 function validBundle(b) {
-  if (!keysOnly(b, ['schema', 'week', 'host', 'exported_at', 'seats', 'gates', 'dispatch', 'diagnostics', 'period']) ||
+  if (!keysOnly(b, ['schema', 'week', 'host', 'exported_at', 'seats', 'gates', 'dispatch', 'diagnostics', 'period', 'waive']) ||
       b.schema !== SCHEMA || !validHost(b.host) || !iso(b.exported_at) || !namedMap(b.seats, validSeat, validSeatName)) return false;
   const g = b.gates, d = b.dispatch, p = b.period;
   return keysOnly(g, ['by_hook', 'flag']) && flag(g.flag) && countMap(g.by_hook) &&
@@ -84,6 +84,7 @@ function validBundle(b) {
     namedMap(d.by_engine, models => namedMap(models, validGroup)) &&
     namedMap(d.unattributed, models => namedMap(models, tokenMap)) &&
     (p === undefined || (keysOnly(p, ['start', 'end', 'sample']) && iso(p.start) && iso(p.end) && typeof p.sample === 'boolean')) &&
+    (b.waive === undefined || isCell(b.waive)) &&
     (b.diagnostics === undefined || (keysOnly(b.diagnostics, ['transcript', 'dispatch', 'gates']) &&
       Object.values(b.diagnostics).every(d => keysOnly(d, ['missing_time', 'malformed']) && countMap(d))));
 }
@@ -209,7 +210,7 @@ function counts(map, flag) {
 function render(week, bundles, sample) {
   const missing = missingHosts(new Set(bundles.map(b => b.host)));
   fillSkillRows(bundles.flatMap(b => Object.values(b.seats)));
-  const parts = { skills: [], nodes: [], tokens: [], gates: [] };
+  const parts = { skills: [], nodes: [], tokens: [], gates: [], waives: [] };
   const activity = [], commands = [], tokens = [], guards = [], highlights = [], tokenNotes = [];
   for (const b of bundles) {
     const host = esc(b.host);
@@ -274,13 +275,14 @@ function render(week, bundles, sample) {
     const g = b.gates;
     const gateTotal = sum([empty(g.flag), ...Object.values(g.by_hook)]);
     parts.gates.push(gateTotal);
-    guards.push([host, counts(g.by_hook, g.flag), show(gateTotal)]);
+    parts.waives.push(b.waive ?? cell());
+    guards.push([host, counts(g.by_hook, g.flag), show(b.waive), show(gateTotal)]);
   }
   for (const host of missing) {
     activity.push([host, '缺件', '數不到', '數不到', '數不到']);
     commands.push([host, '缺件', ...commandKeys.map(() => '數不到')]);
     tokens.push([host, '缺件', '—', '—', '數不到', '數不到', '數不到', '數不到', '數不到', '數不到']);
-    guards.push([host, '缺件', '數不到']);
+    guards.push([host, '缺件', '數不到', '數不到']);
     for (const values of Object.values(parts)) values.push(cell());
   }
   const totals = Object.fromEntries(Object.entries(parts).map(([k, cells]) => [k, sum(cells)]));
@@ -296,7 +298,7 @@ function render(week, bundles, sample) {
     table('直接指令', ['主機', '席', ...commandKeys], commands, '###'),
     table('Token', ['主機', '席', '引擎', '模型', '輸入', '輸出', '快取讀', '快取寫', '推理', '合計'], tokens),
     ...(tokenNotes.length ? [tokenNotes.join('  \n'), ''] : []),
-    table('閘門', ['主機', '各 hook 擋下次數', '合計'], guards)].join('\n');
+    table('閘門', ['主機', '各 hook 擋下次數', 'waive 放行', '合計'], guards)].join('\n');
   return { markdown, summary, json: { schema: 'usage-week-report/1', week, sample, missing, totals, bundles } };
 }
 

@@ -30,6 +30,13 @@
  *
  * SUNSET: P1 — the fleet authoritative writer validates ids and dispositions at the commit point; remove this copy then.
  * Opt-out: AUTOPILOT_PM_TERMINAL_GUARD=off|0|false|no (writes an audit row). Fail-open: any internal error -> one stderr line, exit 0.
+ *
+ * Waive (PM ruling A, 01M9CY737K7T7JEJ22JJXY1KHC): the server-side M9 waive channel takes `waive:
+ * ["<n>:<reason>", ...]` on task_accept (Bash: `--waive "<n>:<reason>"`, repeatable); n is the 1-based
+ * done_when item number (F.itemsOf order) and a non-blank reason exempts that item from the ref check.
+ * A malformed entry, a blank reason, an out-of-range n or a variable value refuses the call and names
+ * the entry. A passed waive writes one `waive_accept` audit row. The post-side receipt check (did the
+ * server open the follow-up task?) is hooks/pm-waive-receipt.js, a post-tool-chain --parallel member.
  */
 'use strict';
 require('./_shared/hook-log.js').armStats('pm-terminal-call-guard', module);
@@ -64,6 +71,7 @@ function terminalCall(words) {
   let note = null;
   let successor;
   let dropReason;
+  let waive;
   for (let m = k + 2; m < w.length; m += 1) {
     const t = w[m].text;
     if (t === '--note' && w[m + 1]) { note = w[m + 1].text; m += 1; continue; }
@@ -78,12 +86,29 @@ function terminalCall(words) {
       if (t === '--drop-reason') m += 1;
       continue;
     }
+    // PM ruling A: `--waive "<n>:<reason>"`, repeatable. The value word is kept raw; dyn marks a
+    // variable/substitution value the guard cannot read statically.
+    if (t === '--waive' || t.startsWith('--waive=')) {
+      const glued = t.startsWith('--waive=');
+      const word = glued ? w[m] : w[m + 1];
+      waive = waive || [];
+      waive.push({
+        text: glued ? t.slice('--waive='.length) : (word ? word.text : ''),
+        dyn: glued ? Boolean(word.dyn) : Boolean(word && word.dyn),
+      });
+      if (!glued) m += 1;
+      continue;
+    }
     if (VALUE_FLAGS.has(t)) { m += 1; continue; }
     if (/^[0-9&]*[<>]/.test(t)) { if (/^[0-9&]*(>>?|<)$/.test(t)) m += 1; continue; }
     if (t.startsWith('-')) continue;
     if (id === null) id = w[m];
   }
-  return { verb, id: id ? id.text : '', idDyn: id ? id.dyn : false, note, successor, dropReason, dynVerb: verb === '?' || dynSub };
+  return {
+    verb, id: id ? id.text : '', idDyn: id ? id.dyn : false, note, successor, dropReason,
+    waive: (waive || []).map((v) => v.text), waiveDyn: (waive || []).some((v) => v.dyn),
+    dynVerb: verb === '?' || dynSub,
+  };
 }
 
 function scan(command, ctx, found) {
@@ -610,12 +635,13 @@ function readKind(r) {
 }
 
 // One decision-log row in hook-log's format. Written directly: hooks/gates.tsv registration of this hook is P5's.
-function audit(rule, decision, intercepted, env) {
+// `extra` adds rule-specific fields (e.g. the waive audit's task_id / waived / followup) before `at`.
+function audit(rule, decision, intercepted, env, extra) {
   try {
     const t = require('./_shared/hook-log.js').logTarget(env);
     if (!t) return;
     if (t.dflt) fs.mkdirSync(require('path').dirname(t.file), { recursive: true, mode: 0o700 });
-    fs.appendFileSync(t.file, `${JSON.stringify({ hook: 'pm-terminal-call-guard', rule, decision, intercepted, at: new Date().toISOString() })}\n`, { mode: 0o600 });
+    fs.appendFileSync(t.file, `${JSON.stringify({ hook: 'pm-terminal-call-guard', rule, decision, intercepted, ...extra, at: new Date().toISOString() })}\n`, { mode: 0o600 });
   } catch { /* audit is best effort; the guard itself must not fail */ }
 }
 
@@ -628,6 +654,9 @@ function mergeTargets(note) {
 }
 
 let unreadableLogged = new Set();
+// The waive pass of this decision (PM ruling A): { task_id, waived: [n...] }, set by showCheckProblems
+// and audited at the end of decide() when the whole call passes.
+let waivePass = null;
 function logUnreadable(id, why) {
   if (unreadableLogged.has(id)) return;
   unreadableLogged.add(id);
@@ -638,6 +667,33 @@ function unknownProblem(what, id, why) {
   const tail = why ? `（${String(why).replace(/\s+/g, ' ').slice(0, 180)}）` : '';
   const who = id ? `${what} ${id}` : what;
   return `狀態未知：${who} 讀失敗或截斷${tail}。補救：重跑同一條 fleet 讀取，或查 fleet tasks 的 counts。`;
+}
+
+// PM ruling A: one waive entry is "<n>:<reason>" — n is the 1-based done_when item number (the
+// F.itemsOf order) and the reason must be non-blank after trimming. Valid entries come back as a
+// Map<n, reason>; every malformed or out-of-range entry pushes one problem naming that entry.
+function parseWaive(raw, itemCount, problems) {
+  const map = new Map();
+  if (!Array.isArray(raw)) return map;
+  raw.forEach((entry, i) => {
+    const shown = typeof entry === 'string' ? entry : JSON.stringify(entry);
+    const label = `waive 第 ${i + 1} 條「${shown}」`;
+    const text = typeof entry === 'string' ? entry : '';
+    const at = text.indexOf(':');
+    const num = at > 0 ? text.slice(0, at) : '';
+    const reason = at > 0 ? text.slice(at + 1).trim() : '';
+    if (!/^\d+$/.test(num) || !reason) {
+      problems.push(`${label}不是「<項目編號>:<非空白理由>」`);
+      return;
+    }
+    const n = Number(num);
+    if (n < 1 || n > itemCount) {
+      problems.push(`${label}的項目編號 ${n} 超出 done_when 範圍（共 ${itemCount} 項）`);
+      return;
+    }
+    map.set(n, reason);
+  });
+  return map;
 }
 
 function showCheckProblems(c, env, deps, problems) {
@@ -664,15 +720,23 @@ function showCheckProblems(c, env, deps, problems) {
       if (readKind(r) === 'unknown') logUnreadable(c.id, r && r.why || 'task show unreadable');
       return;
     }
-    const missing = F.itemsOf(r.task).filter((it) => !F.hasRef(it));
+    // PM ruling A: a waive entry "<n>:<reason>" exempts done_when item n from the ref check. A
+    // variable value on Bash cannot be read statically and refuses the call. Everything not waived
+    // still needs a ref.
+    if (c.waiveDyn) problems.push('waive 的理由是變數或命令替換，無法靜態確認');
+    const items = F.itemsOf(r.task);
+    const waived = parseWaive(Array.isArray(c.waive) ? c.waive : [], items.length, problems);
+    const missing = items.map((it, i) => ({ it, n: i + 1 })).filter(({ it, n }) => !F.hasRef(it) && !waived.has(n));
     if (missing.length) {
-      problems.push(`done_when 有 ${missing.length} 項沒有 ref（先 fleet task done-when ${c.id} attach <n> <ref>）：${missing.map((it) => it.text || JSON.stringify(it)).join('；')}`);
+      problems.push(`done_when 有 ${missing.length} 項沒有 ref（先 fleet task done-when ${c.id} attach <n> <ref>）：${missing.map(({ it }) => it.text || JSON.stringify(it)).join('；')}`);
     }
+    if (waived.size) waivePass = { task_id: c.id, waived: [...waived.keys()] };
   }
 }
 
 function decide(input, env, deps = {}) {
   unreadableLogged = new Set();
+  waivePass = null;
   checkDeadline = Date.now() + CHECK_BUDGET_MS;
   const tool = input && input.tool_name;
   const ti = (input && input.tool_input) || {};
@@ -690,7 +754,7 @@ function decide(input, env, deps = {}) {
     // reopen:true puts the task back to running: not a terminal call, so no done_when / follow-up check.
     const reopen = verb === 'accept' && ti.reopen === true;
     if (!problems.length && !sendBack && !reopen && ID26.test(call.id)) {
-      showCheckProblems({ verb, id: call.id, note: call.note, successor: call.successor }, env, deps, problems);
+      showCheckProblems({ verb, id: call.id, note: call.note, successor: call.successor, waive: ti.waive }, env, deps, problems);
     }
     if (readbackEnabled(env)) readbackProblems([call.id], input.session_id, env, problems, deps);
   } else if (tool === 'Bash' && typeof ti.command === 'string') {
@@ -710,6 +774,7 @@ function decide(input, env, deps = {}) {
     if (!problems.length) for (const c of found) if (c.verb !== '?' && ID26.test(c.id)) showCheckProblems(c, env, deps, problems);
     if (readbackEnabled(env)) readbackProblems(found.map((c) => c.id), input.session_id, env, problems, deps);
   } else return null;
+  if (!problems.length && waivePass) audit('waive_accept', 'allow', false, env, waivePass);
   if (!problems.length) return null;
   return [...new Set(problems)];
 }

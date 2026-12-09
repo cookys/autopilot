@@ -63,6 +63,7 @@ const WHITELIST = {
   'hooks/past-reference-recall.js': 2, // opts.env test seam fallback, single keys read
   'hooks/per-turn-gate.js': 2,
   'hooks/pm-resume-stop.js': 1,
+  'hooks/pm-waive-receipt.js': 1, // argument env for the audit's logTarget reader, in-process
   'hooks/post-tool-chain-lib.js': 2,
   'hooks/residue-auto-reap-lib.js': 2,
   'hooks/runs-watch-autostart.js': 4,

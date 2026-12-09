@@ -400,3 +400,33 @@ test('token exclusion counts render as per-seat notes below token table and neve
   const report = JSON.parse(fs.readFileSync(path.join(inbox, 'sample/usage-week.json'), 'utf8'));
   assert.equal(report.totals.tokens.partial, true);
 });
+
+test('waive_count: the collect reads the hook decision log and the report shows the waived count', async t => {
+  const { run, dir, inbox, blob } = await setup(t);
+  fs.writeFileSync(path.join(dir, 'hook-log.jsonl'), [
+    JSON.stringify({ hook: 'pm-terminal-call-guard', rule: 'waive_accept', decision: 'allow', intercepted: false, at: '2026-12-01T10:00:00Z' }),
+    JSON.stringify({ hook: 'pm-terminal-call-guard', rule: 'waive_followup_missing', decision: 'allow', intercepted: false, at: '2026-12-02T11:00:00Z' }),
+    // not waive rows: another rule, another hook, a block, another week
+    JSON.stringify({ hook: 'pm-terminal-call-guard', rule: 'prefix-unknown', decision: 'allow', intercepted: false, at: '2026-12-03T12:00:00Z' }),
+    JSON.stringify({ hook: 'class-close-guard', rule: 'waive_accept', decision: 'allow', intercepted: false, at: '2026-12-03T13:00:00Z' }),
+    JSON.stringify({ hook: 'pm-terminal-call-guard', rule: 'waive_accept', decision: 'block', intercepted: true, at: '2026-12-03T14:00:00Z' }),
+    JSON.stringify({ hook: 'pm-terminal-call-guard', rule: 'waive_accept', decision: 'allow', intercepted: false, at: '2026-11-20T10:00:00Z' }),
+    '',
+  ].join('\n'));
+  const collected = JSON.parse((await exec(process.execPath, [path.join(__dirname, 'usage-week-collect.js'),
+    '--now', '2026-12-09T00:00:00Z', '--peers-json', 'no-peers', '--directory-text', 'no-directory',
+    '--skills-dir', path.join(__dirname, '../skills'), '--state-dir', dir],
+    { cwd: dir, env: { PATH: process.env.PATH, HOME: dir, AUTOPILOT_USAGE_HOST: 'fixture' } })).stdout);
+  assert.deepEqual(collected.waive, { value: 2, flag: 'measured' });
+  await run('add', '--ref', blob({ ...collected, host: 'alpha', waive: { value: 5, flag: 'measured' } }));
+  await run('build', '--week', week);
+  const md = fs.readFileSync(path.join(inbox, 'output', 'usage-week.md'), 'utf8');
+  assert.match(md, /waive 放行/);
+  assert.match(md, /\| alpha \| 數不到 \| 5 實測 \| 數不到 \|\n/);
+  // a bundle collected before the waive field existed renders as 數不到, not a fabricated zero
+  await run('add', '--ref', blob({ ...collected, host: 'beta', waive: undefined }));
+  await run('build', '--week', week);
+  const md2 = fs.readFileSync(path.join(inbox, 'output', 'usage-week.md'), 'utf8');
+  assert.match(md2, /\| alpha \| 數不到 \| 5 實測 \| 數不到 \|\n/);
+  assert.match(md2, /\| beta \| 數不到 \| 數不到 \| 數不到 \|\n/);
+});

@@ -644,12 +644,15 @@ function readKind(r) {
 
 // One decision-log row in hook-log's format. Written directly: hooks/gates.tsv registration of this hook is P5's.
 // `extra` adds rule-specific fields (e.g. the waive audit's task_id / waived / followup) before `at`.
+// Waive rows also carry the seat (FLEET_MEMBER, else AUTOPILOT_SEAT, else `unknown`) so the weekly
+// waive count can split per seat; single-key reads only, never the whole env.
 function audit(rule, decision, intercepted, env, extra) {
   try {
     const t = require('./_shared/hook-log.js').logTarget(env);
     if (!t) return;
     if (t.dflt) fs.mkdirSync(require('path').dirname(t.file), { recursive: true, mode: 0o700 });
-    fs.appendFileSync(t.file, `${JSON.stringify({ hook: 'pm-terminal-call-guard', rule, decision, intercepted, ...extra, at: new Date().toISOString() })}\n`, { mode: 0o600 });
+    const seat = rule.startsWith('waive_') ? (env.FLEET_MEMBER || env.AUTOPILOT_SEAT || 'unknown') : undefined;
+    fs.appendFileSync(t.file, `${JSON.stringify({ hook: 'pm-terminal-call-guard', rule, decision, intercepted, ...(seat !== undefined && { seat }), ...extra, at: new Date().toISOString() })}\n`, { mode: 0o600 });
   } catch { /* audit is best effort; the guard itself must not fail */ }
 }
 
@@ -797,6 +800,9 @@ function enabled(env) {
 }
 
 // --- Post mode (--post): the server receipt of a waive accept (PM ruling A condition 1) ---
+// Known limitation: the post phase runs only for the MCP `mcp__fleet__task_accept` tool (the
+// post-tool-chain matcher). A Bash `fleet task accept --waive ...` call is checked in pre mode
+// only — its response is not scanned, so no waive_followup(_missing) receipt row is written for it.
 
 // Unanchored variant of ID26 for the receipt scan: ID26 above is anchored to the whole string,
 // while a tool_response embeds the id in free text.
@@ -811,6 +817,18 @@ function responded(resp) {
     if (typeof resp[k] === 'number' && resp[k] !== 0) return false;
   }
   return true;
+}
+
+// The M9 task_accept response can name the follow-up task it opened in a structured field
+// (follow_up / followup_task_id / waive.follow_up — read leniently: the server is external to this
+// repo). Preferred over the free-text scan below; unknown shapes fall through to the scan.
+const ID26_ONE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+function structuredFollowup(resp) {
+  if (!resp || typeof resp !== 'object') return null;
+  for (const v of [resp.follow_up, resp.followup_task_id, resp.waive && resp.waive.follow_up]) {
+    if (typeof v === 'string' && ID26_ONE.test(v)) return v;
+  }
+  return null;
 }
 
 // The waived item numbers, leniently: the pre gate already validated the entries; here they only
@@ -832,11 +850,16 @@ function postDecide(input, env) {
   const resp = input.tool_response;
   const text = typeof resp === 'string' ? resp : (resp === undefined || resp === null ? '' : JSON.stringify(resp));
   const self = String(ti.task_id || '').toUpperCase();
-  const re = new RegExp(ID26_SCAN.source, 'g');
-  let followup = null;
-  let m;
-  while ((m = re.exec(text))) {
-    if (m[0] !== self) { followup = m[0]; break; }
+  // Prefer the structured follow-up field when the response carries one. Only without it, fall back
+  // to the first 26-char id in the text that is not the accepted task itself — a guess and a known
+  // limitation: an unrelated id earlier in the text can be picked over the real follow-up.
+  let followup = structuredFollowup(resp);
+  if (!followup) {
+    const re = new RegExp(ID26_SCAN.source, 'g');
+    let m;
+    while ((m = re.exec(text))) {
+      if (m[0] !== self) { followup = m[0]; break; }
+    }
   }
   const base = { task_id: String(ti.task_id || ''), waived: waivedNumbers(ti.waive) };
   if (followup) audit('waive_followup', 'allow', false, env, { ...base, followup });

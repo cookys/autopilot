@@ -84,7 +84,8 @@ function validBundle(b) {
     namedMap(d.by_engine, models => namedMap(models, validGroup)) &&
     namedMap(d.unattributed, models => namedMap(models, tokenMap)) &&
     (p === undefined || (keysOnly(p, ['start', 'end', 'sample']) && iso(p.start) && iso(p.end) && typeof p.sample === 'boolean')) &&
-    (b.waive === undefined || isCell(b.waive)) &&
+    (b.waive === undefined || (keysOnly(b.waive, ['by_seat', 'flag']) && flag(b.waive.flag) &&
+      namedMap(b.waive.by_seat, isCell, validSeatName))) &&
     (b.diagnostics === undefined || (keysOnly(b.diagnostics, ['transcript', 'dispatch', 'gates']) &&
       Object.values(b.diagnostics).every(d => keysOnly(d, ['missing_time', 'malformed']) && countMap(d))));
 }
@@ -207,6 +208,13 @@ function counts(map, flag) {
   return [...groups].map(([label, names]) => names.join('、') + ' ' + label).join('<br>');
 }
 
+// Per-seat waive counts: one row per seat, unlike counts()'s grouping of equal values — a waive
+// count is read as "which seat waived how many times", so seats never merge into one value row.
+function seatCounts(map, flag) {
+  const entries = Object.entries(map).sort(([a], [b]) => a.localeCompare(b));
+  return entries.length ? entries.map(([seat, c]) => esc(seat) + ' ' + show(c)).join('<br>') : show(empty(flag));
+}
+
 function render(week, bundles, sample) {
   const missing = missingHosts(new Set(bundles.map(b => b.host)));
   fillSkillRows(bundles.flatMap(b => Object.values(b.seats)));
@@ -275,8 +283,9 @@ function render(week, bundles, sample) {
     const g = b.gates;
     const gateTotal = sum([empty(g.flag), ...Object.values(g.by_hook)]);
     parts.gates.push(gateTotal);
-    parts.waives.push(b.waive ?? cell());
-    guards.push([host, counts(g.by_hook, g.flag), show(b.waive), show(gateTotal)]);
+    const w = b.waive ?? { by_seat: Object.create(null), flag: 'unavailable' };
+    parts.waives.push(sum([empty(w.flag), ...Object.values(w.by_seat)]));
+    guards.push([host, counts(g.by_hook, g.flag), seatCounts(w.by_seat, w.flag), show(gateTotal)]);
   }
   for (const host of missing) {
     activity.push([host, '缺件', '數不到', '數不到', '數不到']);

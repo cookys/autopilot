@@ -793,6 +793,16 @@ test('waive: a passed waive writes one audit row with the task id and the waived
   assert.deepEqual(row.waived, [4]);
 });
 
+test('waive: the waive audit row carries the seat — FLEET_MEMBER first, then AUTOPILOT_SEAT, else unknown', () => {
+  const log = path.join(TMP, 'waive-audit-seat.jsonl');
+  const base = { AUTOPILOT_PM_TERMINAL_GUARD: '1', AUTOPILOT_HOOK_LOG: log, ...fakeDir({ [A]: WAIVE_SHOW() }) };
+  assert.ok(passed(mcp('accept', { task_id: A, waive: ['4:one'] }, { env: { ...base, FLEET_MEMBER: 'alpha/one' } })));
+  assert.ok(passed(mcp('accept', { task_id: A, waive: ['4:two'] }, { env: { ...base, AUTOPILOT_SEAT: 'alpha/two' } })));
+  assert.ok(passed(mcp('accept', { task_id: A, waive: ['4:none'] }, { env: { ...base } })));
+  const rows = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((r) => r.rule === 'waive_accept');
+  assert.deepEqual(rows.map((r) => r.seat), ['alpha/one', 'alpha/two', 'unknown']);
+});
+
 test('waive: a blocked waive accept writes no waive_accept audit row', () => {
   const log = path.join(TMP, 'waive-audit-blocked.jsonl');
   const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', AUTOPILOT_HOOK_LOG: log, ...fakeDir({ [A]: WAIVE_SHOW() }) };
@@ -1112,6 +1122,52 @@ test('post: a response naming the follow-up id audits it and stays silent; the a
   assert.equal(row.followup, followup);
   assert.equal(row.task_id, A);
   assert.deepEqual(row.waived, [4]);
+});
+
+test('post: a structured follow-up field wins over the text scan; the parent id alone still falls back to the scan', () => {
+  const log = path.join(TMP, 'post-structured.jsonl');
+  const parent = G.fakeId(2);
+  const followup = G.fakeId(9);
+  // the response names a parent task id in its text AND the follow-up in a structured field:
+  // the structured one is the follow-up, the scan would stop at the first unrelated id instead
+  const r = postRun(log, { task_id: A, waive: ['4:PM 裁定 A'] }, { content: [{ type: 'text', text: `accepted ${A}（parent ${parent}）` }], follow_up: followup });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stderr, '');
+  const row = postRows(log).find((x) => x.rule === 'waive_followup');
+  assert.ok(row, JSON.stringify(postRows(log)));
+  assert.equal(row.followup, followup);
+  assert.equal(row.task_id, A);
+  // no structured field: only the accepted task's own id in the text — the scan excludes it and writes missing, as before
+  const log2 = path.join(TMP, 'post-structured-fallback.jsonl');
+  const r2 = postRun(log2, { task_id: A, waive: ['4:PM 裁定 A'] }, { content: [{ type: 'text', text: `accepted ${A}` }] });
+  assert.equal(r2.status, 0, r2.stderr);
+  assert.match(r2.stderr, /後續單號/);
+  assert.ok(postRows(log2).some((x) => x.rule === 'waive_followup_missing'), JSON.stringify(postRows(log2)));
+});
+
+test('post: negative control — a mutant that ignores the structured field takes the first unrelated id instead', () => {
+  const src = fs.readFileSync(SRC, 'utf8');
+  const from = 'let followup = structuredFollowup(resp);';
+  const file = mutant('guard-post-structured', from, 'let followup = null;');
+  const parent = G.fakeId(2);
+  const followup = G.fakeId(9);
+  const payload = JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'mcp__fleet__task_accept',
+    tool_input: { task_id: A, waive: ['4:PM 裁定 A'] },
+    tool_response: { content: [{ type: 'text', text: `accepted ${A}（parent ${parent}）` }], follow_up: followup } });
+  const log = path.join(TMP, 'post-mutant-structured.jsonl');
+  const real = spawnSync(process.execPath, [SRC, '--post'], {
+    input: payload, encoding: 'utf8', timeout: 5000, env: { PATH: process.env.PATH, HOME: TMP, AUTOPILOT_HOOK_LOG: log },
+  });
+  assert.equal(real.status, 0);
+  assert.equal(real.stderr, '');
+  assert.ok(postRows(log).some((x) => x.rule === 'waive_followup' && x.followup === followup));
+  const mutantLog = path.join(TMP, 'post-mutant-structured-2.jsonl');
+  const broken = spawnSync(process.execPath, [file, '--post'], {
+    input: payload, encoding: 'utf8', timeout: 5000, env: { PATH: process.env.PATH, HOME: TMP, AUTOPILOT_HOOK_LOG: mutantLog },
+  });
+  assert.equal(broken.status, 0);
+  assert.ok(postRows(mutantLog).some((x) => x.rule === 'waive_followup' && x.followup === parent), 'the mutant takes the scanned parent id');
+  fs.rmSync(file, { force: true });
 });
 
 test('post: a failed response, a non-waive accept and garbage input write nothing', () => {

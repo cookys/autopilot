@@ -286,6 +286,35 @@ Codex 鏡像（`platforms/codex/plugin/scripts/` 下同名檔）隨同步腳本�
 15. **`pm-unwaited` 上限**：每張單最多自動留言 3 次，超過就停，交給 `pm-backlog` 的升級叫醒。
 16. **KR1 量法**：「至少 1 則 send」改成量窗前後各 24 小時；等 PM 的叫醒改用前綴 `[chore:pm-wait]`，不列入作廢條件，在讀數裡分列。
 
+### 3.11 窄審定案（neon 窄審 §3.10，PM 01M9DWQNJT：審完就定，不開第 4 輪）
+
+窄審提出 4 條 Blocker、1 條 Major，都有可達情境，全部採納。以下覆蓋 §3.10 中與之衝突的段落。
+
+1. **告警不走 `send`。**
+   - 執行器的一切告警（身分失敗、dead-letter、壞列）只寫本機 `~/.local/state/autopilot/chores/<seat>/alerts.jsonl`，不經 `fleet send`，所以不受 §2.5 拒送約束。
+   - 由外部檢查（PM 的 `pm-patrol.timer`，在執行器行程外）讀這個檔，再轉成給 PM 的訊息。
+   - 清單中有 live 列、但 `identity_ready:false` 時，執行器停止更新心跳，讓 KR3 的停擺檢查一定響，不會靜默停擺。
+   - P3b 上線前，P4、P5 的告警也走同一條路。
+2. **P4b 分兩步切流。**
+   - 第一步：合併 `"shadow":["wake"]`。第二步：再合併 `"shadow":[]`。刪掉「清單寫明 `"shadow":[]`」那句。
+   - 外部檢查只對清單中標為 live 的動詞計「連續 2 輪只有 shadow 行」。
+   - 停手動的門檻只認 live 的 `send` 或 `comment`，條件是 `ok:true` 且 `fleet receipt` 讀回送達；`log` 行不算。
+   - PM 在第一步合併時同步停手動，不做兩邊並行。
+   - 第一步後 24 小時內若一直沒有 STALL，就在測試席造一筆受控的 STALL 來驗證。驗不過就撤回第一步，恢復手動。
+3. **`CHORE_RECENT_ACTS` 分成 shadow 與 live 兩個檔。**
+   - 升級叫醒只計 live 檔。
+   - shadow 的「假設已送出」只寫進 shadow 檔。
+   - 撤除 `PAUSE` 或切成 live 之後，第一輪只看 live 檔。
+4. **腳本各自跑在唯一的 scope 裡。**
+   - 執行器直接以 `systemd-run --user --scope --unit=chore-<id>-<run>.scope -- <腳本>` 當子行程啟動，其中 `<run>` 是隨機值。`systemd-run` 先把自己移進 scope，再 exec 腳本，所以腳本從第一條指令起就在 scope 內，沒有搬移的競爭窗。
+   - courier 的信任條件改為：執行器 MainPID 的直接子行程，而且 cgroup 不在任何 `chore-*.scope` 內。腳本即使 exec 成 `fleet send`，或直連 socket，也會被拒。
+   - 名稱每次執行都不同，不會並發碰撞。
+5. **`PAUSE` 期間 FIFO 不推進。**
+   - `PAUSE` 存在時，事件類列不推進位移，處理方式比照 `ok:false`。撤除後從原位移補處理。
+   - 外部檢查看到 `PAUSE` 檔，只回報「暫停中（自何時起）」，不出 finding。
+
+收據：`gates/chores/narrow.json` 的 raw_log。
+
 ## 4. Phases
 
 <!-- phases:v1 -->

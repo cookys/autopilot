@@ -5936,6 +5936,18 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_SEAT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "hooks/pm-terminal-call-guard.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": []
+    },
+    {
       "name": "AUTOPILOT_SESSION",
       "kind": "env",
       "audience": "internal",

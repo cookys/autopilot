@@ -55,6 +55,19 @@ function words(src) {
   if (cur) out.push(cur);
   return out;
 }
+function rawWords(src) {
+  const out = []; let cur = ''; let q = ''; let escaped = false;
+  for (const c of src) {
+    if (escaped) { cur += '\\' + c; escaped = false; continue; }
+    if (c === '\\' && q !== "'") { escaped = true; continue; }
+    if (q) { cur += c; if (c === q) q = ''; continue; }
+    if (c === "'" || c === '"') { q = c; cur += c; continue; }
+    if (/\s/.test(c)) { if (cur) out.push(cur); cur = ''; continue; }
+    cur += c;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
 function realOrLexical(p, cwd = process.cwd()) {
   let raw = String(p || '');
   if (!path.isAbsolute(raw)) raw = `${cwd}${path.sep}${raw}`;
@@ -184,9 +197,9 @@ function opaqueAdjacentProtected(s) {
   }
   return false;
 }
-function expandArgVariants(raw) {
+function expandArgVariants(raw, homeOverride = null) {
   let p = String(raw || '');
-  const home = process.env.HOME || require('node:os').homedir();
+  const home = homeOverride || process.env.HOME || require('node:os').homedir();
   p = p.replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, home);
   const out = [];
   for (const peeled of peelShellParamVariants(p)) {
@@ -201,17 +214,17 @@ function expandArgVariants(raw) {
   }
   return out.length ? out : [p];
 }
-function expandHomeVars(raw) {
+function expandHomeVars(raw, homeOverride = null) {
   let p = String(raw || '');
-  const home = process.env.HOME || require('node:os').homedir();
+  const home = homeOverride || process.env.HOME || require('node:os').homedir();
   p = p.replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, home);
   p = peelShellParams(p);
   if (p === '~' || p.startsWith('~/')) p = home + p.slice(1);
   else if (/^~[^/]+/.test(p)) { const user = p.slice(1).split('/')[0]; if (user === 'root') p = '/root' + p.slice(user.length + 1); else p = `/home/${user}` + p.slice(user.length + 1); }
   return p;
 }
-function expand(raw, cwd = process.cwd()) {
-  return realOrLexical(expandHomeVars(unquote(raw)), cwd);
+function expand(raw, cwd = process.cwd(), homeOverride = null) {
+  return realOrLexical(expandHomeVars(unquote(raw), homeOverride), cwd);
 }
 function protectedHomes() {
   const roots = (process.env.AUTOPILOT_CLAUDE_HOME_ROOTS || '/home:/root').split(path.delimiter).filter(Boolean);
@@ -570,17 +583,17 @@ function ownProjectRoots(payload) {
   }
   return dirs.map((d) => path.join(home, '.claude', 'projects', d.replace(/[^a-zA-Z0-9]/g, '-')));
 }
-function targetDecision(raw, payload, { write = false, hooksRead = true, homes = null, cfgDirs = null, resolved = false, variant = false } = {}) {
+function targetDecision(raw, payload, { write = false, hooksRead = true, homes = null, cfgDirs = null, resolved = false, variant = false, home = null } = {}) {
   if (typeof raw !== 'string' || !raw) return null;
   if (!resolved && !variant) {
     if (opaqueAdjacentProtected(raw)) return raw;
-    for (const v of expandArgVariants(raw)) {
-      const hit = targetDecision(v, payload, { write, hooksRead, homes, cfgDirs, variant: true });
+    for (const v of expandArgVariants(raw, home)) {
+      const hit = targetDecision(v, payload, { write, hooksRead, homes, cfgDirs, home, variant: true });
       if (hit) return hit;
     }
     return null;
   }
-  const p = resolved ? raw : expand(raw, payload.cwd || process.cwd());
+  const p = resolved ? raw : expand(raw, payload.cwd || process.cwd(), home);
   if (isUnresolvedPath(p)) return p;
   const resolvedHomes = homes || protectedHomes();
   const root = configRoot(p, resolvedHomes, cfgDirs);
@@ -765,7 +778,7 @@ function ancestorOfHome(p, homes) {
 // symlinks via realOrLexical) to a canonical base `cur`, then decide whether `cur` itself or any path reachable by
 // the remaining glob segments can hit a protected config directory.
 function globReachesConfig(pattern, root, homes, payload = null, targetOpts = undefined) {
-  let pat = expandHomeVars(pattern || '');
+  let pat = expandHomeVars(pattern || '', targetOpts?.home || null);
   // A newline that is only leading or trailing whitespace (a quoted path can end
   // with one) is not a script body. Trim it, then judge the path. An interior
   // newline is still a multiline script body, not a filesystem glob.
@@ -964,15 +977,36 @@ function globWildReaches(cur, rest, depth, budget, inProtected, matchLeaf = inPr
   }
   return false;
 }
+function resolveHomeOverride(rawVal, cwd) {
+  if (typeof rawVal !== 'string' || !rawVal) return null;
+  if (/[$`]/.test(rawVal) || HAS_GLOB.test(rawVal)) return null;
+  const val = rawVal.startsWith('~') ? expandHomeVars(rawVal) : rawVal;
+  if (!path.isAbsolute(val)) return null;
+  const resolved = realOrLexical(val, cwd);
+  return isUnresolvedPath(resolved) ? null : resolved;
+}
 function unwrapCommand(ws, depth = 0) {
   let i = 0;
-  while (i < ws.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(ws[i])) i++;
+  let homeOverride = null;
+  const recordAssign = (tok) => {
+    const eq = tok.indexOf('=');
+    if (tok.slice(0, eq) === 'HOME') homeOverride = tok.slice(eq + 1);
+  };
+  while (i < ws.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(ws[i])) recordAssign(ws[i++]);
   let cmd = path.basename(ws[i] || '');
   while (['env','timeout','nice','nohup','command','xargs','sudo'].includes(cmd)) {
     const wrapper = cmd; i++;
     if (wrapper === 'env') {
-      while (i < ws.length && ws[i].startsWith('-')) { const opt = ws[i++]; if (opt === '-u' || opt === '--unset' || opt === '-C' || opt === '--chdir') i++; }
-      while (i < ws.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(ws[i])) i++;
+      while (i < ws.length && ws[i].startsWith('-')) {
+        const opt = ws[i++];
+        if (opt === '--') break;
+        if (opt === '-i' || opt === '--ignore-environment' || opt === '-') homeOverride = null;
+        else if (opt === '-u' || opt === '--unset') { if (ws[i] === 'HOME') homeOverride = null; i++; }
+        else if (opt.startsWith('--unset=')) { if (opt.slice(8) === 'HOME') homeOverride = null; }
+        else if (opt.startsWith('-u') && opt.length > 2) { if (opt.slice(2) === 'HOME') homeOverride = null; }
+        else if (opt === '-C' || opt === '--chdir') i++;
+      }
+      while (i < ws.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(ws[i])) recordAssign(ws[i++]);
     } else if (wrapper === 'timeout') {
       while (i < ws.length && ws[i].startsWith('-')) { const opt = ws[i++]; if (['-k','--kill-after','-s','--signal','--foreground'].includes(opt) && ws[i]) i++; }
       if (ws[i]) i++;
@@ -982,14 +1016,15 @@ function unwrapCommand(ws, depth = 0) {
     } else if (wrapper === 'xargs') {
       while (i < ws.length && ws[i].startsWith('-')) { const opt = ws[i++]; if (['-a','-E','-I','-L','-n','-P','-s','-d'].includes(opt) && ws[i]) i++; }
     } else if (wrapper === 'sudo') {
+      homeOverride = null;
       while (i < ws.length && ws[i].startsWith('-')) { const opt = ws[i++]; if ((opt === '-u' || opt === '--user') && ws[i]) i++; }
     }
-    while (i < ws.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(ws[i])) i++;
+    while (i < ws.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(ws[i])) recordAssign(ws[i++]);
     cmd = path.basename(ws[i] || '');
   }
-  return { cmd, args: ws.slice(i + 1), raw: ws[i], depth, commandIndex: i };
+  return { cmd, args: ws.slice(i + 1), raw: ws[i], depth, commandIndex: i, homeOverride };
 }
-const HOME_EXPR_RE = /\b(?:process\.env\.HOME|os\.homedir\s*\(\s*\)|os\.environ(?:\.get)?\s*[\[(]\s*['"]HOME['"]|Path\.home\s*\(\s*\)|expanduser\s*\(\s*['"]~['"]\s*\)|ENV\s*\[\s*['"]HOME['"]\s*\])/;
+const HOME_EXPR_RE = /\b(?:process\.env\.HOME|homedir\s*\(\s*\)|os\.environ(?:\.get)?\s*[\[(]\s*['"]HOME['"]|Path\.home\s*\(\s*\)|expanduser\s*\(\s*['"]~['"]\s*\)|ENV\s*\[\s*['"]HOME['"]\s*\])/;
 const HOME_JOIN_RE = /(?:(?:os\.path\.join|path\.join)\s*\([^)\n]*(?:HOME|homedir\s*\(\s*\)|expanduser\s*\(\s*['"]~['"]\s*\)|Path\.home\s*\(\s*\))[^)\n]*,\s*|Path\.home\s*\(\s*\)\s*\/\s*)(['"])([^'"\n\r]{1,256})\1/g;
 // A token that is only a complete block comment. A comment ends at the first `*/`, and a `*`
 // inside the body (`/** text * more */`) is still part of the comment. The `$` keeps a path that
@@ -1022,9 +1057,110 @@ function maskShellComments(text) {
   }
   return out;
 }
-function extractPathCandidates(text) {
+const JS_REGEX_PREFIX_KW = new Set(['return', 'throw', 'case', 'delete', 'void', 'typeof', 'yield', 'await', 'in', 'instanceof', 'of', 'new', 'else', 'do']);
+const JS_STMT_COND_KW = new Set(['if', 'while', 'for', 'with']);
+// Mask JavaScript // and /* ... */ comments (plus leading #! shebang) while preserving strings,
+// template literals, and regex literals so `/[/*]/` or unterminated `/*` can never hide code.
+// Known limitation: regex-vs-division disambiguation is heuristic (not a full JS parser), so edge-case `/` tokens may be misclassified.
+function maskJsComments(text) {
+  const src = String(text);
+  let out = '';
+  let i = 0;
+  // JS line terminators: LF, CR, U+2028, U+2029. Ending a // comment only at LF would let `// x<CR>code` hide live code.
+  const isLineTerm = (ch) => ch === '\n' || ch === '\r' || ch === '\u2028' || ch === '\u2029';
+  if (src.startsWith('#!')) {
+    while (i < src.length && !isLineTerm(src[i])) i += 1;
+  }
+  let canStartRegex = true;
+  let lastWord = '';
+  let inTemplate = false;
+  const parenStack = [];
+  const templateStack = [];
+  while (i < src.length) {
+    if (inTemplate) {
+      const c = src[i];
+      if (c === '\\' && i + 1 < src.length) { out += c + src[i + 1]; i += 2; continue; }
+      if (c === '`') { out += c; i += 1; inTemplate = false; canStartRegex = false; lastWord = ''; continue; }
+      if (c === '$' && src[i + 1] === '{') { out += '${'; i += 2; templateStack.push(0); inTemplate = false; canStartRegex = true; lastWord = ''; continue; }
+      out += c; i += 1; continue;
+    }
+    const c = src[i];
+    if (/\s/.test(c)) { out += c; i += 1; continue; }
+    if (c === '/' && src[i + 1] === '/') {
+      while (i < src.length && !isLineTerm(src[i])) i += 1;
+      out += ' ';
+      continue;
+    }
+    if (c === '/' && src[i + 1] === '*') {
+      const end = src.indexOf('*/', i + 2);
+      if (end < 0) { out += '/*'; i += 2; canStartRegex = true; lastWord = ''; continue; }
+      out += src.slice(i, end + 2).includes('\n') ? '\n' : ' ';
+      i = end + 2;
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      const q = c;
+      out += c; i += 1;
+      while (i < src.length) {
+        const ch = src[i];
+        if (ch === '\\' && i + 1 < src.length) { out += ch + src[i + 1]; i += 2; continue; }
+        out += ch; i += 1;
+        if (ch === q || ch === '\n') break;
+      }
+      canStartRegex = false; lastWord = ''; continue;
+    }
+    if (c === '`') { out += c; i += 1; inTemplate = true; continue; }
+    if (c === '/' && canStartRegex) {
+      let j = i + 1;
+      let inClass = false;
+      let closed = false;
+      while (j < src.length) {
+        const ch = src[j];
+        if (ch === '\\') { if (j + 1 >= src.length || src[j + 1] === '\n' || src[j + 1] === '\r') break; j += 2; continue; }
+        if (ch === '\n' || ch === '\r') break;
+        if (ch === '[') { inClass = true; j += 1; continue; }
+        if (ch === ']' && inClass) { inClass = false; j += 1; continue; }
+        if (ch === '/' && !inClass) { closed = true; j += 1; break; }
+        j += 1;
+      }
+      if (closed) {
+        while (j < src.length && /[a-z]/i.test(src[j])) j += 1;
+        out += src.slice(i, j);
+        i = j; canStartRegex = false; lastWord = ''; continue;
+      }
+      out += c; i += 1; canStartRegex = true; lastWord = ''; continue;
+    }
+    if (/[A-Za-z_$]/.test(c)) {
+      let j = i + 1;
+      while (j < src.length && /[A-Za-z0-9_$]/.test(src[j])) j += 1;
+      const w = src.slice(i, j);
+      out += w; i = j;
+      canStartRegex = JS_REGEX_PREFIX_KW.has(w);
+      lastWord = w;
+      continue;
+    }
+    if (/[0-9]/.test(c)) { out += c; i += 1; canStartRegex = false; lastWord = ''; continue; }
+    if (c === '(') { parenStack.push(JS_STMT_COND_KW.has(lastWord)); out += c; i += 1; canStartRegex = true; lastWord = ''; continue; }
+    if (c === ')') { const wasCond = parenStack.length ? parenStack.pop() : false; out += c; i += 1; canStartRegex = wasCond; lastWord = ''; continue; }
+    if (c === '{') { if (templateStack.length) templateStack[templateStack.length - 1] += 1; out += c; i += 1; canStartRegex = true; lastWord = ''; continue; }
+    if (c === '}') {
+      if (templateStack.length) {
+        if (templateStack[templateStack.length - 1] === 0) { templateStack.pop(); out += c; i += 1; inTemplate = true; continue; }
+        templateStack[templateStack.length - 1] -= 1;
+      }
+      out += c; i += 1; canStartRegex = true; lastWord = ''; continue;
+    }
+    if (c === ']') { out += c; i += 1; canStartRegex = false; lastWord = ''; continue; }
+    if ((c === '+' && src[i + 1] === '+') || (c === '-' && src[i + 1] === '-')) {
+      out += c + src[i + 1]; i += 2; canStartRegex = false; lastWord = ''; continue;
+    }
+    out += c; i += 1; canStartRegex = c !== '.'; lastWord = '';
+  }
+  return out;
+}
+function extractPathCandidates(text, { jsComments = false, masked = false } = {}) {
   const out = new Set();
-  text = maskShellComments(text);
+  if (!masked) text = jsComments ? maskJsComments(text) : maskShellComments(text);
   const hasHomeExpr = HOME_EXPR_RE.test(text);
   const qre = /'([^'\n\r]{1,512})'|"([^"\n\r]{1,512})"|`([^`\n\r]{1,512})`/g;
   let m;
@@ -1057,23 +1193,25 @@ function extractPathCandidates(text) {
 }
 // Interpreter bodies and stdin scripts name the path inside text. Only a text that also looks like a write is judged (low false positives).
 // Every candidate path is decided canonically (same realpath/normalize and glob rules as direct tool calls).
-function textWriteDecision(text, payload) {
-  if (typeof text !== 'string' || !WRITE_HINT.test(text)) return null;
+function textWriteDecision(text, payload, { home = null, jsComments = false } = {}) {
+  if (typeof text !== 'string') return null;
+  const body = jsComments ? maskJsComments(text) : text;
+  if (!WRITE_HINT.test(body)) return null;
   const cwd = payload.cwd || process.cwd();
   const homes = protectedHomes();
-  for (const cand of extractPathCandidates(text)) {
+  for (const cand of extractPathCandidates(body, { jsComments: false, masked: jsComments })) {
     if (opaqueAdjacentProtected(cand)) return cand;
     if (HAS_GLOB.test(cand)) {
       if (isPureBlockComment(cand)) continue;
-      const exp = expandHomeVars(cand);
+      const exp = expandHomeVars(cand, home);
       const anchored = exp !== cand || cand.includes('..') || /claud/i.test(cand)
         || homes.some((h) => exp === h || exp.startsWith(`${h}/`))
         || /^\/(?:home|root)(?:\/|$)/.test(exp)
         || homes.includes(realOrLexical(cwd));
-      if (anchored && globReachesConfig(cand, cwd, homes, payload, { write: true, hooksRead: false })) return expand(cand, cwd);
+      if (anchored && globReachesConfig(cand, cwd, homes, payload, { write: true, hooksRead: false, home })) return expand(cand, cwd, home);
       continue;
     }
-    const t = targetDecision(cand, payload, { write: true, hooksRead: false });
+    const t = targetDecision(cand, payload, { write: true, hooksRead: false, home });
     if (t) return t;
   }
   return null;
@@ -1199,9 +1337,40 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     const segment = segments[si];
     let ws = words(segment); if (!ws.length) continue;
     const parsed = unwrapCommand(ws, depth); let cmd = parsed.cmd;
-    if (!cmd) continue;
+    if (!cmd) {
+      // Fail closed on bare assignments naming a protected config path when a subsequent
+      // segment references that variable (e.g. D=~/.claude; cat $D/x).
+      // Single-quoted literals starting with ~ or $ are not expanded by bash and are skipped.
+      const raws = rawWords(segment);
+      for (let k = 0; k < ws.length; k++) {
+        const tok = ws[k];
+        const eq = tok.indexOf('=');
+        if (eq <= 0) continue;
+        const name = tok.slice(0, eq);
+        const val = tok.slice(eq + 1);
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || !val || /\s/.test(val)) continue;
+        const rawTok = raws[k] || '';
+        const rawEq = rawTok.indexOf('=');
+        const rawVal = rawEq > 0 ? rawTok.slice(rawEq + 1) : '';
+        if (/^'[^']*'$/.test(rawVal) && /^[~$]/.test(rawVal.slice(1))) continue;
+        const refRe = new RegExp(`\\$(?:${name}(?![A-Za-z0-9_])|\\{${name}[^}]*\\})`);
+        if (!segments.slice(si + 1).some((s) => refRe.test(s))) continue;
+        const hit = targetDecision(val, { ...payload, cwd });
+        if (hit) return hit;
+      }
+      continue;
+    }
     ws = ws.slice(parsed.commandIndex);
-    if (cmd === 'cd' && ws[1]) { const p = expand(ws[1], cwd); if (configRoot(p, homes)) entered = p; else cwd = p; continue; }
+    if (cmd === 'cd') {
+      const target = ws[1] === '--' ? ws[2] : ws[1];
+      const hasRedir = ws.some((t) => /^(?:&>>?|\d*>[>|]?|\d*<)/.test(t));
+      if (!target) { cwd = realOrLexical(process.env.HOME || require('node:os').homedir()); if (!hasRedir) continue; }
+      else if (!/^(?:&>>?|\d*>[>|]?|\d*<)/.test(target)) {
+        const p = expand(target, cwd);
+        if (configRoot(p, homes)) entered = p; else cwd = p;
+        if (!hasRedir) continue;
+      }
+    }
     if (entered) return entered;
     for (let i = 0; i < ws.length; i++) {
       const token = ws[i];
@@ -1235,7 +1404,13 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       // lines are never re-parsed as command lines (`rg = json.loads(...)` is an assignment, not a read of `/`), only the text write rule applies.
       if (content !== null) {
         const isShellScript = SHELLS.has(cmd) || cmd === 'source' || cmd === '.' || /^#!\s*\S*\/(?:env\s+)?(?:ba|z)?sh\b/.test(content);
-        const hit = isShellScript ? bashDecision(content, here, depth + 1, deadline) : textWriteDecision(content, here);
+        const isJsScript = !isShellScript && (cmd === 'node' || /^#!\s*\S*\/(?:env\s+)?node\b/.test(content));
+        const childHome = !isShellScript && parsed.homeOverride !== null
+          ? resolveHomeOverride(parsed.homeOverride, cwd)
+          : null;
+        const hit = isShellScript
+          ? bashDecision(content, here, depth + 1, deadline)
+          : textWriteDecision(content, here, { home: childHome, jsComments: isJsScript });
         if (hit) return hit;
       }
     }

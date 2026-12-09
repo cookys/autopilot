@@ -36,6 +36,10 @@ function main(argv, env) {
     process.stderr.write(`${err.message}\n`);
     return err.exitCode || 1;
   }
+  if (!Array.isArray(items)) {
+    process.stderr.write('pm-inbox-index: adapter returned a non-array inbox; refusing to index\n');
+    return 1;
+  }
   if (String(env.AUTOPILOT_PM_INBOX_INDEX || '').toLowerCase() === 'off') {
     process.stdout.write(`${JSON.stringify(items, null, 2)}\n`);
     return 0;

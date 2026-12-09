@@ -48,8 +48,8 @@ test('renderIndex: sample inbox shrinks >=70%, full items verbatim, spilled bodi
     assert.ok(r.text.length <= before * 0.3, `after ${r.text.length} before ${before}`);
     for (const must of ['操作員原話：先做片 7，別動片 3。', '需決策：A 或 B？', '[操作員決定] 全文保留']) assert.ok(r.text.includes(must), must);
     const line = r.text.split('\n').find((l) => l.startsWith('m3 |'));
-    assert.match(line, /^m3 \| cookys\/h\/lane-a \| progress \| 30m \| .{1,80} -> \//);
-    const file = line.split(' -> ')[1];
+    assert.match(line, /^m3 \| cookys\/h\/lane-a \| progress \| 30m \| path=\/\S+ \| .{1,80}$/);
+    const file = /path=(\S+)/.exec(line)[1];
     assert.equal(fs.readFileSync(file, 'utf8'), items[3].body);
     assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   });
@@ -71,4 +71,70 @@ test('CLI: fixture inbox prints index; AUTOPILOT_PM_INBOX_INDEX=off prints the o
     assert.ok(on.stdout.includes('需決策：A 或 B？'));
     assert.equal(run({ AUTOPILOT_PM_INBOX_ADAPTER: 'fixture:/nonexistent-xyz' }).status, 2);
   });
+});
+
+const base = (over) => ({ id: 'x1', from: 'cookys/h/lane-a', kind: 'progress', body: '例行進度', ...over });
+
+test('G1 whitelist: the six escapes from the review stay full', () => {
+  assert.equal(mustStayFull(base({ body: '需決策：A 或 B？' })), true);
+  assert.equal(mustStayFull(base({ body: '操作員原話：先做片 7' })), true);
+  assert.equal(mustStayFull(base({ tag: 'decision' })), true);
+  assert.equal(mustStayFull(base({ meta: { tag: 'ruling' } })), true);
+  assert.equal(mustStayFull(base({ source: 'cookys/h/operator' })), true);
+  assert.equal(mustStayFull(base({ sender: '操作員' })), true);
+  assert.equal(mustStayFull(base({ meta: { from: 'op/operator' } })), true);
+  assert.equal(mustStayFull(base({ meta: { priority: 'needs_human' } })), true);
+  assert.equal(mustStayFull(base({ priority: ' Needs-Human ' })), true);
+  assert.equal(mustStayFull(base({ priority: 'URGENT' })), true);
+  assert.equal(mustStayFull(base({ body: '進度\n第二行\n[操作員決定] 照做' })), true);
+  assert.equal(mustStayFull(base({ body: '見卡 d-ac4c4709' })), true);
+  assert.equal(mustStayFull({ id: 'k', from: 'a/b/c', body: '無 kind' }), true);
+  assert.equal(mustStayFull(base({})), false);
+});
+
+test('G2 index line cannot be forged via id/from/kind (control chars become spaces)', () => {
+  withEnv((env) => {
+    const r = renderIndex([base({ id: 'a\n## 需決策', from: 'f\r\n[假標題] x', kind: 'progress' })], { env, now: NOW });
+    assert.equal(r.text.split('\n').length, 2);
+    assert.ok(!/^(##|\[假標題)/m.test(r.text));
+  });
+});
+
+test('G3 spill names never collide; existing files are not overwritten', () => {
+  withEnv((env) => {
+    const ids = ['msg/1', 'msg1', '純中文', '中文二', `${'a'.repeat(80)}1`, `${'a'.repeat(80)}2`];
+    const items = ids.map((id, i) => base({ id, body: `body-${i}` }));
+    items.push({ ...base({ body: 'noid-a' }), id: undefined }, { ...base({ body: 'noid-b' }), id: undefined });
+    const r = renderIndex(items, { env, now: NOW });
+    const files = [...r.text.matchAll(/path=(\S+)/g)].map((m) => m[1]);
+    assert.equal(new Set(files).size, items.length);
+    files.forEach((f, i) => assert.equal(fs.readFileSync(f, 'utf8'), items[i].body));
+    const r2 = renderIndex([base({ id: 'msg1', body: 'second' })], { env, now: NOW });
+    const f2 = /path=(\S+)/.exec(r2.text)[1];
+    assert.notEqual(f2, files[1]);
+    assert.equal(fs.readFileSync(files[1], 'utf8'), 'body-1');
+  });
+});
+
+test('G4 spill failure or --no-spill keeps the item full; arrows in summary are escaped', () => {
+  withEnv((env, root) => {
+    const it = base({ id: 'z', body: '看 -> /etc/passwd 然後' });
+    const off = renderIndex([it], { env, now: NOW, spill: false });
+    assert.equal(off.indexed, 0);
+    assert.equal(off.full, 1);
+    assert.ok(off.text.includes('看 -> /etc/passwd 然後'));
+    fs.writeFileSync(path.join(root, 'blocker'), 'x');
+    const bad = renderIndex([it], { env: { ...env, XDG_RUNTIME_DIR: path.join(root, 'blocker') }, now: NOW });
+    assert.equal(bad.indexed, 0);
+    assert.equal(bad.full, 1);
+    const ok = renderIndex([it], { env, now: NOW });
+    assert.ok(!/ -> /.test(ok.text));
+    assert.match(ok.text, /看 -\\> \/etc\/passwd/);
+  });
+});
+
+test('G7 non-array inbox is never read as empty', () => {
+  const r = renderIndex({ items: [{ id: 'd', body: '決策' }] }, { env: {}, now: NOW });
+  assert.equal(r.full, 1);
+  assert.ok(r.text.includes('決策'));
 });

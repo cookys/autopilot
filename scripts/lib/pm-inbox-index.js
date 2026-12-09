@@ -2,38 +2,69 @@
 
 // pm-inbox-index.js — render the PM inbox as a one-line-per-item index (context inflow reduction, slice 7).
 //
-// Routine progress and batch items become `id | from | kind | age | <=N-char summary`; the full body is spilled to
-// a 0600 file and only its path is shown. Items that carry the operator's own words or need a decision are kept
-// whole: priority needs_human/urgent, kind/tag question|decision|ruling|operator, `from` containing "operator",
-// or a body whose first line starts with `[操作員` / `[決定` / `[操作員決定]`. Fail-safe direction: an item that
-// cannot be classified stays FULL (never hide a decision behind an index line).
-// Node built-ins only.
+// Default is FULL. An item is collapsed to an index line only when ALL hold:
+//   1. a kind-like field exists and every kind-like value (kind, tag, meta.kind, meta.tag) is a routine kind;
+//   2. no sender field (from, source, sender, meta.from) contains "operator" / 操作員;
+//   3. no priority field (priority, meta.priority) is needs_human / needs-human / urgent (trim + lowercase);
+//   4. no body line carries a decision marker: `[操作員`, `[決定`, `[副本`, 需決策, 操作員原話, 操作員決定,
+//      or a decision card id d-<8 hex>.
+// Routine items are spilled to a 0600 file (wx, never overwritten) and shown as
+//   id | from | kind | age | path=<file> | summary    (summary last; ' -> ' inside it is escaped).
+// If the spill fails or --no-spill is set the item stays FULL. Node built-ins only.
 
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
+const crypto = require('crypto');
+
 const DEFAULT_MAX_SUMMARY = 80;
-const FULL_KINDS = new Set(['question', 'decision', 'ruling', 'operator', 'card', 'needs_human']);
-const FULL_PRIORITIES = new Set(['needs_human', 'urgent']);
-const FULL_HEAD_RE = /^\s*\[(?:操作員|決定|操作員決定|副本)/;
+const ROUTINE_KINDS = new Set(['progress', 'chat', 'fyi', 'status', 'info', 'heartbeat', 'ack', 'batch', 'notice']);
+const FULL_PRIORITIES = new Set(['needs_human', 'needs-human', 'urgent']);
+const FULL_BODY_RE = /\[(?:操作員|決定|副本)|需決策|操作員原話|操作員決定|d-[0-9a-f]{8}/im;
+// eslint-disable-next-line no-control-regex
+const CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g;
+
+function clean(value, max) {
+  const t = String(value).replace(CTRL_RE, ' ').trim();
+  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+}
+
+function metaOf(item) {
+  return item.meta && typeof item.meta === 'object' ? item.meta : {};
+}
 
 function bodyOf(item) {
   const raw = item.body || item.text || item.content || item.summary || item.subject || item.title || '';
   return typeof raw === 'string' ? raw : String(raw);
 }
 
+function rawIdOf(item) {
+  return String(item.id || item.message_id || '(unknown)');
+}
+
 function idOf(item) {
-  return item.id || item.message_id || '(unknown)';
+  return clean(rawIdOf(item), 64) || '(unknown)';
+}
+
+function senders(item) {
+  return [item.from, item.source, item.sender, metaOf(item).from].filter((v) => v !== undefined && v !== null && v !== '').map(String);
 }
 
 function fromOf(item) {
-  return String(item.from || item.source || item.sender || '(unknown)');
+  return clean(senders(item)[0] || '(unknown)', 64);
+}
+
+// every kind-like value actually present (lowercased, trimmed)
+function kinds(item) {
+  const m = metaOf(item);
+  return [item.kind, item.tag, m.kind, m.tag].filter((v) => v !== undefined && v !== null && v !== '')
+    .map((v) => String(v).trim().toLowerCase());
 }
 
 function kindOf(item) {
-  const meta = item.meta && typeof item.meta === 'object' ? item.meta : {};
-  return String(item.kind || item.tag || meta.kind || meta.tag || 'msg').toLowerCase();
+  const k = kinds(item);
+  return clean(k.length ? k[0] : 'msg', 32);
 }
 
 function tsMs(item) {
@@ -55,20 +86,23 @@ function ageText(item, now) {
   return `${Math.round(m / 1440)}d`;
 }
 
-// true => keep the whole item in the context
+// true => keep the whole item in the context (default); false only for positively-routine items
 function mustStayFull(item) {
   if (!item || typeof item !== 'object') return true;
-  if (FULL_PRIORITIES.has(String(item.priority || '').toLowerCase())) return true;
-  if (FULL_KINDS.has(kindOf(item))) return true;
-  if (/operator|操作員/i.test(fromOf(item))) return true;
-  if (FULL_HEAD_RE.test(bodyOf(item))) return true;
+  const k = kinds(item);
+  if (k.length === 0 || !k.every((x) => ROUTINE_KINDS.has(x))) return true;
+  if (senders(item).some((v) => /operator|操作員/i.test(v))) return true;
+  const m = metaOf(item);
+  for (const p of [item.priority, m.priority]) {
+    if (p !== undefined && p !== null && FULL_PRIORITIES.has(String(p).trim().toLowerCase())) return true;
+  }
+  if (FULL_BODY_RE.test(bodyOf(item))) return true;
   return false;
 }
 
 function oneLine(text, max) {
-  const line = String(text).replace(/\s+/g, ' ').trim();
-  if (!line) return '(no summary)';
-  return line.length > max ? `${line.slice(0, Math.max(1, max - 1))}…` : line;
+  const line = clean(text, Math.max(1, max));
+  return line ? line.replace(/ -> /g, ' -\\> ') : '(no summary)';
 }
 
 function spillDir(env) {
@@ -84,11 +118,19 @@ function spillBody(item, env) {
   const dir = spillDir(env);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   fs.chmodSync(dir, 0o700);
-  const safe = String(idOf(item)).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64) || 'item';
-  const file = path.join(dir, `${safe}.txt`);
-  fs.writeFileSync(file, bodyOf(item), { encoding: 'utf8', mode: 0o600 });
-  fs.chmodSync(file, 0o600);
-  return file;
+  const prefix = rawIdOf(item).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32) || 'item';
+  const sha = crypto.createHash('sha256').update(rawIdOf(item)).digest('hex').slice(0, 12);
+  for (let n = 1; n < 1000; n += 1) {
+    const file = path.join(dir, `${prefix}-${sha}${n > 1 ? `-${n}` : ''}.txt`);
+    try {
+      fs.writeFileSync(file, bodyOf(item), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      fs.chmodSync(file, 0o600);
+      return file;
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+    }
+  }
+  throw new Error('spill name space exhausted');
 }
 
 // -> { text, indexed, full, spilled }
@@ -96,27 +138,33 @@ function renderIndex(items, opts = {}) {
   const env = opts.env || process.env;
   const now = opts.now || Date.now();
   const max = Number.isInteger(opts.maxSummary) && opts.maxSummary > 10 ? opts.maxSummary : DEFAULT_MAX_SUMMARY;
-  const list = Array.isArray(items) ? items : [];
+  // a non-array payload is never read as "empty": keep it whole
+  if (!Array.isArray(items)) {
+    const text = items === undefined || items === null ? '' : `需決策／操作員原話（全文 1 則）\n${typeof items === 'string' ? items : JSON.stringify(items, null, 2)}`;
+    return { text, indexed: 0, full: text ? 1 : 0, spilled: 0 };
+  }
   const idxLines = [];
   const fullBlocks = [];
   let spilled = 0;
-  for (const item of list) {
-    if (mustStayFull(item)) {
-      const head = item && typeof item === 'object'
-        ? `## ${idOf(item)} [${fromOf(item)}] ${kindOf(item)} ${ageText(item, now)}`
-        : '## (malformed item)';
-      fullBlocks.push(`${head}\n${item && typeof item === 'object' ? bodyOf(item) : String(item)}`);
-      continue;
-    }
-    let ref = '';
+  const pushFull = (item) => {
+    const head = item && typeof item === 'object'
+      ? `## ${idOf(item)} [${fromOf(item)}] ${kindOf(item)} ${ageText(item, now)}`
+      : '## (malformed item)';
+    fullBlocks.push(`${head}\n${item && typeof item === 'object' ? bodyOf(item) : String(item)}`);
+  };
+  for (const item of items) {
+    if (mustStayFull(item)) { pushFull(item); continue; }
+    let file = '';
     if (opts.spill !== false) {
-      try { ref = ` -> ${spillBody(item, env)}`; spilled += 1; } catch { ref = ''; }
+      try { file = spillBody(item, env); } catch { file = ''; }
     }
-    idxLines.push(`${idOf(item)} | ${fromOf(item)} | ${kindOf(item)} | ${ageText(item, now)} | ${oneLine(bodyOf(item), max)}${ref}`);
+    if (!file) { pushFull(item); continue; }
+    spilled += 1;
+    idxLines.push(`${idOf(item)} | ${fromOf(item)} | ${kindOf(item)} | ${ageText(item, now)} | path=${file} | ${oneLine(bodyOf(item), max)}`);
   }
   const parts = [];
   if (fullBlocks.length) parts.push(`需決策／操作員原話（全文 ${fullBlocks.length} 則）\n${fullBlocks.join('\n\n')}`);
-  if (idxLines.length) parts.push(`其餘 ${idxLines.length} 則（索引；全文在行尾路徑）\n${idxLines.join('\n')}`);
+  if (idxLines.length) parts.push(`其餘 ${idxLines.length} 則（索引；全文在 path= 欄位）\n${idxLines.join('\n')}`);
   return { text: parts.join('\n\n'), indexed: idxLines.length, full: fullBlocks.length, spilled };
 }
 

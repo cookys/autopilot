@@ -157,16 +157,18 @@ function readCapConfig(env) {
 // pm_output_cap.max_lines / max_chars: lower the PM-seat spill thresholds (defaults unchanged: 40 lines, 6000 chars).
 function maxCharsFor(env) {
   const n = readCapConfig(env).max_chars;
-  return Number.isInteger(n) && n >= 500 ? n : MAX_OUTPUT_CHARS;
+  return Number.isInteger(n) && n >= 500 ? n : null; // null = knob unset: legacy behaviour byte for byte
 }
 
 function lineCapFor(toolName, command, env) {
   const re = readLedgerSearchPattern(env);
   const cfgLines = readCapConfig(env).max_lines;
-  const base = Number.isInteger(cfgLines) && cfgLines >= 8 ? cfgLines : DEFAULT_MAX_LINES;
+  const valid = Number.isInteger(cfgLines) && cfgLines >= 8;
+  const base = valid ? cfgLines : DEFAULT_MAX_LINES;
   if (!re) return base;
-  if (typeof command === 'string' && re.test(command)) return Math.min(LEDGER_SEARCH_MAX_LINES, base);
-  if (typeof toolName === 'string' && re.test(toolName)) return Math.min(LEDGER_SEARCH_MAX_LINES, base);
+  const ledgerCap = valid ? Math.min(LEDGER_SEARCH_MAX_LINES, base) : LEDGER_SEARCH_MAX_LINES;
+  if (typeof command === 'string' && re.test(command)) return ledgerCap;
+  if (typeof toolName === 'string' && re.test(toolName)) return ledgerCap;
   return base;
 }
 
@@ -246,13 +248,16 @@ function truncateLines(lines, cap, filePath) {
   return [...head, marker, ...mid, ...tail].join('\n');
 }
 
-function clipChars(text, filePath, maxChars = MAX_OUTPUT_CHARS) {
+function clipChars(text, filePath, customMax = null) {
+  const maxChars = customMax === null ? MAX_OUTPUT_CHARS : customMax;
   const clipped = text.split('\n')
     .map((l) => (l.length > MAX_LINE_CHARS ? `${l.slice(0, MAX_LINE_CHARS)}…` : l))
     .join('\n');
   if (clipped.length <= maxChars) return clipped;
-  const head = Math.min(KEEP_HEAD_CHARS, Math.floor(maxChars * 0.66));
-  const tail = Math.min(KEEP_TAIL_CHARS, Math.floor(maxChars * 0.25));
+  // Proportional shrink only when a custom cap is below the legacy head+tail window.
+  const shrink = customMax !== null && customMax < KEEP_HEAD_CHARS + KEEP_TAIL_CHARS;
+  const head = shrink ? Math.floor(customMax * 0.66) : KEEP_HEAD_CHARS;
+  const tail = shrink ? Math.floor(customMax * 0.25) : KEEP_TAIL_CHARS;
   const cut = clipped.length - head - tail;
   return `${clipped.slice(0, head)}\n… ${cut} 字元已截斷，全文：${filePath}\n${clipped.slice(-tail)}`;
 }
@@ -308,7 +313,7 @@ function handlePostToolUse(input, env) {
     : '';
   const cap = lineCapFor(toolName, command, env);
   const maxChars = maxCharsFor(env);
-  if (lines.length <= cap && fullText.length <= maxChars) return null;
+  if (lines.length <= cap && fullText.length <= (maxChars === null ? MAX_OUTPUT_CHARS : maxChars)) return null;
 
   const dir = resolveOutputDir(env);
   ensurePrivateOutputDir(dir);

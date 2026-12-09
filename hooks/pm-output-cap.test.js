@@ -725,3 +725,27 @@ test('PostToolUse: pm_output_cap.max_lines / max_chars knobs lower the spill thr
     assert.equal(bad.stdout, '');
   });
 });
+
+// Negative control: with the clipChars guard removed (always proportional shrink) the 4000/1500 window assertions go red.
+test('PostToolUse: knobs unset/invalid/large => legacy 4000-head/1500-tail window, identical output', () => {
+  withSandbox(({ root, home, state, runtime, pmRepo }) => {
+    const body = `${Array.from({ length: 40 }, (_, i) => `${String(i).padStart(2, '0')}${'b'.repeat(188)}`).join('\n')}\n`;
+    const run = (cfg, id) => {
+      const cfgFile = path.join(root, `c-${id}.json`);
+      fs.writeFileSync(cfgFile, JSON.stringify(cfg));
+      const r = runHook({
+        hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: id,
+        tool_input: { command: 'x' }, tool_response: bashResponse(body), cwd: pmRepo,
+      }, { HOME: home, AUTOPILOT_STATE_DIR: state, XDG_RUNTIME_DIR: runtime, AUTOPILOT_CONFIG_FILE: cfgFile });
+      return JSON.parse(r.stdout).hookSpecificOutput.updatedToolOutput.stdout.replace(/全文：\S+/g, '全文：F');
+    };
+    const none = run({}, 'toolu_legacy_a');
+    const invalid = run({ pm_output_cap: { max_lines: 2, max_chars: 'x' } }, 'toolu_legacy_b');
+    const big = run({ pm_output_cap: { max_chars: 7000 } }, 'toolu_legacy_c');
+    const clipped = body.slice(0, -1);
+    const expected = `${clipped.slice(0, 4000)}\n… ${clipped.length - 5500} 字元已截斷，全文：F\n${clipped.slice(-1500)}`;
+    assert.equal(none, expected);
+    assert.equal(invalid, expected);
+    assert.equal(big, expected);
+  });
+});

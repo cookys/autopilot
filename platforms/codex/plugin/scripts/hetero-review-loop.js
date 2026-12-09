@@ -1560,6 +1560,9 @@ async function handleCollect(flags) {
 
   // Parse findings per seat and handle placeholders / parse failures
   const seatFindingMap = new Map();
+  // Generated finding ids seen this round; a repeat gets a -2/-3... suffix by
+  // order of appearance so finalize never sees a duplicate id within a round.
+  const seenFindingIds = new Set();
   for (const res of seatResults) {
     const raw = res.rawOutput || {};
     const findingsStr = typeof raw.findings === 'string' ? raw.findings : '';
@@ -1578,14 +1581,32 @@ async function handleCollect(flags) {
       process.exit(1);
     }
     const extracted = classCheck.json
-      ? classCheck.findings.map((f) => ({
-        id: typeof f.id === 'string' && f.id.trim() ? f.id.trim() : crypto.createHash('sha256').update(`${res.seat.id}|${f.class}|${(f.class_sites || []).join(',')}`, 'utf8').digest('hex'),
-        severity: SEVERITY_WORDS.has(f.severity) ? f.severity : 'Major',
-        seat: res.seat.id,
-        text: typeof f.text === 'string' ? f.text : `${f.class} ${ (f.class_sites || []).join(' ') }`,
-        class: f.class,
-        class_sites: f.class_sites,
-      }))
+      ? classCheck.findings.map((f) => {
+        const selfId = typeof f.id === 'string' && f.id.trim() ? f.id.trim() : '';
+        const text = typeof f.text === 'string' ? f.text : `${f.class} ${ (f.class_sites || []).join(' ') }`;
+        let id = selfId;
+        if (!id) {
+          // The hash input carries the finding text so two findings that share
+          // class and class_sites but differ in content still get distinct ids.
+          const bodyText = typeof f.text === 'string' ? f.text : (typeof f.body === 'string' ? f.body : '');
+          const baseId = crypto.createHash('sha256').update(`${res.seat.id}|${f.class}|${(f.class_sites || []).join(',')}|${bodyText}`, 'utf8').digest('hex');
+          id = baseId;
+          let suffix = 2;
+          while (seenFindingIds.has(id)) {
+            id = `${baseId}-${suffix}`;
+            suffix += 1;
+          }
+        }
+        seenFindingIds.add(id);
+        return {
+          id,
+          severity: SEVERITY_WORDS.has(f.severity) ? f.severity : 'Major',
+          seat: res.seat.id,
+          text,
+          class: f.class,
+          class_sites: f.class_sites,
+        };
+      })
       : extractFindings(res.seat.id, findingsStr);
     seatFindingMap.set(res.seat.id, extracted);
 

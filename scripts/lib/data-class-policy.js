@@ -311,6 +311,19 @@ function laneFromPromptFile(file) {
   return '';
 }
 
+// Lane inferred from the source repo's origin remote. Only the two program repos (autopilot, fleet) qualify;
+// anything else, a missing remote or a git failure gives '' (still unregistered, hence private: fail-closed).
+const INFERRABLE_LANES = ['autopilot', 'fleet'];
+function laneFromRepo(dir) {
+  if (!dir) return '';
+  try {
+    const url = require('node:child_process').execFileSync('git', ['-C', dir, 'remote', 'get-url', 'origin'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }).trim();
+    const m = url.match(/(?:^|[/:])(?:[A-Za-z0-9._-]+\/)?([A-Za-z0-9._-]+?)(?:\.git)?\/?$/);
+    const name = m ? m[1].toLowerCase() : '';
+    return INFERRABLE_LANES.includes(name) ? name : '';
+  } catch { return ''; }
+}
+
 function assertDataClass(engine, endpoint, cls, lane) {
   const v = (lane !== undefined && lane !== null && lane !== '')
     ? checkLane({ lane, engine, endpoint, dataClass: cls }, loadPolicy(), loadLanes())
@@ -343,13 +356,14 @@ function main(argv) {
   }
   let lane = '';
   let promptFile = '';
+  let repoDir = '';
   let engine = '';
   let model = '';
   let endpoint = '';
   let cls = '';
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--lane' || a === '--prompt-file' || a === '--engine' || a === '--model' || a === '--endpoint' || a === '--data-class') {
+    if (a === '--lane' || a === '--prompt-file' || a === '--repo-dir' || a === '--engine' || a === '--model' || a === '--endpoint' || a === '--data-class') {
       const v = take(argv, i);
       if (v === null) {
         process.stderr.write(`data-class-policy: missing ${a} value\n`);
@@ -358,6 +372,7 @@ function main(argv) {
       i += 1;
       if (a === '--lane') lane = v;
       else if (a === '--prompt-file') promptFile = v;
+      else if (a === '--repo-dir') repoDir = v;
       else if (a === '--engine') engine = v;
       else if (a === '--model') model = v;
       else if (a === '--endpoint') endpoint = v;
@@ -369,6 +384,7 @@ function main(argv) {
   }
   if (cmd === 'check-lane') {
     if (!lane && promptFile) lane = laneFromPromptFile(promptFile);
+    if (!lane && repoDir) lane = laneFromRepo(repoDir);
     const v = checkLane({ lane, engine, model, endpoint, dataClass: cls }, loadPolicy(), loadLanes());
     if (!v.ok) {
       process.stderr.write(`${v.reason}\n`);
@@ -391,7 +407,7 @@ function main(argv) {
   return 0;
 }
 
-module.exports = { privateNameOk, PRIVATE_ALLOWED_FAMILIES, assertDataClass, verdict, loadPolicy, loadLanes, laneEntry, checkLane, endpointModelName, checkNames, seatPreference: routingTable.seatPreference, POLICY_PATH, LANES_PATH };
+module.exports = { laneFromRepo, laneFromPromptFile, privateNameOk, PRIVATE_ALLOWED_FAMILIES, assertDataClass, verdict, loadPolicy, loadLanes, laneEntry, checkLane, endpointModelName, checkNames, seatPreference: routingTable.seatPreference, POLICY_PATH, LANES_PATH };
 
 if (require.main === module) {
   try {

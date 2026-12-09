@@ -10,6 +10,10 @@
 #   scripts/resolve-dispatch.sh --role ar-analyst --data-class transcript
 #   scripts/resolve-dispatch.sh --role ar-analyst --data-class transcript --model glm-5.3
 #   scripts/resolve-dispatch.sh --role ar-analyst --data-class transcript --endpoint qwen_local
+#   scripts/resolve-dispatch.sh --role implementer --emit-command --prompt-file brief.md [--branch feat/x]
+#     prints the canonical dispatch-hetero.sh command instead of JSON: always --no-campaign, a branch name that
+#     is free (an existing one gets a suffix; never pre-create it), and a warning when the brief has no Lane
+#     header and the repo origin is not autopilot or fleet. No gate is relaxed.
 #   scripts/resolve-dispatch.sh --role trio
 #     three runner:model lines (fable, astra, neon) plus available:true|false.
 #     Ignores project reviewer overrides. A missing codex or agy binary still prints that seat.
@@ -47,6 +51,9 @@ TREE_MODE=0
 DATA_CLASS=""
 MODEL_PROBE=""
 ENDPOINT=""
+EMIT_COMMAND=0
+EMIT_PROMPT=""
+EMIT_BRANCH=""
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DATA_CLASS_JS="$SCRIPT_DIR/lib/data-class-policy.js"
 
@@ -65,6 +72,10 @@ check_data_class() {
 finish_ok() {
   local model="$1" json="$2"
   check_data_class "$model" "$ENDPOINT" || exit $?
+  if [[ "$EMIT_COMMAND" -eq 1 ]]; then
+    node "$SCRIPT_DIR/lib/dispatch-command.js" --json "$json" --prompt-file "$EMIT_PROMPT" --branch "$EMIT_BRANCH" --repo-dir "$PWD" || exit $?
+    exit 0
+  fi
   printf '%s\n' "$json"
   exit 0
 }
@@ -88,6 +99,9 @@ while [[ $# -gt 0 ]]; do
         echo "missing --endpoint value" >&2; exit 2
       fi
       ENDPOINT="$2"; shift 2 ;;
+    --emit-command) EMIT_COMMAND=1; shift ;;
+    --prompt-file) EMIT_PROMPT="${2:-}"; shift 2 ;;
+    --branch) EMIT_BRANCH="${2:-}"; shift 2 ;;
     -h|--help) awk 'NR>1 && /^[^#]/{exit} NR>1{sub(/^# ?/,""); print}' "$0"; exit 0 ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac

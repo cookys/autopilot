@@ -1,0 +1,63 @@
+{
+  "plan": "autopilot:project/plans/2026-12-09-per-request-tokens.md@9ee084371b60f8110adcf009d1e23206189ecf88#per-request-tokens",
+  "plan_base_sha": "9ee084371b60f8110adcf009d1e23206189ecf88",
+  "trio_artifact": "trio-per-request-tokens.json",
+  "pm_ruling": "01M9DA8YJ73XNH0M4NG4TV050X",
+  "note": "PM ruling 01M9DA8YJ73XNH0M4NG4TV050X: one single-seat SHIP-AS-IS review (of d82e0521db18c75165644f1aec3a2a109bc08440) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "per-request-tokens",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "d82e0521db18c75165644f1aec3a2a109bc08440",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/lib/per-request-tokens.js, scripts/dispatch-hetero.sh, scripts/lib/dispatch-usage.js, scripts/implementer-ctx-stats.js, their platforms/codex/plugin/scripts mirrors, all three test files, CHANGELOG.md, and docs/scripts-inventory.md; evidence=per-request-tokens.js enforces SESSION_RE/MODEL_RE/<synthetic> skip/6-key whitelist/non-negative-int-or-null without zero-filling/dedup-by-message.id/5000-row cap/exit-0 CLI, dispatch-hetero.sh collects before _reap_ccshim_env_dir and appends per_request_tokens only when IS_CCSHIM=1 with array validation while keeping non-cc-shim printf output byte-identical, dispatch-usage.js preserves SCHEMA and re-whitelists and validates six-key elements, implementer-ctx-stats.js adds per_request_receipt/per_request_receipt_missing/renderMd section without altering per_run/per_request/per_task, mirrors share identical blob hashes, and unit tests cover all required positive and negative controls (a-f, leak/null-not-zero, receipt stats); conclusion=all frozen specification requirements are satisfied with no correctness, security, or completeness defect remaining",
+      "raw_log": "/fast/seats-twgame/tmp/tmpdir/dispatch-review-log-7MkeK7",
+      "error": null,
+      "usage": {
+        "total_tokens": 42319,
+        "input_tokens": 25256,
+        "output_tokens": 17063,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "ce47fa9112f3519ad9cf75f8e6ba91b1485b9f0a389ca9581dab188fb07ff46d",
+      "head_sha": "d82e0521db18c75165644f1aec3a2a109bc08440"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "c5f2730a2fee9d82fb798355e4596c108b7fbab7",
+      "after": "90c67979d2781cea9339485bcecee50f7f434842"
+    },
+    {
+      "path": "scripts/implementer-ctx-stats.js",
+      "mode": "100644",
+      "before": "ef1ad293da037e5736c89645d99adbc08418ca6d",
+      "after": "c2a32cf74e94712da35f12f50c6fc59bee7b2f60"
+    },
+    {
+      "path": "scripts/lib/dispatch-usage.js",
+      "mode": "100644",
+      "before": "0bf36a3a751bc2dec6a3ac7373ad465939ad6934",
+      "after": "9870258505d331a2cf49c489c11017ad86d04cf9"
+    },
+    {
+      "path": "scripts/lib/per-request-tokens.js",
+      "mode": "100644",
+      "before": null,
+      "after": "7ab2816b682dae0eff8f7c01668fa0bf7210c711"
+    }
+  ]
+}

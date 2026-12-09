@@ -100,3 +100,19 @@ test('export writes only in-window rows of both kinds from the state dir; empty 
   assert.strictEqual(run(['--export', '7', '--out', empty], { AUTOPILOT_STATE_DIR: mk() }).status, 0);
   assert.strictEqual(fs.readFileSync(empty, 'utf8'), '');
 });
+
+test('export keeps only usage fields: no branch, commit, account, OS user or provider session leaves the host', () => {
+  const dir = mk(); const out = path.join(mk(), 'bundle.jsonl');
+  write(dir, 'skill-usage-2026-12.jsonl', [skillRow('ns/c/a', 'dev-flow', 1, { session_id: 'sess-secret' })]);
+  write(dir, 'dispatch-usage-202612.jsonl', [dispRow('r1', 'ns/c/a', 'grok', 'g4', 1, { branch: 'feat/private', commit: 'abc', base: 'def', os_user: 'u', account: 'acct',
+    provider_session_id: 'p', served_by: { runner: 'grok', model: 'g4', account: 'acct2' }, upstream: { task_id: 'T1', message_id: 'M1' } })]);
+  const r = run(['--export', '7', '--out', out], { AUTOPILOT_STATE_DIR: dir });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const text = fs.readFileSync(out, 'utf8');
+  for (const bad of ['feat/private', 'acct', 'os_user', 'provider_session_id', 'sess-secret', 'M1', '"commit"', '"base"']) assert.ok(!text.includes(bad), bad);
+  const rows = text.trim().split('\n').map(JSON.parse);
+  const d = rows.find((x) => x.run_id === 'r1');
+  assert.deepStrictEqual(d.upstream, { task_id: 'T1' });
+  assert.deepStrictEqual(d.served_by, { runner: 'grok', model: 'g4' });
+  assert.strictEqual(rows.find((x) => x.skill).seat, 'ns/c/a');
+});

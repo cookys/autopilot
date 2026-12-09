@@ -1,6 +1,6 @@
 {
-  "plan": "autopilot:project/plans/2026-12-09-context-lifecycle-remaining.md@928b0c0a65cb70b48e76e2ec532d9907ac2f04f7#ctxlife-s3b",
-  "plan_base_sha": "928b0c0a65cb70b48e76e2ec532d9907ac2f04f7",
+  "plan": "autopilot:project/plans/2026-12-09-context-lifecycle-remaining.md@25db2e702f0fbb1cb9fd6ea263ecae8f91ce4fd4#ctxlife-s3b",
+  "plan_base_sha": "25db2e702f0fbb1cb9fd6ea263ecae8f91ce4fd4",
   "trio_artifact": "trio-ctxlife-s3b.json",
   "pm_ruling": "01M9DX5D3BQVQ80S4GFF3YY6J6",
   "note": "PM ruling 01M9DX5D3BQVQ80S4GFF3YY6J6: one single-seat SHIP-AS-IS review (of 246a910e235df906aed176a59fe571628501b1ab) counts as implements.",

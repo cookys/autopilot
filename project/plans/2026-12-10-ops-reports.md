@@ -1,12 +1,13 @@
 # Plan — 兩支唯讀報表腳本（usage-daily-report、operator-asks-page）
-> Status: 腳本已實作並審查，本計畫補 M6 所需的計畫與 scope。Owner: neon。Frame: 新機制補計畫，不新增功能。
+> Status: 腳本已實作，單席實作審查（agy/neon）兩支皆 SHIP-AS-IS；本計畫補 M6 所需的計畫與 scope。Owner: neon。Frame: 新機制補計畫，不新增功能。
 
 ## 0. Context / thesis
 兩支報表腳本都是 PM 席交辦的唯讀工具，先寫完、後補計畫，所以合併閘（M6）擋 no_plan。本計畫只把需求出處、檔案範圍與驗收寫下來，讓兩支腳本帶收據合併；程式碼本身不在此計畫內改動。
 需求出處（PM 訊息）：
 - 01M9DWW1Q3：usage-daily-report，每日一頁 skill / hook / 派工用量報告（fleet 單 01M9DWW1Q36JCQ6TQKVRPDHSE2）。
 - 01M9DWZ67V：operator-asks-page，操作員交辦追蹤頁（fleet 單 01M9DWZ67VWKWR9GSH0HWD0F2R）。
-- 01M9DX5D3B：PM 放行與裁定（兩支腳本走 M6 收據合併，不再等額外計畫輪次）。
+- 01M9DX5D3BQVQ80S4GFF3YY6J6：PM 放行與裁定。內容：兩支腳本屬新機制，補計畫後走 M6 收據合併；原文以該訊息為準，本計畫只引其訊息 ID，不複述成條款。
+- 01M9DWW1Q3、01M9DWZ67V 為訊息 ID 前綴（完整 ID 即上列兩張 fleet 單號所對應的派工）；KR 中的規格（頂端固定三行、三區、`--json`）由該兩則需求與腳本檔頭定義，無法回溯到需求的部分屬實作決定。
 
 ## 1. Problem
 - 操作員看不到每天哪些 hook 擋最多、哪些 skill 從沒被呼叫、哪些 skill 載入成本最高。
@@ -23,7 +24,7 @@
 - 缺資料寫「無資料」，不推測、不補值。
 
 ## 2.6 Change-policy decisions
-- Compatibility impact: internal-only（新增腳本，不改既有行為）。
+- Compatibility impact: internal-only（新增腳本，不改既有行為）；兩支腳本會鏡像進 platforms/codex/plugin，隨 codex 套件出貨時屬新增內容，不改既有腳本。
 - Dependency decision: none（內建模組，無新套件）。
 
 ## 3. File-structure map
@@ -40,14 +41,19 @@
 <!-- phases:v1 -->
 | # | label | size | acceptance_cmd | 上線 |
 |---|---|---|---|---|
-| P0 | usage-daily-report 腳本、測試、鏡像與登記（分支 feat/usage-daily-report） | S | `timeout 300 nice -n 19 node --test scripts/usage-daily-report.test.js` | 2026-12-10 |
-| P1 | operator-asks-page 腳本、測試、鏡像與登記（分支 feat/operator-asks-page） | S | `timeout 300 nice -n 19 node --test scripts/operator-asks-page.test.js` | 2026-12-10 |
+| P0 | usage-daily-report 腳本、測試、鏡像與登記（分支 feat/usage-daily-report） | S | 在分支根目錄執行 `timeout 300 nice -n 19 node --test scripts/usage-daily-report.test.js && cmp scripts/usage-daily-report.js platforms/codex/plugin/scripts/usage-daily-report.js && grep -q usage-daily-report docs/scripts-inventory.md docs/dev/scripts-index.md` | 2026-12-10 |
+| P1 | operator-asks-page 腳本、測試、鏡像與登記（分支 feat/operator-asks-page） | S | 在分支根目錄執行 `timeout 300 nice -n 19 node --test scripts/operator-asks-page.test.js && cmp scripts/operator-asks-page.js platforms/codex/plugin/scripts/operator-asks-page.js && grep -q operator-asks-page docs/scripts-inventory.md docs/dev/scripts-index.md` | 2026-12-10 |
 <!-- /phases -->
 
 ## 5. Test / validation
-各自的 node --test 套件（script-gated）；合併前跑 affected-suites；異質審查一輪（agy/neon）與 M6 收據。人工閘門：無。
+各自的 node --test 套件、鏡像 cmp 與登記 grep（script-gated，見 §4）；合併前跑 `node scripts/affected-suites.js --base develop --fast --run`；單席異質實作審查（agy/neon）與 M6 收據。測試用沙箱 HOME 與暫存狀態目錄。人工閘門：無。
 
 ## 6. Risks + inversion
+- 資料來源與預設路徑（宣告，供審查核對）：
+  - usage-daily-report：不帶參數時讀本機狀態目錄（`scripts/lib/state-dir` 解析，預設 XDG 執行目錄或 `~/.local/state/autopilot`）內的 skill_usage/1、dispatch_usage/1 列與 `hook-log*.jsonl`，加上每個 `--dir` 目錄（dispatch-usage-push 送來的 bundle）；只讀。skill 載入成本的 SKILL.md 來源是 `--skills-dir`，預設為腳本所在 repo 的 `skills/` 目錄（外掛自己的檔案），不是使用者的 Claude 設定目錄。
+  - operator-asks-page：資料來自 `fleet tasks --all --json`（唯讀 CLI；`FLEET_BIN` 可改路徑）、`--origin operator` 清單的 origin_quote，以及詢問帳本 `askpm.jsonl`（預設狀態目錄內，存在才讀）；「方向已改變」由任務終態、取消、合併、範圍縮減與帳本 supersede 列推得，不靠任何席手動標記；「使用證據」取任務結果行。
+  - 來源缺漏時兩支都寫「無資料」。來源格式改版時報表可能整頁無資料而無人察覺，本計畫不提供格式漂移偵測，列為後續項。
+  - 兩支腳本不落檔到共享位置：預設只輸出到 stdout（`--json path` 為使用者明給的路徑）。
 - 保證失敗的做法：報表讀了真正的 Claude 設定目錄或 live 狀態。對策：腳本只讀 `--dir`、`--tasks-json` 與狀態目錄內既有檔，測試用沙箱目錄。
 - 載入 token 為估計值（SKILL.md 位元組 / 4 * 呼叫數），報表內明寫估計，不當成實測。
 
@@ -65,4 +71,7 @@ scope:
 ```
 
 ## Review log
-- R0 作者：neon。trio 一輪結果見下（合併前補記）。
+- R0 作者：neon。
+- trio 第 1 輪（panel opsplan-trio-g1）：fable VERDICT NEEDS-FIX（六項 🟠：出處完整 ID、鏡像與登記驗收、SKILL.md 來源、預設路徑、資料來源、Review log 空白）；agy/neon SHIP-AS-IS；astra 缺席，codex 額度用完（2026-12-11 重置）。全文：/fast/seats-twgame/tmp/gates/m6batch/ops-trio.md。
+- 第 1 輪修正：上列六項已改計畫文字（§0、§2.6、§4、§5、§6、本節），不動實作。
+- 兩支腳本的單席實作審查：agy/neon 皆 SHIP-AS-IS（審查 JSON 在 gates/m6batch/usagerpt.review.json、opasks.review.json）。

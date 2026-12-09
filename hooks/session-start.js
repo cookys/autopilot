@@ -10,7 +10,7 @@
 
 const fs = require('fs');
 const os = require('os');
-const { configPath } = require('../scripts/lib/config-path.js');
+const { configPath, readContextBudget } = require('../scripts/lib/config-path.js');
 const path = require('path');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
@@ -622,6 +622,21 @@ function run() {
           } finally { if (rel) { try { rel(); } catch { /* ignore */ } } }
         }
       } catch { /* best effort: the ctx threshold in the gate still applies */ }
+    }
+
+    // Startup fingerprint for the courier. Compact does not rewrite it. Fail-open.
+    if (source === 'startup' || source === 'clear' || source === 'resume') {
+      try {
+        const { compute } = require('./lib/startup-fingerprint.js');
+        const lib = require('./context-budget-lib.js');
+        const lds = require('../scripts/lib/live-state-dir.js');
+        const sid = lib.sessionIdOf(payload);
+        const dir = lib.stateDirOf(lds.resolveLiveDir().base);
+        const budget = readContextBudget({ home: homeDir });
+        const fp = compute({ pluginRoot: pluginRoot || '', extraFiles: budget.fingerprintFiles });
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, `fingerprint-${sid}.json`), JSON.stringify(fp));
+      } catch { /* fail-open */ }
     }
 
     // --- Compaction state recovery ---

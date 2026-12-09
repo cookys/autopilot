@@ -260,6 +260,7 @@ function resetBelowTiers(st, contextTokens, cfg) {
   if (contextTokens < cfg.t1) st.lastT1Context = 0;
   if (contextTokens < cfg.t2) { st.lastT2Context = 0; clearLandFire(st, 't2'); }
   if (contextTokens < cfg.t3) { st.lastT3Context = 0; clearLandFire(st, 't3'); }
+  if (Number.isFinite(cfg.softTrigger) && contextTokens < cfg.softTrigger) clearLandFire(st, 'soft');
 }
 
 // Land gate (hooks/context-land-gate.js): the first directive fire of a tier in a cycle records its time here;
@@ -277,9 +278,24 @@ function recordLandFire(st, d, contextTokens, tiers) {
 // A freshly started session (SessionStart startup / clear stamps `freshAt`) is not asked to land at T2 for this long:
 // a seat whose startup size is already near T2 would otherwise hand off minutes after every restart. T3 still applies.
 const FRESH_GRACE_MS = 30 * 60 * 1000;
-function holdFreshT2(st, d) {
-  if (d.tier !== 't2' || !(Date.now() - st.freshAt < FRESH_GRACE_MS)) return d;
+// Grace holds a fresh session off T2 only while context is still under the soft trigger.
+// At or above soft_trigger the seat is past the quiet start, so the land path runs.
+function holdFreshT2(st, d, contextTokens, softTrigger) {
+  if (!d || d.tier !== 't2' || !(Date.now() - st.freshAt < FRESH_GRACE_MS)) return d;
+  const soft = Number.isFinite(softTrigger) ? softTrigger : 200_000;
+  if (Number.isFinite(contextTokens) && contextTokens >= soft) return d;
   return { tier: null, message: null };
+}
+// Soft trigger: record landFire.soft and do not emit a handoff ask. Stop (context-land-gate) asks.
+function noteSoft(st, contextTokens, cfg) {
+  if (!(cfg.softTrigger > 0) || contextTokens < cfg.softTrigger) return;
+  recordLandFire(st, { tier: 'soft', land: true }, contextTokens, { soft: cfg.softTrigger });
+}
+// Hard trigger uses the current T2 land path when the window-scaled T2 is still above this context.
+function withHard(decisionCfg, contextTokens, cfg) {
+  if (!(cfg.hardTrigger > 0) || contextTokens < cfg.hardTrigger) return decisionCfg;
+  if (!(decisionCfg.t2 > cfg.hardTrigger) || !(contextTokens < decisionCfg.t2)) return decisionCfg;
+  return { ...decisionCfg, t2: cfg.hardTrigger, t3: 0 };
 }
 function clearLandFire(st, tier) {
   if (st.landFire && st.landFire[tier]) delete st.landFire[tier];
@@ -470,10 +486,15 @@ function advisePostCompact(st, sid, liveTokens, cfg) {
       st.lastContext = contextTokens;
       st.observedMax = Math.max(Number.isFinite(st.observedMax) ? st.observedMax : 0, contextTokens);
       resetBelowTiers(st, contextTokens, liveCfg);
+      noteSoft(st, contextTokens, cfg);
+      const liveDecisionCfg = withHard(
+        { ...liveCfg, handoffPath, storeSeat: seatStore, windowSource: 'statusline', autocompactWindow: autocompactForT2(contextTokens, liveCfg.t2, payload, st.knownModel) },
+        contextTokens, cfg,
+      );
       const d = onceFilter(st, cfg, holdFreshT2(st, budgetDecision(
         { contextTokens, calls: st.calls, lastT1Context: st.lastT1Context, lastT2Context: st.lastT2Context, lastT3Context: st.lastT3Context },
-        { ...liveCfg, handoffPath, storeSeat: seatStore, windowSource: 'statusline', autocompactWindow: autocompactForT2(contextTokens, liveCfg.t2, payload, st.knownModel) },
-      )));
+        liveDecisionCfg,
+      ), contextTokens, cfg.softTrigger));
       if (d.tier === 't1') {
         st.lastT1Context = contextTokens;
         const message = withAutocompactTip(d.message, liveWindow, payload, st.knownModel);
@@ -532,14 +553,19 @@ function advisePostCompact(st, sid, liveTokens, cfg) {
             ? tiersForKnownWindow(cfg, rememberedWindow, fleetSeat, acwOf(st, payload))
             : scaleTiers(cfg, inferWindowTokens(st.observedMax));
           resetBelowTiers(st, tokens, liveCfg);
-          const d = onceFilter(st, cfg, holdFreshT2(st, budgetDecision(
-            { contextTokens: tokens, calls: st.calls, lastT1Context: st.lastT1Context, lastT2Context: st.lastT2Context, lastT3Context: st.lastT3Context },
+          noteSoft(st, tokens, cfg);
+          const inferredDecisionCfg = withHard(
             rememberedWindow !== null
               ? { ...liveCfg, handoffPath, storeSeat: seatStore, windowSource: overrideWindow !== null ? 'override' : 'session-window', autocompactWindow: autocompactForT2(tokens, liveCfg.t2, payload, st.knownModel) }
               // Unknown window: no live file, nothing remembered, and observedMax < 200K (200K and
               // 1M are indistinguishable). A user-explicit T2 keeps today's directive behaviour.
               : { ...liveCfg, handoffPath, storeSeat: seatStore, windowUnknown: !cfg.explicitT2 && st.observedMax < BASE_WINDOW },
-          )));
+            tokens, cfg,
+          );
+          const d = onceFilter(st, cfg, holdFreshT2(st, budgetDecision(
+            { contextTokens: tokens, calls: st.calls, lastT1Context: st.lastT1Context, lastT2Context: st.lastT2Context, lastT3Context: st.lastT3Context },
+            inferredDecisionCfg,
+          ), tokens, cfg.softTrigger));
           if (d.tier === 't1' || (d.tier === 't2' && d.advisory)) {
             if (d.tier === 't2') { st.lastT2Context = tokens; }
             else { st.lastT1Context = tokens; }

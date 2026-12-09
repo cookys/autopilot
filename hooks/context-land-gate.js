@@ -9,8 +9,9 @@
  *     the stop, reason = run /handoff. At most 2 blocks
  *     per tier fire; the 3rd stop is allowed and one audit line is appended to the state (`landAudit`).
  *   - handoff written after the fire (any tier, any seat): mark the fires done and return. No stdout.
- *     With context_budget.auto_restart on, one `fleet seat restart --mode fresh --source hook` request is sent
- *     (hooks/lib/seat-auto-restart.js; 10 min cooldown, excluded seats skipped). Never in the give-up path.
+ *     With context_budget.auto_restart on, one courier request is sent (hooks/lib/seat-auto-restart.js
+ *     requestAfterHandoff: `fleet seat clear` unless context_budget.auto_action is restart; 10 min cooldown,
+ *     excluded seats skipped). Never in the give-up path.
  *     Every later stop is allowed.
  * Seat store check (P2): a session whose fleet address resolves is judged on `scripts/lib/handoff-note-validate.js`
  * gateStatus (LATEST_WITH_NOTE is a freshly written, schema-valid model section, not older than the last open_ids
@@ -47,12 +48,13 @@ const { resolveLiveDir } = require('../scripts/lib/live-state-dir.js');
 const { resolveFleetSeat } = require('./_shared/fleet-seat.js');
 const { lockStateFile, sessionIdOf, stateDirOf, sessionHandoffPath, storeSeat } = require('./context-budget-lib.js');
 const { gateHint } = require('./lib/gate-hint.js');
-const { requestFreshRestart } = require('./lib/seat-auto-restart.js');
+const { requestAfterHandoff } = require('./lib/seat-auto-restart.js');
+const { inFlightSource, inFlightBusy } = require('../scripts/lib/handoff-profiles/common.js');
 const { gateStatus, noteBody, parse, classifyLandingRow } = require('../scripts/lib/handoff-note-validate.js');
 
 const MAX_BLOCKS = 2;
 const NOTE_MAX_BLOCKS = 3; // seat store path: three blocks, then the gate writes a `model_note: missing` handoff and lets go
-const TIERS = ['t3', 't2']; // highest first
+const TIERS = ['t3', 't2', 'soft']; // highest first; soft asks only at Stop and only with nothing in flight
 const HOOK_LIMIT_MS = 5000;
 const GIT_BUDGET_MS = HOOK_LIMIT_MS - 500; // one shared budget, under the hook limit
 const MIN_GIT_MS = 200;
@@ -257,6 +259,14 @@ function main() {
       return;
     }
     if (!fires || pending.length === 0) return;
+    // Soft trigger waits until the turn ends and nothing is in flight. Hard (t2/t3) still blocks now.
+    if (pending.every((t) => t === 'soft')) {
+      let busy = false;
+      try {
+        busy = inFlightBusy(inFlightSource({ timeoutMs: 1500, cwd, env: process.env, sessionId: sid }));
+      } catch { busy = false; }
+      if (busy) return;
+    }
     const newestFireAt = Math.max(...pending.map((t) => fires[t].at));
     // A seat with a fleet address is judged on its store: LATEST_WITH_NOTE must hold a valid, freshly written model
     // section newer than the last open_ids change (no mtime). A session without a fleet seat keeps the old file check.
@@ -274,9 +284,14 @@ function main() {
     }
 
     if (landed) {
-      for (const t of pending) fires[t].done = true;
-      // Handoff note written and valid: ask the courier for a fresh session (opt-in; fail-open; never in the give-up path).
-      requestFreshRestart({ tier: pending[0], state: st, stateDir: stateDirOf(live.base), config: cfg });
+      // Handoff note written and valid: ask the courier (opt-in; fail-open; never in the give-up path).
+      // Fires close on every outcome except a courier call that failed (failed / error / skip-backoff): those stay
+      // open and the next Stop retries, at most once a minute. disabled / skip-* close, so nothing re-runs per Stop.
+      const ar = requestAfterHandoff({ tier: pending[0], sid, state: st, stateDir: stateDirOf(live.base), config: cfg });
+      const retry = ar && (ar.outcome === 'failed' || ar.outcome === 'error' || ar.outcome === 'skip-backoff');
+      if (!retry) {
+        for (const t of pending) fires[t].done = true;
+      }
       fs.writeFileSync(stateFile, JSON.stringify(st));
       return;
     }

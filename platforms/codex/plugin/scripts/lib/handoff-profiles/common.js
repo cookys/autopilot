@@ -1,6 +1,8 @@
 'use strict';
 // Shared source runners for handoff profiles: every source has its own timeout and degrades to
 // { status: 'unavailable', reason } instead of failing the handoff. Arrays are quota'd and carry a total.
+const fs = require('fs');
+const path = require('path');
 const { spawnSync } = require('child_process');
 const { bin } = require('../fleet-task.js');
 
@@ -61,4 +63,83 @@ function gitSource(o) {
   };
 }
 
-module.exports = { run, fleet, git, clipBytes, quota, cutSections, gitSource, ID_RE };
+function readJsonFile(file) {
+  if (!file) return { ok: false };
+  try { return { ok: true, value: JSON.parse(fs.readFileSync(file, 'utf8')) }; }
+  catch { return { ok: false }; }
+}
+
+function idsOf(parsed, sessionId) {
+  const value = parsed.value;
+  if (Array.isArray(value)) return value.map((x) => (x && typeof x === 'object' ? String(x.id || x.command_id || '') : String(x))).filter(Boolean);
+  if (value && typeof value === 'object') {
+    if (sessionId && Array.isArray(value[sessionId])) return value[sessionId].map(String);
+    if (Array.isArray(value.ids)) return value.ids.map(String);
+  }
+  return null;
+}
+
+// Mechanical「在途」: running dispatch-status rows, this session's background command ids,
+// schedules, and typed waiting_on. A source that cannot be read is the string "unknown".
+function inFlightSource(o) {
+  const env = o.env || process.env;
+  const data = {
+    status: 'ok',
+    dispatch_running: 'unknown',
+    background_commands: 'unknown',
+    schedules: 'unknown',
+    waiting_on: 'unknown',
+  };
+  const reasons = [];
+  const dir = env.AUTOPILOT_DISPATCH_RUNS_DIR;
+  if (dir) {
+    const script = path.join(__dirname, '../../dispatch-status.js');
+    const r = run(process.execPath, [script, '--list', '--dir', dir], o);
+    if (!r.ok) { data.dispatch_running = 'unknown'; reasons.push(`dispatch-status ${r.reason}`); }
+    else {
+      try {
+        const rows = JSON.parse(r.stdout);
+        const list = Array.isArray(rows) ? rows : [];
+        data.dispatch_running = list.filter((row) => row && !row.ended_at).map((row) => row.run_id).filter(Boolean);
+      } catch { data.dispatch_running = 'unknown'; reasons.push('dispatch-status bad json'); }
+    }
+  }
+  const bg = readJsonFile(env.HANDOFF_BG_COMMANDS_FILE);
+  if (bg.ok) {
+    const ids = idsOf(bg, o.sessionId);
+    data.background_commands = ids || 'unknown';
+    if (!ids) reasons.push('background commands shape');
+  }
+  const sched = readJsonFile(env.HANDOFF_SCHEDULES_FILE);
+  if (sched.ok) {
+    const ids = idsOf(sched, o.sessionId);
+    data.schedules = ids || 'unknown';
+    if (!ids) reasons.push('schedules shape');
+  }
+  const tasks = fleet(['tasks', '--json'], o);
+  if (!tasks.ok && !tasks.stdout) { reasons.push(`tasks ${tasks.reason}`); }
+  else {
+    try {
+      const j = JSON.parse(tasks.stdout);
+      const list = Array.isArray(j) ? j : (j.tasks || []);
+      data.waiting_on = list
+        .filter((t) => t && t.waiting_on && typeof t.waiting_on === 'object')
+        .map((t) => ({ task_id: t.task_id || null, waiting_on: t.waiting_on }));
+    } catch { reasons.push('tasks bad json'); }
+  }
+  const unknowns = ['dispatch_running', 'background_commands', 'schedules', 'waiting_on'].filter((k) => data[k] === 'unknown');
+  if (unknowns.length === 4) data.status = 'unavailable';
+  else if (unknowns.length || reasons.length) data.status = 'partial';
+  if (reasons.length) data.reason = reasons.join('; ');
+  return data;
+}
+
+function inFlightBusy(section) {
+  if (!section || typeof section !== 'object') return false;
+  for (const key of ['dispatch_running', 'background_commands', 'schedules', 'waiting_on']) {
+    if (Array.isArray(section[key]) && section[key].length > 0) return true;
+  }
+  return false;
+}
+
+module.exports = { run, fleet, git, clipBytes, quota, cutSections, gitSource, inFlightSource, inFlightBusy, ID_RE };

@@ -48,7 +48,7 @@ function write(opts) {
   if (!['pm', 'worker'].includes(role)) return { exit: 3, error: '--role must be pm or worker' };
   if (!store.TRIGGERS.has(trigger)) return { exit: 3, error: 'bad --trigger' };
   const timeoutMs = Number(opts.timeoutMs || env.AUTOPILOT_HANDOFF_SOURCE_TIMEOUT_MS || 3000);
-  const profile = require(`./lib/handoff-profiles/${role}.js`).collect({ seat, timeoutMs, cwd: opts.cwd || process.cwd(), env });
+  const profile = require(`./lib/handoff-profiles/${role}.js`).collect({ seat, timeoutMs, cwd: opts.cwd || process.cwd(), env, sessionId: opts.session_id });
 
   if (trigger === 'precompact' && (opts.noteFile || opts.noteObj)) return { exit: 3, error: 'precompact never writes a new model section (it carries the previous one)' };
   let noteText = null;

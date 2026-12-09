@@ -94,6 +94,31 @@ mkdir -p "$T/bin"; printf '#!/usr/bin/env bash\nexit 97\n' > "$T/bin/claude"; ch
 ( . "$LIB"; AUTOPILOT_MODS_REAL_CLAUDE=/nonexistent/claude PATH="$T/bin:$PATH" mods_run_plugin_test "$T/plug" ) >/dev/null 2>&1; rc=$?
 [ "$rc" = 99 ] && ok || bad "a non-executable path must be refused, not fall back to PATH (rc=$rc)"
 
+# BL-0576: the direct caller's source decides. When viewer's or roundtable's run-tests.sh calls the helper, the staged copy of mods/live is only
+# an import source, so its TS/JS tests must be gone (recursively — the runners' own top-level rm misses nested ones, e.g. pages/) before the
+# engine starts; live's own runner keeps the whole suite, and plain module files survive in all three. Three wrappers named after the real
+# runners' paths drive the same function; the fake claude lists the staged mods/live it was pointed at.
+fake lister 'find "$3/mods/live" -type f 2>/dev/null | sed "s#^$3/##" | sort'
+mkstage() { # <dir>: a staged plugin whose mods/live copy has plain module files and TS/JS tests at the top and nested
+  mkdir -p "$1/mods/live/pages"
+  echo 'export const ui=1' > "$1/mods/live/ui.ts"
+  echo 'export const layout=1' > "$1/mods/live/pages/layout.ts"
+  echo 'it("live")' > "$1/mods/live/live.test.ts"
+  echo 'it("width")' > "$1/mods/live/width.test.js"
+  echo 'it("fleet")' > "$1/mods/live/pages/fleet.test.ts"
+}
+for m in viewer roundtable live; do
+  mkdir -p "$T/mods/$m"
+  printf '#!/usr/bin/env bash\n. %q\nmods_run_plugin_test "$1" --extra\n' "$LIB" > "$T/mods/$m/run-tests.sh"
+  stage="$T/stage-$m"; mkstage "$stage"
+  AUTOPILOT_MODS_REAL_CLAUDE="$T/lister" bash "$T/mods/$m/run-tests.sh" "$stage" >"$T/$m.list" 2>"$T/$m.wraperr"; rc=$?
+  [ "$rc" = 0 ] && ok || bad "$m wrapper: a clean lister run must pass (rc=$rc, $(cat "$T/$m.wraperr"))"
+  want=$'mods/live/pages/layout.ts\nmods/live/ui.ts'
+  [ "$m" = live ] && want=$'mods/live/live.test.ts\nmods/live/pages/fleet.test.ts\nmods/live/pages/layout.ts\nmods/live/ui.ts\nmods/live/width.test.js'
+  got="$(cat "$T/$m.list")"
+  [ "$got" = "$want" ] && ok || bad "$m wrapper: staged mods/live must keep plain module files and drop the TS/JS tests only for viewer/roundtable (live keeps all): got [$got]"
+done
+
 # end to end through a real runner (viewer): the runner wires the helper and the guard fires there too
 VR="${MODS_VIEWER_RUNNER:-$REPO_ROOT/mods/viewer/run-tests.sh}"
 AUTOPILOT_MODS_REAL_CLAUDE="$T/cred" bash "$VR" >"$T/e2e.out" 2>"$T/e2e.err" </dev/null; rc=$?

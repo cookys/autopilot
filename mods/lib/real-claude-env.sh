@@ -11,6 +11,17 @@
 # Returns the test run's rc (98 when the guard fires and the run itself was green).
 mods_run_plugin_test() {
   local tmp="$1"; shift
+  # BL-0576: the direct caller's source file (BASH_SOURCE[1]; [0] is this lib) decides. viewer's and roundtable's run-tests.sh stage a copy of
+  # mods/live only as an import source, and their own top-level rm leaves nested tests (pages/, wide/) behind, which the engine then runs too;
+  # strip the staged copy recursively before the engine starts. live's own runner stages live because live IS the thing under test — it keeps
+  # the whole suite. Unknown callers (e.g. the guard test) get the unchanged behaviour.
+  case "${BASH_SOURCE[1]:-}" in
+    */mods/viewer/run-tests.sh|*/mods/roundtable/run-tests.sh|mods/viewer/run-tests.sh|mods/roundtable/run-tests.sh)
+      if [ -d "$tmp/mods/live" ]; then
+        find "$tmp/mods/live" \( -name '*.test.ts' -o -name '*.test.js' \) -delete
+      fi
+      ;;
+  esac
   if [ -z "${AUTOPILOT_MODS_REAL_CLAUDE:-}" ]; then
     # BL-0458: without this, `timeout` exits 127 silently after the node tests have already printed their pass counts.
     if ! command -v claude >/dev/null 2>&1; then

@@ -960,7 +960,10 @@ function buildHandoff(opts = {}) {
   const fixed = (opts.tail ? 120 : 0) + Buffer.byteLength(machine) + frame(modelTitle) + frame(titles.git) + frame(titles.dispatch) + frame(titles.marker);
   // What the model section may take at most: git / dispatch / marker keep SECTION_FLOOR each, so the body can never pass
   // BODY_CAP. When that leaves the note under MODEL_ROOM_MIN, the fleet block is rebuilt with smaller caps first.
-  const modelRoom = () => BODY_CAP - tableReserve - Buffer.byteLength(inboundText) - Buffer.byteLength(fleetText) - fixed - 3 * SECTION_FLOOR;
+  // Reserve each floor only up to the bytes that section actually wrote. A shortened section must not
+  // hold phantom floor bytes while a full model note still has text left, or the tail looks like spare room.
+  const floorReserve = () => Object.keys(titles).reduce((n, k) => n + Math.min(SECTION_FLOOR, Buffer.byteLength(render(k))), 0);
+  const modelRoom = () => BODY_CAP - tableReserve - Buffer.byteLength(inboundText) - Buffer.byteLength(fleetText) - fixed - floorReserve();
   if (fleetText && modelRoom() < MODEL_ROOM_MIN && fleetRaw && typeof fleetRaw === 'object') {
     const scale = Math.max(0.25, 1 - (MODEL_ROOM_MIN - modelRoom()) / Math.max(1, Buffer.byteLength(fleetText)));
     fleetText = safe(() => renderFleetState(fleetRaw, scale));
@@ -970,7 +973,7 @@ function buildHandoff(opts = {}) {
   // The model section's budget: at least MODEL_MIN when the budget allows, more when the other sections leave room; never
   // more than the budget leaves after the three others' floors. It depends only on the sizes of the other sections, so
   // the note is read (and settled) exactly once.
-  const modelCap = Math.max(0, Math.min(bodyCap - fixed - 3 * SECTION_FLOOR, Math.max(SECTION_CAPS.model, bodyCap - fixed - othersLen())));
+  const modelCap = Math.max(0, Math.min(bodyCap - fixed - floorReserve(), Math.max(SECTION_CAPS.model, bodyCap - fixed - othersLen())));
   const noteSink = {};
   const model = safe(() => modelNoteSection({ sessionId, now, dirs, cap: modelCap, deadlineAt, sink: noteSink }));
   const tableText = noteSink.store ? '' : safe(() => handoffTableSection(noteSink.text, pmSeat)); // the store model section has no 接續表 block

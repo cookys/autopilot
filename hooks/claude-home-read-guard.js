@@ -474,6 +474,8 @@ function ownProjectRoots(payload) {
 }
 function targetDecision(raw, payload, { write = false, hooksRead = true, homes = null, cfgDirs = null, resolved = false } = {}) {
   if (typeof raw !== 'string' || !raw) return null;
+  // ${name[@]} / ${name[*]} is a list of words, not a filesystem glob.
+  if (!resolved && /^\$\{[A-Za-z_][A-Za-z0-9_]*\[(?:@|\*)\]\}$/.test(raw)) return null;
   const p = resolved ? raw : expand(raw, payload.cwd || process.cwd());
   if (isUnresolvedPath(p)) return p;
   const resolvedHomes = homes || protectedHomes();
@@ -659,8 +661,10 @@ function ancestorOfHome(p, homes) {
 // symlinks via realOrLexical) to a canonical base `cur`, then decide whether `cur` itself or any path reachable by
 // the remaining glob segments can hit a protected config directory.
 function globReachesConfig(pattern, root, homes, payload = null, targetOpts = undefined) {
-  const pat = expandHomeVars(pattern || '');
-  if (!pat) return false;
+  if (/^\$\{[A-Za-z_][A-Za-z0-9_]*\[(?:@|\*)\]\}$/.test(String(pattern || ''))) return false;
+  // A newline is a script body, not a filesystem glob. Leading or trailing whitespace around one path is trimmed first.
+  let pat = expandHomeVars(pattern || '').trim();
+  if (!pat || /[\n\r]/.test(pat)) return false;
   let cur = path.isAbsolute(pat) ? '/' : realOrLexical(root);
   if (isUnresolvedPath(cur)) return true;
   const segs = pat.split('/').filter((x) => x !== '' && x !== '.');

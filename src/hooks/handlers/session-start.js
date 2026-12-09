@@ -10,7 +10,7 @@ function shellQuotePath(p) {
   return `'${String(p).replace(/'/g, `'\\''`)}'`;
 }
 const OPEN_DECISION_CMD = shellQuotePath(OPEN_DECISION_JS);
-const openCardLine = (cmd) => `node ${cmd} open --category <money|identity|presence|goal|public-release|unbackable-loss|authority> --executor <a> --question <q> --option <l>::<d> --recommendation <l> --why <w> --not-authorized <b>. Card id d-+8 hex.`;
+const openCardLine = (cmd) => `open a card: node ${cmd} open --category <money|identity|presence|goal|public-release|unbackable-loss|authority> --executor <a> --question <q> --option <l>::<d> --recommendation <l> --why <w> --not-authorized <b>. Card id d-+8 hex.`;
 const OPEN_CARD_LINE = openCardLine(OPEN_DECISION_CMD);
 
 function teamRole() {
@@ -22,7 +22,7 @@ function ownerQuestionLine(slim) {
   if (role === 'solo' || role === 'pm') return slim ? openCardLine('${CLAUDE_PLUGIN_ROOT}/scripts/open-decision.js') : OPEN_CARD_LINE;
   // slim: a literal, worktree- and pin-independent path, so two sessions of one seat get the same bytes.
   const req = slim ? '${CLAUDE_PLUGIN_ROOT}/scripts/request-decision.js' : shellQuotePath(path.join(__dirname, '..', '..', '..', 'scripts', 'request-decision.js'));
-  return `node ${req} send --question <q> --option <l>::<d> --recommendation <l> --boundary <b>. Request id r-+8 hex.`;
+  return `node ${req} send --question <q> --option <l>::<d> --recommendation <l> --boundary <b>. Request id (r- + 8 hex).`;
 }
 // A user-reader doc: it sits in the layout registry's guide dir (docs/ at bootstrap, docs/guide/ from P1).
 const TOKEN_DISCIPLINE_DOC = path.join(__dirname, '..', '..', '..', ...require('../../../scripts/lib/repo-layout.js').path('guide_dir').split('/'), 'token-discipline.md');

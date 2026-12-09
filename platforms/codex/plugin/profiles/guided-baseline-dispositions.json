@@ -2282,6 +2282,78 @@
         "69a39c2667d4642f2b43119a8fb50da99f05e62d81d4334988bfdb8f894c5e04"
       ],
       "rationale": "skills/dev-flow/SKILL.md:20 retains the routing default and adds the XS lane-seat rule and two-failure escalation."
+    },
+    {
+      "content_hash": "e74524d29906c05ef18b15b2b12a1c00ff63c2c48b0d91aadd355200caada1b8",
+      "disposition": "rewritten",
+      "successor_hashes": [
+        "e10dc4ac25245d35ed2ad58c7beb810ec7b903029751016cf4ea94e704b6c6c9"
+      ],
+      "rationale": "P0 skills/ceo-agent/SKILL.md:4: frontmatter description shortened for the seat-injection budget. CEO mode trigger list shortened; full-delegation and Not-for routes kept. Routing and one English plus one Chinese trigger remain. No body rule moved."
+    },
+    {
+      "content_hash": "c600f9f524e0e809d6b3b8c26a8ddd1befcc3ec318a83633d93aef089115c88a",
+      "disposition": "rewritten",
+      "successor_hashes": [
+        "27e63a81e7b035f22e49ca6ef0c695e5cd701079361038ea9b0bcb5e52f97eb0"
+      ],
+      "rationale": "P0 skills/ceo-agent/SKILL.md:5: frontmatter description shortened for the seat-injection budget. duplicate CEO trigger synonyms removed; 搞定/全權處理/你決定 kept. Routing and one English plus one Chinese trigger remain. No body rule moved."
+    },
+    {
+      "content_hash": "881f9135b2effec845841445fa03a747978fb84bd51256aaf17a1a31629214e6",
+      "disposition": "rewritten",
+      "successor_hashes": [
+        "21c26b7f830f47a1dd17a428128f1ce45b2836d6ad2b78d0fcc289f4fd31f93d"
+      ],
+      "rationale": "P0 skills/ceo-agent/SKILL.md:6: frontmatter description shortened for the seat-injection budget. Not-for line kept: survey and dev-flow routes. Routing and one English plus one Chinese trigger remain. No body rule moved."
+    },
+    {
+      "content_hash": "ec451bdd5e229358427a9a845e47f380e63f3186b883dc05332ef90072fbcd1d",
+      "disposition": "rewritten",
+      "successor_hashes": [
+        "aa2b3d031e85a246e2e77dd79fc8340eab4a4b3dbe2df6c4845e8b89b399d80e"
+      ],
+      "rationale": "P0 skills/ceo-agent/SKILL.md:7: frontmatter description shortened for the seat-injection budget. parallel-dispatch exclusion kept on its own line. Routing and one English plus one Chinese trigger remain. No body rule moved."
+    },
+    {
+      "content_hash": "a86ff038b8dfe6d30df7d8d1e3856420c307d3bd1b3d90074e78fda0c8d09a84",
+      "disposition": "rewritten",
+      "successor_hashes": [
+        "85433e16dce5e499ae9b282def0a8ca1cd114a5eaa3c06ea0f59ff2f0723322f"
+      ],
+      "rationale": "P0 skills/dev-flow/SKILL.md:5: frontmatter description shortened for the seat-injection budget. English triggers kept: I'm starting on X, quick fix. No body rule moved."
+    },
+    {
+      "content_hash": "7571253fc3f6294afa9d8d03069a57442a166e0c5e1d4261e99cbe14dd1c36c3",
+      "disposition": "rewritten",
+      "successor_hashes": [
+        "8820f9d3bc810388408f08f686f43749ae09c2b7cc99daa289f1541ae0e4fc8e"
+      ],
+      "rationale": "P0 skills/dev-flow/SKILL.md:6: frontmatter description shortened for the seat-injection budget. Chinese triggers kept. No body rule moved."
+    },
+    {
+      "content_hash": "1c939a38f00bdadab22fb08eb9de09629533954db8191f27d11ef2c343015d46",
+      "disposition": "rewritten",
+      "successor_hashes": [
+        "2ac01ba5fdfaed021796389777bc5855240d659fe5eeff27a71bb2e11b27443b"
+      ],
+      "rationale": "P0 skills/dev-flow/SKILL.md:7: frontmatter description shortened for the seat-injection budget. code-task line kept. No body rule moved."
+    },
+    {
+      "content_hash": "07862af48b47030d91c2ec3d453f658aa48ba7d125025a5655ddf800e48969b0",
+      "disposition": "rewritten",
+      "successor_hashes": [
+        "9a7db67baa6778976af44784d092ed421a590a90f3bb8545565779865cd2502b"
+      ],
+      "rationale": "P0 skills/dev-flow/SKILL.md:8: frontmatter description shortened for the seat-injection budget. Not-for debug and plan-template kept. No body rule moved."
+    },
+    {
+      "content_hash": "fae615d13920903b07d1d455d54db305032c0b450577de806f6743e27d3f2f7b",
+      "disposition": "rewritten",
+      "successor_hashes": [
+        "41da9d9153f4b5149d8d829935b72284e463d55207e648e3ef00f7e48a6f15b1"
+      ],
+      "rationale": "P0 skills/dev-flow/SKILL.md:9: frontmatter description shortened for the seat-injection budget. Not-for pre-code design (brainstorm) and quality-pipeline kept. No body rule moved."
     }
   ]
 }

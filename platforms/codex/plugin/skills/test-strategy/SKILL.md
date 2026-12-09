@@ -1,9 +1,9 @@
 ---
 name: test-strategy
 description: >
-  Testing strategy and baseline management: test pyramid, regression scoping, flaky-test handling.
-  Use when: designing test approach or validating changes.
-  Not for: TDD coding loop (→ superpowers:TDD), bug debug (→ debug), quality gate (→ quality-pipeline).
+  Testing strategy: pyramid, regression scope, flaky tests.
+  Use when: designing a test approach, "設計測試策略".
+  Not for: TDD loop (→ superpowers:TDD), bug debug (→ debug), quality gate (→ quality-pipeline).
 ---
 
 # Test Strategy

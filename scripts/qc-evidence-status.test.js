@@ -21,7 +21,12 @@ const GIT_ENV = {
   GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@local', GIT_CEILING_DIRECTORIES: os.tmpdir(),
 };
 function git(cwd, ...args) {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, ...GIT_ENV } });
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) {
+    if (k.startsWith('GIT_CONFIG_') || k === 'GIT_ALLOW_PROTOCOL') delete env[k];
+  }
+  Object.assign(env, GIT_ENV);
+  const r = spawnSync('git', ['-c', 'protocol.file.allow=always', ...args], { cwd, encoding: 'utf8', env });
   assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
   return r.stdout.trim();
 }
@@ -41,6 +46,8 @@ function fixture() {
   git(tmp, 'init', '-q', '--bare', '-b', 'main', bare);
   git(tmp, 'clone', '-q', bare, work);
   git(work, 'checkout', '-q', '-b', 'main');
+  fs.mkdirSync(path.join(work, 'scripts'), { recursive: true });
+  fs.writeFileSync(path.join(work, 'scripts', 'validate.sh'), '#!/bin/bash\nexit 0\n');
   commit(work, 'README.md', 'base');
   git(work, 'push', '-q', '-u', 'origin', 'main');
   return work;

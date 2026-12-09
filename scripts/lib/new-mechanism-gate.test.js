@@ -586,6 +586,7 @@ function ffPush(change, after, hooksPath = '.githooks') {
   sh(root, ['init', '-q', '-b', 'develop']);
   put(root, 'scripts/lib/managed-paths.json', CFG);
   put(root, 'hooks/old.js', 'process.exit(0);\n');
+  put(root, 'scripts/validate.sh', '#!/bin/bash\nexit 0\n');
   commit(root, 'base');
   sh(bare, ['init', '-q', '--bare']);
   sh(root, ['remote', 'add', 'origin', bare]);
@@ -679,7 +680,9 @@ test('a root commit is judged against the empty tree: docs-only passes, a new ho
     const blob = sh(root, ['hash-object', '-w', '--stdin'], 'x\n');
     const [dir, name] = file.split('/');
     const sub = sh(root, ['mktree'], `100644 blob ${blob}\t${name}\n`);
-    const tree = sh(root, ['mktree'], `040000 tree ${sub}\t${dir}\n`);
+    const vblob = sh(root, ['hash-object', '-w', '--stdin'], '#!/bin/bash\nexit 0\n');
+    const vsub = sh(root, ['mktree'], `100755 blob ${vblob}\tvalidate.sh\n`);
+    const tree = sh(root, ['mktree'], `040000 tree ${sub}\t${dir}\n040000 tree ${vsub}\tscripts\n`);
     const c = sh(root, ['commit-tree', tree, '-m', 'root']);
     const bare = fs.mkdtempSync(path.join(os.tmpdir(), 'm6-root-'));
     sh(bare, ['init', '-q', '--bare']);

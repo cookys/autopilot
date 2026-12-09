@@ -43,6 +43,7 @@ cp "$HOOK" "$SBX/.githooks/pre-push"; chmod +x "$SBX/.githooks/pre-push"
 git -C "$SBX" init -q
 git -C "$SBX" config user.email t@local; git -C "$SBX" config user.name t
 git -C "$SBX" config autopilot.testIdentityGate off
+printf '%s\n' '#!/bin/bash' 'exit 0' > "$SBX/scripts/validate.sh"
 
 commit() { # <path> <content> <msg...>
   local p="$1" c="$2"; shift 2

@@ -575,6 +575,68 @@ assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base_rc)" "0" "base green 
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "false" "base green tip red is not accepted"
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" '["tip_only"]' "base green tip red names tip_only"
 
+# Duration suffix: the same red with different timings on base and tip is not a new red.
+manifest_get() { # field → JSON of manifest field
+  local id runs
+  id="$(jget "$J" run_id)"
+  runs="${AUTOPILOT_DISPATCH_RUNS_DIR:-${TMPDIR:-/tmp}/autopilot-dispatch-runs}"
+  node -e 'const m=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const v=m[process.argv[2]];process.stdout.write(v===undefined?"undefined":JSON.stringify(v))' "$runs/${id}.manifest.json" "$1"
+}
+DUR_CMD='if test -f ok.txt; then printf "not ok 1 - dur_a (959.12ms)\nFAIL: dur_b (12µs)\nFAIL: dur_c (3m 2s)\nFAIL: dur_d (1.5s)\n"; else printf "not ok 1 - dur_a (936.26ms)\nFAIL: dur_b (15µs)\nFAIL: dur_c (2m 58s)\nFAIL: dur_d (1.2s)\n"; fi; exit 1'
+run_case tv-dur --verify-cmd "$DUR_CMD"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" "[]" "duration suffixes differ: no new red"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "true" "duration suffixes differ: accepted"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.tip_reds)" '["dur_a","dur_b","dur_c","dur_d"]' "duration suffixes are stripped from ids"
+# Negative control: restore the old narrow suffix pattern and the same case goes red.
+rm -f "$FARM/scripts/dispatch-hetero.sh"
+sed_mutant "$SCRIPT" "$FARM/scripts/dispatch-hetero.sh" 's/(?:ms|µs|μs|us|ns|s|m|h)(?:/(?:s)(?:/' \
+  || fail "dur mutant: sed did not change the regex"
+chmod +x "$FARM/scripts/dispatch-hetero.sh"
+SAVED_SCRIPT2="$SCRIPT"; SCRIPT="$FARM/scripts/dispatch-hetero.sh"
+run_case tv-dur-neg --verify-cmd "$DUR_CMD"
+SCRIPT="$SAVED_SCRIPT2"
+if [ "$(jget "$J" tip_verify.commands.0.baseline.accepted)" = "true" ]; then
+  fail "dur negative control: narrow regex still accepted (assertion did not go red)"
+fi
+
+# Verify failure with no named red keeps the last 20 lines (masked) in the receipt and the manifest.
+export FAKE_KEY="sk""-abcdefghijklmnopqrstuv0123456789"
+TAIL_CMD='if test -f ok.txt; then i=1; while [ $i -le 30 ]; do echo "out line $i"; i=$((i+1)); done; echo "$FAKE_KEY"; exit 1; fi; exit 0'
+run_case tv-vtail --verify-cmd "$TAIL_CMD"
+assert_eq "$EXIT" "3" "unnamed red exits 3"
+VT="$(jget "$J" tip_verify.verify_tail)"
+assert_contains "$VT" "out line 30" "verify_tail keeps the end of the output"
+assert_not_contains "$VT" "out line 5" "verify_tail is only the last lines"
+assert_not_contains "$VT" "$FAKE_KEY" "verify_tail is masked"
+MVT="$(manifest_get verify_tail)"
+assert_contains "$MVT" "out line 30" "manifest carries verify_tail"
+assert_not_contains "$MVT" "$FAKE_KEY" "manifest verify_tail is masked"
+# A named red does not get a verify_tail.
+run_case tv-vtail-named --verify-cmd 'if test -f ok.txt; then printf "FAIL: named_red\n"; exit 1; fi; exit 0'
+assert_eq "$(jget "$J" tip_verify.verify_tail)" "" "named red has no verify_tail"
+
+# Parallel full verifies are serialised by the slot set (limit 1): no overlap. Limit 2 overlaps (control).
+SLOT_SRC="$TEST_TMP/slot-funcs.sh"
+sed -n '/^_VERIFY_SLOT_FD=""/,/^_verify_slot_release()/p' "$SCRIPT" | sed '$d' > "$SLOT_SRC"
+sed -n '/^_verify_slot_release()/,/^}/p' "$SCRIPT" >> "$SLOT_SRC"
+bash -n "$SLOT_SRC" || fail "slot functions did not extract"
+slot_run() { # limit logfile
+  local lim="$1" log="$2" dir="$TEST_TMP/slots-$1"
+  rm -rf "$dir"; : > "$log"
+  for w in 1 2; do
+    ( . "$SLOT_SRC"; export AUTOPILOT_VERIFY_MAX_PARALLEL="$lim" AUTOPILOT_VERIFY_SLOT_DIR="$dir"
+      _verify_slot_acquire; echo "start $w $(date +%s.%N)" >> "$log"; sleep 1; echo "end $w $(date +%s.%N)" >> "$log"; _verify_slot_release ) &
+  done
+  wait
+}
+overlap_of() { # logfile → yes|no
+  node -e 'const l=require("fs").readFileSync(process.argv[1],"utf8").trim().split("\n").map(x=>x.split(" "));const s={},e={};for(const [k,w,t] of l){(k==="start"?s:e)[w]=Number(t)};process.stdout.write((s[1]<e[2]&&s[2]<e[1])?"yes":"no")' "$1"
+}
+slot_run 1 "$TEST_TMP/slot1.log"
+assert_eq "$(overlap_of "$TEST_TMP/slot1.log")" "no" "limit 1: two verifies run one after the other"
+slot_run 2 "$TEST_TMP/slot2.log"
+assert_eq "$(overlap_of "$TEST_TMP/slot2.log")" "yes" "limit 2 control: the same two verifies overlap"
+
 # A suite summary (`N passed, M failed`), including after `FAIL [suite] `, is not an id.
 # A changed pass count with the same named failure stays accepted.
 run_case tv-base-summary --verify-cmd 'printf "FAIL [s] old\n"; if test -f ok.txt; then printf "FAIL [s] 5 passed, 1 failed\n"; else printf "FAIL [s] 3 passed, 1 failed\n"; fi; exit 1'

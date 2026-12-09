@@ -3378,6 +3378,31 @@ write_manifest() {
   if [ -n "${MODEL_SUBSTITUTED_JSON:-}" ]; then
     node -e 'const fs=require("fs"),f=process.argv[1],v=JSON.parse(process.argv[2]);const j=JSON.parse(fs.readFileSync(f,"utf8"));j.model_substituted=v;fs.writeFileSync(f,JSON.stringify(j)+"\n")' "$tmp" "$MODEL_SUBSTITUTED_JSON" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
   fi
+  # Evidence fields the printf above does not carry (best effort, never changes the outcome): boundary
+  # code/reason on a rejection, a foreign main-checkout delta that was ignored, and the masked verify tail.
+  local _mf_bcode="" _mf_breason=""
+  if [ "${MANIFEST_FINAL_STATUS:-}" = "boundary_rejected" ]; then
+    _mf_breason="${HANDS_BOUNDARY_ERROR:-${OUTCOME_ERR:-}}"
+    _mf_bcode="${HANDS_BOUNDARY_CODE:-}"
+    if [ -z "$_mf_bcode" ]; then
+      case "$_mf_breason" in
+        *'outside sealed output surface'*) _mf_bcode="unauthorized_output_path" ;;
+        *'missing from changed files'*) _mf_bcode="required_output_missing" ;;
+        *'violates scope'*) _mf_bcode="scope_violation" ;;
+        *'budget exceeded'*) _mf_bcode="budget_exceeded" ;;
+        *'missing scope allow'*) _mf_bcode="scope_misconfigured" ;;
+        *) _mf_bcode="scope_or_budget_boundary" ;;
+      esac
+    fi
+  fi
+  if [ -n "$_mf_bcode$_mf_breason${BOUNDARY_OBSERVED_FOREIGN:-}${TIP_VERIFY_RESULT_JSON:-}" ]; then
+    MF_BCODE="$_mf_bcode" MF_BREASON="$_mf_breason" MF_FOREIGN="${BOUNDARY_OBSERVED_FOREIGN:-}" MF_TIPV="${TIP_VERIFY_RESULT_JSON:-}" \
+      node -e 'const fs=require("fs"),f=process.argv[1];const j=JSON.parse(fs.readFileSync(f,"utf8"));const e=process.env;
+        if(e.MF_BCODE){j.boundary_code=e.MF_BCODE;j.boundary_reason=e.MF_BREASON.slice(0,2000);}
+        if(e.MF_FOREIGN){j.boundary_observed_foreign=e.MF_FOREIGN.slice(0,2000);}
+        if(e.MF_TIPV){try{const t=JSON.parse(e.MF_TIPV);if(t&&typeof t==="object"&&typeof t.verify_tail==="string"&&t.verify_tail)j.verify_tail=t.verify_tail;}catch(x){}}
+        fs.writeFileSync(f,JSON.stringify(j)+"\n")' "$tmp" 2>/dev/null || true
+  fi
   mv -f "$tmp" "$MANIFEST_FILE" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
   return 0
 }
@@ -5150,6 +5175,44 @@ NODE
   tip_verify_refuse # empty-grace-refuse
 }
 
+# Full-workspace verify commands are heavy: several dispatches finishing together made each other
+# time out (fleet 01M99NQP8Z). A counted slot set under flock caps them. Limit: AUTOPILOT_VERIFY_MAX_PARALLEL,
+# default max(1, nproc/8). Slot files live in AUTOPILOT_VERIFY_SLOT_DIR. A waiter blocks in flock -w (no
+# sleep polling) on one slot, and runs unthrottled after AUTOPILOT_VERIFY_SLOT_WAIT seconds (default 3600).
+_VERIFY_SLOT_FD=""
+_verify_slot_acquire() {
+  _VERIFY_SLOT_FD=""
+  command -v flock >/dev/null 2>&1 || return 0
+  local limit="${AUTOPILOT_VERIFY_MAX_PARALLEL:-}" n="" dir="" i=0 fd=""
+  if ! [[ "$limit" =~ ^[0-9]+$ ]] || [ "$limit" -lt 1 ]; then
+    n="$(nproc 2>/dev/null || echo 8)"
+    [[ "$n" =~ ^[0-9]+$ ]] || n=8
+    limit=$(( n / 8 )); [ "$limit" -ge 1 ] || limit=1
+  fi
+  dir="${AUTOPILOT_VERIFY_SLOT_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/autopilot/verify-slots}"
+  mkdir -p "$dir" 2>/dev/null || return 0
+  while [ "$i" -lt "$limit" ]; do
+    if exec {fd}>>"$dir/slot.$i" 2>/dev/null; then
+      if flock -n "$fd" 2>/dev/null; then _VERIFY_SLOT_FD="$fd"; return 0; fi
+      exec {fd}>&-
+    fi
+    i=$((i + 1))
+  done
+  i=$(( RANDOM % limit ))
+  exec {fd}>>"$dir/slot.$i" 2>/dev/null || return 0
+  if flock -w "${AUTOPILOT_VERIFY_SLOT_WAIT:-3600}" "$fd" 2>/dev/null; then
+    _VERIFY_SLOT_FD="$fd"
+  else
+    exec {fd}>&-
+  fi
+  return 0
+}
+_verify_slot_release() {
+  [ -n "${_VERIFY_SLOT_FD:-}" ] && { eval "exec ${_VERIFY_SLOT_FD}>&-"; }
+  _VERIFY_SLOT_FD=""
+  return 0
+}
+
 # run_tip_verify — re-run the captured commands at the committed tip.
 # Returns 0 on pass or an explicit skip. Returns non-zero on fail or timeout.
 # The caller maps that to status verify_failed, exit 3. Does not reap.
@@ -5173,7 +5236,8 @@ run_tip_verify() {
     printf '%s' "$TIP_VERIFY_CMDS_JSON" > "$cmdfile" || tip_verify_rc=1
   fi
   if [ "$tip_verify_rc" -eq 0 ]; then
-    tip_verify_out="$(node - "$WT" "$HEAD_SHA" "$TIP_VERIFY_SOURCE" "$VERIFY_TIMEOUT" "$cmdfile" "$BRANCH" "${DIFF_BASE_SHA:-}" <<'NODE'
+    _verify_slot_acquire
+    tip_verify_out="$(node - "$WT" "$HEAD_SHA" "$TIP_VERIFY_SOURCE" "$VERIFY_TIMEOUT" "$cmdfile" "$BRANCH" "${DIFF_BASE_SHA:-}" "$SELF_DIR" <<'NODE'
 const fs = require("fs");
 const path = require("path");
 const cp = require("child_process");
@@ -5185,6 +5249,7 @@ const timeoutSec = Number(process.argv[5]);
 const cmdFile = process.argv[6];
 const branch = process.argv[7];
 const baseSha = process.argv[8] || "";
+const scriptsDir = process.argv[9] || "";
 function emit(payload, code) {
   process.stdout.write(JSON.stringify(payload));
   process.exit(code);
@@ -5255,7 +5320,8 @@ function gitSha(args) {
   return String(r.stdout || "").replace(/\s+$/, "");
 }
 function cleanId(s) {
-  return String(s).replace(/\s+\(\d+(?:\.\d+)?s\)\s*$/, "").trim();
+  // Duration suffix: (12s) (936.26ms) (12µs) (1.5s) (3m 2s) (1h 2m 3s). It is volatile between base and tip runs.
+  return String(s).replace(/\s+\(\d+(?:\.\d+)?\s*(?:ms|µs|μs|us|ns|s|m|h)(?:\s+\d+(?:\.\d+)?\s*(?:ms|µs|μs|us|ns|s|m|h))*\)\s*$/, "").trim();
 }
 function cleanTapId(s) {
   return cleanId(s).replace(/\s+#\s*(?:TODO|SKIP|time=).*$/, "").trim();
@@ -5483,6 +5549,21 @@ function compareOnBase(cmd, tipResult, tipRc) {
   };
 }
 const commands = [];
+let verifyTail = "";
+function tailForEvidence(out, err, fallbackTail) {
+  const text = stripAnsi(combinedText(out, err)) || String(fallbackTail || "");
+  const lines = text.split("\n");
+  if (lines.length && lines[lines.length - 1] === "") lines.pop();
+  const last = lines.slice(-20).join("\n");
+  let masked = last;
+  try {
+    masked = require(path.join(scriptsDir, "lib", "mask-secrets.js")).maskSecrets(last);
+  } catch (e) {
+    // No masking helper reachable: keep only lines without credential words.
+    masked = lines.slice(-20).filter((l) => !/key|token|secret|password/i.test(l)).join("\n");
+  }
+  return masked;
+}
 let anyTimeout = false;
 let anyFail = false;
 for (const cmd of cmds) {
@@ -5547,16 +5628,28 @@ for (const cmd of cmds) {
   }
   const row = { cmd: String(cmd), rc, duration_s, tail };
   if (baseline) row.baseline = baseline;
+  // Evidence for a red run that names nothing: rc != 0, no tip red and no new red. Keep the last 20 lines, masked.
+  if (rc !== 0) {
+    const tipRedsHere = baseline ? baseline.tip_reds : parseIds(tail);
+    const newRedsHere = baseline ? baseline.new_reds : tipRedsHere;
+    if (tipRedsHere.length === 0 && newRedsHere.length === 0) {
+      row.verify_tail = tailForEvidence(result.stdout, result.stderr, tail);
+      if (!verifyTail) verifyTail = row.verify_tail;
+    }
+  }
   commands.push(row);
 }
 removeBaseWt();
 if (typeof devnull === "number") { try { fs.closeSync(devnull); } catch (e) { /* fd already closed */ } }
 const status = anyTimeout ? "timeout" : (anyFail ? "fail" : "pass");
 const code = status === "pass" ? 0 : (status === "timeout" ? 2 : 1);
-emit({ status, commit, source, commands }, code);
+const payload = { status, commit, source, commands };
+if (verifyTail) payload.verify_tail = verifyTail;
+emit(payload, code);
 NODE
 )" || tip_verify_rc=$?
   fi
+  _verify_slot_release
   [ -n "$cmdfile" ] && rm -f "$cmdfile"
   TIP_VERIFY_RESULT_JSON="$(printf '%s' "$tip_verify_out" | tr -d '\n')"
   if [ -z "$TIP_VERIFY_RESULT_JSON" ]; then
@@ -8337,6 +8430,7 @@ process.exit(0);
 # A check that cannot run (rc 3) REJECTS. "Not verified" is not "clean".
 HANDS_BOUNDARY_ERROR=""
 HANDS_BOUNDARY_CODE=""
+BOUNDARY_OBSERVED_FOREIGN=""
 # Main-checkout comparison runs on EVERY outcome — including no_op and failure — because
 # the case it exists for is hands committing in the MAIN checkout while the hands HEAD
 # never moves (review finding, 2026-09-13). Gating it on "a worktree commit exists" would
@@ -8354,6 +8448,10 @@ check_main_checkout_boundary() {
   if [ "$after" != "$MAIN_CHECKOUT_BEFORE" ]; then
     # Grok: another lane merging this checkout is not this worker's write.
     if grok_boundary_foreign_ignored; then
+      # Not this worker's write (HEAD or refs moved by another lane, refs/tmp/* made by someone else).
+      # Keep the round; record what was seen so it can be counted later.
+      BOUNDARY_OBSERVED_FOREIGN="$(main_checkout_describe_delta "${MAIN_CHECKOUT_BEFORE_PARTS:-}" "$after_parts" 2>/dev/null)"
+      [ -n "$BOUNDARY_OBSERVED_FOREIGN" ] || BOUNDARY_OBSERVED_FOREIGN="fingerprint changed"
       return 0
     fi
     HANDS_BOUNDARY_CODE="main_checkout_mutated"
@@ -9503,7 +9601,7 @@ dispatch_detached_run() {
     # detached_main releases the local lease and runs the fixture-literal advisory; both must cross the setsid boundary.
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f agy_print_timeout agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds run_worker run_agent compute_artifacts capture_structured_provider_error _prefer_structured_classified_error passive_capture \
-      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture classify_outcome _emit_question_waiting_event heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _fp_unverifiable main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks grok_boundary_foreign_ignored check_main_checkout_boundary grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate \
+      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture classify_outcome _emit_question_waiting_event heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks grok_boundary_foreign_ignored check_main_checkout_boundary grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate \
       capture_scratch_files _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \

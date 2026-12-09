@@ -336,6 +336,31 @@ printf '%s' "$DEAD" > "$LOCK"
 kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null
 pkill -f "deferred-clear.js $STATE" 2>/dev/null; true
 
+# --- review fixes (s3a g4)
+# (n1) defer-max-cap-reset: a higher tier firing while a deferral is open keeps its clock and its worker
+cfg '"defer_idle_s":120,"defer_max_s":600'
+setup_landed 160000; roll_at 5000
+gstop >/dev/null
+SINCE0=$(( $(date +%s%3N) - 300000 ))
+node -e 'const f=process.argv[1];const s=JSON.parse(require("fs").readFileSync(f,"utf8"));s.clearDefer.since=Number(process.argv[2]);s.landFire.t3={at:s.landFire.t2.at+1,thr:0,done:false};require("fs").writeFileSync(f,JSON.stringify(s))' "$STATE" "$SINCE0"
+PN1="$(getpid)"; roll_at 5000; gstop >/dev/null
+SN1="$(node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).clearDefer.since))' "$STATE")"
+[ "$SN1" = "$SINCE0" ] && [ "$(getpid)" = "$PN1" ] && ok "(n1) T3 fires during a T2 deferral: since kept, no second worker" || bad "(n1) since=$SN1 want=$SINCE0 pid=$(getpid) want=$PN1"
+pkill -f "deferred-clear.js $STATE" 2>/dev/null; true
+# (n2) defer-max-cap-reset: after a forced clear whose courier call failed (fire still open, clearDefer gone) the next Stop does not start a new 600 s deferral
+setup_landed 160000; roll_at 5000
+node -e 'const f=process.argv[1];const s=JSON.parse(require("fs").readFileSync(f,"utf8"));const t=Object.keys(s.landFire).find((k)=>s.landFire[k].done!==true);delete s.clearDefer;s.clearDeferLast={since:Date.now()-700000,fireAt:s.landFire[t].at,tier:t,forcedBy:"max-defer",forcedAt:s.landFire[t].at+500};require("fs").writeFileSync(f,JSON.stringify(s))' "$STATE"
+gstop >/dev/null
+[ "$(nclear)" = 1 ] && [ "$(getdefer)" = none ] && ok "(n2) retry after a max-defer force clears again, no new deferral" || bad "(n2) clears=$(nclear) defer=$(getdefer)"
+pkill -f "deferred-clear.js $STATE" 2>/dev/null; true
+# (n3) zombie-worker-on-missing-state: a missing state file ends the worker after the grace window and it writes no heartbeat
+setup_landed 160000; roll_at 100
+rm -f "$STATE" "$STATE.defer-hb"
+FLEET_BIN="$CFLEET" CLEAR_LOG="$DISPATCHES" AUTOPILOT_DEFER_POLL_MS=100 AUTOPILOT_DEFER_STALE_MS=15000 node "$REPO_ROOT/hooks/lib/deferred-clear.js" "$STATE" "$SID" T2 "$TMP/state" & ZPID=$!
+for _ in $(seq 1 120); do kill -0 "$ZPID" 2>/dev/null || break; sleep 0.2; done
+if ! kill -0 "$ZPID" 2>/dev/null && [ ! -e "$STATE.defer-hb" ]; then ok "(n3) worker exits on a missing state file, no heartbeat recreated"; else bad "(n3) alive=$(kill -0 "$ZPID" 2>/dev/null && echo y || echo n) hb=$([ -e "$STATE.defer-hb" ] && echo y || echo n)"; kill "$ZPID" 2>/dev/null; fi
+wait "$ZPID" 2>/dev/null
+
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] && { echo "PASS [rolling-input]"; exit 0; }
 echo "FAIL [rolling-input]"; exit 1

@@ -31,13 +31,26 @@ function openFires(st) {
   return Object.keys(f).filter((t) => f[t] && f[t].done !== true);
 }
 
-// One round. Returns true when the worker is finished.
+// A state file that does not exist (pruned, bad path) is not a torn read: it never comes back by retrying.
+function stateMissing(file) {
+  if (!file) return true;
+  try { return !fs.statSync(file).isFile(); } catch (e) { return e.code === 'ENOENT' || e.code === 'ENOTDIR'; }
+}
+
+// Heartbeat. Skipped when the state file is gone, so the worker does not recreate files for a dead session.
 function beat(stateFile) {
+  if (stateMissing(stateFile)) return;
   try { fs.writeFileSync(`${stateFile}.defer-hb`, String(Date.now())); } catch { /* heartbeat is best effort */ }
 }
 
 function round(ctx) {
   const { R, readContextBudget, lockStateFile, requestAfterHandoff, stateFile, sid, tier, stateDir, rollFile } = ctx;
+  if (stateMissing(stateFile)) {
+    // Absent past a bounded grace window: nothing left to clear, exit. A torn file (exists) keeps retrying.
+    if (!ctx.missingSince) ctx.missingSince = Date.now();
+    return Date.now() - ctx.missingSince >= R.staleMs();
+  }
+  ctx.missingSince = null;
   beat(stateFile);
   const st = readState(stateFile);
   if (!st) return false;
@@ -85,7 +98,7 @@ function round(ctx) {
     if (!cur) return false;
     if (!cur.clearDefer) return true; // a Stop took the clear
     const pending = openFires(cur);
-    if (pending.length === 0) return true;
+    if (pending.length === 0) { delete cur.clearDefer; fs.writeFileSync(stateFile, JSON.stringify(cur)); return true; }
     beat(stateFile);
     const ar = requestAfterHandoff({ tier: pending[0] || tier, sid, state: cur, stateDir, config: cfg });
     beat(stateFile);

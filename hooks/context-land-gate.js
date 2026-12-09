@@ -192,8 +192,15 @@ function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg) {
     R = require('./lib/rolling-input.js');
     const rc = R.readConfig();
     const lp = R.lastPromptMs(R.rollingFile(R.seatKey()));
-    const cd = st.clearDefer && st.clearDefer.fireAt === fireAt ? st.clearDefer : null;
-    const d = R.deferDecision({ now: Date.now(), lastPromptMs: lp, since: cd ? cd.since : null, idleS: rc.idleS, maxS: rc.maxS, ctx: st.lastContext, hard: cfg.hardTrigger });
+    // The deferral that is still open is the one to continue (defer_max_s counts from its first start): same fire, or its tier
+    // is still an open fire (a higher tier firing meanwhile moves fireAt but is not a new deferral).
+    const openTier = (t) => !!(t && st.landFire && st.landFire[t] && st.landFire[t].done !== true);
+    const cd = st.clearDefer && (st.clearDefer.fireAt === fireAt || openTier(st.clearDefer.tier)) ? st.clearDefer : null;
+    // A forced clear whose courier call failed leaves the fire open and clearDefer gone; the next Stop must not restart the clock.
+    // clearDeferLast counts only for the fire it forced (that fire is not newer than the force).
+    const last = !cd && st.clearDeferLast && openTier(st.clearDeferLast.tier)
+      && Number.isFinite(st.clearDeferLast.forcedAt) && st.landFire[st.clearDeferLast.tier].at <= st.clearDeferLast.forcedAt ? st.clearDeferLast : null;
+    const d = R.deferDecision({ now: Date.now(), lastPromptMs: lp, since: cd ? cd.since : (last ? last.since : null), idleS: rc.idleS, maxS: rc.maxS, ctx: st.lastContext, hard: cfg.hardTrigger });
     if (!d.defer) {
       if (st.clearDefer) {
         st.clearDeferLast = { ...st.clearDefer, forcedBy: d.reason, forcedAt: Date.now() };
@@ -202,7 +209,8 @@ function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg) {
       }
       return false;
     }
-    const cur = cd || { since: Date.now(), fireAt, tier };
+    const cur = cd || { since: last && Number.isFinite(last.since) ? last.since : Date.now(), fireAt, tier };
+    cur.fireAt = fireAt;
     // A worker whose heartbeat is stale but whose pid still exists is not replaced (no second worker).
     if (!cd || (!R.workerAlive(cur) && !R.pidExists(cur.pid))) {
       cur.hbFile = `${stateFile}.defer-hb`;

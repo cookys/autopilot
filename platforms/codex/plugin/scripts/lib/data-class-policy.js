@@ -319,19 +319,21 @@ const DEFAULT_ORIGIN_PINS = ['github.com/cookys/autopilot', 'github-autopilot/co
 // Only these lanes may ever be inferred, whatever a pin says (review neon 2026-12-10).
 const INFERRABLE_LANES = new Set(['autopilot', 'fleet']);
 // A pin host without a dot (an ssh config alias) has no DNS anchor: it is honoured only in ssh:// and scp-like forms.
-const PIN_SEGMENT = /^[a-z0-9][a-z0-9._-]*$/;
+const PIN_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 function originPins() {
-  try {
-    const cfg = JSON.parse(fs.readFileSync(require('./config-path.js').configPath({ env: process.env }), 'utf8'));
-    if (cfg && Object.prototype.hasOwnProperty.call(cfg, 'cn_lane_origin_pins')) {
-      const v = cfg.cn_lane_origin_pins;
-      // Present but malformed or empty -> no inference at all (an empty list is how an operator turns inference off).
-      if (!Array.isArray(v)) return [];
-      const ok = v.filter((x) => typeof x === 'string' && x.split('/').length === 3 && x.split('/').every((seg) => PIN_SEGMENT.test(seg.toLowerCase())));
-      return ok.length === v.length ? ok.map((x) => x.toLowerCase()) : [];
-    }
-  } catch { /* unreadable config -> defaults */ }
-  return DEFAULT_ORIGIN_PINS;
+  const explicit = !!process.env.AUTOPILOT_CONFIG_FILE;
+  let raw;
+  try { raw = fs.readFileSync(require('./config-path.js').configPath({ env: process.env }), 'utf8'); }
+  catch (e) { return (!explicit && e && e.code === 'ENOENT') ? DEFAULT_ORIGIN_PINS : []; }
+  let cfg;
+  try { cfg = JSON.parse(raw); } catch { return []; }
+  if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return [];
+  if (!Object.prototype.hasOwnProperty.call(cfg, 'cn_lane_origin_pins')) return DEFAULT_ORIGIN_PINS;
+  const v = cfg.cn_lane_origin_pins;
+  // Present but malformed or empty -> no inference at all (an empty list is how an operator turns inference off).
+  if (!Array.isArray(v)) return [];
+  const ok = v.filter((x) => typeof x === 'string' && x.split('/').length === 3 && x.split('/').every((seg) => PIN_SEGMENT.test(seg)));
+  return ok.length === v.length ? ok.map((x) => x.toLowerCase()) : [];
 }
 // Returns { norm, scheme } or null. Anything outside printable ASCII (Unicode case folding such as U+212A, control
 // characters, whitespace) and '#', '?', '\\' fail closed: they let userinfo/fragment tricks hide the real host.
@@ -346,32 +348,53 @@ function laneFromRepo(dir) {
   if (!dir) return '';
   try {
     const cp = require('node:child_process');
-    // Strip GIT_* so a hook-set GIT_DIR / GIT_CONFIG_* cannot point the read at another repository.
+    // Strip GIT_* and ignore system and global git config, so neither the environment nor ~/.gitconfig
+    // (remotes, insteadOf) can change what this repository's own config says.
     const env = {};
     for (const [k, v] of Object.entries(process.env)) if (!k.startsWith('GIT_')) env[k] = v;
     env.GIT_CONFIG_NOSYSTEM = '1';
+    env.GIT_CONFIG_GLOBAL = '/dev/null';
     const opt = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000, env };
     const real = fs.realpathSync(dir);
-    const top = cp.execFileSync('git', ['-C', real, 'rev-parse', '--show-toplevel'], opt).replace(/\r?\n$/, '');
-    if (fs.realpathSync(top) !== real) return '';
-    const lines = (args) => { try { return cp.execFileSync('git', ['-C', real, ...args], opt).split('\n').filter((l) => l !== ''); } catch { return []; } };
-    // Every fetch and push URL of origin, after insteadOf rewriting, must normalize to the same pinned origin.
-    const urls = [...lines(['remote', 'get-url', '--all', 'origin']), ...lines(['remote', 'get-url', '--push', '--all', 'origin'])];
-    if (!urls.length) return '';
+    const top = cp.execFileSync('git', ['-C', real, 'rev-parse', '--show-toplevel'], opt).replace(/\n$/, '');
+    if (top.includes('\n') || fs.realpathSync(top) !== real) return '';
+    // Raw values, NUL-separated: a value holding a newline or an empty value cannot be split away unseen.
+    const cfg = cp.execFileSync('git', ['-C', real, 'config', '--local', '--null', '--list'], opt);
+    const entries = cfg.split('\0').filter((e) => e !== '').map((e) => { const i = e.indexOf('\n'); return i < 0 ? [e, null] : [e.slice(0, i), e.slice(i + 1)]; });
+    const remotes = new Map();
+    const refs = [];
+    for (const [key, val] of entries) {
+      const k = key.toLowerCase();
+      if (/^url\..*\.(pushinsteadof|insteadof)$/.test(k)) return ''; // rewriting hides the real destination
+      let m = k.match(/^remote\.(.+)\.(url|pushurl)$/);
+      if (m) { if (val === null) return ''; const r = remotes.get(m[1]) || { url: [], pushurl: [] }; r[m[2]].push(val); remotes.set(m[1], r); continue; }
+      if (k === 'remote.pushdefault' || /^branch\..+\.(remote|pushremote)$/.test(k)) refs.push(val === null ? '' : val);
+    }
+    // Every remote, fetch and push, must normalize to one pinned origin; a fork that keeps a pinned origin but
+    // adds a private remote infers nothing.
+    if (!remotes.has('origin') || !remotes.get('origin').url.length) return '';
     const pins = originPins();
     let lane = '';
-    for (const url of urls) {
-      const o = normalizeOrigin(url);
-      if (!o || !pins.includes(o.norm)) return '';
-      const host = o.norm.split('/')[0];
-      if (!host.includes('.') && o.scheme === 'https') return '';
-      const name = o.norm.split('/')[2];
-      if (!INFERRABLE_LANES.has(name) || (lane && lane !== name)) return '';
-      lane = name;
+    for (const r of remotes.values()) {
+      if (!r.url.length) return '';
+      for (const url of [...r.url, ...r.pushurl]) {
+        const o = normalizeOrigin(url);
+        if (!o || !pins.includes(o.norm)) return '';
+        const host = o.norm.split('/')[0];
+        if (!host.includes('.') && o.scheme === 'https') return '';
+        const name = o.norm.split('/')[2];
+        if (!INFERRABLE_LANES.has(name) || (lane && lane !== name)) return '';
+        lane = name;
+      }
     }
+    // pushDefault / branch.*.remote / pushRemote must name a remote checked above ('.' is the local repo).
+    for (const ref of refs) if (ref !== '.' && !remotes.has(ref.toLowerCase())) return '';
     return lane;
   } catch { return ''; }
 }
+
+// Known limit (review neon g2, Low): a .git gitfile or symlink pointing into a pinned repository is trusted as that
+// repository; planting one needs local write access to the dispatch directory, which already outranks this gate.
 
 function assertDataClass(engine, endpoint, cls, lane) {
   const v = (lane !== undefined && lane !== null && lane !== '')

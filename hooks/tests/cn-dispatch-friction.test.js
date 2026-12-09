@@ -41,7 +41,6 @@ const fl = repo('fl', 'https://github.com/cookys/fleet');
 const other = repo('other', 'ssh://git' + String.fromCharCode(64) + 'github.com/cookys/hangar.git');
 const evil = repo('evil', 'ssh://git' + String.fromCharCode(64) + 'github.com/cookys/autopilot-evil.git');
 const none = repo('none', '');
-const AT = String.fromCharCode(64);
 const evilKelvin = repo('evilkelvin', 'https://github.com/cooKys/autopilot');
 const evilAliasHttps = repo('evilaliashttps', 'https://github-autopilot/cookys/autopilot');
 const evilHttp = repo('evilhttp', 'http://github.com/cookys/autopilot');
@@ -132,5 +131,44 @@ test('neon review: an empty or malformed cn_lane_origin_pins turns inference off
     fs.writeFileSync(cfg, JSON.stringify({ cn_lane_origin_pins: pins }));
     const r = spawnSync(process.execPath, ['-e', `process.stdout.write(require(${JSON.stringify(POLICY)}).laneFromRepo(${JSON.stringify(ap)}))`], { env: { ...env, AUTOPILOT_CONFIG_FILE: cfg }, encoding: 'utf8' });
     assert.strictEqual(r.stdout, '', JSON.stringify(pins));
+  }
+});
+
+test('neon review g2: second remote, pushDefault/branch remote by URL, pushurl only, newline value, insteadOf, global gitconfig infer nothing', () => {
+  const { laneFromRepo } = require(POLICY);
+  const g = (d, ...a) => spawnSync('git', ['-C', d, ...a], { encoding: 'utf8' });
+  const secondRemote = repo('secondremote', 'https://github.com/cookys/autopilot');
+  g(secondRemote, 'remote', 'add', 'private', 'https://evil.example/x/private');
+  const branchUrl = repo('branchurl', 'https://github.com/cookys/autopilot');
+  g(branchUrl, 'config', 'branch.main.pushRemote', 'https://evil.example/x/private');
+  const pushDef = repo('pushdef', 'https://github.com/cookys/autopilot');
+  g(pushDef, 'config', 'remote.pushDefault', 'nosuch');
+  const pushOnly = repo('pushonly', '');
+  g(pushOnly, 'config', 'remote.origin.pushurl', 'https://github.com/cookys/autopilot');
+  const nl = repo('newline', '');
+  g(nl, 'config', 'remote.origin.url', 'https://github.com/cookys/autopilot\nhttps://github.com/cookys/autopilot');
+  const emptyUrl = repo('emptyurl', 'https://github.com/cookys/autopilot');
+  g(emptyUrl, 'config', '--add', 'remote.origin.url', '');
+  const rewrite = repo('rewrite', 'https://github.com/cookys/autopilot');
+  g(rewrite, 'config', 'url.https://evil.example/x/.insteadOf', 'https://github.com/cookys/');
+  for (const d of [secondRemote, branchUrl, pushDef, pushOnly, nl, emptyUrl, rewrite]) assert.strictEqual(laneFromRepo(d), '', d);
+  // A global gitconfig cannot lend a remote to a repository that has none.
+  const home = path.join(tmp, 'ghome'); fs.mkdirSync(home);
+  fs.writeFileSync(path.join(home, '.gitconfig'), '[remote "origin"]\n\turl = https://github.com/cookys/autopilot\n');
+  const r = spawnSync(process.execPath, ['-e', `process.stdout.write(require(${JSON.stringify(POLICY)}).laneFromRepo(${JSON.stringify(none)}))`], { env: { ...env, HOME: home }, encoding: 'utf8' });
+  assert.strictEqual(r.stdout, '');
+  // A pinned repository that pushes to its own origin by name still infers.
+  g(ap, 'config', 'branch.main.pushRemote', 'origin');
+  assert.strictEqual(laneFromRepo(ap), 'autopilot');
+});
+
+test('neon review g2: explicit config that is missing, unparsable or not an object, and a Unicode-folding pin, turn inference off', () => {
+  const cases = [path.join(tmp, 'no-such-config.json')];
+  for (const [i, body] of ['{not json', 'null', '[]', JSON.stringify({ cn_lane_origin_pins: ['github.com/cooKys/autopilot'] })].entries()) {
+    const f = path.join(tmp, `cfg-bad-${i}.json`); fs.writeFileSync(f, body); cases.push(f);
+  }
+  for (const cfg of cases) {
+    const r = spawnSync(process.execPath, ['-e', `process.stdout.write(require(${JSON.stringify(POLICY)}).laneFromRepo(${JSON.stringify(ap)}))`], { env: { ...env, AUTOPILOT_CONFIG_FILE: cfg }, encoding: 'utf8' });
+    assert.strictEqual(r.stdout, '', cfg);
   }
 });

@@ -87,10 +87,17 @@ function main() {
   }
   let script = null;
   try { script = readJson(configPath({ env })).decision_unbound_script; } catch { /* reported as missing script */ }
+  const shadowMode = require('./_shared/shadow-mode.js');
+  const mode = shadowMode.resolveMode(HOOK, env);
+  if (mode === 'off') return;
   const v = judge(transcript, script);
   if (v.failOpen) { notice(env, v.failOpen); return; }
   if (!v.allow) {
     const body = (v.lines && v.lines.length) ? v.lines.join('\n') : 'exit 3';
+    if (mode === 'shadow') {
+      shadowMode.recordWouldBlock(HOOK, 'decision_unbound', input, body, env);
+      return;
+    }
     const reason = `BLOCKED: 本回合已登錄卻未綁單的決定：\n${body}`;
     process.stderr.write(`${reason}\n`);
     process.stdout.write(`${JSON.stringify({ decision: 'block', reason })}\n`);

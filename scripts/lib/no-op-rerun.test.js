@@ -39,13 +39,16 @@ test('(a) quoted and spaced commands share one normalized key', () => {
   assert.equal(hit.rule, 'a');
 });
 
-test('(a) default warn mode downgrades the block', () => {
+test('(a) default shadow mode downgrades block to would_block; warn mode downgrades to warn', () => {
   const store = fresh();
   const cmd = 'npm test -- src/a.test.js';
   decideNoOpRerun({ phase: 'record', worktreeReal: WT, head: HEAD, command: cmd, exitCode: 0, store });
   const hit = decideNoOpRerun({ phase: 'check', worktreeReal: WT, head: HEAD, command: cmd, store });
-  assert.equal(hit.decision, 'warn');
+  assert.equal(hit.decision, 'would_block');
   assert.equal(hit.rule, 'a');
+  const warned = decideNoOpRerun({ phase: 'check', worktreeReal: WT, head: HEAD, command: cmd, store, mode: 'warn' });
+  assert.equal(warned.decision, 'warn');
+  assert.equal(warned.rule, 'a');
 });
 
 test('(b) partial coverage does not block the suite; complete affected coverage does; a new HEAD allows it', () => {

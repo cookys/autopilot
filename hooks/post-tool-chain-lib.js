@@ -32,6 +32,7 @@
 const fs = require('fs');
 const path = require('path');
 const { parsePureContext } = require('./_shared/hook-output.js');
+const optIn = require('./_shared/opt-in.js');
 
 // Design A members, in hooks/hooks.json registration order (the five `.*` PostToolUse observers that
 // precede opt-in-multiplexer.js). The chain's registered timeout must be the largest of theirs.
@@ -219,9 +220,12 @@ function runChain({ stdin, members = MEMBERS, load, writeOut, writeErr } = {}) {
   const emitOut = writeOut || ((b) => writeAll(1, b));
   const emitErr = writeErr || ((b) => writeAll(2, b));
   const text = typeof stdin === 'string' ? stdin : '';
+  const optInSet = optIn.loadOptInSet();
+  const userConfig = members.some((stem) => optInSet.has(stem)) ? optIn.readUserConfig() : null;
   let status = 0;
   const held = []; // pure additionalContext objects, merged into one after the last member (BL-0304)
   for (const stem of members) {
+    if (optInSet.has(stem) && !optIn.isEnabled(stem, { config: userConfig })) continue;
     const r = capture(() => {
       const mod = loader(stem);
       if (!mod || typeof mod.runHook !== 'function') throw new Error(`${stem} exports no runHook`);
@@ -628,11 +632,16 @@ async function runParallel({ stdin, members, event = 'PostToolUse' }) {
   const cap = /^[1-9]\d*$/.test(capText) ? Number(capText) : Infinity;
   const selected = members.filter((stem) =>
     new RegExp(`^(?:${SPEC[stem].matcher})$`).test(toolName));
+  const optInSet = optIn.loadOptInSet();
+  const userConfig = selected.some((stem) => optInSet.has(stem)) ? optIn.readUserConfig() : null;
   const units = [];
 
   for (const stem of selected) {
     if (stem === 'opt-in-multiplexer' &&
         !require(path.join(dir, 'opt-in-multiplexer.js')).hasEnabled(event, toolName)) {
+      continue;
+    }
+    if (optInSet.has(stem) && !optIn.isEnabled(stem, { config: userConfig })) {
       continue;
     }
     units.push({ stem, ...SPEC[stem] });

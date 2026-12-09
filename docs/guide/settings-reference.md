@@ -153,6 +153,7 @@ Claude Code compacts when the context reaches **`autoCompactWindow` minus a fixe
 | Setting | What it does | Default | Environment variable |
 |---|---|---|---|
 | `hooks.<stem>` (config.json) | Per-hook switch. true enables an opt-in hook; false disables a default-on hook that honors it (residue-auto-reap). | opt-in hooks off, default-on hooks on | `AUTOPILOT_HOOK_<STEM>`: Per-hook switch from the environment; `<STEM>` is the hook file stem upper-cased with dashes as underscores (AUTOPILOT_HOOK_BRANCH_PROTECTION=1). |
+| `<stem>.mode` (config.json) | Shadow/enforce/off mode for shadow-default guard hooks (`shadow`, `enforce`/`block`, `off`). | shadow | `AUTOPILOT_HOOK_MODE_<STEM>`: Environment override (e.g. `AUTOPILOT_HOOK_MODE_CLASS_CLOSE_GUARD=enforce`). |
 | `AUTOPILOT_HOOK_RESIDUE_AUTO_REAP` | Set to 0, false, off or no to disable the automatic residue sweep hook. | on |  |
 | `foreman_guard.mode` (config.json) | Foreman guard (Bash cap, no-polling, no-Monitor for l4-l6 subagents): "block", "warn" or "off". | block | `AUTOPILOT_FOREMAN_GUARD_MODE` |
 | `AUTOPILOT_FOREMAN_GUARD_POLL_SCOPE` | Environment override for `foreman_guard.poll_scope` (`all` or `foreman`). | unset |  |

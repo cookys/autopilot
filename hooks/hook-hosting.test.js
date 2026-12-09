@@ -129,30 +129,30 @@ test('wiring: PostToolUse(Bash) spawns no awaiting-owner process; audit-log is t
   const cmds = entries('PostToolUse', 'Bash');
   assert.ok(!cmds.some((c) => c.includes('/hooks/awaiting-owner.js')), 'awaiting-owner must not be a PostToolUse process');
   assert.ok(cmds.some((c) => hostsStem(c, 'audit-log')), 'host hook stays wired on PostToolUse .* (directly or inside the post-tool-chain argv)');
-  // the chain plus the four hooks that keep their own process (context-budget, subagent-refill, work-order-adopt, lease-progress-emit)
-  assert.strictEqual(cmds.length, 5, `5 default-on PostToolUse processes: ${cmds.join(' | ')}`);
+  // the chain plus the three hooks that keep their own process (context-budget, no-op-rerun-guard, lease-progress-emit)
+  assert.strictEqual(cmds.length, 4, `4 default-on PostToolUse processes: ${cmds.join(' | ')}`);
 });
 
-test('wiring: UserPromptSubmit spawns advisory-relay (timeout 70), past-reference-recall and scheduled-wakeup-guard (timeout 5, fail-open); autostart + awaiting-owner stay hosted', () => {
+test('wiring: UserPromptSubmit spawns advisory-relay (timeout 70), past-reference-recall and opt-in-multiplexer (timeout 5, fail-open); autostart + awaiting-owner stay hosted', () => {
   const ups = entries('UserPromptSubmit', null);
   assert.deepStrictEqual(ups.map((c) => path.basename(c.split(' ')[1])), [
-    'advisory-relay.js', 'past-reference-recall.js', 'scheduled-wakeup-guard.js',
-    'lane-misroute-guard.js', 'bg-quiet-sweep.js', 'pm-intake-a.js', 'session-mode-refresh.js',
+    'advisory-relay.js', 'past-reference-recall.js', 'opt-in-multiplexer.js',
+    'bg-quiet-sweep.js', 'pm-intake-a.js', 'session-mode-refresh.js',
   ]);
   const g = HOOKS.UserPromptSubmit.find((x) => x.hooks.some((h) => h.command.includes('/hooks/advisory-relay.js')));
   const relay = g.hooks.find((h) => h.command.includes('/hooks/advisory-relay.js'));
   const recall = g.hooks.find((h) => h.command.includes('/hooks/past-reference-recall.js'));
-  const guard = g.hooks.find((h) => h.command.includes('/hooks/scheduled-wakeup-guard.js'));
+  const mux = g.hooks.find((h) => h.command.includes('/hooks/opt-in-multiplexer.js UserPromptSubmit'));
   // 1859f6241 raised hooks.json timeout 10 -> 70 (probe + card verifies + margin)
   assert.strictEqual(relay.timeout, 70);
   assert.strictEqual(recall.timeout, 5);
   assert.strictEqual(recall.onFailure, 'continue');
-  assert.strictEqual(guard.timeout, 5);
-  assert.strictEqual(guard.onFailure, 'continue');
+  assert.strictEqual(mux.timeout, 5);
+  assert.strictEqual(mux.onFailure, 'continue');
   assert.ok(!ups.some((c) => c.includes('/hooks/awaiting-owner.js')));
   assert.ok(!ups.some((c) => c.includes('/hooks/runs-watch-autostart.js')));
   assert.ok(HOOKS.SessionStart.some((x) => x.hooks.some((h) => h.command.includes('/hooks/runs-watch-autostart.js'))));
-  const pre = entries('PreToolUse', 'ScheduleWakeup').filter((c) => c.includes('/hooks/scheduled-wakeup-guard.js'));
+  const pre = entries('PreToolUse', 'ScheduleWakeup').filter((c) => c.includes('opt-in-multiplexer'));
   assert.strictEqual(pre.length, 1);
 });
 

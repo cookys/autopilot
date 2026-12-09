@@ -8,7 +8,7 @@ const HOOK = path.join(__dirname, 'lane-misroute-guard.js');
 const K6 = '操作員在 console 底部的「我問」區看得到完整的題目，待決 pane 三塊版面 mods/live/pages/decide.ts';
 const dispatch = (body) => `<channel source="fleet" from="x" kind="dispatch" priority="normal">\n${body}\n</channel>`;
 function run(prompt, env = {}) {
-  return spawnSync('node', [HOOK], { input: JSON.stringify({ prompt, cwd: '/' }), encoding: 'utf8', env: { ...process.env, AUTOPILOT_LANE: 'autopilot', ...env } });
+  return spawnSync('node', [HOOK], { input: JSON.stringify({ prompt, cwd: '/' }), encoding: 'utf8', env: { ...process.env, AUTOPILOT_LANE: 'autopilot', AUTOPILOT_HOOK_LANE_MISROUTE_GUARD: '1', ...env } });
 }
 
 test('01M8K6R7G6-shaped dispatch to autopilot gets the misroute line naming codeforge', () => {

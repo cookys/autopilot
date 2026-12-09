@@ -357,7 +357,7 @@ test('foreman-guard: plain marker behaves exactly like no marker (l5 control den
 
 test('run-approval-gate: plain marker behaves exactly like no marker (l5 control asks)', () => {
   const f = fx();
-  const env = { ...f.env, AUTOPILOT_RUN_APPROVAL_MODE: 'ask-once' };
+  const env = { ...f.env, AUTOPILOT_RUN_APPROVAL_MODE: 'ask-once', AUTOPILOT_HOOK_RUN_APPROVAL_GATE: '1' };
   const payload = { hook_event_name: 'PreToolUse', session_id: 'smp-session', tool_name: 'Agent', tool_input: { prompt: 'x' }, cwd: f.repo };
   const g = path.join(__dirname, 'run-approval-gate.js');
   const none = hook(g, payload, env, ['PreToolUse']);

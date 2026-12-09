@@ -410,22 +410,34 @@ function hasNewEvidence(body, prior) {
   return evidenceTokens(body).some((t) => !old.has(t));
 }
 
+function normalizeMode(raw) {
+  if (typeof raw !== 'string') return null;
+  const v = raw.trim().toLowerCase();
+  if (v === 'shadow' || v === 'warn' || v === 'block' || v === 'off') return v;
+  if (v === 'enforce') return 'block';
+  return null;
+}
+
 function resolveMode(env = process.env) {
-  const fromEnv = env.AUTOPILOT_NO_OP_RERUN_MODE;
-  if (fromEnv === 'warn' || fromEnv === 'block' || fromEnv === 'off') return fromEnv;
+  const fromEnv = normalizeMode(env.AUTOPILOT_NO_OP_RERUN_MODE)
+    || normalizeMode(env.AUTOPILOT_HOOK_MODE_NO_OP_RERUN_GUARD);
+  if (fromEnv) return fromEnv;
   try {
     const cfgPath = env.AUTOPILOT_CONFIG_FILE || path.join(os.homedir(), '.autopilot', 'config.json');
     const j = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-    const mode = j && j.no_op_rerun && j.no_op_rerun.mode;
-    if (mode === 'warn' || mode === 'block' || mode === 'off') return mode;
+    const mode = normalizeMode(j && j.no_op_rerun && j.no_op_rerun.mode)
+      || normalizeMode(j && j['no-op-rerun-guard'] && j['no-op-rerun-guard'].mode);
+    if (mode) return mode;
   } catch { /* missing config → default */ }
-  return 'warn';
+  return 'shadow';
 }
 
 function applyMode(result, mode) {
-  if (mode === 'off') return { ...result, action: 'allow', decision: 'allow', rule: null };
-  if (result.decision === 'block' && mode !== 'block') {
-    return { ...result, action: 'warn', decision: 'warn' };
+  const m = normalizeMode(mode) || 'shadow';
+  if (m === 'off') return { ...result, action: 'allow', decision: 'allow', rule: null };
+  if (result.decision === 'block') {
+    if (m === 'shadow') return { ...result, action: 'would_block', decision: 'would_block' };
+    if (m !== 'block') return { ...result, action: 'warn', decision: 'warn' };
   }
   return result;
 }
@@ -478,12 +490,13 @@ function segmentRangeCovered(io, t, src) {
 /**
  * @param {object} input
  * phase: 'record' | 'check' | 'message'
- * mode: 'warn' | 'block' | 'off' (default warn). block keeps (a)(b) as block; warn downgrades them.
+ * mode: 'shadow' | 'warn' | 'block' | 'enforce' | 'off' (default shadow).
+ * block/enforce keeps (a)(b) as block; shadow downgrades them to would_block; warn downgrades them to warn.
  * (c) is always warn, never block.
  */
 function decideNoOpRerun(input) {
   const src = input || {};
-  const mode = src.mode || 'warn';
+  const mode = src.mode || 'shadow';
   const hookHead = src.head || '';
   const worktreeReal = resolveWorktree(src);
   const io = memoryOrDisk(src);

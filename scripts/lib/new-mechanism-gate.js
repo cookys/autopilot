@@ -402,11 +402,18 @@ function run(flags, env = process.env) {
   let res;
   try {
     if (!opts.base) throw new Error('--base is required');
-    if (flags['message-file']) {
+    // A base that does not resolve here (e.g. a clone without origin/develop) is classified up front, before
+    // any git diff, instead of dying in the generic gate_error path below. Verdict unchanged: fail_open.
+    if (git(root, ['rev-parse', '--verify', '--quiet', `${opts.base}^{commit}`]).status !== 0) {
+      const detail = `base ref ${opts.base} not found in this repo (fetch the remote or pass a sha)`;
+      stopLib.notifyPatrol(env, GATE, `gate_error: ${detail}`);
+      res = { gate: GATE, result: 'fail_open', reason: 'base_ref_missing', detail };
+    }
+    else if (flags['message-file']) {
       try { opts.message = fs.readFileSync(flags['message-file'], 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; opts.message = ''; }
     }
     else if (isCommit(root, opts.tip)) opts.message = gitOk(root, ['log', '-1', '--format=%B', opts.tip]);
-    res = evaluate(opts, env);
+    if (!res) res = evaluate(opts, env);
   } catch (e) {
     // Registered repos block on plan_repo_unreadable in every mode. Unregistered repos stay fail-open (M6-1).
     if (e instanceof Block && e.reason === 'plan_repo_unreadable') {

@@ -75,3 +75,122 @@ test('rejects a source redirected into .claude before reading records', t => {
   assert.equal(run.status, 1);
   assert.match(run.stderr, /Excluded source target/);
 });
+
+test('markdown zero-block grouping separates red-line defenses and opt-in 未開 from 其餘', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-md-group-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const dir = path.join(home, '.local/state/autopilot');
+  fs.mkdirSync(dir, { recursive: true });
+  const at = new Date(Date.now() - 60000).toISOString();
+  fs.writeFileSync(path.join(dir, 'guard-stats.jsonl'), [
+    { at, hook: 'cn-cli-outbound-guard', result: 'allow' },
+    { at, hook: 'pii-read-guard', result: 'allow' },
+    { at, hook: 'fleet-stop', result: 'allow' },
+    { at, hook: 'ask-decision', result: 'allow' }
+  ].map(r => JSON.stringify(r)).join('\n'));
+  const env = { HOME: home, AUTOPILOT_LIVE_DIR: path.join(home, 'live'), PATH: process.env.PATH };
+  const md = execFileSync(process.execPath, [path.join(__dirname, 'hook-member-stats.js'), '--days', '2'], { env, encoding: 'utf8' });
+  const section = md.split('## 攔下 0 次且有記錄（限已記錄的呼叫）')[1].split('## 無記錄')[0];
+  const optInZeroLine = section.split('\n').find(l => l.startsWith('opt-in 未開（目前設定，有 0 攔下記錄）'));
+  const defenseLine = section.split('\n').find(l => l.startsWith('低頻防線'));
+  const restLine = section.split('\n').find(l => l.startsWith('其餘：'));
+  assert.ok(optInZeroLine && optInZeroLine.includes('fleet-stop'), `expected fleet-stop in opt-in zero line, got: ${optInZeroLine}`);
+  assert.ok(defenseLine && defenseLine.includes('cn-cli-outbound-guard') && defenseLine.includes('pii-read-guard'), `expected red-line guards in defense line, got: ${defenseLine}`);
+  assert.ok(defenseLine.includes('tmux-server-guard') && defenseLine.includes('sendkeys-guard'), `expected tmux-server-guard and sendkeys-guard rationale in defense line, got: ${defenseLine}`);
+  assert.ok(restLine && restLine.includes('ask-decision'), `expected ask-decision in 其餘, got: ${restLine}`);
+  assert.ok(!restLine.includes('cn-cli-outbound-guard') && !restLine.includes('fleet-stop'), `misclassified member in 其餘: ${restLine}`);
+  const { markdown } = require('./hook-member-stats.js');
+  const synthetic = markdown({
+    start: at, end: at, sources: [], host: { sessions: 0, seats: [] }, hourly: [],
+    injection: {}, perTurn: { median: null, p95: null }, missing: [],
+    members: [
+      { member: 'tmux-server-guard', activation: '預設開', registrations: [], evidence: { runs: { rows: 1 } }, calls: 1, blocks: 0, rewrites: 0, hints: 0 },
+      { member: 'sendkeys-guard', activation: '預設開', registrations: [], evidence: { runs: { rows: 1 } }, calls: 1, blocks: 0, rewrites: 0, hints: 0 },
+      { member: 'ask-decision', activation: '預設開', registrations: [], evidence: { runs: { rows: 1 } }, calls: 1, blocks: 0, rewrites: 0, hints: 0 }
+    ],
+    zero: ['ask-decision', 'sendkeys-guard', 'tmux-server-guard']
+  }, 2);
+  const synSec = synthetic.split('## 攔下 0 次且有記錄（限已記錄的呼叫）')[1].split('## 無記錄')[0];
+  const synDef = synSec.split('\n').find(l => l.startsWith('低頻防線'));
+  const synRest = synSec.split('\n').find(l => l.startsWith('其餘：'));
+  assert.ok(synDef.split('：').at(-1).includes('tmux-server-guard') && synDef.split('：').at(-1).includes('sendkeys-guard'));
+  assert.ok(!synRest.includes('tmux-server-guard') && !synRest.includes('sendkeys-guard'));
+});
+
+test('includes pass-only stop-aggregator members in report.zero', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-stop-zero-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const dir = path.join(home, '.local/state/autopilot');
+  fs.mkdirSync(dir, { recursive: true });
+  const at = new Date(Date.now() - 60000).toISOString();
+  fs.writeFileSync(path.join(dir, 'stop-aggregator-audit.jsonl'), JSON.stringify({
+    at, session: 'stop-only-sess', counter: 1, gate: 'inbox-drain-gate', verdict: 'pass'
+  }) + '\n');
+  const env = { HOME: home, AUTOPILOT_LIVE_DIR: path.join(home, 'live'), PATH: process.env.PATH };
+  const report = JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'hook-member-stats.js'),
+    '--days', '2', '--json'], { env }));
+  const row = report.members.find(r => r.member === 'inbox-drain-gate');
+  assert.equal(row.calls, null);
+  assert.equal(row.blocks, 0);
+  assert.equal(row.rewrites, null);
+  assert.ok(report.zero.includes('inbox-drain-gate'), `expected inbox-drain-gate in zero, got: ${JSON.stringify(report.zero)}`);
+  assert.ok(!report.missing.includes('inbox-drain-gate'));
+});
+
+test('prefers pairing source with fewest missing fields when block counts match', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-retry-src-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const dir = path.join(home, '.local/state/autopilot');
+  fs.mkdirSync(dir, { recursive: true });
+  const base = Date.now() - 200000;
+  const iso = offset => new Date(base + offset).toISOString();
+  fs.writeFileSync(path.join(dir, 'guard-stats.jsonl'), [
+    { at: iso(0), hook: 'waiting-typed-guard', result: 'block' },
+    { at: iso(70000), hook: 'waiting-typed-guard', result: 'block' },
+    { at: iso(0), hook: 'owner-question-guard', result: 'block' }
+  ].map(r => JSON.stringify(r)).join('\n'));
+  fs.writeFileSync(path.join(dir, 'hook-log.jsonl'), [
+    { at: iso(0), hook: 'waiting-typed-guard', session: 'dual-s1', tool: 'Bash', input_digest: 'd1', decision: 'block' },
+    { at: iso(30000), hook: 'waiting-typed-guard', session: 'dual-s1', tool: 'Bash', input_digest: 'd1', decision: 'allow' },
+    { at: iso(70000), hook: 'waiting-typed-guard', session: 'dual-s1', tool: 'Bash', input_digest: 'd1', decision: 'block' },
+    { at: iso(130001), hook: 'waiting-typed-guard', session: 'dual-s1', tool: 'Bash', input_digest: 'd1', decision: 'allow' }
+  ].map(r => JSON.stringify(r)).join('\n'));
+  fs.writeFileSync(path.join(dir, 'stop-aggregator-audit.jsonl'), JSON.stringify({
+    at: iso(0), session: 'dual-s1', counter: 1, gate: 'owner-question-guard', verdict: 'block'
+  }) + '\n');
+  const env = { HOME: home, AUTOPILOT_LIVE_DIR: path.join(home, 'live'), PATH: process.env.PATH };
+  const report = JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'hook-member-stats.js'),
+    '--days', '2', '--json'], { env }));
+  const get = name => report.members.find(r => r.member === name);
+  assert.deepEqual(get('waiting-typed-guard').retry, { matched: 1, total: 2, ratio: 0.5 });
+  assert.deepEqual(get('owner-question-guard').retry, { status: '無法估計：記錄缺配對欄位', missing: ['tool', 'digest'] });
+});
+
+test('perTurn counts injection bytes keyed by normalized session_id', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-perturn-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const dir = path.join(home, '.local/state/autopilot');
+  fs.mkdirSync(dir, { recursive: true });
+  const at = new Date(Date.now() - 60000).toISOString();
+  fs.writeFileSync(path.join(dir, 'hook-log.jsonl'), [
+    { at, hook: 'lane-misroute-guard', decision: 'allow', event: 'UserPromptSubmit', session_id: 'sid-only', turn_id: 1, additionalContextBytes: 15 },
+    { at, hook: 'pm-intake-a', decision: 'allow', event: 'UserPromptSubmit', session_id: 'sid-only', turn_id: 1, systemMessageBytes: 5 }
+  ].map(r => JSON.stringify(r)).join('\n'));
+  const env = { HOME: home, AUTOPILOT_LIVE_DIR: path.join(home, 'live'), PATH: process.env.PATH };
+  const report = JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'hook-member-stats.js'),
+    '--days', '2', '--json'], { env }));
+  assert.deepEqual(report.perTurn, { median: 20, p95: 20 });
+});
+
+test('skips vanished or dangling fleet-identity-cache entry when safeTarget returns null', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-cache-null-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const live = path.join(home, 'live');
+  const cache = path.join(live, 'fleet-identity-cache');
+  fs.mkdirSync(cache, { recursive: true });
+  fs.symlinkSync(path.join(home, 'nonexistent.json'), path.join(cache, '0123456789abcdef0123456789abcdef.json'));
+  const env = { HOME: home, AUTOPILOT_LIVE_DIR: live, PATH: process.env.PATH };
+  const report = JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'hook-member-stats.js'),
+    '--days', '2', '--json'], { env }));
+  assert.equal(report.host.sessions, 0);
+});

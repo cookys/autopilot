@@ -152,8 +152,8 @@ async function consume(source, members, start, end, stats) {
       if (counts.length) {
         const bytes = counts.reduce((a,b) => a+b);
         stats.samples[event].push(bytes);
-        if (r.session && r.turn_id != null) {
-          const key = JSON.stringify([r.session,r.turn_id]);
+        if (session && r.turn_id != null) {
+          const key = JSON.stringify([session,r.turn_id]);
           stats.turns.set(key,(stats.turns.get(key) || 0)+bytes);
         }
       }
@@ -197,9 +197,12 @@ function summarize(row) {
   row.medianSeconds = n ? (times[Math.floor((n - 1) / 2)] + times[Math.floor(n / 2)]) / 2 : null;
   row.p95Seconds = n ? times[Math.ceil(n * 0.95) - 1] : null;
   if (row.blocks > 0) {
-    // Choose the same single-source denominator as the block column.
-    const records = Object.values(row.pairs || {}).find(list => list.filter(x => x.blocked).length === row.blocks);
-    const missing = ['session','tool','digest'].filter(k => records.some(x => typeof x[k] !== 'string' || !x[k]));
+    // Choose a single-source denominator matching the block column, preferring fewest missing pairing fields.
+    const pairKeys = ['session', 'tool', 'digest'];
+    const { records, missing } = Object.values(row.pairs || {})
+      .filter(list => list.filter(x => x.blocked).length === row.blocks)
+      .map(list => ({ records: list, missing: pairKeys.filter(k => list.some(x => typeof x[k] !== 'string' || !x[k])) }))
+      .sort((a, b) => a.missing.length - b.missing.length)[0];
     if (missing.length) row.retry = {status:'無法估計：記錄缺配對欄位', missing};
     else {
       const pending = new Map();
@@ -258,6 +261,7 @@ async function main() {
     if (cache) for (const name of fs.readdirSync(cache)) {
       if (!/^[a-f0-9]{32}\.json$/.test(name)) continue;
       const file = safeTarget(path.join(cache,name));
+      if (!file) continue;
       try {
         const entry = JSON.parse(fs.readFileSync(file));
         const seat = stop.seatOf({FLEET_ADDRESS:entry.address});
@@ -276,7 +280,7 @@ async function main() {
   }
   const rows = [...members.values()].map(summarize).sort((a,b) => a.member.localeCompare(b.member));
   const report = { start: new Date(start).toISOString(), end: new Date(end).toISOString(), sources, members: rows,
-    zero: rows.filter(r => (r.calls || r.evidence.decisions) && r.blocks === 0 && r.rewrites === 0).map(r => r.member),
+    zero: rows.filter(r => (r.calls || r.evidence.decisions || r.evidence.stop) && r.blocks === 0 && (r.rewrites === 0 || r.rewrites === null)).map(r => r.member),
     missing: rows.filter(r => !Object.keys(r.evidence).length).map(r => r.member) };
   report.host = {sessions:stats.sessions.size, seats:[...new Set([...stats.sessions].map(s => stats.names.get(s)).filter(Boolean))].sort()};
   report.seat = stats.seat;
@@ -303,8 +307,22 @@ function displayPath(file) {
   return file.replace(/^\/run\/user\/\d+\//, '/run/user/$UID/');
 }
 
+const DEFENSES = {
+  'pii-read-guard': 'hooks/README.md 防個資讀取',
+  'secret-output-redact': 'hooks/README.md 防機密與個資外流',
+  'commit-secret-scan': 'hooks/README.md 防提交機密',
+  'cn-cli-outbound-guard': 'hooks/README.md 防外送內網/金鑰給中國雲端 CLI',
+  'claude-home-read-guard': 'hooks/README.md 防未授權存取 ~/.claude 紅線',
+  'exec-boundary': 'hooks/README.md 防強推/遞迴 rm/DROP/sudo rm 不可逆邊界',
+  'branch-protection': 'hooks/README.md 防受保護分支直接提交/強推',
+  'tmux-server-guard': '依名稱判定：不可逆/紅線 tmux server 防護',
+  'sendkeys-guard': '依名稱判定：不可逆/紅線 send-keys 防護'
+};
+
 function markdown(r, days) {
-  const defenses = new Set(['pii-read-guard','secret-output-redact','commit-secret-scan']);
+  const defenses = new Set(Object.keys(DEFENSES));
+  const defenseNote = Object.entries(DEFENSES).map(([k, v]) => `${k}（${v}）`).join('、');
+  const optInOff = new Set(r.members.filter(m => m.activation === 'opt-in 未開').map(m => m.member));
   const lines = ['# 掛鉤成員量測', '', '指令：`node scripts/hook-member-stats.js --days ' + days + (r.probe ? ' --probe-injection' : '') + (r.seat ? ' --seat '+r.seat : '') + '`',
     '', '## 這台主機有哪些席的記錄','', 'Session 數：'+r.host.sessions+'。席名：'+(r.host.seats.join('、') || '無可對應席名')+'。','', r.start + ' 至 ' + r.end + '（UTC）；主機以外未計。', '',
     '僅計可觀測記錄。跨事件共用的成員合列。呼叫數是執行記錄筆數；若父子程序皆記錄，可能重複。擋停與改寫取各來源相應筆數最大值，單位為記錄；規則命中可能一呼叫多筆。Stop 成員回傳 block 後仍可能被匯總器放行。',
@@ -320,9 +338,11 @@ function markdown(r, days) {
       Object.keys(m.evidence).join(', ') || '無記錄，攔下次數未知'];
     lines.push('| ' + fields.map(x => x ?? '未知').join(' | ') + ' |');
   }
-  lines.push('', '## 攔下 0 次且有記錄（限已記錄的呼叫）', '', 'opt-in 未開（目前設定，無執行記錄）：' + (r.members.filter(m => m.activation === 'opt-in 未開' && !Object.keys(m.evidence).length).map(m => m.member).join('、') || '無'),
-    '低頻防線（hooks/README.md：pii-read-guard 防個資讀取、secret-output-redact 防機密外流、commit-secret-scan 防提交機密）：' + (r.zero.filter(n => defenses.has(n)).join('、') || '無'),
-    '其餘：' + (r.zero.filter(n => !defenses.has(n)).join('、') || '無'),
+  lines.push('', '## 攔下 0 次且有記錄（限已記錄的呼叫）', '',
+    'opt-in 未開（目前設定，有 0 攔下記錄）：' + (r.zero.filter(n => optInOff.has(n)).join('、') || '無'),
+    'opt-in 未開（目前設定，無執行記錄）：' + (r.members.filter(m => m.activation === 'opt-in 未開' && !Object.keys(m.evidence).length).map(m => m.member).join('、') || '無'),
+    '低頻防線（' + defenseNote + '）：' + (r.zero.filter(n => !optInOff.has(n) && defenses.has(n)).join('、') || '無'),
+    '其餘：' + (r.zero.filter(n => !optInOff.has(n) && !defenses.has(n)).join('、') || '無'),
     '', '## 無記錄', '', r.missing.join('、') || '無');
   lines.push('', '## 限制與重試近似', '',
     '以同一 session、同工具且輸入摘要相同作為近似相同的保守條件。每次放行只配對最近 60 秒內的一次 block；此比例不能判定真正的誤擋率。digest 指輸入摘要。','');
@@ -348,4 +368,6 @@ function markdown(r, days) {
   return lines.join('\n');
 }
 
-main().catch(e => { console.error(e.message); process.exitCode = 1; });
+module.exports = { DEFENSES, markdown };
+
+if (require.main === module) main().catch(e => { console.error(e.message); process.exitCode = 1; });

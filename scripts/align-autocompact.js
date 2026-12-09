@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { isDeepStrictEqual } = require('util');
-const TARGETS = { pm: 320000, lead: 350000, worker: 350000, family: { fable: 350000, opus: 350000, sonnet: 350000, haiku: 350000 } };
+const TARGETS = { pm: 350000, lead: 350000, worker: 350000, family: { fable: 350000, opus: 350000, sonnet: 350000, haiku: 350000 } };
 const familyOf = (m) => (typeof m === 'string' ? ['fable', 'opus', 'sonnet', 'haiku'].find((f) => m.toLowerCase().includes(f)) : undefined);
 const args = process.argv.slice(2);
 function value(flag) { const i = args.indexOf(flag); return i < 0 ? undefined : args[i + 1]; }

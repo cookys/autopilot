@@ -1,0 +1,191 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { frictionSession, writeJsonl, line, toolUse, toolResult } = require('./lib/ar-friction-fixtures');
+
+const ROOT = path.join(__dirname, '..');
+const SCRIPT = path.join(__dirname, 'ar-friction.js');
+const SINCE = '2026-12-09T01:00:00.000Z';
+
+function run(args, envExtra) {
+  return spawnSync(process.execPath, [SCRIPT, ...args], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    env: { ...process.env, ...envExtra },
+  });
+}
+
+function writeStub(dir, body) {
+  const file = path.join(dir, 'stub.js');
+  fs.writeFileSync(file, `#!/usr/bin/env node\n${body}\n`);
+  fs.chmodSync(file, 0o755);
+  return file;
+}
+
+function readOut(file) {
+  return fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+}
+
+function extract(dir, stubBody) {
+  const transcript = path.join(dir, 'session.jsonl');
+  const out = path.join(dir, 'out.jsonl');
+  writeJsonl(transcript, frictionSession());
+  const stub = writeStub(dir, stubBody);
+  const res = run(
+    ['extract', '--transcript', transcript, '--seat', 'seat-a', '--since', SINCE, '--out', out, '--task', 'TASK1'],
+    { AR_FRICTION_LLM_CMD: stub }
+  );
+  return { res, out, rows: res.status === 0 && fs.existsSync(out) ? readOut(out) : [] };
+}
+
+const PLAIN_STUB = `
+let s = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (d) => { s += d; });
+process.stdin.on('end', () => {
+  const events = JSON.parse(s.slice(s.indexOf('[')));
+  const out = events.map((e) => ({
+    n: e.n,
+    desc: '合成事件',
+    verdict: e.category === 'gate_block' ? 'right' : 'unknown',
+  }));
+  process.stdout.write(JSON.stringify(out));
+});
+`;
+
+test('extracts block, retry, tool failure, and leftover worktree with minutes', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ar-friction-'));
+  const { res, rows } = extract(dir, PLAIN_STUB);
+  assert.equal(res.status, 0, res.stderr);
+  const gate = rows.find((r) => r.category === 'gate_block');
+  const retry = rows.find((r) => r.category === 'retry' && r.minutes === 10);
+  const fail = rows.find((r) => r.category === 'tool_fail');
+  const left = rows.find((r) => r.category === 'worktree_left');
+  const wait = rows.find((r) => r.category === 'wait');
+  const repeat = rows.find((r) => r.category === 'repeat_manual');
+  assert.ok(gate && gate.minutes === 4 && gate.gate === 'claude-home-read-guard');
+  assert.equal(gate.verdict, 'right');
+  assert.ok(retry);
+  assert.ok(fail && fail.minutes === 3);
+  assert.ok(left && left.minutes === 31);
+  assert.ok(wait && wait.minutes === 20);
+  assert.ok(repeat && repeat.minutes === 2 && repeat.turns === 3);
+  assert.equal(rows.filter((r) => r.category === 'tool_fail').length, 1);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('quoted or path desc from the stub is cleared', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ar-friction-'));
+  const { rows } = extract(dir, `
+let s = '';
+process.stdin.on('data', (d) => { s += d; });
+process.stdin.on('end', () => {
+  const events = JSON.parse(s.slice(s.indexOf('[')));
+  process.stdout.write(JSON.stringify(events.map((e) => ({
+    n: e.n, desc: '看到 /tmp/x 與「引號」', verdict: 'unknown',
+  }))));
+});
+`);
+  assert.ok(rows.length > 0);
+  for (const row of rows) assert.equal(row.desc, '');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('extra model fields do not appear on output rows', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ar-friction-'));
+  const { rows } = extract(dir, `
+let s = '';
+process.stdin.on('data', (d) => { s += d; });
+process.stdin.on('end', () => {
+  const events = JSON.parse(s.slice(s.indexOf('[')));
+  process.stdout.write(JSON.stringify(events.map((e) => ({
+    n: e.n, desc: '沒有多餘', verdict: 'wrong', leak: 'secret-value', raw: 'nope',
+  }))));
+});
+`);
+  assert.ok(rows.length > 0);
+  for (const row of rows) {
+    assert.equal(Object.hasOwn(row, 'leak'), false);
+    assert.equal(Object.hasOwn(row, 'raw'), false);
+    assert.deepEqual(Object.keys(row).sort(), ['category', 'count', 'desc', 'gate', 'minutes', 'seat', 'task_id', 'ts', 'turns', 'verdict']);
+  }
+  const gate = rows.find((r) => r.category === 'gate_block');
+  assert.equal(gate.verdict, 'wrong');
+  assert.equal(gate.desc, '沒有多餘');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('model command failure still emits rows with empty desc and unknown verdict', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ar-friction-'));
+  const { res, rows } = extract(dir, 'process.exit(1);');
+  assert.equal(res.status, 0, res.stderr);
+  assert.ok(rows.length > 0);
+  for (const row of rows) {
+    assert.equal(row.desc, '');
+    assert.equal(row.verdict, 'unknown');
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('rollup sorts by minutes and counts seats', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ar-friction-'));
+  const a = path.join(dir, 'a.jsonl');
+  const b = path.join(dir, 'b.jsonl');
+  const base = { task_id: 'T', turns: 1, verdict: 'unknown', desc: '' };
+  writeJsonl(a, [
+    { ...base, ts: '2026-12-09T03:00:00.000Z', seat: 's1', category: 'tool_fail', minutes: 5, gate: '', count: 1 },
+    { ...base, ts: '2026-12-09T03:05:00.000Z', seat: 's1', category: 'gate_block', minutes: 9, gate: 'home-guard', count: 2, verdict: 'right' },
+  ]);
+  writeJsonl(b, [
+    { ...base, ts: '2026-12-09T03:10:00.000Z', seat: 's2', category: 'tool_fail', minutes: 1, gate: '', count: 1 },
+    { ...base, ts: '2026-12-09T03:20:00.000Z', seat: 's3', category: 'gate_block', minutes: 4, gate: 'home-guard', count: 1 },
+  ]);
+  const res = run(['rollup', a, b, '--top', '10', '--json']);
+  assert.equal(res.status, 0, res.stderr);
+  const rows = JSON.parse(res.stdout);
+  assert.equal(rows[0].category, 'gate_block');
+  assert.equal(rows[0].gate, 'home-guard');
+  assert.equal(rows[0].minutes, 13);
+  assert.equal(rows[0].count, 3);
+  assert.equal(rows[0].seats, 2);
+  assert.equal(rows[1].category, 'tool_fail');
+  assert.equal(rows[1].minutes, 6);
+  assert.equal(rows[1].seats, 2);
+  const top = run(['rollup', a, b, '--top', '1']);
+  assert.equal(top.status, 0, top.stderr);
+  assert.match(top.stdout.split('\n')[0], /gate_block/);
+  assert.equal(top.stdout.trim().split('\n').length, 1);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('a hetero worktree launch without remove is worktree_left', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ar-friction-'));
+  const transcript = path.join(dir, 'session.jsonl');
+  const out = path.join(dir, 'out.jsonl');
+  writeJsonl(transcript, [
+    line('assistant', '2026-12-09T04:00:00.000Z', [toolUse('h1', 'Bash', { command: 'dispatch-hetero --lane demo' })]),
+    line('user', '2026-12-09T04:01:00.000Z', [toolResult('h1', 'started', false)]),
+    line('assistant', '2026-12-09T04:11:00.000Z', [{ type: 'text', text: 'still open' }]),
+  ]);
+  const stub = writeStub(dir, 'process.exit(1);');
+  const res = run(
+    ['extract', '--transcript', transcript, '--seat', 'seat-b', '--since', SINCE, '--out', out, '--task', 'TASK2'],
+    { AR_FRICTION_LLM_CMD: stub }
+  );
+  assert.equal(res.status, 0, res.stderr);
+  const rows = readOut(out);
+  const left = rows.find((r) => r.category === 'worktree_left');
+  assert.ok(left && left.minutes === 11);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('extractor source names no non-Claude engine', () => {
+  const src = fs.readFileSync(SCRIPT, 'utf8');
+  for (const word of ['dispatch-hetero', 'cc-shim', 'endpoint', 'glm', 'qwen', 'grok', 'agy', 'codex']) {
+    assert.equal(src.includes(word), false, word);
+  }
+});

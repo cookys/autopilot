@@ -1,9 +1,9 @@
 ---
 name: project-lifecycle
 description: >
-  Bootstrap, organize, or archive project tracking docs and INDEX.
-  Use when: "archive this project", "bootstrap from plan", "歸檔這個專案".
-  Not for: authoring plans (→ references/plan-template.md), picking next work (→ next), quality gates (→ quality-pipeline).
+  Bootstrap, organize, or archive project docs and INDEX.
+  Use when: "archive this project", "歸檔這個專案".
+  Not for: authoring plans (→ references/plan-template.md), next work (→ next), quality gates (→ quality-pipeline).
 ---
 
 # Project Lifecycle

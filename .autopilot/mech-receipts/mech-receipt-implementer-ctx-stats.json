@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-09-implementer-ctx-stats.md@fb8bd35b5af4d4c7a9c57dd0d3de0913c716262c#implementer-ctx-stats",
+  "plan_base_sha": "fb8bd35b5af4d4c7a9c57dd0d3de0913c716262c",
+  "trio_artifact": "trio-implementer-ctx-stats.json",
+  "pm_ruling": "01M9CY737K7T7JEJ22JJXY1KHC",
+  "note": "PM ruling 01M9CY737K7T7JEJ22JJXY1KHC: one single-seat SHIP-AS-IS review (of 0e4337a7a9a1d9e6f8349fa3dfa9a4dbf6a21689) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "implementer-ctx-stats",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "0e4337a7a9a1d9e6f8349fa3dfa9a4dbf6a21689",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=all three required fixes in scripts/implementer-ctx-stats.js and its mirror platforms/codex/plugin/scripts/implementer-ctx-stats.js plus tests 7-9 in scripts/implementer-ctx-stats.test.js; evidence=(1) classifyEngine enforces /^[a-z0-9_-]{1,24}$/.test(r) with 'other:unknown' fallback, blocking pipes, newlines, empty and >24-char runners while preserving lowercased valid IDs, verified end-to-end in test 7 which fails pre-diff and passes post-diff; (2) dist() sorts the finite-filtered copy ascending and reads a[a.length - 1] (or null when empty) instead of Math.max(...a), verified by test 8 with 200k samples which overflows pre-diff and passes post-diff; (3) buildStats suppresses num_turns_missing when ts.length > 0 and suppresses reasoning_tokens_missing when o.per_request.requests_with_thinking_tokens is truthy while keeping grok/ledger missing flags intact, verified by test 9 which fails pre-diff and passes post-diff; (4) both script mirrors have identical pre/post blob hashes (a8e3946dfa..ef1ad293da) and identical hunks; conclusion=all three spec items are fixed cleanly with red-to-green regression coverage, exact mirror parity, and no new defects introduced",
+      "raw_log": "/tmp/dispatch-review-log-CzUiqV",
+      "error": null,
+      "usage": {
+        "total_tokens": 13426,
+        "input_tokens": 5101,
+        "output_tokens": 8325,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "diff_sha256": "c5266e9ff99e9ac605b5aecec0c5c80d5e9b6160a8e7ac4c516cdd3c92f78f0f",
+      "head_sha": "0e4337a7a9",
+      "reauthor_note": "head_sha rewritten from 66f28369aa to 0e4337a7a9 (re-signed commit, identical tree); review itself was of 66f28369aab7cc251ac6a6c9cfab669ed72ac5cd"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/implementer-ctx-stats.js",
+      "mode": "100644",
+      "before": null,
+      "after": "ef1ad293da037e5736c89645d99adbc08418ca6d"
+    }
+  ]
+}

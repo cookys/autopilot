@@ -1,9 +1,9 @@
 ---
 name: profiling
 description: >
-  Evidence-first performance profiling (tools → logs → code) for latency, CPU, memory, and regressions.
-  Use when: slow queries, high latency, CPU/memory spikes.
-  Not for: crashes/logic bugs (→ debug), slow test design (→ test-strategy).
+  Evidence-first profiling for latency, CPU, and memory.
+  Use when: slow queries, "效能變慢".
+  Not for: crashes (→ debug), slow test design (→ test-strategy).
 ---
 
 # Evidence-First Profiling

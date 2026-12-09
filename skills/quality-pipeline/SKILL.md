@@ -1,9 +1,9 @@
 ---
 name: quality-pipeline
 description: >
-  Run pre-commit/pre-merge quality gates: tests, completeness scan, and code review.
+  Pre-commit and pre-merge gates: tests, scan, and review.
   Use when: "quality gate", "is this ready to commit?", "品質檢查".
-  Not for: writing tests (→ TDD), CI debugging, external review feedback.
+  Not for: writing tests (→ TDD), CI debugging, external review.
 ---
 
 # Quality Pipeline (Unified Quality Gate)

@@ -1,8 +1,8 @@
 ---
 name: doc-sync
 description: >
-  Report-only doc-vs-code drift audit via deterministic gate plus bounded LLM sweep.
-  Use when: "doc-sync", "check for doc drift", "文件跟 code 同步嗎".
+  Report-only doc-vs-code drift audit.
+  Use when: "doc-sync", "文件跟 code 同步嗎".
   Not for: writing docs from scratch, single typos, build/test checks (→ quality-pipeline).
 ---
 

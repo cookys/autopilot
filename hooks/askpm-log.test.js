@@ -535,7 +535,7 @@ test('wiring: askpm-log is default-on via the relay, not a per-prompt spawn', ()
   const ups = commands('UserPromptSubmit');
   assert.ok(ups.some((c) => c.includes('/hooks/advisory-relay.js')), 'advisory-relay stays on UserPromptSubmit');
   assert.ok(ups.some((c) => c.includes('/hooks/past-reference-recall.js')), 'past-reference-recall stays on UserPromptSubmit');
-  assert.ok(ups.some((c) => c.includes('/hooks/scheduled-wakeup-guard.js')), 'scheduled-wakeup-guard is a UserPromptSubmit process');
+  assert.ok(ups.some((c) => c.includes('/hooks/opt-in-multiplexer.js UserPromptSubmit')), 'UserPromptSubmit opt-in multiplexer is wired');
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, 'opt-in-manifest.json'), 'utf8'));
   assert.equal((manifest.opt_in || []).includes('askpm-log'), false, 'askpm-log is default-on (G6 P3), not in the opt-in manifest');
   const mux = fs.readFileSync(path.join(__dirname, 'opt-in-multiplexer.js'), 'utf8');

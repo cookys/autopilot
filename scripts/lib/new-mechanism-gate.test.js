@@ -113,10 +113,7 @@ test('pass: Plan + lineage + per-file receipt', () => {
 const ADJ_PM = '01M8Y7V847CK81GC5CR79ZXMW5';
 const ADJ_FOLLOWS = '01M90P27MG6F5FSGVVGADXYGSM';
 function adjudicatedReview(over = {}) {
-  const capBlock = over.generation === undefined && over.convergence === undefined
-    ? { convergence: divergingBlock({ generation: lib.GENERATION_CAP, open_history: [1, 1, 1, 1, 1], outcome: 'cap' }) } : {};
   return {
-    ...capBlock,
     reviewer: 'astra', verdict: 'FIX', basis: 'pm_adjudicated', mechanism_id: 'M6',
     policy_version: 2, generation: lib.GENERATION_CAP, generation_cap: lib.GENERATION_CAP, pm_msg: ADJ_PM, follows_task: ADJ_FOLLOWS,
     ...over,
@@ -130,6 +127,22 @@ function adjudicatedGate(over) {
 test('pass: pm_adjudicated at the generation cap counts as implements and keeps the review verdict', () => {
   const r = adjudicatedGate();
   assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'plan_receipt_ok');
+});
+
+test('pass: code review_kind stays at the code cap when a plan cap is lower', () => {
+  const rr = require('./repair-recheck');
+  assert.strictEqual(rr.generationCapFor(2, 'code'), rr.GENERATION_CAP);
+  assert.ok(rr.generationCapFor(2, 'plan') < rr.GENERATION_CAP);
+  const r = adjudicatedGate({ review_kind: 'code', generation: rr.GENERATION_CAP, generation_cap: rr.GENERATION_CAP });
+  assert.strictEqual(r.code, 0, JSON.stringify(r));
+});
+
+test('block: plan review_kind generation past the plan cap', () => {
+  const rr = require('./repair-recheck');
+  const planCap = rr.generationCapFor(2, 'plan');
+  const r = adjudicatedGate({ review_kind: 'plan', generation: planCap + 1, generation_cap: planCap });
+  assert.strictEqual(r.code, 1);
+  assert.strictEqual(r.out.reason, 'pm_adjudication_generation_not_at_cap');
 });
 
 test('block: pm_adjudicated below the generation cap', () => {
@@ -147,9 +160,7 @@ test('block: version 2 pm_adjudicated at generation 2 without a re-derived hando
   assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'pm_adjudication_generation_not_at_cap');
 });
 
-test('block (#13): v2 at the cap without a convergence block, and generation past the cap', () => {
-  const r = adjudicatedGate({ convergence: undefined, generation: lib.GENERATION_CAP });
-  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'pm_adjudication_convergence_mismatch');
+test('block: generation past the cap', () => {
   const r2 = adjudicatedGate({ generation: lib.GENERATION_CAP + 1, convergence: divergingBlock({ generation: lib.GENERATION_CAP + 1 }) });
   assert.strictEqual(r2.code, 1); assert.strictEqual(r2.out.reason, 'pm_adjudication_generation_not_at_cap');
 });

@@ -438,6 +438,9 @@ function main() {
     process.stderr.write(`BLOCKED: ${REASON}\n`);
     process.exit(2);
   }
+  if (decided.decision === 'would_block') {
+    process.exit(0);
+  }
   const line = `WARN: ${REASON} (${decided.rule})`;
   process.stderr.write(`${line}\n`);
   if (event === 'PreToolUse') {

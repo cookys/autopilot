@@ -54,7 +54,13 @@ test('hook (a): a green command is blocked in block mode and warned by default',
   assert.equal(row.rule, 'a');
   assert.equal(row.decision, 'block');
   assert.equal(row.intercepted, true);
-  const warned = run(pre, { XDG_RUNTIME_DIR: dir, AUTOPILOT_HOOK_LOG: log });
+  const shadow = run(pre, { XDG_RUNTIME_DIR: dir, AUTOPILOT_HOOK_LOG: log });
+  assert.equal(shadow.status, 0);
+  assert.equal(shadow.stderr, '');
+  const shadowRow = JSON.parse(fs.readFileSync(log, 'utf8').trim().split('\n').pop());
+  assert.equal(shadowRow.decision, 'would_block');
+  assert.equal(shadowRow.intercepted, false);
+  const warned = run(pre, { XDG_RUNTIME_DIR: dir, AUTOPILOT_NO_OP_RERUN_MODE: 'warn', AUTOPILOT_HOOK_LOG: log });
   assert.equal(warned.status, 0);
   assert.match(warned.stderr, /WARN: 已綠，結果不會變 \(a\)/);
 });

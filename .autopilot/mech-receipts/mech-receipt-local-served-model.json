@@ -1,0 +1,88 @@
+{
+  "plan": "autopilot:project/plans/2026-12-09-local-served-model.md@62f3bdd64bdd9961a8c30f95a1e42abffb141ab6#local-served-model",
+  "plan_base_sha": "62f3bdd64bdd9961a8c30f95a1e42abffb141ab6",
+  "trio_artifact": "trio-local-served-model.json",
+  "pm_ruling": "01M9BVG97BGG6QDB3XSAZCQX6T",
+  "note": "PM ruling 01M9BVG97BGG6QDB3XSAZCQX6T: g2 (FIX-THEN-SHIP @5bf270d851) plus the two red-then-green fixes in 932bd29392 count as implements; includes 01M9BB6PEJXW8TJTXASDCM3YF6.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.2-astra",
+    "verdict": "FIX-THEN-SHIP",
+    "mechanism_id": "local-served-model",
+    "source_verdict": "FIX-THEN-SHIP",
+    "source_head_sha": "5bf270d851743067e8ed31160d041e97d2068fab",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.2-astra",
+      "status": "reviewed",
+      "verdict": "FIX-THEN-SHIP",
+      "findings": "🟠 [bench-remote-host-skips-wait] MUST-FIX With an active bench window and the loopback setting at 0, point a listed endpoint at a remote HTTPS gateway named `127.gpu.example.org`. The `127.*` shell pattern matches that DNS name, so the dispatch skips the lock. Parse the URL hostname and apply the 127/8 check only to a validated IPv4 address.\nclass: loopback-misclassification\nclass_sites: [\"scripts/dispatch-hetero.sh:547\",\"platforms/codex/plugin/scripts/dispatch-hetero.sh:547\"]\n🟠 [served-model-id-rewritten] MUST-FIX For an unpinned dispatch requesting `glm`, let `/models` return the single ID `glm|local`. The probe reports success, but the shell wrapper replaces the pipe with a space. The worker and reviewed-implementer environment then receive `glm local`, an ID the endpoint never advertised. Decode `served_model` directly from `PROBE_JSON` outside the delimiter-sanitized status fields.\nclass: lossy-model-id-transfer\nclass_sites: [\"scripts/lib/endpoint-probe.sh:24\",\"platforms/codex/plugin/scripts/lib/endpoint-probe.sh:24\"]",
+      "findings_list": [
+        "🟠 [bench-remote-host-skips-wait] MUST-FIX With an active bench window and the loopback setting at 0, point a listed endpoint at a remote HTTPS gateway named `127.gpu.example.org`. The `127.*` shell pattern matches that DNS name, so the dispatch skips the lock. Parse the URL hostname and apply the 127/8 check only to a validated IPv4 address.\nclass: loopback-misclassification\nclass_sites: [\"scripts/dispatch-hetero.sh:547\",\"platforms/codex/plugin/scripts/dispatch-hetero.sh:547\"]",
+        "🟠 [served-model-id-rewritten] MUST-FIX For an unpinned dispatch requesting `glm`, let `/models` return the single ID `glm|local`. The probe reports success, but the shell wrapper replaces the pipe with a space. The worker and reviewed-implementer environment then receive `glm local`, an ID the endpoint never advertised. Decode `served_model` directly from `PROBE_JSON` outside the delimiter-sanitized status fields.\nclass: lossy-model-id-transfer\nclass_sites: [\"scripts/lib/endpoint-probe.sh:24\",\"platforms/codex/plugin/scripts/lib/endpoint-probe.sh:24\"]"
+      ],
+      "no_finding_proof": null,
+      "raw_log": "/tmp/dispatch-review-log-95kNAF",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "diff_sha256": "63ee44d85c067f92a04937e285259f893d960a7b75fb8b2c48562b7dbac3fdc2",
+      "head_sha": "5bf270d851743067e8ed31160d041e97d2068fab"
+    },
+    "policy_version": 2,
+    "basis": "pm_adjudicated",
+    "generation": 2,
+    "generation_cap": 5,
+    "pm_msg": "01M9BVG97BGG6QDB3XSAZCQX6T",
+    "follows_task": "01M99NQP8Z2JJ1959P3G58A98J"
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-consult.sh",
+      "mode": "100755",
+      "before": "5e2c592c50bd065fa96d5b3b97da02e866030e3d",
+      "after": "2b2c5f3f242f79e0df0cab52cf0d058fa69114bd"
+    },
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "1c255dc89baa3c3a9705a8000553f680ae0b14a2",
+      "after": "35da5b20e52e0d7e3a4173dca4756edfade26f67"
+    },
+    {
+      "path": "scripts/dispatch-review.sh",
+      "mode": "100755",
+      "before": "8dbc0205a12987efb64aa8f29f17cc28f9cc5406",
+      "after": "fab9becfd1a5bff91ddc3ed95cd2b9610f7b5f58"
+    },
+    {
+      "path": "scripts/leak-guard-registry.json",
+      "mode": "100644",
+      "before": "ded81b5ce45fc6685737ac5b7aac6a3885d35f62",
+      "after": "29d8538aca84b10accae09c2e20576e299323750"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "a3c926d586955225a34fad87979d57e7b657a446",
+      "after": "3f99872d6b938d4a51f831a84edb6b1da95d2196"
+    },
+    {
+      "path": "scripts/lib/endpoint-probe.js",
+      "mode": "100755",
+      "before": "b0b43ea0b1cc65209a12c4dde3aebd6a83727433",
+      "after": "d598c8d1fed14cc94635a1f8a786f26b78adb939"
+    },
+    {
+      "path": "scripts/lib/endpoint-probe.sh",
+      "mode": "100644",
+      "before": "f9a8c7d83c519c4207e06dede08297b6581499a4",
+      "after": "f893218b053180f9070b31f332f1cf2e589e2986"
+    },
+    {
+      "path": "scripts/lib/local-impl-slot.js",
+      "mode": "100644",
+      "before": "a3fc08c102e768ea4f9786ffb72c48db7e4d7b6d",
+      "after": "1bdad8e4434ce9631041c1f9d990f46369aeaaf7"
+    }
+  ]
+}

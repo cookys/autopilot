@@ -58,6 +58,7 @@ function done(result) {
 
 const endpoint = arg('endpoint');
 const model = arg('model');
+const strict = process.argv.includes('--strict-model');
 const budget = Number(arg('timeout-ms') || 2000);
 if (!endpoint || !model || !Number.isFinite(budget) || budget <= 0) {
   process.stderr.write('endpoint-probe: --endpoint and --model are required\n');
@@ -100,7 +101,13 @@ const req = lib.request(url, { method: 'GET', headers }, (res) => {
     if (code !== 200) done(result('unreachable', 'endpoint_unreachable', code, `HTTP ${code} from /models`));
     const ids = listedModels(Buffer.concat(chunks).toString('utf8'));
     if (ids === null) done(result('unreachable', 'endpoint_unreachable', code, '200 but /models is not a model list'));
-    if (!ids.includes(model)) done(result('unreachable', 'endpoint_unreachable', code, `model ${model} is not in the /models list`));
+    if (ids.length === 0) done(result('unreachable', 'endpoint_unreachable', code, '/models lists no model'));
+    // Any listed model means reachable (PM 01M9BRXSMN 3). A pinned model (--strict-model) must be listed;
+    // otherwise the caller gets the first served id to dispatch with.
+    if (!ids.includes(model)) {
+      if (strict) done(result('unreachable', 'endpoint_unreachable', code, `model ${model} is not in the /models list`));
+      done({ ...result('ok', '', code, `model ${model} is not listed; served ${ids[0]}`), served_model: ids[0] });
+    }
     done(result('ok', '', code, ''));
   });
 });

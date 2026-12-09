@@ -41,6 +41,8 @@ function validateResponse(value) {
       'blocks_next_slice_or_immediate_integrity',
       'cannot_defer_to_spike',
       'failure_scenario',
+      'section_anchor',
+      'introduced_by_change',
     ]);
     if (Object.keys(finding).some((key) => !allowed.has(key))) {
       throw new TypeError(`finding ${index + 1} has unsupported fields`);
@@ -59,9 +61,19 @@ function validateResponse(value) {
     if (finding.failure_scenario !== undefined && typeof finding.failure_scenario !== 'string') {
       throw new TypeError(`finding ${index + 1} has invalid failure_scenario`);
     }
+    if (finding.section_anchor !== undefined && typeof finding.section_anchor !== 'string') {
+      throw new TypeError(`finding ${index + 1} has invalid section_anchor`);
+    }
+    if (finding.introduced_by_change !== undefined && typeof finding.introduced_by_change !== 'boolean') {
+      throw new TypeError(`finding ${index + 1} has invalid introduced_by_change`);
+    }
     return {
       ...finding,
       failure_scenario: typeof finding.failure_scenario === 'string' ? finding.failure_scenario.trim() : '',
+      ...(typeof finding.section_anchor === 'string' ? { section_anchor: finding.section_anchor.trim() } : {}),
+      ...(finding.introduced_by_change !== undefined
+        ? { introduced_by_change: finding.introduced_by_change === true }
+        : {}),
       affected_surface: typeof finding.affected_surface === 'string'
         && finding.affected_surface.trim()
         ? finding.affected_surface.trim()

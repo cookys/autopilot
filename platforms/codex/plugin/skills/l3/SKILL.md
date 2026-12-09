@@ -1,8 +1,7 @@
 ---
 name: l3
 description: >
-  Terse CEO front-door (Level 3): full autonomy inline via sonnet hands, escalating only at DOA.
-  Use when: "/l3 <goal>", "L3 <goal>".
+  Level 3 CEO front-door: inline autonomy. Use when: "/l3 <goal>", "L3 <goal>", "內聯全權".
   Not for: background foreman (→ /l4), hetero impl (→ /l5), planning (→ dev-flow), research (→ survey).
 ---
 

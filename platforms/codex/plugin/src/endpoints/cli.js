@@ -332,8 +332,13 @@ function cmdDoctor(io, jsonMode) {
   const eps = Object.values(names).map((r) => {
     const problems = [];
     if (!r.url_present) problems.push('url missing');
-    if (!r.token_present) problems.push('token missing');
-    return { name: r.name, ok: problems.length === 0, problems, transport: r.transport };
+    // A tokenless plaintext-private endpoint is the always-on local service the health probe
+    // uses instead of a lease (lib/local-impl-slot.js), so no token is the intended shape there.
+    const tokenless = !r.token_present && r.url_present && r.transport === 'plaintext-private';
+    if (!r.token_present && !tokenless) {
+      problems.push(r.url_present ? 'token missing (half-set: URL without TOKEN)' : 'token missing');
+    }
+    return { name: r.name, ok: problems.length === 0, problems, transport: r.transport, tokenless };
   });
   for (const e of eps) if (!e.ok) issues.push(`${e.name}: ${e.problems.join(', ')}`);
   const plaintext = eps.filter((e) => e.transport === 'plaintext-private').map((e) => e.name);
@@ -343,9 +348,10 @@ function cmdDoctor(io, jsonMode) {
   } else {
     io.stdout.write(`base:    ${layers.baseFile}${layers.base.rejected ? ' — REJECTED (' + layers.base.reason + ')' : ''}\n`);
     io.stdout.write(`overlay: ${layers.overlayFile || '(none for this repo)'}${layers.overlay.rejected ? ' — REJECTED (' + layers.overlay.reason + ')' : ''}\n`);
-    if (healthy) io.stdout.write('✓ all defined endpoints resolve (url + token present)\n');
+    if (healthy) io.stdout.write('✓ all defined endpoints resolve (url + token present, or a tokenless plaintext-private local endpoint)\n');
     else for (const i of issues) io.stdout.write(`✗ ${i}\n`);
     for (const n of plaintext) io.stdout.write(`⚠ ${n}: transport=plaintext-private (unencrypted on the LAN — single-operator local model only)\n`);
+    for (const e of eps) if (e.tokenless) io.stdout.write(`· ${e.name}: no token — tokenless local endpoint, checked by the health probe (GET /v1/models)\n`);
   }
   return { status: healthy ? 0 : 1 };
 }

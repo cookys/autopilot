@@ -1,8 +1,8 @@
 ---
 name: distill
 description: >
-  Distill recurring procedures from conversation history into personal custom skills (never into autopilot).
-  Use when: "/distill", "提煉我的重複流程", "turn my repeated workflow into a skill".
+  Distill recurring procedures into personal skills (never autopilot).
+  Use when: "/distill", "提煉我的重複流程".
   Not for: autopilot skills, planning (→ dev-flow), one-off facts (→ learn), git metrics (→ retro).
 ---
 

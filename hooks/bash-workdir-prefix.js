@@ -16,6 +16,7 @@ require('./_shared/hook-log.js').armStats('bash-workdir-prefix', module);
 const fs = require('fs');
 const path = require('path');
 const { dedupe } = require('./_shared/hook-output.js');
+const optIn = require('./_shared/opt-in.js');
 const { configPath } = require('../scripts/lib/config-path.js');
 
 function shQuote(s) { return `'${String(s).replace(/'/g, `'\\''`)}'`; }
@@ -70,6 +71,7 @@ function firstCallInSession(sessionId, env) {
 function main() {
   const env = process.env;
   if (env.AUTOPILOT_BASH_WORKDIR_PREFIX === '0') return;
+  if (!optIn.isEnabled('bash-workdir-prefix', { env })) return;
   let input;
   try { input = JSON.parse(fs.readFileSync(0, 'utf8')); } catch { return; }
   const d = decide(input, env);

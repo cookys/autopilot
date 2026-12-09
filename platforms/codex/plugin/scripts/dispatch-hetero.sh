@@ -170,9 +170,6 @@
 #                                              #   advanced past base, the worktree is clean and the log
 #                                              #   has not grown and the agent has no child process for N s (0 disables); ledger note
 #                                              #   ended_after_commit_quiet, status committed
-#       [--agy-edit-only]                      # agy only: prepend the edit-only directive
-#                                              #   (no shell, no git). Default agy may use
-#                                              #   foreground shell and local git.
 #       [--needs <a,b>]                        # capabilities this hand requires. Union
 #                                              #   with a brief "Needs:" line. Adds only;
 #                                              #   -name, none, or covering a brief need
@@ -192,6 +189,14 @@
 #       [--qoder-bin qoderclicn]               # alternate/pinned Qoder CLI CN (test seam)
 #       [--qoder-config-dir <dir>]             # passed as --config-dir only when set
 #       [--cursor-fast]                        # retained legacy option; refused by the broker
+#       [--agy-edit-only]                      # agy only: forbid shell and git in the worker turn
+#                                              #   (edit files only; the wrapper commits). Default
+#                                              #   off since 2026-12-09: agy runs a short
+#                                              #   foreground test and its own local git commit
+#                                              #   reliably (4/4, PM 01M9BER2FK). Use it when the
+#                                              #   task would start a long-running or background
+#                                              #   command (a full suite, a server, a watcher).
+#                                              #   Also AUTOPILOT_AGY_EDIT_ONLY=1.
 #       [--no-campaign]                        # ordinary backlog work outside any campaign.
 #                                              #   Under Mission enforce this admits the dispatch
 #                                              #   and records campaign_scope=none_declared plus
@@ -528,23 +533,32 @@ process.exit(held ? 0 : 1);
   done
 }
 
-# Does this dispatch's own runner reach the Strix GPU? The runner decides first: local always runs the
-# local model; auto can resolve to it; cc-shim and pi reach it only through a listed local endpoint
-# (scripts/lib/local-sandbox-endpoints.json); every other runner is a cloud seat and never waits.
+# Does this dispatch's own worker reach the Strix GPU? Decided after the runner and endpoint are
+# resolved (01M9BB6PEJ, PM 01M9BSPCJC 2: only work that really uses that host waits): a cloud runner
+# or an endpoint outside scripts/lib/local-sandbox-endpoints.json never waits; a listed endpoint on a
+# remote host waits; a listed endpoint on loopback is this host's own model and waits only where this
+# host is the bench host (AUTOPILOT_BENCH_WINDOW_LOOPBACK=1, or "bench_window_loopback": 1 in
+# ~/.autopilot/config.json). An unreadable list waits.
 bench_window_applies() {
-  case "${RUNNER:-auto}" in
-    local) return 0 ;;
-    auto|'')
-      # auto with an explicit cloud model routes to that model's cloud runner; only a local family
-      # (or no model, which defaults to the local qwen seat) can land on Strix.
-      [ "${MODEL_SUPPLIED:-0}" -eq 1 ] || return 0
-      case "$(printf '%s' "${MODEL:-}" | tr '[:upper:]' '[:lower:]')" in
-        qwen*|glm*|*local*|'') return 0 ;;
-        *) return 1 ;;
-      esac ;;
-    cc-shim|pi) [ -n "${ENDPOINT:-}" ] || return 1; local_sandbox_endpoint_listed "$ENDPOINT"; [ $? -ne 1 ] ;;  # an unreadable list waits
-    *) return 1 ;;
+  [ -n "${ENDPOINT:-}" ] || return 1
+  local listed=0 url host loopback
+  local_sandbox_endpoint_listed "$ENDPOINT" || listed=$?
+  [ "$listed" -ne 1 ] || return 1
+  [ "$listed" -eq 0 ] || return 0
+  url="${BENCH_EP_URL:-}"
+  host="${url#*://}"; host="${host%%/*}"; host="${host##*@}"
+  case "$host" in
+    \[*\]*) host="${host%%]*}"; host="${host#[}" ;;
+    *) host="${host%%:*}" ;;
   esac
+  host="$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')"
+  # loopback is localhost, ::1 or a dotted-quad 127/8 address; a DNS name such as 127.gpu.example.org is remote.
+  if [ "$host" = "localhost" ] || [ "$host" = "::1" ] || [[ "$host" =~ ^127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]; then
+    loopback="$(target_precommit_setting bench_window_loopback AUTOPILOT_BENCH_WINDOW_LOOPBACK 0)"
+    [ "$loopback" = "1" ]
+    return
+  fi
+  return 0
 }
 
 if [ "${1:-}" = "--wait-bench-window" ]; then
@@ -665,7 +679,6 @@ MISSION_NOOP_GRAPH_NODE=""
 CAMPAIGN_STRICT_AUTHORITY=0
 CAMPAIGN_PROJECTION_BOUND=0
 RUNNER="auto"
-AGY_EDIT_ONLY_FLAG=0
 NEEDS_FLAG_PARTS=()
 PREFETCH_REFS=()
 PACE_ROLE=""
@@ -792,6 +805,7 @@ AGY_ENVELOPE=""       # private native JSON stdout; never exposed as agent_log
 CCSHIM_ENVELOPE=""    # private claude -p --output-format json stdout; result text is what reaches LOG
 SANDBOX="off"          # --sandbox off|bwrap (cc-shim, or the one cloud fallback re-exec)
 SANDBOX_SUPPLIED=0
+AGY_EDIT_ONLY_MODE="${AUTOPILOT_AGY_EDIT_ONLY:-0}"  # --agy-edit-only (agy only)
 SANDBOX_TMP=""         # bwrap: this dispatch's own writable scratch dir (made by the cc-shim arm, removed after the worker)
 # BL-0435: set on the cloud-seat re-exec after a failed endpoint pre-probe. Empty on the first attempt.
 FELL_BACK_JSON="${AUTOPILOT_HETERO_FELL_BACK_JSON:-}"
@@ -997,12 +1011,14 @@ cleanup() {
   [ -n "${AGY_STDERR:-}" ] && rm -f "$AGY_STDERR"
   [ -n "${AGY_PARSED:-}" ] && rm -f "$AGY_PARSED"
   [ -n "${CCSHIM_ENVELOPE:-}" ] && rm -f "$CCSHIM_ENVELOPE"
+  [ -n "${GROK_BOUNDARY_LOG:-}" ] && rm -f -- "$GROK_BOUNDARY_LOG"
   [ -n "${SCRATCH_DIR:-}" ] && rm -rf -- "$SCRATCH_DIR"
   declare -F _reap_ccshim_env_dir >/dev/null 2>&1 && _reap_ccshim_env_dir
   reap_cnative_config_dir || true
   [ -n "${SCRATCH_CONFIG_DIR:-}" ] && rm -rf -- "$SCRATCH_CONFIG_DIR"
   [ -n "${SCRATCH_HOME:-}" ] && rm -rf -- "$SCRATCH_HOME"
   reap_sandbox_config_dir || true
+  declare -F nonclaude_home_deny_cleanup >/dev/null 2>&1 && nonclaude_home_deny_cleanup
   [ -n "${GATE_ARMED_SESSION:-}" ] && node "$SELF_DIR/per-turn-gate-arm.js" disarm --session "$GATE_ARMED_SESSION" >/dev/null 2>&1
   [ -n "${GATE_SETTINGS_FILE:-}" ] && rm -f "$GATE_SETTINGS_FILE"
   [ -n "${LOCAL_LEASE_HEARTBEAT_FILE:-}" ] && rm -f "$LOCAL_LEASE_HEARTBEAT_FILE"
@@ -1102,12 +1118,15 @@ usage() { awk 'NR>1 { if ($0 !~ /^#/) exit; print }' "$0" | sed 's/^# \{0,1\}//'
 # shellcheck source=lib/local-sandbox-endpoint.sh
 . "$SELF_DIR/lib/local-sandbox-endpoint.sh"
 
-# agy_edit_only_directive <worktree> — the harness directive prepended to every agy task
-# prompt. A FUNCTION, not an inline string, because the argv-ceiling guard has to measure the
-# exact bytes that will be exec'd and it runs before the worktree exists; a second copy of
+# agy_edit_only_directive <worktree> [edit-only 0|1] — the harness directive prepended to every
+# agy task prompt. A FUNCTION, not an inline string, because the argv-ceiling guard has to measure
+# the exact bytes that will be exec'd and it runs before the worktree exists; a second copy of
 # this text would let the guard measure something the dispatch does not actually send.
+# The absolute-worktree anchor is always sent. The no-shell / no-git paragraph is sent only in
+# edit-only mode (--agy-edit-only): measured 2026-12-09, agy ran a short foreground test and its
+# own local git commit in 4 of 4 runs without it (PM 01M9BER2FK).
 agy_edit_only_directive() {
-  local WT="$1"
+  local WT="$1" EDIT_ONLY="${2:-0}"
   printf '%s' "=== HARNESS DIRECTIVE (overrides any conflicting instruction in the task) ===
 Your ABSOLUTE working directory is: $WT
 Every file path in the task below resolves UNDER this directory. Convert every relative
@@ -1116,7 +1135,9 @@ path to absolute by prefixing it with '$WT/', and read/write ONLY absolute paths
 directory, NEVER use ~/.gemini, NEVER initialise a new git repo — edit the existing files
 in place at '$WT'. (agy -p does not honor the process cwd, so this absolute anchor is the
 only thing that points your edits at the real worktree instead of an invented scratch dir.)
-
+"
+  if [ "$EDIT_ONLY" = "1" ]; then
+    printf '%s' "
 You run in ONE non-interactive turn and you CANNOT wait for any background task. Therefore
 do NOT use run_command / the shell AT ALL — no search, grep, find, ls, cat, install, build,
 test, lint, or git. ANY shell command is moved to the background and your turn ends before
@@ -1124,7 +1145,17 @@ your edits are saved (that is the #1 cause of lost work here). Use ONLY your fil
 tools, on the exact paths named in the task. Make all file edits, then stop. The harness
 commits your edits and a separate review verifies them — ignore any instruction below to
 run build/test or to commit.
-===
+"
+  else
+    printf '%s' "
+You run in ONE non-interactive turn. You MAY use the shell in the foreground for short
+commands (search, a focused test, local git status/add/commit) inside '$WT'. Do NOT start
+long-running or background commands (a full test suite, a server, a watcher): your turn can
+end before they finish. You cannot reach any git remote (no fetch, pull or push); the refs
+you need are already present. If you leave edits uncommitted, the harness commits them.
+"
+  fi
+  printf '%s' "===
 
 "
 }
@@ -1623,9 +1654,12 @@ NODE
     broker_fields="${broker_fields}, \"broker_verdict_unknown\": \"$(_flat_json_escape "${BROKER_VERDICT_UNKNOWN:-}")\""
   fi
   release_local_lease
+  if declare -F nonclaude_home_deny_scan_logs >/dev/null 2>&1; then
+    nonclaude_home_deny_scan_logs "$runner" "$MODEL" "${DISPATCH_RUN_ID:-}" "${LOG:-}" "${AGY_STDERR:-}"
+  fi
   local evidence_pack_json="null"
   [ -n "${EVIDENCE_PACK_WRITTEN:-}" ] && evidence_pack_json="\"$(_flat_json_escape "$EVIDENCE_PACK_WRITTEN")\""
-  tip_verify_fields="$tip_verify_fields$broker_fields, \"local_fallback\": ${LOCAL_FALLBACK_JSON:-null}, \"local_slots\": ${LOCAL_SLOTS_JSON:-null}, \"local_lease\": $(local_lease_json), \"shed\": ${SHED_ROUTE_JSON:-null}, \"target_precommit\": $(target_precommit_json), \"evidence_pack\": ${evidence_pack_json}"
+  tip_verify_fields="$tip_verify_fields$broker_fields, \"local_fallback\": ${LOCAL_FALLBACK_JSON:-null}, \"local_slots\": ${LOCAL_SLOTS_JSON:-null}, \"local_lease\": $(local_lease_json), \"shed\": ${SHED_ROUTE_JSON:-null}, \"target_precommit\": $(target_precommit_json), \"evidence_pack\": ${evidence_pack_json}, \"claude_home_deny_hits\": ${CLAUDE_HOME_DENY_HITS:-0}"
   if [ "${SCRATCH:-0}" -eq 1 ]; then
     tip_verify_fields="$tip_verify_fields, \"scratch\": {\"dir\": \"$(_flat_json_escape "${SCRATCH_DIR:-}")\", \"files\": ${SCRATCH_FILES:-0}, \"gate_result\": \"allowed\", \"rejected_manifest\": \"$(_flat_json_escape "${SCRATCH_REJECTED_FILE:-}")\"}"
   fi
@@ -1647,7 +1681,7 @@ NODE
   # dispatch_usage/1 ledger row (never affects the result or the exit code; see lib/dispatch-usage.js).
   printf '%s' "$_emit_json" | node "$SELF_DIR/lib/dispatch-usage.js" append --from-result - --role "${AUTOPILOT_DISPATCH_ROLE:-implementer}" \
     --run-id "${DISPATCH_RUN_ID:-}" --parent-run-id "${LINEAGE_PARENT:-}" --root-run-id "${LINEAGE_ROOT:-}" \
-    --started-at "${DISPATCH_STARTED_EPOCH:-}" --endpoint "${ENDPOINT:-}" \
+    --started-at "${DISPATCH_STARTED_EPOCH:-}" --endpoint "${ENDPOINT:-}" --brief-file "${PROMPT_FILE:-}" \
     --provider-session-id "${PROVIDER_SESSION_ID:-${CHILD_SESSION_ID:-}}" \
     ${ledger_usage_json:+--usage-json "$ledger_usage_json"} || true
   if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
@@ -2547,12 +2581,20 @@ sandbox_setup() {
   SANDBOX_TMP_PATH="$SANDBOX_TMP"
   SANDBOX_WT_PATH="$WT"
   mkdir -p "$SANDBOX_TMP/tmp" "$SANDBOX_TMP/claude-config" "$SANDBOX_TMP/cache" "$SANDBOX_TMP/empty" || return 1
+  # /run/user and /dev/shm stay masked here. run_worker uses SANDBOX_ARGV instead of
+  # NONCLAUDE_HOME_DENY_PREFIX when --sandbox bwrap is on, so these overlays must
+  # live on this argv or the user bus is reachable again.
   SANDBOX_ARGV=(bwrap --die-with-parent --ro-bind / / --dev /dev --proc /proc
+    --tmpfs /dev/shm --tmpfs /run/user
     --bind "$WT" "$WT" --bind "$SANDBOX_TMP" "$SANDBOX_TMP")
   # The gitfile stays read-only inside the sandbox: a writable pointer would let the worker aim the rail's own git at a hostile config.
   [ -f "$WT/.git" ] && SANDBOX_ARGV+=(--ro-bind "$WT/.git" "$WT/.git")
-  [ -d "${HOME:-/nonexistent}/.claude" ] && SANDBOX_ARGV+=(--ro-bind "$SANDBOX_TMP/empty" "$HOME/.claude")
-  [ -f "${HOME:-/nonexistent}/.claude.json" ] && SANDBOX_ARGV+=(--ro-bind /dev/null "$HOME/.claude.json")
+  if [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -eq 1 ] && [ "${#NONCLAUDE_HOME_DENY_BWRAP_ARGS[@]}" -gt 0 ]; then
+    SANDBOX_ARGV+=("${NONCLAUDE_HOME_DENY_BWRAP_ARGS[@]}")
+  else
+    [ -d "${HOME:-/nonexistent}/.claude" ] && SANDBOX_ARGV+=(--ro-bind "$SANDBOX_TMP/empty" "$HOME/.claude")
+    [ -f "${HOME:-/nonexistent}/.claude.json" ] && SANDBOX_ARGV+=(--ro-bind /dev/null "$HOME/.claude.json")
+  fi
   if [ "$(current_runner_name)" = "agy" ]; then
     # agy writes its own state under $HOME/.gemini (conversation cache, auth refresh).
     # Only bind $HOME/.gemini writable for the agy runner; keep $HOME/.claude masked/read-only.
@@ -2588,8 +2630,12 @@ sandbox_setup() {
       SANDBOX_ARGV+=(--bind "$_cursor_cfg_real" "$_cursor_cfg_real")
     fi
   fi
-  SANDBOX_ARGV+=(--setenv TMPDIR "$SANDBOX_TMP/tmp" --setenv CLAUDE_CONFIG_DIR "$SANDBOX_TMP/claude-config"
-    --setenv XDG_CACHE_HOME "$SANDBOX_TMP/cache" --setenv AUTOPILOT_EVIDENCE_NOTES "$SANDBOX_TMP/evidence-notes.md" --chdir "$WT" --)
+  SANDBOX_ARGV+=(--setenv TMPDIR "$SANDBOX_TMP/tmp"
+    --setenv XDG_CACHE_HOME "$SANDBOX_TMP/cache" --setenv AUTOPILOT_EVIDENCE_NOTES "$SANDBOX_TMP/evidence-notes.md")
+  if [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -ne 1 ]; then
+    SANDBOX_ARGV+=(--setenv CLAUDE_CONFIG_DIR "$SANDBOX_TMP/claude-config")
+  fi
+  SANDBOX_ARGV+=(--chdir "$WT" --)
   return 0
 }
 sandbox_teardown() {
@@ -3343,6 +3389,7 @@ while [ $# -gt 0 ]; do
     --exam) EXAM=1; shift ;;
     --scaffold-tier) SCAFFOLD_TIER_ARG="${2:-}"; shift 2 ;;
     --no-campaign) NO_CAMPAIGN=1; shift ;;
+    --agy-edit-only) AGY_EDIT_ONLY_MODE=1; shift ;;
     --campaign-contract) CAMPAIGN_CONTRACT_FILE="${2:-}"; shift 2 ;;
     --campaign-contract-sha256) CAMPAIGN_CONTRACT_SHA256="${2:-}"; shift 2 ;;
     --campaign-seal) CAMPAIGN_SEAL_FILE="${2:-}"; shift 2 ;;
@@ -3374,7 +3421,6 @@ while [ $# -gt 0 ]; do
     --gate-rules) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--gate-rules requires a non-empty file path"; GATE_RULES_FILE="$2"; shift 2 ;;
     --role-kit) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--role-kit requires a non-empty directory path"; ROLE_KIT_DIR="$2"; shift 2 ;;
     --commit-quiet-secs) COMMIT_QUIET_SECS="${2:-}"; shift 2 ;;
-    --agy-edit-only) AGY_EDIT_ONLY_FLAG=1; shift ;;
     --needs)
       [ $# -ge 2 ] && [ -n "${2:-}" ] || die_precondition "--needs requires a comma-separated capability list"
       NEEDS_FLAG_PARTS+=("$2"); shift 2 ;;
@@ -3455,8 +3501,6 @@ while [ $# -gt 0 ]; do
     *) die_precondition "unknown argument: $1" ;;
   esac
 done
-
-if bench_window_applies; then bench_window_wait || exit $?; fi
 
 if [ "$PIN_REASON_SUPPLIED" -eq 1 ]; then
   if [ -z "$PIN_REASON" ] || [ "${#PIN_REASON}" -gt 200 ] || [[ "$PIN_REASON" == *$'\n'* || "$PIN_REASON" == *$'\r'* ]]; then
@@ -4037,7 +4081,11 @@ if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_S
         local_lease_heartbeat_loop >/dev/null 2>&1 & LOCAL_LEASE_HEARTBEAT_PID=$!
       fi
       RUNNER="local"
-      MODEL="$_slot_family"
+      # The id the endpoint serves (its _MODEL, health mode) when the slot reports one; the
+      # family name otherwise. The pre-probe and the worker both need the served id: a family
+      # name that the server does not list reads as unreachable (01M99NQP8Z, glm_local).
+      _slot_model="$(node -e 'try { const o=JSON.parse(process.argv[1]); process.stdout.write(typeof o.model === "string" ? o.model : ""); } catch (_) {}' "$_slot_line")"
+      MODEL="${_slot_model:-$_slot_family}"
       if [ "$EFFORT_EXPLICIT" -eq 0 ]; then CLAUDE_EFFORT_ARG="medium"; fi
       ENDPOINT_SUPPLIED=1
       IMPLICIT_LOCAL_DEFAULT=1
@@ -4142,7 +4190,7 @@ if [ "$RUNNER" = "local" ]; then
 fi
 # --runner local (explicit or the implementer default) with no --model uses the selected endpoint family. An explicit --model wins.
 if [ "$LOCAL_RUNNER" -eq 1 ] && [ "$MODEL_SUPPLIED" -eq 0 ]; then
-  MODEL="${_slot_family:-qwen}"
+  if [ "${IMPLICIT_LOCAL_DEFAULT:-0}" = "1" ]; then MODEL="${_slot_model:-${_slot_family:-qwen}}"; else MODEL="${_slot_family:-qwen}"; fi
   MODEL_IS_DEFAULT=0
 fi
 # The reviewed run's actual seat (implicit local or the cloud seat this invocation
@@ -4427,7 +4475,7 @@ fi
 # Runner is selected. Refuse a missing capability or a lowering --needs before any
 # later stderr, and before the worktree. Prefetch runs in the main repo.
 _cap_args=(check-needs --runner "$RUNNER")
-[ "${AGY_EDIT_ONLY_FLAG:-0}" -eq 1 ] && _cap_args+=(--agy-edit-only)
+[ "${AGY_EDIT_ONLY_MODE:-0}" = "1" ] && _cap_args+=(--agy-edit-only)
 _cap_flag=""
 if [ "${#NEEDS_FLAG_PARTS[@]}" -gt 0 ]; then
   _cap_flag="$(IFS=,; printf '%s' "${NEEDS_FLAG_PARTS[*]}")"
@@ -4551,6 +4599,7 @@ if [ -n "$ENDPOINT" ]; then
   _ep_json="$("$SELF_DIR/resolve-endpoint.sh" "$ENDPOINT" 2>/dev/null)"; _ep_rc=$?
   [ "$_ep_rc" -eq 0 ] || die_precondition "--endpoint '$ENDPOINT' not ready: $(printf '%s' "$_ep_json" | sed -n 's/.*\("missing":\[[^]]*\]\).*/\1/p')"
   _ep_url="$(printf '%s' "$_ep_json" | sed -n 's/.*"base_url":"\([^"]*\)".*/\1/p')"
+  BENCH_EP_URL="$_ep_url"
   _ep_tokenv="$(printf '%s' "$_ep_json" | sed -n 's/.*"token_env":"\([^"]*\)".*/\1/p')"
   # fail closed if extraction yielded nothing — never silently fall through to ambient env (R6)
   { [ -n "$_ep_url" ] && [ -n "$_ep_tokenv" ]; } || die_precondition "--endpoint '$ENDPOINT' resolved an empty base_url/token_env"
@@ -4582,7 +4631,10 @@ if [ -n "$ENDPOINT" ]; then
       fi
       unset _gw_raw
     fi
-    if [[ -z "$ANTHROPIC_AUTH_TOKEN" && "$_ep_json" == *'"token_present":false,'* && "$_ep_json" == *'"transport_security":"plaintext_private"'* ]]; then
+    # Tokenless: a private-range plaintext endpoint, or a loopback one (127.0.0.1, ::1); the local
+    # health-probe services carry no bearer (01M99NQP8Z, glm_local resolves as loopback).
+    if [[ -z "$ANTHROPIC_AUTH_TOKEN" && "$_ep_json" == *'"token_present":false,'* \
+          && ( "$_ep_json" == *'"transport_security":"plaintext_private"'* || "$_ep_json" == *'"transport_security":"loopback"'* ) ]]; then
       CCSHIM_TOKENLESS=1
     fi
     unset _gw_lane _gw_dir _gw_file
@@ -4601,7 +4653,8 @@ if [ -n "$ENDPOINT" ]; then
   # nothing is recorded about the endpoint, so the next dispatch probes it afresh.
   # shellcheck source=lib/endpoint-probe.sh
   . "$SELF_DIR/lib/endpoint-probe.sh"
-  endpoint_preprobe "$ENDPOINT" "$MODEL"
+  _pp_pin=""; [ "$MODEL_SUPPLIED" -eq 1 ] && _pp_pin=pin   # an explicit --model is pinned: unlisted means unreachable
+  endpoint_preprobe "$ENDPOINT" "$MODEL" "$_pp_pin"; unset _pp_pin
   case "$PROBE_DECISION" in
     unreachable|busy)
       if [ "$PROBE_DECISION" = "busy" ]; then
@@ -4610,11 +4663,21 @@ if [ -n "$ENDPOINT" ]; then
       hetero_endpoint_cloud_fallback
       echo "dispatch-hetero: endpoint pre-probe ${ENDPOINT}: ${PROBE_DECISION} (status ${PROBE_STATUS:-none}, ${PROBE_MS:-0} ms, ${PROBE_REASON}); no worker started" >&2
       die_probe_unavailable ;;
-    ok) echo "dispatch-hetero: endpoint pre-probe ${ENDPOINT}: ok (status ${PROBE_STATUS}, ${PROBE_MS} ms); served by local endpoint ${ENDPOINT}" >&2 ;;
+    ok)
+      # The endpoint serves a different id than the one this run carried: an unpinned run takes the
+      # served id (PM 01M9BRXSMN 3: reachability is "lists any model", never a family-name match).
+      if [ -n "${PROBE_SERVED_MODEL:-}" ] && [ "$MODEL_SUPPLIED" -eq 0 ]; then
+        echo "dispatch-hetero: endpoint pre-probe ${ENDPOINT}: ${MODEL} is not listed; using served model ${PROBE_SERVED_MODEL}" >&2
+        MODEL="$PROBE_SERVED_MODEL"
+        export AUTOPILOT_REVIEWED_IMPLEMENTER_MODEL="$MODEL"
+      fi
+      echo "dispatch-hetero: endpoint pre-probe ${ENDPOINT}: ok (status ${PROBE_STATUS}, ${PROBE_MS} ms); served by local endpoint ${ENDPOINT}" >&2 ;;
     "") ;;
     *) echo "dispatch-hetero: endpoint pre-probe ${ENDPOINT}: ${PROBE_DECISION} (${PROBE_REASON}); dispatching to local endpoint ${ENDPOINT}" >&2 ;;
   esac
 fi
+# Strix bench window: only a worker that really reaches the bench host yields (see bench_window_applies).
+if bench_window_applies; then bench_window_wait || exit $?; fi
 # Heads-up on stderr ONLY (stdout carries the JSON contract): the implementer run below can
 # take many minutes. Under Claude Code's Bash tool the 120s default timeout will SIGTERM it
 # (exit 143). Raise BASH_DEFAULT_TIMEOUT_MS (~/.claude/settings.json env) or pass a high
@@ -4736,6 +4799,15 @@ elif [ "$IS_CNATIVE" -eq 1 ]; then
 else
   AGY_BIN="$(runner_bin_fallback "$AGY_BIN")"
   command -v "$AGY_BIN" >/dev/null 2>&1 || die_precondition "agy binary not found: $AGY_BIN (install Antigravity CLI or pass --agy-bin)"
+fi
+
+# Non-Claude worker Claude-home deny sandbox (Fleet-Task: 01M99NQP8Z2JJ1959P3G58A98J):
+# fail closed before creating any worktree when bwrap is unavailable on PATH.
+# shellcheck source=lib/nonclaude-home-deny.sh
+source "$SELF_DIR/lib/nonclaude-home-deny.sh"
+if ! nonclaude_home_deny_prepare "$(current_runner_name)" "$MODEL" "${DISPATCH_RUN_ID:-}" \
+    --protect "$(pwd)"; then
+  die_precondition "$NONCLAUDE_HOME_DENY_ERR"
 fi
 
 git rev-parse --git-dir >/dev/null 2>&1 || die_precondition "not inside a git repository"
@@ -5105,6 +5177,9 @@ if (!Array.isArray(cmds) || cmds.length === 0) {
 }
 const env = Object.assign({}, process.env);
 delete env.AUTOPILOT_SESSION_ID;
+// The tip's tests must reach their own stubs, never the live endpoint this dispatch resolved
+// (01M99NQP8Z: inherited AUTOPILOT_ENDPOINT_GLM_LOCAL_* sent local-impl-slot tests to 127.0.0.1:8010).
+for (const k of Object.keys(env)) if (k.startsWith("AUTOPILOT_ENDPOINT_")) delete env[k];
 let devnull = null;
 try { devnull = fs.openSync("/dev/null", "r"); } catch (e) { devnull = "ignore"; }
 function combinedText(out, err) {
@@ -6349,8 +6424,16 @@ prepare_managed_codex_home() {
   # CODEX_HOME. Copy only that credential file: plugin/config/session state is
   # deliberately excluded so the controller's PreToolUse hook cannot intercept
   # the managed implementer.
-  if [ -r "$controller_home/auth.json" ]; then
-    cp "$controller_home/auth.json" "$MANAGED_CODEX_HOME/auth.json" \
+  local auth_src="$controller_home/auth.json"
+  if [ -e "$auth_src" ] || [ -L "$auth_src" ]; then
+    # Same predicate as nonclaude_home_deny_prepare_codex_home. Do not follow a
+    # symlink into another home (the lib is sourced above this function).
+    if ! nonclaude_home_deny_require_regular_auth "$auth_src"; then
+      rm -rf -- "$MANAGED_CODEX_HOME"
+      MANAGED_CODEX_HOME=""
+      exit 1
+    fi
+    cp -P -- "$auth_src" "$MANAGED_CODEX_HOME/auth.json" \
       || die_precondition "cannot stage managed Codex authentication"
     chmod 600 "$MANAGED_CODEX_HOME/auth.json" \
       || die_precondition "cannot protect managed Codex authentication"
@@ -6400,6 +6483,7 @@ record_interrupted_worktree() {
 abort_dispatch() {
   reap_container
   cleanup_managed_codex_home
+  declare -F nonclaude_home_deny_cleanup >/dev/null 2>&1 && nonclaude_home_deny_cleanup
   [ -n "$SCAFFOLD_PROMPT_FILE" ] && rm -f "$SCAFFOLD_PROMPT_FILE"
   [ -n "$GROK_PROMPT_FILE" ] && rm -f "$GROK_PROMPT_FILE"
   [ -n "$CCSHIM_PROMPT_FILE" ] && rm -f "$CCSHIM_PROMPT_FILE"
@@ -6413,6 +6497,7 @@ abort_dispatch() {
   [ -n "$QODER_PROMPT_FILE" ] && rm -f "$QODER_PROMPT_FILE"
   reap_cnative_config_dir || true
   reap_sandbox_config_dir || true
+  declare -F nonclaude_home_deny_cleanup >/dev/null 2>&1 && nonclaude_home_deny_cleanup
   [ -n "${GATE_ARMED_SESSION:-}" ] && node "$SELF_DIR/per-turn-gate-arm.js" disarm --session "$GATE_ARMED_SESSION" >/dev/null 2>&1
   [ -n "${GATE_SETTINGS_FILE:-}" ] && rm -f "$GATE_SETTINGS_FILE"
   [ -n "$AGY_ENVELOPE" ] && rm -f "$AGY_ENVELOPE"
@@ -7007,7 +7092,10 @@ grok_boundary_arm() {
   [ "${IS_GROK:-0}" -eq 1 ] || return 0
   [ "$GROK_BOUNDARY_SCOPE" = ownproc ] || return 0
   command -v strace >/dev/null 2>&1 || return 0
-  GROK_BOUNDARY_LOG="$(mktemp -t dispatch-hetero-grok-boundary-XXXXXX)" || { GROK_BOUNDARY_LOG=""; return 0; }
+  # strace -f of a whole worker round can run to gigabytes: big-scratch disk, removed by cleanup() on exit.
+  local _gb_root; _gb_root="$(node "$SELF_DIR/lib/big-tmp.js" 2>/dev/null)" || _gb_root=""
+  [ -n "$_gb_root" ] && [ -d "$_gb_root" ] || _gb_root="${TMPDIR:-/tmp}"
+  GROK_BOUNDARY_LOG="$(mktemp "$_gb_root/dispatch-hetero-grok-boundary-XXXXXX")" || { GROK_BOUNDARY_LOG=""; return 0; }
   # -s 4096: the default 32-byte string cap truncates checkout paths, and a truncated
   # write is then invisible. chdir/fchdir/clone/vfork/fork feed the per-pid cwd.
   # link and openat2 are mutation routes (linkat, symlinkat, renameat2, truncate already are).
@@ -7032,6 +7120,8 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
     fi
     if [ "${#SANDBOX_ARGV[@]}" -eq 0 ]; then echo "sandbox: no bwrap argv; worker not started" >"$LOG"; AGENT_EXIT=1; return 0; fi
     set -- "${SANDBOX_ARGV[@]}" "$@"
+  elif [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -eq 1 ] && [ "${#NONCLAUDE_HOME_DENY_PREFIX[@]}" -gt 0 ]; then
+    set -- "${NONCLAUDE_HOME_DENY_PREFIX[@]}" "$@"
   fi
   # Mount isolation (01M7E4JC): outermost wrapper of the worker argv, so every branch below
   # (scope, setsid, plain) starts the worker inside the private mount namespace.
@@ -7146,6 +7236,10 @@ fi
 if [ "$IS_CODEX" -eq 1 ]; then
   EFFORT_SENT="$EFFORT"
   prepare_managed_codex_home
+  if declare -F nonclaude_home_deny_build_prefix >/dev/null 2>&1; then
+    nonclaude_home_deny_build_prefix --writable "$WT" --codex-home "$MANAGED_CODEX_HOME" \
+      || die_precondition "${NONCLAUDE_HOME_DENY_ERR:-failed to prepare isolated codex sandbox}"
+  fi
   # Codex reads PROMPT_FILE on stdin, with no harness banner added here.
   seal_runner_prompt_bytes "$PROMPT_FILE"
   run_worker bash -c 'cd "$1" && exec env -u CODEX_THREAD_ID CODEX_HOME="$6" \
@@ -7173,6 +7267,7 @@ if [ "$IS_CODEX" -eq 1 ]; then
     fi
   fi
   cleanup_managed_codex_home
+  declare -F nonclaude_home_deny_cleanup >/dev/null 2>&1 && nonclaude_home_deny_cleanup
 elif [ "$IS_CCSHIM" -eq 1 ] || [ "$IS_CNATIVE" -eq 1 ]; then
   EFFORT_SENT="${CLAUDE_EFFORT_ARG:-default}"
   # claude-native shares this arm (same claude -p invocation, edit-only directive, envelope parse); it
@@ -7686,22 +7781,20 @@ NODE
     run_worker bash -c 'cd "$1" && exec node "$2" --pi-bin "$3" --provider "$4" --model "$5" --cwd "$1" --prompt-file "$6"' _ "$WT" "$SELF_DIR/lib/pi-rpc-run.js" "$PI_BIN" "${PI_RPC_PROVIDER:-minimax}" "$MODEL" "$PROMPT_FILE"
   fi
 else
-  printf '%s\n' "dispatch-hetero: NOTE — agy/Gemini directory-targeting is now RELIABLE: the directive below PREPENDS an absolute-worktree anchor (agy -p ignores process cwd, so a relative-path prompt made it invent a scratch project = the old no_op; the anchor points its edits at the real worktree — verified single- and multi-file). agy stays EDIT-ONLY for a DIFFERENT reason: run_command foreground-caps at ~10s then AUTO-BACKGROUNDS longer commands and waits (empirically a 75s command DID complete and return stdout, bounded by --print-timeout — the old 'hard 10s cap / cannot run build/test' framing is REFUTED, agy 1.0.14 2026-07-02); what stays unreliable is chaining run-long-command THEN git-commit in ONE -p turn (the turn can yield after the backgrounded task). So agy edits, the wrapper commits, the reviewer verifies. For tasks where the agent itself must run build/test AND self-commit mid-flight, prefer --model gpt-5.5 (codex). See memory: agy-writes-install-dir (RESOLVED)." >&2
+  printf '%s\n' "dispatch-hetero: NOTE — agy gets an absolute-worktree anchor (agy -p ignores process cwd). Since 2026-12-09 agy may run short foreground shell commands and its own local git commit (measured 4/4, PM 01M9BER2FK); pass --agy-edit-only (or AUTOPILOT_AGY_EDIT_ONLY=1) for tasks that would start a long-running or background command — then agy edits only and the wrapper commits. Edit-only now: ${AGY_EDIT_ONLY_MODE}." >&2
   # agy (Gemini) in -p print mode CANNOT reliably run a long command THEN commit in
   # one turn: run_command foreground-caps at ~10s and AUTO-BACKGROUNDS longer commands
   # (it DOES complete them and return stdout, bounded by --print-timeout — the '10s
   # wall / cannot run build/test' claim is REFUTED, agy 1.0.14 2026-07-02); but the
   # single print turn can yield ("you'll be notified, stop calling tools") after the
   # backgrounded task, before a follow-up commit runs → silent no_op/hallucination.
-  # So we run agy EDIT-ONLY and the wrapper commits its edits below; verify by
-  # artifact. (gotcha: agy-headless-dispatch-unreliable.)
+  # That risk applies to LONG commands. Measured 2026-12-09 (PM 01M9BER2FK): with the ban removed,
+  # agy ran a short foreground test and its own local commit in 4 of 4 runs. So the ban is now
+  # opt-in (--agy-edit-only); by default agy may use short foreground shell and local git, and the
+  # wrapper still commits anything left uncommitted. (gotcha: agy-headless-dispatch-unreliable.)
   # $(...) strips trailing newlines, so the directive's terminating blank line is re-appended
   # here: it is what separates the directive from the task prompt in the bytes agy receives.
-  if [ "${AGY_EDIT_ONLY_FLAG:-0}" -eq 1 ]; then
-    AGY_EDIT_ONLY="$(agy_edit_only_directive "$WT")"$'\n\n'
-  else
-    AGY_EDIT_ONLY=""
-  fi
+  AGY_EDIT_ONLY="$(agy_edit_only_directive "$WT" "$AGY_EDIT_ONLY_MODE")"$'\n\n'
   AGY_PARSED="$(mktemp -t dispatch-hetero-agy-parsed-XXXXXX)"
   AGY_USAGE_JSON="null"
   # --new-project is the MECHANISM behind the directive above. Measured 2026-09-13 (308-8f's
@@ -9346,6 +9439,8 @@ dispatch_detached_run() {
     # Preserve pi supervisor poll/stall bounds across setsid detach.
     declare -p PI_RPC_DIRECTIVE_POLL_SECS PI_RPC_STALL_PROBE_SECS PI_RPC_MAX_SECS PI_RPC_PROVIDER PI_MODELS_JSON 2>/dev/null || true
     declare -p STRIKE_DETECTOR_VERSION EVIDENCE_PACK_FILE AUTOPILOT_EVIDENCE_NOTES EVIDENCE_PACK_WRITTEN 2>/dev/null || true
+    declare -p NONCLAUDE_HOME_DENY_LIB_DIR NONCLAUDE_HOME_DENY_JS NONCLAUDE_HOME_DENY_ACTIVE NONCLAUDE_HOME_DENY_DISABLED NONCLAUDE_HOME_DENY_PREPARED NONCLAUDE_HOME_DENY_RUNNER NONCLAUDE_HOME_DENY_BWRAP_BIN NONCLAUDE_HOME_DENY_BWRAP_ARGS NONCLAUDE_HOME_DENY_WRITABLE NONCLAUDE_HOME_DENY_PREFIX NONCLAUDE_HOME_DENY_TARGETS NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR NONCLAUDE_HOME_DENY_TMPDIR NONCLAUDE_HOME_DENY_CODEX_HOME NONCLAUDE_HOME_DENY_ERR CLAUDE_HOME_DENY_HITS CLAUDE_HOME_DENY_SCANNED 2>/dev/null || true
+    declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_require_regular_auth nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs 2>/dev/null || true
     declare -f wt_gitfile_check _wt_git target_precommit_setting target_precommit_json run_target_precommit 2>/dev/null || true
     declare -f current_runner_name sandbox_preflight sandbox_nested_repo sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir 2>/dev/null || true
     # token_seat_guard (lib/token-seat.sh) is called inside run_agent's claude branches; without it the
@@ -9387,6 +9482,8 @@ dispatch_detached_run() {
   SCRATCH_DIR=""
   SCRATCH_CONFIG_DIR=""
   SCRATCH_HOME=""
+  NONCLAUDE_HOME_DENY_TMPDIR=""
+  NONCLAUDE_HOME_DENY_CODEX_HOME=""
   # Clear parent claim after child is launched so parent EXIT cleanup cannot fail-mark the WO.
   _CONT_WO_CLAIMED_ROOT=""
   wait "$child"; local wait_rc=$?
@@ -9499,7 +9596,7 @@ fi
 # dispatch_usage/1 start row (status running; the finished row from emit replaces it for the reader; never affects the result).
 node "$SELF_DIR/lib/dispatch-usage.js" start --role "${AUTOPILOT_DISPATCH_ROLE:-implementer}" \
   --run-id "${DISPATCH_RUN_ID:-}" --parent-run-id "${LINEAGE_PARENT:-}" --root-run-id "${LINEAGE_ROOT:-}" \
-  --started-at "${DISPATCH_STARTED_EPOCH:-}" --runner "$(current_runner_name)" --model "${MODEL:-}" --endpoint "${ENDPOINT:-}" \
+  --started-at "${DISPATCH_STARTED_EPOCH:-}" --runner "$(current_runner_name)" --model "${MODEL:-}" --endpoint "${ENDPOINT:-}" --brief-file "${PROMPT_FILE:-}" \
   --provider-session-id "${PROVIDER_SESSION_ID:-${CHILD_SESSION_ID:-}}" || true
 if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
   node "$SELF_DIR/lib/fleet-task-ref.js" progress "$HETERO_FLEET_TASK_ID" \

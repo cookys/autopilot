@@ -65,6 +65,7 @@ const {
 const {
   applyDispositions,
   backlogCandidates,
+  bindSectionAnchors,
   demoteNoReachableScenario,
   loadDispositionFile,
   normalizeAndDedupeFindings,
@@ -175,7 +176,7 @@ Legacy compatibility:
   --deep-* flags. --logical-plan-id is recommended; omitted legacy calls use a
   frozen ticket-bound compatibility identity.
 
-Hard limits: 1-4 seats, two attempts per seat, two semantic generations, 7200s.
+Hard limits: 1-4 seats, two attempts per seat, plan-loop generations bounded by generationCapFor(policy, 'plan') (policy 1 keeps 2), 7200s.
 --allow-same-family: warn instead of refusing when two manifest seats share a model family.`;
 }
 
@@ -258,14 +259,14 @@ function parseArgs(argv) {
     if (!opts[key]) throw new CliError(`missing required option: ${key}`);
   }
   opts.generation = positiveInteger(opts.generation, '--generation');
-  // A new session starts on policy version 2 (loop-convergence: cap 5, open-blocker stop rule). An omitted
+  // A new session starts on policy version 2 (plan loop cap from generationCapFor(2, 'plan'); open-blocker stop rule). An omitted
   // --policy-version inherits the frozen version when the session already exists (see the resume check below);
   // an explicit 1 is accepted only to resume a frozen version-1 session, never to freeze a new one.
   opts.policyVersionExplicit = opts.policyVersion !== undefined;
   opts.maxGenerationsExplicit = argv.includes('--max-generations');
   opts.policyVersion = opts.policyVersion === undefined ? 2 : positiveInteger(opts.policyVersion, '--policy-version');
   if (opts.policyVersion !== 1 && opts.policyVersion !== 2) throw new CliError('--policy-version must be 1 or 2');
-  const hardCap = repairRecheck.generationCapFor(opts.policyVersion);
+  const hardCap = repairRecheck.generationCapFor(opts.policyVersion, 'plan');
   if (opts.policyVersion === 2 && !opts.maxGenerationsExplicit) opts.maxGenerations = hardCap;
   opts.maxGenerations = positiveInteger(opts.maxGenerations, '--max-generations');
   opts.maxWallSeconds = positiveInteger(opts.maxWallSeconds, '--max-wall-seconds');
@@ -1290,11 +1291,64 @@ function commitLogicalBinding(binding) {
   atomicWriteJson(binding.indexPath, binding.value);
 }
 
-function buildPrompt(seat, planBytes, rubricBytes, rubricIds, contextBundle = null) {
+const FINAL_GENERATION_PHRASES = [
+  'last generation',
+  'final generation',
+  'final round',
+  'last round',
+  'no more generations',
+  'this is the last',
+  '審查代數到此為止',
+  '不會再有下一代',
+  '最後一代',
+  '最後一輪',
+  '最終一代',
+  '到此為止',
+];
+
+function assertNoFinalGenerationLanguage(text) {
+  const hay = String(text || '');
+  const lower = hay.toLowerCase();
+  for (const phrase of FINAL_GENERATION_PHRASES) {
+    const hit = /[A-Za-z]/.test(phrase) ? lower.includes(phrase.toLowerCase()) : hay.includes(phrase);
+    if (hit) throw new CliError(`reviewer instructions contain final-generation language: ${phrase}`, 3);
+  }
+  return hay;
+}
+
+function buildPrompt(seat, planBytes, rubricBytes, rubricIds, contextBundle = null, promptExtras = null) {
   const nonce = crypto.randomBytes(12).toString('hex');
-  return `You are the ${seat.role} seat (${seat.id}) in one frozen plan-review generation.
+  const extras = promptExtras || {};
+  const generation = extras.generation || 1;
+  const sections = extras.sections || loopConvergence.planSections(planBytes.toString('utf8'));
+  const anchorTable = sections
+    .map((section) => `${section.anchor}\t${section.heading || '(preamble)'}`)
+    .join('\n');
+  const hasChangedText = generation >= 2 && typeof extras.changedText === 'string' && extras.changedText.trim() !== '';
+  const planBody = hasChangedText
+    ? extras.changedText
+    : planBytes.toString('utf8');
+  const unchangedAnchors = hasChangedText && Array.isArray(extras.unchangedAnchors)
+    ? extras.unchangedAnchors
+    : [];
+  const partialNote = hasChangedText && (!Array.isArray(extras.unchangedAnchors) || unchangedAnchors.length > 0)
+    ? `\nPartial plan view: changed sections only.${
+      unchangedAnchors.length > 0
+        ? ` Unchanged sections not shown: ${unchangedAnchors.join(', ')}.`
+        : ''
+    }`
+    : '';
+  const citationRule = generation >= 2
+    ? '\nD5: on an unchanged section a finding is blocking only when introduced_by_change is true and failure_scenario cites a changed section as #<anchor> (the token ends at whitespace, ")" or ",") and says how that edit causes the failure. Any other unchanged-section finding is an out-of-scope note.\n'
+    : '';
+  const deltaRule = generation >= 2
+    ? '\nDelta review only: check whether the previous generation\'s dispositions folded correctly, and whether that fold created a new contradiction. Do not reopen items already ruled.\n'
+    : '';
+  const instructions = `You are the ${seat.role} seat (${seat.id}) in one frozen plan-review generation.
 Review only against frozen rubric IDs: ${[...rubricIds].join(', ')}.
-Do not schedule another review generation. The controller owns attempts and termination.
+Do not schedule another review generation. The controller owns attempts and termination.${deltaRule}`;
+  assertNoFinalGenerationLanguage(instructions + citationRule);
+  return `${instructions}
 
 Return one JSON object with only verdict and findings; do not emit Markdown or any prose outside
 that object. Every finding must contain all ten keys (never omit a key and never use null):
@@ -1303,9 +1357,11 @@ repair, blocks_next_slice_or_immediate_integrity, cannot_defer_to_spike. The fir
 must be non-empty JSON strings and the last two keys must be JSON booleans. This remains true for
 non-blocking findings; give them concrete evidence and a non-empty repair string such as
 "No current change; follow-up only." Never use null for evidence or repair.
-A finding with severity "blocking" must also carry an eleventh string key, failure_scenario: one
-concrete reachable scenario (the input or state that leads to a wrong result). From generation 2 a
-blocking finding with an empty or missing failure_scenario is demoted to a non-blocking note.
+A finding with severity "blocking" must also carry failure_scenario: one concrete reachable scenario
+(the input or state that leads to a wrong result). From generation 2 a blocking finding with an empty
+or missing failure_scenario is demoted to a non-blocking note. Every finding must also carry
+section_anchor, one anchor from the table below. From generation 2 it may carry introduced_by_change
+(boolean).${citationRule}
 Every string value must be valid RFC 8259 JSON: JSON-escape embedded double quotes, backslashes,
 newlines, tabs, and other control characters; never copy raw shell quoting into a string. Before
 returning, ensure a strict JSON parse would succeed; if a command example needs quoting, paraphrase
@@ -1316,11 +1372,14 @@ Allowed severity values (exact strings): "blocking", "non-blocking".
 A finding is a blocker candidate if and only if all of these hold: rubric_id is one of the frozen rubric IDs above; class is "decision-now"; severity is "blocking"; blocks_next_slice_or_immediate_integrity is true; cannot_defer_to_spike is true.
 READY is valid only when findings is empty; if any finding exists, use CONDITIONAL or STOP.
 
+Heading anchors (use section_anchor exactly):
+${anchorTable}${partialNote}
+
 <FROZEN_RUBRIC_${nonce}>
 ${rubricBytes.toString('utf8')}
 </FROZEN_RUBRIC_${nonce}>
 <PLAN_UNDER_REVIEW_${nonce}>
-${planBytes.toString('utf8')}
+${planBody}
 </PLAN_UNDER_REVIEW_${nonce}>
 ${renderContextBlock(contextBundle, nonce)}`;
 }
@@ -1609,6 +1668,8 @@ function reviewSeat({
   rubricBytes,
   rubricIds,
   contextBundle = null,
+  promptExtras = null,
+  sectionAnchors = [],
   timeoutSeconds,
   timeoutExplicit,
   warnedTimeoutEfforts = new Set(),
@@ -1710,7 +1771,7 @@ function reviewSeat({
         ? 'AUTOPILOT_PLAN_REVIEW_DEEP_RESPONSE_FILE'
         : `AUTOPILOT_PLAN_REVIEW_${seat.id.toUpperCase()}_RESPONSE_FILE`;
     if (panel) panel.seatStart(seat.id, selected.id, attempt);
-    const dispatchPrompt = buildPrompt(bounded, planBytes, rubricBytes, rubricIds, contextBundle);
+    const dispatchPrompt = buildPrompt(bounded, planBytes, rubricBytes, rubricIds, contextBundle, promptExtras);
     const dispatchStartedMs = Date.now();
     const dispatched = dispatchSeat(
       bounded,
@@ -1795,6 +1856,24 @@ function reviewSeat({
       } : {}),
     });
     if (normalized.payload) {
+      let payload = normalized.payload;
+      let droppedFindings = [];
+      if (Array.isArray(sectionAnchors) && sectionAnchors.length > 0) {
+        const bound = bindSectionAnchors(
+          payload.findings,
+          sectionAnchors,
+          attempt,
+          manifest.max_attempts_per_seat,
+          rubricIds,
+        );
+        if (bound.retry) {
+          attempts[attempts.length - 1].parser_status = 'invalid_section_anchor';
+          attempts[attempts.length - 1].semantic_status = 'unavailable';
+          continue;
+        }
+        payload = { ...payload, findings: bound.findings };
+        droppedFindings = bound.dropped;
+      }
       return {
         seat_id: seat.id,
         target_id: selected.id,
@@ -1803,8 +1882,9 @@ function reviewSeat({
         runner: selected.runner,
         model: selected.model,
         family: selected.family,
-        verdict: normalized.payload.verdict,
-        findings: normalized.payload.findings,
+        verdict: payload.verdict,
+        findings: payload.findings,
+        dropped_findings: droppedFindings,
         attempts,
         substitution,
         ...(transportRetry ? { transport_retry: { ...transportRetry, attempt } } : {}),
@@ -2279,10 +2359,15 @@ function runPlanPriorChecks({ opts, manifest, sessionDir, priorBlockers, planTex
     for (const finding of earlier.findings || []) if (!details.has(finding.fingerprint)) details.set(finding.fingerprint, finding);
   }
   const sections = planSections(planText);
+  const anchorSections = loopConvergence.planSections(planText);
+  const sectionByAnchor = new Map(anchorSections.map((section) => [section.anchor, section.text]));
   let needsFullPlan = false;
   const items = priorBlockers.map((blocker) => {
     const finding = details.get(blocker.id) || {};
-    const repaired = repairedSectionFor(sections, finding.affected_surface);
+    const byAnchor = blocker.anchor && sectionByAnchor.has(blocker.anchor)
+      ? sectionByAnchor.get(blocker.anchor).slice(0, SECTION_CAP_CHARS)
+      : '';
+    const repaired = byAnchor || repairedSectionFor(sections, finding.affected_surface);
     if (!repaired) needsFullPlan = true;
     const refuted = blocker.kind === 'refuted';
     return {
@@ -2297,6 +2382,7 @@ function runPlanPriorChecks({ opts, manifest, sessionDir, priorBlockers, planTex
   });
   const candidates = recheckCandidates(manifest, opts);
   const { eligible, excluded } = repairRecheck.eligibleSeats(candidates, [familyGate.DEPTH0_FAMILY], (seat) => seat.family);
+  assertNoFinalGenerationLanguage(repairRecheck.recheckControllerText('plan'));
   const prompt = repairRecheck.buildPrompt({
     kind: 'plan', items, nonce: crypto.randomBytes(12).toString('hex'), appendix: needsFullPlan ? planText : '',
   });
@@ -2304,10 +2390,12 @@ function runPlanPriorChecks({ opts, manifest, sessionDir, priorBlockers, planTex
   const roster = candidates.map((seat) => ({ seat_id: seat.id, family: seat.family }));
   const excludedSeats = excluded.map((entry) => ({ seat_id: entry.seat_id !== undefined ? entry.seat_id : entry.id, family: entry.family }));
   let error = 'no recheck seat of a family other than the implementer\'s is available';
+  let status = 'no_seat';
   for (const seat of eligible.slice(0, PRIOR_CHECK_SEAT_TRIES)) {
     // test seams are explicit: an unscripted seat is unavailable, never a real runner call
     if (process.env.AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS === '1'
       && !seamEntry(planSeam, seat.id, 1, 'AUTOPILOT_PLAN_REVIEW_RECHECK_RESPONSE_FILE')) {
+      status = 'unavailable';
       error = `recheck seat ${seat.id} has no scripted response`;
       continue;
     }
@@ -2316,6 +2404,7 @@ function runPlanPriorChecks({ opts, manifest, sessionDir, priorBlockers, planTex
       prompt, 1, planSeam, 'AUTOPILOT_PLAN_REVIEW_RECHECK_RESPONSE_FILE', 1, opts.repoRoot,
     );
     if (dispatched.envelope.outcome.classification !== 'success' || dispatched.raw.length === 0) {
+      status = 'unavailable';
       error = dispatched.authorError || (dispatched.failure && dispatched.failure.error) || dispatched.envelope.outcome.classification;
       continue;
     }
@@ -2326,10 +2415,11 @@ function runPlanPriorChecks({ opts, manifest, sessionDir, priorBlockers, planTex
       excluded_seats: excludedSeats,
       raw: dispatched.raw.toString('utf8'),
     }, { planSha256: planSha, priorBlockers, depth0Family: familyGate.DEPTH0_FAMILY });
-    if (checked.results) return checked;
+    if (checked.results) return { ...checked, status: 'passed' };
+    status = 'invalid';
     error = checked.error;
   }
-  return { results: null, evidence: null, error };
+  return { results: null, evidence: null, status, error };
 }
 
 function main() {
@@ -2568,13 +2658,13 @@ function main() {
       }
       if (!Number.isInteger(state.max_generations)
           || state.max_generations < 1
-          || state.max_generations > repairRecheck.generationCapFor(state.policy_version || 1)) {
+          || state.max_generations > repairRecheck.generationCapFor(state.policy_version || 1, 'plan')) {
         throw new CliError('durable generation ceiling is invalid', 3);
       }
       if (!opts.policyVersionExplicit && (state.policy_version || 1) !== opts.policyVersion) {
         // inherit the frozen version (and its ceiling) when resuming
         opts.policyVersion = state.policy_version || 1;
-        const frozenCap = repairRecheck.generationCapFor(opts.policyVersion);
+        const frozenCap = repairRecheck.generationCapFor(opts.policyVersion, 'plan');
         if (opts.generation > frozenCap) throw new CliError(`generation exceeds hard cap ${frozenCap}`, 3);
       }
       if (!opts.maxGenerationsExplicit) opts.maxGenerations = state.max_generations;
@@ -2799,7 +2889,44 @@ function main() {
   try {
     const deadlineMs = Date.parse(state.deadline_at);
     const sequence = testSequence();
-    const selectedTargets = new Map(manifest.seats.map((seat) => [seat.id, seat]));
+    let priorCriticalSeatIds = [];
+    if (opts.generation >= 2) {
+      try {
+        const previousArtifact = JSON.parse(fs.readFileSync(artifactPath(sessionDir, opts.generation - 1), 'utf8'));
+        for (const finding of previousArtifact.findings || []) {
+          const blocking = finding.candidate_blocker === true || finding.severity === 'blocking' || finding.severity === 'Critical';
+          if (!blocking) continue;
+          for (const provenance of finding.provenance || []) {
+            if (provenance && provenance.seat_id && !priorCriticalSeatIds.includes(provenance.seat_id)) {
+              priorCriticalSeatIds.push(provenance.seat_id);
+            }
+          }
+        }
+      } catch (error) {
+        priorCriticalSeatIds = [];
+      }
+    }
+    const seatChoice = planConvergence.selectPlanReviewSeats({
+      generation: opts.generation,
+      seats: manifest.seats.map((seat) => ({ id: seat.id, family: seat.family })),
+      priorCriticalSeatIds,
+      depth0Family: familyGate.DEPTH0_FAMILY,
+    });
+    if (seatChoice.mode === 'single' && !seatChoice.chosen_seat) {
+      throw new CliError('generation >= 3 needs one cross-family seat and the manifest has none', 3);
+    }
+    const reviewSeats = seatChoice.mode === 'single'
+      ? manifest.seats.filter((seat) => seat.id === seatChoice.chosen_seat)
+      : manifest.seats;
+    const seatSelectionRecord = {
+      mode: seatChoice.mode,
+      chosen_seat: seatChoice.chosen_seat,
+      reason: seatChoice.reason,
+      seats: manifest.seats.map((seat) => ({ id: seat.id, family: seat.family })),
+      prior_critical_seat_ids: priorCriticalSeatIds,
+      depth0_family: familyGate.DEPTH0_FAMILY,
+    };
+    const selectedTargets = new Map(reviewSeats.map((seat) => [seat.id, seat]));
     panel = createPanelManifest({
       ticket: opts.ticket,
       logicalPlanId: manifest.logical_plan_id,
@@ -2807,44 +2934,108 @@ function main() {
       sessionKey,
       startedAt: state.started_at,
       deadlineAt: state.deadline_at,
-      seats: manifest.seats,
+      seats: reviewSeats,
       now: clock.now,
     });
     let convergenceNext = null;
     const seatReviews = [];
     const warnedTimeoutEfforts = new Set();
     enforceSameFamilyVote(manifest, opts);
-  for (const seat of manifest.seats) {
-      const seatReview = reviewSeat({
-        panel,
-        manifest,
-        seat,
-        repoRoot: opts.repoRoot,
-        planBytes,
-        rubricBytes,
-        rubricIds,
-        contextBundle,
-        timeoutSeconds: opts.timeoutSeconds,
-        timeoutExplicit: opts.timeoutExplicit === true,
-        warnedTimeoutEfforts,
-        sequence,
-        selectedTargets,
-        deadlineMs,
-        clockNow: clock.now,
-      });
-      panel.seatSettle(seat.id, seatReview.exhausted
-        ? {
-          status: 'failed',
-          // A seat with no attempt was never dispatched (no eligible target / precondition);
-          // calling it transport_exhausted makes an exit-4 run look like a pipe failure.
-          transportStatus: seatReview.deadline_exhausted
-            ? 'deadline_exhausted'
-            : (seatReview.attempts.length === 0 ? 'not_dispatched' : 'transport_exhausted'),
-          unratifiedAvailable: Boolean(seatReview.unratified),
+    const planText = planBytes.toString('utf8');
+    const curSections = loopConvergence.planSections(planText);
+    const sectionAnchors = curSections.map((section) => section.anchor);
+    let changedText = null;
+    let unchangedAnchors = [];
+    if (opts.generation >= 2 && state.convergence && Array.isArray(state.convergence.sections)) {
+      const changedAnchors = loopConvergence.changedLoci(state.convergence.sections, curSections);
+      const candidateText = curSections
+        .filter((section) => changedAnchors.has(section.anchor))
+        .map((section) => section.text)
+        .join('\n');
+      if (candidateText.trim() !== '') {
+        changedText = candidateText;
+        unchangedAnchors = curSections
+          .filter((section) => !changedAnchors.has(section.anchor))
+          .map((section) => section.anchor);
+      }
+    }
+    const promptExtras = {
+      generation: opts.generation,
+      sections: curSections,
+      changedText: opts.generation >= 2 ? changedText : null,
+      unchangedAnchors: opts.generation >= 2 && changedText ? unchangedAnchors : [],
+    };
+    // Policy version 2, generation >= 2: run prior-checks BEFORE dispatching panel seats.
+    // When prior-checks go unanswered (no_seat / invalid / unavailable), emit a terminal cap
+    // handoff artifact (prior_checks_unanswered) immediately without dispatching review seats.
+    let priorCheckResults = null;
+    let priorCheckEvidence = null;
+    let priorChecksUnanswered = false;
+    const carriedBlockers = (state.convergence || {}).prior_blockers || [];
+    if (opts.policyVersion === 2 && opts.generation >= 2 && carriedBlockers.length > 0) {
+      const unanswered = (why) => process.stderr.write(`dispatch-plan-review: ${JSON.stringify({ prior_checks: 'unanswered', source: why.source, error: why.error })}\n`);
+      let checked = null;
+      if (opts.priorChecksFile) {
+        try {
+          checked = planConvergence.validatePriorChecks(JSON.parse(fs.readFileSync(opts.priorChecksFile, 'utf8')), {
+            planSha256: planSha,
+            priorBlockers: carriedBlockers,
+            depth0Family: familyGate.DEPTH0_FAMILY,
+          });
+        } catch (error) {
+          // an unreadable or malformed file is a structured refusal, never a stack trace
+          checked = { results: null, evidence: null, error: `prior checks file unusable: ${error.code || error.name}` };
         }
-        : { status: 'done', transportStatus: 'success' });
-      seatReviews.push(seatReview);
-      if (seatReview.exhausted) selectedTargets.set(seat.id, null);
+        if (!checked.results) unanswered({ source: 'file', error: checked.error });
+      }
+      if (!checked || !checked.results) {
+        checked = runPlanPriorChecks({
+          opts, manifest, sessionDir, priorBlockers: carriedBlockers, planText, planSha,
+        });
+        if (!checked.results) unanswered({ source: 'recheck', error: checked.error });
+      }
+      if (checked.results) {
+        priorCheckResults = checked.results;
+        priorCheckEvidence = checked.evidence;
+      } else {
+        priorChecksUnanswered = true;
+      }
+    }
+    if (!priorChecksUnanswered) {
+      for (const seat of reviewSeats) {
+        const seatReview = reviewSeat({
+          panel,
+          manifest,
+          seat,
+          repoRoot: opts.repoRoot,
+          planBytes,
+          rubricBytes,
+          rubricIds,
+          contextBundle,
+          promptExtras,
+          sectionAnchors,
+          timeoutSeconds: opts.timeoutSeconds,
+          timeoutExplicit: opts.timeoutExplicit === true,
+          warnedTimeoutEfforts,
+          sequence,
+          selectedTargets,
+          deadlineMs,
+          clockNow: clock.now,
+        });
+        panel.seatSettle(seat.id, seatReview.exhausted
+          ? {
+            status: 'failed',
+            // A seat with no attempt was never dispatched (no eligible target / precondition);
+            // calling it transport_exhausted makes an exit-4 run look like a pipe failure.
+            transportStatus: seatReview.deadline_exhausted
+              ? 'deadline_exhausted'
+              : (seatReview.attempts.length === 0 ? 'not_dispatched' : 'transport_exhausted'),
+            unratifiedAvailable: Boolean(seatReview.unratified),
+          }
+          : { status: 'done', transportStatus: 'success' });
+        seatReviews.push(seatReview);
+        if (seatReview.exhausted) selectedTargets.set(seat.id, null);
+      }
     }
     const attempts = seatReviews.flatMap((seat) => seat.attempts);
     const substitutions = seatReviews
@@ -2891,7 +3082,32 @@ function main() {
     ];
     context.now = new Date(clock.now());
     let artifact;
-    if (clock.now() >= deadlineMs || seatReviews.some((seat) => seat.deadline_exhausted)) {
+    if (priorChecksUnanswered) {
+      const derived = planConvergence.derivePlanConvergence({
+        generation: opts.generation,
+        findings: [],
+        planText,
+        planSha256: planSha,
+        rubricIds,
+        state: state.convergence || null,
+        priorCheckResults: null,
+        priorCheckEvidence: null,
+        handoffReason: null,
+        handoffThreshold: { max_generations: state.max_generations },
+      });
+      convergenceNext = derived.next;
+      artifact = {
+        ...policyArtifact(context, 'prior_checks_unanswered'),
+        verdict: 'CONDITIONAL',
+        semantic_verdict: 'CONDITIONAL',
+        transport_status: 'complete',
+        policy_version: loopConvergence.POLICY_VERSION,
+        convergence: derived.block,
+        ...(panelChangeRecord ? { panel_change: panelChangeRecord } : {}),
+        ...(seatSelectionRecord ? { seat_selection: seatSelectionRecord } : {}),
+        dropped_findings: [],
+      };
+    } else if (clock.now() >= deadlineMs || seatReviews.some((seat) => seat.deadline_exhausted)) {
       artifact = {
         ...policyArtifact(context, 'wall_clock_expired'),
         attempts,
@@ -2916,7 +3132,7 @@ function main() {
         substitutions,
         ...(unratifiedObservations.length ? { unratified_observations: unratifiedObservations } : {}),
       };
-    } else if (familyCount < manifest.minimum_distinct_families) {
+    } else if (familyCount < (seatChoice.mode === 'single' ? 1 : manifest.minimum_distinct_families)) {
       artifact = {
         ...policyArtifact(
           context,
@@ -3006,47 +3222,17 @@ function main() {
       // Policy version 2: open-blocker accounting (lib/loop-convergence.js) decides whether the loop stops.
       let convergenceBlock = null;
       if (opts.policyVersion === 2) {
-        let priorCheckResults = null;
-        let priorCheckEvidence = null;
-        const carriedBlockers = (state.convergence || {}).prior_blockers || [];
-        if (opts.generation >= 2 && carriedBlockers.length > 0) {
-          const unanswered = (why) => process.stderr.write(`dispatch-plan-review: ${JSON.stringify({ prior_checks: 'unanswered', source: why.source, error: why.error })}\n`);
-          let checked = null;
-          if (opts.priorChecksFile) {
-            try {
-              checked = planConvergence.validatePriorChecks(JSON.parse(fs.readFileSync(opts.priorChecksFile, 'utf8')), {
-                planSha256: planSha,
-                priorBlockers: carriedBlockers,
-                depth0Family: familyGate.DEPTH0_FAMILY,
-              });
-            } catch (error) {
-              // an unreadable or malformed file is a structured refusal, never a stack trace
-              checked = { results: null, evidence: null, error: `prior checks file unusable: ${error.code || error.name}` };
-            }
-            if (!checked.results) unanswered({ source: 'file', error: checked.error });
-          }
-          if (!checked || !checked.results) {
-            checked = runPlanPriorChecks({
-              opts, manifest, sessionDir, priorBlockers: carriedBlockers, planText: planBytes.toString('utf8'), planSha,
-            });
-            if (!checked.results) unanswered({ source: 'recheck', error: checked.error });
-          }
-          if (checked.results) {
-            priorCheckResults = checked.results;
-            priorCheckEvidence = checked.evidence;
-          }
-        }
         const derived = planConvergence.derivePlanConvergence({
           generation: opts.generation,
           findings,
-          planText: planBytes.toString('utf8'),
+          planText,
           planSha256: planSha,
           rubricIds,
           state: state.convergence || null,
           priorCheckResults,
           priorCheckEvidence,
           // a caller ceiling below the hard cap is a handoff: the outcome becomes cap, never a continue that cannot freeze
-          handoffReason: opts.generation >= state.max_generations && state.max_generations < loopConvergence.CAP ? 'caller_generation_cap' : null,
+          handoffReason: opts.generation >= state.max_generations && state.max_generations < repairRecheck.generationCapFor(opts.policyVersion, 'plan') ? 'caller_generation_cap' : null,
           handoffThreshold: { max_generations: state.max_generations },
         });
         convergenceBlock = derived.block;
@@ -3112,9 +3298,15 @@ function main() {
         ...(panelChangeRecord ? { panel_change: panelChangeRecord } : {}),
         findings,
         backlog_candidates: backlogCandidates(findings),
+        dropped_findings: completedReviews.flatMap((seat) => (seat.dropped_findings || []).map((entry) => ({
+          seat_id: seat.seat_id,
+          ...entry,
+        }))),
         accepted_blocker_count: accepted.length,
         repair_authorized: repairAuthorized,
         ...(convergenceBlock ? { policy_version: 2, convergence: convergenceBlock } : {}),
+        ...(convergenceBlock && convergenceBlock.cap_action ? { cap_action: convergenceBlock.cap_action } : {}),
+        ...(seatSelectionRecord ? { seat_selection: seatSelectionRecord } : {}),
         next_generation: terminal ? null : opts.generation + 1,
         reviewed_at: context.now.toISOString(),
       };
@@ -3204,8 +3396,12 @@ function reportFatal(promise) {
   promise.catch(fatal);
 }
 
-try {
-  main();
-} catch (error) {
-  fatal(error);
+if (require.main === module) {
+  try {
+    main();
+  } catch (error) {
+    fatal(error);
+  }
 }
+
+module.exports = { assertNoFinalGenerationLanguage, buildPrompt };

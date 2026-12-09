@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # BL-0416 plus fleet 01M788GD: the round fingerprint watches the main checkout's HEAD (sha and
 # symbolic target), the branch that checkout is on, this round's --base when it names a ref, and
-# the working tree / index / hooks, and config except another branch's branch.<name>.* tracking
-# keys. This round's own --branch is exempt (the round creates and moves it). Another
-# refs/heads/* being created, moved or deleted, and another worktree being added, is not a
-# mutation, including when git writes or deletes that other branch's tracking keys. A rejection
-# still names the refs that did move. Two-level branch.<var> and every other config section still
-# reject.
+# the working tree / index / hooks, and config except every branch.<name>.* tracking key and the
+# worktree keys git writes into the shared config (extensions.worktreeConfig,
+# extensions.relativeworktrees, worktree.*). This round's own --branch is exempt (the round
+# creates and moves it). Another refs/heads/* being created, moved or deleted, and another
+# worktree being added, is not a mutation, including when git writes or deletes that other
+# branch's tracking keys — even when that branch is this round's --base or the checkout branch
+# (parallel rails share the config; fleet 01M9CTAVMQ5). A rejection still names the refs that
+# did move. Two-level branch.<var> and every other config section still reject.
 . "$(dirname "$0")/lib.sh"
 
 install_cli_sentinels
@@ -229,9 +231,9 @@ assert_neq "$D0" "$D1" "neg control (all-refs): adding another worktree changes 
 git -C "$SBX" worktree remove --force "$TEST_TMP/neg-wt"
 git -C "$SBX" branch -D neg-wt >/dev/null
 
-# Tracking keys for a branch that is neither the checkout branch nor --base are not part of
-# the round-scope config hash. Two-level branch.<var>, the checkout branch, the --base branch
-# and every other section still are.
+# Per-branch tracking keys are not part of the round-scope config hash, whatever branch they
+# name: parallel rails share the config, and a sibling's --branch can be this round's --base or
+# the checkout branch (fleet 01M9CTAVMQ5). Two-level branch.<var> and every other section are.
 D0="$(fp_digest "$LIBSRC")"
 git -C "$SBX" branch -f neg-track origin/develop >/dev/null
 D1="$(fp_digest "$LIBSRC")"
@@ -261,7 +263,7 @@ git -C "$SBX" config --unset branch.autosetupmerge
 D0="$(fp_digest "$LIBSRC")"
 git -C "$SBX" config branch.develop.description keep
 D1="$(fp_digest "$LIBSRC")"
-assert_neq "$D0" "$D1" "round scope: the checkout branch's branch.<name>.* still changes the digest"
+assert_eq "$D0" "$D1" "round scope: the checkout branch's branch.<name>.* is omitted too (fleet 01M9CTAVMQ5)"
 git -C "$SBX" config --unset branch.develop.description
 D0="$(fp_digest "$LIBSRC")"
 D0b="$(fp_digest_base "$LIBSRC" side-branch)"
@@ -269,7 +271,7 @@ git -C "$SBX" config branch.side-branch.description side
 D1="$(fp_digest "$LIBSRC")"
 D1b="$(fp_digest_base "$LIBSRC" side-branch)"
 assert_eq "$D0" "$D1" "round scope: branch.<other>.* is omitted when that branch is neither HEAD nor --base"
-assert_neq "$D0b" "$D1b" "round scope: branch.<base>.* still changes the digest when --base names that branch"
+assert_eq "$D0b" "$D1b" "round scope: branch.<base>.* is omitted too — a sibling rail's --branch may be this round's --base"
 git -C "$SBX" config --unset branch.side-branch.description
 
 # Negative control for the config filter. sed 's/cfgfilter=round/cfgfilter=fullcfg/'
@@ -282,5 +284,32 @@ git -C "$SBX" branch -f neg-full origin/develop >/dev/null
 D1="$(fp_digest "$TEST_TMP/mut-fullcfg.sh")"
 assert_neq "$D0" "$D1" "neg control (full config): git branch -f from origin/develop changes the digest (would be main_checkout_mutated)"
 git -C "$SBX" branch -D neg-full >/dev/null
+
+# fleet 01M9CTAVMQ5 (parallel rails): a sibling creates its own branch and worktree while this
+# round runs. Its branch.<sibling>.* tracking keys (branch.autoSetupMerge, remote-tracking start
+# point) and the worktree keys git writes into the shared config (extensions.worktreeConfig;
+# extensions.relativeworktrees for --relative-paths rails; a sibling's own per-worktree keys
+# live under .git/worktrees/<id>/ and never reach this checkout's config list) must not move the
+# round digest. core.hooksPath and remote.origin.url still must.
+D0="$(fp_digest "$LIBSRC")"
+git -C "$SBX" worktree add -q -b sibling-cfg "$TEST_TMP/sibling-cfg-wt" origin/develop
+git -C "$SBX" config extensions.worktreeConfig true
+D1="$(fp_digest "$LIBSRC")"
+assert_eq "$D0" "$D1" "round scope: a sibling rail's branch keys and worktree keys do not change the digest"
+git -C "$SBX" worktree remove --force "$TEST_TMP/sibling-cfg-wt"
+git -C "$SBX" branch -D sibling-cfg >/dev/null
+git -C "$SBX" config --unset-all extensions.worktreeConfig
+
+D0="$(fp_digest "$LIBSRC")"
+git -C "$SBX" config core.hooksPath "$TEST_TMP/probe-hooks"
+D1="$(fp_digest "$LIBSRC")"
+assert_neq "$D0" "$D1" "round scope: core.hooksPath still changes the digest"
+git -C "$SBX" config --unset core.hooksPath
+
+D0="$(fp_digest "$LIBSRC")"
+git -C "$SBX" config remote.origin.url "$TEST_TMP/other-origin.git"
+D1="$(fp_digest "$LIBSRC")"
+assert_neq "$D0" "$D1" "round scope: remote.origin.url still changes the digest"
+git -C "$SBX" config remote.origin.url "$TEST_TMP/origin.git"
 
 finalize_test

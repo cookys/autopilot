@@ -69,6 +69,7 @@ const fs = require('fs');
 const os = require('os');
 const { configPath } = require('../scripts/lib/config-path.js');
 const { gateHint } = require('./lib/gate-hint.js');
+const optIn = require('./_shared/opt-in.js');
 const path = require('path');
 
 if (require.main === module) require('./_shared/seat-cap.js').capSelf(__filename);
@@ -179,6 +180,7 @@ function emitAsk(reason) {
 (function main() {
   try {
     const event = process.argv[2] === 'PostToolUse' ? 'PostToolUse' : 'PreToolUse';
+    if (!optIn.isEnabled('run-approval-gate')) process.exit(0);
     if (loadMode() !== 'ask-once') process.exit(0);
     ({ resolveLiveDir, sanitizeSessionId } = require('../scripts/lib/live-state-dir.js'));
     ({ readMarker } = require('../scripts/session-mode.js'));

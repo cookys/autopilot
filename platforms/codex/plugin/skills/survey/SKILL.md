@@ -1,9 +1,9 @@
 ---
 name: survey
 description: >
-  Dual-agent (researcher + skeptic) external tech investigation and option comparison.
+  External tech investigation (researcher + skeptic).
   Use when: "survey", "what do others use", "業界怎麼做".
-  Not for: strategic priority debate (→ think-tank), design brainstorm, plans.
+  Not for: priority debate (→ think-tank), design brainstorm, plans.
 ---
 
 # Survey -- Technology Research

@@ -1,0 +1,86 @@
+{
+  "plan": "autopilot:project/plans/2026-12-09-plan-loop-convergence-r2.md@57cfe63b2b421948e9f97de280ea2a5730a95e22#plan-loop-convergence-r2",
+  "plan_base_sha": "57cfe63b2b421948e9f97de280ea2a5730a95e22",
+  "trio_artifact": "trio-plan-loop-convergence-r2.json",
+  "pm_ruling": "01M9D0VQXAZAVBHX92JD0NH3VY",
+  "note": "neon g2 SHIP-AS-IS @9ba34b4972",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "plan-loop-convergence-r2",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "9ba34b49728e9efed560f3c96c517a1f23635bfc",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=all six g1 MUST-FIX items across loop-convergence.js, plan-convergence.js, check-phase-review-receipt.js, new-mechanism-gate.js, dispatch-plan-review.js, CHANGELOG.md, hetero-review SKILL.md and references/plan-loop.md, their platforms/codex/plugin mirrors, and hooks/tests/plan-loop-cap.test.sh plus hooks/tests/plan-loop-single-seat-floor.test.sh; evidence=verifyConvergenceBlock and handoffThresholdError now accept caller opts.loopKind and reject conflicting block.loop_kind with 'plan' passed in Mode B and writePmFreezeReceipt and kind in new-mechanism-gate.js, verifySeatSelection enforces checker opts.depth0Family and non-empty string expected.chosen_seat while permitting zero reviewer_verdicts only on non-READY prior_checks_unanswered/policy_stop/transport_exhausted handoffs, writePmFreezeReceipt persists cap_action and cap_ruling when the cap gate applies with negative and positive g4 --pm-freeze assertions in plan-loop-cap.test.sh, dispatch-plan-review.js enforces a 1-family floor in single-seat mode covered by plan-loop-single-seat-floor.test.sh, all five doc sites align with the blocking/non-blocking stop rule, and all seven codex mirror blobs match their primary files by identical git index hashes; conclusion=every g1 MUST-FIX is resolved cleanly with no new in-scope defects introduced",
+      "raw_log": "/tmp/dispatch-review-log-HtaRtT",
+      "error": null,
+      "usage": {
+        "total_tokens": 28577,
+        "input_tokens": 19197,
+        "output_tokens": 9380,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "diff_sha256": "3138ed4c9246c7b5272b811a6b9c513bfc4cc0471c36faa80ee868e0651fbda4",
+      "head_sha": "9ba34b49728e9efed560f3c96c517a1f23635bfc"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/check-phase-review-receipt.js",
+      "mode": "100644",
+      "before": "88160b41fcefe7e465e8dad1a06e8c6b5cc24f5b",
+      "after": "3c35ff4192359a24c4773440cbebe3a89ee37b71"
+    },
+    {
+      "path": "scripts/dispatch-plan-review.js",
+      "mode": "100755",
+      "before": "c4bce00f2436e73d72d5d015c8d1b78cdf978508",
+      "after": "4f46c7d086a1cc45a3b84a7b68ead0c2d8feaffc"
+    },
+    {
+      "path": "scripts/hetero-review-loop.js",
+      "mode": "100755",
+      "before": "af135f56364468a82dc30d6819be432b622c8d18",
+      "after": "479dae7d80a027afb8c32d885b2985475c46ca11"
+    },
+    {
+      "path": "scripts/lib/loop-convergence.js",
+      "mode": "100644",
+      "before": "2fa815b69a80b8249517c067bca45f81fab933f7",
+      "after": "8baf820a2613c4f8f27469c64397a3cf0c01f05f"
+    },
+    {
+      "path": "scripts/lib/new-mechanism-gate.js",
+      "mode": "100644",
+      "before": "77c3490a162d29c03993ca5196d0f35d436e40a9",
+      "after": "fa4e6cf71c579d0c6cc572fe89ae3ca3ded90406"
+    },
+    {
+      "path": "scripts/lib/plan-convergence.js",
+      "mode": "100644",
+      "before": "4a32024e1eb7a60812124f7d190b8c1b5cefe668",
+      "after": "8c40759c319652ef24988e09a70da6cb13bf46f2"
+    },
+    {
+      "path": "scripts/lib/repair-recheck.js",
+      "mode": "100644",
+      "before": "0dfa42f607f50e8b21e3db572f3b866f440aaf0a",
+      "after": "3cc508c85ebb1292a5dea539b79aba809813a80a"
+    },
+    {
+      "path": "scripts/m6-receipt.sh",
+      "mode": "100755",
+      "before": "b1b720112a8097e1f79159491fb50b2772c40538",
+      "after": "09696674c68a12e407ddd5df0d2174113393d9af"
+    }
+  ]
+}

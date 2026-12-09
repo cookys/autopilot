@@ -1,0 +1,44 @@
+{
+  "plan": "autopilot:project/plans/2026-12-09-seat-closeout-counts.md@8f8f6d0252be3c40935ce2d4d4840984df4453ec#seat-closeout-counts",
+  "plan_base_sha": "8f8f6d0252be3c40935ce2d4d4840984df4453ec",
+  "trio_artifact": "trio-seat-closeout-counts.json",
+  "pm_ruling": "01M9BGM9Z0QKTT6ZM6EZQG1T3F",
+  "note": "round 5 delta review SHIP-AS-IS (PM 01M9BGM9Z0 ruling A); round-4 finding kept as known limit per PM 01M9BDB6KV",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.2-astra",
+    "verdict": "implements",
+    "mechanism_id": "seat-closeout-counts",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "4dd50fe010517d43be1994eeb5f155f376d64000",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.2-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=the parser comment and the full round-5 diff; evidence=the comment preserves the quoting limitation and states that an expansion before the git subcommand stops the scan and leaves that merge uncounted; conclusion=the comment matches the PM ruling and no executable code changed, so the delta introduces no counting error",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-PZw5h0",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "diff_sha256": "583f11da915c9898e8420c31d9d710fb119def28c659861f57e1b7606a07b4be",
+      "head_sha": "4dd50fe010517d43be1994eeb5f155f376d64000"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/seat-closeout-counts.js",
+      "mode": "100644",
+      "before": null,
+      "after": "32822eba22f7437b505e3f516bfeafdc19055277"
+    },
+    {
+      "path": "scripts/sync-codex-plugin-skills.sh",
+      "mode": "100755",
+      "before": "98d25c9c521f9d9b1c07099f4ed16f4e0ecd316d",
+      "after": "f4437b3aced916555e8c1676426840abc78a1a7c"
+    }
+  ]
+}

@@ -3,6 +3,7 @@
 // (the engine answers "no tool.call hook answered this call"), so a press in the live pane cannot go through the tool; it calls `showPath` instead.
 
 import type { EngineInterface } from 'claude-code'
+import type { LookTarget } from '../live/model'
 
 import { resolveLocale } from '../live/i18n'
 import type { Locale } from '../live/i18n'
@@ -37,9 +38,7 @@ let current: Current | null = null
 export const currentView = (): Current | null => current
 export const setCurrentView = (c: Current): void => { current = c }
 
-export type LookTarget =
-  | { kind: 'path'; path: string; start: number | null; end: number | null; tail?: boolean }
-  | { kind: 'diff'; args: string[] }
+export type { LookTarget }
 
 // Same inputs as the live mod's resolveT (config ui.locale > AUTOPILOT_LOCALE > Claude Code language > LC_ALL / LANG > en), with the literal names the engine's analysis wants.
 async function localeOf($: EngineInterface): Promise<Locale> {

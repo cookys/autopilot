@@ -57,6 +57,7 @@ const foldUpstream = require('./lib/fold-upstream');
 const familyGate = require('./lib/review-family-gate');
 const loopConvergence = require('./lib/loop-convergence');
 const planConvergence = require('./lib/plan-convergence');
+const repairRecheck = require('./lib/repair-recheck');
 const LAYOUT = require('./lib/repo-layout.js');
 // Plans sit where the layout registry puts them (docs/plans at bootstrap, project/plans from P1) when the repo is this one,
 // and under the docs/plans convention in any other repo (LAYOUT.pathFor decides per repo root).
@@ -661,6 +662,23 @@ function validateModeB(flags) {
   // library the loops use; a hand-edited class, open[] or outcome fails here (NC6).
   // #11: the policy_stop / transport_exhausted exemption never covers a v2 artifact that claims READY / converged.
   const claimsReady = planArtifact.verdict === 'READY' || planArtifact.policy_reason === 'converged_no_open_blockers';
+  const planPolicyVersion = planArtifact.policy_version === undefined ? (planArtifact.convergence ? 2 : 1) : planArtifact.policy_version;
+  const planCap = repairRecheck.generationCapFor(planPolicyVersion, 'plan');
+  if (planPolicyVersion === 2 && Number.isInteger(planArtifact.generation) && planArtifact.generation > planCap) {
+    console.error(`plan receipt generation ${planArtifact.generation} exceeds the plan cap ${planCap}`);
+    process.exit(1);
+  }
+  if (planPolicyVersion === 2 && Number.isInteger(planArtifact.generation) && planArtifact.generation >= 3) {
+    if (seatFiles.verdicts.length > 0) {
+      console.error(`plan generation ${planArtifact.generation} reviews one seat; --seat-verdicts adds more`);
+      process.exit(1);
+    }
+    const seatError = planConvergence.verifySeatSelection(planArtifact, { depth0Family: familyGate.DEPTH0_FAMILY });
+    if (seatError) {
+      console.error(`seat_selection: ${seatError}`);
+      process.exit(1);
+    }
+  }
   if (planArtifact.policy_version === 2 && planArtifact.convergence === undefined
       && (claimsReady || !['policy_stop', 'transport_exhausted'].includes(planArtifact.transport_status))) {
     console.error('rederive_input_missing: a policy_version 2 plan artifact must carry its convergence block');
@@ -676,7 +694,7 @@ function validateModeB(flags) {
       console.error(`convergence block generation ${block.generation} != artifact generation ${planArtifact.generation}`);
       process.exit(1);
     }
-    const checkedConvergence = loopConvergence.verifyConvergenceBlock(block);
+    const checkedConvergence = loopConvergence.verifyConvergenceBlock(block, { loopKind: 'plan' });
     if (!checkedConvergence.ok) {
       console.error(`convergence block does not re-derive (rederive_mismatch): ${checkedConvergence.mismatches.join('; ')}`);
       process.exit(1);
@@ -907,13 +925,14 @@ function writePmFreezeReceipt(flags, planArtifact, computedPlanSha) {
   // #12: a v1 artifact never carries a convergence block, so a block with the outer policy_version removed is judged as v2.
   const version = planArtifact.policy_version === undefined ? (planArtifact.convergence ? 2 : 1) : planArtifact.policy_version;
   let allowed = false;
+  let capGateApplied = false;
   if (version === 1) {
     allowed = CAP_POLICY_REASONS.has(planArtifact.policy_reason)
       || (planArtifact.policy_reason === 'generation_cap_repair_recheck_passed'
         && Number.isInteger(planArtifact.generation) && planArtifact.generation === 2
         && planArtifact.recheck && planArtifact.recheck.status === 'passed');
   } else if (version === 2 && Number.isInteger(planArtifact.generation) && planArtifact.convergence) {
-    const rederived = loopConvergence.verifyConvergenceBlock(planArtifact.convergence);
+    const rederived = loopConvergence.verifyConvergenceBlock(planArtifact.convergence, { loopKind: 'plan' });
     if (rederived.ok && planArtifact.convergence.generation === planArtifact.generation) {
       const outcome = rederived.derived.outcome;
       const handoff = rederived.derived.handoff_reason;
@@ -921,12 +940,32 @@ function writePmFreezeReceipt(flags, planArtifact, computedPlanSha) {
       else if (outcome === 'cap' && handoff === 'caller_generation_cap') allowed = planArtifact.policy_reason === handoff || CAP_POLICY_REASONS.has(planArtifact.policy_reason);
       else if (outcome === 'cap' && handoff) allowed = planArtifact.policy_reason === handoff;
       else if (outcome === 'cap') {
-        allowed = planArtifact.generation === loopConvergence.CAP && CAP_POLICY_REASONS.has(planArtifact.policy_reason);
+        const planCap = repairRecheck.generationCapFor(2, 'plan');
+        allowed = planArtifact.generation === planCap && CAP_POLICY_REASONS.has(planArtifact.policy_reason);
       }
     }
   }
+  if (allowed && version === 2 && planArtifact.convergence) {
+    const planCap = repairRecheck.generationCapFor(2, 'plan');
+    const openCount = planArtifact.convergence.open && planArtifact.convergence.open.count;
+    const handoff = planArtifact.convergence.handoff_reason;
+    if (planArtifact.generation >= planCap && openCount > 0 && !handoff) {
+      const action = planArtifact.cap_action || planArtifact.convergence.cap_action;
+      const ruling = planArtifact.cap_ruling;
+      if (action !== 'split_or_rewrite') {
+        console.error('plan cap with open findings needs cap_action split_or_rewrite');
+        process.exit(1);
+      }
+      if (!ruling || (ruling.action !== 'split_plan' && ruling.action !== 'rewrite_plan') || typeof ruling.reason !== 'string' || ruling.reason.trim() === '') {
+        console.error('plan cap with open findings needs cap_ruling.action split_plan or rewrite_plan and a non-empty reason');
+        process.exit(1);
+      }
+      capGateApplied = true;
+    }
+  }
   if (!allowed) {
-    console.error(`--pm-freeze is only allowed at the frozen policy version's own handoff (version ${version}; version 1: generation_cap_with_accepted_blockers / generation_cap_requires_depth_0_adjudication or a passed repair recheck at generation 2; version 2: generation ${loopConvergence.CAP} with re-derived outcome cap and a cap reason, outcome diverging at generation >= 3 with reason diverging, or a handoff_reason that the convergence block re-derives and the policy_reason repeats; got '${planArtifact.policy_reason}' at generation ${planArtifact.generation})`);
+    const planCap = repairRecheck.generationCapFor(version === 1 ? 1 : 2, 'plan');
+    console.error(`--pm-freeze is only allowed at the frozen policy version's own handoff, such as the generation cap (version ${version}; version 1: generation_cap_with_accepted_blockers / generation_cap_requires_depth_0_adjudication or a passed repair recheck at generation 2; version 2: generation ${planCap} with re-derived outcome cap and a cap reason, outcome diverging at generation >= 3 with reason diverging, or a handoff_reason that the convergence block re-derives and the policy_reason repeats; got '${planArtifact.policy_reason}' at generation ${planArtifact.generation})`);
     process.exit(1);
   }
   if (flags['receipt-out'] !== undefined) {
@@ -942,6 +981,10 @@ function writePmFreezeReceipt(flags, planArtifact, computedPlanSha) {
       logical_plan_id: planArtifact.logical_plan_id,
       generation: planArtifact.generation,
     };
+    if (capGateApplied) {
+      body.cap_action = planArtifact.cap_action || planArtifact.convergence.cap_action;
+      body.cap_ruling = { action: planArtifact.cap_ruling.action, reason: planArtifact.cap_ruling.reason };
+    }
     try {
       fs.writeFileSync(outPath, `${JSON.stringify(body, null, 2)}\n`);
     } catch (err) {
@@ -1169,8 +1212,8 @@ function validateModeA(flags, opts = {}) {
   }
 
   if (receipt.kind === 'review') {
-    const expectedBaseSha = flags['phase-base'];
-    if (!expectedBaseSha || typeof expectedBaseSha !== 'string') {
+    const rawPhaseBase = typeof flags['phase-base'] === 'string' ? flags['phase-base'].trim() : '';
+    if (!rawPhaseBase) {
       console.error('Review mode requires mandatory --phase-base <sha>');
       process.exit(1);
     }
@@ -1205,8 +1248,31 @@ function validateModeA(flags, opts = {}) {
     const chain = [...chainOnDisk];
     chain.sort((a, b) => (a.generation || 0) - (b.generation || 0));
 
-    // Require ledger chain first entry base to equal expectedBaseSha
+    // Use stored phase base sha; if --phase-base is symbolic and resolves differently, error naming both shas.
     const firstEntryDisk = chain[0];
+    const phaseBaseFile = path.join(ledgerDir, `phase-${phase}.base`);
+    const storedBaseSha = fs.existsSync(phaseBaseFile)
+      ? fs.readFileSync(phaseBaseFile, 'utf8').trim()
+      : (firstEntryDisk && firstEntryDisk.base) || '';
+    if (!/^[0-9a-f]{40}$/.test(rawPhaseBase)) {
+      const revRes = spawnSync('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', `${rawPhaseBase}^{commit}`], {
+        cwd: repoRoot,
+        encoding: 'utf8',
+      });
+      if (revRes.status !== 0 || !revRes.stdout.trim()) {
+        console.error(`Failed to resolve --phase-base '${rawPhaseBase}' to a commit sha`);
+        process.exit(1);
+      }
+      const resolvedBaseSha = revRes.stdout.trim();
+      if (resolvedBaseSha !== storedBaseSha) {
+        console.error(`--phase-base '${rawPhaseBase}' resolves to '${resolvedBaseSha}', which differs from stored phase base '${storedBaseSha}'`);
+        process.exit(1);
+      }
+    } else if (rawPhaseBase !== storedBaseSha) {
+      console.error(`Ledger chain first entry base '${storedBaseSha}' does not match expected phase-base '${rawPhaseBase}'`);
+      process.exit(1);
+    }
+    const expectedBaseSha = storedBaseSha;
     if (!firstEntryDisk || firstEntryDisk.base !== expectedBaseSha) {
       console.error(`Ledger chain first entry base '${firstEntryDisk && firstEntryDisk.base}' does not match expected phase-base '${expectedBaseSha}'`);
       process.exit(1);
@@ -1972,7 +2038,7 @@ function validateModeA(flags, opts = {}) {
         process.exit(1);
       }
       const problems = checkPostHeadLedger({
-        ledgerFile: flags['post-head-ledger'], repoRoot, phase, branch, head: lastEntry.head, tip: currentBranchHead, target: flags['post-head-target'], phaseBase: flags['phase-base'],
+        ledgerFile: flags['post-head-ledger'], repoRoot, phase, branch, head: lastEntry.head, tip: currentBranchHead, target: flags['post-head-target'], phaseBase: expectedBaseSha,
       });
       if (problems.length) {
         console.error(`Post-head ledger does not cover '${branch}' (${currentBranchHead}) past last reviewed head ${lastEntry.head}:\n${problems.join('\n')}`);

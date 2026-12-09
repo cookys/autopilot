@@ -534,6 +534,11 @@
    "reason": "Allocates the registered dispatch-usage-push. prefix; EXIT trap unlinks it."
   },
   {
+   "file": "scripts/dispatch-usage-push.sh",
+   "match": "rows_tmp=$(mktemp",
+   "reason": "Allocates the registered dispatch-usage-push. prefix; the same EXIT trap unlinks it (USAGE_PUSH_ROWS_TMP)."
+  },
+  {
    "file": "scripts/hetero-panel.sh",
    "match": "TMP_WORK=\"$(mktemp",
    "reason": "Allocates the registered hetero-panel. prefix; EXIT trap removes it."
@@ -607,6 +612,26 @@
    "file": "scripts/lib/qualification-cn-precheck.js",
    "match": "cwd: os.tmpdir(), files: []",
    "reason": "Passes the temp root as a cwd to the gate check; it allocates nothing."
+  },
+  {
+   "file": "scripts/lib/big-tmp.js",
+   "match": "const t = os.tmpdir();",
+   "reason": "Returns the fallback big-scratch root; it allocates nothing (callers allocate registered prefixes: asw-*, affected-suites-base-*, post-merge-suite.*, dispatch-hetero-grok-boundary-*)."
+  },
+  {
+   "file": "scripts/dispatch-hetero.sh",
+   "match": "_gb_root=\"${TMPDIR:-/tmp}\"",
+   "reason": "Fallback root when lib/big-tmp.js gives none; the allocation below it carries the registered prefix."
+  },
+  {
+   "file": "scripts/post-merge-suite.sh",
+   "match": "big_tmp=\"${TMPDIR:-/tmp}\"",
+   "reason": "Fallback root when lib/big-tmp.js gives none; the allocation below it carries the registered prefix."
+  },
+  {
+   "file": "scripts/post-merge-suite.sh",
+   "match": "tmp=$(mktemp -d \"$big_tmp/post-merge-suite.XXXXXX\")",
+   "reason": "Registered prefix post-merge-suite.* under the big-scratch root; the cleanup trap set right after removes it."
   }
  ]
 }

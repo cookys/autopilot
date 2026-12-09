@@ -5,6 +5,7 @@
 # profile A's installed_plugins.json is reported to A's session and does not touch B's state.
 . "$(dirname "$0")/lib.sh"
 unset CLAUDE_CONFIG_DIR
+export AUTOPILOT_HOOK_RELOAD_WATCH=1
 
 A="$TEST_TMP/profile-a"; B="$TEST_TMP/profile-b"
 mkdir -p "$A/plugins" "$B/plugins" "$HOOK_HOME/.claude/plugins"

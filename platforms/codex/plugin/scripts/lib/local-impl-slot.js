@@ -118,6 +118,18 @@ function estimateLocalContext(promptFile, cwd) {
   return { est_tokens: Math.ceil(totalBytes / 3.5), total_bytes: totalBytes, files: ordered.slice(0, 5) };
 }
 
+// endpointFileMeta: the non-secret _MODEL and _TRANSPORT of one endpoint. resolve-endpoint.sh
+// loads the endpoints env file in its own child process, so the caller's env alone misses keys
+// that live only in that file; load the file into a throwaway copy (existing env wins) and read
+// just these two keys. No value from the copy is returned except these two.
+function endpointFileMeta(env, endpoint) {
+  const up = endpoint.toUpperCase();
+  const copy = { ...env };
+  const file = env.AUTOPILOT_ENDPOINTS_ENV || path.join(env.HOME || os.homedir(), '.autopilot', 'endpoints.env');
+  try { require('./load-endpoints-env').loadEndpointsEnv({ path: file, env: copy, warn: () => {} }); } catch { /* unreadable file: env only */ }
+  return { model: copy[`AUTOPILOT_ENDPOINT_${up}_MODEL`] || '', transport: copy[`AUTOPILOT_ENDPOINT_${up}_TRANSPORT`] || '' };
+}
+
 function endpointInfo(env, endpoint = 'qwen_local') {
   const r = spawnSync('bash', [path.join(__dirname, '..', 'resolve-endpoint.sh'), endpoint], {
     env: childEnv(env), encoding: 'utf8', timeout: 15000,
@@ -126,9 +138,10 @@ function endpointInfo(env, endpoint = 'qwen_local') {
   if (!line) return { ready: false, baseUrl: '', tokenEnv: '' };
   try {
     const o = JSON.parse(line);
-    return { model: env[`AUTOPILOT_ENDPOINT_${endpoint.toUpperCase()}_MODEL`] || endpoint.replace(/_local$/, ''),
+    const meta = endpointFileMeta(env, endpoint);
+    return { model: meta.model || endpoint.replace(/_local$/, ''),
       health: !o.token_present && (o.transport_security === 'plaintext_private' ||
-        (o.transport_security === 'loopback' && env[`AUTOPILOT_ENDPOINT_${endpoint.toUpperCase()}_TRANSPORT`] === 'plaintext-private')),
+        (o.transport_security === 'loopback' && meta.transport === 'plaintext-private')),
       ready: !!(o && o.ready === true), baseUrl: o && typeof o.base_url === 'string' ? o.base_url : '', tokenEnv: o && typeof o.token_env === 'string' ? o.token_env : '' };
   } catch { return { ready: false, baseUrl: '', tokenEnv: '' }; }
 }
@@ -409,8 +422,11 @@ async function probeLocalHealth(info, timeoutMs = HTTP_TIMEOUT_MS) {
   try { models = JSON.parse(result.body)?.data; } catch {
     return { error: 'malformed' };
   }
-  if (!Array.isArray(models) || !models.some(m => m?.id === info.model)) return { error: 'model_missing' };
-  return { status: result.status, model: info.model };
+  // Any listed model means reachable (PM 01M9BRXSMN 3): the configured id when it is listed,
+  // otherwise the first served id, so a renamed model file does not take the slot down.
+  const ids = Array.isArray(models) ? models.map(m => m?.id).filter(id => typeof id === 'string' && id) : [];
+  if (ids.length === 0) return { error: 'model_missing' };
+  return { status: result.status, model: ids.includes(info.model) ? info.model : ids[0] };
 }
 
 async function chooseEndpoint(env, endpoints, knownEndpoints = {}, leaseConfig) {

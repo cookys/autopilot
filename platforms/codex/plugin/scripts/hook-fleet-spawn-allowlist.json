@@ -105,6 +105,11 @@
     "reason": "SessionStart/PreCompact resume read: `fleet pm resume` via injectable runner (read, once per session event)"
   },
   {
+    "file": "lib/rolling-input.js",
+    "sites": 1,
+    "reason": "UserPromptSubmit / SessionStart: ownerAddress (identity-cached whoami, once per session cold) names the seat's rolling file; not a tool call"
+  },
+  {
     "file": "lib/seat-auto-restart.js",
     "sites": 2,
     "reason": "context-land-gate landed only (opt-in auto_restart, 10-min per-seat stamp): ownerAddress (identity-cached whoami) + one `seat restart --mode fresh --source hook` (4s timeout)"

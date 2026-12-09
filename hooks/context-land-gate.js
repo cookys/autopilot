@@ -42,7 +42,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { spawnSync, spawn } = require('child_process');
 const { readContextBudget } = require('../scripts/lib/config-path.js');
 const { resolveLiveDir } = require('../scripts/lib/live-state-dir.js');
 const { resolveFleetSeat } = require('./_shared/fleet-seat.js');
@@ -180,6 +180,28 @@ function assessLanding(st, paths, cwd) {
   return null;
 }
 
+// true = defer (state written, worker running). false = clear now (the caller requests it).
+function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg) {
+  try {
+    const R = require('./lib/rolling-input.js');
+    const rc = R.readConfig();
+    const lp = R.lastPromptMs(R.rollingFile(R.seatKey(sid)));
+    const cd = st.clearDefer && st.clearDefer.fireAt === fireAt ? st.clearDefer : null;
+    const d = R.deferDecision({ now: Date.now(), lastPromptMs: lp, since: cd ? cd.since : null, idleS: rc.idleS, maxS: rc.maxS, ctx: st.lastContext, hard: cfg.hardTrigger });
+    if (!d.defer) {
+      if (cd) { st.clearDeferLast = { ...cd, forcedBy: d.reason, forcedAt: Date.now() }; delete st.clearDefer; }
+      return false;
+    }
+    if (!cd) {
+      st.clearDefer = { since: Date.now(), fireAt, tier };
+      fs.writeFileSync(stateFile, JSON.stringify(st));
+      const child = spawn(process.execPath, [path.join(__dirname, 'lib/deferred-clear.js'), stateFile, sid, tier, stateDir], { detached: true, stdio: 'ignore', env: process.env });
+      child.unref();
+    }
+    return true;
+  } catch { return false; } // fail-open: clear now
+}
+
 let spoolSid = 'unknown';
 
 function main() {
@@ -287,6 +309,9 @@ function main() {
       // Handoff note written and valid: ask the courier (opt-in; fail-open; never in the give-up path).
       // Fires close on every outcome except a courier call that failed (failed / error / skip-backoff): those stay
       // open and the next Stop retries, at most once a minute. disabled / skip-* close, so nothing re-runs per Stop.
+      // In-presence deferral: the human spoke less than defer_idle_s ago, so the clear waits for a pause. The fire stays open;
+      // deferred-clear.js (detached) forces the clear on idle, on defer_max_s or on the hard trigger. Never gives the clear up.
+      if (cfg.autoRestart === true && deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(live.base), cfg)) return;
       const ar = requestAfterHandoff({ tier: pending[0], sid, state: st, stateDir: stateDirOf(live.base), config: cfg });
       const retry = ar && (ar.outcome === 'failed' || ar.outcome === 'error' || ar.outcome === 'skip-backoff');
       if (!retry) {

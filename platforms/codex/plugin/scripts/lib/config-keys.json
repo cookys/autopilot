@@ -12047,6 +12047,71 @@
       "doc": null,
       "relates": [],
       "note": "Array of host/owner/name origin pins; a source repo whose normalized origin matches one infers that lane (name segment) for the CN data-class gate. Unreadable or invalid -> built-in defaults."
+    },
+    {
+      "name": "AUTOPILOT_DEFER_POLL_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "tuning",
+      "default": 5000,
+      "readers": [
+        "hooks/lib/deferred-clear.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Poll interval (ms) of the deferred-clear worker; also feeds the heartbeat stale threshold (3 x poll)."
+    },
+    {
+      "name": "context_budget.defer_idle_s",
+      "kind": "config_key",
+      "audience": "internal",
+      "class": "tuning",
+      "default": 120,
+      "readers": [
+        "hooks/lib/rolling-input.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Seconds the human must be quiet before a deferred clear fires."
+    },
+    {
+      "name": "context_budget.defer_max_s",
+      "kind": "config_key",
+      "audience": "internal",
+      "class": "tuning",
+      "default": 600,
+      "readers": [
+        "hooks/lib/rolling-input.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Cap in seconds on how long a clear may be deferred while the human is present."
+    },
+    {
+      "name": "context_budget.rolling_keep",
+      "kind": "config_key",
+      "audience": "internal",
+      "class": "tuning",
+      "default": 20,
+      "readers": [
+        "hooks/lib/rolling-input.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Rows of the seat rolling prompt file kept."
+    },
+    {
+      "name": "context_budget.rolling_load",
+      "kind": "config_key",
+      "audience": "internal",
+      "class": "tuning",
+      "default": 5,
+      "readers": [
+        "hooks/lib/rolling-input.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Rows of the rolling prompt file reloaded after a clear."
     }
   ]
 }

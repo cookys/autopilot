@@ -854,8 +854,17 @@ function run() {
         require('../scripts/lib/compaction-handoff.js').recordCoverage({ sessionId: payload.session_id, text: from < 0 ? '' : context.slice(from, to < 0 ? undefined : to) });
       } catch { /* measurement only */ }
     }
+    // Rolling input: after a clear / restart the seat's last few human prompts come back verbatim, labelled as data.
+    let rollingBlock = '';
+    if (source === 'clear' || source === 'startup' || source === 'resume') {
+      try {
+        const R = require('./lib/rolling-input.js');
+        const rc = R.readConfig({ home: homeDir });
+        rollingBlock = R.formatBlock(R.load(R.rollingFile(R.seatKey(payload.session_id)), rc.load));
+      } catch { rollingBlock = ''; }
+    }
     const output = buildSessionStartOutput({
-      context: dedupeCompactDecisionCards(context, resumeBlock, source) + resumeBlock,
+      context: dedupeCompactDecisionCards(context, resumeBlock, source) + resumeBlock + rollingBlock,
       claudePluginRoot: process.env.CLAUDE_PLUGIN_ROOT,
     });
     process.stdout.write(JSON.stringify(output, null, 2).replace(/\r\n/g, '\n') + '\n');

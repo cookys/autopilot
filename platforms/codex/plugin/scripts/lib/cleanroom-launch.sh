@@ -170,6 +170,11 @@ elif [ "$PREFLIGHT" -eq 0 ]; then
   [ -f "$PROMPT_FILE" ] || usage_die "prompt file not found: $PROMPT_FILE"
   [ -d "$BIN_DIR" ] || usage_die "bin dir not found: $BIN_DIR"
   [ -f "$AUTH_FILE" ] || usage_die "auth file not found: $AUTH_FILE"
+  # One copy of the symlink refusal lives in nonclaude-home-deny.sh. -f follows
+  # links, so a symlink to a regular file would otherwise pass and be copied.
+  # shellcheck source=nonclaude-home-deny.sh
+  . "$_SELF/nonclaude-home-deny.sh"
+  nonclaude_home_deny_require_regular_auth "$AUTH_FILE" || exit 1
 else
   [ "${#DENY_PATHS[@]}" -gt 0 ] || usage_die "--preflight requires --deny-path"
   for p in "${DENY_PATHS[@]}"; do

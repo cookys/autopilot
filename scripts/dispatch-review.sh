@@ -243,6 +243,8 @@ if declare -F runs_tmpdir_ensure >/dev/null 2>&1; then runs_tmpdir_ensure || tru
 # Canonical json_escape, so die_precondition can emit VALID JSON for any message.
 # shellcheck source=/dev/null
 [ -r "$_REVIEW_SELF_DIR/lib/json-emit.sh" ] && . "$_REVIEW_SELF_DIR/lib/json-emit.sh" || true
+# shellcheck source=/dev/null
+. "$_REVIEW_SELF_DIR/lib/nonclaude-home-deny.sh"
 # cursor_is_family_alias — single source of truth for the cursor family-alias
 # vocabulary (grok46|codex53), used by the --runner cursor precondition below.
 # FAIL-CLOSED (unlike the best-effort sources above): dispatch-author.sh:111-112 and
@@ -1659,7 +1661,16 @@ if (!body.startsWith(note)) fs.writeFileSync(p, note + body);
   exit "$_child_rc"
 }
 
+review_scan_claude_home_deny() {
+  if declare -F nonclaude_home_deny_scan_logs >/dev/null 2>&1; then
+    nonclaude_home_deny_scan_logs "$RUNNER" "$MODEL" "${REVIEW_RUN_ID:-}" \
+      "${RAW_LOG:-}" "${CODEX_OUT:-}" "${CODEX_ERR:-}" "${AGY_OUT:-}" "${AGY_ERR:-}" \
+      "${QODER_ERR:-}" "${CURSOR_ERR:-}" "${KIMI_ERR:-}" "${OPENCODE_ERR:-}"
+  fi
+}
+
 emit_no_verdict() {
+  review_scan_claude_home_deny
   agy_post_failure_retreat
   local reason="$1" format_reject_json="" nv_json="" nv_tail=""
   if [ -n "${NV_RC:-}" ]; then
@@ -1683,8 +1694,8 @@ emit_no_verdict() {
   passive_capture "no_verdict"
   salvage_unratified_verdict "${SALVAGE_CAPTURE:-${PARSE_INPUT:-}}" "${BEGIN:-}" "${END:-}"
   local _rv_json
-  _rv_json="$(printf '{ "runner": "%s", "model": "%s", "status": "no_verdict", "verdict": null, "findings": "", "no_finding_proof": null, "raw_log": "%s", "error": "%s", "usage": %s, "unratified_verdict": %s%s%s%s }' \
-    "$RUNNER" "$(json_escape "$MODEL")" "$(json_escape "$RAW_LOG")" "$(json_escape "$reason")" "$REVIEW_USAGE_JSON" "$UNRATIFIED_VERDICT" "$format_reject_json" "$nv_json" "$(review_probe_suffix)")"
+  _rv_json="$(printf '{ "runner": "%s", "model": "%s", "status": "no_verdict", "verdict": null, "findings": "", "no_finding_proof": null, "raw_log": "%s", "error": "%s", "usage": %s, "unratified_verdict": %s, "claude_home_deny_hits": %s%s%s%s }' \
+    "$RUNNER" "$(json_escape "$MODEL")" "$(json_escape "$RAW_LOG")" "$(json_escape "$reason")" "$REVIEW_USAGE_JSON" "$UNRATIFIED_VERDICT" "${CLAUDE_HOME_DENY_HITS:-0}" "$format_reject_json" "$nv_json" "$(review_probe_suffix)")"
   printf '%s\n' "$_rv_json"
   review_log_fallback "no_verdict"
   record_dispatch_usage "$_rv_json"
@@ -1780,6 +1791,7 @@ cleanup() {
     rm -f "$CLEANROOM_PREFLIGHT_ERR"
     CLEANROOM_PREFLIGHT_ERR=""
   fi
+  declare -F nonclaude_home_deny_cleanup >/dev/null 2>&1 && nonclaude_home_deny_cleanup
   # Observability: stamp ended_at + final_status (from the exit code, the one source
   # every emit path already honors) so dispatch-status.js reports phase:"exited" with
   # the outcome on every exit path. declare -F guard: the trap is armed a few lines
@@ -2133,6 +2145,12 @@ _vg_msg="$(node "$_REVIEW_SELF_DIR/lib/vision-guard.js" "${_vg_args[@]}" 2>&1 >/
 _os_cats="$(node "$_REVIEW_SELF_DIR/lib/outbound-secret-scan.js" --categories "$PROMPT_FILE")"; _os_rc=$?
 [ "$_os_rc" -eq 0 ] || die_precondition "outbound_secret: ${_os_cats:-unreadable}"
 unset _os_cats _os_rc
+# Cleanroom and blind-codex seats used to skip this prepare. They still need the
+# deny bwrap: a stub CLEANROOM_BWRAP is not a substitute, and a missing deny
+# bwrap refuses before the worker starts.
+if ! nonclaude_home_deny_prepare "$RUNNER" "$MODEL" "${REVIEW_RUN_ID:-}"; then
+  die_precondition "$NONCLAUDE_HOME_DENY_ERR"
+fi
 record_dispatch_usage_start   # dispatch_usage/1 start row; the finished row replaces it for the reader
 if [[ "$RUNNER" = "codex" ]]; then
   _cnf_why="$(codex_no_fast_reason "$MODEL")"
@@ -2160,8 +2178,21 @@ if [[ "$RUNNER" = "codex" ]]; then
       > "$_launch_json"
     CODEX_RC=$?
   else
-  timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} "$CODEX_BIN" exec --model "$MODEL" \
-      --sandbox read-only \
+  # When wrapped in outer nonclaude-home-deny bwrap (--ro-bind / /), codex cannot create
+  # a nested userns for --sandbox read-only; outer bwrap owns filesystem isolation and
+  # inner codex uses danger-full-access (same rule as cleanroom-launch.sh).
+  # Use a throwaway CODEX_HOME (auth.json only, matching dispatch-hetero.sh) so real
+  # ~/.codex is never bound writable.
+  _codex_sandbox_mode="read-only"
+  if [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -eq 1 ]; then
+    _codex_sandbox_mode="danger-full-access"
+    if ! nonclaude_home_deny_prepare_codex_home \
+       || ! nonclaude_home_deny_build_prefix --codex-home "$NONCLAUDE_HOME_DENY_CODEX_HOME"; then
+      die_precondition "${NONCLAUDE_HOME_DENY_ERR:-failed to prepare isolated codex sandbox}"
+    fi
+  fi
+  timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$CODEX_BIN" exec --model "$MODEL" \
+      --sandbox "$_codex_sandbox_mode" \
       -c "model_reasoning_effort=\"$EFFORT\"" \
       --disable fast_mode --disable ultrafast_mode < "$PROMPT_FILE" > "$CODEX_OUT" 2> "$CODEX_ERR"
   CODEX_RC=$?
@@ -2218,7 +2249,7 @@ elif [[ "$RUNNER" = "grok" ]]; then
   # effort enum is per-MODEL (grok-4.5 rejects xhigh; 4.6+ accept) ⇒ clamp against THIS model's live enum.
   GROK_EFFORT="$(grok_effort_clamp "$EFFORT" "$MODEL" "$GROK_BIN")"
   grok_effort_note "$EFFORT" "dispatch-review" "$MODEL" "$GROK_BIN" "$GROK_EFFORT"
-  timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} "$GROK_BIN" --prompt-file "$PROMPT_FILE" --cwd "$GROK_CWD" --model "$MODEL" \
+  timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$GROK_BIN" --prompt-file "$PROMPT_FILE" --cwd "$GROK_CWD" --model "$MODEL" \
       --reasoning-effort "$GROK_EFFORT" \
       --no-alt-screen --output-format plain --disable-web-search > "$RAW_LOG" 2>&1
   GROK_RC=$?   # do NOT swallow with `|| true`: no `set -e` here, so capturing is safe
@@ -2278,7 +2309,7 @@ elif [[ "$RUNNER" = "qoderclicn" ]]; then
   QODER_EXTRA=()
   [ -n "${QODER_CONFIG_DIR:-}" ] && QODER_EXTRA+=(--config-dir "$QODER_CONFIG_DIR")
   [ "$MAX_TOKENS_SUPPLIED" -eq 1 ] && QODER_EXTRA+=(--max-output-tokens "$MAX_TOKENS")
-  timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} bash -c 'cd "$1" && exec "$2" -p --model "$3" -w "$1" \
+  timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} bash -c 'cd "$1" && exec "$2" -p --model "$3" -w "$1" \
       --reasoning-effort "$4" --tools "" --dangerously-skip-permissions --no-session-persistence \
       "${@:6}" < "$5"' \
       _ "$QODER_CWD" "$QODER_BIN" "$MODEL" "$EFFORT" "$PROMPT_FILE" \
@@ -2328,7 +2359,7 @@ elif [[ "$RUNNER" = "cursor" ]]; then
   CURSOR_OUT="$(mktemp -t dispatch-review-cursor-out-XXXXXX)"
   CURSOR_ERR="$(mktemp -t dispatch-review-cursor-err-XXXXXX)"
   CURSOR_CWD="$(mktemp -d -t dispatch-review-cursorcwd-XXXXXX)"
-  timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} bash -c 'cd "$1" && exec "$2" -p --trust --mode ask --model "$3" \
+  timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} bash -c 'cd "$1" && exec "$2" -p --trust --mode ask --model "$3" \
       --output-format text < "$4"' \
       _ "$CURSOR_CWD" "$BIN" "$MODEL" "$PROMPT_FILE" > "$CURSOR_OUT" 2> "$CURSOR_ERR"
   CURSOR_RC=$?   # no set -e in this script (top is `set -uo pipefail`) — capturing $? is safe
@@ -2435,7 +2466,7 @@ elif [[ "$RUNNER" = "kimi" ]]; then
     KIMI_ARGV_PROMPT="$(cat "$PROMPT_FILE")"
   fi
   # -p requires the prompt as an argument (no --prompt-file); big prompts use the file pointer above.
-  timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} bash -c 'cd "$1" && exec "$2" -p "$3" -m "$4" --output-format text' \
+  timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} bash -c 'cd "$1" && exec "$2" -p "$3" -m "$4" --output-format text' \
       _ "$KIMI_CWD" "$KIMI_BIN" "$KIMI_ARGV_PROMPT" "$MODEL" > "$KIMI_OUT" 2> "$KIMI_ERR"
   KIMI_RC=$?
   fi
@@ -2548,7 +2579,7 @@ elif [[ "$RUNNER" = "opencode" ]]; then
   trap 'if [ -n "${OC_PID:-}" ]; then kill -KILL -- "-$OC_PID" 2>/dev/null || kill -KILL "$OC_PID" 2>/dev/null; fi; exit 130' INT TERM
   if [ -z "$OC_SETSID" ]; then set -m; fi
   # shellcheck disable=SC2086
-  $OC_SETSID timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} bash -c 'cd "$1" && in="$2" && shift 2 && exec "$@" < "$in"' \
+  $OC_SETSID timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} bash -c 'cd "$1" && in="$2" && shift 2 && exec "$@" < "$in"' \
       _ "$OPENCODE_CWD" "$PROMPT_FILE" \
       env "${OC_ENV[@]}" "$OPENCODE_BIN" "${OC_ARGV[@]}" > "$OPENCODE_OUT" 2> "$OPENCODE_ERR" &
   OC_PID=$!
@@ -2870,7 +2901,7 @@ else
     fi
   else
   # NON-BLIND (unchanged from base): bwrap --ro-bind / / with scratch brain/log/agents.
-  AGY_BWRAP_ARGS=(--ro-bind / / --dev /dev --proc /proc)
+  AGY_BWRAP_ARGS=(--ro-bind / / --dev /dev --proc /proc --tmpfs /dev/shm --tmpfs /run/user)
   for AGY_APP_SUBDIR in crashes; do
     AGY_APP_TARGET="${HOME:-}/.gemini/antigravity-cli/$AGY_APP_SUBDIR"
     if [ -d "$AGY_APP_TARGET" ]; then
@@ -2902,6 +2933,9 @@ else
   done
   node "$AGY_CONTAIN_JS" write "$AGY_CWD/agents" \
     || die_precondition "could not write the tool-less agy agent"
+  if [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -eq 1 ] && [ "${#NONCLAUDE_HOME_DENY_BWRAP_ARGS[@]}" -gt 0 ]; then
+    AGY_BWRAP_ARGS+=("${NONCLAUDE_HOME_DENY_BWRAP_ARGS[@]}")
+  fi
   AGY_EFFORT="$(agy_effort_for_model "$MODEL" "$EFFORT")"
   AGY_CLAMPED="$(agy_effort_clamp "$EFFORT")"
   if [ "$AGY_EFFORT" != "$AGY_CLAMPED" ]; then
@@ -2974,8 +3008,9 @@ fi
 # JSON through the ordinary findings/verdict format parser.
 if [ "$RAW_ANSWER" -eq 1 ]; then
   [ -s "$PARSE_INPUT" ] || emit_no_verdict "raw answer is empty"
+  review_scan_claude_home_deny
   _raw_answer="$(cat "$PARSE_INPUT")"
-  _raw_json="$(node -e 'process.stdout.write(JSON.stringify({runner:process.argv[1],model:process.argv[2],status:"reviewed",answer:process.argv[3],raw_log:process.argv[4],usage:JSON.parse(process.argv[5])}))' "$RUNNER" "$MODEL" "$_raw_answer" "$RAW_LOG" "$REVIEW_USAGE_JSON")"
+  _raw_json="$(node -e 'process.stdout.write(JSON.stringify({runner:process.argv[1],model:process.argv[2],status:"reviewed",answer:process.argv[3],raw_log:process.argv[4],usage:JSON.parse(process.argv[5]),claude_home_deny_hits:Number(process.argv[6])||0}))' "$RUNNER" "$MODEL" "$_raw_answer" "$RAW_LOG" "$REVIEW_USAGE_JSON" "${CLAUDE_HOME_DENY_HITS:-0}")"
   printf '%s\n' "$_raw_json"
   review_log_fallback "reviewed"
   record_dispatch_usage "$_raw_json"
@@ -3114,11 +3149,12 @@ if [ "$VERDICT" = "SHIP-AS-IS" ]; then
   NO_FINDING_PROOF="$BATTERY_PROOF"
 fi
 
+review_scan_claude_home_deny
 _FINDINGS_LIST_JSON="$(printf '%s' "${FINDINGS:-none}" | node "$_REVIEW_SELF_DIR/lib/finding-class.js" split-findings)"
-_rv_json="$(printf '{ "runner": "%s", "model": "%s", "status": "reviewed", "verdict": "%s", "findings": "%s", "findings_list": %s, "no_finding_proof": %s, "raw_log": "%s", "error": null, "usage": %s, "frame_closed_by": "%s"%s%s }' \
+_rv_json="$(printf '{ "runner": "%s", "model": "%s", "status": "reviewed", "verdict": "%s", "findings": "%s", "findings_list": %s, "no_finding_proof": %s, "raw_log": "%s", "error": null, "usage": %s, "frame_closed_by": "%s", "claude_home_deny_hits": %s%s%s }' \
   "$RUNNER" "$(json_escape "$MODEL")" "$VERDICT" "$(json_escape "${FINDINGS:-none}")" "$_FINDINGS_LIST_JSON" \
   "$([ -n "$NO_FINDING_PROOF" ] && printf '"%s"' "$(json_escape "$NO_FINDING_PROOF")" || printf 'null')" \
-  "$(json_escape "$RAW_LOG")" "$REVIEW_USAGE_JSON" "$(json_escape "$FRAME_CLOSED_BY")" \
+  "$(json_escape "$RAW_LOG")" "$REVIEW_USAGE_JSON" "$(json_escape "$FRAME_CLOSED_BY")" "${CLAUDE_HOME_DENY_HITS:-0}" \
   "$([ "${ROLE_KIT_ACTIVE:-0}" -eq 1 ] && printf ', "role_kit": %s' "$ROLE_KIT_JSON"; [ -z "${ROLE_KIT_SKIPPED_JSON:-}" ] || printf ', "role_kit": null, "role_kit_skipped": %s' "$ROLE_KIT_SKIPPED_JSON")" \
   "$(review_probe_suffix)")"
 REVIEW_VERDICT="$VERDICT"   # the exit trap rewrites the manifest with it

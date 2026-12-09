@@ -1,6 +1,6 @@
 # 逐次用量列：Skill 呼叫寫列、派工列補欄、usage-count 彙整
 
-Fleet-Task: 01M9BD3C4R8MSM7APD6ZWPYW6W · PM 裁定：01M9CTV39GPNJ6TVP7KXFRH05M（2026-12-09）
+Fleet-Task: 01M9BD3C4R8MSM7APD6ZWPYW6W · PM 授權：清積單派工訊息 01M9CY737K7T7JEJ22JJXY1KHC（2026-12-09）
 
 ## usage-ledger-skill-rows
 

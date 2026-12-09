@@ -3,7 +3,7 @@
 // export-public.js -- allowlist export of the dev repo into a target directory (3.0.0 relayout, plan section C2).
 // Node built-ins only. Default is a dry run; --write copies. It never creates a repo, never pushes.
 //
-//   node tools/release/export-public.js <target-dir> [--write] [--ref <rev>] [--repo <dir>] [--strict]
+//   node tools/release/export-public.js <target-dir> [--write] [--ref <rev>] [--repo <dir>] [--strict] [--verify-bin]
 //
 // Source of truth is the git tree of --ref (default HEAD): only TRACKED files can ever be exported, an untracked
 // file in the work tree is invisible. A path is exported when it matches the allowlist AND no exclusion matches
@@ -12,10 +12,20 @@
 // Target must be outside the repo and must not exist or must be an empty directory.
 // Basenames containing ".test." are excluded at any depth. A relative reference to an excluded
 // test file aborts before any write; other excluded targets are reported as dangling references.
+// Before any write it also refuses: a non-symlink blob bigger than 3 MiB (git cat-file -s; exactly 3 MiB is
+// allowed); a NUL in the first 8000 bytes unless the extension is a known binary; hooks/hooks.json that is not
+// JSON or whose ${CLAUDE_PLUGIN_ROOT}/ paths are not in the export set. --verify-bin (only with --write) runs
+// node <target>/bin/autopilot.js --help after the copy when that file was written. The same ref is written in
+// path order, so two targets get the same bytes and modes.
 
 const fs = require('fs');
 const path = require('path');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
+
+const USAGE = 'usage: export-public.js <target-dir> [--write] [--ref <rev>] [--repo <dir>] [--strict] [--verify-bin]';
+const MAX_BLOB = 3 * 1024 * 1024;
+const NUL_PROBE = 8000;
+const BINARY_OK = new Set(['.png', '.jpg', '.jpeg', '.gif', '.ico', '.webp', '.woff', '.woff2', '.ttf', '.pdf']);
 
 // Top-level directories exported whole (minus exclusions).
 const ALLOW_DIRS = [
@@ -136,7 +146,83 @@ function plan(repo, ref) {
       files.push({ path: p, mode, sha });
     }
   }
+  files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   return { files, counts, unregTop, tracked };
+}
+
+// Size of each exported blob via `git cat-file -s <sha>`.
+function blobSizes(repo, blobs) {
+  return blobs.map((f) => Number(git(repo, ['cat-file', '-s', f.sha]).toString().trim()));
+}
+
+// One `git cat-file --batch` for every blob that still needs a NUL scan. Each record is
+// "<sha> <type> <size>\n<bytes>\n".
+function batchContents(repo, blobs) {
+  const input = blobs.map((f) => f.sha).join('\n') + '\n';
+  const buf = git(repo, ['cat-file', '--batch'], { input, maxBuffer: (MAX_BLOB + 128) * blobs.length + 64 });
+  const parts = [];
+  let i = 0;
+  while (i < buf.length) {
+    const nl = buf.indexOf(0x0a, i);
+    if (nl < 0) break;
+    const size = Number(buf.slice(i, nl).toString('utf8').split(' ').pop());
+    const start = nl + 1;
+    parts.push(buf.subarray(start, start + size));
+    i = start + size + 1;
+  }
+  if (parts.length !== blobs.length) throw new Error('refusing: git cat-file --batch returned an unexpected record count');
+  return parts;
+}
+
+function checkBlobLimits(repo, files) {
+  const blobs = files.filter((f) => !f.link);
+  if (!blobs.length) return;
+  const sizes = blobSizes(repo, blobs);
+  for (let i = 0; i < blobs.length; i++) {
+    const size = sizes[i];
+    if (size > MAX_BLOB) throw new Error(`refusing: ${blobs[i].path} is ${size} bytes, over the ${MAX_BLOB} byte limit`);
+  }
+  const need = [];
+  for (const f of blobs) {
+    if (BINARY_OK.has(path.posix.extname(f.path).toLowerCase())) continue;
+    need.push(f);
+  }
+  if (!need.length) return;
+  const contents = batchContents(repo, need);
+  for (let i = 0; i < need.length; i++) {
+    if (contents[i].subarray(0, NUL_PROBE).includes(0)) {
+      throw new Error(`refusing: ${need[i].path} contains a NUL byte and is not an allowed binary type`);
+    }
+  }
+}
+
+function pluginRootRefs(value, found) {
+  if (typeof value === 'string') {
+    const re = /\$\{CLAUDE_PLUGIN_ROOT\}\/([^\s"']+)/g;
+    let m;
+    while ((m = re.exec(value))) found.push(m[1]);
+  } else if (Array.isArray(value)) {
+    for (const v of value) pluginRootRefs(v, found);
+  } else if (value && typeof value === 'object') {
+    for (const v of Object.values(value)) pluginRootRefs(v, found);
+  }
+}
+
+function checkHooks(repo, files) {
+  const hook = files.find((f) => f.path === 'hooks/hooks.json' && !f.link);
+  if (!hook) return;
+  const text = git(repo, ['cat-file', 'blob', hook.sha]).toString('utf8');
+  let data;
+  try { data = JSON.parse(text); } catch (e) {
+    throw new Error(`refusing: hooks/hooks.json is not valid JSON (${e.message})`);
+  }
+  const exported = new Set(files.map((f) => f.path));
+  const missing = [];
+  const refs = [];
+  pluginRootRefs(data, refs);
+  for (const rel of refs) if (!exported.has(rel)) missing.push(rel);
+  const uniq = [...new Set(missing)].sort();
+  if (uniq.length) throw new Error(`refusing: hooks/hooks.json references paths that are not exported: ${uniq.join(' ')}`);
 }
 
 const CODE_EXT = new Set(['.js', '.cjs', '.mjs', '.ts', '.tsx']);
@@ -389,22 +475,33 @@ function scanRefs(repo, files, tracked) {
   return { broken: [...broken].sort(), dangling: [...dangling].sort() };
 }
 
+function verifyBinHelp(target) {
+  const bin = path.join(target, 'bin', 'autopilot.js');
+  if (!fs.existsSync(bin)) return;
+  const r = spawnSync(process.execPath, [bin, '--help'], { timeout: 20000, encoding: 'utf8' });
+  if (r.error) throw new Error(`refusing: bin/autopilot.js --help failed: ${r.error.message}`);
+  if (r.status !== 0) throw new Error(`refusing: bin/autopilot.js --help exited ${r.status}`);
+}
+
 function main(argv) {
-  const args = { write: false, strict: false, ref: 'HEAD', repo: path.resolve(__dirname, '..', '..'), target: null };
+  const args = { write: false, strict: false, verifyBin: false, ref: 'HEAD', repo: path.resolve(__dirname, '..', '..'), target: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--write') args.write = true;
     else if (a === '--strict') args.strict = true;
+    else if (a === '--verify-bin') args.verifyBin = true;
     else if (a === '--ref') args.ref = argv[++i];
     else if (a === '--repo') args.repo = path.resolve(argv[++i]);
     else if (a.startsWith('--')) throw new Error(`unknown option ${a}`);
     else if (args.target === null) args.target = a;
     else throw new Error('only one target directory is allowed');
   }
-  if (!args.target) throw new Error('usage: export-public.js <target-dir> [--write] [--ref <rev>] [--repo <dir>] [--strict]');
+  if (!args.target || (args.verifyBin && !args.write)) throw new Error(USAGE);
   const repoRoot = git(args.repo, ['rev-parse', '--show-toplevel']).toString().trim();
   const target = checkTarget(repoRoot, args.target);
   const { files, counts, unregTop, tracked } = plan(repoRoot, args.ref);
+  checkBlobLimits(repoRoot, files);
+  checkHooks(repoRoot, files);
   const { broken, dangling } = scanRefs(repoRoot, files, tracked);
   const lines = [`mode: ${args.write ? 'WRITE' : 'dry-run'}  ref: ${args.ref}  target: ${target}`,
     `allowed: ${counts.allowed}  excluded: ${counts.excluded}  unregistered: ${counts.unregistered}`];
@@ -428,6 +525,7 @@ function main(argv) {
     if (f.link) { fs.symlinkSync(f.link, dest); continue; }
     fs.writeFileSync(dest, annotate(f.path, git(repoRoot, ['cat-file', 'blob', f.sha])), { mode: f.mode === '100755' ? 0o755 : 0o644 });
   }
+  if (args.verifyBin) verifyBinHelp(target);
   lines.push(`wrote ${files.length} files`);
   console.log(lines.join('\n'));
 }

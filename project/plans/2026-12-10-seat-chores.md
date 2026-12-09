@@ -2,7 +2,7 @@
 
 Fleet-Task: 01M9DVCVWDHGWM5M08A253SEWN
 
-> 狀態：R1 計畫（R0 經 trio 第 1 輪：fable NEEDS-FIX、neon NEEDS-FIX、astra 失敗缺席；本版逐條修，見 Review log）。Owner：autopilot 席。分支：`docs/seat-chores-plan`。
+> 狀態：R2 計畫。trio 兩輪都是 NEEDS-FIX（astra 兩輪都失敗缺席），已達兩輪上限；R2 依第 2 輪逐條修（§3.10），**R2 未再審**，待 PM 裁定。Owner：autopilot 席。分支：`docs/seat-chores-plan`。
 > Frame：PM P0 單 01M9DVCVWD 的方向（登記／執行／結果去向／權限）；推翻處在 §0.2 寫理由。
 > 共用：本席另一張單 01M9DV1DPSK0MBYCGXGJ3HC87B（為閘門補做的記帳改由機器記）用同一個執行器，見 §3.6。
 
@@ -41,6 +41,16 @@ fleet 已有 `courierd/src/sweep.rs`：courierd 內每 60 秒一 tick 的執行�
 
 借用的部分：argv 不經 shell、每列一個 process group 逾時整組收、`timeout_s` 1..3600、壞列發警報不丟。
 
+### 0.4 既有計畫盤點
+
+- 盤點範圍：autopilot（`project/plans/`、`project/plans/research/`、`hooks/`、`scripts/`）、fleet（`courier/crates/courierd/src/sweep.rs`、`plugins/claude/src/inbox-cli.ts`、`deploy/services/`）、pm（`scripts/`、`ops/systemd/`、`knowledge/plans/`）、hangar（`etc/` 下各 timer）。
+- 重疊群組：
+  - 排程執行：fleet `[[sweep]]`（courierd 內）、pm `pm-patrol.timer`、fleet `fleet-inbox-audit.timer`、hangar 各 timer。本計畫不取代它們，只把每席例行事放進同一個執行器；patrol 反過來兼任執行器的外部停擺檢查。
+  - 喚醒設計：autopilot 2026-10-03 的喚醒機制研究稿（事件、政策、sink 三層，預設只通知，防迴圈三道）。本計畫沿用「事件內容不進 prompt」「origin 標記防迴圈」「預算節流」。
+  - 積單提醒：`hooks/pm-backlog-stop-gate.js`（Stop 提醒，PM 有回合才跑）、pm `scripts/backlog-drain-check.sh`、`trigger-unwaited.sh`、`chase-stale.py`。
+  - 收件與判定：`hooks/inbox-drain-gate.js`、`scripts/pm-inbox-done.js`、`inbox-cli audit|digest`、`hooks/pm-intake-a.js`、`hooks/pm-intake-b.js`、`scripts/pm-intake-verdict.sh`。
+- 要退役的零件：PM 席每輪手動跑 `backlog-drain-check.sh` 這一步（P4b）。`pm-intake-verdict.sh` 保留，作為派單以外情境的判定入口；`pm-backlog-stop-gate.js` 保留，作為 PM 回合中的提醒。
+
 ## 1. Problem
 
 讓每席把「固定規則就能處理」的例行事交給機器：
@@ -53,11 +63,11 @@ fleet 已有 `courierd/src/sweep.rs`：courierd 內每 60 秒一 tick 的執行�
 ## 2. OKR / KRs
 
 - **KR1（done_when 1）**：取一個連續窗，長度為「3 輪 `pm-backlog` 加 20 分鐘」：
-  - 窗內稽核檔 `pm-backlog` 至少 3 行、至少 1 則 `send ok:true`（範本催單）。
+  - 窗內稽核檔 `pm-backlog` 至少 3 行；窗前後 24 小時內至少 1 則 `send ok:true`（範本催單，見 §3.10-16）。
   - PM 席窗內沒有任何 `[chore:pm-backlog]` 叫醒；PM 席也沒有手動跑 `backlog-drain-check.sh`。
   - 窗內若有叫醒，逐則附上觸發它的升級條件（§3.7 件 1）；條件成立的叫醒是設計行為，照實寫，該窗不算數，換下一個窗。
 - **KR2（done_when 2）**：同一窗內，PM 席 transcript 裡 `pm-intake-verdict` 呼叫為 0；`inbox-mark` 呼叫在 §3.7 件 3 涵蓋類別內為 0，殘餘類別逐類列計數。
-- **KR3（框架）**：壞一件（逾時、非零退出、輸出不合約）只停那一件；執行器整個停擺時，20 分鐘內有獨立於 PM session 的叫醒。由 §5.1 的負向測例與 P4 的停機演練證明。
+- **KR3（框架）**：壞一件（逾時、非零退出、輸出不合約）只停那一件；執行器整個停擺時，15 分鐘內有獨立於 PM session 的叫醒（心跳門檻 5 分鐘＋patrol 週期 10 分鐘）。由 §5.1 的負向測例與 P4 的停機演練證明。
 - KR 只量測，不擋上線（repo 規則）。
 
 ## 2.5 Global Constraints（逐字帶進每份派工與審查）
@@ -121,7 +131,7 @@ fleet 已有 `courierd/src/sweep.rs`：courierd 內每 60 秒一 tick 的執行�
 - **結果合約** `autopilot.chore-result/1`：腳本 stdout 最後一行是一個 JSON 物件：
 
 ```json
-{"v":1,"acts":[{"do":"send","tpl":"stall-nudge","to":"ns/courier/lane--claude","key":"stall:lane:2026-12-10T08","vars":{"seat":"lane","open":"5"}},{"do":"wake","key":"esc:lane","summary":["…"]}],"note":"2 stall, 1 escalated"}
+{"v":1,"acts":[{"do":"send","tpl":"stall-nudge","to":"ns/courier/lane--claude","key":"stall:lane","vars":{"seat":"lane","open":"5"}},{"do":"wake","key":"esc:lane","summary":["…"]}],"note":"2 stall, 1 escalated"}
 ```
 
   每個動作帶 `key`（去重鍵）。執行器逐一檢查：`do` 在 `out` 內、在動詞表內、動詞前提成立、`key` 未在去重窗內；不合的記 `act_refused:<原因>`。合的若在 `shadow` 清單就只記 `shadow:true`，否則執行。
@@ -144,7 +154,7 @@ fleet 已有 `courierd/src/sweep.rs`：courierd 內每 60 秒一 tick 的執行�
 ### 3.4 結果去向
 
 - (a) **log**：只有稽核那一行。
-- (b) **send**／**comment**：讀範本、代入變數，以該席代辦身分送出。`send` 用 `fleet send --expects-reply`；`comment` 用 `fleet task comment`。同一個 `key` 在該列宣告的去重窗內（預設 3 小時）只送一次。
+- (b) **send**／**comment**：讀範本、代入變數，以該席代辦身分送出。`send` 用 `fleet send`（範本寫明「不需回覆，動單即可」）；`comment` 用 `fleet task comment`。同一個 `key` 在該列宣告的去重窗內（預設 3 小時）只送一次。
 - (c) **wake**：執行器用固定範本組 packet（第一行 `[chore:<id>] 需要你判斷`，接摘要條列，最後一行是稽核檔路徑），呼叫 `inbox-cli wake`。同一個 `key` 在 4 小時內只叫一次；不同 key 30 分鐘內合併成一則。
 - **告警叫醒**（執行器自己發，不佔任何列的 `out`，不受上述節流）：`config_invalid`、`circuit_open`、單輪上限溢出、身分探測失敗超過 1 小時。送不出去（session 不在、`inbox-cli wake` 失敗）就落盤，下個 tick 重送，直到成功。
 
@@ -162,7 +172,7 @@ fleet 已有 `courierd/src/sweep.rs`：courierd 內每 60 秒一 tick 的執行�
 | 動詞 | 做什麼 | 執行器驗的前提 |
 |---|---|---|
 | `log` | 無 | — |
-| `send` | `fleet send --expects-reply` | 身分探測通過；範本已登記；`to` 符合 `to_match`；去重 |
+| `send` | `fleet send` | 身分探測通過；範本已登記；`to` 符合 `to_match`；去重 |
 | `comment` | `fleet task comment <id>` | 身分探測通過；範本已登記；該單 requester 是本席；去重 |
 | `wake` | `inbox-cli wake` 給自己 | 只能給自己；節流 |
 | `inbox-mark` | `inbox-cli mark` 單筆 | 現讀 ledger：條目屬本席、仍是 `unread`、不是 `pending_decision`、不是 safe-ask、類別在該規則的允許集合內（§3.7 件 3）；任一不符就拒 |
@@ -225,7 +235,7 @@ fleet 已有 `courierd/src/sweep.rs`：courierd 內每 60 秒一 tick 的執行�
 | fleet | `courier/crates/courierd/src`、`courier/crates/cli/src`、`docs/messaging.md` | 子單 B：本機代辦身分 |
 | pm | `chores/chores.jsonl`、`chores/templates/*.md`、`scripts/chores/pm-backlog.js`、`scripts/chores/pm-unwaited.js`、`scripts/patrol.js`（加心跳檢查一項） | PM 席清單、範本、件 1 腳本、外部停擺檢查 |
 
-**外部停擺檢查**：PM repo 既有的 `pm-patrol.timer`（每 10 分鐘，獨立於 PM session）在 `patrol.js --check` 加一項：呼叫 `chore-heartbeat-check.js`，心跳超過 20 分鐘沒更新，或任一件超過 2 倍週期沒有成功執行，就產生一條 finding，沿用 patrol 既有的叫醒與 2 小時去重。
+**外部停擺檢查**：PM repo 既有的 `pm-patrol.timer`（每 10 分鐘，獨立於 PM session）在 `patrol.js --check` 加一項：呼叫 `chore-heartbeat-check.js`，心跳超過 5 分鐘沒更新，或任一個啟用中的排程列超過 2 倍週期沒有成功執行，或檢查腳本本身呼叫失敗、逾時、輸出不合格式，就產生一條 finding，沿用 patrol 既有的叫醒與 2 小時去重。
 
 M6 scope：
 
@@ -255,6 +265,27 @@ Codex 鏡像（`platforms/codex/plugin/scripts/` 下同名檔）隨同步腳本�
 - 實作前過 fleet 三人計畫審查；出貨要 hetero-review 收據、qc-gate 綠、load harness A/B（CPU、p95 不變差）。
 - 驗收：反向測例——非該 unit cgroup 的行程、送方自填 `meta.via`、子指令 `task accept` 三種都被拒；正向——收件方看到 `from` 為該席、`meta.via` 由 courier 填。
 
+### 3.10 R2 修正（trio 第 2 輪，覆蓋前文衝突處）
+
+前文與本節衝突時以本節為準。
+
+1. **身分只給執行器本體**（子單 B）：腳本放進子 cgroup（`chore-scripts.scope`）。courier 只對 unit MainPID 的直接子行程、且不在該 scope 內的寫入請求證實為該席。寫入類 RPC 只准 `send`、`task comment`；唯讀查詢與 `chore-identity probe` 全放行。`meta.via` 由 courier 固定填 `chore:<member>`，`<id>` 只是附帶標籤。反向測例加「腳本子行程直接 `fleet send` 被拒」。
+2. **shadow 不需要身分**：一列沒有任何 live 的 `send`／`comment` 時，身分探測失敗只記 `identity_ready:false`，不拒 shadow 動作，也不發身分告警。shadow 用獨立的去重帳，不污染 live 帳。shadow 計輪時視為「假設已送出」。
+3. **轉 live 的順序**（P4b）：清單寫明 `"shadow":[]`；第一輪出現 `shadow:false` 且 `ok:true` 的稽核行之後，PM 才停手動。外部檢查加一項：live 列連續 2 輪只有 shadow 行就出 finding。`send` 先開，`wake` 晚一輪開。
+4. **單輪上限**：在去重後計算，只算本輪會真的送出的動作。超過 5 則時，依 STALL 時間由舊到新送前 5 則，其餘列進一則叫醒；這則叫醒用內容雜湊去重，同一批 4 小時一次。清單列可用 `max_sends` 調整上限。
+5. **事件帶 session id**：件 3 規則 2 要求**同一個 session** 在 `in_context` 之後有回合結束標記，session 不同就不標。
+6. **規則 1 收窄**：只認 `fyi` 與 `progress`，而且要 `expects_reply=false`、不是操作員來源。一般 chat 列為殘餘，等 P0 數字再另外過審。
+7. **件 3 補時間觸發**：`inbox-close` 的 `on` 加 `every:10m`。收到事件時把待標條目落盤，由排程輪收割。同一個 `id` 的排程槽與事件槽互斥。
+8. **FIFO 不會卡死**：`act_refused` 算已處理，位移照推進。只有外部執行錯誤（`ok:false`）才不推進。同一批連續失敗 3 次就移進 dead-letter 檔、推進位移，並發一則告警。
+9. **告警**：每則帶固定 id；重送前先查 receipt，已送達就不重送。重送用指數退避，上限 10 分鐘。同類告警合併成一則，同一原因每 6 小時最多一次。
+10. **事件流活著嗎**：插件每 10 分鐘寫一行 `heartbeat` 事件；執行器把最後讀到事件的時間寫進心跳檔。外部檢查發現 session 活著、卻 30 分鐘沒有事件時出 finding。安裝器把事件檔路徑寫死進 unit，P5 驗收時比對兩邊路徑一致。`[chore:*]`、`[patrol]` 叫醒的 packet 不寫 `batch_delivered`。
+11. **固定 ref 取整棵樹**：ref sha 變了就用 `git archive <sha>` 把整個 repo 展開到以 sha 命名的唯讀快取再執行；`askpm.jsonl` 等執行期狀態路徑由環境變數明確傳入。P0 加三項：tsv 副本用現有 tsv 做種子、`inbox-cli wake` 的失敗語意、PM 走 MCP 或 shell 的比例。
+12. **計輪不靠上一輪**：執行器保留最近 24 小時已執行動作的摘要檔（`CHORE_RECENT_ACTS`），取代 `CHORE_LAST_ACTS`；只有腳本正常完成才更新。範例鍵與正文一致：`stall:<席>`。
+13. **本機開關**：`~/.local/state/autopilot/chores/<member>/PAUSE` 存在時，所有非 log 動詞轉 shadow，每個 tick 都檢查。這是回滾第一步，不必等 ref 同步。
+14. **收件人範圍**：`to_match` 必須釘住 namespace；`send` 前提再加一條：`to` 必須在本輪 `fleet pm status` 的席位名單內。
+15. **`pm-unwaited` 上限**：每張單最多自動留言 3 次，超過就停，交給 `pm-backlog` 的升級叫醒。
+16. **KR1 量法**：「至少 1 則 send」改成量窗前後各 24 小時；等 PM 的叫醒改用前綴 `[chore:pm-wait]`，不列入作廢條件，在讀數裡分列。
+
 ## 4. Phases
 
 <!-- phases:v1 -->
@@ -265,9 +296,9 @@ Codex 鏡像（`platforms/codex/plugin/scripts/` 下同名檔）隨同步腳本�
 | P2 | S | P0 | timeout 120 node --test hooks/pm-intake-hooks.test.js | no | pm-intake-b 逐張認派單內文判定行；不認機器紀錄 |
 | P3 | M | P0 | timeout 300 bash -c 'cd "${FLEET_REPO:?}" && npm test --prefix plugins/claude' | no | fleet 子單 A：插件事件檔 |
 | P3b | M | P0 | timeout 600 bash -c 'cd "${FLEET_REPO:?}" && cargo test -p courierd chore_identity' | no | fleet 子單 B：本機代辦身分（熱路徑規矩） |
-| P4 | S | P1 | timeout 120 node /fast/seats-twgame/pm/scripts/chores/pm-backlog.js --selftest | yes | 件 1 全 shadow 上線、外部心跳檢查上線、停機演練（停 service 20 分鐘內 PM 收到 patrol 叫醒）；enable 與 linger 驗收 |
+| P4 | S | P1 | timeout 120 node /fast/seats-twgame/pm/scripts/chores/pm-backlog.js --selftest | yes | 件 1 全 shadow 上線、外部心跳檢查上線、停機演練（停 service 15 分鐘內 PM 收到 patrol 叫醒；另演練把檢查腳本路徑弄壞也要出 finding）；enable 與 linger 驗收 |
 | P4b | XS | P3b,P4 | test -s /fast/seats-twgame/tmp/gates/chores/p4b-cutover.md | yes | 件 1 轉 live：拿掉 shadow、PM 停手動、回報 sha |
-| P5 | S | P1,P2,P3 | timeout 300 bash hooks/tests/chore-scripts.test.sh | yes | 件 2、件 3：PM 派單範本加判定行；shadow 涵蓋條件滿足後轉 live |
+| P5 | S | P1,P2,P3,P4 | timeout 300 bash hooks/tests/chore-scripts.test.sh | yes | 件 2、件 3：PM 派單範本加判定行；shadow 涵蓋條件滿足後轉 live |
 | P6 | XS | P4b,P5 | test -s /fast/seats-twgame/tmp/gates/chores/used-3h.md | yes | 讀數：KR1、KR2（殘餘分列）、KR3 |
 <!-- /phases -->
 
@@ -352,3 +383,9 @@ Codex 鏡像（`platforms/codex/plugin/scripts/` 下同名檔）隨同步腳本�
   - astra（codex gpt-6.2）：failed，缺席，未替補。
   - 兩席交集的主題與 R1 處置：事件重疊丟失 → 每件 FIFO（§3.2）；`mode` 整列、P4–P4b 空窗 → 逐動詞 shadow、live 綁 P3b、手動到 P4b 才停（§3.1、§3.7）；shell 路徑無事件 → 明列殘餘、P0 量（§3.3）；KR 達不到 → KR1 改窗與升級條件、KR2 改涵蓋類別（§2）；同 uid 冒用 → cgroup 驗證、courier 填 via、只開 send/comment、記已知限制（§3.5）；執行器死掉無人知 → 心跳加 patrol 外部檢查、停機演練（§3.8、P4）；斷路與告警只一次 → 半開、告警不節流重送（§3.2、§3.4）；標已讀誤標 → 類別白名單、全文與回合結束條件、動詞層再驗、digest 抽查（§3.7、§3.5）；單輪上限先發一半 → 整輪 0 送出（§3.2）。
   - 單席提出、R1 也採納：落盤帳與重啟上限（fable M9）；機器紀錄洗白判定（fable M7）；隔離 HOME 與 inbox-cli shim（neon 5）；逐張判定綁定、固定 ref、輪替讀尾段、`to_match`、`intake-record` 去掉 wake、計輪看實際結果、tsv 副本、shadow 涵蓋條件、§7 矛盾、P5 前置（fable m1–m9、neon 9、10）。
+- trio 第 2 輪（panel-20261209T170639Z-2683536）：
+  - fable 5.2：NEEDS-FIX，Major 8、Minor 數條、Critical 0。
+  - neon：NEEDS-FIX，Major 5、Minor 4（sha16 bd7516bb201fbc08）。
+  - astra：failed，缺席，未替補。
+  - 兩席交集：心跳門檻和 KR3 的時間在設計上達不到、cgroup 範圍太寬（腳本也能簽成該席）、P4 期間 shadow 會被身分前提擋掉、件 3 規則 2 沒有時間觸發、規則 1 的 chat 太寬、固定 ref 只取單檔、計輪靠上一輪、FIFO 會被 `act_refused` 卡住、告警沒有去重。全部在 §3.10 處置。
+- R2：依第 2 輪逐條修（§3.10），已達兩輪上限，**未再審**。依「啟發式修正審查到 g2 就要裁定」，交 PM 裁定兩條路：照 R2 開工；或再開一輪只審 §3.10。

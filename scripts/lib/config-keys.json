@@ -450,6 +450,41 @@
       "summary": "Seat names that never auto-restart."
     },
     {
+      "name": "context_budget.auto_action",
+      "kind": "config_key",
+      "audience": "user",
+      "type": "enum",
+      "allowed": [
+        "clear",
+        "restart"
+      ],
+      "default": "clear",
+      "readers": [
+        "scripts/lib/config-path.js",
+        "hooks/lib/seat-auto-restart.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "context_budget.auto_restart"
+      ],
+      "summary": "Courier command after a landed handoff when auto_restart is on: clear (default; fleet seat clear) or restart (fleet seat restart --mode fresh --source hook)."
+    },
+    {
+      "name": "context_budget.fingerprint_files",
+      "kind": "config_key",
+      "audience": "user",
+      "type": "array",
+      "default": [],
+      "readers": [
+        "scripts/lib/config-path.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "context_budget.auto_action"
+      ],
+      "summary": "Absolute paths hashed into the session startup fingerprint, in addition to hooks.json, plugin.json, and .mcp.json. Paths under $HOME/.claude are skipped."
+    },
+    {
       "name": "accounts.quota_probe_demand",
       "kind": "config_key",
       "audience": "user",

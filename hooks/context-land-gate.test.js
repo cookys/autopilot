@@ -280,12 +280,12 @@ test('bad payload and non-ENOENT state access spool; a missing state file does n
 const NOTE_JS = path.join(__dirname, '..', 'scripts', 'handoff-note.js');
 const RID = '01M8Q7AVS0DF2PRNWNXBK7J5H8';
 
-// Stub FLEET_BIN: records argv of `seat restart` calls (one line each); everything else prints nothing, exit 0.
+// Stub FLEET_BIN: records argv of `seat` calls (one line each); everything else prints nothing, exit 0.
 function restartSandbox({ enabled = true, exclude, valid = true } = {}) {
   const sb = sandbox();
   const calls = path.join(sb.work, 'calls.log');
   const stub = path.join(sb.work, 'fleet');
-  fs.writeFileSync(stub, `#!/bin/sh\ncase "$1 $2" in\n  "seat restart") echo "$*" >> "${calls}" ;;\nesac\nexit 0\n`, { mode: 0o755 });
+  fs.writeFileSync(stub, `#!/bin/sh\ncase "$1" in\n  seat) echo "$*" >> "${calls}" ;;\nesac\nexit 0\n`, { mode: 0o755 });
   const cb = { t1: 100000, t2: 150000, step: 50000, auto_restart: enabled };
   if (exclude) cb.auto_restart_exclude = exclude;
   fs.writeFileSync(sb.configFile, JSON.stringify({ context_budget: cb }));
@@ -310,7 +310,8 @@ test('auto restart: landed + enabled sends exactly one fresh restart, a second l
     const r = stop(t.sb, 's1', t.env);
     assert.strictEqual(r.status, 0);
     assert.strictEqual(decision(r), null, r.stdout);
-    assert.deepStrictEqual(t.argv(), [`seat restart --member cookys/testhost/${t.seat} --mode fresh --source hook --reason autopilot context-land-gate t2`]);
+    const fp = path.join(t.sb.stateDir, 'fingerprint-s1.json');
+    assert.deepStrictEqual(t.argv(), [`seat clear cookys/testhost/${t.seat} --reason autopilot handoff-landed t2 fp=${fp}`]);
     assert.ok(!t.argv()[0].includes('--wait'));
     const st = JSON.parse(fs.readFileSync(path.join(t.sb.stateDir, 's1.json'), 'utf8'));
     assert.strictEqual(st.autoRestart.outcome, 'requested');

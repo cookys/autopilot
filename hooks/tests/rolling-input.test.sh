@@ -272,6 +272,70 @@ gstop >/dev/null; chmod 644 "$STATE"
 [ "$(nclear)" = 0 ] && ok "(e) write failure with a live worker keeps the deferral (no immediate clear)" || bad "(e) clears=$(nclear)"
 pkill -f "deferred-clear.js $STATE" 2>/dev/null; true
 
+# --- review fixes (grok g3)
+node -e 'setInterval(()=>{},1000)' & HOLDER=$!
+sleep 0 & DEAD=$!; wait "$DEAD" 2>/dev/null
+rm -rf "$TMP/ast"; rm -f "$LOCK"; submit 'g3-base' >/dev/null
+APP='const R=require(process.argv[1]);process.stdout.write(String(R.append(process.argv[2],process.argv[3],50)))'
+# (f) C: spawn fails after the deferral was written: it is taken back, no ghost deferral with no worker
+cat > "$TMP/nospawn.js" <<'JS'
+const cp = require('child_process'); const real = cp.spawn;
+cp.spawn = function (cmd, args, o) { if (args && String(args[0]).includes('deferred-clear.js')) throw new Error('spawn failed'); return real.apply(this, arguments); };
+JS
+cfg '"defer_idle_s":600,"defer_max_s":600'
+setup_landed 160000; roll_at 5000
+NODE_OPTIONS="--require $TMP/nospawn.js" gstop >/dev/null
+[ "$(getdefer)" = none ] && ok "(f) spawn failure removes the clearDefer it wrote (no ghost)" || bad "(f) clearDefer left behind: $(getdefer)"
+# (f2) pid null: a fresh heartbeat counts as a live worker even when startedAt is old
+node -e 'const R=require(process.argv[1]);const fs=require("fs");const hb=process.argv[2];fs.writeFileSync(hb,"x");
+const a=R.workerAlive({pid:null,startedAt:Date.now()-600000,hbFile:hb},30000);
+fs.utimesSync(hb,new Date(Date.now()-600000),new Date(Date.now()-600000));
+const b=R.workerAlive({pid:null,startedAt:Date.now()-600000,hbFile:hb},30000);
+process.stdout.write(a+"/"+b)' "$RI" "$TMP/hb-null" > "$TMP/f2.out"
+[ "$(cat "$TMP/f2.out")" = "true/false" ] && ok "(f2) pid null: fresh heartbeat = alive, stale startedAt + stale heartbeat = dead" || bad "(f2) $(cat "$TMP/f2.out")"
+# (g) C: the worker backfills its own pid into the state when the gate did not
+setup_landed 160000; roll_at 100
+node -e 'const f=process.argv[1];const s=JSON.parse(require("fs").readFileSync(f,"utf8"));s.clearDefer={since:Date.now(),fireAt:0,tier:"T2",pid:null,startedAt:Date.now(),hbFile:f+".defer-hb"};require("fs").writeFileSync(f,JSON.stringify(s))' "$STATE"
+FLEET_BIN="$CFLEET" CLEAR_LOG="$DISPATCHES" AUTOPILOT_DEFER_POLL_MS=100 node "$REPO_ROOT/hooks/lib/deferred-clear.js" "$STATE" "$SID" T2 "$TMP/state" & WPID=$!
+nap 1200
+[ "$(getpid)" = "$WPID" ] && ok "(g) worker wrote its own pid into the state" || bad "(g) state pid=$(getpid) worker=$WPID"
+# (g2) C: a second worker finds another live pid recorded and exits without clearing
+FLEET_BIN="$CFLEET" CLEAR_LOG="$DISPATCHES" AUTOPILOT_DEFER_POLL_MS=100 node "$REPO_ROOT/hooks/lib/deferred-clear.js" "$STATE" "$SID" T2 "$TMP/state" & W2=$!
+node -e 'const f=process.argv[1];const s=JSON.parse(require("fs").readFileSync(f,"utf8"));s.clearDefer.pid=Number(process.argv[2]);require("fs").writeFileSync(f,JSON.stringify(s))' "$STATE" "$HOLDER"
+nap 800
+if ! kill -0 "$W2" 2>/dev/null && [ "$(nclear)" = 0 ]; then ok "(g2) second worker exits when another live pid is recorded"; else bad "(g2) W2 alive=$(kill -0 "$W2" 2>/dev/null && echo y || echo n) clears=$(nclear)"; fi
+kill "$WPID" "$W2" 2>/dev/null; wait "$WPID" "$W2" 2>/dev/null
+# (h) openFires 0: the worker removes the clearDefer before it exits
+setup_landed 160000; roll_at 100
+node -e 'const f=process.argv[1];const s=JSON.parse(require("fs").readFileSync(f,"utf8"));for(const k of Object.keys(s.landFire||{}))s.landFire[k].done=true;s.clearDefer={since:Date.now(),fireAt:0,tier:"T2",pid:null,startedAt:Date.now(),hbFile:f+".defer-hb"};require("fs").writeFileSync(f,JSON.stringify(s))' "$STATE"
+FLEET_BIN="$CFLEET" CLEAR_LOG="$DISPATCHES" AUTOPILOT_DEFER_POLL_MS=100 node "$REPO_ROOT/hooks/lib/deferred-clear.js" "$STATE" "$SID" T2 "$TMP/state" & WPID=$!
+nap 1000
+[ "$(getdefer)" = none ] && ! kill -0 "$WPID" 2>/dev/null && ok "(h) no open fire: clearDefer removed, worker exited" || bad "(h) defer=$(getdefer)"
+kill "$WPID" 2>/dev/null; wait "$WPID" 2>/dev/null
+# (i) A: an empty lock file older than 5 s is reclaimed; a fresh empty one is not (a writer may be mid-write)
+: > "$LOCK"; touch -d '1 minute ago' "$LOCK"
+[ "$(node -e "$APP" "$RI" "$ROLL" g3-empty 2>/dev/null)" = true ] && grep -q g3-empty "$ROLL" && [ ! -e "$LOCK" ] && ok "(i) old empty lock reclaimed" || bad "(i) empty lock held the file"
+: > "$LOCK"
+[ "$(node -e "$APP" "$RI" "$ROLL" g3-fresh-empty 2>/dev/null)" = false ] && ok "(i2) fresh empty lock is respected" || bad "(i2)"
+rm -f "$LOCK"
+# (j) A: writeSync of the pid fails: our own empty lock is removed
+cat > "$TMP/wfail.js" <<'JS'
+const fs = require('fs'); const real = fs.writeSync;
+fs.writeSync = function (fd, d) { if (String(d) === String(process.pid)) { const e = new Error('ENOSPC'); e.code = 'ENOSPC'; throw e; } return real.apply(this, arguments); };
+JS
+node -r "$TMP/wfail.js" -e "$APP" "$RI" "$ROLL" g3-wfail >/dev/null 2>&1
+[ ! -e "$LOCK" ] && ok "(j) failed pid write leaves no lock behind" || bad "(j) lock left: '$(cat "$LOCK")'"
+rm -f "$LOCK"
+# (k) B: takeover of a stale lock that was replaced by a live owner meanwhile must not delete the new lock
+printf '%s' "$HOLDER" > "$LOCK"
+node -e 'require(process.argv[1]).reapStale(process.argv[2], Number(process.argv[3]))' "$RI" "$LOCK" "$DEAD"
+[ "$(cat "$LOCK" 2>/dev/null)" = "$HOLDER" ] && ls "$ROLL".lock.reap.* >/dev/null 2>&1 && bad "(k) reap temp left" || { [ "$(cat "$LOCK" 2>/dev/null)" = "$HOLDER" ] && ok "(k) a live owner's new lock survives the takeover attempt" || bad "(k) lock='$(cat "$LOCK" 2>/dev/null)'"; }
+# (l) E: a lock whose owner just crashed (fresh mtime, dead pid) is taken over at once
+printf '%s' "$DEAD" > "$LOCK"
+[ "$(node -e "$APP" "$RI" "$ROLL" g3-fresh-dead 2>/dev/null)" = true ] && grep -q g3-fresh-dead "$ROLL" && ok "(l) fresh lock of a dead pid taken over at once" || bad "(l) fresh dead lock held the file"
+kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null
+pkill -f "deferred-clear.js $STATE" 2>/dev/null; true
+
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] && { echo "PASS [rolling-input]"; exit 0; }
 echo "FAIL [rolling-input]"; exit 1

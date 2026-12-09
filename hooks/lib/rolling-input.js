@@ -84,8 +84,8 @@ function isHumanText(text) {
   return !/^<(channel|task-notification|system-reminder|fleet|command-name|local-command)/i.test(t);
 }
 
-// Cross-process lock: O_EXCL lock file holding the owner's pid, 2 s wait. A lock is stale only when its mtime is older
-// than 5 s AND the pid recorded in it is gone. No lock within the wait (or a non-EEXIST error): fn does NOT run, the
+// Cross-process lock: O_EXCL lock file holding the owner's pid, 2 s wait. A lock is stale when the pid recorded in it is
+// gone, or when it is empty/unreadable and older than 5 s; it is taken over by an atomic rename (reapStale). No lock within the wait (or a non-EEXIST error): fn does NOT run, the
 // caller drops this write (stderr warning) rather than writing in parallel. The lock is removed only when it is still ours.
 function pidGone(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return true;
@@ -94,23 +94,43 @@ function pidGone(pid) {
 function lockOwner(lock) {
   try { return parseInt(fs.readFileSync(lock, 'utf8').trim(), 10); } catch { return NaN; }
 }
+// Take over a stale lock atomically: move it to a unique name first, check that what we moved is the very lock we
+// judged stale (same unreadable/dead owner), then delete it. If we moved someone else's fresh lock, give it back
+// (link fails when yet another lock exists: then we drop ours and give up this takeover). Never rmSync the live path.
+function reapStale(lock, seen) {
+  const mine = `${lock}.reap.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}`;
+  try { fs.renameSync(lock, mine); } catch { return; } // someone else got there first
+  const moved = lockOwner(mine);
+  const same = Object.is(moved, seen) || (Number.isNaN(moved) && Number.isNaN(seen));
+  if (!same && !pidGone(moved)) {
+    try { fs.linkSync(mine, lock); } catch { /* a newer lock exists: abandon the takeover */ }
+  }
+  try { fs.rmSync(mine, { force: true }); } catch { /* ignore */ }
+}
 function withLock(file, fn) {
   const lock = `${file}.lock`;
   const end = Date.now() + 2000;
   const me = String(process.pid);
   let held = false;
   while (!held) {
+    let fd = null;
     try {
-      const fd = fs.openSync(lock, 'wx', 0o600);
-      try { fs.writeSync(fd, me); } finally { fs.closeSync(fd); }
+      fd = fs.openSync(lock, 'wx', 0o600);
+      try { fs.writeSync(fd, me); } catch (we) {
+        try { fs.closeSync(fd); } catch { /* ignore */ }
+        fd = null;
+        try { fs.rmSync(lock, { force: true }); } catch { /* ignore */ } // our own, still empty: never leave it behind
+        throw we;
+      }
+      fs.closeSync(fd);
       held = true;
     } catch (e) {
       if (e.code !== 'EEXIST') break;
       try {
-        if (Date.now() - fs.statSync(lock).mtimeMs > 5000) {
-          const owner = lockOwner(lock);
-          if (pidGone(owner) && lockOwner(lock) === owner) fs.rmSync(lock, { force: true });
-        }
+        const owner = lockOwner(lock);
+        const readable = Number.isInteger(owner) && owner > 0;
+        // a readable owner that is dead is stale at once (a fresh crash too); an empty/garbled lock only after 5 s
+        if (readable ? pidGone(owner) : Date.now() - fs.statSync(lock).mtimeMs > 5000) reapStale(lock, owner);
       } catch { /* raced */ }
       if (Date.now() > end) break;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
@@ -171,7 +191,8 @@ function formatBlock(rows) {
  *   ctx / hard    current context tokens / hard trigger (hard <= 0 means no hard cap)
  */
 // Liveness of the deferred-clear worker recorded in state.clearDefer {pid, hbFile, startedAt}.
-// pid null = a worker being started (the gate writes the state before the spawn): alive while startedAt is fresh.
+// pid null = a worker being started (the gate writes the state before the spawn, the worker fills the pid in itself):
+// alive while startedAt OR the heartbeat file is fresh.
 // The heartbeat may be older than a poll round: the threshold is max(AUTOPILOT_DEFER_STALE_MS, 3 x poll, request timeout + 10 s).
 const REQUEST_TIMEOUT_MS = 4000;
 function staleMs(env = process.env) {
@@ -184,9 +205,11 @@ function pidExists(pid) {
 }
 function workerAlive(cd, stale = staleMs()) {
   if (!cd) return false;
-  if (cd.pid === null || cd.pid === undefined) return Number.isFinite(cd.startedAt) && Date.now() - cd.startedAt < stale;
+  let hbFresh = false;
+  try { hbFresh = Date.now() - fs.statSync(cd.hbFile).mtimeMs < stale; } catch { /* no heartbeat */ }
+  if (cd.pid === null || cd.pid === undefined) return hbFresh || (Number.isFinite(cd.startedAt) && Date.now() - cd.startedAt < stale);
   if (!pidExists(cd.pid)) return false;
-  try { return Date.now() - fs.statSync(cd.hbFile).mtimeMs < stale; } catch { return false; }
+  return hbFresh;
 }
 
 function deferDecision({ now, lastPromptMs: lp, since, idleS, maxS, ctx, hard }) {
@@ -198,4 +221,4 @@ function deferDecision({ now, lastPromptMs: lp, since, idleS, maxS, ctx, hard })
   return { defer: true, reason: 'present' };
 }
 
-module.exports = { readConfig, seatKey, rollingFile, append, load, lastPromptMs, formatBlock, deferDecision, workerAlive, pidExists, staleMs, pidGone, withLock, isHumanText, readRows, DEFAULTS };
+module.exports = { readConfig, seatKey, rollingFile, append, load, lastPromptMs, formatBlock, deferDecision, workerAlive, pidExists, staleMs, pidGone, withLock, reapStale, isHumanText, readRows, DEFAULTS };

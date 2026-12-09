@@ -41,8 +41,36 @@ function round(ctx) {
   beat(stateFile);
   const st = readState(stateFile);
   if (!st) return false;
-  // clearDefer with pid null = the gate has written the deferral but not yet the pid: a live deferral, keep timing.
-  if (!st.clearDefer || openFires(st).length === 0) return true;
+  if (!st.clearDefer) return true;
+  // No open fire left: the deferral is over, remove it (under the lock) so a later Stop does not respawn a worker for it.
+  if (openFires(st).length === 0) {
+    const rel = lockStateFile(stateFile);
+    if (!rel) return false;
+    try {
+      const cur = readState(stateFile);
+      if (!cur) return false;
+      if (cur.clearDefer && openFires(cur).length === 0) { delete cur.clearDefer; fs.writeFileSync(stateFile, JSON.stringify(cur)); }
+      return !!cur && (!cur.clearDefer || openFires(cur).length === 0);
+    } finally { try { rel(); } catch { /* ignore */ } }
+  }
+  // Single worker + pid backfill: another live pid recorded means we are the extra one and leave; otherwise record our
+  // own pid (the gate may not have written it yet, or failed to).
+  if (st.clearDefer.pid !== process.pid) {
+    const other = st.clearDefer.pid;
+    if (Number.isInteger(other) && other > 0 && other !== process.pid && R.pidExists(other)) return true;
+    const rel = lockStateFile(stateFile);
+    if (!rel) return false;
+    try {
+      const cur = readState(stateFile);
+      if (!cur) return false;
+      if (!cur.clearDefer) return true;
+      const o = cur.clearDefer.pid;
+      if (Number.isInteger(o) && o > 0 && o !== process.pid && R.pidExists(o)) return true;
+      cur.clearDefer.pid = process.pid;
+      fs.writeFileSync(stateFile, JSON.stringify(cur));
+      st.clearDefer.pid = process.pid;
+    } finally { try { rel(); } catch { /* ignore */ } }
+  }
   const rc = R.readConfig();
   const cfg = readContextBudget();
   const d = R.deferDecision({

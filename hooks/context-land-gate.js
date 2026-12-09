@@ -186,6 +186,7 @@ function assessLanding(st, paths, cwd) {
 // lock) sees it gone and exits. A deferral whose worker died (pid gone or heartbeat stale) gets a new worker.
 function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg) {
   let spawned = false;
+  let wrote = false; // we put a clearDefer without a confirmed worker on disk
   let R = null;
   try {
     R = require('./lib/rolling-input.js');
@@ -210,9 +211,11 @@ function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg) {
       fs.writeFileSync(cur.hbFile, String(Date.now()));
       st.clearDefer = cur;
       fs.writeFileSync(stateFile, JSON.stringify(st)); // 1. the deferral is on disk before the worker can read it
+      wrote = true;
       const child = spawn(process.execPath, [path.join(__dirname, 'lib/deferred-clear.js'), stateFile, sid, tier, stateDir], { detached: true, stdio: 'ignore', env: process.env });
       child.unref();
       spawned = true;
+      wrote = false;
       cur.pid = child.pid; // 3. the pid is filled in afterwards
     }
     st.clearDefer = cur;
@@ -223,6 +226,8 @@ function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg) {
     let worker = spawned;
     try { if (!worker && st.clearDefer && R && R.pidExists(st.clearDefer.pid)) worker = true; } catch { /* none */ }
     if (worker) { try { fs.writeFileSync(stateFile, JSON.stringify(st)); } catch { /* best effort */ } return true; }
+    // spawn failed after the deferral was written: take it back, or a ghost deferral with no worker would stand
+    if (wrote) { try { delete st.clearDefer; fs.writeFileSync(stateFile, JSON.stringify(st)); } catch { /* best effort */ } }
     return false; // no worker at all: clear now
   }
 }

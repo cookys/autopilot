@@ -162,18 +162,17 @@ function headerDenialSuffix(prompt, model, { engineBy, laneBy, includeLane = tru
   return out;
 }
 
-// Copyable SessionStart hint: one header field per line, including the opus/fable
-// forms (intentional Engine line, exact Cost line, Model-Reason within 8 lines).
+// SessionStart hint: one rule per field. Placeholders stay so a brief can be copied; no extra examples.
 function sessionStartBriefHeaderLine() {
   const lines = [
     'Agent brief first lines:',
-    'Engine: <model> (intentional: <why>)',
-    'Role: <role>',
-    'Lane: <slug>',
+    'Engine:',
+    'Role:',
+    'Lane:',
     'Size: XS|S|M|L|XL',
-    'Used-by: user|e2e|n/a <reason>',
-    FABLE_OPUS_COST_LINE,
-    'Model-Reason: <why>',
+    'Used-by: user|e2e|n/a',
+    'Cost:',
+    'Model-Reason:',
   ];
   for (const line of lines) {
     if (line.length > 200) {

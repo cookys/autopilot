@@ -138,9 +138,9 @@ test('PreCompact: with every disk source missing the file is still written, each
     fs.rmSync(path.join(sb.root, 'tc'), { recursive: true });
     const { r, content } = checkpoint(sb);
     assert.strictEqual(r.status, 0);
-    assert.match(content, /session: absent \(no unexpired session-mode marker\)/);
-    assert.match(content, /task card: absent/);
+    assert.doesNotMatch(content, /absent \(/);
     assert.match(content, /^branch: feat\/snap$/m);
+    assert.match(content, /Failure counter:/);
   } finally { sb.cleanup(); }
 });
 

@@ -406,24 +406,23 @@ node -e '
   const cost = t.costLineFor("fable");
   const fieldRe = /^(Engine|Role|Lane|Size|Used-by|Cost|Model-Reason|Stages):/;
   const lines = hint.split(/\n/).map((l) => l.trim()).filter((l) => fieldRe.test(l));
-  if (!lines.some((l) => /^Engine:\s*<model>\s+\(intentional:\s*<why>\)/.test(l))) process.exit(3);
-  if (!lines.some((l) => l === "Model-Reason: <why>")) process.exit(4);
-  if (!lines.includes(cost)) process.exit(5);
-  const costAt = lines.indexOf(cost);
-  const reasonAt = lines.indexOf("Model-Reason: <why>");
+  if (!lines.some((l) => l === "Engine:")) process.exit(3);
+  if (!lines.some((l) => l === "Model-Reason:")) process.exit(4);
+  if (!lines.some((l) => l === "Cost:")) process.exit(5);
+  const costAt = lines.indexOf("Cost:");
+  const reasonAt = lines.indexOf("Model-Reason:");
   if (costAt < 0 || costAt > 5 || reasonAt < 0 || reasonAt > 7) process.exit(6);
   function fill(model) {
-    return lines.map((l) => l
-      .replaceAll("<model>", model)
-      .replaceAll("<why>", "hardest judgment only")
-      .replaceAll("<role>", "worker")
-      .replaceAll("<slug>", "alpha")
-      .replaceAll("<reason>", "gate check"))
-      .map((l) => {
-        if (l.startsWith("Size:") && l.includes("|")) return "Size: S";
-        if (l.startsWith("Used-by:") && l.includes("|")) return "Used-by: e2e";
-        return l;
-      }).join("\n") + "\nDo the work.";
+    return [
+      "Engine: " + model + " (intentional: hardest judgment only)",
+      "Role: worker",
+      "Lane: alpha",
+      "Size: S",
+      "Used-by: e2e",
+      cost,
+      "Model-Reason: hardest judgment only",
+      "Do the work.",
+    ].join("\n");
   }
   const dir = process.argv[2];
   fs.writeFileSync(dir + "/hint-sonnet.json", JSON.stringify({

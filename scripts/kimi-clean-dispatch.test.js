@@ -367,9 +367,11 @@ test('endpoint: public brief runs in clean cwd and produces a reviewed patch', (
     const call = fs.readFileSync(path.join(w.root, 'call'), 'utf8').trim().split('\n');
     assert.ok(call.includes(model)); assert.equal(fs.existsSync(call[0]), false);
     assert.doesNotMatch(JSON.stringify([r, call]), /fixture-secret/);
-    for (const flag of ['--tools', '--allowedTools']) {
-      assert.deepEqual(call[call.indexOf(flag) + 1].split(',').sort(), ['Edit', 'Read', 'Write'], flag);
-    }
+    const value = flag => call[call.indexOf(flag) + 1];
+    assert.deepEqual(value('--tools').split(',').sort(), ['Edit', 'Read', 'Write']);
+    assert.deepEqual(value('--allowedTools').split(',').sort(), ['Edit(./**)', 'Read(./**)', 'Write(./**)']);
+    assert.ok(call.includes('--restricted'));
+    assert.equal(value('--permission-mode'), 'dontAsk');
     const patch = fs.readFileSync(r.result.patch, 'utf8');
     assert.match(patch, /--- a\/brief\.md\n\+\+\+ b\/brief\.md\n@@[^@]*@@[^\n]*\n(?: [^\n]*\n)*\+amended\n/);
     assert.match(patch, /\+hello/);

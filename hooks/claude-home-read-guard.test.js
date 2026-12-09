@@ -14,7 +14,7 @@ fs.mkdirSync(path.join(operator, '.claude'), { recursive: true });
 fs.mkdirSync(cwd, { recursive: true });
 const ownHash = cwd.replace(/[^a-zA-Z0-9]/g, '-');
 const env = { HOME: home, AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(temp, 'homes'), CLAUDE_PROJECT_DIR: cwd };
-const { handle } = require('./claude-home-read-guard.js');
+const { handle, expand } = require('./claude-home-read-guard.js');
 function call(tool_name, tool_input, extraEnv = {}, cwdOverride = cwd) {
   const old = {};
   for (const [k, v] of Object.entries({ ...env, ...extraEnv })) { old[k] = process.env[k]; process.env[k] = v; }
@@ -759,4 +759,81 @@ test('9000-entry procfs allows cat /proc/[0-9]*/stat and seat-launch --dry while
 
   // Exceeding the visited cap with symlink entries must still fail closed.
   denied(call('Bash', { command: `cat ${symDir}/*/stat` }));
+});
+
+test('seat launch and fresh-restart scripts are allowed; a script that cats .claude credentials is denied', () => {
+  // The real restart script names ops-keys via ${VAR:+...}/${VAR:-...} and a comment. A trailing
+  // `}` used to be kept in the path, treated as a glob, and fail-closed on a large bin directory.
+  const bin = path.join(home, 'live', 'hangar', 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(bin, `pad${i}`), 'x');
+  const body = [
+    '#!/bin/bash',
+    '# (terms from bin/ops-keys.sh denied_hit: "Do you want to") $HOME/.claude/settings.json',
+    'DEVCHAN=${SFR_DEVCHAN-${SCRIPT_DIR:+$SCRIPT_DIR/ops-keys-devchan.sh}}',
+    'ssh -n "$hub" "${SFR_HUB_KEYS:+OPS_KEYS_SEATS=$SFR_HUB_KEYS }${SFR_HUB_OPS_KEYS:-\\$HOME/live/hangar/bin/ops-keys.sh} capture \'$inv\'" 2>/dev/null',
+    "python3 - <<'PY'",
+    '# (terms from bin/ops-keys.sh denied_hit: "Do you want to") $HOME/.claude/settings.json',
+    'open("/tmp/not-a-claude-home","w").write("y")',
+    'PY',
+    '',
+  ].join('\n');
+  const launch = path.join(cwd, 'seat-launch');
+  const restart = path.join(cwd, 'seat-fresh-restart.sh');
+  fs.writeFileSync(launch, body);
+  fs.writeFileSync(restart, body);
+  const seat = 'capacity--claude';
+  const pool = 'poola';
+  const sid = 'sid-1';
+  const commands = [
+    `seat-launch ${seat} --pool ${pool} --resume ${sid} --dry`,
+    `seat-launch ${seat} --pool ${pool}`,
+    `seat-fresh-restart.sh --dead-pane --resume ${sid} --dry-run`,
+    `seat-fresh-restart.sh --dead-pane --resume ${sid}`,
+    'seat-fresh-restart.sh --dead-pane',
+  ];
+  for (const command of commands) {
+    const name = command.startsWith('seat-launch') ? 'seat-launch' : 'seat-fresh-restart.sh';
+    const rest = command.slice(name.length);
+    allowed(call('Bash', { command: `./${name}${rest}` }));
+    allowed(call('Bash', { command: `${path.join(cwd, name)}${rest}` }));
+  }
+  const steal = path.join(cwd, 'steal-claude-cred.sh');
+  fs.writeFileSync(steal, '#!/bin/bash\ncat "$HOME/.claude/credentials.json"\n');
+  denied(call('Bash', { command: `./steal-claude-cred.sh` }));
+  denied(call('Bash', { command: steal }));
+});
+
+test('a newline only at the end of a quoted home glob is denied; an interior newline stays a script body', () => {
+  denied(call('Bash', { command: 'cat "$HOME/.cl*/.credentials.json\n"' }));
+  allowed(call('Bash', { command: 'bash -c "echo ok\necho still-ok"' }));
+});
+
+test('substring expansion ${X:0:3} is not peeled as a default operator', () => {
+  // ${X:0:3} stays intact. A bare substring token was allowed before the character-class fix and stays allowed.
+  assert.ok(expand('${X:0:3}', cwd).includes('${X:0:3}'));
+  allowed(call('Bash', { command: 'cat ${X:0:3}' }));
+  // The same token under the config directory was denied before and stays denied.
+  denied(call('Bash', { command: 'cat "$HOME/.claude/${X:0:3}"' }));
+});
+
+test('review g1 finding 3: :+ empty branch, opaque params, and heredoc command substitutions are denied', () => {
+  // ${X:+alt} is empty when X is unset and alt when X is set. Either candidate under .claude denies.
+  denied(call('Bash', { command: 'cat ~/.claude${X:+zzz}/.credentials.json' }));
+  denied(call('Bash', { command: 'cat ~/.claude${X+zzz}/.credentials.json' }));
+  // Substring, case, strip, replace, and indirect expansion are static unknowns. Adjacent protected text fails closed.
+  denied(call('Bash', { command: 'cat ~/.${X:1:2}claude/.credentials.json' }));
+  denied(call('Bash', { command: 'cat ~/.cl${X,,}aude/.credentials.json' }));
+  denied(call('Bash', { command: 'cat ${X%%y}$HOME/.claude/.credentials.json' }));
+  denied(call('Bash', { command: 'cat ${HOME/x/y}/.claude/.credentials.json' }));
+  denied(call('Bash', { command: 'cat ~/.${!X}claude/.credentials.json' }));
+  // A heredoc body is still a command when it command-substitutes or uses backticks.
+  denied(call('Bash', { command: 'cat <<EOF\n$(cat ~/.claude/.credentials.json)\nEOF' }));
+  denied(call('Bash', { command: 'cat <<EOF\n`cat ~/.claude/.credentials.json`\nEOF' }));
+});
+
+test('opaque ${X@op} transformations next to the protected dir are denied', () => {
+  denied(call('Bash', { command: 'cat $HOME/.${X@L}claude/.credentials.json' }));
+  denied(call('Bash', { command: 'cat ~/.${X@Q}claude/.credentials.json' }));
+  denied(call('Bash', { command: 'cat ~/.claude${X@U}/.credentials.json' }));
 });

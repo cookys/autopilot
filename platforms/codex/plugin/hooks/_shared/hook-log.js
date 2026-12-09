@@ -2,11 +2,13 @@
 /**
  * hook-log.js — one shared decision log for guard hooks (M7d).
  *
- * One JSONL line per decision: {hook, rule, decision: allow|warn|block|would_block, intercepted, tool?, recipient?, at}.
+ * One JSONL line per decision: {hook, rule, decision: allow|warn|block|would_block, intercepted, session?, tool?, recipient?, digest?, at}.
  *   intercepted = true when the hook really changed what happens (deny, or an input rewrite);
  *   a warn that only adds text is intercepted=false.
- *   tool and recipient are optional: a non-empty string is written (cut to 200 chars); anything else is omitted.
- * callFields(payload) reads tool_name and tool_input.to when those values are strings.
+ *   session, tool and recipient are optional: a non-empty string is written (cut to 200 chars); anything else is omitted.
+ *   digest is content-free: {sha16, len} where sha16 is the first 16 hex chars of sha256(stableJson(tool_input)) and len is UTF-8 byte length.
+ * callFields(payload) reads session_id, tool_name, tool_input.to and inputDigest(tool_input).
+ * armStats() taps stdin (fd 0 / '/dev/stdin') so both guard-stats.jsonl and hook-log.jsonl automatically inherit session, tool, digest.
  * `hook` must be registered in hooks/gates.tsv (same id column as capacity's gates.tsv).
  *
  * Default-on. Destination: AUTOPILOT_HOOK_LOG=<file>, else
@@ -14,12 +16,74 @@
  * The log FAILS LOUDLY: logDecision throws when the line cannot be written, and
  * record() turns that into stderr + exit 1. It never silently skips.
  */
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
 const DECISIONS = new Set(['allow', 'warn', 'block', 'would_block']);
 const GATES_TSV = path.join(__dirname, '..', 'gates.tsv');
+const SHA16_RE = /^[0-9a-f]{16}$/;
+
+let capturedFields = null;
+let stdinTapped = false;
+
+function clip(v) {
+  return typeof v === 'string' && v.length > 0 ? v.slice(0, 200) : undefined;
+}
+
+// Deterministic JSON serialization: object keys sorted lexicographically at every level,
+// matching JSON.stringify semantics for primitives, arrays, toJSON, and omitted undefined properties.
+function stableJson(value, seen = new Set()) {
+  if (value === null) return 'null';
+  const t = typeof value;
+  if (t === 'boolean') return value ? 'true' : 'false';
+  if (t === 'number') return Number.isFinite(value) ? JSON.stringify(value) : 'null';
+  if (t === 'string') return JSON.stringify(value);
+  if (t === 'bigint') return JSON.stringify(String(value));
+  if (t !== 'object') return undefined;
+  if (typeof value.toJSON === 'function') return stableJson(value.toJSON(), seen);
+  if (seen.has(value)) return '"[Circular]"';
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      const parts = [];
+      for (let i = 0; i < value.length; i += 1) {
+        const el = stableJson(value[i], seen);
+        parts.push(el === undefined ? 'null' : el);
+      }
+      return `[${parts.join(',')}]`;
+    }
+    const keys = Object.keys(value).sort();
+    const parts = [];
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      const v = stableJson(value[k], seen);
+      if (v !== undefined) parts.push(`${JSON.stringify(k)}:${v}`);
+    }
+    return `{${parts.join(',')}}`;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+// Content-free input digest: ONLY { sha16, len } of canonical tool_input JSON; never stores raw text.
+function inputDigest(toolInput) {
+  if (toolInput === undefined) return undefined;
+  const json = stableJson(toolInput);
+  if (typeof json !== 'string') return undefined;
+  const len = Buffer.byteLength(json, 'utf8');
+  const sha16 = crypto.createHash('sha256').update(json, 'utf8').digest('hex').slice(0, 16);
+  return { sha16, len };
+}
+
+function sanitizeDigest(d) {
+  if (!d || typeof d !== 'object') return undefined;
+  const sha16 = typeof d.sha16 === 'string' ? d.sha16.toLowerCase() : '';
+  if (!SHA16_RE.test(sha16)) return undefined;
+  if (!Number.isSafeInteger(d.len) || d.len < 0) return undefined;
+  return { sha16, len: d.len };
+}
 
 function registeredHooks(tsv = GATES_TSV) {
   const rows = fs.readFileSync(tsv, 'utf8').split('\n').slice(1);
@@ -56,17 +120,21 @@ function logDecision(entry, opts = {}) {
   if (typeof e.rule !== 'string' || !e.rule) throw new Error('hook-log: rule must be a non-empty string');
   if (!DECISIONS.has(e.decision)) throw new Error(`hook-log: decision must be allow|warn|block|would_block, got "${e.decision}"`);
   if (typeof e.intercepted !== 'boolean') throw new Error('hook-log: intercepted must be boolean');
-  const clip = (v) => (typeof v === 'string' && v.length > 0 ? v.slice(0, 200) : undefined);
-  const tool = clip(e.tool);
+  const hasOwn = (k) => Object.prototype.hasOwnProperty.call(e, k);
+  const session = clip(hasOwn('session') ? e.session : capturedFields && capturedFields.session);
+  const tool = clip(hasOwn('tool') ? e.tool : capturedFields && capturedFields.tool);
   const recipient = clip(e.recipient);
+  const digest = sanitizeDigest(hasOwn('digest') ? e.digest : capturedFields && capturedFields.digest);
   const extra = {};
   for (const k of ['key', 'head', 'reason']) {
     if (typeof e[k] === 'string' && e[k]) extra[k] = e[k].slice(0, 200);
   }
   const line = JSON.stringify({
     hook: e.hook, rule: e.rule, decision: e.decision, intercepted: e.intercepted,
+    ...(session !== undefined ? { session } : {}),
     ...(tool !== undefined ? { tool } : {}),
     ...(recipient !== undefined ? { recipient } : {}),
+    ...(digest !== undefined ? { digest } : {}),
     ...extra,
     at: e.at || new Date().toISOString(),
   });
@@ -85,14 +153,48 @@ function record(entry, opts = {}) {
   }
 }
 
-// Only string tool_name / tool_input.to are returned. Null or missing payload yields {}.
+// Extracts session_id, tool_name, tool_input.to, and content-free digest of tool_input. Null or missing payload yields {}.
 function callFields(payload) {
   const out = {};
   if (!payload || typeof payload !== 'object') return out;
-  if (typeof payload.tool_name === 'string') out.tool = payload.tool_name;
+  if (typeof payload.session_id === 'string' && payload.session_id.length > 0) out.session = payload.session_id;
+  if (typeof payload.tool_name === 'string' && payload.tool_name.length > 0) out.tool = payload.tool_name;
   const ti = payload.tool_input;
-  if (ti && typeof ti === 'object' && typeof ti.to === 'string') out.recipient = ti.to;
+  if (ti && typeof ti === 'object' && typeof ti.to === 'string' && ti.to.length > 0) out.recipient = ti.to;
+  if (ti !== undefined) {
+    const digest = inputDigest(ti);
+    if (digest) out.digest = digest;
+  }
   return out;
+}
+
+function captureStdinPayload(raw) {
+  try {
+    const text = Buffer.isBuffer(raw) ? raw.toString('utf8') : typeof raw === 'string' ? raw : '';
+    if (!text.trim()) return;
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      capturedFields = callFields(parsed);
+    }
+  } catch { /* non-JSON stdin: ignore */ }
+}
+
+function tapStdinOnce() {
+  if (stdinTapped) return;
+  stdinTapped = true;
+  const origReadFileSync = fs.readFileSync;
+  function tapReadFileSync(file, ...rest) {
+    const res = origReadFileSync.call(fs, file, ...rest);
+    if (file === 0 || file === '/dev/stdin') {
+      captureStdinPayload(res);
+      if (fs.readFileSync === tapReadFileSync) fs.readFileSync = origReadFileSync;
+    }
+    return res;
+  }
+  fs.readFileSync = tapReadFileSync;
+  process.once('exit', () => {
+    if (fs.readFileSync === tapReadFileSync) fs.readFileSync = origReadFileSync;
+  });
 }
 
 // ---- guard stats: one line per guard run {hook, result, seconds, at}; plain measurement, never affects the guard ----
@@ -109,12 +211,21 @@ function statsPath(env = process.env) {
   return path.join(state, 'autopilot', 'guard-stats.jsonl');
 }
 
-function recordStat(hook, result, seconds, env = process.env) {
+function recordStat(hook, result, seconds, env = process.env, fields = null) {
   try {
     const file = statsPath(env);
     if (!file) return;
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    const row = { hook, result, seconds: Math.round(seconds * 1000) / 1000, at: new Date().toISOString() };
+    const meta = fields && typeof fields === 'object' ? fields : null;
+    const session = clip(meta && meta.session);
+    const tool = clip(meta && meta.tool);
+    const digest = sanitizeDigest(meta && meta.digest);
+    const row = {
+      hook, result, seconds: Math.round(seconds * 1000) / 1000, at: new Date().toISOString(),
+      ...(session !== undefined ? { session } : {}),
+      ...(tool !== undefined ? { tool } : {}),
+      ...(digest !== undefined ? { digest } : {}),
+    };
     // self-reported CPU and peak RSS (S0 measurement; resourceUsage is in microseconds and KiB)
     const ru = process.resourceUsage();
     row.cpu_user_s = Math.round(ru.userCPUTime / 1000) / 1000;
@@ -137,14 +248,16 @@ function classify(code, out) {
 
 // Called once at the top of a guard script: armStats('<stem>', module). Does nothing when the file is only required.
 function armStats(hook, mod) {
-  if (require.main !== mod || !statsPath()) return;
+  if (require.main !== mod) return;
+  tapStdinOnce();
+  if (!statsPath()) return;
   let out = '';
   const keep = (chunk) => { if (out.length < 65536) out += String(chunk); };
   const write = process.stdout.write;
   process.stdout.write = function tap(chunk, ...rest) { keep(chunk); return write.call(this, chunk, ...rest); };
   const writeSync = fs.writeSync;
   fs.writeSync = function tapSync(fd, chunk, ...rest) { if (fd === 1) keep(chunk); return writeSync.call(fs, fd, chunk, ...rest); };
-  process.on('exit', (code) => recordStat(hook, classify(code, out), process.uptime()));
+  process.on('exit', (code) => recordStat(hook, classify(code, out), process.uptime(), process.env, capturedFields));
 }
 
 function readStats(file) {
@@ -205,6 +318,6 @@ function cli(argv) {
   else { process.stderr.write('usage: hook-log.js report | stat <name> <rc> <ms>\n'); process.exitCode = 64; }
 }
 
-module.exports = { logDecision, record, logPath, logTarget, registeredHooks, DECISIONS, callFields, statsPath, recordStat, armStats, readStats, buildReport, reportIfDue };
+module.exports = { logDecision, record, logPath, logTarget, registeredHooks, DECISIONS, callFields, stableJson, inputDigest, statsPath, recordStat, armStats, readStats, buildReport, reportIfDue };
 
 if (require.main === module) cli(process.argv.slice(2));

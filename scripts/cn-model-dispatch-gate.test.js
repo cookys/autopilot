@@ -7,6 +7,7 @@ const LAN_ANTHROPIC = 'http://' + LAN_HOST + ':9876/anthropic';
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 const { check } = require('./lib/cn-model-dispatch-gate');
 
 function fixture(fn) {
@@ -119,4 +120,99 @@ test('(o) restricted operator kimi with T1 is allowed', () => fixture((root) => 
   const x = srcRepo(root);
   const got = check({ sourceRepo: x.sourceRepo, runner: 'kimi', model: 'kimi', endpoint: 'kimi', cwd, files: [prompt], tier: 'T1', env: { XDG_RUNTIME_DIR: x.rt, ...endpointEnv('kimi', 'https://api.moonshot.cn/v1'), AUTOPILOT_CN_WORK_TIER: 'T1' } });
   assert.equal(got.allowed, true);
+}));
+function withOrigin(root, url) {
+  const cwd = path.join(root, 'repo');
+  repo(cwd);
+  const set = spawnSync('git', ['config', 'remote.origin.url', url], { cwd, encoding: 'utf8' });
+  assert.equal(set.status, 0);
+  return cwd;
+}
+test('(p) d-68d55b35 kimi on git@github-autopilot:cookys/autopilot.git is repo_allowlist', () => fixture((root) => {
+  const cwd = withOrigin(root, ['git', 'github-autopilot:cookys/autopilot.git'].join('@'));
+  const prompt = brief(cwd, 'Add a pure function that adds two integers.\n');
+  const got = check({ runner: 'kimi', model: 'kimi', endpoint: 'kimi', cwd, files: [prompt], env: endpointEnv('kimi', 'https://api.moonshot.cn/v1') });
+  assert.equal(got.allowed, true);
+  assert.equal(got.cls, 'repo_allowlist');
+  assert.equal(got.card, 'd-68d55b35');
+}));
+test('(q) d-68d55b35 minimax on https://github.com/cookys/fleet is allowed', () => fixture((root) => {
+  const cwd = withOrigin(root, 'https://github.com/cookys/fleet');
+  const prompt = brief(cwd, 'Add a pure function that adds two integers.\n');
+  const got = check({ runner: 'cc-shim', model: 'minimax', endpoint: 'minimax', cwd, files: [prompt], env: endpointEnv('minimax', 'https://api.minimax.chat/v1') });
+  assert.equal(got.allowed, true);
+  assert.equal(got.cls, 'repo_allowlist');
+}));
+test('(r) cookys/hangar stays on the original restricted refusal', () => fixture((root) => {
+  const cwd = withOrigin(root, ['git', 'github.com:cookys/hangar.git'].join('@'));
+  const prompt = brief(cwd);
+  const got = check({ runner: 'kimi', model: 'kimi', endpoint: 'kimi', cwd, files: [prompt], env: endpointEnv('kimi', 'https://api.moonshot.cn/v1') });
+  assert.equal(got.allowed, false);
+  assert.equal(got.cls, 'restricted_operator_not_public_source');
+}));
+test('(s) prefix and extra-segment lookalikes are refused', () => fixture((root) => {
+  for (const url of ['cookys/autopilot-evil', 'evil/cookys/autopilot', 'https://github.com/cookys/autopilot-evil', ['git', 'github.com:evil/cookys/autopilot.git'].join('@')]) {
+    const cwd = withOrigin(root, url);
+    const prompt = brief(cwd);
+    const got = check({ runner: 'kimi', model: 'kimi', endpoint: 'kimi', cwd, files: [prompt], env: endpointEnv('kimi', 'https://api.moonshot.cn/v1') });
+    assert.equal(got.allowed, false, url);
+    assert.equal(got.cls, 'restricted_operator_not_public_source', url);
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+}));
+test('(t) allowlisted repo with a host fact or credential-shaped brief is refused', () => fixture((root) => {
+  const cwd = withOrigin(root, ['git', 'github-autopilot:cookys/autopilot.git'].join('@'));
+  for (const contents of ['Contact testhost-a for access.\n', 'Authorization: Bearer ' + 'fixture-token-' + '0123456789\n']) {
+    const prompt = brief(cwd, contents);
+    const got = check({ runner: 'kimi', model: 'kimi', endpoint: 'kimi', cwd, files: [prompt], env: endpointEnv('kimi', 'https://api.moonshot.cn/v1') });
+    assert.equal(got.cls, 'restricted_operator_brief_scan');
+    fs.unlinkSync(prompt);
+  }
+}));
+test('(u) outside git with no sourceRepo keeps the original refusal', () => fixture((root) => {
+  const cwd = path.join(root, 'sandbox');
+  fs.mkdirSync(cwd);
+  const prompt = brief(cwd);
+  const got = check({ runner: 'kimi', model: 'kimi', endpoint: 'kimi', cwd, files: [prompt], env: endpointEnv('kimi', 'https://api.moonshot.cn/v1') });
+  assert.equal(got.allowed, false);
+  assert.equal(got.cls, 'restricted_operator_not_public_source');
+}));
+function originRepo(root, name, url) {
+  const cwd = path.join(root, name);
+  repo(cwd);
+  const set = spawnSync('git', ['config', 'remote.origin.url', url], { cwd, encoding: 'utf8' });
+  assert.equal(set.status, 0);
+  return cwd;
+}
+test('(v) outside git, an allowlisted source listed before a private one does not skip the gate', () => fixture((root) => {
+  const sandbox = path.join(root, 'sandbox');
+  fs.mkdirSync(sandbox);
+  const prompt = brief(sandbox, 'Add a pure function that adds two integers.\n');
+  const ok = originRepo(root, 'autopilot', ['git', 'github-autopilot:cookys/autopilot.git'].join('@'));
+  const fleet = originRepo(root, 'fleet', 'https://github.com/cookys/fleet.git');
+  const hangar = originRepo(root, 'hangar', ['git', 'github.com:cookys/hangar.git'].join('@'));
+  const env = endpointEnv('kimi', 'https://api.moonshot.cn/v1');
+  const base = { runner: 'kimi', model: 'kimi', endpoint: 'kimi', cwd: sandbox, files: [prompt], env };
+  const bypass = check({ ...base, sourceRepo: ok, sourceRepos: [ok, hangar] });
+  assert.equal(bypass.allowed, false);
+  assert.notEqual(bypass.cls, 'repo_allowlist');
+  const reversed = check({ ...base, sourceRepo: hangar, sourceRepos: [hangar, ok] });
+  assert.equal(reversed.allowed, false);
+  assert.notEqual(reversed.cls, 'repo_allowlist');
+  assert.equal(check({ ...base, sourceRepos: [ok, fleet] }).cls, 'repo_allowlist');
+  assert.equal(check({ ...base, sourceRepo: ok }).cls, 'repo_allowlist');
+  const blanks = check({ ...base, sourceRepo: '', sourceRepos: [''] });
+  assert.equal(blanks.allowed, false);
+  assert.notEqual(blanks.cls, 'repo_allowlist');
+}));
+test('(w) a non-URL origin, or an SSH host containing a slash or space, is not allowlisted', () => fixture((root) => {
+  const env = endpointEnv('kimi', 'https://api.moonshot.cn/v1');
+  for (const url of ['cookys/autopilot', 'cookys/fleet.git', ['git', 'github.com/evil:cookys/autopilot'].join('@'), ['git', 'git hub:cookys/autopilot'].join('@')]) {
+    const cwd = withOrigin(root, url);
+    const prompt = brief(cwd);
+    const got = check({ runner: 'kimi', model: 'kimi', endpoint: 'kimi', cwd, files: [prompt], env });
+    assert.equal(got.allowed, false, url);
+    assert.notEqual(got.cls, 'repo_allowlist', url);
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
 }));

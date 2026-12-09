@@ -139,10 +139,12 @@ function derivePlanConvergence({ generation, findings, planText, planSha256, rub
     handoffReason: handoffReason || null,
   };
   // generation 1 has no prior blockers, so "no prior_checks" is not an unanswered check
-  const derived = lc.deriveGeneration(input);
+  const planCap = rr.generationCapFor(lc.POLICY_VERSION, 'plan');
+  const derived = lc.deriveGeneration({ ...input, loopKind: 'plan', cap: planCap });
 
   const block = {
     policy_version: lc.POLICY_VERSION,
+    loop_kind: 'plan',
     generation,
     findings: derived.classified,
     prior_blockers: prev.prior_blockers,
@@ -157,6 +159,8 @@ function derivePlanConvergence({ generation, findings, planText, planSha256, rub
     open: derived.open,
     outcome: derived.outcome,
     handoff_reason: derived.handoff_reason,
+    ...(derived.outcome === 'cap' && generation >= planCap && derived.open.count > 0 && !derived.handoff_reason
+      ? { cap_action: 'split_or_rewrite' } : {}),
     // the facts a caller-attested handoff stands on, so the checker can test them against the hard limits
     ...(['plan_growth_hard_stop', 'caller_generation_cap'].includes(derived.handoff_reason) && handoffThreshold
       ? { handoff_threshold: handoffThreshold } : {}),
@@ -224,6 +228,72 @@ function foldDeferredRulings({ priorBlockers, findings, rows }) {
 
 const CAP_REASONS = new Set(['generation_cap_with_accepted_blockers', 'generation_cap_requires_depth_0_adjudication']);
 
+// g1 and g2 keep the full manifest. From g3 the plan loop sends one cross-family seat.
+// Prefer a seat that raised a blocking finding in the previous generation when that seat is outside
+// the implementer family. Otherwise walk the manifest in order, cross-family only, and rotate by generation.
+function selectPlanReviewSeats({ generation, seats, priorCriticalSeatIds, depth0Family }) {
+  const list = Array.isArray(seats) ? seats.filter((seat) => seat && seat.id) : [];
+  if (!Number.isInteger(generation) || generation < 3) {
+    return { mode: 'full', chosen_seat: null, reason: 'full_panel', seat_ids: list.map((seat) => seat.id) };
+  }
+  const byId = new Map(list.map((seat) => [seat.id, seat]));
+  const cross = list.filter((seat) => seat.family && seat.family !== depth0Family && seat.family !== 'unknown');
+  const critical = (priorCriticalSeatIds || []).filter((id) => byId.has(id));
+  for (const id of critical) {
+    const seat = byId.get(id);
+    if (seat.family && seat.family !== depth0Family && seat.family !== 'unknown') {
+      return { mode: 'single', chosen_seat: id, reason: 'prior_critical_cross_family', seat_ids: [id] };
+    }
+  }
+  if (cross.length === 0) {
+    return { mode: 'single', chosen_seat: null, reason: 'no_cross_family_seat', seat_ids: [] };
+  }
+  const chosen = cross[(generation - 3) % cross.length];
+  return {
+    mode: 'single',
+    chosen_seat: chosen.id,
+    reason: critical.length ? 'prior_critical_same_family_rotated' : 'rotate_cross_family',
+    seat_ids: [chosen.id],
+  };
+}
+
+// opts.depth0Family is the checker's own depth-0 family; the recorded depth0_family is never trusted to steer the pick.
+function verifySeatSelection(artifact, opts = {}) {
+  const generation = artifact && artifact.generation;
+  const sel = artifact && artifact.seat_selection;
+  if (!Number.isInteger(generation) || generation < 3) {
+    if (sel && sel.mode && sel.mode !== 'full') return 'generation under 3 records a single-seat selection';
+    return null;
+  }
+  if (!sel || typeof sel !== 'object' || !Array.isArray(sel.seats)) return 'generation >= 3 plan artifact needs seat_selection';
+  if (opts.depth0Family !== undefined && sel.depth0_family !== opts.depth0Family) {
+    return `seat_selection depth0_family ${JSON.stringify(sel.depth0_family)} does not match the checker's ${JSON.stringify(opts.depth0Family)}`;
+  }
+  const expected = selectPlanReviewSeats({
+    generation,
+    seats: sel.seats,
+    priorCriticalSeatIds: sel.prior_critical_seat_ids,
+    depth0Family: opts.depth0Family !== undefined ? opts.depth0Family : sel.depth0_family,
+  });
+  if (sel.mode !== expected.mode || sel.chosen_seat !== expected.chosen_seat || sel.reason !== expected.reason) {
+    return `seat_selection does not match the rule (recorded ${sel.mode}/${sel.chosen_seat}/${sel.reason}, derived ${expected.mode}/${expected.chosen_seat}/${expected.reason})`;
+  }
+  const reviewed = (artifact.reviewer_verdicts || []).map((row) => row.seat_id);
+  // A handoff that stopped before any seat was reviewed (unanswered prior checks, policy stop, transport exhausted)
+  // legitimately carries no reviewer verdict; a READY / converged artifact never does.
+  const claimsReady = artifact.verdict === 'READY' || artifact.policy_reason === 'converged_no_open_blockers';
+  const handoffNoReview = reviewed.length === 0 && !claimsReady
+    && (artifact.policy_reason === 'prior_checks_unanswered' || ['policy_stop', 'transport_exhausted'].includes(artifact.transport_status));
+  if (handoffNoReview) return null;
+  if (typeof expected.chosen_seat !== 'string' || expected.chosen_seat.length === 0) {
+    return `generation >= 3 plan artifact has no cross-family seat to review (${expected.reason})`;
+  }
+  if (reviewed.length !== 1 || reviewed[0] !== expected.chosen_seat) {
+    return `generation >= 3 must review exactly the chosen seat ${expected.chosen_seat}, got ${JSON.stringify(reviewed)}`;
+  }
+  return null;
+}
+
 // base: the legacy decision {verdict, terminal, reason, repairAuthorized}. Version 2 drives repair authorization,
 // terminal status and verdict from the derived outcome: converged ends the loop (READY only when every seat said READY),
 // diverging / cap hand the open items to the PM under the handoff reason, continue holds a terminal legacy decision
@@ -254,4 +324,7 @@ function stopDecision({ generation, maxGenerations, base, outcome, allReady = fa
   return out;
 }
 
-module.exports = { foldDeferredRulings, validatePriorChecks, derivePlanConvergence, stopDecision, snapshot, resolveAnchor };
+module.exports = {
+  foldDeferredRulings, validatePriorChecks, derivePlanConvergence, stopDecision, snapshot, resolveAnchor,
+  selectPlanReviewSeats, verifySeatSelection,
+};

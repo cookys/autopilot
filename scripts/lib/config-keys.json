@@ -5936,6 +5936,18 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_SEAT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "hooks/pm-terminal-call-guard.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": []
+    },
+    {
       "name": "AUTOPILOT_SESSION",
       "kind": "env",
       "audience": "internal",
@@ -11069,6 +11081,19 @@
       "doc": null,
       "relates": [],
       "note": "Declared work tier (T0/T1/T2) the cn-model dispatch gate reads when the caller passes none; undeclared counts as T2."
+    },
+    {
+      "name": "AUTOPILOT_FLEET_QUOTA_CMD",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/engine-quota.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Executable used instead of fleet for `fleet seats --quota --json`."
     },
     {
       "name": "AUTOPILOT_FLEET_QUOTA_JSON_FILE",

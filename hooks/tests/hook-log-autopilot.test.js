@@ -132,3 +132,123 @@ test('tool and recipient are logged for a fleet send; absent or non-string value
   logDecision({ hook: 'depth0-delegate-gate', rule: 'r', decision: 'warn', intercepted: false, tool: 7, recipient: '' }, { path: g });
   assert.deepStrictEqual(Object.keys(lines(g)[0]).sort(), ['at', 'decision', 'hook', 'intercepted', 'rule']);
 });
+
+test('hook-log.jsonl and guard-stats.jsonl automatically include session, tool, and content-free stable digest', () => {
+  const sentinel = 'CANARY_RAW_SECRET_PAYLOAD_XYZZY_42';
+  const payloadA = {
+    session_id: 'sess-fields-001',
+    tool_name: 'mcp__fleet__send',
+    tool_input: {
+      z_meta: { b: 2, a: [1, { d: sentinel, c: true }] },
+      to: 'a/b/c',
+      content: `fyi 純資訊 ${sentinel}`,
+      fyi: true,
+    },
+  };
+  const payloadB = {
+    session_id: 'sess-fields-001',
+    tool_name: 'mcp__fleet__send',
+    tool_input: {
+      fyi: true,
+      content: `fyi 純資訊 ${sentinel}`,
+      to: 'a/b/c',
+      z_meta: { a: [1, { c: true, d: sentinel }], b: 2 },
+    },
+  };
+
+  const logFile = path.join(tmp, 'three-fields-log.jsonl');
+  const statsFile = path.join(tmp, 'three-fields-stats.jsonl');
+  const home = fs.mkdtempSync(path.join(tmp, 'home-three-'));
+  const env = {
+    ...process.env,
+    HOME: home,
+    AUTOPILOT_LIVE_DIR: path.join(home, 'live'),
+    AUTOPILOT_HOOK_LOG: logFile,
+    AUTOPILOT_GUARD_STATS: statsFile,
+  };
+  delete env.AUTOPILOT_SESSION_ID;
+  delete env.XDG_STATE_HOME;
+
+  const rA = spawnSync('node', [path.join(HOOKS, 'fleet-send-work-order-guard.js')], { input: JSON.stringify(payloadA), env, encoding: 'utf8' });
+  const rB = spawnSync('node', [path.join(HOOKS, 'fleet-send-work-order-guard.js')], { input: JSON.stringify(payloadB), env, encoding: 'utf8' });
+  assert.strictEqual(rA.status, 0, rA.stderr);
+  assert.strictEqual(rB.status, 0, rB.stderr);
+
+  const logRaw = fs.readFileSync(logFile, 'utf8');
+  const statsRaw = fs.readFileSync(statsFile, 'utf8');
+  assert.ok(!logRaw.includes(sentinel), 'hook-log.jsonl must never contain raw tool_input text');
+  assert.ok(!statsRaw.includes(sentinel), 'guard-stats.jsonl must never contain raw tool_input text');
+
+  const logRows = lines(logFile);
+  const statsRows = lines(statsFile);
+  assert.strictEqual(logRows.length, 2);
+  assert.strictEqual(statsRows.length, 2);
+
+  for (const row of [...logRows, ...statsRows]) {
+    assert.strictEqual(row.session, 'sess-fields-001');
+    assert.strictEqual(row.tool, 'mcp__fleet__send');
+    assert.ok(row.digest && typeof row.digest === 'object', 'digest object present');
+    assert.deepStrictEqual(Object.keys(row.digest).sort(), ['len', 'sha16']);
+    assert.match(row.digest.sha16, /^[0-9a-f]{16}$/);
+    assert.ok(Number.isSafeInteger(row.digest.len) && row.digest.len > 0);
+  }
+  // Stable JSON serialization: reordered keys yield identical sha16 and len across both logs
+  assert.deepStrictEqual(logRows[0].digest, logRows[1].digest);
+  assert.deepStrictEqual(statsRows[0].digest, statsRows[1].digest);
+  assert.deepStrictEqual(logRows[0].digest, statsRows[0].digest);
+});
+
+test('armStats-only guard (pii-read-guard) automatically records session, tool, digest without member edits', () => {
+  const sentinel = 'PII_CANARY_PATH_MARKER_778899';
+  const statsFile = path.join(tmp, 'arm-only-stats.jsonl');
+  const home = fs.mkdtempSync(path.join(tmp, 'home-arm-only-'));
+  const env = {
+    ...process.env,
+    HOME: home,
+    AUTOPILOT_LIVE_DIR: path.join(home, 'live'),
+    AUTOPILOT_GUARD_STATS: statsFile,
+  };
+  delete env.XDG_STATE_HOME;
+  const payload = {
+    hook_event_name: 'PreToolUse',
+    session_id: 'sess-arm-only',
+    tool_name: 'Read',
+    tool_input: { file_path: path.join(home, `${sentinel}.txt`) },
+  };
+  const r = spawnSync('node', [path.join(HOOKS, 'pii-read-guard.js')], { input: JSON.stringify(payload), env, encoding: 'utf8' });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const raw = fs.readFileSync(statsFile, 'utf8');
+  assert.ok(!raw.includes(sentinel), 'guard-stats.jsonl must never leak file_path text');
+  const [row] = lines(statsFile);
+  assert.strictEqual(row.hook, 'pii-read-guard');
+  assert.strictEqual(row.session, 'sess-arm-only');
+  assert.strictEqual(row.tool, 'Read');
+  assert.deepStrictEqual(Object.keys(row.digest).sort(), ['len', 'sha16']);
+  assert.match(row.digest.sha16, /^[0-9a-f]{16}$/);
+  assert.ok(row.digest.len > 0);
+});
+
+test('negative control: malformed or extra-key digest never leaks content in logDecision', () => {
+  const f = path.join(tmp, 'digest-sanitize.jsonl');
+  logDecision({
+    hook: 'depth0-delegate-gate',
+    rule: 'r',
+    decision: 'allow',
+    intercepted: false,
+    session: 's-neg',
+    tool: 'Bash',
+    digest: { sha16: '0123456789abcdef', len: 12, raw: 'SHOULD_NOT_APPEAR' },
+  }, { path: f });
+  logDecision({
+    hook: 'depth0-delegate-gate',
+    rule: 'r',
+    decision: 'allow',
+    intercepted: false,
+    digest: { sha16: 'not-a-hex-digest!', len: 12 },
+  }, { path: f });
+  const raw = fs.readFileSync(f, 'utf8');
+  assert.ok(!raw.includes('SHOULD_NOT_APPEAR'));
+  const rows = lines(f);
+  assert.deepStrictEqual(rows[0].digest, { sha16: '0123456789abcdef', len: 12 });
+  assert.strictEqual(rows[1].digest, undefined);
+});

@@ -21,6 +21,7 @@ const { configPath } = require('./config-path');
 
 const TASK = '01M7E2A1';
 const CARD = 'd-1dfcf757';
+const CN_REPO_ALLOWLIST = Object.freeze(['cookys/autopilot', 'cookys/fleet']); // d-68d55b35 (operator, 2026-12-09)
 const BARRED_FAMILIES = Object.freeze(['moonshot', 'zhipu', 'alibaba', 'deepseek', 'minimax', 'qoder']);
 const LOCAL_ENDPOINTS_PATH = path.join(__dirname, 'local-sandbox-endpoints.json');
 const OPERATORS_PATH = path.join(__dirname, 'cloud-operators.json');
@@ -296,6 +297,35 @@ function shingleHits(text, data, env) {
 }
 // Tier rule shared with the qualification bank eligibility check: T0 for every restricted family, T1 except MiniMax.
 function tierAllowed(family, tier) { const t = String(tier || '').toUpperCase(); return t === 'T0' || (t === 'T1' && family !== 'minimax'); }
+// ssh git@<host-alias>:owner/name and https://github.com/owner/name, trailing .git removed. Extra path segments stay in the slug.
+// Anything else (a local path, a non-GitHub URL, an SSH host that contains '/' or whitespace) is not a slug.
+function normalizeOriginSlug(url) {
+  const s = String(url || '').trim().replace(/\.git$/, '');
+  const ssh = /^git@[^:/\s]+:(.+)$/.exec(s);
+  if (ssh) return ssh[1].replace(/\/+$/, '');
+  const https = /^https:\/\/github\.com\/(.+)$/.exec(s);
+  if (https) return https[1].replace(/\/+$/, '');
+  return '';
+}
+function declaredSourceRepos(opts) {
+  const listed = [];
+  if (opts.sourceRepo) listed.push(opts.sourceRepo);
+  if (Array.isArray(opts.sourceRepos)) for (const repo of opts.sourceRepos) if (repo) listed.push(repo);
+  return listed;
+}
+function originAllowlisted(cwd, opts) {
+  const cwdRoot = repoRootOf(cwd);
+  const roots = cwdRoot ? [cwdRoot] : declaredSourceRepos(opts);
+  if (!roots.length) return false;
+  const env = { ...process.env };
+  for (const k of GIT_ENV_KEYS) delete env[k];
+  for (const root of roots) {
+    const r = spawnSync('git', ['config', '--get', 'remote.origin.url'], { cwd: root, env, encoding: 'utf8', timeout: 5000 });
+    if (r.status !== 0 || r.error || !r.stdout) return false;
+    if (!CN_REPO_ALLOWLIST.includes(normalizeOriginSlug(String(r.stdout).trim()))) return false;
+  }
+  return true;
+}
 function check(opts = {}) {
   const { runner = '', model = '', cwd = process.cwd(), files = [], env = process.env } = opts;
   let { endpoint = '' } = opts;
@@ -324,6 +354,15 @@ function check(opts = {}) {
   if (!operator) return { allowed: false, family, cls: 'restricted_operator_unknown_endpoint', line: refusalLine(family, 'restricted_operator_unknown_endpoint') };
   if (!operator.restricted) return { allowed: true, family };
   const block = (cls) => ({ allowed: false, family, cls, line: refusalLine(family, cls) });
+  // d-68d55b35: moonshot (kimi) and minimax may take a code-only brief from cookys/autopilot or cookys/fleet.
+  // A miss leaves the tier, sandbox, and shingle checks below unchanged.
+  if ((family === 'moonshot' || family === 'minimax') && originAllowlisted(cwd, opts)) {
+    if (!scanBrief(files)) return block('restricted_operator_brief_scan');
+    let briefText;
+    try { briefText = files.map((file) => fs.readFileSync(file, 'utf8')).join('\n'); } catch { return block('restricted_operator_brief_scan'); }
+    if (personal.findAll(briefText).length > 0 || personal.hasHostSerial(briefText) || outbound.scanText(briefText).length > 0) return block('restricted_operator_brief_scan');
+    return { allowed: true, family, cls: 'repo_allowlist', card: 'd-68d55b35' };
+  }
   // d-38676fad (2026-11-25): restricted operators take only public-source work. The caller must declare the tier (opts.tier or
   // AUTOPILOT_CN_WORK_TIER): T0/T1 pass, MiniMax takes T0 only, anything else (including undeclared, i.e. any brief rewritten from private requirements) is T2 and stops here.
   const tier = String(opts.tier || env.AUTOPILOT_CN_WORK_TIER || '').toUpperCase();
@@ -354,7 +393,7 @@ function main(argv) {
   for (let i = 1; i < argv.length; i++) { const a = argv[i]; if (a === '--') { rest.push(...argv.slice(i + 1)); break; }
     if (a === '--exam') { o.exam = true; continue; }
     if (a === '--require-placeholder') { o.requirePlaceholder = true; continue; }
-    if (['--runner', '--model', '--endpoint', '--cwd', '--prompt-file', '--source-repo'].includes(a)) { const k = a.slice(2); const v = argv[++i]; if (k === 'prompt-file') o.files.push(v); else if (k === 'source-repo') o.sourceRepos.push(v); else o[k] = v; }
+    if (['--runner', '--model', '--endpoint', '--cwd', '--prompt-file', '--source-repo'].includes(a)) { const k = a.slice(2); const v = argv[++i]; if (k === 'prompt-file') o.files.push(v); else if (k === 'source-repo') { o.sourceRepos.push(v); if (o.sourceRepo === undefined) o.sourceRepo = v; } else o[k] = v; }
     else { process.stderr.write(`cn-model-dispatch-gate: unknown arg ${a}\n`); return 64; }
   }
   if (cmd === 'check') { const c = check(o); if (!c.allowed) { process.stderr.write(`${c.line}\n`); return 2; } return 0; }

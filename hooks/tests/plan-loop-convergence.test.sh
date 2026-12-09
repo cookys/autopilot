@@ -59,14 +59,14 @@ OUT="$(probe "(() => {
   const plan=(v)=>'# P\n\n## Design\n'+v+'\n';
   let st=pc.derivePlanConvergence({generation:1,findings:ids.map(blk),planText:plan('v0'),planSha256:'s0',rubricIds:R,state:null}).next;
   let last;
-  for (let g=2; g<=5; g++) {
+  for (let g=2; g<=4; g++) {
     const checks=ids.map((id,k)=>({id,status:k<g-1?'fixed':'not_fixed'}));
     last=pc.derivePlanConvergence({generation:g,findings:[],planText:plan('v'+g),planSha256:'s'+g,rubricIds:R,state:st,priorCheckResults:checks}); st=last.next;
   }
-  const d=pc.stopDecision({generation:5,maxGenerations:5,base:{verdict:'CONDITIONAL',terminal:false,reason:'x',repairAuthorized:true},outcome:last.block.outcome});
-  return [last.block.open.count,last.block.outcome,d.terminal,d.reason];
+  const d=pc.stopDecision({generation:4,maxGenerations:4,base:{verdict:'CONDITIONAL',terminal:false,reason:'x',repairAuthorized:true},outcome:last.block.outcome});
+  return [last.block.open.count,last.block.outcome,d.terminal,d.reason,last.block.cap_action];
 })()")"
-assert_eq "$OUT" '[1,"cap",true,"generation_cap_requires_depth_0_adjudication"]' "plan loop hits cap 5 with open>0 and stops"
+assert_eq "$OUT" '[2,"cap",true,"generation_cap_requires_depth_0_adjudication","split_or_rewrite"]' "plan loop hits plan cap 4 with open>0, stops, and records split_or_rewrite"
 
 # --- finding 8: a candidate with no disposition is pending, never counted open --------------------------------------------
 OUT="$(probe "(() => { $PRE
@@ -119,8 +119,8 @@ OUT="$(HOME="$TEST_TMP" timeout 60 node "$SCRIPT" --repo-root "$TEST_TMP/fresh" 
 assert_contains "$OUT" "policy_version_1_freeze_refused" "a fresh loop freezing version 1 is refused (default is version 2)"
 OUT="$(timeout 60 node "$SCRIPT" "${ARGS[@]}" --generation 3 2>&1)"
 case "$OUT" in *"hard cap"*|*policy_version_1*) fail "default invocation must run on version 2 and pass generation 3: $OUT" ;; *) : ;; esac
-OUT="$(timeout 60 node "$SCRIPT" "${ARGS[@]}" --generation 6 --policy-version 2 2>&1)"
-assert_contains "$OUT" "hard cap 5" "version 2 hard cap is 5 (generation 6 refused)"
+OUT="$(timeout 60 node "$SCRIPT" "${ARGS[@]}" --generation 5 --policy-version 2 2>&1)"
+assert_contains "$OUT" "hard cap 4" "version 2 plan hard cap is 4 (generation 5 refused)"
 OUT="$(timeout 60 node "$SCRIPT" "${ARGS[@]}" --generation 3 --policy-version 2 2>&1)"
 case "$OUT" in *"hard cap"*) fail "version 2 generation 3 must pass the cap check: $OUT" ;; *) : ;; esac
 

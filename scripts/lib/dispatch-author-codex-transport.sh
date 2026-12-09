@@ -465,12 +465,25 @@ codex_transport_run() {
   #    ⚠️ 在 ~/.codex/config.toml 把 /tmp 設成 trusted **不是**替代解：信任不繼承到子目錄。
   # When wrapped in outer nonclaude-home-deny bwrap (--ro-bind / /), codex cannot create
   # a nested userns for --sandbox read-only; outer bwrap owns filesystem isolation and
-  # inner codex uses danger-full-access.
+  # inner codex uses danger-full-access. Use a throwaway CODEX_HOME (auth.json only)
+  # so real ~/.codex is never bound writable.
   local _codex_sandbox_mode="read-only"
   if [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -eq 1 ]; then
     _codex_sandbox_mode="danger-full-access"
-    if declare -F nonclaude_home_deny_build_prefix >/dev/null 2>&1 && [ -n "${sidecar_path:-}" ]; then
-      nonclaude_home_deny_build_prefix --writable "$(dirname "$sidecar_path")"
+    if declare -F nonclaude_home_deny_prepare_codex_home >/dev/null 2>&1; then
+      if ! nonclaude_home_deny_prepare_codex_home; then
+        RUNNER_EXIT=2
+        return 1
+      fi
+    fi
+    if declare -F nonclaude_home_deny_build_prefix >/dev/null 2>&1; then
+      local -a _nhd_opts=()
+      [ -n "${sidecar_path:-}" ] && _nhd_opts+=(--writable "$(dirname "$sidecar_path")")
+      [ -n "${NONCLAUDE_HOME_DENY_CODEX_HOME:-}" ] && _nhd_opts+=(--codex-home "$NONCLAUDE_HOME_DENY_CODEX_HOME")
+      if ! nonclaude_home_deny_build_prefix "${_nhd_opts[@]}"; then
+        RUNNER_EXIT=2
+        return 1
+      fi
     fi
   fi
 

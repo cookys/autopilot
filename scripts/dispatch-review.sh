@@ -1791,6 +1791,7 @@ cleanup() {
     rm -f "$CLEANROOM_PREFLIGHT_ERR"
     CLEANROOM_PREFLIGHT_ERR=""
   fi
+  declare -F nonclaude_home_deny_cleanup >/dev/null 2>&1 && nonclaude_home_deny_cleanup
   # Observability: stamp ended_at + final_status (from the exit code, the one source
   # every emit path already honors) so dispatch-status.js reports phase:"exited" with
   # the outcome on every exit path. declare -F guard: the trap is armed a few lines
@@ -2179,9 +2180,15 @@ if [[ "$RUNNER" = "codex" ]]; then
   # When wrapped in outer nonclaude-home-deny bwrap (--ro-bind / /), codex cannot create
   # a nested userns for --sandbox read-only; outer bwrap owns filesystem isolation and
   # inner codex uses danger-full-access (same rule as cleanroom-launch.sh).
+  # Use a throwaway CODEX_HOME (auth.json only, matching dispatch-hetero.sh) so real
+  # ~/.codex is never bound writable.
   _codex_sandbox_mode="read-only"
   if [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -eq 1 ]; then
     _codex_sandbox_mode="danger-full-access"
+    if ! nonclaude_home_deny_prepare_codex_home \
+       || ! nonclaude_home_deny_build_prefix --codex-home "$NONCLAUDE_HOME_DENY_CODEX_HOME"; then
+      die_precondition "${NONCLAUDE_HOME_DENY_ERR:-failed to prepare isolated codex sandbox}"
+    fi
   fi
   timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$CODEX_BIN" exec --model "$MODEL" \
       --sandbox "$_codex_sandbox_mode" \

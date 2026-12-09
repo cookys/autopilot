@@ -627,11 +627,6 @@
    "file": "scripts/post-merge-suite.sh",
    "match": "tmp=$(mktemp -d \"$big_tmp/post-merge-suite.XXXXXX\")",
    "reason": "Registered prefix post-merge-suite.* under the big-scratch root; the cleanup trap set right after removes it."
-  },
-  {
-   "file": "scripts/lib/nonclaude-home-deny.sh",
-   "match": "[ -n \"${TMPDIR:-}\" ] && candidates+=(\"$TMPDIR\")",
-   "reason": "Adds the existing temp root to bwrap --bind writable mount candidates for codex workers; allocates nothing."
   }
  ]
 }

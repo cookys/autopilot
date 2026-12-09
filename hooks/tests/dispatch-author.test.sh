@@ -67,7 +67,11 @@ while [ "\$i" -lt "\${#args[@]}" ]; do
   i=\$((i + 1))
 done
 
-cat > "$RECEIVED"
+if [ -e /dev/fd/7 ]; then
+  cat >&7
+else
+  cat >/dev/null
+fi
 if [ -n "\$sidecar" ]; then
   printf '%s' "OK-WRITTEN" > "\$sidecar"
 fi
@@ -75,7 +79,7 @@ echo "OK-WRITTEN"
 EOF
 chmod +x "$STUB_COD"
 
-OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --prompt-file "$PROMPT" --bin "$STUB_COD" 2>&1)"; EXIT=$?
+OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --prompt-file "$PROMPT" --bin "$STUB_COD" 7>"$RECEIVED" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "codex authored exit 0"
 assert_file_exists "$RECEIVED" "codex stub received prompt body"
 cmp -s "$PROMPT" "$RECEIVED"
@@ -872,12 +876,16 @@ assert_eq "0" "$EXIT" "author codex argv capture exit 0"
 # STUB_COD already records the prompt; pin a frozen argv fragment via a wrapper dump.
 cat > "$TEST_TMP/author-codex-argv" <<EOF
 #!/usr/bin/env bash
-printf '%s\n' "\$@" > "$AUTHOR_CODEX_ARGV"
+if [ -e /dev/fd/8 ]; then
+  printf '%s\n' "\$@" >&8
+else
+  printf '%s\n' "\$@" > "$AUTHOR_CODEX_ARGV"
+fi
 exec "$STUB_COD" "\$@"
 EOF
 chmod +x "$TEST_TMP/author-codex-argv"
 OUT="$(DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 "$SCRIPT" --runner codex --model gpt-5.5 \
-  --prompt-file "$PROMPT" --bin "$TEST_TMP/author-codex-argv" 2>&1)"; EXIT=$?
+  --prompt-file "$PROMPT" --bin "$TEST_TMP/author-codex-argv" 8>"$AUTHOR_CODEX_ARGV" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "author codex argv wrapper exit 0"
 assert_file_exists "$AUTHOR_CODEX_ARGV" "author codex stub recorded argv"
 # Frozen literal (codex transport, default effort xhigh, no --repo-root): the oracle

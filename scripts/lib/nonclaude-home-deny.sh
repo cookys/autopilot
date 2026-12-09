@@ -30,6 +30,8 @@ NONCLAUDE_HOME_DENY_WRITABLE=()
 NONCLAUDE_HOME_DENY_PREFIX=()
 NONCLAUDE_HOME_DENY_TARGETS=()
 NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR=""
+NONCLAUDE_HOME_DENY_TMPDIR=""
+NONCLAUDE_HOME_DENY_CODEX_HOME=""
 NONCLAUDE_HOME_DENY_ERR=""
 CLAUDE_HOME_DENY_HITS=0
 CLAUDE_HOME_DENY_SCANNED=0
@@ -48,17 +50,82 @@ _nonclaude_home_deny_real_dir() {
   return 0
 }
 
-# nonclaude_home_deny_build_prefix [--writable <dir>...]
+# nonclaude_home_deny_prepare_scratch_tmp
+# Allocates a dispatcher-owned per-run temp dir (mode 0700) for codex workers so
+# outer bwrap never binds all of /tmp or a shared temp root. Idempotent per run.
+nonclaude_home_deny_prepare_scratch_tmp() {
+  if [ -n "${NONCLAUDE_HOME_DENY_TMPDIR:-}" ] && [ -d "$NONCLAUDE_HOME_DENY_TMPDIR" ]; then
+    return 0
+  fi
+  local td=""
+  td="$(mktemp -d -t autopilot-nonclaude-deny-tmp-XXXXXX)" || return 1
+  chmod 700 "$td" || { rm -rf -- "$td"; return 1; }
+  NONCLAUDE_HOME_DENY_TMPDIR="$td"
+  return 0
+}
+
+# nonclaude_home_deny_prepare_codex_home
+# Allocates a throwaway per-run CODEX_HOME (mode 0700) copying ONLY auth.json
+# (mode 0600, if readable) from ${CODEX_HOME:-$HOME/.codex}, matching
+# dispatch-hetero.sh's prepare_managed_codex_home. Never reads or copies any
+# other private file. Idempotent per run.
+nonclaude_home_deny_prepare_codex_home() {
+  if [ -n "${NONCLAUDE_HOME_DENY_CODEX_HOME:-}" ] && [ -d "$NONCLAUDE_HOME_DENY_CODEX_HOME" ]; then
+    return 0
+  fi
+  local controller_home="${CODEX_HOME:-${HOME:-}/.codex}"
+  local dir=""
+  dir="$(mktemp -d -t autopilot-managed-codex-home-XXXXXX)" || return 1
+  chmod 700 "$dir" || { rm -rf -- "$dir"; return 1; }
+  if [ -n "$controller_home" ] && [ -r "$controller_home/auth.json" ]; then
+    cp "$controller_home/auth.json" "$dir/auth.json" || { rm -rf -- "$dir"; return 1; }
+    chmod 600 "$dir/auth.json" || { rm -rf -- "$dir"; return 1; }
+  fi
+  NONCLAUDE_HOME_DENY_CODEX_HOME="$dir"
+  return 0
+}
+
+# nonclaude_home_deny_cleanup
+# Removes only the per-dispatch TMPDIR and throwaway CODEX_HOME created by this
+# library. Safe to call repeatedly from EXIT/abort traps.
+nonclaude_home_deny_cleanup() {
+  if [ -n "${NONCLAUDE_HOME_DENY_TMPDIR:-}" ]; then
+    case "$NONCLAUDE_HOME_DENY_TMPDIR" in
+      */autopilot-nonclaude-deny-tmp-*)
+        rm -rf -- "$NONCLAUDE_HOME_DENY_TMPDIR" 2>/dev/null || true
+        ;;
+    esac
+    NONCLAUDE_HOME_DENY_TMPDIR=""
+  fi
+  if [ -n "${NONCLAUDE_HOME_DENY_CODEX_HOME:-}" ]; then
+    case "$NONCLAUDE_HOME_DENY_CODEX_HOME" in
+      */autopilot-managed-codex-home-*)
+        rm -rf -- "$NONCLAUDE_HOME_DENY_CODEX_HOME" 2>/dev/null || true
+        ;;
+    esac
+    NONCLAUDE_HOME_DENY_CODEX_HOME=""
+  fi
+  return 0
+}
+
+# nonclaude_home_deny_build_prefix [--writable <dir>...] [--codex-home <dir>]
 # Builds NONCLAUDE_HOME_DENY_PREFIX from the prepared deny plan.
-# For codex: outer bwrap owns filesystem isolation (--ro-bind / /), binding only
-# worktree(s), codex config dirs, and the temp dir writable; inner codex runs
-# without nested userns (--sandbox danger-full-access / bypass). Deny overlays
-# always follow writable binds so Claude home paths stay masked even under /tmp.
+# For codex: outer bwrap owns filesystem isolation (--ro-bind / /), isolates
+# /dev/shm and /run/user with fresh empty tmpfs (blocking user D-Bus / agent
+# sockets), and binds ONLY explicit writable dirs (worktree / throwaway
+# CODEX_HOME / sidecar dir) plus this dispatch's dedicated TMPDIR — never /tmp
+# and never real ~/.codex. Inner codex runs without nested userns
+# (--sandbox danger-full-access / bypass). Deny overlays always follow writable
+# binds so Claude home paths stay masked.
 nonclaude_home_deny_build_prefix() {
   local -a extra_w=()
+  local codex_home_dir=""
   while [ $# -gt 0 ]; do
     if [ "$1" = "--writable" ] && [ $# -ge 2 ]; then
       [ -n "$2" ] && extra_w+=("$2")
+      shift 2
+    elif [ "$1" = "--codex-home" ] && [ $# -ge 2 ]; then
+      codex_home_dir="$2"
       shift 2
     else
       shift
@@ -70,22 +137,38 @@ nonclaude_home_deny_build_prefix() {
   fi
 
   if [ "${NONCLAUDE_HOME_DENY_RUNNER:-}" = "codex" ]; then
+    if ! nonclaude_home_deny_prepare_scratch_tmp; then
+      NONCLAUDE_HOME_DENY_ERR="nonclaude_home_deny_tmpdir_unavailable"
+      return 1
+    fi
+    local real_tmpdir=""
+    real_tmpdir="$(_nonclaude_home_deny_real_dir "$NONCLAUDE_HOME_DENY_TMPDIR" 2>/dev/null || true)"
+    if [ -z "$real_tmpdir" ] || [ "$real_tmpdir" = "/" ] || [ "$real_tmpdir" = "/tmp" ]; then
+      NONCLAUDE_HOME_DENY_ERR="nonclaude_home_deny_tmpdir_invalid"
+      return 1
+    fi
+
     local -a candidates=()
     local d=""
     for d in "${NONCLAUDE_HOME_DENY_WRITABLE[@]+"${NONCLAUDE_HOME_DENY_WRITABLE[@]}"}" "${extra_w[@]+"${extra_w[@]}"}"; do
       [ -n "$d" ] && candidates+=("$d")
     done
-    [ -n "${CODEX_HOME:-}" ] && candidates+=("$CODEX_HOME")
-    [ -n "${HOME:-}" ] && candidates+=("${HOME}/.codex")
-    [ -n "${TMPDIR:-}" ] && candidates+=("$TMPDIR")
-    candidates+=("/tmp")
+    local real_codex_home=""
+    if [ -n "$codex_home_dir" ]; then
+      real_codex_home="$(_nonclaude_home_deny_real_dir "$codex_home_dir" 2>/dev/null || true)"
+      [ -n "$real_codex_home" ] && candidates+=("$real_codex_home")
+    elif [ -n "${NONCLAUDE_HOME_DENY_CODEX_HOME:-}" ]; then
+      real_codex_home="$(_nonclaude_home_deny_real_dir "$NONCLAUDE_HOME_DENY_CODEX_HOME" 2>/dev/null || true)"
+      [ -n "$real_codex_home" ] && candidates+=("$real_codex_home")
+    fi
+    candidates+=("$real_tmpdir")
 
     local -a seen=()
     local -a bind_args=()
     local real="" dup=0 s=""
     for d in "${candidates[@]+"${candidates[@]}"}"; do
       real="$(_nonclaude_home_deny_real_dir "$d" 2>/dev/null || true)"
-      [ -n "$real" ] && [ "$real" != "/" ] || continue
+      [ -n "$real" ] && [ "$real" != "/" ] && [ "$real" != "/tmp" ] || continue
       dup=0
       for s in "${seen[@]+"${seen[@]}"}"; do
         if [ "$s" = "$real" ]; then dup=1; break; fi
@@ -95,13 +178,21 @@ nonclaude_home_deny_build_prefix() {
       bind_args+=(--bind "$real" "$real")
     done
 
+    local -a env_args=(--setenv TMPDIR "$real_tmpdir")
+    if [ -n "$real_codex_home" ]; then
+      env_args+=(--setenv CODEX_HOME "$real_codex_home")
+    fi
+
     NONCLAUDE_HOME_DENY_PREFIX=(
       "$NONCLAUDE_HOME_DENY_BWRAP_BIN"
       --die-with-parent
       --ro-bind / /
       --dev-bind /dev /dev
       --proc /proc
+      --tmpfs /dev/shm
+      --tmpfs /run/user
       "${bind_args[@]+"${bind_args[@]}"}"
+      "${env_args[@]}"
       "${NONCLAUDE_HOME_DENY_BWRAP_ARGS[@]}"
       --
     )
@@ -147,6 +238,8 @@ nonclaude_home_deny_prepare() {
   NONCLAUDE_HOME_DENY_PREFIX=()
   NONCLAUDE_HOME_DENY_TARGETS=()
   NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-}"
+  NONCLAUDE_HOME_DENY_TMPDIR=""
+  NONCLAUDE_HOME_DENY_CODEX_HOME=""
   NONCLAUDE_HOME_DENY_ERR=""
   CLAUDE_HOME_DENY_HITS=0
   CLAUDE_HOME_DENY_SCANNED=0
@@ -227,7 +320,11 @@ nonclaude_home_deny_prepare() {
   fi
 
   NONCLAUDE_HOME_DENY_ACTIVE=1
-  nonclaude_home_deny_build_prefix
+  if ! nonclaude_home_deny_build_prefix; then
+    NONCLAUDE_HOME_DENY_ACTIVE=0
+    nonclaude_home_deny_cleanup
+    return 1
+  fi
   return 0
 }
 

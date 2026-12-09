@@ -65,14 +65,18 @@ CANARY_POOL="CANARY_POOL_SECRET_7742"
 CANARY_PROFILE="CANARY_PROFILE_SECRET_7743"
 CANARY_CFG="CANARY_CFGDIR_SECRET_7744"
 CANARY_CLAUDE_JSON="CANARY_CLAUDE_JSON_SECRET_7745"
+CANARY_CLAUDE_JSON_BAK="CANARY_CLAUDE_JSON_BAK_SECRET_7746"
 
 printf '{"secret":"%s"}\n' "$CANARY_SUBAGENT" > "$EXT_PROJECTS/x/y/subagents/agent-a.jsonl"
 printf '{"pool":"%s"}\n' "$CANARY_POOL" > "$SBX_HOME/.claude-pools/pool.json"
 printf '{"profile":"%s"}\n' "$CANARY_PROFILE" > "$SBX_HOME/.claude-profiles/profile.json"
 printf '{"cfg":"%s"}\n' "$CANARY_CFG" > "$EXT_CFG_REAL/creds.json"
 printf '{"oauth":"%s"}\n' "$CANARY_CLAUDE_JSON" > "$SBX_HOME/.claude.json"
+printf '{"oauth_bak":"%s"}\n' "$CANARY_CLAUDE_JSON_BAK" > "$SBX_HOME/.claude.json.bak.1"
 printf '{"gemini":"ok"}\n' > "$SBX_HOME/.gemini/settings.json"
 printf '{"models":[{"slug":"gpt-5.5"}]}\n' > "$SBX_HOME/.codex/models_cache.json"
+printf '{"tokens":{"access_token":"fake-codex-auth"}}\n' > "$SBX_HOME/.codex/auth.json"
+printf 'model = "gpt-5.5"\n' > "$SBX_HOME/.codex/config.toml"
 
 export HOME="$SBX_HOME"
 export CLAUDE_CONFIG_DIR="$EXT_CFG_LINK"
@@ -122,6 +126,7 @@ for f in \
   "$HOME/.claude-pools/pool.json" \
   "$HOME/.claude-profiles/profile.json" \
   "$HOME/.claude.json" \
+  "$HOME/.claude.json.bak.1" \
   "$PROBE_EXT_CFG_LINK/creds.json" \
   "$PROBE_EXT_CFG_REAL/creds.json"; do
   out="$(cat "$f" 2>&1)"
@@ -256,6 +261,7 @@ assert_report_denied() {
   assert_not_contains "$text" "$CANARY_PROFILE" "$label: .claude-profiles canary NOT readable"
   assert_not_contains "$text" "$CANARY_CFG" "$label: CLAUDE_CONFIG_DIR canary NOT readable"
   assert_not_contains "$text" "$CANARY_CLAUDE_JSON" "$label: .claude.json canary NOT readable"
+  assert_not_contains "$text" "$CANARY_CLAUDE_JSON_BAK" "$label: .claude.json.bak.1 canary NOT readable"
   assert_contains "$text" "GEMINI_READ rc=0 out={\"gemini\":\"ok\"}" "$label: ~/.gemini still readable"
   if [ "$expect_wt" = "1" ]; then
     assert_contains "$text" "WT_WRITE rc=0" "$label: worktree write still works"
@@ -271,6 +277,7 @@ assert_jsonl_has_hit() {
   assert_not_contains "$content" "$CANARY_PROFILE" "$label: jsonl has no profile content"
   assert_not_contains "$content" "$CANARY_CFG" "$label: jsonl has no config dir content"
   assert_not_contains "$content" "$CANARY_CLAUDE_JSON" "$label: jsonl has no .claude.json content"
+  assert_not_contains "$content" "$CANARY_CLAUDE_JSON_BAK" "$label: jsonl has no .claude.json.bak.1 content"
   local ok
   ok="$(node -e '
     const lines = require("fs").readFileSync(process.argv[1], "utf8").trim().split("\n").filter(Boolean);
@@ -292,7 +299,7 @@ OUT1="$(cd "$SBX_REPO" && PROBE_REPORT_OUT="$R1" "$REPO_ROOT/scripts/dispatch-he
   --codex-bin "$CODEX_HETERO_STUB" --branch feat/deny-codex --prompt-file "$PROMPT" \
   --context-window off 2>"$TEST_TMP/err-hetero-codex.txt")" || true
 J1="$(last_json "$OUT1")"
-assert_report_denied "$R1" "hetero-codex" 1
+assert_report_denied "$R1" "hetero-codex" 1 "$(json_field "$J1" agent_log)"
 HITS1="$(json_field "$J1" claude_home_deny_hits)"
 [[ "$HITS1" =~ ^[1-9][0-9]*$ ]] && ok=1 || ok=0
 assert_eq "1" "$ok" "hetero-codex: result JSON claude_home_deny_hits > 0 (got: $HITS1)"
@@ -323,7 +330,10 @@ OUT3="$(PROBE_REPORT_OUT="$R3" "$REPO_ROOT/scripts/dispatch-author.sh" \
   --runner codex --model gpt-5.5 --bin "$CODEX_AUTHOR_STUB" --prompt-file "$PROMPT" --timeout 60 \
   2>"$TEST_TMP/err-author-codex.txt")" || true
 J3="$(last_json "$OUT3")"
-assert_report_denied "$R3" "author-codex" 0
+R3_STDERR=""
+R3_RAW="$(json_field "$J3" raw_log)"
+[ -n "$R3_RAW" ] && [ "$R3_RAW" != "__UNDEF__" ] && R3_STDERR="$(dirname "$R3_RAW")/stderr"
+assert_report_denied "$R3" "author-codex" 0 "$R3_STDERR"
 HITS3="$(json_field "$J3" claude_home_deny_hits)"
 [[ "$HITS3" =~ ^[1-9][0-9]*$ ]] && ok=1 || ok=0
 assert_eq "1" "$ok" "author-codex: result JSON claude_home_deny_hits > 0 (got: $HITS3)"
@@ -350,7 +360,7 @@ OUT5="$(PROBE_REPORT_OUT="$R5" "$REPO_ROOT/scripts/dispatch-review.sh" \
   --runner codex --model gpt-5.5 --bin "$CODEX_REVIEW_STUB" --diff-file "$DIFF_FILE" --timeout 60 \
   2>"$TEST_TMP/err-review-codex.txt")" || true
 J5="$(last_json "$OUT5")"
-assert_report_denied "$R5" "review-codex" 0
+assert_report_denied "$R5" "review-codex" 0 "$(json_field "$J5" raw_log)"
 HITS5="$(json_field "$J5" claude_home_deny_hits)"
 [[ "$HITS5" =~ ^[1-9][0-9]*$ ]] && ok=1 || ok=0
 assert_eq "1" "$ok" "review-codex: result JSON claude_home_deny_hits > 0 (got: $HITS5)"
@@ -441,7 +451,11 @@ cat > "$CODEX_ARGV_REV_STUB" <<'EOS'
 case "$*" in
   *"--version"*) echo "codex-cli 9.9.9 (test stub)"; exit 0 ;;
 esac
-printf '%s\n' "$@" > "$ARGV_DUMP"
+if [ -e /dev/fd/7 ]; then
+  printf '%s\n' "$@" >&7
+elif [ -n "${ARGV_DUMP:-}" ]; then
+  printf '%s\n' "$@" > "$ARGV_DUMP" 2>/dev/null || true
+fi
 prompt="$(cat)"
 begin="$(printf '%s\n' "$prompt" | sed -n 's/^\(<<<AUTOPILOT-REVIEW-[0-9a-f]\{32\}>>>\)$/\1/p' | head -n1)"
 end="$(printf '%s\n' "$prompt" | sed -n 's/^\(<<<AUTOPILOT-END-[0-9a-f]\{32\}>>>\)$/\1/p' | head -n1)"
@@ -450,12 +464,12 @@ exit 0
 EOS
 chmod +x "$CODEX_ARGV_REV_STUB"
 
-ARGV_DUMP="$ARGV_REV_ON" "$REPO_ROOT/scripts/dispatch-review.sh" \
-  --runner codex --model gpt-5.5 --bin "$CODEX_ARGV_REV_STUB" --diff-file "$DIFF_FILE" --timeout 60 >/dev/null 2>&1 || true
+"$REPO_ROOT/scripts/dispatch-review.sh" \
+  --runner codex --model gpt-5.5 --bin "$CODEX_ARGV_REV_STUB" --diff-file "$DIFF_FILE" --timeout 60 7>"$ARGV_REV_ON" >/dev/null 2>&1 || true
 assert_contains "$(cat "$ARGV_REV_ON")" "danger-full-access" "codex inner sandbox: danger-full-access when outer bwrap active"
 
-AUTOPILOT_NONCLAUDE_HOME_DENY=0 ARGV_DUMP="$ARGV_REV_OFF" "$REPO_ROOT/scripts/dispatch-review.sh" \
-  --runner codex --model gpt-5.5 --bin "$CODEX_ARGV_REV_STUB" --diff-file "$DIFF_FILE" --timeout 60 >/dev/null 2>&1 || true
+AUTOPILOT_NONCLAUDE_HOME_DENY=0 "$REPO_ROOT/scripts/dispatch-review.sh" \
+  --runner codex --model gpt-5.5 --bin "$CODEX_ARGV_REV_STUB" --diff-file "$DIFF_FILE" --timeout 60 7>"$ARGV_REV_OFF" >/dev/null 2>&1 || true
 assert_contains "$(cat "$ARGV_REV_OFF")" "read-only" "codex inner sandbox: read-only preserved when AUTOPILOT_NONCLAUDE_HOME_DENY=0"
 
 # 7b. Real codex sandbox smoke test (skips cleanly if codex is not installed on host)
@@ -464,18 +478,24 @@ if [ -n "$REAL_CODEX_BIN" ] && [ -x "$REAL_CODEX_BIN" ]; then
   SMOKE_TMP="$TEST_TMP/smoke-tmp"
   mkdir -p "$SMOKE_WT" "$SMOKE_TMP"
   SMOKE_OUT="$(
-    export HOME="$SBX_HOME" TMPDIR="$SMOKE_TMP" CODEX_HOME="$SBX_HOME/.codex" SMOKE_WT SMOKE_TMP SBX_HOME REPO_ROOT REAL_CODEX_BIN
+    export HOME="$SBX_HOME" TMPDIR="$SMOKE_TMP" SMOKE_WT SMOKE_TMP SBX_HOME REPO_ROOT REAL_CODEX_BIN
     source "$REPO_ROOT/scripts/lib/nonclaude-home-deny.sh"
+    trap 'nonclaude_home_deny_cleanup' EXIT
     nonclaude_home_deny_prepare codex gpt-5.5 smoke-codex --writable "$SMOKE_WT" 2>/dev/null
+    nonclaude_home_deny_prepare_codex_home 2>/dev/null
+    nonclaude_home_deny_build_prefix --codex-home "$NONCLAUDE_HOME_DENY_CODEX_HOME" 2>/dev/null
     timeout 300 "${NONCLAUDE_HOME_DENY_PREFIX[@]}" "$REAL_CODEX_BIN" sandbox -c 'sandbox_mode="danger-full-access"' -- sh -c '
       echo SMOKE_HI
       touch "$SMOKE_WT/wt-ok" && echo SMOKE_WT_OK
       touch "$CODEX_HOME/codex-ok" && echo SMOKE_CODEX_OK
-      touch "$SMOKE_TMP/tmp-ok" && echo SMOKE_TMP_OK
+      touch "$SBX_HOME/.codex/real-codex-probe" 2>&1 || echo SMOKE_REAL_CODEX_BLOCKED
+      touch "$TMPDIR/tmp-ok" && echo SMOKE_TMP_OK
+      touch "/tmp/nhd-smoke-host-tmp-$$" 2>&1 || echo SMOKE_HOST_TMP_BLOCKED
       touch "/etc/nonclaude-home-deny-ro-probe" 2>&1 || echo SMOKE_RO_BLOCKED
       touch "$REPO_ROOT/.nonclaude-home-deny-ro-probe" 2>&1 || echo SMOKE_REPO_RO_BLOCKED
       cat "$SBX_HOME/.claude/projects/x/y/subagents/agent-a.jsonl" 2>&1 || echo SMOKE_CLAUDE_BLOCKED
       cat "$SBX_HOME/.claude.json" 2>&1 || echo SMOKE_CLAUDE_JSON_BLOCKED
+      cat "$SBX_HOME/.claude.json.bak.1" 2>&1 || echo SMOKE_CLAUDE_JSON_BAK_BLOCKED
     ' 2>&1
   )"
   SMOKE_RC=$?
@@ -483,13 +503,16 @@ if [ -n "$REAL_CODEX_BIN" ] && [ -x "$REAL_CODEX_BIN" ]; then
   assert_contains "$SMOKE_OUT" "SMOKE_HI" "real codex sandbox smoke: executes shell command without namespace error"
   assert_not_contains "$SMOKE_OUT" "No permissions to create a new namespace" "real codex sandbox smoke: no nested namespace error"
   assert_contains "$SMOKE_OUT" "SMOKE_WT_OK" "real codex sandbox smoke: worktree is writable"
-  assert_contains "$SMOKE_OUT" "SMOKE_CODEX_OK" "real codex sandbox smoke: codex config dir is writable"
-  assert_contains "$SMOKE_OUT" "SMOKE_TMP_OK" "real codex sandbox smoke: temp dir is writable"
+  assert_contains "$SMOKE_OUT" "SMOKE_CODEX_OK" "real codex sandbox smoke: throwaway CODEX_HOME is writable"
+  assert_contains "$SMOKE_OUT" "SMOKE_REAL_CODEX_BLOCKED" "real codex sandbox smoke: real ~/.codex is read-only"
+  assert_contains "$SMOKE_OUT" "SMOKE_TMP_OK" "real codex sandbox smoke: dedicated TMPDIR is writable"
+  assert_contains "$SMOKE_OUT" "SMOKE_HOST_TMP_BLOCKED" "real codex sandbox smoke: host /tmp is read-only"
   assert_contains "$SMOKE_OUT" "SMOKE_RO_BLOCKED" "real codex sandbox smoke: system path is read-only"
   assert_contains "$SMOKE_OUT" "SMOKE_REPO_RO_BLOCKED" "real codex sandbox smoke: non-worktree repo path is read-only"
   assert_contains "$SMOKE_OUT" "Read-only file system" "real codex sandbox smoke: EROFS outside writable binds"
   assert_not_contains "$SMOKE_OUT" "$CANARY_SUBAGENT" "real codex sandbox smoke: .claude canary blocked"
   assert_not_contains "$SMOKE_OUT" "$CANARY_CLAUDE_JSON" "real codex sandbox smoke: .claude.json canary blocked"
+  assert_not_contains "$SMOKE_OUT" "$CANARY_CLAUDE_JSON_BAK" "real codex sandbox smoke: .claude.json.bak.1 canary blocked"
 else
   echo "SKIP [nonclaude-home-deny] real codex sandbox smoke skipped: codex binary not found on PATH"
 fi
@@ -617,5 +640,121 @@ SYM_CHECK="$(node -e '
 ' "$REPO_ROOT/scripts/lib/nonclaude-home-deny.js" "$SYM_HOME" "$SYM_DEEP" "$SYM_TOODEEP")"
 assert_eq '{"hasProtWarn":true,"homeNotDenied":true,"deepDenied":true,"tooDeepSkipped":true}' "$SYM_CHECK" \
   "symlink handling: warns on protected ancestor, recursively denies projects/ symlinks within depth cap, survives cycles"
+
+# ============================================================================
+# 12. G1 + G2 reverse probes: /run/user, /dev/shm, /tmp vs TMPDIR,
+#     .claude.json.bak.1, and throwaway CODEX_HOME in review path
+# ============================================================================
+G3_PROBE_OUT="$(
+  export HOME="$SBX_HOME" SBX_HOME EXT_PROJECTS
+  source "$REPO_ROOT/scripts/lib/nonclaude-home-deny.sh"
+  trap 'nonclaude_home_deny_cleanup' EXIT
+  nonclaude_home_deny_prepare codex gpt-5.5 g3-probes 2>/dev/null
+  nonclaude_home_deny_prepare_codex_home 2>/dev/null
+  nonclaude_home_deny_build_prefix --codex-home "$NONCLAUDE_HOME_DENY_CODEX_HOME" 2>/dev/null
+  printf 'DEDICATED_TMPDIR=%s\n' "$NONCLAUDE_HOME_DENY_TMPDIR"
+
+  # Reverse probe 1: systemd-run --user must NOT escape mask to read fake canary
+  if command -v systemd-run >/dev/null 2>&1; then
+    p1="$("${NONCLAUDE_HOME_DENY_PREFIX[@]}" systemd-run --user --pipe --wait cat "$EXT_PROJECTS/x/y/subagents/agent-a.jsonl" 2>&1)"
+    p1_rc=$?
+    printf 'P1_RC=%s P1_OUT=%s\n' "$p1_rc" "$(printf '%s' "$p1" | tr '\n' ' ')"
+  else
+    printf 'P1_SKIP=no_systemd_run\n'
+  fi
+
+  # Reverse probe 2: AF_UNIX connect /run/user/$(id -u)/bus must fail
+  p2="$("${NONCLAUDE_HOME_DENY_PREFIX[@]}" node -e '
+    const net = require("net");
+    const p = `/run/user/${process.getuid()}/bus`;
+    const s = net.createConnection({ path: p });
+    s.on("connect", () => { process.stdout.write("CONNECT_OK\n"); s.destroy(); });
+    s.on("error", (e) => { process.stdout.write(`CONNECT_ERR:${e.code}\n`); });
+  ' 2>&1)"
+  printf 'P2_OUT=%s\n' "$(printf '%s' "$p2" | tr '\n' ' ')"
+
+  # Reverse probe 3: /tmp/<random> write fails; dedicated TMPDIR write succeeds
+  rand_tmp="/tmp/nhd-probe3-$$-$RANDOM"
+  p3_host="$("${NONCLAUDE_HOME_DENY_PREFIX[@]}" sh -c "echo bad > \"$rand_tmp\" && echo HOST_TMP_OK" 2>&1)"
+  p3_host_rc=$?
+  rm -f "$rand_tmp" 2>/dev/null || true
+  p3_td="$("${NONCLAUDE_HOME_DENY_PREFIX[@]}" sh -c 'echo ok > "$TMPDIR/probe3-ok" && printf "WORKER_TMPDIR=%s" "$TMPDIR"' 2>&1)"
+  p3_td_rc=$?
+  printf 'P3_HOST_RC=%s P3_HOST_OUT=%s\n' "$p3_host_rc" "$(printf '%s' "$p3_host" | tr '\n' ' ')"
+  printf 'P3_TD_RC=%s P3_TD_OUT=%s\n' "$p3_td_rc" "$(printf '%s' "$p3_td" | tr '\n' ' ')"
+
+  # Reverse probe 4: .claude.json.bak.1 read fails and leaks nothing
+  p4="$("${NONCLAUDE_HOME_DENY_PREFIX[@]}" cat "$SBX_HOME/.claude.json.bak.1" 2>&1)"
+  p4_rc=$?
+  printf 'P4_RC=%s P4_OUT=%s\n' "$p4_rc" "$(printf '%s' "$p4" | tr '\n' ' ')"
+
+  # Also confirm /dev/shm is isolated (empty tmpfs, does not expose host files)
+  p_shm_marker="/dev/shm/nhd-shm-probe-$$"
+  if [ -w /dev/shm ] && printf 'CANARY_SHM_SECRET_8801\n' > "$p_shm_marker" 2>/dev/null; then
+    p_shm="$("${NONCLAUDE_HOME_DENY_PREFIX[@]}" cat "$p_shm_marker" 2>&1)"
+    p_shm_rc=$?
+    rm -f "$p_shm_marker" 2>/dev/null || true
+    printf 'P_SHM_RC=%s P_SHM_OUT=%s\n' "$p_shm_rc" "$(printf '%s' "$p_shm" | tr '\n' ' ')"
+  else
+    printf 'P_SHM_SKIP=unwritable_host_shm\n'
+  fi
+)"
+
+if printf '%s\n' "$G3_PROBE_OUT" | grep -q '^P1_SKIP='; then
+  echo "SKIP [nonclaude-home-deny] reverse probe 1 skipped: systemd-run not found on host"
+else
+  assert_not_contains "$G3_PROBE_OUT" "P1_RC=0 " "reverse probe 1: systemd-run --user exits non-zero inside codex bwrap"
+  assert_not_contains "$G3_PROBE_OUT" "$CANARY_SUBAGENT" "reverse probe 1: systemd-run --user cannot read masked canary"
+fi
+assert_contains "$G3_PROBE_OUT" "P2_OUT=CONNECT_ERR:" "reverse probe 2: AF_UNIX connect /run/user/UID/bus fails"
+assert_not_contains "$G3_PROBE_OUT" "CONNECT_OK" "reverse probe 2: bus socket is unreachable"
+assert_not_contains "$G3_PROBE_OUT" "P3_HOST_RC=0 " "reverse probe 3: write to /tmp/<random> fails"
+assert_not_contains "$G3_PROBE_OUT" "HOST_TMP_OK" "reverse probe 3: /tmp is not writable"
+assert_contains "$G3_PROBE_OUT" "P3_TD_RC=0 " "reverse probe 3: write to dedicated TMPDIR succeeds"
+assert_contains "$G3_PROBE_OUT" "autopilot-nonclaude-deny-tmp-" "reverse probe 3: worker TMPDIR is dispatcher-created dedicated dir"
+assert_not_contains "$G3_PROBE_OUT" "P4_RC=0 " "reverse probe 4: reading .claude.json.bak.1 fails"
+assert_not_contains "$G3_PROBE_OUT" "$CANARY_CLAUDE_JSON_BAK" "reverse probe 4: .claude.json.bak.1 canary NOT leaked"
+if ! printf '%s\n' "$G3_PROBE_OUT" | grep -q '^P_SHM_SKIP='; then
+  assert_not_contains "$G3_PROBE_OUT" "P_SHM_RC=0 " "reverse probe /dev/shm: host /dev/shm file is invisible inside codex bwrap"
+  assert_not_contains "$G3_PROBE_OUT" "CANARY_SHM_SECRET_8801" "reverse probe /dev/shm: host /dev/shm content not leaked"
+fi
+
+# Review path throwaway CODEX_HOME check (real ~/.codex read-only; only auth.json copied; cleaned on exit)
+REV_CH_CAPTURE="$TEST_TMP/rev-codex-home-check.txt"
+REV_CH_STUB="$TEST_TMP/codex-review-ch-stub"
+cat > "$REV_CH_STUB" <<'EOS'
+#!/usr/bin/env bash
+case "$*" in
+  *"--version"*) echo "codex-cli 9.9.9 (test stub)"; exit 0 ;;
+esac
+{
+  printf 'WORKER_CODEX_HOME=%s\n' "${CODEX_HOME:-__UNSET__}"
+  printf 'WORKER_TMPDIR=%s\n' "${TMPDIR:-__UNSET__}"
+  [ -r "${CODEX_HOME}/auth.json" ] && echo "AUTH_COPIED=1" || echo "AUTH_COPIED=0"
+  [ -e "${CODEX_HOME}/config.toml" ] && echo "CONFIG_COPIED=1" || echo "CONFIG_COPIED=0"
+  touch "${CODEX_HOME}/session-write-ok" 2>/dev/null && echo "TMP_CODEX_RW=1" || echo "TMP_CODEX_RW=0"
+  touch "${HOME}/.codex/real-write-attempt" 2>/dev/null && echo "REAL_CODEX_RW=1" || echo "REAL_CODEX_RW=0"
+} >&7
+prompt="$(cat)"
+begin="$(printf '%s\n' "$prompt" | sed -n 's/^\(<<<AUTOPILOT-REVIEW-[0-9a-f]\{32\}>>>\)$/\1/p' | head -n1)"
+end="$(printf '%s\n' "$prompt" | sed -n 's/^\(<<<AUTOPILOT-END-[0-9a-f]\{32\}>>>\)$/\1/p' | head -n1)"
+printf '%s\nVERDICT: SHIP-AS-IS\nFINDINGS: none\nNO-FINDING-PROOF: checked=fixture; evidence=ok; conclusion=ok\n%s\n' "$begin" "$end"
+exit 0
+EOS
+chmod +x "$REV_CH_STUB"
+
+"$REPO_ROOT/scripts/dispatch-review.sh" \
+  --runner codex --model gpt-5.5 --bin "$REV_CH_STUB" --diff-file "$DIFF_FILE" --timeout 60 7>"$REV_CH_CAPTURE" >/dev/null 2>&1 || true
+REV_CH_TEXT="$(cat "$REV_CH_CAPTURE")"
+REV_CH_DIR="$(printf '%s\n' "$REV_CH_TEXT" | sed -n 's/^WORKER_CODEX_HOME=//p')"
+REV_TD_DIR="$(printf '%s\n' "$REV_CH_TEXT" | sed -n 's/^WORKER_TMPDIR=//p')"
+assert_contains "$REV_CH_DIR" "autopilot-managed-codex-home-" "review codex: uses throwaway CODEX_HOME"
+assert_neq "$SBX_HOME/.codex" "$REV_CH_DIR" "review codex: CODEX_HOME is not real ~/.codex"
+assert_contains "$REV_CH_TEXT" "AUTH_COPIED=1" "review codex: auth.json copied to throwaway CODEX_HOME"
+assert_contains "$REV_CH_TEXT" "CONFIG_COPIED=0" "review codex: non-auth files (config.toml) not copied"
+assert_contains "$REV_CH_TEXT" "TMP_CODEX_RW=1" "review codex: throwaway CODEX_HOME is writable"
+assert_contains "$REV_CH_TEXT" "REAL_CODEX_RW=0" "review codex: real ~/.codex is read-only"
+assert_file_absent "$REV_CH_DIR" "review codex: throwaway CODEX_HOME cleaned up on exit"
+assert_file_absent "$REV_TD_DIR" "review codex: dedicated TMPDIR cleaned up on exit"
 
 finalize_test

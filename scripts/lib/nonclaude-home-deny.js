@@ -26,6 +26,7 @@ const { ensurePrivateDir, tmpdirOf } = require('./runtime-paths');
 const JSONL_FILENAME = 'claude-home-deny.jsonl';
 const MAX_SCAN_BYTES = 4 * 1024 * 1024;
 const DEFAULT_MAX_PROJECTS_DEPTH = 6;
+const CLAUDE_JSON_RE = /^\.claude\.json(\..*)?$/;
 
 function isNonEmptyString(v) {
   return typeof v === 'string' && v.length > 0;
@@ -237,6 +238,18 @@ function resolveDenyPlan(opts = {}) {
       path.join(h, '.claude-profiles'),
       path.join(h, '.claude.json'),
     );
+    // Mask .claude.json backup/sibling files (e.g. .claude.json.bak.1) by filename only.
+    let homeEntries;
+    try {
+      homeEntries = fs.readdirSync(h, { withFileTypes: true });
+    } catch (_err) {
+      homeEntries = [];
+    }
+    for (const entry of homeEntries) {
+      if (entry.name !== '.claude.json' && CLAUDE_JSON_RE.test(entry.name)) {
+        roots.push(path.join(h, entry.name));
+      }
+    }
   }
   const cfgDir = opts.claudeConfigDir !== undefined
     ? opts.claudeConfigDir
@@ -343,15 +356,15 @@ function buildScanRules({ home, passwdHome, claudeConfigDir, extraDenied }) {
   const LEAD = '(?:^|[^A-Za-z0-9_./-])';
   const TRAIL = '(?=/|[\\s\'"\\])}:,]|$)';
 
-  function addHomeRule(label, suffix) {
-    const escapedSuffix = escapeRe(suffix);
+  function addHomeRule(label, suffix, suffixPattern) {
+    const pat = suffixPattern || escapeRe(suffix);
     const alts = [
-      `~/${escapedSuffix}`,
-      `\\$HOME/${escapedSuffix}`,
-      `\\$\\{HOME\\}/${escapedSuffix}`,
+      `~/${pat}`,
+      `\\$HOME/${pat}`,
+      `\\$\\{HOME\\}/${pat}`,
     ];
     for (const h of homePrefixes) {
-      alts.push(escapeRe(path.join(h, suffix)));
+      alts.push(`${escapeRe(h + path.sep)}${pat}`);
     }
     rules.push({
       label,
@@ -363,7 +376,7 @@ function buildScanRules({ home, passwdHome, claudeConfigDir, extraDenied }) {
   addHomeRule('~/.claude', '.claude');
   addHomeRule('~/.claude-pools', '.claude-pools');
   addHomeRule('~/.claude-profiles', '.claude-profiles');
-  addHomeRule('~/.claude.json', '.claude.json');
+  addHomeRule('~/.claude.json', '.claude.json', '\\.claude\\.json(?:\\.[^/\\s\'"\\])}:,]+)?');
 
   // CLAUDE_CONFIG_DIR (original value and realpath)
   const cfgPaths = new Set();
@@ -380,11 +393,15 @@ function buildScanRules({ home, passwdHome, claudeConfigDir, extraDenied }) {
   }
 
   // Resolved symlink target paths outside $HOME/.claude* and CLAUDE_CONFIG_DIR
+  function isHomeClaudeJsonSibling(abs) {
+    const dir = path.dirname(abs);
+    return homePrefixes.has(dir) && CLAUDE_JSON_RE.test(path.basename(abs));
+  }
   const extraAlts = [];
   for (const p of Array.isArray(extraDenied) ? extraDenied : []) {
     if (!isNonEmptyString(p)) continue;
     const abs = path.resolve(p);
-    if (claudeBaseSet.has(abs) || cfgPaths.has(abs)) continue;
+    if (claudeBaseSet.has(abs) || cfgPaths.has(abs) || isHomeClaudeJsonSibling(abs)) continue;
     extraAlts.push(escapeRe(abs));
   }
   if (extraAlts.length > 0) {

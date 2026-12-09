@@ -225,28 +225,34 @@ test('(f) two fully identical findings -> the second id gets a -2 suffix by orde
   });
 });
 
-test('(g) recheck at g2 covers unresolved verified finding from g1 as well as g2', () => {
+test('(g) recheck at g2 covers unresolved verified finding from g1 as well as g2 with per-finding head and fix range', () => {
   withTempRepo((ctx) => {
     const git = (args) => {
       const res = spawnSync('git', args, { cwd: ctx.dir, encoding: 'utf8' });
       if (res.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${res.stderr}`);
       return res.stdout.trim();
     };
+    // g1Head: a.js has the g1 defect; b.js is clean v1
     fs.writeFileSync(path.join(ctx.dir, 'a.js'), 'const a = 1;\n');
     fs.writeFileSync(path.join(ctx.dir, 'b.js'), 'const b = 1;\n');
     git(['add', 'a.js', 'b.js']);
     git(['commit', '-m', 'g1']);
     const g1Head = git(['rev-parse', 'HEAD']);
 
+    // g2Head: a.js is fixed here (between g1Head and g2Head, never touched after g2Head),
+    // while b.js introduces the g2 defect; g2 dispositions omit a resolution for f-g1.
+    fs.writeFileSync(path.join(ctx.dir, 'a.js'), 'const a = 2;\n');
     fs.writeFileSync(path.join(ctx.dir, 'b.js'), 'const b = 2;\n');
-    git(['add', 'b.js']);
+    git(['add', 'a.js', 'b.js']);
     git(['commit', '-m', 'g2']);
     const g2Head = git(['rev-parse', 'HEAD']);
 
-    fs.writeFileSync(path.join(ctx.dir, 'a.js'), 'const a = 2;\n');
+    // repairedHead: fixes only b.js; a.js is untouched since g2Head so a broken g2Head..HEAD
+    // diff would miss f-g1's repair hunk entirely.
     fs.writeFileSync(path.join(ctx.dir, 'b.js'), 'const b = 3;\n');
-    git(['add', 'a.js', 'b.js']);
+    git(['add', 'b.js']);
     git(['commit', '-m', 'repair']);
+    const repairedHead = git(['rev-parse', 'HEAD']);
 
     const reviewPhaseDir = path.join(ctx.ledgerDir, 'review-p-g');
     fs.mkdirSync(path.join(reviewPhaseDir, 'g1'), { recursive: true });
@@ -271,10 +277,21 @@ test('(g) recheck at g2 covers unresolved verified finding from g1 as well as g2
       resolutions: [],
     }));
 
+    const recordedArgsPath = path.join(ctx.dir, 'recheck-args.json');
+    const recordedPromptPath = path.join(ctx.dir, 'recheck-prompt.md');
     const recheckStub = path.join(ctx.dir, 'recheck-stub.sh');
     fs.writeFileSync(recheckStub, [
-      '#!/usr/bin/env bash',
-      'echo \'{"status":"reviewed","answer":"{\\"results\\":[{\\"id\\":\\"f-g1\\",\\"status\\":\\"fixed\\",\\"reason\\":\\"fixed in a.js\\"},{\\"id\\":\\"f-g2\\",\\"status\\":\\"fixed\\",\\"reason\\":\\"fixed in b.js\\"}]}"}\'',
+      '#!/usr/bin/env node',
+      'const fs = require("fs");',
+      'const argv = process.argv.slice(2);',
+      `fs.writeFileSync(${JSON.stringify(recordedArgsPath)}, JSON.stringify(argv));`,
+      'const specIdx = argv.indexOf("--spec-file");',
+      'if (specIdx === -1 || !argv[specIdx + 1]) process.exit(2);',
+      'const prompt = fs.readFileSync(argv[specIdx + 1], "utf8");',
+      `fs.writeFileSync(${JSON.stringify(recordedPromptPath)}, prompt);`,
+      'const ids = [...prompt.matchAll(/<BLOCKER_[0-9a-f]+ id="([^"]+)">/g)].map((m) => m[1]);',
+      'const answer = JSON.stringify({ results: ids.map((id) => ({ id, status: "fixed", reason: `verified ${id}` })) });',
+      'process.stdout.write(JSON.stringify({ status: "reviewed", answer }) + "\\n");',
       '',
     ].join('\n'));
     fs.chmodSync(recheckStub, 0o755);
@@ -297,13 +314,145 @@ test('(g) recheck at g2 covers unresolved verified finding from g1 as well as g2
           ...process.env,
           AUTOPILOT_DISPATCH_REVIEW_SCRIPT: recheckStub,
           FLEET_BIN: ctx.fleetStub,
+          AUTOPILOT_STATE_DIR: path.join(ctx.dir, '.state'),
+        },
+      }
+    );
+    assert.equal(res.status, 0, `expected recheck exit 0, got ${res.status}: ${res.stderr}`);
+
+    const recordedArgs = JSON.parse(fs.readFileSync(recordedArgsPath, 'utf8'));
+    assert.ok(recordedArgs.includes('--spec-file'), 'recheckStub must receive --spec-file');
+    assert.ok(recordedArgs.includes('--raw-answer'), 'recheckStub must receive --raw-answer');
+
+    const prompt = fs.readFileSync(recordedPromptPath, 'utf8');
+    const blockOf = (id) => {
+      const m = prompt.match(new RegExp(`<BLOCKER_[0-9a-f]+ id="${id}">([\\s\\S]*?)</BLOCKER_[0-9a-f]+>`));
+      assert.ok(m, `dispatched recheck prompt must contain blocker block for ${id}`);
+      return m[1];
+    };
+    const g1Block = blockOf('f-g1');
+    const g2Block = blockOf('f-g2');
+
+    assert.match(g1Block, /ORIGINATING GENERATION: g1/, 'f-g1 prompt block must record originating generation g1');
+    assert.ok(g1Block.includes(`ORIGINATING HEAD: ${g1Head}`), `f-g1 prompt block must carry g1Head (${g1Head})`);
+    assert.ok(g1Block.includes(`FIX RANGE: ${g1Head}..${repairedHead}`), `f-g1 prompt block must carry g1Head..repairedHead fix range`);
+    assert.ok(!g1Block.includes(`ORIGINATING HEAD: ${g2Head}`), 'f-g1 prompt block must not carry g2Head');
+    assert.ok(g1Block.includes('-const a = 1;') && g1Block.includes('+const a = 2;'), 'f-g1 prompt block must include repair hunk from g1Head..repairedHead');
+
+    assert.match(g2Block, /ORIGINATING GENERATION: g2/, 'f-g2 prompt block must record originating generation g2');
+    assert.ok(g2Block.includes(`ORIGINATING HEAD: ${g2Head}`), `f-g2 prompt block must carry g2Head (${g2Head})`);
+    assert.ok(g2Block.includes(`FIX RANGE: ${g2Head}..${repairedHead}`), `f-g2 prompt block must carry g2Head..repairedHead fix range`);
+    assert.ok(!g2Block.includes(`ORIGINATING HEAD: ${g1Head}`), 'f-g2 prompt block must not carry g1Head');
+    assert.ok(g2Block.includes('-const b = 2;') && g2Block.includes('+const b = 3;'), 'f-g2 prompt block must include repair hunk from g2Head..repairedHead');
+    assert.ok(!g2Block.includes('-const b = 1;'), 'f-g2 prompt block must diff from g2Head, not g1Head');
+
+    const out = JSON.parse(fs.readFileSync(path.join(reviewPhaseDir, 'recheck-g2.json'), 'utf8'));
+    assert.equal(out.verdict, 'SHIP-AS-IS');
+    assert.equal(out.policy_reason, 'generation_cap_repair_recheck_passed');
+    assert.equal(out.recheck.blocker_count, 2, `expected 2 blockers (g1 + g2), got ${out.recheck.blocker_count}`);
+    const byId = Object.fromEntries(out.recheck.results.map((r) => [r.id, r]));
+    assert.deepEqual(Object.keys(byId).sort(), ['f-g1', 'f-g2']);
+    assert.equal(byId['f-g1'].from_generation, 1);
+    assert.equal(byId['f-g1'].from_head, g1Head);
+    assert.equal(byId['f-g1'].fix_range, `${g1Head}..${repairedHead}`);
+    assert.equal(byId['f-g2'].from_generation, 2);
+    assert.equal(byId['f-g2'].from_head, g2Head);
+    assert.equal(byId['f-g2'].fix_range, `${g2Head}..${repairedHead}`);
+  });
+});
+
+test('(h) recheck at g2 flags untouched g1 finding as not_fixed with g1 head and fix range', () => {
+  withTempRepo((ctx) => {
+    const git = (args) => {
+      const res = spawnSync('git', args, { cwd: ctx.dir, encoding: 'utf8' });
+      if (res.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${res.stderr}`);
+      return res.stdout.trim();
+    };
+    fs.writeFileSync(path.join(ctx.dir, 'a.js'), 'const a = 1;\n');
+    fs.writeFileSync(path.join(ctx.dir, 'b.js'), 'const b = 1;\n');
+    git(['add', 'a.js', 'b.js']);
+    git(['commit', '-m', 'g1']);
+    const g1Head = git(['rev-parse', 'HEAD']);
+
+    fs.writeFileSync(path.join(ctx.dir, 'b.js'), 'const b = 2;\n');
+    git(['add', 'b.js']);
+    git(['commit', '-m', 'g2']);
+    const g2Head = git(['rev-parse', 'HEAD']);
+
+    // Repair only b.js; a.js is never touched after g1Head
+    fs.writeFileSync(path.join(ctx.dir, 'b.js'), 'const b = 3;\n');
+    git(['add', 'b.js']);
+    git(['commit', '-m', 'repair']);
+    const repairedHead = git(['rev-parse', 'HEAD']);
+
+    const reviewPhaseDir = path.join(ctx.ledgerDir, 'review-p-h');
+    fs.mkdirSync(path.join(reviewPhaseDir, 'g1'), { recursive: true });
+    fs.mkdirSync(path.join(reviewPhaseDir, 'g2'), { recursive: true });
+    fs.writeFileSync(path.join(reviewPhaseDir, 'chain.json'), JSON.stringify([
+      { generation: 1, head: g1Head, status: 'finalized', implementer_engine: 'claude-sonnet-4-6' },
+      { generation: 2, head: g2Head, status: 'finalized', implementer_engine: 'claude-sonnet-4-6' },
+    ], null, 2));
+    fs.writeFileSync(path.join(reviewPhaseDir, 'g1', 'findings.json'), JSON.stringify({
+      findings: [{ id: 'f-g1', severity: 'Major', class: 'bug', class_sites: ['a.js:1'], text: 'g1 bug in a.js' }],
+    }));
+    fs.writeFileSync(path.join(reviewPhaseDir, 'g1', 'dispositions.json'), JSON.stringify({
+      schema_version: 1, phase: 'p-h', generation: 1,
+      findings: [{ id: 'f-g1', disposition: 'verified', rationale: 'confirmed' }],
+    }));
+    fs.writeFileSync(path.join(reviewPhaseDir, 'g2', 'findings.json'), JSON.stringify({
+      findings: [{ id: 'f-g2', severity: 'Major', class: 'bug', class_sites: ['b.js:1'], text: 'g2 bug in b.js' }],
+    }));
+    fs.writeFileSync(path.join(reviewPhaseDir, 'g2', 'dispositions.json'), JSON.stringify({
+      schema_version: 1, phase: 'p-h', generation: 2,
+      findings: [{ id: 'f-g2', disposition: 'verified', rationale: 'confirmed' }],
+      resolutions: [],
+    }));
+
+    const recheckStub = path.join(ctx.dir, 'recheck-stub-h.sh');
+    fs.writeFileSync(recheckStub, [
+      '#!/usr/bin/env node',
+      'const fs = require("fs");',
+      'const argv = process.argv.slice(2);',
+      'const specIdx = argv.indexOf("--spec-file");',
+      'const prompt = fs.readFileSync(argv[specIdx + 1], "utf8");',
+      'const ids = [...prompt.matchAll(/<BLOCKER_[0-9a-f]+ id="([^"]+)">/g)].map((m) => m[1]);',
+      'const answer = JSON.stringify({ results: ids.map((id) => ({ id, status: "fixed", reason: `verified ${id}` })) });',
+      'process.stdout.write(JSON.stringify({ status: "reviewed", answer }) + "\\n");',
+      '',
+    ].join('\n'));
+    fs.chmodSync(recheckStub, 0o755);
+
+    const res = spawnSync(
+      process.execPath,
+      [
+        LOOP_SCRIPT,
+        'recheck',
+        '--phase', 'p-h',
+        '--generation', '2',
+        '--repo-root', ctx.dir,
+        '--ledger', ctx.ledgerDir,
+        '--seats', 'gpt-m1/low@codex',
+      ],
+      {
+        cwd: ctx.dir,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          AUTOPILOT_DISPATCH_REVIEW_SCRIPT: recheckStub,
+          FLEET_BIN: ctx.fleetStub,
+          AUTOPILOT_STATE_DIR: path.join(ctx.dir, '.state'),
         },
       }
     );
     assert.equal(res.status, 0, `expected recheck exit 0, got ${res.status}: ${res.stderr}`);
     const out = JSON.parse(fs.readFileSync(path.join(reviewPhaseDir, 'recheck-g2.json'), 'utf8'));
-    assert.equal(out.recheck.blocker_count, 2, `expected 2 blockers (g1 + g2), got ${out.recheck.blocker_count}`);
-    const ids = out.recheck.results.map((r) => r.id).sort();
-    assert.deepEqual(ids, ['f-g1', 'f-g2']);
+    assert.equal(out.verdict, 'FIX-THEN-SHIP');
+    assert.equal(out.policy_reason, 'generation_cap_requires_depth_0_adjudication');
+    assert.deepEqual(out.recheck.not_fixed_ids, ['f-g1']);
+    assert.equal(out.findings.length, 1);
+    assert.equal(out.findings[0].id, 'f-g1');
+    assert.equal(out.findings[0].from_generation, 1);
+    assert.equal(out.findings[0].from_head, g1Head);
+    assert.equal(out.findings[0].fix_range, `${g1Head}..${repairedHead}`);
   });
 });

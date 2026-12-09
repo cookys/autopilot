@@ -157,8 +157,14 @@ function eligibleSeats(seats, implementerFamilies, familyOf) {
 }
 
 function buildPrompt({ kind, items, nonce, appendix = '' }) {
-  const blocks = items.map((item) => `<BLOCKER_${nonce} id="${item.id}">
-ORIGINAL CLAIM:
+  const blocks = items.map((item) => {
+    const metaLines = [];
+    if (Number.isInteger(item.from_generation)) metaLines.push(`ORIGINATING GENERATION: g${item.from_generation}`);
+    if (typeof item.from_head === 'string' && item.from_head) metaLines.push(`ORIGINATING HEAD: ${item.from_head}`);
+    if (typeof item.fix_range === 'string' && item.fix_range) metaLines.push(`FIX RANGE: ${item.fix_range}`);
+    const metaBlock = metaLines.length ? `${metaLines.join('\n')}\n\n` : '';
+    return `<BLOCKER_${nonce} id="${item.id}">
+${metaBlock}ORIGINAL CLAIM:
 ${item.original}
 
 REPAIR ASKED FOR:
@@ -166,7 +172,8 @@ ${item.repair || '(none stated)'}
 
 REPAIRED ${kind === 'plan' ? 'SECTION' : 'HUNKS'}:
 ${item.repaired}
-</BLOCKER_${nonce}>`).join('\n\n');
+</BLOCKER_${nonce}>`;
+  }).join('\n\n');
   return `${recheckControllerText(kind)}
 
 ${blocks}

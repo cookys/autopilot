@@ -578,7 +578,36 @@ const EMOJI_TO_WORD = {
 const UNRECOGNISED_SEVERITY_GLYPH = /^(?:[-*#>\s\d.)]*)(🟢|🟣|🟤|⚫|⚪|🟥|🟧|🟨|🟩|🟦|🟪|🟫|⬛|⬜)/u;
 const UNRECOGNISED_SEVERITY_FALLBACK = 'Major';
 
-function extractFindings(seatId, findingsText) {
+function dedupeFindingId(baseId, seenFindingIds) {
+  let id = baseId;
+  let suffix = 2;
+  while (seenFindingIds.has(id)) {
+    id = `${baseId}-${suffix}`;
+    suffix += 1;
+  }
+  seenFindingIds.add(id);
+  return id;
+}
+
+function deriveStructuredFindingId(seatId, finding, seenFindingIds) {
+  const selfId = typeof finding.id === 'string' && finding.id.trim() ? finding.id.trim() : '';
+  let baseId = selfId;
+  if (!baseId) {
+    // The hash input carries the finding text/body/title with whitespace normalized
+    // (same normalization as the plain-text review path) so two findings that share
+    // class and class_sites but differ in title or body still get distinct ids.
+    const rawBody = [finding.text, finding.body, finding.title]
+      .find((v) => typeof v === 'string' && v.trim().length > 0) || '';
+    const bodyText = rawBody.trim().replace(/\s+/g, ' ');
+    baseId = crypto
+      .createHash('sha256')
+      .update(`${seatId}|${finding.class}|${(finding.class_sites || []).join(',')}|${bodyText}`, 'utf8')
+      .digest('hex');
+  }
+  return dedupeFindingId(baseId, seenFindingIds);
+}
+
+function extractFindings(seatId, findingsText, seenFindingIds = new Set()) {
   if (!findingsText || typeof findingsText !== 'string') return [];
   const lines = findingsText.split(/\r?\n/);
   const findings = [];
@@ -640,7 +669,8 @@ function extractFindings(seatId, findingsText) {
     const firstLine = f.lines[0] || '';
     const normalizedFirstLine = firstLine.trim().replace(/\s+/g, ' ');
     const idInput = `${seatId}|${f.severity}|${normalizedFirstLine}`;
-    const id = crypto.createHash('sha256').update(idInput, 'utf8').digest('hex');
+    const baseId = crypto.createHash('sha256').update(idInput, 'utf8').digest('hex');
+    const id = dedupeFindingId(baseId, seenFindingIds);
     const out = {
       id,
       severity: f.severity,
@@ -1583,24 +1613,12 @@ async function handleCollect(flags) {
     }
     const extracted = classCheck.json
       ? classCheck.findings.map((f) => {
-        const selfId = typeof f.id === 'string' && f.id.trim() ? f.id.trim() : '';
-        const text = typeof f.text === 'string' ? f.text : `${f.class} ${ (f.class_sites || []).join(' ') }`;
-        let id = selfId;
-        if (!id) {
-          // The hash input carries the finding text with whitespace normalized
-          // (same normalization as the plain-text review path) so two findings
-          // that share class and class_sites but differ in content still get
-          // distinct ids.
-          const bodyText = (typeof f.text === 'string' ? f.text : (typeof f.body === 'string' ? f.body : '')).trim().replace(/\s+/g, ' ');
-          const baseId = crypto.createHash('sha256').update(`${res.seat.id}|${f.class}|${(f.class_sites || []).join(',')}|${bodyText}`, 'utf8').digest('hex');
-          id = baseId;
-          let suffix = 2;
-          while (seenFindingIds.has(id)) {
-            id = `${baseId}-${suffix}`;
-            suffix += 1;
-          }
-        }
-        seenFindingIds.add(id);
+        const text = typeof f.text === 'string'
+          ? f.text
+          : (typeof f.title === 'string' && f.title.trim()
+            ? f.title.trim()
+            : `${f.class} ${(f.class_sites || []).join(' ')}`);
+        const id = deriveStructuredFindingId(res.seat.id, f, seenFindingIds);
         return {
           id,
           severity: SEVERITY_WORDS.has(f.severity) ? f.severity : 'Major',
@@ -1610,7 +1628,7 @@ async function handleCollect(flags) {
           class_sites: f.class_sites,
         };
       })
-      : extractFindings(res.seat.id, findingsStr);
+      : extractFindings(res.seat.id, findingsStr, seenFindingIds);
     seatFindingMap.set(res.seat.id, extracted);
 
     // If findingsStr is non-empty and nothing parses out of it and the text is not a placeholder token,

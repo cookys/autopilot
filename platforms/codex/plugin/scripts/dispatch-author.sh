@@ -1469,7 +1469,10 @@ author_manifest_finalize() {
   AUTHOR_MANIFEST_ENDED_EPOCH="$(date +%s)"
   if [ -n "${AUTHOR_STARTED_EPOCH:-}" ] && [ "$AUTHOR_MANIFEST_ENDED_EPOCH" -le "$AUTHOR_STARTED_EPOCH" ]; then
     AUTHOR_MANIFEST_ENDED_EPOCH="$((AUTHOR_STARTED_EPOCH + 1))"
-    AUTHOR_MANIFEST_ENDED="$(date -u -d "@$AUTHOR_MANIFEST_ENDED_EPOCH" +%Y-%m-%dT%H:%M:%SZ)"
+    # BL-0486: derive UTC from the clamped epoch via the node runtime this script
+    # already requires — `date -d` is GNU-only, node's toISOString is UTC and
+    # always renders the fixed YYYY-MM-DDTHH:mm:ssZ form.
+    AUTHOR_MANIFEST_ENDED="$(node -e 'console.log(new Date(Number(process.argv[1]) * 1000).toISOString().replace(/\.000Z$/, "Z"))' "$AUTHOR_MANIFEST_ENDED_EPOCH")"
   fi
   write_author_manifest
 }

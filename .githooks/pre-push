@@ -376,7 +376,8 @@ while read -r __val_lref __val_lsha __val_rref __val_rsha; do
   # Worktree exists. INT/TERM must remove it; restore the previous traps on the way out.
   __val_prev_int="$(trap -p INT || true)"
   __val_prev_term="$(trap -p TERM || true)"
-  trap '__val_cleanup' INT TERM
+  # Exit after cleanup: a trap that returns lets the loop go on and warn mode would then allow the push.
+  trap '__val_cleanup; exit 130' INT TERM
   if [ ! -f "$__val_wt/scripts/validate.sh" ]; then
     if ! __val_warn_line "${__val_lref:-HEAD}: scripts/validate.sh missing at tip ${__val_tip}"; then
       printf 'Fix: add scripts/validate.sh on this tip, then push again.\n' >&2

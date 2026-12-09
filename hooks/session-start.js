@@ -706,7 +706,7 @@ function run() {
     }
 
     // Resume Hint is not injected. git branch and the checkpoint already name where the seat was.
-    const intentHint = '';
+    let intentHint = '';
 
     // --- intent-capture disabled warning ---
     const disableFlag = path.join(homeDir, '.autopilot', 'intent-capture.disabled');

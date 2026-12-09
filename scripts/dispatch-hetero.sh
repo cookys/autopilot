@@ -1662,7 +1662,7 @@ NODE
   fi
   local evidence_pack_json="null"
   [ -n "${EVIDENCE_PACK_WRITTEN:-}" ] && evidence_pack_json="\"$(_flat_json_escape "$EVIDENCE_PACK_WRITTEN")\""
-  tip_verify_fields="$tip_verify_fields$broker_fields, \"local_fallback\": ${LOCAL_FALLBACK_JSON:-null}, \"local_slots\": ${LOCAL_SLOTS_JSON:-null}, \"local_lease\": $(local_lease_json), \"shed\": ${SHED_ROUTE_JSON:-null}, \"target_precommit\": $(target_precommit_json), \"evidence_pack\": ${evidence_pack_json}, \"claude_home_deny_hits\": ${CLAUDE_HOME_DENY_HITS:-0}, \"size\": $(declare -F dispatch_size_json >/dev/null 2>&1 && dispatch_size_json "${PROMPT_FILE:-}" "${DISPATCH_BRIEF_HEADER_JSON:-}" || printf null)"
+  tip_verify_fields="$tip_verify_fields$broker_fields, \"local_fallback\": ${LOCAL_FALLBACK_JSON:-null}, \"local_slots\": ${LOCAL_SLOTS_JSON:-null}, \"local_lease\": $(local_lease_json), \"shed\": ${SHED_ROUTE_JSON:-null}, \"target_precommit\": $(target_precommit_json), \"evidence_pack\": ${evidence_pack_json}, \"claude_home_deny_hits\": ${CLAUDE_HOME_DENY_HITS:-0}, \"size\": $(declare -F dispatch_size_json >/dev/null 2>&1 && dispatch_size_json "${PROMPT_FILE:-}" "${DISPATCH_BRIEF_HEADER_JSON:-}" "${DISPATCH_SIZE_VALUE:-}" || printf null)"
   local per_request_tokens_fields=""
   if [ "${IS_CCSHIM:-0}" -eq 1 ]; then
     local _prt_emit="${PER_REQUEST_TOKENS_JSON:-null}"
@@ -3354,7 +3354,7 @@ write_manifest() {
       "$log_format" "$duplex_json" "$pid_json" "$scope_json" "${MANIFEST_CONTAINMENT:-plain}" \
       "$DISPATCH_STARTED_AT" "${DISPATCH_STARTED_EPOCH:-null}" "$(_flat_json_escape "${PROMPT_FILE:-}")" "$prompt_sha_json" "${DISPATCH_LANE_JSON:-null}" "${SCAFFOLD_TIER_EFFECTIVE:-off}" \
       "$ledger_json" "$stage_json" "$ended_json" "$endep_json" "$final_json" "$tip_verify_json" "$tip_verify_source_json" "$tip_verify_baseline_json" "$parent_json" "$root_json" "$depth_json" \
-      "$mf_timeout_secs" "$(_flat_json_escape "$mf_timeout_source")" "$mf_timeout_enforced" "$strict_manifest_fields" "$strike_suppressed_fields" "$capability_suppressed_fields" "$effort_manifest_fields$role_kit_manifest_fields" "$campaign_scope_fields" "$REPO_IDENTITY_FIELDS$(declare -F dispatch_attr_fields >/dev/null 2>&1 && dispatch_attr_fields "${PROMPT_FILE:-}" "$runner" "${ENDPOINT:-}" "${MANIFEST_FINAL_STATUS:+${OUTCOME_COMMIT:-}}" "${DISPATCH_BRIEF_HEADER_JSON:-null}")" \
+      "$mf_timeout_secs" "$(_flat_json_escape "$mf_timeout_source")" "$mf_timeout_enforced" "$strict_manifest_fields" "$strike_suppressed_fields" "$capability_suppressed_fields" "$effort_manifest_fields$role_kit_manifest_fields" "$campaign_scope_fields" "$REPO_IDENTITY_FIELDS$(declare -F dispatch_attr_fields >/dev/null 2>&1 && dispatch_attr_fields "${PROMPT_FILE:-}" "$runner" "${ENDPOINT:-}" "${MANIFEST_FINAL_STATUS:+${OUTCOME_COMMIT:-}}" "${DISPATCH_BRIEF_HEADER_JSON:-null}" "${DISPATCH_SIZE_VALUE:-}")" \
       "$(declare -F manifest_session_id_json >/dev/null 2>&1 && manifest_session_id_json || printf null)" \
       "$(declare -F manifest_child_session_json >/dev/null 2>&1 && manifest_child_session_json || printf null), \"local_fallback\": ${LOCAL_FALLBACK_JSON:-null}, \"local_slots\": ${LOCAL_SLOTS_JSON:-null}, \"local_lease\": $(local_lease_json), \"shed\": ${SHED_ROUTE_MANIFEST_JSON:-null}" \
       "$(target_precommit_json)" "$scratch_manifest_field" > "$tmp"

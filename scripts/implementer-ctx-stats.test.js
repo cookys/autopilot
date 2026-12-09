@@ -263,10 +263,10 @@ test('10 size: manifest size, brief_header size and ledger size are read; invali
 
 test('11 grouping: receipt calls of heterogeneous engines feed the per-call distribution; per-task peak, cumulative, reqs', () => {
   const r = M.buildStats(opts(sizeFixture()));
-  const m = r.engines.grok.by_size.M; // one run, receipt: 150, 400, and one usage-less row
-  assert.strictEqual(m.call_input.n, 2); assert.strictEqual(m.call_input.max, 400); assert.strictEqual(m.call_input.p50, 150);
+  const m = r.engines.grok.by_size.M; // one run, receipt (grok: input includes cached): 100, 300, and one usage-less row
+  assert.strictEqual(m.call_input.n, 2); assert.strictEqual(m.call_input.max, 300); assert.strictEqual(m.call_input.p50, 100);
   assert.strictEqual(m.n_usage_null, 1);
-  assert.strictEqual(m.task_peak_input.max, 400); assert.strictEqual(m.task_cum_input.max, 550); assert.strictEqual(m.task_reqs.max, 2);
+  assert.strictEqual(m.task_peak_input.max, 300); assert.strictEqual(m.task_cum_input.max, 400); assert.strictEqual(m.task_reqs.max, 2);
   assert.strictEqual(r.engines['codex-terra'].group.task_cum_input.max, 1000);
   // transcripts: size M comes from the ledger row of toolu_impl1; the other agent stays unlabeled
   const sm = r.engines['sonnet-subagent'].by_size;
@@ -285,4 +285,40 @@ test('12 md and json outputs carry the size groups; numbers only still holds', (
   assert.ok(md.includes('依大小（全引擎）') && md.includes('- M: runs=') && md.includes('- ' + M.UNLABELED + ': runs='));
   assert.ok(md.includes('- grok / M: '));
   assert.ok(!/r-s1|toolu_/.test(md + JSON.stringify(r)));
+});
+
+// ---- grok g1 fixes: per-runner cache semantics, one count per task across buckets ----
+test('13 receipt and run input follow the runner family: OpenAI-style input already includes cached, Anthropic adds cache', () => {
+  // RED on the previous version: every runner got input + cached (grok 150 -> 200 would read 250)
+  const rq = (i, c) => ({ input_tokens: i, cached_input_tokens: c, output_tokens: 1 });
+  const g = M.groupMetrics([{ id: 'a', runner: 'grok', receiptReqs: [rq(200, 150)] }, { id: 'b', runner: 'codex', receiptReqs: [rq(300, 100)] }], []);
+  assert.strictEqual(g.call_input.max, 300); assert.strictEqual(g.call_input.p50, 200);
+  assert.strictEqual(g.task_cum_input.max, 300);
+  const cl = M.groupMetrics([{ id: 'c', runner: 'claude-native', receiptReqs: [rq(10, 90)] }], []);
+  assert.strictEqual(cl.call_input.max, 100); // Anthropic: input excludes cache, so add
+  // cached only (no input_tokens) is used as is for an OpenAI-style runner
+  assert.strictEqual(M.groupMetrics([{ id: 'd', runner: 'grok', receiptReqs: [{ cached_input_tokens: 70 }] }], []).call_input.max, 70);
+  // run totals: grok input 1000 with cache_read 800 stays 1000; claude-native input 10 + 800 + 5
+  const run = M.groupMetrics([{ id: 'e', runner: 'grok', input: 1000, cacheRead: 800 }, { id: 'f', runner: 'claude-native', input: 10, cacheRead: 800, cacheCreate: 5 }], []);
+  assert.strictEqual(run.run_input.max, 1000); assert.strictEqual(run.run_input.p50, 815);
+});
+
+test('14 a run with a matched transcript is counted once even when run and transcript fall in different engine buckets, and overall', () => {
+  const f = fixture();
+  // a claude-native run whose model is not sonnet lands in other:claude-native, its transcript in sonnet-subagent
+  fs.writeFileSync(path.join(f.runs, 'fb.manifest.json'), JSON.stringify({ run_id: 'toolu_impl1', role: 'implementer', runner: 'claude-native', model: 'fable', started_epoch: NOW - 600 }));
+  const lf = path.join(f.state, 'dispatch-usage-202612.jsonl');
+  fs.appendFileSync(lf, JSON.stringify({ role: 'implementer', run_id: 'toolu_impl1', runner: 'claude-native', model: 'fable', status: 'committed', started_at: NOW - 600, size: 'S', per_request_tokens: [{ input_tokens: 5, cached_input_tokens: 5, output_tokens: 5 }] }) + '\n');
+  const r = M.buildStats(opts(f));
+  const total = r.by_size.S; // the run is size S; its receipt (one request) must not add to the transcript's two requests
+  assert.strictEqual(total.call_input.n, 2);
+  const eng = Object.values(r.engines).filter((o, i) => !/-wt$/.test(Object.keys(r.engines)[i])).reduce((s, o) => s + (o.by_size.S ? o.by_size.S.call_input.n : 0), 0);
+  assert.strictEqual(eng, 2); // per-engine buckets add up to the same number, no second copy
+  // the transcript inherits the run's size even though the engine label differs
+  assert.strictEqual(r.engines['sonnet-subagent'].by_size.S.n_transcripts, 1);
+});
+
+test('15 a transcript whose toolUseId matches no run does not inherit a size and is not counted at all (filtered before grouping)', () => {
+  const r = M.buildStats(opts(sizeFixture()));
+  assert.strictEqual(r.engines['sonnet-subagent'].n_transcripts, 2); // x1 (toolu_not_impl) dropped, so it cannot inflate any group
 });

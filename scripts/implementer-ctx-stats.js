@@ -53,6 +53,12 @@ function dist(arr, ps) {
   return o;
 }
 const SIZES = ['XS', 'S', 'M', 'L', 'XL'];
+// Usage semantics differ by runner family, so cache is combined per runner, never one formula for all:
+//   Anthropic family (claude, claude-native, cc-shim, claude-code): input_tokens EXCLUDES cache, so input = input + cache_read + cache_creation.
+//   OpenAI-style (codex, grok, local/vLLM and any other runner): input_tokens (prompt_tokens) ALREADY INCLUDES the cached part
+//   (cached_input_tokens is a subset of it), so input = input_tokens and cached is never added again; if input_tokens is absent, cached alone is used.
+const CACHE_ADDITIVE = new Set(['claude', 'claude-native', 'cc-shim', 'claude-code']);
+const cacheAdditive = (runner) => CACHE_ADDITIVE.has(String(runner || '').toLowerCase());
 const UNLABELED = '未標';
 // only the five size labels pass; anything else (absent, lowercase, free text) is null and lands in the 未標 group
 const sizeOf = (v) => (typeof v === 'string' && SIZES.includes(v) ? v : null);
@@ -199,12 +205,12 @@ function groupMetrics(rs, ts) {
   }
   const tsIds = new Set(ts.map((t) => t.toolUseId));
   for (const r of rs) {
-    if (!Array.isArray(r.receiptReqs) || !r.receiptReqs.length || tsIds.has(r.id)) continue;
+    if (!Array.isArray(r.receiptReqs) || !r.receiptReqs.length || r.hasTranscript || tsIds.has(r.id)) continue; // a run with a matched transcript is counted from the transcript only
     const ins = [];
     for (const q of r.receiptReqs) {
       const i = rn(q, 'input_tokens'); const c = rn(q, 'cached_input_tokens'); const o = rn(q, 'output_tokens');
       if (i === null && c === null && o === null) { nullUsage++; continue; }
-      if (i !== null || c !== null) { const v = (i || 0) + (c || 0); ins.push(v); callIn.push(v); }
+      if (i !== null || c !== null) { const v = cacheAdditive(r.runner) ? (i || 0) + (c || 0) : (i !== null ? i : c); ins.push(v); callIn.push(v); }
       if (o !== null) callOut.push(o);
     }
     task(ins);
@@ -214,7 +220,7 @@ function groupMetrics(rs, ts) {
     n_runs: rs.length, n_transcripts: ts.length,
     call_input: dist(callIn, [50, 90]), call_output: dist(callOut, [50, 90]), n_usage_null: nullUsage,
     task_peak_input: dist(peak, [50, 90]), task_cum_input: dist(cum, [50, 90]), task_reqs: dist(reqs, [50, 90]),
-    run_input: dist(withU.map((r) => r.input + (r.cacheRead || 0) + (r.cacheCreate || 0)), [50, 90]),
+    run_input: dist(withU.map((r) => (cacheAdditive(r.runner) ? r.input + (r.cacheRead || 0) + (r.cacheCreate || 0) : r.input)), [50, 90]),
   };
 }
 
@@ -229,6 +235,10 @@ function buildStats(opts) {
   for (const r of runs) slot(classifyEngine(r.runner, r.model)).runs.push(r);
   const sizeById = new Map(runs.map((r) => [r.id, r.size || null]));
   for (const t of trs) t.size = sizeById.get(t.toolUseId) || null;
+  // run ids are unique (collectRuns keys a Map by run_id), so toolUseId -> run is exact. The flag is set on the run itself, so the receipt of a
+  // run with a transcript is skipped in every grouping (engine, size, overall) even when the run and its transcript land in different engine buckets.
+  const trIds = new Set(trs.map((t) => t.toolUseId));
+  for (const r of runs) r.hasTranscript = trIds.has(r.id);
   for (const t of trs) { slot('sonnet-subagent').trs.push(t); if (t.worktree) slot('sonnet-subagent-wt').trs.push(t); }
   for (const e of ENGINES) slot(e);
   const result = { window_days: opts.days, now_epoch: opts.now, engines: {} };

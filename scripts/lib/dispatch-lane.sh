@@ -80,25 +80,32 @@ dispatch_brief_header_json() {
 }
 
 # dispatch_size_value [prompt-file] [brief-header-json]  prints XS|S|M|L|XL or the empty string. Source order: $AUTOPILOT_DISPATCH_SIZE,
-# then the brief header Size (from the given header json, else parsed from the file). Anything outside the five values is "" (never guessed).
+# then the brief header Size (from the given header json, else parsed from the file). Anything outside the five values is "" (never guessed,
+# no case folding). A non-empty $AUTOPILOT_DISPATCH_SIZE always decides: an invalid value is "" and does NOT fall through to the brief.
+# The header json comes from dispatch_brief_header_json, whose values never contain a double quote, so the first "size" key is the real one.
 dispatch_size_value() {
   local v="${AUTOPILOT_DISPATCH_SIZE:-}" h="${2:-}"
-  case "$v" in XS|S|M|L|XL) printf '%s' "$v"; return 0 ;; esac
+  if [ -n "$v" ]; then
+    case "$v" in XS|S|M|L|XL) printf '%s' "$v" ;; esac
+    return 0
+  fi
   [ -n "$h" ] || h="$(dispatch_brief_header_json "${1:-}")"
-  if [[ "$h" =~ \"size\":\ \"([A-Za-z]+)\" ]]; then
+  if [[ "$h" =~ \"size\"[[:space:]]*:[[:space:]]*\"([^\"]*)\" ]]; then
     v="${BASH_REMATCH[1]}"
-    case "$v" in XS|S|M|L|XL) printf '%s' "$v"; return 0 ;; esac
+    case "$v" in XS|S|M|L|XL) printf '%s' "$v" ;; esac
   fi
   return 0
 }
 
-# dispatch_size_json [prompt-file] [brief-header-json]  prints "M" (quoted) or null.
+# dispatch_size_json [prompt-file] [brief-header-json] [resolved-size]  prints "M" (quoted) or null. A 3rd argument that is
+# set (even empty) is a size resolved earlier in the run and is used as is, so the manifest and the ledger cannot disagree.
 dispatch_size_json() {
-  local v; v="$(dispatch_size_value "${1:-}" "${2:-}")"
+  local v
+  if [ "$#" -ge 3 ]; then v="$3"; case "$v" in XS|S|M|L|XL) ;; *) v="" ;; esac; else v="$(dispatch_size_value "${1:-}" "${2:-}")"; fi
   if [ -n "$v" ]; then printf '"%s"' "$v"; else printf 'null'; fi
 }
 
-# dispatch_attr_fields <prompt-file> <runner> <endpoint> [commit-sha] [brief-header-json]  prints `, "fleet_task": .., "pool": .., "commit": .., "brief_header": .., "endpoint": ..`
+# dispatch_attr_fields <prompt-file> <runner> <endpoint> [commit-sha] [brief-header-json] [resolved-size]  prints `, "fleet_task": .., "pool": .., "commit": .., "brief_header": .., "endpoint": ..`
 # for the run manifest. commit is only known once the run ended (a 7-64 hex sha), else null.
 # endpoint is "<name>" when $3 matches ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$, else null.
 dispatch_attr_fields() {
@@ -107,7 +114,8 @@ dispatch_attr_fields() {
   [[ "${4:-}" =~ ^[0-9a-f]{7,64}$ ]] && commit="\"$4\""
   [[ "${3:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] && endpoint="\"$3\""
   local bh="${5:-$(dispatch_brief_header_json "${1:-}")}"
-  printf ', "fleet_task": %s, "pool": %s, "commit": %s, "brief_header": %s, "size": %s, "endpoint": %s' "$(dispatch_fleet_task_json "${1:-}")" "$(dispatch_pool_json "${2:-}" "${3:-}")" "$commit" "$bh" "$(dispatch_size_json "${1:-}" "$bh")" "$endpoint"
+  local sz; if [ "$#" -ge 6 ]; then sz="$(dispatch_size_json "${1:-}" "$bh" "$6")"; else sz="$(dispatch_size_json "${1:-}" "$bh")"; fi
+  printf ', "fleet_task": %s, "pool": %s, "commit": %s, "brief_header": %s, "size": %s, "endpoint": %s' "$(dispatch_fleet_task_json "${1:-}")" "$(dispatch_pool_json "${2:-}" "${3:-}")" "$commit" "$bh" "$sz" "$endpoint"
   return 0
 }
 

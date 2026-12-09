@@ -118,8 +118,17 @@ for rail in hetero author; do
   eq "<null>" "$(size_of $rail "$SZBAD" "$TEST_TMP/s-$rail-bad")" "$rail: invalid Size -> null"
   eq "<null>" "$(size_of $rail "$SZLOW" "$TEST_TMP/s-$rail-low")" "$rail: lowercase Size -> null"
   eq "XL" "$(size_of $rail "$SZM" "$TEST_TMP/s-$rail-env" AUTOPILOT_DISPATCH_SIZE=XL)" "$rail: env beats brief"
-  eq "M" "$(size_of $rail "$SZM" "$TEST_TMP/s-$rail-envbad" AUTOPILOT_DISPATCH_SIZE=huge)" "$rail: invalid env falls through to brief"
+  eq "<null>" "$(size_of $rail "$SZM" "$TEST_TMP/s-$rail-envbad" AUTOPILOT_DISPATCH_SIZE=large)" "$rail: invalid env is null, does not fall through to the brief"
+  eq "<null>" "$(size_of $rail "$SZM" "$TEST_TMP/s-$rail-envlow" AUTOPILOT_DISPATCH_SIZE=m)" "$rail: lowercase env is null, not folded"
 done
 eq "\"S\"" "$(. "$LIB"; unset AUTOPILOT_DISPATCH_SIZE; dispatch_size_json "$HDR")" "resolver: Size S"
 eq "null" "$(. "$LIB"; unset AUTOPILOT_DISPATCH_SIZE; dispatch_size_json "$TEST_TMP/missing-file")" "resolver: unreadable brief -> null"
+# resolver: env decides when set (invalid -> empty), header json is parsed tolerantly, snapshot argument wins
+eq "" "$(. "$LIB"; AUTOPILOT_DISPATCH_SIZE=large dispatch_size_value "$SZM")" "resolver: invalid env, brief M -> empty"
+eq "M" "$(. "$LIB"; unset AUTOPILOT_DISPATCH_SIZE; dispatch_size_value "" '{"engine": null,"size":"M","lane": null}')" "resolver: header json without a space after the colon"
+eq "M" "$(. "$LIB"; unset AUTOPILOT_DISPATCH_SIZE; dispatch_size_value "" '{"size"  :   "M"}')" "resolver: header json with extra spaces"
+eq "" "$(. "$LIB"; unset AUTOPILOT_DISPATCH_SIZE; dispatch_size_value "" '{"size": "m"}')" "resolver: lowercase header size -> empty"
+eq "null" "$(. "$LIB"; unset AUTOPILOT_DISPATCH_SIZE; dispatch_size_json "$SZM" "" "")" "resolver: resolved-size snapshot (empty) wins over the brief"
+eq "\"L\"" "$(. "$LIB"; AUTOPILOT_DISPATCH_SIZE=S dispatch_size_json "$SZM" "" L)" "resolver: resolved-size snapshot L wins over a later env"
+eq "XL" "$(. "$LIB"; DISPATCH_POOL_JSON_CACHE=null; printf '{"x":0%s}' "$(AUTOPILOT_DISPATCH_SIZE=S dispatch_attr_fields "$SZM" grok "" "" '{"size": "M"}' XL)" | node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(0,"utf8")).size))')" "attr_fields: 6th argument (snapshot) is what the manifest records"
 finalize_test

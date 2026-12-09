@@ -629,6 +629,39 @@ function withTempHome(fn) {
   }
 }
 
+// The rail's allowlist env must carry the Fleet-Task id (dispatch-hetero refuses a dispatch without one)
+// and the CN gate's LAN-locality hosts. RED before the passthrough: the stub sees neither.
+{
+  const seenPath = path.join(tempRoot, 'stub-env-seen.json');
+  const stub = path.join(tempRoot, 'stub-env.js');
+  fs.writeFileSync(stub, `'use strict';
+const fs = require('fs');
+fs.writeFileSync(${JSON.stringify(seenPath)}, JSON.stringify({ task: process.env.AUTOPILOT_FLEET_TASK || null, hosts: process.env.AUTOPILOT_LOCAL_GATEWAY_HOSTS || null, mission: process.env.AUTOPILOT_MISSION_ID || null }));
+process.stdout.write(JSON.stringify({ status: 'engine_unavailable', error: 'stub', commit: null }) + '\\n');
+process.exit(2);
+`);
+  const wrapper = path.join(tempRoot, 'disp-env.sh');
+  fs.writeFileSync(wrapper, `#!/usr/bin/env bash\nexec ${process.execPath} ${stub} "$@"\n`);
+  fs.chmodSync(wrapper, 0o755);
+  withTempHome(() => {
+    const storeE = fs.mkdtempSync(path.join(tempRoot, 'store-env-'));
+    const rawE = fs.mkdtempSync(path.join(tempRoot, 'raw-env-'));
+    process.env.AUTOPILOT_QUALIFY_SEED = 'env-seed';
+    process.env.AUTOPILOT_FLEET_TASK = '01M9DXZKS1VV12J13N5VJAX1QD';
+    process.env.AUTOPILOT_LOCAL_GATEWAY_HOSTS = 'gw.example.test';
+    process.env.AUTOPILOT_MISSION_ID = 'must-not-leak';
+    try {
+      runImplQualification({ ...baseOptions(storeE), dispatchBin: wrapper, rawDir: rawE, testTruncateAfterCases: 1 });
+    } finally {
+      for (const k of ['AUTOPILOT_QUALIFY_SEED', 'AUTOPILOT_FLEET_TASK', 'AUTOPILOT_LOCAL_GATEWAY_HOSTS', 'AUTOPILOT_MISSION_ID']) delete process.env[k];
+    }
+    const seen = JSON.parse(fs.readFileSync(seenPath, 'utf8'));
+    equal(seen.task, '01M9DXZKS1VV12J13N5VJAX1QD', 'rail env carries AUTOPILOT_FLEET_TASK to the dispatcher');
+    equal(seen.hosts, 'gw.example.test', 'rail env carries AUTOPILOT_LOCAL_GATEWAY_HOSTS to the dispatcher');
+    equal(seen.mission, null, 'rail env is still an allowlist (a mission marker does not leak)');
+  });
+}
+
 // # RED at 83539bfe4: endpoint row still {name, base_url: <lan-url>, transport_security}; AssertionError at engine-qualify-impl.test.js:454 exit 1. Later ledger assertions not reached (script aborts); base has no dispatch_error_class, agent_log_tail, or integrity_violation_details.
 // Ledger evidence: engine_unavailable keeps a redacted dispatch error and log tail.
 // Exit 2 is the harness-owned rail status classifyCase already maps to

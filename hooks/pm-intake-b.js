@@ -21,6 +21,16 @@
  * logged after a host-name scan against `$PM_HOST_DENY_FILE` (default /etc/lab/deny.txt;
  * missing file = no scan; a hit refuses the write and blocks).
  *
+ * Dispatch-body verdict (chores plan §3.7 item 2): a successful `mcp__fleet__dispatch` (no is_error,
+ * message_id in the result) whose `task` own first 5 lines (any line break) carry a qualified `判定：` line
+ * (same evidence / 待確認 / 擁有 lane rules, checked on those 5 lines only) is bound to that
+ * dispatch. When EVERY dispatch of the turn has one, the turn passes without the script call.
+ * If any dispatch lacks a qualified line, or the line is past line 5, the old rules apply
+ * unchanged (script record, reply verdict, else block). Only structured dispatches are relaxed: any
+ * Bash command mentioning both `fleet` and `dispatch` disables it for the turn. Even when relaxed, the
+ * advice-with-options check still runs. Machine-written ledgers such as
+ * `pm-intake-chore.jsonl` are never read here.
+ *
  * Missing pieces block once: `{"decision":"block","reason":...}`. `stop_hook_active: true`
  * does not block again. A missing transcript (ENOENT) and other internal errors fail open
  * (one stderr line, exit 0). A transcript that exists but cannot be read (anything except
@@ -94,17 +104,100 @@ function lastAssistantText(entries) {
 }
 
 function turnDispatched(entries, userIdx) {
+  // Tool set that counts as a dispatch: mcp__fleet__dispatch and Bash `fleet dispatch` only.
   for (const entry of entries.slice(userIdx + 1)) {
     if (roleOf(entry) !== 'assistant') continue;
     const content = entry.message && entry.message.content;
     if (!Array.isArray(content)) continue;
     for (const b of content) {
       if (!b || b.type !== 'tool_use') continue;
-      if (b.name === 'mcp__fleet__dispatch') return true;
+      if (b.name === 'mcp__fleet__dispatch') {
+        // A dispatch with a result that failed does not need a verdict; no result found keeps the old rule.
+        const r = b.id ? resultFor(entries, userIdx, b.id) : null;
+        if (r && !dispatchSucceeded(r)) continue;
+        return true;
+      }
       if (b.name === 'Bash' && b.input && /fleet\s+dispatch/.test(String(b.input.command || ''))) return true;
     }
   }
   return false;
+}
+
+const BODY_HEAD_LINES = 5;
+const LINE_SPLIT_RE = /\r\n|\r|\n|\u2028|\u2029/;
+
+function resultFor(entries, userIdx, id) {
+  for (const entry of entries.slice(userIdx + 1)) {
+    if (roleOf(entry) !== 'user') continue;
+    const content = entry.message && entry.message.content;
+    if (!Array.isArray(content)) continue;
+    for (const b of content) {
+      if (b && b.type === 'tool_result' && b.tool_use_id === id) return b;
+    }
+  }
+  return null;
+}
+
+function resultText(r) {
+  if (!r) return '';
+  if (typeof r.content === 'string') return r.content;
+  if (Array.isArray(r.content)) return r.content.map((x) => (x && typeof x.text === 'string' ? x.text : '')).join('\n');
+  return '';
+}
+
+// Success = no is_error, result text parses as JSON, and message_id is a non-empty string.
+// Anything unparseable counts as failure (fail closed: no relaxation).
+function dispatchSucceeded(result) {
+  if (!result || result.is_error === true) return false;
+  try {
+    const o = JSON.parse(resultText(result));
+    return !!o && typeof o.message_id === 'string' && o.message_id.length > 0;
+  } catch { return false; }
+}
+
+// Only structured `mcp__fleet__dispatch` calls that succeeded (see dispatchSucceeded).
+function turnDispatchBodies(entries, userIdx) {
+  const bodies = [];
+  for (const entry of entries.slice(userIdx + 1)) {
+    if (roleOf(entry) !== 'assistant') continue;
+    const content = entry.message && entry.message.content;
+    if (!Array.isArray(content)) continue;
+    for (const b of content) {
+      if (!b || b.type !== 'tool_use' || b.name !== 'mcp__fleet__dispatch') continue;
+      const r = resultFor(entries, userIdx, b.id);
+      if (!dispatchSucceeded(r)) continue;
+      bodies.push(String((b.input && b.input.task) || ''));
+    }
+  }
+  return bodies;
+}
+
+// Known limitation (accepted, not fixed): this hook is a self-discipline prompt, not a security
+// boundary; it only guards against non-adversarial wording. A read-only command whose text contains
+// both `fleet` and `dispatch` falls back to the old rules for the turn; that trade-off is deliberate.
+// Fail closed: any Bash command that mentions both words (quotes, backslashes, newlines ignored)
+// disables the relaxation for the whole turn.
+function turnHasBashDispatchWords(entries, userIdx) {
+  for (const entry of entries.slice(userIdx + 1)) {
+    if (roleOf(entry) !== 'assistant') continue;
+    const content = entry.message && entry.message.content;
+    if (!Array.isArray(content)) continue;
+    for (const b of content) {
+      if (!b || b.type !== 'tool_use' || b.name !== 'Bash' || !b.input) continue;
+      const n = String(b.input.command || '').replace(/["'\\\r\n\u2028\u2029]/g, '').toLowerCase();
+      if (n.includes('fleet') && n.includes('dispatch')) return true;
+    }
+  }
+  return false;
+}
+
+// Returns {ok, kind, window} for one dispatch body: a qualified verdict in its first 5 lines.
+function bodyVerdict(text) {
+  const head = text.replace(/^\uFEFF/, '').split(LINE_SPLIT_RE).slice(0, BODY_HEAD_LINES).join('\n');
+  const verdict = verdictAt(head);
+  if (!verdict) return { ok: false };
+  if (missingPieces(head, verdict).length) return { ok: false };
+  return { ok: true, kind: verdict.kind, window: verdict.window };
 }
 
 function isAdvice(text) {
@@ -194,9 +287,25 @@ function decide(input) {
   const text = lastAssistantText(entries);
   if (!text.trim()) return { action: 'pass' };
   const userIdx = lastUserIndex(entries);
+  const bodies = turnHasBashDispatchWords(entries, userIdx) ? [] : turnDispatchBodies(entries, userIdx);
+  const checked = bodies.map(bodyVerdict);
+  const relaxed = checked.length > 0 && checked.every((c) => c.ok);
   const verdict = verdictAt(text);
   if (!verdict) {
-    if (!turnDispatched(entries, userIdx) && !isAdvice(text)) return { action: 'pass' };
+    const needs = isAdvice(text) || (turnDispatched(entries, userIdx) && !relaxed);
+    if (!needs) {
+      if (!relaxed) return { action: 'pass' };
+      // Only here are dispatch bodies written to the log, so the host-name scan runs only here.
+      const names = denyNames(process.env.PM_HOST_DENY_FILE || '/etc/lab/deny.txt');
+      const bodyLogs = [];
+      for (const c of checked) {
+        const rec = JSON.stringify({ ts: new Date().toISOString(), verdict: c.kind, window: c.window, source: 'dispatch-body' });
+        const h = hostHit(rec, names);
+        if (h) return { action: 'block', reason: `主機名稱掃描命中 ${h}，拒絕寫入 intake 紀錄`, log: null };
+        bodyLogs.push(rec);
+      }
+      return { action: 'pass', log: bodyLogs.join('\n') };
+    }
     if (scriptRecordedThisTurn(entries, userIdx, input && input.session_id)) return { action: 'pass' };
     return {
       action: 'block',

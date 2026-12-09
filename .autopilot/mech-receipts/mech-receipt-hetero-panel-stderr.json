@@ -1,0 +1,50 @@
+{
+  "plan": "autopilot:project/plans/2026-12-09-hetero-panel-stderr.md@319e692b3566a037e7a25213846278dae15d077c#hetero-panel-stderr",
+  "plan_base_sha": "319e692b3566a037e7a25213846278dae15d077c",
+  "trio_artifact": "trio-hetero-panel-stderr.json",
+  "pm_ruling": "01M9CY737K7T7JEJ22JJXY1KHC",
+  "note": "PM ruling 01M9CY737K7T7JEJ22JJXY1KHC: one single-seat SHIP-AS-IS review (of 3d18bd4adf805baf12b2914128c79d1d197a3af5) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "hetero-panel-stderr",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "3d18bd4adf805baf12b2914128c79d1d197a3af5",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/hetero-panel.sh, platforms/codex/plugin/scripts/hetero-panel.sh, scripts/dispatch-panel.js, platforms/codex/plugin/scripts/dispatch-panel.js, scripts/dispatch-panel.test.js, and scripts/hetero-panel.test.sh against the all-failed diagnostics spec and all three g2 must-fixes; evidence=both hetero-panel.sh copies open stderr_path with O_RDONLY|O_NONBLOCK followed by fstatSync(rfd).isFile() and finally closeSync (tested by writerless FIFO test #12), writeAtomic0600 executes O_CREAT|O_EXCL openSync before the try/catch unlink cleanup so EEXIST cannot unlink unowned entries (tested by preload collision test #13), test #11 replaces chmod 000 with a directory fixture that fails via !isFile() even under privileged execution, both dispatch-panel.js copies persist non-empty stderr with 0600 on failed and timed-out seats, and plugin/root copies match identically; conclusion=all three g2 must-fixes and the base all-failed stderr/rc retention requirements are satisfied with matching regression tests and no in-scope MUST-FIX defect remains",
+      "raw_log": "/tmp/dispatch-review-log-ZNbh1l",
+      "error": null,
+      "usage": {
+        "total_tokens": 23352,
+        "input_tokens": 14344,
+        "output_tokens": 9008,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "diff_sha256": "290c010fac9eedd55c7d833597d6537d085eedc7d8f4a91ec3497ae3db901693",
+      "head_sha": "3d18bd4adf805baf12b2914128c79d1d197a3af5"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-panel.js",
+      "mode": "100644",
+      "before": "a8ad068e9b0ccfebc5a35c13da54a603adcaca6c",
+      "after": "d64d8e713d7411a1027bedf4e3ae5d56d1eb6a8f"
+    },
+    {
+      "path": "scripts/hetero-panel.sh",
+      "mode": "100755",
+      "before": "8801af57ca5bfd042c798a7bd8e89260293e716a",
+      "after": "365f46bc3d5e160b89bcd8f5ce563e0071e53571"
+    }
+  ]
+}

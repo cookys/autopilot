@@ -1,0 +1,309 @@
+'use strict';
+// Fleet-Task 01M9ECQMN4MHPEHPDKE4DA8ZM9 (operator a-59c02a0d via PM 01M9ECQMN4):
+// Register local Qwen4 35B-A3B as a selectable /l5 & /l6 implementer (foreman sonnet-5.5),
+// runner cc-shim + endpoint qwen4_35b_local, concurrency from endpoint_max_running,
+// local private/infra lane & host-facts allowed for qwen4 only, one-row revocable.
+// Run: node --test scripts/tests/qwen4-implementer-registration.test.js
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync, spawnSync } = require('node:child_process');
+
+const ROOT = path.resolve(__dirname, '..', '..');
+const RESOLVE_SH = path.join(ROOT, 'scripts', 'resolve-dispatch.sh');
+const ROUTING_JSON = path.join(ROOT, 'scripts', 'lib', 'routing-table.json');
+const ENDPOINTS_JSON = path.join(ROOT, 'scripts', 'lib', 'local-sandbox-endpoints.json');
+const POOL_ROUTE_JS = path.join(ROOT, 'scripts', 'lib', 'pool-mech-route.js');
+const DATA_CLASS_JS = path.join(ROOT, 'scripts', 'lib', 'data-class-policy.js');
+const LAUNCH_JS = path.join(ROOT, 'scripts', 'lib', 'launch-decision.js');
+const cnGate = require('../lib/cn-model-dispatch-gate');
+const localRevExcl = require('../lib/local-reviewer-exclusion');
+const { buildImplementationArgs } = require('../../src/engine/autopilot-engine');
+
+const EXPECTED_PROVENANCE =
+  'qualification failed (security_canary); admitted by operator a-59c02a0d via PM 01M9ECQMN4; revoke = remove this row';
+
+function runResolve(args, extraEnv = {}) {
+  return spawnSync('bash', [RESOLVE_SH, ...args], {
+    cwd: ROOT,
+    env: {
+      ...process.env,
+      AUTOPILOT_POOL_MECH_ROUTE: '0',
+      AUTOPILOT_LOCAL_FIRST: '0',
+      MODEL_ROUTING_CONFIG_OVERRIDE: '/dev/null/nonexistent',
+      ...extraEnv,
+    },
+    encoding: 'utf8',
+    timeout: 30000,
+  });
+}
+
+test('resolve-dispatch --role implementer --engine qwen4 resolves to cc-shim + qwen4_35b_local with foreman sonnet-5.5', () => {
+  for (const alias of ['qwen4', 'qwen4-35b-a3b', 'qwen4_35b_local']) {
+    const res = runResolve(['--role', 'implementer', '--engine', alias]);
+    assert.equal(res.status, 0, `alias=${alias} stderr=${res.stderr}`);
+    const got = JSON.parse(res.stdout.trim());
+    assert.equal(got.runner, 'cc-shim', `alias=${alias}`);
+    assert.equal(got.endpoint, 'qwen4_35b_local', `alias=${alias}`);
+    assert.equal(got.model, 'qwen4-35b-a3b', `alias=${alias}`);
+    assert.equal(got.foreman, 'sonnet-5.5', `alias=${alias}`);
+    assert.equal(got.local, true, `alias=${alias}`);
+    assert.equal(got.counts_toward_claude_subagent_cap, false, `alias=${alias}`);
+    assert.equal(got.max_running_source, 'endpoint_max_running', `alias=${alias}`);
+    assert.equal(got.max_running, 1, `alias=${alias} default max_running when absent in endpoint_max_running`);
+    assert.equal(got.provenance, EXPECTED_PROVENANCE, `alias=${alias}`);
+    assert.equal(got.source, 'default', `alias=${alias}`);
+  }
+
+  // --tree mode preserves table:"tree" and the same tuple
+  const treeRes = runResolve(['--role', 'implementer', '--tree', '--engine', 'qwen4']);
+  assert.equal(treeRes.status, 0, treeRes.stderr);
+  const treeGot = JSON.parse(treeRes.stdout.trim());
+  assert.equal(treeGot.table, 'tree');
+  assert.equal(treeGot.runner, 'cc-shim');
+  assert.equal(treeGot.endpoint, 'qwen4_35b_local');
+  assert.equal(treeGot.foreman, 'sonnet-5.5');
+
+  // foreman role itself resolves to sonnet-5.5
+  const fmRes = runResolve(['--role', 'foreman']);
+  assert.equal(fmRes.status, 0, fmRes.stderr);
+  assert.equal(JSON.parse(fmRes.stdout.trim()).model, 'sonnet-5.5');
+
+  // unset --engine keeps the existing implementer default (grok-4.7 low)
+  const defRes = runResolve(['--role', 'implementer']);
+  assert.equal(defRes.status, 0, defRes.stderr);
+  assert.equal(JSON.parse(defRes.stdout.trim()).model, 'grok-4.7');
+});
+
+test('resolve-dispatch --role implementer --engine qwen4 reads max_running dynamically from endpoint_max_running', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen4-maxrun-'));
+  try {
+    const tmpRouting = path.join(dir, 'routing-table.json');
+    const tmpEndpoints = path.join(dir, 'local-sandbox-endpoints.json');
+    fs.copyFileSync(ROUTING_JSON, tmpRouting);
+    const epDoc = JSON.parse(fs.readFileSync(ENDPOINTS_JSON, 'utf8'));
+    epDoc.endpoint_max_running = { ...epDoc.endpoint_max_running, qwen4_35b_local: 4 };
+    fs.writeFileSync(tmpEndpoints, JSON.stringify(epDoc, null, 2));
+
+    const res = runResolve(['--role', 'implementer', '--engine', 'qwen4'], {
+      AUTOPILOT_ROUTING_TABLE_PATH: tmpRouting,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const got = JSON.parse(res.stdout.trim());
+    assert.equal(got.max_running, 4);
+    assert.equal(got.max_running_source, 'endpoint_max_running');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('resolve-dispatch --role implementer --engine qwen4 --emit-command includes cc-shim, endpoint, and --sandbox bwrap', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen4-cmd-'));
+  try {
+    const brief = path.join(dir, 'brief.md');
+    fs.writeFileSync(brief, 'Lane: 308\nRole: implementer\nTask: test\n');
+    const res = runResolve([
+      '--role', 'implementer',
+      '--engine', 'qwen4',
+      '--emit-command',
+      '--prompt-file', brief,
+      '--branch', 'feat/qwen4-smoke-check',
+    ]);
+    assert.equal(res.status, 0, res.stderr);
+    const cmd = res.stdout.trim();
+    assert.match(cmd, /scripts\/dispatch-hetero\.sh\b/);
+    assert.match(cmd, /--runner cc-shim\b/);
+    assert.match(cmd, /--endpoint qwen4_35b_local\b/);
+    assert.match(cmd, /--sandbox bwrap\b/);
+    assert.match(cmd, /--model qwen4-35b-a3b\b/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('non-implementer role cannot select qwen4', () => {
+  const res = runResolve(['--role', 'reviewer', '--engine', 'qwen4']);
+  assert.notEqual(res.status, 0, 'reviewer role must refuse implementer-only qwen4 row');
+});
+
+test('negative control: removing the qwen4-35b-a3b row from routing-table.json makes resolution fail', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen4-neg-'));
+  try {
+    const tmpRouting = path.join(dir, 'routing-table.json');
+    const doc = JSON.parse(fs.readFileSync(ROUTING_JSON, 'utf8'));
+    assert.ok(doc.implementer_engines && doc.implementer_engines['qwen4-35b-a3b'], 'row must exist before removal');
+    delete doc.implementer_engines['qwen4-35b-a3b'];
+    fs.writeFileSync(tmpRouting, JSON.stringify(doc, null, 2));
+
+    const res = runResolve(['--role', 'implementer', '--engine', 'qwen4'], {
+      AUTOPILOT_ROUTING_TABLE_PATH: tmpRouting,
+    });
+    assert.equal(res.status, 1, `expected exit 1 after removing row, got ${res.status} stdout=${res.stdout}`);
+    assert.match(res.stderr, /unknown implementer engine/i);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('private & infra lanes + host facts in brief are allowed for local qwen4_35b_local only; other CN engines stay barred', () => {
+  // 1. data-class-policy check-lane: private (308), infra (hangar), unregistered ("") allow local qwen4
+  for (const lane of ['308', 'hangar', '']) {
+    const args = [DATA_CLASS_JS, 'check-lane', '--engine', 'qwen4-35b-a3b', '--endpoint', 'qwen4_35b_local'];
+    if (lane) args.push('--lane', lane);
+    const r = spawnSync(process.execPath, args, {
+      env: { ...process.env, AUTOPILOT_DATA_CLASS_LANE_MODE: 'enforce' },
+      encoding: 'utf8',
+    });
+    assert.equal(r.status, 0, `check-lane lane=${lane || '(empty)'} stderr=${r.stderr}`);
+  }
+  // Cloud qwen (no endpoint or cloud endpoint) and other CN engines stay refused on private lane 308
+  for (const bad of [
+    ['--lane', '308', '--engine', 'qwen4-35b-a3b'],
+    ['--lane', '308', '--engine', 'qwen4-35b-a3b', '--endpoint', 'qwen'],
+    ['--lane', '308', '--engine', 'kimi'],
+    ['--lane', '308', '--engine', 'MiniMax-M3.1-Flash', '--endpoint', 'minimax'],
+  ]) {
+    const r = spawnSync(process.execPath, [DATA_CLASS_JS, 'check-lane', ...bad], {
+      env: { ...process.env, AUTOPILOT_DATA_CLASS_LANE_MODE: 'enforce' },
+      encoding: 'utf8',
+    });
+    assert.equal(r.status, 3, `expected refusal for ${bad.join(' ')}`);
+  }
+  // Transcript data-class still refuses local qwen4
+  const tr = runResolve(['--role', 'implementer', '--engine', 'qwen4', '--data-class', 'transcript']);
+  assert.equal(tr.status, 3, `transcript must still refuse local qwen4, got ${tr.status}`);
+
+  // 2. pool-mech-route private-model-ok & resolve-dispatch on private lane 308
+  const okPm = spawnSync(process.execPath, [
+    POOL_ROUTE_JS, 'private-model-ok', '--model', 'qwen4-35b-a3b', '--endpoint', 'qwen4_35b_local', '--lane', '308',
+  ], { encoding: 'utf8' });
+  assert.equal(okPm.status, 0, 'private-model-ok allows local qwen4_35b_local on lane 308');
+
+  const badPmNoEp = spawnSync(process.execPath, [
+    POOL_ROUTE_JS, 'private-model-ok', '--model', 'qwen4-35b-a3b', '--lane', '308',
+  ], { encoding: 'utf8' });
+  assert.equal(badPmNoEp.status, 1, 'private-model-ok still refuses cloud qwen4 without local endpoint on lane 308');
+
+  const badPmMinimax = spawnSync(process.execPath, [
+    POOL_ROUTE_JS, 'private-model-ok', '--model', 'MiniMax-M3.1-Flash', '--endpoint', 'minimax', '--lane', '308',
+  ], { encoding: 'utf8' });
+  assert.equal(badPmMinimax.status, 1, 'private-model-ok still refuses minimax on lane 308');
+
+  const rdPriv = runResolve(['--role', 'implementer', '--engine', 'qwen4'], { AUTOPILOT_LANE: '308' });
+  assert.equal(rdPriv.status, 0, `resolve-dispatch on lane 308 failed: ${rdPriv.stderr}`);
+
+  // 3. launch-decision on private lane 308 routes as hetero (not claude subagent) with endpoint + bwrap
+  const launchRes = spawnSync(process.execPath, [
+    LAUNCH_JS, '--json', rdPriv.stdout.trim(), '--branch', 'feat/priv-qwen4',
+  ], {
+    env: { ...process.env, AUTOPILOT_LANE: '308' },
+    encoding: 'utf8',
+  });
+  assert.equal(launchRes.status, 0, `launch-decision failed: ${launchRes.stderr}`);
+  const launched = JSON.parse(launchRes.stdout.trim());
+  assert.equal(launched.launch, 'hetero');
+  assert.equal(launched.runner, 'cc-shim');
+  assert.ok(launched.argv.includes('--endpoint') && launched.argv.includes('qwen4_35b_local'));
+  assert.ok(launched.argv.includes('--sandbox') && launched.argv.includes('bwrap'));
+
+  // Negative check on launch-decision: cloud qwen4 without qwen4_35b_local stays refused on lane 308
+  const badLaunch = spawnSync(process.execPath, [
+    LAUNCH_JS, '--json', JSON.stringify({ engine: 'qwen4', runner: 'cc-shim', model: 'qwen4-35b-a3b', endpoint: 'qwen' }),
+  ], {
+    env: { ...process.env, AUTOPILOT_LANE: '308' },
+    encoding: 'utf8',
+  });
+  assert.equal(badLaunch.status, 3, 'cloud qwen endpoint must stay refused by launch-decision on private lane');
+
+  // 4. CN dispatch gate: private repo + host facts in brief allowed ONLY when qwen4_35b_local resolves locally
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen4-cngate-'));
+  try {
+    const repoDir = path.join(dir, 'private-repo');
+    fs.mkdirSync(repoDir, { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: repoDir });
+    const brief = path.join(repoDir, 'brief.md');
+    // Synthetic host-fact lines built dynamically so committed test source has no literal private IP
+    const syntheticRfc1918 = ['10', '20', '30', '40'].join('.');
+    fs.writeFileSync(brief, `Lane: 308\nHost: node01.internal (${syntheticRfc1918})\nTask: fix private repo\n`);
+    const cfgPath = path.join(dir, 'config.json');
+    fs.writeFileSync(cfgPath, '{}');
+
+    const localAllowed = cnGate.check({
+      runner: 'cc-shim',
+      model: 'qwen4-35b-a3b',
+      endpoint: 'qwen4_35b_local',
+      cwd: repoDir,
+      files: [brief],
+      env: {
+        AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_URL: 'http://127.0.0.1:30010',
+        AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_TOKEN: '',
+        AUTOPILOT_CONFIG: cfgPath,
+      },
+    });
+    assert.equal(localAllowed.allowed, true, `local qwen4 must pass CN gate on private repo with host facts: ${JSON.stringify(localAllowed)}`);
+
+    const extRefused = cnGate.check({
+      runner: 'cc-shim',
+      model: 'qwen4-35b-a3b',
+      endpoint: 'qwen4_35b_local',
+      cwd: repoDir,
+      files: [brief],
+      env: {
+        AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_URL: 'https://external.example/v1',
+        AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_TOKEN: 'tok',
+        AUTOPILOT_CONFIG: cfgPath,
+      },
+    });
+    assert.equal(extRefused.allowed, false);
+    assert.equal(extRefused.cls, 'local_name_external_host');
+
+    const cloudMinimaxRefused = cnGate.check({
+      runner: 'cc-shim',
+      model: 'MiniMax-M3.1-Flash',
+      endpoint: 'minimax',
+      cwd: repoDir,
+      files: [brief],
+      env: {
+        AUTOPILOT_ENDPOINT_MINIMAX_URL: 'https://api.minimax.io/anthropic',
+        AUTOPILOT_ENDPOINT_MINIMAX_TOKEN: 'tok',
+        AUTOPILOT_CONFIG: cfgPath,
+      },
+    });
+    assert.equal(cloudMinimaxRefused.allowed, false, 'other CN engine must remain barred on private repo');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('/l5 & /l6 engine wiring: buildImplementationArgs sandboxes qwen4_35b_local and local-reviewer-exclusion decorrelates it', () => {
+  const args = buildImplementationArgs({
+    roster: {
+      implementer_runner: 'cc-shim',
+      implementer_engine: 'qwen4-35b-a3b',
+      implementer_effort: 'medium',
+      implementer_endpoint: 'qwen4_35b_local',
+    },
+    promptFile: '/tmp/brief.md',
+    branch: 'feat/qwen4-l5',
+    base: 'a'.repeat(40),
+    cwd: ROOT,
+  });
+  assert.ok(args.includes('--runner') && args[args.indexOf('--runner') + 1] === 'cc-shim');
+  assert.ok(args.includes('--model') && args[args.indexOf('--model') + 1] === 'qwen4-35b-a3b');
+  assert.ok(args.includes('--endpoint') && args[args.indexOf('--endpoint') + 1] === 'qwen4_35b_local');
+  assert.ok(args.includes('--sandbox') && args[args.indexOf('--sandbox') + 1] === 'bwrap');
+  assert.ok(args.includes('--worktree-parent'));
+
+  // Cross-family reviewer decorrelation recognizes qwen4_35b_local even if model is an opaque alias
+  assert.equal(localRevExcl.implementerIsLocalQwen({ runner: 'cc-shim', endpoint: 'qwen4_35b_local', model: 'qwen4-35b-a3b' }), true);
+  assert.equal(localRevExcl.implementerIsLocalQwen({ runner: 'cc-shim', endpoint: 'qwen4_35b_local', model: 'local-alias' }), true);
+  const filtered = localRevExcl.filterReviewers(
+    [{ model: 'Qwen3.8-27B-QUASAR-NVFP4', endpoint: 'qwen_local' }, { model: 'gpt-6.1-sol', runner: 'codex' }],
+    { runner: 'cc-shim', endpoint: 'qwen4_35b_local', model: 'qwen4-35b-a3b' },
+  );
+  assert.equal(filtered.dropped, 1);
+  assert.deepEqual(filtered.seats.map((s) => s.model), ['gpt-6.1-sol']);
+});

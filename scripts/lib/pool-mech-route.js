@@ -158,7 +158,8 @@ function main() {
     process.stdout.write(JSON.stringify(r) + '\n');
   } else if (cmd === 'private-model-ok') {
     const m = arg('--model') || '';
-    const bad = isPrivateLane(cfg, lane) && new RegExp(cfg.private_barred_model_pattern, 'i').test(m) && !privateNameOk(m);
+    const ep = arg('--endpoint') || '';
+    const bad = isPrivateLane(cfg, lane) && new RegExp(cfg.private_barred_model_pattern, 'i').test(m) && !privateNameOk(m, ep);
     process.exit(bad ? 1 : 0);
   } else {
     process.stderr.write('usage: pool-mech-route.js route|private-model-ok ...\n');

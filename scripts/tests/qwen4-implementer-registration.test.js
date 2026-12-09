@@ -55,7 +55,7 @@ test('resolve-dispatch --role implementer --engine qwen4 resolves to cc-shim + q
     assert.equal(got.local, true, `alias=${alias}`);
     assert.equal(got.counts_toward_claude_subagent_cap, false, `alias=${alias}`);
     assert.equal(got.max_running_source, 'endpoint_max_running', `alias=${alias}`);
-    assert.equal(got.max_running, 1, `alias=${alias} default max_running when absent in endpoint_max_running`);
+    assert.equal(got.max_running, 16, `alias=${alias} committed cap (single-GPU while GPU1 is lent; 28 when both)`);
     assert.equal(got.provenance, EXPECTED_PROVENANCE, `alias=${alias}`);
     assert.equal(got.source, 'default', `alias=${alias}`);
   }

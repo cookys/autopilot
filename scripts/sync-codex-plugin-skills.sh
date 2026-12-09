@@ -95,6 +95,7 @@ SCRIPT_EXCLUDES=(
   # Claude-only tools: they read Claude transcripts or the Claude TUI sources (hooks/*-lib.js, mods/tux), none of which the
   # Codex package carries, so a mirrored copy fails to load. Excluded rather than half-mirrored.
   "ansi-to-html-grid.js"
+  "hook-member-stats.js"
   "pm-auto-handoff.js"
   "ticket-claude-usage.js"
   "wasted-turns-report.js"

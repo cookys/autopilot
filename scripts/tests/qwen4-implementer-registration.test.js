@@ -19,6 +19,8 @@ const ENDPOINTS_JSON = path.join(ROOT, 'scripts', 'lib', 'local-sandbox-endpoint
 const POOL_ROUTE_JS = path.join(ROOT, 'scripts', 'lib', 'pool-mech-route.js');
 const DATA_CLASS_JS = path.join(ROOT, 'scripts', 'lib', 'data-class-policy.js');
 const LAUNCH_JS = path.join(ROOT, 'scripts', 'lib', 'launch-decision.js');
+const { decide: launchDecide } = require('../lib/launch-decision');
+const { build: buildDispatchCommand } = require('../lib/dispatch-command');
 const cnGate = require('../lib/cn-model-dispatch-gate');
 const localRevExcl = require('../lib/local-reviewer-exclusion');
 const { buildImplementationArgs } = require('../../src/engine/autopilot-engine');
@@ -306,4 +308,89 @@ test('/l5 & /l6 engine wiring: buildImplementationArgs sandboxes qwen4_35b_local
   );
   assert.equal(filtered.dropped, 1);
   assert.deepEqual(filtered.seats.map((s) => s.model), ['gpt-6.1-sol']);
+});
+
+test('scope isolation: other cc-shim engines (minimax, qwen_local, glm_local) keep develop argv and command unchanged', () => {
+  // 1. launch-decision.js: minimax (another cc-shim engine with endpoint) keeps exact develop argv (no --endpoint, no --sandbox)
+  const mmLaunch = launchDecide(
+    {
+      engine: 'minimax',
+      runner: 'cc-shim',
+      model: 'MiniMax-M3.1-Flash',
+      endpoint: 'minimax',
+      pool: 'minimax',
+      source: 'pool-route',
+    },
+    { branch: 'feat/mm-argv-check', 'prompt-file': '/tmp/brief.md' },
+    {},
+  );
+  assert.equal(mmLaunch.code, 0, mmLaunch.err);
+  assert.deepEqual(mmLaunch.out.argv, [
+    'scripts/dispatch-hetero.sh',
+    '--runner', 'cc-shim',
+    '--model', 'MiniMax-M3.1-Flash',
+    '--no-campaign',
+    '--pin-reason', 'pool-route minimax',
+    '--branch', 'feat/mm-argv-check',
+    '--prompt-file', '/tmp/brief.md',
+  ]);
+
+  // 2. launch-decision.js: other local cc-shim routes (qwen_local, glm_local) also keep exact develop argv
+  for (const other of [
+    { engine: 'qwen_local', runner: 'cc-shim', model: 'Qwen3.8-27B', endpoint: 'qwen_local' },
+    { engine: 'glm_local', runner: 'cc-shim', model: 'glm-5.3-flash', endpoint: 'glm_local', local: true },
+  ]) {
+    const res = launchDecide(other, {}, {});
+    assert.equal(res.code, 0, res.err);
+    assert.deepEqual(res.out.argv, [
+      'scripts/dispatch-hetero.sh',
+      '--runner', 'cc-shim',
+      '--model', other.model,
+      '--no-campaign',
+      '--pin-reason', `pool-route ${other.engine}`,
+    ], `launch-decision leaked extra flags for ${other.engine}`);
+  }
+
+  // 3. dispatch-command.js: minimax, qwen_local, glm_local keep exact develop command (no --sandbox bwrap)
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen4-scope-'));
+  try {
+    const brief = path.join(dir, 'brief.md');
+    fs.writeFileSync(brief, 'Lane: autopilot\nRole: implementer\nTask: scope check\n');
+
+    const mmCmd = buildDispatchCommand({
+      json: JSON.stringify({
+        role: 'implementer',
+        engine: 'minimax',
+        runner: 'cc-shim',
+        endpoint: 'minimax',
+        model: 'MiniMax-M3.1-Flash',
+      }),
+      promptFile: brief,
+      branch: 'feat/mm-cmd-check',
+      repoDir: ROOT,
+    });
+    assert.equal(
+      mmCmd.command,
+      `scripts/dispatch-hetero.sh --branch feat/mm-cmd-check --no-campaign --prompt-file ${brief} --runner cc-shim --endpoint minimax --model MiniMax-M3.1-Flash`,
+    );
+
+    for (const [label, route] of [
+      ['qwen_local', { role: 'implementer', runner: 'cc-shim', endpoint: 'qwen_local', model: 'Qwen3.8-27B' }],
+      ['glm_local', { role: 'implementer', runner: 'cc-shim', endpoint: 'glm_local', model: 'glm-5.3-flash', local: true }],
+    ]) {
+      const cmd = buildDispatchCommand({
+        json: JSON.stringify(route),
+        promptFile: brief,
+        branch: `feat/${label}-cmd-check`,
+        repoDir: ROOT,
+      });
+      assert.equal(
+        cmd.command,
+        `scripts/dispatch-hetero.sh --branch feat/${label}-cmd-check --no-campaign --prompt-file ${brief} --runner cc-shim --endpoint ${route.endpoint} --model ${route.model}`,
+        `dispatch-command leaked --sandbox for ${label}`,
+      );
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

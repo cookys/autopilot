@@ -10,7 +10,6 @@
 const fs = require('node:fs');
 const cp = require('node:child_process');
 const { laneFromPromptFile, laneFromRepo } = require('./data-class-policy.js');
-const { localEndpoints } = require('./cn-model-dispatch-gate.js');
 
 const SAFE = /^[A-Za-z0-9._\/-]+$/;
 
@@ -42,11 +41,9 @@ function build({ json, promptFile, branch, repoDir }) {
   }
   if (r.runner && /^[A-Za-z0-9._-]+$/.test(r.runner)) args.push('--runner', r.runner);
   if (r.endpoint && /^[A-Za-z0-9._-]+$/.test(r.endpoint)) args.push('--endpoint', r.endpoint);
-  const isLocalSandbox = r.runner === 'cc-shim' && (
-    r.local === true
-    || (r.endpoint && localEndpoints().some((ep) => String(ep).toLowerCase() === String(r.endpoint).toLowerCase()))
-  );
-  if (isLocalSandbox) args.push('--sandbox', 'bwrap');
+  if (r.runner === 'cc-shim' && r.local === true && String(r.endpoint || '').toLowerCase() === 'qwen4_35b_local') {
+    args.push('--sandbox', 'bwrap');
+  }
   if (r.model && /^[A-Za-z0-9._\/-]+$/.test(r.model)) args.push('--model', r.model);
   return { command: args.join(' '), warnings };
 }

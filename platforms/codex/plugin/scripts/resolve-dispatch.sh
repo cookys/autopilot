@@ -52,15 +52,19 @@ DATA_CLASS_JS="$SCRIPT_DIR/lib/data-class-policy.js"
 
 # Print the resolved JSON. When --data-class is set, refuse first (exit 3, reason on stderr).
 # The gate reads only the policy file. A non-zero node status is this script's status.
-finish_ok() {
-  local model="$1" json="$2" rc=0
+check_data_class() {
+  local model="$1" endpoint="$2"
   if [[ -n "$DATA_CLASS" ]]; then
     local -a args=(check --engine "$model" --data-class "$DATA_CLASS")
     [[ -n "$MODEL_PROBE" ]] && args+=(--model "$MODEL_PROBE")
-    [[ -n "$ENDPOINT" ]] && args+=(--endpoint "$ENDPOINT")
-    node "$DATA_CLASS_JS" "${args[@]}" || rc=$?
-    [[ "$rc" -eq 0 ]] || exit "$rc"
+    [[ -n "$endpoint" ]] && args+=(--endpoint "$endpoint")
+    node "$DATA_CLASS_JS" "${args[@]}"
   fi
+}
+
+finish_ok() {
+  local model="$1" json="$2"
+  check_data_class "$model" "$ENDPOINT" || exit $?
   printf '%s\n' "$json"
   exit 0
 }
@@ -180,7 +184,23 @@ ROUTING_TABLE_JS="$SCRIPT_DIR/lib/routing-table.js"
 # pool (routing-table.json pool_mech_route) the mechanical roles resolve to agy / codex A / codex B.
 # Off: AUTOPILOT_POOL_MECH_ROUTE=0 or "enabled": false in that section. Not applied to --tree.
 POOL_ROUTE_JS="$(dirname "$0")/lib/pool-mech-route.js"
-if routed="$(node "$POOL_ROUTE_JS" route --role "$ROLE" 2>/dev/null)"; then
+local_first=0
+if [[ "${AUTOPILOT_LOCAL_FIRST:-1}" != 0 ]] &&
+   probe="$(node "$SCRIPT_DIR/lib/local-impl-slot.js" --probe-only --role "$ROLE")"; then
+  if local_route="$(node -e '
+    const r = JSON.parse(process.argv[1]);
+    if (!r.choose) process.exit(1);
+    console.log(JSON.stringify({runner:"local", model:r.model, endpoint:r.endpoint, mode:"default", agent:"", source:"local-first"}));
+  ' "$probe")"; then
+    local_model="$(node -p 'JSON.parse(process.argv[1]).model' "$local_route")"
+    local_endpoint="$(node -p 'JSON.parse(process.argv[1]).endpoint' "$local_route")"
+    if node "$POOL_ROUTE_JS" private-model-ok --model "$local_model" &&
+       check_data_class "$local_model" "$local_endpoint"; then
+      local_first=1
+    fi
+  fi
+fi
+if [[ "$local_first" == 0 ]] && routed="$(node "$POOL_ROUTE_JS" route --role "$ROLE" 2>/dev/null)"; then
   # Same data-class gate as every other success path (finish_ok exits).
   _routed_engine="$(printf '%s' "$routed" | sed -n 's/.*"model":"\([^"]*\)".*/\1/p')"
   finish_ok "$_routed_engine" "$routed"
@@ -208,6 +228,11 @@ if [[ -f "$CONFIG" ]]; then
       echo "warning: ignoring override row for ${ROLE} (model/mode must match [A-Za-z0-9._-]+); using defaults" >&2
     fi
   fi
+fi
+
+if [[ "$local_first" == 1 ]]; then
+  printf '%s\n' "$local_route"
+  exit 0
 fi
 
 # Load-aware routing (fleet 01M8S50M04MGC2515NJ8TM2BBX): on any pool, implementer and the mechanical

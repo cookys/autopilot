@@ -115,6 +115,7 @@ const { writeLivePointer } = require('../src/status/live-pointer');
 const { withWriteLock } = require('./lib/jsonl-store');
 const workOrderPlan = require('./lib/work-order-plan');
 const fleetTask = require('./lib/fleet-task');
+const classEscalation = require('./lib/class-escalation');
 
 const LEVELS = new Set(['l3', 'l4', 'l5', 'l6']);
 const DEFAULT_TTL_HOURS = 24;
@@ -1167,7 +1168,7 @@ function isReceiptBlobValid(repoRoot, receipt) {
   return crypto.createHash('sha256').update(catRes.stdout).digest('hex') === receipt.plan_sha256;
 }
 
-function fetchAndResolveWorkOrder(taskId, repoRoot) {
+function fetchTaskData(taskId) {
   const r = spawnSync(fleetTask.bin(), ['task', 'show', String(taskId), '--json'], {
     encoding: 'utf8',
     timeout: 10000,
@@ -1189,7 +1190,46 @@ function fetchAndResolveWorkOrder(taskId, repoRoot) {
   if (!data || typeof data !== 'object' || Array.isArray(data) || typeof data.title !== 'string') {
     return { ok: false, reason: 'missing title field in fleet task JSON' };
   }
+  return { ok: true, data };
+}
+
+function fetchAndResolveWorkOrder(taskId, repoRoot) {
+  const t = fetchTaskData(taskId);
+  if (!t.ok) return Object.assign({}, t, { hub_unreadable: true });
+  return applyClassEscalation(resolveWorkOrderData(taskId, repoRoot, t.data), t.data);
+}
+
+// Class escalation (plan 2026-12-07-class-escalation §3): an escalated hub ticket is never below L, whatever Size it names.
+function applyClassEscalation(res, data) {
+  const esc = classEscalation.readEscalation(data);
+  if (!esc.escalated) return res;
+  const size = classEscalation.effectiveSize(res.wo_size, esc);
+  const lifted = size !== res.wo_size;
+  return Object.assign({}, res, {
+    wo_size: size,
+    wo_state: res.wo_state === 'unresolved' && !res.wo_size ? 'resolved' : res.wo_state,
+    escalation: { class: esc.class, level: esc.level, reason: esc.reason, class_task_id: esc.class_task_id, measured_ok: esc.measured_ok, source: esc.source },
+    stderr: [res.stderr, lifted ? `session-mode: class escalation (${esc.class || 'class_ticket'}): size raised to ${size}; trio plan, frozen plan loop, Measured baseline required\n` : null].filter(Boolean).join('') || null,
+  });
+}
+
+// Plan: also travels in the task body (escalated class tickets carry it only there). Title wins; else the LAST body `Plan:` line
+// (same convention as class-escalation's `Class:` line).
+function lastBodyPlan(data) {
+  let plan = null;
+  for (const f of ['body', 'text', 'description', 'brief']) {
+    if (typeof data[f] !== 'string') continue;
+    for (const line of data[f].split(/\r?\n/)) {
+      const p = workOrderPlan.parse(line).plan;
+      if (p) plan = p;
+    }
+  }
+  return plan;
+}
+
+function resolveWorkOrderData(taskId, repoRoot, data) {
   const parsed = workOrderPlan.parse(data.title);
+  if (!parsed.plan) parsed.plan = lastBodyPlan(data);
   if (parsed.size === 'conflict') {
     return {
       ok: true,
@@ -1206,7 +1246,7 @@ function fetchAndResolveWorkOrder(taskId, repoRoot) {
       wo_size: null,
       wo_plan: parsed.plan,
       wo_state: 'unresolved',
-      plan_receipt: null,
+      plan_receipt: parsed.plan && typeof parsed.plan === 'object' ? derivePlanReceiptFromGit(repoRoot, parsed.plan.sha, parsed.plan.path) : null,
       stderr: `session-mode: fleet task ${taskId}: no Size in work order; stored wo_state: unresolved\n`,
     };
   }
@@ -1300,7 +1340,13 @@ function resolvePrefetchedWorkOrder(taskId, rawWoSize, rawWoPlan, repoRoot) {
 function resolveWorkOrderForSet(args, taskId, repoRoot) {
   if (!taskId) return null;
   if (Object.prototype.hasOwnProperty.call(args, 'wo-size')) {
-    return resolvePrefetchedWorkOrder(taskId, args['wo-size'], args['wo-plan'], repoRoot);
+    const res = resolvePrefetchedWorkOrder(taskId, args['wo-size'], args['wo-plan'], repoRoot);
+    // Always re-read the hub class facts so an escalated ticket cannot bypass the L floor / baseline gate.
+    // Hub unreadable: fail closed (PM ruling 01M97VYVM5, option B); no caller hint is trusted. The marker keeps
+    // wo_hub_unreadable so hooks/work-order-adopt.js re-judges it once the hub answers again.
+    const t = fetchTaskData(taskId);
+    if (t.ok) return applyClassEscalation(res, t.data);
+    return { ok: false, reason: `class facts unverifiable: ${t.reason}`, hub_unreadable: true };
   }
   return fetchAndResolveWorkOrder(taskId, repoRoot);
 }
@@ -1316,6 +1362,9 @@ function applyWorkOrderToMarker(marker, taskId, fetchRes, prior, repoRoot) {
       marker.wo_size = prior.wo_size;
       marker.wo_plan = prior.wo_plan;
       marker.wo_state = 'resolved';
+      delete marker.wo_hub_unreadable;
+      if (prior.wo_escalation) marker.wo_escalation = prior.wo_escalation;
+      else delete marker.wo_escalation;
       marker.wo_fetched_at = prior.wo_fetched_at;
       if (prior.plan_receipt) marker.plan_receipt = prior.plan_receipt;
       else delete marker.plan_receipt;
@@ -1326,14 +1375,20 @@ function applyWorkOrderToMarker(marker, taskId, fetchRes, prior, repoRoot) {
     marker.wo_plan = null;
     marker.wo_state = 'unresolved';
     marker.wo_fetched_at = nowIso;
+    if (fetchRes.hub_unreadable) marker.wo_hub_unreadable = true;
+    else delete marker.wo_hub_unreadable;
+    delete marker.wo_escalation;
     delete marker.plan_receipt;
     return `session-mode: fleet task ${taskId} fetch failed (${fetchRes.reason}); stored wo_state: unresolved\n`;
   }
 
+  delete marker.wo_hub_unreadable;
   marker.wo_task = taskId;
   marker.wo_size = fetchRes.wo_size;
   marker.wo_plan = fetchRes.wo_plan;
   marker.wo_state = fetchRes.wo_state;
+  if (fetchRes.escalation) marker.wo_escalation = fetchRes.escalation;
+  else delete marker.wo_escalation;
   marker.wo_fetched_at = nowIso;
 
   if (fetchRes.plan_receipt) {
@@ -1447,7 +1502,7 @@ function newTaskAdvisory(repoRoot) {
 const NEW_TASK_CLEARED = Object.freeze([
   'stage', 'stage_set_at', 'unit', 'review_families', 'high_risk', 'coarse_stage',
   'size', 'urgent', 'bug', 'base_ref',
-  'fleet_task_id', 'wo_task', 'wo_size', 'wo_plan', 'wo_state', 'wo_fetched_at', 'plan_receipt',
+  'fleet_task_id', 'wo_task', 'wo_size', 'wo_plan', 'wo_state', 'wo_escalation', 'wo_fetched_at', 'plan_receipt',
 ]);
 
 function hasInitFlags(args) {
@@ -1775,7 +1830,7 @@ function cmdSet(args) {
     woStderr = applyWorkOrderToMarker(marker, effectiveTaskId, fetchRes, prior, repoRoot);
   } else if (hasPriorFleetTask) {
     marker.fleet_task_id = prior.fleet_task_id;
-    for (const key of ['wo_task', 'wo_size', 'wo_plan', 'wo_state', 'wo_fetched_at']) {
+    for (const key of ['wo_task', 'wo_size', 'wo_plan', 'wo_state', 'wo_escalation', 'wo_fetched_at']) {
       if (prior[key] !== undefined) marker[key] = prior[key];
     }
     if (prior.plan_receipt && typeof prior.plan_receipt === 'object') {

@@ -12,20 +12,22 @@
  * comments[].at is older than 10 minutes, or next_evidence_due is in the past; no timestamps at all
  * counts as stalled. Missing priority is not P0, so it allows.
  *
- * On a hit: one stdout JSON line {decision:"block", reason}. No stop_hook_active read and no private
- * block counter; the aggregator counts the block. Query failure (exit 3 incomplete, exit 4 unreadable,
- * timeout, other non-zero, bad JSON, non-array) is Stop-type unknown state: {decision:"block",
- * stop_unknown:true, reason} naming 狀態未知 and telling the seat to re-read or check counts. The
- * aggregator releases that block only at MAX_BLOCKS and then writes unknown_stop. Override
+ * Class: reminder (docs/dev/hook-gate-classes.md). It never blocks a Stop and writes nothing to stdout.
+ * On a hit: the reason, ending with the evidence line (which read, at what time), goes to the session's advisory
+ * queue (hooks/lib/tri-state.js hint; advisory-relay hands it over on the next UserPromptSubmit; the same list is
+ * queued at most once per 10 minutes per session) and one audit row `verdict: hint` is written.
+ * Query failure (exit 3 incomplete, exit 4 unreadable, timeout, other non-zero, bad JSON, non-array) is unknown
+ * state: the Stop is allowed and one audit row `verdict: unknown_allow` is written. The read is the shared
+ * read cache (scripts/lib/fleet-read-cache.js); a warm entry is used directly and a cold read shares the
+ * Stop reminder budget (hooks/lib/tri-state.js, AUTOPILOT_STOP_REMINDER_DEADLINE_MS, capped at 1 s). Override
  * AUTOPILOT_PM_P0_STOP_GATE=off|0|false|no is audited. Always exits 0.
  * Node >= 20.10, built-ins only.
  */
 const fs = require('fs');
-const { execFile } = require('child_process');
 const { appendRow, auditPath, notifyPatrol, auditOverride, deriveTaskId } = require('./stop-aggregator-lib.js');
 
 const GATE = 'pm-p0-stop-gate';
-const FLEET_TIMEOUT_CAP_MS = 5000;
+const FLEET_TIMEOUT_CAP_MS = 1000; // a reminder is not worth more of a Stop than this
 const STALE_MS = 10 * 60 * 1000;
 const ENDED = new Set(['done', 'cancelled', 'failed']);
 const waitsOnPm = (w) => [...String(w || '').matchAll(/person:(\S+)/g)].some((m) => memberOf(m[1]) === 'pm--claude');
@@ -35,14 +37,24 @@ const memberOf = (a) => String(a || '').replace(/@.*$/, '').split('/').pop();
 function fleetTimeoutMs(env) {
   const n = Number(env.AUTOPILOT_PM_P0_FLEET_TIMEOUT_MS);
   if (Number.isFinite(n) && n > 0 && n < FLEET_TIMEOUT_CAP_MS) return n;
-  return FLEET_TIMEOUT_CAP_MS;
+  return Math.min(FLEET_TIMEOUT_CAP_MS, require('./lib/tri-state.js').stopReminderLeftMs(env));
 }
 
 function fleetJson(env) {
   // Shared short-TTL single-flight read (scripts/lib/fleet-read-cache.js): a failed or incomplete (rc 3/4)
   // read is never cached and never served stale, so it stays 狀態未知 here.
   const frc = require('../scripts/lib/fleet-read-cache.js');
-  const r = frc.cachedFleetRead(['tasks', '--all', '--json'], { bin: env.FLEET_BIN || 'fleet', timeoutMs: fleetTimeoutMs(env), env, probeCapMs: Math.min(fleetTimeoutMs(env), frc.VERDICT_SOFT_MS) });
+  const bin = env.FLEET_BIN || 'fleet';
+  let r;
+  if (env.AUTOPILOT_FLEET_READ_CACHE !== '0') {
+    const hit = frc.peekEntry(['tasks', '--all', '--json'], { env, bin, ttlMs: frc.TTL_DEFAULT_MS });
+    if (hit && hit.status === 0) r = { ok: true, stdout: hit.stdout, stderr: '', status: hit.status, ageMs: hit.ageMs, why: '' };
+  }
+  if (!r) {
+    const ms = fleetTimeoutMs(env);
+    if (!(ms > 0)) return Promise.resolve({ ok: false, why: 'timeout' });
+    r = frc.cachedFleetRead(['tasks', '--all', '--json'], { bin, timeoutMs: ms, env, probeCapMs: Math.min(ms, frc.VERDICT_SOFT_MS), cut: true });
+  }
   if (!r.ok) {
     if (r.status === 3 || r.status === 4) {
       const tail = String(r.stderr || '').trim().split('\n').pop() || '';
@@ -53,7 +65,7 @@ function fleetJson(env) {
   let json;
   try { json = JSON.parse(r.stdout); } catch { return Promise.resolve({ ok: false, why: 'unparseable JSON' }); }
   if (!Array.isArray(json)) return Promise.resolve({ ok: false, why: 'not an array' });
-  return Promise.resolve({ ok: true, json });
+  return Promise.resolve({ ok: true, json, readAtMs: Date.now() - (Number.isFinite(r.ageMs) ? r.ageMs : 0) });
 }
 
 function endedAtEmpty(v) {
@@ -123,7 +135,7 @@ function blockReason(rows) {
   return `P0 停滯，本 turn 必須擇一：裁定、改派、預授 go、救席。\n${lines.join('\n')}`;
 }
 
-function auditRow(env, payload, verdict, reason) {
+function auditRow(env, payload, verdict, reason, extra = {}) {
   try {
     appendRow(auditPath(env), {
       at: new Date().toISOString(),
@@ -132,15 +144,12 @@ function auditRow(env, payload, verdict, reason) {
       gate: GATE,
       verdict,
       reason,
+      ...extra,
     });
   } catch (e) { notifyPatrol(env, GATE, `audit_write_failed: ${e && e.message}`); }
 }
 
-function blockUnknown(env, payload, why) {
-  const reason = `狀態未知（${why}）。請重讀或查 counts。`;
-  auditRow(env, payload, 'block', reason);
-  return { decision: 'block', stop_unknown: true, reason };
-}
+const EVIDENCE_SOURCE = 'fleet tasks --all --json（讀取快取）';
 
 async function main(stdinText, env) {
   let payload = {};
@@ -156,24 +165,29 @@ async function main(stdinText, env) {
   const addr = String(env.AUTOPILOT_FLEET_ADDRESS || env.FLEET_ADDRESS || '').trim();
   if (memberOf(addr) !== 'pm--claude') return null;
 
+  const tri = require('./lib/tri-state.js');
   const st = await fleetJson(env);
-  if (!st.ok) return blockUnknown(env, payload, st.why);
-  const rows = selectStalled(st.json);
+  // Unknown: allow and log. Never a block (tri-state).
+  if (!st.ok) { auditRow(env, payload, 'unknown_allow', `unknown_allow: ${st.why}`); return null; }
+  const nowMs = Date.now();
+  if (!tri.fresh(st.readAtMs, nowMs)) { auditRow(env, payload, 'unknown_allow', 'unknown_allow: read older than 60 s', { age_ms: nowMs - st.readAtMs }); return null; }
+  const rows = selectStalled(st.json, nowMs);
   if (rows.length === 0) return null;
-  const reason = blockReason(rows);
-  auditRow(env, payload, 'block', reason);
-  return { decision: 'block', reason };
+  const reason = `${blockReason(rows)}\n${tri.evidenceLine(EVIDENCE_SOURCE, st.readAtMs, nowMs)}`;
+  const queued = tri.hint(env, { session: payload.session_id, gate: GATE, text: `[P0 提醒，不擋停] ${reason}`, key: rows.map((r) => taskIdOf(r.task)).sort().join(',') });
+  auditRow(env, payload, 'hint', reason, { hint: queued, evidence_at_ms: st.readAtMs });
+  return null;
 }
 
 if (require.main === module) {
   let raw = '';
   try { raw = fs.readFileSync(0, 'utf8'); } catch { raw = ''; }
-  main(raw, process.env).then((out) => {
+  const env = process.env;
+  main(raw, env).then((out) => {
     if (out) process.stdout.write(`${JSON.stringify(out)}\n`);
     process.exit(0);
   }).catch((e) => {
-    const reason = `狀態未知（${e && e.message ? e.message : e}）。請重讀或查 counts。`;
-    try { process.stdout.write(`${JSON.stringify({ decision: 'block', stop_unknown: true, reason })}\n`); } catch { /* ignore */ }
+    try { require('./lib/tri-state.js').auditUnknownAllow(env, GATE, e && e.message ? e.message : String(e)); } catch { /* ignore */ }
     process.exit(0);
   });
 }

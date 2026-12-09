@@ -228,6 +228,8 @@ for (const [sourceRel, destinationRel] of [
   ['hooks/native-msg-flush.js', 'hooks/native-msg-flush.js'],
   ['hooks/stop-aggregator-lib.js', 'hooks/stop-aggregator-lib.js'],
   ['hooks/lane-rule-landing-guard.js', 'hooks/lane-rule-landing-guard.js'],
+  ['hooks/transcript-reader-lib.js', 'hooks/transcript-reader-lib.js'],
+  ['hooks/state-checkpoint-lib.js', 'hooks/state-checkpoint-lib.js'],
   ['platforms/codex/skill-adapters/lifecycle.md', 'skill-adapters/lifecycle.md'],
 ]) {
   const sourcePath = path.join(root, sourceRel);
@@ -258,7 +260,7 @@ const hookEntries = fs.existsSync(path.join(pluginDir, 'hooks'))
 if (JSON.stringify(hookEntries) !== JSON.stringify([
   '_shared', 'ask-decision.js', 'askpm-log.js', 'dirty-protected-paths.js', 'hooks.json', 'lane-rule-landing-guard.js', 'lib', 'live-session-lib.js', 'native-msg-flush.js', 'native-msg-record.js', 'orchestrator-edit-gate-lib.js',
   'owner-question-guard.js', 'permission-block-lib.js', 'post-compact.js', 'pre-effect.js',
-  'stop-aggregator-lib.js',
+  'state-checkpoint-lib.js', 'stop-aggregator-lib.js', 'transcript-reader-lib.js',
 ])) {
   failures.push(`hooks entries ${hookEntries.join(',')}`);
 }
@@ -298,7 +300,7 @@ assert_contains "$MIRROR_CONTRACT_OUT" "three-way equality" "Codex plugin mirror
 PROFILE_CATALOG_OUT="$(node "$PLUGIN_DIR/scripts/build-profile-payload.js" catalog \
   --check --repo "$PLUGIN_DIR" 2>&1)"; EXIT=$?
 assert_eq "$EXIT" "0" "Codex package validates its profile catalog from its own root"
-assert_contains "$PROFILE_CATALOG_OUT" '"canonical_rules": 619' \
+assert_contains "$PROFILE_CATALOG_OUT" '"canonical_rules": 625' \
   "Codex package includes the immutable baseline needed by profile validation"
 
 STANDALONE_PLUGIN="$TEST_TMP/standalone-codex-plugin"
@@ -307,7 +309,7 @@ STANDALONE_CATALOG_OUT="$(GIT_CEILING_DIRECTORIES="$TEST_TMP" \
   node "$STANDALONE_PLUGIN/scripts/build-profile-payload.js" catalog \
   --check --repo "$STANDALONE_PLUGIN" 2>&1)"; EXIT=$?
 assert_eq "$EXIT" "0" "standalone Codex package validates without parent Git discovery"
-assert_contains "$STANDALONE_CATALOG_OUT" '"canonical_rules": 619' \
+assert_contains "$STANDALONE_CATALOG_OUT" '"canonical_rules": 625' \
   "standalone catalog uses packaged immutable baseline snapshots"
 STANDALONE_BUILD_OUT="$(GIT_CEILING_DIRECTORIES="$TEST_TMP" \
   node "$STANDALONE_PLUGIN/scripts/build-profile-payload.js" build \
@@ -471,7 +473,7 @@ printf "'use strict';\n" > "$SYNC_SANDBOX/platforms/codex/hooks/pre-effect.js"
 printf "'use strict';\n" > "$SYNC_SANDBOX/platforms/codex/hooks/post-compact.js"
 printf "'use strict';\n" > "$SYNC_SANDBOX/hooks/orchestrator-edit-gate-lib.js"
 printf "'use strict';\n" > "$SYNC_SANDBOX/hooks/dirty-protected-paths.js"
-for hook_lib in live-session-lib.js permission-block-lib.js ask-decision.js owner-question-guard.js askpm-log.js native-msg-record.js native-msg-flush.js stop-aggregator-lib.js lane-rule-landing-guard.js; do
+for hook_lib in transcript-reader-lib.js state-checkpoint-lib.js live-session-lib.js permission-block-lib.js ask-decision.js owner-question-guard.js askpm-log.js native-msg-record.js native-msg-flush.js stop-aggregator-lib.js lane-rule-landing-guard.js; do
   printf "'use strict';\n" > "$SYNC_SANDBOX/hooks/$hook_lib"
   cp "$SYNC_SANDBOX/hooks/$hook_lib" "$SYNC_SANDBOX/platforms/codex/plugin/hooks/$hook_lib"
 done

@@ -39,6 +39,7 @@ const path = require('path');
 const { execFileSync, spawnSync } = require('child_process');
 const fleetTask = require('./lib/fleet-task');
 const workOrderPlan = require('./lib/work-order-plan');
+const classEscalation = require('./lib/class-escalation');
 const { withWriteLock } = require('./lib/jsonl-store');
 const sessionMode = require('./session-mode');
 const stageGraph = require('./stage-graph');
@@ -130,7 +131,7 @@ function extractBodyPlan(task) {
   return bodySource ? workOrderPlan.parse(bodySource).plan : null;
 }
 
-function writeUnresolvedMarker({ target, taskId, parsedPlan, repoRoot }) {
+function writeUnresolvedMarker({ target, taskId, parsedPlan, repoRoot, hubUnreadable = false }) {
   const dir = sessionMode.markerDir();
   const file = path.join(dir, `${target.id}.json`);
   fs.mkdirSync(dir, { recursive: true });
@@ -183,6 +184,8 @@ function writeUnresolvedMarker({ target, taskId, parsedPlan, repoRoot }) {
       next.wo_plan = parsedPlan;
       next.wo_state = 'unresolved';
       next.wo_fetched_at = nowIso;
+      if (hubUnreadable) next.wo_hub_unreadable = true;
+      else delete next.wo_hub_unreadable;
       delete next.plan_receipt;
 
       sessionMode.writeMarkerFile(file, next);
@@ -225,13 +228,24 @@ function adoptWorkOrder(argv = process.argv.slice(2)) {
 
   const taskId = opts.task;
   const shown = fleetTask.show(taskId, { timeoutMs: FLEET_TIMEOUT_MS });
-  if (!shown.ok || typeof shown.task.title !== 'string') {
-    const reason = !shown.ok ? shown.error : 'missing title field in fleet task JSON';
-    process.stderr.write(`work-order-adopt: warning: fleet task ${taskId} unavailable (${reason}); marker unchanged\n`);
+  const repoRoot = resolveRepoRoot(opts.repoRoot);
+  if (!shown.ok) {
+    // Hub unreadable: fail closed and flag it, so hooks/work-order-adopt.js re-judges it once the hub answers
+    // (PM ruling 01M97VYVM5).
+    try {
+      writeUnresolvedMarker({ target, taskId, parsedPlan: null, repoRoot, hubUnreadable: true });
+    } catch (err) {
+      process.stderr.write(`work-order-adopt: failed to write unresolved marker for ${taskId}: ${err.message}\n`);
+      return 1;
+    }
+    process.stderr.write(`work-order-adopt: warning: fleet task ${taskId} unavailable (${shown.error}); stored wo_state: unresolved (hub unreadable, re-checked later)\n`);
+    return 0;
+  }
+  if (typeof shown.task.title !== 'string') {
+    process.stderr.write(`work-order-adopt: warning: fleet task ${taskId} unavailable (missing title field in fleet task JSON); marker unchanged\n`);
     return 0;
   }
 
-  const repoRoot = resolveRepoRoot(opts.repoRoot);
   const tag = workOrderPlan.parseSizeTag(shown.task.title);
   const parsedPlan = extractBodyPlan(shown.task);
 
@@ -258,7 +272,12 @@ function adoptWorkOrder(argv = process.argv.slice(2)) {
 
   const setArgs = [SESSION_MODE_SCRIPT, 'set'];
   if (needsNewTask) setArgs.push('--new-task');
-  setArgs.push('--fleet-task', taskId, '--size', tag.size, '--wo-size', tag.size);
+  // An escalated class ticket must go through session-mode's own fetch path (size floor L + baseline gate);
+  // a prefetched --wo-size would skip applyClassEscalation.
+  const esc = classEscalation.readEscalation(shown.task);
+  setArgs.push('--fleet-task', taskId, '--size', esc.escalated ? classEscalation.effectiveSize(tag.size, esc) : tag.size);
+  // session-mode re-reads the hub class facts itself and fails closed if it cannot (PM ruling 01M97VYVM5).
+  if (!esc.escalated) setArgs.push('--wo-size', tag.size);
   if (parsedPlan) {
     const woPlanArg = typeof parsedPlan === 'string' ? parsedPlan : `${parsedPlan.path}@${parsedPlan.sha}`;
     setArgs.push('--wo-plan', woPlanArg);

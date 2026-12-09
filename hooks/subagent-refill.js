@@ -1,7 +1,20 @@
 #!/usr/bin/env node
 'use strict';
 
-// subagent-refill — SubagentStop writes a pending refill; the parent session's
+// subagent-refill — registered on PreToolUse(Agent|Task), SubagentStart and SubagentStop only (hook-slim C3, PM ruling
+// 01M99DS50K). It is no longer on PostToolUse, UserPromptSubmit or Stop, and it never blocks a Stop.
+//  - Default-on (Tier A): PreToolUse(Agent|Task) registers the brief's Fleet-Task; SubagentStart reads local files only
+//    and queues `fleet child start` in the write outbox (scripts/lib/fleet-write-outbox.js); SubagentStop queues
+//    `fleet child end` in the same outbox so start and end keep their order.
+//  - Opt-in sub-stem `subagent-refill-hint` (default-off; enable via ~/.autopilot/config.json
+//    `{"hooks":{"subagent-refill-hint":true}}` or `AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT=1`): when enabled, SubagentStop
+//    computes a refill from cached console, writes pending.json and queues a hint in the parent session's advisory
+//    queue (hooks/lib/tri-state.js hint; advisory-relay hands it over on the next UserPromptSubmit), and
+//    PreToolUse(Agent|Task) delivers any leftover pending refill or queued pressure stop as additionalContext.
+//  - The Stop / UserPromptSubmit / PostToolUse code paths below are kept for a harness that still sends those events;
+//    on Stop every former `decision: block` is a hint in the advisory queue (reminder class, docs/dev/hook-gate-classes.md).
+// Former description (delivery now happens as stated above):
+// SubagentStop writes a pending refill; the parent session's
 // PostToolUse (no agent_id) or Stop delivers it once and remembers the task.
 // SubagentStart consumes that record (younger than 120s) and reports child-start.
 // PreToolUse(Agent|Task) appends a pending-start row (Fleet-Task id from the brief, or none,
@@ -77,6 +90,12 @@ const { classifyFleetRead } = require('../scripts/lib/pm-readback.js');
 const TEN_MIN_MS = 10 * 60 * 1000;
 const DELIVERED_TTL_MS = 120 * 1000;
 const CONSOLE_MAX_BUFFER = 64 * 1024 * 1024;
+
+const REFILL_HINT_OPT_IN = 'subagent-refill-hint';
+
+function refillHintEnabled() {
+  return require('./_shared/opt-in').isEnabled(REFILL_HINT_OPT_IN);
+}
 
 function disabled() {
   const v = String(process.env.AUTOPILOT_SUBAGENT_REFILL || '').toLowerCase();
@@ -161,14 +180,45 @@ function rememberSeatViewRejected(bin) {
   } catch { /* the next call just tries the flag again */ }
 }
 
-function runConsole(bin) {
+// scope: `--seat-view` answers for the calling seat and seats of one account share a uid, so its cache entry is keyed
+// on this seat (address, else session id); the plain full console is the same for every caller and stays unscoped.
+function runConsole(bin, scope) {
   // Fallback branch below: remove it, and the reject marker, once fleet ships 7af5e28e everywhere.
-  if (seatViewRejected(bin)) return runFleet(bin, ['console', '--json'], 4000, CONSOLE_MAX_BUFFER);
-  const res = runFleet(bin, ['console', '--json', '--seat-view'], 4000, CONSOLE_MAX_BUFFER);
+  if (seatViewRejected(bin)) return runFleetCached(bin, ['console', '--json'], 4000, CONSOLE_MAX_BUFFER);
+  const res = runFleetCached(bin, ['console', '--json', '--seat-view'], 4000, CONSOLE_MAX_BUFFER, undefined, scope);
   const fastReject = !res.error && !res.signal && typeof res.status === 'number' && res.status !== 0 && FLAG_REJECTION.test(res.stderr || '');
   if (!fastReject) return res;
   rememberSeatViewRejected(bin);
-  return runFleet(bin, ['console', '--json'], 4000, CONSOLE_MAX_BUFFER);
+  return runFleetCached(bin, ['console', '--json'], 4000, CONSOLE_MAX_BUFFER);
+}
+
+// Local-cache-only console read for SubagentStop (hook-slim): never spawns a fleet process.
+// Checks fresh cached `console --json --seat-view` (scoped to this seat) first, then plain `console --json`.
+function readCachedConsole(bin, scope) {
+  const frc = require('../scripts/lib/fleet-read-cache.js');
+  const tri = require('./lib/tri-state.js');
+  const env = process.env;
+  const bins = [...new Set([bin, env.FLEET_BIN || '', 'fleet'].filter(Boolean))];
+  const probes = scope
+    ? [
+      { argv: ['console', '--json', '--seat-view'], scope },
+      { argv: ['console', '--json'], scope: undefined },
+    ]
+    : [{ argv: ['console', '--json'], scope: undefined }];
+  for (const probe of probes) {
+    for (const b of bins) {
+      const hit = frc.peekEntry(probe.argv, { env, bin: b, scope: probe.scope, ttlMs: tri.FRESH_MS });
+      if (hit && hit.status === 0) return { ok: true, stdout: hit.stdout, ageMs: hit.ageMs };
+    }
+    if (env.FLEET_ADDRESS) {
+      const envNoAddr = { ...env, FLEET_ADDRESS: '' };
+      for (const b of bins) {
+        const hit = frc.peekEntry(probe.argv, { env: envNoAddr, bin: b, scope: probe.scope, ttlMs: tri.FRESH_MS });
+        if (hit && hit.status === 0) return { ok: true, stdout: hit.stdout, ageMs: hit.ageMs };
+      }
+    }
+  }
+  return { ok: false, why: 'cache_miss' };
 }
 
 function readPayload() {
@@ -403,10 +453,10 @@ function runFleet(binPath, args, timeoutMs, maxBuffer) {
 // pre-write floor for 20 s). Read-only hub list calls go through the shared short-TTL single-flight cache so every
 // Stop / UserPromptSubmit does not re-pull the hub. Returns a spawnSync-shaped result; a failed read
 // keeps its status/stdout/error so each caller's own 狀態未知 / fail-open path is unchanged.
-function runFleetCached(binPath, args, timeoutMs, maxBuffer, okStatuses) {
+function runFleetCached(binPath, args, timeoutMs, maxBuffer, okStatuses, scope) {
   timeoutMs = hubReadMs(timeoutMs);
   if (!(timeoutMs > 0)) return { status: null, stdout: '', stderr: '', error: { code: 'ETIMEDOUT' } };
-  const r = require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(args, { bin: binPath, timeoutMs, maxBuffer, okStatuses, env: process.env, cut: hookDeadline !== null,
+  const r = require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(args, { bin: binPath, timeoutMs, maxBuffer, okStatuses, scope, env: process.env, cut: hookDeadline !== null,
     // Outside Stop / prompt the probe may use up to 1.5 s so a slow but alive hub can close the breaker; under the hook
     // budget it is bounded by the same per-read cap (R8 per-event bar).
     probeCapMs: hookDeadline !== null ? HUB_READ_CAP_MS : callMs(1500) });
@@ -466,8 +516,26 @@ function queuePressureStops(dir, ids, throughMinute, now) {
   }));
 }
 
-// Parent PostToolUse only. appliedMinutes and stopped ids move after stdout accepts the line.
-function emitQueuedPressureStop(sessionId) {
+// Text sink per event (hook-slim C3). PreToolUse: collected and written once as additionalContext by flushContext().
+// SubagentStop and Stop: a hint in the session's advisory queue, never stdout and never a block. PostToolUse (not
+// registered any more, kept for other harnesses): additionalContext as before.
+const contextLines = [];
+function sendText(event, sessionId, text, key) {
+  if (event === 'PreToolUse') { contextLines.push(text); return true; }
+  if (event === 'PostToolUse') {
+    process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: text } }));
+    return true;
+  }
+  const r = require('./lib/tri-state.js').hint(process.env, { session: sessionId, gate: 'subagent-refill', text: `[可開工提醒] ${text}`, key });
+  return r === 'queued' || r === 'deduped';
+}
+function flushContext() {
+  if (!contextLines.length) return;
+  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: contextLines.splice(0).join('\n') } }));
+}
+
+// appliedMinutes and stopped ids move after the sink accepted the line.
+function emitQueuedPressureStop(sessionId, event = 'PostToolUse') {
   if (typeof sessionId !== 'string' || !sessionId) return;
   const dir = refillDir(sessionId);
   const queued = readPressureQueue(dir);
@@ -475,11 +543,8 @@ function emitQueuedPressureStop(sessionId) {
   const ids = queued.ids.filter((id) => typeof id === 'string' && id);
   if (!ids.length) return;
   const text = ids.map((id) => `請停止 subagent ${id}（最晚開工的非 P0）`).join('\n');
-  const body = JSON.stringify({
-    hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: text },
-  });
   try {
-    process.stdout.write(body);
+    if (!sendText(event, sessionId, text, `pressure:${ids.join(',')}:${queued.at_ms}`)) return;
   } catch {
     return;
   }
@@ -514,25 +579,78 @@ function treeDirty(cwd) {
   }
 }
 
+// SubagentStop `background_tasks` is parent-scoped (evidence/2026-10-21-subagent-concurrency-advisory/07): it lists
+// siblings and the stopping agent itself. An entry is this agent's own background work only when it is not finished,
+// is not the agent, and its id appears in the agent's own transcript (the tool result that started it names the id).
+// The id is searched across the whole transcript (up to 64 MB, read from the end in chunks): a long agent's launch line
+// can sit far before its last 8 MB (01M96N3SFM: two gate-waiting agents were ended at 22:52Z 2026-12-06).
+const BG_DONE = new Set(['completed', 'failed', 'killed', 'stopped', 'cancelled', 'error']);
+const BG_SCAN_MAX = 64 * 1024 * 1024;
+const BG_CHUNK = 4 * 1024 * 1024;
+function ownBackgroundCandidates(payload, agentId) {
+  const tasks = Array.isArray(payload.background_tasks) ? payload.background_tasks : [];
+  return tasks
+    .filter((row) => row && typeof row.id === 'string' && row.id && row.id !== agentId && !BG_DONE.has(String(row.status || '')))
+    .map((row) => row.id);
+}
+function ownBackgroundAlive(payload, agentId) {
+  const ids = ownBackgroundCandidates(payload, agentId);
+  if (!ids.length || typeof payload.agent_transcript_path !== 'string' || !payload.agent_transcript_path) return false;
+  const overlap = Math.max(...ids.map((id) => Buffer.byteLength(id))) - 1;
+  try {
+    const fd = fs.openSync(payload.agent_transcript_path, 'r');
+    try {
+      const size = fs.fstatSync(fd).size;
+      const floor = Math.max(0, size - BG_SCAN_MAX);
+      let end = size;
+      while (end > floor) {
+        const start = Math.max(floor, end - BG_CHUNK);
+        const stop = Math.min(size, end + overlap);
+        const buf = Buffer.alloc(stop - start);
+        fs.readSync(fd, buf, 0, buf.length, start);
+        const text = buf.toString('latin1');
+        if (ids.some((id) => text.includes(id))) return true;
+        end = start;
+      }
+      return false;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
 function onSubagentStop(payload) {
   const sessionId = payload.session_id;
   const agentId = payload.agent_id;
   if (typeof sessionId !== 'string' || !sessionId || typeof agentId !== 'string' || !agentId) return;
 
-  const { ownerAddress } = require('../scripts/lib/fleet-task.js');
-  const address = ownerAddress();
-  if (!address) return;
+  const address = cachedOwnerAddress(sessionId);
+  if (!address) {
+    audit(sessionId, 'subagent-stop skipped address not cached');
+    return;
+  }
 
   const now = Date.now();
-  const floor = runFleet(fleetBin(), [
-    'patrol', 'floor-event', 'child-stop',
-    '--seat', address,
-    '--session', sessionId,
-    '--child', agentId,
-    '--status', 'ok',
-    '--at', String(now),
-  ], 1500, 1024 * 1024);
-  noteFloor(sessionId, floor);
+  if (ownBackgroundAlive(payload, agentId)) {
+    auditDecision(sessionId, now, { alive: null, candidates: null, deficit: null, decision: 'skip', reason: 'background_alive' });
+    return;
+  }
+  // One line per child end sent, beside audit.jsonl (which keeps one line per stop): which background entries the
+  // payload carried, so a wrong end can be traced to this hook or ruled out (01M96N3SFM).
+  try {
+    const bg = (Array.isArray(payload.background_tasks) ? payload.background_tasks : []).filter((r) => r && r.id !== agentId).map((r) => [r.id, r.type, r.status]);
+    fs.mkdirSync(refillDir(sessionId), { recursive: true, mode: 0o700 });
+    fs.appendFileSync(path.join(refillDir(sessionId), 'child-end.jsonl'), `${JSON.stringify({ ts: new Date(now).toISOString(), agent_id: agentId, bg, transcript: typeof payload.agent_transcript_path === 'string' && payload.agent_transcript_path !== '' })}\n`);
+  } catch { /* diagnostics only */ }
+  // Same outbox as child start, so an end never overtakes its queued start; sync send only for AUTOPILOT_WRITE_OUTBOX=0.
+  const endArgs = require('./lib/child-close.js').endArgs({ address, sessionId, agentId, status: 'ok', now });
+  if (!queueChildWrite(endArgs)) {
+    if (process.env.AUTOPILOT_WRITE_OUTBOX === '0') noteFloor(sessionId, runFleet(fleetBin(), endArgs, 1500, 1024 * 1024));
+    else audit(sessionId, 'child-end not queued');
+  }
+  if (!refillHintEnabled()) return;
 
   // Dropped up front, under the generation claim: a failed or older query must not
   // leave an earlier instruction, and must not republish over a newer conclusion.
@@ -543,10 +661,9 @@ function onSubagentStop(payload) {
     return;
   }
 
-  const consoleRun = runConsole(fleetBin());
-  if (consoleRun.error || consoleRun.status !== 0) {
-    const why = consoleRun.error && consoleRun.error.code === 'ETIMEDOUT' ? 'timeout' : `rc ${consoleRun.status}`;
-    audit(sessionId, `console ${why}`);
+  const consoleRun = readCachedConsole(fleetBin(), address || sessionId);
+  if (!consoleRun.ok) {
+    audit(sessionId, `console ${consoleRun.why || 'cache_miss'}`);
     return;
   }
 
@@ -758,6 +875,8 @@ function fillFromTranscript(transcriptPath, now) {
   }
 }
 
+const dispatchRule = '子代理上限 8，只為可開工的工作開，不補滿，沒有每回合補單閘。';
+
 function textFor(pending) {
   if (pending.kind === 'handoff') {
     const ids = Array.isArray(pending.resume_task_ids) ? pending.resume_task_ids.filter((id) => typeof id === 'string' && id) : [];
@@ -765,20 +884,20 @@ function textFor(pending) {
     const p0ids = Array.isArray(pending.p0_task_ids) ? pending.p0_task_ids.filter((id) => typeof id === 'string' && id) : [];
     const p0titles = Array.isArray(pending.p0_titles) ? pending.p0_titles : [];
     const p0list = p0ids.map((id, i) => `${id}（${String(p0titles[i] || '').slice(0, 60)}）`).join('、');
-    const p0line = p0ids.length ? `請先開 P0 子代理（不計 8 槽）：${p0list}。` : '';
+    const p0line = p0ids.length ? `優先確認可開工的 P0 單：${p0list}。` : '';
     return `${p0line}上下文已達交接線。請用 scripts/handoff-note.js 交接。交接後依單號接回：${list}。不要中斷仍健康的子代理。`;
   }
   if (pending.kind === 'fill') {
     const ids = Array.isArray(pending.fill_ids) ? pending.fill_ids : [];
     const titles = Array.isArray(pending.fill_titles) ? pending.fill_titles : [];
     const list = ids.map((id, i) => `${id}（${String(titles[i] || '').slice(0, 60)}；brief 開頭 Fleet-Task: ${id}）`).join('、');
-    return `子代理剛結束，[fill] 清單尚有 ${pending.deficit} 條可開工單未開。請為清單上每個單各開一條子代理，共 ${ids.length} 條：${list}。`;
+    return `${dispatchRule} [fill] 可開工清單：${list}。`;
   }
   const title = String(pending.title || '').slice(0, 80);
   if (pending.kind === 'ready') {
-    return `子代理剛結束，本席可開工缺額 ${pending.deficit}。請立刻開下一條子代理處理 backlog READY 列 ${pending.task_id}（${title}）。`;
+    return `${dispatchRule} backlog READY 候選單 ${pending.task_id}（${title}）。`;
   }
-  return `子代理剛結束，本席可開工單缺額 ${pending.deficit}。請立刻開下一條子代理處理單 ${pending.task_id}（${title}）。新子代理的 brief 開頭帶 Fleet-Task: ${pending.task_id}。`;
+  return `${dispatchRule} 候選單 ${pending.task_id}（${title}）。新子代理的 brief 開頭帶 Fleet-Task: ${pending.task_id}。`;
 }
 
 // One file per queued launch: enqueue is a single exclusive create and pop is a single rename, so
@@ -886,19 +1005,34 @@ function markerTaskId(sessionId) {
   }
 }
 
+// Seat address without a fleet process: FLEET_ADDRESS, else the identity cache that a SessionStart / PreToolUse whoami
+// already filled. Null when neither has it (the caller skips; nothing is spawned to find out).
+function cachedOwnerAddress(sessionId) {
+  const env = (process.env.FLEET_ADDRESS || '').trim().replace(/@.*$/, '');
+  if (/^[^/\s]+\/[^/\s]+\/[^/\s]+$/.test(env)) return env;
+  try {
+    const sid = String(sessionId || process.env.CLAUDE_CODE_SESSION_ID || '').trim();
+    if (!sid) return null;
+    return require('../scripts/lib/fleet-identity-cache.js').get(process.env, sid, fleetBin()) || null;
+  } catch { return null; }
+}
+
+// `fleet child start|end` through the write outbox: the hook appends one row and returns; the detached drainer sends
+// rows in order. Returns true when queued. With the outbox off (AUTOPILOT_WRITE_OUTBOX=0, the documented rollback
+// switch) the caller sends synchronously as before.
+function queueChildWrite(args) {
+  try {
+    return require('../scripts/lib/fleet-write-outbox.js').enqueue({ bin: fleetBin(), argv: args }).ok === true;
+  } catch { return false; }
+}
+
 function reportChildStart(sessionId, agentId, taskId, now) {
-  const { ownerAddress } = require('../scripts/lib/fleet-task.js');
-  const address = ownerAddress();
-  if (!address) return;
-  const args = [
-    'patrol', 'floor-event', 'child-start',
-    '--seat', address,
-    '--session', sessionId,
-    '--child', agentId,
-    '--task', taskId,
-    '--at-ms', String(now),
-  ];
-  noteFloor(sessionId, runFleet(fleetBin(), args, 1500, 1024 * 1024));
+  const address = cachedOwnerAddress(sessionId);
+  if (!address) { audit(sessionId, 'child-start skipped address not cached'); return; }
+  const args = require('./lib/child-close.js').startArgs({ address, sessionId, agentId, taskId, now });
+  if (queueChildWrite(args)) return;
+  if (process.env.AUTOPILOT_WRITE_OUTBOX === '0') { noteFloor(sessionId, runFleet(fleetBin(), args, 1500, 1024 * 1024)); return; }
+  audit(sessionId, 'child-start not queued');
 }
 
 function stopFillFile(sessionId) {
@@ -1455,7 +1589,10 @@ function onStopFill(payload) {
     if (!hub.ok) {
       audit(sessionId, JSON.stringify({ ts: new Date().toISOString(), decision: 'degraded', reason: `hub ${hub.degraded}` }));
       unverified = hub.degraded;
-    } else if (hub.incomplete) noteIncompleteHub(sessionId);
+    } else {
+      resetUnknownRun(sessionId);
+      if (hub.incomplete) noteIncompleteHub(sessionId);
+    }
     let kept = hub.ok ? dropHubHeld(uncapped, hub.rows, address) : dropLocalTerminal(uncapped);
     if (onCtlHost(address)) {
       const work = kept.filter((row) => !isBuildTestRow(row));
@@ -1476,12 +1613,13 @@ function onStopFill(payload) {
     if (!hubLegacy.ok) {
       const why = hubLegacy.degraded;
       audit(sessionId, JSON.stringify({ ts: new Date().toISOString(), decision: 'degraded', reason: `hub ${why}` }));
-      process.stdout.write(`${JSON.stringify({
-        decision: 'block',
-        reason: `狀態未知（hub ${why}）。不沿用上一輪可開工判斷。補救：重跑 fleet tasks --all，或查 counts。`,
-      })}\n`);
+      // Same as the startable_tasks branch (6b6a114030): an unreadable hub costs one advisory line, never a
+      // blocked Stop. The per-read cap is 200 ms and a cold hub read takes 0.5-0.9 s, so blocking here stopped
+      // nearly every turn with 狀態未知 while the hub was healthy.
+      advisory(`狀態未知（hub ${why}），不沿用上一輪可開工判斷`);
       return;
     }
+    resetUnknownRun(sessionId);
     if (hubLegacy.incomplete) noteIncompleteHub(sessionId);
     const rows = hubLegacy.rows;
     const legacy = legacyStartable(seat, rows, address);
@@ -1529,23 +1667,41 @@ function onStopFill(payload) {
   }
   const shown = open.slice(0, Math.min(20, ft.target));
   if (unverified) {
-    // Floor-only list (hub unreadable): only a hub-verified list may block Stop. One advisory line.
-    const names = shown.map((row) => `${row.task_id}${row.priority === undefined ? '' : priorityLabel(row)}（${row.title || '無標題'}）`).join('、');
-    advisory(`hub ${unverified}，清單未核對`);
-    process.stdout.write(`${JSON.stringify({ systemMessage: `本席可開工 ${n} 張、在跑 ${running} 條，缺 ${gap} 條（hub ${unverified}：清單取自 floor，未經 hub 核對，不擋停）。開單前先 task show 確認未結案：${names}` })}\n`);
+    // Hub unreadable: state stays unknown. No floor-derived list is shown as fact; one background retry. Never blocks.
+    advisory(`hub ${unverified}，狀態未知`);
+    const scheduled = scheduleHubRetry(sessionId);
+    const wdU = require('./lib/wake-digest.js');
+    const dU = wdU.decide({ dir: refillDir(sessionId), kind: 'stop', ids: ['unknown'], urgent: false });
+    if (!dU.emit) {
+      wdU.logWake({ session: sessionId, hook: 'subagent-refill', kind: 'digested_stop', why: dU.why });
+      return;
+    }
+    const text = unknownWindowText(sessionId, `狀態未知（hub ${unverified}）：可開工清單未核對，不沿用 floor 清單、不擋停；${retryNote(scheduled)}。`, unverified);
+    process.stdout.write(`${JSON.stringify({ systemMessage: text })}\n`);
     return;
+  }
+  {
+    const wd = require('./lib/wake-digest.js');
+    const d = wd.decide({ dir: refillDir(sessionId), kind: 'stop', ids: shown.map((row) => row.task_id), urgent: open.some((row) => row.priority === 'P0') });
+    if (!d.emit) {
+      wd.logWake({ session: sessionId, hook: 'subagent-refill', kind: 'digested_stop', why: d.why });
+      advisory('digest：同一清單本窗已提示過');
+      return;
+    }
+    wd.logWake({ session: sessionId, hook: 'subagent-refill', kind: 'stop_block', why: d.why });
   }
   blocks += 1;
   const listed = shown.map((row) => `- ${row.task_id || row.id || '?'}${row.priority === undefined ? '' : priorityLabel(row)}: ${row.title || '（無標題）'}`).join('\n');
   const reason = [
-    `本席可開工 ${n} 張${ft.by ? `（目標 ${ft.target} 條，${ft.by}）` : ''}、在跑 ${running} 條 subagent，缺 ${gap} 條。`,
-    '請每張缺的單開一個 subagent，brief 裡寫一行 Fleet-Task，或交件。',
-    listed ? `缺的單（前 ${shown.length} 張）：\n${listed}` : '',
+    `本席可開工 ${n} 張${ft.by ? `（目標 ${ft.target} 條，${ft.by}）` : ''}、在跑 ${running} 條 subagent。`,
+    dispatchRule,
+    listed ? `候選單（前 ${shown.length} 張）：\n${listed}` : '',
   ].filter(Boolean).join('\n');
   writeStopFill(sessionId, {
     launched: state.launched, blocks, lastGap: gap, lastRunning: running, stalled: false,
   });
-  process.stdout.write(`${JSON.stringify({ decision: 'block', reason })}\n`);
+  // Reminder class: the gap is a hint for the next turn, never `decision: block`.
+  sendText('Stop', sessionId, reason, `gap:${shown.map((row) => row.task_id || row.id || '?').join(',')}`);
 }
 
 function onPreToolUse(payload) {
@@ -1603,6 +1759,73 @@ function nameableStartable(seat, sessionId) {
   return out;
 }
 
+// Digest: the same nudge (same task ids) is injected once per window; P0 and changed lists pass at once.
+// `text` may be a function, evaluated only when the digest decides to emit.
+function digestNudge(sessionId, text, ids, urgent) {
+  const wd = require('./lib/wake-digest.js');
+  const d = wd.decide({ dir: refillDir(sessionId), kind: 'notice', ids, urgent });
+  if (!d.emit) { wd.logWake({ session: sessionId, hook: 'subagent-refill', kind: 'digested_notice', why: d.why }); return; }
+  wd.logWake({ session: sessionId, hook: 'subagent-refill', kind: 'notice', why: d.why });
+  writePromptNudge(typeof text === 'function' ? text() : text);
+}
+
+const UNKNOWN_ESCALATE_AT = 3;
+
+function unknownRunFile(sessionId) { return path.join(refillDir(sessionId), 'hub-unknown.json'); }
+
+// Consecutive emitted 狀態未知 windows (Stop and UserPromptSubmit share one count); a hub read resets it.
+function resetUnknownRun(sessionId) {
+  try { fs.unlinkSync(unknownRunFile(sessionId)); } catch { /* none */ }
+}
+
+// Called once per emitted window. The 3rd consecutive window escalates, once per run of failures.
+function unknownWindowText(sessionId, plain, lastError) {
+  let st = {};
+  try { st = JSON.parse(fs.readFileSync(unknownRunFile(sessionId), 'utf8')) || {}; } catch { /* first */ }
+  // Stop and UserPromptSubmit digest separately (kinds 'stop' and 'notice'), so one turn can emit twice in the
+  // same window: count a new window only when the last counted one is a full digest window old.
+  const now = Date.now();
+  const prevAt = Number(st.lastAt);
+  const newWindow = !(prevAt > 0) || now - prevAt >= require('./lib/wake-digest.js').windowMs();
+  const count = (Number(st.count) || 0) + (newWindow ? 1 : 0);
+  const escalate = newWindow && count >= UNKNOWN_ESCALATE_AT && st.escalated !== true;
+  try {
+    fs.mkdirSync(refillDir(sessionId), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(unknownRunFile(sessionId), JSON.stringify({ count, lastAt: newWindow ? now : prevAt, escalated: st.escalated === true || escalate }));
+  } catch { /* fail open */ }
+  if (!escalate) return plain;
+  require('./lib/wake-digest.js').logWake({ session: sessionId, hook: 'subagent-refill', kind: 'unknown_escalate', why: String(lastError || '') });
+  return `hub 連續 ${UNKNOWN_ESCALATE_AT} 個窗口讀不到，可開工狀態一直未知：請回報 PM（附席位與最後錯誤）`;
+}
+
+function retryNote(scheduled) {
+  return scheduled ? '已排一次背景重試' : '上次背景重試未滿 60 秒，這次不再排';
+}
+
+// Hub unreadable: the state stays unknown (no floor list is presented as fact); one detached read retries and
+// warms the shared read cache for the next turn. At most one retry per 60 s. Returns whether one was scheduled.
+function scheduleHubRetry(sessionId) {
+  try {
+    const dir = refillDir(sessionId);
+    const mark = path.join(dir, 'hub-retry.mark');
+    try { if (Date.now() - fs.statSync(mark).mtimeMs < 60000) return false; } catch { /* none yet */ }
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(mark, '');
+    const { spawn } = require('child_process');
+    const child = spawn(process.execPath, [__filename, '--hub-retry'], { detached: true, stdio: 'ignore', env: process.env });
+    child.unref();
+    audit(sessionId, JSON.stringify({ ts: new Date().toISOString(), decision: 'hub-retry', reason: 'scheduled' }));
+    return true;
+  } catch { return false; /* fail open */ }
+}
+
+function hubRetryMain() {
+  const timeoutMs = Number(process.env.AUTOPILOT_HUB_RETRY_MS) > 0 ? Number(process.env.AUTOPILOT_HUB_RETRY_MS) : 15000;
+  require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(HUB_TASKS_ARGV, {
+    bin: fleetBin(), timeoutMs, maxBuffer: HUB_MAX_BUFFER, okStatuses: [0, 3], env: process.env,
+  });
+}
+
 function writePromptNudge(text) {
   process.stdout.write(`${JSON.stringify({
     hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: text },
@@ -1629,28 +1852,36 @@ function onUserPrompt(payload) {
     noteLegacyFallback();
     const n = legacyStartable(seat, null).count;
     const ftL = fillTarget(n, 0, running);
-    if (running > ftL.target) { writePromptNudge(shrinkAdvice(ftL, running)); return; }
+    if (running > ftL.target) { digestNudge(payload.session_id, shrinkAdvice(ftL, running), ['shrink', String(ftL.target)], false); return; }
     const gap = ftL.target - running;
     if (!(gap > 0)) return;
-    writePromptNudge(`本席有 ${n} 張可開工${ftL.by ? `（目標 ${ftL.target} 條，${ftL.by}）` : ''}、在跑 ${running} 條，缺 ${gap} 條,請當回合開 subagent`);
+    digestNudge(payload.session_id, `本席有 ${n} 張可開工${ftL.by ? `（目標 ${ftL.target} 條，${ftL.by}）` : ''}、在跑 ${running} 條，${dispatchRule}`, ['legacy', String(n), String(ftL.target)], false);
     return;
   }
   const hub = readHubRows(1500);
   // 01M914XN50: a slow hub names the floor list, marked unverified, instead of a bare 狀態未知.
   if (!hub.ok) {
     audit(payload.session_id, JSON.stringify({ ts: new Date().toISOString(), decision: 'degraded', reason: `hub ${hub.degraded}` }));
-  } else if (hub.incomplete) noteIncompleteHub(payload.session_id);
+  } else {
+    resetUnknownRun(payload.session_id);
+    if (hub.incomplete) noteIncompleteHub(payload.session_id);
+  }
   const startable = nameableStartable(seat, payload.session_id);
   let named = hub.ok ? dropHubHeld(startable, hub.rows, address) : dropLocalTerminal(startable);
   if (onCtlHost(address)) named = named.filter((row) => !isBuildTestRow(row));
   named = orderByPriority(named, hub.ok ? hub.rows : null);
   const ft = fillTarget(named.length, named.filter((row) => row.priority === 'P0').length, running);
-  if (running > ft.target) { writePromptNudge(shrinkAdvice(ft, running)); return; }
+  if (running > ft.target) { digestNudge(payload.session_id, shrinkAdvice(ft, running), ['shrink', String(ft.target)], false); return; }
   const gap = ft.target - running;
   if (!(gap > 0)) return;
+  if (!hub.ok) {
+    const scheduled = scheduleHubRetry(payload.session_id);
+    digestNudge(payload.session_id, () => unknownWindowText(payload.session_id, `狀態未知（hub ${hub.degraded}）：可開工清單未核對，不沿用 floor 清單；${retryNote(scheduled)}，下一輪再判斷。`, hub.degraded), ['unknown'], false);
+    return;
+  }
   const list = named.slice(0, ft.target).map((row) => `${row.task_id}${priorityLabel(row)}（${row.title}）`).join('、');
-  const note = hub.ok ? '' : `（hub ${hub.degraded}：清單取自 floor，未經 hub 核對；開單前若 task show 顯示在等別人，跳過該張）`;
-  writePromptNudge(`本席有 ${named.length} 張可開工${ft.by ? `（目標 ${ft.target} 條，${ft.by}）` : ''}、在跑 ${running} 條，缺 ${gap} 條,請當回合開 subagent${note}：${list}`);
+  const urgentRows = named.some((row) => row.priority === 'P0');
+  digestNudge(payload.session_id, `本席有 ${named.length} 張可開工${ft.by ? `（目標 ${ft.target} 條，${ft.by}）` : ''}、在跑 ${running} 條，${dispatchRule}：${list}`, named.slice(0, ft.target).map((row) => row.task_id), urgentRows);
 }
 
 function pauseMs(ms) {
@@ -1732,8 +1963,12 @@ function onSubagentStart(payload) {
 }
 
 // Exclusive create is the one step two concurrent hooks cannot both pass.
+function reserveFile(dir, taskId) {
+  return path.join(dir, `sent-${taskId.replace(/[^A-Za-z0-9_-]/g, '_')}`);
+}
+
 function reserve(dir, taskId, now) {
-  const file = path.join(dir, `sent-${taskId.replace(/[^A-Za-z0-9_-]/g, '_')}`);
+  const file = reserveFile(dir, taskId);
   try {
     if (now - fs.statSync(file).mtimeMs >= TEN_MIN_MS) fs.unlinkSync(file);
   } catch { /* not reserved yet */ }
@@ -1746,6 +1981,10 @@ function reserve(dir, taskId, now) {
   }
 }
 
+function unreserve(dir, taskId) {
+  try { fs.unlinkSync(reserveFile(dir, taskId)); } catch { /* gone */ }
+}
+
 function stopBudgetOpen(sessionId) {
   if (stopFillOff()) return false;
   return readStopFill(sessionId).blocks < 2;
@@ -1755,7 +1994,6 @@ function deliver(payload, event) {
   if (event === 'PostToolUse' && payload.agent_id) return false;
   const sessionId = payload.session_id;
   if (typeof sessionId !== 'string' || !sessionId) return false;
-  if (event === 'Stop' && !stopBudgetOpen(sessionId)) return false;
   const dir = refillDir(sessionId);
   const pendingFile = path.join(dir, 'pending.json');
   try {
@@ -1787,6 +2025,7 @@ function deliver(payload, event) {
     try { current = fs.readFileSync(generationFile(dir), 'utf8'); } catch { return false; }
     if (pending.gen !== current) return false;
   }
+  const published = pending;
   const { keep, recent } = readSuggested(dir, now);
   if (event === 'Stop') {
     const address = ownerAddressBudgeted();
@@ -1805,24 +2044,23 @@ function deliver(payload, event) {
   } else if (recent.has(pending.task_id) || !reserve(dir, pending.task_id, now)) {
     return false;
   }
+  const text = textFor(pending);
+  // Never a Stop block: PreToolUse / PostToolUse get additionalContext, SubagentStop and Stop get a queued hint.
+  // Record as suggested / delivered only after the sink accepted the hint.
+  let sent = false;
+  try {
+    sent = sendText(event, sessionId, text, `pending:${taken.join(',')}:${pending.at_ms}`);
+  } catch {
+    sent = false;
+  }
+  // One line per delivery beside audit.jsonl: which pending record went out, on which event, and whether the sink took it.
+  try { fs.appendFileSync(path.join(dir, 'delivered.jsonl'), `${JSON.stringify({ ts: new Date(now).toISOString(), event, sent, taken, pending: published })}\n`); } catch { /* diagnostics only */ }
+  if (!sent) {
+    for (const id of taken) unreserve(dir, id);
+    return false;
+  }
   for (const id of taken) keep[id] = now;
   writeSuggested(dir, keep);
-  const text = textFor(pending);
-  if (event === 'Stop') {
-    const state = readStopFill(sessionId);
-    writeStopFill(sessionId, {
-      launched: state.launched,
-      blocks: state.blocks + 1,
-      lastGap: state.lastGap,
-      lastRunning: state.lastRunning,
-      stalled: false,
-    });
-    process.stdout.write(JSON.stringify({ decision: 'block', reason: text }));
-  } else {
-    process.stdout.write(JSON.stringify({
-      hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: text },
-    }));
-  }
   if (pending.kind === 'fill') writeDelivered(dir, { task_id: taken[0], task_ids: taken, at_ms: now });
   else if (pending.kind !== 'ready') writeDelivered(dir, { task_id: pending.task_id, at_ms: now });
   return true;
@@ -1843,6 +2081,10 @@ function main() {
     }
   } catch { /* heartbeat catch-up is fail-open */ }
   const event = payload.hook_event_name;
+  // Hook-slim C3 (PM ruling 01M99DS50K): this hook is off PostToolUse, UserPromptSubmit and Stop. A settings file that
+  // still registers it there gets a no-op: no fleet read, no output, never a Stop block. The handlers below for these
+  // events are unreachable and are removed with the spawn allowlist in C6.
+  if (event === 'PostToolUse' || event === 'UserPromptSubmit' || event === 'Stop') return;
   if (!disabled() && payload.agent_kind === 'dispatch') {
     try { setLaunched(payload.session_id); } catch (err) { audit(payload.session_id, `launch ${err.message}`); }
   }
@@ -1852,6 +2094,13 @@ function main() {
       if (event === 'PreToolUse') {
         noteToolLaunch(payload, 'pre');
         if (!reportOff()) onPreToolUse(payload);
+        // Moved here from PostToolUse (C3): a pending refill left by SubagentStop and a queued pressure stop reach
+        // the parent when it is about to launch the next subagent (opt-in sub-stem `subagent-refill-hint`).
+        if (refillHintEnabled() && !payload.agent_id && (payload.tool_name === 'Agent' || payload.tool_name === 'Task')) {
+          try { deliver(payload, 'PreToolUse'); } catch (err) { audit(payload.session_id, `deliver ${err.message}`); }
+          try { emitQueuedPressureStop(payload.session_id, 'PreToolUse'); } catch (err) { audit(payload.session_id, `pressure-stop ${err.message}`); }
+          flushContext();
+        }
       } else {
         startBudget(PROMPT_BUDGET_MS);
         resetStopFill(payload.session_id);
@@ -1869,6 +2118,12 @@ function main() {
       onSubagentStop(payload);
     } catch (err) {
       audit(payload.session_id, `subagent-stop ${err.message}`);
+    }
+    // Moved here from PostToolUse / Stop (C3): the pending refill this stop just published, and any queued pressure
+    // stop, go to the parent session's advisory queue when opt-in sub-stem `subagent-refill-hint` is on. Local files only.
+    if (refillHintEnabled()) {
+      try { deliver(payload, 'SubagentStop'); } catch (err) { audit(payload.session_id, `deliver ${err.message}`); }
+      try { emitQueuedPressureStop(payload.session_id, 'SubagentStop'); } catch (err) { audit(payload.session_id, `pressure-stop ${err.message}`); }
     }
     return;
   }
@@ -1899,7 +2154,7 @@ function main() {
       audit(payload.session_id, `deliver ${err.message}`);
     }
     if (event === 'PostToolUse' && !payload.agent_id) {
-      try { emitQueuedPressureStop(payload.session_id); } catch (err) { audit(payload.session_id, `pressure-stop ${err.message}`); }
+      try { emitQueuedPressureStop(payload.session_id, 'PostToolUse'); } catch (err) { audit(payload.session_id, `pressure-stop ${err.message}`); }
     }
     if (event === 'Stop' && !wrote && !failOpen) {
       try { onStopFill(payload); } catch (err) { advisory(err && err.message ? err.message : 'error'); }
@@ -1911,7 +2166,7 @@ module.exports = { runFloor, startBudget }; // tests
 
 if (require.main === module) {
   try {
-    main();
+    if (process.argv[2] === '--hub-retry') hubRetryMain(); else main();
   } catch {
     /* fail open */
   }

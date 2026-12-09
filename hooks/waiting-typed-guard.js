@@ -6,7 +6,7 @@
  * will ever wake it and the task silently stalls. A waiting write must name a typed event that fires by itself.
  *
  * Blocks:
- *  - Bash `fleet task progress <id> waiting` without `--waiting-on <typed>` (typed = task:|card:|msg:|message:|release:fleet@<hex>|go:<task id>|external:|
+ *  - Bash `fleet task progress <id> waiting` without `--waiting-on <typed>` (typed = task:|card:|msg:|message:|release:<component>@<hex>|go:<task id>|external:|
  *    person:|operator:|host:|time:|resource: followed by a value; a variable value cannot be read and is refused);
  *  - Bash `fleet task waiting-on <id> none` (clears the wait) or an untyped target;
  *  - MCP task_progress with state `waiting` and an empty or untyped `waiting_on`;
@@ -27,8 +27,8 @@ const { logTarget } = require('./_shared/hook-log.js');
 const { lex, normalize, stripHeredocs, shellScriptBody } = require('./lib/bash-lexer.js');
 
 const HOOK = 'waiting-typed-guard';
-// release:fleet@<7-40 hex> (fleet release-wait) and go:<26-char task id> follow the courier's wait_on.rs check_write_gate.
-const TYPED_WAIT = /^((task|card|msg|message|external|person|operator|host|time|resource):\S|release:fleet@[0-9a-f]{7,40}$|go:[0-9A-HJKMNP-TV-Z]{26}$)/;
+// release:<component>@<7-40 hex> (fleet release-wait, any component) and go:<26-char task id> follow the courier's wait_on.rs check_write_gate.
+const TYPED_WAIT = /^((task|card|msg|message|external|person|operator|host|time|resource):\S|release:[a-z][a-z0-9_-]*@[0-9a-f]{7,40}$|go:[0-9A-HJKMNP-TV-Z]{26}$)/;
 const FLAG_VALUE = new Set(['--waiting-on', '--blocked-on', '--card', '--state', '--note']);
 
 function audit(rule, decision, intercepted, env) {

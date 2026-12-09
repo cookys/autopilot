@@ -181,6 +181,7 @@ function resolveMinReviewedSeats(flags, totalSeats) {
 
 const { EXCLUDE_ALLOWLIST, isPathspecAllowed, loadConsumerExcludeAllowlist } = require('./lib/exclude-allowlist');
 const reviewPackets = require('./lib/review-packets');
+const foldUpstream = require('./lib/fold-upstream');
 const { fromEnv: attributionFromEnv } = require('./lib/event-attribution');
 
 // Packet mode (collect/finalize): --packets <packets.json> --packet <id> makes this call one packet of a
@@ -234,8 +235,9 @@ Subcommands:
               (pinned in the receipt as resolutions_addendum). Verified against the chain and git, else exit 1.
   opt-out     Record opt-out receipt for review loop
   recheck     Generation-cap repair recheck: after the diff is repaired, ONE cheap seat of a family other than the
-              implementer's answers fixed | not_fixed per unresolved Critical/Major finding of --generation, against the
-              hunks of reviewed head..repaired head that touch that finding's file:line. It cannot raise findings.
+              implementer's answers fixed | not_fixed per unresolved verified Critical/Major finding across generations
+              1..--generation (each carrying from_generation), against the hunks of reviewed head..repaired head that
+              touch that finding's file:line. It cannot raise findings.
               Writes review-<phase>/recheck-g<N>.json (all fixed: SHIP-AS-IS / generation_cap_repair_recheck_passed;
               any not_fixed: FIX-THEN-SHIP listing ONLY those, generation_cap_requires_depth_0_adjudication).
               --phase <id> --generation <n> [--ledger <dir>] [--branch <b>] [--repaired-head <rev>] [--seats <specs>]
@@ -280,6 +282,10 @@ Collect flags:
   --full-range          Generation > 1 only: review <generation 1 base>..<head> instead of the delta from
                         the previous head. Opt-in; the chain entry and range.json gain range_mode: "full",
                         which only a checker from this version accepts.
+  --merge-target <ref>  Generation > 1 delta only: when the branch merged <ref> (default origin/develop)
+                        after the previous head, review from that upstream folded into the previous head
+                        (git merge-tree) so the diff holds the branch's own changes only; refused if the
+                        fold conflicts. range.json records folded_upstream.
   --timeout <duration>  Timeout for dispatch (default: 20m)
   --allow-seat-gap      Allow generation to proceed even if some seats return no_verdict — but only
                         down to the receipt floor (--min-reviewed-seats <n> / AUTOPILOT_MIN_REVIEWED_SEATS,
@@ -1075,7 +1081,12 @@ async function handleCollect(flags) {
       console.error('ERROR: --phase-base <sha> is required for generation 1');
       process.exit(2);
     }
-    base = flags['phase-base'].trim();
+    const rawBase = flags['phase-base'].trim();
+    base = resolveFullSha(rawBase, repoRoot);
+    if (!base) {
+      console.error(`ERROR: Failed to resolve --phase-base '${rawBase}' to a commit sha`);
+      process.exit(1);
+    }
   } else {
     // generation > 1
     const prevEntry = chain.find((c) => c && c.generation === generation - 1);
@@ -1133,13 +1144,27 @@ async function handleCollect(flags) {
     process.exit(1);
   }
 
+  // Generation >= 2 delta: fold a merged-in upstream (develop) into the base so the diff is the
+  // branch's own work. diffBase is a tree-ish; range.json base stays the previous head.
+  let diffBase = base;
+  let foldedUpstream = null;
+  if (generation > 1 && !fullRange) {
+    try {
+      foldedUpstream = foldUpstream.computeFold(repoRoot, base, head, typeof flags['merge-target'] === 'string' ? flags['merge-target'] : '');
+    } catch (e) {
+      console.error(`ERROR: ${e.message}`);
+      process.exit(1);
+    }
+    if (foldedUpstream) diffBase = foldedUpstream.base_tree;
+  }
+
   // Packet mode: the cover must hold BEFORE any seat is dispatched or any evidence directory exists.
   // Generation 1 reviews the whole range, so the packets' union must equal the changed list exactly;
   // a later generation reviews a fix on top, which may only touch covered files.
   if (packetCtx) {
     let names;
     try {
-      names = reviewPackets.rangeNames(repoRoot, base, head);
+      names = reviewPackets.rangeNames(repoRoot, diffBase, head);
     } catch (e) {
       console.error(`ERROR: Failed to list changed paths: ${e.message}`);
       process.exit(1);
@@ -1321,8 +1346,8 @@ async function handleCollect(flags) {
   let diffText = '';
   try {
     diffText = packetCtx
-      ? reviewPackets.packetDiff(repoRoot, base, head, packetCtx.paths)
-      : runGitDiff(base, head, repoRoot, excludedList);
+      ? reviewPackets.packetDiff(repoRoot, diffBase, head, packetCtx.paths)
+      : runGitDiff(diffBase, head, repoRoot, excludedList);
   } catch (e) {
     console.error(`ERROR: Failed to generate diff: ${e.message}`);
     process.exit(1);
@@ -1342,7 +1367,7 @@ async function handleCollect(flags) {
   let fullRangeSha256 = diffSha256;
   if (excludedList.length > 0 || packetCtx) {
     try {
-      const fullRangeDiffText = runGitDiff(base, head, repoRoot, []);
+      const fullRangeDiffText = runGitDiff(diffBase, head, repoRoot, []);
       fullRangeSha256 = crypto.createHash('sha256').update(fullRangeDiffText, 'utf8').digest('hex');
     } catch (e) {
       console.error(`ERROR: Failed to generate unfiltered diff: ${e.message}`);
@@ -1358,6 +1383,7 @@ async function handleCollect(flags) {
     excluded: excludedList,
     diff_bytes: diffBytes,
     ...(fullRange ? { range_mode: 'full' } : {}),
+    ...(foldedUpstream ? { folded_upstream: foldedUpstream } : {}),
   };
   const packetRecord = packetCtx
     ? { set: packetCtx.set, id: packetCtx.id, packets_sha256: packetCtx.sha256, paths: packetCtx.paths }
@@ -1535,6 +1561,9 @@ async function handleCollect(flags) {
 
   // Parse findings per seat and handle placeholders / parse failures
   const seatFindingMap = new Map();
+  // Generated finding ids seen this round; a repeat gets a -2/-3... suffix by
+  // order of appearance so finalize never sees a duplicate id within a round.
+  const seenFindingIds = new Set();
   for (const res of seatResults) {
     const raw = res.rawOutput || {};
     const findingsStr = typeof raw.findings === 'string' ? raw.findings : '';
@@ -1553,14 +1582,34 @@ async function handleCollect(flags) {
       process.exit(1);
     }
     const extracted = classCheck.json
-      ? classCheck.findings.map((f) => ({
-        id: typeof f.id === 'string' && f.id.trim() ? f.id.trim() : crypto.createHash('sha256').update(`${res.seat.id}|${f.class}|${(f.class_sites || []).join(',')}`, 'utf8').digest('hex'),
-        severity: SEVERITY_WORDS.has(f.severity) ? f.severity : 'Major',
-        seat: res.seat.id,
-        text: typeof f.text === 'string' ? f.text : `${f.class} ${ (f.class_sites || []).join(' ') }`,
-        class: f.class,
-        class_sites: f.class_sites,
-      }))
+      ? classCheck.findings.map((f) => {
+        const selfId = typeof f.id === 'string' && f.id.trim() ? f.id.trim() : '';
+        const text = typeof f.text === 'string' ? f.text : `${f.class} ${ (f.class_sites || []).join(' ') }`;
+        let id = selfId;
+        if (!id) {
+          // The hash input carries the finding text with whitespace normalized
+          // (same normalization as the plain-text review path) so two findings
+          // that share class and class_sites but differ in content still get
+          // distinct ids.
+          const bodyText = (typeof f.text === 'string' ? f.text : (typeof f.body === 'string' ? f.body : '')).trim().replace(/\s+/g, ' ');
+          const baseId = crypto.createHash('sha256').update(`${res.seat.id}|${f.class}|${(f.class_sites || []).join(',')}|${bodyText}`, 'utf8').digest('hex');
+          id = baseId;
+          let suffix = 2;
+          while (seenFindingIds.has(id)) {
+            id = `${baseId}-${suffix}`;
+            suffix += 1;
+          }
+        }
+        seenFindingIds.add(id);
+        return {
+          id,
+          severity: SEVERITY_WORDS.has(f.severity) ? f.severity : 'Major',
+          seat: res.seat.id,
+          text,
+          class: f.class,
+          class_sites: f.class_sites,
+        };
+      })
       : extractFindings(res.seat.id, findingsStr);
     seatFindingMap.set(res.seat.id, extracted);
 
@@ -2938,6 +2987,138 @@ function diffHunksNear(repoRoot, fromRev, toRev, site) {
   return `${header.join('\n')}\n${picked.map((hk) => hk.lines.join('\n')).join('\n')}`;
 }
 
+function loadRecheckAddendum(ledgerDir, phase) {
+  const receiptPath = path.join(ledgerDir, `receipt-${phase}.json`);
+  if (!fs.existsSync(receiptPath)) return [];
+  let receipt;
+  try {
+    receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+  } catch (e) {
+    console.error(`ERROR: cannot read receipt-${phase}.json: ${e.message}`);
+    process.exit(1);
+  }
+  if (!receipt || receipt.resolutions_addendum === undefined) return [];
+  const ra = receipt.resolutions_addendum;
+  const expectRel = addendumRelPath(phase);
+  if (!ra || typeof ra !== 'object' || ra.path !== expectRel || typeof ra.sha256 !== 'string') {
+    console.error(`ERROR: receipt.resolutions_addendum is malformed (expected path '${expectRel}' and sha256)`);
+    process.exit(1);
+  }
+  const addPath = path.join(ledgerDir, expectRel);
+  let bytes;
+  try {
+    bytes = fs.readFileSync(addPath);
+  } catch (e) {
+    console.error(`ERROR: cannot read ${addPath}: ${e.message}`);
+    process.exit(1);
+  }
+  const actualSha = crypto.createHash('sha256').update(bytes).digest('hex');
+  if (actualSha !== ra.sha256) {
+    console.error(`ERROR: ${addPath} no longer matches receipt.resolutions_addendum.sha256`);
+    process.exit(1);
+  }
+  let items;
+  try {
+    items = JSON.parse(bytes.toString('utf8'));
+  } catch (e) {
+    console.error(`ERROR: cannot parse ${addPath}: ${e.message}`);
+    process.exit(1);
+  }
+  if (!Array.isArray(items)) {
+    console.error(`ERROR: ${addPath} must hold a JSON array`);
+    process.exit(1);
+  }
+  return items.filter((r) => r && typeof r.id === 'string' && typeof r.reviewed_head === 'string');
+}
+
+// Walk non-aborted generations 1..generation using the same closure and superseding rules as
+// scripts/lib/review-chain-derive.js (explicit dispositions `resolutions` + pinned
+// resolutions-addendum.json; later re-occurrence of the same id supersedes the earlier one).
+// Returns [{ finding: { ...f, from_generation }, from_generation, head }].
+function collectRecheckBlockers(chain, generation, ledgerDir, reviewPhaseDir, phase) {
+  const entries = (Array.isArray(chain) ? chain : [])
+    .filter((c) => c && Number.isInteger(c.generation) && c.generation >= 1 && c.generation <= generation && c.status !== 'aborted')
+    .sort((a, b) => a.generation - b.generation);
+  const addenda = loadRecheckAddendum(ledgerDir, phase);
+  const active = new Map();
+
+  for (const c of entries) {
+    const g = c.generation;
+    const gDir = path.join(reviewPhaseDir, `g${g}`);
+    let genFindings;
+    try {
+      const fData = JSON.parse(fs.readFileSync(path.join(gDir, 'findings.json'), 'utf8'));
+      genFindings = Array.isArray(fData.findings) ? fData.findings : [];
+    } catch (e) {
+      console.error(`ERROR: cannot read g${g}/findings.json: ${e.message}`);
+      process.exit(1);
+    }
+
+    const dispPath = (typeof c.dispositions_path === 'string' && c.dispositions_path)
+      ? (path.isAbsolute(c.dispositions_path) ? c.dispositions_path : path.join(ledgerDir, c.dispositions_path))
+      : path.join(gDir, 'dispositions.json');
+
+    let dispData = null;
+    if (c.status === 'finalized') {
+      try {
+        dispData = JSON.parse(fs.readFileSync(dispPath, 'utf8'));
+      } catch (e) {
+        console.error(`ERROR: cannot read dispositions of finalized generation ${g} at ${dispPath}: ${e.message}`);
+        process.exit(1);
+      }
+    } else if (fs.existsSync(dispPath)) {
+      try {
+        dispData = JSON.parse(fs.readFileSync(dispPath, 'utf8'));
+      } catch (e) {
+        console.error(`ERROR: cannot parse dispositions of generation ${g} at ${dispPath}: ${e.message}`);
+        process.exit(1);
+      }
+    }
+
+    const currentFindingIds = new Set(genFindings.map((f) => f && f.id).filter(Boolean));
+    const genResolutions = (dispData && Array.isArray(dispData.resolutions)) ? dispData.resolutions : [];
+    const addForGen = c.status === 'finalized'
+      ? addenda.filter((a) => a.reviewed_head === c.head)
+      : [];
+    for (const r of genResolutions.concat(addForGen)) {
+      if (!r || typeof r.id !== 'string') continue;
+      if (active.has(r.id) && !currentFindingIds.has(r.id)) {
+        active.delete(r.id);
+      }
+    }
+
+    const dispFindings = (dispData && Array.isArray(dispData.findings)) ? dispData.findings : [];
+    const dispMap = new Map();
+    for (const d of dispFindings) {
+      if (d && typeof d.id === 'string') dispMap.set(d.id, d);
+    }
+
+    for (const f of genFindings) {
+      if (!f || typeof f.id !== 'string') continue;
+      const isBlockingSeverity = f.severity === 'Critical' || f.severity === 'Major';
+      if (dispData === null) {
+        // Target generation collected, not yet finalized: every Critical/Major is a candidate.
+        if (g === generation) {
+          active.delete(f.id);
+          if (isBlockingSeverity) {
+            active.set(f.id, { finding: { ...f, from_generation: g }, from_generation: g, head: c.head });
+          }
+        }
+        continue;
+      }
+      const disp = dispMap.get(f.id);
+      const disposition = disp ? disp.disposition : undefined;
+      const ruleAOpen = deriveReceiptState.enforcedBySchema(c) && !!majorDispositionError(f, disp);
+      active.delete(f.id);
+      if ((disposition === 'verified' || ruleAOpen) && isBlockingSeverity) {
+        active.set(f.id, { finding: { ...f, from_generation: g }, from_generation: g, head: c.head });
+      }
+    }
+  }
+
+  return Array.from(active.values());
+}
+
 async function handleRecheck(flags) {
   const generation = parseInt(flags.generation, 10);
   const phase = flags.phase;
@@ -2960,23 +3141,10 @@ async function handleRecheck(flags) {
     console.error(`ERROR: generation ${generation} has no collected (non-aborted) chain entry`);
     process.exit(1);
   }
-  const gDir = path.join(reviewPhaseDir, `g${generation}`);
-  let findings;
-  try {
-    findings = JSON.parse(fs.readFileSync(path.join(gDir, 'findings.json'), 'utf8')).findings || [];
-  } catch (e) {
-    console.error(`ERROR: cannot read g${generation}/findings.json: ${e.message}`);
-    process.exit(1);
-  }
-  let dispositions = null;
-  try {
-    const d = JSON.parse(fs.readFileSync(path.join(gDir, 'dispositions.json'), 'utf8'));
-    dispositions = new Map((Array.isArray(d.findings) ? d.findings : []).map((x) => [x.id, x.disposition]));
-  } catch (_e) { /* collected, not yet finalized: every Critical/Major is a candidate */ }
-  const blockersRaw = findings.filter((f) => (f.severity === 'Critical' || f.severity === 'Major')
-    && (dispositions === null || dispositions.get(f.id) === 'verified'));
+  const blockerEntries = collectRecheckBlockers(chain, generation, ledgerDir, reviewPhaseDir, phase);
+  const blockersRaw = blockerEntries.map((b) => b.finding);
   if (blockersRaw.length === 0) {
-    console.error('ERROR: no unresolved Critical or Major finding in this generation; nothing to recheck');
+    console.error(`ERROR: no unresolved Critical or Major finding across generations 1..${generation}; nothing to recheck`);
     process.exit(1);
   }
   let repairedHead;
@@ -2990,8 +3158,8 @@ async function handleRecheck(flags) {
     console.error('ERROR: repaired_head_unchanged: the repaired head equals the reviewed head; nothing was repaired');
     process.exit(3);
   }
-  const items = blockersRaw.map((f) => {
-    const hunks = findingSites(f).map((site) => diffHunksNear(repoRoot, entry.head, repairedHead, site)).filter(Boolean);
+  const items = blockerEntries.map(({ finding: f, head: fromHead }) => {
+    const hunks = findingSites(f).map((site) => diffHunksNear(repoRoot, fromHead || entry.head, repairedHead, site)).filter(Boolean);
     const repaired = hunks.length ? hunks.join('\n') : '';
     return {
       id: f.id,
@@ -3010,6 +3178,7 @@ async function handleRecheck(flags) {
   fs.mkdirSync(recheckDir, { recursive: true });
   const timeout = flags.timeout || '20m';
   const nonce = crypto.randomBytes(12).toString('hex');
+  const seatAnswers = {};  // seat id -> last accepted answer text; becomes recheck.seat.artifact
   const ask = async (seat, prompt) => {
     const specFile = path.join(recheckDir, `question-${seat.id}.md`);
     writeFileSyncAtomic(specFile, `${prompt}\n`);
@@ -3017,6 +3186,7 @@ async function handleRecheck(flags) {
     const res = await runSeatDispatch(seat, repoRoot, recheckDir, specFile, timeout, implementerFamilies.join(','), true);
     const raw = res.rawOutput && typeof res.rawOutput === 'object' ? res.rawOutput : {};
     const ok = res.status === 'reviewed' && typeof raw.answer === 'string';
+    if (ok) seatAnswers[seat.id] = raw.answer;
     return {
       ok,
       text: ok ? raw.answer : '',
@@ -3025,6 +3195,7 @@ async function handleRecheck(flags) {
       error: ok ? '' : (raw.error || raw.reject_reason || res.stderr || 'no verdict'),
     };
   };
+  require('./dispatch-plan-review').assertNoFinalGenerationLanguage(repairRecheck.recheckControllerText('code'));
   const missingEvidence = items.filter((item) => !item.repaired).map((item) => ({ id: item.id, status: 'not_fixed', reason: 'no_repair_hunk' }));
   const evidencedItems = items.filter((item) => item.repaired);
   const run = evidencedItems.length === 0
@@ -3042,8 +3213,22 @@ async function handleRecheck(flags) {
     run.not_fixed_ids = [...run.not_fixed_ids, ...missingEvidence.map((item) => item.id)];
     if (run.status === 'passed') run.status = 'failed';
   }
+  const fromGenById = new Map(blockerEntries.map((b) => [b.finding.id, b.from_generation]));
+  run.results = (Array.isArray(run.results) ? run.results : []).map((r) => ({
+    ...r,
+    from_generation: fromGenById.get(r.id),
+  }));
   const passed = run.status === 'passed';
   const listed = run.status === 'failed' ? blockersRaw.filter((f) => run.not_fixed_ids.includes(f.id)) : blockersRaw;
+  const recheckBlockOut = repairRecheck.recheckBlock(run);
+  if (passed && recheckBlockOut.seat && typeof seatAnswers[recheckBlockOut.seat.id] === 'string') {
+    const ansRel = path.join(`recheck-g${generation}`, `answer-${recheckBlockOut.seat.id}.txt`);
+    writeFileSyncAtomic(path.join(reviewPhaseDir, ansRel), seatAnswers[recheckBlockOut.seat.id]);
+    recheckBlockOut.seat.artifact = {
+      path: path.join(`review-${phase}`, ansRel),
+      sha256: crypto.createHash('sha256').update(seatAnswers[recheckBlockOut.seat.id]).digest('hex'),
+    };
+  }
   const out = {
     schema_version: 1,
     artifact_type: 'code_review_recheck',
@@ -3056,7 +3241,7 @@ async function handleRecheck(flags) {
       : (run.status === 'failed' ? repairRecheck.POLICY_ADJUDICATION : `recheck_${run.status}`),
     terminal: passed,
     findings: passed ? [] : listed,
-    recheck: repairRecheck.recheckBlock(run),
+    recheck: recheckBlockOut,
     usage: run.usage,
     duration_ms: run.duration_ms,
   };

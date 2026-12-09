@@ -115,7 +115,7 @@ const ADJ_FOLLOWS = '01M90P27MG6F5FSGVVGADXYGSM';
 function adjudicatedReview(over = {}) {
   return {
     reviewer: 'astra', verdict: 'FIX', basis: 'pm_adjudicated', mechanism_id: 'M6',
-    generation: lib.GENERATION_CAP, generation_cap: lib.GENERATION_CAP, pm_msg: ADJ_PM, follows_task: ADJ_FOLLOWS,
+    policy_version: 2, generation: lib.GENERATION_CAP, generation_cap: lib.GENERATION_CAP, pm_msg: ADJ_PM, follows_task: ADJ_FOLLOWS,
     ...over,
   };
 }
@@ -129,9 +129,83 @@ test('pass: pm_adjudicated at the generation cap counts as implements and keeps 
   assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'plan_receipt_ok');
 });
 
+test('pass: code review_kind stays at the code cap when a plan cap is lower', () => {
+  const rr = require('./repair-recheck');
+  assert.strictEqual(rr.generationCapFor(2, 'code'), rr.GENERATION_CAP);
+  assert.ok(rr.generationCapFor(2, 'plan') < rr.GENERATION_CAP);
+  const r = adjudicatedGate({ review_kind: 'code', generation: rr.GENERATION_CAP, generation_cap: rr.GENERATION_CAP });
+  assert.strictEqual(r.code, 0, JSON.stringify(r));
+});
+
+test('block: plan review_kind generation past the plan cap', () => {
+  const rr = require('./repair-recheck');
+  const planCap = rr.generationCapFor(2, 'plan');
+  const r = adjudicatedGate({ review_kind: 'plan', generation: planCap + 1, generation_cap: planCap });
+  assert.strictEqual(r.code, 1);
+  assert.strictEqual(r.out.reason, 'pm_adjudication_generation_not_at_cap');
+});
+
 test('block: pm_adjudicated below the generation cap', () => {
   const r = adjudicatedGate({ generation: lib.GENERATION_CAP - 1 });
   assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'pm_adjudication_generation_not_at_cap');
+});
+
+test('pass: version-1 (absent policy_version) pm_adjudicated at generation 2 keeps cap-2 semantics (D9)', () => {
+  const r = adjudicatedGate({ policy_version: undefined, generation: 2, generation_cap: 2 });
+  assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'plan_receipt_ok');
+});
+
+test('block: version 2 pm_adjudicated at generation 2 without a re-derived handoff (NC4)', () => {
+  const r = adjudicatedGate({ generation: 2 });
+  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'pm_adjudication_generation_not_at_cap');
+});
+
+test('block: generation past the cap', () => {
+  const r2 = adjudicatedGate({ generation: lib.GENERATION_CAP + 1, convergence: divergingBlock({ generation: lib.GENERATION_CAP + 1 }) });
+  assert.strictEqual(r2.code, 1); assert.strictEqual(r2.out.reason, 'pm_adjudication_generation_not_at_cap');
+});
+
+function divergingBlock(over = {}) {
+  const L = 'locus-a';
+  return {
+    policy_version: 2, generation: 3,
+    prior_blockers: [{ id: 'b1', locus_key: L, kind: 'accepted', status: 'open' }],
+    findings: [], changed_loci: [], prior_checks: [{ id: 'b1', status: 'not_fixed' }],
+    digest_unchanged: false, new_rejected_ids: [], open_history: [1, 1, 1],
+    open: { items: [{ id: 'b1', kind: 'accepted', reason: 'not_fixed' }], count: 1 },
+    handoff_reason: null, outcome: 'diverging', ...over,
+  };
+}
+
+test('conv-wire g3 F2b: a pm_adjudicated receipt with a convergence block and policy_version deleted is judged as v2', () => {
+  // read as v1 the cap is 2 and generation 3 is refused; as v2 the re-derived diverging block is an early handoff.
+  const r = adjudicatedGate({ policy_version: undefined, generation: 3, convergence: divergingBlock() });
+  assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'plan_receipt_ok');
+});
+
+test('pass: version 2 early handoff accepted when the re-derived outcome is diverging (D8)', () => {
+  const r = adjudicatedGate({ generation: 3, convergence: divergingBlock() });
+  assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'plan_receipt_ok');
+});
+
+test('block: version 2 self-declared caller_generation_cap at generation 2 is not an early handoff', () => {
+  const r = adjudicatedGate({ generation: 2, convergence: divergingBlock({ generation: 2, open_history: [1, 1], handoff_reason: 'caller_generation_cap', outcome: 'cap', handoff_threshold: { max_generations: 2 } }) });
+  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'pm_adjudication_generation_not_at_cap');
+});
+
+test('block: a caller_generation_cap claim without a reached recorded ceiling fails the re-derivation (#9)', () => {
+  const r = adjudicatedGate({ generation: 2, convergence: divergingBlock({ generation: 2, open_history: [1, 1], handoff_reason: 'caller_generation_cap', outcome: 'cap' }) });
+  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'pm_adjudication_convergence_mismatch');
+});
+
+test('block: version 2 at the cap with a hand-edited convergence block is still re-derived', () => {
+  const r = adjudicatedGate({ generation: 5, convergence: divergingBlock({ generation: 5, open: { items: [], count: 0 }, outcome: 'converged' }) });
+  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'pm_adjudication_convergence_mismatch');
+});
+
+test('block: version 2 early handoff with a hand-edited outcome (NC6 at the gate)', () => {
+  const r = adjudicatedGate({ generation: 3, convergence: divergingBlock({ open: { items: [], count: 0 }, outcome: 'converged' }) });
+  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'pm_adjudication_convergence_mismatch');
 });
 
 test('block: pm_adjudicated without a ruling ULID', () => {
@@ -461,12 +535,16 @@ const GATE_COPY = [
   'scripts/lib/pm-readback.js',
   'scripts/lib/live-state-dir.js',
   'scripts/lib/repair-recheck.js',
+  'scripts/lib/loop-convergence.js',
+  'scripts/lib/plan-convergence.js',
+  'scripts/lib/fold-upstream.js', // required by check-phase-review-receipt.js once develop's fold-upstream lands
   'scripts/lib/config-path.js',
   'scripts/lib/managed-paths.json',
   'hooks/stop-aggregator-lib.js',
 ];
 function copyGateTree(root) {
   for (const f of GATE_COPY) {
+    if (!fs.existsSync(path.join(SRC_ROOT, f))) continue;
     const dest = path.join(root, f);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.copyFileSync(path.join(SRC_ROOT, f), dest);

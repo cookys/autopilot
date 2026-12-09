@@ -1,0 +1,4 @@
+{
+  "plan_sha256": "e234dbdd9f0b2f6489ccae1693bfb774acfceb3e33a8ac5f195f27dc1909f93b",
+  "note": "Plan base d35bae78457171d91c8432f82ec1e503a01a42eb (A == B, no later plan edit); no trio plan review. review phase bigtmpfinal (full range from 4f0a327b8b) converged SHIP-AS-IS at g3; branch then merged origin/develop (b0ceacdd1a) only to resolve the scripts/CLAUDE.md conflict with slim; acceptance test scripts/big-tmp.test.js blob df9a7dba11c46fe65b1620af9814cf3e02ec3a3c"
+}

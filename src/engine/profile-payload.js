@@ -306,12 +306,15 @@ function loadHookClasses(repoRoot = DEFAULT_REPO_ROOT) {
   // D6: when hooks.json wires opt-in-multiplexer per event, expand to the
   // closed per-event stem table (same membership as check-hook-inventory.js).
   const MULTIPLEXER_EVENT_TABLE = {
+    UserPromptSubmit: ['scheduled-wakeup-guard', 'lane-misroute-guard'],
     PreToolUse: [
       'branch-protection', 'commit-secret-scan', 'large-file-warner',
       'config-protection', 'mcp-health', 'dispatch-model-guard', 'orchestrator-edit-gate',
+      'run-approval-gate', 'scheduled-wakeup-guard',
     ],
     PostToolUse: [
       'context-budget', 'accumulator', 'test-runner', 'design-quality', 'plan-gap-hint',
+      'work-order-adopt', 'reload-watch', 'run-approval-gate',
     ],
     PostToolUseFailure: ['mcp-health'],
     Stop: [

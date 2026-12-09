@@ -1,0 +1,92 @@
+{
+  "plan": "autopilot:project/plans/2026-12-08-hook-fleet-spawns.md@11344fda650a3862eb084af82d89b1e0eff2f0d6#hook-fleet-spawns",
+  "plan_base_sha": "11344fda650a3862eb084af82d89b1e0eff2f0d6",
+  "trio_artifact": "trio-hook-fleet-spawns.json",
+  "pm_ruling": "01M9ADEV4VWYW5CRZ1GGS9XTQS",
+  "note": "g7 generation-cap repair recheck SHIP-AS-IS (astra, head 4df9ad0d58)",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.2-astra",
+    "verdict": "implements",
+    "mechanism_id": "hook-fleet-spawns",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "4df9ad0d58ed2fc21366ef8076c43da3faeff6b1",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.2-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=all three g7 blockers in the source and Codex mirror, plus the framing fixture; evidence=hook-timeout-descendants fixed (scripts/hook-fleet-spawn-count.js:73–75 creates a detached group per hook and sends SIGKILL to -child.pid), hook-failure-cleanup-race fixed (scripts/hook-fleet-spawn-count.js:126–128 awaits allSettled before throwing the first rejection), spawn-log-framing fixed (scripts/hook-fleet-spawn-count.js:45 writes argc-prefixed NUL-separated records, scripts/hook-fleet-spawn-count.js:49–60 decodes them, and scripts/hook-fleet-spawn-count.test.js:147–150 checks that newline and 0x1f survive in one call); conclusion=both script copies implement the three required repairs",
+      "raw_log": "/tmp/dispatch-review-log-o4ZWcE",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "diff_sha256": "12e62ec911439ea4e2c1b1c072ccf93e1849125bb57fd4a3f260c5dbc282e3dc",
+      "head_sha": "4df9ad0d58ed2fc21366ef8076c43da3faeff6b1"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/README.md",
+      "mode": "100644",
+      "before": "5c3ab53cbb89eeac4d1029af19f54de66171938e",
+      "after": "91c4167f76793351358a9e2ae4282dfbf3cc5f57"
+    },
+    {
+      "path": "hooks/fleet-stop.js",
+      "mode": "100644",
+      "before": "a8e3f9e20fbdf1aadb1f6f1dc061153d8ddeb195",
+      "after": "b1f7d868395be2bd627399c187b87be77fe20bae"
+    },
+    {
+      "path": "hooks/inbox-drain-gate.js",
+      "mode": "100755",
+      "before": "a8b85a8f8bd89d981e8deb03ccf577ab144e6c3c",
+      "after": "6f505069a5886b5128bf80032c75b434bd300caa"
+    },
+    {
+      "path": "hooks/past-reference-recall.js",
+      "mode": "100644",
+      "before": "c2c50edf3a9cd749852dff9c96fe4394523250d6",
+      "after": "cce6e31ffa549c68441a65e7ba7351bae97403af"
+    },
+    {
+      "path": "scripts/CLAUDE.md",
+      "mode": "100644",
+      "before": "42d53898dd08fb25bf5331a6b0b87103ccdd5d48",
+      "after": "38757bcaa47140a248b1aae00a3a8de89584a598"
+    },
+    {
+      "path": "scripts/hook-fleet-spawn-allowlist.json",
+      "mode": "100644",
+      "before": "5e661748f16c96fe040ca38a70a3cee6e7913e10",
+      "after": "bfdde7eefa22130fe460948446164beada05fc11"
+    },
+    {
+      "path": "scripts/hook-fleet-spawn-count.js",
+      "mode": "100644",
+      "before": null,
+      "after": "12ead2dcb478c711aab30e91fc07a949073facdc"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "65689ce09603c2947eb08a903ffb23f5379f96e6",
+      "after": "7d0525cb8fe2acbb3f5177ca52fe94fa5a856c1d"
+    },
+    {
+      "path": "scripts/lib/fleet-read-cache.js",
+      "mode": "100644",
+      "before": "72824d285a97c177482d7167466bf821a672a4c3",
+      "after": "b49370c0e057c3bb295e201f77765b036fc0deb0"
+    },
+    {
+      "path": "scripts/lib/pm-inbox-adapter.js",
+      "mode": "100644",
+      "before": "d4bf6bb1cbd7a380ebba08abc67e3e60e95c95ed",
+      "after": "e949fc25b71f8ef41e92e169536b72309b961160"
+    }
+  ]
+}

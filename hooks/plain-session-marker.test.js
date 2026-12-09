@@ -74,7 +74,7 @@ function fx(name = 'plain') {
   fs.mkdirSync(repo, { recursive: true });
   fs.mkdirSync(markers, { recursive: true });
   fs.chmodSync(live, 0o700);
-  for (const args of [['init', '-q', '-b', 'develop'], ['-c', 'user.name=t', '-c', 'user.email=<email>', 'commit', '-q', '--allow-empty', '-m', 'init']]) {
+  for (const args of [['init', '-q', '-b', 'develop'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init']]) {
     assert.strictEqual(spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).status, 0);
   }
   const env = {
@@ -357,7 +357,7 @@ test('foreman-guard: plain marker behaves exactly like no marker (l5 control den
 
 test('run-approval-gate: plain marker behaves exactly like no marker (l5 control asks)', () => {
   const f = fx();
-  const env = { ...f.env, AUTOPILOT_RUN_APPROVAL_MODE: 'ask-once' };
+  const env = { ...f.env, AUTOPILOT_RUN_APPROVAL_MODE: 'ask-once', AUTOPILOT_HOOK_RUN_APPROVAL_GATE: '1' };
   const payload = { hook_event_name: 'PreToolUse', session_id: 'smp-session', tool_name: 'Agent', tool_input: { prompt: 'x' }, cwd: f.repo };
   const g = path.join(__dirname, 'run-approval-gate.js');
   const none = hook(g, payload, env, ['PreToolUse']);

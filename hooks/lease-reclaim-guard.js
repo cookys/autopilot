@@ -73,13 +73,15 @@ function check(payload, env = process.env) {
     if (!agentId) return '';
     const heartbeatDeny = heartbeatReclaim(payload, agentId, env);
     if (heartbeatDeny) return heartbeatDeny;
-    const file = path.join(L.fleetStateDir(env), 'reclaim', `${L.runnerId(agentId)}.json`);
+    // fleet names the reclaim file after the event session id: `claude:<id>` now, `claude-<id>` for older rows.
     let rec;
-    try {
-      rec = JSON.parse(fs.readFileSync(file, 'utf8'));
-    } catch {
-      return '';
+    for (const name of [L.eventSessionId(agentId), L.runnerId(agentId)]) {
+      try {
+        rec = JSON.parse(fs.readFileSync(path.join(L.fleetStateDir(env), 'reclaim', `${name}.json`), 'utf8'));
+        break;
+      } catch { /* try the next name */ }
     }
+    if (rec === undefined) return '';
     if (!rec || typeof rec !== 'object' || rec.reason !== 'no_progress') return '';
     if (typeof rec.task_id !== 'string' || !rec.task_id) return '';
     if (L.boundTaskId(payload) !== rec.task_id) return '';

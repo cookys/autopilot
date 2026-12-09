@@ -95,9 +95,15 @@ SCRIPT_EXCLUDES=(
   # Claude-only tools: they read Claude transcripts or the Claude TUI sources (hooks/*-lib.js, mods/tux), none of which the
   # Codex package carries, so a mirrored copy fails to load. Excluded rather than half-mirrored.
   "ansi-to-html-grid.js"
+  "hook-member-stats.js"
   "pm-auto-handoff.js"
   "ticket-claude-usage.js"
   "wasted-turns-report.js"
+  "seat-closeout-counts.js"
+  # Host-scheduled Claude transcript reporting runs from the checkout.
+  "usage-week-collect.js"
+  "usage-week-export.sh"
+  "usage-week-report.js"
   "wasted-turns-classify.js"
   "sync-opencode-plugin.sh"
   # BL-0383: directory entry docs. They steer sessions working IN this repo; the
@@ -191,7 +197,8 @@ CODEX_DIRTY_TREE_DEST="hooks/dirty-protected-paths.js"
 # scripts/pm-ask.js needs askpm-log.js).
 # Same-name mirrors only: this does not register additional Codex hooks.
 # scripts/lane-rule-landing-scan.js needs lane-rule-landing-guard.js.
-CODEX_HOOK_LIBS=(live-session-lib.js permission-block-lib.js ask-decision.js owner-question-guard.js askpm-log.js native-msg-record.js native-msg-flush.js stop-aggregator-lib.js lane-rule-landing-guard.js)
+# owner-question-guard.js and askpm-log.js need transcript-reader-lib.js, which needs state-checkpoint-lib.js.
+CODEX_HOOK_LIBS=(transcript-reader-lib.js state-checkpoint-lib.js live-session-lib.js permission-block-lib.js ask-decision.js owner-question-guard.js askpm-log.js native-msg-record.js native-msg-flush.js stop-aggregator-lib.js lane-rule-landing-guard.js)
 PLUGIN_MANIFEST="$PLUGIN/.codex-plugin/plugin.json"
 
 if [ ! -d "$SRC" ]; then

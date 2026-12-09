@@ -24,28 +24,37 @@
  *  - sample 1 ask source: an askpm.jsonl ask older than 30 min (and younger than the 14-day archive window) with no
  *    disposition row (pm-ask close|progress|supersede) is RED, whatever the fleet status says. Read straight from the ask log.
  *
- * Latency: `pm status` is read live (no --max-age). A RED task's `task show` result is kept in the state file and
+ * Latency: `pm status` and each RED task's `task show` go through the shared read cache (scripts/lib/fleet-read-cache.js;
+ * no direct spawn in this hook). A `task show` result is also kept in the state file and
  * reused while its status-row signature (state/owner/waiting_on/flags/last_progress/next_evidence_due) is unchanged and < 10 min old.
- * At most MAX_SHOWS (25) RED rows are inspected; a larger RED set blocks with `另有 N 張未檢`.
+ * At most MAX_SHOWS (25) RED rows are inspected; a larger RED set is named as `另有 N 張未檢`.
  *
- * Blocks only the PM seat, and only a fleet wake-up turn; an operator-typed turn gets a reminder (systemMessage),
- * except when RED rows were left uninspected or fleet state is unknown — those block.
- * Stop-type unknown state (exit 3 incomplete / exit 4 unreadable, timeout, bad JSON, missing projects[]): block with
- * `狀態未知` and `stop_unknown` so the aggregator can release only at its cap and then audit `unknown_stop`.
+ * Class: reminder (docs/dev/hook-gate-classes.md). It never blocks a Stop. Only the PM seat is checked. An operator-typed
+ * turn gets a systemMessage; a fleet wake-up turn gets the list as a hint in the session's advisory queue
+ * (hooks/lib/tri-state.js hint: handed over by advisory-relay on the next UserPromptSubmit, the same list at most once
+ * per 10 minutes per session), ending with the evidence line (which read, at what time).
+ * Unknown state (exit 3 incomplete / exit 4 unreadable, timeout, bad JSON, missing projects[], an unread task show):
+ * the Stop is allowed and one audit row `verdict: unknown_allow` is written. Open asks come from the local ask log,
+ * not the hub, so they are still hinted when the hub is unreadable.
  * Override: AUTOPILOT_PM_BACKLOG_GATE=off|0|false|no (audited on every skip).
  * Node >= 20.10, built-ins only.
  */
 const fs = require('fs');
 const path = require('path');
-const { execFile } = require('child_process');
 const { appendRow, auditPath, notifyPatrol, auditOverride, deriveTaskId } = require('./stop-aggregator-lib.js');
 
 const GATE = 'pm-backlog-stop-gate';
-const FLEET_TIMEOUT_MS = 1000; // R8: one budget for every fleet read of this run; AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS overrides (tests)
+// Shared cold-read deadline across all Stop reminders (hooks/lib/tri-state.js, AUTOPILOT_STOP_REMINDER_DEADLINE_MS);
+// AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS overrides (tests).
 let fleetBudgetEnd = null;
 /** Ms left of the shared fleet budget (started by the first read); <= 0 means spent: the read counts as a timeout. */
 function fleetLeftMs(env) {
-  if (fleetBudgetEnd === null) fleetBudgetEnd = Date.now() + (Number(env.AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS) || FLEET_TIMEOUT_MS);
+  if (fleetBudgetEnd === null) {
+    const over = Number(env.AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS);
+    fleetBudgetEnd = Number.isFinite(over) && over > 0
+      ? Date.now() + over
+      : require('./lib/tri-state.js').stopReminderDeadline(env);
+  }
   return fleetBudgetEnd - Date.now();
 }
 const MAX_SHOWS = 25;
@@ -78,38 +87,60 @@ const rowSig = (t) => JSON.stringify([t.state, t.owner, t.waiting_on, t.overdue,
 const memberOf = (a) => String(a || '').replace(/@.*$/, '').split('/').pop();
 
 function fleetJson(env, args, scope) {
-  const leftMs = fleetLeftMs(env);
-  if (!(leftMs > 0)) return Promise.resolve({ ok: false, why: `${args.slice(0, 2).join(' ')}: timeout` });
+  const frc = require('../scripts/lib/fleet-read-cache.js');
+  const bin = env.FLEET_BIN || 'fleet';
   // `pm status` is the per-Stop list read: shared short-TTL single-flight cache. Failed reads are never cached or served stale.
   if (args[0] === 'pm') {
-    const frc = require('../scripts/lib/fleet-read-cache.js');
-    const r = frc.cachedFleetRead(args, { bin: env.FLEET_BIN || 'fleet', timeoutMs: leftMs, env, scope, probeCapMs: Math.min(leftMs, frc.VERDICT_SOFT_MS) });
+    let r;
+    if (env.AUTOPILOT_FLEET_READ_CACHE !== '0' && scope) {
+      const hit = frc.peekEntry(args, { env, bin, scope, ttlMs: frc.TTL_DEFAULT_MS });
+      if (hit && hit.status === 0) r = { ok: true, stdout: hit.stdout, stderr: '', status: hit.status, ageMs: hit.ageMs, why: '' };
+    }
+    if (!r) {
+      const leftMs = fleetLeftMs(env);
+      if (!(leftMs > 0)) return Promise.resolve({ ok: false, why: `${args.slice(0, 2).join(' ')}: timeout` });
+      r = frc.cachedFleetRead(args, { bin, timeoutMs: leftMs, env, scope, probeCapMs: Math.min(leftMs, frc.VERDICT_SOFT_MS), cut: true });
+    }
     if (r.ok) {
-      try { return Promise.resolve({ ok: true, json: JSON.parse(r.stdout) }); } catch { return Promise.resolve({ ok: false, why: `${args.slice(0, 2).join(' ')}: unparseable JSON` }); }
+      try { return Promise.resolve({ ok: true, json: JSON.parse(r.stdout), readAtMs: Date.now() - (Number.isFinite(r.ageMs) ? r.ageMs : 0) }); } catch { return Promise.resolve({ ok: false, why: `${args.slice(0, 2).join(' ')}: unparseable JSON` }); }
     }
     const tail = String(r.stderr || '').trim().split('\n').pop() || '';
     if (r.status === 3 || r.status === 4) return Promise.resolve({ ok: false, incomplete: true, why: `exit ${r.status}${tail ? `: ${tail}` : ''}` });
     return Promise.resolve({ ok: false, why: `${args.slice(0, 2).join(' ')}: ${r.why === 'timeout' ? 'timeout' : r.why}` });
   }
-  return new Promise((resolve) => {
-    execFile(env.FLEET_BIN || 'fleet', args, { env, timeout: leftMs, killSignal: 'SIGKILL', maxBuffer: 32 * 1024 * 1024, encoding: 'utf8' }, (err, stdout, stderr) => {
-      const code = err && Number.isInteger(err.code) ? err.code : (err ? null : 0);
-      const tail = String(stderr || '').trim().split('\n').pop() || '';
-      // Exit 3/4 wins over a partial stdout: a truncated list must not be read as "no RED".
-      if (code === 3 || code === 4) { resolve({ ok: false, incomplete: true, why: `exit ${code}${tail ? `: ${tail}` : ''}` }); return; }
-      if (err) { resolve({ ok: false, why: `${args.slice(0, 2).join(' ')}: ${err.killed ? 'timeout' : (err.message || '').split('\n')[0]}` }); return; }
-      try { resolve({ ok: true, json: JSON.parse(stdout) }); } catch (e) { resolve({ ok: false, why: `${args.slice(0, 2).join(' ')}: unparseable JSON` }); }
-    });
-  });
+  // `task show`: the same read cache, 5 s entry per task id (one spawn per id across the hooks of a Stop). Exit 3/4 and a
+  // failed read are never cached, so a truncated answer is never read as "no RED".
+  let r;
+  if (env.AUTOPILOT_FLEET_READ_CACHE !== '0') {
+    const hit = frc.peekEntry(args, { env, bin, ttlMs: 5000 });
+    if (hit && hit.status === 0) r = { ok: true, stdout: hit.stdout, stderr: '', status: hit.status, ageMs: hit.ageMs, why: '' };
+  }
+  if (!r) {
+    const leftMs = fleetLeftMs(env);
+    if (!(leftMs > 0)) return Promise.resolve({ ok: false, why: `${args.slice(0, 2).join(' ')}: timeout` });
+    r = frc.cachedFleetRead(args, { bin, timeoutMs: leftMs, env, shortTtlMs: 5000, maxBuffer: 32 * 1024 * 1024, probeCapMs: Math.min(leftMs, frc.VERDICT_SOFT_MS), cut: true });
+  }
+  if (r.ok) {
+    try { return Promise.resolve({ ok: true, json: JSON.parse(r.stdout) }); } catch { return Promise.resolve({ ok: false, why: `${args.slice(0, 2).join(' ')}: unparseable JSON` }); }
+  }
+  const tail = String(r.stderr || '').trim().split('\n').pop() || '';
+  if (r.status === 3 || r.status === 4) return Promise.resolve({ ok: false, incomplete: true, why: `exit ${r.status}${tail ? `: ${tail}` : ''}` });
+  return Promise.resolve({ ok: false, why: `${args.slice(0, 2).join(' ')}: ${r.why === 'timeout' ? 'timeout' : r.why}` });
 }
 
-/** Stop-type unknown fleet state. The aggregator applies MAX_BLOCKS; this hook itself always blocks. */
-function unknownBlock(why, staleAsks = []) {
-  const askList = staleAsks.map((e) => `- ask ${e.row.ask_id} [ask_open] ${String(e.row.text || '').replace(/\s+/g, ' ').trim().slice(0, 60)}`);
-  const askNote = askList.length
-    ? `\n${askList.join('\n')}\nask_open：操作員來話超過 30 分鐘沒處置，開單後 node scripts/pm-ask.js progress <ask_id> --task <單號>（單須為本席開、晚於 ask），或 close --evidence <repo>@<sha>。`
-    : '';
-  return { decision: 'block', stop_unknown: true, reason: `狀態未知（${why}）。請重讀或查 counts。${askNote}` };
+const ASK_HOW = 'ask_open：操作員來話超過 30 分鐘沒處置，開單後 node scripts/pm-ask.js progress <ask_id> --task <單號>（單須為本席開、晚於 ask），或 close --evidence <repo>@<sha>。';
+const EVIDENCE_SOURCE = 'fleet pm status --json（讀取快取）';
+
+/** Unknown fleet state: allow the Stop, write one unknown_allow audit row. Open asks (local log) are still hinted. */
+function unknownAllow(env, payload, why, staleAsks = []) {
+  auditRow(env, payload, 'unknown_allow', `unknown_allow: ${why}`);
+  if (staleAsks.length) {
+    const askList = staleAsks.map((e) => `- ask ${e.row.ask_id} [ask_open] ${String(e.row.text || '').replace(/\s+/g, ' ').trim().slice(0, 60)}`);
+    const text = `[PM 積單提醒，不擋停] 來話未處置（hub 狀態未知：${why}）：\n${askList.join('\n')}\n${ASK_HOW}`;
+    const queued = require('./lib/tri-state.js').hint(env, { session: payload.session_id, gate: GATE, text, key: `asks:${staleAsks.map((e) => e.row.ask_id).sort().join(',')}` });
+    auditRow(env, payload, 'hint', `ask_open x${staleAsks.length}`, { hint: queued, asks: staleAsks.map((e) => e.row.ask_id) });
+  }
+  return null;
 }
 
 /** red_since for a task seen RED for the first time: the best evidence of when it turned RED, never later than now. */
@@ -197,11 +228,10 @@ async function main(stdinText, env) {
   const st = await fleetJson(env, ['pm', 'status', '--json'], addr);
   const statusTasks = st.ok && st.json && Array.isArray(st.json.projects) ? st.json.projects.flatMap((p) => (Array.isArray(p.tasks) ? p.tasks : [])) : null;
   if (!st.ok || statusTasks === null) {
-    const why = st.ok ? 'status JSON has no projects[]' : st.why;
-    const out = unknownBlock(why, staleAsks);
-    auditRow(env, payload, 'block', out.reason);
-    return out;
+    return unknownAllow(env, payload, st.ok ? 'status JSON has no projects[]' : st.why, staleAsks);
   }
+  const tri = require('./lib/tri-state.js');
+  if (!tri.fresh(st.readAtMs)) return unknownAllow(env, payload, 'pm status read older than 60 s', staleAsks);
   const tasks = statusTasks;
 
   const redAll = tasks.filter((t) => isRed(t));
@@ -234,11 +264,7 @@ async function main(stdinText, env) {
     shows[t.id] = r.json;
     nextCache[t.id] = { sig, at_ms: nowMs, show: r.json };
   }));
-  if (incompleteShow) {
-    const out = unknownBlock(incompleteShow, staleAsks);
-    auditRow(env, payload, 'block', out.reason);
-    return out;
-  }
+  if (incompleteShow) return unknownAllow(env, payload, incompleteShow, staleAsks);
 
   const ev = evaluate({ tasks: red, shows, prev, me, nowMs });
   try { lib.atomicWriteJson(file, { tasks: ev.next, shows: nextCache, at: new Date().toISOString() }); } catch (e) { notifyPatrol(env, GATE, `state_write_failed: ${e && e.message}`); }
@@ -249,14 +275,19 @@ async function main(stdinText, env) {
   const unseenNote = unseen > 0 ? `另有 ${unseen} 張未檢` : '';
   const list = [...taskList, ...askList, ...(unseenNote ? [unseenNote] : [])].join('\n');
   const nOpen = ev.open.length + staleAsks.length;
-  const how = `處置方式（催促和留言不算）：fleet task accept|reject <id>、extend / evidence --due / deadline 改期、cancel、reassign 並給新 due，或寫帶型別的 waiting_on（fleet task waiting-on <id> <typed>）。${ev.open.some((o) => o.why === 'wait_untyped') ? 'wait_untyped：waiting 要帶 task:/card:/msg: 型別的 waiting_on，或 external:/resource: 等型別加未來的 next_evidence_due；改期或換手不放行。' : ''}${staleAsks.length ? 'ask_open：操作員來話超過 30 分鐘沒處置，開單後 node scripts/pm-ask.js progress <ask_id> --task <單號>（單須為本席開、晚於 ask），或 close --evidence <repo>@<sha>。' : ''}`;
+  const how = `處置方式（催促和留言不算）：fleet task accept|reject <id>、extend / evidence --due / deadline 改期、cancel、reassign 並給新 due，或寫帶型別的 waiting_on（fleet task waiting-on <id> <typed>）。${ev.open.some((o) => o.why === 'wait_untyped') ? 'wait_untyped：waiting 要帶 task:/card:/msg: 型別的 waiting_on，或 external:/resource: 等型別加未來的 next_evidence_due；改期或換手不放行。' : ''}${staleAsks.length ? ASK_HOW : ''}`;
   const wake = isFleetWake(payload.transcript_path);
-  if (wake !== true && unseen === 0) {
+  if (wake !== true) {
     auditRow(env, payload, 'remind', `operator turn: ${nOpen} RED items`, { tasks: ev.open.map((o) => o.task.id), asks: staleAsks.map((e) => e.row.ask_id) });
     return { systemMessage: `PM 積單提醒：${nOpen} 件自己名下的單或來話處於 RED、尚無處置。\n${list}\n${how}` };
   }
-  const head = nOpen === 0 ? `PM 名下 RED 未檢完，先重讀再結束 turn：\n${list}` : `PM 名下有 ${nOpen} 件 RED 沒有處置，先處置再結束 turn：\n${list}`;
-  return { decision: 'block', ...(unseen > 0 ? { stop_unknown: true } : {}), reason: `${head}\n${how}${acceptDrain(env, ev.open)}` };
+  // Fleet wake-up turn: a hint for the next turn, never a block (reminder class).
+  const head = nOpen === 0 ? `PM 名下 RED 未檢完：\n${list}` : `PM 名下有 ${nOpen} 件 RED 沒有處置：\n${list}`;
+  const reason = `${head}\n${how}${acceptDrain(env, ev.open)}\n${tri.evidenceLine(EVIDENCE_SOURCE, st.readAtMs)}`;
+  const key = [...ev.open.map((o) => `${o.task.id}:${o.why}`), ...staleAsks.map((e) => `ask:${e.row.ask_id}`), `unseen:${unseen}`].sort().join(',');
+  const queued = tri.hint(env, { session: payload.session_id, gate: GATE, text: `[PM 積單提醒，不擋停] ${reason}`, key });
+  auditRow(env, payload, 'hint', `wake turn: ${nOpen} RED items`, { hint: queued, evidence_at_ms: st.readAtMs, tasks: ev.open.map((o) => o.task.id), asks: staleAsks.map((e) => e.row.ask_id) });
+  return null;
 }
 
 /** Open asks from the askpm log (sample 1); [] when the log is absent or unreadable (fail-open + audit row on error). */

@@ -28,8 +28,10 @@ const http = require('http'), fs = require('fs');
 const [statusFile, logFile, portFile, busyFile] = process.argv.slice(2);
 const server = http.createServer((req, res) => {
   const chunks=[]; req.on('data', c=>chunks.push(c)); req.on('end', ()=>{
-    fs.appendFileSync(logFile, JSON.stringify({method:req.method,url:req.url})+'\n');
+    let bodyModel = null; try { bodyModel = JSON.parse(Buffer.concat(chunks).toString('utf8')).model || null; } catch (_) {}
+    fs.appendFileSync(logFile, JSON.stringify({method:req.method,url:req.url,auth:req.headers.authorization||null,model:bodyModel})+'\n');
     if (req.method === 'GET' && req.url === '/v1/models' && fs.readFileSync(busyFile,'utf8').trim() === 'busy') { res.writeHead(503); res.end(); return; }
+    if (req.method === 'GET' && req.url === '/v1/models') { let ids = ['GLM-5.3-Flash-NVFP4']; try { ids = fs.readFileSync(busyFile + '.models','utf8').split(/\s+/).filter(Boolean); } catch (_) {} res.writeHead(200, {'content-type':'application/json'}); res.end(JSON.stringify({data:ids.map(id=>({id}))})); return; }
     if (req.method === 'POST' && req.url === '/v1/local/lease') {
       const status = Number(fs.readFileSync(statusFile,'utf8').trim());
       if (status !== 201) { res.writeHead(status); res.end('{}'); return; }
@@ -74,6 +76,7 @@ cat > "$STUB_CLAUDE" <<'EOF'
 cat > got-prompt.txt
 pwd > worktree-pwd.txt
 printf '%s\n' "$@" > local-argv.txt
+printf 'base=%s\ntoken=%s\n' "${ANTHROPIC_BASE_URL:-}" "${ANTHROPIC_AUTH_TOKEN:-}" >> local-argv.txt
 [ -z "${LEASE_WORKER_SLEEP:-}" ] || sleep "$LEASE_WORKER_SLEEP"
 printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
 EOF
@@ -380,7 +383,8 @@ RUNS="$TEST_TMP/runs-f1"; mkdir -p "$RUNS"; : > "$LEASE_LOG"
 export TMPDIR="$TEST_TMP"
 SLEEP_PID_CAPTURE="$TEST_TMP/f1-heartbeat-sleep-pid"
 (
-  for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  # Up to 10 s (200 x 0.05 s): on a busy host the heartbeat may write its sleep file later than 1 s in. Exits on first capture.
+  for _i in $(seq 1 200); do
     for _lease_sleep_file in "$TMPDIR"/autopilot-local-lease-heartbeat-sleep-*; do
       [ -f "$_lease_sleep_file" ] || continue
       [ -s "$_lease_sleep_file" ] && { cat "$_lease_sleep_file" > "$SLEEP_PID_CAPTURE"; exit 0; }
@@ -391,13 +395,15 @@ SLEEP_PID_CAPTURE="$TEST_TMP/f1-heartbeat-sleep-pid"
 SLEEP_PID_WATCHER=$!
 START_NS="$(date +%s%N)"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  AUTOPILOT_LOCAL_LEASE_TTL_S=18 LEASE_WORKER_SLEEP=1 \
+  AUTOPILOT_LOCAL_LEASE_TTL_S=90 LEASE_WORKER_SLEEP=1 \
   "$SCRIPT" --no-verify-tip --context-window off --branch feat/local-f1 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/f1.err")"
 EXIT=$?
 ELAPSED_MS=$((($(date +%s%N) - START_NS) / 1000000))
 assert_eq "0" "$EXIT" "f1: granted lease command substitution succeeds"
-# The point is returning well before the 18 s lease TTL; a full dispatch round takes ~4 s here.
-[ "$ELAPSED_MS" -lt 8000 ] && _f1_fast=true || _f1_fast=false
+# The point is returning well before the heartbeat sleep (TTL 90 s -> 30 s interval). A dispatch round takes ~4 s idle and
+# ~8 s at host load 54 (c28 post-merge: 8020/8040 ms, red on base too); 20 s leaves room for load, while a real
+# regression (waiting out the 30 s heartbeat sleep) still fails.
+[ "$ELAPSED_MS" -lt 20000 ] && _f1_fast=true || _f1_fast=false
 assert_eq "true" "$_f1_fast" "f1: command substitution returns promptly after worker (${ELAPSED_MS}ms)"
 wait "$SLEEP_PID_WATCHER" 2>/dev/null || true
 F1_SLEEP_PID="$(cat "$SLEEP_PID_CAPTURE" 2>/dev/null || true)"
@@ -410,11 +416,12 @@ assert_eq "false" "$_f1_sleep_alive" "f1: heartbeat sleep pid is no longer alive
 PROMPT="$TEST_TMP/prompt-f1b.txt"
 printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nTask-Class: simple-script\nedit ok.txt\n' > "$PROMPT"
 RUNS="$TEST_TMP/runs-f1b"; mkdir -p "$RUNS"; : > "$LEASE_LOG"
-tail -f /dev/null >/dev/null 2>&1 &
+timeout 120 tail -f /dev/null >/dev/null 2>&1 &  # bounded: a killed test run must not leave an orphan tail
 F1B_STANDIN_PID=$!
 F1B_SLEEP_PID_CAPTURE="$TEST_TMP/f1b-heartbeat-sleep-pid"
 (
-  for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  # Up to 10 s (200 x 0.05 s), as in f1: on a busy host the heartbeat may write its sleep file later than 1 s in.
+  for _i in $(seq 1 200); do
     for _lease_sleep_file in "$TMPDIR"/autopilot-local-lease-heartbeat-sleep-*; do
       [ -f "$_lease_sleep_file" ] || continue
       if [ -s "$_lease_sleep_file" ]; then
@@ -541,6 +548,7 @@ cat > "$STUB_CLAUDE" <<'EOF'
 cat > got-prompt.txt
 pwd > worktree-pwd.txt
 printf '%s\n' "$@" > local-argv.txt
+printf 'base=%s\ntoken=%s\n' "${ANTHROPIC_BASE_URL:-}" "${ANTHROPIC_AUTH_TOKEN:-}" >> local-argv.txt
 [ -z "${LEASE_WORKER_SLEEP:-}" ] || sleep "$LEASE_WORKER_SLEEP"
 printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
 EOF
@@ -567,6 +575,7 @@ cat > "$STUB_CLAUDE" <<'EOF'
 cat > got-prompt.txt
 pwd > worktree-pwd.txt
 printf '%s\n' "$@" > local-argv.txt
+printf 'base=%s\ntoken=%s\n' "${ANTHROPIC_BASE_URL:-}" "${ANTHROPIC_AUTH_TOKEN:-}" >> local-argv.txt
 printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
 EOF
 chmod +x "$STUB_CLAUDE"
@@ -706,6 +715,56 @@ assert_eq "$(node -e 'const o=JSON.parse(require("fs").readFileSync(process.argv
 assert_not_contains "$(node -e 'process.stdout.write(require("fs").readFileSync(process.argv[1],"utf8"))' "$MF")" '"engine_choice"' "n4: engine_choice cleared on the expensive fallback"
 
 # negative control: a copy with the pace fallback hardcoded back to codex turns n1 red.
+# (sm) Health mode, tokenless loopback GLM whose _MODEL is the served id (not the family name):
+# the implicit local run carries the served id to the pre-probe, the worker and the manifest.
+# RED before fix/local-served-model: MODEL stayed "glm", the pre-probe read "model glm is not in
+# the /models list" and the run retreated to a cloud seat (01M99NQP8Z, run hetero-1796764148).
+PROMPT="$TEST_TMP/prompt-sm.txt"
+printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nSize: XS\nRole: implementer\nTask-Class: simple-script\nedit ok.txt\n' > "$PROMPT"
+RUNS="$TEST_TMP/runs-sm"; mkdir -p "$RUNS"
+OUT="$(cd "$SBX" && env -u AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN -u AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN -u AUTOPILOT_LOCAL_SLOTS_CMD \
+  PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" \
+  AUTOPILOT_ENDPOINTS_ENV="$TEST_TMP/absent-endpoints.env" AUTOPILOT_ENDPOINT_PREPROBE=on \
+  AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL= \
+  AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:${LEASE_PORT}" AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private \
+  AUTOPILOT_ENDPOINT_GLM_LOCAL_MODEL=GLM-5.3-Flash-NVFP4 \
+  "$SCRIPT" --no-verify-tip --context-window off --branch feat/local-sm --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/sm.err")"; EXIT=$?
+ERR="$(cat "$TEST_TMP/sm.err" 2>/dev/null || true)"
+MF="$(manifest_in "$RUNS")"
+[ "$EXIT" -eq 0 ] || printf 'local-default diagnostic (sm): %s\n%s\n' "$OUT" "$ERR" >&2
+assert_eq "GLM-5.3-Flash-NVFP4" "$(json_get "$OUT" model)" "sm: result model is the served id"
+assert_not_contains "$ERR" "is not in the /models list" "sm: pre-probe finds the served id"
+assert_not_contains "$ERR" "retreating once to cloud rung" "sm: no cloud retreat"
+assert_eq "glm_local" "$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).endpoint||"")' "$MF")" "sm: manifest endpoint is glm_local"
+assert_eq "0" "$EXIT" "sm: tokenless loopback local run exits 0 (no bearer needed on 127.0.0.1)"
+SM_CALL="$(git -C "$SBX" show "feat/local-sm:local-argv.txt" 2>/dev/null)"
+assert_contains "$SM_CALL" "$(printf -- '--model\nGLM-5.3-Flash-NVFP4')" "sm: the local worker is launched with the served id"
+assert_contains "$SM_CALL" "base=http://127.0.0.1:${LEASE_PORT}" "sm: the worker points at the loopback endpoint"
+assert_contains "$SM_CALL" "token=local-no-auth" "sm: tokenless placeholder, never a real bearer"
+# (sm-other) The configured id is absent from /models but the endpoint lists another model: reachable
+# (PM 01M9BRXSMN 3), and the unpinned run carries the served id to the worker.
+printf 'some-other-model\n' > "$LEASE_BUSY_FILE.models"
+SM_BEFORE="$(grep -c '"url":"/v1/messages"' "$LEASE_LOG" || true)"
+RUNS="$TEST_TMP/runs-smneg"; mkdir -p "$RUNS"
+OUT="$(cd "$SBX" && env -u AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN -u AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN -u AUTOPILOT_LOCAL_SLOTS_CMD \
+  PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" \
+  AUTOPILOT_ENDPOINTS_ENV="$TEST_TMP/absent-endpoints.env" AUTOPILOT_ENDPOINT_PREPROBE=on \
+  AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL= \
+  AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:${LEASE_PORT}" AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private \
+  AUTOPILOT_ENDPOINT_GLM_LOCAL_MODEL=GLM-5.3-Flash-NVFP4 \
+  "$SCRIPT" --no-verify-tip --context-window off --branch feat/local-smneg --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/smneg.err")"; EXIT=$?
+rm -f "$LEASE_BUSY_FILE.models"
+assert_eq "some-other-model" "$(json_get "$OUT" model)" "sm-other: run takes the served id"
+assert_contains "$(git -C "$SBX" show "feat/local-smneg:local-argv.txt" 2>/dev/null)" "$(printf -- '--model\nsome-other-model')" "sm-other: worker is launched with the served id"
+# (sm-neg) /models lists no model at all: the pre-probe is unreachable (no local inference follows).
+printf '\n' > "$LEASE_BUSY_FILE.models"
+SMNEG="$(env -u AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN AUTOPILOT_ENDPOINTS_ENV="$TEST_TMP/absent-endpoints.env" \
+  AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:${LEASE_PORT}" AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private \
+  timeout 10 node "$(dirname "$SCRIPT")/lib/endpoint-probe.js" --endpoint glm_local --model GLM-5.3-Flash-NVFP4)"
+rm -f "$LEASE_BUSY_FILE.models"
+assert_contains "$SMNEG" '"decision":"unreachable"' "sm-neg: empty /models is unreachable"
+assert_contains "$SMNEG" "lists no model" "sm-neg: the reason names the empty list"
+
 MUT_DH="$TEST_TMP/dispatch-hetero.nopace.sh"
 node -e '
 const fs = require("fs");

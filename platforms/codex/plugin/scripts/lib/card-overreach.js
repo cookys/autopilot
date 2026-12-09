@@ -51,7 +51,7 @@ function redLineAnchorError(notAuthorized, env = process.env) {
 function noHangarPath(v) {
   if (typeof v !== 'string') return false;
   const t = v.trim();
-  return t === 'none' || t.startsWith('機隊沒有路徑');
+  return t === 'none' || /^none\s*[:：]/.test(t) || t.startsWith('機隊沒有路徑');
 }
 
 function dispatchLine(ex) {
@@ -149,6 +149,20 @@ function preOpenOverreach(args, ex, env = process.env) {
       return { code: 7, message: `open-decision: 拒絕開卡：--kind step 必填 ${gap.map((k) => `--${k}`).join('、')}；沒有寫入任何東西` };
     }
   }
+  // presence 卡或 --kind step 卡寫「機隊沒有路徑」時，必須附上「已先派 hangar 走 cookys→sudo 試過且失敗」的實證 id。
+  // 豁免：identity（操作員本人的登入）；--device 以 physical: 或「實體」開頭（實體、非主機的東西）。
+  if ((ex.category === 'presence' || args.kind === 'step') && ex.category !== 'identity' && noHangarPath(ex['hangar-path'])) {
+    const dev = typeof ex.device === 'string' ? ex.device.trim() : '';
+    if (!(dev.startsWith('physical:') || dev.startsWith('實體'))) {
+      const tried = ex['cookys-path-tried'];
+      if (typeof tried !== 'string' || !tried.trim()) {
+        return { code: 7, message: `open-decision: 拒絕開卡：缺 --cookys-path-tried <26 碼單號或訊息 id>。先派 hangar 走 cookys→sudo 試，拿失敗實證再開卡；沒有寫入任何東西` };
+      }
+      if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(tried.trim())) {
+        return { code: 7, message: `open-decision: 拒絕開卡：--cookys-path-tried 必須是 26 碼 Crockford id（單號或訊息 id）。先派 hangar 走 cookys→sudo 試，拿失敗實證再開卡；沒有寫入任何東西` };
+      }
+    }
+  }
   const nab = ex['not-answered-before'];
   const hit = precedentHit(ex, env);
   if (hit && hit.error) {
@@ -159,7 +173,13 @@ function preOpenOverreach(args, ex, env = process.env) {
   }
   // 七類之一且機隊沒有路徑（hangar-path=none）：這類卡依規則本來就要給操作員，tier 0、1 也要能開卡（PM 擴範圍，單 01M9341W9T）。
   const sevenNoPath = ['money', 'identity', 'presence', 'goal', 'public-release', 'unbackable-loss', 'authority'].includes(ex.category) && noHangarPath(ex['hangar-path']);
-  if ((ex.tier === '0' || ex.tier === '1') && !sevenNoPath) {
+  // 改目標、授權或擴權只有操作員能決定（11-15 卡第 4、7 類），跟操作本身的 tier 無關（單 01M99E517D 第 1 項）。
+  // 類別是 lane 自己填的標籤，單靠它不能放行：goal 卡的越權邊界必須是 goal-change，authority 卡必須是
+  // scope-expansion（hetero 審查 pmtooldefects g1：把唯讀比對改標成 goal 就能繞過 tier 擋）。
+  const naRaw = typeof args['not-authorized'] === 'string' ? args['not-authorized'].trim() : '';
+  const naId = (naRaw.indexOf(':') < 0 ? naRaw : naRaw.slice(0, naRaw.indexOf(':'))).trim().toLowerCase();
+  const ownerOnlyCategory = (ex.category === 'goal' && naId === 'goal-change') || (ex.category === 'authority' && naId === 'scope-expansion');
+  if ((ex.tier === '0' || ex.tier === '1') && !sevenNoPath && !ownerOnlyCategory) {
     const why = ex.tier === '0' ? 'tier 0（可丟棄或可重建，lane 自己處理）' : 'tier 1（可回復，lane 自己處理）';
     return { code: 7, message: `open-decision: 拒絕開卡：${why}；沒有寫入任何東西\n${dispatchLine(ex)}` };
   }

@@ -145,6 +145,40 @@ t('hooks.json registers mcp__fleet__dispatch on the dispatch-model-guard matcher
   assert.ok(entries[0].matcher.split('|').includes('mcp__fleet__dispatch'), entries[0].matcher);
 });
 
+const executionRoles = ['implementer', 'decision-writer', 'doc-writer', 'review-fix', 'fixer'];
+const inputs = {
+  Agent: prompt => ({ prompt }),
+  mcp__fleet__dispatch: task => ({ task }),
+};
+
+for (const [tool, input] of Object.entries(inputs)) {
+  for (const role of executionRoles) {
+    t(`BLOCK ${tool} fable ${role} with one routing instruction`, () => {
+      const out = run(tool, input(header('fable', role)));
+      assert.strictEqual(out.permissionDecision, 'deny');
+      assert.match(out.permissionDecisionReason, /^[^\n]*astra 或 neon 或本地模型[^\n]*$/);
+    });
+  }
+}
+
+for (const [tool, input] of Object.entries(inputs)) {
+  for (const engine of ['gpt-6-astra', 'neon', 'qwen', 'local']) {
+    for (const role of executionRoles) {
+      t(`ALLOW ${tool} ${engine} ${role}`, () => {
+        assert.notStrictEqual(run(tool, input(header(engine, role))).permissionDecision, 'deny');
+      });
+    }
+  }
+}
+
+for (const [tool, input] of Object.entries(inputs)) {
+  for (const role of ['judge', 'architect', 'debug']) {
+    t(`ALLOW ${tool} fable ${role}`, () => {
+      assert.notStrictEqual(run(tool, input(header('fable', role))).permissionDecision, 'deny');
+    });
+  }
+}
+
 let failed = 0;
 for (const [name, fn] of cases) {
   try {

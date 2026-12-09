@@ -23,8 +23,16 @@ function subagentId(payload) {
   return SAFE_ID_RE.test(id) ? id : '';
 }
 
+// Local file-name key (heartbeat, progress, accepted flag, legacy reclaim file name).
 function runnerId(agentId) {
   return `claude-${agentId}`;
+}
+
+// The fleet-side session id of a Claude subagent: the same `claude:<id>` form `fleet child start|end` writes, so
+// lease_view folds start, progress and end events into one session (a `claude-` progress row left the `claude:` row
+// without progress, which expired it 20 min after start and raised p0_no_progress on a live worker).
+function eventSessionId(agentId) {
+  return `claude:${agentId}`;
 }
 
 // The Fleet-Task a subagent is bound to: its brief (first user message), else the session marker. Null when unbound.
@@ -49,4 +57,4 @@ function fleetBin(env = process.env) {
   return 'fleet';
 }
 
-module.exports = { SAFE_ID_RE, fleetStateDir, subagentId, runnerId, boundTaskId, fleetBin };
+module.exports = { SAFE_ID_RE, fleetStateDir, subagentId, runnerId, eventSessionId, boundTaskId, fleetBin };

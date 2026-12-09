@@ -535,7 +535,7 @@ test('wiring: askpm-log is default-on via the relay, not a per-prompt spawn', ()
   const ups = commands('UserPromptSubmit');
   assert.ok(ups.some((c) => c.includes('/hooks/advisory-relay.js')), 'advisory-relay stays on UserPromptSubmit');
   assert.ok(ups.some((c) => c.includes('/hooks/past-reference-recall.js')), 'past-reference-recall stays on UserPromptSubmit');
-  assert.ok(ups.some((c) => c.includes('/hooks/scheduled-wakeup-guard.js')), 'scheduled-wakeup-guard is a UserPromptSubmit process');
+  assert.ok(ups.some((c) => c.includes('/hooks/opt-in-multiplexer.js UserPromptSubmit')), 'UserPromptSubmit opt-in multiplexer is wired');
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, 'opt-in-manifest.json'), 'utf8'));
   assert.equal((manifest.opt_in || []).includes('askpm-log'), false, 'askpm-log is default-on (G6 P3), not in the opt-in manifest');
   const mux = fs.readFileSync(path.join(__dirname, 'opt-in-multiplexer.js'), 'utf8');
@@ -730,5 +730,22 @@ test('G6 P3: askpm-log / askpm-remind are default-on; only an explicit off (env 
   } finally {
     fs.rmSync(cfg, { force: true });
     for (const [k, v] of [['AUTOPILOT_CONFIG_FILE', saved.c], ['AUTOPILOT_HOOK_ASKPM_LOG', saved.l], ['AUTOPILOT_HOOK_ASKPM_REMIND', saved.r]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+});
+
+test('transcriptMatchesAsk: a prompt outside the transcript tail window reads as unreadable (keep recording), not as no ask', () => {
+  const lib = require('./askpm-log.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'askpm-tail-'));
+  const tp = path.join(dir, 't.jsonl');
+  const user = JSON.stringify({ type: 'user', message: { content: 'ask text' } });
+  const tool = JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', content: 'x'.repeat(4096) }] } });
+  fs.writeFileSync(tp, [user, tool, tool].join('\n') + '\n');
+  const saved = process.env.AUTOPILOT_STOP_TRANSCRIPT_TAIL_BYTES;
+  process.env.AUTOPILOT_STOP_TRANSCRIPT_TAIL_BYTES = '5000';
+  try {
+    assert.equal(lib.transcriptMatchesAsk({ transcript_path: tp }, 'other ask'), true);
+  } finally {
+    if (saved === undefined) delete process.env.AUTOPILOT_STOP_TRANSCRIPT_TAIL_BYTES; else process.env.AUTOPILOT_STOP_TRANSCRIPT_TAIL_BYTES = saved;
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

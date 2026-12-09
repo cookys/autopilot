@@ -10,6 +10,11 @@
     "reason": "Console check helper: calls a fleet helper (cached read), PM console only"
   },
   {
+    "file": "_shared/slim-prefix.js",
+    "sites": 1,
+    "reason": "SessionStart, switch on only: resolveFleetSeat (identity cache) to tell member seats from pm/lead; not a tool call"
+  },
+  {
     "file": "advisory-relay.js",
     "sites": 2,
     "reason": "UserPromptSubmit: fleet-decision probe (--help, file-cached) + claim/verify per operator-decision line"
@@ -23,11 +28,6 @@
     "file": "claude-home-read-guard.js",
     "sites": 2,
     "reason": "PreToolUse chain, only for paths under the real claude home with a card grant: `decision verify` + `decision show` (3s each, reads)"
-  },
-  {
-    "file": "close-dangling-guard.js",
-    "sites": 3,
-    "reason": "PreToolUse chain, only for task_result done / Bash fleet result|close: `tasks --root` then single `task show` fallback (reads)"
   },
   {
     "file": "context-budget-lib.js",
@@ -90,6 +90,11 @@
     "reason": "Pre AskUserQuestion (ask-decision): whoamiSession for the asking seat (identity cache)"
   },
   {
+    "file": "lib/child-close.js",
+    "sites": 1,
+    "reason": "SubagentStop/TaskStop: `fleet child end/start` registry write through endChild (spawnSync, 1500ms cap, fail-soft)"
+  },
+  {
     "file": "lib/owner-question-rules.js",
     "sites": 1,
     "reason": "Stop owner-question-guard: `task show` per referenced id under one shared 1s budget (read)"
@@ -100,9 +105,14 @@
     "reason": "SessionStart/PreCompact resume read: `fleet pm resume` via injectable runner (read, once per session event)"
   },
   {
-    "file": "past-reference-recall.js",
+    "file": "lib/seat-auto-restart.js",
     "sites": 2,
-    "reason": "UserPromptSubmit: `tasks --all` cached via cachedFleetRead, `task show` live (reads)"
+    "reason": "context-land-gate landed only (opt-in auto_restart, 10-min per-seat stamp): ownerAddress (identity-cached whoami) + one `seat restart --mode fresh --source hook` (4s timeout)"
+  },
+  {
+    "file": "past-reference-recall.js",
+    "sites": 1,
+    "reason": "UserPromptSubmit: tasks list and task show share the cachedFleetRead call in fleetJson"
   },
   {
     "file": "plan-receipt.js",
@@ -140,16 +150,6 @@
     "reason": "Stop: resume seat resolution via pm-resume whoami (identity cache)"
   },
   {
-    "file": "pm-terminal-call-guard.js",
-    "sites": 1,
-    "reason": "PreToolUse chain, only for task_cancel/accept/reject or Bash fleet cancel|accept|reject: `tasks --root` (read, 3.5s budget; task show goes through pm-readback)"
-  },
-  {
-    "file": "_shared/slim-prefix.js",
-    "sites": 1,
-    "reason": "SessionStart, switch on only: resolveFleetSeat (identity cache) to tell member seats from pm/lead; not a tool call"
-  },
-  {
     "file": "session-start.js",
     "sites": 1,
     "reason": "SessionStart: ownerAddress/resolveFleetSeat helpers (identity cache); not a tool call"
@@ -166,13 +166,13 @@
   },
   {
     "file": "subagent-fleet-task.js",
-    "sites": 2,
+    "sites": 6,
     "reason": "SubagentStop/TaskStop: outbox enqueue of task update (async drainer) + fleetBin resolve"
   },
   {
     "file": "subagent-refill.js",
-    "sites": 21,
-    "reason": "runFleet/runFloor/runFleetCached helpers: floor + console reads and floor-event write on UserPromptSubmit, Stop, SubagentStart/Stop; reads are breakered or cached"
+    "sites": 23,
+    "reason": "runFleet/runFloor/runFleetCached helpers: floor + console reads and floor-event write on legacy paths; +2: the detached --hub-retry child (one cachedFleetRead, off the hook budget, at most one per 60 s per session) and its fleetBin() lookup. Hook-slim C3: registered on dispatch PreToolUse, SubagentStart and SubagentStop only; SubagentStart and SubagentStop read local caches only and queue child writes through the write outbox (sync fallback only under AUTOPILOT_WRITE_OUTBOX=0); Stop / UserPromptSubmit sites are unreachable and are removed in C6."
   },
   {
     "file": "unmerged-ship-advisory.js",

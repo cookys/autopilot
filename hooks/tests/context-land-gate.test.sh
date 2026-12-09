@@ -21,8 +21,9 @@ mkdir -p "$LIVE/context" "$XDG" "$PROJ/.claude" "$TMP/home" "$TMP/claude"
 chmod 0700 "$LIVE" "$XDG"
 export HOME="$TMP/home" CLAUDE_CONFIG_DIR="$TMP/claude" CLAUDE_PROJECT_DIR="$PROJ" AUTOPILOT_LIVE_DIR="$LIVE"
 export XDG_RUNTIME_DIR="$XDG" AUTOPILOT_CONTEXT_BUDGET_DIR="$TMP/state" CLAUDE_CODE_SESSION_ID="$SID"
+unset CLAUDE_CODE_AUTO_COMPACT_WINDOW DISABLE_AUTO_COMPACT DISABLE_COMPACT
 unset AUTOPILOT_CONTEXT_BUDGET_T1 AUTOPILOT_CONTEXT_BUDGET_T2 AUTOPILOT_CONTEXT_BUDGET_T3 AUTOPILOT_CONTEXT_BUDGET_STEP AUTOPILOT_CONTEXT_BUDGET_MODE
-# T2 is point x t2_ratio. The cap binds only when the formula exceeds point-33000: a model window of 200k or less becomes point-33000-50000 (200k -> 117k); a model window above 200k becomes round((point-33000) x t2_ratio) (1M + autoCompactWindow 200k -> 141950). autoCompactWindow 320k stays 272k, 1M with none set stays 850k. These land-flow cases pin T2 to 150k by env; the window formula has its own cases at the end.
+# T2 is point x t2_ratio. The cap binds only when the formula exceeds point-33000: T2 above point-33000-gap becomes point-33000-gap (200k -> 150k, 250k -> 200k, autoCompactWindow 320k -> 270k); a 1M model with point <= 200k uses round((point-33000) x t2_ratio) (autoCompactWindow 200k -> 141950). 1M with none set stays 850k. These land-flow cases pin T2 to 150k by env; the window formula has its own cases at the end.
 export AUTOPILOT_CONTEXT_BUDGET_T2=150000
 HANDOFF="$LIVE/handoff/$SID.md"
 # Seat store (P2): a sandboxed handoff root and a quiet fake fleet, so nothing real is read or written.
@@ -318,13 +319,15 @@ reset; use_context 178000
 rc="$(fire_w)"; [ "$rc" != 2 ] && [ "$(t2fired)" = no ] && ok "(n1) 1M seat at 178k: no T2" || bad "(n1) rc=$rc fired=$(t2fired): $(cat "$TMP/fire.err")"
 reset; use_context 850000
 rc="$(fire_w)"; [ "$rc" = 2 ] && [ "$(t2fired)" = yes ] && ok "(n2) 1M seat at 850k: T2 fires" || bad "(n2) rc=$rc fired=$(t2fired)"
-reset; use_context 117000; set_window 200000
-rc="$(fire_w)"; [ "$rc" = 2 ] && ok "(n3) 200k seat at 117k: T2 fires" || bad "(n3) rc=$rc: $(cat "$TMP/fire.err")"
-reset; use_context 116000; set_window 200000
-rc="$(fire_w)"; [ "$rc" != 2 ] && ok "(n3b) 200k seat at 116k: below 117k, no T2" || bad "(n3b) rc=$rc"
+reset; use_context 150000; set_window 200000
+rc="$(fire_w)"; [ "$rc" = 2 ] && ok "(n3) 200k seat at 150k: T2 fires" || bad "(n3) rc=$rc: $(cat "$TMP/fire.err")"
+reset; use_context 149000; set_window 200000
+rc="$(fire_w)"; [ "$rc" != 2 ] && ok "(n3b) 200k seat at 149k: below 150k, no T2" || bad "(n3b) rc=$rc"
 printf '{"autoCompactWindow":320000}\n' > "$TMP/claude/settings.json"
-reset; use_context 271000
-rc="$(fire_w)"; [ "$rc" != 2 ] && [ "$(t2fired)" = no ] && ok "(n4a) autoCompactWindow 320k seat at 271k: no T2" || bad "(n4a) rc=$rc"
+reset; use_context 269000
+rc="$(fire_w)"; [ "$rc" != 2 ] && [ "$(t2fired)" = no ] && ok "(n4a) autoCompactWindow 320k seat at 269k: below the capped 270k, no T2" || bad "(n4a) rc=$rc"
+reset; use_context 270000
+rc="$(fire_w)"; [ "$rc" = 2 ] && [ "$(t2fired)" = yes ] && ok "(n4b) autoCompactWindow 320k seat at 270k: capped T2 fires" || bad "(n4b) rc=$rc fired=$(t2fired)"
 reset; use_context 272000
 rc="$(fire_w)"; [ "$rc" = 2 ] && [ "$(t2fired)" = yes ] && ok "(n4) autoCompactWindow 320k seat at 272k: T2 fires" || bad "(n4) rc=$rc fired=$(t2fired)"
 reset; use_context 272000; printf '{"context_budget":{"t2_ratio":0.5}}\n' > "$TMP/home/.autopilot/config.json"
@@ -336,7 +339,7 @@ reset; use_context 178000; printf '{"context_budget":{"t2":177000}}\n' > "$TMP/h
 rc="$(fire_w)"; [ "$rc" != 2 ] && [ "$(t2fired)" = no ] && ok "(n6) config t2=177k on a 1M seat at 178k: superseded, no T2" || bad "(n6) rc=$rc"
 # (n7) a per-model autoCompactWindow (what /autocompact writes) is honoured from the first call
 printf '{"modelSettings":{"claude-opus-5":{"autoCompactWindow":320000}}}\n' > "$TMP/claude/settings.json"
-reset; use_context 271000; rc="$(fire_w)"; [ "$rc" != 2 ] && ok "(n7a) per-model autoCompactWindow 320k at 271k: no T2" || bad "(n7a) rc=$rc"
+reset; use_context 269000; rc="$(fire_w)"; [ "$rc" != 2 ] && ok "(n7a) per-model autoCompactWindow 320k at 269k: below the capped 270k, no T2" || bad "(n7a) rc=$rc"
 reset; use_context 272000; rc="$(fire_w)"; [ "$rc" = 2 ] && ok "(n7) per-model autoCompactWindow 320k at 272k: T2 fires" || bad "(n7) rc=$rc"
 rm -f "$TMP/claude/settings.json" "$TMP/home/.autopilot/config.json"
 

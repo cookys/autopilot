@@ -43,6 +43,16 @@ function main() {
       FLEET_BIN: stubFleet,
     };
 
+    fs.writeFileSync(fleetLog, '');
+    fs.writeFileSync(path.join(queueDir, 'pending.json'), JSON.stringify({ watch_id: 'w-pending' }));
+    runSweep(env, { hook_event_name: 'UserPromptSubmit', session_id: sessionId });
+    assert.strictEqual(fs.readFileSync(fleetLog, 'utf8'), '', 'metadata without a receipt calls fleet zero times');
+
+    fs.writeFileSync(path.join(queueDir, 'pending.fail'), JSON.stringify({ rc: 1 }));
+    runSweep(env, { hook_event_name: 'UserPromptSubmit', session_id: sessionId });
+    assert.strictEqual(fs.readFileSync(fleetLog, 'utf8'), '', 'a fail-only queue calls fleet zero times');
+    assert(fs.existsSync(path.join(queueDir, 'pending.fail.swept')));
+
     // Seed .ok and .fail receipts
     fs.writeFileSync(
       path.join(queueDir, 'job-ok.json'),
@@ -134,7 +144,7 @@ function main() {
     const seen = fs.existsSync(rec) ? fs.readFileSync(rec, 'utf8').trim().split('\n') : [];
     assert.deepStrictEqual(seen, ['1'], `cancel timeout must stay >= 1 ms, got ${JSON.stringify(seen)}`);
 
-    console.log('PASS: bg-quiet-sweep.test.js (5/5)');
+    console.log('PASS: bg-quiet-sweep.test.js (7/7)');
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

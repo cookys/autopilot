@@ -333,11 +333,11 @@ assert_contains "$set_warn_out" "Warning: repo has no git remote. Overlay is key
 
 # ── 10. --transport plaintext-private (v2.35.11) ──
 # private http WITHOUT the flag is refused at write time, with a pointer to the flag
-pt_refused="$(run set lan --url http://<private-ip>:8001 2>&1)"; ec=$?
+pt_refused="$(run set lan --url http://192.168.1.7:8001 2>&1)"; ec=$?
 assert_exit_code "$ec" 2 "set private http without --transport exits 2"
 assert_contains "$pt_refused" 'plaintext-private' "refusal names the opt-in flag"
 # WITH the flag: written, warned, disclosed in list/which/doctor
-pt_out="$(printf 'placeholder' | run set lan --url http://<private-ip>:8001 --token-stdin --transport plaintext-private 2>&1)"; ec=$?
+pt_out="$(printf 'placeholder' | run set lan --url http://192.168.1.7:8001 --token-stdin --transport plaintext-private 2>&1)"; ec=$?
 assert_exit_code "$ec" 0 "set --transport plaintext-private exits 0"
 assert_contains "$pt_out" 'Warning: plaintext-private' "set warns about plaintext"
 assert_contains "$pt_out" 'LAN_TRANSPORT' "set reports the _TRANSPORT key"
@@ -350,7 +350,7 @@ assert_contains "$pt_list_txt" 'transport=PLAINTEXT-PRIVATE' "list text disclose
 pt_doc="$(run doctor 2>&1)"
 assert_contains "$pt_doc" 'lan: transport=plaintext-private' "doctor surfaces the plaintext endpoint"
 # the flag does NOT open hostnames or public addresses at write time either
-for u in http://cuda.local:8001 http://8.8.8.8:1 http://172.32.0.1 http://<private-ip> http://<private-ip> 'http://[fc00:]' 'http://[fd12:::1]' 'http://[fd12::1%25eth0]'; do
+for u in http://cuda.local:8001 http://8.8.8.8:1 http://172.32.0.1 http://172.016.0.1 http://010.0.0.1 'http://[fc00:]' 'http://[fd12:::1]' 'http://[fd12::1%25eth0]'; do
   bad="$(run set lan2 --url "$u" --transport plaintext-private 2>&1)"; ec=$?
   assert_exit_code "$ec" 2 "set --transport plaintext-private refuses $u"
   assert_contains "$bad" 'PRIVATE-RANGE IP LITERAL' "refusal of $u explains the literal rule"
@@ -358,7 +358,19 @@ done
 bad="$(run set lan3 --url https://x.example --transport yolo 2>&1)"; ec=$?
 assert_exit_code "$ec" 2 "set rejects an unknown --transport value"
 # --transport may precede --url (validation runs after the whole argv is read)
-pt_order="$(run set lan4 --transport plaintext-private --url http://<private-ip> 2>&1)"; ec=$?
+pt_order="$(run set lan4 --transport plaintext-private --url http://10.0.0.9 2>&1)"; ec=$?
 assert_exit_code "$ec" 0 "set accepts --transport before --url"
+
+# ── 11. doctor: a tokenless plaintext-private local endpoint is healthy; a URL without TOKEN otherwise is half-set ──
+# RED before fix/endpoints-model-key: doctor exited 1 with "glm_local: token missing" for the tokenless local service.
+B11="$WORK/doc11.env"
+printf 'AUTOPILOT_ENDPOINT_GLM_LOCAL_URL=http://127.0.0.1:8010/v1\nAUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private\nAUTOPILOT_ENDPOINT_GLM_LOCAL_MODEL=GLM-5.3-Flash-NVFP4\n' > "$B11"; chmod 600 "$B11"
+d11="$(env HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$B11" node "$CLI" endpoints doctor 2>&1)"; ec=$?
+assert_exit_code "$ec" 0 "doctor: tokenless plaintext-private local endpoint is healthy"
+assert_contains "$d11" 'glm_local: no token — tokenless local endpoint' "doctor names the tokenless local endpoint"
+printf 'AUTOPILOT_ENDPOINT_HALF_URL=https://half.example\n' >> "$B11"
+d11b="$(env HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$B11" node "$CLI" endpoints doctor 2>&1)"; ec=$?
+assert_exit_code "$ec" 1 "doctor: a TLS URL without TOKEN still fails"
+assert_contains "$d11b" 'half: token missing (half-set: URL without TOKEN)' "doctor calls a URL without TOKEN half-set"
 
 finalize_test

@@ -17,9 +17,8 @@
 
 const fs = require('fs');
 const path = require('path');
-const os = require('os');
-const { configPath } = require('../scripts/lib/config-path.js');
 const { spawnSync } = require('child_process');
+const optIn = require('./_shared/opt-in.js');
 
 const PLUGIN_ROOT = process.env.CLAUDE_PLUGIN_ROOT
   || path.resolve(__dirname, '..');
@@ -33,6 +32,10 @@ const PLUGIN_ROOT = process.env.CLAUDE_PLUGIN_ROOT
 // context-budget, dispatch-model-guard and cost-tracker became default-on in
 // v2.35.15 and are wired directly in hooks.json.
 const EVENT_TABLE = {
+  UserPromptSubmit: [
+    { stem: 'scheduled-wakeup-guard', matcher: '', args: [], timeoutMs: 5000 },
+    { stem: 'lane-misroute-guard', matcher: '', args: [], timeoutMs: 5000 },
+  ],
   PreToolUse: [
     { stem: 'branch-protection', matcher: 'Bash', args: [] },
     { stem: 'exec-boundary', matcher: 'Bash', args: [] },
@@ -41,12 +44,17 @@ const EVENT_TABLE = {
     { stem: 'config-protection', matcher: 'Write|Edit', args: [] },
     { stem: 'mcp-health', matcher: 'mcp__.*', args: ['pre'] },
     { stem: 'orchestrator-edit-gate', matcher: 'Edit|Write|NotebookEdit', args: [] },
+    { stem: 'run-approval-gate', matcher: 'Task|Agent|mcp__fleet__dispatch', args: ['PreToolUse'] },
+    { stem: 'scheduled-wakeup-guard', matcher: 'ScheduleWakeup', args: [], timeoutMs: 5000 },
   ],
   PostToolUse: [
     { stem: 'accumulator', matcher: 'Write|Edit', args: [] },
     { stem: 'test-runner', matcher: 'Write|Edit', args: [] },
     { stem: 'design-quality', matcher: 'Write|Edit', args: [] },
     { stem: 'plan-gap-hint', matcher: 'Bash', args: [] },
+    { stem: 'work-order-adopt', matcher: 'Bash|mcp__fleet__task_progress', args: [], timeoutMs: 5000 },
+    { stem: 'reload-watch', matcher: '.*', args: [], timeoutMs: 10000 },
+    { stem: 'run-approval-gate', matcher: 'Task|Agent', args: ['PostToolUse'] },
   ],
   PostToolUseFailure: [
     { stem: 'mcp-health', matcher: 'mcp__.*', args: ['failure'] },
@@ -60,15 +68,18 @@ const EVENT_TABLE = {
 };
 
 function isEnabled(stem, userConfig, defaultOn) {
+  if (defaultOn !== true) {
+    return optIn.isEnabled(stem, { config: userConfig });
+  }
   const envKey = `AUTOPILOT_HOOK_${stem.replace(/-/g, '_').toUpperCase()}`;
   const envVal = process.env[envKey];
-  if (envVal === '1' || envVal === 'true') return true;
-  if (envVal === '0' || envVal === 'false' || (defaultOn === true && /^(off|no)$/i.test(envVal || ''))) return false;
+  if (optIn.isAffirmative(envVal)) return true;
+  if (/^(0|false|off|no)$/i.test(String(envVal || '').trim())) return false;
   const hooks = userConfig && userConfig.hooks;
   if (hooks && Object.prototype.hasOwnProperty.call(hooks, stem)) {
-    return hooks[stem] === true || (defaultOn === true && hooks[stem] !== false && !/^(false|0|off|no)$/i.test(String(hooks[stem])));
+    return hooks[stem] !== false && !/^(false|0|off|no)$/i.test(String(hooks[stem]).trim());
   }
-  return defaultOn === true;
+  return true;
 }
 
 function matcherHits(matcher, toolName) {
@@ -82,8 +93,7 @@ function matcherHits(matcher, toolName) {
 
 // post-tool-chain asks this first: with nothing enabled for this tool the multiplexer is not started at all.
 function hasEnabled(eventName, toolName) {
-  let userConfig = {};
-  try { userConfig = JSON.parse(fs.readFileSync(configPath(), 'utf8')); } catch (_e) { /* empty */ }
+  const userConfig = optIn.readUserConfig();
   return (EVENT_TABLE[eventName] || []).some((reg) => isEnabled(reg.stem, userConfig, reg.defaultOn)
     && matcherHits(reg.matcher, toolName));
 }
@@ -94,12 +104,7 @@ function main() {
     process.exit(0);
   }
 
-  let userConfig = {};
-  try {
-    userConfig = JSON.parse(
-      fs.readFileSync(configPath(), 'utf8'),
-    );
-  } catch (_e) { /* empty */ }
+  const userConfig = optIn.readUserConfig();
 
   const payloadBuf = fs.readFileSync(0);
   let toolName = '';
@@ -120,6 +125,7 @@ function main() {
       input: payloadBuf,
       env: { ...process.env, CLAUDE_PLUGIN_ROOT: PLUGIN_ROOT },
       maxBuffer: 16 * 1024 * 1024,
+      ...(reg.timeoutMs ? { timeout: reg.timeoutMs } : {}),
     });
     ran.push(child);
     if (child.stderr && child.stderr.length) process.stderr.write(child.stderr);
@@ -194,7 +200,7 @@ function main() {
   process.exit(0);
 }
 
-module.exports = { hasEnabled };
+module.exports = { hasEnabled, EVENT_TABLE };
 
 if (require.main === module) {
   try {

@@ -20,7 +20,8 @@
 
 const fs = require('fs');
 const os = require('os');
-const { spawnSync } = require('child_process');
+const { cachedFleetRead } = require('../scripts/lib/fleet-read-cache.js');
+const { TTL_MS: TASK_SHOW_TTL_MS } = require('../scripts/lib/task-show-cache.js');
 const { classifyFleetRead } = require('../scripts/lib/pm-readback.js');
 const path = require('path');
 
@@ -358,19 +359,16 @@ function recentTexts(fsImpl, tpath, prompt, n) {
 }
 
 function fleetJson(args, timeoutMs) {
-  // The list read (`tasks --all`) is shared through the short-TTL single-flight cache; `task show` stays live.
-  if (args[0] === 'tasks') {
-    const c = require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(args, { timeoutMs });
-    if (!c.ok) return { unknown: true, why: String(c.stderr || '').trim().split('\n').pop() || c.why || `exit ${c.status}` };
-    if (!c.stdout) return null;
-    try { return JSON.parse(c.stdout); } catch { return { unknown: true, why: 'bad json' }; }
+  const show = args[0] === 'task';
+  const opts = show ? { timeoutMs, shortTtlMs: TASK_SHOW_TTL_MS, maxBuffer: 8 * 1024 * 1024 } : { timeoutMs };
+  const r = cachedFleetRead(args, opts);
+  const detail = String(r.stderr || '').trim().split('\n').pop();
+  if (!r.ok) {
+    // A clean, empty show was a miss. Malformed or failed reads still report unknown.
+    if (show && r.why === 'unparseable' && !r.stdout && classifyFleetRead(r).kind === 'ok') return null;
+    return { unknown: true, why: detail || (r.why === 'unparseable' && show ? 'bad json' : r.why) || `exit ${r.status}` };
   }
-  const r = spawnSync('fleet', args, { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 });
-  const why = String(r.stderr || '').trim().split('\n').pop() || (r.error && (r.error.code || r.error.message)) || '';
-  // Any failed listing or show is unknown. Exit 1 is not "no context".
-  if (classifyFleetRead(r).kind !== 'ok') return { unknown: true, why: why || r.signal || `exit ${r.status}` };
-  if (!r.stdout) return null;
-  try { return JSON.parse(r.stdout); } catch { return { unknown: true, why: why || 'bad json' }; }
+  return JSON.parse(r.stdout);
 }
 
 function utc(v) {
@@ -401,7 +399,7 @@ function challengeContext(payload, opts = {}) {
   if (env.AUTOPILOT_PAST_RECALL === 'off') return null;
   const prompt = payload && typeof payload.prompt === 'string' ? payload.prompt : '';
   if (!hasChallenge(prompt)) return null;
-  // 即時，因為 task show 沒有 --max-age；同一次執行對同一個 task id 只讀一次。時間線要看當下的 state 與留言。
+  // 時間線使用短 TTL 的 task show；同一次執行對每個 id 只查一次。
   const rawShow = opts.fleetShow || ((id) => fleetJson(['task', 'show', id, '--json'], CHALLENGE_CMD_MS));
   const shown = new Map();
   const show = (id) => {

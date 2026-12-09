@@ -101,6 +101,19 @@ function appendLog(record) {
   }
 }
 
+// Allowed roots are HOME and the few HOME subpaths that may legitimately be symlinks to another
+// volume (dot-claude, its projects dir, ~/projects), each compared by realpath and by path boundary.
+function isInsideHome(realPath) {
+  const home = os.homedir();
+  const roots = [home, path.join(home, '.claude'), path.join(home, '.claude', 'projects'), path.join(home, 'projects')];
+  for (const r of roots) {
+    let real;
+    try { real = fs.realpathSync(r); } catch { continue; }
+    if (realPath === real || realPath.startsWith(real.endsWith(path.sep) ? real : real + path.sep)) return true;
+  }
+  return false;
+}
+
 // Wrapper-side emitFailure — delegates to lib + writes to process.stderr so the
 // diag surfaces in the active session (per QA r2#6).
 function emitFailure(reason, lastStep, extraDetail = '') {
@@ -297,7 +310,7 @@ function writeSeatHandoff(input) {
       try {
         // Symlink reject: resolve and check stays within $HOME
         const realTranscript = fs.realpathSync(transcriptPath);
-        if (!realTranscript.startsWith(os.homedir())) {
+        if (!isInsideHome(realTranscript)) {
           // Include the resolved $HOME so the user can see WHY the path was
           // rejected (e.g. CLAUDE_CONFIG_DIR override / cross-volume symlink).
           tailBlock = { header: '', body: emitFailure(

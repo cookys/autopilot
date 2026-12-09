@@ -53,7 +53,11 @@ const { majorDispositionError, downgradeMisuseError, enforcedBySchema } = derive
 
 const { EXCLUDE_ALLOWLIST, isPathspecAllowed, loadConsumerExcludeAllowlist } = require('./lib/exclude-allowlist');
 const reviewPackets = require('./lib/review-packets');
+const foldUpstream = require('./lib/fold-upstream');
 const familyGate = require('./lib/review-family-gate');
+const loopConvergence = require('./lib/loop-convergence');
+const planConvergence = require('./lib/plan-convergence');
+const repairRecheck = require('./lib/repair-recheck');
 const LAYOUT = require('./lib/repo-layout.js');
 // Plans sit where the layout registry puts them (docs/plans at bootstrap, project/plans from P1) when the repo is this one,
 // and under the docs/plans convention in any other repo (LAYOUT.pathFor decides per repo root).
@@ -654,6 +658,138 @@ function validateModeB(flags) {
     }
   }
 
+  // loop-convergence rule 7 / D6: a recorded convergence block is recomputed from its own inputs with the same
+  // library the loops use; a hand-edited class, open[] or outcome fails here (NC6).
+  // #11: the policy_stop / transport_exhausted exemption never covers a v2 artifact that claims READY / converged.
+  const claimsReady = planArtifact.verdict === 'READY' || planArtifact.policy_reason === 'converged_no_open_blockers';
+  const planPolicyVersion = planArtifact.policy_version === undefined ? (planArtifact.convergence ? 2 : 1) : planArtifact.policy_version;
+  const planCap = repairRecheck.generationCapFor(planPolicyVersion, 'plan');
+  if (planPolicyVersion === 2 && Number.isInteger(planArtifact.generation) && planArtifact.generation > planCap) {
+    console.error(`plan receipt generation ${planArtifact.generation} exceeds the plan cap ${planCap}`);
+    process.exit(1);
+  }
+  if (planPolicyVersion === 2 && Number.isInteger(planArtifact.generation) && planArtifact.generation >= 3) {
+    if (seatFiles.verdicts.length > 0) {
+      console.error(`plan generation ${planArtifact.generation} reviews one seat; --seat-verdicts adds more`);
+      process.exit(1);
+    }
+    const seatError = planConvergence.verifySeatSelection(planArtifact, { depth0Family: familyGate.DEPTH0_FAMILY });
+    if (seatError) {
+      console.error(`seat_selection: ${seatError}`);
+      process.exit(1);
+    }
+  }
+  if (planArtifact.policy_version === 2 && planArtifact.convergence === undefined
+      && (claimsReady || !['policy_stop', 'transport_exhausted'].includes(planArtifact.transport_status))) {
+    console.error('rederive_input_missing: a policy_version 2 plan artifact must carry its convergence block');
+    process.exit(1);
+  }
+  if (planArtifact.convergence !== undefined) {
+    const block = planArtifact.convergence;
+    if (!block || typeof block !== 'object' || Array.isArray(block)) {
+      console.error('convergence block must be a JSON object');
+      process.exit(1);
+    }
+    if (block.generation !== planArtifact.generation) {
+      console.error(`convergence block generation ${block.generation} != artifact generation ${planArtifact.generation}`);
+      process.exit(1);
+    }
+    const checkedConvergence = loopConvergence.verifyConvergenceBlock(block, { loopKind: 'plan' });
+    if (!checkedConvergence.ok) {
+      console.error(`convergence block does not re-derive (rederive_mismatch): ${checkedConvergence.mismatches.join('; ')}`);
+      process.exit(1);
+    }
+    // The block's inputs must reconcile with the artifact's findings and the dispositions file, or a recorded block
+    // could drop a rejected candidate and still re-derive cleanly from its own (self-attested) inputs.
+    {
+      const blockIds = new Set((block.findings || []).map((row) => row.id));
+      const artifactIds = new Set(artifactFindingMap.keys());
+      const fail = (why) => {
+        console.error(`rederive_mismatch: convergence block does not reconcile with the plan artifact and dispositions: ${why}`);
+        process.exit(1);
+      };
+      for (const id of artifactIds) if (!blockIds.has(id)) fail(`finding ${id} is missing from the block`);
+      for (const id of blockIds) if (!artifactIds.has(id)) fail(`block row ${id} is not a finding of the artifact`);
+      const rejected = new Set(block.new_rejected_ids || []);
+      const pending = new Set(block.pending_ids || []);
+      const openIds = new Set(((block.open || {}).items || []).map((item) => item.id));
+      const blockRowById = new Map((block.findings || []).map((row) => [row.id, row]));
+      for (const row of block.findings || []) {
+        const ruled = (dispMap.get(row.id) || {}).disposition;
+        if (row.disposition && row.disposition !== ruled) fail(`block row ${row.id} records disposition ${row.disposition}, dispositions say ${ruled}`);
+      }
+      for (const id of rejected) {
+        const finding = artifactFindingMap.get(id);
+        if (!finding || finding.candidate_blocker !== true || (dispMap.get(id) || {}).disposition !== 'rejected') {
+          fail(`new_rejected_id ${id} is not a candidate blocker rejected in the dispositions`);
+        }
+      }
+      for (const [id, finding] of artifactFindingMap) {
+        if (finding.candidate_blocker !== true) continue;
+        const ruled = (dispMap.get(id) || {}).disposition;
+        if (ruled === 'rejected' && !rejected.has(id) && !pending.has(id)) fail(`rejected candidate ${id} is in neither new_rejected_ids nor pending_ids`);
+        if (ruled === 'accepted_blocker' && !pending.has(id)) {
+          const row = blockRowById.get(id) || {};
+          if (row.severity !== 'blocking') fail(`accepted candidate ${id} is not marked blocking in the block (severity ${row.severity})`);
+          const placed = (row.class === 'new' && openIds.has(id))
+            || (row.class === 're_raised' && row.joins !== undefined && openIds.has(row.joins))
+            || row.class === 'out_of_scope';
+          if (!placed) fail(`accepted candidate ${id} is neither open nor pending in the block`);
+        }
+      }
+    }
+    // A v2 artifact that claims READY (or the converged reason) must carry a block that re-derives to converged.
+    // #12: a block with the outer policy_version removed is judged as v2.
+    if ((planArtifact.policy_version === undefined ? (planArtifact.convergence ? 2 : 1) : planArtifact.policy_version) === 2
+        && (planArtifact.verdict === 'READY' || planArtifact.policy_reason === 'converged_no_open_blockers')
+        && checkedConvergence.derived.outcome !== 'converged') {
+      console.error(`rederive_mismatch: policy_version 2 artifact claims ${planArtifact.verdict} / ${planArtifact.policy_reason} but its convergence block re-derives to outcome '${checkedConvergence.derived.outcome}', not converged`);
+      process.exit(1);
+    }
+    // The prior checks the block recomputes from must come from recorded evidence (answering seat, snapshot, raw answer),
+    // not from the block's own say-so.
+    if (block.generation >= 2 && Array.isArray(block.prior_blockers) && block.prior_blockers.length > 0 && block.prior_checks != null) {
+      if (!block.prior_check_evidence) {
+        console.error('rederive_input_missing: convergence block has prior_checks but no prior_check_evidence (seat, snapshot, raw answer)');
+        process.exit(1);
+      }
+      const evidence = planConvergence.validatePriorChecks(block.prior_check_evidence, {
+        planSha256: planArtifact.plan_sha256,
+        priorBlockers: block.prior_blockers,
+        depth0Family: familyGate.DEPTH0_FAMILY,
+      });
+      if (!evidence.results) {
+        console.error(`rederive_mismatch: prior_check_evidence is invalid: ${evidence.error}`);
+        process.exit(1);
+      }
+      const answered = new Map(evidence.results.map((row) => [row.id, row.status]));
+      const seenIds = new Set();
+      for (const row of block.prior_checks) {
+        if (seenIds.has(row.id)) {
+          console.error(`rederive_mismatch: prior check ${row.id} appears more than once in the convergence block`);
+          process.exit(1);
+        }
+        seenIds.add(row.id);
+        const raw = answered.get(row.id);
+        if (raw !== row.status && !(raw === 'fixed' && row.status === 'not_fixed')) {
+          console.error(`rederive_mismatch: prior check ${row.id} recorded ${row.status}, the recorded raw answer says ${raw}`);
+          process.exit(1);
+        }
+      }
+      if (seenIds.size !== answered.size) {
+        console.error(`rederive_mismatch: convergence block prior_checks cover ${seenIds.size} of the ${answered.size} blockers in the recorded raw answer`);
+        process.exit(1);
+      }
+      // #10: prior_checks must cover every prior blocker, not only what the raw answer happens to list.
+      for (const pb of block.prior_blockers) {
+        if (!seenIds.has(pb.id)) {
+          console.error(`rederive_mismatch: convergence block prior_checks omit prior blocker ${pb.id}`);
+          process.exit(1);
+        }
+      }
+    }
+  }
+
   if (flags['pm-freeze'] !== undefined || flags['receipt-out'] !== undefined) {
     writePmFreezeReceipt(flags, planArtifact, computedPlanSha);
   }
@@ -784,10 +920,52 @@ function writePmFreezeReceipt(flags, planArtifact, computedPlanSha) {
     console.error(`--pm-freeze plan_sha256 '${frozenSha}' does not match the artifact plan_sha256 '${planArtifact.plan_sha256}'`);
     process.exit(1);
   }
-  if (!CAP_POLICY_REASONS.has(planArtifact.policy_reason)
-      && !(planArtifact.policy_reason === 'generation_cap_repair_recheck_passed'
-        && planArtifact.generation === 2 && planArtifact.recheck && planArtifact.recheck.status === 'passed')) {
-    console.error(`--pm-freeze is only allowed at the generation cap (policy_reason generation_cap_with_accepted_blockers or generation_cap_requires_depth_0_adjudication, or a passed generation-2 repair recheck; got '${planArtifact.policy_reason}')`);
+  // Branch on the frozen policy version. Version 1 (historical, no policy_version): cap reasons or a passed repair
+  // recheck at generation 2. Version 2: the re-derived outcome, generation and reason must agree exactly.
+  // #12: a v1 artifact never carries a convergence block, so a block with the outer policy_version removed is judged as v2.
+  const version = planArtifact.policy_version === undefined ? (planArtifact.convergence ? 2 : 1) : planArtifact.policy_version;
+  let allowed = false;
+  let capGateApplied = false;
+  if (version === 1) {
+    allowed = CAP_POLICY_REASONS.has(planArtifact.policy_reason)
+      || (planArtifact.policy_reason === 'generation_cap_repair_recheck_passed'
+        && Number.isInteger(planArtifact.generation) && planArtifact.generation === 2
+        && planArtifact.recheck && planArtifact.recheck.status === 'passed');
+  } else if (version === 2 && Number.isInteger(planArtifact.generation) && planArtifact.convergence) {
+    const rederived = loopConvergence.verifyConvergenceBlock(planArtifact.convergence, { loopKind: 'plan' });
+    if (rederived.ok && planArtifact.convergence.generation === planArtifact.generation) {
+      const outcome = rederived.derived.outcome;
+      const handoff = rederived.derived.handoff_reason;
+      if (outcome === 'diverging') allowed = planArtifact.policy_reason === 'diverging' && planArtifact.generation >= 3;
+      else if (outcome === 'cap' && handoff === 'caller_generation_cap') allowed = planArtifact.policy_reason === handoff || CAP_POLICY_REASONS.has(planArtifact.policy_reason);
+      else if (outcome === 'cap' && handoff) allowed = planArtifact.policy_reason === handoff;
+      else if (outcome === 'cap') {
+        const planCap = repairRecheck.generationCapFor(2, 'plan');
+        allowed = planArtifact.generation === planCap && CAP_POLICY_REASONS.has(planArtifact.policy_reason);
+      }
+    }
+  }
+  if (allowed && version === 2 && planArtifact.convergence) {
+    const planCap = repairRecheck.generationCapFor(2, 'plan');
+    const openCount = planArtifact.convergence.open && planArtifact.convergence.open.count;
+    const handoff = planArtifact.convergence.handoff_reason;
+    if (planArtifact.generation >= planCap && openCount > 0 && !handoff) {
+      const action = planArtifact.cap_action || planArtifact.convergence.cap_action;
+      const ruling = planArtifact.cap_ruling;
+      if (action !== 'split_or_rewrite') {
+        console.error('plan cap with open findings needs cap_action split_or_rewrite');
+        process.exit(1);
+      }
+      if (!ruling || (ruling.action !== 'split_plan' && ruling.action !== 'rewrite_plan') || typeof ruling.reason !== 'string' || ruling.reason.trim() === '') {
+        console.error('plan cap with open findings needs cap_ruling.action split_plan or rewrite_plan and a non-empty reason');
+        process.exit(1);
+      }
+      capGateApplied = true;
+    }
+  }
+  if (!allowed) {
+    const planCap = repairRecheck.generationCapFor(version === 1 ? 1 : 2, 'plan');
+    console.error(`--pm-freeze is only allowed at the frozen policy version's own handoff, such as the generation cap (version ${version}; version 1: generation_cap_with_accepted_blockers / generation_cap_requires_depth_0_adjudication or a passed repair recheck at generation 2; version 2: generation ${planCap} with re-derived outcome cap and a cap reason, outcome diverging at generation >= 3 with reason diverging, or a handoff_reason that the convergence block re-derives and the policy_reason repeats; got '${planArtifact.policy_reason}' at generation ${planArtifact.generation})`);
     process.exit(1);
   }
   if (flags['receipt-out'] !== undefined) {
@@ -803,6 +981,10 @@ function writePmFreezeReceipt(flags, planArtifact, computedPlanSha) {
       logical_plan_id: planArtifact.logical_plan_id,
       generation: planArtifact.generation,
     };
+    if (capGateApplied) {
+      body.cap_action = planArtifact.cap_action || planArtifact.convergence.cap_action;
+      body.cap_ruling = { action: planArtifact.cap_ruling.action, reason: planArtifact.cap_ruling.reason };
+    }
     try {
       fs.writeFileSync(outPath, `${JSON.stringify(body, null, 2)}\n`);
     } catch (err) {
@@ -1030,8 +1212,8 @@ function validateModeA(flags, opts = {}) {
   }
 
   if (receipt.kind === 'review') {
-    const expectedBaseSha = flags['phase-base'];
-    if (!expectedBaseSha || typeof expectedBaseSha !== 'string') {
+    const rawPhaseBase = typeof flags['phase-base'] === 'string' ? flags['phase-base'].trim() : '';
+    if (!rawPhaseBase) {
       console.error('Review mode requires mandatory --phase-base <sha>');
       process.exit(1);
     }
@@ -1066,8 +1248,31 @@ function validateModeA(flags, opts = {}) {
     const chain = [...chainOnDisk];
     chain.sort((a, b) => (a.generation || 0) - (b.generation || 0));
 
-    // Require ledger chain first entry base to equal expectedBaseSha
+    // Use stored phase base sha; if --phase-base is symbolic and resolves differently, error naming both shas.
     const firstEntryDisk = chain[0];
+    const phaseBaseFile = path.join(ledgerDir, `phase-${phase}.base`);
+    const storedBaseSha = fs.existsSync(phaseBaseFile)
+      ? fs.readFileSync(phaseBaseFile, 'utf8').trim()
+      : (firstEntryDisk && firstEntryDisk.base) || '';
+    if (!/^[0-9a-f]{40}$/.test(rawPhaseBase)) {
+      const revRes = spawnSync('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', `${rawPhaseBase}^{commit}`], {
+        cwd: repoRoot,
+        encoding: 'utf8',
+      });
+      if (revRes.status !== 0 || !revRes.stdout.trim()) {
+        console.error(`Failed to resolve --phase-base '${rawPhaseBase}' to a commit sha`);
+        process.exit(1);
+      }
+      const resolvedBaseSha = revRes.stdout.trim();
+      if (resolvedBaseSha !== storedBaseSha) {
+        console.error(`--phase-base '${rawPhaseBase}' resolves to '${resolvedBaseSha}', which differs from stored phase base '${storedBaseSha}'`);
+        process.exit(1);
+      }
+    } else if (rawPhaseBase !== storedBaseSha) {
+      console.error(`Ledger chain first entry base '${storedBaseSha}' does not match expected phase-base '${rawPhaseBase}'`);
+      process.exit(1);
+    }
+    const expectedBaseSha = storedBaseSha;
     if (!firstEntryDisk || firstEntryDisk.base !== expectedBaseSha) {
       console.error(`Ledger chain first entry base '${firstEntryDisk && firstEntryDisk.base}' does not match expected phase-base '${expectedBaseSha}'`);
       process.exit(1);
@@ -1191,6 +1396,22 @@ function validateModeA(flags, opts = {}) {
         process.exit(1);
       }
 
+      // A generation that folded a merged-in upstream reviewed <base tree>..head, not base..head: re-derive
+      // that tree from the recorded upstream and use it as the diff base below.
+      let diffBase = entry.base;
+      if (rangeObj.folded_upstream !== undefined) {
+        if (entry.range_mode === 'full') {
+          console.error(`range.json of generation ${entry.generation} carries folded_upstream but the generation is range_mode 'full'`);
+          process.exit(1);
+        }
+        const foldProblem = foldUpstream.verifyFold(repoRoot, entry.base, entry.head, rangeObj.folded_upstream);
+        if (foldProblem) {
+          console.error(`folded_upstream check failed for generation ${entry.generation}: ${foldProblem}`);
+          process.exit(1);
+        }
+        diffBase = rangeObj.folded_upstream.base_tree;
+      }
+
       // Packet generation: the packet record must be the one the set file defines, byte-pinned, and a
       // packet generation never carries exclusions (a packet slices by cover, not by leaving paths out).
       const hasExclusions = Array.isArray(rangeObj.excluded) && rangeObj.excluded.length > 0;
@@ -1222,7 +1443,7 @@ function validateModeA(flags, opts = {}) {
           console.error(`Missing full_range_sha256 in range.json for generation ${entry.generation} with exclusions`);
           process.exit(1);
         }
-        const fullDiffRes = spawnSync('git', ['diff', `${entry.base}..${entry.head}`], {
+        const fullDiffRes = spawnSync('git', ['diff', `${diffBase}..${entry.head}`], {
           cwd: repoRoot,
           encoding: 'utf8',
           maxBuffer: 64 * 1024 * 1024,
@@ -1243,7 +1464,7 @@ function validateModeA(flags, opts = {}) {
       }
 
       // git diff <base>..<head> with maxBuffer 64MB and negative pathspecs if rangeObj.excluded exists
-      const diffArgs = ['diff', `${entry.base}..${entry.head}`];
+      const diffArgs = ['diff', `${diffBase}..${entry.head}`];
       if (hasExclusions) {
         diffArgs.push('--');
         for (const pattern of rangeObj.excluded) {
@@ -1253,7 +1474,7 @@ function validateModeA(flags, opts = {}) {
       let diffRes;
       if (packetSet) {
         try {
-          diffRes = { status: 0, stdout: reviewPackets.packetDiff(repoRoot, entry.base, entry.head, packetSet.paths) };
+          diffRes = { status: 0, stdout: reviewPackets.packetDiff(repoRoot, diffBase, entry.head, packetSet.paths) };
         } catch (err) {
           if (err instanceof ExitSignal) throw err; // in-process set check: an exit inside a try must reach runModeAInProcess
           console.error(`git diff failed for generation ${entry.generation}: ${err.message}`);
@@ -1632,8 +1853,76 @@ function validateModeA(flags, opts = {}) {
       process.exit(1);
     }
 
+    // Generation-cap repair recheck (hetero-review-loop.js recheck): when the last generation is at or past
+    // generation 2 and both the receipt and the re-derived state say FIX-THEN-SHIP, a passed recheck artifact
+    // of that generation, re-checked here field by field, stands in for SHIP-AS-IS. Its seat must be outside
+    // the implementer's families and its repaired head must be on the branch; a tip past the reviewed head still
+    // needs the post-head ledger below.
+    let recheckAdopted = false;
+    if (receipt.verdict === 'FIX-THEN-SHIP' && derivedState.verdict === 'FIX-THEN-SHIP') {
+      const lastE = chain[chain.length - 1];
+      const lastGenN = lastE && lastE.generation;
+      const rcPath = path.join(reviewPhaseDir, `recheck-g${lastGenN}.json`);
+      if (Number.isInteger(lastGenN) && lastGenN >= 2 && fs.existsSync(rcPath)) {
+        const rbad = (msg) => { console.error(`Repair recheck ${rcPath} not adoptable: ${msg}`); process.exit(1); };
+        let rc;
+        try { rc = JSON.parse(fs.readFileSync(rcPath, 'utf8')); } catch (err) {
+          if (err instanceof ExitSignal) throw err;
+          rbad(`unreadable (${err.message})`);
+        }
+        const r = rc && rc.recheck;
+        if (!rc || rc.artifact_type !== 'code_review_recheck') rbad(`artifact_type is ${JSON.stringify(rc && rc.artifact_type)}`);
+        if (rc.phase !== phase) rbad(`phase ${JSON.stringify(rc.phase)} != ${JSON.stringify(phase)}`);
+        if (rc.generation !== lastGenN) rbad(`generation ${rc.generation} != last chain generation ${lastGenN}`);
+        if (rc.verdict !== 'SHIP-AS-IS' || rc.policy_reason !== 'generation_cap_repair_recheck_passed') rbad(`verdict/policy_reason ${rc.verdict}/${rc.policy_reason}`);
+        if (!r || r.status !== 'passed') rbad(`recheck.status is ${JSON.stringify(r && r.status)}`);
+        if (rc.reviewed_head !== lastE.head) rbad(`reviewed_head ${rc.reviewed_head} != last generation head ${lastE.head}`);
+        if (!Array.isArray(r.not_fixed_ids) || r.not_fixed_ids.length > 0) rbad('not_fixed_ids is not empty');
+        if (!Array.isArray(r.refutation_failed_ids) || r.refutation_failed_ids.length > 0) rbad('refutation_failed_ids is not empty');
+        const results = new Map();
+        for (const x of (Array.isArray(r.results) ? r.results : [])) {
+          if (!x || typeof x.id !== 'string' || results.has(x.id)) rbad(`results entry ${JSON.stringify(x && x.id)} is missing or duplicated`);
+          if (x.status !== 'fixed' && x.status !== 'refutation_holds') rbad(`results entry ${x.id} is ${JSON.stringify(x.status)}, not fixed or refutation_holds`);
+          results.set(x.id, x.status);
+        }
+        for (const f of derivedState.open_findings) {
+          const st = results.get(f.id);
+          if (st !== 'fixed' && st !== 'refutation_holds') rbad(`open finding ${f.id} is ${JSON.stringify(st)} in the recheck, not fixed or refutation_holds`);
+        }
+        const seat = r.seat || {};
+        const seatFam = familyGate.seatFamily({ engine: String(seat.model || seat.runner || '') })  // the model decides; a runner name (codex) must not mask a claude model;
+        const implFams = familyGate.familiesOfImplementer(familyGate.recordedImplementerEngines(chain).join(',')).families;
+        if (seatFam === 'unknown' || implFams.length === 0 || implFams.includes(seatFam)) rbad(`recheck seat family ${seatFam} is not outside the implementer families ${JSON.stringify(implFams)}`);
+        // The recheck must bind to the seat output it relies on: seat.artifact {path, sha256}, re-derived here.
+        const art = seat.artifact;
+        if (!art || typeof art.path !== 'string' || !art.path) rbad('seat artifact missing (recheck.seat.artifact.path)');
+        const artPath = path.isAbsolute(art.path) ? art.path : path.join(ledgerDir, art.path);
+        if (!fs.existsSync(artPath)) rbad(`seat artifact ${artPath} does not exist`);
+        const artBuf = fs.readFileSync(artPath);
+        const artSha = crypto.createHash('sha256').update(artBuf).digest('hex');
+        if (typeof art.sha256 !== 'string' || art.sha256.toLowerCase() !== artSha) rbad(`seat artifact sha256 mismatch (recorded ${art.sha256}, actual ${artSha})`);
+        let artJson = null;
+        try { artJson = JSON.parse(artBuf.toString('utf8')); } catch (_e) { /* non-JSON artifact: sha binding only */ }
+        const artList = artJson && (Array.isArray(artJson.results) ? artJson.results : Array.isArray(artJson.findings) ? artJson.findings : null);
+        if (artList) {
+          for (const x of artList) {
+            const aid = typeof x === 'string' ? x : x && x.id;
+            if (typeof aid === 'string' && !results.has(aid)) rbad(`seat artifact id ${aid} has no result entry in the recheck`);
+          }
+        }
+        const tipRes = spawnSync('git', ['rev-parse', branch], { cwd: repoRoot, encoding: 'utf8' });
+        const anc = spawnSync('git', ['merge-base', '--is-ancestor', '--end-of-options', String(rc.repaired_head || ''), tipRes.stdout.trim()], { cwd: repoRoot, encoding: 'utf8' });
+        if (tipRes.status !== 0 || typeof rc.repaired_head !== 'string' || anc.status !== 0) rbad(`repaired_head ${rc.repaired_head} is not on ${branch}`);
+        const fwd = spawnSync('git', ['merge-base', '--is-ancestor', '--end-of-options', String(lastE.head), rc.repaired_head], { cwd: repoRoot, encoding: 'utf8' });
+        const same = spawnSync('git', ['rev-parse', '--verify', '--end-of-options', `${rc.repaired_head}^{commit}`], { cwd: repoRoot, encoding: 'utf8' });
+        if (fwd.status !== 0 || same.status !== 0 || same.stdout.trim() === lastE.head) rbad(`repaired_head ${rc.repaired_head} is not a repair commit after the reviewed head ${lastE.head}`);
+        recheckAdopted = true;
+        console.log(`Repair recheck adopted: ${rcPath} (generation ${lastGenN}, seat family ${seatFam})`);
+      }
+    }
+
     // Item 1: Require both recorded and re-derived SHIP-AS-IS
-    if (receipt.verdict !== 'SHIP-AS-IS' || derivedState.verdict !== 'SHIP-AS-IS') {
+    if (!recheckAdopted && (receipt.verdict !== 'SHIP-AS-IS' || derivedState.verdict !== 'SHIP-AS-IS')) {
       console.error(`Receipt verdict is not SHIP-AS-IS or re-derived verdict mismatch (receipt: '${receipt.verdict}', re-derived: '${derivedState.verdict}')`);
       process.exit(1);
     }
@@ -1749,7 +2038,7 @@ function validateModeA(flags, opts = {}) {
         process.exit(1);
       }
       const problems = checkPostHeadLedger({
-        ledgerFile: flags['post-head-ledger'], repoRoot, phase, branch, head: lastEntry.head, tip: currentBranchHead, target: flags['post-head-target'], phaseBase: flags['phase-base'],
+        ledgerFile: flags['post-head-ledger'], repoRoot, phase, branch, head: lastEntry.head, tip: currentBranchHead, target: flags['post-head-target'], phaseBase: expectedBaseSha,
       });
       if (problems.length) {
         console.error(`Post-head ledger does not cover '${branch}' (${currentBranchHead}) past last reviewed head ${lastEntry.head}:\n${problems.join('\n')}`);

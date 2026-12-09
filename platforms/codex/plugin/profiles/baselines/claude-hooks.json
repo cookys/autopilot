@@ -25,6 +25,17 @@
     ],
     "SessionStart": [
       {
+        "matcher": "resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-fleet-task.js",
+            "timeout": 30,
+            "onFailure": "continue"
+          }
+        ]
+      },
+      {
         "matcher": "startup|resume|clear|compact",
         "hooks": [
           {
@@ -54,6 +65,17 @@
       }
     ],
     "SessionEnd": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-fleet-task.js",
+            "timeout": 30,
+            "onFailure": "continue"
+          }
+        ]
+      },
       {
         "matcher": "",
         "hooks": [
@@ -99,13 +121,7 @@
           },
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/scheduled-wakeup-guard.js",
-            "timeout": 5,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/lane-misroute-guard.js",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/opt-in-multiplexer.js UserPromptSubmit",
             "timeout": 5,
             "onFailure": "continue"
           },
@@ -119,12 +135,6 @@
             "type": "command",
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/pm-intake-a.js",
             "timeout": 8,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js",
-            "timeout": 2,
             "onFailure": "continue"
           }
         ]
@@ -147,7 +157,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-chain.js --pre opt-in-multiplexer lease-progress-emit foreman-guard pm-intake-c bash-workdir-prefix pm-terminal-call-guard close-dangling-guard patrol-retire-guard decision-gate-guard decision-recall-guard cn-cli-outbound-guard depth0-delegate-gate claude-home-read-guard lease-reclaim-guard"
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-chain.js --pre opt-in-multiplexer lease-progress-emit foreman-guard pm-intake-c bash-workdir-prefix pm-terminal-call-guard class-close-guard patrol-retire-guard decision-gate-guard decision-recall-guard cn-cli-outbound-guard depth0-delegate-gate claude-home-read-guard lease-reclaim-guard"
           }
         ]
       },
@@ -213,10 +223,6 @@
           },
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/run-approval-gate.js PreToolUse"
-          },
-          {
-            "type": "command",
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-budget.js",
             "timeout": 5,
             "onFailure": "continue"
@@ -240,17 +246,6 @@
             "type": "command",
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/pii-read-guard.js",
             "timeout": 10,
-            "onFailure": "continue"
-          }
-        ]
-      },
-      {
-        "matcher": "ScheduleWakeup",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/scheduled-wakeup-guard.js",
-            "timeout": 5,
             "onFailure": "continue"
           }
         ]
@@ -317,12 +312,6 @@
           {
             "type": "command",
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/context-budget.js"
-          },
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js",
-            "timeout": 8,
-            "onFailure": "continue"
           }
         ]
       },
@@ -334,26 +323,6 @@
             "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh no-op-rerun-guard",
             "timeout": 5,
             "onFailure": "continue"
-          }
-        ]
-      },
-      {
-        "matcher": ".*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh reload-watch",
-            "timeout": 10,
-            "onFailure": "continue"
-          }
-        ]
-      },
-      {
-        "matcher": "Task|Agent",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/run-approval-gate.js PostToolUse"
           }
         ]
       },
@@ -406,23 +375,12 @@
         ]
       },
       {
-        "matcher": "Bash|mcp__fleet__task_progress",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/work-order-adopt.js",
-            "timeout": 5,
-            "onFailure": "continue"
-          }
-        ]
-      },
-      {
         "matcher": "mcp__fleet__task_accept",
         "hooks": [
           {
             "type": "command",
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/plan-receipt.js",
-            "timeout": 25,
+            "timeout": 20,
             "onFailure": "continue"
           }
         ]
@@ -547,17 +505,6 @@
             "type": "command",
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/bg-quiet-sweep.js",
             "timeout": 2,
-            "onFailure": "continue"
-          }
-        ]
-      },
-      {
-        "matcher": "",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js",
-            "timeout": 3,
             "onFailure": "continue"
           }
         ]

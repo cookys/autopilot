@@ -123,12 +123,24 @@ test('decision reserves the GLM backend and preserves fallback provenance', asyn
   } finally { srv.close(); }
 });
 
+// Drop every inherited AUTOPILOT_ENDPOINT_* key before any test: a dispatch tip-verify runs with the
+// live endpoint exported (glm_local on 127.0.0.1:8010), and childEnv() layers process.env under each
+// test's env, so an inherited key reached the real service instead of the stub
+// (01M99NQP8Z, run hetero-1796764148 verify_failed).
+for (const k of Object.keys(process.env)) if (k.startsWith('AUTOPILOT_ENDPOINT_')) delete process.env[k];
+
+const NO_ENDPOINTS_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'lis-noep-'));
+process.on('exit', () => { try { fs.rmSync(NO_ENDPOINTS_DIR, { recursive: true, force: true }); } catch { /* best effort */ } });
+
 function readyEnv(extra = {}) {
   const env = {
     ...process.env,
     AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: 'http://127.0.0.1:9/v1',
     AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN: 'fake-test-token',
     AUTOPILOT_CONFIG_FILE: path.join(os.tmpdir(), 'local-impl-slot-missing-config.json'),
+    // never read the real ~/.autopilot/endpoints.env (resolve-endpoint.sh and endpointFileMeta both load it):
+    // an absent child of a fresh per-run directory, removed when the process exits
+    AUTOPILOT_ENDPOINTS_ENV: path.join(NO_ENDPOINTS_DIR, 'absent-endpoints.env'),
   };
   delete env.AUTOPILOT_LOCAL_SLOTS_CMD;
   delete env.AUTOPILOT_LOCAL_SLOTS_URL;
@@ -470,4 +482,161 @@ test('gateway down returns quickly without blocking', async () => {
   assert.equal(result.choose, false);
   assert.match(result.detail, /^lease_query_failed:/);
   assert.ok(Date.now() - started < 5000);
+});
+
+for (const [label, glmStatus, qwenStatus, family] of [
+  ['healthy GLM wins without a lease', 200, 200, 'glm'],
+  ['unavailable GLM falls back to qwen', 503, 200, 'qwen'],
+  ['both health probes fail', 503, 502, null],
+]) {
+  test(label, async (t) => {
+    const env = readyEnv();
+    const requests = [];
+    for (const [name, status] of [['glm', glmStatus], ['qwen', qwenStatus]]) {
+      const server = http.createServer((req, res) => {
+        requests.push([name, req.method, req.url, req.headers.authorization]);
+        res.writeHead(status).end(JSON.stringify({ data: [{ id: name }] }));
+      });
+      await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+      t.after(() => server.close());
+      const prefix = 'AUTOPILOT_ENDPOINT_' + name.toUpperCase() + '_LOCAL_';
+      Object.assign(env, { [prefix+'URL']: 'http://127.0.0.1:'+server.address().port+'/v1',
+        [prefix+'MODEL']: name, [prefix+'TOKEN']: '', [prefix+'TRANSPORT']: 'plaintext-private' });
+    }
+    const got = await decide({ env });
+    assert.equal(got.choose, !!family);
+    if (family) {
+      assert.equal(got.family, family);
+      assert.equal(got.endpoint, family+'_local');
+      assert.deepEqual(got.local_lease, { id: null, granted: false, mode: 'health', status: 200,
+        heartbeats: 0, released: false, detail: null });
+    } else {
+      assert.equal(got.reason, 'no_free_slot');
+      assert.match(got.detail, /^health_probe_failed:.*503;.*502$/);
+    }
+    assert.deepEqual(requests, (family === 'glm' ? ['glm'] : ['glm','qwen'])
+      .map(name => [name, 'GET', '/v1/models', undefined]));
+  });
+}
+
+test('--probe-only exits 1 when no local endpoint is healthy', async (t) => {
+  const env = readyEnv();
+  const server = http.createServer((req, res) => res.writeHead(503).end('{}'));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  for (const name of ['glm', 'qwen']) {
+    const prefix = 'AUTOPILOT_ENDPOINT_' + name.toUpperCase() + '_LOCAL_';
+    Object.assign(env, { [prefix+'URL']: 'http://127.0.0.1:'+server.address().port+'/v1',
+      [prefix+'MODEL']: name, [prefix+'TOKEN']: '', [prefix+'TRANSPORT']: 'plaintext-private' });
+  }
+  const { spawn } = require('child_process');
+  const child = spawn(process.execPath, [require('path').join(__dirname, 'local-impl-slot.js'), '--probe-only', '--role', 'hands'], { env: { ...process.env, ...env } });
+  let out = '';
+  child.stdout.on('data', d => { out += d; });
+  const code = await new Promise(resolve => child.on('close', resolve));
+  assert.equal(code, 1);
+  assert.equal(JSON.parse(out).choose, false);
+});
+
+test('_MODEL and _TRANSPORT that live only in the endpoints env file reach the health probe (fix/endpoints-model-key)', async (t) => {
+  // RED before the fix: the caller env lacked both keys, so the probe expected id "glm"
+  // (model_missing) and a loopback URL was never health-eligible (endpoint_not_ready).
+  const served = 'GLM-5.3-Flash-NVFP4';
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    requests.push([req.method, req.url]);
+    res.writeHead(200).end(JSON.stringify({ data: [{ id: served }] }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lis-epfile-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'endpoints.env');
+  fs.writeFileSync(file, 'AUTOPILOT_ENDPOINT_GLM_LOCAL_URL=http://127.0.0.1:' + server.address().port + '/v1\n'
+    + 'AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private\n'
+    + 'AUTOPILOT_ENDPOINT_GLM_LOCAL_MODEL=' + served + '\n', { mode: 0o600 });
+  const env = readyEnv({ AUTOPILOT_ENDPOINTS_ENV: file });
+  for (const k of Object.keys(env)) if (/^AUTOPILOT_ENDPOINT_GLM_LOCAL_/.test(k)) delete env[k];
+  const got = await decide({ env });
+  assert.equal(got.choose, true, JSON.stringify(got));
+  assert.equal(got.endpoint, 'glm_local');
+  assert.equal(got.model, served);
+  assert.deepEqual(requests, [['GET', '/v1/models']]);
+});
+
+async function healthFixture(t, name, body) {
+  const { srv, requests } = await leaseServer(200, body);
+  t.after(() => srv.close());
+  const prefix = 'AUTOPILOT_ENDPOINT_' + name.toUpperCase() + '_LOCAL_';
+  return { requests, env: {
+    [prefix + 'URL']: 'http://127.0.0.1:' + srv.address().port,
+    [prefix + 'TOKEN']: '', [prefix + 'TRANSPORT']: 'plaintext-private',
+    [prefix + 'MODEL']: '',
+  } };
+}
+
+test('health-model-match', async t => {
+  // PM 01M9BRXSMN 3: any listed model is reachable; the configured id wins when listed, else the first id.
+  for (const [body, expected, model] of [
+    ['{"data":[]}', false], ['invalid', false], ['{"data":[{"id":"glm-other"}]}', true, 'glm-other'],
+    ['{"data":[{"id":"glm-other"},{"id":"glm"}]}', true, 'glm'],
+  ]) {
+    const glm = await healthFixture(t, 'glm', body);
+    const result = await decide({ env: readyEnv({ ...glm.env, AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: '' }) });
+    assert.equal(result.choose, expected, body);
+    if (expected) assert.equal(result.model, model, body);
+  }
+});
+
+test('mixed-endpoint-selection', async t => {
+  const glm = await healthFixture(t, 'glm', '{"data":[{"id":"glm"}]}');
+  const qwen = await leaseServer(429);
+  t.after(() => qwen.srv.close());
+  const result = await decide({ env: leaseEnv(qwen.srv.address().port, glm.env) });
+  assert.equal(result.family, 'glm');
+  assert.equal(result.local_lease.mode, 'health');
+  assert.equal(qwen.requests.length, 0);
+});
+
+test('slot-selection-discarded', async t => {
+  const glm = await healthFixture(t, 'glm', '{"data":[{"id":"glm"}]}');
+  const qwen = await healthFixture(t, 'qwen', '{"data":[{"id":"qwen"}]}');
+  const result = await decide({ env: readyEnv({ ...glm.env, ...qwen.env,
+    AUTOPILOT_LOCAL_SLOTS_CMD: `echo '{"endpoints":[{"id":"qwen-a","state":"up","free":2}]}'`,
+  }) });
+  assert.equal(result.endpoint, 'qwen_local');
+  assert.equal(result.local_slots.free, 2);
+  assert.equal(result.backend, 'qwen-a');
+  assert.equal(result.local_lease.mode, 'health');
+  assert.equal(glm.requests.length, 0);
+});
+
+test('no ready endpoint keeps endpoint_not_ready without probing', async () => {
+  const env = readyEnv();
+  for (const name of ['GLM', 'QWEN']) {
+    env['AUTOPILOT_ENDPOINT_' + name + '_LOCAL_URL'] = '';
+    env['AUTOPILOT_ENDPOINT_' + name + '_LOCAL_TRANSPORT'] = 'plaintext-private';
+  }
+  const got = await decide({ env });
+  assert.equal(got.choose, false);
+  assert.equal(got.reason, 'no_free_slot');
+  assert.equal(got.detail, 'endpoint_not_ready');
+  assert.equal(got.local_slots, null);
+});
+
+test('mixed-failure-detail', async t => {
+  const glmSrv = await leaseServer(503, '{}');
+  t.after(() => glmSrv.srv.close());
+  const glm = { env: { AUTOPILOT_ENDPOINT_GLM_LOCAL_URL: 'http://127.0.0.1:' + glmSrv.srv.address().port,
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN: '', AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT: 'plaintext-private',
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_MODEL: 'glm' } };
+  const qwen = await leaseServer(429);
+  t.after(() => qwen.srv.close());
+  const result = await decide({ env: leaseEnv(qwen.srv.address().port, glm.env) });
+  assert.equal(result.choose, false);
+  assert.equal(result.reason, 'no_free_slot');
+  assert.equal(result.local_lease.status, 429);
+  assert.equal(result.local_lease.granted, false);
+  assert.equal(result.detail, 'glm=http_503;qwen=lease_429');
+  assert.equal(qwen.requests.length, 1);
 });

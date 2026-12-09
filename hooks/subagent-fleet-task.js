@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 'use strict';
 
-// subagent-fleet-task — SubagentStop + PostToolUse(TaskStop) [default-on]
+// subagent-fleet-task — SubagentStop + PostToolUse(TaskStop) + SessionEnd + SessionStart(resume) [default-on]
+// TaskStop / SessionEnd / resume also close the seat subagent registry rows via `fleet child end` (hooks/lib/child-close.js).
 // Writes ONE fail-soft progress line `[dispatch:<role>] <run_id> <status> sha=<sha|-> log=<path|->` to the Fleet-Task
 // named by the subagent's brief (first user message) or, failing that, the session marker's fleet_task_id, when a
 // subagent stops (stopped) or is stopped (cancelled). PostToolUse(Agent) at launch never writes.
@@ -118,6 +119,17 @@ function writeBack(payload, agentId, status) {
   } catch { /* fail-soft */ }
 }
 
+// TaskStop never fires SubagentStop, so the registry row is closed here.
+function closeRegistry(payload, agentId) {
+  try {
+    const { ownerAddress } = require('../scripts/lib/fleet-task.js');
+    const address = ownerAddress();
+    if (!address || typeof payload.session_id !== 'string' || !payload.session_id) return;
+    const cc = require('./lib/child-close.js');
+    cc.endChild(fleetBin(), cc.endArgs({ address, sessionId: payload.session_id, agentId, status: 'killed', result: 'task_stop' }));
+  } catch { /* fail-soft */ }
+}
+
 // Only SubagentStop and PostToolUse(TaskStop) write; PostToolUse(Agent) at launch never does.
 function handleHookPayload(payload) {
   if (!payload || typeof payload !== 'object') return;
@@ -130,7 +142,18 @@ function handleHookPayload(payload) {
     if (!taskIdArg || !SAFE_ID_RE.test(taskIdArg)) return;
     // Non-subagent TaskStop (e.g. background bash) is ignored.
     if (!findSubagentTranscript(payload, taskIdArg) && !readAgentStamp(payload.session_id, taskIdArg)) return;
+    // writeBack first: it only enqueues to the local outbox, so a slow registry close cannot cut it off.
     writeBack(payload, taskIdArg, 'cancelled');
+    closeRegistry(payload, taskIdArg);
+    return;
+  }
+
+  // A session ending, or resuming (its old in-process subagents died with the parent process), closes every row.
+  if (ev === 'SessionEnd' || (ev === 'SessionStart' && payload.source === 'resume')) {
+    try {
+      const address = require('../scripts/lib/fleet-task.js').ownerAddress();
+      if (address) require('./lib/child-close.js').closeSession(payload, { bin: fleetBin(), address, result: ev === 'SessionEnd' ? 'session_end' : 'parent_gone' });
+    } catch { /* fail-soft */ }
     return;
   }
 

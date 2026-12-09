@@ -333,3 +333,44 @@ test('q: consoleSource with someone watching runs the command behind nice -n 10'
   assert.equal(run.n, 1)
   assert.deepEqual(run.argv, ['nice', '-n', '10', 'fleet', 'console', '--json'])
 })
+
+test('consoleFeedEnabled requires an explicitly listed bare seat', () => {
+  assert.equal(typeof F.consoleFeedEnabled, 'function')
+  const cfg = seats => ({ live: { consolefeed_seats: seats } })
+  for (const config of [null, {}, { live: null }, cfg([]), cfg('pm'), cfg(['pm', 1]), cfg(['PM'])]) {
+    assert.equal(F.consoleFeedEnabled('pm', config), false)
+  }
+  for (const seat of [undefined, '', 'pm@child', 'pm#1']) {
+    assert.equal(F.consoleFeedEnabled(seat, cfg(['', 'pm@child', 'pm#1', 'pm'])), false)
+  }
+  assert.equal(F.consoleFeedEnabled('pm', cfg(['worker', 'pm'])), true)
+})
+
+test('consoleTick runs fleet only for the listed seat and reads the fallback otherwise', async () => {
+  const source = fs.readFileSync(path.join(__dirname, 'register.ts'), 'utf8')
+  const block = source.slice(source.indexOf('let consoleOn ='), source.indexOf('const consoleNav ='))
+  const body = require('node:module').stripTypeScriptTypes(block)
+  for (const [seat, expected] of [['worker', 0], ['pm', 1], ['pm#1', 0]]) {
+    const run = calls(ok(snapText(NOW)))
+    let configReads = 0
+    const deps = {
+      ...F, parseConsole: C.parseConsole, findConsoleConfig: async () => ({ on: false, ingestFrom: null }),
+      pollSeen: async () => true, bandCache: () => ({ run }),
+      readText: async (_, p) => { assert.equal(p, '/fake/' + F.CONSOLE_FILE); return snapText(NOW - 1) },
+      readObject: async (_, p) => {
+        assert.equal(p, '/fake/.autopilot/config.json')
+        configReads++
+        return { live: { consolefeed_seats: ['pm'] } }
+      },
+    }
+    const tick = new Function(...Object.keys(deps), body + '\nreturn async $ => { await consoleTick($); return consoleSnap }')(...Object.values(deps))
+    const $ = { clock: { now: async () => NOW }, session: { cwd: async () => '/repo' },
+      env: { get: async k => ({ HOME: '/fake', FLEET_SEAT: seat })[k] }, ui: { invalidate() {} } }
+    await tick($)
+    await flushRefresh()
+    const snap = await tick($)
+    assert.equal(run.n, expected, seat)
+    assert.equal(snap.generated_at_ms, expected ? NOW : NOW - 1)
+    assert.equal(configReads, 1)
+  }
+})

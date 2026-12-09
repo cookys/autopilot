@@ -10,10 +10,10 @@ const { spawnSync } = require('child_process');
 const JS = path.join(__dirname, 'gate-time-watch.js');
 const DAY = 86400000;
 
-function setup({ runs, durations = [], reds = [], list = '[]', listFails = false, extraEnv = {}, dirOverride }) {
+function setup({ runs, kind = 'fast', durations = [], reds = [], list = '[]', listFails = false, extraEnv = {}, dirOverride }) {
   const d = dirOverride || fs.mkdtempSync(path.join(os.tmpdir(), 'gtw-'));
   const iso = new Date().toISOString();
-  fs.writeFileSync(path.join(d, 'gate-runs.tsv'), runs.map((s) => `${iso}\t${s}\tfast\t-\n`).join(''));
+  fs.writeFileSync(path.join(d, 'gate-runs.tsv'), runs.map((s) => `${iso}\t${s}\t${kind}\t-\n`).join(''));
   fs.writeFileSync(path.join(d, 'test-durations.tsv'), durations.map(([p, s]) => `${p}\t${s}\n`).join(''));
   fs.writeFileSync(path.join(d, 'test-reds.tsv'), reds.map(([p, days]) => `${new Date(Date.now() - days * DAY).toISOString()}\t${p}\tfail\t-\n`).join(''));
   fs.writeFileSync(path.join(d, 'list.json'), list);
@@ -41,6 +41,14 @@ test('negative control: normal runs do not trigger and print nothing', () => {
   assert.strictEqual(r.status, 0);
   assert.strictEqual(opened, '');
   assert.strictEqual(r.stdout + r.stderr, '');
+});
+
+test('post-merge full/selective runs never count: one 2993s full row in a sandbox HOME does not open the task', () => {
+  for (const kind of ['full', 'selective']) {
+    const { r, opened } = setup({ runs: [2993], kind, durations: [['a.test.js', 50]] });
+    assert.strictEqual(r.status, 0, r.stderr);
+    assert.strictEqual(opened, '');
+  }
 });
 
 test('a single run over 600s triggers even when p50 is low', () => {

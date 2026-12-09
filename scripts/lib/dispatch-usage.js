@@ -17,8 +17,11 @@
 //   --provider-session-id <id>   (claude-family runners: the child Claude session id, NOT in the result JSON)
 //   --endpoint <name>            (named endpoint the run was sent to)   --runner/--model override the result's
 //   --served-runner --served-model --served-endpoint --fallbacks-json '[{runner,model,endpoint,reason}]'
-//   --lane --upstream-task-id --upstream-message-id --requester-member   (env fallbacks: AUTOPILOT_DISPATCH_LANE,
-//   AUTOPILOT_UPSTREAM_TASK_ID, AUTOPILOT_UPSTREAM_MESSAGE_ID, AUTOPILOT_REQUESTER_MEMBER)
+//   --lane --upstream-task-id --upstream-message-id --requester-member --brief-file <path>   (env fallbacks: AUTOPILOT_DISPATCH_LANE,
+//   AUTOPILOT_UPSTREAM_TASK_ID, AUTOPILOT_UPSTREAM_MESSAGE_ID, AUTOPILOT_REQUESTER_MEMBER, AUTOPILOT_DISPATCH_BRIEF_FILE)
+// seat (row field, additive): the dispatching session's fleet address (env FLEET_ADDRESS family, else the session identity, else null).
+// upstream.task_id: --upstream-task-id, AUTOPILOT_UPSTREAM_TASK_ID, AUTOPILOT_FLEET_TASK, then the `Fleet-Task: <ULID>` line of
+// the brief file; null when none. requester.member defaults to the seat.
 //
 // Rules: unknown is null, never 0; no token or credential value is ever copied (the row is built from a fixed
 // field whitelist, error text and logs are not copied); usage is never estimated (usage_source says where it
@@ -34,6 +37,7 @@ const { spawnSync } = require('child_process');
 const { stateDir } = require('./state-dir');
 const { classifyFleetRead } = require('./pm-readback');
 const { claudeAccount, codexAccount } = require('./account-alias');
+const { fleetTask, memberFor } = require('./event-attribution');
 
 const SCHEMA = 'dispatch_usage/1';
 const ROLES = ['reviewer', 'implementer', 'consult', 'exam', 'author', 'plan-review', 'other'];
@@ -127,6 +131,7 @@ function normalizeRow(i) {
     started_at: startedAt,
     ended_at: endedAt,
     courier: str(x.courier),
+    seat: str(x.seat),
     os_user: str(x.os_user),
     host: str(x.host),
     requester: {
@@ -206,6 +211,7 @@ function rowFromResult(result, ctx) {
     started_at: c.started_at,
     ended_at: c.ended_at,
     courier: c.courier,
+    seat: c.seat,
     os_user: c.os_user,
     host: c.host,
     requester_member: c.requester_member,
@@ -300,6 +306,31 @@ function courierFromFleet(env) {
   return courierCache;
 }
 
+// The dispatching session's seat address: env, else the session identity (fleet whoami --session, cached). null when unknown.
+function seatOf(env) {
+  try {
+    const sid = str(env.CLAUDE_CODE_SESSION_ID);
+    return memberFor({
+      env, sessionId: sid,
+      whoami: (s) => { const r = require('./fleet-task').whoamiSession(s, { env }); return r.ok ? r.address : null; },
+    });
+  } catch (_) { return null; }
+}
+
+// First `Fleet-Task: <ULID>` line of the brief (first 64 KiB); null when absent or unreadable.
+function taskFromBrief(file) {
+  if (!str(file)) return null;
+  try {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const buf = Buffer.alloc(65536);
+      const n = fs.readSync(fd, buf, 0, buf.length, 0);
+      const m = /^[ \t]*Fleet-Task:[ \t]*([0-9A-HJKMNP-TV-Z]{26})\b/m.exec(buf.toString('utf8', 0, n));
+      return m ? m[1] : null;
+    } finally { fs.closeSync(fd); }
+  } catch (_) { return null; }
+}
+
 function endpointIsLocal(name, env) {
   try {
     const script = path.join(__dirname, '..', 'resolve-endpoint.sh');
@@ -325,7 +356,9 @@ function epochOrNull(v) {
   return v !== undefined && /^[0-9]+$/.test(String(v)) ? Number(v) : null;
 }
 
+// DISPATCH_QUIET=1: the caller reads the wrapper's stderr as data (dispatch-plan-review digests it), so warnings stay off it.
 function warn(msg) {
+  if (process.env.DISPATCH_QUIET) return;
   try { fs.writeSync(2, `dispatch-usage: warn: ${msg}\n`); } catch (_) { /* nothing left to do */ }
 }
 
@@ -343,6 +376,10 @@ function runAppend(args, env, nowSecs, isStart) {
   let usageJson = null;
   if (args.usage_json) { try { usageJson = JSON.parse(args.usage_json); } catch (_) { return { ok: false, error: 'usage_json_not_json' }; } }
   const courier = courierFromFleet(env);
+  const seat = seatOf(env);
+  const noNone = (v) => (str(v) === 'none' ? null : str(v));
+  const upstreamTask = noNone(args.upstream_task_id) || noNone(env.AUTOPILOT_UPSTREAM_TASK_ID) || fleetTask(env.AUTOPILOT_FLEET_TASK)
+    || taskFromBrief(str(args.brief_file) || str(env.AUTOPILOT_DISPATCH_BRIEF_FILE));
   const ctx0 = { claudeAccount: claudeAccount(env), codexAccount: codexAccount(env) };
   const ctx = {
     role: args.role, subagent_type: str(args.subagent_type), run_id: str(args.run_id), parent_run_id: str(args.parent_run_id), root_run_id: str(args.root_run_id),
@@ -358,11 +395,11 @@ function runAppend(args, env, nowSecs, isStart) {
     fallbacks: fallbacks === null ? null : fallbacks.map((f) => ({ ...f, endpointLocal: f && f.endpoint ? endpointIsLocal(f.endpoint, env) : false, courier, claudeAccount: ctx0.claudeAccount, codexAccount: ctx0.codexAccount })),
     provider_session_id: str(args.provider_session_id),
     usage_source: str(args.usage_source), usage_json: usageJson,
-    courier, os_user: os.userInfo().username, host: os.hostname(),
-    requester_member: str(args.requester_member) || str(env.AUTOPILOT_REQUESTER_MEMBER),
+    courier, seat, os_user: os.userInfo().username, host: os.hostname() || str(env.HOSTNAME),
+    requester_member: str(args.requester_member) || str(env.AUTOPILOT_REQUESTER_MEMBER) || seat,
     requester_session_id: str(env.CLAUDE_CODE_SESSION_ID),
     lane: str(args.lane) || str(env.AUTOPILOT_DISPATCH_LANE),
-    upstream_task_id: str(args.upstream_task_id) || str(env.AUTOPILOT_UPSTREAM_TASK_ID),
+    upstream_task_id: upstreamTask,
     upstream_message_id: str(args.upstream_message_id) || str(env.AUTOPILOT_UPSTREAM_MESSAGE_ID),
     ...ctx0,
   };

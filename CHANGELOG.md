@@ -1,6 +1,18 @@
 # Changelog
 
 ## Unreleased
+- Plan-loop stop rule (Fleet 01M9D0VQXAZAVBHX92JD0NH3VY): policy version 2 plan reviews freeze when no blocking finding is open and no blocker candidate is still waiting for a disposition (plan findings are only blocking or non-blocking; an undisposed non-blocking finding does not hold the loop). Generation 2 is delta-only. From generation 3 one cross-family seat is sent (the previous Critical's seat when that seat is outside the implementer family). The plan cap is 4 (`generationCapFor(policy, 'plan')`); at that cap with open findings the artifact records `cap_action: split_or_rewrite` and `--pm-freeze` requires `cap_ruling` `split_plan` or `rewrite_plan`. The code loop cap stays 5 (`GENERATION_CAP` / `generationCapFor(policy, 'code')`), including M6 `pm_adjudicated`. Reviewer instructions reject final-generation phrasing. XS–S and `plan_review: off` are unchanged. `skills/dev-flow/references/hetero-loops.md` changed and needs a profiles repin; this change does not repin.
+- The dispatch model guard allows mechanical Claude work when a pool reading is uncertain and records the pool readings behind overload decisions. A matched own-seat pool whose status is `ALERT_*` still denies even when its percent is low (Fleet 01M99CCYYKYWM866G7PSQYM1EY).
+- hook 瘦身 C1–C5（Fleet 01M99CXKGN99Y35S3GXY9WWE0X，計畫 project/plans/2026-12-08-hook-slim.md，PM 裁定 01M99DS50K；分類表 docs/dev/hook-gate-classes.md）：
+  - C1：`scripts/hook-turn-fault-bench.js` 加 `--tool Bash`／`--tools bash:5`、`--mode slow --hub-latency-ms`、`--seed-seat`，輸出每回合 hook 指令數與 fleet 呼叫數（分連 hub 與本地），閘 `--max-fleet-execs`／`--max-hub-execs`／`--max-stop-p50-ms`。
+  - C2：閘門三態（`hooks/lib/tri-state.js`）。Stop 匯總器不再因「狀態未知」擋停：成員回 `stop_unknown`、成員逾時、依據超過 60 秒，一律放行並記一列 `unknown_allow`；`unknown_stop` 這條路刪除。`pm-p0-stop-gate`、`pm-backlog-stop-gate` 改成只提示（寫進 advisory queue，下一回合帶出，同一內容每 session 10 分鐘一次），不再輸出 `decision: block`；backlog 閘的 `task show` 改走讀取快取。
+  - C3：`subagent-refill` 從 PostToolUse、UserPromptSubmit、Stop 拿掉，只留派工 PreToolUse、SubagentStart、SubagentStop，不再擋停。補位改在 SubagentStop 當下寫成提示；SubagentStart 只讀本地檔，`fleet child start`／`end` 改排入 write outbox。
+  - C4：終態守門（`pm-terminal-call-guard`）拿掉格式規則：單號不必 26 碼（接受唯一前綴，查不到或不唯一才拒）、cancel 不必寫「殘餘:」行、accept 的結案文字含「建議／下一步／後續」不再擋。
+  - C4：`close-dangling-guard` 整支退役（hook 註冊與檔案都刪）。它原本代管的升級單結案類別檢查（class-escalation）移到新檔 `class-close-guard`，規則不變。
+  - C5：`claude-home-read-guard` 收窄誤判：席位自己的 profile 目錄（名稱以 `.claude` 開頭的另一個目錄）不再被當成設定目錄；真正的目錄（相對路徑、符號連結、尾斜線）照擋。
+- 反覆補丁根治 dev-flow 端（Fleet 01M97R217TB22D5HGXN07MRM5W，計畫 pm 9020ce94 §3/§5/§6/§7）：升級單（hub `escalation.level=class_ticket` 或 `Class: recurring-patch`）size 一律至少 L；開工前查 `measured`／`Measured:` 基線（`stage-advance.js` 擋 `BASELINE_REQUIRED`）；trio code loop 至少一席非 Google；每階段至多 2 輪；小類只派一席異質引擎、lead 簽；`close-dangling-guard` 結單時檢查 class。新增 `scripts/class-escalation.js` 與 `scripts/lib/class-escalation.js`（hub 欄位名只在 `INTERFACE`，與 fleet 暫定、未定案）。
+  prose-justification: 操作員要求被升級的單走 L 路徑；dev-flow 加 6 行規則（profiles 重釘 canonical rules 619 → 625、topology +6、guided 不變、`obsolete: 0` 保留）。
+- context-land-gate：handoff 模型段寫好（landed）後，可依 `context_budget.auto_restart`（預設 false，env `AUTOPILOT_AUTO_RESTART`）向 courier 要求 `fleet seat restart --mode fresh --source hook`（不帶 --wait、10 分鐘冷卻、`auto_restart_exclude` 排除、giveUp 路徑不呼叫；Fleet 01M97DSFKPQ7W0YRQ3JW7QJXF3）。
 - accept-dev-channel-prompt.sh 改走 courier 白名單動作 `devchannels.confirm`（Fleet 01M95WW0W7NN2TV25HKZNHJNQQ，no version bump）：不再用 tmux send-keys；先查畫面指紋，不符不按（exit 1，stderr 一行加 stdout `result=` 一行）；動作不可用 exit 4、不退回 send-keys；新增必填 `--seat`（拿掉 `--pane`）與 `--dry-run`，capture 用 `fleet seat screen`、按鍵用 `fleet seat action <seat> devchannels.confirm`；caller_not_allowed 回 exit 4；`lane-switch.js` 同步。
 - 成本帳本預設移出 Claude 設定目錄（Fleet 01M8XZ2F9PEHZ6K0VE7H40FK2M）：`hooks/cost-tracker.js` 改寫 `<XDG_STATE_HOME 或 ~/.local/state>/autopilot/costs/<profile>.jsonl`（`default`，或 `p-` + 設定目錄 sha256 前 12 碼；目錄 0700；`AUTOPILOT_COSTS_FILE` 仍優先）。舊的 `<設定目錄>/metrics/costs.jsonl` 不再寫入，但已登記在 `cost-ledgers.list` 的會由 cost-tracker、cost-digest、brain-tier-report、brain-spend、runs-watch、lane-switch-confirm 一併讀取（新增 `costsFilesOf`）。
 - 跨席 plan 收據（Fleet 01M90J6910MMBQKXJQD3EPBDWT）：`check-phase-review-receipt.js --seat-verdicts` 直接收別席原樣的 `plan_review_artifact`（plan／rubric／logical_plan_id 要相符，其 findings 也要有 disposition；只含 Claude 的 artifact 僅在本席已有非 Claude 席時採計）；`dispatch-plan-review.js --repair-recheck` 可用 `--dispositions` 交 g2 的裁定（含 `generation_cap_with_accepted_blockers`）；`--pm-freeze` 也收 recheck 已通過的 g2 artifact。
@@ -15,6 +27,7 @@
   prose-justification: ON/OFF 評測基準 2/12、改後 12/12（evals/skill-onoff/results/par.v1.jsonl）；補的是原本缺的規則（何時才可排隊等前一件），不是重述；profiles 重釘 canonical rules 617 → 619、guided 不變、`obsolete: 0` 保留。
 
 ### Settings changes
+- `AUTOPILOT_CLOSE_DANGLING_GUARD` removed with the retired `close-dangling-guard`; `AUTOPILOT_CLASS_CLOSE_GUARD` (default on) switches the class-escalation close check off.
 - `AUTOPILOT_DECISION_UNBOUND_STOP`, `decision_unbound_stop`, `decision_unbound_script`, `decision_unbound_notice_file`: Stop hook `decision-unbound-stop` stays off until the config key or the env is on.
 - `AUTOPILOT_LEASE_PROGRESS`, `AUTOPILOT_LEASE_DUE_MIN`, `AUTOPILOT_LEASE_RECLAIM_GUARD`: lease progress and reclaim knobs.
 - `pm_terminal_guard` default changed.

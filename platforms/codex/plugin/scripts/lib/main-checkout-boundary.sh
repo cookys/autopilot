@@ -23,7 +23,10 @@
 #     working-tree / index / hooks measurement and, of the refs, only: non-branch refs
 #     (tags, remotes, replace, notes), the branch HEAD is attached to, and the ref --base names
 #     when --base is a ref. Of the config, round scope drops per-branch branch.<name>.<var>
-#     entries unless <name> is that checkout branch or the --base branch (a refs/heads name);
+#     entries for EVERY <name> (a refs/heads name): parallel rails share this config, and a
+#     sibling's own --branch can be this round's --base or checkout branch; it also drops the
+#     worktree keys git writes into the shared config when a sibling rail creates a worktree
+#     (extensions.worktreeConfig, extensions.relativeworktrees, worktree.*);
 #     two-level branch.<var> and every other section stay. This round's own --branch stays
 #     exempt (the round creates and moves it) unless that ref IS the checkout branch or the
 #     --base ref. Creation, move or deletion of any other refs/heads/* is not a mutation, and
@@ -450,18 +453,14 @@ main_checkout_fingerprint() {
   # exempt; every other ref is measured) and the full config hash. Creating another branch or
   # adding another worktree then changes the digest, which is main_checkout_mutated. Deleting
   # this whole region is not that control: it would also drop the own-branch exemption.
-  local _head_ref="" _base_ref="" _head_branch="" _base_branch=""
+  local _head_ref="" _base_ref=""
   if [ "${MAIN_CHECKOUT_FP_REF_SCOPE:-}" = round ]; then
     case "$sym" in
       refs/*) _head_ref="$sym" ;;
     esac
-    case "$_head_ref" in
-      refs/heads/*) _head_branch="${_head_ref#refs/heads/}" ;;
-    esac
     if [ -n "${BASE:-}" ]; then
       _base_ref="$(git -C "$MAIN_CHECKOUT" rev-parse --verify --symbolic-full-name "$BASE" 2>/dev/null || true)"
       case "$_base_ref" in
-        refs/heads/*) _base_branch="${_base_ref#refs/heads/}" ;;
         refs/*) ;;
         *) _base_ref="" ;;
       esac
@@ -536,17 +535,24 @@ main_checkout_fingerprint() {
   # Administrative surfaces the walk prunes (round 7, 2026-09-13): the shared config at every
   # scope (a brief saying "configure the remote" lands here) and the hooks directory.
   cfg="$(git -C "$MAIN_CHECKOUT" config --list --show-origin --show-scope 2>/dev/null)" || { _fp_unverifiable config; return 0; }
-  # Round scope drops per-branch branch.<name>.<var> unless <name> is the checkout branch or
-  # the --base branch. branch.autoSetupMerge (default true) writes and deletes those keys for
-  # any other branch started at a remote-tracking ref (`git branch -f`, `git branch`,
-  # `git worktree add -b`, `git branch -D`). Two-level branch.<var> and every other section stay.
+  # Round scope drops per-branch branch.<name>.<var> for EVERY <name>, not just names other
+  # than the checkout/--base branch: parallel rails share this .git/config and each writes its
+  # own branch's tracking keys (branch.autoSetupMerge, default true, writes and deletes them for
+  # any branch started at a remote-tracking ref — `git branch -f`, `git branch`, `git worktree
+  # add -b`, `git branch -D`), and a sibling's --branch can be this round's --base or the
+  # checkout branch. It also drops the keys git's worktree machinery writes into the shared
+  # config when a sibling rail creates a worktree (extensions.worktreeConfig,
+  # extensions.relativeworktrees, worktree.*). The rail's own `git config` writes are
+  # user.name/user.email only (identity containment, restored before emit), so nothing else is
+  # exempt. Two-level branch.<var> (the branch.autoSetupMerge SETTING, branch.sort, ...) and
+  # every other key — core.hooksPath, remote.*, protocol.*, user.* — still are measured.
   # cfgfilter=round
   # Negative control: sed 's/cfgfilter=round/cfgfilter=fullcfg/' restores the full config hash
   # while ref scope stays round. With origin/develop present, `git branch -f other origin/develop`
   # then changes the digest, which is main_checkout_mutated.
   local cfgfilter=round
   if [ "${MAIN_CHECKOUT_FP_REF_SCOPE:-}" = round ] && [ "$cfgfilter" = round ]; then
-    cfg="$(printf '%s\n' "$cfg" | awk -v headbranch="$_head_branch" -v basebranch="$_base_branch" '
+    cfg="$(printf '%s\n' "$cfg" | awk '
       {
         line = $0
         keypart = line
@@ -554,13 +560,11 @@ main_checkout_fingerprint() {
         sub(/^[^\t]*\t/, "", keypart)
         key = keypart
         sub(/=.*/, "", key)
+        if (key ~ /^worktree\./) next
+        if (key == "extensions.worktreeconfig" || key == "extensions.relativeworktrees") next
         if (key !~ /^branch\./) { print line; next }
         rest = substr(key, 8)
         if (index(rest, ".") == 0) { print line; next }
-        subname = rest
-        sub(/\.[^.]*$/, "", subname)
-        if (headbranch != "" && subname == headbranch) { print line; next }
-        if (basebranch != "" && subname == basebranch) print line
       }
     ')" || { _fp_unverifiable config-scope; return 0; }
   fi

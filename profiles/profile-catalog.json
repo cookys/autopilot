@@ -1,18 +1,18 @@
 {
   "schema_version": 1,
-  "inventory_sha256": "c61e90293b99586bedd0f272bf11ce67005b923eae166acf87ec543ed37b2763",
+  "inventory_sha256": "8ee27d5a89c57ec5e4731050b3f8b8fcd07d3fef0c41a5a0b9875f5737cfc192",
   "source_manifest_sha256": "5ba748b8e81e63b7c9278375385cdc9e84c22932ca7b31d8e7c96eb084784caa",
   "source_map_sha256": "ede8e180aed5d4eb85d8e90a3d81afa49b79ae5a5c9c56de288f9a40fe65ea79",
-  "hook_classes_sha256": "1b9c66686c32ac3609db8940ee8b76b2dc36f3d87885e5b93764a8b0142e6e61",
-  "rule_migration_sha256": "eaeb9576c1eb265a862940049db695446d50601b009666bbcd9dc8087634686a",
+  "hook_classes_sha256": "cd74b83a70f94b4b69a0aaafa34e4188f3aabccaf59158ccb4aa073ca5e2a79a",
+  "rule_migration_sha256": "9af7f2d8c70a8e9ab55126f3cc6eccaa93862035ddce4bf2f66bfc956f7bcfd3",
   "guided_compatibility_sha256": "819a1253cf41a2a208a39739a4bdfcc49d2c89da614910adf15f2a3eaf667212",
-  "guided_dispositions_sha256": "74d67a31cc0908b846d616e9aa021004cbe7fa2c5a3f175cce9036a7ef0b69aa",
+  "guided_dispositions_sha256": "eba5a26fde4d3ea019c3f5cb07a8d227af4e4af703ea79de4363a1664e06a0dd",
   "category_totals": {
     "core": 147,
     "guided": 215,
     "autonomous": 12,
     "assurance": 102,
-    "topology": 143,
+    "topology": 149,
     "obsolete": 0
   },
   "core": {

@@ -1,0 +1,75 @@
+{
+  "plan": "autopilot:project/plans/2026-12-09-hooklog-fields.md@c82ef44967536303cb49a38e3d1eeb92419c8c7c#hooklog-fields",
+  "plan_base_sha": "c82ef44967536303cb49a38e3d1eeb92419c8c7c",
+  "trio_artifact": "trio-hooklog-fields.json",
+  "pm_ruling": "01M9CY737K7T7JEJ22JJXY1KHC",
+  "note": "PM ruling 01M9CY737K7T7JEJ22JJXY1KHC: one single-seat SHIP-AS-IS review (neon agy, head 52af194a09) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "hooklog-fields",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "52af194a0919c191a42a83400648f25da032453b",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=hooks/_shared/hook-log.js, hooks/stop-aggregator-lib.js, hooks/owner-question-guard.js, hooks/lib/owner-question-rules.js, scripts/hook-member-stats.js, scripts/hook-member-stats.test.js, hooks/tests/hook-log-autopilot.test.js, scripts/sync-codex-plugin-skills.sh, and all five platforms/codex/plugin mirror files; evidence=inputDigest/sanitizeDigest strictly emit only {sha16, len} from recursive key-sorted stableJson with sha16 regex and safe-integer len validation, clip() enforces optional non-empty strings truncated to 200 chars, tapStdinOnce()/callFields()/stop-aggregator-lib auto-populate session/tool/digest without leaking tool_input content (verified by canary and negative-control tests); owner-question-guard progressive tail reads (64 KB settle with stat-sig skip, 256 KB fast read) fall back to full tail whenever !hitUserBoundary or bare-card historyFast.length < 200 and skip cut JSON lines via JSON.parse catch, preserving turn text, short-correction prev, and 200-entry topicedCardIds semantics across partial-line, multibyte, and small-file cases (143 Node tests, 73 shell assertions, and 6x20 before/after parity runs at 151.95->53.48 ms); hook-member-stats.js enforces safeTarget realpath .claude rejection, fail-open JSON/ENOENT handling, 3-way zero-block grouping, null-not-zero for missing records, --seat filtering, and 60s single-source (session,tool,digest) pairing; all 5 mirrored Codex plugin files match exact git blob SHAs (4a27811682, 907f3410c6, 680042f018, c8a97f8b65, aaa75b29e5) and modes; conclusion=all four specification items and review focus areas are satisfied with no in-scope correctness, security, or completeness defect remaining",
+      "raw_log": "/tmp/dispatch-review-log-q36d89",
+      "error": null,
+      "usage": {
+        "total_tokens": 83977,
+        "input_tokens": 56212,
+        "output_tokens": 27765,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "e74b2605ceea3b4bfa8938f8b37d8c94de5dd343e0247b7f8a9125804ddb9c56",
+      "head_sha": "52af194a0919c191a42a83400648f25da032453b"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/_shared/hook-log.js",
+      "mode": "100644",
+      "before": "4bd742c4ef7b812e73da7ead4e5911d1216897f9",
+      "after": "4a2781168232f2b8af79ea1a02163b37630d845f"
+    },
+    {
+      "path": "hooks/lib/owner-question-rules.js",
+      "mode": "100644",
+      "before": "17d26c03af128444e472dcfa35f88d83c8746f8c",
+      "after": "907f3410c651d06eda57ebada38936d61272b27b"
+    },
+    {
+      "path": "hooks/owner-question-guard.js",
+      "mode": "100755",
+      "before": "e1ef0a7e67d99d957a1d41d655ca76e8a2169836",
+      "after": "680042f0181399f4e93d36107a79daaad5154650"
+    },
+    {
+      "path": "hooks/stop-aggregator-lib.js",
+      "mode": "100644",
+      "before": "b651c2c1cf62367b82cfe4ebf87fad43ef6efbcc",
+      "after": "c8a97f8b653bc1216af1d43906941ac33bd882db"
+    },
+    {
+      "path": "scripts/hook-member-stats.js",
+      "mode": "100644",
+      "before": null,
+      "after": "6713b099a322cfb4b4f0a98b3441ccd2fc4c41a3"
+    },
+    {
+      "path": "scripts/sync-codex-plugin-skills.sh",
+      "mode": "100755",
+      "before": "05812cbf4017fff14dab3381a07483476ba5ef29",
+      "after": "aaa75b29e59979a8885eee271a464a8349e5e7a2"
+    }
+  ]
+}

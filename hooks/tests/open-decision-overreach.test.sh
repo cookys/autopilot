@@ -68,26 +68,56 @@ assert_eq "$?" 0 "presence --kind step with the four fields opens"
 assert_contains "$(cat "$TEST_TMP/step.out")" "d-" "presence step prints an id"
 
 # presence 步驟加 hangar-path=none 時 tier 0、1 放行；具體路徑或決定卡照舊拒絕
+CPT=(--cookys-path-tried 01M97NVZ07R4D4660985655W3E)
 STEP_F=(--device phone-1 --location "example-host bench" --screen-text 允許 --verification "貼上後登入成功")
-node "$OD" open --category presence --kind step --tier 1 --scope external --hangar-path none --cwd "$R" --root-run-id root-t --executor ns/cc/exec--claude --operator-step-none "test fixture" --question "貼公鑰" "${STEP_F[@]}" >"$TEST_TMP/t1none.out" 2>"$TEST_TMP/t1none.err"
+node "$OD" open --category presence --kind step --tier 1 --scope external --hangar-path none --cwd "$R" --root-run-id root-t --executor ns/cc/exec--claude --operator-step-none "test fixture" --question "貼公鑰" "${STEP_F[@]}" "${CPT[@]}" >"$TEST_TMP/t1none.out" 2>"$TEST_TMP/t1none.err"
 assert_eq "$?" 0 "presence step tier 1 with hangar-path none opens"
 assert_contains "$(cat "$TEST_TMP/t1none.out")" "d-" "presence tier 1 none prints an id"
-node "$OD" open --category presence --kind step --tier 0 --scope external --hangar-path none --cwd "$R" --root-run-id root-t --executor ns/cc/exec--claude --operator-step-none "test fixture" --question "貼公鑰零" "${STEP_F[@]}" >"$TEST_TMP/t0none.out" 2>"$TEST_TMP/t0none.err"
+node "$OD" open --category presence --kind step --tier 0 --scope external --hangar-path none --cwd "$R" --root-run-id root-t --executor ns/cc/exec--claude --operator-step-none "test fixture" --question "貼公鑰零" "${STEP_F[@]}" "${CPT[@]}" >"$TEST_TMP/t0none.out" 2>"$TEST_TMP/t0none.err"
 assert_eq "$?" 0 "presence step tier 0 with hangar-path none opens"
 # hangar-path 寫「機隊沒有路徑：…」說明文字也算沒有路徑（單 01M9341W9T 實測被擋後補）
-node "$OD" open --category presence --kind step --tier 1 --scope fleet-internal --hangar-path "機隊沒有路徑：需操作員本人到機房按實體鈕" --cwd "$R" --root-run-id root-t --executor ns/cc/exec--claude --operator-step-none "test fixture" --question "按實體鈕" "${STEP_F[@]}" >"$TEST_TMP/t1phr.out" 2>"$TEST_TMP/t1phr.err"
+node "$OD" open --category presence --kind step --tier 1 --scope fleet-internal --hangar-path "機隊沒有路徑：需操作員本人到機房按實體鈕" --cwd "$R" --root-run-id root-t --executor ns/cc/exec--claude --operator-step-none "test fixture" --question "按實體鈕" "${STEP_F[@]}" "${CPT[@]}" >"$TEST_TMP/t1phr.out" 2>"$TEST_TMP/t1phr.err"
 assert_eq "$?" 0 "presence step tier 1 fleet-internal with a no-path sentence opens"
 assert_contains "$(cat "$TEST_TMP/t1phr.out")" "d-" "no-path sentence prints an id"
 node "$OD" open --category presence --kind step --tier 1 --scope external --hangar-path "ops 可用 ssh 代貼" --cwd "$R" --root-run-id root-t --executor ns/cc/exec--claude --operator-step-none "test fixture" --question "貼公鑰有路徑" "${STEP_F[@]}" >"$TEST_TMP/t1path.out" 2>"$TEST_TMP/t1path.err"
 assert_eq "$?" 7 "presence step tier 1 with a concrete hangar-path is still refused"
 assert_contains "$(cat "$TEST_TMP/t1path.err")" "tier 1" "the refusal names tier 1"
-node "$OD" open --category goal --tier 1 --scope external --hangar-path "lane 可自己做" --cwd "$R" --executor ns/cc/exec--claude --title '要改嗎' --question '要改嗎？' --option A::a --option B::b --recommendation A --not-authorized irreversible >"$TEST_TMP/dec1.out" 2>"$TEST_TMP/dec1.err"
-assert_eq "$?" 7 "a decision card at tier 1 with a concrete hangar-path is still refused"
-assert_contains "$(cat "$TEST_TMP/dec1.err")" "tier 1" "the decision refusal names tier 1"
+node "$OD" open --category goal --tier 1 --scope external --hangar-path "lane 可自己做" --cwd "$R" --executor ns/cc/exec--claude --title '要改嗎' --question '要改嗎？' --option A::a --option B::b --recommendation A --not-authorized irreversible >"$TEST_TMP/spoof1.out" 2>"$TEST_TMP/spoof1.err"
+assert_eq "$?" 7 "a goal label alone (boundary irreversible) does not lift the tier 1 refusal (review pmtooldefects g1)"
+node "$OD" open --category goal --tier 1 --scope fleet-internal --hangar-path "read-only compare of <rules-file> on example-host" --cwd "$R" --executor ns/cc/exec--claude --title '要比對嗎' --question '要比對嗎？' --option A::a --option B::b --recommendation A --not-authorized read_only >"$TEST_TMP/spoof2.out" 2>"$TEST_TMP/spoof2.err"
+assert_eq "$?" 7 "a read-only comparison relabelled goal is still refused at tier 1"
+node "$OD" open --category authority --tier 0 --scope external --hangar-path "lane 可自己做" --cwd "$R" --executor ns/cc/exec--claude --title '要授權嗎' --question '要授權嗎？' --option A::a --option B::b --recommendation A --not-authorized goal-change >"$TEST_TMP/spoof3.out" 2>"$TEST_TMP/spoof3.err"
+assert_eq "$?" 7 "an authority card needs boundary scope-expansion, not goal-change"
+node "$OD" open --category goal --tier 1 --scope external --hangar-path "lane 可自己做" --cwd "$R" --executor ns/cc/exec--claude --title '要改嗎' --question '要改嗎？' --option A::a --option B::b --recommendation A --not-authorized "goal-change: 改目標只有操作員能決定" >"$TEST_TMP/dec1.out" 2>"$TEST_TMP/dec1.err"
+rc=$?; assert_eq "$rc" 0 "a goal card at tier 1 with a concrete hangar-path opens: goal/authority are owner-only whatever the tier (01M99E517D #1); err: $(head -c 300 "$TEST_TMP/dec1.err")"
+assert_contains "$(cat "$TEST_TMP/dec1.out")" "d-" "the goal card prints an id"
+node "$OD" open --category authority --tier 0 --scope external --hangar-path "lane 可自己做" --cwd "$R" --executor ns/cc/exec--claude --title '要授權嗎' --question '要授權嗎？' --option A::a --option B::b --recommendation A --not-authorized scope-expansion >"$TEST_TMP/auth0.out" 2>"$TEST_TMP/auth0.err"
+rc=$?; assert_eq "$rc" 0 "an authority card at tier 0 opens; err: $(head -c 300 "$TEST_TMP/auth0.err")"
+assert_contains "$(head -n 1 "$TEST_TMP/t1path.err")" "goal-change" "the tier refusal lists the legal --not-authorized values on its first line"
+# hangar-path 寫「none: <理由>」也算沒有路徑（單 01M96NCFJV：pico 修復 presence/identity 被擋）
+node "$OD" open --category presence --kind step --tier 1 --scope external --hangar-path "none: 機隊沒有 console 路徑，需操作員自己的 key 或供應商 VNC" --cwd "$R" --root-run-id root-t --executor ns/cc/exec--claude --operator-step-none "test fixture" --question "VNC 登入" "${STEP_F[@]}" "${CPT[@]}" >"$TEST_TMP/t1nonec.out" 2>"$TEST_TMP/t1nonec.err"
+assert_eq "$?" 0 "presence step tier 1 with hangar-path 'none: reason' opens"
+node "$OD" open --category identity --tier 0 --scope fleet-internal --hangar-path "none：需操作員自己的 key" --reversible yes --signals new-login --operator-step-none "test fixture" --not-answered-before "test fixture" --cwd "$R" --root-run-id root-t --executor ns/cc/exec--claude --title '用你的 key 登入嗎？' --question '用你的 key 登入嗎？' --option A::a --option B::b --recommendation A --not-authorized irreversible >"$TEST_TMP/idnonec.out" 2>"$TEST_TMP/idnonec.err"
+assert_eq "$?" 0 "identity tier 0 with hangar-path 'none：reason' opens"
+node "$OD" open --category presence --kind step --tier 1 --scope external --hangar-path "nonexistent-path ops 可代做" --cwd "$R" --root-run-id root-t --executor ns/cc/exec--claude --operator-step-none "test fixture" --question "VNC 有路徑" "${STEP_F[@]}" >"$TEST_TMP/t1nonex.out" 2>"$TEST_TMP/t1nonex.err"
+assert_eq "$?" 7 "a hangar-path merely starting with the letters none is still refused"
 # 七類之一且 hangar-path=none：identity tier 1 放行（PM 擴範圍，單 01M9341W9T）
 node "$OD" open --category identity --tier 1 --scope fleet-internal --hangar-path none --reversible yes --signals new-login --operator-step-none "test fixture" --not-answered-before "test fixture" --cwd "$R" --root-run-id root-t --executor ns/cc/exec--claude --title '要複製金鑰嗎？' --question '要複製金鑰嗎？' --option A::a --option B::b --recommendation A --not-authorized irreversible >"$TEST_TMP/idt1.out" 2>"$TEST_TMP/idt1.err"
 assert_eq "$?" 0 "identity tier 1 with hangar-path none opens"
 assert_contains "$(cat "$TEST_TMP/idt1.out")" "d-" "identity tier 1 none prints an id"
+
+# 閘：presence step 寫 none 又沒有 --cookys-path-tried → 拒絕（負控）
+node "$OD" open --category presence --kind step --tier 1 --scope external --hangar-path "none: 需操作員" --cwd "$R" --root-run-id root-t --executor ns/cc/exec--claude --operator-step-none "test fixture" --question "貼公鑰無實證" "${STEP_F[@]}" >"$TEST_TMP/cpt1.out" 2>"$TEST_TMP/cpt1.err"
+assert_eq "$?" 7 "presence step with none and no --cookys-path-tried is refused"
+assert_contains "$(cat "$TEST_TMP/cpt1.err")" "先派 hangar 走 cookys→sudo 試，拿失敗實證再開卡" "refusal carries the cookys→sudo sentence"
+assert_contains "$(cat "$TEST_TMP/cpt1.err")" "--cookys-path-tried" "refusal names the missing flag"
+node "$OD" open --category presence --kind step --tier 1 --scope external --hangar-path "none: 需操作員" --cwd "$R" --root-run-id root-t --executor ns/cc/exec--claude --operator-step-none "test fixture" --question "貼公鑰有實證" "${STEP_F[@]}" --cookys-path-tried 01M97NVZ07R4D4660985655W3E >"$TEST_TMP/cpt2.out" 2>"$TEST_TMP/cpt2.err"
+assert_eq "$?" 0 "presence step with none and a valid --cookys-path-tried opens"
+node "$OD" open --category presence --kind step --tier 1 --scope external --hangar-path none --cwd "$R" --root-run-id root-t --executor ns/cc/exec--claude --operator-step-none "test fixture" --question "貼公鑰壞id" "${STEP_F[@]}" --cookys-path-tried SHORT >"$TEST_TMP/cpt3.out" 2>"$TEST_TMP/cpt3.err"
+assert_eq "$?" 7 "malformed --cookys-path-tried is refused"
+node "$OD" open --category presence --kind step --tier 1 --scope external --hangar-path none --cwd "$R" --root-run-id root-t --executor ns/cc/exec--claude --operator-step-none "test fixture" --question "按機房按鈕" --device "physical:機房按鈕" --location "機房" --screen-text 按鈕 --verification "燈亮" >"$TEST_TMP/cpt4.out" 2>"$TEST_TMP/cpt4.err"
+assert_eq "$?" 0 "physical: device without --cookys-path-tried opens"
+# identity + none 無 --cookys-path-tried 照舊放行：見下方 idnonec / idt1
 
 # missing step field
 node "$OD" open --category presence --kind step --tier 2 --scope external --hangar-path none --cwd "$R" --root-run-id root-t --executor ns/cc/exec--claude --operator-step-none "test fixture" --question "按允許" --device phone-1 --location "example-host bench" --screen-text 允許 >/dev/null 2>"$TEST_TMP/miss.err"

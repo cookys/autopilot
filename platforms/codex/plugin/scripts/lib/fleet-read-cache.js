@@ -26,10 +26,10 @@ function cacheDir(env) {
   return path.join(breaker.stateBase(env), 'fleet-read-cache');
 }
 
-// Caller-dependent reads: `--mine` is the seat this shell runs under and `pm ...` answers for the calling seat.
+// Caller-dependent reads: `--mine` is the seat this shell runs under, `pm ...` and `console --seat-view` answer for the calling seat.
 // Seats of one account share a uid and the hook env usually has no FLEET_ADDRESS, so these are cached only
 // under an explicit caller scope (the hook's session id); without one they are plain reads.
-function callerDependent(argv) { return argv.includes('--mine') || argv[0] === 'pm'; }
+function callerDependent(argv) { return argv.includes('--mine') || argv.includes('--seat-view') || argv[0] === 'pm'; }
 
 function keyOf(argv, bin, env, scope) {
   const ident = [bin, String(env.FLEET_ADDRESS || ''), String(process.getuid ? process.getuid() : ''), String(scope || ''), argv.join('\u0000')].join('\u0001');
@@ -99,6 +99,8 @@ function guardedSpawn(bin, argv, timeoutMs, maxBuffer, env, okStatuses, probeCap
  *   {ok, stdout, stderr, status, fromCache, ageMs, why}
  * okStatuses: exit codes treated as a readable result (default [0]); a caller that reads rc 3
  * ("incomplete but readable") passes [0, 3].
+ * force: skip a fresh entry and read live, still under the per-key lock, then store the result. A fill
+ * already in flight finishes first, so the forced (newer) read is the one left in the cache.
  */
 function cachedFleetRead(argv, opts = {}) {
   const env = opts.env || process.env;
@@ -136,7 +138,7 @@ function cachedFleetRead(argv, opts = {}) {
 
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const f = fresh();
+    const f = opts.force ? null : fresh();
     if (f) return hit(f);
     let held = false;
     try { const fd = fs.openSync(lock, 'wx', 0o600); fs.writeSync(fd, String(process.pid)); fs.closeSync(fd); held = true; } catch { /* someone holds it */ }

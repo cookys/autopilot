@@ -8,6 +8,7 @@
 
 | Date | Project | Target version | Branch |
 |------|---------|----------------|--------|
+| 2026-12-06 | [review-loop convergence: open-blocker accounting](../plans/2026-12-06-loop-convergence.md) | active | — | [plan](../plans/2026-12-06-loop-convergence.md) |
 | 2026-12-04 | [g6 leak gates](../plans/2026-12-04-g6-leak-gates.md) | active | — | [plan](../plans/2026-12-04-g6-leak-gates.md) |
 | 2026-11-23 | [PM 席省額度計畫的 replay 量測：同一批輸入量出每個開關 ON 和 OFF 的差](../plans/2026-11-23-pm-replay-measure.md) | active | — | [plan](../plans/2026-11-23-pm-replay-measure.md) |
 | 2026-11-21 | [wasted turns: measure, pick one fix per item, staged rollout](../../docs/plans/2026-11-21-wasted-turns.md) | active | — | [plan](../../docs/plans/2026-11-21-wasted-turns.md) |

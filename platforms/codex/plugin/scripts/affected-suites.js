@@ -58,7 +58,7 @@
 // N>1 cannot be combined with --budget-seconds): suites not listed in hooks/tests/lib/serial-suites.txt (the
 // single source run.sh also reads) go through a pool of N workers, slowest first by the durations file
 // (no record = first, then name order); once the pool is empty the listed suites run one at a time, then
-// extra_runners. Every entry, and every rerun, gets a NEW short TMPDIR (mkdtemp /tmp/asj.XXXXXX, 0700, fixed length whatever the entry count; all removed at the end); pool entries also get a private XDG_RUNTIME_DIR under a per-run 0700
+// extra_runners. Every entry, and every rerun, gets a NEW short TMPDIR (mkdtemp /tmp/asj.XXXXXX, 0700, fixed length whatever the entry count; all removed at the end; the --fast worktrees and the attribute base worktree go to lib/big-tmp.js's root instead, /fast/<user>/autopilot-tmp when present); pool entries also get a private XDG_RUNTIME_DIR under a per-run 0700
 // base under the caller's XDG_RUNTIME_DIR (else $HOME/.cache/autopilot-asj) whose ancestors are all non-group/world-writable and are checked before anything is created
 // (none usable = not isolated, one stderr line). The serial part (listed suites, reruns, extra_runners) keeps the
 // caller's XDG_RUNTIME_DIR, like a direct run (a per-entry one breaks dispatch-detach's no-setsid tuple lease). Path
@@ -114,7 +114,7 @@
 // and UV_THREADPOOL_SIZE is set to that same number when the caller left it unset.
 // Drops a selected suite whose recorded duration is
 // above --fast-max-suite-seconds (default 10: every suite recorded above 10 s runs only in post-merge-suite), or that has no recorded duration and is listed in
-// serial-suites.txt, and then the slowest remaining suites until the estimate
+// serial-suites.txt or carries a `# fast-gate: full-only` (or `// ...`) line in its first 40 lines, and then the slowest remaining suites until the estimate
 // (sum of pool durations / jobs, plus the serial tail) fits --fast-budget-seconds (default 300).
 // Each drop prints `deferred-to-post-merge: <path> <secs>s` and is not run (post-merge-suite.sh runs
 // the full affected set). Deferral never exits 3. Prints `fast-gate: selected N of M (full mode would
@@ -221,6 +221,7 @@ const fs = require('fs');
 const path = require('path');
 // Paths come from the layout registry (scripts/lib/repo-layout.js), never from literals here.
 const LAYOUT = require('./lib/repo-layout.js');
+const { bigTmpRoot } = require('./lib/big-tmp.js');
 const HOOKS_DIR = LAYOUT.path('hooks_dir');
 const HOOKS_JSON = LAYOUT.path('hooks_json');
 const HOOK_TESTS_DIR = LAYOUT.path('hook_tests_dir');
@@ -356,8 +357,15 @@ const extOf = (p) => { const m = /\.([A-Za-z0-9]+)$/.exec(p); return m ? m[1] : 
 const isCode = (p) => CODE_EXT.has(extOf(p));
 const base = (p) => p.slice(p.lastIndexOf('/') + 1);
 
+// Every git call is bounded: a stalled git (index.lock holder, wedged disk) once held a gate for 15309 s. Default 600 s;
+// AFFECTED_SUITES_GIT_TIMEOUT_SECS overrides it, 0 = unbounded. Expiry throws (ETIMEDOUT) like any git failure.
+function gitTimeoutMs() {
+  const n = Number(process.env.AFFECTED_SUITES_GIT_TIMEOUT_SECS);
+  if (process.env.AFFECTED_SUITES_GIT_TIMEOUT_SECS === undefined || !Number.isFinite(n) || n < 0) return 600000;
+  return n * 1000; // 0 = no timeout (execFileSync treats 0 as none)
+}
 function git(root, args, input) {
-  return execFileSync('git', args, { cwd: root, input, maxBuffer: 1 << 30, stdio: ['pipe', 'pipe', 'pipe'] });
+  return execFileSync('git', args, { cwd: root, input, maxBuffer: 1 << 30, stdio: ['pipe', 'pipe', 'pipe'], timeout: gitTimeoutMs(), killSignal: 'SIGKILL' });
 }
 
 // A tree = {files: [paths], read(path) -> string|null}
@@ -935,10 +943,17 @@ function fastPick(changed, headTree) {
   return { suites, alwaysRun, total, fullCount };
 }
 
+// A suite whose first 40 lines carry `# fast-gate: full-only` is a heavy part that runs only in post-merge-suite:
+// --fast always defers it, read from the same head tree as the selection (recorded duration is kept in the report).
+function fullOnlyHeader(tree, rel) {
+  const text = tree.read(rel);
+  return text != null && /^(?:#|\/\/) fast-gate: full-only\b/m.test(text.split('\n', 40).join('\n'));
+}
+
 // Drop suites over the per-suite cap, serial suites with no recorded duration, then the slowest
 // remaining until sum(pool)/jobs + serial tail fits the budget. Missing duration counts as 0 in
 // the estimate (only a serial suite with no record is dropped up front).
-function applyFastDeferral(root, suites, jobs, maxSuite, budget) {
+function applyFastDeferral(root, tree, suites, jobs, maxSuite, budget) {
   const serial = loadSerialSuites(root);
   const hist = durationsApply(root) ? readDurations(durationsFile()) : new Map();
   const deferred = [];
@@ -946,7 +961,7 @@ function applyFastDeferral(root, suites, jobs, maxSuite, budget) {
   for (const s of suites) {
     const has = hist.has(s);
     const secs = has ? hist.get(s) : null;
-    if (has && secs > maxSuite) { deferred.push({ path: s, secs }); continue; }
+    if (fullOnlyHeader(tree, s) || (has && secs > maxSuite)) { deferred.push({ path: s, secs }); continue; }
     if (!has && serial.has(s)) { deferred.push({ path: s, secs: null }); continue; }
     keep.push(s);
   }
@@ -1314,14 +1329,18 @@ function runEntry(root, rel, timeoutSecs, group, opts) {
     };
     child.stdout.on('data', take('out'));
     child.stderr.on('data', take('err'));
-    let timedOut = false, killTimer = null, termTimer = null, graceTimer = null, done = false;
+    let timedOut = false, killTimer = null, termTimer = null, graceTimer = null, hardTimer = null, done = false;
     const grouped = group || timeoutSecs != null;
     if (grouped) ACTIVE.add(child.pid);
     if (timeoutSecs != null) {
       termTimer = setTimeout(() => {
         timedOut = true;
         killGroup(child.pid, 'SIGTERM');
-        killTimer = setTimeout(() => killGroup(child.pid, 'SIGKILL'), 5000);
+        killTimer = setTimeout(() => {
+          killGroup(child.pid, 'SIGKILL');
+          // Backstop: a child that never reports exit after SIGKILL (uninterruptible I/O) must not hold the gate; give up on it.
+          hardTimer = setTimeout(() => finish(null), groupWaitMs());
+        }, 5000);
       }, timeoutSecs * 1000);
     }
     const finish = (code) => {
@@ -1330,6 +1349,7 @@ function runEntry(root, rel, timeoutSecs, group, opts) {
       clearTimeout(termTimer);
       clearTimeout(killTimer);
       clearTimeout(graceTimer);
+      clearTimeout(hardTimer);
       const pid = child.pid;
       if (pid && grouped) killGroup(pid, 'SIGKILL');
       const settle = (lingering) => {
@@ -1597,7 +1617,14 @@ const FAST_WTS = []; // {root, wt} detached worktrees this run created; removed 
 
 function removeFastWorktree(root, wt) {
   try { execFileSync('git', ['worktree', 'remove', '--force', wt], { cwd: root, stdio: 'pipe' }); } catch { /* already gone */ }
+  // The worktree sits in its own asw-XXXXXX dir under the big-scratch root (lib/big-tmp.js); remove that too.
+  const parent = path.dirname(wt);
+  if (path.basename(parent).startsWith('asw-')) { try { fs.rmSync(parent, { recursive: true, force: true }); } catch { /* best effort */ } }
 }
+
+// Worktrees (about 200 MB each, up to 8 at once) go to the big-scratch disk, not the root partition's /tmp
+// (fleet 01M97NTZ8X: the root filled to 100%). Removed after each entry, and on TERM/INT through FAST_WTS.
+const bigScratchRoot = () => bigTmpRoot();
 
 async function runPool(root, doc, alwaysRun, jobs, entryTimeout, fast) {
   if (doc.mode === 'full') {
@@ -1631,12 +1658,13 @@ async function runPool(root, doc, alwaysRun, jobs, entryTimeout, fast) {
     let cwd = root;
     let wt = null;
     if (fast && FAST_WORKTREE.has(rel)) {
-      wt = path.join(env.TMPDIR, 'wt');
       try {
-        execFileSync('git', ['worktree', 'add', '--detach', wt, 'HEAD'], { cwd: root, stdio: 'pipe' });
+        wt = path.join(fs.mkdtempSync(path.join(bigScratchRoot(), 'asw-')), 'wt');
+        execFileSync('git', ['worktree', 'add', '--detach', wt, 'HEAD'], { cwd: root, stdio: 'pipe', timeout: gitTimeoutMs(), killSignal: 'SIGKILL' });
         FAST_WTS.push({ root, wt });
         cwd = wt;
       } catch (e) {
+        if (wt) removeFastWorktree(root, wt);
         return { rc: 1, timedOut: false, chunks: [['err', Buffer.from(`affected-suites: worktree add failed for ${rel}: ${e.message}\n`)]], seconds: Math.round(Date.now() - t0) / 1000 };
       }
     }
@@ -1821,9 +1849,9 @@ async function attribute(root, baseSha, results, entryTimeout) {
   if (!SIG_INSTALLED) installSignalKill();
   SIG_CLEANUP = () => { if (tmp) removeWorktree(root, tmp, wt); };
   try {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'affected-suites-base-'));
+    tmp = fs.mkdtempSync(path.join(bigScratchRoot(), 'affected-suites-base-'));
     wt = path.join(tmp, 'base');
-    execFileSync('git', ['worktree', 'add', '--detach', wt, baseSha], { cwd: root, stdio: 'pipe' });
+    execFileSync('git', ['worktree', 'add', '--detach', wt, baseSha], { cwd: root, stdio: 'pipe', timeout: gitTimeoutMs(), killSignal: 'SIGKILL' });
     for (const r of failing) {
       if (!fs.existsSync(path.join(wt, r.path))) { groups.new.push(r.path); continue; } // absent at base: cannot be preexisting
       const cap = capFor(loadRunHist(root), r.path, entryTimeout);
@@ -2163,7 +2191,7 @@ async function main(argv) {
       if (!tree) tree = gitTree(root, doc.head);
       if (!changed) changed = doc.changed;
       const picked = fastPick(changed, tree);
-      const deferred = applyFastDeferral(root, picked.suites, a.jobs, a.fastMax == null ? 10 : a.fastMax, a.fastBudget == null ? 300 : a.fastBudget);
+      const deferred = applyFastDeferral(root, tree, picked.suites, a.jobs, a.fastMax == null ? 10 : a.fastMax, a.fastBudget == null ? 300 : a.fastBudget);
       fastPlan = { ...deferred, total: picked.total, fullCount: picked.fullCount };
       const alwaysSet = new Set(picked.alwaysRun);
       doc.mode = 'selective';

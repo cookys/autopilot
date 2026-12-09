@@ -1,12 +1,12 @@
 ---
 name: dev-flow
 description: >
-  Start here before writing any code — sizes the task (XS/S/M/L/XL, bug, urgent `!`), sets up branch and session rules.
-  Use when: "I'm starting on X", "quick fix for Y", "continuing from yesterday", "hotfix needed",
-  "let's implement X", "skip to coding", "我要開始做 X", "快速修一下", "接續昨天的進度",
-  resuming a feature branch, or any task that touches code. Not for: debugging
-  (→ debug), authoring a plan doc (→ references/plan-template.md), pre-code design
-  exploration (→ brainstorm), or code review (→ quality-pipeline).
+  Start before code. Sizes XS–XL, bug, urgent.
+  Use when: "I'm starting on X", "quick fix", "continuing from yesterday",
+  "我要開始做 X", "快速修一下", "接續昨天的進度".
+  Code task.
+  Not for: debugging (→ debug), plans (→ plan-template),
+  pre-code design (→ brainstorm), review (→ quality-pipeline).
 ---
 
 # Development Flow
@@ -70,6 +70,12 @@ User Override Protocol's cannot-be-overridden list.
 - Risk (money/points, auth/security, production protocol) does not change the size. It raises review strength:
   `scripts/resolve-review-loop.sh` reads it from `classify-diff-risk.sh` (`review_risk`).
 - Size moves only up (`set --size` refuses a downward move). A resumed session never re-sizes.
+- Class escalation: a hub ticket carrying `escalation.level: class_ticket` (or a `Class: recurring-patch` body line) is sized
+  at least L whatever its SizeTag says; `session-mode.js set --fleet-task` stores `wo_size` and `wo_escalation` for it. It takes the L
+  path: a `Measured:` baseline (hub `measured` or body line) before implement (`stage-advance.js` refuses `BASELINE_REQUIRED`),
+  trio plan, frozen plan loop, trio code loop with at least one non-Google seat, at most two rounds per stage (the lead/PM rules at the cap).
+  Small class (one lane, no architecture change, fix <= S): one hetero engine writes the root cause and the lead signs; no trio.
+  `node scripts/class-escalation.js classify --task <id>` prints the route. Fields: `scripts/lib/class-escalation.js` `INTERFACE`.
 - New task after the previous one finished (the marker still has its `stage`): step 1 is
   `set --new-task --size <size> [--urgent] [--bug]`, not `set --size` (which keeps the old stage). Size moves only up
   within a task, so the new size may be lower. Urgent and bug do not carry over; pass them again. Then steps 2–4 from

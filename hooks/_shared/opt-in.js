@@ -19,9 +19,10 @@
  * without ever emitting a block decision, so the gate can never wedge a tool call.
  */
 const fs = require('fs');
-const os = require('os');
-const { configPath } = require('../../scripts/lib/config-path.js');
 const path = require('path');
+const { configPath } = require('../../scripts/lib/config-path.js');
+
+const DEFAULT_MANIFEST = path.join(__dirname, '..', 'opt-in-manifest.json');
 
 // Affirmative iff a clearly-on value. Accepts boolean true, number 1, and the
 // string forms "true"/"1"/"yes"/"on" (case/space-insensitive) so a user who writes
@@ -36,28 +37,80 @@ function isAffirmative(v) {
   return false;
 }
 
-function envFlag(name) {
-  const key = 'AUTOPILOT_HOOK_' + String(name).toUpperCase().replace(/[^A-Z0-9]+/g, '_');
-  return isAffirmative(process.env[key]);
+function envKeyFor(name) {
+  return 'AUTOPILOT_HOOK_' + String(name).toUpperCase().replace(/[^A-Z0-9]+/g, '_');
 }
 
-function configFlag(name) {
+function envFlag(name, env) {
+  const key = envKeyFor(name);
+  const raw = env ? env[key] : process.env[key];
+  return isAffirmative(raw);
+}
+
+function readUserConfig(opts) {
   try {
-    const configFile = configPath();
-    if (!fs.existsSync(configFile)) return false;
+    const env = opts && opts.env;
+    const configFile = env
+      ? configPath({ env, home: env.HOME || undefined })
+      : configPath();
+    if (!fs.existsSync(configFile)) return {};
     const cfg = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    return cfg && typeof cfg === 'object' && !Array.isArray(cfg) ? cfg : {};
+  } catch {
+    return {};
+  }
+}
+
+function configFlag(name, opts) {
+  try {
+    const cfg = opts && Object.prototype.hasOwnProperty.call(opts, 'config')
+      ? opts.config
+      : readUserConfig(opts);
     return !!(cfg && cfg.hooks && isAffirmative(cfg.hooks[name]));
   } catch {
     return false;
   }
 }
 
-function isEnabled(name) {
+function isEnabled(name, opts) {
   try {
-    return envFlag(name) || configFlag(name);
+    const env = opts && opts.env;
+    return envFlag(name, env) || configFlag(name, opts);
   } catch {
     return false;
   }
 }
 
-module.exports = { isEnabled };
+function loadOptInSet(manifestPath) {
+  try {
+    const p = manifestPath || DEFAULT_MANIFEST;
+    const data = JSON.parse(fs.readFileSync(p, 'utf8'));
+    return new Set(Array.isArray(data && data.opt_in) ? data.opt_in : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function isOptInStem(name, manifestPath) {
+  return loadOptInSet(manifestPath).has(name);
+}
+
+function shouldSkipOptIn(name, opts) {
+  const set = opts && opts.optInSet ? opts.optInSet : loadOptInSet(opts && opts.manifestPath);
+  if (!set.has(name)) return false;
+  return !isEnabled(name, opts);
+}
+
+module.exports = {
+  isEnabled,
+  isAffirmative,
+  readUserConfig,
+  loadOptInSet,
+  isOptInStem,
+  shouldSkipOptIn,
+};
+
+if (require.main === module) {
+  const stem = process.argv[2];
+  process.exit(stem && isEnabled(stem) ? 0 : 1);
+}

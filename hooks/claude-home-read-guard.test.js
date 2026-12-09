@@ -15,10 +15,10 @@ fs.mkdirSync(cwd, { recursive: true });
 const ownHash = cwd.replace(/[^a-zA-Z0-9]/g, '-');
 const env = { HOME: home, AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(temp, 'homes'), CLAUDE_PROJECT_DIR: cwd };
 const { handle } = require('./claude-home-read-guard.js');
-function call(tool_name, tool_input, extraEnv = {}) {
+function call(tool_name, tool_input, extraEnv = {}, cwdOverride = cwd) {
   const old = {};
   for (const [k, v] of Object.entries({ ...env, ...extraEnv })) { old[k] = process.env[k]; process.env[k] = v; }
-  try { return handle({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd }); }
+  try { return handle({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd: cwdOverride }); }
   finally { for (const k of Object.keys({ ...env, ...extraEnv })) { if (old[k] === undefined) delete process.env[k]; else process.env[k] = old[k]; } }
 }
 function denied(result) { assert.equal(result?.hookSpecificOutput?.permissionDecision, 'deny'); }
@@ -181,4 +181,582 @@ test('sync-codex-plugin-skills.sh runs: a list item opening a line is not scanne
   denied(run('bash s.sh', dir));
   fs.writeFileSync(path.join(dir, 's.sh'), 'ITEMS=("./doc.md"\n)\n');
   allowed(run('bash s.sh', dir));
+});
+
+// ---- hook-slim C5 (PM ruling 01M99DS50K point 4): only the real config directory is protected ----
+// A seat's own profile directory (`.claude-profiles`, a sibling whose name merely starts with `.claude`) was denied 7 times
+// in the PM audit. The match needs a path boundary after the directory name. Everything here is temp dirs under a fake HOME;
+// neither directory's real contents are read.
+const profileDir = path.join(home, '.claude-profiles', 'seat');
+fs.mkdirSync(profileDir, { recursive: true });
+fs.writeFileSync(path.join(profileDir, 'notes.txt'), 'x\n');
+fs.writeFileSync(path.join(home, '.claude', 'settings.json'), '{}\n');
+
+test('C5: the seat profile directory (.claude-profiles) is allowed for Read, Grep, Glob, Bash reads and inline-script writes', () => {
+  allowed(call('Read', { file_path: `${profileDir}/notes.txt` }));
+  allowed(call('Grep', { path: profileDir, pattern: 'x' }));
+  allowed(call('Glob', { path: profileDir, pattern: '**/*.txt' }));
+  allowed(call('Bash', { command: `cat ${profileDir}/notes.txt` }));
+  allowed(call('Bash', { command: 'cat ~/.claude-profiles/seat/notes.txt' }));
+  allowed(call('Bash', { command: `grep -r x ${profileDir}` }));
+  allowed(call('Bash', { command: `find ${home}/.claude-profiles -name '*.txt'` }));
+  allowed(call('Bash', { command: `ls ${home}/.claude-profiles/` }));
+  // :558 text write rule: an interpreter body that writes into the profile directory
+  allowed(call('Bash', { command: `python3 -c "open('${profileDir}/notes.txt','w').write('y')"` }));
+  allowed(call('Bash', { command: `node -e "require('fs').writeFileSync('${home}/.claude-profiles/seat/a.json','{}')"` }));
+  allowed(call('Bash', { command: `bash -c 'echo y > $HOME/.claude-profiles/seat/notes.txt'` }));
+  allowed(call('Bash', { command: `python3 - <<'PY'\nopen('${profileDir}/notes.txt','w').write('z')\nPY` }));
+});
+
+test('C5: a Glob from the home root that names only the profile directory is allowed (:420)', () => {
+  allowed(call('Glob', { path: home, pattern: '.claude-profiles/**/*.json' }));
+  allowed(call('Glob', { path: home, pattern: 'x/.claude-profiles/seat/*.txt' }));
+  // a literal prefix that resolves into the real directory (symlink planted in the profile dir) is still denied
+  const planted = path.join(profileDir, 'planted');
+  fs.symlinkSync(path.join(home, '.claude'), planted);
+  denied(call('Glob', { path: home, pattern: '.claude-profiles/seat/planted/*.json' }));
+  // from an ancestor of the home: a literal prefix that still has the config directory below it is denied
+  denied(call('Glob', { path: path.dirname(home), pattern: 'seat/*/settings.json' }));
+  // `**` follows the planted symlink, so this glob now reaches the real directory.
+  denied(call('Glob', { path: path.dirname(home), pattern: 'seat/.claude-profiles/**/*.json' }));
+  denied(call('Glob', { path: home, pattern: '../operator/.claude/*.json' }));
+});
+
+test('C5: the real directory is still denied as a relative path, through a symlink and with a trailing slash', () => {
+  const rel = path.relative(cwd, path.join(home, '.claude'));
+  // relative path (the tool cwd is the project)
+  denied(call('Read', { file_path: `${rel}/settings.json` }));
+  denied(call('Grep', { path: rel, pattern: 'x' }));
+  denied(call('Bash', { command: `cat ${rel}/settings.json` }));
+  denied(call('Bash', { command: `cd ${path.relative(cwd, home)} && cat .claude/settings.json` }));
+  // through a symlink: one outside the home, and one planted inside the allowed profile directory
+  const link = path.join(temp, 'innocent-link');
+  fs.symlinkSync(path.join(home, '.claude'), link);
+  const inner = path.join(profileDir, 'real');
+  fs.symlinkSync(path.join(home, '.claude'), inner);
+  denied(call('Read', { file_path: `${link}/settings.json` }));
+  denied(call('Read', { file_path: `${inner}/settings.json` }));
+  denied(call('Bash', { command: `cat ${inner}/settings.json` }));
+  denied(call('Grep', { path: inner, pattern: 'x' }));
+  // trailing slash
+  denied(call('Grep', { path: `${home}/.claude/`, pattern: 'x' }));
+  denied(call('Glob', { path: `${home}/.claude/`, pattern: '*.json' }));
+  denied(call('Bash', { command: `ls ${home}/.claude/` }));
+  denied(call('Bash', { command: 'ls ~/.claude/' }));
+  denied(call('Read', { file_path: `${home}/.claude/` }));
+});
+
+test('C5: writes and globs that can reach the real directory stay denied (boundary is not a loosening)', () => {
+  denied(call('Bash', { command: `python3 -c "open('${home}/.claude/settings.json','w').write('y')"` }));
+  denied(call('Bash', { command: `python3 -c "import shutil; shutil.rmtree('${home}/.claude/')"` }));
+  denied(call('Bash', { command: `python3 -c "import shutil; shutil.rmtree('${home}/.claude')"` }));
+  denied(call('Bash', { command: `node -e "require('fs').writeFileSync(process.env.HOME + '/x'); require('fs').rmSync('$HOME/.claude', {recursive:true})"` }));
+  // a glob metacharacter after the name can still expand to the real directory
+  denied(call('Bash', { command: `python3 -c "open('${home}/.claude*','w')"` }));
+  denied(call('Bash', { command: `python3 -c "open('${home}/.claude' + name,'w')"` }));
+  denied(call('Glob', { path: home, pattern: '.claude/**/*.json' }));
+  denied(call('Glob', { path: home, pattern: '.claude*/settings.json' }));
+  denied(call('Glob', { path: home, pattern: '**/settings.json' }));
+  denied(call('Glob', { path: home, pattern: '.claude' }));
+  // both directories named in one text: the real one still decides
+  denied(call('Bash', { command: `python3 -c "open('${profileDir}/a','w'); open('${home}/.claude/settings.json','w')"` }));
+});
+
+function ensureSymlink(target, link) {
+  try { fs.symlinkSync(target, link); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+}
+
+test('C5 canonical: redundant slashes, dot segments, .. traversals, symlink/.. and dangling symlinks are denied while sibling profile stays allowed', () => {
+  // Normalized spellings of the protected config dir
+  for (const p of [
+    `${home}//.claude/settings.json`,
+    `${home}/./.claude/settings.json`,
+    `${home}/.claude-profiles/../.claude/settings.json`,
+    `${home}/.claude-profiles/seat/../../.claude/settings.json`,
+    `${operator}//./.claude/settings.json`,
+  ]) {
+    denied(call('Read', { file_path: p }));
+    denied(call('Write', { file_path: p }));
+    denied(call('Bash', { command: `cat ${p}` }));
+  }
+  // symlink/..: resolving the symlink BEFORE `..` lands inside protected `.claude`
+  const deepDir = path.join(home, '.claude', 'projects');
+  const deepLink = path.join(profileDir, 'deep-link');
+  ensureSymlink(deepDir, deepLink);
+  denied(call('Read', { file_path: `${deepLink}/../settings.json` }));
+  denied(call('Write', { file_path: `${deepLink}/../settings.json` }));
+  denied(call('Bash', { command: `cat ${deepLink}/../settings.json` }));
+  // Dangling symlink whose target lies inside protected `.claude` (nonexistent leaf)
+  const dangling = path.join(profileDir, 'dangling-cfg');
+  ensureSymlink(path.join(home, '.claude', 'nonexistent-dir', 'new.json'), dangling);
+  denied(call('Read', { file_path: dangling }));
+  denied(call('Write', { file_path: dangling }));
+  denied(call('Bash', { command: `echo x > ${dangling}` }));
+  // Sibling profile directory with normalization stays allowed
+  allowed(call('Read', { file_path: `${home}//./.claude-profiles/seat/notes.txt` }));
+  allowed(call('Write', { file_path: `${home}/.claude-profiles/seat/../seat/notes.txt` }));
+});
+
+test('C5 canonical: glob patterns decide on canonical paths including .., symlinks, character classes and braces', () => {
+  const planted = path.join(profileDir, 'planted');
+  ensureSymlink(path.join(home, '.claude'), planted);
+  const deepLink = path.join(profileDir, 'deep-link');
+  ensureSymlink(path.join(home, '.claude', 'projects'), deepLink);
+  // Glob rooted inside the allowed profile dir cannot escape via `..` or a symlink
+  denied(call('Glob', { path: profileDir, pattern: '../../.claude/*.json' }));
+  denied(call('Glob', { path: profileDir, pattern: 'planted/*.json' }));
+  denied(call('Glob', { path: profileDir, pattern: 'deep-link/../*.json' }));
+  // Glob rooted in project cwd cannot escape via absolute/tilde/relative pattern
+  denied(call('Glob', { path: cwd, pattern: `${home}/.claude/*.json` }));
+  denied(call('Glob', { path: cwd, pattern: '~/.claude/*.json' }));
+  // `..` after a literal prefix in the pattern still canonicalizes to `.claude`
+  denied(call('Glob', { path: home, pattern: '.claude-profiles/../.claude/*.json' }));
+  denied(call('Glob', { path: home, pattern: '.claude-profiles/seat/../../.claude/*.json' }));
+  denied(call('Glob', { path: home, pattern: '.claude-profiles/../*/*.json' }));
+  // Glob metacharacters beyond `*` (?, [...], {...}) that can match `.claude`
+  denied(call('Glob', { path: home, pattern: '.claud?/settings.json' }));
+  denied(call('Glob', { path: home, pattern: '.[c]laude/settings.json' }));
+  denied(call('Glob', { path: home, pattern: '.{claude,other}/settings.json' }));
+  denied(call('Glob', { path: home, pattern: '.claude{,-profiles}/settings.json' }));
+  // Bash glob operands targeting `.claude` are denied; profile globs stay allowed
+  denied(call('Bash', { command: 'cat ~/.claude*/settings.json' }));
+  denied(call('Bash', { command: 'cat ~/.claud?/settings.json' }));
+  allowed(call('Bash', { command: 'cat ~/.claude-profiles/seat/*.txt' }));
+  // Profile globs stay allowed
+  allowed(call('Glob', { path: home, pattern: '.claude-profiles/*/settings.json' }));
+  allowed(call('Glob', { path: home, pattern: '.claude-profiles*/*.txt' }));
+  allowed(call('Glob', { path: home, pattern: '*.json' }));
+});
+
+test('C5 canonical: inline interpreter writes decide on canonical paths (normalizations, relative, symlinks, globs)', () => {
+  const rel = path.relative(cwd, path.join(home, '.claude'));
+  const inner = path.join(profileDir, 'real');
+  ensureSymlink(path.join(home, '.claude'), inner);
+  const deepLink = path.join(profileDir, 'deep-link');
+  ensureSymlink(path.join(home, '.claude', 'projects'), deepLink);
+  const dangling = path.join(profileDir, 'dangling-cfg');
+  ensureSymlink(path.join(home, '.claude', 'nonexistent-dir', 'new.json'), dangling);
+  for (const command of [
+    `python3 -c "open('${home}//.claude/settings.json','w').write('x')"`,
+    `python3 -c "open('${home}/./.claude/settings.json','w').write('x')"`,
+    `python3 -c "open('${home}/.claude-profiles/../.claude/settings.json','w').write('x')"`,
+    `python3 -c "open('${rel}/settings.json','w').write('x')"`,
+    `python3 -c "open('${inner}/settings.json','w').write('x')"`,
+    `python3 -c "open('${deepLink}/../settings.json','w').write('x')"`,
+    `python3 -c "open('${dangling}','w').write('x')"`,
+    `node -e "require('fs').writeFileSync('${home}/.claude-profiles/../.claude/settings.json','{}')"`,
+    `node -e "require('fs').writeFileSync(process.env.HOME + '/.claude/settings.json','{}')"`,
+    `python3 -c "import pathlib; (pathlib.Path.home() / '.claude' / 'settings.json').write_text('{}')"`,
+    `python3 -c "open('${home}/.claud?/settings.json','w')"`,
+    `cd ${home} && python3 -c "import shutil; shutil.rmtree('.claude')"`,
+  ]) {
+    denied(call('Bash', { command }));
+  }
+  // Inline writes to the sibling profile dir and unrelated scripts with JSDoc comments stay allowed
+  for (const command of [
+    `python3 -c "open('${home}//.claude-profiles/seat/notes.txt','w').write('y')"`,
+    `python3 -c "open('${home}/.claude-profiles/seat/../seat/notes.txt','w').write('y')"`,
+    `node -e "require('fs').writeFileSync(process.env.HOME + '/.claude-profiles/seat/notes.txt','ok')"`,
+    `python3 -c "import pathlib; (pathlib.Path.home() / '.claude-profiles' / 'seat' / 'notes.txt').write_text('ok')"`,
+    `node -e "/** write note */\nrequire('fs').writeFileSync('${profileDir}/notes.txt','ok')"`,
+    `cd ${home} && python3 -c "import shutil; shutil.rmtree('.claude-profiles/tmp')"`,
+  ]) {
+    allowed(call('Bash', { command }));
+  }
+});
+
+test('glob-star-symlink: a wildcard that selects a symlink into the real config dir is denied, and an expansion past the bound fails closed', () => {
+  const root = path.join(temp, 'glob-star-root');
+  const sub = path.join(root, 'seat');
+  fs.mkdirSync(sub, { recursive: true });
+  fs.writeFileSync(path.join(sub, 'notes.txt'), 'ok\n');
+  ensureSymlink(path.join(home, '.claude', 'settings.json'), path.join(sub, 'via.json'));
+  denied(call('Glob', { path: root, pattern: '*/*.json' }));
+  denied(call('Bash', { command: `python3 -c "open('${root}/*/*.json','w').write('x')"` }));
+  allowed(call('Glob', { path: root, pattern: '*/*.txt' }));
+  allowed(call('Bash', { command: `cat ${root}/seat/*.txt` }));
+  const fat = path.join(temp, 'glob-bound');
+  fs.mkdirSync(fat);
+  for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(fat, `f${i}.txt`), 'x');
+  allowed(call('Glob', { path: fat, pattern: '*.txt' }));
+  denied(call('Bash', { command: `python3 -c "open('${fat}/*.txt','w')"` }));
+  let deep = path.join(temp, 'glob-depth');
+  fs.mkdirSync(deep);
+  for (let i = 0; i < 12; i++) { deep = path.join(deep, `d${i}`); fs.mkdirSync(deep); }
+  fs.writeFileSync(path.join(deep, 'leaf.txt'), 'x');
+  denied(call('Glob', { path: path.join(temp, 'glob-depth'), pattern: '**/*.txt' }));
+});
+
+function symlinkChain(target, hops) {
+  const dir = fs.mkdtempSync(path.join(temp, 'hops-'));
+  let cur = target;
+  for (let i = 0; i < hops; i++) {
+    const link = path.join(dir, `h${i}`);
+    fs.symlinkSync(cur, link);
+    cur = link;
+  }
+  return cur;
+}
+
+test('symlink-hop-open: a chain past 40 hops or a loop fails closed for reads and globs', () => {
+  const into = symlinkChain(path.join(home, '.claude', 'settings.json'), 41);
+  denied(call('Read', { file_path: into }));
+  denied(call('Write', { file_path: into }));
+  denied(call('Bash', { command: `cat ${into}` }));
+  const hopDir = path.dirname(into);
+  denied(call('Glob', { path: hopDir, pattern: path.basename(into) }));
+  // 40 hops still resolve, and the resolved target is the protected file.
+  denied(call('Read', { file_path: symlinkChain(path.join(home, '.claude', 'settings.json'), 40) }));
+  const harmless = path.join(temp, 'harmless.txt');
+  fs.writeFileSync(harmless, 'ok\n');
+  denied(call('Read', { file_path: symlinkChain(harmless, 41) }));
+  allowed(call('Read', { file_path: symlinkChain(harmless, 2) }));
+  const loopDir = fs.mkdtempSync(path.join(temp, 'loop-'));
+  const loopA = path.join(loopDir, 'a');
+  const loopB = path.join(loopDir, 'b');
+  fs.symlinkSync(loopB, loopA);
+  fs.symlinkSync(loopA, loopB);
+  denied(call('Read', { file_path: loopA }));
+  denied(call('Bash', { command: `cat ${loopA}` }));
+  denied(call('Glob', { path: loopDir, pattern: 'a' }));
+});
+
+test('comment-prefix-allow: a pure block comment is not a path; an absolute glob that starts with /* is judged', () => {
+  allowed(call('Bash', { command: `python3 -c "/* just a comment */\nopen('${profileDir}/notes.txt','w').write('y')"` }));
+  allowed(call('Bash', { command: `node -e "/** write note */\nrequire('fs').writeFileSync('${profileDir}/notes.txt','ok')"` }));
+  allowed(call('Bash', { command: `python3 -c "open('${profileDir}/notes.txt','w').write('/* not a path */')"` }));
+  const stars = `/${home.split('/').filter(Boolean).map(() => '*').join('/')}/.claude/settings.json`;
+  denied(call('Bash', { command: `python3 -c "open('${stars}','w').write('x')"` }));
+  denied(call('Bash', { command: `python3 -c "open('/**/.claude/settings.json','w').write('x')"` }));
+  denied(call('Bash', { command: `node -e "require('fs').writeFileSync('/**/.claude/settings.json','{}')"` }));
+});
+
+test('globstar-substring: only a segment equal to ** is a globstar; a real ** write into the config dir stays denied', () => {
+  // A JSDoc opener is one path segment that contains the letters **, not a globstar segment.
+  allowed(call('Bash', { command: `node -e "/** write note */\nrequire('fs').writeFileSync('${profileDir}/notes.txt','ok')"` }));
+  allowed(call('Bash', { command: `node -e "/**\n * profile write\n */\nrequire('fs').writeFileSync('${profileDir}/notes.txt','ok')"` }));
+  // An exact ** segment still reaches the protected directory.
+  denied(call('Bash', { command: `node -e "require('fs').writeFileSync('${home}/**/settings.json','{}')"` }));
+  denied(call('Glob', { path: home, pattern: '**/settings.json' }));
+  denied(call('Bash', { command: `python3 -c "open('${home}/**/settings.json','w').write('x')"` }));
+});
+
+test('whitespace-glob-fail-open: a wildcard segment with space, quote or backslash still resolves a symlink into the config dir', () => {
+  const prof = path.join(temp, 'ws-glob');
+  fs.mkdirSync(prof, { recursive: true });
+  const target = path.join(operator, '.claude', 'settings.json');
+  fs.writeFileSync(target, '{}\n');
+  const cases = [
+    ['a b.json', `${prof}/* *.json`],
+    ['a"b.json', `${prof}/a"*.json`],
+    ['a\\b.json', `${prof}/a\\*.json`],
+    ['ab.json', `${prof}/a*.json`],
+  ];
+  for (const [name, pattern] of cases) {
+    const link = path.join(prof, name);
+    fs.symlinkSync(target, link);
+    denied(call('Glob', { path: prof, pattern }));
+    fs.unlinkSync(link);
+  }
+  fs.writeFileSync(path.join(prof, 'ok.json'), '{}\n');
+  allowed(call('Glob', { path: prof, pattern: `${prof}/*.json` }));
+});
+
+test('jsdoc-glob-deny: a block comment whose body contains * is not a glob when cwd is the protected home', () => {
+  const note = path.join(profileDir, 'jsdoc-note.txt');
+  const nl = String.fromCharCode(10);
+  const shapes = [
+    `node -e '/**${nl} * write note${nl} */${nl}const fs=require("fs");fs.writeFileSync("${note}","x")'`,
+    `node -e '/** text * more */ const fs=require("fs");fs.writeFileSync("${note}","x")'`,
+  ];
+  for (const command of shapes) allowed(call('Bash', { command }, {}, home));
+  const stars = `/${home.split('/').filter(Boolean).map(() => '*').join('/')}/.claude/settings.json`;
+  denied(call('Bash', { command: `python3 -c "open('${stars}','w').write('x')"`, }, {}, home));
+  denied(call('Bash', { command: `python3 -c "open('/**/.claude/settings.json','w').write('x')"`, }, {}, home));
+  denied(call('Bash', { command: `node -e "require('fs').writeFileSync('/*/*/.claude/settings.json','{}')"`, }, {}, home));
+  denied(call('Bash', { command: `node -e "require('fs').writeFileSync('${operator}/.claude/settings.json','{}')"`, }, {}, home));
+});
+
+test('symlink-reuse: the same symlink twice is allowed; a real loop and a 41-hop chain stay denied', () => {
+  const root = fs.mkdtempSync(path.join(temp, 'reuse-'));
+  const ok = path.join(root, 'ok');
+  fs.mkdirSync(ok);
+  fs.writeFileSync(path.join(ok, 'f'), '1\n');
+  fs.symlinkSync(ok, path.join(root, 'dir'));
+  allowed(call('Read', { file_path: `${root}/dir/../dir/f` }));
+  fs.mkdirSync(path.join(ok, 'sub'));
+  fs.symlinkSync('..', path.join(ok, 'sub', 'up'));
+  allowed(call('Read', { file_path: `${ok}/sub/up/sub/up/f` }));
+  const harmless = path.join(root, 'harmless.txt');
+  fs.writeFileSync(harmless, 'ok\n');
+  allowed(call('Read', { file_path: symlinkChain(harmless, 2) }));
+  allowed(call('Read', { file_path: symlinkChain(harmless, 39) }));
+  denied(call('Read', { file_path: symlinkChain(harmless, 41) }));
+  const loopA = path.join(root, 'a');
+  const loopB = path.join(root, 'b');
+  fs.symlinkSync(loopB, loopA);
+  fs.symlinkSync(loopA, loopB);
+  denied(call('Read', { file_path: loopA }));
+});
+
+test('find checks expression paths and executed commands', () => {
+  for (const command of [
+    'find /tmp -name x -exec cp {} ~/.claude/f \\;',
+    'find /tmp -fprint ~/.claude/out',
+    'find -O3 ~/.claude',
+    'find /tmp -newer ~/.claude/settings.json',
+    "find /tmp -exec sh -c 'cat ~/.claude/x' \\;",
+  ]) denied(call('Bash', { command }, { HOME: path.join(path.sep, 'home', 'find-test-seat'), AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(path.sep, 'home') }));
+  for (const command of ["find /tmp -name '*.md'", "find . -path './src/*'"]) allowed(call('Bash', { command }, { HOME: path.join(path.sep, 'home', 'find-test-seat'), AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(path.sep, 'home') }));
+});
+
+test('seat-launch dry run permits the proc glob inside the script', (t) => {
+  const bin = path.join(cwd, 'bin');
+  fs.mkdirSync(bin);
+  const stub = path.join(bin, 'seat-launch');
+  const command = 'bin/seat-launch capacity--claude --pool singularaion --resume sid --dry';
+  fs.writeFileSync(stub, '#!/bin/sh\ntrue\n');
+  allowed(call('Bash', { command }));
+  fs.writeFileSync(stub, '#!/bin/sh\ncat /proc/[0-9]*/stat\n');
+  // Model a busy procfs independently of the test runner's PID namespace.
+  const readdir = fs.readdirSync;
+  t.mock.method(fs, 'readdirSync', function (dir, options) {
+    if (dir === '/proc' && options?.withFileTypes) {
+      return Array.from({ length: 300 }, () => ({ name: String(process.pid), isDirectory: () => true, isSymbolicLink: () => false }));
+    }
+    return readdir.apply(this, arguments);
+  });
+  allowed(call('Bash', { command }));
+});
+
+for (const [dir, pattern, filename] of [
+  ['scripts', '*.js', 'script.js'],
+  ['project/plans', '2026-12-0*.md', '2026-12-09.md'],
+]) {
+  test(`grep permits ${dir}/${pattern} in a populated worktree`, () => {
+    const root = path.join(cwd, dir);
+    fs.mkdirSync(root, { recursive: true });
+    for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(root, i + filename), '');
+    fs.writeFileSync(path.join(root, filename), 'x');
+    allowed(call('Bash', { command: `grep -l x ${dir}/${pattern}` }));
+  });
+}
+
+test('multiple wildcard segments beneath a populated project directory', () => {
+  const base = path.join(cwd, 'packages');
+  fs.mkdirSync(path.join(base, 'pkg'), { recursive: true });
+  for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(base, String(i)), '');
+  fs.writeFileSync(path.join(base, 'pkg', 'ok.js'), 'x');
+  const command = 'grep x packages/*/*.js';
+  allowed(call('Bash', { command }));
+  fs.symlinkSync(path.join(home, '.claude', 'settings.json'), path.join(base, 'pkg', 'link.js'));
+  denied(call('Bash', { command }));
+});
+
+test('home glob protections and session exception survive large-directory reads', () => {
+  const alias = path.join(cwd, 'config-link');
+  fs.symlinkSync(path.join(home, '.claude'), alias);
+  const roots = { AUTOPILOT_CLAUDE_HOME_ROOTS: [env.AUTOPILOT_CLAUDE_HOME_ROOTS, '/root', '/home'].join(path.delimiter) };
+  for (const command of [
+    'cat ~/.claude/settings.json', 'cat /home/*/.claude/.credentials.json',
+    'ls ~/.c*/projects', 'grep x ~/.claude/*/settings.json', 'cat /root/.claude/settings.json',
+    `cat ${operator}/.claude/settings.json`, `cat ${alias}/*.json`,
+  ]) denied(call('Bash', { command }, roots));
+  allowed(call('Bash', { command: `cat /proc/${process.pid}/stat` }));
+  allowed(call('Bash', { command: `cat ~/.claude/projects/${ownHash}/session.jsonl` }));
+  // Explicit negative controls: other seat, credentials, and ~/.claude itself.
+  for (const command of [
+    `cat ${operator}/.claude/.credentials.json`,
+    'cat ~/.claude/.credentials.json',
+    'ls ~/.claude',
+    'cat ~/.claude',
+  ]) denied(call('Bash', { command }, roots));
+  denied(call('Read', { file_path: `${home}/.claude` }));
+  denied(call('Read', { file_path: `${home}/.claude/.credentials.json` }));
+});
+
+test('large multi-segment disjoint glob fails closed promptly under traversal and time caps', (t) => {
+  const big = path.join(cwd, 'multi-seg-big');
+  for (let i = 0; i < 18; i++) {
+    const d1 = path.join(big, `a${i}`);
+    for (let j = 0; j < 18; j++) {
+      const d2 = path.join(d1, `b${j}`);
+      fs.mkdirSync(d2, { recursive: true });
+      fs.writeFileSync(path.join(d2, 'f.txt'), 'ok');
+    }
+  }
+  const t0 = Date.now();
+  denied(call('Bash', { command: `cat ${big}/*/*/*` }));
+  denied(call('Bash', { command: `cat ${big}/*/*/* ~/.claude/settings.json` }));
+  assert.ok(Date.now() - t0 < 2000, 'multi-segment disjoint glob must fail closed well under 2s');
+
+  // Wall-clock deadline must also fail closed even under a small directory count.
+  const slow = path.join(cwd, 'deadline-dir');
+  fs.mkdirSync(slow, { recursive: true });
+  for (let i = 0; i < 5; i++) fs.writeFileSync(path.join(slow, `f${i}.txt`), 'x');
+  let ticks = 0;
+  const realNow = Date.now;
+  t.mock.method(Date, 'now', () => realNow() + (ticks++ >= 1 ? 5000 : 0));
+  denied(call('Bash', { command: `cat ${slow}/*.txt` }));
+});
+
+test('recursive read glob over populated disjoint directory denies symlink to home or root', () => {
+  const pop = path.join(cwd, 'populated-home-sym');
+  fs.mkdirSync(pop, { recursive: true });
+  for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(pop, `f${i}.txt`), 'x');
+  const homeLink = path.join(pop, 'home-link');
+  fs.symlinkSync(home, homeLink);
+
+  // Direct symlink to home
+  denied(call('Bash', { command: `grep -r x ${homeLink}` }));
+  denied(call('Bash', { command: `cat ${homeLink}/.claude/settings.json` }));
+
+  // Recursive / directory-descending globs over the populated disjoint dir
+  for (const command of [
+    `grep -r x ${pop}/*`,
+    `grep -R x ${pop}/*`,
+    `ls -R ${pop}/*`,
+    `find ${pop}/* -name '*.json'`,
+    `rg x ${pop}/*`,
+    `tar -cf ${temp}/out.tar ${pop}/*`,
+  ]) denied(call('Bash', { command }));
+
+  // Symlink pointing to filesystem root (/)
+  const popRoot = path.join(cwd, 'populated-root-sym');
+  fs.mkdirSync(popRoot, { recursive: true });
+  for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(popRoot, `r${i}.txt`), 'x');
+  fs.symlinkSync('/', path.join(popRoot, 'root-link'));
+  denied(call('Bash', { command: `grep -r x ${popRoot}/*` }));
+});
+
+test('proc cwd symlink pointing to home is denied for direct and glob recursive reads', (t) => {
+  const realCwd = fs.realpathSync(process.cwd());
+  const procEnv = { HOME: realCwd, AUTOPILOT_CLAUDE_HOME_ROOTS: path.dirname(realCwd) };
+
+  // Real /proc/<pid>/cwd points to realCwd (HOME)
+  denied(call('Bash', { command: `grep -r x /proc/${process.pid}/cwd` }, procEnv));
+  denied(call('Bash', { command: `cat /proc/${process.pid}/cwd/.claude/settings.json` }, procEnv));
+
+  // Populated /proc with 300 entries including process.pid
+  const readdir = fs.readdirSync;
+  t.mock.method(fs, 'readdirSync', function (dir, options) {
+    if (dir === '/proc' && options?.withFileTypes) {
+      return Array.from({ length: 300 }, () => ({ name: String(process.pid), isDirectory: () => true, isSymbolicLink: () => false }));
+    }
+    return readdir.apply(this, arguments);
+  });
+  denied(call('Bash', { command: 'grep -r x /proc/[0-9]*/cwd' }, procEnv));
+  denied(call('Bash', { command: 'ls -R /proc/[0-9]*/cwd' }, procEnv));
+  allowed(call('Bash', { command: 'cat /proc/[0-9]*/stat' }, procEnv));
+});
+
+test('single-segment trailing glob in populated directory (ls -d /tmp/hetero-*) is allowed without home/config symlinks', (t) => {
+  const bigTmp = path.join(temp, 'populated-tmp');
+  fs.mkdirSync(bigTmp, { recursive: true });
+  for (let i = 0; i < 400; i++) fs.writeFileSync(path.join(bigTmp, `other-${i}.tmp`), '');
+  fs.writeFileSync(path.join(bigTmp, 'hetero-docs-cn-cloud-routing-table-a.md'), 'ok');
+  allowed(call('Bash', { command: `/bin/ls -d ${bigTmp}/hetero-docs-cn-cloud-routing-table*` }));
+
+  // Real /tmp shape on a host whose HOME is under /home
+  const hostEnv = {
+    HOME: path.join(path.sep, 'home', 'test-seat'),
+    AUTOPILOT_CLAUDE_HOME_ROOTS: [path.join(path.sep, 'home'), path.join(path.sep, 'root')].join(path.delimiter),
+  };
+  const readdir = fs.readdirSync;
+  t.mock.method(fs, 'readdirSync', function (dir, options) {
+    if (dir === '/tmp' && options?.withFileTypes) {
+      const ents = Array.from({ length: 1000 }, (_, i) => ({
+        name: `noise-${i}`, isDirectory: () => false, isSymbolicLink: () => false, isFile: () => true,
+      }));
+      ents.push({ name: 'hetero-docs-cn-cloud-routing-table-1', isDirectory: () => false, isSymbolicLink: () => false, isFile: () => true });
+      return ents;
+    }
+    return readdir.apply(this, arguments);
+  });
+  allowed(call('Bash', { command: '/bin/ls -d /tmp/hetero-docs-cn-cloud-routing-table*' }, hostEnv));
+
+  // Negative controls on the same trailing glob
+  const cfgLink = path.join(bigTmp, 'hetero-docs-cn-cloud-routing-table-cfg');
+  fs.symlinkSync(path.join(home, '.claude', 'settings.json'), cfgLink);
+  denied(call('Bash', { command: `/bin/ls -d ${bigTmp}/hetero-docs-cn-cloud-routing-table*` }));
+  fs.unlinkSync(cfgLink);
+
+  const homeLink = path.join(bigTmp, 'hetero-docs-cn-cloud-routing-table-home');
+  fs.symlinkSync(home, homeLink);
+  denied(call('Bash', { command: `grep -r x ${bigTmp}/hetero-docs-cn-cloud-routing-table*` }));
+});
+
+test('9000-subdir disjoint fixture allows cat D/*/stat while denying config/home symlinks and deadline expiry', (t) => {
+  const many = path.join(cwd, 'many-dirs-9000');
+  fs.mkdirSync(many, { recursive: true });
+  for (let i = 0; i < 9000; i++) fs.mkdirSync(path.join(many, `d${i}`));
+  fs.writeFileSync(path.join(many, 'd0', 'stat'), 'ok\n');
+  fs.writeFileSync(path.join(many, 'd8999', 'stat'), 'ok\n');
+
+  allowed(call('Bash', { command: `cat ${many}/*/stat` }));
+
+  // Top-level symlink to protected config dir in the same 9000-entry fixture must still deny.
+  const cfgDirLink = path.join(many, 'z-cfg-link');
+  fs.symlinkSync(path.join(home, '.claude'), cfgDirLink);
+  denied(call('Bash', { command: `cat ${many}/*/stat` }));
+  fs.unlinkSync(cfgDirLink);
+
+  // Leaf symlink to protected config file inside the 9000th plain subdir must still deny.
+  const leafStat = path.join(many, 'd8999', 'stat');
+  fs.unlinkSync(leafStat);
+  fs.symlinkSync(path.join(home, '.claude', 'settings.json'), leafStat);
+  denied(call('Bash', { command: `cat ${many}/*/stat` }));
+  fs.unlinkSync(leafStat);
+  fs.writeFileSync(leafStat, 'ok\n');
+
+  // Symlink to HOME in the same 9000-entry fixture denies config-reaching reads and recursive reads.
+  const homeLink = path.join(many, 'z-home-link');
+  fs.symlinkSync(home, homeLink);
+  denied(call('Bash', { command: `cat ${many}/*/.claude/settings.json` }));
+  denied(call('Bash', { command: `grep -r x ${many}/*` }));
+  denied(call('Bash', { command: `grep -r x ${many}/*/stat` }));
+  fs.unlinkSync(homeLink);
+
+  // Wall-clock deadline expiry must still fail closed on the 9000-subdir plain-dir path.
+  let ticks = 0;
+  const realNow = Date.now;
+  t.mock.method(Date, 'now', () => realNow() + (ticks++ >= 1 ? 5000 : 0));
+  denied(call('Bash', { command: `cat ${many}/*/stat` }));
+});
+
+test('9000-entry procfs allows cat /proc/[0-9]*/stat and seat-launch --dry while denying home-cwd and symlink overflow', (t) => {
+  const realCwd = fs.realpathSync(process.cwd());
+  const procEnv = { HOME: realCwd, AUTOPILOT_CLAUDE_HOME_ROOTS: path.dirname(realCwd) };
+  const bin = path.join(cwd, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  const stub = path.join(bin, 'seat-launch-9k');
+  fs.writeFileSync(stub, '#!/bin/sh\ncat /proc/[0-9]*/stat\n');
+  const dryCmd = 'bin/seat-launch-9k capacity--claude --pool singularaion --resume sid --dry';
+
+  const readdir = fs.readdirSync;
+  const entries9k = Array.from({ length: 8999 }, (_, i) => ({
+    name: String(100000 + i), isDirectory: () => true, isSymbolicLink: () => false, isFile: () => false,
+  }));
+  entries9k.push({ name: String(process.pid), isDirectory: () => true, isSymbolicLink: () => false, isFile: () => false });
+  const symDir = path.join(cwd, 'sym-overflow');
+  fs.mkdirSync(symDir, { recursive: true });
+  const symEntries = Array.from({ length: 8300 }, (_, i) => ({
+    name: `l${i}`, isDirectory: () => false, isSymbolicLink: () => true, isFile: () => false,
+  }));
+  t.mock.method(fs, 'readdirSync', function (dir, options) {
+    if (options?.withFileTypes) {
+      if (dir === '/proc') return entries9k;
+      if (dir === symDir) return symEntries;
+    }
+    return readdir.apply(this, arguments);
+  });
+
+  allowed(call('Bash', { command: 'cat /proc/[0-9]*/stat' }, procEnv));
+  allowed(call('Bash', { command: dryCmd }, procEnv));
+  // Same 9000-entry /proc fixture: /proc/<pid>/cwd points to HOME -> recursive reads stay denied.
+  denied(call('Bash', { command: 'grep -r x /proc/[0-9]*/cwd' }, procEnv));
+  denied(call('Bash', { command: 'ls -R /proc/[0-9]*/cwd' }, procEnv));
+
+  // Exceeding the visited cap with symlink entries must still fail closed.
+  denied(call('Bash', { command: `cat ${symDir}/*/stat` }));
 });

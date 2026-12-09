@@ -17,6 +17,11 @@
    "reason": "codex mirror of scripts/endpoints.env.example"
   },
   {
+   "path": "hooks/tests/resolve-endpoint-file.test.sh",
+   "category": "private_ip",
+   "reason": "fixture: plaintext-private transport needs a made-up private-range URL"
+  },
+  {
    "path": "hooks/tests/endpoints-cli.test.sh",
    "category": "private_ip",
    "reason": "test asserts that a private-range LAN address is accepted while public ones are refused; the address shape is the subject under test"
@@ -620,6 +625,61 @@
    "path": "hooks/tests/fixtures/open-decision-overreach/cards.json",
    "category": "home_path",
    "reason": "replay fixture: an earlier commit on this branch held a placeholder home path that a later commit replaced; the history cannot be rewritten"
+  },
+  {
+   "path": "hooks/tests/resolve-endpoint-transport.test.sh",
+   "category": "private_ip",
+   "reason": "test fixture restored from 9f85bd3fe9 redaction; the values are the subject under test"
+  },
+  {
+   "path": "hooks/tests/resolve-endpoint.test.sh",
+   "category": "email",
+   "reason": "test fixture restored from 9f85bd3fe9 redaction; the values are the subject under test"
+  },
+  {
+   "path": "scripts/handoff-note.test.js",
+   "category": "private_ip",
+   "reason": "test fixture restored from 9f85bd3fe9 redaction; the values are the subject under test"
+  },
+  {
+   "path": "scripts/handoff-write.test.js",
+   "category": "home_path",
+   "reason": "test fixture restored from 9f85bd3fe9 redaction; the values are the subject under test"
+  },
+  {
+   "path": "scripts/handoff-write.test.js",
+   "category": "private_ip",
+   "reason": "test fixture restored from 9f85bd3fe9 redaction; the values are the subject under test"
+  },
+  {
+   "path": "scripts/lib/handoff-scrub.test.js",
+   "category": "home_path",
+   "reason": "test fixture restored from 9f85bd3fe9 redaction; the values are the subject under test"
+  },
+  {
+   "path": "scripts/lib/handoff-scrub.test.js",
+   "category": "private_ip",
+   "reason": "test fixture restored from 9f85bd3fe9 redaction; the values are the subject under test"
+  },
+  {
+   "path": "scripts/local-deployment-transport-parity.test.js",
+   "category": "private_ip",
+   "reason": "test fixture restored from 9f85bd3fe9 redaction; the values are the subject under test"
+  },
+  {
+   "path": "scripts/personal-data-redact.test.js",
+   "category": "home_path",
+   "reason": "test fixture restored from 9f85bd3fe9 redaction; the values are the subject under test"
+  },
+  {
+   "path": "scripts/personal-data-redact.test.js",
+   "category": "private_ip",
+   "reason": "test fixture restored from 9f85bd3fe9 redaction; the values are the subject under test"
+  },
+  {
+   "path": "hooks/tests/bench-window-yield.test.sh",
+   "category": "private_ip",
+   "reason": "bench-window test: a made-up RFC1918 gateway stands in for a remote local-model host (CN gate admits only RFC1918 gateways)"
   }
  ]
 }

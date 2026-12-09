@@ -78,10 +78,16 @@ function runGuard(guardScript, payload, { home, cfgPath, envExtra = {} }) {
     AUTOPILOT_CONFIG_FILE: cfgPath,
     ...envExtra,
   };
-  // The suite asserts the missing-Fleet-Task denial: never inherit the caller's task id.
-  if (!('AUTOPILOT_FLEET_TASK' in envExtra)) delete env.AUTOPILOT_FLEET_TASK;
-  if (!('AUTOPILOT_HOOK_PM_DISPATCH_PLAN_GUARD' in envExtra)) {
-    delete env.AUTOPILOT_HOOK_PM_DISPATCH_PLAN_GUARD;
+  // The suite asserts the missing-Fleet-Task denial: never inherit the caller's task id or parent-run exemption.
+  for (const key of [
+    'AUTOPILOT_FLEET_TASK',
+    'AUTOPILOT_UPSTREAM_TASK_ID',
+    'AUTOPILOT_PARENT_RUN_ID',
+    'AUTOPILOT_DISPATCH_ROLE',
+    'AUTOPILOT_DISPATCH_MODEL_GUARD_MODE',
+    'AUTOPILOT_HOOK_PM_DISPATCH_PLAN_GUARD',
+  ]) {
+    if (!(key in envExtra)) delete env[key];
   }
   const r = spawnSync(process.execPath, [guardScript], {
     input: JSON.stringify(payload),

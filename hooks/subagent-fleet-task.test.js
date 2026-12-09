@@ -98,7 +98,7 @@ test('PostToolUse(TaskStop) writes cancelled progress line for bound subagent an
     });
     assert.equal(r2.status, 0);
 
-    const lines = fs.readFileSync(argvLog, 'utf8').trim().split('\n');
+    const lines = fs.readFileSync(argvLog, 'utf8').trim().split('\n').filter((l) => l.startsWith('task '));
     assert.equal(lines.length, 1);
     assert.match(lines[0], new RegExp(`^task update ${TASK_ID} \\[dispatch:subagent\\] sub-11 cancelled sha=- log=\\S+$`));
   });

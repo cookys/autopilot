@@ -7,7 +7,8 @@
  * Fires on `mcp__fleet__task_progress` and on `Bash` commands invoking
  * `fleet task progress <id>`. Runs `scripts/work-order-adopt.js --task <id> --session-id <sid>`
  * when `<id>` differs from the live session marker's `fleet_task_id`, OR when
- * `fleet_task_id === <id>` has no `stage` yet (e.g. a killed earlier run).
+ * `fleet_task_id === <id>` has no `stage` yet (e.g. a killed earlier run). Also re-runs adopt for the marker's
+ * own task on a later Bash call when its work order is unresolved because the hub was unreadable (wo_hub_unreadable).
  *
  * Contract:
  *   - Default-off; self-gated via hooks/_shared/opt-in.js (`isEnabled('work-order-adopt')`).
@@ -84,14 +85,35 @@ function defaultRunAdopt({ taskId, sessionId, cwd }) {
   return res;
 }
 
+// A work order left unresolved because the hub could not be read (session-mode fails closed, PM ruling 01M97VYVM5)
+// is re-judged on a later Bash call once HUB_RETRY_MS has passed, so nobody has to remember to re-adopt it.
+const HUB_RETRY_MS = 60 * 1000;
+
+function retryHubUnreadable(payload, opts) {
+  if (!payload || payload.tool_name !== 'Bash') return { adopted: false, reason: 'not_task_progress' };
+  const payloadSid =
+    typeof payload.session_id === 'string' && payload.session_id.trim() ? payload.session_id.trim() : undefined;
+  const target = sessionMode.resolveMarkerWriteTarget({ payloadId: payloadSid });
+  if (target.refused || !target.id) return { adopted: false, reason: 'not_task_progress' };
+  const current = sessionMode.readSessionRecord(target.id);
+  if (!current || current.wo_hub_unreadable !== true || current.wo_state !== 'unresolved' || !isValidTaskId(current.fleet_task_id)) {
+    return { adopted: false, reason: 'not_task_progress' };
+  }
+  const now = typeof opts.now === 'number' ? opts.now : Date.now();
+  const last = Date.parse(current.wo_fetched_at || '');
+  if (Number.isFinite(last) && now - last < HUB_RETRY_MS) return { adopted: false, reason: 'hub_retry_wait' };
+  const cwd = typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
+  const runner = typeof opts.runAdopt === 'function' ? opts.runAdopt : defaultRunAdopt;
+  runner({ taskId: current.fleet_task_id, sessionId: target.id, cwd });
+  return { adopted: true, taskId: current.fleet_task_id, sessionId: target.id, reason: 'hub_recovery_retry' };
+}
+
 function handle(payload, opts = {}) {
   if (!isEnabled(OPT_IN_STEM)) {
     return { adopted: false, reason: 'opt_in_off' };
   }
   const taskId = extractTaskId(payload);
-  if (!taskId) {
-    return { adopted: false, reason: 'not_task_progress' };
-  }
+  if (!taskId) return retryHubUnreadable(payload, opts);
 
   const payloadSid =
     payload && typeof payload.session_id === 'string' && payload.session_id.trim()
@@ -107,7 +129,8 @@ function handle(payload, opts = {}) {
     current &&
     current.fleet_task_id === taskId &&
     typeof current.stage === 'string' &&
-    current.stage.length > 0
+    current.stage.length > 0 &&
+    current.wo_hub_unreadable !== true
   ) {
     return { adopted: false, reason: 'same_task_id' };
   }

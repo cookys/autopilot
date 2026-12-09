@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { spawnSync, execFile } = require('node:child_process');
 // Diagnostics (reply-language.jsonl) land in a throwaway live dir, never the machine's real one.
 const LIVE_DIR = fs.mkdtempSync(path.join(fs.existsSync('/dev/shm') ? '/dev/shm' : os.tmpdir(), 'owner-guard-live-'));
 process.env.AUTOPILOT_LIVE_DIR = LIVE_DIR;
@@ -406,6 +406,13 @@ test('malformed escape prefixes cannot hide instructions; multiline lane quotes 
   assert.equal(f.check('The lane wrote:\n"Please run the check.\nI will remind you."\nRecorded.'), null);
 });
 
+test('lagging transcript: the payload reply is checked against the earlier topiced text still in the transcript', (t) => {
+  const f = fixture(t);
+  const earlier = { type: 'assistant', message: { content: [{ type: 'text', text: 'd-47602dd8（週一手機重連 Wi-Fi）開著。' }] } };
+  fs.writeFileSync(f.transcript_path, [{ type: 'user', message: { content: '狀態？' } }, earlier].map(JSON.stringify).join('\n'));
+  assert.equal(guard.decide({ cwd: f.cwd, transcript_path: f.transcript_path, session_id: 'synthetic', last_assistant_message: 'd-47602dd8 還開著。' }), null);
+});
+
 test('bare card ids need a plain-language subject', (t) => {
   const f = fixture(t);
   const bare = '卡片狀態：d-47602dd8 開著；d-25817f3a、d-eb29b32b 已答待步驟。d-1428cdd6 我決定 B 收掉。';
@@ -647,7 +654,7 @@ test('reply-precheck flags owner asks, bare card ids, and passes a compliant rep
   assert.equal(plain.stdout, 'ok\n');
 });
 
-test('precheck agrees with the hook on existing single-reply fixtures', (t) => {
+test('precheck agrees with the hook on existing single-reply fixtures', async (t) => {
   const f = fixture(t);
   const pre = path.join(__dirname, '..', 'scripts', 'reply-precheck.js');
   const sh = fs.readFileSync(path.join(__dirname, 'tests', 'owner-question-guard.test.sh'), 'utf8');
@@ -661,14 +668,21 @@ test('precheck agrees with the hook on existing single-reply fixtures', (t) => {
     ...replayShapes.map(([, s]) => s),
   ]) texts.add(text);
   assert.ok(texts.size >= 15);
-  for (const text of texts) {
+  // hook decisions in-process; the precheck CLIs (one process each) run concurrently
+  const cases = [...texts].map((text, i) => {
     fs.writeFileSync(f.transcript_path, JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text }] } }));
     const hook = guard.decide({ cwd: f.cwd, transcript_path: f.transcript_path, session_id: 'synthetic' });
-    const file = path.join(f.cwd, 'draft.txt');
+    const file = path.join(f.cwd, `draft-${i}.txt`);
     fs.writeFileSync(file, text);
-    const cli = spawnSync(process.execPath, [pre, '--file', file, '--json', '--session', 'synthetic'], {
+    return { text, hook, file };
+  });
+  const runs = await Promise.all(cases.map(({ file }) => new Promise((resolve) => {
+    execFile(process.execPath, [pre, '--file', file, '--json', '--session', 'synthetic'], {
       encoding: 'utf8', cwd: f.cwd, env: f.env,
-    });
+    }, (err, stdout) => resolve({ stdout, status: err ? err.code : 0 }));
+  })));
+  cases.forEach(({ text, hook }, i) => {
+    const cli = runs[i];
     const body = JSON.parse(cli.stdout);
     const hookBlock = hook?.decision === 'block';
     assert.equal(body.ok, !hookBlock, text);
@@ -677,7 +691,7 @@ test('precheck agrees with the hook on existing single-reply fixtures', (t) => {
       assert.ok(body.problems.length > 0, text);
       assert.match(hook.reason, /只送一則短更正|回覆要用正體中文/);
     }
-  }
+  });
 });
 
 test('short correction naming a card passes; the same text as a fresh owner question blocks', (t) => {

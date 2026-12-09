@@ -1,0 +1,38 @@
+{
+  "plan": "autopilot:project/plans/2026-12-09-usage-stats.md@c1e536818aeadc5c68a643c03419ffe381be96ce#usage-week",
+  "plan_base_sha": "c1e536818aeadc5c68a643c03419ffe381be96ce",
+  "trio_artifact": "trio-usage-week.json",
+  "pm_ruling": "01M9BVTSMP554193PCEYVHDF1N",
+  "note": "v1.1 排版三件（PM 01M9BVTSMP）；astra g1 兩條本席修，g2 SHIP-AS-IS @634b9c40c4",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.2-astra",
+    "verdict": "implements",
+    "mechanism_id": "usage-week",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "634b9c40c4f9d6d0830e58aee7a17973b081f5ab",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.2-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=每席 Token 註記與註記間的 Markdown 硬換行; evidence=逐席迴圈無條件加入一則註記,測試明列三席的預期輸出,包含合成與缺 usage 皆為 0 的席位.Token 表後以兩個空格加換行串接所有註記,測試也檢查第一處分隔符的原始字元; conclusion=g1 的兩項缺陷均已修正",
+      "raw_log": "/tmp/dispatch-review-log-wEBizQ",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "diff_sha256": "e4bd25811689fadccba6ec65b9df251e16ee36e624be58cee6733876668fb7d9",
+      "head_sha": "634b9c40c4f9d6d0830e58aee7a17973b081f5ab"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/usage-week-report.js",
+      "mode": "100755",
+      "before": "985c35e8e6b6ce2a4eba681c84d4bc7c311933d8",
+      "after": "3258c0d8a8ebea232bef13bdbbac24c255ee840f"
+    }
+  ]
+}

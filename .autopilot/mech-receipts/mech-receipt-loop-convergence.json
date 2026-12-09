@@ -1,0 +1,88 @@
+{
+  "plan": "autopilot:project/plans/2026-12-06-loop-convergence.md@70aed6c4cb69267b02d5872a2ad0ee3f38a736c9#loop-convergence",
+  "plan_base_sha": "5d6c82960f78b81f9102afe04859d7d2acac0026",
+  "trio_artifact": "trio-loop-convergence.json",
+  "pm_ruling": "01M973BBC7M79H1PYFPYYKG7ZY",
+  "note": "conv-wire stage C: g3 repair recheck SHIP-AS-IS (codex gpt-6-astra, seat artifact bound); post-head 5d8bb0098f/49e6b51dcd/1f3f0d0c02 approved by PM 01M973BBC7",
+  "impl_review": {
+    "reviewer": "codex/gpt-6-astra",
+    "verdict": "implements",
+    "mechanism_id": "loop-convergence",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "49e6b51dcdba7803e82b46169850be8a58b8260c",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "head_sha": "49e6b51dcdba7803e82b46169850be8a58b8260c",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "generation-cap repair recheck g3: 71427de3d907=fixed, 03fb26aa7435=fixed, 169172436d60=fixed; seat answer review-conv-wire/recheck-g3/answer-s0.txt sha256 8e30d622fc858b382108264dfadd22343c0c509efa0e02169847fb9a9c567db1",
+      "source_recheck": "review-ledgers/autopilot/feat-loop-convergence-wire/review-conv-wire/recheck-g3.json"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/CLAUDE.md",
+      "mode": "100644",
+      "before": "7cfcb32a9ded9815c36b3240ac6c01bce9ef8c8f",
+      "after": "9e15d8004f3d7975c66aff73f68279410288cb07"
+    },
+    {
+      "path": "scripts/check-phase-review-receipt.js",
+      "mode": "100644",
+      "before": "8eb87951df979511439e31ebb34c19373364903c",
+      "after": "753f78f1dff64e592b05299af14b5bfba8ab7cb1"
+    },
+    {
+      "path": "scripts/dispatch-plan-review.js",
+      "mode": "100755",
+      "before": "f60b78b644d50291e83a29d47511d3a2cc15a1f3",
+      "after": "9a9de90f31ff11119937ece03a69678ac1cbf7a4"
+    },
+    {
+      "path": "scripts/lib/loop-convergence.js",
+      "mode": "100644",
+      "before": "750667b6607b444bb50977cc82488ba424a2793b",
+      "after": "2fa815b69a80b8249517c067bca45f81fab933f7"
+    },
+    {
+      "path": "scripts/lib/new-mechanism-gate.js",
+      "mode": "100644",
+      "before": "9115955162869ff3c1826eab045c920fda4057a9",
+      "after": "3b999ef7eee728f65d1be4611144c066ebc13254"
+    },
+    {
+      "path": "scripts/lib/plan-convergence.js",
+      "mode": "100644",
+      "before": null,
+      "after": "4a32024e1eb7a60812124f7d190b8c1b5cefe668"
+    },
+    {
+      "path": "scripts/lib/plan-review-findings.js",
+      "mode": "100644",
+      "before": "d5e5a82c2f65b85bacbb7df08e251bbb0c757734",
+      "after": "12cdec064901ca33b9f38fcb2a0ae757536036ae"
+    },
+    {
+      "path": "scripts/lib/repair-recheck.js",
+      "mode": "100644",
+      "before": "93417f7f26bc7f4b9dfb93694984364ff812ab87",
+      "after": "0dfa42f607f50e8b21e3db572f3b866f440aaf0a"
+    },
+    {
+      "path": "scripts/m6-receipt.sh",
+      "mode": "100755",
+      "before": "07fb2b878a1afd8b235c82df876b47f3a5b33322",
+      "after": "b1b720112a8097e1f79159491fb50b2772c40538"
+    }
+  ],
+  "single_review": {
+    "reviewer": "claude/sonnet (autopilot:reviewer subagent of autopilot--claude)",
+    "verdict": "SHIP-AS-IS",
+    "sha": "70aed6c4cb69267b02d5872a2ad0ee3f38a736c9",
+    "scope": "plan 5d6c82960f..70aed6c4cb: scope block only, adds scripts/lib/plan-convergence.js and scripts/CLAUDE.md, no path removed; every managed branch file covered"
+  }
+}

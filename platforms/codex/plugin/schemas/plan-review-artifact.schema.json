@@ -39,7 +39,7 @@
     "logical_plan_id": { "type": "string", "minLength": 1, "maxLength": 256 },
     "session_id": { "type": "string", "minLength": 1, "maxLength": 256 },
     "session_key": { "$ref": "#/$defs/sha256" },
-    "generation": { "type": "integer", "enum": [1, 2] },
+    "generation": { "type": "integer", "enum": [1, 2, 3, 4, 5] },
     "verdict": {
       "type": "string",
       "enum": ["READY", "CONDITIONAL", "STOP"]
@@ -72,6 +72,11 @@
     },
     "terminal": { "type": "boolean" },
     "policy_reason": { "type": "string", "minLength": 1, "maxLength": 512 },
+    "policy_version": { "type": "integer", "enum": [2] },
+    "convergence": { "type": "object" },
+    "seat_selection": { "type": "object" },
+    "cap_action": { "type": "string", "enum": ["split_or_rewrite"] },
+    "cap_ruling": { "type": "object" },
     "attempts": {
       "type": "array",
       "maxItems": 8,
@@ -103,9 +108,10 @@
     },
     "findings": { "type": "array", "items": { "type": "object" } },
     "backlog_candidates": { "type": "array", "items": { "type": "object" } },
+    "dropped_findings": { "type": "array", "items": { "type": "object" } },
     "accepted_blocker_count": { "type": "integer", "minimum": 0 },
     "repair_authorized": { "type": "boolean" },
-    "next_generation": { "type": ["integer", "null"], "enum": [2, null] },
+    "next_generation": { "type": ["integer", "null"], "enum": [2, 3, 4, 5, null] },
     "reviewed_at": { "type": "string", "minLength": 1, "maxLength": 64 },
     "usage": {
       "type": ["object", "null"],

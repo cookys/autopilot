@@ -170,7 +170,7 @@ process.exit(0);
   };
 }
 
-test('fixture [M] task writes wo_size=M, fleet_task_id, entry stage=plan, wo_state=resolved in ONE fleet task show call (plus [bug S] and [!L])', () => {
+test('fixture [M] task writes wo_size=M, fleet_task_id, entry stage=plan, wo_state=resolved in two fleet task show calls: adopt + session-mode class re-read (plus [bug S] and [!L])', () => {
   const sbx = makeSandbox();
   try {
     sbx.setTasks({
@@ -192,7 +192,7 @@ test('fixture [M] task writes wo_size=M, fleet_task_id, entry stage=plan, wo_sta
     const rM = sbx.runAdopt(['--task', '01M7TASKM00000000000000001', '--session-id', 'sid-m']);
     assert.equal(rM.status, 0, `stderr: ${rM.stderr}`);
     const showCallsM = sbx.readFleetCalls().filter((c) => c[0] === 'task' && c[1] === 'show');
-    assert.equal(showCallsM.length, 1, 'adopt must invoke `fleet task show` strictly once (no second fetch in session-mode)');
+    assert.equal(showCallsM.length, 2, 'adopt reads the ticket once, session-mode re-reads the hub class facts once (escalation cannot be bypassed; PM ruling 01M97VYVM5)');
     const mMarker = sbx.readMarker('sid-m');
     assert.ok(mMarker);
     assert.equal(mMarker.fleet_task_id, '01M7TASKM00000000000000001');
@@ -465,10 +465,10 @@ test('negative control: title without SizeTag writes wo_state=unresolved, prints
   }
 });
 
-test('degrade & warn: stub exits 3 or sleeps past 1.5s timeout -> exit 0, one warning line, marker unchanged', () => {
+test('degrade & warn: hub exits 3 or sleeps past 1.5s timeout -> exit 0, one warning line, fail closed with wo_hub_unreadable (PM ruling 01M97VYVM5)', () => {
   const sbx = makeSandbox();
   try {
-    // 1) No prior marker + stub exits 3 -> exit 0, marker remains absent
+    // 1) No prior marker + stub exits 3 -> exit 0, unresolved marker flagged for the hook's recovery re-check
     const rExit3Absent = sbx.runAdopt(
       ['--task', '01M7UNREACHABLE00000000001', '--session-id', 'sid-deg'],
       { TEST_FLEET_MODE: 'exit3' },
@@ -476,9 +476,13 @@ test('degrade & warn: stub exits 3 or sleeps past 1.5s timeout -> exit 0, one wa
     assert.equal(rExit3Absent.status, 0);
     const warnLines1 = rExit3Absent.stderr.split('\n').filter(Boolean);
     assert.equal(warnLines1.length, 1, `expected 1 warning line, got: ${JSON.stringify(warnLines1)}`);
-    assert.equal(sbx.readMarker('sid-deg'), null);
+    const m1 = sbx.readMarker('sid-deg');
+    assert.equal(m1.fleet_task_id, '01M7UNREACHABLE00000000001');
+    assert.equal(m1.wo_state, 'unresolved');
+    assert.equal(m1.wo_size, null);
+    assert.equal(m1.wo_hub_unreadable, true);
 
-    // 2) Seed a valid marker, then stub sleeps past 1.5s timeout -> exit 0, marker bytes unchanged
+    // 2) Seed a resolved marker, then a new ticket whose hub read times out -> no stale S work order carried over
     sbx.setTasks({
       '01M7SEED000000000000000001': {
         id: '01M7SEED000000000000000001',
@@ -487,8 +491,7 @@ test('degrade & warn: stub exits 3 or sleeps past 1.5s timeout -> exit 0, one wa
     });
     const rSeed = sbx.runAdopt(['--task', '01M7SEED000000000000000001', '--session-id', 'sid-seeded']);
     assert.equal(rSeed.status, 0);
-    const markerPath = path.join(sbx.markerDir, 'sid-seeded.json');
-    const snapshotBefore = fs.readFileSync(markerPath, 'utf8');
+    assert.equal(sbx.readMarker('sid-seeded').wo_hub_unreadable, undefined, 'NEGATIVE CONTROL: readable hub sets no flag');
 
     const t0 = Date.now();
     const rTimeout = sbx.runAdopt(
@@ -500,7 +503,11 @@ test('degrade & warn: stub exits 3 or sleeps past 1.5s timeout -> exit 0, one wa
     assert.ok(elapsedMs < 2900, `expected 1.5s timeout to cut off 3s sleep; took ${elapsedMs}ms`);
     const warnLines2 = rTimeout.stderr.split('\n').filter(Boolean);
     assert.equal(warnLines2.length, 1, `expected 1 warning line on timeout, got: ${JSON.stringify(warnLines2)}`);
-    assert.equal(fs.readFileSync(markerPath, 'utf8'), snapshotBefore, 'marker must remain byte-identical');
+    const m2 = sbx.readMarker('sid-seeded');
+    assert.equal(m2.fleet_task_id, '01M7TIMEOUT000000000000002');
+    assert.equal(m2.wo_state, 'unresolved');
+    assert.equal(m2.wo_size, null);
+    assert.equal(m2.wo_hub_unreadable, true);
   } finally {
     sbx.cleanup();
   }
@@ -515,6 +522,32 @@ test('negative control: refuses inherited parent session id without explicit --s
     });
     assert.equal(res.status, 3);
     assert.equal(sbx.readMarker('parent-sid'), null);
+  } finally {
+    sbx.cleanup();
+  }
+});
+
+test('Plan: only in the task body is parsed into wo_plan (last body line wins; title Plan: wins over body)', () => {
+  const sbx = makeSandbox();
+  try {
+    sbx.setTasks({
+      '01M7BODYPLAN00000000000001': {
+        id: '01M7BODYPLAN00000000000001',
+        title: '[L] Escalated class ticket',
+        body: 'Plan: docs/a.md@aaaaaaa\nnotes\nPlan: docs/b.md@bbbbbbb',
+      },
+      '01M7TITLEPLAN0000000000002': {
+        id: '01M7TITLEPLAN0000000000002',
+        title: '[L] Title plan\nPlan: docs/t.md@ccccccc',
+        body: 'Plan: docs/b.md@bbbbbbb',
+      },
+    });
+    const r1 = sbx.runSessionMode(['set', '--fleet-task', '01M7BODYPLAN00000000000001', '--session-id', 'sid-body-plan']);
+    assert.equal(r1.status, 0, `stderr: ${r1.stderr}`);
+    assert.deepEqual(sbx.readMarker('sid-body-plan').wo_plan, { path: 'docs/b.md', sha: 'bbbbbbb' });
+    const r2 = sbx.runSessionMode(['set', '--fleet-task', '01M7TITLEPLAN0000000000002', '--session-id', 'sid-title-plan']);
+    assert.equal(r2.status, 0, `stderr: ${r2.stderr}`);
+    assert.deepEqual(sbx.readMarker('sid-title-plan').wo_plan, { path: 'docs/t.md', sha: 'ccccccc' });
   } finally {
     sbx.cleanup();
   }

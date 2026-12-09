@@ -75,6 +75,11 @@ test('own reclaim file with matching bound task denies every tool', () => {
   assert.equal(denied(run(ctx)), true);
 });
 
+test('reclaim file named by the claude:<id> event session id also denies', () => {
+  const ctx = setup({ reclaimAs: 'claude:agent-a1' });
+  assert.equal(denied(run(ctx)), true);
+});
+
 test('another session\'s reclaim file does not block this subagent', () => {
   const ctx = setup({ reclaimAs: 'claude-agent-zzz' });
   assert.equal(run(ctx), '');

@@ -357,48 +357,48 @@ try {
   }
 
   const { resolveLiveDir, sanitizeSessionId } = require('../scripts/lib/live-state-dir.js');
-  const qfile = path.join(resolveLiveDir().base, 'advisory-queue', `${sanitizeSessionId(sid)}.jsonl`);
-
-  let st;
-  try { st = fs.lstatSync(qfile); } catch { bye(); }
-  if (!st.isFile() || st.size === 0) bye();
-
-  const tmp = `${qfile}.drain.${process.pid}.${Date.now()}`;
-  try { fs.renameSync(qfile, tmp); } catch (e) {
-    if (e && e.code === 'ENOENT') bye();
-    bye();
-  }
-
-  let body = '';
-  try { body = fs.readFileSync(tmp, 'utf8'); } catch {
-    try { fs.unlinkSync(tmp); } catch { /* ignore */ }
-    bye();
-  }
-
+  const qdir = path.join(resolveLiveDir().base, 'advisory-queue');
+  const safeSid = sanitizeSessionId(sid);
+  const escapedSid = safeSid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const rowName = new RegExp(`^${escapedSid}\\.\\d+\\.[0-9a-f]{12}\\.jsonl$`);
+  const tempName = new RegExp(`^${escapedSid}\\.\\d+\\.[0-9a-f]{12}\\.tmp$`);
+  let names;
+  try { names = fs.readdirSync(qdir); } catch { bye(); }
   const cutoff = Date.now() - 24 * 60 * 60 * 1000;
-  const texts = [];
+  const rows = [];
   let expiredOrMalformed = 0;
-  for (const line of body.split('\n')) {
-    if (!line.trim()) continue;
-    let obj;
-    try { obj = JSON.parse(line); } catch {
-      expiredOrMalformed += 1;
+  for (const name of names) {
+    const file = path.join(qdir, name);
+    if (tempName.test(name)) {
+      try { if (Date.now() - fs.lstatSync(file).mtimeMs > 60 * 60 * 1000) fs.unlinkSync(file); } catch { /* raced */ }
       continue;
     }
-    if (!obj || typeof obj.text !== 'string') {
-      expiredOrMalformed += 1;
-      continue;
+    if (name !== `${safeSid}.jsonl` && !rowName.test(name)) continue;
+    try { if (!fs.lstatSync(file).isFile()) continue; } catch { continue; }
+    const claimed = `${file}.drain.${process.pid}.${Date.now()}`;
+    try { fs.renameSync(file, claimed); } catch { continue; }
+    let body;
+    try { body = fs.readFileSync(claimed, 'utf8'); } catch { body = ''; }
+    try { fs.unlinkSync(claimed); } catch { /* already gone */ }
+    for (const line of body.split('\n')) {
+      if (!line.trim()) continue;
+      let obj;
+      try { obj = JSON.parse(line); } catch { expiredOrMalformed++; continue; }
+      const ts = obj && typeof obj.ts === 'string' ? Date.parse(obj.ts) : NaN;
+      if (!obj || typeof obj.text !== 'string' || !Number.isFinite(ts) || ts < cutoff) {
+        expiredOrMalformed++;
+        continue;
+      }
+      rows.push({ ts, text: obj.text });
     }
-    const ts = typeof obj.ts === 'string' ? Date.parse(obj.ts) : NaN;
-    if (!Number.isFinite(ts) || ts < cutoff) {
-      expiredOrMalformed += 1;
-      continue;
-    }
-    texts.push(obj.text);
   }
+  rows.sort((a, b) => a.ts - b.ts);
   if (expiredOrMalformed > 0) {
     process.stderr.write(`advisory-relay: debug dropped ${expiredOrMalformed} expired/malformed entries\n`);
   }
+  const { QUEUE_MAX_ENTRIES } = require('./lib/tri-state.js');
+  if (rows.length > QUEUE_MAX_ENTRIES) process.stderr.write(`advisory-relay: debug dropped ${rows.length - QUEUE_MAX_ENTRIES} entries (cap eviction)\n`);
+  const texts = rows.slice(-QUEUE_MAX_ENTRIES).map((row) => row.text);
 
   if (texts.length > 0) {
     process.stdout.write(JSON.stringify({
@@ -411,7 +411,6 @@ try {
     sysMsg = null;
   }
 
-  try { fs.unlinkSync(tmp); } catch { /* ignore */ }
   bye();
 } catch {
   bye();

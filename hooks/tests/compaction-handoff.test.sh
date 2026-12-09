@@ -195,15 +195,15 @@ ss() { # $1 = source ; extra env set by caller
 printf '{"context_budget":{"t2":450000}}\n' > "$AUTOPILOT_CONFIG_FILE"
 export CLAUDE_CODE_AUTO_COMPACT_WINDOW=450000
 ss startup
-assert_contains "$__RUN_STDOUT" "T2 is never reached" "warn: window 450k, t2 450k + gap 50k"
-assert_contains "$__RUN_STDOUT" "Window that fits: 533000" "warn: suggests t2 + gap + 33000"
-export CLAUDE_CODE_AUTO_COMPACT_WINDOW=533000
+assert_contains "$__RUN_STDOUT" "T2 is never reached" "warn: window 450k, t2 450k + gap 17k"
+assert_contains "$__RUN_STDOUT" "Window that fits: 500000" "warn: suggests t2 + gap + 33000"
+export CLAUDE_CODE_AUTO_COMPACT_WINDOW=500000
 ss startup
 assert_not_contains "$__RUN_STDOUT" "T2 is never reached" "no warn at exactly t2 + gap + 33000"
-export CLAUDE_CODE_AUTO_COMPACT_WINDOW=532000
+export CLAUDE_CODE_AUTO_COMPACT_WINDOW=499000
 ss clear
 assert_contains "$__RUN_STDOUT" "T2 is never reached" "warn: one 1k under the boundary (any source)"
-export CLAUDE_CODE_AUTO_COMPACT_WINDOW=533000
+export CLAUDE_CODE_AUTO_COMPACT_WINDOW=500000
 export AUTOPILOT_CONTEXT_BUDGET_GAP=60000
 ss startup
 assert_contains "$__RUN_STDOUT" "Window that fits: 543000" "gap env raises the bar"
@@ -417,7 +417,7 @@ assert_eq "$c_small" "nocut" "budget: a small note is not marked cut"
 cp "$REPO_ROOT/scripts/lib/autocompact-window.js" "$TEST_TMP/autocompact-window.js"
 cp "$REPO_ROOT/scripts/lib/runtime-paths.js" "$TEST_TMP/runtime-paths.js" # compaction-handoff.js requires it (BL-0336); the mutants live in $TEST_TMP
 cp "$REPO_ROOT/scripts/lib/handoff-cap.js" "$TEST_TMP/handoff-cap.js" # compaction-handoff.js requires it too
-for m in handoff-read handoff-store handoff-note-validate live-state-dir handoff-hub-ids fleet-task; do cp "$REPO_ROOT/scripts/lib/$m.js" "$TEST_TMP/$m.js"; done # modelNoteSection requires the shared read function (and its requires) at call time
+for m in handoff-read handoff-store handoff-note-validate live-state-dir handoff-hub-ids fleet-task fleet-hub-breaker fleet-identity-cache; do cp "$REPO_ROOT/scripts/lib/$m.js" "$TEST_TMP/$m.js"; done # modelNoteSection requires the shared read function (and its requires) at call time
 sed_mutant "$LIB" "$TEST_TMP/mut-fixed.js" 's/model: 4000 }/model: 2200 }/'
 sed_mutate "$TEST_TMP/mut-fixed.js" 's/Math.max(SECTION_CAPS.model, bodyCap - fixed - othersLen())/SECTION_CAPS.model/'
 read -r m_mut _ _ <<< "$(measure "$TEST_TMP/mut-fixed.js" 12000 full)"

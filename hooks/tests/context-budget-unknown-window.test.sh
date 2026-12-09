@@ -81,7 +81,7 @@ reset_state; set_tokens 230000; AUTOPILOT_CONTEXT_WINDOW=262144 run_hook
 case "$ERR" in *"/handoff"*) ok "override: land checklist" ;; *) bad "override: no land checklist: $ERR" ;; esac
 case "$ERR" in *"window is unknown"*|*"(advisory)"*) bad "override still advisory/unknown: $ERR" ;; *) ok "override: not unknown-window advisory" ;; esac
 case "$ERR" in *"AUTOPILOT_CONTEXT_WINDOW"*|*"override"*) ok "override: wording names the override" ;; *) bad "override wording missing: $ERR" ;; esac
-case "$ERR" in *"~262k window"*"threshold 223k"*) ok "override: known 262k window, T2 = 0.85 x window" ;; *) bad "override tiers wrong: $ERR" ;; esac
+case "$ERR" in *"~262k window"*"threshold 212k"*) ok "override: known 262k window, T2 = point - 33k - gap 17k (formula T2 223k is capped)" ;; *) bad "override tiers wrong: $ERR" ;; esac
 # negative control: same tokens, no override -> window inferred 1M from observation, absolute 150k threshold
 reset_state; set_tokens 230000; run_hook
 case "$ERR" in *"~1000k window inferred"*"threshold 150k"*) ok "control: no override @230k infers 1M, threshold 150k" ;; *) bad "control @230k unexpected: $ERR" ;; esac

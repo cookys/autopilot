@@ -8,8 +8,9 @@
  *   - handoff older than the fire (or missing): PM first attempts a scripted snapshot; otherwise blocks
  *     the stop, reason = run /handoff. At most 2 blocks
  *     per tier fire; the 3rd stop is allowed and one audit line is appended to the state (`landAudit`).
- *   - handoff written after the fire (any tier, any seat): mark the fires done and return. No stdout,
- *     no fleet call, no restart line. Restart prompts belong to the plugin/harness update flow, not this hook.
+ *   - handoff written after the fire (any tier, any seat): mark the fires done and return. No stdout.
+ *     With context_budget.auto_restart on, one `fleet seat restart --mode fresh --source hook` request is sent
+ *     (hooks/lib/seat-auto-restart.js; 10 min cooldown, excluded seats skipped). Never in the give-up path.
  *     Every later stop is allowed.
  * Seat store check (P2): a session whose fleet address resolves is judged on `scripts/lib/handoff-note-validate.js`
  * gateStatus (LATEST_WITH_NOTE is a freshly written, schema-valid model section, not older than the last open_ids
@@ -46,6 +47,7 @@ const { resolveLiveDir } = require('../scripts/lib/live-state-dir.js');
 const { resolveFleetSeat } = require('./_shared/fleet-seat.js');
 const { lockStateFile, sessionIdOf, stateDirOf, sessionHandoffPath, storeSeat } = require('./context-budget-lib.js');
 const { gateHint } = require('./lib/gate-hint.js');
+const { requestFreshRestart } = require('./lib/seat-auto-restart.js');
 const { gateStatus, noteBody, parse, classifyLandingRow } = require('../scripts/lib/handoff-note-validate.js');
 
 const MAX_BLOCKS = 2;
@@ -273,6 +275,8 @@ function main() {
 
     if (landed) {
       for (const t of pending) fires[t].done = true;
+      // Handoff note written and valid: ask the courier for a fresh session (opt-in; fail-open; never in the give-up path).
+      requestFreshRestart({ tier: pending[0], state: st, stateDir: stateDirOf(live.base), config: cfg });
       fs.writeFileSync(stateFile, JSON.stringify(st));
       return;
     }

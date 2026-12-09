@@ -1,0 +1,140 @@
+{
+  "plan": "autopilot:project/plans/2026-12-09-endpoints-model-key.md@3b7e449270014afbcf2e42dd9a62787ea0202a61#endpoints-model-key",
+  "plan_base_sha": "3b7e449270014afbcf2e42dd9a62787ea0202a61",
+  "trio_artifact": "trio-endpoints-model-key.json",
+  "pm_ruling": "01M9BN0Z0NG6YMFF24TAXG300W",
+  "note": "PM ruling 01M9BN0Z0NG6YMFF24TAXG300W: one single-seat SHIP-AS-IS review (of 5f4766a52b54ee3dc5299357b11d88f884eb67a2) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.2-astra",
+    "verdict": "implements",
+    "mechanism_id": "endpoints-model-key",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "5f4766a52b54ee3dc5299357b11d88f884eb67a2",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.2-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=both loaders, local probe metadata, test isolation, doctor diagnostics, settings documentation, and Codex mirrors; evidence=both loaders accept _MODEL and reject _MODELX. The probe helper loads a disposable environment copy and returns only the selected endpoint’s model and transport. The regression test clears inherited GLM keys and asserts choose=true, the file-provided model ID, and exactly one GET /v1/models. Doctor tests assert exit 0 with an explanation for tokenless plaintext-private and exit 1 with the half-set message for tokenless TLS; conclusion=the source and mirrors implement the frozen requirements. Build-host dispatch verification belongs to the specified post-upgrade rollout.",
+      "raw_log": "/tmp/dispatch-review-log-yu9oT8",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "diff_sha256": "d67326b8da2135f99c44957fcb069dff422fec87210814daf74000ee1dd3630f",
+      "head_sha": "5f4766a52b54ee3dc5299357b11d88f884eb67a2"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/CLAUDE.md",
+      "mode": "100644",
+      "before": "38757bcaa47140a248b1aae00a3a8de89584a598",
+      "after": "194e2e0e49d490a6b66dab41d8cfc6655e217931"
+    },
+    {
+      "path": "scripts/affected-suites.js",
+      "mode": "100755",
+      "before": "3e7ccd4cde002e94c32a8696e31c2d6a80c3091b",
+      "after": "6ab23ce5bad7dd2f3398cc9d89abe4bc2d38824b"
+    },
+    {
+      "path": "scripts/check-canonical-invariants.sh",
+      "mode": "100755",
+      "before": "afa2da036dda729ea785a8b43af598077b141f0c",
+      "after": "74fd4d233c65b44d286f084470373f7737b3323e"
+    },
+    {
+      "path": "scripts/check-claude-md-inventory.js",
+      "mode": "100755",
+      "before": "260ba0e00023e8f54e3712c4b0376c566368baea",
+      "after": "ed234e72a998d4d1a5dddab20e1a1479adda9e98"
+    },
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "4221a0f505ff675c047d62d69bb05816210b1039",
+      "after": "1c255dc89baa3c3a9705a8000553f680ae0b14a2"
+    },
+    {
+      "path": "scripts/lib/big-tmp.js",
+      "mode": "100644",
+      "before": null,
+      "after": "b0e8f68169df1d32e00bb4f796007f11a90dde46"
+    },
+    {
+      "path": "scripts/lib/card-overreach.js",
+      "mode": "100644",
+      "before": "ee7338faef90d23e654126d72133c33925789c55",
+      "after": "27aa0ac60ee5a3d560ac21ccdfadde10891c2a74"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "7d0525cb8fe2acbb3f5177ca52fe94fa5a856c1d",
+      "after": "a3c926d586955225a34fad87979d57e7b657a446"
+    },
+    {
+      "path": "scripts/lib/load-endpoints-env.js",
+      "mode": "100644",
+      "before": "028e3de67c7c834d8f3e818e97b4a6dc2318ea49",
+      "after": "fd960eebc08dfa5efeb91d436bb33965eda2bd45"
+    },
+    {
+      "path": "scripts/lib/local-impl-slot.js",
+      "mode": "100644",
+      "before": "857efa49627a5c891ab319616c89d4cf0e7aad5a",
+      "after": "a3fc08c102e768ea4f9786ffb72c48db7e4d7b6d"
+    },
+    {
+      "path": "scripts/lib/tmp-residue-registry.json",
+      "mode": "100644",
+      "before": "531d93ac1bf6657879df11ce79bb82cffa9f5939",
+      "after": "a7a52657f2aac6f55f42e7860c7a262118acc355"
+    },
+    {
+      "path": "scripts/load-endpoints-env.sh",
+      "mode": "100755",
+      "before": "abbb83947811b3bae0e8578abd3b37d3e8e2de99",
+      "after": "b28909cbc93f29ec1a1139f386f26d25a7624372"
+    },
+    {
+      "path": "scripts/open-decision.js",
+      "mode": "100755",
+      "before": "78aa95c21816178928516a256dd9266ad5e6918f",
+      "after": "e0f0ef141773ff9e8da1b620202524dc2c5717ec"
+    },
+    {
+      "path": "scripts/post-merge-suite.sh",
+      "mode": "100755",
+      "before": "52f2f78306192074433cfba3ce5038ce015a96eb",
+      "after": "3b9053bb87bf6159c80c1f0fafdd0de09b9a8091"
+    },
+    {
+      "path": "scripts/seat-closeout-counts.js",
+      "mode": "100644",
+      "before": null,
+      "after": "32822eba22f7437b505e3f516bfeafdc19055277"
+    },
+    {
+      "path": "scripts/sweep-test-tmp.js",
+      "mode": "100644",
+      "before": "0fb93a040996f2bb6cd92e9abcdaab103d28aab6",
+      "after": "80d7c269a2ccd970d5dde2441a48340ad9e5d22b"
+    },
+    {
+      "path": "scripts/sync-codex-plugin-skills.sh",
+      "mode": "100755",
+      "before": "98d25c9c521f9d9b1c07099f4ed16f4e0ecd316d",
+      "after": "f4437b3aced916555e8c1676426840abc78a1a7c"
+    },
+    {
+      "path": "scripts/tmp-residue-allowlist.json",
+      "mode": "100644",
+      "before": "c80e982e5f805fb683db42746d327058a27f74de",
+      "after": "262eeabf6a6fc0b561309ad5983897ac3b843722"
+    }
+  ]
+}

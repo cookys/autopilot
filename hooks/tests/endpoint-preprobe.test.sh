@@ -383,4 +383,17 @@ N8_ENG="$(engine_run "$T" "$TEST_TMP/first-mutN8-dead.json" cloud-fallback mutN8
 case "$N8_ENG" in *"parse=ok"*) fail "mutant N8 (empty containment in the probe result) must be rejected by the real parse" ;; esac
 case "$N8_ENG" in *"calls=2"*) fail "mutant N8 must not retreat to the cloud (the parse error blocks)" ;; esac
 
+# --- g2 (served-model-id-rewritten): the served id reaches the caller unaltered, outside the
+# delimiter-sanitized fields; an id that is unusable as an argv model (whitespace) is dropped ---
+SM_LIB="$TEST_TMP/served-lib"; mkdir -p "$SM_LIB"
+cp "$REPO_ROOT/scripts/lib/endpoint-probe.sh" "$SM_LIB/endpoint-probe.sh"
+cat >"$SM_LIB/endpoint-probe.js" <<'EOJS'
+process.stdout.write(JSON.stringify({ decision: 'ok', class: '', status: 200, ms: 3, reason: 'model glm is not listed; served x', served_model: process.env.SM_SERVED }));
+EOJS
+for pair in 'glm|local=glm|local' 'has space=' 'GLM-5.3-Flash-NVFP4=GLM-5.3-Flash-NVFP4'; do
+  served="${pair%%=*}"; want="${pair#*=}"
+  got="$(SM_SERVED="$served" bash -c '. "$1"; endpoint_preprobe glm_local glm; printf "%s/%s" "$PROBE_DECISION" "$PROBE_SERVED_MODEL"' _ "$SM_LIB/endpoint-probe.sh")"
+  assert_eq "ok/$want" "$got" "served id '$served' reaches the caller as '$want'"
+done
+
 finalize_test

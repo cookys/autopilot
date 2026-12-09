@@ -64,6 +64,7 @@
     },
     "wo_state": { "type": "string", "enum": ["resolved", "unresolved"] },
     "wo_fetched_at": { "$ref": "#/$defs/isoUtcMs" },
+    "wo_hub_unreadable": { "const": true },
     "plan_receipt": {
       "type": "object",
       "additionalProperties": false,

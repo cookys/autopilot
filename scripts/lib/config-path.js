@@ -164,7 +164,7 @@ function applyPerModel(cfg, modelId) {
 function readContextBudget(opts) {
   const o = opts || {};
   const env = o.env || process.env;
-  const cfg = { t1: 100_000, t2: 150_000, t3: 0, explicitT3: false, gap: 17_000, mode: 'warn', explicitT1: false, explicitT2: false, envT1: false, envT2: false, perModel: [], t2PctBySeat: { pm: 23 }, t2Ratio: 0.85, t2HardBlock: false, liveWrite: true, autoRestart: false, autoRestartExclude: ['llm-playground--claude-2'], autoAction: 'clear', fingerprintFiles: [], step: 50_000, warnings: [] };
+  const cfg = { t1: 100_000, t2: 150_000, t3: 0, explicitT3: false, gap: 17_000, mode: 'warn', explicitT1: false, explicitT2: false, envT1: false, envT2: false, perModel: [], t2PctBySeat: { pm: 23 }, t2Ratio: 0.85, t2HardBlock: false, liveWrite: true, autoRestart: false, autoRestartExclude: ['llm-playground--claude-2'], autoAction: 'clear', fingerprintFiles: [], softTrigger: 200_000, hardTrigger: 260_000, step: 50_000, warnings: [] };
   try {
     const user = JSON.parse(fs.readFileSync(configPath({ env, home: o.home }), 'utf8'));
     const cb = user && user.context_budget;
@@ -201,6 +201,14 @@ function readContextBudget(opts) {
       if (Array.isArray(cb.auto_restart_exclude)) cfg.autoRestartExclude = cb.auto_restart_exclude.filter((x) => typeof x === 'string');
       if (cb.auto_action === 'clear' || cb.auto_action === 'restart') cfg.autoAction = cb.auto_action;
       if (Array.isArray(cb.fingerprint_files)) cfg.fingerprintFiles = cb.fingerprint_files.filter((x) => typeof x === 'string');
+      if (cb.soft_trigger !== undefined) {
+        if (Number.isFinite(cb.soft_trigger) && cb.soft_trigger >= 0) cfg.softTrigger = cb.soft_trigger;
+        else cfg.warnings.push(`context_budget soft_trigger ${JSON.stringify(cb.soft_trigger)} is not a number >= 0, so it is ignored`);
+      }
+      if (cb.hard_trigger !== undefined) {
+        if (Number.isFinite(cb.hard_trigger) && cb.hard_trigger >= 0) cfg.hardTrigger = cb.hard_trigger;
+        else cfg.warnings.push(`context_budget hard_trigger ${JSON.stringify(cb.hard_trigger)} is not a number >= 0, so it is ignored`);
+      }
     }
   } catch { /* absent/corrupt config -> defaults */ }
   const envTier = (raw) => (raw === undefined || String(raw).trim() === '' ? NaN : Number(raw)); // '' is unset, not 0

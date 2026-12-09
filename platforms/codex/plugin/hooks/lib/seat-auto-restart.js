@@ -18,36 +18,43 @@ function fingerprintPath(stateDir, sid) {
   return path.join(stateDir, `fingerprint-${sid}.json`);
 }
 
+function remember(state, tier, action, out, extra) {
+  if (state && typeof state === 'object') {
+    state.autoRestart = { at: new Date().toISOString(), tier, action, ...extra, ...out };
+  }
+  return out;
+}
+
 function dispatch({ tier, state, stateDir, config, env = process.env, sid, action } = {}) {
   try {
-    if (!config || config.autoRestart !== true) return { outcome: 'disabled' };
+    if (!config || config.autoRestart !== true) return remember(state, tier, action, { outcome: 'disabled' });
     const ft = require('../../scripts/lib/fleet-task.js');
     const addr = ft.ownerAddress();
-    if (!addr) return { outcome: 'skip-no-address' };
+    if (!addr) return remember(state, tier, action, { outcome: 'skip-no-address' });
     const member = addr.slice(addr.lastIndexOf('/') + 1);
     const excl = Array.isArray(config.autoRestartExclude) ? config.autoRestartExclude : [];
-    if (excl.includes(member)) return { outcome: 'skip-excluded' };
+    if (excl.includes(member)) return remember(state, tier, action, { outcome: 'skip-excluded' });
     const stamp = path.join(stateDir, `autorestart-${member}.stamp`);
     try {
-      if (Date.now() - fs.statSync(stamp).mtimeMs < COOLDOWN_MS) return { outcome: 'skip-cooldown' };
+      if (Date.now() - fs.statSync(stamp).mtimeMs < COOLDOWN_MS) return remember(state, tier, action, { outcome: 'skip-cooldown' });
     } catch { /* no stamp yet */ }
     const fp = fingerprintPath(stateDir, sid);
     const args = action === 'restart'
       ? ['seat', 'restart', '--member', addr, '--mode', 'fresh', '--source', 'hook', '--reason', `autopilot context-land-gate ${tier}`]
       : ['seat', 'clear', addr, '--reason', `autopilot handoff-landed ${tier} fp=${fp}`];
     const r = spawnSync(ft.bin(env), args, { encoding: 'utf8', timeout: TIMEOUT_MS, env });
-    try { fs.writeFileSync(stamp, String(Date.now())); } catch { /* best effort */ }
     const rc = r.error ? `error:${r.error.code || r.error.message}` : r.status;
     const out = {
       outcome: !r.error && r.status === 0 ? 'requested' : 'failed', rc,
       stderr: String(r.stderr || '').split('\n')[0].slice(0, 200),
     };
-    if (state && typeof state === 'object') {
-      state.autoRestart = { at: new Date().toISOString(), tier, action, fp, ...out };
+    // Cooldown starts only after the courier accepted the request. A failure is retried on the next Stop.
+    if (out.outcome === 'requested') {
+      try { fs.writeFileSync(stamp, String(Date.now())); } catch { /* best effort */ }
     }
-    return out;
+    return remember(state, tier, action, out, { fp });
   } catch (e) {
-    return { outcome: 'error', rc: String(e && e.message || e).slice(0, 100) };
+    return remember(state, tier, action, { outcome: 'error', rc: String(e && e.message || e).slice(0, 100) });
   }
 }
 

@@ -328,6 +328,42 @@ test('auto restart: disabled and excluded member send nothing', () => {
   try { ex.state('s1'); stop(ex.sb, 's1', ex.env); assert.strictEqual(ex.argv().length, 0); } finally { rm(ex.sb); }
 });
 
+test('auto restart: a rejected courier leaves the fire open, writes the result, and the next Stop retries', () => {
+  const t = restartSandbox();
+  const stub = path.join(t.sb.work, 'fleet');
+  fs.writeFileSync(stub, '#!/bin/sh\necho "$*" >> ' + JSON.stringify(path.join(t.sb.work, 'calls.log')) + '\nexit 1\n', { mode: 0o755 });
+  try {
+    t.state('s1');
+    const r = stop(t.sb, 's1', t.env);
+    assert.strictEqual(r.status, 0);
+    const st = JSON.parse(fs.readFileSync(path.join(t.sb.stateDir, 's1.json'), 'utf8'));
+    assert.notStrictEqual(st.landFire.t2.done, true);
+    assert.strictEqual(st.autoRestart.outcome, 'failed');
+    assert.strictEqual(fs.existsSync(path.join(t.sb.stateDir, 'autorestart-worker--claude.stamp')), false);
+    stop(t.sb, 's1', t.env);
+    assert.strictEqual(t.argv().length, 2);
+  } finally { rm(t.sb); }
+});
+
+test('soft trigger: Stop asks for a handoff only when nothing is in flight', () => {
+  const sb = sandbox();
+  try {
+    const sid = 'soft-only';
+    const bg = path.join(sb.work, 'bg.json');
+    const fleet = path.join(sb.work, 'fleet');
+    fs.writeFileSync(fleet, '#!/bin/sh\necho \'[]\'\n', { mode: 0o755 });
+    fs.writeFileSync(bg, JSON.stringify(['bg-1']));
+    writeState(sb, sid, { calls: 1, lastContext: 210000, landFire: { soft: { at: 1000, thr: 200000, blocks: 0, done: false } } });
+    const isolated = { HANDOFF_BG_COMMANDS_FILE: bg, FLEET_BIN: fleet, AUTOPILOT_DISPATCH_RUNS_DIR: '', HANDOFF_SCHEDULES_FILE: '' };
+    const busy = stop(sb, sid, isolated);
+    assert.notStrictEqual(decision(busy), 'block');
+    fs.writeFileSync(bg, '[]');
+    const quiet = stop(sb, sid, isolated);
+    assert.strictEqual(decision(quiet), 'block');
+    assert.match(quiet.stdout, /handoff/);
+  } finally { rm(sb); }
+});
+
 test('auto restart negative control: note missing (give-up path) sends nothing', () => {
   const t = restartSandbox({ valid: false });
   try {

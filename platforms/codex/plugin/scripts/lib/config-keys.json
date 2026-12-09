@@ -417,6 +417,37 @@
       "summary": "When true, context-land-gate keeps blocking Stop after T2 with no block cap for seats listed in t2_pct_by_seat (the PM seat by default) until the handoff is written; default false caps Stop blocks at 2."
     },
     {
+      "name": "context_budget.soft_trigger",
+      "kind": "config_key",
+      "audience": "user",
+      "type": "number",
+      "default": 200000,
+      "readers": [
+        "scripts/lib/config-path.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "context_budget.hard_trigger"
+      ],
+      "summary": "Soft land threshold in tokens (default 200000). PostToolUse only records landFire.soft. The Stop gate asks for a handoff when the turn ends and nothing is in flight."
+    },
+    {
+      "name": "context_budget.hard_trigger",
+      "kind": "config_key",
+      "audience": "user",
+      "type": "number",
+      "default": 260000,
+      "readers": [
+        "scripts/lib/config-path.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "context_budget.soft_trigger",
+        "context_budget.t2"
+      ],
+      "summary": "Hard land threshold in tokens (default 260000). At or above it, context-budget follows the current T2 land path even when the window-scaled T2 is higher."
+    },
+    {
       "name": "context_budget.auto_restart",
       "kind": "config_key",
       "audience": "user",

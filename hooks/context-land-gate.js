@@ -49,11 +49,12 @@ const { resolveFleetSeat } = require('./_shared/fleet-seat.js');
 const { lockStateFile, sessionIdOf, stateDirOf, sessionHandoffPath, storeSeat } = require('./context-budget-lib.js');
 const { gateHint } = require('./lib/gate-hint.js');
 const { requestAfterHandoff } = require('./lib/seat-auto-restart.js');
+const { inFlightSource, inFlightBusy } = require('../scripts/lib/handoff-profiles/common.js');
 const { gateStatus, noteBody, parse, classifyLandingRow } = require('../scripts/lib/handoff-note-validate.js');
 
 const MAX_BLOCKS = 2;
 const NOTE_MAX_BLOCKS = 3; // seat store path: three blocks, then the gate writes a `model_note: missing` handoff and lets go
-const TIERS = ['t3', 't2']; // highest first
+const TIERS = ['t3', 't2', 'soft']; // highest first; soft asks only at Stop and only with nothing in flight
 const HOOK_LIMIT_MS = 5000;
 const GIT_BUDGET_MS = HOOK_LIMIT_MS - 500; // one shared budget, under the hook limit
 const MIN_GIT_MS = 200;
@@ -258,6 +259,14 @@ function main() {
       return;
     }
     if (!fires || pending.length === 0) return;
+    // Soft trigger waits until the turn ends and nothing is in flight. Hard (t2/t3) still blocks now.
+    if (pending.every((t) => t === 'soft')) {
+      let busy = false;
+      try {
+        busy = inFlightBusy(inFlightSource({ timeoutMs: 1500, cwd, env: process.env, sessionId: sid }));
+      } catch { busy = false; }
+      if (busy) return;
+    }
     const newestFireAt = Math.max(...pending.map((t) => fires[t].at));
     // A seat with a fleet address is judged on its store: LATEST_WITH_NOTE must hold a valid, freshly written model
     // section newer than the last open_ids change (no mtime). A session without a fleet seat keeps the old file check.
@@ -275,9 +284,12 @@ function main() {
     }
 
     if (landed) {
-      for (const t of pending) fires[t].done = true;
       // Handoff note written and valid: ask the courier (opt-in; fail-open; never in the give-up path).
-      requestAfterHandoff({ tier: pending[0], sid, state: st, stateDir: stateDirOf(live.base), config: cfg });
+      // Fires stay open, and the cooldown stamp stays unwritten, unless the courier accepted the request.
+      const ar = requestAfterHandoff({ tier: pending[0], sid, state: st, stateDir: stateDirOf(live.base), config: cfg });
+      if (ar && ar.outcome === 'requested') {
+        for (const t of pending) fires[t].done = true;
+      }
       fs.writeFileSync(stateFile, JSON.stringify(st));
       return;
     }

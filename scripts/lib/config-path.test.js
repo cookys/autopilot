@@ -27,6 +27,20 @@ test('readContextBudget reads auto_action and fingerprint_files, defaulting clea
       context_budget: { auto_action: 'nope' },
     }));
     assert.equal(readContextBudget({ home, env: {} }).autoAction, 'clear');
+    assert.equal(bare.softTrigger, 200000);
+    assert.equal(bare.hardTrigger, 260000);
+    fs.writeFileSync(path.join(home, '.autopilot', 'config.json'), JSON.stringify({
+      context_budget: { soft_trigger: 180000, hard_trigger: 240000 },
+    }));
+    const triggers = readContextBudget({ home, env: {} });
+    assert.equal(triggers.softTrigger, 180000);
+    assert.equal(triggers.hardTrigger, 240000);
+    fs.writeFileSync(path.join(home, '.autopilot', 'config.json'), JSON.stringify({
+      context_budget: { soft_trigger: 'nope', hard_trigger: -1 },
+    }));
+    const ignored = readContextBudget({ home, env: {} });
+    assert.equal(ignored.softTrigger, 200000);
+    assert.equal(ignored.hardTrigger, 260000);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }

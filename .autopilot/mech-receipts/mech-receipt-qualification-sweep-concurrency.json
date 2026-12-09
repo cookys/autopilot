@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-10-qualification-sweep-concurrency.md@f30e50b1782a5f77cf6a9efc9114fcbddd09c66e#qualification-sweep-concurrency",
+  "plan_base_sha": "f30e50b1782a5f77cf6a9efc9114fcbddd09c66e",
+  "trio_artifact": "trio-qualification-sweep-concurrency.json",
+  "pm_ruling": "01M9EGW09SQ2F9VX9HPTYK5J91",
+  "note": "PM ruling 01M9EGW09SQ2F9VX9HPTYK5J91: one single-seat SHIP-AS-IS review (of ab3f0eb3c6f9735bc77aa89a36fd9f35de9fc92c) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "qualification-sweep-concurrency",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "ab3f0eb3c6f9735bc77aa89a36fd9f35de9fc92c",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/qualification-sweep.sh (CLI --concurrency validation, embedded Node roster parsing, plan_sweep, execute_sweep, run_seat), scripts/engine-qualify.js (runImplCasesParallel Atomics.wait timeout), platforms/codex/plugin/scripts/ mirrors, and hooks/tests/qualification-sweep.test.sh (4 concurrency cases); evidence=CLI --concurrency validates positive integers >= 1 with exit 2 and overrides per-seat roster concurrency (validated as integer >= 1 with exit 1) in both plan_sweep and execute_sweep/run_seat, both platforms/codex/plugin/scripts/ mirrors match scripts/ byte-for-byte (blob hashes 121efd4c9e and 32b8dffd0c), runImplCasesParallel bounds Atomics.wait with poolTimeoutMs and throws on timed-out, and hooks/tests/qualification-sweep.test.sh adds all 4 required concurrency cases with no out-of-scope changes or security/injection issues; conclusion=all specification requirements are satisfied across implementation, mirrors, and tests and no concrete in-scope failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/tmpdir/dispatch-review-log-XpmDbX",
+      "error": null,
+      "usage": {
+        "total_tokens": 20141,
+        "input_tokens": 7599,
+        "output_tokens": 12542,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "1a76f22c0c213752363332176b20a4c50f6b575da884de2e5655a698beb3a485",
+      "head_sha": "ab3f0eb3c6f9735bc77aa89a36fd9f35de9fc92c"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/engine-qualify.js",
+      "mode": "100755",
+      "before": "2adc6b3b71d3261d4e7f83a2bffb225e67d0449c",
+      "after": "32b8dffd0c788ba91aa1fa97c0302b5cc85bd8bf"
+    },
+    {
+      "path": "scripts/qualification-sweep.sh",
+      "mode": "100755",
+      "before": "8886aea326f694e597af78fa31a5352751ff75a9",
+      "after": "121efd4c9ec15defcd77434cce3eea6422f5ee62"
+    }
+  ]
+}

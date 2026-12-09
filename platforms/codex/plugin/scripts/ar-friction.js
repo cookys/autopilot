@@ -15,7 +15,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { spawn } = require('node:child_process');
 const { redactText } = require('./lib/ar-redact-rules');
 const accountRail = require('./lib/account-rail');
 
@@ -81,8 +81,21 @@ function minutesBetween(earlier, later) {
 
 function gateName(text) {
   if (!/hook error|BLOCKED|PreToolUse/.test(text)) return null;
-  const names = text.match(/[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+/g) || [];
-  return names.length ? names[names.length - 1] : '';
+  let cleaned = String(text || '');
+  try {
+    const redacted = redactText(cleaned);
+    if (!redacted || typeof redacted.text !== 'string') return '';
+    cleaned = redacted.text;
+  } catch {
+    return '';
+  }
+  cleaned = cleaned
+    .replace(/\/[^\s"'`]+/g, ' ')
+    .replace(/\b(?:[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?\.)+[a-z]{2,}\b/gi, ' ');
+  const names = cleaned.match(/[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+/g) || [];
+  const gate = names.length ? names[names.length - 1] : '';
+  if (!gate || textForbidden(gate)) return '';
+  return gate;
 }
 
 function bashFailed(name, text, isError) {
@@ -323,15 +336,61 @@ function parseModel(stdout) {
   return Array.isArray(parsed) ? { notes: parsed, answer: '' } : null;
 }
 
-function callModel(events, question) {
+function spawnCapture(command, args, input) {
+  return new Promise((resolve) => {
+    let stdout = '';
+    let stderr = '';
+    let child;
+    try {
+      child = spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    } catch (error) {
+      resolve({ error, status: null, stdout: '', stderr: '' });
+      return;
+    }
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+    }, 25000);
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk;
+      if (stdout.length > 1_000_000) child.kill('SIGKILL');
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      resolve({ error, status: null, stdout, stderr });
+    });
+    child.on('close', (status) => {
+      clearTimeout(timer);
+      resolve({ error: null, status, stdout, stderr });
+    });
+    if (input === undefined) child.stdin.end();
+    else child.stdin.end(input);
+  });
+}
+
+async function callModel(events, question) {
   if (!events.length) return null;
   const prompt = buildPrompt(events, question);
   const modelArgv = ['-p', '--model', 'haiku'];
   const override = process.env.AR_FRICTION_LLM_CMD;
-  let stdinFile = '';
+  let stdinDir = '';
+  const cleanup = () => {
+    if (!stdinDir) return;
+    const dir = stdinDir;
+    stdinDir = '';
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* already gone */ }
+  };
+  const onStop = (signal) => {
+    cleanup();
+    process.exit(signal === 'SIGINT' ? 130 : 143);
+  };
+  let armed = false;
   try {
     let command;
     let args;
+    let pipeInput = prompt;
     if (override) {
       command = override;
       args = modelArgv;
@@ -341,8 +400,10 @@ function callModel(events, question) {
       command = 'claude';
       args = modelArgv;
       if (layer.state === 'active') {
-        stdinFile = path.join(os.tmpdir(), `ar-friction-${process.pid}-${Date.now()}.txt`);
-        fs.writeFileSync(stdinFile, prompt, { mode: 0o600 });
+        stdinDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ar-friction-'));
+        fs.chmodSync(stdinDir, 0o700);
+        const stdinFile = path.join(stdinDir, 'stdin.txt');
+        fs.writeFileSync(stdinFile, prompt, { flag: 'wx', mode: 0o600 });
         const wrapped = accountRail.wrapClaude(command, args, {
           purpose: 'ar-friction',
           stdinFile,
@@ -350,22 +411,23 @@ function callModel(events, question) {
         });
         command = wrapped.command;
         args = wrapped.args;
+        pipeInput = undefined;
+        process.on('SIGINT', onStop);
+        process.on('SIGTERM', onStop);
+        armed = true;
       }
     }
-    const result = spawnSync(command, args, {
-      input: stdinFile ? undefined : prompt,
-      encoding: 'utf8',
-      timeout: 25000,
-      maxBuffer: 1_000_000,
-    });
+    const result = await spawnCapture(command, args, pipeInput);
     if (!result || result.error || result.status !== 0) return null;
     return parseModel(result.stdout);
   } catch {
     return null;
   } finally {
-    if (stdinFile) {
-      try { fs.unlinkSync(stdinFile); } catch { /* already gone */ }
+    if (armed) {
+      process.off('SIGINT', onStop);
+      process.off('SIGTERM', onStop);
     }
+    cleanup();
   }
 }
 
@@ -389,14 +451,7 @@ function clipChars(raw, max) {
 
 function cleanDesc(raw) {
   if (typeof raw !== 'string' || raw.length === 0) return '';
-  if (/[「」"'`]/.test(raw) || raw.includes('/')) return '';
-  let redacted;
-  try {
-    redacted = redactText(raw);
-  } catch {
-    return '';
-  }
-  if (!redacted || redacted.total > 0) return '';
+  if (textForbidden(raw)) return '';
   const chars = Array.from(raw);
   return chars.length > 40 ? chars.slice(0, 40).join('') : raw;
 }
@@ -595,7 +650,7 @@ function summaryText(rows, answer, question) {
   return textForbidden(joined) ? '(summary withheld)' : joined;
 }
 
-function extractMain(argv) {
+async function extractMain(argv) {
   const transcript = flag(argv, '--transcript');
   const seat = flag(argv, '--seat');
   const out = flag(argv, '--out');
@@ -621,6 +676,10 @@ function extractMain(argv) {
       st = fs.lstatSync(transcript);
     } catch {
       process.stderr.write('transcript not found\n');
+      return 2;
+    }
+    if (!st.isFile() || st.isSymbolicLink()) {
+      process.stderr.write('transcript not a regular file\n');
       return 2;
     }
     sources = [{ file: transcript, bytes: st.size, mtime: st.mtime }];
@@ -658,7 +717,7 @@ function extractMain(argv) {
   }
   if (categorySet.size) events = events.filter((event) => categorySet.has(event.category));
 
-  const model = callModel(events, question);
+  const model = await callModel(events, question);
   const notes = model ? model.notes : null;
   const drafted = applyModel(events, notes);
   const leak = drafted.some((row) => textForbidden(row.rawDesc));
@@ -668,6 +727,8 @@ function extractMain(argv) {
     return seal(copy);
   }).filter(Boolean);
 
+  // --out 與 stdout 用同一套 textForbidden：desc 已清空才寫檔；stdout 整次拒絕。
+  if (rows.some((row) => textForbidden(typeof row.desc === 'string' ? row.desc : ''))) return 4;
   if (!out && leak) return 4;
 
   const body = rows.map((row) => JSON.stringify(row)).join('\n');
@@ -754,7 +815,11 @@ function main(argv) {
 }
 
 if (require.main === module) {
-  process.exitCode = main(process.argv.slice(2));
+  Promise.resolve(main(process.argv.slice(2))).then((code) => {
+    process.exitCode = code;
+  }).catch(() => {
+    process.exitCode = 1;
+  });
 }
 
 module.exports = { main, callModel };

@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const { frictionSession, writeJsonl, line, toolUse, toolResult } = require('./lib/ar-friction-fixtures');
 const { makeFixture } = require('./lib/account-fixtures/shim-install');
@@ -14,11 +14,25 @@ const SCRIPT = path.join(__dirname, 'ar-friction.js');
 const SINCE = '2026-12-09T01:00:00.000Z';
 
 function run(args, envExtra) {
-  return spawnSync(process.execPath, [SCRIPT, ...args], {
-    cwd: ROOT,
-    encoding: 'utf8',
-    env: { ...process.env, ...envExtra },
-  });
+  const extra = envExtra || {};
+  const ownedHome = !extra.HOME;
+  const home = extra.HOME || fs.mkdtempSync(path.join(os.tmpdir(), 'ar-friction-home-'));
+  const env = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (key.startsWith('AR_FRICTION_') || key === 'CLAUDE_ACCOUNT_REGISTRY') continue;
+    env[key] = value;
+  }
+  env.HOME = home;
+  Object.assign(env, extra);
+  try {
+    return spawnSync(process.execPath, [SCRIPT, ...args], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      env,
+    });
+  } finally {
+    if (ownedHome) fs.rmSync(home, { recursive: true, force: true });
+  }
 }
 
 function writeStub(dir, body) {
@@ -185,6 +199,34 @@ test('a hetero worktree launch without remove is worktree_left', () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('a symlink or directory transcript exits 2 and is not read', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ar-friction-'));
+  const real = path.join(dir, 'real.jsonl');
+  writeJsonl(real, frictionSession());
+  const link = path.join(dir, 'link.jsonl');
+  fs.symlinkSync(real, link);
+  const mark = path.join(dir, 'called');
+  const stub = writeStub(dir, `require('node:fs').writeFileSync(${JSON.stringify(mark)}, 'x');\nprocess.exit(0);`);
+  const linked = run(
+    ['extract', '--transcript', link, '--seat', 'seat-a', '--since', SINCE],
+    { AR_FRICTION_LLM_CMD: stub }
+  );
+  assert.equal(linked.status, 2);
+  assert.equal(linked.stdout, '');
+  assert.equal(fs.existsSync(mark), false);
+  assert.match(linked.stderr, /transcript/);
+  const folder = path.join(dir, 'not-a-file');
+  fs.mkdirSync(folder);
+  const nested = run(
+    ['extract', '--transcript', folder, '--seat', 'seat-a', '--since', SINCE],
+    { AR_FRICTION_LLM_CMD: stub }
+  );
+  assert.equal(nested.status, 2);
+  assert.equal(nested.stdout, '');
+  assert.equal(fs.existsSync(mark), false);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test('extractor source names no non-Claude engine', () => {
   const src = fs.readFileSync(SCRIPT, 'utf8');
   for (const word of ['dispatch-hetero', 'cc-shim', 'endpoint', 'glm', 'qwen', 'grok', 'agy', 'codex']) {
@@ -207,6 +249,29 @@ function seatFile(dir, project, name, rows, mtimeMs) {
 function withMember(rows, member) {
   return [{ type: 'metadata', metadata: { member }, timestamp: '2026-12-09T00:30:00.000Z' }, ...rows];
 }
+
+test('seat discovery uses a sandbox HOME and ignores an inherited transcript root', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ar-friction-home-'));
+  const root = path.join(home, '.claude', 'projects');
+  const member = 'autopilot--claude';
+  const file = seatFile(root, 'proj', 'kept.jsonl', withMember(frictionSession(), member));
+  const stub = writeStub(home, PLAIN_STUB);
+  const prev = process.env.AR_FRICTION_TRANSCRIPT_ROOT;
+  process.env.AR_FRICTION_TRANSCRIPT_ROOT = path.join(home, 'missing-root');
+  try {
+    const res = run(
+      ['extract', '--seat', `ns/courier/${member}`, '--since', SINCE, '--task', 'TASKHOME'],
+      { AR_FRICTION_LLM_CMD: stub, HOME: home }
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const rows = res.stdout.split('\n---\n')[0].trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    assert.ok(rows.some((r) => r.bytes_in === fs.statSync(file).size));
+  } finally {
+    if (prev === undefined) delete process.env.AR_FRICTION_TRANSCRIPT_ROOT;
+    else process.env.AR_FRICTION_TRANSCRIPT_ROOT = prev;
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
 
 test('seat maps only in-window files for that member', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ar-friction-'));
@@ -312,6 +377,84 @@ process.stdin.on('end', () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('a blocked result does not carry a credential or hostname into gate, prompt, or jsonl', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ar-friction-'));
+  const secret = 'sk' + '-ant-api03-abcdefghijklmnopqrstuvwxyz'; // split so leak-guard does not read a literal key
+  const host = 'seat-a.example.com';
+  const transcript = path.join(dir, 'session.jsonl');
+  writeJsonl(transcript, [
+    line('assistant', '2026-12-09T02:20:00.000Z', [toolUse('g1', 'Bash', { command: 'cat secret' })]),
+    line('user', '2026-12-09T02:24:00.000Z', [toolResult(
+      'g1',
+      `hook error: PreToolUse BLOCKED by claude-home-read-guard at ${host} token ${secret}`,
+      true
+    )]),
+  ]);
+  const promptFile = path.join(dir, 'prompt.txt');
+  const stub = writeStub(dir, `
+let s = '';
+process.stdin.on('data', (d) => { s += d; });
+process.stdin.on('end', () => {
+  require('node:fs').writeFileSync(${JSON.stringify(promptFile)}, s);
+  const raw = s.slice(s.indexOf('['));
+  const events = JSON.parse(raw.slice(0, raw.lastIndexOf(']') + 1));
+  process.stdout.write(JSON.stringify(events.map((e) => ({ n: e.n, desc: '合成事件', verdict: 'right' }))));
+});
+`);
+  const out = path.join(dir, 'out.jsonl');
+  const res = run(
+    ['extract', '--transcript', transcript, '--seat', 'seat-a', '--since', SINCE, '--out', out, '--task', 'TASKGATE'],
+    { AR_FRICTION_LLM_CMD: stub }
+  );
+  assert.equal(res.status, 0, res.stderr);
+  const rows = readOut(out);
+  const gate = rows.find((r) => r.category === 'gate_block');
+  assert.ok(gate);
+  assert.equal(gate.gate, 'claude-home-read-guard');
+  const blob = fs.readFileSync(out, 'utf8') + fs.readFileSync(promptFile, 'utf8');
+  assert.equal(blob.includes(secret), false);
+  assert.equal(blob.includes('sk-ant-'), false);
+  assert.equal(blob.includes(host), false);
+  assert.equal(blob.includes('example.com'), false);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('a hostname in desc is absent from --out and from stdout', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ar-friction-'));
+  const host = 'box.example.com';
+  const transcript = path.join(dir, 'session.jsonl');
+  writeJsonl(transcript, frictionSession());
+  const stubBody = `
+let s = '';
+process.stdin.on('data', (d) => { s += d; });
+process.stdin.on('end', () => {
+  const raw = s.slice(s.indexOf('['));
+  const events = JSON.parse(raw.slice(0, raw.lastIndexOf(']') + 1));
+  process.stdout.write(JSON.stringify(events.map((e) => ({ n: e.n, desc: '見 ${host}', verdict: 'unknown' }))));
+});
+`;
+  const stub = writeStub(dir, stubBody);
+  const out = path.join(dir, 'out.jsonl');
+  const filed = run(
+    ['extract', '--transcript', transcript, '--seat', 'seat-a', '--since', SINCE, '--out', out],
+    { AR_FRICTION_LLM_CMD: stub }
+  );
+  assert.equal(filed.status, 0, filed.stderr);
+  const written = fs.readFileSync(out, 'utf8');
+  assert.equal(written.includes(host), false);
+  const rows = readOut(out);
+  assert.ok(rows.length > 0);
+  for (const row of rows) assert.equal(row.desc, '');
+  const printed = run(
+    ['extract', '--transcript', transcript, '--seat', 'seat-a', '--since', SINCE],
+    { AR_FRICTION_LLM_CMD: stub }
+  );
+  assert.equal(printed.status, 4);
+  assert.equal(printed.stdout, '');
+  assert.equal(printed.stdout.includes(host), false);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test('a forbidden description drops stdout and exits 4', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ar-friction-'));
   const transcript = path.join(dir, 'session.jsonl');
@@ -365,6 +508,53 @@ function extractWithFixture(fx) {
   ], { cwd: ROOT, encoding: 'utf8', env: fx.env, timeout: 60000 });
 }
 
+function waitFor(pred, ms) {
+  const deadline = Date.now() + ms;
+  return new Promise((resolve) => {
+    const tick = () => {
+      const found = pred();
+      if (found) return resolve(found);
+      if (Date.now() >= deadline) return resolve(null);
+      setTimeout(tick, 30);
+    };
+    tick();
+  });
+}
+
+test('account-layer stdin is a private random directory and a signal removes it', async () => {
+  const fx = makeFixture({ aliases: [{ alias: 'a' }] });
+  const transcript = path.join(fx.tmpDir, 'session.jsonl');
+  writeJsonl(transcript, frictionSession());
+  fx.shim.setControl({ default: { exit: 0, stdout: modelStdout(), hangMs: 4000 } });
+  const child = spawn(process.execPath, [
+    SCRIPT, 'extract', '--transcript', transcript, '--seat', 'seat-a', '--since', SINCE, '--task', 'TASK1',
+  ], { cwd: ROOT, env: fx.env });
+  let stdinDir = '';
+  try {
+    const found = await waitFor(() => {
+      const names = fs.readdirSync(fx.tmpDir).filter((name) => name.startsWith('ar-friction-'));
+      if (!names.length) return null;
+      const dir = path.join(fx.tmpDir, names[0]);
+      if (!fs.existsSync(path.join(dir, 'stdin.txt'))) return null;
+      return dir;
+    }, 5000);
+    assert.ok(found, 'stdin temp was not created');
+    const st = fs.lstatSync(found);
+    assert.equal(st.isDirectory(), true);
+    assert.equal(st.mode & 0o777, 0o700);
+    const stdinFile = path.join(found, 'stdin.txt');
+    assert.equal(fs.statSync(stdinFile).mode & 0o777, 0o600);
+    stdinDir = found;
+    child.kill('SIGTERM');
+    const exited = await waitFor(() => (child.exitCode !== null || child.signalCode !== null ? true : null), 3000);
+    assert.ok(exited, 'child did not exit after SIGTERM');
+    assert.equal(fs.existsSync(stdinDir), false);
+  } finally {
+    try { child.kill('SIGKILL'); } catch { /* already gone */ }
+    fx.cleanup();
+  }
+});
+
 test('N9 good: ar-friction.js registry present sends haiku through the account layer', () => {
   const fx = makeFixture({ aliases: [{ alias: 'a' }] });
   try {
@@ -405,8 +595,9 @@ test('N9 mutation: ar-friction.js invalid layer no longer returns before spawn',
   fs.writeFileSync(helper, `
     const { loadPatched } = require(${JSON.stringify(path.join(__dirname, 'lib/account-fixtures/shim-install.js'))});
     const patched = loadPatched(${JSON.stringify(SCRIPT)}, [["if (layer.state === 'invalid') return null;", ""]]);
-    const notes = patched.callModel([{ category: 'wait' }], '');
-    process.stdout.write(JSON.stringify({ notes }));
+    Promise.resolve(patched.callModel([{ category: 'wait' }], '')).then((notes) => {
+      process.stdout.write(JSON.stringify({ notes }));
+    });
   `);
   try {
     fs.chmodSync(fx.regFile, 0o644);

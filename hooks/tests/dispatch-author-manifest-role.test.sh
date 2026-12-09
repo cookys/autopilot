@@ -55,4 +55,41 @@ if (!(Date.parse(m.ended_at) > Date.parse(m.started_at))) {
 NODE
 assert_eq "0" "$?" "zero-delay author manifest ends after it starts"
 
+# BL-0486: the clamp branch derives ended_at from the clamped epoch via node
+# (fixed YYYY-MM-DDTHH:mm:ssZ), never via `date -d`. The date stub pins the same
+# second for start and end (forcing the clamp) and refuses -d outright.
+FIXED_BIN_STRICT="$TEST_TMP/fixed-bin-strict"
+mkdir -p "$FIXED_BIN_STRICT"
+cat > "$FIXED_BIN_STRICT/date" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  '-u +%Y-%m-%dT%H:%M:%SZ') printf '2026-11-21T00:00:00Z\n' ;;
+  '+%s') printf '1795228800\n' ;;
+  *' -d '*) echo "date: -d refused (BL-0486)" >&2; exit 1 ;;
+  *) exec /usr/bin/date "$@" ;;
+esac
+EOF
+chmod +x "$FIXED_BIN_STRICT/date"
+ZERO_STRICT_DIR="$TEST_TMP/runs-zero-delay-strict"
+mkdir -p "$ZERO_STRICT_DIR"
+env -u AUTOPILOT_DISPATCH_ROLE PATH="$FIXED_BIN_STRICT:$PATH" \
+  AUTOPILOT_DISPATCH_RUNS_DIR="$ZERO_STRICT_DIR" DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 \
+  "$SCRIPT" --runner claude-native --model claude-fable-5 --prompt-file "$PROMPT" \
+  --bin "$FAKE" --timeout 10s --run-id author-zero-delay-strict >/dev/null 2>&1
+node - "$ZERO_STRICT_DIR/author-zero-delay-strict.manifest.json" <<'NODE'
+const fs = require('fs');
+const m = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+if (m.ended_epoch !== m.started_epoch + 1) {
+  throw new Error(`ended_epoch ${m.ended_epoch} must equal started_epoch ${m.started_epoch} + 1`);
+}
+if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(m.ended_at)) {
+  throw new Error(`ended_at ${JSON.stringify(m.ended_at)} must match YYYY-MM-DDTHH:mm:ssZ`);
+}
+const expect = new Date((m.started_epoch + 1) * 1000).toISOString().replace(/\.000Z$/, 'Z');
+if (m.ended_at !== expect) {
+  throw new Error(`ended_at ${JSON.stringify(m.ended_at)} must be the UTC string of the clamped second (${expect})`);
+}
+NODE
+assert_eq "0" "$?" "zero-delay strict: clamped ended_at derived by node, date -d refused"
+
 finalize_test

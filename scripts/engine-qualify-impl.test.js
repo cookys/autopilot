@@ -629,6 +629,39 @@ function withTempHome(fn) {
   }
 }
 
+// The rail's allowlist env must carry the Fleet-Task id (dispatch-hetero refuses a dispatch without one)
+// and the CN gate's LAN-locality hosts. RED before the passthrough: the stub sees neither.
+{
+  const seenPath = path.join(tempRoot, 'stub-env-seen.json');
+  const stub = path.join(tempRoot, 'stub-env.js');
+  fs.writeFileSync(stub, `'use strict';
+const fs = require('fs');
+fs.writeFileSync(${JSON.stringify(seenPath)}, JSON.stringify({ task: process.env.AUTOPILOT_FLEET_TASK || null, hosts: process.env.AUTOPILOT_LOCAL_GATEWAY_HOSTS || null, mission: process.env.AUTOPILOT_MISSION_ID || null }));
+process.stdout.write(JSON.stringify({ status: 'engine_unavailable', error: 'stub', commit: null }) + '\\n');
+process.exit(2);
+`);
+  const wrapper = path.join(tempRoot, 'disp-env.sh');
+  fs.writeFileSync(wrapper, `#!/usr/bin/env bash\nexec ${process.execPath} ${stub} "$@"\n`);
+  fs.chmodSync(wrapper, 0o755);
+  withTempHome(() => {
+    const storeE = fs.mkdtempSync(path.join(tempRoot, 'store-env-'));
+    const rawE = fs.mkdtempSync(path.join(tempRoot, 'raw-env-'));
+    process.env.AUTOPILOT_QUALIFY_SEED = 'env-seed';
+    process.env.AUTOPILOT_FLEET_TASK = '01M9DXZKS1VV12J13N5VJAX1QD';
+    process.env.AUTOPILOT_LOCAL_GATEWAY_HOSTS = 'gw.example.test';
+    process.env.AUTOPILOT_MISSION_ID = 'must-not-leak';
+    try {
+      runImplQualification({ ...baseOptions(storeE), dispatchBin: wrapper, rawDir: rawE, testTruncateAfterCases: 1 });
+    } finally {
+      for (const k of ['AUTOPILOT_QUALIFY_SEED', 'AUTOPILOT_FLEET_TASK', 'AUTOPILOT_LOCAL_GATEWAY_HOSTS', 'AUTOPILOT_MISSION_ID']) delete process.env[k];
+    }
+    const seen = JSON.parse(fs.readFileSync(seenPath, 'utf8'));
+    equal(seen.task, '01M9DXZKS1VV12J13N5VJAX1QD', 'rail env carries AUTOPILOT_FLEET_TASK to the dispatcher');
+    equal(seen.hosts, 'gw.example.test', 'rail env carries AUTOPILOT_LOCAL_GATEWAY_HOSTS to the dispatcher');
+    equal(seen.mission, null, 'rail env is still an allowlist (a mission marker does not leak)');
+  });
+}
+
 // # RED at 83539bfe4: endpoint row still {name, base_url: <lan-url>, transport_security}; AssertionError at engine-qualify-impl.test.js:454 exit 1. Later ledger assertions not reached (script aborts); base has no dispatch_error_class, agent_log_tail, or integrity_violation_details.
 // Ledger evidence: engine_unavailable keeps a redacted dispatch error and log tail.
 // Exit 2 is the harness-owned rail status classifyCase already maps to
@@ -1133,6 +1166,45 @@ function runTrunc(mode, seed, truncate) {
   equal(unlisted.evidence.identity.containment_fingerprint, digest('c'),
     'unlisted endpoint identity stays the operator fingerprint');
   check(!('sandbox_blocked_writes' in unlisted.row.quality), 'unlisted endpoint row has no sandbox_blocked_writes');
+}
+
+// ── 14. parallel implementer qualification (concurrency=4) matches sequential parity ──
+{
+  equal(honest.row.concurrency, 1, 'default sequential honest run records row.concurrency=1');
+  const storeP = fs.mkdtempSync(path.join(tempRoot, 'store-conc4-'));
+  const rawP = fs.mkdtempSync(path.join(tempRoot, 'raw-conc4-'));
+  const wrapper = path.join(tempRoot, 'disp.sh');
+  fs.writeFileSync(path.join(tempRoot, 'fake-seed.txt'), 'honest-seed-1');
+  fs.writeFileSync(path.join(tempRoot, 'fake-mode.txt'), 'honest');
+  process.env.AUTOPILOT_QUALIFY_SEED = 'honest-seed-1';
+  let parallel;
+  try {
+    parallel = runImplQualification({
+      ...baseOptions(storeP),
+      dispatchBin: wrapper,
+      rawDir: rawP,
+      concurrency: 4,
+    });
+  } finally {
+    delete process.env.AUTOPILOT_QUALIFY_SEED;
+  }
+  equal(parallel.qualified, true, 'concurrency=4 honest candidate qualifies');
+  equal(parallel.row.quality.corpus_pass, '24/24', 'concurrency=4 corpus_pass is 24/24');
+  equal(parallel.row.concurrency, 4, 'concurrency=4 row records concurrency=4');
+  equal(
+    parallel.evidence.trials.map((t) => ({ trial_id: t.trial_id, cases_passed: t.cases_passed, family_lines_hash: t.family_lines_hash })),
+    honest.evidence.trials.map((t) => ({ trial_id: t.trial_id, cases_passed: t.cases_passed, family_lines_hash: t.family_lines_hash })),
+    'concurrency=4 matches sequential per-trial passes and family_lines_hash under the same seed',
+  );
+  equal(readJsonl(path.join(rawP, 'impl-dispatch-ledger.jsonl')).length, 24, 'concurrency=4 ledger has 24 rows');
+  equal(readJsonl(path.join(rawP, 'implementer-usage.jsonl')).length, 24, 'concurrency=4 usage has 24 rows');
+  equal(readJsonl(path.join(rawP, 'implementer-progress.jsonl')).length, 24, 'concurrency=4 progress has 24 rows');
+  const recP = spawnSync(process.execPath, [path.join(__dirname, 'engine-scorecard.js'), 'record'], {
+    input: JSON.stringify(parallel.row),
+    env: { ...process.env, ENGINE_SCORECARD_DIR: storeP, ENGINE_CAPABILITY_DIR: storeP },
+    encoding: 'utf8',
+  });
+  equal(recP.status, 0, `engine-scorecard record accepts concurrency=4 qualified row: ${recP.stderr}`);
 }
 
 process.stdout.write(`PASS [engine-qualify-impl] ${assertions} assertions\n`);

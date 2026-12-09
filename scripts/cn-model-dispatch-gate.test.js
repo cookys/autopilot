@@ -70,6 +70,15 @@ test('(f) a local endpoint name resolving to an external host is refused', () =>
   const got = check({ runner: 'cc-shim', model: 'qwen', endpoint: 'qwen_local', cwd, files: [prompt], env: { ...endpointEnv('qwen_local', 'https://external.example/v1'), AUTOPILOT_CONFIG: config } });
   assert.equal(got.cls, 'local_name_external_host');
 }));
+test('(f2) qwen4_35b_local is a registered local name, but only when it resolves to a local host', () => fixture((root) => {
+  const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);
+  const config = path.join(root, 'config.json'); fs.writeFileSync(config, '{}');
+  const ext = check({ runner: 'cc-shim', model: 'Qwen4-35B-A3B', endpoint: 'qwen4_35b_local', cwd, files: [prompt], env: { ...endpointEnv('qwen4_35b_local', 'https://external.example/v1'), AUTOPILOT_CONFIG: config } });
+  assert.equal(ext.allowed, false, 'the name alone never admits an external host');
+  assert.equal(ext.cls, 'local_name_external_host');
+  const loc = check({ runner: 'cc-shim', model: 'Qwen4-35B-A3B', endpoint: 'qwen4_35b_local', cwd, files: [prompt], env: { ...endpointEnv('qwen4_35b_local', 'http://127.0.0.1:30010/v1'), AUTOPILOT_CONFIG: config } });
+  assert.equal(loc.allowed, true, 'a loopback resolution of the registered name is local');
+}));
 test('(g) an unresolved operator for a Chinese model fails closed', () => fixture((root) => {
   const cwd = path.join(root, 'sandbox'); fs.mkdirSync(cwd); const prompt = brief(cwd);
   const got = check({ runner: 'kimi', model: 'kimi', endpoint: 'mystery', cwd, files: [prompt], env: endpointEnv('mystery', 'https://unlisted.example/v1') });

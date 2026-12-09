@@ -1,7 +1,7 @@
 {
  "$schema": "https://json-schema.org/draft/2020-12/schema",
  "$id": "https://cookys.github.io/model-dyno/schemas/qualification-seat.schema.json",
- "title": "qualification seat file for engine-qualify --seat-file. Eight identity fields, strict TOKEN, no extras.",
+ "title": "qualification seat file for engine-qualify --seat-file. Eight identity fields (strict TOKEN), optional implementer concurrency (>= 1), no other extras.",
  "type": "object",
  "additionalProperties": false,
  "required": [
@@ -15,6 +15,10 @@
   "corpus_version"
  ],
  "properties": {
+  "concurrency": {
+   "type": "integer",
+   "minimum": 1
+  },
   "engine": {
    "type": "string",
    "pattern": "^[A-Za-z0-9._:()/-](?:[A-Za-z0-9 ._:()/-]{0,126}[A-Za-z0-9._:()/-])?$"

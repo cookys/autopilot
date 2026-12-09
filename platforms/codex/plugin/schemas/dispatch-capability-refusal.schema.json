@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://autopilot.local/schemas/dispatch-capability-refusal.schema.json",
+  "title": "DispatchCapabilityRefusal",
+  "description": "dispatch-hetero.sh refuses before creating a worktree when the selected runner mode lacks a required capability, or when --needs tries to lower a declared need. Exit 6.",
+  "type": "object",
+  "required": ["status", "error"],
+  "properties": {
+    "status": { "type": "string", "const": "capability_refused" },
+    "error": { "type": "string" },
+    "runner": { "type": "string" },
+    "worktree": { "type": "null" },
+    "dispatcher_called": { "type": "boolean", "const": false }
+  },
+  "additionalProperties": true
+}

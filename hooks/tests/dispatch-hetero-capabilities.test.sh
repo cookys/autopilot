@@ -9,9 +9,19 @@ export DISPATCH_QUIET=1
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
   AUTOPILOT_PARENT_RUN_ID AUTOPILOT_RECONCILE_RECEIPT AUTOPILOT_WORKTREE_ROOT_RUN_ID \
   AUTOPILOT_DISPATCH_DEPTH AUTOPILOT_UPSTREAM_TASK_ID AUTOPILOT_FLEET_TASK 2>/dev/null || true
-unset GIT_CONFIG_COUNT GIT_ALLOW_PROTOCOL
+unset GIT_CONFIG_COUNT GIT_ALLOW_PROTOCOL FORCE_COLOR NO_COLOR
 export HOME="$TEST_TMP/home"
 mkdir -p "$HOME"
+# A missing fleet binary fail-opens and writes a note on stderr before the capability line.
+FLEET_STUB="$TEST_TMP/fleet-stub"
+cat > "$FLEET_STUB" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' '{"status":"open"}'
+exit 0
+EOF
+chmod +x "$FLEET_STUB"
+export FLEET_BIN="$FLEET_STUB"
+export AUTOPILOT_HUB_BREAKER=0
 export ENGINE_CAPABILITY_DIR="$TEST_TMP/cap"
 mkdir -p "$ENGINE_CAPABILITY_DIR"
 export AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/session-mode"
@@ -60,7 +70,8 @@ run_dispatch() {
   local err="$1"; shift
   (
     cd "$SBX" || exit 99
-    bash "$SCRIPT" --no-verify-tip --context-window off --timeout 60s "$@"
+    bash "$SCRIPT" --no-verify-tip --context-window off --timeout 60s \
+      --fleet-task 01M9BD3C4R8MSM7APD6ZWPYW6W "$@"
   ) >"$TEST_TMP/out.json" 2>"$err"
 }
 
@@ -80,10 +91,6 @@ printf 'Engine: agy\nRole: implementer\nLane: p2\nSize: S\nUsed-by: e2e\nedit a 
 run_dispatch "$TEST_TMP/e1" --runner agy --pin-reason "test fixture" --agy-edit-only --needs shell \
   --agy-bin "$AGY" --branch feat/cap-agy-edit --prompt-file "$PROMPT"
 RC=$?
-echo "RC=$RC" > /tmp/cap-case1.txt
-cat "$TEST_TMP/e1" >> /tmp/cap-case1.txt
-echo '---' >> /tmp/cap-case1.txt
-cat "$TEST_TMP/out.json" >> /tmp/cap-case1.txt
 assert_eq "$RC" 6 "agy edit-only + shell exits 6"
 assert_contains "$(head -1 "$TEST_TMP/e1")" "capability_missing: shell" "stderr names shell"
 assert_contains "$(head -1 "$TEST_TMP/e1")" "row agy-edit-only" "stderr names the row"
@@ -112,6 +119,7 @@ RC=$?
 assert_eq "$RC" 6 "codex + git_remote exits 6"
 assert_contains "$(head -1 "$TEST_TMP/e3")" "capability_missing: git_remote" "stderr names git_remote"
 assert_eq "$BEFORE" "$(wt_count)" "codex remote refusal creates no worktree"
+assert_eq "0" "$(git -C "$SBX" branch --list feat/cap-codex-remote | wc -l | tr -d ' ')" "codex remote refusal creates no branch"
 
 # 4. codex + git_local dispatches
 PROMPT="$TEST_TMP/p4.txt"
@@ -121,6 +129,7 @@ ISO="$TEST_TMP/codex-iso.log"
   cd "$SBX" || exit 99
   CODEX_HOME="$CTRL" CONTROLLER_CODEX_HOME="$CTRL" CODEX_ISOLATION_LOG="$ISO" CODEX_THREAD_ID=controller-thread \
     bash "$SCRIPT" --no-verify-tip --context-window off --timeout 60s \
+    --fleet-task 01M9BD3C4R8MSM7APD6ZWPYW6W \
     --runner codex --pin-reason "test fixture" --model gpt-6.1-terra --needs git_local \
     --codex-bin "$CODEX" --branch feat/cap-codex-local --prompt-file "$PROMPT"
 ) >"$TEST_TMP/out.json" 2>"$TEST_TMP/e4"

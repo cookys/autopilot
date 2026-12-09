@@ -42,20 +42,38 @@ try {
   assert(!over.includes('不要重跑'), 'overflow: must not say do not re-run');
   assert(over.includes('--all'), 'overflow: keeps the fetch-the-rest pointer');
   // compact 摘要永遠省略內容：留補查指引。
-  const compact = buildResumeBlock({ source: 'compact', session_id: 'sd2' }, { env, runner });
-  assert(!compact.includes('不要重跑') && compact.includes('--all'), 'compact: keeps --all pointer');
-  assert(!digestResume(resumeOut).includes('不要重跑'), 'digest: no do-not-re-run');
+  const bigRunner = () => ({ status: 0, stdout: ['IN_FLIGHT (20)', ...Array.from({ length: 20 }, (_, i) => `01M9DQ3B45GFMMX21QWG6Y0P${String(i).padStart(2, '0')} ${'v'.repeat(100)}`)].join('\n'), stderr: '' });
+  const compact = buildResumeBlock({ source: 'compact', session_id: 'sd2' }, { env, runner: bigRunner });
+  assert(!compact.includes('不要重跑') && compact.includes('--all'), 'compact overflow: keeps --all pointer');
+  assert(!digestResume(big, { maxChars: 800 }).includes('不要重跑'), 'digest: no do-not-re-run');
+  // 3. digest 沒超過 maxChars：不附「其餘自己查」。
+  assert(!digestResume(resumeOut, { maxChars: 800 }).includes('其餘自己查'), 'digest within cap: no pointer');
+  assert(digestResume(bigRunner().stdout, { maxChars: 800 }).includes('其餘自己查'), 'digest over cap: pointer');
+  // 1. 溢位補查句帶實際 member/role，不留字面 <role>/<member>。
+  assert(/--role pm --all/.test(over) && !/<role>|<member>|<你的席位>/.test(over), 'overflow footer carries real seat/role');
+  // 2. err 有值：不出現「不要重跑」（clear 完整路徑與 cap 路徑皆然），也不與「先自己跑」並存。
+  const errRunner = () => ({ status: 0, stdout: resumeOut, stderr: 'ERRLINE_X something degraded' });
+  const withErr = buildResumeBlock(payload, { env, runner: errRunner });
+  assert(withErr.includes('ERRLINE_X') && !withErr.includes('不要重跑'), 'clear (full path) + err: no do-not-re-run');
+  const withErr2 = buildResumeBlock(payload, { env, runner: errRunner, skipHandoff: true });
+  assert(withErr2.includes('ERRLINE_X') && !withErr2.includes('不要重跑'), 'clear (cap path) + err: no do-not-re-run');
+  // 4. 清除完整路徑若 out 本身含「已省略 N 列」，同 capFooter 條件，不說不要重跑。
+  const omitted = buildResumeBlock(payload, { env, runner: () => ({ status: 0, stdout: resumeOut + 'PLAN_GAPS 已省略 3 列\n', stderr: '' }) });
+  assert(!omitted.includes('不要重跑') && omitted.includes('--all'), 'clear full path with omission marker: pointer, no do-not-re-run');
   // startup 溢位同樣保留補查指引。
   const startup = buildResumeBlock({ source: 'startup', session_id: 'sd3' }, { env, runner: () => ({ status: 0, stdout: big, stderr: '' }) });
   assert(!startup.includes('不要重跑') && startup.includes('--all'), 'startup overflow: pointer kept');
+  assert(!/<role>|<member>/.test(startup), 'startup footer has no literal placeholders');
+
   // 4. 交接檔範本不再要求重查／重讀 resume。
   const rf = path.join(tmp, 'resume.txt'); fs.writeFileSync(rf, resumeOut);
   const out = path.join(tmp, 'out.md');
   const r = spawnSync('node', [path.join(__dirname, '../../scripts/pm-handoff-write.js'), '--sid', 'x', '--resume-file', rf, '--out', out, '--operator-file', rf], { env: { ...env, PATH: process.env.PATH }, encoding: 'utf8', timeout: 20000 });
   assert.strictEqual(r.status, 0, r.stderr);
   const body = fs.readFileSync(out, 'utf8');
-  assert(!/不要重跑 fleet pm resume。|已由 SessionStart 各注入一次/.test(body), 'snapshot must not hardcode do-not-re-run');
-  assert(/若本輪已看到 resume 區塊就不要重跑/.test(body) && /讀不到或被截斷，就跑 fleet pm resume/.test(body), 'conditional wording');
+  // 新舊句都要認得：無條件句、舊的「有看到區塊就不要重跑」句都不得出現。
+  assert(!/不要重跑 fleet pm resume。|已由 SessionStart 各注入一次|若本輪已看到 resume 區塊就不要重跑|依 SessionStart 已載入/.test(body), 'snapshot must not hardcode or use the weaker condition');
+  assert(/若本輪已看到完整的 resume 區塊才不要重跑/.test(body) && /沒看到、讀不到或被截斷，就跑 fleet pm resume/.test(body), 'conditional wording');
 
   // 5. 經過 session-start：舊式 reader 已注入交接（handoffInjected）時，resume 區塊不再帶第二份。
   const repo = path.join(tmp, 'repo'); fs.mkdirSync(repo);

@@ -325,6 +325,8 @@ function originPins() {
   return DEFAULT_ORIGIN_PINS;
 }
 function normalizeOrigin(url) {
+  // '#', '?', '\\' or whitespace let userinfo/fragment tricks hide the real host (https://evil#@github.com/...): fail closed.
+  if (typeof url !== 'string' || /[#?\\\s]/.test(url)) return '';
   let m = url.match(/^(?:ssh|https?|git):\/\/(?:[^@/]+@)?([^/]+)\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/i);
   if (!m) m = url.match(/^(?:[^@/:]+@)?([A-Za-z0-9.-]+):([^/:]+)\/([^/]+?)(?:\.git)?\/?$/);
   return m ? `${m[1]}/${m[2]}/${m[3]}`.toLowerCase() : '';

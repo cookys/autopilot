@@ -32,6 +32,8 @@ const apScp = repo('apscp', 'git' + String.fromCharCode(64) + 'github.com:cookys
 const apAlias = repo('apalias', 'git' + String.fromCharCode(64) + 'github-autopilot:cookys/autopilot.git');
 const evilHost = repo('evilhost', 'https://evil.example/x/autopilot.git');
 const evilHost2 = repo('evilhost2', 'https://evil.example/cookys/autopilot.git');
+const evilFrag = repo('evilfrag', 'https://evil.example#' + String.fromCharCode(64) + 'github.com/cookys/autopilot');
+const evilQuery = repo('evilquery', 'https://evil.example?' + String.fromCharCode(64) + 'github.com/cookys/autopilot');
 const evilOwner = repo('evilowner', 'https://github.com/evil/fleet.git');
 const localPath = repo('localpath', '/tmp/x/fleet');
 const evilScp = repo('evilscp', 'git' + String.fromCharCode(64) + 'evil:y/fleet');
@@ -51,12 +53,12 @@ test('lane inferred from origin for autopilot and fleet', () => {
 
 test('negative: other repos, look-alike names, no remote, bad dir infer nothing', () => {
   const { laneFromRepo } = require(POLICY);
-  for (const d of [other, evil, evilHost, evilHost2, evilOwner, localPath, evilScp, none, path.join(tmp, 'missing'), '']) assert.strictEqual(laneFromRepo(d), '', d);
+  for (const d of [other, evil, evilHost, evilHost2, evilFrag, evilQuery, evilOwner, localPath, evilScp, none, path.join(tmp, 'missing'), '']) assert.strictEqual(laneFromRepo(d), '', d);
 });
 
 test('gate: brief with no Lane in an autopilot repo passes for a cloud CN engine; the same brief elsewhere is refused', () => {
   assert.strictEqual(gate(['--prompt-file', noLane, '--repo-dir', ap, '--engine', 'minimax', '--endpoint', 'minimax']).status, 0);
-  for (const d of [other, evil, evilHost, evilHost2, evilOwner, localPath, evilScp, none]) {
+  for (const d of [other, evil, evilHost, evilHost2, evilFrag, evilQuery, evilOwner, localPath, evilScp, none]) {
     assert.strictEqual(gate(['--prompt-file', noLane, '--repo-dir', d, '--engine', 'minimax', '--endpoint', 'minimax']).status, 3, `refused in ${path.basename(d)}`);
   }
   assert.strictEqual(gate(['--prompt-file', noLane, '--engine', 'minimax', '--endpoint', 'minimax']).status, 3, 'no --repo-dir: unchanged');

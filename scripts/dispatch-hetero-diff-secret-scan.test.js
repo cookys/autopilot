@@ -83,6 +83,13 @@ function railEnv(dir) {
   env.AUTOPILOT_DISPATCH_RUNS_DIR = path.join(dir, 'runs');
   env.AUTOPILOT_OUTBOUND_SCAN_ALLOW = path.join(dir, 'no-allow');
   fs.mkdirSync(env.AUTOPILOT_DISPATCH_RUNS_DIR, { recursive: true });
+  // Match hooks/tests/lib.sh: dispatch-hetero's disk-guard refuses below 20% free on the worktree
+  // filesystem; suite results must not depend on how full the host disk (e.g. /tmp) is.
+  if (!env.AUTOPILOT_DISK_GUARD_FAKE_STATFS) {
+    const fakeStatfs = path.join(dir, 'disk-guard-fake-statfs.json');
+    fs.writeFileSync(fakeStatfs, '{"free_pct":50}\n');
+    env.AUTOPILOT_DISK_GUARD_FAKE_STATFS = fakeStatfs;
+  }
   for (const key of [
     'AUTOPILOT_PARENT_RUN_ID',
     'AUTOPILOT_ROOT_RUN_ID',

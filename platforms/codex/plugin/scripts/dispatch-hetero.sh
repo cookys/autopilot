@@ -7266,16 +7266,218 @@ grok_boundary_arm() {
   GROK_BOUNDARY_PREFIX=(strace -f -q -s 4096 -o "$GROK_BOUNDARY_LOG" -e trace=chdir,fchdir,clone,clone3,fork,vfork,open,openat,openat2,creat,unlink,unlinkat,rename,renameat,renameat2,mkdir,mkdirat,rmdir,truncate,symlink,symlinkat,link,linkat --)
 }
 
+# --- Child-process environment allowlist (chain protection A) ---------------------------------
+# Every heterogeneous implementer worker spawned by run_worker runs under `env -i` so ambient
+# secrets (unrelated AUTOPILOT_ENDPOINT_*_TOKEN, CLAUDE_CODE_MESSAGING_TOKEN, SECRET_*, cloud
+# keys, etc.) never leak into the worker process. Only the variables listed here — plus the
+# rail-constructed session/git-boundary assignments added in worker_env_build — reach the child.
+#
+# Base allowlist (forwarded from caller env only when set and non-empty, for every runner):
+#   PATH                    — executable lookup for the runner binary and worker tools
+#   HOME                    — home directory (overridden to scratch/sandbox HOME when isolated)
+#   LANG, LC_ALL, LC_CTYPE, LC_MESSAGES — locale / UTF-8 encoding
+#   TMPDIR                  — temp directory (overridden to sandbox TMPDIR when isolated)
+#   TZ, TERM                — non-secret timezone and terminal capability hints
+#   AUTOPILOT_EVIDENCE_NOTES — rail-owned path where the worker writes ## Tests / ## Risk notes
+#   GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL, GIT_COMMITTER_NAME, GIT_COMMITTER_EMAIL
+#                           — git commit identity when supplied via env (e.g. agy commits)
+#   GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM, GIT_CEILING_DIRECTORIES
+#                           — git config / discovery isolation controls
+WORKER_ENV_ALLOWLIST_BASE=(
+  PATH
+  HOME
+  LANG
+  LC_ALL
+  LC_CTYPE
+  LC_MESSAGES
+  TMPDIR
+  TZ
+  TERM
+  AUTOPILOT_EVIDENCE_NOTES
+  GIT_AUTHOR_NAME
+  GIT_AUTHOR_EMAIL
+  GIT_COMMITTER_NAME
+  GIT_COMMITTER_EMAIL
+  GIT_CONFIG_GLOBAL
+  GIT_CONFIG_NOSYSTEM
+  GIT_CEILING_DIRECTORIES
+)
+
+# Per-runner allowlists (forwarded ONLY for the active runner, only when set and non-empty):
+#   cc-shim       — ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN travel via the 0600 endpoint
+#                   file read inside the worker shell (never inherited from parent env);
+#                   CLAUDE_CONFIG_DIR, HOME, ANTHROPIC_CUSTOM_HEADERS (validated) and
+#                   ENABLE_TOOL_SEARCH are set explicitly on the exec env line. When
+#                   --gate-rules is armed, AUTOPILOT_LIVE_DIR (or XDG_RUNTIME_DIR) lets
+#                   hooks/per-turn-gate.js locate the armed gate file.
+#   claude-native — legacy seeded path needs CLAUDE_CODE_OAUTH_TOKEN (seat token, PM 01M7975S),
+#                   AUTOPILOT_TOKEN_SEAT, AUTOPILOT_SESSION_MODE_DIR; active account-registry
+#                   path spawns node scripts/claude-account.js run (which applies its own strict
+#                   account-env.js allowlist before spawning claude) and needs its locator/config
+#                   variables.
+#   codex         — OPENAI_API_KEY, OPENAI_BASE_URL, CODEX_API_KEY (CODEX_HOME is set
+#                   explicitly by the codex arm).
+#   grok          — XAI_API_KEY, GROK_API_KEY, XAI_BASE_URL, GROK_BASE_URL.
+#   agy           — GEMINI_API_KEY, GOOGLE_API_KEY plus the agy-stream-json.js transport bounds
+#                   listed in WORKER_ENV_ALLOWLIST_AGY.
+#   qoderclicn    — QODER_API_KEY, QODER_BASE_URL, QODER_PERSONAL_ACCESS_TOKEN.
+#   opencode      — OPENCODE_API_KEY (opencode-containment.js passes HOME/XDG_*/OPENCODE_CONFIG_*
+#                   explicitly via OC_ENV).
+#   kimi (CLI)    — KIMI_MODEL_THINKING_EFFORT (exported by the effort gate), KIMI_API_KEY,
+#                   KIMI_BASE_URL, MOONSHOT_API_KEY.
+#   cursor / kimi (broker) — broker socket / work-root locators read by cursor-broker-run.js.
+#   pi            — PI_RPC_* supervisor knobs, PI_MODELS_JSON, PI_CODING_AGENT_DIR, plus only
+#                   the active PI_RPC_PROVIDER's token/endpoint variable.
+WORKER_ENV_ALLOWLIST_CCSHIM=()
+WORKER_ENV_ALLOWLIST_CNATIVE_LEGACY=(
+  CLAUDE_CODE_OAUTH_TOKEN
+  AUTOPILOT_TOKEN_SEAT
+  AUTOPILOT_SESSION_MODE_DIR
+)
+WORKER_ENV_ALLOWLIST_CNATIVE_ACCOUNT=(
+  CLAUDE_CODE_OAUTH_TOKEN
+  AUTOPILOT_TOKEN_SEAT
+  AUTOPILOT_SESSION_MODE_DIR
+  AUTOPILOT_ACCOUNTS_DIR
+  AUTOPILOT_LIVE_DIR
+  AUTOPILOT_STATE_DIR
+  AUTOPILOT_CONFIG
+  AUTOPILOT_CONFIG_FILE
+  AUTOPILOT_ACCOUNT_MODE
+  AUTOPILOT_QUOTA_PROBE_DEMAND
+  AUTOPILOT_CODEFORGE_COLLECT
+  XDG_RUNTIME_DIR
+  XDG_STATE_HOME
+  XDG_CONFIG_HOME
+  SSH_AUTH_SOCK
+  SSH_AGENT_PID
+)
+WORKER_ENV_ALLOWLIST_CODEX=(
+  OPENAI_API_KEY
+  OPENAI_BASE_URL
+  CODEX_API_KEY
+)
+WORKER_ENV_ALLOWLIST_GROK=(
+  XAI_API_KEY
+  GROK_API_KEY
+  XAI_BASE_URL
+  GROK_BASE_URL
+)
+WORKER_ENV_ALLOWLIST_AGY=(
+  GEMINI_API_KEY
+  GOOGLE_API_KEY
+  AUTOPILOT_AGY_STDIN_MAX_BYTES
+  AUTOPILOT_AGY_FILE_MAX_BYTES
+  AUTOPILOT_AGY_FILE_FALLBACK
+  AUTOPILOT_AGY_INPUT_TOKEN_CEILING
+)
+WORKER_ENV_ALLOWLIST_QODER=(
+  QODER_API_KEY
+  QODER_BASE_URL
+  QODER_PERSONAL_ACCESS_TOKEN
+)
+WORKER_ENV_ALLOWLIST_OPENCODE=(
+  OPENCODE_API_KEY
+)
+WORKER_ENV_ALLOWLIST_KIMI_CLI=(
+  KIMI_MODEL_THINKING_EFFORT
+  KIMI_API_KEY
+  KIMI_BASE_URL
+  MOONSHOT_API_KEY
+)
+WORKER_ENV_ALLOWLIST_BROKER=(
+  AUTOPILOT_CURSOR_BROKER_SOCK
+  AUTOPILOT_CURSOR_WORK_ROOT
+  AUTOPILOT_KIMI_BROKER_SOCK
+  AUTOPILOT_KIMI_BROKER_WORK_ROOT
+  AUTOPILOT_KIMI_BROKER_MODEL_PATTERN
+)
+WORKER_ENV_ALLOWLIST_PI=(
+  PI_RPC_PROVIDER
+  PI_RPC_EVENT_LOG
+  PI_RPC_STALL_PROBE_SECS
+  PI_RPC_MAX_SECS
+  PI_RPC_DIRECTIVE_POLL_SECS
+  PI_MODELS_JSON
+  PI_CODING_AGENT_DIR
+)
+WORKER_ENV_CNATIVE_ACCOUNT=0
+
+worker_env_build() {
+  WORKER_ENV_ARGS=()
+  local -a names=("${WORKER_ENV_ALLOWLIST_BASE[@]}")
+  if [ "${IS_CCSHIM:-0}" -eq 1 ]; then
+    names+=(${WORKER_ENV_ALLOWLIST_CCSHIM[@]+"${WORKER_ENV_ALLOWLIST_CCSHIM[@]}"})
+    if [ -n "${GATE_RULES_FILE:-}" ]; then
+      names+=(AUTOPILOT_LIVE_DIR)
+      [ -n "${AUTOPILOT_LIVE_DIR:-}" ] || names+=(XDG_RUNTIME_DIR)
+    fi
+  elif [ "${IS_CNATIVE:-0}" -eq 1 ]; then
+    if [ "${WORKER_ENV_CNATIVE_ACCOUNT:-0}" -eq 1 ]; then
+      names+=(${WORKER_ENV_ALLOWLIST_CNATIVE_ACCOUNT[@]+"${WORKER_ENV_ALLOWLIST_CNATIVE_ACCOUNT[@]}"})
+    else
+      names+=(${WORKER_ENV_ALLOWLIST_CNATIVE_LEGACY[@]+"${WORKER_ENV_ALLOWLIST_CNATIVE_LEGACY[@]}"})
+      if [ -n "${GATE_RULES_FILE:-}" ]; then
+        names+=(AUTOPILOT_LIVE_DIR)
+        [ -n "${AUTOPILOT_LIVE_DIR:-}" ] || names+=(XDG_RUNTIME_DIR)
+      fi
+    fi
+  elif [ "${IS_CODEX:-0}" -eq 1 ]; then
+    names+=(${WORKER_ENV_ALLOWLIST_CODEX[@]+"${WORKER_ENV_ALLOWLIST_CODEX[@]}"})
+  elif [ "${IS_GROK:-0}" -eq 1 ]; then
+    names+=(${WORKER_ENV_ALLOWLIST_GROK[@]+"${WORKER_ENV_ALLOWLIST_GROK[@]}"})
+  elif [ "${IS_QODER:-0}" -eq 1 ]; then
+    names+=(${WORKER_ENV_ALLOWLIST_QODER[@]+"${WORKER_ENV_ALLOWLIST_QODER[@]}"})
+  elif [ "${IS_OPENCODE:-0}" -eq 1 ]; then
+    names+=(${WORKER_ENV_ALLOWLIST_OPENCODE[@]+"${WORKER_ENV_ALLOWLIST_OPENCODE[@]}"})
+  elif [ "${IS_KIMI:-0}" -eq 1 ] && [ "${BIN_FLAG_KIMI:-0}" -eq 1 ]; then
+    names+=(${WORKER_ENV_ALLOWLIST_KIMI_CLI[@]+"${WORKER_ENV_ALLOWLIST_KIMI_CLI[@]}"})
+  elif [ "${IS_CURSOR:-0}" -eq 1 ] || [ "${IS_KIMI:-0}" -eq 1 ]; then
+    names+=(${WORKER_ENV_ALLOWLIST_BROKER[@]+"${WORKER_ENV_ALLOWLIST_BROKER[@]}"})
+  elif [ "${IS_PI:-0}" -eq 1 ]; then
+    names+=(${WORKER_ENV_ALLOWLIST_PI[@]+"${WORKER_ENV_ALLOWLIST_PI[@]}"})
+    case "${PI_RPC_PROVIDER:-minimax}" in
+      minimax*)        names+=(MINIMAX_API_KEY AUTOPILOT_MINIMAX_BASE_URL) ;;
+      anthropic*)      names+=(ANTHROPIC_API_KEY ANTHROPIC_BASE_URL) ;;
+      openai*)         names+=(OPENAI_API_KEY OPENAI_BASE_URL) ;;
+      google*|gemini*) names+=(GEMINI_API_KEY GOOGLE_API_KEY) ;;
+      xai*|grok*)      names+=(XAI_API_KEY GROK_API_KEY) ;;
+    esac
+  else
+    names+=(${WORKER_ENV_ALLOWLIST_AGY[@]+"${WORKER_ENV_ALLOWLIST_AGY[@]}"})
+  fi
+
+  local _var _val _kv
+  for _var in "${names[@]}"; do
+    _val="${!_var-}"
+    if [ -n "$_val" ]; then
+      WORKER_ENV_ARGS+=("${_var}=${_val}")
+    fi
+  done
+
+  # Rail-constructed child session and git push/fetch boundary vars (never inherited blindly).
+  if [ -n "${CHILD_SESSION_PARENT:-}" ]; then
+    WORKER_ENV_ARGS+=("AUTOPILOT_PARENT_SESSION_ID=${CHILD_SESSION_PARENT}")
+  fi
+  for _kv in ${CHILD_SESSION_CLAUDE_ENV[@]+"${CHILD_SESSION_CLAUDE_ENV[@]}"}; do
+    [ -n "$_kv" ] && WORKER_ENV_ARGS+=("$_kv")
+  done
+  for _kv in ${HANDS_GIT_ENV[@]+"${HANDS_GIT_ENV[@]}"}; do
+    [ -n "$_kv" ] && WORKER_ENV_ARGS+=("$_kv")
+  done
+}
+
 run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + CONTAINMENT
-  # Every branch below launches the worker through `env -u AUTOPILOT_SESSION_ID`: the runner is a
-  # CHILD session, and session-mode.js getSessionId() prefers that variable, so a leaked parent id
-  # would let the child write its marker over the parent's. (This rail itself still reads it for
-  # the job-root lookup earlier on; only the spawn is scrubbed.)
-  # 3b rule 3: the child env (parent id = this rail's own write target, scrubbed ids) is resolved at spawn time,
+  # Every branch below launches the worker through `env -i "${WORKER_ENV_ARGS[@]}"`: only the
+  # centralized allowlist (plus rail-constructed session/git-boundary vars) reaches the child.
+  # AUTOPILOT_SESSION_ID / CLAUDE_SESSION_ID are never allowlisted, so a child cannot write its
+  # marker over the parent's. (This rail itself still reads them earlier; only the spawn is isolated.)
+  # 3b rule 3: the child env (parent id = this rail's own write target, allowlisted vars) is resolved at spawn time,
   # so the detached child (a re-exec of this function) computes the same thing from its inherited env.
   if declare -F child_session_env_setup >/dev/null 2>&1; then child_session_env_setup "$SELF_DIR"; else CHILD_SESSION_UNSET=(-u AUTOPILOT_SESSION_ID -u AUTOPILOT_CHILD_SESSION_ID); CHILD_SESSION_PARENT=""; fi
-  # 3d: only the cc-shim claude child gets the C the rail minted for it (after every -u in the env argv); every other runner has C removed above.
+  # 3d: only the cc-shim / claude-native child gets the C the rail minted for it; every other runner omits C.
   CHILD_SESSION_CLAUDE_ENV=(); if ( [ "${IS_CCSHIM:-0}" -eq 1 ] || [ "${IS_CNATIVE:-0}" -eq 1 ] ) && [ -n "${CHILD_SESSION_ID:-}" ]; then CHILD_SESSION_CLAUDE_ENV=("AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"); fi
+  worker_env_build
   # --sandbox bwrap: the whole worker argv runs inside the sandbox. The cc-shim arm builds
   # SANDBOX_ARGV itself; a cloud fallback re-exec builds it here, before the worker starts.
   if [ "${SANDBOX:-off}" = "bwrap" ]; then
@@ -7315,12 +7517,12 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
     # group so the watchdog never signals the dispatcher session.
     CONTAINMENT="setsid"
     if [ "${HETERO_TEST_NO_SETSID:-}" != "1" ] && command -v setsid >/dev/null 2>&1; then
-      setsid env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_CLAUDE_ENV[@]+"${CHILD_SESSION_CLAUDE_ENV[@]}"} "${HANDS_GIT_ENV[@]+"${HANDS_GIT_ENV[@]}"}" "$@" >>"$LOG" 2>&1 &
+      setsid env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 &
       rp=$!
       WORKER_SID="$rp"
     else
       _job_control_on
-      env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_CLAUDE_ENV[@]+"${CHILD_SESSION_CLAUDE_ENV[@]}"} "${HANDS_GIT_ENV[@]+"${HANDS_GIT_ENV[@]}"}" "$@" >>"$LOG" 2>&1 </dev/null &
+      env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 </dev/null &
       rp=$!
       WORKER_SID="$(ps -o pgid= -p "$rp" 2>/dev/null | tr -d ' ' || true)"
       [ -z "$WORKER_SID" ] && WORKER_SID="$rp"
@@ -7334,7 +7536,7 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
     # Isolate the systemd-run job so its pgid can be a safe fallback if
     # systemctl --user kill fails (must not share the dispatcher group).
     _job_control_on
-    systemd-run --user --scope --quiet --expand-environment=no --unit="$SCOPE_UNIT" -- env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_CLAUDE_ENV[@]+"${CHILD_SESSION_CLAUDE_ENV[@]}"} "${HANDS_GIT_ENV[@]+"${HANDS_GIT_ENV[@]}"}" "$@" >>"$LOG" 2>&1 </dev/null &
+    systemd-run --user --scope --quiet --expand-environment=no --unit="$SCOPE_UNIT" -- env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 </dev/null &
     rp=$!
     local selfpg="" pg=""
     selfpg="$(_self_pgid)" || selfpg=""
@@ -7346,7 +7548,7 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
     _wait_worker_with_watchdog "$rp"
   elif [ "$HAVE_SETSID" -eq 1 ]; then
     CONTAINMENT="setsid"
-    setsid --wait env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_CLAUDE_ENV[@]+"${CHILD_SESSION_CLAUDE_ENV[@]}"} "${HANDS_GIT_ENV[@]+"${HANDS_GIT_ENV[@]}"}" "$@" >>"$LOG" 2>&1 &
+    setsid --wait env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 &
     rp=$!
     WORKER_SID="$(_setsid_wait_worker_sid "$rp")"
     [ -z "$WORKER_SID" ] && WORKER_SID="$rp"
@@ -7354,12 +7556,12 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
   else
     CONTAINMENT="plain"
     if [ "${HETERO_TEST_NO_SETSID:-}" != "1" ] && command -v setsid >/dev/null 2>&1; then
-      setsid env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_CLAUDE_ENV[@]+"${CHILD_SESSION_CLAUDE_ENV[@]}"} "${HANDS_GIT_ENV[@]+"${HANDS_GIT_ENV[@]}"}" "$@" >>"$LOG" 2>&1 &
+      setsid env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 &
       rp=$!
       WORKER_SID="$rp"
     else
       _job_control_on
-      env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_CLAUDE_ENV[@]+"${CHILD_SESSION_CLAUDE_ENV[@]}"} "${HANDS_GIT_ENV[@]+"${HANDS_GIT_ENV[@]}"}" "$@" >>"$LOG" 2>&1 </dev/null &
+      env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 </dev/null &
       rp=$!
       WORKER_SID="$(ps -o pgid= -p "$rp" 2>/dev/null | tr -d ' ' || true)"
       [ -z "$WORKER_SID" ] && WORKER_SID="$rp"
@@ -7514,8 +7716,10 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
         --strict-mcp-config --dangerously-skip-permissions ${CLAUDE_EFFORT_ARG:+--effort "$CLAUDE_EFFORT_ARG"}
         ${GATE_ARGV[@]+--settings "${GATE_ARGV[0]}"} --output-format json
         ${ROLE_KIT_ARGV[@]+"${ROLE_KIT_ARGV[@]}"})
+      WORKER_ENV_CNATIVE_ACCOUNT=1
       run_worker env HOME="${SCRATCH_HOME:-$HOME}" CLAUDE_CONFIG_DIR="${SCRATCH_CONFIG_DIR:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}}" node "$SELF_DIR/claude-account.js" run --pin-default --purpose hetero-impl --cwd "${WORKER_CWD:-$WT}" \
         --stdin "$CCSHIM_PROMPT_FILE" --stdout "$CCSHIM_ENVELOPE" -- "${CNATIVE_ARGV[@]}"
+      WORKER_ENV_CNATIVE_ACCOUNT=0
     else
       echo "claude-native: account registry not usable; worker not started" > "$LOG"
       AGENT_EXIT=1
@@ -9711,6 +9915,7 @@ dispatch_detached_run() {
     # Preserve pi supervisor poll/stall bounds across setsid detach.
     declare -p PI_RPC_DIRECTIVE_POLL_SECS PI_RPC_STALL_PROBE_SECS PI_RPC_MAX_SECS PI_RPC_PROVIDER PI_MODELS_JSON 2>/dev/null || true
     declare -p STRIKE_DETECTOR_VERSION EVIDENCE_PACK_FILE AUTOPILOT_EVIDENCE_NOTES EVIDENCE_PACK_WRITTEN 2>/dev/null || true
+    declare -p WORKER_ENV_ALLOWLIST_BASE WORKER_ENV_ALLOWLIST_CCSHIM WORKER_ENV_ALLOWLIST_CNATIVE_LEGACY WORKER_ENV_ALLOWLIST_CNATIVE_ACCOUNT WORKER_ENV_ALLOWLIST_CODEX WORKER_ENV_ALLOWLIST_GROK WORKER_ENV_ALLOWLIST_AGY WORKER_ENV_ALLOWLIST_QODER WORKER_ENV_ALLOWLIST_OPENCODE WORKER_ENV_ALLOWLIST_KIMI_CLI WORKER_ENV_ALLOWLIST_BROKER WORKER_ENV_ALLOWLIST_PI WORKER_ENV_CNATIVE_ACCOUNT 2>/dev/null || true
     declare -p NONCLAUDE_HOME_DENY_LIB_DIR NONCLAUDE_HOME_DENY_JS NONCLAUDE_HOME_DENY_ACTIVE NONCLAUDE_HOME_DENY_DISABLED NONCLAUDE_HOME_DENY_PREPARED NONCLAUDE_HOME_DENY_RUNNER NONCLAUDE_HOME_DENY_BWRAP_BIN NONCLAUDE_HOME_DENY_BWRAP_ARGS NONCLAUDE_HOME_DENY_WRITABLE NONCLAUDE_HOME_DENY_PREFIX NONCLAUDE_HOME_DENY_TARGETS NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR NONCLAUDE_HOME_DENY_TMPDIR NONCLAUDE_HOME_DENY_CODEX_HOME NONCLAUDE_HOME_DENY_ERR CLAUDE_HOME_DENY_HITS CLAUDE_HOME_DENY_SCANNED 2>/dev/null || true
     declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_require_regular_auth nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs 2>/dev/null || true
     declare -f wt_gitfile_check _wt_git target_precommit_setting target_precommit_json run_target_precommit 2>/dev/null || true
@@ -9720,7 +9925,7 @@ dispatch_detached_run() {
     declare -f token_seat_guard _reap_ccshim_env_dir 2>/dev/null || true
     # detached_main releases the local lease and runs the fixture-literal advisory; both must cross the setsid boundary.
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
-    declare -f agy_print_timeout agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds run_worker run_agent compute_artifacts capture_structured_provider_error _prefer_structured_classified_error passive_capture \
+    declare -f agy_print_timeout agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds run_worker run_agent compute_artifacts capture_structured_provider_error _prefer_structured_classified_error passive_capture \
       _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture classify_outcome _emit_question_waiting_event heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks grok_boundary_foreign_ignored check_main_checkout_boundary grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate \
       capture_scratch_files _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \

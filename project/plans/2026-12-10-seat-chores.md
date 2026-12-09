@@ -183,10 +183,10 @@ fleet 已有 `courierd/src/sweep.rs`：courierd 內每 60 秒一 tick 的執行�
 - 計輪以 `CHORE_LAST_ACTS` 的實際結果為準：只有催單真的送出（`ok:true` 且非 shadow）才算「已催」。
 - 輸出：
   - 沒有 STALL → (a)。
-  - 某席 STALL 且尚未催過 → (b) `stall-nudge`（`key=stall:<席>`，3 小時去重）。
-  - 某席已催過、且之後**連續 3 輪**仍 STALL（約 3 小時沒動，`closed_6h` 的 6 小時窗本來就要時間才會變）→ (c)，`key=esc:<席>`，4 小時內不重叫。
-  - 等 PM 的事只認**新出現**的：`askpm.jsonl` 超過 30 分鐘未處置的問題（判法沿用 `hooks/pm-backlog-stop-gate.js`）、`waiting_on` 為 `person:<PM 位址> msg:…` 的單；`key=pm:<單號或問題 id>`，4 小時內不重叫。`result_reported` 待驗收**不**在這裡叫醒：PM repo 的 `pm-patrol.timer`（每 10 分鐘，`TASK_TO_ACCEPT`）已經負責，不重複。
-- `pm-unwaited.js`：照 `trigger-unwaited.sh` 的選單規則與範本文字，輸出 `comment` 動作（`key=unwaited:<單號>`，3 小時去重）。
+  - 某席 STALL 且尚未催過 → (b) `stall-nudge`（去重鍵 `stall:<席>`，3 小時去重）。
+  - 某席已催過、且之後**連續 3 輪**仍 STALL（約 3 小時沒動，`closed_6h` 的 6 小時窗本來就要時間才會變）→ (c)，去重鍵 `esc:<席>`，4 小時內不重叫。
+  - 等 PM 的事只認**新出現**的：`askpm.jsonl` 超過 30 分鐘未處置的問題（判法沿用 `hooks/pm-backlog-stop-gate.js`）、`waiting_on` 為 `person:<PM 位址> msg:…` 的單；去重鍵 `pm:<單號或問題 id>`，4 小時內不重叫。`result_reported` 待驗收**不**在這裡叫醒：PM repo 的 `pm-patrol.timer`（每 10 分鐘，`TASK_TO_ACCEPT`）已經負責，不重複。
+- `pm-unwaited.js`：照 `trigger-unwaited.sh` 的選單規則與範本文字，輸出 `comment` 動作（去重鍵 `unwaited:<單號>`，3 小時去重）。
 - 上線分兩段（避免空窗）：
   - **P4（身分未上線）**：兩列都裝上但 `send`、`comment`、`wake` 全在 shadow；PM 照舊手動跑 `backlog-drain-check.sh`（含 `trigger-unwaited.sh`）。對帳直到至少涵蓋一輪有 STALL、一輪沒有，機器意圖與 PM 手動結果逐席一致。
   - **P4b（子單 B 上線後）**：同一步做三件事——兩列拿掉 shadow、PM 席停手動那一步（P0 先問清楚「每輪」是 `/loop`、排程提示還是 CLAUDE.md 規則，由 PM 席改）、回報 sha。回滾 = 清單列恢復 shadow、PM 恢復手動。

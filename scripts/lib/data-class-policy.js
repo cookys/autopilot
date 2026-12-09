@@ -311,16 +311,30 @@ function laneFromPromptFile(file) {
   return '';
 }
 
-// Lane inferred from the source repo's origin remote. Only the two program repos (autopilot, fleet) qualify;
-// anything else, a missing remote or a git failure gives '' (still unregistered, hence private: fail-closed).
-const INFERRABLE_LANES = ['autopilot', 'fleet'];
+// Lane inferred from the source repo's origin remote. The origin must match a pinned "host/owner/name" (config key
+// cn_lane_origin_pins, operator config; unreadable or invalid -> defaults); the lane is the pin's name segment.
+// Anything else (other host or owner, local path, missing remote, git failure) gives '' (unregistered, hence private:
+// fail-closed). ssh://, scp-like and https:// forms are normalized before the comparison.
+const DEFAULT_ORIGIN_PINS = ['github.com/cookys/autopilot', 'github-autopilot/cookys/autopilot', 'github.com/cookys/fleet'];
+function originPins() {
+  try {
+    const cfg = JSON.parse(fs.readFileSync(require('./config-path.js').configPath({ env: process.env }), 'utf8'));
+    const v = cfg && cfg.cn_lane_origin_pins;
+    if (Array.isArray(v) && v.length && v.every((x) => typeof x === 'string' && x.split('/').length === 3)) return v.map((x) => x.toLowerCase());
+  } catch { /* defaults */ }
+  return DEFAULT_ORIGIN_PINS;
+}
+function normalizeOrigin(url) {
+  let m = url.match(/^(?:ssh|https?|git):\/\/(?:[^@/]+@)?([^/]+)\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/i);
+  if (!m) m = url.match(/^(?:[^@/:]+@)?([A-Za-z0-9.-]+):([^/:]+)\/([^/]+?)(?:\.git)?\/?$/);
+  return m ? `${m[1]}/${m[2]}/${m[3]}`.toLowerCase() : '';
+}
 function laneFromRepo(dir) {
   if (!dir) return '';
   try {
     const url = require('node:child_process').execFileSync('git', ['-C', dir, 'remote', 'get-url', 'origin'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }).trim();
-    const m = url.match(/(?:^|[/:])(?:[A-Za-z0-9._-]+\/)?([A-Za-z0-9._-]+?)(?:\.git)?\/?$/);
-    const name = m ? m[1].toLowerCase() : '';
-    return INFERRABLE_LANES.includes(name) ? name : '';
+    const norm = normalizeOrigin(url);
+    return norm && originPins().includes(norm) ? norm.split('/')[2] : '';
   } catch { return ''; }
 }
 

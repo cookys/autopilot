@@ -1,0 +1,44 @@
+{
+  "plan": "autopilot:project/plans/2026-12-09-branch-reconcile.md@80d5f7b08cd35b2cef5574b1817b2ba840caad5c#branch-reconcile",
+  "plan_base_sha": "80d5f7b08cd35b2cef5574b1817b2ba840caad5c",
+  "trio_artifact": "trio-branch-reconcile.json",
+  "pm_ruling": "01M9CY737K7T7JEJ22JJXY1KHC",
+  "note": "PM ruling 01M9CY737K7T7JEJ22JJXY1KHC: one single-seat SHIP-AS-IS review (of 58fd92c13b4ffeb9199923c862d09d79087a66bc) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "branch-reconcile",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "58fd92c13b4ffeb9199923c862d09d79087a66bc",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=both mirrored copies of branch-reconcile.js (scripts/branch-reconcile.js and platforms/codex/plugin/scripts/branch-reconcile.js) covering EMPTY_TREE, dirtyArtifacts diffBase handling, fs.existsSync missing-directory guard, worktree-missing evidence concatenation, read-only behavior, and both added tests in scripts/branch-reconcile.test.js; evidence=both script copies have identical pre/post blob hashes (79a56a6c22..05c0f14860), EMPTY_TREE matches the exact SHA-1 empty-tree OID (4b825dc642cb6eb9a060e54bf8d69288fbee4904), tip-missing worktrees now pass EMPTY_TREE into dirtyArtifacts so git diff plus ls-files captures tracked and untracked content into patches and marks dirty=yes, removed worktree directories hit the else-if branch via fs.existsSync without aborting while preserving dirty=n/a and appending worktree-missing to cls.evidence without stray separators, all added operations are read-only, and both new tests directly exercise pre-fix failure paths (tip-missing skipping dirty/patch/summary count; removed worktree aborting in git diff) and verify post-fix behavior; conclusion=both spec requirements are satisfied with no new in-scope defects and appropriate red-to-green tests",
+      "raw_log": "/tmp/dispatch-review-log-15APAw",
+      "error": null,
+      "usage": {
+        "total_tokens": 15950,
+        "input_tokens": 4381,
+        "output_tokens": 11569,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "diff_sha256": "2acdc4fb23768ed2d0c8ce8d4183d75de6abb5df70cdfcbbae21fa66c9d04bbd",
+      "head_sha": "58fd92c13b4ffeb9199923c862d09d79087a66bc"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/branch-reconcile.js",
+      "mode": "100755",
+      "before": null,
+      "after": "05c0f14860b0fe9bb7c0bdf400462089ce910640"
+    }
+  ]
+}

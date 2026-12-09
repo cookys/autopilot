@@ -125,17 +125,66 @@ function resetOrNull(v) {
   return null;
 }
 
+function isSevenDayLabel(v) {
+  if (typeof v !== 'string') return false;
+  const s = v.toLowerCase().replace(/[\s_-]+/g, '');
+  return s === '7d' || s === '7day' || s === '7days' || s === 'week' || s === 'weekly' || s.includes('sevenday');
+}
+
+// Live `fleet seats --quota --json` puts the 7-day reset on windows[].
+// A name/kind/window label picks that window; with none of those fields, the
+// latest resets_at_ms is the 7-day window (the 5h window resets sooner).
+function sevenDayWindow(windows) {
+  if (!Array.isArray(windows)) return null;
+  const rows = windows.filter((w) => w && typeof w === 'object');
+  if (!rows.length) return null;
+  const labeled = rows.filter((w) => (
+    Object.prototype.hasOwnProperty.call(w, 'name')
+    || Object.prototype.hasOwnProperty.call(w, 'kind')
+    || Object.prototype.hasOwnProperty.call(w, 'window')
+  ));
+  if (!labeled.length) {
+    let best = null;
+    let bestMs = -Infinity;
+    for (const w of rows) {
+      const ms = typeof w.resets_at_ms === 'number' && Number.isFinite(w.resets_at_ms) ? w.resets_at_ms : -Infinity;
+      if (ms >= bestMs) {
+        bestMs = ms;
+        best = w;
+      }
+    }
+    return best;
+  }
+  return labeled.find((w) => isSevenDayLabel(w.name) || isSevenDayLabel(w.kind) || isSevenDayLabel(w.window)) || null;
+}
+
+function isoFromMs(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return null;
+  const d = new Date(ms);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
 function quotaFromEntry(entry) {
   if (!entry || typeof entry !== 'object') {
     return { used_7d: null, used_5h: null, reset_at: null };
   }
-  const used7 = Object.prototype.hasOwnProperty.call(entry, 'used_7d') ? entry.used_7d : entry.seven_day_pct;
-  const used5 = Object.prototype.hasOwnProperty.call(entry, 'used_5h') ? entry.used_5h : entry.five_hour_pct;
-  const reset = Object.prototype.hasOwnProperty.call(entry, 'reset_at') ? entry.reset_at : entry.resets_at;
+  const win = sevenDayWindow(entry.windows);
+  let used7;
+  if (Object.prototype.hasOwnProperty.call(entry, 'used_7d')) used7 = entry.used_7d;
+  else if (Object.prototype.hasOwnProperty.call(entry, 'seven_day_pct')) used7 = entry.seven_day_pct;
+  else used7 = win ? win.used_pct : undefined;
+  let used5 = null;
+  if (entry.five_hour_na !== true) {
+    used5 = Object.prototype.hasOwnProperty.call(entry, 'used_5h') ? entry.used_5h : entry.five_hour_pct;
+  }
+  let reset;
+  if (Object.prototype.hasOwnProperty.call(entry, 'reset_at')) reset = resetOrNull(entry.reset_at);
+  else if (win && Object.prototype.hasOwnProperty.call(win, 'resets_at_ms')) reset = isoFromMs(win.resets_at_ms);
+  else reset = resetOrNull(entry.resets_at);
   return {
     used_7d: finiteOrNull(used7),
     used_5h: finiteOrNull(used5),
-    reset_at: resetOrNull(reset),
+    reset_at: reset,
   };
 }
 
@@ -217,7 +266,7 @@ function buildRows(opts) {
       row.source = 'PM 01M9D5B5';
       row.note = 'team cap 14 (PM 01M9D5B5)';
     } else if (engine === 'minimax') {
-      row.note = 'no quota source';
+      row.note = 'no quota source (fleet has none)';
     } else if (!fleet.ok) {
       row.note = fleet.error;
     } else {

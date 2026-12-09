@@ -95,7 +95,28 @@ test('running counts only live implementer processes; GONE is excluded', () => {
   assert.equal(by.minimax.used_5h, null);
   assert.equal(by.minimax.reset_at, null);
   assert.equal(by.minimax.cap, null);
-  assert.equal(by.minimax.note, 'no quota source');
+  assert.equal(by.minimax.note, 'no quota source (fleet has none)');
+});
+
+test('live fleet seats --quota --json: seven_day_pct, window resets_at_ms, five_hour_na', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eq-live-'));
+  const fleet = path.join(dir, 'fleet.json');
+  const resetsAtMs = 1796874138000;
+  fs.writeFileSync(fleet, JSON.stringify({
+    grok: {
+      five_hour_pct: 10,
+      seven_day_pct: 82,
+      five_hour_na: true,
+      windows: [{ used_pct: 82, resets_at_ms: resetsAtMs }],
+    },
+  }));
+  const r = run(['--json', '--dir', dir, '--fleet-json', fleet]);
+  assert.equal(r.status, 0, r.stderr);
+  const rows = JSON.parse(r.stdout);
+  const grok = rows.find((row) => row.engine === 'grok');
+  assert.equal(grok.used_7d, 82);
+  assert.equal(grok.used_5h, null);
+  assert.equal(grok.reset_at, new Date(resetsAtMs).toISOString());
 });
 
 test('fleet failure leaves quota fields null, not 0', () => {

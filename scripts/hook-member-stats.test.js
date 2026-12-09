@@ -22,14 +22,32 @@ test('windowed member counts, registrations, timing and missing evidence', t => 
     { hook: 'ask-decision', result: 'allow' },
     { hook: 'bash-workdir-prefix', result: 'warn' }
   ]);
-  write('hook-log.jsonl', [{ hook, decision: 'block', intercepted: true },
+  write('hook-log.jsonl', [...['block','allow','block','allow'].map((decision,i) => ({
+    hook:'pii-read-guard', session:'retry-session', tool:'Read', input_digest:'same', decision,
+    at:new Date(Date.parse(at) - 200000 + [0,60000,70000,130001][i]).toISOString()
+  })), { hook, decision: 'block', intercepted: true, event: 'UserPromptSubmit', additionalContextBytes: 12 },
     { hook: 'pm-intake-c', decision: 'warn', intercepted: true }]);
-  write('stop-aggregator-audit.jsonl', [{ gate: 'context-land-gate', verdict: 'block' }]);
+  write('stop-aggregator-audit.jsonl', ['context-land-gate','pm-intake-b'].map(gate =>
+    ({session:'abcdefgh-one', counter:1, gate, verdict:'block'})));
   const env = { HOME: home, AUTOPILOT_LIVE_DIR: path.join(home, 'live'), PATH: process.env.PATH };
   const report = JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'hook-member-stats.js'),
-    '--days', '2', '--json'], { env }));
+    '--days', '2', '--json', '--probe-injection'], { env }));
   const get = name => report.members.find(r => r.member === name);
+  assert.equal(report.hourly?.[0]?.max, 1);
+  assert.equal(report.hourly[0].seat, 'abcdefgh');
+  assert.equal(report.hourly[0].gates['context-land-gate'].median, 1);
+  const filtered = JSON.parse(execFileSync(process.execPath, [path.join(__dirname,'hook-member-stats.js'),
+    '--json','--seat','other'], {env}));
+  assert.deepEqual(filtered.hourly, []);
+  assert.equal(get('context-land-gate').retry?.status, '無法估計：記錄缺配對欄位');
+  assert.equal(get('pii-read-guard').retry?.ratio, 0.5);
+  assert.equal(report.host?.sessions, 2);
+  assert.deepEqual(report.host.seats, []);
   const row = get(hook);
+  assert.equal(report.injection?.UserPromptSubmit?.median, 12);
+  assert.ok(report.probe?.some(p => p.event === 'PostCompact' && Number.isInteger(p.context)));
+  assert.equal(get("branch-protection")?.activation, "opt-in 未開");
+  assert.equal(get(hook).activation, "預設開");
   assert.deepEqual([row.calls, row.blocks, row.rewrites, row.medianSeconds, row.p95Seconds], [4, 1, 1, 1.5, 3]);
   assert.equal(row.hints, null); // warn also covers systemMessage
   assert.equal(get('pm-intake-c').rewrites, 1);

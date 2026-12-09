@@ -5,6 +5,8 @@
 # the live-state dir (AUTOPILOT_LIVE_DIR from lib.sh), the panel store and the decision ledger
 # (both under the scratch repo's .git), fixture transcripts. The clock is injected.
 . "$(dirname "$0")/lib.sh"
+# The PM-seat advisory dedupe state lives under XDG_RUNTIME_DIR; a private one keeps a second run on the same host green.
+export XDG_RUNTIME_DIR="$TEST_TMP/xdg"; mkdir -p -m 700 "$XDG_RUNTIME_DIR"
 
 FIX="$HOOKS_DIR/tests/lib/subagent-budget-fixture.js"
 NOW=1790000000000

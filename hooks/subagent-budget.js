@@ -577,15 +577,8 @@ function recordTicketLedger(sessionId, entries, now, toolInput = {}) {
       const { ensurePrivateDir } = require('../scripts/lib/runtime-paths.js');
       const file = ticketLedgerFile();
       const ensured = ensurePrivateDir(path.dirname(file));
-      const body = toAppend.join('\n') + '\n';
       if (ensured.ok) {
-        fs.appendFileSync(path.join(ensured.path, path.basename(file)), body, { mode: 0o600 });
-      } else {
-        // The state dir is refused when a parent is neither this user nor root. Keep the
-        // cross-session spend in the legacy live-dir ledger, which readers already merge.
-        const legacy = legacyTicketLedgerFile();
-        fs.mkdirSync(path.dirname(legacy), { recursive: true, mode: 0o700 });
-        fs.appendFileSync(legacy, body, { mode: 0o600 });
+        fs.appendFileSync(path.join(ensured.path, path.basename(file)), toAppend.join('\n') + '\n', { mode: 0o600 });
       }
     }
   } catch { /* fail-open if ledger cannot be written */ }

@@ -209,11 +209,13 @@ for (const s of (panel.seats || [])) {
 
 ANSWER_PATHS=()
 BLOB_REFS=()
+TOTAL_SEATS=0
 FLEET_CMD="${AUTOPILOT_FLEET_BIN:-fleet}"
 FLEET_MISSING_NOTICED=0
 
 while IFS=$'\t' read -r ENGINE STATUS OUT_PATH; do
   [[ -n "$ENGINE" ]] || continue
+  TOTAL_SEATS=$((TOTAL_SEATS + 1))
   if [[ "$STATUS" != "ok" || -z "$OUT_PATH" || ! -f "$OUT_PATH" ]]; then
     echo "seat=$ENGINE status=$STATUS sha16=- critical=0"
     continue
@@ -254,3 +256,38 @@ done
 for b in "${BLOB_REFS[@]}"; do
   echo "$b"
 done
+
+if [[ "$TOTAL_SEATS" -gt 0 && ${#ANSWER_PATHS[@]} -eq 0 ]]; then
+  node -e '
+const fs = require("fs");
+const path = require("path");
+const panel = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+const outDir = process.argv[2];
+const maxLines = 200;
+function tailLines(text, n) {
+  if (!text) return "";
+  const hadNl = text.endsWith("\n");
+  const lines = text.split("\n");
+  if (hadNl) lines.pop();
+  const sliced = lines.length > n ? lines.slice(-n) : lines;
+  return sliced.join("\n") + (hadNl ? "\n" : "");
+}
+for (const s of (panel.seats || [])) {
+  const name = String(s.seat || "unknown").replace(/[^a-zA-Z0-9._-]/g, "_");
+  const rcText = (s.rc === null || s.rc === undefined) ? String(s.status || "unknown") : String(s.rc);
+  fs.writeFileSync(path.join(outDir, `${name}.rc`), rcText + "\n", { mode: 0o600 });
+  let errText = "";
+  if (typeof s.stderr_path === "string" && s.stderr_path) {
+    try {
+      if (fs.statSync(s.stderr_path).isFile()) {
+        errText = tailLines(fs.readFileSync(s.stderr_path, "utf8"), maxLines);
+      }
+    } catch { /* missing or unreadable */ }
+  } else if (typeof s.error === "string" && s.error) {
+    errText = s.error + "\n";
+  }
+  fs.writeFileSync(path.join(outDir, `${name}.stderr.txt`), errText, { mode: 0o600 });
+}
+' "$PANEL_JSON" "$OUT_DIR"
+  echo "hetero-panel: all engines failed; stderr kept in $OUT_DIR" >&2
+fi

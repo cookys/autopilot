@@ -148,4 +148,115 @@ assert_eq "$TRIO_NO_BIN_NAMES" "$NAMES_EMPTY" "missing codex and agy still print
 FALSE_COUNT="$(printf '%s\n' "$TRIO_NO_BIN" | grep -c 'available:false' || true)"
 assert_eq "$FALSE_COUNT" "2" "codex and agy seats marked available:false"
 
+# 7. When all engines fail, keep each engine's stderr tail (max 200 lines) and rc in OUT_DIR,
+#    and print final stderr notice; TMP_WORK is still cleaned up.
+cat > "$BIN_DIR/fake-author-fail.sh" <<'EOF'
+#!/usr/bin/env bash
+RUNNER=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --runner) RUNNER="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+case "$RUNNER" in
+  claude-native)
+    for i in $(seq 1 250); do
+      printf 'claude-err-line-%d\n' "$i" >&2
+    done
+    exit 11
+    ;;
+  codex)
+    printf 'codex-err-1\ncodex-err-fatal\n' >&2
+    exit 23
+    ;;
+  agy)
+    printf 'agy-err-1\nagy-err-quota\n' >&2
+    exit 37
+    ;;
+  *)
+    printf 'unknown-runner-err\n' >&2
+    exit 99
+    ;;
+esac
+EOF
+chmod +x "$BIN_DIR/fake-author-fail.sh"
+
+OUT_FAIL="$TEST_TMP/out-all-fail"
+TMP_FAIL="$TEST_TMP/tmp-all-fail"
+ERR_FAIL="$TEST_TMP/all-fail.stderr"
+mkdir -p "$TMP_FAIL"
+set +e
+XDG_RUNTIME_DIR="" TMPDIR="$TMP_FAIL" "$SCRIPT" "$PROMPT_OK" --trio --out-dir "$OUT_FAIL" --run-id "run-fail" --author-cmd "$BIN_DIR/fake-author-fail.sh" >/dev/null 2>"$ERR_FAIL"
+RC_FAIL=$?
+set -e
+assert_eq "$RC_FAIL" "0" "all-failed run still exits 0 after panel.json"
+ERR_FAIL_LAST="$(tail -n 1 "$ERR_FAIL")"
+assert_eq "$ERR_FAIL_LAST" "hetero-panel: all engines failed; stderr kept in $OUT_FAIL" "all-failed stderr last line reports kept OUT_DIR"
+
+CLAUDE_ENG="claude-native_claude-fable-5-2"
+CODEX_ENG="codex_gpt-6.2-astra"
+AGY_ENG="agy_gemini-4-neon-high"
+
+assert_file_exists "$OUT_FAIL/${CLAUDE_ENG}.rc" "claude rc file kept in OUT_DIR"
+assert_file_exists "$OUT_FAIL/${CODEX_ENG}.rc" "codex rc file kept in OUT_DIR"
+assert_file_exists "$OUT_FAIL/${AGY_ENG}.rc" "agy rc file kept in OUT_DIR"
+assert_eq "$(tr -d '[:space:]' < "$OUT_FAIL/${CLAUDE_ENG}.rc" 2>/dev/null || true)" "11" "claude rc is 11"
+assert_eq "$(tr -d '[:space:]' < "$OUT_FAIL/${CODEX_ENG}.rc" 2>/dev/null || true)" "23" "codex rc is 23"
+assert_eq "$(tr -d '[:space:]' < "$OUT_FAIL/${AGY_ENG}.rc" 2>/dev/null || true)" "37" "agy rc is 37"
+
+assert_file_exists "$OUT_FAIL/${CLAUDE_ENG}.stderr.txt" "claude stderr file kept in OUT_DIR"
+assert_file_exists "$OUT_FAIL/${CODEX_ENG}.stderr.txt" "codex stderr file kept in OUT_DIR"
+assert_file_exists "$OUT_FAIL/${AGY_ENG}.stderr.txt" "agy stderr file kept in OUT_DIR"
+
+CLAUDE_STDERR_LINES="$(wc -l < "$OUT_FAIL/${CLAUDE_ENG}.stderr.txt" 2>/dev/null | tr -d ' ' || true)"
+assert_eq "$CLAUDE_STDERR_LINES" "200" "claude stderr truncated to tail 200 lines"
+CLAUDE_STDERR_BODY="$(cat "$OUT_FAIL/${CLAUDE_ENG}.stderr.txt" 2>/dev/null || true)"
+assert_contains "$CLAUDE_STDERR_BODY" "claude-err-line-51" "claude stderr tail starts at line 51"
+assert_contains "$CLAUDE_STDERR_BODY" "claude-err-line-250" "claude stderr tail includes line 250"
+assert_not_contains "$CLAUDE_STDERR_BODY" "claude-err-line-50" "claude stderr tail omits line 50"
+assert_contains "$(cat "$OUT_FAIL/${CODEX_ENG}.stderr.txt" 2>/dev/null || true)" "codex-err-fatal" "codex stderr content preserved"
+assert_contains "$(cat "$OUT_FAIL/${AGY_ENG}.stderr.txt" 2>/dev/null || true)" "agy-err-quota" "agy stderr content preserved"
+
+LEFTOVER_TMP_FAIL="$(find "$TMP_FAIL" -maxdepth 1 -name 'hetero-panel.*' | wc -l | tr -d ' ')"
+assert_eq "$LEFTOVER_TMP_FAIL" "0" "TMP_WORK cleaned up after all-failed run"
+
+# 8. When at least one engine succeeds, behavior is unchanged and TMP_WORK is cleaned up
+cat > "$BIN_DIR/fake-author-partial.sh" <<'EOF'
+#!/usr/bin/env bash
+RUNNER=""
+MODEL=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --runner) RUNNER="$2"; shift 2 ;;
+    --model) MODEL="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [[ "$RUNNER" == "codex" ]]; then
+  printf 'codex-partial-err\n' >&2
+  exit 19
+fi
+cat <<OUT
+Verdict: PASS
+🟡 Minor: ok from $MODEL
+OUT
+EOF
+chmod +x "$BIN_DIR/fake-author-partial.sh"
+
+OUT_PARTIAL="$TEST_TMP/out-partial"
+TMP_PARTIAL="$TEST_TMP/tmp-partial"
+ERR_PARTIAL="$TEST_TMP/partial.stderr"
+mkdir -p "$TMP_PARTIAL"
+OUT_PARTIAL_STDOUT="$(XDG_RUNTIME_DIR="" TMPDIR="$TMP_PARTIAL" "$SCRIPT" "$PROMPT_OK" --trio --out-dir "$OUT_PARTIAL" --run-id "run-partial" --author-cmd "$BIN_DIR/fake-author-partial.sh" 2>"$ERR_PARTIAL")"
+RC_PARTIAL=$?
+assert_eq "$RC_PARTIAL" "0" "partial-success run exits 0"
+assert_contains "$OUT_PARTIAL_STDOUT" "$OUT_PARTIAL/receipts/run-partial/${CLAUDE_ENG}.md" "succeeded claude receipt printed"
+assert_contains "$OUT_PARTIAL_STDOUT" "$OUT_PARTIAL/receipts/run-partial/${AGY_ENG}.md" "succeeded agy receipt printed"
+assert_not_contains "$(cat "$ERR_PARTIAL")" "all engines failed" "partial success does not print all-engines-failed notice"
+PARTIAL_EXTRA_FILES="$(find "$OUT_PARTIAL" -maxdepth 1 \( -name '*.stderr.txt' -o -name '*.rc' \) | wc -l | tr -d ' ')"
+assert_eq "$PARTIAL_EXTRA_FILES" "0" "partial success leaves no stderr.txt or rc files in OUT_DIR"
+LEFTOVER_TMP_PARTIAL="$(find "$TMP_PARTIAL" -maxdepth 1 -name 'hetero-panel.*' | wc -l | tr -d ' ')"
+assert_eq "$LEFTOVER_TMP_PARTIAL" "0" "TMP_WORK cleaned up after partial-success run"
+
 finalize_test

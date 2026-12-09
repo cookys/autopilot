@@ -5,7 +5,7 @@
 //   node scripts/usage-count.js --days N [--dir <dir>]... [--json]
 //   node scripts/usage-count.js --export N --out <file>      (the rows bundle dispatch-usage-push.sh uploads)
 //
-// Reads every .jsonl file in each --dir (default: this host's state dir, lib/state-dir.js), so it reads the local ledger
+// Reads every .jsonl file in the local state dir (lib/state-dir.js) plus each --dir (--export instead treats --dir as an override), so it reads the local ledger
 // (skill-usage-YYYY-MM.jsonl, dispatch-usage-YYYYMM.jsonl) and the bundles received from other hosts alike; rows are told
 // apart by their `schema` (skill_usage/1, dispatch_usage/1), other lines are skipped. A skill row counts when its ts is inside
 // the window; a dispatch run counts once per run_id (last row wins, so a start row and its finished row are one run; the same
@@ -123,7 +123,8 @@ function main(argv, env) {
     try { fs.writeFileSync(o.out, lines ? `${lines}\n` : '', { mode: 0o600 }); } catch (e) { process.stderr.write(`usage-count: cannot write ${o.out}\n`); return 1; }
     return 0;
   }
-  const dirs = o.dirs.length ? o.dirs : [stateDir(env)];
+  // --dir is additive: the local state dir is always read, then each --dir after it (deduped, local first).
+  const dirs = [...new Set([stateDir(env), ...o.dirs])];
   const s = summarize(dirs, o.days, now);
   if (o.json) { process.stdout.write(`${JSON.stringify(s)}\n`); return 0; }
   let out = `# last ${s.days} days; ${s.skills.length} seat x skill groups, ${s.dispatches.length} seat x engine groups\n`;

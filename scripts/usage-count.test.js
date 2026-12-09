@@ -16,7 +16,8 @@ const sec = (daysAgo) => Math.floor((NOW - daysAgo * 86400000) / 1000);
 const skillRow = (seat, skill, daysAgo, extra) => Object.assign({ schema: 'skill_usage/1', ts: iso(daysAgo), seat, host: 'h', skill, session_id: 's', task_id: null }, extra || {});
 const dispRow = (runId, seat, runner, model, daysAgo, extra) => Object.assign({ schema: 'dispatch_usage/1', run_id: runId, started_at: sec(daysAgo), ended_at: sec(daysAgo) + 5, status: 'committed', seat, host: 'h', requester: { member: null }, runner, model, served_by: { runner, model, account: null } }, extra || {});
 const write = (dir, name, rows) => fs.writeFileSync(path.join(dir, name), rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
-const run = (args, env) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', env: Object.assign({}, process.env, { USAGE_COUNT_NOW: String(NOW) }, env || {}) });
+// Every invocation gets a throwaway AUTOPILOT_STATE_DIR unless one is passed, so the real local ledger never leaks into counts (--dir now adds to the local dir instead of replacing it).
+const run = (args, env) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', env: Object.assign({}, process.env, { USAGE_COUNT_NOW: String(NOW), AUTOPILOT_STATE_DIR: mk() }, env || {}) });
 
 test('counts seat x skill and seat x engine inside the window, from two dirs', () => {
   const local = mk(); const remote = mk();
@@ -73,6 +74,18 @@ test('default dir is the state dir; plain output has one line per group; bad --d
   assert.match(r.stdout, /dispatch\tns\/c\/a\tgrok\/g4\t1\n/);
   assert.strictEqual(run(['--days', 'x'], { AUTOPILOT_STATE_DIR: dir }).status, 2);
   assert.strictEqual(run([], { AUTOPILOT_STATE_DIR: dir }).status, 2);
+});
+
+test('--dir adds to (not replaces) the local state dir; a row present in both dirs counts once', () => {
+  const local = mk(); const received = mk();
+  const shared = skillRow('ns/c/c', 'sync', 1);
+  write(local, 'skill-usage-2026-12.jsonl', [skillRow('ns/c/a', 'dev-flow', 1), shared]);
+  write(received, 'host2-bundle.jsonl', [skillRow('ns/d/z', 'debug', 1), shared]);
+  const r = run(['--days', '7', '--dir', received, '--json'], { AUTOPILOT_STATE_DIR: local });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.deepStrictEqual(JSON.parse(r.stdout).skills, [
+    { seat: 'ns/c/a', skill: 'dev-flow', count: 1 }, { seat: 'ns/c/c', skill: 'sync', count: 1 }, { seat: 'ns/d/z', skill: 'debug', count: 1 },
+  ]);
 });
 
 test('export writes only in-window rows of both kinds from the state dir; empty window gives an empty file', () => {

@@ -5203,10 +5203,10 @@ _verify_slot_acquire() {
   local deadline=$(( SECONDS + ${AUTOPILOT_VERIFY_SLOT_WAIT:-3600} ))
   i=$(( RANDOM % limit ))
   while :; do
-    if exec {fd}>>"$dir/slot.$i" 2>/dev/null; then
-      if flock -w 1 "$fd" 2>/dev/null; then _VERIFY_SLOT_FD="$fd"; return 0; fi
-      exec {fd}>&-
-    fi
+    # A slot file that cannot be opened would make this loop spin without waiting: run without a slot instead.
+    exec {fd}>>"$dir/slot.$i" 2>/dev/null || return 0
+    if flock -w 1 "$fd" 2>/dev/null; then _VERIFY_SLOT_FD="$fd"; return 0; fi
+    exec {fd}>&-
     [ "$SECONDS" -lt "$deadline" ] || return 0
     i=$(( (i + 1) % limit ))
   done
@@ -5650,7 +5650,7 @@ for (const cmd of cmds) {
     baseline = compareOnBase(cmd, result, rc);
     if (!baseline || baseline.accepted !== true) anyFail = true;
   }
-  const row = { cmd: String(cmd), rc, duration_s, tail: maskOut(tail) };
+  const row = { cmd: maskOut(String(cmd)), rc, duration_s, tail: maskOut(tail) };
   if (baseline) row.baseline = maskBaseline(baseline);
   // Evidence for a red run that names nothing: rc != 0, no tip red and no new red. Keep the last 20 lines, masked.
   if (rc !== 0) {

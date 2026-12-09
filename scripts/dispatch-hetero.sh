@@ -170,6 +170,14 @@
 #                                              #   advanced past base, the worktree is clean and the log
 #                                              #   has not grown and the agent has no child process for N s (0 disables); ledger note
 #                                              #   ended_after_commit_quiet, status committed
+#       [--needs <a,b>]                        # capabilities this hand requires. Union
+#                                              #   with a brief "Needs:" line. Adds only;
+#                                              #   -name, none, or covering a brief need
+#                                              #   is refused (exit 6, capability_refused)
+#                                              #   before the worktree exists.
+#       [--prefetch-ref <ref>]                 # repeatable. Fetch <ref> from origin into
+#                                              #   the main repo before the worktree.
+#                                              #   A fetch failure exits 6 and does not dispatch.
 #       [--agy-bin agy]                        # alternate binary (test seam)
 #       [--grok-bin grok]                      # alternate binary (test seam)
 #       [--codex-bin codex]                    # alternate/pinned codex (test seam; avoids a
@@ -275,7 +283,7 @@
 # OUTPUT: one JSON object on stdout (agent stdout goes to a log file, never
 # stdout — keeps the JSON parseable):
 #   { "status": "committed" | "no_op" | "question_suspected" | "dirty"
-#               | "failure" | "precondition_failed" | "verify_failed",
+#               | "failure" | "precondition_failed" | "verify_failed" | "capability_refused",
 #     "runner": "codex"|"agy"|"grok"|"cc-shim"|"local"|"pi"|"cursor"|"opencode"|"kimi"|"claude-native"|"qoderclicn", "model": "...",   # engine provenance (model = --model)
 #     "resolved_runner": "cc-shim", "endpoint": "<qwen_local by default, or the listed --endpoint>",   # only when --runner local
 #     "gateway_token": "lane-file"|"endpoint",   # only when --runner local; which auth source won, never the secret
@@ -671,6 +679,8 @@ MISSION_NOOP_GRAPH_NODE=""
 CAMPAIGN_STRICT_AUTHORITY=0
 CAMPAIGN_PROJECTION_BOUND=0
 RUNNER="auto"
+NEEDS_FLAG_PARTS=()
+PREFETCH_REFS=()
 PACE_ROLE=""
 ENGINE_CHOICE_JSON=""
 PACE_CHOICE_JSON=""
@@ -2474,6 +2484,22 @@ die_precondition() {
   exit 2
 }
 
+# Selected runner cannot meet --needs / brief Needs:, or --needs tried to lower a need.
+# Exit 6 before any worktree. Status is capability_refused (schemas/dispatch-capability-refusal.schema.json).
+die_capability() {
+  local runner
+  runner="$(current_runner_name)"
+  local run_id_json="null"
+  [ -n "${DISPATCH_RUN_ID:-}" ] && run_id_json="\"$(_flat_json_escape "$DISPATCH_RUN_ID")\""
+  local duplex_json="null"
+  [ "${IS_PI:-0}" -eq 1 ] && duplex_json="\"rpc\""
+  printf '%s\n' "$1" >&2
+  printf '{ "status": "capability_refused", "runner": "%s", "model": "%s", "branch": "%s", "base": "%s", "commit": null, "files_changed": 0, "insertions": 0, "deletions": 0, "worktree": null, "agent_log": null, "error": "%s", "dispatcher_called": false, "model_calls": 0, "mutation_attempts": 0, "gate_attempts": 0, "resources_created": 0, "zero_diff_receipt_digest": null, "skill_mode_effective": "%s", "skills_injected": %s, "run_id": %s, "duplex": %s, "retention_lease": null, "usage": null, "num_turns": null%s }\n' \
+    "$runner" "$(_flat_json_escape "$MODEL")" "$(_flat_json_escape "$BRANCH")" "$(_flat_json_escape "$BASE")" "$(_flat_json_escape "$1")" \
+    "$EFFECTIVE_SKILL_MODE" "$SKILLS_INJECTED_JSON" "$run_id_json" "$duplex_json" "$(fell_back_json_suffix)"
+  exit 6
+}
+
 # --- write sandbox (--sandbox bwrap; cc-shim only) -------------------------------------------
 # Why: a local worker wrote outside its worktree three times (into the main checkout) and the
 # main-checkout fingerprint only sees that AFTER the write. bwrap makes `/` read-only for the
@@ -3395,6 +3421,15 @@ while [ $# -gt 0 ]; do
     --gate-rules) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--gate-rules requires a non-empty file path"; GATE_RULES_FILE="$2"; shift 2 ;;
     --role-kit) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--role-kit requires a non-empty directory path"; ROLE_KIT_DIR="$2"; shift 2 ;;
     --commit-quiet-secs) COMMIT_QUIET_SECS="${2:-}"; shift 2 ;;
+    --needs)
+      [ $# -ge 2 ] && [ -n "${2:-}" ] || die_precondition "--needs requires a comma-separated capability list"
+      NEEDS_FLAG_PARTS+=("$2"); shift 2 ;;
+    --needs=*)
+      [ -n "${1#--needs=}" ] || die_precondition "--needs requires a comma-separated capability list"
+      NEEDS_FLAG_PARTS+=("${1#--needs=}"); shift ;;
+    --prefetch-ref)
+      [ $# -ge 2 ] && [ -n "${2:-}" ] || die_precondition "--prefetch-ref requires a git ref"
+      PREFETCH_REFS+=("$2"); shift 2 ;;
     --agy-bin) AGY_BIN="${2:-}"; BIN_FLAG_AGY=1; shift 2 ;;
     --grok-bin) GROK_BIN="${2:-}"; BIN_FLAG_GROK=1; shift 2 ;;
     --pi-bin) PI_BIN="${2:-}"; BIN_FLAG_PI=1; shift 2 ;;
@@ -4435,6 +4470,34 @@ fi
 if [ "${RUNNER_RESOLVED:-0}" -eq 1 ] \
   && [ "${IS_CODEX:-0}${IS_GROK:-0}${IS_CCSHIM:-0}${IS_PI:-0}${IS_CURSOR:-0}${IS_OPENCODE:-0}${IS_KIMI:-0}${IS_QODER:-0}${IS_CNATIVE:-0}" = "000000000" ]; then
   _AGY_TIMEOUT_CHECK="$(agy_print_timeout "$TIMEOUT")" || die_precondition "$_AGY_TIMEOUT_CHECK"
+fi
+
+# Runner is selected. Refuse a missing capability or a lowering --needs before any
+# later stderr, and before the worktree. Prefetch runs in the main repo.
+_cap_args=(check-needs --runner "$RUNNER")
+[ "${AGY_EDIT_ONLY_MODE:-0}" = "1" ] && _cap_args+=(--agy-edit-only)
+_cap_flag=""
+if [ "${#NEEDS_FLAG_PARTS[@]}" -gt 0 ]; then
+  _cap_flag="$(IFS=,; printf '%s' "${NEEDS_FLAG_PARTS[*]}")"
+fi
+_cap_args+=(--needs "$_cap_flag")
+_cap_brief=""
+if [ -r "${PROMPT_FILE:-}" ]; then
+  _cap_brief="$(awk 'NR<=10 && /^Needs:[ \t]/ { sub(/^Needs:[ \t]+/, ""); print; exit }' "$PROMPT_FILE")"
+fi
+_cap_args+=(--brief-needs "$_cap_brief")
+_cap_msg="$(node "$SELF_DIR/lib/runner-binary.js" "${_cap_args[@]}" 2>&1)" || {
+  die_capability "$(printf '%s\n' "$_cap_msg" | head -n 1)"
+}
+unset _cap_args _cap_flag _cap_brief _cap_msg
+if [ "${#PREFETCH_REFS[@]}" -gt 0 ]; then
+  _pf_top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  [ -n "$_pf_top" ] || die_capability "prefetch_failed: not a git repository"
+  for _pf_ref in "${PREFETCH_REFS[@]}"; do
+    case "$_pf_ref" in -*) die_capability "prefetch_failed: ${_pf_ref} (a ref must not start with -)" ;; esac
+    git -C "$_pf_top" fetch --no-tags -- origin "$_pf_ref" >&2 || die_capability "prefetch_failed: ${_pf_ref}"
+  done
+  unset _pf_top _pf_ref
 fi
 
 # --- --cursor-fast: runner-scoped, never a silent no-op (§3a, Global Constraint 5). ---

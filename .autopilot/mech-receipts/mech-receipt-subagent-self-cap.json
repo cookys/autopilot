@@ -42,14 +42,14 @@
     {
       "path": "hooks/README.md",
       "mode": "100644",
-      "before": "ad2187e9e3c9993fb9e3b215efda37e900c6a8b9",
-      "after": "6151c1b63cd2e3094cfb1a830ec1ca5fe8ba0ab5"
+      "before": "01f6dec3689887b166cb6554a1639b89402c53a9",
+      "after": "221112d6d0fb0b09d96a6b6d7c84f8aecd225f60"
     },
     {
       "path": "hooks/hooks.json",
       "mode": "100644",
-      "before": "2a21bec08396a523dc5b42f9d3c0ddab7eacfe8d",
-      "after": "b8d557b052845ff852cc65a7669e8193d83102f5"
+      "before": "ce84b3ae63adf5f45484ab9fafcfa42f1badfe56",
+      "after": "58d7d541ecc87733204d611b664425c92e3ee2bb"
     },
     {
       "path": "hooks/subagent-self-cap.js",
@@ -60,8 +60,8 @@
     {
       "path": "scripts/lib/config-keys.json",
       "mode": "100644",
-      "before": "74047bf704e4a152407f9474f12be66d06b65ef9",
-      "after": "1119b7d30ff2ccffd80b2e2f362b159c25693795"
+      "before": "1558e74c2a91d3504c00bd90651c6b2ab3e57fa3",
+      "after": "4eb388b80564f65accf4f93aa0c254174aa75956"
     }
   ]
 }

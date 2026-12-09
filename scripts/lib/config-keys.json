@@ -7044,6 +7044,45 @@
       "note": "Test-only path of the tip-verify grace list. Unset, dispatch-hetero.sh reads scripts/lib/tip-verify-grace.json. Not a user setting."
     },
     {
+      "name": "AUTOPILOT_VERIFY_MAX_PARALLEL",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Cap on dispatch-hetero tip verifies running at once on one host (flock slots). Unset: max(1, nproc/8)."
+    },
+    {
+      "name": "AUTOPILOT_VERIFY_SLOT_DIR",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Directory of the verify slot lock files. Unset: under the XDG cache dir. Test seam."
+    },
+    {
+      "name": "AUTOPILOT_VERIFY_SLOT_WAIT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": "3600",
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Seconds a tip verify waits for a slot before running anyway."
+    },
+    {
       "name": "AUTOPILOT_CONSULT_TIMEOUT",
       "kind": "env",
       "audience": "user",

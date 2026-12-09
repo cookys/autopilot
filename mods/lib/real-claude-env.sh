@@ -15,10 +15,17 @@ mods_run_plugin_test() {
   # mods/live only as an import source, and their own top-level rm leaves nested tests (pages/, wide/) behind, which the engine then runs too;
   # strip the staged copy recursively before the engine starts. live's own runner stages live because live IS the thing under test — it keeps
   # the whole suite. Unknown callers (e.g. the guard test) get the unchanged behaviour.
-  case "${BASH_SOURCE[1]:-}" in
+  local caller="${BASH_SOURCE[1]:-}" caller_dir=""
+  if [ -n "$caller" ]; then
+    caller_dir="$(CDPATH='' cd -- "$(dirname -- "$caller")" >/dev/null 2>&1 && pwd)" || caller_dir=""
+    if [ -n "$caller_dir" ]; then
+      caller="$caller_dir/$(basename -- "$caller")"
+    fi
+  fi
+  case "$caller" in
     */mods/viewer/run-tests.sh|*/mods/roundtable/run-tests.sh|mods/viewer/run-tests.sh|mods/roundtable/run-tests.sh)
       if [ -d "$tmp/mods/live" ]; then
-        find "$tmp/mods/live" \( -name '*.test.ts' -o -name '*.test.js' \) -delete
+        find "$tmp/mods/live" \( -name '*.test.ts' -o -name '*.test.js' \) -delete || return $?
       fi
       ;;
   esac

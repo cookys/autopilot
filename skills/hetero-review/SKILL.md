@@ -1,8 +1,8 @@
 ---
 name: hetero-review
 description: >
-  Router for ADR-0001 dual heterogeneous review loops on frozen plan rubrics or code diffs.
-  Use when: "plan loop review hetero", "過 hetero loop review", hetero engine review.
+  Router for dual heterogeneous review on frozen plan rubrics or code diffs.
+  Use when: "plan loop review hetero", "過 hetero loop review".
   Not for: implementation (→ /l4–/l6), opinions (→ consult), messaging peers (→ agent-call).
 ---
 

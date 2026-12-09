@@ -9,8 +9,12 @@
  *
  * Rules (C1/C3/C4/C6 of the plan):
  *  - One actual block is charged once, however many members hit. A turn is held at most MAX_BLOCKS (2) times;
- *    the next hit is released (verdict `release`, reason `cap`). A released hit marked stop_unknown
- *    (fleet state unknown) also writes an `unknown_stop` audit row and a patrol alert.
+ *    the next hit is released (verdict `release`, reason `cap`).
+ *  - Tri-state total gate (hook-slim plan section 2, hooks/lib/tri-state.js): an unknown state never holds a Stop.
+ *    A member block marked stop_unknown, a member block whose evidence_at_ms is older than 60 s, a block without
+ *    evidence_at_ms from a member that must cite one (META.requireEvidence), and a member timeout are all allowed
+ *    with one audit row `verdict: unknown_allow`. A block that carries a fresh evidence_at_ms gets the fixed last
+ *    line 「依據：<source> 產生於 HH:MM:SS（N 秒前）」.
  *  - A "turn" is the run of Stops that one input starts: the first Stop of an input has stop_hook_active !== true
  *    (the same boundary rule as hooks/per-turn-gate.js startsNewTurn, confirmed by its P2-0 evidence), a re-entry after
  *    our block has it true. Operator message and fleet wake-up are both inputs, so every wake-up counts afresh.
@@ -19,9 +23,9 @@
  *    class (safety, then consistency, then backlog) and then by MEMBERS order.
  *  - C1: a member that crashes or exits non-0/2 is released and a patrol notice is written; so is a
  *    failure of the aggregator itself (bin wrapper). The aggregator never blocks because of its own fault.
- *    A Stop-class member (consistency or backlog) that times out is state-unknown: one stop_unknown block,
- *    held until MAX_BLOCKS, then an unknown_stop audit row and a patrol alert. A record-class member (safety)
- *    that times out does not block; the audit row is verdict `unknown` and a patrol alert is written.
+ *    A Stop-class member (consistency or backlog) that times out is state-unknown: allowed, audit row
+ *    `unknown_allow`. A record-class member (safety) that times out does not block either; its audit row is
+ *    verdict `unknown` and a patrol alert is written.
  *    timeoutMs stays the META value unless AUTOPILOT_STOP_MEMBER_TIMEOUT_MS is a positive integer (tests).
  *  - C4: each decision appends structured rows (gate id, task id, reason) to the audit file.
  *
@@ -57,8 +61,10 @@ const META = {
   'context-land-gate': { cls: 'consistency', timeoutMs: 5000 },
   'inbox-drain-gate': { cls: 'consistency', timeoutMs: 5000 },
   'per-turn-gate': { cls: 'consistency', timeoutMs: 60000 },
-  'pm-p0-stop-gate': { cls: 'consistency', timeoutMs: 6000 },
-  'pm-backlog-stop-gate': { cls: 'backlog', timeoutMs: 3000 },
+  // requireEvidence: these two judge hub state only. They are hint-only on Stop; should one ever block again, the
+  // block must cite a read of the last 60 s or it is allowed as unknown.
+  'pm-p0-stop-gate': { cls: 'consistency', timeoutMs: 3000, requireEvidence: true },
+  'pm-backlog-stop-gate': { cls: 'backlog', timeoutMs: 3000, requireEvidence: true },
 };
 const MEMBER_TABLE = MEMBERS.map((stem) => ({ stem, ...META[stem] }));
 
@@ -362,7 +368,8 @@ function runMember(member, stdin, dir, env) {
       if (code !== 0) { finish({ kind: 'error', detail: `exit ${code}: ${stderr.split('\n')[0] || ''}`, err: stderr }); return; }
       let json = null;
       if (stdout.startsWith('{')) { try { json = JSON.parse(stdout); } catch { json = null; } }
-      if (json && json.decision === 'block') { finish({ kind: 'block', reason: String(json.reason || '(no reason)'), unknown: json.stop_unknown === true, err: stderr }); return; }
+      if (json && json.decision === 'block') { finish({ kind: 'block', reason: String(json.reason || '(no reason)'), unknown: json.stop_unknown === true, err: stderr,
+        ...(json.evidence_at_ms !== undefined && json.evidence_at_ms !== null ? { evidence_at_ms: Number(json.evidence_at_ms), evidence_source: typeof json.evidence_source === 'string' ? json.evidence_source : '' } : {}) }); return; }
       finish({ kind: 'pass', out: stdout, json, err: stderr });
     });
     child.stdin.end(stdin);
@@ -431,6 +438,28 @@ function preResolveSeat(env, payload) {
   if (!r.cached && !r.ok && r.reason === 'error') breaker.report(env, bin, g, true, 'soft');
 }
 
+function perTurnGateNeedsSpawn(env, payload, userConfig) {
+  const gate = userConfig && userConfig.per_turn_gate && typeof userConfig.per_turn_gate === 'object'
+    ? userConfig.per_turn_gate
+    : {};
+  if (typeof gate.verifier === 'string' && gate.verifier.trim() !== '') return true;
+  if (gate.session_arming === false) return false;
+  const sid = payload && typeof payload.session_id === 'string' ? payload.session_id : '';
+  if (!/^[A-Za-z0-9-]{1,128}$/.test(sid)) return false;
+  try {
+    const { liveDirCandidates } = require('../scripts/lib/live-state-dir.js');
+    return liveDirCandidates({ env }).some((d) => {
+      try {
+        return fs.lstatSync(path.join(path.resolve(d), 'per-turn-gate', `${sid}.gate.json`)).isFile();
+      } catch {
+        return false;
+      }
+    });
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Entry used by hooks/stop-aggregator.js. Returns { stdout: string, exit: 0 }. Never throws.
  * opts.members: stems to run (default MEMBERS; unknown stems are refused as a mis-wiring, fail-open).
@@ -445,25 +474,53 @@ async function run(stdinText, opts = {}) {
     const bad = wanted.filter((s) => !MEMBERS.includes(s));
     if (bad.length) { notifyPatrol(env, 'stop-aggregator', `unknown_member: ${bad.join(',')}`); return { stdout: '', exit: 0 }; }
     const table = MEMBER_TABLE.filter((m) => wanted.includes(m.stem));
+    const optIn = require('./_shared/opt-in.js');
+    const optInSet = optIn.loadOptInSet();
+    const userConfig = table.some((m) => optInSet.has(m.stem)) ? optIn.readUserConfig({ env }) : null;
+    const activeTable = table.filter((m) => {
+      if (!optInSet.has(m.stem)) return true;
+      if (optIn.isEnabled(m.stem, { env, config: userConfig })) return true;
+      if (m.stem === 'per-turn-gate' && perTurnGateNeedsSpawn(env, payload, userConfig)) return true;
+      return false;
+    });
     // C4: a member switched off by its documented env (AUTOPILOT_<STEM>=off|0|false|no) is an override: one audit row per Stop.
-    for (const m of table) {
+    for (const m of activeTable) {
       const key = `AUTOPILOT_${m.stem.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`;
       if (/^(off|0|false|no)$/i.test(String(env[key] || '').trim())) auditOverride(env, m.stem, `env ${key}=${String(env[key]).trim()}`, payload.session_id, deriveTaskId(env, payload));
     }
     // Members are separate parallel processes; resolve the seat once here so they all hit the identity cache (success or failure) instead of each asking the courier.
     // Skipped when the env already names the seat (members read it from there) or the hub breaker is not closed; the cap is the
     // per-read hub cap (200 ms), not a fixed 1.5 s, so a hung hub costs a Stop at most one short read before the breaker opens (R8).
+    // One shared cold-read deadline for all Stop reminder members (pm-p0-stop-gate, pm-backlog-stop-gate) so a slow hub
+    // costs the Stop at most one short cold-read slice instead of 1 s per reminder.
+    const tri = require('./lib/tri-state.js');
+    const reminderEnv = env[tri.STOP_REMINDER_DEADLINE_ENV]
+      ? env
+      : { ...env, [tri.STOP_REMINDER_DEADLINE_ENV]: String(tri.stopReminderDeadline(env)) };
     try { preResolveSeat(env, payload); } catch { /* members resolve for themselves */ }
-    const results = await Promise.all(table.map((m) => runMember(m, stdinText, dir, env)));
-    // Stop-class timeout is the same as a member reporting stop_unknown. Record-class stays an error
-    // and is audited as unknown below.
+    const results = await Promise.all(activeTable.map((m) => runMember(m, stdinText, dir, reminderEnv)));
+    // Tri-state total gate. Unknown never holds a Stop: a Stop-class member timeout, a block marked stop_unknown, a
+    // block whose evidence is older than 60 s, and an evidence-less block from a requireEvidence member all become
+    // kind 'unknown' (allowed, audited as unknown_allow below). Record-class (safety) timeouts stay an error and are
+    // audited as `unknown` below. A block with fresh evidence gets the fixed evidence line.
+    const nowMs = Date.now();
     for (const r of results) {
-      if (!r.timedOut) continue;
-      const cls = (MEMBER_TABLE.find((m) => m.stem === r.stem) || {}).cls;
-      if (cls === 'safety') continue;
-      r.kind = 'block';
-      r.unknown = true;
-      r.reason = `狀態未知：成員 ${r.stem} 逾時（${r.detail}）。請重讀或查 counts。`;
+      const meta = MEMBER_TABLE.find((m) => m.stem === r.stem) || {};
+      if (r.timedOut) {
+        if (meta.cls === 'safety') continue;
+        r.kind = 'unknown';
+        r.reason = `成員 ${r.stem} 逾時（${r.detail}）`;
+        continue;
+      }
+      if (r.kind !== 'block') continue;
+      const j = tri.judgeBlock({ unknown: r.unknown, evidence_at_ms: r.evidence_at_ms, requireEvidence: meta.requireEvidence === true }, nowMs);
+      if (j.verdict === 'unknown') {
+        r.kind = 'unknown';
+        r.reason = `${j.why}: ${String(r.reason).split('\n')[0].slice(0, 200)}`;
+        if (Number.isFinite(r.evidence_at_ms)) r.age_ms = nowMs - r.evidence_at_ms;
+      } else if (Number.isFinite(r.evidence_at_ms)) {
+        r.reason = `${r.reason}\n${tri.evidenceLine(r.evidence_source, r.evidence_at_ms, nowMs)}`;
+      }
     }
 
     const file = stateFile(env, payload);
@@ -491,11 +548,10 @@ async function run(stdinText, opts = {}) {
       notifyPatrol(env, r.stem, `member_failed: ${r.detail}`, task);
       rows.push({ ...base, gate: r.stem, verdict: 'release', reason: `member_error: ${r.detail}` });
     }
-    if (d.hits.length === 0) rows.push({ ...base, gate: 'stop-aggregator', verdict: 'allow', reason: 'clean' });
-    if (d.verdict === 'release' && d.hits.some((h) => h.unknown)) {
-      rows.push({ ...base, gate: 'stop-aggregator', verdict: 'unknown_stop', reason: 'unknown_stop: cap reached' });
-      notifyPatrol(env, 'stop-aggregator', 'unknown_stop', task, 'unknown_stop');
+    for (const r of results.filter((x) => x.kind === 'unknown')) {
+      rows.push({ ...base, gate: r.stem, verdict: 'unknown_allow', reason: `unknown_allow: ${r.reason}`, ...(Number.isFinite(r.age_ms) ? { age_ms: r.age_ms } : {}) });
     }
+    if (d.hits.length === 0) rows.push({ ...base, gate: 'stop-aggregator', verdict: 'allow', reason: results.some((x) => x.kind === 'unknown') ? 'unknown_allow' : 'clean' });
     audit(env, rows);
 
     const out = d.output || passthrough(results);

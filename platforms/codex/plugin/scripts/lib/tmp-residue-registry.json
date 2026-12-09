@@ -3,6 +3,13 @@
  "version": 1,
  "entries": [
   {
+   "pattern": "autopilot-nonclaude-deny-tmp-*",
+   "kind": "scratch",
+   "owner": "scripts/lib/nonclaude-home-deny.sh",
+   "retention_days": 1,
+   "reason": "Per-dispatch dedicated TMPDIR bound writable inside codex outer bwrap; removed by nonclaude_home_deny_cleanup on exit."
+  },
+  {
    "pattern": "wo-mut-*",
    "kind": "scratch",
    "owner": "scripts/lib/fleet-write-outbox.test.js",
@@ -127,6 +134,27 @@
    "owner": "scripts/affected-suites.js",
    "retention_days": null,
    "reason": "affected-suites --jobs per-run TMPDIR base (and the private XDG_RUNTIME_DIR base); removed in runPool's finally and on TERM/INT"
+  },
+  {
+   "pattern": "asw-*",
+   "kind": "worktree",
+   "owner": "scripts/affected-suites.js",
+   "retention_days": null,
+   "reason": "affected-suites --fast per-entry detached worktree parent under lib/big-tmp.js's root (/fast/<user>/autopilot-tmp); removed with the worktree after the entry and on TERM/INT; a SIGKILLed run's leftover is left to the host's daily cleanup timer"
+  },
+  {
+   "pattern": "dispatch-hetero-grok-boundary-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-hetero.sh",
+   "retention_days": 1,
+   "reason": "grok strace log of one worker round under lib/big-tmp.js's root; removed by cleanup() (EXIT trap); a SIGKILLed round's log is left to the host's daily cleanup timer"
+  },
+  {
+   "pattern": "dispatch-author-codex-*",
+   "kind": "evidence",
+   "owner": "scripts/lib/dispatch-author-codex-transport.sh",
+   "retention_days": 3,
+   "reason": "codex author run dir (stdout, stderr, last-message) kept after exit for raw_log readers (no trap removes it); small (tens of KB); age cleanup is the host's daily timer"
   },
   {
    "pattern": "land-branch-*",

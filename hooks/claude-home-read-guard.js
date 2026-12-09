@@ -55,19 +55,65 @@ function words(src) {
   if (cur) out.push(cur);
   return out;
 }
-function realOrLexical(p) {
-  const abs = path.resolve(p);
-  let probe = abs; const tail = [];
-  while (!fs.existsSync(probe)) { const parent = path.dirname(probe); if (parent === probe) break; tail.unshift(path.basename(probe)); probe = parent; }
-  try { return path.join(fs.realpathSync(probe), ...tail); } catch { return path.normalize(abs); }
+function realOrLexical(p, cwd = process.cwd()) {
+  let raw = String(p || '');
+  if (!path.isAbsolute(raw)) raw = `${cwd}${path.sep}${raw}`;
+  // Resolve component-by-component so symlinks are expanded BEFORE any following `..`
+  // and dangling symlinks still resolve their target's existing prefix + tail.
+  let queue = raw.split('/').filter((s) => s !== '' && s !== '.');
+  let resolved = '/';
+  let hops = 0;
+  let existing = true;
+  while (queue.length) {
+    const seg = queue.shift();
+    if (seg === '..') {
+      resolved = path.dirname(resolved);
+      if (!existing) {
+        try { fs.lstatSync(resolved); existing = true; } catch { existing = false; }
+      }
+      continue;
+    }
+    const next = resolved === '/' ? `/${seg}` : `${resolved}/${seg}`;
+    if (existing) {
+      let st = null;
+      try { st = fs.lstatSync(next); } catch { st = null; }
+      if (st && st.isSymbolicLink()) {
+        // A loop or a chain longer than 40 hops does not resolve. Fail closed: return the
+        // sentinel so every caller denies, instead of the still-unresolved link path.
+        // The same symlink may appear twice on a path that is not a loop (`<L>/dir/../dir/f`);
+        // the hop cap is what closes a real cycle.
+        if (++hops > 40) return unresolvedPath(next);
+        let target;
+        try { target = fs.readlinkSync(next); } catch { existing = false; resolved = next; continue; }
+        const targetSegs = target.split('/').filter((s) => s !== '' && s !== '.');
+        if (path.isAbsolute(target)) {
+          resolved = '/';
+          existing = true;
+        }
+        queue = targetSegs.concat(queue);
+        continue;
+      }
+      if (!st) existing = false;
+    }
+    resolved = next;
+  }
+  return path.normalize(resolved);
 }
-function expand(raw, cwd) {
-  let p = unquote(raw);
+// An unresolvable symlink (hop limit or a loop) is not a path the guard may treat as "outside".
+// Callers see this sentinel and deny. A normal resolved path never carries the mark.
+const UNRESOLVED_MARK = '\0unresolved-symlink:';
+function unresolvedPath(p) { return UNRESOLVED_MARK + String(p); }
+function isUnresolvedPath(p) { return typeof p === 'string' && p.startsWith(UNRESOLVED_MARK); }
+function expandHomeVars(raw) {
+  let p = String(raw || '');
   const home = process.env.HOME || require('node:os').homedir();
-  p = p.replace(/\$\{HOME\}|\$HOME/g, home);
+  p = p.replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, home);
   if (p === '~' || p.startsWith('~/')) p = home + p.slice(1);
   else if (/^~[^/]+/.test(p)) { const user = p.slice(1).split('/')[0]; if (user === 'root') p = '/root' + p.slice(user.length + 1); else p = `/home/${user}` + p.slice(user.length + 1); }
-  return realOrLexical(path.isAbsolute(p) ? p : path.resolve(cwd, p));
+  return p;
+}
+function expand(raw, cwd = process.cwd()) {
+  return realOrLexical(expandHomeVars(unquote(raw)), cwd);
 }
 function protectedHomes() {
   const roots = (process.env.AUTOPILOT_CLAUDE_HOME_ROOTS || '/home:/root').split(path.delimiter).filter(Boolean);
@@ -80,9 +126,31 @@ function protectedHomes() {
       try { for (const e of fs.readdirSync(root, { withFileTypes: true })) if (e.isDirectory()) homes.add(path.join(root, e.name)); } catch { /* names are still covered by lexical /home/<user> matching */ }
     }
   }
-  return [...homes].map(realOrLexical);
+  return [...homes].map((h) => realOrLexical(h));
 }
-function configRoot(p, homes) { return homes.find((h) => p === path.join(h, '.claude') || p.startsWith(path.join(h, '.claude') + path.sep)); }
+function protectedConfigDirs(homes) {
+  const dirs = new Set();
+  for (const h of homes) {
+    const lex = path.join(h, '.claude');
+    dirs.add(lex);
+    dirs.add(realOrLexical(lex));
+  }
+  return [...dirs];
+}
+function configRoot(p, homes, cfgDirs = null) {
+  if (isUnresolvedPath(p)) return p;
+  if (cfgDirs) {
+    for (const cfg of cfgDirs) if (p === cfg || p.startsWith(cfg + path.sep)) return cfg;
+    return undefined;
+  }
+  for (const h of homes) {
+    const lex = path.join(h, '.claude');
+    if (p === lex || p.startsWith(lex + path.sep)) return h;
+    const real = realOrLexical(lex);
+    if (real !== lex && (p === real || p.startsWith(real + path.sep))) return h;
+  }
+  return undefined;
+}
 function isOwnProject(p, ownRoot) { return p === ownRoot || p.startsWith(ownRoot + path.sep); }
 function exceptionAllows(p, ownRoot, isWrite, envMode) {
   const home = realOrLexical(process.env.HOME || require('node:os').homedir());
@@ -404,9 +472,12 @@ function ownProjectRoots(payload) {
   }
   return dirs.map((d) => path.join(home, '.claude', 'projects', d.replace(/[^a-zA-Z0-9]/g, '-')));
 }
-function targetDecision(raw, payload, { write = false, hooksRead = true } = {}) {
+function targetDecision(raw, payload, { write = false, hooksRead = true, homes = null, cfgDirs = null, resolved = false } = {}) {
   if (typeof raw !== 'string' || !raw) return null;
-  const p = expand(raw, payload.cwd || process.cwd()); const homes = protectedHomes(); const root = configRoot(p, homes);
+  const p = resolved ? raw : expand(raw, payload.cwd || process.cwd());
+  if (isUnresolvedPath(p)) return p;
+  const resolvedHomes = homes || protectedHomes();
+  const root = configRoot(p, resolvedHomes, cfgDirs);
   if (!root) return null;
   const mode = process.env.AUTOPILOT_CLAUDE_HOME_EXCEPTION;
   for (const own of ownProjectRoots(payload)) {
@@ -417,7 +488,63 @@ function targetDecision(raw, payload, { write = false, hooksRead = true } = {}) 
   if (editGrantCovers(p)) return null;
   return p;
 }
-function globCanReachClaude(pattern) { return /(?:^|\/)(?:\.claude|\*\*|\*)/.test(pattern || ''); }
+const HAS_GLOB = /[*?[\]{}]|[!+@]\(/;
+function expandGlobBraces(pat) {
+  const m = /\{([^{}]+)\}/.exec(pat);
+  if (!m) return [pat];
+  const out = [];
+  const head = pat.slice(0, m.index);
+  const tail = pat.slice(m.index + m[0].length);
+  for (const alt of m[1].split(',')) {
+    for (const rest of expandGlobBraces(head + alt + tail)) {
+      out.push(rest);
+      if (out.length >= 64) return out;
+    }
+  }
+  return out;
+}
+function globSegToRe(pat) {
+  let re = '^';
+  for (let i = 0; i < pat.length; i++) {
+    const c = pat[i];
+    if (c === '*') re += '.*';
+    else if (c === '?') re += '.';
+    else if (c === '[') {
+      const end = pat.indexOf(']', i + 1);
+      if (end > i) {
+        let cls = pat.slice(i + 1, end);
+        if (cls.startsWith('!')) cls = '^' + cls.slice(1);
+        re += `[${cls}]`;
+        i = end;
+      } else re += '\\[';
+    } else if (/[.+^${}()|\\]/.test(c)) re += '\\' + c;
+    else re += c;
+  }
+  re += '$';
+  try { return new RegExp(re); } catch { return /.*/; }
+}
+function globSegMatches(patSeg, literal) {
+  if (patSeg === '**') return true;
+  if (/[!+@]\(/.test(patSeg)) return true;
+  const alts = expandGlobBraces(patSeg);
+  if (alts.length >= 64) return true;
+  return alts.some((a) => globSegToRe(a).test(literal));
+}
+function globPathCanReach(patSegs, targetSegs, allowAncestor = false) {
+  const seen = new Set();
+  const walk = (pi, ti) => {
+    if (ti === targetSegs.length) return true;
+    if (pi === patSegs.length) return allowAncestor;
+    const key = `${pi}:${ti}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    // A globstar is a segment that is exactly `**`. A longer segment that merely
+    // contains those letters (`** write note *` from a JSDoc opener) is not one.
+    if (patSegs[pi] === '**') return true;
+    return globSegMatches(patSegs[pi], targetSegs[ti]) && walk(pi + 1, ti + 1);
+  };
+  return walk(0, 0);
+}
 function shortFlag(arg, flag) { return /^-[A-Za-z]+$/.test(arg) && arg.slice(1).includes(flag); }
 const OPERAND_OPTIONS = {
   grep: { value: { e: 'pattern', regexp: 'pattern', f: 'pattern-path', file: 'pattern-path', g: 'glob', glob: 'glob', include: 'glob', exclude: 'glob', 'exclude-dir': 'glob', m: 'value', A: 'value', B: 'value', C: 'value', 'max-count': 'value', 'after-context': 'value', 'before-context': 'value', context: 'value' } },
@@ -521,8 +648,210 @@ function classifyOperands(program, args) {
 }
 function ancestorOfHome(p, homes) {
   const ancestors = new Set(['/', '/home', '/root']);
-  for (const h of homes) { let cur = h; while (true) { ancestors.add(cur); const up = path.dirname(cur); if (up === cur) break; cur = up; } }
+  for (const h of homes) {
+    let cur = h; while (true) { ancestors.add(cur); const up = path.dirname(cur); if (up === cur) break; cur = up; }
+    let rc = path.dirname(realOrLexical(path.join(h, '.claude')));
+    while (true) { ancestors.add(rc); const up = path.dirname(rc); if (up === rc) break; rc = up; }
+  }
   return ancestors.has(p);
+}
+// Canonical Glob decision: expand leading home vars, resolve every leading non-glob segment (including `..` and
+// symlinks via realOrLexical) to a canonical base `cur`, then decide whether `cur` itself or any path reachable by
+// the remaining glob segments can hit a protected config directory.
+function globReachesConfig(pattern, root, homes, payload = null, targetOpts = undefined) {
+  const pat = expandHomeVars(pattern || '');
+  if (!pat) return false;
+  let cur = path.isAbsolute(pat) ? '/' : realOrLexical(root);
+  if (isUnresolvedPath(cur)) return true;
+  const segs = pat.split('/').filter((x) => x !== '' && x !== '.');
+  let k = 0;
+  while (k < segs.length && !HAS_GLOB.test(segs[k])) {
+    cur = segs[k] === '..' ? path.dirname(cur) : realOrLexical(segs[k], cur);
+    if (isUnresolvedPath(cur)) return true;
+    k += 1;
+  }
+  const rest = segs.slice(k);
+  const cfgDirs = protectedConfigDirs(homes);
+  const descend = Boolean(targetOpts?.descend);
+  const isCfgAncestor = (p) => {
+    if (isUnresolvedPath(p)) return true;
+    if (p === '/' || p === '/home' || p === '/root') return true;
+    const prefix = `${p}/`;
+    return cfgDirs.some((cfg) => cfg.startsWith(prefix));
+  };
+  const inProtected = (p) => (payload
+    ? Boolean(targetDecision(p, payload, { ...targetOpts, homes, cfgDirs, resolved: true }))
+    : Boolean(configRoot(p, homes, cfgDirs)));
+  const matchLeaf = descend ? (p) => inProtected(p) || isCfgAncestor(p) : inProtected;
+  if (configRoot(cur, homes, cfgDirs)) {
+    if (inProtected(cur)) return true;
+    if (!rest.includes('..')) return false;
+  }
+  if (!rest.length) return descend && isCfgAncestor(cur);
+  if (rest.includes('..')) {
+    let up = cur;
+    for (const s of rest) if (s === '..') up = path.dirname(up);
+    const upPrefix = up === '/' ? '/' : `${up}/`;
+    if (cfgDirs.some((cfg) => cfg === up || cfg.startsWith(upPrefix) || up.startsWith(`${cfg}/`))) return true;
+  }
+  const curPrefix = cur === '/' ? '/' : `${cur}/`;
+  for (const cfg of cfgDirs) {
+    if (!cfg.startsWith(curPrefix)) continue;
+    const rel = path.relative(cur, cfg).split('/').filter(Boolean);
+    if (globPathCanReach(rest, rel, descend)) return true;
+  }
+  // Lexical comparison misses a wildcard entry whose symlink target lies in a config dir
+  // (`<profiles>/*/*.json` -> ~/.claude/settings.json). Expand bounded directory entries and resolve each match.
+  // Whitespace, quotes and backslashes are literal characters in the segment (globSegMatches);
+  // skipping them let `<profiles>/* *.json` follow a symlink named `a b.json` into the config dir.
+  if (rest.some((s) => s === '**' || HAS_GLOB.test(s))) {
+    // For reads below a disjoint fixed prefix, a single directory's listing size alone says
+    // nothing about config access, while total directories, visited entries, multi-directory
+    // scanned entries, and wall-clock time stay strictly bounded and fail closed.
+    const disjoint = !cfgDirs.some((cfg) => cfg === cur || cfg.startsWith(curPrefix) || cur.startsWith(cfg + '/'));
+    const bounded = Boolean(targetOpts?.write || !disjoint || rest.includes('**') || rest.includes('..'));
+    const budget = {
+      bounded,
+      descend,
+      scanned: 0,
+      maxScanned: bounded ? GLOB_EXPAND_MAX_ENTRIES : GLOB_DISJOINT_MAX_SCANNED,
+      dirs: 0,
+      maxDirs: bounded ? GLOB_EXPAND_MAX_ENTRIES : GLOB_DISJOINT_MAX_DIRS,
+      visited: 0,
+      maxVisited: bounded ? GLOB_EXPAND_MAX_ENTRIES * 2 : GLOB_DISJOINT_MAX_VISITED,
+      deadline: targetOpts?.deadline ?? (Date.now() + GLOB_EXPAND_TIMEOUT_MS),
+      seen: new Set(),
+    };
+    if (globWildReaches(cur, rest, 0, budget, inProtected, matchLeaf)) return true;
+  }
+  return false;
+}
+// Finite traversal bounds and a wall-clock deadline well under the 5s PreToolUse hook timeout.
+// Past any bound the walk cannot prove the glob misses the config dir, so it fails closed.
+const GLOB_EXPAND_MAX_ENTRIES = 256;
+const GLOB_EXPAND_MAX_DEPTH = 8;
+const GLOB_DISJOINT_MAX_DIRS = 256;
+const GLOB_DISJOINT_MAX_VISITED = 8192;
+const GLOB_DISJOINT_MAX_SCANNED = 65536;
+const GLOB_EXPAND_TIMEOUT_MS = 1500;
+function readGlobEntries(dir, budget) {
+  if (Date.now() >= budget.deadline) return null;
+  if (budget.dirs >= budget.maxDirs) return null;
+  let ents;
+  try { ents = fs.readdirSync(dir, { withFileTypes: true }); }
+  catch (e) { return e && (e.code === 'ENOENT' || e.code === 'ENOTDIR') ? [] : null; }
+  if (Date.now() >= budget.deadline) return null;
+  budget.dirs += 1;
+  budget.scanned += ents.length;
+  if (budget.bounded ? budget.scanned > budget.maxScanned : (budget.dirs > 1 && budget.scanned > budget.maxScanned)) return null;
+  return ents;
+}
+// Walk a purely literal tail beneath a plain (non-symlink) directory during a disjoint,
+// non-descending read without charging plain entries against budget.visited; any symlink
+// segment (e.g. /proc/<pid>/cwd or a planted leaf symlink) still counts against visited
+// and resolves canonically through globWildReaches, and deadline/error bounds still fail closed.
+function literalTailReaches(base, tail, depth, budget, inProtected, matchLeaf) {
+  if (Date.now() >= budget.deadline) return true;
+  if (inProtected(base)) return true;
+  if (depth + tail.length > GLOB_EXPAND_MAX_DEPTH) return true;
+  let cur = base;
+  for (let j = 0; j < tail.length; j++) {
+    const seg = tail[j];
+    const next = cur === '/' ? `/${seg}` : `${cur}/${seg}`;
+    let st = null;
+    try { st = fs.lstatSync(next, { throwIfNoEntry: false }) || null; }
+    catch (e) {
+      if (e && e.code !== 'ENOENT' && e.code !== 'ENOTDIR' && e.code !== 'ESRCH') return true;
+      st = null;
+    }
+    if (st && st.isSymbolicLink()) {
+      if (budget.visited >= budget.maxVisited) return true;
+      return globWildReaches(cur, tail.slice(j), depth + j, budget, inProtected, matchLeaf);
+    }
+    const isLast = j === tail.length - 1;
+    if (isLast ? matchLeaf(next) : inProtected(next)) return true;
+    if (!st) {
+      let lex = next;
+      for (let k = j + 1; k < tail.length; k++) {
+        lex = `${lex}/${tail[k]}`;
+        if ((k === tail.length - 1) ? matchLeaf(lex) : inProtected(lex)) return true;
+      }
+      return false;
+    }
+    if (st.isFile() && !isLast) return false;
+    cur = next;
+  }
+  return false;
+}
+function globWildReaches(cur, rest, depth, budget, inProtected, matchLeaf = inProtected) {
+  if (Date.now() >= budget.deadline) return true;
+  if (isUnresolvedPath(cur)) return true;
+  if (depth > GLOB_EXPAND_MAX_DEPTH) return true;
+  if (budget.visited >= budget.maxVisited) return true;
+  const mark = `${cur}\0${rest.join('\0')}`;
+  if (budget.seen.has(mark)) return false;
+  budget.seen.add(mark);
+  budget.visited += 1;
+  if (!rest.length) return matchLeaf(cur);
+  const seg = rest[0];
+  const tail = rest.slice(1);
+  if (seg === '..') return globWildReaches(path.dirname(cur), tail, depth, budget, inProtected, matchLeaf);
+  if (!HAS_GLOB.test(seg)) {
+    const next = realOrLexical(seg, cur);
+    if (isUnresolvedPath(next) || (tail.length ? inProtected(next) : matchLeaf(next))) return true;
+    if (!tail.length) return depth + 1 > GLOB_EXPAND_MAX_DEPTH;
+    return globWildReaches(next, tail, depth + 1, budget, inProtected, matchLeaf);
+  }
+  if (seg === '**') {
+    if (globWildReaches(cur, tail, depth, budget, inProtected, matchLeaf)) return true;
+    const ents = readGlobEntries(cur, budget);
+    if (ents === null) return true;
+    for (let i = 0; i < ents.length; i++) {
+      if ((i & 63) === 0 && Date.now() >= budget.deadline) return true;
+      const ent = ents[i];
+      if (!(ent.isDirectory() || ent.isSymbolicLink())) continue;
+      if (Date.now() >= budget.deadline) return true;
+      const next = realOrLexical(ent.name, cur);
+      if (isUnresolvedPath(next) || inProtected(next)) return true;
+      if (globWildReaches(next, rest, depth + 1, budget, inProtected, matchLeaf)) return true;
+    }
+    return false;
+  }
+  const ents = readGlobEntries(cur, budget);
+  if (ents === null) return true;
+  const literalTail = tail.length > 0 && tail.every((s) => s !== '..' && !HAS_GLOB.test(s));
+  const fastPlainDir = !budget.bounded && !budget.descend && literalTail;
+  const fastPlainLeaf = !budget.bounded && !budget.descend && !tail.length;
+  for (let i = 0; i < ents.length; i++) {
+    if ((i & 63) === 0 && Date.now() >= budget.deadline) return true;
+    const ent = ents[i];
+    if (!globSegMatches(seg, ent.name)) continue;
+    if (Date.now() >= budget.deadline) return true;
+    const isSymlink = typeof ent.isSymbolicLink === 'function' && ent.isSymbolicLink();
+    const isRegFile = !isSymlink && typeof ent.isFile === 'function' && ent.isFile();
+    const isPlainDir = !isSymlink && typeof ent.isDirectory === 'function' && ent.isDirectory();
+    if (tail.length && tail[0] !== '..' && isRegFile) continue;
+    if (fastPlainDir && isPlainDir) {
+      const next = cur === '/' ? `/${ent.name}` : `${cur}/${ent.name}`;
+      if (literalTailReaches(next, tail, depth + 1, budget, inProtected, matchLeaf)) return true;
+      continue;
+    }
+    if (fastPlainLeaf && (isRegFile || isPlainDir)) {
+      const next = cur === '/' ? `/${ent.name}` : `${cur}/${ent.name}`;
+      if (matchLeaf(next) || depth + 1 > GLOB_EXPAND_MAX_DEPTH) return true;
+      continue;
+    }
+    if (budget.visited >= budget.maxVisited) return true;
+    const next = isRegFile ? (cur === '/' ? `/${ent.name}` : `${cur}/${ent.name}`) : realOrLexical(ent.name, cur);
+    if (isUnresolvedPath(next) || (tail.length ? inProtected(next) : matchLeaf(next))) return true;
+    if (!tail.length) {
+      budget.visited += 1;
+      if (depth + 1 > GLOB_EXPAND_MAX_DEPTH) return true;
+      continue;
+    }
+    if (globWildReaches(next, tail, depth + 1, budget, inProtected, matchLeaf)) return true;
+  }
+  return false;
 }
 function unwrapCommand(ws, depth = 0) {
   let i = 0;
@@ -549,14 +878,68 @@ function unwrapCommand(ws, depth = 0) {
   }
   return { cmd, args: ws.slice(i + 1), raw: ws[i], depth, commandIndex: i };
 }
-function escapeRe(x) { return x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+const HOME_EXPR_RE = /\b(?:process\.env\.HOME|os\.homedir\s*\(\s*\)|os\.environ(?:\.get)?\s*[\[(]\s*['"]HOME['"]|Path\.home\s*\(\s*\)|expanduser\s*\(\s*['"]~['"]\s*\)|ENV\s*\[\s*['"]HOME['"]\s*\])/;
+const HOME_JOIN_RE = /(?:(?:os\.path\.join|path\.join)\s*\([^)\n]*(?:HOME|homedir\s*\(\s*\)|expanduser\s*\(\s*['"]~['"]\s*\)|Path\.home\s*\(\s*\))[^)\n]*,\s*|Path\.home\s*\(\s*\)\s*\/\s*)(['"])([^'"\n\r]{1,256})\1/g;
+// A token that is only a complete block comment. A comment ends at the first `*/`, and a `*`
+// inside the body (`/** text * more */`) is still part of the comment. The `$` keeps a path that
+// merely starts with `/*` (`/**/.claude/settings.json`, `/*/*/.claude/settings.json`) a path.
+function isPureBlockComment(token) { return /^\/\*+(?:[^*]|\*(?!\/))*\*+\/$/.test(token); }
+// `/**` pulled out of `/**\n * write note\n */` is the comment opener, not a glob. The token is
+// only slashes and stars, and the source from that point is a complete comment. An absolute glob
+// whose token continues past the opener is not skipped.
+function isBlockCommentFragment(text, index, token) {
+  return /^\/\*+$/.test(token) && /^\/\*+(?:[^*]|\*(?!\/))*\*+\//.test(String(text).slice(index));
+}
+function extractPathCandidates(text) {
+  const out = new Set();
+  const hasHomeExpr = HOME_EXPR_RE.test(text);
+  const qre = /'([^'\n\r]{1,512})'|"([^"\n\r]{1,512})"|`([^`\n\r]{1,512})`/g;
+  let m;
+  while ((m = qre.exec(text)) !== null) {
+    const s = (m[1] ?? m[2] ?? m[3] ?? '').trim();
+    if (!s) continue;
+    if (!/\s/.test(s)) {
+      out.add(s);
+      if (hasHomeExpr && s.startsWith('/')) out.add(`~${s}`);
+    }
+    for (const tok of s.split(/[\s,;|&)<>]+/)) {
+      if (tok && (tok.includes('/') || tok.startsWith('~') || tok.includes('$HOME') || tok.includes('${HOME}'))) out.add(tok);
+    }
+  }
+  if (hasHomeExpr) {
+    HOME_JOIN_RE.lastIndex = 0;
+    while ((m = HOME_JOIN_RE.exec(text)) !== null) {
+      const seg = m[2].replace(/^\/+/, '');
+      if (seg) out.add(`~/${seg}`);
+    }
+  }
+  const ure = /(?:~[A-Za-z0-9_-]*|\$\{HOME\}|\$HOME(?![A-Za-z0-9_])|\.{1,2}|[A-Za-z0-9._+-]*)\/[^\s'"\`;|&()<>\\,]+|~[A-Za-z0-9_-]*|\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g;
+  while ((m = ure.exec(text)) !== null) {
+    const s = m[0];
+    if (s && s !== '//' && !isPureBlockComment(s) && !isBlockCommentFragment(text, m.index, s)) out.add(s);
+  }
+  return [...out];
+}
 // Interpreter bodies and stdin scripts name the path inside text. Only a text that also looks like a write is judged (low false positives).
+// Every candidate path is decided canonically (same realpath/normalize and glob rules as direct tool calls).
 function textWriteDecision(text, payload) {
   if (typeof text !== 'string' || !WRITE_HINT.test(text)) return null;
+  const cwd = payload.cwd || process.cwd();
   const homes = protectedHomes();
-  const alts = [...homes.map(escapeRe), '~[A-Za-z0-9_-]*', '\\$\\{HOME\\}', '\\$HOME', '/home/[^/\\s\'"]+', '/root'];
-  const re = new RegExp(`(?:${alts.join('|')})/\\.claude(?:/[^\\s'"\`;|&)<>\\\\]*)?`, 'g');
-  for (const m of text.match(re) || []) { const t = targetDecision(m, payload, { write: true, hooksRead: false }); if (t) return t; }
+  for (const cand of extractPathCandidates(text)) {
+    if (HAS_GLOB.test(cand)) {
+      if (isPureBlockComment(cand)) continue;
+      const exp = expandHomeVars(cand);
+      const anchored = exp !== cand || cand.includes('..') || /claud/i.test(cand)
+        || homes.some((h) => exp === h || exp.startsWith(`${h}/`))
+        || /^\/(?:home|root)(?:\/|$)/.test(exp)
+        || homes.includes(realOrLexical(cwd));
+      if (anchored && globReachesConfig(cand, cwd, homes, payload, { write: true, hooksRead: false })) return expand(cand, cwd);
+      continue;
+    }
+    const t = targetDecision(cand, payload, { write: true, hooksRead: false });
+    if (t) return t;
+  }
   return null;
 }
 function readBounded(file) {
@@ -593,7 +976,7 @@ function stdinBodyText(command, segment, previous) {
   for (const l of command.slice(at + segment.length).split('\n').slice(1)) { if (l.trim() === m[2]) break; body.push(l); }
   return `${segment}\n${body.join('\n')}`;
 }
-function bashDecision(command, payload, depth = 0) {
+function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS) {
   const homes = protectedHomes(); let cwd = payload.cwd || process.cwd(); let entered = null;
   const segments = splitCommands(command);
   for (let si = 0; si < segments.length; si++) {
@@ -616,7 +999,7 @@ function bashDecision(command, payload, depth = 0) {
     }
     if (depth < 3 && SHELLS.has(cmd)) {
       const cIndex = ws.findIndex((w) => w === '--command' || (/^-[A-Za-z]+$/.test(w) && w.slice(1).includes('c')));
-      if (cIndex >= 0 && ws[cIndex + 1]) { const nested = bashDecision(ws[cIndex + 1], { ...payload, cwd }, depth + 1); if (nested) return nested; }
+      if (cIndex >= 0 && ws[cIndex + 1]) { const nested = bashDecision(ws[cIndex + 1], { ...payload, cwd }, depth + 1, deadline); if (nested) return nested; }
     }
     const here = { ...payload, cwd };
     // Interpreter -c/-e bodies and ssh remote commands: a body that names the path and writes.
@@ -636,7 +1019,7 @@ function bashDecision(command, payload, depth = 0) {
       // lines are never re-parsed as command lines (`rg = json.loads(...)` is an assignment, not a read of `/`), only the text write rule applies.
       if (content !== null) {
         const isShellScript = SHELLS.has(cmd) || cmd === 'source' || cmd === '.' || /^#!\s*\S*\/(?:env\s+)?(?:ba|z)?sh\b/.test(content);
-        const hit = isShellScript ? bashDecision(content, here, depth + 1) : textWriteDecision(content, here);
+        const hit = isShellScript ? bashDecision(content, here, depth + 1, deadline) : textWriteDecision(content, here);
         if (hit) return hit;
       }
     }
@@ -648,22 +1031,59 @@ function bashDecision(command, payload, depth = 0) {
     const inPlace = (cmd === 'sed' && ws.some((x) => x === '--in-place' || x.startsWith('--in-place=') || /^-[A-Za-z]*i/.test(x) && !x.startsWith('--')))
       || (cmd === 'perl' && ws.some((x) => /^-[A-Za-z]*i/.test(x) && !x.startsWith('--')))
       || (cmd === 'awk' && ws.some((x, k) => x === '-i' && ws[k + 1] === 'inplace'));
-    const read = READ_COMMANDS.has(cmd); const write = WRITE_COMMANDS.has(cmd) || inPlace;
-    if (read || write) {
-      const operands = classifyOperands(cmd, ws.slice(1));
-      for (const arg of operands.paths) {
-        if (/^(?:\d*[<>])/.test(arg)) continue;
-        if (arg === '<' || arg === '>' || arg === '>>' || arg === '2>' || arg === '<<<') continue;
-        const target = targetDecision(arg, { ...payload, cwd }, { write, hooksRead: HOOKS_READ_SAFE.has(cmd) }); if (target) return target;
-      }
-    }
-    const recursive = (['grep','egrep'].includes(cmd) && ws.some((x) => shortFlag(x, 'r') || shortFlag(x, 'R') || ['--recursive','--dereference-recursive'].includes(x)))
+    const recursive = (['grep','egrep'].includes(cmd) && ws.some((x, idx) => shortFlag(x, 'r') || shortFlag(x, 'R') || ['--recursive','--dereference-recursive','--directories=recurse','-drecurse'].includes(x) || (x === '-d' && ws[idx + 1] === 'recurse')))
       || ['rg','ugrep','ag','fd','find','du','tree'].includes(cmd)
       || (cmd === 'ls' && ws.some((x) => shortFlag(x, 'R') || x === '--recursive'));
-    if (recursive) {
-      const excluded = ws.some((x) => x === '--exclude-dir=.claude' || (x === '-g' && ws[ws.indexOf(x) + 1] === '!.claude'))
-        || /-not\s+-path\s+['"]?\*\/\.claude\*/.test(segment) || /(?:^|\s)-prune\b/.test(segment) && /\.claude/.test(segment);
-      if (!excluded) for (const arg of classifyOperands(cmd, ws.slice(1)).paths) {
+    const descendFlag = (cmd === 'diff' && ws.some((x) => shortFlag(x, 'r') || x === '--recursive'))
+      || (cmd === 'cp' && ws.some((x) => shortFlag(x, 'r') || shortFlag(x, 'R') || shortFlag(x, 'a') || ['--recursive', '--archive'].includes(x)))
+      || (cmd === 'rm' && ws.some((x) => shortFlag(x, 'r') || shortFlag(x, 'R') || x === '--recursive'))
+      || (cmd === 'rsync' && ws.some((x) => shortFlag(x, 'r') || shortFlag(x, 'a') || ['--recursive', '--archive'].includes(x)))
+      || (cmd === 'zip' && ws.some((x) => shortFlag(x, 'r') || x === '--recurse-paths'))
+      || cmd === 'tar';
+    const excluded = ws.some((x) => x === '--exclude-dir=.claude' || (x === '-g' && ws[ws.indexOf(x) + 1] === '!.claude'))
+      || /-not\s+-path\s+['"]?\*\/\.claude\*/.test(segment) || /(?:^|\s)-prune\b/.test(segment) && /\.claude/.test(segment);
+    const descend = (recursive || descendFlag) && !excluded;
+    const read = READ_COMMANDS.has(cmd); const write = WRITE_COMMANDS.has(cmd) || inPlace;
+    if (read || write) {
+      let pathArgs;
+      if (cmd === 'find') {
+        pathArgs = [];
+        const args = ws.slice(1);
+        for (let i = 0; i < args.length; i++) {
+          const a = args[i];
+          if (a === '-D') { i++; continue; }
+          if (/^-(?:[HLP]+|O[0-9]+)$/.test(a)) continue;
+          if (['-exec', '-execdir', '-ok', '-okdir'].includes(a)) {
+            const nested = [];
+            while (++i < args.length && args[i] !== ';' && args[i] !== '+') {
+              const word = args[i].replace(/\{\}/g, 'placeholder');
+              nested.push(word);
+              if (!word.startsWith('-')) pathArgs.push(word);
+            }
+            if (nested.length && depth < 3) {
+              const shellWords = nested.map((x) => "'" + x.replace(/'/g, "'\\''") + "'").join(' ');
+              const hit = bashDecision(shellWords, { ...payload, cwd }, depth + 1, deadline);
+              if (hit) return hit;
+            }
+            continue;
+          }
+          if (!a.startsWith('-') && !['!', '(', ')', ';', '+'].includes(a)) pathArgs.push(a);
+        }
+      } else {
+        pathArgs = classifyOperands(cmd, ws.slice(1)).paths;
+      }
+      for (const arg of pathArgs) {
+        if (/^(?:\d*[<>])/.test(arg)) continue;
+        if (arg === '<' || arg === '>' || arg === '>>' || arg === '2>' || arg === '<<<') continue;
+        const opts = { write, hooksRead: HOOKS_READ_SAFE.has(cmd), descend, deadline };
+        const target = HAS_GLOB.test(arg)
+          ? (globReachesConfig(arg, cwd, homes, { ...payload, cwd }, opts) ? expand(arg, cwd) : null)
+          : targetDecision(arg, { ...payload, cwd }, opts);
+        if (target) return target;
+      }
+    }
+    if (recursive && !excluded) {
+      for (const arg of classifyOperands(cmd, ws.slice(1)).paths) {
         if (arg.startsWith('-')) continue;
         const p = expand(arg, cwd); if (ancestorOfHome(p, homes)) return p;
       }
@@ -694,7 +1114,7 @@ function handle(payload) {
   else if (name === 'Grep' || name === 'Glob') {
     const root = expand(input.path || payload.cwd || '.', payload.cwd || process.cwd());
     hit = targetDecision(root, payload);
-    if (!hit && name === 'Glob' && globCanReachClaude(input.pattern) && ancestorOfHome(root, protectedHomes())) hit = root;
+    if (!hit && name === 'Glob' && globReachesConfig(input.pattern, root, protectedHomes(), payload)) hit = root;
     if (!hit && name === 'Grep' && ancestorOfHome(root, protectedHomes())) hit = root;
   }
   if (hit && name === 'Bash' && /^\s*(?:tar|find|sha256sum)\s/.test(input.command || '') &&

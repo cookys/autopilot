@@ -1,8 +1,8 @@
 ---
 name: onboard
 description: >
-  Detect repo reality and scaffold `.claude/*-config.md` DI configs with standalone autopilot chains.
-  Use when: "onboard this repo to autopilot", "建立 .claude 設定", "set up the .claude config".
+  Detect repo reality and scaffold `.claude/*-config.md`.
+  Use when: "onboard this repo to autopilot", "建立 .claude 設定".
   Not for: project tracking (→ project-lifecycle), plans (→ plan-template), quality gates (→ quality-pipeline).
 ---
 

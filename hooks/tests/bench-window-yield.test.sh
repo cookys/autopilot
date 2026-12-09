@@ -64,28 +64,106 @@ assert_eq "$rc" 0 "wait-bench-window exits 0 after release"
 assert_contains "$(cat "$err")" "released; continuing" "resume line after release"
 assert_eq "$(wc -c <"$out" | tr -d ' ')" 0 "wait-bench-window never writes stdout"
 
-# --- same hold blocks a real dispatch until release; precondition JSON only after ---
+# --- 01M9BB6PEJ: the window is decided after the endpoint resolves; a run that fails its own
+# preconditions first never queries the lock ---
 held_json >"$STATE"
-dout="$TEST_TMP/disp.out"
-derr="$TEST_TMP/disp.err"
-bash "$SCRIPT" --no-verify-tip --verify-cmd true >"$dout" 2>"$derr" &
-dpid=$!
-dseen=0
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-  if grep -q 'waiting on strix-bench-window' "$derr" 2>/dev/null; then dseen=1; break; fi
-  if ! kill -0 "$dpid" 2>/dev/null; then break; fi
-  sleep 1
+: >"$LOG"
+timeout 30 bash "$SCRIPT" --no-verify-tip --verify-cmd true >"$TEST_TMP/disp.out" 2>"$TEST_TMP/disp.err"
+assert_eq "$?" 2 "a bare dispatch reaches its precondition at once while the claim is ACTIVE"
+assert_not_contains "$(cat "$TEST_TMP/disp.err")" "strix-bench-window" "a bare dispatch prints no bench-window line"
+
+# --- fleet 01M9BB6PEJ: a cloud runner never queries the lock and never waits ---
+held_json >"$STATE"
+export AUTOPILOT_BENCH_WINDOW_MAX_S=20
+: >"$LOG"
+cout="$TEST_TMP/cloud.out"; cerr="$TEST_TMP/cloud.err"
+timeout 30 bash "$SCRIPT" --runner codex --model gpt-6.2-astra --no-verify-tip --verify-cmd true >"$cout" 2>"$cerr"
+assert_eq "$?" 2 "codex dispatch reaches the precondition at once while the claim is ACTIVE"
+assert_not_contains "$(cat "$cerr")" "strix-bench-window" "codex dispatch prints no bench-window line"
+assert_not_contains "$(cat "$LOG")" "lock list" "codex dispatch never queries the lock"
+
+# --- cc-shim / codex with an endpoint that is not a listed local one: no lock query, no wait ---
+for args in "--runner cc-shim --endpoint some_cloud_gw" "--runner codex --model gpt-6.2-astra --endpoint qwen_local"; do
+  : >"$LOG"
+  # shellcheck disable=SC2086
+  timeout 30 bash "$SCRIPT" $args --no-verify-tip --verify-cmd true >/dev/null 2>"$TEST_TMP/ep.err"
+  assert_not_contains "$(cat "$LOG")" "lock list" "$args never queries the lock"
+  assert_not_contains "$(cat "$TEST_TMP/ep.err")" "waiting on strix-bench-window" "$args does not wait"
 done
-assert_eq "$dseen" 1 "dispatch stays waiting while the claim is ACTIVE"
-assert_not_contains "$(cat "$dout" 2>/dev/null || true)" "precondition_failed" "no precondition JSON while held"
-kill -0 "$dpid" 2>/dev/null
-assert_eq "$?" 0 "dispatch process still running while held"
-expired_json >"$STATE"
-wait "$dpid"
-drc=$?
-assert_eq "$drc" 2 "dispatch reaches the post-parse precondition after release"
-assert_contains "$(cat "$dout")" "precondition_failed" "precondition JSON appears after release"
-assert_contains "$(cat "$derr")" "released; continuing" "dispatch prints a resume line"
+
+# --- auto with an explicit cloud model does not query the lock ---
+: >"$LOG"
+timeout 30 bash "$SCRIPT" --runner auto --model gpt-6.2-astra --no-verify-tip --verify-cmd true >/dev/null 2>"$TEST_TMP/auto.err"
+assert_not_contains "$(cat "$LOG")" "lock list" "auto + cloud model never queries the lock"
+
+# --- acceptance: a full codex dispatch runs while the lock is ACTIVE; its fleet events still go out ---
+GIT="git -c user.email=t@t -c user.name=t -c init.defaultBranch=develop -c commit.gpgsign=false"
+SBX="$TEST_TMP/repo"; mkdir -p "$SBX"; $GIT -C "$SBX" init -q; $GIT -C "$SBX" commit -q --allow-empty -m base
+mkdir -p "$TEST_TMP/codex-home"; echo '{}' >"$TEST_TMP/codex-home/auth.json"
+STUB_CODEX="$TEST_TMP/codex"; CODEX_ARGV="$TEST_TMP/codex.argv"; : >"$CODEX_ARGV"
+cat >"$STUB_CODEX" <<'EOS'
+#!/usr/bin/env bash
+case "$*" in
+  *"exec --help"*) printf -- '--dangerously-bypass-approvals-and-sandbox\n--dangerously-bypass-hook-trust\n'; exit 0 ;;
+  *"--version"*) echo "codex-cli 9.9.9 (test stub)"; exit 0 ;;
+esac
+printf '%s\n' "$@" >"${BENCH_CODEX_ARGV:?}"
+echo edited > bench-edit.txt
+EOS
+chmod +x "$STUB_CODEX"
+echo "say ok" >"$TEST_TMP/prompt.txt"
+held_json >"$STATE"
+: >"$LOG"
+frc=0
+(cd "$SBX" && timeout 120 env -u REPO_ROOT -u CONSUMING_REPO_ROOT CODEX_HOME="$TEST_TMP/codex-home" BENCH_CODEX_ARGV="$CODEX_ARGV" \
+  DISPATCH_DETACH=0 AUTOPILOT_SETTLE_MS=0 AUTOPILOT_FLEET_TASK=01M9BB6PEJXW8TJTXASDCM3YF6 \
+  bash "$SCRIPT" --no-campaign --no-verify-tip --runner codex --model gpt-6.2-astra --pin-reason "bench-window test" \
+  --codex-bin "$STUB_CODEX" --timeout 30s --prompt-file "$TEST_TMP/prompt.txt" --branch "feat/bench-$RANDOM" \
+  >"$TEST_TMP/full.out" 2>"$TEST_TMP/full.err") || frc=$?
+assert_eq "$frc" 0 "codex dispatch completes while the claim is ACTIVE ($(tail -c 300 "$TEST_TMP/full.out"))"
+[ -s "$CODEX_ARGV" ]; assert_eq "$?" 0 "the codex runner was invoked"
+assert_not_contains "$(cat "$TEST_TMP/full.err")" "strix-bench-window" "full codex dispatch prints no bench-window line"
+assert_not_contains "$(cat "$LOG")" "lock list" "full codex dispatch never queries the lock"
+assert_contains "$(cat "$LOG")" "event emit" "the run emitted its lane event through the working stub"
+assert_contains "$(cat "$LOG")" "task update 01M9BB6PEJXW8TJTXASDCM3YF6 [dispatch:implementer" "the run reported its dispatch on the fleet task"
+
+# --- a listed local endpoint: a remote host is the bench host and waits; loopback is this host's own
+# model and waits only where this host is configured as the bench host (01M9BB6PEJ) ---
+export AUTOPILOT_ENDPOINT_PREPROBE=off AUTOPILOT_ENDPOINTS_ENV="$TEST_TMP/absent-endpoints.env"
+export AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=[REDACTED] AUTOPILOT_ENDPOINT_QWEN_LOCAL_TRANSPORT=plaintext-private
+export AUTOPILOT_CONFIG_FILE="$TEST_TMP/absent-config.json"
+ep_run() { # url loopback-setting -> runs one dispatch in the background, pid in $lpid
+  (cd "$SBX" && exec env AUTOPILOT_FLEET_TASK=01M9BB6PEJXW8TJTXASDCM3YF6 AUTOPILOT_LOCAL_GATEWAY_HOSTS=10.9.9.9,127.gpu.example.org AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL="$1" AUTOPILOT_BENCH_WINDOW_LOOPBACK="$2" DISPATCH_DETACH=0 \
+    bash "$SCRIPT" --no-campaign --no-verify-tip --runner cc-shim --endpoint qwen_local --sandbox bwrap \
+    --model qwen --pin-reason "bench-window test" --prompt-file "$TEST_TMP/prompt.txt" --timeout 30s --branch "feat/bench-ep-$RANDOM" \
+    >/dev/null 2>"$lerr") &
+  lpid=$!
+}
+saw_wait() {
+  lseen=0
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    if grep -q 'waiting on strix-bench-window' "$lerr" 2>/dev/null; then lseen=1; break; fi
+    if ! kill -0 "$lpid" 2>/dev/null; then break; fi
+    sleep 1
+  done
+}
+for case_ in "http://10.9.9.9:9|0|1|remote listed endpoint" "https://127.gpu.example.org|0|1|a DNS name that starts with 127. (remote)" "http://127.0.0.1:9|1|1|loopback on the configured bench host"; do
+  IFS='|' read -r url lb want label <<<"$case_"
+  held_json >"$STATE"; : >"$LOG"
+  lerr="$TEST_TMP/local.err"; : >"$lerr"
+  ep_run "$url" "$lb"; saw_wait
+  assert_eq "$lseen" "$want" "$label waits while the claim is ACTIVE ($(tail -c 300 "$lerr"))"
+  assert_contains "$(cat "$lerr")" "holder=x member=? until=2026-12-04T20:33:39.081Z" "$label wait line names holder and expiry"
+  expired_json >"$STATE"
+  wait "$lpid"
+done
+held_json >"$STATE"; : >"$LOG"
+lerr="$TEST_TMP/local.err"; : >"$lerr"
+ep_run "http://127.0.0.1:9" ""; saw_wait; wait "$lpid"
+assert_eq "$lseen" 0 "loopback listed endpoint on a host that is not the bench host does not wait"
+assert_not_contains "$(cat "$LOG")" "lock list" "loopback listed endpoint never queries the lock"
+assert_contains "$(cat "$lerr")" "cc-shim" "the loopback run went past the window to its runner"
+unset AUTOPILOT_ENDPOINT_PREPROBE AUTOPILOT_ENDPOINTS_ENV AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN AUTOPILOT_ENDPOINT_QWEN_LOCAL_TRANSPORT AUTOPILOT_CONFIG_FILE
 
 # --- EXPIRED passes immediately and prints nothing ---
 expired_json >"$STATE"

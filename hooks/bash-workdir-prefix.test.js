@@ -27,6 +27,7 @@ function run(command, { cwd = SESS, env = {}, config, session = 's-' + Math.rand
       HOME: TMP,
       XDG_RUNTIME_DIR: TMP,
       AUTOPILOT_CONFIG_FILE: config ? cfgFile : path.join(TMP, 'none.json'),
+      AUTOPILOT_HOOK_BASH_WORKDIR_PREFIX: '1',
       ...env,
     },
   });
@@ -100,7 +101,7 @@ test('MUTANT: dropping the already-cd check double-prefixes (control for the NEG
     const r = spawnSync(process.execPath, [f], {
       input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'cd /x && ls' }, cwd: SESS, session_id: 'm' }),
       encoding: 'utf8', timeout: 5000,
-      env: { PATH: process.env.PATH, HOME: TMP, XDG_RUNTIME_DIR: TMP, AUTOPILOT_BASH_WORKDIR: WORK },
+      env: { PATH: process.env.PATH, HOME: TMP, XDG_RUNTIME_DIR: TMP, AUTOPILOT_BASH_WORKDIR: WORK, AUTOPILOT_HOOK_BASH_WORKDIR_PREFIX: '1' },
     });
     assert.notEqual(r.stdout, '');
   } finally { fs.rmSync(f, { force: true }); }

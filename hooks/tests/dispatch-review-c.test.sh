@@ -636,8 +636,15 @@ CAPTURED_PROMPT_FILE="$TEST_TMP/captured-prompt"
 STUB_CAPTURE="$TEST_TMP/eng-prompt-capture"
 cat > "$STUB_CAPTURE" <<'EOF'
 #!/usr/bin/env bash
-cat > "$CAPTURED_PROMPT_FILE"
-PROMPT="$(cat "$CAPTURED_PROMPT_FILE")"
+CAP_TMP="$TMPDIR/captured-prompt.$$"
+cat > "$CAP_TMP"
+if [ -e /dev/fd/7 ]; then
+  cat "$CAP_TMP" >&7
+else
+  cat "$CAP_TMP" > "$CAPTURED_PROMPT_FILE"
+fi
+PROMPT="$(cat "$CAP_TMP")"
+rm -f "$CAP_TMP"
 begin="$(printf '%s\n' "$PROMPT" | sed -n 's/^\(<<<AUTOPILOT-REVIEW-[0-9a-f]\{32\}>>>\)$/\1/p' | sed -n '1p')"
 end="$(printf '%s\n' "$PROMPT" | sed -n 's/^\(<<<AUTOPILOT-END-[0-9a-f]\{32\}>>>\)$/\1/p' | sed -n '1p')"
 echo "$begin"
@@ -649,7 +656,7 @@ EOF
 chmod +x "$STUB_CAPTURE"
 
 export CAPTURED_PROMPT_FILE
-OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB_CAPTURE" 2>&1)"; EXIT=$?
+OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB_CAPTURE" 7>"$CAPTURED_PROMPT_FILE" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "prompt-capture stub exits 0"
 
 PROMPT_CONTENT="$(cat "$CAPTURED_PROMPT_FILE")"
@@ -676,7 +683,7 @@ assert_contains "$suffix_from_end_instr" "Diff under review:" "END-marker instru
 # Regression Test 8: spec-file inclusion
 SPEC="$TEST_TMP/task.spec"
 printf 'Spec file baseline text\n' > "$SPEC"
-OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --spec-file "$SPEC" --bin "$STUB_CAPTURE" 2>&1)"; EXIT=$?
+OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --spec-file "$SPEC" --bin "$STUB_CAPTURE" 7>"$CAPTURED_PROMPT_FILE" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "spec-file prompt-capture stub exits 0"
 PROMPT_CONTENT="$(cat "$CAPTURED_PROMPT_FILE")"
 assert_contains "$PROMPT_CONTENT" "Task specification (DISPATCHER-AUTHORED, trusted):" "prompt contains spec header"
@@ -684,14 +691,14 @@ assert_contains "$PROMPT_CONTENT" "Spec file baseline text" "prompt contains spe
 assert_contains "$PROMPT_CONTENT" "Diff under review:" "prompt still contains Diff under review:"
 
 # Regression Test 9: checklist routing in prompt
-OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB_CAPTURE" --checklists "authz-boundary,tenant-boundary" 2>&1)"; EXIT=$?
+OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB_CAPTURE" --checklists "authz-boundary,tenant-boundary" 7>"$CAPTURED_PROMPT_FILE" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "checklist prompt-capture stub exits 0"
 PROMPT_CONTENT="$(cat "$CAPTURED_PROMPT_FILE")"
 assert_contains "$PROMPT_CONTENT" "Checklist (check closely):" "prompt contains checklist section when checklists set"
 assert_contains "$PROMPT_CONTENT" "- authz-boundary" "prompt includes authz-boundary checklist item"
 assert_contains "$PROMPT_CONTENT" "- tenant-boundary" "prompt includes tenant-boundary checklist item"
 
-OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB_CAPTURE" 2>&1)"; EXIT=$?
+OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB_CAPTURE" 7>"$CAPTURED_PROMPT_FILE" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "no-checklist prompt-capture stub exits 0"
 PROMPT_CONTENT="$(cat "$CAPTURED_PROMPT_FILE")"
 assert_not_contains "$PROMPT_CONTENT" "Checklist (check closely):" "prompt omits checklist section when --checklists is absent"
@@ -705,7 +712,7 @@ assert_eq "0" "$?" "emitted JSON with multi-line quotes is valid and parseable"
 # Regression Test: --pack-file injection present in prompt (skill-transport A/B, --pack-file flag)
 PACK="$TEST_TMP/methodology.pack"
 printf '# Review methodology\nTrace the control flow by hand before trusting a change.\nUNIQUEPACKSENTINEL42\n' > "$PACK"
-OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB_CAPTURE" --pack-file "$PACK" 2>&1)"; EXIT=$?
+OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB_CAPTURE" --pack-file "$PACK" 7>"$CAPTURED_PROMPT_FILE" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "pack-file prompt-capture stub exits 0"
 PACK_PROMPT="$(cat "$CAPTURED_PROMPT_FILE")"
 assert_contains "$PACK_PROMPT" "Review methodology (DISPATCHER-AUTHORED, trusted" "prompt contains methodology header when --pack-file set"
@@ -719,7 +726,7 @@ assert_contains "$pack_suffix" "Diff under review:" "methodology block appears b
 # Regression Test: absent --pack-file ⇒ prompt byte-identical to the no-pack prompt (additive-flag byte-compat).
 # Same diff, one run without --pack-file and one with an EMPTY pack argument path is invalid; instead compare
 # the no-pack prompt against the earlier captured no-pack baseline: it must NOT carry the methodology header.
-OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB_CAPTURE" 2>&1)"; EXIT=$?
+OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB_CAPTURE" 7>"$CAPTURED_PROMPT_FILE" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "no-pack prompt-capture stub exits 0"
 NOPACK_PROMPT="$(cat "$CAPTURED_PROMPT_FILE")"
 assert_not_contains "$NOPACK_PROMPT" "Review methodology (DISPATCHER-AUTHORED, trusted" "prompt omits methodology block when --pack-file is absent"
@@ -969,7 +976,11 @@ assert_eq "$(normalize_argv < "$REVIEW_GROK_ARGV")" "$(printf '%s\n' \
 REVIEW_CODEX_ARGV="$TEST_TMP/review-codex.argv"
 cat > "$TEST_TMP/review-codex-stub" <<EOF
 #!/usr/bin/env bash
-printf '%s\n' "\$@" > "$REVIEW_CODEX_ARGV"
+if [ -e /dev/fd/7 ]; then
+  printf '%s\n' "\$@" >&7
+else
+  printf '%s\n' "\$@" > "$REVIEW_CODEX_ARGV"
+fi
 PROMPT="\$(cat)"
 begin="\$(printf '%s\n' "\$PROMPT" | sed -n 's/^\\(<<<AUTOPILOT-REVIEW-[0-9a-f]\\{32\\}>>>\\)\$/\\1/p' | sed -n '1p')"
 end="\$(printf '%s\n' "\$PROMPT" | sed -n 's/^\\(<<<AUTOPILOT-END-[0-9a-f]\\{32\\}>>>\\)\$/\\1/p' | sed -n '1p')"
@@ -981,10 +992,12 @@ echo "\$end"
 EOF
 chmod +x "$TEST_TMP/review-codex-stub"
 OUT="$(AUTOPILOT_SETTLE_MS=0 "$SCRIPT" --runner codex --model gpt-5.5 \
-  --diff-file "$DIFF" --bin "$TEST_TMP/review-codex-stub" 2>&1)"; EXIT=$?
+  --diff-file "$DIFF" --bin "$TEST_TMP/review-codex-stub" 7>"$REVIEW_CODEX_ARGV" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "review codex argv capture exit 0"
+# Under default nonclaude-home-deny outer bwrap (--ro-bind / /), inner codex uses
+# --sandbox danger-full-access because nested --sandbox read-only cannot create a userns.
 assert_eq "$(normalize_argv < "$REVIEW_CODEX_ARGV")" "$(printf '%s\n' \
-  exec --model gpt-5.5 --sandbox read-only -c 'model_reasoning_effort="xhigh"' \
+  exec --model gpt-5.5 --sandbox danger-full-access -c 'model_reasoning_effort="xhigh"' \
   --disable fast_mode --disable ultrafast_mode)" \
   "review codex argv matches frozen literal (preservation, green at base)"
 

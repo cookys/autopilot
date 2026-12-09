@@ -12,6 +12,34 @@ name=$1
 bin=${FLEET_HOOK_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hook}
 hookq=${FLEET_HOOKQ_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hookq}
 
+# Opt-in skip: if $name is listed in opt-in-manifest.json's `opt_in` array (not `opt_in_sub_stems`),
+# consult hooks/_shared/opt-in.js before spawning hookq, fleet-hook, or the member script.
+# Default-on hooks finish this scan in pure sh with zero forks.
+opt_in_manifest="${CLAUDE_PLUGIN_ROOT}/hooks/opt-in-manifest.json"
+if [ -n "$name" ] && [ -r "$opt_in_manifest" ]; then
+  in_opt_in=0
+  is_opt_in=0
+  while IFS= read -r _line; do
+    case $_line in
+      *'"opt_in"'*'['*) in_opt_in=1 ;;
+      *']'*) [ "$in_opt_in" = 1 ] && break ;;
+      *)
+        if [ "$in_opt_in" = 1 ]; then
+          case $_line in
+            *"\"$name\""*) is_opt_in=1; break ;;
+          esac
+        fi
+        ;;
+    esac
+  done <"$opt_in_manifest"
+  if [ "$is_opt_in" = 1 ]; then
+    opt_in_gate="${CLAUDE_PLUGIN_ROOT}/hooks/_shared/opt-in.js"
+    if [ -r "$opt_in_gate" ] && ! node "$opt_in_gate" "$name" </dev/null >/dev/null 2>&1; then
+      exit 0
+    fi
+  fi
+fi
+
 node_fallback() {
   shift
   exec node "${CLAUDE_PLUGIN_ROOT}/hooks/$name.js" "$@"

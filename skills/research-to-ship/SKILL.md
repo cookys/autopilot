@@ -1,8 +1,8 @@
 ---
 name: research-to-ship
 description: >
-  Human-gated pipeline: industry research → plan → bounded rubric review → project → dev-flow.
-  Use when: "research best practice on X then build it", "把這個主題做成正式專案", "spec it out then ship it".
+  Human-gated pipeline: research → plan → rubric review → project → dev-flow.
+  Use when: "research best practice on X then build it", "把這個主題做成正式專案".
   Not for: hands-off (→ ceo-agent), quick fix (→ dev-flow), research only (→ survey), stalemate (→ think-tank-dialectic).
 ---
 

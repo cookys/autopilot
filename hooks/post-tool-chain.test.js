@@ -530,7 +530,7 @@ const BASH = JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Bash',
 
 function fakeRun(scripts, script) {
   const dir = fakeDir(scripts);
-  const { env } = parEnv({ AUTOPILOT_PTC_DIR: dir, AUTOPILOT_PTC_TIMEOUT_MS: '1500' });
+  const { env } = parEnv({ AUTOPILOT_PTC_DIR: dir, AUTOPILOT_PTC_TIMEOUT_MS: '1500', AUTOPILOT_HOOK_PM_OUTPUT_CAP: '1' });
   const members = PARALLEL_MEMBERS.filter((s) => s in scripts);
   return { old: runOld(dir, members, BASH, env, 1500), neu: runNew(members, BASH, env, script) };
 }
@@ -622,7 +622,7 @@ function runWiring(scripts) {
 
 test('parallel: delayed output (pending timer / async I/O after load) is not lost for the hooks that do async work', () => {
   const later = (t) => `setTimeout(()=>{${ctxScript(t)}},50);`;
-  assert.strictEqual(runWiring({ 'subagent-refill': later('late-timer') }).context, 'late-timer');
+  assert.strictEqual(runWiring({ 'context-budget': later('late-timer') }).context, 'late-timer'); // subagent-refill left PostToolUse (hook-slim C3)
   assert.strictEqual(runWiring({ 'lease-progress-emit': `fs.readFile(__filename,()=>{${ctxScript('late-io')}});` }).context, 'late-io');
 });
 

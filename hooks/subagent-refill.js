@@ -1,7 +1,20 @@
 #!/usr/bin/env node
 'use strict';
 
-// subagent-refill — SubagentStop writes a pending refill; the parent session's
+// subagent-refill — registered on PreToolUse(Agent|Task), SubagentStart and SubagentStop only (hook-slim C3, PM ruling
+// 01M99DS50K). It is no longer on PostToolUse, UserPromptSubmit or Stop, and it never blocks a Stop.
+//  - Default-on (Tier A): PreToolUse(Agent|Task) registers the brief's Fleet-Task; SubagentStart reads local files only
+//    and queues `fleet child start` in the write outbox (scripts/lib/fleet-write-outbox.js); SubagentStop queues
+//    `fleet child end` in the same outbox so start and end keep their order.
+//  - Opt-in sub-stem `subagent-refill-hint` (default-off; enable via ~/.autopilot/config.json
+//    `{"hooks":{"subagent-refill-hint":true}}` or `AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT=1`): when enabled, SubagentStop
+//    computes a refill from cached console, writes pending.json and queues a hint in the parent session's advisory
+//    queue (hooks/lib/tri-state.js hint; advisory-relay hands it over on the next UserPromptSubmit), and
+//    PreToolUse(Agent|Task) delivers any leftover pending refill or queued pressure stop as additionalContext.
+//  - The Stop / UserPromptSubmit / PostToolUse code paths below are kept for a harness that still sends those events;
+//    on Stop every former `decision: block` is a hint in the advisory queue (reminder class, docs/dev/hook-gate-classes.md).
+// Former description (delivery now happens as stated above):
+// SubagentStop writes a pending refill; the parent session's
 // PostToolUse (no agent_id) or Stop delivers it once and remembers the task.
 // SubagentStart consumes that record (younger than 120s) and reports child-start.
 // PreToolUse(Agent|Task) appends a pending-start row (Fleet-Task id from the brief, or none,
@@ -77,6 +90,12 @@ const { classifyFleetRead } = require('../scripts/lib/pm-readback.js');
 const TEN_MIN_MS = 10 * 60 * 1000;
 const DELIVERED_TTL_MS = 120 * 1000;
 const CONSOLE_MAX_BUFFER = 64 * 1024 * 1024;
+
+const REFILL_HINT_OPT_IN = 'subagent-refill-hint';
+
+function refillHintEnabled() {
+  return require('./_shared/opt-in').isEnabled(REFILL_HINT_OPT_IN);
+}
 
 function disabled() {
   const v = String(process.env.AUTOPILOT_SUBAGENT_REFILL || '').toLowerCase();
@@ -171,6 +190,35 @@ function runConsole(bin, scope) {
   if (!fastReject) return res;
   rememberSeatViewRejected(bin);
   return runFleetCached(bin, ['console', '--json'], 4000, CONSOLE_MAX_BUFFER);
+}
+
+// Local-cache-only console read for SubagentStop (hook-slim): never spawns a fleet process.
+// Checks fresh cached `console --json --seat-view` (scoped to this seat) first, then plain `console --json`.
+function readCachedConsole(bin, scope) {
+  const frc = require('../scripts/lib/fleet-read-cache.js');
+  const tri = require('./lib/tri-state.js');
+  const env = process.env;
+  const bins = [...new Set([bin, env.FLEET_BIN || '', 'fleet'].filter(Boolean))];
+  const probes = scope
+    ? [
+      { argv: ['console', '--json', '--seat-view'], scope },
+      { argv: ['console', '--json'], scope: undefined },
+    ]
+    : [{ argv: ['console', '--json'], scope: undefined }];
+  for (const probe of probes) {
+    for (const b of bins) {
+      const hit = frc.peekEntry(probe.argv, { env, bin: b, scope: probe.scope, ttlMs: tri.FRESH_MS });
+      if (hit && hit.status === 0) return { ok: true, stdout: hit.stdout, ageMs: hit.ageMs };
+    }
+    if (env.FLEET_ADDRESS) {
+      const envNoAddr = { ...env, FLEET_ADDRESS: '' };
+      for (const b of bins) {
+        const hit = frc.peekEntry(probe.argv, { env: envNoAddr, bin: b, scope: probe.scope, ttlMs: tri.FRESH_MS });
+        if (hit && hit.status === 0) return { ok: true, stdout: hit.stdout, ageMs: hit.ageMs };
+      }
+    }
+  }
+  return { ok: false, why: 'cache_miss' };
 }
 
 function readPayload() {
@@ -468,8 +516,26 @@ function queuePressureStops(dir, ids, throughMinute, now) {
   }));
 }
 
-// Parent PostToolUse only. appliedMinutes and stopped ids move after stdout accepts the line.
-function emitQueuedPressureStop(sessionId) {
+// Text sink per event (hook-slim C3). PreToolUse: collected and written once as additionalContext by flushContext().
+// SubagentStop and Stop: a hint in the session's advisory queue, never stdout and never a block. PostToolUse (not
+// registered any more, kept for other harnesses): additionalContext as before.
+const contextLines = [];
+function sendText(event, sessionId, text, key) {
+  if (event === 'PreToolUse') { contextLines.push(text); return true; }
+  if (event === 'PostToolUse') {
+    process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: text } }));
+    return true;
+  }
+  const r = require('./lib/tri-state.js').hint(process.env, { session: sessionId, gate: 'subagent-refill', text: `[可開工提醒] ${text}`, key });
+  return r === 'queued' || r === 'deduped';
+}
+function flushContext() {
+  if (!contextLines.length) return;
+  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: contextLines.splice(0).join('\n') } }));
+}
+
+// appliedMinutes and stopped ids move after the sink accepted the line.
+function emitQueuedPressureStop(sessionId, event = 'PostToolUse') {
   if (typeof sessionId !== 'string' || !sessionId) return;
   const dir = refillDir(sessionId);
   const queued = readPressureQueue(dir);
@@ -477,11 +543,8 @@ function emitQueuedPressureStop(sessionId) {
   const ids = queued.ids.filter((id) => typeof id === 'string' && id);
   if (!ids.length) return;
   const text = ids.map((id) => `請停止 subagent ${id}（最晚開工的非 P0）`).join('\n');
-  const body = JSON.stringify({
-    hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: text },
-  });
   try {
-    process.stdout.write(body);
+    if (!sendText(event, sessionId, text, `pressure:${ids.join(',')}:${queued.at_ms}`)) return;
   } catch {
     return;
   }
@@ -563,9 +626,11 @@ function onSubagentStop(payload) {
   const agentId = payload.agent_id;
   if (typeof sessionId !== 'string' || !sessionId || typeof agentId !== 'string' || !agentId) return;
 
-  const { ownerAddress } = require('../scripts/lib/fleet-task.js');
-  const address = ownerAddress();
-  if (!address) return;
+  const address = cachedOwnerAddress(sessionId);
+  if (!address) {
+    audit(sessionId, 'subagent-stop skipped address not cached');
+    return;
+  }
 
   const now = Date.now();
   if (ownBackgroundAlive(payload, agentId)) {
@@ -579,8 +644,13 @@ function onSubagentStop(payload) {
     fs.mkdirSync(refillDir(sessionId), { recursive: true, mode: 0o700 });
     fs.appendFileSync(path.join(refillDir(sessionId), 'child-end.jsonl'), `${JSON.stringify({ ts: new Date(now).toISOString(), agent_id: agentId, bg, transcript: typeof payload.agent_transcript_path === 'string' && payload.agent_transcript_path !== '' })}\n`);
   } catch { /* diagnostics only */ }
-  const floor = runFleet(fleetBin(), require('./lib/child-close.js').endArgs({ address, sessionId, agentId, status: 'ok', now }), 1500, 1024 * 1024);
-  noteFloor(sessionId, floor);
+  // Same outbox as child start, so an end never overtakes its queued start; sync send only for AUTOPILOT_WRITE_OUTBOX=0.
+  const endArgs = require('./lib/child-close.js').endArgs({ address, sessionId, agentId, status: 'ok', now });
+  if (!queueChildWrite(endArgs)) {
+    if (process.env.AUTOPILOT_WRITE_OUTBOX === '0') noteFloor(sessionId, runFleet(fleetBin(), endArgs, 1500, 1024 * 1024));
+    else audit(sessionId, 'child-end not queued');
+  }
+  if (!refillHintEnabled()) return;
 
   // Dropped up front, under the generation claim: a failed or older query must not
   // leave an earlier instruction, and must not republish over a newer conclusion.
@@ -591,10 +661,9 @@ function onSubagentStop(payload) {
     return;
   }
 
-  const consoleRun = runConsole(fleetBin(), address || sessionId);
-  if (consoleRun.error || consoleRun.status !== 0) {
-    const why = consoleRun.error && consoleRun.error.code === 'ETIMEDOUT' ? 'timeout' : `rc ${consoleRun.status}`;
-    audit(sessionId, `console ${why}`);
+  const consoleRun = readCachedConsole(fleetBin(), address || sessionId);
+  if (!consoleRun.ok) {
+    audit(sessionId, `console ${consoleRun.why || 'cache_miss'}`);
     return;
   }
 
@@ -806,6 +875,8 @@ function fillFromTranscript(transcriptPath, now) {
   }
 }
 
+const dispatchRule = '子代理上限 8，只為可開工的工作開，不補滿，沒有每回合補單閘。';
+
 function textFor(pending) {
   if (pending.kind === 'handoff') {
     const ids = Array.isArray(pending.resume_task_ids) ? pending.resume_task_ids.filter((id) => typeof id === 'string' && id) : [];
@@ -813,20 +884,20 @@ function textFor(pending) {
     const p0ids = Array.isArray(pending.p0_task_ids) ? pending.p0_task_ids.filter((id) => typeof id === 'string' && id) : [];
     const p0titles = Array.isArray(pending.p0_titles) ? pending.p0_titles : [];
     const p0list = p0ids.map((id, i) => `${id}（${String(p0titles[i] || '').slice(0, 60)}）`).join('、');
-    const p0line = p0ids.length ? `請先開 P0 子代理（不計 8 槽）：${p0list}。` : '';
+    const p0line = p0ids.length ? `優先確認可開工的 P0 單：${p0list}。` : '';
     return `${p0line}上下文已達交接線。請用 scripts/handoff-note.js 交接。交接後依單號接回：${list}。不要中斷仍健康的子代理。`;
   }
   if (pending.kind === 'fill') {
     const ids = Array.isArray(pending.fill_ids) ? pending.fill_ids : [];
     const titles = Array.isArray(pending.fill_titles) ? pending.fill_titles : [];
     const list = ids.map((id, i) => `${id}（${String(titles[i] || '').slice(0, 60)}；brief 開頭 Fleet-Task: ${id}）`).join('、');
-    return `子代理剛結束，[fill] 清單尚有 ${pending.deficit} 條可開工單未開。請為清單上每個單各開一條子代理，共 ${ids.length} 條：${list}。`;
+    return `${dispatchRule} [fill] 可開工清單：${list}。`;
   }
   const title = String(pending.title || '').slice(0, 80);
   if (pending.kind === 'ready') {
-    return `子代理剛結束，本席可開工缺額 ${pending.deficit}。請立刻開下一條子代理處理 backlog READY 列 ${pending.task_id}（${title}）。`;
+    return `${dispatchRule} backlog READY 候選單 ${pending.task_id}（${title}）。`;
   }
-  return `子代理剛結束，本席可開工單缺額 ${pending.deficit}。請立刻開下一條子代理處理單 ${pending.task_id}（${title}）。新子代理的 brief 開頭帶 Fleet-Task: ${pending.task_id}。`;
+  return `${dispatchRule} 候選單 ${pending.task_id}（${title}）。新子代理的 brief 開頭帶 Fleet-Task: ${pending.task_id}。`;
 }
 
 // One file per queued launch: enqueue is a single exclusive create and pop is a single rename, so
@@ -934,12 +1005,34 @@ function markerTaskId(sessionId) {
   }
 }
 
+// Seat address without a fleet process: FLEET_ADDRESS, else the identity cache that a SessionStart / PreToolUse whoami
+// already filled. Null when neither has it (the caller skips; nothing is spawned to find out).
+function cachedOwnerAddress(sessionId) {
+  const env = (process.env.FLEET_ADDRESS || '').trim().replace(/@.*$/, '');
+  if (/^[^/\s]+\/[^/\s]+\/[^/\s]+$/.test(env)) return env;
+  try {
+    const sid = String(sessionId || process.env.CLAUDE_CODE_SESSION_ID || '').trim();
+    if (!sid) return null;
+    return require('../scripts/lib/fleet-identity-cache.js').get(process.env, sid, fleetBin()) || null;
+  } catch { return null; }
+}
+
+// `fleet child start|end` through the write outbox: the hook appends one row and returns; the detached drainer sends
+// rows in order. Returns true when queued. With the outbox off (AUTOPILOT_WRITE_OUTBOX=0, the documented rollback
+// switch) the caller sends synchronously as before.
+function queueChildWrite(args) {
+  try {
+    return require('../scripts/lib/fleet-write-outbox.js').enqueue({ bin: fleetBin(), argv: args }).ok === true;
+  } catch { return false; }
+}
+
 function reportChildStart(sessionId, agentId, taskId, now) {
-  const { ownerAddress } = require('../scripts/lib/fleet-task.js');
-  const address = ownerAddress();
-  if (!address) return;
+  const address = cachedOwnerAddress(sessionId);
+  if (!address) { audit(sessionId, 'child-start skipped address not cached'); return; }
   const args = require('./lib/child-close.js').startArgs({ address, sessionId, agentId, taskId, now });
-  noteFloor(sessionId, runFleet(fleetBin(), args, 1500, 1024 * 1024));
+  if (queueChildWrite(args)) return;
+  if (process.env.AUTOPILOT_WRITE_OUTBOX === '0') { noteFloor(sessionId, runFleet(fleetBin(), args, 1500, 1024 * 1024)); return; }
+  audit(sessionId, 'child-start not queued');
 }
 
 function stopFillFile(sessionId) {
@@ -1600,14 +1693,15 @@ function onStopFill(payload) {
   blocks += 1;
   const listed = shown.map((row) => `- ${row.task_id || row.id || '?'}${row.priority === undefined ? '' : priorityLabel(row)}: ${row.title || '（無標題）'}`).join('\n');
   const reason = [
-    `本席可開工 ${n} 張${ft.by ? `（目標 ${ft.target} 條，${ft.by}）` : ''}、在跑 ${running} 條 subagent，缺 ${gap} 條。`,
-    '請每張缺的單開一個 subagent，brief 裡寫一行 Fleet-Task，或交件。',
-    listed ? `缺的單（前 ${shown.length} 張）：\n${listed}` : '',
+    `本席可開工 ${n} 張${ft.by ? `（目標 ${ft.target} 條，${ft.by}）` : ''}、在跑 ${running} 條 subagent。`,
+    dispatchRule,
+    listed ? `候選單（前 ${shown.length} 張）：\n${listed}` : '',
   ].filter(Boolean).join('\n');
   writeStopFill(sessionId, {
     launched: state.launched, blocks, lastGap: gap, lastRunning: running, stalled: false,
   });
-  process.stdout.write(`${JSON.stringify({ decision: 'block', reason })}\n`);
+  // Reminder class: the gap is a hint for the next turn, never `decision: block`.
+  sendText('Stop', sessionId, reason, `gap:${shown.map((row) => row.task_id || row.id || '?').join(',')}`);
 }
 
 function onPreToolUse(payload) {
@@ -1761,7 +1855,7 @@ function onUserPrompt(payload) {
     if (running > ftL.target) { digestNudge(payload.session_id, shrinkAdvice(ftL, running), ['shrink', String(ftL.target)], false); return; }
     const gap = ftL.target - running;
     if (!(gap > 0)) return;
-    digestNudge(payload.session_id, `本席有 ${n} 張可開工${ftL.by ? `（目標 ${ftL.target} 條，${ftL.by}）` : ''}、在跑 ${running} 條，缺 ${gap} 條,請當回合開 subagent`, ['legacy', String(n), String(ftL.target)], false);
+    digestNudge(payload.session_id, `本席有 ${n} 張可開工${ftL.by ? `（目標 ${ftL.target} 條，${ftL.by}）` : ''}、在跑 ${running} 條，${dispatchRule}`, ['legacy', String(n), String(ftL.target)], false);
     return;
   }
   const hub = readHubRows(1500);
@@ -1787,7 +1881,7 @@ function onUserPrompt(payload) {
   }
   const list = named.slice(0, ft.target).map((row) => `${row.task_id}${priorityLabel(row)}（${row.title}）`).join('、');
   const urgentRows = named.some((row) => row.priority === 'P0');
-  digestNudge(payload.session_id, `本席有 ${named.length} 張可開工${ft.by ? `（目標 ${ft.target} 條，${ft.by}）` : ''}、在跑 ${running} 條，缺 ${gap} 條,請當回合開 subagent：${list}`, named.slice(0, ft.target).map((row) => row.task_id), urgentRows);
+  digestNudge(payload.session_id, `本席有 ${named.length} 張可開工${ft.by ? `（目標 ${ft.target} 條，${ft.by}）` : ''}、在跑 ${running} 條，${dispatchRule}：${list}`, named.slice(0, ft.target).map((row) => row.task_id), urgentRows);
 }
 
 function pauseMs(ms) {
@@ -1869,8 +1963,12 @@ function onSubagentStart(payload) {
 }
 
 // Exclusive create is the one step two concurrent hooks cannot both pass.
+function reserveFile(dir, taskId) {
+  return path.join(dir, `sent-${taskId.replace(/[^A-Za-z0-9_-]/g, '_')}`);
+}
+
 function reserve(dir, taskId, now) {
-  const file = path.join(dir, `sent-${taskId.replace(/[^A-Za-z0-9_-]/g, '_')}`);
+  const file = reserveFile(dir, taskId);
   try {
     if (now - fs.statSync(file).mtimeMs >= TEN_MIN_MS) fs.unlinkSync(file);
   } catch { /* not reserved yet */ }
@@ -1883,6 +1981,10 @@ function reserve(dir, taskId, now) {
   }
 }
 
+function unreserve(dir, taskId) {
+  try { fs.unlinkSync(reserveFile(dir, taskId)); } catch { /* gone */ }
+}
+
 function stopBudgetOpen(sessionId) {
   if (stopFillOff()) return false;
   return readStopFill(sessionId).blocks < 2;
@@ -1892,7 +1994,6 @@ function deliver(payload, event) {
   if (event === 'PostToolUse' && payload.agent_id) return false;
   const sessionId = payload.session_id;
   if (typeof sessionId !== 'string' || !sessionId) return false;
-  if (event === 'Stop' && !stopBudgetOpen(sessionId)) return false;
   const dir = refillDir(sessionId);
   const pendingFile = path.join(dir, 'pending.json');
   try {
@@ -1924,6 +2025,7 @@ function deliver(payload, event) {
     try { current = fs.readFileSync(generationFile(dir), 'utf8'); } catch { return false; }
     if (pending.gen !== current) return false;
   }
+  const published = pending;
   const { keep, recent } = readSuggested(dir, now);
   if (event === 'Stop') {
     const address = ownerAddressBudgeted();
@@ -1942,24 +2044,23 @@ function deliver(payload, event) {
   } else if (recent.has(pending.task_id) || !reserve(dir, pending.task_id, now)) {
     return false;
   }
+  const text = textFor(pending);
+  // Never a Stop block: PreToolUse / PostToolUse get additionalContext, SubagentStop and Stop get a queued hint.
+  // Record as suggested / delivered only after the sink accepted the hint.
+  let sent = false;
+  try {
+    sent = sendText(event, sessionId, text, `pending:${taken.join(',')}:${pending.at_ms}`);
+  } catch {
+    sent = false;
+  }
+  // One line per delivery beside audit.jsonl: which pending record went out, on which event, and whether the sink took it.
+  try { fs.appendFileSync(path.join(dir, 'delivered.jsonl'), `${JSON.stringify({ ts: new Date(now).toISOString(), event, sent, taken, pending: published })}\n`); } catch { /* diagnostics only */ }
+  if (!sent) {
+    for (const id of taken) unreserve(dir, id);
+    return false;
+  }
   for (const id of taken) keep[id] = now;
   writeSuggested(dir, keep);
-  const text = textFor(pending);
-  if (event === 'Stop') {
-    const state = readStopFill(sessionId);
-    writeStopFill(sessionId, {
-      launched: state.launched,
-      blocks: state.blocks + 1,
-      lastGap: state.lastGap,
-      lastRunning: state.lastRunning,
-      stalled: false,
-    });
-    process.stdout.write(JSON.stringify({ decision: 'block', reason: text }));
-  } else {
-    process.stdout.write(JSON.stringify({
-      hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: text },
-    }));
-  }
   if (pending.kind === 'fill') writeDelivered(dir, { task_id: taken[0], task_ids: taken, at_ms: now });
   else if (pending.kind !== 'ready') writeDelivered(dir, { task_id: pending.task_id, at_ms: now });
   return true;
@@ -1980,6 +2081,10 @@ function main() {
     }
   } catch { /* heartbeat catch-up is fail-open */ }
   const event = payload.hook_event_name;
+  // Hook-slim C3 (PM ruling 01M99DS50K): this hook is off PostToolUse, UserPromptSubmit and Stop. A settings file that
+  // still registers it there gets a no-op: no fleet read, no output, never a Stop block. The handlers below for these
+  // events are unreachable and are removed with the spawn allowlist in C6.
+  if (event === 'PostToolUse' || event === 'UserPromptSubmit' || event === 'Stop') return;
   if (!disabled() && payload.agent_kind === 'dispatch') {
     try { setLaunched(payload.session_id); } catch (err) { audit(payload.session_id, `launch ${err.message}`); }
   }
@@ -1989,6 +2094,13 @@ function main() {
       if (event === 'PreToolUse') {
         noteToolLaunch(payload, 'pre');
         if (!reportOff()) onPreToolUse(payload);
+        // Moved here from PostToolUse (C3): a pending refill left by SubagentStop and a queued pressure stop reach
+        // the parent when it is about to launch the next subagent (opt-in sub-stem `subagent-refill-hint`).
+        if (refillHintEnabled() && !payload.agent_id && (payload.tool_name === 'Agent' || payload.tool_name === 'Task')) {
+          try { deliver(payload, 'PreToolUse'); } catch (err) { audit(payload.session_id, `deliver ${err.message}`); }
+          try { emitQueuedPressureStop(payload.session_id, 'PreToolUse'); } catch (err) { audit(payload.session_id, `pressure-stop ${err.message}`); }
+          flushContext();
+        }
       } else {
         startBudget(PROMPT_BUDGET_MS);
         resetStopFill(payload.session_id);
@@ -2006,6 +2118,12 @@ function main() {
       onSubagentStop(payload);
     } catch (err) {
       audit(payload.session_id, `subagent-stop ${err.message}`);
+    }
+    // Moved here from PostToolUse / Stop (C3): the pending refill this stop just published, and any queued pressure
+    // stop, go to the parent session's advisory queue when opt-in sub-stem `subagent-refill-hint` is on. Local files only.
+    if (refillHintEnabled()) {
+      try { deliver(payload, 'SubagentStop'); } catch (err) { audit(payload.session_id, `deliver ${err.message}`); }
+      try { emitQueuedPressureStop(payload.session_id, 'SubagentStop'); } catch (err) { audit(payload.session_id, `pressure-stop ${err.message}`); }
     }
     return;
   }
@@ -2036,7 +2154,7 @@ function main() {
       audit(payload.session_id, `deliver ${err.message}`);
     }
     if (event === 'PostToolUse' && !payload.agent_id) {
-      try { emitQueuedPressureStop(payload.session_id); } catch (err) { audit(payload.session_id, `pressure-stop ${err.message}`); }
+      try { emitQueuedPressureStop(payload.session_id, 'PostToolUse'); } catch (err) { audit(payload.session_id, `pressure-stop ${err.message}`); }
     }
     if (event === 'Stop' && !wrote && !failOpen) {
       try { onStopFill(payload); } catch (err) { advisory(err && err.message ? err.message : 'error'); }

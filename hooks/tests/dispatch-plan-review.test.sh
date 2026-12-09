@@ -1454,8 +1454,8 @@ assert_eq "$(json_field "$OUT" accepted_blocker_count)" "0" \
   "generation-2 zero-accept gate leaves zero accepted blockers"
 assert_eq "$(json_field "$OUT" next_generation)" "null" \
   "generation-2 zero-accept does not schedule another generation"
-assert_eq "$(json_length "$OUT" attempts)" "4" \
-  "generation 2 dispatches the panel to verify the rejections (v2)"
+assert_eq "$(json_length "$OUT" attempts)" "0" \
+  "generation 2 short-circuits before panel dispatch when prior checks are unanswered (v2)"
 assert_artifact_schema "$OUT" "generation-2 zero-accept gate artifact matches schema"
 
 # ── verdict-bytes preservation (v2.34.33): unratified salvage carry + aggregation

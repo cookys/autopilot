@@ -1,9 +1,9 @@
 ---
 name: profiling
 description: >
-  Evidence-first performance profiling (tools → logs → code) for latency, CPU, memory, and regressions.
-  Use when: slow queries, high latency, CPU/memory spikes.
-  Not for: crashes/logic bugs (→ debug), slow test design (→ test-strategy).
+  Evidence-first profiling for latency, CPU, and memory.
+  Use when: slow queries, "效能變慢".
+  Not for: crashes (→ debug), slow test design (→ test-strategy).
 ---
 
 # Evidence-First Profiling
@@ -62,6 +62,8 @@ performance problem?
 ## Methodology
 
 ### 1. Establish Baseline
+
+For fleet CLI process counts in Stop and UserPromptSubmit hooks, run `node scripts/hook-fleet-spawn-count.js --json` before and after the change.
 
 Before changing anything, measure current state. Use project-specific commands from config, or:
 ```bash

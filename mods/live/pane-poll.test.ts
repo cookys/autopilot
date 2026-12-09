@@ -42,6 +42,7 @@ function envelope(rootRunId: string | null) {
 
 function baseFiles(extra: Tree = {}): Tree {
   return {
+    [AHOME + '/config.json']: j({ live: { consolefeed_seats: ['pm--claude'] } }),
     [AHOME + '/live-pointer.json']: j({ schema: 'autopilot.live-pointer/1', live_base: LIVE, autopilot_home: AHOME, written_at: PUBLISHED }),
     [AHOME + '/session-mode/' + SID + '.json']: j({ session_id: SID, level: 'l5', project_key: KEY, root_run_id: ROOT, expires_at: '2026-10-05T10:00:00.000Z' }),
     [LIVE + '/runs/' + KEY + '--' + ROOT + '.json']: j(envelope(ROOT)),
@@ -52,7 +53,7 @@ function baseFiles(extra: Tree = {}): Tree {
   }
 }
 
-type World = { files: Tree; runs: string[][]; panes: string[]; clock: ReturnType<typeof mock.clock>; tmuxRuns: string[][]; tmux: { env: boolean; answer: { exitCode: number; stdout: string } } }
+type World = { seat: string; files: Tree; runs: string[][]; panes: string[]; clock: ReturnType<typeof mock.clock>; tmuxRuns: string[][]; tmux: { env: boolean; answer: { exitCode: number; stdout: string } } }
 
 function listDir(files: Tree, dirPath: string) {
   const prefix = dirPath.replace(/\/$/, '') + '/'
@@ -77,9 +78,9 @@ function statPath(files: Tree, p: string, resolve?: boolean) {
 
 // the engine below the mod; the fake `fleet` records every argv it is asked to run and fails each one (exit 1, no output), as a host without a fleet bus would
 function world(on: On, files: Tree, fleet?: (argv: readonly string[]) => string | null): World {
-  const w: World = { files, runs: [], panes: [], clock: undefined as never, tmuxRuns: [], tmux: { env: false, answer: { exitCode: 0, stdout: '1 1\n' } } }
+  const w: World = { seat: 'pm--claude', files, runs: [], panes: [], clock: undefined as never, tmuxRuns: [], tmux: { env: false, answer: { exitCode: 0, stdout: '1 1\n' } } }
   w.clock = mock.clock(on, { now: NOW_FRESH })
-  on('env.get', (_$, e) => ({ value: ({ HOME, AUTOPILOT_LOCALE: 'zh-TW', ...(w.tmux.env ? { TMUX: '/tmp/tmux-1/default,1,0', TMUX_PANE: '%1' } : {}) } as Record<string, string>)[e.name] }))
+  on('env.get', (_$, e) => ({ value: ({ HOME, FLEET_SEAT: w.seat, AUTOPILOT_LOCALE: 'zh-TW', ...(w.tmux.env ? { TMUX: '/tmp/tmux-1/default,1,0', TMUX_PANE: '%1' } : {}) } as Record<string, string>)[e.name] }))
   on('fs.read', (_$, e) => {
     const t = w.files[e.path]
     if (t === undefined) throw new Error('ENOENT ' + e.path)
@@ -184,6 +185,15 @@ test('pane-poll: pane closed, no console.json: `fleet console --json` and `fleet
   expect(got.tasks, 'control: the tick ran (fleet tasks) ' + j(w.runs)).toBeGreaterThan(0)
   expect(got.console, 'fleet console --json runs ' + j(w.runs)).toBeGreaterThan(0)
   expect(got.seats, 'fleet seats --quota --json runs ' + j(w.runs)).toBeGreaterThan(0)
+})
+
+test('pane-poll: an unlisted seat skips fleet console and still polls seat quota within three ticks', async ($, on) => {
+  const w = world(on, baseFiles())
+  w.seat = 'autopilot--claude'
+  await begin($)
+  const got = await runTicks($, w, null)
+  expect(got.console).toBe(0)
+  expect(got.seats).toBeGreaterThan(0)
 })
 
 test('pane-poll positive control: with .claude/console.json mode program the recorder sees both polls (pane closed), so a green case above is not a deaf recorder', async ($, on) => {

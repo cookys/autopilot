@@ -58,7 +58,7 @@
 // N>1 cannot be combined with --budget-seconds): suites not listed in hooks/tests/lib/serial-suites.txt (the
 // single source run.sh also reads) go through a pool of N workers, slowest first by the durations file
 // (no record = first, then name order); once the pool is empty the listed suites run one at a time, then
-// extra_runners. Every entry, and every rerun, gets a NEW short TMPDIR (mkdtemp /tmp/asj.XXXXXX, 0700, fixed length whatever the entry count; all removed at the end); pool entries also get a private XDG_RUNTIME_DIR under a per-run 0700
+// extra_runners. Every entry, and every rerun, gets a NEW short TMPDIR (mkdtemp /tmp/asj.XXXXXX, 0700, fixed length whatever the entry count; all removed at the end; the --fast worktrees and the attribute base worktree go to lib/big-tmp.js's root instead, /fast/<user>/autopilot-tmp when present); pool entries also get a private XDG_RUNTIME_DIR under a per-run 0700
 // base under the caller's XDG_RUNTIME_DIR (else $HOME/.cache/autopilot-asj) whose ancestors are all non-group/world-writable and are checked before anything is created
 // (none usable = not isolated, one stderr line). The serial part (listed suites, reruns, extra_runners) keeps the
 // caller's XDG_RUNTIME_DIR, like a direct run (a per-entry one breaks dispatch-detach's no-setsid tuple lease). Path
@@ -221,6 +221,7 @@ const fs = require('fs');
 const path = require('path');
 // Paths come from the layout registry (scripts/lib/repo-layout.js), never from literals here.
 const LAYOUT = require('./lib/repo-layout.js');
+const { bigTmpRoot } = require('./lib/big-tmp.js');
 const HOOKS_DIR = LAYOUT.path('hooks_dir');
 const HOOKS_JSON = LAYOUT.path('hooks_json');
 const HOOK_TESTS_DIR = LAYOUT.path('hook_tests_dir');
@@ -1616,7 +1617,14 @@ const FAST_WTS = []; // {root, wt} detached worktrees this run created; removed 
 
 function removeFastWorktree(root, wt) {
   try { execFileSync('git', ['worktree', 'remove', '--force', wt], { cwd: root, stdio: 'pipe' }); } catch { /* already gone */ }
+  // The worktree sits in its own asw-XXXXXX dir under the big-scratch root (lib/big-tmp.js); remove that too.
+  const parent = path.dirname(wt);
+  if (path.basename(parent).startsWith('asw-')) { try { fs.rmSync(parent, { recursive: true, force: true }); } catch { /* best effort */ } }
 }
+
+// Worktrees (about 200 MB each, up to 8 at once) go to the big-scratch disk, not the root partition's /tmp
+// (fleet 01M97NTZ8X: the root filled to 100%). Removed after each entry, and on TERM/INT through FAST_WTS.
+const bigScratchRoot = () => bigTmpRoot();
 
 async function runPool(root, doc, alwaysRun, jobs, entryTimeout, fast) {
   if (doc.mode === 'full') {
@@ -1650,12 +1658,13 @@ async function runPool(root, doc, alwaysRun, jobs, entryTimeout, fast) {
     let cwd = root;
     let wt = null;
     if (fast && FAST_WORKTREE.has(rel)) {
-      wt = path.join(env.TMPDIR, 'wt');
       try {
+        wt = path.join(fs.mkdtempSync(path.join(bigScratchRoot(), 'asw-')), 'wt');
         execFileSync('git', ['worktree', 'add', '--detach', wt, 'HEAD'], { cwd: root, stdio: 'pipe', timeout: gitTimeoutMs(), killSignal: 'SIGKILL' });
         FAST_WTS.push({ root, wt });
         cwd = wt;
       } catch (e) {
+        if (wt) removeFastWorktree(root, wt);
         return { rc: 1, timedOut: false, chunks: [['err', Buffer.from(`affected-suites: worktree add failed for ${rel}: ${e.message}\n`)]], seconds: Math.round(Date.now() - t0) / 1000 };
       }
     }
@@ -1840,7 +1849,7 @@ async function attribute(root, baseSha, results, entryTimeout) {
   if (!SIG_INSTALLED) installSignalKill();
   SIG_CLEANUP = () => { if (tmp) removeWorktree(root, tmp, wt); };
   try {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'affected-suites-base-'));
+    tmp = fs.mkdtempSync(path.join(bigScratchRoot(), 'affected-suites-base-'));
     wt = path.join(tmp, 'base');
     execFileSync('git', ['worktree', 'add', '--detach', wt, baseSha], { cwd: root, stdio: 'pipe', timeout: gitTimeoutMs(), killSignal: 'SIGKILL' });
     for (const r of failing) {

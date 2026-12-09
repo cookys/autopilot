@@ -70,7 +70,7 @@ function teardown() { settle(); while (created.length) fs.rmSync(created.pop(), 
 afterEach(teardown);
 after(teardown);
 
-const git = (cwd, ...a) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=<email>', ...a], { encoding: 'utf8' }).trim();
+const git = (cwd, ...a) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' }).trim();
 function mkRepo(branch = 'develop') {
   const r = tmp('hq-repo-');
   execFileSync('git', ['init', '-q', '-b', branch, r]);

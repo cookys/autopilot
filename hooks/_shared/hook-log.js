@@ -2,7 +2,7 @@
 /**
  * hook-log.js — one shared decision log for guard hooks (M7d).
  *
- * One JSONL line per decision: {hook, rule, decision: allow|warn|block, intercepted, tool?, recipient?, at}.
+ * One JSONL line per decision: {hook, rule, decision: allow|warn|block|would_block, intercepted, tool?, recipient?, at}.
  *   intercepted = true when the hook really changed what happens (deny, or an input rewrite);
  *   a warn that only adds text is intercepted=false.
  *   tool and recipient are optional: a non-empty string is written (cut to 200 chars); anything else is omitted.
@@ -18,7 +18,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const DECISIONS = new Set(['allow', 'warn', 'block']);
+const DECISIONS = new Set(['allow', 'warn', 'block', 'would_block']);
 const GATES_TSV = path.join(__dirname, '..', 'gates.tsv');
 
 function registeredHooks(tsv = GATES_TSV) {
@@ -54,7 +54,7 @@ function logDecision(entry, opts = {}) {
   const e = entry || {};
   if (!registeredHooks(opts.gates).has(e.hook)) throw new Error(`hook-log: hook "${e.hook}" is not registered in hooks/gates.tsv`);
   if (typeof e.rule !== 'string' || !e.rule) throw new Error('hook-log: rule must be a non-empty string');
-  if (!DECISIONS.has(e.decision)) throw new Error(`hook-log: decision must be allow|warn|block, got "${e.decision}"`);
+  if (!DECISIONS.has(e.decision)) throw new Error(`hook-log: decision must be allow|warn|block|would_block, got "${e.decision}"`);
   if (typeof e.intercepted !== 'boolean') throw new Error('hook-log: intercepted must be boolean');
   const clip = (v) => (typeof v === 'string' && v.length > 0 ? v.slice(0, 200) : undefined);
   const tool = clip(e.tool);

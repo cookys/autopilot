@@ -48,7 +48,7 @@ function transcript(dir, text) {
 function run(input, cfg, { hook = SRC, env = {} } = {}) {
   return spawnSync(process.execPath, [hook], {
     input: JSON.stringify(input), encoding: 'utf8', timeout: 10000,
-    env: { PATH: process.env.PATH, HOME: TMP, AUTOPILOT_CONFIG_FILE: cfg, AUTOPILOT_DECISION_UNBOUND_STOP: '1', ...env },
+    env: { PATH: process.env.PATH, HOME: TMP, AUTOPILOT_CONFIG_FILE: cfg, AUTOPILOT_DECISION_UNBOUND_STOP: '1', AUTOPILOT_HOOK_MODE_DECISION_UNBOUND_STOP: 'enforce', ...env },
   });
 }
 const lines = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean) : []);

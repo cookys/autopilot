@@ -35,7 +35,7 @@ function run(payload, env = {}) {
   return spawnSync(process.execPath, [HOOK], {
     input: JSON.stringify(payload),
     encoding: 'utf8',
-    env: { ...process.env, ...env },
+    env: { ...process.env, AUTOPILOT_HOOK_SCHEDULED_WAKEUP_GUARD: '1', ...env },
   });
 }
 

@@ -677,6 +677,11 @@
    "reason": "test fixture restored from 9f85bd3fe9 redaction; the values are the subject under test"
   },
   {
+   "path": "hooks/tests/bench-window-yield.test.sh",
+   "category": "private_ip",
+   "reason": "bench-window test: a made-up RFC1918 gateway stands in for a remote local-model host (CN gate admits only RFC1918 gateways)"
+  },
+  {
    "path": "docs/guide/settings-reference.md",
    "category": "host",
    "reason": "機隊 PM 位址，功能值"

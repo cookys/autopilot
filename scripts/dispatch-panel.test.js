@@ -1014,6 +1014,9 @@ process.exit(2);
     assert.equal(panel.seats[0].status, 'failed');
     assert.equal(panel.seats[0].rc, 2);
     assert.match(panel.seats[0].error || '', /error: missing Fleet-Task/);
+    assert.ok(panel.seats[0].stderr_path, JSON.stringify(panel.seats[0]));
+    assert.equal(fs.statSync(panel.seats[0].stderr_path).mode & 0o777, 0o600);
+    assert.equal(fs.readFileSync(panel.seats[0].stderr_path, 'utf8'), 'some diagnostic preamble\nerror: missing Fleet-Task\n');
   } finally {
     sb.cleanup();
   }

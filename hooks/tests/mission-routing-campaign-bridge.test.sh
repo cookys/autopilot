@@ -494,7 +494,7 @@ fs.writeFileSync(stub, [
   'mkdir -p src',
   "printf '## Runtime control\\nimplemented\\n' > src/value.txt",
   'git add -A',
-  'git -c user.email=<email> -c user.name=Bridge commit -qm bridge',
+  'git -c user.email=t@t -c user.name=Bridge commit -qm bridge',
 ].join('\n') + '\n');
 fs.chmodSync(stub, 0o755);
 

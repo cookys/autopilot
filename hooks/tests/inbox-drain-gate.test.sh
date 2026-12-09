@@ -115,4 +115,73 @@ err_msg="$(cat "$TEST_TMP/gate.err")"
 assert_eq "" "$out_err" "adapter failure does not block"
 assert_contains "$err_msg" "inbox-drain-gate adapter error" "adapter failure prints to stderr"
 
+# 6. The gate processes both Stops while sharing one read across processes.
+mkdir -p "$TEST_TMP/bin"
+cat > "$TEST_TMP/bin/inbox-cli" <<'SH'
+#!/bin/sh
+echo "$*" >> "$INBOX_CALL_LOG"
+[ -n "$INBOX_EMPTY" ] && { echo '[]'; exit 0; }
+printf '[{"id":"%s","created_at":"2000-01-01T00:00:00Z","disposition":"unread"}]\n' "$(basename "$FLEET_PLUGIN_STATE_DIR")"
+SH
+chmod +x "$TEST_TMP/bin/inbox-cli"
+export PATH="$TEST_TMP/bin:$PATH" INBOX_CALL_LOG="$TEST_TMP/inbox-calls"
+export AUTOPILOT_PM_INBOX_ADAPTER=fleet AUTOPILOT_FLEET_ADDRESS=cookys/openclaw/pm--claude
+export AUTOPILOT_FLEET_READ_CACHE=1 AUTOPILOT_PM_INBOX_MEMBER=pm--claude
+export FLEET_PLUGIN_STATE_DIR="$TEST_TMP/cached-message"
+for attempt in 1 2; do
+  cached_out="$(run_gate "$SID")"
+  assert_contains "$cached_out" 'cached-message' "PM Stop $attempt evaluates cached inbox contents"
+done
+assert_eq "$(cat "$INBOX_CALL_LOG")" 'list --member pm--claude --disposition unread --json' \
+  "two PM Stops within TTL spawn inbox-cli once"
+
+
+# 7. A retry after a block reads live: the drain that happened after the first Stop must be seen.
+: > "$INBOX_CALL_LOG"
+export FLEET_PLUGIN_STATE_DIR="$TEST_TMP/retry-message"
+first_out="$(run_gate "$SID" false)"
+assert_contains "$first_out" 'retry-message' "first Stop sees the unread item"
+# The seat drains its inbox before the retry: the live inbox is now empty.
+export INBOX_EMPTY=1
+retry_out="$(run_gate "$SID" true)"
+unset INBOX_EMPTY
+assert_eq "$(wc -l < "$INBOX_CALL_LOG" | tr -d ' ')" '2' "retry Stop (stop_hook_active) skips the cache and reads inbox-cli again"
+assert_eq "" "$retry_out" "retry Stop after the drain is not blocked by the cached item"
+# A later ordinary Stop inside the TTL reads the cache; the live read must have replaced the stale list.
+export INBOX_EMPTY=1
+third_out="$(run_gate "$SID" false)"
+unset INBOX_EMPTY
+assert_eq "" "$third_out" "ordinary Stop after a live retry uses the refreshed cache, not the drained item"
+assert_eq "$(wc -l < "$INBOX_CALL_LOG" | tr -d ' ')" '2' "ordinary Stop after the live retry is served from the cache"
+
+# 8. An older ordinary read still in flight must not overwrite a newer live retry (shared per-key lock).
+RACE="$TEST_TMP/race"; mkdir -p "$RACE/bin"
+cat > "$RACE/bin/inbox-cli" <<'SH'
+#!/bin/sh
+echo "$*" >> "$INBOX_CALL_LOG"
+if [ -e "$RACE_DIR/drained" ]; then out='[]'; else
+  out='[{"id":"race-item","created_at":"2000-01-01T00:00:00Z","disposition":"unread"}]'; fi
+if [ -e "$RACE_DIR/slow" ]; then : > "$RACE_DIR/a-started"; sleep 2; fi
+printf '%s\n' "$out"
+SH
+chmod +x "$RACE/bin/inbox-cli"
+SID_RACE="88888888-2222-3333-4444-555555555555"
+: > "$INBOX_CALL_LOG"
+export RACE_DIR="$RACE" FLEET_PLUGIN_STATE_DIR="$TEST_TMP/race-state"
+: > "$RACE/slow"
+( PATH="$RACE/bin:$PATH" run_gate "$SID_RACE" false > "$RACE/a.out" ) &
+a_pid=$!
+for _ in $(seq 1 100); do [ -e "$RACE/a-started" ] && break; sleep 0.05; done
+rm -f "$RACE/slow"; : > "$RACE/drained"
+b_out="$(PATH="$RACE/bin:$PATH" run_gate "$SID_RACE" true)"
+wait "$a_pid"
+assert_contains "$(cat "$RACE/a.out")" 'race-item' "older ordinary Stop saw the item before the drain"
+assert_eq "" "$b_out" "newer live retry sees the drained inbox"
+c_out="$(PATH="$RACE/bin:$PATH" run_gate "$SID_RACE" false)"
+assert_eq "" "$c_out" "ordinary Stop after the race uses the newer drained result"
+unset RACE_DIR
+
+other_out="$(FLEET_PLUGIN_STATE_DIR="$TEST_TMP/other-message" run_gate "$SID")"
+assert_contains "$other_out" 'other-message' "inbox cache isolates different fleet state directories"
+
 finalize_test

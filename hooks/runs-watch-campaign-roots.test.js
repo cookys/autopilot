@@ -37,7 +37,7 @@ function fx(name = 'cr') {
   fs.mkdirSync(repo, { recursive: true });
   fs.mkdirSync(markers, { recursive: true });
   fs.mkdirSync(live, { recursive: true, mode: 0o700 });
-  for (const args of [['init', '-q', '-b', 'develop'], ['-c', 'user.name=t', '-c', 'user.email=<email>', 'commit', '-q', '--allow-empty', '-m', 'init']]) {
+  for (const args of [['init', '-q', '-b', 'develop'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init']]) {
     assert.strictEqual(spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).status, 0);
   }
   const env = {

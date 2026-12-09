@@ -36,6 +36,7 @@ function freshEnv(extra = {}) {
     AUTOPILOT_RUN_APPROVAL_DIR: path.join(live, 'run-approval'),
     // Do not inherit a real developer machine's knob into the fixture.
     AUTOPILOT_RUN_APPROVAL_MODE: '',
+    AUTOPILOT_HOOK_RUN_APPROVAL_GATE: '1',
     ...extra,
   };
 }

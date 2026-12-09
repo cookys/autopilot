@@ -175,6 +175,7 @@ function model(over: Record<string, unknown> = {}) {
 // The standard healthy world: pointer, marker for SID_A, project + root envelopes, context files, review server info.
 function base(): Tree {
   const t: Tree = {}
+  t[AHOME + '/config.json'] = j({ live: { consolefeed_seats: ['pm--claude'] } })
   t[AHOME + '/live-pointer.json'] = j({ schema: 'autopilot.live-pointer/1', live_base: LIVE, autopilot_home: AHOME, written_at: PUBLISHED })
   t[AHOME + '/decide-drafts.json'] = j({}) // the pane's draft store: present and empty, like a fresh machine (a miss logs an ENOENT skip line per mount)
   t[AHOME + '/session-mode/' + SID_A + '.json'] = j({ session_id: SID_A, level: 'l5', project_key: KEY, root_run_id: ROOT, expires_at: '2026-10-05T10:00:00.000Z' })
@@ -224,7 +225,7 @@ let TURN_AT = 0
 // Registers the bottom hooks (what the engine would answer) for one test.
 function world(on: On, files: Tree, nowMs = NOW_FRESH, sid = SID_A, locale: 'en' | 'zh-TW' | null = 'zh-TW', env: Record<string, string> = {}): World {
   barLocale = locale ?? 'zh-TW'
-  const w: World = { files, sid: { value: sid }, cwdReal: { value: CWD }, stats: {}, toasts: [], invalidates: 0, panes: [], opens: [], panesThrow: false, panesGate: null, openGate: null, writes: [], bodies: {}, reads: [], lists: [], listErrors: {}, statErrors: {}, statPaths: [], existsThrows: new Set(), lower: null, order: [], env: { HOME, XDG_RUNTIME_DIR: HOME + '/xdg-run', ...(locale === null ? {} : { AUTOPILOT_LOCALE: locale }), ...env }, clock: undefined as never }
+  const w: World = { files, sid: { value: sid }, cwdReal: { value: CWD }, stats: {}, toasts: [], invalidates: 0, panes: [], opens: [], panesThrow: false, panesGate: null, openGate: null, writes: [], bodies: {}, reads: [], lists: [], listErrors: {}, statErrors: {}, statPaths: [], existsThrows: new Set(), lower: null, order: [], env: { HOME, FLEET_SEAT: 'pm--claude', XDG_RUNTIME_DIR: HOME + '/xdg-run', ...(locale === null ? {} : { AUTOPILOT_LOCALE: locale }), ...env }, clock: undefined as never }
   w.clock = mock.clock(on, { now: nowMs })
   // the suite pins zh-TW: the band words these cases assert are the zh-TW table's. Answered here rather than by mock.env, which keeps
   // its own copy, so a test can change a variable between ticks
@@ -3414,12 +3415,12 @@ for (const surface of SURFACES) {
 
   test('P7 panel: the cost fuse mode comes from the config file; a value outside block / warn / off is warn (' + surface + ')', async ($, on) => {
     const files = richWorld()
-    files[AHOME + '/config.json'] = j({ cost_fuse: { mode: 'block' } })
+    files[AHOME + '/config.json'] = j({ ...JSON.parse(files[AHOME + '/config.json']), cost_fuse: { mode: 'block' } })
     const w = worldEn(on, files)
     await start($, surface)
     const fuse = async () => (await paneParts($, surface, 'spend')).texts.find(t => t.includes('fuse:')) as string
     expect(await fuse()).toContain('fuse: blocks at the cap')
-    files[AHOME + '/config.json'] = j({ cost_fuse: { mode: 'loud' } })
+    files[AHOME + '/config.json'] = j({ ...JSON.parse(files[AHOME + '/config.json']), cost_fuse: { mode: 'loud' } })
     await w.clock.advance(5000)
     expect(await fuse()).toContain('fuse: warns, never blocks')
   })
@@ -4468,10 +4469,10 @@ for (const surface of SURFACES) {
     const w = world(on, files, NOW_FRESH, SID_A, null, { AUTOPILOT_LOCALE: 'zh-TW' })
     await start($, surface)
     expect((await bandText($, surface)).startsWith('⊘ 疑似卡住')).toBe(true) // env alone
-    files[AHOME + '/config.json'] = j({ ui: { locale: 'en' } })
+    files[AHOME + '/config.json'] = j({ ...JSON.parse(files[AHOME + '/config.json']), ui: { locale: 'en' } })
     await w.clock.advance(5000)
     expect((await bandText($, surface)).startsWith('⊘ Stalled')).toBe(true) // the config beats the env, and a change takes effect on the next tick without a reload
-    files[AHOME + '/config.json'] = j({ ui: { locale: 'auto' } })
+    files[AHOME + '/config.json'] = j({ ...JSON.parse(files[AHOME + '/config.json']), ui: { locale: 'auto' } })
     await w.clock.advance(5000)
     expect((await bandText($, surface)).startsWith('⊘ 疑似卡住')).toBe(true) // auto falls through to the env
   })

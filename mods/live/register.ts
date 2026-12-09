@@ -55,7 +55,7 @@ import { applyPick, holdSend, reopen, sendNow, tickHold, undoHold, writeV74Answe
 import type { ClaimCard, UndoDeps } from './decideundo'
 import { BAND_MIN_COLS, BAND_PAGE_TABS, FORGE_LABEL_MIN, barStrip, decideTabLines, usageTabFits } from './tabs'
 import { findConsoleConfig, parseConsole } from './console'
-import { CONSOLE_FILE, CONSOLE_TIMEOUT_MS, makeConsoleFeed } from './consolefeed'
+import { CONSOLE_FILE, CONSOLE_TIMEOUT_MS, consoleFeedEnabled, makeConsoleFeed } from './consolefeed'
 import { SEEN_TIMEOUT_MS, makeSeenGate, niceArgv, seenArgv } from './pollgate'
 import type { ConsoleSnapshot } from './console'
 import { consoleSlotTab, nextConsoleTab } from './consoletabs'
@@ -605,17 +605,20 @@ let decideLastId: string | null = null // the card answered last from the shell 
 // ---- the operator-console mode (plan §3.1; consoletabs.ts): on only where the session's repo has .claude/console.json = {"schema":"autopilot.console/1","mode":"program"} (findConsoleConfig; optional
 // "ingest_from": "<address>=pace ..." passes validated ^[a-z0-9._-]+/[a-z0-9._-]+/[a-z0-9._-]+=[a-z]+$ tokens via FLEET_CONSOLE_INGEST_FROM, omitted when absent/empty). Off, the band and
 // the legacy console pane are what they were; the snapshot itself (consoleSnap) is still polled, because the framed pages read it in every session. ONE navigation state (consoleTab) for the band's tabs and the pane's: pressing either sets it, both draw it.
+// live.consolefeed_seats in ~/.autopilot/config.json enables the command for listed bare seats only (off by default).
 // The snapshot comes from consoleSource (a top-level function declaration: the mod loader follows `$` only into declared functions, so it cannot be a swappable variable); it comes from consolefeed.ts: `fleet console --json` (at most once a minute, never while drawing), else the courier's HOME/.local/state/fleet/console.json; neither = null = no source. ----
 let consoleOn = false
 let consoleTab: ConsoleTab = 'command'
 let consoleSnap: ConsoleSnapshot | null = null
 let meterPack: MeterPack | null = null
 let consoleCwd: string | null = null // the cwd the mode was last read for; a different cwd (a new session in another repo) reads it again at the next tick
+let consoleSeatReadMs = -Infinity
+let consoleSeatEnabled = false
 let consoleReadMs = -Infinity
 let consoleIngestFrom: string | null = null
 const CONSOLE_MODE_EVERY_MS = 10_000 // the config file is read again at most this often
 let consoleFeed = makeConsoleFeed() // per session: startLive makes a new one, so the 60 s throttle and the snapshot of an earlier session do not leak
-async function consoleSource($: EngineInterface, runFleet?: FleetCache['run']): Promise<ConsoleSnapshot | null> {
+async function consoleSource($: EngineInterface, runFleet?: FleetCache['run'], enabled = true): Promise<ConsoleSnapshot | null> {
   const nowMs = await $.clock.now()
   const before = consoleFeed.current(nowMs)
   const home = await $.env.get('HOME').catch(() => undefined)
@@ -623,9 +626,9 @@ async function consoleSource($: EngineInterface, runFleet?: FleetCache['run']): 
   // the fleet runner is injected (consoleTick passes the per-host cache, which prefixes nice itself); the default wraps niceArgv, so the function stays self-contained for the source-extraction tests
   const runArgv: FleetCache['run'] = runFleet ?? ((argv, timeoutMs) => $.process.run(niceArgv(argv), { timeoutMs }))
   // not awaited: the command may take its whole timeout; the next tick draws what it left (an unchanged snapshot keeps its identity, so only a change redraws)
-  void pollSeen($, nowMs).then(seen => {
+  void (enabled ? pollSeen($, nowMs) : Promise.resolve(true)).then(seen => {
     if (!seen && !(v74Open && consoleFeed.current(nowMs) === null)) return
-    return consoleFeed.refresh(argv => runArgv(argv, CONSOLE_TIMEOUT_MS), () => (path === null ? Promise.resolve(null) : readText($, path)), parseConsole, nowMs).then(async () => { if (consoleFeed.current(await $.clock.now()) !== before) void $.ui.invalidate('ui.render') })
+    return consoleFeed.refresh(enabled ? argv => runArgv(argv, CONSOLE_TIMEOUT_MS) : null, () => (path === null ? Promise.resolve(null) : readText($, path)), parseConsole, nowMs).then(async () => { if (consoleFeed.current(await $.clock.now()) !== before) void $.ui.invalidate('ui.render') })
   }).catch(() => {})
   return consoleFeed.current(nowMs)
 }
@@ -645,7 +648,14 @@ async function consoleTick($: EngineInterface): Promise<void> {
   }
   // the snapshot is fetched in every session, console mode or not: the framed pages draw 待決 / 艦隊 / 額度 from it (a null here is "無來源：沒有 console 快照" on every page).
   // The console mode only decides the band strip and the legacy console pane (both still check consoleOn before reading consoleSnap).
-  const snap = await consoleSource($, (argv, timeoutMs) => bandCache($).run(argv, timeoutMs))
+  if (nowMs - consoleSeatReadMs >= CONSOLE_MODE_EVERY_MS) {
+    consoleSeatReadMs = nowMs
+    const seat = await $.env.get('FLEET_SEAT').catch(() => undefined)
+    const home = await $.env.get('HOME').catch(() => undefined)
+    const cfg = home ? await readObject($, home + '/.autopilot/config.json') : null
+    consoleSeatEnabled = consoleFeedEnabled(seat, cfg)
+  }
+  const snap = await consoleSource($, (argv, timeoutMs) => bandCache($).run(argv, timeoutMs), consoleSeatEnabled)
   if (snap !== consoleSnap) { consoleSnap = snap; changed = true }
   if (changed) void $.ui.invalidate('ui.render')
 }
@@ -2547,6 +2557,8 @@ export async function startLive($: EngineInterface): Promise<void> {
   navWritten = JSON.stringify(navSnapshot())
   navRestored = true
   resetNoteInputs()
+  consoleSeatReadMs = -Infinity
+  consoleSeatEnabled = false
   consoleReadMs = -Infinity
   consoleFeed = makeConsoleFeed(undefined, undefined, consoleIngestFrom)
   seenGate = makeSeenGate()

@@ -22,4 +22,7 @@ assert.ok(fs.existsSync(fresh), 'fresh dir kept (mmin<=60)');
 assert.ok(fs.existsSync(other), 'other prefix kept');
 assert.ok(fs.existsSync(nested), 'nested dir kept (one level only)');
 fs.rmSync(root, { recursive: true, force: true });
+// a missing root is an empty sweep, not a crash
+r = sweep({ root: path.join(root, 'absent') });
+assert.deepStrictEqual([r.matched, r.removed, r.failed, r.missing], [0, 0, 0, true], 'missing root sweeps nothing');
 console.log('sweep-test-tmp: all assertions passed');

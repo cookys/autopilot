@@ -1,8 +1,8 @@
 ---
 name: finish-flow
 description: >
-  Mandatory size-keyed TaskCreate closing checklist for dev-flow's finish node (lite XS–M, full L/XL).
-  Use when: "time to merge", "跑完收尾", "wrap this up".
+  Size-keyed closing checklist for dev-flow's finish node.
+  Use when: "time to merge", "跑完收尾".
   Not for: mid-phase work, new work (→ dev-flow), authoring plans (→ references/plan-template.md).
 ---
 

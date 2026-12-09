@@ -3498,6 +3498,21 @@
       "note": "Multiplier suites apply to upper-bound timing assertions. run.sh --parallel N and affected-suites --jobs N default it to N for pooled suites and 1 for the serial part; a value already in the environment wins."
     },
     {
+      "name": "AUTOPILOT_BENCH_WINDOW_LOOPBACK",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": "0",
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "bench_window_loopback"
+      ],
+      "note": "Env override of config key bench_window_loopback (1 = this host is the Strix bench host, so a loopback local endpoint yields to the bench window). Tests set it per run."
+    },
+    {
       "name": "AUTOPILOT_BENCH_WINDOW_MAX_S",
       "kind": "env",
       "audience": "internal",
@@ -3889,6 +3904,19 @@
       "relates": [],
       "summary": "Caps the agy prompt fallback file at 2 MiB by default.",
       "note": "Caps the size of the agy prompt fallback file in bytes."
+    },
+    {
+      "name": "AUTOPILOT_AGY_EDIT_ONLY",
+      "kind": "env",
+      "audience": "user",
+      "default": "0",
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": "references/hetero-dispatch.md",
+      "relates": [],
+      "summary": "Set to 1 to send agy the edit-only directive (no shell, no git; the wrapper commits) on every dispatch, same as --agy-edit-only.",
+      "note": "Default 0 since 2026-12-09: agy may run short foreground shell and local git (measured 4/4, PM 01M9BER2FK). Use 1 for tasks that start long-running or background commands."
     },
     {
       "name": "AUTOPILOT_AGY_STDIN_MAX_BYTES",
@@ -5101,6 +5129,19 @@
       "doc": null,
       "relates": [],
       "summary": "JSON local_fallback object a busy re-dispatch child prints. Set only by dispatch-hetero.sh itself."
+    },
+    {
+      "name": "AUTOPILOT_LOCAL_FIRST",
+      "kind": "env",
+      "audience": "user",
+      "group": "dispatch",
+      "default": "1",
+      "readers": [
+        "scripts/resolve-dispatch.sh"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Set to 0 to disable local-first routing for hands."
     },
     {
       "name": "AUTOPILOT_LOCAL_LEASE_TTL_S",
@@ -7771,7 +7812,7 @@
       "relates": [
         "AUTOPILOT_ENDPOINTS_ENV"
       ],
-      "summary": "Per-endpoint settings loaded from the endpoints env file: AUTOPILOT_ENDPOINT_<NAME>_URL and AUTOPILOT_ENDPOINT_<NAME>_TOKEN. An HTTP seat appears in the topology only when its URL is set."
+      "summary": "Per-endpoint settings loaded from the endpoints env file: AUTOPILOT_ENDPOINT_<NAME>_URL and AUTOPILOT_ENDPOINT_<NAME>_TOKEN, plus the non-secret _TRANSPORT and _MODEL (the served model id the local health probe expects). An HTTP seat appears in the topology only when its URL is set."
     },
     {
       "name": "AUTOPILOT_ENDPOINTS_ENV",
@@ -7990,6 +8031,22 @@
         "hooks.<stem>"
       ],
       "summary": "Per-hook switch from the environment; <STEM> is the hook file stem upper-cased with dashes as underscores (AUTOPILOT_HOOK_BRANCH_PROTECTION=1)."
+    },
+    {
+      "name": "AUTOPILOT_HOOK_MODE_<STEM>",
+      "kind": "env",
+      "audience": "user",
+      "group": "hooks",
+      "prefix": "AUTOPILOT_HOOK_MODE_",
+      "default": "shadow",
+      "readers": [
+        "hooks/_shared/shadow-mode.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "hooks.<stem>"
+      ],
+      "summary": "Per-hook shadow/enforce/off mode override (block is an alias for enforce); <STEM> is the hook stem upper-cased with dashes as underscores (e.g. AUTOPILOT_HOOK_MODE_CLASS_CLOSE_GUARD=enforce)."
     },
     {
       "name": "AUTOPILOT_HOOK_RESIDUE_AUTO_REAP",
@@ -8449,17 +8506,77 @@
       "summary": "Set to \"off\" (or 0, false, no) to stop open-decision.js from sending the card open/close notice to the program PM."
     },
     {
+      "name": "AUTOPILOT_USAGE_COURIER",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/usage-week-collect.js"
+      ]
+    },
+    {
+      "name": "AUTOPILOT_USAGE_HOST",
+      "kind": "env",
+      "audience": "user",
+      "group": "ui",
+      "default": null,
+      "readers": [
+        "scripts/usage-week-collect.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Host label written into the weekly usage bundle; defaults to the machine hostname."
+    },
+    {
+      "name": "AUTOPILOT_USAGE_PM_TO",
+      "kind": "env",
+      "audience": "user",
+      "group": "ui",
+      "default": null,
+      "readers": [
+        "scripts/usage-week-report.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Fleet address (namespace/courier/member) that receives the weekly usage report from usage-week-report.js build --send."
+    },
+    {
+      "name": "AUTOPILOT_USAGE_RETRY_SECONDS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": "1800",
+      "readers": [
+        "scripts/usage-week-export.sh"
+      ]
+    },
+    {
+      "name": "AUTOPILOT_USAGE_ROSTER",
+      "kind": "env",
+      "audience": "user",
+      "group": "ui",
+      "default": null,
+      "readers": [
+        "scripts/usage-week-report.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Comma- or space-separated host labels expected to send a weekly usage bundle; missing hosts are marked in the report."
+    },
+    {
       "name": "AUTOPILOT_USAGE_PUSH_TO",
       "kind": "env",
       "audience": "user",
       "group": "ui",
       "default": null,
       "readers": [
-        "scripts/dispatch-usage-push.sh"
+        "scripts/dispatch-usage-push.sh",
+        "scripts/usage-week-export.sh"
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
-      "summary": "Fleet address receiving the daily dispatch usage snapshot; unset or empty disables sending."
+      "summary": "Fleet address of the data seat: receives the daily dispatch usage snapshot and the weekly usage bundle; dispatch-usage-push skips when unset, usage-week-export refuses."
     },
     {
       "name": "AUTOPILOT_CARD_NOTIFY_TO",
@@ -9554,6 +9671,33 @@
       "note": "Set to off to skip the dispatch_usage/1 ledger row for this run (the consult rail sets it for the author transport it calls)."
     },
     {
+      "name": "AUTOPILOT_SKILL_USAGE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "hooks/audit-log.js",
+        "scripts/lib/skill-usage.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Set to off to skip the skill_usage/1 row that audit-log writes for each Skill tool call."
+    },
+    {
+      "name": "AUTOPILOT_DISPATCH_BRIEF_FILE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/lib/dispatch-usage.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Path of the dispatch brief; the dispatch_usage/1 writer reads its Fleet-Task line for upstream.task_id when no flag or task env is set (the --brief-file flag wins)."
+    },
+    {
       "name": "AUTOPILOT_CODEFORGE_COLLECT",
       "kind": "env",
       "audience": "internal",
@@ -9848,6 +9992,22 @@
       ],
       "summary": "Per-host gateway hostnames, or RFC1918 IPv4 addresses, unioned with the tracked list. A missing or unparsable config adds nothing. Public IPv4 stays refused.",
       "type": "array"
+    },
+    {
+      "name": "bench_window_loopback",
+      "kind": "config_key",
+      "audience": "user",
+      "group": "dispatch",
+      "default": 0,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_BENCH_WINDOW_LOOPBACK"
+      ],
+      "summary": "Set to 1 on the host that serves the Strix bench model: a local-endpoint dispatch whose endpoint is loopback then yields to strix-bench-window. Elsewhere loopback is that host's own model and never waits.",
+      "type": "number"
     },
     {
       "name": "local_context_bytes",
@@ -10825,13 +10985,13 @@
       "relates": []
     },
     {
-      "name": "AUTOPILOT_CLOSE_DANGLING_GUARD",
+      "name": "AUTOPILOT_CLASS_CLOSE_GUARD",
       "kind": "env",
       "audience": "internal",
       "class": "plumbing",
       "default": "on",
       "readers": [
-        "hooks/close-dangling-guard.js"
+        "hooks/class-close-guard.js"
       ],
       "doc": null,
       "relates": []
@@ -11450,6 +11610,84 @@
       ],
       "note": "Canary for a byte-stable SessionStart prefix on member seats (not pm/lead): fixed template text, per-session blocks delivered once with the first prompt. Default off.",
       "type": "boolean"
+    },
+    {
+      "name": "AUTOPILOT_STOP_REMINDER_DEADLINE_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "hooks/lib/tri-state.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_SPAWN_COUNT_HOOK_TIMEOUT_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "platforms/codex/plugin/scripts/hook-fleet-spawn-count.js",
+        "scripts/hook-fleet-spawn-count.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_BIG_TMP",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "platforms/codex/plugin/scripts/lib/big-tmp.js",
+        "scripts/lib/big-tmp.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_BIG_TMP_FAST_BASE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "platforms/codex/plugin/scripts/lib/big-tmp.js",
+        "scripts/lib/big-tmp.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_SPAWN_COUNT_ROOT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "platforms/codex/plugin/scripts/hook-fleet-spawn-count.js",
+        "scripts/hook-fleet-spawn-count.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_NONCLAUDE_HOME_DENY",
+      "kind": "env",
+      "audience": "user",
+      "group": "dispatch",
+      "default": "1",
+      "readers": [
+        "platforms/codex/plugin/scripts/lib/nonclaude-home-deny.sh",
+        "scripts/lib/nonclaude-home-deny.sh"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Wraps non-Claude workers (codex, agy, etc.) in bwrap to deny reads of ~/.claude (plus symlink targets), ~/.claude-pools, ~/.claude-profiles, and CLAUDE_CONFIG_DIR while unsetting CLAUDE_CONFIG_DIR. Default 1 (fail closed if bwrap is absent); set 0 to disable with a stderr warning and a disabled row in claude-home-deny.jsonl."
     }
   ]
 }

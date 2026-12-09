@@ -15,6 +15,8 @@ cp "$REPO_ROOT/scripts/lib/repo-layout.js" "$SBX/scripts/lib/"
 SCRIPT="$SBX/scripts/check-claude-md-inventory.js"
 
 write_fixture() {
+  mkdir -p "$SBX/docs/dev"
+  : > "$SBX/docs/dev/scripts-index.md"
   # F5: the inventory file must exist (a missing one is red), and name every script in the sandbox.
   INV_REL="$(layout_path scripts_inventory_doc)"
   mkdir -p "$SBX/$(dirname "$INV_REL")"
@@ -147,5 +149,58 @@ mv "$SBX/scripts/CLAUDE.md" "$SBX/scripts/CLAUDE.md.away"
 node "$SCRIPT" >/dev/null 2>&1
 assert_eq "2" "$?" "missing scripts/CLAUDE.md exit 2"
 mv "$SBX/scripts/CLAUDE.md.away" "$SBX/scripts/CLAUDE.md"
+
+# 17. scripts/CLAUDE.md cap (6,000 bytes): padded over -> red naming file + cap, back under -> green
+write_fixture
+head -c 6100 /dev/zero | tr '\0' 'x' | fold -w 200 >> "$SBX/scripts/CLAUDE.md"
+OUT="$(node "$SCRIPT" 2>&1)"; EXIT=$?
+assert_eq "1" "$EXIT" "scripts/CLAUDE.md over 6000 bytes exit 1"
+assert_contains "$OUT" "scripts/CLAUDE.md size" "names scripts/CLAUDE.md"
+assert_contains "$OUT" "6000-byte cap" "names the 6000-byte cap"
+write_fixture
+node "$SCRIPT" >/dev/null 2>&1
+assert_eq "0" "$?" "scripts/CLAUDE.md under cap -> green"
+
+# 18. docs/dev/scripts-index.md cap (40,000 bytes): padded over -> red naming file + cap, back under -> green
+mkdir -p "$SBX/docs/dev"
+printf 'check-claude-md-inventory.js\nrepo-layout.js\n' > "$SBX/docs/dev/scripts-index.md"
+head -c 40100 /dev/zero | tr '\0' 'x' | fold -w 200 >> "$SBX/docs/dev/scripts-index.md"
+OUT="$(node "$SCRIPT" 2>&1)"; EXIT=$?
+assert_eq "1" "$EXIT" "scripts-index.md over 40000 bytes exit 1"
+assert_contains "$OUT" "docs/dev/scripts-index.md size" "names scripts-index.md"
+assert_contains "$OUT" "40000-byte cap" "names the 40000-byte cap"
+printf 'check-claude-md-inventory.js\nrepo-layout.js\n' > "$SBX/docs/dev/scripts-index.md"
+node "$SCRIPT" >/dev/null 2>&1
+assert_eq "0" "$?" "scripts-index.md under cap -> green"
+OUT="$(node "$SCRIPT" --json 2>&1)"
+assert_contains "$OUT" '"index_bytes":' "json reports index_bytes"
+assert_contains "$OUT" '"max_index_bytes":40000' "json reports max_index_bytes"
+rm "$SBX/docs/dev/scripts-index.md"
+OUT="$(node "$SCRIPT" 2>&1)"; EXIT=$?
+assert_eq "2" "$EXIT" "missing index is an input error"
+assert_contains "$OUT" "cannot read docs/dev/scripts-index.md" "error identifies required index"
+
+# An index-only entry must survive both suffix and directory-name collisions.
+write_fixture
+touch "$SBX/scripts/tree.js" "$SBX/scripts/dispatch-tree.js" "$SBX/scripts/lib/tree.js"
+printf '%s\n' tree.js dispatch-tree.js >> "$SBX/$INV_REL"
+printf '%s\n' dispatch-tree.js lib/tree.js >> "$SBX/scripts/CLAUDE.md"
+printf '%s\n' scripts/tree.js > "$SBX/docs/dev/scripts-index.md"
+node "$SCRIPT" >/dev/null 2>&1
+assert_eq "0" "$?" "index-only path completes inventory"
+: > "$SBX/docs/dev/scripts-index.md"
+OUT="$(node "$SCRIPT" --json)"; EXIT=$?
+assert_eq "1" "$EXIT" "colliding names cannot cover removed index entry"
+assert_contains "$OUT" '"missing":["scripts/tree.js"]' "only removed path is missing"
+
+# A `+` in a file name stays inside the token: `worker+gpu.js` must not cover an unlisted `gpu.js`.
+rm -f "$SBX/scripts/tree.js" "$SBX/scripts/dispatch-tree.js" "$SBX/scripts/lib/tree.js"
+write_fixture
+touch "$SBX/scripts/worker+gpu.js" "$SBX/scripts/gpu.js"
+printf '%s\n' worker+gpu.js gpu.js >> "$SBX/$INV_REL"
+printf '%s\n' '`worker+gpu.js`' > "$SBX/docs/dev/scripts-index.md"
+OUT="$(node "$SCRIPT" --json)"; EXIT=$?
+assert_eq "1" "$EXIT" "worker+gpu.js entry does not cover gpu.js"
+assert_contains "$OUT" '"missing":["scripts/gpu.js"]' "only gpu.js is missing"
 
 finalize_test

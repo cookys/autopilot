@@ -367,7 +367,7 @@ CONSULT_ORIG_RUNNER=""; CONSULT_ORIG_ENGINE=""; CONSULT_ORIG_ENDPOINT=""
 CONSULT_RUN_ID="consult-$(date +%s)-$$"
 if [ -n "$CONSULT_ENDPOINT" ]; then
   [ -r "$SCRIPT_DIR/load-endpoints-env.sh" ] && . "$SCRIPT_DIR/load-endpoints-env.sh" && autopilot_load_endpoints_env || true
-  endpoint_preprobe "$CONSULT_ENDPOINT" "$CONSULT_ENGINE"
+  endpoint_preprobe "$CONSULT_ENDPOINT" "$CONSULT_ENGINE" pin
   SERVED_BY="$CONSULT_ENDPOINT"
   case "$PROBE_DECISION" in
     unreachable|busy)

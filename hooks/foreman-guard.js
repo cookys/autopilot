@@ -599,9 +599,18 @@ function matchPollRule(cmd, background) {
   return null;
 }
 
+// Sanctioned way to read a dispatch's liveness (never blocked or warned): the status summary,
+// not a pid probe or a raw leaf output read.
+const LIVENESS_PROBE_DIRECTIVE =
+  'To read whether a dispatched run is alive, use `node scripts/dispatch-status.js --run <run-id>` '
+  + '(or no argument for the list): it reports alive/phase, pid/lock state, stall seconds and '
+  + 'result_written, and is always allowed.';
+const LIVENESS_HINT_RULES = new Set(['liveness-poll', 'leaf-output-read']);
+
 function pollRuleReason(rule, spentSuffix) {
   const suffix = spentSuffix ? ` ${spentSuffix}` : '';
-  return `foreman-guard: ${rule.why} (rule ${rule.id}, ironlaw #6). ${POLL_WAIT_DIRECTIVE}${suffix}`
+  const probe = LIVENESS_HINT_RULES.has(rule.id) ? ` ${LIVENESS_PROBE_DIRECTIVE}` : '';
+  return `foreman-guard: ${rule.why} (rule ${rule.id}, ironlaw #6). ${POLL_WAIT_DIRECTIVE}${probe}${suffix}`
     + gateHint('用 run_in_background + 完成通知（或 fleet watch）等待，不要輪詢', 'docs/dev/ironlaw-to-gate-map.md');
 }
 

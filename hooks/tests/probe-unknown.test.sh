@@ -412,7 +412,7 @@ assert_eq "$(node "$PROBE" classify --ledger "$EX" --work-unit e2 "${PIN[@]}" --
 MAINR="$TEST_TMP/my.repo"   # a dot in the main checkout name: Claude Code turns it into '-' as well
 mkdir -p "$MAINR"
 git -C "$MAINR" init -q
-git -C "$MAINR" -c user.email=<email> -c user.name=t commit -q --allow-empty -m init
+git -C "$MAINR" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
 WTD="$TEST_TMP/bl0003-wt"
 git -C "$MAINR" worktree add -q "$WTD" -b bl0003-wt
 # The absolute path prefix comes from mktemp (random), so the whole slug cannot be a fixed literal.

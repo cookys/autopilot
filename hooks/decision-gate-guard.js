@@ -150,10 +150,17 @@ function main() {
   if (!list.length) return;
   let script = null;
   try { script = readJson(configPath({ env })).decision_gate_script; } catch { /* reported as missing script */ }
+  const shadowMode = require('./_shared/shadow-mode.js');
+  const mode = shadowMode.resolveMode('decision-gate-guard', env);
+  if (mode === 'off') return;
   for (const s of list) {
     const v = judge(s, script);
     if (v.failOpen) { notice(env, v.failOpen); continue; }
     if (!v.allow) {
+      if (mode === 'shadow') {
+        shadowMode.recordWouldBlock('decision-gate-guard', 'decision_gate', input, v.reason, env);
+        continue;
+      }
       process.stderr.write(`BLOCKED: send 的決定未逐筆綁單（decision_gate）：${v.reason}\n`);
       process.exit(2);
     }

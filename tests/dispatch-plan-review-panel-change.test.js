@@ -135,6 +135,7 @@ const blockerFinding = {
   blocks_next_slice_or_immediate_integrity: true,
   cannot_defer_to_spike: true,
   failure_scenario: 'Fails on gen 2',
+  section_anchor: 'scope',
 };
 
 function setupGen1(sandbox) {

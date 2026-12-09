@@ -1,0 +1,64 @@
+{
+  "plan": "autopilot:project/plans/2026-12-08-local-health-probe.md@bbf293e20d99be949d99d9d7e573258f19feea91#local-health-probe",
+  "plan_base_sha": "bbf293e20d99be949d99d9d7e573258f19feea91",
+  "trio_artifact": "trio-local-health-probe.json",
+  "pm_ruling": "01M9AHW4FQ8T3CZJ8AXYFDK7K0",
+  "note": "4 輪審查（astra）：g1 5 條、g2 2 條、g3 1 條皆修；g4 SHIP-AS-IS 於 80c439436a",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.2-astra",
+    "verdict": "implements",
+    "mechanism_id": "local-health-probe",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "80c439436a7f183e64b88e7059c6c3d56619c984",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.2-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "🔵 [mixed-failure-detail] REVOKED: Both copies of chooseEndpoint preserve the qwen lease metadata and report both endpoint errors. The regression asserts the exact detail `glm=http_503;qwen=lease_429`, lease status 429, and `granted: false`.\nclass: discarded-endpoint-error\nclass_sites: [\"scripts/lib/local-impl-slot.js:437\", \"platforms/codex/plugin/scripts/lib/local-impl-slot.js:437\"]",
+      "findings_list": [
+        "🔵 [mixed-failure-detail] REVOKED: Both copies of chooseEndpoint preserve the qwen lease metadata and report both endpoint errors. The regression asserts the exact detail `glm=http_503;qwen=lease_429`, lease status 429, and `granted: false`.\nclass: discarded-endpoint-error\nclass_sites: [\"scripts/lib/local-impl-slot.js:437\", \"platforms/codex/plugin/scripts/lib/local-impl-slot.js:437\"]"
+      ],
+      "no_finding_proof": "checked=endpoint order, exact model matching, explicit-slot capacity and backend, health-mode lease handling, hands routing gates and fallback; evidence=the supplied tests assert unauthenticated GET requests in GLM-then-qwen order, exit 1 after failed probes, and pool or haiku fallback when local routing is rejected, disabled, or unhealthy; conclusion=the prior defect is resolved and static review found no remaining MUST-FIX. The real-ticket zero-cloud check remains a post-deployment acceptance step.",
+      "raw_log": "/tmp/dispatch-review-log-QBG8RH",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "diff_sha256": "ea9fa22703fbce1955df2dc95edf496177c1f306cb6f568b4f689571b6de43d2",
+      "head_sha": "80c439436a7f183e64b88e7059c6c3d56619c984"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "7b64a6576b654ed78319c65bd6fec50077eaeb36",
+      "after": "4221a0f505ff675c047d62d69bb05816210b1039"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "8f7056aa699b8b9c19301803864213ac1f5b4f66",
+      "after": "65689ce09603c2947eb08a903ffb23f5379f96e6"
+    },
+    {
+      "path": "scripts/lib/local-impl-slot.js",
+      "mode": "100644",
+      "before": "5c936f28efea915897302601c1edd667c2295445",
+      "after": "857efa49627a5c891ab319616c89d4cf0e7aad5a"
+    },
+    {
+      "path": "scripts/lib/routing-table.json",
+      "mode": "100644",
+      "before": "abe77244828b5cf0c5b3c3cf88587c422422fa89",
+      "after": "3a16015addb9cb2437fc2cb7314444b8f3c9b6e8"
+    },
+    {
+      "path": "scripts/resolve-dispatch.sh",
+      "mode": "100755",
+      "before": "0474ce920ee5df05f12ae2c20cfb2a5583426244",
+      "after": "f2f0aa587c0f6667e003d1281db65f553c114e28"
+    }
+  ]
+}

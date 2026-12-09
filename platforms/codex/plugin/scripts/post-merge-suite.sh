@@ -66,7 +66,11 @@ if [ "$jobs" -gt 8 ]; then jobs=8; fi  # ceiling: full mode shares HOME across j
 if [[ "${AUTOPILOT_TEST_JOBS:-}" =~ ^[1-9][0-9]*$ ]]; then jobs=$AUTOPILOT_TEST_JOBS; fi
 if [[ "${AUTOPILOT_POST_MERGE_JOBS:-}" =~ ^[1-9][0-9]*$ ]]; then jobs=$AUTOPILOT_POST_MERGE_JOBS; fi
 
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/post-merge-suite.XXXXXX")
+# Two full worktrees (about 200 MB each) plus logs: on the big-scratch disk, not the root partition (fleet 01M97NTZ8X).
+big_tmp=$(node "$SCRIPT_DIR/lib/big-tmp.js" 2>/dev/null) || big_tmp=""
+[ -n "$big_tmp" ] && [ -d "$big_tmp" ] || big_tmp="${TMPDIR:-/tmp}"
+case "$big_tmp" in /*) ;; *) big_tmp="$PWD/$big_tmp" ;; esac  # a relative TMPDIR must not reach git worktree add
+tmp=$(mktemp -d "$big_tmp/post-merge-suite.XXXXXX")
 wt=$tmp/merged
 basewt=$tmp/base
 cleanup() {

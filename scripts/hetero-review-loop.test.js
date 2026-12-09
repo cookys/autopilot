@@ -224,3 +224,86 @@ test('(f) two fully identical findings -> the second id gets a -2 suffix by orde
     assert.equal(findings[1].id, `${findings[0].id}-2`, 'duplicate finding id must be suffixed -2 by order of appearance');
   });
 });
+
+test('(g) recheck at g2 covers unresolved verified finding from g1 as well as g2', () => {
+  withTempRepo((ctx) => {
+    const git = (args) => {
+      const res = spawnSync('git', args, { cwd: ctx.dir, encoding: 'utf8' });
+      if (res.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${res.stderr}`);
+      return res.stdout.trim();
+    };
+    fs.writeFileSync(path.join(ctx.dir, 'a.js'), 'const a = 1;\n');
+    fs.writeFileSync(path.join(ctx.dir, 'b.js'), 'const b = 1;\n');
+    git(['add', 'a.js', 'b.js']);
+    git(['commit', '-m', 'g1']);
+    const g1Head = git(['rev-parse', 'HEAD']);
+
+    fs.writeFileSync(path.join(ctx.dir, 'b.js'), 'const b = 2;\n');
+    git(['add', 'b.js']);
+    git(['commit', '-m', 'g2']);
+    const g2Head = git(['rev-parse', 'HEAD']);
+
+    fs.writeFileSync(path.join(ctx.dir, 'a.js'), 'const a = 2;\n');
+    fs.writeFileSync(path.join(ctx.dir, 'b.js'), 'const b = 3;\n');
+    git(['add', 'a.js', 'b.js']);
+    git(['commit', '-m', 'repair']);
+
+    const reviewPhaseDir = path.join(ctx.ledgerDir, 'review-p-g');
+    fs.mkdirSync(path.join(reviewPhaseDir, 'g1'), { recursive: true });
+    fs.mkdirSync(path.join(reviewPhaseDir, 'g2'), { recursive: true });
+    fs.writeFileSync(path.join(reviewPhaseDir, 'chain.json'), JSON.stringify([
+      { generation: 1, head: g1Head, status: 'finalized', implementer_engine: 'claude-sonnet-4-6' },
+      { generation: 2, head: g2Head, status: 'finalized', implementer_engine: 'claude-sonnet-4-6' },
+    ], null, 2));
+    fs.writeFileSync(path.join(reviewPhaseDir, 'g1', 'findings.json'), JSON.stringify({
+      findings: [{ id: 'f-g1', severity: 'Major', class: 'bug', class_sites: ['a.js:1'], text: 'g1 bug in a.js' }],
+    }));
+    fs.writeFileSync(path.join(reviewPhaseDir, 'g1', 'dispositions.json'), JSON.stringify({
+      schema_version: 1, phase: 'p-g', generation: 1,
+      findings: [{ id: 'f-g1', disposition: 'verified', rationale: 'confirmed' }],
+    }));
+    fs.writeFileSync(path.join(reviewPhaseDir, 'g2', 'findings.json'), JSON.stringify({
+      findings: [{ id: 'f-g2', severity: 'Major', class: 'bug', class_sites: ['b.js:1'], text: 'g2 bug in b.js' }],
+    }));
+    fs.writeFileSync(path.join(reviewPhaseDir, 'g2', 'dispositions.json'), JSON.stringify({
+      schema_version: 1, phase: 'p-g', generation: 2,
+      findings: [{ id: 'f-g2', disposition: 'verified', rationale: 'confirmed' }],
+      resolutions: [],
+    }));
+
+    const recheckStub = path.join(ctx.dir, 'recheck-stub.sh');
+    fs.writeFileSync(recheckStub, [
+      '#!/usr/bin/env bash',
+      'echo \'{"status":"reviewed","answer":"{\\"results\\":[{\\"id\\":\\"f-g1\\",\\"status\\":\\"fixed\\",\\"reason\\":\\"fixed in a.js\\"},{\\"id\\":\\"f-g2\\",\\"status\\":\\"fixed\\",\\"reason\\":\\"fixed in b.js\\"}]}"}\'',
+      '',
+    ].join('\n'));
+    fs.chmodSync(recheckStub, 0o755);
+
+    const res = spawnSync(
+      process.execPath,
+      [
+        LOOP_SCRIPT,
+        'recheck',
+        '--phase', 'p-g',
+        '--generation', '2',
+        '--repo-root', ctx.dir,
+        '--ledger', ctx.ledgerDir,
+        '--seats', 'gpt-m1/low@codex',
+      ],
+      {
+        cwd: ctx.dir,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          AUTOPILOT_DISPATCH_REVIEW_SCRIPT: recheckStub,
+          FLEET_BIN: ctx.fleetStub,
+        },
+      }
+    );
+    assert.equal(res.status, 0, `expected recheck exit 0, got ${res.status}: ${res.stderr}`);
+    const out = JSON.parse(fs.readFileSync(path.join(reviewPhaseDir, 'recheck-g2.json'), 'utf8'));
+    assert.equal(out.recheck.blocker_count, 2, `expected 2 blockers (g1 + g2), got ${out.recheck.blocker_count}`);
+    const ids = out.recheck.results.map((r) => r.id).sort();
+    assert.deepEqual(ids, ['f-g1', 'f-g2']);
+  });
+});

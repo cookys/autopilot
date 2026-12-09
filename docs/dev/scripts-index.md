@@ -19,7 +19,7 @@ Shared Cursor/Kimi broker transport and clone rail use the cursor-named helpers;
 
 **Routing & config resolution (cont.)** — `align-autocompact.js` `align-autocompact.test.js` `quota-wait-check.js` `quota-wait-sweep.js` `quota-wait-guard.test.js`
 
-**Capacity advice (P1)** — `controller-baseline.js` `controller-baseline.test.js` `capacity-tick.js` `capacity-tick.test.js` `lib/capacity-metrics.js` `lib/capacity-metrics.test.js`
+**Capacity advice (P1)** — `controller-baseline.js` `controller-baseline.test.js` `capacity-tick.js` `capacity-tick.test.js` `lib/capacity-metrics.js` `lib/capacity-metrics.test.js` `engine-quota.js` `engine-quota.test.js`
 
 **Worktree & branch lifecycle** — `reap-dispatch-branches.sh` `reap-dispatch-worktrees.sh` `reap-build-artifacts.js` `sweep-test-tmp.js` `sweep-test-tmp.test.js` `lib/build-artifacts.js` `lib/disk-guard.js` `accept-dev-channel-prompt.sh` `reap-scratch-checkouts.js` `scratch-closeout.sh` `repo-residue-sweep.js` `prune-plugin-cache.js` `resolve-repo-placement.js` `pin-evidence-anchors.js` `lifecycle-residue-receipt.js` `write-task-status-input.js` `record-integration.js` `check-inputs-landed.js` `check-containment.js` `land-branch.js` `lib/worktree-reap.sh` `lib/worktree-intent.sh` `lib/prune-tmp-residue.sh` `lib/worktree-activity.js` `lib/tmp-residue.js` `lib/tmp-residue-registry.json` `register-external-run.js`
 `prune-merged-branch.js` `count-merged-remote-branches.js` `branch-reconcile.js` `finish-hygiene-check.sh` `lib/worktree-removal-log.js` `hotpath-p0l-measure.sh`

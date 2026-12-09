@@ -4574,6 +4574,14 @@ if [ "${IS_GROK:-0}" -eq 1 ] && [ "$MODEL_IS_DEFAULT" -eq 1 ]; then
   MODEL_IS_DEFAULT=0
 fi
 
+# cc-shim + endpoint kimi (EXPLICIT only; never chosen by auto/shed): Moonshot's Anthropic-compatible
+# coding endpoint through the claude CLI, no kimi CLI and no broker. An unpinned call takes
+# AUTOPILOT_KIMI_CCSHIM_MODEL, default kimi-for-coding; an explicit --model always wins.
+if [ "${IS_CCSHIM:-0}" -eq 1 ] && [ "$ENDPOINT" = "kimi" ] && [ "$MODEL_IS_DEFAULT" -eq 1 ]; then
+  MODEL="${AUTOPILOT_KIMI_CCSHIM_MODEL:-kimi-for-coding}"
+  MODEL_IS_DEFAULT=0
+fi
+
 if [ "$IS_CODEX" -eq 0 ] && [ "$IS_GROK" -eq 0 ] && [ "$IS_CCSHIM" -eq 0 ] \
    && [ "$IS_PI" -eq 0 ] && [ "$IS_CURSOR" -eq 0 ] && [ "$IS_OPENCODE" -eq 0 ] && [ "$IS_KIMI" -eq 0 ] && [ "$IS_QODER" -eq 0 ] && [ "$IS_CNATIVE" -eq 0 ]; then
   # `|| die` in the PARENT: agy_resolve_model_alias deliberately never dies inside `$( )`,
@@ -4620,6 +4628,9 @@ if [ -n "$ENDPOINT" ]; then
   # "ready":true substring could be spoofed by attacker-controlled field content, and the
   # exit code is the resolver's authoritative fail-closed signal (gpt-5.5 R5).
   _ep_json="$("$SELF_DIR/resolve-endpoint.sh" "$ENDPOINT" 2>/dev/null)"; _ep_rc=$?
+  if [ "$_ep_rc" -ne 0 ] && [ "$ENDPOINT" = "kimi" ]; then
+    die_precondition "cc-shim kimi endpoint not in the endpoint roster (resolve-endpoint kimi rc=$_ep_rc); refusing, with no fallback to the local kimi CLI or the broker (set AUTOPILOT_ENDPOINT_KIMI_URL/_TOKEN)"
+  fi
   [ "$_ep_rc" -eq 0 ] || die_precondition "--endpoint '$ENDPOINT' not ready: $(printf '%s' "$_ep_json" | sed -n 's/.*\("missing":\[[^]]*\]\).*/\1/p')"
   _ep_url="$(printf '%s' "$_ep_json" | sed -n 's/.*"base_url":"\([^"]*\)".*/\1/p')"
   BENCH_EP_URL="$_ep_url"

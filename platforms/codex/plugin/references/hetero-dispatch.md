@@ -131,6 +131,8 @@ also keeps the gate, its test-only allow seam and argv byte guard. Rollback: rev
 broker migration and regenerate the Codex mirrors; retain the local-stop gate until local
 CLI execution is separately authorized.
 
+**cc-shim route (kimi via an Anthropic-compatible endpoint, Fleet task 01M9CMG9C16WF78HY0GGJSWMSD).** Same shape as minimax: `--runner cc-shim --endpoint kimi` drives the claude CLI at the Moonshot Anthropic-compatible coding endpoint, with no kimi CLI and no broker, so `kimi-local-stop` does not apply. It is explicit only (never chosen by auto or the shed route; the broker path stays the default for hosts with a socket). Roster: `resolve-endpoint.sh kimi` must exit 0 (`AUTOPILOT_ENDPOINT_KIMI_URL` and `_TOKEN`); otherwise dispatch refuses with `cc-shim kimi endpoint not in the endpoint roster` and never falls back to the local CLI or the broker. An unpinned call uses model `kimi-for-coding`, overridable with `AUTOPILOT_KIMI_CCSHIM_MODEL`; an explicit `--model` wins. Operator is moonshot (restricted, `cloud-operators.json`): the CN gate judges it like minimax, so only cookys/autopilot and cookys/fleet origins with a clean code-only brief pass. Test: `hooks/tests/dispatch-hetero-kimi-ccshim.test.sh`. Rollback: revert this change (the broker path is untouched) and regenerate the Codex mirrors, or simply stop using `--endpoint kimi`.
+
 Verification: `hooks/tests/kimi-broker-runner.test.sh` uses a stub socket for commit/hash/cleanup,
 structured quota, model/CN refusal with no connection, and every automatic admission source.
 

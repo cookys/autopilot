@@ -8288,6 +8288,19 @@
       "summary": "Base URL for the provider-native MiniMax endpoint."
     },
     {
+      "name": "AUTOPILOT_KIMI_CCSHIM_MODEL",
+      "kind": "env",
+      "audience": "user",
+      "group": "dispatch",
+      "default": "kimi-for-coding",
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Model for the explicit cc-shim kimi route (--runner cc-shim --endpoint kimi) when no --model is given."
+    },
+    {
       "name": "AUTOPILOT_ORCH_EDIT_GATE_MODE",
       "kind": "env",
       "audience": "user",

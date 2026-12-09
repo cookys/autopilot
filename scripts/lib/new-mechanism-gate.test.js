@@ -382,6 +382,42 @@ test('base_ref_missing reverse: the empty tree (pre-push base of a root commit) 
   assert.notStrictEqual(out.result, 'fail_open');
 });
 
+test('trunk resolution: repo with only origin/main (no origin/develop) is checked and blocks new mechanism without Plan', () => {
+  const c = mk();
+  const base = sh(c.root, ['rev-parse', 'HEAD']).trim();
+  sh(c.root, ['update-ref', 'refs/remotes/origin/main', base]);
+  put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n');
+  commit(c.root, 'add hook');
+  const r = spawnSync('node', [CLI, '--mech-gate', '--repo-root', c.root, '--tip', 'HEAD'], { encoding: 'utf8', env: c.env });
+  assert.strictEqual(r.status, 1, r.stdout + r.stderr);
+  const out = JSON.parse(r.stdout.trim());
+  assert.strictEqual(out.result, 'block');
+  assert.strictEqual(out.reason, 'no_plan');
+});
+
+test('trunk resolution: repo with no trunk refs falls back to fail_open and records notice + audit', () => {
+  const c = mk();
+  put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n');
+  commit(c.root, 'add hook');
+  const r = spawnSync('node', [CLI, '--mech-gate', '--repo-root', c.root, '--tip', 'HEAD'], { encoding: 'utf8', env: c.env });
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  const out = JSON.parse(r.stdout.trim());
+  assert.strictEqual(out.result, 'fail_open');
+  assert.strictEqual(out.reason, 'base_ref_missing');
+  assert.match(fs.readFileSync(c.env.AUTOPILOT_PATROL_NOTICES, 'utf8'), /trunk base ref not found/);
+});
+
+test('trunk resolution: autopilot.trunk config and origin/HEAD are respected', () => {
+  const c = mk();
+  const base = sh(c.root, ['rev-parse', 'HEAD']).trim();
+  sh(c.root, ['update-ref', 'refs/remotes/origin/trunk-custom', base]);
+  sh(c.root, ['config', 'autopilot.trunk', 'refs/remotes/origin/trunk-custom']);
+  assert.strictEqual(lib.resolveTrunkRef(c.root), 'refs/remotes/origin/trunk-custom');
+  sh(c.root, ['config', '--unset', 'autopilot.trunk']);
+  sh(c.root, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk-custom']);
+  assert.strictEqual(lib.resolveTrunkRef(c.root), 'refs/remotes/origin/trunk-custom');
+});
+
 test('BL-0562 reverse: trailer prefix autopilot: ignores a configured plan repo named pm-fleet', () => {
   const c = mk(); put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n'); const tip = commit(c.root, 'add');
   const pmFleet = path.join(c.d, 'pm-fleet');

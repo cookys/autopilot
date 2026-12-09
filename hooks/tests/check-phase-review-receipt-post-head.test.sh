@@ -243,7 +243,7 @@ OUT=$(TGT=$DM run "$TEST_TMP/t0.json" work); assert_exit_code "$?" "0" "NC5: T4 
 OUT=$(TGT=$ROOT run "$TEST_TMP/good.json" work); assert_exit_code "$?" "1" "NC5: T6 is still caught by the phase-base rule"
 mutate "mainline rule off" "if (!nul(mainline).includes(targetSha)) {" "if (false) {"
 OUT=$(TGT=side MAINLINE=develop run "$TEST_TMP/good.json" mc10); assert_exit_code "$?" "0" "NC12: without the first-parent rule T7 (target = side, S hidden) passes"
-mutate "mainline ref overridable from the environment" "const MAINLINE_REF = 'refs/remotes/origin/develop';" "const MAINLINE_REF = process.env.MAINLINE_REF || 'refs/remotes/origin/develop';"
+mutate "mainline ref overridable from the environment" "const mainlineRef = resolveMainlineRef(git);" "const mainlineRef = process.env.MAINLINE_REF || resolveMainlineRef(git);"
 OUT=$(TGT=side MAINLINE=develop MAINLINE_REF=side run "$TEST_TMP/good.json" mc10); assert_exit_code "$?" "0" "NC13: with the mainline overridable (target = ref = side) T7d passes"
 mutate "re-merge replaced by --cc" "['diff-tree', '--remerge-diff', '-z', '--no-renames', '--name-only', '--no-commit-id', '-r', m]" "['diff-tree', '--cc', '-z', '--name-only', '--no-commit-id', '-r', m]"
 OUT=$(TGT=develop run "$TEST_TMP/good.json" mc5); assert_exit_code "$?" "0" "NC6: with --cc only, U1 (whole-side resolution) passes"

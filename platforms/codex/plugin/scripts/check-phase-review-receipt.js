@@ -1077,9 +1077,24 @@ function pathsMovedAfterHead(repoRoot, range, consumerAllowlist) {
 // --remerge-diff (not `git merge-tree --write-tree`) because git runs it in a temporary object directory: the
 // check leaves no objects in the repository it inspects.
 const POST_HEAD_LEDGER_SCHEMA = 'post-head-ledger/1';
-// The merge target's mainline is fixed, never chosen by the caller (a caller-chosen ref would let target=ref=side vouch
-// for itself). Fetch first; the local ref is the trusted copy (a local update-ref is an accepted residual, PM).
-const MAINLINE_REF = 'refs/remotes/origin/develop';
+// The merge target's mainline is resolved from repo config / origin/HEAD / origin/develop / origin/main,
+// never chosen by a CLI flag (a caller-chosen ref would let target=ref=side vouch for itself).
+function resolveMainlineRef(git) {
+  const cfg = git(['config', '--get', 'autopilot.trunk']);
+  if (cfg.status === 0 && cfg.stdout.trim()) {
+    const val = cfg.stdout.trim();
+    if (git(['rev-parse', '--verify', '--quiet', '--end-of-options', `${val}^{commit}`]).status === 0) return val;
+  }
+  const sym = git(['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']);
+  if (sym.status === 0 && sym.stdout.trim()) {
+    const ref = sym.stdout.trim();
+    if (git(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]).status === 0) return ref;
+  }
+  for (const ref of ['refs/remotes/origin/develop', 'refs/remotes/origin/main']) {
+    if (git(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]).status === 0) return ref;
+  }
+  return null;
+}
 function checkPostHeadLedger({ ledgerFile, repoRoot, phase, branch, head, tip, target, phaseBase }) {
   const problems = [];
   const git = (args) => spawnSync('git', args, { cwd: repoRoot, encoding: 'utf8', maxBuffer: 1 << 28 });
@@ -1114,12 +1129,14 @@ function checkPostHeadLedger({ ledgerFile, repoRoot, phase, branch, head, tip, t
   }
   // The target must be on the merge target's mainline. A side branch cut from the phase base passes both rules above,
   // and `^side` would then subtract an unreviewed commit that was merged into the branch.
-  const tr = git(['rev-parse', '--verify', '--end-of-options', `${MAINLINE_REF}^{commit}`]);
-  if (tr.status !== 0) return problems.concat(`${MAINLINE_REF} does not resolve to a commit: run git fetch origin first (the mainline is fixed, there is no flag to name another)`);
+  const mainlineRef = resolveMainlineRef(git);
+  if (!mainlineRef) return problems.concat('no mainline ref found (checked autopilot.trunk, origin/HEAD, origin/develop, origin/main): run git fetch origin first');
+  const tr = git(['rev-parse', '--verify', '--end-of-options', `${mainlineRef}^{commit}`]);
+  if (tr.status !== 0) return problems.concat(`${mainlineRef} does not resolve to a commit: run git fetch origin first`);
   const mainline = git(['rev-list', '--first-parent', '-z', tr.stdout.trim()]);
-  if (mainline.status !== 0) return problems.concat(`git rev-list --first-parent ${MAINLINE_REF} failed: ${mainline.stderr || 'unknown error'}`);
+  if (mainline.status !== 0) return problems.concat(`git rev-list --first-parent ${mainlineRef} failed: ${mainline.stderr || 'unknown error'}`);
   if (!nul(mainline).includes(targetSha)) {
-    return problems.concat(`--post-head-target '${target}' (${targetSha}) is not on the first-parent history of ${MAINLINE_REF}: a side branch is not the line the branch merges into`);
+    return problems.concat(`--post-head-target '${target}' (${targetSha}) is not on the first-parent history of ${mainlineRef}: a side branch is not the line the branch merges into`);
   }
   const range = `${head}..${tip} ^${targetSha}`;
   const own = git(['rev-list', '--no-merges', '-z', `${head}..${tip}`, '--not', targetSha]);

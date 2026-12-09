@@ -179,12 +179,13 @@ if [ -n "${CODEX_ISOLATION_LOG:-}" ]; then
     [ -z "${CODEX_THREAD_ID:-}" ]
     case "$*" in *"--ignore-user-config"*) ;; *) exit 90 ;; esac
   } || exit 91
-  # The worker runs under a read-only root (bwrap home-deny), so the log path under TEST_TMP is unwritable there:
-  # the append is best-effort, and the run is also reported on stdout, which lands in the dispatch agent_log.
+  # The worker runs under a read-only root (bwrap home-deny), so a log path under TEST_TMP is unwritable there. Each
+  # isolated entry appends one line to the worktree file, which the wrapper commits: a per-run, retry-inclusive count.
+  echo 'isolated' >> codex_uncommitted.txt
   printf 'isolated\n' >> "$CODEX_ISOLATION_LOG" 2>/dev/null || true
-  echo 'codex-isolated-run'
+else
+  touch codex_uncommitted.txt
 fi
-touch codex_uncommitted.txt
 EOF
 chmod +x "$STUB_CODEX_UNCOMMITTED"
 

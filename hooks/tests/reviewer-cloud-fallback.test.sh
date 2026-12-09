@@ -425,7 +425,10 @@ assert_eq "$(jget "$CC_OUT" served_by)" "gemini-4-hydrogen-high/high@agy" "no re
 # retreat proceeds onto qwen_local: served_by flips to the rung, one cloud-fallbacks row is
 # written, and the qwen_local claude stand-in starts). With the clause restored the suite is
 # green again. Recorded 2026-12-09 (Fleet-Task 01M99NQP8Z2JJ1959P3G58A98J): guard intact 115/115
-# pass; clause removed 113 pass / 3 fail — exactly the assertions below.
+# pass; clause removed 112 pass / 3 fail (115 outcomes — the same-endpoint claude check is
+# counted once since the pass increment moved into its success branch) — exactly the
+# assertions below. Both `timeout 600 bash hooks/tests/reviewer-cloud-fallback.test.sh`
+# transcripts are attached to the fleet-task report.
 bl_0592_same_endpoint_refusal() {
   CFG_SAME_EP="$TEST_TMP/reviewer-same-endpoint.md"
   write_reviewer_cfg "$CFG_SAME_EP" "- reviewer_on_engine_unavailable: cloud-fallback
@@ -450,8 +453,11 @@ EOF
   assert_eq "$(jget "$CC_OUT" status)" "no_verdict" "retreating onto the called endpoint refuses the dispatch"
   assert_eq "$(jget "$CC_OUT" served_by)" "qwen_local" "refused retreat keeps serving from the called endpoint"
   assert_eq "$(row_count "$TEST_TMP/cap-cc-same-ep")" "0" "refused retreat writes no cloud-fallbacks row"
-  [ ! -s "$TEST_TMP/claude-argv" ] || fail "same-endpoint retreat must not start the qwen_local claude"
-  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  if [ ! -s "$TEST_TMP/claude-argv" ]; then
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  else
+    fail "same-endpoint retreat must not start the qwen_local claude"
+  fi
 }
 bl_0592_same_endpoint_refusal
 

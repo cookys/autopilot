@@ -1,6 +1,6 @@
 # hetero-review-loop 的 cap recheck 要涵蓋所有世代
 
-Fleet-Task: 01M9BE2Y5H1FX2C2PEJ9B7MBVP · PM 裁定：沿用單上 2026-12-09 的 M6 上限路徑放行（01M9CRD46DYHDRK1VB84DWSXBK）
+Fleet-Task: 01M9BE2Y5H1FX2C2PEJ9B7MBVP · PM 授權：清積單派工訊息 01M9CY737K7T7JEJ22JJXY1KHC（2026-12-09）
 
 ## cap-recheck-all-gens
 

@@ -74,6 +74,9 @@
     "policy_reason": { "type": "string", "minLength": 1, "maxLength": 512 },
     "policy_version": { "type": "integer", "enum": [2] },
     "convergence": { "type": "object" },
+    "seat_selection": { "type": "object" },
+    "cap_action": { "type": "string", "enum": ["split_or_rewrite"] },
+    "cap_ruling": { "type": "object" },
     "attempts": {
       "type": "array",
       "maxItems": 8,

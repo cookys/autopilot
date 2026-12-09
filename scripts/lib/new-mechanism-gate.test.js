@@ -129,6 +129,22 @@ test('pass: pm_adjudicated at the generation cap counts as implements and keeps 
   assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'plan_receipt_ok');
 });
 
+test('pass: code review_kind stays at the code cap when a plan cap is lower', () => {
+  const rr = require('./repair-recheck');
+  assert.strictEqual(rr.generationCapFor(2, 'code'), rr.GENERATION_CAP);
+  assert.ok(rr.generationCapFor(2, 'plan') < rr.GENERATION_CAP);
+  const r = adjudicatedGate({ review_kind: 'code', generation: rr.GENERATION_CAP, generation_cap: rr.GENERATION_CAP });
+  assert.strictEqual(r.code, 0, JSON.stringify(r));
+});
+
+test('block: plan review_kind generation past the plan cap', () => {
+  const rr = require('./repair-recheck');
+  const planCap = rr.generationCapFor(2, 'plan');
+  const r = adjudicatedGate({ review_kind: 'plan', generation: planCap + 1, generation_cap: planCap });
+  assert.strictEqual(r.code, 1);
+  assert.strictEqual(r.out.reason, 'pm_adjudication_generation_not_at_cap');
+});
+
 test('block: pm_adjudicated below the generation cap', () => {
   const r = adjudicatedGate({ generation: lib.GENERATION_CAP - 1 });
   assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'pm_adjudication_generation_not_at_cap');

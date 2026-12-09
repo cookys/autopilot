@@ -1230,11 +1230,11 @@ assert_neq "$(json_field "$OUT" growth_ratio.numerator)" \
   "non-integral plan growth is represented as a lossless rational"
 assert_artifact_schema "$OUT" "generation-2 candidate artifact matches schema"
 
-# v2 hard cap is 5 (v1 was 2): generation 6 is rejected before any dispatch.
-OUT="$(run_manifest_options impossible-generation 6 "$GEN2_AUTH_MANIFEST" "$NO_REDISPATCH" 2>&1)"
+# v2 plan hard cap is 4 (v1 was 2; the code loop stays 5): generation 5 is rejected before any dispatch.
+OUT="$(run_manifest_options impossible-generation 5 "$GEN2_AUTH_MANIFEST" "$NO_REDISPATCH" 2>&1)"
 EXIT=$?
-assert_exit_code "$EXIT" "3" "generation 6 is rejected before dispatch"
-assert_contains "$OUT" "generation exceeds hard cap 5" "generation-6 rejection is explicit"
+assert_exit_code "$EXIT" "3" "generation 5 is rejected before dispatch"
+assert_contains "$OUT" "generation exceeds hard cap 4" "generation-5 rejection is explicit"
 
 # partial-depth0-disposition: every blocker candidate needs a disposition.
 # Mixed accepted + undispositioned must not authorize generation 2.

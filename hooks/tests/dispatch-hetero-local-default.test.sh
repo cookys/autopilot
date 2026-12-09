@@ -82,17 +82,25 @@ mkdir -p "$SBX"
 $GIT -C "$SBX" init -q
 $GIT -C "$SBX" commit -q --allow-empty -m base
 
+LEASE_SLEEP_FILE="$TEST_TMP/lease-worker-sleep"
+: > "$LEASE_SLEEP_FILE"
 STUB_CLAUDE="$TEST_TMP/bin/claude"
-cat > "$STUB_CLAUDE" <<'EOF'
+write_stub_claude() {
+  # run_worker() launches children under `env -i` (worker env allowlist), so sleep
+  # duration travels via a baked file path rather than an ambient env var.
+  cat > "$STUB_CLAUDE" <<EOF
 #!/usr/bin/env bash
 cat > got-prompt.txt
 pwd > worktree-pwd.txt
-printf '%s\n' "$@" > local-argv.txt
-printf 'base=%s\ntoken=%s\n' "${ANTHROPIC_BASE_URL:-}" "${ANTHROPIC_AUTH_TOKEN:-}" >> local-argv.txt
-[ -z "${LEASE_WORKER_SLEEP:-}" ] || sleep "$LEASE_WORKER_SLEEP"
+printf '%s\n' "\$@" > local-argv.txt
+printf 'base=%s\ntoken=%s\n' "\${ANTHROPIC_BASE_URL:-}" "\${ANTHROPIC_AUTH_TOKEN:-}" >> local-argv.txt
+_sleep_s="\$(cat "$LEASE_SLEEP_FILE" 2>/dev/null || true)"
+[ -z "\$_sleep_s" ] || sleep "\$_sleep_s"
 printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
 EOF
-chmod +x "$STUB_CLAUDE"
+  chmod +x "$STUB_CLAUDE"
+}
+write_stub_claude
 
 REAL_NODE="$(command -v node)"
 cat > "$TEST_TMP/bin/node" <<EOF
@@ -381,9 +389,11 @@ assert_eq '{"reason":"no_free_slot","detail":"endpoint_not_ready"}' "$FB_E" "e: 
 PROMPT="$TEST_TMP/prompt-f.txt"
 printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nTask-Class: simple-script\nedit ok.txt\n' > "$PROMPT"
 RUNS="$TEST_TMP/runs-f"; mkdir -p "$RUNS"; : > "$LEASE_LOG"
-OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" AUTOPILOT_LOCAL_LEASE_TTL_S=3 LEASE_WORKER_SLEEP=7 \
+printf '7\n' > "$LEASE_SLEEP_FILE"
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" AUTOPILOT_LOCAL_LEASE_TTL_S=3 \
   "$SCRIPT" --no-verify-tip --context-window off --branch feat/local-f --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/f.err")"
 EXIT=$?
+: > "$LEASE_SLEEP_FILE"
 [ "$EXIT" -eq 0 ] || printf "lease-f diagnostic: %s\n%s\n" "$OUT" "$(cat "$TEST_TMP/f.err")" >&2
 assert_eq "$EXIT" "0" "f: lease-backed implicit local run exits 0"
 MF="$(manifest_in "$RUNS")"
@@ -409,11 +419,13 @@ SLEEP_PID_CAPTURE="$TEST_TMP/f1-heartbeat-sleep-pid"
   done
 ) &
 SLEEP_PID_WATCHER=$!
+printf '1\n' > "$LEASE_SLEEP_FILE"
 START_NS="$(date +%s%N)"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  AUTOPILOT_LOCAL_LEASE_TTL_S=90 LEASE_WORKER_SLEEP=1 \
+  AUTOPILOT_LOCAL_LEASE_TTL_S=90 \
   "$SCRIPT" --no-verify-tip --context-window off --branch feat/local-f1 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/f1.err")"
 EXIT=$?
+: > "$LEASE_SLEEP_FILE"
 ELAPSED_MS=$((($(date +%s%N) - START_NS) / 1000000))
 assert_eq "0" "$EXIT" "f1: granted lease command substitution succeeds"
 # The point is returning well before the heartbeat sleep (TTL 90 s -> 30 s interval). A dispatch round takes ~4 s idle and
@@ -450,10 +462,12 @@ F1B_SLEEP_PID_CAPTURE="$TEST_TMP/f1b-heartbeat-sleep-pid"
   done
 ) &
 F1B_SLEEP_PID_WATCHER=$!
+printf '1\n' > "$LEASE_SLEEP_FILE"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  AUTOPILOT_LOCAL_LEASE_TTL_S=18 LEASE_WORKER_SLEEP=1 \
+  AUTOPILOT_LOCAL_LEASE_TTL_S=18 \
   "$SCRIPT" --no-verify-tip --context-window off --branch feat/local-f1b --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/f1b.err")"
 EXIT=$?
+: > "$LEASE_SLEEP_FILE"
 wait "$F1B_SLEEP_PID_WATCHER" 2>/dev/null || true
 assert_eq "0" "$EXIT" "f1b: non-sleep pid lease dispatch succeeds"
 F1B_ORIGINAL_SLEEP_PID="$(cat "$F1B_SLEEP_PID_CAPTURE" 2>/dev/null || true)"
@@ -469,11 +483,13 @@ wait "$F1B_STANDIN_PID" 2>/dev/null || true
 PROMPT="$TEST_TMP/prompt-f2.txt"
 printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nTask-Class: simple-script\nedit ok.txt\n' > "$PROMPT"
 RUNS="$TEST_TMP/runs-f2"; mkdir -p "$RUNS"; : > "$LEASE_LOG"
+printf '15\n' > "$LEASE_SLEEP_FILE"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
   AUTOPILOT_LOCAL_LEASE_TTL_S=3 AUTOPILOT_HETERO_HARD_TIMEOUT=3 AUTOPILOT_HETERO_SAMPLE_S=1 \
-  LEASE_WORKER_SLEEP=15 "$SCRIPT" --no-verify-tip --context-window off \
+  "$SCRIPT" --no-verify-tip --context-window off \
   --branch feat/local-f2 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/f2.err")"
 EXIT=$?
+: > "$LEASE_SLEEP_FILE"
 MF="$(manifest_in "$RUNS")"
 assert_file_exists "$MF" "f2: timeout writes a manifest"
 assert_eq "true" "$(json_get "$OUT" timed_out)" "f2: hard timeout kills the sleeping worker"
@@ -559,16 +575,7 @@ const local=lines.find(o=>o.status==="engine_unavailable"), cloud=lines[lines.le
 process.stdout.write(local&&local.worktree&&cloud&&cloud.worktree_reused===true?"yes":"no");
 ' "$OUT")"
 assert_eq "yes" "$WT_SAME" "j: cloud retry reuses the prepared worktree"
-cat > "$STUB_CLAUDE" <<'EOF'
-#!/usr/bin/env bash
-cat > got-prompt.txt
-pwd > worktree-pwd.txt
-printf '%s\n' "$@" > local-argv.txt
-printf 'base=%s\ntoken=%s\n' "${ANTHROPIC_BASE_URL:-}" "${ANTHROPIC_AUTH_TOKEN:-}" >> local-argv.txt
-[ -z "${LEASE_WORKER_SLEEP:-}" ] || sleep "$LEASE_WORKER_SLEEP"
-printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
-EOF
-chmod +x "$STUB_CLAUDE"
+write_stub_claude
 
 # (i) capacity denial falls back to cloud with the lease status detail.
 PROMPT="$TEST_TMP/prompt-i.txt"; printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nedit impl-defaults-fixture.txt\n' > "$PROMPT"

@@ -361,8 +361,9 @@ has_evidence() { qc_has_evidence "$1"; }
 
 while read -r local_ref local_sha remote_ref remote_sha; do
   [ -z "${local_sha:-}" ] && continue
-  if [[ "$remote_ref" == refs/archive/* && ( ! "$remote_sha" =~ $ZERO_RE || "$local_sha" =~ $ZERO_RE ) ]]; then
-    printf 'qc-gate: archive ref %s refused (create only)\n' "$remote_ref" >&2
+  if [[ "$remote_ref" == refs/archive/* ]] && { [[ ! "$remote_sha" =~ $ZERO_RE ]] || [[ "$local_sha" =~ $ZERO_RE ]] \
+      || [[ ! "$remote_ref" =~ ^refs/archive/[0-9]{4}-[0-9]{2}-[0-9]{2}/.+$ ]]; }; then
+    printf 'qc-gate: archive ref %s refused (create only, dated name)\n' "$remote_ref" >&2
     exit 1
   fi
   echo "$local_sha" | grep -qE "$ZERO_RE" && continue   # branch delete → nothing to gate

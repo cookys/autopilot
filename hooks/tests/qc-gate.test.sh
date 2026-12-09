@@ -139,12 +139,16 @@ zero=0000000000000000000000000000000000000000
 OUT="$(run_ref "$archive" "$TIP" "$zero" "$TEST_TMP/block.md")"; EX=$?
 assert_eq "$EX" "0" "hook: create dated archive"
 assert_eq "$OUT" "qc-gate: archive ref $archive allowed (create only)" "hook: archive create diagnostic"
-OUT="$(run_ref "$archive" "$TIP2" "$TIP" "$TEST_TMP/block.md")"; EX=$?
-assert_eq "$EX" "1" "hook: reject archive overwrite"
-OUT="$(run_ref "$archive" "$zero" "$TIP" "$TEST_TMP/block.md")"; EX=$?
+refused="qc-gate: archive ref $archive refused (create only, dated name)"
+OUT="$(run_ref "$archive" "$TIP2" "$TIP" "$TEST_TMP/block.md" 2>&1)"; EX=$?
+assert_eq "$EX" "1" "hook: reject archive overwrite (commit with QC verdict)"
+assert_eq "$OUT" "$refused" "hook: archive overwrite diagnostic"
+OUT="$(run_ref "$archive" "$zero" "$TIP" "$TEST_TMP/block.md" 2>&1)"; EX=$?
 assert_eq "$EX" "1" "hook: reject archive deletion"
-OUT="$(run_ref refs/archive/notadate/x "$TIP" "$zero" "$TEST_TMP/block.md")"; EX=$?
-assert_eq "$EX" "1" "hook: reject malformed archive name"
+assert_eq "$OUT" "$refused" "hook: archive deletion diagnostic"
+OUT="$(run_ref refs/archive/notadate/x "$BASE" "$zero" "$TEST_TMP/block.md" 2>&1)"; EX=$?
+assert_eq "$EX" "1" "hook: reject malformed archive name (commit that passes QC)"
+assert_eq "$OUT" "qc-gate: archive ref refs/archive/notadate/x refused (create only, dated name)" "hook: malformed archive diagnostic"
 
 # T11b: a push of only the gate-receipt notes ref carries notes, not code: not range-checked.
 # Negative control: the same notes line next to a branch line is still checked and blocked.

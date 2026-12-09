@@ -34,8 +34,10 @@ done
 
 # ── Case 2: scratch clone, real pre-commit ──
 CL="$TMPDIR/clone"   # under TMPDIR so the test-identity gate bypass below is honoured
-git clone -q --local "$REPO_ROOT" "$CL" >/dev/null 2>&1
-assert_eq "$?" "0" "case2: scratch clone created"
+# --no-hardlinks: TMPDIR may sit on another filesystem than the repo (affected-suites uses /tmp/asj.*, repos live on /fast); a hardlinking
+# --local clone then dies with EXDEV (exit 128). Copy objects instead.
+git clone -q --local --no-hardlinks "$REPO_ROOT" "$CL" >"$TEST_TMP/clone.err" 2>&1
+assert_eq "$?" "0" "case2: scratch clone created ($(head -c 200 "$TEST_TMP/clone.err" 2>/dev/null))"
 # Overlay modified tracked files only (untracked files may be other parallel suites' transient
 # droppings in a shared snapshot; empty once the change is committed,
 # so the clone then tests exactly HEAD), then record a baseline with hooks off so the real hook only

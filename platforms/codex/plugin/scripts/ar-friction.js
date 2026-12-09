@@ -12,14 +12,15 @@
  */
 
 const fs = require('node:fs');
+const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { redactText } = require('./lib/ar-redact-rules');
 
-const ALLOW = ['ts', 'seat', 'task_id', 'category', 'minutes', 'turns', 'gate', 'verdict', 'count', 'desc'];
+const ALLOW = ['ts', 'seat', 'task_id', 'category', 'minutes', 'turns', 'gate', 'verdict', 'count', 'desc', 'bytes_in'];
 
 function usage() {
   process.stderr.write(
-    'usage: ar-friction.js extract --transcript <jsonl> --seat <seat> --since <ISO> --out <jsonl> [--task <id>]\n' +
+    'usage: ar-friction.js extract (--seat <ns/courier/member> | --transcript <jsonl>) [--hours N] [--since <ISO>] [--category <c>]... [--question <text>] [--task <id>] [--dry] [--out <jsonl>]\n' +
     '       ar-friction.js rollup <a.jsonl> [b.jsonl ...] [--top N] [--json]\n'
   );
 }
@@ -276,7 +277,7 @@ function mechanical(lines, seat, taskId) {
   return events;
 }
 
-function buildPrompt(events) {
+function buildPrompt(events, question) {
   const slim = events.map((event, n) => ({
     n,
     category: event.category,
@@ -285,29 +286,46 @@ function buildPrompt(events) {
     count: event.count,
     minutes: event.minutes,
   }));
-  return [
+  const lines = [
     '你是摩擦摘要器。只根據下面的 JSON，為每一項寫 desc（四十個字以內的事實，不要引號與路徑）與 verdict。',
     'verdict 只能是 right、wrong 或 unknown。只有 gate_block 需要判斷擋對或擋錯，其他一律 unknown。',
-    '只輸出一個 JSON 陣列，每個元素只有 n、desc、verdict。',
-    JSON.stringify(slim),
-  ].join('\n');
+  ];
+  if (question) {
+    lines.push(`另外用 answer 回答這個問題（兩百個字以內，不要引號與路徑）：${question}`);
+    lines.push('只輸出一個 JSON 物件，鍵只有 items 與 answer。items 的元素只有 n、desc、verdict。');
+  } else {
+    lines.push('只輸出一個 JSON 陣列，每個元素只有 n、desc、verdict。');
+  }
+  lines.push(JSON.stringify(slim));
+  return lines.join('\n');
 }
 
 function parseModel(stdout) {
   const text = String(stdout || '').trim();
+  const objAt = text.indexOf('{');
+  const arrAt = text.indexOf('[');
+  if (objAt >= 0 && (arrAt < 0 || objAt < arrAt)) {
+    const end = text.lastIndexOf('}');
+    if (end > objAt) {
+      const parsed = JSON.parse(text.slice(objAt, end + 1));
+      if (parsed && Array.isArray(parsed.items)) {
+        return { notes: parsed.items, answer: typeof parsed.answer === 'string' ? parsed.answer : '' };
+      }
+    }
+  }
   const start = text.indexOf('[');
   const end = text.lastIndexOf(']');
   if (start < 0 || end < start) return null;
   const parsed = JSON.parse(text.slice(start, end + 1));
-  return Array.isArray(parsed) ? parsed : null;
+  return Array.isArray(parsed) ? { notes: parsed, answer: '' } : null;
 }
 
-function callModel(events) {
+function callModel(events, question) {
   if (!events.length) return null;
   const cmd = process.env.AR_FRICTION_LLM_CMD || 'claude';
   try {
     const result = spawnSync(cmd, ['-p', '--model', 'haiku'], {
-      input: buildPrompt(events),
+      input: buildPrompt(events, question),
       encoding: 'utf8',
       timeout: 20000,
       maxBuffer: 1_000_000,
@@ -317,6 +335,24 @@ function callModel(events) {
   } catch {
     return null;
   }
+}
+
+function textForbidden(raw) {
+  if (typeof raw !== 'string' || raw.length === 0) return false;
+  if (/[「」"'`]/.test(raw) || raw.includes('/')) return true;
+  if (/\b(?:[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?\.)+[a-z]{2,}\b/i.test(raw)) return true;
+  try {
+    const redacted = redactText(raw);
+    if (!redacted || redacted.total > 0) return true;
+  } catch {
+    return true;
+  }
+  return false;
+}
+
+function clipChars(raw, max) {
+  const chars = Array.from(String(raw || ''));
+  return chars.length > max ? chars.slice(0, max).join('') : chars.join('');
 }
 
 function cleanDesc(raw) {
@@ -357,6 +393,8 @@ function applyModel(events, notes) {
       verdict,
       count: event.count,
       desc: cleanDesc(note && note.desc),
+      bytes_in: event.bytes_in,
+      rawDesc: note && typeof note.desc === 'string' ? note.desc : '',
     };
   });
 }
@@ -367,26 +405,248 @@ function seal(row) {
     if (!Object.prototype.hasOwnProperty.call(row, key)) return null;
     out[key] = row[key];
   }
-  if (Object.keys(row).length !== ALLOW.length) return null;
   return out;
+}
+
+function memberOf(addr) {
+  const parts = String(addr || '').split('/').filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : '';
+}
+
+function sameMember(value, member, addr) {
+  return value === member || value === addr;
+}
+
+function fleetMatches(fleet, member, addr) {
+  if (typeof fleet === 'string') return sameMember(fleet, member, addr) || fleet.endsWith(`/${member}`);
+  if (!fleet || typeof fleet !== 'object') return false;
+  return sameMember(fleet.member, member, addr)
+    || sameMember(fleet.seat, member, addr)
+    || sameMember(fleet.name, member, addr)
+    || sameMember(fleet.identity, member, addr);
+}
+
+function fileMatchesSeat(file, member, addr) {
+  let rows;
+  try {
+    rows = readJsonl(file);
+  } catch {
+    return false;
+  }
+  if (!rows.length || !member) return false;
+  const first = rows[0];
+  const meta = first && first.metadata;
+  if (meta && (
+    sameMember(meta.member, member, addr)
+    || sameMember(meta.seat, member, addr)
+    || sameMember(meta.fleet, member, addr)
+    || fleetMatches(meta.fleet, member, addr)
+  )) return true;
+  return rows.some((row) => row && fleetMatches(row.fleet, member, addr));
+}
+
+function transcriptRoot() {
+  if (process.env.AR_FRICTION_TRANSCRIPT_ROOT) return process.env.AR_FRICTION_TRANSCRIPT_ROOT;
+  const home = process.env.HOME || '';
+  return path.join(home, '.claude', 'projects');
+}
+
+function listSeatFiles(root, cutoffMs, member, addr) {
+  const found = [];
+  let entries;
+  try {
+    entries = fs.readdirSync(root, { withFileTypes: true });
+  } catch {
+    return found;
+  }
+  for (const project of entries) {
+    if (!project.isDirectory() || project.isSymbolicLink()) continue;
+    const dir = path.join(root, project.name);
+    let names;
+    try {
+      names = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of names) {
+      if (!ent.isFile() || ent.isSymbolicLink() || !ent.name.endsWith('.jsonl')) continue;
+      const file = path.join(dir, ent.name);
+      let st;
+      try {
+        st = fs.lstatSync(file);
+      } catch {
+        continue;
+      }
+      if (!st.isFile() || st.isSymbolicLink() || st.mtimeMs < cutoffMs) continue;
+      if (!fileMatchesSeat(file, member, addr)) continue;
+      found.push({ file, bytes: st.size, mtime: st.mtime });
+    }
+  }
+  found.sort((a, b) => path.basename(a.file).localeCompare(path.basename(b.file)));
+  return found;
+}
+
+function loadFile(file) {
+  const buf = fs.readFileSync(file);
+  const text = buf.toString('utf8');
+  const rows = [];
+  for (const line of text.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      rows.push(JSON.parse(trimmed));
+    } catch {
+      /* skip a broken line */
+    }
+  }
+  return { rows, bytes: buf.length };
+}
+
+function flags(argv, name) {
+  const values = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === name && i + 1 < argv.length) {
+      values.push(argv[i + 1]);
+      i += 1;
+    }
+  }
+  return values;
+}
+
+function hasFlag(argv, name) {
+  return argv.includes(name);
+}
+
+function cutoffOf(argv) {
+  const since = flag(argv, '--since');
+  if (since) {
+    const ms = Date.parse(since);
+    if (!Number.isFinite(ms)) return null;
+    return ms;
+  }
+  const raw = flag(argv, '--hours') || '24';
+  const hours = Number(raw);
+  if (!Number.isFinite(hours) || hours <= 0) return null;
+  return Date.now() - hours * 3600000;
+}
+
+function summaryText(rows, answer, question) {
+  if (question) {
+    const clipped = clipChars(answer || '', 200);
+    return textForbidden(clipped) ? '(summary withheld)' : clipped;
+  }
+  const groups = new Map();
+  for (const row of rows) {
+    const gate = typeof row.gate === 'string' ? row.gate : '';
+    const key = `${row.category}\0${gate}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = { category: row.category, gate, count: 0, minutes: 0, seats: new Set() };
+      groups.set(key, group);
+    }
+    group.count += Number(row.count) || 1;
+    group.minutes += Number(row.minutes) || 0;
+    if (row.seat) group.seats.add(row.seat);
+  }
+  const ranked = [...groups.values()]
+    .map((group) => ({
+      category: group.category,
+      gate: group.gate,
+      count: group.count,
+      minutes: Math.round(group.minutes * 100) / 100,
+      seats: group.seats.size,
+    }))
+    .sort((a, b) => b.minutes - a.minutes || a.category.localeCompare(b.category) || a.gate.localeCompare(b.gate))
+    .slice(0, 10);
+  const lines = ranked.map((row) => `${row.category} ${row.gate || '-'} ${row.count} ${row.minutes} ${row.seats}`);
+  const joined = lines.join('\n');
+  return textForbidden(joined) ? '(summary withheld)' : joined;
 }
 
 function extractMain(argv) {
   const transcript = flag(argv, '--transcript');
   const seat = flag(argv, '--seat');
-  const since = flag(argv, '--since');
   const out = flag(argv, '--out');
   const taskId = flag(argv, '--task') || '';
-  if (!transcript || !seat || !since || !out) {
+  const question = flag(argv, '--question');
+  const categories = flags(argv, '--category');
+  const dry = hasFlag(argv, '--dry');
+  if (!transcript && !seat) {
     usage();
     return 2;
   }
-  const sinceMs = Date.parse(since);
-  const lines = readJsonl(transcript).filter((row) => Date.parse(row.timestamp) >= sinceMs);
-  const events = mechanical(lines, seat, taskId);
-  const notes = callModel(events);
-  const rows = applyModel(events, notes).map(seal).filter(Boolean);
-  fs.writeFileSync(out, rows.map((row) => JSON.stringify(row)).join('\n') + (rows.length ? '\n' : ''));
+  const cutoffMs = cutoffOf(argv);
+  if (cutoffMs === null) {
+    usage();
+    return 2;
+  }
+  const categorySet = new Set(categories);
+
+  let sources;
+  if (transcript) {
+    let st;
+    try {
+      st = fs.lstatSync(transcript);
+    } catch {
+      process.stderr.write('transcript not found\n');
+      return 2;
+    }
+    sources = [{ file: transcript, bytes: st.size, mtime: st.mtime }];
+  } else {
+    const member = memberOf(seat);
+    if (!member) {
+      usage();
+      return 2;
+    }
+    sources = listSeatFiles(transcriptRoot(), cutoffMs, member, seat);
+    if (!sources.length) {
+      process.stderr.write('no matching transcript\n');
+      return 2;
+    }
+  }
+
+  if (dry) {
+    for (const source of sources) {
+      process.stdout.write(`${JSON.stringify({
+        file: path.basename(source.file),
+        bytes: source.bytes,
+        mtime: source.mtime.toISOString(),
+      })}\n`);
+    }
+    return 0;
+  }
+
+  let events = [];
+  for (const source of sources) {
+    const loaded = loadFile(source.file);
+    const lines = loaded.rows.filter((row) => Date.parse(row.timestamp) >= cutoffMs);
+    const part = mechanical(lines, seat, taskId);
+    for (const event of part) event.bytes_in = loaded.bytes;
+    events = events.concat(part);
+  }
+  if (categorySet.size) events = events.filter((event) => categorySet.has(event.category));
+
+  const model = callModel(events, question);
+  const notes = model ? model.notes : null;
+  const drafted = applyModel(events, notes);
+  const leak = drafted.some((row) => textForbidden(row.rawDesc));
+  const rows = drafted.map((row) => {
+    const copy = { ...row };
+    delete copy.rawDesc;
+    return seal(copy);
+  }).filter(Boolean);
+
+  if (!out && leak) return 4;
+
+  const body = rows.map((row) => JSON.stringify(row)).join('\n');
+  if (out) {
+    fs.writeFileSync(out, body + (rows.length ? '\n' : ''));
+    return 0;
+  }
+  const summary = summaryText(rows, model ? model.answer : '', question);
+  if (body) process.stdout.write(`${body}\n`);
+  process.stdout.write('---\n');
+  if (summary) process.stdout.write(`${summary}\n`);
   return 0;
 }
 

@@ -111,7 +111,7 @@ process.stdin.on('end', () => {
   for (const row of rows) {
     assert.equal(Object.hasOwn(row, 'leak'), false);
     assert.equal(Object.hasOwn(row, 'raw'), false);
-    assert.deepEqual(Object.keys(row).sort(), ['category', 'count', 'desc', 'gate', 'minutes', 'seat', 'task_id', 'ts', 'turns', 'verdict']);
+    assert.deepEqual(Object.keys(row).sort(), ['bytes_in', 'category', 'count', 'desc', 'gate', 'minutes', 'seat', 'task_id', 'ts', 'turns', 'verdict']);
   }
   const gate = rows.find((r) => r.category === 'gate_block');
   assert.equal(gate.verdict, 'wrong');
@@ -188,4 +188,164 @@ test('extractor source names no non-Claude engine', () => {
   for (const word of ['dispatch-hetero', 'cc-shim', 'endpoint', 'glm', 'qwen', 'grok', 'agy', 'codex']) {
     assert.equal(src.includes(word), false, word);
   }
+});
+
+function seatFile(dir, project, name, rows, mtimeMs) {
+  const folder = path.join(dir, project);
+  fs.mkdirSync(folder, { recursive: true });
+  const file = path.join(folder, name);
+  writeJsonl(file, rows);
+  if (mtimeMs !== undefined) {
+    const when = mtimeMs / 1000;
+    fs.utimesSync(file, when, when);
+  }
+  return file;
+}
+
+function withMember(rows, member) {
+  return [{ type: 'metadata', metadata: { member }, timestamp: '2026-12-09T00:30:00.000Z' }, ...rows];
+}
+
+test('seat maps only in-window files for that member', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ar-friction-'));
+  const member = 'autopilot--claude';
+  const addr = `ns/courier/${member}`;
+  const keepA = seatFile(dir, 'proj-a', 'a.jsonl', withMember(frictionSession(), member));
+  const keepB = seatFile(dir, 'proj-b', 'b.jsonl', withMember(frictionSession(), member).concat([
+    line('assistant', '2026-12-09T02:40:00.000Z', [{ type: 'text', text: 'pad' }]),
+  ]));
+  seatFile(dir, 'proj-c', 'other.jsonl', withMember(frictionSession(), 'other-seat'));
+  seatFile(dir, 'proj-d', 'old.jsonl', withMember(frictionSession(), member), Date.parse('2020-01-01T00:00:00.000Z'));
+  const stub = writeStub(dir, PLAIN_STUB);
+  const res = run(
+    ['extract', '--seat', addr, '--since', SINCE, '--task', 'TASKSEAT000000000000000000'],
+    { AR_FRICTION_LLM_CMD: stub, AR_FRICTION_TRANSCRIPT_ROOT: dir }
+  );
+  assert.equal(res.status, 0, res.stderr);
+  const parts = res.stdout.split('\n---\n');
+  assert.equal(parts.length, 2);
+  const rows = parts[0].trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  const sizes = new Set(rows.map((r) => r.bytes_in));
+  assert.deepEqual(sizes, new Set([fs.statSync(keepA).size, fs.statSync(keepB).size]));
+  assert.equal(rows.every((r) => r.task_id === 'TASKSEAT000000000000000000'), true);
+  assert.ok(parts[1].trim().length > 0);
+  const miss = run(
+    ['extract', '--seat', 'ns/courier/missing-seat', '--since', SINCE],
+    { AR_FRICTION_LLM_CMD: stub, AR_FRICTION_TRANSCRIPT_ROOT: dir }
+  );
+  assert.equal(miss.status, 2);
+  assert.equal(miss.stdout, '');
+  assert.equal(miss.stderr.trim().split('\n').length, 1);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('dry lists basename and bytes and does not call the stub', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ar-friction-'));
+  const member = 'autopilot--claude';
+  const file = seatFile(dir, 'proj', 'kept.jsonl', withMember(frictionSession(), member));
+  const mark = path.join(dir, 'called');
+  const stub = writeStub(dir, `require('node:fs').writeFileSync(${JSON.stringify(mark)}, 'x');\nprocess.exit(0);`);
+  const res = run(
+    ['extract', '--seat', `ns/courier/${member}`, '--since', SINCE, '--dry'],
+    { AR_FRICTION_LLM_CMD: stub, AR_FRICTION_TRANSCRIPT_ROOT: dir }
+  );
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(fs.existsSync(mark), false);
+  const listed = res.stdout.trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].file, 'kept.jsonl');
+  assert.equal(listed[0].bytes, fs.statSync(file).size);
+  assert.equal(Object.hasOwn(listed[0], 'mtime'), true);
+  assert.equal(res.stdout.includes(dir), false);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('stdout splits rows and a summary; question replaces the summary', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ar-friction-'));
+  const transcript = path.join(dir, 'session.jsonl');
+  writeJsonl(transcript, frictionSession());
+  const stub = writeStub(dir, `
+let s = '';
+process.stdin.on('data', (d) => { s += d; });
+process.stdin.on('end', () => {
+  const raw = s.slice(s.indexOf('['));
+  const events = JSON.parse(raw.slice(0, raw.lastIndexOf(']') + 1));
+  const items = events.map((e) => ({ n: e.n, desc: '合成事件', verdict: 'unknown' }));
+  process.stdout.write(JSON.stringify({ items, answer: '等待最久' }));
+});
+`);
+  const res = run(
+    ['extract', '--transcript', transcript, '--seat', 'seat-a', '--since', SINCE, '--question', '哪一類最久'],
+    { AR_FRICTION_LLM_CMD: stub }
+  );
+  assert.equal(res.status, 0, res.stderr);
+  const parts = res.stdout.split('\n---\n');
+  assert.equal(parts.length, 2);
+  const rows = parts[0].trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(rows[0].bytes_in, fs.statSync(transcript).size);
+  assert.equal(parts[1].trim(), '等待最久');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('a summary with a path or quote is withheld', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ar-friction-'));
+  const transcript = path.join(dir, 'session.jsonl');
+  writeJsonl(transcript, frictionSession());
+  const stub = writeStub(dir, `
+let s = '';
+process.stdin.on('data', (d) => { s += d; });
+process.stdin.on('end', () => {
+  const raw = s.slice(s.indexOf('['));
+  const events = JSON.parse(raw.slice(0, raw.lastIndexOf(']') + 1));
+  const items = events.map((e) => ({ n: e.n, desc: '合成事件', verdict: 'unknown' }));
+  process.stdout.write(JSON.stringify({ items, answer: '見 /tmp/x 與「引號」' }));
+});
+`);
+  const res = run(
+    ['extract', '--transcript', transcript, '--seat', 'seat-a', '--since', SINCE, '--question', '在哪'],
+    { AR_FRICTION_LLM_CMD: stub }
+  );
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(res.stdout.split('\n---\n')[1].trim(), '(summary withheld)');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('a forbidden description drops stdout and exits 4', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ar-friction-'));
+  const transcript = path.join(dir, 'session.jsonl');
+  writeJsonl(transcript, frictionSession());
+  const stub = writeStub(dir, `
+let s = '';
+process.stdin.on('data', (d) => { s += d; });
+process.stdin.on('end', () => {
+  const raw = s.slice(s.indexOf('['));
+  const events = JSON.parse(raw.slice(0, raw.lastIndexOf(']') + 1));
+  process.stdout.write(JSON.stringify(events.map((e) => ({ n: e.n, desc: '見 /tmp/x', verdict: 'unknown' }))));
+});
+`);
+  const res = run(
+    ['extract', '--transcript', transcript, '--seat', 'seat-a', '--since', SINCE],
+    { AR_FRICTION_LLM_CMD: stub }
+  );
+  assert.equal(res.status, 4);
+  assert.equal(res.stdout, '');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('category keeps only the named class', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ar-friction-'));
+  const transcript = path.join(dir, 'session.jsonl');
+  writeJsonl(transcript, frictionSession());
+  const stub = writeStub(dir, PLAIN_STUB);
+  const res = run(
+    ['extract', '--transcript', transcript, '--seat', 'seat-a', '--since', SINCE, '--category', 'wait'],
+    { AR_FRICTION_LLM_CMD: stub }
+  );
+  assert.equal(res.status, 0, res.stderr);
+  const [jsonl, summary] = res.stdout.split('\n---\n');
+  const rows = jsonl.trim().split('\n').map((l) => JSON.parse(l));
+  assert.ok(rows.length > 0);
+  assert.equal(rows.every((r) => r.category === 'wait'), true);
+  assert.match(summary, /^wait /);
+  fs.rmSync(dir, { recursive: true, force: true });
 });

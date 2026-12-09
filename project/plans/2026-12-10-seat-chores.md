@@ -27,7 +27,7 @@ PM 席與各席把大量回合花在「機器就能做」的例行事上：
 | 「結果處理」寫在清單裡 | 清單欄位寫的是**允許的去向與範本**（如 `["log","send:stall-nudge","wake"]`）；每次實際走哪一種由腳本當次輸出決定，執行器只准清單允許的 | 同一件代辦每輪結果不同（沒 STALL 就 a、有 STALL 就 b、連兩輪就 c），寫死一種去向做不到 PM 要的分流。 |
 | 腳本「用該席身分簽名」去做事 | 腳本**不直接做事**：只讀、算、輸出一行意圖 JSON；真正送訊息、叫醒、標已讀都由執行器照固定動詞表執行 | 權限邊界放在一個地方（執行器的動詞表），新增一件代辦不可能順手多出核准／驗收的能力；腳本寫錯最多是輸出被拒，不會誤發。 |
 | 派單後收件判定改由機器做 | 判定本身**不交給機器**；改成判定寫在派單內文的一行（`判定：…`），hook 從同一回合的派單內文認這一行，機器只負責記帳 | 收件判定是「這件事是否已經有」的裁量，PM 方向第 4 點寫明「不能裁定」。能拿掉的是那一次額外的工具呼叫，不是判斷。 |
-| 用該席身分簽名 | 需要 fleet 補一條「本機代辦身分」：courier 對同 uid、該席登記過的執行器所送的訊息，證實 `from` 為該席並加 `meta.via=chore:<id>` | 現況（fleet `courier/crates/cli/src/session.rs`、`docs/messaging.md`）：不在 Claude session、也不在已登記 tmux pane 的行程，`fleet send` 只能用 `--as-cli` 簽成 `…/fleet-cli`，回覆落到沒人讀的主機收件匣。冒用 `TMUX_PANE` 走 pane socket 可以簽成席位，但那是借殼，不採用。 |
+| 用該席身分簽名 | 需要 fleet 補一條「本機代辦身分」：courier 對同 uid、該席登記過的執行器所送的訊息，證實 `from` 為該席並加 `meta.via=chore:<id>` | 現況（fleet `courier/crates/cli/src/session.rs`、`docs/messaging.md`）：不在 Claude session、也不在已登記 tmux pane 的行程，`fleet send` 只能用 `--as-cli` 簽成 CLI 預設身分，回覆落到沒人讀的主機收件匣。冒用 `TMUX_PANE` 走 pane socket 可以簽成席位，但那是借殼，不採用。 |
 | 事件來源：courier | 事件來源放在 fleet 的 claude 插件（MCP 橋）寫本機事件檔，**不改 courierd** | courierd 目前沒有通用事件流（`TaskEvent` 標明 courier-internal、never on the wire）；派單、回覆、批次喚醒都經過插件，插件那邊加一行 append 不碰 hub、courierd、CLI 熱路徑。courierd 既有的 `[[sweep]]` 排程器不採用，理由見 §0.3。 |
 
 ### 0.3 為什麼不用 courierd 既有的 `[[sweep]]`
@@ -139,7 +139,7 @@ fleet 已有 `courierd/src/sweep.rs`：讀 `hub.toml` 的 `[[sweep]]` 列，按 
 
 ### 3.5 權限與身分
 
-- 執行器以該席所屬 OS 使用者執行。現況下它送出的訊息會簽成 `…/fleet-cli`（見 §0.2），所以 fleet 子單（§3.9）要補「本機代辦身分」：
+- 執行器以該席所屬 OS 使用者執行。現況下它送出的訊息會簽成 CLI 預設身分（見 §0.2），所以 fleet 子單（§3.9）要補「本機代辦身分」：
   - courier 只對同 uid、從本機 socket 來、且帶該席登記檔（`~/.config/fleet/chores/<member>.allow`，由該席自己的安裝步驟寫入）的請求，證實 `from` 為該席；
   - 每則加 `meta.via=chore:<id>`，收件方與稽核看得出是機器送的；
   - 這條路只開放 `send`、`task comment`、`task progress`、`task evidence`；`accept`、`cancel`、`reassign`、`amend`、`approve`、`decision` 一律拒絕（courier 端再擋一次，不只靠執行器）。
@@ -272,7 +272,7 @@ Codex 鏡像（`platforms/codex/plugin/scripts/` 下同名檔）隨同步腳本�
 
 ### 5.2 讀數（P6，人看）
 
-- KR1：`~/.local/state/autopilot/chores/pm--claude/audit.jsonl` 在窗內 `id=pm-backlog` 至少 3 行、至少 1 個 `send ok:true`；PM 席該窗內沒有 `[chore:pm-backlog]` 的 wake（除非條件成立，成立則照實記並說明），也沒有舊的每小時觸發。
+- KR1：`~/.local/state/autopilot/chores/<PM 成員>/audit.jsonl` 在窗內 `id=pm-backlog` 至少 3 行、至少 1 個 `send ok:true`；PM 席該窗內沒有 `[chore:pm-backlog]` 的 wake（除非條件成立，成立則照實記並說明），也沒有舊的每小時觸發。
 - KR2：由 PM 席自己對自己的 transcript 跑 `bookkeeping-census.js --since <窗起點> --json`（本席不讀 PM 席的 transcript），`inbox-mark` 與 `pm-intake-verdict` 兩類計數為 0；census 輸出只含工具名與遮罩過的指令前 80 字。
 - 三件各自上線後各讀一次 24 小時數字，與 54／183 對比。
 
@@ -280,7 +280,7 @@ Codex 鏡像（`platforms/codex/plugin/scripts/` 下同名檔）隨同步腳本�
 
 | 什麼會保證失敗 | 對策 |
 |---|---|
-| shell 簽名落成 `…/fleet-cli`，催單被收件方當成無主訊息、或被併進 digest | P0 先證；不成立就由 fleet 子單補代辦身分；在那之前 `send` 只能 shadow |
+| shell 簽名落成 CLI 預設身分，催單被收件方當成無主訊息、或被併進 digest | P0 先證；不成立就由 fleet 子單補代辦身分；在那之前 `send` 只能 shadow |
 | 催單風暴：判準抄錯，一輪催十幾席 | shadow 一輪對帳；一輪上限 10 則，超過併成 wake 給 PM |
 | 標已讀把需要回應的訊息標掉，PM 永遠看不到 | 只認 `reply_to` 精確對應與 FYI 類；question/result/pending_decision/safe-ask 不動；shadow 一輪逐筆對；`inbox-cli audit` 每小時漏件檢查照跑當後盾 |
 | 事件檔寫入卡住插件工具回應 | 工具結果回給 session 之後才 append；append 失敗只記 stderr；fleet 子單照熱路徑規矩量 A/B |
@@ -302,7 +302,7 @@ Codex 鏡像（`platforms/codex/plugin/scripts/` 下同名檔）隨同步腳本�
 
 ## 8. Open questions（只有 PM 能答）
 
-1. 本機代辦身分（§3.5）屬 fleet 內部 courier 身分機制，依 d-ac4c4709 例外由 PM 決定；請 PM 確認可以做。若 PM 判定需要操作員卡，件 1 的 (b) 催單停在 shadow，done_when 的「至少 1 則範本催單」改不了，請 PM 決定是否暫以 `--as-cli` 簽名（收件方看到的是 `fleet-cli`）。
+1. 本機代辦身分（§3.5）屬 fleet 內部 courier 身分機制，依 d-ac4c4709 例外由 PM 決定；請 PM 確認可以做。若 PM 判定需要操作員卡，件 1 的 (b) 催單停在 shadow，done_when 的「至少 1 則範本催單」改不了，請 PM 決定是否暫以 `--as-cli` 簽名（收件方看到的是 CLI 預設身分）。
 2. 件 1 的 STALL 判準沿用 `backlog-drain-check.sh` 現行規則；要改判準另開單。
 3. PM 席「每輪」手動檢查由 PM 席自己停（PM repo）；本席只改 autopilot。
 

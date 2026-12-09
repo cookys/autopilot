@@ -1080,7 +1080,12 @@ async function handleCollect(flags) {
       console.error('ERROR: --phase-base <sha> is required for generation 1');
       process.exit(2);
     }
-    base = flags['phase-base'].trim();
+    const rawBase = flags['phase-base'].trim();
+    base = resolveFullSha(rawBase, repoRoot);
+    if (!base) {
+      console.error(`ERROR: Failed to resolve --phase-base '${rawBase}' to a commit sha`);
+      process.exit(1);
+    }
   } else {
     // generation > 1
     const prevEntry = chain.find((c) => c && c.generation === generation - 1);

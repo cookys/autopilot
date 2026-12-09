@@ -534,6 +534,11 @@
    "reason": "Allocates the registered dispatch-usage-push. prefix; EXIT trap unlinks it."
   },
   {
+   "file": "scripts/dispatch-usage-push.sh",
+   "match": "rows_tmp=$(mktemp",
+   "reason": "Allocates the registered dispatch-usage-push. prefix; the same EXIT trap unlinks it (USAGE_PUSH_ROWS_TMP)."
+  },
+  {
    "file": "scripts/hetero-panel.sh",
    "match": "TMP_WORK=\"$(mktemp",
    "reason": "Allocates the registered hetero-panel. prefix; EXIT trap removes it."

@@ -362,3 +362,49 @@ test('role, subagent_type, model, usd: present values kept, missing become null,
   const badUsd = Object.assign({}, full, { usd: -1 });
   assert.strictEqual(U.validateRow(badUsd), 'usd_not_number_or_null');
 });
+
+// ---- seat, task_id, requester fill-in (usage-ledger-skill-rows) -------------------------------------------------
+function cliAppend(env, extraArgs, briefText) {
+  const dir = mk();
+  const live = path.join(dir, 'live');
+  fs.mkdirSync(live, { mode: 0o700 });
+  const resFile = path.join(dir, 'res.json');
+  fs.writeFileSync(resFile, JSON.stringify({ runner: 'grok', model: 'm', status: 'committed', run_id: 'rs1' }));
+  const args = ['append', '--from-result', resFile, '--role', 'implementer', '--ended-at', '1793000000', '--wall-secs', '5'];
+  if (briefText !== undefined) {
+    const brief = path.join(dir, 'brief.md');
+    fs.writeFileSync(brief, briefText);
+    args.push('--brief-file', brief);
+  }
+  const e = Object.assign({}, process.env, { AUTOPILOT_STATE_DIR: live, FLEET_BIN: '/nonexistent/fleet', AUTOPILOT_IDENTITY_CACHE: '0' }, env);
+  for (const k of ['FLEET_ADDRESS', 'AUTOPILOT_FLEET_ADDRESS', 'FLEET_MEMBER', 'FLEET_SEAT', 'AUTOPILOT_FLEET_TASK', 'AUTOPILOT_UPSTREAM_TASK_ID', 'AUTOPILOT_REQUESTER_MEMBER']) if (!(k in (env || {}))) delete e[k];
+  const r = spawnSync(process.execPath, [path.join(__dirname, 'dispatch-usage.js'), ...args, ...(extraArgs || [])], { env: e, encoding: 'utf8' });
+  assert.strictEqual(r.status, 0, r.stderr);
+  return JSON.parse(fs.readFileSync(path.join(live, 'dispatch-usage-202610.jsonl'), 'utf8').trim());
+}
+
+test('seat, host and task_id are filled: seat from FLEET_ADDRESS, task_id from AUTOPILOT_FLEET_TASK, requester defaults to the seat', () => {
+  const row = cliAppend({ FLEET_ADDRESS: 'ns/cour/seat-a', AUTOPILOT_FLEET_TASK: '01M9BD3C4R8MSM7APD6ZWPYW6W' });
+  assert.strictEqual(row.seat, 'ns/cour/seat-a');
+  assert.strictEqual(row.host, os.hostname());
+  assert.strictEqual(row.upstream.task_id, '01M9BD3C4R8MSM7APD6ZWPYW6W');
+  assert.strictEqual(row.requester.member, 'ns/cour/seat-a');
+  assert.strictEqual(U.validateRow(row), null);
+});
+
+test('task_id precedence: upstream env, then AUTOPILOT_FLEET_TASK, then the Fleet-Task line of the brief; explicit requester wins', () => {
+  const T1 = '01M9BD3C4R8MSM7APD6ZWPYW6W'; const T2 = '01M9CY737KAAAAAAAAAAAAAAAA';
+  assert.strictEqual(cliAppend({ AUTOPILOT_UPSTREAM_TASK_ID: T1, AUTOPILOT_FLEET_TASK: T2 }).upstream.task_id, T1);
+  assert.strictEqual(cliAppend({ AUTOPILOT_FLEET_TASK: T2 }, [], `Fleet-Task: ${T1}\n`).upstream.task_id, T2);
+  assert.strictEqual(cliAppend({}, [], `intro\nFleet-Task: ${T1}\nmore\n`).upstream.task_id, T1);
+  assert.strictEqual(cliAppend({ AUTOPILOT_REQUESTER_MEMBER: 'ns/c/req', FLEET_ADDRESS: 'ns/c/me' }).requester.member, 'ns/c/req');
+});
+
+test('negative: nothing to find gives null for seat, task_id and requester, never a guess; a brief without a Fleet-Task line stays null', () => {
+  const row = cliAppend({}, [], 'no task line here\n');
+  assert.strictEqual(row.seat, null);
+  assert.strictEqual(row.upstream.task_id, null);
+  assert.strictEqual(row.requester.member, null);
+  assert.strictEqual(U.validateRow(row), null);
+  assert.strictEqual(cliAppend({ AUTOPILOT_FLEET_TASK: 'none' }).upstream.task_id, null);
+});

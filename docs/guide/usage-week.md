@@ -108,3 +108,19 @@ Unit=usage-week-report.service
 [Install]
 WantedBy=timers.target
 ```
+
+## 逐次用量列與彙整指令
+
+除了週報，每台主機還在 state 目錄（`AUTOPILOT_STATE_DIR`，否則 `$XDG_STATE_HOME/autopilot`，否則 `~/.local/state/autopilot`）寫兩種逐次列，供 PM 即時看各席近 N 天的用量：
+
+- `skill-usage-YYYY-MM.jsonl`：每次 Skill 工具呼叫一列（UTC 月檔），欄位 `ts`、`seat`、`host`、`skill`、`session_id`、`task_id`。由既有的 `hooks/audit-log.js`（PostToolUse `.*`）順手寫入，不新增 hook、不呼叫 fleet CLI。`seat` 取自環境變數或本機已有的 session 身分快取，`task_id` 取自 `AUTOPILOT_FLEET_TASK`（或 `AUTOPILOT_UPSTREAM_TASK_ID`），取不到就是 `null`。寫檔失敗不影響原本輸出，`AUTOPILOT_SKILL_USAGE=off` 關閉。
+- `dispatch-usage-YYYYMM.jsonl`：既有派工帳本，現在每列另補 `seat`；`upstream.task_id` 依序取旗標、`AUTOPILOT_UPSTREAM_TASK_ID`、`AUTOPILOT_FLEET_TASK`、派工 brief 的 `Fleet-Task:` 行；`requester.member` 預設為 `seat`。
+
+```sh
+node scripts/usage-count.js --days 1                      # 本機近 24 小時
+node scripts/usage-count.js --days 1 --dir /path/received # 加上收來的別台主機檔，--dir 可重複，--json 輸出 JSON
+```
+
+輸出每組一行：`skill<TAB>席位<TAB>skill<TAB>次數` 與 `dispatch<TAB>席位<TAB>runner/model<TAB>次數`。只算時間窗內的列；派工同一個 run_id 只算一次（start 列與完成列合併，同一列出現在兩個目錄也只算一次）。目錄內任何 `.jsonl` 都會讀，依 `schema` 分辨，其他行略過。
+
+跨主機沿用 `scripts/dispatch-usage-push.sh`（`AUTOPILOT_USAGE_PUSH_TO` 設定的收件地址，systemd 計時器不變）：原有的派工快照之後，多送一份 `usage-rows <host> <date>` 附件，內容是近 7 天的 skill 列與派工列（`usage-count.js --export 7`）。近 7 天沒有任何列就不送。收件端用 `fleet fetch` 把附件存成 `.jsonl` 放進同一個目錄，再以 `--dir` 指向它。

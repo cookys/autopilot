@@ -6,12 +6,12 @@
 . "$(dirname "$0")/lib.sh"
 
 DOC="$REPO_ROOT/$(layout_path guide_dir)/token-discipline.md"
-LINE="Cross-harness token discipline (advisory only): read ${DOC}."
-SHOW='To show the owner a file or a diff, use the show tool; do not paste the content.'
-OPEN="For an owner decision, open a card: node ${REPO_ROOT}/scripts/open-decision.js open --category <money|identity|presence|goal|public-release|unbackable-loss|authority> --executor <address> --question <q> --option <label>::<desc> --option <label>::<desc> --recommendation <label> --why <reason> --not-authorized <boundary>[:<why>] (or --free-text instead of options). Write the card id (d- + 8 hex) in the reply."
+LINE="Token discipline: ${DOC}"
+SHOW='[待決回覆]: act; cards close. use the show tool.'
+OPEN="node ${REPO_ROOT}/scripts/open-decision.js open --category <money|identity|presence|goal|public-release|unbackable-loss|authority> --executor <a> --question <q> --option <l>::<d> --recommendation <l> --why <w> --not-authorized <b>. Card id d-+8 hex."
 [[ $(printf '%s' "${OPEN//$REPO_ROOT/}" | wc -c) -le 500 ]]
 assert_exit_code "$?" 0 "open-card paragraph is at most 500 bytes excluding repo path"
-PENDING='When the owner answers in the live panel, a message whose first line is [待決回覆] arrives: act on the answers; the cards close automatically.'
+PENDING='[待決回覆]'
 
 run_hook session-start.js
 assert_exit_code "$__RUN_EXIT" 0 "session-start exits 0"

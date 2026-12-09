@@ -162,7 +162,8 @@ function concurrency(intervals) {
   if (!iv.length) return { intervals: 0, typical: null, peak: null };
   const ev = [];
   for (const x of iv) { ev.push([x.start, 1]); ev.push([x.end, -1]); }
-  ev.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  // same timestamp: open (+1) before close (-1) so a zero-length interval counts as concurrency 1
+  ev.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
   let cur = 0; let peak = 0; let prev = ev[0][0]; const weight = {};
   for (const [t, d] of ev) {
     if (cur > 0 && t > prev) weight[cur] = (weight[cur] || 0) + (t - prev);
@@ -272,13 +273,13 @@ function renderMd(r) {
       pt.tool_calls.n ? fmt(pt.tool_calls.p50) + '/' + fmt(pt.tool_calls.p90) : '缺',
       fmt(rq.n ? rq.cache_hit_ratio : pr.cache_hit_ratio),
       rq.n ? fmt(rq.thinking_tokens_share_of_output) + ' (有思考 token 的請求 ' + rq.requests_with_thinking_tokens + '/' + rq.n + ')' : (pr.reasoning_tokens_n ? '有欄 n=' + pr.reasoning_tokens_n : '缺 token 欄' + (Object.keys(o.effort_counts).length ? '; manifest effort=' + Object.entries(o.effort_counts).map(([k, v]) => k + ':' + v).join(',') : '')),
-      o.concurrency.intervals ? o.concurrency.typical + '/' + o.concurrency.peak + ' (n=' + o.concurrency.intervals + ')' : '缺',
+      o.concurrency.intervals ? (o.concurrency.typical == null ? '—' : o.concurrency.typical) + '/' + (o.concurrency.peak == null ? '—' : o.concurrency.peak) + ' (n=' + o.concurrency.intervals + ')' : '缺',
       (o.status_truncated + rq.stop_max_tokens) + ' (status truncated=' + o.status_truncated + ', stop max_tokens/ctx=' + rq.stop_max_tokens + ')'].join(' | ') + ' |');
   }
   L.push('', '每請求（收據 per_request_tokens）：');
   for (const [e, o] of Object.entries(r.engines)) {
     const p = o.per_request_receipt;
-    L.push('- ' + e + ': n=' + p.n + ' n_usage_null=' + p.n_usage_null + ' n_runs_with_receipt=' + p.n_runs_with_receipt
+    L.push('- ' + e + ': n=' + p.n + ' usage缺=' + p.n_usage_null + ' n_runs_with_receipt=' + p.n_runs_with_receipt
       + ' input ' + dstr(p.input_tokens, ['p50', 'p90', 'max'])
       + ' cached ' + dstr(p.cached_input_tokens, ['p50', 'p90', 'max'])
       + ' output ' + dstr(p.output_tokens, ['p50', 'p90', 'max']));

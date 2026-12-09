@@ -1,0 +1,52 @@
+{
+  "codex": {
+    "source": "probe/cap-astra c16dbd852b; git_remote: 附錄 A 第 1 列",
+    "shell": true,
+    "git_local": true,
+    "git_remote": false,
+    "network": "unknown",
+    "wrapper_commit": "unknown",
+    "tip_verify": "unknown",
+    "prefetch": "unknown"
+  },
+  "agy": {
+    "source": "probe/agy-shell-1..5; git_remote: 附錄 A 第 1 列",
+    "shell": true,
+    "git_local": true,
+    "git_remote": false,
+    "network": "unknown",
+    "wrapper_commit": "unknown",
+    "tip_verify": "unknown",
+    "prefetch": "unknown"
+  },
+  "agy-edit-only": {
+    "source": "probe/cap-neon 65efa2461c; git_remote: 附錄 A 第 1 列",
+    "shell": false,
+    "git_local": false,
+    "git_remote": false,
+    "network": "unknown",
+    "wrapper_commit": "unknown",
+    "tip_verify": "unknown",
+    "prefetch": "unknown"
+  },
+  "grok": {
+    "source": "appendix-B: not measured",
+    "shell": "unknown",
+    "git_local": "unknown",
+    "git_remote": "unknown",
+    "network": "unknown",
+    "wrapper_commit": "unknown",
+    "tip_verify": "unknown",
+    "prefetch": "unknown"
+  },
+  "cc-shim": {
+    "source": "appendix-B: not measured",
+    "shell": "unknown",
+    "git_local": "unknown",
+    "git_remote": "unknown",
+    "network": "unknown",
+    "wrapper_commit": "unknown",
+    "tip_verify": "unknown",
+    "prefetch": "unknown"
+  }
+}

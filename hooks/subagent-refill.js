@@ -1990,6 +1990,47 @@ function stopBudgetOpen(sessionId) {
   return readStopFill(sessionId).blocks < 2;
 }
 
+// A pending.json left on disk while subagent-refill-hint was off must not ship
+// after the switch turns on. Age is the earlier of mtime and at_ms. Drop it when
+// that instant is before the last off→on, or when it is at least an hour old.
+// With no recorded off→on time, only the one-hour cap applies (the 10-minute
+// at_ms bound below still applies).
+const PENDING_STALE_MS = 60 * 60 * 1000;
+
+function hintSwitchFile() {
+  const { liveBase } = require('./live-session-lib.js');
+  return path.join(liveBase(), 'subagent-refill', 'hint-switch.json');
+}
+
+function noteHintSwitch(now) {
+  const on = refillHintEnabled();
+  const file = hintSwitchFile();
+  let prev = null;
+  try { prev = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { prev = null; }
+  let opened = prev && typeof prev.opened_at_ms === 'number' ? prev.opened_at_ms : null;
+  if (!on) opened = null;
+  else if (prev && prev.enabled === false) opened = now;
+  else if (!prev || prev.enabled !== true) opened = null;
+  const next = { enabled: on, opened_at_ms: on ? opened : null };
+  try {
+    if (!prev || prev.enabled !== next.enabled || prev.opened_at_ms !== next.opened_at_ms) {
+      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+      const tmp = `${file}.tmp-${process.pid}`;
+      fs.writeFileSync(tmp, `${JSON.stringify(next)}\n`);
+      fs.renameSync(tmp, file);
+    }
+  } catch { /* no record; delivery uses the one-hour cap only */ }
+  return on && typeof next.opened_at_ms === 'number' ? next.opened_at_ms : null;
+}
+
+function pendingOriginMs(pending, mtimeMs) {
+  const stamps = [];
+  if (pending && typeof pending.at_ms === 'number' && Number.isFinite(pending.at_ms)) stamps.push(pending.at_ms);
+  if (typeof mtimeMs === 'number' && Number.isFinite(mtimeMs)) stamps.push(mtimeMs);
+  if (!stamps.length) return null;
+  return Math.min(...stamps);
+}
+
 function deliver(payload, event) {
   if (event === 'PostToolUse' && payload.agent_id) return false;
   const sessionId = payload.session_id;
@@ -2015,9 +2056,16 @@ function deliver(payload, event) {
     audit(sessionId, `pending unreadable ${err.message}`);
     return false;
   }
+  let mtimeMs = null;
+  try { mtimeMs = fs.statSync(claim).mtimeMs; } catch { mtimeMs = null; }
   try { fs.unlinkSync(claim); } catch { /* gone */ }
   const now = Date.now();
-  if (!pending || typeof pending.at_ms !== 'number' || now - pending.at_ms >= TEN_MIN_MS) return false;
+  const origin = pendingOriginMs(pending, mtimeMs);
+  let openedAt = null;
+  try { openedAt = noteHintSwitch(now); } catch { openedAt = null; }
+  const beforeOpen = typeof openedAt === 'number' && typeof origin === 'number' && origin < openedAt;
+  const olderThanHour = typeof origin !== 'number' || now - origin >= PENDING_STALE_MS;
+  if (!pending || typeof pending.at_ms !== 'number' || now - pending.at_ms >= TEN_MIN_MS || beforeOpen || olderThanHour) return false;
   if (typeof pending.task_id !== 'string' || !pending.task_id) return false;
   // Fence: a publisher whose lock was taken over while it was paused can still write.
   if (pending.gen) {
@@ -2069,6 +2117,7 @@ function deliver(payload, event) {
 function main() {
   const payload = readPayload();
   if (!payload) return;
+  try { noteHintSwitch(Date.now()); } catch { /* switch record is optional; the one-hour cap still applies */ }
   try {
     const seatDispatch = require('../scripts/lib/seat-dispatch');
     if (seatDispatch.enabled(process.env)) {

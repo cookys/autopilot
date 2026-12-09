@@ -1,0 +1,63 @@
+{
+  "plan": "autopilot:project/plans/2026-12-09-dispatch-closeout.md@3360b10257ecfa9b3f5e34203233ca48549878dd#P2",
+  "plan_base_sha": "3360b10257ecfa9b3f5e34203233ca48549878dd",
+  "trio_artifact": "trio-P2.json",
+  "pm_ruling": "01M9BW6NPJDTN97Q1CEYNB4962",
+  "note": "dispatch-closeout P2 (capability table + pre-dispatch refusal); neon g2 SHIP-AS-IS @65bdac5dee",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "P2",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "65bdac5dee892ad98f11e1344ddc8de4055fb1f3",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/lib/runner-capabilities.json, scripts/lib/runner-binary.js (capabilitiesFor/checkNeeds/mergeNeeds/check-needs CLI), scripts/dispatch-hetero.sh (die_capability, --needs, --prefetch-ref, brief Needs: parsing, AGY_EDIT_ONLY_MODE reuse, pre-worktree placement), schemas/dispatch-capability-refusal.schema.json, hooks/lib/brief-header-template.js, all five platforms/codex/plugin mirror files, docs inventory/index updates, and both test suites (scripts/lib/runner-capabilities.test.js and hooks/tests/dispatch-hetero-capabilities.test.sh); evidence=every capability row cites a source and covers worker (shell, git_local, git_remote, network) and harness (wrapper_commit, tip_verify, prefetch) fields with unknown cells non-refusing, agy refuses shell only under existing AGY_EDIT_ONLY_MODE=1 while default agy allows shell, codex refuses git_remote and allows git_local, --needs unions with brief Needs: and rejects lowering tokens (-name/none/off/*/!) with exit 6 and status capability_refused naming the runner-capabilities.json row before worktree/branch creation, --prefetch-ref fetches into the source repo via git -C with leading-dash and -- option-injection guards and fails with exit 6 capability_refused prefetch_failed, brief-header-template.js adds the single fixed no-git-fetch line, and all five platforms/codex/plugin mirrors match their source blob hashes identically; conclusion=all P2 specification requirements and safety constraints are met and no in-scope MUST-FIX defect remains",
+      "raw_log": "/tmp/dispatch-review-log-gGV79Z",
+      "error": null,
+      "usage": {
+        "total_tokens": 34726,
+        "input_tokens": 22306,
+        "output_tokens": 12420,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "37d1cc465ab4207915434af7713403b5923cf84c9541c92962dc6cf2cf6533e2",
+      "head_sha": "65bdac5dee892ad98f11e1344ddc8de4055fb1f3"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/lib/brief-header-template.js",
+      "mode": "100644",
+      "before": "9ce82381361ac3d9c113c4afb37641d134094492",
+      "after": "3e6cface4107aab04533a2b11d217240c9a7283c"
+    },
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "c5f2730a2fee9d82fb798355e4596c108b7fbab7",
+      "after": "4680ce4ff14160e625639b9e723c1371ada03cf2"
+    },
+    {
+      "path": "scripts/lib/runner-binary.js",
+      "mode": "100644",
+      "before": "04ad4c4c7898493d977d80cc8729e1e82099dc61",
+      "after": "fa48d1ff11554a05fc41e0f268381e86045f3411"
+    },
+    {
+      "path": "scripts/lib/runner-capabilities.json",
+      "mode": "100644",
+      "before": null,
+      "after": "d0e131bb008a76858ca4b7b452aac8ffc75f108c"
+    }
+  ]
+}

@@ -35,8 +35,16 @@
  * ["<n>:<reason>", ...]` on task_accept (Bash: `--waive "<n>:<reason>"`, repeatable); n is the 1-based
  * done_when item number (F.itemsOf order) and a non-blank reason exempts that item from the ref check.
  * A malformed entry, a blank reason, an out-of-range n or a variable value refuses the call and names
- * the entry. A passed waive writes one `waive_accept` audit row. The post-side receipt check (did the
- * server open the follow-up task?) is hooks/pm-waive-receipt.js, a post-tool-chain --parallel member.
+ * the entry. A passed waive writes one `waive_accept` audit row.
+ *
+ * Post mode (`--post`): the server receipt of a waive accept (PM ruling A condition 1). The same file
+ * is registered as a post-tool-chain --parallel member (PARALLEL_SPEC, matcher mcp__fleet__task_accept);
+ * the chain runs it with argv `--post` AFTER the call, so one file fills both slots and the wired-hook
+ * tally gains nothing. PostToolUse cannot undo the call, so the post side never blocks and always runs
+ * (the pre opt-out does not gate it): a successful tool_response is scanned for the follow-up task id
+ * the M9 server opened (a 26-char id that is not the accepted task itself) — found: one `waive_followup`
+ * audit row, silent; missing: one stderr warning plus a `waive_followup_missing` audit row. The rows
+ * carry this hook's id, so `scripts/usage-week-collect.js` counts pre and post rows from one source.
  */
 'use strict';
 require('./_shared/hook-log.js').armStats('pm-terminal-call-guard', module);
@@ -788,6 +796,65 @@ function enabled(env) {
   } catch { return true; }
 }
 
+// --- Post mode (--post): the server receipt of a waive accept (PM ruling A condition 1) ---
+
+// Unanchored variant of ID26 for the receipt scan: ID26 above is anchored to the whole string,
+// while a tool_response embeds the id in free text.
+const ID26_SCAN = /[0-9A-HJKMNP-TV-Z]{26}/g;
+
+// A successful response only: an error, an interruption or a non-zero exit code has no receipt to
+// check (the server did not accept the waive, so it opened no follow-up).
+function responded(resp) {
+  if (!resp || typeof resp !== 'object') return true;
+  if (resp.is_error === true || resp.interrupted === true) return false;
+  for (const k of ['exit_code', 'exitCode', 'returncode', 'status_code']) {
+    if (typeof resp[k] === 'number' && resp[k] !== 0) return false;
+  }
+  return true;
+}
+
+// The waived item numbers, leniently: the pre gate already validated the entries; here they only
+// label the audit row.
+function waivedNumbers(rawWaive) {
+  const out = [];
+  for (const w of rawWaive) {
+    const s = String(w);
+    const at = s.indexOf(':');
+    if (at > 0 && /^\d+$/.test(s.slice(0, at))) out.push(Number(s.slice(0, at)));
+  }
+  return out;
+}
+
+function postDecide(input, env) {
+  const ti = (input && input.tool_input) || {};
+  if (!Array.isArray(ti.waive) || !ti.waive.length) return;
+  if (!responded(input.tool_response)) return;
+  const resp = input.tool_response;
+  const text = typeof resp === 'string' ? resp : (resp === undefined || resp === null ? '' : JSON.stringify(resp));
+  const self = String(ti.task_id || '').toUpperCase();
+  const re = new RegExp(ID26_SCAN.source, 'g');
+  let followup = null;
+  let m;
+  while ((m = re.exec(text))) {
+    if (m[0] !== self) { followup = m[0]; break; }
+  }
+  const base = { task_id: String(ti.task_id || ''), waived: waivedNumbers(ti.waive) };
+  if (followup) audit('waive_followup', 'allow', false, env, { ...base, followup });
+  else {
+    process.stderr.write('pm-terminal-call-guard: waive accept 的回應裡找不到伺服器開出的後續單號（26 碼）。請確認後續單已開。\n');
+    audit('waive_followup_missing', 'allow', false, env, base);
+  }
+}
+
+function mainPost() {
+  const env = process.env;
+  let input;
+  try { input = JSON.parse(fs.readFileSync(0, 'utf8')); } catch { return; }
+  try { postDecide(input, env); } catch (e) {
+    process.stderr.write(`pm-terminal-call-guard: ${e && e.message ? e.message : e}\n`);
+  }
+}
+
 function main() {
   const env = process.env;
   if (!enabled(env)) return;
@@ -804,7 +871,10 @@ function main() {
 }
 
 if (require.main === module) {
-  try { main(); } catch (e) { process.stderr.write(`pm-terminal-call-guard: ${e.message}\n`); }
+  try {
+    if (process.argv.includes('--post')) mainPost();
+    else main();
+  } catch (e) { process.stderr.write(`pm-terminal-call-guard: ${e.message}\n`); }
 }
 
-module.exports = { decide, lex, terminalCall, readKind };
+module.exports = { decide, lex, terminalCall, readKind, postDecide };

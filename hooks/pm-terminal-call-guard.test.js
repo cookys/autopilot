@@ -1073,3 +1073,80 @@ test('c4-successor-identity: a successor is upper-cased and must already be the 
   assert.ok(denied(r7), r7.stderr);
   assert.match(r7.stderr, /successor 不能等於被取消的單號/);
 });
+
+// --- Post mode (--post): the server receipt of a waive accept (ported from pm-waive-receipt) ---
+
+function postRun(log, toolInput, toolResponse) {
+  return spawnSync(process.execPath, [SRC, '--post'], {
+    input: JSON.stringify({
+      hook_event_name: 'PostToolUse', tool_name: 'mcp__fleet__task_accept',
+      tool_input: toolInput, tool_response: toolResponse,
+    }),
+    encoding: 'utf8', timeout: 5000,
+    env: { PATH: process.env.PATH, HOME: TMP, AUTOPILOT_HOOK_LOG: log },
+  });
+}
+const postRows = (log) => fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+
+test('post: a successful response without a follow-up id warns and writes waive_followup_missing', () => {
+  const log = path.join(TMP, 'post-missing.jsonl');
+  const r = postRun(log, { task_id: A, waive: ['4:PM 裁定 A'] }, { content: [{ type: 'text', text: 'accepted' }] });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /後續單號/);
+  const row = postRows(log).find((x) => x.rule === 'waive_followup_missing');
+  assert.ok(row, JSON.stringify(postRows(log)));
+  assert.equal(row.hook, 'pm-terminal-call-guard');
+  assert.equal(row.decision, 'allow');
+  assert.equal(row.task_id, A);
+  assert.deepEqual(row.waived, [4]);
+});
+
+test('post: a response naming the follow-up id audits it and stays silent; the accepted id itself does not count', () => {
+  const log = path.join(TMP, 'post-found.jsonl');
+  const followup = G.fakeId(9);
+  const r = postRun(log, { task_id: A, waive: ['4:PM 裁定 A'] }, `accepted ${A}，後續 ${followup}`);
+  assert.equal(r.status, 0);
+  assert.equal(r.stderr, '');
+  const row = postRows(log).find((x) => x.rule === 'waive_followup');
+  assert.ok(row, JSON.stringify(postRows(log)));
+  assert.equal(row.followup, followup);
+  assert.equal(row.task_id, A);
+  assert.deepEqual(row.waived, [4]);
+});
+
+test('post: a failed response, a non-waive accept and garbage input write nothing', () => {
+  const log = path.join(TMP, 'post-none.jsonl');
+  postRun(log, { task_id: A, waive: ['4:x'] }, { is_error: true, content: 'x' });
+  postRun(log, { task_id: A, waive: ['4:x'] }, { exit_code: 1, content: 'x' });
+  postRun(log, { task_id: A }, 'ok');
+  postRun(log, { task_id: A, waive: [] }, 'ok');
+  assert.ok(!fs.existsSync(log), 'no audit rows expected');
+  const r = spawnSync(process.execPath, [SRC, '--post'], { input: 'not json', encoding: 'utf8', timeout: 5000, env: { PATH: process.env.PATH, HOME: TMP } });
+  assert.equal(r.status, 0);
+});
+
+test('post: negative control — a mutant that drops the follow-up branch warns on a receipt the real hook accepts', () => {
+  const log = path.join(TMP, 'post-mutant.jsonl');
+  const src = fs.readFileSync(SRC, 'utf8');
+  const from = "if (followup) audit('waive_followup',";
+  assert.ok(src.includes(from));
+  // kept next to the source so its relative requires still resolve
+  const file = path.join(__dirname, `.mut-guard-post-${process.pid}.js`);
+  fs.writeFileSync(file, src.replace(from, "if (false) audit('waive_followup',"));
+  const followup = G.fakeId(9);
+  const payload = JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'mcp__fleet__task_accept',
+    tool_input: { task_id: A, waive: ['4:PM 裁定 A'] }, tool_response: `accepted，後續 ${followup}` });
+  const real = spawnSync(process.execPath, [SRC, '--post'], {
+    input: payload, encoding: 'utf8', timeout: 5000, env: { PATH: process.env.PATH, HOME: TMP, AUTOPILOT_HOOK_LOG: log },
+  });
+  assert.equal(real.status, 0);
+  assert.equal(real.stderr, '');
+  assert.ok(postRows(log).some((x) => x.rule === 'waive_followup' && x.followup === followup));
+  const mutant = spawnSync(process.execPath, [file, '--post'], {
+    input: payload, encoding: 'utf8', timeout: 5000, env: { PATH: process.env.PATH, HOME: TMP, AUTOPILOT_HOOK_LOG: log },
+  });
+  assert.equal(mutant.status, 0);
+  assert.match(mutant.stderr, /後續單號/);
+  assert.ok(postRows(log).some((x) => x.rule === 'waive_followup_missing'), 'the mutant treats a found receipt as missing');
+  fs.rmSync(file, { force: true });
+});

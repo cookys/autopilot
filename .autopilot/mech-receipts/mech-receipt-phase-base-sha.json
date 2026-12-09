@@ -1,0 +1,44 @@
+{
+  "plan": "autopilot:project/plans/2026-12-09-phase-base-sha.md@9216c98879ca86a59d2b88eef2fcb14e52a49660#phase-base-sha",
+  "plan_base_sha": "9216c98879ca86a59d2b88eef2fcb14e52a49660",
+  "trio_artifact": "trio-phase-base-sha.json",
+  "pm_ruling": "01M9CPB0Y4E929CGWNQEVDSG10",
+  "note": "PM ruling 01M9CPB0Y4E929CGWNQEVDSG10: one single-seat SHIP-AS-IS review (of 8ddf31b4066f4dac25a8202bd2424e8ac434caa5) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.2-astra",
+    "verdict": "implements",
+    "mechanism_id": "phase-base-sha",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "8ddf31b4066f4dac25a8202bd2424e8ac434caa5",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.2-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=generation-one collection, Mode A base validation, post-head validation, regression assertions, and Codex mirrors; evidence=collect resolves the ref before assigning the base, Mode A compares the resolved ref with the stored SHA and passes the stored SHA to post-head validation, and both mirrors have matching blob IDs. The test asserts that the symbolic ref passes before it moves, the stored SHA still passes afterward, and the moved ref fails with both SHAs in the diagnostic. No test-run output was supplied; conclusion=the diff pins the reviewed range and covers the reported ref movement with no in-scope defect identified",
+      "raw_log": "/tmp/dispatch-review-log-57CK37",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "diff_sha256": "e029803fd33cf24f856a7908704a86ae6ee949ed1b3fef1b1a5fa31c0c04c082",
+      "head_sha": "8ddf31b4066f4dac25a8202bd2424e8ac434caa5"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/check-phase-review-receipt.js",
+      "mode": "100644",
+      "before": "753f78f1dff64e592b05299af14b5bfba8ab7cb1",
+      "after": "88160b41fcefe7e465e8dad1a06e8c6b5cc24f5b"
+    },
+    {
+      "path": "scripts/hetero-review-loop.js",
+      "mode": "100755",
+      "before": "74a46ceb2830eaeea3604a07ab35ed2a43a79bdf",
+      "after": "262b09d1f622dc2607bcafd7f12ecfd99984db66"
+    }
+  ]
+}

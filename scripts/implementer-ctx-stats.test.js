@@ -228,3 +228,61 @@ test('9 negative control: transcript data suppresses sonnet missing codes', () =
   assert.ok(s.missing.includes('per_run_usage_tokens_missing')); // ledger really has no usage rows
   assert.ok(r.engines.grok.missing.includes('num_turns_missing')); // no transcripts there: still flagged
 });
+
+// ---- size grouping, per-call / per-task grouping (BL: manifest-size) ----
+// RED on the base: no by_size / group keys, manifest size ignored, receipt calls of heterogeneous engines not in a distribution.
+function sizeFixture() {
+  const f = fixture();
+  const w = (n, o) => fs.writeFileSync(path.join(f.runs, n), JSON.stringify(o));
+  // size from manifest top-level, from brief_header, invalid value, absent
+  w('s1.manifest.json', { run_id: 'r-s1', role: 'implementer', runner: 'grok', model: 'grok-4.7', started_epoch: NOW - 900, ended_epoch: NOW - 800, size: 'M' });
+  w('s2.manifest.json', { run_id: 'r-s2', role: 'implementer', runner: 'grok', model: 'grok-4.7', started_epoch: NOW - 900, ended_epoch: NOW - 800, brief_header: { size: 'S' } });
+  w('s3.manifest.json', { run_id: 'r-s3', role: 'implementer', runner: 'grok', model: 'grok-4.7', started_epoch: NOW - 900, ended_epoch: NOW - 800, size: 'HUGE' });
+  w('s4.manifest.json', { run_id: 'r-s4', role: 'implementer', runner: 'codex', model: 'gpt-6.2-terra', started_epoch: NOW - 900, ended_epoch: NOW - 800 });
+  // the sonnet transcripts' run rows: toolu_impl1 is size M via the ledger row
+  const lf = path.join(f.state, 'dispatch-usage-202612.jsonl');
+  const rq = (i, c, o) => ({ input_tokens: i, cached_input_tokens: c, output_tokens: o });
+  const row = (o) => JSON.stringify(Object.assign({ role: 'implementer' }, o)) + '\n';
+  fs.appendFileSync(lf,
+    row({ run_id: 'toolu_impl1', runner: 'claude-native', model: 'sonnet', status: 'committed', started_at: NOW - 600, size: 'M' }) +
+    row({ run_id: 'r-s1', runner: 'grok', model: 'grok-4.7', status: 'committed', started_at: NOW - 900, per_request_tokens: [rq(100, 50, 10), rq(300, 100, 20), { }] }) +
+    row({ run_id: 'r-s4', runner: 'codex', model: 'gpt-6.2-terra', status: 'committed', started_at: NOW - 900, per_request_tokens: [rq(1000, 0, 5)] }));
+  return f;
+}
+
+test('10 size: manifest size, brief_header size and ledger size are read; invalid or absent -> 未標 group', () => {
+  const r = M.buildStats(opts(sizeFixture()));
+  const g = r.engines.grok.by_size;
+  assert.deepStrictEqual(Object.keys(g).sort(), ['M', 'S', M.UNLABELED].sort());
+  assert.strictEqual(g.M.n_runs, 1); assert.strictEqual(g.S.n_runs, 1);
+  assert.strictEqual(g[M.UNLABELED].n_runs, 2); // r-grok1 (no size) + HUGE, never guessed into a size
+  assert.strictEqual(r.engines['codex-terra'].by_size[M.UNLABELED].n_runs, 1);
+  assert.deepStrictEqual(Object.keys(r.by_size).sort(), ['M', 'S', M.UNLABELED].sort());
+  assert.strictEqual(M.SIZES.join(), 'XS,S,M,L,XL');
+});
+
+test('11 grouping: receipt calls of heterogeneous engines feed the per-call distribution; per-task peak, cumulative, reqs', () => {
+  const r = M.buildStats(opts(sizeFixture()));
+  const m = r.engines.grok.by_size.M; // one run, receipt: 150, 400, and one usage-less row
+  assert.strictEqual(m.call_input.n, 2); assert.strictEqual(m.call_input.max, 400); assert.strictEqual(m.call_input.p50, 150);
+  assert.strictEqual(m.n_usage_null, 1);
+  assert.strictEqual(m.task_peak_input.max, 400); assert.strictEqual(m.task_cum_input.max, 550); assert.strictEqual(m.task_reqs.max, 2);
+  assert.strictEqual(r.engines['codex-terra'].group.task_cum_input.max, 1000);
+  // transcripts: size M comes from the ledger row of toolu_impl1; the other agent stays unlabeled
+  const sm = r.engines['sonnet-subagent'].by_size;
+  assert.strictEqual(sm.M.n_transcripts, 1); assert.strictEqual(sm[M.UNLABELED].n_transcripts, 1);
+  assert.strictEqual(sm.M.task_peak_input.max, 2110); assert.strictEqual(sm.M.task_cum_input.max, 1002 + 2110); assert.strictEqual(sm.M.task_reqs.max, 2);
+  assert.strictEqual(sm.M.call_input.n, 2);
+  // whole-engine group equals the sum of its size groups
+  assert.strictEqual(r.engines['sonnet-subagent'].group.call_input.n, 4);
+  // overall by_size M = grok M run + sonnet M transcript
+  assert.strictEqual(r.by_size.M.n_runs + r.by_size.M.n_transcripts, r.engines.grok.by_size.M.n_runs + r.engines['sonnet-subagent'].by_size.M.n_runs + 1);
+});
+
+test('12 md and json outputs carry the size groups; numbers only still holds', () => {
+  const r = M.buildStats(opts(sizeFixture()));
+  const md = M.renderMd(r);
+  assert.ok(md.includes('依大小（全引擎）') && md.includes('- M: runs=') && md.includes('- ' + M.UNLABELED + ': runs='));
+  assert.ok(md.includes('- grok / M: '));
+  assert.ok(!/r-s1|toolu_/.test(md + JSON.stringify(r)));
+});

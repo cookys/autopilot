@@ -105,4 +105,21 @@ done
 for f in "$HETERO" "$AUTHOR"; do
   eq "0" "$(grep -cE '^ *(\[.*LOCAL_RUNNER.*(role_kit_manifest_fields|_rk_ident)=).*endpoint' "$f")" "$(basename "$f"): local manifest adds no second endpoint key"
 done
+
+# size: the manifest carries a top-level `size` (XS|S|M|L|XL): $AUTOPILOT_DISPATCH_SIZE, else the brief's `Size:` header, else null.
+# Anything outside the five values is null (never guessed). RED on the base: the rails wrote no top-level `size` key ('<absent>').
+SZM="$(brief szm.txt 'Engine: sonnet | Role: implementer | Lane: x | Size: M\n\ncreate ok.txt\n')"
+SZBAD="$(brief szbad.txt 'Engine: sonnet | Role: implementer | Lane: x | Size: HUGE\n\ncreate ok.txt\n')"
+SZLOW="$(brief szlow.txt 'Engine: sonnet | Role: implementer | Lane: x | Size: m\n\ncreate ok.txt\n')"
+size_of() { local rail="$1" pf="$2" d="$3"; shift 3; run_rail "$rail" "$pf" "$d" "$@" >/dev/null; mf_get "$(one_manifest "$d")" size; }
+for rail in hetero author; do
+  eq "M" "$(size_of $rail "$SZM" "$TEST_TMP/s-$rail-m")" "$rail: brief Size: M -> manifest size M"
+  eq "<null>" "$(size_of $rail "$NONE" "$TEST_TMP/s-$rail-none")" "$rail: no Size -> null"
+  eq "<null>" "$(size_of $rail "$SZBAD" "$TEST_TMP/s-$rail-bad")" "$rail: invalid Size -> null"
+  eq "<null>" "$(size_of $rail "$SZLOW" "$TEST_TMP/s-$rail-low")" "$rail: lowercase Size -> null"
+  eq "XL" "$(size_of $rail "$SZM" "$TEST_TMP/s-$rail-env" AUTOPILOT_DISPATCH_SIZE=XL)" "$rail: env beats brief"
+  eq "M" "$(size_of $rail "$SZM" "$TEST_TMP/s-$rail-envbad" AUTOPILOT_DISPATCH_SIZE=huge)" "$rail: invalid env falls through to brief"
+done
+eq "\"S\"" "$(. "$LIB"; unset AUTOPILOT_DISPATCH_SIZE; dispatch_size_json "$HDR")" "resolver: Size S"
+eq "null" "$(. "$LIB"; unset AUTOPILOT_DISPATCH_SIZE; dispatch_size_json "$TEST_TMP/missing-file")" "resolver: unreadable brief -> null"
 finalize_test

@@ -9839,6 +9839,20 @@
       "note": "Set to off to skip codeforge usage collect after a throwaway claude config dir. Default on. A missing directory is skipped with no log."
     },
     {
+      "name": "AUTOPILOT_DISPATCH_SIZE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/lib/dispatch-lane.sh",
+        "scripts/lib/dispatch-usage.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Task size (XS|S|M|L|XL) recorded in the run manifest and the dispatch usage ledger; wins over the brief Size header. Any other value is ignored (null)."
+    },
+    {
       "name": "AUTOPILOT_DISPATCH_LANE",
       "kind": "env",
       "audience": "internal",

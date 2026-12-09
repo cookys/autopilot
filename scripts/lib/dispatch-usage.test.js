@@ -435,3 +435,25 @@ test('negative: nothing to find gives null for seat, task_id and requester, neve
   assert.strictEqual(U.validateRow(row), null);
   assert.strictEqual(cliAppend({ AUTOPILOT_FLEET_TASK: 'none' }).upstream.task_id, null);
 });
+
+test('size: only XS|S|M|L|XL reaches the row, anything else is null; CLI --size and env AUTOPILOT_DISPATCH_SIZE', () => {
+  // RED on the base: the row had no size key at all
+  for (const v of ['XS', 'S', 'M', 'L', 'XL']) assert.strictEqual(rowOf({ runner: 'grok', model: 'm', status: 'committed' }, { size: v }).size, v);
+  for (const v of ['HUGE', 'm', '', null, undefined, 3]) assert.strictEqual(rowOf({ runner: 'grok', model: 'm', status: 'committed' }, { size: v }).size, null);
+  const dir = mk();
+  const resFile = path.join(dir, 'res.json');
+  fs.writeFileSync(resFile, JSON.stringify({ runner: 'grok', model: 'm', status: 'committed', run_id: 'rs', usage: { input_tokens: 3, output_tokens: 4 } }));
+  const live = path.join(dir, 'live'); fs.mkdirSync(live, { mode: 0o700 });
+  const cli = path.join(__dirname, 'dispatch-usage.js');
+  const sizeOfRun = (args, extra, n) => {
+    const env = Object.assign({}, process.env, { AUTOPILOT_STATE_DIR: live, DISPATCH_QUIET: '1' }, extra); delete env.AUTOPILOT_DISPATCH_USAGE;
+    if (!extra || !('AUTOPILOT_DISPATCH_SIZE' in extra)) delete env.AUTOPILOT_DISPATCH_SIZE;
+    spawnSync(process.execPath, [cli, 'append', '--from-result', resFile, '--role', 'implementer', '--ended-at', String(1793000000 + n), ...args], { env, encoding: 'utf8' });
+    const lines = fs.readFileSync(path.join(live, 'dispatch-usage-202610.jsonl'), 'utf8').trim().split('\n');
+    return JSON.parse(lines[lines.length - 1]).size;
+  };
+  assert.strictEqual(sizeOfRun(['--size', 'M'], {}, 1), 'M');
+  assert.strictEqual(sizeOfRun(['--size', ''], {}, 2), null);
+  assert.strictEqual(sizeOfRun(['--size', 'XXL'], {}, 3), null);
+  assert.strictEqual(sizeOfRun([], { AUTOPILOT_DISPATCH_SIZE: 'L' }, 4), 'L');
+});

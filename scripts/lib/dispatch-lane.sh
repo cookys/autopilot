@@ -79,6 +79,25 @@ dispatch_brief_header_json() {
   return 0
 }
 
+# dispatch_size_value [prompt-file] [brief-header-json]  prints XS|S|M|L|XL or the empty string. Source order: $AUTOPILOT_DISPATCH_SIZE,
+# then the brief header Size (from the given header json, else parsed from the file). Anything outside the five values is "" (never guessed).
+dispatch_size_value() {
+  local v="${AUTOPILOT_DISPATCH_SIZE:-}" h="${2:-}"
+  case "$v" in XS|S|M|L|XL) printf '%s' "$v"; return 0 ;; esac
+  [ -n "$h" ] || h="$(dispatch_brief_header_json "${1:-}")"
+  if [[ "$h" =~ \"size\":\ \"([A-Za-z]+)\" ]]; then
+    v="${BASH_REMATCH[1]}"
+    case "$v" in XS|S|M|L|XL) printf '%s' "$v"; return 0 ;; esac
+  fi
+  return 0
+}
+
+# dispatch_size_json [prompt-file] [brief-header-json]  prints "M" (quoted) or null.
+dispatch_size_json() {
+  local v; v="$(dispatch_size_value "${1:-}" "${2:-}")"
+  if [ -n "$v" ]; then printf '"%s"' "$v"; else printf 'null'; fi
+}
+
 # dispatch_attr_fields <prompt-file> <runner> <endpoint> [commit-sha] [brief-header-json]  prints `, "fleet_task": .., "pool": .., "commit": .., "brief_header": .., "endpoint": ..`
 # for the run manifest. commit is only known once the run ended (a 7-64 hex sha), else null.
 # endpoint is "<name>" when $3 matches ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$, else null.
@@ -87,7 +106,8 @@ dispatch_attr_fields() {
   local endpoint="null"
   [[ "${4:-}" =~ ^[0-9a-f]{7,64}$ ]] && commit="\"$4\""
   [[ "${3:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] && endpoint="\"$3\""
-  printf ', "fleet_task": %s, "pool": %s, "commit": %s, "brief_header": %s, "endpoint": %s' "$(dispatch_fleet_task_json "${1:-}")" "$(dispatch_pool_json "${2:-}" "${3:-}")" "$commit" "${5:-$(dispatch_brief_header_json "${1:-}")}" "$endpoint"
+  local bh="${5:-$(dispatch_brief_header_json "${1:-}")}"
+  printf ', "fleet_task": %s, "pool": %s, "commit": %s, "brief_header": %s, "size": %s, "endpoint": %s' "$(dispatch_fleet_task_json "${1:-}")" "$(dispatch_pool_json "${2:-}" "${3:-}")" "$commit" "$bh" "$(dispatch_size_json "${1:-}" "$bh")" "$endpoint"
   return 0
 }
 

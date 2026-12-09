@@ -17,9 +17,8 @@
 
 const fs = require('fs');
 const path = require('path');
-const os = require('os');
-const { configPath } = require('../scripts/lib/config-path.js');
 const { spawnSync } = require('child_process');
+const optIn = require('./_shared/opt-in.js');
 
 const PLUGIN_ROOT = process.env.CLAUDE_PLUGIN_ROOT
   || path.resolve(__dirname, '..');
@@ -47,6 +46,7 @@ const EVENT_TABLE = {
     { stem: 'test-runner', matcher: 'Write|Edit', args: [] },
     { stem: 'design-quality', matcher: 'Write|Edit', args: [] },
     { stem: 'plan-gap-hint', matcher: 'Bash', args: [] },
+    { stem: 'work-order-adopt', matcher: 'Bash|mcp__fleet__task_progress', args: [], timeoutMs: 5000 },
   ],
   PostToolUseFailure: [
     { stem: 'mcp-health', matcher: 'mcp__.*', args: ['failure'] },
@@ -60,15 +60,18 @@ const EVENT_TABLE = {
 };
 
 function isEnabled(stem, userConfig, defaultOn) {
+  if (defaultOn !== true) {
+    return optIn.isEnabled(stem, { config: userConfig });
+  }
   const envKey = `AUTOPILOT_HOOK_${stem.replace(/-/g, '_').toUpperCase()}`;
   const envVal = process.env[envKey];
-  if (envVal === '1' || envVal === 'true') return true;
-  if (envVal === '0' || envVal === 'false' || (defaultOn === true && /^(off|no)$/i.test(envVal || ''))) return false;
+  if (optIn.isAffirmative(envVal)) return true;
+  if (/^(0|false|off|no)$/i.test(String(envVal || '').trim())) return false;
   const hooks = userConfig && userConfig.hooks;
   if (hooks && Object.prototype.hasOwnProperty.call(hooks, stem)) {
-    return hooks[stem] === true || (defaultOn === true && hooks[stem] !== false && !/^(false|0|off|no)$/i.test(String(hooks[stem])));
+    return hooks[stem] !== false && !/^(false|0|off|no)$/i.test(String(hooks[stem]).trim());
   }
-  return defaultOn === true;
+  return true;
 }
 
 function matcherHits(matcher, toolName) {
@@ -82,8 +85,7 @@ function matcherHits(matcher, toolName) {
 
 // post-tool-chain asks this first: with nothing enabled for this tool the multiplexer is not started at all.
 function hasEnabled(eventName, toolName) {
-  let userConfig = {};
-  try { userConfig = JSON.parse(fs.readFileSync(configPath(), 'utf8')); } catch (_e) { /* empty */ }
+  const userConfig = optIn.readUserConfig();
   return (EVENT_TABLE[eventName] || []).some((reg) => isEnabled(reg.stem, userConfig, reg.defaultOn)
     && matcherHits(reg.matcher, toolName));
 }
@@ -94,12 +96,7 @@ function main() {
     process.exit(0);
   }
 
-  let userConfig = {};
-  try {
-    userConfig = JSON.parse(
-      fs.readFileSync(configPath(), 'utf8'),
-    );
-  } catch (_e) { /* empty */ }
+  const userConfig = optIn.readUserConfig();
 
   const payloadBuf = fs.readFileSync(0);
   let toolName = '';
@@ -120,6 +117,7 @@ function main() {
       input: payloadBuf,
       env: { ...process.env, CLAUDE_PLUGIN_ROOT: PLUGIN_ROOT },
       maxBuffer: 16 * 1024 * 1024,
+      ...(reg.timeoutMs ? { timeout: reg.timeoutMs } : {}),
     });
     ran.push(child);
     if (child.stderr && child.stderr.length) process.stderr.write(child.stderr);

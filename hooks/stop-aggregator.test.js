@@ -72,6 +72,7 @@ function mutant(name, from, to) {
     .replace(/require\('\.\/live-session-lib\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, 'live-session-lib.js'))})`)
     .replace(/require\('\.\/lib\/tri-state\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, 'lib', 'tri-state.js'))})`)
     .replace(/require\('\.\/_shared\/hook-log\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'hook-log.js'))})`)
+    .replace(/require\('\.\/_shared\/opt-in\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'opt-in.js'))})`)
     .replace(/require\('\.\.\/scripts\/lib\/live-state-dir\.js'\)/g, `require(${JSON.stringify(path.join(REPO, 'scripts', 'lib', 'live-state-dir.js'))})`)
     .replace("const dir = opts.dir || __dirname;", `const dir = opts.dir || ${JSON.stringify(HOOKS)};`);
   fs.writeFileSync(path.join(dir, 'stop-aggregator-lib.js'), lib);
@@ -190,7 +191,8 @@ async function evidenceCase(tag, stem, memberOut) {
   const live = path.join(SB, `ev-${tag}-live`);
   fs.mkdirSync(live, { recursive: true });
   const s = sid(tag);
-  const r = await run(JSON.stringify({ session_id: s, stop_hook_active: false }), { env: envFor({ AUTOPILOT_STOP_AUDIT: audit, AUTOPILOT_LIVE_DIR: live }), dir, members: [stem] });
+  const envKey = `AUTOPILOT_HOOK_${stem.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`;
+  const r = await run(JSON.stringify({ session_id: s, stop_hook_active: false }), { env: envFor({ AUTOPILOT_STOP_AUDIT: audit, AUTOPILOT_LIVE_DIR: live, [envKey]: '1' }), dir, members: [stem] });
   return { stdout: r.stdout, rows: fs.readFileSync(audit, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) };
 }
 test('tri-state total gate: fresh evidence blocks and the reason ends by citing the read; stale or missing evidence allows with unknown_allow', async () => {
@@ -400,6 +402,7 @@ function mutantLib(name, from, to) {
     .replace(/require\('\.\/live-session-lib\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, 'live-session-lib.js'))})`)
     .replace(/require\('\.\/lib\/tri-state\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, 'lib', 'tri-state.js'))})`)
     .replace(/require\('\.\/_shared\/hook-log\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'hook-log.js'))})`)
+    .replace(/require\('\.\/_shared\/opt-in\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'opt-in.js'))})`)
     .replace(/require\('\.\.\/scripts\/lib\/live-state-dir\.js'\)/g, `require(${JSON.stringify(path.join(REPO, 'scripts', 'lib', 'live-state-dir.js'))})`);
   const file = path.join(dir, 'stop-aggregator-lib.js');
   fs.writeFileSync(file, lib);

@@ -86,7 +86,7 @@ const MULTIPLEXER_EVENT_TABLE = {
     'config-protection', 'mcp-health', 'dispatch-model-guard', 'orchestrator-edit-gate',
   ],
   PostToolUse: [
-    'context-budget', 'accumulator', 'test-runner', 'design-quality', 'plan-gap-hint',
+    'context-budget', 'accumulator', 'test-runner', 'design-quality', 'plan-gap-hint', 'work-order-adopt',
   ],
   PostToolUseFailure: ['mcp-health'],
   Stop: [

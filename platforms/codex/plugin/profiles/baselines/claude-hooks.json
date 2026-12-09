@@ -416,17 +416,6 @@
         ]
       },
       {
-        "matcher": "Bash|mcp__fleet__task_progress",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/work-order-adopt.js",
-            "timeout": 5,
-            "onFailure": "continue"
-          }
-        ]
-      },
-      {
         "matcher": "mcp__fleet__task_accept",
         "hooks": [
           {

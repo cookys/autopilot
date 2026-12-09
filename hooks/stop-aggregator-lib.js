@@ -438,6 +438,28 @@ function preResolveSeat(env, payload) {
   if (!r.cached && !r.ok && r.reason === 'error') breaker.report(env, bin, g, true, 'soft');
 }
 
+function perTurnGateNeedsSpawn(env, payload, userConfig) {
+  const gate = userConfig && userConfig.per_turn_gate && typeof userConfig.per_turn_gate === 'object'
+    ? userConfig.per_turn_gate
+    : {};
+  if (typeof gate.verifier === 'string' && gate.verifier.trim() !== '') return true;
+  if (gate.session_arming === false) return false;
+  const sid = payload && typeof payload.session_id === 'string' ? payload.session_id : '';
+  if (!/^[A-Za-z0-9-]{1,128}$/.test(sid)) return false;
+  try {
+    const { liveDirCandidates } = require('../scripts/lib/live-state-dir.js');
+    return liveDirCandidates({ env }).some((d) => {
+      try {
+        return fs.lstatSync(path.join(path.resolve(d), 'per-turn-gate', `${sid}.gate.json`)).isFile();
+      } catch {
+        return false;
+      }
+    });
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Entry used by hooks/stop-aggregator.js. Returns { stdout: string, exit: 0 }. Never throws.
  * opts.members: stems to run (default MEMBERS; unknown stems are refused as a mis-wiring, fail-open).
@@ -452,8 +474,17 @@ async function run(stdinText, opts = {}) {
     const bad = wanted.filter((s) => !MEMBERS.includes(s));
     if (bad.length) { notifyPatrol(env, 'stop-aggregator', `unknown_member: ${bad.join(',')}`); return { stdout: '', exit: 0 }; }
     const table = MEMBER_TABLE.filter((m) => wanted.includes(m.stem));
+    const optIn = require('./_shared/opt-in.js');
+    const optInSet = optIn.loadOptInSet();
+    const userConfig = table.some((m) => optInSet.has(m.stem)) ? optIn.readUserConfig({ env }) : null;
+    const activeTable = table.filter((m) => {
+      if (!optInSet.has(m.stem)) return true;
+      if (optIn.isEnabled(m.stem, { env, config: userConfig })) return true;
+      if (m.stem === 'per-turn-gate' && perTurnGateNeedsSpawn(env, payload, userConfig)) return true;
+      return false;
+    });
     // C4: a member switched off by its documented env (AUTOPILOT_<STEM>=off|0|false|no) is an override: one audit row per Stop.
-    for (const m of table) {
+    for (const m of activeTable) {
       const key = `AUTOPILOT_${m.stem.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`;
       if (/^(off|0|false|no)$/i.test(String(env[key] || '').trim())) auditOverride(env, m.stem, `env ${key}=${String(env[key]).trim()}`, payload.session_id, deriveTaskId(env, payload));
     }
@@ -467,7 +498,7 @@ async function run(stdinText, opts = {}) {
       ? env
       : { ...env, [tri.STOP_REMINDER_DEADLINE_ENV]: String(tri.stopReminderDeadline(env)) };
     try { preResolveSeat(env, payload); } catch { /* members resolve for themselves */ }
-    const results = await Promise.all(table.map((m) => runMember(m, stdinText, dir, reminderEnv)));
+    const results = await Promise.all(activeTable.map((m) => runMember(m, stdinText, dir, reminderEnv)));
     // Tri-state total gate. Unknown never holds a Stop: a Stop-class member timeout, a block marked stop_unknown, a
     // block whose evidence is older than 60 s, and an evidence-less block from a requireEvidence member all become
     // kind 'unknown' (allowed, audited as unknown_allow below). Record-class (safety) timeouts stay an error and are

@@ -690,7 +690,13 @@ function globReachesConfig(pattern, root, homes, payload = null, targetOpts = un
   // Whitespace, quotes and backslashes are literal characters in the segment (globSegMatches);
   // skipping them let `<profiles>/* *.json` follow a symlink named `a b.json` into the config dir.
   if (rest.some((s) => s === '**' || HAS_GLOB.test(s))) {
-    if (globWildReaches(cur, rest, 0, { used: 0, seen: new Set() }, inProtected)) return true;
+    // For reads below a disjoint fixed prefix, directory size alone says
+    // nothing about config access. Resolve every match, including symlinks.
+    const disjoint = !cfgDirs.some((cfg) => cfg === cur || cfg.startsWith(curPrefix) || cur.startsWith(cfg + '/'));
+    const bounded = targetOpts?.write || !disjoint || rest.includes('**') || rest.includes('..');
+    const budget = { used: 0, limit: bounded ? GLOB_EXPAND_MAX_ENTRIES : Infinity, seen: new Set() };
+    const protectedMatch = (p) => cfgDirs.some((cfg) => p === cfg || p.startsWith(cfg + '/')) && inProtected(p);
+    if (globWildReaches(cur, rest, 0, budget, protectedMatch)) return true;
   }
   return false;
 }
@@ -701,15 +707,14 @@ const GLOB_EXPAND_MAX_DEPTH = 8;
 function readGlobEntries(dir, budget) {
   let ents;
   try { ents = fs.readdirSync(dir, { withFileTypes: true }); }
-  catch (e) { return e && e.code === 'ENOENT' ? [] : null; }
-  if (budget.used + ents.length > GLOB_EXPAND_MAX_ENTRIES) return null;
+  catch (e) { return e && (e.code === 'ENOENT' || e.code === 'ENOTDIR') ? [] : null; }
+  if (budget.used + ents.length > budget.limit) return null;
   budget.used += ents.length;
   return ents;
 }
 function globWildReaches(cur, rest, depth, budget, inProtected) {
   if (isUnresolvedPath(cur)) return true;
   if (depth > GLOB_EXPAND_MAX_DEPTH) return true;
-  if (budget.used > GLOB_EXPAND_MAX_ENTRIES) return true;
   const mark = `${cur}\0${rest.join('\0')}`;
   if (budget.seen.has(mark)) return false;
   budget.seen.add(mark);

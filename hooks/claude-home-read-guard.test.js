@@ -378,7 +378,7 @@ test('glob-star-symlink: a wildcard that selects a symlink into the real config 
   const fat = path.join(temp, 'glob-bound');
   fs.mkdirSync(fat);
   for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(fat, `f${i}.txt`), 'x');
-  denied(call('Glob', { path: fat, pattern: '*.txt' }));
+  allowed(call('Glob', { path: fat, pattern: '*.txt' }));
   denied(call('Bash', { command: `python3 -c "open('${fat}/*.txt','w')"` }));
   let deep = path.join(temp, 'glob-depth');
   fs.mkdirSync(deep);
@@ -508,4 +508,60 @@ test('find checks expression paths and executed commands', () => {
     "find /tmp -exec sh -c 'cat ~/.claude/x' \\;",
   ]) denied(call('Bash', { command }, { HOME: path.join(path.sep, 'home', 'find-test-seat'), AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(path.sep, 'home') }));
   for (const command of ["find /tmp -name '*.md'", "find . -path './src/*'"]) allowed(call('Bash', { command }, { HOME: path.join(path.sep, 'home', 'find-test-seat'), AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(path.sep, 'home') }));
+});
+
+test('seat-launch dry run permits the proc glob inside the script', (t) => {
+  const bin = path.join(cwd, 'bin');
+  fs.mkdirSync(bin);
+  const stub = path.join(bin, 'seat-launch');
+  const command = 'bin/seat-launch capacity--claude --pool singularaion --resume sid --dry';
+  fs.writeFileSync(stub, '#!/bin/sh\ntrue\n');
+  allowed(call('Bash', { command }));
+  fs.writeFileSync(stub, '#!/bin/sh\ncat /proc/[0-9]*/stat\n');
+  // Model a busy procfs independently of the test runner's PID namespace.
+  const readdir = fs.readdirSync;
+  t.mock.method(fs, 'readdirSync', function (dir, options) {
+    if (dir === '/proc' && options?.withFileTypes) {
+      return Array.from({ length: 300 }, () => ({ name: String(process.pid), isDirectory: () => true, isSymbolicLink: () => false }));
+    }
+    return readdir.apply(this, arguments);
+  });
+  allowed(call('Bash', { command }));
+});
+
+for (const [dir, pattern, filename] of [
+  ['scripts', '*.js', 'script.js'],
+  ['project/plans', '2026-12-0*.md', '2026-12-09.md'],
+]) {
+  test(`grep permits ${dir}/${pattern} in a populated worktree`, () => {
+    const root = path.join(cwd, dir);
+    fs.mkdirSync(root, { recursive: true });
+    for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(root, i + filename), '');
+    fs.writeFileSync(path.join(root, filename), 'x');
+    allowed(call('Bash', { command: `grep -l x ${dir}/${pattern}` }));
+  });
+}
+
+test('multiple wildcard segments beneath a populated project directory', () => {
+  const base = path.join(cwd, 'packages');
+  fs.mkdirSync(path.join(base, 'pkg'), { recursive: true });
+  for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(base, String(i)), '');
+  fs.writeFileSync(path.join(base, 'pkg', 'ok.js'), 'x');
+  const command = 'grep x packages/*/*.js';
+  allowed(call('Bash', { command }));
+  fs.symlinkSync(path.join(home, '.claude', 'settings.json'), path.join(base, 'pkg', 'link.js'));
+  denied(call('Bash', { command }));
+});
+
+test('home glob protections and session exception survive large-directory reads', () => {
+  const alias = path.join(cwd, 'config-link');
+  fs.symlinkSync(path.join(home, '.claude'), alias);
+  const roots = { AUTOPILOT_CLAUDE_HOME_ROOTS: [env.AUTOPILOT_CLAUDE_HOME_ROOTS, '/root', '/home'].join(path.delimiter) };
+  for (const command of [
+    'cat ~/.claude/settings.json', 'cat /home/*/.claude/.credentials.json',
+    'ls ~/.c*/projects', 'grep x ~/.claude/*/settings.json', 'cat /root/.claude/settings.json',
+    `cat ${operator}/.claude/settings.json`, `cat ${alias}/*.json`,
+  ]) denied(call('Bash', { command }, roots));
+  allowed(call('Bash', { command: `cat /proc/${process.pid}/stat` }));
+  allowed(call('Bash', { command: `cat ~/.claude/projects/${ownHash}/session.jsonl` }));
 });

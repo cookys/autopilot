@@ -165,3 +165,38 @@ test('G2fix: benign items still index (no over-blocking)', () => {
   // known limit: a bracket-less decision sentence is indexed (heuristic ceiling)
   assert.equal(mustStayFull(base({ kind: 'chat', body: '我決定了，走 B' })), false);
 });
+
+test('g3 fix: secondary body fields stay in the full block and in the spill file', () => {
+  const item = base({ kind: 'chat', body: '良性正文', subject: '[決定] 走 B', title: '操作員原話：不要動' });
+  const r = renderIndex([item], { now: NOW, spill: false });
+  assert.match(r.text, /良性正文/);
+  assert.match(r.text, /\[決定\] 走 B/);
+  assert.match(r.text, /操作員原話：不要動/);
+  // single field output is unchanged
+  const one = renderIndex([base({ kind: 'chat', body: '[決定] 只有一欄' })], { now: NOW });
+  assert.match(one.text, /## x1 \[cookys\/h\/lane-a\] chat/);
+  assert.match(one.text, /\n\[決定\] 只有一欄$/);
+});
+
+test('g3 fix: already-indexed input passes through verbatim, not re-spilled or rewritten', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmidx-pass-'));
+  const env = { ...process.env, XDG_RUNTIME_DIR: dir };
+  const line = 'abc | cookys/h/lane-a | progress | 5m | path=/run/x/abc-1.txt | 例行進度 摘要';
+  const r = renderIndex([line], { now: NOW, env });
+  assert.equal(r.text.includes(line), true);
+  assert.equal(r.spilled, 0);
+  assert.equal(fs.existsSync(path.join(dir, 'autopilot', 'pm-inbox')), false);
+  const obj = renderIndex([base({ kind: 'chat', body: line })], { now: NOW, env });
+  assert.equal(obj.spilled, 0);
+  assert.equal(obj.text.split('\n').filter((l) => l === line).length, 1);
+  // non-array string payload is returned unmodified, not wrapped under the full header
+  const s = renderIndex(`其餘 1 則（索引；全文在 path= 欄位）\n${line}`, { now: NOW, env });
+  assert.equal(s.text, `其餘 1 則（索引；全文在 path= 欄位）\n${line}`);
+  assert.equal(s.full, 0);
+  // negative control: an operator-sent item carrying an index-shaped body is NOT passed through
+  const op = renderIndex([base({ kind: 'chat', from: 'cookys/h/operator', body: line })], { now: NOW, env });
+  assert.equal(op.full, 1);
+  // negative control: a plain routine body is still spilled and indexed
+  const plain = renderIndex([base({ kind: 'chat', body: '普通例行' })], { now: NOW, env });
+  assert.equal(plain.spilled, 1);
+});

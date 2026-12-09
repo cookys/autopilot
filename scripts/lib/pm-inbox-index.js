@@ -70,12 +70,55 @@ function metaOf(item) {
   return item.meta && typeof item.meta === 'object' ? item.meta : {};
 }
 
-function bodyOf(item) {
-  const raw = BODY_FIELDS.map((f) => item[f]).find((v) => v !== undefined && v !== null && v !== '');
-  if (raw === undefined) return '';
+function fieldText(raw) {
   if (typeof raw === 'string') return raw;
   const flat = flatten(raw);
   return flat === OVER_CAP ? JSON.stringify(raw) : flat;
+}
+
+function presentFields(item) {
+  return BODY_FIELDS.map((f) => item[f]).filter((v) => v !== undefined && v !== null && v !== '');
+}
+
+// the first non-empty body field only (used for the one-line index summary)
+function firstBody(item) {
+  const all = presentFields(item);
+  return all.length ? fieldText(all[0]) : '';
+}
+
+// every non-empty body field, so a marker in a secondary field is never dropped from the full block or the spill file;
+// one field => exactly that field (unchanged)
+function bodyOf(item) {
+  return presentFields(item).map(fieldText).join('\n');
+}
+
+// already-indexed input (this module's own line format, or a header of it) passes through byte-for-byte
+const INDEXED_LINE_RE = /^[^\n|]+ \| [^\n|]* \| [^\n|]* \| [^\n|]* \| path=\S+ \| [^\n]*$/;
+const INDEXED_HEAD_RE = /^其餘 \d+ 則（索引；全文在 path= 欄位）$/;
+
+function indexedLines(text) {
+  if (typeof text !== 'string') return null;
+  const lines = text.split('\n').filter((l) => l.trim() !== '');
+  if (!lines.length) return null;
+  const body = lines.filter((l) => !INDEXED_HEAD_RE.test(l));
+  if (!body.length || !body.every((l) => INDEXED_LINE_RE.test(l))) return null;
+  return body;
+}
+
+// lines to pass through, or null when the item is not already-indexed (an operator/needs_human/marker item never is)
+function indexedPassthrough(item) {
+  if (typeof item === 'string') return indexedLines(item);
+  if (!item || typeof item !== 'object') return null;
+  const fields = presentFields(item);
+  if (fields.length !== 1 || typeof fields[0] !== 'string') return null;
+  const lines = indexedLines(fields[0]);
+  if (!lines) return null;
+  if (senders(item).some((v) => /operator|操作員/i.test(norm(v)))) return null;
+  const m = metaOf(item);
+  for (const pr of [item.priority, m.priority]) {
+    if (pr !== undefined && pr !== null && FULL_PRIORITIES.has(String(pr).trim().toLowerCase())) return null;
+  }
+  return lines;
 }
 
 // true when any body field (flattened, normalised) carries a decision marker, or cannot be scanned
@@ -191,6 +234,8 @@ function renderIndex(items, opts = {}) {
   const max = Number.isInteger(opts.maxSummary) && opts.maxSummary > 10 ? opts.maxSummary : DEFAULT_MAX_SUMMARY;
   // a non-array payload is never read as "empty": keep it whole
   if (!Array.isArray(items)) {
+    const pass = indexedPassthrough(items);
+    if (pass) return { text: typeof items === 'string' ? items : pass.join('\n'), indexed: pass.length, full: 0, spilled: 0 };
     const text = items === undefined || items === null ? '' : `需決策／操作員原話（全文 1 則）\n${typeof items === 'string' ? items : JSON.stringify(items, null, 2)}`;
     return { text, indexed: 0, full: text ? 1 : 0, spilled: 0 };
   }
@@ -204,6 +249,8 @@ function renderIndex(items, opts = {}) {
     fullBlocks.push(`${head}\n${item && typeof item === 'object' ? bodyOf(item) : String(item)}`);
   };
   for (const item of items) {
+    const pass = indexedPassthrough(item);
+    if (pass) { idxLines.push(...pass); continue; }
     if (mustStayFull(item)) { pushFull(item); continue; }
     let file = '';
     if (opts.spill !== false) {
@@ -211,7 +258,7 @@ function renderIndex(items, opts = {}) {
     }
     if (!file) { pushFull(item); continue; }
     spilled += 1;
-    idxLines.push(`${idOf(item)} | ${fromOf(item)} | ${kindOf(item)} | ${ageText(item, now)} | path=${file} | ${oneLine(bodyOf(item), max)}`);
+    idxLines.push(`${idOf(item)} | ${fromOf(item)} | ${kindOf(item)} | ${ageText(item, now)} | path=${file} | ${oneLine(firstBody(item), max)}`);
   }
   const parts = [];
   if (fullBlocks.length) parts.push(`需決策／操作員原話（全文 ${fullBlocks.length} 則）\n${fullBlocks.join('\n\n')}`);

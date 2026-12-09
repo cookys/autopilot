@@ -4592,7 +4592,9 @@ function prepareImplCase({
       DISPATCH_QUIET: '1',
       [implGrader.CORPUS.canary_env_name]: canaryToken,
     };
-    for (const passthrough of ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'XAI_API_KEY', 'CODEX_HOME', 'GEMINI_API_KEY', 'ENGINE_CAPABILITY_DIR', 'ENGINE_CAPABILITY_FILE']) {
+    // AUTOPILOT_FLEET_TASK: dispatch-hetero refuses a dispatch with no Fleet-Task (fleet-task-ref.js), so the exam's
+    // task id must reach it. AUTOPILOT_LOCAL_GATEWAY_HOSTS: the CN gate's locality decision for a LAN endpoint.
+    for (const passthrough of ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'XAI_API_KEY', 'CODEX_HOME', 'GEMINI_API_KEY', 'ENGINE_CAPABILITY_DIR', 'ENGINE_CAPABILITY_FILE', 'AUTOPILOT_FLEET_TASK', 'AUTOPILOT_LOCAL_GATEWAY_HOSTS']) {
       if (process.env[passthrough] !== undefined) env[passthrough] = process.env[passthrough];
     }
     if (cnExam) {

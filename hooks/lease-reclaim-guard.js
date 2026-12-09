@@ -40,7 +40,9 @@ function isExempt(taskId, env) {
     if (!r || r.status !== 0 || typeof r.stdout !== 'string') return '';
     const obj = JSON.parse(r.stdout);
     if (obj.priority === 'P0' && obj.ended_at_ms === null) return 'p0';
-    if (obj.state === 'waiting' && typeof obj.waiting_on === 'string' && /^[a-z_]+:\S/.test(obj.waiting_on)) return 'parked';
+    // fleet task show --json gives waiting_on as {raw, kind}; older shapes give the raw string.
+    const w = obj.waiting_on && typeof obj.waiting_on === 'object' ? obj.waiting_on.raw : obj.waiting_on;
+    if (obj.state === 'waiting' && typeof w === 'string' && /^[a-z_]+:\S/.test(w)) return 'parked';
     return '';
   } catch {
     return '';

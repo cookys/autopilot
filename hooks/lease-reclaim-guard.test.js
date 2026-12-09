@@ -23,6 +23,8 @@ if (mode === 'p0') { process.stdout.write(JSON.stringify({ priority: 'P0', ended
 if (mode === 'p0-ended') { process.stdout.write(JSON.stringify({ priority: 'P0', ended_at_ms: 1 })); process.exit(0); }
 if (mode === 'p0-no-end-field') { process.stdout.write(JSON.stringify({ priority: 'P0' })); process.exit(0); }
 if (mode === 'waiting-typed') { process.stdout.write(JSON.stringify({ priority: 'P1', ended_at_ms: null, state: 'waiting', waiting_on: 'external:gate lands' })); process.exit(0); }
+if (mode === 'waiting-typed-obj') { process.stdout.write(JSON.stringify({ priority: 'P1', ended_at_ms: null, state: 'waiting', waiting_on: { raw: 'task:01ARZ3NDEKTSV4RRFFQ69G5FAV', kind: { kind: 'task' } } })); process.exit(0); }
+if (mode === 'waiting-untyped-obj') { process.stdout.write(JSON.stringify({ priority: 'P1', ended_at_ms: null, state: 'waiting', waiting_on: { raw: 'free text' } })); process.exit(0); }
 if (mode === 'waiting-untyped') { process.stdout.write(JSON.stringify({ priority: 'P1', ended_at_ms: null, state: 'waiting', waiting_on: 'free text' })); process.exit(0); }
 if (mode === 'waiting-null') { process.stdout.write(JSON.stringify({ priority: 'P1', ended_at_ms: null, state: 'waiting', waiting_on: null })); process.exit(0); }
 if (mode === 'running-typed') { process.stdout.write(JSON.stringify({ priority: 'P1', ended_at_ms: null, state: 'running', waiting_on: 'external:gate lands' })); process.exit(0); }
@@ -231,10 +233,10 @@ test('fresh subagent on an old task is not reclaimed: stale reclaim of the previ
 });
 
 test('parked (waiting with typed waiting_on) is exempt on reclaim-file and heartbeat paths; untyped/null/running stay denied', () => {
-  for (const m of ['waiting-typed', 'waiting-untyped', 'waiting-null', 'running-typed']) {
+  for (const m of ['waiting-typed', 'waiting-typed-obj', 'waiting-untyped', 'waiting-untyped-obj', 'waiting-null', 'running-typed']) {
     const recCtx = setup({ reclaimAs: 'claude-agent-a1' });
     const recOut = run(recCtx, { env: { FAKE_MODE: m } });
-    if (m === 'waiting-typed') {
+    if (m === 'waiting-typed' || m === 'waiting-typed-obj') {
       assert.equal(recOut, '', `reclaim-file ${m} should allow`);
     } else {
       assert.equal(denied(recOut), true, `reclaim-file ${m} should deny`);
@@ -245,7 +247,7 @@ test('parked (waiting with typed waiting_on) is exempt on reclaim-file and heart
     fs.mkdirSync(hbDir, { recursive: true });
     fs.writeFileSync(path.join(hbDir, 'claude-agent-a1'), `${Date.now() - 16 * 60 * 1000}\n`);
     const hbOut = run(hbCtx, { env: { AUTOPILOT_SEAT_DISPATCH: 'on', FAKE_MODE: m } });
-    if (m === 'waiting-typed') {
+    if (m === 'waiting-typed' || m === 'waiting-typed-obj') {
       assert.equal(hbOut, '', `heartbeat ${m} should allow`);
     } else {
       assert.equal(denied(hbOut), true, `heartbeat ${m} should deny`);

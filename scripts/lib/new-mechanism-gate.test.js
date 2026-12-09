@@ -361,6 +361,27 @@ test('fail-open (C1): a broken repo makes the gate pass, write a patrol notice a
   assert.match(fs.readFileSync(c.env.AUTOPILOT_PATROL_NOTICES, 'utf8'), /"gate":"m6-merge-gate".*gate_error/);
 });
 
+test('fail-open: a --base that does not resolve in this repo is reported as base_ref_missing, with the ref named in the detail', () => {
+  const c = mk();
+  const r = spawnSync('node', [CLI, '--mech-gate', '--repo-root', c.root, '--base', 'origin/develop', '--tip', 'HEAD'], { encoding: 'utf8', env: c.env });
+  assert.strictEqual(r.status, 0);
+  const out = JSON.parse(r.stdout.trim());
+  assert.strictEqual(out.result, 'fail_open');
+  assert.strictEqual(out.reason, 'base_ref_missing');
+  assert.match(out.detail, /origin\/develop/);
+  assert.match(fs.readFileSync(c.env.AUTOPILOT_PATROL_NOTICES, 'utf8'), /base ref origin\/develop not found in this repo/);
+});
+
+test('base_ref_missing reverse: the empty tree (pre-push base of a root commit) still runs the gate, not fail_open', () => {
+  const c = mk(); put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n'); commit(c.root, 'add');
+  const empty = spawnSync('git', ['-C', c.root, 'hash-object', '-t', 'tree', '/dev/null'], { encoding: 'utf8' }).stdout.trim();
+  const r = spawnSync('node', [CLI, '--mech-gate', '--repo-root', c.root, '--base', empty, '--tip', 'HEAD'], { encoding: 'utf8', env: c.env });
+  const out = JSON.parse(r.stdout.trim().split('\n').pop());
+  assert.strictEqual(out.gate, 'm6-merge-gate');
+  assert.notStrictEqual(out.reason, 'base_ref_missing');
+  assert.notStrictEqual(out.result, 'fail_open');
+});
+
 test('BL-0562 reverse: trailer prefix autopilot: ignores a configured plan repo named pm-fleet', () => {
   const c = mk(); put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n'); const tip = commit(c.root, 'add');
   const pmFleet = path.join(c.d, 'pm-fleet');
@@ -565,6 +586,7 @@ function ffPush(change, after, hooksPath = '.githooks') {
   sh(root, ['init', '-q', '-b', 'develop']);
   put(root, 'scripts/lib/managed-paths.json', CFG);
   put(root, 'hooks/old.js', 'process.exit(0);\n');
+  put(root, 'scripts/validate.sh', '#!/bin/bash\nexit 0\n');
   commit(root, 'base');
   sh(bare, ['init', '-q', '--bare']);
   sh(root, ['remote', 'add', 'origin', bare]);
@@ -658,7 +680,9 @@ test('a root commit is judged against the empty tree: docs-only passes, a new ho
     const blob = sh(root, ['hash-object', '-w', '--stdin'], 'x\n');
     const [dir, name] = file.split('/');
     const sub = sh(root, ['mktree'], `100644 blob ${blob}\t${name}\n`);
-    const tree = sh(root, ['mktree'], `040000 tree ${sub}\t${dir}\n`);
+    const vblob = sh(root, ['hash-object', '-w', '--stdin'], '#!/bin/bash\nexit 0\n');
+    const vsub = sh(root, ['mktree'], `100755 blob ${vblob}\tvalidate.sh\n`);
+    const tree = sh(root, ['mktree'], `040000 tree ${sub}\t${dir}\n040000 tree ${vsub}\tscripts\n`);
     const c = sh(root, ['commit-tree', tree, '-m', 'root']);
     const bare = fs.mkdtempSync(path.join(os.tmpdir(), 'm6-root-'));
     sh(bare, ['init', '-q', '--bare']);

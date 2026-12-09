@@ -310,11 +310,17 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-chain.js --parallel intent-capture audit-log log-error failure-escalation opt-in-multiplexer secret-output-redact suggest-compact pm-output-cap"
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-chain.js --parallel intent-capture audit-log log-error failure-escalation opt-in-multiplexer secret-output-redact suggest-compact pm-output-cap pm-terminal-call-guard"
           },
           {
             "type": "command",
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/context-budget.js"
+          },
+          {
+            "type": "command",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-self-cap.js",
+            "timeout": 10,
+            "onFailure": "continue"
           }
         ]
       },

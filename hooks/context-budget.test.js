@@ -926,3 +926,39 @@ test('T3 rides above the window-derived T2: 1M without autoCompactWindow T2 850k
   assert.strictEqual(budgetDecision({ contextTokens: 900_000, calls: 9, lastT1Context: 0, lastT2Context: 0 }, base).tier, 't2');
   assert.strictEqual(budgetDecision({ contextTokens: 960_000, calls: 9, lastT1Context: 0, lastT2Context: 0 }, base).tier, 't3');
 });
+
+test('soft trigger records landFire and does not ask for a handoff; hard trigger follows T2', () => {
+  const liveDir = shmTmp('ctxbud-soft-');
+  const env = freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_CONTEXT_BUDGET_T3: '990000' });
+  const sid = 'soft-sid';
+  writeLiveMain(liveDir, sid, liveMainFixture());
+  const soft = runHook({ transcript_path: tmpFile([usageLine(1_000, 209_000, 0, 10, new Date().toISOString())]), session_id: sid }, env);
+  assert.notStrictEqual(soft.status, 2, soft.stderr);
+  assert.doesNotMatch(soft.stderr, /Context budget T2/);
+  const st = JSON.parse(fs.readFileSync(path.join(env.AUTOPILOT_CONTEXT_BUDGET_DIR, `${sid}.json`), 'utf8'));
+  assert.strictEqual(st.landFire.soft.done, false);
+  assert.ok(st.landFire.soft.thr >= 200000);
+  const sidHard = 'hard-sid';
+  writeLiveMain(liveDir, sidHard, liveMainFixture());
+  const hard = runHook({ transcript_path: tmpFile([usageLine(1_000, 269_000, 0, 10, new Date().toISOString())]), session_id: sidHard }, env);
+  assert.strictEqual(hard.status, 2, hard.stderr);
+  assert.match(hard.stderr, /Context budget T2/);
+});
+
+test('fresh grace holds T2 only while context is under soft_trigger', () => {
+  const liveDir = shmTmp('ctxbud-grace-');
+  const sid = 'grace-sid';
+  const env = freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_CONTEXT_BUDGET_T2: '150000' });
+  fs.writeFileSync(path.join(env.AUTOPILOT_CONTEXT_BUDGET_DIR, `${sid}.json`), JSON.stringify({
+    calls: 2, lastT1Context: 0, lastT2Context: 0, lastT3Context: 0, lastContext: 0, observedMax: 0, freshAt: Date.now(),
+  }));
+  const fire = (tokens) => {
+    writeLiveMain(liveDir, sid, liveMainFixture({ context_window: { context_window_size: 1_000_000, total_input_tokens: tokens } }));
+    return runHook({ transcript_path: tmpFile([usageLine(1_000, tokens - 1_000, 0, 10, new Date().toISOString())]), session_id: sid }, env);
+  };
+  const under = fire(160_000);
+  assert.notStrictEqual(under.status, 2, under.stderr);
+  assert.doesNotMatch(under.stderr, /Context budget T2/);
+  const atSoft = fire(210_000);
+  assert.strictEqual(atSoft.status, 2, atSoft.stderr);
+});

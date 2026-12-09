@@ -58,7 +58,7 @@ In `hooks/harness-support-evidence.json`, a `fired` row (a probe run saw the eve
 | `pm-output-cap` | PostToolUse<br>未驗證 | — | — | — |
 | `pm-p0-stop-gate` | Stop<br>未驗證 | — | — | — |
 | `pm-resume-stop` | Stop<br>未驗證 | — | — | — |
-| `pm-terminal-call-guard` | PreToolUse<br>未驗證 | — | — | — |
+| `pm-terminal-call-guard` | PostToolUse, PreToolUse<br>未驗證 | — | — | — |
 | `post-compact` | — | PostCompact<br>已打包（未驗證觸發）: PostCompact 2026-08-05 | — | — |
 | `post-tool-chain` | PostToolUse, PreToolUse<br>未驗證 | — | — | — |
 | `promise-needs-id-guard` | PreToolUse<br>未驗證 | — | — | — |
@@ -75,6 +75,7 @@ In `hooks/harness-support-evidence.json`, a `fired` row (a probe run saw the eve
 | `subagent-budget` | PostToolUse, PreToolUse, SubagentStop<br>未驗證 | — | — | — |
 | `subagent-fleet-task` | PostToolUse, SessionEnd, SessionStart, SubagentStop<br>未驗證 | — | — | — |
 | `subagent-refill` | PreToolUse, SubagentStart, SubagentStop<br>未驗證 | — | — | — |
+| `subagent-self-cap` | PostToolUse<br>未驗證 | — | — | — |
 | `suggest-compact` | PostToolUse<br>未驗證 | — | — | — |
 | `unmerged-ship-advisory` | Stop<br>未驗證 | — | — | — |
 | `version-drift-check` | SessionStart<br>未驗證 | — | — | — |

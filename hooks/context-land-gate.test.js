@@ -280,12 +280,12 @@ test('bad payload and non-ENOENT state access spool; a missing state file does n
 const NOTE_JS = path.join(__dirname, '..', 'scripts', 'handoff-note.js');
 const RID = '01M8Q7AVS0DF2PRNWNXBK7J5H8';
 
-// Stub FLEET_BIN: records argv of `seat restart` calls (one line each); everything else prints nothing, exit 0.
+// Stub FLEET_BIN: records argv of `seat` calls (one line each); everything else prints nothing, exit 0.
 function restartSandbox({ enabled = true, exclude, valid = true } = {}) {
   const sb = sandbox();
   const calls = path.join(sb.work, 'calls.log');
   const stub = path.join(sb.work, 'fleet');
-  fs.writeFileSync(stub, `#!/bin/sh\ncase "$1 $2" in\n  "seat restart") echo "$*" >> "${calls}" ;;\nesac\nexit 0\n`, { mode: 0o755 });
+  fs.writeFileSync(stub, `#!/bin/sh\ncase "$1" in\n  seat) echo "$*" >> "${calls}" ;;\nesac\nexit 0\n`, { mode: 0o755 });
   const cb = { t1: 100000, t2: 150000, step: 50000, auto_restart: enabled };
   if (exclude) cb.auto_restart_exclude = exclude;
   fs.writeFileSync(sb.configFile, JSON.stringify({ context_budget: cb }));
@@ -310,7 +310,8 @@ test('auto restart: landed + enabled sends exactly one fresh restart, a second l
     const r = stop(t.sb, 's1', t.env);
     assert.strictEqual(r.status, 0);
     assert.strictEqual(decision(r), null, r.stdout);
-    assert.deepStrictEqual(t.argv(), [`seat restart --member cookys/testhost/${t.seat} --mode fresh --source hook --reason autopilot context-land-gate t2`]);
+    const fp = path.join(t.sb.stateDir, 'fingerprint-s1.json');
+    assert.deepStrictEqual(t.argv(), [`seat clear cookys/testhost/${t.seat} --reason autopilot handoff-landed t2 fp=${fp}`]);
     assert.ok(!t.argv()[0].includes('--wait'));
     const st = JSON.parse(fs.readFileSync(path.join(t.sb.stateDir, 's1.json'), 'utf8'));
     assert.strictEqual(st.autoRestart.outcome, 'requested');
@@ -321,10 +322,56 @@ test('auto restart: landed + enabled sends exactly one fresh restart, a second l
 });
 
 test('auto restart: disabled and excluded member send nothing', () => {
+  const done = (t) => JSON.parse(fs.readFileSync(path.join(t.sb.stateDir, 's1.json'), 'utf8')).landFire.t2.done;
   const off = restartSandbox({ enabled: false });
-  try { off.state('s1'); stop(off.sb, 's1', off.env); assert.strictEqual(off.argv().length, 0); } finally { rm(off.sb); }
+  try { off.state('s1'); stop(off.sb, 's1', off.env); assert.strictEqual(off.argv().length, 0); assert.strictEqual(done(off), true); } finally { rm(off.sb); }
   const ex = restartSandbox({ exclude: ['worker--claude'] });
-  try { ex.state('s1'); stop(ex.sb, 's1', ex.env); assert.strictEqual(ex.argv().length, 0); } finally { rm(ex.sb); }
+  try { ex.state('s1'); stop(ex.sb, 's1', ex.env); assert.strictEqual(ex.argv().length, 0); assert.strictEqual(done(ex), true); } finally { rm(ex.sb); }
+});
+
+test('auto restart: a rejected courier leaves the fire open, writes the result, and the next Stop retries', () => {
+  const t = restartSandbox();
+  const stub = path.join(t.sb.work, 'fleet');
+  fs.writeFileSync(stub, '#!/bin/sh\necho "$*" >> ' + JSON.stringify(path.join(t.sb.work, 'calls.log')) + '\nexit 1\n', { mode: 0o755 });
+  try {
+    t.state('s1');
+    const r = stop(t.sb, 's1', t.env);
+    assert.strictEqual(r.status, 0);
+    const st = JSON.parse(fs.readFileSync(path.join(t.sb.stateDir, 's1.json'), 'utf8'));
+    assert.notStrictEqual(st.landFire.t2.done, true);
+    assert.strictEqual(st.autoRestart.outcome, 'failed');
+    assert.strictEqual(fs.existsSync(path.join(t.sb.stateDir, 'autorestart-worker--claude.stamp')), false);
+    // Within the 60 s backoff the next Stop does not spawn the courier again, and the fire stays open.
+    stop(t.sb, 's1', t.env);
+    assert.strictEqual(t.argv().length, 1);
+    const st2 = JSON.parse(fs.readFileSync(path.join(t.sb.stateDir, 's1.json'), 'utf8'));
+    assert.strictEqual(st2.autoRestart.outcome, 'skip-backoff');
+    assert.notStrictEqual(st2.landFire.t2.done, true);
+    const fail = path.join(t.sb.stateDir, 'autorestart-worker--claude.fail');
+    const old = (Date.now() - 2 * 60 * 1000) / 1000;
+    fs.utimesSync(fail, old, old);
+    stop(t.sb, 's1', t.env);
+    assert.strictEqual(t.argv().length, 2);
+  } finally { rm(t.sb); }
+});
+
+test('soft trigger: Stop asks for a handoff only when nothing is in flight', () => {
+  const sb = sandbox();
+  try {
+    const sid = 'soft-only';
+    const bg = path.join(sb.work, 'bg.json');
+    const fleet = path.join(sb.work, 'fleet');
+    fs.writeFileSync(fleet, '#!/bin/sh\necho \'[]\'\n', { mode: 0o755 });
+    fs.writeFileSync(bg, JSON.stringify(['bg-1']));
+    writeState(sb, sid, { calls: 1, lastContext: 210000, landFire: { soft: { at: 1000, thr: 200000, blocks: 0, done: false } } });
+    const isolated = { HANDOFF_BG_COMMANDS_FILE: bg, FLEET_BIN: fleet, AUTOPILOT_DISPATCH_RUNS_DIR: '', HANDOFF_SCHEDULES_FILE: '' };
+    const busy = stop(sb, sid, isolated);
+    assert.notStrictEqual(decision(busy), 'block');
+    fs.writeFileSync(bg, '[]');
+    const quiet = stop(sb, sid, isolated);
+    assert.strictEqual(decision(quiet), 'block');
+    assert.match(quiet.stdout, /handoff/);
+  } finally { rm(sb); }
 });
 
 test('auto restart negative control: note missing (give-up path) sends nothing', () => {

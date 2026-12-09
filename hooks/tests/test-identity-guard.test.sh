@@ -344,6 +344,7 @@ p3_seed_hooks() {
   printf '%s\n' "process.exit(0);" > "$dest/scripts/check-tmp-residue-registry.js"
   printf '%s\n' "process.exit(0);" > "$dest/scripts/leak-guard.js"   # same: this fixture only exercises the identity gate
   printf '%s\n' "process.exit(0);" > "$dest/scripts/check-backlog-single-writer.js"   # same
+  printf '%s\n' '#!/bin/bash' 'exit 0' > "$dest/scripts/validate.sh"
 }
 
 p3_init_repo() {

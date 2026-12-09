@@ -2,7 +2,7 @@
 // Worker profile: the tasks this seat holds, its worktree and branch, uncommitted change count.
 const crypto = require('crypto');
 const path = require('path');
-const { fleet, quota, gitSource, ID_RE, clipBytes } = require('./common.js');
+const { fleet, quota, gitSource, inFlightSource, ID_RE, clipBytes } = require('./common.js');
 
 const sha16 = (s) => crypto.createHash('sha256').update(s).digest('hex').slice(0, 16);
 
@@ -19,8 +19,8 @@ function ownSessionOnly(transcriptPath, sessionId) {
   return parts.includes(sessionId) || path.basename(resolved, path.extname(resolved)) === sessionId;
 }
 
-function collect({ seat, timeoutMs, cwd, env }) {
-  const o = { timeoutMs, cwd, env };
+function collect({ seat, timeoutMs, cwd, env, sessionId }) {
+  const o = { timeoutMs, cwd, env, sessionId };
   const sources = {};
   const openIds = [];
   let workCursor = computeWorkCursor([]);
@@ -38,6 +38,7 @@ function collect({ seat, timeoutMs, cwd, env }) {
     } catch { sources.tasks = { status: 'unavailable', reason: 'bad json' }; }
   }
   sources.git = gitSource(o);
+  sources['在途'] = inFlightSource(o);
   const summary = clipBytes(`worker tasks=${sources.tasks.total === undefined ? 'n/a' : sources.tasks.total} branch=${sources.git.branch || 'n/a'} dirty=${sources.git.dirty_files}`, 160);
   return { sources, hub_truncated: false, open_ids: openIds.slice(0, 20), work_cursor: workCursor, summary, last_operator: '' };
 }

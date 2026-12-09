@@ -440,9 +440,69 @@ function receiptSafe(value) {
     .trim();
 }
 
+// Measured runner capabilities (scripts/lib/runner-capabilities.json). A cell that was
+// not measured is "unknown" and does not refuse a dispatch. false refuses.
+const CAPABILITY_NAMES = Object.freeze([
+  'shell', 'git_local', 'git_remote', 'network', 'wrapper_commit', 'tip_verify', 'prefetch',
+]);
+const CAPABILITY_TABLE = JSON.parse(fs.readFileSync(path.join(__dirname, 'runner-capabilities.json'), 'utf8'));
+
+function unknownCaps(row, mode) {
+  const caps = { row, mode, source: 'appendix-B: not measured' };
+  for (const name of CAPABILITY_NAMES) caps[name] = 'unknown';
+  return caps;
+}
+
+function capabilitiesFor(runner, options = {}) {
+  const name = String(runner || '');
+  const editOnly = options.agyEditOnly === true;
+  const row = name === 'agy' && editOnly ? 'agy-edit-only' : name;
+  const mode = name === 'agy' && editOnly ? 'agy/edit-only' : `${name || 'unresolved'}/default`;
+  const src = Object.prototype.hasOwnProperty.call(CAPABILITY_TABLE, row) ? CAPABILITY_TABLE[row] : null;
+  if (!src || typeof src !== 'object') return unknownCaps(row || 'unresolved', mode);
+  const caps = { row, mode, source: String(src.source || '') };
+  for (const key of CAPABILITY_NAMES) {
+    const value = src[key];
+    caps[key] = value === true || value === false || value === 'unknown' ? value : 'unknown';
+  }
+  return caps;
+}
+
+function checkNeeds(caps, needs) {
+  const missing = [];
+  const list = Array.isArray(needs) ? needs : [];
+  for (const need of list) {
+    if (caps && caps[need] === false) missing.push(need);
+  }
+  return missing;
+}
+
+function splitNeedList(text) {
+  return String(text == null ? '' : text).split(',').map((part) => part.trim()).filter((part) => part !== '');
+}
+
+function mergeNeeds(flagText, briefText) {
+  const tokens = splitNeedList(flagText).concat(splitNeedList(briefText));
+  const needs = [];
+  for (const token of tokens) {
+    if (token === 'none' || token === 'off' || token === '*' || token.startsWith('-') || token.startsWith('!')) {
+      return { ok: false, needs: [], message: `capability_needs_reduced: ${token} (--needs can only add requirements)` };
+    }
+    if (!CAPABILITY_NAMES.includes(token)) {
+      return { ok: false, needs: [], message: `capability_needs_unknown: ${token}` };
+    }
+    if (!needs.includes(token)) needs.push(token);
+  }
+  return { ok: true, needs, message: '' };
+}
+
 module.exports = {
   RUNNER_VERSION_BINARY,
   receiptSafe,
+  CAPABILITY_NAMES,
+  capabilitiesFor,
+  checkNeeds,
+  mergeNeeds,
   MAX_VERSION_LINE_LENGTH,
   MAX_VERSION_OUTPUT_LINES,
   versionBinaryFor,
@@ -467,16 +527,39 @@ module.exports = {
 // Exit 3 is the fail-closed refusal; the reason goes to stderr (or to the --json object).
 if (require.main === module) {
   const argv = process.argv.slice(2);
-  const usage = 'usage: runner-binary.js <binary|version> --runner <runner> [--json]\n'
+  const usage = 'usage: runner-binary.js <binary|version|check-needs> --runner <runner> [--json] [--agy-edit-only] [--needs <list>] [--brief-needs <list>]\n'
     + `       runners: ${knownRunners().join(' ')}\n`;
   const sub = argv[0];
   let runner = '';
   let asJson = false;
+  let agyEditOnly = false;
+  let needs = '';
+  let briefNeeds = '';
   for (let i = 1; i < argv.length; i += 1) {
-    if (argv[i] === '--runner') { runner = argv[i + 1] || ''; i += 1; } else if (argv[i] === '--json') { asJson = true; } else {
+    if (argv[i] === '--runner') { runner = argv[i + 1] || ''; i += 1; } else if (argv[i] === '--json') { asJson = true; } else if (argv[i] === '--agy-edit-only') { agyEditOnly = true; } else if (argv[i] === '--needs') { needs = argv[i + 1] || ''; i += 1; } else if (argv[i] === '--brief-needs') { briefNeeds = argv[i + 1] || ''; i += 1; } else {
       process.stderr.write(`unknown argument: ${argv[i]}\n${usage}`);
       process.exit(2);
     }
+  }
+  if (sub === 'check-needs') {
+    if (runner === '') {
+      process.stderr.write(usage);
+      process.exit(2);
+    }
+    const merged = mergeNeeds(needs, briefNeeds);
+    if (!merged.ok) {
+      process.stdout.write(`${merged.message}\n`);
+      process.exit(6);
+    }
+    const caps = capabilitiesFor(runner, { agyEditOnly });
+    const missing = checkNeeds(caps, merged.needs);
+    if (missing.length > 0) {
+      for (const name of missing) {
+        process.stdout.write(`capability_missing: ${name} runner=${caps.mode} (edit scripts/lib/runner-capabilities.json row ${caps.row} if stale)\n`);
+      }
+      process.exit(6);
+    }
+    process.exit(0);
   }
   if ((sub !== 'binary' && sub !== 'version') || runner === '') {
     process.stderr.write(usage);

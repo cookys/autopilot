@@ -43,6 +43,7 @@ cp "$HOOK" "$SBX/.githooks/pre-push"; chmod +x "$SBX/.githooks/pre-push"
 git -C "$SBX" init -q
 git -C "$SBX" config user.email t@local; git -C "$SBX" config user.name t
 git -C "$SBX" config autopilot.testIdentityGate off
+printf '%s\n' '#!/bin/bash' 'exit 0' > "$SBX/scripts/validate.sh"
 
 commit() { # <path> <content> <msg...>
   local p="$1" c="$2"; shift 2
@@ -133,6 +134,22 @@ assert_eq "$EX" "1" "hook: normal tag push same range → still exit 1"
 assert_contains "$OUT" "without review evidence" "hook: normal tag push still prints banner"
 OUT="$(run_ref refs/heads/archive/x "$TIP" "$BASE" "$TEST_TMP/block.md")"; EX=$?
 assert_eq "$EX" "1" "hook: branch named archive/x is not exempt"
+
+archive=refs/archive/2026-12-09/fix/x
+zero=0000000000000000000000000000000000000000
+OUT="$(run_ref "$archive" "$TIP" "$zero" "$TEST_TMP/block.md")"; EX=$?
+assert_eq "$EX" "0" "hook: create dated archive"
+assert_eq "$OUT" "qc-gate: archive ref $archive allowed (create only)" "hook: archive create diagnostic"
+refused="qc-gate: archive ref $archive refused (create only, dated name)"
+OUT="$(run_ref "$archive" "$TIP2" "$TIP" "$TEST_TMP/block.md" 2>&1)"; EX=$?
+assert_eq "$EX" "1" "hook: reject archive overwrite (commit with QC verdict)"
+assert_eq "$OUT" "$refused" "hook: archive overwrite diagnostic"
+OUT="$(run_ref "$archive" "$zero" "$TIP" "$TEST_TMP/block.md" 2>&1)"; EX=$?
+assert_eq "$EX" "1" "hook: reject archive deletion"
+assert_eq "$OUT" "$refused" "hook: archive deletion diagnostic"
+OUT="$(run_ref refs/archive/notadate/x "$BASE" "$zero" "$TEST_TMP/block.md" 2>&1)"; EX=$?
+assert_eq "$EX" "1" "hook: reject malformed archive name (commit that passes QC)"
+assert_eq "$OUT" "qc-gate: archive ref refs/archive/notadate/x refused (create only, dated name)" "hook: malformed archive diagnostic"
 
 # T11b: a push of only the gate-receipt notes ref carries notes, not code: not range-checked.
 # Negative control: the same notes line next to a branch line is still checked and blocked.

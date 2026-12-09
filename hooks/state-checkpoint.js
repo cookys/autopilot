@@ -269,7 +269,6 @@ function writeSeatHandoff(input) {
     }
     sessionId = input.session_id || '<unknown>';
     transcriptPath = input.transcript_path || '';
-    const trigger = input.trigger === 'manual' ? 'manual' : 'automatic';
     const stateName = compactionStateName(input.session_id);
 
     // Ensure state dir exists
@@ -287,12 +286,7 @@ function writeSeatHandoff(input) {
     // split across the handoff sections below. The same snapshot still feeds the PreCompact stdout.
     void snapshotFile;
     const machineState = `## Machine State (guaranteed accurate)
-- Timestamp: ${timestamp}
-- Hostname: ${os.hostname()}
-- Session: ${sessionId}
 - Failure counter: ${failureCount}
-- Compaction trigger: ${trigger}
-- Hook: state-checkpoint.js (v2.7.2+, Node JSONL parser)
 `;
     let tailBlock = null; // { header, body }, placed last by buildHandoff
     let inbound = []; // unanswered fleet messages, a reserved section of the handoff

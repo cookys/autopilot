@@ -447,3 +447,150 @@ test('division after a property named like a keyword does not hide a require', (
     assert.match(reported, new RegExp(`broken reference \\(test file\\): skills/a/${name} -> `));
   }
 });
+
+const THREE_MIB = 3 * 1024 * 1024;
+
+function snapshot(dir) {
+  const out = {};
+  for (const n of walk(dir)) {
+    const abs = path.join(dir, n);
+    const st = fs.lstatSync(abs);
+    if (st.isSymbolicLink()) out[n] = { link: fs.readlinkSync(abs), mode: st.mode };
+    else out[n] = { data: fs.readFileSync(abs), mode: st.mode & 0o777 };
+  }
+  return out;
+}
+
+test('a blob of exactly 3 MiB is exported', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, { 'skills/a/exact.bin': Buffer.alloc(THREE_MIB, 0x61) });
+  const target = path.join(root, 'out');
+  const r = run([target, '--write', '--repo', repo]);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(fs.statSync(path.join(target, 'skills/a/exact.bin')).size, THREE_MIB);
+});
+
+test('a blob of 3 MiB + 1 byte is refused and names the path and size', () => {
+  const { root, repo } = fixture();
+  const size = THREE_MIB + 1;
+  commitExtra(repo, { 'skills/a/over.bin': Buffer.alloc(size, 0x61) });
+  const target = path.join(root, 'out');
+  const r = run([target, '--write', '--repo', repo]);
+  assert.notEqual(r.code, 0);
+  assert.match(r.err, /skills\/a\/over\.bin/);
+  assert.match(r.err, new RegExp(String(size)));
+  assert.equal(fs.existsSync(target), false);
+});
+
+test('an oversized blob under an excluded path does not fail the export', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, { 'tests/huge.bin': Buffer.alloc(THREE_MIB + 1, 0x61) });
+  const target = path.join(root, 'out');
+  const r = run([target, '--write', '--repo', repo]);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(fs.existsSync(path.join(target, 'tests/huge.bin')), false);
+});
+
+test('a NUL byte in an allowed binary extension is exported', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, { 'skills/a/pic.png': Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x0a]) });
+  const r = run([path.join(root, 'out'), '--write', '--repo', repo]);
+  assert.equal(r.code, 0, r.err);
+});
+
+test('a NUL byte in a .txt blob is refused and names the path', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, { 'skills/a/bad.txt': Buffer.from('hi\0there') });
+  const target = path.join(root, 'out');
+  const r = run([target, '--write', '--repo', repo]);
+  assert.notEqual(r.code, 0);
+  assert.match(r.err, /skills\/a\/bad\.txt/);
+  assert.equal(fs.existsSync(target), false);
+});
+
+test('plain text without a NUL is exported', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, { 'skills/a/ok.txt': 'hello\n' });
+  const target = path.join(root, 'out');
+  const r = run([target, '--write', '--repo', repo]);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(fs.readFileSync(path.join(target, 'skills/a/ok.txt'), 'utf8'), 'hello\n');
+});
+
+test('hooks.json ${CLAUDE_PLUGIN_ROOT} paths that are exported are accepted', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, {
+    'hooks/hooks.json': JSON.stringify({ hooks: { Stop: [{ command: 'node ${CLAUDE_PLUGIN_ROOT}/hooks/h.sh' }] } }),
+  });
+  const r = run([path.join(root, 'out'), '--write', '--repo', repo]);
+  assert.equal(r.code, 0, r.err);
+});
+
+test('hooks.json pointing at a path that is not exported is refused and lists it', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, {
+    'hooks/hooks.json': JSON.stringify({ command: 'node ${CLAUDE_PLUGIN_ROOT}/hooks/missing.js --flag' }),
+  });
+  const target = path.join(root, 'out');
+  const r = run([target, '--write', '--repo', repo]);
+  assert.notEqual(r.code, 0);
+  assert.match(r.err, /hooks\/missing\.js/);
+  assert.equal(fs.existsSync(target), false);
+});
+
+test('hooks.json pointing at an excluded tests file is refused', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, {
+    'hooks/hooks.json': JSON.stringify({ command: 'bash ${CLAUDE_PLUGIN_ROOT}/hooks/tests/ht.sh' }),
+  });
+  const r = run([path.join(root, 'out'), '--write', '--repo', repo]);
+  assert.notEqual(r.code, 0);
+  assert.match(r.err, /hooks\/tests\/ht\.sh/);
+});
+
+test('hooks.json that is not valid JSON is refused', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, { 'hooks/hooks.json': '{ not json' });
+  const r = run([path.join(root, 'out'), '--write', '--repo', repo]);
+  assert.notEqual(r.code, 0);
+  assert.match(r.err, /hooks\.json/);
+});
+
+test('--verify-bin runs bin/autopilot.js --help after write and accepts exit 0', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, { 'bin/autopilot.js': 'console.log("usage");\n' });
+  const r = run([path.join(root, 'out'), '--write', '--verify-bin', '--repo', repo]);
+  assert.equal(r.code, 0, r.err);
+});
+
+test('--verify-bin refuses when bin/autopilot.js --help exits 1', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, { 'bin/autopilot.js': 'process.exit(1);\n' });
+  const r = run([path.join(root, 'out'), '--write', '--verify-bin', '--repo', repo]);
+  assert.notEqual(r.code, 0);
+  assert.match(r.err, /autopilot\.js/);
+});
+
+test('--verify-bin skips when the export has no bin/autopilot.js', () => {
+  const { root, repo } = fixture();
+  const r = run([path.join(root, 'out'), '--write', '--verify-bin', '--repo', repo]);
+  assert.equal(r.code, 0, r.err);
+});
+
+test('--verify-bin without --write is a usage error', () => {
+  const { root, repo } = fixture();
+  const r = run([path.join(root, 'out'), '--verify-bin', '--repo', repo]);
+  assert.notEqual(r.code, 0);
+  assert.match(r.err, /usage/);
+  assert.match(r.err, /verify-bin/);
+});
+
+test('the same ref writes identical paths, bytes and modes to two empty targets', () => {
+  const { root, repo } = fixture();
+  const a = path.join(root, 'a');
+  const b = path.join(root, 'b');
+  assert.equal(run([a, '--write', '--repo', repo]).code, 0);
+  assert.equal(run([b, '--write', '--repo', repo]).code, 0);
+  assert.deepEqual(snapshot(a), snapshot(b));
+  assert.equal(walk(a).length, ALLOWED.length);
+});

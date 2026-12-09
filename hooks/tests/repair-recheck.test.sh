@@ -514,6 +514,69 @@ OUT="$(multi_recheck "$WORK/multi-ans-all-fixed.json" "claude-haiku-5/low@claude
 assert_exit_code "$RC" "5" "(g)(j) no_seat exits 5"
 assert_eq "$(json_field "$OUT" findings.length)" "3" "(g)(j) no_seat lists all 3 open blockers across g1..g2"
 assert_eq "$(node -e 'const r=JSON.parse(process.argv[1]).findings;const m=Object.fromEntries(r.map(x=>[x.id,x.from_generation]));process.stdout.write(JSON.stringify([m[process.argv[2]],m[process.argv[3]],m[process.argv[4]]]))' "$OUT" "$F1_ID" "$F2_ID" "$F5_ID")" "[1,2,2]" "(g)(j) findings carries from_generation for every open blocker"
+
+multi_recheck_ledger() { # <ledger> <answer-file> <seats> [prompt-file] [err-file]
+  STUB_ANSWER_FILE="$2" STUB_USAGE='{"input_tokens":10,"output_tokens":2}' STUB_PROMPT_FILE="${4:-}" env -u AUTOPILOT_TOKEN_SEAT -u AUTOPILOT_SESSION_ID \
+    node "$CODE_LOOP" recheck --repo-root "$MCODE" --ledger "$1" --phase pmulti --generation 2 --branch work --seats "$3" </dev/null 2>"${5:-$WORK/multi-recheck.err}"
+}
+
+# ---- (g)(k) unverified Major whose disposition fails rule A is NOT admitted as a blocker ----
+cp -r "$MLD" "$WORK/ledger-k"
+node - "$WORK/ledger-k/review-pmulti/g2/dispositions.json" "$F4_ID" <<'NODE'
+const fs = require('fs');
+const [p, f4Id] = process.argv.slice(2);
+const d = JSON.parse(fs.readFileSync(p, 'utf8'));
+d.findings = d.findings.map((x) => x.id === f4Id ? { id: f4Id, disposition: 'deferred', rationale: 'fails rule A and never verified' } : x);
+fs.writeFileSync(p, `${JSON.stringify(d, null, 2)}\n`);
+NODE
+OUT="$(multi_recheck_ledger "$WORK/ledger-k" "$WORK/multi-ans-all-fixed.json" "gpt-m1/high@codex" "$WORK/k-prompt.md" "$WORK/k.err")"; RC=$?
+assert_exit_code "$RC" "0" "(g)(k) unverified Major failing rule A exits 0: $(tail -2 "$WORK/k.err")"
+assert_eq "$(json_field "$OUT" verdict)" "SHIP-AS-IS" "(g)(k) all verified blockers fixed -> SHIP-AS-IS (unverified Major does not force adjudication)"
+assert_eq "$(json_field "$OUT" policy_reason)" "generation_cap_repair_recheck_passed" "(g)(k) policy_reason passed"
+assert_eq "$(json_field "$OUT" recheck.blocker_count)" "3" "(g)(k) blocker_count excludes unverified Major"
+assert_not_contains "$(cat "$WORK/k-prompt.md")" "$F4_ID" "(g)(k) prompt excludes unverified Major"
+
+# ---- (g)(l) malformed non-array findings in earlier generation is rejected before dispatch ----
+cp -r "$MLD" "$WORK/ledger-l"
+printf '{"schema_version":1,"findings":"not-an-array"}\n' >"$WORK/ledger-l/review-pmulti/g1/findings.json"
+printf '{"results":[{"id":"%s","status":"fixed","reason":"f2 repaired"},{"id":"%s","status":"fixed","reason":"f5 repaired"}]}\n' \
+  "$F2_ID" "$F5_ID" >"$WORK/l-ans-g2-only.json"
+rm -f "$WORK/l-prompt.md"
+OUT="$(multi_recheck_ledger "$WORK/ledger-l" "$WORK/l-ans-g2-only.json" "gpt-m1/high@codex" "$WORK/l-prompt.md" "$WORK/l.err")"; RC=$?
+assert_exit_code "$RC" "1" "(g)(l) non-array g1 findings.json exits 1 instead of false pass"
+assert_contains "$(cat "$WORK/l.err")" "g1/findings.json" "(g)(l) error names malformed g1/findings.json"
+assert_file_absent "$WORK/l-prompt.md" "(g)(l) seat is never dispatched on malformed findings.json"
+
+# ---- (g)(m) unreadable/unparsable dispositions for requested generation falls back to retaining all Critical/Major candidates alongside earlier open blockers ----
+printf '{"results":[{"id":"%s","status":"fixed","reason":"f1 repaired"},{"id":"%s","status":"fixed","reason":"f2 repaired"},{"id":"%s","status":"fixed","reason":"f3 repaired"},{"id":"%s","status":"fixed","reason":"f5 repaired"}]}\n' \
+  "$F1_ID" "$F2_ID" "$F3_ID" "$F5_ID" >"$WORK/m-ans-4fixed.json"
+# finalized target generation with unparsable dispositions.json
+cp -r "$MLD" "$WORK/ledger-m-fin"
+printf '{broken-json\n' >"$WORK/ledger-m-fin/review-pmulti/g2/dispositions.json"
+OUT="$(multi_recheck_ledger "$WORK/ledger-m-fin" "$WORK/m-ans-4fixed.json" "gpt-m1/high@codex" "$WORK/m-fin-prompt.md" "$WORK/m-fin.err")"; RC=$?
+assert_exit_code "$RC" "0" "(g)(m) finalized target gen with unparsable dispositions falls back (exits 0): $(tail -2 "$WORK/m-fin.err")"
+assert_eq "$(json_field "$OUT" verdict)" "FIX-THEN-SHIP" "(g)(m) finalized fallback returns normal recheck outcome"
+assert_eq "$(json_field "$OUT" policy_reason)" "generation_cap_requires_depth_0_adjudication" "(g)(m) finalized fallback adjudicates unrepaired candidate"
+assert_eq "$(json_field "$OUT" recheck.blocker_count)" "5" "(g)(m) finalized fallback retains all g2 Critical/Major candidates alongside earlier g1 open blockers"
+assert_eq "$(json_field "$OUT" findings.0.id)" "$F4_ID" "(g)(m) finalized fallback includes g2 candidate F4"
+assert_contains "$(cat "$WORK/m-fin-prompt.md")" "$F1_ID" "(g)(m) finalized fallback retains earlier g1 open blocker F1"
+assert_contains "$(cat "$WORK/m-fin-prompt.md")" "$F2_ID" "(g)(m) finalized fallback retains g2 candidate F2"
+# non-finalized (collected) target generation with unparsable dispositions.json
+cp -r "$MLD" "$WORK/ledger-m-col"
+node - "$WORK/ledger-m-col/review-pmulti/chain.json" <<'NODE'
+const fs = require('fs');
+const p = process.argv[2];
+const ch = JSON.parse(fs.readFileSync(p, 'utf8'));
+ch[1].status = 'collected';
+delete ch[1].dispositions_path;
+fs.writeFileSync(p, `${JSON.stringify(ch, null, 2)}\n`);
+NODE
+printf '{broken-json\n' >"$WORK/ledger-m-col/review-pmulti/g2/dispositions.json"
+OUT="$(multi_recheck_ledger "$WORK/ledger-m-col" "$WORK/m-ans-4fixed.json" "gpt-m1/high@codex" "$WORK/m-col-prompt.md" "$WORK/m-col.err")"; RC=$?
+assert_exit_code "$RC" "0" "(g)(m) collected target gen with unparsable dispositions falls back (exits 0): $(tail -2 "$WORK/m-col.err")"
+assert_eq "$(json_field "$OUT" recheck.blocker_count)" "5" "(g)(m) collected fallback retains all g2 Critical/Major candidates alongside earlier g1 open blockers"
+assert_contains "$(cat "$WORK/m-col-prompt.md")" "$F1_ID" "(g)(m) collected fallback retains earlier g1 open blocker F1"
+
 unset AUTOPILOT_DISPATCH_REVIEW_SCRIPT AUTOPILOT_STATE_DIR STUB_SEAT_RESPONSE
 
 # Submitted generation-2 dispositions select blockers for repair recheck.

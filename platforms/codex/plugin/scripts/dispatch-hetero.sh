@@ -170,6 +170,14 @@
 #                                              #   advanced past base, the worktree is clean and the log
 #                                              #   has not grown and the agent has no child process for N s (0 disables); ledger note
 #                                              #   ended_after_commit_quiet, status committed
+#       [--needs <a,b>]                        # capabilities this hand requires. Union
+#                                              #   with a brief "Needs:" line. Adds only;
+#                                              #   -name, none, or covering a brief need
+#                                              #   is refused (exit 6, capability_refused)
+#                                              #   before the worktree exists.
+#       [--prefetch-ref <ref>]                 # repeatable. Fetch <ref> from origin into
+#                                              #   the main repo before the worktree.
+#                                              #   A fetch failure exits 6 and does not dispatch.
 #       [--agy-bin agy]                        # alternate binary (test seam)
 #       [--grok-bin grok]                      # alternate binary (test seam)
 #       [--codex-bin codex]                    # alternate/pinned codex (test seam; avoids a
@@ -275,7 +283,7 @@
 # OUTPUT: one JSON object on stdout (agent stdout goes to a log file, never
 # stdout — keeps the JSON parseable):
 #   { "status": "committed" | "no_op" | "question_suspected" | "dirty"
-#               | "failure" | "precondition_failed" | "verify_failed",
+#               | "failure" | "precondition_failed" | "verify_failed" | "capability_refused",
 #     "runner": "codex"|"agy"|"grok"|"cc-shim"|"local"|"pi"|"cursor"|"opencode"|"kimi"|"claude-native"|"qoderclicn", "model": "...",   # engine provenance (model = --model)
 #     "resolved_runner": "cc-shim", "endpoint": "<qwen_local by default, or the listed --endpoint>",   # only when --runner local
 #     "gateway_token": "lane-file"|"endpoint",   # only when --runner local; which auth source won, never the secret
@@ -671,6 +679,8 @@ MISSION_NOOP_GRAPH_NODE=""
 CAMPAIGN_STRICT_AUTHORITY=0
 CAMPAIGN_PROJECTION_BOUND=0
 RUNNER="auto"
+NEEDS_FLAG_PARTS=()
+PREFETCH_REFS=()
 PACE_ROLE=""
 ENGINE_CHOICE_JSON=""
 PACE_CHOICE_JSON=""
@@ -797,6 +807,7 @@ SANDBOX="off"          # --sandbox off|bwrap (cc-shim, or the one cloud fallback
 SANDBOX_SUPPLIED=0
 AGY_EDIT_ONLY_MODE="${AUTOPILOT_AGY_EDIT_ONLY:-0}"  # --agy-edit-only (agy only)
 SANDBOX_TMP=""         # bwrap: this dispatch's own writable scratch dir (made by the cc-shim arm, removed after the worker)
+PER_REQUEST_TOKENS_JSON="null"  # cc-shim transcript rows; read before the config dir is reaped; null otherwise
 # BL-0435: set on the cloud-seat re-exec after a failed endpoint pre-probe. Empty on the first attempt.
 FELL_BACK_JSON="${AUTOPILOT_HETERO_FELL_BACK_JSON:-}"
 FELL_BACK_LOGGED=0
@@ -1650,12 +1661,18 @@ NODE
   local evidence_pack_json="null"
   [ -n "${EVIDENCE_PACK_WRITTEN:-}" ] && evidence_pack_json="\"$(_flat_json_escape "$EVIDENCE_PACK_WRITTEN")\""
   tip_verify_fields="$tip_verify_fields$broker_fields, \"local_fallback\": ${LOCAL_FALLBACK_JSON:-null}, \"local_slots\": ${LOCAL_SLOTS_JSON:-null}, \"local_lease\": $(local_lease_json), \"shed\": ${SHED_ROUTE_JSON:-null}, \"target_precommit\": $(target_precommit_json), \"evidence_pack\": ${evidence_pack_json}, \"claude_home_deny_hits\": ${CLAUDE_HOME_DENY_HITS:-0}"
+  local per_request_tokens_fields=""
+  if [ "${IS_CCSHIM:-0}" -eq 1 ]; then
+    local _prt_emit="${PER_REQUEST_TOKENS_JSON:-null}"
+    _prt_emit="$(printf '%s' "$_prt_emit" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const j=JSON.parse(s);process.stdout.write(Array.isArray(j)?JSON.stringify(j):"null")}catch{process.stdout.write("null")}})' || printf 'null')"
+    per_request_tokens_fields=", \"per_request_tokens\": ${_prt_emit:-null}"
+  fi
   if [ "${SCRATCH:-0}" -eq 1 ]; then
     tip_verify_fields="$tip_verify_fields, \"scratch\": {\"dir\": \"$(_flat_json_escape "${SCRATCH_DIR:-}")\", \"files\": ${SCRATCH_FILES:-0}, \"gate_result\": \"allowed\", \"rejected_manifest\": \"$(_flat_json_escape "${SCRATCH_REJECTED_FILE:-}")\"}"
   fi
   hetero_log_fallback "$1"
   local _emit_json
-  _emit_json="$(printf '{ "status": "%s", "runner": "%s", "model": "%s", "containment": "%s", "contained": %s, "branch": "%s", "base": "%s", "commit": %s, "files_changed": %s, "insertions": %s, "deletions": %s, "worktree": %s, "agent_log": "%s", "error": %s, "dispatcher_called": %s, "model_calls": %s, "mutation_attempts": %s, "gate_attempts": %s, "resources_created": %s, "zero_diff_receipt_digest": %s, "skill_mode_effective": "%s", "skills_injected": %s, "orphan_worktree": %s, "run_id": %s, "usage": %s, "num_turns": %s, "wall_secs": %s, "duplex": %s, "provider_session_id": %s, "provider_session_reused": %s, "worktree_reused": %s, "retention_lease": %s%s%s%s%s%s%s%s%s%s%s%s%s }\n' \
+  _emit_json="$(printf '{ "status": "%s", "runner": "%s", "model": "%s", "containment": "%s", "contained": %s, "branch": "%s", "base": "%s", "commit": %s, "files_changed": %s, "insertions": %s, "deletions": %s, "worktree": %s, "agent_log": "%s", "error": %s, "dispatcher_called": %s, "model_calls": %s, "mutation_attempts": %s, "gate_attempts": %s, "resources_created": %s, "zero_diff_receipt_digest": %s, "skill_mode_effective": "%s", "skills_injected": %s, "orphan_worktree": %s, "run_id": %s, "usage": %s, "num_turns": %s, "wall_secs": %s, "duplex": %s, "provider_session_id": %s, "provider_session_reused": %s, "worktree_reused": %s, "retention_lease": %s%s%s%s%s%s%s%s%s%s%s%s%s%s }\n' \
     "$1" "$runner" "$(_flat_json_escape "$MODEL")" "$CONTAINMENT" "$contained_json" "$(_flat_json_escape "$BRANCH")" "$(_flat_json_escape "$BASE")" \
     "$commit_json" "${3:-0}" "${4:-0}" "${5:-0}" \
     "$wt_json" "$(_flat_json_escape "${LOG:-}")" "$err_json" \
@@ -1666,7 +1683,7 @@ NODE
     "$run_id_json" "$usage_json" "$num_turns_json" "$wall_json" "$duplex_json" \
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields" "$identity_fields" \
-    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields")"
+    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "$per_request_tokens_fields")"
   printf '%s\n' "$_emit_json"
   # dispatch_usage/1 ledger row (never affects the result or the exit code; see lib/dispatch-usage.js).
   printf '%s' "$_emit_json" | node "$SELF_DIR/lib/dispatch-usage.js" append --from-result - --role "${AUTOPILOT_DISPATCH_ROLE:-implementer}" \
@@ -2472,6 +2489,22 @@ die_precondition() {
     "$runner" "$(_flat_json_escape "$MODEL")" "$(_flat_json_escape "$BRANCH")" "$(_flat_json_escape "$BASE")" "$(_flat_json_escape "$1")" \
     "$EFFECTIVE_SKILL_MODE" "$SKILLS_INJECTED_JSON" "$run_id_json" "$duplex_json" "$(fell_back_json_suffix)"
   exit 2
+}
+
+# Selected runner cannot meet --needs / brief Needs:, or --needs tried to lower a need.
+# Exit 6 before any worktree. Status is capability_refused (schemas/dispatch-capability-refusal.schema.json).
+die_capability() {
+  local runner
+  runner="$(current_runner_name)"
+  local run_id_json="null"
+  [ -n "${DISPATCH_RUN_ID:-}" ] && run_id_json="\"$(_flat_json_escape "$DISPATCH_RUN_ID")\""
+  local duplex_json="null"
+  [ "${IS_PI:-0}" -eq 1 ] && duplex_json="\"rpc\""
+  printf '%s\n' "$1" >&2
+  printf '{ "status": "capability_refused", "runner": "%s", "model": "%s", "branch": "%s", "base": "%s", "commit": null, "files_changed": 0, "insertions": 0, "deletions": 0, "worktree": null, "agent_log": null, "error": "%s", "dispatcher_called": false, "model_calls": 0, "mutation_attempts": 0, "gate_attempts": 0, "resources_created": 0, "zero_diff_receipt_digest": null, "skill_mode_effective": "%s", "skills_injected": %s, "run_id": %s, "duplex": %s, "retention_lease": null, "usage": null, "num_turns": null%s }\n' \
+    "$runner" "$(_flat_json_escape "$MODEL")" "$(_flat_json_escape "$BRANCH")" "$(_flat_json_escape "$BASE")" "$(_flat_json_escape "$1")" \
+    "$EFFECTIVE_SKILL_MODE" "$SKILLS_INJECTED_JSON" "$run_id_json" "$duplex_json" "$(fell_back_json_suffix)"
+  exit 6
 }
 
 # --- write sandbox (--sandbox bwrap; cc-shim only) -------------------------------------------
@@ -3395,6 +3428,15 @@ while [ $# -gt 0 ]; do
     --gate-rules) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--gate-rules requires a non-empty file path"; GATE_RULES_FILE="$2"; shift 2 ;;
     --role-kit) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--role-kit requires a non-empty directory path"; ROLE_KIT_DIR="$2"; shift 2 ;;
     --commit-quiet-secs) COMMIT_QUIET_SECS="${2:-}"; shift 2 ;;
+    --needs)
+      [ $# -ge 2 ] && [ -n "${2:-}" ] || die_precondition "--needs requires a comma-separated capability list"
+      NEEDS_FLAG_PARTS+=("$2"); shift 2 ;;
+    --needs=*)
+      [ -n "${1#--needs=}" ] || die_precondition "--needs requires a comma-separated capability list"
+      NEEDS_FLAG_PARTS+=("${1#--needs=}"); shift ;;
+    --prefetch-ref)
+      [ $# -ge 2 ] && [ -n "${2:-}" ] || die_precondition "--prefetch-ref requires a git ref"
+      PREFETCH_REFS+=("$2"); shift 2 ;;
     --agy-bin) AGY_BIN="${2:-}"; BIN_FLAG_AGY=1; shift 2 ;;
     --grok-bin) GROK_BIN="${2:-}"; BIN_FLAG_GROK=1; shift 2 ;;
     --pi-bin) PI_BIN="${2:-}"; BIN_FLAG_PI=1; shift 2 ;;
@@ -4435,6 +4477,34 @@ fi
 if [ "${RUNNER_RESOLVED:-0}" -eq 1 ] \
   && [ "${IS_CODEX:-0}${IS_GROK:-0}${IS_CCSHIM:-0}${IS_PI:-0}${IS_CURSOR:-0}${IS_OPENCODE:-0}${IS_KIMI:-0}${IS_QODER:-0}${IS_CNATIVE:-0}" = "000000000" ]; then
   _AGY_TIMEOUT_CHECK="$(agy_print_timeout "$TIMEOUT")" || die_precondition "$_AGY_TIMEOUT_CHECK"
+fi
+
+# Runner is selected. Refuse a missing capability or a lowering --needs before any
+# later stderr, and before the worktree. Prefetch runs in the main repo.
+_cap_args=(check-needs --runner "$RUNNER")
+[ "${AGY_EDIT_ONLY_MODE:-0}" = "1" ] && _cap_args+=(--agy-edit-only)
+_cap_flag=""
+if [ "${#NEEDS_FLAG_PARTS[@]}" -gt 0 ]; then
+  _cap_flag="$(IFS=,; printf '%s' "${NEEDS_FLAG_PARTS[*]}")"
+fi
+_cap_args+=(--needs "$_cap_flag")
+_cap_brief=""
+if [ -r "${PROMPT_FILE:-}" ]; then
+  _cap_brief="$(awk 'NR<=10 && /^Needs:[ \t]/ { sub(/^Needs:[ \t]+/, ""); print; exit }' "$PROMPT_FILE")"
+fi
+_cap_args+=(--brief-needs "$_cap_brief")
+_cap_msg="$(node "$SELF_DIR/lib/runner-binary.js" "${_cap_args[@]}" 2>&1)" || {
+  die_capability "$(printf '%s\n' "$_cap_msg" | head -n 1)"
+}
+unset _cap_args _cap_flag _cap_brief _cap_msg
+if [ "${#PREFETCH_REFS[@]}" -gt 0 ]; then
+  _pf_top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  [ -n "$_pf_top" ] || die_capability "prefetch_failed: not a git repository"
+  for _pf_ref in "${PREFETCH_REFS[@]}"; do
+    case "$_pf_ref" in -*) die_capability "prefetch_failed: ${_pf_ref} (a ref must not start with -)" ;; esac
+    git -C "$_pf_top" fetch --no-tags -- origin "$_pf_ref" >&2 || die_capability "prefetch_failed: ${_pf_ref}"
+  done
+  unset _pf_top _pf_ref
 fi
 
 # --- --cursor-fast: runner-scoped, never a silent no-op (§3a, Global Constraint 5). ---
@@ -7403,6 +7473,10 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
         --strict-mcp-config --dangerously-skip-permissions --disallowedTools TaskCreate,TaskUpdate,TaskGet,TaskList \
         ${5:+--effort "$5"} ${7:+--settings "$7"} --output-format json < "$3" >"$6"' \
         _ "${WORKER_CWD:-$WT}" "$MODEL" "$CCSHIM_PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "$CCSHIM_ENVELOPE" "${GATE_ARGV[0]-}" "$FLEET_TASK_HEADER" "$CCSHIM_ENV_FILE" "$([ "${LOCAL_RUNNER:-0}" -eq 1 ] && printf 1)" "${SCRATCH_HOME:-$HOME}" "$_ccshim_config" "$CCSHIM_TOKENLESS"
+    # Read the disposable transcript before _reap_ccshim_env_dir deletes CCSHIM_CONFIG_TMP.
+    # bwrap uses $SANDBOX_TMP/claude-config, already folded into _ccshim_config above.
+    _prt_raw="$(node "$SELF_DIR/lib/per-request-tokens.js" --config-dir "$_ccshim_config" --session "${CHILD_SESSION_ID:-}" 2>/dev/null || true)"
+    PER_REQUEST_TOKENS_JSON="$(printf '%s' "$_prt_raw" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const j=JSON.parse(s);process.stdout.write(Array.isArray(j)?JSON.stringify(j):"null")}catch{process.stdout.write("null")}})' || printf 'null')"
     _reap_ccshim_env_dir
   fi
   # The worker is done (success, failure or timeout): the gate file and the settings file go now.

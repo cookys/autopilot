@@ -417,6 +417,37 @@
       "summary": "When true, context-land-gate keeps blocking Stop after T2 with no block cap for seats listed in t2_pct_by_seat (the PM seat by default) until the handoff is written; default false caps Stop blocks at 2."
     },
     {
+      "name": "context_budget.soft_trigger",
+      "kind": "config_key",
+      "audience": "user",
+      "type": "number",
+      "default": 200000,
+      "readers": [
+        "scripts/lib/config-path.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "context_budget.hard_trigger"
+      ],
+      "summary": "Soft land threshold in tokens (default 200000). PostToolUse only records landFire.soft. The Stop gate asks for a handoff when the turn ends and nothing is in flight."
+    },
+    {
+      "name": "context_budget.hard_trigger",
+      "kind": "config_key",
+      "audience": "user",
+      "type": "number",
+      "default": 260000,
+      "readers": [
+        "scripts/lib/config-path.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "context_budget.soft_trigger",
+        "context_budget.t2"
+      ],
+      "summary": "Hard land threshold in tokens (default 260000). At or above it, context-budget follows the current T2 land path even when the window-scaled T2 is higher."
+    },
+    {
       "name": "context_budget.auto_restart",
       "kind": "config_key",
       "audience": "user",
@@ -448,6 +479,41 @@
         "context_budget.auto_restart"
       ],
       "summary": "Seat names that never auto-restart."
+    },
+    {
+      "name": "context_budget.auto_action",
+      "kind": "config_key",
+      "audience": "user",
+      "type": "enum",
+      "allowed": [
+        "clear",
+        "restart"
+      ],
+      "default": "clear",
+      "readers": [
+        "scripts/lib/config-path.js",
+        "hooks/lib/seat-auto-restart.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "context_budget.auto_restart"
+      ],
+      "summary": "Courier command after a landed handoff when auto_restart is on: clear (default; fleet seat clear) or restart (fleet seat restart --mode fresh --source hook)."
+    },
+    {
+      "name": "context_budget.fingerprint_files",
+      "kind": "config_key",
+      "audience": "user",
+      "type": "array",
+      "default": [],
+      "readers": [
+        "scripts/lib/config-path.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "context_budget.auto_action"
+      ],
+      "summary": "Absolute paths hashed into the session startup fingerprint, in addition to hooks.json, plugin.json, and .mcp.json. Paths under $HOME/.claude are skipped."
     },
     {
       "name": "accounts.quota_probe_demand",
@@ -5936,6 +6002,19 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_SEAT",
+      "kind": "env",
+      "audience": "user",
+      "group": "hooks",
+      "default": null,
+      "readers": [
+        "hooks/pm-terminal-call-guard.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Seat name written to the seat field of the terminal-guard waive audit rows when FLEET_MEMBER is not set (FLEET_MEMBER wins); the weekly usage report groups waive_count by that seat. Unset gives \"unknown\"."
+    },
+    {
       "name": "AUTOPILOT_SESSION",
       "kind": "env",
       "audience": "internal",
@@ -7590,6 +7669,42 @@
       "summary": "Environment override of subagent_budget.mode."
     },
     {
+      "name": "AUTOPILOT_SUBAGENT_CAP_CACHE_READ",
+      "kind": "env",
+      "audience": "user",
+      "group": "hooks",
+      "default": "8000000",
+      "readers": [
+        "hooks/subagent-self-cap.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "summary": "Per-subagent ceiling on the transcript's cache_read_input_tokens sum (subagent-self-cap hook); a positive integer overriding the 8000000 default."
+    },
+    {
+      "name": "AUTOPILOT_SUBAGENT_CAP_CTX",
+      "kind": "env",
+      "audience": "user",
+      "group": "hooks",
+      "default": "120000",
+      "readers": [
+        "hooks/subagent-self-cap.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "summary": "Per-subagent ceiling on the last usage's input + cache_read + cache_creation (subagent-self-cap hook); a positive integer overriding the 120000 default."
+    },
+    {
+      "name": "AUTOPILOT_SUBAGENT_SELF_CAP",
+      "kind": "env",
+      "audience": "user",
+      "group": "hooks",
+      "default": null,
+      "readers": [
+        "hooks/subagent-self-cap.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "summary": "Set to 0 to disable the subagent-self-cap hook entirely."
+    },
+    {
       "name": "AUTOPILOT_SUBAGENT_BUDGET_RUNAWAY_MULTIPLE",
       "kind": "env",
       "audience": "user",
@@ -8214,6 +8329,19 @@
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
       "summary": "Set to \"0\" to stop the PreCompact hook printing its guidance text for the summarizer."
+    },
+    {
+      "name": "AUTOPILOT_PREPUSH_VALIDATE",
+      "kind": "env",
+      "audience": "user",
+      "group": "project",
+      "default": "block",
+      "readers": [
+        ".githooks/pre-push"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "pre-push validate gate on develop and main. warn prints failures and allows the push; any other value blocks."
     },
     {
       "name": "AUTOPILOT_PROTECTED_BRANCHES",

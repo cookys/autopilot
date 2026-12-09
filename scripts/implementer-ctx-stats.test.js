@@ -172,6 +172,52 @@ test('8 dist max: 200k samples must not overflow the stack, empty stays null', (
   assert.deepStrictEqual(M.dist([], [50]), { n: 0, p50: null, max: null });
 });
 
+test('10 zero-length intervals count as concurrency 1; markdown has no raw null', () => {
+  const f = fixture();
+  fs.writeFileSync(path.join(f.runs, 'z0.manifest.json'), JSON.stringify({
+    run_id: 'r-qwen0', role: 'implementer', runner: 'local', model: 'Qwen3-27B',
+    started_epoch: NOW - 50, ended_epoch: NOW - 50, final_status: 'committed',
+  }));
+  const r = M.buildStats(opts(f));
+  const c = r.engines['local-27b'].concurrency;
+  assert.strictEqual(c.intervals, 1);
+  assert.strictEqual(c.peak, 1);
+  assert.strictEqual(c.typical, null);
+  const md = M.renderMd(r);
+  assert.ok(!md.includes('null'), md);
+  assert.ok(md.includes('—/1'));
+});
+
+test('11 ledger per_request_tokens feeds per_request_receipt and leaves per_run unchanged', () => {
+  const f = fixture();
+  const row = (o) => JSON.stringify(Object.assign({ role: 'implementer' }, o)) + '\n';
+  fs.appendFileSync(path.join(f.state, 'dispatch-usage-202612.jsonl'),
+    row({
+      run_id: 'r-glm1', runner: 'local', model: 'GLM-5.3-Flash-NVFP4', status: 'committed',
+      started_at: NOW - 1000, ended_at: NOW - 500, wall_secs: 500,
+      usage: { input_tokens: 1000, output_tokens: 100, cache_read_input_tokens: 3000 },
+      per_request_tokens: [
+        { model: 'glm', ts: NOW - 800, input_tokens: 100, cached_input_tokens: 40, output_tokens: 10, stream: true },
+        { model: null, ts: null, input_tokens: null, cached_input_tokens: null, output_tokens: null, stream: true },
+      ],
+    }));
+  const before = M.buildStats(opts(fixture()));
+  const r = M.buildStats(opts(f));
+  const g = r.engines['local-glm'];
+  assert.strictEqual(g.per_request_receipt.n, 2);
+  assert.strictEqual(g.per_request_receipt.n_usage_null, 1);
+  assert.strictEqual(g.per_request_receipt.n_runs_with_receipt, 1);
+  assert.strictEqual(g.per_request_receipt.input_tokens.n, 1);
+  assert.strictEqual(g.per_request_receipt.input_tokens.p50, 100);
+  assert.strictEqual(g.per_request_receipt.input_tokens.p90, 100);
+  assert.strictEqual(g.per_request_receipt.input_tokens.max, 100);
+  assert.strictEqual(g.per_request_receipt.cached_input_tokens.max, 40);
+  assert.strictEqual(g.per_request_receipt.output_tokens.max, 10);
+  assert.deepStrictEqual(g.per_run, before.engines['local-glm'].per_run);
+  assert.ok(g.missing.includes('per_request_receipt_missing') === false);
+  assert.ok(r.engines.grok.missing.includes('per_request_receipt_missing'));
+});
+
 test('9 negative control: transcript data suppresses sonnet missing codes', () => {
   const f = fixture();
   const r = M.buildStats(opts(f));

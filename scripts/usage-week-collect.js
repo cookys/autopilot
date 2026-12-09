@@ -9,7 +9,7 @@ const readline = require('node:readline');
 const { execFileSync } = require('node:child_process');
 const { parseArgs } = require('node:util');
 const { lex, normalize } = require('../hooks/lib/bash-lexer');
-const { statsPath } = require('../hooks/_shared/hook-log');
+const { statsPath, logPath } = require('../hooks/_shared/hook-log');
 const { parsePeers } = require('./lib/fleet-peers');
 const { USAGE_KEYS } = require('./lib/dispatch-usage');
 const { stateDir } = require('./lib/state-dir');
@@ -404,12 +404,26 @@ async function collect(args) {
   if (await readRows(file, diagnostics.gates, row => {
     if (inWindow(Date.parse(row.at), window, diagnostics.gates) && row.result === 'block' && name(row.hook)) increment(gates.by_hook, row.hook);
   })) gates.flag = 'measured';
+  // Waive audit (PM ruling A): one allow row with rule `waive_accept` in the pm-terminal-call-guard
+  // decision log is one server-side waive the guard let through. One waive also writes a
+  // `waive_followup`/`waive_followup_missing` receipt row for the same waive — counting every
+  // waive_* rule would count it twice. Counted per seat (the audit row's `seat` field; log rows
+  // from before that field existed, or with a junk seat, land on `unknown`). Same read pattern as
+  // the gates.
+  const waive = { by_seat: dict(), flag: 'unavailable' };
+  const hookLog = args['state-dir'] ? path.join(state, 'hook-log.jsonl') : logPath();
+  if (await readRows(hookLog, diagnostics.gates, row => {
+    if (inWindow(Date.parse(row.at), window, diagnostics.gates) && row.hook === 'pm-terminal-call-guard' &&
+        row.decision === 'allow' && row.rule === 'waive_accept') {
+      increment(waive.by_seat, (typeof row.seat === 'string' && validSeatName(row.seat)) ? row.seat : 'unknown');
+    }
+  })) waive.flag = 'measured';
   for (const [key, absent] of [['dispatch', ledger.flag === 'unavailable'], ['transcript', !readableTranscripts], ['gates', gates.flag === 'unavailable']]) {
     if (absent) for (const k of Object.keys(diagnostics[key])) if (!diagnostics[key][k].value) diagnostics[key][k] = cell();
   }
   return { schema: SCHEMA, host, week: window.week, exported_at: new Date(window.now).toISOString(),
     period: { start: new Date(window.start).toISOString(), end: new Date(window.end).toISOString(), sample: !!args.days },
-    seats, dispatch, gates, diagnostics };
+    seats, dispatch, gates, waive, diagnostics };
 }
 
 if (require.main === module) {

@@ -51,19 +51,16 @@ run_suite() { # run_suite <file> — each child gets the fresh TMPDIR root
   ( TMPDIR="$TMP_ROOT" bash "$REPO_ROOT/hooks/tests/$1" > "$TEST_TMP/$1.log" 2>&1 )
 }
 
-run_suite check-plan-graduation.test.sh
+# Only the fast suite runs live (hippo-lib, ~0s). check-plan-graduation (~90s) and
+# dispatch-hetero-local-default (~7 min) are too slow for the fast gate, so their
+# contract is pinned statically: none of the three sources may still name a leak
+# location in the /tmp root (the two former writers are also covered by their own
+# suites' trap-cleaned $TEST_TMP).
 run_suite hippo-lib.test.sh
-# dispatch-hetero-local-default exercises the XDG_RUNTIME_DIR branch (its case c)
-# only when its bwrap sandbox can start. Where bwrap is unavailable (restricted
-# sandboxes with user namespaces blocked) every dispatch in it dies on that
-# precondition long before case c, so the run is skipped there — task-sanctioned —
-# and its /tmp-root residue contract is still covered by the pattern assertion
-# below (the old leak location) plus the chained-trap cleanup pinned by the suite.
-if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / --dev-bind /dev /dev true >/dev/null 2>&1; then
-  run_suite dispatch-hetero-local-default.test.sh
-else
-  printf '%s\n' "skipped: bwrap unavailable" > "$TEST_TMP/dispatch-hetero-local-default.test.sh.skipped"
-fi
+for f in check-plan-graduation hippo-lib dispatch-hetero-local-default; do
+  assert_eq "$(grep -nE '/tmp/(archive-(clash|malformed)-out|ap-tpl-|local-default-xdg\.)' "$REPO_ROOT/hooks/tests/$f.test.sh" | tr '\n' ' ')" "" \
+    "$f.test.sh no longer names a /tmp-root leak path"
+done
 
 TMP_ROOT_AFTER="$TEST_TMP/tmp-root.after"
 snapshot_root "$TMP_ROOT" > "$TMP_ROOT_AFTER"

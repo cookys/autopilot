@@ -8229,6 +8229,19 @@
       "summary": "Set to \"0\" to stop the PreCompact hook printing its guidance text for the summarizer."
     },
     {
+      "name": "AUTOPILOT_PREPUSH_VALIDATE",
+      "kind": "env",
+      "audience": "user",
+      "group": "project",
+      "default": "block",
+      "readers": [
+        ".githooks/pre-push"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "pre-push validate gate on develop and main. warn prints failures and allows the push; any other value blocks."
+    },
+    {
       "name": "AUTOPILOT_PROTECTED_BRANCHES",
       "kind": "env",
       "audience": "user",

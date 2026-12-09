@@ -648,7 +648,8 @@ cp "$REPO_ROOT/scripts/lib/personal-data-patterns.js" "$LR/scripts/lib/personal-
 cp "$REPO_ROOT/hooks/_shared/secret-patterns.js" "$LR/hooks/_shared/secret-patterns.js"
 printf '{"version":1,"entries":[]}\n' > "$LR/scripts/leak-guard-registry.json"
 printf 'root %s/r\n' "$PERSONAL" > "$LR/src/rootleak.txt"
-git -C "$LR" add src/rootleak.txt
+printf '%s\n' '#!/bin/bash' 'exit 0' > "$LR/scripts/validate.sh"
+git -C "$LR" add src/rootleak.txt scripts/validate.sh
 git -C "$LR" commit -q -m "root with a leak"
 ROOTLEAK="$(git -C "$LR" rev-parse HEAD)"
 assert_eq "$(git -C "$LR" rev-list --max-parents=0 HEAD)" "$ROOTLEAK" "push-root: the leak commit is a root"
@@ -665,9 +666,10 @@ assert_contains "$LG_PUSH_OUT" "rootleak.txt" "push-root: the leak in the root c
 # Green twin: a different root with no leak, still an empty remote, passes.
 git -C "$LR" checkout -q --orphan cleanroot
 git -C "$LR" rm -rfq .
-mkdir -p "$LR/src"
+mkdir -p "$LR/src" "$LR/scripts"
 echo clean > "$LR/src/clean.txt"
-git -C "$LR" add src/clean.txt
+printf '%s\n' '#!/bin/bash' 'exit 0' > "$LR/scripts/validate.sh"
+git -C "$LR" add src/clean.txt scripts/validate.sh
 git -C "$LR" commit -q -m "clean root"
 ROOTCLEAN="$(git -C "$LR" rev-parse HEAD)"
 assert_eq "$(git -C "$LR" rev-parse --verify --quiet "${ROOTCLEAN}^" 2>/dev/null || true)" "" "push-root twin: the clean commit has no parent"

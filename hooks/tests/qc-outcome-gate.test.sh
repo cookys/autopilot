@@ -20,6 +20,7 @@ cp "$REPO_ROOT/scripts/lib/resolve-config.sh" "$SBX/scripts/lib/resolve-config.s
 cp "$REPO_ROOT/scripts/lib/qc-evidence.sh" "$SBX/scripts/lib/qc-evidence.sh"
 cp "$REPO_ROOT/scripts/affected-suites.js" "$SBX/scripts/affected-suites.js"
 cp "$REPO_ROOT/scripts/lib/repo-layout.js" "$SBX/scripts/lib/repo-layout.js"   # affected-suites reads its repo paths from the layout registry
+cp "$REPO_ROOT/scripts/lib/big-tmp.js" "$SBX/scripts/lib/big-tmp.js"   # affected-suites.js loads it at startup
 cp "$REPO_ROOT/scripts/check-test-outcome.js" "$SBX/scripts/check-test-outcome.js"
 cp "$HOOK" "$SBX/.githooks/pre-push"; chmod +x "$SBX/.githooks/pre-push"
 printf 'echo widget\n' > "$SBX/scripts/bl0050-widget.sh"
@@ -27,6 +28,7 @@ printf 'echo widget\n' > "$SBX/scripts/bl0050-widget.sh"
 printf 'echo "scripts/bl0050-widget.sh"\nexit 0\n' > "$SBX/hooks/tests/bl0050-widget.test.sh"
 printf 'exit 0\n' > "$SBX/hooks/tests/check-js-syntax.test.sh"
 chmod +x "$SBX/hooks/tests/bl0050-widget.test.sh" "$SBX/hooks/tests/check-js-syntax.test.sh"
+printf '%s\n' '#!/bin/bash' 'exit 0' > "$SBX/scripts/validate.sh"
 
 git -C "$SBX" init -q -b main
 git -C "$SBX" config user.email t@local
@@ -268,6 +270,7 @@ cp "$REPO_ROOT/scripts/lib/resolve-config.sh" "$SBX2/scripts/lib/resolve-config.
 cp "$REPO_ROOT/scripts/lib/qc-evidence.sh" "$SBX2/scripts/lib/qc-evidence.sh"
 cp "$REPO_ROOT/scripts/affected-suites.js" "$SBX2/scripts/affected-suites.js"
 cp "$REPO_ROOT/scripts/lib/repo-layout.js" "$SBX2/scripts/lib/repo-layout.js"
+cp "$REPO_ROOT/scripts/lib/big-tmp.js" "$SBX2/scripts/lib/big-tmp.js"
 cp "$REPO_ROOT/scripts/check-test-outcome.js" "$SBX2/scripts/check-test-outcome.js"
 cp "$HOOK" "$SBX2/.githooks/pre-push"; chmod +x "$SBX2/.githooks/pre-push"
 printf 'echo widget\n' > "$SBX2/scripts/bl0050-widget.sh"

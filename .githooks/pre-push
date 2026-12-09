@@ -317,6 +317,72 @@ if [ -r "$__M6_RUN" ]; then
   printf '%s\n' "$__PUSH_STDIN" | bash "$__M6_RUN" "$__PUSH_REMOTE" || exit 1
 fi
 
+# --- validate: scripts/validate.sh on the tip pushed to develop or main ---
+# affected-suites does not run this. A fast-forward or a priority push still hits this hook.
+# The tip is not the current worktree: check it out with `git worktree add --detach`, run
+# scripts/validate.sh there, then remove the worktree. A missing script, a checkout failure,
+# or any non-zero exit blocks. AUTOPILOT_PREPUSH_VALIDATE=warn prints the same summary and
+# allows the push. Any other value (including unset) blocks. Other remote refs skip this gate.
+__val_mode="${AUTOPILOT_PREPUSH_VALIDATE:-block}"
+[ "$__val_mode" = "warn" ] || __val_mode=block
+__val_fail=0
+while read -r __val_lref __val_lsha __val_rref __val_rsha; do
+  [ -z "${__val_lsha:-}" ] && continue
+  echo "$__val_lsha" | grep -qE '^0+$' && continue
+  case "${__val_rref:-}" in
+    refs/heads/develop|refs/heads/main) ;;
+    *) continue ;;
+  esac
+  __val_tip="$(git -C "$REPO_ROOT" rev-parse --verify --quiet "${__val_lsha}^{commit}" 2>/dev/null || true)"
+  if [ -z "$__val_tip" ]; then
+    printf 'validate: %s: tip is not a commit - push blocked\n' "${__val_lref:-HEAD}" >&2
+    printf 'Fix the tip so it is a commit, then push again.\n' >&2
+    [ "$__val_mode" = "warn" ] || __val_fail=1
+    [ "$__val_mode" = "warn" ] && printf 'AUTOPILOT_PREPUSH_VALIDATE=warn — allowing the push\n' >&2
+    continue
+  fi
+  __val_parent="$(mktemp -d "${TMPDIR:-/tmp}/prepush-validate.XXXXXX")"
+  __val_wt="$__val_parent/wt"
+  __val_cleanup() {
+    git -C "$REPO_ROOT" worktree remove --force "$__val_wt" >/dev/null 2>&1 || true
+    rm -rf "$__val_parent"
+  }
+  if ! git -C "$REPO_ROOT" worktree add --detach "$__val_wt" "$__val_tip" >/dev/null 2>&1; then
+    printf 'validate: %s: could not check out tip %s - push blocked\n' "${__val_lref:-HEAD}" "$__val_tip" >&2
+    printf 'Fix the checkout error, then push again.\n' >&2
+    rm -rf "$__val_parent"
+    [ "$__val_mode" = "warn" ] || __val_fail=1
+    [ "$__val_mode" = "warn" ] && printf 'AUTOPILOT_PREPUSH_VALIDATE=warn — allowing the push\n' >&2
+    continue
+  fi
+  if [ ! -f "$__val_wt/scripts/validate.sh" ]; then
+    printf 'validate: %s: scripts/validate.sh missing at tip %s - push blocked\n' "${__val_lref:-HEAD}" "$__val_tip" >&2
+    printf 'Fix: add scripts/validate.sh on this tip, then push again.\n' >&2
+    __val_cleanup
+    [ "$__val_mode" = "warn" ] || __val_fail=1
+    [ "$__val_mode" = "warn" ] && printf 'AUTOPILOT_PREPUSH_VALIDATE=warn — allowing the push\n' >&2
+    continue
+  fi
+  __val_out="$(
+    cd "$__val_wt" && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_PREFIX \
+      bash scripts/validate.sh 2>&1
+  )"
+  __val_rc=$?
+  __val_cleanup
+  if [ "$__val_rc" -ne 0 ]; then
+    printf '\n\033[1mvalidate: %s (%s) blocked\033[0m\n%s\n' "${__val_lref:-HEAD}" "$__val_tip" "$__val_out" >&2
+    printf 'Fix the validate failures above in a new commit, then push again.\n' >&2
+    if [ "$__val_mode" = "warn" ]; then
+      printf 'AUTOPILOT_PREPUSH_VALIDATE=warn — allowing the push\n' >&2
+    else
+      __val_fail=1
+    fi
+  fi
+done <<< "$__PUSH_STDIN"
+if [ "$__val_fail" -ne 0 ]; then
+  exit 1
+fi
+
 RESOLVE="$REPO_ROOT/scripts/resolve-qc-gate.sh"
 if [ ! -x "$RESOLVE" ]; then
   # Degrade open (a broken install must not wedge every push), but never silently.

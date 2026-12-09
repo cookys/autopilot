@@ -402,6 +402,7 @@ Set by the layer, not by you: `AUTOPILOT_ACCOUNT` (the alias a child runs as). T
 | `AUTOPILOT_USAGE_ROSTER` | Host labels (comma or space separated) expected to send a weekly usage bundle; missing hosts are marked in the report. | unset |  |
 | `AUTOPILOT_RUNS_WATCH_IDLE_EXIT_S` | Seconds of idleness before the runs watcher exits (positive integer). | unset |  |
 | `AUTOPILOT_RUNS_WATCH_INTERVAL_S` | Seconds between runs watcher polls (positive integer). | unset |  |
+| `AUTOPILOT_PREPUSH_VALIDATE` | pre-push gate that runs `scripts/validate.sh` on the tip pushed to `refs/heads/develop` or `refs/heads/main`. `warn` prints the failure summary and allows the push. Any other value, including unset, blocks. A missing script or a checkout error is a failure. Other remote refs skip the gate. | block |  |
 | `AUTOPILOT_QC_OUTCOME` | Overrides `outcome` in `.claude/qc-gate-config.md` for the pre-push outcome stage: `off`, `warn`, or `block`. `off` skips that stage only (the trailer stage still runs) and prints a one-line notice when the file says warn or block. The same file's `outcome_rerun` (`sample`, `all`, or `none`; default `sample`), `outcome_sample` (default `20`), and `outcome_budget_s` (default `600`) have no environment override. An unknown outcome value falls back to `off`. | off |  |
 
 ## Project-level files (`.claude/`)

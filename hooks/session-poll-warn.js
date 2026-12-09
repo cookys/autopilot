@@ -22,9 +22,10 @@ function pollWarning(toolName, toolInput) {
   if (/(^|__)(CronCreate|ScheduleWakeup)$/.test(name)) return `偵測到 ${name}：${HINT}`;
   if (name === 'Bash') {
     const cmd = String((toolInput && toolInput.command) || '');
-    if (/\bfleet\s+watch\b/.test(cmd) && !/\b(while|until)\b[^\n;]*;?\s*do\b[\s\S]*\bsleep\b/.test(cmd)) return null;
-    if (/\b(while|until)\b[^\n]*(;|\n)\s*do\b[\s\S]*\bsleep\b/.test(cmd) || /\b(while|until)\b[^\n]*\bdo\b[^\n]*\bsleep\b/.test(cmd)) {
-      return `偵測到前景 while/until + sleep 輪詢迴圈：${HINT}`;
+    // Only a sleep inside a while/until loop body (do ... done) counts; a one-off sleep outside the loop does not.
+    const re = /\b(?:while|until)\b[^\n]*?(?:;|\n)\s*do\b([\s\S]*?)\bdone\b/g;
+    for (const m of cmd.matchAll(re)) {
+      if (/\bsleep\b/.test(m[1])) return `偵測到前景 while/until + sleep 輪詢迴圈：${HINT}`;
     }
   }
   return null;

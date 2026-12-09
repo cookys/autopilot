@@ -11,7 +11,9 @@ test('task_progress waiting without waiting_on reminds; with it stays silent', (
   assert.equal(waitingReminder('mcp__fleet__task_progress', { state: 'running' }), null);
 });
 test('task_result in_progress without a waiting_on line reminds; with one (or none) stays silent', () => {
-  assert.ok(waitingReminder('mcp__fleet__task_result', { result: 'in_progress', content: 'working on it' }));
+  assert.ok(waitingReminder('mcp__fleet__task_result', { result: 'in_progress', content: 'still waiting for review' }));
+  assert.ok(waitingReminder('mcp__fleet__task_result', { result: 'in_progress', content: '等待 PM 回覆' }));
+  assert.equal(waitingReminder('mcp__fleet__task_result', { result: 'in_progress', content: 'working on it' }), null);
   assert.equal(waitingReminder('mcp__fleet__task_result', { result: 'in_progress', content: 'x\nwaiting_on: card:d-1234abcd' }), null);
   assert.equal(waitingReminder('mcp__fleet__task_result', { result: 'in_progress', content: 'waiting_on: none' }), null);
   assert.equal(waitingReminder('mcp__fleet__task_result', { result: 'done', content: 'ok' }), null);

@@ -92,16 +92,43 @@ test('requestAfterHandoff sends nothing when the seat is excluded', () => {
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });
 
-test('auto_restart_include: seat outside a non-empty whitelist is never cleared, seat inside is', () => {
+test('auto_restart_include does NOT gate the T2/T3 full-context clear (negative control: seat off the list is still cleared)', () => {
   const fleet = fakeFleet();
   try {
-    const out = call(fleet, { autoRestart: true, autoRestartInclude: ['someone-else--claude'] });
-    assert.equal(out.state.autoRestart.outcome, 'skip-not-included');
-    assert.deepEqual(fleet.argv(), []);
-    const inn = call(fleet, { autoRestart: true, autoRestartInclude: ['worker--claude'] });
-    assert.equal(inn.state.autoRestart.outcome, 'requested');
+    const r = call(fleet, { autoRestart: true, autoRestartInclude: ['someone-else--claude'] }, { tier: 't3' });
+    assert.equal(r.state.autoRestart.outcome, 'requested');
     assert.equal(fleet.argv().length, 1);
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
+});
+
+test('seatIncluded normalises both sides: bare name, full address and @suffix all match', () => {
+  const { seatIncluded } = require('./seat-auto-restart.js');
+  assert.equal(seatIncluded({ autoRestartInclude: [] }, 'x--claude'), true);
+  assert.equal(seatIncluded({ autoRestartInclude: ['worker--claude'] }, 'cookys/h/worker--claude@sess'), true);
+  assert.equal(seatIncluded({ autoRestartInclude: ['cookys/h/worker--claude'] }, 'worker--claude'), true);
+  assert.equal(seatIncluded({ autoRestartInclude: ['worker--claude@abc'] }, 'worker--claude'), true);
+  assert.equal(seatIncluded({ autoRestartInclude: ['other--claude'] }, 'worker--claude'), false);
+});
+
+test('requestAtBoundary: seat off a non-empty whitelist is skipped, seat on it is cleared', () => {
+  const { requestAtBoundary } = require('./seat-auto-restart.js');
+  const fleet = fakeFleet();
+  const addr = 'cookys/testhost/worker--claude';
+  const prev = process.env.FLEET_ADDRESS; process.env.FLEET_ADDRESS = addr;
+  const run = (inc, sub) => {
+    const stateDir = path.join(fleet.dir, 'st' + sub); fs.mkdirSync(stateDir, { recursive: true });
+    const state = {};
+    requestAtBoundary({ sid: 's', state, stateDir, contextTokens: 150000, config: { autoRestart: true, autoRestartInclude: inc }, env: { ...process.env, FLEET_BIN: fleet.bin, FLEET_ADDRESS: addr } });
+    return state.autoRestart.outcome;
+  };
+  try {
+    assert.equal(run(['someone-else--claude'], 'a'), 'skip-not-included');
+    assert.deepEqual(fleet.argv(), []);
+    assert.equal(run(['worker--claude'], 'b'), 'requested');
+  } finally {
+    if (prev === undefined) delete process.env.FLEET_ADDRESS; else process.env.FLEET_ADDRESS = prev;
+    fs.rmSync(fleet.dir, { recursive: true, force: true });
+  }
 });
 
 test('boundaryDecision / requestAtBoundary: >= 120k clears, < 120k does not, 0 disables', () => {

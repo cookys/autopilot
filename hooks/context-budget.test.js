@@ -964,7 +964,7 @@ test('fresh grace holds T2 only while context is under soft_trigger', () => {
 });
 
 // Context lifecycle slice 3b: the fresh-session grace is released by the positive whitelist or by growth.
-function graceRun({ cb, fleetAddr, steps }) {
+function graceRun({ cb, fleetAddr, steps, state }) {
   const liveDir = shmTmp('ctxbud-grace3b-');
   const sid = 'grace3b-sid';
   const env = freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_CONTEXT_BUDGET_T2: '150000' });
@@ -972,7 +972,7 @@ function graceRun({ cb, fleetAddr, steps }) {
   fs.mkdirSync(path.join(env.HOME, '.autopilot'), { recursive: true });
   fs.writeFileSync(path.join(env.HOME, '.autopilot', 'config.json'), JSON.stringify({ context_budget: cb }));
   fs.writeFileSync(path.join(env.AUTOPILOT_CONTEXT_BUDGET_DIR, `${sid}.json`), JSON.stringify({
-    calls: 2, lastT1Context: 0, lastT2Context: 0, lastT3Context: 0, lastContext: 0, observedMax: 0, freshAt: Date.now(),
+    calls: 2, lastT1Context: 0, lastT2Context: 0, lastT3Context: 0, lastContext: 0, observedMax: 0, freshAt: Date.now(), ...(state || {}),
   }));
   let last;
   for (const tokens of steps) {
@@ -999,4 +999,19 @@ test('fresh grace is released by growth since the first measurement (negative: g
   assert.notStrictEqual(held.status, 2, held.stderr);
   const small = graceRun({ cb: { fresh_grace_growth: 80_000 }, steps: [105_000, 160_000] });
   assert.notStrictEqual(small.status, 2, small.stderr);
+});
+
+test('growth baseline is tied to freshAt: a new fresh window restarts it (negative: same window releases)', () => {
+  const oldAt = Date.now() - 3_600_000;
+  // stale baseline 100k stamped for an OLD window: must not release a new window at 160k
+  const rebound = graceRun({ cb: { fresh_grace_growth: 50_000 }, steps: [160_000], state: { freshBase: 100_000, freshBaseAt: oldAt } });
+  assert.notStrictEqual(rebound.status, 2, rebound.stderr);
+  const sameAt = Date.now();
+  const same = graceRun({ cb: { fresh_grace_growth: 50_000 }, steps: [160_000], state: { freshAt: sameAt, freshBase: 100_000, freshBaseAt: sameAt } });
+  assert.strictEqual(same.status, 2, same.stderr);
+});
+
+test('whitelist does not gate the full-context path: seat off the list is still cleared at T3 outside the grace', () => {
+  const r = graceRun({ cb: { auto_restart_include: ['other--claude'] }, fleetAddr: 'cookys/h/worker--claude', steps: [160_000], state: { freshAt: Date.now() - 3_600_000 } });
+  assert.strictEqual(r.status, 2, r.stderr);
 });

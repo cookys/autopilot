@@ -5,7 +5,7 @@
  * Land-as-you-go check (context lifecycle slice 3): a fleet task entering a waiting state without a typed waiting_on
  * keeps its wait target only in conversation memory, which a clear loses. Reminds to add it when:
  *   - task_progress with state "waiting" and no waiting_on, or
- *   - task_result with result "in_progress" and no `waiting_on:` line in content.
+ *   - task_result "in_progress" whose content says waiting / 等待 but has no `waiting_on:` line (plain in_progress never reminds).
  * `waiting_on: none` counts as stated. Other states never remind. Opt out: AUTOPILOT_WAITING_ON_REMIND=0. Fail-open.
  */
 'use strict';
@@ -23,7 +23,10 @@ function waitingReminder(toolName, toolInput) {
     return null;
   }
   if (/(^|__)task_result$/.test(name)) {
-    if ((inp.result || inp.status) === 'in_progress' && !/^\s*waiting_on\s*:/mi.test(String(inp.content || inp.text || '')) && !String(inp.waiting_on || '').trim()) return MSG;
+    const body = String(inp.content || inp.text || '');
+    // Only an in_progress that says it is waiting (waiting / 等待) yet carries no waiting_on line.
+    if ((inp.result || inp.status) === 'in_progress' && /waiting|等待/i.test(body)
+      && !/^\s*waiting_on\s*:/mi.test(body) && !String(inp.waiting_on || '').trim()) return MSG;
   }
   return null;
 }

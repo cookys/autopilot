@@ -277,11 +277,16 @@ function landMessage(label, k, pct, threshold, handoffPath, seat) {
 }
 
 // Store seat name = member part of the fleet address (e.g. `pm--claude`); null when the session has no fleet seat.
-function storeSeat() {
+// The current seat's member name (last address segment, `@` suffix stripped), or '' when unknown. Identity-cached whoami.
+function ownerMember() {
   const { ownerAddress } = require('../scripts/lib/fleet-task.js');
   const addr = ownerAddress();
-  if (!addr) return null;
-  const member = addr.slice(addr.lastIndexOf('/') + 1);
+  return addr ? String(addr).split('/').pop().replace(/@.*$/, '') : '';
+}
+
+function storeSeat() {
+  const member = ownerMember();
+  if (!member) return null;
   return require('../scripts/lib/handoff-store.js').validSeat(member) ? member : null;
 }
 
@@ -422,6 +427,7 @@ module.exports = {
   budgetDecision,
   landMessage,
   storeSeat,
+  ownerMember,
   sessionIdOf,
   stateDirOf,
   sessionHandoffPath,

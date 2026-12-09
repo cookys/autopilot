@@ -19,6 +19,9 @@ test('foreground while + sleep loop warns; fleet watch does not (negative contro
   assert.equal(pollWarning('mcp__fleet__watch', { pid: 1 }), null);
   assert.equal(pollWarning('Bash', { command: 'for i in 1 2 3; do echo $i; sleep 1; done' }), null);
   assert.equal(pollWarning('Bash', { command: 'ls' }), null);
+  // negative control: a one-off sleep outside the loop body is not polling
+  assert.equal(pollWarning('Bash', { command: 'while read l; do echo $l; done < f; sleep 5' }), null);
+  assert.equal(pollWarning('Bash', { command: 'sleep 2 && until [ -f x ]; do true; done' }), null);
 });
 test('process: CronCreate emits a PreToolUse additionalContext and exits 0; opt-out is silent', () => {
   const run = (tool, env = {}) => spawnSync('node', [path.join(__dirname, 'session-poll-warn.js')], {

@@ -435,6 +435,8 @@ assert_contains "$G2_PROMPT" "D5:" "g2 prompt includes D5 rule"
 assert_contains "$G2_PROMPT" "introduced_by_change" "g2 prompt includes introduced_by_change rule"
 assert_contains "$G2_PROMPT" "#<anchor>" "g2 prompt specifies #<anchor> citation rule"
 assert_contains "$G2_PROMPT" "beta body v2 with max retries = 3" "g2 prompt sends changed section Beta"
+assert_contains "$G2_PROMPT" "Partial plan view: changed sections only." "g2 partial prompt states changed sections only"
+assert_contains "$G2_PROMPT" "Unchanged sections not shown: alpha, gamma." "g2 partial prompt lists unseen unchanged anchors"
 assert_not_contains "$G2_PROMPT" "alpha body unchanged" "g2 prompt omits unchanged section Alpha body"
 assert_not_contains "$G2_PROMPT" "gamma body unchanged" "g2 prompt omits unchanged section Gamma body"
 assert_eq "$(json_field "$OUT_G2" convergence.findings.0.introduced_by_change)" "true" "g2 gamma finding carries introduced_by_change=true"
@@ -513,11 +515,55 @@ OUT_DROP="$(run_live_stub tk-drop 1 "$MAN_DROP")"; RC=$?
 assert_exit_code "$RC" "0" "invalid anchor run completes after retry+drop"
 assert_eq "$(wc -l <"$WORK/review-calls" | tr -d ' ')" "2" "invalid anchor retries review seat once (2 calls total)"
 assert_eq "$(json_field "$OUT_DROP" attempts.0.parser_status)" "invalid_section_anchor" "attempt 1 records invalid_section_anchor"
-assert_eq "$(json_field "$OUT_DROP" findings.length)" "0" "invalid anchor finding is dropped from findings"
+assert_eq "$(json_field "$OUT_DROP" findings.length)" "1" "invalid anchor blocking finding is retained as unresolved-locus finding"
+assert_neq "$(json_field "$OUT_DROP" convergence.outcome)" "converged" "dropped blocking finding must not yield converged"
+assert_eq "$(json_field "$OUT_DROP" convergence.outcome)" "continue" "invalid anchor blocking finding yields continue for depth-0 adjudication"
+assert_eq "$(json_field "$OUT_DROP" convergence.unresolved_loci.length)" "1" "unresolved_loci tracks retained invalid-anchor blocking finding"
 assert_eq "$(json_field "$OUT_DROP" dropped_findings.length)" "1" "invalid anchor finding is recorded in dropped_findings"
 assert_eq "$(json_field "$OUT_DROP" dropped_findings.0.reason)" "invalid_section_anchor" "dropped_findings records invalid_section_anchor reason"
+assert_eq "$(json_field "$OUT_DROP" dropped_findings.0.severity)" "blocking" "dropped_findings[0] preserves severity"
+assert_eq "$(json_field "$OUT_DROP" dropped_findings.0.rubric_id)" "R1" "dropped_findings[0] preserves rubric_id"
+assert_eq "$(json_field "$OUT_DROP" dropped_findings.0.class)" "decision-now" "dropped_findings[0] preserves class"
+assert_eq "$(json_field "$OUT_DROP" dropped_findings.0.candidate_blocker)" "true" "dropped_findings[0] preserves candidate_blocker"
+assert_eq "$(json_field "$OUT_DROP" dropped_findings.0.failure_scenario)" "ghost crashes" "dropped_findings[0] preserves failure_scenario"
+assert_eq "$(json_field "$OUT_DROP" dropped_findings.0.evidence)" "ghost missing" "dropped_findings[0] preserves evidence"
+assert_eq "$(json_field "$OUT_DROP" dropped_findings.0.repair)" "fix ghost" "dropped_findings[0] preserves repair"
 printf '%s\n' "$OUT_DROP" >"$WORK/out-drop.json"
 assert_schema_ok "$WORK/out-drop.json" "artifact with dropped_findings passes schema"
+assert_eq "$(node -e 'const fs=require("fs"),lc=require(process.argv[1]);process.stdout.write(String(lc.verifyConvergenceBlock(JSON.parse(fs.readFileSync(process.argv[2],"utf8")).convergence).ok))' "$LC_LIB" "$WORK/out-drop.json")" "true" \
+  "invalid anchor blocking convergence block re-derives cleanly"
+
+# Non-blocking invalid anchor still drops from findings while keeping full dropped_findings entry
+MAN_DROP_NB="$WORK/m-drop-nb.json"
+make_manifest "$MAN_DROP_NB" "plan-drop-nb"
+cat >"$WORK/bad-anchor-nb.json" <<'JSON'
+{
+  "verdict": "CONDITIONAL",
+  "findings": [{
+    "rubric_id": "R1",
+    "class": "future",
+    "severity": "non-blocking",
+    "affected_surface": "Ghost",
+    "claim": "ghost minor note",
+    "evidence": "ghost note evidence",
+    "evidence_reference": "plan:#ghost",
+    "repair": "No current change; follow-up only.",
+    "blocks_next_slice_or_immediate_integrity": false,
+    "cannot_defer_to_spike": false,
+    "failure_scenario": "",
+    "section_anchor": "nonexistent-anchor"
+  }]
+}
+JSON
+: >"$WORK/review-calls"; : >"$WORK/recheck-calls"
+set_stub_env "STUB_REVIEW_RESP=$WORK/bad-anchor-nb.json"
+OUT_DROP_NB="$(run_live_stub tk-drop-nb 1 "$MAN_DROP_NB")"; RC=$?
+assert_exit_code "$RC" "0" "non-blocking invalid anchor run completes after retry+drop"
+assert_eq "$(json_field "$OUT_DROP_NB" findings.length)" "0" "non-blocking invalid anchor finding is dropped from findings"
+assert_eq "$(json_field "$OUT_DROP_NB" dropped_findings.length)" "1" "non-blocking invalid anchor recorded in dropped_findings"
+assert_eq "$(json_field "$OUT_DROP_NB" dropped_findings.0.severity)" "non-blocking" "non-blocking dropped_findings[0] preserves severity"
+assert_eq "$(json_field "$OUT_DROP_NB" dropped_findings.0.rubric_id)" "R1" "non-blocking dropped_findings[0] preserves rubric_id"
+assert_eq "$(json_field "$OUT_DROP_NB" convergence.outcome)" "converged" "non-blocking invalid anchor still converges"
 
 # --- 3c: Prior-check unanswered (invalid / unavailable / no_seat) => 0 review-seat stub calls ---
 setup_unanswered_case() { # <case_name> [family] [runner]
@@ -587,5 +633,60 @@ assert_eq "$(json_field "$OUT_NOSEAT" convergence.outcome)" "cap" "prior-check n
 assert_eq "$(json_field "$OUT_NOSEAT" convergence.handoff_reason)" "prior_checks_unanswered" "prior-check no_seat: handoff_reason is prior_checks_unanswered"
 printf '%s\n' "$OUT_NOSEAT" >"$WORK/out-noseat.json"
 assert_schema_ok "$WORK/out-noseat.json" "prior-check no_seat artifact passes schema"
+
+# --- 3d: g>=2 with no changed sections (unchanged plan or deletion-only edit) sends full plan ---
+# Case (i): identical plan at g2
+MAN_UNCH="$WORK/m-unchanged.json"
+make_manifest "$MAN_UNCH" "plan-unchanged"
+: >"$WORK/review-calls"; : >"$WORK/recheck-calls"
+set_stub_env "STUB_REVIEW_RESP=$WORK/g1-beta-blocker.json"
+OUT_UNCH_G1="$(run_live_stub tk-unch 1 "$MAN_UNCH")"; RC=$?
+assert_exit_code "$RC" "0" "unchanged-plan g1 exits 0"
+FP_UNCH="$(json_field "$OUT_UNCH_G1" findings.0.fingerprint)"
+cat >"$WORK/disp-unch.json" <<JSON
+{"schema_version":1,"logical_plan_id":"plan-unchanged","generation":1,"findings":[{"fingerprint":"$FP_UNCH","disposition":"accepted_blocker","rationale":"check unchanged g2"}]}
+JSON
+cat >"$WORK/recheck-unch.json" <<JSON
+{"results":[{"id":"$FP_UNCH","status":"not_fixed","reason":"plan unchanged"}]}
+JSON
+: >"$WORK/review-calls"; : >"$WORK/recheck-calls"
+set_stub_env "STUB_REVIEW_RESP=$WORK/ready.json" "STUB_RECHECK_RESP=$WORK/recheck-unch.json"
+OUT_UNCH_G2="$(run_live_stub tk-unch 2 "$MAN_UNCH" --disposition-file "$WORK/disp-unch.json")"; RC=$?
+assert_exit_code "$RC" "0" "unchanged-plan g2 exits 0"
+G2_UNCH_PROMPT="$(cat "$PROMPTS/review-1.txt")"
+assert_contains "$G2_UNCH_PROMPT" "alpha body unchanged" "g2 unchanged plan sends full plan (Alpha present)"
+assert_contains "$G2_UNCH_PROMPT" "beta body v3 with max retries = 3 and exponential backoff" "g2 unchanged plan sends full plan (Beta present)"
+assert_contains "$G2_UNCH_PROMPT" "gamma body unchanged" "g2 unchanged plan sends full plan (Gamma present)"
+assert_not_contains "$G2_UNCH_PROMPT" "Partial plan view: changed sections only." "g2 full-plan fallback omits partial-view notice"
+
+# Case (ii): deletion-only edit at g2 (remove # Gamma, leave # Alpha and # Beta unchanged)
+MAN_DEL="$WORK/m-delonly.json"
+make_manifest "$MAN_DEL" "plan-delonly"
+: >"$WORK/review-calls"; : >"$WORK/recheck-calls"
+set_stub_env "STUB_REVIEW_RESP=$WORK/g1-beta-blocker.json"
+OUT_DEL_G1="$(run_live_stub tk-delonly 1 "$MAN_DEL")"; RC=$?
+assert_exit_code "$RC" "0" "deletion-only g1 exits 0"
+FP_DEL="$(json_field "$OUT_DEL_G1" findings.0.fingerprint)"
+cat >"$WORK/disp-del.json" <<JSON
+{"schema_version":1,"logical_plan_id":"plan-delonly","generation":1,"findings":[{"fingerprint":"$FP_DEL","disposition":"accepted_blocker","rationale":"check deletion-only g2"}]}
+JSON
+cat >"$WORK/recheck-del.json" <<JSON
+{"results":[{"id":"$FP_DEL","status":"not_fixed","reason":"still open after deletion"}]}
+JSON
+cat >"$REPO/plan.md" <<'MD'
+# Alpha
+alpha body unchanged with baseline specification text for section alpha
+
+# Beta
+beta body v3 with max retries = 3 and exponential backoff
+
+MD
+: >"$WORK/review-calls"; : >"$WORK/recheck-calls"
+set_stub_env "STUB_REVIEW_RESP=$WORK/ready.json" "STUB_RECHECK_RESP=$WORK/recheck-del.json"
+OUT_DEL_G2="$(run_live_stub tk-delonly 2 "$MAN_DEL" --disposition-file "$WORK/disp-del.json")"; RC=$?
+assert_exit_code "$RC" "0" "deletion-only g2 exits 0"
+G2_DEL_PROMPT="$(cat "$PROMPTS/review-1.txt")"
+assert_contains "$G2_DEL_PROMPT" "alpha body unchanged" "g2 deletion-only edit sends full plan (Alpha present)"
+assert_contains "$G2_DEL_PROMPT" "beta body v3 with max retries = 3 and exponential backoff" "g2 deletion-only edit sends full plan (Beta present)"
 
 finalize_test

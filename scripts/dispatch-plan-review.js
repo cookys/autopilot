@@ -1299,9 +1299,20 @@ function buildPrompt(seat, planBytes, rubricBytes, rubricIds, contextBundle = nu
   const anchorTable = sections
     .map((section) => `${section.anchor}\t${section.heading || '(preamble)'}`)
     .join('\n');
-  const planBody = generation >= 2 && typeof extras.changedText === 'string'
+  const hasChangedText = generation >= 2 && typeof extras.changedText === 'string' && extras.changedText.trim() !== '';
+  const planBody = hasChangedText
     ? extras.changedText
     : planBytes.toString('utf8');
+  const unchangedAnchors = hasChangedText && Array.isArray(extras.unchangedAnchors)
+    ? extras.unchangedAnchors
+    : [];
+  const partialNote = hasChangedText && (!Array.isArray(extras.unchangedAnchors) || unchangedAnchors.length > 0)
+    ? `\nPartial plan view: changed sections only.${
+      unchangedAnchors.length > 0
+        ? ` Unchanged sections not shown: ${unchangedAnchors.join(', ')}.`
+        : ''
+    }`
+    : '';
   const citationRule = generation >= 2
     ? '\nD5: on an unchanged section a finding is blocking only when introduced_by_change is true and failure_scenario cites a changed section as #<anchor> (the token ends at whitespace, ")" or ",") and says how that edit causes the failure. Any other unchanged-section finding is an out-of-scope note.\n'
     : '';
@@ -1332,7 +1343,7 @@ A finding is a blocker candidate if and only if all of these hold: rubric_id is 
 READY is valid only when findings is empty; if any finding exists, use CONDITIONAL or STOP.
 
 Heading anchors (use section_anchor exactly):
-${anchorTable}
+${anchorTable}${partialNote}
 
 <FROZEN_RUBRIC_${nonce}>
 ${rubricBytes.toString('utf8')}
@@ -1823,6 +1834,7 @@ function reviewSeat({
           sectionAnchors,
           attempt,
           manifest.max_attempts_per_seat,
+          rubricIds,
         );
         if (bound.retry) {
           attempts[attempts.length - 1].parser_status = 'invalid_section_anchor';
@@ -2865,17 +2877,25 @@ function main() {
     const curSections = loopConvergence.planSections(planText);
     const sectionAnchors = curSections.map((section) => section.anchor);
     let changedText = null;
+    let unchangedAnchors = [];
     if (opts.generation >= 2 && state.convergence && Array.isArray(state.convergence.sections)) {
       const changedAnchors = loopConvergence.changedLoci(state.convergence.sections, curSections);
-      changedText = curSections
+      const candidateText = curSections
         .filter((section) => changedAnchors.has(section.anchor))
         .map((section) => section.text)
         .join('\n');
+      if (candidateText.trim() !== '') {
+        changedText = candidateText;
+        unchangedAnchors = curSections
+          .filter((section) => !changedAnchors.has(section.anchor))
+          .map((section) => section.anchor);
+      }
     }
     const promptExtras = {
       generation: opts.generation,
       sections: curSections,
       changedText: opts.generation >= 2 ? changedText : null,
+      unchangedAnchors: opts.generation >= 2 && changedText ? unchangedAnchors : [],
     };
     // Policy version 2, generation >= 2: run prior-checks BEFORE dispatching panel seats.
     // When prior-checks go unanswered (no_seat / invalid / unavailable), emit a terminal cap

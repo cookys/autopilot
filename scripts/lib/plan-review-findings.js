@@ -53,9 +53,11 @@ function isCandidateBlocker(raw, rubricIds) {
  */
 function mergeFindingClassification(existing, incoming) {
   if (!existing.failure_scenario && incoming.failure_scenario) existing.failure_scenario = incoming.failure_scenario;
-  if (!existing.section_anchor && incoming.section_anchor) {
+  if ((!existing.section_anchor || !existing.locus_key) && incoming.section_anchor && incoming.locus_key) {
     existing.section_anchor = incoming.section_anchor;
-    if (incoming.locus_key) existing.locus_key = incoming.locus_key;
+    existing.locus_key = incoming.locus_key;
+  } else if (!existing.section_anchor && incoming.section_anchor) {
+    existing.section_anchor = incoming.section_anchor;
   }
   if (incoming.introduced_by_change === true) existing.introduced_by_change = true;
   if (!incoming.candidate_blocker) return;
@@ -79,6 +81,7 @@ function normalizeAndDedupeFindings(seatReviews, rubricIds) {
     for (const raw of seatReview.findings) {
       const validRubric = typeof raw.rubric_id === 'string' && rubricIds.has(raw.rubric_id);
       const candidateBlocker = isCandidateBlocker(raw, rubricIds);
+      const anchorUnresolved = raw.anchor_unresolved === true;
       const sectionAnchor = typeof raw.section_anchor === 'string' && raw.section_anchor.trim()
         ? raw.section_anchor.trim()
         : null;
@@ -88,7 +91,11 @@ function normalizeAndDedupeFindings(seatReviews, rubricIds) {
         class: typeof raw.class === 'string' ? raw.class : null,
         severity: raw.severity,
         affected_surface: raw.affected_surface,
-        ...(sectionAnchor ? { section_anchor: sectionAnchor, locus_key: planLocusKey(rubricId, sectionAnchor) } : {}),
+        ...(sectionAnchor && !anchorUnresolved
+          ? { section_anchor: sectionAnchor, locus_key: planLocusKey(rubricId, sectionAnchor) }
+          : sectionAnchor
+            ? { section_anchor: sectionAnchor }
+            : {}),
         introduced_by_change: raw.introduced_by_change === true,
         claim: raw.claim,
         evidence: raw.evidence,
@@ -231,9 +238,11 @@ function demoteNoReachableScenario(findings, generation, policyVersion = 1) {
  * Bind seat section_anchor values to the plan's computed anchors.
  * A missing anchor is filled only when the plan has exactly one heading section
  * (legacy seat payloads). Any other missing or unknown anchor is invalid: the
- * caller retries the seat once, then drops the finding.
+ * caller retries the seat once, then records the full finding in dropped; a
+ * blocking finding is also retained as an unresolved-locus finding so
+ * plan-convergence tracks it under unresolved:<fp> and never converges silently.
  */
-function bindSectionAnchors(findings, anchors, attempt, maxAttempts) {
+function bindSectionAnchors(findings, anchors, attempt, maxAttempts, rubricIds = null) {
   const allowed = new Set(anchors);
   const headings = anchors.filter((anchor) => anchor !== 'preamble');
   const dropped = [];
@@ -246,10 +255,20 @@ function bindSectionAnchors(findings, anchors, attempt, maxAttempts) {
       if (attempt < maxAttempts) retry = true;
       else {
         dropped.push({
-          claim: finding.claim || '',
+          ...finding,
           section_anchor: anchor || null,
+          ...(rubricIds ? { candidate_blocker: isCandidateBlocker(finding, rubricIds) } : {}),
           reason: 'invalid_section_anchor',
         });
+        if (finding.severity === 'blocking') {
+          const unresolved = {
+            ...finding,
+            section_anchor: anchor || null,
+            anchor_unresolved: true,
+          };
+          delete unresolved.locus_key;
+          kept.push(unresolved);
+        }
       }
       continue;
     }

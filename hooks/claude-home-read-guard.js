@@ -1388,12 +1388,12 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     }
     const here = { ...payload, cwd };
     // Interpreter -c/-e bodies and ssh remote commands: a body that names the path and writes.
-    if (INTERPRETERS.has(cmd) || cmd === 'ssh') { const hit = textWriteDecision(ws.slice(1).join(' '), here, { jsComments: cmd === 'node' }); if (hit) return hit; }
+    if (INTERPRETERS.has(cmd) || cmd === 'ssh') { const hit = textWriteDecision(ws.slice(1).join(' '), here); if (hit) return hit; }
     // Script bodies arriving on stdin (here-doc or pipe): judge the whole command text.
     // Inside a script FILE (depth > 0) judge only this here-doc body or the producer piped into it, not the whole file text.
     if (consumesStdin(cmd, ws.slice(1)) && (/<</.test(depth ? segment : command) || segments.length > 1)) {
       const text = depth ? stdinBodyText(command, segment, segments[si - 1]) : command;
-      const hit = textWriteDecision(text, here, { jsComments: cmd === 'node' }); if (hit) return hit;
+      const hit = textWriteDecision(text, here); if (hit) return hit;
     }
     // A script file that runs: scan its content (first 256 KB) with the same rules; an unreadable path is not blocked here.
     if (depth < 3) {

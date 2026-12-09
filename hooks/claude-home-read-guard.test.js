@@ -346,6 +346,9 @@ test('C5 canonical: inline interpreter writes decide on canonical paths (normali
     `python3 -c "open('${dangling}','w').write('x')"`,
     `node -e "require('fs').writeFileSync('${home}/.claude-profiles/../.claude/settings.json','{}')"`,
     `node -e "require('fs').writeFileSync(process.env.HOME + '/.claude/settings.json','{}')"`,
+    // Inline code and stdin are not comment-masked: a `//` in an earlier argument must not hide the code after it.
+    `node -r //dev/null -e "require('fs').writeFileSync(require('os').homedir()+'/.claude/settings.json','{}')"`,
+    `echo "// x" | node -e "require('fs').writeFileSync(require('os').homedir()+'/.claude/settings.json','{}')"`,
     // A // comment ends at CR, U+2028 and U+2029 too: the code after it is live and must still be judged.
     `node -e "// x\r require('fs').writeFileSync(require('os').homedir()+'/.claude/settings.json','{}')"`,
     `node -e "// x\u2028 require('fs').writeFileSync(require('os').homedir()+'/.claude/settings.json','{}')"`,

@@ -23,7 +23,7 @@
 //
 // Usage: node scripts/kimi-clean-dispatch.js --brief FILE --lane L --role R --tier T0|T1
 //          --source-repo DIR --no-private-data --out RESULT.json [--patch-out FILE] [--model M]
-//          [--timeout-s N] [--run-id ID] [--check-only] [--from-scratch] [--engine kimi|pi-minimax] [--pi-bin PI]
+//          [--timeout-s N] [--run-id ID] [--check-only] [--from-scratch] [--engine kimi|pi-minimax|endpoint] [--endpoint glm|minimax] [--pi-bin PI]
 // Exit: 0 done (or check-only clean), 1 dispatched but not done, 2 refused before anything was sent, 64 usage.
 // Test seams (no real Kimi): AUTOPILOT_KIMI_BROKER_SOCK / _WORK_ROOT / AUTOPILOT_KIMI_GROUP_WRAPPER.
 const fs = require('node:fs');
@@ -40,7 +40,8 @@ const { REPO_SELECTING } = require('../src/status/git-env');
 
 const REVIEW_NOTE = 'Kimi (Moonshot) output: needs review by a non-CN engine before it enters any repo; this path never auto-merges.';
 const SEND_REPO_PREFIX = /^(?:\/run\/user\/\d+|\/dev\/shm|\/tmp)\//;
-const OPTS = new Set(['brief', 'lane', 'role', 'tier', 'source-repo', 'out', 'patch-out', 'model', 'timeout-s', 'run-id', 'engine', 'pi-bin']);
+const OPTS = new Set(['brief', 'lane', 'role', 'tier', 'source-repo', 'out', 'patch-out', 'model', 'timeout-s', 'run-id', 'engine', 'endpoint', 'pi-bin']);
+const ENDPOINT_MODELS = { glm: 'glm-4.6', minimax: 'MiniMax-M2' };
 const FLAGS = new Set(['no-private-data', 'check-only', 'from-scratch']);
 const PI_NOTE = 'From-scratch MiniMax (via pi) output: a non-CN engine (the game lead) must review it before anything is committed into the race repo; MiniMax touched no repo, the patch exists only at --patch-out.';
 const SCRATCH_NOTE = 'From-scratch Kimi output: a non-CN engine (the game lead) must review it before anything is committed into the race repo; Kimi touched no repo, the patch exists only at --patch-out.';
@@ -56,7 +57,8 @@ function parseArgs(argv) {
     if (!OPTS.has(k) || argv[i + 1] === undefined) throw new Refusal('usage', `bad or valueless option ${argv[i]}`);
     a[k] = argv[++i];
   }
-  if (a.engine !== undefined && !['kimi', 'pi-minimax'].includes(a.engine)) throw new Refusal('usage', `unknown --engine ${a.engine} (kimi or pi-minimax)`);
+  if (a.engine !== undefined && !['kimi', 'pi-minimax', 'endpoint'].includes(a.engine)) throw new Refusal('usage', `unknown --engine ${a.engine} (kimi, pi-minimax or endpoint)`);
+  if (a.engine === 'endpoint' && !Object.hasOwn(ENDPOINT_MODELS, a.endpoint)) throw new Refusal('usage', '--endpoint must be glm or minimax');
   for (const k of ['brief', 'lane', 'role', 'tier', 'source-repo', 'out']) if (!a[k]) throw new Refusal('usage', `missing --${k}`);
   return a;
 }
@@ -78,10 +80,10 @@ function underGitTree(dir) {
 }
 
 function entryChecks(a, env) {
-  if (a.engine === 'pi-minimax') {
-    if (!a['from-scratch']) throw new Refusal('engine_needs_scratch', 'pi-minimax takes public-source from-scratch jobs only; pass --from-scratch');
+  if (a.engine === 'pi-minimax' || a.engine === 'endpoint') {
+    if (!a['from-scratch']) throw new Refusal('engine_needs_scratch', a.engine + ' requires --from-scratch');
     scratchEntryChecks(a, env);
-    if (a.tier.toUpperCase() !== 'T0') throw new Refusal('tier', 'pi-minimax accepts tier T0 only (the CN gate takes MiniMax at T0 only)');
+    if (a.engine === 'pi-minimax' && a.tier.toUpperCase() !== 'T0') throw new Refusal('tier', 'pi-minimax accepts tier T0 only (the CN gate takes MiniMax at T0 only)');
     return;
   }
   if (a['from-scratch']) return scratchEntryChecks(a, env);
@@ -152,9 +154,33 @@ function diffDirs(before, after) {
   }).join('\n');
 }
 
-// pi-minimax engine: gate, run pi in the empty sandbox, patch out, delete the sandbox. No broker, no git init.
-function dispatchPi(a, env) {
-  const model = a.model || 'MiniMax-M3';
+function runEndpoint(engine, env, work, home, timeout) {
+  const resolved = spawnSync('bash', [path.join(__dirname, 'resolve-endpoint.sh'), engine.endpoint], { env, encoding: 'utf8' });
+  if (resolved.status !== 0) throw new Refusal('endpoint_unavailable', engine.endpoint);
+  const { base_url, token_env } = JSON.parse(resolved.stdout);
+  const start = Date.now();
+  const r = spawnSync('claude', ['-p', '--setting-sources', '', '--model', engine.model, '--output-format', 'json',
+    '--no-session-persistence', '--strict-mcp-config', '--tools', 'Write,Edit', '--allowedTools', 'Write,Edit'], {
+    cwd: work, env: { PATH: env.PATH, HOME: home, ANTHROPIC_BASE_URL: base_url, ANTHROPIC_AUTH_TOKEN: env[token_env] },
+    input: fs.readFileSync(path.join(work, 'brief.md')), encoding: 'utf8', timeout: timeout * 1000, maxBuffer: 64 * 1024 * 1024,
+  });
+  let report;
+  try { report = JSON.parse(r.stdout); } catch { /* interrupted CLI may return no JSON */ }
+  return { status: r.status === 0 && (!Number.isInteger(report?.num_turns) || report.is_error) ? 1 : r.status,
+    signal: r.signal, rounds: report?.num_turns ?? null, duration_s: (Date.now() - start) / 1000 };
+}
+
+// Both local runners gate the brief before invoking the CLI and share patch collection and cleanup.
+function dispatchSandbox(a, env) {
+  const endpointRun = a.engine === 'endpoint';
+  if (endpointRun) {
+    env = { ...env };
+    require('./lib/load-endpoints-env').loadEndpointsEnv({ env });
+  }
+  const endpoint = endpointRun ? a.endpoint : 'minimax';
+  const model = a.model || (endpointRun ? ENDPOINT_MODELS[endpoint] : 'MiniMax-M3');
+  const engine = { runner: endpointRun ? 'cc-shim' : 'pi', model, endpoint };
+  const tier = a.tier.toUpperCase();
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(model)) throw new Refusal('usage', 'invalid model name');
   const piBin = a['pi-bin'] || 'pi';
   const timeout = Number(a['timeout-s'] || 900);
@@ -167,15 +193,15 @@ function dispatchPi(a, env) {
   const mk = (prefix) => { const d = fs.mkdtempSync(path.join(parent, prefix)); dirs.push(d); return d; };
   try {
     const work = mk('pi-scratch-');
-    if (underGitTree(work)) throw new Refusal('sandbox_git', 'pi-minimax sandbox is under a git work tree');
+    if (underGitTree(work)) throw new Refusal('sandbox_git', 'sandbox is under a git work tree');
     fs.copyFileSync(a.brief, path.join(work, 'brief.md'));
     const gated = listFiles(work);
     const files = [...gated.keys()].map((f) => path.join(work, f));
-    const verdict = gate.check({ runner: 'pi', model, endpoint: 'minimax', cwd: work, files, tier: 'T0', sourceRepo: a['source-repo'], env });
+    const verdict = gate.check({ ...engine, cwd: work, files, tier, sourceRepo: a['source-repo'], env });
     if (!verdict.allowed) throw new Refusal('cn_gate', verdict.line);
     const base = {
-      schema: 'kimi-clean-dispatch/1', lane: a.lane.toLowerCase(), role: a.role, tier: 'T0',
-      engine: { runner: 'pi', model, endpoint: 'minimax' }, needs_non_cn_review: true, review_note: PI_NOTE, auto_merge: false, entry: 'from-scratch',
+      schema: 'kimi-clean-dispatch/1', lane: a.lane.toLowerCase(), role: a.role, tier,
+      engine, needs_non_cn_review: true, review_note: endpointRun ? 'Endpoint output requires review by a non-CN engine.' : PI_NOTE, auto_merge: false, entry: 'from-scratch',
       gate_readback: { allowed: true, family: verdict.family, files_gated: readback(gated), files_sent: readback(gated), sets_equal: true },
     };
     if (a['check-only']) return { code: 0, result: { ...base, mode: 'check-only', sent: false } };
@@ -183,7 +209,7 @@ function dispatchPi(a, env) {
     const before = mk('pi-before-');
     fs.copyFileSync(path.join(work, 'brief.md'), path.join(before, 'brief.md'));
     const sessionDir = mk('pi-session-');
-    const r = spawnSync(process.execPath, [path.join(__dirname, 'lib', 'pi-rpc-run.js'), '--pi-bin', piBin, '--provider', 'minimax', '--model', model,
+    const r = endpointRun ? runEndpoint(engine, env, work, sessionDir, timeout) : spawnSync(process.execPath, [path.join(__dirname, 'lib', 'pi-rpc-run.js'), '--pi-bin', piBin, '--provider', 'minimax', '--model', model,
       '--cwd', work, '--prompt-file', path.join(work, 'brief.md'), '--session-dir', sessionDir], { cwd: work, env, encoding: 'utf8', timeout: timeout * 1000, maxBuffer: 64 * 1024 * 1024 });
     const after = listFiles(work);
     const changed = [...new Set([...after.keys(), ...gated.keys()])].filter((f) => !gated.has(f) || !after.has(f) || gated.get(f).sha256 !== after.get(f).sha256).sort();
@@ -194,7 +220,8 @@ function dispatchPi(a, env) {
       code: done ? 0 : 1,
       result: {
         ...base, mode: 'dispatch', sent: true, run_id: runId, verdict: done ? 'done' : 'agent_failed',
-        reason: done ? 'pi run completed' : `pi run exit ${r.status === null ? `signal ${r.signal}` : r.status}`,
+        ...(endpointRun ? { rounds: r.rounds, duration_s: r.duration_s } : {}),
+        reason: done ? engine.runner + ' run completed' : `${engine.runner} run exit ${r.status === null ? `signal ${r.signal}` : r.status}`,
         ok: done, patch: patchOut, patch_sha256: crypto.createHash('sha256').update(patch).digest('hex'), changed_files: changed,
       },
     };
@@ -205,7 +232,7 @@ function dispatchPi(a, env) {
 
 function dispatch(a, env) {
   entryChecks(a, env);
-  if (a.engine === 'pi-minimax') return dispatchPi(a, env);
+  if (a.engine === 'pi-minimax' || a.engine === 'endpoint') return dispatchSandbox(a, env);
   const model = a.model || client.brokerConfig('kimi', env).defaultModel;
   client.validateModel(model, 'kimi');
   const timeout = Number(a['timeout-s'] || 900);
@@ -293,7 +320,7 @@ function main(argv, env = process.env) {
     const { code, result } = dispatch(a, env);
     fs.writeFileSync(a.out, `${JSON.stringify(result, null, 1)}\n`, { mode: 0o600 });
     process.stdout.write(`${result.mode} ok=${code === 0} needs_non_cn_review=true files_gated=${result.gate_readback.files_gated.length}\n`);
-    process.stderr.write(`${a.engine === 'pi-minimax' ? result.review_note : REVIEW_NOTE}\n`);
+    process.stderr.write(`${result.review_note}\n`);
     return code;
   } catch (e) {
     process.stderr.write(`${e instanceof Refusal ? e.message : `kimi_clean_refused internal: ${e.message}`}\n`);

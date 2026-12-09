@@ -338,3 +338,43 @@ test('pi-minimax: an unknown --engine is a usage error; the default engine is st
   const k = await w.run([...w.good(), '--engine', 'kimi', '--check-only']);
   assert.equal(k.code, 0, k.stderr); assert.equal(k.result.engine.runner, 'kimi');
 }));
+
+const endpointArgs = (w, endpoint, tier) => [...scratchArgs(w, { '--tier': tier }), '--engine', 'endpoint', '--endpoint', endpoint];
+function fakeEndpoint(w, endpoint) {
+  const file = path.join(w.root, 'endpoints.env');
+  const prefix = 'AUTOPILOT_ENDPOINT_' + endpoint.toUpperCase();
+  fs.writeFileSync(file, prefix + '_URL=https://provider.invalid\n' + prefix + '_TOKEN=fixture-secret\n', { mode: 0o600 });
+  fs.writeFileSync(path.join(w.root, 'claude'), `#!/bin/sh
+set -eu
+test "$ANTHROPIC_BASE_URL" = https://provider.invalid
+test "$ANTHROPIC_AUTH_TOKEN" = fixture-secret
+test "$(ls -A)" = brief.md
+cmp - brief.md
+printf '%s\\n' "$PWD" "$@" > "$(dirname "$0")/call"
+echo hello > made.txt
+echo '{"num_turns":3,"is_error":false}'
+`, { mode: 0o755 });
+  return { ...ON, PATH: w.root + ':' + w.env.PATH, AUTOPILOT_ENDPOINTS_ENV: file };
+}
+test('endpoint: public brief runs in clean cwd and produces a reviewed patch', () => world(async (w) => {
+  for (const [name, tier, model] of [['glm', 'T1', 'glm-4.6'], ['minimax', 'T0', 'MiniMax-M2']]) {
+    const r = await w.run(endpointArgs(w, name, tier), fakeEndpoint(w, name));
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(r.result.engine, { runner: 'cc-shim', model, endpoint: name });
+    assert.equal(r.result.rounds, 3); assert.ok(r.result.duration_s >= 0);
+    assert.equal(r.result.needs_non_cn_review, true); assert.equal(r.result.auto_merge, false);
+    const call = fs.readFileSync(path.join(w.root, 'call'), 'utf8').trim().split('\n');
+    assert.ok(call.includes(model)); assert.equal(fs.existsSync(call[0]), false);
+    assert.doesNotMatch(JSON.stringify([r, call]), /fixture-secret/);
+    assert.match(fs.readFileSync(r.result.patch, 'utf8'), /\+hello/);
+  }
+}));
+test('endpoint: gate refuses MiniMax T1 before dispatch', () => world(async (w) => {
+  await refused(w, endpointArgs(w, 'minimax', 'T1'), fakeEndpoint(w, 'minimax'), /restricted_operator_not_public_source/);
+  assert.equal(fs.existsSync(path.join(w.root, 'call')), false);
+}));
+test('endpoint: sandbox under git is refused before dispatch', () => world(async (w) => {
+  fs.mkdirSync(path.join(w.env.XDG_RUNTIME_DIR, '.git'));
+  await refused(w, endpointArgs(w, 'glm', 'T0'), fakeEndpoint(w, 'glm'), /sandbox_git/);
+  assert.deepEqual(leftovers(w), []);
+}));

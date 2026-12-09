@@ -115,6 +115,17 @@ function probeInjection(members) {
   return out;
 }
 
+function normalizeDigest(r) {
+  const d = r && r.digest;
+  if (d && typeof d === 'object' && typeof d.sha16 === 'string' && /^[0-9a-f]{16}$/i.test(d.sha16) && Number.isSafeInteger(d.len) && d.len >= 0) {
+    return `${d.sha16.toLowerCase()}:${d.len}`;
+  }
+  if (typeof d === 'string' && d) return d;
+  if (typeof r?.input_digest === 'string' && r.input_digest) return r.input_digest;
+  if (typeof r?.input_hash === 'string' && r.input_hash) return r.input_hash;
+  return undefined;
+}
+
 async function consume(source, members, start, end, stats) {
   if (!source.path) return;
   const file = safeTarget(source.path);
@@ -167,7 +178,7 @@ async function consume(source, members, start, end, stats) {
     const e = row.evidence[kind] ??= { rows: 0, blocks: 0, rewrites: 0, warnings: 0 };
     if (['allow','pass','block','deny'].includes(result)) {
       (row.pairs ??= {})[kind] ??= [];
-      row.pairs[kind].push({ts,session,tool:r.tool || r.tool_name,digest:r.input_digest || r.input_hash,
+      row.pairs[kind].push({ts,session,tool:r.tool || r.tool_name,digest:normalizeDigest(r),
         blocked:result === 'block' || result === 'deny'});
     }
     e.rows++;

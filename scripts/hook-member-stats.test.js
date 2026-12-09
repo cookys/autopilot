@@ -194,3 +194,71 @@ test('skips vanished or dangling fleet-identity-cache entry when safeTarget retu
     '--days', '2', '--json'], { env }));
   assert.equal(report.host.sessions, 0);
 });
+
+test('pairs new {session, tool, digest: {sha16, len}} rows within 60s across guard-stats and hook-log', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-digest-obj-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const dir = path.join(home, '.local/state/autopilot');
+  fs.mkdirSync(dir, { recursive: true });
+  const base = Date.now() - 300000;
+  const iso = offset => new Date(base + offset).toISOString();
+
+  fs.writeFileSync(path.join(dir, 'guard-stats.jsonl'), [
+    // 1) Matched: same session, tool, sha16, len within 30s
+    { at: iso(0), hook: 'waiting-typed-guard', result: 'block', session: 's1', tool: 'Bash', digest: { sha16: 'aaaaaaaaaaaaaaaa', len: 42 } },
+    { at: iso(30000), hook: 'waiting-typed-guard', result: 'allow', session: 's1', tool: 'Bash', digest: { sha16: 'aaaaaaaaaaaaaaaa', len: 42 } },
+    // 2) Unmatched: different len
+    { at: iso(70000), hook: 'waiting-typed-guard', result: 'block', session: 's1', tool: 'Bash', digest: { sha16: 'bbbbbbbbbbbbbbbb', len: 10 } },
+    { at: iso(90000), hook: 'waiting-typed-guard', result: 'allow', session: 's1', tool: 'Bash', digest: { sha16: 'bbbbbbbbbbbbbbbb', len: 11 } },
+    // 3) Unmatched: > 60s (60001ms)
+    { at: iso(110000), hook: 'waiting-typed-guard', result: 'block', session: 's1', tool: 'Bash', digest: { sha16: 'cccccccccccccccc', len: 20 } },
+    { at: iso(170001), hook: 'waiting-typed-guard', result: 'allow', session: 's1', tool: 'Bash', digest: { sha16: 'cccccccccccccccc', len: 20 } },
+    // 4) Unmatched: different tool
+    { at: iso(180000), hook: 'waiting-typed-guard', result: 'block', session: 's1', tool: 'Bash', digest: { sha16: 'dddddddddddddddd', len: 20 } },
+    { at: iso(195000), hook: 'waiting-typed-guard', result: 'allow', session: 's1', tool: 'Read', digest: { sha16: 'dddddddddddddddd', len: 20 } },
+    // 5) Unmatched: different session
+    { at: iso(210000), hook: 'waiting-typed-guard', result: 'block', session: 's1', tool: 'Bash', digest: { sha16: 'eeeeeeeeeeeeeeee', len: 20 } },
+    { at: iso(225000), hook: 'waiting-typed-guard', result: 'allow', session: 's2', tool: 'Bash', digest: { sha16: 'eeeeeeeeeeeeeeee', len: 20 } },
+  ].map(r => JSON.stringify(r)).join('\n') + '\n');
+
+  fs.writeFileSync(path.join(dir, 'hook-log.jsonl'), [
+    // Exact 60s boundary match on hook-log.jsonl
+    { at: iso(0), hook: 'fleet-send-work-order-guard', decision: 'block', intercepted: true, session: 's9', tool: 'mcp__fleet__send', digest: { sha16: '0123456789abcdef', len: 64 } },
+    { at: iso(60000), hook: 'fleet-send-work-order-guard', decision: 'allow', intercepted: false, session: 's9', tool: 'mcp__fleet__send', digest: { sha16: '0123456789abcdef', len: 64 } },
+  ].map(r => JSON.stringify(r)).join('\n') + '\n');
+
+  const env = { HOME: home, AUTOPILOT_LIVE_DIR: path.join(home, 'live'), PATH: process.env.PATH };
+  const report = JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'hook-member-stats.js'),
+    '--days', '2', '--json'], { env }));
+  const get = name => report.members.find(r => r.member === name);
+  assert.deepEqual(get('waiting-typed-guard').retry, { matched: 1, total: 5, ratio: 0.2 });
+  assert.deepEqual(get('fleet-send-work-order-guard').retry, { matched: 1, total: 1, ratio: 1 });
+
+  const md = execFileSync(process.execPath, [path.join(__dirname, 'hook-member-stats.js'), '--days', '2'], { env, encoding: 'utf8' });
+  assert.match(md, /waiting-typed-guard：1\/5（20\.0%）/);
+  assert.match(md, /fleet-send-work-order-guard：1\/1（100\.0%）/);
+});
+
+test('e2e: real guard-stats emitted by hook-log armStats pairs cleanly in hook-member-stats', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-e2e-pair-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const env = { HOME: home, AUTOPILOT_LIVE_DIR: path.join(home, 'live'), PATH: process.env.PATH };
+  const hook = path.join(__dirname, '..', 'hooks', 'fleet-send-work-order-guard.js');
+  const payload = JSON.stringify({
+    session_id: 'e2e-pair-session',
+    tool_name: 'mcp__fleet__send',
+    tool_input: { to: 'a/b/c', content: '請做 X 然後回報 E2E_CANARY_NO_LEAK' },
+  });
+  // First call: blocked by guard
+  execFileSync(process.execPath, [hook], { input: payload, env, encoding: 'utf8' });
+  // Second call: same session, tool, digest within 60s, allowed
+  execFileSync(process.execPath, [hook], { input: payload, env: { ...env, AUTOPILOT_SEND_WORK_ORDER_GUARD: 'off' }, encoding: 'utf8' });
+
+  const statsRaw = fs.readFileSync(path.join(home, '.local/state/autopilot/guard-stats.jsonl'), 'utf8');
+  assert.ok(!statsRaw.includes('E2E_CANARY_NO_LEAK'));
+
+  const report = JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'hook-member-stats.js'),
+    '--days', '2', '--json'], { env }));
+  const row = report.members.find(r => r.member === 'fleet-send-work-order-guard');
+  assert.deepEqual(row.retry, { matched: 1, total: 1, ratio: 1 });
+});

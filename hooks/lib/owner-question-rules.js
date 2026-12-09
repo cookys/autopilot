@@ -6,6 +6,7 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { configPath } = require('../../scripts/lib/config-path.js');
@@ -568,6 +569,8 @@ function defaultFleetTaskLookup(id) {
 let fleetTaskLookup = defaultFleetTaskLookup;
 // One lookup per task id per evaluation. Null outside an evaluation so the next call re-reads fleet.
 let taskCache = null;
+// Per-evaluation cache for rootState and askGuard.decide so one reasonForTurn never repeats I/O or whoami.
+let evalCache = null;
 
 function setFleetTaskLookup(fn) {
   fleetTaskLookup = typeof fn === 'function' ? fn : defaultFleetTaskLookup;
@@ -577,9 +580,10 @@ function setFleetTaskLookup(fn) {
 function withShowCache(fn) {
   if (taskCache) return fn();
   taskCache = new Map();
+  evalCache = { root: new Map(), seat: new Map() };
   fleetBudgetEnd = null; // a new evaluation gets a new 1 s fleet budget
   try { return fn(); }
-  finally { taskCache = null; fleetBudgetEnd = null; }
+  finally { taskCache = null; evalCache = null; fleetBudgetEnd = null; }
 }
 
 function lookupTask(id) {
@@ -791,12 +795,31 @@ function unresolvedBareIds(text) {
   return out;
 }
 
-function topicedCardIds(texts) {
+function topicedCardIds(texts, wantedIds = null) {
   const ids = new Set();
-  for (const text of texts) {
-    const bare = new Set(unresolvedBareIds(text));
-    for (const [id] of String(text).matchAll(/\bd-[0-9a-f]{8}\b/gi)) {
-      if (!bare.has(id.toLowerCase())) ids.add(id.toLowerCase());
+  const wanted = wantedIds instanceof Set && wantedIds.size ? wantedIds : null;
+  for (let i = texts.length - 1; i >= 0; i -= 1) {
+    const s = String(texts[i]);
+    if (!/\bd-[0-9a-f]{8}\b/i.test(s)) continue;
+    let candidates = null;
+    if (wanted) {
+      candidates = [];
+      for (const [id] of s.matchAll(/\bd-[0-9a-f]{8}\b/gi)) {
+        const lower = id.toLowerCase();
+        if (wanted.has(lower) && !ids.has(lower)) candidates.push(lower);
+      }
+      if (!candidates.length) continue;
+    }
+    const bare = new Set(unresolvedBareIds(s));
+    if (candidates) {
+      for (const lower of candidates) {
+        if (!bare.has(lower)) ids.add(lower);
+      }
+      if (ids.size >= wanted.size) break;
+    } else {
+      for (const [id] of s.matchAll(/\bd-[0-9a-f]{8}\b/gi)) {
+        if (!bare.has(id.toLowerCase())) ids.add(id.toLowerCase());
+      }
     }
   }
   return ids;
@@ -809,10 +832,23 @@ function bareCardReason(ids) {
     + '若為誤判，每個編號各加一行 OWNER-GUARD-FALSE-POSITIVE [bare_card_id] <編號> :: 理由。';
 }
 
+// Fast existence check matching scripts/session-mode.js markerDir/normalizeSessionId so a session
+// without a marker file does not load the 2,200-line session-mode module on every Stop (~30 ms).
+function sessionMarkerExists(sessionId) {
+  if (typeof sessionId !== 'string' || !sessionId) return false;
+  try {
+    const env = envBag();
+    const dir = env.AUTOPILOT_SESSION_MODE_DIR || path.join(os.homedir(), '.autopilot', 'session-mode');
+    const norm = String(sessionId).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+    return fs.existsSync(path.join(dir, `${norm}.json`));
+  } catch { return false; }
+}
+
 // Where this session's root is and whether a card it already opened landed outside it. Fail-open: any error => { root: null, unbound: [] }.
 function rootState(input) {
   try {
     if (typeof input.session_id !== 'string' || !input.session_id) return { root: null, unbound: [] };
+    if (!sessionMarkerExists(input.session_id)) return { root: null, unbound: [] };
     const sm = require('../../scripts/session-mode.js');
     const { root, session } = sm.readSessionRoot(input.session_id, { liveBase: require('../live-session-lib.js').liveBase() });
     if (!root) return { root: null, unbound: [] };
@@ -821,10 +857,24 @@ function rootState(input) {
   } catch { return { root: null, unbound: [] }; }
 }
 
+function cachedRootState(input) {
+  if (!evalCache) return rootState(input);
+  const key = `${input.session_id || ''}\0${input.cwd || ''}`;
+  if (!evalCache.root.has(key)) evalCache.root.set(key, rootState(input));
+  return evalCache.root.get(key);
+}
+
+function cachedSeatDecision(cwd) {
+  if (!evalCache) return askGuard.decide({ env: envBag(), cwd, whoamiBudgetMs: fleetLeftMs });
+  if (!evalCache.seat.has(cwd)) evalCache.seat.set(cwd, askGuard.decide({ env: envBag(), cwd, whoamiBudgetMs: fleetLeftMs }));
+  return evalCache.seat.get(cwd);
+}
+
 // Autonomous = an unexpired orchestrator marker (level l3-l6) for this session. Fail-open: any error => false.
 function isAutonomous(sessionId) {
   try {
     if (typeof sessionId !== 'string' || !sessionId) return false;
+    if (!sessionMarkerExists(sessionId)) return false;
     return require('../../scripts/session-mode.js').isAutonomousSession(sessionId);
   } catch { return false; }
 }
@@ -842,18 +892,33 @@ function oneLine(s) {
   return String(s).replace(/[\r\n]+/g, ' ').replace(/"/g, "'");
 }
 
-function assistantTextsThisTurn(transcript, wholeTranscript = false) {
-  const lines = String(transcript).split('\n');
+// Reverse line scan without splitting the whole transcript string into an array.
+// Pre-filters lines by literal role tokens before JSON.parse and stops once `limit` texts are collected.
+function assistantTextsThisTurnScan(transcript, opts = {}) {
+  const wholeTranscript = opts.wholeTranscript === true;
+  const limit = Number.isFinite(opts.limit) && opts.limit > 0 ? opts.limit : Infinity;
+  const str = String(transcript);
   const texts = [];
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    if (!lines[i].trim()) continue;
+  let hitUserBoundary = false;
+  let end = str.length;
+  while (end > 0 && texts.length < limit) {
+    const nl = str.lastIndexOf('\n', end - 1);
+    const start = nl === -1 ? 0 : nl + 1;
+    const line = str.slice(start, end);
+    end = nl;
+    if (!line || !line.trim()) continue;
+    if (wholeTranscript) {
+      if (!line.includes('"assistant"')) continue;
+    } else if (!line.includes('"assistant"') && !line.includes('"user"')) {
+      continue;
+    }
     let e;
-    try { e = JSON.parse(lines[i]); } catch { continue; }
+    try { e = JSON.parse(line); } catch { continue; }
     const role = e && (e.type || (e.message && e.message.role));
     const content = e && e.message && e.message.content;
     if (role === 'user') {
       const onlyToolResult = Array.isArray(content) && content.length && content.every((b) => b && b.type === 'tool_result');
-      if (!onlyToolResult && !wholeTranscript) break;
+      if (!onlyToolResult && !wholeTranscript) { hitUserBoundary = true; break; }
       continue;
     }
     if (role !== 'assistant') continue;
@@ -862,7 +927,11 @@ function assistantTextsThisTurn(transcript, wholeTranscript = false) {
     if (text.trim()) texts.push(text);
   }
   texts.reverse();
-  return texts;
+  return { texts, hitUserBoundary };
+}
+
+function assistantTextsThisTurn(transcript, wholeTranscript = false, limit = Infinity) {
+  return assistantTextsThisTurnScan(transcript, { wholeTranscript, limit }).texts;
 }
 
 function lastAssistantText(transcript) {
@@ -881,7 +950,7 @@ function collectProblemsNow(text, input) {
   if (input.skipSession) {
     notes.push('session-state checks skipped (card bound to session); pass --session <id>');
   } else {
-    rs = rootState({ session_id: input.session_id, cwd });
+    rs = cachedRootState({ session_id: input.session_id, cwd });
   }
   const unboundIds = !input.skipSession && rs.root && rs.unbound.length
     ? new Set(rs.unbound.map((u) => u.id.toLowerCase())) : null;
@@ -898,7 +967,7 @@ function collectProblemsNow(text, input) {
   // an allowed seat keeps the solo/pm treatment.
   // A turn with no operator question, bare card id or unbound card has nothing for the seat to gate: no whoami, no fleet.
   const seat = hits.length || bare.length || namedUnbound.length
-    ? askGuard.decide({ env: envBag(), cwd, whoamiBudgetMs: fleetLeftMs })
+    ? cachedSeatDecision(cwd)
     : { verdict: 'allow', why: 'no-question' };
   const lane = !namedUnbound.length && seat.verdict !== 'allow';
   const silenced = lane && (REQUEST_ID.test(text) || /\bd-[0-9a-f]{8}\b/i.test(text));
@@ -997,7 +1066,7 @@ function reasonForTurnNow(input, text, prev) {
   // records one hits.jsonl line and one stderr line, and lets the reply stand (rule 3 rollout,
   // same shape as foreman_guard.poll_enforce_from). After the window the same problems block.
   if (problems.length) {
-    const seat = askGuard.decide({ env: envBag(), cwd: input.cwd || process.cwd(), whoamiBudgetMs: fleetLeftMs });
+    const seat = cachedSeatDecision(input.cwd || process.cwd());
     if (seat.verdict === 'warn') {
       const gated = problems.filter((p) => !NON_GATE_RULES.has(p.rule));
       if (gated.length) {
@@ -1019,8 +1088,10 @@ module.exports = {
   setFleetTaskLookup,
   unresolvedBareIds,
   topicedCardIds,
+  bareCardLintOff,
   lastAssistantText,
   assistantTextsThisTurn,
+  assistantTextsThisTurnScan,
   stripForLanguage,
   languageCheck,
   replyLanguageActive,

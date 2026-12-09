@@ -94,6 +94,6 @@ Shared Cursor/Kimi broker transport and clone rail use the cursor-named helpers;
 **Test helpers** — `lib/test-reaper.js` `lib/test-tmux-claude-teardown.sh` `check-test-tmux-claude-teardown.js` `check-test-cli-timeout.js` `runaway-scan.sh` `check-test-bg-reap.js`
 
 
-**Setup & install (cont.)** — `acp-usage-probe.js` `lib/grok-live-probe.js` `lib/seat-decl.js` `measure-cn-shingle-build.js` `operator-stuck-no-card.js` `plan-sync-run.sh` `pm-handoff-write.js`
+**Setup & install (cont.)** — `acp-usage-probe.js` `lib/grok-live-probe.js` `lib/seat-decl.js` `measure-cn-shingle-build.js` `implementer-ctx-stats.js` `implementer-ctx-stats.test.js` `operator-stuck-no-card.js` `plan-sync-run.sh` `pm-handoff-write.js`
 
 `lib/loop-convergence.js` `lib/routing-table.js` `lib/state-dir.js`

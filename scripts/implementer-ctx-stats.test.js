@@ -1,0 +1,139 @@
+#!/usr/bin/env node
+'use strict';
+require('./lib/test-git-env');
+// implementer-ctx-stats: percentiles, engine classification, transcript/ledger collection, concurrency, and the
+// numbers-only guarantee. Synthetic fixtures in a mktemp dir; the real home and real state are never read.
+//   1 percentile: nearest-rank on known arrays, empty -> null
+//   2 classifyEngine: the six engines of the brief plus other:*
+//   3 concurrency: overlapping intervals give the right peak and time-weighted typical level
+//   4 buildStats: ledger + manifest + result merge per engine; sonnet transcripts matched on toolUseId only
+//   5 numbers only (negative control): sentinel strings planted in content / prompt / description never reach json or md output,
+//     and every json leaf is a number, null or a key from a fixed label set
+//   6 negative control: a transcript whose toolUseId is not an implementer run_id is NOT counted
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { execFileSync } = require('child_process');
+const M = require('./implementer-ctx-stats');
+
+const SENT = 'SENTINEL_SECRET_TEXT_9f3a';
+const NOW = 1800000000;
+
+function fixture() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ctxstat-'));
+  const runs = path.join(root, 'runs'); const state = path.join(root, 'state'); const proj = path.join(root, 'proj');
+  const results = path.join(root, 'results');
+  for (const d of [runs, state, results]) fs.mkdirSync(d, { recursive: true });
+  const w = (f, o) => fs.writeFileSync(f, typeof o === 'string' ? o : JSON.stringify(o));
+  // manifests: two glm runs (overlap), one grok run with prompt text
+  w(path.join(runs, 'a.manifest.json'), { run_id: 'r-glm1', role: 'implementer', runner: 'local', model: 'GLM-5.3-Flash-NVFP4', started_epoch: NOW - 1000, ended_epoch: NOW - 500, prompt_file: SENT, effort: 'SENTINEL free text' });
+  w(path.join(runs, 'b.manifest.json'), { run_id: 'r-glm2', role: 'implementer', runner: 'local', model: 'GLM-5.3-Flash-NVFP4', started_epoch: NOW - 800, ended_epoch: NOW - 300, final_status: 'truncated', effort: 'high' });
+  w(path.join(runs, 'c.manifest.json'), { run_id: 'r-grok1', role: 'implementer', runner: 'grok', model: 'grok-4.7', started_epoch: NOW - 900, ended_epoch: NOW - 100 });
+  w(path.join(runs, 'd.manifest.json'), { run_id: 'r-rev1', role: 'reviewer', runner: 'codex', model: 'gpt-6.2-astra', started_epoch: NOW - 900, ended_epoch: NOW - 100 });
+  w(path.join(runs, 'e.manifest.json'), { run_id: 'r-old', role: 'implementer', runner: 'codex', model: 'gpt-6.2-astra', started_epoch: NOW - 30 * 86400, ended_epoch: NOW - 30 * 86400 + 10 });
+  const row = (o) => JSON.stringify(Object.assign({ role: 'implementer' }, o)) + '\n';
+  fs.writeFileSync(path.join(state, 'dispatch-usage-202612.jsonl'),
+    row({ run_id: 'r-glm1', runner: 'local', model: 'GLM-5.3-Flash-NVFP4', status: 'running', started_at: NOW - 1000, usage: {} }) +
+    row({ run_id: 'r-glm1', runner: 'local', model: 'GLM-5.3-Flash-NVFP4', status: 'committed', started_at: NOW - 1000, ended_at: NOW - 500, wall_secs: 500, usage: { input_tokens: 1000, output_tokens: 100, cache_read_input_tokens: 3000, reasoning_tokens: null }, note: SENT }) +
+    row({ run_id: 'r-glm2', runner: 'local', model: 'GLM-5.3-Flash-NVFP4', status: 'truncated', started_at: NOW - 800, ended_at: NOW - 300, usage: { input_tokens: 2000, output_tokens: 300, cache_read_input_tokens: 2000 } }) +
+    row({ run_id: 'toolu_impl1', runner: 'claude-native', model: 'sonnet', status: 'running', started_at: NOW - 600 }) +
+    row({ run_id: 'toolu_impl2', runner: 'claude-native', model: 'sonnet', status: 'running', started_at: NOW - 600 }));
+  w(path.join(results, 'result-x.json'), { run_id: 'r-glm1', num_turns: 10, usage: { input_tokens: 1, output_tokens: 1 }, text: SENT });
+  // transcripts
+  const sd = path.join(proj, 'p1', 'ses1', 'subagents'); fs.mkdirSync(sd, { recursive: true });
+  const asst = (id, ts, usage, content) => JSON.stringify({ type: 'assistant', timestamp: new Date(ts * 1000).toISOString(), message: { id, model: 'claude-sonnet-5-5', role: 'assistant', content, stop_reason: 'end_turn', usage } }) + '\n';
+  const tr = (name, toolUseId, wt) => {
+    w(path.join(sd, 'agent-' + name + '.meta.json'), { agentType: 'general-purpose', toolUseId, spawnedWithWorktree: wt, description: SENT });
+    fs.writeFileSync(path.join(sd, 'agent-' + name + '.jsonl'),
+      JSON.stringify({ type: 'api-request', params: { thinking: { type: 'adaptive' } } }) + '\n' +
+      JSON.stringify({ type: 'user', timestamp: new Date((NOW - 600) * 1000).toISOString(), message: { role: 'user', content: SENT } }) + '\n' +
+      asst('m1', NOW - 590, { input_tokens: 2, cache_creation_input_tokens: 1000, cache_read_input_tokens: 0, output_tokens: 100, output_tokens_details: { thinking_tokens: 40 } }, [{ type: 'thinking', thinking: SENT }, { type: 'tool_use', name: 'Bash', input: { command: SENT } }]) +
+      asst('m1', NOW - 589, { input_tokens: 2, cache_creation_input_tokens: 1000, cache_read_input_tokens: 0, output_tokens: 100, output_tokens_details: { thinking_tokens: 40 } }, [{ type: 'tool_use', name: 'Read', input: {} }]) +
+      asst('m2', NOW - 300, { input_tokens: 10, cache_creation_input_tokens: 100, cache_read_input_tokens: 2000, output_tokens: 300, output_tokens_details: { thinking_tokens: 0 } }, [{ type: 'text', text: SENT }]));
+  };
+  tr('i1', 'toolu_impl1', true); tr('i2', 'toolu_impl2', false); tr('x1', 'toolu_not_impl', true);
+  return { root, runs, state, proj, results };
+}
+const opts = (f) => ({ now: NOW, days: 7, runsDir: f.runs, stateDirPath: f.state, resultsDir: f.results, projectsDir: f.proj });
+
+test('1 percentile nearest-rank', () => {
+  assert.strictEqual(M.percentile([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 50), 5);
+  assert.strictEqual(M.percentile([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 90), 9);
+  assert.strictEqual(M.percentile([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 99), 10);
+  assert.strictEqual(M.percentile([7], 99), 7);
+  assert.strictEqual(M.percentile([], 50), null);
+  assert.deepStrictEqual(M.dist([3, 1, 2], [50]), { n: 3, p50: 2, max: 3 });
+});
+
+test('2 engine classification', () => {
+  assert.strictEqual(M.classifyEngine('local', 'GLM-5.3-Flash-NVFP4'), 'local-glm');
+  assert.strictEqual(M.classifyEngine('local', 'Qwen3-27B'), 'local-27b');
+  assert.strictEqual(M.classifyEngine('grok', 'grok-4.7'), 'grok');
+  assert.strictEqual(M.classifyEngine('agy', 'gemini-4-neon-high'), 'neon');
+  assert.strictEqual(M.classifyEngine('agy', 'gemini-4-carbon-high'), 'other:agy');
+  assert.strictEqual(M.classifyEngine('codex', 'gpt-6.2-astra'), 'astra');
+  assert.strictEqual(M.classifyEngine('claude-native', 'sonnet'), 'sonnet-subagent');
+  assert.strictEqual(M.classifyEngine('claude-native', 'claude-fable-5-2'), 'other:claude-native');
+});
+
+test('3 concurrency sweep', () => {
+  const c = M.concurrency([{ start: 0, end: 10 }, { start: 5, end: 15 }, { start: 20, end: 21 }]);
+  assert.strictEqual(c.peak, 2);
+  assert.strictEqual(c.typical, 1); // 1 for 11s, 2 for 5s -> median level 1
+  assert.deepStrictEqual(M.concurrency([]), { intervals: 0, typical: null, peak: null });
+});
+
+test('4 buildStats merges ledger, manifest, result and matched transcripts', () => {
+  const f = fixture();
+  const r = M.buildStats(opts(f));
+  const g = r.engines['local-glm'];
+  assert.strictEqual(g.n_runs, 2);
+  assert.strictEqual(g.per_run.n_with_usage, 2);
+  assert.strictEqual(g.per_run.input_tokens.max, 2000);
+  assert.strictEqual(g.per_run.turns.p50, 10);
+  assert.strictEqual(g.status_truncated, 1);
+  assert.deepStrictEqual(g.effort_counts, { high: 1 });
+  assert.strictEqual(g.concurrency.peak, 2);
+  assert.ok(Math.abs(g.per_run.cache_hit_ratio - 5000 / 8000) < 1e-9);
+  const k = r.engines.grok; assert.strictEqual(k.n_runs, 1); assert.ok(k.missing.includes('per_run_usage_tokens_missing'));
+  assert.strictEqual(r.engines.astra.n_runs, 0); // reviewer role and 30-day-old run excluded
+  const s = r.engines['sonnet-subagent'];
+  assert.strictEqual(s.n_transcripts, 2);
+  assert.strictEqual(s.per_request.n, 4); // m1 deduped across its two stream lines: 2 agents x (m1, m2)
+  assert.deepStrictEqual([s.per_request.input_len.max, s.per_request.input_len.p50], [2110, 1002]);
+  assert.strictEqual(s.per_task.tool_calls.max, 2);
+  assert.strictEqual(s.per_task.turns.p50, 2);
+  assert.ok(Math.abs(s.per_request.thinking_tokens_share_of_output - 80 / 800) < 1e-9);
+  assert.strictEqual(r.engines['sonnet-subagent-wt'].n_transcripts, 1);
+});
+
+test('5 numbers only: sentinels never reach json or md, leaves are numbers or fixed labels', () => {
+  const f = fixture();
+  const r = M.buildStats(opts(f));
+  const js = JSON.stringify(r); const md = M.renderMd(r);
+  assert.ok(!js.includes(SENT) && !md.includes(SENT));
+  assert.ok(!/toolu_|r-glm|SENTINEL/.test(js + md));
+  assert.ok(!/free text/.test(js + md));
+  const allowedKeysWithStrings = new Set(['missing']);
+  const walk = (o, key) => {
+    if (o === null || typeof o === 'number') return;
+    if (Array.isArray(o)) { assert.ok(allowedKeysWithStrings.has(key), 'array only under missing: ' + key); o.forEach((x) => assert.match(x, /^[a-z_0-9]+$/)); return; }
+    assert.strictEqual(typeof o, 'object', 'leaf under ' + key + ' is ' + typeof o);
+    for (const [k, v] of Object.entries(o)) walk(v, k);
+  };
+  walk(r.engines, 'engines');
+  // end to end through the CLI too
+  const out = execFileSync(process.execPath, [path.join(__dirname, 'implementer-ctx-stats.js'), '--days', '7', '--json', '--now', String(NOW), '--runs-dir', f.runs, '--state-dir', f.state, '--results-dir', f.results, '--projects-dir', f.proj], { encoding: 'utf8', env: Object.assign({}, process.env, { HOME: f.root }) });
+  assert.ok(!out.includes(SENT));
+  assert.ok(JSON.parse(out).engines['local-glm']);
+});
+
+test('6 negative control: transcript not tied to an implementer run_id is not counted', () => {
+  const f = fixture();
+  const r = M.buildStats(opts(f));
+  assert.strictEqual(r.engines['sonnet-subagent'].n_transcripts, 2); // x1 (toolu_not_impl) dropped
+  const ids = M.collectTranscripts({ projectsDir: f.proj, since: 0 }).map((t) => t.toolUseId).sort();
+  assert.deepStrictEqual(ids, ['toolu_impl1', 'toolu_impl2', 'toolu_not_impl']);
+});

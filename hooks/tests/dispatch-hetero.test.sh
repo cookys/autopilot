@@ -722,8 +722,10 @@ DRIFT_SBX="$TEST_TMP/repo-drift"; mkdir -p "$DRIFT_SBX"
 git -C "$DRIFT_SBX" init -q -b develop
 git -C "$DRIFT_SBX" config user.name "Real Person"; git -C "$DRIFT_SBX" config user.email real@example.org
 git -C "$DRIFT_SBX" commit -q --allow-empty -m base
-( cd "$DRIFT_SBX" && env HOME="$NOID_HOME" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 PATH="$TEST_TMP:$PATH" \
-    "$SCRIPT" --no-verify-tip --branch feat/codex-drift --prompt-file "$PROMPT" --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark --codex-bin "$DRIFT_STUB" ) >/dev/null 2>&1
+# The default non-Claude sandbox mounts .git read-only, so the worker could not drift; switch it (and the
+# bwrap sandbox) off so the stub really rewrites the shared config (negative control: red on the pre-fix script).
+( cd "$DRIFT_SBX" && env AUTOPILOT_NONCLAUDE_HOME_DENY=0 HOME="$NOID_HOME" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 PATH="$TEST_TMP:$PATH" \
+    "$SCRIPT" --no-verify-tip --sandbox off --fleet-task 01M9DF3QS69B64GQE0WWXFEM33 --branch feat/codex-drift --prompt-file "$PROMPT" --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark --codex-bin "$DRIFT_STUB" ) >/dev/null 2>&1
 assert_eq "real@example.org" "$(git -C "$DRIFT_SBX" log -1 --pretty=%ae feat/codex-drift 2>/dev/null)" "5g4: drifted git config does not leak into the wrapper commit author"
 assert_eq "real@example.org" "$(git -C "$DRIFT_SBX" config user.email)" "5g4: source identity restored after drift"
 

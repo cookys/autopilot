@@ -1,9 +1,9 @@
 ---
 name: learn
 description: >
-  Record a hard-won fact/gotcha to knowledge or audit MEMORY.md health.
-  Use when: "/learn", "記下來", "knowledge health audit".
-  Not for: debugging, writing tests, status updates, recurring procedures (→ distill).
+  Record a hard-won fact, or audit MEMORY.md.
+  Use when: "/learn", "記下來".
+  Not for: debugging, writing tests, status updates, procedures (→ distill).
 ---
 
 # learn

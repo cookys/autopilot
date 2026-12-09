@@ -3,6 +3,13 @@
  "version": 1,
  "entries": [
   {
+   "pattern": "autopilot-nonclaude-deny-tmp-*",
+   "kind": "scratch",
+   "owner": "scripts/lib/nonclaude-home-deny.sh",
+   "retention_days": 1,
+   "reason": "Per-dispatch dedicated TMPDIR bound writable inside codex outer bwrap; removed by nonclaude_home_deny_cleanup on exit."
+  },
+  {
    "pattern": "wo-mut-*",
    "kind": "scratch",
    "owner": "scripts/lib/fleet-write-outbox.test.js",

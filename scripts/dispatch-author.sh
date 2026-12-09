@@ -138,6 +138,8 @@ set -uo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/dispatch-author-codex-transport.sh"
 # shellcheck source=lib/worker-containment.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/worker-containment.sh"
+# shellcheck source=lib/nonclaude-home-deny.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/nonclaude-home-deny.sh"
 # Mount isolation (01M7E4JC): detect once; the codex branch (the only author path that spawns a worker process) refuses on mode=refuse.
 worker_mount_isolation_detect
 # shellcheck source=lib/grok-effort.sh
@@ -641,6 +643,11 @@ emit_result() {
   verification_author_json="$(emit_verification_author)"
   [ "${ROLE_KIT_ACTIVE:-0}" -eq 1 ] && extra_fields="${extra_fields:-}, \"role_kit\": $ROLE_KIT_JSON"
   [ -z "${ROLE_KIT_SKIPPED_JSON:-}" ] || extra_fields="$extra_fields, \"role_kit\": null, \"role_kit_skipped\": $ROLE_KIT_SKIPPED_JSON"
+  if [ "$status" != "precondition_failed" ] && declare -F nonclaude_home_deny_scan_logs >/dev/null 2>&1; then
+    nonclaude_home_deny_scan_logs "$RUNNER" "$MODEL" "${AUTHOR_RUN_ID:-}" \
+      "${RAW_LOG:-}" "${CODEX_STDERR:-}" "${RUNNER_ERR_FILE:-}" "${CURSOR_ERR:-}"
+    extra_fields="${extra_fields}, \"claude_home_deny_hits\": ${CLAUDE_HOME_DENY_HITS:-0}"
+  fi
   local _au_json
   local _pub_runner="${AUTHOR_PUBLIC_RUNNER:-$RUNNER}"
   if [[ "${LOCAL_RUNNER:-0}" -eq 1 ]]; then
@@ -1558,6 +1565,7 @@ cleanup() {
   [ -n "$AUTHOR_PARSE_FILE" ] && rm -f "$AUTHOR_PARSE_FILE" || true
   [ -n "$AUTHOR_BLOCK_FILE" ] && rm -f "$AUTHOR_BLOCK_FILE" || true
   [ -n "$AUTHOR_WATCH_STATUS" ] && rm -f "$AUTHOR_WATCH_STATUS" || true
+  declare -F nonclaude_home_deny_cleanup >/dev/null 2>&1 && nonclaude_home_deny_cleanup
   # Codex private run artifacts are retained for raw_log consumers (not deleted).
   # Stamp the manifest terminal so a watcher can tell "finished" from "hung" — the
   # whole point of emitting it. Runs last so it records the real end of the process.
@@ -1669,6 +1677,11 @@ if [[ "$RUNNER" != "anthropic-compatible" && "$RUNNER" != "agy" && "$WORKER_MOUN
   die_precondition "$WORKER_MOUNT_REFUSE_LINE"
 fi
 
+if ! nonclaude_home_deny_prepare "$RUNNER" "$MODEL" "${AUTHOR_RUN_ID:-}" \
+    ${REPO_ROOT:+--protect "$REPO_ROOT"}; then
+  die_precondition "$NONCLAUDE_HOME_DENY_ERR"
+fi
+
 author_resolve_watch_limits
 
 if [[ "$RUNNER" = "codex" ]]; then
@@ -1721,7 +1734,7 @@ elif [[ "$RUNNER" = "grok" ]]; then
   AUTHOR_TIMEOUT_START=$SECONDS
   # grok reads --prompt-file, so stdin is /dev/null (avoids SIGTTOU on a tty).
   author_watch_prepare "$RUNNER_ERR_FILE"
-  "${AUTHOR_WATCH_CMD[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} "$GROK_BIN" --prompt-file "$PROMPT_FILE" --cwd "$GROK_CWD" --model "$MODEL" \
+  "${AUTHOR_WATCH_CMD[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$GROK_BIN" --prompt-file "$PROMPT_FILE" --cwd "$GROK_CWD" --model "$MODEL" \
     --reasoning-effort "$GROK_EFFORT" \
     --no-alt-screen --output-format plain --disable-web-search </dev/null > "$RAW_LOG" 2>"$RUNNER_ERR_FILE"
   RUNNER_EXIT=$?
@@ -1755,7 +1768,7 @@ elif [[ "$RUNNER" = "cursor" ]]; then
   AUTHOR_TIMEOUT_START=$SECONDS
   # Prompt is fed with < "$4" inside the exec'd child. Do not redirect this timeout's stdin.
   author_watch_prepare "$CURSOR_ERR"
-  "${AUTHOR_WATCH_CMD[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} bash -c 'cd "$1" && exec "$2" -p --trust --mode ask --model "$3" \
+  "${AUTHOR_WATCH_CMD[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} bash -c 'cd "$1" && exec "$2" -p --trust --mode ask --model "$3" \
     --output-format text < "$4"' \
     _ "$CURSOR_CWD" "$BIN" "$MODEL" "$PROMPT_FILE" > "$RAW_LOG" 2> "$CURSOR_ERR"
   RUNNER_EXIT=$?
@@ -1791,7 +1804,7 @@ elif [[ "$RUNNER" = "kimi" && "$KIMI_VIA_BROKER" -eq 1 ]]; then
   AUTHOR_TIMEOUT_START=$SECONDS
   author_watch_prepare "$RUNNER_ERR_FILE"
   env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
-    "${AUTHOR_WATCH_CMD[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} node "$KIMI_BROKER_JS" \
+    "${AUTHOR_WATCH_CMD[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} node "$KIMI_BROKER_JS" \
     "$KIMI_TMP_REPO" "$PROMPT_FILE" "$MODEL" "$KIMI_BROKER_TIMEOUT_S" "${AUTHOR_RUN_ID:-author-$$-$RANDOM}" "$KIMI_BROKER_OUT" kimi \
     </dev/null > "$RAW_LOG" 2>"$RUNNER_ERR_FILE"
   RUNNER_EXIT=$?
@@ -1841,7 +1854,7 @@ elif [[ "$RUNNER" = "kimi" ]]; then
   AUTHOR_TIMEOUT_START=$SECONDS
   # kimi.js reads --prompt-file, so stdin is /dev/null (avoids SIGTTOU on a tty).
   author_watch_prepare
-  "${AUTHOR_WATCH_CMD[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} node "$KIMI_JS" --model "$MODEL" --prompt-file "$PROMPT_FILE" \
+  "${AUTHOR_WATCH_CMD[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} node "$KIMI_JS" --model "$MODEL" --prompt-file "$PROMPT_FILE" \
     ${KIMI_TIMEOUT_ARGS[@]+"${KIMI_TIMEOUT_ARGS[@]}"} ${KIMI_AGENT_ARGS[@]+"${KIMI_AGENT_ARGS[@]}"} </dev/null > "$RAW_LOG" 2>>"$RAW_LOG"
   RUNNER_EXIT=$?
   author_remap_kill_exit "$AUTHOR_TIMEOUT_START"
@@ -1879,7 +1892,7 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
   if [[ "${LOCAL_RUNNER:-0}" -eq 1 ]]; then
     command -v bwrap >/dev/null 2>&1 || die_precondition "--runner local sets --sandbox bwrap but bwrap is not on PATH; refusing to run without the sandbox"
     _LOCAL_ENV=(ENABLE_TOOL_SEARCH=false)
-    _LOCAL_WRAP=(bwrap --ro-bind / / --dev /dev --proc /proc --bind "$CCSHIM_CWD" "$CCSHIM_CWD" --die-with-parent)
+    _LOCAL_WRAP=(bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /dev/shm --tmpfs /run/user --bind "$CCSHIM_CWD" "$CCSHIM_CWD" --die-with-parent)
   fi
   author_watch_prepare "$RUNNER_ERR_FILE"
   "${AUTHOR_WATCH_CMD[@]}" env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} ${_LOCAL_ENV[@]+"${_LOCAL_ENV[@]}"} HOME="$CCSHIM_CWD" ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
@@ -2072,14 +2085,19 @@ else
       fi ;;
   esac
   AGY_PRINT_TIMEOUT="$(agy_print_timeout "$AUTHOR_HARD_SPEC")" || die_precondition "$AGY_PRINT_TIMEOUT"
+  _agy_deny_args=""
+  if [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -eq 1 ] && [ "${#NONCLAUDE_HOME_DENY_BWRAP_ARGS[@]}" -gt 0 ]; then
+    printf -v _agy_deny_args ' %q' "${NONCLAUDE_HOME_DENY_BWRAP_ARGS[@]}"
+  fi
   {
     printf '#!/usr/bin/env bash\n'
     printf 'cd %q || exit 9\n' "$AGY_CWD"
     # The prompt travels on STDIN as stream-json (lib/agy-stream-json.js appends the stream flags and
     # unwraps the `result` event), so there is no argv-size ceiling; the helper prints result.response.
-    printf 'exec node %q run --prompt-file %q -- bwrap --ro-bind / / --dev /dev --proc /proc --bind %q %q --tmpfs %q --tmpfs %q --tmpfs %q --unshare-pid --die-with-parent --chdir %q %q --model %q %s --dangerously-skip-permissions --print-timeout %q\n' \
+    printf 'exec node %q run --prompt-file %q -- bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /dev/shm --tmpfs /run/user --bind %q %q --tmpfs %q --tmpfs %q --tmpfs %q%s --unshare-pid --die-with-parent --chdir %q %q --model %q %s --dangerously-skip-permissions --print-timeout %q\n' \
       "$_AUTHOR_SELF_DIR/lib/agy-stream-json.js" "$PROMPT_FILE" \
       "$AGY_CWD" "$AGY_CWD" "$AGY_STATE_LOG" "$AGY_STATE_CRASHES" "$AGY_STATE_BIN" \
+      "$_agy_deny_args" \
       "$AGY_CWD" "$AGY_BIN" "$MODEL" "${AGY_EFFORT:+--effort $AGY_EFFORT}" "$AGY_PRINT_TIMEOUT"
   } > "$RUN_SH"
   chmod +x "$RUN_SH"

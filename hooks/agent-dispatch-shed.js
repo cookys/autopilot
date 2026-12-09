@@ -136,7 +136,21 @@ function main() {
       return;
     }
     const out = decide(input);
-    if (out) process.stdout.write(`${JSON.stringify(out)}\n`);
+    if (out) {
+      const hso = out.hookSpecificOutput;
+      if (hso && hso.permissionDecision === 'deny') {
+        const shadowMode = require('./_shared/shadow-mode.js');
+        const mode = shadowMode.resolveMode('agent-dispatch-shed');
+        if (mode === 'off') return;
+        if (mode === 'shadow') {
+          const reason = String(hso.permissionDecisionReason || '');
+          const rule = reason.includes('transcript') ? 'transcript-chair' : 'shed-route';
+          shadowMode.recordWouldBlock('agent-dispatch-shed', rule, input, reason);
+          return;
+        }
+      }
+      process.stdout.write(`${JSON.stringify(out)}\n`);
+    }
   } catch (err) {
     process.stderr.write(`agent-dispatch-shed: fail-open: ${err && err.message}\n`);
   }

@@ -530,7 +530,7 @@ const BASH = JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Bash',
 
 function fakeRun(scripts, script) {
   const dir = fakeDir(scripts);
-  const { env } = parEnv({ AUTOPILOT_PTC_DIR: dir, AUTOPILOT_PTC_TIMEOUT_MS: '1500' });
+  const { env } = parEnv({ AUTOPILOT_PTC_DIR: dir, AUTOPILOT_PTC_TIMEOUT_MS: '1500', AUTOPILOT_HOOK_PM_OUTPUT_CAP: '1' });
   const members = PARALLEL_MEMBERS.filter((s) => s in scripts);
   return { old: runOld(dir, members, BASH, env, 1500), neu: runNew(members, BASH, env, script) };
 }

@@ -12,6 +12,7 @@ Shared Cursor/Kimi broker transport and clone rail use the cursor-named helpers;
 `lib/agy-model-alias.sh` `lib/agy-stream-json.js` `lib/plan-review-findings.js` `lib/plan-review-normalize.js` `lib/plan-review-timeout.js`
 `lib/fleet-read-cache.js` `lib/task-show-cache.js` `lib/task-show-cache.test.js` `fleet-read-count.sh` `fleet-read-cache.test.js` `lib/fleet-hub-breaker.js` `lib/fleet-identity-cache.js` `lib/fleet-hub-breaker.test.js` `lib/fleet-write-outbox.js` `lib/local-terminal-tasks.js` `lib/fleet-write-outbox.test.js` `fleet-outbox-drain.js`
 `lib/hetero-child-event.sh` `lib/endpoint-probe.js` `lib/endpoint-probe.sh` `lib/worker-containment.sh` `lib/idle-watch.sh` `lib/idle-watch.js` `lib/plan-review-panel.js` `lib/ask-group-key.js` `lib/plan-review-context.js` `lib/review-fanout.js` `lib/repo-identity.sh` `lib/dispatch-branch-ledger.sh` `lib/gitconfig-containment.sh` `lib/seed-claude-config.js` `lib/codeforge-collect.sh` `lib/fleet-task-header.js` `lib/fleet-task-ref.js` `lib/fleet-task-ref.test.js` `lib/hetero-run-registry.js` `lib/hetero-run-registry.test.js` `lib/event-attribution.js` `lib/agent-event-emit.sh` `lib/agent-event-emit.js` `lib/dispatch-lane.sh` `dispatch-panel.js` `hetero-panel.sh` `hetero-panel.test.sh` `bg-quiet.sh` `bg-quiet.test.sh` `lane-ops.sh` `dispatch-from-scratch.sh` `dispatch-from-scratch.test.sh`
+`lib/nonclaude-home-deny.js` `lib/nonclaude-home-deny.sh`
 
 **Routing & config resolution** — `lib/dispatch-usage.js` `seat-tps.js` `seat-tps.test.js` `lib/account-alias.js` `resolve-dispatch.sh` `lib/pool-mech-route.js` `lib/routing-table.json (pool_mech_route)` `lib/route-fallback.js` `resolve-dispatch-topology.js` `topology-prune.js` `lib/topology-runners.js` `lib/retired-runners.json` `resolve-doa.sh` `resolve-endpoint.sh` `resolve-knowledge-routing.sh` `resolve-project-paths.sh` `resolve-qc-gate.sh` `resolve-review-loop.sh` `resolve-worktree-teardown.sh` `resolve-execution-profile.js` `resolve-scaffold-tier.js` `lib/scaffold-envelope.sh` `lib/resolve-config.sh` `lib/config-audit.js` `lib/config-audit-seat.test.js` `lib/autocompact-window.js` `lib/runtime-paths.js` `load-endpoints-env.sh` `lib/load-endpoints-env.js` `claude-account.js`
 `lib/local-sandbox-endpoints.json` `lib/local-sandbox-endpoint.sh` `lib/local-sandbox-parent.js` `lib/capacity-out.js` `lib/capacity-out.test.js` `g6-fleet-probe.js` `g6-fleet-probe.test.js` `lib/g6-fleet-fields.js` `lib/dangling-close.js` `lib/dangling-close.test.js` `pm-task-readback.js` `pm-task-readback.test.js` `lib/pm-readback.js` `pace-select.js` `pace-select.test.js` `lib/pace-reading.js` `lib/routing-table.json (pace)` `lib/broker-run-pace.js` `resolve-launch.sh` `lib/launch-decision.js` `quota-reporter.js` `quota-provider-sync.js` `quota-mirror-tick.js` `lane-reopen.js`
@@ -21,13 +22,13 @@ Shared Cursor/Kimi broker transport and clone rail use the cursor-named helpers;
 **Capacity advice (P1)** — `controller-baseline.js` `controller-baseline.test.js` `capacity-tick.js` `capacity-tick.test.js` `lib/capacity-metrics.js` `lib/capacity-metrics.test.js`
 
 **Worktree & branch lifecycle** — `reap-dispatch-branches.sh` `reap-dispatch-worktrees.sh` `reap-build-artifacts.js` `sweep-test-tmp.js` `sweep-test-tmp.test.js` `lib/build-artifacts.js` `lib/disk-guard.js` `accept-dev-channel-prompt.sh` `reap-scratch-checkouts.js` `scratch-closeout.sh` `repo-residue-sweep.js` `prune-plugin-cache.js` `resolve-repo-placement.js` `pin-evidence-anchors.js` `lifecycle-residue-receipt.js` `write-task-status-input.js` `record-integration.js` `check-inputs-landed.js` `check-containment.js` `land-branch.js` `lib/worktree-reap.sh` `lib/worktree-intent.sh` `lib/prune-tmp-residue.sh` `lib/worktree-activity.js` `lib/tmp-residue.js` `lib/tmp-residue-registry.json` `register-external-run.js`
-`prune-merged-branch.js` `count-merged-remote-branches.js` `finish-hygiene-check.sh` `lib/worktree-removal-log.js` `hotpath-p0l-measure.sh`
+`prune-merged-branch.js` `count-merged-remote-branches.js` `branch-reconcile.js` `finish-hygiene-check.sh` `lib/worktree-removal-log.js` `hotpath-p0l-measure.sh`
 
 **Mission, campaign & session state** — `check-blueprint-conformance.js` `decision-ledger.js` `open-decision.js` `lib/decision-recall.js` `lib/decision-recall-embed.js` `list-lane-cards.js` `lib/operator-step-check.js` `decision-claim.js` `card-exception-grant.js` `fleet-card-mirror.js` `lib/card-notice.js` `probe-unknown.js` `build-rehydration-bundle.js` `build-check-lane-bundle.js` `check-stall-fuse.js` `next-pick.js` `seat-close-handoff.js` `tool-exam.js`
 
 **Session efficiency** — `wasted-turns-report.js` `wake-turns-report.js` `wake-turns-report.test.js` `lib/wasted-turns-classify.js` `wasted-turns-report.test.js` `lib/no-op-rerun.js` `lib/no-op-rerun.test.js` `lib/seat-dispatch.js` `seat-closeout-counts.js` `seat-closeout-counts.test.js`
 
-**Weekly usage** — `usage-week-collect.js` `usage-week-collect.test.js` `usage-week-export.sh` `usage-week-report.js` `usage-week-report.test.js`
+**Weekly usage** — `usage-count.js` `lib/skill-usage.js` `usage-week-collect.js` `usage-week-collect.test.js` `usage-week-export.sh` `usage-week-report.js` `usage-week-report.test.js`
 
 **Rule landing** — `rule-landing-inventory.js` `rule-landing-inventory.test.js`
 **Mission, campaign & session state (cont.)** — `pm-ledger.js`
@@ -94,6 +95,6 @@ Shared Cursor/Kimi broker transport and clone rail use the cursor-named helpers;
 **Test helpers** — `lib/test-reaper.js` `lib/test-tmux-claude-teardown.sh` `check-test-tmux-claude-teardown.js` `check-test-cli-timeout.js` `runaway-scan.sh` `check-test-bg-reap.js`
 
 
-**Setup & install (cont.)** — `acp-usage-probe.js` `lib/grok-live-probe.js` `lib/seat-decl.js` `measure-cn-shingle-build.js` `operator-stuck-no-card.js` `plan-sync-run.sh` `pm-handoff-write.js`
+**Setup & install (cont.)** — `acp-usage-probe.js` `lib/grok-live-probe.js` `lib/seat-decl.js` `measure-cn-shingle-build.js` `implementer-ctx-stats.js` `implementer-ctx-stats.test.js` `operator-stuck-no-card.js` `plan-sync-run.sh` `pm-handoff-write.js`
 
 `lib/loop-convergence.js` `lib/routing-table.js` `lib/state-dir.js`

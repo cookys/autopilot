@@ -1,0 +1,81 @@
+{
+  "plan": "autopilot:project/plans/2026-12-09-nonclaude-home-deny.md@7ff9ac25a168d0f6ec0333547d225e43251dc65b#nonclaude-home-deny",
+  "plan_base_sha": "7ff9ac25a168d0f6ec0333547d225e43251dc65b",
+  "trio_artifact": "trio-nonclaude-home-deny.json",
+  "pm_ruling": "01M9CY737K7T7JEJ22JJXY1KHC",
+  "note": "PM ruling 01M9CY737K7T7JEJ22JJXY1KHC: one single-seat SHIP-AS-IS review (of 1df0e4c80e740a0e1292f4ef213523094fe1fb27) counts as implements.",
+  "impl_review": {
+    "reviewer": "claude/sonnet",
+    "verdict": "implements",
+    "mechanism_id": "nonclaude-home-deny",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "1df0e4c80e740a0e1292f4ef213523094fe1fb27",
+    "review_verbatim": {
+      "runner": "claude",
+      "model": "sonnet",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "head_sha": "1df0e4c80e740a0e1292f4ef213523094fe1fb27",
+      "note": "Reviewer verdict as stated in the 01M9CY737K7T7JEJ22JJXY1KHC brief (sonnet reviewer, SHIP-AS-IS, zero must-fix); no dispatch-review raw JSON was kept, this record is reconstructed from the brief."
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-author.sh",
+      "mode": "100755",
+      "before": "fb52dd5df2c5735a185c1bd48b660bcf483ce212",
+      "after": "331e30b5f2e36ab230acf93834a1b40eb7f5435d"
+    },
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "108333b11a17e515b75acd95f171333afb161601",
+      "after": "c5f2730a2fee9d82fb798355e4596c108b7fbab7"
+    },
+    {
+      "path": "scripts/dispatch-review.sh",
+      "mode": "100755",
+      "before": "fab9becfd1a5bff91ddc3ed95cd2b9610f7b5f58",
+      "after": "036fecbfd7e643a599d174eb47eb475391431edf"
+    },
+    {
+      "path": "scripts/lib/cleanroom-launch.sh",
+      "mode": "100755",
+      "before": "a697faa35609d6ee6e915c987148b165aa6d7f2f",
+      "after": "c206b3dd5d4eb17cc579b65c7af4f8b1f5644062"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "f7ddec5c17c1ba6ae70e2ab5cc2a83f96389410c",
+      "after": "74047bf704e4a152407f9474f12be66d06b65ef9"
+    },
+    {
+      "path": "scripts/lib/dispatch-author-codex-transport.sh",
+      "mode": "100644",
+      "before": "d1e287ab54d92915510d515da83c42ae1aebfb9a",
+      "after": "ff746f9f4a95fe0301b3903bfc2676222456ed4a"
+    },
+    {
+      "path": "scripts/lib/nonclaude-home-deny.js",
+      "mode": "100644",
+      "before": null,
+      "after": "d3e95c18e0d5f8cb49563e762ed5db2137414058"
+    },
+    {
+      "path": "scripts/lib/nonclaude-home-deny.sh",
+      "mode": "100644",
+      "before": null,
+      "after": "52913ad5226e1ddb2e18b549727d348b03312a95"
+    },
+    {
+      "path": "scripts/lib/tmp-residue-registry.json",
+      "mode": "100644",
+      "before": "a7a52657f2aac6f55f42e7860c7a262118acc355",
+      "after": "2f5026a9f1d07140d4f354357fca8245a9a45883"
+    }
+  ]
+}

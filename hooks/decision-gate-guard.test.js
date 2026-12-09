@@ -37,7 +37,7 @@ function setup(extra = {}) {
 function run(input, cfg, { hook = SRC, env = {} } = {}) {
   return spawnSync(process.execPath, [hook], {
     input: JSON.stringify(input), encoding: 'utf8', timeout: 10000,
-    env: { PATH: process.env.PATH, HOME: TMP, AUTOPILOT_CONFIG_FILE: cfg, AUTOPILOT_DECISION_GATE_GUARD: '1', ...env },
+    env: { PATH: process.env.PATH, HOME: TMP, AUTOPILOT_CONFIG_FILE: cfg, AUTOPILOT_DECISION_GATE_GUARD: '1', AUTOPILOT_HOOK_MODE_DECISION_GATE_GUARD: 'enforce', ...env },
   });
 }
 const mcp = (content, extra = {}) => ({ tool_name: 'mcp__fleet__send', tool_input: { to: 'x/y/z', content, ...extra } });

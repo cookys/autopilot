@@ -184,10 +184,15 @@ function main() {
   const env = process.env;
   let input;
   try { input = JSON.parse(fs.readFileSync(0, 'utf8')); } catch { return; }
-  if (off(env)) {
-    const tool = input && input.tool_name;
-    const cmd = input && input.tool_input && input.tool_input.command;
-    if (tool === 'mcp__fleet__task_result' || (tool === 'Bash' && typeof cmd === 'string' && /fleet/.test(cmd) && /\b(result|close)\b/.test(cmd))) audit('off', 'allow', false, env);
+  const tool = input && input.tool_name;
+  const cmd = input && input.tool_input && input.tool_input.command;
+  const candidate = tool === 'mcp__fleet__task_result'
+    || (tool === 'Bash' && typeof cmd === 'string' && /fleet/.test(cmd) && /\b(result|close)\b/.test(cmd));
+  if (!candidate) return;
+  const shadowMode = require('./_shared/shadow-mode.js');
+  const mode = shadowMode.resolveMode(HOOK, env);
+  if (off(env) || mode === 'off') {
+    audit('off', 'allow', false, env);
     return;
   }
   let problems;
@@ -197,6 +202,10 @@ function main() {
     return;
   }
   if (!problems) return;
+  if (mode === 'shadow') {
+    shadowMode.recordWouldBlock(HOOK, 'class_close', input, problems.join('；'), env);
+    return;
+  }
   audit('class_close', 'block', true, env);
   process.stderr.write(`BLOCKED: ${problems.join('；')}。\n`);
   process.exit(2);

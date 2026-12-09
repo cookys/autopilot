@@ -206,7 +206,11 @@ fs.writeFileSync(process.argv[2],JSON.stringify(v));' "$BLOCKER" "$BLOCKER_SCENA
 make_single() { make_manifest "$1" openai:codex:high; node -e 'const fs=require("fs");const m=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));m.logical_plan_id=process.argv[2];m.seats[0].id="architect";fs.writeFileSync(process.argv[1],JSON.stringify(m));' "$1" "$2"; }
 plan_run() { # <logical> <generation> <response-file> [extra args...]
   local logical="$1" gen="$2" resp="$3"; shift 3
-  AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 AUTOPILOT_PLAN_REVIEW_RESPONSE_SEQUENCE="{\"architect\":[\"$resp\"]}" \
+  local seq="{\"architect\":[\"$resp\"]}"
+  if [ "$gen" -ge 2 ] && [ -f "$WORK/recheck-e.json" ]; then
+    seq="{\"architect\":[\"$resp\"],\"recheck_architect\":[\"$WORK/recheck-e.json\"]}"
+  fi
+  AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 AUTOPILOT_PLAN_REVIEW_RESPONSE_SEQUENCE="$seq" \
     env -u AUTOPILOT_TOKEN_SEAT -u AUTOPILOT_SESSION_ID \
     node "$SCRIPT" --repo-root "$EPLAN" --plan-file "$EPLAN/plan.md" --rubric-file "$EPLAN/rubric.md" \
       --ticket "tk-$logical" --session-id "s-$logical-$gen" --generation "$gen" \
@@ -217,12 +221,14 @@ make_single "$WORK/m-probe.json" probe
 OUT="$(plan_run probe 1 "$BLOCKER" --max-generations 1)"
 FP="$(json_field "$OUT" findings.0.fingerprint)"
 assert_eq "$(json_field "$OUT" findings.0.candidate_blocker)" "true" "(e) probe finding is a blocker candidate"
+printf '{"results":[{"id":"%s","status":"not_fixed","reason":"still present"}]}\n' "$FP" >"$WORK/recheck-e.json"
 for variant in empty scenario; do
   make_single "$WORK/m-demo-$variant.json" "demo-$variant"
   cat >"$WORK/disp-$variant.json" <<JSON
 {"schema_version":1,"logical_plan_id":"demo-$variant","generation":1,"findings":[{"fingerprint":"$FP","disposition":"accepted_blocker","rationale":"accepted at generation 1"}]}
 JSON
-  OUT1="$(plan_run "demo-$variant" 1 "$BLOCKER" --disposition-file "$WORK/disp-$variant.json")"
+  extra_cap=(); [ "$variant" = "scenario" ] && extra_cap=(--max-generations 2)
+  OUT1="$(plan_run "demo-$variant" 1 "$BLOCKER" --disposition-file "$WORK/disp-$variant.json" "${extra_cap[@]}")"
   assert_eq "$(json_field "$OUT1" findings.0.candidate_blocker)" "true" "(e) generation 1 ($variant) is unchanged: still a blocker"
   assert_eq "$(json_field "$OUT1" findings.0.disposition)" "accepted_blocker" "(e) generation 1 ($variant) keeps the accepted disposition"
   assert_eq "$(json_field "$OUT1" policy_reason)" "accepted_blockers_authorize_generation_2" "(e) generation 1 ($variant) authorizes generation 2"
@@ -233,10 +239,10 @@ assert_eq "$(json_field "$OUT2" findings.0.disposition_reason)" "no_reachable_sc
 assert_eq "$(json_field "$OUT2" findings.0.disposition)" "accepted_nonblocking" "(e) demoted to non-blocking"
 assert_contains "$OUT2" "generation_2_demotion" "(e) the demotion is recorded in provenance"
 assert_eq "$(json_field "$OUT2" accepted_blocker_count)" "0" "(e) no blocker left to adjudicate"
-OUT3="$(plan_run demo-scenario 2 "$BLOCKER_SCENARIO")"
+OUT3="$(plan_run demo-scenario 2 "$BLOCKER_SCENARIO" --max-generations 2)"
 assert_eq "$(json_field "$OUT3" findings.0.candidate_blocker)" "true" "(e) gen 2 with a reachable scenario stays a blocker"
-# v2 (cap 5): generation 2 is not the cap; an unanswered prior check hands the blocker to the PM under its derived reason.
-assert_eq "$(json_field "$OUT3" policy_reason)" "prior_checks_unanswered" "(e) it still goes to the PM (v2 handoff reason)"
+# With a caller cap of 2 and prior-check answered not_fixed, generation 2 hands the surviving blocker candidate to the PM.
+assert_eq "$(json_field "$OUT3" policy_reason)" "generation_cap_requires_depth_0_adjudication" "(e) it still goes to the PM (cap handoff)"
 assert_eq "$(json_field "$OUT3" verdict)" "CONDITIONAL" "(e) the handoff is a CONDITIONAL, never a self-authorized STOP"
 assert_eq "$(json_field "$OUT3" terminal)" "true" "(e) the handoff is terminal"
 node "$SCHEMA_CHECK" --schema "$ARTIFACT_SCHEMA" --document <(printf '%s' "$OUT2") >"$WORK/e.schema" 2>&1
@@ -373,6 +379,141 @@ assert_eq "$(json_field "$OUT" findings.0.id)" "missing-hunk" "(g)(i) PM list ex
 assert_contains "$(cat "$WORK/mixed-prompt.md")" "hunk-blocker" "(g)(i) seat is asked about hunk blocker"
 assert_not_contains "$(cat "$WORK/mixed-prompt.md")" "missing-hunk" "(g)(i) seat prompt excludes no-hunk blocker id"
 assert_eq "$(json_field "$OUT" recheck.attempts.length)" "1" "(g)(i) exactly one seat is asked"
+
+# ---- (g)(j) multi-generation recheck: carries forward unresolved verified Critical/Major from g1..gN with from_generation ----
+MCODE="$WORK/code-multi"; mkdir -p "$MCODE"
+(
+  cd "$MCODE" || exit 1
+  git init -q -b main; git config user.email t@example.com; git config user.name T
+  for f in f1.txt f2.txt f3.txt f4.txt f5.txt; do printf 'l1\nl2\nl3\nl4\nl5\n' >"$f"; done
+  git add f1.txt f2.txt f3.txt f4.txt f5.txt; git commit -q -m base
+  git checkout -q -b work
+  printf 'l1\nl2\nBAD1\nl4\nl5\n' >f1.txt
+  printf 'l1\nl2\nBAD3\nl4\nl5\n' >f3.txt
+  printf 'l1\nl2\nBAD4\nl4\nl5\n' >f4.txt
+  printf 'l1\nl2\nBAD5\nl4\nl5\n' >f5.txt
+  git commit -q -am g1
+)
+MBASE="$(git -C "$MCODE" rev-parse main)"
+MLD="$STATE/review-ledgers/code-multi/work"
+export STUB_SEAT_RESPONSE='{"status":"reviewed","verdict":"FIX-THEN-SHIP","findings":"Major: f1.txt:3 BAD1 unresolved from g1\nMajor: f3.txt:3 BAD3 resolved in g2\nMajor: f4.txt:3 BAD4 refuted in g2\nMajor: f5.txt:3 BAD5 superseded in g2\nMinor: f1.txt:2 minor note\nMajor: f1.txt:4 false alarm in g1","no_finding_proof":null}'
+env -u AUTOPILOT_TOKEN_SEAT -u AUTOPILOT_SESSION_ID node "$CODE_LOOP" collect --implementer-engine claude-sonnet-5 \
+  --repo-root "$MCODE" --phase pmulti --generation 1 --branch work --phase-base "$MBASE" \
+  --seats "gpt-m1/low@codex" </dev/null >/dev/null 2>"$WORK/multi-c1.err"
+assert_exit_code "$?" "0" "(g)(j) collect g1 exits 0: $(tail -2 "$WORK/multi-c1.err")"
+node - "$MLD/review-pmulti/g1/findings.json" "$WORK/multi-disp1.json" <<'NODE'
+const fs = require('fs');
+const [fPath, outPath] = process.argv.slice(2);
+const fsList = JSON.parse(fs.readFileSync(fPath, 'utf8')).findings;
+const findings = fsList.map((f) => {
+  if (f.text.includes('false alarm in g1')) {
+    return { id: f.id, disposition: 'refuted', refutation_kind: 'false_claim', evidence: 'f1.txt:4 is clean', rationale: 'false alarm' };
+  }
+  return { id: f.id, disposition: 'verified', rationale: 'reproduced in g1' };
+});
+fs.writeFileSync(outPath, `${JSON.stringify({ schema_version: 1, phase: 'pmulti', generation: 1, findings }, null, 2)}\n`);
+NODE
+env -u AUTOPILOT_TOKEN_SEAT -u AUTOPILOT_SESSION_ID node "$CODE_LOOP" finalize \
+  --repo-root "$MCODE" --phase pmulti --generation 1 --branch work --dispositions "$WORK/multi-disp1.json" </dev/null >/dev/null 2>"$WORK/multi-f1.err"
+assert_exit_code "$?" "0" "(g)(j) finalize g1 exits 0: $(tail -2 "$WORK/multi-f1.err")"
+
+# g2 commit: fixes f3.txt (will be closed in g2 resolutions), introduces f2.txt BAD2
+(
+  cd "$MCODE" || exit 1
+  printf 'l1\nl2\nGOOD3\nl4\nl5\n' >f3.txt
+  printf 'l1\nl2\nBAD2\nl4\nl5\n' >f2.txt
+  git commit -q -am g2
+)
+export STUB_SEAT_RESPONSE='{"status":"reviewed","verdict":"FIX-THEN-SHIP","findings":"Major: f2.txt:3 BAD2 introduced in g2\nMajor: f4.txt:3 BAD4 refuted in g2\nMajor: f5.txt:3 BAD5 superseded in g2","no_finding_proof":null}'
+env -u AUTOPILOT_TOKEN_SEAT -u AUTOPILOT_SESSION_ID node "$CODE_LOOP" collect --implementer-engine claude-sonnet-5 \
+  --repo-root "$MCODE" --phase pmulti --generation 2 --branch work --phase-base "$MBASE" \
+  --seats "gpt-m1/low@codex" </dev/null >/dev/null 2>"$WORK/multi-c2.err"
+assert_exit_code "$?" "0" "(g)(j) collect g2 exits 0: $(tail -2 "$WORK/multi-c2.err")"
+node - "$MLD/review-pmulti/g1/findings.json" "$MLD/review-pmulti/g2/findings.json" "$WORK/multi-disp2.json" "$WORK/multi-ids.json" <<'NODE'
+const fs = require('fs');
+const [g1Path, g2Path, outPath, idsPath] = process.argv.slice(2);
+const g1 = JSON.parse(fs.readFileSync(g1Path, 'utf8')).findings;
+const g2 = JSON.parse(fs.readFileSync(g2Path, 'utf8')).findings;
+const byText = (list, needle) => list.find((f) => f.text.includes(needle)).id;
+const ids = {
+  f1_unres: byText(g1, 'BAD1 unresolved from g1'),
+  f3_res: byText(g1, 'BAD3 resolved in g2'),
+  f4_ref_g2: byText(g2, 'BAD4 refuted in g2'),
+  f5_sup_g2: byText(g2, 'BAD5 superseded in g2'),
+  f1_minor: byText(g1, 'minor note'),
+  f1_ref_g1: byText(g1, 'false alarm in g1'),
+  f2_new: byText(g2, 'BAD2 introduced in g2'),
+};
+const findings = g2.map((f) => {
+  if (f.id === ids.f4_ref_g2) {
+    return { id: f.id, disposition: 'refuted', refutation_kind: 'false_claim', evidence: 'f4.txt:3 is unreachable', rationale: 'refuted in g2' };
+  }
+  return { id: f.id, disposition: 'verified', rationale: 'reproduced in g2' };
+});
+const resolutions = [{ id: ids.f3_res, rationale: 'fixed in g2 commit' }];
+fs.writeFileSync(outPath, `${JSON.stringify({ schema_version: 1, phase: 'pmulti', generation: 2, findings, resolutions }, null, 2)}\n`);
+fs.writeFileSync(idsPath, `${JSON.stringify(ids)}\n`);
+NODE
+env -u AUTOPILOT_TOKEN_SEAT -u AUTOPILOT_SESSION_ID node "$CODE_LOOP" finalize \
+  --repo-root "$MCODE" --phase pmulti --generation 2 --branch work --dispositions "$WORK/multi-disp2.json" </dev/null >/dev/null 2>"$WORK/multi-f2.err"
+assert_exit_code "$?" "0" "(g)(j) finalize g2 exits 0: $(tail -2 "$WORK/multi-f2.err")"
+
+# Repair commit fixes f1.txt (g1), f2.txt (g2), f5.txt (superseded in g2)
+(
+  cd "$MCODE" || exit 1
+  printf 'l1\nl2\nGOOD1\nl4\nl5\n' >f1.txt
+  printf 'l1\nl2\nGOOD2\nl4\nl5\n' >f2.txt
+  printf 'l1\nl2\nGOOD5\nl4\nl5\n' >f5.txt
+  git commit -q -am repair
+)
+F1_ID="$(json_field "$(cat "$WORK/multi-ids.json")" f1_unres)"
+F2_ID="$(json_field "$(cat "$WORK/multi-ids.json")" f2_new)"
+F3_ID="$(json_field "$(cat "$WORK/multi-ids.json")" f3_res)"
+F4_ID="$(json_field "$(cat "$WORK/multi-ids.json")" f4_ref_g2)"
+F5_ID="$(json_field "$(cat "$WORK/multi-ids.json")" f5_sup_g2)"
+F1_MINOR_ID="$(json_field "$(cat "$WORK/multi-ids.json")" f1_minor)"
+F1_REF_ID="$(json_field "$(cat "$WORK/multi-ids.json")" f1_ref_g1)"
+MCHAIN_SHA="$(sha256sum "$MLD/review-pmulti/chain.json" | cut -d' ' -f1)"
+MRECEIPT_SHA="$(sha256sum "$MLD/receipt-pmulti.json" | cut -d' ' -f1)"
+
+printf '{"results":[{"id":"%s","status":"fixed","reason":"f1 repaired"},{"id":"%s","status":"fixed","reason":"f2 repaired"},{"id":"%s","status":"fixed","reason":"f5 repaired"}]}\n' \
+  "$F1_ID" "$F2_ID" "$F5_ID" >"$WORK/multi-ans-all-fixed.json"
+printf '{"results":[{"id":"%s","status":"not_fixed","reason":"f1 still broken"},{"id":"%s","status":"fixed","reason":"f2 repaired"},{"id":"%s","status":"fixed","reason":"f5 repaired"}]}\n' \
+  "$F1_ID" "$F2_ID" "$F5_ID" >"$WORK/multi-ans-g1-notfixed.json"
+
+multi_recheck() { # <answer-file> <seats> [prompt-file]
+  STUB_ANSWER_FILE="$1" STUB_USAGE='{"input_tokens":10,"output_tokens":2}' STUB_PROMPT_FILE="${3:-}" env -u AUTOPILOT_TOKEN_SEAT -u AUTOPILOT_SESSION_ID \
+    node "$CODE_LOOP" recheck --repo-root "$MCODE" --phase pmulti --generation 2 --branch work --seats "$2" </dev/null 2>"$WORK/multi-recheck.err"
+}
+
+OUT="$(multi_recheck "$WORK/multi-ans-all-fixed.json" "gpt-m1/high@codex" "$WORK/multi-prompt.md")"; RC=$?
+assert_exit_code "$RC" "0" "(g)(j) multi-gen recheck all fixed exits 0: $(tail -2 "$WORK/multi-recheck.err")"
+assert_eq "$(json_field "$OUT" verdict)" "SHIP-AS-IS" "(g)(j) all g1+g2 open blockers fixed -> SHIP-AS-IS"
+assert_eq "$(json_field "$OUT" policy_reason)" "generation_cap_repair_recheck_passed" "(g)(j) policy_reason passed"
+assert_eq "$(json_field "$OUT" recheck.blocker_count)" "3" "(g)(j) blocker_count includes g1 unresolved + g2 new + g2 superseded (excludes resolved/refuted/minor)"
+assert_contains "$(cat "$WORK/multi-prompt.md")" "$F1_ID" "(g)(j) prompt includes g1 unresolved Major"
+assert_contains "$(cat "$WORK/multi-prompt.md")" "$F2_ID" "(g)(j) prompt includes g2 Major"
+assert_contains "$(cat "$WORK/multi-prompt.md")" "$F5_ID" "(g)(j) prompt includes g2 superseded Major"
+assert_not_contains "$(cat "$WORK/multi-prompt.md")" "$F3_ID" "(g)(j) prompt excludes g1 Major resolved in g2"
+assert_not_contains "$(cat "$WORK/multi-prompt.md")" "$F4_ID" "(g)(j) prompt excludes g1 Major refuted in g2"
+assert_not_contains "$(cat "$WORK/multi-prompt.md")" "$F1_MINOR_ID" "(g)(j) prompt excludes g1 Minor"
+assert_not_contains "$(cat "$WORK/multi-prompt.md")" "$F1_REF_ID" "(g)(j) prompt excludes g1 refuted Major"
+assert_eq "$(node -e 'const r=JSON.parse(process.argv[1]).recheck.results;const m=Object.fromEntries(r.map(x=>[x.id,x.from_generation]));process.stdout.write(JSON.stringify([m[process.argv[2]],m[process.argv[3]],m[process.argv[4]]]))' "$OUT" "$F1_ID" "$F2_ID" "$F5_ID")" "[1,2,2]" "(g)(j) recheck.results carries from_generation for g1 and g2"
+assert_eq "$(sha256sum "$MLD/review-pmulti/chain.json" | cut -d' ' -f1)" "$MCHAIN_SHA" "(g)(j) chain.json untouched by recheck"
+assert_eq "$(sha256sum "$MLD/receipt-pmulti.json" | cut -d' ' -f1)" "$MRECEIPT_SHA" "(g)(j) receipt untouched by recheck"
+
+OUT="$(multi_recheck "$WORK/multi-ans-g1-notfixed.json" "gpt-m1/high@codex")"; RC=$?
+assert_exit_code "$RC" "0" "(g)(j) g1 blocker not_fixed exits 0"
+assert_eq "$(json_field "$OUT" verdict)" "FIX-THEN-SHIP" "(g)(j) g1 blocker not_fixed -> FIX-THEN-SHIP"
+assert_eq "$(json_field "$OUT" policy_reason)" "generation_cap_requires_depth_0_adjudication" "(g)(j) policy_reason adjudication"
+assert_eq "$(json_field "$OUT" findings.length)" "1" "(g)(j) only the unfixed g1 blocker is listed"
+assert_eq "$(json_field "$OUT" findings.0.id)" "$F1_ID" "(g)(j) unfixed finding is g1 blocker"
+assert_eq "$(json_field "$OUT" findings.0.from_generation)" "1" "(g)(j) unfixed g1 finding carries from_generation=1"
+
+OUT="$(multi_recheck "$WORK/multi-ans-all-fixed.json" "claude-haiku-5/low@claude")"; RC=$?
+assert_exit_code "$RC" "5" "(g)(j) no_seat exits 5"
+assert_eq "$(json_field "$OUT" findings.length)" "3" "(g)(j) no_seat lists all 3 open blockers across g1..g2"
+assert_eq "$(node -e 'const r=JSON.parse(process.argv[1]).findings;const m=Object.fromEntries(r.map(x=>[x.id,x.from_generation]));process.stdout.write(JSON.stringify([m[process.argv[2]],m[process.argv[3]],m[process.argv[4]]]))' "$OUT" "$F1_ID" "$F2_ID" "$F5_ID")" "[1,2,2]" "(g)(j) findings carries from_generation for every open blocker"
 unset AUTOPILOT_DISPATCH_REVIEW_SCRIPT AUTOPILOT_STATE_DIR STUB_SEAT_RESPONSE
 
 # Submitted generation-2 dispositions select blockers for repair recheck.

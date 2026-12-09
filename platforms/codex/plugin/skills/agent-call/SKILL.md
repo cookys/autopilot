@@ -1,7 +1,7 @@
 ---
 name: agent-call
 description: >
-  Contact an already-running persistent coding-agent session via fleet v2 (fallback: Claude SendMessage + outbox).
+  Contact a running coding-agent session via fleet v2.
   Use when: "通知 <host>", "跟 <host> 說", naming a fleet member/pane.
   Not for: opinions (→ consult), hetero review (→ hetero-review), new workers (→ /l4–/l6).
 ---

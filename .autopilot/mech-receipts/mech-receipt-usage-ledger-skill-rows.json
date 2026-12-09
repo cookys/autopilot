@@ -1,0 +1,86 @@
+{
+  "plan": "autopilot:project/plans/2026-12-09-usage-ledger-skill-rows.md@f41f1fb740ef3c36fe271a3e4ce0bc6c19c03e2f#usage-ledger-skill-rows",
+  "plan_base_sha": "f41f1fb740ef3c36fe271a3e4ce0bc6c19c03e2f",
+  "trio_artifact": "trio-usage-ledger-skill-rows.json",
+  "pm_ruling": "01M9CY737K7T7JEJ22JJXY1KHC",
+  "note": "PM ruling 01M9CY737K7T7JEJ22JJXY1KHC: one single-seat SHIP-AS-IS review (of 85fe5450c81e16a40ad3746619d5d18beaacf812) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "usage-ledger-skill-rows",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "85fe5450c81e16a40ad3746619d5d18beaacf812",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=hooks/audit-log.js Skill leg, scripts/lib/skill-usage.js and codex mirror, scripts/lib/dispatch-usage.js and dispatch-hetero.sh attribution, scripts/usage-count.js additive --dir and --export modes, scripts/dispatch-usage-push.sh bundle push, allowlist/config-keys/docs, and all four test suites; evidence=audit-log.js invokes skill-usage.onPostToolUse inside try/catch fail-open and writes only schema/ts/seat/host/skill/session_id/task_id without args, conversation content, or fleet CLI calls; dispatch-usage.js adds seat, host fallback, requester.member fallback, and upstream.task_id precedence including --brief-file Fleet-Task ULID extraction wired in both start and append calls of dispatch-hetero.sh; usage-count.js always includes stateDir(env) before --dir entries with skill and run_id deduplication and covers this with a dedicated additive --dir test; dispatch-usage-push.sh reuses the upload/send flow for non-empty 7-day rows bundles and unlinks both temp files in the EXIT trap; conclusion=all frozen specification requirements and the prior-round additive --dir fix are met with no remaining MUST-FIX defect",
+      "raw_log": "/tmp/dispatch-review-log-pfdXK2",
+      "error": null,
+      "usage": {
+        "total_tokens": 40700,
+        "input_tokens": 30595,
+        "output_tokens": 10105,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "diff_sha256": "f9346c4009a8b25dd3b77ab8dcff3d85d1a0b90309600cf32f2e6cf1f25782f7",
+      "head_sha": "85fe5450c81e16a40ad3746619d5d18beaacf812"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/audit-log.js",
+      "mode": "100644",
+      "before": "8d9bdf6b72679fb550e60c4833038af866fd2046",
+      "after": "613ac4fc33c24d5a4494fb8fd18adf5de396420b"
+    },
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "2a76f99232eef914db72689fabe2492c2300aa71",
+      "after": "108333b11a17e515b75acd95f171333afb161601"
+    },
+    {
+      "path": "scripts/dispatch-usage-push.sh",
+      "mode": "100755",
+      "before": "6e162b57a56e9c4fd75315a493f20a79bfd871fc",
+      "after": "e5849ac0a6f129c2c989c420a1a661de4bc7e931"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "3c09b90c467979761e52f06404b1e2d5645ff81c",
+      "after": "971f20828aa15577460bb460eac640175b056f6b"
+    },
+    {
+      "path": "scripts/lib/dispatch-usage.js",
+      "mode": "100644",
+      "before": "b628e4ec7d4f5c546de497fe0460a61fdbc8ca1a",
+      "after": "0bf36a3a751bc2dec6a3ac7373ad465939ad6934"
+    },
+    {
+      "path": "scripts/lib/skill-usage.js",
+      "mode": "100644",
+      "before": null,
+      "after": "36e8158b3a6112602c2f0ceb9e93b658ae0ae2c1"
+    },
+    {
+      "path": "scripts/tmp-residue-allowlist.json",
+      "mode": "100644",
+      "before": "262eeabf6a6fc0b561309ad5983897ac3b843722",
+      "after": "eb62ce607e2bb1b32755852e0e3256df994c8b89"
+    },
+    {
+      "path": "scripts/usage-count.js",
+      "mode": "100644",
+      "before": null,
+      "after": "fd64df7003b9150be80320d4adca93e5eefc8a42"
+    }
+  ]
+}

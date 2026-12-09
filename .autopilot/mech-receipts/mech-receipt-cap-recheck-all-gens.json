@@ -1,0 +1,44 @@
+{
+  "plan": "autopilot:project/plans/2026-12-09-cap-recheck-all-gens.md@a1a1ee6b9527db48dcfefd3292ebd0df2123de87#cap-recheck-all-gens",
+  "plan_base_sha": "a1a1ee6b9527db48dcfefd3292ebd0df2123de87",
+  "trio_artifact": "trio-cap-recheck-all-gens.json",
+  "pm_ruling": "01M9CY737K7T7JEJ22JJXY1KHC",
+  "note": "PM ruling 01M9CY737K7T7JEJ22JJXY1KHC: one single-seat SHIP-AS-IS review (of b917a8c68acb1e2e98033708e335ba9c6fb508d8) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "cap-recheck-all-gens",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "b917a8c68acb1e2e98033708e335ba9c6fb508d8",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=loadRecheckAddendum, collectRecheckBlockers, and handleRecheck in both scripts/hetero-review-loop.js and platforms/codex/plugin/scripts/hetero-review-loop.js plus multi-generation test (g)(j) in hooks/tests/repair-recheck.test.sh; evidence=both script copies are byte-identical in their changes, collectRecheckBlockers walks non-aborted generations 1..N in ascending order applying dispositions resolutions, sha256-verified resolutions-addendum entries matched by reviewed_head on finalized generations, superseding on re-occurrence, and schema-enforced Rule A checks while preserving unfinalized target-generation candidate behavior, handleRecheck diffs each blocker from its originating generation head (fromHead || entry.head) to repairedHead and attaches from_generation to both blocker findings and run.results (including missing-evidence and no_seat paths), and test (g)(j) exercises g1/g2 carry-forward, resolution, refutation, superseding, minor exclusion, from_generation propagation, and ledger immutability; conclusion=the specification requirements are satisfied with no concrete in-scope defect or regression remaining",
+      "raw_log": "/tmp/dispatch-review-log-NmgF5l",
+      "error": null,
+      "usage": {
+        "total_tokens": 34745,
+        "input_tokens": 12567,
+        "output_tokens": 22178,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "diff_sha256": "fec2c1ba2294e8b049e61870de2ee44a6bb64d954979544757c127ec6b199fb6",
+      "head_sha": "b917a8c68acb1e2e98033708e335ba9c6fb508d8"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/hetero-review-loop.js",
+      "mode": "100755",
+      "before": "408a907a954890fce415f01c81698fb79cfe0392",
+      "after": "5f4adf35031068946b48ed691846e7b38dbe3f1b"
+    }
+  ]
+}

@@ -1,0 +1,171 @@
+{
+  "plan": "autopilot:project/plans/2026-12-09-zero-classify.md@55d2ed1975847072824324d0e82777d000457e83#zero-classify",
+  "plan_base_sha": "55d2ed1975847072824324d0e82777d000457e83",
+  "trio_artifact": "trio-zero-classify.json",
+  "pm_ruling": "01M9CY737K7T7JEJ22JJXY1KHC",
+  "note": "PM ruling 01M9CY737K7T7JEJ22JJXY1KHC: one single-seat SHIP-AS-IS review (of 346ee4583529b279dfa993ad49b6730dddea28bf) counts as implements.",
+  "impl_review": {
+    "reviewer": "claude/sonnet",
+    "verdict": "implements",
+    "mechanism_id": "zero-classify",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "346ee4583529b279dfa993ad49b6730dddea28bf",
+    "review_verbatim": {
+      "runner": "claude",
+      "model": "sonnet",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "head_sha": "346ee4583529b279dfa993ad49b6730dddea28bf",
+      "note": "Reviewer verdict as stated in the merge message of 644a8a9ffc and the 01M9CY737K7T7JEJ22JJXY1KHC coordinator brief (sonnet reviewer g2 SHIP-AS-IS @346ee45835; neon agy rc=3, no verdict); no dispatch-review raw JSON was kept, this record is reconstructed."
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/README.md",
+      "mode": "100644",
+      "before": "270f3261c9655588d0937bc8185d575b086275a6",
+      "after": "ad2187e9e3c9993fb9e3b215efda37e900c6a8b9"
+    },
+    {
+      "path": "hooks/_shared/hook-log.js",
+      "mode": "100644",
+      "before": "18ea2f4689062e6fdc1fae31bb0aa8fe511dc869",
+      "after": "4bd742c4ef7b812e73da7ead4e5911d1216897f9"
+    },
+    {
+      "path": "hooks/_shared/opt-in.js",
+      "mode": "100644",
+      "before": "d58bf7eae7f81108a17886b9e751ebe24eb9a365",
+      "after": "4cd34826a321ed9343a481c3c033644876096ad0"
+    },
+    {
+      "path": "hooks/_shared/shadow-mode.js",
+      "mode": "100644",
+      "before": null,
+      "after": "92ffbc66910548109cf42e826e7e477f1e6816ab"
+    },
+    {
+      "path": "hooks/agent-dispatch-shed.js",
+      "mode": "100755",
+      "before": "2b8f06f8fc017a0fff8bc36893b4d4dd31a1d410",
+      "after": "e5b2112d50fa1e74af6eb90b6670fe76aeeaab6e"
+    },
+    {
+      "path": "hooks/bash-workdir-prefix.js",
+      "mode": "100755",
+      "before": "3cbc92528d7edc1b8955189b7b915c3167d160a6",
+      "after": "6e92348e7084ccac6b2e31d28cdb7756ec55db70"
+    },
+    {
+      "path": "hooks/class-close-guard.js",
+      "mode": "100644",
+      "before": "cc87cf0f78551a3ff7e8563c2e61a154f53ab78a",
+      "after": "3db435f794a8a9ff989331fe5b1ad3c3537035a2"
+    },
+    {
+      "path": "hooks/decision-gate-guard.js",
+      "mode": "100644",
+      "before": "55e3822fef0919863df42957bb38c36bbd21b788",
+      "after": "24c41b4fcef776d6a6d4a03fd118ccffce0e0325"
+    },
+    {
+      "path": "hooks/decision-unbound-stop.js",
+      "mode": "100644",
+      "before": "12c1439acbf8b7e86a83d85345d155f18cfdd462",
+      "after": "732a7e15ca5fe10f4010867e6269886573180b1e"
+    },
+    {
+      "path": "hooks/fleet-hook-run.sh",
+      "mode": "100755",
+      "before": "c6cd897ece0aedb0e87e58aef1f2529bc7972ad0",
+      "after": "baaea0f986da25d8cf7800014f1a5fe4554c937d"
+    },
+    {
+      "path": "hooks/gates.tsv",
+      "mode": "100644",
+      "before": "7dc139f8220ed4098e4bcb8625354a8e98b7337b",
+      "after": "6b51a3cf8ae3eb8b1b3501a74c692a1b43216bba"
+    },
+    {
+      "path": "hooks/hooks.json",
+      "mode": "100644",
+      "before": "59c392b710c008298a8d555f7c7dbe0849a70f13",
+      "after": "2a21bec08396a523dc5b42f9d3c0ddab7eacfe8d"
+    },
+    {
+      "path": "hooks/lane-misroute-guard.js",
+      "mode": "100644",
+      "before": "a2b728b0ecb9d7634e76aaebb5e1319cdd61da24",
+      "after": "84a16f2a87bd635597f452c568d177ea8d62bb88"
+    },
+    {
+      "path": "hooks/no-op-rerun-guard.js",
+      "mode": "100644",
+      "before": "fddfa0b868650e4e19cd27b1bcb04d48489040a6",
+      "after": "38c447055edbf739d46f616a9bc81e28bdc99461"
+    },
+    {
+      "path": "hooks/opt-in-manifest.json",
+      "mode": "100644",
+      "before": "cb3c789d5e47bd2f176baa4c40651f011b2edc60",
+      "after": "18450ea45a3a5d03f4bb8e44ece47c56c7af3a80"
+    },
+    {
+      "path": "hooks/opt-in-multiplexer.js",
+      "mode": "100644",
+      "before": "a36fd29cb254a41d3e86593bf84428ad8dda8ada",
+      "after": "85b32cbf0193035690ad26aeb75bf431d059b325"
+    },
+    {
+      "path": "hooks/post-tool-chain-lib.js",
+      "mode": "100644",
+      "before": "44cd52ec864b9ebe930798a3df5cd43da9679fff",
+      "after": "9702531fc864941a6aa522ff5f7e5bcce6c7309a"
+    },
+    {
+      "path": "hooks/reload-watch.js",
+      "mode": "100644",
+      "before": "4d6ecaebfeca479bbab1d8199f87d54039030623",
+      "after": "a0cd6fe25a6ac12f089dd1bae03e56b9b6c7b24e"
+    },
+    {
+      "path": "hooks/run-approval-gate.js",
+      "mode": "100644",
+      "before": "4f6694c89123daab9def79d9f7f1908064b5934c",
+      "after": "ab0888ec97ea856f5e9edc05f7d46b8d6d62fe7f"
+    },
+    {
+      "path": "hooks/scheduled-wakeup-guard.js",
+      "mode": "100644",
+      "before": "f163a590facbe649e5b56a49848c8fab12b1a8b5",
+      "after": "10e45204994ae7592d545831946cef8eec7dd29e"
+    },
+    {
+      "path": "hooks/stop-aggregator-lib.js",
+      "mode": "100644",
+      "before": "28f4fdbe7403df67ac2abe3cf7a7a82ec95e059a",
+      "after": "b651c2c1cf62367b82cfe4ebf87fad43ef6efbcc"
+    },
+    {
+      "path": "scripts/check-hook-inventory.js",
+      "mode": "100755",
+      "before": "117da247003f8baa07029cf40856d722cc374530",
+      "after": "44ae01b4e6ffd69e5d78a6468925272a35076c25"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "971f20828aa15577460bb460eac640175b056f6b",
+      "after": "f7ddec5c17c1ba6ae70e2ab5cc2a83f96389410c"
+    },
+    {
+      "path": "scripts/lib/no-op-rerun.js",
+      "mode": "100644",
+      "before": "3599bc13a2d6a2a56bf63a8e8cf1742985aa25aa",
+      "after": "87f1508c736b82d86a4450f3b373506421f4c266"
+    }
+  ]
+}

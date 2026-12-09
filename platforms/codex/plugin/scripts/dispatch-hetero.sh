@@ -1008,6 +1008,7 @@ cleanup() {
   [ -n "${SCRATCH_CONFIG_DIR:-}" ] && rm -rf -- "$SCRATCH_CONFIG_DIR"
   [ -n "${SCRATCH_HOME:-}" ] && rm -rf -- "$SCRATCH_HOME"
   reap_sandbox_config_dir || true
+  declare -F nonclaude_home_deny_cleanup >/dev/null 2>&1 && nonclaude_home_deny_cleanup
   [ -n "${GATE_ARMED_SESSION:-}" ] && node "$SELF_DIR/per-turn-gate-arm.js" disarm --session "$GATE_ARMED_SESSION" >/dev/null 2>&1
   [ -n "${GATE_SETTINGS_FILE:-}" ] && rm -f "$GATE_SETTINGS_FILE"
   [ -n "${LOCAL_LEASE_HEARTBEAT_FILE:-}" ] && rm -f "$LOCAL_LEASE_HEARTBEAT_FILE"
@@ -1643,9 +1644,12 @@ NODE
     broker_fields="${broker_fields}, \"broker_verdict_unknown\": \"$(_flat_json_escape "${BROKER_VERDICT_UNKNOWN:-}")\""
   fi
   release_local_lease
+  if declare -F nonclaude_home_deny_scan_logs >/dev/null 2>&1; then
+    nonclaude_home_deny_scan_logs "$runner" "$MODEL" "${DISPATCH_RUN_ID:-}" "${LOG:-}" "${AGY_STDERR:-}"
+  fi
   local evidence_pack_json="null"
   [ -n "${EVIDENCE_PACK_WRITTEN:-}" ] && evidence_pack_json="\"$(_flat_json_escape "$EVIDENCE_PACK_WRITTEN")\""
-  tip_verify_fields="$tip_verify_fields$broker_fields, \"local_fallback\": ${LOCAL_FALLBACK_JSON:-null}, \"local_slots\": ${LOCAL_SLOTS_JSON:-null}, \"local_lease\": $(local_lease_json), \"shed\": ${SHED_ROUTE_JSON:-null}, \"target_precommit\": $(target_precommit_json), \"evidence_pack\": ${evidence_pack_json}"
+  tip_verify_fields="$tip_verify_fields$broker_fields, \"local_fallback\": ${LOCAL_FALLBACK_JSON:-null}, \"local_slots\": ${LOCAL_SLOTS_JSON:-null}, \"local_lease\": $(local_lease_json), \"shed\": ${SHED_ROUTE_JSON:-null}, \"target_precommit\": $(target_precommit_json), \"evidence_pack\": ${evidence_pack_json}, \"claude_home_deny_hits\": ${CLAUDE_HOME_DENY_HITS:-0}"
   if [ "${SCRATCH:-0}" -eq 1 ]; then
     tip_verify_fields="$tip_verify_fields, \"scratch\": {\"dir\": \"$(_flat_json_escape "${SCRATCH_DIR:-}")\", \"files\": ${SCRATCH_FILES:-0}, \"gate_result\": \"allowed\", \"rejected_manifest\": \"$(_flat_json_escape "${SCRATCH_REJECTED_FILE:-}")\"}"
   fi
@@ -1667,7 +1671,7 @@ NODE
   # dispatch_usage/1 ledger row (never affects the result or the exit code; see lib/dispatch-usage.js).
   printf '%s' "$_emit_json" | node "$SELF_DIR/lib/dispatch-usage.js" append --from-result - --role "${AUTOPILOT_DISPATCH_ROLE:-implementer}" \
     --run-id "${DISPATCH_RUN_ID:-}" --parent-run-id "${LINEAGE_PARENT:-}" --root-run-id "${LINEAGE_ROOT:-}" \
-    --started-at "${DISPATCH_STARTED_EPOCH:-}" --endpoint "${ENDPOINT:-}" \
+    --started-at "${DISPATCH_STARTED_EPOCH:-}" --endpoint "${ENDPOINT:-}" --brief-file "${PROMPT_FILE:-}" \
     --provider-session-id "${PROVIDER_SESSION_ID:-${CHILD_SESSION_ID:-}}" \
     ${ledger_usage_json:+--usage-json "$ledger_usage_json"} || true
   if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
@@ -2551,12 +2555,20 @@ sandbox_setup() {
   SANDBOX_TMP_PATH="$SANDBOX_TMP"
   SANDBOX_WT_PATH="$WT"
   mkdir -p "$SANDBOX_TMP/tmp" "$SANDBOX_TMP/claude-config" "$SANDBOX_TMP/cache" "$SANDBOX_TMP/empty" || return 1
+  # /run/user and /dev/shm stay masked here. run_worker uses SANDBOX_ARGV instead of
+  # NONCLAUDE_HOME_DENY_PREFIX when --sandbox bwrap is on, so these overlays must
+  # live on this argv or the user bus is reachable again.
   SANDBOX_ARGV=(bwrap --die-with-parent --ro-bind / / --dev /dev --proc /proc
+    --tmpfs /dev/shm --tmpfs /run/user
     --bind "$WT" "$WT" --bind "$SANDBOX_TMP" "$SANDBOX_TMP")
   # The gitfile stays read-only inside the sandbox: a writable pointer would let the worker aim the rail's own git at a hostile config.
   [ -f "$WT/.git" ] && SANDBOX_ARGV+=(--ro-bind "$WT/.git" "$WT/.git")
-  [ -d "${HOME:-/nonexistent}/.claude" ] && SANDBOX_ARGV+=(--ro-bind "$SANDBOX_TMP/empty" "$HOME/.claude")
-  [ -f "${HOME:-/nonexistent}/.claude.json" ] && SANDBOX_ARGV+=(--ro-bind /dev/null "$HOME/.claude.json")
+  if [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -eq 1 ] && [ "${#NONCLAUDE_HOME_DENY_BWRAP_ARGS[@]}" -gt 0 ]; then
+    SANDBOX_ARGV+=("${NONCLAUDE_HOME_DENY_BWRAP_ARGS[@]}")
+  else
+    [ -d "${HOME:-/nonexistent}/.claude" ] && SANDBOX_ARGV+=(--ro-bind "$SANDBOX_TMP/empty" "$HOME/.claude")
+    [ -f "${HOME:-/nonexistent}/.claude.json" ] && SANDBOX_ARGV+=(--ro-bind /dev/null "$HOME/.claude.json")
+  fi
   if [ "$(current_runner_name)" = "agy" ]; then
     # agy writes its own state under $HOME/.gemini (conversation cache, auth refresh).
     # Only bind $HOME/.gemini writable for the agy runner; keep $HOME/.claude masked/read-only.
@@ -2592,8 +2604,12 @@ sandbox_setup() {
       SANDBOX_ARGV+=(--bind "$_cursor_cfg_real" "$_cursor_cfg_real")
     fi
   fi
-  SANDBOX_ARGV+=(--setenv TMPDIR "$SANDBOX_TMP/tmp" --setenv CLAUDE_CONFIG_DIR "$SANDBOX_TMP/claude-config"
-    --setenv XDG_CACHE_HOME "$SANDBOX_TMP/cache" --setenv AUTOPILOT_EVIDENCE_NOTES "$SANDBOX_TMP/evidence-notes.md" --chdir "$WT" --)
+  SANDBOX_ARGV+=(--setenv TMPDIR "$SANDBOX_TMP/tmp"
+    --setenv XDG_CACHE_HOME "$SANDBOX_TMP/cache" --setenv AUTOPILOT_EVIDENCE_NOTES "$SANDBOX_TMP/evidence-notes.md")
+  if [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -ne 1 ]; then
+    SANDBOX_ARGV+=(--setenv CLAUDE_CONFIG_DIR "$SANDBOX_TMP/claude-config")
+  fi
+  SANDBOX_ARGV+=(--chdir "$WT" --)
   return 0
 }
 sandbox_teardown() {
@@ -4723,6 +4739,15 @@ else
   command -v "$AGY_BIN" >/dev/null 2>&1 || die_precondition "agy binary not found: $AGY_BIN (install Antigravity CLI or pass --agy-bin)"
 fi
 
+# Non-Claude worker Claude-home deny sandbox (Fleet-Task: 01M99NQP8Z2JJ1959P3G58A98J):
+# fail closed before creating any worktree when bwrap is unavailable on PATH.
+# shellcheck source=lib/nonclaude-home-deny.sh
+source "$SELF_DIR/lib/nonclaude-home-deny.sh"
+if ! nonclaude_home_deny_prepare "$(current_runner_name)" "$MODEL" "${DISPATCH_RUN_ID:-}" \
+    --protect "$(pwd)"; then
+  die_precondition "$NONCLAUDE_HOME_DENY_ERR"
+fi
+
 git rev-parse --git-dir >/dev/null 2>&1 || die_precondition "not inside a git repository"
 # Default base only: a stale or diverged local `develop` (behind the remote, or holding unpushed
 # merges) must not seed the worktree or the tip-verify baseline. Fetch once (best effort); when the
@@ -6337,8 +6362,16 @@ prepare_managed_codex_home() {
   # CODEX_HOME. Copy only that credential file: plugin/config/session state is
   # deliberately excluded so the controller's PreToolUse hook cannot intercept
   # the managed implementer.
-  if [ -r "$controller_home/auth.json" ]; then
-    cp "$controller_home/auth.json" "$MANAGED_CODEX_HOME/auth.json" \
+  local auth_src="$controller_home/auth.json"
+  if [ -e "$auth_src" ] || [ -L "$auth_src" ]; then
+    # Same predicate as nonclaude_home_deny_prepare_codex_home. Do not follow a
+    # symlink into another home (the lib is sourced above this function).
+    if ! nonclaude_home_deny_require_regular_auth "$auth_src"; then
+      rm -rf -- "$MANAGED_CODEX_HOME"
+      MANAGED_CODEX_HOME=""
+      exit 1
+    fi
+    cp -P -- "$auth_src" "$MANAGED_CODEX_HOME/auth.json" \
       || die_precondition "cannot stage managed Codex authentication"
     chmod 600 "$MANAGED_CODEX_HOME/auth.json" \
       || die_precondition "cannot protect managed Codex authentication"
@@ -6373,11 +6406,22 @@ _reap_ccshim_env_dir() {
   CCSHIM_ENV_DIR=""
 }
 
-# Managed aborts must preserve exact branch evidence before any removal. The
-# legacy minimal remover + branch deletion remains only for unmanaged one-shots.
+# The worktree can contain both an unpublished commit and untracked files.
+record_interrupted_worktree() {
+  local signal="$1" tip
+  tip="$(git -C "$_wt_repo_root" rev-parse --verify "refs/heads/$BRANCH" 2>/dev/null || true)"
+  node -e '
+    const [run_id, worktree, branch, tip, signal] = process.argv.slice(1);
+    console.log(JSON.stringify({ run_id, worktree, branch, tip, signal, reason: "dispatch_interrupted" }));
+  ' -- "$DISPATCH_RUN_ID" "$WT" "$BRANCH" "$tip" "$signal" >> "$ORPHAN_STATE_DIR/dispatch-aborts.jsonl" ||
+    printf 'WARN: could not record interrupted worktree %s\n' "$WT" >&2
+  printf 'dispatch-hetero: signal=%s kept=1 worktree=%s\n' "$signal" "$WT" >&2
+}
+
 abort_dispatch() {
   reap_container
   cleanup_managed_codex_home
+  declare -F nonclaude_home_deny_cleanup >/dev/null 2>&1 && nonclaude_home_deny_cleanup
   [ -n "$SCAFFOLD_PROMPT_FILE" ] && rm -f "$SCAFFOLD_PROMPT_FILE"
   [ -n "$GROK_PROMPT_FILE" ] && rm -f "$GROK_PROMPT_FILE"
   [ -n "$CCSHIM_PROMPT_FILE" ] && rm -f "$CCSHIM_PROMPT_FILE"
@@ -6391,13 +6435,16 @@ abort_dispatch() {
   [ -n "$QODER_PROMPT_FILE" ] && rm -f "$QODER_PROMPT_FILE"
   reap_cnative_config_dir || true
   reap_sandbox_config_dir || true
+  declare -F nonclaude_home_deny_cleanup >/dev/null 2>&1 && nonclaude_home_deny_cleanup
   [ -n "${GATE_ARMED_SESSION:-}" ] && node "$SELF_DIR/per-turn-gate-arm.js" disarm --session "$GATE_ARMED_SESSION" >/dev/null 2>&1
   [ -n "${GATE_SETTINGS_FILE:-}" ] && rm -f "$GATE_SETTINGS_FILE"
   [ -n "$AGY_ENVELOPE" ] && rm -f "$AGY_ENVELOPE"
   [ -n "$AGY_STDERR" ] && rm -f "$AGY_STDERR"
   [ -n "$AGY_PARSED" ] && rm -f "$AGY_PARSED"
   [ -n "${PACKED_PROMPT_TEMP:-}" ] && rm -f "$PACKED_PROMPT_TEMP"
-  if [ -n "${AUTOPILOT_WORKTREE_ROOT_RUN_ID:-}" ]; then
+  if [ -n "${1:-}" ]; then
+    record_interrupted_worktree "$1"
+  elif [ -n "${AUTOPILOT_WORKTREE_ROOT_RUN_ID:-}" ]; then
     local abort_tip abort_lock_state="free"
     [ -n "${WT_LOCK_FD:-}" ] && abort_lock_state="held_by_us"
     if _wt_check_live_or_log_skip "dispatch-hetero.sh" "$WT" "$BRANCH" "managed_abort_reap" "$abort_lock_state"; then
@@ -6423,7 +6470,8 @@ abort_dispatch() {
   fi
   exit 2
 }
-trap abort_dispatch INT TERM
+trap 'abort_dispatch INT' INT
+trap 'abort_dispatch TERM' TERM
 # Interim brief gate (01M7F2KZ): off under private_ns / sudo_private_ns. A command-shaped
 # mount/umount/unshare in the prompt refuses before any worker spawns.
 if ! worker_mount_brief_gate "$PROMPT_FILE"; then
@@ -7010,6 +7058,8 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
     fi
     if [ "${#SANDBOX_ARGV[@]}" -eq 0 ]; then echo "sandbox: no bwrap argv; worker not started" >"$LOG"; AGENT_EXIT=1; return 0; fi
     set -- "${SANDBOX_ARGV[@]}" "$@"
+  elif [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -eq 1 ] && [ "${#NONCLAUDE_HOME_DENY_PREFIX[@]}" -gt 0 ]; then
+    set -- "${NONCLAUDE_HOME_DENY_PREFIX[@]}" "$@"
   fi
   # Mount isolation (01M7E4JC): outermost wrapper of the worker argv, so every branch below
   # (scope, setsid, plain) starts the worker inside the private mount namespace.
@@ -7124,6 +7174,10 @@ fi
 if [ "$IS_CODEX" -eq 1 ]; then
   EFFORT_SENT="$EFFORT"
   prepare_managed_codex_home
+  if declare -F nonclaude_home_deny_build_prefix >/dev/null 2>&1; then
+    nonclaude_home_deny_build_prefix --writable "$WT" --codex-home "$MANAGED_CODEX_HOME" \
+      || die_precondition "${NONCLAUDE_HOME_DENY_ERR:-failed to prepare isolated codex sandbox}"
+  fi
   # Codex reads PROMPT_FILE on stdin, with no harness banner added here.
   seal_runner_prompt_bytes "$PROMPT_FILE"
   run_worker bash -c 'cd "$1" && exec env -u CODEX_THREAD_ID CODEX_HOME="$6" \
@@ -7151,6 +7205,7 @@ if [ "$IS_CODEX" -eq 1 ]; then
     fi
   fi
   cleanup_managed_codex_home
+  declare -F nonclaude_home_deny_cleanup >/dev/null 2>&1 && nonclaude_home_deny_cleanup
 elif [ "$IS_CCSHIM" -eq 1 ] || [ "$IS_CNATIVE" -eq 1 ]; then
   EFFORT_SENT="${CLAUDE_EFFORT_ARG:-default}"
   # claude-native shares this arm (same claude -p invocation, edit-only directive, envelope parse); it
@@ -9322,6 +9377,8 @@ dispatch_detached_run() {
     # Preserve pi supervisor poll/stall bounds across setsid detach.
     declare -p PI_RPC_DIRECTIVE_POLL_SECS PI_RPC_STALL_PROBE_SECS PI_RPC_MAX_SECS PI_RPC_PROVIDER PI_MODELS_JSON 2>/dev/null || true
     declare -p STRIKE_DETECTOR_VERSION EVIDENCE_PACK_FILE AUTOPILOT_EVIDENCE_NOTES EVIDENCE_PACK_WRITTEN 2>/dev/null || true
+    declare -p NONCLAUDE_HOME_DENY_LIB_DIR NONCLAUDE_HOME_DENY_JS NONCLAUDE_HOME_DENY_ACTIVE NONCLAUDE_HOME_DENY_DISABLED NONCLAUDE_HOME_DENY_PREPARED NONCLAUDE_HOME_DENY_RUNNER NONCLAUDE_HOME_DENY_BWRAP_BIN NONCLAUDE_HOME_DENY_BWRAP_ARGS NONCLAUDE_HOME_DENY_WRITABLE NONCLAUDE_HOME_DENY_PREFIX NONCLAUDE_HOME_DENY_TARGETS NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR NONCLAUDE_HOME_DENY_TMPDIR NONCLAUDE_HOME_DENY_CODEX_HOME NONCLAUDE_HOME_DENY_ERR CLAUDE_HOME_DENY_HITS CLAUDE_HOME_DENY_SCANNED 2>/dev/null || true
+    declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_require_regular_auth nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs 2>/dev/null || true
     declare -f wt_gitfile_check _wt_git target_precommit_setting target_precommit_json run_target_precommit 2>/dev/null || true
     declare -f current_runner_name sandbox_preflight sandbox_nested_repo sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir 2>/dev/null || true
     # token_seat_guard (lib/token-seat.sh) is called inside run_agent's claude branches; without it the
@@ -9339,7 +9396,8 @@ dispatch_detached_run() {
   } > "$state_file"
   # In detach mode the DETACHED child owns the worktree/branch lifecycle. A caller signal must
   # NOT reap the worktree out from under it — replace the reaping trap with a bare exit.
-  trap 'exit 143' INT TERM
+  trap 'record_interrupted_worktree INT; exit 143' INT
+  trap 'record_interrupted_worktree TERM; exit 143' TERM
   # Prevent the top-level EXIT cleanup from deleting the prompt temp under a detached child.
   # The detached child now owns and removes this prompt copy.
   unset PACKED_PROMPT_TEMP
@@ -9362,6 +9420,8 @@ dispatch_detached_run() {
   SCRATCH_DIR=""
   SCRATCH_CONFIG_DIR=""
   SCRATCH_HOME=""
+  NONCLAUDE_HOME_DENY_TMPDIR=""
+  NONCLAUDE_HOME_DENY_CODEX_HOME=""
   # Clear parent claim after child is launched so parent EXIT cleanup cannot fail-mark the WO.
   _CONT_WO_CLAIMED_ROOT=""
   wait "$child"; local wait_rc=$?
@@ -9474,7 +9534,7 @@ fi
 # dispatch_usage/1 start row (status running; the finished row from emit replaces it for the reader; never affects the result).
 node "$SELF_DIR/lib/dispatch-usage.js" start --role "${AUTOPILOT_DISPATCH_ROLE:-implementer}" \
   --run-id "${DISPATCH_RUN_ID:-}" --parent-run-id "${LINEAGE_PARENT:-}" --root-run-id "${LINEAGE_ROOT:-}" \
-  --started-at "${DISPATCH_STARTED_EPOCH:-}" --runner "$(current_runner_name)" --model "${MODEL:-}" --endpoint "${ENDPOINT:-}" \
+  --started-at "${DISPATCH_STARTED_EPOCH:-}" --runner "$(current_runner_name)" --model "${MODEL:-}" --endpoint "${ENDPOINT:-}" --brief-file "${PROMPT_FILE:-}" \
   --provider-session-id "${PROVIDER_SESSION_ID:-${CHILD_SESSION_ID:-}}" || true
 if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
   node "$SELF_DIR/lib/fleet-task-ref.js" progress "$HETERO_FLEET_TASK_ID" \

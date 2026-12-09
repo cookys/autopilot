@@ -16,7 +16,7 @@
  * PostToolUse watcher ensure (knob AUTOPILOT_RUNS_WATCH_AUTOSTART=0, read inside). Sixth hosted leg: stuck-hand-lib.js handle(payload), which tells the
  * dispatching session once that a running dispatched hand went quiet (knob AUTOPILOT_STUCK_HAND_MINUTES, 0/off disables, read inside). Seventh hosted leg:
  * prune-merged-branch-lib.js onPostToolUse(payload), which prunes merged remote head branches detached after a push to the integration branch
- * (knob AUTOPILOT_PRUNE_MERGED_BRANCH, off disables, read inside). Fail-open and independent of the audit logging below.
+ * (knob AUTOPILOT_PRUNE_MERGED_BRANCH, off disables, read inside). Eighth hosted leg: scripts/lib/skill-usage.js onPostToolUse(payload), one skill-usage-YYYY-MM.jsonl row per Skill call (knob AUTOPILOT_SKILL_USAGE, off disables, read inside). Fail-open and independent of the audit logging below.
  */
 
 'use strict';
@@ -51,6 +51,9 @@ function runHook(stdin) {
           // integration branch refreshes the task-status input. Own try each, lazy-required only for their tool.
           if (p.tool_name === 'AskUserQuestion') {
             try { require('./ask-decision.js').onPostToolUse(p); } catch (e) { process.stderr.write(`audit-log: ask-decision fail-open: ${e && e.message ? e.message : e}\n`); }
+          } else if (p.tool_name === 'Skill') {
+            // Eighth hosted leg: one skill_usage/1 row per Skill call (lib/skill-usage.js; knob AUTOPILOT_SKILL_USAGE=off). Never throws.
+            try { require('../scripts/lib/skill-usage.js').onPostToolUse(p); } catch (e) { process.stderr.write(`audit-log: skill-usage fail-open: ${e && e.message ? e.message : e}\n`); }
           } else if (p.tool_name === 'Bash') {
             try { require('./merge-task-status-lib.js').onPostToolUse(p); } catch (e) { process.stderr.write(`audit-log: merge-task-status fail-open: ${e && e.message ? e.message : e}\n`); }
             try { require('./prune-merged-branch-lib.js').onPostToolUse(p); } catch (e) { process.stderr.write(`audit-log: prune-merged-branch fail-open: ${e && e.message ? e.message : e}\n`); }

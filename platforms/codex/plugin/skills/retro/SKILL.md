@@ -1,9 +1,9 @@
 ---
 name: retro
 description: >
-  Git-history engineering retrospective: velocity, test ratio, focus score, commit windows.
-  Use when: "/retro", "analyze my commit history", "回顧".
-  Not for: single diffs, audits, coverage debug, conversation distillation (→ distill).
+  Git-history retrospective: velocity, test ratio, focus.
+  Use when: "/retro", "回顧".
+  Not for: single diffs, audits, coverage debug, distillation (→ distill).
 ---
 
 # retro — Engineering Retrospective

@@ -62,7 +62,7 @@ function sandbox(task) {
   const bin = path.join(dir, 'fleet');
   fs.writeFileSync(path.join(dir, 'show.json'), JSON.stringify(task));
   fs.writeFileSync(bin, `#!/bin/sh\necho "$*" >> "${dir}/calls.log"\nif [ "$1" = task ] && [ "$2" = show ]; then cat "${dir}/show.json"; exit 0; fi\nexit 1\n`, { mode: 0o755 });
-  const env = { PATH: `${dir}:${process.env.PATH}`, HOME: dir, FLEET_BIN: bin, AUTOPILOT_LIVE_DIR: path.join(dir, 'live'), AUTOPILOT_HOOK_LOG: path.join(dir, 'hook.jsonl'), AUTOPILOT_GUARD_STATS: 'off' };
+  const env = { PATH: `${dir}:${process.env.PATH}`, HOME: dir, FLEET_BIN: bin, AUTOPILOT_LIVE_DIR: path.join(dir, 'live'), AUTOPILOT_HOOK_LOG: path.join(dir, 'hook.jsonl'), AUTOPILOT_GUARD_STATS: 'off', AUTOPILOT_HOOK_MODE_CLASS_CLOSE_GUARD: 'enforce' };
   fs.mkdirSync(env.AUTOPILOT_LIVE_DIR, { mode: 0o700 });
   const run = (input, extra = {}) => spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8', env: { ...env, ...extra }, timeout: 20000 });
   const log = () => (fs.existsSync(env.AUTOPILOT_HOOK_LOG) ? fs.readFileSync(env.AUTOPILOT_HOOK_LOG, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);

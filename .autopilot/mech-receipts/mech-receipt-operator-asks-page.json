@@ -1,0 +1,47 @@
+{
+  "plan": "autopilot:project/plans/2026-12-10-ops-reports.md@be728440f5bb275cb842b399be0e133162990bec#operator-asks-page",
+  "plan_base_sha": "be728440f5bb275cb842b399be0e133162990bec",
+  "trio_artifact": "trio-operator-asks-page.json",
+  "pm_ruling": "01M9DX5D3BQVQ80S4GFF3YY6J6",
+  "note": "PM ruling 01M9DX5D3BQVQ80S4GFF3YY6J6: one single-seat SHIP-AS-IS review (of 1ceb5c56e80f6be4f587ca26aeb348ac79559949) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "operator-asks-page",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "1ceb5c56e80f6be4f587ca26aeb348ac79559949",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "🔵 [inventory-table-extra-pipe] CUT/FOLLOW-UP docs/scripts-inventory.md:176 adds a third pipe-delimited cell (`| Test: \\`scripts/operator-asks-page.test.js\\` |`) in a 2-column Markdown table, which GFM renderers drop; optional doc cleanup (replace `| Test:` with `Test:`) excluded from blocking this version\nclass: markdown-table-column-mismatch\nclass_sites: [\"docs/scripts-inventory.md:176\"]",
+      "findings_list": [
+        "🔵 [inventory-table-extra-pipe] CUT/FOLLOW-UP docs/scripts-inventory.md:176 adds a third pipe-delimited cell (`| Test: \\`scripts/operator-asks-page.test.js\\` |`) in a 2-column Markdown table, which GFM renderers drop; optional doc cleanup (replace `| Test:` with `Test:`) excluded from blocking this version\nclass: markdown-table-column-mismatch\nclass_sites: [\"docs/scripts-inventory.md:176\"]"
+      ],
+      "no_finding_proof": "checked=scripts/operator-asks-page.js, platforms/codex/plugin/scripts/operator-asks-page.js, scripts/operator-asks-page.test.js, docs/dev/scripts-index.md, and docs/scripts-inventory.md across CLI parsing, task/ask-ledger ingestion, section classification, JSON schema/ID stability, summary line-cap, and subprocess safety; evidence=both script copies are byte-identical (index a78a44c835), spawnSync uses static argument arrays without shell invocation, all JSON schema fields and precedence rules match the documented contract, summary output is bounded to <=9 lines with whitespace normalized, and the test suite covers section 1/2/3 classification, 7-day window, 24h stale detection, ledger progress/supersede, negative controls for every keyword and scope-cut phrase, and CLI exit codes; conclusion=no functional, security, or specification MUST-FIX defect remains",
+      "raw_log": "/tmp/dispatch-review-log-c38Eso",
+      "error": null,
+      "usage": {
+        "total_tokens": 36690,
+        "input_tokens": 20491,
+        "output_tokens": 16199,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "378ed6417b13b0db0c242b730b9b7be3d9acf38ba0cc8279346a10e1c95a181b",
+      "head_sha": "1ceb5c56e80f6be4f587ca26aeb348ac79559949"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/operator-asks-page.js",
+      "mode": "100644",
+      "before": null,
+      "after": "a78a44c835098d264b1f8bb678d14c6755a23353"
+    }
+  ]
+}

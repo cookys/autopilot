@@ -236,8 +236,8 @@ Subcommands:
   opt-out     Record opt-out receipt for review loop
   recheck     Generation-cap repair recheck: after the diff is repaired, ONE cheap seat of a family other than the
               implementer's answers fixed | not_fixed per unresolved verified Critical/Major finding across generations
-              1..--generation (each carrying from_generation), against the hunks of reviewed head..repaired head that
-              touch that finding's file:line. It cannot raise findings.
+              1..--generation (each carrying from_generation, from_head, and fix_range), against the hunks of its
+              originating generation head..repaired head that touch that finding's file:line. It cannot raise findings.
               Writes review-<phase>/recheck-g<N>.json (all fixed: SHIP-AS-IS / generation_cap_repair_recheck_passed;
               any not_fixed: FIX-THEN-SHIP listing ONLY those, generation_cap_requires_depth_0_adjudication).
               --phase <id> --generation <n> [--ledger <dir>] [--branch <b>] [--repaired-head <rev>] [--seats <specs>]
@@ -3173,8 +3173,7 @@ async function handleRecheck(flags) {
     process.exit(1);
   }
   const blockerEntries = collectRecheckBlockers(chain, generation, ledgerDir, reviewPhaseDir, phase);
-  const blockersRaw = blockerEntries.map((b) => b.finding);
-  if (blockersRaw.length === 0) {
+  if (blockerEntries.length === 0) {
     console.error(`ERROR: no unresolved Critical or Major finding across generations 1..${generation}; nothing to recheck`);
     process.exit(1);
   }
@@ -3189,11 +3188,29 @@ async function handleRecheck(flags) {
     console.error('ERROR: repaired_head_unchanged: the repaired head equals the reviewed head; nothing was repaired');
     process.exit(3);
   }
-  const items = blockerEntries.map(({ finding: f, head: fromHead }) => {
-    const hunks = findingSites(f).map((site) => diffHunksNear(repoRoot, fromHead || entry.head, repairedHead, site)).filter(Boolean);
+  const resolvedEntries = blockerEntries.map((b) => {
+    const fromHead = b.head || entry.head;
+    const fixRange = `${fromHead}..${repairedHead}`;
+    return {
+      ...b,
+      from_head: fromHead,
+      fix_range: fixRange,
+      finding: {
+        ...b.finding,
+        from_head: fromHead,
+        fix_range: fixRange,
+      },
+    };
+  });
+  const blockersRaw = resolvedEntries.map((b) => b.finding);
+  const items = resolvedEntries.map(({ finding: f, from_generation: fromGen, from_head: fromHead, fix_range: fixRange }) => {
+    const hunks = findingSites(f).map((site) => diffHunksNear(repoRoot, fromHead, repairedHead, site)).filter(Boolean);
     const repaired = hunks.length ? hunks.join('\n') : '';
     return {
       id: f.id,
+      from_generation: fromGen,
+      from_head: fromHead,
+      fix_range: fixRange,
       original: String(f.text || '').slice(0, RECHECK_ITEM_CHARS),
       repair: '',
       repaired: repaired.slice(0, RECHECK_ITEM_CHARS),
@@ -3244,11 +3261,20 @@ async function handleRecheck(flags) {
     run.not_fixed_ids = [...run.not_fixed_ids, ...missingEvidence.map((item) => item.id)];
     if (run.status === 'passed') run.status = 'failed';
   }
-  const fromGenById = new Map(blockerEntries.map((b) => [b.finding.id, b.from_generation]));
-  run.results = (Array.isArray(run.results) ? run.results : []).map((r) => ({
-    ...r,
-    from_generation: fromGenById.get(r.id),
-  }));
+  const metaById = new Map(resolvedEntries.map((b) => [b.finding.id, {
+    from_generation: b.from_generation,
+    from_head: b.from_head,
+    fix_range: b.fix_range,
+  }]));
+  run.results = (Array.isArray(run.results) ? run.results : []).map((r) => {
+    const meta = metaById.get(r.id) || {};
+    return {
+      ...r,
+      from_generation: meta.from_generation,
+      from_head: meta.from_head,
+      fix_range: meta.fix_range,
+    };
+  });
   const passed = run.status === 'passed';
   const listed = run.status === 'failed' ? blockersRaw.filter((f) => run.not_fixed_ids.includes(f.id)) : blockersRaw;
   const recheckBlockOut = repairRecheck.recheckBlock(run);

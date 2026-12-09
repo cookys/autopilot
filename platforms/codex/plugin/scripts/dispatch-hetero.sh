@@ -825,6 +825,8 @@ CONTAINMENT="plain"   # plain|setsid|cgroup — set when the worker actually run
 CONTAINED=0           # 1 iff the container was provably reaped empty (setsid-proof only for cgroup)
 IDENTITY_DRIFT=0      # 1 iff worker mutated consuming-repo user.name/email via shared .git/config
 IDENTITY_PRE_NAME=""  # snapshot of consuming-repo user.name before runner
+IDENTITY_SNAP_NAME=""  # effective (any scope) identity captured BEFORE the runner; the wrapper commit uses it, never a drifted value
+IDENTITY_SNAP_EMAIL=""
 IDENTITY_PRE_EMAIL="" # snapshot of consuming-repo user.email before runner
 IDENTITY_REPO_ROOT="" # host repo root captured at pre-snapshot (for explicit git -C restore)
 GITCONFIG_SNAPSHOT_FILE="" # denylist snapshot (lib/gitconfig-containment.sh)
@@ -6374,6 +6376,8 @@ if [ -n "$IDENTITY_REPO_ROOT" ]; then
   IDENTITY_PRE_NAME="$(git -C "$IDENTITY_REPO_ROOT" config --local user.name 2>/dev/null || true)"
   IDENTITY_PRE_EMAIL="$(git -C "$IDENTITY_REPO_ROOT" config --local user.email 2>/dev/null || true)"
   gitconfig_containment_snapshot "$IDENTITY_REPO_ROOT" || true
+  IDENTITY_SNAP_NAME="$(git -C "$IDENTITY_REPO_ROOT" config user.name 2>/dev/null || true)"
+  IDENTITY_SNAP_EMAIL="$(git -C "$IDENTITY_REPO_ROOT" config user.email 2>/dev/null || true)"
 fi
 
 # --- worker containment (BEST-EFFORT teardown — NOT a malicious-worker boundary) ---
@@ -8070,10 +8074,17 @@ if { [ "$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)" = "$BASE_SHA" ] 
     # classify_outcome surfaces boundary_rejected on the equality branch.
     :
   else
+  # Identity = the one recorded BEFORE the runner (a worker may rewrite the shared .git/config
+  # mid-run; the restore only happens later). Never a placeholder; fail closed when none exists.
   _identity_args=()
-  if ! _wt_git var GIT_AUTHOR_IDENT >/dev/null 2>&1 \
-     || ! _wt_git var GIT_COMMITTER_IDENT >/dev/null 2>&1; then
-    _identity_args=(-c user.email=placeholder-id -c user.name=Autopilot)
+  _id_name="${IDENTITY_SNAP_NAME:-}"; _id_email="${IDENTITY_SNAP_EMAIL:-}"
+  [ -n "$_id_name" ] || _id_name="${GIT_AUTHOR_NAME:-}"
+  [ -n "$_id_email" ] || _id_email="${GIT_AUTHOR_EMAIL:-}"
+  if [ -n "$_id_name" ] && [ -n "$_id_email" ]; then
+    _identity_args=(-c "user.name=$_id_name" -c "user.email=$_id_email")
+  else
+    _identity_args=(--)  # sentinel: no identity
+    echo "dispatch-hetero: ERROR — source repo has no git user.name/user.email; refusing the wrapper commit under a placeholder identity (fail closed). Set them in the source repo and rerun." >&2
   fi
   _wrap_subject="dispatch-hetero($_runner_label): edits on $BRANCH"
   _wrap_msgs=()
@@ -8084,8 +8095,12 @@ if { [ "$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)" = "$BASE_SHA" ] 
   if [ -n "$_wrap_task" ]; then
     _wrap_msgs+=(-m "Fleet-Task: $_wrap_task")
   fi
-  _wt_git -c commit.gpgsign=false "${_identity_args[@]}" commit --no-verify -q -m "$_wrap_subject" "${_wrap_msgs[@]}" >/dev/null 2>&1 \
+  if [ "${_identity_args[0]:-}" = "--" ]; then
+    :  # fail closed: leave the tree staged, classify_outcome reports it dirty
+  else
+  _wt_git -c commit.gpgsign=false ${_identity_args[@]+"${_identity_args[@]}"} commit --no-verify -q -m "$_wrap_subject" "${_wrap_msgs[@]}" >/dev/null 2>&1 \
     && WRAPPER_COMMITTED=1   # capture path taken: the content gate may assert the wrapper subject
+  fi
   fi
 fi
 

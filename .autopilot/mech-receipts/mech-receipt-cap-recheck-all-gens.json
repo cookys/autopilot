@@ -1,9 +1,9 @@
 {
-  "plan": "autopilot:project/plans/2026-12-09-cap-recheck-all-gens.md@9180f42e8c6e8c50de1e7c1f1e00e1cac341b2a0#cap-recheck-all-gens",
-  "plan_base_sha": "9180f42e8c6e8c50de1e7c1f1e00e1cac341b2a0",
+  "plan": "autopilot:project/plans/2026-12-09-cap-recheck-all-gens.md@a1a1ee6b9527db48dcfefd3292ebd0df2123de87#cap-recheck-all-gens",
+  "plan_base_sha": "a1a1ee6b9527db48dcfefd3292ebd0df2123de87",
   "trio_artifact": "trio-cap-recheck-all-gens.json",
-  "pm_ruling": "01M9CRD46DYHDRK1VB84DWSXBK",
-  "note": "PM ruling 01M9CRD46DYHDRK1VB84DWSXBK: one single-seat SHIP-AS-IS review (of b917a8c68acb1e2e98033708e335ba9c6fb508d8) counts as implements.",
+  "pm_ruling": "01M9CY737K7T7JEJ22JJXY1KHC",
+  "note": "PM ruling 01M9CY737K7T7JEJ22JJXY1KHC: one single-seat SHIP-AS-IS review (of b917a8c68acb1e2e98033708e335ba9c6fb508d8) counts as implements.",
   "impl_review": {
     "reviewer": "agy/gemini-4-neon-high",
     "verdict": "implements",

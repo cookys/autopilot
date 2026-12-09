@@ -3048,7 +3048,11 @@ function collectRecheckBlockers(chain, generation, ledgerDir, reviewPhaseDir, ph
     let genFindings;
     try {
       const fData = JSON.parse(fs.readFileSync(path.join(gDir, 'findings.json'), 'utf8'));
-      genFindings = Array.isArray(fData.findings) ? fData.findings : [];
+      if (!fData || typeof fData !== 'object' || Array.isArray(fData) || !Array.isArray(fData.findings)) {
+        console.error(`ERROR: g${g}/findings.json must be a JSON object holding a findings array`);
+        process.exit(1);
+      }
+      genFindings = fData.findings;
     } catch (e) {
       console.error(`ERROR: cannot read g${g}/findings.json: ${e.message}`);
       process.exit(1);
@@ -3059,7 +3063,17 @@ function collectRecheckBlockers(chain, generation, ledgerDir, reviewPhaseDir, ph
       : path.join(gDir, 'dispositions.json');
 
     let dispData = null;
-    if (c.status === 'finalized') {
+    if (g === generation) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(dispPath, 'utf8'));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          dispData = parsed;
+        }
+      } catch (_e) {
+        /* requested generation dispositions missing, unreadable, or unparsable: every Critical/Major is a candidate */
+        dispData = null;
+      }
+    } else if (c.status === 'finalized') {
       try {
         dispData = JSON.parse(fs.readFileSync(dispPath, 'utf8'));
       } catch (e) {
@@ -3097,7 +3111,7 @@ function collectRecheckBlockers(chain, generation, ledgerDir, reviewPhaseDir, ph
       if (!f || typeof f.id !== 'string') continue;
       const isBlockingSeverity = f.severity === 'Critical' || f.severity === 'Major';
       if (dispData === null) {
-        // Target generation collected, not yet finalized: every Critical/Major is a candidate.
+        // Requested generation has no readable dispositions: every Critical/Major is a candidate.
         if (g === generation) {
           active.delete(f.id);
           if (isBlockingSeverity) {
@@ -3108,9 +3122,8 @@ function collectRecheckBlockers(chain, generation, ledgerDir, reviewPhaseDir, ph
       }
       const disp = dispMap.get(f.id);
       const disposition = disp ? disp.disposition : undefined;
-      const ruleAOpen = deriveReceiptState.enforcedBySchema(c) && !!majorDispositionError(f, disp);
       active.delete(f.id);
-      if ((disposition === 'verified' || ruleAOpen) && isBlockingSeverity) {
+      if (disposition === 'verified' && isBlockingSeverity) {
         active.set(f.id, { finding: { ...f, from_generation: g }, from_generation: g, head: c.head });
       }
     }

@@ -206,7 +206,11 @@ fs.writeFileSync(process.argv[2],JSON.stringify(v));' "$BLOCKER" "$BLOCKER_SCENA
 make_single() { make_manifest "$1" openai:codex:high; node -e 'const fs=require("fs");const m=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));m.logical_plan_id=process.argv[2];m.seats[0].id="architect";fs.writeFileSync(process.argv[1],JSON.stringify(m));' "$1" "$2"; }
 plan_run() { # <logical> <generation> <response-file> [extra args...]
   local logical="$1" gen="$2" resp="$3"; shift 3
-  AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 AUTOPILOT_PLAN_REVIEW_RESPONSE_SEQUENCE="{\"architect\":[\"$resp\"]}" \
+  local seq="{\"architect\":[\"$resp\"]}"
+  if [ "$gen" -ge 2 ] && [ -f "$WORK/recheck-e.json" ]; then
+    seq="{\"architect\":[\"$resp\"],\"recheck_architect\":[\"$WORK/recheck-e.json\"]}"
+  fi
+  AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 AUTOPILOT_PLAN_REVIEW_RESPONSE_SEQUENCE="$seq" \
     env -u AUTOPILOT_TOKEN_SEAT -u AUTOPILOT_SESSION_ID \
     node "$SCRIPT" --repo-root "$EPLAN" --plan-file "$EPLAN/plan.md" --rubric-file "$EPLAN/rubric.md" \
       --ticket "tk-$logical" --session-id "s-$logical-$gen" --generation "$gen" \
@@ -217,12 +221,14 @@ make_single "$WORK/m-probe.json" probe
 OUT="$(plan_run probe 1 "$BLOCKER" --max-generations 1)"
 FP="$(json_field "$OUT" findings.0.fingerprint)"
 assert_eq "$(json_field "$OUT" findings.0.candidate_blocker)" "true" "(e) probe finding is a blocker candidate"
+printf '{"results":[{"id":"%s","status":"not_fixed","reason":"still present"}]}\n' "$FP" >"$WORK/recheck-e.json"
 for variant in empty scenario; do
   make_single "$WORK/m-demo-$variant.json" "demo-$variant"
   cat >"$WORK/disp-$variant.json" <<JSON
 {"schema_version":1,"logical_plan_id":"demo-$variant","generation":1,"findings":[{"fingerprint":"$FP","disposition":"accepted_blocker","rationale":"accepted at generation 1"}]}
 JSON
-  OUT1="$(plan_run "demo-$variant" 1 "$BLOCKER" --disposition-file "$WORK/disp-$variant.json")"
+  extra_cap=(); [ "$variant" = "scenario" ] && extra_cap=(--max-generations 2)
+  OUT1="$(plan_run "demo-$variant" 1 "$BLOCKER" --disposition-file "$WORK/disp-$variant.json" "${extra_cap[@]}")"
   assert_eq "$(json_field "$OUT1" findings.0.candidate_blocker)" "true" "(e) generation 1 ($variant) is unchanged: still a blocker"
   assert_eq "$(json_field "$OUT1" findings.0.disposition)" "accepted_blocker" "(e) generation 1 ($variant) keeps the accepted disposition"
   assert_eq "$(json_field "$OUT1" policy_reason)" "accepted_blockers_authorize_generation_2" "(e) generation 1 ($variant) authorizes generation 2"
@@ -233,10 +239,10 @@ assert_eq "$(json_field "$OUT2" findings.0.disposition_reason)" "no_reachable_sc
 assert_eq "$(json_field "$OUT2" findings.0.disposition)" "accepted_nonblocking" "(e) demoted to non-blocking"
 assert_contains "$OUT2" "generation_2_demotion" "(e) the demotion is recorded in provenance"
 assert_eq "$(json_field "$OUT2" accepted_blocker_count)" "0" "(e) no blocker left to adjudicate"
-OUT3="$(plan_run demo-scenario 2 "$BLOCKER_SCENARIO")"
+OUT3="$(plan_run demo-scenario 2 "$BLOCKER_SCENARIO" --max-generations 2)"
 assert_eq "$(json_field "$OUT3" findings.0.candidate_blocker)" "true" "(e) gen 2 with a reachable scenario stays a blocker"
-# v2 (cap 5): generation 2 is not the cap; an unanswered prior check hands the blocker to the PM under its derived reason.
-assert_eq "$(json_field "$OUT3" policy_reason)" "prior_checks_unanswered" "(e) it still goes to the PM (v2 handoff reason)"
+# With a caller cap of 2 and prior-check answered not_fixed, generation 2 hands the surviving blocker candidate to the PM.
+assert_eq "$(json_field "$OUT3" policy_reason)" "generation_cap_requires_depth_0_adjudication" "(e) it still goes to the PM (cap handoff)"
 assert_eq "$(json_field "$OUT3" verdict)" "CONDITIONAL" "(e) the handoff is a CONDITIONAL, never a self-authorized STOP"
 assert_eq "$(json_field "$OUT3" terminal)" "true" "(e) the handoff is terminal"
 node "$SCHEMA_CHECK" --schema "$ARTIFACT_SCHEMA" --document <(printf '%s' "$OUT2") >"$WORK/e.schema" 2>&1

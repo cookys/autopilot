@@ -1532,3 +1532,73 @@ test('subagent-refill-hint ON: a pending.json from 2 hours ago is deleted and no
   assert.match(out.hookSpecificOutput.additionalContext, new RegExp(`候選單 ${freshTask}`));
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
+
+test('subagent-refill-hint off -> on: a 1-minute-old pending.json from while hint was OFF is dropped; one created AFTER turning ON is delivered', () => {
+  const sb = sandbox();
+  const sid = 'sess-off-to-on';
+  const dir = path.dirname(pendingFile(sb, sid));
+  fs.mkdirSync(dir, { recursive: true });
+  const preSwitchTask = '01REFILLTASK000000000000P1';
+  const postSwitchTask = '01REFILLTASK000000000000P2';
+  const offEnv = { AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT: '', AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' };
+  const onEnv = { AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT: '1', AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' };
+
+  // Step 1: Hook runs while subagent-refill-hint is OFF, recording enabled:false in hint-switch.json.
+  const whileOff = run(sb, {
+    hook_event_name: 'PreToolUse', session_id: sid, tool_name: 'Agent', tool_use_id: 'tu-off-1', tool_input: { prompt: 'no id' },
+  }, offEnv);
+  assert.equal(whileOff.status, 0);
+  assert.equal(whileOff.stdout, '');
+
+  // Step 2: A pending.json from 1 minute ago (well inside both 10-minute and 1-hour caps) sits on disk before switch turns ON.
+  const oneMinAgo = Date.now() - 60 * 1000;
+  fs.writeFileSync(pendingFile(sb, sid), JSON.stringify({ task_id: preSwitchTask, title: '關閉期間殘留', deficit: 1, at_ms: oneMinAgo }));
+  fs.utimesSync(pendingFile(sb, sid), oneMinAgo / 1000, oneMinAgo / 1000);
+
+  // Step 3: Turn subagent-refill-hint ON; the pre-switch pending.json must be deleted and NOT delivered.
+  const onFirst = run(sb, {
+    hook_event_name: 'PreToolUse', session_id: sid, tool_name: 'Agent', tool_use_id: 'tu-on-1', tool_input: { prompt: 'no id' },
+  }, onEnv);
+  assert.equal(onFirst.status, 0);
+  assert.equal(onFirst.stdout, '', 'pending.json originating before off->on must not be delivered');
+  assert.equal(fs.existsSync(pendingFile(sb, sid)), false, 'pre-switch pending.json must be deleted');
+  assert.equal(hints(sb, sid).some((text) => text.includes(preSwitchTask)), false);
+
+  // Step 4: A fresh pending.json created AFTER opened_at_ms must still be delivered with the current rule wording.
+  const afterOpen = Date.now() + 5 * 1000;
+  fs.writeFileSync(pendingFile(sb, sid), JSON.stringify({ task_id: postSwitchTask, title: '開啟後新單', deficit: 1, at_ms: afterOpen }));
+  fs.utimesSync(pendingFile(sb, sid), afterOpen / 1000, afterOpen / 1000);
+  const onSecond = run(sb, {
+    hook_event_name: 'PreToolUse', session_id: sid, tool_name: 'Agent', tool_use_id: 'tu-on-2', tool_input: { prompt: 'no id' },
+  }, onEnv);
+  assert.equal(onSecond.status, 0);
+  const out = JSON.parse(onSecond.stdout);
+  assert.match(out.hookSpecificOutput.additionalContext, new RegExp(`子代理上限 8，只為可開工的工作開，不補滿，沒有每回合補單閘。 候選單 ${postSwitchTask}`));
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('config-keys.json: subagent-refill knob notes match current rules (no legacy stop-fill gate or seat-floor nudge claims)', () => {
+  const keysPath = path.join(__dirname, '..', 'scripts', 'lib', 'config-keys.json');
+  const codexKeysPath = path.join(__dirname, '..', 'platforms', 'codex', 'plugin', 'scripts', 'lib', 'config-keys.json');
+  const raw = fs.readFileSync(keysPath, 'utf8');
+  assert.equal(fs.readFileSync(codexKeysPath, 'utf8'), raw, 'codex mirror of config-keys.json must stay in sync');
+  const doc = JSON.parse(raw);
+  const byName = new Map((doc.keys || doc.entries || []).map((k) => [k.name, k]));
+  const targets = [
+    'AUTOPILOT_LIVE_CHILD_IDLE_MIN',
+    'AUTOPILOT_AGENT_CHILD_REPORT',
+    'AUTOPILOT_STOP_FILL',
+    'AUTOPILOT_SUBAGENT_REFILL',
+  ];
+  for (const name of targets) {
+    const entry = byName.get(name);
+    assert.ok(entry, `config-keys.json must register ${name}`);
+    const note = String(entry.note || '');
+    assert.doesNotMatch(note, /\bin the refill gate\b/i, `${name} must not describe a legacy refill gate`);
+    assert.doesNotMatch(note, /seat-floor nudge/i, `${name} must not describe a UserPromptSubmit seat-floor nudge`);
+    assert.doesNotMatch(note, /stop-fill gate on/i, `${name} must not claim the stop-fill gate is on`);
+    assert.doesNotMatch(note, /skips the subagent-stop refill hook/i, `${name} must distinguish Tier A reporting from default-off subagent-refill-hint`);
+  }
+  assert.match(byName.get('AUTOPILOT_SUBAGENT_REFILL').note, /subagent-refill-hint/);
+  assert.match(byName.get('AUTOPILOT_STOP_FILL').note, /never blocks/i);
+});

@@ -66,13 +66,13 @@
 //
 // Other harnesses (sources: references/multi-agent-portability.md, src/harness/capabilities/*.json,
 // platforms/codex/hooks/hooks.json, platforms/opencode/README.md):
-// - Stop-block is a Claude Code decision:"block" on the Stop event. Other harnesses do not
-//   carry this block: Codex's shipped Stop hooks are warn-only, Grok lists Stop but autopilot's
-//   hooks.json is not verified there, agy does not load this hooks.json, OpenCode has no session Stop.
-// - Claude Code: can run this hook (PreToolUse, UserPromptSubmit, SubagentStart, SubagentStop, Stop).
+// - Subagent concurrency is capped at eight. Start children only for ready work. Seats can finish a
+//   turn with unused capacity. This hook has no Stop registration and never blocks a Stop.
+// - Claude Code: can run this hook (default-on PreToolUse queue + SubagentStart child-start +
+//   SubagentStop child-end; refill hints opt-in via `subagent-refill-hint`).
 // - Grok: SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop verified (grok 1.0.67 event log).
 //   SubagentStart and SubagentStop are not in that verified set, and autopilot hooks.json execution is
-//   not verified. PreToolUse queue and the prompt nudge can run; child-start/stop pairing is a gap.
+//   not verified. The PreToolUse queue can run on a native Grok hook file; child-start/stop pairing is a gap.
 // - Codex: documented events include PreToolUse, UserPromptSubmit, SubagentStart, SubagentStop, but the
 //   shipped package only registers PostCompact, Stop and SessionEnd. It cannot run this hook. Live-fire
 //   of the documented subagent events is unverified.

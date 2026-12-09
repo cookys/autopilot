@@ -75,7 +75,7 @@
       ],
       "doc": null,
       "relates": [],
-      "note": "Minutes without a tool call after which an unended subagent counts as idle, not running, in the refill gate."
+      "note": "Minutes without a tool call after which an unended subagent counts as idle, not running, when the default-off opt-in sub-stem subagent-refill-hint computes hints."
     },
     {
       "name": "AUTOPILOT_GATE_RECEIPT",
@@ -6755,7 +6755,7 @@
       "relates": [
         "AUTOPILOT_SUBAGENT_REFILL"
       ],
-      "note": "off, 0 or false skips the PreToolUse pending-start queue and the UserPromptSubmit seat-floor nudge in hooks/subagent-refill.js. The delivered-record child-start path stays on. Unset keeps both on."
+      "note": "off, 0 or false skips the PreToolUse pending-start queue in hooks/subagent-refill.js (UserPromptSubmit is no longer registered and is a no-op). The delivered-record child-start path stays on. Unset keeps the pending-start queue on."
     },
     {
       "name": "AUTOPILOT_ALLOW_REAL_STORE_WITH_BIN_OVERRIDE",
@@ -7698,7 +7698,7 @@
       ],
       "doc": null,
       "relates": [],
-      "note": "off, 0 or false lets a Stop through even when this seat has startable fleet tasks and this turn launched no subagent. Unset keeps the stop-fill gate on (at most two blocks per turn)."
+      "note": "Legacy no-op knob retained in unreachable Stop handler code of hooks/subagent-refill.js; Stop is no longer registered and never blocks (subagent cap 8, start only for ready work, no per-turn fill gate)."
     },
     {
       "name": "AUTOPILOT_STOP_MEMBER_TIMEOUT_MS",
@@ -7919,7 +7919,7 @@
       ],
       "doc": null,
       "relates": [],
-      "note": "off, 0 or false skips the subagent-stop refill hook. Unset keeps it on."
+      "note": "off, 0 or false disables hooks/subagent-refill.js entirely (including default-on Tier A Fleet-Task registration and fleet child start/end outbox reporting). Unset keeps Tier A reporting on while refill hints remain default-off behind opt-in sub-stem subagent-refill-hint."
     },
     {
       "name": "AUTOPILOT_TEST_ALLOW_SUBAGENT_BUDGET_CLOCK",

@@ -24,6 +24,7 @@
  *      ANTHROPIC_DEFAULT_*, OPENAI_BASE_URL, OPENAI_API_BASE removed); output lands at
  *      D/<i>-<name>.out with <name> reduced to [a-z0-9.-].
  *      A failed or timed-out seat's engine output, when there is any, is kept at D/<i>-<name>.raw (raw_path).
+ *      A failed or timed-out seat's stderr, when non-empty, is kept at D/<i>-<name>.stderr (stderr_path).
  *   7. Wait via `wait-dispatch-results.js`; write D/panel.json (schema autopilot.panel/1);
  *      print one summary line.
  *
@@ -813,7 +814,12 @@ async function runPanel(opts, outDir, promptPath) {
             record.raw_path = outPath.replace(/\.out$/, '.raw');
             writeAtomic(record.raw_path, rawBuf, 0o600);
           }
-          const rawErr = Buffer.concat(errChunks).toString('utf8');
+          const errBuf = Buffer.concat(errChunks);
+          if (errBuf.length > 0) {
+            record.stderr_path = outPath.replace(/\.out$/, '.stderr');
+            writeAtomic(record.stderr_path, errBuf, 0o600);
+          }
+          const rawErr = errBuf.toString('utf8');
           const nonEmptyLines = rawErr.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0);
           const errMarkerRe = /^(?:error|fatal|err!|dispatch-author)\b[:\s]?/i;
           const markerLine = [...nonEmptyLines].reverse().find((l) => errMarkerRe.test(l));
@@ -858,7 +864,12 @@ async function runPanel(opts, outDir, promptPath) {
           bytes: 0,
         };
         const mapped = seatKeyMap.get(m.expectKey);
-        const rawErr = mapped ? Buffer.concat(mapped.errChunks).toString('utf8') : '';
+        const errBuf = mapped ? Buffer.concat(mapped.errChunks) : Buffer.alloc(0);
+        if (mapped && errBuf.length > 0) {
+          record.stderr_path = mapped.outPath.replace(/\.out$/, '.stderr');
+          writeAtomic(record.stderr_path, errBuf, 0o600);
+        }
+        const rawErr = errBuf.toString('utf8');
         const line = rawErr.split(/\r?\n/).find((l) => l.startsWith('dispatch-author: '));
         const mm = line && line.match(/^dispatch-author: run_id=\S+ manifest=(.*) \(watch: scripts\/dispatch-status\.js --run \S+\)$/);
         if (mm && mm[1] !== 'none') {

@@ -21,7 +21,7 @@ Fleet-Task: 01M9CZ29HP16FZ7TRPPPE5KFGH · PM 派單訊息 01M9CZ29HP16FZ7TRPPPE5
 
 ```yaml
 scope:
-  - { id: ar-friction, repo: autopilot, paths: [scripts/ar-friction.js, scripts/lib/ar-friction-fixtures.js] }
+  - { id: ar-friction, repo: autopilot, paths: [scripts/ar-friction.js, scripts/lib/ar-friction-fixtures.js, scripts/lib/claude-spawn-sites.json, scripts/lib/tmp-residue-registry.json] }
 ```
 
 Codex 鏡像（platforms/codex/plugin/scripts/ 下同名檔）隨之同步。

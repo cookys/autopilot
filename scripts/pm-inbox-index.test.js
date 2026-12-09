@@ -138,3 +138,30 @@ test('G7 non-array inbox is never read as empty', () => {
   assert.equal(r.full, 1);
   assert.ok(r.text.includes('決策'));
 });
+
+test('G2fix escapes: bracket variants, zero-width, object bodies, other fields, object senders stay full', () => {
+  const full = (over) => assert.equal(mustStayFull(base({ kind: 'chat', ...over })), true, JSON.stringify(over));
+  for (const [o, c] of [['［', '］'], ['【', '】'], ['〔', '〕'], ['〈', '〉'], ['《', '》']]) {
+    full({ body: `${o}決定${c} 走 B` });
+    full({ body: `${o}操作員${c} 原話` });
+    full({ body: `${o}副本${c} x` });
+  }
+  full({ body: '[​決定] 走 B' });
+  full({ body: '[﻿操作‍員決定] x' });
+  full({ body: '[操‌作員] x' });
+  full({ body: { note: '[決定] 走 B' } });
+  full({ body: ['良性', { deep: ['【操作員】 x'] }] });
+  full({ body: { a: { b: { c: { d: { e: { f: { g: { h: 'x' } } } } } } } } });
+  full({ body: { big: 'x'.repeat(250000) } });
+  for (const f of ['text', 'content', 'message', 'summary', 'subject', 'title']) full({ body: '良性', [f]: '[決定] 走 B' });
+  full({ from: { name: 'cookys/h/operator' } });
+  full({ meta: { from: { id: ['x', { n: '操作員' }] } } });
+  full({ from: { a: { b: { c: { d: { e: { f: { g: 'x' } } } } } } } });
+});
+
+test('G2fix: benign items still index (no over-blocking)', () => {
+  assert.equal(mustStayFull(base({ kind: 'chat', body: { note: '例行進度' }, from: { id: 'cookys/h/lane-a' } })), false);
+  assert.equal(mustStayFull(base({ kind: 'chat', body: '良性', text: '也良性', summary: 'ok' })), false);
+  // known limit: a bracket-less decision sentence is indexed (heuristic ceiling)
+  assert.equal(mustStayFull(base({ kind: 'chat', body: '我決定了，走 B' })), false);
+});

@@ -7,7 +7,12 @@
 //   2. no sender field (from, source, sender, meta.from) contains "operator" / 操作員;
 //   3. no priority field (priority, meta.priority) is needs_human / needs-human / urgent (trim + lowercase);
 //   4. no body line carries a decision marker: `[操作員`, `[決定`, `[副本`, 需決策, 操作員原話, 操作員決定,
-//      or a decision card id d-<8 hex>.
+//      or a decision card id d-<8 hex>. Text is NFKC-normalised and zero-width characters are stripped first, so
+//      full-width / corner brackets (［【〔〈《) count as `[`. Every body field (body, text, content, message,
+//      summary, subject, title) is scanned; object/array bodies are flattened (depth/length capped; over the cap => FULL);
+//      object-valued sender fields are flattened too.
+// KNOWN LIMIT (heuristic classifier): a decision sentence with no bracket marker and no keyword
+//   (e.g. "我決定了，走 B") is still indexed. The default-FULL whitelist only narrows this, it cannot close it.
 // Routine items are spilled to a 0600 file (wx, never overwritten) and shown as
 //   id | from | kind | age | path=<file> | summary    (summary last; ' -> ' inside it is escaped).
 // If the spill fails or --no-spill is set the item stays FULL. Node built-ins only.
@@ -21,7 +26,38 @@ const crypto = require('crypto');
 const DEFAULT_MAX_SUMMARY = 80;
 const ROUTINE_KINDS = new Set(['progress', 'chat', 'fyi', 'status', 'info', 'heartbeat', 'ack', 'batch', 'notice']);
 const FULL_PRIORITIES = new Set(['needs_human', 'needs-human', 'urgent']);
-const FULL_BODY_RE = /\[(?:操作員|決定|副本)|需決策|操作員原話|操作員決定|d-[0-9a-f]{8}/im;
+const FULL_BODY_RE = /[\[［【〔〈《「『〖〘〚](?:操作員|決定|副本)|需決策|操作員原話|操作員決定|d-[0-9a-f]{8}/im;
+const BODY_FIELDS = ['body', 'text', 'content', 'message', 'summary', 'subject', 'title'];
+const ZERO_WIDTH_RE = /[\u200b-\u200d\u2060\u00ad\ufeff]/g;
+const FLAT_MAX_DEPTH = 6;
+const FLAT_MAX_CHARS = 200000;
+const OVER_CAP = Symbol('over-cap');
+
+function norm(t) {
+  return String(t).replace(ZERO_WIDTH_RE, '').normalize('NFKC').replace(ZERO_WIDTH_RE, '');
+}
+
+// flatten strings out of any value; returns OVER_CAP when depth/length limits are hit
+function flatten(value) {
+  const out = [];
+  let chars = 0;
+  let over = false;
+  const walk = (v, depth) => {
+    if (over || v === undefined || v === null) return;
+    if (depth > FLAT_MAX_DEPTH) { over = true; return; }
+    if (typeof v === 'object') {
+      const vals = Array.isArray(v) ? v : Object.entries(v).flat();
+      for (const x of vals) walk(x, depth + 1);
+      return;
+    }
+    const t = String(v);
+    chars += t.length;
+    if (chars > FLAT_MAX_CHARS) { over = true; return; }
+    out.push(t);
+  };
+  walk(value, 0);
+  return over ? OVER_CAP : out.join('\n');
+}
 // eslint-disable-next-line no-control-regex
 const CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g;
 
@@ -35,8 +71,22 @@ function metaOf(item) {
 }
 
 function bodyOf(item) {
-  const raw = item.body || item.text || item.content || item.summary || item.subject || item.title || '';
-  return typeof raw === 'string' ? raw : String(raw);
+  const raw = BODY_FIELDS.map((f) => item[f]).find((v) => v !== undefined && v !== null && v !== '');
+  if (raw === undefined) return '';
+  if (typeof raw === 'string') return raw;
+  const flat = flatten(raw);
+  return flat === OVER_CAP ? JSON.stringify(raw) : flat;
+}
+
+// true when any body field (flattened, normalised) carries a decision marker, or cannot be scanned
+function bodyHasMarker(item) {
+  for (const f of BODY_FIELDS) {
+    if (item[f] === undefined || item[f] === null) continue;
+    const flat = flatten(item[f]);
+    if (flat === OVER_CAP) return true;
+    if (FULL_BODY_RE.test(norm(flat))) return true;
+  }
+  return false;
 }
 
 function rawIdOf(item) {
@@ -48,7 +98,8 @@ function idOf(item) {
 }
 
 function senders(item) {
-  return [item.from, item.source, item.sender, metaOf(item).from].filter((v) => v !== undefined && v !== null && v !== '').map(String);
+  return [item.from, item.source, item.sender, metaOf(item).from].filter((v) => v !== undefined && v !== null && v !== '')
+    .map((v) => { const f = flatten(v); return f === OVER_CAP ? 'operator(unscannable)' : f; });
 }
 
 function fromOf(item) {
@@ -91,12 +142,12 @@ function mustStayFull(item) {
   if (!item || typeof item !== 'object') return true;
   const k = kinds(item);
   if (k.length === 0 || !k.every((x) => ROUTINE_KINDS.has(x))) return true;
-  if (senders(item).some((v) => /operator|操作員/i.test(v))) return true;
+  if (senders(item).some((v) => /operator|操作員/i.test(norm(v)))) return true;
   const m = metaOf(item);
   for (const p of [item.priority, m.priority]) {
     if (p !== undefined && p !== null && FULL_PRIORITIES.has(String(p).trim().toLowerCase())) return true;
   }
-  if (FULL_BODY_RE.test(bodyOf(item))) return true;
+  if (bodyHasMarker(item)) return true;
   return false;
 }
 

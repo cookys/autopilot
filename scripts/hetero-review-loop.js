@@ -235,8 +235,9 @@ Subcommands:
               (pinned in the receipt as resolutions_addendum). Verified against the chain and git, else exit 1.
   opt-out     Record opt-out receipt for review loop
   recheck     Generation-cap repair recheck: after the diff is repaired, ONE cheap seat of a family other than the
-              implementer's answers fixed | not_fixed per unresolved Critical/Major finding of --generation, against the
-              hunks of reviewed head..repaired head that touch that finding's file:line. It cannot raise findings.
+              implementer's answers fixed | not_fixed per unresolved verified Critical/Major finding across generations
+              1..--generation (each carrying from_generation), against the hunks of reviewed head..repaired head that
+              touch that finding's file:line. It cannot raise findings.
               Writes review-<phase>/recheck-g<N>.json (all fixed: SHIP-AS-IS / generation_cap_repair_recheck_passed;
               any not_fixed: FIX-THEN-SHIP listing ONLY those, generation_cap_requires_depth_0_adjudication).
               --phase <id> --generation <n> [--ledger <dir>] [--branch <b>] [--repaired-head <rev>] [--seats <specs>]
@@ -2984,6 +2985,138 @@ function diffHunksNear(repoRoot, fromRev, toRev, site) {
   return `${header.join('\n')}\n${picked.map((hk) => hk.lines.join('\n')).join('\n')}`;
 }
 
+function loadRecheckAddendum(ledgerDir, phase) {
+  const receiptPath = path.join(ledgerDir, `receipt-${phase}.json`);
+  if (!fs.existsSync(receiptPath)) return [];
+  let receipt;
+  try {
+    receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+  } catch (e) {
+    console.error(`ERROR: cannot read receipt-${phase}.json: ${e.message}`);
+    process.exit(1);
+  }
+  if (!receipt || receipt.resolutions_addendum === undefined) return [];
+  const ra = receipt.resolutions_addendum;
+  const expectRel = addendumRelPath(phase);
+  if (!ra || typeof ra !== 'object' || ra.path !== expectRel || typeof ra.sha256 !== 'string') {
+    console.error(`ERROR: receipt.resolutions_addendum is malformed (expected path '${expectRel}' and sha256)`);
+    process.exit(1);
+  }
+  const addPath = path.join(ledgerDir, expectRel);
+  let bytes;
+  try {
+    bytes = fs.readFileSync(addPath);
+  } catch (e) {
+    console.error(`ERROR: cannot read ${addPath}: ${e.message}`);
+    process.exit(1);
+  }
+  const actualSha = crypto.createHash('sha256').update(bytes).digest('hex');
+  if (actualSha !== ra.sha256) {
+    console.error(`ERROR: ${addPath} no longer matches receipt.resolutions_addendum.sha256`);
+    process.exit(1);
+  }
+  let items;
+  try {
+    items = JSON.parse(bytes.toString('utf8'));
+  } catch (e) {
+    console.error(`ERROR: cannot parse ${addPath}: ${e.message}`);
+    process.exit(1);
+  }
+  if (!Array.isArray(items)) {
+    console.error(`ERROR: ${addPath} must hold a JSON array`);
+    process.exit(1);
+  }
+  return items.filter((r) => r && typeof r.id === 'string' && typeof r.reviewed_head === 'string');
+}
+
+// Walk non-aborted generations 1..generation using the same closure and superseding rules as
+// scripts/lib/review-chain-derive.js (explicit dispositions `resolutions` + pinned
+// resolutions-addendum.json; later re-occurrence of the same id supersedes the earlier one).
+// Returns [{ finding: { ...f, from_generation }, from_generation, head }].
+function collectRecheckBlockers(chain, generation, ledgerDir, reviewPhaseDir, phase) {
+  const entries = (Array.isArray(chain) ? chain : [])
+    .filter((c) => c && Number.isInteger(c.generation) && c.generation >= 1 && c.generation <= generation && c.status !== 'aborted')
+    .sort((a, b) => a.generation - b.generation);
+  const addenda = loadRecheckAddendum(ledgerDir, phase);
+  const active = new Map();
+
+  for (const c of entries) {
+    const g = c.generation;
+    const gDir = path.join(reviewPhaseDir, `g${g}`);
+    let genFindings;
+    try {
+      const fData = JSON.parse(fs.readFileSync(path.join(gDir, 'findings.json'), 'utf8'));
+      genFindings = Array.isArray(fData.findings) ? fData.findings : [];
+    } catch (e) {
+      console.error(`ERROR: cannot read g${g}/findings.json: ${e.message}`);
+      process.exit(1);
+    }
+
+    const dispPath = (typeof c.dispositions_path === 'string' && c.dispositions_path)
+      ? (path.isAbsolute(c.dispositions_path) ? c.dispositions_path : path.join(ledgerDir, c.dispositions_path))
+      : path.join(gDir, 'dispositions.json');
+
+    let dispData = null;
+    if (c.status === 'finalized') {
+      try {
+        dispData = JSON.parse(fs.readFileSync(dispPath, 'utf8'));
+      } catch (e) {
+        console.error(`ERROR: cannot read dispositions of finalized generation ${g} at ${dispPath}: ${e.message}`);
+        process.exit(1);
+      }
+    } else if (fs.existsSync(dispPath)) {
+      try {
+        dispData = JSON.parse(fs.readFileSync(dispPath, 'utf8'));
+      } catch (e) {
+        console.error(`ERROR: cannot parse dispositions of generation ${g} at ${dispPath}: ${e.message}`);
+        process.exit(1);
+      }
+    }
+
+    const currentFindingIds = new Set(genFindings.map((f) => f && f.id).filter(Boolean));
+    const genResolutions = (dispData && Array.isArray(dispData.resolutions)) ? dispData.resolutions : [];
+    const addForGen = c.status === 'finalized'
+      ? addenda.filter((a) => a.reviewed_head === c.head)
+      : [];
+    for (const r of genResolutions.concat(addForGen)) {
+      if (!r || typeof r.id !== 'string') continue;
+      if (active.has(r.id) && !currentFindingIds.has(r.id)) {
+        active.delete(r.id);
+      }
+    }
+
+    const dispFindings = (dispData && Array.isArray(dispData.findings)) ? dispData.findings : [];
+    const dispMap = new Map();
+    for (const d of dispFindings) {
+      if (d && typeof d.id === 'string') dispMap.set(d.id, d);
+    }
+
+    for (const f of genFindings) {
+      if (!f || typeof f.id !== 'string') continue;
+      const isBlockingSeverity = f.severity === 'Critical' || f.severity === 'Major';
+      if (dispData === null) {
+        // Target generation collected, not yet finalized: every Critical/Major is a candidate.
+        if (g === generation) {
+          active.delete(f.id);
+          if (isBlockingSeverity) {
+            active.set(f.id, { finding: { ...f, from_generation: g }, from_generation: g, head: c.head });
+          }
+        }
+        continue;
+      }
+      const disp = dispMap.get(f.id);
+      const disposition = disp ? disp.disposition : undefined;
+      const ruleAOpen = deriveReceiptState.enforcedBySchema(c) && !!majorDispositionError(f, disp);
+      active.delete(f.id);
+      if ((disposition === 'verified' || ruleAOpen) && isBlockingSeverity) {
+        active.set(f.id, { finding: { ...f, from_generation: g }, from_generation: g, head: c.head });
+      }
+    }
+  }
+
+  return Array.from(active.values());
+}
+
 async function handleRecheck(flags) {
   const generation = parseInt(flags.generation, 10);
   const phase = flags.phase;
@@ -3006,23 +3139,10 @@ async function handleRecheck(flags) {
     console.error(`ERROR: generation ${generation} has no collected (non-aborted) chain entry`);
     process.exit(1);
   }
-  const gDir = path.join(reviewPhaseDir, `g${generation}`);
-  let findings;
-  try {
-    findings = JSON.parse(fs.readFileSync(path.join(gDir, 'findings.json'), 'utf8')).findings || [];
-  } catch (e) {
-    console.error(`ERROR: cannot read g${generation}/findings.json: ${e.message}`);
-    process.exit(1);
-  }
-  let dispositions = null;
-  try {
-    const d = JSON.parse(fs.readFileSync(path.join(gDir, 'dispositions.json'), 'utf8'));
-    dispositions = new Map((Array.isArray(d.findings) ? d.findings : []).map((x) => [x.id, x.disposition]));
-  } catch (_e) { /* collected, not yet finalized: every Critical/Major is a candidate */ }
-  const blockersRaw = findings.filter((f) => (f.severity === 'Critical' || f.severity === 'Major')
-    && (dispositions === null || dispositions.get(f.id) === 'verified'));
+  const blockerEntries = collectRecheckBlockers(chain, generation, ledgerDir, reviewPhaseDir, phase);
+  const blockersRaw = blockerEntries.map((b) => b.finding);
   if (blockersRaw.length === 0) {
-    console.error('ERROR: no unresolved Critical or Major finding in this generation; nothing to recheck');
+    console.error(`ERROR: no unresolved Critical or Major finding across generations 1..${generation}; nothing to recheck`);
     process.exit(1);
   }
   let repairedHead;
@@ -3036,8 +3156,8 @@ async function handleRecheck(flags) {
     console.error('ERROR: repaired_head_unchanged: the repaired head equals the reviewed head; nothing was repaired');
     process.exit(3);
   }
-  const items = blockersRaw.map((f) => {
-    const hunks = findingSites(f).map((site) => diffHunksNear(repoRoot, entry.head, repairedHead, site)).filter(Boolean);
+  const items = blockerEntries.map(({ finding: f, head: fromHead }) => {
+    const hunks = findingSites(f).map((site) => diffHunksNear(repoRoot, fromHead || entry.head, repairedHead, site)).filter(Boolean);
     const repaired = hunks.length ? hunks.join('\n') : '';
     return {
       id: f.id,
@@ -3090,6 +3210,11 @@ async function handleRecheck(flags) {
     run.not_fixed_ids = [...run.not_fixed_ids, ...missingEvidence.map((item) => item.id)];
     if (run.status === 'passed') run.status = 'failed';
   }
+  const fromGenById = new Map(blockerEntries.map((b) => [b.finding.id, b.from_generation]));
+  run.results = (Array.isArray(run.results) ? run.results : []).map((r) => ({
+    ...r,
+    from_generation: fromGenById.get(r.id),
+  }));
   const passed = run.status === 'passed';
   const listed = run.status === 'failed' ? blockersRaw.filter((f) => run.not_fixed_ids.includes(f.id)) : blockersRaw;
   const recheckBlockOut = repairRecheck.recheckBlock(run);

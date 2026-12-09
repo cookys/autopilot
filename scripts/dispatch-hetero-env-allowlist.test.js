@@ -89,6 +89,7 @@ function initRepo(dir, env) {
         HOME: env.HOME,
         LANG: 'C',
         TMPDIR: env.TMPDIR,
+        AUTOPILOT_ACCOUNTS_DIR: env.AUTOPILOT_ACCOUNTS_DIR,
         GIT_CONFIG_NOSYSTEM: '1',
         GIT_AUTHOR_NAME: 'allowlist-test',
         GIT_AUTHOR_EMAIL: 't@t',
@@ -140,6 +141,8 @@ function makeWorld(prefix, extraEnv = {}) {
     AUTOPILOT_SETTLE_MS: '0',
     AUTOPILOT_EMPTY_GRACE_MS: '0',
     AUTOPILOT_STABLE_POLLS: '1',
+    // Match hooks/tests/lib.sh: disk-guard refuses below 20% free; results must not depend on host /tmp fullness.
+    AUTOPILOT_DISK_GUARD_FAKE_STATFS: (() => { const f = path.join(root, 'disk-guard-fake-statfs.json'); fs.writeFileSync(f, '{"free_pct":50}\n'); return f; })(),
     GIT_CONFIG_NOSYSTEM: '1',
     // Planted secrets & ambient noise (must NEVER reach any worker):
     SECRET_X: 'fake-secret-x-sentinel-value',

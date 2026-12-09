@@ -16,7 +16,9 @@
 #      (c) --agy-edit-only 未帶 --needs 時送出禁 shell/git 指令；
 #      (d) 將 agy_edit_only_directive 還原為永遠 edit-only、或將 runner-capabilities.json 的 agy.shell /
 #          agy.git_local 還原為 false，皆會令對應斷言轉紅；
-#      (e) platforms/codex/plugin 鏡像位元組一致。
+#      (e) platforms/codex/plugin 鏡像位元組一致；
+#      (f) $FLEET_STUB 必須輸出帶結尾換行的合法 JSON `{"status":"open"}\n` 使 fleet-task-ref.js
+#          回傳 open（撤掉引號還原為未引號 printf %s\n 必吐非法 JSON 並退回 unavailable）。
 #
 # 全程只使用 mktemp 沙箱 HOME 與暫存 repo，絕不讀取真實 ~/.claude 或任何憑證。
 . "$(dirname "$0")/lib.sh"
@@ -46,7 +48,11 @@ mkdir -p "$ENGINE_CAPABILITY_DIR" "$AUTOPILOT_SESSION_MODE_DIR" "$AUTOPILOT_DISP
 chmod 600 "$AUTOPILOT_ENDPOINTS_ENV"
 
 FLEET_STUB="$TEST_TMP/fleet-stub"
-printf '#!/usr/bin/env bash\nprintf %s\\n '\''{"status":"open"}'\''\nexit 0\n' '%s' > "$FLEET_STUB"
+cat > "$FLEET_STUB" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' '{"status":"open"}'
+exit 0
+EOF
 chmod +x "$FLEET_STUB"
 export FLEET_BIN="$FLEET_STUB"
 export AUTOPILOT_FLEET_BIN="$FLEET_STUB"
@@ -225,6 +231,33 @@ make_agy_stub_versioned "$AGY_STUB"
 export PROBE_EXT_PROJECTS="$EXT_PROJECTS"
 export PROBE_EXT_CFG_LINK="$EXT_CFG_LINK"
 export PROBE_EXT_CFG_REAL="$EXT_CFG_REAL"
+
+# ============================================================================
+# 0. $FLEET_STUB 必須輸出帶結尾換行的合法 JSON，且 fleet-task-ref.js 解析為 open
+# ============================================================================
+FLEET_STUB_CHECK="$(timeout 30 node -e '
+  const { execFileSync } = require("child_process");
+  const raw = execFileSync(process.argv[1], ["task", "show", "01M9CWT2FRFD9G5NV66S3B272J", "--json"], { encoding: "utf8" });
+  const endsWithNewline = raw.endsWith("\n");
+  let status = "__PARSE_ERROR__";
+  try {
+    const parsed = JSON.parse(raw);
+    status = parsed && typeof parsed === "object" ? String(parsed.status) : "__NOT_OBJ__";
+  } catch (e) {
+    status = "PARSE_ERROR:" + raw;
+  }
+  process.stdout.write(JSON.stringify({ endsWithNewline, status }));
+' "$FLEET_STUB")"
+assert_eq "$(json_field "$FLEET_STUB_CHECK" endsWithNewline)" "true" "case 0: fleet stub output ends with trailing newline"
+assert_eq "$(json_field "$FLEET_STUB_CHECK" status)" "open" "case 0: fleet stub emits strict valid JSON with status=open"
+
+FLEET_OPEN_CHECK="$(timeout 30 node "$REPO_ROOT/scripts/lib/fleet-task-ref.js" check-open 01M9CWT2FRFD9G5NV66S3B272J)"
+assert_eq "$(json_field "$FLEET_OPEN_CHECK" state)" "open" "case 0: fleet-task-ref.js check-open sees open task (not unavailable fallback)"
+
+PM_CHECK_ERR="$TEST_TMP/pm-check-err.txt"
+PM_CHECK_OUT="$(timeout 30 node "$REPO_ROOT/scripts/lib/fleet-task-ref.js" pm-check --fleet-task 01M9CWT2FRFD9G5NV66S3B272J 2>"$PM_CHECK_ERR")"
+assert_eq "$PM_CHECK_OUT" "01M9CWT2FRFD9G5NV66S3B272J" "case 0: pm-check returns task id"
+assert_eq "$(cat "$PM_CHECK_ERR")" "" "case 0: pm-check emits no unavailable fail-open warning"
 
 # ============================================================================
 # 1. 正向端到端：預設模式 agy（neon）在派工 worktree 跑 node --test + 本地 git commit
@@ -519,5 +552,30 @@ for rel in \
   if cmp -s "$REPO_ROOT/$rel" "$REPO_ROOT/platforms/codex/plugin/$rel"; then m=1; else m=0; fi
   assert_eq "1" "$m" "case 4c: codex mirror matches $rel"
 done
+
+# 4d. 負對照：撤掉 $FLEET_STUB 的 '%s\n' 引號（還原為未引號 printf %s\n）→ 吐出非法 JSON 並讓 fleet-task-ref.js 退回 unavailable
+MUT_FLEET_STUB="$TEST_TMP/fleet-stub-unquoted"
+sed "s/'%s\\\\n'/%s\\\\n/" "$FLEET_STUB" > "$MUT_FLEET_STUB"
+chmod +x "$MUT_FLEET_STUB"
+MUT_FLEET_CHECK="$(timeout 30 node -e '
+  const { execFileSync } = require("child_process");
+  const raw = execFileSync(process.argv[1], ["task", "show", "01M9CWT2FRFD9G5NV66S3B272J", "--json"], { encoding: "utf8" });
+  let parseOk = false;
+  try {
+    JSON.parse(raw);
+    parseOk = true;
+  } catch {
+    parseOk = false;
+  }
+  process.stdout.write(JSON.stringify({ raw, endsWithNewline: raw.endsWith("\n"), parseOk }));
+' "$MUT_FLEET_STUB")"
+assert_eq "$(json_field "$MUT_FLEET_CHECK" endsWithNewline)" "false" "case 4d negative control: unquoted printf %s\\n drops trailing newline"
+assert_eq "$(json_field "$MUT_FLEET_CHECK" parseOk)" "false" "case 4d negative control: unquoted printf %s\\n breaks strict JSON.parse"
+assert_eq "$(json_field "$MUT_FLEET_CHECK" raw)" '{"status":"open"}n' "case 4d negative control: unquoted printf %s\\n emits malformed trailing n"
+MUT_FLEET_OPEN="$(FLEET_BIN="$MUT_FLEET_STUB" timeout 30 node "$REPO_ROOT/scripts/lib/fleet-task-ref.js" check-open 01M9CWT2FRFD9G5NV66S3B272J)"
+assert_eq "$(json_field "$MUT_FLEET_OPEN" state)" "unavailable" "case 4d negative control: malformed stub JSON forces check-open into unavailable fallback"
+MUT_PM_ERR="$TEST_TMP/pm-check-mut-err.txt"
+FLEET_BIN="$MUT_FLEET_STUB" timeout 30 node "$REPO_ROOT/scripts/lib/fleet-task-ref.js" pm-check --fleet-task 01M9CWT2FRFD9G5NV66S3B272J >/dev/null 2>"$MUT_PM_ERR"
+assert_contains "$(cat "$MUT_PM_ERR")" "unavailable" "case 4d negative control: malformed stub JSON triggers pm-check fail-open warning"
 
 finalize_test

@@ -286,9 +286,8 @@ function writeAtomic0600(destPath, content) {
     dir,
     `.${path.basename(destPath)}.tmp-${process.pid}-${crypto.randomBytes(6).toString("hex")}`,
   );
-  let fd;
+  let fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
   try {
-    fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
     fs.fchmodSync(fd, 0o600);
     fs.writeFileSync(fd, content, "utf8");
     fs.closeSync(fd);
@@ -329,7 +328,7 @@ for (const s of (panel.seats || [])) {
     let errText;
     let rfd;
     try {
-      rfd = fs.openSync(s.stderr_path, "r");
+      rfd = fs.openSync(s.stderr_path, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
       if (!fs.fstatSync(rfd).isFile()) {
         throw new Error("not a regular file");
       }

@@ -380,11 +380,10 @@ assert_eq "$RC_EMPTY_STDERR" "0" "genuinely empty stderr run exits 0"
 assert_eq "$(wc -c < "$OUT_EMPTY_STDERR/${CLAUDE_ENG}.stderr.txt" | tr -d ' ')" "0" "seat without stderr_path writes empty stderr artifact instead of s.error"
 assert_eq "$(wc -c < "$OUT_EMPTY_STDERR/${CODEX_ENG}.stderr.txt" | tr -d ' ')" "0" "seat with null stderr_path writes empty stderr artifact instead of s.error"
 
-UNREADABLE_STDERR="$TEST_TMP/unreadable.stderr"
+UNREADABLE_STDERR="$TEST_TMP/unreadable-dir.stderr"
 READABLE_STDERR="$TEST_TMP/readable.stderr"
 MISSING_STDERR="$TEST_TMP/missing.stderr"
-printf 'secret-unreadable-err\n' > "$UNREADABLE_STDERR"
-chmod 000 "$UNREADABLE_STDERR"
+mkdir -p "$UNREADABLE_STDERR"
 printf 'readable-agy-err\n' > "$READABLE_STDERR"
 chmod 0600 "$READABLE_STDERR"
 
@@ -406,13 +405,101 @@ set +e
 STUB_PANEL_JSON_SRC="$PANEL_UNREADABLE" "$STUB_SCRIPTS/hetero-panel.sh" "$PROMPT_OK" --trio --out-dir "$OUT_UNREADABLE" --run-id "run-unreadable" >/dev/null 2>"$ERR_UNREADABLE"
 RC_UNREADABLE=$?
 set -e
-chmod 0600 "$UNREADABLE_STDERR"
 ERR_UNREADABLE_BODY="$(cat "$ERR_UNREADABLE")"
-assert_neq "$RC_UNREADABLE" "0" "unreadable recorded stderr_path causes non-zero exit"
-assert_contains "$ERR_UNREADABLE_BODY" "failed to read stderr" "unreadable recorded stderr_path reports read failure on stderr"
-assert_not_contains "$ERR_UNREADABLE_BODY" "stderr kept in" "does not claim stderr kept when a recorded stderr file is unreadable"
-assert_file_absent "$OUT_UNREADABLE/${CLAUDE_ENG}.stderr.txt" "unreadable stderr_path does not silently create empty artifact"
+assert_neq "$RC_UNREADABLE" "0" "directory recorded stderr_path causes non-zero exit"
+assert_contains "$ERR_UNREADABLE_BODY" "failed to read stderr" "directory recorded stderr_path reports read failure on stderr"
+assert_not_contains "$ERR_UNREADABLE_BODY" "stderr kept in" "does not claim stderr kept when a recorded stderr path is a directory"
+assert_file_absent "$OUT_UNREADABLE/${CLAUDE_ENG}.stderr.txt" "directory stderr_path does not silently create empty artifact"
 assert_file_absent "$OUT_UNREADABLE/${CODEX_ENG}.stderr.txt" "missing stderr_path does not silently create empty artifact"
 assert_contains "$(cat "$OUT_UNREADABLE/${AGY_ENG}.stderr.txt" 2>/dev/null || true)" "readable-agy-err" "other readable seat stderr is still kept"
+
+# 12. [stderr-fifo-hang] A recorded stderr_path pointing at a writerless FIFO must fail fast
+#     without blocking and still save later seats' diagnostics.
+FIFO_STDERR="$TEST_TMP/writerless.fifo"
+FIFO_LATER_STDERR="$TEST_TMP/fifo-later-seat.stderr"
+mkfifo "$FIFO_STDERR"
+printf 'later-seat-stderr-after-fifo\n' > "$FIFO_LATER_STDERR"
+chmod 0600 "$FIFO_LATER_STDERR"
+
+PANEL_FIFO="$TEST_TMP/panel-fifo.json"
+cat > "$PANEL_FIFO" <<EOF
+{
+  "schema": "autopilot.panel/1",
+  "complete": true,
+  "seats": [
+    { "seat": "claude-native:claude-fable-5-2", "status": "failed", "rc": 11, "stderr_path": "$FIFO_STDERR", "out_path": null, "bytes": 0 },
+    { "seat": "agy:gemini-4-neon-high", "status": "failed", "rc": 37, "stderr_path": "$FIFO_LATER_STDERR", "out_path": null, "bytes": 0 }
+  ]
+}
+EOF
+OUT_FIFO="$TEST_TMP/out-fifo"
+ERR_FIFO="$TEST_TMP/fifo-run.stderr"
+set +e
+STUB_PANEL_JSON_SRC="$PANEL_FIFO" timeout 5 "$STUB_SCRIPTS/hetero-panel.sh" "$PROMPT_OK" --trio --out-dir "$OUT_FIFO" --run-id "run-fifo" >/dev/null 2>"$ERR_FIFO"
+RC_FIFO=$?
+set -e
+ERR_FIFO_BODY="$(cat "$ERR_FIFO")"
+assert_eq "$RC_FIFO" "1" "FIFO stderr_path fails immediately with exit 1 instead of hanging (timeout=124)"
+assert_contains "$ERR_FIFO_BODY" "failed to read stderr" "FIFO stderr_path reports read failure on stderr"
+assert_contains "$ERR_FIFO_BODY" "not a regular file" "FIFO stderr_path is rejected as not a regular file"
+assert_not_contains "$ERR_FIFO_BODY" "stderr kept in" "FIFO read failure does not claim stderr kept"
+assert_file_absent "$OUT_FIFO/${CLAUDE_ENG}.stderr.txt" "FIFO stderr_path does not create a stderr artifact"
+assert_contains "$(cat "$OUT_FIFO/${AGY_ENG}.stderr.txt" 2>/dev/null || true)" "later-seat-stderr-after-fifo" "later seat stderr is still saved after FIFO rejection"
+
+# 13. [unowned-temp-unlink] If exclusive temp-file creation hits EEXIST, a pre-existing
+#     entry owned by another actor must NOT be unlinked by the cleanup catch block.
+PRELOAD_EEXIST="$TEST_TMP/collide-temp-preload.cjs"
+cat > "$PRELOAD_EEXIST" <<'EOF'
+'use strict';
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const outDir = process.env.TEST_COLLIDE_OUT_DIR;
+const targetName = process.env.TEST_COLLIDE_BASENAME;
+const recordFile = process.env.TEST_COLLIDE_RECORD;
+const fixedHex = 'a1b2c3d4e5f6';
+const origRandomBytes = crypto.randomBytes.bind(crypto);
+crypto.randomBytes = function collideRandomBytes(size, cb) {
+  if (size === 6 && !cb && outDir && targetName) {
+    const colliding = path.join(outDir, `.${targetName}.tmp-${process.pid}-${fixedHex}`);
+    if (!fs.existsSync(colliding)) {
+      fs.writeFileSync(colliding, 'foreign-owner-sentinel\n', { mode: 0o600 });
+      if (recordFile) fs.writeFileSync(recordFile, colliding, 'utf8');
+    }
+    return Buffer.from(fixedHex, 'hex');
+  }
+  return origRandomBytes(size, cb);
+};
+EOF
+
+PANEL_EEXIST="$TEST_TMP/panel-eexist.json"
+cat > "$PANEL_EEXIST" <<EOF
+{
+  "schema": "autopilot.panel/1",
+  "complete": true,
+  "seats": [
+    { "seat": "claude-native:claude-fable-5-2", "status": "failed", "rc": 11, "out_path": null, "bytes": 0 }
+  ]
+}
+EOF
+OUT_EEXIST="$TEST_TMP/out-eexist"
+ERR_EEXIST="$TEST_TMP/eexist-run.stderr"
+COLLIDE_RECORD="$TEST_TMP/eexist-colliding-path.txt"
+mkdir -p "$OUT_EEXIST"
+set +e
+STUB_PANEL_JSON_SRC="$PANEL_EEXIST" \
+  TEST_COLLIDE_OUT_DIR="$OUT_EEXIST" \
+  TEST_COLLIDE_BASENAME="${CLAUDE_ENG}.rc" \
+  TEST_COLLIDE_RECORD="$COLLIDE_RECORD" \
+  NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require=$PRELOAD_EEXIST" \
+  "$STUB_SCRIPTS/hetero-panel.sh" "$PROMPT_OK" --trio --out-dir "$OUT_EEXIST" --run-id "run-eexist" >/dev/null 2>"$ERR_EEXIST"
+RC_EEXIST=$?
+set -e
+COLLIDING_TMP="$(cat "$COLLIDE_RECORD" 2>/dev/null || true)"
+assert_neq "$RC_EEXIST" "0" "EEXIST on exclusive temp create causes non-zero exit"
+assert_neq "$COLLIDING_TMP" "" "preload recorded the pre-existing colliding temp path"
+assert_contains "$(cat "$ERR_EEXIST")" "EEXIST" "EEXIST error is surfaced on stderr"
+assert_file_exists "$COLLIDING_TMP" "pre-existing colliding temp file is NOT unlinked on EEXIST"
+assert_eq "$(cat "$COLLIDING_TMP" 2>/dev/null || true)" "foreign-owner-sentinel" "pre-existing colliding temp file content remains intact"
 
 finalize_test

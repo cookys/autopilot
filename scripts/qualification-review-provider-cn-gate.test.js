@@ -9,12 +9,17 @@ const { spawnSync } = require('child_process');
 const path = require('path');
 const PROVIDER = path.join(__dirname, 'qualification-review-provider.js');
 
+// The provider defaults the gate's source repo to this checkout; when its origin is on the repo allowlist (d-68d55b35)
+// the gate waves MiniMax through and the provider would call the real endpoint. Pin a non-allowlisted source so the
+// run is the same in any checkout and never touches the network.
+const SRC = require('fs').mkdtempSync(path.join(require('os').tmpdir(), 'qrp-cn-run-src-'));
+require('child_process').execFileSync('git', ['init', '-q', SRC]);
 function run(env, content) {
   return spawnSync(process.execPath, [PROVIDER], {
     input: `${JSON.stringify({ role: 'reviewer', payload: { format: 'case_content', content } })}\n`,
     encoding: 'utf8',
     timeout: 30000,
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, QRP_TRANSPORT: 'http', QRP_PROMPT_MODE: 'reviewer', QRP_PROVIDER: 'zhipu', QRP_MODEL: 'glm-5.4', QRP_AUTH_TOKEN: 'x', AUTOPILOT_ACCOUNTS_DIR: path.join(require('os').tmpdir(), 'qrp-cn-gate-no-accounts'), ...env },
+    env: { PATH: process.env.PATH, HOME: process.env.HOME,  QRP_CN_SOURCE_REPO: SRC, QRP_TRANSPORT: 'http', QRP_PROMPT_MODE: 'reviewer', QRP_PROVIDER: 'zhipu', QRP_MODEL: 'glm-5.4', QRP_AUTH_TOKEN: 'x', AUTOPILOT_ACCOUNTS_DIR: path.join(require('os').tmpdir(), 'qrp-cn-gate-no-accounts'), ...env },
   });
 }
 const REMOTE = { QRP_BASE_URL: 'https://open.bigmodel.cn/api/anthropic' };

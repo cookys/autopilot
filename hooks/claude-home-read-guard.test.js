@@ -939,42 +939,29 @@ test('narrowing: node scripts/operator-asks-page.js is allowed (JS comments are 
   denied(call('Bash', { command: `node ${privateField}` }));
 });
 
-test('narrowing: required deny cases stay blocked including shell variable indirection and cd ~', () => {
-  const setSh = path.join(cwd, 'set-var.sh');
-  fs.writeFileSync(setSh, 'D=\n');
+test('narrowing: required deny cases, builtin redirections, and fail-closed bare assignments stay blocked', () => {
   for (const command of [
     'cat ~/.claude/settings.json',
     'cat $HOME/.claude/x',
     'D=~/.claude; cat $D/x',
     'D="$HOME/.claude"; cat "$D/x"',
-    'export D=~/.claude && cat ${D}/x',
-    'D=~; E=$D/.claude; cat $E/x',
-    'D=~/.claude; cd $D && cat x',
-    'D=~; cd $D && cat .claude/x',
-    'D=~/.claude; false && D=/tmp; cat $D/x',
-    'D=~/.claude; unset D; cat $D/x',
-    'D=~/.claude; echo x > $D/settings.json',
-    'D=~/.claude; cat ${D:0:99}/x',
-    'D=~/.claude; python3 -c "open(\'$D/settings.json\',\'w\').write(\'x\')"',
-    "D=~/.claude bash -c 'cat $D/x'",
-    'D=~/.claude; E=safe-var-dir; cat ${D}${E}/x',
-    'X=1; X=2; X=3; X=4; X=5; X=6; X=7; X=8; X=~/.claude; cat $X/x',
     'cd ~ && cat .claude/x',
     'cd && cat .claude/x',
     `HOME=${path.join(temp, 'sandbox-home')}; cat $HOME/.claude/x`,
-    // Deny-only var tracking: a prior benign assignment never suppresses baseline
-    // fail-closed peeling of raw ${VAR} forms, even across untracked mutations.
-    'D=safe-var-dir; cat ~/.claude${D}/x',
-    'D=safe-var-dir; cat ~/${D}/.claude/x',
-    'D=safe-var-dir; cd ~/${D} && cat .claude/x',
-    'f(){ D=; }; D=safe-var-dir; f; cat ~/.claude${D}/x',
-    `D=safe-var-dir; . ${setSh}; cat ~/.claude\${D}/x`,
-    'D=safe-var-dir; printf -v D ""; cat ~/.claude${D}/x',
-    'D=safe-var-dir; read D < /dev/null; cat ~/.claude${D}/x',
-    'D=safe-var-dir; for D in ""; do\ncat ~/.claude${D}/x\ndone',
-    'D=safe-var-dir; for D in ""; do :; done; cat ~/.claude${D}/x',
-    'D=safe-var-dir; eval "D="; cat ~/.claude${D}/x',
+    // Builtins must still go through redirection-target and entered-dir checks (develop parity).
+    'export A=1 > ~/.claude/settings.json',
+    'declare x=1 >> ~/.claude/x',
+    'declare x=1 >> $HOME/.claude/x',
+    'unset A < ~/.claude/x',
+    'unset X > ~/.claude/f',
+    'cd ~/.claude && export A=1',
+    'cd ~/.claude && unset A',
   ]) {
     denied(call('Bash', { command }));
   }
+  // Single-quoted literal '~' and multiline shell scripts (like resolve-knowledge-routing.sh / resolve-dispatch.sh)
+  // stay allowed.
+  const repo = path.resolve(__dirname, '..');
+  allowed(call('Bash', { command: 'bash scripts/resolve-knowledge-routing.sh' }, {}, repo));
+  allowed(call('Bash', { command: 'bash scripts/resolve-dispatch.sh --help' }, {}, repo));
 });

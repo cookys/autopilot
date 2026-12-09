@@ -31,7 +31,9 @@ function classifyEngine(runner, model) {
   if (r === 'codex' && /astra/.test(m)) return 'astra';
   if (r === 'codex' && /terra/.test(m)) return 'codex-terra';
   if ((r === 'claude-native' || r === 'claude') && /sonnet/.test(m)) return 'sonnet-subagent';
-  return 'other:' + (r || 'unknown');
+  // fixed-label guarantee: only a short identifier may become part of the engine label; anything
+  // else (pipes, newlines, overlong strings) falls back to the fixed bucket 'other:unknown'
+  return /^[a-z0-9_-]{1,24}$/.test(r) ? 'other:' + r : 'other:unknown';
 }
 
 // nearest-rank percentile on an unsorted number array; null when empty
@@ -42,10 +44,12 @@ function percentile(arr, p) {
   return a[k];
 }
 function dist(arr, ps) {
-  const a = arr.filter((x) => typeof x === 'number' && Number.isFinite(x));
+  // sort once here (a is already a fresh filtered copy): max comes from the tail, never from
+  // Math.max(...a), which spreads every sample onto the call stack and overflows past ~120k
+  const a = arr.filter((x) => typeof x === 'number' && Number.isFinite(x)).sort((x, y) => x - y);
   const o = { n: a.length };
   for (const p of ps) o['p' + p] = percentile(a, p);
-  o.max = a.length ? Math.max(...a) : null;
+  o.max = a.length ? a[a.length - 1] : null;
   return o;
 }
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
@@ -229,8 +233,9 @@ function buildStats(opts) {
     // missing codes (fixed strings)
     if (!rs.length && !ts.length) missing.push('no_samples');
     if (rs.length && !withU.length) missing.push('per_run_usage_tokens_missing');
-    if (rs.length && !rs.some((r) => r.turns != null)) missing.push('num_turns_missing');
-    if (rs.length && !withU.some((r) => r.reasoning != null)) missing.push('reasoning_tokens_missing');
+    // transcripts are a source for turns and reasoning tokens too: when ts has data, these fields are not missing
+    if (rs.length && !ts.length && !rs.some((r) => r.turns != null)) missing.push('num_turns_missing');
+    if (rs.length && !o.per_request.requests_with_thinking_tokens && !withU.some((r) => r.reasoning != null)) missing.push('reasoning_tokens_missing');
     if (!ts.length && rs.length) missing.push('per_request_tokens_missing');
     if (rs.length && !/^sonnet-subagent/.test(e) && !rs.some((r) => r.end != null)) missing.push('end_time_missing');
     o.missing = missing;

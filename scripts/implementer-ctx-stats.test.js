@@ -10,6 +10,9 @@ require('./lib/test-git-env');
 //   5 numbers only (negative control): sentinel strings planted in content / prompt / description never reach json or md output,
 //     and every json leaf is a number, null or a key from a fixed label set
 //   6 negative control: a transcript whose toolUseId is not an implementer run_id is NOT counted
+//   7 negative control: hostile runner strings ('|', newline, >24 chars) never become engine labels
+//   8 dist max: a 200k-sample array must not overflow the stack; max comes from a sort, not a spread
+//   9 negative control: transcript data (ts) suppresses num_turns_missing / reasoning_tokens_missing
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -136,4 +139,46 @@ test('6 negative control: transcript not tied to an implementer run_id is not co
   assert.strictEqual(r.engines['sonnet-subagent'].n_transcripts, 2); // x1 (toolu_not_impl) dropped
   const ids = M.collectTranscripts({ projectsDir: f.proj, since: 0 }).map((t) => t.toolUseId).sort();
   assert.deepStrictEqual(ids, ['toolu_impl1', 'toolu_impl2', 'toolu_not_impl']);
+});
+
+test('7 negative control: hostile runner strings never reach engine keys, json or md', () => {
+  // strict identifier allowlist: only [a-z0-9_-]{1,24} (after lowercasing) may become a label
+  assert.strictEqual(M.classifyEngine('ev|il', 'x'), 'other:unknown');
+  assert.strictEqual(M.classifyEngine('bad\nrunner', 'x'), 'other:unknown');
+  assert.strictEqual(M.classifyEngine('a'.repeat(25), 'x'), 'other:unknown');
+  assert.strictEqual(M.classifyEngine('UPPER', 'x'), 'other:upper'); // lowercased, <=24 chars: allowed
+  assert.strictEqual(M.classifyEngine('', 'x'), 'other:unknown');
+  // end to end: '|' and newline runners from the manifest must not leak into keys or table cells
+  const f = fixture();
+  const w = (name, o) => fs.writeFileSync(path.join(f.runs, name), JSON.stringify(o));
+  w('z1.manifest.json', { run_id: 'r-pipe', role: 'implementer', runner: 'ev|il', model: 'm', started_epoch: NOW - 100, ended_epoch: NOW - 90, final_status: 'committed' });
+  w('z2.manifest.json', { run_id: 'r-nl', role: 'implementer', runner: 'ev\nil', model: 'm', started_epoch: NOW - 80, ended_epoch: NOW - 70, final_status: 'committed' });
+  const r = M.buildStats(opts(f));
+  const keys = Object.keys(r.engines).join(',');
+  const js = JSON.stringify(r.engines); const md = M.renderMd(r);
+  assert.ok(!keys.includes('|') && !keys.includes('\n'), 'engine keys contain raw runner text: ' + keys);
+  assert.ok(!js.includes('ev|il') && !js.includes('ev\nil'));
+  assert.ok(!md.includes('ev|il') && !md.includes('ev\nil'));
+  assert.ok(r.engines['other:unknown'].n_runs >= 2); // both hostile runs land in the fixed bucket
+});
+
+test('8 dist max: 200k samples must not overflow the stack, empty stays null', () => {
+  const n = 200000;
+  const big = Array.from({ length: n }, (_, i) => (i % 1000) + 1);
+  let d;
+  assert.doesNotThrow(() => { d = M.dist(big, [50]); });
+  assert.strictEqual(d.n, n);
+  assert.strictEqual(d.max, 1000);
+  assert.deepStrictEqual(M.dist([], [50]), { n: 0, p50: null, max: null });
+});
+
+test('9 negative control: transcript data suppresses sonnet missing codes', () => {
+  const f = fixture();
+  const r = M.buildStats(opts(f));
+  const s = r.engines['sonnet-subagent'];
+  assert.ok(s.n_transcripts > 0); // ts has turns and thinking tokens
+  assert.ok(!s.missing.includes('num_turns_missing'), 'missing=' + s.missing.join(','));
+  assert.ok(!s.missing.includes('reasoning_tokens_missing'), 'missing=' + s.missing.join(','));
+  assert.ok(s.missing.includes('per_run_usage_tokens_missing')); // ledger really has no usage rows
+  assert.ok(r.engines.grok.missing.includes('num_turns_missing')); // no transcripts there: still flagged
 });

@@ -110,6 +110,10 @@ function normalizeFallbacks(list) {
 }
 
 // input: flat object (see rowFromResult). Missing means null. Returns the row object (not yet validated).
+// Task size label: only XS|S|M|L|XL, anything else (absent, unknown value) is null; never guessed.
+const SIZES = ['XS', 'S', 'M', 'L', 'XL'];
+function normalizeSize(v) { return typeof v === 'string' && SIZES.includes(v) ? v : null; }
+
 function normalizeRow(i) {
   const x = i || {};
   const usage = normalizeUsage(x.usage);
@@ -165,6 +169,7 @@ function normalizeRow(i) {
     commit: str(x.commit),
     sandbox_blocked_writes: intOrNull(x.sandbox_blocked_writes),
     per_request_tokens: normalizePerRequestTokens(x.per_request_tokens),
+    size: normalizeSize(x.size),
   };
 }
 
@@ -259,6 +264,7 @@ function rowFromResult(result, ctx) {
     commit: r.commit,
     sandbox_blocked_writes: r.sandbox_blocked_writes,
     per_request_tokens: r.per_request_tokens,
+    size: c.size !== undefined && c.size !== null ? c.size : r.size,
   };
 }
 
@@ -414,6 +420,7 @@ function runAppend(args, env, nowSecs, isStart) {
     requester_member: str(args.requester_member) || str(env.AUTOPILOT_REQUESTER_MEMBER) || seat,
     requester_session_id: str(env.CLAUDE_CODE_SESSION_ID),
     lane: str(args.lane) || str(env.AUTOPILOT_DISPATCH_LANE),
+    size: normalizeSize(str(args.size) || str(env.AUTOPILOT_DISPATCH_SIZE)),
     upstream_task_id: upstreamTask,
     upstream_message_id: str(args.upstream_message_id) || str(env.AUTOPILOT_UPSTREAM_MESSAGE_ID),
     ...ctx0,

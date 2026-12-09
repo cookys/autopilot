@@ -52,6 +52,18 @@ function dist(arr, ps) {
   o.max = a.length ? a[a.length - 1] : null;
   return o;
 }
+const SIZES = ['XS', 'S', 'M', 'L', 'XL'];
+// Usage semantics differ by runner family, so cache is combined per runner, never one formula for all:
+//   Anthropic family (claude, claude-native, cc-shim, claude-code): input_tokens EXCLUDES cache, so total input = input + cache_read + cache_creation
+//   (transcripts and run totals carry all three). A receipt per_request_tokens row has only input_tokens and cached_input_tokens (no cache_creation
+//   key, see lib/per-request-tokens.js KEYS), so receipt calls of this family are input + cached, which is the most the receipt records.
+//   OpenAI-style (codex, grok, local/vLLM and any other runner): input_tokens (prompt_tokens) ALREADY INCLUDES the cached part
+//   (cached_input_tokens is a subset of it), so input = input_tokens and cached is never added again; if input_tokens is absent, cached alone is used.
+const CACHE_ADDITIVE = new Set(['claude-native', 'claude', 'cc-shim', 'claude-code']); // order keeps check-claude-spawn-sites S3 from reading a runner label as argv0
+const cacheAdditive = (runner) => CACHE_ADDITIVE.has(String(runner || '').toLowerCase());
+const UNLABELED = '未標';
+// only the five size labels pass; anything else (absent, lowercase, free text) is null and lands in the 未標 group
+const sizeOf = (v) => (typeof v === 'string' && SIZES.includes(v) ? v : null);
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const sec = (t) => { const n = num(t); return n === null ? null : (n > 1e12 ? n / 1000 : n); };
 const isoSec = (s) => { const t = Date.parse(s); return Number.isFinite(t) ? t / 1000 : null; };
@@ -71,6 +83,7 @@ function collectRuns({ runsDir, stateDirPath, resultsDir, since }) {
     r.status = typeof o.final_status === 'string' ? o.final_status : r.status;
     // effort is a short setting label (low/medium/high ...); anything else is dropped so no free text can leak
     if (typeof o.effort === 'string' && /^[a-z]{2,10}$/.test(o.effort)) r.effort = o.effort;
+    r.size = sizeOf(o.size) || sizeOf(o.brief_header && o.brief_header.size) || r.size;
   }
   for (const f of listDir(stateDirPath, /^dispatch-usage-.*\.jsonl$/)) {
     let txt = '';
@@ -89,6 +102,7 @@ function collectRuns({ runsDir, stateDirPath, resultsDir, since }) {
         r.cacheRead = num(u.cache_read_input_tokens); r.cacheCreate = num(u.cache_creation_input_tokens);
         r.reasoning = num(u.reasoning_tokens);
       }
+      r.size = r.size || sizeOf(o.size);
       r.wall = num(o.wall_secs) ?? r.wall;
       if (Array.isArray(o.per_request_tokens)) r.receiptReqs = o.per_request_tokens;
     }
@@ -176,6 +190,43 @@ function concurrency(intervals) {
   return { intervals: iv.length, typical, peak };
 }
 
+// Per-call and per-task numbers for one group of runs (rs) and matched transcripts (ts). Numbers only.
+//   calls: every request: transcript requests (in+cache read+cache create) and receipt per_request_tokens of any engine
+//          (Anthropic family: input_tokens + cached_input_tokens; OpenAI-style: input_tokens, see CACHE_ADDITIVE); usage-less receipt rows count in n_usage_null.
+//   tasks: one per transcript, plus one per run that carries a receipt and has no transcript: peak = largest single request input,
+//          cumulative = sum of request inputs, reqs = request count.
+function groupMetrics(rs, ts) {
+  const callIn = []; const callOut = []; const peak = []; const cum = []; const reqs = [];
+  let nullUsage = 0;
+  const rn = (q, k) => (q && typeof q[k] === 'number' && Number.isFinite(q[k]) ? q[k] : null);
+  const task = (ins) => { if (!ins.length) return; peak.push(ins.reduce((a, b) => (b > a ? b : a), 0)); cum.push(ins.reduce((a, b) => a + b, 0)); reqs.push(ins.length); };
+  for (const t of ts) {
+    const tin = (q) => (q.in || 0) + (q.cr || 0) + (q.cc || 0); // a missing field counts as 0, never NaN
+    const ins = t.reqs.map(tin);
+    for (const q of t.reqs) { callIn.push(tin(q)); callOut.push(q.out); }
+    task(ins);
+  }
+  const tsIds = new Set(ts.map((t) => t.toolUseId));
+  for (const r of rs) {
+    if (!Array.isArray(r.receiptReqs) || !r.receiptReqs.length || r.hasTranscript || tsIds.has(r.id)) continue; // a run with a matched transcript is counted from the transcript only
+    const ins = [];
+    for (const q of r.receiptReqs) {
+      const i = rn(q, 'input_tokens'); const c = rn(q, 'cached_input_tokens'); const o = rn(q, 'output_tokens');
+      if (i === null && c === null && o === null) { nullUsage++; continue; }
+      if (i !== null || c !== null) { const v = cacheAdditive(r.runner) ? (i || 0) + (c || 0) : (i !== null ? i : c); ins.push(v); callIn.push(v); }
+      if (o !== null) callOut.push(o);
+    }
+    task(ins);
+  }
+  const withU = rs.filter((r) => r.input != null);
+  return {
+    n_runs: rs.length, n_transcripts: ts.length,
+    call_input: dist(callIn, [50, 90]), call_output: dist(callOut, [50, 90]), n_usage_null: nullUsage,
+    task_peak_input: dist(peak, [50, 90]), task_cum_input: dist(cum, [50, 90]), task_reqs: dist(reqs, [50, 90]),
+    run_input: dist(withU.map((r) => (cacheAdditive(r.runner) ? r.input + (r.cacheRead || 0) + (r.cacheCreate || 0) : r.input)), [50, 90]),
+  };
+}
+
 const TRUNC = new Set(['truncated']);
 function buildStats(opts) {
   const since = opts.now - opts.days * 86400;
@@ -185,11 +236,21 @@ function buildStats(opts) {
   const eng = {};
   const slot = (e) => (eng[e] = eng[e] || { runs: [], trs: [] });
   for (const r of runs) slot(classifyEngine(r.runner, r.model)).runs.push(r);
+  const sizeById = new Map(runs.map((r) => [r.id, r.size || null]));
+  for (const t of trs) t.size = sizeById.get(t.toolUseId) || null;
+  // Join key: a claude-native run_id IS the Agent tool_use id (hooks/dispatch-model-guard.js: run_id = input.tool_use_id) and a transcript's
+  // meta toolUseId is that same id, so toolUseId === run id (locked by test 16). Run ids are unique (collectRuns keys a Map by run_id).
+  // hasTranscript is set on the run itself from the transcripts that are counted: every matched transcript, worktree or not, enters the
+  // 'sonnet-subagent' bucket (the -wt bucket is only a duplicate view and is excluded from totals), so the run's receipt is skipped in every
+  // grouping (engine, size, overall) even when the run and its transcript land in different engine buckets.
+  const trIds = new Set(trs.map((t) => t.toolUseId));
+  for (const r of runs) r.hasTranscript = trIds.has(r.id);
   for (const t of trs) { slot('sonnet-subagent').trs.push(t); if (t.worktree) slot('sonnet-subagent-wt').trs.push(t); }
   for (const e of ENGINES) slot(e);
   const result = { window_days: opts.days, now_epoch: opts.now, engines: {} };
   const names = [...new Set([...ENGINES, ...Object.keys(eng)])];
   const all = [];
+  const allRuns = []; const allTrs = [];
   for (const e of names) {
     const { runs: rs, trs: ts } = eng[e];
     const missing = [];
@@ -241,6 +302,13 @@ function buildStats(opts) {
     // concurrency: ledger runs plus transcript spans (span of one agent = first..last assistant timestamp)
     const ivs = (/^sonnet-subagent/.test(e) ? [] : rs).map((r) => ({ start: r.start, end: r.end ?? (r.wall != null ? r.start + r.wall : null) })).concat(ts.map((t) => ({ start: t.start, end: t.end })));
     o.concurrency = concurrency(ivs);
+    o.group = groupMetrics(rs, ts);
+    o.by_size = {};
+    for (const lab of [...SIZES, UNLABELED]) {
+      const a = rs.filter((x) => (x.size || UNLABELED) === lab); const b = ts.filter((x) => (x.size || UNLABELED) === lab);
+      if (a.length || b.length) o.by_size[lab] = groupMetrics(a, b);
+    }
+    if (!/-wt$/.test(e)) { allRuns.push(...rs); allTrs.push(...ts); }
     if (!/-wt$/.test(e)) all.push(...ivs);
     // missing codes (fixed strings)
     if (!rs.length && !ts.length) missing.push('no_samples');
@@ -255,6 +323,11 @@ function buildStats(opts) {
     result.engines[e] = o;
   }
   result.overall_concurrency = concurrency(all);
+  result.by_size = {};
+  for (const lab of [...SIZES, UNLABELED]) {
+    const a = allRuns.filter((x) => (x.size || UNLABELED) === lab); const b = allTrs.filter((x) => (x.size || UNLABELED) === lab);
+    if (a.length || b.length) result.by_size[lab] = groupMetrics(a, b);
+  }
   return result;
 }
 
@@ -284,6 +357,16 @@ function renderMd(r) {
       + ' cached ' + dstr(p.cached_input_tokens, ['p50', 'p90', 'max'])
       + ' output ' + dstr(p.output_tokens, ['p50', 'p90', 'max']));
   }
+  const gline = (m) => 'runs=' + m.n_runs + ' 呼叫輸入 ' + dstr(m.call_input, ['p50', 'p90', 'max']) + ' 呼叫輸出 ' + dstr(m.call_output, ['p50', 'p90', 'max'])
+    + ' 每任務峰值 ' + dstr(m.task_peak_input, ['p50', 'p90', 'max']) + ' 每任務累計 ' + dstr(m.task_cum_input, ['p50', 'p90', 'max'])
+    + ' 每任務請求數 ' + dstr(m.task_reqs, ['p50', 'p90', 'max']) + ' usage缺=' + m.n_usage_null;
+  L.push('', '分組（引擎 x 大小；每次呼叫、每任務峰值與累計、請求數）：');
+  for (const [e, o] of Object.entries(r.engines)) {
+    if (/-wt$/.test(e)) continue;
+    for (const [lab, m] of Object.entries(o.by_size)) L.push('- ' + e + ' / ' + lab + ': ' + gline(m));
+  }
+  L.push('', '依大小（全引擎）：');
+  for (const [lab, m] of Object.entries(r.by_size)) L.push('- ' + lab + ': ' + gline(m));
   L.push('', '全引擎同時在跑的實作者：常態=' + fmt(r.overall_concurrency.typical) + ' 尖峰=' + fmt(r.overall_concurrency.peak) + ' (有起訖的 run=' + r.overall_concurrency.intervals + ')', '', '缺欄位（固定代碼）：');
   for (const [e, o] of Object.entries(r.engines)) if (o.missing.length) L.push('- ' + e + ': ' + o.missing.join(', '));
   return L.join('\n') + '\n';
@@ -318,4 +401,4 @@ if (require.main === module) {
   process.stdout.write(a.format === 'md' ? renderMd(r) : JSON.stringify(r, null, 2) + '\n');
 }
 
-module.exports = { classifyEngine, percentile, dist, concurrency, collectRuns, collectTranscripts, buildStats, renderMd, ENGINES };
+module.exports = { classifyEngine, percentile, dist, concurrency, collectRuns, collectTranscripts, buildStats, renderMd, groupMetrics, ENGINES, SIZES, UNLABELED };

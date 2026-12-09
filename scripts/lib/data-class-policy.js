@@ -316,29 +316,96 @@ function laneFromPromptFile(file) {
 // Anything else (other host or owner, local path, missing remote, git failure) gives '' (unregistered, hence private:
 // fail-closed). ssh://, scp-like and https:// forms are normalized before the comparison.
 const DEFAULT_ORIGIN_PINS = ['github.com/cookys/autopilot', 'github-autopilot/cookys/autopilot', 'github.com/cookys/fleet'];
+// Only these lanes may ever be inferred, whatever a pin says (review neon 2026-12-10).
+const INFERRABLE_LANES = new Set(['autopilot', 'fleet']);
+// A pin host without a dot (an ssh config alias) has no DNS anchor: it is honoured only in ssh:// and scp-like forms.
+const PIN_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 function originPins() {
-  try {
-    const cfg = JSON.parse(fs.readFileSync(require('./config-path.js').configPath({ env: process.env }), 'utf8'));
-    const v = cfg && cfg.cn_lane_origin_pins;
-    if (Array.isArray(v) && v.length && v.every((x) => typeof x === 'string' && x.split('/').length === 3)) return v.map((x) => x.toLowerCase());
-  } catch { /* defaults */ }
-  return DEFAULT_ORIGIN_PINS;
+  const explicit = !!process.env.AUTOPILOT_CONFIG_FILE;
+  let raw;
+  try { raw = fs.readFileSync(require('./config-path.js').configPath({ env: process.env }), 'utf8'); }
+  catch (e) { return (!explicit && e && e.code === 'ENOENT') ? DEFAULT_ORIGIN_PINS : []; }
+  let cfg;
+  try { cfg = JSON.parse(raw); } catch { return []; }
+  if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return [];
+  if (!Object.prototype.hasOwnProperty.call(cfg, 'cn_lane_origin_pins')) return DEFAULT_ORIGIN_PINS;
+  const v = cfg.cn_lane_origin_pins;
+  // Present but malformed or empty -> no inference at all (an empty list is how an operator turns inference off).
+  if (!Array.isArray(v)) return [];
+  const ok = v.filter((x) => typeof x === 'string' && x.split('/').length === 3 && x.split('/').every((seg) => PIN_SEGMENT.test(seg)));
+  return ok.length === v.length ? ok.map((x) => x.toLowerCase()) : [];
 }
+// Returns { norm, scheme } or null. Anything outside printable ASCII (Unicode case folding such as U+212A, control
+// characters, whitespace) and '#', '?', '\\' fail closed: they let userinfo/fragment tricks hide the real host.
 function normalizeOrigin(url) {
-  // '#', '?', '\\' or whitespace let userinfo/fragment tricks hide the real host (https://evil#@github.com/...): fail closed.
-  if (typeof url !== 'string' || /[#?\\\s]/.test(url)) return '';
-  let m = url.match(/^(?:ssh|https?|git):\/\/(?:[^@/]+@)?([^/]+)\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/i);
-  if (!m) m = url.match(/^(?:[^@/:]+@)?([A-Za-z0-9.-]+):([^/:]+)\/([^/]+?)(?:\.git)?\/?$/);
-  return m ? `${m[1]}/${m[2]}/${m[3]}`.toLowerCase() : '';
+  if (typeof url !== 'string' || /[^\x21-\x7e]|[#?\\]/.test(url)) return null;
+  let m = url.match(/^(ssh|https):\/\/(?:[A-Za-z0-9._-]+@)?([A-Za-z0-9.-]+)\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/);
+  if (m) return { norm: `${m[2]}/${m[3]}/${m[4]}`.toLowerCase(), scheme: m[1] };
+  m = url.match(/^(?:[A-Za-z0-9._-]+@)?([A-Za-z0-9.-]+):([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/);
+  return m ? { norm: `${m[1]}/${m[2]}/${m[3]}`.toLowerCase(), scheme: 'scp' } : null;
 }
 function laneFromRepo(dir) {
   if (!dir) return '';
   try {
-    const url = require('node:child_process').execFileSync('git', ['-C', dir, 'remote', 'get-url', 'origin'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }).trim();
-    const norm = normalizeOrigin(url);
-    return norm && originPins().includes(norm) ? norm.split('/')[2] : '';
+    const cp = require('node:child_process');
+    // Strip GIT_* and ignore system and global git config, so neither the environment nor ~/.gitconfig
+    // (remotes, insteadOf) can change what this repository's own config says.
+    const env = {};
+    for (const [k, v] of Object.entries(process.env)) if (!k.startsWith('GIT_')) env[k] = v;
+    env.GIT_CONFIG_NOSYSTEM = '1';
+    env.GIT_CONFIG_GLOBAL = '/dev/null';
+    const opt = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000, env };
+    const real = fs.realpathSync(dir);
+    const top = cp.execFileSync('git', ['-C', real, 'rev-parse', '--show-toplevel'], opt).replace(/\n$/, '');
+    if (top.includes('\n') || fs.realpathSync(top) !== real) return '';
+    // Raw values, NUL-separated: a value holding a newline or an empty value cannot be split away unseen.
+    const cfg = cp.execFileSync('git', ['-C', real, 'config', '--local', '--null', '--list'], opt);
+    const entries = cfg.split('\0').filter((e) => e !== '').map((e) => { const i = e.indexOf('\n'); return i < 0 ? [e, null] : [e.slice(0, i), e.slice(i + 1)]; });
+    const remotes = new Map();
+    const refs = [];
+    // Config this read cannot see (includes, per-worktree config, legacy remotes/ and branches/ files) could redefine a
+    // remote: their presence alone infers nothing.
+    const gitDir = cp.execFileSync('git', ['-C', real, 'rev-parse', '--absolute-git-dir'], opt).replace(/\n$/, '');
+    for (const legacy of ['remotes', 'branches']) {
+      try { if (fs.readdirSync(path.join(gitDir, legacy)).length) return ''; } catch { /* absent */ }
+    }
+    for (const [key, val] of entries) {
+      // Section and variable names are case-insensitive, the subsection is not: lower only the outer parts.
+      const first = key.indexOf('.'); const last = key.lastIndexOf('.');
+      const k = first < 0 ? key.toLowerCase() : (first === last ? key.toLowerCase() : key.slice(0, first).toLowerCase() + key.slice(first, last) + key.slice(last).toLowerCase());
+      if (/^(include|includeif)\./si.test(k) || k === 'extensions.worktreeconfig') return '';
+      if (/^url\..*\.(pushinsteadof|insteadof)$/s.test(k)) return ''; // rewriting hides the real destination
+      let m = k.match(/^remote\.(.+)\.(url|pushurl)$/s);
+      if (m) { if (val === null) return ''; const r = remotes.get(m[1]) || { url: [], pushurl: [] }; r[m[2]].push(val); remotes.set(m[1], r); continue; }
+      if (k === 'remote.pushdefault' || /^branch\..+\.(remote|pushremote)$/s.test(k)) refs.push(val === null ? '' : val);
+    }
+    // Every remote, fetch and push, must normalize to one pinned origin; a fork that keeps a pinned origin but
+    // adds a private remote infers nothing.
+    if (!remotes.has('origin') || !remotes.get('origin').url.length) return '';
+    const pins = originPins();
+    let lane = '';
+    for (const r of remotes.values()) {
+      if (!r.url.length) return '';
+      for (const url of [...r.url, ...r.pushurl]) {
+        const o = normalizeOrigin(url);
+        if (!o || !pins.includes(o.norm)) return '';
+        const host = o.norm.split('/')[0];
+        if (!host.includes('.') && o.scheme === 'https') return '';
+        const name = o.norm.split('/')[2];
+        if (!INFERRABLE_LANES.has(name) || (lane && lane !== name)) return '';
+        lane = name;
+      }
+    }
+    // pushDefault / branch.*.remote / pushRemote must name a remote checked above ('.' is the local repo).
+    for (const ref of refs) if (ref !== '.' && !remotes.has(ref)) return '';
+    return lane;
   } catch { return ''; }
 }
+
+// Known limit (review neon g3, Medium): global and system git config are ignored on purpose; they belong to the
+// operator of the dispatch host, not to the repository, so a rewrite there is out of this gate's reach.
+// Known limit (review neon g2, Low): a .git gitfile or symlink pointing into a pinned repository is trusted as that
+// repository; planting one needs local write access to the dispatch directory, which already outranks this gate.
 
 function assertDataClass(engine, endpoint, cls, lane) {
   const v = (lane !== undefined && lane !== null && lane !== '')

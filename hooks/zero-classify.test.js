@@ -4,10 +4,11 @@
  *
  * Covers:
  *  - Shared shadow-mode helper + hook-log `would_block` decision
- *  - All 6 shadow-mode guards: default allows (no deny) + records `would_block` in hook-log;
+ *  - All 5 shadow-mode guards: default allows (no deny) + records `would_block` in hook-log;
  *    switching to `enforce` via config (`<stem>.mode=enforce` / `no_op_rerun.mode=enforce`) blocks
  *  - All 5 opt-in hooks: default off does not run / emits nothing (direct + dispatch layer);
  *    enabling via config (`hooks.<stem>=true`) or `AUTOPILOT_HOOK_<STEM>=1` restores prior behavior
+ *  - patrol-retire-guard is not shadow: it blocks by default when configured (PM 01M9CY9KYP)
  *
  * Uses sandboxed HOME / XDG_* / TMPDIR only — never reads real ~/.claude or ~/.autopilot.
  */
@@ -120,7 +121,8 @@ test('shared: hook-log accepts would_block and shadow-mode resolves shadow/enfor
 });
 
 // ---------------------------------------------------------------------------
-// 2. Shadow guards (6): default shadow (no deny + would_block), enforce blocks
+// 2. Shadow guards (5): default shadow (no deny + would_block), enforce blocks
+//    (patrol-retire-guard stays a plain blocker — PM 01M9CY9KYP)
 // ---------------------------------------------------------------------------
 test('shadow: agent-dispatch-shed allows & logs would_block by default, denies in enforce', () => {
   const sbx = makeSandbox('ads');
@@ -262,7 +264,7 @@ test('shadow: decision-unbound-stop allows & logs would_block by default, blocks
   }
 });
 
-test('shadow: patrol-retire-guard allows & logs would_block by default, blocks in enforce', () => {
+test('patrol-retire-guard blocks by default when configured (PM 01M9CY9KYP: A 類維持擋, not shadow)', () => {
   const sbx = makeSandbox('prg');
   try {
     const reg = path.join(sbx.root, 'reg.json');
@@ -273,19 +275,11 @@ test('shadow: patrol-retire-guard allows & logs would_block by default, blocks i
 
     const payload = { hook_event_name: 'PreToolUse', tool_name: 'CronDelete', tool_input: { id: 'OLD' } };
 
-    const rShadow = runHook('patrol-retire-guard', payload, sbx.env);
-    assert.equal(rShadow.status, 0, rShadow.stderr);
-    assert.ok(!rShadow.stderr.includes('BLOCKED:'));
-    const rows = sbx.readHookLog();
-    assert.equal(rows.length, 1);
-    assert.equal(rows[0].hook, 'patrol-retire-guard');
-    assert.equal(rows[0].decision, 'would_block');
-    assert.equal(rows[0].intercepted, false);
-
-    sbx.writeConfig({ patrol_retire_guard: true, patrol_registry: reg, patrol_heartbeat_state: hb, 'patrol-retire-guard': { mode: 'enforce' } });
-    const rEnforce = runHook('patrol-retire-guard', payload, sbx.env);
-    assert.equal(rEnforce.status, 2);
-    assert.match(rEnforce.stderr, /BLOCKED:/);
+    const rBlock = runHook('patrol-retire-guard', payload, sbx.env);
+    assert.equal(rBlock.status, 2);
+    assert.match(rBlock.stderr, /BLOCKED:/);
+    // No shadow-mode plumbing: the hook never writes a would_block row to hook-log.
+    assert.equal(sbx.readHookLog().length, 0);
   } finally {
     sbx.cleanup();
   }

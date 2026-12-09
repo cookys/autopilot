@@ -13,7 +13,7 @@ Lane: `hook-unhobble-p1` | Fleet-Task: `01M9CSAF6279ZTHGX730NZYYMB` | 依據：P
 處置規則（PM `01M9CTYRYZ`）：
 - **PM 席限定**（`hooks/README.md` 標明 PM seat only／PM seat／PM console gate，或程式檢查 `isPmConsole`／`resolveFleetSeat(...) === 'pm'`／`pm--claude`）→ **不動**（共 7 個）。
 - **提醒類**（C 類純提醒／非阻擋便利工具／預設已 inert 之流程確認）→ **opt-in 關**，登記 `hooks/opt-in-manifest.json`、預設關，一行可掛回（共 5 個）。
-- **防線類**（A 類防線，或 C 類流程守門）→ **影子**，照算不擋、寫 `would_block` 進 `hook-log.jsonl`，14 天後再定，一行可還原為 `enforce`（共 6 個）。
+- **防線類**（A 類防線，或 C 類流程守門）→ **影子**，照算不擋、寫 `would_block` 進 `hook-log.jsonl`，14 天後再定，一行可還原為 `enforce`（共 5 個；A 類的 `patrol-retire-guard` 依 PM 01M9CY9KYP 裁定維持擋，不在此列）。
 
 | 成員 | 類別 A/B/C/D | 依據（file:line，一句話） | 是否 PM 席限定（附依據） | 處置 | 掛回或還原指令 |
 |---|---|---|---|---|---|
@@ -27,7 +27,7 @@ Lane: `hook-unhobble-p1` | Fleet-Task: `01M9CSAF6279ZTHGX730NZYYMB` | 依據：P
 | `lane-misroute-guard` | C（提醒） | `hooks/lane-misroute-guard.js:53-65`、`hooks/README.md:270`：UserPromptSubmit 純 `additionalContext` 提醒跨 lane 派單改回 `misroute`，從不阻擋。 | 否（全 lane 通用） | opt-in 關 | `~/.autopilot/config.json` `{"hooks":{"lane-misroute-guard":true}}` 或 `AUTOPILOT_HOOK_LANE_MISROUTE_GUARD=1` |
 | `lane-rule-landing-guard` | C（流程守門） | `hooks/lane-rule-landing-guard.js:197-240`、`hooks/README.md:140,287`：寫入 `memory/*.md` 記 lane 長期規則缺 `規則:`/`lane:`/`落地:` 時 deny。 | 是（`hooks/lane-rule-landing-guard.js:3,231` `memberOf(env) !== 'pm--claude'`；`hooks/README.md:140,287` `PM seat`） | 不動 | —（未改動） |
 | `no-op-rerun-guard` | C（流程守門） | `hooks/no-op-rerun-guard.js:390-448`、`scripts/lib/no-op-rerun.js:413-431`、`hooks/README.md:260`：擋同 HEAD 重跑已綠測試／覆蓋範圍重跑全套（a/b）與無新證據重複回報（c）；既有 `no_op_rerun.mode` 預設改 `shadow`。 | 否（全席通用） | 影子 | `~/.autopilot/config.json` `{"no_op_rerun":{"mode":"enforce"}}`（或 `{"no-op-rerun-guard":{"mode":"enforce"}}`）或 `AUTOPILOT_NO_OP_RERUN_MODE=enforce` |
-| `patrol-retire-guard` | A（防不可回復／昂貴事） | `hooks/patrol-retire-guard.js:6-8,143-152`、`hooks/README.md:266`：擋 `CronDelete` 與 `systemctl --user disable\|stop` 停用仍有職責且無健康替代心跳的巡查服務（防誤停巡查服務 E53）。 | 否（`hooks/patrol-retire-guard.js:134-141` 未檢查 `isPmConsole`/`pm--claude`，僅以 config `patrol_retire_guard` 控制） | 影子 | `~/.autopilot/config.json` `{"patrol-retire-guard":{"mode":"enforce"}}` 或 `AUTOPILOT_HOOK_MODE_PATROL_RETIRE_GUARD=enforce` |
+| `patrol-retire-guard` | A（防不可回復／昂貴事） | `hooks/patrol-retire-guard.js:6-8,143-152`、`hooks/README.md:266`：擋 `CronDelete` 與 `systemctl --user disable\|stop` 停用仍有職責且無健康替代心跳的巡查服務（防誤停巡查服務 E53）。 | 否（`hooks/patrol-retire-guard.js:134-141` 未檢查 `isPmConsole`/`pm--claude`，僅以 config `patrol_retire_guard` 控制） | 不動（PM 01M9CY9KYP 裁定：A 類維持擋） | —（未改動） |
 | `pm-backlog-stop-gate` | C（提醒） | `hooks/pm-backlog-stop-gate.js:32-39,224`、`hooks/README.md:134,343`：PM 席 RED 積單與未處置來話提醒（hook-slim C2 起僅 hint/systemMessage，不擋停）。 | 是（`hooks/README.md:134,343` `PM seat only`；`hooks/pm-backlog-stop-gate.js:224` `memberOf(addr) !== 'pm--claude'`） | 不動 | —（未改動） |
 | `pm-intake-b` | C（流程守門） | `hooks/pm-intake-b.js:3,178-226`、`hooks/README.md:136,344`：PM 席派工或提選項建議時 Stop 檢查 intake verdict，缺漏時擋停一次。 | 是（`hooks/pm-intake-b.js:3,179` `PM seat only`、`resolveFleetSeat(input) !== 'pm'`；`hooks/README.md:136,344`） | 不動 | —（未改動） |
 | `pm-intake-c` | C（流程守門） | `hooks/pm-intake-c.js:3,845-905`、`hooks/README.md:137,345`：PM 席 ruling/go/close 前檢查操作員約束與 `--scope` 約束符合行，命中 forbid 或缺符合行時 deny。 | 是（`hooks/pm-intake-c.js:3,846` `PM seat only`、`resolveFleetSeat(input) !== 'pm'`；`hooks/README.md:137,345`） | 不動 | —（未改動） |
@@ -38,13 +38,13 @@ Lane: `hook-unhobble-p1` | Fleet-Task: `01M9CSAF6279ZTHGX730NZYYMB` | 依據：P
 
 ## 2. 處置摘要
 
-- **不動（7）**：`askpm-remind`、`inbox-drain-gate`、`lane-rule-landing-guard`、`pm-backlog-stop-gate`、`pm-intake-b`、`pm-intake-c`、`pm-p0-stop-gate`（全數為 PM 席限定）。
+- **不動（8）**：`askpm-remind`、`inbox-drain-gate`、`lane-rule-landing-guard`、`patrol-retire-guard`、`pm-backlog-stop-gate`、`pm-intake-b`、`pm-intake-c`、`pm-p0-stop-gate`（前 7 個為 PM 席限定；`patrol-retire-guard` 為 A 類維持擋，PM 01M9CY9KYP 裁定）。
 - **opt-in 關（5）**：`bash-workdir-prefix`、`lane-misroute-guard`、`reload-watch`、`run-approval-gate`、`scheduled-wakeup-guard`。全數登記進 `hooks/opt-in-manifest.json` 並自閘門（`_shared/opt-in.js`）：
   - `bash-workdir-prefix` 留在 `post-tool-chain --pre`，停用時由 `post-tool-chain-lib.js` 在派發層直接略過。
   - `reload-watch`、`run-approval-gate`、`lane-misroute-guard`、`scheduled-wakeup-guard` 改由 `hooks/opt-in-multiplexer.js`（新增 `UserPromptSubmit` 分派表）承載，移除 `hooks/hooks.json` 對應的獨立程序註冊。
-- **影子模式（6）**：`agent-dispatch-shed`、`class-close-guard`、`decision-gate-guard`、`decision-unbound-stop`、`no-op-rerun-guard`、`patrol-retire-guard`。
+- **影子模式（5）**：`agent-dispatch-shed`、`class-close-guard`、`decision-gate-guard`、`decision-unbound-stop`、`no-op-rerun-guard`。
   - 共用開關：`hooks/_shared/shadow-mode.js`（讀 `AUTOPILOT_HOOK_MODE_<STEM>` 或 `~/.autopilot/config.json` `<stem>.mode`／`<stem_snake>.mode`，預設 `shadow`；支援 `shadow | enforce | block | off`）。`no-op-rerun-guard` 保留既有 `no_op_rerun.mode`／`AUTOPILOT_NO_OP_RERUN_MODE` 並將預設由 `warn` 改為 `shadow`（同時接受 `enforce` 作為 `block` 別名）。
-  - 記錄機制：`hooks/_shared/hook-log.js` 的 `DECISIONS` 加入 `would_block`，並將缺列的 4 個影子守門補登至 `hooks/gates.tsv`。影子命中時寫一筆 `{hook, rule, decision: "would_block", intercepted: false, ...}` 至 `hook-log.jsonl`，不輸出 deny／不 exit 2。
+  - 記錄機制：`hooks/_shared/hook-log.js` 的 `DECISIONS` 加入 `would_block`，並將缺列的 3 個影子守門補登至 `hooks/gates.tsv`。影子命中時寫一筆 `{hook, rule, decision: "would_block", intercepted: false, ...}` 至 `hook-log.jsonl`，不輸出 deny／不 exit 2。
 
 ## 3. 沙箱鏈耗時量測（Before vs After，各 20 次）
 

@@ -28,7 +28,7 @@ function setup({ jobs, runs }) {
 function run(input, cfg, { hook = SRC, env = {} } = {}) {
   return spawnSync(process.execPath, [hook], {
     input: JSON.stringify(input), encoding: 'utf8', timeout: 5000,
-    env: { PATH: process.env.PATH, HOME: TMP, AUTOPILOT_CONFIG_FILE: cfg, AUTOPILOT_PATROL_RETIRE_GUARD: '1', AUTOPILOT_HOOK_MODE_PATROL_RETIRE_GUARD: 'enforce', ...env },
+    env: { PATH: process.env.PATH, HOME: TMP, AUTOPILOT_CONFIG_FILE: cfg, AUTOPILOT_PATROL_RETIRE_GUARD: '1', ...env },
   });
 }
 const cron = (id) => ({ tool_name: 'CronDelete', tool_input: { id } });

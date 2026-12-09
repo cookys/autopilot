@@ -481,6 +481,55 @@
       "summary": "Seat names that never auto-restart."
     },
     {
+      "name": "context_budget.auto_restart_include",
+      "kind": "config_key",
+      "audience": "user",
+      "type": "array",
+      "default": [],
+      "readers": [
+        "scripts/lib/config-path.js",
+        "hooks/lib/seat-auto-restart.js",
+        "hooks/context-budget.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "context_budget.auto_restart"
+      ],
+      "summary": "Positive whitelist of seat names (the member part of the fleet address). Non-empty: only the listed seats use the NEW early-clear paths (release of the 30 minute fresh-session grace, task-boundary clear); the T2/T3 full-context clear is never gated by it. Names match as a bare member or a full fleet address (`@suffix` ignored). Empty (default): no seat, the early paths stay off. Needs `auto_restart` true; `auto_restart_exclude` beats the list."
+    },
+    {
+      "name": "context_budget.boundary_clear_min",
+      "kind": "config_key",
+      "audience": "user",
+      "type": "number",
+      "default": 120000,
+      "readers": [
+        "scripts/lib/config-path.js",
+        "hooks/task-boundary-clear.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "context_budget.auto_restart"
+      ],
+      "summary": "Task-boundary clear: when a seat reports a fleet task done with context at or above this many tokens, ask the courier for a clear (needs auto_restart). 0 disables."
+    },
+    {
+      "name": "context_budget.fresh_grace_growth",
+      "kind": "config_key",
+      "audience": "user",
+      "type": "number",
+      "default": 50000,
+      "readers": [
+        "scripts/lib/config-path.js",
+        "hooks/context-budget.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "context_budget.auto_restart"
+      ],
+      "summary": "The 30 minute fresh-session T2 grace ends early once context grew by this many tokens since the first measurement. 0 disables the growth release."
+    },
+    {
       "name": "context_budget.auto_action",
       "kind": "config_key",
       "audience": "user",
@@ -8916,6 +8965,32 @@
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
       "summary": "Set to \"false\" to turn off the tool-call-count compaction nudge (suggest-compact hook)."
+    },
+    {
+      "name": "AUTOPILOT_SESSION_POLL_WARN",
+      "kind": "env",
+      "audience": "user",
+      "group": "context",
+      "default": "on",
+      "readers": [
+        "hooks/session-poll-warn.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Set to \"0\" to turn off the warning for session-resident polling (CronCreate, ScheduleWakeup, foreground while/until + sleep); fleet watch is the sanctioned route."
+    },
+    {
+      "name": "AUTOPILOT_WAITING_ON_REMIND",
+      "kind": "env",
+      "audience": "user",
+      "group": "context",
+      "default": "on",
+      "readers": [
+        "hooks/waiting-on-remind.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Set to \"0\" to turn off the reminder when a fleet task enters a waiting state (task_progress waiting, task_result in_progress) without waiting_on."
     },
     {
       "name": "AUTOPILOT_TMP_LOG_RETENTION_DAYS",

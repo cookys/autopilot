@@ -962,3 +962,71 @@ test('fresh grace holds T2 only while context is under soft_trigger', () => {
   const atSoft = fire(210_000);
   assert.strictEqual(atSoft.status, 2, atSoft.stderr);
 });
+
+// Context lifecycle slice 3b: the fresh-session grace is released by the positive whitelist or by growth.
+function graceRun({ cb, fleetAddr, steps, state }) {
+  const liveDir = shmTmp('ctxbud-grace3b-');
+  const sid = 'grace3b-sid';
+  const env = freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_CONTEXT_BUDGET_T2: '150000' });
+  if (fleetAddr) env.FLEET_ADDRESS = fleetAddr;
+  fs.mkdirSync(path.join(env.HOME, '.autopilot'), { recursive: true });
+  fs.writeFileSync(path.join(env.HOME, '.autopilot', 'config.json'), JSON.stringify({ context_budget: cb }));
+  fs.writeFileSync(path.join(env.AUTOPILOT_CONTEXT_BUDGET_DIR, `${sid}.json`), JSON.stringify({
+    calls: 2, lastT1Context: 0, lastT2Context: 0, lastT3Context: 0, lastContext: 0, observedMax: 0, freshAt: Date.now(), ...(state || {}),
+  }));
+  let last;
+  for (const tokens of steps) {
+    writeLiveMain(liveDir, sid, liveMainFixture({ context_window: { context_window_size: 1_000_000, total_input_tokens: tokens } }));
+    last = runHook({ transcript_path: tmpFile([usageLine(1_000, tokens - 1_000, 0, 10, new Date().toISOString())]), session_id: sid }, env);
+  }
+  return last;
+}
+
+const WL = { auto_restart: true, auto_restart_include: ['worker--claude'] };
+const WORKER = 'cookys/h/worker--claude';
+
+test('fresh grace: whitelisted seat is released by growth only; off-list, empty-list and no-address seats stay held (fail closed)', () => {
+  const grown = graceRun({ cb: { ...WL, fresh_grace_growth: 50_000 }, fleetAddr: WORKER, steps: [105_000, 160_000] });
+  assert.strictEqual(grown.status, 2, grown.stderr);
+  assert.match(grown.stderr, /Context budget T2/);
+  // whitelist alone no longer releases at once: growth 0 keeps the grace even for a listed seat (grace-growth-dead-under-whitelist)
+  const listedNoGrowth = graceRun({ cb: { ...WL, fresh_grace_growth: 0 }, fleetAddr: WORKER, steps: [105_000, 160_000] });
+  assert.notStrictEqual(listedNoGrowth.status, 2, listedNoGrowth.stderr);
+  const small = graceRun({ cb: { ...WL, fresh_grace_growth: 80_000 }, fleetAddr: WORKER, steps: [105_000, 160_000] });
+  assert.notStrictEqual(small.status, 2, small.stderr);
+  const off = graceRun({ cb: { auto_restart: true, auto_restart_include: ['other--claude'], fresh_grace_growth: 50_000 }, fleetAddr: WORKER, steps: [105_000, 160_000] });
+  assert.notStrictEqual(off.status, 2, off.stderr);
+  // empty whitelist = no seat (whitelist-empty-enables-all)
+  const empty = graceRun({ cb: { auto_restart: true, fresh_grace_growth: 50_000 }, fleetAddr: WORKER, steps: [105_000, 160_000] });
+  assert.notStrictEqual(empty.status, 2, empty.stderr);
+});
+
+test('fresh grace follows the switch order: auto_restart off or exclude listed holds even a whitelisted, grown seat', () => {
+  const base = { ...WL, fresh_grace_growth: 50_000 };
+  const offSwitch = graceRun({ cb: { ...base, auto_restart: false }, fleetAddr: WORKER, steps: [105_000, 160_000] });
+  assert.notStrictEqual(offSwitch.status, 2, offSwitch.stderr);
+  const excl = graceRun({ cb: { ...base, auto_restart_exclude: ['worker--claude'] }, fleetAddr: WORKER, steps: [105_000, 160_000] });
+  assert.notStrictEqual(excl.status, 2, excl.stderr);
+});
+
+test('fresh grace growth baseline: a seat released only when growth reaches the threshold (negative: growth 0 keeps the grace)', () => {
+  const grown = graceRun({ cb: { ...WL, fresh_grace_growth: 50_000 }, fleetAddr: WORKER, steps: [105_000, 160_000] });
+  assert.strictEqual(grown.status, 2, grown.stderr);
+  const held = graceRun({ cb: { ...WL, fresh_grace_growth: 0 }, fleetAddr: WORKER, steps: [105_000, 160_000] });
+  assert.notStrictEqual(held.status, 2, held.stderr);
+});
+
+test('growth baseline is tied to freshAt: a new fresh window restarts it (negative: same window releases)', () => {
+  const oldAt = Date.now() - 3_600_000;
+  // stale baseline 100k stamped for an OLD window: must not release a new window at 160k
+  const rebound = graceRun({ cb: { ...WL, fresh_grace_growth: 50_000 }, fleetAddr: WORKER, steps: [160_000], state: { freshBase: 100_000, freshBaseAt: oldAt } });
+  assert.notStrictEqual(rebound.status, 2, rebound.stderr);
+  const sameAt = Date.now();
+  const same = graceRun({ cb: { ...WL, fresh_grace_growth: 50_000 }, fleetAddr: WORKER, steps: [160_000], state: { freshAt: sameAt, freshBase: 100_000, freshBaseAt: sameAt } });
+  assert.strictEqual(same.status, 2, same.stderr);
+});
+
+test('whitelist does not gate the full-context path: seat off the list is still cleared at T3 outside the grace', () => {
+  const r = graceRun({ cb: { auto_restart_include: ['other--claude'] }, fleetAddr: 'cookys/h/worker--claude', steps: [160_000], state: { freshAt: Date.now() - 3_600_000 } });
+  assert.strictEqual(r.status, 2, r.stderr);
+});

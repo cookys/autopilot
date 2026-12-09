@@ -302,6 +302,17 @@
             "onFailure": "continue"
           }
         ]
+      },
+      {
+        "matcher": "CronCreate|ScheduleWakeup|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/session-poll-warn.js",
+            "timeout": 5,
+            "onFailure": "continue"
+          }
+        ]
       }
     ],
     "PostToolUse": [
@@ -401,6 +412,28 @@
             "type": "command",
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/lease-progress-emit.js",
             "timeout": 10,
+            "onFailure": "continue"
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__fleet__task_progress|mcp__fleet__task_result",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/waiting-on-remind.js",
+            "timeout": 5,
+            "onFailure": "continue"
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__fleet__task_result",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/task-boundary-clear.js",
+            "timeout": 5,
             "onFailure": "continue"
           }
         ]
@@ -524,6 +557,17 @@
           {
             "type": "command",
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/decision-unbound-stop.js",
+            "timeout": 5,
+            "onFailure": "continue"
+          }
+        ]
+      },
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/task-boundary-clear.js",
             "timeout": 5,
             "onFailure": "continue"
           }

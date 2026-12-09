@@ -24,6 +24,13 @@
    "reason": "sandbox (fake fleet, outbox state) of the write-outbox suite"
   },
   {
+   "pattern": "ar-friction-*",
+   "kind": "scratch",
+   "owner": "scripts/ar-friction.js",
+   "retention_days": 1,
+   "reason": "stdin file for the account-layer haiku call; unlinked in finally, age-reaped if the process is killed"
+  },
+  {
    "pattern": "fleet-read-count.*",
    "kind": "scratch",
    "owner": "scripts/fleet-read-count.sh",

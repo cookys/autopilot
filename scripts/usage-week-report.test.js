@@ -394,7 +394,9 @@ test('token exclusion counts render as per-seat notes below token table and neve
   assert.deepEqual(noteLines, [
     'first（已歸席） 排除：合成 3、缺 usage 2',
     'second（歸席數不到） 排除：合成 1、缺 usage 0',
+    'clean（已歸席） 排除：合成 0、缺 usage 0',
   ]);
+  assert.match(tokenSection, /缺 usage 2 {2}\n/);
   const report = JSON.parse(fs.readFileSync(path.join(inbox, 'sample/usage-week.json'), 'utf8'));
   assert.equal(report.totals.tokens.partial, true);
 });

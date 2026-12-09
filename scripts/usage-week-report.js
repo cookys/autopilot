@@ -247,10 +247,8 @@ function render(week, bundles, sample) {
         parts.tokens.push(subtotal);
         tokens.push([host, owner, 'claude', '—', '—', '—', '—', '—', '—', show(subtotal)]);
       }
-      if (s.flags.synthetic?.value || s.flags.missing_usage?.value) {
-        tokenNotes.push(owner + ' 排除：合成 ' + countLabel(s.flags.synthetic) +
-          '、缺 usage ' + countLabel(s.flags.missing_usage));
-      }
+      tokenNotes.push(owner + ' 排除：合成 ' + countLabel(s.flags.synthetic) +
+        '、缺 usage ' + countLabel(s.flags.missing_usage));
     }
     for (const [runner, models] of Object.entries(b.dispatch.by_engine)) {
       for (const [model, group] of Object.entries(models)) {
@@ -297,7 +295,7 @@ function render(week, bundles, sample) {
     table('技能與節點', ['主機', '席', '技能次數', '轉入節點次數', '節點數不到筆數'], activity),
     table('直接指令', ['主機', '席', ...commandKeys], commands, '###'),
     table('Token', ['主機', '席', '引擎', '模型', '輸入', '輸出', '快取讀', '快取寫', '推理', '合計'], tokens),
-    ...(tokenNotes.length ? [tokenNotes.join('\n'), ''] : []),
+    ...(tokenNotes.length ? [tokenNotes.join('  \n'), ''] : []),
     table('閘門', ['主機', '各 hook 擋下次數', '合計'], guards)].join('\n');
   return { markdown, summary, json: { schema: 'usage-week-report/1', week, sample, missing, totals, bundles } };
 }

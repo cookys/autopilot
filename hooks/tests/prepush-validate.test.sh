@@ -62,6 +62,19 @@ assert_eq "$PUSH_RC" "0" "a non develop/main ref skips validate"
 assert_file_absent "$MARK" "feature push does not run validate"
 assert_not_contains "$PUSH_OUT" "claude-spawn-sites" "feature push does not print the spawn gate"
 
+push_line "refs/tags/v1 $CLEAN refs/tags/v1 $CLEAN"
+assert_eq "$PUSH_RC" "0" "a tag push skips validate"
+assert_file_absent "$MARK" "tag push does not run validate"
+
+push_line "refs/heads/develop 0000000000000000000000000000000000000000 refs/heads/develop $CLEAN"
+assert_eq "$PUSH_RC" "0" "a delete push to develop skips validate"
+assert_file_absent "$MARK" "delete push does not run validate"
+
+rm -f "$MARK"
+PUSH_OUT="$(cd "$SBX" && printf '%s\n' "refs/heads/develop $RED refs/heads/develop $CLEAN" | AUTOPILOT_PREPUSH_VALIDATE=off bash .githooks/pre-push origin 2>&1)"
+PUSH_RC=$?
+assert_eq "$PUSH_RC" "1" "off mode still blocks a red tip"
+
 # Two refs in one push, the clean one first: validate must not eat the rest of the
 # hook's stdin, so the second (red) ref is still checked.
 push_line "refs/heads/develop $CLEAN refs/heads/develop $RED
@@ -85,5 +98,12 @@ MISS="$($GIT -C "$SBX" rev-parse HEAD)"
 push_line "refs/heads/develop $MISS refs/heads/develop $RED"
 assert_eq "$PUSH_RC" "1" "a tip missing scripts/validate.sh is blocked"
 assert_contains "$PUSH_OUT" "scripts/validate.sh missing" "missing script is named"
+assert_contains "$PUSH_OUT" "push blocked" "block mode names push blocked"
+
+push_warn "refs/heads/develop $MISS refs/heads/develop $RED"
+assert_eq "$PUSH_RC" "0" "warn mode allows a tip missing validate.sh"
+assert_contains "$PUSH_OUT" "validate failed (warn mode)" "warn mode names the failure"
+assert_contains "$PUSH_OUT" "AUTOPILOT_PREPUSH_VALIDATE=warn — allowing the push" "warn mode allow line follows"
+assert_not_contains "$PUSH_OUT" "push blocked" "warn mode does not say push blocked"
 
 finalize_test

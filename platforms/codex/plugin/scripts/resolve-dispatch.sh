@@ -72,7 +72,8 @@ check_data_class() {
 }
 
 finish_ok() {
-  local model="$1" json="$2" ep="${3:-$ENDPOINT}"
+  local model="$1" json="$2" ep
+  if [[ $# -ge 3 ]]; then ep="$3"; else ep="$ENDPOINT"; fi
   check_data_class "$model" "$ep" || exit $?
   if [[ "$EMIT_COMMAND" -eq 1 ]]; then
     node "$SCRIPT_DIR/lib/dispatch-command.js" --json "$json" --prompt-file "$EMIT_PROMPT" --branch "$EMIT_BRANCH" --repo-dir "$PWD" || exit $?
@@ -174,14 +175,18 @@ if [[ -n "$ENGINE_SELECT" ]]; then
   result="$(node "$ROUTING_TABLE_JS" implementer-engine "$ENGINE_SELECT" --role "$ROLE")" || exit $?
   _sel_model="$(node -p 'JSON.parse(process.argv[1]).model || ""' "$result")"
   _sel_endpoint="$(node -p 'JSON.parse(process.argv[1]).endpoint || ""' "$result")"
+  if [[ -n "$ENDPOINT" && "${ENDPOINT,,}" != "${_sel_endpoint,,}" ]]; then
+    echo "endpoint mismatch: --endpoint ${ENDPOINT} does not match engine ${ENGINE_SELECT} endpoint ${_sel_endpoint:-<none>}" >&2
+    exit 2
+  fi
   if ! node "$POOL_ROUTE_JS" private-model-ok --model "$_sel_model" ${_sel_endpoint:+--endpoint "$_sel_endpoint"} 2>/dev/null; then
     echo "private lane refuses engine ${_sel_model} for ${ROLE}" >&2
     exit 3
   fi
   if [[ "$TREE_MODE" -eq 1 ]]; then
-    finish_ok "$_sel_model" "${result%\}},\"table\":\"tree\",\"source\":\"default\"}" "${ENDPOINT:-$_sel_endpoint}"
+    finish_ok "$_sel_model" "${result%\}},\"table\":\"tree\",\"source\":\"default\"}" "$_sel_endpoint"
   fi
-  finish_ok "$_sel_model" "${result%\}},\"source\":\"default\"}" "${ENDPOINT:-$_sel_endpoint}"
+  finish_ok "$_sel_model" "${result%\}},\"source\":\"default\"}" "$_sel_endpoint"
 fi
 
 # ── Tree path ────────────────────────────────────────────────────────────────

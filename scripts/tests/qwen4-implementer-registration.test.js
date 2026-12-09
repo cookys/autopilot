@@ -394,3 +394,90 @@ test('scope isolation: other cc-shim engines (minimax, qwen_local, glm_local) ke
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('engine-flag endpoint binding: mismatched --endpoint is rejected and cannot override engine endpoint in data-class check', () => {
+  // 1. Mismatched --endpoint on --engine qwen4 (with or without --tree / --data-class) is rejected (exit 2)
+  for (const args of [
+    ['--role', 'implementer', '--engine', 'qwen4', '--endpoint', 'minimax'],
+    ['--role', 'implementer', '--engine', 'qwen4', '--endpoint', 'qwen_local'],
+    ['--role', 'implementer', '--tree', '--engine', 'qwen4', '--endpoint', 'minimax'],
+    ['--role', 'implementer', '--engine', 'qwen4', '--endpoint', 'haiku', '--data-class', 'transcript'],
+  ]) {
+    const res = runResolve(args);
+    assert.equal(res.status, 2, `expected exit 2 for ${args.join(' ')}, got ${res.status} stdout=${res.stdout} stderr=${res.stderr}`);
+    assert.equal(res.stdout.trim(), '', `mismatch must emit no route JSON for ${args.join(' ')}`);
+    assert.match(res.stderr, /endpoint mismatch/i, `expected mismatch reason on stderr for ${args.join(' ')}`);
+  }
+
+  // 2. Matching --endpoint succeeds (including case-insensitive match) and still runs data-class against engine endpoint
+  for (const ep of ['qwen4_35b_local', 'QWEN4_35B_LOCAL']) {
+    const ok = runResolve(['--role', 'implementer', '--engine', 'qwen4', '--endpoint', ep]);
+    assert.equal(ok.status, 0, `matching --endpoint ${ep} failed: ${ok.stderr}`);
+    const parsed = JSON.parse(ok.stdout.trim());
+    assert.equal(parsed.endpoint, 'qwen4_35b_local');
+  }
+  const treeOk = runResolve(['--role', 'implementer', '--tree', '--engine', 'qwen4', '--endpoint', 'qwen4_35b_local']);
+  assert.equal(treeOk.status, 0, treeOk.stderr);
+  assert.equal(JSON.parse(treeOk.stdout.trim()).table, 'tree');
+
+  const trMatch = runResolve(['--role', 'implementer', '--engine', 'qwen4', '--endpoint', 'qwen4_35b_local', '--data-class', 'transcript']);
+  assert.equal(trMatch.status, 3, `matching endpoint must still fail transcript data-class, got ${trMatch.status}`);
+
+  // 3. Negative control for data-class override: engine with allowed model (grok-4.7) but denied endpoint
+  // (qwen4_35b_local) cannot pass --data-class transcript by supplying --endpoint haiku.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen4-ep-override-'));
+  try {
+    const tmpRouting = path.join(dir, 'routing-table.json');
+    const doc = JSON.parse(fs.readFileSync(ROUTING_JSON, 'utf8'));
+    doc.implementer_engines['synth-ep-bound'] = {
+      key: 'synth-ep-bound',
+      aliases: ['synth-ep-bound'],
+      role: 'implementer',
+      foreman: 'sonnet-5.5',
+      runner: 'cc-shim',
+      endpoint: 'qwen4_35b_local',
+      model: 'grok-4.7',
+      family: 'xai',
+      local: true,
+    };
+    doc.implementer_engines['synth-no-ep'] = {
+      key: 'synth-no-ep',
+      aliases: ['synth-no-ep'],
+      role: 'implementer',
+      foreman: 'sonnet-5.5',
+      runner: 'codex',
+      endpoint: '',
+      model: 'grok-4.7',
+      family: 'xai',
+      local: false,
+    };
+    fs.writeFileSync(tmpRouting, JSON.stringify(doc, null, 2));
+
+    // Without --endpoint: data-class checks engine's own endpoint (qwen4_35b_local -> alibaba) and refuses (exit 3)
+    const ownEpRefused = runResolve(
+      ['--role', 'implementer', '--engine', 'synth-ep-bound', '--data-class', 'transcript'],
+      { AUTOPILOT_ROUTING_TABLE_PATH: tmpRouting },
+    );
+    assert.equal(ownEpRefused.status, 3, `engine own endpoint must fail transcript, got ${ownEpRefused.status} stderr=${ownEpRefused.stderr}`);
+    assert.match(ownEpRefused.stderr, /endpoint qwen4_35b_local/);
+
+    // With mismatched --endpoint haiku: must NOT override data-class check to pass; rejected with exit 2
+    const overrideRefused = runResolve(
+      ['--role', 'implementer', '--engine', 'synth-ep-bound', '--endpoint', 'haiku', '--data-class', 'transcript'],
+      { AUTOPILOT_ROUTING_TABLE_PATH: tmpRouting },
+    );
+    assert.equal(overrideRefused.status, 2, `mismatched --endpoint must be rejected (exit 2), got ${overrideRefused.status} stdout=${overrideRefused.stdout} stderr=${overrideRefused.stderr}`);
+    assert.equal(overrideRefused.stdout.trim(), '');
+    assert.match(overrideRefused.stderr, /endpoint mismatch/i);
+
+    // Engine with empty own endpoint + user-supplied --endpoint: rejected with exit 2
+    const emptyEpMismatch = runResolve(
+      ['--role', 'implementer', '--engine', 'synth-no-ep', '--endpoint', 'qwen_local', '--data-class', 'transcript'],
+      { AUTOPILOT_ROUTING_TABLE_PATH: tmpRouting },
+    );
+    assert.equal(emptyEpMismatch.status, 2, `user --endpoint on endpointless engine must be rejected (exit 2), got ${emptyEpMismatch.status}`);
+    assert.match(emptyEpMismatch.stderr, /endpoint mismatch/i);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

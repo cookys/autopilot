@@ -272,4 +272,38 @@ BAD_SUMMARY="$(row_summary "$QUAL_FIXTURE" "$REC_FIXTURE")"
 assert_eq "$BAD_SUMMARY" "row-parse-error" \
   "a corrupt qualify-out gives row-parse-error"
 
+# =====================================================================
+# 9. --concurrency CLI flag and per-seat roster.seats[].concurrency
+# =====================================================================
+assert_contains "$HELP_OUT" "--concurrency" "--help documents --concurrency"
+assert_not_contains "$PLAN_OUT" "--concurrency" "roster without concurrency emits no --concurrency flag"
+
+CONC_CLI_PLAN="$("$SCRIPT" --roster "$ROSTER" --plan --concurrency 4 2>&1)"
+assert_exit_code "$?" "0" "--plan with --concurrency 4 exits 0"
+assert_contains "$CONC_CLI_PLAN" "--concurrency 4" "--plan forwards CLI --concurrency 4"
+
+"$SCRIPT" --roster "$ROSTER" --plan --concurrency 0 > /dev/null 2>&1
+assert_exit_code "$?" "2" "--concurrency 0 exits 2"
+
+CONC_ROSTER="$TEST_TMP/roster-conc.json"
+node -e '
+  const fs = require("fs");
+  const r = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  r.seats = [
+    { ...r.seats[0], slug: "seat-c3", concurrency: 3 },
+    { ...r.seats[1], slug: "seat-default" },
+  ];
+  fs.writeFileSync(process.argv[2], JSON.stringify(r, null, 2));
+' "$ROSTER" "$CONC_ROSTER"
+CONC_SEAT_PLAN="$("$SCRIPT" --roster "$CONC_ROSTER" --plan 2>&1)"
+assert_exit_code "$?" "0" "--plan with per-seat concurrency exits 0"
+assert_contains "$CONC_SEAT_PLAN" "--concurrency 3" "--plan forwards per-seat concurrency=3"
+CONC_SEAT_COUNT="$(printf '%s\n' "$CONC_SEAT_PLAN" | grep -c -- "--concurrency " || true)"
+assert_eq "$CONC_SEAT_COUNT" "1" "only the seat declaring concurrency emits --concurrency"
+
+CONC_OVERRIDE_PLAN="$("$SCRIPT" --roster "$CONC_ROSTER" --plan --concurrency 2 2>&1)"
+assert_exit_code "$?" "0" "--plan with CLI override exits 0"
+assert_contains "$CONC_OVERRIDE_PLAN" "--concurrency 2" "CLI --concurrency overrides per-seat concurrency"
+assert_not_contains "$CONC_OVERRIDE_PLAN" "--concurrency 3" "CLI --concurrency replaces per-seat value"
+
 finalize_test

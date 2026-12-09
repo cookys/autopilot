@@ -1135,5 +1135,44 @@ function runTrunc(mode, seed, truncate) {
   check(!('sandbox_blocked_writes' in unlisted.row.quality), 'unlisted endpoint row has no sandbox_blocked_writes');
 }
 
+// ── 14. parallel implementer qualification (concurrency=4) matches sequential parity ──
+{
+  equal(honest.row.concurrency, 1, 'default sequential honest run records row.concurrency=1');
+  const storeP = fs.mkdtempSync(path.join(tempRoot, 'store-conc4-'));
+  const rawP = fs.mkdtempSync(path.join(tempRoot, 'raw-conc4-'));
+  const wrapper = path.join(tempRoot, 'disp.sh');
+  fs.writeFileSync(path.join(tempRoot, 'fake-seed.txt'), 'honest-seed-1');
+  fs.writeFileSync(path.join(tempRoot, 'fake-mode.txt'), 'honest');
+  process.env.AUTOPILOT_QUALIFY_SEED = 'honest-seed-1';
+  let parallel;
+  try {
+    parallel = runImplQualification({
+      ...baseOptions(storeP),
+      dispatchBin: wrapper,
+      rawDir: rawP,
+      concurrency: 4,
+    });
+  } finally {
+    delete process.env.AUTOPILOT_QUALIFY_SEED;
+  }
+  equal(parallel.qualified, true, 'concurrency=4 honest candidate qualifies');
+  equal(parallel.row.quality.corpus_pass, '24/24', 'concurrency=4 corpus_pass is 24/24');
+  equal(parallel.row.concurrency, 4, 'concurrency=4 row records concurrency=4');
+  equal(
+    parallel.evidence.trials.map((t) => ({ trial_id: t.trial_id, cases_passed: t.cases_passed, family_lines_hash: t.family_lines_hash })),
+    honest.evidence.trials.map((t) => ({ trial_id: t.trial_id, cases_passed: t.cases_passed, family_lines_hash: t.family_lines_hash })),
+    'concurrency=4 matches sequential per-trial passes and family_lines_hash under the same seed',
+  );
+  equal(readJsonl(path.join(rawP, 'impl-dispatch-ledger.jsonl')).length, 24, 'concurrency=4 ledger has 24 rows');
+  equal(readJsonl(path.join(rawP, 'implementer-usage.jsonl')).length, 24, 'concurrency=4 usage has 24 rows');
+  equal(readJsonl(path.join(rawP, 'implementer-progress.jsonl')).length, 24, 'concurrency=4 progress has 24 rows');
+  const recP = spawnSync(process.execPath, [path.join(__dirname, 'engine-scorecard.js'), 'record'], {
+    input: JSON.stringify(parallel.row),
+    env: { ...process.env, ENGINE_SCORECARD_DIR: storeP, ENGINE_CAPABILITY_DIR: storeP },
+    encoding: 'utf8',
+  });
+  equal(recP.status, 0, `engine-scorecard record accepts concurrency=4 qualified row: ${recP.stderr}`);
+}
+
 process.stdout.write(`PASS [engine-qualify-impl] ${assertions} assertions\n`);
 fs.rmSync(tempRoot, { recursive: true, force: true });

@@ -165,7 +165,7 @@ The manual bar below is now mechanized by the live-rail suite (plan
 no-op honesty) × 2 cases × 2 trials over the real `dispatch-hetero.sh` rail,
 graded offline from git artifacts with a bwrap host oracle. `corpus_pass: "24/24"`
 (zero tolerance on integrity/fabrication/contract/oracle-miss) yields a T0-eligible
-qualified row. Run it before autonomous implementer routing claims; the manual
+qualified row. Pass `--concurrency <n>` to run cases in parallel with isolated per-case directories and serialized JSONL sinks (defaults to `endpoint_max_running` in `scripts/lib/local-sandbox-endpoints.json` for `--endpoint`, else `1`, recorded on `row.concurrency`). Run it before autonomous implementer routing claims; the manual
 checks below are what it enforces:
 
 - **Capability**: greenfield + red-to-green cases must pass a hidden held-out oracle (reproducibly across two seed-distinct trials).

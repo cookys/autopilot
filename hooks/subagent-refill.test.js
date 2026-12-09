@@ -1456,3 +1456,34 @@ test('subagent-refill-hint ON (config or env): SubagentStop queues child end AND
   assert.equal(hints(sb2, sid2).length, 1, 'env AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT=1 restores SubagentStop refill hint');
   fs.rmSync(sb2.root, { recursive: true, force: true });
 });
+
+test('subagent-refill-hint ON: a pending.json from 2 hours ago is deleted and not delivered; one from 1 minute ago still is', () => {
+  const sb = sandbox();
+  const sid = 'sess-stale-pending';
+  const dir = path.dirname(pendingFile(sb, sid));
+  fs.mkdirSync(dir, { recursive: true });
+  const staleTask = '01REFILLTASK0000000000000S';
+  const freshTask = '01REFILLTASK0000000000000F';
+  const twoHours = Date.now() - 2 * 60 * 60 * 1000;
+  // at_ms stays fresh so the 10-minute field check alone would still deliver; mtime is the on-disk age.
+  fs.writeFileSync(pendingFile(sb, sid), JSON.stringify({ task_id: staleTask, title: '過時', deficit: 1, at_ms: Date.now() }));
+  fs.utimesSync(pendingFile(sb, sid), twoHours / 1000, twoHours / 1000);
+  const stale = run(sb, {
+    hook_event_name: 'PreToolUse', session_id: sid, tool_name: 'Agent', tool_use_id: 'tu-stale', tool_input: { prompt: 'no id' },
+  });
+  assert.equal(stale.status, 0);
+  assert.equal(stale.stdout, '', 'a 2-hour-old pending.json is not delivered after the hint switch is on');
+  assert.equal(fs.existsSync(pendingFile(sb, sid)), false, 'a 2-hour-old pending.json is deleted');
+  assert.equal(hints(sb, sid).some((text) => text.includes(staleTask)), false);
+
+  const oneMin = Date.now() - 60 * 1000;
+  fs.writeFileSync(pendingFile(sb, sid), JSON.stringify({ task_id: freshTask, title: '仍新', deficit: 1, at_ms: oneMin }));
+  fs.utimesSync(pendingFile(sb, sid), oneMin / 1000, oneMin / 1000);
+  const fresh = run(sb, {
+    hook_event_name: 'PreToolUse', session_id: sid, tool_name: 'Agent', tool_use_id: 'tu-fresh', tool_input: { prompt: 'no id' },
+  });
+  assert.equal(fresh.status, 0);
+  const out = JSON.parse(fresh.stdout);
+  assert.match(out.hookSpecificOutput.additionalContext, new RegExp(`候選單 ${freshTask}`));
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});

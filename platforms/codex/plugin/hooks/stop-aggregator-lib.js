@@ -339,10 +339,17 @@ function runMember(member, stdin, dir, env) {
   return new Promise((resolve) => {
     let done = false;
     const t0 = Date.now();
+    let stdinFields = null;
+    try {
+      const parsed = JSON.parse(stdin || '{}');
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        stdinFields = require('./_shared/hook-log.js').callFields(parsed);
+      }
+    } catch { /* non-JSON stdin */ }
     const finish = (r) => {
       if (done) return;
       done = true;
-      require('./_shared/hook-log.js').recordStat(member.stem, r.kind === 'pass' ? 'allow' : r.kind, (Date.now() - t0) / 1000, env);
+      require('./_shared/hook-log.js').recordStat(member.stem, r.kind === 'pass' ? 'allow' : r.kind, (Date.now() - t0) / 1000, env, stdinFields);
       resolve({ stem: member.stem, err: '', ...r });
     };
     let child;

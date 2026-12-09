@@ -272,4 +272,48 @@ BAD_SUMMARY="$(row_summary "$QUAL_FIXTURE" "$REC_FIXTURE")"
 assert_eq "$BAD_SUMMARY" "row-parse-error" \
   "a corrupt qualify-out gives row-parse-error"
 
+# =====================================================================
+# Concurrency forwarding (--concurrency CLI override & roster per-seat)
+# =====================================================================
+CONC_ROSTER="$TEST_TMP/conc-roster.json"
+cat > "$CONC_ROSTER" <<'EOF'
+{
+  "corpus": {
+    "prompt_config_hash": "aaaa1111",
+    "semantic_fingerprint": "bbbb2222",
+    "containment_fingerprint": "cccc3333",
+    "harness_version": "dispatch-hetero:deadbeef"
+  },
+  "evidence_root": "evidence/test-conc-bundle",
+  "role": "implementer",
+  "seats": [
+    { "slug": "seat-with-conc", "runner": "codex", "model": "gpt-5.6-sol",
+      "family": "openai", "version_source": "operator-asserted",
+      "endpoint": "-", "effort": "medium", "concurrency": 3 },
+    { "slug": "seat-no-conc", "runner": "codex", "model": "gpt-5.6-sol",
+      "family": "openai", "version_source": "operator-asserted",
+      "endpoint": "-", "effort": "high" }
+  ]
+}
+EOF
+
+# Case 1: roster per-seat concurrency forwards --concurrency 3
+CONC_PLAN_OUT="$("$SCRIPT" --roster "$CONC_ROSTER" --plan 2>&1)"
+assert_exit_code "$?" "0" "concurrency roster --plan exit code"
+assert_contains "$CONC_PLAN_OUT" "--concurrency 3" "roster per-seat concurrency=3 forwards --concurrency 3"
+
+# Case 2: CLI --concurrency 2 overrides roster per-seat concurrency=3
+CONC_CLI_OUT="$("$SCRIPT" --roster "$CONC_ROSTER" --plan --concurrency 2 2>&1)"
+assert_exit_code "$?" "0" "CLI --concurrency 2 --plan exit code"
+assert_contains "$CONC_CLI_OUT" "--concurrency 2" "CLI --concurrency 2 is forwarded"
+assert_not_contains "$CONC_CLI_OUT" "--concurrency 3" "CLI --concurrency 2 overrides roster concurrency=3"
+
+# Case 3: invalid CLI --concurrency 0 exits 2
+BAD_CLI_OUT="$("$SCRIPT" --roster "$CONC_ROSTER" --plan --concurrency 0 2>&1)"
+assert_exit_code "$?" "2" "invalid CLI --concurrency 0 exits 2"
+
+# Case 4: invalid CLI --concurrency abc exits 2
+BAD_CLI_STR_OUT="$("$SCRIPT" --roster "$CONC_ROSTER" --plan --concurrency abc 2>&1)"
+assert_exit_code "$?" "2" "invalid CLI --concurrency abc exits 2"
+
 finalize_test

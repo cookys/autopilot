@@ -4885,7 +4885,14 @@ function runImplCasesParallel(params) {
   });
   worker.unref();
   try {
-    Atomics.wait(signal, 0, 0);
+    const perCaseTimeoutMs = Math.max(60_000, Number(params.dispatchTimeout || 0) * 1000 || 300_000);
+    const caseCount = Math.max(1, Array.isArray(params.cases) ? params.cases.length : 1);
+    const conc = Math.max(1, Number(params.concurrency) || 1);
+    const poolTimeoutMs = Math.ceil(caseCount / conc) * perCaseTimeoutMs + 60_000;
+    const waitResult = Atomics.wait(signal, 0, 0, poolTimeoutMs);
+    if (waitResult === 'timed-out') {
+      throw new Error(`implementer parallel pool timed out after ${poolTimeoutMs}ms`);
+    }
     const msg = receiveMessageOnPort(port1);
     if (!msg || !msg.message) {
       throw new Error('implementer parallel pool exited without a result');

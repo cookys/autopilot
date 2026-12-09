@@ -38,8 +38,8 @@
     {
       "path": "hooks/README.md",
       "mode": "100644",
-      "before": "221112d6d0fb0b09d96a6b6d7c84f8aecd225f60",
-      "after": "1e24c06bd11a425239d56dfe105c9ed090a300c3"
+      "before": "d4af6c722b4d24fe83eb65d915f8adb64927f5ff",
+      "after": "ffbe4ba4c24115cbb51913fda1289b05a45a8c82"
     },
     {
       "path": "hooks/context-budget-lib.js",
@@ -86,8 +86,8 @@
     {
       "path": "scripts/lib/config-keys.json",
       "mode": "100644",
-      "before": "5b4c21a5756153eac6d160c4b834436b5655bcb3",
-      "after": "7498c5a2940ac1647d7b20e77714963498058986"
+      "before": "5daa8fbbb7e0c1268102de6ef9ead79ef0be80cd",
+      "after": "7c79d0b80f8b3712ea9ecee23529014769dfe57e"
     },
     {
       "path": "scripts/lib/config-path.js",

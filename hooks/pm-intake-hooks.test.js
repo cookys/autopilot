@@ -206,12 +206,18 @@ function turnTranscript(dir, { text, dispatch, tasks, userTs = T_USER, bash }) {
     { type: 'user', timestamp: userTs, message: { role: 'user', content: '幫我看一下' } },
   ];
   const blocks = [];
+  const results = [];
   if (dispatch) blocks.push({ type: 'tool_use', name: 'mcp__fleet__dispatch', input: { task: 'x' } });
-  for (const t of tasks || []) blocks.push({ type: 'tool_use', name: 'mcp__fleet__dispatch', input: { task: t } });
-  if (bash) blocks.push({ type: 'tool_use', name: 'Bash', input: { command: bash } });
+  (tasks || []).forEach((t, i) => {
+    const spec = typeof t === 'string' ? { task: t } : t;
+    const id = `tu_${i}`;
+    blocks.push({ type: 'tool_use', id, name: 'mcp__fleet__dispatch', input: { task: spec.task } });
+    results.push({ type: 'tool_result', tool_use_id: id, is_error: spec.error === true, content: spec.noId ? 'refused' : '{"message_id":"01ABC"}' });
+  });
+  for (const b of [].concat(bash || [])) blocks.push({ type: 'tool_use', name: 'Bash', input: { command: b } });
   if (blocks.length) {
     lines.push({ type: 'assistant', message: { role: 'assistant', content: blocks } });
-    lines.push({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: 'ok' }] } });
+    lines.push({ type: 'user', message: { role: 'user', content: results.length ? results : [{ type: 'tool_result', content: 'ok' }] } });
   }
   lines.push({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } });
   const p = path.join(dir, 'turn.jsonl');
@@ -342,11 +348,68 @@ test('body verdict: a machine ledger (pm-intake-chore.jsonl) cannot release the 
   assert.strictEqual(JSON.parse(stopB(home, tp, log).stdout).decision, 'block');
 });
 
-test('body verdict: Bash fleet dispatch with a qualified body line passes', () => {
+const blocksIt = (home, tp) => JSON.parse(stopB(home, tp, path.join(home, 'l.jsonl')).stdout).decision === 'block';
+const BASH_BODY = '判定：沒有 docs/a.md@abc1234 擁有 lane：fleet';
+
+test('body verdict: Bash dispatch is never relaxed (falls back to the old rules)', () => {
   const home = tmp();
-  const cmd = `fleet dispatch --to x "判定：沒有 docs/a.md@abc1234 擁有 lane：fleet\n做 X"`;
-  const tp = turnTranscript(home, { text: '好了。', bash: cmd });
+  assert.ok(blocksIt(home, turnTranscript(home, { text: '好了。', bash: `fleet dispatch --to x "${BASH_BODY}\n做 X"` })));
+});
+
+test('body verdict: a Bash command chaining two dispatches falls back', () => {
+  const home = tmp();
+  const cmd = `fleet dispatch --to a "${BASH_BODY}" && fleet dispatch --to b "做 Y"`;
+  assert.ok(blocksIt(home, turnTranscript(home, { text: '好了。', bash: cmd })));
+});
+
+test('body verdict: line-continuation, quote-split and CR/U+2028 tricks in Bash fall back', () => {
+  for (const cmd of ['fleet \\\ndispatch --to x y', '"fleet" dispatch --to x y', 'fl"eet" "dis"patch x', 'FLEET\u2028DISPATCH x', 'fleet\rdispatch x']) {
+    const home = tmp();
+    const tp = turnTranscript(home, { text: '好了。', tasks: [GOOD_BODY], bash: cmd });
+    assert.ok(blocksIt(home, tp), cmd);
+  }
+});
+
+test('body verdict: a non-dispatch Bash command that mentions both words also falls back (fail closed)', () => {
+  const home = tmp();
+  const tp = turnTranscript(home, { text: '好了。', tasks: [GOOD_BODY], bash: 'rg "fleet dispatch" docs' });
+  assert.ok(blocksIt(home, tp));
+});
+
+test('body verdict: an unrelated Bash command does not disable the relaxation', () => {
+  const home = tmp();
+  const tp = turnTranscript(home, { text: '好了。', tasks: [GOOD_BODY], bash: 'git status' });
   assert.strictEqual(stopB(home, tp, path.join(home, 'l.jsonl')).stdout, '');
+});
+
+test('body verdict: U+2028 / CR line breaks cannot push a late line into the first 5', () => {
+  const home = tmp();
+  const late = `${'前言\u2028'.repeat(6)}${GOOD_BODY}`;
+  assert.ok(blocksIt(home, turnTranscript(home, { text: '已派。', tasks: [late] })));
+  const okCr = `前言\r\n${GOOD_BODY.replace('\n', '\r')}`;
+  assert.strictEqual(stopB(home, turnTranscript(home, { text: '已派。', tasks: ['\uFEFF' + okCr] }), path.join(home, 'l.jsonl')).stdout, '');
+});
+
+test('body verdict: qualified dispatch does not skip the advice-with-options check', () => {
+  const home = tmp();
+  const tp = turnTranscript(home, { text: '我建議 方案 A 或 B。', tasks: [GOOD_BODY] });
+  assert.ok(blocksIt(home, tp));
+});
+
+test('body verdict: failed dispatches (is_error / no message_id) do not count', () => {
+  const home = tmp();
+  const log = path.join(home, 'l.jsonl');
+  assert.ok(blocksIt(home, turnTranscript(home, { text: '已派。', tasks: [{ task: GOOD_BODY, error: true }] })));
+  assert.ok(blocksIt(home, turnTranscript(home, { text: '已派。', tasks: [{ task: GOOD_BODY, noId: true }] })));
+  assert.strictEqual(fs.existsSync(log), false);
+});
+
+test('body verdict: failure then a qualified retry passes and logs only the retry', () => {
+  const home = tmp();
+  const log = path.join(home, 'l.jsonl');
+  const tp = turnTranscript(home, { text: '已派。', tasks: [{ task: NO_VERDICT_BODY, error: true }, GOOD_BODY] });
+  assert.strictEqual(stopB(home, tp, log).stdout, '');
+  assert.strictEqual(fs.readFileSync(log, 'utf8').trim().split('\n').length, 1);
 });
 
 test('body verdict: host-name hit in a body line refuses and blocks', () => {

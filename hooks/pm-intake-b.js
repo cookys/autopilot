@@ -21,12 +21,14 @@
  * logged after a host-name scan against `$PM_HOST_DENY_FILE` (default /etc/lab/deny.txt;
  * missing file = no scan; a hit refuses the write and blocks).
  *
- * Dispatch-body verdict (chores plan §3.7 item 2): a dispatch (`mcp__fleet__dispatch` `task`,
- * or the `fleet dispatch` command text) whose own first 5 lines carry a qualified `判定：` line
+ * Dispatch-body verdict (chores plan §3.7 item 2): a successful `mcp__fleet__dispatch` (no is_error,
+ * message_id in the result) whose `task` own first 5 lines (any line break) carry a qualified `判定：` line
  * (same evidence / 待確認 / 擁有 lane rules, checked on those 5 lines only) is bound to that
  * dispatch. When EVERY dispatch of the turn has one, the turn passes without the script call.
  * If any dispatch lacks a qualified line, or the line is past line 5, the old rules apply
- * unchanged (script record, reply verdict, else block). Machine-written ledgers such as
+ * unchanged (script record, reply verdict, else block). Only structured dispatches are relaxed: any
+ * Bash command mentioning both `fleet` and `dispatch` disables it for the turn. Even when relaxed, the
+ * advice-with-options check still runs. Machine-written ledgers such as
  * `pm-intake-chore.jsonl` are never read here.
  *
  * Missing pieces block once: `{"decision":"block","reason":...}`. `stop_hook_active: true`
@@ -116,7 +118,28 @@ function turnDispatched(entries, userIdx) {
 }
 
 const BODY_HEAD_LINES = 5;
+const LINE_SPLIT_RE = /\r\n|\r|\n|\u2028|\u2029/;
 
+function resultFor(entries, userIdx, id) {
+  for (const entry of entries.slice(userIdx + 1)) {
+    if (roleOf(entry) !== 'user') continue;
+    const content = entry.message && entry.message.content;
+    if (!Array.isArray(content)) continue;
+    for (const b of content) {
+      if (b && b.type === 'tool_result' && b.tool_use_id === id) return b;
+    }
+  }
+  return null;
+}
+
+function resultText(r) {
+  if (!r) return '';
+  if (typeof r.content === 'string') return r.content;
+  if (Array.isArray(r.content)) return r.content.map((x) => (x && typeof x.text === 'string' ? x.text : '')).join('\n');
+  return '';
+}
+
+// Only structured `mcp__fleet__dispatch` calls that succeeded (no is_error, a message_id in the result).
 function turnDispatchBodies(entries, userIdx) {
   const bodies = [];
   for (const entry of entries.slice(userIdx + 1)) {
@@ -124,21 +147,34 @@ function turnDispatchBodies(entries, userIdx) {
     const content = entry.message && entry.message.content;
     if (!Array.isArray(content)) continue;
     for (const b of content) {
-      if (!b || b.type !== 'tool_use') continue;
-      if (b.name === 'mcp__fleet__dispatch') {
-        bodies.push({ text: String((b.input && b.input.task) || ''), extra: 0 });
-      } else if (b.name === 'Bash' && b.input && /fleet\s+dispatch/.test(String(b.input.command || ''))) {
-        // the command line itself precedes the body, so allow one extra line
-        bodies.push({ text: String(b.input.command || ''), extra: 1 });
-      }
+      if (!b || b.type !== 'tool_use' || b.name !== 'mcp__fleet__dispatch') continue;
+      const r = resultFor(entries, userIdx, b.id);
+      if (!r || r.is_error === true || !/message_id/.test(resultText(r))) continue;
+      bodies.push(String((b.input && b.input.task) || ''));
     }
   }
   return bodies;
 }
 
-// Returns {ok, window} for one dispatch body: a qualified verdict in its first 5 lines.
-function bodyVerdict(body) {
-  const head = body.text.split('\n').slice(0, BODY_HEAD_LINES + body.extra).join('\n');
+// Fail closed: any Bash command that mentions both words (quotes, backslashes, newlines ignored)
+// disables the relaxation for the whole turn.
+function turnHasBashDispatchWords(entries, userIdx) {
+  for (const entry of entries.slice(userIdx + 1)) {
+    if (roleOf(entry) !== 'assistant') continue;
+    const content = entry.message && entry.message.content;
+    if (!Array.isArray(content)) continue;
+    for (const b of content) {
+      if (!b || b.type !== 'tool_use' || b.name !== 'Bash' || !b.input) continue;
+      const n = String(b.input.command || '').replace(/["'\\\r\n\u2028\u2029]/g, '').toLowerCase();
+      if (n.includes('fleet') && n.includes('dispatch')) return true;
+    }
+  }
+  return false;
+}
+
+// Returns {ok, kind, window} for one dispatch body: a qualified verdict in its first 5 lines.
+function bodyVerdict(text) {
+  const head = text.replace(/^\uFEFF/, '').split(LINE_SPLIT_RE).slice(0, BODY_HEAD_LINES).join('\n');
   const verdict = verdictAt(head);
   if (!verdict) return { ok: false };
   if (missingPieces(head, verdict).length) return { ok: false };
@@ -232,24 +268,24 @@ function decide(input) {
   const text = lastAssistantText(entries);
   if (!text.trim()) return { action: 'pass' };
   const userIdx = lastUserIndex(entries);
-  const bodies = turnDispatchBodies(entries, userIdx);
-  if (bodies.length) {
-    const checked = bodies.map(bodyVerdict);
-    if (checked.every((c) => c.ok)) {
-      const names = denyNames(process.env.PM_HOST_DENY_FILE || '/etc/lab/deny.txt');
-      const logs = [];
-      for (const c of checked) {
-        const rec = JSON.stringify({ ts: new Date().toISOString(), verdict: c.kind, window: c.window, source: 'dispatch-body' });
-        const h = hostHit(rec, names);
-        if (h) return { action: 'block', reason: `主機名稱掃描命中 ${h}，拒絕寫入 intake 紀錄`, log: null };
-        logs.push(rec);
-      }
-      return { action: 'pass', log: logs.join('\n') };
+  const bodies = turnHasBashDispatchWords(entries, userIdx) ? [] : turnDispatchBodies(entries, userIdx);
+  const checked = bodies.map(bodyVerdict);
+  const relaxed = checked.length > 0 && checked.every((c) => c.ok);
+  const denyFile0 = process.env.PM_HOST_DENY_FILE || '/etc/lab/deny.txt';
+  const bodyLogs = [];
+  if (relaxed) {
+    const names = denyNames(denyFile0);
+    for (const c of checked) {
+      const rec = JSON.stringify({ ts: new Date().toISOString(), verdict: c.kind, window: c.window, source: 'dispatch-body' });
+      const h = hostHit(rec, names);
+      if (h) return { action: 'block', reason: `主機名稱掃描命中 ${h}，拒絕寫入 intake 紀錄`, log: null };
+      bodyLogs.push(rec);
     }
   }
   const verdict = verdictAt(text);
   if (!verdict) {
-    if (!turnDispatched(entries, userIdx) && !isAdvice(text)) return { action: 'pass' };
+    const needs = isAdvice(text) || (turnDispatched(entries, userIdx) && !relaxed);
+    if (!needs) return { action: 'pass', log: bodyLogs.length ? bodyLogs.join('\n') : undefined };
     if (scriptRecordedThisTurn(entries, userIdx, input && input.session_id)) return { action: 'pass' };
     return {
       action: 'block',

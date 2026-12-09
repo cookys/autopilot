@@ -50,6 +50,22 @@ for cmd in 'true' ':' 'sleep 10' 'sleep 240; echo waited' 'while ! grep -q REVIE
   assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "poll '$cmd' denied"
   assert_contains "$__RUN_STDOUT" 'run_in_background' "poll '$cmd' deny names the sanctioned wait"
 done
+# Liveness probe path: dispatch-status is never denied or warned; pid probes and a foreground sleep
+# stay denied, and the deny names dispatch-status as the sanctioned read.
+for cmd in 'node scripts/dispatch-status.js --run abc123' 'node scripts/dispatch-status.js' 'node scripts/dispatch-status.js --list'; do
+  run_hook foreman-guard.js "$(bash_payload agent-1 "$cmd")"
+  assert_eq 0 "$__RUN_EXIT" "status probe '$cmd': exit 0"
+  assert_not_contains "$__RUN_STDOUT" 'deny' "status probe '$cmd' not denied"
+  assert_not_contains "$__RUN_STDOUT" 'additionalContext' "status probe '$cmd' not warned"
+done
+for cmd in 'ps -p 1234' 'kill -0 4321' 'pgrep agy'; do
+  run_hook foreman-guard.js "$(bash_payload agent-1 "$cmd")"
+  assert_contains "$__RUN_STDOUT" 'dispatch-status.js --run' "pid probe '$cmd' deny points at dispatch-status"
+done
+run_hook foreman-guard.js "$(bash_payload agent-1 'sleep 30')"
+assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "foreground sleep still denied"
+run_hook foreman-guard.js "$(bash_payload agent-1 'tail -c 8000 /tmp/x/tasks/t1.output')"
+assert_contains "$__RUN_STDOUT" 'dispatch-status.js --run' "leaf-output-read warn points at dispatch-status"
 # leaf-output-read warns and allows. Negative control: the sleep/Monitor denies above stay deny;
 # if leaf-output-read is switched back to block, these asserts go red.
 for cmd in 'tail -c 8000 $HOME/.claude/tasks/abc.output' 'cat /tmp/x/tasks/t1.output | head'; do

@@ -47,7 +47,7 @@ test('wiring: hooks.json has a SubagentStart entry hosted by awaiting-owner.js (
   assert.ok(Array.isArray(g) && g.length === 1, 'one SubagentStart group');
   assert.deepStrictEqual(g[0].hooks.map((h) => h.command), [
     'node ${CLAUDE_PLUGIN_ROOT}/hooks/awaiting-owner.js',
-    'node ${CLAUDE_PLUGIN_ROOT}/hooks/opt-in-multiplexer.js SubagentStart',
+    'node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js',
   ]);
 });
 

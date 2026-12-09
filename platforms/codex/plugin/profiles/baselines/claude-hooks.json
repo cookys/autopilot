@@ -240,6 +240,12 @@
           {
             "type": "command",
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/agent-dispatch-shed.js"
+          },
+          {
+            "type": "command",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js",
+            "timeout": 5,
+            "onFailure": "continue"
           }
         ]
       },
@@ -588,7 +594,7 @@
           },
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/opt-in-multiplexer.js SubagentStart",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js",
             "timeout": 5,
             "onFailure": "continue"
           },
@@ -628,7 +634,7 @@
           },
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/opt-in-multiplexer.js SubagentStop",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js",
             "timeout": 8,
             "onFailure": "continue"
           }

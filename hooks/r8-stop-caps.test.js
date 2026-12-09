@@ -30,7 +30,7 @@ function env(extra = {}) {
   return {
     ...e, HOME: home, XDG_RUNTIME_DIR: xdg, XDG_STATE_HOME: path.join(xdg, 'state'), AUTOPILOT_LIVE_DIR: path.join(xdg, 'live'),
     AUTOPILOT_HOOK_LOG: 'off', AUTOPILOT_FLEET_READ_CACHE: '0', PATH: `${BIN}:${e.PATH}`, FLEET_BIN: path.join(BIN, 'fleet'),
-    AUTOPILOT_HOOK_SUBAGENT_REFILL: '1', FAKE_FLEET_LOG: LOG, CLAUDE_CODE_SESSION_ID: 's-r8', ...extra,
+    FAKE_FLEET_LOG: LOG, CLAUDE_CODE_SESSION_ID: 's-r8', ...extra,
   };
 }
 

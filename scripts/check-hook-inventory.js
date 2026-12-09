@@ -81,9 +81,7 @@ function stemFromCommand(cmd) {
 // wired for an event, each listed stem counts as wired (direct registrations are
 // removed to avoid spawning disabled opt-in handlers on every tool call).
 const MULTIPLEXER_EVENT_TABLE = {
-  SubagentStart: ['subagent-refill'],
-  SubagentStop: ['subagent-refill'],
-  PreToolUse: ['subagent-refill',
+  PreToolUse: [
     'branch-protection', 'exec-boundary', 'commit-secret-scan', 'large-file-warner',
     'config-protection', 'mcp-health', 'dispatch-model-guard', 'orchestrator-edit-gate',
   ],

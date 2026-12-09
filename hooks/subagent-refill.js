@@ -3,13 +3,14 @@
 
 // subagent-refill — registered on PreToolUse(Agent|Task), SubagentStart and SubagentStop only (hook-slim C3, PM ruling
 // 01M99DS50K). It is no longer on PostToolUse, UserPromptSubmit or Stop, and it never blocks a Stop.
-//  - SubagentStop writes a pending refill and delivers it at once as a hint in the parent session's advisory queue
-//    (hooks/lib/tri-state.js hint; advisory-relay hands it over on the next UserPromptSubmit). A queued pressure stop
-//    goes the same way. A pending file still present at the next PreToolUse(Agent|Task) is delivered there as
-//    additionalContext, together with any queued pressure stop.
-//  - SubagentStart reads local files only and starts no fleet process: the seat address comes from the env or the
-//    identity cache, and `fleet child start` is queued in the write outbox (scripts/lib/fleet-write-outbox.js).
-//    `fleet child end` (SubagentStop) uses the same outbox so start and end keep their order.
+//  - Default-on (Tier A): PreToolUse(Agent|Task) registers the brief's Fleet-Task; SubagentStart reads local files only
+//    and queues `fleet child start` in the write outbox (scripts/lib/fleet-write-outbox.js); SubagentStop queues
+//    `fleet child end` in the same outbox so start and end keep their order.
+//  - Opt-in sub-stem `subagent-refill-hint` (default-off; enable via ~/.autopilot/config.json
+//    `{"hooks":{"subagent-refill-hint":true}}` or `AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT=1`): when enabled, SubagentStop
+//    computes a refill from cached console, writes pending.json and queues a hint in the parent session's advisory
+//    queue (hooks/lib/tri-state.js hint; advisory-relay hands it over on the next UserPromptSubmit), and
+//    PreToolUse(Agent|Task) delivers any leftover pending refill or queued pressure stop as additionalContext.
 //  - The Stop / UserPromptSubmit / PostToolUse code paths below are kept for a harness that still sends those events;
 //    on Stop every former `decision: block` is a hint in the advisory queue (reminder class, docs/dev/hook-gate-classes.md).
 // Former description (delivery now happens as stated above):
@@ -89,6 +90,12 @@ const { classifyFleetRead } = require('../scripts/lib/pm-readback.js');
 const TEN_MIN_MS = 10 * 60 * 1000;
 const DELIVERED_TTL_MS = 120 * 1000;
 const CONSOLE_MAX_BUFFER = 64 * 1024 * 1024;
+
+const REFILL_HINT_OPT_IN = 'subagent-refill-hint';
+
+function refillHintEnabled() {
+  return require('./_shared/opt-in').isEnabled(REFILL_HINT_OPT_IN);
+}
 
 function disabled() {
   const v = String(process.env.AUTOPILOT_SUBAGENT_REFILL || '').toLowerCase();
@@ -643,6 +650,7 @@ function onSubagentStop(payload) {
     if (process.env.AUTOPILOT_WRITE_OUTBOX === '0') noteFloor(sessionId, runFleet(fleetBin(), endArgs, 1500, 1024 * 1024));
     else audit(sessionId, 'child-end not queued');
   }
+  if (!refillHintEnabled()) return;
 
   // Dropped up front, under the generation claim: a failed or older query must not
   // leave an earlier instruction, and must not republish over a newer conclusion.
@@ -2087,8 +2095,8 @@ function main() {
         noteToolLaunch(payload, 'pre');
         if (!reportOff()) onPreToolUse(payload);
         // Moved here from PostToolUse (C3): a pending refill left by SubagentStop and a queued pressure stop reach
-        // the parent when it is about to launch the next subagent.
-        if (!payload.agent_id && (payload.tool_name === 'Agent' || payload.tool_name === 'Task')) {
+        // the parent when it is about to launch the next subagent (opt-in sub-stem `subagent-refill-hint`).
+        if (refillHintEnabled() && !payload.agent_id && (payload.tool_name === 'Agent' || payload.tool_name === 'Task')) {
           try { deliver(payload, 'PreToolUse'); } catch (err) { audit(payload.session_id, `deliver ${err.message}`); }
           try { emitQueuedPressureStop(payload.session_id, 'PreToolUse'); } catch (err) { audit(payload.session_id, `pressure-stop ${err.message}`); }
           flushContext();
@@ -2112,9 +2120,11 @@ function main() {
       audit(payload.session_id, `subagent-stop ${err.message}`);
     }
     // Moved here from PostToolUse / Stop (C3): the pending refill this stop just published, and any queued pressure
-    // stop, go to the parent session's advisory queue. Local files only.
-    try { deliver(payload, 'SubagentStop'); } catch (err) { audit(payload.session_id, `deliver ${err.message}`); }
-    try { emitQueuedPressureStop(payload.session_id, 'SubagentStop'); } catch (err) { audit(payload.session_id, `pressure-stop ${err.message}`); }
+    // stop, go to the parent session's advisory queue when opt-in sub-stem `subagent-refill-hint` is on. Local files only.
+    if (refillHintEnabled()) {
+      try { deliver(payload, 'SubagentStop'); } catch (err) { audit(payload.session_id, `deliver ${err.message}`); }
+      try { emitQueuedPressureStop(payload.session_id, 'SubagentStop'); } catch (err) { audit(payload.session_id, `pressure-stop ${err.message}`); }
+    }
     return;
   }
   if (event === 'SubagentStart') {
@@ -2156,7 +2166,6 @@ module.exports = { runFloor, startBudget }; // tests
 
 if (require.main === module) {
   try {
-    if (!require('./_shared/opt-in').isEnabled('subagent-refill')) process.exit(0);
     if (process.argv[2] === '--hub-retry') hubRetryMain(); else main();
   } catch {
     /* fail open */

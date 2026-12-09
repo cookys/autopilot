@@ -59,7 +59,7 @@ exit 99
 function envOf(sb, extra = {}) {
   return {
     PATH: process.env.PATH,
-    AUTOPILOT_HOOK_SUBAGENT_REFILL: '1',
+    AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT: '1',
     HOME: sb.home,
     TMPDIR: sb.root,
     AUTOPILOT_LIVE_DIR: sb.live,
@@ -1269,30 +1269,16 @@ function promptText(r) {
 
 
 // ---- hook-slim C3 (PM ruling 01M99DS50K): only PreToolUse(Agent|Task), SubagentStart and SubagentStop ----
-test('refill is opt-in on its three events', () => {
-  const sb = sandbox();
-  const root = path.join(sb.root, 'plugin');
-  fs.mkdirSync(path.join(root, 'hooks'), { recursive: true });
-  const marker = path.join(sb.root, 'calls');
-  fs.writeFileSync(path.join(root, 'hooks/subagent-refill.js'),
-    "require('fs').appendFileSync(process.env.MARKER, JSON.parse(require('fs').readFileSync(0)).hook_event_name + '\\n')");
-  const env = { HOME: sb.home, CLAUDE_PLUGIN_ROOT: root, MARKER: marker };
-  const events = ['PreToolUse', 'SubagentStart', 'SubagentStop'];
-  function fire() {
-    for (const event of events) {
-      const r = spawnSync(process.execPath, [path.join(__dirname, 'opt-in-multiplexer.js'), event],
-        { env, input: JSON.stringify({ hook_event_name: event, tool_name: 'Agent' }) });
-      assert.equal(r.status, 0);
-    }
+test('C3 wiring: hooks.json registers subagent-refill directly (Tier A) and opt-in-manifest declares subagent-refill-hint under opt_in_sub_stems', () => {
+  const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, 'hooks.json'), 'utf8')).hooks;
+  const where = [];
+  for (const [event, groups] of Object.entries(cfg)) {
+    for (const g of groups) for (const h of g.hooks || []) if (/\/hooks\/subagent-refill\.js$/.test(h.command || '')) where.push(`${event}:${g.matcher || ''}`);
   }
-  fire();
-  assert.equal(fs.existsSync(marker), false);
-  fs.mkdirSync(path.join(sb.home, '.autopilot'), { recursive: true });
-  fs.writeFileSync(path.join(sb.home, '.autopilot/config.json'), JSON.stringify({ hooks: { 'subagent-refill': true } }));
-  fire();
-  assert.ok(fs.existsSync(marker), 'enabled refill must run');
-  assert.deepEqual(fs.readFileSync(marker, 'utf8').trim().split('\n'), events);
-  assert.doesNotMatch(JSON.stringify(require('./hooks.json')), /hooks\/subagent-refill\.js/);
+  assert.deepEqual(where.sort(), ['PreToolUse:Task|Agent|mcp__fleet__dispatch', 'SubagentStart:', 'SubagentStop:'].sort());
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, 'opt-in-manifest.json'), 'utf8'));
+  assert.equal(manifest.opt_in.includes('subagent-refill'), false, 'subagent-refill itself stays Tier A default-on');
+  assert.equal(manifest.opt_in_sub_stems['subagent-refill-hint'], 'subagent-refill');
 });
 
 test('C3: Stop, UserPromptSubmit and PostToolUse are no-ops: no fleet process, no output, a pending file is left alone', () => {
@@ -1393,4 +1379,80 @@ test('C3: SubagentStart without a cached seat address spawns nothing (no whoami)
   assert.equal(outboxRows(sb).length, 0);
   assert.match(fs.readFileSync(path.join(path.dirname(pendingFile(sb, 'sess-na')), 'audit.jsonl'), 'utf8'), /child-start skipped address not cached/);
   fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('subagent-refill-hint OFF (default): child start/end and Fleet-Task registration still run, but no refill hint or PreToolUse additionalContext is produced', () => {
+  const sb = sandbox();
+  const sid = 'sess-hint-off';
+  const offEnv = { AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT: '', AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' };
+  const dir = path.dirname(pendingFile(sb, sid));
+  fs.mkdirSync(dir, { recursive: true });
+  // Pre-seed leftover pending refill and pressure stop queue; PreToolUse must NOT deliver them while hint is off.
+  fs.writeFileSync(pendingFile(sb, sid), JSON.stringify({ task_id: TASK, title: '留下的', deficit: 1, at_ms: Date.now() }));
+  fs.writeFileSync(path.join(dir, 'pressure-stop-queue.json'), JSON.stringify({ ids: ['child-9'], throughMinute: 1, at_ms: Date.now() }));
+  const pre = run(sb, { hook_event_name: 'PreToolUse', session_id: sid, tool_name: 'Agent', tool_use_id: 'tu-off', tool_input: { prompt: `Fleet-Task: ${BRIEF_TASK}\nwork` } }, offEnv);
+  assert.equal(pre.status, 0);
+  assert.equal(pre.stdout, '', 'PreToolUse must not emit refill/pressure additionalContext when subagent-refill-hint is off');
+  assert.equal(fs.existsSync(pendingFile(sb, sid)), true, 'leftover pending.json is untouched when hint is off');
+  assert.equal(fs.existsSync(path.join(dir, 'pressure-stop-queue.json')), true, 'pressure-stop-queue.json is untouched when hint is off');
+
+  const start = run(sb, { hook_event_name: 'SubagentStart', session_id: sid, agent_id: 'child-off', tool_use_id: 'tu-off' }, offEnv);
+  assert.equal(start.status, 0);
+  assert.equal(start.stdout, '');
+
+  // Remove pre-seeded files before SubagentStop so we can verify SubagentStop writes neither pending.json nor advisory hints.
+  fs.unlinkSync(pendingFile(sb, sid));
+  fs.unlinkSync(path.join(dir, 'pressure-stop-queue.json'));
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: '補下一條', state: 'open' }], [{ agent_id: 'child-off', state: 'running' }], 1));
+  const stop = run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-off' }, offEnv);
+  assert.equal(stop.status, 0);
+  assert.equal(stop.stdout, '');
+
+  const rows = outboxRows(sb);
+  assert.deepEqual(rows.map((r) => r.argv.slice(0, 2).join(' ')), ['child start', 'child end']);
+  assert.ok(rows[0].argv.includes(BRIEF_TASK), 'child start carries Fleet-Task registered at PreToolUse');
+  assert.ok(rows[1].argv.includes('child-off'), 'SubagentStop still queues fleet child end');
+  assert.equal(fs.existsSync(pendingFile(sb, sid)), false, 'SubagentStop must not write pending.json when hint is off');
+  assert.deepEqual(hints(sb, sid), [], 'SubagentStop must not queue any refill advisory hint when hint is off');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('subagent-refill-hint ON (config or env): SubagentStop queues child end AND delivers refill hint; PreToolUse delivers leftover hint', () => {
+  const sb = sandbox();
+  const sid = 'sess-hint-on';
+  fs.mkdirSync(path.join(sb.home, '.autopilot'), { recursive: true });
+  fs.writeFileSync(path.join(sb.home, '.autopilot/config.json'), JSON.stringify({ hooks: { 'subagent-refill-hint': true } }));
+  const cfgEnv = { AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT: '', AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' };
+
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: '補下一條', state: 'open' }], [{ agent_id: 'child-on', state: 'running' }], 1));
+  const stop = run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-on' }, cfgEnv);
+  assert.equal(stop.status, 0);
+  assert.equal(stop.stdout, '');
+  const rows = outboxRows(sb);
+  assert.deepEqual(rows.map((r) => r.argv.slice(0, 2).join(' ')), ['child end']);
+  const got = hints(sb, sid);
+  assert.equal(got.length, 1, 'config hooks.subagent-refill-hint=true restores SubagentStop refill hint');
+  assert.match(got[0], new RegExp(`^\\[可開工提醒\\].*候選單 ${TASK}`));
+
+  const dir = path.dirname(pendingFile(sb, sid));
+  const task2 = '01REFILLTASK00000000000002';
+  fs.writeFileSync(pendingFile(sb, sid), JSON.stringify({ task_id: task2, title: '第二張', deficit: 1, at_ms: Date.now() }));
+  fs.writeFileSync(path.join(dir, 'pressure-stop-queue.json'), JSON.stringify({ ids: ['child-9'], throughMinute: 1, at_ms: Date.now() }));
+  const pre = run(sb, { hook_event_name: 'PreToolUse', session_id: sid, tool_name: 'Agent', tool_use_id: 'tu-on', tool_input: { prompt: 'no id' } }, cfgEnv);
+  assert.equal(pre.status, 0);
+  const out = JSON.parse(pre.stdout);
+  assert.match(out.hookSpecificOutput.additionalContext, new RegExp(`候選單 ${task2}`));
+  assert.match(out.hookSpecificOutput.additionalContext, /請停止 subagent child-9（最晚開工的非 P0）/);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+
+  // Also verify enabling via AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT=1 without config.json.
+  const sb2 = sandbox();
+  const sid2 = 'sess-hint-on-env';
+  writeConsole(sb2, consoleDoc([{ task_id: TASK, title: '環境變數開', state: 'open' }], [{ agent_id: 'child-env', state: 'running' }], 1));
+  const stopEnv = run(sb2, { hook_event_name: 'SubagentStop', session_id: sid2, agent_id: 'child-env' },
+    { AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT: '1', AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' });
+  assert.equal(stopEnv.status, 0);
+  assert.deepEqual(outboxRows(sb2).map((r) => r.argv.slice(0, 2).join(' ')), ['child end']);
+  assert.equal(hints(sb2, sid2).length, 1, 'env AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT=1 restores SubagentStop refill hint');
+  fs.rmSync(sb2.root, { recursive: true, force: true });
 });

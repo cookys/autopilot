@@ -45,7 +45,7 @@ In `hooks/harness-support-evidence.json`, a `fired` row (a probe run saw the eve
 | `native-msg-record` | PostToolUse, Stop<br>未驗證 | — | — | — |
 | `no-op-rerun-guard` | PostToolUse, PreToolUse, Stop<br>未驗證 | — | — | — |
 | `operator-quote-source-guard` | PreToolUse, Stop<br>未驗證 | — | — | — |
-| `opt-in-multiplexer` | PostToolUse, PostToolUseFailure, PreToolUse, Stop, SubagentStart, SubagentStop<br>未驗證 | — | — | — |
+| `opt-in-multiplexer` | PostToolUse, PostToolUseFailure, PreToolUse, Stop<br>未驗證 | — | — | — |
 | `owner-question-guard` | Stop<br>未驗證 | — | — | — |
 | `past-reference-recall` | UserPromptSubmit<br>未驗證 | — | — | — |
 | `patrol-retire-guard` | PreToolUse<br>未驗證 | — | — | — |
@@ -78,6 +78,7 @@ In `hooks/harness-support-evidence.json`, a `fired` row (a probe run saw the eve
 | `stop-aggregator` | Stop<br>未驗證 | — | — | — |
 | `subagent-budget` | PostToolUse, PreToolUse, SubagentStop<br>未驗證 | — | — | — |
 | `subagent-fleet-task` | PostToolUse, SessionEnd, SessionStart, SubagentStop<br>未驗證 | — | — | — |
+| `subagent-refill` | PreToolUse, SubagentStart, SubagentStop<br>未驗證 | — | — | — |
 | `suggest-compact` | PostToolUse<br>未驗證 | — | — | — |
 | `unmerged-ship-advisory` | Stop<br>未驗證 | — | — | — |
 | `version-drift-check` | SessionStart<br>未驗證 | — | — | — |

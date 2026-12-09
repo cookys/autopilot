@@ -685,3 +685,78 @@ test('single-segment trailing glob in populated directory (ls -d /tmp/hetero-*) 
   fs.symlinkSync(home, homeLink);
   denied(call('Bash', { command: `grep -r x ${bigTmp}/hetero-docs-cn-cloud-routing-table*` }));
 });
+
+test('9000-subdir disjoint fixture allows cat D/*/stat while denying config/home symlinks and deadline expiry', (t) => {
+  const many = path.join(cwd, 'many-dirs-9000');
+  fs.mkdirSync(many, { recursive: true });
+  for (let i = 0; i < 9000; i++) fs.mkdirSync(path.join(many, `d${i}`));
+  fs.writeFileSync(path.join(many, 'd0', 'stat'), 'ok\n');
+  fs.writeFileSync(path.join(many, 'd8999', 'stat'), 'ok\n');
+
+  allowed(call('Bash', { command: `cat ${many}/*/stat` }));
+
+  // Top-level symlink to protected config dir in the same 9000-entry fixture must still deny.
+  const cfgDirLink = path.join(many, 'z-cfg-link');
+  fs.symlinkSync(path.join(home, '.claude'), cfgDirLink);
+  denied(call('Bash', { command: `cat ${many}/*/stat` }));
+  fs.unlinkSync(cfgDirLink);
+
+  // Leaf symlink to protected config file inside the 9000th plain subdir must still deny.
+  const leafStat = path.join(many, 'd8999', 'stat');
+  fs.unlinkSync(leafStat);
+  fs.symlinkSync(path.join(home, '.claude', 'settings.json'), leafStat);
+  denied(call('Bash', { command: `cat ${many}/*/stat` }));
+  fs.unlinkSync(leafStat);
+  fs.writeFileSync(leafStat, 'ok\n');
+
+  // Symlink to HOME in the same 9000-entry fixture denies config-reaching reads and recursive reads.
+  const homeLink = path.join(many, 'z-home-link');
+  fs.symlinkSync(home, homeLink);
+  denied(call('Bash', { command: `cat ${many}/*/.claude/settings.json` }));
+  denied(call('Bash', { command: `grep -r x ${many}/*` }));
+  denied(call('Bash', { command: `grep -r x ${many}/*/stat` }));
+  fs.unlinkSync(homeLink);
+
+  // Wall-clock deadline expiry must still fail closed on the 9000-subdir plain-dir path.
+  let ticks = 0;
+  const realNow = Date.now;
+  t.mock.method(Date, 'now', () => realNow() + (ticks++ >= 1 ? 5000 : 0));
+  denied(call('Bash', { command: `cat ${many}/*/stat` }));
+});
+
+test('9000-entry procfs allows cat /proc/[0-9]*/stat and seat-launch --dry while denying home-cwd and symlink overflow', (t) => {
+  const realCwd = fs.realpathSync(process.cwd());
+  const procEnv = { HOME: realCwd, AUTOPILOT_CLAUDE_HOME_ROOTS: path.dirname(realCwd) };
+  const bin = path.join(cwd, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  const stub = path.join(bin, 'seat-launch-9k');
+  fs.writeFileSync(stub, '#!/bin/sh\ncat /proc/[0-9]*/stat\n');
+  const dryCmd = 'bin/seat-launch-9k capacity--claude --pool singularaion --resume sid --dry';
+
+  const readdir = fs.readdirSync;
+  const entries9k = Array.from({ length: 8999 }, (_, i) => ({
+    name: String(100000 + i), isDirectory: () => true, isSymbolicLink: () => false, isFile: () => false,
+  }));
+  entries9k.push({ name: String(process.pid), isDirectory: () => true, isSymbolicLink: () => false, isFile: () => false });
+  const symDir = path.join(cwd, 'sym-overflow');
+  fs.mkdirSync(symDir, { recursive: true });
+  const symEntries = Array.from({ length: 8300 }, (_, i) => ({
+    name: `l${i}`, isDirectory: () => false, isSymbolicLink: () => true, isFile: () => false,
+  }));
+  t.mock.method(fs, 'readdirSync', function (dir, options) {
+    if (options?.withFileTypes) {
+      if (dir === '/proc') return entries9k;
+      if (dir === symDir) return symEntries;
+    }
+    return readdir.apply(this, arguments);
+  });
+
+  allowed(call('Bash', { command: 'cat /proc/[0-9]*/stat' }, procEnv));
+  allowed(call('Bash', { command: dryCmd }, procEnv));
+  // Same 9000-entry /proc fixture: /proc/<pid>/cwd points to HOME -> recursive reads stay denied.
+  denied(call('Bash', { command: 'grep -r x /proc/[0-9]*/cwd' }, procEnv));
+  denied(call('Bash', { command: 'ls -R /proc/[0-9]*/cwd' }, procEnv));
+
+  // Exceeding the visited cap with symlink entries must still fail closed.
+  denied(call('Bash', { command: `cat ${symDir}/*/stat` }));
+});

@@ -712,6 +712,7 @@ function globReachesConfig(pattern, root, homes, payload = null, targetOpts = un
     const bounded = Boolean(targetOpts?.write || !disjoint || rest.includes('**') || rest.includes('..'));
     const budget = {
       bounded,
+      descend,
       scanned: 0,
       maxScanned: bounded ? GLOB_EXPAND_MAX_ENTRIES : GLOB_DISJOINT_MAX_SCANNED,
       dirs: 0,
@@ -744,6 +745,43 @@ function readGlobEntries(dir, budget) {
   budget.scanned += ents.length;
   if (budget.bounded ? budget.scanned > budget.maxScanned : (budget.dirs > 1 && budget.scanned > budget.maxScanned)) return null;
   return ents;
+}
+// Walk a purely literal tail beneath a plain (non-symlink) directory during a disjoint,
+// non-descending read without charging plain entries against budget.visited; any symlink
+// segment (e.g. /proc/<pid>/cwd or a planted leaf symlink) still counts against visited
+// and resolves canonically through globWildReaches, and deadline/error bounds still fail closed.
+function literalTailReaches(base, tail, depth, budget, inProtected, matchLeaf) {
+  if (Date.now() >= budget.deadline) return true;
+  if (inProtected(base)) return true;
+  if (depth + tail.length > GLOB_EXPAND_MAX_DEPTH) return true;
+  let cur = base;
+  for (let j = 0; j < tail.length; j++) {
+    const seg = tail[j];
+    const next = cur === '/' ? `/${seg}` : `${cur}/${seg}`;
+    let st = null;
+    try { st = fs.lstatSync(next, { throwIfNoEntry: false }) || null; }
+    catch (e) {
+      if (e && e.code !== 'ENOENT' && e.code !== 'ENOTDIR' && e.code !== 'ESRCH') return true;
+      st = null;
+    }
+    if (st && st.isSymbolicLink()) {
+      if (budget.visited >= budget.maxVisited) return true;
+      return globWildReaches(cur, tail.slice(j), depth + j, budget, inProtected, matchLeaf);
+    }
+    const isLast = j === tail.length - 1;
+    if (isLast ? matchLeaf(next) : inProtected(next)) return true;
+    if (!st) {
+      let lex = next;
+      for (let k = j + 1; k < tail.length; k++) {
+        lex = `${lex}/${tail[k]}`;
+        if ((k === tail.length - 1) ? matchLeaf(lex) : inProtected(lex)) return true;
+      }
+      return false;
+    }
+    if (st.isFile() && !isLast) return false;
+    cur = next;
+  }
+  return false;
 }
 function globWildReaches(cur, rest, depth, budget, inProtected, matchLeaf = inProtected) {
   if (Date.now() >= budget.deadline) return true;
@@ -781,13 +819,29 @@ function globWildReaches(cur, rest, depth, budget, inProtected, matchLeaf = inPr
   }
   const ents = readGlobEntries(cur, budget);
   if (ents === null) return true;
+  const literalTail = tail.length > 0 && tail.every((s) => s !== '..' && !HAS_GLOB.test(s));
+  const fastPlainDir = !budget.bounded && !budget.descend && literalTail;
+  const fastPlainLeaf = !budget.bounded && !budget.descend && !tail.length;
   for (let i = 0; i < ents.length; i++) {
     if ((i & 63) === 0 && Date.now() >= budget.deadline) return true;
     const ent = ents[i];
     if (!globSegMatches(seg, ent.name)) continue;
-    if (Date.now() >= budget.deadline || budget.visited >= budget.maxVisited) return true;
-    const isRegFile = typeof ent.isFile === 'function' && ent.isFile() && !(typeof ent.isSymbolicLink === 'function' && ent.isSymbolicLink());
+    if (Date.now() >= budget.deadline) return true;
+    const isSymlink = typeof ent.isSymbolicLink === 'function' && ent.isSymbolicLink();
+    const isRegFile = !isSymlink && typeof ent.isFile === 'function' && ent.isFile();
+    const isPlainDir = !isSymlink && typeof ent.isDirectory === 'function' && ent.isDirectory();
     if (tail.length && tail[0] !== '..' && isRegFile) continue;
+    if (fastPlainDir && isPlainDir) {
+      const next = cur === '/' ? `/${ent.name}` : `${cur}/${ent.name}`;
+      if (literalTailReaches(next, tail, depth + 1, budget, inProtected, matchLeaf)) return true;
+      continue;
+    }
+    if (fastPlainLeaf && (isRegFile || isPlainDir)) {
+      const next = cur === '/' ? `/${ent.name}` : `${cur}/${ent.name}`;
+      if (matchLeaf(next) || depth + 1 > GLOB_EXPAND_MAX_DEPTH) return true;
+      continue;
+    }
+    if (budget.visited >= budget.maxVisited) return true;
     const next = isRegFile ? (cur === '/' ? `/${ent.name}` : `${cur}/${ent.name}`) : realOrLexical(ent.name, cur);
     if (isUnresolvedPath(next) || (tail.length ? inProtected(next) : matchLeaf(next))) return true;
     if (!tail.length) {

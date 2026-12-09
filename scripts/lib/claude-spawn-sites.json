@@ -250,6 +250,14 @@
       ]
     },
     {
+      "file": "scripts/ar-friction.js",
+      "status": "wired",
+      "group": "ar",
+      "covered_by": [
+        "scripts/ar-friction.test.js"
+      ]
+    },
+    {
       "file": "scripts/benchmark-hook-latency.js",
       "status": "wired",
       "group": "A8",

@@ -4,7 +4,8 @@
  * ar-friction.js — 從一份合成或本機的 Claude Code JSONL 抽出摩擦事件，再彙整多席結果。
  *
  * extract：先做機械分類（wait / retry / gate_block / tool_fail / repeat_manual / worktree_left），
- * 再把不含原文的欄位交給 haiku（claude -p --model haiku，或 AR_FRICTION_LLM_CMD）補一句描述。
+ * 再把不含原文的欄位交給 haiku 補一句描述。有帳號登記時經 account-rail（claude-account.js run）；
+ * 沒有登記時沿用本機 claude。AR_FRICTION_LLM_CMD 是測試替身，不走帳號層。
  * 模型失敗不使指令失敗。寫出前只留允許欄位，並清掉帶引號、路徑或 redact 命中的 desc。
  * rollup：依 category+gate 加總分鐘，取前 N。
  *
@@ -12,9 +13,11 @@
  */
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { redactText } = require('./lib/ar-redact-rules');
+const accountRail = require('./lib/account-rail');
 
 const ALLOW = ['ts', 'seat', 'task_id', 'category', 'minutes', 'turns', 'gate', 'verdict', 'count', 'desc', 'bytes_in'];
 
@@ -322,18 +325,47 @@ function parseModel(stdout) {
 
 function callModel(events, question) {
   if (!events.length) return null;
-  const cmd = process.env.AR_FRICTION_LLM_CMD || 'claude';
+  const prompt = buildPrompt(events, question);
+  const modelArgv = ['-p', '--model', 'haiku'];
+  const override = process.env.AR_FRICTION_LLM_CMD;
+  let stdinFile = '';
   try {
-    const result = spawnSync(cmd, ['-p', '--model', 'haiku'], {
-      input: buildPrompt(events, question),
+    let command;
+    let args;
+    if (override) {
+      command = override;
+      args = modelArgv;
+    } else {
+      const layer = accountRail.layerState({ purpose: 'ar-friction' });
+      if (layer.state === 'invalid') return null;
+      command = 'claude';
+      args = modelArgv;
+      if (layer.state === 'active') {
+        stdinFile = path.join(os.tmpdir(), `ar-friction-${process.pid}-${Date.now()}.txt`);
+        fs.writeFileSync(stdinFile, prompt, { mode: 0o600 });
+        const wrapped = accountRail.wrapClaude(command, args, {
+          purpose: 'ar-friction',
+          stdinFile,
+          timeoutSecs: 20,
+        });
+        command = wrapped.command;
+        args = wrapped.args;
+      }
+    }
+    const result = spawnSync(command, args, {
+      input: stdinFile ? undefined : prompt,
       encoding: 'utf8',
-      timeout: 20000,
+      timeout: 25000,
       maxBuffer: 1_000_000,
     });
     if (!result || result.error || result.status !== 0) return null;
     return parseModel(result.stdout);
   } catch {
     return null;
+  } finally {
+    if (stdinFile) {
+      try { fs.unlinkSync(stdinFile); } catch { /* already gone */ }
+    }
   }
 }
 
@@ -725,4 +757,4 @@ if (require.main === module) {
   process.exitCode = main(process.argv.slice(2));
 }
 
-module.exports = { main };
+module.exports = { main, callModel };

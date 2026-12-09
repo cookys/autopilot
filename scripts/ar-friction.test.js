@@ -5,7 +5,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const crypto = require('node:crypto');
 const { frictionSession, writeJsonl, line, toolUse, toolResult } = require('./lib/ar-friction-fixtures');
+const { makeFixture } = require('./lib/account-fixtures/shim-install');
 
 const ROOT = path.join(__dirname, '..');
 const SCRIPT = path.join(__dirname, 'ar-friction.js');
@@ -348,4 +350,74 @@ test('category keeps only the named class', () => {
   assert.equal(rows.every((r) => r.category === 'wait'), true);
   assert.match(summary, /^wait /);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+function modelStdout() {
+  return '[{"n":0,"desc":"等待下一輪","verdict":"unknown"}]\n';
+}
+
+function extractWithFixture(fx) {
+  const transcript = path.join(fx.tmpDir, 'session.jsonl');
+  const out = path.join(fx.tmpDir, 'out.jsonl');
+  writeJsonl(transcript, frictionSession());
+  return spawnSync(process.execPath, [
+    SCRIPT, 'extract', '--transcript', transcript, '--seat', 'seat-a', '--since', SINCE, '--out', out, '--task', 'TASK1',
+  ], { cwd: ROOT, encoding: 'utf8', env: fx.env, timeout: 60000 });
+}
+
+test('N9 good: ar-friction.js registry present sends haiku through the account layer', () => {
+  const fx = makeFixture({ aliases: [{ alias: 'a' }] });
+  try {
+    fx.shim.setControl({ default: { exit: 0, stdout: modelStdout() } });
+    const res = extractWithFixture(fx);
+    assert.equal(res.status, 0, res.stderr);
+    const haiku = fx.shim.calls().filter((call) => call.argv && call.argv.includes('haiku'));
+    assert.equal(haiku.length, 1);
+    const fp = crypto.createHash('sha256').update(fx.tokens.a).digest('hex').slice(0, 8);
+    assert.equal(haiku[0].fp, fp);
+    assert.equal(haiku[0].account, 'a');
+    assert.equal(haiku[0].decoy_read, false);
+    assert.ok(haiku[0].argv.includes('-p'));
+    const rows = readOut(path.join(fx.tmpDir, 'out.jsonl'));
+    assert.equal(rows[0].desc, '等待下一輪');
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('N9 broken: ar-friction.js unusable registry spawns 0', () => {
+  const fx = makeFixture({ aliases: [{ alias: 'a' }] });
+  try {
+    fs.chmodSync(fx.regFile, 0o644);
+    const res = extractWithFixture(fx);
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(fx.shim.spawns(), 0);
+    const rows = readOut(path.join(fx.tmpDir, 'out.jsonl'));
+    assert.equal(rows[0].desc, '');
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('N9 mutation: ar-friction.js invalid layer no longer returns before spawn', () => {
+  const fx = makeFixture({ aliases: [{ alias: 'a' }] });
+  const helper = path.join(fx.tmpDir, 'mut.js');
+  fs.writeFileSync(helper, `
+    const { loadPatched } = require(${JSON.stringify(path.join(__dirname, 'lib/account-fixtures/shim-install.js'))});
+    const patched = loadPatched(${JSON.stringify(SCRIPT)}, [["if (layer.state === 'invalid') return null;", ""]]);
+    const notes = patched.callModel([{ category: 'wait' }], '');
+    process.stdout.write(JSON.stringify({ notes }));
+  `);
+  try {
+    fs.chmodSync(fx.regFile, 0o644);
+    const res = spawnSync(process.execPath, [helper], { cwd: ROOT, encoding: 'utf8', env: fx.env, timeout: 60000 });
+    assert.equal(res.status, 0, res.stderr);
+    assert.ok(fx.shim.spawns() >= 1);
+    const haiku = fx.shim.calls().filter((call) => call.argv && call.argv.includes('haiku'));
+    assert.equal(haiku.length, 1);
+    assert.equal(haiku[0].fp, '');
+    assert.equal(haiku[0].account, null);
+  } finally {
+    fx.cleanup();
+  }
 });

@@ -107,18 +107,13 @@ function indexedLines(text) {
 
 // lines to pass through, or null when the item is not already-indexed (an operator/needs_human/marker item never is)
 function indexedPassthrough(item) {
-  if (typeof item === 'string') return indexedLines(item);
+  if (typeof item === 'string') return bodyHasMarker({ body: item }) ? null : indexedLines(item);
   if (!item || typeof item !== 'object') return null;
   const fields = presentFields(item);
   if (fields.length !== 1 || typeof fields[0] !== 'string') return null;
   const lines = indexedLines(fields[0]);
   if (!lines) return null;
-  if (senders(item).some((v) => /operator|操作員/i.test(norm(v)))) return null;
-  const m = metaOf(item);
-  for (const pr of [item.priority, m.priority]) {
-    if (pr !== undefined && pr !== null && FULL_PRIORITIES.has(String(pr).trim().toLowerCase())) return null;
-  }
-  return lines;
+  return mustStayFull(item) ? null : lines;
 }
 
 // true when any body field (flattened, normalised) carries a decision marker, or cannot be scanned

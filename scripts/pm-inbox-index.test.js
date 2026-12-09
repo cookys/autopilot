@@ -200,3 +200,20 @@ test('g3 fix: already-indexed input passes through verbatim, not re-spilled or r
   const plain = renderIndex([base({ kind: 'chat', body: '普通例行' })], { now: NOW, env });
   assert.equal(plain.spilled, 1);
 });
+
+test('g4 fix: pass-through never bypasses mustStayFull (needs_human, marker in index-shaped line, unknown kind)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmidx-pass2-'));
+  const env = { ...process.env, XDG_RUNTIME_DIR: dir };
+  const line = 'abc | cookys/h/lane-a | progress | 5m | path=/run/x/abc-1.txt | 例行進度';
+  const marked = 'abc | cookys/h/lane-a | progress | 5m | path=/run/x/abc-1.txt | [決定] 走 B';
+  const nh = renderIndex([base({ kind: 'chat', priority: 'needs_human', body: line })], { now: NOW, env });
+  assert.equal(nh.full, 1); assert.equal(nh.indexed, 0);
+  const nk = renderIndex([{ id: 'k1', from: 'cookys/h/lane-a', body: line }], { now: NOW, env });
+  assert.equal(nk.full, 1);
+  const mk = renderIndex([marked], { now: NOW, env });
+  assert.equal(mk.indexed, 0); assert.match(mk.text, /\[決定\] 走 B/);
+  const ms = renderIndex(marked, { now: NOW, env });
+  assert.match(ms.text, /^需決策／操作員原話/);
+  // positive control: a clean index-shaped line still passes through
+  assert.equal(renderIndex([line], { now: NOW, env }).indexed, 1);
+});

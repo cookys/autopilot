@@ -6318,8 +6318,18 @@ _reap_ccshim_env_dir() {
   CCSHIM_ENV_DIR=""
 }
 
-# Managed aborts must preserve exact branch evidence before any removal. The
-# legacy minimal remover + branch deletion remains only for unmanaged one-shots.
+# The worktree can contain both an unpublished commit and untracked files.
+record_interrupted_worktree() {
+  local signal="$1" tip
+  tip="$(git -C "$_wt_repo_root" rev-parse --verify "refs/heads/$BRANCH" 2>/dev/null || true)"
+  node -e '
+    const [run_id, worktree, branch, tip, signal] = process.argv.slice(1);
+    console.log(JSON.stringify({ run_id, worktree, branch, tip, signal, reason: "dispatch_interrupted" }));
+  ' -- "$DISPATCH_RUN_ID" "$WT" "$BRANCH" "$tip" "$signal" >> "$ORPHAN_STATE_DIR/dispatch-aborts.jsonl" ||
+    printf 'WARN: could not record interrupted worktree %s\n' "$WT" >&2
+  printf 'dispatch-hetero: signal=%s kept=1 worktree=%s\n' "$signal" "$WT" >&2
+}
+
 abort_dispatch() {
   reap_container
   cleanup_managed_codex_home
@@ -6342,7 +6352,9 @@ abort_dispatch() {
   [ -n "$AGY_STDERR" ] && rm -f "$AGY_STDERR"
   [ -n "$AGY_PARSED" ] && rm -f "$AGY_PARSED"
   [ -n "${PACKED_PROMPT_TEMP:-}" ] && rm -f "$PACKED_PROMPT_TEMP"
-  if [ -n "${AUTOPILOT_WORKTREE_ROOT_RUN_ID:-}" ]; then
+  if [ -n "${1:-}" ]; then
+    record_interrupted_worktree "$1"
+  elif [ -n "${AUTOPILOT_WORKTREE_ROOT_RUN_ID:-}" ]; then
     local abort_tip abort_lock_state="free"
     [ -n "${WT_LOCK_FD:-}" ] && abort_lock_state="held_by_us"
     if _wt_check_live_or_log_skip "dispatch-hetero.sh" "$WT" "$BRANCH" "managed_abort_reap" "$abort_lock_state"; then
@@ -6368,7 +6380,8 @@ abort_dispatch() {
   fi
   exit 2
 }
-trap abort_dispatch INT TERM
+trap 'abort_dispatch INT' INT
+trap 'abort_dispatch TERM' TERM
 # Interim brief gate (01M7F2KZ): off under private_ns / sudo_private_ns. A command-shaped
 # mount/umount/unshare in the prompt refuses before any worker spawns.
 if ! worker_mount_brief_gate "$PROMPT_FILE"; then
@@ -9279,7 +9292,8 @@ dispatch_detached_run() {
   } > "$state_file"
   # In detach mode the DETACHED child owns the worktree/branch lifecycle. A caller signal must
   # NOT reap the worktree out from under it — replace the reaping trap with a bare exit.
-  trap 'exit 143' INT TERM
+  trap 'record_interrupted_worktree INT; exit 143' INT
+  trap 'record_interrupted_worktree TERM; exit 143' TERM
   # Prevent the top-level EXIT cleanup from deleting the prompt temp under a detached child.
   # The detached child now owns and removes this prompt copy.
   unset PACKED_PROMPT_TEMP

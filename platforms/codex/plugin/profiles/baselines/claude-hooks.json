@@ -115,6 +115,12 @@
           },
           {
             "type": "command",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/rolling-input-record.js",
+            "timeout": 2,
+            "onFailure": "continue"
+          },
+          {
+            "type": "command",
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/past-reference-recall.js",
             "timeout": 5,
             "onFailure": "continue"

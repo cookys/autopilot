@@ -42,7 +42,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { spawnSync, spawn } = require('child_process');
 const { readContextBudget } = require('../scripts/lib/config-path.js');
 const { resolveLiveDir } = require('../scripts/lib/live-state-dir.js');
 const { resolveFleetSeat } = require('./_shared/fleet-seat.js');
@@ -180,6 +180,66 @@ function assessLanding(st, paths, cwd) {
   return null;
 }
 
+// true = defer (state written, a live worker exists). false = clear now (the caller requests it).
+// Runs under the state lock with `st` freshly read from disk. The owner of the clear is decided here: when this Stop
+// takes it, clearDefer is removed and written back BEFORE the request, so a worker (which re-reads under the same
+// lock) sees it gone and exits. A deferral whose worker died (pid gone or heartbeat stale) gets a new worker.
+function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg) {
+  let spawned = false;
+  let wrote = false; // we put a clearDefer without a confirmed worker on disk
+  let R = null;
+  try {
+    R = require('./lib/rolling-input.js');
+    const rc = R.readConfig();
+    const lp = R.lastPromptMs(R.rollingFile(R.seatKey()));
+    // The deferral that is still open is the one to continue (defer_max_s counts from its first start): same fire, or its tier
+    // is still an open fire (a higher tier firing meanwhile moves fireAt but is not a new deferral).
+    const openTier = (t) => !!(t && st.landFire && st.landFire[t] && st.landFire[t].done !== true);
+    const cd = st.clearDefer && (st.clearDefer.fireAt === fireAt || openTier(st.clearDefer.tier)) ? st.clearDefer : null;
+    // A forced clear whose courier call failed leaves the fire open and clearDefer gone; the next Stop must not restart the clock.
+    // clearDeferLast counts only for the fire it forced (that fire is not newer than the force).
+    const last = !cd && st.clearDeferLast && openTier(st.clearDeferLast.tier)
+      && Number.isFinite(st.clearDeferLast.forcedAt) && st.landFire[st.clearDeferLast.tier].at <= st.clearDeferLast.forcedAt ? st.clearDeferLast : null;
+    const d = R.deferDecision({ now: Date.now(), lastPromptMs: lp, since: cd ? cd.since : (last ? last.since : null), idleS: rc.idleS, maxS: rc.maxS, ctx: st.lastContext, hard: cfg.hardTrigger });
+    if (!d.defer) {
+      if (st.clearDefer) {
+        st.clearDeferLast = { ...st.clearDefer, forcedBy: d.reason, forcedAt: Date.now() };
+        delete st.clearDefer;
+        fs.writeFileSync(stateFile, JSON.stringify(st));
+      }
+      return false;
+    }
+    const cur = cd || { since: last && Number.isFinite(last.since) ? last.since : Date.now(), fireAt, tier };
+    cur.fireAt = fireAt;
+    // A worker whose heartbeat is stale but whose pid still exists is not replaced (no second worker).
+    if (!cd || (!R.workerAlive(cur) && !R.pidExists(cur.pid))) {
+      cur.hbFile = `${stateFile}.defer-hb`;
+      cur.pid = null;
+      cur.startedAt = Date.now();
+      fs.writeFileSync(cur.hbFile, String(Date.now()));
+      st.clearDefer = cur;
+      fs.writeFileSync(stateFile, JSON.stringify(st)); // 1. the deferral is on disk before the worker can read it
+      wrote = true;
+      const child = spawn(process.execPath, [path.join(__dirname, 'lib/deferred-clear.js'), stateFile, sid, tier, stateDir], { detached: true, stdio: 'ignore', env: process.env });
+      child.unref();
+      spawned = true;
+      wrote = false;
+      cur.pid = child.pid; // 3. the pid is filled in afterwards
+    }
+    st.clearDefer = cur;
+    fs.writeFileSync(stateFile, JSON.stringify(st));
+    return true;
+  } catch {
+    // An exception never turns a deferral into an immediate clear while a worker exists or was just spawned.
+    let worker = spawned;
+    try { if (!worker && st.clearDefer && R && R.pidExists(st.clearDefer.pid)) worker = true; } catch { /* none */ }
+    if (worker) { try { fs.writeFileSync(stateFile, JSON.stringify(st)); } catch { /* best effort */ } return true; }
+    // spawn failed after the deferral was written: take it back, or a ghost deferral with no worker would stand
+    if (wrote) { try { delete st.clearDefer; fs.writeFileSync(stateFile, JSON.stringify(st)); } catch { /* best effort */ } }
+    return false; // no worker at all: clear now
+  }
+}
+
 let spoolSid = 'unknown';
 
 function main() {
@@ -287,6 +347,9 @@ function main() {
       // Handoff note written and valid: ask the courier (opt-in; fail-open; never in the give-up path).
       // Fires close on every outcome except a courier call that failed (failed / error / skip-backoff): those stay
       // open and the next Stop retries, at most once a minute. disabled / skip-* close, so nothing re-runs per Stop.
+      // In-presence deferral: the human spoke less than defer_idle_s ago, so the clear waits for a pause. The fire stays open;
+      // deferred-clear.js (detached) forces the clear on idle, on defer_max_s or on the hard trigger. Never gives the clear up.
+      if (cfg.autoRestart === true && deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(live.base), cfg)) return;
       const ar = requestAfterHandoff({ tier: pending[0], sid, state: st, stateDir: stateDirOf(live.base), config: cfg });
       const retry = ar && (ar.outcome === 'failed' || ar.outcome === 'error' || ar.outcome === 'skip-backoff');
       if (!retry) {

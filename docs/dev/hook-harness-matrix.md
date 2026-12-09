@@ -63,6 +63,7 @@ In `hooks/harness-support-evidence.json`, a `fired` row (a probe run saw the eve
 | `post-tool-chain` | PostToolUse, PreToolUse<br>未驗證 | — | — | — |
 | `promise-needs-id-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `residue-auto-reap` | SessionStart<br>未驗證 | — | — | — |
+| `rolling-input-record` | UserPromptSubmit<br>未驗證 | — | — | — |
 | `runs-watch-autostart` | SessionStart<br>未驗證 | — | — | — |
 | `secret-output-redact` | PostToolUse<br>未驗證 | — | — | — |
 | `session-handoff` | SessionEnd<br>未驗證 | — | — | — |

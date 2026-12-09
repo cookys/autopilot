@@ -86,6 +86,7 @@
     { "stem": "suggest-compact", "class": "guidance", "profiles": ["guided"] },
     { "stem": "test-runner", "class": "invariant_effect" },
     { "stem": "pm-resume-stop", "class": "invariant_effect" },
+    { "stem": "rolling-input-record", "class": "invariant_effect" },
     { "stem": "session-poll-warn", "class": "guidance", "profiles": ["guided", "autonomous"] },
     { "stem": "task-boundary-clear", "class": "invariant_effect" },
     { "stem": "unmerged-ship-advisory", "class": "invariant_effect" },

@@ -171,9 +171,28 @@ function sum(cells) {
 }
 
 const show = c => c?.flag === 'measured' ? c.value + ' 實測' + (c.partial ? ' + 數不到' : '') : '數不到';
+const countLabel = c => c?.flag === 'measured' ? c.value + (c.partial ? ' + 數不到' : '') : '數不到';
 const empty = flag => cell(flag === 'measured' ? 0 : null);
 const esc = name => String(name).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
   .replaceAll('|', '&#124;').replace(/[\r\n]/g, ' ');
+
+function skillCounts(map, flag) {
+  const entries = Object.entries(map);
+  if (!entries.length) return show(empty(flag));
+  if (entries.every(([, c]) => c?.flag !== 'measured')) return '數不到';
+  const positive = entries.filter(([, c]) => c?.flag === 'measured' && c.value > 0)
+    .sort(([a, ca], [b, cb]) => cb.value - ca.value || a.localeCompare(b))
+    .map(([name, c]) => esc(name) + ' ' + countLabel(c));
+  const zeroEntries = entries.filter(([, c]) => c?.flag === 'measured' && c.value === 0);
+  const unavailable = entries.filter(([, c]) => c?.flag !== 'measured').length;
+  const parts = [];
+  if (positive.length) parts.push(positive.join('、'));
+  if (zeroEntries.length) {
+    parts.push('另 ' + zeroEntries.length + ' 個為 0' + (zeroEntries.some(([, c]) => c.partial) ? ' + 數不到' : ''));
+  }
+  if (unavailable) parts.push('另 ' + unavailable + ' 個數不到');
+  return parts.join('；');
+}
 
 function counts(map, flag) {
   const entries = Object.entries(map).sort(([a], [b]) => a.localeCompare(b));
@@ -191,7 +210,7 @@ function render(week, bundles, sample) {
   const missing = missingHosts(new Set(bundles.map(b => b.host)));
   fillSkillRows(bundles.flatMap(b => Object.values(b.seats)));
   const parts = { skills: [], nodes: [], tokens: [], gates: [] };
-  const activity = [], commands = [], tokens = [], guards = [];
+  const activity = [], commands = [], tokens = [], guards = [], highlights = [], tokenNotes = [];
   for (const b of bundles) {
     const host = esc(b.host);
     const tokenGroups = new Map();
@@ -208,9 +227,19 @@ function render(week, bundles, sample) {
     for (const [seat, s] of Object.entries(b.seats)) {
       const owner = seatLabel(seat);
       const flag = s.flags.transcript;
-      for (const field of ['skills', 'nodes']) parts[field].push(sum([empty(flag), ...Object.values(s[field])]));
+      const skillTotal = sum([empty(flag), ...Object.values(s.skills)]);
+      parts.skills.push(skillTotal);
+      parts.nodes.push(sum([empty(flag), ...Object.values(s.nodes)]));
+      const cmdCells = commandKeys.map(key => s.commands?.[key]);
+      if (skillTotal.flag === 'measured' && !skillTotal.partial &&
+          cmdCells.every(c => c?.flag === 'measured' && !c.partial)) {
+        const cmdTotal = cmdCells.reduce((acc, c) => acc + c.value, 0);
+        if (skillTotal.value * 10 < cmdTotal) {
+          highlights.push(owner + '：技能 ' + skillTotal.value + ' 次，直接指令 ' + cmdTotal + ' 次，流程大多繞過技能直接叫腳本');
+        }
+      }
       if (s.flags.unavailable_nodes?.value) parts.nodes.push(cell());
-      activity.push([host, owner, counts(s.skills, flag), counts(s.nodes, flag), show(s.flags.unavailable_nodes)]);
+      activity.push([host, owner, skillCounts(s.skills, flag), counts(s.nodes, flag), show(s.flags.unavailable_nodes)]);
       commands.push([host, owner, ...commandKeys.map(key => show(s.commands?.[key]))]);
       for (const [model, data] of Object.entries(s.tokens_by_model)) addTokens(seat, 'claude', model, data);
       if (!Object.keys(s.tokens_by_model).length || s.flags.missing_usage?.value) {
@@ -218,10 +247,8 @@ function render(week, bundles, sample) {
         parts.tokens.push(subtotal);
         tokens.push([host, owner, 'claude', '—', '—', '—', '—', '—', '—', show(subtotal)]);
       }
-      if (s.flags.synthetic?.value || s.flags.missing_usage?.value) {
-        tokens.push([host, owner, 'claude', '排除筆數', '合成 ' + show(s.flags.synthetic),
-          '缺 usage ' + show(s.flags.missing_usage), '—', '—', '—', '—']);
-      }
+      tokenNotes.push(owner + ' 排除：合成 ' + countLabel(s.flags.synthetic) +
+        '、缺 usage ' + countLabel(s.flags.missing_usage));
     }
     for (const [runner, models] of Object.entries(b.dispatch.by_engine)) {
       for (const [model, group] of Object.entries(models)) {
@@ -264,9 +291,11 @@ function render(week, bundles, sample) {
     return [heading + ' ' + title, '', row(headers), row(headers.map(() => '---')), ...rows.map(row), ''].join('\n');
   }
   const markdown = ['# ' + week + ' 用量週報' + (sample ? '（樣張）' : ''), '', summary, '',
+    ...(highlights.length ? ['重點：', ...highlights.map(h => '- ' + h), ''] : []),
     table('技能與節點', ['主機', '席', '技能次數', '轉入節點次數', '節點數不到筆數'], activity),
     table('直接指令', ['主機', '席', ...commandKeys], commands, '###'),
     table('Token', ['主機', '席', '引擎', '模型', '輸入', '輸出', '快取讀', '快取寫', '推理', '合計'], tokens),
+    ...(tokenNotes.length ? [tokenNotes.join('  \n'), ''] : []),
     table('閘門', ['主機', '各 hook 擋下次數', '合計'], guards)].join('\n');
   return { markdown, summary, json: { schema: 'usage-week-report/1', week, sample, missing, totals, bundles } };
 }

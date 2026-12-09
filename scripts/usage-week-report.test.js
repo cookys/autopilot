@@ -178,8 +178,43 @@ test('weekly skill union spans host attachments in table one', async t => {
   } });
   const md = await run('build', '--sample', '--bundle', sample('alpha', true, { external: { flag: 'measured', value: 1 } }),
     '--bundle', sample('beta', true, {}), '--bundle', sample('absent', false, {}));
-  assert.match(md, /\| beta \| member[^\n]*external 0 實測/);
-  assert.match(md, /\| absent \| member[^\n]*external 數不到/);
+  assert.match(md, /\| alpha \| member[^\n]*\| external 1 \|/);
+  assert.match(md, /\| beta \| member[^\n]*\| 另 1 個為 0 \|/);
+  assert.doesNotMatch(md, /\| beta \| member[^\n]*external/);
+  assert.match(md, /\| absent \| member[^\n]*\| 數不到 \|/);
+  assert.doesNotMatch(md, /\| absent \| member[^\n]*external/);
+});
+
+test('skill column lists only positive counts with zero-count summary and collapses all-unavailable seats', async t => {
+  const { run, bundle, blob } = await setup(t);
+  const seat = Object.values(bundle.seats)[0];
+  const m = value => ({ flag: 'measured', value });
+  const u = { flag: 'unavailable', value: null };
+  const skills = { alpha_skill: m(3), beta_skill: m(0), gamma_skill: m(1), delta_skill: m(0) };
+  const unavailSkills = { alpha_skill: u, beta_skill: u, gamma_skill: u, delta_skill: u };
+  const sample = {
+    ...bundle,
+    host: 'alpha',
+    seats: {
+      active: { ...seat, skills, flags: { ...seat.flags, attribution: 'measured', transcript: 'measured' } },
+      quiet: { ...seat, skills: { alpha_skill: m(0), beta_skill: m(0), gamma_skill: m(0), delta_skill: m(0) },
+        flags: { ...seat.flags, attribution: 'measured', transcript: 'measured' } },
+      blind: { ...seat, skills: unavailSkills, flags: { ...seat.flags, attribution: 'measured', transcript: 'unavailable' } },
+    },
+  };
+  const md = await run('build', '--sample', '--bundle', blob(sample));
+  const skillSection = md.split('## 技能與節點')[1]?.split('### 直接指令')[0] || '';
+  const activeRow = skillSection.split('\n').find(l => l.includes('| active（已歸席） |'));
+  const quietRow = skillSection.split('\n').find(l => l.includes('| quiet（已歸席） |'));
+  const blindRow = skillSection.split('\n').find(l => l.includes('| blind（已歸席） |'));
+  assert.ok(activeRow && quietRow && blindRow);
+  const cellOf = line => line.split('|')[3]?.trim();
+  assert.equal(cellOf(activeRow), 'alpha_skill 3、gamma_skill 1；另 2 個為 0');
+  assert.doesNotMatch(activeRow, /beta_skill|delta_skill/);
+  assert.equal(cellOf(quietRow), '另 4 個為 0');
+  assert.doesNotMatch(quietRow, /alpha_skill|beta_skill|gamma_skill|delta_skill/);
+  assert.equal(cellOf(blindRow), '數不到');
+  assert.doesNotMatch(blindRow, /alpha_skill|beta_skill|gamma_skill|delta_skill/);
 });
 
 test('attachment labels and diagnostic fields are checked before filing', async t => {
@@ -286,4 +321,82 @@ test('direct dispatch command subtable shows measured counts and legacy coverage
   for (const key of ['legacy', 'idle']) assert.match(subtable, new RegExp(key + '[^\\n]*數不到 \\| 數不到 \\| 數不到'));
   const bad = { ...legacy, commands: { ...commands, unknown: m(0) } };
   await assert.rejects(run('add', '--ref', blob({ ...bundle, seats: { active: bad } })), /invalid bundle/);
+});
+
+test('conclusion adds highlights section after summary only for seats with measured skills below one tenth of measured direct commands', async t => {
+  const { run, bundle, blob } = await setup(t);
+  const seat = Object.values(bundle.seats)[0];
+  const m = value => ({ flag: 'measured', value });
+  const u = { flag: 'unavailable', value: null };
+  const mk = (skills, commands, transcript = 'measured') => ({
+    ...seat,
+    skills,
+    commands,
+    flags: { ...seat.flags, attribution: 'measured', transcript },
+  });
+  const matchedBundle = {
+    ...bundle,
+    host: 'alpha',
+    seats: {
+      bypass: mk({ dev: m(1), other: m(0) }, { dispatch_hetero: m(5), dispatch_author: m(4), dispatch_review: m(2) }),
+      border: mk({ dev: m(1), other: m(0) }, { dispatch_hetero: m(5), dispatch_author: m(3), dispatch_review: m(2) }),
+      unavail_cmd: mk({ dev: m(0), other: m(0) }, { dispatch_hetero: m(20), dispatch_author: m(5), dispatch_review: u }),
+      partial_cmd: mk({ dev: m(0), other: m(0) }, { dispatch_hetero: { ...m(20), partial: true }, dispatch_author: m(5), dispatch_review: m(1) }),
+      unavail_skill: mk({ dev: u, other: u }, { dispatch_hetero: m(20), dispatch_author: m(5), dispatch_review: m(1) }, 'unavailable'),
+    },
+  };
+  const md = await run('build', '--sample', '--bundle', blob(matchedBundle));
+  const intro = md.split('## 技能與節點')[0];
+  assert.match(intro, /缺件[^\n]*\n\n重點/);
+  assert.match(intro, /bypass（已歸席）：技能 1 次，直接指令 11 次，流程大多繞過技能直接叫腳本/);
+  assert.doesNotMatch(intro, /border|unavail_cmd|partial_cmd|unavail_skill/);
+  assert.equal((md.match(/^## /gm) || []).length, 3);
+
+  const noneBundle = {
+    ...bundle,
+    host: 'alpha',
+    seats: {
+      border: matchedBundle.seats.border,
+      unavail_cmd: matchedBundle.seats.unavail_cmd,
+    },
+  };
+  const mdNone = await run('build', '--sample', '--bundle', blob(noneBundle));
+  assert.doesNotMatch(mdNone, /重點|流程大多繞過技能直接叫腳本/);
+});
+
+test('token exclusion counts render as per-seat notes below token table and never as table rows', async t => {
+  const { run, inbox, bundle, blob } = await setup(t);
+  const seat = Object.values(bundle.seats)[0];
+  const m = value => ({ flag: 'measured', value });
+  const usage = { input_tokens: m(10), output_tokens: m(5), cache_read_input_tokens: m(0), cache_creation_input_tokens: m(0) };
+  const mk = (attribution, synthetic, missingUsage, tokensByModel = {}) => ({
+    ...seat,
+    tokens_by_model: tokensByModel,
+    flags: { ...seat.flags, attribution, transcript: 'measured', synthetic: m(synthetic), missing_usage: m(missingUsage) },
+  });
+  const sample = {
+    ...bundle,
+    host: 'alpha',
+    seats: {
+      first: mk('measured', 3, 2, { model: usage }),
+      second: mk('unavailable', 1, 0),
+      clean: mk('measured', 0, 0, { model: usage }),
+    },
+  };
+  const md = await run('build', '--sample', '--bundle', blob(sample));
+  const tokenSection = md.split('## Token')[1]?.split('## 閘門')[0] || '';
+  const lines = tokenSection.split('\n').map(l => l.trim()).filter(Boolean);
+  const tableRows = lines.filter(l => l.startsWith('|'));
+  const noteLines = lines.filter(l => !l.startsWith('|'));
+  for (const row of tableRows) {
+    assert.doesNotMatch(row, /排除筆數|合成|缺 usage/);
+  }
+  assert.deepEqual(noteLines, [
+    'first（已歸席） 排除：合成 3、缺 usage 2',
+    'second（歸席數不到） 排除：合成 1、缺 usage 0',
+    'clean（已歸席） 排除：合成 0、缺 usage 0',
+  ]);
+  assert.match(tokenSection, /缺 usage 2 {2}\n/);
+  const report = JSON.parse(fs.readFileSync(path.join(inbox, 'sample/usage-week.json'), 'utf8'));
+  assert.equal(report.totals.tokens.partial, true);
 });

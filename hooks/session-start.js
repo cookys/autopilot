@@ -810,7 +810,7 @@ function run() {
 
     let resumeBlock = '';
     // The compaction checkpoint already carries the handoff block (modelNoteSection): the resume block adds none then.
-    const skipHandoff = !!(compactionRecovery && String(compactionRecovery.body).includes(`<${require('../scripts/lib/handoff-read.js').BLOCK_TAG} `));
+    const skipHandoff = !!handoffInjected || !!(compactionRecovery && String(compactionRecovery.body).includes(`<${require('../scripts/lib/handoff-read.js').BLOCK_TAG} `));
     try { resumeBlock = require('./lib/pm-resume.js').buildResumeBlock(payload, { skipHandoff }); } catch (e) { resumeBlock = `\n\n[fleet pm resume] resume 讀不到：${String(e && e.message || e).slice(0, 120)}`; }
     const contextLimit = source === 'compact' ? Math.max(4000, 8000 - resumeBlock.length) : EXTRA_CONTEXT_LIMIT;
         // Slim prefix (member seats, switch on): the SessionStart text is a fixed template; every per-session block is parked

@@ -19,21 +19,39 @@ function revParse(repoRoot, rev) {
 }
 
 // The merge target is trusted only when it is on the fetched mainline: reachable from (or equal to)
-// the local refs/remotes/origin/develop. Without this anchor a branch could name its own head (or a
-// side branch it merged) as the target and fold its own unreviewed changes out of the diff.
-const MAINLINE_REF = 'refs/remotes/origin/develop';
+// the resolved mainline ref (autopilot.trunk -> origin/HEAD -> origin/develop -> origin/main). Without
+// this anchor a branch could name its own head (or a side branch it merged) as the target and fold its
+// own unreviewed changes out of the diff.
+function resolveMainlineRef(repoRoot) {
+  const cfg = git(repoRoot, ['config', '--get', 'autopilot.trunk']);
+  if (cfg.status === 0 && cfg.stdout.trim()) {
+    const val = cfg.stdout.trim();
+    if (revParse(repoRoot, val)) return val;
+  }
+  const sym = git(repoRoot, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']);
+  if (sym.status === 0 && sym.stdout.trim()) {
+    const ref = sym.stdout.trim();
+    if (revParse(repoRoot, ref)) return ref;
+  }
+  for (const ref of ['refs/remotes/origin/develop', 'refs/remotes/origin/main']) {
+    if (revParse(repoRoot, ref)) return ref;
+  }
+  return null;
+}
 function anchorProblem(repoRoot, target) {
-  const mainline = revParse(repoRoot, MAINLINE_REF);
-  if (!mainline) return `${MAINLINE_REF} does not resolve to a commit: run git fetch origin first (the fold anchors its merge target there)`;
+  const mainlineRef = resolveMainlineRef(repoRoot);
+  if (!mainlineRef) return 'no mainline ref found (checked autopilot.trunk, origin/HEAD, origin/develop, origin/main): run git fetch origin first (the fold anchors its merge target there)';
+  const mainline = revParse(repoRoot, mainlineRef);
+  if (!mainline) return `${mainlineRef} does not resolve to a commit: run git fetch origin first (the fold anchors its merge target there)`;
   if (git(repoRoot, ['merge-base', '--is-ancestor', target, mainline]).status !== 0) {
-    return `merge target ${target} is not reachable from ${MAINLINE_REF} (${mainline}): only the mainline can be folded out of the review diff`;
+    return `merge target ${target} is not reachable from ${mainlineRef} (${mainline}): only the mainline can be folded out of the review diff`;
   }
   return '';
 }
 
 // Returns null when nothing folds, else { merges: [M], upstream: [M^2], base_tree, merge_target }.
 // Throws on a conflicting merge-tree (no silent fallback) or an unresolvable explicit merge target.
-// mergeTarget '' / undefined = default origin/develop, skipped quietly when that ref does not exist.
+// mergeTarget '' / undefined = default resolved mainline, skipped quietly when no mainline ref exists.
 function computeFold(repoRoot, base, head, mergeTarget) {
   let target = '';
   if (mergeTarget) {
@@ -42,7 +60,8 @@ function computeFold(repoRoot, base, head, mergeTarget) {
     const ap = anchorProblem(repoRoot, target);
     if (ap) throw new Error(`--merge-target '${mergeTarget}': ${ap}`);
   } else {
-    target = revParse(repoRoot, 'origin/develop');
+    const ref = resolveMainlineRef(repoRoot);
+    target = ref ? revParse(repoRoot, ref) : '';
     if (!target) return null;
   }
   const lst = git(repoRoot, ['rev-list', '--first-parent', '--merges', `${base}..${head}`]);

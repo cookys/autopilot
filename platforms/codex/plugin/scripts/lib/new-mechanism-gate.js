@@ -390,6 +390,23 @@ function judge({ root, base, tip, gateCfg, det, files, result, ...opts }, env) {
 const isCommit = (root, rev) => git(root, ['cat-file', '-t', rev]).stdout.trim() === 'commit';
 const isAncestor = (root, a, b) => git(root, ['merge-base', '--is-ancestor', a, b]).status === 0;
 
+function resolveTrunkRef(root) {
+  const cfg = git(root, ['config', '--get', 'autopilot.trunk']);
+  if (cfg.status === 0 && cfg.stdout.trim()) {
+    const val = cfg.stdout.trim();
+    if (git(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${val}^{commit}`]).status === 0) return val;
+  }
+  const sym = git(root, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']);
+  if (sym.status === 0 && sym.stdout.trim()) {
+    const ref = sym.stdout.trim();
+    if (git(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]).status === 0) return ref;
+  }
+  for (const ref of ['refs/remotes/origin/develop', 'refs/remotes/origin/main']) {
+    if (git(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]).status === 0) return ref;
+  }
+  return null;
+}
+
 // Entry used by check-phase-review-receipt.js. Returns the exit code; prints one JSON line.
 function run(flags, env = process.env) {
   const root = path.resolve(flags['repo-root'] || process.cwd());
@@ -401,21 +418,40 @@ function run(flags, env = process.env) {
   };
   let res;
   try {
-    if (!opts.base) throw new Error('--base is required');
-    // A base that does not resolve here (e.g. a clone without origin/develop) is classified up front, before
-    // any git diff, instead of dying in the generic gate_error path below. Verdict unchanged: fail_open.
-    // ^{tree}, not ^{commit}: pre-push passes the empty tree as the base of a root commit.
-    // Only exit 1 (ref does not resolve in a valid repo); a broken repo or spawn error stays gate_error.
-    if (git(root, ['rev-parse', '--verify', '--quiet', `${opts.base}^{tree}`]).status === 1) {
-      const detail = `base ref ${opts.base} not found in this repo (fetch the remote or pass a sha)`;
-      stopLib.notifyPatrol(env, GATE, `gate_error: ${detail}`);
-      res = { gate: GATE, result: 'fail_open', reason: 'base_ref_missing', detail };
+    if (!opts.base) {
+      if (git(root, ['rev-parse', '--git-dir']).status !== 0) {
+        throw new Error(`not a git repository: ${root}`);
+      }
+      opts.base = resolveTrunkRef(root);
+      if (!opts.base) {
+        const detail = 'trunk base ref not found in this repo (checked autopilot.trunk, origin/HEAD, origin/develop, origin/main)';
+        stopLib.notifyPatrol(env, GATE, `gate_error: ${detail}`);
+        res = { gate: GATE, result: 'fail_open', reason: 'base_ref_missing', detail };
+      }
+    } else if (git(root, ['rev-parse', '--verify', '--quiet', `${opts.base}^{tree}`]).status === 1) {
+      // A base that does not resolve here (e.g. a clone without origin/develop) is classified up front, before
+      // any git diff, instead of dying in the generic gate_error path below. Legacy callers that still pass
+      // --base origin/develop fall back to the repo's resolved trunk (autopilot.trunk -> origin/HEAD ->
+      // origin/develop -> origin/main) before failing open with base_ref_missing.
+      // ^{tree}, not ^{commit}: pre-push passes the empty tree as the base of a root commit.
+      // Only exit 1 (ref does not resolve in a valid repo); a broken repo or spawn error stays gate_error.
+      const fallback = (opts.base === 'origin/develop' || opts.base === 'refs/remotes/origin/develop') ? resolveTrunkRef(root) : null;
+      if (fallback) {
+        opts.base = fallback;
+      } else {
+        const detail = `base ref ${opts.base} not found in this repo (fetch the remote or pass a sha)`;
+        stopLib.notifyPatrol(env, GATE, `gate_error: ${detail}`);
+        res = { gate: GATE, result: 'fail_open', reason: 'base_ref_missing', detail };
+      }
     }
-    else if (flags['message-file']) {
-      try { opts.message = fs.readFileSync(flags['message-file'], 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; opts.message = ''; }
+    if (!res) {
+      if (flags['message-file']) {
+        try { opts.message = fs.readFileSync(flags['message-file'], 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; opts.message = ''; }
+      } else if (isCommit(root, opts.tip)) {
+        opts.message = gitOk(root, ['log', '-1', '--format=%B', opts.tip]);
+      }
+      res = evaluate(opts, env);
     }
-    else if (isCommit(root, opts.tip)) opts.message = gitOk(root, ['log', '-1', '--format=%B', opts.tip]);
-    if (!res) res = evaluate(opts, env);
   } catch (e) {
     // Registered repos block on plan_repo_unreadable in every mode. Unregistered repos stay fail-open (M6-1).
     if (e instanceof Block && e.reason === 'plan_repo_unreadable') {
@@ -443,4 +479,4 @@ function run(flags, env = process.env) {
   return res.result === 'block' ? 1 : 0;
 }
 
-module.exports = { git, run, evaluate, detect, loadConfig, parseScope, withoutScope, trailer, PLAN_RE, changedFiles, DEFAULT_CONFIG, GATE, PLAN_REPO_NAME_ALIASES, GENERATION_CAP };
+module.exports = { git, run, evaluate, detect, loadConfig, parseScope, withoutScope, trailer, PLAN_RE, changedFiles, DEFAULT_CONFIG, GATE, PLAN_REPO_NAME_ALIASES, GENERATION_CAP, resolveTrunkRef };

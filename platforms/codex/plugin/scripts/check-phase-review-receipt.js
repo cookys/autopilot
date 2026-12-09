@@ -19,7 +19,7 @@
  *   Packets members are not supported yet: validate those with --packets, separately.
  *
  * Mode E: new-mechanism merge gate (M6; rules in scripts/lib/new-mechanism-gate.js, managed paths in scripts/lib/managed-paths.json)
- *   Flags: --mech-gate [--push] --base <rev> [--tip <rev|tree>] [--message-file <f>] [--plan-repo-root <dir>] [--ledger <dir> | --receipt <file>] [--repo-root <r>]
+ *   Flags: --mech-gate [--push] [--base <rev>] [--tip <rev|tree>] [--message-file <f>] [--plan-repo-root <dir>] [--ledger <dir> | --receipt <file>] [--repo-root <r>]
  *   Prints one JSON line {gate,result,reason,...}; exit 1 only on result=block; the gate's own failure passes (fail_open) with a patrol notice.
  *
  * Mode B: plan-artifact / dispositions validation
@@ -95,7 +95,7 @@ function printUsage() {
     node scripts/check-phase-review-receipt.js --ledger <dir> --phase <id> --branch <b> --phase-base <sha> [--repo-root <r>] [--post-head-ledger <file> --post-head-target <ref>]
 
   Mode E (New-mechanism merge gate, M6):
-    node scripts/check-phase-review-receipt.js --mech-gate [--push] --base <rev> [--tip <rev|tree>] [--message-file <f>] [--plan-repo-root <dir>] [--ledger <dir> | --receipt <file>] [--repo-root <r>]
+    node scripts/check-phase-review-receipt.js --mech-gate [--push] [--base <rev>] [--tip <rev|tree>] [--message-file <f>] [--plan-repo-root <dir>] [--ledger <dir> | --receipt <file>] [--repo-root <r>]
 
   Mode C (Review packet set — a range too big for one packet, split by path):
     node scripts/check-phase-review-receipt.js --packets <packets.json> --ledger <dir> --branch <b> --phase-base <sha> [--repo-root <r>]
@@ -133,8 +133,8 @@ Flags:
   --post-head-target <ref>          Required with --post-head-ledger (and refused without it): the line the branch merges into
                                     (normally origin/develop) as it was before this work. Resolved to a sha once. It must descend
                                     from --phase-base and must NOT contain the last reviewed head (so not the tip, the branch, or
-                                    a line that already took the work) and must lie on the first-parent history of
-                                    refs/remotes/origin/develop (fixed, not a flag; fetch first; a side branch is refused). Own commits are head..tip
+                                    a line that already took the work) and must lie on the first-parent history of the resolved mainline
+                                    (autopilot.trunk -> origin/HEAD -> origin/develop -> origin/main; not a flag; fetch first; a side branch is refused). Own commits are head..tip
                                     minus what that sha reaches.
   --phase-base <sha>                Expected phase base commit sha (mandatory for review mode)
   --repo-root <r>                   Path to repository root (defaults to cwd)
@@ -1077,9 +1077,24 @@ function pathsMovedAfterHead(repoRoot, range, consumerAllowlist) {
 // --remerge-diff (not `git merge-tree --write-tree`) because git runs it in a temporary object directory: the
 // check leaves no objects in the repository it inspects.
 const POST_HEAD_LEDGER_SCHEMA = 'post-head-ledger/1';
-// The merge target's mainline is fixed, never chosen by the caller (a caller-chosen ref would let target=ref=side vouch
-// for itself). Fetch first; the local ref is the trusted copy (a local update-ref is an accepted residual, PM).
-const MAINLINE_REF = 'refs/remotes/origin/develop';
+// The merge target's mainline is resolved from repo config / origin/HEAD / origin/develop / origin/main,
+// never chosen by a CLI flag (a caller-chosen ref would let target=ref=side vouch for itself).
+function resolveMainlineRef(git) {
+  const cfg = git(['config', '--get', 'autopilot.trunk']);
+  if (cfg.status === 0 && cfg.stdout.trim()) {
+    const val = cfg.stdout.trim();
+    if (git(['rev-parse', '--verify', '--quiet', '--end-of-options', `${val}^{commit}`]).status === 0) return val;
+  }
+  const sym = git(['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']);
+  if (sym.status === 0 && sym.stdout.trim()) {
+    const ref = sym.stdout.trim();
+    if (git(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]).status === 0) return ref;
+  }
+  for (const ref of ['refs/remotes/origin/develop', 'refs/remotes/origin/main']) {
+    if (git(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]).status === 0) return ref;
+  }
+  return null;
+}
 function checkPostHeadLedger({ ledgerFile, repoRoot, phase, branch, head, tip, target, phaseBase }) {
   const problems = [];
   const git = (args) => spawnSync('git', args, { cwd: repoRoot, encoding: 'utf8', maxBuffer: 1 << 28 });
@@ -1114,12 +1129,14 @@ function checkPostHeadLedger({ ledgerFile, repoRoot, phase, branch, head, tip, t
   }
   // The target must be on the merge target's mainline. A side branch cut from the phase base passes both rules above,
   // and `^side` would then subtract an unreviewed commit that was merged into the branch.
-  const tr = git(['rev-parse', '--verify', '--end-of-options', `${MAINLINE_REF}^{commit}`]);
-  if (tr.status !== 0) return problems.concat(`${MAINLINE_REF} does not resolve to a commit: run git fetch origin first (the mainline is fixed, there is no flag to name another)`);
+  const mainlineRef = resolveMainlineRef(git);
+  if (!mainlineRef) return problems.concat('no mainline ref found (checked autopilot.trunk, origin/HEAD, origin/develop, origin/main): run git fetch origin first');
+  const tr = git(['rev-parse', '--verify', '--end-of-options', `${mainlineRef}^{commit}`]);
+  if (tr.status !== 0) return problems.concat(`${mainlineRef} does not resolve to a commit: run git fetch origin first`);
   const mainline = git(['rev-list', '--first-parent', '-z', tr.stdout.trim()]);
-  if (mainline.status !== 0) return problems.concat(`git rev-list --first-parent ${MAINLINE_REF} failed: ${mainline.stderr || 'unknown error'}`);
+  if (mainline.status !== 0) return problems.concat(`git rev-list --first-parent ${mainlineRef} failed: ${mainline.stderr || 'unknown error'}`);
   if (!nul(mainline).includes(targetSha)) {
-    return problems.concat(`--post-head-target '${target}' (${targetSha}) is not on the first-parent history of ${MAINLINE_REF}: a side branch is not the line the branch merges into`);
+    return problems.concat(`--post-head-target '${target}' (${targetSha}) is not on the first-parent history of ${mainlineRef}: a side branch is not the line the branch merges into`);
   }
   const range = `${head}..${tip} ^${targetSha}`;
   const own = git(['rev-list', '--no-merges', '-z', `${head}..${tip}`, '--not', targetSha]);
@@ -2354,7 +2371,7 @@ function main() {
     process.exit(0);
   }
   if (flags['post-head-target-ref'] !== undefined) {
-    console.error('--post-head-target-ref was removed: the mainline is fixed at refs/remotes/origin/develop (run git fetch origin first); refusing instead of ignoring the flag');
+    console.error('--post-head-target-ref was removed: the mainline is resolved from autopilot.trunk / origin/HEAD / origin/develop / origin/main (run git fetch origin first); refusing instead of ignoring the flag');
     process.exit(1);
   }
 

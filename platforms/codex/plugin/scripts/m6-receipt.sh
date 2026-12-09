@@ -19,7 +19,7 @@
 #   --generation     review generation (non-negative integer). Required with --pm-adjudicated.
 #   --policy-version 2 (default, cap 5; early handoff outcomes accepted by the gate, D8/D9) or 1 (historical, cap 2; refused for a new receipt); stamped on every impl_review. A review JSON that carries `convergence` has it copied to impl_review.convergence for the gate.
 #   --follows        task id (26-char ULID) this adjudication follows. Required with --pm-adjudicated.
-#   --base           the branch it merges into (default: develop); files[] = base vs the merged tree, as the gate sees it;
+#   --base           the branch it merges into (default: resolved trunk via autopilot.trunk / origin/HEAD / origin/develop / origin/main, else local develop/main); files[] = base vs the merged tree, as the gate sees it;
 #                    regenerate if base later moves a listed file
 #   --plan-base-sha  trio-converged base A (default: the plan sha, i.e. A == B)
 #   --plan-repo-name repo prefix of the receipt plan id <name>:<path>@<sha>#<id> (default: the config repo name;
@@ -30,7 +30,7 @@
 # Contract: this header. Tests: hooks/tests/m6-receipt.test.sh.
 
 set -u
-PLAN= ID= BRANCH= REVIEW= PM= BASE=develop PLAN_BASE= PLAN_REPO= PLAN_NAME= REPO= OUT= NOTE=
+PLAN= ID= BRANCH= REVIEW= PM= BASE= PLAN_BASE= PLAN_REPO= PLAN_NAME= REPO= OUT= NOTE=
 PM_ADJ=0 GEN= FOLLOWS= POLICY=2
 die() { echo "m6-receipt: $*" >&2; exit 2; }
 while [ $# -gt 0 ]; do
@@ -84,14 +84,15 @@ for (const k of ["runner", "model", "verdict", "head_sha"]) if (!rv[k]) fail(`re
 const adjudicated = E.M6_PM_ADJ === "1";
 if (!adjudicated && !/^(SHIP|SHIP-AS-IS|pass)$/i.test(String(rv.verdict))) fail(`review verdict ${JSON.stringify(rv.verdict)} is not SHIP / SHIP-AS-IS / pass; a non-passing review cannot become "implements"`);
 const tip = rev(E.M6_REPO, E.M6_BRANCH); if (!tip) fail(`impl branch ${E.M6_BRANCH} not found`);
-const base = rev(E.M6_REPO, E.M6_BASE); if (!base) fail(`base ${E.M6_BASE} not found`);
+const baseRef = E.M6_BASE || gate.resolveTrunkRef(E.M6_REPO) || (rev(E.M6_REPO, "develop") ? "develop" : (rev(E.M6_REPO, "main") ? "main" : "develop"));
+const base = rev(E.M6_REPO, baseRef); if (!base) fail(`base ${baseRef} not found`);
 const head = rev(E.M6_REPO, rv.head_sha); if (!head) fail(`review head ${rv.head_sha} not in ${E.M6_REPO}`);
 if (git(E.M6_REPO, ["merge-base", "--is-ancestor", head, tip]).status !== 0) fail(`review head ${head} is not the tip or an ancestor of ${E.M6_BRANCH} (${tip})`);
 const cfg = gate.loadConfig(E.M6_REPO, base);
 const mt = git(E.M6_REPO, ["merge-tree", "--write-tree", base, tip]); // what the gate sees: base vs the merged tree
-if (mt.status !== 0) fail(`${E.M6_BRANCH} does not merge cleanly into ${E.M6_BASE}`);
+if (mt.status !== 0) fail(`${E.M6_BRANCH} does not merge cleanly into ${baseRef}`);
 const det = gate.detect(E.M6_REPO, base, mt.stdout.split("\n")[0], cfg);
-if (!det.files.length) fail(`no managed file changed in ${E.M6_BASE}..${E.M6_BRANCH}`);
+if (!det.files.length) fail(`no managed file changed in ${baseRef}..${E.M6_BRANCH}`);
 const planRaw = `${E.M6_PLAN_NAME || cfg.repo}:${planPath}@${B}#${E.M6_ID}`;
 const rr = require(path.join(path.dirname(E.M6_GATE), "repair-recheck.js"));
 const policy = Number(E.M6_POLICY);

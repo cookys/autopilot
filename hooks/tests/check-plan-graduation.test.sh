@@ -861,12 +861,12 @@ mkdir -p "$d/docs/plans/_archive/2026/06"
 printf '# Plan (STALE)\n' > "$d/docs/plans/_archive/2026/06/2026-06-07-clashing.md"
 git -C "$d" add -A >/dev/null
 git -C "$d" -c user.email=t@t -c user.name=t commit -q -m init >/dev/null
-node "$GATE" --repo-root "$d" --archive 2026-06-07-clashing --json >/tmp/archive-clash-out.$$ 2>/dev/null
+node "$GATE" --repo-root "$d" --archive 2026-06-07-clashing --json >"$TEST_TMP/archive-clash-out" 2>/dev/null
 rc=$?
 assert_eq "$rc" "1" "--archive refuses (exit 1) when the destination already exists"
-assert_contains "$(cat /tmp/archive-clash-out.$$)" "archive_destination_exists" \
+assert_contains "$(cat "$TEST_TMP/archive-clash-out")" "archive_destination_exists" \
   "the refusal names archive_destination_exists"
-rm -f "/tmp/archive-clash-out.$$"
+rm -f "$TEST_TMP/archive-clash-out"
 assert_file_exists "$d/docs/plans/2026-06-07-clashing.md" \
   "the clashing plan was NOT moved (refused before any move)"
 assert_contains "$(cat "$d/docs/plans/_archive/2026/06/2026-06-07-clashing.md")" "STALE" \
@@ -1007,12 +1007,12 @@ d="$(fixture_repo_with_index archive-malformed-stem)"
 printf '# Plan\n' > "$d/docs/plans/2026-13-99-bogus.md"
 git -C "$d" add -A >/dev/null
 git -C "$d" -c user.email=t@t -c user.name=t commit -q -m init >/dev/null
-node "$GATE" --repo-root "$d" --archive 2026-13-99-bogus --json >/tmp/archive-malformed-out.$$ 2>/dev/null
+node "$GATE" --repo-root "$d" --archive 2026-13-99-bogus --json >"$TEST_TMP/archive-malformed-out" 2>/dev/null
 rc=$?
 assert_eq "$rc" "2" "--archive on a malformed stem refuses (exit 2)"
-assert_contains "$(cat /tmp/archive-malformed-out.$$)" "stem_date_malformed" \
+assert_contains "$(cat "$TEST_TMP/archive-malformed-out")" "stem_date_malformed" \
   "the refusal names stem_date_malformed"
-rm -f "/tmp/archive-malformed-out.$$"
+rm -f "$TEST_TMP/archive-malformed-out"
 assert_file_exists "$d/docs/plans/2026-13-99-bogus.md" "the malformed-stem plan was NOT moved at all"
 assert_file_absent "$d/docs/plans/_archive/2026-13-99-bogus.md" \
   "…and specifically did NOT get misfiled into the legacy flat archive"

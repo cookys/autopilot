@@ -47,6 +47,10 @@ const server = http.createServer((req, res) => {
 server.listen(0,'127.0.0.1',()=>fs.writeFileSync(portFile,String(server.address().port)));
 NODE
 LEASE_SERVER_PID=$!
+XDG_RUNTIME_DIR=""   # set in case (c) below; removed on EXIT by cleanup_lease_server
+# This trap registration replaced lib.sh's `trap cleanup_test_tmp EXIT`, so the
+# TEST_TMP cleanup is chained back in at the end — otherwise the whole sandbox
+# (and the case-(c) XDG scratch inside it) leaked into the temp root on exit.
 cleanup_lease_server() {
   kill "$LEASE_SERVER_PID" 2>/dev/null || true
   wait "$LEASE_SERVER_PID" 2>/dev/null || true
@@ -54,7 +58,15 @@ cleanup_lease_server() {
     kill "$F1B_STANDIN_PID" 2>/dev/null || true
     wait "$F1B_STANDIN_PID" 2>/dev/null || true
   fi
+  # Top-level process only: a forked subshell's inherited EXIT trap must not
+  # delete the XDG scratch while the suite is still running (see lib.sh).
+  if [ "$BASHPID" = "${__LD_TOP_BASHPID:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+    chmod -R u+w "$XDG_RUNTIME_DIR" 2>/dev/null || true
+    rm -rf "$XDG_RUNTIME_DIR"
+  fi
+  cleanup_test_tmp
 }
+__LD_TOP_BASHPID="$BASHPID"
 trap cleanup_lease_server EXIT
 for _i in 1 2 3 4 5 6 7 8 9 10; do [ -s "$LEASE_PORT_FILE" ] && break; sleep 0.1; done
 LEASE_PORT="$(cat "$LEASE_PORT_FILE")"
@@ -306,7 +318,11 @@ assert_contains "$DISPATCHED" "please add a Task-Class: header" "b2: dispatched 
 assert_not_contains "$DISPATCHED" "Task-Class: simple-script" "b2: gate adds no Task-Class metadata"
 
 # (c) local, no --worktree-parent -> worktree is outside the repo root.
-XDG_RUNTIME_DIR="$(mktemp -d /tmp/local-default-xdg.XXXXXX)"
+# Under $TEST_TMP (lib.sh re-exports TMPDIR=$TEST_TMP/tmp): the 0700 parent lands
+# inside the trap-cleaned sandbox instead of leaking in the /tmp root. No unix
+# socket is bound under it in this suite (the stub endpoints listen on TCP
+# loopback), so the longer path is safe.
+XDG_RUNTIME_DIR="$(mktemp -d "$TEST_TMP/local-default-xdg.XXXXXX")"
 chmod 700 "$XDG_RUNTIME_DIR"
 PROMPT="$TEST_TMP/prompt-c.txt"
 printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nTask-Class: simple-script\nedit ok.txt\n' > "$PROMPT"

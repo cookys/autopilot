@@ -44,7 +44,7 @@ const EVENT_TABLE = {
     { stem: 'config-protection', matcher: 'Write|Edit', args: [] },
     { stem: 'mcp-health', matcher: 'mcp__.*', args: ['pre'] },
     { stem: 'orchestrator-edit-gate', matcher: 'Edit|Write|NotebookEdit', args: [] },
-    { stem: 'run-approval-gate', matcher: 'Task|Agent', args: ['PreToolUse'] },
+    { stem: 'run-approval-gate', matcher: 'Task|Agent|mcp__fleet__dispatch', args: ['PreToolUse'] },
     { stem: 'scheduled-wakeup-guard', matcher: 'ScheduleWakeup', args: [], timeoutMs: 5000 },
   ],
   PostToolUse: [
@@ -200,7 +200,7 @@ function main() {
   process.exit(0);
 }
 
-module.exports = { hasEnabled };
+module.exports = { hasEnabled, EVENT_TABLE };
 
 if (require.main === module) {
   try {

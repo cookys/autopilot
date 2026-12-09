@@ -352,6 +352,7 @@ test "$(ls -A)" = brief.md
 cmp - brief.md
 printf '%s\\n' "$PWD" "$@" > "$(dirname "$0")/call"
 echo hello > made.txt
+echo amended >> brief.md
 echo '{"num_turns":3,"is_error":false}'
 `, { mode: 0o755 });
   return { ...ON, PATH: w.root + ':' + w.env.PATH, AUTOPILOT_ENDPOINTS_ENV: file };
@@ -366,7 +367,12 @@ test('endpoint: public brief runs in clean cwd and produces a reviewed patch', (
     const call = fs.readFileSync(path.join(w.root, 'call'), 'utf8').trim().split('\n');
     assert.ok(call.includes(model)); assert.equal(fs.existsSync(call[0]), false);
     assert.doesNotMatch(JSON.stringify([r, call]), /fixture-secret/);
-    assert.match(fs.readFileSync(r.result.patch, 'utf8'), /\+hello/);
+    for (const flag of ['--tools', '--allowedTools']) {
+      assert.deepEqual(call[call.indexOf(flag) + 1].split(',').sort(), ['Edit', 'Read', 'Write'], flag);
+    }
+    const patch = fs.readFileSync(r.result.patch, 'utf8');
+    assert.match(patch, /--- a\/brief\.md\n\+\+\+ b\/brief\.md\n@@[^@]*@@[^\n]*\n(?: [^\n]*\n)*\+amended\n/);
+    assert.match(patch, /\+hello/);
   }
 }));
 test('endpoint: gate refuses MiniMax T1 before dispatch', () => world(async (w) => {

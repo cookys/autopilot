@@ -615,6 +615,37 @@ assert_not_contains "$MVT" "$FAKE_KEY" "manifest verify_tail is masked"
 run_case tv-vtail-named --verify-cmd 'if test -f ok.txt; then printf "FAIL: named_red\n"; exit 1; fi; exit 0'
 assert_eq "$(jget "$J" tip_verify.verify_tail)" "" "named red has no verify_tail"
 
+# commands[].tail, baseline id lists and the manifest never carry a fake key (g1 finding: only verify_tail was masked).
+LEAK_CMD='if test -f ok.txt; then echo "FAIL: leak $FAKE_KEY"; echo "$FAKE_KEY"; exit 1; fi; exit 0'
+run_case tv-leak --verify-cmd "$LEAK_CMD"
+assert_eq "$(jget "$J" tip_verify.status)" "fail" "leak case: tip verify failed"
+assert_contains "$(jget "$J" tip_verify.commands.0.tail)" "FAIL: leak" "leak case: tail still names the failure"
+assert_not_contains "$J" "$FAKE_KEY" "leak case: receipt JSON carries no fake key anywhere"
+LEAK_MF="$(manifest_get tip_verify)"
+assert_not_contains "$LEAK_MF" "$FAKE_KEY" "leak case: manifest carries no fake key"
+# Negative control: write the raw tail back and the same case goes red.
+rm -f "$FARM/scripts/dispatch-hetero.sh"
+sed_mutant "$SCRIPT" "$FARM/scripts/dispatch-hetero.sh" 's/tail: maskOut(tail) };/tail };/' \
+  || fail "leak mutant: sed did not change the row"
+chmod +x "$FARM/scripts/dispatch-hetero.sh"
+SAVED_SCRIPT3="$SCRIPT"; SCRIPT="$FARM/scripts/dispatch-hetero.sh"
+run_case tv-leak-neg --verify-cmd "$LEAK_CMD"
+SCRIPT="$SAVED_SCRIPT3"
+case "$J" in *"$FAKE_KEY"*) ;; *) fail "leak negative control: raw tail did not leak (assertion did not go red)";; esac
+
+# Mask helper unavailable: fail closed, no tail text at all, one withheld line.
+rm -f "$FARM/scripts/dispatch-hetero.sh"
+sed_mutant "$SCRIPT" "$FARM/scripts/dispatch-hetero.sh" 's/mask-secrets\.js/mask-secrets-missing.js/' \
+  || fail "no-mask mutant: sed did not change the helper name"
+chmod +x "$FARM/scripts/dispatch-hetero.sh"
+SAVED_SCRIPT4="$SCRIPT"; SCRIPT="$FARM/scripts/dispatch-hetero.sh"
+run_case tv-nomask --verify-cmd "$TAIL_CMD"
+SCRIPT="$SAVED_SCRIPT4"
+assert_eq "$(jget "$J" tip_verify.verify_tail)" "tail withheld: mask unavailable" "no mask helper: verify_tail is the withheld line"
+assert_eq "$(jget "$J" tip_verify.commands.0.tail)" "tail withheld: mask unavailable" "no mask helper: commands tail is the withheld line"
+assert_not_contains "$J" "out line 30" "no mask helper: no tail text in the receipt"
+assert_not_contains "$J" "$FAKE_KEY" "no mask helper: no fake key in the receipt"
+
 # Parallel full verifies are serialised by the slot set (limit 1): no overlap. Limit 2 overlaps (control).
 SLOT_SRC="$TEST_TMP/slot-funcs.sh"
 sed -n '/^_VERIFY_SLOT_FD=""/,/^_verify_slot_release()/p' "$SCRIPT" | sed '$d' > "$SLOT_SRC"
@@ -636,6 +667,38 @@ slot_run 1 "$TEST_TMP/slot1.log"
 assert_eq "$(overlap_of "$TEST_TMP/slot1.log")" "no" "limit 1: two verifies run one after the other"
 slot_run 2 "$TEST_TMP/slot2.log"
 assert_eq "$(overlap_of "$TEST_TMP/slot2.log")" "yes" "limit 2 control: the same two verifies overlap"
+
+# limit 2, slot.0 held long, slot.1 held briefly: a waiter must take slot.1 when it frees, not sit on slot.0.
+seed=1; while [ $seed -lt 50 ]; do RANDOM=$seed; [ $((RANDOM % 2)) -eq 0 ] && break; seed=$((seed + 1)); done
+wait_dir="$TEST_TMP/slots-wait"; rm -rf "$wait_dir"; mkdir -p "$wait_dir"
+flock "$wait_dir/slot.0" -c "touch '$wait_dir/r0'; sleep 8" &
+H0=$!
+flock "$wait_dir/slot.1" -c "touch '$wait_dir/r1'; sleep 1" &
+H1=$!
+for _w in $(seq 1 100); do [ -f "$wait_dir/r0" ] && [ -f "$wait_dir/r1" ] && break; sleep 0.05; done
+T0="$(date +%s)"
+( . "$SLOT_SRC"; RANDOM=$seed; export AUTOPILOT_VERIFY_MAX_PARALLEL=2 AUTOPILOT_VERIFY_SLOT_DIR="$wait_dir" AUTOPILOT_VERIFY_SLOT_WAIT=30
+  _verify_slot_acquire; echo "${_VERIFY_SLOT_FD:-none}" > "$wait_dir/got"; _verify_slot_release )
+T1="$(date +%s)"
+assert_neq "$(cat "$wait_dir/got")" "none" "waiter acquired a slot before the wait ran out"
+[ $((T1 - T0)) -lt 6 ] || fail "waiter sat on the busy slot (${T0}..${T1}) instead of taking the freed one"
+kill "$H0" "$H1" 2>/dev/null; wait "$H0" "$H1" 2>/dev/null || true
+# Negative control: the old single-random-slot wait goes red here.
+OLD_SLOT="$TEST_TMP/slot-old.sh"
+node -e 'const fs=require("fs");let s=fs.readFileSync(process.argv[1],"utf8");const a=s.indexOf("  # All slots busy");const b=s.indexOf("_verify_slot_release()")>0?s.length:0;const e=s.indexOf("\n}\n",a);s=s.slice(0,a)+"  i=$(( RANDOM % limit ))\n  exec {fd}>>\"$dir/slot.$i\" 2>/dev/null || return 0\n  if flock -w \"${AUTOPILOT_VERIFY_SLOT_WAIT:-3600}\" \"$fd\" 2>/dev/null; then _VERIFY_SLOT_FD=\"$fd\"; else exec {fd}>&-; fi\n  return 0"+s.slice(e);fs.writeFileSync(process.argv[2],s)' "$SLOT_SRC" "$OLD_SLOT"
+bash -n "$OLD_SLOT" || fail "old slot mutant does not parse"
+rm -rf "$wait_dir"; mkdir -p "$wait_dir"
+flock "$wait_dir/slot.0" -c "touch '$wait_dir/r0'; sleep 8" &
+H0=$!
+flock "$wait_dir/slot.1" -c "touch '$wait_dir/r1'; sleep 1" &
+H1=$!
+for _w in $(seq 1 100); do [ -f "$wait_dir/r0" ] && [ -f "$wait_dir/r1" ] && break; sleep 0.05; done
+T0="$(date +%s)"
+( . "$OLD_SLOT"; RANDOM=$seed; export AUTOPILOT_VERIFY_MAX_PARALLEL=2 AUTOPILOT_VERIFY_SLOT_DIR="$wait_dir" AUTOPILOT_VERIFY_SLOT_WAIT=30
+  _verify_slot_acquire; _verify_slot_release )
+T1="$(date +%s)"
+[ $((T1 - T0)) -ge 6 ] || fail "slot negative control: old single-slot wait was not slow (assertion did not go red)"
+kill "$H0" "$H1" 2>/dev/null; wait "$H0" "$H1" 2>/dev/null || true
 
 # A suite summary (`N passed, M failed`), including after `FAIL [suite] `, is not an id.
 # A changed pass count with the same named failure stays accepted.

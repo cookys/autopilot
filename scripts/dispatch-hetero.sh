@@ -5177,8 +5177,8 @@ NODE
 
 # Full-workspace verify commands are heavy: several dispatches finishing together made each other
 # time out (fleet 01M99NQP8Z). A counted slot set under flock caps them. Limit: AUTOPILOT_VERIFY_MAX_PARALLEL,
-# default max(1, nproc/8). Slot files live in AUTOPILOT_VERIFY_SLOT_DIR. A waiter blocks in flock -w (no
-# sleep polling) on one slot, and runs unthrottled after AUTOPILOT_VERIFY_SLOT_WAIT seconds (default 3600).
+# default max(1, nproc/8). Slot files live in AUTOPILOT_VERIFY_SLOT_DIR. A waiter tries every slot in turn with flock -w 1 (no
+# sleep loop) and runs unthrottled after AUTOPILOT_VERIFY_SLOT_WAIT seconds in total (default 3600).
 _VERIFY_SLOT_FD=""
 _verify_slot_acquire() {
   _VERIFY_SLOT_FD=""
@@ -5198,14 +5198,18 @@ _verify_slot_acquire() {
     fi
     i=$((i + 1))
   done
+  # All slots busy: try every slot in turn with a short flock -w 1, so whichever frees first is taken,
+  # until the total wait (default 3600 s) runs out. On timeout run without a slot.
+  local deadline=$(( SECONDS + ${AUTOPILOT_VERIFY_SLOT_WAIT:-3600} ))
   i=$(( RANDOM % limit ))
-  exec {fd}>>"$dir/slot.$i" 2>/dev/null || return 0
-  if flock -w "${AUTOPILOT_VERIFY_SLOT_WAIT:-3600}" "$fd" 2>/dev/null; then
-    _VERIFY_SLOT_FD="$fd"
-  else
-    exec {fd}>&-
-  fi
-  return 0
+  while :; do
+    if exec {fd}>>"$dir/slot.$i" 2>/dev/null; then
+      if flock -w 1 "$fd" 2>/dev/null; then _VERIFY_SLOT_FD="$fd"; return 0; fi
+      exec {fd}>&-
+    fi
+    [ "$SECONDS" -lt "$deadline" ] || return 0
+    i=$(( (i + 1) % limit ))
+  done
 }
 _verify_slot_release() {
   [ -n "${_VERIFY_SLOT_FD:-}" ] && { eval "exec ${_VERIFY_SLOT_FD}>&-"; }
@@ -5550,19 +5554,39 @@ function compareOnBase(cmd, tipResult, tipRc) {
 }
 const commands = [];
 let verifyTail = "";
+// Everything written to the payload, manifest or receipt goes through maskOut. Raw text stays in memory for parseIds only.
+// Fail closed: when the helper cannot be loaded, no tail is output, one withheld line instead.
+const TAIL_WITHHELD = "tail withheld: mask unavailable";
+let maskFn = null;
+try {
+  maskFn = require(path.join(scriptsDir, "lib", "mask-secrets.js")).maskSecrets;
+  if (typeof maskFn !== "function") maskFn = null;
+} catch (e) {
+  maskFn = null;
+}
+function maskOut(text) {
+  if (!maskFn) return TAIL_WITHHELD;
+  try {
+    return String(maskFn(String(text)));
+  } catch (e) {
+    return TAIL_WITHHELD;
+  }
+}
+function maskList(list) {
+  return Array.isArray(list) ? list.map((x) => maskOut(x)) : list;
+}
+function maskBaseline(b) {
+  if (!b) return b;
+  const out = Object.assign({}, b);
+  for (const k of ["tip_reds", "base_reds", "new_reds", "unnamed"]) if (k in out) out[k] = maskList(out[k]);
+  if (typeof out.error === "string") out.error = maskOut(out.error);
+  return out;
+}
 function tailForEvidence(out, err, fallbackTail) {
   const text = stripAnsi(combinedText(out, err)) || String(fallbackTail || "");
   const lines = text.split("\n");
   if (lines.length && lines[lines.length - 1] === "") lines.pop();
-  const last = lines.slice(-20).join("\n");
-  let masked = last;
-  try {
-    masked = require(path.join(scriptsDir, "lib", "mask-secrets.js")).maskSecrets(last);
-  } catch (e) {
-    // No masking helper reachable: keep only lines without credential words.
-    masked = lines.slice(-20).filter((l) => !/key|token|secret|password/i.test(l)).join("\n");
-  }
-  return masked;
+  return maskOut(lines.slice(-20).join("\n"));
 }
 let anyTimeout = false;
 let anyFail = false;
@@ -5578,7 +5602,7 @@ for (const cmd of cmds) {
       maxBuffer: 64 * 1024 * 1024,
     });
   } catch (e) {
-    commands.push({ cmd: String(cmd), rc: 1, duration_s: Math.round((Date.now() - started) / 1000), tail: String(e && e.message ? e.message : e) });
+    commands.push({ cmd: String(cmd), rc: 1, duration_s: Math.round((Date.now() - started) / 1000), tail: maskOut(String(e && e.message ? e.message : e)) });
     anyFail = true;
     continue;
   }
@@ -5626,8 +5650,8 @@ for (const cmd of cmds) {
     baseline = compareOnBase(cmd, result, rc);
     if (!baseline || baseline.accepted !== true) anyFail = true;
   }
-  const row = { cmd: String(cmd), rc, duration_s, tail };
-  if (baseline) row.baseline = baseline;
+  const row = { cmd: String(cmd), rc, duration_s, tail: maskOut(tail) };
+  if (baseline) row.baseline = maskBaseline(baseline);
   // Evidence for a red run that names nothing: rc != 0, no tip red and no new red. Keep the last 20 lines, masked.
   if (rc !== 0) {
     const tipRedsHere = baseline ? baseline.tip_reds : parseIds(tail);

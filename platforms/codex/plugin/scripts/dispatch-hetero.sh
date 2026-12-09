@@ -999,6 +999,18 @@ _cont_finalize_or_die() {
   _CONT_WO_CLAIMED_ROOT=""
   return 0
 }
+# Copy the codex worker's private evidence notes back to the original path. Idempotent (clears the private path), called
+# on the normal path and from cleanup() so an early exit/die still keeps the notes. Returns 1 when the copy fails.
+codex_notes_copyback() {
+  [ -n "${_codex_notes_priv:-}" ] || return 0
+  local _src="$_codex_notes_priv" _dst="${_codex_notes_orig:-}" _rc=0
+  _codex_notes_priv=""
+  if [ -s "$_src" ] && [ -n "$_dst" ]; then
+    cp -- "$_src" "$_dst" || { echo "dispatch-hetero: ERROR — failed to copy codex evidence notes back to $_dst (evidence lost)" >&2; _rc=1; }
+  fi
+  [ -n "$_dst" ] && export AUTOPILOT_EVIDENCE_NOTES="$_dst"
+  return "$_rc"
+}
 cleanup() {
   _cleanup_entry_rc=$?
   trap - EXIT
@@ -1021,6 +1033,7 @@ cleanup() {
   [ -n "${SCRATCH_CONFIG_DIR:-}" ] && rm -rf -- "$SCRATCH_CONFIG_DIR"
   [ -n "${SCRATCH_HOME:-}" ] && rm -rf -- "$SCRATCH_HOME"
   reap_sandbox_config_dir || true
+  codex_notes_copyback || true
   declare -F nonclaude_home_deny_cleanup >/dev/null 2>&1 && nonclaude_home_deny_cleanup
   [ -n "${GATE_ARMED_SESSION:-}" ] && node "$SELF_DIR/per-turn-gate-arm.js" disarm --session "$GATE_ARMED_SESSION" >/dev/null 2>&1
   [ -n "${GATE_SETTINGS_FILE:-}" ] && rm -f "$GATE_SETTINGS_FILE"
@@ -7252,6 +7265,19 @@ if [ "$IS_CODEX" -eq 1 ]; then
     nonclaude_home_deny_build_prefix --writable "$WT" --codex-home "$MANAGED_CODEX_HOME" \
       || die_precondition "${NONCLAUDE_HOME_DENY_ERR:-failed to prepare isolated codex sandbox}"
   fi
+  # Under the home-deny bwrap prefix `/` is read-only except the worktree, the managed CODEX_HOME and the private
+  # TMPDIR, so a notes path in the runs dir is unwritable for the worker (EROFS). Hand it a notes file in the
+  # private TMPDIR and copy a non-empty result back to the original path once the worker (and any retry) is done.
+  _codex_notes_orig="${AUTOPILOT_EVIDENCE_NOTES:-}"
+  _codex_notes_priv=""
+  if [ -n "$_codex_notes_orig" ] && [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -eq 1 ] && [ -n "${NONCLAUDE_HOME_DENY_TMPDIR:-}" ] && [ -d "$NONCLAUDE_HOME_DENY_TMPDIR" ]; then
+    _codex_notes_priv="$NONCLAUDE_HOME_DENY_TMPDIR/evidence-notes.md"
+    # Seed with any existing notes so an append-style worker write does not lose them.
+    if [ -s "$_codex_notes_orig" ]; then cp -- "$_codex_notes_orig" "$_codex_notes_priv" || _codex_notes_priv=""; fi
+  fi
+  if [ -n "$_codex_notes_priv" ]; then
+    export AUTOPILOT_EVIDENCE_NOTES="$_codex_notes_priv"
+  fi
   # Codex reads PROMPT_FILE on stdin, with no harness banner added here.
   seal_runner_prompt_bytes "$PROMPT_FILE"
   run_worker bash -c 'cd "$1" && exec env -u CODEX_THREAD_ID CODEX_HOME="$6" \
@@ -7278,6 +7304,7 @@ if [ "$IS_CODEX" -eq 1 ]; then
       fi
     fi
   fi
+  codex_notes_copyback || AGENT_EXIT=1
   cleanup_managed_codex_home
   declare -F nonclaude_home_deny_cleanup >/dev/null 2>&1 && nonclaude_home_deny_cleanup
 elif [ "$IS_CCSHIM" -eq 1 ] || [ "$IS_CNATIVE" -eq 1 ]; then

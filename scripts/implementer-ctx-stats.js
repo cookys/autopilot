@@ -54,7 +54,9 @@ function dist(arr, ps) {
 }
 const SIZES = ['XS', 'S', 'M', 'L', 'XL'];
 // Usage semantics differ by runner family, so cache is combined per runner, never one formula for all:
-//   Anthropic family (claude, claude-native, cc-shim, claude-code): input_tokens EXCLUDES cache, so input = input + cache_read + cache_creation.
+//   Anthropic family (claude, claude-native, cc-shim, claude-code): input_tokens EXCLUDES cache, so total input = input + cache_read + cache_creation
+//   (transcripts and run totals carry all three). A receipt per_request_tokens row has only input_tokens and cached_input_tokens (no cache_creation
+//   key, see lib/per-request-tokens.js KEYS), so receipt calls of this family are input + cached, which is the most the receipt records.
 //   OpenAI-style (codex, grok, local/vLLM and any other runner): input_tokens (prompt_tokens) ALREADY INCLUDES the cached part
 //   (cached_input_tokens is a subset of it), so input = input_tokens and cached is never added again; if input_tokens is absent, cached alone is used.
 const CACHE_ADDITIVE = new Set(['claude', 'claude-native', 'cc-shim', 'claude-code']);
@@ -190,7 +192,7 @@ function concurrency(intervals) {
 
 // Per-call and per-task numbers for one group of runs (rs) and matched transcripts (ts). Numbers only.
 //   calls: every request: transcript requests (in+cache read+cache create) and receipt per_request_tokens of any engine
-//          (input_tokens + cached_input_tokens, the same additive reading as the transcripts); usage-less receipt rows count in n_usage_null.
+//          (Anthropic family: input_tokens + cached_input_tokens; OpenAI-style: input_tokens, see CACHE_ADDITIVE); usage-less receipt rows count in n_usage_null.
 //   tasks: one per transcript, plus one per run that carries a receipt and has no transcript: peak = largest single request input,
 //          cumulative = sum of request inputs, reqs = request count.
 function groupMetrics(rs, ts) {
@@ -199,8 +201,9 @@ function groupMetrics(rs, ts) {
   const rn = (q, k) => (q && typeof q[k] === 'number' && Number.isFinite(q[k]) ? q[k] : null);
   const task = (ins) => { if (!ins.length) return; peak.push(ins.reduce((a, b) => (b > a ? b : a), 0)); cum.push(ins.reduce((a, b) => a + b, 0)); reqs.push(ins.length); };
   for (const t of ts) {
-    const ins = t.reqs.map((q) => q.in + q.cr + q.cc);
-    for (const q of t.reqs) { callIn.push(q.in + q.cr + q.cc); callOut.push(q.out); }
+    const tin = (q) => (q.in || 0) + (q.cr || 0) + (q.cc || 0); // a missing field counts as 0, never NaN
+    const ins = t.reqs.map(tin);
+    for (const q of t.reqs) { callIn.push(tin(q)); callOut.push(q.out); }
     task(ins);
   }
   const tsIds = new Set(ts.map((t) => t.toolUseId));
@@ -235,8 +238,11 @@ function buildStats(opts) {
   for (const r of runs) slot(classifyEngine(r.runner, r.model)).runs.push(r);
   const sizeById = new Map(runs.map((r) => [r.id, r.size || null]));
   for (const t of trs) t.size = sizeById.get(t.toolUseId) || null;
-  // run ids are unique (collectRuns keys a Map by run_id), so toolUseId -> run is exact. The flag is set on the run itself, so the receipt of a
-  // run with a transcript is skipped in every grouping (engine, size, overall) even when the run and its transcript land in different engine buckets.
+  // Join key: a claude-native run_id IS the Agent tool_use id (hooks/dispatch-model-guard.js: run_id = input.tool_use_id) and a transcript's
+  // meta toolUseId is that same id, so toolUseId === run id (locked by test 16). Run ids are unique (collectRuns keys a Map by run_id).
+  // hasTranscript is set on the run itself from the transcripts that are counted: every matched transcript, worktree or not, enters the
+  // 'sonnet-subagent' bucket (the -wt bucket is only a duplicate view and is excluded from totals), so the run's receipt is skipped in every
+  // grouping (engine, size, overall) even when the run and its transcript land in different engine buckets.
   const trIds = new Set(trs.map((t) => t.toolUseId));
   for (const r of runs) r.hasTranscript = trIds.has(r.id);
   for (const t of trs) { slot('sonnet-subagent').trs.push(t); if (t.worktree) slot('sonnet-subagent-wt').trs.push(t); }

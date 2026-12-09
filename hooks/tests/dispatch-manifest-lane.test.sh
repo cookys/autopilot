@@ -107,7 +107,7 @@ for f in "$HETERO" "$AUTHOR"; do
 done
 
 # size: the manifest carries a top-level `size` (XS|S|M|L|XL): $AUTOPILOT_DISPATCH_SIZE, else the brief's `Size:` header, else null.
-# Anything outside the five values is null (never guessed). RED on the base: the rails wrote no top-level `size` key ('<absent>').
+# Anything outside the five values is null (never guessed); a header size is case-normalized (m -> M). RED on the base: the rails wrote no top-level `size` key ('<absent>').
 SZM="$(brief szm.txt 'Engine: sonnet | Role: implementer | Lane: x | Size: M\n\ncreate ok.txt\n')"
 SZBAD="$(brief szbad.txt 'Engine: sonnet | Role: implementer | Lane: x | Size: HUGE\n\ncreate ok.txt\n')"
 SZLOW="$(brief szlow.txt 'Engine: sonnet | Role: implementer | Lane: x | Size: m\n\ncreate ok.txt\n')"
@@ -116,7 +116,7 @@ for rail in hetero author; do
   eq "M" "$(size_of $rail "$SZM" "$TEST_TMP/s-$rail-m")" "$rail: brief Size: M -> manifest size M"
   eq "<null>" "$(size_of $rail "$NONE" "$TEST_TMP/s-$rail-none")" "$rail: no Size -> null"
   eq "<null>" "$(size_of $rail "$SZBAD" "$TEST_TMP/s-$rail-bad")" "$rail: invalid Size -> null"
-  eq "<null>" "$(size_of $rail "$SZLOW" "$TEST_TMP/s-$rail-low")" "$rail: lowercase Size -> null"
+  eq "M" "$(size_of $rail "$SZLOW" "$TEST_TMP/s-$rail-low")" "$rail: lowercase brief Size m -> M (header is case-normalized)"
   eq "XL" "$(size_of $rail "$SZM" "$TEST_TMP/s-$rail-env" AUTOPILOT_DISPATCH_SIZE=XL)" "$rail: env beats brief"
   eq "<null>" "$(size_of $rail "$SZM" "$TEST_TMP/s-$rail-envbad" AUTOPILOT_DISPATCH_SIZE=large)" "$rail: invalid env is null, does not fall through to the brief"
   eq "<null>" "$(size_of $rail "$SZM" "$TEST_TMP/s-$rail-envlow" AUTOPILOT_DISPATCH_SIZE=m)" "$rail: lowercase env is null, not folded"
@@ -127,7 +127,13 @@ eq "null" "$(. "$LIB"; unset AUTOPILOT_DISPATCH_SIZE; dispatch_size_json "$TEST_
 eq "" "$(. "$LIB"; AUTOPILOT_DISPATCH_SIZE=large dispatch_size_value "$SZM")" "resolver: invalid env, brief M -> empty"
 eq "M" "$(. "$LIB"; unset AUTOPILOT_DISPATCH_SIZE; dispatch_size_value "" '{"engine": null,"size":"M","lane": null}')" "resolver: header json without a space after the colon"
 eq "M" "$(. "$LIB"; unset AUTOPILOT_DISPATCH_SIZE; dispatch_size_value "" '{"size"  :   "M"}')" "resolver: header json with extra spaces"
-eq "" "$(. "$LIB"; unset AUTOPILOT_DISPATCH_SIZE; dispatch_size_value "" '{"size": "m"}')" "resolver: lowercase header size -> empty"
+eq "M" "$(. "$LIB"; unset AUTOPILOT_DISPATCH_SIZE; dispatch_size_value "" '{"size": "m"}')" "resolver: lowercase header size -> M"
+eq "XL" "$(. "$LIB"; unset AUTOPILOT_DISPATCH_SIZE; dispatch_size_value "" '{"size": "xl"}')" "resolver: lowercase xl -> XL"
+eq "" "$(. "$LIB"; unset AUTOPILOT_DISPATCH_SIZE; dispatch_size_value "" '{"extra": {"size": "S"}, "lane": null}')" "resolver: size only inside a nested object -> empty"
+eq "L" "$(. "$LIB"; unset AUTOPILOT_DISPATCH_SIZE; dispatch_size_value "" '{"extra": {"size": "S"}, "size": "L"}')" "resolver: nested size ignored, top-level size wins"
+eq "L" "$(. "$LIB"; unset AUTOPILOT_DISPATCH_SIZE; dispatch_size_value "" '{"size": "S", "size": "L"}')" "resolver: duplicated top-level key takes the last (JSON semantics)"
+eq "" "$(. "$LIB"; unset AUTOPILOT_DISPATCH_SIZE; dispatch_size_value "" '{"size": ')" "resolver: unparsable header -> empty"
+eq "" "$(. "$LIB"; unset AUTOPILOT_DISPATCH_SIZE; dispatch_size_value "" '["size", "M"]')" "resolver: non-object header -> empty"
 eq "null" "$(. "$LIB"; unset AUTOPILOT_DISPATCH_SIZE; dispatch_size_json "$SZM" "" "")" "resolver: resolved-size snapshot (empty) wins over the brief"
 eq "\"L\"" "$(. "$LIB"; AUTOPILOT_DISPATCH_SIZE=S dispatch_size_json "$SZM" "" L)" "resolver: resolved-size snapshot L wins over a later env"
 eq "XL" "$(. "$LIB"; DISPATCH_POOL_JSON_CACHE=null; printf '{"x":0%s}' "$(AUTOPILOT_DISPATCH_SIZE=S dispatch_attr_fields "$SZM" grok "" "" '{"size": "M"}' XL)" | node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(0,"utf8")).size))')" "attr_fields: 6th argument (snapshot) is what the manifest records"

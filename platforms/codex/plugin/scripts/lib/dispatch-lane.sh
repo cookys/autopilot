@@ -81,8 +81,7 @@ dispatch_brief_header_json() {
 
 # dispatch_size_value [prompt-file] [brief-header-json]  prints XS|S|M|L|XL or the empty string. Source order: $AUTOPILOT_DISPATCH_SIZE,
 # then the brief header Size (from the given header json, else parsed from the file). Anything outside the five values is "" (never guessed,
-# no case folding). A non-empty $AUTOPILOT_DISPATCH_SIZE always decides: an invalid value is "" and does NOT fall through to the brief.
-# The header json comes from dispatch_brief_header_json, whose values never contain a double quote, so the first "size" key is the real one.
+# no case folding for the env; a header size is upper-cased first). A non-empty $AUTOPILOT_DISPATCH_SIZE always decides: an invalid value is "" and does NOT fall through to the brief.
 dispatch_size_value() {
   local v="${AUTOPILOT_DISPATCH_SIZE:-}" h="${2:-}"
   if [ -n "$v" ]; then
@@ -90,10 +89,10 @@ dispatch_size_value() {
     return 0
   fi
   [ -n "$h" ] || h="$(dispatch_brief_header_json "${1:-}")"
-  if [[ "$h" =~ \"size\"[[:space:]]*:[[:space:]]*\"([^\"]*)\" ]]; then
-    v="${BASH_REMATCH[1]}"
-    case "$v" in XS|S|M|L|XL) printf '%s' "$v" ;; esac
-  fi
+  # Only the top-level "size" of the outermost header object counts (nested objects are ignored, a duplicated key takes the last, as JSON does);
+  # the value is trimmed and upper-cased ("m" -> M). Unparsable json, a non-object or a non-string size gives "" (null), never a guess.
+  v="$(node -e 'try{const o=JSON.parse(process.argv[1]);if(o&&typeof o==="object"&&!Array.isArray(o)&&typeof o.size==="string")process.stdout.write(o.size.trim().toUpperCase())}catch(e){}' "$h" 2>/dev/null)"
+  case "$v" in XS|S|M|L|XL) printf '%s' "$v" ;; esac
   return 0
 }
 

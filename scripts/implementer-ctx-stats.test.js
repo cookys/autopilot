@@ -318,7 +318,34 @@ test('14 a run with a matched transcript is counted once even when run and trans
   assert.strictEqual(r.engines['sonnet-subagent'].by_size.S.n_transcripts, 1);
 });
 
-test('15 a transcript whose toolUseId matches no run does not inherit a size and is not counted at all (filtered before grouping)', () => {
+test('15 a transcript whose toolUseId matches no ledger implementer run is not counted (test 6 filter); a matched run without a size is a null-size row in 未標 and inherits nothing', () => {
   const r = M.buildStats(opts(sizeFixture()));
-  assert.strictEqual(r.engines['sonnet-subagent'].n_transcripts, 2); // x1 (toolu_not_impl) dropped, so it cannot inflate any group
+  const sm = r.engines['sonnet-subagent'];
+  assert.strictEqual(sm.n_transcripts, 2); // x1 (toolu_not_impl) matches no run: dropped before grouping, so it cannot inflate any group
+  assert.strictEqual(sm.by_size[M.UNLABELED].n_transcripts, 1); // toolu_impl2: a run with no size -> size null, 未標
+  assert.strictEqual(sm.by_size.M.n_transcripts, 1); // only toolu_impl1 (size M); the sizeless one did not take M
+  assert.strictEqual(r.by_size[M.UNLABELED].n_transcripts, 1);
+});
+
+test('16 join key: a claude-native run_id is the Agent tool_use id, which is also the transcript toolUseId', () => {
+  const g = fs.readFileSync(path.join(__dirname, '..', 'hooks', 'dispatch-model-guard.js'), 'utf8');
+  assert.ok(/const runId = String\(input\.tool_use_id/.test(g) && /run_id: runId,/.test(g)); // the writer of the ledger run_id
+  const f = sizeFixture();
+  const r = M.buildStats(opts(f));
+  assert.strictEqual(r.engines['sonnet-subagent'].by_size.M.n_transcripts, 1); // toolUseId === run id => the transcript took the run's size
+});
+
+test('17 a worktree transcript is counted in sonnet-subagent (only the -wt bucket is a duplicate view): its parent receipt counts once, the -wt bucket adds nothing to totals', () => {
+  const f = fixture(); // toolu_impl1 transcript is a worktree one
+  fs.appendFileSync(path.join(f.state, 'dispatch-usage-202612.jsonl'), JSON.stringify({ role: 'implementer', run_id: 'toolu_impl1', runner: 'claude-native', model: 'sonnet', status: 'committed', started_at: NOW - 600, size: 'S', per_request_tokens: [{ input_tokens: 5, cached_input_tokens: 5, output_tokens: 5 }] }) + '\n');
+  const r = M.buildStats(opts(f));
+  assert.strictEqual(r.engines['sonnet-subagent-wt'].n_transcripts, 1);
+  assert.strictEqual(r.by_size.S.n_transcripts, 1); // not 2: the -wt copy is excluded from totals
+  assert.strictEqual(r.by_size.S.call_input.n, 2); // transcript's 2 requests only; the receipt row is not a third
+});
+
+test('18 a request with a missing cache field counts as 0 and never turns the distributions into NaN', () => {
+  const g = M.groupMetrics([], [{ toolUseId: 'x', reqs: [{ in: 5, out: 1 }, { in: 7, cr: 3, cc: 2, out: 1 }] }]);
+  assert.strictEqual(g.call_input.max, 12); assert.strictEqual(g.call_input.p50, 5);
+  assert.strictEqual(g.task_cum_input.max, 17);
 });

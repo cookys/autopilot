@@ -48,7 +48,7 @@ git init --bare -q -b develop "$ORIGIN"
 git clone -q "$ORIGIN" "$SBX" 2>/dev/null
 git -C "$SBX" checkout -q -b develop 2>/dev/null || true
 git -C "$SBX" config user.name "Grok Repo Author"
-git -C "$SBX" config user.email "noreply@anthropic.com"
+git -C "$SBX" config user.email "u76fe0940@users.noreply.github.com"
 git -C "$SBX" config commit.gpgsign false
 git -C "$SBX" commit -q --allow-empty -m "base"
 git -C "$SBX" push -q -u origin develop
@@ -133,8 +133,8 @@ assert_eq "committed" "$(json_get "$OUT" status)" "detached grok from repo statu
 SHA_1="$(git -C "$SBX" rev-parse feat/grok-detached-repo)"
 assert_neq "$BASE_SHA" "$SHA_1" "detached grok created a new commit"
 assert_eq "Grok Repo Author" "$(git -C "$SBX" log -1 --pretty=%an "$SHA_1")" "detached grok commit author name matches repo config"
-assert_eq "noreply@anthropic.com" "$(git -C "$SBX" log -1 --pretty=%ae "$SHA_1")" "detached grok commit author email matches repo config"
-assert_eq "noreply@anthropic.com" "$(git -C "$SBX" log -1 --pretty=%ce "$SHA_1")" "detached grok commit committer email matches repo config"
+assert_eq "u76fe0940@users.noreply.github.com" "$(git -C "$SBX" log -1 --pretty=%ae "$SHA_1")" "detached grok commit author email matches repo config"
+assert_eq "u76fe0940@users.noreply.github.com" "$(git -C "$SBX" log -1 --pretty=%ce "$SHA_1")" "detached grok commit committer email matches repo config"
 assert_not_contains "$(git -C "$SBX" log -1 --pretty='%an %ae %cn %ce' "$SHA_1")" "placeholder-id" "detached grok commit never uses placeholder-id"
 GATE_OUT="$(check_push_identity_gate "$SBX" "refs/heads/feat/grok-detached-repo" "$SHA_1" 2>&1)"; GATE_RC=$?
 assert_eq "0" "$GATE_RC" "test-identity-gate allows pushing detached grok commit ($GATE_OUT)"

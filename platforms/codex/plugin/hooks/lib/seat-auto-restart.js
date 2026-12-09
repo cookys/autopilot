@@ -55,9 +55,9 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
     const ft = require('../../scripts/lib/fleet-task.js');
     const addr = ft.ownerAddress();
     if (!addr) return remember(state, tier, action, { outcome: 'skip-no-address' });
-    const member = addr.slice(addr.lastIndexOf('/') + 1);
+    const member = normMember(addr);
     const excl = Array.isArray(config.autoRestartExclude) ? config.autoRestartExclude : [];
-    if (excl.includes(member)) return remember(state, tier, action, { outcome: 'skip-excluded' });
+    if (excl.some((x) => normMember(x) === member)) return remember(state, tier, action, { outcome: 'skip-excluded' });
     if (typeof memberGate === 'function') { const g = memberGate(member); if (g) return remember(state, tier, action, { outcome: g }); }
     const stamp = path.join(stateDir, `autorestart-${member}.stamp`);
     try {

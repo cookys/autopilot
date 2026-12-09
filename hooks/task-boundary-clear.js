@@ -4,10 +4,13 @@
  *
  * Natural breakpoint (context lifecycle slice 3), in two steps so a running piece of work is never cut:
  *  1. PostToolUse on task_result `done`: only MARK the session (`boundaryPending` in the context-budget state file). No clear.
- *  2. Stop (the turn ended): if nothing is in flight (no running dispatch, background command, schedule or typed waiting_on;
- *     scripts/lib/handoff-profiles/common.js inFlightSource) and the CURRENT context (transcript tail, not the stale
- *     `lastContext`) is >= context_budget.boundary_clear_min (default 120000; 0 disables), ask the courier for `fleet seat clear`.
- *     Busy: the mark stays and the next Stop retries. Below the minimum or unmeasurable: the mark is dropped.
+ *  2. Stop (the turn ended): if nothing is in flight (only `dispatch_running` and `background_commands` from
+ *     scripts/lib/handoff-profiles/common.js inFlightSource count; schedules and typed waiting_on do NOT, a seat waiting after
+ *     done must still clear) and the CURRENT context (transcript tail, not the stale `lastContext`) is
+ *     >= context_budget.boundary_clear_min (default 120000; 0 disables), ask the courier for `fleet seat clear`.
+ *     Busy, or the in-flight probe throws / times out / returns a non-object (fail-closed = busy): the mark stays and the next Stop
+ *     retries. The mark is also kept on outcomes failed, error, skip-cooldown, skip-backoff; every other outcome drops it
+ *     (only if the mark's `at` is unchanged, so a mark written meanwhile survives).
  * The request goes through hooks/lib/seat-auto-restart.js (auto_restart switch, auto_restart_exclude, the positive whitelist
  * auto_restart_include for this early path, 10 min cooldown). Only `result: "done"` marks. Subagent payloads are skipped.
  * Fail-open: any error exits 0, never blocks.
@@ -53,16 +56,25 @@ function onStop(payload) {
   let st;
   try { st = JSON.parse(fs.readFileSync(p.file, 'utf8')); } catch { return; }
   if (!st || !st.boundaryPending) return;
-  const { inFlightSource, inFlightBusy } = require('../scripts/lib/handoff-profiles/common.js');
-  let busy = false;
+  const { inFlightSource } = require('../scripts/lib/handoff-profiles/common.js');
+  let busy = true; // fail-closed: any probe failure keeps the mark
   try {
-    busy = inFlightBusy(inFlightSource({ timeoutMs: 1500, cwd: payload.cwd || process.cwd(), env: process.env, sessionId: p.sid }));
-  } catch { busy = false; }
+    const sec = inFlightSource({ timeoutMs: 1500, cwd: payload.cwd || process.cwd(), env: process.env, sessionId: p.sid });
+    if (sec && typeof sec === 'object') {
+      busy = ['dispatch_running', 'background_commands'].some((k) => Array.isArray(sec[k]) && sec[k].length > 0);
+    }
+  } catch { busy = true; }
   if (busy) return; // keep the mark; the next Stop retries
   const tokens = typeof payload.transcript_path === 'string' ? p.lib.readContextTokens(payload.transcript_path) : null;
   const { requestAtBoundary } = require('./lib/seat-auto-restart.js');
   const out = requestAtBoundary({ sid: p.sid, state: st, stateDir: p.stDir, config: cfg, contextTokens: tokens });
-  updateState(p.lib, p.file, (cur) => { delete cur.boundaryPending; if (st.autoRestart) cur.autoRestart = st.autoRestart; });
+  const KEEP = ['failed', 'error', 'skip-cooldown', 'skip-backoff'];
+  const keep = !out || KEEP.includes(out.outcome);
+  const readAt = st.boundaryPending.at;
+  updateState(p.lib, p.file, (cur) => {
+    if (!keep && cur.boundaryPending && cur.boundaryPending.at === readAt) delete cur.boundaryPending;
+    if (st.autoRestart) cur.autoRestart = Object.assign({}, cur.autoRestart, st.autoRestart);
+  });
   if (out && out.outcome === 'requested') process.stderr.write(`task-boundary-clear: turn ended at a task boundary with ${tokens} tokens, seat clear requested.\n`);
 }
 
@@ -72,7 +84,7 @@ function main() {
   if (!payload || payload.agent_id) return;
   const tool = String(payload.tool_name || '');
   if (/(^|__)task_result$/.test(tool)) mark(payload);
-  else if (!tool && (payload.hook_event_name === 'Stop' || payload.stop_hook_active !== undefined || payload.hook_event_name === undefined)) onStop(payload);
+  else if (!tool && (payload.hook_event_name === 'Stop' || payload.stop_hook_active !== undefined)) onStop(payload);
 }
 
 try { main(); } catch { /* fail-open */ }

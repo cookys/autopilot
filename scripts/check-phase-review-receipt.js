@@ -19,7 +19,7 @@
  *   Packets members are not supported yet: validate those with --packets, separately.
  *
  * Mode E: new-mechanism merge gate (M6; rules in scripts/lib/new-mechanism-gate.js, managed paths in scripts/lib/managed-paths.json)
- *   Flags: --mech-gate [--push] --base <rev> [--tip <rev|tree>] [--message-file <f>] [--plan-repo-root <dir>] [--ledger <dir> | --receipt <file>] [--repo-root <r>]
+ *   Flags: --mech-gate [--push] [--base <rev>] [--tip <rev|tree>] [--message-file <f>] [--plan-repo-root <dir>] [--ledger <dir> | --receipt <file>] [--repo-root <r>]
  *   Prints one JSON line {gate,result,reason,...}; exit 1 only on result=block; the gate's own failure passes (fail_open) with a patrol notice.
  *
  * Mode B: plan-artifact / dispositions validation
@@ -95,7 +95,7 @@ function printUsage() {
     node scripts/check-phase-review-receipt.js --ledger <dir> --phase <id> --branch <b> --phase-base <sha> [--repo-root <r>] [--post-head-ledger <file> --post-head-target <ref>]
 
   Mode E (New-mechanism merge gate, M6):
-    node scripts/check-phase-review-receipt.js --mech-gate [--push] --base <rev> [--tip <rev|tree>] [--message-file <f>] [--plan-repo-root <dir>] [--ledger <dir> | --receipt <file>] [--repo-root <r>]
+    node scripts/check-phase-review-receipt.js --mech-gate [--push] [--base <rev>] [--tip <rev|tree>] [--message-file <f>] [--plan-repo-root <dir>] [--ledger <dir> | --receipt <file>] [--repo-root <r>]
 
   Mode C (Review packet set — a range too big for one packet, split by path):
     node scripts/check-phase-review-receipt.js --packets <packets.json> --ledger <dir> --branch <b> --phase-base <sha> [--repo-root <r>]
@@ -133,8 +133,8 @@ Flags:
   --post-head-target <ref>          Required with --post-head-ledger (and refused without it): the line the branch merges into
                                     (normally origin/develop) as it was before this work. Resolved to a sha once. It must descend
                                     from --phase-base and must NOT contain the last reviewed head (so not the tip, the branch, or
-                                    a line that already took the work) and must lie on the first-parent history of
-                                    refs/remotes/origin/develop (fixed, not a flag; fetch first; a side branch is refused). Own commits are head..tip
+                                    a line that already took the work) and must lie on the first-parent history of the resolved mainline
+                                    (autopilot.trunk -> origin/HEAD -> origin/develop -> origin/main; not a flag; fetch first; a side branch is refused). Own commits are head..tip
                                     minus what that sha reaches.
   --phase-base <sha>                Expected phase base commit sha (mandatory for review mode)
   --repo-root <r>                   Path to repository root (defaults to cwd)
@@ -2371,7 +2371,7 @@ function main() {
     process.exit(0);
   }
   if (flags['post-head-target-ref'] !== undefined) {
-    console.error('--post-head-target-ref was removed: the mainline is fixed at refs/remotes/origin/develop (run git fetch origin first); refusing instead of ignoring the flag');
+    console.error('--post-head-target-ref was removed: the mainline is resolved from autopilot.trunk / origin/HEAD / origin/develop / origin/main (run git fetch origin first); refusing instead of ignoring the flag');
     process.exit(1);
   }
 

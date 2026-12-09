@@ -142,4 +142,22 @@ neg "pm_adjudicated missing --generation" "${OKARGS[@]}" --review-json "$TEST_TM
 # a non-passing review without the adjudication flag is still refused and writes nothing
 neg "FIX without --pm-adjudicated" "${OKARGS[@]}" --review-json "$TEST_TMP/review-v-fix.json"
 
+# main-only repo (no develop branch, only origin/main): omitting --base resolves trunk via origin/main
+RM="$TEST_TMP/repo-main-only"; mkdir -p "$RM/scripts" "$RM/docs"
+git -C "$RM" init -q -b main
+printf '# plan\n```yaml\nscope:\n  - { id: demo, repo: autopilot, paths: [scripts/demo.js] }\n```\n' > "$RM/docs/plan.md"
+echo base > "$RM/README.md"
+git -C "$RM" add -A; git -C "$RM" commit -q -m base
+MPLAN=$(git -C "$RM" rev-parse HEAD)
+git -C "$RM" update-ref refs/remotes/origin/main "$MPLAN"
+git -C "$RM" switch -q -c feat-m; echo 'module.exports = 1;' > "$RM/scripts/demo.js"
+git -C "$RM" add -A; git -C "$RM" commit -q -m impl
+MTIP=$(git -C "$RM" rev-parse HEAD)
+git -C "$RM" switch -q main
+mkrev "$MTIP" mainonly
+MOUT="$TEST_TMP/out-main"
+mo=$("$SCRIPT" --repo-root "$RM" --out-dir "$MOUT" --plan "docs/plan.md@$MPLAN" --id demo --impl-branch feat-m --review-json "$TEST_TMP/review-mainonly.json" --pm-msg "$PM" 2>&1)
+assert_eq "$?" "0" "main-only repo without --base succeeds ($mo)"
+assert_file_exists "$MOUT/mech-receipt-demo.json"
+
 finalize_test

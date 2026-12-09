@@ -163,6 +163,48 @@ OUT=$(TGT=$B0 MAINLINE=develop run "$TEST_TMP/t7ok.json" mc10); assert_exit_code
 OUT=$(TGT=side MAINLINE=develop MAINLINE_REF=side run "$TEST_TMP/good.json" mc10); assert_exit_code "$?" "1" "T7d: target = side with the environment trying to name the mainline still fails (the mainline is fixed)"
 g update-ref -d refs/remotes/origin/develop
 OUT=$(node "$SCRIPT" --ledger "$L" --phase P --branch mc10 --phase-base "$B0" --repo-root "$R" --post-head-ledger "$TEST_TMP/t7ok.json" --post-head-target "$B0" 2>&1); assert_exit_code "$?" "1" "T7c: without refs/remotes/origin/develop it fails closed"; assert_contains "$OUT" "run git fetch origin first" "T7c: tells to fetch"
+
+# M: mainline resolution (origin/main-only repo, 4-step precedence autopilot.trunk > origin/HEAD > origin/develop > origin/main, all-missing)
+g checkout -q -b tr_main "$B0"; echo tm > "$R/tm.txt"; g add tm.txt; g commit -qm tm; TR_MAIN=$(g rev-parse HEAD)
+g checkout -q -b tr_dev "$B0"; echo td > "$R/td.txt"; g add td.txt; g commit -qm td; TR_DEV=$(g rev-parse HEAD)
+g checkout -q -b tr_head "$B0"; echo th > "$R/th.txt"; g add th.txt; g commit -qm th; TR_HEAD=$(g rev-parse HEAD)
+g checkout -q -b tr_cfg "$B0"; echo tc > "$R/tc.txt"; g add tc.txt; g commit -qm tc; TR_CFG=$(g rev-parse HEAD)
+g checkout -q work
+run_raw() { node "${SCRIPT_UNDER:-$SCRIPT}" --ledger "$L" --phase P --branch work --phase-base "$B0" --repo-root "$R" --post-head-ledger "$TEST_TMP/good.json" --post-head-target "$1" 2>&1; }
+clear_trunks() {
+  g config --unset autopilot.trunk >/dev/null 2>&1 || true
+  g symbolic-ref -d refs/remotes/origin/HEAD >/dev/null 2>&1 || true
+  for r in refs/remotes/origin/develop refs/remotes/origin/main refs/remotes/origin/sym refs/remotes/origin/cfg; do
+    g update-ref -d "$r" >/dev/null 2>&1 || true
+  done
+}
+# M1: origin/main-only repo (no origin/develop)
+clear_trunks
+g update-ref refs/remotes/origin/main "$TR_MAIN"
+OUT=$(run_raw "$TR_MAIN"); assert_exit_code "$?" "0" "M1a: origin/main-only repo accepts target on origin/main ($OUT)"
+OUT=$(run_raw side); assert_exit_code "$?" "1" "M1b: origin/main-only repo still refuses side branch off origin/main"; assert_contains "$OUT" "is not on the first-parent history of refs/remotes/origin/main" "M1b: names refs/remotes/origin/main"
+# M2: origin/develop > origin/main
+g update-ref refs/remotes/origin/develop "$TR_DEV"
+OUT=$(run_raw "$TR_DEV"); assert_exit_code "$?" "0" "M2a: origin/develop takes precedence over origin/main"
+OUT=$(run_raw "$TR_MAIN"); assert_exit_code "$?" "1" "M2b: origin/main target rejected when origin/develop exists"; assert_contains "$OUT" "refs/remotes/origin/develop" "M2b: names origin/develop"
+# M3: origin/HEAD > origin/develop > origin/main
+g update-ref refs/remotes/origin/sym "$TR_HEAD"
+g symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/sym
+OUT=$(run_raw "$TR_HEAD"); assert_exit_code "$?" "0" "M3a: origin/HEAD takes precedence over origin/develop and origin/main"
+OUT=$(run_raw "$TR_DEV"); assert_exit_code "$?" "1" "M3b: origin/develop target rejected when origin/HEAD points elsewhere"; assert_contains "$OUT" "refs/remotes/origin/sym" "M3b: names origin/HEAD target"
+# M4: autopilot.trunk > origin/HEAD > origin/develop > origin/main
+g update-ref refs/remotes/origin/cfg "$TR_CFG"
+g config autopilot.trunk refs/remotes/origin/cfg
+OUT=$(run_raw "$TR_CFG"); assert_exit_code "$?" "0" "M4a: autopilot.trunk takes precedence over origin/HEAD, origin/develop, origin/main"
+OUT=$(run_raw "$TR_HEAD"); assert_exit_code "$?" "1" "M4b: origin/HEAD target rejected when autopilot.trunk points elsewhere"; assert_contains "$OUT" "refs/remotes/origin/cfg" "M4b: names autopilot.trunk"
+# M4c: unresolvable autopilot.trunk falls through to origin/HEAD
+g config autopilot.trunk refs/remotes/origin/no-such-trunk
+OUT=$(run_raw "$TR_HEAD"); assert_exit_code "$?" "0" "M4c: unresolvable autopilot.trunk falls through to origin/HEAD"
+# M5: all 4 trunk refs missing -> fails closed and names all 4 checked refs
+clear_trunks
+OUT=$(run_raw "$B0"); assert_exit_code "$?" "1" "M5: all mainline refs missing fails closed"
+assert_contains "$OUT" "autopilot.trunk, origin/HEAD, origin/develop, origin/main" "M5: lists all 4 checked refs"
+assert_contains "$OUT" "run git fetch origin first" "M5: tells to fetch"
 g checkout -q work
 
 # U: merges that take one side whole or drop a side: git diff-tree --cc lists nothing for them, the re-merge does

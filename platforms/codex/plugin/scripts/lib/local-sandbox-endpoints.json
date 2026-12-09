@@ -6,5 +6,5 @@
     "qwen_local"
   ],
   "local_gateway_hosts": [],
-  "endpoint_max_running": {}
+  "endpoint_max_running": { "qwen4_35b_local": 16 }
 }

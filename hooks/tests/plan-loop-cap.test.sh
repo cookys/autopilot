@@ -176,4 +176,22 @@ set -e
 assert_neq "$CHECK_RC" "0" "a plan receipt with an undisposed Critical is rejected"
 assert_contains "$(cat "$WORK/check.err")" "disposition" "the rejection names the missing disposition"
 
+# Reverse probe: a plan receipt at generation 5 is past the plan cap (4) and is refused by the checker.
+node -e '
+const fs = require("fs");
+const a = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+a.generation = 5;
+fs.writeFileSync(process.argv[2], JSON.stringify(a));
+' "$WORK/g4.out" "$WORK/g5.out"
+disp_for 5 "$WORK/g5.out"
+printf '%s\n' '# Plan' '' '## Design' 'delta' > "$WORK/repo/plan.md"
+set +e
+node "$CHECK" --plan-artifact "$WORK/g5.out" --dispositions "$WORK/d5.json" \
+  --plan-file "$WORK/repo/plan.md" --rubric-file "$WORK/repo/rubric.md" >"$WORK/check5.out" 2>"$WORK/check5.err"
+CHECK5_RC=$?
+set -e
+assert_neq "$CHECK5_RC" "0" "a plan receipt at generation 5 is rejected"
+
+assert_contains "$(cat "$WORK/check5.err")" "exceeds the plan cap" "the rejection names the plan cap"
+
 finalize_test

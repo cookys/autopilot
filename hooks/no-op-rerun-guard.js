@@ -387,6 +387,46 @@ function logRow(input, decided) {
   });
 }
 
+// The decision already means "this command already ran". Print that WARN once per streak.
+// An allow for the same key starts a new streak, so the next repeat can warn again.
+function warnOnceFile() {
+  return path.join(stateDir(process.env), 'warn-once.json');
+}
+
+function readWarnOnce() {
+  try {
+    const map = JSON.parse(fs.readFileSync(warnOnceFile(), 'utf8'));
+    if (map && typeof map === 'object' && !Array.isArray(map)) return map;
+  } catch { /* empty */ }
+  return {};
+}
+
+function writeWarnOnce(map) {
+  try {
+    const file = warnOnceFile();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(map));
+  } catch { /* fail open */ }
+}
+
+function clearWarn(key) {
+  if (!key) return;
+  const map = readWarnOnce();
+  const id = String(key);
+  if (!map[id]) return;
+  delete map[id];
+  writeWarnOnce(map);
+}
+
+function firstWarn(key) {
+  const map = readWarnOnce();
+  const id = String(key || 'warn');
+  if (map[id]) return false;
+  map[id] = 1;
+  writeWarnOnce(map);
+  return true;
+}
+
 function main() {
   const mode = resolveMode(process.env);
   if (mode === 'off') process.exit(0);
@@ -432,7 +472,12 @@ function main() {
       phase: 'message', worktreeReal: worktree, head, body, taskId, turnId, stateDir: dir, mode,
     });
   }
-  if (!decided || decided.decision === 'allow' || !decided.rule) process.exit(0);
+  if (!decided) process.exit(0);
+  if (decided.decision === 'allow') {
+    clearWarn(decided.key);
+    process.exit(0);
+  }
+  if (!decided.rule) process.exit(0);
   logRow(input, decided);
   if (decided.decision === 'block') {
     process.stderr.write(`BLOCKED: ${REASON}\n`);
@@ -441,6 +486,7 @@ function main() {
   if (decided.decision === 'would_block') {
     process.exit(0);
   }
+  if (!firstWarn(decided.key || command)) process.exit(0);
   const line = `WARN: ${REASON} (${decided.rule})`;
   process.stderr.write(`${line}\n`);
   if (event === 'PreToolUse') {

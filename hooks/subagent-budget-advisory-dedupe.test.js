@@ -56,6 +56,7 @@ function run(box, { address, session, prompt, transcript, mode, cwd }) {
     AUTOPILOT_HOOK_LOG: 'off',
     AUTOPILOT_AGENT_ACTIVITY: '0',
     AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX: '0',
+    AUTOPILOT_SUBAGENT_BUDGET_ROOT_TURNS_PER_HOUR_MAX: '1',
     AUTOPILOT_TICKET_BUDGET: '0',
     AUTOPILOT_CONFIG_FILE: path.join(box.home, 'no-config.json'),
   };
@@ -126,6 +127,12 @@ test('non-PM allow: both number-different lines emit and no dedupe file is writt
     agentFile(dir, 'agent-b.jsonl', [turn('m2', iso)]);
     const b = run(box, { address, session: 'sess2', prompt: 'do work again', transcript });
     assert.match(b.stdout, /additionalContext/);
+    assert.match(b.stdout, /last 60 min/);
+    const under = run(box, {
+      address, session: 'sess-under', prompt: 'quiet', transcript, mode: 'warn',
+    });
+    assert.equal(under.status, 0, under.stderr);
+    assert.equal(under.stdout, '');
     assert.equal(fs.existsSync(path.join(box.xdg, 'autopilot', 'advisory-dedupe')), false);
   } finally {
     fs.rmSync(box.root, { recursive: true, force: true });

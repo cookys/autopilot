@@ -1457,6 +1457,51 @@ test('subagent-refill-hint ON (config or env): SubagentStop queues child end AND
   fs.rmSync(sb2.root, { recursive: true, force: true });
 });
 
+test('狀態未知 prints once per outage and again after the hub file is cleared', () => {
+  const sb = sandbox();
+  process.env.AUTOPILOT_LIVE_DIR = sb.live;
+  const { unknownWindowText } = require(HOOK);
+  const sid = 'sess-unknown-once';
+  const plain = '狀態未知（hub timeout）：可開工清單未核對';
+  const first = unknownWindowText(sid, plain, 'timeout');
+  assert.equal(first, plain);
+  assert.ok([...first].length <= 200);
+  assert.equal(unknownWindowText(sid, plain, 'timeout'), null);
+  const file = path.join(sb.live, 'subagent-refill', sid, 'hub-unknown.json');
+  fs.unlinkSync(file);
+  assert.equal(unknownWindowText(sid, plain, 'timeout'), plain);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('escalation prints once for the same outage window', () => {
+  const sb = sandbox();
+  process.env.AUTOPILOT_LIVE_DIR = sb.live;
+  const { unknownWindowText } = require(HOOK);
+  // liveBase() is memoized on the first call in this process, which may not be sb.live.
+  const { liveBase } = require('./live-session-lib.js');
+  const { sanitizeSessionId } = require('../scripts/lib/live-state-dir.js');
+  const sid = 'sess-unknown-escalate';
+  const plain = '狀態未知（hub timeout）：可開工清單未核對';
+  const file = path.join(liveBase(), 'subagent-refill', sanitizeSessionId(sid), 'hub-unknown.json');
+  const age = () => {
+    const st = JSON.parse(fs.readFileSync(file, 'utf8'));
+    st.lastAt = Date.now() - 60 * 60 * 1000;
+    fs.writeFileSync(file, JSON.stringify(st));
+  };
+  assert.equal(unknownWindowText(sid, plain, 'timeout'), plain);
+  age();
+  // The same sentence is not printed again; the window counter still advances.
+  assert.equal(unknownWindowText(sid, plain, 'timeout'), null);
+  age();
+  assert.match(unknownWindowText(sid, plain, 'timeout'), /請回報 PM/);
+  // Same outage window, different plain text (the other hook): still one escalation line.
+  assert.equal(unknownWindowText(sid, '狀態未知（hub timeout）：另一句', 'timeout'), null);
+  const st = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(st.escalated, true);
+  assert.equal(st.count, 3);
+  fs.rmSync(path.dirname(file), { recursive: true, force: true });
+});
+
 test('subagent-refill-hint ON: a pending.json from 2 hours ago is deleted and not delivered; one from 1 minute ago still is', () => {
   const sb = sandbox();
   const sid = 'sess-stale-pending';

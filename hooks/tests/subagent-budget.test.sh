@@ -5,6 +5,8 @@
 # the live-state dir (AUTOPILOT_LIVE_DIR from lib.sh), the panel store and the decision ledger
 # (both under the scratch repo's .git), fixture transcripts. The clock is injected.
 . "$(dirname "$0")/lib.sh"
+# The PM-seat advisory dedupe state lives under XDG_RUNTIME_DIR; a private one keeps a second run on the same host green.
+export XDG_RUNTIME_DIR="$TEST_TMP/xdg"; mkdir -p -m 700 "$XDG_RUNTIME_DIR"
 
 FIX="$HOOKS_DIR/tests/lib/subagent-budget-fixture.js"
 NOW=1790000000000
@@ -149,11 +151,17 @@ mk s7b "$(same_lane 4 cardm)"
 expect_deny s7b 'Engine: sonnet\nLane: cardm\ngo' "" "KR4 other session, other lane"
 assert_eq "$((c0 + 2))" "$(cards)" "KR4 another session opens its own card"
 
-# ---- KR5: context line on every allowed dispatch ---------------------------------------------------------------------
+# ---- KR5: hour line only on the root_turns_per_hour_max hit; under the cap the allow is silent -----------
 mk s8 '[{"id":"c1","brief":["Lane: ctx"],"turns":10},{"id":"c2","brief":["Lane: small"],"turns":2}]'
 fire s8 'Engine: sonnet\nLane: other\ngo'
-assert_contains "$__RUN_STDOUT" '"additionalContext":"subagent-budget: last 60 min 12 subagent turns, ~$' "KR5 context line with hour turns and USD"
-assert_contains "$__RUN_STDOUT" "heaviest lane: ctx (10 turns, 1 dispatches)" "KR5 heaviest lane"
+assert_eq "" "$__RUN_STDOUT" "KR5 under the hour cap: silent"
+assert_eq 0 "$__RUN_EXIT" "KR5 under the hour cap: exit 0"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "KR5 under the hour cap: not denied"
+AUTOPILOT_SUBAGENT_BUDGET_ROOT_TURNS_PER_HOUR_MAX=12 fire s8 'Engine: sonnet\nLane: other\ngo'
+assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "KR5 at the hour cap takes the remind hit path"
+assert_contains "$__RUN_STDOUT" "subagent-budget: last 60 min 12 subagent turns, ~$" "KR5 hit path includes the hour line"
+assert_contains "$__RUN_STDOUT" "heaviest lane: ctx (10 turns, 1 dispatches)" "KR5 heaviest lane on the hit path"
+AUTOPILOT_SUBAGENT_BUDGET_ROOT_TURNS_PER_HOUR_MAX=400
 
 # ---- KR6: fail-open ---------------------------------------------------------------------------------------------------
 fire s1 'Engine: sonnet\nLane: alpha\ngo' "" NONE
@@ -237,7 +245,8 @@ assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "BL0209 agent_id w
 mk n1b '[{"id":"a0","brief":["Lane: nl"],"depth":1},{"id":"a1","brief":["Lane: nl"],"depth":1}]'
 fire_x n1b 'Engine: sonnet\nLane: nl\ngo' "$(sub_tp n1b a0)" a0
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "BL0209 under the ceiling from a foreman path is allowed"
-assert_contains "$__RUN_STDOUT" "additionalContext" "BL0209 under the ceiling from a foreman path gets a context line"
+assert_eq 0 "$__RUN_EXIT" "BL0209 under the ceiling from a foreman path: exit 0"
+assert_eq "" "$__RUN_STDOUT" "BL0209 under the ceiling from a foreman path: silent under the hour cap"
 # neither candidate dir exists => fail-open
 fire_x n-none 'Engine: sonnet\nLane: nl\ngo' "$PROJ/elsewhere/agent-x.jsonl" x
 expect_silent "BL0209 no candidate dir"
@@ -310,7 +319,7 @@ mk n5 "$(root_spread 400 60000)"
 expect_deny n5 'Engine: sonnet\nLane: fresh\ngo' "" "BL0209 override honoured with the test flag"
 AUTOPILOT_TEST_ALLOW_SUBAGENT_BUDGET_CLOCK= fire n5 'Engine: sonnet\nLane: fresh\ngo'
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "BL0209 override ignored without the test flag (real clock: old turns)"
-assert_contains "$__RUN_STDOUT" "last 60 min 0 subagent turns" "BL0209 production clock sees 0 turns in the last hour"
+assert_not_contains "$__RUN_STDOUT" "last 60 min" "BL0209 production clock is under the hour cap, so no status line"
 AUTOPILOT_TEST_ALLOW_SUBAGENT_BUDGET_CLOCK=0 fire n5 'Engine: sonnet\nLane: fresh\ngo'
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "BL0209 flag value other than 1 does not enable the override"
 
@@ -399,7 +408,9 @@ expect_allow lr1 'Engine: sonnet\nLane: hdrhint-ok\ngo' "" "hdrhint missing only
 # ---- KR7: latency, 200 transcripts x 300 turns, second call warm ---------------------------------------------------------
 mk s12 "$(node -e 'const a=[];for(let i=0;i<200;i++)a.push({id:"p"+i,brief:["Lane: lat"+i],turns:300,ageMs:4800000});console.log(JSON.stringify(a))')"
 fire s12 'Engine: sonnet\nLane: latnew\ngo'
-assert_contains "$__RUN_STDOUT" "additionalContext" "KR7 cold call allowed with a context line"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "KR7 cold call is not denied"
+assert_eq 0 "$__RUN_EXIT" "KR7 cold call exit 0"
+assert_eq "" "$__RUN_STDOUT" "KR7 cold call under the hour cap is silent"
 times=""
 for _ in $(seq 1 20); do
   t0=$(date +%s%N)

@@ -324,12 +324,17 @@ rc="$(fire_w)"; [ "$rc" = 2 ] && ok "(n3) 200k seat at 150k: T2 fires" || bad "(
 reset; use_context 149000; set_window 200000
 rc="$(fire_w)"; [ "$rc" != 2 ] && ok "(n3b) 200k seat at 149k: below 150k, no T2" || bad "(n3b) rc=$rc"
 printf '{"autoCompactWindow":320000}\n' > "$TMP/claude/settings.json"
+mkdir -p "$TMP/home/.autopilot"
+printf '{"context_budget":{"hard_trigger":0}}\n' > "$TMP/home/.autopilot/config.json"
 reset; use_context 269000
-rc="$(fire_w)"; [ "$rc" != 2 ] && [ "$(t2fired)" = no ] && ok "(n4a) autoCompactWindow 320k seat at 269k: below the capped 270k, no T2" || bad "(n4a) rc=$rc"
+rc="$(fire_w)"; [ "$rc" != 2 ] && [ "$(t2fired)" = no ] && ok "(n4a) autoCompactWindow 320k seat at 269k (hard_trigger off): below the capped 270k, no T2" || bad "(n4a) rc=$rc"
 reset; use_context 270000
 rc="$(fire_w)"; [ "$rc" = 2 ] && [ "$(t2fired)" = yes ] && ok "(n4b) autoCompactWindow 320k seat at 270k: capped T2 fires" || bad "(n4b) rc=$rc fired=$(t2fired)"
 reset; use_context 272000
 rc="$(fire_w)"; [ "$rc" = 2 ] && [ "$(t2fired)" = yes ] && ok "(n4) autoCompactWindow 320k seat at 272k: T2 fires" || bad "(n4) rc=$rc fired=$(t2fired)"
+rm -f "$TMP/home/.autopilot/config.json"
+reset; use_context 269000
+rc="$(fire_w)"; [ "$rc" = 2 ] && [ "$(t2fired)" = yes ] && has "$(cat "$TMP/fire.err")" 'threshold 260k' && ok "(n4c) autoCompactWindow 320k seat at 269k (default hard_trigger 260k): T2 fires at 260k" || bad "(n4c) rc=$rc fired=$(t2fired) err=$(cat "$TMP/fire.err")"
 reset; use_context 272000; printf '{"context_budget":{"t2_ratio":0.5}}\n' > "$TMP/home/.autopilot/config.json"
 rc="$(fire_w)"; [ "$rc" = 2 ] && ok "(n5) context_budget.t2_ratio is read (0.5 of 320k = 160k)" || bad "(n5) rc=$rc"
 reset; use_context 150000
@@ -339,8 +344,11 @@ reset; use_context 178000; printf '{"context_budget":{"t2":177000}}\n' > "$TMP/h
 rc="$(fire_w)"; [ "$rc" != 2 ] && [ "$(t2fired)" = no ] && ok "(n6) config t2=177k on a 1M seat at 178k: superseded, no T2" || bad "(n6) rc=$rc"
 # (n7) a per-model autoCompactWindow (what /autocompact writes) is honoured from the first call
 printf '{"modelSettings":{"claude-opus-5":{"autoCompactWindow":320000}}}\n' > "$TMP/claude/settings.json"
-reset; use_context 269000; rc="$(fire_w)"; [ "$rc" != 2 ] && ok "(n7a) per-model autoCompactWindow 320k at 269k: below the capped 270k, no T2" || bad "(n7a) rc=$rc"
-reset; use_context 272000; rc="$(fire_w)"; [ "$rc" = 2 ] && ok "(n7) per-model autoCompactWindow 320k at 272k: T2 fires" || bad "(n7) rc=$rc"
+printf '{"context_budget":{"hard_trigger":0}}\n' > "$TMP/home/.autopilot/config.json"
+reset; use_context 269000; rc="$(fire_w)"; [ "$rc" != 2 ] && [ "$(t2fired)" = no ] && ok "(n7a) per-model autoCompactWindow 320k at 269k (hard_trigger off): below the capped 270k, no T2" || bad "(n7a) rc=$rc"
+reset; use_context 272000; rc="$(fire_w)"; [ "$rc" = 2 ] && [ "$(t2fired)" = yes ] && ok "(n7) per-model autoCompactWindow 320k at 272k: T2 fires" || bad "(n7) rc=$rc"
+rm -f "$TMP/home/.autopilot/config.json"
+reset; use_context 269000; rc="$(fire_w)"; [ "$rc" = 2 ] && [ "$(t2fired)" = yes ] && has "$(cat "$TMP/fire.err")" 'threshold 260k' && ok "(n7b) per-model autoCompactWindow 320k at 269k (default hard_trigger 260k): T2 fires at 260k" || bad "(n7b) rc=$rc fired=$(t2fired) err=$(cat "$TMP/fire.err")"
 rm -f "$TMP/claude/settings.json" "$TMP/home/.autopilot/config.json"
 
 # (o) store freshness: an old valid store note does not land a newer fire (one canonical handoff = the store)

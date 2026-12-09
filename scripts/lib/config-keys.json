@@ -11829,6 +11829,24 @@
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
       "summary": "Wraps non-Claude workers (codex, agy, etc.) in bwrap to deny reads of ~/.claude (plus symlink targets), ~/.claude-pools, ~/.claude-profiles, and CLAUDE_CONFIG_DIR while unsetting CLAUDE_CONFIG_DIR. Default 1 (fail closed if bwrap is absent); set 0 to disable with a stderr warning and a disabled row in claude-home-deny.jsonl."
+    },
+    {
+      "name": "cn_lane_origin_pins",
+      "kind": "config_key",
+      "audience": "internal",
+      "class": "plumbing",
+      "needle": "cn_lane_origin_pins",
+      "default": [
+        "github.com/cookys/autopilot",
+        "github-autopilot/cookys/autopilot",
+        "github.com/cookys/fleet"
+      ],
+      "readers": [
+        "scripts/lib/data-class-policy.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Array of host/owner/name origin pins; a source repo whose normalized origin matches one infers that lane (name segment) for the CN data-class gate. Unreadable or invalid -> built-in defaults."
     }
   ]
 }

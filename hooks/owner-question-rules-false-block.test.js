@@ -355,6 +355,8 @@ describe('owner-question-rules false-block regressions', () => {
       { text: '我不會把例外加進清單，但會把另一項加進清單。', expect: 'block', cls: 'promise' },
       { text: '我會把例外加進清單不會漏掉。', expect: 'block', cls: 'promise' },
       { text: '我會把不再使用的規則列入清單。', expect: 'block', cls: 'promise' },
+      { text: '我把不再使用的規則加進清單。', expect: 'block', cls: 'promise' },
+      { text: '我會遵守約定不再把例外加進清單。', expect: 'allow' },
       { text: '我會把不要的項目加進清單。', expect: 'block', cls: 'promise' },
       { text: '要不要把例外加進清單？', expect: 'block', cls: 'question' },
     ];

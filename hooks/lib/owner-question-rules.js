@@ -146,19 +146,26 @@ function mentionNotAsk(kind, sentence, clause) {
   if (systemMentionExempt(clause, sentence)) return true;
   return false;
 }
-// First-person negation before a promise verb in the same clause cancels that promise hit.
+// First-person negation directly governing a promise verb in the same clause cancels that promise hit.
 // Lookbehinds skip A-not-A questions (會不會 / 要不要); (?!的) skips adjectival 不要的.
 const PROMISE_FIRST_PERSON_NEG = /(?<!會)不會|(?<!要)不要(?!的)|不打算|不再|沒有要/g;
-function promiseMatchNegated(clause, matchStart, matchEnd) {
-  if (/我會/.test(clause.slice(0, matchEnd))) return false;
+const PROMISE_NEG_ADVERB = '(?:再|先|又|也|都|就|才|只|還|仍(?:舊)?|依然|直接|主動|自動|自行|隨便|輕易|任意|馬上|立刻|立即|順手|重複|另外|另行|私下|偷偷|額外|暫時|目前|現在|以後|之後|往後|今後|提前|提早|幫[你您]|替[你您]|在|於)';
+// A negator governs the promise match only when no separate verb/predicate sits between them:
+// either optional adverbials directly before the verb, or a 把/將 object phrase with no polarity flip.
+const PROMISE_NEG_DIRECT_GAP = new RegExp(`^\\s*(?:${PROMISE_NEG_ADVERB}\\s*)*$`);
+const PROMISE_NEG_DISPOSAL_GAP = new RegExp(`^\\s*(?:${PROMISE_NEG_ADVERB}\\s*)*[把將](?!.*(?:把|將(?!來|近|要)))(?!.*(?:我會|會\\s*(?:${PROMISE_NEG_ADVERB}\\s*)*(?:[把將]|$)))[^。？！\\n]+$`);
+function promiseMatchNegated(clause, matchStart) {
+  if (clause.startsWith('我會', matchStart)) return false;
   for (const neg of clause.matchAll(PROMISE_FIRST_PERSON_NEG)) {
     if (neg.index >= matchStart) break;
-    return true;
+    const negEnd = neg.index + neg[0].length;
+    const gap = negEnd >= matchStart ? '' : clause.slice(negEnd, matchStart);
+    if (PROMISE_NEG_DIRECT_GAP.test(gap) || PROMISE_NEG_DISPOSAL_GAP.test(gap)) return true;
   }
   return false;
 }
 function matchesPromise(clause, patterns) {
-  return patterns.some((re) => collectSpans(re, clause).some(([start, end]) => !promiseMatchNegated(clause, start, end)));
+  return patterns.some((re) => collectSpans(re, clause).some(([start]) => !promiseMatchNegated(clause, start)));
 }
 // One entry for "does this clause ask the operator to do a physical step?"
 // Structure: a cue (請 / 需要你 / 麻煩 / 要你 / 等你) plus an action verb, a bare imperative,

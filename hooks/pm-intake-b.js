@@ -21,6 +21,14 @@
  * logged after a host-name scan against `$PM_HOST_DENY_FILE` (default /etc/lab/deny.txt;
  * missing file = no scan; a hit refuses the write and blocks).
  *
+ * Dispatch-body verdict (chores plan §3.7 item 2): a dispatch (`mcp__fleet__dispatch` `task`,
+ * or the `fleet dispatch` command text) whose own first 5 lines carry a qualified `判定：` line
+ * (same evidence / 待確認 / 擁有 lane rules, checked on those 5 lines only) is bound to that
+ * dispatch. When EVERY dispatch of the turn has one, the turn passes without the script call.
+ * If any dispatch lacks a qualified line, or the line is past line 5, the old rules apply
+ * unchanged (script record, reply verdict, else block). Machine-written ledgers such as
+ * `pm-intake-chore.jsonl` are never read here.
+ *
  * Missing pieces block once: `{"decision":"block","reason":...}`. `stop_hook_active: true`
  * does not block again. A missing transcript (ENOENT) and other internal errors fail open
  * (one stderr line, exit 0). A transcript that exists but cannot be read (anything except
@@ -105,6 +113,36 @@ function turnDispatched(entries, userIdx) {
     }
   }
   return false;
+}
+
+const BODY_HEAD_LINES = 5;
+
+function turnDispatchBodies(entries, userIdx) {
+  const bodies = [];
+  for (const entry of entries.slice(userIdx + 1)) {
+    if (roleOf(entry) !== 'assistant') continue;
+    const content = entry.message && entry.message.content;
+    if (!Array.isArray(content)) continue;
+    for (const b of content) {
+      if (!b || b.type !== 'tool_use') continue;
+      if (b.name === 'mcp__fleet__dispatch') {
+        bodies.push({ text: String((b.input && b.input.task) || ''), extra: 0 });
+      } else if (b.name === 'Bash' && b.input && /fleet\s+dispatch/.test(String(b.input.command || ''))) {
+        // the command line itself precedes the body, so allow one extra line
+        bodies.push({ text: String(b.input.command || ''), extra: 1 });
+      }
+    }
+  }
+  return bodies;
+}
+
+// Returns {ok, window} for one dispatch body: a qualified verdict in its first 5 lines.
+function bodyVerdict(body) {
+  const head = body.text.split('\n').slice(0, BODY_HEAD_LINES + body.extra).join('\n');
+  const verdict = verdictAt(head);
+  if (!verdict) return { ok: false };
+  if (missingPieces(head, verdict).length) return { ok: false };
+  return { ok: true, kind: verdict.kind, window: verdict.window };
 }
 
 function isAdvice(text) {
@@ -194,6 +232,21 @@ function decide(input) {
   const text = lastAssistantText(entries);
   if (!text.trim()) return { action: 'pass' };
   const userIdx = lastUserIndex(entries);
+  const bodies = turnDispatchBodies(entries, userIdx);
+  if (bodies.length) {
+    const checked = bodies.map(bodyVerdict);
+    if (checked.every((c) => c.ok)) {
+      const names = denyNames(process.env.PM_HOST_DENY_FILE || '/etc/lab/deny.txt');
+      const logs = [];
+      for (const c of checked) {
+        const rec = JSON.stringify({ ts: new Date().toISOString(), verdict: c.kind, window: c.window, source: 'dispatch-body' });
+        const h = hostHit(rec, names);
+        if (h) return { action: 'block', reason: `主機名稱掃描命中 ${h}，拒絕寫入 intake 紀錄`, log: null };
+        logs.push(rec);
+      }
+      return { action: 'pass', log: logs.join('\n') };
+    }
+  }
   const verdict = verdictAt(text);
   if (!verdict) {
     if (!turnDispatched(entries, userIdx) && !isAdvice(text)) return { action: 'pass' };

@@ -201,12 +201,13 @@ const T_USER = '2026-12-01T10:00:00.000Z';
 const T_BEFORE = '2026-12-01T09:59:00.000Z';
 const T_AFTER = '2026-12-01T10:00:05.000Z';
 
-function turnTranscript(dir, { text, dispatch, userTs = T_USER, bash }) {
+function turnTranscript(dir, { text, dispatch, tasks, userTs = T_USER, bash }) {
   const lines = [
     { type: 'user', timestamp: userTs, message: { role: 'user', content: '幫我看一下' } },
   ];
   const blocks = [];
   if (dispatch) blocks.push({ type: 'tool_use', name: 'mcp__fleet__dispatch', input: { task: 'x' } });
+  for (const t of tasks || []) blocks.push({ type: 'tool_use', name: 'mcp__fleet__dispatch', input: { task: t } });
   if (bash) blocks.push({ type: 'tool_use', name: 'Bash', input: { command: bash } });
   if (blocks.length) {
     lines.push({ type: 'assistant', message: { role: 'assistant', content: blocks } });
@@ -294,6 +295,70 @@ test('legacy verdict line still works alongside the new rules', () => {
   const tp = turnTranscript(home, { text: `已派。\n判定：沒有 docs/a.md@abc1234 擁有 lane：fleet`, dispatch: true });
   assert.strictEqual(stopB(home, tp, log).stdout, '');
   assert.strictEqual(JSON.parse(fs.readFileSync(log, 'utf8')).verdict, '沒有');
+});
+
+// ---- dispatch-body verdict lines (chores plan §3.7 item 2) ----
+const GOOD_BODY = `判定：沒有 docs/a.md@abc1234 擁有 lane：fleet\n做 X。`;
+const NO_VERDICT_BODY = '做 Y。';
+
+test('body verdict: 2 dispatches, only 1 qualified, blocks', () => {
+  const home = tmp();
+  const tp = turnTranscript(home, { text: '已派。', tasks: [GOOD_BODY, NO_VERDICT_BODY] });
+  assert.strictEqual(JSON.parse(stopB(home, tp, path.join(home, 'l.jsonl')).stdout).decision, 'block');
+});
+
+test('body verdict: 2 dispatches both qualified, passes and logs both', () => {
+  const home = tmp();
+  const log = path.join(home, 'l.jsonl');
+  const tp = turnTranscript(home, { text: '已派。', tasks: [GOOD_BODY, GOOD_BODY] });
+  const r = stopB(home, tp, log);
+  assert.strictEqual(r.stdout, '', r.stdout + r.stderr);
+  assert.strictEqual(fs.readFileSync(log, 'utf8').trim().split('\n').length, 2);
+});
+
+test('body verdict: line beyond the first 5 lines is not recognised', () => {
+  const home = tmp();
+  const late = `${'前言\n'.repeat(19)}${GOOD_BODY}`;
+  const tp = turnTranscript(home, { text: '已派。', tasks: [late] });
+  assert.strictEqual(JSON.parse(stopB(home, tp, path.join(home, 'l.jsonl')).stdout).decision, 'block');
+});
+
+test('body verdict: unqualified line (no evidence) fails closed', () => {
+  const home = tmp();
+  const tp = turnTranscript(home, { text: '已派。', tasks: ['判定：沒有\n做 X。'] });
+  assert.strictEqual(JSON.parse(stopB(home, tp, path.join(home, 'l.jsonl')).stdout).decision, 'block');
+});
+
+test('body verdict: a machine ledger (pm-intake-chore.jsonl) cannot release the block', () => {
+  const home = tmp();
+  const stateDir = path.join(home, '.local', 'state', 'autopilot');
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.writeFileSync(path.join(stateDir, 'pm-intake-chore.jsonl'), scriptLine(T_AFTER));
+  const log = path.join(home, 'l.jsonl'); // PM_INTAKE_LOG stays empty of script records
+  const tp = turnTranscript(home, { text: '已派。', tasks: [NO_VERDICT_BODY] });
+  assert.strictEqual(JSON.parse(stopB(home, tp, log).stdout).decision, 'block');
+  // even a machine-written line with source:"dispatch-body" in the script log does not count
+  fs.writeFileSync(log, `${JSON.stringify({ ts: T_AFTER, verdict: '沒有', source: 'dispatch-body' })}\n`);
+  assert.strictEqual(JSON.parse(stopB(home, tp, log).stdout).decision, 'block');
+});
+
+test('body verdict: Bash fleet dispatch with a qualified body line passes', () => {
+  const home = tmp();
+  const cmd = `fleet dispatch --to x "判定：沒有 docs/a.md@abc1234 擁有 lane：fleet\n做 X"`;
+  const tp = turnTranscript(home, { text: '好了。', bash: cmd });
+  assert.strictEqual(stopB(home, tp, path.join(home, 'l.jsonl')).stdout, '');
+});
+
+test('body verdict: host-name hit in a body line refuses and blocks', () => {
+  const home = tmp();
+  const deny = path.join(home, 'deny.txt');
+  fs.writeFileSync(deny, 'secrethost\n');
+  const tp = turnTranscript(home, { text: '已派。', tasks: ['判定：沒有 docs/a.md@abc1234 擁有 lane：secrethost'] });
+  const r = run(HOOK_B, { hook_event_name: 'Stop', transcript_path: tp }, {
+    HOME: home, FLEET_ADDRESS: PM, PM_INTAKE_LOG: path.join(home, 'l.jsonl'), PM_HOST_DENY_FILE: deny,
+  });
+  assert.strictEqual(JSON.parse(r.stdout).decision, 'block');
+  assert.match(JSON.parse(r.stdout).reason, /secrethost/);
 });
 
 function sh(args, env) {

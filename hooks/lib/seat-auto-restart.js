@@ -12,6 +12,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const COOLDOWN_MS = 10 * 60 * 1000;
+const FAIL_BACKOFF_MS = 60 * 1000;
 const TIMEOUT_MS = 4000;
 
 function fingerprintPath(stateDir, sid) {
@@ -38,6 +39,10 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
     try {
       if (Date.now() - fs.statSync(stamp).mtimeMs < COOLDOWN_MS) return remember(state, tier, action, { outcome: 'skip-cooldown' });
     } catch { /* no stamp yet */ }
+    const failStamp = path.join(stateDir, `autorestart-${member}.fail`);
+    try {
+      if (Date.now() - fs.statSync(failStamp).mtimeMs < FAIL_BACKOFF_MS) return remember(state, tier, action, { outcome: 'skip-backoff' });
+    } catch { /* no recent failure */ }
     const fp = fingerprintPath(stateDir, sid);
     const args = action === 'restart'
       ? ['seat', 'restart', '--member', addr, '--mode', 'fresh', '--source', 'hook', '--reason', `autopilot context-land-gate ${tier}`]
@@ -49,8 +54,12 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
       stderr: String(r.stderr || '').split('\n')[0].slice(0, 200),
     };
     // Cooldown starts only after the courier accepted the request. A failure is retried on the next Stop.
+    // A failure writes a short backoff stamp so a down courier costs one spawn a minute, not one per Stop.
     if (out.outcome === 'requested') {
       try { fs.writeFileSync(stamp, String(Date.now())); } catch { /* best effort */ }
+      try { fs.rmSync(failStamp, { force: true }); } catch { /* best effort */ }
+    } else {
+      try { fs.writeFileSync(failStamp, String(Date.now())); } catch { /* best effort */ }
     }
     return remember(state, tier, action, out, { fp });
   } catch (e) {

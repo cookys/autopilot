@@ -322,10 +322,11 @@ test('auto restart: landed + enabled sends exactly one fresh restart, a second l
 });
 
 test('auto restart: disabled and excluded member send nothing', () => {
+  const done = (t) => JSON.parse(fs.readFileSync(path.join(t.sb.stateDir, 's1.json'), 'utf8')).landFire.t2.done;
   const off = restartSandbox({ enabled: false });
-  try { off.state('s1'); stop(off.sb, 's1', off.env); assert.strictEqual(off.argv().length, 0); } finally { rm(off.sb); }
+  try { off.state('s1'); stop(off.sb, 's1', off.env); assert.strictEqual(off.argv().length, 0); assert.strictEqual(done(off), true); } finally { rm(off.sb); }
   const ex = restartSandbox({ exclude: ['worker--claude'] });
-  try { ex.state('s1'); stop(ex.sb, 's1', ex.env); assert.strictEqual(ex.argv().length, 0); } finally { rm(ex.sb); }
+  try { ex.state('s1'); stop(ex.sb, 's1', ex.env); assert.strictEqual(ex.argv().length, 0); assert.strictEqual(done(ex), true); } finally { rm(ex.sb); }
 });
 
 test('auto restart: a rejected courier leaves the fire open, writes the result, and the next Stop retries', () => {
@@ -340,6 +341,15 @@ test('auto restart: a rejected courier leaves the fire open, writes the result, 
     assert.notStrictEqual(st.landFire.t2.done, true);
     assert.strictEqual(st.autoRestart.outcome, 'failed');
     assert.strictEqual(fs.existsSync(path.join(t.sb.stateDir, 'autorestart-worker--claude.stamp')), false);
+    // Within the 60 s backoff the next Stop does not spawn the courier again, and the fire stays open.
+    stop(t.sb, 's1', t.env);
+    assert.strictEqual(t.argv().length, 1);
+    const st2 = JSON.parse(fs.readFileSync(path.join(t.sb.stateDir, 's1.json'), 'utf8'));
+    assert.strictEqual(st2.autoRestart.outcome, 'skip-backoff');
+    assert.notStrictEqual(st2.landFire.t2.done, true);
+    const fail = path.join(t.sb.stateDir, 'autorestart-worker--claude.fail');
+    const old = (Date.now() - 2 * 60 * 1000) / 1000;
+    fs.utimesSync(fail, old, old);
     stop(t.sb, 's1', t.env);
     assert.strictEqual(t.argv().length, 2);
   } finally { rm(t.sb); }

@@ -285,9 +285,11 @@ function main() {
 
     if (landed) {
       // Handoff note written and valid: ask the courier (opt-in; fail-open; never in the give-up path).
-      // Fires stay open, and the cooldown stamp stays unwritten, unless the courier accepted the request.
+      // Fires close on every outcome except a courier call that failed (failed / error / skip-backoff): those stay
+      // open and the next Stop retries, at most once a minute. disabled / skip-* close, so nothing re-runs per Stop.
       const ar = requestAfterHandoff({ tier: pending[0], sid, state: st, stateDir: stateDirOf(live.base), config: cfg });
-      if (ar && ar.outcome === 'requested') {
+      const retry = ar && (ar.outcome === 'failed' || ar.outcome === 'error' || ar.outcome === 'skip-backoff');
+      if (!retry) {
         for (const t of pending) fires[t].done = true;
       }
       fs.writeFileSync(stateFile, JSON.stringify(st));

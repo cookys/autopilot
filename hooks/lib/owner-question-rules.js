@@ -146,6 +146,20 @@ function mentionNotAsk(kind, sentence, clause) {
   if (systemMentionExempt(clause, sentence)) return true;
   return false;
 }
+// First-person negation before a promise verb in the same clause cancels that promise hit.
+// Lookbehinds skip A-not-A questions (會不會 / 要不要); (?!的) skips adjectival 不要的.
+const PROMISE_FIRST_PERSON_NEG = /(?<!會)不會|(?<!要)不要(?!的)|不打算|不再|沒有要/g;
+function promiseMatchNegated(clause, matchStart, matchEnd) {
+  if (/我會/.test(clause.slice(0, matchEnd))) return false;
+  for (const neg of clause.matchAll(PROMISE_FIRST_PERSON_NEG)) {
+    if (neg.index >= matchStart) break;
+    return true;
+  }
+  return false;
+}
+function matchesPromise(clause, patterns) {
+  return patterns.some((re) => collectSpans(re, clause).some(([start, end]) => !promiseMatchNegated(clause, start, end)));
+}
 // One entry for "does this clause ask the operator to do a physical step?"
 // Structure: a cue (請 / 需要你 / 麻煩 / 要你 / 等你) plus an action verb, a bare imperative,
 // or a fixed duty phrase, whose object is the step. Completion (已經…完成 / 操作已完成),
@@ -470,7 +484,10 @@ function findHits(text) {
       for (const [kind, patterns] of Object.entries(HIT_PATTERNS)) {
         if (kind === 'operator-step') continue;
         if (mentionNotAsk(kind, s, clause)) continue;
-        if (patterns.some((re) => re.test(clause))) classes.add(kind);
+        const matched = kind === 'promise'
+          ? matchesPromise(clause, patterns)
+          : patterns.some((re) => re.test(clause));
+        if (matched) classes.add(kind);
       }
       if (BARE_PAIBAN.test(clause) && !habitualPastRole(s)) classes.add('question');
     }

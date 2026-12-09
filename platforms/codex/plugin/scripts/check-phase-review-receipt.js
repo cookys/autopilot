@@ -1169,8 +1169,8 @@ function validateModeA(flags, opts = {}) {
   }
 
   if (receipt.kind === 'review') {
-    const expectedBaseSha = flags['phase-base'];
-    if (!expectedBaseSha || typeof expectedBaseSha !== 'string') {
+    const rawPhaseBase = typeof flags['phase-base'] === 'string' ? flags['phase-base'].trim() : '';
+    if (!rawPhaseBase) {
       console.error('Review mode requires mandatory --phase-base <sha>');
       process.exit(1);
     }
@@ -1205,8 +1205,31 @@ function validateModeA(flags, opts = {}) {
     const chain = [...chainOnDisk];
     chain.sort((a, b) => (a.generation || 0) - (b.generation || 0));
 
-    // Require ledger chain first entry base to equal expectedBaseSha
+    // Use stored phase base sha; if --phase-base is symbolic and resolves differently, error naming both shas.
     const firstEntryDisk = chain[0];
+    const phaseBaseFile = path.join(ledgerDir, `phase-${phase}.base`);
+    const storedBaseSha = fs.existsSync(phaseBaseFile)
+      ? fs.readFileSync(phaseBaseFile, 'utf8').trim()
+      : (firstEntryDisk && firstEntryDisk.base) || '';
+    if (!/^[0-9a-f]{40}$/.test(rawPhaseBase)) {
+      const revRes = spawnSync('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', `${rawPhaseBase}^{commit}`], {
+        cwd: repoRoot,
+        encoding: 'utf8',
+      });
+      if (revRes.status !== 0 || !revRes.stdout.trim()) {
+        console.error(`Failed to resolve --phase-base '${rawPhaseBase}' to a commit sha`);
+        process.exit(1);
+      }
+      const resolvedBaseSha = revRes.stdout.trim();
+      if (resolvedBaseSha !== storedBaseSha) {
+        console.error(`--phase-base '${rawPhaseBase}' resolves to '${resolvedBaseSha}', which differs from stored phase base '${storedBaseSha}'`);
+        process.exit(1);
+      }
+    } else if (rawPhaseBase !== storedBaseSha) {
+      console.error(`Ledger chain first entry base '${storedBaseSha}' does not match expected phase-base '${rawPhaseBase}'`);
+      process.exit(1);
+    }
+    const expectedBaseSha = storedBaseSha;
     if (!firstEntryDisk || firstEntryDisk.base !== expectedBaseSha) {
       console.error(`Ledger chain first entry base '${firstEntryDisk && firstEntryDisk.base}' does not match expected phase-base '${expectedBaseSha}'`);
       process.exit(1);
@@ -1972,7 +1995,7 @@ function validateModeA(flags, opts = {}) {
         process.exit(1);
       }
       const problems = checkPostHeadLedger({
-        ledgerFile: flags['post-head-ledger'], repoRoot, phase, branch, head: lastEntry.head, tip: currentBranchHead, target: flags['post-head-target'], phaseBase: flags['phase-base'],
+        ledgerFile: flags['post-head-ledger'], repoRoot, phase, branch, head: lastEntry.head, tip: currentBranchHead, target: flags['post-head-target'], phaseBase: expectedBaseSha,
       });
       if (problems.length) {
         console.error(`Post-head ledger does not cover '${branch}' (${currentBranchHead}) past last reviewed head ${lastEntry.head}:\n${problems.join('\n')}`);

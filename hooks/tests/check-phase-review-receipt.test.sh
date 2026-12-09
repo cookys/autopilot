@@ -1362,5 +1362,48 @@ assert_not_contains "$(cat "$RUA_L/receipt-rua.json")" "unresolved_allowed" "UA:
 RUAR_CHK=$(rr2_check "$SCRIPT" "$RUA_L" rua); RUAR_RC2=$?
 assert_exit_code "$RUAR_RC2" "0" "UA: ... and the checker accepts the refinalized receipt"
 
+# ─── Symbolic --phase-base with moving origin/develop (negative control) ───
+SB_REPO="$TEST_TMP/symbase_repo"; mkdir -p "$SB_REPO"
+(
+  cd "$SB_REPO"
+  git init -q; git config user.email "test@example.com"; git config user.name "Test User"
+  echo "base" > base.txt; git add base.txt; git commit -q -m "dev0"
+)
+SB_OLD=$(git -C "$SB_REPO" rev-parse HEAD)
+git -C "$SB_REPO" update-ref refs/remotes/origin/develop "$SB_OLD"
+(
+  cd "$SB_REPO"
+  git checkout -q -b fix/test-sandbox-cleanup "$SB_OLD"
+  echo "fix" > feature.txt; git add feature.txt; git commit -q -m "feature work"
+)
+SB_LEDGER="$TEST_TMP/symbase_ledger"; mkdir -p "$SB_LEDGER"
+export STUB_SEAT_RESPONSE="$RR2_CLEAN"
+SB_COL_OUT=$(node "$HETERO_SCRIPT" collect --implementer-engine claude-sonnet-5 --repo-root "$SB_REPO" --ledger "$SB_LEDGER" --phase bigtmp --generation 1 --branch fix/test-sandbox-cleanup --phase-base origin/develop --seats "gpt-m1/low@codex" 2>&1); SB_COL_RC=$?
+assert_exit_code "$SB_COL_RC" "0" "symbase: collect with symbolic --phase-base origin/develop exits 0"
+assert_eq "$(cat "$SB_LEDGER/phase-bigtmp.base")" "$SB_OLD" "symbase: collect resolves symbolic --phase-base to sha in phase-bigtmp.base"
+echo '{"schema_version": 1, "phase": "bigtmp", "generation": 1, "findings": []}' > "$TEST_TMP/sb_disp.json"
+SB_FIN_OUT=$(node "$HETERO_SCRIPT" finalize --repo-root "$SB_REPO" --ledger "$SB_LEDGER" --phase bigtmp --generation 1 --branch fix/test-sandbox-cleanup --dispositions "$TEST_TMP/sb_disp.json" 2>&1); SB_FIN_RC=$?
+assert_exit_code "$SB_FIN_RC" "0" "symbase: finalize exits 0"
+# Before origin/develop moves: Mode A accepts symbolic ref when it resolves to stored sha
+SB_PRE_OUT=$(node "$SCRIPT" --ledger "$SB_LEDGER" --phase bigtmp --branch fix/test-sandbox-cleanup --phase-base origin/develop --repo-root "$SB_REPO" 2>&1); SB_PRE_RC=$?
+assert_exit_code "$SB_PRE_RC" "0" "symbase: Mode A passes when symbolic --phase-base still resolves to stored sha"
+# Advance origin/develop while feature branch stays unchanged
+(
+  cd "$SB_REPO"
+  git checkout -q --detach "$SB_OLD"
+  echo "upstream move" > upstream.txt; git add upstream.txt; git commit -q -m "develop moved"
+  git update-ref refs/remotes/origin/develop HEAD
+  git checkout -q fix/test-sandbox-cleanup
+)
+SB_NEW=$(git -C "$SB_REPO" rev-parse origin/develop)
+# Using the stored phase-bigtmp.base sha passes even after origin/develop moved
+SB_STORED_OUT=$(node "$SCRIPT" --ledger "$SB_LEDGER" --phase bigtmp --branch fix/test-sandbox-cleanup --phase-base "$(cat "$SB_LEDGER/phase-bigtmp.base")" --repo-root "$SB_REPO" 2>&1); SB_STORED_RC=$?
+assert_exit_code "$SB_STORED_RC" "0" "symbase: Mode A passes with stored phase-bigtmp.base sha after origin/develop moved"
+# Passing symbolic origin/develop after it moved fails clearly and names both shas
+SB_MOVED_OUT=$(node "$SCRIPT" --ledger "$SB_LEDGER" --phase bigtmp --branch fix/test-sandbox-cleanup --phase-base origin/develop --repo-root "$SB_REPO" 2>&1); SB_MOVED_RC=$?
+assert_exit_code "$SB_MOVED_RC" "1" "symbase: Mode A rejects moved symbolic --phase-base origin/develop"
+assert_contains "$SB_MOVED_OUT" "$SB_NEW" "symbase: error names resolved sha of moved symbolic --phase-base"
+assert_contains "$SB_MOVED_OUT" "$SB_OLD" "symbase: error names stored phase base sha"
+
 finalize_test
 

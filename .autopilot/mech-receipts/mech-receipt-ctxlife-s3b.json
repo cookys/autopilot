@@ -1,0 +1,105 @@
+{
+  "plan": "autopilot:project/plans/2026-12-09-context-lifecycle-remaining.md@928b0c0a65cb70b48e76e2ec532d9907ac2f04f7#ctxlife-s3b",
+  "plan_base_sha": "928b0c0a65cb70b48e76e2ec532d9907ac2f04f7",
+  "trio_artifact": "trio-ctxlife-s3b.json",
+  "pm_ruling": "01M9DX5D3BQVQ80S4GFF3YY6J6",
+  "note": "PM ruling 01M9DX5D3BQVQ80S4GFF3YY6J6: one single-seat SHIP-AS-IS review (of 246a910e235df906aed176a59fe571628501b1ab) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "ctxlife-s3b",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "246a910e235df906aed176a59fe571628501b1ab",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=all four spec items across hooks/lib/seat-auto-restart.js, platforms/codex/plugin/hooks/lib/seat-auto-restart.js, hooks/context-budget.js, docs/guide/settings-reference.md, scripts/lib/config-keys.json, platforms/codex/plugin/scripts/lib/config-keys.json, hooks/README.md, and all four updated test files; evidence=seatIncluded now returns false when autoRestartInclude is empty in both Claude and Codex implementations, holdFreshT2 gates growth-based fresh-grace release on autoRestart===true, non-exclusion via seatAuto.memberOf, and seatIncluded before evaluating fresh_grace_growth (never short-circuiting on whitelist membership), docs/config-keys and hooks/README.md lines 240 and 390 match the code and tally (92 = 69 + 23), and unit tests cover empty whitelist, switch precedence, exclude override, and growth=0; conclusion=all four MUST-FIX items from the spec are resolved cleanly with no remaining in-scope defects",
+      "raw_log": "/tmp/dispatch-review-log-ktDYRT",
+      "error": null,
+      "usage": {
+        "total_tokens": 19285,
+        "input_tokens": 13098,
+        "output_tokens": 6187,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "cc7a47483788151a5bec0b10acae2ab92f705016b79c3fbadeb42aa773f71e39",
+      "head_sha": "246a910e235df906aed176a59fe571628501b1ab"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/README.md",
+      "mode": "100644",
+      "before": "221112d6d0fb0b09d96a6b6d7c84f8aecd225f60",
+      "after": "1e24c06bd11a425239d56dfe105c9ed090a300c3"
+    },
+    {
+      "path": "hooks/context-budget-lib.js",
+      "mode": "100644",
+      "before": "7fd135ecb94fde3deeb11fd32123ca1d0fb8de71",
+      "after": "23c9530b8874efe957ba20f3acacacab8ce39cc6"
+    },
+    {
+      "path": "hooks/context-budget.js",
+      "mode": "100644",
+      "before": "c84680a850518a9a8dde5f7b529732ae6a9b2d4e",
+      "after": "c0a16dba6345abddf01d6672664cba577d9d6716"
+    },
+    {
+      "path": "hooks/hooks.json",
+      "mode": "100644",
+      "before": "58d7d541ecc87733204d611b664425c92e3ee2bb",
+      "after": "abe7a95fceecd81b7ef158a0e71213bc39c44d29"
+    },
+    {
+      "path": "hooks/lib/seat-auto-restart.js",
+      "mode": "100644",
+      "before": "d98e73e0973a36c94ff002228c47df6e7e7fe676",
+      "after": "f98556afb808c52f3a89f816800bc22abc894743"
+    },
+    {
+      "path": "hooks/session-poll-warn.js",
+      "mode": "100644",
+      "before": null,
+      "after": "9d0a87ec6bb30a7e11d50c56e581343e1406e25c"
+    },
+    {
+      "path": "hooks/task-boundary-clear.js",
+      "mode": "100644",
+      "before": null,
+      "after": "f66c525bd4cbb3714220cd16ae5270a67d203c11"
+    },
+    {
+      "path": "hooks/waiting-on-remind.js",
+      "mode": "100644",
+      "before": null,
+      "after": "c8682e1824df0f3cc08a170083fa392682903cd1"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "5b4c21a5756153eac6d160c4b834436b5655bcb3",
+      "after": "7498c5a2940ac1647d7b20e77714963498058986"
+    },
+    {
+      "path": "scripts/lib/config-path.js",
+      "mode": "100644",
+      "before": "05b6ebeab96d7e8d619a6259bfcf8050387aa4a0",
+      "after": "1c73af1217b5a5d6e84573535dcd93acb8aa42a3"
+    },
+    {
+      "path": "scripts/lib/handoff-profiles/common.js",
+      "mode": "100644",
+      "before": "0d5c0f185dbc1a2755bd9fbb72cbf21980064675",
+      "after": "d066c8501eb90a9d8964ffe4e4fc4531038f7300"
+    }
+  ]
+}

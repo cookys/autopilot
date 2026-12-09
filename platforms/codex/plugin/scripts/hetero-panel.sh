@@ -11,8 +11,15 @@
 #
 # Exit codes:
 #   0  all seats processed and receipts written
+#   1  internal error (e.g. missing panel.json or unreadable recorded stderr file)
 #   2  usage / CLI argument error
 #   4  propagated from dispatch-panel.js (de-identification refusal, empty/unreadable prompt, etc.)
+#
+# All-failed diagnostics (in OUT_DIR):
+#   <engine>.rc          numeric exit code: process exit code when available,
+#                        124 for dispatcher timeout (missing/null rc, status=timeout),
+#                        125 for other launch/dispatcher failures lacking a numeric rc.
+#   <engine>.stderr.txt  tail (max 200 lines) of engine stderr (empty when engine wrote no stderr).
 
 set -euo pipefail
 
@@ -259,6 +266,7 @@ done
 
 if [[ "$TOTAL_SEATS" -gt 0 && ${#ANSWER_PATHS[@]} -eq 0 ]]; then
   node -e '
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const panel = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
@@ -272,21 +280,79 @@ function tailLines(text, n) {
   const sliced = lines.length > n ? lines.slice(-n) : lines;
   return sliced.join("\n") + (hadNl ? "\n" : "");
 }
+function writeAtomic0600(destPath, content) {
+  const dir = path.dirname(destPath);
+  const tmp = path.join(
+    dir,
+    `.${path.basename(destPath)}.tmp-${process.pid}-${crypto.randomBytes(6).toString("hex")}`,
+  );
+  let fd;
+  try {
+    fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
+    fs.fchmodSync(fd, 0o600);
+    fs.writeFileSync(fd, content, "utf8");
+    fs.closeSync(fd);
+    fd = undefined;
+    fs.renameSync(tmp, destPath);
+  } catch (err) {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
+    try { fs.unlinkSync(tmp); } catch {}
+    throw err;
+  }
+}
+// Numeric dispatcher exit codes when no process exit code is available:
+//   124 = timeout (matches GNU timeout / dispatch-author.sh)
+//   125 = other dispatcher/launch failure lacking a numeric rc (e.g. barred, launch_failed)
+function resolveNumericRc(seat) {
+  if (typeof seat.rc === "number" && Number.isInteger(seat.rc) && seat.rc >= 0) {
+    return seat.rc;
+  }
+  if (typeof seat.rc === "string" && /^\d+$/.test(seat.rc.trim())) {
+    return Number(seat.rc.trim());
+  }
+  if (seat.status === "timeout") return 124;
+  return 125;
+}
+const readErrors = [];
 for (const s of (panel.seats || [])) {
   const name = String(s.seat || "unknown").replace(/[^a-zA-Z0-9._-]/g, "_");
-  const rcText = (s.rc === null || s.rc === undefined) ? String(s.status || "unknown") : String(s.rc);
-  fs.writeFileSync(path.join(outDir, `${name}.rc`), rcText + "\n", { mode: 0o600 });
-  let errText = "";
-  if (typeof s.stderr_path === "string" && s.stderr_path) {
+  const rcText = String(resolveNumericRc(s));
+  writeAtomic0600(path.join(outDir, `${name}.rc`), rcText + "\n");
+  const hasStderrPath = s.stderr_path !== undefined && s.stderr_path !== null && s.stderr_path !== "";
+  if (hasStderrPath) {
+    if (typeof s.stderr_path !== "string") {
+      readErrors.push(`${s.seat || name}: invalid stderr_path`);
+      continue;
+    }
+    let errText;
+    let rfd;
     try {
-      if (fs.statSync(s.stderr_path).isFile()) {
-        errText = tailLines(fs.readFileSync(s.stderr_path, "utf8"), maxLines);
+      rfd = fs.openSync(s.stderr_path, "r");
+      if (!fs.fstatSync(rfd).isFile()) {
+        throw new Error("not a regular file");
       }
-    } catch { /* missing or unreadable */ }
-  } else if (typeof s.error === "string" && s.error) {
-    errText = s.error + "\n";
+      errText = tailLines(fs.readFileSync(rfd, "utf8"), maxLines);
+    } catch (err) {
+      const reason = err && (err.code || err.message) ? (err.code || err.message) : String(err);
+      readErrors.push(`${s.seat || name} (${s.stderr_path}): ${reason}`);
+      continue;
+    } finally {
+      if (rfd !== undefined) {
+        try { fs.closeSync(rfd); } catch {}
+      }
+    }
+    writeAtomic0600(path.join(outDir, `${name}.stderr.txt`), errText);
+  } else {
+    writeAtomic0600(path.join(outDir, `${name}.stderr.txt`), "");
   }
-  fs.writeFileSync(path.join(outDir, `${name}.stderr.txt`), errText, { mode: 0o600 });
+}
+if (readErrors.length > 0) {
+  for (const msg of readErrors) {
+    process.stderr.write(`hetero-panel: failed to read stderr for ${msg}\n`);
+  }
+  process.exit(1);
 }
 ' "$PANEL_JSON" "$OUT_DIR"
   echo "hetero-panel: all engines failed; stderr kept in $OUT_DIR" >&2

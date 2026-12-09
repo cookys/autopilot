@@ -259,4 +259,160 @@ assert_eq "$PARTIAL_EXTRA_FILES" "0" "partial success leaves no stderr.txt or rc
 LEFTOVER_TMP_PARTIAL="$(find "$TMP_PARTIAL" -maxdepth 1 -name 'hetero-panel.*' | wc -l | tr -d ' ')"
 assert_eq "$LEFTOVER_TMP_PARTIAL" "0" "TMP_WORK cleaned up after partial-success run"
 
+# Helper: octal mode of a path without following symlinks
+file_mode_octal() {
+  node -e 'console.log((require("fs").lstatSync(process.argv[1]).mode & 0o777).toString(8))' "$1"
+}
+
+# Helper: stub dispatch-panel.js harness running the real scripts/hetero-panel.sh via symlink
+STUB_SCRIPTS="$TEST_TMP/stub-scripts"
+mkdir -p "$STUB_SCRIPTS"
+ln -s "$REPO_ROOT/scripts/hetero-panel.sh" "$STUB_SCRIPTS/hetero-panel.sh"
+ln -s "$REPO_ROOT/scripts/resolve-dispatch.sh" "$STUB_SCRIPTS/resolve-dispatch.sh"
+ln -s "$REPO_ROOT/scripts/lib" "$STUB_SCRIPTS/lib"
+cat > "$STUB_SCRIPTS/dispatch-panel.js" <<'EOF'
+#!/usr/bin/env node
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const argv = process.argv.slice(2);
+const idx = argv.indexOf('--out-dir');
+if (idx < 0 || !argv[idx + 1]) process.exit(2);
+const outDir = argv[idx + 1];
+fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
+fs.copyFileSync(process.env.STUB_PANEL_JSON_SRC, path.join(outDir, 'panel.json'));
+EOF
+chmod +x "$STUB_SCRIPTS/dispatch-panel.js"
+
+# 9. [diagnostic-overwrite] Reusing OUT_DIR must not follow symlinks or keep permissive modes
+OUT_REUSE="$TEST_TMP/out-reuse"
+mkdir -p "$OUT_REUSE"
+VICTIM_RC="$TEST_TMP/victim-rc.txt"
+VICTIM_STDERR="$TEST_TMP/victim-stderr.txt"
+printf 'victim-rc-intact\n' > "$VICTIM_RC"
+printf 'victim-stderr-intact\n' > "$VICTIM_STDERR"
+chmod 0644 "$VICTIM_RC" "$VICTIM_STDERR"
+ln -s "$VICTIM_RC" "$OUT_REUSE/${AGY_ENG}.rc"
+ln -s "$VICTIM_STDERR" "$OUT_REUSE/${AGY_ENG}.stderr.txt"
+printf 'stale-rc\n' > "$OUT_REUSE/${CODEX_ENG}.rc"
+printf 'stale-stderr\n' > "$OUT_REUSE/${CODEX_ENG}.stderr.txt"
+chmod 0644 "$OUT_REUSE/${CODEX_ENG}.rc" "$OUT_REUSE/${CODEX_ENG}.stderr.txt"
+
+set +e
+"$SCRIPT" "$PROMPT_OK" --trio --out-dir "$OUT_REUSE" --run-id "run-reuse" --author-cmd "$BIN_DIR/fake-author-fail.sh" >/dev/null 2>"$TEST_TMP/reuse.stderr"
+RC_REUSE=$?
+set -e
+assert_eq "$RC_REUSE" "0" "reused OUT_DIR all-failed run exits 0"
+assert_eq "$(cat "$VICTIM_RC")" "victim-rc-intact" "symlink target for .rc is not overwritten"
+assert_eq "$(cat "$VICTIM_STDERR")" "victim-stderr-intact" "symlink target for .stderr.txt is not overwritten"
+if [[ -L "$OUT_REUSE/${AGY_ENG}.rc" ]]; then AGY_RC_LINK=1; else AGY_RC_LINK=0; fi
+if [[ -L "$OUT_REUSE/${AGY_ENG}.stderr.txt" ]]; then AGY_ERR_LINK=1; else AGY_ERR_LINK=0; fi
+assert_eq "$AGY_RC_LINK" "0" ".rc symlink replaced with regular file"
+assert_eq "$AGY_ERR_LINK" "0" ".stderr.txt symlink replaced with regular file"
+assert_eq "$(file_mode_octal "$OUT_REUSE/${AGY_ENG}.rc")" "600" "replaced .rc has mode 0600"
+assert_eq "$(file_mode_octal "$OUT_REUSE/${AGY_ENG}.stderr.txt")" "600" "replaced .stderr.txt has mode 0600"
+assert_eq "$(file_mode_octal "$OUT_REUSE/${CODEX_ENG}.rc")" "600" "pre-existing 0644 .rc replaced with mode 0600"
+assert_eq "$(file_mode_octal "$OUT_REUSE/${CODEX_ENG}.stderr.txt")" "600" "pre-existing 0644 .stderr.txt replaced with mode 0600"
+assert_eq "$(tr -d '[:space:]' < "$OUT_REUSE/${AGY_ENG}.rc")" "37" "replaced agy .rc has value 37"
+assert_contains "$(cat "$OUT_REUSE/${CODEX_ENG}.stderr.txt")" "codex-err-fatal" "replaced codex .stderr.txt has new stderr"
+
+# 10. [nonnumeric-rc] Timeout (rc: null) and launch failure (missing rc) write numeric dispatcher codes,
+#     while numeric rc (including 0) is preserved.
+cat > "$BIN_DIR/fake-author-hang.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'hanging-seat-stderr\n' >&2
+sleep 10
+EOF
+chmod +x "$BIN_DIR/fake-author-hang.sh"
+
+OUT_TIMEOUT="$TEST_TMP/out-timeout"
+set +e
+"$SCRIPT" "$PROMPT_OK" --trio --timeout 1s --out-dir "$OUT_TIMEOUT" --run-id "run-timeout" --author-cmd "$BIN_DIR/fake-author-hang.sh" >/dev/null 2>"$TEST_TMP/timeout.stderr"
+RC_TIMEOUT=$?
+set -e
+assert_eq "$RC_TIMEOUT" "0" "all-timeout run exits 0"
+assert_eq "$(tr -d '[:space:]' < "$OUT_TIMEOUT/${CLAUDE_ENG}.rc")" "124" "timed-out claude seat writes numeric rc 124"
+assert_eq "$(tr -d '[:space:]' < "$OUT_TIMEOUT/${CODEX_ENG}.rc")" "124" "timed-out codex seat writes numeric rc 124"
+assert_eq "$(tr -d '[:space:]' < "$OUT_TIMEOUT/${AGY_ENG}.rc")" "124" "timed-out agy seat writes numeric rc 124"
+
+PANEL_NONNUMERIC="$TEST_TMP/panel-nonnumeric.json"
+cat > "$PANEL_NONNUMERIC" <<EOF
+{
+  "schema": "autopilot.panel/1",
+  "complete": false,
+  "seats": [
+    { "seat": "claude-native:claude-fable-5-2", "status": "timeout", "rc": null, "out_path": null, "bytes": 0 },
+    { "seat": "codex:gpt-6.2-astra", "status": "launch_failed", "out_path": null, "bytes": 0 },
+    { "seat": "agy:gemini-4-neon-high", "status": "failed", "rc": 0, "out_path": null, "bytes": 0 }
+  ]
+}
+EOF
+OUT_NONNUMERIC="$TEST_TMP/out-nonnumeric"
+set +e
+STUB_PANEL_JSON_SRC="$PANEL_NONNUMERIC" "$STUB_SCRIPTS/hetero-panel.sh" "$PROMPT_OK" --trio --out-dir "$OUT_NONNUMERIC" --run-id "run-nonnumeric" >/dev/null 2>"$TEST_TMP/nonnumeric.stderr"
+RC_NONNUMERIC=$?
+set -e
+assert_eq "$RC_NONNUMERIC" "0" "stub nonnumeric-rc panel exits 0"
+assert_eq "$(tr -d '[:space:]' < "$OUT_NONNUMERIC/${CLAUDE_ENG}.rc")" "124" "stub timeout rc:null maps to numeric 124"
+assert_eq "$(tr -d '[:space:]' < "$OUT_NONNUMERIC/${CODEX_ENG}.rc")" "125" "stub launch_failed missing rc maps to numeric 125"
+assert_eq "$(tr -d '[:space:]' < "$OUT_NONNUMERIC/${AGY_ENG}.rc")" "0" "stub numeric rc 0 is preserved"
+
+# 11. [stderr-fidelity] Genuinely empty stderr stays empty (no s.error fallback), and unreadable/missing
+#     recorded stderr_path surfaces a read failure before claiming diagnostics were kept.
+PANEL_EMPTY_STDERR="$TEST_TMP/panel-empty-stderr.json"
+cat > "$PANEL_EMPTY_STDERR" <<EOF
+{
+  "schema": "autopilot.panel/1",
+  "complete": true,
+  "seats": [
+    { "seat": "claude-native:claude-fable-5-2", "status": "failed", "rc": 11, "error": "panel-summary-must-not-become-stderr", "out_path": null, "bytes": 0 },
+    { "seat": "codex:gpt-6.2-astra", "status": "failed", "rc": 23, "stderr_path": null, "error": "another-panel-summary", "out_path": null, "bytes": 0 }
+  ]
+}
+EOF
+OUT_EMPTY_STDERR="$TEST_TMP/out-empty-stderr"
+ERR_EMPTY_STDERR="$TEST_TMP/empty-stderr.stderr"
+set +e
+STUB_PANEL_JSON_SRC="$PANEL_EMPTY_STDERR" "$STUB_SCRIPTS/hetero-panel.sh" "$PROMPT_OK" --trio --out-dir "$OUT_EMPTY_STDERR" --run-id "run-empty-stderr" >/dev/null 2>"$ERR_EMPTY_STDERR"
+RC_EMPTY_STDERR=$?
+set -e
+assert_eq "$RC_EMPTY_STDERR" "0" "genuinely empty stderr run exits 0"
+assert_eq "$(wc -c < "$OUT_EMPTY_STDERR/${CLAUDE_ENG}.stderr.txt" | tr -d ' ')" "0" "seat without stderr_path writes empty stderr artifact instead of s.error"
+assert_eq "$(wc -c < "$OUT_EMPTY_STDERR/${CODEX_ENG}.stderr.txt" | tr -d ' ')" "0" "seat with null stderr_path writes empty stderr artifact instead of s.error"
+
+UNREADABLE_STDERR="$TEST_TMP/unreadable.stderr"
+READABLE_STDERR="$TEST_TMP/readable.stderr"
+MISSING_STDERR="$TEST_TMP/missing.stderr"
+printf 'secret-unreadable-err\n' > "$UNREADABLE_STDERR"
+chmod 000 "$UNREADABLE_STDERR"
+printf 'readable-agy-err\n' > "$READABLE_STDERR"
+chmod 0600 "$READABLE_STDERR"
+
+PANEL_UNREADABLE="$TEST_TMP/panel-unreadable.json"
+cat > "$PANEL_UNREADABLE" <<EOF
+{
+  "schema": "autopilot.panel/1",
+  "complete": true,
+  "seats": [
+    { "seat": "claude-native:claude-fable-5-2", "status": "failed", "rc": 11, "stderr_path": "$UNREADABLE_STDERR", "out_path": null, "bytes": 0 },
+    { "seat": "codex:gpt-6.2-astra", "status": "failed", "rc": 23, "stderr_path": "$MISSING_STDERR", "out_path": null, "bytes": 0 },
+    { "seat": "agy:gemini-4-neon-high", "status": "failed", "rc": 37, "stderr_path": "$READABLE_STDERR", "out_path": null, "bytes": 0 }
+  ]
+}
+EOF
+OUT_UNREADABLE="$TEST_TMP/out-unreadable"
+ERR_UNREADABLE="$TEST_TMP/unreadable-run.stderr"
+set +e
+STUB_PANEL_JSON_SRC="$PANEL_UNREADABLE" "$STUB_SCRIPTS/hetero-panel.sh" "$PROMPT_OK" --trio --out-dir "$OUT_UNREADABLE" --run-id "run-unreadable" >/dev/null 2>"$ERR_UNREADABLE"
+RC_UNREADABLE=$?
+set -e
+chmod 0600 "$UNREADABLE_STDERR"
+ERR_UNREADABLE_BODY="$(cat "$ERR_UNREADABLE")"
+assert_neq "$RC_UNREADABLE" "0" "unreadable recorded stderr_path causes non-zero exit"
+assert_contains "$ERR_UNREADABLE_BODY" "failed to read stderr" "unreadable recorded stderr_path reports read failure on stderr"
+assert_not_contains "$ERR_UNREADABLE_BODY" "stderr kept in" "does not claim stderr kept when a recorded stderr file is unreadable"
+assert_file_absent "$OUT_UNREADABLE/${CLAUDE_ENG}.stderr.txt" "unreadable stderr_path does not silently create empty artifact"
+assert_file_absent "$OUT_UNREADABLE/${CODEX_ENG}.stderr.txt" "missing stderr_path does not silently create empty artifact"
+assert_contains "$(cat "$OUT_UNREADABLE/${AGY_ENG}.stderr.txt" 2>/dev/null || true)" "readable-agy-err" "other readable seat stderr is still kept"
+
 finalize_test

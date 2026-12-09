@@ -100,3 +100,5 @@ Shared Cursor/Kimi broker transport and clone rail use the cursor-named helpers;
 `lib/loop-convergence.js` `lib/routing-table.js` `lib/state-dir.js`
 
 **PM inbox index** — `scripts/pm-inbox-index.js` `lib/pm-inbox-index.js` `pm-inbox-index.test.js`
+
+**Seat rule layers** — `scripts/seat-rule-layers.js` `lib/seat-rule-layers.js` `tests/seat-rule-layers.test.js`

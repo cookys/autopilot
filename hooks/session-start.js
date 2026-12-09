@@ -832,6 +832,13 @@ function run() {
       disableWarning = '';
       updateNotice = '';
     }
+    // Opt-in three-layer seat rules (single-seat canary; default off unless seat is allowlisted).
+    let layered = null;
+    try {
+      const srl = require('../scripts/lib/seat-rule-layers.js');
+      const rootDir = (pluginRoot && fs.existsSync(path.join(pluginRoot, srl.MANIFEST_REL))) ? pluginRoot : srl.DEFAULT_ROOT;
+      layered = srl.resolveForSession(payload, { homeDir, rootDir });
+    } catch { layered = null; }
     const context = composeSessionStartContext({
       compactionRecovery,
       budgetWarning,
@@ -843,6 +850,7 @@ function run() {
       limit: contextLimit,
       keep: contextLimit - 1,
       slim: moveVolatile,
+      layered,
     });
     // Coverage measurement (scripts/checkpoint-coverage.js): the ids named by the text that was actually injected (the
     // restored-state body after any cut to the limit), not the full file. Best-effort.

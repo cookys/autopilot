@@ -138,7 +138,13 @@ function volatileBaseLines(cwd = process.cwd()) {
   return `${openDecisionCardLine(cwd)}${landedAnswerLines(cwd)}${stuckNoCardLines()}`;
 }
 
-function buildBaseContext(cwd = process.cwd(), { slim = false } = {}) {
+function buildBaseContext(cwd = process.cwd(), { slim = false, layered = null } = {}) {
+  if (layered && typeof layered.text === 'string' && layered.text) {
+    if (slim) {
+      return `${BASE_AUTOPILOT_CONTEXT}\n${layered.text}`;
+    }
+    return `${BASE_AUTOPILOT_CONTEXT}\n${layered.text}${openDecisionCardLine(cwd)}${landedAnswerLines(cwd)}${stuckNoCardLines()}`;
+  }
   if (slim) {
     return `${BASE_AUTOPILOT_CONTEXT}
 ${ownerQuestionLine(true)}
@@ -272,11 +278,12 @@ function composeWithRecoveryObject({
   keep = 9999,
   cwd,
   slim = false,
+  layered = null,
 }) {
   const head = compactionRecovery.head;
   const body = compactionRecovery.body;
   const tail = compactionRecovery.tail;
-  const base = buildBaseContext(cwd, { slim });
+  const base = buildBaseContext(cwd, { slim, layered });
 
   const applySections = (recoveryText) => {
     let context = base;
@@ -370,6 +377,7 @@ function composeSessionStartContext({
   keep = 9999,
   cwd,
   slim = false,
+  layered = null,
 }) {
   if (isRecoveryParts(compactionRecovery)) {
     return composeWithRecoveryObject({
@@ -384,10 +392,11 @@ function composeSessionStartContext({
       keep,
       cwd,
       slim,
+      layered,
     });
   }
 
-  let context = buildBaseContext(cwd, { slim });
+  let context = buildBaseContext(cwd, { slim, layered });
 
   if (compactionRecovery) {
     context += compactionRecovery;

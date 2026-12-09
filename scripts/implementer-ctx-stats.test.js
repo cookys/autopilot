@@ -172,6 +172,22 @@ test('8 dist max: 200k samples must not overflow the stack, empty stays null', (
   assert.deepStrictEqual(M.dist([], [50]), { n: 0, p50: null, max: null });
 });
 
+test('10 zero-length intervals count as concurrency 1; markdown has no raw null', () => {
+  const f = fixture();
+  fs.writeFileSync(path.join(f.runs, 'z0.manifest.json'), JSON.stringify({
+    run_id: 'r-qwen0', role: 'implementer', runner: 'local', model: 'Qwen3-27B',
+    started_epoch: NOW - 50, ended_epoch: NOW - 50, final_status: 'committed',
+  }));
+  const r = M.buildStats(opts(f));
+  const c = r.engines['local-27b'].concurrency;
+  assert.strictEqual(c.intervals, 1);
+  assert.strictEqual(c.peak, 1);
+  assert.strictEqual(c.typical, null);
+  const md = M.renderMd(r);
+  assert.ok(!md.includes('null'), md);
+  assert.ok(md.includes('—/1'));
+});
+
 test('9 negative control: transcript data suppresses sonnet missing codes', () => {
   const f = fixture();
   const r = M.buildStats(opts(f));

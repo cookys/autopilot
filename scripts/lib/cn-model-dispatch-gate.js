@@ -348,7 +348,9 @@ function check(opts = {}) {
   const resolved = rawUrl ? { base_url: rawUrl } : (endpoint ? resolveEndpoint(endpoint, env) : null);
   const host = resolved && hostOf(resolved.base_url);
   // Decisions follow where the payload goes: a raw URL or a resolved endpoint name that points at a local gateway host is allowed, whatever the model family.
-  if (host && isLocalHost(host, env)) return { allowed: true, family };
+  // A cloud Chinese family reaches 'local' only through a name in local-sandbox-endpoints.json (handled above):
+  // a loopback URL could be a tunnel or proxy to the cloud, so it is judged as a remote endpoint.
+  if (host && isLocalHost(host, env) && family !== 'moonshot' && family !== 'minimax') return { allowed: true, family };
   const inventory = readJson(OPERATORS_PATH, null);
   const operator = inventory && operatorFor(endpoint, host, inventory);
   if (!operator) return { allowed: false, family, cls: 'restricted_operator_unknown_endpoint', line: refusalLine(family, 'restricted_operator_unknown_endpoint') };

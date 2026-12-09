@@ -3193,6 +3193,7 @@ async function handleRecheck(flags) {
       error: ok ? '' : (raw.error || raw.reject_reason || res.stderr || 'no verdict'),
     };
   };
+  require('./dispatch-plan-review').assertNoFinalGenerationLanguage(repairRecheck.recheckControllerText('code'));
   const missingEvidence = items.filter((item) => !item.repaired).map((item) => ({ id: item.id, status: 'not_fixed', reason: 'no_repair_hunk' }));
   const evidencedItems = items.filter((item) => item.repaired);
   const run = evidencedItems.length === 0

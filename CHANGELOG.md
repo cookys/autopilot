@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Plan-loop stop rule (Fleet 01M9D0VQXAZAVBHX92JD0NH3VY): policy version 2 plan reviews freeze when a generation has no new Critical and every Major has a disposition. Generation 2 is delta-only. From generation 3 one cross-family seat is sent (the previous Critical's seat when that seat is outside the implementer family). The plan cap is 4 (`generationCapFor(policy, 'plan')`); at that cap with open findings the artifact records `cap_action: split_or_rewrite` and `--pm-freeze` requires `cap_ruling` `split_plan` or `rewrite_plan`. The code loop cap stays 5 (`GENERATION_CAP` / `generationCapFor(policy, 'code')`), including M6 `pm_adjudicated`. Reviewer instructions reject final-generation phrasing. XS–S and `plan_review: off` are unchanged. `skills/dev-flow/references/hetero-loops.md` changed and needs a profiles repin; this change does not repin.
 - The dispatch model guard allows mechanical Claude work when a pool reading is uncertain and records the pool readings behind overload decisions. A matched own-seat pool whose status is `ALERT_*` still denies even when its percent is low (Fleet 01M99CCYYKYWM866G7PSQYM1EY).
 - hook 瘦身 C1–C5（Fleet 01M99CXKGN99Y35S3GXY9WWE0X，計畫 project/plans/2026-12-08-hook-slim.md，PM 裁定 01M99DS50K；分類表 docs/dev/hook-gate-classes.md）：
   - C1：`scripts/hook-turn-fault-bench.js` 加 `--tool Bash`／`--tools bash:5`、`--mode slow --hub-latency-ms`、`--seed-seat`，輸出每回合 hook 指令數與 fleet 呼叫數（分連 hub 與本地），閘 `--max-fleet-execs`／`--max-hub-execs`／`--max-stop-p50-ms`。

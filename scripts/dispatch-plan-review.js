@@ -176,7 +176,7 @@ Legacy compatibility:
   --deep-* flags. --logical-plan-id is recommended; omitted legacy calls use a
   frozen ticket-bound compatibility identity.
 
-Hard limits: 1-4 seats, two attempts per seat, two semantic generations, 7200s.
+Hard limits: 1-4 seats, two attempts per seat, plan-loop generations bounded by generationCapFor(policy, 'plan') (policy 1 keeps 2), 7200s.
 --allow-same-family: warn instead of refusing when two manifest seats share a model family.`;
 }
 
@@ -259,14 +259,14 @@ function parseArgs(argv) {
     if (!opts[key]) throw new CliError(`missing required option: ${key}`);
   }
   opts.generation = positiveInteger(opts.generation, '--generation');
-  // A new session starts on policy version 2 (loop-convergence: cap 5, open-blocker stop rule). An omitted
+  // A new session starts on policy version 2 (plan loop cap from generationCapFor(2, 'plan'); open-blocker stop rule). An omitted
   // --policy-version inherits the frozen version when the session already exists (see the resume check below);
   // an explicit 1 is accepted only to resume a frozen version-1 session, never to freeze a new one.
   opts.policyVersionExplicit = opts.policyVersion !== undefined;
   opts.maxGenerationsExplicit = argv.includes('--max-generations');
   opts.policyVersion = opts.policyVersion === undefined ? 2 : positiveInteger(opts.policyVersion, '--policy-version');
   if (opts.policyVersion !== 1 && opts.policyVersion !== 2) throw new CliError('--policy-version must be 1 or 2');
-  const hardCap = repairRecheck.generationCapFor(opts.policyVersion);
+  const hardCap = repairRecheck.generationCapFor(opts.policyVersion, 'plan');
   if (opts.policyVersion === 2 && !opts.maxGenerationsExplicit) opts.maxGenerations = hardCap;
   opts.maxGenerations = positiveInteger(opts.maxGenerations, '--max-generations');
   opts.maxWallSeconds = positiveInteger(opts.maxWallSeconds, '--max-wall-seconds');
@@ -1291,6 +1291,31 @@ function commitLogicalBinding(binding) {
   atomicWriteJson(binding.indexPath, binding.value);
 }
 
+const FINAL_GENERATION_PHRASES = [
+  'last generation',
+  'final generation',
+  'final round',
+  'last round',
+  'no more generations',
+  'this is the last',
+  '審查代數到此為止',
+  '不會再有下一代',
+  '最後一代',
+  '最後一輪',
+  '最終一代',
+  '到此為止',
+];
+
+function assertNoFinalGenerationLanguage(text) {
+  const hay = String(text || '');
+  const lower = hay.toLowerCase();
+  for (const phrase of FINAL_GENERATION_PHRASES) {
+    const hit = /[A-Za-z]/.test(phrase) ? lower.includes(phrase.toLowerCase()) : hay.includes(phrase);
+    if (hit) throw new CliError(`reviewer instructions contain final-generation language: ${phrase}`, 3);
+  }
+  return hay;
+}
+
 function buildPrompt(seat, planBytes, rubricBytes, rubricIds, contextBundle = null, promptExtras = null) {
   const nonce = crypto.randomBytes(12).toString('hex');
   const extras = promptExtras || {};
@@ -1316,9 +1341,14 @@ function buildPrompt(seat, planBytes, rubricBytes, rubricIds, contextBundle = nu
   const citationRule = generation >= 2
     ? '\nD5: on an unchanged section a finding is blocking only when introduced_by_change is true and failure_scenario cites a changed section as #<anchor> (the token ends at whitespace, ")" or ",") and says how that edit causes the failure. Any other unchanged-section finding is an out-of-scope note.\n'
     : '';
-  return `You are the ${seat.role} seat (${seat.id}) in one frozen plan-review generation.
+  const deltaRule = generation >= 2
+    ? '\nDelta review only: check whether the previous generation\'s dispositions folded correctly, and whether that fold created a new contradiction. Do not reopen items already ruled.\n'
+    : '';
+  const instructions = `You are the ${seat.role} seat (${seat.id}) in one frozen plan-review generation.
 Review only against frozen rubric IDs: ${[...rubricIds].join(', ')}.
-Do not schedule another review generation. The controller owns attempts and termination.
+Do not schedule another review generation. The controller owns attempts and termination.${deltaRule}`;
+  assertNoFinalGenerationLanguage(instructions + citationRule);
+  return `${instructions}
 
 Return one JSON object with only verdict and findings; do not emit Markdown or any prose outside
 that object. Every finding must contain all ten keys (never omit a key and never use null):
@@ -2352,6 +2382,7 @@ function runPlanPriorChecks({ opts, manifest, sessionDir, priorBlockers, planTex
   });
   const candidates = recheckCandidates(manifest, opts);
   const { eligible, excluded } = repairRecheck.eligibleSeats(candidates, [familyGate.DEPTH0_FAMILY], (seat) => seat.family);
+  assertNoFinalGenerationLanguage(repairRecheck.recheckControllerText('plan'));
   const prompt = repairRecheck.buildPrompt({
     kind: 'plan', items, nonce: crypto.randomBytes(12).toString('hex'), appendix: needsFullPlan ? planText : '',
   });
@@ -2627,13 +2658,13 @@ function main() {
       }
       if (!Number.isInteger(state.max_generations)
           || state.max_generations < 1
-          || state.max_generations > repairRecheck.generationCapFor(state.policy_version || 1)) {
+          || state.max_generations > repairRecheck.generationCapFor(state.policy_version || 1, 'plan')) {
         throw new CliError('durable generation ceiling is invalid', 3);
       }
       if (!opts.policyVersionExplicit && (state.policy_version || 1) !== opts.policyVersion) {
         // inherit the frozen version (and its ceiling) when resuming
         opts.policyVersion = state.policy_version || 1;
-        const frozenCap = repairRecheck.generationCapFor(opts.policyVersion);
+        const frozenCap = repairRecheck.generationCapFor(opts.policyVersion, 'plan');
         if (opts.generation > frozenCap) throw new CliError(`generation exceeds hard cap ${frozenCap}`, 3);
       }
       if (!opts.maxGenerationsExplicit) opts.maxGenerations = state.max_generations;
@@ -2858,7 +2889,44 @@ function main() {
   try {
     const deadlineMs = Date.parse(state.deadline_at);
     const sequence = testSequence();
-    const selectedTargets = new Map(manifest.seats.map((seat) => [seat.id, seat]));
+    let priorCriticalSeatIds = [];
+    if (opts.generation >= 2) {
+      try {
+        const previousArtifact = JSON.parse(fs.readFileSync(artifactPath(sessionDir, opts.generation - 1), 'utf8'));
+        for (const finding of previousArtifact.findings || []) {
+          const blocking = finding.candidate_blocker === true || finding.severity === 'blocking' || finding.severity === 'Critical';
+          if (!blocking) continue;
+          for (const provenance of finding.provenance || []) {
+            if (provenance && provenance.seat_id && !priorCriticalSeatIds.includes(provenance.seat_id)) {
+              priorCriticalSeatIds.push(provenance.seat_id);
+            }
+          }
+        }
+      } catch (error) {
+        priorCriticalSeatIds = [];
+      }
+    }
+    const seatChoice = planConvergence.selectPlanReviewSeats({
+      generation: opts.generation,
+      seats: manifest.seats.map((seat) => ({ id: seat.id, family: seat.family })),
+      priorCriticalSeatIds,
+      depth0Family: familyGate.DEPTH0_FAMILY,
+    });
+    if (seatChoice.mode === 'single' && !seatChoice.chosen_seat) {
+      throw new CliError('generation >= 3 needs one cross-family seat and the manifest has none', 3);
+    }
+    const reviewSeats = seatChoice.mode === 'single'
+      ? manifest.seats.filter((seat) => seat.id === seatChoice.chosen_seat)
+      : manifest.seats;
+    const seatSelectionRecord = {
+      mode: seatChoice.mode,
+      chosen_seat: seatChoice.chosen_seat,
+      reason: seatChoice.reason,
+      seats: manifest.seats.map((seat) => ({ id: seat.id, family: seat.family })),
+      prior_critical_seat_ids: priorCriticalSeatIds,
+      depth0_family: familyGate.DEPTH0_FAMILY,
+    };
+    const selectedTargets = new Map(reviewSeats.map((seat) => [seat.id, seat]));
     panel = createPanelManifest({
       ticket: opts.ticket,
       logicalPlanId: manifest.logical_plan_id,
@@ -2866,7 +2934,7 @@ function main() {
       sessionKey,
       startedAt: state.started_at,
       deadlineAt: state.deadline_at,
-      seats: manifest.seats,
+      seats: reviewSeats,
       now: clock.now,
     });
     let convergenceNext = null;
@@ -2934,7 +3002,7 @@ function main() {
       }
     }
     if (!priorChecksUnanswered) {
-      for (const seat of manifest.seats) {
+      for (const seat of reviewSeats) {
         const seatReview = reviewSeat({
           panel,
           manifest,
@@ -3036,6 +3104,7 @@ function main() {
         policy_version: loopConvergence.POLICY_VERSION,
         convergence: derived.block,
         ...(panelChangeRecord ? { panel_change: panelChangeRecord } : {}),
+        ...(seatSelectionRecord ? { seat_selection: seatSelectionRecord } : {}),
         dropped_findings: [],
       };
     } else if (clock.now() >= deadlineMs || seatReviews.some((seat) => seat.deadline_exhausted)) {
@@ -3063,7 +3132,7 @@ function main() {
         substitutions,
         ...(unratifiedObservations.length ? { unratified_observations: unratifiedObservations } : {}),
       };
-    } else if (familyCount < manifest.minimum_distinct_families) {
+    } else if (seatChoice.mode !== 'single' && familyCount < manifest.minimum_distinct_families) {
       artifact = {
         ...policyArtifact(
           context,
@@ -3163,7 +3232,7 @@ function main() {
           priorCheckResults,
           priorCheckEvidence,
           // a caller ceiling below the hard cap is a handoff: the outcome becomes cap, never a continue that cannot freeze
-          handoffReason: opts.generation >= state.max_generations && state.max_generations < loopConvergence.CAP ? 'caller_generation_cap' : null,
+          handoffReason: opts.generation >= state.max_generations && state.max_generations < repairRecheck.generationCapFor(opts.policyVersion, 'plan') ? 'caller_generation_cap' : null,
           handoffThreshold: { max_generations: state.max_generations },
         });
         convergenceBlock = derived.block;
@@ -3236,6 +3305,8 @@ function main() {
         accepted_blocker_count: accepted.length,
         repair_authorized: repairAuthorized,
         ...(convergenceBlock ? { policy_version: 2, convergence: convergenceBlock } : {}),
+        ...(convergenceBlock && convergenceBlock.cap_action ? { cap_action: convergenceBlock.cap_action } : {}),
+        ...(seatSelectionRecord ? { seat_selection: seatSelectionRecord } : {}),
         next_generation: terminal ? null : opts.generation + 1,
         reviewed_at: context.now.toISOString(),
       };
@@ -3325,8 +3396,12 @@ function reportFatal(promise) {
   promise.catch(fatal);
 }
 
-try {
-  main();
-} catch (error) {
-  fatal(error);
+if (require.main === module) {
+  try {
+    main();
+  } catch (error) {
+    fatal(error);
+  }
 }
+
+module.exports = { assertNoFinalGenerationLanguage, buildPrompt };

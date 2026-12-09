@@ -30,10 +30,12 @@ Receipt verdict tokens are strictly `SHIP-AS-IS` and `FIX-THEN-SHIP`. Severities
 ## The Growth Rail
 
 Plan review enforces strict scope control across generations:
-- Generation 1 reviews the initial plan and rubric.
-- A second generation (at most one additional generation allowed) only re-reviews what the first generation's dispositions changed.
-- A subsequent generation never re-reviews the entire plan from scratch.
-- If findings persist beyond generation 2, depth-0 must adjudicate directly rather than looping indefinitely.
+- Generation 1 reviews the initial plan and rubric with the full seat panel.
+- This multi-generation rule applies to directional plans whose reversal cost is high (dev-flow L/XL, or `review_risk` high). XS–S and `plan_review: off` keep the opt-out path; a generation-1 READY does not gain a new required artifact field.
+- From generation 2 the review is a delta: whether the previous dispositions folded correctly, and whether the fold created a new contradiction. Settled items stay settled.
+- The loop freezes when a generation has no new Critical and every Major has a disposition, at any generation. It does not stop just because a generation number was reached.
+- Generation 3 and later send one cross-family seat (manifest order, deterministic). Prefer the seat that raised the previous generation's Critical when that seat is outside the implementer family.
+- The plan cap is 4. The code loop cap is unchanged. At plan generation 4 with open findings the artifact records `cap_action: split_or_rewrite`; the PM ruling is `split_plan` or `rewrite_plan` with a reason. A plan receipt past that cap is rejected. A code receipt at code generation 5 with `pm_adjudicated` still passes.
 - **Repair recheck** (PM ruling, the cap stays at two generations): after the plan is repaired, `dispatch-plan-review.js --repair-recheck <g2-artifact.json> --plan-file <repaired plan> --manifest-file <manifest> --implementer-family <family[,family]>` asks ONE cheap seat of another family, per open blocker only, whether the repaired section fixed the original claim (`fixed | not_fixed` plus a one-line reason). The answer schema has no field for new findings and any extra key or foreign id makes it `recheck_invalid` (nothing frozen). All fixed: the new artifact `<plan>.g2-recheck.json` is READY with `policy_reason: generation_cap_repair_recheck_passed`. Any `not_fixed`: CONDITIONAL with `generation_cap_requires_depth_0_adjudication`, listing only those blockers. No seat outside the implementer's family, or an unchanged plan, fails closed to depth-0 adjudication. The generation-2 artifact is never rewritten. The Chinese-model gate applies to the recheck seat as to any review seat.
 - **Generation-2 notes**: at generation 2 only, a blocking finding whose `failure_scenario` (the input or state that leads to a wrong result) is empty is demoted after admission to non-blocking (`disposition_reason: no_reachable_scenario`, recorded in provenance); the rubric digest is untouched and generation 1 is unchanged.
 - Every artifact carries `usage` (`{input_tokens, output_tokens, total_tokens}` summed over attempts; `null` when no runner reported any, never zero) and `duration_ms`; each attempt carries the same two fields.

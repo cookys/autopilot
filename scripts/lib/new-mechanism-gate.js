@@ -248,7 +248,8 @@ function implReviewAccepted(ir) {
   // whose RE-DERIVED outcome is `diverging` or a handoff `cap` (never a recorded claim alone).
   const version = ir.policy_version === undefined ? (ir.convergence ? 2 : 1) : ir.policy_version;
   if (version !== 1 && version !== 2) throw new Block('pm_adjudication_policy_version', `policy_version must be 1 or 2, got ${JSON.stringify(version)}`);
-  const cap = generationCapFor(version);
+  const kind = ir.review_kind === 'plan' ? 'plan' : 'code';
+  const cap = generationCapFor(version, kind);
   let atCap = Number.isInteger(ir.generation) && ir.generation_cap === cap && ir.generation === cap;
   if (version === 2 && Number.isInteger(ir.generation) && ir.generation > cap) throw new Block('pm_adjudication_generation_not_at_cap', `generation ${ir.generation} is past the cap ${cap}`);
   // A version-2 receipt that carries a convergence block always has it re-derived, at the cap or not.

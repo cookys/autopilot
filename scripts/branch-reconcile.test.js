@@ -265,3 +265,48 @@ test('a worktree whose branch tip is missing is listed as tip-missing, not a cra
   assert.equal(row.evidence, 'tip-missing');
   assert.equal(row.suggest, 'c?');
 });
+
+test('tip-missing worktree with untracked content reports dirty=yes and saves a patch', t => {
+  const repo = initRepo(t);
+  git(repo, ['checkout', '-b', 'feat-tip-gone']);
+  git(repo, ['checkout', 'develop']);
+  const wt = mkdtempSync(path.join(tmpdir(), 'br-wt-'));
+  t.after(() => rmSync(wt, { recursive: true, force: true }));
+  git(repo, ['worktree', 'add', wt, 'feat-tip-gone']);
+  git(repo, ['update-ref', '-d', 'refs/heads/feat-tip-gone']);
+  writeFileSync(path.join(wt, 'untracked-tip.txt'), 'salvage-me\n');
+  const patchDir = mkdtempSync(path.join(tmpdir(), 'br-patch-'));
+  t.after(() => rmSync(patchDir, { recursive: true, force: true }));
+  const r = run(['--repo', repo, '--patch-dir', patchDir]);
+  assert.equal(r.status, 0, r.stderr);
+  const parsed = parseTsv(r.stdout);
+  const row = parsed.rows.find(x => x.worktree === wt);
+  assert.ok(row, r.stdout);
+  assert.equal(row.evidence, 'tip-missing');
+  assert.equal(row.dirty, 'yes');
+  const patchPath = path.join(patchDir, 'feat-tip-gone.patch');
+  const untrackedPath = path.join(patchDir, 'feat-tip-gone.untracked.txt');
+  const patch = readFileSync(patchPath, 'utf8');
+  const untracked = readFileSync(untrackedPath, 'utf8');
+  assert.ok(patch.length > 0);
+  assert.match(untracked, /^untracked-tip\.txt$/m);
+  assert.ok(row.patch.includes(patchPath), row.patch);
+  assert.match(parsed.summary, /dirty=1/);
+});
+
+test('a worktree whose directory was removed reports worktree-missing and does not abort', t => {
+  const repo = initRepo(t);
+  git(repo, ['checkout', '-b', 'feat-vanished']);
+  commitFile(repo, 'keep.txt', 'vanished\n', 'vanished');
+  git(repo, ['checkout', 'develop']);
+  const wt = mkdtempSync(path.join(tmpdir(), 'br-wt-'));
+  t.after(() => rmSync(wt, { recursive: true, force: true }));
+  git(repo, ['worktree', 'add', wt, 'feat-vanished']);
+  rmSync(wt, { recursive: true, force: true });
+  const r = run(['--repo', repo]);
+  assert.equal(r.status, 0, r.stderr);
+  const row = parseTsv(r.stdout).rows.find(x => x.worktree === wt);
+  assert.ok(row, r.stdout);
+  assert.match(row.evidence, /worktree-missing/);
+  assert.equal(row.dirty, 'n/a');
+});

@@ -18,6 +18,10 @@ const crypto = require('node:crypto');
 
 const COLS = ['ref', 'worktree', 'tip', 'merged', 'unique_commits', 'files', 'fleet_task', 'last_commit_date', 'dirty', 'patch', 'suggest', 'evidence'];
 
+// Well-known empty-tree object id: the diff base for worktrees whose HEAD
+// (0000…) does not resolve, so their content is still captured as a patch.
+const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+
 function die(code, msg) {
   if (msg) process.stderr.write(msg + '\n');
   process.exit(code);
@@ -209,8 +213,8 @@ function classify(repo, base, ref) {
   return row;
 }
 
-function dirtyArtifacts(repoWt, name, patchDir) {
-  const diff = git(repoWt, ['diff', 'HEAD'], [0]);
+function dirtyArtifacts(repoWt, name, patchDir, diffBase) {
+  const diff = git(repoWt, ['diff', diffBase || 'HEAD'], [0]);
   const untracked = git(repoWt, ['ls-files', '--others', '--exclude-standard'], [0]);
   const isDirty = diff.stdout.length > 0 || untracked.stdout.length > 0;
   if (!isDirty) return { dirty: 'no', patch: '' };
@@ -279,11 +283,17 @@ function main() {
     };
     let dirty = 'n/a';
     let patch = '';
-    if (t.worktree && tipOk) {
+    if (t.worktree && fs.existsSync(t.worktree)) {
       const label = t.ref || path.basename(t.worktree);
-      const d = dirtyArtifacts(t.worktree, label, args.patchDir);
+      // A tip-missing worktree has no resolvable HEAD to diff against, so its
+      // content is diffed against the empty tree and captured as a patch.
+      const d = dirtyArtifacts(t.worktree, label, args.patchDir, tipOk ? 'HEAD' : EMPTY_TREE);
       dirty = d.dirty;
       patch = d.patch;
+    } else if (t.worktree) {
+      // Porcelain still lists the worktree (prunable) but its directory is
+      // gone from disk: record it on the row and keep going.
+      cls.evidence = cls.evidence ? `${cls.evidence};worktree-missing` : 'worktree-missing';
     }
     return {
       ref: t.ref,

@@ -1587,9 +1587,11 @@ async function handleCollect(flags) {
         const text = typeof f.text === 'string' ? f.text : `${f.class} ${ (f.class_sites || []).join(' ') }`;
         let id = selfId;
         if (!id) {
-          // The hash input carries the finding text so two findings that share
-          // class and class_sites but differ in content still get distinct ids.
-          const bodyText = typeof f.text === 'string' ? f.text : (typeof f.body === 'string' ? f.body : '');
+          // The hash input carries the finding text with whitespace normalized
+          // (same normalization as the plain-text review path) so two findings
+          // that share class and class_sites but differ in content still get
+          // distinct ids.
+          const bodyText = (typeof f.text === 'string' ? f.text : (typeof f.body === 'string' ? f.body : '')).trim().replace(/\s+/g, ' ');
           const baseId = crypto.createHash('sha256').update(`${res.seat.id}|${f.class}|${(f.class_sites || []).join(',')}|${bodyText}`, 'utf8').digest('hex');
           id = baseId;
           let suffix = 2;

@@ -416,6 +416,16 @@ assert_eq "$(jget "$CC_OUT" served_by)" "gemini-4-hydrogen-high/high@agy" "no re
 # still resolves; the codex reviewer rung only satisfies the resolver (a cloud-fallback policy
 # needs a rung) and stays out of the walk (codex is never custom), leaving the preference entry
 # as the retreat target.
+#
+# Negative control (BL-0592 mutation evidence): the refusal is caused by the endpoint-inequality
+# clause of the retreat guard in scripts/dispatch-review.sh ("Never retreat onto the endpoint
+# that just failed"), not by any other guard. To reproduce red/green: copy the repo to a
+# temporary tree, delete ONLY the `&& [[ -z "$_FG_ENDPOINT" || "$_FG_ENDPOINT" != "$ENDPOINT" ]]`
+# clause from that line, and run this suite — the refusal assertions below must fail (the
+# retreat proceeds onto qwen_local: served_by flips to the rung, one cloud-fallbacks row is
+# written, and the qwen_local claude stand-in starts). With the clause restored the suite is
+# green again. Recorded 2026-12-09 (Fleet-Task 01M99NQP8Z2JJ1959P3G58A98J): guard intact 115/115
+# pass; clause removed 113 pass / 3 fail — exactly the assertions below.
 bl_0592_same_endpoint_refusal() {
   CFG_SAME_EP="$TEST_TMP/reviewer-same-endpoint.md"
   write_reviewer_cfg "$CFG_SAME_EP" "- reviewer_on_engine_unavailable: cloud-fallback

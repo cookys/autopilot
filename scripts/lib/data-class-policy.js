@@ -316,27 +316,60 @@ function laneFromPromptFile(file) {
 // Anything else (other host or owner, local path, missing remote, git failure) gives '' (unregistered, hence private:
 // fail-closed). ssh://, scp-like and https:// forms are normalized before the comparison.
 const DEFAULT_ORIGIN_PINS = ['github.com/cookys/autopilot', 'github-autopilot/cookys/autopilot', 'github.com/cookys/fleet'];
+// Only these lanes may ever be inferred, whatever a pin says (review neon 2026-12-10).
+const INFERRABLE_LANES = new Set(['autopilot', 'fleet']);
+// A pin host without a dot (an ssh config alias) has no DNS anchor: it is honoured only in ssh:// and scp-like forms.
+const PIN_SEGMENT = /^[a-z0-9][a-z0-9._-]*$/;
 function originPins() {
   try {
     const cfg = JSON.parse(fs.readFileSync(require('./config-path.js').configPath({ env: process.env }), 'utf8'));
-    const v = cfg && cfg.cn_lane_origin_pins;
-    if (Array.isArray(v) && v.length && v.every((x) => typeof x === 'string' && x.split('/').length === 3)) return v.map((x) => x.toLowerCase());
-  } catch { /* defaults */ }
+    if (cfg && Object.prototype.hasOwnProperty.call(cfg, 'cn_lane_origin_pins')) {
+      const v = cfg.cn_lane_origin_pins;
+      // Present but malformed or empty -> no inference at all (an empty list is how an operator turns inference off).
+      if (!Array.isArray(v)) return [];
+      const ok = v.filter((x) => typeof x === 'string' && x.split('/').length === 3 && x.split('/').every((seg) => PIN_SEGMENT.test(seg.toLowerCase())));
+      return ok.length === v.length ? ok.map((x) => x.toLowerCase()) : [];
+    }
+  } catch { /* unreadable config -> defaults */ }
   return DEFAULT_ORIGIN_PINS;
 }
+// Returns { norm, scheme } or null. Anything outside printable ASCII (Unicode case folding such as U+212A, control
+// characters, whitespace) and '#', '?', '\\' fail closed: they let userinfo/fragment tricks hide the real host.
 function normalizeOrigin(url) {
-  // '#', '?', '\\' or whitespace let userinfo/fragment tricks hide the real host (https://evil#@github.com/...): fail closed.
-  if (typeof url !== 'string' || /[#?\\\s]/.test(url)) return '';
-  let m = url.match(/^(?:ssh|https?|git):\/\/(?:[^@/]+@)?([^/]+)\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/i);
-  if (!m) m = url.match(/^(?:[^@/:]+@)?([A-Za-z0-9.-]+):([^/:]+)\/([^/]+?)(?:\.git)?\/?$/);
-  return m ? `${m[1]}/${m[2]}/${m[3]}`.toLowerCase() : '';
+  if (typeof url !== 'string' || /[^\x21-\x7e]|[#?\\]/.test(url)) return null;
+  let m = url.match(/^(ssh|https):\/\/(?:[A-Za-z0-9._-]+@)?([A-Za-z0-9.-]+)\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/);
+  if (m) return { norm: `${m[2]}/${m[3]}/${m[4]}`.toLowerCase(), scheme: m[1] };
+  m = url.match(/^(?:[A-Za-z0-9._-]+@)?([A-Za-z0-9.-]+):([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/);
+  return m ? { norm: `${m[1]}/${m[2]}/${m[3]}`.toLowerCase(), scheme: 'scp' } : null;
 }
 function laneFromRepo(dir) {
   if (!dir) return '';
   try {
-    const url = require('node:child_process').execFileSync('git', ['-C', dir, 'remote', 'get-url', 'origin'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }).trim();
-    const norm = normalizeOrigin(url);
-    return norm && originPins().includes(norm) ? norm.split('/')[2] : '';
+    const cp = require('node:child_process');
+    // Strip GIT_* so a hook-set GIT_DIR / GIT_CONFIG_* cannot point the read at another repository.
+    const env = {};
+    for (const [k, v] of Object.entries(process.env)) if (!k.startsWith('GIT_')) env[k] = v;
+    env.GIT_CONFIG_NOSYSTEM = '1';
+    const opt = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000, env };
+    const real = fs.realpathSync(dir);
+    const top = cp.execFileSync('git', ['-C', real, 'rev-parse', '--show-toplevel'], opt).replace(/\r?\n$/, '');
+    if (fs.realpathSync(top) !== real) return '';
+    const lines = (args) => { try { return cp.execFileSync('git', ['-C', real, ...args], opt).split('\n').filter((l) => l !== ''); } catch { return []; } };
+    // Every fetch and push URL of origin, after insteadOf rewriting, must normalize to the same pinned origin.
+    const urls = [...lines(['remote', 'get-url', '--all', 'origin']), ...lines(['remote', 'get-url', '--push', '--all', 'origin'])];
+    if (!urls.length) return '';
+    const pins = originPins();
+    let lane = '';
+    for (const url of urls) {
+      const o = normalizeOrigin(url);
+      if (!o || !pins.includes(o.norm)) return '';
+      const host = o.norm.split('/')[0];
+      if (!host.includes('.') && o.scheme === 'https') return '';
+      const name = o.norm.split('/')[2];
+      if (!INFERRABLE_LANES.has(name) || (lane && lane !== name)) return '';
+      lane = name;
+    }
+    return lane;
   } catch { return ''; }
 }
 

@@ -41,6 +41,17 @@ const fl = repo('fl', 'https://github.com/cookys/fleet');
 const other = repo('other', 'ssh://git' + String.fromCharCode(64) + 'github.com/cookys/hangar.git');
 const evil = repo('evil', 'ssh://git' + String.fromCharCode(64) + 'github.com/cookys/autopilot-evil.git');
 const none = repo('none', '');
+const AT = String.fromCharCode(64);
+const evilKelvin = repo('evilkelvin', 'https://github.com/cooKys/autopilot');
+const evilAliasHttps = repo('evilaliashttps', 'https://github-autopilot/cookys/autopilot');
+const evilHttp = repo('evilhttp', 'http://github.com/cookys/autopilot');
+const evilGitProto = repo('evilgitproto', 'git://github.com/cookys/autopilot');
+const evilCtl = repo('evilctl', 'https://github.com/cookys/autopilot\u0001');
+const multiUrl = repo('multiurl', 'https://github.com/cookys/autopilot');
+spawnSync('git', ['-C', multiUrl, 'remote', 'set-url', '--add', 'origin', 'https://evil.example/x/private']);
+const evilPush = repo('evilpush', 'https://github.com/cookys/autopilot');
+spawnSync('git', ['-C', evilPush, 'remote', 'set-url', '--push', 'origin', 'https://evil.example/x/private']);
+const subDir = path.join(ap, 'private-sub'); fs.mkdirSync(subDir);
 const noLane = brief('nolane.md', 'Engine: minimax\nTask: x\n');
 
 test('lane inferred from origin for autopilot and fleet', () => {
@@ -103,4 +114,23 @@ test('config override: cn_lane_origin_pins replaces the defaults', () => {
   fs.writeFileSync(cfg, JSON.stringify({ cn_lane_origin_pins: ['evil.example/cookys/autopilot'] }));
   const r = spawnSync(process.execPath, ['-e', `const p=require(${JSON.stringify(POLICY)});process.stdout.write(p.laneFromRepo(${JSON.stringify(evilHost2)})+'|'+p.laneFromRepo(${JSON.stringify(ap)}))`], { env: { ...env, AUTOPILOT_CONFIG_FILE: cfg }, encoding: 'utf8' });
   assert.strictEqual(r.stdout, 'autopilot|');
+});
+
+test('neon review: unicode fold, alias over https, plain http/git, control chars, extra fetch/push urls, subdir all infer nothing', () => {
+  const { laneFromRepo } = require(POLICY);
+  for (const d of [evilKelvin, evilAliasHttps, evilHttp, evilGitProto, evilCtl, multiUrl, evilPush, subDir]) assert.strictEqual(laneFromRepo(d), '', d);
+});
+
+test('neon review: GIT_DIR in the environment cannot redirect the origin read', () => {
+  const r = spawnSync(process.execPath, ['-e', `process.stdout.write(require(${JSON.stringify(POLICY)}).laneFromRepo(${JSON.stringify(other)}))`], { env: { ...env, GIT_DIR: path.join(ap, '.git') }, encoding: 'utf8' });
+  assert.strictEqual(r.stdout, '');
+});
+
+test('neon review: an empty or malformed cn_lane_origin_pins turns inference off instead of falling back to defaults', () => {
+  for (const [i, pins] of [[], ['github.com//autopilot'], 'x'].entries()) {
+    const cfg = path.join(tmp, `cfg-off-${i}.json`);
+    fs.writeFileSync(cfg, JSON.stringify({ cn_lane_origin_pins: pins }));
+    const r = spawnSync(process.execPath, ['-e', `process.stdout.write(require(${JSON.stringify(POLICY)}).laneFromRepo(${JSON.stringify(ap)}))`], { env: { ...env, AUTOPILOT_CONFIG_FILE: cfg }, encoding: 'utf8' });
+    assert.strictEqual(r.stdout, '', JSON.stringify(pins));
+  }
 });

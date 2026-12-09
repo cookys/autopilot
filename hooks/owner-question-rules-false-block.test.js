@@ -373,4 +373,25 @@ describe('owner-question-rules false-block regressions', () => {
       });
     }
   });
+
+  // Known limits of the negation scan, pinned to today's verdicts (not the ideal ones).
+  // See the known-limits comment next to PROMISE_NEG_DISPOSAL_GAP in lib/owner-question-rules.js.
+  // If one of these goes red the behaviour changed: update that comment and these cases together.
+  describe('known-limit: negation scan gaps pinned to current verdicts', () => {
+    it('known-limit: relative-clause negation is taken as the main-clause negation, promise passes: 我把不會把資料外傳的廠商加進清單。', () => {
+      assert.deepEqual(rules.unresolvedHits('我把不會把資料外傳的廠商加進清單。'), []);
+    });
+
+    it('known-limit: time word between negator and 把 defeats the gap match, promise blocks: 我不會在明天把例外加進清單。', () => {
+      const hits = rules.unresolvedHits('我不會在明天把例外加進清單。');
+      assert.ok(hits.length >= 1, 'expected block for: 我不會在明天把例外加進清單。');
+      assert.ok(hits.some((h) => h.classes.includes('promise')));
+    });
+
+    it('known-limit: the 把 of 門把 counts as a second disposal marker, promise blocks: 我不會把門把加進清單。', () => {
+      const hits = rules.unresolvedHits('我不會把門把加進清單。');
+      assert.ok(hits.length >= 1, 'expected block for: 我不會把門把加進清單。');
+      assert.ok(hits.some((h) => h.classes.includes('promise')));
+    });
+  });
 });

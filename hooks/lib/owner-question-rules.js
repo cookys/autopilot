@@ -154,6 +154,11 @@ const PROMISE_NEG_ADVERB = '(?:再|先|又|也|都|就|才|只|還|仍(?:舊)?|�
 // either optional adverbials directly before the verb, or a 把/將 object phrase with no polarity flip.
 const PROMISE_NEG_DIRECT_GAP = new RegExp(`^\\s*(?:${PROMISE_NEG_ADVERB}\\s*)*$`);
 const PROMISE_NEG_DISPOSAL_GAP = new RegExp(`^\\s*(?:${PROMISE_NEG_ADVERB}\\s*)*[把將](?!.*(?:把|將(?!來|近|要)))(?!.*(?:我會|會\\s*(?:${PROMISE_NEG_ADVERB}\\s*)*(?:[把將]|$)))[^。？！\\n]+$`);
+// 已知限制（known limits），由 hooks/owner-question-rules-false-block.test.js 的 `known-limit:` 測例釘住目前判定：
+//   1.「我把不會把資料外傳的廠商加進清單。」目前放行（理想是擋：這是承諾）——關係子句裡的「不會」被當成主句否定。
+//   2.「我不會在明天把例外加進清單。」目前擋（理想是放行）——時間詞「在明天」卡在否定詞與「把」之間，下面兩個 gap 正則都比不中。
+//   3.「我不會把門把加進清單。」目前擋（理想是放行）——「門把」的「把」被當成第二個處置標記，gap 正則比不中。
+//   後續做法是「同一事項只擋一次」，不再補句型（PM 01M9CQZEZZ）。
 function promiseMatchNegated(clause, matchStart) {
   if (clause.startsWith('我會', matchStart)) return false;
   for (const neg of clause.matchAll(PROMISE_FIRST_PERSON_NEG)) {

@@ -448,7 +448,7 @@ scope:
   - { id: ctxlife-s2-fleet, repo: fleet, paths: [courier/crates/cli/src/pm_resume.rs, courier/crates/mcp-claude/src/] }
   - { id: ctxlife-s2-autopilot, repo: autopilot, paths: [hooks/session-start.js, hooks/pm-resume-stop.js] }
   - { id: ctxlife-s3a, repo: autopilot, paths: [hooks/lib/deferred-clear.js, hooks/lib/rolling-input.js, hooks/rolling-input-record.js, hooks/context-land-gate.js, hooks/session-start.js, hooks/hooks.json, hooks/README.md, scripts/hook-fleet-spawn-allowlist.json, scripts/lib/config-keys.json] }
-  - { id: ctxlife-s3b, repo: autopilot, paths: [hooks/task-boundary-clear.js, hooks/lib/seat-auto-restart.js, hooks/context-budget.js, hooks/context-budget-lib.js, hooks/session-poll-warn.js, hooks/waiting-on-remind.js, hooks/suggest-compact.js, hooks/hooks.json, hooks/README.md, scripts/lib/config-keys.json, scripts/lib/config-path.js] }
+  - { id: ctxlife-s3b, repo: autopilot, paths: [hooks/task-boundary-clear.js, hooks/lib/seat-auto-restart.js, hooks/context-budget.js, hooks/context-budget-lib.js, hooks/session-poll-warn.js, hooks/waiting-on-remind.js, hooks/suggest-compact.js, hooks/hooks.json, hooks/README.md, scripts/lib/config-keys.json, scripts/lib/config-path.js, scripts/lib/handoff-profiles/common.js] }
   - { id: ctxlife-s3c, repo: autopilot, paths: [hooks/context-budget.js, hooks/context-budget-lib.js, scripts/lib/handoff-profiles/common.js] }
   - { id: ctxlife-s3-fleet, repo: fleet, paths: [courier/crates/mcp-claude/src/, courier/crates/courierd/src/, courier/crates/cli/src/] }
   - { id: ctxlife-s4-autopilot, repo: autopilot, paths: [hooks/session-start.js, hooks/bash-workdir-prefix.js, hooks/hooks.json, scripts/lib/config-keys.json] }

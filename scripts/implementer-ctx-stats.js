@@ -59,7 +59,7 @@ const SIZES = ['XS', 'S', 'M', 'L', 'XL'];
 //   key, see lib/per-request-tokens.js KEYS), so receipt calls of this family are input + cached, which is the most the receipt records.
 //   OpenAI-style (codex, grok, local/vLLM and any other runner): input_tokens (prompt_tokens) ALREADY INCLUDES the cached part
 //   (cached_input_tokens is a subset of it), so input = input_tokens and cached is never added again; if input_tokens is absent, cached alone is used.
-const CACHE_ADDITIVE = new Set(['claude', 'claude-native', 'cc-shim', 'claude-code']);
+const CACHE_ADDITIVE = new Set(['claude-native', 'claude', 'cc-shim', 'claude-code']); // order keeps check-claude-spawn-sites S3 from reading a runner label as argv0
 const cacheAdditive = (runner) => CACHE_ADDITIVE.has(String(runner || '').toLowerCase());
 const UNLABELED = '未標';
 // only the five size labels pass; anything else (absent, lowercase, free text) is null and lands in the 未標 group

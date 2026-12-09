@@ -339,4 +339,59 @@ describe('owner-question-rules false-block regressions', () => {
       it(`passes: ${text}`, () => assert.deepEqual(rules.unresolvedHits(text), []));
     }
   });
+
+  describe('first-person negation before promise verb in same clause', () => {
+    const cases = [
+      { text: '我不會加白名單。', expect: 'allow' },
+      { text: '我不會把例外加進清單。', expect: 'allow' },
+      { text: '我會把例外加進清單。', expect: 'block', cls: 'promise' },
+      { text: '我不打算把它加進清單。', expect: 'allow' },
+      { text: '我會把它加進名單，等你確認。', expect: 'block', cls: 'question' },
+      { text: '我不要把例外加進清單。', expect: 'allow' },
+      { text: '我不再把例外列入清單。', expect: 'allow' },
+      { text: '我沒有要把例外併進清單。', expect: 'allow' },
+      { text: '我不會提前開卡。', expect: 'allow' },
+      { text: '我不再開一張卡。', expect: 'allow' },
+      { text: '我不會把例外加進清單，但會把另一項加進清單。', expect: 'block', cls: 'promise' },
+      { text: '我會把例外加進清單不會漏掉。', expect: 'block', cls: 'promise' },
+      { text: '我會把不再使用的規則列入清單。', expect: 'block', cls: 'promise' },
+      { text: '我把不再使用的規則加進清單。', expect: 'block', cls: 'promise' },
+      { text: '我會遵守約定不再把例外加進清單。', expect: 'allow' },
+      { text: '我會把不要的項目加進清單。', expect: 'block', cls: 'promise' },
+      { text: '要不要把例外加進清單？', expect: 'block', cls: 'question' },
+    ];
+
+    for (const tc of cases) {
+      it(`${tc.expect}: ${tc.text}`, () => {
+        const hits = rules.unresolvedHits(tc.text);
+        if (tc.expect === 'allow') {
+          assert.deepEqual(hits, []);
+        } else {
+          assert.ok(hits.length >= 1, `expected block for: ${tc.text}`);
+          if (tc.cls) assert.ok(hits.some((h) => h.classes.includes(tc.cls)), `expected class ${tc.cls} for: ${tc.text}`);
+        }
+      });
+    }
+  });
+
+  // Known limits of the negation scan, pinned to today's verdicts (not the ideal ones).
+  // See the known-limits comment next to PROMISE_NEG_DISPOSAL_GAP in lib/owner-question-rules.js.
+  // If one of these goes red the behaviour changed: update that comment and these cases together.
+  describe('known-limit: negation scan gaps pinned to current verdicts', () => {
+    it('known-limit: relative-clause negation is taken as the main-clause negation, promise passes: 我把不會把資料外傳的廠商加進清單。', () => {
+      assert.deepEqual(rules.unresolvedHits('我把不會把資料外傳的廠商加進清單。'), []);
+    });
+
+    it('known-limit: time word between negator and 把 defeats the gap match, promise blocks: 我不會在明天把例外加進清單。', () => {
+      const hits = rules.unresolvedHits('我不會在明天把例外加進清單。');
+      assert.ok(hits.length >= 1, 'expected block for: 我不會在明天把例外加進清單。');
+      assert.ok(hits.some((h) => h.classes.includes('promise')));
+    });
+
+    it('known-limit: the 把 of 門把 counts as a second disposal marker, promise blocks: 我不會把門把加進清單。', () => {
+      const hits = rules.unresolvedHits('我不會把門把加進清單。');
+      assert.ok(hits.length >= 1, 'expected block for: 我不會把門把加進清單。');
+      assert.ok(hits.some((h) => h.classes.includes('promise')));
+    });
+  });
 });

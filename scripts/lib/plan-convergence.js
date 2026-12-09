@@ -257,7 +257,8 @@ function selectPlanReviewSeats({ generation, seats, priorCriticalSeatIds, depth0
   };
 }
 
-function verifySeatSelection(artifact) {
+// opts.depth0Family is the checker's own depth-0 family; the recorded depth0_family is never trusted to steer the pick.
+function verifySeatSelection(artifact, opts = {}) {
   const generation = artifact && artifact.generation;
   const sel = artifact && artifact.seat_selection;
   if (!Number.isInteger(generation) || generation < 3) {
@@ -265,16 +266,28 @@ function verifySeatSelection(artifact) {
     return null;
   }
   if (!sel || typeof sel !== 'object' || !Array.isArray(sel.seats)) return 'generation >= 3 plan artifact needs seat_selection';
+  if (opts.depth0Family !== undefined && sel.depth0_family !== opts.depth0Family) {
+    return `seat_selection depth0_family ${JSON.stringify(sel.depth0_family)} does not match the checker's ${JSON.stringify(opts.depth0Family)}`;
+  }
   const expected = selectPlanReviewSeats({
     generation,
     seats: sel.seats,
     priorCriticalSeatIds: sel.prior_critical_seat_ids,
-    depth0Family: sel.depth0_family,
+    depth0Family: opts.depth0Family !== undefined ? opts.depth0Family : sel.depth0_family,
   });
   if (sel.mode !== expected.mode || sel.chosen_seat !== expected.chosen_seat || sel.reason !== expected.reason) {
     return `seat_selection does not match the rule (recorded ${sel.mode}/${sel.chosen_seat}/${sel.reason}, derived ${expected.mode}/${expected.chosen_seat}/${expected.reason})`;
   }
   const reviewed = (artifact.reviewer_verdicts || []).map((row) => row.seat_id);
+  // A handoff that stopped before any seat was reviewed (unanswered prior checks, policy stop, transport exhausted)
+  // legitimately carries no reviewer verdict; a READY / converged artifact never does.
+  const claimsReady = artifact.verdict === 'READY' || artifact.policy_reason === 'converged_no_open_blockers';
+  const handoffNoReview = reviewed.length === 0 && !claimsReady
+    && (artifact.policy_reason === 'prior_checks_unanswered' || ['policy_stop', 'transport_exhausted'].includes(artifact.transport_status));
+  if (handoffNoReview) return null;
+  if (typeof expected.chosen_seat !== 'string' || expected.chosen_seat.length === 0) {
+    return `generation >= 3 plan artifact has no cross-family seat to review (${expected.reason})`;
+  }
   if (reviewed.length !== 1 || reviewed[0] !== expected.chosen_seat) {
     return `generation >= 3 must review exactly the chosen seat ${expected.chosen_seat}, got ${JSON.stringify(reviewed)}`;
   }

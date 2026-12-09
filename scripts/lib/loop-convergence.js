@@ -321,12 +321,12 @@ function deriveGeneration(input) {
 // hard limits instead of trusting the reason. growth: ratio strictly above its stop ratio, which can only be lowered below
 // the 1.5 hard ceiling; cap: a ceiling under the hard CAP that this generation has reached. Returns an error text or null.
 const GROWTH_CEILING = 1.5;
-function handoffThresholdError(block) {
+function handoffThresholdError(block, loopKind) {
   const reason = block.handoff_reason;
   if (reason !== 'plan_growth_hard_stop' && reason !== 'caller_generation_cap') return null;
   const t = block.handoff_threshold;
   if (!t || typeof t !== 'object') return `${reason} needs a recorded handoff_threshold`;
-  const ceiling = resolveCap(null, block.loop_kind === 'plan' ? 'plan' : 'code');
+  const ceiling = resolveCap(null, loopKind);
   if (reason === 'caller_generation_cap') {
     if (!Number.isInteger(t.max_generations) || t.max_generations < 1 || t.max_generations >= ceiling) {
       return `caller_generation_cap needs max_generations in 1..${ceiling - 1}, recorded ${t.max_generations}`;
@@ -345,8 +345,16 @@ function handoffThresholdError(block) {
 }
 
 // Checker side: recompute a recorded convergence block and list every field that disagrees.
-function verifyConvergenceBlock(block) {
+// opts.loopKind ('plan' | 'code') comes from the caller, who knows which receipt kind it is checking; the recorded
+// block.loop_kind is never trusted to pick the cap, and a conflicting value is a mismatch. Without opts the legacy
+// fallback reads block.loop_kind (unit tests of freshly derived blocks only).
+function verifyConvergenceBlock(block, opts = {}) {
   const mismatches = [];
+  const loopKind = opts.loopKind === 'plan' || opts.loopKind === 'code'
+    ? opts.loopKind : (block.loop_kind === 'plan' ? 'plan' : 'code');
+  if (opts.loopKind && block.loop_kind !== undefined && block.loop_kind !== opts.loopKind) {
+    return { ok: false, mismatches: [`loop_kind: recorded ${JSON.stringify(block.loop_kind)} conflicts with the ${opts.loopKind} receipt`], derived: null };
+  }
   let derived;
   try {
     derived = deriveGeneration({
@@ -360,13 +368,13 @@ function verifyConvergenceBlock(block) {
       openHistoryPrev: (block.open_history || []).slice(0, Math.max(0, (block.generation || 1) - 1)),
       handoffReason: ['plan_growth_hard_stop', 'caller_generation_cap'].includes(block.handoff_reason) ? block.handoff_reason : null,
       pendingIds: block.pending_ids,
-      loopKind: block.loop_kind === 'plan' ? 'plan' : 'code',
-      cap: resolveCap(null, block.loop_kind === 'plan' ? 'plan' : 'code'),
+      loopKind,
+      cap: resolveCap(null, loopKind),
     });
   } catch (error) {
     return { ok: false, mismatches: [`recompute_failed: ${error.message}`], derived: null };
   }
-  const thresholdError = handoffThresholdError(block);
+  const thresholdError = handoffThresholdError(block, loopKind);
   if (thresholdError) mismatches.push(`handoff_threshold: ${thresholdError}`);
   const recorded = new Map((block.findings || []).map((f) => [f.id, f.class]));
   for (const row of derived.classified) {

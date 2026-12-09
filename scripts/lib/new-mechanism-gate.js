@@ -255,7 +255,7 @@ function implReviewAccepted(ir) {
   // A version-2 receipt that carries a convergence block always has it re-derived, at the cap or not.
   let derived = null;
   if (version === 2 && ir.convergence) {
-    const checked = verifyConvergenceBlock(ir.convergence);
+    const checked = verifyConvergenceBlock(ir.convergence, { loopKind: kind });
     if (!checked.ok) throw new Block('pm_adjudication_convergence_mismatch', checked.mismatches.join('; '));
     if (ir.convergence.generation !== ir.generation) throw new Block('pm_adjudication_convergence_mismatch', `convergence block generation ${ir.convergence.generation} != receipt generation ${ir.generation}`);
     derived = checked.derived;

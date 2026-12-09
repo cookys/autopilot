@@ -673,7 +673,7 @@ function validateModeB(flags) {
       console.error(`plan generation ${planArtifact.generation} reviews one seat; --seat-verdicts adds more`);
       process.exit(1);
     }
-    const seatError = planConvergence.verifySeatSelection(planArtifact);
+    const seatError = planConvergence.verifySeatSelection(planArtifact, { depth0Family: familyGate.DEPTH0_FAMILY });
     if (seatError) {
       console.error(`seat_selection: ${seatError}`);
       process.exit(1);
@@ -694,7 +694,7 @@ function validateModeB(flags) {
       console.error(`convergence block generation ${block.generation} != artifact generation ${planArtifact.generation}`);
       process.exit(1);
     }
-    const checkedConvergence = loopConvergence.verifyConvergenceBlock(block);
+    const checkedConvergence = loopConvergence.verifyConvergenceBlock(block, { loopKind: 'plan' });
     if (!checkedConvergence.ok) {
       console.error(`convergence block does not re-derive (rederive_mismatch): ${checkedConvergence.mismatches.join('; ')}`);
       process.exit(1);
@@ -925,13 +925,14 @@ function writePmFreezeReceipt(flags, planArtifact, computedPlanSha) {
   // #12: a v1 artifact never carries a convergence block, so a block with the outer policy_version removed is judged as v2.
   const version = planArtifact.policy_version === undefined ? (planArtifact.convergence ? 2 : 1) : planArtifact.policy_version;
   let allowed = false;
+  let capGateApplied = false;
   if (version === 1) {
     allowed = CAP_POLICY_REASONS.has(planArtifact.policy_reason)
       || (planArtifact.policy_reason === 'generation_cap_repair_recheck_passed'
         && Number.isInteger(planArtifact.generation) && planArtifact.generation === 2
         && planArtifact.recheck && planArtifact.recheck.status === 'passed');
   } else if (version === 2 && Number.isInteger(planArtifact.generation) && planArtifact.convergence) {
-    const rederived = loopConvergence.verifyConvergenceBlock(planArtifact.convergence);
+    const rederived = loopConvergence.verifyConvergenceBlock(planArtifact.convergence, { loopKind: 'plan' });
     if (rederived.ok && planArtifact.convergence.generation === planArtifact.generation) {
       const outcome = rederived.derived.outcome;
       const handoff = rederived.derived.handoff_reason;
@@ -959,6 +960,7 @@ function writePmFreezeReceipt(flags, planArtifact, computedPlanSha) {
         console.error('plan cap with open findings needs cap_ruling.action split_plan or rewrite_plan and a non-empty reason');
         process.exit(1);
       }
+      capGateApplied = true;
     }
   }
   if (!allowed) {
@@ -979,6 +981,10 @@ function writePmFreezeReceipt(flags, planArtifact, computedPlanSha) {
       logical_plan_id: planArtifact.logical_plan_id,
       generation: planArtifact.generation,
     };
+    if (capGateApplied) {
+      body.cap_action = planArtifact.cap_action || planArtifact.convergence.cap_action;
+      body.cap_ruling = { action: planArtifact.cap_ruling.action, reason: planArtifact.cap_ruling.reason };
+    }
     try {
       fs.writeFileSync(outPath, `${JSON.stringify(body, null, 2)}\n`);
     } catch (err) {

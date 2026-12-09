@@ -3132,7 +3132,7 @@ function main() {
         substitutions,
         ...(unratifiedObservations.length ? { unratified_observations: unratifiedObservations } : {}),
       };
-    } else if (seatChoice.mode !== 'single' && familyCount < manifest.minimum_distinct_families) {
+    } else if (familyCount < (seatChoice.mode === 'single' ? 1 : manifest.minimum_distinct_families)) {
       artifact = {
         ...policyArtifact(
           context,

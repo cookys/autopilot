@@ -194,4 +194,95 @@ assert_neq "$CHECK5_RC" "0" "a plan receipt at generation 5 is rejected"
 
 assert_contains "$(cat "$WORK/check5.err")" "exceeds the plan cap" "the rejection names the plan cap"
 
+# --- review fixes: the caller picks the loop kind, never the receipt ---
+KIND="$(node -e '
+const lc = require(process.argv[1]);
+const L = lc.planLocusKey("R1", "scope");
+const mk = (loopKind, cap, handoffReason, mutate) => {
+  const input = { generation: 4, findings: [], priorBlockers: [{ id: "b1", locus_key: L, kind: "accepted", status: "open" }],
+    changedLocusKeys: [L], priorCheckResults: [{ id: "b1", status: "not_fixed" }], digestUnchanged: false,
+    newRejectedIds: [], openHistoryPrev: [1, 1, 1], handoffReason, loopKind, cap };
+  const d = lc.deriveGeneration(input);
+  const block = { policy_version: 2, generation: 4, prior_blockers: input.priorBlockers, findings: [], changed_loci: [L],
+    prior_checks: input.priorCheckResults, digest_unchanged: false, new_rejected_ids: [], open_history: d.open_history,
+    open: d.open, handoff_reason: d.handoff_reason, outcome: d.outcome,
+    ...(handoffReason ? { handoff_threshold: { max_generations: 4 } } : {}) };
+  if (mutate) mutate(block);
+  return block;
+};
+// A code-cap block that dresses a plan g4 up as a caller handoff, with the loop_kind removed or set to code.
+const forgedNoKind = mk("code", 5, "caller_generation_cap");
+const forgedCode = mk("code", 5, "caller_generation_cap", (b) => { b.loop_kind = "code"; });
+// A legitimate plan block at its own cap, written without loop_kind.
+const legit = mk("plan", 4, null);
+const codePlanClaim = mk("code", 5, null, (b) => { b.loop_kind = "plan"; });
+process.stdout.write(JSON.stringify({
+  forgedNoKind: lc.verifyConvergenceBlock(forgedNoKind, { loopKind: "plan" }).ok,
+  forgedCode: lc.verifyConvergenceBlock(forgedCode, { loopKind: "plan" }).ok,
+  legitPlan: lc.verifyConvergenceBlock(legit, { loopKind: "plan" }).ok,
+  codeClaimsPlan: lc.verifyConvergenceBlock(codePlanClaim, { loopKind: "code" }).ok,
+  codeStillCode: lc.verifyConvergenceBlock(mk("code", 5, null), { loopKind: "code" }).ok,
+}));
+' "$REPO/scripts/lib/loop-convergence.js")"
+assert_eq "$KIND" '{"forgedNoKind":false,"forgedCode":false,"legitPlan":true,"codeClaimsPlan":false,"codeStillCode":true}' "the caller's loop kind picks the cap; a forged or missing loop_kind cannot"
+
+# --- review fixes: seat_selection inputs come from the checker ---
+SEL="$(node -e '
+const pc = require(process.argv[1]);
+const seats = [{ id: "critic", family: "openai" }, { id: "other", family: "google" }];
+const art = (over, verdicts) => ({ generation: 3, verdict: "CONDITIONAL", policy_reason: "continue", transport_status: "complete",
+  reviewer_verdicts: verdicts, seat_selection: { mode: "single", chosen_seat: "other", reason: "prior_critical_cross_family", seats, prior_critical_seat_ids: ["other"], depth0_family: "anthropic", ...over } });
+const ok = art({}, [{ seat_id: "other" }]);
+// depth0_family tampered to steer the pick away from the prior Critical seat
+const steered = art({ depth0_family: "google", chosen_seat: "critic", reason: "prior_critical_same_family_rotated" }, [{ seat_id: "critic" }]);
+// no seat at all: chosen_seat null matched by a null seat_id
+const nullSeat = art({ seats: [], chosen_seat: null, reason: "no_cross_family_seat", prior_critical_seat_ids: [] }, [{ seat_id: null }]);
+const handoff = { ...art({}, []), policy_reason: "prior_checks_unanswered" };
+const readyNoReview = { ...art({}, []), verdict: "READY", policy_reason: "converged_no_open_blockers" };
+const opts = { depth0Family: "anthropic" };
+process.stdout.write(JSON.stringify({
+  ok: pc.verifySeatSelection(ok, opts),
+  steered: pc.verifySeatSelection(steered, opts) !== null,
+  nullSeat: pc.verifySeatSelection(nullSeat, opts) !== null,
+  handoffNoReview: pc.verifySeatSelection(handoff, opts),
+  readyNoReview: pc.verifySeatSelection(readyNoReview, opts) !== null,
+}));
+' "$REPO/scripts/lib/plan-convergence.js")"
+assert_eq "$SEL" '{"ok":null,"steered":true,"nullSeat":true,"handoffNoReview":null,"readyNoReview":true}' "seat_selection: checker depth0 family, no null seat, unanswered-check handoff may carry no verdict"
+
+# --- review fixes: g4 --pm-freeze needs and records cap_action + cap_ruling ---
+disp_for 4 "$WORK/g4.out"
+printf '%s\n' '# Plan' '' '## Design' 'delta' > "$WORK/repo/plan.md"
+PLAN_SHA="$(sha256sum "$WORK/repo/plan.md" | cut -d' ' -f1)"
+PM_MSG=01M90J6910MMBQKXJQD3EPBDWT
+freeze_case() {
+  local name="$1" ruling="$2"
+  node -e '
+const fs = require("fs");
+const a = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+const r = process.argv[3];
+if (r) a.cap_ruling = JSON.parse(r);
+fs.writeFileSync(process.argv[2], JSON.stringify(a));
+' "$WORK/g4.out" "$WORK/$name.json" "$ruling"
+  set +e
+  node "$CHECK" --plan-artifact "$WORK/$name.json" --dispositions "$WORK/d4.json" \
+    --plan-file "$WORK/repo/plan.md" --rubric-file "$WORK/repo/rubric.md" \
+    --pm-freeze "$PM_MSG:$PLAN_SHA" --receipt-out "$WORK/$name.receipt.json" >"$WORK/$name.out" 2>"$WORK/$name.err"
+  FREEZE_RC=$?
+  set -e
+}
+freeze_case fz-none ""
+assert_neq "$FREEZE_RC" "0" "g4 freeze without cap_ruling is refused"
+assert_contains "$(cat "$WORK/fz-none.err")" "cap_ruling" "the refusal names cap_ruling"
+freeze_case fz-bad '{"action":"ignore","reason":"x"}'
+assert_neq "$FREEZE_RC" "0" "g4 freeze with an unknown cap_ruling action is refused"
+freeze_case fz-empty '{"action":"split_plan","reason":"  "}'
+assert_neq "$FREEZE_RC" "0" "g4 freeze with an empty cap_ruling reason is refused"
+freeze_case fz-ok '{"action":"split_plan","reason":"two independent scopes"}'
+assert_eq "$FREEZE_RC" "0" "g4 freeze with split_plan is accepted ($(cat "$WORK/fz-ok.err"))"
+FZ="$(node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.stdout.write([r.cap_action,r.cap_ruling.action,r.cap_ruling.reason].join("|"))' "$WORK/fz-ok.receipt.json")"
+assert_eq "$FZ" "split_or_rewrite|split_plan|two independent scopes" "the freeze receipt records cap_action and cap_ruling"
+freeze_case fz-rewrite '{"action":"rewrite_plan","reason":"scope too wide"}'
+assert_eq "$FREEZE_RC" "0" "g4 freeze with rewrite_plan is accepted"
+
 finalize_test

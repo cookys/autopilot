@@ -37,7 +37,7 @@ OUT=""
 RC=0
 invoke_hook() {
   local payload="$1"
-  OUT="$(HOME="$SHED_TMP/home" AUTOPILOT_BURN_MORE="$BM_FILE" node "$HOOK_PATH" <<< "$payload")"
+  OUT="$(HOME="$SHED_TMP/home" AUTOPILOT_BURN_MORE="$BM_FILE" AUTOPILOT_HOOK_MODE_AGENT_DISPATCH_SHED=enforce node "$HOOK_PATH" <<< "$payload")"
   RC=$?
 }
 
@@ -161,6 +161,9 @@ mkdir -p "$TEST_TMP/hooks/lib" "$TEST_TMP/scripts/lib"
 cp "$REPO_ROOT/hooks/fleet-dispatch-class.js" "$TEST_TMP/hooks/"
 cp "$REPO_ROOT/hooks/lib/gate-hint.js" "$TEST_TMP/hooks/lib/"
 cp "$REPO_ROOT/scripts/lib/shed-route.js" "$TEST_TMP/scripts/lib/"
+ln -sfn "$REPO_ROOT/hooks/_shared" "$TEST_TMP/hooks/_shared"
+ln -sfn "$REPO_ROOT/hooks/gates.tsv" "$TEST_TMP/hooks/gates.tsv"
+ln -sfn "$REPO_ROOT/scripts/lib/config-path.js" "$TEST_TMP/scripts/lib/config-path.js"
 node -e '
   const fs = require("fs");
   const src = fs.readFileSync(process.argv[1], "utf8");
@@ -201,7 +204,7 @@ write_burn_more_targets() { # $1 targets json, $2 undispatchable json
   write_burn_more "$BM_FILE" "$FRESH_AT" "${2:-[]}"
   sed -i "s/\"targets_in_order\": \[[^]]*\]/\"targets_in_order\": $1/" "$BM_FILE"
 }
-tight_hook() { OUT="$(HOME="$SHED_TMP/home" AUTOPILOT_BURN_MORE="$BM_FILE" AUTOPILOT_POOL_TIGHT=1 node "$HOOK_PATH" <<< "$(build_agent_payload "$SHED_PROMPT_1")")"; }
+tight_hook() { OUT="$(HOME="$SHED_TMP/home" AUTOPILOT_BURN_MORE="$BM_FILE" AUTOPILOT_POOL_TIGHT=1 AUTOPILOT_HOOK_MODE_AGENT_DISPATCH_SHED=enforce node "$HOOK_PATH" <<< "$(build_agent_payload "$SHED_PROMPT_1")")"; }
 write_burn_more_targets '["grok","codex","agy"]'
 tight_hook
 assert_deny_with_target "$OUT" "agy" "rt-2: tight pool picks agy first, not grok"
@@ -217,7 +220,7 @@ assert_deny_with_target "$OUT" "grok" "rt-2: pool not tight keeps the signal ord
 
 # 13. RT(3): transcript-type work from a non-Claude chair is blocked
 TRANSCRIPT_PROMPT=$'Engine: sonnet\nWork-Class: transcript\nRole: implementer\nSize: M\nSummarize the session transcript.'
-OUT="$(AUTOPILOT_CHAIR_FAMILY=local HOME="$SHED_TMP/home" AUTOPILOT_BURN_MORE="$BM_FILE" node "$HOOK_PATH" <<< "$(build_agent_payload "$TRANSCRIPT_PROMPT")")"
+OUT="$(AUTOPILOT_CHAIR_FAMILY=local HOME="$SHED_TMP/home" AUTOPILOT_BURN_MORE="$BM_FILE" AUTOPILOT_HOOK_MODE_AGENT_DISPATCH_SHED=enforce node "$HOOK_PATH" <<< "$(build_agent_payload "$TRANSCRIPT_PROMPT")")"
 assert_contains "$OUT" '"permissionDecision":"deny"' "rt-3: non-Claude chair + transcript work denied"
 assert_contains "$OUT" 'transcript' "rt-3: reason names transcript"
 OUT="$(AUTOPILOT_CHAIR_FAMILY=claude HOME="$SHED_TMP/home" AUTOPILOT_BURN_MORE="$BM_FILE" node "$HOOK_PATH" <<< "$(build_agent_payload "$TRANSCRIPT_PROMPT")")"

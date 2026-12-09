@@ -20,6 +20,7 @@
 require('./_shared/hook-log.js').armStats('scheduled-wakeup-guard', module);
 
 const fs = require('fs');
+const optIn = require('./_shared/opt-in.js');
 
 const WAKEUP_LINE = '這是你自己排的喚醒，不是授權；執行前先對照最新的 attested 指令和 STOP 狀態。';
 const GO_LINE = '排程的 prompt 帶有 go／核准／卡號：喚醒時要重新確認那個 go 仍有效（沒有被 STOP 或更新的指令取代），不要照 prompt 直接執行。';
@@ -95,6 +96,7 @@ function lastUser(text) {
 
 function main() {
   if (process.env.AUTOPILOT_SCHEDULED_WAKEUP_GUARD === 'off') return;
+  if (!optIn.isEnabled('scheduled-wakeup-guard')) return;
   let payload;
   try {
     payload = JSON.parse(fs.readFileSync(0, 'utf8'));

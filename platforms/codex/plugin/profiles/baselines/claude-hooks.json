@@ -121,13 +121,7 @@
           },
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/scheduled-wakeup-guard.js",
-            "timeout": 5,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/lane-misroute-guard.js",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/opt-in-multiplexer.js UserPromptSubmit",
             "timeout": 5,
             "onFailure": "continue"
           },
@@ -229,10 +223,6 @@
           },
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/run-approval-gate.js PreToolUse"
-          },
-          {
-            "type": "command",
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-budget.js",
             "timeout": 5,
             "onFailure": "continue"
@@ -256,17 +246,6 @@
             "type": "command",
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/pii-read-guard.js",
             "timeout": 10,
-            "onFailure": "continue"
-          }
-        ]
-      },
-      {
-        "matcher": "ScheduleWakeup",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/scheduled-wakeup-guard.js",
-            "timeout": 5,
             "onFailure": "continue"
           }
         ]
@@ -344,26 +323,6 @@
             "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh no-op-rerun-guard",
             "timeout": 5,
             "onFailure": "continue"
-          }
-        ]
-      },
-      {
-        "matcher": ".*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh reload-watch",
-            "timeout": 10,
-            "onFailure": "continue"
-          }
-        ]
-      },
-      {
-        "matcher": "Task|Agent",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/run-approval-gate.js PostToolUse"
           }
         ]
       },

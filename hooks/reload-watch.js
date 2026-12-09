@@ -26,6 +26,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const optIn = require('./_shared/opt-in.js');
 
 const HOME = os.homedir();
 const CWD = process.cwd();
@@ -84,6 +85,7 @@ function readStdinCli() {
 // `stdin` is the already-read payload text, which this hook has never used (it only drains the pipe).
 function runHook(stdin) { // eslint-disable-line no-unused-vars
   try {
+    if (!optIn.isEnabled('reload-watch')) return 0;
     const current = getMtimes();
     const previous = loadState();
 

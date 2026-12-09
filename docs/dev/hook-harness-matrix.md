@@ -36,7 +36,6 @@ In `hooks/harness-support-evidence.json`, a `fired` row (a probe run saw the eve
 | `foreman-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `inbox-drain-gate` | Stop<br>未驗證 | — | — | — |
 | `intent-capture` | PostToolUse<br>未驗證 | — | — | — |
-| `lane-misroute-guard` | UserPromptSubmit<br>未驗證 | — | — | — |
 | `lane-rule-landing-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `lease-progress-emit` | PostToolUse, PostToolUseFailure, PreToolUse, SubagentStart<br>未驗證 | — | — | — |
 | `lease-reclaim-guard` | PreToolUse<br>未驗證 | — | — | — |
@@ -45,7 +44,7 @@ In `hooks/harness-support-evidence.json`, a `fired` row (a probe run saw the eve
 | `native-msg-record` | PostToolUse, Stop<br>未驗證 | — | — | — |
 | `no-op-rerun-guard` | PostToolUse, PreToolUse, Stop<br>未驗證 | — | — | — |
 | `operator-quote-source-guard` | PreToolUse, Stop<br>未驗證 | — | — | — |
-| `opt-in-multiplexer` | PostToolUse, PostToolUseFailure, PreToolUse, Stop<br>未驗證 | — | — | — |
+| `opt-in-multiplexer` | PostToolUse, PostToolUseFailure, PreToolUse, Stop, UserPromptSubmit<br>未驗證 | — | — | — |
 | `owner-question-guard` | Stop<br>未驗證 | — | — | — |
 | `past-reference-recall` | UserPromptSubmit<br>未驗證 | — | — | — |
 | `patrol-retire-guard` | PreToolUse<br>未驗證 | — | — | — |
@@ -63,11 +62,8 @@ In `hooks/harness-support-evidence.json`, a `fired` row (a probe run saw the eve
 | `post-compact` | — | PostCompact<br>已打包（未驗證觸發）: PostCompact 2026-08-05 | — | — |
 | `post-tool-chain` | PostToolUse, PreToolUse<br>未驗證 | — | — | — |
 | `promise-needs-id-guard` | PreToolUse<br>未驗證 | — | — | — |
-| `reload-watch` | PostToolUse<br>未驗證 | — | — | — |
 | `residue-auto-reap` | SessionStart<br>未驗證 | — | — | — |
-| `run-approval-gate` | PostToolUse, PreToolUse<br>未驗證 | — | — | — |
 | `runs-watch-autostart` | SessionStart<br>未驗證 | — | — | — |
-| `scheduled-wakeup-guard` | PreToolUse, UserPromptSubmit<br>未驗證 | — | — | — |
 | `secret-output-redact` | PostToolUse<br>未驗證 | — | — | — |
 | `session-handoff` | SessionEnd<br>未驗證 | — | — | — |
 | `session-mode-end` | SessionEnd<br>未驗證 | — | — | — |

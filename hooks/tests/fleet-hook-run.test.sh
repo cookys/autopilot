@@ -286,7 +286,7 @@ else
   no "mktemp failure falls back and blocks"
 fi
 
-guards+=(no-op-rerun-guard reload-watch)
+guards+=(no-op-rerun-guard)
 for hook in "${guards[@]}"; do
   if grep -qF "\"command\": \"sh \${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh $hook\"" "$REPO_ROOT/hooks/hooks.json" &&
      [ -f "$REPO_ROOT/hooks/$hook.js" ]; then

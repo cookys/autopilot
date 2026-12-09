@@ -94,6 +94,7 @@ assert_not_contains "$__RUN_STDERR" "consecutive read-class calls" "depth0-deleg
 assert_eq "" "$__RUN_STDOUT" "depth0-delegate-gate: no advisory on stdout"
 
 # ── 4. reload-watch detected mtime change ─────────────────────────────
+export AUTOPILOT_HOOK_RELOAD_WATCH=1
 INSTALLED="$HOOK_HOME/.claude/plugins/installed_plugins.json"
 STATE_FILE="$HOOK_HOME/.claude/plugins/.reload-watch-state.json"
 mkdir -p "$(dirname "$INSTALLED")"

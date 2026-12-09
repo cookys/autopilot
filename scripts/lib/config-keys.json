@@ -8033,6 +8033,22 @@
       "summary": "Per-hook switch from the environment; <STEM> is the hook file stem upper-cased with dashes as underscores (AUTOPILOT_HOOK_BRANCH_PROTECTION=1)."
     },
     {
+      "name": "AUTOPILOT_HOOK_MODE_<STEM>",
+      "kind": "env",
+      "audience": "user",
+      "group": "hooks",
+      "prefix": "AUTOPILOT_HOOK_MODE_",
+      "default": "shadow",
+      "readers": [
+        "hooks/_shared/shadow-mode.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "hooks.<stem>"
+      ],
+      "summary": "Per-hook shadow/enforce/off mode override (block is an alias for enforce); <STEM> is the hook stem upper-cased with dashes as underscores (e.g. AUTOPILOT_HOOK_MODE_CLASS_CLOSE_GUARD=enforce)."
+    },
+    {
       "name": "AUTOPILOT_HOOK_RESIDUE_AUTO_REAP",
       "kind": "env",
       "audience": "user",

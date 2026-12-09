@@ -143,10 +143,17 @@ function enabled(env) {
 function main() {
   const env = process.env;
   if (!enabled(env)) return;
+  const shadowMode = require('./_shared/shadow-mode.js');
+  const mode = shadowMode.resolveMode('patrol-retire-guard', env);
+  if (mode === 'off') return;
   let input;
   try { input = JSON.parse(fs.readFileSync(0, 'utf8')); } catch { return; }
   const problems = decide(input, env);
   if (!problems) return;
+  if (mode === 'shadow') {
+    shadowMode.recordWouldBlock('patrol-retire-guard', 'patrol_retire', input, problems.join('；'), env);
+    return;
+  }
   process.stderr.write(`BLOCKED: 巡查排程退役被擋（它仍負責覆蓋某條巡查）：${problems.join('；')}。先登記並啟用有效的替代排程（兩個週期內 exit=0、err_rows=0），或由操作員在登記檔標 retired_by_operator:true。\n`);
   process.exit(2);
 }

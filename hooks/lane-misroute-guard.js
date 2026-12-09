@@ -19,6 +19,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { load, check } = require('../scripts/lane-ownership.js');
+const optIn = require('./_shared/opt-in.js');
 
 const BLOCK_RE = /<channel\b[^>]*\bkind="dispatch"[^>]*>([\s\S]*?)<\/channel>/g;
 
@@ -52,6 +53,7 @@ function misroutes(prompt, lane, table) {
 
 function main() {
   if (process.env.AUTOPILOT_LANE_MISROUTE_GUARD === 'off') return;
+  if (!optIn.isEnabled('lane-misroute-guard')) return;
   const input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}');
   const prompt = typeof input.prompt === 'string' ? input.prompt : '';
   if (!prompt.includes('kind="dispatch"')) return;

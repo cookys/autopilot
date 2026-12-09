@@ -1,10 +1,10 @@
 ---
 name: ceo-agent
 description: >
-  Full delegation — you own the goal end-to-end, user just wants results. Triggers: "CEO mode",
-  "get it done", "you decide", "handle everything", "I trust you", "take over", "full authority",
-  "just do it", "搞定 X", "幫我處理", "全權處理", "你決定". Not for: research-only (→ survey),
-  participatory planning (→ dev-flow), or parallel task dispatch.
+  Full delegation — you own the goal end-to-end. Triggers: "CEO mode",
+  "get it done", "you decide", "handle everything", "搞定 X", "全權處理", "你決定".
+  Not for: research-only (→ survey), participatory planning (→ dev-flow),
+  or parallel task dispatch.
 ---
 
 <!-- AUTOPILOT_CODEX_LIFECYCLE_ADAPTER_V1 -->

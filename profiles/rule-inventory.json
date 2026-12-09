@@ -22,7 +22,7 @@
   "sources": [
     {
       "path": "skills/ceo-agent/SKILL.md",
-      "sha256": "df8b32c8527e1d1a702efeef16cb23b354223d2d72ad6c9b55ca906854671260",
+      "sha256": "de9715760fd9f1af9829eea641e362586696db3441ef1558e80eb4565c31f0d7",
       "segments": [
         {
           "id": "ceo.discovery-routing",
@@ -280,7 +280,7 @@
     },
     {
       "path": "skills/dev-flow/SKILL.md",
-      "sha256": "7c8e27507831b896fdf0835071eaa42801e853c9fd92eee1fc047d5bb6a02669",
+      "sha256": "a0fcb9118a2e79a9c15fafa0b9d56a30f96dab7e8ab5f4b32530119007f2681e",
       "segments": [
         {
           "id": "dev.frontmatter",

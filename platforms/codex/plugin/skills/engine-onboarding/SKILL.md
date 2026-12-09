@@ -1,9 +1,9 @@
 ---
 name: engine-onboarding
 description: >
-  Onboard and qualify a new heterogeneous model/engine by role in autopilot.
-  Use when: "onboard a new engine", "新增一個引擎", "qualify model as reviewer".
-  Not for: writing scorecard scripts, new routing policies, model-family fit.
+  Qualify a new model/engine by role.
+  Use when: "onboard a new engine", "新增一個引擎".
+  Not for: scorecard scripts, new routing policies, model-family fit.
 ---
 
 # Engine Onboarding (heterogeneous lifecycle)

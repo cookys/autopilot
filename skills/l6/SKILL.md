@@ -1,7 +1,7 @@
 ---
 name: l6
 description: >
-  Terse CEO front-door (Level 6): hetero implementer plus hetero verification authoring; depth-0 orchestrates only.
+  Level 6 CEO front-door: hetero implementer and verification author.
   Use when: "/l6 <goal>", "L6 <goal>", "全委".
   Not for: self-verification (→ /l5), all-Claude (→ /l4), inline (→ /l3).
 ---

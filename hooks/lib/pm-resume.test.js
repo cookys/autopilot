@@ -13,7 +13,7 @@ test('digestResume over the cap prints category counts and five cards', () => {
   assert.ok(d.length <= 800, String(d.length));
   assert.match(d, /OVERFLOW 8 張/);
   assert.match(d, /IN_FLIGHT 6 張/);
-  assert.ok(d.includes('其餘在途已由本次載入給過；要細節用 fleet task status <單號>，不要重跑 pm resume'));
+  assert.ok(d.includes('其餘自己查：fleet pm resume --seat <member> --role <role> --all'));
   assert.ok(!d.includes('card-7'));
   assert.ok(!out.slice(0, 400) || !d.startsWith(out.slice(0, 80)));
 });

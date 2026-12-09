@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-10-red-test-receipt.md@a3d2d5995e933c105bf329576aa277af4984cbfe#red-test-receipt",
+  "plan_base_sha": "a3d2d5995e933c105bf329576aa277af4984cbfe",
+  "trio_artifact": "trio-red-test-receipt.json",
+  "pm_ruling": "01M9EATB6FHRR9AMPFSJ5KX3RQ",
+  "note": "PM ruling 01M9EATB6FHRR9AMPFSJ5KX3RQ: one single-seat SHIP-AS-IS review (of 74fbff81969b56f667f2dc9df4929bf8b3cc4126) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/claude-sonnet-5-5",
+    "verdict": "implements",
+    "mechanism_id": "red-test-receipt",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "74fbff81969b56f667f2dc9df4929bf8b3cc4126",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "claude-sonnet-5-5",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/red-test-receipt.js generate path (detached worktree under os.tmpdir(), git revert --no-commit, bash -c test run, cleanup in finally); parseTestOutput/evaluateRedResult for node --test (ℹ and TAP), bash FAIL lines and summaries, pytest N failed, and the zero-test signals; checkReceipt and the --check CLI path; the argument parser and exit codes; scripts/red-test-receipt.test.js against the spec cases; the docs/scripts-inventory.md row, the scripts-index.md entry, and the platforms/codex/plugin mirror; evidence=red_ok=true is returned only when rc is non-zero, the output is not flagged as zero-tests, and failCount is at least 1. rc=0 returns false in every case. A \"0 passed, 0 failed\" bash summary gives failCount 0 and false (negative control NC3). Output with FAIL text and rc=0 gives false (NC2). A non-zero exit with no countable failures gives false (NC1). Traced by hand, the tests match the parser: the pytest \"FAILED test_x\" lines do not trip the bash FAIL regex because \\b and the (\\s|:|\\[|$) lookahead both reject \"FAILED\"; \"2 failed, 1 passed in 0.04s\" yields fail_count 2; the \"0 selected\" case with rc=5 yields the zero-tests reason, which matches /0 tests|0 passed/. A revert conflict gives rc=null and red_ok=false, and the worktree is removed by `worktree remove --force` plus prune in finally. The main checkout is never touched; the test asserts that HEAD, the untracked marker file and calc.js are unchanged, that only one worktree remains, and that there is no tmp residue. --check requires full-SHA fix_commit and base_sha, an exact fix_commit match, red_ok===true, fail_count>=1 and rc non-zero. A short prefix is accepted only when --repo is given, so the wrong-sha and tampered-receipt cases exit 1. Usage and bad-commit errors exit 2 and write nothing. Sandboxed HOME and TMPDIR are set in the tests. The mirror copy has the same blob hash as the script (47878e8b68). The inventory row is present.; conclusion=every item in the spec (generate, red_ok judgement, receipt fields, --check, tests for true red / empty run / still green / wrong sha / negative controls, inventory row) is implemented and covered, and I found no in-scope failure, so no MUST-FIX remains.",
+      "raw_log": "/fast/seats-twgame/tmp/tmpdir/dispatch-review-log-mYWdEj",
+      "error": null,
+      "usage": {
+        "total_tokens": 39953,
+        "input_tokens": 35964,
+        "output_tokens": 3989,
+        "cache_read_tokens": 579,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "610bf5f4544543155439be7fa1ce75b3b7ce404eefc19726c7b4a9ffd2f7a314",
+      "head_sha": "74fbff81969b56f667f2dc9df4929bf8b3cc4126"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/red-test-receipt.js",
+      "mode": "100755",
+      "before": null,
+      "after": "47878e8b689647e4eda79803ceed0905e85a5d5b"
+    }
+  ]
+}

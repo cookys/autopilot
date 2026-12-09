@@ -323,6 +323,8 @@ fi
 # scripts/validate.sh there, then remove the worktree. A missing script, a checkout failure,
 # or any non-zero exit blocks. AUTOPILOT_PREPUSH_VALIDATE=warn prints the same summary and
 # allows the push. Any other value (including unset) blocks. Other remote refs skip this gate.
+# Both git and validate get </dev/null: the loop reads the refs from stdin, and a child that
+# drained it would let a second develop/main ref in the same push skip the gate.
 __val_mode="${AUTOPILOT_PREPUSH_VALIDATE:-block}"
 [ "$__val_mode" = "warn" ] || __val_mode=block
 __val_fail=0
@@ -347,7 +349,7 @@ while read -r __val_lref __val_lsha __val_rref __val_rsha; do
     git -C "$REPO_ROOT" worktree remove --force "$__val_wt" >/dev/null 2>&1 || true
     rm -rf "$__val_parent"
   }
-  if ! git -C "$REPO_ROOT" worktree add --detach "$__val_wt" "$__val_tip" >/dev/null 2>&1; then
+  if ! git -C "$REPO_ROOT" worktree add --detach "$__val_wt" "$__val_tip" </dev/null >/dev/null 2>&1; then
     printf 'validate: %s: could not check out tip %s - push blocked\n' "${__val_lref:-HEAD}" "$__val_tip" >&2
     printf 'Fix the checkout error, then push again.\n' >&2
     rm -rf "$__val_parent"
@@ -365,7 +367,7 @@ while read -r __val_lref __val_lsha __val_rref __val_rsha; do
   fi
   __val_out="$(
     cd "$__val_wt" && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_PREFIX \
-      bash scripts/validate.sh 2>&1
+      bash scripts/validate.sh </dev/null 2>&1
   )"
   __val_rc=$?
   __val_cleanup

@@ -14,6 +14,8 @@ cat > "$SBX/scripts/validate.sh" << 'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 if [ -n "${PREPUSH_VALIDATE_MARK:-}" ]; then printf 'ran\n' >> "$PREPUSH_VALIDATE_MARK"; fi
+# A real validate step may read stdin; the stub drains it so the hook must not pass its own.
+cat >/dev/null || true
 cd "$(dirname "$0")/.."
 node scripts/check-claude-spawn-sites.js
 EOF
@@ -59,6 +61,13 @@ push_line "refs/heads/feature $RED refs/heads/feature $CLEAN"
 assert_eq "$PUSH_RC" "0" "a non develop/main ref skips validate"
 assert_file_absent "$MARK" "feature push does not run validate"
 assert_not_contains "$PUSH_OUT" "claude-spawn-sites" "feature push does not print the spawn gate"
+
+# Two refs in one push, the clean one first: validate must not eat the rest of the
+# hook's stdin, so the second (red) ref is still checked.
+push_line "refs/heads/develop $CLEAN refs/heads/develop $RED
+refs/heads/main $RED refs/heads/main $CLEAN"
+assert_eq "$PUSH_RC" "1" "two-ref push: the red second ref is still blocked"
+assert_contains "$PUSH_OUT" "claude-spawn-sites" "two-ref push names claude-spawn-sites"
 
 push_warn() {
   rm -f "$MARK"

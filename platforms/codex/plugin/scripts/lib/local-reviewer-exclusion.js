@@ -18,7 +18,7 @@ function implementerIsLocalQwen(impl = {}) {
   const runner = norm(impl.runner);
   const endpoint = norm(impl.endpoint);
   const model = norm(impl.model || impl.engine);
-  if (runner === 'local' || runner === 'qwen_local' || endpoint === 'qwen_local' || model === 'qwen_local') return true;
+  if (runner === 'local' || runner === 'qwen_local' || endpoint === 'qwen_local' || endpoint === 'qwen4_35b_local' || model === 'qwen_local') return true;
   if (qwenModel(model)) return true;
   return false;
 }
@@ -29,7 +29,7 @@ function reviewerSameAsLocalQwen(seat = {}) {
   const endpoint = norm(seat.endpoint);
   const model = norm(seat.model || seat.engine);
   if (family === 'alibaba' || family === 'qwen') return true;
-  if (runner === 'qwen_local' || endpoint === 'qwen_local') return true;
+  if (runner === 'qwen_local' || endpoint === 'qwen_local' || endpoint === 'qwen4_35b_local') return true;
   // Model-only QC entries carry no runner. A Qwen model name is the family.
   if (qwenModel(model)) return true;
   return false;

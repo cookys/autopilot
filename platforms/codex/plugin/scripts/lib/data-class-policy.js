@@ -205,8 +205,14 @@ function isLocalGlmExplicit(name) {
 }
 
 // True when a private lane may use this model/endpoint name: allowed vendor family or local self-hosted.
-function privateNameOk(name) {
-  return PRIVATE_ALLOWED_FAMILIES.includes(familyOfEngine(name)) || isLocalGlmExplicit(name) || isLocalEndpointName(name);
+// Narrow local-qwen4 allowance (operator a-59c02a0d via PM 01M9ECQMN4): only when endpoint is the registered
+// local endpoint `qwen4_35b_local` and the model is Alibaba/Qwen; cloud Qwen and all other CN engines stay barred.
+function privateNameOk(name, endpoint) {
+  if (PRIVATE_ALLOWED_FAMILIES.includes(familyOfEngine(name)) || isLocalGlmExplicit(name) || isLocalEndpointName(name)) {
+    return true;
+  }
+  const ep = String(endpoint || '').trim().toLowerCase();
+  return ep === 'qwen4_35b_local' && isLocalEndpointName(ep) && familyOfEngine(name) === 'alibaba';
 }
 
 function isLocalGlm53(name) {

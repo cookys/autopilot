@@ -41,6 +41,9 @@ function build({ json, promptFile, branch, repoDir }) {
   }
   if (r.runner && /^[A-Za-z0-9._-]+$/.test(r.runner)) args.push('--runner', r.runner);
   if (r.endpoint && /^[A-Za-z0-9._-]+$/.test(r.endpoint)) args.push('--endpoint', r.endpoint);
+  if (r.runner === 'cc-shim' && r.local === true && String(r.endpoint || '').toLowerCase() === 'qwen4_35b_local') {
+    args.push('--sandbox', 'bwrap');
+  }
   if (r.model && /^[A-Za-z0-9._\/-]+$/.test(r.model)) args.push('--model', r.model);
   return { command: args.join(' '), warnings };
 }

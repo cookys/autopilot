@@ -10,6 +10,7 @@
 #   scripts/resolve-dispatch.sh --role ar-analyst --data-class transcript
 #   scripts/resolve-dispatch.sh --role ar-analyst --data-class transcript --model glm-5.3
 #   scripts/resolve-dispatch.sh --role ar-analyst --data-class transcript --endpoint qwen_local
+#   scripts/resolve-dispatch.sh --role implementer --engine qwen4
 #   scripts/resolve-dispatch.sh --role implementer --emit-command --prompt-file brief.md [--branch feat/x]
 #     prints the canonical dispatch-hetero.sh command instead of JSON: always --no-campaign, a branch name that
 #     is free (an existing one gets a suffix; never pre-create it), and a warning when the brief has no Lane
@@ -51,6 +52,7 @@ TREE_MODE=0
 DATA_CLASS=""
 MODEL_PROBE=""
 ENDPOINT=""
+ENGINE_SELECT=""
 EMIT_COMMAND=0
 EMIT_PROMPT=""
 EMIT_BRANCH=""
@@ -70,8 +72,9 @@ check_data_class() {
 }
 
 finish_ok() {
-  local model="$1" json="$2"
-  check_data_class "$model" "$ENDPOINT" || exit $?
+  local model="$1" json="$2" ep
+  if [[ $# -ge 3 ]]; then ep="$3"; else ep="$ENDPOINT"; fi
+  check_data_class "$model" "$ep" || exit $?
   if [[ "$EMIT_COMMAND" -eq 1 ]]; then
     node "$SCRIPT_DIR/lib/dispatch-command.js" --json "$json" --prompt-file "$EMIT_PROMPT" --branch "$EMIT_BRANCH" --repo-dir "$PWD" || exit $?
     exit 0
@@ -99,6 +102,11 @@ while [[ $# -gt 0 ]]; do
         echo "missing --endpoint value" >&2; exit 2
       fi
       ENDPOINT="$2"; shift 2 ;;
+    --engine)
+      if [[ $# -lt 2 || -z "${2:-}" || "${2:-}" == --* ]]; then
+        echo "missing --engine value" >&2; exit 2
+      fi
+      ENGINE_SELECT="$2"; shift 2 ;;
     --emit-command) EMIT_COMMAND=1; shift ;;
     --prompt-file) EMIT_PROMPT="${2:-}"; shift 2 ;;
     --branch) EMIT_BRANCH="${2:-}"; shift 2 ;;
@@ -156,6 +164,31 @@ fi
 # (project/plans/_archive/2026/09/2026-09-11-kimi-implementer-rail.md §2.5 / KR2).
 valid_token() { [[ "$1" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)?$ ]]; }
 
+# ── Explicit registered engine selection (--engine <name>) ──────────────────
+if [[ -n "$ENGINE_SELECT" ]]; then
+  if ! valid_token "$ENGINE_SELECT"; then
+    echo "invalid --engine value: $ENGINE_SELECT" >&2
+    exit 2
+  fi
+  ROUTING_TABLE_JS="$SCRIPT_DIR/lib/routing-table.js"
+  POOL_ROUTE_JS="$SCRIPT_DIR/lib/pool-mech-route.js"
+  result="$(node "$ROUTING_TABLE_JS" implementer-engine "$ENGINE_SELECT" --role "$ROLE")" || exit $?
+  _sel_model="$(node -p 'JSON.parse(process.argv[1]).model || ""' "$result")"
+  _sel_endpoint="$(node -p 'JSON.parse(process.argv[1]).endpoint || ""' "$result")"
+  if [[ -n "$ENDPOINT" && "${ENDPOINT,,}" != "${_sel_endpoint,,}" ]]; then
+    echo "endpoint mismatch: --endpoint ${ENDPOINT} does not match engine ${ENGINE_SELECT} endpoint ${_sel_endpoint:-<none>}" >&2
+    exit 2
+  fi
+  if ! node "$POOL_ROUTE_JS" private-model-ok --model "$_sel_model" ${_sel_endpoint:+--endpoint "$_sel_endpoint"} 2>/dev/null; then
+    echo "private lane refuses engine ${_sel_model} for ${ROLE}" >&2
+    exit 3
+  fi
+  if [[ "$TREE_MODE" -eq 1 ]]; then
+    finish_ok "$_sel_model" "${result%\}},\"table\":\"tree\",\"source\":\"default\"}" "$_sel_endpoint"
+  fi
+  finish_ok "$_sel_model" "${result%\}},\"source\":\"default\"}" "$_sel_endpoint"
+fi
+
 # ── Tree path ────────────────────────────────────────────────────────────────
 
 if [[ "$TREE_MODE" -eq 1 ]]; then
@@ -208,7 +241,7 @@ if [[ "${AUTOPILOT_LOCAL_FIRST:-1}" != 0 ]] &&
   ' "$probe")"; then
     local_model="$(node -p 'JSON.parse(process.argv[1]).model' "$local_route")"
     local_endpoint="$(node -p 'JSON.parse(process.argv[1]).endpoint' "$local_route")"
-    if node "$POOL_ROUTE_JS" private-model-ok --model "$local_model" &&
+    if node "$POOL_ROUTE_JS" private-model-ok --model "$local_model" ${local_endpoint:+--endpoint "$local_endpoint"} &&
        check_data_class "$local_model" "$local_endpoint"; then
       local_first=1
     fi

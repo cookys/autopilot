@@ -4735,6 +4735,10 @@ if [ -n "$ENDPOINT" ]; then
       CCSHIM_TOKENLESS=1
     fi
     unset _gw_lane _gw_dir _gw_file
+  elif [[ "${ENDPOINT,,}" == "qwen4_35b_local" && -z "$ANTHROPIC_AUTH_TOKEN" && "$_ep_json" == *'"token_present":false,'* \
+          && ( "$_ep_json" == *'"transport_security":"plaintext_private"'* || "$_ep_json" == *'"transport_security":"loopback"'* ) ]]; then
+    # Local qwen4_35b_local invoked directly via --runner cc-shim --endpoint qwen4_35b_local may also be tokenless on loopback/plaintext_private.
+    CCSHIM_TOKENLESS=1
   fi
   # The resolver's own stderr was discarded above (2>/dev/null keeps stdout the JSON contract);
   # re-surface the one disclosure that must never be silent at dispatch time. NOT gated on

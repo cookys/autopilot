@@ -310,3 +310,91 @@ test('a worktree whose directory was removed reports worktree-missing and does n
   assert.match(row.evidence, /worktree-missing/);
   assert.equal(row.dirty, 'n/a');
 });
+
+function setOriginRef(repo, name, target) {
+  const sha = git(repo, ['rev-parse', target]).trim();
+  git(repo, ['update-ref', `refs/remotes/origin/${name}`, sha]);
+}
+
+test('default base promotes to origin/develop when local develop is strictly behind', t => {
+  const repo = initRepo(t);
+  git(repo, ['checkout', '-b', 'feat-on-origin']);
+  commitFile(repo, 'landed-remote.txt', 'on-origin\n', 'landed on origin/develop');
+  // Advance origin/develop while local develop stays behind.
+  setOriginRef(repo, 'develop', 'feat-on-origin');
+  git(repo, ['checkout', 'develop']);
+  git(repo, ['checkout', '-b', 'feat-still-open']);
+  commitFile(repo, 'open.txt', 'still-open\n', 'unmerged delta');
+  git(repo, ['checkout', 'develop']);
+
+  const r = run(['--repo', repo]);
+  assert.equal(r.status, 0, r.stderr);
+  const { rows } = parseTsv(r.stdout);
+  const landed = rows.find(x => x.ref === 'feat-on-origin');
+  const open = rows.find(x => x.ref === 'feat-still-open');
+  assert.ok(landed, r.stdout);
+  assert.equal(landed.merged, 'ancestor');
+  assert.equal(landed.suggest, '');
+  assert.ok(open, r.stdout);
+  assert.equal(open.merged, 'no');
+  assert.equal(open.suggest, 'c?');
+  assert.match(r.stderr, /origin\/develop/);
+});
+
+test('explicit --base develop is respected even when origin/develop is ahead', t => {
+  const repo = initRepo(t);
+  git(repo, ['checkout', '-b', 'feat-on-origin']);
+  commitFile(repo, 'landed-remote.txt', 'on-origin\n', 'landed on origin/develop');
+  setOriginRef(repo, 'develop', 'feat-on-origin');
+  git(repo, ['checkout', 'develop']);
+
+  const r = run(['--repo', repo, '--base', 'develop']);
+  assert.equal(r.status, 0, r.stderr);
+  const row = parseTsv(r.stdout).rows.find(x => x.ref === 'feat-on-origin');
+  assert.ok(row, r.stdout);
+  assert.equal(row.merged, 'no');
+  assert.equal(row.suggest, 'c?');
+  assert.match(r.stderr, /behind origin\/develop/);
+});
+
+test('default base falls back to origin/develop when local develop is absent and --include-remote excludes base and origin/main', t => {
+  const repo = initRepo(t);
+  setOriginRef(repo, 'develop', 'develop');
+  setOriginRef(repo, 'main', 'develop');
+  git(repo, ['checkout', '-b', 'feat-remote-only']);
+  commitFile(repo, 'remote-only.txt', 'remote\n', 'remote only');
+  setOriginRef(repo, 'feat-remote-only', 'feat-remote-only');
+  git(repo, ['checkout', 'develop']);
+  git(repo, ['branch', '-D', 'feat-remote-only']);
+  git(repo, ['checkout', '-b', 'feat-unmerged']);
+  commitFile(repo, 'unmerged.txt', 'open\n', 'unmerged');
+  git(repo, ['branch', '-D', 'develop']);
+
+  const r = run(['--repo', repo, '--include-remote']);
+  assert.equal(r.status, 0, r.stderr);
+  const { rows } = parseTsv(r.stdout);
+  assert.equal(rows.find(x => x.ref === 'origin/develop'), undefined, r.stdout);
+  assert.equal(rows.find(x => x.ref === 'origin/main'), undefined, r.stdout);
+  const localOpen = rows.find(x => x.ref === 'feat-unmerged');
+  const remoteOpen = rows.find(x => x.ref === 'origin/feat-remote-only');
+  assert.ok(localOpen, r.stdout);
+  assert.equal(localOpen.suggest, 'c?');
+  assert.ok(remoteOpen, r.stdout);
+  assert.equal(remoteOpen.suggest, 'c?');
+});
+
+test('default base stays local develop when local develop is ahead of origin/develop', t => {
+  const repo = initRepo(t);
+  setOriginRef(repo, 'develop', 'develop');
+  git(repo, ['checkout', '-b', 'feat-local-landed']);
+  commitFile(repo, 'local-landed.txt', 'local\n', 'local landed');
+  git(repo, ['checkout', 'develop']);
+  git(repo, ['merge', '--no-ff', 'feat-local-landed', '-m', 'merge locally']);
+
+  const r = run(['--repo', repo]);
+  assert.equal(r.status, 0, r.stderr);
+  const row = parseTsv(r.stdout).rows.find(x => x.ref === 'feat-local-landed');
+  assert.ok(row, r.stdout);
+  assert.equal(row.merged, 'ancestor');
+  assert.equal(row.suggest, '');
+});

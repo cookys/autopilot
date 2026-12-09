@@ -311,6 +311,25 @@ run_hook foreman-guard.js "$(bash_payload agent-1 'echo work')"
 assert_eq "" "$__RUN_STDOUT" "context-ceiling: no marker ⇒ untouched even with a denyable row"
 assert_eq "" "$__RUN_STDERR" "context-ceiling: no marker ⇒ no diagnostic either"
 
+# ── single explicit dispatch-status read is not a poll; loops, chains and pgrep stay denied (01M9D3HY0M) ──
+set_marker l5; reset_state
+write_tasks fg-test-session '[{"id":"agent-1","tokenCount":1000,"contextWindowSize":200000}]'
+for cmd in 'node scripts/dispatch-status.js --run hetero-1796700000-123-ab' \
+           'node scripts/dispatch-status.js --run hetero-1796700000-123-ab --json | head -20' \
+           'node /abs/scripts/dispatch-status.js --list | jq -c .'; do
+  run_hook foreman-guard.js "$(bash_payload agent-1 "$cmd")"
+  assert_eq "" "$__RUN_STDOUT" "status-read: single explicit read allowed: $cmd"
+done
+for cmd in 'while true; do node scripts/dispatch-status.js --run X; sleep 5; done' \
+           'until node scripts/dispatch-status.js --run X | grep -q exited; do :; done' \
+           'node scripts/dispatch-status.js --run X && sleep 30 && node scripts/dispatch-status.js --run X' \
+           'node scripts/dispatch-status.js --run X; pgrep -fa claude' \
+           'pgrep -f dispatch-hetero' \
+           'ps -p 123 -o etime'; do
+  run_hook foreman-guard.js "$(bash_payload agent-1 "$cmd")"
+  assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "status-read: still denied: $cmd"
+done
+
 unset AUTOPILOT_LIVE_DIR
 
 finalize_test

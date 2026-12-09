@@ -120,7 +120,7 @@ const POLL_RULES = [
   { id: 'noop-spin', re: /^\s*(?:true|:)\s*(?:;|&&|\|\|)?\s*$/, why: 'a no-op Bash call is a spin-wait' },
   { id: 'sleep', re: SLEEP_RE, why: 'foreground sleep is a poll' },
   { id: 'while-wait', re: WHILE_WAIT_RE, why: 'a while/until loop whose body sleeps or spins is a poll' },
-  { id: 'liveness-poll', re: /(?:^|[;&|(`\s'"])(?:\/[\w./-]*\/)?(?:pgrep\b|ps\s+-p\b|kill\s+-0\b)/, why: 'liveness probing is a poll' },
+  { id: 'liveness-poll', re: /(?:^|[;&|(`\s'"])(?:\/[\w./-]*\/)?(?:pgrep\b|ps\s+-p\b|kill\s+-0\b)/, why: 'liveness probing is a poll (one explicit `node scripts/dispatch-status.js --run <id>` or `--list` read is allowed)' },
   { id: 'leaf-output-read', enforce: 'warn', re: /\b(?:cat|tail|head|sed\s+-n|less|more)\b[^|;&]*\/tasks\/[^\s'"]*\.output\b/, why: 'reading a leaf output file into the foreman context' },
 ];
 
@@ -590,9 +590,20 @@ function isForemanMarker(marker) {
   return !!(marker && FOREMAN_LEVELS.has(marker.level));
 }
 
+// One explicit, single read of the dispatch status tool is not a poll: `node [dir/]dispatch-status.js --run <literal id>`
+// (or --list), optionally piped into head/tail/jq/wc/grep/cut. Anything that loops, sleeps, chains a second
+// statement, expands a variable or substitutes a command is not covered and stays under the poll rules.
+const SINGLE_STATUS_READ_RE = /^\s*node\s+(?:[\w./-]*\/)?dispatch-status\.js\s+(?:--run\s+[A-Za-z0-9][A-Za-z0-9._-]*|--list)(?:\s+--(?:json|dir\s+[\w./-]+|stall-secs\s+\d+))*\s*(?:\|\s*(?:head|tail|jq|wc|grep|cut)(?:\s+[-\w.'"=|:\/]+)*\s*)*$/;
+function isSingleStatusRead(text) {
+  const t = String(text).trim();
+  if (/[;&`$\n(){}<>]|\|\|/.test(t.replace(/'[^']*'/g, "''").replace(/"[^"]*"/g, '""'))) return false;
+  return SINGLE_STATUS_READ_RE.test(t);
+}
+
 function matchPollRule(cmd, background) {
   if (background) return null;
   const text = executableText(cmd);
+  if (isSingleStatusRead(text)) return null;
   for (const r of POLL_RULES) {
     if (r.re.test(text)) return r;
   }

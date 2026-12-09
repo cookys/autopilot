@@ -866,8 +866,35 @@ OUT="$(DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 "$SCRIPT" --runner grok --model gr
 assert_eq "0" "$EXIT" "author grok argv capture exit 0"
 assert_eq "$(normalize_argv < "$AUTHOR_GROK_ARGV")" "$(printf '%s\n' \
   --prompt-file PATH --cwd PATH --model grok-4.6 --reasoning-effort xhigh \
+  --tools read_file,list_dir,grep \
   --no-alt-screen --output-format plain --disable-web-search)" \
-  "author grok argv matches frozen literal (preservation, green at base)"
+  "author grok argv matches frozen literal (read-only tool set, no shell)"
+
+# Regression: headless grok cannot ask for approval, so when the model is allowed a shell/edit tool
+# its first such call is cancelled and the run ends after the opening narration (truncated /
+# frame_missing). Stub mimics that: without a read-only --tools list it prints one narration line;
+# with it, it prints the full wrapped multi-message answer.
+cat > "$TEST_TMP/author-grok-trunc" <<'STUBEOF'
+#!/usr/bin/env bash
+pf=""; tools=""; a=("$@"); i=0
+while [ "$i" -lt "${#a[@]}" ]; do
+  [ "${a[$i]}" = "--prompt-file" ] && pf="${a[$((i+1))]}"
+  [ "${a[$i]}" = "--tools" ] && tools="${a[$((i+1))]}"
+  i=$((i+1))
+done
+if [ "$tools" != "read_file,list_dir,grep" ]; then
+  echo "I will read the repos first, then write the design."
+  exit 0
+fi
+begin=$(grep -E '^<<<AUTOPILOT-AUTHOR-[0-9a-f]{32}>>>$' "$pf" | head -n1)
+end=$(grep -E '^<<<AUTOPILOT-END-[0-9a-f]{32}>>>$' "$pf" | head -n1)
+printf '%s\n%s\n\n%s\n%s\n' "$begin" "part-one-from-first-message" "part-two-from-later-message" "$end"
+STUBEOF
+chmod +x "$TEST_TMP/author-grok-trunc"
+OUT="$(DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 "$SCRIPT" --runner grok --model grok-4.7 \
+  --prompt-file "$PROMPT" --bin "$TEST_TMP/author-grok-trunc" 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "grok author with read-only tools returns the full multi-message answer"
+assert_contains "$OUT" '"status": "authored"' "grok author status authored (not truncated)"
 
 AUTHOR_CODEX_ARGV="$TEST_TMP/author-codex.argv"
 OUT="$(DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 "$SCRIPT" --runner codex --model gpt-5.5 \

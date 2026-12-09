@@ -172,6 +172,10 @@ function writeDumpStub(filePath, outFile, kind) {
       '',
     ].join('\n');
   } else if (kind === 'codex') {
+    // Under nonclaude-home-deny, codex runs inside `bwrap --ro-bind / /` where only $WT,
+    // $MANAGED_CODEX_HOME and private $TMPDIR are writable (w.cap is read-only -> EROFS).
+    // Emit the env dump on stdout so it lands in agent_log (opened outside bwrap by the rail),
+    // identical whether bwrap is active or AUTOPILOT_NONCLAUDE_HOME_DENY=0.
     body = [
       `#!${process.execPath}`,
       "'use strict';",
@@ -182,7 +186,7 @@ function writeDumpStub(filePath, outFile, kind) {
       '}',
       "if (process.argv.includes('--version')) { process.stdout.write('codex-cli 0.146.0\\n'); process.exit(0); }",
       'try { fs.readFileSync(0); } catch {}',
-      `fs.writeFileSync(${JSON.stringify(outFile)}, JSON.stringify(process.env, null, 2));`,
+      "process.stdout.write('ENV_DUMP_JSON:' + JSON.stringify(process.env) + '\\n');",
       "process.stdout.write('ok\\n');",
       '',
     ].join('\n');
@@ -230,7 +234,27 @@ function runDispatch(railPath, world, args) {
     timeout: 60000,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  return { rc: res.status, out: `${res.stdout || ''}\n${res.stderr || ''}` };
+  return {
+    rc: res.status,
+    stdout: res.stdout || '',
+    stderr: res.stderr || '',
+    out: `${res.stdout || ''}\n${res.stderr || ''}`,
+  };
+}
+
+function readEnvDumpFromAgentLog(r, label) {
+  let parsed;
+  try {
+    parsed = JSON.parse(r.stdout.trim());
+  } catch (err) {
+    assert.fail(`${label}: dispatch stdout was not valid JSON (${err.message}):\n${r.out}`);
+  }
+  assert.equal(parsed.status, 'no_op', `${label}: expected clean no_op exit from stub:\n${r.out}`);
+  assert.ok(parsed.agent_log && fs.existsSync(parsed.agent_log), `${label}: agent_log missing:\n${r.out}`);
+  const logText = fs.readFileSync(parsed.agent_log, 'utf8');
+  const line = logText.split('\n').find((l) => l.startsWith('ENV_DUMP_JSON:'));
+  assert.ok(line, `${label} stub did not emit ENV_DUMP_JSON in agent_log (${parsed.agent_log}):\n${logText}\n---\n${r.out}`);
+  return JSON.parse(line.slice('ENV_DUMP_JSON:'.length));
 }
 
 function farmMutatedRail(root, transform) {
@@ -354,8 +378,7 @@ test('codex child receives ONLY allowlisted + codex vars; SECRET_X and foreign t
     XAI_API_KEY: 'fixture-xai-key',
     ANTHROPIC_AUTH_TOKEN: 'fixture-ccshim-token',
   });
-  const dumpFile = path.join(w.cap, 'codex-env.json');
-  const codexStub = writeDumpStub(path.join(w.bin, 'codex'), dumpFile, 'codex');
+  const codexStub = writeDumpStub(path.join(w.bin, 'codex'), null, 'codex');
 
   const r = runDispatch(HETERO, w, [
     '--runner', 'codex',
@@ -365,8 +388,7 @@ test('codex child receives ONLY allowlisted + codex vars; SECRET_X and foreign t
     '--codex-bin', codexStub,
     '--branch', 'feat/env-codex',
   ]);
-  assert.ok(fs.existsSync(dumpFile), `codex stub did not run:\n${r.out}`);
-  const got = JSON.parse(fs.readFileSync(dumpFile, 'utf8'));
+  const got = readEnvDumpFromAgentLog(r, 'codex');
 
   assert.equal(got.PATH, w.env.PATH);
   assert.equal(got.HOME, w.home);

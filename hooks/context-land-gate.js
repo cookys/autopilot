@@ -185,8 +185,10 @@ function assessLanding(st, paths, cwd) {
 // takes it, clearDefer is removed and written back BEFORE the request, so a worker (which re-reads under the same
 // lock) sees it gone and exits. A deferral whose worker died (pid gone or heartbeat stale) gets a new worker.
 function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg) {
+  let spawned = false;
+  let R = null;
   try {
-    const R = require('./lib/rolling-input.js');
+    R = require('./lib/rolling-input.js');
     const rc = R.readConfig();
     const lp = R.lastPromptMs(R.rollingFile(R.seatKey()));
     const cd = st.clearDefer && st.clearDefer.fireAt === fireAt ? st.clearDefer : null;
@@ -200,17 +202,29 @@ function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg) {
       return false;
     }
     const cur = cd || { since: Date.now(), fireAt, tier };
-    if (!R.workerAlive(cur)) {
+    // A worker whose heartbeat is stale but whose pid still exists is not replaced (no second worker).
+    if (!cd || (!R.workerAlive(cur) && !R.pidExists(cur.pid))) {
       cur.hbFile = `${stateFile}.defer-hb`;
+      cur.pid = null;
+      cur.startedAt = Date.now();
       fs.writeFileSync(cur.hbFile, String(Date.now()));
+      st.clearDefer = cur;
+      fs.writeFileSync(stateFile, JSON.stringify(st)); // 1. the deferral is on disk before the worker can read it
       const child = spawn(process.execPath, [path.join(__dirname, 'lib/deferred-clear.js'), stateFile, sid, tier, stateDir], { detached: true, stdio: 'ignore', env: process.env });
       child.unref();
-      cur.pid = child.pid;
+      spawned = true;
+      cur.pid = child.pid; // 3. the pid is filled in afterwards
     }
     st.clearDefer = cur;
     fs.writeFileSync(stateFile, JSON.stringify(st));
     return true;
-  } catch { return false; } // fail-open: clear now
+  } catch {
+    // An exception never turns a deferral into an immediate clear while a worker exists or was just spawned.
+    let worker = spawned;
+    try { if (!worker && st.clearDefer && R && R.pidExists(st.clearDefer.pid)) worker = true; } catch { /* none */ }
+    if (worker) { try { fs.writeFileSync(stateFile, JSON.stringify(st)); } catch { /* best effort */ } return true; }
+    return false; // no worker at all: clear now
+  }
 }
 
 let spoolSid = 'unknown';

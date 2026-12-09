@@ -233,6 +233,45 @@ for i in $(seq 1 15); do submit "par-$i" >/dev/null & done; wait
 [ "$(nrows)" = 15 ] && ok "(m5) 15 parallel prompts: none lost" || bad "(m5) rows=$(nrows)"
 [ "$(stat -c %a "$TMP/ast/rolling")" = 700 ] && [ -z "$(command ls "$TMP/ast/rolling" | grep -E 'tmp|lock')" ] && ok "(m6) rolling dir 0700, no tmp/lock residue" || bad "(m6) $(stat -c %a "$TMP/ast/rolling") $(command ls "$TMP/ast/rolling")"
 
+# --- review fixes (grok g2)
+nap() { node -e 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,Number(process.argv[1]))' "$1"; }
+RI="$REPO_ROOT/hooks/lib/rolling-input.js"
+rm -rf "$TMP/ast"; cfg '"rolling_keep":50'
+submit 'keep-me-1' >/dev/null
+node -e 'setInterval(()=>{},1000)' & HOLDER=$!
+LOCK="$ROLL.lock"
+# (a) a lock held by a live pid: the append gives up (false + stderr) and leaves the file as it was
+printf '%s' "$HOLDER" > "$LOCK"; BEFORE="$(cat "$ROLL")"
+RES="$(node -e 'const R=require(process.argv[1]);process.stdout.write(String(R.append(process.argv[2],"must-not-write",50)))' "$RI" "$ROLL" 2>"$TMP/lock.err")"
+[ "$RES" = false ] && [ "$(cat "$ROLL")" = "$BEFORE" ] && grep -q 'no lock' "$TMP/lock.err" && ok "(a) lock not obtained: append abandoned, existing sentence kept, stderr warning" || bad "(a) res=$RES rows=$(nrows)"
+# (b) a stale-mtime lock whose pid is still alive is not deleted; with a dead pid it is taken over
+touch -d '2 minutes ago' "$LOCK"
+RES="$(node -e 'const R=require(process.argv[1]);process.stdout.write(String(R.append(process.argv[2],"live-owner",50)))' "$RI" "$ROLL" 2>/dev/null)"
+[ "$RES" = false ] && [ -f "$LOCK" ] && [ "$(cat "$LOCK")" = "$HOLDER" ] && ok "(b) old lock with a live pid is kept" || bad "(b) res=$RES lock=$(cat "$LOCK" 2>/dev/null)"
+kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null
+RES="$(node -e 'const R=require(process.argv[1]);process.stdout.write(String(R.append(process.argv[2],"dead-owner",50)))' "$RI" "$ROLL" 2>/dev/null)"
+[ "$RES" = true ] && grep -q dead-owner "$ROLL" && [ ! -e "$LOCK" ] && ok "(b) old lock with a dead pid is taken over, lock released" || bad "(b2) res=$RES"
+# (c) a worker that reads the state before the pid is written (clearDefer.pid null) keeps timing, does not exit
+cfg '"defer_idle_s":600,"defer_max_s":600'
+setup_landed 160000; roll_at 100
+node -e 'const f=process.argv[1];const s=JSON.parse(require("fs").readFileSync(f,"utf8"));s.clearDefer={since:Date.now(),fireAt:0,tier:"T2",pid:null,startedAt:Date.now(),hbFile:f+".defer-hb"};require("fs").writeFileSync(f,JSON.stringify(s))' "$STATE"
+FLEET_BIN="$CFLEET" CLEAR_LOG="$DISPATCHES" AUTOPILOT_DEFER_POLL_MS=100 node "$REPO_ROOT/hooks/lib/deferred-clear.js" "$STATE" "$SID" T2 "$TMP/state" & WPID=$!
+nap 1200
+if kill -0 "$WPID" 2>/dev/null && [ "$(nclear)" = 0 ]; then ok "(c) worker with pid null stays alive and waits"; else bad "(c) worker gone or cleared early (clears=$(nclear))"; fi
+kill "$WPID" 2>/dev/null; wait "$WPID" 2>/dev/null
+# after a real deferral the pid is on disk and belongs to a live worker
+setup_landed 160000; roll_at 5000; gstop >/dev/null
+GP="$(getpid)"; kill -0 "$GP" 2>/dev/null && ok "(c2) pid written after spawn, worker live" || bad "(c2) pid=$GP"
+# (d) heartbeat older than the default threshold but the worker is alive: no second worker
+touch -d '10 minutes ago' "$STATE.defer-hb"
+gstop >/dev/null
+[ "$(getpid)" = "$GP" ] && kill -0 "$GP" 2>/dev/null && ok "(d) slow heartbeat, live pid: not respawned" || bad "(d) pid before=$GP after=$(getpid)"
+# (e) the defer path fails to write state while a live worker exists: still a deferral, no clear
+chmod 444 "$STATE"
+gstop >/dev/null; chmod 644 "$STATE"
+[ "$(nclear)" = 0 ] && ok "(e) write failure with a live worker keeps the deferral (no immediate clear)" || bad "(e) clears=$(nclear)"
+pkill -f "deferred-clear.js $STATE" 2>/dev/null; true
+
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] && { echo "PASS [rolling-input]"; exit 0; }
 echo "FAIL [rolling-input]"; exit 1

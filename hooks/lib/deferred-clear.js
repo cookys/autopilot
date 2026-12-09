@@ -32,11 +32,16 @@ function openFires(st) {
 }
 
 // One round. Returns true when the worker is finished.
+function beat(stateFile) {
+  try { fs.writeFileSync(`${stateFile}.defer-hb`, String(Date.now())); } catch { /* heartbeat is best effort */ }
+}
+
 function round(ctx) {
   const { R, readContextBudget, lockStateFile, requestAfterHandoff, stateFile, sid, tier, stateDir, rollFile } = ctx;
-  try { fs.writeFileSync(`${stateFile}.defer-hb`, String(Date.now())); } catch { /* heartbeat is best effort */ }
+  beat(stateFile);
   const st = readState(stateFile);
   if (!st) return false;
+  // clearDefer with pid null = the gate has written the deferral but not yet the pid: a live deferral, keep timing.
   if (!st.clearDefer || openFires(st).length === 0) return true;
   const rc = R.readConfig();
   const cfg = readContextBudget();
@@ -53,7 +58,9 @@ function round(ctx) {
     if (!cur.clearDefer) return true; // a Stop took the clear
     const pending = openFires(cur);
     if (pending.length === 0) return true;
+    beat(stateFile);
     const ar = requestAfterHandoff({ tier: pending[0] || tier, sid, state: cur, stateDir, config: cfg });
+    beat(stateFile);
     const retry = ar && (ar.outcome === 'failed' || ar.outcome === 'error' || ar.outcome === 'skip-backoff');
     cur.clearDefer.forcedBy = d.reason;
     cur.clearDefer.forcedAt = Date.now();
@@ -83,6 +90,7 @@ async function run(stateFile, sid, tier, stateDir) {
       }
       if (round(ctx)) return;
     } catch { /* transient: retry next round */ }
+    beat(stateFile);
     await sleep(poll);
   }
 }

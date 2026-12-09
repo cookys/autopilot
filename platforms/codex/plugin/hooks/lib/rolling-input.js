@@ -84,20 +84,45 @@ function isHumanText(text) {
   return !/^<(channel|task-notification|system-reminder|fleet|command-name|local-command)/i.test(t);
 }
 
-// Cross-process lock: O_EXCL lock file, 2 s wait, a lock older than 5 s is stale and taken over.
+// Cross-process lock: O_EXCL lock file holding the owner's pid, 2 s wait. A lock is stale only when its mtime is older
+// than 5 s AND the pid recorded in it is gone. No lock within the wait (or a non-EEXIST error): fn does NOT run, the
+// caller drops this write (stderr warning) rather than writing in parallel. The lock is removed only when it is still ours.
+function pidGone(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return true;
+  try { process.kill(pid, 0); return false; } catch (e) { return e.code !== 'EPERM'; }
+}
+function lockOwner(lock) {
+  try { return parseInt(fs.readFileSync(lock, 'utf8').trim(), 10); } catch { return NaN; }
+}
 function withLock(file, fn) {
   const lock = `${file}.lock`;
   const end = Date.now() + 2000;
+  const me = String(process.pid);
   let held = false;
   while (!held) {
-    try { fs.closeSync(fs.openSync(lock, 'wx', 0o600)); held = true; } catch (e) {
+    try {
+      const fd = fs.openSync(lock, 'wx', 0o600);
+      try { fs.writeSync(fd, me); } finally { fs.closeSync(fd); }
+      held = true;
+    } catch (e) {
       if (e.code !== 'EEXIST') break;
-      try { if (Date.now() - fs.statSync(lock).mtimeMs > 5000) fs.rmSync(lock, { force: true }); } catch { /* raced */ }
+      try {
+        if (Date.now() - fs.statSync(lock).mtimeMs > 5000) {
+          const owner = lockOwner(lock);
+          if (pidGone(owner) && lockOwner(lock) === owner) fs.rmSync(lock, { force: true });
+        }
+      } catch { /* raced */ }
       if (Date.now() > end) break;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
     }
   }
-  try { return fn(); } finally { if (held) { try { fs.rmSync(lock, { force: true }); } catch { /* ignore */ } } }
+  if (!held) {
+    try { process.stderr.write(`rolling-input: no lock on ${path.basename(file)}, this prompt was not recorded\n`); } catch { /* ignore */ }
+    return { ran: false };
+  }
+  try { return { ran: true, value: fn() }; } finally {
+    try { if (lockOwner(lock) === process.pid) fs.rmSync(lock, { force: true }); } catch { /* ignore */ }
+  }
 }
 
 function append(file, text, keep, now = Date.now()) {
@@ -105,7 +130,7 @@ function append(file, text, keep, now = Date.now()) {
   const dir = path.dirname(file);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   fs.chmodSync(dir, 0o700);
-  return withLock(file, () => {
+  const res = withLock(file, () => {
     const rows = readRows(file);
     rows.push({ ts: now, text: String(text).slice(0, ENTRY_MAX_CHARS) });
     const kept = rows.slice(-Math.max(1, keep));
@@ -116,6 +141,7 @@ function append(file, text, keep, now = Date.now()) {
     fs.renameSync(tmp, file);
     return true;
   });
+  return res.ran ? res.value : false;
 }
 
 function load(file, k) {
@@ -144,11 +170,23 @@ function formatBlock(rows) {
  *   since         ms the deferral started (state.clearDefer.since), or null on the first call
  *   ctx / hard    current context tokens / hard trigger (hard <= 0 means no hard cap)
  */
-// Liveness of the deferred-clear worker recorded in state.clearDefer {pid, hbFile}.
-function workerAlive(cd, staleMs = Number(process.env.AUTOPILOT_DEFER_STALE_MS) || 30000) {
-  if (!cd || !Number.isInteger(cd.pid)) return false;
-  try { process.kill(cd.pid, 0); } catch (e) { if (e.code !== 'EPERM') return false; }
-  try { return Date.now() - fs.statSync(cd.hbFile).mtimeMs < staleMs; } catch { return false; }
+// Liveness of the deferred-clear worker recorded in state.clearDefer {pid, hbFile, startedAt}.
+// pid null = a worker being started (the gate writes the state before the spawn): alive while startedAt is fresh.
+// The heartbeat may be older than a poll round: the threshold is max(AUTOPILOT_DEFER_STALE_MS, 3 x poll, request timeout + 10 s).
+const REQUEST_TIMEOUT_MS = 4000;
+function staleMs(env = process.env) {
+  const poll = Math.max(50, Number(env.AUTOPILOT_DEFER_POLL_MS) || 5000);
+  return Math.max(Number(env.AUTOPILOT_DEFER_STALE_MS) || 30000, 3 * poll, REQUEST_TIMEOUT_MS + 10000);
+}
+function pidExists(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+function workerAlive(cd, stale = staleMs()) {
+  if (!cd) return false;
+  if (cd.pid === null || cd.pid === undefined) return Number.isFinite(cd.startedAt) && Date.now() - cd.startedAt < stale;
+  if (!pidExists(cd.pid)) return false;
+  try { return Date.now() - fs.statSync(cd.hbFile).mtimeMs < stale; } catch { return false; }
 }
 
 function deferDecision({ now, lastPromptMs: lp, since, idleS, maxS, ctx, hard }) {
@@ -160,4 +198,4 @@ function deferDecision({ now, lastPromptMs: lp, since, idleS, maxS, ctx, hard })
   return { defer: true, reason: 'present' };
 }
 
-module.exports = { readConfig, seatKey, rollingFile, append, load, lastPromptMs, formatBlock, deferDecision, workerAlive, isHumanText, readRows, DEFAULTS };
+module.exports = { readConfig, seatKey, rollingFile, append, load, lastPromptMs, formatBlock, deferDecision, workerAlive, pidExists, staleMs, pidGone, withLock, isHumanText, readRows, DEFAULTS };

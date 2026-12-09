@@ -212,7 +212,7 @@ function turnTranscript(dir, { text, dispatch, tasks, userTs = T_USER, bash }) {
     const spec = typeof t === 'string' ? { task: t } : t;
     const id = `tu_${i}`;
     blocks.push({ type: 'tool_use', id, name: 'mcp__fleet__dispatch', input: { task: spec.task } });
-    results.push({ type: 'tool_result', tool_use_id: id, is_error: spec.error === true, content: spec.noId ? 'refused' : '{"message_id":"01ABC"}' });
+    results.push({ type: 'tool_result', tool_use_id: id, is_error: spec.error === true, content: spec.raw !== undefined ? spec.raw : (spec.noId ? 'refused' : '{"message_id":"01ABC"}') });
   });
   for (const b of [].concat(bash || [])) blocks.push({ type: 'tool_use', name: 'Bash', input: { command: b } });
   if (blocks.length) {
@@ -399,9 +399,47 @@ test('body verdict: qualified dispatch does not skip the advice-with-options che
 test('body verdict: failed dispatches (is_error / no message_id) do not count', () => {
   const home = tmp();
   const log = path.join(home, 'l.jsonl');
-  assert.ok(blocksIt(home, turnTranscript(home, { text: '已派。', tasks: [{ task: GOOD_BODY, error: true }] })));
-  assert.ok(blocksIt(home, turnTranscript(home, { text: '已派。', tasks: [{ task: GOOD_BODY, noId: true }] })));
+  // failed dispatches never relax: advice-with-options in the reply still blocks, and nothing is logged
+  assert.ok(blocksIt(home, turnTranscript(home, { text: '我建議 方案 A 或 B。', tasks: [{ task: GOOD_BODY, error: true }] })));
+  assert.ok(blocksIt(home, turnTranscript(home, { text: '我建議 方案 A 或 B。', tasks: [{ task: GOOD_BODY, noId: true }] })));
   assert.strictEqual(fs.existsSync(log), false);
+});
+
+test('g2fix: soft-error JSON (message_id null) is not a dispatch; no body log, advice still blocks', () => {
+  const home = tmp();
+  const log = path.join(home, 'l.jsonl');
+  const soft = '{"message_id":null,"error":"x"}';
+  const tp = turnTranscript(home, { text: '已派。', tasks: [{ task: GOOD_BODY, raw: soft }] });
+  assert.strictEqual(stopB(home, tp, log).stdout, '');
+  assert.strictEqual(fs.existsSync(log), false);
+  assert.ok(blocksIt(home, turnTranscript(home, { text: '我建議 方案 A 或 B。', tasks: [{ task: GOOD_BODY, raw: soft }] })));
+  // unparseable text that merely mentions message_id also fails closed
+  const tp2 = turnTranscript(home, { text: '已派。', tasks: [{ task: GOOD_BODY, raw: 'refused: no message_id' }] });
+  assert.strictEqual(stopB(home, tp2, log).stdout, '');
+  assert.strictEqual(fs.existsSync(log), false);
+});
+
+test('g2fix: only failed dispatches and no verdict in the reply does not block', () => {
+  const home = tmp();
+  const log = path.join(home, 'l.jsonl');
+  const tp = turnTranscript(home, { text: '派單失敗了。', tasks: [{ task: NO_VERDICT_BODY, error: true }] });
+  assert.strictEqual(stopB(home, tp, log).stdout, '');
+  const tp2 = turnTranscript(home, { text: '派單失敗了。', tasks: [{ task: NO_VERDICT_BODY, raw: '{"message_id":null}' }] });
+  assert.strictEqual(stopB(home, tp2, log).stdout, '');
+});
+
+test('g2fix: host name in a dispatch body does not block when the reply carries its own verdict', () => {
+  const home = tmp();
+  const deny = path.join(home, 'deny.txt');
+  fs.writeFileSync(deny, 'secrethost\n');
+  const tp = turnTranscript(home, {
+    text: `已派。\n判定：沒有 docs/a.md@abc1234 擁有 lane：fleet`,
+    tasks: ['判定：沒有 docs/a.md@abc1234 擁有 lane：secrethost'],
+  });
+  const r = run(HOOK_B, { hook_event_name: 'Stop', transcript_path: tp }, {
+    HOME: home, FLEET_ADDRESS: PM, PM_INTAKE_LOG: path.join(home, 'l.jsonl'), PM_HOST_DENY_FILE: deny,
+  });
+  assert.strictEqual(r.stdout, '', r.stdout + r.stderr);
 });
 
 test('body verdict: failure then a qualified retry passes and logs only the retry', () => {

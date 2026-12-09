@@ -1643,9 +1643,12 @@ NODE
     broker_fields="${broker_fields}, \"broker_verdict_unknown\": \"$(_flat_json_escape "${BROKER_VERDICT_UNKNOWN:-}")\""
   fi
   release_local_lease
+  if declare -F nonclaude_home_deny_scan_logs >/dev/null 2>&1; then
+    nonclaude_home_deny_scan_logs "$runner" "$MODEL" "${DISPATCH_RUN_ID:-}" "${LOG:-}" "${AGY_STDERR:-}"
+  fi
   local evidence_pack_json="null"
   [ -n "${EVIDENCE_PACK_WRITTEN:-}" ] && evidence_pack_json="\"$(_flat_json_escape "$EVIDENCE_PACK_WRITTEN")\""
-  tip_verify_fields="$tip_verify_fields$broker_fields, \"local_fallback\": ${LOCAL_FALLBACK_JSON:-null}, \"local_slots\": ${LOCAL_SLOTS_JSON:-null}, \"local_lease\": $(local_lease_json), \"shed\": ${SHED_ROUTE_JSON:-null}, \"target_precommit\": $(target_precommit_json), \"evidence_pack\": ${evidence_pack_json}"
+  tip_verify_fields="$tip_verify_fields$broker_fields, \"local_fallback\": ${LOCAL_FALLBACK_JSON:-null}, \"local_slots\": ${LOCAL_SLOTS_JSON:-null}, \"local_lease\": $(local_lease_json), \"shed\": ${SHED_ROUTE_JSON:-null}, \"target_precommit\": $(target_precommit_json), \"evidence_pack\": ${evidence_pack_json}, \"claude_home_deny_hits\": ${CLAUDE_HOME_DENY_HITS:-0}"
   if [ "${SCRATCH:-0}" -eq 1 ]; then
     tip_verify_fields="$tip_verify_fields, \"scratch\": {\"dir\": \"$(_flat_json_escape "${SCRATCH_DIR:-}")\", \"files\": ${SCRATCH_FILES:-0}, \"gate_result\": \"allowed\", \"rejected_manifest\": \"$(_flat_json_escape "${SCRATCH_REJECTED_FILE:-}")\"}"
   fi
@@ -2555,7 +2558,11 @@ sandbox_setup() {
     --bind "$WT" "$WT" --bind "$SANDBOX_TMP" "$SANDBOX_TMP")
   # The gitfile stays read-only inside the sandbox: a writable pointer would let the worker aim the rail's own git at a hostile config.
   [ -f "$WT/.git" ] && SANDBOX_ARGV+=(--ro-bind "$WT/.git" "$WT/.git")
-  [ -d "${HOME:-/nonexistent}/.claude" ] && SANDBOX_ARGV+=(--ro-bind "$SANDBOX_TMP/empty" "$HOME/.claude")
+  if [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -eq 1 ] && [ "${#NONCLAUDE_HOME_DENY_BWRAP_ARGS[@]}" -gt 0 ]; then
+    SANDBOX_ARGV+=("${NONCLAUDE_HOME_DENY_BWRAP_ARGS[@]}")
+  else
+    [ -d "${HOME:-/nonexistent}/.claude" ] && SANDBOX_ARGV+=(--ro-bind "$SANDBOX_TMP/empty" "$HOME/.claude")
+  fi
   [ -f "${HOME:-/nonexistent}/.claude.json" ] && SANDBOX_ARGV+=(--ro-bind /dev/null "$HOME/.claude.json")
   if [ "$(current_runner_name)" = "agy" ]; then
     # agy writes its own state under $HOME/.gemini (conversation cache, auth refresh).
@@ -2592,8 +2599,12 @@ sandbox_setup() {
       SANDBOX_ARGV+=(--bind "$_cursor_cfg_real" "$_cursor_cfg_real")
     fi
   fi
-  SANDBOX_ARGV+=(--setenv TMPDIR "$SANDBOX_TMP/tmp" --setenv CLAUDE_CONFIG_DIR "$SANDBOX_TMP/claude-config"
-    --setenv XDG_CACHE_HOME "$SANDBOX_TMP/cache" --setenv AUTOPILOT_EVIDENCE_NOTES "$SANDBOX_TMP/evidence-notes.md" --chdir "$WT" --)
+  SANDBOX_ARGV+=(--setenv TMPDIR "$SANDBOX_TMP/tmp"
+    --setenv XDG_CACHE_HOME "$SANDBOX_TMP/cache" --setenv AUTOPILOT_EVIDENCE_NOTES "$SANDBOX_TMP/evidence-notes.md")
+  if [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -ne 1 ]; then
+    SANDBOX_ARGV+=(--setenv CLAUDE_CONFIG_DIR "$SANDBOX_TMP/claude-config")
+  fi
+  SANDBOX_ARGV+=(--chdir "$WT" --)
   return 0
 }
 sandbox_teardown() {
@@ -4721,6 +4732,15 @@ elif [ "$IS_CNATIVE" -eq 1 ]; then
 else
   AGY_BIN="$(runner_bin_fallback "$AGY_BIN")"
   command -v "$AGY_BIN" >/dev/null 2>&1 || die_precondition "agy binary not found: $AGY_BIN (install Antigravity CLI or pass --agy-bin)"
+fi
+
+# Non-Claude worker Claude-home deny sandbox (Fleet-Task: 01M99NQP8Z2JJ1959P3G58A98J):
+# fail closed before creating any worktree when bwrap is unavailable on PATH.
+# shellcheck source=lib/nonclaude-home-deny.sh
+source "$SELF_DIR/lib/nonclaude-home-deny.sh"
+if ! nonclaude_home_deny_prepare "$(current_runner_name)" "$MODEL" "${DISPATCH_RUN_ID:-}" \
+    --protect "$(pwd)"; then
+  die_precondition "$NONCLAUDE_HOME_DENY_ERR"
 fi
 
 git rev-parse --git-dir >/dev/null 2>&1 || die_precondition "not inside a git repository"
@@ -7010,6 +7030,8 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
     fi
     if [ "${#SANDBOX_ARGV[@]}" -eq 0 ]; then echo "sandbox: no bwrap argv; worker not started" >"$LOG"; AGENT_EXIT=1; return 0; fi
     set -- "${SANDBOX_ARGV[@]}" "$@"
+  elif [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -eq 1 ] && [ "${#NONCLAUDE_HOME_DENY_PREFIX[@]}" -gt 0 ]; then
+    set -- "${NONCLAUDE_HOME_DENY_PREFIX[@]}" "$@"
   fi
   # Mount isolation (01M7E4JC): outermost wrapper of the worker argv, so every branch below
   # (scope, setsid, plain) starts the worker inside the private mount namespace.
@@ -9322,6 +9344,8 @@ dispatch_detached_run() {
     # Preserve pi supervisor poll/stall bounds across setsid detach.
     declare -p PI_RPC_DIRECTIVE_POLL_SECS PI_RPC_STALL_PROBE_SECS PI_RPC_MAX_SECS PI_RPC_PROVIDER PI_MODELS_JSON 2>/dev/null || true
     declare -p STRIKE_DETECTOR_VERSION EVIDENCE_PACK_FILE AUTOPILOT_EVIDENCE_NOTES EVIDENCE_PACK_WRITTEN 2>/dev/null || true
+    declare -p NONCLAUDE_HOME_DENY_LIB_DIR NONCLAUDE_HOME_DENY_JS NONCLAUDE_HOME_DENY_ACTIVE NONCLAUDE_HOME_DENY_DISABLED NONCLAUDE_HOME_DENY_PREPARED NONCLAUDE_HOME_DENY_BWRAP_BIN NONCLAUDE_HOME_DENY_BWRAP_ARGS NONCLAUDE_HOME_DENY_PREFIX NONCLAUDE_HOME_DENY_TARGETS NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR NONCLAUDE_HOME_DENY_ERR CLAUDE_HOME_DENY_HITS CLAUDE_HOME_DENY_SCANNED 2>/dev/null || true
+    declare -f nonclaude_home_deny_is_claude_runner nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs 2>/dev/null || true
     declare -f wt_gitfile_check _wt_git target_precommit_setting target_precommit_json run_target_precommit 2>/dev/null || true
     declare -f current_runner_name sandbox_preflight sandbox_nested_repo sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir 2>/dev/null || true
     # token_seat_guard (lib/token-seat.sh) is called inside run_agent's claude branches; without it the

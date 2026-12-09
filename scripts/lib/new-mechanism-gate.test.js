@@ -376,9 +376,10 @@ test('base_ref_missing reverse: the empty tree (pre-push base of a root commit) 
   const c = mk(); put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n'); commit(c.root, 'add');
   const empty = spawnSync('git', ['-C', c.root, 'hash-object', '-t', 'tree', '/dev/null'], { encoding: 'utf8' }).stdout.trim();
   const r = spawnSync('node', [CLI, '--mech-gate', '--repo-root', c.root, '--base', empty, '--tip', 'HEAD'], { encoding: 'utf8', env: c.env });
-  const line = r.stdout.trim().split('\n').pop();
-  assert.doesNotMatch(line, /base_ref_missing/);
-  assert.doesNotMatch(line, /"result":"fail_open"/);
+  const out = JSON.parse(r.stdout.trim().split('\n').pop());
+  assert.strictEqual(out.gate, 'm6-merge-gate');
+  assert.notStrictEqual(out.reason, 'base_ref_missing');
+  assert.notStrictEqual(out.result, 'fail_open');
 });
 
 test('BL-0562 reverse: trailer prefix autopilot: ignores a configured plan repo named pm-fleet', () => {

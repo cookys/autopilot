@@ -405,7 +405,8 @@ function run(flags, env = process.env) {
     // A base that does not resolve here (e.g. a clone without origin/develop) is classified up front, before
     // any git diff, instead of dying in the generic gate_error path below. Verdict unchanged: fail_open.
     // ^{tree}, not ^{commit}: pre-push passes the empty tree as the base of a root commit.
-    if (git(root, ['rev-parse', '--verify', '--quiet', `${opts.base}^{tree}`]).status !== 0) {
+    // Only exit 1 (ref does not resolve in a valid repo); a broken repo or spawn error stays gate_error.
+    if (git(root, ['rev-parse', '--verify', '--quiet', `${opts.base}^{tree}`]).status === 1) {
       const detail = `base ref ${opts.base} not found in this repo (fetch the remote or pass a sha)`;
       stopLib.notifyPatrol(env, GATE, `gate_error: ${detail}`);
       res = { gate: GATE, result: 'fail_open', reason: 'base_ref_missing', detail };

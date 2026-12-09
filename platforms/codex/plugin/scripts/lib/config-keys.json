@@ -5938,14 +5938,15 @@
     {
       "name": "AUTOPILOT_SEAT",
       "kind": "env",
-      "audience": "internal",
-      "class": "plumbing",
+      "audience": "user",
+      "group": "hooks",
       "default": null,
       "readers": [
         "hooks/pm-terminal-call-guard.js"
       ],
       "doc": "docs/guide/settings-reference.md",
-      "relates": []
+      "relates": [],
+      "summary": "Seat name written to the seat field of the terminal-guard waive audit rows when FLEET_MEMBER is not set (FLEET_MEMBER wins); the weekly usage report groups waive_count by that seat. Unset gives \"unknown\"."
     },
     {
       "name": "AUTOPILOT_SESSION",

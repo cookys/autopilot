@@ -963,7 +963,7 @@ function writePmFreezeReceipt(flags, planArtifact, computedPlanSha) {
   }
   if (!allowed) {
     const planCap = repairRecheck.generationCapFor(version === 1 ? 1 : 2, 'plan');
-    console.error(`--pm-freeze is only allowed at the frozen policy version's own handoff (version ${version}; version 1: generation_cap_with_accepted_blockers / generation_cap_requires_depth_0_adjudication or a passed repair recheck at generation 2; version 2: generation ${planCap} with re-derived outcome cap and a cap reason, outcome diverging at generation >= 3 with reason diverging, or a handoff_reason that the convergence block re-derives and the policy_reason repeats; got '${planArtifact.policy_reason}' at generation ${planArtifact.generation})`);
+    console.error(`--pm-freeze is only allowed at the frozen policy version's own handoff, such as the generation cap (version ${version}; version 1: generation_cap_with_accepted_blockers / generation_cap_requires_depth_0_adjudication or a passed repair recheck at generation 2; version 2: generation ${planCap} with re-derived outcome cap and a cap reason, outcome diverging at generation >= 3 with reason diverging, or a handoff_reason that the convergence block re-derives and the policy_reason repeats; got '${planArtifact.policy_reason}' at generation ${planArtifact.generation})`);
     process.exit(1);
   }
   if (flags['receipt-out'] !== undefined) {

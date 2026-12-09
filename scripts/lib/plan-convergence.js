@@ -104,11 +104,6 @@ function derivePlanConvergence({ generation, findings, planText, planSha256, rub
     const blocking = f.candidate_blocker === true && f.disposition === 'accepted_blocker';
     if (f.candidate_blocker === true && f.disposition === 'rejected') newRejectedIds.push(f.fingerprint);
     if (f.candidate_blocker === true && !f.disposition) pendingIds.push(f.fingerprint);
-    // Major: a non-blocking finding that still needs a disposition (decision-now, or severity Major).
-    // It is not an open blocker. Missing a disposition keeps the loop from converging.
-    const sev = String(f.severity || '');
-    const major = !f.candidate_blocker && (sev === 'Major' || sev === 'major' || (sev === 'non-blocking' && f.class === 'decision-now'));
-    if (major && !f.disposition) pendingIds.push(f.fingerprint);
     rows.push({
       id: f.fingerprint,
       locus_key: lc.planLocusKey(f.rubric_id, anchor),

@@ -95,7 +95,7 @@ if (!det.files.length) fail(`no managed file changed in ${E.M6_BASE}..${E.M6_BRA
 const planRaw = `${E.M6_PLAN_NAME || cfg.repo}:${planPath}@${B}#${E.M6_ID}`;
 const rr = require(path.join(path.dirname(E.M6_GATE), "repair-recheck.js"));
 const policy = Number(E.M6_POLICY);
-const cap = typeof rr.generationCapFor === "function" ? rr.generationCapFor(policy) : rr.GENERATION_CAP;
+const cap = typeof rr.generationCapFor === "function" ? rr.generationCapFor(policy, "code") : rr.GENERATION_CAP;
 const note = E.M6_NOTE || (adjudicated
   ? `PM ruling ${E.M6_PM}: generation ${E.M6_GEN} of cap ${cap} adjudicated (follows ${E.M6_FOLLOWS}); review verdict ${rv.verdict} kept as given.`
   : `PM ruling ${E.M6_PM}: one single-seat ${rv.verdict} review (of ${head}) counts as implements.`);

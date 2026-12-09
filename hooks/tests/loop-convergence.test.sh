@@ -74,7 +74,8 @@ const block = { policy_version: 2, generation: 3, prior_blockers: input.priorBlo
 new Function('block', mutate)(block);
 fs.writeFileSync(base + '.artifact.json', JSON.stringify({ artifact_type: 'plan_review_artifact', policy_version: 2, logical_plan_id: 'plan-conv', generation: 3,
   plan_sha256: sha(base + '.plan.md'), rubric_sha256: sha(base + '.rubric.md'), findings: [],
-  reviewer_verdicts: [{ runner: 'claude-native', model: 'claude-fixture-1' }, { runner: 'codex', model: 'gpt-fixture' }],
+  reviewer_verdicts: [{ seat_id: 'seat-x', runner: 'codex', model: 'gpt-fixture' }],
+  seat_selection: { mode: 'single', chosen_seat: 'seat-x', reason: 'rotate_cross_family', seats: [{ id: 'seat-x', family: 'openai' }, { id: 'seat-y', family: 'google' }], prior_critical_seat_ids: [], depth0_family: 'anthropic' },
   policy_reason: reason, convergence: block }));
 fs.writeFileSync(base + '.disp.json', JSON.stringify({ logical_plan_id: 'plan-conv', generation: 3, findings: [] }));
 JS
@@ -91,6 +92,13 @@ build_case nc3 '' diverging
 SHA="$(sha256sum "$TEST_TMP/nc3.plan.md" | cut -d' ' -f1)"
 OUT="$(check_case nc3 --pm-freeze "$PM_ID:$SHA")"; RC=$?
 assert_exit_code "$RC" "0" "NC3 checker accepts a g3 diverging freeze that re-derives ($OUT)"
+# Reverse probe: a g3 plan artifact without seat_selection is refused.
+build_case nc3s '' diverging
+node -e 'const fs=require("fs");const f=process.argv[1];const a=JSON.parse(fs.readFileSync(f));delete a.seat_selection;fs.writeFileSync(f,JSON.stringify(a));' "$TEST_TMP/nc3s.artifact.json"
+SHA="$(sha256sum "$TEST_TMP/nc3s.plan.md" | cut -d' ' -f1)"
+OUT="$(check_case nc3s --pm-freeze "$PM_ID:$SHA")"; RC=$?
+assert_exit_code "$RC" "1" "g3 plan artifact without seat_selection is refused"
+assert_contains "$OUT" "needs seat_selection" "the refusal names seat_selection"
 build_case nc3b "$tampered" diverging
 SHA="$(sha256sum "$TEST_TMP/nc3b.plan.md" | cut -d' ' -f1)"
 OUT="$(check_case nc3b --pm-freeze "$PM_ID:$SHA")"; RC=$?

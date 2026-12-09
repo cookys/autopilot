@@ -28,7 +28,7 @@ process.stdout.write(JSON.stringify({ rejected: rejected.includes("最後一代"
 ' "$SCRIPT")"
 assert_eq "$PHRASE" '{"rejected":true,"normalOk":true}' "final-generation phrase is rejected; a normal delta prompt is kept"
 
-# --- pure: Major without a disposition does not converge; code cap stays 5 ---
+# --- pure: a non-blocking finding without a disposition still converges (base behaviour); code cap stays 5 ---
 PURE="$(node -e '
 const pc = require(process.argv[1]);
 const rr = require(process.argv[2]);
@@ -53,7 +53,7 @@ process.stdout.write(JSON.stringify({
   pick: [pick.mode, pick.chosen_seat, pick.reason],
 }));
 ' "$REPO/scripts/lib/plan-convergence.js" "$REPO/scripts/lib/repair-recheck.js" "$REPO/scripts/lib/loop-convergence.js")"
-assert_eq "$PURE" '{"majorOutcome":"continue","ruled":"converged","ready":"converged","readyHasSeatSelection":false,"codeCap":5,"codeCapNamed":5,"planCap":4,"legacy":2,"g5code":"cap","pick":["single","critic","prior_critical_cross_family"]}' "Major needs a disposition; code cap stays 5; g3 picks the critical seat"
+assert_eq "$PURE" '{"majorOutcome":"converged","ruled":"converged","ready":"converged","readyHasSeatSelection":false,"codeCap":5,"codeCapNamed":5,"planCap":4,"legacy":2,"g5code":"cap","pick":["single","critic","prior_critical_cross_family"]}' "non-blocking finding with no disposition still converges; code cap stays 5; g3 picks the critical seat"
 
 # --- synthetic dispatch: g2 still open, g3 one seat, g4 cap, no g5 ---
 WORK="$TEST_TMP/loop"
@@ -112,7 +112,8 @@ const fs = require("fs");
 const art = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
 const prior = ((art.convergence && art.convergence.prior_blockers) || []).map((b) => b.id);
 const openIds = ((art.convergence && art.convergence.open && art.convergence.open.items) || []).map((i) => i.id);
-const ids = prior.length ? prior : (openIds.length ? openIds : (art.findings || []).filter((f) => f.candidate_blocker).map((f) => f.fingerprint));
+const joined = ((art.convergence && art.convergence.findings) || []).map((r) => r.joins).filter(Boolean);
+const ids = [...new Set([...openIds, ...joined])].length ? [...new Set([...openIds, ...joined])] : (prior.length ? prior : (art.findings || []).filter((f) => f.candidate_blocker).map((f) => f.fingerprint));
 const fixed = Number(process.argv[3] || "0");
 const results = ids.map((id, i) => ({ id, status: i < fixed ? "fixed" : "not_fixed", reason: i < fixed ? "section rewritten" : "still open" }));
 fs.writeFileSync(process.argv[2], JSON.stringify({ results }));
@@ -156,10 +157,8 @@ set +e
 run_gen 4 delta "$SEQ4" --disposition-file "$WORK/d3.json"
 G4_RC=$?
 set -e
-cp "$WORK/g4.err" /tmp/g4.err
-cp "$WORK/recheck-g4.json" /tmp/recheck-g4.json
 
-G4="$(node -e 'const a=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.stdout.write([a.terminal,a.convergence.outcome,a.cap_action,a.next_generation,a.reviewer_verdicts.length].join(","))' "$WORK/g4.out")"
+G4="$(node -e 'const a=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.stdout.write([a.terminal,a.convergence.outcome,a.cap_action,String(a.next_generation),a.reviewer_verdicts.length].join(","))' "$WORK/g4.out")"
 assert_eq "$G4" "true,cap,split_or_rewrite,null,1" "g4 is cap with split_or_rewrite and does not open g5 (rc $G4_RC)"
 
 # A plan receipt that still has an undisposed Critical after two generations fails the checker.
@@ -173,7 +172,6 @@ printf '%s\n' '# Plan' '' '## Design' 'beta' > "$WORK/repo/plan.md"
 node "$CHECK" --plan-artifact "$WORK/g2.out" --dispositions "$WORK/d-empty.json" \
   --plan-file "$WORK/repo/plan.md" --rubric-file "$WORK/repo/rubric.md" >"$WORK/check.out" 2>"$WORK/check.err"
 CHECK_RC=$?
-cp "$WORK/check.err" /tmp/check.err
 set -e
 assert_neq "$CHECK_RC" "0" "a plan receipt with an undisposed Critical is rejected"
 assert_contains "$(cat "$WORK/check.err")" "disposition" "the rejection names the missing disposition"

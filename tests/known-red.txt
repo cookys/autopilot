@@ -8,7 +8,6 @@ hooks/tests/codex-mirror-require-closure.test.sh
 hooks/tests/config-path-honored.test.sh
 hooks/tests/dispatch-author-runner-stderr.test.sh
 hooks/tests/dispatch-gitconfig-containment.test.sh
-hooks/tests/dispatch-hetero.test.sh
 hooks/tests/dispatch-model-guard.test.sh
 hooks/tests/dispatch-plan-review.test.sh
 hooks/tests/dispatch-review-cn-local-gate.test.sh

@@ -179,7 +179,10 @@ if [ -n "${CODEX_ISOLATION_LOG:-}" ]; then
     [ -z "${CODEX_THREAD_ID:-}" ]
     case "$*" in *"--ignore-user-config"*) ;; *) exit 90 ;; esac
   } || exit 91
-  printf 'isolated\n' >> "$CODEX_ISOLATION_LOG"
+  # The worker runs under a read-only root (bwrap home-deny), so the log path under TEST_TMP is unwritable there:
+  # the append is best-effort, and the run is also reported on stdout, which lands in the dispatch agent_log.
+  printf 'isolated\n' >> "$CODEX_ISOLATION_LOG" 2>/dev/null || true
+  echo 'codex-isolated-run'
 fi
 touch codex_uncommitted.txt
 EOF

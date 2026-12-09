@@ -96,11 +96,16 @@ assert_contains "$OUT_BOTH" '"status": "committed"' "parent+root dispatches"
 assert_eq "$(lineage_root_of "$OUT_BOTH")" "lineage-probe-root" \
   "PARENT+ROOT sets the lineage root"
 
+# Hermetic PATH for the "binary absent" cases: system dirs plus a dir holding only node (node may live outside
+# /usr/bin:/bin, e.g. ~/.local/bin, where the codex sentinel/binary must stay invisible).
+NODE_ONLY_BIN="$TEST_TMP/node-only-bin"; mkdir -p "$NODE_ONLY_BIN"
+ln -sf "$(command -v node)" "$NODE_ONLY_BIN/node"
+
 # 3b. codex routing: a non-gpt-5.5 codex model still routes to codex (the old bug routed
 # only *gpt-5.5* to codex, so gpt-5.3-codex-spark silently fell through to the agy branch).
 # Route to codex and make codex absent (PATH without ~/.local/bin, keeping system tools);
 # the codex precondition must fire — proving routing did NOT fall through to agy.
-OUT="$(cd "$SBX" && PATH=/usr/bin:/bin \
+OUT="$(cd "$SBX" && PATH="$NODE_ONLY_BIN:/usr/bin:/bin" \
   AUTOPILOT_SESSION_MODE_DIR="$EMPTY_SESSION_MODE_DIR" \
   "$SCRIPT" --no-verify-tip --branch t1 --prompt-file "$PROMPT" \
   --runner auto --pin-reason "test fixture" --model gpt-5.3-codex-spark 2>&1)"; EXIT=$?
@@ -110,7 +115,7 @@ assert_contains "$OUT" "codex binary not found" "codex routing does not fall thr
 # 3c. auto Qwen routing: --runner auto with a Qwen model is refused
 # (names --runner cc-shim --endpoint <name>). auto never selects qoderclicn.
 # The Chinese-model gate would refuse these Qwen dispatches first (no Size/Role/Scope), so the seam is set: the runner messages are what is under test.
-OUT="$(cd "$SBX" && PATH=/usr/bin:/bin AUTOPILOT_TEST_CN_GATE_OFF=1 \
+OUT="$(cd "$SBX" && PATH="$NODE_ONLY_BIN:/usr/bin:/bin" AUTOPILOT_TEST_CN_GATE_OFF=1 \
   AUTOPILOT_SESSION_MODE_DIR="$EMPTY_SESSION_MODE_DIR" \
   "$SCRIPT" --no-verify-tip --branch t1 --prompt-file "$PROMPT" \
   --runner auto --pin-reason "test fixture" --model Qwen3.8-Max-Preview 2>&1)"; EXIT=$?
@@ -614,6 +619,7 @@ OUT="$( (
     CODEX_ISOLATION_LOG="$CODEX_ISOLATION_LOG" CODEX_THREAD_ID=controller-thread \
     PATH="$TEST_TMP:$PATH" "$SCRIPT" --no-verify-tip --branch feat/codex-no-commit --prompt-file "$PROMPT" --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark
 ) 2>&1 )"; EXIT=$?
+CODEX_FIRST_AGENT_LOG="$(printf '%s\n' "$OUT" | grep -o '"agent_log": "[^"]*"' | head -1 | cut -d'"' -f4)"
 assert_eq "0" "$EXIT" "codex wrapper-commit exit code"
 assert_contains "$OUT" '"status": "committed"' "codex wrapper-commit status"
 assert_contains "$OUT" '"files_changed": 1' "codex wrapper-commit diff stat"
@@ -645,7 +651,7 @@ OUT="$( (
 ) 2>&1 )"; EXIT=$?
 assert_eq "0" "$EXIT" "wrapper commit with no Fleet-Task id exits 0"
 assert_eq "" "$(git -C "$SBX" log -1 --pretty='%(trailers:key=Fleet-Task,valueonly)' feat/codex-no-fleet-task)" "wrapper commit with no id has no Fleet-Task trailer"
-assert_eq "1" "$(wc -l < "$CODEX_ISOLATION_LOG" | tr -d ' ')" \
+assert_eq "1" "$(grep -c '^codex-isolated-run$' "$CODEX_FIRST_AGENT_LOG" 2>/dev/null | tr -d ' ')" \
   "managed Codex implementer runs exactly once through an isolated child CODEX_HOME"
 
 # 5f3. --fill-file: no explicit task anywhere -> the oldest listed, unclaimed task becomes the Fleet-Task; a second

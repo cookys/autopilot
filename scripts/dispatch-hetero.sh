@@ -7252,6 +7252,15 @@ if [ "$IS_CODEX" -eq 1 ]; then
     nonclaude_home_deny_build_prefix --writable "$WT" --codex-home "$MANAGED_CODEX_HOME" \
       || die_precondition "${NONCLAUDE_HOME_DENY_ERR:-failed to prepare isolated codex sandbox}"
   fi
+  # Under the home-deny bwrap prefix `/` is read-only except the worktree, the managed CODEX_HOME and the private
+  # TMPDIR, so a notes path in the runs dir is unwritable for the worker (EROFS). Hand it a notes file in the
+  # private TMPDIR and copy a non-empty result back to the original path once the worker (and any retry) is done.
+  _codex_notes_orig="${AUTOPILOT_EVIDENCE_NOTES:-}"
+  _codex_notes_priv=""
+  if [ -n "$_codex_notes_orig" ] && [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -eq 1 ] && [ -n "${NONCLAUDE_HOME_DENY_TMPDIR:-}" ] && [ -d "$NONCLAUDE_HOME_DENY_TMPDIR" ]; then
+    _codex_notes_priv="$NONCLAUDE_HOME_DENY_TMPDIR/evidence-notes.md"
+    export AUTOPILOT_EVIDENCE_NOTES="$_codex_notes_priv"
+  fi
   # Codex reads PROMPT_FILE on stdin, with no harness banner added here.
   seal_runner_prompt_bytes "$PROMPT_FILE"
   run_worker bash -c 'cd "$1" && exec env -u CODEX_THREAD_ID CODEX_HOME="$6" \
@@ -7277,6 +7286,12 @@ if [ "$IS_CODEX" -eq 1 ]; then
             --disable fast_mode --disable ultrafast_mode < "$4"' _ "$WT" "$MODEL" "$EFFORT" "$PROMPT_FILE" "$CODEX_BIN" "$MANAGED_CODEX_HOME"
       fi
     fi
+  fi
+  if [ -n "$_codex_notes_priv" ]; then
+    if [ -s "$_codex_notes_priv" ]; then
+      cp "$_codex_notes_priv" "$_codex_notes_orig" || echo "dispatch-hetero: failed to copy codex evidence notes" >&2
+    fi
+    export AUTOPILOT_EVIDENCE_NOTES="$_codex_notes_orig"
   fi
   cleanup_managed_codex_home
   declare -F nonclaude_home_deny_cleanup >/dev/null 2>&1 && nonclaude_home_deny_cleanup

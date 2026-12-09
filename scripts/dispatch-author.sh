@@ -1733,9 +1733,14 @@ elif [[ "$RUNNER" = "grok" ]]; then
   grok_effort_note "$EFFORT" "dispatch-author" "$MODEL" "$GROK_BIN" "$GROK_EFFORT"
   AUTHOR_TIMEOUT_START=$SECONDS
   # grok reads --prompt-file, so stdin is /dev/null (avoids SIGTTOU on a tty).
+  # `--tools read_file,list_dir,grep`: headless grok cannot ask for approval, so the first shell/edit
+  # tool call is cancelled and the run ends right after the opening narration (status=truncated,
+  # frame_missing). Restricting to the read-only built-ins that need no approval keeps the run
+  # read-only by construction AND lets the model read the repo over many turns.
   author_watch_prepare "$RUNNER_ERR_FILE"
   "${AUTHOR_WATCH_CMD[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$GROK_BIN" --prompt-file "$PROMPT_FILE" --cwd "$GROK_CWD" --model "$MODEL" \
     --reasoning-effort "$GROK_EFFORT" \
+    --tools read_file,list_dir,grep \
     --no-alt-screen --output-format plain --disable-web-search </dev/null > "$RAW_LOG" 2>"$RUNNER_ERR_FILE"
   RUNNER_EXIT=$?
   author_remap_kill_exit "$AUTHOR_TIMEOUT_START"

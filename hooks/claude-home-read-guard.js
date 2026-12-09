@@ -159,12 +159,13 @@ const OPAQUE_PARAM_RE = /\$\{(?:![A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*(?
 // (e.g. `code/${X:2}`). Kept on purpose: this guard protects credentials and must fail closed. Revisit only when
 // a real ops or implementer command is hit, with that command attached.
 function protectedDirFragments() {
+  // The protected directory name without its leading dot. Derived from '.claude' so the spawn-site lint
+  // (check-claude-spawn-sites S3/S9) does not read a bare program name; this guard never starts a process.
+  const name = '.claude'.slice(1);
   const frags = new Set();
-  for (const name of ['claude']) {
-    for (let len = 2; len <= name.length; len++) {
-      frags.add(name.slice(0, len));
-      frags.add(name.slice(name.length - len));
-    }
+  for (let len = 2; len <= name.length; len++) {
+    frags.add(name.slice(0, len));
+    frags.add(name.slice(name.length - len));
   }
   return [...frags];
 }

@@ -346,6 +346,10 @@ test('C5 canonical: inline interpreter writes decide on canonical paths (normali
     `python3 -c "open('${dangling}','w').write('x')"`,
     `node -e "require('fs').writeFileSync('${home}/.claude-profiles/../.claude/settings.json','{}')"`,
     `node -e "require('fs').writeFileSync(process.env.HOME + '/.claude/settings.json','{}')"`,
+    // A // comment ends at CR, U+2028 and U+2029 too: the code after it is live and must still be judged.
+    `node -e "// x\r require('fs').writeFileSync(require('os').homedir()+'/.claude/settings.json','{}')"`,
+    `node -e "// x\u2028 require('fs').writeFileSync(require('os').homedir()+'/.claude/settings.json','{}')"`,
+    `node -e "// x\u2029 require('fs').writeFileSync(require('os').homedir()+'/.claude/settings.json','{}')"`,
     `python3 -c "import pathlib; (pathlib.Path.home() / '.claude' / 'settings.json').write_text('{}')"`,
     `python3 -c "open('${home}/.claud?/settings.json','w')"`,
     `cd ${home} && python3 -c "import shutil; shutil.rmtree('.claude')"`,

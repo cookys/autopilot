@@ -1066,8 +1066,10 @@ function maskJsComments(text) {
   const src = String(text);
   let out = '';
   let i = 0;
+  // JS line terminators: LF, CR, U+2028, U+2029. Ending a // comment only at LF would let `// x<CR>code` hide live code.
+  const isLineTerm = (ch) => ch === '\n' || ch === '\r' || ch === '\u2028' || ch === '\u2029';
   if (src.startsWith('#!')) {
-    while (i < src.length && src[i] !== '\n') i += 1;
+    while (i < src.length && !isLineTerm(src[i])) i += 1;
   }
   let canStartRegex = true;
   let lastWord = '';
@@ -1085,7 +1087,7 @@ function maskJsComments(text) {
     const c = src[i];
     if (/\s/.test(c)) { out += c; i += 1; continue; }
     if (c === '/' && src[i + 1] === '/') {
-      while (i < src.length && src[i] !== '\n') i += 1;
+      while (i < src.length && !isLineTerm(src[i])) i += 1;
       out += ' ';
       continue;
     }

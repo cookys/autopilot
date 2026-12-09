@@ -1,4 +1,4 @@
 {
   "plan_sha256": "0e6ca48f8fec4e4c13665abac5954b2795681e5f19d6e681af5a200a17cb9364",
-  "note": "Plan base be728440f5bb275cb842b399be0e133162990bec (A == B, no later plan edit); no trio plan review. plan trio g2 (fable NEEDS-FIX, agy NEEDS-FIX, astra absent) reviewed commit 563d2ec756; plan fixed at be728440f5bb275cb842b399be0e133162990bec after g2, no third trio; PM adjudication pending"
+  "note": "Plan base be728440f5bb275cb842b399be0e133162990bec (A == B, no later plan edit); no trio plan review. PM ruling 01M9DX5D3BQVQ80S4GFF3YY6J6: one single-seat SHIP-AS-IS review (of 1ceb5c56e80f6be4f587ca26aeb348ac79559949) counts as implements."
 }

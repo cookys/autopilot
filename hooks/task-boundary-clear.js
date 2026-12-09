@@ -14,6 +14,9 @@
  *     (only if the mark's `at` is unchanged, so a mark written meanwhile survives).
  * The request goes through hooks/lib/seat-auto-restart.js (auto_restart switch, auto_restart_exclude, the positive whitelist
  * auto_restart_include for this early path, 10 min cooldown). Only `result: "done"` marks. Subagent payloads are skipped.
+ * In-flight protection exists only for the sources a seat configures (AUTOPILOT_DISPATCH_RUNS_DIR, HANDOFF_BG_COMMANDS_FILE):
+ * a seat with neither set has NO in-flight protection and clears at the first Stop past the threshold. A source that is
+ * configured but unreadable (missing / corrupt / half-written file) counts as busy.
  * Fail-open: any error exits 0, never blocks.
  */
 'use strict';

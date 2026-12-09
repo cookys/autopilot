@@ -79,6 +79,19 @@ test('below 120k at the Stop: no clear (negative control); only done marks; thre
   } finally { for (const x of [lo, inp, hiMin, off]) fs.rmSync(x.dir, { recursive: true, force: true }); }
 });
 
+test('G4: HANDOFF_BG_COMMANDS_FILE set but corrupt or missing: unreadable source is busy, no clear', () => {
+  for (const mode of ['corrupt', 'missing']) {
+    const t = setup(130_000, {}, { busy: true });
+    try {
+      if (mode === 'corrupt') fs.writeFileSync(t.bg, '{"ids": ['); else fs.rmSync(t.bg);
+      t.done();
+      t.stop();
+      assert.deepEqual(t.argv(), [], `${mode}: no clear`);
+      assert.ok(t.state().boundaryPending, `${mode}: mark kept`);
+    } finally { fs.rmSync(t.dir, { recursive: true, force: true }); }
+  }
+});
+
 test('(a) after done only a typed waiting_on is pending: the Stop still clears', () => {
   const t = setup(130_000, {}, { waiting: true });
   try {

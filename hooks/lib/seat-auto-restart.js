@@ -67,9 +67,12 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
     try {
       if (lastStamp && Date.now() - lastStamp < COOLDOWN_MS) return remember(state, tier, action, { outcome: 'skip-cooldown' });
     } catch { /* no stamp yet */ }
+    const failAge = (f) => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } };
     const failStamp = path.join(stateDir, `autorestart-${member}.fail`);
     try {
-      if (Date.now() - fs.statSync(failStamp).mtimeMs < FAIL_BACKOFF_MS) return remember(state, tier, action, { outcome: 'skip-backoff' });
+      // honour the pre-upgrade raw-segment key too, same as the cooldown stamp
+      const lastFail = Math.max(failAge(failStamp), legacy !== member ? failAge(path.join(stateDir, `autorestart-${legacy}.fail`)) : 0);
+      if (lastFail && Date.now() - lastFail < FAIL_BACKOFF_MS) return remember(state, tier, action, { outcome: 'skip-backoff' });
     } catch { /* no recent failure */ }
     const fp = fingerprintPath(stateDir, sid);
     const args = action === 'restart'

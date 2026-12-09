@@ -109,13 +109,13 @@ function inFlightSource(o) {
     const ids = idsOf(bg, o.sessionId);
     data.background_commands = ids || 'unknown';
     if (!ids) reasons.push('background commands shape');
-  }
+  } else if (env.HANDOFF_BG_COMMANDS_FILE) reasons.push('background commands read_failed'); // configured but unreadable: callers must not treat as idle
   const sched = readJsonFile(env.HANDOFF_SCHEDULES_FILE);
   if (sched.ok) {
     const ids = idsOf(sched, o.sessionId);
     data.schedules = ids || 'unknown';
     if (!ids) reasons.push('schedules shape');
-  }
+  } else if (env.HANDOFF_SCHEDULES_FILE) reasons.push('schedules read_failed');
   const tasks = fleet(['tasks', '--json'], o);
   if (!tasks.ok && !tasks.stdout) { reasons.push(`tasks ${tasks.reason}`); }
   else {

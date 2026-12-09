@@ -33,7 +33,10 @@ const PLUGIN_ROOT = process.env.CLAUDE_PLUGIN_ROOT
 // context-budget, dispatch-model-guard and cost-tracker became default-on in
 // v2.35.15 and are wired directly in hooks.json.
 const EVENT_TABLE = {
+  SubagentStart: [{ stem: 'subagent-refill', matcher: '', args: [] }],
+  SubagentStop: [{ stem: 'subagent-refill', matcher: '', args: [] }],
   PreToolUse: [
+    { stem: 'subagent-refill', matcher: 'Task|Agent|mcp__fleet__dispatch', args: [] },
     { stem: 'branch-protection', matcher: 'Bash', args: [] },
     { stem: 'exec-boundary', matcher: 'Bash', args: [] },
     { stem: 'commit-secret-scan', matcher: 'Bash', args: [] },

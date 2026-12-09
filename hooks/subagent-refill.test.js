@@ -59,6 +59,7 @@ exit 99
 function envOf(sb, extra = {}) {
   return {
     PATH: process.env.PATH,
+    AUTOPILOT_HOOK_SUBAGENT_REFILL: '1',
     HOME: sb.home,
     TMPDIR: sb.root,
     AUTOPILOT_LIVE_DIR: sb.live,
@@ -1268,13 +1269,30 @@ function promptText(r) {
 
 
 // ---- hook-slim C3 (PM ruling 01M99DS50K): only PreToolUse(Agent|Task), SubagentStart and SubagentStop ----
-test('C3 wiring: hooks.json registers subagent-refill on the dispatch PreToolUse, SubagentStart and SubagentStop only', () => {
-  const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, 'hooks.json'), 'utf8')).hooks;
-  const where = [];
-  for (const [event, groups] of Object.entries(cfg)) {
-    for (const g of groups) for (const h of g.hooks || []) if (/\/hooks\/subagent-refill\.js$/.test(h.command || '')) where.push(`${event}:${g.matcher || ''}`);
+test('refill is opt-in on its three events', () => {
+  const sb = sandbox();
+  const root = path.join(sb.root, 'plugin');
+  fs.mkdirSync(path.join(root, 'hooks'), { recursive: true });
+  const marker = path.join(sb.root, 'calls');
+  fs.writeFileSync(path.join(root, 'hooks/subagent-refill.js'),
+    "require('fs').appendFileSync(process.env.MARKER, JSON.parse(require('fs').readFileSync(0)).hook_event_name + '\\n')");
+  const env = { HOME: sb.home, CLAUDE_PLUGIN_ROOT: root, MARKER: marker };
+  const events = ['PreToolUse', 'SubagentStart', 'SubagentStop'];
+  function fire() {
+    for (const event of events) {
+      const r = spawnSync(process.execPath, [path.join(__dirname, 'opt-in-multiplexer.js'), event],
+        { env, input: JSON.stringify({ hook_event_name: event, tool_name: 'Agent' }) });
+      assert.equal(r.status, 0);
+    }
   }
-  assert.deepEqual(where.sort(), ['PreToolUse:Task|Agent|mcp__fleet__dispatch', 'SubagentStart:', 'SubagentStop:'].sort());
+  fire();
+  assert.equal(fs.existsSync(marker), false);
+  fs.mkdirSync(path.join(sb.home, '.autopilot'), { recursive: true });
+  fs.writeFileSync(path.join(sb.home, '.autopilot/config.json'), JSON.stringify({ hooks: { 'subagent-refill': true } }));
+  fire();
+  assert.ok(fs.existsSync(marker), 'enabled refill must run');
+  assert.deepEqual(fs.readFileSync(marker, 'utf8').trim().split('\n'), events);
+  assert.doesNotMatch(JSON.stringify(require('./hooks.json')), /hooks\/subagent-refill\.js/);
 });
 
 test('C3: Stop, UserPromptSubmit and PostToolUse are no-ops: no fleet process, no output, a pending file is left alone', () => {
@@ -1302,7 +1320,7 @@ test('C3: SubagentStop delivers the refill at once as a hint in the parent sessi
   assert.equal(r.stdout, '');
   const got = hints(sb, 'sess-h');
   assert.equal(got.length, 1);
-  assert.match(got[0], new RegExp(`^\\[補位提醒，不擋停\\] 子代理剛結束，本席可開工單缺額 1。請立刻開下一條子代理處理單 ${TASK}（補下一條）。新子代理的 brief 開頭帶 Fleet-Task: ${TASK}。`));
+  assert.match(got[0], new RegExp(`^\\[可開工提醒\\] 子代理上限 8，只為可開工的工作開，不補滿，沒有每回合補單閘。 候選單 ${TASK}（補下一條）。新子代理的 brief 開頭帶 Fleet-Task: ${TASK}。`));
   assert.equal(fs.existsSync(pendingFile(sb, 'sess-h')), false, 'the pending record was consumed by the delivery');
   const dir = path.dirname(pendingFile(sb, 'sess-h'));
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'delivered.json'), 'utf8')).task_id, TASK);
@@ -1327,7 +1345,7 @@ test('C3: PreToolUse(Agent) hands over a leftover pending refill and a queued pr
   const out = JSON.parse(r.stdout);
   assert.equal(out.hookSpecificOutput.hookEventName, 'PreToolUse');
   assert.equal(out.decision, undefined);
-  assert.match(out.hookSpecificOutput.additionalContext, new RegExp(`請立刻開下一條子代理處理單 ${TASK}`));
+  assert.match(out.hookSpecificOutput.additionalContext, new RegExp(`候選單 ${TASK}`));
   assert.match(out.hookSpecificOutput.additionalContext, /請停止 subagent child-9（最晚開工的非 P0）/);
   assert.equal(fs.existsSync(pendingFile(sb, 'sess-pre')), false);
   assert.equal(fs.existsSync(path.join(dir, 'pressure-stop-queue.json')), false);

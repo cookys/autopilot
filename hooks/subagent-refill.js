@@ -519,7 +519,7 @@ function sendText(event, sessionId, text, key) {
     process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: text } }));
     return true;
   }
-  const r = require('./lib/tri-state.js').hint(process.env, { session: sessionId, gate: 'subagent-refill', text: `[補位提醒，不擋停] ${text}`, key });
+  const r = require('./lib/tri-state.js').hint(process.env, { session: sessionId, gate: 'subagent-refill', text: `[可開工提醒] ${text}`, key });
   return r === 'queued' || r === 'deduped';
 }
 function flushContext() {
@@ -867,6 +867,8 @@ function fillFromTranscript(transcriptPath, now) {
   }
 }
 
+const dispatchRule = '子代理上限 8，只為可開工的工作開，不補滿，沒有每回合補單閘。';
+
 function textFor(pending) {
   if (pending.kind === 'handoff') {
     const ids = Array.isArray(pending.resume_task_ids) ? pending.resume_task_ids.filter((id) => typeof id === 'string' && id) : [];
@@ -874,20 +876,20 @@ function textFor(pending) {
     const p0ids = Array.isArray(pending.p0_task_ids) ? pending.p0_task_ids.filter((id) => typeof id === 'string' && id) : [];
     const p0titles = Array.isArray(pending.p0_titles) ? pending.p0_titles : [];
     const p0list = p0ids.map((id, i) => `${id}（${String(p0titles[i] || '').slice(0, 60)}）`).join('、');
-    const p0line = p0ids.length ? `請先開 P0 子代理（不計 8 槽）：${p0list}。` : '';
+    const p0line = p0ids.length ? `優先確認可開工的 P0 單：${p0list}。` : '';
     return `${p0line}上下文已達交接線。請用 scripts/handoff-note.js 交接。交接後依單號接回：${list}。不要中斷仍健康的子代理。`;
   }
   if (pending.kind === 'fill') {
     const ids = Array.isArray(pending.fill_ids) ? pending.fill_ids : [];
     const titles = Array.isArray(pending.fill_titles) ? pending.fill_titles : [];
     const list = ids.map((id, i) => `${id}（${String(titles[i] || '').slice(0, 60)}；brief 開頭 Fleet-Task: ${id}）`).join('、');
-    return `子代理剛結束，[fill] 清單尚有 ${pending.deficit} 條可開工單未開。請為清單上每個單各開一條子代理，共 ${ids.length} 條：${list}。`;
+    return `${dispatchRule} [fill] 可開工清單：${list}。`;
   }
   const title = String(pending.title || '').slice(0, 80);
   if (pending.kind === 'ready') {
-    return `子代理剛結束，本席可開工缺額 ${pending.deficit}。請立刻開下一條子代理處理 backlog READY 列 ${pending.task_id}（${title}）。`;
+    return `${dispatchRule} backlog READY 候選單 ${pending.task_id}（${title}）。`;
   }
-  return `子代理剛結束，本席可開工單缺額 ${pending.deficit}。請立刻開下一條子代理處理單 ${pending.task_id}（${title}）。新子代理的 brief 開頭帶 Fleet-Task: ${pending.task_id}。`;
+  return `${dispatchRule} 候選單 ${pending.task_id}（${title}）。新子代理的 brief 開頭帶 Fleet-Task: ${pending.task_id}。`;
 }
 
 // One file per queued launch: enqueue is a single exclusive create and pop is a single rename, so
@@ -1683,9 +1685,9 @@ function onStopFill(payload) {
   blocks += 1;
   const listed = shown.map((row) => `- ${row.task_id || row.id || '?'}${row.priority === undefined ? '' : priorityLabel(row)}: ${row.title || '（無標題）'}`).join('\n');
   const reason = [
-    `本席可開工 ${n} 張${ft.by ? `（目標 ${ft.target} 條，${ft.by}）` : ''}、在跑 ${running} 條 subagent，缺 ${gap} 條。`,
-    '請每張缺的單開一個 subagent，brief 裡寫一行 Fleet-Task，或交件。',
-    listed ? `缺的單（前 ${shown.length} 張）：\n${listed}` : '',
+    `本席可開工 ${n} 張${ft.by ? `（目標 ${ft.target} 條，${ft.by}）` : ''}、在跑 ${running} 條 subagent。`,
+    dispatchRule,
+    listed ? `候選單（前 ${shown.length} 張）：\n${listed}` : '',
   ].filter(Boolean).join('\n');
   writeStopFill(sessionId, {
     launched: state.launched, blocks, lastGap: gap, lastRunning: running, stalled: false,
@@ -1845,7 +1847,7 @@ function onUserPrompt(payload) {
     if (running > ftL.target) { digestNudge(payload.session_id, shrinkAdvice(ftL, running), ['shrink', String(ftL.target)], false); return; }
     const gap = ftL.target - running;
     if (!(gap > 0)) return;
-    digestNudge(payload.session_id, `本席有 ${n} 張可開工${ftL.by ? `（目標 ${ftL.target} 條，${ftL.by}）` : ''}、在跑 ${running} 條，缺 ${gap} 條,請當回合開 subagent`, ['legacy', String(n), String(ftL.target)], false);
+    digestNudge(payload.session_id, `本席有 ${n} 張可開工${ftL.by ? `（目標 ${ftL.target} 條，${ftL.by}）` : ''}、在跑 ${running} 條，${dispatchRule}`, ['legacy', String(n), String(ftL.target)], false);
     return;
   }
   const hub = readHubRows(1500);
@@ -1871,7 +1873,7 @@ function onUserPrompt(payload) {
   }
   const list = named.slice(0, ft.target).map((row) => `${row.task_id}${priorityLabel(row)}（${row.title}）`).join('、');
   const urgentRows = named.some((row) => row.priority === 'P0');
-  digestNudge(payload.session_id, `本席有 ${named.length} 張可開工${ft.by ? `（目標 ${ft.target} 條，${ft.by}）` : ''}、在跑 ${running} 條，缺 ${gap} 條,請當回合開 subagent：${list}`, named.slice(0, ft.target).map((row) => row.task_id), urgentRows);
+  digestNudge(payload.session_id, `本席有 ${named.length} 張可開工${ft.by ? `（目標 ${ft.target} 條，${ft.by}）` : ''}、在跑 ${running} 條，${dispatchRule}：${list}`, named.slice(0, ft.target).map((row) => row.task_id), urgentRows);
 }
 
 function pauseMs(ms) {
@@ -2154,6 +2156,7 @@ module.exports = { runFloor, startBudget }; // tests
 
 if (require.main === module) {
   try {
+    if (!require('./_shared/opt-in').isEnabled('subagent-refill')) process.exit(0);
     if (process.argv[2] === '--hub-retry') hubRetryMain(); else main();
   } catch {
     /* fail open */

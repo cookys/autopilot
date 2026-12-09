@@ -2555,7 +2555,11 @@ sandbox_setup() {
   SANDBOX_TMP_PATH="$SANDBOX_TMP"
   SANDBOX_WT_PATH="$WT"
   mkdir -p "$SANDBOX_TMP/tmp" "$SANDBOX_TMP/claude-config" "$SANDBOX_TMP/cache" "$SANDBOX_TMP/empty" || return 1
+  # /run/user and /dev/shm stay masked here. run_worker uses SANDBOX_ARGV instead of
+  # NONCLAUDE_HOME_DENY_PREFIX when --sandbox bwrap is on, so these overlays must
+  # live on this argv or the user bus is reachable again.
   SANDBOX_ARGV=(bwrap --die-with-parent --ro-bind / / --dev /dev --proc /proc
+    --tmpfs /dev/shm --tmpfs /run/user
     --bind "$WT" "$WT" --bind "$SANDBOX_TMP" "$SANDBOX_TMP")
   # The gitfile stays read-only inside the sandbox: a writable pointer would let the worker aim the rail's own git at a hostile config.
   [ -f "$WT/.git" ] && SANDBOX_ARGV+=(--ro-bind "$WT/.git" "$WT/.git")

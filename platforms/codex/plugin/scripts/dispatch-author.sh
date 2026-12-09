@@ -1892,7 +1892,7 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
   if [[ "${LOCAL_RUNNER:-0}" -eq 1 ]]; then
     command -v bwrap >/dev/null 2>&1 || die_precondition "--runner local sets --sandbox bwrap but bwrap is not on PATH; refusing to run without the sandbox"
     _LOCAL_ENV=(ENABLE_TOOL_SEARCH=false)
-    _LOCAL_WRAP=(bwrap --ro-bind / / --dev /dev --proc /proc --bind "$CCSHIM_CWD" "$CCSHIM_CWD" --die-with-parent)
+    _LOCAL_WRAP=(bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /dev/shm --tmpfs /run/user --bind "$CCSHIM_CWD" "$CCSHIM_CWD" --die-with-parent)
   fi
   author_watch_prepare "$RUNNER_ERR_FILE"
   "${AUTHOR_WATCH_CMD[@]}" env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} ${_LOCAL_ENV[@]+"${_LOCAL_ENV[@]}"} HOME="$CCSHIM_CWD" ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
@@ -2094,7 +2094,7 @@ else
     printf 'cd %q || exit 9\n' "$AGY_CWD"
     # The prompt travels on STDIN as stream-json (lib/agy-stream-json.js appends the stream flags and
     # unwraps the `result` event), so there is no argv-size ceiling; the helper prints result.response.
-    printf 'exec node %q run --prompt-file %q -- bwrap --ro-bind / / --dev /dev --proc /proc --bind %q %q --tmpfs %q --tmpfs %q --tmpfs %q%s --unshare-pid --die-with-parent --chdir %q %q --model %q %s --dangerously-skip-permissions --print-timeout %q\n' \
+    printf 'exec node %q run --prompt-file %q -- bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /dev/shm --tmpfs /run/user --bind %q %q --tmpfs %q --tmpfs %q --tmpfs %q%s --unshare-pid --die-with-parent --chdir %q %q --model %q %s --dangerously-skip-permissions --print-timeout %q\n' \
       "$_AUTHOR_SELF_DIR/lib/agy-stream-json.js" "$PROMPT_FILE" \
       "$AGY_CWD" "$AGY_CWD" "$AGY_STATE_LOG" "$AGY_STATE_CRASHES" "$AGY_STATE_BIN" \
       "$_agy_deny_args" \

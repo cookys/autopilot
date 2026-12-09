@@ -66,9 +66,11 @@ nonclaude_home_deny_prepare_scratch_tmp() {
 
 # nonclaude_home_deny_prepare_codex_home
 # Allocates a throwaway per-run CODEX_HOME (mode 0700) copying ONLY auth.json
-# (mode 0600, if readable) from ${CODEX_HOME:-$HOME/.codex}, matching
-# dispatch-hetero.sh's prepare_managed_codex_home. Never reads or copies any
-# other private file. Idempotent per run.
+# (mode 0600) from ${CODEX_HOME:-$HOME/.codex}, matching
+# dispatch-hetero.sh's prepare_managed_codex_home. The source must be a regular
+# non-symlink whose realpath stays inside that controller home. A symlink
+# (including one aimed at ~/.claude) is not followed and fails closed.
+# Never reads or copies any other private file. Idempotent per run.
 nonclaude_home_deny_prepare_codex_home() {
   if [ -n "${NONCLAUDE_HOME_DENY_CODEX_HOME:-}" ] && [ -d "$NONCLAUDE_HOME_DENY_CODEX_HOME" ]; then
     return 0
@@ -77,8 +79,26 @@ nonclaude_home_deny_prepare_codex_home() {
   local dir=""
   dir="$(mktemp -d -t autopilot-managed-codex-home-XXXXXX)" || return 1
   chmod 700 "$dir" || { rm -rf -- "$dir"; return 1; }
-  if [ -n "$controller_home" ] && [ -r "$controller_home/auth.json" ]; then
-    cp "$controller_home/auth.json" "$dir/auth.json" || { rm -rf -- "$dir"; return 1; }
+  local src="${controller_home}/auth.json"
+  if [ -e "$src" ] || [ -L "$src" ]; then
+    local real_src="" real_home=""
+    real_home="$(_nonclaude_home_deny_real_dir "$controller_home" 2>/dev/null || true)"
+    real_src="$(realpath -s "$src" 2>/dev/null || readlink -f "$src" 2>/dev/null || true)"
+    # realpath -s does not resolve the final symlink; a symlink must fail before copy.
+    if [ -L "$src" ] || [ ! -f "$src" ] || [ -z "$real_home" ] || [ -z "$real_src" ]; then
+      NONCLAUDE_HOME_DENY_ERR="nonclaude_home_deny_auth_symlink"
+      rm -rf -- "$dir"
+      return 1
+    fi
+    case "$real_src" in
+      "$real_home"/*) ;;
+      *)
+        NONCLAUDE_HOME_DENY_ERR="nonclaude_home_deny_auth_outside_home"
+        rm -rf -- "$dir"
+        return 1
+        ;;
+    esac
+    cp -P -- "$src" "$dir/auth.json" || { rm -rf -- "$dir"; return 1; }
     chmod 600 "$dir/auth.json" || { rm -rf -- "$dir"; return 1; }
   fi
   NONCLAUDE_HOME_DENY_CODEX_HOME="$dir"
@@ -116,7 +136,8 @@ nonclaude_home_deny_cleanup() {
 # CODEX_HOME / sidecar dir) plus this dispatch's dedicated TMPDIR — never /tmp
 # and never real ~/.codex. Inner codex runs without nested userns
 # (--sandbox danger-full-access / bypass). Deny overlays always follow writable
-# binds so Claude home paths stay masked.
+# binds so Claude home paths stay masked. Non-codex workers use a read-write root
+# plus the same empty --tmpfs /dev/shm and --tmpfs /run/user after --proc.
 nonclaude_home_deny_build_prefix() {
   local -a extra_w=()
   local codex_home_dir=""
@@ -203,6 +224,8 @@ nonclaude_home_deny_build_prefix() {
       --bind / /
       --dev-bind /dev /dev
       --proc /proc
+      --tmpfs /dev/shm
+      --tmpfs /run/user
       "${NONCLAUDE_HOME_DENY_BWRAP_ARGS[@]}"
       --
     )

@@ -2145,10 +2145,11 @@ _vg_msg="$(node "$_REVIEW_SELF_DIR/lib/vision-guard.js" "${_vg_args[@]}" 2>&1 >/
 _os_cats="$(node "$_REVIEW_SELF_DIR/lib/outbound-secret-scan.js" --categories "$PROMPT_FILE")"; _os_rc=$?
 [ "$_os_rc" -eq 0 ] || die_precondition "outbound_secret: ${_os_cats:-unreadable}"
 unset _os_cats _os_rc
-if [ "${BLIND_RUNNER_CLEANROOM:-0}" -ne 1 ] && ! { [ "$RUNNER" = "codex" ] && [ "${AUTOPILOT_BLIND_DISCOVERY:-0}" = "1" ]; }; then
-  if ! nonclaude_home_deny_prepare "$RUNNER" "$MODEL" "${REVIEW_RUN_ID:-}"; then
-    die_precondition "$NONCLAUDE_HOME_DENY_ERR"
-  fi
+# Cleanroom and blind-codex seats used to skip this prepare. They still need the
+# deny bwrap: a stub CLEANROOM_BWRAP is not a substitute, and a missing deny
+# bwrap refuses before the worker starts.
+if ! nonclaude_home_deny_prepare "$RUNNER" "$MODEL" "${REVIEW_RUN_ID:-}"; then
+  die_precondition "$NONCLAUDE_HOME_DENY_ERR"
 fi
 record_dispatch_usage_start   # dispatch_usage/1 start row; the finished row replaces it for the reader
 if [[ "$RUNNER" = "codex" ]]; then
@@ -2900,7 +2901,7 @@ else
     fi
   else
   # NON-BLIND (unchanged from base): bwrap --ro-bind / / with scratch brain/log/agents.
-  AGY_BWRAP_ARGS=(--ro-bind / / --dev /dev --proc /proc)
+  AGY_BWRAP_ARGS=(--ro-bind / / --dev /dev --proc /proc --tmpfs /dev/shm --tmpfs /run/user)
   for AGY_APP_SUBDIR in crashes; do
     AGY_APP_TARGET="${HOME:-}/.gemini/antigravity-cli/$AGY_APP_SUBDIR"
     if [ -d "$AGY_APP_TARGET" ]; then

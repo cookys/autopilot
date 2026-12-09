@@ -702,3 +702,26 @@ test('PostToolUse Bash: 40 very long lines (30k chars) are byte-capped to <= 6.5
     assert.equal(fs.readFileSync(file, 'utf8'), full);
   });
 });
+
+// Negative control: with the pm_output_cap.max_lines/max_chars reads removed the 20-line output passes through
+// untouched and the first assertion (pointer present) goes red.
+test('PostToolUse: pm_output_cap.max_lines / max_chars knobs lower the spill threshold', () => {
+  withSandbox(({ root, home, state, runtime, pmRepo }) => {
+    const cfgFile = path.join(root, 'config.json');
+    fs.writeFileSync(cfgFile, JSON.stringify({ pm_output_cap: { max_lines: 16, max_chars: 1000 } }));
+    const env = { HOME: home, AUTOPILOT_STATE_DIR: state, XDG_RUNTIME_DIR: runtime, AUTOPILOT_CONFIG_FILE: cfgFile };
+    const mk = (stdout, id) => ({
+      hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: id,
+      tool_input: { command: 'x' }, tool_response: bashResponse(stdout), cwd: pmRepo,
+    });
+    const byLines = runHook(mk(makeLines(20), 'toolu_knob_lines'), env);
+    assert.match(JSON.parse(byLines.stdout).hookSpecificOutput.updatedToolOutput.stdout, /行已截斷，全文：/);
+    const byChars = runHook(mk(`${'a'.repeat(100)}\n`.repeat(15), 'toolu_knob_chars'), env);
+    const outChars = JSON.parse(byChars.stdout).hookSpecificOutput.updatedToolOutput.stdout;
+    assert.match(outChars, /字元已截斷，全文：/);
+    assert.ok(outChars.length < 1100, `clipped length ${outChars.length}`);
+    fs.writeFileSync(cfgFile, JSON.stringify({ pm_output_cap: { max_lines: 2, max_chars: 'x' } }));
+    const bad = runHook(mk(makeLines(20), 'toolu_knob_bad'), env);
+    assert.equal(bad.stdout, '');
+  });
+});

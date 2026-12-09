@@ -42,12 +42,13 @@ const post = (over = {}) => ({ session_id: SID, hook_event_name: 'PostToolUse', 
 const adir = (live) => path.join(live, 'agents', SID);
 const readJ = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
 
-test('wiring: hooks.json has a SubagentStart entry hosted by awaiting-owner.js (no new hook file)', () => {
+test('wiring: hooks.json has ONE SubagentStart group with awaiting-owner, subagent-refill, and lease-progress-emit', () => {
   const g = HOOKS.SubagentStart;
   assert.ok(Array.isArray(g) && g.length === 1, 'one SubagentStart group');
   assert.deepStrictEqual(g[0].hooks.map((h) => h.command), [
     'node ${CLAUDE_PLUGIN_ROOT}/hooks/awaiting-owner.js',
     'node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js',
+    'node ${CLAUDE_PLUGIN_ROOT}/hooks/lease-progress-emit.js',
   ]);
 });
 

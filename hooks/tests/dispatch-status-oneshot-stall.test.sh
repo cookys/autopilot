@@ -35,5 +35,10 @@ assert_contains "$(st shim)" '"stall_limit_s":540' "limit reported"
 age 1000  # past the default wall too
 mf shim2 cc-shim reviewer plain null;   assert_contains "$(st shim2)" '"stall":true' "cc-shim, no timeout recorded, past default wall: stalled"
 
+# result_written: false while the manifest is open, true once the dispatcher finalized it.
+mf rw1 codex implementer codex-chrome 540; assert_contains "$(st rw1)" '"result_written":false' "open run: result_written false"
+sed -i 's/"final_status": null/"final_status": "done"/' "$RUNS_DIR/rw1.manifest.json"
+assert_contains "$(st rw1)" '"result_written":true' "finalized run: result_written true"
+
 rm -f "$SENT"; wait "$HOLDER" 2>/dev/null
 finalize_test

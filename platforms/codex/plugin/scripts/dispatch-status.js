@@ -650,6 +650,8 @@ function buildStatus(manifest, manifestPath, logOverride, stallSecs, formatOverr
       ? manifest.tip_verify_source : null,
     stall,
     stall_limit_s: stallLimit,
+    // result written = the dispatcher finalized the manifest (final_status / ended_at); never worker self-report.
+    result_written: !!(manifest && (manifest.final_status || manifest.ended_at)),
     manifest: manifestPath || null,
   };
   if (manifest && Object.prototype.hasOwnProperty.call(manifest, 'unit_id')) {

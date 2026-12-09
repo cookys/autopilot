@@ -76,10 +76,16 @@ function parseSeatList(raw) {
   return [];
 }
 
-function normalizeSeatMember(addr) {
+function stripSeatHost(addr) {
   const trimmed = String(addr || '').trim();
   if (!trimmed) return '';
-  return trimmed.split('/').pop().replace(/@.*$/, '').trim();
+  return trimmed.replace(/@.*$/, '').trim();
+}
+
+function normalizeSeatMember(addr) {
+  const trimmed = stripSeatHost(addr);
+  if (!trimmed) return '';
+  return trimmed.split('/').pop().trim();
 }
 
 function resolveSeatAddress(payload, opts = {}) {
@@ -106,13 +112,15 @@ function getAllowlistedSeats({ homeDir, env = process.env } = {}) {
 function seatMatchesAllowlist(seatAddress, allowlist) {
   if (!Array.isArray(allowlist) || allowlist.length === 0) return false;
   if (allowlist.includes('*')) return true;
-  const full = String(seatAddress || '').trim();
+  const full = stripSeatHost(seatAddress);
   const member = normalizeSeatMember(full);
   if (!full && !member) return false;
   for (const entry of allowlist) {
-    const e = String(entry || '').trim();
+    const e = stripSeatHost(entry);
     if (!e) continue;
-    if (e === full || (member && (e === member || normalizeSeatMember(e) === member))) {
+    if (e.includes('/')) {
+      if (e === full) return true;
+    } else if (member && e === member) {
       return true;
     }
   }
@@ -122,9 +130,24 @@ function seatMatchesAllowlist(seatAddress, allowlist) {
 function roleFromSeatAddress(seatAddress) {
   const member = normalizeSeatMember(seatAddress);
   if (!member) return '';
-  if (member === 'pm--claude' || member === 'pm') return 'pm';
-  if (member.endsWith('-lead--claude') || member === 'hangar--claude' || member.endsWith('-lead')) return 'lead';
-  return 'member';
+  const base = member.replace(/--[^/]+$/, '');
+  if (base === 'pm') return 'pm';
+  if (base === 'lead' || base.endsWith('-lead') || base === 'hangar') return 'lead';
+  return '';
+}
+
+function resolveTeamRole(opts = {}) {
+  const teamMod = require('./team.js');
+  const explicitHome = opts.homeDir || (opts.env && opts.env.HOME);
+  if (!explicitHome) return teamMod.resolve();
+  const prevHome = process.env.HOME;
+  process.env.HOME = explicitHome;
+  try {
+    return teamMod.resolve();
+  } finally {
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+  }
 }
 
 function resolveSeatRuleRole(payload, opts = {}) {
@@ -148,7 +171,7 @@ function resolveSeatRuleRole(payload, opts = {}) {
   if (fromAddr && validRoles.has(fromAddr)) return fromAddr;
 
   try {
-    const team = require('./team.js').resolve();
+    const team = resolveTeamRole(opts);
     if (team && team.role === 'pm' && validRoles.has('pm')) return 'pm';
     if (team && team.role === 'lead' && validRoles.has('lead')) return 'lead';
   } catch { /* fallback to member */ }
@@ -165,12 +188,21 @@ function isRuleLayersActive(payload, opts = {}) {
   return seatMatchesAllowlist(addr, allowlist);
 }
 
-function readLayerFile(rootDir, relPath) {
-  const abs = path.resolve(rootDir, relPath);
-  const rel = path.relative(rootDir, abs);
-  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+function resolveContainedPath(rootDir, relPath) {
+  if (typeof relPath !== 'string' || !relPath.trim()) {
+    throw new Error(`layer path missing or invalid: ${JSON.stringify(relPath)}`);
+  }
+  const root = path.resolve(rootDir);
+  const abs = path.resolve(root, relPath);
+  const rel = path.relative(root, abs);
+  if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
     throw new Error(`layer path escapes repo root: ${relPath}`);
   }
+  return abs;
+}
+
+function readLayerFile(rootDir, relPath) {
+  const abs = resolveContainedPath(rootDir, relPath);
   return fs.readFileSync(abs, 'utf8').replace(/\r\n/g, '\n').trimEnd();
 }
 
@@ -242,10 +274,15 @@ function checkLayers(rootDir = DEFAULT_ROOT) {
     failures.push('manifest missing layers.core.path');
   } else {
     checked += 1;
-    const coreAbs = path.resolve(root, coreDef.path);
-    if (!fs.existsSync(coreAbs)) {
+    let coreAbs = null;
+    try {
+      coreAbs = resolveContainedPath(root, coreDef.path);
+    } catch (err) {
+      failures.push(`core path invalid: ${err.message}`);
+    }
+    if (coreAbs && !fs.existsSync(coreAbs)) {
       failures.push(`core file missing: ${coreDef.path}`);
-    } else {
+    } else if (coreAbs) {
       const content = fs.readFileSync(coreAbs, 'utf8');
       const bytes = Buffer.byteLength(content, 'utf8');
       if (bytes === 0) failures.push(`core file is empty: ${coreDef.path}`);
@@ -266,7 +303,17 @@ function checkLayers(rootDir = DEFAULT_ROOT) {
   for (const name of roleNames) {
     checked += 1;
     const def = rolesMap[name];
-    const roleAbs = path.resolve(root, def.path);
+    if (!def || !def.path) {
+      failures.push(`role file missing (${name}): ${def && def.path}`);
+      continue;
+    }
+    let roleAbs;
+    try {
+      roleAbs = resolveContainedPath(root, def.path);
+    } catch (err) {
+      failures.push(`role path invalid (${name}): ${err.message}`);
+      continue;
+    }
     if (!fs.existsSync(roleAbs)) {
       failures.push(`role file missing (${name}): ${def.path}`);
       continue;
@@ -293,7 +340,17 @@ function checkLayers(rootDir = DEFAULT_ROOT) {
   if (proceduralList.length === 0) failures.push('manifest defines no procedural L3 docs');
   for (const item of proceduralList) {
     checked += 1;
-    const procAbs = path.resolve(root, item.path);
+    if (!item || !item.path) {
+      failures.push(`procedural L3 file missing (${item && item.id}): ${item && item.path}`);
+      continue;
+    }
+    let procAbs;
+    try {
+      procAbs = resolveContainedPath(root, item.path);
+    } catch (err) {
+      failures.push(`procedural L3 path invalid (${item.id}): ${err.message}`);
+      continue;
+    }
     if (!fs.existsSync(procAbs)) {
       failures.push(`procedural L3 file missing (${item.id}): ${item.path}`);
     } else if (fs.statSync(procAbs).size === 0) {
@@ -316,7 +373,7 @@ function measureLayers(rootDir = DEFAULT_ROOT, opts = {}) {
   const divisor = Number(opts.divisor) > 0 ? Number(opts.divisor) : (manifest.token_divisor || DEFAULT_TOKEN_DIVISOR);
 
   const statFile = (rel) => {
-    const abs = path.resolve(root, rel);
+    const abs = resolveContainedPath(root, rel);
     if (!fs.existsSync(abs)) return null;
     return { path: rel, ...estimateTokens(fs.readFileSync(abs, 'utf8'), divisor) };
   };
@@ -441,6 +498,7 @@ module.exports = {
   resolveSeatAddress,
   resolveSeatRuleRole,
   isRuleLayersActive,
+  resolveContainedPath,
   renderLayeredContext,
   resolveForSession,
   checkLayers,

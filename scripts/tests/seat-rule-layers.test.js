@@ -103,6 +103,48 @@ test('單席白名單與角色解析：預設全關、只對白名單單席開�
   }
 });
 
+test('角色解析：支援非 Claude 引擎後綴（pm--codex、game-lead--codex、hangar--codex）與 team.json 回退', () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-rule-role-fallback-'));
+  try {
+    fs.mkdirSync(path.join(tmpHome, '.autopilot'), { recursive: true });
+
+    // 非 Claude 引擎後綴推斷
+    assert.equal(LIB.roleFromSeatAddress('ns/c/pm--codex'), 'pm');
+    assert.equal(LIB.roleFromSeatAddress('ns/c/pm--agy'), 'pm');
+    assert.equal(LIB.roleFromSeatAddress('ns/c/game-lead--codex'), 'lead');
+    assert.equal(LIB.roleFromSeatAddress('ns/c/hangar--codex'), 'lead');
+    // 未辨識席位名必須回傳空字串，讓 resolveSeatRuleRole 能走到 team.json 回退
+    assert.equal(LIB.roleFromSeatAddress('ns/c/ops-seat--codex'), '');
+    assert.equal(LIB.roleFromSeatAddress('ns/c/canary--claude'), '');
+
+    assert.equal(LIB.resolveSeatRuleRole({}, { homeDir: tmpHome, env: { FLEET_ADDRESS: 'ns/c/pm--codex' } }), 'pm');
+    assert.equal(LIB.resolveSeatRuleRole({}, { homeDir: tmpHome, env: { FLEET_ADDRESS: 'ns/c/game-lead--codex' } }), 'lead');
+
+    // team.json 設為 pm 時，未辨識席位名回退到 team.json 的 pm（負對照：若 roleFromSeatAddress 回傳 'member' 會短路導致誤判）
+    fs.writeFileSync(path.join(tmpHome, '.autopilot', 'team.json'), JSON.stringify({ role: 'pm' }));
+    assert.equal(
+      LIB.resolveSeatRuleRole({}, { homeDir: tmpHome, env: { FLEET_ADDRESS: 'ns/c/ops-seat--codex' } }),
+      'pm',
+    );
+
+    // team.json 設為 lead 時，未辨識席位名回退到 lead
+    fs.writeFileSync(path.join(tmpHome, '.autopilot', 'team.json'), JSON.stringify({ role: 'lead' }));
+    assert.equal(
+      LIB.resolveSeatRuleRole({}, { homeDir: tmpHome, env: { FLEET_ADDRESS: 'ns/c/ops-seat--claude' } }),
+      'lead',
+    );
+
+    // team.json 為 lane 時，最終回退為 member
+    fs.writeFileSync(path.join(tmpHome, '.autopilot', 'team.json'), JSON.stringify({ role: 'lane' }));
+    assert.equal(
+      LIB.resolveSeatRuleRole({}, { homeDir: tmpHome, env: { FLEET_ADDRESS: 'ns/c/ops-seat--codex' } }),
+      'member',
+    );
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
 test('SessionStart 單席試驗整合：member/pm 角色隔離、跨 session byte-stable、非白名單席不受影響、compact 正常恢復', () => {
   const pilotRes = spawnSync(process.execPath, [CLI, 'pilot', '--seat', 'ns/pilot/canary-member--claude', '--json'], {
     encoding: 'utf8',
@@ -245,16 +287,52 @@ test('負對照 6：L3 程序細節檔案遺失 → checkLayers 與 CLI check �
   }
 });
 
-test('負對照 7：manifest 路徑越界逃逸 repo root → renderLayeredContext 拒絕', () => {
-  const tmp = makeTempRuleRepo();
+test('負對照 7：manifest 路徑越界逃逸 repo root → renderLayeredContext、checkLayers、measureLayers 皆拒絕', () => {
+  const outer = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-rule-escape-outer-'));
+  const tmp = path.join(outer, 'repo');
   try {
+    // 在 repo root 外放一個真實存在且非空的檔案，確保沒做邊界檢查時 L3 會誤過關
+    fs.writeFileSync(path.join(outer, 'outside.md'), 'outside repo secret\n');
+    copyDir(path.join(REPO_ROOT, 'references', 'seat-rules'), path.join(tmp, 'references', 'seat-rules'));
+    const origManifest = LIB.loadManifest(tmp);
+    for (const item of origManifest.layers.procedural) {
+      const src = path.join(REPO_ROOT, item.path);
+      const dst = path.join(tmp, item.path);
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      if (!fs.existsSync(dst)) fs.copyFileSync(src, dst);
+    }
+
     const mp = path.join(tmp, 'references', 'seat-rules', 'manifest.json');
-    const m = JSON.parse(fs.readFileSync(mp, 'utf8'));
-    m.layers.roles.member.path = '../../etc/passwd';
-    fs.writeFileSync(mp, JSON.stringify(m, null, 2));
+
+    // (a) L2 role 路徑越界
+    const mRole = JSON.parse(JSON.stringify(origManifest));
+    mRole.layers.roles.member.path = '../../etc/passwd';
+    fs.writeFileSync(mp, JSON.stringify(mRole, null, 2));
     assert.throws(() => LIB.renderLayeredContext('member', { rootDir: tmp }), /escapes repo root/);
+    const resRole = LIB.checkLayers(tmp);
+    assert.equal(resRole.ok, false);
+    assert.ok(resRole.failures.some((f) => f.includes('escapes repo root')), `expected escape failure, got: ${resRole.failures.join('; ')}`);
+    assert.throws(() => LIB.measureLayers(tmp), /escapes repo root/);
+
+    // (b) L3 procedural 路徑越界（指向確實存在的 ../outside.md，沒防越界時 checkLayers 會誤判 ok:true）
+    const mProc = JSON.parse(JSON.stringify(origManifest));
+    mProc.layers.procedural[0].path = '../outside.md';
+    fs.writeFileSync(mp, JSON.stringify(mProc, null, 2));
+    const resProc = LIB.checkLayers(tmp);
+    assert.equal(resProc.ok, false, 'checkLayers must reject escaping L3 procedural path');
+    assert.ok(resProc.failures.some((f) => f.includes('escapes repo root')), `expected escape failure, got: ${resProc.failures.join('; ')}`);
+    assert.throws(() => LIB.measureLayers(tmp), /escapes repo root/);
+
+    // (c) L1 core 路徑越界
+    const mCore = JSON.parse(JSON.stringify(origManifest));
+    mCore.layers.core.path = '../outside.md';
+    fs.writeFileSync(mp, JSON.stringify(mCore, null, 2));
+    const resCore = LIB.checkLayers(tmp);
+    assert.equal(resCore.ok, false, 'checkLayers must reject escaping L1 core path');
+    assert.ok(resCore.failures.some((f) => f.includes('escapes repo root')), `expected escape failure, got: ${resCore.failures.join('; ')}`);
+    assert.throws(() => LIB.measureLayers(tmp), /escapes repo root/);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(outer, { recursive: true, force: true });
   }
 });
 
@@ -289,4 +367,34 @@ test('負對照 8：撤掉 session-start.js 的三層接線後，單席試驗 pi
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('負對照 9：完整路徑白名單（含 /）不跨 namespace/cluster 誤匹配，忽略選填 @host，純席位名才退回成員比對', () => {
+  // 完整位址白名單：只匹配同 ns/cluster（忽略 @host）
+  assert.equal(LIB.seatMatchesAllowlist('ns1/c1/canary--claude', ['ns1/c1/canary--claude']), true);
+  assert.equal(LIB.seatMatchesAllowlist('ns1/c1/canary--claude@node-a', ['ns1/c1/canary--claude']), true);
+  assert.equal(LIB.seatMatchesAllowlist('ns1/c1/canary--claude', ['ns1/c1/canary--claude@node-a']), true);
+  assert.equal(LIB.seatMatchesAllowlist('ns1/c1/canary--claude@node-b', ['ns1/c1/canary--claude@node-a']), true);
+
+  // 跨 namespace / 跨 cluster / 純名稱不得誤匹配
+  assert.equal(LIB.seatMatchesAllowlist('ns2/c2/canary--claude', ['ns1/c1/canary--claude']), false);
+  assert.equal(LIB.seatMatchesAllowlist('ns1/c2/canary--claude', ['ns1/c1/canary--claude']), false);
+  assert.equal(LIB.seatMatchesAllowlist('ns2/c2/canary--claude@node-a', ['ns1/c1/canary--claude@node-a']), false);
+  assert.equal(LIB.seatMatchesAllowlist('canary--claude', ['ns1/c1/canary--claude']), false);
+
+  // 純成員名稱白名單（不含 /）：退回成員比對
+  assert.equal(LIB.seatMatchesAllowlist('ns1/c1/canary--claude', ['canary--claude']), true);
+  assert.equal(LIB.seatMatchesAllowlist('ns2/c2/canary--claude@node-a', ['canary--claude']), true);
+  assert.equal(LIB.seatMatchesAllowlist('canary--claude', ['canary--claude']), true);
+  assert.equal(LIB.seatMatchesAllowlist('ns1/c1/other--claude', ['canary--claude']), false);
+
+  // 整合檢查 isRuleLayersActive 的跨 namespace 隔離
+  assert.equal(
+    LIB.isRuleLayersActive({}, { env: { AUTOPILOT_RULE_LAYERS_SEATS: 'ns1/c1/canary--claude', FLEET_ADDRESS: 'ns1/c1/canary--claude@node-a' } }),
+    true,
+  );
+  assert.equal(
+    LIB.isRuleLayersActive({}, { env: { AUTOPILOT_RULE_LAYERS_SEATS: 'ns1/c1/canary--claude', FLEET_ADDRESS: 'ns2/c2/canary--claude' } }),
+    false,
+  );
 });

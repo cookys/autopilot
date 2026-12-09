@@ -882,8 +882,10 @@ assert_eq "0" "$EXIT" "author codex argv wrapper exit 0"
 assert_file_exists "$AUTHOR_CODEX_ARGV" "author codex stub recorded argv"
 # Frozen literal (codex transport, default effort xhigh, no --repo-root): the oracle
 # must not be derived from the capture it checks (codex r1 MUST-FIX, 2026-09-16).
+# Under default nonclaude-home-deny outer bwrap (--ro-bind / /), inner codex uses
+# --sandbox danger-full-access because nested --sandbox read-only cannot create a userns.
 assert_eq "$(normalize_argv < "$AUTHOR_CODEX_ARGV")" "$(printf '%s\n' \
-  exec --model gpt-5.5 --sandbox read-only --skip-git-repo-check \
+  exec --model gpt-5.5 --sandbox danger-full-access --skip-git-repo-check \
   -c 'model_reasoning_effort="xhigh"' \
   --disable fast_mode --disable ultrafast_mode --output-last-message PATH)" \
   "author codex argv matches frozen literal (preservation, green at base)"

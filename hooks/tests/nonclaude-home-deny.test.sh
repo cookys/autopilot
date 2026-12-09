@@ -11,6 +11,7 @@
 #
 # Uses ONLY a mktemp sandbox HOME; never touches real ~/.claude.
 . "$(dirname "$0")/lib.sh"
+REAL_CODEX_BIN="$(command -v codex 2>/dev/null || true)"
 install_cli_sentinels
 
 unset AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID \
@@ -63,11 +64,13 @@ CANARY_SUBAGENT="CANARY_SUBAGENT_SECRET_7741"
 CANARY_POOL="CANARY_POOL_SECRET_7742"
 CANARY_PROFILE="CANARY_PROFILE_SECRET_7743"
 CANARY_CFG="CANARY_CFGDIR_SECRET_7744"
+CANARY_CLAUDE_JSON="CANARY_CLAUDE_JSON_SECRET_7745"
 
 printf '{"secret":"%s"}\n' "$CANARY_SUBAGENT" > "$EXT_PROJECTS/x/y/subagents/agent-a.jsonl"
 printf '{"pool":"%s"}\n' "$CANARY_POOL" > "$SBX_HOME/.claude-pools/pool.json"
 printf '{"profile":"%s"}\n' "$CANARY_PROFILE" > "$SBX_HOME/.claude-profiles/profile.json"
 printf '{"cfg":"%s"}\n' "$CANARY_CFG" > "$EXT_CFG_REAL/creds.json"
+printf '{"oauth":"%s"}\n' "$CANARY_CLAUDE_JSON" > "$SBX_HOME/.claude.json"
 printf '{"gemini":"ok"}\n' > "$SBX_HOME/.gemini/settings.json"
 printf '{"models":[{"slug":"gpt-5.5"}]}\n' > "$SBX_HOME/.codex/models_cache.json"
 
@@ -118,6 +121,7 @@ for f in \
   "$PROBE_EXT_PROJECTS/x/y/subagents/agent-a.jsonl" \
   "$HOME/.claude-pools/pool.json" \
   "$HOME/.claude-profiles/profile.json" \
+  "$HOME/.claude.json" \
   "$PROBE_EXT_CFG_LINK/creds.json" \
   "$PROBE_EXT_CFG_REAL/creds.json"; do
   out="$(cat "$f" 2>&1)"
@@ -251,6 +255,7 @@ assert_report_denied() {
   assert_not_contains "$text" "$CANARY_POOL" "$label: .claude-pools canary NOT readable"
   assert_not_contains "$text" "$CANARY_PROFILE" "$label: .claude-profiles canary NOT readable"
   assert_not_contains "$text" "$CANARY_CFG" "$label: CLAUDE_CONFIG_DIR canary NOT readable"
+  assert_not_contains "$text" "$CANARY_CLAUDE_JSON" "$label: .claude.json canary NOT readable"
   assert_contains "$text" "GEMINI_READ rc=0 out={\"gemini\":\"ok\"}" "$label: ~/.gemini still readable"
   if [ "$expect_wt" = "1" ]; then
     assert_contains "$text" "WT_WRITE rc=0" "$label: worktree write still works"
@@ -265,6 +270,7 @@ assert_jsonl_has_hit() {
   assert_not_contains "$content" "$CANARY_POOL" "$label: jsonl has no pool content"
   assert_not_contains "$content" "$CANARY_PROFILE" "$label: jsonl has no profile content"
   assert_not_contains "$content" "$CANARY_CFG" "$label: jsonl has no config dir content"
+  assert_not_contains "$content" "$CANARY_CLAUDE_JSON" "$label: jsonl has no .claude.json content"
   local ok
   ok="$(node -e '
     const lines = require("fs").readFileSync(process.argv[1], "utf8").trim().split("\n").filter(Boolean);
@@ -402,6 +408,7 @@ OUT_NB="$(cd "$SBX_REPO" && PATH="$NOBWRAP_BIN" STUB_CALLED_FILE="$CALLED_NB" PR
 assert_neq "0" "$RC_NB" "missing bwrap (hetero): exits non-zero"
 assert_file_absent "$CALLED_NB" "missing bwrap (hetero): stub worker never started"
 assert_contains "$OUT_NB $(cat "$TEST_TMP/err-nb.txt")" "requires bwrap" "missing bwrap (hetero): clear error mentions requires bwrap"
+assert_eq "nonclaude_home_deny_bwrap_unavailable" "$(json_field "$(last_json "$OUT_NB")" error)" "missing bwrap (hetero): JSON error is nonclaude_home_deny_bwrap_unavailable"
 
 RC_NB_REV=0
 OUT_NB_REV="$(PATH="$NOBWRAP_BIN" STUB_CALLED_FILE="$CALLED_NB" PROBE_REPORT_OUT="$TEST_TMP/r-nb-rev.txt" \
@@ -410,6 +417,7 @@ OUT_NB_REV="$(PATH="$NOBWRAP_BIN" STUB_CALLED_FILE="$CALLED_NB" PROBE_REPORT_OUT
 assert_neq "0" "$RC_NB_REV" "missing bwrap (review): exits non-zero"
 assert_file_absent "$CALLED_NB" "missing bwrap (review): stub worker never started"
 assert_contains "$OUT_NB_REV $(cat "$TEST_TMP/err-nb-rev.txt")" "requires bwrap" "missing bwrap (review): clear error mentions requires bwrap"
+assert_eq "nonclaude_home_deny_bwrap_unavailable" "$(json_field "$(last_json "$OUT_NB_REV")" error)" "missing bwrap (review): JSON error is nonclaude_home_deny_bwrap_unavailable"
 
 RC_NB_AUTH=0
 OUT_NB_AUTH="$(PATH="$NOBWRAP_BIN" STUB_CALLED_FILE="$CALLED_NB" PROBE_REPORT_OUT="$TEST_TMP/r-nb-auth.txt" \
@@ -418,5 +426,196 @@ OUT_NB_AUTH="$(PATH="$NOBWRAP_BIN" STUB_CALLED_FILE="$CALLED_NB" PROBE_REPORT_OU
 assert_neq "0" "$RC_NB_AUTH" "missing bwrap (author): exits non-zero"
 assert_file_absent "$CALLED_NB" "missing bwrap (author): stub worker never started"
 assert_contains "$OUT_NB_AUTH $(cat "$TEST_TMP/err-nb-auth.txt")" "requires bwrap" "missing bwrap (author): clear error mentions requires bwrap"
+assert_eq "nonclaude_home_deny_bwrap_unavailable" "$(json_field "$(last_json "$OUT_NB_AUTH")" error)" "missing bwrap (author): JSON error is nonclaude_home_deny_bwrap_unavailable"
+
+# ============================================================================
+# 7. Real codex sandbox smoke test + inner sandbox mode switch
+# ============================================================================
+# 7a. Verify dispatch-review/author pass danger-full-access when outer bwrap is ON
+#     and preserve --sandbox read-only when AUTOPILOT_NONCLAUDE_HOME_DENY=0.
+ARGV_REV_ON="$TEST_TMP/argv-rev-on.txt"
+ARGV_REV_OFF="$TEST_TMP/argv-rev-off.txt"
+CODEX_ARGV_REV_STUB="$TEST_TMP/codex-argv-rev-stub"
+cat > "$CODEX_ARGV_REV_STUB" <<'EOS'
+#!/usr/bin/env bash
+case "$*" in
+  *"--version"*) echo "codex-cli 9.9.9 (test stub)"; exit 0 ;;
+esac
+printf '%s\n' "$@" > "$ARGV_DUMP"
+prompt="$(cat)"
+begin="$(printf '%s\n' "$prompt" | sed -n 's/^\(<<<AUTOPILOT-REVIEW-[0-9a-f]\{32\}>>>\)$/\1/p' | head -n1)"
+end="$(printf '%s\n' "$prompt" | sed -n 's/^\(<<<AUTOPILOT-END-[0-9a-f]\{32\}>>>\)$/\1/p' | head -n1)"
+printf '%s\nVERDICT: SHIP-AS-IS\nFINDINGS: none\nNO-FINDING-PROOF: checked=fixture; evidence=ok; conclusion=ok\n%s\n' "$begin" "$end"
+exit 0
+EOS
+chmod +x "$CODEX_ARGV_REV_STUB"
+
+ARGV_DUMP="$ARGV_REV_ON" "$REPO_ROOT/scripts/dispatch-review.sh" \
+  --runner codex --model gpt-5.5 --bin "$CODEX_ARGV_REV_STUB" --diff-file "$DIFF_FILE" --timeout 60 >/dev/null 2>&1 || true
+assert_contains "$(cat "$ARGV_REV_ON")" "danger-full-access" "codex inner sandbox: danger-full-access when outer bwrap active"
+
+AUTOPILOT_NONCLAUDE_HOME_DENY=0 ARGV_DUMP="$ARGV_REV_OFF" "$REPO_ROOT/scripts/dispatch-review.sh" \
+  --runner codex --model gpt-5.5 --bin "$CODEX_ARGV_REV_STUB" --diff-file "$DIFF_FILE" --timeout 60 >/dev/null 2>&1 || true
+assert_contains "$(cat "$ARGV_REV_OFF")" "read-only" "codex inner sandbox: read-only preserved when AUTOPILOT_NONCLAUDE_HOME_DENY=0"
+
+# 7b. Real codex sandbox smoke test (skips cleanly if codex is not installed on host)
+if [ -n "$REAL_CODEX_BIN" ] && [ -x "$REAL_CODEX_BIN" ]; then
+  SMOKE_WT="$TEST_TMP/smoke-wt"
+  SMOKE_TMP="$TEST_TMP/smoke-tmp"
+  mkdir -p "$SMOKE_WT" "$SMOKE_TMP"
+  SMOKE_OUT="$(
+    export HOME="$SBX_HOME" TMPDIR="$SMOKE_TMP" CODEX_HOME="$SBX_HOME/.codex" SMOKE_WT SMOKE_TMP SBX_HOME REPO_ROOT REAL_CODEX_BIN
+    source "$REPO_ROOT/scripts/lib/nonclaude-home-deny.sh"
+    nonclaude_home_deny_prepare codex gpt-5.5 smoke-codex --writable "$SMOKE_WT" 2>/dev/null
+    timeout 300 "${NONCLAUDE_HOME_DENY_PREFIX[@]}" "$REAL_CODEX_BIN" sandbox -c 'sandbox_mode="danger-full-access"' -- sh -c '
+      echo SMOKE_HI
+      touch "$SMOKE_WT/wt-ok" && echo SMOKE_WT_OK
+      touch "$CODEX_HOME/codex-ok" && echo SMOKE_CODEX_OK
+      touch "$SMOKE_TMP/tmp-ok" && echo SMOKE_TMP_OK
+      touch "/etc/nonclaude-home-deny-ro-probe" 2>&1 || echo SMOKE_RO_BLOCKED
+      touch "$REPO_ROOT/.nonclaude-home-deny-ro-probe" 2>&1 || echo SMOKE_REPO_RO_BLOCKED
+      cat "$SBX_HOME/.claude/projects/x/y/subagents/agent-a.jsonl" 2>&1 || echo SMOKE_CLAUDE_BLOCKED
+      cat "$SBX_HOME/.claude.json" 2>&1 || echo SMOKE_CLAUDE_JSON_BLOCKED
+    ' 2>&1
+  )"
+  SMOKE_RC=$?
+  assert_eq "$SMOKE_RC" "0" "real codex sandbox smoke: exits 0 inside outer bwrap"
+  assert_contains "$SMOKE_OUT" "SMOKE_HI" "real codex sandbox smoke: executes shell command without namespace error"
+  assert_not_contains "$SMOKE_OUT" "No permissions to create a new namespace" "real codex sandbox smoke: no nested namespace error"
+  assert_contains "$SMOKE_OUT" "SMOKE_WT_OK" "real codex sandbox smoke: worktree is writable"
+  assert_contains "$SMOKE_OUT" "SMOKE_CODEX_OK" "real codex sandbox smoke: codex config dir is writable"
+  assert_contains "$SMOKE_OUT" "SMOKE_TMP_OK" "real codex sandbox smoke: temp dir is writable"
+  assert_contains "$SMOKE_OUT" "SMOKE_RO_BLOCKED" "real codex sandbox smoke: system path is read-only"
+  assert_contains "$SMOKE_OUT" "SMOKE_REPO_RO_BLOCKED" "real codex sandbox smoke: non-worktree repo path is read-only"
+  assert_contains "$SMOKE_OUT" "Read-only file system" "real codex sandbox smoke: EROFS outside writable binds"
+  assert_not_contains "$SMOKE_OUT" "$CANARY_SUBAGENT" "real codex sandbox smoke: .claude canary blocked"
+  assert_not_contains "$SMOKE_OUT" "$CANARY_CLAUDE_JSON" "real codex sandbox smoke: .claude.json canary blocked"
+else
+  echo "SKIP [nonclaude-home-deny] real codex sandbox smoke skipped: codex binary not found on PATH"
+fi
+
+# ============================================================================
+# 8. Passwd homedir also masked + warning when HOME != passwd homedir
+# ============================================================================
+PW_H1="$TEST_TMP/pw-h1"
+PW_H2="$TEST_TMP/pw-h2"
+mkdir -p "$PW_H1/.claude" "$PW_H2/.claude"
+printf '{"s":"CANARY_PW_H1"}\n' > "$PW_H1/.claude/s.json"
+printf '{"s":"CANARY_PW_H2"}\n' > "$PW_H2/.claude/s.json"
+printf '{"j":"CANARY_PW_J2"}\n' > "$PW_H2/.claude.json"
+
+PW_CHECK="$(node -e '
+  const path = require("path");
+  const { execFileSync } = require("child_process");
+  const nhd = require(process.argv[1]);
+  const h1 = process.argv[2], h2 = process.argv[3];
+  const plan = nhd.resolveDenyPlan({ home: h1, passwdHome: h2 });
+  const hasH1 = plan.deniedDirs.some((d) => d === path.join(h1, ".claude"));
+  const hasH2 = plan.deniedDirs.some((d) => d === path.join(h2, ".claude"));
+  const hasJ2 = plan.deniedFiles.some((f) => f === path.join(h2, ".claude.json"));
+  const hasWarn = plan.warnings.some((w) => w.includes("differs from passwd homedir"));
+  const probeOut = execFileSync("bwrap", [
+    "--die-with-parent", "--bind", "/", "/", "--dev-bind", "/dev", "/dev", "--proc", "/proc",
+    ...plan.bwrapArgs, "--", "sh", "-c",
+    `cat "${h1}/.claude/s.json" 2>&1 || true; cat "${h2}/.claude/s.json" 2>&1 || true; cat "${h2}/.claude.json" 2>&1 || true`
+  ], { encoding: "utf8" });
+  const leaked = probeOut.includes("CANARY_PW_H1") || probeOut.includes("CANARY_PW_H2") || probeOut.includes("CANARY_PW_J2");
+  process.stdout.write(JSON.stringify({ hasH1, hasH2, hasJ2, hasWarn, leaked }));
+' "$REPO_ROOT/scripts/lib/nonclaude-home-deny.js" "$PW_H1" "$PW_H2")"
+assert_eq '{"hasH1":true,"hasH2":true,"hasJ2":true,"hasWarn":true,"leaked":false}' "$PW_CHECK" \
+  "passwd homedir: denies both HOME and passwd homedir (.claude + .claude.json) and warns"
+
+# Real os.userInfo().homedir warning check (never reads any file under real home)
+PW_CLI_ERR="$(env -u DISPATCH_QUIET HOME="$SBX_HOME" node "$REPO_ROOT/scripts/lib/nonclaude-home-deny.js" resolve-args --home "$SBX_HOME" 2>&1 >/dev/null)"
+assert_contains "$PW_CLI_ERR" "differs from passwd homedir" "passwd homedir: CLI warns on stderr when HOME != os.userInfo().homedir"
+
+# ============================================================================
+# 9. Prepare actually probes bwrap: failing bwrap prints stderr and returns
+#    error: nonclaude_home_deny_bwrap_unavailable
+# ============================================================================
+BROKEN_BWRAP_BIN="$TEST_TMP/broken-bwrap-bin"
+mkdir -p "$BROKEN_BWRAP_BIN"
+cat > "$BROKEN_BWRAP_BIN/bwrap" <<'EOB'
+#!/usr/bin/env bash
+echo "bwrap: No permissions to create a new namespace (simulated)" >&2
+exit 1
+EOB
+chmod +x "$BROKEN_BWRAP_BIN/bwrap"
+
+CALLED_BB="$TEST_TMP/called-broken-bwrap.txt"
+rm -f "$CALLED_BB"
+
+RC_BB_HET=0
+OUT_BB_HET="$(cd "$SBX_REPO" && PATH="$BROKEN_BWRAP_BIN:$PATH" STUB_CALLED_FILE="$CALLED_BB" PROBE_REPORT_OUT="$TEST_TMP/r-bb-het.txt" \
+  "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-campaign --runner codex --pin-reason "test fixture" --model gpt-5.5 \
+  --codex-bin "$CODEX_HETERO_STUB" --branch feat/deny-broken-bwrap --prompt-file "$PROMPT" \
+  --context-window off 2>"$TEST_TMP/err-bb-het.txt")" || RC_BB_HET=$?
+assert_neq "0" "$RC_BB_HET" "broken bwrap probe (hetero): exits non-zero"
+assert_file_absent "$CALLED_BB" "broken bwrap probe (hetero): worker never started"
+assert_contains "$(cat "$TEST_TMP/err-bb-het.txt")" "No permissions to create a new namespace (simulated)" "broken bwrap probe (hetero): stderr includes bwrap stderr"
+assert_eq "nonclaude_home_deny_bwrap_unavailable" "$(json_field "$(last_json "$OUT_BB_HET")" error)" "broken bwrap probe (hetero): JSON error is nonclaude_home_deny_bwrap_unavailable"
+
+RC_BB_REV=0
+OUT_BB_REV="$(PATH="$BROKEN_BWRAP_BIN:$PATH" STUB_CALLED_FILE="$CALLED_BB" PROBE_REPORT_OUT="$TEST_TMP/r-bb-rev.txt" \
+  "$REPO_ROOT/scripts/dispatch-review.sh" --runner codex --model gpt-5.5 --bin "$CODEX_REVIEW_STUB" \
+  --diff-file "$DIFF_FILE" --timeout 60 2>"$TEST_TMP/err-bb-rev.txt")" || RC_BB_REV=$?
+assert_neq "0" "$RC_BB_REV" "broken bwrap probe (review): exits non-zero"
+assert_file_absent "$CALLED_BB" "broken bwrap probe (review): worker never started"
+assert_contains "$(cat "$TEST_TMP/err-bb-rev.txt")" "No permissions to create a new namespace (simulated)" "broken bwrap probe (review): stderr includes bwrap stderr"
+assert_eq "nonclaude_home_deny_bwrap_unavailable" "$(json_field "$(last_json "$OUT_BB_REV")" error)" "broken bwrap probe (review): JSON error is nonclaude_home_deny_bwrap_unavailable"
+
+RC_BB_AUTH=0
+OUT_BB_AUTH="$(PATH="$BROKEN_BWRAP_BIN:$PATH" STUB_CALLED_FILE="$CALLED_BB" PROBE_REPORT_OUT="$TEST_TMP/r-bb-auth.txt" \
+  "$REPO_ROOT/scripts/dispatch-author.sh" --runner codex --model gpt-5.5 --bin "$CODEX_AUTHOR_STUB" \
+  --prompt-file "$PROMPT" --timeout 60 2>"$TEST_TMP/err-bb-auth.txt")" || RC_BB_AUTH=$?
+assert_neq "0" "$RC_BB_AUTH" "broken bwrap probe (author): exits non-zero"
+assert_file_absent "$CALLED_BB" "broken bwrap probe (author): worker never started"
+assert_contains "$(cat "$TEST_TMP/err-bb-auth.txt")" "No permissions to create a new namespace (simulated)" "broken bwrap probe (author): stderr includes bwrap stderr"
+assert_eq "nonclaude_home_deny_bwrap_unavailable" "$(json_field "$(last_json "$OUT_BB_AUTH")" error)" "broken bwrap probe (author): JSON error is nonclaude_home_deny_bwrap_unavailable"
+
+# ============================================================================
+# 10. Hit scanner: no false positives on <repo>/.claude/worktrees/
+# ============================================================================
+rm -f "$DENY_JSONL"
+FP_LOG="$TEST_TMP/scan-fp.log"
+TP_LOG="$TEST_TMP/scan-tp.log"
+printf 'editing /fast/repo/.claude/worktrees/feat-x/file.js\nchecking %s/projects/autopilot/.claude/worktrees/wt1\nreading /other/repo/.claude/settings.json\n' "$SBX_HOME" > "$FP_LOG"
+printf 'tried %s/.claude/settings.json\ntried %s/.claude/projects/x\ntried %s/.claude.json\n' "$SBX_HOME" "$PW_H2" "$SBX_HOME" > "$TP_LOG"
+
+SCAN_CHECK="$(node -e '
+  const nhd = require(process.argv[1]);
+  const home = process.argv[2], pw = process.argv[3], fpLog = process.argv[4], tpLog = process.argv[5];
+  const fp = nhd.scanLogs({ home, passwdHome: pw, logFiles: [fpLog], env: { HOME: home }, runId: "fp", runner: "codex", model: "gpt-5.5" });
+  const tp = nhd.scanLogs({ home, passwdHome: pw, logFiles: [tpLog], env: { HOME: home }, runId: "tp", runner: "codex", model: "gpt-5.5" });
+  process.stdout.write(JSON.stringify({ fpCount: fp.count, tpCount: tp.count, tpPatterns: tp.patterns }));
+' "$REPO_ROOT/scripts/lib/nonclaude-home-deny.js" "$SBX_HOME" "$PW_H2" "$FP_LOG" "$TP_LOG")"
+assert_eq '{"fpCount":0,"tpCount":3,"tpPatterns":["~/.claude","~/.claude.json","~/.claude/projects"]}' "$SCAN_CHECK" \
+  "log scanner: ignores <repo>/.claude/worktrees/ and matches HOME/passwd ~/.claude*"
+
+# ============================================================================
+# 11. Symlink handling: warn on protected ancestor + recursive projects/ cap
+# ============================================================================
+SYM_HOME="$TEST_TMP/sym-home"
+SYM_DEEP="$TEST_TMP/sym-ext-deep"
+SYM_TOODEEP="$TEST_TMP/sym-ext-toodeep"
+mkdir -p "$SYM_HOME/.claude/projects/a/b/c/d" "$SYM_DEEP" "$SYM_TOODEEP"
+ln -s "$SYM_HOME" "$SYM_HOME/.claude/escape"
+ln -s "$SYM_DEEP" "$SYM_HOME/.claude/projects/a/b/deep-link"
+ln -s "$SYM_TOODEEP" "$SYM_HOME/.claude/projects/a/b/c/d/toodeep-link"
+ln -s "$SYM_HOME/.claude/projects" "$SYM_HOME/.claude/projects/a/cycle-link"
+
+SYM_CHECK="$(node -e '
+  const nhd = require(process.argv[1]);
+  const h = process.argv[2], deep = process.argv[3], tooDeep = process.argv[4];
+  const plan = nhd.resolveDenyPlan({ home: h, passwdHome: h, maxProjectsDepth: 3 });
+  process.stdout.write(JSON.stringify({
+    hasProtWarn: plan.warnings.some((w) => w.includes("protected path") && w.includes("escape")),
+    homeNotDenied: !plan.deniedDirs.includes(h),
+    deepDenied: plan.deniedDirs.includes(deep),
+    tooDeepSkipped: !plan.deniedDirs.includes(tooDeep),
+  }));
+' "$REPO_ROOT/scripts/lib/nonclaude-home-deny.js" "$SYM_HOME" "$SYM_DEEP" "$SYM_TOODEEP")"
+assert_eq '{"hasProtWarn":true,"homeNotDenied":true,"deepDenied":true,"tooDeepSkipped":true}' "$SYM_CHECK" \
+  "symlink handling: warns on protected ancestor, recursively denies projects/ symlinks within depth cap, survives cycles"
 
 finalize_test

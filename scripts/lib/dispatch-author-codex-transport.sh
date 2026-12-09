@@ -463,11 +463,22 @@ codex_transport_run() {
   #    不存在時它是唯一讓 codex 跑得起來的東西。
   #
   #    ⚠️ 在 ~/.codex/config.toml 把 /tmp 設成 trusted **不是**替代解：信任不繼承到子目錄。
+  # When wrapped in outer nonclaude-home-deny bwrap (--ro-bind / /), codex cannot create
+  # a nested userns for --sandbox read-only; outer bwrap owns filesystem isolation and
+  # inner codex uses danger-full-access.
+  local _codex_sandbox_mode="read-only"
+  if [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -eq 1 ]; then
+    _codex_sandbox_mode="danger-full-access"
+    if declare -F nonclaude_home_deny_build_prefix >/dev/null 2>&1 && [ -n "${sidecar_path:-}" ]; then
+      nonclaude_home_deny_build_prefix --writable "$(dirname "$sidecar_path")"
+    fi
+  fi
+
   if [ "$CODEX_CONTAINMENT" = "cgroup" ]; then
     if [ -n "$trusted_cwd" ]; then
       systemd-run --user --scope --quiet --unit="$CODEX_CGROUP_UNIT" -- \
         env -C "$trusted_cwd" setsid ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$bin" exec --model "$model" \
-        --sandbox read-only \
+        --sandbox "$_codex_sandbox_mode" \
         -c 'approval_policy="never"' \
         --skip-git-repo-check \
         -c "model_reasoning_effort=\"$effort\"" \
@@ -477,7 +488,7 @@ codex_transport_run() {
     else
       systemd-run --user --scope --quiet --unit="$CODEX_CGROUP_UNIT" -- \
         setsid ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$bin" exec --model "$model" \
-        --sandbox read-only \
+        --sandbox "$_codex_sandbox_mode" \
         -c 'approval_policy="never"' \
         --skip-git-repo-check \
         -c "model_reasoning_effort=\"$effort\"" \
@@ -488,7 +499,7 @@ codex_transport_run() {
   else
     if [ -n "$trusted_cwd" ]; then
       env -C "$trusted_cwd" setsid ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$bin" exec --model "$model" \
-        --sandbox read-only \
+        --sandbox "$_codex_sandbox_mode" \
         -c 'approval_policy="never"' \
         --skip-git-repo-check \
         -c "model_reasoning_effort=\"$effort\"" \
@@ -497,7 +508,7 @@ codex_transport_run() {
         < "$prompt" > "$stdout_path" 2> "$stderr_path" &
     else
       setsid ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$bin" exec --model "$model" \
-        --sandbox read-only \
+        --sandbox "$_codex_sandbox_mode" \
         -c 'approval_policy="never"' \
         --skip-git-repo-check \
         -c "model_reasoning_effort=\"$effort\"" \

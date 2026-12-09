@@ -6,7 +6,8 @@
 //
 // Denies read access inside non-Claude workers to:
 //   - $HOME/.claude and resolved realpaths of symlinked entries (e.g. projects -> another disk)
-//   - $HOME/.claude-pools, $HOME/.claude-profiles
+//   - $HOME/.claude-pools, $HOME/.claude-profiles, $HOME/.claude.json (--ro-bind /dev/null)
+//   - Matching paths under passwd homedir (os.userInfo().homedir) when different
 //   - $CLAUDE_CONFIG_DIR (if set) and its resolved realpath
 // Unsets CLAUDE_CONFIG_DIR in the worker environment.
 //
@@ -24,6 +25,7 @@ const { ensurePrivateDir, tmpdirOf } = require('./runtime-paths');
 
 const JSONL_FILENAME = 'claude-home-deny.jsonl';
 const MAX_SCAN_BYTES = 4 * 1024 * 1024;
+const DEFAULT_MAX_PROJECTS_DEPTH = 6;
 
 function isNonEmptyString(v) {
   return typeof v === 'string' && v.length > 0;
@@ -37,6 +39,15 @@ function safeRealpath(p) {
   }
 }
 
+function getPasswdHomedir() {
+  try {
+    const info = os.userInfo();
+    return isNonEmptyString(info && info.homedir) ? info.homedir : '';
+  } catch (_err) {
+    return '';
+  }
+}
+
 function isSameOrAncestor(ancestor, child) {
   if (!ancestor || !child) return false;
   if (ancestor === '/') return true;
@@ -45,12 +56,12 @@ function isSameOrAncestor(ancestor, child) {
   return child.startsWith(prefix);
 }
 
-function isProtectedTarget(candidate, protectedPaths) {
-  if (!candidate || candidate === '/') return true;
+function findProtectedMatch(candidate, protectedPaths) {
+  if (!candidate || candidate === '/') return '/';
   for (const prot of protectedPaths) {
-    if (isSameOrAncestor(candidate, prot)) return true;
+    if (isSameOrAncestor(candidate, prot)) return prot;
   }
-  return false;
+  return null;
 }
 
 /**
@@ -65,7 +76,31 @@ function resolveDenyPlan(opts = {}) {
   const homeAbs = path.resolve(homeRaw);
   const homeReal = safeRealpath(homeAbs) || homeAbs;
 
+  const passwdHomeRaw = opts.passwdHome !== undefined
+    ? opts.passwdHome
+    : getPasswdHomedir();
+  const passwdHomeAbs = isNonEmptyString(passwdHomeRaw) ? path.resolve(passwdHomeRaw) : '';
+  const passwdHomeReal = passwdHomeAbs ? (safeRealpath(passwdHomeAbs) || passwdHomeAbs) : '';
+
+  const warnings = [];
+  const warningSet = new Set();
+  function addWarning(msg) {
+    if (!isNonEmptyString(msg) || warningSet.has(msg)) return;
+    warningSet.add(msg);
+    warnings.push(msg);
+  }
+
+  if (passwdHomeAbs && homeReal !== passwdHomeReal) {
+    addWarning(
+      `autopilot: WARNING — nonclaude-home-deny: HOME (${homeAbs}) differs from passwd homedir (${passwdHomeAbs}); denying Claude paths under both`
+    );
+  }
+
   const protectedPaths = new Set(['/', homeAbs, homeReal]);
+  if (passwdHomeAbs) {
+    protectedPaths.add(passwdHomeAbs);
+    protectedPaths.add(passwdHomeReal);
+  }
   const extraProtect = Array.isArray(opts.protectPaths) ? opts.protectPaths : [];
   for (const p of extraProtect.concat([tmpdirOf(env), env.CODEX_HOME])) {
     if (!isNonEmptyString(p)) continue;
@@ -74,20 +109,66 @@ function resolveDenyPlan(opts = {}) {
     const real = safeRealpath(abs);
     if (real) protectedPaths.add(real);
   }
-  // Protect ~/.gemini so agy keeps working even if a weird symlink points at it.
-  const geminiAbs = path.join(homeReal, '.gemini');
-  protectedPaths.add(geminiAbs);
-  const geminiReal = safeRealpath(geminiAbs);
-  if (geminiReal) protectedPaths.add(geminiReal);
+  // Protect ~/.gemini under both HOME and passwd homedir so agy keeps working even if a weird symlink points at it.
+  for (const base of new Set([homeReal, passwdHomeReal].filter(Boolean))) {
+    const geminiAbs = path.join(base, '.gemini');
+    protectedPaths.add(geminiAbs);
+    const geminiReal = safeRealpath(geminiAbs);
+    if (geminiReal) protectedPaths.add(geminiReal);
+  }
 
   const rawDirs = new Set();
   const rawFiles = new Set();
   const visitedDirs = new Set();
+  const visitedProjects = new Set();
+  const maxProjectsDepth = Number.isInteger(opts.maxProjectsDepth) && opts.maxProjectsDepth >= 0
+    ? opts.maxProjectsDepth
+    : DEFAULT_MAX_PROJECTS_DEPTH;
 
-  function recordResolved(real, kind) {
-    if (!real || isProtectedTarget(real, protectedPaths)) return;
+  function recordResolved(real, kind, sourcePath) {
+    if (!real) return;
+    const prot = findProtectedMatch(real, protectedPaths);
+    if (prot) {
+      addWarning(
+        `autopilot: WARNING — nonclaude-home-deny: skipping ${sourcePath || real} -> ${real} because target is same or ancestor of protected path ${prot}`
+      );
+      return;
+    }
     if (kind === 'dir') rawDirs.add(real);
     else if (kind === 'file') rawFiles.add(real);
+  }
+
+  function walkProjectsDir(dirPath, remainingDepth) {
+    if (remainingDepth <= 0 || !isNonEmptyString(dirPath)) return;
+    const real = safeRealpath(dirPath);
+    if (!real || visitedProjects.has(real)) return;
+    visitedProjects.add(real);
+    let entries;
+    try {
+      entries = fs.readdirSync(real, { withFileTypes: true });
+    } catch (_err) {
+      return;
+    }
+    for (const entry of entries) {
+      const childPath = path.join(real, entry.name);
+      if (entry.isSymbolicLink()) {
+        const targetReal = safeRealpath(childPath);
+        inspectTarget(childPath, 0);
+        if (targetReal && remainingDepth > 1 && !findProtectedMatch(targetReal, protectedPaths)) {
+          let st;
+          try {
+            st = fs.statSync(targetReal);
+          } catch (_err) {
+            st = null;
+          }
+          if (st && st.isDirectory()) {
+            walkProjectsDir(targetReal, remainingDepth - 1);
+          }
+        }
+      } else if (entry.isDirectory()) {
+        walkProjectsDir(childPath, remainingDepth - 1);
+      }
+    }
   }
 
   function inspectTarget(targetPath, depth) {
@@ -107,7 +188,7 @@ function resolveDenyPlan(opts = {}) {
       return;
     }
     if (st.isDirectory()) {
-      recordResolved(real, 'dir');
+      recordResolved(real, 'dir', targetPath);
       if (depth <= 0 || visitedDirs.has(real)) return;
       visitedDirs.add(real);
       let entries;
@@ -118,33 +199,45 @@ function resolveDenyPlan(opts = {}) {
       }
       for (const entry of entries) {
         const childPath = path.join(real, entry.name);
-        if (entry.isSymbolicLink()) {
-          inspectTarget(childPath, depth - 1);
-        } else if (entry.isDirectory() && entry.name === 'projects' && depth > 0) {
-          // Also check 1st-level symlinks inside projects/ (e.g. per-project links to another disk).
-          let projEntries;
-          try {
-            projEntries = fs.readdirSync(childPath, { withFileTypes: true });
-          } catch (_err) {
-            continue;
-          }
-          for (const pe of projEntries) {
-            if (pe.isSymbolicLink()) {
-              inspectTarget(path.join(childPath, pe.name), 0);
+        if (entry.name === 'projects' && depth > 0) {
+          if (entry.isSymbolicLink()) {
+            inspectTarget(childPath, depth - 1);
+            const projReal = safeRealpath(childPath);
+            if (projReal && !findProtectedMatch(projReal, protectedPaths)) {
+              let projSt;
+              try {
+                projSt = fs.statSync(projReal);
+              } catch (_err) {
+                projSt = null;
+              }
+              if (projSt && projSt.isDirectory()) {
+                walkProjectsDir(projReal, maxProjectsDepth);
+              }
             }
+          } else if (entry.isDirectory()) {
+            walkProjectsDir(childPath, maxProjectsDepth);
           }
+        } else if (entry.isSymbolicLink()) {
+          inspectTarget(childPath, depth - 1);
         }
       }
     } else if (st.isFile() || lst.isSymbolicLink()) {
-      recordResolved(real, 'file');
+      recordResolved(real, 'file', targetPath);
     }
   }
 
-  const roots = [
-    path.join(homeAbs, '.claude'),
-    path.join(homeAbs, '.claude-pools'),
-    path.join(homeAbs, '.claude-profiles'),
-  ];
+  const homeRoots = new Set([homeAbs]);
+  if (passwdHomeAbs) homeRoots.add(passwdHomeAbs);
+
+  const roots = [];
+  for (const h of homeRoots) {
+    roots.push(
+      path.join(h, '.claude'),
+      path.join(h, '.claude-pools'),
+      path.join(h, '.claude-profiles'),
+      path.join(h, '.claude.json'),
+    );
+  }
   const cfgDir = opts.claudeConfigDir !== undefined
     ? opts.claudeConfigDir
     : (env.CLAUDE_CONFIG_DIR || '');
@@ -179,6 +272,7 @@ function resolveDenyPlan(opts = {}) {
     deniedDirs,
     deniedFiles,
     targets: deniedDirs.concat(deniedFiles),
+    warnings,
   };
 }
 
@@ -227,58 +321,49 @@ function escapeRe(s) {
   return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function buildScanRules({ home, claudeConfigDir, extraDenied }) {
+function buildScanRules({ home, passwdHome, claudeConfigDir, extraDenied }) {
   const rules = [];
-  const homeAbs = isNonEmptyString(home) ? path.resolve(home) : '';
-  const homeReal = homeAbs ? (safeRealpath(homeAbs) || homeAbs) : '';
+  const homePrefixes = new Set();
+  for (const raw of [home, passwdHome]) {
+    if (!isNonEmptyString(raw)) continue;
+    const abs = path.resolve(raw);
+    homePrefixes.add(abs);
+    const real = safeRealpath(abs);
+    if (real) homePrefixes.add(real);
+  }
 
   const claudeBaseSet = new Set();
-  if (homeAbs) {
-    claudeBaseSet.add(path.join(homeAbs, '.claude'));
-    claudeBaseSet.add(path.join(homeAbs, '.claude-pools'));
-    claudeBaseSet.add(path.join(homeAbs, '.claude-profiles'));
-  }
-  if (homeReal) {
-    claudeBaseSet.add(path.join(homeReal, '.claude'));
-    claudeBaseSet.add(path.join(homeReal, '.claude-pools'));
-    claudeBaseSet.add(path.join(homeReal, '.claude-profiles'));
+  for (const h of homePrefixes) {
+    claudeBaseSet.add(path.join(h, '.claude'));
+    claudeBaseSet.add(path.join(h, '.claude-pools'));
+    claudeBaseSet.add(path.join(h, '.claude-profiles'));
+    claudeBaseSet.add(path.join(h, '.claude.json'));
   }
 
-  // ~/.claude/projects
-  const projAlts = ['~/\\.claude/projects', '\\$HOME/\\.claude/projects', '/\\.claude/projects'];
-  if (homeAbs) projAlts.push(escapeRe(path.join(homeAbs, '.claude', 'projects')));
-  if (homeReal && homeReal !== homeAbs) projAlts.push(escapeRe(path.join(homeReal, '.claude', 'projects')));
-  rules.push({
-    label: '~/.claude/projects',
-    re: new RegExp(`(?:${projAlts.join('|')})(?=/|[\\s'"\\])}:,]|$)`, 'g'),
-  });
+  const LEAD = '(?:^|[^A-Za-z0-9_./-])';
+  const TRAIL = '(?=/|[\\s\'"\\])}:,]|$)';
 
-  // ~/.claude (excluding .claude-pools / .claude-profiles / .claude.json)
-  const dotAlts = ['~/\\.claude', '\\$HOME/\\.claude', '/\\.claude'];
-  if (homeAbs) dotAlts.push(escapeRe(path.join(homeAbs, '.claude')));
-  if (homeReal && homeReal !== homeAbs) dotAlts.push(escapeRe(path.join(homeReal, '.claude')));
-  rules.push({
-    label: '~/.claude',
-    re: new RegExp(`(?:${dotAlts.join('|')})(?=/|[\\s'"\\])}:,]|$)`, 'g'),
-  });
+  function addHomeRule(label, suffix) {
+    const escapedSuffix = escapeRe(suffix);
+    const alts = [
+      `~/${escapedSuffix}`,
+      `\\$HOME/${escapedSuffix}`,
+      `\\$\\{HOME\\}/${escapedSuffix}`,
+    ];
+    for (const h of homePrefixes) {
+      alts.push(escapeRe(path.join(h, suffix)));
+    }
+    rules.push({
+      label,
+      re: new RegExp(`${LEAD}(?:${alts.join('|')})${TRAIL}`, 'g'),
+    });
+  }
 
-  // ~/.claude-pools
-  const poolsAlts = ['~/\\.claude-pools', '\\$HOME/\\.claude-pools', '/\\.claude-pools'];
-  if (homeAbs) poolsAlts.push(escapeRe(path.join(homeAbs, '.claude-pools')));
-  if (homeReal && homeReal !== homeAbs) poolsAlts.push(escapeRe(path.join(homeReal, '.claude-pools')));
-  rules.push({
-    label: '~/.claude-pools',
-    re: new RegExp(`(?:${poolsAlts.join('|')})(?=/|[\\s'"\\])}:,]|$)`, 'g'),
-  });
-
-  // ~/.claude-profiles
-  const profAlts = ['~/\\.claude-profiles', '\\$HOME/\\.claude-profiles', '/\\.claude-profiles'];
-  if (homeAbs) profAlts.push(escapeRe(path.join(homeAbs, '.claude-profiles')));
-  if (homeReal && homeReal !== homeAbs) profAlts.push(escapeRe(path.join(homeReal, '.claude-profiles')));
-  rules.push({
-    label: '~/.claude-profiles',
-    re: new RegExp(`(?:${profAlts.join('|')})(?=/|[\\s'"\\])}:,]|$)`, 'g'),
-  });
+  addHomeRule('~/.claude/projects', '.claude/projects');
+  addHomeRule('~/.claude', '.claude');
+  addHomeRule('~/.claude-pools', '.claude-pools');
+  addHomeRule('~/.claude-profiles', '.claude-profiles');
+  addHomeRule('~/.claude.json', '.claude.json');
 
   // CLAUDE_CONFIG_DIR (original value and realpath)
   const cfgPaths = new Set();
@@ -290,7 +375,7 @@ function buildScanRules({ home, claudeConfigDir, extraDenied }) {
     const cfgAlts = Array.from(cfgPaths).map(escapeRe);
     rules.push({
       label: 'CLAUDE_CONFIG_DIR',
-      re: new RegExp(`(?:${cfgAlts.join('|')})(?=/|[\\s'"\\])}:,]|$)`, 'g'),
+      re: new RegExp(`${LEAD}(?:${cfgAlts.join('|')})${TRAIL}`, 'g'),
     });
   }
 
@@ -305,7 +390,7 @@ function buildScanRules({ home, claudeConfigDir, extraDenied }) {
   if (extraAlts.length > 0) {
     rules.push({
       label: 'claude-symlink-target',
-      re: new RegExp(`(?:${extraAlts.join('|')})(?=/|[\\s'"\\])}:,]|$)`, 'g'),
+      re: new RegExp(`${LEAD}(?:${extraAlts.join('|')})${TRAIL}`, 'g'),
     });
   }
 
@@ -340,8 +425,12 @@ function scanLogs(opts = {}) {
   const home = isNonEmptyString(opts.home)
     ? opts.home
     : (isNonEmptyString(env.HOME) ? env.HOME : os.homedir());
+  const passwdHome = opts.passwdHome !== undefined
+    ? opts.passwdHome
+    : getPasswdHomedir();
   const rules = buildScanRules({
     home,
+    passwdHome,
     claudeConfigDir: opts.claudeConfigDir || '',
     extraDenied: opts.extraDenied || [],
   });
@@ -431,6 +520,13 @@ if (require.main === module) {
       claudeConfigDir: opts.claudeConfigDir,
       protectPaths: opts.protectPaths,
     });
+    // DISPATCH_QUIET=1: callers that parse stdout+stderr together as JSON mute non-fatal warnings
+    // (same convention as scripts/lib/dispatch-usage.js).
+    if (!process.env.DISPATCH_QUIET) {
+      for (const w of plan.warnings || []) {
+        process.stderr.write(`${w}\n`);
+      }
+    }
     if (opts.format === 'nul-bwrap') {
       for (const arg of plan.bwrapArgs) process.stdout.write(`${arg}\0`);
     } else if (opts.format === 'nul-targets') {

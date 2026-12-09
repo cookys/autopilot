@@ -2176,8 +2176,15 @@ if [[ "$RUNNER" = "codex" ]]; then
       > "$_launch_json"
     CODEX_RC=$?
   else
+  # When wrapped in outer nonclaude-home-deny bwrap (--ro-bind / /), codex cannot create
+  # a nested userns for --sandbox read-only; outer bwrap owns filesystem isolation and
+  # inner codex uses danger-full-access (same rule as cleanroom-launch.sh).
+  _codex_sandbox_mode="read-only"
+  if [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -eq 1 ]; then
+    _codex_sandbox_mode="danger-full-access"
+  fi
   timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$CODEX_BIN" exec --model "$MODEL" \
-      --sandbox read-only \
+      --sandbox "$_codex_sandbox_mode" \
       -c "model_reasoning_effort=\"$EFFORT\"" \
       --disable fast_mode --disable ultrafast_mode < "$PROMPT_FILE" > "$CODEX_OUT" 2> "$CODEX_ERR"
   CODEX_RC=$?

@@ -363,12 +363,21 @@ function laneFromRepo(dir) {
     const entries = cfg.split('\0').filter((e) => e !== '').map((e) => { const i = e.indexOf('\n'); return i < 0 ? [e, null] : [e.slice(0, i), e.slice(i + 1)]; });
     const remotes = new Map();
     const refs = [];
+    // Config this read cannot see (includes, per-worktree config, legacy remotes/ and branches/ files) could redefine a
+    // remote: their presence alone infers nothing.
+    const gitDir = cp.execFileSync('git', ['-C', real, 'rev-parse', '--absolute-git-dir'], opt).replace(/\n$/, '');
+    for (const legacy of ['remotes', 'branches']) {
+      try { if (fs.readdirSync(path.join(gitDir, legacy)).length) return ''; } catch { /* absent */ }
+    }
     for (const [key, val] of entries) {
-      const k = key.toLowerCase();
-      if (/^url\..*\.(pushinsteadof|insteadof)$/.test(k)) return ''; // rewriting hides the real destination
-      let m = k.match(/^remote\.(.+)\.(url|pushurl)$/);
+      // Section and variable names are case-insensitive, the subsection is not: lower only the outer parts.
+      const first = key.indexOf('.'); const last = key.lastIndexOf('.');
+      const k = first < 0 ? key.toLowerCase() : (first === last ? key.toLowerCase() : key.slice(0, first).toLowerCase() + key.slice(first, last) + key.slice(last).toLowerCase());
+      if (/^(include|includeif)\./si.test(k) || k === 'extensions.worktreeconfig') return '';
+      if (/^url\..*\.(pushinsteadof|insteadof)$/s.test(k)) return ''; // rewriting hides the real destination
+      let m = k.match(/^remote\.(.+)\.(url|pushurl)$/s);
       if (m) { if (val === null) return ''; const r = remotes.get(m[1]) || { url: [], pushurl: [] }; r[m[2]].push(val); remotes.set(m[1], r); continue; }
-      if (k === 'remote.pushdefault' || /^branch\..+\.(remote|pushremote)$/.test(k)) refs.push(val === null ? '' : val);
+      if (k === 'remote.pushdefault' || /^branch\..+\.(remote|pushremote)$/s.test(k)) refs.push(val === null ? '' : val);
     }
     // Every remote, fetch and push, must normalize to one pinned origin; a fork that keeps a pinned origin but
     // adds a private remote infers nothing.
@@ -388,11 +397,13 @@ function laneFromRepo(dir) {
       }
     }
     // pushDefault / branch.*.remote / pushRemote must name a remote checked above ('.' is the local repo).
-    for (const ref of refs) if (ref !== '.' && !remotes.has(ref.toLowerCase())) return '';
+    for (const ref of refs) if (ref !== '.' && !remotes.has(ref)) return '';
     return lane;
   } catch { return ''; }
 }
 
+// Known limit (review neon g3, Medium): global and system git config are ignored on purpose; they belong to the
+// operator of the dispatch host, not to the repository, so a rewrite there is out of this gate's reach.
 // Known limit (review neon g2, Low): a .git gitfile or symlink pointing into a pinned repository is trusted as that
 // repository; planting one needs local write access to the dispatch directory, which already outranks this gate.
 

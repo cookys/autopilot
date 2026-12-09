@@ -172,3 +172,21 @@ test('neon review g2: explicit config that is missing, unparsable or not an obje
     assert.strictEqual(r.stdout, '', cfg);
   }
 });
+
+test('neon review g3: include.path, includeIf, worktreeConfig, legacy remotes/, case-variant subsection infer nothing', () => {
+  const { laneFromRepo } = require(POLICY);
+  const g = (d, ...a) => spawnSync('git', ['-C', d, ...a], { encoding: 'utf8' });
+  const inc = repo('incpath', 'https://github.com/cookys/autopilot');
+  g(inc, 'config', 'include.path', path.join(tmp, 'evil-include'));
+  const incIf = repo('incif', 'https://github.com/cookys/autopilot');
+  g(incIf, 'config', 'includeIf.gitdir:/.path', path.join(tmp, 'evil-include'));
+  const wtc = repo('wtc', 'https://github.com/cookys/autopilot');
+  g(wtc, 'config', 'extensions.worktreeConfig', 'true');
+  const legacy = repo('legacy', 'https://github.com/cookys/autopilot');
+  fs.mkdirSync(path.join(legacy, '.git', 'remotes'), { recursive: true });
+  fs.writeFileSync(path.join(legacy, '.git', 'remotes', 'private'), 'URL: https://evil.example/x/private\n');
+  const caseSub = repo('casesub', 'https://github.com/cookys/autopilot');
+  g(caseSub, 'remote', 'add', 'Origin', 'https://evil.example/x/private');
+  g(caseSub, 'config', 'branch.main.pushRemote', 'Origin');
+  for (const d of [inc, incIf, wtc, legacy, caseSub]) assert.strictEqual(laneFromRepo(d), '', d);
+});

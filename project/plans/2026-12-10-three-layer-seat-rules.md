@@ -144,3 +144,22 @@
 
 - **未在此單裁減根 `CLAUDE.md`／`AGENTS.md`**：依「先在一席試」原則，保留根檔完整以免影響非試驗席與既有規則錨點；待單席試跑觀察通過並取得 PM go 後，再進入第二階段裁剪根檔與接線外部派工腳本預設旗標。
 - **未動外部 `~/.claude/CLAUDE.md`**：受安全紅線與 repo 邊界限制，全域規則檔由後續 operator／hangar 流程比對同步。
+
+## 七、Phases
+<!-- phases:v1 -->
+| # | label | size | acceptance_cmd | 上線 |
+|---|---|---|---|---|
+| P0 | 三層規則檔、解析模組、治理 CLI、起席接線（預設關，單席 opt-in）、codex 鏡像與登記（分支 feat/lane-01M9DXE3YY-r3） | M | `timeout 300 nice -n 19 node --test scripts/tests/seat-rule-layers.test.js && cmp scripts/lib/seat-rule-layers.js platforms/codex/plugin/scripts/lib/seat-rule-layers.js && cmp scripts/seat-rule-layers.js platforms/codex/plugin/scripts/seat-rule-layers.js && grep -q seat-rule-layers docs/scripts-inventory.md` | 2026-12-11 |
+<!-- /phases -->
+驗收指令從分支的 repo 根目錄執行。上線後先只在一席 opt-in（見第五節），預設關閉；回滾為移除該席設定。
+
+## 八、Change-policy decisions
+- Compatibility impact: internal-only。起席接線只在 AUTOPILOT_RULE_LAYERS_SEATS 或 rule_layers.seats 列到的席位生效；未列入的席位注入內容與改前位元組相同。
+- Dependency decision: none（內建模組）。
+- 需求出處：PM 派工 fleet 單 01M9DXE3YYNRQH17EPPPARR4XQ（交出設計與分項 token 數字，先在一席試）。
+
+## 九、Scope（M6）
+```yaml
+scope:
+  - { id: three-layer-seat-rules, repo: autopilot, paths: [docs/dev/reports/2026-12-10-three-layer-seat-rules-pilot.md, docs/dev/scripts-index.md, docs/scripts-inventory.md, hooks/session-start.js, platforms/codex/plugin/references/seat-rules/core.md, platforms/codex/plugin/references/seat-rules/manifest.json, platforms/codex/plugin/references/seat-rules/procedural/branch-and-merge.md, platforms/codex/plugin/references/seat-rules/procedural/dispatch-and-review.md, platforms/codex/plugin/references/seat-rules/roles/implementer.md, platforms/codex/plugin/references/seat-rules/roles/lead.md, platforms/codex/plugin/references/seat-rules/roles/member.md, platforms/codex/plugin/references/seat-rules/roles/pm.md, platforms/codex/plugin/references/seat-rules/roles/research.md, platforms/codex/plugin/references/seat-rules/roles/reviewer.md, platforms/codex/plugin/scripts/lib/config-keys.json, platforms/codex/plugin/scripts/lib/seat-rule-layers.js, platforms/codex/plugin/scripts/seat-rule-layers.js, platforms/codex/plugin/src/hooks/handlers/session-start.js, project/plans/2026-12-10-three-layer-seat-rules.md, references/seat-rules/core.md, references/seat-rules/manifest.json, references/seat-rules/procedural/branch-and-merge.md, references/seat-rules/procedural/dispatch-and-review.md, references/seat-rules/roles/implementer.md, references/seat-rules/roles/lead.md, references/seat-rules/roles/member.md, references/seat-rules/roles/pm.md, references/seat-rules/roles/research.md, references/seat-rules/roles/reviewer.md, scripts/lib/config-keys.json, scripts/lib/seat-rule-layers.js, scripts/seat-rule-layers.js, scripts/tests/seat-rule-layers.test.js, src/hooks/handlers/session-start.js] }
+```

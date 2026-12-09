@@ -638,7 +638,9 @@ const LEAF_REMIND = 'foreman-guard: leaf output is warn-only. Use node scripts/d
 
 function leafRemindOnce(payload) {
   const sessionId = payload.session_id || process.env.AUTOPILOT_SESSION_ID
-    || process.env.CLAUDE_CODE_SESSION_ID || process.env.CLAUDE_SESSION_ID || 'session';
+    || process.env.CLAUDE_CODE_SESSION_ID || process.env.CLAUDE_SESSION_ID || '';
+  // No id: do not share a fixed flag file across sessions. Print every time.
+  if (!sessionId) return true;
   const file = path.join(stateDir(), `${safe(sessionId)}.leaf-output-read`);
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });

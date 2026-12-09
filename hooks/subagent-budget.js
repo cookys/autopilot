@@ -577,8 +577,15 @@ function recordTicketLedger(sessionId, entries, now, toolInput = {}) {
       const { ensurePrivateDir } = require('../scripts/lib/runtime-paths.js');
       const file = ticketLedgerFile();
       const ensured = ensurePrivateDir(path.dirname(file));
+      const body = toAppend.join('\n') + '\n';
       if (ensured.ok) {
-        fs.appendFileSync(path.join(ensured.path, path.basename(file)), toAppend.join('\n') + '\n', { mode: 0o600 });
+        fs.appendFileSync(path.join(ensured.path, path.basename(file)), body, { mode: 0o600 });
+      } else {
+        // The state dir is refused when a parent is neither this user nor root. Keep the
+        // cross-session spend in the legacy live-dir ledger, which readers already merge.
+        const legacy = legacyTicketLedgerFile();
+        fs.mkdirSync(path.dirname(legacy), { recursive: true, mode: 0o700 });
+        fs.appendFileSync(legacy, body, { mode: 0o600 });
       }
     }
   } catch { /* fail-open if ledger cannot be written */ }
@@ -980,10 +987,14 @@ function run(payload) {
     });
   }
 
-  const statusLine = c.hourTurns >= cfg.root_turns_per_hour_max ? contextLine(c) : '';
+  // hourTurns >= root_turns_per_hour_max always pushes a hit above, so a status line on the
+  // empty-hits path can never be reached. The hour line is printed only from a hit path.
+  const statusLine = hits.some((h) => h.id === 'root_turns_per_hour_max') ? contextLine(c) : '';
   const line = statusLine + ticketAdvisory;
   if (hits.length === 0) {
-    if (line.trim()) emitAllowContext(payload, 'subagent-budget:allow', withAdvisory(payload, line));
+    // Ticket warnings and the concurrency advisory still surface. The hour line does not.
+    const text = withAdvisory(payload, ticketAdvisory.trim());
+    if (text.trim()) emitAllowContext(payload, 'subagent-budget:allow', text);
     return;
   }
 
@@ -1048,6 +1059,7 @@ function run(payload) {
   emit({
     permissionDecision: 'deny',
     permissionDecisionReason: `subagent-budget: dispatch denied. ${summary}. `
+      + (statusLine ? `${statusLine} ` : '')
       + `Counts: lane dispatches ${c.laneDispatches}, lane turns ${c.laneTurns}, root turns in last 60 min ${c.hourTurns}. `
       + `${laneNote}${ackNote}To proceed anyway, re-dispatch with a line "Budget-Ack: <reason, at least 8 characters>" in the first 10 lines of the brief `
       + '(it is logged to the decision ledger); otherwise stop re-dispatching this lane and report to the owner. '

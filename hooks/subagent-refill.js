@@ -1790,10 +1790,12 @@ function unknownWindowText(sessionId, plain, lastError) {
   const prevAt = Number(st.lastAt);
   const newWindow = !(prevAt > 0) || now - prevAt >= require('./lib/wake-digest.js').windowMs();
   const count = (Number(st.count) || 0) + (newWindow ? 1 : 0);
+  const escalateText = `hub 連續 ${UNKNOWN_ESCALATE_AT} 個窗口讀不到，可開工狀態一直未知：請回報 PM（附席位與最後錯誤）`;
+  // Stop and UserPromptSubmit can both emit inside one window. The second call is not a new
+  // window, so it must not print the plain line after this window already said the escalation.
+  if (!newWindow && st.said === escalateText) return null;
   const escalate = newWindow && count >= UNKNOWN_ESCALATE_AT && st.escalated !== true;
-  const out = escalate
-    ? `hub 連續 ${UNKNOWN_ESCALATE_AT} 個窗口讀不到，可開工狀態一直未知：請回報 PM（附席位與最後錯誤）`
-    : plain;
+  const out = escalate ? escalateText : plain;
   const repeat = st.said === out;
   if (escalate && !repeat) require('./lib/wake-digest.js').logWake({ session: sessionId, hook: 'subagent-refill', kind: 'unknown_escalate', why: String(lastError || '') });
   try {

@@ -26,6 +26,26 @@ function remember(state, tier, action, out, extra) {
   return out;
 }
 
+// Positive whitelist (context_budget.auto_restart_include): a non-empty list means only the named seats are
+// auto-cleared; an empty or absent list keeps the old behaviour (every seat not excluded).
+function seatIncluded(config, member) {
+  const inc = config && Array.isArray(config.autoRestartInclude) ? config.autoRestartInclude : [];
+  return inc.length === 0 || inc.includes(member);
+}
+
+function memberOf(addr) {
+  return String(addr || '').split('/').pop().replace(/@.*$/, '');
+}
+
+// Natural breakpoint (task boundary): a seat closed a fleet task as done and its context is at least
+// config.boundaryClearMin (default 120k; 0 disables). Pure decision, no IO.
+function boundaryDecision(config, contextTokens) {
+  const min = config && Number.isFinite(config.boundaryClearMin) ? config.boundaryClearMin : 120_000;
+  if (!(min > 0)) return { clear: false, reason: 'disabled' };
+  if (!Number.isFinite(contextTokens)) return { clear: false, reason: 'no-context' };
+  return contextTokens >= min ? { clear: true, reason: 'at-boundary' } : { clear: false, reason: 'below-min' };
+}
+
 function dispatch({ tier, state, stateDir, config, env = process.env, sid, action } = {}) {
   try {
     if (!config || config.autoRestart !== true) return remember(state, tier, action, { outcome: 'disabled' });
@@ -35,6 +55,7 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
     const member = addr.slice(addr.lastIndexOf('/') + 1);
     const excl = Array.isArray(config.autoRestartExclude) ? config.autoRestartExclude : [];
     if (excl.includes(member)) return remember(state, tier, action, { outcome: 'skip-excluded' });
+    if (!seatIncluded(config, member)) return remember(state, tier, action, { outcome: 'skip-not-included' });
     const stamp = path.join(stateDir, `autorestart-${member}.stamp`);
     try {
       if (Date.now() - fs.statSync(stamp).mtimeMs < COOLDOWN_MS) return remember(state, tier, action, { outcome: 'skip-cooldown' });
@@ -76,4 +97,11 @@ function requestAfterHandoff(opts = {}) {
   return dispatch({ ...opts, action });
 }
 
-module.exports = { requestFreshRestart, requestAfterHandoff, COOLDOWN_MS };
+// Task-boundary clear: same courier path, same cooldown, include / exclude lists and auto_restart switch.
+function requestAtBoundary(opts = {}) {
+  const d = boundaryDecision(opts.config, opts.contextTokens);
+  if (!d.clear) return { outcome: `skip-${d.reason}` };
+  return dispatch({ ...opts, tier: 'boundary', action: 'clear' });
+}
+
+module.exports = { requestFreshRestart, requestAfterHandoff, requestAtBoundary, boundaryDecision, seatIncluded, memberOf, COOLDOWN_MS };

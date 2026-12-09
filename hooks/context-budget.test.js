@@ -962,3 +962,41 @@ test('fresh grace holds T2 only while context is under soft_trigger', () => {
   const atSoft = fire(210_000);
   assert.strictEqual(atSoft.status, 2, atSoft.stderr);
 });
+
+// Context lifecycle slice 3b: the fresh-session grace is released by the positive whitelist or by growth.
+function graceRun({ cb, fleetAddr, steps }) {
+  const liveDir = shmTmp('ctxbud-grace3b-');
+  const sid = 'grace3b-sid';
+  const env = freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_CONTEXT_BUDGET_T2: '150000' });
+  if (fleetAddr) env.FLEET_ADDRESS = fleetAddr;
+  fs.mkdirSync(path.join(env.HOME, '.autopilot'), { recursive: true });
+  fs.writeFileSync(path.join(env.HOME, '.autopilot', 'config.json'), JSON.stringify({ context_budget: cb }));
+  fs.writeFileSync(path.join(env.AUTOPILOT_CONTEXT_BUDGET_DIR, `${sid}.json`), JSON.stringify({
+    calls: 2, lastT1Context: 0, lastT2Context: 0, lastT3Context: 0, lastContext: 0, observedMax: 0, freshAt: Date.now(),
+  }));
+  let last;
+  for (const tokens of steps) {
+    writeLiveMain(liveDir, sid, liveMainFixture({ context_window: { context_window_size: 1_000_000, total_input_tokens: tokens } }));
+    last = runHook({ transcript_path: tmpFile([usageLine(1_000, tokens - 1_000, 0, 10, new Date().toISOString())]), session_id: sid }, env);
+  }
+  return last;
+}
+
+test('whitelist seat is not held off T2 by the fresh grace (negative: seat not on the list stays silent)', () => {
+  const on = graceRun({ cb: { auto_restart_include: ['worker--claude'], fresh_grace_growth: 0 }, fleetAddr: 'cookys/h/worker--claude', steps: [160_000] });
+  assert.strictEqual(on.status, 2, on.stderr);
+  assert.match(on.stderr, /Context budget T2/);
+  const off = graceRun({ cb: { auto_restart_include: ['other--claude'], fresh_grace_growth: 0 }, fleetAddr: 'cookys/h/worker--claude', steps: [160_000] });
+  assert.notStrictEqual(off.status, 2, off.stderr);
+  const none = graceRun({ cb: { fresh_grace_growth: 0 }, fleetAddr: 'cookys/h/worker--claude', steps: [160_000] });
+  assert.notStrictEqual(none.status, 2, none.stderr);
+});
+
+test('fresh grace is released by growth since the first measurement (negative: growth 0 keeps the grace)', () => {
+  const grown = graceRun({ cb: { fresh_grace_growth: 50_000 }, steps: [105_000, 160_000] });
+  assert.strictEqual(grown.status, 2, grown.stderr);
+  const held = graceRun({ cb: { fresh_grace_growth: 0 }, steps: [105_000, 160_000] });
+  assert.notStrictEqual(held.status, 2, held.stderr);
+  const small = graceRun({ cb: { fresh_grace_growth: 80_000 }, steps: [105_000, 160_000] });
+  assert.notStrictEqual(small.status, 2, small.stderr);
+});

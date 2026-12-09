@@ -89,6 +89,7 @@ const { resolveLiveDir, sanitizeSessionId, readLive } = require('../scripts/lib/
 const { resolveFleetSeat } = require('./_shared/fleet-seat.js');
 const { writeLiveRecord } = require('../scripts/statusline-live-tee.js');
 const autocompact = require('../scripts/lib/autocompact-window.js');
+const seatAuto = require('./lib/seat-auto-restart.js');
 
 const PARSE_EVERY_BELOW_T1 = 5;
 
@@ -280,10 +281,24 @@ function recordLandFire(st, d, contextTokens, tiers) {
 const FRESH_GRACE_MS = 30 * 60 * 1000;
 // Grace holds a fresh session off T2 only while context is still under the soft trigger.
 // At or above soft_trigger the seat is past the quiet start, so the land path runs.
-function holdFreshT2(st, d, contextTokens, softTrigger) {
-  if (!d || d.tier !== 't2' || !(Date.now() - st.freshAt < FRESH_GRACE_MS)) return d;
+// Release conditions (any one; growth = context_budget.fresh_grace_growth): context at or above the soft trigger; the seat is on the positive whitelist
+// (context_budget.auto_restart_include, a high-traffic seat must not be silenced); or context grew by
+// cfg.freshGraceGrowth since the first measurement of this fresh session (0 disables the growth release).
+function holdFreshT2(st, d, contextTokens, softTrigger, cfg) {
+  const inGrace = Date.now() - st.freshAt < FRESH_GRACE_MS;
+  // Growth baseline: the first measured context of this fresh session (recorded on every decision, not only at T2).
+  if (inGrace && !Number.isFinite(st.freshBase) && Number.isFinite(contextTokens) && contextTokens > 0) st.freshBase = contextTokens;
+  if (!d || d.tier !== 't2' || !inGrace) return d;
   const soft = Number.isFinite(softTrigger) ? softTrigger : 200_000;
   if (Number.isFinite(contextTokens) && contextTokens >= soft) return d;
+  const inc = cfg && Array.isArray(cfg.autoRestartInclude) ? cfg.autoRestartInclude : [];
+  if (inc.length > 0) {
+    let member = '';
+    try { member = seatAuto.memberOf(require('../scripts/lib/fleet-task.js').ownerAddress()); } catch { /* unknown seat */ }
+    if (member && inc.includes(member)) return d;
+  }
+  const growth = cfg && Number.isFinite(cfg.freshGraceGrowth) ? cfg.freshGraceGrowth : 50_000;
+  if (growth > 0 && Number.isFinite(contextTokens) && Number.isFinite(st.freshBase) && contextTokens - st.freshBase >= growth) return d;
   return { tier: null, message: null };
 }
 // Soft trigger: record landFire.soft and do not emit a handoff ask. Stop (context-land-gate) asks.
@@ -494,7 +509,7 @@ function advisePostCompact(st, sid, liveTokens, cfg) {
       const d = onceFilter(st, cfg, holdFreshT2(st, budgetDecision(
         { contextTokens, calls: st.calls, lastT1Context: st.lastT1Context, lastT2Context: st.lastT2Context, lastT3Context: st.lastT3Context },
         liveDecisionCfg,
-      ), contextTokens, cfg.softTrigger));
+      ), contextTokens, cfg.softTrigger, cfg));
       if (d.tier === 't1') {
         st.lastT1Context = contextTokens;
         const message = withAutocompactTip(d.message, liveWindow, payload, st.knownModel);
@@ -565,7 +580,7 @@ function advisePostCompact(st, sid, liveTokens, cfg) {
           const d = onceFilter(st, cfg, holdFreshT2(st, budgetDecision(
             { contextTokens: tokens, calls: st.calls, lastT1Context: st.lastT1Context, lastT2Context: st.lastT2Context, lastT3Context: st.lastT3Context },
             inferredDecisionCfg,
-          ), tokens, cfg.softTrigger));
+          ), tokens, cfg.softTrigger, cfg));
           if (d.tier === 't1' || (d.tier === 't2' && d.advisory)) {
             if (d.tier === 't2') { st.lastT2Context = tokens; }
             else { st.lastT1Context = tokens; }

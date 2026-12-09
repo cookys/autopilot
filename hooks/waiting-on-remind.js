@@ -1,0 +1,43 @@
+#!/usr/bin/env node
+/**
+ * waiting-on-remind — PostToolUse mcp__fleet__task_progress / mcp__fleet__task_result (default-on, advisory; exit 0)
+ *
+ * Land-as-you-go check (context lifecycle slice 3): a fleet task entering a waiting state without a typed waiting_on
+ * keeps its wait target only in conversation memory, which a clear loses. Reminds to add it when:
+ *   - task_progress with state "waiting" and no waiting_on, or
+ *   - task_result with result "in_progress" and no `waiting_on:` line in content.
+ * `waiting_on: none` counts as stated. Other states never remind. Opt out: AUTOPILOT_WAITING_ON_REMIND=0. Fail-open.
+ */
+'use strict';
+
+const fs = require('fs');
+
+const MSG = '任務進入等待狀態但沒帶 waiting_on：等待對象（task:<id>、card:<d-id>、person:<addr> msg:<id> 等）只留在對話記憶體，清除後會遺失。請補上帶型別的 waiting_on（task_progress 的 waiting_on 欄位，或 task_result in_progress 的 content 加一行 `waiting_on: ...`；真的沒在等就寫 `waiting_on: none`）。';
+
+/** Pure: returns the reminder, or null. */
+function waitingReminder(toolName, toolInput) {
+  const name = String(toolName || '');
+  const inp = toolInput || {};
+  if (/(^|__)task_progress$/.test(name)) {
+    if (inp.state === 'waiting' && !String(inp.waiting_on || '').trim()) return MSG;
+    return null;
+  }
+  if (/(^|__)task_result$/.test(name)) {
+    if ((inp.result || inp.status) === 'in_progress' && !/^\s*waiting_on\s*:/mi.test(String(inp.content || inp.text || '')) && !String(inp.waiting_on || '').trim()) return MSG;
+  }
+  return null;
+}
+
+function main() {
+  if (process.env.AUTOPILOT_WAITING_ON_REMIND === '0') return;
+  let payload = {};
+  try { payload = JSON.parse(fs.readFileSync(0, 'utf8')); } catch { return; }
+  if (!payload || payload.agent_id) return;
+  const w = waitingReminder(payload.tool_name, payload.tool_input);
+  if (!w) return;
+  process.stderr.write(`${w}\n`);
+  process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: w } })}\n`);
+}
+
+if (require.main === module) { try { main(); } catch { /* fail-open */ } process.exit(0); }
+module.exports = { waitingReminder };

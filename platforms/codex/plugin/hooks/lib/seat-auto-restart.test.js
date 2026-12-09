@@ -91,3 +91,40 @@ test('requestAfterHandoff sends nothing when the seat is excluded', () => {
     assert.deepEqual(fleet.argv(), []);
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });
+
+test('auto_restart_include: seat outside a non-empty whitelist is never cleared, seat inside is', () => {
+  const fleet = fakeFleet();
+  try {
+    const out = call(fleet, { autoRestart: true, autoRestartInclude: ['someone-else--claude'] });
+    assert.equal(out.state.autoRestart.outcome, 'skip-not-included');
+    assert.deepEqual(fleet.argv(), []);
+    const inn = call(fleet, { autoRestart: true, autoRestartInclude: ['worker--claude'] });
+    assert.equal(inn.state.autoRestart.outcome, 'requested');
+    assert.equal(fleet.argv().length, 1);
+  } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
+});
+
+test('boundaryDecision / requestAtBoundary: >= 120k clears, < 120k does not, 0 disables', () => {
+  const { boundaryDecision, requestAtBoundary } = require('./seat-auto-restart.js');
+  assert.equal(boundaryDecision({ boundaryClearMin: 120000 }, 120000).clear, true);
+  assert.equal(boundaryDecision({ boundaryClearMin: 120000 }, 119999).clear, false);
+  assert.equal(boundaryDecision({}, 130000).clear, true);
+  assert.equal(boundaryDecision({ boundaryClearMin: 0 }, 900000).clear, false);
+  const fleet = fakeFleet();
+  const addr = 'cookys/testhost/worker--claude';
+  const run = (ctx, sub) => {
+    const stateDir = path.join(fleet.dir, 'state' + sub);
+    fs.mkdirSync(stateDir, { recursive: true });
+    return requestAtBoundary({ tier: 'x', sid: 's', state: {}, stateDir, contextTokens: ctx, config: { autoRestart: true, boundaryClearMin: 120000 }, env: { ...process.env, FLEET_BIN: fleet.bin, FLEET_ADDRESS: addr } });
+  };
+  const prev = process.env.FLEET_ADDRESS; process.env.FLEET_ADDRESS = addr;
+  try {
+    assert.equal(run(100000, 'a').outcome, 'skip-below-min');
+    assert.deepEqual(fleet.argv(), []);
+    assert.equal(run(125000, 'b').outcome, 'requested');
+    assert.equal(fleet.argv()[0][1], 'clear');
+  } finally {
+    if (prev === undefined) delete process.env.FLEET_ADDRESS; else process.env.FLEET_ADDRESS = prev;
+    fs.rmSync(fleet.dir, { recursive: true, force: true });
+  }
+});

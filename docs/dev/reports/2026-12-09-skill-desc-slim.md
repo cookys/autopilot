@@ -11,7 +11,7 @@ Fleet-Task: 01M9CTTJFYB6DFQ9N4SKTN8EPY
 | | description_total_bytes | reachable_floor_bytes |
 |---|---:|---:|
 | 縮短前 | 8818 | 5214 |
-| 縮短後 | 6522 | 4188 |
+| 縮短後 | 6634 | 4298 |
 
 ## 每支 bytes
 
@@ -19,12 +19,12 @@ Fleet-Task: 01M9CTTJFYB6DFQ9N4SKTN8EPY
 
 | 技能 | 前 | 後 |
 |---|---:|---:|
-| agent-call | 282 | 194 |
+| agent-call | 282 | 222 |
 | audit | 206 | 206 |
-| brainstorm | 300 | 217 |
+| brainstorm | 300 | 240 |
 | ceo-agent | 365 | 264 |
 | debug | 194 | 194 |
-| dev-flow | 550 | 315 |
+| dev-flow | 550 | 319 |
 | distill | 302 | 222 |
 | doc-sync | 247 | 178 |
 | engine-onboarding | 235 | 159 |
@@ -49,9 +49,9 @@ Fleet-Task: 01M9CTTJFYB6DFQ9N4SKTN8EPY
 | survey | 224 | 181 |
 | team | 146 | 146 |
 | test-strategy | 261 | 217 |
-| think-tank | 466 | 208 |
-| think-tank-dialectic | 857 | 287 |
-| **總和** | **8818** | **6522** |
+| think-tank | 466 | 245 |
+| think-tank-dialectic | 857 | 307 |
+| **總和** | **8818** | **6634** |
 
 ## --check-budget
 
@@ -66,7 +66,7 @@ Fleet-Task: 01M9CTTJFYB6DFQ9N4SKTN8EPY
 - `skill think-tank 466 > 320`
 - `skill think-tank-dialectic 857 > 320`
 
-縮短後（rc 0）：`ok: true`，`violations: []`。總和 6522 ≤ 6800，單支最大是 dev-flow 315 ≤ 320。
+補回路由分界後（工作區，對 6800／320）：總和 6634 ≤ 6800，單支最大是 dev-flow 319 ≤ 320。補回的是 agent-call 英文 `naming a fleet member/pane`（222）、brainstorm 的 `design` 與 `chosen approach/`（240）、dev-flow 的 `pre-code design`（319；第 4 行改成 `Start before code.`）、think-tank 的 `open brainstorming (→ brainstorm)`（245）、think-tank-dialectic 的 `reversible tasks`（307）。`--check-budget` 另有一條「不得超過 HEAD 總量」；HEAD 仍是縮短後的 6522，所以這條在 commit 前是紅，commit 後工作區與 HEAD 同為 6634 才會 rc 0。
 
 ## 10 句觸發語
 

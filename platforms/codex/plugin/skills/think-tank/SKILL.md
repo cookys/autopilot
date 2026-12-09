@@ -2,7 +2,7 @@
 name: think-tank
 description: >
   Multi-role debate for strategic decisions. Use when: "let's debate this", "tradeoff analysis",
-  "要辯論一下", "多角度分析". Not for: pure tech selection (→ survey), full delegation (→ ceo-agent).
+  "要辯論一下", "多角度分析". Not for: pure tech selection (→ survey), open brainstorming (→ brainstorm), full delegation (→ ceo-agent).
 ---
 
 # Think Tank — Multi-Role Decision Brief

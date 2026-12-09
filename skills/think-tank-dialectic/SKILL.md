@@ -3,7 +3,7 @@ name: think-tank-dialectic
 description: >
   Hegelian dialectic for an irreversible stalemate. Use when: "irreversible decision",
   "both sides have real merit", "這個決定反悔成本很高", "辯證一下". Escalate only after
-  think-tank shows LOW consensus. Not for: everyday scope (→ think-tank), tech selection (→ survey).
+  think-tank shows LOW consensus. Not for: everyday scope or reversible tasks (→ think-tank), tech selection (→ survey).
 ---
 
 # Think Tank Dialectic — Hegelian Deliberation

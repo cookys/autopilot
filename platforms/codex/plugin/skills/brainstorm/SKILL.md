@@ -1,9 +1,9 @@
 ---
 name: brainstorm
 description: >
-  Pre-code Socratic exploration; gates coding until approved.
+  Pre-code Socratic design exploration; gates coding until approved.
   Use when: "help me think through X", "還沒想清楚".
-  Not for: existing options (→ think-tank), external research (→ survey), quick fix (→ dev-flow).
+  Not for: existing options (→ think-tank), external research (→ survey), chosen approach/quick fix (→ dev-flow).
 ---
 
 # brainstorm — discover the design before any code exists

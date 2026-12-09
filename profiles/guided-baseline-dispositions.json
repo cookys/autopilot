@@ -2351,9 +2351,9 @@
       "content_hash": "fae615d13920903b07d1d455d54db305032c0b450577de806f6743e27d3f2f7b",
       "disposition": "rewritten",
       "successor_hashes": [
-        "f35c605af8ba33bec5451595695a51aa198ac3fd32ff0b2f298318f935a0b0bb"
+        "41da9d9153f4b5149d8d829935b72284e463d55207e648e3ef00f7e48a6f15b1"
       ],
-      "rationale": "P0 skills/dev-flow/SKILL.md:9: frontmatter description shortened for the seat-injection budget. Not-for brainstorm and quality-pipeline kept. No body rule moved."
+      "rationale": "P0 skills/dev-flow/SKILL.md:9: frontmatter description shortened for the seat-injection budget. Not-for pre-code design (brainstorm) and quality-pipeline kept. No body rule moved."
     }
   ]
 }

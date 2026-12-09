@@ -1,12 +1,12 @@
 ---
 name: dev-flow
 description: >
-  Start here before code. Sizes XS–XL, bug, urgent.
+  Start before code. Sizes XS–XL, bug, urgent.
   Use when: "I'm starting on X", "quick fix", "continuing from yesterday",
   "我要開始做 X", "快速修一下", "接續昨天的進度".
   Code task.
   Not for: debugging (→ debug), plans (→ plan-template),
-  design (→ brainstorm), review (→ quality-pipeline).
+  pre-code design (→ brainstorm), review (→ quality-pipeline).
 ---
 
 # Development Flow

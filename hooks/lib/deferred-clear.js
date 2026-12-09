@@ -3,11 +3,17 @@
 /**
  * deferred-clear — the timer behind a deferred clear (context-land-gate, in-presence deferral).
  *
- * context-land-gate, with a landed handoff and the human speaking right now, writes `clearDefer` into the session
- * state and starts this worker detached. The worker polls (AUTOPILOT_DEFER_POLL_MS, default 5 s) and asks the courier
- * for the clear as soon as the human has been quiet for `defer_idle_s`, the deferral is older than `defer_max_s`, or
- * context reached the hard trigger. It always ends in the request (or finds the fire already closed): it never gives
- * the clear up. Fail-open: any error exits 0.
+ * context-land-gate, with a landed handoff and the human speaking right now, writes `clearDefer` {since, fireAt, tier,
+ * pid, hbFile} into the session state and starts this worker detached. The worker polls (AUTOPILOT_DEFER_POLL_MS,
+ * default 5 s), touches the heartbeat file each round, and asks the courier for the clear as soon as the human has been
+ * quiet for `defer_idle_s`, the deferral is older than `defer_max_s`, or context reached the hard trigger.
+ *
+ * It never gives the clear up: a read error, a torn state file, a failed lock or an exception is retried next round.
+ * It exits only when it has read the state successfully and found the deferral closed (a Stop took the clear and removed
+ * clearDefer, or the fire is done), or after it requested the clear itself. If it dies anyway, the next Stop sees the
+ * dead pid / stale heartbeat (rolling-input workerAlive) and starts a new worker or clears directly.
+ * The clear owner is decided under the state lock: the worker re-reads inside the lock and does nothing when clearDefer
+ * is gone; context-land-gate removes clearDefer inside the same lock before it requests.
  *
  * usage: node deferred-clear.js <state-file> <session-id> <tier> <state-dir>
  */
@@ -17,55 +23,73 @@ const path = require('path');
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
 function readState(file) {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } // null = unreadable: retry, never "closed"
+}
+
+function openFires(st) {
+  const f = st && st.landFire && typeof st.landFire === 'object' ? st.landFire : {};
+  return Object.keys(f).filter((t) => f[t] && f[t].done !== true);
+}
+
+// One round. Returns true when the worker is finished.
+function round(ctx) {
+  const { R, readContextBudget, lockStateFile, requestAfterHandoff, stateFile, sid, tier, stateDir, rollFile } = ctx;
+  try { fs.writeFileSync(`${stateFile}.defer-hb`, String(Date.now())); } catch { /* heartbeat is best effort */ }
+  const st = readState(stateFile);
+  if (!st) return false;
+  if (!st.clearDefer || openFires(st).length === 0) return true;
+  const rc = R.readConfig();
+  const cfg = readContextBudget();
+  const d = R.deferDecision({
+    now: Date.now(), lastPromptMs: R.lastPromptMs(rollFile), since: st.clearDefer.since,
+    idleS: rc.idleS, maxS: rc.maxS, ctx: st.lastContext, hard: cfg.hardTrigger,
+  });
+  if (d.defer) return false;
+  const release = lockStateFile(stateFile);
+  if (!release) return false; // no lock: retry, do not act unlocked
+  try {
+    const cur = readState(stateFile);
+    if (!cur) return false;
+    if (!cur.clearDefer) return true; // a Stop took the clear
+    const pending = openFires(cur);
+    if (pending.length === 0) return true;
+    const ar = requestAfterHandoff({ tier: pending[0] || tier, sid, state: cur, stateDir, config: cfg });
+    const retry = ar && (ar.outcome === 'failed' || ar.outcome === 'error' || ar.outcome === 'skip-backoff');
+    cur.clearDefer.forcedBy = d.reason;
+    cur.clearDefer.forcedAt = Date.now();
+    if (!retry) {
+      for (const t of pending) cur.landFire[t].done = true;
+      cur.clearDeferLast = { ...cur.clearDefer };
+      delete cur.clearDefer;
+    }
+    fs.writeFileSync(stateFile, JSON.stringify(cur));
+    return !retry;
+  } finally { try { release(); } catch { /* ignore */ } }
 }
 
 async function run(stateFile, sid, tier, stateDir) {
-  const R = require('./rolling-input.js');
-  const { readContextBudget } = require('../../scripts/lib/config-path.js');
-  const { lockStateFile } = require('../context-budget-lib.js');
-  const { requestAfterHandoff } = require('./seat-auto-restart.js');
+  let ctx;
   const poll = Math.max(50, Number(process.env.AUTOPILOT_DEFER_POLL_MS) || 5000);
-  const rollFile = R.rollingFile(R.seatKey(sid));
   for (;;) {
-    const st = readState(stateFile);
-    const fires = st && st.landFire && typeof st.landFire === 'object' ? st.landFire : {};
-    const open = Object.keys(fires).filter((t) => fires[t] && fires[t].done !== true);
-    if (!st || !st.clearDefer || open.length === 0) return; // closed elsewhere (a Stop did the request, or a restart reset it)
-    const rc = R.readConfig();
-    const cfg = readContextBudget();
-    const d = R.deferDecision({
-      now: Date.now(), lastPromptMs: R.lastPromptMs(rollFile), since: st.clearDefer.since,
-      idleS: rc.idleS, maxS: rc.maxS, ctx: st.lastContext, hard: cfg.hardTrigger,
-    });
-    if (!d.defer) {
-      const release = lockStateFile(stateFile);
-      try {
-        const cur = readState(stateFile);
-        if (!cur || !cur.clearDefer) return;
-        const f = cur.landFire || {};
-        const pending = Object.keys(f).filter((t) => f[t] && f[t].done !== true);
-        if (pending.length === 0) return;
-        const ar = requestAfterHandoff({ tier: pending[0] || tier, sid, state: cur, stateDir, config: cfg });
-        const retry = ar && (ar.outcome === 'failed' || ar.outcome === 'error' || ar.outcome === 'skip-backoff');
-        cur.clearDefer.forcedBy = d.reason;
-        cur.clearDefer.forcedAt = Date.now();
-        if (!retry) {
-          for (const t of pending) f[t].done = true;
-          cur.clearDeferLast = { ...cur.clearDefer };
-          delete cur.clearDefer;
-        }
-        fs.writeFileSync(stateFile, JSON.stringify(cur));
-        if (!retry) return;
-      } finally { if (release) { try { release(); } catch { /* ignore */ } } }
-    }
+    try {
+      if (!ctx) {
+        const R = require('./rolling-input.js');
+        ctx = {
+          R, readContextBudget: require('../../scripts/lib/config-path.js').readContextBudget,
+          lockStateFile: require('../context-budget-lib.js').lockStateFile,
+          requestAfterHandoff: require('./seat-auto-restart.js').requestAfterHandoff,
+          stateFile, sid, tier, stateDir, rollFile: R.rollingFile(R.seatKey()),
+        };
+      }
+      if (round(ctx)) return;
+    } catch { /* transient: retry next round */ }
     await sleep(poll);
   }
 }
 
 if (require.main === module) {
   const [stateFile, sid, tier, stateDir] = process.argv.slice(2);
-  run(path.resolve(stateFile || ''), sid, tier, stateDir).then(() => process.exit(0), () => process.exit(0));
+  run(path.resolve(stateFile || ''), sid, tier, stateDir).then(() => process.exit(0), () => process.exit(1));
 }
 
 module.exports = { run };

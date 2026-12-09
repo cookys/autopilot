@@ -180,24 +180,35 @@ function assessLanding(st, paths, cwd) {
   return null;
 }
 
-// true = defer (state written, worker running). false = clear now (the caller requests it).
+// true = defer (state written, a live worker exists). false = clear now (the caller requests it).
+// Runs under the state lock with `st` freshly read from disk. The owner of the clear is decided here: when this Stop
+// takes it, clearDefer is removed and written back BEFORE the request, so a worker (which re-reads under the same
+// lock) sees it gone and exits. A deferral whose worker died (pid gone or heartbeat stale) gets a new worker.
 function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg) {
   try {
     const R = require('./lib/rolling-input.js');
     const rc = R.readConfig();
-    const lp = R.lastPromptMs(R.rollingFile(R.seatKey(sid)));
+    const lp = R.lastPromptMs(R.rollingFile(R.seatKey()));
     const cd = st.clearDefer && st.clearDefer.fireAt === fireAt ? st.clearDefer : null;
     const d = R.deferDecision({ now: Date.now(), lastPromptMs: lp, since: cd ? cd.since : null, idleS: rc.idleS, maxS: rc.maxS, ctx: st.lastContext, hard: cfg.hardTrigger });
     if (!d.defer) {
-      if (cd) { st.clearDeferLast = { ...cd, forcedBy: d.reason, forcedAt: Date.now() }; delete st.clearDefer; }
+      if (st.clearDefer) {
+        st.clearDeferLast = { ...st.clearDefer, forcedBy: d.reason, forcedAt: Date.now() };
+        delete st.clearDefer;
+        fs.writeFileSync(stateFile, JSON.stringify(st));
+      }
       return false;
     }
-    if (!cd) {
-      st.clearDefer = { since: Date.now(), fireAt, tier };
-      fs.writeFileSync(stateFile, JSON.stringify(st));
+    const cur = cd || { since: Date.now(), fireAt, tier };
+    if (!R.workerAlive(cur)) {
+      cur.hbFile = `${stateFile}.defer-hb`;
+      fs.writeFileSync(cur.hbFile, String(Date.now()));
       const child = spawn(process.execPath, [path.join(__dirname, 'lib/deferred-clear.js'), stateFile, sid, tier, stateDir], { detached: true, stdio: 'ignore', env: process.env });
       child.unref();
+      cur.pid = child.pid;
     }
+    st.clearDefer = cur;
+    fs.writeFileSync(stateFile, JSON.stringify(st));
     return true;
   } catch { return false; } // fail-open: clear now
 }

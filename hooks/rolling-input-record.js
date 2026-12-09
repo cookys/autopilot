@@ -14,7 +14,7 @@ try {
     const R = require('./lib/rolling-input.js');
     const sid = payload.session_id || process.env.CLAUDE_CODE_SESSION_ID || '';
     const cfg = R.readConfig();
-    R.append(R.rollingFile(R.seatKey(sid)), text, cfg.keep);
+    R.append(R.rollingFile(R.seatKey()), text, cfg.keep);
   }
 } catch { /* fail-open, no log */ }
 process.exit(0);

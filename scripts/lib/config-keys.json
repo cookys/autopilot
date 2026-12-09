@@ -12062,6 +12062,19 @@
       "note": "Poll interval (ms) of the deferred-clear worker; also feeds the heartbeat stale threshold (3 x poll)."
     },
     {
+      "name": "AUTOPILOT_DEFER_STALE_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "tuning",
+      "default": 30000,
+      "readers": [
+        "hooks/lib/rolling-input.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Minimum heartbeat age (ms) after which a deferred-clear worker may be judged dead; the live threshold is max(this, 3 x poll, 14 s) and a still-existing pid is never replaced."
+    },
+    {
       "name": "context_budget.defer_idle_s",
       "kind": "config_key",
       "audience": "internal",

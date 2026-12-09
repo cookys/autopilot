@@ -860,7 +860,7 @@ function run() {
       try {
         const R = require('./lib/rolling-input.js');
         const rc = R.readConfig({ home: homeDir });
-        rollingBlock = R.formatBlock(R.load(R.rollingFile(R.seatKey(payload.session_id)), rc.load));
+        rollingBlock = R.formatBlock(R.load(R.rollingFile(R.seatKey()), rc.load));
       } catch { rollingBlock = ''; }
     }
     const output = buildSessionStartOutput({

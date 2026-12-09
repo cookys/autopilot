@@ -136,6 +136,7 @@ done
 if [ "$(id -u)" = 0 ]; then echo "SKIP: cleanup-failure case (chmod 555 does not block uid 0)"; else
   stage="$T/stage-ro"; mkstage "$stage"; chmod 555 "$stage/mods/live"
   AUTOPILOT_MODS_REAL_CLAUDE="$T/lister" bash "$T/mods/viewer/run-tests.sh" "$stage" >"$T/ro.list" 2>"$T/ro.err"; rc=$?
+  chmod u+w "$stage/mods/live" # restore teardown write access: the failed find leaves live.test.ts in a 555 dir that rm cannot empty
   { [ "$rc" != 0 ] && [ ! -s "$T/ro.list" ]; } && ok || bad "a failed find -delete must propagate (rc=$rc) and the engine must not start (lister saw: $(cat "$T/ro.list" 2>/dev/null))"
 fi
 

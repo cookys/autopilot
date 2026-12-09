@@ -25,7 +25,7 @@ mods_run_plugin_test() {
   case "$caller" in
     */mods/viewer/run-tests.sh|*/mods/roundtable/run-tests.sh|mods/viewer/run-tests.sh|mods/roundtable/run-tests.sh)
       if [ -d "$tmp/mods/live" ]; then
-        find "$tmp/mods/live" \( -name '*.test.ts' -o -name '*.test.js' \) -delete || return $?
+        find "$tmp/mods/live" -type f \( -name '*.test.ts' -o -name '*.test.js' \) -delete || return $?
       fi
       ;;
   esac

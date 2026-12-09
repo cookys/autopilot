@@ -1,0 +1,90 @@
+{
+  "plan": "autopilot:project/plans/2026-12-09-handoff-autoclear.md@e6910750f90213f269ea727d0efe4c9eb324403e#handoff-autoclear",
+  "plan_base_sha": "e6910750f90213f269ea727d0efe4c9eb324403e",
+  "trio_artifact": "trio-handoff-autoclear.json",
+  "pm_ruling": "01M9DDXFWR8FNKJ16CK86KFC6M",
+  "note": "PM ruling 01M9DDXFWR8FNKJ16CK86KFC6M: one single-seat SHIP-AS-IS review (of 7c3544494eaa9a2582f9ce78fadc81b9e342d497) counts as implements.",
+  "impl_review": {
+    "reviewer": "claude-subagent/sonnet",
+    "verdict": "implements",
+    "mechanism_id": "handoff-autoclear",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "7c3544494eaa9a2582f9ce78fadc81b9e342d497",
+    "review_verbatim": {
+      "runner": "claude-subagent",
+      "model": "sonnet",
+      "verdict": "SHIP-AS-IS",
+      "head_sha": "7c3544494eaa9a2582f9ce78fadc81b9e342d497",
+      "findings": []
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/context-budget.js",
+      "mode": "100644",
+      "before": "899b8841348c67de8cba3381575eb3f352604bfe",
+      "after": "c84680a850518a9a8dde5f7b529732ae6a9b2d4e"
+    },
+    {
+      "path": "hooks/context-land-gate.js",
+      "mode": "100644",
+      "before": "b5f3123d4276b68048ef01c0edde72db79fdeb66",
+      "after": "05b451cf7bc5ac6ead5be77298f94280c8aae475"
+    },
+    {
+      "path": "hooks/lib/seat-auto-restart.js",
+      "mode": "100644",
+      "before": "53c043460fab68c7ee3dba1c84fb347a50eb7edf",
+      "after": "d98e73e0973a36c94ff002228c47df6e7e7fe676"
+    },
+    {
+      "path": "hooks/lib/startup-fingerprint.js",
+      "mode": "100644",
+      "before": null,
+      "after": "4809e5ccabb2215b69aa99cde44df618e79e3187"
+    },
+    {
+      "path": "hooks/session-start.js",
+      "mode": "100644",
+      "before": "b1b91684ecc74dabf7b9d8fea85d84d9456daca7",
+      "after": "e23577b92254a2d024b237a07dba8cb605100729"
+    },
+    {
+      "path": "scripts/handoff-write.js",
+      "mode": "100755",
+      "before": "ecf62468496c02c1ee91b3b9a0e502c9b6aa98b4",
+      "after": "845235f0907d015759f9ac5616a2537a7c8f85df"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "1558e74c2a91d3504c00bd90651c6b2ab3e57fa3",
+      "after": "603a5d8c014792646a36e000c36ff5e630a32a7a"
+    },
+    {
+      "path": "scripts/lib/config-path.js",
+      "mode": "100644",
+      "before": "cd3a8cc17607f05b2aab35a9f5182479913ac4ae",
+      "after": "05b6ebeab96d7e8d619a6259bfcf8050387aa4a0"
+    },
+    {
+      "path": "scripts/lib/handoff-profiles/common.js",
+      "mode": "100644",
+      "before": "fbab6021344e528e382c751af8c45836f546f345",
+      "after": "0d5c0f185dbc1a2755bd9fbb72cbf21980064675"
+    },
+    {
+      "path": "scripts/lib/handoff-profiles/pm.js",
+      "mode": "100644",
+      "before": "3d9b4f84a8c8be8dd1f02888bf31ba45c0cd2a23",
+      "after": "d33dfc8d18505ccf9d032d691030bca3f9594abd"
+    },
+    {
+      "path": "scripts/lib/handoff-profiles/worker.js",
+      "mode": "100644",
+      "before": "60f3f96dddac0861ce187b625801be618e234488",
+      "after": "b7e0f1fa1d07c020ca17d402fe63ff7f5ffd0efa"
+    }
+  ]
+}

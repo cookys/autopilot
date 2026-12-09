@@ -99,12 +99,13 @@ mkdir -p "$T/bin"; printf '#!/usr/bin/env bash\nexit 97\n' > "$T/bin/claude"; ch
 # engine starts; live's own runner keeps the whole suite, and plain module files survive in all three. Three wrappers named after the real
 # runners' paths drive the same function; the fake claude lists the staged mods/live it was pointed at.
 fake lister 'find "$3/mods/live" -type f 2>/dev/null | sed "s#^$3/##" | sort'
-mkstage() { # <dir>: a staged plugin whose mods/live copy has plain module files and TS/JS tests at the top and nested
+mkstage() { # <dir>: a staged plugin whose mods/live copy has a plain module file and a TS test at the top, and TS and JS tests nested
+  # (BL-0576 nested-js-coverage: the JS test lives under pages/ too — a regression stripping JS tests only at the top level must not pass the wrappers)
   mkdir -p "$1/mods/live/pages"
   echo 'export const ui=1' > "$1/mods/live/ui.ts"
   echo 'export const layout=1' > "$1/mods/live/pages/layout.ts"
   echo 'it("live")' > "$1/mods/live/live.test.ts"
-  echo 'it("width")' > "$1/mods/live/width.test.js"
+  echo 'it("width")' > "$1/mods/live/pages/width.test.js"
   echo 'it("fleet")' > "$1/mods/live/pages/fleet.test.ts"
 }
 for m in viewer roundtable live; do
@@ -114,10 +115,29 @@ for m in viewer roundtable live; do
   AUTOPILOT_MODS_REAL_CLAUDE="$T/lister" bash "$T/mods/$m/run-tests.sh" "$stage" >"$T/$m.list" 2>"$T/$m.wraperr"; rc=$?
   [ "$rc" = 0 ] && ok || bad "$m wrapper: a clean lister run must pass (rc=$rc, $(cat "$T/$m.wraperr"))"
   want=$'mods/live/pages/layout.ts\nmods/live/ui.ts'
-  [ "$m" = live ] && want=$'mods/live/live.test.ts\nmods/live/pages/fleet.test.ts\nmods/live/pages/layout.ts\nmods/live/ui.ts\nmods/live/width.test.js'
+  [ "$m" = live ] && want=$'mods/live/live.test.ts\nmods/live/pages/fleet.test.ts\nmods/live/pages/layout.ts\nmods/live/pages/width.test.js\nmods/live/ui.ts'
   got="$(cat "$T/$m.list")"
   [ "$got" = "$want" ] && ok || bad "$m wrapper: staged mods/live must keep plain module files and drop the TS/JS tests only for viewer/roundtable (live keeps all): got [$got]"
 done
+
+# BL-0576 relative-runner-path: `bash ./run-tests.sh` run FROM mods/viewer or mods/roundtable leaves only "./run-tests.sh" in BASH_SOURCE[1];
+# the helper must resolve the direct caller to an absolute path before matching, or the case misses both runners and the engine sees the
+# staged live tests.
+for m in viewer roundtable; do
+  stage="$T/stage-$m"; mkstage "$stage"
+  ( cd "$T/mods/$m" && AUTOPILOT_MODS_REAL_CLAUDE="$T/lister" bash ./run-tests.sh "$stage" ) >"$T/$m.rel.list" 2>"$T/$m.rel.err"; rc=$?
+  [ "$rc" = 0 ] && ok || bad "$m relative wrapper: a clean lister run must pass (rc=$rc, $(cat "$T/$m.rel.err"))"
+  got="$(cat "$T/$m.rel.list")"
+  [ "$got" = $'mods/live/pages/layout.ts\nmods/live/ui.ts' ] && ok || bad "$m relative wrapper: a directory-relative caller must be resolved and its staged live tests stripped: got [$got]"
+done
+
+# BL-0576 cleanup-status: when the find -delete cannot remove a test (the staged live dir is not writable), the failure must propagate with
+# `|| return $?` — with errexit off the helper must not continue to the engine with the tests still present.
+if [ "$(id -u)" = 0 ]; then echo "SKIP: cleanup-failure case (chmod 555 does not block uid 0)"; else
+  stage="$T/stage-ro"; mkstage "$stage"; chmod 555 "$stage/mods/live"
+  AUTOPILOT_MODS_REAL_CLAUDE="$T/lister" bash "$T/mods/viewer/run-tests.sh" "$stage" >"$T/ro.list" 2>"$T/ro.err"; rc=$?
+  { [ "$rc" != 0 ] && [ ! -s "$T/ro.list" ]; } && ok || bad "a failed find -delete must propagate (rc=$rc) and the engine must not start (lister saw: $(cat "$T/ro.list" 2>/dev/null))"
+fi
 
 # end to end through a real runner (viewer): the runner wires the helper and the guard fires there too
 VR="${MODS_VIEWER_RUNNER:-$REPO_ROOT/mods/viewer/run-tests.sh}"

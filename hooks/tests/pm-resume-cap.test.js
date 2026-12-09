@@ -65,7 +65,7 @@ function runTests() {
 
     const compactOut = buildResumeBlock({ source: 'compact', session_id: 's2' }, { env, runner });
     assert(compactOut.split('>\n')[1].split('\n</fleet-pm-resume>')[0].replace('hangar--claude', '<member>').replace('lead', '<role>').length <= 1500, 'compact digest must fit 1500 chars');
-    assert(compactOut.includes('其餘自己查：fleet pm resume --seat hangar--claude --role lead --all'), 'compact must keep digestResume behavior');
+    assert(compactOut.includes('其餘在途已由本次載入給過；要細節用 fleet task status <單號>，不要重跑 pm resume'), 'compact must keep digestResume behavior');
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }

@@ -144,7 +144,7 @@ function digestResume(out, { maxChars = 800 } = {}) {
     }
     return heads;
   };
-  const instruction = '其餘自己查：fleet pm resume --seat <member> --role <role> --all';
+  const instruction = '其餘在途已由本次載入給過；要細節用 fleet task status <單號>，不要重跑 pm resume';
   let body = render();
   if ((`${body}\n${instruction}`).length > maxChars) body = summarize();
   const joined = `${body}\n${instruction}`;
@@ -241,7 +241,7 @@ function buildResumeBlock(payload, { env = process.env, runner, fromCache = fals
   if (!fromCache) writeCache(seat.member, out, env);
   const ids = [...new Set(out.match(ID_RE) || [])];
   writeMarker(sid, { at: Date.now(), source, ok: true, seat: seat.member, role: seat.role, ids }, env);
-  if (!storeMode && source === 'clear' && seat.role === 'pm') {
+  if (!storeMode && !skipHandoff && source === 'clear' && seat.role === 'pm') {
     const dir = path.dirname(modelNotePath('x', { env }));
     let file, handoff = '';
     try {

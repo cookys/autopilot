@@ -110,22 +110,22 @@ exec "$REAL_NODE" "\$@"
 EOF
 chmod +x "$TEST_TMP/bin/node"
 
+export GROK_ARGV="$TEST_TMP/grok.argv"
+export GROK_WT_PWD="$TEST_TMP/grok-wt-pwd"
 STUB_GROK="$TEST_TMP/grok"
-cat > "$STUB_GROK" <<'EOF'
+cat > "$STUB_GROK" <<EOF
 #!/usr/bin/env bash
-case " $* " in
+case " \$* " in
   *" __autopilot_probe__ "*)
     echo "Error: --effort/--reasoning-effort: unknown effort level '__autopilot_probe__'; use one of: xhigh, high, medium, low" >&2
     exit 2 ;;
 esac
-if [ "${1:-}" = "--version" ]; then echo "grok-cli 0.2.111 (test stub)"; exit 0; fi
-printf '%s\n' "$@" > "$GROK_ARGV"
-pwd > "${GROK_WT_PWD:-/tmp/grok-wt-pwd}"
+if [ "\${1:-}" = "--version" ]; then echo "grok-cli 0.2.111 (test stub)"; exit 0; fi
+printf '%s\n' "\$@" > "$GROK_ARGV"
+pwd > "$GROK_WT_PWD"
 printf 'grok fixture\n' >> impl-defaults-fixture.txt
 EOF
 chmod +x "$STUB_GROK"
-export GROK_ARGV="$TEST_TMP/grok.argv"
-export GROK_WT_PWD="$TEST_TMP/grok-wt-pwd"
 
 json_get() {
   node -e '

@@ -111,12 +111,64 @@ test('(d) skip-cooldown keeps the mark; skip-below-min drops it', () => {
   } finally { for (const x of [cd, lo]) fs.rmSync(x.dir, { recursive: true, force: true }); }
 });
 
-test('(d2) failed courier call keeps the mark', () => {
+test('(d2) failed courier call (seat verb exits 1, probe verbs fine) keeps the mark', () => {
   const t = setup(130_000, {});
   try {
-    fs.writeFileSync(path.join(t.dir, 'fleet'), '#!/usr/bin/env node\nprocess.exit(1);\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(t.dir, 'fleet'), `#!/usr/bin/env node\nrequire('fs').appendFileSync(${JSON.stringify(path.join(t.dir, 'argv.log'))}, JSON.stringify(process.argv.slice(2)) + '\\n');\nif (process.argv[2] === 'seat') process.exit(1);\n`, { mode: 0o755 });
     t.done(); t.stop();
-    assert.ok(t.state().boundaryPending);
+    assert.equal(t.argv().length, 1, 'the clear WAS attempted (not a probe failure)');
+    assert.ok(t.state().boundaryPending, 'failed keeps the mark');
+    assert.equal(t.state().boundaryPending.sentAt, undefined, 'failed resets the sent flag so the next Stop retries');
+    assert.equal(t.state().autoRestart.outcome, 'failed');
+  } finally { fs.rmSync(t.dir, { recursive: true, force: true }); }
+});
+
+test('N2: probe object without arrays in both keys (missing / boolean / number) is busy; two empty arrays is idle', () => {
+  const cases = [[{}, true], [{ dispatch_running: [], background_commands: true }, true], [{ dispatch_running: 0, background_commands: [] }, true], [{ dispatch_running: [] }, true], [{ dispatch_running: 'unknown', background_commands: 'unknown', reason: 'background commands shape' }, true], [{ dispatch_running: [], background_commands: [] }, false], [{ dispatch_running: 'unknown', background_commands: [] }, false]];
+  for (const [obj, busy] of cases) {
+    const t = setup(130_000, {});
+    try {
+      const pre = path.join(t.dir, 'pre2.js');
+      const common = path.join(__dirname, '..', 'scripts/lib/handoff-profiles/common.js');
+      fs.writeFileSync(pre, `const c=require(${JSON.stringify(common)});c.inFlightSource=()=>(${JSON.stringify(obj)});`);
+      const env = { ...process.env, HOME: t.dir, CLAUDE_CONFIG_DIR: t.dir, AUTOPILOT_CONTEXT_BUDGET_DIR: path.join(t.dir, 'state'), FLEET_BIN: path.join(t.dir, 'fleet'), FLEET_ADDRESS: 'cookys/h/worker--claude', CLAUDE_CODE_SESSION_ID: 'sid1', NODE_OPTIONS: `--require ${pre}` };
+      const run = (payload) => spawnSync('node', [HOOK], { input: JSON.stringify({ session_id: 'sid1', transcript_path: path.join(t.dir, 't.jsonl'), ...payload }), encoding: 'utf8', env });
+      run({ tool_name: 'mcp__fleet__task_result', tool_input: { result: 'done' } });
+      run({ hook_event_name: 'Stop' });
+      assert.equal(t.argv().length, busy ? 0 : 1, JSON.stringify(obj));
+      assert.equal(!!t.state().boundaryPending, busy, JSON.stringify(obj));
+    } finally { fs.rmSync(t.dir, { recursive: true, force: true }); }
+  }
+});
+
+test('N3a: the sent flag is written under the lock BEFORE the courier call; a mark already sent is never re-sent', () => {
+  const t = setup(130_000, {});
+  try {
+    const snap = path.join(t.dir, 'state-at-call.json');
+    fs.writeFileSync(path.join(t.dir, 'fleet'), `#!/usr/bin/env node\nconst fs=require('fs');fs.appendFileSync(${JSON.stringify(path.join(t.dir, 'argv.log'))}, JSON.stringify(process.argv.slice(2)) + '\\n');\nif (process.argv[2] === 'seat') fs.copyFileSync(${JSON.stringify(path.join(t.dir, 'state', 'sid1.json'))}, ${JSON.stringify(snap)});\n`, { mode: 0o755 });
+    t.done(); t.stop();
+    const during = JSON.parse(fs.readFileSync(snap, 'utf8'));
+    assert.ok(during.boundaryPending && during.boundaryPending.sentAt === during.boundaryPending.at, 'sent flag visible while the request is in flight');
+    // simulate the killed run: mark left with sentAt === at; the next Stop must not clear again
+    const f = path.join(t.dir, 'state', 'sid1.json');
+    fs.writeFileSync(f, JSON.stringify({ lastContext: 1, boundaryPending: { at: 5, sentAt: 5 } }));
+    fs.rmSync(path.join(t.dir, 'state', 'autorestart-worker--claude.stamp'), { force: true });
+    const n = t.argv().length;
+    t.stop();
+    assert.equal(t.argv().length, n, 'no second clear for the same mark');
+    assert.equal(t.state().boundaryPending, undefined, 'the spent mark is dropped');
+  } finally { fs.rmSync(t.dir, { recursive: true, force: true }); }
+});
+
+test('N3b: a same-named autoRestart key changed by another writer during the request is not reverted', () => {
+  const t = setup(130_000, {});
+  try {
+    const f = path.join(t.dir, 'state', 'sid1.json');
+    fs.writeFileSync(f, JSON.stringify({ lastContext: 1, autoRestart: { tier: 'boundary', action: 'clear', outcome: 'requested', rc: 0, stderr: '' } }));
+    fs.writeFileSync(path.join(t.dir, 'fleet'), `#!/usr/bin/env node\nconst fs=require('fs');if (process.argv[2] === 'seat') { const s=JSON.parse(fs.readFileSync(${JSON.stringify(f)},'utf8')); s.autoRestart.tier='other-writer'; fs.writeFileSync(${JSON.stringify(f)}, JSON.stringify(s)); }\n`, { mode: 0o755 });
+    t.done(); t.stop();
+    assert.equal(t.state().autoRestart.tier, 'other-writer');
+    assert.equal(t.state().autoRestart.outcome, 'requested');
   } finally { fs.rmSync(t.dir, { recursive: true, force: true }); }
 });
 
@@ -137,5 +189,16 @@ test('(f) a payload with no event name never clears', () => {
     t.go({});
     assert.deepEqual(t.argv(), []);
     assert.ok(t.state().boundaryPending);
+  } finally { fs.rmSync(t.dir, { recursive: true, force: true }); }
+});
+
+test('N4: a Stop identified only by a non-boolean stop_hook_active does not clear; a boolean (false) legacy payload does', () => {
+  const t = setup(130_000, {});
+  try {
+    t.done();
+    t.go({ stop_hook_active: 'yes' });
+    assert.deepEqual(t.argv(), []);
+    t.go({ stop_hook_active: false });
+    assert.equal(t.argv().length, 1);
   } finally { fs.rmSync(t.dir, { recursive: true, force: true }); }
 });

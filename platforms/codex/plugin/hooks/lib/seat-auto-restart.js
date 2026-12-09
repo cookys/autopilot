@@ -60,8 +60,12 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
     if (excl.some((x) => normMember(x) === member)) return remember(state, tier, action, { outcome: 'skip-excluded' });
     if (typeof memberGate === 'function') { const g = memberGate(member); if (g) return remember(state, tier, action, { outcome: g }); }
     const stamp = path.join(stateDir, `autorestart-${member}.stamp`);
+    // Pre-upgrade stamps were keyed by the raw last address segment (with any `@suffix`): honour both keys, newer wins.
+    const legacy = addr.slice(addr.lastIndexOf('/') + 1);
+    const stampAge = (f) => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } };
+    const lastStamp = Math.max(stampAge(stamp), legacy !== member ? stampAge(path.join(stateDir, `autorestart-${legacy}.stamp`)) : 0);
     try {
-      if (Date.now() - fs.statSync(stamp).mtimeMs < COOLDOWN_MS) return remember(state, tier, action, { outcome: 'skip-cooldown' });
+      if (lastStamp && Date.now() - lastStamp < COOLDOWN_MS) return remember(state, tier, action, { outcome: 'skip-cooldown' });
     } catch { /* no stamp yet */ }
     const failStamp = path.join(stateDir, `autorestart-${member}.fail`);
     try {

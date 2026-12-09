@@ -155,3 +155,27 @@ test('boundaryDecision / requestAtBoundary: >= 120k clears, < 120k does not, 0 d
     fs.rmSync(fleet.dir, { recursive: true, force: true });
   }
 });
+
+const SFX = '@' + 'gen2';
+test('N5: a pre-upgrade stamp keyed with the @suffix still holds the cooldown; new stamp is written under the normalised key only', () => {
+  const fleet = fakeFleet();
+  const addr = 'cookys/testhost/worker--claude' + SFX;
+  const prev = process.env.FLEET_ADDRESS; process.env.FLEET_ADDRESS = addr;
+  // ownerAddress() strips `@suffix` today; force a suffixed address to model the pre-upgrade raw last-segment key
+  const ft = require('../../scripts/lib/fleet-task.js'); const realOwner = ft.ownerAddress; ft.ownerAddress = () => addr;
+  const stateDir = path.join(fleet.dir, 'st'); fs.mkdirSync(stateDir, { recursive: true });
+  const run = () => { const state = {}; requestAfterHandoff({ tier: 't2', sid: 's', state, stateDir, config: { autoRestart: true }, env: { ...process.env, FLEET_BIN: fleet.bin, FLEET_ADDRESS: addr } }); return state.autoRestart.outcome; };
+  try {
+    fs.writeFileSync(path.join(stateDir, 'autorestart-worker--claude' + SFX + '.stamp'), String(Date.now()));
+    assert.equal(run(), 'skip-cooldown');
+    assert.deepEqual(fleet.argv(), []);
+    fs.rmSync(path.join(stateDir, 'autorestart-worker--claude' + SFX + '.stamp'));
+    assert.equal(run(), 'requested');
+    assert.ok(fs.existsSync(path.join(stateDir, 'autorestart-worker--claude.stamp')));
+    assert.ok(!fs.existsSync(path.join(stateDir, 'autorestart-worker--claude' + SFX + '.stamp')));
+  } finally {
+    ft.ownerAddress = realOwner;
+    if (prev === undefined) delete process.env.FLEET_ADDRESS; else process.env.FLEET_ADDRESS = prev;
+    fs.rmSync(fleet.dir, { recursive: true, force: true });
+  }
+});

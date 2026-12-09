@@ -7590,6 +7590,42 @@
       "summary": "Environment override of subagent_budget.mode."
     },
     {
+      "name": "AUTOPILOT_SUBAGENT_CAP_CACHE_READ",
+      "kind": "env",
+      "audience": "user",
+      "group": "hooks",
+      "default": "8000000",
+      "readers": [
+        "hooks/subagent-self-cap.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "summary": "Per-subagent ceiling on the transcript's cache_read_input_tokens sum (subagent-self-cap hook); a positive integer overriding the 8000000 default."
+    },
+    {
+      "name": "AUTOPILOT_SUBAGENT_CAP_CTX",
+      "kind": "env",
+      "audience": "user",
+      "group": "hooks",
+      "default": "120000",
+      "readers": [
+        "hooks/subagent-self-cap.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "summary": "Per-subagent ceiling on the last usage's input + cache_read + cache_creation (subagent-self-cap hook); a positive integer overriding the 120000 default."
+    },
+    {
+      "name": "AUTOPILOT_SUBAGENT_SELF_CAP",
+      "kind": "env",
+      "audience": "user",
+      "group": "hooks",
+      "default": null,
+      "readers": [
+        "hooks/subagent-self-cap.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "summary": "Set to 0 to disable the subagent-self-cap hook entirely."
+    },
+    {
       "name": "AUTOPILOT_SUBAGENT_BUDGET_RUNAWAY_MULTIPLE",
       "kind": "env",
       "audience": "user",

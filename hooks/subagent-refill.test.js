@@ -1456,3 +1456,19 @@ test('subagent-refill-hint ON (config or env): SubagentStop queues child end AND
   assert.equal(hints(sb2, sid2).length, 1, 'env AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT=1 restores SubagentStop refill hint');
   fs.rmSync(sb2.root, { recursive: true, force: true });
 });
+
+test('狀態未知 prints once per outage and again after the hub file is cleared', () => {
+  const sb = sandbox();
+  process.env.AUTOPILOT_LIVE_DIR = sb.live;
+  const { unknownWindowText } = require(HOOK);
+  const sid = 'sess-unknown-once';
+  const plain = '狀態未知（hub timeout）：可開工清單未核對';
+  const first = unknownWindowText(sid, plain, 'timeout');
+  assert.equal(first, plain);
+  assert.ok([...first].length <= 200);
+  assert.equal(unknownWindowText(sid, plain, 'timeout'), null);
+  const file = path.join(sb.live, 'subagent-refill', sid, 'hub-unknown.json');
+  fs.unlinkSync(file);
+  assert.equal(unknownWindowText(sid, plain, 'timeout'), plain);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});

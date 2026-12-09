@@ -119,6 +119,10 @@ test('hook (c): the same fleet send warns and still exits 0', () => {
   const second = run(payload, env);
   assert.equal(second.status, 0);
   assert.match(second.stderr, /WARN: 已綠，結果不會變 \(c\)/);
+  const third = run(payload, env);
+  assert.equal(third.status, 0);
+  assert.equal(third.stderr, '');
+  assert.equal(third.stdout, '');
   const row = JSON.parse(fs.readFileSync(log, 'utf8').trim().split('\n').pop());
   assert.equal(row.rule, 'c');
   assert.equal(row.intercepted, false);

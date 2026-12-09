@@ -86,14 +86,14 @@ test('PM advisory dedupe: second identical rewrite keeps updatedInput and drops 
   assert.equal(a.status, 0, a.stderr);
   const aj = JSON.parse(a.stdout);
   assert.equal(aj.hookSpecificOutput.updatedInput.command, 'command ls');
-  assert.match(aj.hookSpecificOutput.additionalContext, /已自動改寫指令/);
-  assert.match(a.stderr, /已自動改寫指令/);
+  assert.equal(aj.hookSpecificOutput.additionalContext, undefined);
+  assert.equal(a.stderr, '');
   const b = runHook(body, env);
   assert.equal(b.status, 0, b.stderr);
   const bj = JSON.parse(b.stdout);
   assert.equal(bj.hookSpecificOutput.updatedInput.command, 'command ls');
   assert.equal(bj.hookSpecificOutput.additionalContext, undefined);
-  assert.match(b.stderr, /已自動改寫指令/);
+  assert.equal(b.stderr, '');
 });
 
 function writeLiveMain(base, sid, obj) {

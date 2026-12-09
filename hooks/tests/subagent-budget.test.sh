@@ -149,11 +149,14 @@ mk s7b "$(same_lane 4 cardm)"
 expect_deny s7b 'Engine: sonnet\nLane: cardm\ngo' "" "KR4 other session, other lane"
 assert_eq "$((c0 + 2))" "$(cards)" "KR4 another session opens its own card"
 
-# ---- KR5: context line on every allowed dispatch ---------------------------------------------------------------------
+# ---- KR5: hour line only when the 60-minute count is at the configured cap ------------------------------------------
 mk s8 '[{"id":"c1","brief":["Lane: ctx"],"turns":10},{"id":"c2","brief":["Lane: small"],"turns":2}]'
 fire s8 'Engine: sonnet\nLane: other\ngo'
-assert_contains "$__RUN_STDOUT" '"additionalContext":"subagent-budget: last 60 min 12 subagent turns, ~$' "KR5 context line with hour turns and USD"
+assert_not_contains "$__RUN_STDOUT" "last 60 min" "KR5 under the hour cap: no status line"
+AUTOPILOT_SUBAGENT_BUDGET_ROOT_TURNS_PER_HOUR_MAX=12 fire s8 'Engine: sonnet\nLane: other\ngo'
+assert_contains "$__RUN_STDOUT" '"additionalContext":"subagent-budget: last 60 min 12 subagent turns, ~$' "KR5 context line when hour turns meet the cap"
 assert_contains "$__RUN_STDOUT" "heaviest lane: ctx (10 turns, 1 dispatches)" "KR5 heaviest lane"
+AUTOPILOT_SUBAGENT_BUDGET_ROOT_TURNS_PER_HOUR_MAX=400
 
 # ---- KR6: fail-open ---------------------------------------------------------------------------------------------------
 fire s1 'Engine: sonnet\nLane: alpha\ngo' "" NONE
@@ -310,7 +313,7 @@ mk n5 "$(root_spread 400 60000)"
 expect_deny n5 'Engine: sonnet\nLane: fresh\ngo' "" "BL0209 override honoured with the test flag"
 AUTOPILOT_TEST_ALLOW_SUBAGENT_BUDGET_CLOCK= fire n5 'Engine: sonnet\nLane: fresh\ngo'
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "BL0209 override ignored without the test flag (real clock: old turns)"
-assert_contains "$__RUN_STDOUT" "last 60 min 0 subagent turns" "BL0209 production clock sees 0 turns in the last hour"
+assert_not_contains "$__RUN_STDOUT" "last 60 min" "BL0209 production clock is under the hour cap, so no status line"
 AUTOPILOT_TEST_ALLOW_SUBAGENT_BUDGET_CLOCK=0 fire n5 'Engine: sonnet\nLane: fresh\ngo'
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "BL0209 flag value other than 1 does not enable the override"
 

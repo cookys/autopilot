@@ -66,15 +66,16 @@ run_hook foreman-guard.js "$(bash_payload agent-1 'sleep 30')"
 assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "foreground sleep still denied"
 run_hook foreman-guard.js "$(bash_payload agent-1 'tail -c 8000 /tmp/x/tasks/t1.output')"
 assert_contains "$__RUN_STDOUT" 'dispatch-status.js --run' "leaf-output-read warn points at dispatch-status"
+assert_contains "$__RUN_STDERR" 'warn-only' "leaf-output-read first reminder is one short line"
 # leaf-output-read warns and allows. Negative control: the sleep/Monitor denies above stay deny;
 # if leaf-output-read is switched back to block, these asserts go red.
+# The same session already printed the one reminder above, so later reads stay silent.
 for cmd in 'tail -c 8000 $HOME/.claude/tasks/abc.output' 'cat /tmp/x/tasks/t1.output | head'; do
   run_hook foreman-guard.js "$(bash_payload agent-1 "$cmd")"
   assert_eq 0 "$__RUN_EXIT" "leaf read '$cmd': exit 0"
   assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "leaf read '$cmd' is warn, not deny"
-  assert_contains "$__RUN_STDOUT" 'leaf-output-read' "leaf read '$cmd' names the rule"
-  assert_contains "$__RUN_STDOUT" 'additionalContext' "leaf read '$cmd' reaches the model as context"
-  assert_contains "$__RUN_STDERR" 'warn only, allowed' "leaf read '$cmd' stderr is warn-only"
+  assert_eq "" "$__RUN_STDOUT" "leaf read '$cmd' is silent after the first reminder"
+  assert_eq "" "$__RUN_STDERR" "leaf read '$cmd' stderr is silent after the first reminder"
 done
 # background waits are the sanctioned form
 run_hook foreman-guard.js "$(bash_payload agent-1 'sleep 600; echo WAKE' true)"

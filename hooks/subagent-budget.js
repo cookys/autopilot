@@ -41,7 +41,8 @@
  *
  * ACK: `Budget-Ack: <reason>` (>= 8 chars) in the first 10 lines passes a would-be deny and appends a decision-ledger row.
  * The first deny per (session, lane-or-root) opens one owner panel card (pointer file dedup); later denies open none.
- * Every allowed dispatch gets one additionalContext line: last-hour turns, estimated USD, heaviest lane.
+ * An allowed dispatch adds the last-hour line (turns, estimated USD, heaviest lane) only when
+ * hour turns are at or over root_turns_per_hour_max. Under that cap the line is omitted.
  *
  * TICKET CEILING (warn only, per Fleet-Task): the brief's `Fleet-Task: <26-char ULID>` line (scripts/lib/fleet-task-ref.js
  * findTaskId) names the ticket. Spend = the sum over this session's EARLIER subagent dispatches (the subagents dir this
@@ -979,8 +980,12 @@ function run(payload) {
     });
   }
 
-  const line = contextLine(c) + ticketAdvisory;
-  if (hits.length === 0) { emitAllowContext(payload, 'subagent-budget:allow', withAdvisory(payload, line)); return; }
+  const statusLine = c.hourTurns >= cfg.root_turns_per_hour_max ? contextLine(c) : '';
+  const line = statusLine + ticketAdvisory;
+  if (hits.length === 0) {
+    if (line.trim()) emitAllowContext(payload, 'subagent-budget:allow', withAdvisory(payload, line));
+    return;
+  }
 
   const summary = hits.map((h) => h.text).join('; ');
   const ack = ackFromBrief(brief);

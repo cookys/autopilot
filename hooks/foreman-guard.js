@@ -633,6 +633,24 @@ function checkPollTool(payload) {
   return { deny: true, rule: rule.id, reason: pollRuleReason(rule, '') };
 }
 
+// One short reminder per session. Later leaf-output reads stay allowed and say nothing.
+const LEAF_REMIND = 'foreman-guard: leaf output is warn-only. Use node scripts/dispatch-status.js --run <id>.';
+
+function leafRemindOnce(payload) {
+  const sessionId = payload.session_id || process.env.AUTOPILOT_SESSION_ID
+    || process.env.CLAUDE_CODE_SESSION_ID || process.env.CLAUDE_SESSION_ID || 'session';
+  const file = path.join(stateDir(), `${safe(sessionId)}.leaf-output-read`);
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const fd = fs.openSync(file, 'wx');
+    fs.closeSync(fd);
+    return true;
+  } catch (e) {
+    if (e && e.code === 'EEXIST') return false;
+    return true;
+  }
+}
+
 function finishPollVerdict(payload, cfg, marker, verdict) {
   if (!verdict || !verdict.deny) return false;
   const block = pollBlocks(cfg, verdict.rule);
@@ -640,6 +658,13 @@ function finishPollVerdict(payload, cfg, marker, verdict) {
   appendPollHit(payload, rule, block ? 'deny' : 'warn');
   recordGuardEvent(payload, cfg, marker, rule, block ? 'deny' : 'advise');
   if (!block) {
+    if (pollRuleWarnOnly(verdict.rule)) {
+      if (leafRemindOnce(payload)) {
+        process.stderr.write(`${LEAF_REMIND}\n`);
+        emitAllowContext(LEAF_REMIND);
+      }
+      process.exit(0);
+    }
     const warnLine = pollAllowLine(cfg, verdict.reason, verdict.rule);
     process.stderr.write(`${warnLine}\n`);
     emitAllowContext(warnLine);

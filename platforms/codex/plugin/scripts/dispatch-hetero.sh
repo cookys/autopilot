@@ -283,7 +283,7 @@
 # OUTPUT: one JSON object on stdout (agent stdout goes to a log file, never
 # stdout — keeps the JSON parseable):
 #   { "status": "committed" | "no_op" | "question_suspected" | "dirty"
-#               | "failure" | "precondition_failed" | "verify_failed" | "capability_refused",
+#               | "failure" | "precondition_failed" | "verify_failed" | "capability_refused" | "secret_in_diff",
 #     "runner": "codex"|"agy"|"grok"|"cc-shim"|"local"|"pi"|"cursor"|"opencode"|"kimi"|"claude-native"|"qoderclicn", "model": "...",   # engine provenance (model = --model)
 #     "resolved_runner": "cc-shim", "endpoint": "<qwen_local by default, or the listed --endpoint>",   # only when --runner local
 #     "gateway_token": "lane-file"|"endpoint",   # only when --runner local; which auth source won, never the secret
@@ -322,7 +322,7 @@
 # EXIT: 0 = committed (new commit + clean tree + agent exit 0; worktree removed
 #           unless --keep-worktree; the branch survives for review/merge)
 #       1 = ran but did not yield a reviewable clean commit — one of: failure,
-#           dirty, no_op, question_suspected (worktree KEPT for inspection — clean up
+#           dirty, no_op, question_suspected, secret_in_diff (worktree KEPT for inspection — clean up
 #           with `git worktree remove`)
 #           A kept worktree's marker carries `retention_reason=<token>` and
 #           `retention_expires_at=<now + residue.lease_hours (default 72 h)>` (also on boundary_rejected,
@@ -1575,6 +1575,10 @@ NODE
       ', "boundary": "rejected", "boundary_code": %s, "boundary_reason": %s, "candidate_ref": %s, "possibly_effectful": %s, "mutation_failed": false, "unknown_status": false' \
       "$boundary_code_json" "$boundary_reason_json" "$commit_json" "$possibly_effectful_json")"
   fi
+  local secret_reject_fields=""
+  if [ "$1" = "secret_in_diff" ]; then
+    secret_reject_fields=", \"secret_files\": ${WRAPPER_SECRET_FILES_JSON:-[]}"
+  fi
   # ADDITIVE identity_drift — only when the rail detected a mutation (clean runs omit the key).
   local identity_fields=""
   if [ "${IDENTITY_DRIFT:-0}" -eq 1 ]; then
@@ -1697,7 +1701,7 @@ NODE
     "$EFFECTIVE_SKILL_MODE" "$SKILLS_INJECTED_JSON" "$orphan_json" \
     "$run_id_json" "$usage_json" "$num_turns_json" "$wall_json" "$duplex_json" \
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
-    "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields" "$identity_fields" \
+    "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields" "$identity_fields" \
     "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "$per_request_tokens_fields")"
   printf '%s\n' "$_emit_json"
   # dispatch_usage/1 ledger row (never affects the result or the exit code; see lib/dispatch-usage.js).
@@ -3395,10 +3399,15 @@ write_manifest() {
       esac
     fi
   fi
-  if [ -n "$_mf_bcode$_mf_breason${BOUNDARY_OBSERVED_FOREIGN:-}${TIP_VERIFY_RESULT_JSON:-}" ]; then
-    MF_BCODE="$_mf_bcode" MF_BREASON="$_mf_breason" MF_FOREIGN="${BOUNDARY_OBSERVED_FOREIGN:-}" MF_TIPV="${TIP_VERIFY_RESULT_JSON:-}" \
+  local _mf_sfiles=""
+  if [ "${MANIFEST_FINAL_STATUS:-}" = "secret_in_diff" ]; then
+    _mf_sfiles="${WRAPPER_SECRET_FILES_JSON:-[]}"
+  fi
+  if [ -n "$_mf_bcode$_mf_breason$_mf_sfiles${BOUNDARY_OBSERVED_FOREIGN:-}${TIP_VERIFY_RESULT_JSON:-}" ]; then
+    MF_BCODE="$_mf_bcode" MF_BREASON="$_mf_breason" MF_SFILES="$_mf_sfiles" MF_FOREIGN="${BOUNDARY_OBSERVED_FOREIGN:-}" MF_TIPV="${TIP_VERIFY_RESULT_JSON:-}" \
       node -e 'const fs=require("fs"),f=process.argv[1];const j=JSON.parse(fs.readFileSync(f,"utf8"));const e=process.env;
         if(e.MF_BCODE){j.boundary_code=e.MF_BCODE;j.boundary_reason=e.MF_BREASON.slice(0,2000);}
+        if(e.MF_SFILES){try{const sf=JSON.parse(e.MF_SFILES);if(Array.isArray(sf))j.secret_files=sf;}catch(x){}}
         if(e.MF_FOREIGN){j.boundary_observed_foreign=e.MF_FOREIGN.slice(0,2000);}
         if(e.MF_TIPV){try{const t=JSON.parse(e.MF_TIPV);if(t&&typeof t==="object"&&typeof t.verify_tail==="string"&&t.verify_tail)j.verify_tail=t.verify_tail;}catch(x){}}
         fs.writeFileSync(f,JSON.stringify(j)+"\n")' "$tmp" 2>/dev/null || true
@@ -8230,6 +8239,10 @@ if { [ "$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)" = "$BASE_SHA" ] 
     # Staged manifest violation: leave the worktree staged for in-place repair;
     # classify_outcome surfaces boundary_rejected on the equality branch.
     :
+  elif ! run_wrapper_diff_secret_scan; then
+    # Secret detected in staged diff (or scanner failed closed): do NOT commit;
+    # leave worktree kept for inspection; classify_outcome surfaces secret_in_diff.
+    :
   else
   # Identity = the one recorded BEFORE the runner (a worker may rewrite the shared .git/config
   # mid-run; the restore only happens later). Never a placeholder; fail closed when none exists.
@@ -8583,6 +8596,70 @@ run_hands_backlog_reconcile_gate() {
     return 1
   fi
   return 0
+}
+
+# Pre-commit diff secret scan (chain protection B): run repo's existing
+# scripts/secret-scan-diff.js --staged against $WT before the wrapper creates
+# its --no-verify commit. Any hit (rc=1) or scanner failure (fail closed)
+# refuses the commit and records ONLY matched filenames — never secret values.
+WRAPPER_SECRET_REJECTED=0
+WRAPPER_SECRET_FILES_JSON="[]"
+WRAPPER_SECRET_ERROR=""
+run_wrapper_diff_secret_scan() {
+  WRAPPER_SECRET_REJECTED=0
+  WRAPPER_SECRET_FILES_JSON="[]"
+  WRAPPER_SECRET_ERROR=""
+  local scanner="$SELF_DIR/secret-scan-diff.js"
+  if [ ! -r "$scanner" ]; then
+    WRAPPER_SECRET_REJECTED=1
+    WRAPPER_SECRET_ERROR="secret_in_diff: diff secret scanner missing ($scanner); commit refused (fail closed), worktree kept"
+    return 1
+  fi
+  local scan_out="" scan_rc=0
+  scan_out="$(cd "$WT" && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE node "$scanner" --staged 2>/dev/null)" || scan_rc=$?
+  local parsed="" parse_status="" files_json="[]" files_csv=""
+  parsed="$(printf '%s' "$scan_out" | node -e '
+    let raw = "";
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (c) => { raw += c; });
+    process.stdin.on("end", () => {
+      try {
+        const doc = JSON.parse(raw);
+        if (!doc || typeof doc !== "object" || !Array.isArray(doc.findings)) {
+          process.stdout.write("invalid\n[]\n\n");
+          return;
+        }
+        if (doc.findings.length === 0) {
+          process.stdout.write("clean\n[]\n\n");
+          return;
+        }
+        const files = [...new Set(doc.findings.map((f) => {
+          const p = f && typeof f.file === "string" && f.file.length > 0 ? f.file : "<unknown>";
+          return p;
+        }))].sort();
+        const csv = files.map((f) => f.replace(/[\r\n]/g, " ")).join(", ");
+        process.stdout.write("hits\n" + JSON.stringify(files) + "\n" + csv + "\n");
+      } catch {
+        process.stdout.write("invalid\n[]\n\n");
+      }
+    });
+  ' 2>/dev/null)" || parsed=""
+  parse_status="$(printf '%s\n' "$parsed" | sed -n 1p)"
+  files_json="$(printf '%s\n' "$parsed" | sed -n 2p)"
+  files_csv="$(printf '%s\n' "$parsed" | sed -n 3p)"
+  [ -n "$files_json" ] || files_json="[]"
+  if [ "$scan_rc" -eq 0 ] && [ "$parse_status" = "clean" ]; then
+    return 0
+  fi
+  WRAPPER_SECRET_REJECTED=1
+  if [ "$scan_rc" -eq 1 ] && [ "$parse_status" = "hits" ]; then
+    WRAPPER_SECRET_FILES_JSON="$files_json"
+    WRAPPER_SECRET_ERROR="secret_in_diff: secret detected in staged diff (${files_csv}); commit refused, worktree kept"
+    return 1
+  fi
+  WRAPPER_SECRET_FILES_JSON="[]"
+  WRAPPER_SECRET_ERROR="secret_in_diff: diff secret scan could not verify staged diff (rc=${scan_rc}); commit refused (fail closed), worktree kept"
+  return 1
 }
 
 STRICT_PRECOMMIT_REJECTED=0
@@ -9232,6 +9309,12 @@ classify_outcome() {
       passive_capture "failure"
       OUTCOME_STATUS="boundary_rejected"; OUTCOME_COMMIT=""; OUTCOME_FILES=0; OUTCOME_INS=0; OUTCOME_DEL=0; OUTCOME_WT="$WT"
       OUTCOME_ERR="$STRICT_POSTCHECK_ERROR"; OUTCOME_EXIT=1
+    elif [ "${WRAPPER_SECRET_REJECTED:-0}" -eq 1 ]; then
+      # Pre-commit diff secret scan refusal (chain protection B): secret found in
+      # staged diff (or scanner failed closed); commit never created, worktree kept.
+      passive_capture "secret_in_diff"
+      OUTCOME_STATUS="secret_in_diff"; OUTCOME_COMMIT=""; OUTCOME_FILES=0; OUTCOME_INS=0; OUTCOME_DEL=0; OUTCOME_WT="$WT"
+      OUTCOME_ERR="$WRAPPER_SECRET_ERROR"; OUTCOME_EXIT=1
     elif [ -n "$DIRTY" ]; then
       # edits exist but were never committed — e.g. the agy wrapper-commit above failed,
       # or the worker hand-edited without committing. Surface it (don't mis-score no_op).
@@ -9318,7 +9401,7 @@ classify_outcome() {
       OUTCOME_ERR="codex model ${MODEL:-unknown} is not available for this account (models_cache: unavailable)"
     fi
   fi
-  if [ "${WORKER_TIMED_OUT:-0}" -eq 1 ]; then
+  if [ "${WORKER_TIMED_OUT:-0}" -eq 1 ] && [ "$OUTCOME_STATUS" != "secret_in_diff" ]; then
     OUTCOME_STATUS="failure"
     OUTCOME_EXIT=1
     if [ "${WORKER_TIMEOUT_KIND:-}" = "hard" ]; then
@@ -9333,7 +9416,7 @@ classify_outcome() {
     CLASSIFIED_ERROR="timeout"
   fi
   # Do not default an empty verdict to done: that hid a missing verdict on exit 0.
-  if [ -n "${BROKER_RUNNER:-}" ] && { [ "${AGENT_EXIT:-0}" -ne 0 ] || [ "${BROKER_VERDICT:-}" != done ]; }; then
+  if [ -n "${BROKER_RUNNER:-}" ] && [ "$OUTCOME_STATUS" != "secret_in_diff" ] && { [ "${AGENT_EXIT:-0}" -ne 0 ] || [ "${BROKER_VERDICT:-}" != done ]; }; then
     if [ "${WORKER_TIMED_OUT:-0}" -ne 1 ]; then
       _broker_unknown=0
       case "${BROKER_VERDICT_KIND:-}" in
@@ -9408,7 +9491,7 @@ classify_outcome() {
   # agy --print-timeout: the helper named the cut-off on its own stderr. This wins over
   # question_suspected, engine_unavailable, network_failed and committed. A commit already
   # captured stays in OUTCOME_COMMIT and the worktree stays; uncommitted edits stay dirty.
-  if [ "${AGY_PRINT_TIMED_OUT:-0}" = 1 ]; then
+  if [ "${AGY_PRINT_TIMED_OUT:-0}" = 1 ] && [ "$OUTCOME_STATUS" != "secret_in_diff" ]; then
     CLASSIFIED_ERROR="timeout"
     if [ "$OUTCOME_STATUS" != "dirty" ]; then
       OUTCOME_STATUS="failure"
@@ -9612,7 +9695,7 @@ dispatch_detached_run() {
     declare -p MAIN_CHECKOUT_FP_REF_SCOPE 2>/dev/null || true
     declare -p MAIN_CHECKOUT_FP_EXCLUDE_PREFIXES 2>/dev/null || true
     declare -p MAIN_CHECKOUT_FP_EXCLUDE_PATHS 2>/dev/null || true
-    declare -p WRAPPER_COMMITTED 2>/dev/null || true
+    declare -p WRAPPER_COMMITTED WRAPPER_SECRET_REJECTED WRAPPER_SECRET_FILES_JSON WRAPPER_SECRET_ERROR 2>/dev/null || true
     declare -p SCRATCH SCRATCH_DIR SCRATCH_WORK_DIR SCRATCH_REJECTED_FILE SCRATCH_FINAL_PROMPT SCRATCH_HOME SCRATCH_CONFIG_DIR SCRATCH_FILES WORKER_CWD 2>/dev/null || true
     declare -p DETACH_PRECLAIM_GEN DETACH_PRECLAIM_NONCE 2>/dev/null
     declare -p _CONT_WO_CLAIMED_ROOT _CONT_WO_CLAIMED_STAGE _CONT_WO_PARENT_TRANSFERRED 2>/dev/null
@@ -9638,7 +9721,7 @@ dispatch_detached_run() {
     # detached_main releases the local lease and runs the fixture-literal advisory; both must cross the setsid boundary.
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f agy_print_timeout agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds run_worker run_agent compute_artifacts capture_structured_provider_error _prefer_structured_classified_error passive_capture \
-      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture classify_outcome _emit_question_waiting_event heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks grok_boundary_foreign_ignored check_main_checkout_boundary grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate \
+      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture classify_outcome _emit_question_waiting_event heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks grok_boundary_foreign_ignored check_main_checkout_boundary grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate \
       capture_scratch_files _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \

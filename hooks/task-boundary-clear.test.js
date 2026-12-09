@@ -13,7 +13,7 @@ function setup(ctxTokens, cb, { busy = false, waiting = false, throwProbe = fals
   const stDir = path.join(dir, 'state');
   fs.mkdirSync(stDir, { recursive: true });
   fs.mkdirSync(path.join(dir, '.autopilot'), { recursive: true });
-  fs.writeFileSync(path.join(dir, '.autopilot', 'config.json'), JSON.stringify({ context_budget: { auto_restart: true, ...cb } }));
+  fs.writeFileSync(path.join(dir, '.autopilot', 'config.json'), JSON.stringify({ context_budget: { auto_restart: true, auto_restart_include: ['worker--claude'], ...cb } }));
   // lastContext is deliberately stale (tiny): the Stop path must measure the transcript instead
   fs.writeFileSync(path.join(stDir, 'sid1.json'), JSON.stringify({ lastContext: 1000 }));
   const tr = path.join(dir, 't.jsonl');
@@ -64,6 +64,11 @@ test('negative control: in-flight work (background command) blocks the clear; it
     t.stop();
     assert.equal(t.argv().length, 1);
   } finally { fs.rmSync(t.dir, { recursive: true, force: true }); }
+});
+
+test('empty whitelist clears no seat at the boundary (fail closed; negative: listed seat clears)', () => {
+  const empty = setup(130_000, { auto_restart_include: [] });
+  try { empty.done(); empty.stop(); assert.deepEqual(empty.argv(), []); } finally { fs.rmSync(empty.dir, { recursive: true, force: true }); }
 });
 
 test('below 120k at the Stop: no clear (negative control); only done marks; threshold tunable; whitelist gates it', () => {

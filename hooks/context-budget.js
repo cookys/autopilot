@@ -284,10 +284,11 @@ const FRESH_GRACE_MS = 30 * 60 * 1000;
 // Release conditions (any one; growth = context_budget.fresh_grace_growth). A decision `d` of tier t2 only exists when the
 // context is already at the T2 threshold, so passing it through never clears a low-usage seat.
 //  - context at or above the soft trigger;
-//  - positive whitelist (context_budget.auto_restart_include) non-empty: a seat on the list is released at once, a seat
-//    off the list stays held (the whitelist only governs these early paths, never the T2/T3 full-context clear);
-//  - whitelist empty: every seat is released by growth of cfg.freshGraceGrowth since the first measurement of this fresh
-//    window (the baseline is tied to freshAt, so a new window restarts it; 0 disables the growth release).
+//  - growth of cfg.freshGraceGrowth since the first measurement of this fresh window (the baseline is tied to freshAt, so a
+//    new window restarts it; 0 disables the growth release).
+// Both release paths are the NEW early paths, so they only apply to a seat that passes the switch order: global
+// context_budget.auto_restart must be true, the seat must not be in auto_restart_exclude (beats the whitelist), and it must
+// be on the non-empty auto_restart_include whitelist (empty = no seat). Any other seat stays held for the whole grace.
 function holdFreshT2(st, d, contextTokens, softTrigger, cfg, member) {
   const inGrace = Date.now() - st.freshAt < FRESH_GRACE_MS;
   if (inGrace && st.freshBaseAt !== st.freshAt) { st.freshBaseAt = st.freshAt; delete st.freshBase; }
@@ -295,11 +296,15 @@ function holdFreshT2(st, d, contextTokens, softTrigger, cfg, member) {
   if (!d || d.tier !== 't2' || !inGrace) return d;
   const soft = Number.isFinite(softTrigger) ? softTrigger : 200_000;
   if (Number.isFinite(contextTokens) && contextTokens >= soft) return d;
-  const inc = cfg && Array.isArray(cfg.autoRestartInclude) ? cfg.autoRestartInclude : [];
-  if (inc.length > 0) return seatAuto.seatIncluded(cfg, member) ? d : { tier: null, message: null };
+  const held = { tier: null, message: null };
+  if (!cfg || cfg.autoRestart !== true) return held;
+  const m = seatAuto.memberOf(member);
+  const excl = Array.isArray(cfg.autoRestartExclude) ? cfg.autoRestartExclude : [];
+  if (m && excl.some((x) => seatAuto.memberOf(x) === m)) return held;
+  if (!seatAuto.seatIncluded(cfg, member)) return held;
   const growth = cfg && Number.isFinite(cfg.freshGraceGrowth) ? cfg.freshGraceGrowth : 50_000;
   if (growth > 0 && Number.isFinite(contextTokens) && Number.isFinite(st.freshBase) && contextTokens - st.freshBase >= growth) return d;
-  return { tier: null, message: null };
+  return held;
 }
 // Soft trigger: record landFire.soft and do not emit a handoff ask. Stop (context-land-gate) asks.
 function noteSoft(st, contextTokens, cfg) {

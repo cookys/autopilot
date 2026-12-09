@@ -28,12 +28,12 @@ function remember(state, tier, action, out, extra) {
 
 // Positive whitelist (context_budget.auto_restart_include) for the NEW early-clear paths only (fresh-grace release and
 // the task-boundary clear). T2/T3 full-context clears never consult it: a full context is always cleared.
-// Non-empty list: only the named seats; empty or absent: every seat. Both sides are normalised (strip `@suffix`, take
+// Non-empty list: only the named seats; empty or absent: NO seat (fail closed, early paths default off). Both sides are normalised (strip `@suffix`, take
 // the last `/` segment), so a bare member name and a full fleet address both match.
 function normMember(x) { return String(x || '').trim().replace(/@.*$/, '').split('/').pop(); }
 function seatIncluded(config, member) {
   const inc = config && Array.isArray(config.autoRestartInclude) ? config.autoRestartInclude : [];
-  if (inc.length === 0) return true;
+  if (inc.length === 0) return false;
   const m = normMember(member);
   return !!m && inc.some((x) => normMember(x) === m);
 }

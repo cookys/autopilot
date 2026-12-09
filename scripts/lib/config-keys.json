@@ -495,7 +495,7 @@
       "relates": [
         "context_budget.auto_restart"
       ],
-      "summary": "Positive whitelist of seat names (the member part of the fleet address). Non-empty: only the listed seats use the NEW early-clear paths (release of the 30 minute fresh-session grace, task-boundary clear); the T2/T3 full-context clear is never gated by it. Names match as a bare member or a full fleet address (`@suffix` ignored). Empty: every seat."
+      "summary": "Positive whitelist of seat names (the member part of the fleet address). Non-empty: only the listed seats use the NEW early-clear paths (release of the 30 minute fresh-session grace, task-boundary clear); the T2/T3 full-context clear is never gated by it. Names match as a bare member or a full fleet address (`@suffix` ignored). Empty (default): no seat, the early paths stay off. Needs `auto_restart` true; `auto_restart_exclude` beats the list."
     },
     {
       "name": "context_budget.boundary_clear_min",

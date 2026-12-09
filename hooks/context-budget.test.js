@@ -982,32 +982,47 @@ function graceRun({ cb, fleetAddr, steps, state }) {
   return last;
 }
 
-test('whitelist seat is not held off T2 by the fresh grace (negative: seat not on the list stays silent)', () => {
-  const on = graceRun({ cb: { auto_restart_include: ['worker--claude'], fresh_grace_growth: 0 }, fleetAddr: 'cookys/h/worker--claude', steps: [160_000] });
-  assert.strictEqual(on.status, 2, on.stderr);
-  assert.match(on.stderr, /Context budget T2/);
-  const off = graceRun({ cb: { auto_restart_include: ['other--claude'], fresh_grace_growth: 0 }, fleetAddr: 'cookys/h/worker--claude', steps: [160_000] });
+const WL = { auto_restart: true, auto_restart_include: ['worker--claude'] };
+const WORKER = 'cookys/h/worker--claude';
+
+test('fresh grace: whitelisted seat is released by growth only; off-list, empty-list and no-address seats stay held (fail closed)', () => {
+  const grown = graceRun({ cb: { ...WL, fresh_grace_growth: 50_000 }, fleetAddr: WORKER, steps: [105_000, 160_000] });
+  assert.strictEqual(grown.status, 2, grown.stderr);
+  assert.match(grown.stderr, /Context budget T2/);
+  // whitelist alone no longer releases at once: growth 0 keeps the grace even for a listed seat (grace-growth-dead-under-whitelist)
+  const listedNoGrowth = graceRun({ cb: { ...WL, fresh_grace_growth: 0 }, fleetAddr: WORKER, steps: [105_000, 160_000] });
+  assert.notStrictEqual(listedNoGrowth.status, 2, listedNoGrowth.stderr);
+  const small = graceRun({ cb: { ...WL, fresh_grace_growth: 80_000 }, fleetAddr: WORKER, steps: [105_000, 160_000] });
+  assert.notStrictEqual(small.status, 2, small.stderr);
+  const off = graceRun({ cb: { auto_restart: true, auto_restart_include: ['other--claude'], fresh_grace_growth: 50_000 }, fleetAddr: WORKER, steps: [105_000, 160_000] });
   assert.notStrictEqual(off.status, 2, off.stderr);
-  const none = graceRun({ cb: { fresh_grace_growth: 0 }, fleetAddr: 'cookys/h/worker--claude', steps: [160_000] });
-  assert.notStrictEqual(none.status, 2, none.stderr);
+  // empty whitelist = no seat (whitelist-empty-enables-all)
+  const empty = graceRun({ cb: { auto_restart: true, fresh_grace_growth: 50_000 }, fleetAddr: WORKER, steps: [105_000, 160_000] });
+  assert.notStrictEqual(empty.status, 2, empty.stderr);
 });
 
-test('fresh grace is released by growth since the first measurement (negative: growth 0 keeps the grace)', () => {
-  const grown = graceRun({ cb: { fresh_grace_growth: 50_000 }, steps: [105_000, 160_000] });
+test('fresh grace follows the switch order: auto_restart off or exclude listed holds even a whitelisted, grown seat', () => {
+  const base = { ...WL, fresh_grace_growth: 50_000 };
+  const offSwitch = graceRun({ cb: { ...base, auto_restart: false }, fleetAddr: WORKER, steps: [105_000, 160_000] });
+  assert.notStrictEqual(offSwitch.status, 2, offSwitch.stderr);
+  const excl = graceRun({ cb: { ...base, auto_restart_exclude: ['worker--claude'] }, fleetAddr: WORKER, steps: [105_000, 160_000] });
+  assert.notStrictEqual(excl.status, 2, excl.stderr);
+});
+
+test('fresh grace growth baseline: a seat released only when growth reaches the threshold (negative: growth 0 keeps the grace)', () => {
+  const grown = graceRun({ cb: { ...WL, fresh_grace_growth: 50_000 }, fleetAddr: WORKER, steps: [105_000, 160_000] });
   assert.strictEqual(grown.status, 2, grown.stderr);
-  const held = graceRun({ cb: { fresh_grace_growth: 0 }, steps: [105_000, 160_000] });
+  const held = graceRun({ cb: { ...WL, fresh_grace_growth: 0 }, fleetAddr: WORKER, steps: [105_000, 160_000] });
   assert.notStrictEqual(held.status, 2, held.stderr);
-  const small = graceRun({ cb: { fresh_grace_growth: 80_000 }, steps: [105_000, 160_000] });
-  assert.notStrictEqual(small.status, 2, small.stderr);
 });
 
 test('growth baseline is tied to freshAt: a new fresh window restarts it (negative: same window releases)', () => {
   const oldAt = Date.now() - 3_600_000;
   // stale baseline 100k stamped for an OLD window: must not release a new window at 160k
-  const rebound = graceRun({ cb: { fresh_grace_growth: 50_000 }, steps: [160_000], state: { freshBase: 100_000, freshBaseAt: oldAt } });
+  const rebound = graceRun({ cb: { ...WL, fresh_grace_growth: 50_000 }, fleetAddr: WORKER, steps: [160_000], state: { freshBase: 100_000, freshBaseAt: oldAt } });
   assert.notStrictEqual(rebound.status, 2, rebound.stderr);
   const sameAt = Date.now();
-  const same = graceRun({ cb: { fresh_grace_growth: 50_000 }, steps: [160_000], state: { freshAt: sameAt, freshBase: 100_000, freshBaseAt: sameAt } });
+  const same = graceRun({ cb: { ...WL, fresh_grace_growth: 50_000 }, fleetAddr: WORKER, steps: [160_000], state: { freshAt: sameAt, freshBase: 100_000, freshBaseAt: sameAt } });
   assert.strictEqual(same.status, 2, same.stderr);
 });
 

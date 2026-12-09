@@ -103,11 +103,25 @@ test('auto_restart_include does NOT gate the T2/T3 full-context clear (negative 
 
 test('seatIncluded normalises both sides: bare name, full address and @suffix all match', () => {
   const { seatIncluded } = require('./seat-auto-restart.js');
-  assert.equal(seatIncluded({ autoRestartInclude: [] }, 'x--claude'), true);
+  assert.equal(seatIncluded({ autoRestartInclude: [] }, 'x--claude'), false);
+  assert.equal(seatIncluded({}, 'x--claude'), false);
   assert.equal(seatIncluded({ autoRestartInclude: ['worker--claude'] }, 'cookys/h/worker--claude@sess'), true);
   assert.equal(seatIncluded({ autoRestartInclude: ['cookys/h/worker--claude'] }, 'worker--claude'), true);
   assert.equal(seatIncluded({ autoRestartInclude: ['worker--claude@abc'] }, 'worker--claude'), true);
   assert.equal(seatIncluded({ autoRestartInclude: ['other--claude'] }, 'worker--claude'), false);
+});
+
+test('requestAtBoundary: empty whitelist clears no seat (fail closed)', () => {
+  const { requestAtBoundary } = require('./seat-auto-restart.js');
+  const fleet = fakeFleet();
+  const addr = 'cookys/testhost/worker--claude';
+  try {
+    const stateDir = path.join(fleet.dir, 'st0'); fs.mkdirSync(stateDir, { recursive: true });
+    const state = {};
+    requestAtBoundary({ sid: 's', state, stateDir, contextTokens: 150000, config: { autoRestart: true, autoRestartInclude: [] }, env: { ...process.env, FLEET_BIN: fleet.bin, FLEET_ADDRESS: addr } });
+    assert.equal(state.autoRestart.outcome, 'skip-not-included');
+    assert.deepEqual(fleet.argv(), []);
+  } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });
 
 test('requestAtBoundary: seat off a non-empty whitelist is skipped, seat on it is cleared', () => {
@@ -142,7 +156,7 @@ test('boundaryDecision / requestAtBoundary: >= 120k clears, < 120k does not, 0 d
   const run = (ctx, sub) => {
     const stateDir = path.join(fleet.dir, 'state' + sub);
     fs.mkdirSync(stateDir, { recursive: true });
-    return requestAtBoundary({ tier: 'x', sid: 's', state: {}, stateDir, contextTokens: ctx, config: { autoRestart: true, boundaryClearMin: 120000 }, env: { ...process.env, FLEET_BIN: fleet.bin, FLEET_ADDRESS: addr } });
+    return requestAtBoundary({ tier: 'x', sid: 's', state: {}, stateDir, contextTokens: ctx, config: { autoRestart: true, autoRestartInclude: ['worker--claude'], boundaryClearMin: 120000 }, env: { ...process.env, FLEET_BIN: fleet.bin, FLEET_ADDRESS: addr } });
   };
   const prev = process.env.FLEET_ADDRESS; process.env.FLEET_ADDRESS = addr;
   try {

@@ -409,6 +409,42 @@ assert_eq "$(jget "$CC_OUT" served_by)" "gemini-4-hydrogen-high/high@agy" "no re
 [ ! -s "$TEST_TMP/cursor-argv" ] || fail "no reviewer rung must not pin cloud_fallback_rung"
 [ ! -s "$TEST_TMP/grok-argv" ] || fail "no reviewer rung must not start grok"
 
+# BL-0592: the manual cc-shim call names endpoint X (qwen_local — the helper pins it) and the
+# rung family_guard_select walks carries the SAME endpoint. Retreating onto the endpoint that
+# just failed the probe is refused: the dispatch ends no_verdict, writes no row, and X's claude
+# stand-in never starts. The roster seat sits on a different endpoint (primary_a) so the config
+# still resolves; the codex reviewer rung only satisfies the resolver (a cloud-fallback policy
+# needs a rung) and stays out of the walk (codex is never custom), leaving the preference entry
+# as the retreat target.
+bl_0592_same_endpoint_refusal() {
+  CFG_SAME_EP="$TEST_TMP/reviewer-same-endpoint.md"
+  write_reviewer_cfg "$CFG_SAME_EP" "- reviewer_on_engine_unavailable: cloud-fallback
+- reviewer_cloud_fallback_rung: grok-4.7/high@codex
+- reviewer_fallback_preference: glm-5.3/high@cc-shim#qwen_local"
+  # The seat's own endpoint A differs from the rung endpoint X the manual call names.
+  sed -i 's/^- reviewer_endpoint: qwen_local$/- reviewer_endpoint: primary_a/' "$CFG_SAME_EP"
+  cat >> "$CFG_SAME_EP" <<'EOF'
+- override: implementer | until 2099-01-01 | cross-family so the glm rung stays runnable
+- implementer_engine: grok-4.7
+- implementer_runner: grok
+- implementer_effort: low
+- implementer_ladder:
+EOF
+  assert_eq "$(resolve_rc "$CFG_SAME_EP")" "0" "same-endpoint preference rung config resolves"
+  export AUTOPILOT_ENDPOINT_PRIMARY_A_URL="https://192.0.2.30/anthropic"
+  export AUTOPILOT_ENDPOINT_PRIMARY_A_TOKEN="fake-primary-token-not-real"
+  printf 'busy' > "$MODE_FILE"
+  cc_review "$CFG_SAME_EP" "cc-same-ep" "on" "GLM-5.3"
+  assert_eq "$(jget "$CC_OUT" probe.decision)" "busy" "same-endpoint 503 probe is busy"
+  assert_eq "$(jget "$CC_OUT" runner)" "cc-shim" "refused retreat leaves the manual call on cc-shim"
+  assert_eq "$(jget "$CC_OUT" status)" "no_verdict" "retreating onto the called endpoint refuses the dispatch"
+  assert_eq "$(jget "$CC_OUT" served_by)" "qwen_local" "refused retreat keeps serving from the called endpoint"
+  assert_eq "$(row_count "$TEST_TMP/cap-cc-same-ep")" "0" "refused retreat writes no cloud-fallbacks row"
+  [ ! -s "$TEST_TMP/claude-argv" ] || fail "same-endpoint retreat must not start the qwen_local claude"
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+}
+bl_0592_same_endpoint_refusal
+
 # BL-0450: an endpoint-backed cloud reviewer rung (GLM) is allowed when it is not the
 # local endpoint that is down. The written rung carries the endpoint dispatch-review
 # selects. A loopback, plaintext-private, or same-as-down endpoint is still refused.

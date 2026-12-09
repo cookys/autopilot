@@ -125,8 +125,12 @@ function resetOrNull(v) {
   return null;
 }
 
+function nonEmptyString(v) {
+  return typeof v === 'string' && v.length > 0;
+}
+
 function isSevenDayLabel(v) {
-  if (typeof v !== 'string') return false;
+  if (!nonEmptyString(v)) return false;
   const s = v.toLowerCase().replace(/[\s_-]+/g, '');
   return s === '7d' || s === '7day' || s === '7days' || s === 'week' || s === 'weekly' || s.includes('sevenday');
 }
@@ -139,9 +143,7 @@ function sevenDayWindow(windows) {
   const rows = windows.filter((w) => w && typeof w === 'object');
   if (!rows.length) return null;
   const labeled = rows.filter((w) => (
-    Object.prototype.hasOwnProperty.call(w, 'name')
-    || Object.prototype.hasOwnProperty.call(w, 'kind')
-    || Object.prototype.hasOwnProperty.call(w, 'window')
+    nonEmptyString(w.name) || nonEmptyString(w.kind) || nonEmptyString(w.window)
   ));
   if (!labeled.length) {
     let best = null;
@@ -169,18 +171,17 @@ function quotaFromEntry(entry) {
     return { used_7d: null, used_5h: null, reset_at: null };
   }
   const win = sevenDayWindow(entry.windows);
-  let used7;
-  if (Object.prototype.hasOwnProperty.call(entry, 'used_7d')) used7 = entry.used_7d;
-  else if (Object.prototype.hasOwnProperty.call(entry, 'seven_day_pct')) used7 = entry.seven_day_pct;
-  else used7 = win ? win.used_pct : undefined;
+  // Null or missing schema fields fall through. finiteOrNull(0) / resetOrNull(0) stay.
+  const used7 = finiteOrNull(entry.used_7d)
+    ?? finiteOrNull(entry.seven_day_pct)
+    ?? (win ? finiteOrNull(win.used_pct) : null);
   let used5 = null;
   if (entry.five_hour_na !== true) {
-    used5 = Object.prototype.hasOwnProperty.call(entry, 'used_5h') ? entry.used_5h : entry.five_hour_pct;
+    used5 = finiteOrNull(entry.used_5h) ?? finiteOrNull(entry.five_hour_pct);
   }
-  let reset;
-  if (Object.prototype.hasOwnProperty.call(entry, 'reset_at')) reset = resetOrNull(entry.reset_at);
-  else if (win && Object.prototype.hasOwnProperty.call(win, 'resets_at_ms')) reset = isoFromMs(win.resets_at_ms);
-  else reset = resetOrNull(entry.resets_at);
+  const reset = resetOrNull(entry.reset_at)
+    ?? (win ? isoFromMs(win.resets_at_ms) : null)
+    ?? resetOrNull(entry.resets_at);
   return {
     used_7d: finiteOrNull(used7),
     used_5h: finiteOrNull(used5),

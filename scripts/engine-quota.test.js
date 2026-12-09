@@ -119,6 +119,41 @@ test('live fleet seats --quota --json: seven_day_pct, window resets_at_ms, five_
   assert.equal(grok.reset_at, new Date(resetsAtMs).toISOString());
 });
 
+test('explicit null seven_day_pct and reset_at fall back to the 7d window', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eq-null-'));
+  const fleet = path.join(dir, 'fleet.json');
+  const resetsAtMs = 1796874138000;
+  fs.writeFileSync(fleet, JSON.stringify({
+    grok: {
+      used_7d: null,
+      seven_day_pct: null,
+      used_5h: null,
+      five_hour_pct: 6,
+      reset_at: null,
+      windows: [
+        { name: null, kind: null, window: '', used_pct: 10, resets_at_ms: resetsAtMs - 1000 },
+        { name: null, kind: null, window: null, used_pct: 44, resets_at_ms: resetsAtMs },
+      ],
+    },
+    kimi: {
+      used_7d: 0,
+      seven_day_pct: null,
+      reset_at: null,
+      windows: [{ used_pct: 90, resets_at_ms: resetsAtMs }],
+    },
+  }));
+  const r = run(['--json', '--dir', dir, '--fleet-json', fleet]);
+  assert.equal(r.status, 0, r.stderr);
+  const rows = JSON.parse(r.stdout);
+  const grok = rows.find((row) => row.engine === 'grok');
+  const kimi = rows.find((row) => row.engine === 'kimi');
+  assert.equal(grok.used_7d, 44);
+  assert.equal(grok.used_5h, 6);
+  assert.equal(grok.reset_at, new Date(resetsAtMs).toISOString());
+  assert.equal(kimi.used_7d, 0);
+  assert.equal(kimi.reset_at, new Date(resetsAtMs).toISOString());
+});
+
 test('fleet failure leaves quota fields null, not 0', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eq-fail-'));
   const cmd = path.join(dir, 'fleet-fail');

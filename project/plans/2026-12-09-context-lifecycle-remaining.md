@@ -229,3 +229,22 @@
 - **token 與磁碟登入不一致**：不新增為冷重開條件，純函式維持前提 2 的三類。換池由換池腳本自己重開。換池以外出現不一致屬於異常，只偵測並回報，不自動重開、不碰登入。此項讀數併入池別結構單 `01M9DHVZ52Y4CQJY677GAC78BB` 的「顯示池等於行程池」。
 - 片 1 照原範圍，不含 token 一項。
 
+
+---
+
+## 十、Scope（M6）
+```yaml
+scope:
+  - { id: ctxlife-s1, repo: fleet, paths: [courier/crates/cli/src/, courier/crates/courierd/src/] }
+  - { id: ctxlife-s2-fleet, repo: fleet, paths: [courier/crates/cli/src/pm_resume.rs, courier/crates/mcp-claude/src/] }
+  - { id: ctxlife-s2-autopilot, repo: autopilot, paths: [hooks/session-start.js, hooks/pm-resume-stop.js, hooks/lib/rolling-input.js] }
+  - { id: ctxlife-s3a, repo: autopilot, paths: [hooks/lib/deferred-clear.js, hooks/lib/rolling-input.js, hooks/rolling-input-record.js, hooks/context-land-gate.js, hooks/session-start.js, hooks/hooks.json, hooks/README.md, scripts/hook-fleet-spawn-allowlist.json, scripts/lib/config-keys.json] }
+  - { id: ctxlife-s3b, repo: autopilot, paths: [hooks/task-boundary-clear.js, hooks/lib/seat-auto-restart.js, hooks/context-budget.js, hooks/context-budget-lib.js, hooks/session-poll-warn.js, hooks/waiting-on-remind.js, hooks/suggest-compact.js, hooks/hooks.json, hooks/README.md, scripts/lib/config-keys.json, scripts/lib/config-path.js] }
+  - { id: ctxlife-s3-fleet, repo: fleet, paths: [courier/crates/mcp-claude/src/, courier/crates/courierd/src/, courier/crates/cli/src/] }
+  - { id: ctxlife-s4-autopilot, repo: autopilot, paths: [hooks/session-start.js, hooks/bash-workdir-prefix.js, hooks/hooks.json, scripts/lib/config-keys.json] }
+  - { id: ctxlife-s4-fleet, repo: fleet, paths: [courier/crates/mcp-claude/src/] }
+  - { id: ctxlife-s5, repo: autopilot, paths: [hooks/session-start.js, hooks/pm-resume-stop.js, hooks/hooks.json, scripts/lib/config-keys.json] }
+  - { id: ctxlife-s6, repo: autopilot, paths: [hooks/lib/seat-auto-restart.js, hooks/context-budget.js, scripts/lib/config-keys.json] }
+  - { id: ctxlife-s7-autopilot, repo: autopilot, paths: [hooks/pm-output-cap.js, hooks/context-land-gate.js, hooks/lib/seat-auto-restart.js, hooks/hooks.json, scripts/lib/config-keys.json] }
+  - { id: ctxlife-s7-fleet, repo: fleet, paths: [courier/crates/courierd/src/] }
+```

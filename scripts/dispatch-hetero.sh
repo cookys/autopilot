@@ -134,6 +134,10 @@
 #                                              #   <main checkout>/.claude/worktrees (required with --sandbox bwrap
 #                                              #   unless --reuse-worktree, except --runner local, which fills this
 #                                              #   with a 0700 per-user dir outside the repo when the flag is omitted)
+#       [--repo-root <dir>]                    # main repo to fetch the committed candidate branch back into
+#                                              #   (non-force git fetch <clone> refs/heads/<branch>:refs/heads/<branch>;
+#                                              #   never touches HEAD, working tree, checked-out branch, or remotes;
+#                                              #   omitted or equal to clone => skipped, repo_root_branch: null)
 #       [--context-window off|warn|block]      # pre-dispatch context-window gate (default:
 #                                              #   block; also AUTOPILOT_CONTEXT_WINDOW_GATE).
 #                                              #   Over budget ⇒ fail closed BEFORE the runner
@@ -300,7 +304,9 @@
 #        a Mission contract wall, contract_wall = contract-supplied). The run
 #        manifest additionally uses default for an unenforced run.
 #     "skill_mode_effective": "...", "skills_injected": [...],
-#     "orphan_worktree": "...|null" }          # non-null iff remove failed and dir remains
+#     "orphan_worktree": "...|null",           # non-null iff remove failed and dir remains
+#     "repo_root_branch": "<branch>|null",     # on status=committed: branch fetched back to --repo-root, else null
+#     "repo_root_branch_error": "..." }        # only when fetching back to --repo-root failed (e.g. non-fast-forward)
 #
 # OUTCOME states (the no-commit case is split by HOW the worker ended so a legit
 # no-op task is not confused with a stalled/paused one — see
@@ -814,6 +820,9 @@ FELL_BACK_LOGGED=0
 SANDBOX_ARGV=()        # bwrap: the argv prefix run_worker puts in front of the worker
 SANDBOX_DENIED="unknown"  # bwrap: EROFS lines seen in the worker output, else unknown
 WORKTREE_PARENT=""     # --worktree-parent: directory the new worktree is created under
+REPO_ROOT=""           # --repo-root: main repo to fetch committed candidate branch back into
+REPO_ROOT_BRANCH_JSON=""   # set by sync_branch_to_repo_root on status=committed ("<branch>" or null); empty when not run
+REPO_ROOT_BRANCH_ERROR=""  # non-empty iff fetching candidate branch back to --repo-root failed
 PROVIDER_ERROR_RUNNER=""
 PROVIDER_ERROR_STATUS=""
 PROVIDER_ERROR_FIELD=""
@@ -1686,6 +1695,13 @@ NODE
     _prt_emit="$(printf '%s' "$_prt_emit" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const j=JSON.parse(s);process.stdout.write(Array.isArray(j)?JSON.stringify(j):"null")}catch{process.stdout.write("null")}})' || printf 'null')"
     per_request_tokens_fields=", \"per_request_tokens\": ${_prt_emit:-null}"
   fi
+  local repo_root_branch_fields=""
+  if [ -n "${REPO_ROOT_BRANCH_JSON:-}" ]; then
+    repo_root_branch_fields=", \"repo_root_branch\": ${REPO_ROOT_BRANCH_JSON}"
+  fi
+  if [ -n "${REPO_ROOT_BRANCH_ERROR:-}" ]; then
+    repo_root_branch_fields="${repo_root_branch_fields}, \"repo_root_branch_error\": \"$(_flat_json_escape "$REPO_ROOT_BRANCH_ERROR")\""
+  fi
   if [ "${SCRATCH:-0}" -eq 1 ]; then
     tip_verify_fields="$tip_verify_fields, \"scratch\": {\"dir\": \"$(_flat_json_escape "${SCRATCH_DIR:-}")\", \"files\": ${SCRATCH_FILES:-0}, \"gate_result\": \"allowed\", \"rejected_manifest\": \"$(_flat_json_escape "${SCRATCH_REJECTED_FILE:-}")\"}"
   fi
@@ -1702,7 +1718,7 @@ NODE
     "$run_id_json" "$usage_json" "$num_turns_json" "$wall_json" "$duplex_json" \
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields" "$identity_fields" \
-    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "$per_request_tokens_fields")"
+    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}")"
   printf '%s\n' "$_emit_json"
   # dispatch_usage/1 ledger row (never affects the result or the exit code; see lib/dispatch-usage.js).
   printf '%s' "$_emit_json" | node "$SELF_DIR/lib/dispatch-usage.js" append --from-result - --role "${AUTOPILOT_DISPATCH_ROLE:-implementer}" \
@@ -3470,6 +3486,8 @@ while [ $# -gt 0 ]; do
     --endpoint=*) ENDPOINT="${1#--endpoint=}"; [ -n "$ENDPOINT" ] || die_precondition "--endpoint requires a non-empty value"; [ "$ENDPOINT" = "@none" ] && ENDPOINT=""; ENDPOINT_SUPPLIED=1; shift ;;
     --sandbox) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--sandbox requires off|bwrap"; SANDBOX="$2"; SANDBOX_SUPPLIED=1; shift 2 ;;
     --worktree-parent) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--worktree-parent requires a non-empty directory path"; WORKTREE_PARENT="$2"; shift 2 ;;
+    --repo-root) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--repo-root requires a non-empty directory path"; REPO_ROOT="$2"; shift 2 ;;
+    --repo-root=*) REPO_ROOT="${1#--repo-root=}"; [ -n "$REPO_ROOT" ] || die_precondition "--repo-root requires a non-empty directory path"; shift ;;
     --base) BASE="${2:-}"; BASE_SUPPLIED=1; shift 2 ;;
     --timeout) TIMEOUT="${2:-}"; TIMEOUT_SUPPLIED=1; shift 2 ;;
     --idle-timeout) { [ $# -ge 2 ] && [ -n "$2" ]; } || die_precondition "--idle-timeout requires a duration"; IDLE_TIMEOUT="$2"; IDLE_TIMEOUT_SUPPLIED=1; shift 2 ;;
@@ -3557,6 +3575,15 @@ while [ $# -gt 0 ]; do
     *) die_precondition "unknown argument: $1" ;;
   esac
 done
+
+if [ -n "$REPO_ROOT" ]; then
+  [ -d "$REPO_ROOT" ] || die_precondition "--repo-root is not an existing directory: $REPO_ROOT"
+  REPO_ROOT="$(cd "$REPO_ROOT" 2>/dev/null && pwd -P)" \
+    || die_precondition "--repo-root cannot be resolved: $REPO_ROOT"
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+    git -C "$REPO_ROOT" rev-parse --git-common-dir >/dev/null 2>&1 \
+    || die_precondition "--repo-root is not a git repository: $REPO_ROOT"
+fi
 
 if [ "$PIN_REASON_SUPPLIED" -eq 1 ]; then
   if [ -z "$PIN_REASON" ] || [ "${#PIN_REASON}" -gt 200 ] || [[ "$PIN_REASON" == *$'\n'* || "$PIN_REASON" == *$'\r'* ]]; then
@@ -9763,6 +9790,60 @@ _emit_question_waiting_event() {
   return 0
 }
 
+_repo_root_common_git_dir() {
+  local d="$1" g=""
+  [ -n "$d" ] && [ -d "$d" ] || return 1
+  g="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+    git -C "$d" rev-parse --git-common-dir 2>/dev/null)" || return 1
+  [ -n "$g" ] || return 1
+  case "$g" in
+    /*) (cd "$g" 2>/dev/null && pwd -P) ;;
+    *)  (cd "$d/$g" 2>/dev/null && pwd -P) ;;
+  esac
+}
+
+# Fetch the committed candidate branch from the worktree's clone back into --repo-root.
+# Equivalent to `git fetch <clone> refs/heads/<branch>:refs/heads/<branch>` in --repo-root:
+# never uses --force or a '+' refspec, never touches HEAD/working tree/checked-out branch,
+# never modifies remotes, and never pushes to any remote.
+sync_branch_to_repo_root() {
+  REPO_ROOT_BRANCH_JSON="null"
+  REPO_ROOT_BRANCH_ERROR=""
+  [ -n "${REPO_ROOT:-}" ] || return 0
+  [ -n "${BRANCH:-}" ] || return 0
+  local clone_dir="${MAIN_CHECKOUT:-${IDENTITY_REPO_ROOT:-${CONSUMING_REPO_ROOT:-$PWD}}}"
+  local clone_common="" target_common="" clone_src="" fetch_err="" fetch_rc=0
+  clone_common="$(_repo_root_common_git_dir "$clone_dir")" || {
+    REPO_ROOT_BRANCH_ERROR="cannot resolve source clone git dir (${clone_dir})"
+    return 0
+  }
+  target_common="$(_repo_root_common_git_dir "$REPO_ROOT")" || {
+    REPO_ROOT_BRANCH_ERROR="cannot resolve --repo-root git dir (${REPO_ROOT})"
+    return 0
+  }
+  if [ "$target_common" = "$clone_common" ]; then
+    return 0
+  fi
+  clone_src="$(cd "$clone_dir" 2>/dev/null && pwd -P)" || clone_src="$clone_common"
+  # Permit only the local file transport for this rail-owned fetch from a canonical local path,
+  # even if the caller inherited HANDS_GIT_ENV (which blocks all protocols).
+  fetch_err="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+    GIT_ALLOW_PROTOCOL=file GIT_CONFIG_COUNT=0 \
+    git -C "$REPO_ROOT" -c protocol.file.allow=always -c core.fsmonitor=false -c gc.auto=0 \
+    fetch --no-tags --no-prune --no-recurse-submodules --no-write-fetch-head \
+    "$clone_src" "refs/heads/${BRANCH}:refs/heads/${BRANCH}" 2>&1)" || fetch_rc=$?
+  if [ "$fetch_rc" -eq 0 ]; then
+    REPO_ROOT_BRANCH_JSON="\"$(_flat_json_escape "$BRANCH")\""
+    REPO_ROOT_BRANCH_ERROR=""
+  else
+    fetch_err="$(printf '%s' "$fetch_err" | tr '\r\n' '  ' | sed 's/[[:space:]]\+/ /g; s/^ //; s/ $//')"
+    REPO_ROOT_BRANCH_JSON="null"
+    REPO_ROOT_BRANCH_ERROR="${fetch_err:-git fetch to --repo-root failed (rc=${fetch_rc})}"
+    printf 'dispatch-hetero: warn: repo_root_branch fetch failed: %s\n' "$REPO_ROOT_BRANCH_ERROR" >&2
+  fi
+  return 0
+}
+
 # ============================ R1 DETACH (setsid kill-survival) ============================
 # heartbeat_loop — periodic liveness beat to the ledger, keyed to the detached child's lease
 # (generation/nonce/pid). Immediate first beat, then every HEARTBEAT_SECS. Runs backgrounded
@@ -9832,6 +9913,9 @@ detached_main() {
       OUTCOME_EXIT=1
     fi
   fi
+  if [ "$OUTCOME_STATUS" = "committed" ]; then
+    sync_branch_to_repo_root
+  fi
   # Build the SAME outcome JSON the inline path would print, and land it atomically.
   local json; json="$(emit "$OUTCOME_STATUS" "$OUTCOME_COMMIT" "$OUTCOME_FILES" "$OUTCOME_INS" "$OUTCOME_DEL" "$OUTCOME_WT" "$OUTCOME_ERR")"
   local payload_tmp="$RESULT_FILE.payload.$$"
@@ -9900,6 +9984,7 @@ dispatch_detached_run() {
     declare -p MAIN_CHECKOUT_FP_EXCLUDE_PREFIXES 2>/dev/null || true
     declare -p MAIN_CHECKOUT_FP_EXCLUDE_PATHS 2>/dev/null || true
     declare -p WRAPPER_COMMITTED WRAPPER_SECRET_REJECTED WRAPPER_SECRET_FILES_JSON WRAPPER_SECRET_ERROR 2>/dev/null || true
+    declare -p REPO_ROOT REPO_ROOT_BRANCH_JSON REPO_ROOT_BRANCH_ERROR 2>/dev/null || true
     declare -p SCRATCH SCRATCH_DIR SCRATCH_WORK_DIR SCRATCH_REJECTED_FILE SCRATCH_FINAL_PROMPT SCRATCH_HOME SCRATCH_CONFIG_DIR SCRATCH_FILES WORKER_CWD 2>/dev/null || true
     declare -p DETACH_PRECLAIM_GEN DETACH_PRECLAIM_NONCE 2>/dev/null
     declare -p _CONT_WO_CLAIMED_ROOT _CONT_WO_CLAIMED_STAGE _CONT_WO_PARENT_TRANSFERRED 2>/dev/null
@@ -9926,7 +10011,7 @@ dispatch_detached_run() {
     # detached_main releases the local lease and runs the fixture-literal advisory; both must cross the setsid boundary.
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f agy_print_timeout agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds run_worker run_agent compute_artifacts capture_structured_provider_error _prefer_structured_classified_error passive_capture \
-      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture classify_outcome _emit_question_waiting_event heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks grok_boundary_foreign_ignored check_main_checkout_boundary grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate \
+      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture classify_outcome _emit_question_waiting_event _repo_root_common_git_dir sync_branch_to_repo_root heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks grok_boundary_foreign_ignored check_main_checkout_boundary grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate \
       capture_scratch_files _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \
@@ -10108,6 +10193,9 @@ if ! _cont_finalize_or_die; then
   OUTCOME_EXIT=1
   emit "$OUTCOME_STATUS" "$OUTCOME_COMMIT" "$OUTCOME_FILES" "$OUTCOME_INS" "$OUTCOME_DEL" "$OUTCOME_WT" "$OUTCOME_ERR"
   exit 1
+fi
+if [ "$OUTCOME_STATUS" = "committed" ]; then
+  sync_branch_to_repo_root
 fi
 emit "$OUTCOME_STATUS" "$OUTCOME_COMMIT" "$OUTCOME_FILES" "$OUTCOME_INS" "$OUTCOME_DEL" "$OUTCOME_WT" "$OUTCOME_ERR"
 [ -z "${HETERO_FLEET_TASK_ID:-}" ] || node "$SELF_DIR/lib/dispatch-strike.js" --task "$HETERO_FLEET_TASK_ID" >&2 || true

@@ -593,11 +593,29 @@ function isForemanMarker(marker) {
 // One explicit, single read of the dispatch status tool is not a poll: `node [dir/]dispatch-status.js --run <literal id>`
 // (or --list), optionally piped into head/tail/jq/wc/grep/cut. Anything that loops, sleeps, chains a second
 // statement, expands a variable or substitutes a command is not covered and stays under the poll rules.
-const SINGLE_STATUS_READ_RE = /^\s*node\s+(?:[\w./-]*\/)?dispatch-status\.js\s+(?:--run\s+[A-Za-z0-9][A-Za-z0-9._-]*|--list)(?:\s+--(?:json|dir\s+[\w./-]+|stall-secs\s+\d+))*\s*(?:\|\s*(?:head|tail|jq|wc|grep|cut)(?:\s+[-\w.'"=|:\/]+)*\s*)*$/;
+const SINGLE_STATUS_HEAD_RE = /^\s*node\s+(?:\.\/|\.\.\/)*scripts\/dispatch-status\.js\s+(?:--run\s+[A-Za-z0-9][A-Za-z0-9._-]*|--list)(?:\s+--(?:json|dir\s+[\w./-]+|stall-secs\s+\d+))*\s*$/;
+// Every pipeline stage must itself be on the allowlist; tail never follows (-f/-F/--follow, incl. combined short flags).
+const SINGLE_STATUS_STAGE_RE = /^\s*(?:head|tail|grep|jq|wc)(?:\s+[-\w.'"=:\/]+)*\s*$/;
+function repoRoots() {
+  const roots = [process.env.CLAUDE_PLUGIN_ROOT, process.env.CLAUDE_PROJECT_DIR, process.cwd()];
+  return roots.filter((r) => r && r.startsWith('/')).map((r) => r.replace(/\/+$/, ''));
+}
 function isSingleStatusRead(text) {
-  const t = String(text).trim();
-  if (/[;&`$\n(){}<>]|\|\|/.test(t.replace(/'[^']*'/g, "''").replace(/"[^"]*"/g, '""'))) return false;
-  return SINGLE_STATUS_READ_RE.test(t);
+  let t = String(text).trim();
+  if (/[;&`\n(){}<>]|\|\|/.test(t.replace(/'[^']*'/g, "''").replace(/"[^"]*"/g, '""'))) return false;
+  // Only the repo's own scripts/dispatch-status.js: $CLAUDE_PLUGIN_ROOT or an absolute repo-root prefix become a relative path.
+  t = t.replace(/^node\s+"?\$\{?CLAUDE_PLUGIN_ROOT\}?\/scripts\//, 'node scripts/');
+  for (const root of repoRoots()) {
+    if (t.startsWith(`node ${root}/scripts/`)) { t = `node scripts/${t.slice(`node ${root}/scripts/`.length)}`; break; }
+  }
+  if (t.includes('$')) return false;
+  const stages = t.split('|');
+  if (!SINGLE_STATUS_HEAD_RE.test(stages[0])) return false;
+  for (const st of stages.slice(1)) {
+    if (!SINGLE_STATUS_STAGE_RE.test(st)) return false;
+    if (/^\s*tail\b/.test(st) && /(?:^|\s)(?:-[a-zA-Z0-9]*[fF][a-zA-Z0-9]*|--follow\S*|--retry)(?=\s|$)/.test(st)) return false;
+  }
+  return true;
 }
 
 function matchPollRule(cmd, background) {

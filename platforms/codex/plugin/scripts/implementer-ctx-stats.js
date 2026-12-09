@@ -90,6 +90,7 @@ function collectRuns({ runsDir, stateDirPath, resultsDir, since }) {
         r.reasoning = num(u.reasoning_tokens);
       }
       r.wall = num(o.wall_secs) ?? r.wall;
+      if (Array.isArray(o.per_request_tokens)) r.receiptReqs = o.per_request_tokens;
     }
   }
   if (resultsDir) {
@@ -221,6 +222,16 @@ function buildStats(opts) {
       requests_with_thinking_block: reqs.filter((q) => q.hasThinkBlock).length,
       stop_max_tokens: reqs.filter((q) => q.stop === 'max_tokens' || q.stop === 'model_context_window_exceeded').length,
     };
+    const receiptReqs = rs.flatMap((r) => (Array.isArray(r.receiptReqs) ? r.receiptReqs : []));
+    const receiptNum = (q, k) => (q && typeof q[k] === 'number' && Number.isFinite(q[k]) ? q[k] : null);
+    o.per_request_receipt = {
+      n_runs_with_receipt: rs.filter((r) => Array.isArray(r.receiptReqs) && r.receiptReqs.length > 0).length,
+      n: receiptReqs.length,
+      n_usage_null: receiptReqs.filter((q) => receiptNum(q, 'input_tokens') === null && receiptNum(q, 'cached_input_tokens') === null && receiptNum(q, 'output_tokens') === null).length,
+      input_tokens: dist(receiptReqs.map((q) => receiptNum(q, 'input_tokens')), [50, 90]),
+      cached_input_tokens: dist(receiptReqs.map((q) => receiptNum(q, 'cached_input_tokens')), [50, 90]),
+      output_tokens: dist(receiptReqs.map((q) => receiptNum(q, 'output_tokens')), [50, 90]),
+    };
     o.per_task = {
       peak_ctx_last3: dist(ts.map((t) => Math.max(...t.reqs.slice(-3).map((q) => q.in + q.cr + q.cc))), [50, 90]),
       turns: dist(ts.map((t) => t.reqs.length), [50, 90]),
@@ -238,6 +249,7 @@ function buildStats(opts) {
     if (rs.length && !ts.length && !rs.some((r) => r.turns != null)) missing.push('num_turns_missing');
     if (rs.length && !o.per_request.requests_with_thinking_tokens && !withU.some((r) => r.reasoning != null)) missing.push('reasoning_tokens_missing');
     if (!ts.length && rs.length) missing.push('per_request_tokens_missing');
+    if (rs.length && o.per_request_receipt.n === 0) missing.push('per_request_receipt_missing');
     if (rs.length && !/^sonnet-subagent/.test(e) && !rs.some((r) => r.end != null)) missing.push('end_time_missing');
     o.missing = missing;
     result.engines[e] = o;
@@ -263,6 +275,14 @@ function renderMd(r) {
       rq.n ? fmt(rq.thinking_tokens_share_of_output) + ' (有思考 token 的請求 ' + rq.requests_with_thinking_tokens + '/' + rq.n + ')' : (pr.reasoning_tokens_n ? '有欄 n=' + pr.reasoning_tokens_n : '缺 token 欄' + (Object.keys(o.effort_counts).length ? '; manifest effort=' + Object.entries(o.effort_counts).map(([k, v]) => k + ':' + v).join(',') : '')),
       o.concurrency.intervals ? (o.concurrency.typical == null ? '—' : o.concurrency.typical) + '/' + (o.concurrency.peak == null ? '—' : o.concurrency.peak) + ' (n=' + o.concurrency.intervals + ')' : '缺',
       (o.status_truncated + rq.stop_max_tokens) + ' (status truncated=' + o.status_truncated + ', stop max_tokens/ctx=' + rq.stop_max_tokens + ')'].join(' | ') + ' |');
+  }
+  L.push('', '每請求（收據 per_request_tokens）：');
+  for (const [e, o] of Object.entries(r.engines)) {
+    const p = o.per_request_receipt;
+    L.push('- ' + e + ': n=' + p.n + ' usage缺=' + p.n_usage_null + ' n_runs_with_receipt=' + p.n_runs_with_receipt
+      + ' input ' + dstr(p.input_tokens, ['p50', 'p90', 'max'])
+      + ' cached ' + dstr(p.cached_input_tokens, ['p50', 'p90', 'max'])
+      + ' output ' + dstr(p.output_tokens, ['p50', 'p90', 'max']));
   }
   L.push('', '全引擎同時在跑的實作者：常態=' + fmt(r.overall_concurrency.typical) + ' 尖峰=' + fmt(r.overall_concurrency.peak) + ' (有起訖的 run=' + r.overall_concurrency.intervals + ')', '', '缺欄位（固定代碼）：');
   for (const [e, o] of Object.entries(r.engines)) if (o.missing.length) L.push('- ' + e + ': ' + o.missing.join(', '));

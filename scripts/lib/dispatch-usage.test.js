@@ -71,6 +71,31 @@ test('validation rejects each broken row (negative controls)', () => {
   assert.strictEqual(U.validateRow(ccOk), null);
 });
 
+test('per_request_tokens is copied and re-whitelisted; absent stays null; usage null is not zero', () => {
+  const result = {
+    runner: 'cc-shim',
+    model: 'm',
+    usage: null,
+    per_request_tokens: [
+      { model: 'good-model', ts: 10, input_tokens: 4, cached_input_tokens: null, output_tokens: 2, stream: true, extra: 'SECRET-PROMPT-XYZ', text: 'leak' },
+      { model: 'bad model', ts: -1, input_tokens: '3', cached_input_tokens: 1.5, output_tokens: null, stream: false, note: 'nope' },
+    ],
+  };
+  const r = rowOf(result, { provider_session_id: 'sess' });
+  assert.strictEqual(r.usage.input_tokens, null);
+  assert.strictEqual(r.usage.output_tokens, null);
+  assert.ok(!Object.values(r.usage).includes(0));
+  assert.deepStrictEqual(r.per_request_tokens, [
+    { model: 'good-model', ts: 10, input_tokens: 4, cached_input_tokens: null, output_tokens: 2, stream: true },
+    { model: null, ts: null, input_tokens: null, cached_input_tokens: null, output_tokens: null, stream: null },
+  ]);
+  assert.ok(!JSON.stringify(r.per_request_tokens).includes('SECRET-PROMPT-XYZ'));
+  assert.strictEqual(U.validateRow(r), null);
+  const absent = rowOf({ runner: 'grok', model: 'm', usage: { input_tokens: 1 } });
+  assert.strictEqual(absent.per_request_tokens, null);
+  assert.strictEqual(U.validateRow(absent), null);
+});
+
 test('role outside the enum folds to other', () => {
   assert.strictEqual(rowOf({ runner: 'grok', model: 'm' }, { role: 'whatever' }).role, 'other');
   assert.strictEqual(rowOf({ runner: 'grok', model: 'm' }, { role: 'plan-review' }).role, 'plan-review');
@@ -153,6 +178,7 @@ test('CLI: appends one row, exit 0 even when it cannot write, off switch writes 
   fs.writeFileSync(bin, '#!/bin/sh\nprintf "address: a/b/c\\nnamespace: nsx\\ncourier: cx\\n"\n', { mode: 0o755 });
   const env = Object.assign({}, process.env, { AUTOPILOT_STATE_DIR: live, FLEET_BIN: bin, AUTOPILOT_DISPATCH_LANE: 'lane-x', AUTOPILOT_UPSTREAM_TASK_ID: 't-1' });
   delete env.AUTOPILOT_DISPATCH_USAGE;
+  delete env.DISPATCH_QUIET;
   const cli = path.join(__dirname, 'dispatch-usage.js');
   const run = (args, e) => spawnSync(process.execPath, [cli, 'append', ...args], { env: e || env, encoding: 'utf8' });
   const r = run(['--from-result', resFile, '--role', 'implementer', '--wall-secs', '12', '--ended-at', '1793000000']);
@@ -235,6 +261,7 @@ function startEnv(dir) {
   const env = Object.assign({}, process.env, { AUTOPILOT_STATE_DIR: live, FLEET_BIN: '/bin/false', HOME: dir, CLAUDE_CONFIG_DIR: cfg });
   delete env.AUTOPILOT_DISPATCH_USAGE;
   delete env.AUTOPILOT_ACCOUNT;
+  delete env.DISPATCH_QUIET;
   return { live, cfg, env };
 }
 

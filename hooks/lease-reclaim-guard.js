@@ -31,18 +31,27 @@ function mode(env) {
   return v === 'off' || v === 'warn' ? v : 'deny';
 }
 
-// True only when fleet task show succeeds and the ticket is an active P0. Any failure denies as before.
-function isActiveP0(taskId, env) {
+// Returns 'p0' | 'parked' when fleet task show succeeds and the ticket is exempt, else ''.
+function isExempt(taskId, env) {
   try {
     const r = require('../scripts/lib/task-show-cache.js').readTaskShow(taskId, { env, bin: L.fleetBin(env), spawn: () => spawnSync(L.fleetBin(env), ['task', 'show', taskId, '--json'], {
       encoding: 'utf8', timeout: 3000, env, maxBuffer: 8 * 1024 * 1024,
     }) });
-    if (!r || r.status !== 0 || typeof r.stdout !== 'string') return false;
+    if (!r || r.status !== 0 || typeof r.stdout !== 'string') return '';
     const obj = JSON.parse(r.stdout);
-    return obj.priority === 'P0' && obj.ended_at_ms === null;
+    if (obj.priority === 'P0' && obj.ended_at_ms === null) return 'p0';
+    if (obj.state === 'waiting' && typeof obj.waiting_on === 'string' && /^[a-z_]+:\S/.test(obj.waiting_on)) return 'parked';
+    return '';
   } catch {
-    return false;
+    return '';
   }
+}
+
+function writeExemptNote(taskId, reason) {
+  const note = reason === 'p0'
+    ? `lease-reclaim-guard: P0 task ${taskId} exempt from reclaim\n`
+    : `lease-reclaim-guard: task ${taskId} parked (waiting) exempt from reclaim\n`;
+  process.stderr.write(note);
 }
 
 // Seat dispatch on: 15 minutes after the last heartbeat, reclaim this subagent.
@@ -57,8 +66,9 @@ function heartbeatReclaim(payload, agentId, env) {
   if (!seatDispatch.reclaimDue(opened, progressAt, Date.now())) return '';
   const taskId = L.boundTaskId(payload);
   if (!taskId) return '';
-  if (isActiveP0(taskId, env)) {
-    process.stderr.write(`lease-reclaim-guard: P0 task ${taskId} exempt from reclaim\n`);
+  const exempt = isExempt(taskId, env);
+  if (exempt) {
+    writeExemptNote(taskId, exempt);
     return '';
   }
   return MESSAGE;
@@ -85,8 +95,9 @@ function check(payload, env = process.env) {
     if (!rec || typeof rec !== 'object' || rec.reason !== 'no_progress') return '';
     if (typeof rec.task_id !== 'string' || !rec.task_id) return '';
     if (L.boundTaskId(payload) !== rec.task_id) return '';
-    if (isActiveP0(rec.task_id, env)) {
-      process.stderr.write(`lease-reclaim-guard: P0 task ${rec.task_id} exempt from reclaim\n`);
+    const exempt = isExempt(rec.task_id, env);
+    if (exempt) {
+      writeExemptNote(rec.task_id, exempt);
       return '';
     }
     return MESSAGE;

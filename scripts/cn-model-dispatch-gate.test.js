@@ -58,12 +58,12 @@ function startModelsServer(models) {
 }
 
 test('(a) local qwen with cwd inside a private git checkout is allowed', async () => {
-  const srv = await startModelsServer(['Qwen2.5-Coder-32B']);
+  const srv = await startModelsServer(['Qwen4-35B-A3B']);
   try {
     fixture((root) => {
       const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);
       const config = path.join(root, 'config.json'); fs.writeFileSync(config, '{}');
-      const got = check({ runner: 'cc-shim', model: 'qwen', endpoint: 'qwen_local', cwd, files: [prompt], env: { ...endpointEnv('qwen_local', srv.url), XDG_RUNTIME_DIR: RT, AUTOPILOT_CONFIG: config } });
+      const got = check({ runner: 'cc-shim', model: 'qwen', endpoint: 'qwen4_35b_local', cwd, files: [prompt], env: { ...endpointEnv('qwen4_35b_local', srv.url), XDG_RUNTIME_DIR: RT, AUTOPILOT_CONFIG: config } });
       assert.equal(got.allowed, true);
     });
   } finally { srv.close(); }
@@ -293,12 +293,12 @@ test('(f4) isRosterLanHost takes canonical dotted decimal only (defence if a cal
   assert.equal(isRosterLanHost(ip(8, 8, 8, 8)), false);
 });
 test('(f5) roster local engine with matching /models id is allowed (case-insensitive)', async () => {
-  const srv = await startModelsServer(['GLM-4.7-Flash']);
+  const srv = await startModelsServer(['qwen4-35b-a3b']);
   try {
     fixture((root) => {
       const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);
       const config = path.join(root, 'config.json'); fs.writeFileSync(config, '{}');
-      const got = check({ runner: 'cc-shim', model: 'glm', endpoint: 'glm_local', cwd, files: [prompt], env: { ...endpointEnv('glm_local', srv.url), XDG_RUNTIME_DIR: RT, AUTOPILOT_CONFIG: config } });
+      const got = check({ runner: 'cc-shim', model: 'qwen', endpoint: 'qwen4_35b_local', cwd, files: [prompt], env: { ...endpointEnv('qwen4_35b_local', srv.url), XDG_RUNTIME_DIR: RT, AUTOPILOT_CONFIG: config } });
       assert.equal(got.allowed, true);
     });
   } finally { srv.close(); }
@@ -309,7 +309,7 @@ test('(f6) roster local engine with mismatching /models id is refused local_name
     fixture((root) => {
       const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);
       const config = path.join(root, 'config.json'); fs.writeFileSync(config, '{}');
-      const got = check({ runner: 'cc-shim', model: 'qwen', endpoint: 'qwen_local', cwd, files: [prompt], env: { ...endpointEnv('qwen_local', srv.url), XDG_RUNTIME_DIR: RT, AUTOPILOT_CONFIG: config } });
+      const got = check({ runner: 'cc-shim', model: 'qwen', endpoint: 'qwen4_35b_local', cwd, files: [prompt], env: { ...endpointEnv('qwen4_35b_local', srv.url), XDG_RUNTIME_DIR: RT, AUTOPILOT_CONFIG: config } });
       assert.equal(got.allowed, false);
       assert.equal(got.cls, 'local_name_model_mismatch');
       assert.match(got.line, /^cn_model_dispatch_barred \S+ local_name_model_mismatch \(/);
@@ -356,11 +356,11 @@ test('(f9) a planted cache file that is group/other-writable is ignored, so a de
   const file = path.join(rt, `cn-gate-models-${crypto.createHash('sha256').update(base).digest('hex').slice(0, 24)}.json`);
   fs.writeFileSync(file, JSON.stringify({ ts: Date.now(), ids: ['Qwen4-35B-A3B'] }), { mode: 0o666 });
   fs.chmodSync(file, 0o666);
-  const got = verifyLocalEndpoint({ base_url: base }, { kind: 'engine', expected_model: 'qwen4-35b-a3b' }, { XDG_RUNTIME_DIR: rt });
+  const got = verifyLocalEndpoint({ base_url: base }, { kind: 'engine', expected_models: ['qwen4-35b-a3b'] }, { XDG_RUNTIME_DIR: rt });
   assert.equal(got.allowed, false);
   assert.equal(got.cls, 'local_name_unverified');
   fs.chmodSync(file, 0o600);
-  assert.equal(verifyLocalEndpoint({ base_url: base }, { kind: 'engine', expected_model: 'qwen4-35b-a3b' }, { XDG_RUNTIME_DIR: rt }).allowed, true, 'same file at 0600 owned by this uid is a valid cache hit');
+  assert.equal(verifyLocalEndpoint({ base_url: base }, { kind: 'engine', expected_models: ['qwen4-35b-a3b'] }, { XDG_RUNTIME_DIR: rt }).allowed, true, 'same file at 0600 owned by this uid is a valid cache hit');
 }));
 
 test('(f10) qwen4_35b_local refuses a server whose ids only share the family prefix (cloud-style id)', async () => {
@@ -371,5 +371,43 @@ test('(f10) qwen4_35b_local refuses a server whose ids only share the family pre
     const rt = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'cn-f10-'));
     const got = verifyLocalEndpoint({ base_url: srv.url }, meta, { XDG_RUNTIME_DIR: rt });
     assert.equal(got.cls, 'local_name_model_mismatch');
+  } finally { srv.close(); }
+});
+
+test('(f11) qwen4_35b_local refuses cloud ids like qwen-max / qwen-plus / glm-4-plus (exact match only)', async () => {
+  const { verifyLocalEndpoint } = require('./lib/cn-model-dispatch-gate.js');
+  const meta = JSON.parse(fs.readFileSync(path.join(__dirname, 'lib', 'local-sandbox-endpoints.json'), 'utf8')).endpoint_meta.qwen4_35b_local;
+  const srv = await startModelsServer(['qwen-max', 'qwen-plus', 'glm-4-plus']);
+  try {
+    const rt = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'cn-f11-'));
+    const got = verifyLocalEndpoint({ base_url: srv.url }, meta, { XDG_RUNTIME_DIR: rt });
+    assert.equal(got.allowed, false);
+    assert.equal(got.cls, 'local_name_model_mismatch');
+  } finally { srv.close(); }
+});
+
+test('(f12) base_url without /v1 suffix still probes /v1/models and is allowed', async () => {
+  const srv = await startModelsServer(['Qwen4-35B-A3B']);
+  try {
+    fixture((root) => {
+      const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);
+      const config = path.join(root, 'config.json'); fs.writeFileSync(config, '{}');
+      const baseNoV1 = srv.url.replace(/\/v1$/, '');
+      const got = check({ runner: 'cc-shim', model: 'qwen', endpoint: 'qwen4_35b_local', cwd, files: [prompt], env: { ...endpointEnv('qwen4_35b_local', baseNoV1), XDG_RUNTIME_DIR: RT, AUTOPILOT_CONFIG: config } });
+      assert.equal(got.allowed, true);
+    });
+  } finally { srv.close(); }
+});
+
+test('(f13) glm_local on a loopback fake server serving glm-4.7-flash is refused local_name_unverified', async () => {
+  const srv = await startModelsServer(['glm-4.7-flash']);
+  try {
+    fixture((root) => {
+      const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);
+      const config = path.join(root, 'config.json'); fs.writeFileSync(config, '{}');
+      const got = check({ runner: 'cc-shim', model: 'glm', endpoint: 'glm_local', cwd, files: [prompt], env: { ...endpointEnv('glm_local', srv.url), XDG_RUNTIME_DIR: RT, AUTOPILOT_CONFIG: config } });
+      assert.equal(got.allowed, false);
+      assert.equal(got.cls, 'local_name_unverified');
+    });
   } finally { srv.close(); }
 });

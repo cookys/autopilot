@@ -164,6 +164,7 @@ dispatch_case() {
       --endpoint gpu1 --sandbox bwrap --worktree-parent "$WTS" \
       "$@" >"$out" 2>"$err" < /dev/null) || CASE_RC=$?
   CASE_ERR="$(cat "$err" 2>/dev/null || true)"
+  CASE_OUT="$(cat "$out" 2>/dev/null || true)"
   CASE_JSON="$(result_line "$out")"
 }
 
@@ -178,6 +179,7 @@ bwrap_worker_line() {
 # --- (0) default (no --allow-cloud-fallback / AUTOPILOT_ALLOW_CLOUD_FALLBACK=1) fails closed ---
 dispatch_case default_no_fb "$SRV_PORT" busy "$CFG_FB"
 assert_eq "$CASE_RC" "1" "(0) busy without --allow-cloud-fallback exits 1"
+case "$CASE_OUT" in engine_unavailable:*) ;; *) fail "(0) first line is engine_unavailable: $(printf '%s' "$CASE_OUT" | head -n 1)" ;; esac
 assert_eq "$(jget "$CASE_JSON" status)" "engine_unavailable" "(0) busy without opt-in stays engine_unavailable"
 assert_eq "$(jget "$CASE_JSON" fell_back)" "null" "(0) no fell_back without opt-in"
 [ ! -s "$AGY_ARGV_LOG" ] || fail "(0) agy must not run without opt-in"
@@ -196,6 +198,7 @@ assert_eq "$(jget "$CASE_JSON" probe.decision)" "unreachable" "(0b) probe decisi
 
 # --- (1) 503 with --allow-cloud-fallback re-dispatches to the named cloud seat, same bwrap, fell_back written ---
 dispatch_case busy "$SRV_PORT" busy "$CFG_FB" --allow-cloud-fallback
+case "$CASE_OUT" in actual_engine:*) ;; *) fail "(1) opt-in first line is actual_engine: $(printf '%s' "$CASE_OUT" | head -n 1)" ;; esac
 assert_neq "$(jget "$CASE_JSON" status)" "engine_unavailable" "(1) 503 must not end as engine_unavailable (rc=$CASE_RC stderr=$(printf '%s' "$CASE_ERR" | tail -c 500))"
 assert_eq "$(jget "$CASE_JSON" runner)" "agy" "(1) the result runner is the cloud rung"
 assert_eq "$(jget "$CASE_JSON" fell_back.to_rung)" "gemini-4-carbon-high/high@agy" "(1) fell_back names the cloud rung"

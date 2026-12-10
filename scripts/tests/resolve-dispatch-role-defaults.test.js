@@ -17,7 +17,8 @@ function run(args, extraEnv = {}) {
     env: { ...process.env, AUTOPILOT_POOL_MECH_ROUTE: '0', ...extraEnv },
     encoding: 'utf8',
   });
-  return JSON.parse(out.trim());
+  const line = out.trim().split(/\n/).reverse().find((l) => l.trim().startsWith('{'));
+  return JSON.parse(line);
 }
 
 test('unset engine: implementer and --tree resolve to grok-4.7 low', () => {
@@ -74,7 +75,8 @@ test('hands uses healthy local model and falls back to haiku', async (t) => {
     AUTOPILOT_ENDPOINT_GLM_LOCAL_URL: 'http://127.0.0.1:'+server.address().port };
   async function role(name) {
     const { stdout } = await exec('bash', [RESOLVE, '--role', name], { env, cwd: ROOT });
-    return JSON.parse(stdout);
+    const line = stdout.trim().split(/\n/).reverse().find((l) => l.trim().startsWith('{'));
+    return JSON.parse(line);
   }
   const got = await role('hands');
   assert.equal(got.runner, 'local');
@@ -84,7 +86,16 @@ test('hands uses healthy local model and falls back to haiku', async (t) => {
   assert.equal((await role('hands')).model, 'haiku');
   env.AUTOPILOT_LOCAL_FIRST = '1';
   status = 503;
-  assert.equal((await role('hands')).model, 'haiku');
+  await assert.rejects(role('hands'));
+  let failed = '';
+  try { await role('hands'); } catch (err) { failed = `${err.stdout || ''}`; }
+  assert.match(failed, /^engine_unavailable: /);
+  env.AUTOPILOT_ALLOW_CLOUD_FALLBACK = '1';
+  const fell = await exec('bash', [RESOLVE, '--role', 'hands'], { env, cwd: ROOT });
+  const fellBody = JSON.parse(fell.stdout.trim().split(/\n/).reverse().find((l) => l.trim().startsWith('{')));
+  const fellRunner = fellBody.runner || 'cloud';
+  assert.ok(fell.stdout.startsWith(`actual_engine: ${fellRunner}/${fellBody.model} `), fell.stdout.split('\n')[0]);
+  assert.equal(fellBody.model, 'haiku');
 });
 
 async function probedHands(t, extraEnv, args = []) {
@@ -105,23 +116,37 @@ async function probedHands(t, extraEnv, args = []) {
   } });
 }
 
+async function capture(promise) {
+  try { return await promise; }
+  catch (err) { return err; }
+}
+
 test('local-route-gate-input', async t => {
   // The endpoint is barred for transcript even when the caller supplies a different endpoint.
-  const result = await probedHands(t, { AUTOPILOT_POOL_MECH_ROUTE: '0', AUTOPILOT_LANE: '308' },
-    ['--endpoint', 'opus', '--data-class', 'transcript']);
+  const result = await capture(probedHands(t, { AUTOPILOT_POOL_MECH_ROUTE: '0', AUTOPILOT_LANE: '308' },
+    ['--endpoint', 'opus', '--data-class', 'transcript']));
   assert.match(result.stderr, /refused glm-5\.3-flash/);
-  assert.equal(JSON.parse(result.stdout).model, 'haiku');
-  const endpointCheck = await probedHands(t, { AUTOPILOT_POOL_MECH_ROUTE: '0',
-    AUTOPILOT_ENDPOINT_GLM_LOCAL_MODEL: 'opus' }, ['--endpoint', 'opus', '--data-class', 'transcript']);
+  assert.match(result.stdout, /^engine_unavailable: /);
+  const allowedCloud = await probedHands(t, { AUTOPILOT_POOL_MECH_ROUTE: '0', AUTOPILOT_LANE: '308', AUTOPILOT_ALLOW_CLOUD_FALLBACK: '1' },
+    ['--endpoint', 'opus', '--data-class', 'transcript', '--allow-cloud-fallback']);
+  assert.match(allowedCloud.stdout, /^actual_engine: /);
+  assert.equal(JSON.parse(allowedCloud.stdout.trim().split(/\n/).reverse().find((l) => l.startsWith('{'))).model, 'haiku');
+  const endpointCheck = await capture(probedHands(t, { AUTOPILOT_POOL_MECH_ROUTE: '0',
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_MODEL: 'opus' }, ['--endpoint', 'opus', '--data-class', 'transcript']));
   assert.match(endpointCheck.stderr, /refused endpoint glm_local/);
-  assert.equal(JSON.parse(endpointCheck.stdout).model, 'haiku');
+  assert.match(endpointCheck.stdout, /^engine_unavailable: /);
   const allowed = await probedHands(t, { AUTOPILOT_POOL_MECH_ROUTE: '0', AUTOPILOT_LANE: '308' });
   assert.equal(JSON.parse(allowed.stdout).model, 'glm-5.3-flash');
 });
 
 test('rejected-local-fallback', async t => {
-  const result = await probedHands(t, { AUTOPILOT_POOL_MECH_ROUTE: '1',
-    AUTOPILOT_ACCOUNT: 'singularaion', AUTOPILOT_LANE: '308' }, ['--data-class', 'transcript']);
+  const result = await capture(probedHands(t, { AUTOPILOT_POOL_MECH_ROUTE: '1',
+    AUTOPILOT_ACCOUNT: 'singularaion', AUTOPILOT_LANE: '308' }, ['--data-class', 'transcript']));
   assert.match(result.stderr, /refused glm-5\.3-flash/);
-  assert.equal(JSON.parse(result.stdout).source, 'pool-route');
+  assert.match(result.stdout, /^engine_unavailable: /);
+  const opted = await probedHands(t, { AUTOPILOT_POOL_MECH_ROUTE: '1',
+    AUTOPILOT_ACCOUNT: 'singularaion', AUTOPILOT_LANE: '308', AUTOPILOT_ALLOW_CLOUD_FALLBACK: '1' },
+    ['--data-class', 'transcript', '--allow-cloud-fallback']);
+  assert.match(opted.stdout, /^actual_engine: /);
+  assert.equal(JSON.parse(opted.stdout.trim().split(/\n/).reverse().find((l) => l.startsWith('{'))).source, 'pool-route');
 });

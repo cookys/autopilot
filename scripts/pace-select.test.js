@@ -1198,7 +1198,7 @@ test('(seat-fallback cn) reviewer fallback drops every barred Chinese-model rung
   }
 }));
 
-test('(seat-fallback d) implementer default policy retreats along priority.implementer without codex', () => withEnv({ AUTOPILOT_PACE_FILE: MISSING_PACE }, () => {
+test('(seat-fallback d) unset on_engine_unavailable fails closed; explicit cloud-fallback still retreats', () => withEnv({ AUTOPILOT_PACE_FILE: MISSING_PACE }, () => {
   const chainAll = implementerFallbackChain({});
   assert.deepEqual(chainAll.map((r) => r.key), ['agy', 'grok', 'glm']);
   assert.equal(chainAll[0].model, 'gemini-4-hydrogen-low');
@@ -1276,12 +1276,10 @@ test('(seat-fallback d) implementer default policy retreats along priority.imple
         implementer_endpoint: 'qwen_local',
       },
     });
-    assert.equal(callsQwen.length, 2);
-    assert.equal(outQwen.engine_unavailable.policy, 'cloud-fallback');
-    assert.equal(outQwen.engine_unavailable.cloud_fallback_exhausted, true);
-    assert.equal(flagOf(callsQwen[1], '--runner'), 'agy');
-    assert.equal(flagOf(callsQwen[1], '--model'), 'gemini-4-hydrogen-low');
-    assert.notEqual(flagOf(callsQwen[1], '--runner'), 'codex');
+    assert.equal(callsQwen.length, 1);
+    assert.equal(outQwen.engine_unavailable.policy, 'ask');
+    assert.equal(outQwen.engine_unavailable.action, 'escalate');
+    assert.match(String(outQwen.implementation.error || ''), /engine unavailable \(endpoint_unreachable\)/);
 
     // Case 2: agy seat unavailable with unset policy -> retreats to grok (grok-4.7).
     const callsAgy = [];
@@ -1325,10 +1323,7 @@ test('(seat-fallback d) implementer default policy retreats along priority.imple
         implementer_runner: 'agy',
       },
     });
-    assert.equal(callsAgy.length, 2);
-    assert.equal(flagOf(callsAgy[1], '--runner'), 'grok');
-    assert.equal(flagOf(callsAgy[1], '--model'), 'grok-4.7');
-    assert.equal(flagOf(callsAgy[1], '--endpoint'), '');
+    assert.equal(callsAgy.length, 1);
 
     // Case 3: explicit roster.on_engine_unavailable = 'ask' still escalates without retreating.
     const callsAsk = [];
@@ -1376,6 +1371,60 @@ test('(seat-fallback d) implementer default policy retreats along priority.imple
     assert.equal(callsAsk.length, 1);
     assert.equal(outAsk.engine_unavailable.policy, 'ask');
     assert.equal(outAsk.engine_unavailable.action, 'escalate');
+
+    // Explicit roster cloud-fallback still retreats once.
+    const callsFb = [];
+    const engineFb = new AutopilotEngine({
+      clock: () => 1782864000000,
+      implementationDispatcher(args) {
+        callsFb.push(args);
+        const first = callsFb.length === 1;
+        return {
+          error: null,
+          status: first ? 1 : 0,
+          signal: null,
+          stdout: '',
+          stderr: '',
+          parseError: null,
+          result: first ? {
+            status: 'engine_unavailable',
+            runner: 'cc-shim',
+            model: 'Qwen3.8-27B-QUASAR-NVFP4',
+            commit: null,
+            base,
+            branch: 'feat/explicit-fb',
+            files_changed: 0,
+            insertions: 0,
+            deletions: 0,
+            worktree: null,
+            agent_log: null,
+            error: 'engine unavailable (endpoint_unreachable): refused',
+          } : {
+            status: 'committed', runner: 'agy', model: 'gemini-4-hydrogen-low', branch: 'feat/explicit-fb',
+            base, commit: '2222222222222222222222222222222222222222',
+            files_changed: 1, insertions: 1, deletions: 0, worktree: null, agent_log: null, error: null,
+          },
+        };
+      },
+    });
+    const outFb = engineFb.implementTask({
+      promptFile,
+      branch: 'feat/explicit-fb',
+      base,
+      runId: 'run-fb-d4',
+      implementationRound: 1,
+      extraImplementationArgs: ['--endpoint', 'qwen_local'],
+      roster: {
+        implementer_engine: 'Qwen3.8-27B-QUASAR-NVFP4',
+        implementer_effort: 'high',
+        implementer_runner: 'cc-shim',
+        implementer_endpoint: 'qwen_local',
+        on_engine_unavailable: 'cloud-fallback',
+      },
+    });
+    assert.equal(callsFb.length, 2);
+    assert.equal(flagOf(callsFb[1], '--runner'), 'agy');
+    assert.equal(outFb.status, 'committed');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

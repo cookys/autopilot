@@ -68,6 +68,8 @@ function isLocalHost(host, env) {
 function isRosterLanHost(host) {
   const o = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(String(host || ''));
   if (!o) return false;
+  // Only canonical dotted decimal (callers pass a WHATWG-normalized host); a leading zero would be octal to URL parsers.
+  if (o.slice(1).some((t) => t !== String(Number(t)))) return false;
   const [a, b, c, d] = o.slice(1).map(Number);
   if ([a, b, c, d].some((n) => n > 255)) return false;
   return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
@@ -412,5 +414,5 @@ function main(argv) {
   if (cmd === 'filter-ladder') { const r = filterLadder(rest, o); if (!r.kept.length && r.barred.length) { process.stderr.write(`${r.barred[0].line}\n`); return 2; } for (const x of r.kept) process.stdout.write(`${x}\n`); return 0; }
   process.stderr.write('usage: cn-model-dispatch-gate.js check|filter-ladder ...\n'); return 64;
 }
-module.exports = { BARRED_FAMILIES, tierAllowed, localEndpoints, TASK, CARD, familyOf, check, filterLadder, refusalLine, repoRootOf, isLocalHost, hostOf };
+module.exports = { BARRED_FAMILIES, tierAllowed, localEndpoints, TASK, CARD, familyOf, check, filterLadder, refusalLine, repoRootOf, isLocalHost, hostOf, isRosterLanHost };
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

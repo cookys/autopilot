@@ -110,6 +110,22 @@
 #                                              #   AUTOPILOT_ALLOW_CLOUD_FALLBACK=1). Default off:
 #                                              #   unavailable endpoints fail closed (exit 1,
 #                                              #   engine_unavailable) without switching to cloud.
+#       LOCAL-BUSY MINIMAX FALLBACK (operator 12-09): the unpinned implementer default seat is
+#                                              #   local (Qwen4, then 27b). When the local slot probe
+#                                              #   at selection time reports the slots full
+#                                              #   (no_free_slot) or the local engine unavailable
+#                                              #   (draining / endpoint not ready), the dispatch
+#                                              #   switches once to the cloud minimax seat — cc-shim +
+#                                              #   endpoint minimax + MiniMax-M3, the shed-route's
+#                                              #   existing minimax configuration, never kimi. The
+#                                              #   result JSON carries fell_back {trigger, error_class,
+#                                              #   to_rung, fallback {from,to,reason}} plus an
+#                                              #   actual_engine line on stdout; never a silent
+#                                              #   switch. A seat failing the shed-style pre-checks
+#                                              #   (resolve-endpoint, CN gate, data class) is not
+#                                              #   switched to and the refusal is printed on stderr.
+#                                              #   Off: AUTOPILOT_LOCAL_BUSY_MINIMAX_FALLBACK=0
+#                                              #   restores the pace fall-through.
 #       [--sandbox off|bwrap]                  # cc-shim only (any other runner is refused). bwrap: the worker
 #                                              #   runs inside bubblewrap with `/` read-only, so a write outside
 #                                              #   the worker's own directories fails BEFORE it lands (EROFS) instead of
@@ -818,6 +834,8 @@ SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 . "$SELF_DIR/lib/token-seat.sh"
 # --role-kit: validator wrapper (claude-native only). Sourced hard like account-state.sh.
 . "$SELF_DIR/lib/role-kit.sh"
+# Unset TMPDIR defaults to the fast data disk when the host has one (never the small root fs; lib/fast-tmp.sh).
+[ -r "$SELF_DIR/lib/fast-tmp.sh" ] && . "$SELF_DIR/lib/fast-tmp.sh" && autopilot_fast_tmp_default || true
 # A TMPDIR that is set but missing is made before anything below uses it (BL-0336); a failure prints its reason and the run carries on.
 if declare -F runs_tmpdir_ensure >/dev/null 2>&1; then runs_tmpdir_ensure || true; fi
 # Populate endpoint credential env from the canonical ~/.autopilot/endpoints.env (best-effort;
@@ -1013,6 +1031,9 @@ ORPHAN_LOG="$ORPHAN_STATE_DIR/autopilot-orphan-worktrees.log"
 MANIFEST_DIR_PATH=""
 if [ "${AUTOPILOT_DISPATCH_MANIFEST:-1}" != "0" ] && declare -F runs_dir_ensure >/dev/null 2>&1 && runs_dir_ensure; then MANIFEST_DIR_PATH="$RUNS_DIR_ENSURED"; fi
 DISPATCH_RUN_ID=""
+DISPATCH_CLOSEOUT_DONE=0
+DISPATCH_CLOSEOUT_ARMED=0
+CLOSEOUT_EMIT_JSON=""
 DISPATCH_STARTED_EPOCH=""
 MANIFEST_FILE=""
 MANIFEST_CONTAINMENT="plain"
@@ -1124,9 +1145,58 @@ codex_notes_copyback() {
   [ -n "$_dst" ] && export AUTOPILOT_EVIDENCE_NOTES="$_dst"
   return "$_rc"
 }
+# closeout() writes the per-run residue record and applies the outcome table.
+# The process that owns the worktree runs it (inline, or detached_main). A parent
+# that already transferred the worktree skips. A second call is a no-op.
+dispatch_residue_closeout() {
+  [ "${DISPATCH_CLOSEOUT_DONE:-0}" = 1 ] && return 0
+  if [ "${_CONT_WO_PARENT_TRANSFERRED:-0}" = 1 ] && [ "${IN_DETACHED_CHILD:-0}" != 1 ]; then
+    return 0
+  fi
+  [ "${DISPATCH_CLOSEOUT_ARMED:-0}" = 1 ] || return 0
+  DISPATCH_CLOSEOUT_DONE=1
+  local repo="${IDENTITY_REPO_ROOT:-}"
+  [ -n "$repo" ] || repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  [ -n "$repo" ] || return 0
+  local js="$SELF_DIR/lib/dispatch-residue.js"
+  [ -f "$js" ] || return 0
+  if [ -n "${WT_LOCK_FD:-}" ]; then
+    exec {WT_LOCK_FD}>&- 2>/dev/null || true
+    WT_LOCK_FD=""
+  fi
+  local integ="${BASE:-develop}"
+  case "$integ" in
+    origin/*) integ="${integ#origin/}" ;;
+    refs/heads/*) integ="${integ#refs/heads/}" ;;
+  esac
+  local outcome="${OUTCOME_STATUS:-interrupted}"
+  local -a extra=()
+  [ "${IN_DETACHED_CHILD:-0}" = 1 ] && extra+=(--detach-keep 1)
+  [ -n "${REUSE_WORKTREE:-}" ] && extra+=(--reuse 1)
+  [ -n "${RESUME_SESSION_ID:-}" ] && extra+=(--resume 1)
+  if [ "${KEEP:-0}" = 1 ]; then
+    extra+=(--keep 1)
+    [ -n "${RETENTION_EXPIRES_AT:-}" ] && extra+=(--lease-until "$RETENTION_EXPIRES_AT")
+  fi
+  [ -n "${DIRTY:-}" ] && extra+=(--dirty 1)
+  local tip="${OUTCOME_COMMIT:-}"
+  [ -n "$tip" ] || tip="${HEAD_SHA:-}"
+  local out=""
+  if ! out="$(timeout 30 node "$js" closeout --repo "$repo" --run "${DISPATCH_RUN_ID:-unknown}" \
+      --branch "${BRANCH:-}" --tip "$tip" --worktree "${OUTCOME_WT:-${WT:-}}" \
+      --outcome "$outcome" --integration-ref "$integ" --size "${DISPATCH_SIZE_VALUE:-}" \
+      "${extra[@]}" 2>>"${ORPHAN_LOG:-/dev/stderr}")"; then
+    printf 'dispatch-hetero: closeout fail-open (rc=%s)\n' "$?" >&2
+    return 0
+  fi
+  CLOSEOUT_EMIT_JSON="$out"
+  return 0
+}
+
 cleanup() {
   _cleanup_entry_rc=$?
   trap - EXIT
+  dispatch_residue_closeout || true
   declare -F hce_end >/dev/null 2>&1 && hce_end "$_cleanup_entry_rc"
   release_local_lease || true
   [ "${LOCAL_LEASE_GRANTED:-0}" -eq 1 ] && write_manifest "$$" 2>/dev/null || true
@@ -1809,6 +1879,10 @@ NODE
   if [ "${SCRATCH:-0}" -eq 1 ]; then
     tip_verify_fields="$tip_verify_fields, \"scratch\": {\"dir\": \"$(_flat_json_escape "${SCRATCH_DIR:-}")\", \"files\": ${SCRATCH_FILES:-0}, \"gate_result\": \"allowed\", \"rejected_manifest\": \"$(_flat_json_escape "${SCRATCH_REJECTED_FILE:-}")\"}"
   fi
+  local closeout_fields=""
+  if [ -n "${CLOSEOUT_EMIT_JSON:-}" ]; then
+    closeout_fields=", \"closeout\": ${CLOSEOUT_EMIT_JSON}"
+  fi
   hetero_log_fallback "$1"
   local _emit_json
   _emit_json="$(printf '{ "status": "%s", "runner": "%s", "model": "%s", "containment": "%s", "contained": %s, "branch": "%s", "base": "%s", "commit": %s, "files_changed": %s, "insertions": %s, "deletions": %s, "worktree": %s, "agent_log": "%s", "error": %s, "dispatcher_called": %s, "model_calls": %s, "mutation_attempts": %s, "gate_attempts": %s, "resources_created": %s, "zero_diff_receipt_digest": %s, "skill_mode_effective": "%s", "skills_injected": %s, "orphan_worktree": %s, "run_id": %s, "usage": %s, "num_turns": %s, "wall_secs": %s, "duplex": %s, "provider_session_id": %s, "provider_session_reused": %s, "worktree_reused": %s, "retention_lease": %s%s%s%s%s%s%s%s%s%s%s%s%s%s }\n' \
@@ -1822,7 +1896,7 @@ NODE
     "$run_id_json" "$usage_json" "$num_turns_json" "$wall_json" "$duplex_json" \
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields" "$identity_fields" \
-    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}")"
+    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}")"
   printf '%s\n' "$_emit_json"
   # dispatch_usage/1 ledger row (never affects the result or the exit code; see lib/dispatch-usage.js).
   printf '%s' "$_emit_json" | node "$SELF_DIR/lib/dispatch-usage.js" append --from-result - --role "${AUTOPILOT_DISPATCH_ROLE:-implementer}" \
@@ -3243,7 +3317,6 @@ process.stdout.write(JSON.stringify({
   return 1
 }
 
-
 # Implicit local default only: the slot was taken between the free-slot check and
 # the call. One re-exec onto the cloud default (grok-4.7). Explicit --runner local
 # never takes this path (IMPLICIT_LOCAL_DEFAULT stays 0).
@@ -3312,7 +3385,6 @@ NODE
   exec "$0" "${args[@]}" < /dev/null
   return 1
 }
-
 
 # Called only after emit returns, so identity restoration and the result row finish first.
 maybe_redispatch_cloud_busy() {
@@ -4269,7 +4341,76 @@ pace_cloud_fallback() {
   printf 'actual_engine: codex/ (requested %s/%s; reason pace_cloud_fallback)\n' "$_req_runner" "$_req_model"
   return 1
 }
-
+# Operator 12-09 fallback (Fleet-Task 01M99NQP8Z2JJ1959P3G58A98J): the implementer default seat
+# is local (Qwen4, then 27b). When the local slot probe at selection time reports the slots full
+# (no_free_slot) or the local engine unavailable (draining / endpoint not ready), switch once to
+# the cloud minimax seat — cc-shim + endpoint minimax + MiniMax-M3, the shed-route's existing
+# minimax configuration, never kimi. The switch is recorded in the result JSON (fell_back with
+# trigger and reason) and on stdout (actual_engine line); never silent. A seat that fails the
+# shed-route-style pre-checks (resolve-endpoint, CN gate, data class) is not switched to and the
+# refusal is printed; the normal pace fall-through continues. Off:
+# AUTOPILOT_LOCAL_BUSY_MINIMAX_FALLBACK=0.
+local_busy_minimax_fallback() { # $1 slot reason, $2 slot detail
+  [ "${AUTOPILOT_LOCAL_BUSY_MINIMAX_FALLBACK:-1}" != "0" ] || return 1
+  case "${1:-}" in no_free_slot|draining) ;; *) return 1 ;; esac
+  local _reason="$1" _detail="${2:-}"
+  local _fb_runner="cc-shim" _fb_model="MiniMax-M3" _fb_endpoint="minimax"
+  # Pre-checks mirror the shed route's minimax branch: never switch to a seat a later
+  # gate would refuse; the refusal is printed, never silent.
+  if ! bash "$SELF_DIR/resolve-endpoint.sh" "$_fb_endpoint" >/dev/null 2>&1; then
+    printf 'local-busy-minimax-fallback: skipped: resolve-endpoint %s failed\n' "$_fb_endpoint" >&2
+    return 1
+  fi
+  local _fb_gate_msg="" _fb_dc_msg=""
+  if ! _fb_gate_msg="$(node "$SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$_fb_runner" --model "$_fb_model" --endpoint "$_fb_endpoint" --cwd "$(pwd)" ${SOURCE_REPO:+--source-repo "$SOURCE_REPO"} --prompt-file "$PROMPT_FILE" 2>&1 >/dev/null)"; then
+    printf 'local-busy-minimax-fallback: skipped: cn gate refused (%s)\n' "${_fb_gate_msg:-rc_nonzero}" >&2
+    return 1
+  fi
+  if ! _fb_dc_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$PROMPT_FILE" --repo-dir "${SOURCE_REPO:-${REPO_ROOT:-$PWD}}" --engine "$_fb_model" --endpoint "$_fb_endpoint" 2>&1 >/dev/null)"; then
+    printf 'local-busy-minimax-fallback: skipped: data class refused (%s)\n' "${_fb_dc_msg:-rc_nonzero}" >&2
+    return 1
+  fi
+  # Build the record before the switch: a switch that cannot be recorded is a silent switch.
+  local _fb_from_model _fb_from_endpoint _fb_trigger _fb_to_rung
+  _fb_from_model="$(node -e 'try{const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.family||"qwen"))}catch{process.stdout.write("qwen")}' "${LOCAL_FALLBACK_JSON:-null}")"
+  _fb_from_endpoint="$(node -e 'try{const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.endpoint||"qwen_local"))}catch{process.stdout.write("qwen_local")}' "${LOCAL_FALLBACK_JSON:-null}")"
+  _fb_trigger="engine_unavailable"
+  case "$_detail" in *all_full*) _fb_trigger="local_slots_full" ;; esac
+  _fb_to_rung="${_fb_runner}/${_fb_model}#${_fb_endpoint}"
+  # node -e: argv[1] is the first argument (there is no script-path slot).
+  FELL_BACK_JSON="$(node -e '
+const fromModel = process.argv[1] || "qwen";
+const fromEndpoint = process.argv[2] || "qwen_local";
+const reason = process.argv[3] || "no_free_slot";
+const detail = process.argv[4] || "";
+const trigger = process.argv[5] === "local_slots_full" ? "local_slots_full" : "engine_unavailable";
+const toRung = process.argv[6];
+process.stdout.write(JSON.stringify({
+  from_runner: "local",
+  from_model: fromModel,
+  from_endpoint: fromEndpoint,
+  error_class: reason,
+  to_rung: toRung,
+  trigger: trigger,
+  detail: detail,
+  fallback: {
+    from: "local@" + fromModel + "#" + fromEndpoint,
+    to: toRung,
+    reason: reason,
+  },
+  probe: null,
+}));
+' "$_fb_from_model" "$_fb_from_endpoint" "$_reason" "$_detail" "$_fb_trigger" "$_fb_to_rung")" || FELL_BACK_JSON=""
+  if [ -z "$FELL_BACK_JSON" ] || ! node -e 'JSON.parse(process.argv[1])' "$FELL_BACK_JSON" 2>/dev/null; then
+    printf 'local-busy-minimax-fallback: skipped: the fallback record could not be built\n' >&2
+    FELL_BACK_JSON=""
+    return 1
+  fi
+  RUNNER="$_fb_runner"; ENDPOINT="$_fb_endpoint"; MODEL="$_fb_model"; MODEL_IS_DEFAULT=0
+  MINIMAX_BUSY_FALLBACK=1
+  printf 'actual_engine: %s/%s (requested local/%s; reason %s)\n' "$_fb_runner" "$_fb_model" "$_fb_from_model" "$_reason"
+  return 0
+}
 # An unpinned implementer uses an available local qwen or GLM seat when its endpoint
 # is ready, a gateway lease is granted, the estimated prompt context fits, and the CN
 # gate allows that seat (operator via PM 01M7XHF4). Otherwise the unpinned path
@@ -4278,6 +4419,7 @@ pace_cloud_fallback() {
 # or AUTOPILOT_QUALIFICATION_OVERRIDE is set. Explicit --runner never falls back.
 LOCAL_FALLBACK_JSON="${AUTOPILOT_LOCAL_FALLBACK_PRESET:-null}"
 LOCAL_SLOTS_JSON=null
+MINIMAX_BUSY_FALLBACK=""
 SHED_ROUTE_JSON=null
 SHED_ROUTE_MANIFEST_JSON=null
 SHED_ROUTE_TARGET=""
@@ -4421,15 +4563,22 @@ if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_S
     LOCAL_LEASE_DETAIL="$(node -e 'try{const o=JSON.parse(process.argv[1]);process.stdout.write(o&&o.detail||"")}catch{}' "$_lease_json")"
     LOCAL_FALLBACK_JSON="$(printf '%s\n' "$_slot_parsed" | sed -n '6p')"
     LOCAL_SLOTS_JSON=null
-    if [ "$SHED_ROUTE_TARGET" = "local" ]; then pace_cloud_fallback || true; fi
-    if [ "$(node -e 'try{process.stdout.write(JSON.parse(process.argv[1]).reason||"")}catch{}' "$LOCAL_FALLBACK_JSON")" = "local_ctx_over" ]; then
-      if [ "$RUNNER" = "auto" ]; then pace_cloud_fallback || true; fi
-      printf 'local-slot: local_ctx_over est_tokens=%s limit=%s -> %s\n' \
-        "$(node -e 'const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.est_tokens))' "$LOCAL_FALLBACK_JSON")" \
-        "$(node -e 'const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.limit))' "$LOCAL_FALLBACK_JSON")" \
-        "$RUNNER" >&2
-      LOCAL_CTX_CODEX_FALLBACK=1
+    _slot_fb_reason="$(node -e 'try{process.stdout.write(JSON.parse(process.argv[1]).reason||"")}catch{}' "$LOCAL_FALLBACK_JSON")"
+    _slot_fb_detail="$(node -e 'try{process.stdout.write(String(JSON.parse(process.argv[1]).detail||""))}catch{}' "$LOCAL_FALLBACK_JSON")"
+    if local_busy_minimax_fallback "$_slot_fb_reason" "$_slot_fb_detail"; then
+      : # switched in-process to the cloud minimax seat; the result carries fell_back
+    else
+      if [ "$SHED_ROUTE_TARGET" = "local" ]; then pace_cloud_fallback || true; fi
+      if [ "$_slot_fb_reason" = "local_ctx_over" ]; then
+        if [ "$RUNNER" = "auto" ]; then pace_cloud_fallback || true; fi
+        printf 'local-slot: local_ctx_over est_tokens=%s limit=%s -> %s\n' \
+          "$(node -e 'const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.est_tokens))' "$LOCAL_FALLBACK_JSON")" \
+          "$(node -e 'const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.limit))' "$LOCAL_FALLBACK_JSON")" \
+          "$RUNNER" >&2
+        LOCAL_CTX_CODEX_FALLBACK=1
+      fi
     fi
+    unset _slot_fb_reason _slot_fb_detail
   fi
   unset LOCAL_SLOT_FLEET_TASK_RAW
   unset _slot_line _slot_parsed _slot_kind _lease_json _gate_msg _gate_rc
@@ -4439,7 +4588,7 @@ unset _impl_role
 
 if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_SUPPLIED" -eq 0 ] \
    && [ "${IMPLICIT_LOCAL_DEFAULT:-0}" != "1" ] && [ -z "${SHED_ROUTE_TARGET:-}" ] \
-   && [ "${LOCAL_CTX_CODEX_FALLBACK:-0}" != "1" ]; then
+   && [ "${LOCAL_CTX_CODEX_FALLBACK:-0}" != "1" ] && [ -z "${MINIMAX_BUSY_FALLBACK:-}" ]; then
 # Pace is the default only for an unpinned seat. Strict contracts carry their own tuple.
 _ps_args=(--dispatch --role "${PACE_ROLE:-implementer}")
 [ -z "${PROMPT_FILE:-}" ] || _ps_args+=(--prompt-file "$PROMPT_FILE")
@@ -9780,13 +9929,7 @@ classify_outcome() {
         OUTCOME_EXIT=3
       else
         # new commit + clean tree + agent exit 0 + tip verify passed → the only success path
-        if [ "$KEEP" = "0" ]; then
-          # Full reap (project teardown_hook + remove). NEVER branch -D here — the
-          # branch survives for review/merge. On remove failure: loud WARN +
-          # OUTCOME_ORPHAN set; exit code unchanged (D4).
-          OUTCOME_ORPHAN=""
-          reap_worktree "$WT"
-        fi
+        # Worktree removal is closeout()'s job (no --force), before emit.
         OUTCOME_STATUS="committed"; OUTCOME_COMMIT="$HEAD_SHA"; OUTCOME_FILES="$FILES"; OUTCOME_INS="$INS"; OUTCOME_DEL="$DEL"; OUTCOME_WT="$WT"; OUTCOME_ERR=""; OUTCOME_EXIT=0
       fi
     fi
@@ -10167,7 +10310,9 @@ detached_main() {
   capture_scratch_files || { AGENT_EXIT=1; }
   [ -n "$hb_pid" ] && { kill "$hb_pid" 2>/dev/null || true; wait "$hb_pid" 2>/dev/null || true; }
   compute_artifacts
+  DISPATCH_CLOSEOUT_ARMED=1
   classify_outcome
+  dispatch_residue_closeout || true
   # Detached child owns continuation WO terminalization; parent must not mark stale failed.
   if [ -n "${_CONT_WO_CLAIMED_ROOT:-}" ]; then
     if ! _cont_finalize_or_die; then
@@ -10263,6 +10408,7 @@ dispatch_detached_run() {
     # Preserve pi supervisor poll/stall bounds across setsid detach.
     declare -p PI_RPC_DIRECTIVE_POLL_SECS PI_RPC_STALL_PROBE_SECS PI_RPC_MAX_SECS PI_RPC_PROVIDER PI_MODELS_JSON 2>/dev/null || true
     declare -p STRIKE_DETECTOR_VERSION EVIDENCE_PACK_FILE AUTOPILOT_EVIDENCE_NOTES EVIDENCE_PACK_WRITTEN 2>/dev/null || true
+    declare -p DISPATCH_CLOSEOUT_DONE DISPATCH_CLOSEOUT_ARMED CLOSEOUT_EMIT_JSON 2>/dev/null || true
     declare -p WORKER_ENV_ALLOWLIST_BASE WORKER_ENV_ALLOWLIST_CCSHIM WORKER_ENV_ALLOWLIST_CNATIVE_LEGACY WORKER_ENV_ALLOWLIST_CNATIVE_ACCOUNT WORKER_ENV_ALLOWLIST_CODEX WORKER_ENV_ALLOWLIST_GROK WORKER_ENV_ALLOWLIST_AGY WORKER_ENV_ALLOWLIST_QODER WORKER_ENV_ALLOWLIST_OPENCODE WORKER_ENV_ALLOWLIST_KIMI_CLI WORKER_ENV_ALLOWLIST_BROKER WORKER_ENV_ALLOWLIST_PI WORKER_ENV_CNATIVE_ACCOUNT 2>/dev/null || true
     declare -p NONCLAUDE_HOME_DENY_LIB_DIR NONCLAUDE_HOME_DENY_JS NONCLAUDE_HOME_DENY_ACTIVE NONCLAUDE_HOME_DENY_DISABLED NONCLAUDE_HOME_DENY_PREPARED NONCLAUDE_HOME_DENY_RUNNER NONCLAUDE_HOME_DENY_BWRAP_BIN NONCLAUDE_HOME_DENY_BWRAP_ARGS NONCLAUDE_HOME_DENY_WRITABLE NONCLAUDE_HOME_DENY_PREFIX NONCLAUDE_HOME_DENY_TARGETS NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR NONCLAUDE_HOME_DENY_TMPDIR NONCLAUDE_HOME_DENY_CODEX_HOME NONCLAUDE_HOME_DENY_ERR CLAUDE_HOME_DENY_HITS CLAUDE_HOME_DENY_SCANNED 2>/dev/null || true
     declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_require_regular_auth nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs 2>/dev/null || true
@@ -10280,7 +10426,8 @@ dispatch_detached_run() {
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \
       _wt_read_schema2_marker _wt_record_retention _wt_residue_lease_hours \
-      _wt_removal_log_script _wt_check_live_or_log_skip _wt_log_removal 2>/dev/null || true
+      _wt_removal_log_script _wt_check_live_or_log_skip _wt_log_removal \
+      dispatch_residue_closeout 2>/dev/null || true
   } > "$state_file"
   # In detach mode the DETACHED child owns the worktree/branch lifecycle. A caller signal must
   # NOT reap the worktree out from under it — replace the reaping trap with a bare exit.
@@ -10449,7 +10596,9 @@ capture_scratch_files || { AGENT_EXIT=1; }
 [ -n "${CAMPAIGN_PROMPT_FILE:-}" ] && rm -f "$CAMPAIGN_PROMPT_FILE"
 trap - INT TERM
 compute_artifacts
+DISPATCH_CLOSEOUT_ARMED=1
 classify_outcome
+dispatch_residue_closeout || true
 # Terminal finalizer before success JSON — never emit success with a nonterminal claimed WO.
 if ! _cont_finalize_or_die; then
   OUTCOME_STATUS="failure"

@@ -1031,6 +1031,9 @@ ORPHAN_LOG="$ORPHAN_STATE_DIR/autopilot-orphan-worktrees.log"
 MANIFEST_DIR_PATH=""
 if [ "${AUTOPILOT_DISPATCH_MANIFEST:-1}" != "0" ] && declare -F runs_dir_ensure >/dev/null 2>&1 && runs_dir_ensure; then MANIFEST_DIR_PATH="$RUNS_DIR_ENSURED"; fi
 DISPATCH_RUN_ID=""
+DISPATCH_CLOSEOUT_DONE=0
+DISPATCH_CLOSEOUT_ARMED=0
+CLOSEOUT_EMIT_JSON=""
 DISPATCH_STARTED_EPOCH=""
 MANIFEST_FILE=""
 MANIFEST_CONTAINMENT="plain"
@@ -1142,9 +1145,58 @@ codex_notes_copyback() {
   [ -n "$_dst" ] && export AUTOPILOT_EVIDENCE_NOTES="$_dst"
   return "$_rc"
 }
+# closeout() writes the per-run residue record and applies the outcome table.
+# The process that owns the worktree runs it (inline, or detached_main). A parent
+# that already transferred the worktree skips. A second call is a no-op.
+dispatch_residue_closeout() {
+  [ "${DISPATCH_CLOSEOUT_DONE:-0}" = 1 ] && return 0
+  if [ "${_CONT_WO_PARENT_TRANSFERRED:-0}" = 1 ] && [ "${IN_DETACHED_CHILD:-0}" != 1 ]; then
+    return 0
+  fi
+  [ "${DISPATCH_CLOSEOUT_ARMED:-0}" = 1 ] || return 0
+  DISPATCH_CLOSEOUT_DONE=1
+  local repo="${IDENTITY_REPO_ROOT:-}"
+  [ -n "$repo" ] || repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  [ -n "$repo" ] || return 0
+  local js="$SELF_DIR/lib/dispatch-residue.js"
+  [ -f "$js" ] || return 0
+  if [ -n "${WT_LOCK_FD:-}" ]; then
+    exec {WT_LOCK_FD}>&- 2>/dev/null || true
+    WT_LOCK_FD=""
+  fi
+  local integ="${BASE:-develop}"
+  case "$integ" in
+    origin/*) integ="${integ#origin/}" ;;
+    refs/heads/*) integ="${integ#refs/heads/}" ;;
+  esac
+  local outcome="${OUTCOME_STATUS:-interrupted}"
+  local -a extra=()
+  [ "${IN_DETACHED_CHILD:-0}" = 1 ] && extra+=(--detach-keep 1)
+  [ -n "${REUSE_WORKTREE:-}" ] && extra+=(--reuse 1)
+  [ -n "${RESUME_SESSION_ID:-}" ] && extra+=(--resume 1)
+  if [ "${KEEP:-0}" = 1 ]; then
+    extra+=(--keep 1)
+    [ -n "${RETENTION_EXPIRES_AT:-}" ] && extra+=(--lease-until "$RETENTION_EXPIRES_AT")
+  fi
+  [ -n "${DIRTY:-}" ] && extra+=(--dirty 1)
+  local tip="${OUTCOME_COMMIT:-}"
+  [ -n "$tip" ] || tip="${HEAD_SHA:-}"
+  local out=""
+  if ! out="$(timeout 30 node "$js" closeout --repo "$repo" --run "${DISPATCH_RUN_ID:-unknown}" \
+      --branch "${BRANCH:-}" --tip "$tip" --worktree "${OUTCOME_WT:-${WT:-}}" \
+      --outcome "$outcome" --integration-ref "$integ" --size "${DISPATCH_SIZE_VALUE:-}" \
+      "${extra[@]}" 2>>"${ORPHAN_LOG:-/dev/stderr}")"; then
+    printf 'dispatch-hetero: closeout fail-open (rc=%s)\n' "$?" >&2
+    return 0
+  fi
+  CLOSEOUT_EMIT_JSON="$out"
+  return 0
+}
+
 cleanup() {
   _cleanup_entry_rc=$?
   trap - EXIT
+  dispatch_residue_closeout || true
   declare -F hce_end >/dev/null 2>&1 && hce_end "$_cleanup_entry_rc"
   release_local_lease || true
   [ "${LOCAL_LEASE_GRANTED:-0}" -eq 1 ] && write_manifest "$$" 2>/dev/null || true
@@ -1827,6 +1879,10 @@ NODE
   if [ "${SCRATCH:-0}" -eq 1 ]; then
     tip_verify_fields="$tip_verify_fields, \"scratch\": {\"dir\": \"$(_flat_json_escape "${SCRATCH_DIR:-}")\", \"files\": ${SCRATCH_FILES:-0}, \"gate_result\": \"allowed\", \"rejected_manifest\": \"$(_flat_json_escape "${SCRATCH_REJECTED_FILE:-}")\"}"
   fi
+  local closeout_fields=""
+  if [ -n "${CLOSEOUT_EMIT_JSON:-}" ]; then
+    closeout_fields=", \"closeout\": ${CLOSEOUT_EMIT_JSON}"
+  fi
   hetero_log_fallback "$1"
   local _emit_json
   _emit_json="$(printf '{ "status": "%s", "runner": "%s", "model": "%s", "containment": "%s", "contained": %s, "branch": "%s", "base": "%s", "commit": %s, "files_changed": %s, "insertions": %s, "deletions": %s, "worktree": %s, "agent_log": "%s", "error": %s, "dispatcher_called": %s, "model_calls": %s, "mutation_attempts": %s, "gate_attempts": %s, "resources_created": %s, "zero_diff_receipt_digest": %s, "skill_mode_effective": "%s", "skills_injected": %s, "orphan_worktree": %s, "run_id": %s, "usage": %s, "num_turns": %s, "wall_secs": %s, "duplex": %s, "provider_session_id": %s, "provider_session_reused": %s, "worktree_reused": %s, "retention_lease": %s%s%s%s%s%s%s%s%s%s%s%s%s%s }\n' \
@@ -1840,7 +1896,7 @@ NODE
     "$run_id_json" "$usage_json" "$num_turns_json" "$wall_json" "$duplex_json" \
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields" "$identity_fields" \
-    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}")"
+    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}")"
   printf '%s\n' "$_emit_json"
   # dispatch_usage/1 ledger row (never affects the result or the exit code; see lib/dispatch-usage.js).
   printf '%s' "$_emit_json" | node "$SELF_DIR/lib/dispatch-usage.js" append --from-result - --role "${AUTOPILOT_DISPATCH_ROLE:-implementer}" \
@@ -9873,13 +9929,7 @@ classify_outcome() {
         OUTCOME_EXIT=3
       else
         # new commit + clean tree + agent exit 0 + tip verify passed → the only success path
-        if [ "$KEEP" = "0" ]; then
-          # Full reap (project teardown_hook + remove). NEVER branch -D here — the
-          # branch survives for review/merge. On remove failure: loud WARN +
-          # OUTCOME_ORPHAN set; exit code unchanged (D4).
-          OUTCOME_ORPHAN=""
-          reap_worktree "$WT"
-        fi
+        # Worktree removal is closeout()'s job (no --force), before emit.
         OUTCOME_STATUS="committed"; OUTCOME_COMMIT="$HEAD_SHA"; OUTCOME_FILES="$FILES"; OUTCOME_INS="$INS"; OUTCOME_DEL="$DEL"; OUTCOME_WT="$WT"; OUTCOME_ERR=""; OUTCOME_EXIT=0
       fi
     fi
@@ -10260,7 +10310,9 @@ detached_main() {
   capture_scratch_files || { AGENT_EXIT=1; }
   [ -n "$hb_pid" ] && { kill "$hb_pid" 2>/dev/null || true; wait "$hb_pid" 2>/dev/null || true; }
   compute_artifacts
+  DISPATCH_CLOSEOUT_ARMED=1
   classify_outcome
+  dispatch_residue_closeout || true
   # Detached child owns continuation WO terminalization; parent must not mark stale failed.
   if [ -n "${_CONT_WO_CLAIMED_ROOT:-}" ]; then
     if ! _cont_finalize_or_die; then
@@ -10356,6 +10408,7 @@ dispatch_detached_run() {
     # Preserve pi supervisor poll/stall bounds across setsid detach.
     declare -p PI_RPC_DIRECTIVE_POLL_SECS PI_RPC_STALL_PROBE_SECS PI_RPC_MAX_SECS PI_RPC_PROVIDER PI_MODELS_JSON 2>/dev/null || true
     declare -p STRIKE_DETECTOR_VERSION EVIDENCE_PACK_FILE AUTOPILOT_EVIDENCE_NOTES EVIDENCE_PACK_WRITTEN 2>/dev/null || true
+    declare -p DISPATCH_CLOSEOUT_DONE DISPATCH_CLOSEOUT_ARMED CLOSEOUT_EMIT_JSON 2>/dev/null || true
     declare -p WORKER_ENV_ALLOWLIST_BASE WORKER_ENV_ALLOWLIST_CCSHIM WORKER_ENV_ALLOWLIST_CNATIVE_LEGACY WORKER_ENV_ALLOWLIST_CNATIVE_ACCOUNT WORKER_ENV_ALLOWLIST_CODEX WORKER_ENV_ALLOWLIST_GROK WORKER_ENV_ALLOWLIST_AGY WORKER_ENV_ALLOWLIST_QODER WORKER_ENV_ALLOWLIST_OPENCODE WORKER_ENV_ALLOWLIST_KIMI_CLI WORKER_ENV_ALLOWLIST_BROKER WORKER_ENV_ALLOWLIST_PI WORKER_ENV_CNATIVE_ACCOUNT 2>/dev/null || true
     declare -p NONCLAUDE_HOME_DENY_LIB_DIR NONCLAUDE_HOME_DENY_JS NONCLAUDE_HOME_DENY_ACTIVE NONCLAUDE_HOME_DENY_DISABLED NONCLAUDE_HOME_DENY_PREPARED NONCLAUDE_HOME_DENY_RUNNER NONCLAUDE_HOME_DENY_BWRAP_BIN NONCLAUDE_HOME_DENY_BWRAP_ARGS NONCLAUDE_HOME_DENY_WRITABLE NONCLAUDE_HOME_DENY_PREFIX NONCLAUDE_HOME_DENY_TARGETS NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR NONCLAUDE_HOME_DENY_TMPDIR NONCLAUDE_HOME_DENY_CODEX_HOME NONCLAUDE_HOME_DENY_ERR CLAUDE_HOME_DENY_HITS CLAUDE_HOME_DENY_SCANNED 2>/dev/null || true
     declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_require_regular_auth nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs 2>/dev/null || true
@@ -10373,7 +10426,8 @@ dispatch_detached_run() {
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \
       _wt_read_schema2_marker _wt_record_retention _wt_residue_lease_hours \
-      _wt_removal_log_script _wt_check_live_or_log_skip _wt_log_removal 2>/dev/null || true
+      _wt_removal_log_script _wt_check_live_or_log_skip _wt_log_removal \
+      dispatch_residue_closeout 2>/dev/null || true
   } > "$state_file"
   # In detach mode the DETACHED child owns the worktree/branch lifecycle. A caller signal must
   # NOT reap the worktree out from under it — replace the reaping trap with a bare exit.
@@ -10542,7 +10596,9 @@ capture_scratch_files || { AGENT_EXIT=1; }
 [ -n "${CAMPAIGN_PROMPT_FILE:-}" ] && rm -f "$CAMPAIGN_PROMPT_FILE"
 trap - INT TERM
 compute_artifacts
+DISPATCH_CLOSEOUT_ARMED=1
 classify_outcome
+dispatch_residue_closeout || true
 # Terminal finalizer before success JSON — never emit success with a nonterminal claimed WO.
 if ! _cont_finalize_or_die; then
   OUTCOME_STATUS="failure"

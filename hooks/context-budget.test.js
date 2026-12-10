@@ -1030,3 +1030,83 @@ test('whitelist does not gate the full-context path: seat off the list is still 
   const r = graceRun({ cb: { auto_restart_include: ['other--claude'] }, fleetAddr: 'cookys/h/worker--claude', steps: [160_000], state: { freshAt: Date.now() - 3_600_000 } });
   assert.strictEqual(r.status, 2, r.stderr);
 });
+
+// --- live file current context vs cumulative total_input_tokens ---
+function perModelAcwEnv(modelId, acw) {
+  const env = freshEnv();
+  fs.writeFileSync(
+    path.join(env.CLAUDE_CONFIG_DIR, 'settings.json'),
+    JSON.stringify({ modelSettings: { [modelId]: { autoCompactWindow: acw } } }),
+  );
+  return env;
+}
+
+test('live file: current_usage (160k) beats inflated total_input_tokens (305k) with per-model autoCompactWindow 350k (no T2)', () => {
+  const env = perModelAcwEnv('claude-fable-5-1', 350_000);
+  const sid = 'live-current-usage-160k';
+  const writtenAt = new Date();
+  writeLiveMain(env.AUTOPILOT_LIVE_DIR, sid, liveMainFixture({
+    session_id: sid,
+    written_at: writtenAt.toISOString(),
+    context_window: {
+      context_window_size: 1_000_000,
+      used_percentage: 16,
+      total_input_tokens: 305_000,
+      current_usage: { input_tokens: 1_000, cache_creation_input_tokens: 4_000, cache_read_input_tokens: 155_000 },
+    },
+  }));
+  const rowTs = new Date(writtenAt.getTime() - 5_000).toISOString();
+  const r = runHook({
+    transcript_path: tmpFile([usageLine(1_000, 155_000, 4_000, 10, rowTs)]),
+    session_id: sid,
+  }, env);
+  assert.notStrictEqual(r.status, 2, `160k current_usage must not trigger T2 (stderr: ${r.stderr})`);
+  assert.doesNotMatch(r.stderr, /Context budget T2/);
+});
+
+test('live file: current_usage 305k and transcript 305k with per-model autoCompactWindow 350k triggers T2 (exit 2) and states both model-window % and ~350k compaction point', () => {
+  const env = perModelAcwEnv('claude-fable-5-1', 350_000);
+  const sid = 'live-current-usage-305k';
+  const writtenAt = new Date();
+  writeLiveMain(env.AUTOPILOT_LIVE_DIR, sid, liveMainFixture({
+    session_id: sid,
+    written_at: writtenAt.toISOString(),
+    context_window: {
+      context_window_size: 1_000_000,
+      used_percentage: 31,
+      total_input_tokens: 305_000,
+      current_usage: { input_tokens: 1_000, cache_creation_input_tokens: 4_000, cache_read_input_tokens: 300_000 },
+    },
+  }));
+  const rowTs = new Date(writtenAt.getTime() - 5_000).toISOString();
+  const r = runHook({
+    transcript_path: tmpFile([usageLine(1_000, 300_000, 4_000, 10, rowTs)]),
+    session_id: sid,
+  }, env);
+  assert.strictEqual(r.status, 2, `305k current_usage must trigger T2 (stderr: ${r.stderr})`);
+  assert.match(r.stderr, /Context budget T2: context is 305k tokens/);
+  assert.match(r.stderr, /87% of the ~350k auto-compact window/);
+  assert.match(r.stderr, /31% of model window ~1000k \(statusline\)/);
+});
+
+test('live file: no current_usage, used_percentage 16 beats inflated total_input_tokens 305k (no T2)', () => {
+  const env = perModelAcwEnv('claude-fable-5-1', 350_000);
+  const sid = 'live-used-pct-16';
+  const writtenAt = new Date();
+  writeLiveMain(env.AUTOPILOT_LIVE_DIR, sid, liveMainFixture({
+    session_id: sid,
+    written_at: writtenAt.toISOString(),
+    context_window: {
+      context_window_size: 1_000_000,
+      used_percentage: 16,
+      total_input_tokens: 305_000,
+    },
+  }));
+  const rowTs = new Date(writtenAt.getTime() - 5_000).toISOString();
+  const r = runHook({
+    transcript_path: tmpFile([usageLine(1_000, 155_000, 4_000, 10, rowTs)]),
+    session_id: sid,
+  }, env);
+  assert.notStrictEqual(r.status, 2, `16% used_percentage (160k) must not trigger T2 (stderr: ${r.stderr})`);
+  assert.doesNotMatch(r.stderr, /Context budget T2/);
+});

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export AUTOPILOT_GATE_ASSUME_BLOCK=1
 # CP escalation on dispatch-model-guard: the same brief without Escalation is denied; with it, allowed.
 . "$(dirname "$0")/lib.sh"
 

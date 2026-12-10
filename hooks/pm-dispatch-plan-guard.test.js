@@ -1,4 +1,5 @@
 'use strict';
+process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 
 // Tests never write the real state dir: the decision log is off unless a test sets its own path.
 process.env.AUTOPILOT_HOOK_LOG = process.env.AUTOPILOT_HOOK_LOG || 'off';
@@ -334,6 +335,8 @@ test('negative control: unguarded pm-console and work-order-plan stubs fail beha
     fs.copyFileSync(path.join(__dirname, 'lib', 'gate-hint.js'), path.join(sandbox, 'hooks', 'lib', 'gate-hint.js'));
     fs.copyFileSync(path.join(__dirname, '_shared', 'hook-log.js'), path.join(sandbox, 'hooks', '_shared', 'hook-log.js'));
     fs.copyFileSync(path.join(__dirname, 'gates.tsv'), path.join(sandbox, 'hooks', 'gates.tsv'));
+    fs.copyFileSync(path.join(__dirname, 'lib', 'gate-mode.js'), path.join(sandbox, 'hooks', 'lib', 'gate-mode.js'));
+    fs.copyFileSync(path.join(__dirname, 'gate-modes.json'), path.join(sandbox, 'hooks', 'gate-modes.json'));
     fs.copyFileSync(path.join(__dirname, '..', 'scripts', 'lib', 'config-path.js'), path.join(sandbox, 'scripts', 'lib', 'config-path.js'));
 
     // Stub 1: pm-console.js returning true -> child repo is wrongly denied

@@ -352,7 +352,22 @@ function classify(tool, input) {
         process.exit(0);
       }
       if (secret) launchWarns.push(secretReason);
-      const detach = detectDetachNoWake(cmd);
+      const { gateMode, recordGate, withPassLine, judgeTmux } = require('./lib/gate-mode.js');
+      const tmuxHit = judgeTmux(cmd);
+      if (tmuxHit.block && gateMode('tmux-server-guard') === 'block') {
+        emitDeny(withPassLine(`tmux-server-guard (${tmuxHit.rule}): 只擋預設 server 的 kill-server，或沒有 -L/-S 的破壞性子命令。`, tmuxHit.passLine));
+        process.exit(0);
+      }
+      if (tmuxHit.block) recordGate('tmux-server-guard', tmuxHit.rule);
+      const launchOff = gateMode('bash-launch-guard') === 'off';
+      if (launchOff) {
+        cfg.pkillMode = 'off';
+        cfg.busyLoopMode = 'off';
+        cfg.lsMode = 'off';
+        // E class (PM 01M9FWHVGD): rm-var / subagent-rm / rm-wrapped / shared-rm are not read from the mode table;
+        // they keep their own cfg modes (deny) whatever bash-launch-guard says.
+      }
+      const detach = launchOff ? null : detectDetachNoWake(cmd);
       if (detach) {
         const detachRewrite = detach.rewrite ? `\n改寫後的指令（直接照抄）：${detach.rewrite}` : '';
         emitDeny(`bash-launch-guard (${detach.rule}): ${detach.why}. ${detach.advice}` + gateHint('用 run_in_background 啟動並等完成通知（或 Monitor 觀測），不要 detach 後沒人等', 'hooks/README.md') + detachRewrite);
@@ -424,10 +439,20 @@ function classify(tool, input) {
       const zs = cfg.zshSyntaxMode === 'off' ? null : detectZshSyntax(cmd);
       const zsRewrite = zs && zs.rewrite ? `\n改寫後的指令（直接照抄）：${zs.rewrite}` : '';
       if (zs && cfg.zshSyntaxMode === 'deny') {
-        emitDeny(`bash-launch-guard (${zs.rule}): ${zs.why}` + gateHint('改用 bash 可解析的語法（zsh 的 = 開頭字元和裸 glob 不支援）', 'hooks/README.md') + zsRewrite);
-        process.exit(0);
-      }
-      if (zs) launchWarns.push(`bash-launch-guard (${zs.rule}): ${zs.why}${zsRewrite}`);
+        const foot = gateMode('bash-footgun-guard');
+        const reason = `bash-footgun-guard (${zs.rule}): ${zs.why}` + gateHint('改用 bash 可解析的語法（zsh 的 = 開頭字元和裸 glob 不支援）', 'hooks/README.md') + zsRewrite;
+        if (foot === 'block') {
+          emitDeny(withPassLine(reason, zs.rewrite || 'bash -c <posix command>'));
+          process.exit(0);
+        }
+        if (foot !== 'off' && zs.rewrite && zs.rewrite !== cmd && !detectZshSyntax(zs.rewrite)) {
+          cmd = zs.rewrite;
+          recordGate('bash-footgun-guard', 'rewritten');
+        } else if (foot !== 'off') {
+          launchWarns.push(reason);
+          recordGate('bash-footgun-guard', 'warn');
+        }
+      } else if (zs) launchWarns.push(`bash-launch-guard (${zs.rule}): ${zs.why}${zsRewrite}`);
       const shellName = path.basename(process.env.AUTOPILOT_BASH_GUARD_SHELL || process.env.SHELL || '');
       if (shellName === 'zsh') {
         const zshCwd = typeof payload.cwd === 'string' ? payload.cwd : process.cwd();

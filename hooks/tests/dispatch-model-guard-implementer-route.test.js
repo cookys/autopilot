@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 // Implementer default route (hooks/lib/implementer-route.js) through the real hook.
 'use strict';
 

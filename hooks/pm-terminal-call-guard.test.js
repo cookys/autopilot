@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 'use strict';
 
 const test = require('node:test');
@@ -59,7 +60,7 @@ function run(input, { env = {}, hook = SRC, config, timeout = 5000 } = {}) {
   const r = spawnSync(process.execPath, [hook], {
     input: JSON.stringify(input), encoding: 'utf8', timeout,
     // A fresh live dir per call: the hub breaker and the read cache (the prefix lookup reads `tasks --all` through it) must not leak between cases.
-    env: { PATH: `${DEFBIN}:${process.env.PATH}`, HOME: TMP, AUTOPILOT_LIVE_DIR: fs.mkdtempSync(path.join(TMP, 'live-')), AUTOPILOT_CONFIG_FILE: config ? cfg : path.join(TMP, 'none.json'), ...env },
+    env: { PATH: `${DEFBIN}:${process.env.PATH}`, HOME: TMP, AUTOPILOT_LIVE_DIR: fs.mkdtempSync(path.join(TMP, 'live-')), AUTOPILOT_CONFIG_FILE: config ? cfg : path.join(TMP, 'none.json'), AUTOPILOT_GATE_ASSUME_BLOCK: '1', ...env },
   });
   return r;
 }

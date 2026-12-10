@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export AUTOPILOT_GATE_ASSUME_BLOCK=1
 # Test for fleet-dispatch-class.js PreToolUse hook (matcher: mcp__fleet__dispatch)
 unset AUTOPILOT_TOKEN_SEAT AUTOPILOT_SESSION_ID
 . "$(dirname "$0")/lib.sh"
@@ -169,6 +170,8 @@ assert_eq "" "$__RUN_STDOUT" "empty-stdin: silent stdout"
 # 8. Negative control: copy hook with ROLE_CLASS_MAP emptied -> all 4 mapping cases go RED, then GREEN on real hook
 mkdir -p "$TEST_TMP/hooks/lib" "$TEST_TMP/hooks/_shared"
 cp "$REPO_ROOT/hooks/lib/gate-hint.js" "$TEST_TMP/hooks/lib/gate-hint.js"
+cp "$REPO_ROOT/hooks/lib/gate-mode.js" "$TEST_TMP/hooks/lib/gate-mode.js"
+cp "$REPO_ROOT/hooks/gate-modes.json" "$TEST_TMP/hooks/gate-modes.json"
 cp -R "$REPO_ROOT/hooks/_shared/." "$TEST_TMP/hooks/_shared/"
 mkdir -p "$TEST_TMP/scripts/lib"
 cp -R "$REPO_ROOT/scripts/lib/." "$TEST_TMP/scripts/lib/"

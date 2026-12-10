@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export AUTOPILOT_GATE_ASSUME_BLOCK=1
 # foreman-guard.js — P1: warn/diagnostic advisories reach the model via additionalContext.
 . "$(dirname "$0")/lib.sh"
 

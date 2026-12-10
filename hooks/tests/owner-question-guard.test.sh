@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export AUTOPILOT_GATE_ASSUME_BLOCK=1
 # Shared rules: hooks/lib/owner-question-rules.js.
 # Test for owner-question-guard.js — Stop hook that checks every reply and repeated Stop.
 # Transcript and live-card fixtures live in TEST_TMP only.

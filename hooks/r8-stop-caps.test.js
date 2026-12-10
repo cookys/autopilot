@@ -29,7 +29,7 @@ function env(extra = {}) {
   fs.mkdirSync(home, { recursive: true }); fs.mkdirSync(xdg, { recursive: true, mode: 0o700 });
   return {
     ...e, HOME: home, XDG_RUNTIME_DIR: xdg, XDG_STATE_HOME: path.join(xdg, 'state'), AUTOPILOT_LIVE_DIR: path.join(xdg, 'live'),
-    AUTOPILOT_HOOK_LOG: 'off', AUTOPILOT_FLEET_READ_CACHE: '0', PATH: `${BIN}:${e.PATH}`, FLEET_BIN: path.join(BIN, 'fleet'),
+    AUTOPILOT_GATE_ASSUME_BLOCK: '1', AUTOPILOT_HOOK_LOG: 'off', AUTOPILOT_FLEET_READ_CACHE: '0', PATH: `${BIN}:${e.PATH}`, FLEET_BIN: path.join(BIN, 'fleet'),
     FAKE_FLEET_LOG: LOG, CLAUDE_CODE_SESSION_ID: 's-r8', ...extra,
   };
 }

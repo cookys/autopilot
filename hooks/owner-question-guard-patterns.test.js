@@ -7,6 +7,7 @@
  * Pure function test: no I/O.
  */
 'use strict';
+process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 
 const test = require('node:test');
 const assert = require('node:assert');

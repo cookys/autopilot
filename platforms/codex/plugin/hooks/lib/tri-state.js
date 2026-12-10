@@ -78,6 +78,7 @@ function auditUnknownAllow(env, gate, why, extra = {}) {
   try {
     const agg = require('../stop-aggregator-lib.js');
     agg.appendRow(agg.auditPath(env), { at: new Date().toISOString(), session: null, task: null, ...extra, gate, verdict: 'unknown_allow', reason: `unknown_allow: ${why}` });
+    try { require('./gate-mode.js').recordGate('hub-state-unknown', `${gate}: ${why}`); } catch { /* log is best-effort */ }
     return true;
   } catch { return false; }
 }

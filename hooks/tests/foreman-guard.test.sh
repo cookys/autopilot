@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export AUTOPILOT_GATE_ASSUME_BLOCK=1
 # foreman-guard.js — PreToolUse Bash|Monitor guard for l4/l5/l6 subagents (v2.35.15).
 # Scope: marker active (l4|l5|l6) AND payload.agent_id. Rules: Bash cap, foreground
 # polling deny, Monitor deny. Modes block|warn|off. Fail-open on garbage.

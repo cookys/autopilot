@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export AUTOPILOT_GATE_ASSUME_BLOCK=1
 # RED at 0968fc9c4: Bash-Cap 60 call 41 is denied on the unmodified hook
 # (expected '', got deny "Bash call 41 exceeds the foreman cap of 40");
 # deny text has no "Bash-Cap line was ignored" and no "git diff --stat" sentence.

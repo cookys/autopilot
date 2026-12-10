@@ -175,8 +175,15 @@ function decide(input, opts = {}) {
   }
   const reason = rules.reasonForTurn({ ...input, topicedCardIds: topiced, ...(stopOnce ? { includeLanguage: false } : {}) }, text, prev);
   if (!reason) return null;
-  return { decision: 'block', reason: reason + require('./lib/gate-hint.js').gateHint('照上面逐條修正回覆後再結束 turn', 'references/owner-question-guard.md') };
+  const { gateMode, recordGate, withPassLine } = require('./lib/gate-mode.js');
+  const full = reason + require('./lib/gate-hint.js').gateHint('照上面逐條修正回覆後再結束 turn', 'references/owner-question-guard.md');
+  if (gateMode('owner-question-guard') !== 'block') {
+    recordGate('owner-question-guard', full);
+    return null;
+  }
+  return { decision: 'block', reason: withPassLine(full, '依上一行修正回覆後再結束這個 turn') };
 }
+
 
 function main() {
   try {

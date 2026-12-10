@@ -1149,6 +1149,10 @@ test('tilde idiom is judged on list structure: `||`/pipe-prefixed tests deny, if
     `f() { local p=$1; if ${t}; then :; ${asg}; fi; cat $p; }`,
     `f() { local p=$1; if true; then ${asg}; fi; cat $p; }`,
     `f() { local p=$1; if ${t} || true; then ${asg}; fi; cat $p; }`,
+    // or-newline-continuation (grok g3): a trailing operator joins the next line into the same and-or list
+    `f() {\n  local p=$1\n  true ||\n  ${t} && ${asg}\n  cat $p\n}`,
+    `f() {\n  local p=$1\n  true |\n\n  ${t} && ${asg}\n  cat $p\n}`,
+    `f() {\n  local p=$1\n  true &&\n  ${t} && ${asg}\n  cat $p\n}`,
     `f() { local p=$1; echo '${t} && ${asg}'; ${asg}; cat $p; }`,
     `f() { local p=$1; cat <<'EOT'\n${t} && ${asg}\nEOT\n${asg}; cat $p; }`,
     `f() { local p=$1; # ${t} && ${asg}\n${asg}; cat $p; }`,

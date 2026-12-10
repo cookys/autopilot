@@ -1459,7 +1459,8 @@ function shellListItems(src) {
       if (m) { heredocs.push({ tag: m[1] || m[2] || m[3], strip: src[i + 2] === '-' }); cur += m[0]; i += m[0].length - 1; continue; }
     }
     if (c === '\n') {
-      endItem('\n');
+      // A line ending in `&&` / `||` / `|` continues into the next line: keep the pending operator, do not rewrite it to a newline.
+      if (!(cur === '' && !words.length && (sep === '&&' || sep === '||' || sep === '|'))) endItem('\n');
       if (heredocs.length) {
         for (const h of heredocs) {
           for (;;) {

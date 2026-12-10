@@ -716,10 +716,10 @@ function resolveEngineUnavailableDirective(roster, dispatchStatus, errorText) {
   const raw = roster && typeof roster.on_engine_unavailable === 'string' && roster.on_engine_unavailable.trim() !== ''
     ? roster.on_engine_unavailable.trim()
     : null;
-  // Default policy (PM 01M7AHAM): automatic retreat along routing-table.json pace.priority.implementer
-  // (never codex). Explicit roster.on_engine_unavailable values keep their meaning.
+  // PM 01M9FJKVD9: an unset or garbage policy fails closed. Retreat only when the
+  // roster explicitly says cloud-fallback (the dispatcher's written setting).
   const policy = (raw === 'ask' || raw === 'solo-fallback' || raw === 'wait-reset' || raw === 'cloud-fallback')
-    ? raw : 'cloud-fallback';
+    ? raw : 'ask';
   let action = 'escalate';
   if (dispatchStatus === 'engine_unavailable') {
     const errorClass = parseEngineUnavailableClass(errorText);

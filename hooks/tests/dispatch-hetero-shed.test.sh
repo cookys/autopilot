@@ -32,7 +32,7 @@ git add shed-result.txt
 git -c user.email=t@t -c user.name=t commit -q -m 'stub change'
 EOF_CODEX
 chmod +x "$TEST_TMP/bin/codex"
-export AUTOPILOT_SHED_ROUTE=1 AUTOPILOT_BURN_MORE="$TEST_TMP/burn-more.json"
+export AUTOPILOT_SHED_ROUTE=1 AUTOPILOT_ALLOW_CLOUD_FALLBACK=1 AUTOPILOT_BURN_MORE="$TEST_TMP/burn-more.json"
 export AUTOPILOT_FLEET_ADDRESS='ns/host/capacity--claude@fixture'
 export AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs" AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/session-mode"
 export AUTOPILOT_STRIKE_WRITER=off ENGINE_CAPABILITY_DIR="$TEST_TMP/capabilities"
@@ -202,4 +202,14 @@ assert_file_exists "$MF" 'local no-slot manifest written'
 "$REAL_NODE" -e 'const o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(o.runner!=="codex"||o.shed?.target!=="local")process.exit(1)' "$MF" || fail 'local no-slot manifest records codex and local shed target'
 assert_contains "$(cat "$TEST_TMP/slot-calls")" 'local-impl-slot.js' 'local shed target queries the stub slot'
 unset SHED_TEST_REAL_NODE SHED_TEST_REAL_BASH
+# Cloud shed target without the opt-in flag fails closed.
+DENY_RC=0
+OUT_DENY="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_ALLOW_CLOUD_FALLBACK=0 \
+  "$SCRIPT" --no-verify-tip --context-window off --codex-bin "$TEST_TMP/bin/codex" \
+  --branch feat/shed-deny --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/shed-deny.err")" || DENY_RC=$?
+assert_eq "$DENY_RC" 1 'shed codex without --allow-cloud-fallback exits 1'
+case "$OUT_DENY" in
+  engine_unavailable:*reason\ shed_codex*) ;;
+  *) fail "shed deny first line: $OUT_DENY" ;;
+esac
 finalize_test

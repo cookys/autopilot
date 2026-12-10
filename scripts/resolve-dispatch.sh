@@ -53,6 +53,10 @@ DATA_CLASS=""
 MODEL_PROBE=""
 ENDPOINT=""
 ENGINE_SELECT=""
+ALLOW_CLOUD_FALLBACK="${AUTOPILOT_ALLOW_CLOUD_FALLBACK:-0}"
+LOCAL_FIRST_MISS=0
+LOCAL_FIRST_REASON=""
+LOCAL_FIRST_REQUESTED="local/local"
 EMIT_COMMAND=0
 EMIT_PROMPT=""
 EMIT_BRANCH=""
@@ -78,6 +82,11 @@ finish_ok() {
   if [[ "$EMIT_COMMAND" -eq 1 ]]; then
     node "$SCRIPT_DIR/lib/dispatch-command.js" --json "$json" --prompt-file "$EMIT_PROMPT" --branch "$EMIT_BRANCH" --repo-dir "$PWD" || exit $?
     exit 0
+  fi
+  if [[ "$LOCAL_FIRST_MISS" == 1 ]]; then
+    local runner
+    runner="$(node -e 'try{const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.runner||"cloud"))}catch{process.stdout.write("cloud")}' "$json")"
+    printf 'actual_engine: %s/%s (requested %s; reason %s)\n' "$runner" "$model" "$LOCAL_FIRST_REQUESTED" "$LOCAL_FIRST_REASON"
   fi
   printf '%s\n' "$json"
   exit 0
@@ -108,6 +117,7 @@ while [[ $# -gt 0 ]]; do
       fi
       ENGINE_SELECT="$2"; shift 2 ;;
     --emit-command) EMIT_COMMAND=1; shift ;;
+    --allow-cloud-fallback) ALLOW_CLOUD_FALLBACK=1; shift ;;
     --prompt-file) EMIT_PROMPT="${2:-}"; shift 2 ;;
     --branch) EMIT_BRANCH="${2:-}"; shift 2 ;;
     -h|--help) awk 'NR>1 && /^[^#]/{exit} NR>1{sub(/^# ?/,""); print}' "$0"; exit 0 ;;
@@ -231,20 +241,42 @@ ROUTING_TABLE_JS="$SCRIPT_DIR/lib/routing-table.js"
 # pool (routing-table.json pool_mech_route) the mechanical roles resolve to agy / codex A / codex B.
 # Off: AUTOPILOT_POOL_MECH_ROUTE=0 or "enabled": false in that section. Not applied to --tree.
 POOL_ROUTE_JS="$(dirname "$0")/lib/pool-mech-route.js"
+deny_local_first() {
+  LOCAL_FIRST_REASON="$1"
+  if [[ "$ALLOW_CLOUD_FALLBACK" == "1" ]]; then
+    LOCAL_FIRST_MISS=1
+    return 0
+  fi
+  printf 'engine_unavailable: %s reason %s\n' "$LOCAL_FIRST_REQUESTED" "$LOCAL_FIRST_REASON"
+  printf '%s\n' "$2"
+  exit 1
+}
 local_first=0
-if [[ "${AUTOPILOT_LOCAL_FIRST:-1}" != 0 ]] &&
-   probe="$(node "$SCRIPT_DIR/lib/local-impl-slot.js" --probe-only --role "$ROLE")"; then
-  if local_route="$(node -e '
+probe=""
+probe_rc=0
+if [[ "${AUTOPILOT_LOCAL_FIRST:-1}" != 0 ]]; then
+  probe="$(node "$SCRIPT_DIR/lib/local-impl-slot.js" --probe-only --role "$ROLE")" && probe_rc=0 || probe_rc=$?
+fi
+if [[ -n "$probe" ]]; then
+  local_route=""
+  if [[ "$probe_rc" -eq 0 ]] && local_route="$(node -e '
     const r = JSON.parse(process.argv[1]);
     if (!r.choose) process.exit(1);
     console.log(JSON.stringify({runner:"local", model:r.model, endpoint:r.endpoint, mode:"default", agent:"", source:"local-first"}));
   ' "$probe")"; then
     local_model="$(node -p 'JSON.parse(process.argv[1]).model' "$local_route")"
     local_endpoint="$(node -p 'JSON.parse(process.argv[1]).endpoint' "$local_route")"
+    LOCAL_FIRST_REQUESTED="local/${local_model}"
     if node "$POOL_ROUTE_JS" private-model-ok --model "$local_model" ${local_endpoint:+--endpoint "$local_endpoint"} &&
        check_data_class "$local_model" "$local_endpoint"; then
       local_first=1
+    else
+      deny_local_first "local_refused" "$probe"
     fi
+  else
+    LOCAL_FIRST_REQUESTED="local/local"
+    _miss_reason="$(node -e 'try{const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.reason||"local_unavailable"))}catch{process.stdout.write("local_unavailable")}' "$probe")"
+    deny_local_first "$_miss_reason" "$probe"
   fi
 fi
 if [[ "$local_first" == 0 ]] && routed="$(node "$POOL_ROUTE_JS" route --role "$ROLE" 2>/dev/null)"; then

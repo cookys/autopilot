@@ -187,11 +187,15 @@ PINNED_MF="$(printf '%s\n' "$PINNED_RESULT" | sed -n '2p')"
 assert_eq "" "$(cat "$TEST_TMP/slot-calls")" 'explicit runner takes no local slot or lease'
 
 # When shed selects local but the stub slot response has no free lease, it falls through to codex.
+# The kill switch pins the pre-12-09 fall-through for this case: the operator's current default
+# (local slots full -> cloud minimax, covered end-to-end by dispatch-hetero-local-busy-minimax
+# .test.sh) would switch it to cc-shim, and this suite's resolve-endpoint stub answers every
+# endpoint with an empty exit 0 that the dispatch-level resolution cannot parse.
 : > "$TEST_TMP/slot-calls"
 export SHED_TEST_TARGET=local SHED_TEST_SLOT_RESULT='{"choose":false,"reason":"no_free_slot","detail":"stub_no_free_slot","local_lease":{"status":null},"local_slots":{"free":0}}'
 RUNS="$TEST_TMP/runs-local-no-slot"
 mkdir -p "$RUNS"
-OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_LOCAL_BUSY_MINIMAX_FALLBACK=0 AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
   "$SCRIPT" --no-verify-tip --context-window off --codex-bin "$TEST_TMP/bin/codex" \
   --branch feat/local-no-slot --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/local-no-slot.err")"
 EXIT=$?

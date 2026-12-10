@@ -179,9 +179,12 @@ function preOpenOverreach(args, ex, env = process.env) {
   const naRaw = typeof args['not-authorized'] === 'string' ? args['not-authorized'].trim() : '';
   const naId = (naRaw.indexOf(':') < 0 ? naRaw : naRaw.slice(0, naRaw.indexOf(':'))).trim().toLowerCase();
   const ownerOnlyCategory = (ex.category === 'goal' && naId === 'goal-change') || (ex.category === 'authority' && naId === 'scope-expansion');
-  if ((ex.tier === '0' || ex.tier === '1') && !sevenNoPath && !ownerOnlyCategory) {
+  // tier 只擋破壞性。會改變外部看得到的東西，或要操作員本人動手（scope=external，或 public-release／presence／money／identity），不論 tier 都要能開卡。
+  // goal／authority 仍只靠上面的 ownerOnlyCategory（必須配對 goal-change／scope-expansion）。unbackable-loss 不在此列。
+  const externalOrOwnerCategory = ex.scope === 'external' || ['public-release', 'presence', 'money', 'identity'].includes(ex.category);
+  if ((ex.tier === '0' || ex.tier === '1') && !sevenNoPath && !ownerOnlyCategory && !externalOrOwnerCategory) {
     const why = ex.tier === '0' ? 'tier 0（可丟棄或可重建，lane 自己處理）' : 'tier 1（可回復，lane 自己處理）';
-    return { code: 7, message: `open-decision: 拒絕開卡：${why}；沒有寫入任何東西\n${dispatchLine(ex)}` };
+    return { code: 7, message: `open-decision: 拒絕開卡：${why}；沒有寫入任何東西\n${dispatchLine(ex)}\n這樣寫就會過：node scripts/open-decision.js open --category public-release --scope external --tier 1 ...（改變外部看得到的東西、或要操作員本人動手時用；純機隊內部可回復的事請照上一行派工）` };
   }
   const signals = typeof ex.signals === 'string' ? ex.signals.split(',').map((s) => s.trim()).filter(Boolean) : [];
   if (ex.scope === 'fleet-internal' && ex.token === 'existing') {

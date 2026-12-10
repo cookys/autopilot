@@ -7,6 +7,7 @@
 # Otherwise runs a blocking guard through `fleet-hook run` when it returns 0 or 2 and its last stderr line is
 # `fleet-hook-ok v1 <hook-name> <allow|warn|block>`. The marker is stripped before forwarding output.
 # Otherwise, discards binary output and replays the same stdin into `node hooks/<name>.js <args>`.
+# About one call in ten sweeps stale $TMPDIR/autopilot-fleet-hook.* (>10 min, left by SIGKILL); FLEET_HOOK_RUN_SWEEP=0 forces it (tests).
 # FLEET_HOOK_OFF=1 (exactly) skips the binary. FLEET_HOOK_NODE=<name>[,..]|all is read inside the binary.
 name=$1
 bin=${FLEET_HOOK_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hook}
@@ -55,11 +56,24 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 2' HUP INT TERM
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/autopilot-fleet-hook.XXXXXX" 2>/dev/null) || {
+tmp_root=${TMPDIR:-/tmp}
+tmp=$(mktemp -d "$tmp_root/autopilot-fleet-hook.XXXXXX" 2>/dev/null) || {
   tmp=
   trap - EXIT HUP INT TERM
   node_fallback "$@"
 }
+# A run killed with SIGKILL (hook timeout) never reaches cleanup. About one call in ten sweeps such leftovers older than
+# 10 minutes, in the background so the hook budget is not spent on it.
+# Test hooks: FLEET_HOOK_RUN_SWEEP=0 forces the sweep (in the foreground); FLEET_HOOK_RUN_TEST_FAIL_SAVE=1 makes the input save fail.
+case "${FLEET_HOOK_RUN_SWEEP:-$$}" in
+  *0)
+    if [ -n "${FLEET_HOOK_RUN_SWEEP:-}" ]; then
+      find "$tmp_root" -maxdepth 1 -type d -name 'autopilot-fleet-hook.*' -mmin +10 -exec rm -rf {} + >/dev/null 2>&1 </dev/null
+    else
+      find "$tmp_root" -maxdepth 1 -type d -name 'autopilot-fleet-hook.*' -mmin +10 -exec rm -rf {} + >/dev/null 2>&1 </dev/null &
+    fi
+    ;;
+esac
 
 # Probe with real bytes before stdin is consumed (full disk).
 if ! printf '%4096s' '' >"$tmp/probe"; then
@@ -68,9 +82,12 @@ if ! printf '%4096s' '' >"$tmp/probe"; then
   node_fallback "$@"
 fi
 
-if ! cat >"$tmp/in"; then
-  printf '%s\n' 'fleet-hook-run: failed to save hook input' >&2
-  exit 2
+save_to=$tmp/in
+[ -z "${FLEET_HOOK_RUN_TEST_FAIL_SAVE:-}" ] || save_to=/dev/full
+if ! cat >"$save_to"; then
+  # stdin is partly consumed and cannot be replayed: allow the call and leave one line, never block on a full disk.
+  printf '%s\n' "fleet-hook-run: $name: could not save hook input (disk full?); allowed without checking" >&2
+  exit 0
 fi
 
 # One shared wall budget for every stage (hook limit 5 s): each stage's timeout is cut to what is left after the stages before it,

@@ -459,5 +459,40 @@ out=$(printf '{}' | CLAUDE_PLUGIN_ROOT="$TEST_TMP/hung" FLEET_HOOKQ_BIN="$TEST_T
 ms=$(( ($(date +%s%N) - t0) / 1000000 ))
 if [ "$out" = "node-ran" ] && [ "$ms" -lt 4600 ]; then ok "hung hookq+hook still reach node inside the shared budget (${ms}ms)"; else no "hung stages overran the shared budget (${ms}ms, out=$out)"; fi
 
+# Temp-dir residue: normal, failure, SIGKILL leftovers, unsavable input.
+residue() { find "$1" -maxdepth 1 -name 'autopilot-fleet-hook.*' 2>/dev/null | wc -l; }
+mkdir -p "$TEST_TMP/res/hooks"
+echo 'console.log("node-ran")' >"$TEST_TMP/res/hooks/resname.js"
+printf '#!/bin/sh\ncat >/dev/null\necho hq-out\nexit 0\n' >"$TEST_TMP/res/hookq-ok"
+printf '#!/bin/sh\ncat >/dev/null\necho q-out\nprintf "fleet-hook-ok v1 resname allow\\n" >&2\nexit 0\n' >"$TEST_TMP/res/hook-ok"
+printf '#!/bin/sh\ncat >/dev/null\nexit 7\n' >"$TEST_TMP/res/hook-fail"
+printf '#!/bin/sh\nsleep 30\n' >"$TEST_TMP/res/hookq-hang"
+chmod +x "$TEST_TMP"/res/hook*
+runres() { # <tmpdir> <hookq> <hook> [env...]
+  local d=$1 q=$2 h=$3; shift 3
+  printf '{}' | env "$@" TMPDIR="$d" CLAUDE_PLUGIN_ROOT="$TEST_TMP/res" FLEET_HOOKQ_BIN="$q" FLEET_HOOK_BIN="$h" FLEET_HOOK_RUN_BUDGET_MS=3000 timeout 20 sh "$WRAP" resname 2>"$TEST_TMP/res.err"
+}
+d=$TEST_TMP/res-normal; mkdir -p "$d"
+runres "$d" "$TEST_TMP/res/hookq-ok" "$TEST_TMP/res/hook-ok" >/dev/null
+if [ "$(residue "$d")" = 0 ]; then ok "normal path leaves no temp dir"; else no "normal path leaves temp dir"; fi
+d=$TEST_TMP/res-fail; mkdir -p "$d"
+out=$(runres "$d" "$TEST_TMP/res/no-hookq" "$TEST_TMP/res/hook-fail")
+if [ "$out" = node-ran ] && [ "$(residue "$d")" = 0 ]; then ok "fleet-hook failure + node fallback leaves no temp dir"; else no "fleet-hook failure leaves temp dir (out=$out)"; fi
+d=$TEST_TMP/res-kill; mkdir -p "$d"
+out=$(runres "$d" "$TEST_TMP/res/hookq-hang" "$TEST_TMP/res/hook-fail" AUTOPILOT_HOOKQ=1)
+if [ "$out" = node-ran ] && [ "$(residue "$d")" = 0 ]; then ok "killed hookq leaves no temp dir"; else no "killed hookq leaves temp dir (out=$out)"; fi
+d=$TEST_TMP/res-sweep; mkdir -p "$d/autopilot-fleet-hook.old" "$d/autopilot-fleet-hook.new"
+touch -d '20 minutes ago' "$d/autopilot-fleet-hook.old"
+runres "$d" "$TEST_TMP/res/hookq-ok" "$TEST_TMP/res/hook-ok" FLEET_HOOK_RUN_SWEEP=0 >/dev/null
+if [ ! -e "$d/autopilot-fleet-hook.old" ] && [ -d "$d/autopilot-fleet-hook.new" ]; then ok "sweep removes stale dir, keeps fresh one"; else no "sweep result wrong"; fi
+d=$TEST_TMP/res-nosweep; mkdir -p "$d/autopilot-fleet-hook.old"
+touch -d '20 minutes ago' "$d/autopilot-fleet-hook.old"
+runres "$d" "$TEST_TMP/res/hookq-ok" "$TEST_TMP/res/hook-ok" FLEET_HOOK_RUN_SWEEP=1 >/dev/null
+if [ -d "$d/autopilot-fleet-hook.old" ]; then ok "no sweep when the counter does not hit"; else no "swept without trigger"; fi
+d=$TEST_TMP/res-save; mkdir -p "$d"
+runres "$d" "$TEST_TMP/res/hookq-ok" "$TEST_TMP/res/hook-ok" FLEET_HOOK_RUN_TEST_FAIL_SAVE=1 >/dev/null
+st=$?
+if [ "$st" = 0 ] && grep -q 'could not save hook input' "$TEST_TMP/res.err" && [ "$(residue "$d")" = 0 ]; then ok "unsavable input allows with a stderr line"; else no "unsavable input (status=$st)"; fi
+
 [ "$fail" -eq 0 ] || fail "fleet-hook-run: $fail check(s) failed"
 finalize_test

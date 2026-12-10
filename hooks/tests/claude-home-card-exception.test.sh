@@ -3,6 +3,7 @@ set -eu
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+export AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS='*'
 export HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/runtime" AUTOPILOT_CLAUDE_HOME_ROOTS="$tmp/home" AUTOPILOT_FLEET_BIN="$tmp/fleet" FLEET_RC=0
 export FLEET_OPTION=approve FLEET_ANSWER=answer-1 FLEET_REVISION=1
 export FLEET_ANSWERED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)

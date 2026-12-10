@@ -13,7 +13,8 @@ fs.mkdirSync(path.join(home, '.claude', 'projects'), { recursive: true });
 fs.mkdirSync(path.join(operator, '.claude'), { recursive: true });
 fs.mkdirSync(cwd, { recursive: true });
 const ownHash = cwd.replace(/[^a-zA-Z0-9]/g, '-');
-const env = { HOME: home, AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(temp, 'homes'), CLAUDE_PROJECT_DIR: cwd };
+const env = { AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*', HOME: home, AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(temp, 'homes'), CLAUDE_PROJECT_DIR: cwd };
+process.env.AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS = '*';
 const { handle, expand } = require('./claude-home-read-guard.js');
 function call(tool_name, tool_input, extraEnv = {}, cwdOverride = cwd) {
   const old = {};
@@ -971,4 +972,44 @@ test('narrowing: required deny cases, builtin redirections, and fail-closed bare
   const repo = path.resolve(__dirname, '..');
   allowed(call('Bash', { command: 'bash scripts/resolve-knowledge-routing.sh' }, {}, repo));
   allowed(call('Bash', { command: 'bash scripts/resolve-dispatch.sh --help' }, {}, repo));
+});
+
+// Seat-scope: only red-line accounts have their own config dir fully protected. Any other account may read its
+// own config dir (never credential-named files, never writes). Sandbox HOME basename is "seat".
+const NOT_LISTED = { AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: 'someone-else' };
+const LISTED = { AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: 'seat' };
+test('seat-scope a: account not on the red-line list may read its own config dir projects', () => {
+  fs.writeFileSync(path.join(home, '.claude', 'projects', 'own-note.jsonl'), '{}\n');
+  allowed(call('Read', { file_path: `${home}/.claude/projects/-elsewhere/abc.jsonl` }, NOT_LISTED));
+  allowed(call('Read', { file_path: `${home}/.claude/settings.json` }, NOT_LISTED));
+  allowed(call('Bash', { command: `cat ${home}/.claude/projects/own-note.jsonl` }, NOT_LISTED));
+  // another account's config dir stays a red line
+  denied(call('Read', { file_path: `${operator}/.claude/settings.json` }, NOT_LISTED));
+});
+test('seat-scope b: account on the red-line list is blocked from its own config dir', () => {
+  denied(call('Read', { file_path: `${home}/.claude/settings.json` }, LISTED));
+  denied(call('Read', { file_path: `${home}/.claude/projects/-elsewhere/abc.jsonl` }, LISTED));
+  denied(call('Bash', { command: `cat ${home}/.claude/settings.json` }, LISTED));
+});
+test('seat-scope c: credential files are blocked for every account', () => {
+  fs.writeFileSync(path.join(home, '.claude', '.credentials.json'), '{}\n');
+  for (const extra of [NOT_LISTED, LISTED, { AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*' }]) {
+    denied(call('Read', { file_path: `${home}/.claude/.credentials.json` }, extra));
+    denied(call('Bash', { command: `cat ${home}/.claude/.credentials.json` }, extra));
+    denied(call('Bash', { command: 'cat ~/.claude/.credentials.json' }, extra));
+  }
+});
+test('seat-scope d: name-only glob listings from the home dir are allowed for listed and unlisted accounts', () => {
+  for (const extra of [NOT_LISTED, LISTED]) {
+    for (const command of ['ls *.claude', 'ls ~/*', 'ls ~/?claude']) {
+      allowed(call('Bash', { command }, extra, home));
+    }
+  }
+});
+test('seat-scope e: writes into the own config dir are blocked for every account', () => {
+  for (const extra of [NOT_LISTED, LISTED]) {
+    denied(call('Write', { file_path: `${home}/.claude/settings.json`, content: 'x' }, extra));
+    denied(call('Edit', { file_path: `${home}/.claude/settings.json`, old_string: 'a', new_string: 'b' }, extra));
+    denied(call('Bash', { command: `echo x > ${home}/.claude/settings.json` }, extra));
+  }
 });

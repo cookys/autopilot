@@ -262,6 +262,26 @@ function configRoot(p, homes, cfgDirs = null) {
   }
   return undefined;
 }
+// Red-line accounts: only these accounts' config dir is fully protected. A fleet seat account reading its OWN
+// config dir (non-credential, read-only) is allowed. List: claude-home-redline-accounts.json; env overrides.
+function redlineAccounts() {
+  const env = process.env.AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS;
+  if (env !== undefined) return env.split(path.delimiter).filter(Boolean);
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(__dirname, 'claude-home-redline-accounts.json'), 'utf8'));
+    if (Array.isArray(j.accounts)) return j.accounts.map(String);
+  } catch { /* unreadable list: fail closed below */ }
+  return ['*'];
+}
+function ownSeatConfigRead(p, write) {
+  if (write || isUnresolvedPath(p)) return false;
+  const home = realOrLexical(process.env.HOME || require('node:os').homedir());
+  const accounts = redlineAccounts();
+  if (accounts.includes('*') || accounts.includes(path.basename(home))) return false;
+  const cfg = realOrLexical(path.join(home, '.claude'));
+  if (p !== cfg && !p.startsWith(cfg + path.sep)) return false;
+  return !path.relative(cfg, p).split(path.sep).some((seg) => CRED_NAME.test(seg));
+}
 function isOwnProject(p, ownRoot) { return p === ownRoot || p.startsWith(ownRoot + path.sep); }
 function exceptionAllows(p, ownRoot, isWrite, envMode) {
   const home = realOrLexical(process.env.HOME || require('node:os').homedir());
@@ -598,6 +618,7 @@ function targetDecision(raw, payload, { write = false, hooksRead = true, homes =
   const resolvedHomes = homes || protectedHomes();
   const root = configRoot(p, resolvedHomes, cfgDirs);
   if (!root) return null;
+  if (ownSeatConfigRead(p, write)) return null;
   const mode = process.env.AUTOPILOT_CLAUDE_HOME_EXCEPTION;
   for (const own of ownProjectRoots(payload)) {
     if (exceptionAllows(p, own, write, mode)) return null;
@@ -642,12 +663,15 @@ function globSegToRe(pat) {
   re += '$';
   try { return new RegExp(re); } catch { return /.*/; }
 }
+// Shell dot-name semantics apply to Bash globs only; the Glob tool matches dot-names with a bare wildcard.
+let globShellDots = true;
 function globSegMatches(patSeg, literal) {
   if (patSeg === '**') return true;
   if (/[!+@]\(/.test(patSeg)) return true;
   const alts = expandGlobBraces(patSeg);
   if (alts.length >= 64) return true;
-  return alts.some((a) => globSegToRe(a).test(literal));
+  // Shell semantics: an alternative that does not start with a literal dot never matches a dot-name.
+  return alts.some((a) => (!globShellDots || !literal.startsWith('.') || a.startsWith('.')) && globSegToRe(a).test(literal));
 }
 function globPathCanReach(patSegs, targetSegs, allowAncestor = false) {
   const seen = new Set();
@@ -778,6 +802,7 @@ function ancestorOfHome(p, homes) {
 // symlinks via realOrLexical) to a canonical base `cur`, then decide whether `cur` itself or any path reachable by
 // the remaining glob segments can hit a protected config directory.
 function globReachesConfig(pattern, root, homes, payload = null, targetOpts = undefined) {
+  globShellDots = payload?.tool_name !== 'Glob';
   let pat = expandHomeVars(pattern || '', targetOpts?.home || null);
   // A newline that is only leading or trailing whitespace (a quoted path can end
   // with one) is not a script body. Trim it, then judge the path. An interior
@@ -821,6 +846,8 @@ function globReachesConfig(pattern, root, homes, payload = null, targetOpts = un
   const curPrefix = cur === '/' ? '/' : `${cur}/`;
   for (const cfg of cfgDirs) {
     if (!cfg.startsWith(curPrefix)) continue;
+    // The own seat config dir is readable; the entry walk below still denies credential-named matches and writes.
+    if (!targetOpts?.write && ownSeatConfigRead(cfg, false)) continue;
     const rel = path.relative(cur, cfg).split('/').filter(Boolean);
     if (globPathCanReach(rest, rel, descend)) return true;
   }

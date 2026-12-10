@@ -193,7 +193,7 @@ function cli(role, extra) {
     '--prompt-config-hash', dg('a'), '--semantic-fingerprint', dg('b'), '--containment-fingerprint', dg('c'),
     '--task-class', 'bounded_implementation', '--domain', 'repository', '--language', 'en', '--tool', 'git_commit',
     '--store', path.join(tempRoot, 'store-cli'), ...extra];
-  return spawnSync(process.execPath, [QUAL, ...args], { encoding: 'utf8', env: { ...process.env, HOME: tempRoot, AUTOPILOT_QUALIFY_SEED: 'hardening' } });
+  return spawnSync(process.execPath, [QUAL, ...args], { encoding: 'utf8', env: { ...process.env, HOME: tempRoot, AUTOPILOT_QUALIFY_SEED: 'hardening', AUTOPILOT_ENDPOINT_LANX_URL: 'http://10.0.0.7:8001', AUTOPILOT_ENDPOINT_LANX_TOKEN: 'x' } });
 }
 
 test('--expires-days is refused for every role: qualification has no expiry', () => {

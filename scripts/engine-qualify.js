@@ -4550,6 +4550,9 @@ function prepareImplCase({
       if (!pre.allowed) throw new Error(`cn_precheck_refused ${pre.line}`);
       promptText = pre.brief;
     }
+    // Data-class lane: a brief with no `Lane:` header is the unregistered lane, which is private (fail-closed), so a
+    // public synthetic exam must declare its lane for every engine. The restricted path already carries it (briefBody).
+    if (!cnExam) promptText = `Lane: ${cnPrecheck.EXAM_LANE}\n\n${promptText}`;
     fs.writeFileSync(promptPath, promptText);
     if (cnExam) cnPrecheck.markExamRepo(repoDir); // last: the digest covers the brief copy too
 
@@ -7238,6 +7241,13 @@ function main() {
   if (options.seatPreview) {
     process.stdout.write(`${JSON.stringify(seatPreviewDocument(options))}\n`);
     process.exit(0);
+  }
+  // Onboarding step 1 (Fleet task 01M9FSMFPJ5F2G05TFPEEAAZWP): a remote supplier that is not registered, or an exam lane
+  // that is not declared, stops here with the registry row to add, before any case is spent (not at dispatch time).
+  const supplierCheck = require('./lib/supplier-preflight').forQualifyOptions(options, process.env);
+  if (!supplierCheck.ok) {
+    process.stderr.write(`engine-qualify: ${supplierCheck.reason}\n`);
+    process.exit(3);
   }
   const headless = Boolean(options.seatFile || options.emitRecord);
   if (headless) {

@@ -17,8 +17,8 @@ const { findAll } = require('./personal-data-patterns');
 const PLACEHOLDER_MARKER = '.cn-gate-placeholder-source';
 // Banks and the work tier the whitelist (docs/dev/cn-public-source-whitelist.md) gives them.
 // dispatch-hetero's data-class lane gate (data-class-policy.js) reads `Lane: <name>` from the brief head; no lane is private and
-// refuses every cloud Chinese engine. The synthetic exam belongs to the registered internal (public) program lane.
-const EXAM_LANE = 'autopilot';
+// refuses every cloud Chinese engine. The synthetic exam declares its own registered internal lane, qualification-exam (every engine, not only restricted ones).
+const EXAM_LANE = 'qualification-exam';
 const EXAM_REPO_MARKER = 'cn-gate-exam-repo';
 const BANK_TIER = Object.freeze({ synthetic: 'T0', swe34: 'T1' });
 

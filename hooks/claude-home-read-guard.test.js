@@ -1090,3 +1090,44 @@ test('seat-scope j: dotglob and piped/substituted names-only listings are denied
   allowed(call('Bash', { command: `find ${home} -name x -print` }, NOT_LISTED));
   allowed(call('Bash', { command: `echo 'a|b'; ls ${c}` }, NOT_LISTED));
 });
+
+test('tilde-expansion helper in a run script (hangar seat-lifecycle.sh open --dry-run / --help) is allowed; look-alikes stay denied', () => {
+  const proj = path.join(temp, 'slc'); fs.mkdirSync(path.join(proj, 'bin'), { recursive: true });
+  const idiom = 'expand_tilde() { local p=$1; [ "${p:0:1}" = "~" ] && p="$HOME${p:1}"; printf %s "$p"; }';
+  const writeScript = (body) => { fs.writeFileSync(path.join(proj, 'bin', 'seat-lifecycle.sh'), `#!/bin/bash\n${body}\n`, { mode: 0o755 }); };
+  const run = (command) => call('Bash', { command }, { AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*' }, proj);
+  writeScript(`${idiom}\nLOG=$HOME/.local/state/x.log\necho ok > "$LOG"`);
+  allowed(run('bin/seat-lifecycle.sh open decl --dry-run'));
+  allowed(run('bin/seat-lifecycle.sh --help'));
+  // The same file body is judged identically as a sourced/bash script and as inline text.
+  allowed(run(`bash ${proj}/bin/seat-lifecycle.sh --help`));
+  // Reverse: a real read of the config dir by the same script still denies.
+  writeScript(`${idiom}\ncat "$HOME/.claude/settings.json"`);
+  denied(run('bin/seat-lifecycle.sh --help'));
+  // Reverse: a literal assigned to the variable before the idiom (not a positional parameter) denies.
+  writeScript('f() { local p=$1; p=x/.claude; p="$HOME${p:1}"; [ "${p:0:1}" = "~" ]; cat $p; }');
+  denied(run('bin/seat-lifecycle.sh --help'));
+  writeScript(`${idiom}\np=x/.claude; p="$HOME\${p:1}"; cat $p`);
+  denied(run('bin/seat-lifecycle.sh --help'));
+  // Reverse: no tilde test means the opaque expansion stays fail-closed.
+  writeScript('f() { local p=$1; p="$HOME${p:1}"; cat $p; }');
+  denied(run('bin/seat-lifecycle.sh --help'));
+  // Review delta: the test must directly gate the assignment. Each escape shape stays denied.
+  const t = '[ "${p:0:1}" = "~" ]';
+  const asg = 'p="$HOME${p:1}"';
+  for (const body of [
+    `f() { local p=$1; ${t} || ${asg}; cat $p; }`, // inverted: expands when p is NOT a tilde path
+    `# ${t}\nf() { local p=$1; ${asg}; cat $p; }`, // check only in a comment
+    `f() { local p=$1; ${t}; ${asg}; cat $p; }`, // unrelated, detached check
+    `f() { local p=$1; local pp=$1; [ "\${pp:0:1}" = "~" ] && ${asg}; cat $p; }`, // check on a different (substring) name
+    `f() { local p=$1; if ${t}; then :; fi; ${asg}; cat $p; }`, // check does not gate the assignment
+  ]) { writeScript(body); denied(run('bin/seat-lifecycle.sh --help')); }
+  // Positive: the two accepted shapes.
+  writeScript(`f() { local p=$1; if ${t}; then ${asg}; fi; printf %s "$p"; }`);
+  allowed(run('bin/seat-lifecycle.sh --help'));
+  writeScript(`f() { local p=$1; [[ "\${p:0:1}" == "~" ]] && ${asg}; printf %s "$p"; }`);
+  allowed(run('bin/seat-lifecycle.sh --help'));
+  // Reverse: the direct command forms stay denied.
+  denied(run('p=x/.claude; p="$HOME${p:1}"; cat $p'));
+  denied(run('cat ~/.claude/settings.json'));
+});

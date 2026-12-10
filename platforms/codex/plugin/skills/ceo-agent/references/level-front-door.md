@@ -367,14 +367,7 @@ so the supply is real, but the authorization must be mechanical).
 
 ### Dispatching the foreman (the P0-verified mechanism)
 
-The foreman is a native `Agent` dispatched in the background with worktree
-isolation. P0 spike (2026-06-22, PASS) verified every step below empirically:
-
-```
-agentId = Agent(run_in_background: true, isolation: "worktree", subagent_type: "general-purpose", model: "opus", prompt: <foreman brief>)
-```
-
-- **🔴 Every `Agent` dispatch MUST pass `model` explicitly.** Omitting `model` inherits the parent session's model — e.g., a Fable CEO silently running its foreman on Fable, violating Amendment 11 (the foreman is a `sub-orchestrator` → `opus`) and burning Fable quota (real case 2026-07-09 hangar `/l6`: the foreman died mid-run on an API limit). Always set `model`: foreman/`sub-orchestrator` defaults to `sonnet` (`opus` only when the brief states why); `hands` defaults to `haiku`/`sonnet` or the hetero implementer ladder. Never rely on inheritance.
+Depth-0 opens the foreman with `bash scripts/dispatch-hetero.sh --runner grok --model grok-4.7 --effort low`, not the Claude `Agent` tool and not `Role: worker` on that tool. The 2026-06-22 P0 spike recorded a native `Agent` path (`Agent(run_in_background: true, isolation: "worktree", subagent_type: "general-purpose", model: "opus", prompt: <foreman brief>)`); `claude-worker-agent-block` now denies that spawn. Do not put the foreman on the Claude Agent tool.
 - `Agent(run_in_background, isolation:"worktree")` returns an **`agentId`** that
   is usable as a `TaskStop` `task_id`.
 - The foreman's worktree is at a **deterministic** path:

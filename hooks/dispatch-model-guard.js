@@ -358,11 +358,11 @@ function resolveAgentFrontmatterModel(subagentType, cwd) {
 
 const CLAUDE_WORKER_AGENT_GATE = 'claude-worker-agent-block';
 const CLAUDE_WORKER_ALLOW_ROLES = new Set([
-  'probe', 'reviewer', 'hands', 'consult', 'transcript-digest', 'planner',
+  'probe', 'reviewer', 'hands', 'consult', 'transcript-digest', 'planner', 'debugger',
 ]);
 const CLAUDE_WORKER_ALLOW_TYPES = new Set([
   'autopilot:probe', 'autopilot:reviewer', 'autopilot:hands', 'autopilot:planner',
-  'autopilot:transcript-digest', 'Explore', 'Plan',
+  'autopilot:transcript-digest', 'autopilot:debugger', 'Explore', 'Plan',
 ]);
 const PASS_FOREMAN = 'bash scripts/dispatch-hetero.sh --runner grok --model grok-4.7 --effort low ...';
 const PASS_IMPLEMENTER = 'bash scripts/dispatch-hetero.sh --runner cc-shim --model Qwen4-35B-A3B --endpoint qwen4_35b_local --sandbox bwrap ...';

@@ -80,6 +80,17 @@ test('Agent + Role reviewer is allowed', () => {
   assert.doesNotMatch(res.json?.hookSpecificOutput?.permissionDecisionReason || '', /claude-worker-agent-block/);
 });
 
+test('Agent + Role debugger and subagent_type autopilot:debugger are allowed', () => {
+  const byRole = runGuard(HOOK, agent({ role: 'debugger' }));
+  assert.equal(byRole.status, 0);
+  assert.notEqual(byRole.json?.hookSpecificOutput?.permissionDecision, 'deny');
+  assert.doesNotMatch(byRole.json?.hookSpecificOutput?.permissionDecisionReason || '', /claude-worker-agent-block/);
+  const byType = runGuard(HOOK, agent({ subagentType: 'autopilot:debugger' }));
+  assert.equal(byType.status, 0);
+  assert.notEqual(byType.json?.hookSpecificOutput?.permissionDecision, 'deny');
+  assert.doesNotMatch(byType.json?.hookSpecificOutput?.permissionDecisionReason || '', /claude-worker-agent-block/);
+});
+
 test('negative control: stripping the rule lets the implementer deny case through', () => {
   // How to verify: this copies the hook, replaces applyClaudeWorkerAgentBlock with a
   // no-op, and asserts the implementer payload is no longer denied. That is the red

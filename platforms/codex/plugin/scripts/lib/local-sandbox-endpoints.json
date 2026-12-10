@@ -7,7 +7,7 @@
   ],
   "local_gateway_hosts": [],
   "bench_window_endpoints": [],
-  "endpoint_max_running": { "qwen4_35b_local": 40, "glm_local": 16, "qwen_local": 4 },
+  "endpoint_max_running": { "qwen4_35b_local": 40, "glm_local": 16, "qwen_local": 12 },
   "endpoints": {
     "glm_local": {
       "models": ["GLM-5.3-Flash-NVFP4"],
@@ -28,18 +28,18 @@
       "aliases": ["qwen4", "qwen4-35b", "qwen4-35b-a3b", "qwen4_35b_local"]
     },
     "qwen_local": {
-      "models": ["Qwen3.8-27B-QUASAR-NVFP4"],
-      "max_running": 4,
+      "models": ["Qwen3.8-27B-QUASAR-NVFP4", "qwen-local"],
+      "max_running": 12,
       "no_token": false,
       "private_lane_ok": false,
       "bench_window": false,
       "kind": "engine",
-      "aliases": ["qwen_local"]
+      "aliases": ["qwen_local", "qwen-local"]
     }
   },
   "endpoint_meta": {
     "glm_local": { "kind": "engine", "expected_models": ["GLM-5.3-Flash-NVFP4"] },
     "qwen4_35b_local": { "kind": "engine", "expected_models": ["Qwen4-35B-A3B", "qwen4-35b"] },
-    "qwen_local": { "kind": "engine", "expected_models": ["Qwen3.8-27B-QUASAR-NVFP4"] }
+    "qwen_local": { "kind": "engine", "expected_models": ["Qwen3.8-27B-QUASAR-NVFP4", "qwen-local"] }
   }
 }

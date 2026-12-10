@@ -509,11 +509,11 @@ for (const line of require("fs").readFileSync(0, "utf8").split(/\n/)) {
   let o;
   try { o = JSON.parse(line); } catch { continue; }
   if (o && o.name === "strix-bench-window" && o.state === "ACTIVE") held = o;
-}
-if (held) {
+  }
+  if (held) {
   const one = (v) => String(v == null ? "?" : v).replace(/[^\x21-\x7e]/g, "?").slice(0, 120);
   process.stdout.write(`holder=${one(held.holder)} member=${one(held.member)} until=${one(held.expires_at)}`);
-}
+  }
 process.exit(held ? 0 : 1);
 ' 2>/dev/null)"
     nrc=$?
@@ -531,7 +531,82 @@ process.exit(held ? 0 : 1);
     fi
     now="$(date +%s)"
     if [ $((now - start)) -ge "$maxs" ]; then
-      echo "bench-window: strix-bench-window still held after ${maxs}s (${info}); rerun with a cloud runner or later" >&2
+      # Cap is not a hard failure. Retarget the same role via resolve-dispatch.sh,
+      # excluding this local endpoint. No next seat (or a standalone --wait-bench-window
+      # with no endpoint) exits non-zero and names the reason. waited_s is the cap.
+      local role script resolved parsed next_runner next_model next_effort next_ep from to fb i a
+      local -a bw_args=()
+      role="${PACE_ROLE:-implementer}"
+      from="${RUNNER:-unknown}/${MODEL:-unknown}"
+      script="${AUTOPILOT_RESOLVE_DISPATCH:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/resolve-dispatch.sh}"
+      if [ -z "${ENDPOINT:-}" ] || [ ! -f "$script" ]; then
+        echo "bench-window: no next engine after ${maxs}s (${from}); resolve-dispatch unavailable for role ${role}" >&2
+        return 75
+      fi
+      resolved="$(AUTOPILOT_LOCAL_FIRST=0 AUTOPILOT_POOL_MECH_ROUTE=0 "$script" --role "$role" 2>/dev/null)" || resolved=""
+      parsed="$(printf '%s' "$resolved" | node -e '
+let raw = "";
+process.stdin.on("data", (d) => { raw += d; });
+process.stdin.on("end", () => {
+  let j;
+  try { j = JSON.parse(raw); } catch (e) { process.exit(1); }
+  const model = String(j.model || "");
+  const endpoint = String(j.endpoint || "");
+  const effort = String(j.effort || "");
+  let runner = String(j.runner || "");
+  if (!runner) {
+    if (/^grok/i.test(model)) runner = "grok";
+    else if (/^gemini/i.test(model)) runner = "agy";
+    else if (/^gpt/i.test(model)) runner = "codex";
+    else if (/^claude/i.test(model)) runner = "claude-native";
+  }
+  const excluded = String(process.argv[1] || "").toLowerCase();
+  if (!model || !runner) process.exit(1);
+  if (endpoint && endpoint.toLowerCase() === excluded) process.exit(1);
+  const clean = (v) => String(v).replace(/[\t\n\r]/g, " ");
+  process.stdout.write([clean(runner), clean(model), clean(effort), clean(endpoint)].join("\t"));
+});
+' "$ENDPOINT")" || parsed=""
+      if [ -z "$parsed" ]; then
+        echo "bench-window: no next engine after ${maxs}s (${from}); resolve-dispatch for role ${role} had no seat after excluding endpoint ${ENDPOINT}" >&2
+        return 75
+      fi
+      IFS=$'\t' read -r next_runner next_model next_effort next_ep <<< "$parsed"
+      to="${next_runner}/${next_model}"
+      [ -n "$next_ep" ] && to="${to}#${next_ep}"
+      echo "bench-window: fallback after ${maxs}s ${from} -> ${to}" >&2
+      fb="$(node -e 'process.stdout.write(JSON.stringify({fallback:{from:process.argv[1],to:process.argv[2],waited_s:Number(process.argv[3])}}))' "$from" "$to" "$maxs")" || fb=""
+      if [ -z "$fb" ]; then
+        echo "bench-window: no next engine after ${maxs}s (${from}); could not record fallback" >&2
+        return 75
+      fi
+      export AUTOPILOT_HETERO_FELL_BACK_JSON="$fb"
+      export AUTOPILOT_BENCH_WINDOW_FELL_BACK=1
+      i=0
+      if [ "${ORIG_ARGS+set}" = set ]; then
+        while [ "$i" -lt "${#ORIG_ARGS[@]}" ]; do
+          a="${ORIG_ARGS[$i]}"
+          case "$a" in
+            --endpoint|--runner|--model) i=$((i + 2)) ;;
+            --endpoint=*|--runner=*|--model=*) i=$((i + 1)) ;;
+            --effort)
+              if [ -n "$next_effort" ]; then i=$((i + 2))
+              else bw_args+=("$a" "${ORIG_ARGS[$((i + 1))]}"); i=$((i + 2)); fi ;;
+            --effort=*)
+              if [ -n "$next_effort" ]; then i=$((i + 1))
+              else bw_args+=("$a"); i=$((i + 1)); fi ;;
+            --sandbox) i=$((i + 2)) ;;
+            --sandbox=*) i=$((i + 1)) ;;
+            *) bw_args+=("$a"); i=$((i + 1)) ;;
+          esac
+        done
+      fi
+      bw_args+=(--runner "$next_runner" --model "$next_model")
+      [ -n "$next_effort" ] && bw_args+=(--effort "$next_effort")
+      [ -n "$next_ep" ] && bw_args+=(--endpoint "$next_ep")
+      unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN
+      exec "$0" "${bw_args[@]}" < /dev/null
+      echo "bench-window: no next engine after ${maxs}s (${from}); exec of ${to} failed" >&2
       return 75
     fi
     if [ "$announced" -eq 0 ]; then
@@ -544,32 +619,29 @@ process.exit(held ? 0 : 1);
   done
 }
 
-# Does this dispatch's own worker reach the Strix GPU? Decided after the runner and endpoint are
-# resolved (01M9BB6PEJ, PM 01M9BSPCJC 2: only work that really uses that host waits): a cloud runner
-# or an endpoint outside scripts/lib/local-sandbox-endpoints.json never waits; a listed endpoint on a
-# remote host waits; a listed endpoint on loopback is this host's own model and waits only where this
-# host is the bench host (AUTOPILOT_BENCH_WINDOW_LOOPBACK=1, or "bench_window_loopback": 1 in
-# ~/.autopilot/config.json). An unreadable list waits.
+# Wait only when this dispatch endpoint is named in bench_window_endpoints (the endpoints that
+# run on the Strix measurement host). Missing file, missing or non-array key, or a name that is
+# not listed: do not wait and print nothing. AUTOPILOT_BENCH_WINDOW_ENDPOINTS_FILE overrides the
+# roster path for tests. A fallback re-exec sets AUTOPILOT_BENCH_WINDOW_FELL_BACK=1 and does not wait again.
 bench_window_applies() {
+  [ "${AUTOPILOT_BENCH_WINDOW_FELL_BACK:-}" = "1" ] && return 1
   [ -n "${ENDPOINT:-}" ] || return 1
-  local listed=0 url host loopback
-  local_sandbox_endpoint_listed "$ENDPOINT" || listed=$?
-  [ "$listed" -ne 1 ] || return 1
-  [ "$listed" -eq 0 ] || return 0
-  url="${BENCH_EP_URL:-}"
-  host="${url#*://}"; host="${host%%/*}"; host="${host##*@}"
-  case "$host" in
-    \[*\]*) host="${host%%]*}"; host="${host#[}" ;;
-    *) host="${host%%:*}" ;;
-  esac
-  host="$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')"
-  # loopback is localhost, ::1 or a dotted-quad 127/8 address; a DNS name such as 127.gpu.example.org is remote.
-  if [ "$host" = "localhost" ] || [ "$host" = "::1" ] || [[ "$host" =~ ^127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]; then
-    loopback="$(target_precommit_setting bench_window_loopback AUTOPILOT_BENCH_WINDOW_LOOPBACK 0)"
-    [ "$loopback" = "1" ]
-    return
+  local file _here
+  file="${AUTOPILOT_BENCH_WINDOW_ENDPOINTS_FILE:-}"
+  if [ -z "$file" ]; then
+    _here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    file="$_here/lib/local-sandbox-endpoints.json"
   fi
-  return 0
+  node -e '
+    const fs = require("fs");
+    const name = String(process.argv[2] == null ? "" : process.argv[2]).toLowerCase();
+    let doc;
+    try { doc = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); }
+    catch (e) { process.exit(1); }
+    const list = doc && doc.bench_window_endpoints;
+    if (!Array.isArray(list)) process.exit(1);
+    process.exit(list.some((x) => typeof x === "string" && x.toLowerCase() === name) ? 0 : 1);
+  ' "$file" "$ENDPOINT"
 }
 
 if [ "${1:-}" = "--wait-bench-window" ]; then

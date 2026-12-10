@@ -6,6 +6,7 @@
     "qwen_local"
   ],
   "local_gateway_hosts": [],
+  "bench_window_endpoints": [],
   "endpoint_max_running": { "qwen4_35b_local": 40, "glm_local": 16, "qwen_local": 4 },
   "endpoint_meta": {
     "glm_local": { "kind": "engine", "expected_models": ["GLM-5.3-Flash-NVFP4"] },

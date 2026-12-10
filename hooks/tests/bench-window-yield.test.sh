@@ -127,43 +127,104 @@ assert_not_contains "$(cat "$LOG")" "lock list" "full codex dispatch never queri
 assert_contains "$(cat "$LOG")" "event emit" "the run emitted its lane event through the working stub"
 assert_contains "$(cat "$LOG")" "task update 01M9BB6PEJXW8TJTXASDCM3YF6 [dispatch:implementer" "the run reported its dispatch on the fleet task"
 
-# --- a listed local endpoint: a remote host is the bench host and waits; loopback is this host's own
-# model and waits only where this host is configured as the bench host (01M9BB6PEJ) ---
-export AUTOPILOT_ENDPOINT_PREPROBE=off AUTOPILOT_ENDPOINTS_ENV="$TEST_TMP/absent-endpoints.env"
-export AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=[REDACTED] AUTOPILOT_ENDPOINT_QWEN_LOCAL_TRANSPORT=plaintext-private
-export AUTOPILOT_CONFIG_FILE="$TEST_TMP/absent-config.json"
-ep_run() { # url loopback-setting -> runs one dispatch in the background, pid in $lpid
-  (cd "$SBX" && exec env AUTOPILOT_FLEET_TASK=01M9BB6PEJXW8TJTXASDCM3YF6 AUTOPILOT_LOCAL_GATEWAY_HOSTS=10.9.9.9,127.gpu.example.org AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL="$1" AUTOPILOT_BENCH_WINDOW_LOOPBACK="$2" DISPATCH_DETACH=0 \
-    bash "$SCRIPT" --no-campaign --no-verify-tip --runner cc-shim --endpoint qwen_local --sandbox bwrap \
-    --model qwen --pin-reason "bench-window test" --prompt-file "$TEST_TMP/prompt.txt" --timeout 30s --branch "feat/bench-ep-$RANDOM" \
-    >/dev/null 2>"$lerr") &
-  lpid=$!
-}
-saw_wait() {
-  lseen=0
-  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-    if grep -q 'waiting on strix-bench-window' "$lerr" 2>/dev/null; then lseen=1; break; fi
-    if ! kill -0 "$lpid" 2>/dev/null; then break; fi
-    sleep 1
-  done
-}
-for case_ in "http://10.9.9.9:9|0|1|remote listed endpoint" "https://127.gpu.example.org|0|1|a DNS name that starts with 127. (remote)" "http://127.0.0.1:9|1|1|loopback on the configured bench host"; do
-  IFS='|' read -r url lb want label <<<"$case_"
-  held_json >"$STATE"; : >"$LOG"
-  lerr="$TEST_TMP/local.err"; : >"$lerr"
-  ep_run "$url" "$lb"; saw_wait
-  assert_eq "$lseen" "$want" "$label waits while the claim is ACTIVE ($(tail -c 300 "$lerr"))"
-  assert_contains "$(cat "$lerr")" "holder=x member=? until=2026-12-04T20:33:39.081Z" "$label wait line names holder and expiry"
-  expired_json >"$STATE"
-  wait "$lpid"
-done
+# --- bench_window_endpoints only. The two functions are the decision. A full cc-shim dispatch
+# dies at the CN gate before it reaches them, so this drives the functions copied out of
+# dispatch-hetero.sh (same text) under a sandbox HOME. Old rules that this must reject:
+# any non-loopback listed endpoint waits; an unreadable roster waits; the cap exits 75
+# with "still held" and no fallback object. ---
+FUNCS="$TEST_TMP/bw-funcs.sh"
+awk '
+  /^bench_window_wait\(\)/ { p=1 }
+  /^bench_window_applies\(\)/ { p=1 }
+  p { print }
+  p && /^}$/ { p=0 }
+' "$SCRIPT" >"$FUNCS"
+ROSTER="$TEST_TMP/bench-roster.json"
+printf '%s\n' '{"local_sandbox_endpoints":["qwen_local"],"bench_window_endpoints":[]}' >"$ROSTER"
+DRIVER="$TEST_TMP/bw-driver.sh"
+cat >"$DRIVER" <<EOS
+#!/usr/bin/env bash
+set -uo pipefail
+. "$FUNCS"
+if [ "\${AUTOPILOT_BENCH_WINDOW_FELL_BACK:-}" = 1 ]; then
+  printf '%s\n' "\$AUTOPILOT_HETERO_FELL_BACK_JSON"
+  exit 0
+fi
+export HOME="$HOME" CLAUDE_CONFIG_DIR="$TEST_TMP/claude-cfg"
+mkdir -p "\$CLAUDE_CONFIG_DIR"
+export AUTOPILOT_RESOLVE_DISPATCH="$REPO_ROOT/scripts/resolve-dispatch.sh"
+export AUTOPILOT_LOCAL_FIRST=0 AUTOPILOT_POOL_MECH_ROUTE=0
+export ENDPOINT="\${ENDPOINT:-qwen_local}" RUNNER="\${RUNNER:-cc-shim}" MODEL="\${MODEL:-qwen}"
+export PACE_ROLE="\${PACE_ROLE:-implementer}"
+ORIG_ARGS=(--no-campaign --no-verify-tip --runner cc-shim --endpoint qwen_local --sandbox bwrap --model qwen --pin-reason "bench-window test")
+mode="\${1:-applies}"
+if [ "\$mode" = applies ]; then
+  bench_window_applies
+  exit \$?
+fi
+if bench_window_applies; then bench_window_wait; exit \$?; fi
+echo "bench-window-skipped" >&2
+exit 0
+EOS
+chmod +x "$DRIVER"
+# (a) not in the array, lock ACTIVE: applies is false, so the driver never queries the lock.
 held_json >"$STATE"; : >"$LOG"
-lerr="$TEST_TMP/local.err"; : >"$lerr"
-ep_run "http://127.0.0.1:9" ""; saw_wait; wait "$lpid"
-assert_eq "$lseen" 0 "loopback listed endpoint on a host that is not the bench host does not wait"
-assert_not_contains "$(cat "$LOG")" "lock list" "loopback listed endpoint never queries the lock"
-assert_contains "$(cat "$lerr")" "cc-shim" "the loopback run went past the window to its runner"
-unset AUTOPILOT_ENDPOINT_PREPROBE AUTOPILOT_ENDPOINTS_ENV AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN AUTOPILOT_ENDPOINT_QWEN_LOCAL_TRANSPORT AUTOPILOT_CONFIG_FILE
+aerr="$TEST_TMP/a.err"
+timeout 15 env AUTOPILOT_BENCH_WINDOW_ENDPOINTS_FILE="$ROSTER" AUTOPILOT_BENCH_WINDOW_MAX_S=1 \
+  bash "$DRIVER" wait >"$TEST_TMP/a.out" 2>"$aerr"
+assert_eq "$?" 0 "(a) unlisted endpoint does not wait"
+assert_contains "$(cat "$aerr")" "bench-window-skipped" "(a) driver skipped the wait"
+assert_not_contains "$(cat "$aerr")" "bench-window:" "(a) log has no bench-window line"
+assert_not_contains "$(cat "$LOG")" "lock list" "(a) unlisted endpoint never queries the lock (old rule would)"
+# (b) in the array, lock ACTIVE, including a loopback URL: wait. Old loopback rule would not.
+printf '%s\n' '{"bench_window_endpoints":["qwen_local"]}' >"$ROSTER"
+held_json >"$STATE"; : >"$LOG"
+berr="$TEST_TMP/b.err"
+export AUTOPILOT_BENCH_WINDOW_MAX_S=8 AUTOPILOT_BENCH_WINDOW_POLL_S=1
+timeout 15 env AUTOPILOT_BENCH_WINDOW_ENDPOINTS_FILE="$ROSTER" BENCH_EP_URL="http://127.0.0.1:9" \
+  bash "$DRIVER" wait >"$TEST_TMP/b.out" 2>"$berr" &
+bpid=$!
+bseen=0
+for _ in 1 2 3 4 5 6 7 8; do
+  if grep -q 'waiting on strix-bench-window' "$berr" 2>/dev/null; then bseen=1; break; fi
+  if ! kill -0 "$bpid" 2>/dev/null; then break; fi
+  sleep 1
+done
+assert_eq "$bseen" 1 "(b) listed endpoint waits while ACTIVE ($(tail -c 200 "$berr"))"
+assert_contains "$(cat "$LOG")" "lock list" "(b) listed endpoint queries the lock"
+assert_contains "$(cat "$berr")" "holder=x member=? until=2026-12-04T20:33:39.081Z" "(b) wait line names holder and expiry"
+kill "$bpid" 2>/dev/null || true
+wait "$bpid" 2>/dev/null || true
+# (d) roster missing: do not wait, do not query. Old rule waited when the list could not be read.
+held_json >"$STATE"; : >"$LOG"
+derr="$TEST_TMP/d.err"
+timeout 15 env AUTOPILOT_BENCH_WINDOW_ENDPOINTS_FILE="$TEST_TMP/no-such-roster.json" AUTOPILOT_BENCH_WINDOW_MAX_S=1 \
+  bash "$DRIVER" wait >"$TEST_TMP/d.out" 2>"$derr"
+assert_eq "$?" 0 "(d) unreadable roster does not wait"
+assert_contains "$(cat "$derr")" "bench-window-skipped" "(d) driver skipped the wait"
+assert_not_contains "$(cat "$derr")" "bench-window:" "(d) unreadable roster prints no bench-window line"
+assert_not_contains "$(cat "$LOG")" "lock list" "(d) unreadable roster never queries the lock"
+# (c) listed, still held at the cap (0s): fallback line and JSON from/to/waited_s.
+# Reverse of exit 75 and "still held".
+held_json >"$STATE"; : >"$LOG"
+cerr="$TEST_TMP/c.err"; cout="$TEST_TMP/c.out"
+timeout 30 env AUTOPILOT_BENCH_WINDOW_ENDPOINTS_FILE="$ROSTER" AUTOPILOT_BENCH_WINDOW_MAX_S=0 AUTOPILOT_BENCH_WINDOW_POLL_S=1 \
+  HOME="$HOME" CLAUDE_CONFIG_DIR="$TEST_TMP/claude-cfg" \
+  bash "$DRIVER" wait >"$cout" 2>"$cerr"
+assert_contains "$(cat "$cerr")" "bench-window: fallback after 0s cc-shim/qwen -> grok/grok-4.7" "(c) fallback line ($(tail -c 300 "$cerr"))"
+assert_not_contains "$(cat "$cerr")" "still held" "(c) the cap is not the old hard failure"
+fb_fields="$(node -e '
+let raw=""; process.stdin.on("data",d=>raw+=d); process.stdin.on("end",()=>{
+  let j; try { j=JSON.parse(raw); } catch(e) { process.exit(3); }
+  const f=j.fallback;
+  if(!f||typeof f!=="object") process.exit(4);
+  process.stdout.write([f.from,f.to,String(f.waited_s)].join("\n"));
+});' <"$cout")"
+assert_eq "$?" 0 "(c) result JSON records fallback ($(cat "$cout"))"
+assert_eq "$(printf '%s\n' "$fb_fields" | sed -n '1p')" "cc-shim/qwen" "(c) fallback.from"
+assert_eq "$(printf '%s\n' "$fb_fields" | sed -n '2p')" "grok/grok-4.7" "(c) fallback.to"
+assert_eq "$(printf '%s\n' "$fb_fields" | sed -n '3p')" "0" "(c) fallback.waited_s"
+export AUTOPILOT_BENCH_WINDOW_MAX_S=20
 
 # --- EXPIRED passes immediately and prints nothing ---
 expired_json >"$STATE"
@@ -212,8 +273,8 @@ export AUTOPILOT_BENCH_WINDOW_MAX_S=0
 tout="$TEST_TMP/max.out"
 terr="$TEST_TMP/max.err"
 bash "$SCRIPT" --wait-bench-window >"$tout" 2>"$terr"
-assert_eq "$?" 75 "still held at max exits 75"
-assert_contains "$(cat "$terr")" "still held" "max-wait error on stderr"
+assert_eq "$?" 75 "standalone wait with no next engine exits 75"
+assert_contains "$(cat "$terr")" "no next engine" "standalone cap names why it did not fall back"
 assert_eq "$(wc -c <"$tout" | tr -d ' ')" 0 "max-wait writes no stdout"
 export AUTOPILOT_BENCH_WINDOW_MAX_S=20
 

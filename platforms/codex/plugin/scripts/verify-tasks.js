@@ -130,7 +130,10 @@ function artifactsFromTask(task) {
   if (task.sha) parts.push(String(task.sha));
   if (task.branch) parts.push(`branch: ${task.branch}`);
   const comments = Array.isArray(task.comments) ? task.comments : [];
-  for (const c of comments) parts.push(typeof c === 'string' ? c : String(c.body || c.text || ''));
+  for (const c of comments) {
+    if (!c) continue;
+    parts.push(typeof c === 'string' ? c : String((c.body || c.text) || ''));
+  }
   const text = parts.join('\n');
   const shas = [...text.matchAll(/\b([0-9a-f]{7,40})\b/gi)].map((m) => m[1]);
   const branches = [];
@@ -205,7 +208,7 @@ function extractJsonObject(text) {
 
 /**
  * Readonly runner argv, same shape as dispatch-review.sh grok / cc-shim.
- * @returns {{bin:string,args:string[],env:object,endpoint:string|null,runner:string}}
+ * @returns {{bin:string,args:string[],env:object,endpoint:string|null,runner:string,cwd:string}}
  */
 function buildReadonlyRunner({ engine, promptFile, cwd, baseUrl, token }) {
   const spec = ENGINES[engine];
@@ -215,6 +218,7 @@ function buildReadonlyRunner({ engine, promptFile, cwd, baseUrl, token }) {
     return {
       runner: 'grok',
       endpoint: null,
+      cwd,
       bin: override || 'grok',
       args: [
         '--prompt-file', promptFile,
@@ -231,6 +235,7 @@ function buildReadonlyRunner({ engine, promptFile, cwd, baseUrl, token }) {
   return {
     runner: 'cc-shim',
     endpoint: spec.endpoint,
+    cwd,
     bin: override || 'claude',
     args: [
       '-p',
@@ -455,7 +460,7 @@ function planActions(row, judged) {
       `assignee: ${row.seat}`,
       `missing: ${judged.missing || ''}`,
       `measured: ${judged.measured || ''}`,
-      `verify: ${(judged.evidence || []).map((e) => e.cmd).filter(Boolean).join(' | ')}`,
+      `verify: ${(Array.isArray(judged.evidence) ? judged.evidence : []).map((e) => (e && e.cmd) || '').filter(Boolean).join(' | ')}`,
     ].join('\n');
     actions.push({
       argv: ['dispatch', '--parent', id, '--assignee', row.seat || ''],
@@ -522,6 +527,7 @@ function workerPrompt(row, task, artifacts, live, probes) {
 function runWorker(launch, promptFile, timeoutSec) {
   return new Promise((resolve) => {
     const child = spawn(launch.bin, launch.args, {
+      cwd: launch.cwd,
       env: { ...process.env, ...launch.env },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -598,22 +604,22 @@ async function verifyOne(row, opts) {
       planned: [],
     });
   }
-  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'verify-tasks-'));
-  const promptFile = path.join(scratch, 'prompt.txt');
-  fs.writeFileSync(promptFile, workerPrompt(row, task, artifacts, live, probes));
   const ep = resolveEndpoint(ENGINES[opts.engine].endpoint);
   if (ENGINES[opts.engine].endpoint && !ep.baseUrl && !process.env.VERIFY_TASKS_WORKER) {
     return stamp(closedRecord(row, 'cannot_verify', 'endpoint_unresolved'));
   }
-  const launch = buildReadonlyRunner({
-    engine: opts.engine,
-    promptFile,
-    cwd: scratch,
-    baseUrl: ep.baseUrl,
-    token: ep.token,
-  });
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'verify-tasks-'));
   let judged;
   try {
+    const promptFile = path.join(scratch, 'prompt.txt');
+    fs.writeFileSync(promptFile, workerPrompt(row, task, artifacts, live, probes));
+    const launch = buildReadonlyRunner({
+      engine: opts.engine,
+      promptFile,
+      cwd: scratch,
+      baseUrl: ep.baseUrl,
+      token: ep.token,
+    });
     const ran = await runWorker(launch, promptFile, opts.timeoutSec);
     if (ran.timedOut) {
       judged = { verdict: 'cannot_verify', reason: 'timeout', evidence: [] };
@@ -698,7 +704,7 @@ async function main(argv) {
 
 module.exports = {
   parseArgs, parseList, parseTaskShow, artifactsFromTask, versionEqualityOnly,
-  enforceVerdict, buildReadonlyRunner, planActions, ENGINES, extractJsonObject,
+  enforceVerdict, buildReadonlyRunner, planActions, runWorker, ENGINES, extractJsonObject,
   applyActions, gitRevParse, gitRevParseVerify, resolveLiveMaps, collectProbes, requireProbeEvidence, probesHaveMaterial,
   formatDoneWhen, workerPrompt,
 };

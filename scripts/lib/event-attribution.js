@@ -63,6 +63,8 @@ function memberFor({ env, sessionId, whoami, cacheFile } = {}) {
 // assignee == member) with the latest last_progress_at. `list() -> task rows | null` is `fleet tasks --mine --json`; the answer
 // is cached per session for 120 s (a Stop hook fires every turn). Anything unreadable gives null.
 const OPEN_STATES = new Set(['running', 'waiting', 'queued']);
+const SEAT_TASK_CLOSED_GRACE_MS = 30 * 60 * 1000;
+
 function seatTaskFor({ member, sessionId, list, cacheFile, now = Date.now() } = {}) {
   const sid = String(sessionId || '').trim();
   if (!member || !sid) return null;
@@ -87,8 +89,13 @@ function seatTaskFor({ member, sessionId, list, cacheFile, now = Date.now() } = 
     }
   } catch (_) { task = null; }
   if (!answered) return hit ? fleetTask(hit.task) : null; // fleet down: the stale answer beats nothing
+  // A task closed inside this turn is gone from the open list by the time Stop runs: the turn's spend still belongs to
+  // the task seen open last, if that sighting is recent (PM 01M9FATVER, ledger gap 01M94GAGT4). Never across 30 min.
+  const prev = hit && hit.last && fleetTask(hit.last.task) && now - hit.last.at < SEAT_TASK_CLOSED_GRACE_MS ? hit.last : null;
+  const last = task ? { task, at: now } : prev;
+  if (!task && prev) task = prev.task;
   if (cacheFile) {
-    try { cache[sid] = { at: now, task }; fs.writeFileSync(cacheFile, JSON.stringify(cache)); } catch (_) { /* optimisation only */ }
+    try { cache[sid] = { at: now, task, last }; fs.writeFileSync(cacheFile, JSON.stringify(cache)); } catch (_) { /* optimisation only */ }
   }
   return task;
 }

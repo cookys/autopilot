@@ -76,18 +76,24 @@ function endpointMaxRunning(endpoint, endpointsPath) {
     err.code = 3;
     throw err;
   }
-  const map = doc && doc.endpoint_max_running;
-  if (!map || typeof map !== 'object' || Array.isArray(map)) return 1;
-  const needle = endpoint.trim().toLowerCase();
-  for (const [k, v] of Object.entries(map)) {
-    if (String(k).toLowerCase() === needle) {
-      if (Number.isSafeInteger(v) && v >= 1) return v;
-      const err = new Error(`routing-table: invalid endpoint_max_running for '${endpoint}': expected positive integer >= 1`);
-      err.code = 3;
-      throw err;
-    }
-  }
-  return 1;
+  const roster = require('./local-sandbox-roster');
+  const fromRecord = roster.maxRunning(doc, endpoint);
+  const value = fromRecord == null
+    ? (() => {
+      const map = doc && doc.endpoint_max_running;
+      if (!map || typeof map !== 'object' || Array.isArray(map)) return null;
+      const needle = endpoint.trim().toLowerCase();
+      for (const [k, v] of Object.entries(map)) {
+        if (String(k).toLowerCase() === needle) return v;
+      }
+      return null;
+    })()
+    : fromRecord;
+  if (value == null) return 1;
+  if (Number.isSafeInteger(value) && value >= 1) return value;
+  const err = new Error(`routing-table: invalid endpoint_max_running for '${endpoint}': expected positive integer >= 1`);
+  err.code = 3;
+  throw err;
 }
 
 function implementerEngines() {
@@ -102,7 +108,9 @@ function implementerEngine(name, opts = {}) {
   let matched = null;
   for (const [entryName, entry] of Object.entries(engines)) {
     if (!entry || typeof entry !== 'object') continue;
-    const candidates = [entryName, entry.key, entry.model, entry.endpoint, ...(Array.isArray(entry.aliases) ? entry.aliases : [])]
+    const roster = require('./local-sandbox-roster');
+    const fromRoster = entry.endpoint ? roster.aliasesOf(roster.load(resolveEndpointsPath(opts.endpointsPath)), entry.endpoint) : [];
+    const candidates = [entryName, entry.key, entry.model, entry.endpoint, ...(Array.isArray(entry.aliases) ? entry.aliases : []), ...fromRoster]
       .filter((x) => typeof x === 'string' && x.trim())
       .map((x) => x.trim().toLowerCase());
     if (candidates.includes(needle)) {

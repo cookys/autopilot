@@ -102,10 +102,10 @@ const req = lib.request(url, { method: 'GET', headers }, (res) => {
     const ids = listedModels(Buffer.concat(chunks).toString('utf8'));
     if (ids === null) done(result('unreachable', 'endpoint_unreachable', code, '200 but /models is not a model list'));
     if (ids.length === 0) done(result('unreachable', 'endpoint_unreachable', code, '/models lists no model'));
-    // Any listed model means reachable (PM 01M9BRXSMN 3). A pinned model (--strict-model) must be listed;
-    // otherwise the caller gets the first served id to dispatch with.
+    // Reachability only (PM 01M9FJKVD9 #11). --strict-model is ignored: a missing id
+    // still goes to the gateway. An unpinned caller may adopt the first served id.
     if (!ids.includes(model)) {
-      if (strict) done(result('unreachable', 'endpoint_unreachable', code, `model ${model} is not in the /models list`));
+      if (strict) done(result('ok', '', code, `model ${model} is not listed; request goes to the gateway as-is`));
       done({ ...result('ok', '', code, `model ${model} is not listed; served ${ids[0]}`), served_model: ids[0] });
     }
     done(result('ok', '', code, ''));

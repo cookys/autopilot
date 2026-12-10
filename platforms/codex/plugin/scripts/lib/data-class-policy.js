@@ -211,8 +211,11 @@ function privateNameOk(name, endpoint) {
   if (PRIVATE_ALLOWED_FAMILIES.includes(familyOfEngine(name)) || isLocalGlmExplicit(name) || isLocalEndpointName(name)) {
     return true;
   }
-  const ep = String(endpoint || '').trim().toLowerCase();
-  return ep === 'qwen4_35b_local' && isLocalEndpointName(ep) && familyOfEngine(name) === 'alibaba';
+  const ep = String(endpoint || '').trim();
+  if (!ep || !isLocalEndpointName(ep)) return false;
+  const roster = require('./local-sandbox-roster');
+  const hit = roster.find(roster.load(), ep);
+  return !!(hit && hit.rec.private_lane_ok === true);
 }
 
 function isLocalGlm53(name) {

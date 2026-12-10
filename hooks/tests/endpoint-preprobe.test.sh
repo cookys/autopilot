@@ -279,9 +279,8 @@ assert_contains "$R_B_REASON" "retry-after 1" "(b) the Retry-After is in the pro
 assert_eq "no" "$R_B_WORKER" "(b) no worker was started"
 assert_contains "$R_B_ENG" "calls=2" "(b) busy retreats to the cloud rung"
 assert_contains "$R_B_ENG" "log=endpoint_busy|gpu1|gemini-4-hydrogen-low/high@agy|committed|probe=busy/503|served_by=gemini-4-hydrogen-low/high@agy" "(b) the log row carries busy/503"
-assert_contains "$R_M_ERR" "engine unavailable (endpoint_unreachable)" "model not in /models: unreachable"
-assert_contains "$R_M_REASON" "model mini is not in the /models list" "model not in /models: the reason says why"
-assert_eq "no" "$R_M_WORKER" "model not in /models: no worker"
+assert_not_contains "$R_M_ERR" "endpoint_unreachable" "model not in /models: reachability still ok (PM #11, no pin)"
+assert_eq "yes" "$R_M_WORKER" "model not in /models: worker still starts"
 assert_eq "unreachable" "$R_H_PROBE" "a hung /models is unreachable"
 [ "$R_H_MS" -lt 6000 ] || fail "a hung /models must cost about 2 s, not the connect timeout (took $R_H_MS ms)"
 # --- (d) -------------------------------------------------------------------------------------------------

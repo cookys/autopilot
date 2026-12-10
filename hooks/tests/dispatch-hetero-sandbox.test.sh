@@ -154,8 +154,25 @@ export AUTOPILOT_ENDPOINT_GLM_TOKEN="t"
 export AUTOPILOT_ENDPOINT_PREPROBE=off
 SENTINEL="$TEST_TMP/claude-spawned"
 
+# A listed local endpoint with no --sandbox flag implies bwrap (PM 01M9FJKVD9).
+# Missing the flag is not local_implementer_sandbox_required. bwrap itself still
+# fails closed when the binary cannot start (cases later in this file).
+assert_implies_bwrap() {
+  local label="$1" errf="$2" err code
+  err="$(cat "$errf" 2>/dev/null || true)"
+  case "$err" in
+    *implies\ --sandbox\ bwrap*) eq 0 0 "$label implies --sandbox bwrap" ;;
+    *) fail "$label did not imply bwrap: $(printf '%s' "$err" | tail -c 300)" ;;
+  esac
+  code="$(printf '%s' "$OUT" | result_json | jfield boundary_code 2>/dev/null || true)"
+  case "$code" in
+    *local_implementer_sandbox_required*) fail "$label still uses local_implementer_sandbox_required" ;;
+    *) eq 0 0 "$label is not the missing-flag refusal" ;;
+  esac
+}
+
 # (a) direct dispatch-hetero, cc-shim + qwen_local implementer, no --sandbox.
-# Must refuse before any model call. Red until the sink grows the gate.
+# The flag is implied. Red if the run still dies as local_implementer_sandbox_required.
 rm -f "$SENTINEL"
 RC=0
 OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
@@ -164,17 +181,7 @@ OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     --endpoint qwen_local \
     --prompt-file "$PROMPT" --context-window off \
     --branch "feat/local-a-$RANDOM$RANDOM" 2>"$TEST_TMP/stderr-a")" || RC=$?
-eq 2 "$RC" "(a) qwen_local implementer without --sandbox bwrap exits 2 (rc=$RC stderr=$(tail -c 400 "$TEST_TMP/stderr-a" 2>/dev/null))"
-eq "no" "$([ -e "$SENTINEL" ] && echo yes || echo no)" "(a) no child spawned (sentinel absent)"
-AJSON="$(printf '%s' "$OUT" | result_json)" || fail "(a) stdout has no result JSON: $OUT"
-eq '"precondition_failed"' "$(printf '%s' "$AJSON" | jfield status)" "(a) status precondition_failed"
-eq 'false' "$(printf '%s' "$AJSON" | jfield dispatcher_called)" "(a) dispatcher_called false"
-eq '0' "$(printf '%s' "$AJSON" | jfield model_calls)" "(a) model_calls 0"
-eq '"local_implementer_sandbox_required"' "$(printf '%s' "$AJSON" | jfield boundary_code)" "(a) boundary_code local_implementer_sandbox_required"
-case "$(printf '%s' "$AJSON" | jfield error)" in
-  *qwen_local*--sandbox\ bwrap*|*--sandbox\ bwrap*qwen_local*) eq 0 0 "(a) error names qwen_local and --sandbox bwrap" ;;
-  *) fail "(a) error does not name the endpoint and the missing flag: $(printf '%s' "$AJSON" | jfield error)" ;;
-esac
+assert_implies_bwrap "(a)" "$TEST_TMP/stderr-a"
 
 # (a-auto) --runner auto + listed endpoint, no sandbox: same refusal, no spawn.
 # Red until the gate runs on auto resolution, not only an explicit cc-shim.
@@ -186,17 +193,7 @@ OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     --endpoint qwen_local \
     --prompt-file "$PROMPT" --context-window off \
     --branch "feat/local-auto-$RANDOM$RANDOM" 2>"$TEST_TMP/stderr-a-auto")" || RC=$?
-eq 2 "$RC" "(a-auto) auto + qwen_local without --sandbox bwrap exits 2 (rc=$RC stderr=$(tail -c 400 "$TEST_TMP/stderr-a-auto" 2>/dev/null))"
-eq "no" "$([ -e "$SENTINEL" ] && echo yes || echo no)" "(a-auto) no child spawned (sentinel absent)"
-AJSON="$(printf '%s' "$OUT" | result_json)" || fail "(a-auto) stdout has no result JSON: $OUT"
-eq '"precondition_failed"' "$(printf '%s' "$AJSON" | jfield status)" "(a-auto) status precondition_failed"
-eq 'false' "$(printf '%s' "$AJSON" | jfield dispatcher_called)" "(a-auto) dispatcher_called false"
-eq '0' "$(printf '%s' "$AJSON" | jfield model_calls)" "(a-auto) model_calls 0"
-eq '"local_implementer_sandbox_required"' "$(printf '%s' "$AJSON" | jfield boundary_code)" "(a-auto) boundary_code local_implementer_sandbox_required"
-case "$(printf '%s' "$AJSON" | jfield error)" in
-  *qwen_local*--sandbox\ bwrap*|*--sandbox\ bwrap*qwen_local*) eq 0 0 "(a-auto) error names qwen_local and --sandbox bwrap" ;;
-  *) fail "(a-auto) error does not name the endpoint and the missing flag: $(printf '%s' "$AJSON" | jfield error)" ;;
-esac
+assert_implies_bwrap "(a-auto)" "$TEST_TMP/stderr-a-auto"
 
 # (a-eq) --endpoint=qwen_local is the same listed seat as the split form.
 rm -f "$SENTINEL"
@@ -207,12 +204,7 @@ OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     --endpoint=qwen_local \
     --prompt-file "$PROMPT" --context-window off \
     --branch "feat/local-eq-$RANDOM$RANDOM" 2>"$TEST_TMP/stderr-a-eq")" || RC=$?
-eq 2 "$RC" "(a-eq) --endpoint=qwen_local without --sandbox bwrap exits 2 (rc=$RC stderr=$(tail -c 400 "$TEST_TMP/stderr-a-eq" 2>/dev/null))"
-eq "no" "$([ -e "$SENTINEL" ] && echo yes || echo no)" "(a-eq) no child spawned (sentinel absent)"
-AJSON="$(printf '%s' "$OUT" | result_json)" || fail "(a-eq) stdout has no result JSON: $OUT"
-eq '"precondition_failed"' "$(printf '%s' "$AJSON" | jfield status)" "(a-eq) status precondition_failed"
-eq 'false' "$(printf '%s' "$AJSON" | jfield dispatcher_called)" "(a-eq) dispatcher_called false"
-eq '"local_implementer_sandbox_required"' "$(printf '%s' "$AJSON" | jfield boundary_code)" "(a-eq) boundary_code local_implementer_sandbox_required"
+assert_implies_bwrap "(a-eq)" "$TEST_TMP/stderr-a-eq"
 
 # (a-eq-last) the last endpoint form wins. An earlier glm does not hide qwen_local.
 rm -f "$SENTINEL"
@@ -223,10 +215,7 @@ OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     --endpoint glm --endpoint=qwen_local \
     --prompt-file "$PROMPT" --context-window off \
     --branch "feat/local-eq-last-$RANDOM$RANDOM" 2>"$TEST_TMP/stderr-a-eq-last")" || RC=$?
-eq 2 "$RC" "(a-eq-last) last --endpoint=qwen_local without --sandbox bwrap exits 2 (rc=$RC stderr=$(tail -c 400 "$TEST_TMP/stderr-a-eq-last" 2>/dev/null))"
-eq "no" "$([ -e "$SENTINEL" ] && echo yes || echo no)" "(a-eq-last) no child spawned (sentinel absent)"
-AJSON="$(printf '%s' "$OUT" | result_json)" || fail "(a-eq-last) stdout has no result JSON: $OUT"
-eq '"local_implementer_sandbox_required"' "$(printf '%s' "$AJSON" | jfield boundary_code)" "(a-eq-last) boundary_code local_implementer_sandbox_required"
+assert_implies_bwrap "(a-eq-last)" "$TEST_TMP/stderr-a-eq-last"
 
 # (a-case) QWEN_LOCAL is the same listed seat. resolve-endpoint uppercases the name,
 # so a case-sensitive registry check would load the local credentials and skip the gate.
@@ -238,16 +227,7 @@ OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     --endpoint QWEN_LOCAL \
     --prompt-file "$PROMPT" --context-window off \
     --branch "feat/local-case-$RANDOM$RANDOM" 2>"$TEST_TMP/stderr-a-case")" || RC=$?
-eq 2 "$RC" "(a-case) QWEN_LOCAL without --sandbox bwrap exits 2 (rc=$RC stderr=$(tail -c 400 "$TEST_TMP/stderr-a-case" 2>/dev/null))"
-eq "no" "$([ -e "$SENTINEL" ] && echo yes || echo no)" "(a-case) no child spawned (sentinel absent)"
-AJSON="$(printf '%s' "$OUT" | result_json)" || fail "(a-case) stdout has no result JSON: $OUT"
-eq '"precondition_failed"' "$(printf '%s' "$AJSON" | jfield status)" "(a-case) status precondition_failed"
-eq 'false' "$(printf '%s' "$AJSON" | jfield dispatcher_called)" "(a-case) dispatcher_called false"
-eq '"local_implementer_sandbox_required"' "$(printf '%s' "$AJSON" | jfield boundary_code)" "(a-case) boundary_code local_implementer_sandbox_required"
-case "$(printf '%s' "$AJSON" | jfield error)" in
-  *QWEN_LOCAL*--sandbox\ bwrap*|*--sandbox\ bwrap*QWEN_LOCAL*) eq 0 0 "(a-case) error names QWEN_LOCAL and --sandbox bwrap" ;;
-  *) fail "(a-case) error does not name the endpoint and the missing flag: $(printf '%s' "$AJSON" | jfield error)" ;;
-esac
+assert_implies_bwrap "(a-case)" "$TEST_TMP/stderr-a-case"
 
 # (a-case-eq) --endpoint=Qwen_Local on --runner auto is the same listed seat.
 rm -f "$SENTINEL"
@@ -258,16 +238,7 @@ OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     --endpoint=Qwen_Local \
     --prompt-file "$PROMPT" --context-window off \
     --branch "feat/local-case-eq-$RANDOM$RANDOM" 2>"$TEST_TMP/stderr-a-case-eq")" || RC=$?
-eq 2 "$RC" "(a-case-eq) auto + --endpoint=Qwen_Local without --sandbox bwrap exits 2 (rc=$RC stderr=$(tail -c 400 "$TEST_TMP/stderr-a-case-eq" 2>/dev/null))"
-eq "no" "$([ -e "$SENTINEL" ] && echo yes || echo no)" "(a-case-eq) no child spawned (sentinel absent)"
-AJSON="$(printf '%s' "$OUT" | result_json)" || fail "(a-case-eq) stdout has no result JSON: $OUT"
-eq '"precondition_failed"' "$(printf '%s' "$AJSON" | jfield status)" "(a-case-eq) status precondition_failed"
-eq 'false' "$(printf '%s' "$AJSON" | jfield dispatcher_called)" "(a-case-eq) dispatcher_called false"
-eq '"local_implementer_sandbox_required"' "$(printf '%s' "$AJSON" | jfield boundary_code)" "(a-case-eq) boundary_code local_implementer_sandbox_required"
-case "$(printf '%s' "$AJSON" | jfield error)" in
-  *Qwen_Local*--sandbox\ bwrap*|*--sandbox\ bwrap*Qwen_Local*) eq 0 0 "(a-case-eq) error names Qwen_Local and --sandbox bwrap" ;;
-  *) fail "(a-case-eq) error does not name the endpoint and the missing flag: $(printf '%s' "$AJSON" | jfield error)" ;;
-esac
+assert_implies_bwrap "(a-case-eq)" "$TEST_TMP/stderr-a-case-eq"
 
 # (c) cc-shim + a non-local endpoint (glm), no sandbox: the new gate does not fire.
 rm -f "$SENTINEL"

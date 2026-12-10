@@ -1131,3 +1131,35 @@ test('tilde-expansion helper in a run script (hangar seat-lifecycle.sh open --dr
   denied(run('p=x/.claude; p="$HOME${p:1}"; cat $p'));
   denied(run('cat ~/.claude/settings.json'));
 });
+
+test('tilde idiom is judged on list structure: `||`/pipe-prefixed tests deny, if-blocks in any layout allow (grok g2)', () => {
+  const proj = path.join(temp, 'slc2'); fs.mkdirSync(path.join(proj, 'bin'), { recursive: true });
+  const writeScript = (body) => { fs.writeFileSync(path.join(proj, 'bin', 'seat-lifecycle.sh'), `#!/bin/bash\n${body}\n`, { mode: 0o755 }); };
+  const run = () => call('Bash', { command: 'bin/seat-lifecycle.sh --help' }, { AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*' }, proj);
+  const t = '[ "${p:0:1}" = "~" ]';
+  const asg = 'p="$HOME${p:1}"';
+  for (const body of [
+    `f() { local p=$1; true || ${t} && ${asg}; cat $p; }`,
+    `f() { local p=$1; true || true | ${t} && ${asg}; cat $p; }`,
+    `f() { local p=$1; true | ${t} && ${asg}; cat $p; }`,
+    `f() { local p=$1; true && ${t} && ${asg}; cat $p; }`,
+    `f() { local p=$1; ${t} && ${asg} || true; cat $p; }`,
+    `f() { local p=$1; ${t} && ${asg} && true; cat $p; }`,
+    `f() { local p=$1; ${t} && true && ${asg}; cat $p; }`,
+    `f() { local p=$1; if ${t}; then :; ${asg}; fi; cat $p; }`,
+    `f() { local p=$1; if true; then ${asg}; fi; cat $p; }`,
+    `f() { local p=$1; if ${t} || true; then ${asg}; fi; cat $p; }`,
+    `f() { local p=$1; echo '${t} && ${asg}'; ${asg}; cat $p; }`,
+    `f() { local p=$1; cat <<'EOT'\n${t} && ${asg}\nEOT\n${asg}; cat $p; }`,
+    `f() { local p=$1; # ${t} && ${asg}\n${asg}; cat $p; }`,
+  ]) { writeScript(body); denied(run()) }
+  for (const body of [
+    `f() { local p=$1; if ${t}; then ${asg}; fi; printf %s "$p"; }`,
+    `f() {\n  local p=$1\n  if ${t}; then\n    ${asg}\n  fi\n  printf %s "$p"\n}`,
+    `f() {\n  local p=$1\n  if ${t}\n  then\n    ${asg}\n    echo done\n  fi\n  printf %s "$p"\n}`,
+    `f() { local p=$1; true; ${t} && ${asg}; printf %s "$p"; }`,
+    `f() {\n  local p=$1\n  ${t} && ${asg}\n  printf %s "$p"\n}`,
+    // here-string and an earlier heredoc (with an apostrophe) must not derail the tokenizer
+    `g() { read -r x <<<"$1"; python3 - <<'PY';\nprint("it's")\nPY\n}\nf() { local p=$1; ${t} && ${asg}; printf %s "$p"; }`,
+  ]) { writeScript(body); allowed(run()); }
+});

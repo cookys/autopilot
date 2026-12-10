@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-10-check-fleet-task-merged.md@f79ba3bf35034d42474e043e882af40daf97e185#check-fleet-task-merged",
+  "plan_base_sha": "f79ba3bf35034d42474e043e882af40daf97e185",
+  "trio_artifact": "trio-check-fleet-task-merged.json",
+  "pm_ruling": "01M9G14Y6AVHZ784MATKGAKCBP",
+  "note": "PM ruling 01M9G14Y6AVHZ784MATKGAKCBP: one single-seat SHIP-AS-IS review (of 307a2b99e747f9927b603982797bfde4e6c41f95) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "check-fleet-task-merged",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "307a2b99e747f9927b603982797bfde4e6c41f95",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/check-fleet-task-merged.js and the identical codex mirror (id regex, defaults, spawnSync argv, exact trailer-line filter, text/json stdout, exits 0/1/2/3) and hooks/tests/check-fleet-task-merged.test.sh cases (a) trailer hit, (b) absent id, (c) bad id, (d) missing ref and non-repo, (e) mid-sentence negative control; evidence=TASK_ID_RE is ^[0-9A-HJKMNP-TV-Z]{26}$, defaults are cwd and origin/develop, git is spawnSync(['-C', repo, 'log', target, '--format=%h%x00%B%x01', '--grep='+id]) with no shell, a hit requires message.split('\\n').includes('Fleet-Task: '+id), merged prints space-separated %h and returns 3, a miss prints not-merged and returns 0, git error/nonzero/signal returns 1 with one stderr line and no stdout, a bad id returns 2 with one stderr line, both JS blobs are 07b3b7ceb, and the test asserts exit 3 with that short sha, exit 0 not-merged for the mid-sentence id and an absent id, exit 2, and exit 1 with empty stdout; conclusion=the frozen spec, negative control, and verbatim mirror are met and no in-scope failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/tmpdir/dispatch-review-log-IekxWr",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "acd583c6a361e4ca105c77eb3ef65b53b06223968883cdae5d3f19ef7e107c88",
+      "head_sha": "307a2b99e747f9927b603982797bfde4e6c41f95"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/check-fleet-task-merged.js",
+      "mode": "100755",
+      "before": null,
+      "after": "07b3b7cebbdf3b8ec1db0997fdfa82d558988a54"
+    }
+  ]
+}

@@ -63,6 +63,9 @@ scope:
   - project/projects/INDEX.md
   - scripts/dispatch-author.sh
   - scripts/replay-stop-guard.test.js
+  - hooks/r8-stop-caps.test.js
+  - scripts/hook-fleet-spawn-allowlist.json
+  - platforms/codex/plugin/scripts/hook-fleet-spawn-allowlist.json
 ```
 
 A 類 `idle-subagent-gate` 實為 `hooks/subagent-refill.js`（PM 01M9FWHVGD）：已拆掉 Stop 路徑（onStopFill 與「本席可開工」訊息），表中移除該列；codex 鏡像無此 hook。rm 安全規則（rm-var、subagent-rm、rm-wrapped、shared-rm）為 E 類，不讀表，bash-launch-guard=off 仍擋。`bash-launch-guard` 嵌在 depth0，表上 `off` 後不再擋；secret-print 仍擋。既有測試以 `AUTOPILOT_GATE_ASSUME_BLOCK=1` 維持 block 斷言。`hooks/gate-mode.test.js` 用預設表驗證 log / off / 反向 block。

@@ -122,11 +122,13 @@ function printOccupants(repo) {
   try {
     const rows = [];
     const seenRoot = new Set();
+    const deadline = Date.now() + 10000; // one shared budget for all roots
     for (const root of occupantRoots(repo)) {
       if (!root || forbiddenDuRoot(root)) continue;
       let key;
       try { key = path.resolve(root); } catch { continue; }
       if (seenRoot.has(key)) continue;
+      if (Date.now() >= deadline) break;
       seenRoot.add(key);
       if (!fs.existsSync(root)) continue;
       const args = ['-x', '--max-depth=2', '-B1'];
@@ -134,7 +136,7 @@ function printOccupants(repo) {
       args.push(root);
       let out = '';
       try {
-        const r = spawnSync('du', args, { timeout: 10000, encoding: 'utf8' });
+        const r = spawnSync('du', args, { timeout: Math.max(500, deadline - Date.now()), encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
         out = (r && r.stdout) || '';
       } catch { continue; }
       for (const line of String(out).split('\n')) {

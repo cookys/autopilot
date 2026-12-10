@@ -398,3 +398,81 @@ test('負對照 9：完整路徑白名單（含 /）不跨 namespace/cluster 誤
     false,
   );
 });
+
+function withRuleHome(seats, fn) {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-rule-owner-'));
+  try {
+    if (seats) {
+      fs.mkdirSync(path.join(tmpHome, '.autopilot'), { recursive: true });
+      fs.writeFileSync(
+        path.join(tmpHome, '.autopilot', 'config.json'),
+        JSON.stringify({ rule_layers: { seats } }),
+      );
+    }
+    return fn(tmpHome);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+}
+
+test('env 無位址時退回 opts.ownerAddress，白名單席 resolveForSession 啟用', () => {
+  withRuleHome(['autopilot--claude'], (homeDir) => {
+    let calls = 0;
+    const res = LIB.resolveForSession({}, {
+      homeDir,
+      rootDir: REPO_ROOT,
+      env: {},
+      ownerAddress: () => {
+        calls += 1;
+        return 'ns/c/autopilot--claude';
+      },
+    });
+    assert.equal(calls, 1);
+    assert.ok(res);
+    assert.equal(res.active, true);
+    assert.equal(res.seat, 'autopilot--claude');
+  });
+});
+
+test('ownerAddress 回 null 時 fail-closed，resolveForSession 回 null', () => {
+  withRuleHome(['autopilot--claude'], (homeDir) => {
+    const res = LIB.resolveForSession({}, {
+      homeDir,
+      rootDir: REPO_ROOT,
+      env: {},
+      ownerAddress: () => null,
+    });
+    assert.equal(res, null);
+  });
+});
+
+test('ownerAddress 丟例外時 resolveForSession 回 null，不拋出', () => {
+  withRuleHome(['autopilot--claude'], (homeDir) => {
+    const res = LIB.resolveForSession({}, {
+      homeDir,
+      rootDir: REPO_ROOT,
+      env: {},
+      ownerAddress: () => {
+        throw new Error('owner lookup failed');
+      },
+    });
+    assert.equal(res, null);
+  });
+});
+
+test('白名單空時不呼叫 ownerAddress', () => {
+  withRuleHome(null, (homeDir) => {
+    let calls = 0;
+    const res = LIB.resolveForSession({}, {
+      homeDir,
+      rootDir: REPO_ROOT,
+      env: {},
+      ownerAddress: () => {
+        calls += 1;
+        return 'ns/c/autopilot--claude';
+      },
+    });
+    assert.equal(res, null);
+    assert.equal(calls, 0);
+  });
+});

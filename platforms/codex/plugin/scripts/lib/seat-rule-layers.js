@@ -88,6 +88,17 @@ function normalizeSeatMember(addr) {
   return trimmed.split('/').pop().trim();
 }
 
+function lookupOwnerAddress(opts) {
+  try {
+    const fn = typeof opts.ownerAddress === 'function'
+      ? opts.ownerAddress
+      : () => require('./fleet-task.js').ownerAddress();
+    return String(fn() || '').trim();
+  } catch {
+    return '';
+  }
+}
+
 function resolveSeatAddress(payload, opts = {}) {
   const env = opts.env || process.env;
   const explicit = String(
@@ -97,7 +108,12 @@ function resolveSeatAddress(payload, opts = {}) {
     || env.AUTOPILOT_FLEET_ADDRESS
     || '',
   ).trim();
-  return explicit;
+  if (explicit) return explicit;
+  const allowlist = Array.isArray(opts.allowlist)
+    ? opts.allowlist
+    : getAllowlistedSeats({ homeDir: opts.homeDir, env });
+  if (!allowlist.length) return '';
+  return lookupOwnerAddress(opts);
 }
 
 function getAllowlistedSeats({ homeDir, env = process.env } = {}) {
@@ -184,7 +200,7 @@ function isRuleLayersActive(payload, opts = {}) {
   if (String(env.AUTOPILOT_RULE_LAYERS || '').trim() === '0') return false;
   const allowlist = getAllowlistedSeats({ homeDir: opts.homeDir, env });
   if (!allowlist.length) return false;
-  const addr = resolveSeatAddress(payload, opts);
+  const addr = resolveSeatAddress(payload, { ...opts, allowlist });
   return seatMatchesAllowlist(addr, allowlist);
 }
 
@@ -241,14 +257,20 @@ function renderLayeredContext(role, opts = {}) {
 
 function resolveForSession(payload, opts = {}) {
   try {
-    if (!isRuleLayersActive(payload, opts)) return null;
-    const rootDir = repoRootOf(opts);
+    const env = opts.env || process.env;
+    if (String(env.AUTOPILOT_RULE_LAYERS || '').trim() === '0') return null;
+    const allowlist = getAllowlistedSeats({ homeDir: opts.homeDir, env });
+    if (!allowlist.length) return null;
+    const addr = resolveSeatAddress(payload, { ...opts, allowlist });
+    if (!seatMatchesAllowlist(addr, allowlist)) return null;
+    const wired = { ...opts, seatAddress: addr };
+    const rootDir = repoRootOf(wired);
     const manifest = loadManifest(rootDir);
-    const role = resolveSeatRuleRole(payload, { ...opts, rootDir, manifest });
-    const rendered = renderLayeredContext(role, { ...opts, rootDir, manifest, layer: 'both' });
+    const role = resolveSeatRuleRole(payload, { ...wired, rootDir, manifest });
+    const rendered = renderLayeredContext(role, { ...wired, rootDir, manifest, layer: 'both' });
     return {
       active: true,
-      seat: normalizeSeatMember(resolveSeatAddress(payload, opts)),
+      seat: normalizeSeatMember(addr),
       role,
       text: rendered.text,
       stats: rendered.stats,

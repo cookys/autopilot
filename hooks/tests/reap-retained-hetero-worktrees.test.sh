@@ -6,9 +6,11 @@ export HOME
 HOME="$(mktemp -d)"
 unset GIT_ALLOW_PROTOCOL
 export GIT_CONFIG_COUNT=0
+# Own throwaway global config: never write the shared scripts/lib/test-gitconfig.
+export GIT_CONFIG_GLOBAL="$HOME/.gitconfig"
 git config --global protocol.file.allow always
-git config --global user.name tester
-git config --global user.email tester@example.com
+git config --global user.name t
+git config --global user.email t@t
 SCRIPT="$REPO_ROOT/scripts/reap-retained-hetero-worktrees.sh"
 OLD_DATE="2020-01-01T00:00:00Z"
 

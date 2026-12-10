@@ -1,7 +1,5 @@
 [user]
-	name = tester
-	email = tester@example.com
+	name = t
+	email = t@t
 [commit]
 	gpgsign = false
-[protocol "file"]
-	allow = always

@@ -583,6 +583,27 @@ test('home glob protections and session exception survive large-directory reads'
   denied(call('Read', { file_path: `${home}/.claude/.credentials.json` }));
 });
 
+test('absolute write glob over a large dir outside the config dir is allowed; config globs stay denied', (t) => {
+  // Hermetic: a >256-entry directory disjoint from HOME and from every protected
+  // config dir (its own mkdtemp, no "claud" in the path), so the write cap branch runs.
+  const big = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-glob-big-'));
+  t.after(() => fs.rmSync(big, { recursive: true, force: true }));
+  for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(big, `grokprobe-${i}`), 'x');
+  allowed(call('Bash', { command: `rm -rf ${big}/grokprobe-*` }));
+  allowed(call('Bash', { command: `cat <<EOF\nrm -rf ${big}/grokprobe-*\nEOF` }));
+  // A matching symlink into the config dir is still denied by the walk.
+  fs.symlinkSync(path.join(home, '.claude'), path.join(big, 'grokprobe-link'));
+  denied(call('Bash', { command: `rm -rf ${big}/grokprobe-*` }));
+  // A >256-entry directory under HOME keeps the tight write cap and fails closed.
+  const underHome = path.join(home, 'bigdir');
+  fs.mkdirSync(underHome, { recursive: true });
+  t.after(() => fs.rmSync(underHome, { recursive: true, force: true }));
+  for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(underHome, `x-${i}`), 'x');
+  denied(call('Bash', { command: `rm -rf ${underHome}/x-*` }));
+  denied(call('Bash', { command: 'cat ~/.claude/settings.json' }));
+  denied(call('Bash', { command: 'ls ~/.claude/*' }));
+});
+
 test('large multi-segment disjoint glob fails closed promptly under traversal and time caps', (t) => {
   const big = path.join(cwd, 'multi-seg-big');
   for (let i = 0; i < 18; i++) {

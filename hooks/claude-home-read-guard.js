@@ -920,7 +920,18 @@ function globReachesConfig(pattern, root, homes, payload = null, targetOpts = un
     // nothing about config access, while total directories, visited entries, multi-directory
     // scanned entries, and wall-clock time stay strictly bounded and fail closed.
     const disjoint = !cfgDirs.some((cfg) => cfg === cur || cfg.startsWith(curPrefix) || cur.startsWith(cfg + '/'));
-    const bounded = Boolean(targetOpts?.write || !disjoint || rest.includes('**') || rest.includes('..'));
+    // A glob is not "maybe the config dir" just because it has `*`. The tight
+    // write cap (fail closed past 256 entries) applies when the literal pattern
+    // is anchored on a home, on /home or /root, or on the config-dir name.
+    // An absolute prefix disjoint from every protected config dir uses the
+    // disjoint read limits: one directory's size is not a deny, and a symlink
+    // into the config dir is still denied by the walk below.
+    const writeAnchored = Boolean(targetOpts?.write) && (
+      /claud/i.test(pat) ||
+      /^\/(?:home|root)(?:\/|$)/.test(pat) ||
+      homes.some((h) => pat === h || pat.startsWith(`${h}/`))
+    );
+    const bounded = Boolean(writeAnchored || !disjoint || rest.includes('**') || rest.includes('..'));
     const budget = {
       bounded,
       descend,

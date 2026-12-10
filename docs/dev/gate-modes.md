@@ -15,6 +15,7 @@
 | fleet-task-precondition | `hooks/dispatch-model-guard.js` | log | 見 gate-block-count |
 | foreman-sleep | `hooks/foreman-guard.js` | block | 見 gate-block-count |
 | foreman-liveness-poll | `hooks/foreman-guard.js` | block | 見 gate-block-count |
+| bash-poll-loop | `hooks/foreman-guard.js`（主線、子代理、foreman 的 Bash 都算；until/while/for 本體含 sleep 才擋；單一 sleep 仍只走 foreman-sleep） | block | 見 gate-block-count |
 | foreground-wait-60s | `hooks/_shared/long-call.js` | log | 見 gate-block-count |
 | bash-footgun-guard | `hooks/depth0-delegate-gate.js`（zsh-only-syntax：能改寫就 `updatedInput`，否則警告後放行） | log | 見 gate-block-count |
 | tmux-server-guard | `hooks/lib/gate-mode.js` `judgeTmux`，由 depth0 呼叫 | block | 見 gate-block-count |

@@ -618,14 +618,286 @@ function isSingleStatusRead(text) {
   return true;
 }
 
+// Comments and heredocs are already gone (executableText). Quoted data is blanked
+// so `echo "until x; do sleep 1; done"` is not a sleep and not a loop. A quote that
+// is executed stays: the script of bash/sh/dash/zsh/ksh -c (including after the
+// wrappers timeout, command, env, nice, nohup, time), and every argument of eval
+// (eval concatenates its arguments into a command and takes no -c).
+const POLL_SHELLS = new Set(['bash', 'sh', 'dash', 'zsh', 'ksh']);
+const POLL_WRAPPERS = new Set(['timeout', 'command', 'env', 'nice', 'nohup', 'time']);
+
+function basenameToken(tok) {
+  return String(tok).replace(/^.*\//, '');
+}
+
+function skipWrapperArgs(wrapper, tokens, i) {
+  if (wrapper === 'timeout') {
+    while (i < tokens.length && tokens[i].startsWith('-')) {
+      const opt = tokens[i];
+      i += 1;
+      if (opt === '--') break;
+      if (opt === '-k' || opt === '--kill-after' || opt === '-s' || opt === '--signal') {
+        if (i < tokens.length && !/^-/.test(tokens[i])) i += 1;
+      }
+    }
+    if (i < tokens.length && /^[0-9]/.test(tokens[i])) i += 1;
+    return i;
+  }
+  if (wrapper === 'env') {
+    while (i < tokens.length) {
+      const t = tokens[i];
+      if (t === '--') { i += 1; break; }
+      if (t.startsWith('-')) {
+        i += 1;
+        if (t === '-u' || t === '--unset') { if (i < tokens.length) i += 1; }
+        continue;
+      }
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t)) { i += 1; continue; }
+      break;
+    }
+    return i;
+  }
+  if (wrapper === 'nice') {
+    while (i < tokens.length && tokens[i].startsWith('-')) {
+      const t = tokens[i];
+      i += 1;
+      if (t === '-n' || t === '--adjustment') { if (i < tokens.length && !/^-/.test(tokens[i])) i += 1; }
+    }
+    return i;
+  }
+  while (i < tokens.length && tokens[i].startsWith('-')) i += 1;
+  return i;
+}
+
+// Quote-aware words of a prefix that ends just before the quote under test.
+// Quotes already closed in the prefix stay one token (`'printf %s "$0"'`).
+function tokensOfPrefix(seg) {
+  const tokens = [];
+  let cur = '';
+  let q = null;
+  for (let i = 0; i < seg.length; i++) {
+    const c = seg[i];
+    if (q) {
+      cur += c;
+      if (c === '\\' && q === '"' && i + 1 < seg.length) { cur += seg[i + 1]; i += 1; continue; }
+      if (c === q) q = null;
+      continue;
+    }
+    if (c === '\\' && i + 1 < seg.length) { cur += c + seg[i + 1]; i += 1; continue; }
+    if (c === "'" || c === '"') { q = c; cur += c; continue; }
+    if (c === ' ' || c === '\t' || c === '\n' || c === '\r') {
+      if (cur) { tokens.push(cur); cur = ''; }
+      continue;
+    }
+    cur += c;
+  }
+  if (cur) tokens.push(cur);
+  return tokens;
+}
+
+function unquotedToken(tok) {
+  return String(tok).replace(/^['"]|['"]$/g, '');
+}
+
+// prefix is the text before this quote. True only for the script operand of
+// bash/sh/dash/zsh/ksh -c (the first word after -c, wrappers allowed) or for
+// every argument of eval. A later operand (`bash -c 'printf %s "$0"' "$1"`)
+// is data, not the script.
+function quoteIsExecutedScript(prefix) {
+  let start = 0;
+  for (let i = 0; i < prefix.length; i++) {
+    const c = prefix[i];
+    if (c === ';' || c === '\n' || c === '(' || c === '`' || c === '|' || c === '&' || c === '{') start = i + 1;
+  }
+  const tokens = tokensOfPrefix(prefix.slice(start).trim());
+  let i = 0;
+  while (i < tokens.length && POLL_WRAPPERS.has(basenameToken(unquotedToken(tokens[i])))) {
+    const w = basenameToken(unquotedToken(tokens[i]));
+    i = skipWrapperArgs(w, tokens, i + 1);
+  }
+  if (i >= tokens.length) return false;
+  const cmd = basenameToken(unquotedToken(tokens[i]));
+  if (cmd === 'eval') return true;
+  if (!POLL_SHELLS.has(cmd)) return false;
+  let sawC = false;
+  for (let j = i + 1; j < tokens.length; j++) {
+    const t = tokens[j];
+    if (!sawC) {
+      if (t === '--') return false;
+      if (t === '-c' || /^-[a-zA-Z]*c$/.test(t)) { sawC = true; continue; }
+      // `-cSCRIPT` already consumed the script; the quote ahead is not it.
+      if (/^-[a-zA-Z]*c./.test(t)) return false;
+      if (t.startsWith('-')) continue;
+      return false;
+    }
+    return false;
+  }
+  return sawC;
+}
+
+function pollScanText(cmd) {
+  const s = executableText(cmd);
+  let out = '';
+  let q = null;
+  let keep = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (q) {
+      if (c === '\\' && q === '"' && i + 1 < s.length) {
+        out += keep ? c + s[i + 1] : '  ';
+        i += 1;
+        continue;
+      }
+      if (c === q) { q = null; out += c; continue; }
+      out += keep ? c : (c === '\n' ? '\n' : ' ');
+      continue;
+    }
+    if (c === '\\' && i + 1 < s.length) { out += c + s[i + 1]; i += 1; continue; }
+    if (c === "'" || c === '"') {
+      q = c;
+      keep = quoteIsExecutedScript(out);
+      out += c;
+      continue;
+    }
+    out += c;
+  }
+  return out;
+}
+
 function matchPollRule(cmd, background) {
   if (background) return null;
-  const text = executableText(cmd);
-  if (isSingleStatusRead(text)) return null;
+  const raw = executableText(cmd);
+  if (isSingleStatusRead(raw)) return null;
+  const text = pollScanText(cmd);
   for (const r of POLL_RULES) {
     if (r.re.test(text)) return r;
   }
   return null;
+}
+
+// bash-poll-loop: any until/while/for whose BODY runs sleep, for every Bash caller.
+// Known limits (PM ruling 01M9GCP6GQ, review stopped at generation 3): not caught are `NAME=v bash -c '…'`,
+// `bash -c $'…'`, and a quoted command word (`"bash" -c`, `"eval"`); not chased until a real case shows up in
+// gate-block-count or a trace. Over-blocked: a loop phrase printed inside a `bash -c` script; the deny message
+// prints the passing form (print it outside bash -c).
+// A bare `sleep N` stays on the foreman-sleep rule and is not matched here.
+
+// Loop keywords and a sleep command word (`sleep`, `\sleep`, `/bin/sleep`).
+// `done` still counts only in command position, so `/tmp/done` and `echo done`
+// do not close a frame. `sleep` counts only as the command word.
+const LOOP_TOKEN_RE = /(?<![\w])\\*(?:\/[\w./-]*\/)?sleep\b|\b(?:while|until|for|do|done)\b/g;
+const LOOP_INTRODUCERS = new Set(['do', 'then', 'else', 'time']);
+
+function isCommandPosition(text, idx) {
+  let i = idx - 1;
+  while (i >= 0 && (text[i] === ' ' || text[i] === '\t' || text[i] === '\r')) i -= 1;
+  if (i < 0) return true;
+  const c = text[i];
+  // Quotes survive in pollScanText only around an executed script (bash -c / eval).
+  // Data quotes are blanked, so a quote here is a command boundary.
+  return c === ';' || c === '&' || c === '|' || c === '\n' || c === '(' || c === '{' || c === '`'
+    || c === "'" || c === '"';
+}
+
+// `while`/`until`/`for` arm a frame only as a command, or immediately after
+// `do`/`then`/`else`/`time` (themselves in command position). An argument
+// word `for` must not arm the path.
+function introducesLoop(text, idx) {
+  if (isCommandPosition(text, idx)) return true;
+  let i = idx - 1;
+  while (i >= 0 && (text[i] === ' ' || text[i] === '\t' || text[i] === '\r')) i -= 1;
+  if (i < 0) return false;
+  const end = i;
+  while (i >= 0 && /[A-Za-z_]/.test(text[i])) i -= 1;
+  const w = text.slice(i + 1, end + 1);
+  if (!LOOP_INTRODUCERS.has(w)) return false;
+  return isCommandPosition(text, i + 1);
+}
+
+// Bash allows `do` with no extra separator after `))`, `)`, or `}`.
+// `while true do` is not legal and is left alone.
+function doOpensBody(text, idx) {
+  if (isCommandPosition(text, idx)) return true;
+  let i = idx - 1;
+  while (i >= 0 && (text[i] === ' ' || text[i] === '\t' || text[i] === '\r')) i -= 1;
+  if (i < 0) return false;
+  return text[i] === ')' || text[i] === '}';
+}
+
+// Command word: separator before it, or the reserved words that take a command.
+function isSleepCommand(text, idx) {
+  if (isCommandPosition(text, idx)) return true;
+  let i = idx - 1;
+  while (i >= 0 && (text[i] === ' ' || text[i] === '\t' || text[i] === '\r')) i -= 1;
+  if (i < 0) return false;
+  const end = i;
+  while (i >= 0 && /[A-Za-z_]/.test(text[i])) i -= 1;
+  const w = text.slice(i + 1, end + 1);
+  if (w === 'do') return doOpensBody(text, i + 1);
+  if (w !== 'then' && w !== 'else') return false;
+  return isCommandPosition(text, i + 1);
+}
+
+function loopBodySleeps(cmd) {
+  const text = pollScanText(cmd);
+  const stack = [];
+  LOOP_TOKEN_RE.lastIndex = 0;
+  let m;
+  while ((m = LOOP_TOKEN_RE.exec(text)) !== null) {
+    const tok = m[0];
+    const isSleep = tok === 'sleep' || /\\*(?:\/[\w./-]*\/)?sleep$/.test(tok);
+    if (isSleep && tok !== 'do' && tok !== 'done') {
+      if (!isSleepCommand(text, m.index)) continue;
+      if (stack.includes('body')) return true;
+      continue;
+    }
+    const word = tok;
+    if (word === 'while' || word === 'until' || word === 'for') {
+      if (introducesLoop(text, m.index)) stack.push('need-do');
+      continue;
+    }
+    if (word === 'do') {
+      if (!doOpensBody(text, m.index)) continue;
+      if (stack.length && stack[stack.length - 1] === 'need-do') stack[stack.length - 1] = 'body';
+      continue;
+    }
+    if (word === 'done') {
+      if (!isCommandPosition(text, m.index)) continue;
+      for (let i = stack.length - 1; i >= 0; i--) {
+        if (stack[i] === 'body' || stack[i] === 'need-do') { stack.splice(i, 1); break; }
+      }
+    }
+  }
+  return false;
+}
+
+function bashPollLoopReason() {
+  return 'foreman-guard: a while/until/for loop whose body sleeps is a poll (rule bash-poll-loop). '
+    + 'The only waits that pass are `fleet watch --pid <pid>`, `fleet watch --until-file <path>`, '
+    + '`fleet watch --until <argv>` (the MCP watch tool takes the same parameter names), or Claude Code\'s Monitor tool. '
+    + 'A subagent that is not woken by fleet watch must not use '
+    + '`timeout N bash -c \'until …; do sleep 5; done\'` (background or not). '
+    + 'Use one foreground blocking call instead: `timeout N <wait command>` '
+    + '(for example `timeout 600 tail --pid=<pid> -f /dev/null` or `timeout 600 inotifywait -e close_write <file>`). '
+    + 'That is a single blocking call, not a poll.'
+    + ' If the loop text is only data you are printing (not a wait), print it outside bash -c so the quotes stay data: '
+    + '`printf \'%s\\n\' \'until test -f x; do sleep 1; done\'` passes.'
+    + gateHint('改用 fleet watch、Monitor，或一行前景 timeout N <等待指令>', 'docs/dev/gate-modes.md');
+}
+
+// Applies to every Bash caller. Independent of poll_scope, run_in_background, and the foreman marker.
+function bashPollLoopVerdict(payload) {
+  if ((payload.tool_name || '') !== 'Bash') return null;
+  const input = payload.tool_input || {};
+  const cmd = typeof input.command === 'string' ? input.command : '';
+  if (!loopBodySleeps(cmd)) return null;
+  const { gateMode, recordGate } = require('./lib/gate-mode.js');
+  const reason = bashPollLoopReason();
+  if (gateMode('bash-poll-loop') !== 'block') {
+    recordGate('bash-poll-loop', reason);
+    return null;
+  }
+  return reason;
 }
 
 // Sanctioned way to read a dispatch's liveness (never blocked or warned): the status summary,
@@ -835,7 +1107,7 @@ function decide(payload, cfg, st, ceiling = {}, role = 'foreman', briefCap = nul
     return { deny: true, rule: 'bash-cap', count: n, reason, diagnostic: ceiling.diagnostic };
   }
   if (!background) {
-    const text = executableText(cmd);
+    const text = pollScanText(cmd);
     for (const r of POLL_RULES) {
       if (r.re.test(text)) {
         const { gateMode, recordGate } = require('./lib/gate-mode.js');
@@ -885,6 +1157,11 @@ function decide(payload, cfg, st, ceiling = {}, role = 'foreman', briefCap = nul
     let payload = {};
     try { payload = raw.trim() ? JSON.parse(raw) : {}; } catch { process.exit(0); }
     const marker = readMarker();
+    const pollLoopReason = bashPollLoopVerdict(payload || {});
+    if (pollLoopReason) {
+      emit('deny', pollLoopReason);
+      process.exit(0);
+    }
     // poll_scope=all covers depth-0 (no agent_id). Bash cap and the other
     // non-poll rules stay subagent-only. poll_scope=foreman leaves depth-0 inert.
     if (!payload || !payload.agent_id) {

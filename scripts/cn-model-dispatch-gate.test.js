@@ -399,7 +399,7 @@ test('(f12) base_url without /v1 suffix still probes /v1/models and is allowed',
   } finally { srv.close(); }
 });
 
-test('(f13) glm_local on a loopback fake server serving glm-4.7-flash is refused local_name_unverified', async () => {
+test('(f13) glm_local registered as GLM-5.3-Flash-NVFP4: a server serving only glm-4.7-flash is refused local_name_model_mismatch', async () => {
   const srv = await startModelsServer(['glm-4.7-flash']);
   try {
     fixture((root) => {
@@ -407,7 +407,21 @@ test('(f13) glm_local on a loopback fake server serving glm-4.7-flash is refused
       const config = path.join(root, 'config.json'); fs.writeFileSync(config, '{}');
       const got = check({ runner: 'cc-shim', model: 'glm', endpoint: 'glm_local', cwd, files: [prompt], env: { ...endpointEnv('glm_local', srv.url), XDG_RUNTIME_DIR: RT, AUTOPILOT_CONFIG: config } });
       assert.equal(got.allowed, false);
-      assert.equal(got.cls, 'local_name_unverified');
+      assert.equal(got.cls, 'local_name_model_mismatch');
+    });
+  } finally { srv.close(); }
+});
+
+test('(f14) glm_local and qwen_local pass only on their exact registered ids', async () => {
+  const srv = await startModelsServer(['GLM-5.3-Flash-NVFP4', 'Qwen3.8-27B-QUASAR-NVFP4']);
+  try {
+    fixture((root) => {
+      const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);
+      const config = path.join(root, 'config.json'); fs.writeFileSync(config, '{}');
+      const got = check({ runner: 'cc-shim', model: 'glm', endpoint: 'glm_local', cwd, files: [prompt], env: { ...endpointEnv('glm_local', srv.url), XDG_RUNTIME_DIR: RT, AUTOPILOT_CONFIG: config } });
+      assert.equal(got.allowed, true, JSON.stringify(got));
+      const q = check({ runner: 'cc-shim', model: 'qwen', endpoint: 'qwen_local', cwd, files: [prompt], env: { ...endpointEnv('qwen_local', srv.url), XDG_RUNTIME_DIR: RT + '-q', AUTOPILOT_CONFIG: config } });
+      assert.equal(q.allowed, true, JSON.stringify(q));
     });
   } finally { srv.close(); }
 });

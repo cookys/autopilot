@@ -1,0 +1,63 @@
+{
+  "plan": "autopilot:project/plans/2026-12-10-m6-autoplan.md@9bec3495aaa505946d2a9dac4ca9ef1566f1132f#m6-autoplan",
+  "plan_base_sha": "9bec3495aaa505946d2a9dac4ca9ef1566f1132f",
+  "trio_artifact": "trio-m6-autoplan.json",
+  "pm_ruling": "01M9ENSBCWPKTM1HY0XP82BSKB",
+  "note": "PM ruling 01M9ENSBCWPKTM1HY0XP82BSKB: one single-seat SHIP-AS-IS review (of 7f7de1617808176c925561c2ef7df85fad9619cb) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/claude-sonnet-5-5",
+    "verdict": "implements",
+    "mechanism_id": "m6-autoplan",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "7f7de1617808176c925561c2ef7df85fad9619cb",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "claude-sonnet-5-5",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/m6-autoplan.js and its byte-identical codex mirror; scripts/lib/m6-autoplan-config.json and its mirror; the scripts/land-branch.js change and its mirror; hooks/tests/m6-autoplan.test.sh; the new land-branch tests; the docs, inventory, index and CHANGELOG entries; the \"Do not change\" list (new-mechanism-gate.js, managed-paths.json, m6-receipt.sh, .githooks, dispatch-hetero.sh); evidence=Every PM condition has a code path and a test. The size-S and local-implementer checks are in `runPlan` and `runReceipt`. The scope check rejects directory prefixes, wildcards, `..` and absolute paths. The receipt exits 3 on `scope_gap` before any receipt or out-body is written, and tests N1a and N1b cover this. The receipt refuses a non-SHIP-AS-IS verdict (N3) and a same-family reviewer. That family is derived from model and runner, so a spoofed `family` label is ignored (N4). It also refuses when `enabled` is false (N2a, N2b) or `pm_ruling_msg` is missing or short (N2c, N2d). Plan and receipt carry 工頭自動產生 and the brief sha256, and every run appends one JSON counter line. The unmodified m6-receipt.sh and check-phase-review-receipt.js are called directly. The gate is dry-run before the branch ref is advanced (compare-and-swap `update-ref`) and before the out-body is written. Test T3 gets plan_receipt_ok. Tests N8a, N8b and N9 show the gate still returns no_plan and receipt_blob_mismatch, so M6 is not relaxed. The land-branch change writes the real message into MERGE_MSG before `git commit -F`. A recording hook test and a negative-control hook test cover it, and N10 lands an autoplan branch end to end through the real M6 gate. The README, inventory, index and CHANGELOG entries are present. Config and script files are the same in both locations.; conclusion=No concrete in-scope failure remains. The land-branch change uses MERGE_MSG rather than exporting AUTOPILOT_MERGE_MESSAGE_FILE. The hooks already fall back to MERGE_MSG and the test shows the Plan: line reaches them, so the stated acceptance is met. Nothing here needs a fix before shipping.",
+      "raw_log": "/fast/seats-twgame/tmp/tmpdir/dispatch-review-log-HG4JtX",
+      "error": null,
+      "usage": {
+        "total_tokens": 75286,
+        "input_tokens": 70838,
+        "output_tokens": 4448,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "165ac3db372abc251c0a4481b3548efbdccec8adc01482e6305240a55794a1c6",
+      "head_sha": "7f7de1617808176c925561c2ef7df85fad9619cb"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/CLAUDE.md",
+      "mode": "100644",
+      "before": "194e2e0e49d490a6b66dab41d8cfc6655e217931",
+      "after": "54ac43c7cac9250b8e507e922d0fd64cd2e0db8f"
+    },
+    {
+      "path": "scripts/land-branch.js",
+      "mode": "100644",
+      "before": "3cbc32cfbfc3b478cd87c2970f88285dd3722dde",
+      "after": "992cca39ef7aba3d88208b5cb7801dfcbbd403fe"
+    },
+    {
+      "path": "scripts/lib/m6-autoplan-config.json",
+      "mode": "100644",
+      "before": null,
+      "after": "caea32467116c697c8b701327a8ae9c3d7e6849c"
+    },
+    {
+      "path": "scripts/m6-autoplan.js",
+      "mode": "100755",
+      "before": null,
+      "after": "7e6810827a0b9a20b2e7f2a8d71883648cd9cd3e"
+    }
+  ]
+}

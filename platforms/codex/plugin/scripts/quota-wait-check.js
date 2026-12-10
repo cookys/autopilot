@@ -125,6 +125,23 @@ function formatReadingLine(r) {
   return `quota_reading: engine=${eng} 5h=${p5} 7d=${p7} reset_at=${rst} observed_at=${obs}`;
 }
 
+function hasReading(r) {
+  return extractWindowPct(r, '5h') !== null || extractWindowPct(r, '7d') !== null;
+}
+
+// Pick the harness-kind row for an engine from a top-level array: prefer fresh rows
+// with a reading, newest read first. No matching row returns null (verdict unknown).
+function selectArrayRow(rows, engine) {
+  const norm = normalizeEngine(engine);
+  const mine = rows.filter((r) => r && typeof r === 'object' && r.kind === 'harness'
+    && normalizeEngine(String(r.harness || r.engine || '')) === norm);
+  if (!mine.length) return null;
+  const ts = (r) => (typeof r.read_at_ms === 'number' ? r.read_at_ms : -Infinity);
+  const rank = (r) => (hasReading(r) ? 2 : 0) + (r.stale === true ? 0 : 1);
+  mine.sort((a, b) => rank(b) - rank(a) || ts(b) - ts(a));
+  return mine[0];
+}
+
 function parseQuotaFromHarness(harness, engine, topLevelObservedAt) {
   const norm = normalizeEngine(engine);
   const entry = findHarnessEntry(harness, engine);
@@ -145,7 +162,8 @@ function parseQuotaFromHarness(harness, engine, topLevelObservedAt) {
   const pct_5h = extractWindowPct(entry, '5h');
   const pct_7d = extractWindowPct(entry, '7d');
   const reset_at = extractResetAt(entry);
-  const observed_at = pickFirstStr(entry, ['observed_at', 'updated_at', 'checked_at', 'fetched_at']) || topLevelObservedAt || null;
+  const observed_at = pickFirstStr(entry, ['observed_at', 'updated_at', 'checked_at', 'fetched_at'])
+    || (typeof entry.read_at_ms === 'number' ? new Date(entry.read_at_ms).toISOString() : null) || topLevelObservedAt || null;
 
   let verdict = 'unknown';
   let reason = '';
@@ -233,6 +251,11 @@ function checkEngineQuota(engine, opts = {}) {
     };
   }
   const data = res.data || {};
+  if (Array.isArray(data)) {
+    // Newer fleet: top-level array of rows (kind seat|harness|...), no .harness section.
+    const row = selectArrayRow(data, engine.trim());
+    return parseQuotaFromHarness(row ? [row] : [], engine.trim(), null);
+  }
   const topObservedAt = pickFirstStr(data, ['observed_at', 'updated_at', 'timestamp']);
   if (!data.harness) {
     return {

@@ -236,8 +236,8 @@ Subcommands:
   opt-out     Record opt-out receipt for review loop
   recheck     Generation-cap repair recheck: after the diff is repaired, ONE cheap seat of a family other than the
               implementer's answers fixed | not_fixed per unresolved verified Critical/Major finding across generations
-              1..--generation (each carrying from_generation), against the hunks of reviewed head..repaired head that
-              touch that finding's file:line. It cannot raise findings.
+              1..--generation (each carrying from_generation, from_head, and fix_range), against the hunks of its
+              originating generation head..repaired head that touch that finding's file:line. It cannot raise findings.
               Writes review-<phase>/recheck-g<N>.json (all fixed: SHIP-AS-IS / generation_cap_repair_recheck_passed;
               any not_fixed: FIX-THEN-SHIP listing ONLY those, generation_cap_requires_depth_0_adjudication).
               --phase <id> --generation <n> [--ledger <dir>] [--branch <b>] [--repaired-head <rev>] [--seats <specs>]
@@ -578,7 +578,36 @@ const EMOJI_TO_WORD = {
 const UNRECOGNISED_SEVERITY_GLYPH = /^(?:[-*#>\s\d.)]*)(🟢|🟣|🟤|⚫|⚪|🟥|🟧|🟨|🟩|🟦|🟪|🟫|⬛|⬜)/u;
 const UNRECOGNISED_SEVERITY_FALLBACK = 'Major';
 
-function extractFindings(seatId, findingsText) {
+function dedupeFindingId(baseId, seenFindingIds) {
+  let id = baseId;
+  let suffix = 2;
+  while (seenFindingIds.has(id)) {
+    id = `${baseId}-${suffix}`;
+    suffix += 1;
+  }
+  seenFindingIds.add(id);
+  return id;
+}
+
+function deriveStructuredFindingId(seatId, finding, seenFindingIds) {
+  const selfId = typeof finding.id === 'string' && finding.id.trim() ? finding.id.trim() : '';
+  let baseId = selfId;
+  if (!baseId) {
+    // The hash input carries the finding text/body/title with whitespace normalized
+    // (same normalization as the plain-text review path) so two findings that share
+    // class and class_sites but differ in title or body still get distinct ids.
+    const rawBody = [finding.text, finding.body, finding.title]
+      .find((v) => typeof v === 'string' && v.trim().length > 0) || '';
+    const bodyText = rawBody.trim().replace(/\s+/g, ' ');
+    baseId = crypto
+      .createHash('sha256')
+      .update(`${seatId}|${finding.class}|${(finding.class_sites || []).join(',')}|${bodyText}`, 'utf8')
+      .digest('hex');
+  }
+  return dedupeFindingId(baseId, seenFindingIds);
+}
+
+function extractFindings(seatId, findingsText, seenFindingIds = new Set()) {
   if (!findingsText || typeof findingsText !== 'string') return [];
   const lines = findingsText.split(/\r?\n/);
   const findings = [];
@@ -640,7 +669,8 @@ function extractFindings(seatId, findingsText) {
     const firstLine = f.lines[0] || '';
     const normalizedFirstLine = firstLine.trim().replace(/\s+/g, ' ');
     const idInput = `${seatId}|${f.severity}|${normalizedFirstLine}`;
-    const id = crypto.createHash('sha256').update(idInput, 'utf8').digest('hex');
+    const baseId = crypto.createHash('sha256').update(idInput, 'utf8').digest('hex');
+    const id = dedupeFindingId(baseId, seenFindingIds);
     const out = {
       id,
       severity: f.severity,
@@ -1583,24 +1613,12 @@ async function handleCollect(flags) {
     }
     const extracted = classCheck.json
       ? classCheck.findings.map((f) => {
-        const selfId = typeof f.id === 'string' && f.id.trim() ? f.id.trim() : '';
-        const text = typeof f.text === 'string' ? f.text : `${f.class} ${ (f.class_sites || []).join(' ') }`;
-        let id = selfId;
-        if (!id) {
-          // The hash input carries the finding text with whitespace normalized
-          // (same normalization as the plain-text review path) so two findings
-          // that share class and class_sites but differ in content still get
-          // distinct ids.
-          const bodyText = (typeof f.text === 'string' ? f.text : (typeof f.body === 'string' ? f.body : '')).trim().replace(/\s+/g, ' ');
-          const baseId = crypto.createHash('sha256').update(`${res.seat.id}|${f.class}|${(f.class_sites || []).join(',')}|${bodyText}`, 'utf8').digest('hex');
-          id = baseId;
-          let suffix = 2;
-          while (seenFindingIds.has(id)) {
-            id = `${baseId}-${suffix}`;
-            suffix += 1;
-          }
-        }
-        seenFindingIds.add(id);
+        const text = typeof f.text === 'string'
+          ? f.text
+          : (typeof f.title === 'string' && f.title.trim()
+            ? f.title.trim()
+            : `${f.class} ${(f.class_sites || []).join(' ')}`);
+        const id = deriveStructuredFindingId(res.seat.id, f, seenFindingIds);
         return {
           id,
           severity: SEVERITY_WORDS.has(f.severity) ? f.severity : 'Major',
@@ -1610,7 +1628,7 @@ async function handleCollect(flags) {
           class_sites: f.class_sites,
         };
       })
-      : extractFindings(res.seat.id, findingsStr);
+      : extractFindings(res.seat.id, findingsStr, seenFindingIds);
     seatFindingMap.set(res.seat.id, extracted);
 
     // If findingsStr is non-empty and nothing parses out of it and the text is not a placeholder token,
@@ -3048,7 +3066,11 @@ function collectRecheckBlockers(chain, generation, ledgerDir, reviewPhaseDir, ph
     let genFindings;
     try {
       const fData = JSON.parse(fs.readFileSync(path.join(gDir, 'findings.json'), 'utf8'));
-      genFindings = Array.isArray(fData.findings) ? fData.findings : [];
+      if (!fData || typeof fData !== 'object' || Array.isArray(fData) || !Array.isArray(fData.findings)) {
+        console.error(`ERROR: g${g}/findings.json must be a JSON object holding a findings array`);
+        process.exit(1);
+      }
+      genFindings = fData.findings;
     } catch (e) {
       console.error(`ERROR: cannot read g${g}/findings.json: ${e.message}`);
       process.exit(1);
@@ -3059,7 +3081,17 @@ function collectRecheckBlockers(chain, generation, ledgerDir, reviewPhaseDir, ph
       : path.join(gDir, 'dispositions.json');
 
     let dispData = null;
-    if (c.status === 'finalized') {
+    if (g === generation) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(dispPath, 'utf8'));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          dispData = parsed;
+        }
+      } catch (_e) {
+        /* requested generation dispositions missing, unreadable, or unparsable: every Critical/Major is a candidate */
+        dispData = null;
+      }
+    } else if (c.status === 'finalized') {
       try {
         dispData = JSON.parse(fs.readFileSync(dispPath, 'utf8'));
       } catch (e) {
@@ -3097,7 +3129,7 @@ function collectRecheckBlockers(chain, generation, ledgerDir, reviewPhaseDir, ph
       if (!f || typeof f.id !== 'string') continue;
       const isBlockingSeverity = f.severity === 'Critical' || f.severity === 'Major';
       if (dispData === null) {
-        // Target generation collected, not yet finalized: every Critical/Major is a candidate.
+        // Requested generation has no readable dispositions: every Critical/Major is a candidate.
         if (g === generation) {
           active.delete(f.id);
           if (isBlockingSeverity) {
@@ -3108,9 +3140,8 @@ function collectRecheckBlockers(chain, generation, ledgerDir, reviewPhaseDir, ph
       }
       const disp = dispMap.get(f.id);
       const disposition = disp ? disp.disposition : undefined;
-      const ruleAOpen = deriveReceiptState.enforcedBySchema(c) && !!majorDispositionError(f, disp);
       active.delete(f.id);
-      if ((disposition === 'verified' || ruleAOpen) && isBlockingSeverity) {
+      if (disposition === 'verified' && isBlockingSeverity) {
         active.set(f.id, { finding: { ...f, from_generation: g }, from_generation: g, head: c.head });
       }
     }
@@ -3142,8 +3173,7 @@ async function handleRecheck(flags) {
     process.exit(1);
   }
   const blockerEntries = collectRecheckBlockers(chain, generation, ledgerDir, reviewPhaseDir, phase);
-  const blockersRaw = blockerEntries.map((b) => b.finding);
-  if (blockersRaw.length === 0) {
+  if (blockerEntries.length === 0) {
     console.error(`ERROR: no unresolved Critical or Major finding across generations 1..${generation}; nothing to recheck`);
     process.exit(1);
   }
@@ -3158,11 +3188,29 @@ async function handleRecheck(flags) {
     console.error('ERROR: repaired_head_unchanged: the repaired head equals the reviewed head; nothing was repaired');
     process.exit(3);
   }
-  const items = blockerEntries.map(({ finding: f, head: fromHead }) => {
-    const hunks = findingSites(f).map((site) => diffHunksNear(repoRoot, fromHead || entry.head, repairedHead, site)).filter(Boolean);
+  const resolvedEntries = blockerEntries.map((b) => {
+    const fromHead = b.head || entry.head;
+    const fixRange = `${fromHead}..${repairedHead}`;
+    return {
+      ...b,
+      from_head: fromHead,
+      fix_range: fixRange,
+      finding: {
+        ...b.finding,
+        from_head: fromHead,
+        fix_range: fixRange,
+      },
+    };
+  });
+  const blockersRaw = resolvedEntries.map((b) => b.finding);
+  const items = resolvedEntries.map(({ finding: f, from_generation: fromGen, from_head: fromHead, fix_range: fixRange }) => {
+    const hunks = findingSites(f).map((site) => diffHunksNear(repoRoot, fromHead, repairedHead, site)).filter(Boolean);
     const repaired = hunks.length ? hunks.join('\n') : '';
     return {
       id: f.id,
+      from_generation: fromGen,
+      from_head: fromHead,
+      fix_range: fixRange,
       original: String(f.text || '').slice(0, RECHECK_ITEM_CHARS),
       repair: '',
       repaired: repaired.slice(0, RECHECK_ITEM_CHARS),
@@ -3195,6 +3243,7 @@ async function handleRecheck(flags) {
       error: ok ? '' : (raw.error || raw.reject_reason || res.stderr || 'no verdict'),
     };
   };
+  require('./dispatch-plan-review').assertNoFinalGenerationLanguage(repairRecheck.recheckControllerText('code'));
   const missingEvidence = items.filter((item) => !item.repaired).map((item) => ({ id: item.id, status: 'not_fixed', reason: 'no_repair_hunk' }));
   const evidencedItems = items.filter((item) => item.repaired);
   const run = evidencedItems.length === 0
@@ -3212,11 +3261,20 @@ async function handleRecheck(flags) {
     run.not_fixed_ids = [...run.not_fixed_ids, ...missingEvidence.map((item) => item.id)];
     if (run.status === 'passed') run.status = 'failed';
   }
-  const fromGenById = new Map(blockerEntries.map((b) => [b.finding.id, b.from_generation]));
-  run.results = (Array.isArray(run.results) ? run.results : []).map((r) => ({
-    ...r,
-    from_generation: fromGenById.get(r.id),
-  }));
+  const metaById = new Map(resolvedEntries.map((b) => [b.finding.id, {
+    from_generation: b.from_generation,
+    from_head: b.from_head,
+    fix_range: b.fix_range,
+  }]));
+  run.results = (Array.isArray(run.results) ? run.results : []).map((r) => {
+    const meta = metaById.get(r.id) || {};
+    return {
+      ...r,
+      from_generation: meta.from_generation,
+      from_head: meta.from_head,
+      fix_range: meta.fix_range,
+    };
+  });
   const passed = run.status === 'passed';
   const listed = run.status === 'failed' ? blockersRaw.filter((f) => run.not_fixed_ids.includes(f.id)) : blockersRaw;
   const recheckBlockOut = repairRecheck.recheckBlock(run);

@@ -261,6 +261,9 @@ agent_event_progress_watch_start() {
   printf '%s' "$_AEE_SEQ" > "$_AEE_SEQ_FILE" 2>/dev/null || { _AEE_SEQ_FILE=""; return 0; }
   (
     exec </dev/null >/dev/null 2>&1
+    # Drop the worktree lifetime-lock fd: this loop's `sleep` child outlives the kill in watch_stop and would keep the
+    # flock held (so a managed reap sees "lifetime_lock_held" and preserves the worktree).
+    [ -n "${WT_LOCK_FD:-}" ] && exec {WT_LOCK_FD}>&-
     _aee_progress_loop "$$" "$wt" "$log"
   ) &
   _AEE_WATCH_PID=$!

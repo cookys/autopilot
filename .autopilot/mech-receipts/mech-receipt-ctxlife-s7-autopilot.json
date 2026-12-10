@@ -1,0 +1,63 @@
+{
+  "plan": "autopilot:project/plans/2026-12-09-context-lifecycle-remaining.md@928b0c0a65cb70b48e76e2ec532d9907ac2f04f7#ctxlife-s7-autopilot",
+  "plan_base_sha": "928b0c0a65cb70b48e76e2ec532d9907ac2f04f7",
+  "trio_artifact": "trio-ctxlife-s7-autopilot.json",
+  "pm_ruling": "01M9DX5D3BQVQ80S4GFF3YY6J6",
+  "note": "PM ruling 01M9DX5D3BQVQ80S4GFF3YY6J6: one single-seat SHIP-AS-IS review (of 39d05cc94ddfd59af290cdf032741b1c4cb24e5f) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "ctxlife-s7-autopilot",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "39d05cc94ddfd59af290cdf032741b1c4cb24e5f",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=bodyOf/firstBody/presentFields/fieldText, indexedLines/indexedPassthrough, and renderIndex array and non-array branches in both scripts/lib/pm-inbox-index.js and platforms/codex/plugin/scripts/lib/pm-inbox-index.js plus unit tests in scripts/pm-inbox-index.test.js; evidence=both copies are byte-for-byte identical in the diff, bodyOf joins all non-empty BODY_FIELDS while preserving single-field output and keeping firstBody for one-line summaries, indexedPassthrough detects index-formatted strings/objects and passes them through verbatim without spilling while enforcing bodyHasMarker and mustStayFull guards (and avoiding silent field loss when an object has multiple body fields), and three test blocks cover multi-field retention, verbatim passthrough for array/object/string payloads, and negative controls for operator/needs_human/unknown-kind/marked items; conclusion=both spec MUST-FIX items are fully resolved with parity across copies and no in-scope failure remains",
+      "raw_log": "/tmp/dispatch-review-log-M55RMF",
+      "error": null,
+      "usage": {
+        "total_tokens": 13799,
+        "input_tokens": 6772,
+        "output_tokens": 7027,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "b7a64cb099ba5e0f9561a6535abe81620dea8b85774ef7ada9db1e8c315a3f04",
+      "head_sha": "39d05cc94ddfd59af290cdf032741b1c4cb24e5f"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/pm-output-cap.js",
+      "mode": "100644",
+      "before": "65425c44952428f984071127c67cf7983beabb3d",
+      "after": "2ec497c6bcdaff52e939f5105ccc7b54a40ffa49"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "e8626dfd1a252b5c4b3ebf58fcc019fcb530323b",
+      "after": "5daa8fbbb7e0c1268102de6ef9ead79ef0be80cd"
+    },
+    {
+      "path": "scripts/lib/pm-inbox-index.js",
+      "mode": "100644",
+      "before": null,
+      "after": "2578302801802e7ac023384c71472432adc9c697"
+    },
+    {
+      "path": "scripts/pm-inbox-index.js",
+      "mode": "100644",
+      "before": null,
+      "after": "cb01491c4cab196e722d458837ec86147f7ffcfe"
+    }
+  ]
+}

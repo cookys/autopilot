@@ -1,6 +1,6 @@
 'use strict';
 
-const BASE_AUTOPILOT_CONTEXT = `You have **Autopilot** lifecycle skills. Before starting any task, check if one applies; if uncertain, invoke the skill — it will guide you. Autopilot sets the rules and runs them standalone.`;
+const BASE_AUTOPILOT_CONTEXT = `You have **Autopilot** lifecycle skills. Invoke the skill that applies.`;
 
 const path = require('path');
 const { sessionStartBriefHeaderLine } = require('../../../hooks/lib/brief-header-template.js');
@@ -10,7 +10,7 @@ function shellQuotePath(p) {
   return `'${String(p).replace(/'/g, `'\\''`)}'`;
 }
 const OPEN_DECISION_CMD = shellQuotePath(OPEN_DECISION_JS);
-const openCardLine = (cmd) => `For an owner decision, open a card: node ${cmd} open --category <money|identity|presence|goal|public-release|unbackable-loss|authority> --executor <address> --question <q> --option <label>::<desc> --option <label>::<desc> --recommendation <label> --why <reason> --not-authorized <boundary>[:<why>] (or --free-text instead of options). Write the card id (d- + 8 hex) in the reply.`;
+const openCardLine = (cmd) => `open a card: node ${cmd} open --category <money|identity|presence|goal|public-release|unbackable-loss|authority> --executor <a> --question <q> --option <l>::<d> --recommendation <l> --why <w> --not-authorized <b>. Card id d-+8 hex.`;
 const OPEN_CARD_LINE = openCardLine(OPEN_DECISION_CMD);
 
 function teamRole() {
@@ -22,7 +22,7 @@ function ownerQuestionLine(slim) {
   if (role === 'solo' || role === 'pm') return slim ? openCardLine('${CLAUDE_PLUGIN_ROOT}/scripts/open-decision.js') : OPEN_CARD_LINE;
   // slim: a literal, worktree- and pin-independent path, so two sessions of one seat get the same bytes.
   const req = slim ? '${CLAUDE_PLUGIN_ROOT}/scripts/request-decision.js' : shellQuotePath(path.join(__dirname, '..', '..', '..', 'scripts', 'request-decision.js'));
-  return `Anything that needs the owner's decision or answer: send it to the PM with node ${req} send --question <q> --option <label>::<desc> --option <label>::<desc> --recommendation <label> --boundary <boundary> (an irreversible request also needs --snapshot and --blast-radius) and write the request id (r- + 8 hex) in the reply.`;
+  return `node ${req} send --question <q> --option <l>::<d> --recommendation <l> --boundary <b>. Request id (r- + 8 hex).`;
 }
 // A user-reader doc: it sits in the layout registry's guide dir (docs/ at bootstrap, docs/guide/ from P1).
 const TOKEN_DISCIPLINE_DOC = path.join(__dirname, '..', '..', '..', ...require('../../../scripts/lib/repo-layout.js').path('guide_dir').split('/'), 'token-discipline.md');
@@ -138,22 +138,24 @@ function volatileBaseLines(cwd = process.cwd()) {
   return `${openDecisionCardLine(cwd)}${landedAnswerLines(cwd)}${stuckNoCardLines()}`;
 }
 
-function buildBaseContext(cwd = process.cwd(), { slim = false } = {}) {
+function buildBaseContext(cwd = process.cwd(), { slim = false, layered = null } = {}) {
+  if (layered && typeof layered.text === 'string' && layered.text) {
+    if (slim) {
+      return `${BASE_AUTOPILOT_CONTEXT}\n${layered.text}`;
+    }
+    return `${BASE_AUTOPILOT_CONTEXT}\n${layered.text}${openDecisionCardLine(cwd)}${landedAnswerLines(cwd)}${stuckNoCardLines()}`;
+  }
   if (slim) {
     return `${BASE_AUTOPILOT_CONTEXT}
-
 ${ownerQuestionLine(true)}
-When the owner answers in the live panel, a message whose first line is [待決回覆] arrives: act on the answers; the cards close automatically.
-To show the owner a file or a diff, use the show tool; do not paste the content.
-Cross-harness token discipline (advisory only): read ${SLIM_TOKEN_DISCIPLINE_DOC}.
+[待決回覆]: act; cards close. use the show tool.
+Token discipline: ${SLIM_TOKEN_DISCIPLINE_DOC}
 ${sessionStartBriefHeaderLine()}`;
   }
   return `${BASE_AUTOPILOT_CONTEXT}
-
 ${ownerQuestionLine()}
-When the owner answers in the live panel, a message whose first line is [待決回覆] arrives: act on the answers; the cards close automatically.
-To show the owner a file or a diff, use the show tool; do not paste the content.
-Cross-harness token discipline (advisory only): read ${TOKEN_DISCIPLINE_DOC}.
+[待決回覆]: act; cards close. use the show tool.
+Token discipline: ${TOKEN_DISCIPLINE_DOC}
 ${sessionStartBriefHeaderLine()}${openDecisionCardLine(cwd)}${landedAnswerLines(cwd)}${stuckNoCardLines()}`;
 }
 
@@ -276,11 +278,12 @@ function composeWithRecoveryObject({
   keep = 9999,
   cwd,
   slim = false,
+  layered = null,
 }) {
   const head = compactionRecovery.head;
   const body = compactionRecovery.body;
   const tail = compactionRecovery.tail;
-  const base = buildBaseContext(cwd, { slim });
+  const base = buildBaseContext(cwd, { slim, layered });
 
   const applySections = (recoveryText) => {
     let context = base;
@@ -374,6 +377,7 @@ function composeSessionStartContext({
   keep = 9999,
   cwd,
   slim = false,
+  layered = null,
 }) {
   if (isRecoveryParts(compactionRecovery)) {
     return composeWithRecoveryObject({
@@ -388,10 +392,11 @@ function composeSessionStartContext({
       keep,
       cwd,
       slim,
+      layered,
     });
   }
 
-  let context = buildBaseContext(cwd, { slim });
+  let context = buildBaseContext(cwd, { slim, layered });
 
   if (compactionRecovery) {
     context += compactionRecovery;

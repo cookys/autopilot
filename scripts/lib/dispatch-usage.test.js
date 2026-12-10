@@ -71,6 +71,31 @@ test('validation rejects each broken row (negative controls)', () => {
   assert.strictEqual(U.validateRow(ccOk), null);
 });
 
+test('per_request_tokens is copied and re-whitelisted; absent stays null; usage null is not zero', () => {
+  const result = {
+    runner: 'cc-shim',
+    model: 'm',
+    usage: null,
+    per_request_tokens: [
+      { model: 'good-model', ts: 10, input_tokens: 4, cached_input_tokens: null, output_tokens: 2, stream: true, extra: 'SECRET-PROMPT-XYZ', text: 'leak' },
+      { model: 'bad model', ts: -1, input_tokens: '3', cached_input_tokens: 1.5, output_tokens: null, stream: false, note: 'nope' },
+    ],
+  };
+  const r = rowOf(result, { provider_session_id: 'sess' });
+  assert.strictEqual(r.usage.input_tokens, null);
+  assert.strictEqual(r.usage.output_tokens, null);
+  assert.ok(!Object.values(r.usage).includes(0));
+  assert.deepStrictEqual(r.per_request_tokens, [
+    { model: 'good-model', ts: 10, input_tokens: 4, cached_input_tokens: null, output_tokens: 2, stream: true },
+    { model: null, ts: null, input_tokens: null, cached_input_tokens: null, output_tokens: null, stream: null },
+  ]);
+  assert.ok(!JSON.stringify(r.per_request_tokens).includes('SECRET-PROMPT-XYZ'));
+  assert.strictEqual(U.validateRow(r), null);
+  const absent = rowOf({ runner: 'grok', model: 'm', usage: { input_tokens: 1 } });
+  assert.strictEqual(absent.per_request_tokens, null);
+  assert.strictEqual(U.validateRow(absent), null);
+});
+
 test('role outside the enum folds to other', () => {
   assert.strictEqual(rowOf({ runner: 'grok', model: 'm' }, { role: 'whatever' }).role, 'other');
   assert.strictEqual(rowOf({ runner: 'grok', model: 'm' }, { role: 'plan-review' }).role, 'plan-review');
@@ -153,6 +178,7 @@ test('CLI: appends one row, exit 0 even when it cannot write, off switch writes 
   fs.writeFileSync(bin, '#!/bin/sh\nprintf "address: a/b/c\\nnamespace: nsx\\ncourier: cx\\n"\n', { mode: 0o755 });
   const env = Object.assign({}, process.env, { AUTOPILOT_STATE_DIR: live, FLEET_BIN: bin, AUTOPILOT_DISPATCH_LANE: 'lane-x', AUTOPILOT_UPSTREAM_TASK_ID: 't-1' });
   delete env.AUTOPILOT_DISPATCH_USAGE;
+  delete env.DISPATCH_QUIET;
   const cli = path.join(__dirname, 'dispatch-usage.js');
   const run = (args, e) => spawnSync(process.execPath, [cli, 'append', ...args], { env: e || env, encoding: 'utf8' });
   const r = run(['--from-result', resFile, '--role', 'implementer', '--wall-secs', '12', '--ended-at', '1793000000']);
@@ -235,6 +261,7 @@ function startEnv(dir) {
   const env = Object.assign({}, process.env, { AUTOPILOT_STATE_DIR: live, FLEET_BIN: '/bin/false', HOME: dir, CLAUDE_CONFIG_DIR: cfg });
   delete env.AUTOPILOT_DISPATCH_USAGE;
   delete env.AUTOPILOT_ACCOUNT;
+  delete env.DISPATCH_QUIET;
   return { live, cfg, env };
 }
 
@@ -407,4 +434,31 @@ test('negative: nothing to find gives null for seat, task_id and requester, neve
   assert.strictEqual(row.requester.member, null);
   assert.strictEqual(U.validateRow(row), null);
   assert.strictEqual(cliAppend({ AUTOPILOT_FLEET_TASK: 'none' }).upstream.task_id, null);
+});
+
+test('size: only XS|S|M|L|XL reaches the row, anything else is null; CLI --size and env AUTOPILOT_DISPATCH_SIZE', () => {
+  // RED on the base: the row had no size key at all
+  for (const v of ['XS', 'S', 'M', 'L', 'XL']) assert.strictEqual(rowOf({ runner: 'grok', model: 'm', status: 'committed' }, { size: v }).size, v);
+  for (const v of ['HUGE', 'm', '', null, undefined, 3]) assert.strictEqual(rowOf({ runner: 'grok', model: 'm', status: 'committed' }, { size: v }).size, null);
+  const dir = mk();
+  const resFile = path.join(dir, 'res.json');
+  fs.writeFileSync(resFile, JSON.stringify({ runner: 'grok', model: 'm', status: 'committed', run_id: 'rs', usage: { input_tokens: 3, output_tokens: 4 } }));
+  const live = path.join(dir, 'live'); fs.mkdirSync(live, { mode: 0o700 });
+  const cli = path.join(__dirname, 'dispatch-usage.js');
+  const sizeOfRun = (args, extra, n) => {
+    const env = Object.assign({}, process.env, { AUTOPILOT_STATE_DIR: live, DISPATCH_QUIET: '1' }, extra); delete env.AUTOPILOT_DISPATCH_USAGE;
+    if (!extra || !('AUTOPILOT_DISPATCH_SIZE' in extra)) delete env.AUTOPILOT_DISPATCH_SIZE;
+    if (!extra || !('AUTOPILOT_TASK_SIZE' in extra)) delete env.AUTOPILOT_TASK_SIZE;
+    spawnSync(process.execPath, [cli, 'append', '--from-result', resFile, '--role', 'implementer', '--ended-at', String(1793000000 + n), ...args], { env, encoding: 'utf8' });
+    const lines = fs.readFileSync(path.join(live, 'dispatch-usage-202610.jsonl'), 'utf8').trim().split('\n');
+    return JSON.parse(lines[lines.length - 1]).size;
+  };
+  assert.strictEqual(sizeOfRun(['--size', 'M'], {}, 1), 'M');
+  assert.strictEqual(sizeOfRun(['--size', ''], {}, 2), null);
+  assert.strictEqual(sizeOfRun(['--size', 'XXL'], {}, 3), null);
+  assert.strictEqual(sizeOfRun([], { AUTOPILOT_DISPATCH_SIZE: 'L' }, 4), 'L');
+  assert.strictEqual(sizeOfRun([], { AUTOPILOT_TASK_SIZE: 'S' }, 5), 'S');
+  assert.strictEqual(sizeOfRun([], { AUTOPILOT_TASK_SIZE: 'huge' }, 6), null);
+  assert.strictEqual(sizeOfRun([], { AUTOPILOT_DISPATCH_SIZE: 'M', AUTOPILOT_TASK_SIZE: 'S' }, 7), 'M');
+  assert.strictEqual(sizeOfRun(['--size', ''], { AUTOPILOT_TASK_SIZE: 'M' }, 8), null);
 });

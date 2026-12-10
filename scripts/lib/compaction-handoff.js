@@ -134,24 +134,13 @@ function gitSection(cwd, runner, deadlineAt) {
   piece('branch', ['branch', '--show-current'], (o) => [`branch: ${o || '(detached HEAD)'}`]);
   piece('head', ['log', '-1', '--format=%h %s'], (o) => [`HEAD: ${clip(o, 140)}`]);
   piece('uncommitted', ['status', '--porcelain'], (o) => {
-    const rows = o ? o.split('\n') : [];
-    if (!rows.length) return ['uncommitted: none'];
-    const shown = rows.slice(0, DIRTY_FILE_CAP).map((r) => `  ${r.slice(0, 120)}`); // keep the XY status columns
-    const more = rows.length > DIRTY_FILE_CAP ? [`  ... ${rows.length - DIRTY_FILE_CAP} more`] : [];
-    return [`uncommitted: ${rows.length} path${rows.length === 1 ? '' : 's'}`, ...shown, ...more];
-  });
-  piece('upstream', ['rev-list', '--left-right', '--count', '@{u}...HEAD'], (o) => {
-    const m = /^(\d+)\s+(\d+)$/.exec(o.trim());
-    if (!m) throw new Error('unexpected rev-list output');
-    return [`upstream: ahead ${m[2]}, behind ${m[1]}`];
+    const n = o ? o.split('\n').filter(Boolean).length : 0;
+    return [`uncommitted: ${n}`];
   });
   piece('worktrees', ['worktree', 'list'], (o) => {
-    const rows = o ? o.split('\n') : [];
-    const shown = rows.slice(0, WORKTREE_CAP).map((r) => `  ${clip(r, 140)}`);
-    const more = rows.length > WORKTREE_CAP ? [`  ... ${rows.length - WORKTREE_CAP} more`] : [];
-    return [`worktrees: ${rows.length}`, ...shown, ...more];
+    const n = o ? o.split('\n').filter(Boolean).length : 0;
+    return [`worktrees: ${n}`];
   });
-  piece('recent commits', ['log', '-5', '--format=%h %s'], (o) => ['recent commits:', ...o.split('\n').filter(Boolean).map((r) => `  ${clip(r, 120)}`)]);
   return lines.join('\n');
 }
 
@@ -223,14 +212,10 @@ function dispatchSection({ sessionId, roots, now, dirs, statusScript, deadlineAt
   const rank = { RUNNING: 0, UNKNOWN: 1, GONE: 2 };
   const running = openRows.slice(0, RUNNING_CAP).sort((a, b) => rank[stateOf.get(a)] - rank[stateOf.get(b)]);
   const ended = mine.filter((m) => m.ended_at).reverse().slice(0, RECENT_ENDED_CAP);
-  const fmt = (m, state) => `  - ${clip(m.run_id, 40)} ${state} ${clip(m.role, 14)} ${clip(m.runner, 12)}/${clip(m.model, 22)} started ${ageText(m.started_at, now)}`
-    + `\n    re-attach: node ${script} --run ${clip(m.run_id, 60)}`;
+  const fmt = (m) => `  - ${clip(m.run_id, 40)} RUNNING ${clip(m.role, 14)} ${clip(m.runner, 12)}/${clip(m.model, 22)} started ${ageText(m.started_at, now)}`;
   const count = (s) => running.filter((m) => stateOf.get(m) === s).length;
   const lines = [`dispatches: ${openRows.length} without ended_at (${count('RUNNING')} running, ${count('UNKNOWN')} state unknown, ${count('GONE')} process gone), ${ended.length} most recent ended`];
-  for (const m of running) lines.push(fmt(m, stateOf.get(m)));
-  if (openRows.length > RUNNING_CAP) lines.push(`  ... ${openRows.length - RUNNING_CAP} more without ended_at (not probed)`);
-  for (const m of ended) lines.push(fmt(m, 'ended'));
-  lines.push('(RUNNING = lock held or pid alive; GONE = lock free or pid dead, no ended_at written; UNKNOWN = no lock or pid to probe, or the probe failed or ran out of time)');
+  for (const m of running) if (stateOf.get(m) === 'RUNNING') lines.push(fmt(m));
   return lines.join('\n');
 }
 
@@ -245,7 +230,11 @@ function markerLedgerSection(snapshotResult) {
   const lines = [];
   for (const [name, ls] of Object.entries(by)) {
     if (name === 'git' || name === 'dispatches') continue; // own sections above
-    lines.push(...ls);
+    for (const line of ls) {
+      if (/absent \(/.test(line)) continue;
+      lines.push(line);
+      if (lines.length === 4) return lines.join('\n');
+    }
   }
   return lines.length ? lines.join('\n') : unavailable('no marker or ledger source produced a line');
 }
@@ -277,6 +266,14 @@ function modelNoteSeat(sessionId) {
   }
 }
 
+// One line when this seat did not hand in a model section. The seat-handoff tag stays so compact skip logic still sees it.
+function shrinkNoModelNote(text) {
+  if (!/本席未交模型段|沒有重寫模型段/.test(text)) return text;
+  const open = String(text).match(/<seat-handoff\b[^>]*>/);
+  if (!open) return '本席未交模型段';
+  return `${open[0]}本席未交模型段</seat-handoff>`;
+}
+
 function modelNoteSection({ sessionId, now, dirs, cap: capOpt, sleepMs, deadlineAt, sink }) {
   // Store reader (default). AUTOPILOT_HANDOFF_READER=legacy keeps the session-file path below.
   // A failed resolution does not read the legacy handoff file.
@@ -288,7 +285,7 @@ function modelNoteSection({ sessionId, now, dirs, cap: capOpt, sleepMs, deadline
       try { legacyFile = sessionId ? modelNotePath(sessionId, dirs) : undefined; } catch { legacyFile = undefined; }
       const r = hr.readHandoff({ seat: found.seat, source: 'compact', now, maxBytes: Number.isFinite(capOpt) ? capOpt : SECTION_CAPS.model, legacyFile, verifyOpen: (ids) => hubIds.verifyOpen(ids) });
       if (sink) { sink.text = ''; sink.store = true; }
-      return r.text;
+      return shrinkNoModelNote(r.text);
     }
     // seat 解析失敗不再靜默落回舊制手寫檔（雙注入的來源）：store 是唯一讀端，解不到就明說原因
     return unavailable(`fleet seat unresolved (${found.reason || 'unknown'})`);
@@ -708,21 +705,9 @@ function writeOpenTasksFile(tasks, sessionId, dirs) {
 }
 
 // Fit open tasks by reducing the number of rows. A shown title remains readable; full task data is in the pointer file.
-function fitOpenTaskLines(tasks, avail) {
+function fitOpenTaskLines(tasks) {
   if (!tasks.length) return 'none';
-  const all = tasks.map((t) => `${t.id} ${t.state}${t.rawTitle ? ` ${escapeText(t.rawTitle)}` : ''}`);
-  if (Buffer.byteLength(all.join('\n')) <= avail) return all.join('\n');
-  const kept = [];
-  let used = 0;
-  for (const t of tasks) {
-    const line = `${t.id} ${t.state}${t.rawTitle ? ` ${escapeText(t.rawTitle)}` : ''}`;
-    const cost = Buffer.byteLength(line) + (kept.length ? 1 : 0);
-    if (used + cost > avail) break;
-    kept.push(line); used += cost;
-  }
-  const omitted = tasks.length - kept.length;
-  if (omitted) kept.push(`... ${omitted} more (full list above)`);
-  return kept.length ? kept.join('\n') : `... ${tasks.length} more (full list above)`;
+  return tasks.slice(0, 3).map((t) => `${t.id} ${t.state}${t.rawTitle ? ` ${escapeText(t.rawTitle)}` : ''}`).join('\n');
 }
 
 function openTasksPart({ sessionId, dirs, deadlineAt } = {}) {
@@ -766,9 +751,7 @@ function openTasksPart({ sessionId, dirs, deadlineAt } = {}) {
     const pathLine = fileRes.ok
       ? `full list (${tasks.length}): ${escapeText(fileRes.file)}`
       : `full list (${tasks.length}): unavailable (${escapeText(fileRes.error)})`;
-    const overhead = Buffer.byteLength(`### ${OPEN_TASKS_TITLE}\n${pathLine}\n`) + 1;
-    const avail = Math.max(0, OPEN_TASKS_BUDGET - overhead);
-    const taskBody = fitOpenTaskLines(tasks, avail);
+    const taskBody = fitOpenTaskLines(tasks);
     return { rendered: true, title: OPEN_TASKS_TITLE, body: `${pathLine}\n${taskBody}` };
   } catch (e) {
     return { err: `tasks --mine: ${String(e && e.message).slice(0, 60)}`, rendered: false };
@@ -840,6 +823,82 @@ function recordCoverage(opts = {}) {
   } catch (e) { return { ok: false, error: String(e && e.message).slice(0, 80) }; }
 }
 
+// Injection-only slim. The on-disk checkpoint may still be this text; SessionStart runs it again so a fat file
+// (worktree list, GONE rows, every open task) does not re-enter the model context.
+function slimForInjection(text) {
+  const src = String(text || '');
+  const starts = [];
+  const re = /^## [^\n]*/gm;
+  let m;
+  while ((m = re.exec(src)) !== null) starts.push(m.index);
+  if (!starts.length) return src;
+  const chunks = [];
+  if (starts[0] > 0) chunks.push(src.slice(0, starts[0]));
+  for (let i = 0; i < starts.length; i++) {
+    const end = i + 1 < starts.length ? starts[i + 1] : src.length;
+    const chunk = src.slice(starts[i], end);
+    const nl = chunk.indexOf('\n');
+    const header = nl < 0 ? chunk : chunk.slice(0, nl);
+    const body = nl < 0 ? '' : chunk.slice(nl + 1);
+    chunks.push(`${header}\n${slimSection(header, body)}`);
+  }
+  return chunks.join('');
+}
+
+function slimSection(header, body) {
+  if (header.startsWith('## Project and Git State')) return slimGitBody(body);
+  if (header.startsWith('## Dispatches')) return slimDispatchBody(body);
+  if (header.startsWith('## Session Marker')) return slimMarkerBody(body);
+  if (header.startsWith('## Machine State')) return slimMachineBody(body);
+  if (header.startsWith('## Model Handoff Note')) return shrinkNoModelNote(body);
+  if (header.startsWith('## Fleet State')) return slimFleetBody(body);
+  return body;
+}
+
+function slimGitBody(body) {
+  const lines = String(body).split('\n');
+  const branch = lines.find((l) => l.startsWith('branch:')) || 'branch: unavailable';
+  const head = lines.find((l) => l.startsWith('HEAD:')) || 'HEAD: unavailable';
+  const rawU = lines.find((l) => l.startsWith('uncommitted:'));
+  let uncommitted = 'uncommitted: 0';
+  if (rawU) {
+    const n = /uncommitted:\s*(\d+)/.exec(rawU);
+    uncommitted = n ? `uncommitted: ${n[1]}` : (/none/.test(rawU) ? 'uncommitted: 0' : rawU);
+  }
+  const rawW = lines.find((l) => l.startsWith('worktrees:'));
+  const wn = rawW && /worktrees:\s*(\d+)/.exec(rawW);
+  const worktrees = wn ? `worktrees: ${wn[1]}` : (rawW ? rawW : 'worktrees: 0');
+  return `${branch}\n${head}\n${uncommitted}\n${worktrees}\n`;
+}
+
+function slimDispatchBody(body) {
+  const lines = String(body).split('\n');
+  const count = lines.find((l) => /^(dispatches:|no dispatch|unavailable:)/.test(l)) || '';
+  const running = lines.filter((l) => /^\s+- /.test(l) && /\bRUNNING\b/.test(l) && !/re-attach:/.test(l));
+  return `${[count, ...running].filter(Boolean).join('\n')}\n`;
+}
+
+function slimMarkerBody(body) {
+  const kept = String(body).split('\n').filter((l) => l.trim() && !/absent \(/.test(l)).slice(0, 4);
+  return kept.length ? `${kept.join('\n')}\n` : '';
+}
+
+function slimMachineBody(body) {
+  const fc = String(body).split('\n').find((l) => /failure counter:/i.test(l));
+  return fc ? `${fc}\n` : '';
+}
+
+function slimFleetBody(body) {
+  const parts = String(body).split(/^(?=### )/m);
+  return parts.map((part) => {
+    if (!part.startsWith('### Open fleet tasks')) return part;
+    const lines = part.replace(/\s+$/, '').split('\n');
+    const pathLine = lines.find((l) => l.startsWith('full list')) || '';
+    const tasks = lines.filter((l) => l && l !== lines[0] && l !== pathLine && !l.startsWith('...') && l !== 'none');
+    return [lines[0], pathLine, ...tasks.slice(0, 3)].filter(Boolean).join('\n') + '\n';
+  }).join('');
+}
+
 // --- assemble -------------------------------------------------------------------------------
 
 /**
@@ -901,7 +960,10 @@ function buildHandoff(opts = {}) {
   const fixed = (opts.tail ? 120 : 0) + Buffer.byteLength(machine) + frame(modelTitle) + frame(titles.git) + frame(titles.dispatch) + frame(titles.marker);
   // What the model section may take at most: git / dispatch / marker keep SECTION_FLOOR each, so the body can never pass
   // BODY_CAP. When that leaves the note under MODEL_ROOM_MIN, the fleet block is rebuilt with smaller caps first.
-  const modelRoom = () => BODY_CAP - tableReserve - Buffer.byteLength(inboundText) - Buffer.byteLength(fleetText) - fixed - 3 * SECTION_FLOOR;
+  // Reserve each floor only up to the bytes that section actually wrote. A shortened section must not
+  // hold phantom floor bytes while a full model note still has text left, or the tail looks like spare room.
+  const floorReserve = () => Object.keys(titles).reduce((n, k) => n + Math.min(SECTION_FLOOR, Buffer.byteLength(render(k))), 0);
+  const modelRoom = () => BODY_CAP - tableReserve - Buffer.byteLength(inboundText) - Buffer.byteLength(fleetText) - fixed - floorReserve();
   if (fleetText && modelRoom() < MODEL_ROOM_MIN && fleetRaw && typeof fleetRaw === 'object') {
     const scale = Math.max(0.25, 1 - (MODEL_ROOM_MIN - modelRoom()) / Math.max(1, Buffer.byteLength(fleetText)));
     fleetText = safe(() => renderFleetState(fleetRaw, scale));
@@ -911,7 +973,7 @@ function buildHandoff(opts = {}) {
   // The model section's budget: at least MODEL_MIN when the budget allows, more when the other sections leave room; never
   // more than the budget leaves after the three others' floors. It depends only on the sizes of the other sections, so
   // the note is read (and settled) exactly once.
-  const modelCap = Math.max(0, Math.min(bodyCap - fixed - 3 * SECTION_FLOOR, Math.max(SECTION_CAPS.model, bodyCap - fixed - othersLen())));
+  const modelCap = Math.max(0, Math.min(bodyCap - fixed - floorReserve(), Math.max(SECTION_CAPS.model, bodyCap - fixed - othersLen())));
   const noteSink = {};
   const model = safe(() => modelNoteSection({ sessionId, now, dirs, cap: modelCap, deadlineAt, sink: noteSink }));
   const tableText = noteSink.store ? '' : safe(() => handoffTableSection(noteSink.text, pmSeat)); // the store model section has no 接續表 block
@@ -1127,7 +1189,7 @@ function recordCompactionPoint(opts = {}) {
 }
 
 module.exports = {
-  buildHandoff, newestLedgerName, fleetStateSection, openTasksPart, openFleetTasksFile, OPEN_TASKS_BUDGET, fleetBinResolved, recordCoverage, coverageRecordFile, COVERAGE_ID_RE, gitSection, dispatchSection, markerLedgerSection, modelNoteSection, modelNotePath, handoffTableSection,
+  buildHandoff, newestLedgerName, fleetStateSection, openTasksPart, openFleetTasksFile, OPEN_TASKS_BUDGET, fleetBinResolved, recordCoverage, coverageRecordFile, COVERAGE_ID_RE, gitSection, dispatchSection, markerLedgerSection, modelNoteSection, modelNotePath, handoffTableSection, slimForInjection,
   budgetWarning, readBudget, recordCompactionPoint, lastCompactBoundary, compactionPointsFile,
   AUTOCOMPACT_BUFFER_TOKENS, DEFAULT_GAP_TOKENS, DEFAULT_T2_TOKENS, BODY_CAP, SECTION_CAPS, INBOUND_BUDGET, inboundSection, HANDOFF_DEADLINE_MS,
 };

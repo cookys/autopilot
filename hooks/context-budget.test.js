@@ -926,3 +926,187 @@ test('T3 rides above the window-derived T2: 1M without autoCompactWindow T2 850k
   assert.strictEqual(budgetDecision({ contextTokens: 900_000, calls: 9, lastT1Context: 0, lastT2Context: 0 }, base).tier, 't2');
   assert.strictEqual(budgetDecision({ contextTokens: 960_000, calls: 9, lastT1Context: 0, lastT2Context: 0 }, base).tier, 't3');
 });
+
+test('soft trigger records landFire and does not ask for a handoff; hard trigger follows T2', () => {
+  const liveDir = shmTmp('ctxbud-soft-');
+  const env = freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_CONTEXT_BUDGET_T3: '990000' });
+  const sid = 'soft-sid';
+  writeLiveMain(liveDir, sid, liveMainFixture());
+  const soft = runHook({ transcript_path: tmpFile([usageLine(1_000, 209_000, 0, 10, new Date().toISOString())]), session_id: sid }, env);
+  assert.notStrictEqual(soft.status, 2, soft.stderr);
+  assert.doesNotMatch(soft.stderr, /Context budget T2/);
+  const st = JSON.parse(fs.readFileSync(path.join(env.AUTOPILOT_CONTEXT_BUDGET_DIR, `${sid}.json`), 'utf8'));
+  assert.strictEqual(st.landFire.soft.done, false);
+  assert.ok(st.landFire.soft.thr >= 200000);
+  const sidHard = 'hard-sid';
+  writeLiveMain(liveDir, sidHard, liveMainFixture());
+  const hard = runHook({ transcript_path: tmpFile([usageLine(1_000, 269_000, 0, 10, new Date().toISOString())]), session_id: sidHard }, env);
+  assert.strictEqual(hard.status, 2, hard.stderr);
+  assert.match(hard.stderr, /Context budget T2/);
+});
+
+test('fresh grace holds T2 only while context is under soft_trigger', () => {
+  const liveDir = shmTmp('ctxbud-grace-');
+  const sid = 'grace-sid';
+  const env = freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_CONTEXT_BUDGET_T2: '150000' });
+  fs.writeFileSync(path.join(env.AUTOPILOT_CONTEXT_BUDGET_DIR, `${sid}.json`), JSON.stringify({
+    calls: 2, lastT1Context: 0, lastT2Context: 0, lastT3Context: 0, lastContext: 0, observedMax: 0, freshAt: Date.now(),
+  }));
+  const fire = (tokens) => {
+    writeLiveMain(liveDir, sid, liveMainFixture({ context_window: { context_window_size: 1_000_000, total_input_tokens: tokens } }));
+    return runHook({ transcript_path: tmpFile([usageLine(1_000, tokens - 1_000, 0, 10, new Date().toISOString())]), session_id: sid }, env);
+  };
+  const under = fire(160_000);
+  assert.notStrictEqual(under.status, 2, under.stderr);
+  assert.doesNotMatch(under.stderr, /Context budget T2/);
+  const atSoft = fire(210_000);
+  assert.strictEqual(atSoft.status, 2, atSoft.stderr);
+});
+
+// Context lifecycle slice 3b: the fresh-session grace is released by the positive whitelist or by growth.
+function graceRun({ cb, fleetAddr, steps, state }) {
+  const liveDir = shmTmp('ctxbud-grace3b-');
+  const sid = 'grace3b-sid';
+  const env = freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_CONTEXT_BUDGET_T2: '150000' });
+  if (fleetAddr) env.FLEET_ADDRESS = fleetAddr;
+  fs.mkdirSync(path.join(env.HOME, '.autopilot'), { recursive: true });
+  fs.writeFileSync(path.join(env.HOME, '.autopilot', 'config.json'), JSON.stringify({ context_budget: cb }));
+  fs.writeFileSync(path.join(env.AUTOPILOT_CONTEXT_BUDGET_DIR, `${sid}.json`), JSON.stringify({
+    calls: 2, lastT1Context: 0, lastT2Context: 0, lastT3Context: 0, lastContext: 0, observedMax: 0, freshAt: Date.now(), ...(state || {}),
+  }));
+  let last;
+  for (const tokens of steps) {
+    writeLiveMain(liveDir, sid, liveMainFixture({ context_window: { context_window_size: 1_000_000, total_input_tokens: tokens } }));
+    last = runHook({ transcript_path: tmpFile([usageLine(1_000, tokens - 1_000, 0, 10, new Date().toISOString())]), session_id: sid }, env);
+  }
+  return last;
+}
+
+const WL = { auto_restart: true, auto_restart_include: ['worker--claude'] };
+const WORKER = 'cookys/h/worker--claude';
+
+test('fresh grace: whitelisted seat is released by growth only; off-list, empty-list and no-address seats stay held (fail closed)', () => {
+  const grown = graceRun({ cb: { ...WL, fresh_grace_growth: 50_000 }, fleetAddr: WORKER, steps: [105_000, 160_000] });
+  assert.strictEqual(grown.status, 2, grown.stderr);
+  assert.match(grown.stderr, /Context budget T2/);
+  // whitelist alone no longer releases at once: growth 0 keeps the grace even for a listed seat (grace-growth-dead-under-whitelist)
+  const listedNoGrowth = graceRun({ cb: { ...WL, fresh_grace_growth: 0 }, fleetAddr: WORKER, steps: [105_000, 160_000] });
+  assert.notStrictEqual(listedNoGrowth.status, 2, listedNoGrowth.stderr);
+  const small = graceRun({ cb: { ...WL, fresh_grace_growth: 80_000 }, fleetAddr: WORKER, steps: [105_000, 160_000] });
+  assert.notStrictEqual(small.status, 2, small.stderr);
+  const off = graceRun({ cb: { auto_restart: true, auto_restart_include: ['other--claude'], fresh_grace_growth: 50_000 }, fleetAddr: WORKER, steps: [105_000, 160_000] });
+  assert.notStrictEqual(off.status, 2, off.stderr);
+  // empty whitelist = no seat (whitelist-empty-enables-all)
+  const empty = graceRun({ cb: { auto_restart: true, fresh_grace_growth: 50_000 }, fleetAddr: WORKER, steps: [105_000, 160_000] });
+  assert.notStrictEqual(empty.status, 2, empty.stderr);
+});
+
+test('fresh grace follows the switch order: auto_restart off or exclude listed holds even a whitelisted, grown seat', () => {
+  const base = { ...WL, fresh_grace_growth: 50_000 };
+  const offSwitch = graceRun({ cb: { ...base, auto_restart: false }, fleetAddr: WORKER, steps: [105_000, 160_000] });
+  assert.notStrictEqual(offSwitch.status, 2, offSwitch.stderr);
+  const excl = graceRun({ cb: { ...base, auto_restart_exclude: ['worker--claude'] }, fleetAddr: WORKER, steps: [105_000, 160_000] });
+  assert.notStrictEqual(excl.status, 2, excl.stderr);
+});
+
+test('fresh grace growth baseline: a seat released only when growth reaches the threshold (negative: growth 0 keeps the grace)', () => {
+  const grown = graceRun({ cb: { ...WL, fresh_grace_growth: 50_000 }, fleetAddr: WORKER, steps: [105_000, 160_000] });
+  assert.strictEqual(grown.status, 2, grown.stderr);
+  const held = graceRun({ cb: { ...WL, fresh_grace_growth: 0 }, fleetAddr: WORKER, steps: [105_000, 160_000] });
+  assert.notStrictEqual(held.status, 2, held.stderr);
+});
+
+test('growth baseline is tied to freshAt: a new fresh window restarts it (negative: same window releases)', () => {
+  const oldAt = Date.now() - 3_600_000;
+  // stale baseline 100k stamped for an OLD window: must not release a new window at 160k
+  const rebound = graceRun({ cb: { ...WL, fresh_grace_growth: 50_000 }, fleetAddr: WORKER, steps: [160_000], state: { freshBase: 100_000, freshBaseAt: oldAt } });
+  assert.notStrictEqual(rebound.status, 2, rebound.stderr);
+  const sameAt = Date.now();
+  const same = graceRun({ cb: { ...WL, fresh_grace_growth: 50_000 }, fleetAddr: WORKER, steps: [160_000], state: { freshAt: sameAt, freshBase: 100_000, freshBaseAt: sameAt } });
+  assert.strictEqual(same.status, 2, same.stderr);
+});
+
+test('whitelist does not gate the full-context path: seat off the list is still cleared at T3 outside the grace', () => {
+  const r = graceRun({ cb: { auto_restart_include: ['other--claude'] }, fleetAddr: 'cookys/h/worker--claude', steps: [160_000], state: { freshAt: Date.now() - 3_600_000 } });
+  assert.strictEqual(r.status, 2, r.stderr);
+});
+
+// --- live file current context vs cumulative total_input_tokens ---
+function perModelAcwEnv(modelId, acw) {
+  const env = freshEnv();
+  fs.writeFileSync(
+    path.join(env.CLAUDE_CONFIG_DIR, 'settings.json'),
+    JSON.stringify({ modelSettings: { [modelId]: { autoCompactWindow: acw } } }),
+  );
+  return env;
+}
+
+test('live file: current_usage (160k) beats inflated total_input_tokens (305k) with per-model autoCompactWindow 350k (no T2)', () => {
+  const env = perModelAcwEnv('claude-fable-5-1', 350_000);
+  const sid = 'live-current-usage-160k';
+  const writtenAt = new Date();
+  writeLiveMain(env.AUTOPILOT_LIVE_DIR, sid, liveMainFixture({
+    session_id: sid,
+    written_at: writtenAt.toISOString(),
+    context_window: {
+      context_window_size: 1_000_000,
+      used_percentage: 16,
+      total_input_tokens: 305_000,
+      current_usage: { input_tokens: 1_000, cache_creation_input_tokens: 4_000, cache_read_input_tokens: 155_000 },
+    },
+  }));
+  const rowTs = new Date(writtenAt.getTime() - 5_000).toISOString();
+  const r = runHook({
+    transcript_path: tmpFile([usageLine(1_000, 155_000, 4_000, 10, rowTs)]),
+    session_id: sid,
+  }, env);
+  assert.notStrictEqual(r.status, 2, `160k current_usage must not trigger T2 (stderr: ${r.stderr})`);
+  assert.doesNotMatch(r.stderr, /Context budget T2/);
+});
+
+test('live file: current_usage 305k and transcript 305k with per-model autoCompactWindow 350k triggers T2 (exit 2) and states both model-window % and ~350k compaction point', () => {
+  const env = perModelAcwEnv('claude-fable-5-1', 350_000);
+  const sid = 'live-current-usage-305k';
+  const writtenAt = new Date();
+  writeLiveMain(env.AUTOPILOT_LIVE_DIR, sid, liveMainFixture({
+    session_id: sid,
+    written_at: writtenAt.toISOString(),
+    context_window: {
+      context_window_size: 1_000_000,
+      used_percentage: 31,
+      total_input_tokens: 305_000,
+      current_usage: { input_tokens: 1_000, cache_creation_input_tokens: 4_000, cache_read_input_tokens: 300_000 },
+    },
+  }));
+  const rowTs = new Date(writtenAt.getTime() - 5_000).toISOString();
+  const r = runHook({
+    transcript_path: tmpFile([usageLine(1_000, 300_000, 4_000, 10, rowTs)]),
+    session_id: sid,
+  }, env);
+  assert.strictEqual(r.status, 2, `305k current_usage must trigger T2 (stderr: ${r.stderr})`);
+  assert.match(r.stderr, /Context budget T2: context is 305k tokens/);
+  assert.match(r.stderr, /87% of the ~350k auto-compact window/);
+  assert.match(r.stderr, /31% of model window ~1000k \(statusline\)/);
+});
+
+test('live file: no current_usage, used_percentage 16 beats inflated total_input_tokens 305k (no T2)', () => {
+  const env = perModelAcwEnv('claude-fable-5-1', 350_000);
+  const sid = 'live-used-pct-16';
+  const writtenAt = new Date();
+  writeLiveMain(env.AUTOPILOT_LIVE_DIR, sid, liveMainFixture({
+    session_id: sid,
+    written_at: writtenAt.toISOString(),
+    context_window: {
+      context_window_size: 1_000_000,
+      used_percentage: 16,
+      total_input_tokens: 305_000,
+    },
+  }));
+  const rowTs = new Date(writtenAt.getTime() - 5_000).toISOString();
+  const r = runHook({
+    transcript_path: tmpFile([usageLine(1_000, 155_000, 4_000, 10, rowTs)]),
+    session_id: sid,
+  }, env);
+  assert.notStrictEqual(r.status, 2, `16% used_percentage (160k) must not trigger T2 (stderr: ${r.stderr})`);
+  assert.doesNotMatch(r.stderr, /Context budget T2/);
+});

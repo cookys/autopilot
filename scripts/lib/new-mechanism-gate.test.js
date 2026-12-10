@@ -129,6 +129,22 @@ test('pass: pm_adjudicated at the generation cap counts as implements and keeps 
   assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'plan_receipt_ok');
 });
 
+test('pass: code review_kind stays at the code cap when a plan cap is lower', () => {
+  const rr = require('./repair-recheck');
+  assert.strictEqual(rr.generationCapFor(2, 'code'), rr.GENERATION_CAP);
+  assert.ok(rr.generationCapFor(2, 'plan') < rr.GENERATION_CAP);
+  const r = adjudicatedGate({ review_kind: 'code', generation: rr.GENERATION_CAP, generation_cap: rr.GENERATION_CAP });
+  assert.strictEqual(r.code, 0, JSON.stringify(r));
+});
+
+test('block: plan review_kind generation past the plan cap', () => {
+  const rr = require('./repair-recheck');
+  const planCap = rr.generationCapFor(2, 'plan');
+  const r = adjudicatedGate({ review_kind: 'plan', generation: planCap + 1, generation_cap: planCap });
+  assert.strictEqual(r.code, 1);
+  assert.strictEqual(r.out.reason, 'pm_adjudication_generation_not_at_cap');
+});
+
 test('block: pm_adjudicated below the generation cap', () => {
   const r = adjudicatedGate({ generation: lib.GENERATION_CAP - 1 });
   assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'pm_adjudication_generation_not_at_cap');
@@ -345,6 +361,159 @@ test('fail-open (C1): a broken repo makes the gate pass, write a patrol notice a
   assert.match(fs.readFileSync(c.env.AUTOPILOT_PATROL_NOTICES, 'utf8'), /"gate":"m6-merge-gate".*gate_error/);
 });
 
+test('fail-open: a --base that does not resolve in this repo is reported as base_ref_missing, with the ref named in the detail', () => {
+  const c = mk();
+  const r = spawnSync('node', [CLI, '--mech-gate', '--repo-root', c.root, '--base', 'origin/develop', '--tip', 'HEAD'], { encoding: 'utf8', env: c.env });
+  assert.strictEqual(r.status, 0);
+  const out = JSON.parse(r.stdout.trim());
+  assert.strictEqual(out.result, 'fail_open');
+  assert.strictEqual(out.reason, 'base_ref_missing');
+  assert.match(out.detail, /origin\/develop/);
+  assert.match(fs.readFileSync(c.env.AUTOPILOT_PATROL_NOTICES, 'utf8'), /base ref origin\/develop not found in this repo/);
+});
+
+test('base_ref_missing reverse: the empty tree (pre-push base of a root commit) still runs the gate, not fail_open', () => {
+  const c = mk(); put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n'); commit(c.root, 'add');
+  const empty = spawnSync('git', ['-C', c.root, 'hash-object', '-t', 'tree', '/dev/null'], { encoding: 'utf8' }).stdout.trim();
+  const r = spawnSync('node', [CLI, '--mech-gate', '--repo-root', c.root, '--base', empty, '--tip', 'HEAD'], { encoding: 'utf8', env: c.env });
+  const out = JSON.parse(r.stdout.trim().split('\n').pop());
+  assert.strictEqual(out.gate, 'm6-merge-gate');
+  assert.notStrictEqual(out.reason, 'base_ref_missing');
+  assert.notStrictEqual(out.result, 'fail_open');
+});
+
+test('trunk resolution: repo with only origin/main (no origin/develop) is checked and blocks new mechanism without Plan', () => {
+  const c = mk();
+  const base = sh(c.root, ['rev-parse', 'HEAD']).trim();
+  sh(c.root, ['update-ref', 'refs/remotes/origin/main', base]);
+  put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n');
+  commit(c.root, 'add hook');
+  const r = spawnSync('node', [CLI, '--mech-gate', '--repo-root', c.root, '--tip', 'HEAD'], { encoding: 'utf8', env: c.env });
+  assert.strictEqual(r.status, 1, r.stdout + r.stderr);
+  const out = JSON.parse(r.stdout.trim());
+  assert.strictEqual(out.result, 'block');
+  assert.strictEqual(out.reason, 'no_plan');
+});
+
+test('trunk resolution: repo with no trunk refs falls back to fail_open and records notice + audit', () => {
+  const c = mk();
+  put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n');
+  commit(c.root, 'add hook');
+  const r = spawnSync('node', [CLI, '--mech-gate', '--repo-root', c.root, '--tip', 'HEAD'], { encoding: 'utf8', env: c.env });
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  const out = JSON.parse(r.stdout.trim());
+  assert.strictEqual(out.result, 'fail_open');
+  assert.strictEqual(out.reason, 'base_ref_missing');
+  assert.match(fs.readFileSync(c.env.AUTOPILOT_PATROL_NOTICES, 'utf8'), /trunk base ref not found/);
+  const audit = fs.readFileSync(c.env.AUTOPILOT_STOP_AUDIT, 'utf8');
+  assert.match(audit, /"gate":"m6-merge-gate"/);
+  assert.match(audit, /"reason":"base_ref_missing"/);
+});
+
+test('trunk resolution: legacy --base origin/develop caller falls back to origin/main on a main-only repo and still reads --message-file', () => {
+  const c = mk();
+  const base = sh(c.root, ['rev-parse', 'HEAD']).trim();
+  sh(c.root, ['update-ref', 'refs/remotes/origin/main', base]);
+  put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n');
+  const tip = commit(c.root, 'add hook');
+  const blocked = spawnSync('node', [CLI, '--mech-gate', '--repo-root', c.root, '--base', 'origin/develop', '--tip', tip], { encoding: 'utf8', env: c.env });
+  assert.strictEqual(blocked.status, 1, blocked.stdout + blocked.stderr);
+  const bOut = JSON.parse(blocked.stdout.trim());
+  assert.strictEqual(bOut.result, 'block');
+  assert.strictEqual(bOut.reason, 'no_plan');
+
+  // With valid Plan + receipt via --message-file, message-file is still read after fallback and gate passes
+  const ref = planRef(c);
+  const receipt = receiptFor(c, tip, ref);
+  const ok = spawnSync('node', [CLI, '--mech-gate', '--repo-root', c.root, '--base', 'origin/develop', '--tip', tip, '--plan-repo-root', c.planRepo, '--receipt', receipt, ...withMsg(c, `feat\n\nPlan: ${ref}\n`)], { encoding: 'utf8', env: c.env });
+  assert.strictEqual(ok.status, 0, ok.stdout + ok.stderr);
+  assert.strictEqual(JSON.parse(ok.stdout.trim()).reason, 'plan_receipt_ok');
+
+  // Explicit non-trunk bogus --base must NOT silently fall back to origin/main
+  const bogus = spawnSync('node', [CLI, '--mech-gate', '--repo-root', c.root, '--base', 'no-such-rev', '--tip', tip], { encoding: 'utf8', env: c.env });
+  assert.strictEqual(bogus.status, 0, bogus.stdout + bogus.stderr);
+  const bogusOut = JSON.parse(bogus.stdout.trim());
+  assert.strictEqual(bogusOut.result, 'fail_open');
+  assert.strictEqual(bogusOut.reason, 'base_ref_missing');
+});
+
+test('trunk resolution: 4-step precedence (autopilot.trunk > origin/HEAD > origin/develop > origin/main) and broken repo stays gate_error', () => {
+  const c = mk();
+  const base = sh(c.root, ['rev-parse', 'HEAD']).trim();
+  sh(c.root, ['update-ref', 'refs/remotes/origin/main', base]);
+  sh(c.root, ['update-ref', 'refs/remotes/origin/develop', base]);
+  sh(c.root, ['update-ref', 'refs/remotes/origin/sym-trunk', base]);
+  sh(c.root, ['update-ref', 'refs/remotes/origin/cfg-trunk', base]);
+  sh(c.root, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/sym-trunk']);
+  sh(c.root, ['config', 'autopilot.trunk', 'refs/remotes/origin/cfg-trunk']);
+
+  // 1. autopilot.trunk wins over all
+  assert.strictEqual(lib.resolveTrunkRef(c.root), 'refs/remotes/origin/cfg-trunk');
+  // Unresolvable autopilot.trunk falls through to 2. origin/HEAD
+  sh(c.root, ['config', 'autopilot.trunk', 'refs/remotes/origin/does-not-exist']);
+  assert.strictEqual(lib.resolveTrunkRef(c.root), 'refs/remotes/origin/sym-trunk');
+  // 2. origin/HEAD wins over origin/develop and origin/main
+  sh(c.root, ['config', '--unset', 'autopilot.trunk']);
+  assert.strictEqual(lib.resolveTrunkRef(c.root), 'refs/remotes/origin/sym-trunk');
+  // 3. origin/develop wins over origin/main when origin/HEAD absent
+  sh(c.root, ['symbolic-ref', '-d', 'refs/remotes/origin/HEAD']);
+  assert.strictEqual(lib.resolveTrunkRef(c.root), 'refs/remotes/origin/develop');
+  // 4. origin/main used when origin/develop absent
+  sh(c.root, ['update-ref', '-d', 'refs/remotes/origin/develop']);
+  assert.strictEqual(lib.resolveTrunkRef(c.root), 'refs/remotes/origin/main');
+  // All 4 absent -> null
+  sh(c.root, ['update-ref', '-d', 'refs/remotes/origin/main']);
+  assert.strictEqual(lib.resolveTrunkRef(c.root), null);
+
+  // Broken / non-git repo with omitted --base must classify as gate_error, not base_ref_missing
+  const nonGit = fs.mkdtempSync(path.join(os.tmpdir(), 'm6-nongit-'));
+  const broken = spawnSync('node', [CLI, '--mech-gate', '--repo-root', nonGit, '--tip', 'HEAD'], { encoding: 'utf8', env: c.env });
+  assert.strictEqual(broken.status, 0, broken.stdout + broken.stderr);
+  const brokenOut = JSON.parse(broken.stdout.trim());
+  assert.strictEqual(brokenOut.result, 'fail_open');
+  assert.strictEqual(brokenOut.reason, 'gate_error');
+});
+
+test('trunk resolution: m6-pre-push.sh gates main-only repo and custom autopilot.trunk branch', () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'm6-prepush-trunk-'));
+  const root = path.join(d, 'repo');
+  const home = path.join(d, 'home');
+  fs.mkdirSync(root); fs.mkdirSync(home);
+  const env = { ...process.env, HOME: home, XDG_STATE_HOME: path.join(home, 's'), AUTOPILOT_CONFIG_FILE: path.join(d, 'no-cfg.json'), AUTOPILOT_STOP_AUDIT: path.join(d, 'audit.jsonl'), AUTOPILOT_PATROL_NOTICES: path.join(d, 'patrol.jsonl') };
+  sh(root, ['init', '-q', '-b', 'main']);
+  put(root, 'scripts/lib/managed-paths.json', CFG);
+  put(root, 'hooks/old.js', 'process.exit(0);\n');
+  const base = commit(root, 'base');
+  sh(root, ['update-ref', 'refs/remotes/origin/main', base]);
+  put(root, 'hooks/new-gate.js', 'process.exit(2);\n');
+  const tip = commit(root, 'add hook');
+  copyGateTree(root);
+
+  // 1. Main-only repo push to refs/heads/main is blocked
+  const mainPush = spawnSync('bash', [path.join(root, '.githooks/lib/m6-pre-push.sh'), 'origin'], {
+    cwd: root, encoding: 'utf8', env,
+    input: `refs/heads/main ${tip} refs/heads/main ${base}\n`,
+  });
+  assert.strictEqual(mainPush.status, 1, mainPush.stdout + mainPush.stderr);
+  assert.match(mainPush.stderr, /m6-merge-gate:.*blocked/);
+
+  // 2. Unprotected feature branch is not gated
+  const featPush = spawnSync('bash', [path.join(root, '.githooks/lib/m6-pre-push.sh'), 'origin'], {
+    cwd: root, encoding: 'utf8', env,
+    input: `refs/heads/feat-x ${tip} refs/heads/feat-x ${base}\n`,
+  });
+  assert.strictEqual(featPush.status, 0, featPush.stdout + featPush.stderr);
+
+  // 3. Custom autopilot.trunk branch is gated
+  sh(root, ['config', 'autopilot.trunk', 'refs/remotes/origin/trunk-custom']);
+  const customPush = spawnSync('bash', [path.join(root, '.githooks/lib/m6-pre-push.sh'), 'origin'], {
+    cwd: root, encoding: 'utf8', env,
+    input: `refs/heads/trunk-custom ${tip} refs/heads/trunk-custom ${base}\n`,
+  });
+  assert.strictEqual(customPush.status, 1, customPush.stdout + customPush.stderr);
+  assert.match(customPush.stderr, /m6-merge-gate:.*blocked/);
+});
+
 test('BL-0562 reverse: trailer prefix autopilot: ignores a configured plan repo named pm-fleet', () => {
   const c = mk(); put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n'); const tip = commit(c.root, 'add');
   const pmFleet = path.join(c.d, 'pm-fleet');
@@ -549,6 +718,7 @@ function ffPush(change, after, hooksPath = '.githooks') {
   sh(root, ['init', '-q', '-b', 'develop']);
   put(root, 'scripts/lib/managed-paths.json', CFG);
   put(root, 'hooks/old.js', 'process.exit(0);\n');
+  put(root, 'scripts/validate.sh', '#!/bin/bash\nexit 0\n');
   commit(root, 'base');
   sh(bare, ['init', '-q', '--bare']);
   sh(root, ['remote', 'add', 'origin', bare]);
@@ -642,7 +812,9 @@ test('a root commit is judged against the empty tree: docs-only passes, a new ho
     const blob = sh(root, ['hash-object', '-w', '--stdin'], 'x\n');
     const [dir, name] = file.split('/');
     const sub = sh(root, ['mktree'], `100644 blob ${blob}\t${name}\n`);
-    const tree = sh(root, ['mktree'], `040000 tree ${sub}\t${dir}\n`);
+    const vblob = sh(root, ['hash-object', '-w', '--stdin'], '#!/bin/bash\nexit 0\n');
+    const vsub = sh(root, ['mktree'], `100755 blob ${vblob}\tvalidate.sh\n`);
+    const tree = sh(root, ['mktree'], `040000 tree ${sub}\t${dir}\n040000 tree ${vsub}\tscripts\n`);
     const c = sh(root, ['commit-tree', tree, '-m', 'root']);
     const bare = fs.mkdtempSync(path.join(os.tmpdir(), 'm6-root-'));
     sh(bare, ['init', '-q', '--bare']);

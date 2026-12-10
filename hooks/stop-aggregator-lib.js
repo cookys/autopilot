@@ -10,6 +10,9 @@
  * Rules (C1/C3/C4/C6 of the plan):
  *  - One actual block is charged once, however many members hit. A turn is held at most MAX_BLOCKS (2) times;
  *    the next hit is released (verdict `release`, reason `cap`).
+ *  - A gate that already blocked once in this turn is not charged again. Its fingerprint is the gate stem
+ *    plus the reason with whitespace collapsed and any quoted sentence removed. The later Stop releases that
+ *    gate (audit reason `dedup`). A different gate may still block, and the cap of 2 still applies to those.
  *  - Tri-state total gate (hook-slim plan section 2, hooks/lib/tri-state.js): an unknown state never holds a Stop.
  *    A member block marked stop_unknown, a member block whose evidence_at_ms is older than 60 s, a block without
  *    evidence_at_ms from a member that must cite one (META.requireEvidence), and a member timeout are all allowed
@@ -339,10 +342,17 @@ function runMember(member, stdin, dir, env) {
   return new Promise((resolve) => {
     let done = false;
     const t0 = Date.now();
+    let stdinFields = null;
+    try {
+      const parsed = JSON.parse(stdin || '{}');
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        stdinFields = require('./_shared/hook-log.js').callFields(parsed);
+      }
+    } catch { /* non-JSON stdin */ }
     const finish = (r) => {
       if (done) return;
       done = true;
-      require('./_shared/hook-log.js').recordStat(member.stem, r.kind === 'pass' ? 'allow' : r.kind, (Date.now() - t0) / 1000, env);
+      require('./_shared/hook-log.js').recordStat(member.stem, r.kind === 'pass' ? 'allow' : r.kind, (Date.now() - t0) / 1000, env, stdinFields);
       resolve({ stem: member.stem, err: '', ...r });
     };
     let child;
@@ -385,19 +395,49 @@ function mergeReason(hits, blockNo) {
   return lines.join('\n');
 }
 
+// Quoted sentence ("..." or 「...」) is the finding text the model already saw. Whitespace collapse
+// keeps the same finding stable across a re-wrapped reason.
+function normalizeBlockReason(reason) {
+  return String(reason || '').replace(/"[^"]*"/g, '').replace(/「[^」]*」/g, '').replace(/\s+/g, ' ').trim();
+}
+
+function blockFingerprint(hit) {
+  return `${hit.stem}\u0000${normalizeBlockReason(hit.reason)}`;
+}
+
+function fingerprintsOf(prev) {
+  if (!prev || !Array.isArray(prev.fingerprints)) return [];
+  return prev.fingerprints.filter((x) => typeof x === 'string');
+}
+
+function stemOfFingerprint(fp) {
+  const i = fp.indexOf('\u0000');
+  return i === -1 ? fp : fp.slice(0, i);
+}
+
 /**
- * Pure verdict. prev = { blocks } from the state file or null.
- * Returns { blocks, newTurn, verdict: 'allow'|'block'|'release', output: object|null, hits }.
+ * Pure verdict. prev = { blocks, fingerprints } from the state file or null.
+ * Returns { blocks, newTurn, verdict: 'allow'|'block'|'release', output, hits, deduped, fingerprints, releaseWhy }.
+ * hits are the gates still charged. deduped already blocked once this turn (audit reason `dedup`).
  */
 function decide(payload, results, prev) {
   const newTurn = !payload || payload.stop_hook_active !== true;
   const before = newTurn ? 0 : (prev && Number.isInteger(prev.blocks) && prev.blocks >= 0 ? prev.blocks : 0);
+  const seen = newTurn ? [] : fingerprintsOf(prev);
+  const seenSet = new Set(seen.map(stemOfFingerprint));
   const hits = results.filter((r) => r.kind === 'block')
     .sort((a, b) => (clsRank(a.stem) - clsRank(b.stem)) || (MEMBERS.indexOf(a.stem) - MEMBERS.indexOf(b.stem)));
-  if (hits.length === 0) return { blocks: before, newTurn, verdict: 'allow', output: null, hits };
-  if (before >= MAX_BLOCKS) return { blocks: before, newTurn, verdict: 'release', output: null, hits };
+  if (hits.length === 0) return { blocks: before, newTurn, verdict: 'allow', output: null, hits, deduped: [], fingerprints: seen, releaseWhy: null };
+  const deduped = [];
+  const fresh = [];
+  for (const h of hits) (seenSet.has(h.stem) ? deduped : fresh).push(h);
+  if (fresh.length === 0) return { blocks: before, newTurn, verdict: 'release', output: null, hits: deduped, deduped, fingerprints: seen, releaseWhy: 'dedup' };
+  if (before >= MAX_BLOCKS) return { blocks: before, newTurn, verdict: 'release', output: null, hits: fresh, deduped, fingerprints: seen, releaseWhy: 'cap' };
   const blocks = before + 1;
-  return { blocks, newTurn, verdict: 'block', output: { decision: 'block', reason: mergeReason(hits, blocks) }, hits };
+  return {
+    blocks, newTurn, verdict: 'block', output: { decision: 'block', reason: mergeReason(fresh, blocks) },
+    hits: fresh, deduped, fingerprints: seen.concat(fresh.map(blockFingerprint)), releaseWhy: null,
+  };
 }
 
 // Non-block member stdout (systemMessage etc.): forward the first JSON object's own keys; everything else to stderr.
@@ -526,7 +566,7 @@ async function run(stdinText, opts = {}) {
     const file = stateFile(env, payload);
     const { readJsonFile, atomicWriteJson } = require('./live-session-lib.js');
     const d = decide(payload, results, readJsonFile(file));
-    atomicWriteJson(file, { blocks: d.blocks, at: new Date().toISOString() });
+    atomicWriteJson(file, { blocks: d.blocks, fingerprints: d.fingerprints || [], at: new Date().toISOString() });
 
     const at = new Date().toISOString();
     const task = deriveTaskId(env, payload);
@@ -534,7 +574,12 @@ async function run(stdinText, opts = {}) {
     const base = { at, session, task, new_turn: d.newTurn, counter: d.blocks };
     const rows = [];
     for (const h of d.hits) {
-      rows.push({ ...base, gate: h.stem, verdict: d.verdict === 'block' ? 'block' : 'release', reason: d.verdict === 'block' ? h.reason : `cap(${MAX_BLOCKS}): ${h.reason}`, hits_in_stop: d.hits.length });
+      rows.push({ ...base, gate: h.stem, verdict: d.verdict === 'block' ? 'block' : 'release', reason: d.verdict === 'block' ? h.reason : (d.releaseWhy === 'dedup' ? 'dedup' : `cap(${MAX_BLOCKS}): ${h.reason}`), hits_in_stop: d.hits.length });
+    }
+    if (d.verdict !== 'release' || d.releaseWhy !== 'dedup') {
+      for (const h of d.deduped || []) {
+        rows.push({ ...base, gate: h.stem, verdict: 'release', reason: 'dedup', hits_in_stop: d.hits.length });
+      }
     }
     for (const r of results.filter((x) => x.kind === 'error')) {
       if (r.timedOut && (MEMBER_TABLE.find((m) => m.stem === r.stem) || {}).cls === 'safety') {

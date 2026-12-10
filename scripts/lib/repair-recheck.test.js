@@ -76,3 +76,16 @@ test('runRecheck: default one try; maxSeatTries 2 retries invalid/transport on n
     ask: async () => ({ ok: true, text: 'garbage' }) });
   assert.strictEqual(never.status, 'invalid');
 });
+
+test('buildPrompt renders originating generation, head, and fix range when supplied and omits them otherwise', () => {
+  const withMeta = rr.buildPrompt({
+    kind: 'code',
+    nonce: 'deadbeef',
+    items: [
+      { id: 'b1', from_generation: 1, from_head: 'aaa111', fix_range: 'aaa111..ccc333', original: 'claim 1', repair: '', repaired: '+fix1' },
+      { id: 'b2', original: 'claim 2', repair: '', repaired: '+fix2' },
+    ],
+  });
+  assert.match(withMeta, /<BLOCKER_deadbeef id="b1">\nORIGINATING GENERATION: g1\nORIGINATING HEAD: aaa111\nFIX RANGE: aaa111\.\.ccc333\n\nORIGINAL CLAIM:/);
+  assert.match(withMeta, /<BLOCKER_deadbeef id="b2">\nORIGINAL CLAIM:/);
+});

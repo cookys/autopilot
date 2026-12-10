@@ -306,10 +306,7 @@ function capText(text, maxBytes) {
 }
 
 function render(hits, keywords, seen) {
-  if (hits.length === 0) {
-    const prefix = '[答前先查] 沒有命中：關鍵詞 ';
-    return prefix + capText(keywords.map((k) => k.text).join('、'), 300 - Buffer.byteLength(prefix));
-  }
+  if (hits.length === 0) return null;
   hits.sort((a, b) => b.score - a.score || b.time - a.time);
   const keyOf = (h) => `${h.source} ${h.text}`;
   const fresh = seen ? hits.filter((h) => !seen.has(keyOf(h))) : hits;

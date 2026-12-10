@@ -89,8 +89,15 @@ echo '{"status":"ok","manifest_path":"/tmp/m2.json","raw_log":"/tmp/r2.log"}'
 EOF
 chmod +x "$FAKE_AUTHOR"
 
+# a real unix socket stands in for the kimi broker so the host counts as having one
+KIMI_SOCK="$TEST_DIR/kimi.sock"
+node -e 'require("net").createServer().listen(process.argv[1]);setTimeout(()=>process.exit(0),30000)' "$KIMI_SOCK" &
+SOCK_PID=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -S "$KIMI_SOCK" ]] && break; sleep 0.2; done
+
 rc=0
-out="$(AUTHOR_BIN="$FAKE_AUTHOR" bash "$TARGET" --prompt-file "$GOOD_BRIEF" 2>&1)" || rc=$?
+out="$(AUTOPILOT_KIMI_BROKER_SOCK="$KIMI_SOCK" AUTHOR_BIN="$FAKE_AUTHOR" bash "$TARGET" --prompt-file "$GOOD_BRIEF" 2>&1)" || rc=$?
+kill "$SOCK_PID" 2>/dev/null || true
 assert_eq "falls back to second engine" "0" "$rc"
 if ! printf '%s' "$out" | grep -q 'engine: kimi'; then
   echo "FAIL: expected kimi fallback" >&2
@@ -111,6 +118,25 @@ chmod +x "$FAKE_AUTHOR"
 rc=0
 AUTHOR_BIN="$FAKE_AUTHOR" bash "$TARGET" --prompt-file "$GOOD_BRIEF" >/dev/null 2>&1 || rc=$?
 assert_eq "all engines fail exits 1" "1" "$rc"
+
+# 5. No kimi broker on this host (build host): kimi is never tried, message says so
+cat > "$FAKE_AUTHOR" <<'EOF2'
+#!/usr/bin/env bash
+echo "$*" >> "$KIMI_TRY_LOG"
+if [[ "$*" == *"minimax"* ]]; then echo '{"status":"runner_failed"}' >&2; exit 1; fi
+echo '{"status":"ok","manifest_path":"/tmp/m3.json","raw_log":"/tmp/r3.log"}'
+EOF2
+chmod +x "$FAKE_AUTHOR"
+export KIMI_TRY_LOG="$TEST_DIR/tries.log"; : > "$KIMI_TRY_LOG"
+rc=0
+out="$(AUTOPILOT_KIMI_BROKER_SOCK="$TEST_DIR/absent.sock" AUTHOR_BIN="$FAKE_AUTHOR" bash "$TARGET" --prompt-file "$GOOD_BRIEF" 2>&1)" || rc=$?
+assert_eq "no kimi broker: minimax failure is final" "1" "$rc"
+assert_eq "no kimi broker: kimi never tried" "0" "$(grep -c kimi "$KIMI_TRY_LOG" || true)"
+if printf '%s' "$out" | grep -q '此主機沒有 kimi broker'; then
+  echo "PASS: no-broker reason reported"; PASS=$((PASS + 1))
+else
+  echo "FAIL: no-broker reason missing: $out" >&2; FAIL=$((FAIL + 1))
+fi
 
 echo "Summary: $PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]]

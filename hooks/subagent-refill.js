@@ -66,13 +66,13 @@
 //
 // Other harnesses (sources: references/multi-agent-portability.md, src/harness/capabilities/*.json,
 // platforms/codex/hooks/hooks.json, platforms/opencode/README.md):
-// - Stop-block is a Claude Code decision:"block" on the Stop event. Other harnesses do not
-//   carry this block: Codex's shipped Stop hooks are warn-only, Grok lists Stop but autopilot's
-//   hooks.json is not verified there, agy does not load this hooks.json, OpenCode has no session Stop.
-// - Claude Code: can run this hook (PreToolUse, UserPromptSubmit, SubagentStart, SubagentStop, Stop).
+// - Subagent concurrency is capped at eight. Start children only for ready work. Seats can finish a
+//   turn with unused capacity. This hook has no Stop registration and never blocks a Stop.
+// - Claude Code: can run this hook (default-on PreToolUse queue + SubagentStart child-start +
+//   SubagentStop child-end; refill hints opt-in via `subagent-refill-hint`).
 // - Grok: SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop verified (grok 1.0.67 event log).
 //   SubagentStart and SubagentStop are not in that verified set, and autopilot hooks.json execution is
-//   not verified. PreToolUse queue and the prompt nudge can run; child-start/stop pairing is a gap.
+//   not verified. The PreToolUse queue can run on a native Grok hook file; child-start/stop pairing is a gap.
 // - Codex: documented events include PreToolUse, UserPromptSubmit, SubagentStart, SubagentStop, but the
 //   shipped package only registers PostCompact, Stop and SessionEnd. It cannot run this hook. Live-fire
 //   of the documented subagent events is unverified.
@@ -1616,7 +1616,8 @@ function onStopFill(payload) {
       // Same as the startable_tasks branch (6b6a114030): an unreadable hub costs one advisory line, never a
       // blocked Stop. The per-read cap is 200 ms and a cold hub read takes 0.5-0.9 s, so blocking here stopped
       // nearly every turn with 狀態未知 while the hub was healthy.
-      advisory(`狀態未知（hub ${why}），不沿用上一輪可開工判斷`);
+      const unknownLine = `狀態未知（hub ${why}），不沿用上一輪可開工判斷`;
+      if (unknownWindowText(sessionId, unknownLine, why)) advisory(unknownLine);
       return;
     }
     resetUnknownRun(sessionId);
@@ -1668,7 +1669,6 @@ function onStopFill(payload) {
   const shown = open.slice(0, Math.min(20, ft.target));
   if (unverified) {
     // Hub unreadable: state stays unknown. No floor-derived list is shown as fact; one background retry. Never blocks.
-    advisory(`hub ${unverified}，狀態未知`);
     const scheduled = scheduleHubRetry(sessionId);
     const wdU = require('./lib/wake-digest.js');
     const dU = wdU.decide({ dir: refillDir(sessionId), kind: 'stop', ids: ['unknown'], urgent: false });
@@ -1677,6 +1677,8 @@ function onStopFill(payload) {
       return;
     }
     const text = unknownWindowText(sessionId, `狀態未知（hub ${unverified}）：可開工清單未核對，不沿用 floor 清單、不擋停；${retryNote(scheduled)}。`, unverified);
+    if (!text) return;
+    advisory(`hub ${unverified}，狀態未知`);
     process.stdout.write(`${JSON.stringify({ systemMessage: text })}\n`);
     return;
   }
@@ -1788,14 +1790,21 @@ function unknownWindowText(sessionId, plain, lastError) {
   const prevAt = Number(st.lastAt);
   const newWindow = !(prevAt > 0) || now - prevAt >= require('./lib/wake-digest.js').windowMs();
   const count = (Number(st.count) || 0) + (newWindow ? 1 : 0);
+  const escalateText = `hub 連續 ${UNKNOWN_ESCALATE_AT} 個窗口讀不到，可開工狀態一直未知：請回報 PM（附席位與最後錯誤）`;
+  // Stop and UserPromptSubmit can both emit inside one window. The second call is not a new
+  // window, so it must not print the plain line after this window already said the escalation.
+  if (!newWindow && st.said === escalateText) return null;
   const escalate = newWindow && count >= UNKNOWN_ESCALATE_AT && st.escalated !== true;
+  const out = escalate ? escalateText : plain;
+  const repeat = st.said === out;
+  if (escalate && !repeat) require('./lib/wake-digest.js').logWake({ session: sessionId, hook: 'subagent-refill', kind: 'unknown_escalate', why: String(lastError || '') });
   try {
     fs.mkdirSync(refillDir(sessionId), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(unknownRunFile(sessionId), JSON.stringify({ count, lastAt: newWindow ? now : prevAt, escalated: st.escalated === true || escalate }));
+    fs.writeFileSync(unknownRunFile(sessionId), JSON.stringify({
+      count, lastAt: newWindow ? now : prevAt, escalated: st.escalated === true || escalate, said: out,
+    }));
   } catch { /* fail open */ }
-  if (!escalate) return plain;
-  require('./lib/wake-digest.js').logWake({ session: sessionId, hook: 'subagent-refill', kind: 'unknown_escalate', why: String(lastError || '') });
-  return `hub 連續 ${UNKNOWN_ESCALATE_AT} 個窗口讀不到，可開工狀態一直未知：請回報 PM（附席位與最後錯誤）`;
+  return repeat ? null : out;
 }
 
 function retryNote(scheduled) {
@@ -1827,6 +1836,7 @@ function hubRetryMain() {
 }
 
 function writePromptNudge(text) {
+  if (!text) return;
   process.stdout.write(`${JSON.stringify({
     hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: text },
   })}\n`);
@@ -1990,6 +2000,47 @@ function stopBudgetOpen(sessionId) {
   return readStopFill(sessionId).blocks < 2;
 }
 
+// A pending.json left on disk while subagent-refill-hint was off must not ship
+// after the switch turns on. Age is the earlier of mtime and at_ms. Drop it when
+// that instant is before the last off→on, or when it is at least an hour old.
+// With no recorded off→on time, only the one-hour cap applies (the 10-minute
+// at_ms bound below still applies).
+const PENDING_STALE_MS = 60 * 60 * 1000;
+
+function hintSwitchFile() {
+  const { liveBase } = require('./live-session-lib.js');
+  return path.join(liveBase(), 'subagent-refill', 'hint-switch.json');
+}
+
+function noteHintSwitch(now) {
+  const on = refillHintEnabled();
+  const file = hintSwitchFile();
+  let prev = null;
+  try { prev = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { prev = null; }
+  let opened = prev && typeof prev.opened_at_ms === 'number' ? prev.opened_at_ms : null;
+  if (!on) opened = null;
+  else if (prev && prev.enabled === false) opened = now;
+  else if (!prev || prev.enabled !== true) opened = null;
+  const next = { enabled: on, opened_at_ms: on ? opened : null };
+  try {
+    if (!prev || prev.enabled !== next.enabled || prev.opened_at_ms !== next.opened_at_ms) {
+      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+      const tmp = `${file}.tmp-${process.pid}`;
+      fs.writeFileSync(tmp, `${JSON.stringify(next)}\n`);
+      fs.renameSync(tmp, file);
+    }
+  } catch { /* no record; delivery uses the one-hour cap only */ }
+  return on && typeof next.opened_at_ms === 'number' ? next.opened_at_ms : null;
+}
+
+function pendingOriginMs(pending, mtimeMs) {
+  const stamps = [];
+  if (pending && typeof pending.at_ms === 'number' && Number.isFinite(pending.at_ms)) stamps.push(pending.at_ms);
+  if (typeof mtimeMs === 'number' && Number.isFinite(mtimeMs)) stamps.push(mtimeMs);
+  if (!stamps.length) return null;
+  return Math.min(...stamps);
+}
+
 function deliver(payload, event) {
   if (event === 'PostToolUse' && payload.agent_id) return false;
   const sessionId = payload.session_id;
@@ -2015,9 +2066,16 @@ function deliver(payload, event) {
     audit(sessionId, `pending unreadable ${err.message}`);
     return false;
   }
+  let mtimeMs = null;
+  try { mtimeMs = fs.statSync(claim).mtimeMs; } catch { mtimeMs = null; }
   try { fs.unlinkSync(claim); } catch { /* gone */ }
   const now = Date.now();
-  if (!pending || typeof pending.at_ms !== 'number' || now - pending.at_ms >= TEN_MIN_MS) return false;
+  const origin = pendingOriginMs(pending, mtimeMs);
+  let openedAt = null;
+  try { openedAt = noteHintSwitch(now); } catch { openedAt = null; }
+  const beforeOpen = typeof openedAt === 'number' && typeof origin === 'number' && origin < openedAt;
+  const olderThanHour = typeof origin !== 'number' || now - origin >= PENDING_STALE_MS;
+  if (!pending || typeof pending.at_ms !== 'number' || now - pending.at_ms >= TEN_MIN_MS || beforeOpen || olderThanHour) return false;
   if (typeof pending.task_id !== 'string' || !pending.task_id) return false;
   // Fence: a publisher whose lock was taken over while it was paused can still write.
   if (pending.gen) {
@@ -2069,6 +2127,7 @@ function deliver(payload, event) {
 function main() {
   const payload = readPayload();
   if (!payload) return;
+  try { noteHintSwitch(Date.now()); } catch { /* switch record is optional; the one-hour cap still applies */ }
   try {
     const seatDispatch = require('../scripts/lib/seat-dispatch');
     if (seatDispatch.enabled(process.env)) {
@@ -2162,7 +2221,7 @@ function main() {
   }
 }
 
-module.exports = { runFloor, startBudget }; // tests
+module.exports = { runFloor, startBudget, unknownWindowText }; // tests
 
 if (require.main === module) {
   try {

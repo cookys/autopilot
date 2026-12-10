@@ -7,6 +7,8 @@
 // Usage:
 //   node scripts/branch-reconcile.js --repo <path> [--base develop]
 //        [--out <file.tsv>] [--patch-dir <dir>] [--include-remote] [--json]
+//   When --base is omitted, uses origin/develop if local develop is absent or
+//   strictly behind origin/develop; otherwise uses local develop.
 //
 // Exit: 0 ok, 2 bad args or repo missing, 3 base missing.
 // Writes only --out and files under --patch-dir. Git is read-only.
@@ -28,7 +30,7 @@ function die(code, msg) {
 }
 
 function parseArgs(argv) {
-  const o = { repo: '', base: 'develop', out: '', patchDir: '', includeRemote: false, json: false };
+  const o = { repo: '', base: 'develop', baseExplicit: false, out: '', patchDir: '', includeRemote: false, json: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--include-remote') o.includeRemote = true;
@@ -38,7 +40,7 @@ function parseArgs(argv) {
       if (!v || v.startsWith('--')) die(2, `missing value for ${a}`);
       i += 1;
       if (a === '--repo') o.repo = v;
-      else if (a === '--base') o.base = v;
+      else if (a === '--base') { o.base = v; o.baseExplicit = true; }
       else if (a === '--out') o.out = v;
       else o.patchDir = v;
     } else die(2, `unknown argument: ${a}`);
@@ -231,17 +233,52 @@ function dirtyArtifacts(repoWt, name, patchDir, diffBase) {
   };
 }
 
+function revCommit(repo, ref) {
+  const r = git(repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], [0, 1]);
+  return r.status === 0 ? r.stdout.toString('utf8').trim() : '';
+}
+
+function resolveBase(repo, args) {
+  if (args.baseExplicit) {
+    const sha = revCommit(repo, args.base);
+    if (!sha) die(3, `base not found: ${args.base}`);
+    if (args.base === 'develop') {
+      const remoteSha = revCommit(repo, 'origin/develop');
+      if (remoteSha && sha !== remoteSha && isAncestor(repo, sha, remoteSha)) {
+        process.stderr.write(`branch-reconcile: warning: local develop (${sha.slice(0, 12)}) is behind origin/develop (${remoteSha.slice(0, 12)}); pass --base origin/develop to reconcile against remote\n`);
+      }
+    }
+    return args.base;
+  }
+  const localSha = revCommit(repo, 'develop');
+  const remoteSha = revCommit(repo, 'origin/develop');
+  if (localSha && remoteSha && localSha !== remoteSha) {
+    if (isAncestor(repo, localSha, remoteSha)) {
+      process.stderr.write(`branch-reconcile: local develop (${localSha.slice(0, 12)}) is behind origin/develop (${remoteSha.slice(0, 12)}); using origin/develop as base\n`);
+      return 'origin/develop';
+    }
+    if (!isAncestor(repo, remoteSha, localSha)) {
+      process.stderr.write(`branch-reconcile: warning: local develop (${localSha.slice(0, 12)}) diverged from origin/develop (${remoteSha.slice(0, 12)}); using develop\n`);
+    }
+  }
+  if (localSha) return 'develop';
+  if (remoteSha) {
+    process.stderr.write(`branch-reconcile: local develop absent; using origin/develop (${remoteSha.slice(0, 12)}) as base\n`);
+    return 'origin/develop';
+  }
+  die(3, `base not found: ${args.base}`);
+}
+
 function main() {
   const args = parseArgs(process.argv.slice(2));
   if (!fs.existsSync(args.repo) || !fs.statSync(args.repo).isDirectory()) die(2, 'repo not found');
   const probe = git(args.repo, ['rev-parse', '--is-inside-work-tree'], [0, 128]);
   if (probe.status !== 0 || probe.stdout.toString('utf8').trim() !== 'true') die(2, 'repo not found');
-  const baseOk = git(args.repo, ['rev-parse', '--verify', '--quiet', `${args.base}^{commit}`], [0, 1]);
-  if (baseOk.status !== 0) die(3, `base not found: ${args.base}`);
-  const baseShort = gitText(args.repo, ['rev-parse', '--abbrev-ref', args.base]).trim();
+  const base = resolveBase(args.repo, args);
+  const baseShort = gitText(args.repo, ['rev-parse', '--abbrev-ref', base]).trim();
 
   const locals = lines(gitText(args.repo, ['for-each-ref', '--format=%(refname:short)', 'refs/heads']))
-    .filter(n => n !== baseShort && n !== 'main' && n !== 'master' && n !== args.base);
+    .filter(n => n !== baseShort && n !== 'main' && n !== 'master' && n !== base);
 
   const wts = listWorktrees(args.repo);
   const linked = wts.slice(1);
@@ -268,7 +305,9 @@ function main() {
     const localSet = new Set(lines(gitText(args.repo, ['for-each-ref', '--format=%(refname:short)', 'refs/heads'])));
     for (const name of remote) {
       if (name === 'origin' || name.endsWith('/HEAD')) continue;
+      if (name === base || name === baseShort) continue;
       const local = name.replace(/^origin\//, '');
+      if (local === 'main' || local === 'master') continue;
       if (localSet.has(local)) continue;
       targets.push({ ref: name, worktree: '', rev: name });
     }
@@ -277,7 +316,7 @@ function main() {
   const rows = targets.map(t => {
     const tipOk = git(args.repo, ['rev-parse', '--verify', '--quiet', `${t.rev}^{commit}`], [0, 1, 128]).status === 0;
     // A worktree on an unborn or deleted branch reports HEAD 0000…: list it, never die on it.
-    const cls = tipOk ? classify(args.repo, args.base, t.rev) : {
+    const cls = tipOk ? classify(args.repo, base, t.rev) : {
       tip: '', merged: 'no', unique_commits: '', files: '', fleet_task: '',
       last_commit_date: '', suggest: 'c?', evidence: 'tip-missing',
     };

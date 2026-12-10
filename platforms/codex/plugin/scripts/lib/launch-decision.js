@@ -33,11 +33,14 @@ function decide(resolved, opts, env) {
   const lane = env.AUTOPILOT_LANE || '';
   if (lane && cfg.private_lanes.includes(lane)
     && new RegExp(cfg.private_barred_model_pattern, 'i').test(`${runner} ${engine} ${resolved.model}`)
-    && !privateNameOk(resolved.model)) {
+    && !privateNameOk(resolved.model, resolved.endpoint)) {
     return { code: 3, err: `private lane ${lane} refuses runner ${runner}` };
   }
   const argv = ['scripts/dispatch-hetero.sh', '--runner', runner, '--model', resolved.model,
     '--no-campaign', '--pin-reason', `pool-route ${resolved.pool || engine}`]; // outside a sealed campaign dispatch-hetero refuses without it; campaign callers drop it
+  if (runner === 'cc-shim' && resolved.local === true && String(resolved.endpoint || '').toLowerCase() === 'qwen4_35b_local') {
+    argv.push('--endpoint', resolved.endpoint, '--sandbox', 'bwrap');
+  }
   if (opts.branch) argv.push('--branch', opts.branch);
   if (opts['prompt-file']) argv.push('--prompt-file', opts['prompt-file']);
   return { code: 0, out: { launch: 'hetero', runner, model: resolved.model, pool: resolved.pool || '', argv } };

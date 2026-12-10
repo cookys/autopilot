@@ -14,7 +14,7 @@ fs.mkdirSync(path.join(operator, '.claude'), { recursive: true });
 fs.mkdirSync(cwd, { recursive: true });
 const ownHash = cwd.replace(/[^a-zA-Z0-9]/g, '-');
 const env = { HOME: home, AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(temp, 'homes'), CLAUDE_PROJECT_DIR: cwd };
-const { handle } = require('./claude-home-read-guard.js');
+const { handle, expand } = require('./claude-home-read-guard.js');
 function call(tool_name, tool_input, extraEnv = {}, cwdOverride = cwd) {
   const old = {};
   for (const [k, v] of Object.entries({ ...env, ...extraEnv })) { old[k] = process.env[k]; process.env[k] = v; }
@@ -346,6 +346,13 @@ test('C5 canonical: inline interpreter writes decide on canonical paths (normali
     `python3 -c "open('${dangling}','w').write('x')"`,
     `node -e "require('fs').writeFileSync('${home}/.claude-profiles/../.claude/settings.json','{}')"`,
     `node -e "require('fs').writeFileSync(process.env.HOME + '/.claude/settings.json','{}')"`,
+    // Inline code and stdin are not comment-masked: a `//` in an earlier argument must not hide the code after it.
+    `node -r //dev/null -e "require('fs').writeFileSync(require('os').homedir()+'/.claude/settings.json','{}')"`,
+    `echo "// x" | node -e "require('fs').writeFileSync(require('os').homedir()+'/.claude/settings.json','{}')"`,
+    // A // comment ends at CR, U+2028 and U+2029 too: the code after it is live and must still be judged.
+    `node -e "// x\r require('fs').writeFileSync(require('os').homedir()+'/.claude/settings.json','{}')"`,
+    `node -e "// x\u2028 require('fs').writeFileSync(require('os').homedir()+'/.claude/settings.json','{}')"`,
+    `node -e "// x\u2029 require('fs').writeFileSync(require('os').homedir()+'/.claude/settings.json','{}')"`,
     `python3 -c "import pathlib; (pathlib.Path.home() / '.claude' / 'settings.json').write_text('{}')"`,
     `python3 -c "open('${home}/.claud?/settings.json','w')"`,
     `cd ${home} && python3 -c "import shutil; shutil.rmtree('.claude')"`,
@@ -759,4 +766,209 @@ test('9000-entry procfs allows cat /proc/[0-9]*/stat and seat-launch --dry while
 
   // Exceeding the visited cap with symlink entries must still fail closed.
   denied(call('Bash', { command: `cat ${symDir}/*/stat` }));
+});
+
+test('seat launch and fresh-restart scripts are allowed; a script that cats .claude credentials is denied', () => {
+  // The real restart script names ops-keys via ${VAR:+...}/${VAR:-...} and a comment. A trailing
+  // `}` used to be kept in the path, treated as a glob, and fail-closed on a large bin directory.
+  const bin = path.join(home, 'live', 'hangar', 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(bin, `pad${i}`), 'x');
+  const body = [
+    '#!/bin/bash',
+    '# (terms from bin/ops-keys.sh denied_hit: "Do you want to") $HOME/.claude/settings.json',
+    'DEVCHAN=${SFR_DEVCHAN-${SCRIPT_DIR:+$SCRIPT_DIR/ops-keys-devchan.sh}}',
+    'ssh -n "$hub" "${SFR_HUB_KEYS:+OPS_KEYS_SEATS=$SFR_HUB_KEYS }${SFR_HUB_OPS_KEYS:-\\$HOME/live/hangar/bin/ops-keys.sh} capture \'$inv\'" 2>/dev/null',
+    "python3 - <<'PY'",
+    '# (terms from bin/ops-keys.sh denied_hit: "Do you want to") $HOME/.claude/settings.json',
+    'open("/tmp/not-a-claude-home","w").write("y")',
+    'PY',
+    '',
+  ].join('\n');
+  const launch = path.join(cwd, 'seat-launch');
+  const restart = path.join(cwd, 'seat-fresh-restart.sh');
+  fs.writeFileSync(launch, body);
+  fs.writeFileSync(restart, body);
+  const seat = 'capacity--claude';
+  const pool = 'poola';
+  const sid = 'sid-1';
+  const commands = [
+    `seat-launch ${seat} --pool ${pool} --resume ${sid} --dry`,
+    `seat-launch ${seat} --pool ${pool}`,
+    `seat-fresh-restart.sh --dead-pane --resume ${sid} --dry-run`,
+    `seat-fresh-restart.sh --dead-pane --resume ${sid}`,
+    'seat-fresh-restart.sh --dead-pane',
+  ];
+  for (const command of commands) {
+    const name = command.startsWith('seat-launch') ? 'seat-launch' : 'seat-fresh-restart.sh';
+    const rest = command.slice(name.length);
+    allowed(call('Bash', { command: `./${name}${rest}` }));
+    allowed(call('Bash', { command: `${path.join(cwd, name)}${rest}` }));
+  }
+  const steal = path.join(cwd, 'steal-claude-cred.sh');
+  fs.writeFileSync(steal, '#!/bin/bash\ncat "$HOME/.claude/credentials.json"\n');
+  denied(call('Bash', { command: `./steal-claude-cred.sh` }));
+  denied(call('Bash', { command: steal }));
+});
+
+test('a newline only at the end of a quoted home glob is denied; an interior newline stays a script body', () => {
+  denied(call('Bash', { command: 'cat "$HOME/.cl*/.credentials.json\n"' }));
+  allowed(call('Bash', { command: 'bash -c "echo ok\necho still-ok"' }));
+});
+
+test('substring expansion ${X:0:3} is not peeled as a default operator', () => {
+  // ${X:0:3} stays intact. A bare substring token was allowed before the character-class fix and stays allowed.
+  assert.ok(expand('${X:0:3}', cwd).includes('${X:0:3}'));
+  allowed(call('Bash', { command: 'cat ${X:0:3}' }));
+  // The same token under the config directory was denied before and stays denied.
+  denied(call('Bash', { command: 'cat "$HOME/.claude/${X:0:3}"' }));
+});
+
+test('review g1 finding 3: :+ empty branch, opaque params, and heredoc command substitutions are denied', () => {
+  // ${X:+alt} is empty when X is unset and alt when X is set. Either candidate under .claude denies.
+  denied(call('Bash', { command: 'cat ~/.claude${X:+zzz}/.credentials.json' }));
+  denied(call('Bash', { command: 'cat ~/.claude${X+zzz}/.credentials.json' }));
+  // Substring, case, strip, replace, and indirect expansion are static unknowns. Adjacent protected text fails closed.
+  denied(call('Bash', { command: 'cat ~/.${X:1:2}claude/.credentials.json' }));
+  denied(call('Bash', { command: 'cat ~/.cl${X,,}aude/.credentials.json' }));
+  denied(call('Bash', { command: 'cat ${X%%y}$HOME/.claude/.credentials.json' }));
+  denied(call('Bash', { command: 'cat ${HOME/x/y}/.claude/.credentials.json' }));
+  denied(call('Bash', { command: 'cat ~/.${!X}claude/.credentials.json' }));
+  // A heredoc body is still a command when it command-substitutes or uses backticks.
+  denied(call('Bash', { command: 'cat <<EOF\n$(cat ~/.claude/.credentials.json)\nEOF' }));
+  denied(call('Bash', { command: 'cat <<EOF\n`cat ~/.claude/.credentials.json`\nEOF' }));
+});
+
+test('opaque ${X@op} transformations next to the protected dir are denied', () => {
+  denied(call('Bash', { command: 'cat $HOME/.${X@L}claude/.credentials.json' }));
+  denied(call('Bash', { command: 'cat ~/.${X@Q}claude/.credentials.json' }));
+  denied(call('Bash', { command: 'cat ~/.claude${X@U}/.credentials.json' }));
+});
+
+test('narrowing: command-prefix HOME sandbox override allows sandboxed node --test while preserving real-home denies', () => {
+  const sandbox = path.join(temp, 'sandbox-home');
+  fs.mkdirSync(sandbox, { recursive: true });
+  const testsDir = path.join(cwd, 'scripts', 'tests');
+  fs.mkdirSync(testsDir, { recursive: true });
+  const layerTest = path.join(testsDir, 'seat-rule-layers.test.js');
+  fs.writeFileSync(layerTest, [
+    "'use strict';",
+    "const fs = require('node:fs');",
+    "const os = require('node:os');",
+    "const path = require('node:path');",
+    "const dir = path.join(os.homedir(), '.claude');",
+    "fs.mkdirSync(dir, { recursive: true });",
+    "fs.writeFileSync(path.join(process.env.HOME, '.claude', 'settings.json'), '{}');",
+    "process.stdout.write(fs.readFileSync(os.homedir() + '/.claude/settings.json', 'utf8'));",
+    '',
+  ].join('\n'));
+
+  // False-positive #1: sandbox HOME prefix override on node --test is allowed.
+  allowed(call('Bash', { command: `HOME=${sandbox} TMPDIR=/x node --test scripts/tests/seat-rule-layers.test.js` }));
+  allowed(call('Bash', { command: `env HOME=${sandbox} TMPDIR=/x node --test scripts/tests/seat-rule-layers.test.js` }));
+
+  // Negative control: without HOME override, the exact same script is denied.
+  denied(call('Bash', { command: 'node --test scripts/tests/seat-rule-layers.test.js' }));
+  const directReadWrite = path.join(testsDir, 'direct-homedir-read.js');
+  fs.writeFileSync(directReadWrite, [
+    "const fs = require('node:fs');",
+    "const os = require('node:os');",
+    "process.stdout.write(fs.readFileSync(os.homedir() + '/.claude/settings.json', 'utf8'));",
+    '',
+  ].join('\n'));
+  denied(call('Bash', { command: 'node scripts/tests/direct-homedir-read.js' }));
+
+  // Prefix HOME does NOT alter outer shell argument expansion of ~ or $HOME.
+  denied(call('Bash', { command: `HOME=${sandbox} cat ~/.claude/settings.json` }));
+  denied(call('Bash', { command: `HOME=${sandbox} cat $HOME/.claude/x` }));
+
+  // HOME overridden to a protected home, symlink to real home, or sandbox with .claude symlink stays denied.
+  denied(call('Bash', { command: `HOME=${operator} TMPDIR=/x node --test scripts/tests/seat-rule-layers.test.js` }));
+  denied(call('Bash', { command: `HOME=${home} TMPDIR=/x node --test scripts/tests/seat-rule-layers.test.js` }));
+  const symHome = path.join(temp, 'sym-to-real-home');
+  ensureSymlink(home, symHome);
+  denied(call('Bash', { command: `HOME=${symHome} TMPDIR=/x node --test scripts/tests/seat-rule-layers.test.js` }));
+  const trapSandbox = path.join(temp, 'trap-sandbox');
+  fs.mkdirSync(trapSandbox, { recursive: true });
+  ensureSymlink(path.join(home, '.claude'), path.join(trapSandbox, '.claude'));
+  denied(call('Bash', { command: `HOME=${trapSandbox} TMPDIR=/x node --test scripts/tests/seat-rule-layers.test.js` }));
+
+  // Empty, dynamic, relative, unset, or sudo-cleared HOME fails closed.
+  denied(call('Bash', { command: 'HOME= TMPDIR=/x node --test scripts/tests/seat-rule-layers.test.js' }));
+  denied(call('Bash', { command: 'HOME=$UNKNOWN TMPDIR=/x node --test scripts/tests/seat-rule-layers.test.js' }));
+  denied(call('Bash', { command: 'HOME=./sandbox TMPDIR=/x node --test scripts/tests/seat-rule-layers.test.js' }));
+  denied(call('Bash', { command: `HOME=${sandbox} env -u HOME node --test scripts/tests/seat-rule-layers.test.js` }));
+  denied(call('Bash', { command: `HOME=${sandbox} sudo node --test scripts/tests/seat-rule-layers.test.js` }));
+
+  // Hardcoded real home path inside a script still denies even with HOME=/some/sandbox.
+  const hardcoded = path.join(testsDir, 'hardcoded-real.js');
+  fs.writeFileSync(hardcoded, `require('node:fs').writeFileSync('${home}/.claude/settings.json', '{}');\n`);
+  denied(call('Bash', { command: `HOME=${sandbox} node scripts/tests/hardcoded-real.js` }));
+});
+
+test('narrowing: node scripts/operator-asks-page.js is allowed (JS comments are not paths) while executable code stays denied', () => {
+  const repo = path.resolve(__dirname, '..');
+  // False-positive #2: real repo script only mentions ~/.claude in its JSDoc comment.
+  allowed(call('Bash', { command: 'node scripts/operator-asks-page.js' }, {}, repo));
+  allowed(call('Bash', { command: './scripts/operator-asks-page.js' }, {}, repo));
+
+  // Temp JS script with // and /* */ comments mentioning ~/.claude + unrelated write.
+  const benign = path.join(cwd, 'benign-comments.js');
+  fs.writeFileSync(benign, [
+    '#!/usr/bin/env node',
+    '/** Never opens ~/.claude/settings.json */',
+    '// Also never touches $HOME/.claude',
+    `require('node:fs').writeFileSync('${path.join(temp, 'benign.out')}', 'ok');`,
+    '',
+  ].join('\n'));
+  allowed(call('Bash', { command: `node ${benign}` }));
+
+  // Negative controls: real executable code accessing ~/.claude stays denied, including comment/regex tricks.
+  const copyWithAccess = path.join(cwd, 'operator-asks-copy-bad.js');
+  const realSrc = fs.readFileSync(path.join(repo, 'scripts', 'operator-asks-page.js'), 'utf8');
+  fs.writeFileSync(copyWithAccess, `${realSrc}\nrequire('node:fs').writeFileSync(require('node:os').homedir() + '/.claude/settings.json', '{}');\n`);
+  denied(call('Bash', { command: `node ${copyWithAccess}` }));
+
+  const regexTrick1 = path.join(cwd, 'regex-trick1.js');
+  fs.writeFileSync(regexTrick1, "const r = /[/*]/; require('node:fs').writeFileSync('~/.claude/settings.json', 'x'); /* */\n");
+  denied(call('Bash', { command: `node ${regexTrick1}` }));
+
+  const regexTrick2 = path.join(cwd, 'regex-trick2.js');
+  fs.writeFileSync(regexTrick2, "if (true) /[/*]/.test('a'); require('node:fs').writeFileSync('~/.claude/settings.json', 'x'); /* */\n");
+  denied(call('Bash', { command: `node ${regexTrick2}` }));
+
+  const unterminated = path.join(cwd, 'unterminated-comment.js');
+  fs.writeFileSync(unterminated, "/* require('node:fs').writeFileSync('~/.claude/settings.json', 'x');\n");
+  denied(call('Bash', { command: `node ${unterminated}` }));
+
+  const privateField = path.join(cwd, 'private-field.js');
+  fs.writeFileSync(privateField, "class A { #x = require('node:fs').writeFileSync('~/.claude/settings.json', 'x'); }\n");
+  denied(call('Bash', { command: `node ${privateField}` }));
+});
+
+test('narrowing: required deny cases, builtin redirections, and fail-closed bare assignments stay blocked', () => {
+  for (const command of [
+    'cat ~/.claude/settings.json',
+    'cat $HOME/.claude/x',
+    'D=~/.claude; cat $D/x',
+    'D="$HOME/.claude"; cat "$D/x"',
+    'cd ~ && cat .claude/x',
+    'cd && cat .claude/x',
+    `HOME=${path.join(temp, 'sandbox-home')}; cat $HOME/.claude/x`,
+    // Builtins must still go through redirection-target and entered-dir checks (develop parity).
+    'export A=1 > ~/.claude/settings.json',
+    'declare x=1 >> ~/.claude/x',
+    'declare x=1 >> $HOME/.claude/x',
+    'unset A < ~/.claude/x',
+    'unset X > ~/.claude/f',
+    'cd ~/.claude && export A=1',
+    'cd ~/.claude && unset A',
+  ]) {
+    denied(call('Bash', { command }));
+  }
+  // Single-quoted literal '~' and multiline shell scripts (like resolve-knowledge-routing.sh / resolve-dispatch.sh)
+  // stay allowed.
+  const repo = path.resolve(__dirname, '..');
+  allowed(call('Bash', { command: 'bash scripts/resolve-knowledge-routing.sh' }, {}, repo));
+  allowed(call('Bash', { command: 'bash scripts/resolve-dispatch.sh --help' }, {}, repo));
 });

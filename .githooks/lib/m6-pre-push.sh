@@ -21,18 +21,33 @@ if [ -e "$__M6_LIB" ]; then
     printf 'm6-merge-gate: node is missing - push blocked\n' >&2
     exit 1
   fi
+  __m6_trunk_branch=""
+  __m6_cfg_trunk="$(git -C "$REPO_ROOT" config --get autopilot.trunk 2>/dev/null || true)"
+  if [ -n "$__m6_cfg_trunk" ]; then
+    __m6_trunk_branch="${__m6_cfg_trunk#refs/remotes/${__PUSH_REMOTE}/}"
+    __m6_trunk_branch="${__m6_trunk_branch#refs/remotes/origin/}"
+    __m6_trunk_branch="${__m6_trunk_branch#refs/heads/}"
+    __m6_trunk_branch="${__m6_trunk_branch#${__PUSH_REMOTE}/}"
+    __m6_trunk_branch="${__m6_trunk_branch#origin/}"
+  else
+    __m6_sym="$(git -C "$REPO_ROOT" symbolic-ref --quiet "refs/remotes/${__PUSH_REMOTE}/HEAD" 2>/dev/null || git -C "$REPO_ROOT" symbolic-ref --quiet "refs/remotes/origin/HEAD" 2>/dev/null || true)"
+    if [ -n "$__m6_sym" ]; then
+      __m6_trunk_branch="${__m6_sym#refs/remotes/${__PUSH_REMOTE}/}"
+      __m6_trunk_branch="${__m6_trunk_branch#refs/remotes/origin/}"
+    fi
+  fi
   __m6_fail=0
   while read -r __m6_lref __m6_lsha __m6_rref __m6_rsha; do
     [ -z "${__m6_lsha:-}" ] && continue
     echo "$__m6_lsha" | grep -qE '^0+$' && continue
     case "${__m6_rref:-}" in
       refs/heads/develop|refs/heads/main) ;;
-      *) continue ;;
+      *) [ -n "$__m6_trunk_branch" ] && [ "${__m6_rref:-}" = "refs/heads/${__m6_trunk_branch}" ] || continue ;;
     esac
     if echo "${__m6_rsha:-}" | grep -qE '^0+$'; then
-      # New protected ref: only what develop/main already hold is old; other remote branches are not gated.
+      # New protected ref: only what develop/main/trunk already hold is old; other remote branches are not gated.
       __m6_not=()
-      for __m6_p in develop main; do
+      for __m6_p in develop main ${__m6_trunk_branch:+"$__m6_trunk_branch"}; do
         git -C "$REPO_ROOT" rev-parse --verify --quiet "refs/remotes/${__PUSH_REMOTE}/${__m6_p}" >/dev/null \
           && __m6_not+=("^refs/remotes/${__PUSH_REMOTE}/${__m6_p}")
       done

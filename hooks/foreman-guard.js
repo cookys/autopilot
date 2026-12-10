@@ -120,7 +120,7 @@ const POLL_RULES = [
   { id: 'noop-spin', re: /^\s*(?:true|:)\s*(?:;|&&|\|\|)?\s*$/, why: 'a no-op Bash call is a spin-wait' },
   { id: 'sleep', re: SLEEP_RE, why: 'foreground sleep is a poll' },
   { id: 'while-wait', re: WHILE_WAIT_RE, why: 'a while/until loop whose body sleeps or spins is a poll' },
-  { id: 'liveness-poll', re: /(?:^|[;&|(`\s'"])(?:\/[\w./-]*\/)?(?:pgrep\b|ps\s+-p\b|kill\s+-0\b)/, why: 'liveness probing is a poll' },
+  { id: 'liveness-poll', re: /(?:^|[;&|(`\s'"])(?:\/[\w./-]*\/)?(?:pgrep\b|ps\s+-p\b|kill\s+-0\b)/, why: 'liveness probing is a poll (one explicit `node scripts/dispatch-status.js --run <id>` or `--list` read is allowed)' },
   { id: 'leaf-output-read', enforce: 'warn', re: /\b(?:cat|tail|head|sed\s+-n|less|more)\b[^|;&]*\/tasks\/[^\s'"]*\.output\b/, why: 'reading a leaf output file into the foreman context' },
 ];
 
@@ -590,9 +590,38 @@ function isForemanMarker(marker) {
   return !!(marker && FOREMAN_LEVELS.has(marker.level));
 }
 
+// One explicit, single read of the dispatch status tool is not a poll: `node [dir/]dispatch-status.js --run <literal id>`
+// (or --list), optionally piped into head/tail/jq/wc/grep/cut. Anything that loops, sleeps, chains a second
+// statement, expands a variable or substitutes a command is not covered and stays under the poll rules.
+const SINGLE_STATUS_HEAD_RE = /^\s*node\s+(?:\.\/|\.\.\/)*scripts\/dispatch-status\.js\s+(?:--run\s+[A-Za-z0-9][A-Za-z0-9._-]*|--list)(?:\s+--(?:json|dir\s+[\w./-]+|stall-secs\s+\d+))*\s*$/;
+// Every pipeline stage must itself be on the allowlist; tail never follows (-f/-F/--follow, incl. combined short flags).
+const SINGLE_STATUS_STAGE_RE = /^\s*(?:head|tail|grep|jq|wc)(?:\s+[-\w.'"=:\/]+)*\s*$/;
+function repoRoots() {
+  const roots = [process.env.CLAUDE_PLUGIN_ROOT, process.env.CLAUDE_PROJECT_DIR, process.cwd()];
+  return roots.filter((r) => r && r.startsWith('/')).map((r) => r.replace(/\/+$/, ''));
+}
+function isSingleStatusRead(text) {
+  let t = String(text).trim();
+  if (/[;&`\n(){}<>]|\|\|/.test(t.replace(/'[^']*'/g, "''").replace(/"[^"]*"/g, '""'))) return false;
+  // Only the repo's own scripts/dispatch-status.js: $CLAUDE_PLUGIN_ROOT or an absolute repo-root prefix become a relative path.
+  t = t.replace(/^node\s+"?\$\{?CLAUDE_PLUGIN_ROOT\}?\/scripts\//, 'node scripts/');
+  for (const root of repoRoots()) {
+    if (t.startsWith(`node ${root}/scripts/`)) { t = `node scripts/${t.slice(`node ${root}/scripts/`.length)}`; break; }
+  }
+  if (t.includes('$')) return false;
+  const stages = t.split('|');
+  if (!SINGLE_STATUS_HEAD_RE.test(stages[0])) return false;
+  for (const st of stages.slice(1)) {
+    if (!SINGLE_STATUS_STAGE_RE.test(st)) return false;
+    if (/^\s*tail\b/.test(st) && /(?:^|\s)(?:-[a-zA-Z0-9]*[fF][a-zA-Z0-9]*|--follow\S*|--retry)(?=\s|$)/.test(st)) return false;
+  }
+  return true;
+}
+
 function matchPollRule(cmd, background) {
   if (background) return null;
   const text = executableText(cmd);
+  if (isSingleStatusRead(text)) return null;
   for (const r of POLL_RULES) {
     if (r.re.test(text)) return r;
   }
@@ -633,6 +662,26 @@ function checkPollTool(payload) {
   return { deny: true, rule: rule.id, reason: pollRuleReason(rule, '') };
 }
 
+// One short reminder per session. Later leaf-output reads stay allowed and say nothing.
+const LEAF_REMIND = 'foreman-guard: leaf output is warn-only. Use node scripts/dispatch-status.js --run <id>.';
+
+function leafRemindOnce(payload) {
+  const sessionId = payload.session_id || process.env.AUTOPILOT_SESSION_ID
+    || process.env.CLAUDE_CODE_SESSION_ID || process.env.CLAUDE_SESSION_ID || '';
+  // No id: do not share a fixed flag file across sessions. Print every time.
+  if (!sessionId) return true;
+  const file = path.join(stateDir(), `${safe(sessionId)}.leaf-output-read`);
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const fd = fs.openSync(file, 'wx');
+    fs.closeSync(fd);
+    return true;
+  } catch (e) {
+    if (e && e.code === 'EEXIST') return false;
+    return true;
+  }
+}
+
 function finishPollVerdict(payload, cfg, marker, verdict) {
   if (!verdict || !verdict.deny) return false;
   const block = pollBlocks(cfg, verdict.rule);
@@ -640,6 +689,13 @@ function finishPollVerdict(payload, cfg, marker, verdict) {
   appendPollHit(payload, rule, block ? 'deny' : 'warn');
   recordGuardEvent(payload, cfg, marker, rule, block ? 'deny' : 'advise');
   if (!block) {
+    if (pollRuleWarnOnly(verdict.rule)) {
+      if (leafRemindOnce(payload)) {
+        process.stderr.write(`${LEAF_REMIND}\n`);
+        emitAllowContext(LEAF_REMIND);
+      }
+      process.exit(0);
+    }
     const warnLine = pollAllowLine(cfg, verdict.reason, verdict.rule);
     process.stderr.write(`${warnLine}\n`);
     emitAllowContext(warnLine);

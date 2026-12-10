@@ -3,6 +3,11 @@
   "note": "Every file that can start a claude process (plan G37 5.9). status: wired (reaches the account layer, covered_by tests name it), out_of_scope (reason), frozen_legacy (digest-frozen replay runner, reason and locked_by). Checked by scripts/check-claude-spawn-sites.js.",
   "sites": [
     {
+      "file": "scripts/kimi-clean-dispatch.js",
+      "status": "out_of_scope",
+      "reason": "The endpoint engine runs Claude with a provider token and isolated HOME for GLM or MiniMax."
+    },
+    {
       "file": "evals/context-budget-t2/run-t2-eval.js",
       "status": "wired",
       "group": "A12",
@@ -242,6 +247,14 @@
       "group": "A12",
       "covered_by": [
         "scripts/eval-account-rails.test.js"
+      ]
+    },
+    {
+      "file": "scripts/ar-friction.js",
+      "status": "wired",
+      "group": "ar",
+      "covered_by": [
+        "scripts/ar-friction.test.js"
       ]
     },
     {

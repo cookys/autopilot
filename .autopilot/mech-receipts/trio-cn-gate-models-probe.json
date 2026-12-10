@@ -1,0 +1,4 @@
+{
+  "plan_sha256": "f31d1e69e263938144814d98fccd6864d784a488ad558dfb911e5480b17dc2e3",
+  "note": "Plan base 8aadc14db933d0c75db6cc7ff31d166e0ec0b9f8 (A == B, no later plan edit); no trio plan review. PM ruling 01M9FA97A8HXNHK6XP8ZEQEEJ5: one single-seat grok SHIP-AS-IS review of the whole diff counts as implements (precedent 07ed0ffe68); no trio plan review, A == B."
+}

@@ -1,0 +1,93 @@
+{
+  "plan": "autopilot:project/plans/2026-12-09-context-lifecycle-remaining.md@25db2e702f0fbb1cb9fd6ea263ecae8f91ce4fd4#ctxlife-s3a",
+  "plan_base_sha": "25db2e702f0fbb1cb9fd6ea263ecae8f91ce4fd4",
+  "trio_artifact": "trio-ctxlife-s3a.json",
+  "pm_ruling": "01M9DX5D3BQVQ80S4GFF3YY6J6",
+  "note": "PM ruling 01M9DX5D3BQVQ80S4GFF3YY6J6: one single-seat SHIP-AS-IS review (of 39a741fecde6c25a6db81dc29308764367c6a0b0) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "ctxlife-s3a",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "39a741fecde6c25a6db81dc29308764367c6a0b0",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=hooks/context-land-gate.js 的 assessLanding 與 deferClear,hooks/session-start.js,hooks/rolling-input-record.js,hooks/lib/rolling-input.js,hooks/lib/deferred-clear.js 及對應 platforms/codex/plugin 鏡像,hooks/hooks.json 與 baselines/claude-hooks.json,profiles/hook-classes.json 與 profile-catalog.json,scripts/hook-fleet-spawn-allowlist.json,scripts/lib/config-keys.json,plugin.json/.claude-plugin/*.json/README.md/README.zh-TW.md/CLAUDE.md/hooks/README.md/docs/dev/hook-harness-matrix.md 與 hooks/tests/rolling-input.test.sh; evidence=context-land-gate.js 原封不動保留 develop（片 3b）之 assessLanding 與 requestAfterHandoff 重試流程,並完整接入片 3a（含 g1–g4 修正）之 deferClear 與 spawn 匯入;hooks/lib/rolling-input.js（dd9639d09a）,hooks/lib/deferred-clear.js（005c22c5ea）,hook-classes.json（798b313ff5）,profile-catalog.json（b1249bc1ed）,hook-fleet-spawn-allowlist.json（a58ba58460）,config-keys.json（248eea5da6）之根目錄與 codex 鏡像 blob 雜湊完全一致且同時保留 develop 既定項目（含片 7 config-keys 項目與既有 hook/allowlist 項目）與片 3a 新增項目;所有版本號皆維持 develop 的 3.0.0-alpha.14,所有 hook 計數一致由 92（69 default-on,23 opt-in）遞增為 93（70 default-on,23 opt-in）,全差異無衝突殘留或語法錯誤; conclusion=cherry-pick 衝突解法完整保留片 3a 與新 develop（片 3b,7）雙方邏輯,計數與版號,無任何 MUST-FIX 缺陷",
+      "raw_log": "/fast/seats-twgame/tmp/tmpdir/dispatch-review-log-1CuroC",
+      "error": null,
+      "usage": {
+        "total_tokens": 48724,
+        "input_tokens": 38107,
+        "output_tokens": 10617,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "8b2715e46996a3489c6f90eceba4312cb073fd46294ba16aa3d98909a7bb294c",
+      "head_sha": "39a741fecde6c25a6db81dc29308764367c6a0b0"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/README.md",
+      "mode": "100644",
+      "before": "ffbe4ba4c24115cbb51913fda1289b05a45a8c82",
+      "after": "fafd03cc350467e09889c0875d9338f44fdfbaf6"
+    },
+    {
+      "path": "hooks/context-land-gate.js",
+      "mode": "100644",
+      "before": "05b451cf7bc5ac6ead5be77298f94280c8aae475",
+      "after": "8d85c0e328746e8b2c22b02a60a306d8e591e52d"
+    },
+    {
+      "path": "hooks/hooks.json",
+      "mode": "100644",
+      "before": "abe7a95fceecd81b7ef158a0e71213bc39c44d29",
+      "after": "eb42890a008ad459256f03379025d0da3bb22613"
+    },
+    {
+      "path": "hooks/lib/deferred-clear.js",
+      "mode": "100644",
+      "before": null,
+      "after": "005c22c5eace9af64d52c61609540b03684ed97d"
+    },
+    {
+      "path": "hooks/lib/rolling-input.js",
+      "mode": "100644",
+      "before": null,
+      "after": "dd9639d09ad9829f8d428fd62fa0cdf53023cc8d"
+    },
+    {
+      "path": "hooks/rolling-input-record.js",
+      "mode": "100644",
+      "before": null,
+      "after": "97d1baf3608129f0a3569ea12a82335c554e17a8"
+    },
+    {
+      "path": "hooks/session-start.js",
+      "mode": "100644",
+      "before": "9f36534532c928fc38449e28c88ad25112e17581",
+      "after": "070db8328c819d7d207924691d97bff83265161d"
+    },
+    {
+      "path": "scripts/hook-fleet-spawn-allowlist.json",
+      "mode": "100644",
+      "before": "bfdde7eefa22130fe460948446164beada05fc11",
+      "after": "a58ba58460f6e0c7fb5c07d5177c055484b94f2d"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "7c79d0b80f8b3712ea9ecee23529014769dfe57e",
+      "after": "248eea5da62e76710adcd1273bba2f846075c9cf"
+    }
+  ]
+}

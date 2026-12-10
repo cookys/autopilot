@@ -42,3 +42,4 @@ Rule of thumb: **if it parses JSON or could run under agy, write it in Node; oth
 
 - **Hooks runtime smoke test**: `CLAUDE_PLUGIN_ROOT=$(pwd) node hooks/intent-capture.js < /dev/null` should write to `~/.autopilot/intent/` without throwing.
 - `node scripts/fleet-tools-regress.js` checks fleet upload, fetch, and watch registration/cancellation. It is intended for hangar's updater to call after a harness update.
+- `node scripts/m6-autoplan.js` (`plan` / `receipt`, config `scripts/lib/m6-autoplan-config.json`): foreman M6 auto-plan and receipt helper for S-grade local-implementer fixes; contract in script header and `references/hetero-dispatch.md`.

@@ -702,3 +702,216 @@ test('PostToolUse Bash: 40 very long lines (30k chars) are byte-capped to <= 6.5
     assert.equal(fs.readFileSync(file, 'utf8'), full);
   });
 });
+
+// Negative control: with the pm_output_cap.max_lines/max_chars reads removed the 20-line output passes through
+// untouched and the first assertion (pointer present) goes red.
+test('PostToolUse: pm_output_cap.max_lines / max_chars knobs lower the spill threshold', () => {
+  withSandbox(({ root, home, state, runtime, pmRepo }) => {
+    const cfgFile = path.join(root, 'config.json');
+    fs.writeFileSync(cfgFile, JSON.stringify({ pm_output_cap: { max_lines: 16, max_chars: 1000 } }));
+    const env = { HOME: home, AUTOPILOT_STATE_DIR: state, XDG_RUNTIME_DIR: runtime, AUTOPILOT_CONFIG_FILE: cfgFile };
+    const mk = (stdout, id) => ({
+      hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: id,
+      tool_input: { command: 'x' }, tool_response: bashResponse(stdout), cwd: pmRepo,
+    });
+    const byLines = runHook(mk(makeLines(20), 'toolu_knob_lines'), env);
+    assert.match(JSON.parse(byLines.stdout).hookSpecificOutput.updatedToolOutput.stdout, /行已截斷，全文：/);
+    const byChars = runHook(mk(`${'a'.repeat(100)}\n`.repeat(15), 'toolu_knob_chars'), env);
+    const outChars = JSON.parse(byChars.stdout).hookSpecificOutput.updatedToolOutput.stdout;
+    assert.match(outChars, /字元已截斷，全文：/);
+    assert.ok(outChars.length < 1100, `clipped length ${outChars.length}`);
+    fs.writeFileSync(cfgFile, JSON.stringify({ pm_output_cap: { max_lines: 2, max_chars: 'x' } }));
+    const bad = runHook(mk(makeLines(20), 'toolu_knob_bad'), env);
+    assert.equal(bad.stdout, '');
+  });
+});
+
+// Negative control: with the clipChars guard removed (always proportional shrink) the 4000/1500 window assertions go red.
+test('PostToolUse: knobs unset/invalid/large => legacy 4000-head/1500-tail window, identical output', () => {
+  withSandbox(({ root, home, state, runtime, pmRepo }) => {
+    const body = `${Array.from({ length: 40 }, (_, i) => `${String(i).padStart(2, '0')}${'b'.repeat(188)}`).join('\n')}\n`;
+    const run = (cfg, id) => {
+      const cfgFile = path.join(root, `c-${id}.json`);
+      fs.writeFileSync(cfgFile, JSON.stringify(cfg));
+      const r = runHook({
+        hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: id,
+        tool_input: { command: 'x' }, tool_response: bashResponse(body), cwd: pmRepo,
+      }, { HOME: home, AUTOPILOT_STATE_DIR: state, XDG_RUNTIME_DIR: runtime, AUTOPILOT_CONFIG_FILE: cfgFile });
+      return JSON.parse(r.stdout).hookSpecificOutput.updatedToolOutput.stdout.replace(/全文：\S+/g, '全文：F');
+    };
+    const none = run({}, 'toolu_legacy_a');
+    const invalid = run({ pm_output_cap: { max_lines: 2, max_chars: 'x' } }, 'toolu_legacy_b');
+    const big = run({ pm_output_cap: { max_chars: 7000 } }, 'toolu_legacy_c');
+    const clipped = body.slice(0, -1);
+    const expected = `${clipped.slice(0, 4000)}\n… ${clipped.length - 5500} 字元已截斷，全文：F\n${clipped.slice(-1500)}`;
+    assert.equal(none, expected);
+    assert.equal(invalid, expected);
+    assert.equal(big, expected);
+  });
+});
+
+// Negative control: without the clipChars !hasPointer guard, a single huge line (> max_chars, <= cap lines)
+// is per-line clipped to 301 chars and returned with NO path pointer or line count; and below-threshold output
+// must never create a spill file.
+test('PostToolUse: few long lines over max_chars keep pointer + line count (0600); below-threshold negative control does not spill', () => {
+  withSandbox(({ root, home, state, runtime, pmRepo }) => {
+    const outDir = path.join(runtime, 'autopilot', 'pm-output');
+    const env = { HOME: home, AUTOPILOT_STATE_DIR: state, XDG_RUNTIME_DIR: runtime };
+
+    // Negative control (default threshold): 1 line of 500 chars (<= 40 lines, <= 6000 chars) -> no spill
+    const belowBash = runHook({
+      hook_event_name: 'PostToolUse',
+      tool_name: 'Bash',
+      tool_use_id: 'toolu_below_default',
+      tool_input: { command: 'echo short' },
+      tool_response: bashResponse(`${'a'.repeat(500)}\n`),
+      cwd: pmRepo,
+    }, env);
+    assert.equal(belowBash.status, 0, belowBash.stderr);
+    assert.equal(belowBash.stdout, '');
+    assert.equal(fs.existsSync(outDir), false, 'below-threshold Bash output must not spill');
+
+    // Negative control (custom knobs, mcp__*): 10 lines, 800 chars (<= 16 lines, <= 1000 chars) -> no spill
+    const cfgFile = path.join(root, 'cfg-knobs.json');
+    fs.writeFileSync(cfgFile, JSON.stringify({ pm_output_cap: { max_lines: 16, max_chars: 1000 } }));
+    const knobEnv = { ...env, AUTOPILOT_CONFIG_FILE: cfgFile };
+    const belowMcp = runHook({
+      hook_event_name: 'PostToolUse',
+      tool_name: 'mcp__fleet__inbox',
+      tool_use_id: 'toolu_below_mcp',
+      tool_input: {},
+      tool_response: `${'m'.repeat(79)}\n`.repeat(10),
+      cwd: pmRepo,
+    }, knobEnv);
+    assert.equal(belowMcp.status, 0, belowMcp.stderr);
+    assert.equal(belowMcp.stdout, '');
+    assert.equal(fs.existsSync(outDir), false, 'below-threshold mcp__* output must not spill');
+
+    // Positive case A: single 8000-char JSON line on Bash (1 line <= 40, > 6000 chars; per-line clip shrinks to 301 chars)
+    const bigLine = `{"items":"${'x'.repeat(8000)}"}\n`;
+    const bashBig = runHook({
+      hook_event_name: 'PostToolUse',
+      tool_name: 'Bash',
+      tool_use_id: 'toolu_single_big',
+      tool_input: { command: 'cat big.json' },
+      tool_response: bashResponse(bigLine),
+      cwd: pmRepo,
+    }, env);
+    assert.equal(bashBig.status, 0, bashBig.stderr);
+    const bashOut = JSON.parse(bashBig.stdout).hookSpecificOutput.updatedToolOutput.stdout;
+    const expectedBashFile = path.join(outDir, 'toolu_single_big.txt');
+    assert.ok(bashOut.includes(`全文：${expectedBashFile}`), `pointer missing in: ${bashOut}`);
+    assert.match(bashOut, /共 1 行/);
+    assert.match(bashOut, /字元已截斷/);
+    assert.equal(fs.readFileSync(expectedBashFile, 'utf8'), bigLine);
+    assert.equal(fs.statSync(expectedBashFile).mode & 0o777, 0o600);
+
+    // Positive case B: 3 lines x 400 chars under custom max_chars=1000 (clipped to ~905 <= 1000) on mcp__*
+    const threeLong = `${'z'.repeat(400)}\n`.repeat(3);
+    const mcpBig = runHook({
+      hook_event_name: 'PostToolUse',
+      tool_name: 'mcp__fleet__inbox',
+      tool_use_id: 'toolu_mcp_3long',
+      tool_input: {},
+      tool_response: threeLong,
+      cwd: pmRepo,
+    }, knobEnv);
+    assert.equal(mcpBig.status, 0, mcpBig.stderr);
+    const mcpOut = JSON.parse(mcpBig.stdout).hookSpecificOutput.updatedMCPToolOutput;
+    const expectedMcpFile = path.join(outDir, 'toolu_mcp_3long.txt');
+    assert.ok(mcpOut.includes(`全文：${expectedMcpFile}`), `pointer missing in: ${mcpOut}`);
+    assert.match(mcpOut, /共 3 行/);
+    assert.equal(fs.readFileSync(expectedMcpFile, 'utf8'), threeLong);
+    assert.equal(fs.statSync(expectedMcpFile).mode & 0o777, 0o600);
+  });
+});
+
+test('PostToolUse: long spill file path in truncateLines marker is never clipped by MAX_LINE_CHARS', () => {
+  withSandbox(({ home, state, runtime, pmRepo }) => {
+    const deepRuntime = path.join(runtime, 'a'.repeat(80), 'b'.repeat(80), 'c'.repeat(80), 'd'.repeat(60));
+    fs.mkdirSync(deepRuntime, { recursive: true });
+    const full = makeLines(45);
+    const res = runHook({
+      hook_event_name: 'PostToolUse',
+      tool_name: 'Bash',
+      tool_use_id: 'toolu_deep_path',
+      tool_input: { command: 'seq 1 45' },
+      tool_response: bashResponse(full),
+      cwd: pmRepo,
+    }, { HOME: home, AUTOPILOT_STATE_DIR: state, XDG_RUNTIME_DIR: deepRuntime });
+    assert.equal(res.status, 0, res.stderr);
+    const out = JSON.parse(res.stdout).hookSpecificOutput.updatedToolOutput.stdout;
+    const expectedFile = path.join(deepRuntime, 'autopilot', 'pm-output', 'toolu_deep_path.txt');
+    assert.ok(expectedFile.length > 300, 'test requires spill path > 300 chars');
+    assert.ok(out.includes(`全文：${expectedFile}`), 'marker line path must not be truncated');
+    assert.equal(fs.readFileSync(expectedFile, 'utf8'), full);
+    assert.equal(fs.statSync(expectedFile).mode & 0o777, 0o600);
+  });
+});
+
+// Negative control: without flag:'wx' collision handling, the second colliding tool_use_id overwrites
+// the first spill file and a pre-existing symlink at the target filename is written through.
+test('PostToolUse: spill writes use wx (never overwrite colliding ids or follow pre-existing target symlinks)', () => {
+  withSandbox(({ root, home, state, runtime, pmRepo }) => {
+    const outDir = path.join(runtime, 'autopilot', 'pm-output');
+    const env = { HOME: home, AUTOPILOT_STATE_DIR: state, XDG_RUNTIME_DIR: runtime };
+
+    const body1 = makeLines(42).replace('line-1', 'first-payload');
+    const body2 = makeLines(42).replace('line-1', 'second-payload');
+
+    // Colliding sanitized IDs: 'toolu_a/b' and 'toolu_ab' both sanitize to 'toolu_ab'
+    const r1 = runHook({
+      hook_event_name: 'PostToolUse',
+      tool_name: 'Bash',
+      tool_use_id: 'toolu_a/b',
+      tool_input: { command: 'seq 1 42' },
+      tool_response: bashResponse(body1),
+      cwd: pmRepo,
+    }, env);
+    assert.equal(r1.status, 0, r1.stderr);
+    const out1 = JSON.parse(r1.stdout).hookSpecificOutput.updatedToolOutput.stdout;
+    const f1 = out1.match(/全文：(.+)$/m)[1];
+    assert.equal(f1, path.join(outDir, 'toolu_ab.txt'));
+
+    const r2 = runHook({
+      hook_event_name: 'PostToolUse',
+      tool_name: 'Bash',
+      tool_use_id: 'toolu_ab',
+      tool_input: { command: 'seq 1 42' },
+      tool_response: bashResponse(body2),
+      cwd: pmRepo,
+    }, env);
+    assert.equal(r2.status, 0, r2.stderr);
+    const out2 = JSON.parse(r2.stdout).hookSpecificOutput.updatedToolOutput.stdout;
+    const f2 = out2.match(/全文：(.+)$/m)[1];
+    assert.notEqual(f2, f1, 'colliding tool_use_id must not reuse existing spill path');
+    assert.equal(path.dirname(f2), outDir);
+    assert.equal(fs.readFileSync(f1, 'utf8'), body1, 'first spill file must not be overwritten');
+    assert.equal(fs.readFileSync(f2, 'utf8'), body2);
+    assert.equal(fs.statSync(f1).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(f2).mode & 0o777, 0o600);
+
+    // Pre-existing symlink at target filename must not be followed or chmodded
+    const victim = path.join(root, 'victim.txt');
+    fs.writeFileSync(victim, 'untouched', { mode: 0o644 });
+    fs.chmodSync(victim, 0o644);
+    fs.symlinkSync(victim, path.join(outDir, 'toolu_symfile.txt'));
+
+    const rSym = runHook({
+      hook_event_name: 'PostToolUse',
+      tool_name: 'Bash',
+      tool_use_id: 'toolu_symfile',
+      tool_input: { command: 'seq 1 42' },
+      tool_response: bashResponse(body2),
+      cwd: pmRepo,
+    }, env);
+    assert.equal(rSym.status, 0, rSym.stderr);
+    const outSym = JSON.parse(rSym.stdout).hookSpecificOutput.updatedToolOutput.stdout;
+    const fSym = outSym.match(/全文：(.+)$/m)[1];
+    assert.notEqual(fSym, path.join(outDir, 'toolu_symfile.txt'));
+    assert.equal(fs.readFileSync(victim, 'utf8'), 'untouched', 'symlink target must not be overwritten');
+    assert.equal(fs.statSync(victim).mode & 0o777, 0o644, 'symlink target permissions must not change');
+    assert.equal(fs.readFileSync(fSym, 'utf8'), body2);
+    assert.equal(fs.statSync(fSym).mode & 0o777, 0o600);
+  });
+});

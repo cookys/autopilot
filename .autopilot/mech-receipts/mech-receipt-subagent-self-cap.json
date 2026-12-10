@@ -1,0 +1,67 @@
+{
+  "plan": "autopilot:project/plans/2026-12-09-subagent-self-cap.md@4a91c7cfa4d1df1adacd18eb18b11f8c432ec919#subagent-self-cap",
+  "plan_base_sha": "4a91c7cfa4d1df1adacd18eb18b11f8c432ec919",
+  "trio_artifact": "trio-subagent-self-cap.json",
+  "pm_ruling": "01M98G5S057EG8RM4DQNPFS4KR",
+  "note": "PM ruling 01M98G5S057EG8RM4DQNPFS4KR: one single-seat SHIP-AS-IS review (of 647f5340bb) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "subagent-self-cap",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "647f5340bba5ac414f7ee55662f8c35511125fae",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "🔵 [cap-read-isolation-test] CUT/FOLLOW-UP OVER_CAP_ROWS ends with ctx 501k (>= 120k), so the 8.5M cache_read test hits both ceilings at once instead of isolating cacheReadSum; optional test hardening excluded from blocking because run() line 201 and usageFromLines() satisfy the spec directly\nclass: test-ceiling-coupling\nclass_sites: [\"hooks/subagent-self-cap.test.js:85\"]\n🔵 [full-transcript-rescan] CUT/FOLLOW-UP readUsage() streams and parses the entire subagent transcript from byte 0 on every PostToolUse call including after MAX_REMINDERS is reached; excluded from this version because the spec explicitly calls for single-pass line streaming, depth-0 exits before I/O, and hooks.json sets timeout 10 with onFailure continue (moving the reminderCount check ahead of readUsage or adding byte-offset caching can be a follow-up)\nclass: repeated-full-scan\nclass_sites: [\"hooks/subagent-self-cap.js:195\", \"hooks/subagent-self-cap.js:204\"]\n🔵 [state-and-utf8-hardening] CUT/FOLLOW-UP parallel subagents in the same session share <sid>.json without file locking (at worst one extra reminder on a simultaneous breach; atomic tmp+rename prevents corruption) and forEachLine decodes 1 MiB chunks without StringDecoder (JSON syntax and inspected keys are ASCII so U+FFFD in string values does not break parsing); optional hardening excluded from this version\nclass: optional-hardening\nclass_sites: [\"hooks/subagent-self-cap.js:110\", \"hooks/subagent-self-cap.js:179\"]",
+      "findings_list": [
+        "🔵 [cap-read-isolation-test] CUT/FOLLOW-UP OVER_CAP_ROWS ends with ctx 501k (>= 120k), so the 8.5M cache_read test hits both ceilings at once instead of isolating cacheReadSum; optional test hardening excluded from blocking because run() line 201 and usageFromLines() satisfy the spec directly\nclass: test-ceiling-coupling\nclass_sites: [\"hooks/subagent-self-cap.test.js:85\"]",
+        "🔵 [full-transcript-rescan] CUT/FOLLOW-UP readUsage() streams and parses the entire subagent transcript from byte 0 on every PostToolUse call including after MAX_REMINDERS is reached; excluded from this version because the spec explicitly calls for single-pass line streaming, depth-0 exits before I/O, and hooks.json sets timeout 10 with onFailure continue (moving the reminderCount check ahead of readUsage or adding byte-offset caching can be a follow-up)\nclass: repeated-full-scan\nclass_sites: [\"hooks/subagent-self-cap.js:195\", \"hooks/subagent-self-cap.js:204\"]",
+        "🔵 [state-and-utf8-hardening] CUT/FOLLOW-UP parallel subagents in the same session share <sid>.json without file locking (at worst one extra reminder on a simultaneous breach; atomic tmp+rename prevents corruption) and forEachLine decodes 1 MiB chunks without StringDecoder (JSON syntax and inspected keys are ASCII so U+FFFD in string values does not break parsing); optional hardening excluded from this version\nclass: optional-hardening\nclass_sites: [\"hooks/subagent-self-cap.js:110\", \"hooks/subagent-self-cap.js:179\"]"
+      ],
+      "no_finding_proof": "checked=hooks/subagent-self-cap.js (depth-0/subagent gating, ownTranscriptPath, accumulateRecord/usageFromLines, streaming forEachLine/readUsage, per-session live-state reminder counter, fail-open handling, env knobs, exit 2 Traditional Chinese handoff message), hooks/subagent-self-cap.test.js (all 7 required red/green/reverse cases plus own-transcript, env override, and pure usageFromLines unit coverage), hooks/hooks.json and mirror platforms/codex/plugin/profiles/baselines/claude-hooks.json, scripts/lib/config-keys.json and mirror, and hook inventory counts across CLAUDE.md, README.md, README.zh-TW.md, hooks/README.md, plugin.json, .claude-plugin/{plugin,marketplace}.json, docs/dev/hook-harness-matrix.md, and docs/guide/settings-reference.md; evidence=depth-0 payloads without non-empty agent_id exit 0 before any I/O, cacheReadSum >= 8M or ctx >= 120k exits 2 with the exact actionable handoff directive and caps reminders at 3 per agent under <liveBase>/subagent-self-cap/<sanitizedSid>.json (isolated per session and agent), missing/corrupt transcripts fail-open with exit 0 and one stderr line, and all hook tallies and mirrors consistently reflect 89 hooks (66 default-on, 23 opt-in); conclusion=all frozen specification requirements are met with no MUST-FIX correctness, security, or completeness defects remaining",
+      "raw_log": "/fast/seats-twgame/tmp/tmpdir/dispatch-review-log-7eVw0S",
+      "error": null,
+      "usage": {
+        "total_tokens": 49230,
+        "input_tokens": 22208,
+        "output_tokens": 27022,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "6ee167454addb988a3aecc257f60a63f729b6996fcfecf6a92ad841c46e87877",
+      "head_sha": "647f5340bba5ac414f7ee55662f8c35511125fae"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/README.md",
+      "mode": "100644",
+      "before": "01f6dec3689887b166cb6554a1639b89402c53a9",
+      "after": "221112d6d0fb0b09d96a6b6d7c84f8aecd225f60"
+    },
+    {
+      "path": "hooks/hooks.json",
+      "mode": "100644",
+      "before": "ce84b3ae63adf5f45484ab9fafcfa42f1badfe56",
+      "after": "58d7d541ecc87733204d611b664425c92e3ee2bb"
+    },
+    {
+      "path": "hooks/subagent-self-cap.js",
+      "mode": "100644",
+      "before": null,
+      "after": "e26845bc56218caa1545bf63c927fff2c3eea66a"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "f9f42f5cec0bff04ff6ca7e78b1669ddabce9672",
+      "after": "d2880ede2e207575d1c7acb09eabd0e25593dea5"
+    }
+  ]
+}

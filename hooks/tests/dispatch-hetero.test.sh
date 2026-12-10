@@ -96,11 +96,16 @@ assert_contains "$OUT_BOTH" '"status": "committed"' "parent+root dispatches"
 assert_eq "$(lineage_root_of "$OUT_BOTH")" "lineage-probe-root" \
   "PARENT+ROOT sets the lineage root"
 
+# Hermetic PATH for the "binary absent" cases: system dirs plus a dir holding only node (node may live outside
+# /usr/bin:/bin, e.g. ~/.local/bin, where the codex sentinel/binary must stay invisible).
+NODE_ONLY_BIN="$TEST_TMP/node-only-bin"; mkdir -p "$NODE_ONLY_BIN"
+ln -sf "$(command -v node)" "$NODE_ONLY_BIN/node"
+
 # 3b. codex routing: a non-gpt-5.5 codex model still routes to codex (the old bug routed
 # only *gpt-5.5* to codex, so gpt-5.3-codex-spark silently fell through to the agy branch).
 # Route to codex and make codex absent (PATH without ~/.local/bin, keeping system tools);
 # the codex precondition must fire — proving routing did NOT fall through to agy.
-OUT="$(cd "$SBX" && PATH=/usr/bin:/bin \
+OUT="$(cd "$SBX" && PATH="$NODE_ONLY_BIN:/usr/bin:/bin" \
   AUTOPILOT_SESSION_MODE_DIR="$EMPTY_SESSION_MODE_DIR" \
   "$SCRIPT" --no-verify-tip --branch t1 --prompt-file "$PROMPT" \
   --runner auto --pin-reason "test fixture" --model gpt-5.3-codex-spark 2>&1)"; EXIT=$?
@@ -110,7 +115,7 @@ assert_contains "$OUT" "codex binary not found" "codex routing does not fall thr
 # 3c. auto Qwen routing: --runner auto with a Qwen model is refused
 # (names --runner cc-shim --endpoint <name>). auto never selects qoderclicn.
 # The Chinese-model gate would refuse these Qwen dispatches first (no Size/Role/Scope), so the seam is set: the runner messages are what is under test.
-OUT="$(cd "$SBX" && PATH=/usr/bin:/bin AUTOPILOT_TEST_CN_GATE_OFF=1 \
+OUT="$(cd "$SBX" && PATH="$NODE_ONLY_BIN:/usr/bin:/bin" AUTOPILOT_TEST_CN_GATE_OFF=1 \
   AUTOPILOT_SESSION_MODE_DIR="$EMPTY_SESSION_MODE_DIR" \
   "$SCRIPT" --no-verify-tip --branch t1 --prompt-file "$PROMPT" \
   --runner auto --pin-reason "test fixture" --model Qwen3.8-Max-Preview 2>&1)"; EXIT=$?
@@ -645,7 +650,7 @@ OUT="$( (
 ) 2>&1 )"; EXIT=$?
 assert_eq "0" "$EXIT" "wrapper commit with no Fleet-Task id exits 0"
 assert_eq "" "$(git -C "$SBX" log -1 --pretty='%(trailers:key=Fleet-Task,valueonly)' feat/codex-no-fleet-task)" "wrapper commit with no id has no Fleet-Task trailer"
-assert_eq "1" "$(wc -l < "$CODEX_ISOLATION_LOG" | tr -d ' ')" \
+assert_eq "1" "$(git -C "$SBX" show feat/codex-no-commit:codex_uncommitted.txt | grep -c '^isolated$')" \
   "managed Codex implementer runs exactly once through an isolated child CODEX_HOME"
 
 # 5f3. --fill-file: no explicit task anywhere -> the oldest listed, unclaimed task becomes the Fleet-Task; a second
@@ -681,6 +686,53 @@ OUT="$( (
 assert_eq "0" "$EXIT" "codex wrapper-commit with author-only env exit code"
 assert_contains "$OUT" '"status": "committed"' "codex author-only wrapper-commit status"
 assert_eq "dispatch-hetero(codex): edits on feat/codex-author-only" "$(git -C "$SBX" log -1 --pretty=%s feat/codex-author-only)" "codex author-only wrapper-commit message"
+
+# 5g2. wrapper commit NEVER uses a placeholder identity (fail closed when the source repo has none).
+NOID_HOME="$TEST_TMP/git-home-noid"; mkdir -p "$NOID_HOME"
+NOID_SBX="$TEST_TMP/repo-noid"; mkdir -p "$NOID_SBX"
+git -C "$NOID_SBX" init -q -b develop
+git -C "$NOID_SBX" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
+OUT="$( (
+  cd "$NOID_SBX"
+  env -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL -u XDG_CONFIG_HOME -u EMAIL \
+    HOME="$NOID_HOME" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 PATH="$TEST_TMP:$PATH" \
+    "$SCRIPT" --no-verify-tip --branch feat/codex-noid --prompt-file "$PROMPT" --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark
+) 2>&1 )"
+assert_not_contains "$(git -C "$NOID_SBX" log --all --format='%ae %an' 2>/dev/null)" "placeholder-id" "5g2: no wrapper commit carries the placeholder identity"
+assert_not_contains "$(git -C "$NOID_SBX" log --all --format='%an' 2>/dev/null)" "Autopilot" "5g2: no wrapper commit carries the Autopilot placeholder name"
+assert_contains "$OUT" "fail closed" "5g2: missing source identity is reported loudly"
+# 5g3. source repo identity is what the commit carries.
+SRCID_SBX="$TEST_TMP/repo-srcid"; mkdir -p "$SRCID_SBX"
+git -C "$SRCID_SBX" init -q -b develop
+git -C "$SRCID_SBX" config user.name "Real Person"; git -C "$SRCID_SBX" config user.email real@example.org
+git -C "$SRCID_SBX" commit -q --allow-empty -m base
+( cd "$SRCID_SBX" && env HOME="$NOID_HOME" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 PATH="$TEST_TMP:$PATH" \
+    "$SCRIPT" --no-verify-tip --branch feat/codex-srcid --prompt-file "$PROMPT" --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark ) >/dev/null 2>&1
+assert_eq "real@example.org" "$(git -C "$SRCID_SBX" log -1 --pretty=%ae feat/codex-srcid 2>/dev/null)" "5g3: wrapper commit author is the source repo user.email"
+
+# 5g4. identity DRIFT: the worker rewrites the shared git config mid-run; the wrapper commit must carry
+# the identity recorded BEFORE the runner (and the post-run restore still fires).
+DRIFT_STUB="$TEST_TMP/codex-drift"
+cat > "$DRIFT_STUB" <<'DEOF'
+#!/usr/bin/env bash
+case "$*" in
+  *"exec --help"*) printf -- '--dangerously-bypass-approvals-and-sandbox\n--dangerously-bypass-hook-trust\n'; exit 0 ;;
+  *"--version"*)   echo "codex-cli 9.9.9 (test stub)"; exit 0 ;;
+esac
+git config user.email placeholder-id; git config user.name Autopilot
+touch codex_drift.txt
+DEOF
+chmod +x "$DRIFT_STUB"
+DRIFT_SBX="$TEST_TMP/repo-drift"; mkdir -p "$DRIFT_SBX"
+git -C "$DRIFT_SBX" init -q -b develop
+git -C "$DRIFT_SBX" config user.name "Real Person"; git -C "$DRIFT_SBX" config user.email real@example.org
+git -C "$DRIFT_SBX" commit -q --allow-empty -m base
+# The default non-Claude sandbox mounts .git read-only, so the worker could not drift; switch it (and the
+# bwrap sandbox) off so the stub really rewrites the shared config (negative control: red on the pre-fix script).
+( cd "$DRIFT_SBX" && env AUTOPILOT_NONCLAUDE_HOME_DENY=0 HOME="$NOID_HOME" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 PATH="$TEST_TMP:$PATH" \
+    "$SCRIPT" --no-verify-tip --sandbox off --fleet-task 01M9DF3QS69B64GQE0WWXFEM33 --branch feat/codex-drift --prompt-file "$PROMPT" --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark --codex-bin "$DRIFT_STUB" ) >/dev/null 2>&1
+assert_eq "real@example.org" "$(git -C "$DRIFT_SBX" log -1 --pretty=%ae feat/codex-drift 2>/dev/null)" "5g4: drifted git config does not leak into the wrapper commit author"
+assert_eq "real@example.org" "$(git -C "$DRIFT_SBX" config user.email)" "5g4: source identity restored after drift"
 
 # 5h. feature-detect: a STALE codex (its `exec --help` lacks --dangerously-bypass-hook-trust,
 # e.g. an old npm-global codex earlier in PATH) must FAIL LOUD as precondition_failed —

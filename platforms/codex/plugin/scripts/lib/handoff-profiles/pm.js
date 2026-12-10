@@ -1,7 +1,7 @@
 'use strict';
 // PM profile: in-flight work from `fleet pm resume`, the operator's last words, git state.
 const crypto = require('crypto');
-const { fleet, quota, cutSections, gitSource, ID_RE, clipBytes } = require('./common.js');
+const { fleet, quota, cutSections, gitSource, inFlightSource, ID_RE, clipBytes } = require('./common.js');
 
 const sha16 = (s) => crypto.createHash('sha256').update(s).digest('hex').slice(0, 16);
 
@@ -18,8 +18,8 @@ function lastSentences(text, maxChars = 300, maxSentences = 5) {
   return parts.slice(-maxSentences).join(' ');
 }
 
-function collect({ seat, timeoutMs, cwd, env }) {
-  const o = { timeoutMs, cwd, env };
+function collect({ seat, timeoutMs, cwd, env, sessionId }) {
+  const o = { timeoutMs, cwd, env, sessionId };
   const sources = {};
   let hubTruncated = false;
   const openIds = [];
@@ -58,6 +58,7 @@ function collect({ seat, timeoutMs, cwd, env }) {
   }
 
   sources.git = gitSource(o);
+  sources['在途'] = inFlightSource(o);
   const infRows = sources.fleet_resume.sections ? sources.fleet_resume.sections.IN_FLIGHT.rows : [];
   const workCursor = computeWorkCursor(infRows);
   const inf = sources.fleet_resume.sections ? sources.fleet_resume.sections.IN_FLIGHT.total : 'n/a';

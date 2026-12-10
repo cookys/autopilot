@@ -241,8 +241,8 @@ test('selectStalled: no timestamps counts as stalled; a comment newer than 10 mi
 test('negative control: a selectStalled that returns [] lets the stalled P0 through', () => {
   // Mutation drops every stalled row. The same fixture blocks under the real hook (test above).
   const mutated = SRC.replace(
-    'function selectStalled(tasks, nowMs = Date.now()) {',
-    'function selectStalled(tasks, nowMs = Date.now()) { return []; void tasks; void nowMs;',
+    'function selectStalled(tasks, nowMs = Date.now(), leaseProgress = null) {',
+    'function selectStalled(tasks, nowMs = Date.now(), leaseProgress = null) { return []; void tasks; void nowMs; void leaseProgress;',
   ).replace("require('../scripts/lib/fleet-read-cache.js')", `require(${JSON.stringify(path.join(__dirname, '..', 'scripts', 'lib', 'fleet-read-cache.js'))})`)
     .replace(/require\('\.\/lib\/tri-state\.js'\)/g, `require(${JSON.stringify(path.join(__dirname, 'lib', 'tri-state.js'))})`);
   assert.notEqual(mutated, SRC);
@@ -283,4 +283,48 @@ test('selectStalled: person:ns/workerpm--claude and a row without state do not b
   const { selectStalled: sel } = require('./pm-p0-stop-gate.js');
   assert.equal(sel([{ priority: 'P0', state: 'waiting', requester_addr: 'ns/c/w--claude', waiting_on: 'person:ns/workerpm--claude', task_id: 'T' }]).length, 0);
   assert.equal(sel([{ priority: 'P0', requester_addr: 'ns/c/pm--claude', task_id: 'T' }]).length, 0);
+});
+
+test('lease progress events: fresh progress:commit/progress:test suppresses reminder; stale (>10 min) still fires', () => {
+  const dir = sandbox();
+  const stateDir = path.join(dir, 'fleet-state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  const now = Date.now();
+  const staleIso = new Date(now - 20 * 60 * 1000).toISOString();
+
+  // 1. Fresh progress:commit event -> no reminder
+  fs.writeFileSync(path.join(stateDir, 'agent-events.jsonl'), JSON.stringify({
+    schema: 'autopilot.agent-event/1',
+    ts: now - 2 * 60 * 1000,
+    state: 'stage',
+    task_id: 'T-FRESH-COMMIT',
+    detail: 'progress:commit abcdef1234567890',
+  }) + '\n');
+  let r = run(dir, [task({ id: 'T-FRESH-COMMIT', last_progress_at: staleIso })], { AUTOPILOT_FLEET_STATE_DIR: stateDir });
+  assert.equal(r.status, 0);
+  assert.equal(r.json, null, 'fresh progress:commit must suppress reminder');
+
+  // 2. Fresh progress:test event -> no reminder
+  fs.writeFileSync(path.join(stateDir, 'agent-events.jsonl'), JSON.stringify({
+    schema: 'autopilot.agent-event/1',
+    ts: now - 3 * 60 * 1000,
+    state: 'stage',
+    task_id: 'T-FRESH-TEST',
+    detail: 'progress:test node --test rc=0',
+  }) + '\n');
+  r = run(dir, [task({ id: 'T-FRESH-TEST', last_progress_at: staleIso })], { AUTOPILOT_FLEET_STATE_DIR: stateDir });
+  assert.equal(r.status, 0);
+  assert.equal(r.json, null, 'fresh progress:test must suppress reminder');
+
+  // 3. Stale (>10 min) progress:commit event -> reminder still fires
+  fs.writeFileSync(path.join(stateDir, 'agent-events.jsonl'), JSON.stringify({
+    schema: 'autopilot.agent-event/1',
+    ts: now - 15 * 60 * 1000,
+    state: 'stage',
+    task_id: 'T-STALE-COMMIT',
+    detail: 'progress:commit abcdef1234567890',
+  }) + '\n');
+  r = run(dir, [task({ id: 'T-STALE-COMMIT', last_progress_at: staleIso })], { AUTOPILOT_FLEET_STATE_DIR: stateDir });
+  assert.equal(r.status, 0);
+  assert.equal(r.json && r.json.hinted, true, 'stale (>10 min) progress:commit must still fire reminder');
 });

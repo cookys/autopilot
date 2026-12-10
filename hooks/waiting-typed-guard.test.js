@@ -95,6 +95,20 @@ test('false-positive guard: non-waiting progress, other results, reads, mentions
   assert.ok(passed(run({ tool_name: 'mcp__fleet__send', tool_input: { to: 'x', content: 'waiting' } })));
 });
 
+test('negative control: TYPED_WAIT without release|go blocks release:autopilot@abc1234 and go:<26>', () => {
+  const src = fs.readFileSync(SRC, 'utf8');
+  const from = 'const TYPED_WAIT = /^((task|card|msg|message|external|person|operator|host|time|resource):\\S|release:[a-z][a-z0-9_-]*@[0-9a-f]{7,40}$|go:[0-9A-HJKMNP-TV-Z]{26}$)/;';
+  assert.ok(src.includes(from));
+  const file = path.join(__dirname, `.mut-wtg-types-${process.pid}.js`);
+  fs.writeFileSync(file, src.replace(from, 'const TYPED_WAIT = /^(task|card|msg|message|external|person|operator|host|time|resource):\\S/;'));
+  try {
+    assert.ok(denied(bash(`fleet task progress ${T} waiting --waiting-on release:autopilot@abc1234`, {}, file)));
+    assert.ok(denied(bash(`fleet task progress ${T} waiting --waiting-on go:${U}`, {}, file)));
+    assert.ok(passed(bash(`fleet task progress ${T} waiting --waiting-on release:autopilot@abc1234`)));
+    assert.ok(passed(bash(`fleet task progress ${T} waiting --waiting-on go:${U}`)));
+  } finally { fs.rmSync(file, { force: true }); }
+});
+
 test('mutant: dropping the waiting check lets the reverse case through (control)', () => {
   const src = fs.readFileSync(SRC, 'utf8');
   const from = 'if (waiting) {';
@@ -108,8 +122,12 @@ test('mutant: dropping the waiting check lets the reverse case through (control)
 });
 
 test('courier wait types release:fleet@<hex> and go:<26-char id> pass; malformed ones are blocked', () => {
+  assert.ok(passed(bash(`fleet task progress ${T} waiting --waiting-on release:autopilot@abc1234 等班車`)), 'release:autopilot@abc1234');
+  assert.ok(passed(bash(`fleet task progress ${T} waiting --waiting-on go:${U} 等 go`)), 'go:<26-char id>');
+  assert.ok(denied(bash(`fleet task progress ${T} waiting --waiting-on release:autopilot 等班車`)), 'release without sha');
+  assert.ok(denied(bash(`fleet task progress ${T} waiting --waiting-on 等 PM`)), 'untyped text');
   assert.ok(passed(bash(`fleet task progress ${T} waiting --waiting-on release:fleet@72d3e4adf 等班車`)));
-  assert.ok(passed(bash(`fleet task progress ${T} waiting --waiting-on go:${U} 等 go`)));
+  assert.ok(passed(mcp('task_progress', { task_id: T, state: 'waiting', waiting_on: `go:${U}` })));
   assert.ok(passed(mcp('task_progress', { task_id: T, state: 'waiting', waiting_on: 'release:fleet@72d3e4adf' })));
   assert.ok(denied(bash(`fleet task progress ${T} waiting --waiting-on release:fleet@zz 等班車`)), 'non-hex release target');
   assert.ok(denied(bash(`fleet task progress ${T} waiting --waiting-on release:fleet@abc12 等班車`)), 'release hash under 7 chars');

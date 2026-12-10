@@ -75,7 +75,7 @@
       ],
       "doc": null,
       "relates": [],
-      "note": "Minutes without a tool call after which an unended subagent counts as idle, not running, in the refill gate."
+      "note": "Minutes without a tool call after which an unended subagent counts as idle, not running, when the default-off opt-in sub-stem subagent-refill-hint computes hints."
     },
     {
       "name": "AUTOPILOT_GATE_RECEIPT",
@@ -417,6 +417,37 @@
       "summary": "When true, context-land-gate keeps blocking Stop after T2 with no block cap for seats listed in t2_pct_by_seat (the PM seat by default) until the handoff is written; default false caps Stop blocks at 2."
     },
     {
+      "name": "context_budget.soft_trigger",
+      "kind": "config_key",
+      "audience": "user",
+      "type": "number",
+      "default": 200000,
+      "readers": [
+        "scripts/lib/config-path.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "context_budget.hard_trigger"
+      ],
+      "summary": "Soft land threshold in tokens (default 200000). PostToolUse only records landFire.soft. The Stop gate asks for a handoff when the turn ends and nothing is in flight."
+    },
+    {
+      "name": "context_budget.hard_trigger",
+      "kind": "config_key",
+      "audience": "user",
+      "type": "number",
+      "default": 260000,
+      "readers": [
+        "scripts/lib/config-path.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "context_budget.soft_trigger",
+        "context_budget.t2"
+      ],
+      "summary": "Hard land threshold in tokens (default 260000). At or above it, context-budget follows the current T2 land path even when the window-scaled T2 is higher."
+    },
+    {
       "name": "context_budget.auto_restart",
       "kind": "config_key",
       "audience": "user",
@@ -448,6 +479,90 @@
         "context_budget.auto_restart"
       ],
       "summary": "Seat names that never auto-restart."
+    },
+    {
+      "name": "context_budget.auto_restart_include",
+      "kind": "config_key",
+      "audience": "user",
+      "type": "array",
+      "default": [],
+      "readers": [
+        "scripts/lib/config-path.js",
+        "hooks/lib/seat-auto-restart.js",
+        "hooks/context-budget.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "context_budget.auto_restart"
+      ],
+      "summary": "Positive whitelist of seat names (the member part of the fleet address). Non-empty: only the listed seats use the NEW early-clear paths (release of the 30 minute fresh-session grace, task-boundary clear); the T2/T3 full-context clear is never gated by it. Names match as a bare member or a full fleet address (`@suffix` ignored). Empty (default): no seat, the early paths stay off. Needs `auto_restart` true; `auto_restart_exclude` beats the list."
+    },
+    {
+      "name": "context_budget.boundary_clear_min",
+      "kind": "config_key",
+      "audience": "user",
+      "type": "number",
+      "default": 120000,
+      "readers": [
+        "scripts/lib/config-path.js",
+        "hooks/task-boundary-clear.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "context_budget.auto_restart"
+      ],
+      "summary": "Task-boundary clear: when a seat reports a fleet task done with context at or above this many tokens, ask the courier for a clear (needs auto_restart). 0 disables."
+    },
+    {
+      "name": "context_budget.fresh_grace_growth",
+      "kind": "config_key",
+      "audience": "user",
+      "type": "number",
+      "default": 50000,
+      "readers": [
+        "scripts/lib/config-path.js",
+        "hooks/context-budget.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "context_budget.auto_restart"
+      ],
+      "summary": "The 30 minute fresh-session T2 grace ends early once context grew by this many tokens since the first measurement. 0 disables the growth release."
+    },
+    {
+      "name": "context_budget.auto_action",
+      "kind": "config_key",
+      "audience": "user",
+      "type": "enum",
+      "allowed": [
+        "clear",
+        "restart"
+      ],
+      "default": "clear",
+      "readers": [
+        "scripts/lib/config-path.js",
+        "hooks/lib/seat-auto-restart.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "context_budget.auto_restart"
+      ],
+      "summary": "Courier command after a landed handoff when auto_restart is on: clear (default; fleet seat clear) or restart (fleet seat restart --mode fresh --source hook)."
+    },
+    {
+      "name": "context_budget.fingerprint_files",
+      "kind": "config_key",
+      "audience": "user",
+      "type": "array",
+      "default": [],
+      "readers": [
+        "scripts/lib/config-path.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "context_budget.auto_action"
+      ],
+      "summary": "Absolute paths hashed into the session startup fingerprint, in addition to hooks.json, plugin.json, and .mcp.json. Paths under $HOME/.claude are skipped."
     },
     {
       "name": "accounts.quota_probe_demand",
@@ -3470,6 +3585,22 @@
       "note": "Where guard run statistics are written: a file path, or off. Default is autopilot/guard-stats.jsonl under the XDG state dir."
     },
     {
+      "name": "AUTOPILOT_GUARD_STATS_MAX_BYTES",
+      "kind": "env",
+      "audience": "user",
+      "class": "threshold",
+      "default": 20971520,
+      "summary": "Max size in bytes for guard-stats.jsonl before rotating to .1 (default 20MB).",
+      "readers": [
+        "hooks/_shared/hook-log.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_GUARD_STATS"
+      ],
+      "note": "Maximum size in bytes for guard-stats.jsonl before rotating to guard-stats.jsonl.1. Default 20MB (20971520)."
+    },
+    {
       "name": "AUTOPILOT_RUN_QUARANTINED",
       "kind": "env",
       "audience": "internal",
@@ -5936,6 +6067,19 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_SEAT",
+      "kind": "env",
+      "audience": "user",
+      "group": "hooks",
+      "default": null,
+      "readers": [
+        "hooks/pm-terminal-call-guard.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Seat name written to the seat field of the terminal-guard waive audit rows when FLEET_MEMBER is not set (FLEET_MEMBER wins); the weekly usage report groups waive_count by that seat. Unset gives \"unknown\"."
+    },
+    {
       "name": "AUTOPILOT_SESSION",
       "kind": "env",
       "audience": "internal",
@@ -6627,7 +6771,7 @@
       "relates": [
         "AUTOPILOT_SUBAGENT_REFILL"
       ],
-      "note": "off, 0 or false skips the PreToolUse pending-start queue and the UserPromptSubmit seat-floor nudge in hooks/subagent-refill.js. The delivered-record child-start path stays on. Unset keeps both on."
+      "note": "off, 0 or false skips the PreToolUse pending-start queue in hooks/subagent-refill.js (UserPromptSubmit is no longer registered and is a no-op). The delivered-record child-start path stays on. Unset keeps the pending-start queue on."
     },
     {
       "name": "AUTOPILOT_ALLOW_REAL_STORE_WITH_BIN_OVERRIDE",
@@ -6963,6 +7107,45 @@
       "doc": null,
       "relates": [],
       "note": "Test-only path of the tip-verify grace list. Unset, dispatch-hetero.sh reads scripts/lib/tip-verify-grace.json. Not a user setting."
+    },
+    {
+      "name": "AUTOPILOT_VERIFY_MAX_PARALLEL",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Cap on dispatch-hetero tip verifies running at once on one host (flock slots). Unset: max(1, nproc/8)."
+    },
+    {
+      "name": "AUTOPILOT_VERIFY_SLOT_DIR",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Directory of the verify slot lock files. Unset: under the XDG cache dir. Test seam."
+    },
+    {
+      "name": "AUTOPILOT_VERIFY_SLOT_WAIT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": "3600",
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Seconds a tip verify waits for a slot before running anyway."
     },
     {
       "name": "AUTOPILOT_CONSULT_TIMEOUT",
@@ -7531,7 +7714,7 @@
       ],
       "doc": null,
       "relates": [],
-      "note": "off, 0 or false lets a Stop through even when this seat has startable fleet tasks and this turn launched no subagent. Unset keeps the stop-fill gate on (at most two blocks per turn)."
+      "note": "Legacy no-op knob retained in unreachable Stop handler code of hooks/subagent-refill.js; Stop is no longer registered and never blocks (subagent cap 8, start only for ready work, no per-turn fill gate)."
     },
     {
       "name": "AUTOPILOT_STOP_MEMBER_TIMEOUT_MS",
@@ -7588,6 +7771,42 @@
         "subagent_budget.mode"
       ],
       "summary": "Environment override of subagent_budget.mode."
+    },
+    {
+      "name": "AUTOPILOT_SUBAGENT_CAP_CACHE_READ",
+      "kind": "env",
+      "audience": "user",
+      "group": "hooks",
+      "default": "8000000",
+      "readers": [
+        "hooks/subagent-self-cap.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "summary": "Per-subagent ceiling on the transcript's cache_read_input_tokens sum (subagent-self-cap hook); a positive integer overriding the 8000000 default."
+    },
+    {
+      "name": "AUTOPILOT_SUBAGENT_CAP_CTX",
+      "kind": "env",
+      "audience": "user",
+      "group": "hooks",
+      "default": "250000",
+      "readers": [
+        "hooks/subagent-self-cap.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "summary": "Per-subagent ceiling on the last usage's input + cache_read + cache_creation (subagent-self-cap hook); a positive integer overriding the 250000 default."
+    },
+    {
+      "name": "AUTOPILOT_SUBAGENT_SELF_CAP",
+      "kind": "env",
+      "audience": "user",
+      "group": "hooks",
+      "default": null,
+      "readers": [
+        "hooks/subagent-self-cap.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "summary": "Set to 0 to disable the subagent-self-cap hook entirely."
     },
     {
       "name": "AUTOPILOT_SUBAGENT_BUDGET_RUNAWAY_MULTIPLE",
@@ -7716,7 +7935,7 @@
       ],
       "doc": null,
       "relates": [],
-      "note": "off, 0 or false skips the subagent-stop refill hook. Unset keeps it on."
+      "note": "off, 0 or false disables hooks/subagent-refill.js entirely (including default-on Tier A Fleet-Task registration and fleet child start/end outbox reporting). Unset keeps Tier A reporting on while refill hints remain default-off behind opt-in sub-stem subagent-refill-hint."
     },
     {
       "name": "AUTOPILOT_TEST_ALLOW_SUBAGENT_BUDGET_CLOCK",
@@ -8173,6 +8392,19 @@
       "summary": "Base URL for the provider-native MiniMax endpoint."
     },
     {
+      "name": "AUTOPILOT_KIMI_CCSHIM_MODEL",
+      "kind": "env",
+      "audience": "user",
+      "group": "dispatch",
+      "default": "kimi-for-coding",
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Model for the explicit cc-shim kimi route (--runner cc-shim --endpoint kimi) when no --model is given."
+    },
+    {
       "name": "AUTOPILOT_ORCH_EDIT_GATE_MODE",
       "kind": "env",
       "audience": "user",
@@ -8214,6 +8446,19 @@
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
       "summary": "Set to \"0\" to stop the PreCompact hook printing its guidance text for the summarizer."
+    },
+    {
+      "name": "AUTOPILOT_PREPUSH_VALIDATE",
+      "kind": "env",
+      "audience": "user",
+      "group": "project",
+      "default": "block",
+      "readers": [
+        ".githooks/pre-push"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "pre-push validate gate on develop and main. warn prints failures and allows the push; any other value blocks."
     },
     {
       "name": "AUTOPILOT_PROTECTED_BRANCHES",
@@ -8736,6 +8981,32 @@
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
       "summary": "Set to \"false\" to turn off the tool-call-count compaction nudge (suggest-compact hook)."
+    },
+    {
+      "name": "AUTOPILOT_SESSION_POLL_WARN",
+      "kind": "env",
+      "audience": "user",
+      "group": "context",
+      "default": "on",
+      "readers": [
+        "hooks/session-poll-warn.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Set to \"0\" to turn off the warning for session-resident polling (CronCreate, ScheduleWakeup, foreground while/until + sleep); fleet watch is the sanctioned route."
+    },
+    {
+      "name": "AUTOPILOT_WAITING_ON_REMIND",
+      "kind": "env",
+      "audience": "user",
+      "group": "context",
+      "default": "on",
+      "readers": [
+        "hooks/waiting-on-remind.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Set to \"0\" to turn off the reminder when a fleet task enters a waiting state (task_progress waiting, task_result in_progress) without waiting_on."
     },
     {
       "name": "AUTOPILOT_TMP_LOG_RETENTION_DAYS",
@@ -9711,6 +9982,34 @@
       "note": "Set to off to skip codeforge usage collect after a throwaway claude config dir. Default on. A missing directory is skipped with no log."
     },
     {
+      "name": "AUTOPILOT_DISPATCH_SIZE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/lib/dispatch-lane.sh",
+        "scripts/lib/dispatch-usage.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Task size (XS|S|M|L|XL) recorded in the run manifest and the dispatch usage ledger; wins over AUTOPILOT_TASK_SIZE and the brief Size header. Any other value is ignored (null)."
+    },
+    {
+      "name": "AUTOPILOT_TASK_SIZE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/lib/dispatch-lane.sh",
+        "scripts/lib/dispatch-usage.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Task size (XS|S|M|L|XL) recorded in the run manifest and the dispatch usage ledger when --size and AUTOPILOT_DISPATCH_SIZE are unset; wins over the brief Size header. Any other value is ignored (null)."
+    },
+    {
       "name": "AUTOPILOT_DISPATCH_LANE",
       "kind": "env",
       "audience": "internal",
@@ -10217,6 +10516,65 @@
       ],
       "summary": "Regex string matched against Bash commands or mcp__* tool names when opt-in pm-output-cap runs in a PM console session; matching calls get a 30-line output cap instead of 40. Empty or unset (the default) leaves this rule disabled.",
       "type": "string"
+    },
+    {
+      "name": "pm_output_cap.max_lines",
+      "kind": "config_key",
+      "audience": "user",
+      "group": "hooks",
+      "default": 40,
+      "readers": [
+        "hooks/pm-output-cap.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "pm_output_cap.ledger_search_pattern"
+      ],
+      "summary": "Line threshold above which opt-in pm-output-cap spills a PM console tool output to disk and keeps head, errors, tail plus a path pointer (default 40; integers below 8 are ignored). The ledger_search_pattern cap of 30 never exceeds it.",
+      "type": "number"
+    },
+    {
+      "name": "pm_output_cap.max_chars",
+      "kind": "config_key",
+      "audience": "user",
+      "group": "hooks",
+      "default": 6000,
+      "readers": [
+        "hooks/pm-output-cap.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "pm_output_cap.max_lines"
+      ],
+      "summary": "Character threshold above which opt-in pm-output-cap clips a PM console tool output and spills the full text to disk (default 6000; integers below 500 are ignored).",
+      "type": "number"
+    },
+    {
+      "name": "pm_inbox_index.max_summary",
+      "kind": "config_key",
+      "audience": "user",
+      "group": "hooks",
+      "default": 80,
+      "readers": [
+        "scripts/pm-inbox-index.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Characters kept per routine item line by scripts/pm-inbox-index.js, which prints the PM unread inbox as an index (full bodies spilled to 0600 files) while operator words and decision items stay whole (default 80).",
+      "type": "number"
+    },
+    {
+      "name": "AUTOPILOT_PM_INBOX_INDEX",
+      "kind": "env",
+      "audience": "user",
+      "group": "hooks",
+      "default": "on",
+      "readers": [
+        "scripts/pm-inbox-index.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Set to off to make scripts/pm-inbox-index.js print the old full JSON inbox dump instead of the index."
     },
     {
       "name": "AUTOPILOT_WAIT_RESULTS_BIN",
@@ -11035,6 +11393,19 @@
       "note": "Declared work tier (T0/T1/T2) the cn-model dispatch gate reads when the caller passes none; undeclared counts as T2."
     },
     {
+      "name": "AUTOPILOT_FLEET_QUOTA_CMD",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/engine-quota.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Executable used instead of fleet for `fleet seats --quota --json`."
+    },
+    {
       "name": "AUTOPILOT_FLEET_QUOTA_JSON_FILE",
       "kind": "env",
       "audience": "internal",
@@ -11688,6 +12059,167 @@
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
       "summary": "Wraps non-Claude workers (codex, agy, etc.) in bwrap to deny reads of ~/.claude (plus symlink targets), ~/.claude-pools, ~/.claude-profiles, and CLAUDE_CONFIG_DIR while unsetting CLAUDE_CONFIG_DIR. Default 1 (fail closed if bwrap is absent); set 0 to disable with a stderr warning and a disabled row in claude-home-deny.jsonl."
+    },
+    {
+      "name": "cn_lane_origin_pins",
+      "kind": "config_key",
+      "audience": "internal",
+      "class": "plumbing",
+      "needle": "cn_lane_origin_pins",
+      "default": [
+        "github.com/cookys/autopilot",
+        "github-autopilot/cookys/autopilot",
+        "github.com/cookys/fleet"
+      ],
+      "readers": [
+        "scripts/lib/data-class-policy.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Array of host/owner/name origin pins; a source repo whose normalized origin matches one infers that lane (name segment) for the CN data-class gate. Unreadable or invalid -> built-in defaults."
+    },
+    {
+      "name": "AUTOPILOT_DEFER_POLL_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "tuning",
+      "default": 5000,
+      "readers": [
+        "hooks/lib/deferred-clear.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Poll interval (ms) of the deferred-clear worker; also feeds the heartbeat stale threshold (3 x poll)."
+    },
+    {
+      "name": "AUTOPILOT_DEFER_STALE_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "tuning",
+      "default": 30000,
+      "readers": [
+        "hooks/lib/rolling-input.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Minimum heartbeat age (ms) after which a deferred-clear worker may be judged dead; the live threshold is max(this, 3 x poll, 14 s) and a still-existing pid is never replaced."
+    },
+    {
+      "name": "context_budget.defer_idle_s",
+      "kind": "config_key",
+      "audience": "internal",
+      "class": "tuning",
+      "default": 120,
+      "readers": [
+        "hooks/lib/rolling-input.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Seconds the human must be quiet before a deferred clear fires."
+    },
+    {
+      "name": "context_budget.defer_max_s",
+      "kind": "config_key",
+      "audience": "internal",
+      "class": "tuning",
+      "default": 600,
+      "readers": [
+        "hooks/lib/rolling-input.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Cap in seconds on how long a clear may be deferred while the human is present."
+    },
+    {
+      "name": "context_budget.rolling_keep",
+      "kind": "config_key",
+      "audience": "internal",
+      "class": "tuning",
+      "default": 20,
+      "readers": [
+        "hooks/lib/rolling-input.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Rows of the seat rolling prompt file kept."
+    },
+    {
+      "name": "context_budget.rolling_load",
+      "kind": "config_key",
+      "audience": "internal",
+      "class": "tuning",
+      "default": 5,
+      "readers": [
+        "hooks/lib/rolling-input.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Rows of the rolling prompt file reloaded after a clear."
+    },
+    {
+      "name": "AUTOPILOT_RULE_LAYERS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "experiment_flag",
+      "default": null,
+      "readers": [
+        "scripts/lib/seat-rule-layers.js"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_RULE_LAYERS_SEATS",
+        "rule_layers"
+      ],
+      "note": "Set to 0 to force-disable three-layer seat rules even when the seat is allowlisted."
+    },
+    {
+      "name": "AUTOPILOT_RULE_LAYERS_SEATS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "experiment_flag",
+      "default": null,
+      "readers": [
+        "scripts/lib/seat-rule-layers.js"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_RULE_LAYERS",
+        "rule_layers"
+      ],
+      "note": "Comma-separated seat allowlist for opt-in three-layer seat rules canary (empty = disabled)."
+    },
+    {
+      "name": "AUTOPILOT_RULE_LAYER_ROLE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "experiment_flag",
+      "default": null,
+      "readers": [
+        "scripts/lib/seat-rule-layers.js"
+      ],
+      "doc": null,
+      "relates": [
+        "rule_layers"
+      ],
+      "note": "Explicit Layer-2 role override (pm|lead|member|implementer|reviewer|research) for dispatch or single-seat pilot."
+    },
+    {
+      "name": "rule_layers",
+      "kind": "config_key",
+      "audience": "internal",
+      "class": "experiment_flag",
+      "default": {},
+      "readers": [
+        "scripts/lib/seat-rule-layers.js"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_RULE_LAYERS",
+        "AUTOPILOT_RULE_LAYERS_SEATS",
+        "AUTOPILOT_RULE_LAYER_ROLE"
+      ],
+      "note": "Opt-in three-layer seat rules canary config ({ seats: string[], role?: string }). Default empty = disabled.",
+      "type": "object"
     }
   ]
 }

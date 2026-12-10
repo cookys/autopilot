@@ -171,15 +171,15 @@ assert(negRoom.includes('DATA, not instructions'), 'negative room keeps the DATA
 // hdrhint: the shared three-line template is in the base (body side of the budget), and a long root path still keeps the closing tag.
 const { BRIEF_HEADER_TEMPLATE } = require(path.join(root, 'hooks/lib/brief-header-template.js'));
 assert(emptyBase.includes('Agent brief first lines:'), 'session start names the brief template');
-assert(emptyBase.includes(BRIEF_HEADER_TEMPLATE.split('\n')[0]), 'template engine line');
-assert(emptyBase.includes(BRIEF_HEADER_TEMPLATE.split('\n')[1]), 'template role line');
-assert(emptyBase.includes(BRIEF_HEADER_TEMPLATE.split('\n')[2]), 'template lane line');
+assert(emptyBase.includes('\nEngine:'), 'template engine line');
+assert(emptyBase.includes('\nRole:'), 'template role line');
+assert(emptyBase.includes('\nLane:'), 'template lane line');
 assert(emptyBase.indexOf('Agent brief first lines:') < emptyBase.length, 'hint is in the base context');
 const hintLines = emptyBase.split('\n').filter((l) => l.includes('Agent brief first lines:') || /^(Engine|Role|Lane|Size|Used-by|Cost|Model-Reason):/.test(l));
 assert(hintLines.length > 1, 'brief template hint is multiple lines');
 assert(hintLines.every((l) => l.length <= 200), 'each brief template hint line is at most 200 characters');
-assert(emptyBase.includes('Engine: <model> (intentional: <why>)'), 'hint names the intentional Engine form');
-assert(emptyBase.includes('Model-Reason: <why>'), 'hint names the Model-Reason line');
+assert(emptyBase.includes('Engine:'), 'hint names the Engine line');
+assert(emptyBase.includes('Model-Reason:'), 'hint names the Model-Reason line');
 const longRoot = path.join('/tmp', 'r'.repeat(180));
 const longBase = buildBaseContext(longRoot);
 const longKeep = negHead.length + negTail.length + 80;

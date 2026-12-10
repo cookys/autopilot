@@ -172,6 +172,52 @@ test('8 dist max: 200k samples must not overflow the stack, empty stays null', (
   assert.deepStrictEqual(M.dist([], [50]), { n: 0, p50: null, max: null });
 });
 
+test('10 zero-length intervals count as concurrency 1; markdown has no raw null', () => {
+  const f = fixture();
+  fs.writeFileSync(path.join(f.runs, 'z0.manifest.json'), JSON.stringify({
+    run_id: 'r-qwen0', role: 'implementer', runner: 'local', model: 'Qwen3-27B',
+    started_epoch: NOW - 50, ended_epoch: NOW - 50, final_status: 'committed',
+  }));
+  const r = M.buildStats(opts(f));
+  const c = r.engines['local-27b'].concurrency;
+  assert.strictEqual(c.intervals, 1);
+  assert.strictEqual(c.peak, 1);
+  assert.strictEqual(c.typical, null);
+  const md = M.renderMd(r);
+  assert.ok(!md.includes('null'), md);
+  assert.ok(md.includes('—/1'));
+});
+
+test('11 ledger per_request_tokens feeds per_request_receipt and leaves per_run unchanged', () => {
+  const f = fixture();
+  const row = (o) => JSON.stringify(Object.assign({ role: 'implementer' }, o)) + '\n';
+  fs.appendFileSync(path.join(f.state, 'dispatch-usage-202612.jsonl'),
+    row({
+      run_id: 'r-glm1', runner: 'local', model: 'GLM-5.3-Flash-NVFP4', status: 'committed',
+      started_at: NOW - 1000, ended_at: NOW - 500, wall_secs: 500,
+      usage: { input_tokens: 1000, output_tokens: 100, cache_read_input_tokens: 3000 },
+      per_request_tokens: [
+        { model: 'glm', ts: NOW - 800, input_tokens: 100, cached_input_tokens: 40, output_tokens: 10, stream: true },
+        { model: null, ts: null, input_tokens: null, cached_input_tokens: null, output_tokens: null, stream: true },
+      ],
+    }));
+  const before = M.buildStats(opts(fixture()));
+  const r = M.buildStats(opts(f));
+  const g = r.engines['local-glm'];
+  assert.strictEqual(g.per_request_receipt.n, 2);
+  assert.strictEqual(g.per_request_receipt.n_usage_null, 1);
+  assert.strictEqual(g.per_request_receipt.n_runs_with_receipt, 1);
+  assert.strictEqual(g.per_request_receipt.input_tokens.n, 1);
+  assert.strictEqual(g.per_request_receipt.input_tokens.p50, 100);
+  assert.strictEqual(g.per_request_receipt.input_tokens.p90, 100);
+  assert.strictEqual(g.per_request_receipt.input_tokens.max, 100);
+  assert.strictEqual(g.per_request_receipt.cached_input_tokens.max, 40);
+  assert.strictEqual(g.per_request_receipt.output_tokens.max, 10);
+  assert.deepStrictEqual(g.per_run, before.engines['local-glm'].per_run);
+  assert.ok(g.missing.includes('per_request_receipt_missing') === false);
+  assert.ok(r.engines.grok.missing.includes('per_request_receipt_missing'));
+});
+
 test('9 negative control: transcript data suppresses sonnet missing codes', () => {
   const f = fixture();
   const r = M.buildStats(opts(f));
@@ -181,4 +227,136 @@ test('9 negative control: transcript data suppresses sonnet missing codes', () =
   assert.ok(!s.missing.includes('reasoning_tokens_missing'), 'missing=' + s.missing.join(','));
   assert.ok(s.missing.includes('per_run_usage_tokens_missing')); // ledger really has no usage rows
   assert.ok(r.engines.grok.missing.includes('num_turns_missing')); // no transcripts there: still flagged
+});
+
+// ---- size grouping, per-call / per-task grouping (BL: manifest-size) ----
+// RED on the base: no by_size / group keys, manifest size ignored, receipt calls of heterogeneous engines not in a distribution.
+function sizeFixture() {
+  const f = fixture();
+  const w = (n, o) => fs.writeFileSync(path.join(f.runs, n), JSON.stringify(o));
+  // size from manifest top-level, from brief_header, invalid value, absent
+  w('s1.manifest.json', { run_id: 'r-s1', role: 'implementer', runner: 'grok', model: 'grok-4.7', started_epoch: NOW - 900, ended_epoch: NOW - 800, size: 'M' });
+  w('s2.manifest.json', { run_id: 'r-s2', role: 'implementer', runner: 'grok', model: 'grok-4.7', started_epoch: NOW - 900, ended_epoch: NOW - 800, brief_header: { size: 'S' } });
+  w('s3.manifest.json', { run_id: 'r-s3', role: 'implementer', runner: 'grok', model: 'grok-4.7', started_epoch: NOW - 900, ended_epoch: NOW - 800, size: 'HUGE' });
+  w('s4.manifest.json', { run_id: 'r-s4', role: 'implementer', runner: 'codex', model: 'gpt-6.2-terra', started_epoch: NOW - 900, ended_epoch: NOW - 800 });
+  // the sonnet transcripts' run rows: toolu_impl1 is size M via the ledger row
+  const lf = path.join(f.state, 'dispatch-usage-202612.jsonl');
+  const rq = (i, c, o) => ({ input_tokens: i, cached_input_tokens: c, output_tokens: o });
+  const row = (o) => JSON.stringify(Object.assign({ role: 'implementer' }, o)) + '\n';
+  fs.appendFileSync(lf,
+    row({ run_id: 'toolu_impl1', runner: 'claude-native', model: 'sonnet', status: 'committed', started_at: NOW - 600, size: 'M' }) +
+    row({ run_id: 'r-s1', runner: 'grok', model: 'grok-4.7', status: 'committed', started_at: NOW - 900, per_request_tokens: [rq(100, 50, 10), rq(300, 100, 20), { }] }) +
+    row({ run_id: 'r-s4', runner: 'codex', model: 'gpt-6.2-terra', status: 'committed', started_at: NOW - 900, per_request_tokens: [rq(1000, 0, 5)] }));
+  return f;
+}
+
+test('10 size: manifest size, brief_header size and ledger size are read; invalid or absent -> 未標 group', () => {
+  const r = M.buildStats(opts(sizeFixture()));
+  const g = r.engines.grok.by_size;
+  assert.deepStrictEqual(Object.keys(g).sort(), ['M', 'S', M.UNLABELED].sort());
+  assert.strictEqual(g.M.n_runs, 1); assert.strictEqual(g.S.n_runs, 1);
+  assert.strictEqual(g[M.UNLABELED].n_runs, 2); // r-grok1 (no size) + HUGE, never guessed into a size
+  assert.strictEqual(r.engines['codex-terra'].by_size[M.UNLABELED].n_runs, 1);
+  assert.deepStrictEqual(Object.keys(r.by_size).sort(), ['M', 'S', M.UNLABELED].sort());
+  assert.strictEqual(M.SIZES.join(), 'XS,S,M,L,XL');
+});
+
+test('11 grouping: receipt calls of heterogeneous engines feed the per-call distribution; per-task peak, cumulative, reqs', () => {
+  const r = M.buildStats(opts(sizeFixture()));
+  const m = r.engines.grok.by_size.M; // one run, receipt (grok: input includes cached): 100, 300, and one usage-less row
+  assert.strictEqual(m.call_input.n, 2); assert.strictEqual(m.call_input.max, 300); assert.strictEqual(m.call_input.p50, 100);
+  assert.strictEqual(m.n_usage_null, 1);
+  assert.strictEqual(m.task_peak_input.max, 300); assert.strictEqual(m.task_cum_input.max, 400); assert.strictEqual(m.task_reqs.max, 2);
+  assert.strictEqual(r.engines['codex-terra'].group.task_cum_input.max, 1000);
+  // transcripts: size M comes from the ledger row of toolu_impl1; the other agent stays unlabeled
+  const sm = r.engines['sonnet-subagent'].by_size;
+  assert.strictEqual(sm.M.n_transcripts, 1); assert.strictEqual(sm[M.UNLABELED].n_transcripts, 1);
+  assert.strictEqual(sm.M.task_peak_input.max, 2110); assert.strictEqual(sm.M.task_cum_input.max, 1002 + 2110); assert.strictEqual(sm.M.task_reqs.max, 2);
+  assert.strictEqual(sm.M.call_input.n, 2);
+  // whole-engine group equals the sum of its size groups
+  assert.strictEqual(r.engines['sonnet-subagent'].group.call_input.n, 4);
+  // overall by_size M = grok M run + sonnet M transcript
+  assert.strictEqual(r.by_size.M.n_runs + r.by_size.M.n_transcripts, r.engines.grok.by_size.M.n_runs + r.engines['sonnet-subagent'].by_size.M.n_runs + 1);
+});
+
+test('12 md and json outputs carry the size groups; numbers only still holds', () => {
+  const r = M.buildStats(opts(sizeFixture()));
+  const md = M.renderMd(r);
+  assert.ok(md.includes('依大小（全引擎）') && md.includes('- M: runs=') && md.includes('- ' + M.UNLABELED + ': runs='));
+  assert.ok(md.includes('- grok / M: '));
+  assert.ok(!/r-s1|toolu_/.test(md + JSON.stringify(r)));
+});
+
+// ---- grok g1 fixes: per-runner cache semantics, one count per task across buckets ----
+test('13 receipt and run input follow the runner family: OpenAI-style input already includes cached, Anthropic adds cache', () => {
+  // RED on the previous version: every runner got input + cached (grok 150 -> 200 would read 250)
+  const rq = (i, c) => ({ input_tokens: i, cached_input_tokens: c, output_tokens: 1 });
+  const g = M.groupMetrics([{ id: 'a', runner: 'grok', receiptReqs: [rq(200, 150)] }, { id: 'b', runner: 'codex', receiptReqs: [rq(300, 100)] }], []);
+  assert.strictEqual(g.call_input.max, 300); assert.strictEqual(g.call_input.p50, 200);
+  assert.strictEqual(g.task_cum_input.max, 300);
+  const cl = M.groupMetrics([{ id: 'c', runner: 'claude-native', receiptReqs: [rq(10, 90)] }], []);
+  assert.strictEqual(cl.call_input.max, 100); // Anthropic: input excludes cache, so add
+  // cached only (no input_tokens) is used as is for an OpenAI-style runner
+  assert.strictEqual(M.groupMetrics([{ id: 'd', runner: 'grok', receiptReqs: [{ cached_input_tokens: 70 }] }], []).call_input.max, 70);
+  // run totals: grok input 1000 with cache_read 800 stays 1000; claude-native input 10 + 800 + 5
+  const run = M.groupMetrics([{ id: 'e', runner: 'grok', input: 1000, cacheRead: 800 }, { id: 'f', runner: 'claude-native', input: 10, cacheRead: 800, cacheCreate: 5 }], []);
+  assert.strictEqual(run.run_input.max, 1000); assert.strictEqual(run.run_input.p50, 815);
+});
+
+test('14 a run with a matched transcript is counted once even when run and transcript fall in different engine buckets, and overall', () => {
+  const f = fixture();
+  // a claude-native run whose model is not sonnet lands in other:claude-native, its transcript in sonnet-subagent
+  fs.writeFileSync(path.join(f.runs, 'fb.manifest.json'), JSON.stringify({ run_id: 'toolu_impl1', role: 'implementer', runner: 'claude-native', model: 'fable', started_epoch: NOW - 600 }));
+  const lf = path.join(f.state, 'dispatch-usage-202612.jsonl');
+  fs.appendFileSync(lf, JSON.stringify({ role: 'implementer', run_id: 'toolu_impl1', runner: 'claude-native', model: 'fable', status: 'committed', started_at: NOW - 600, size: 'S', per_request_tokens: [{ input_tokens: 5, cached_input_tokens: 5, output_tokens: 5 }] }) + '\n');
+  const r = M.buildStats(opts(f));
+  const total = r.by_size.S; // the run is size S; its receipt (one request) must not add to the transcript's two requests
+  assert.strictEqual(total.call_input.n, 2);
+  const eng = Object.values(r.engines).filter((o, i) => !/-wt$/.test(Object.keys(r.engines)[i])).reduce((s, o) => s + (o.by_size.S ? o.by_size.S.call_input.n : 0), 0);
+  assert.strictEqual(eng, 2); // per-engine buckets add up to the same number, no second copy
+  // the transcript inherits the run's size even though the engine label differs
+  assert.strictEqual(r.engines['sonnet-subagent'].by_size.S.n_transcripts, 1);
+});
+
+test('15 a transcript whose toolUseId matches no ledger implementer run is not counted (test 6 filter); a matched run without a size is a null-size row in 未標 and inherits nothing', () => {
+  const r = M.buildStats(opts(sizeFixture()));
+  const sm = r.engines['sonnet-subagent'];
+  assert.strictEqual(sm.n_transcripts, 2); // x1 (toolu_not_impl) matches no run: dropped before grouping, so it cannot inflate any group
+  assert.strictEqual(sm.by_size[M.UNLABELED].n_transcripts, 1); // toolu_impl2: a run with no size -> size null, 未標
+  assert.strictEqual(sm.by_size.M.n_transcripts, 1); // only toolu_impl1 (size M); the sizeless one did not take M
+  assert.strictEqual(r.by_size[M.UNLABELED].n_transcripts, 1);
+});
+
+test('16 join key: a claude-native run_id is the Agent tool_use id, which is also the transcript toolUseId', () => {
+  const g = fs.readFileSync(path.join(__dirname, '..', 'hooks', 'dispatch-model-guard.js'), 'utf8');
+  assert.ok(/const runId = String\(input\.tool_use_id/.test(g) && /run_id: runId,/.test(g)); // the writer of the ledger run_id
+  const f = sizeFixture();
+  const r = M.buildStats(opts(f));
+  assert.strictEqual(r.engines['sonnet-subagent'].by_size.M.n_transcripts, 1); // toolUseId === run id => the transcript took the run's size
+});
+
+test('17 a worktree transcript is counted in sonnet-subagent (only the -wt bucket is a duplicate view): its parent receipt counts once, the -wt bucket adds nothing to totals', () => {
+  const f = fixture(); // toolu_impl1 transcript is a worktree one
+  fs.appendFileSync(path.join(f.state, 'dispatch-usage-202612.jsonl'), JSON.stringify({ role: 'implementer', run_id: 'toolu_impl1', runner: 'claude-native', model: 'sonnet', status: 'committed', started_at: NOW - 600, size: 'S', per_request_tokens: [{ input_tokens: 5, cached_input_tokens: 5, output_tokens: 5 }] }) + '\n');
+  const r = M.buildStats(opts(f));
+  assert.strictEqual(r.engines['sonnet-subagent-wt'].n_transcripts, 1);
+  assert.strictEqual(r.by_size.S.n_transcripts, 1); // not 2: the -wt copy is excluded from totals
+  assert.strictEqual(r.by_size.S.call_input.n, 2); // transcript's 2 requests only; the receipt row is not a third
+});
+
+test('18 a request with a missing cache field counts as 0 and never turns the distributions into NaN', () => {
+  const g = M.groupMetrics([], [{ toolUseId: 'x', reqs: [{ in: 5, out: 1 }, { in: 7, cr: 3, cc: 2, out: 1 }] }]);
+  assert.strictEqual(g.call_input.max, 12); assert.strictEqual(g.call_input.p50, 5);
+  assert.strictEqual(g.task_cum_input.max, 17);
+});
+
+test('19 explicit top-level size:null in a new manifest lands in 未標 even when brief_header.size is present', () => {
+  const f = fixture();
+  fs.writeFileSync(path.join(f.runs, 'sn.manifest.json'), JSON.stringify({
+    run_id: 'r-explicit-null', role: 'implementer', runner: 'grok', model: 'grok-4.7',
+    started_epoch: NOW - 200, ended_epoch: NOW - 150, size: null, brief_header: { size: 'S' },
+  }));
+  const r = M.buildStats(opts(f));
+  assert.strictEqual(r.engines.grok.by_size.S, undefined);
+  assert.strictEqual(r.engines.grok.by_size[M.UNLABELED].n_runs, 2); // r-grok1 + r-explicit-null
 });

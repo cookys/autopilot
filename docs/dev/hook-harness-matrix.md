@@ -58,16 +58,18 @@ In `hooks/harness-support-evidence.json`, a `fired` row (a probe run saw the eve
 | `pm-output-cap` | PostToolUse<br>未驗證 | — | — | — |
 | `pm-p0-stop-gate` | Stop<br>未驗證 | — | — | — |
 | `pm-resume-stop` | Stop<br>未驗證 | — | — | — |
-| `pm-terminal-call-guard` | PreToolUse<br>未驗證 | — | — | — |
+| `pm-terminal-call-guard` | PostToolUse, PreToolUse<br>未驗證 | — | — | — |
 | `post-compact` | — | PostCompact<br>已打包（未驗證觸發）: PostCompact 2026-08-05 | — | — |
 | `post-tool-chain` | PostToolUse, PreToolUse<br>未驗證 | — | — | — |
 | `promise-needs-id-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `residue-auto-reap` | SessionStart<br>未驗證 | — | — | — |
+| `rolling-input-record` | UserPromptSubmit<br>未驗證 | — | — | — |
 | `runs-watch-autostart` | SessionStart<br>未驗證 | — | — | — |
 | `secret-output-redact` | PostToolUse<br>未驗證 | — | — | — |
 | `session-handoff` | SessionEnd<br>未驗證 | — | — | — |
 | `session-mode-end` | SessionEnd<br>未驗證 | — | — | — |
 | `session-mode-refresh` | UserPromptSubmit<br>未驗證 | — | — | — |
+| `session-poll-warn` | PreToolUse<br>未驗證 | — | — | — |
 | `session-start` | SessionStart<br>未驗證 | — | — | — |
 | `session-tasks` | PostToolUse, TaskCompleted, TaskCreated<br>未驗證 | — | — | — |
 | `state-checkpoint` | PostCompact, PreCompact<br>未驗證 | — | — | — |
@@ -75,9 +77,12 @@ In `hooks/harness-support-evidence.json`, a `fired` row (a probe run saw the eve
 | `subagent-budget` | PostToolUse, PreToolUse, SubagentStop<br>未驗證 | — | — | — |
 | `subagent-fleet-task` | PostToolUse, SessionEnd, SessionStart, SubagentStop<br>未驗證 | — | — | — |
 | `subagent-refill` | PreToolUse, SubagentStart, SubagentStop<br>未驗證 | — | — | — |
+| `subagent-self-cap` | PostToolUse<br>未驗證 | — | — | — |
 | `suggest-compact` | PostToolUse<br>未驗證 | — | — | — |
+| `task-boundary-clear` | PostToolUse, Stop<br>未驗證 | — | — | — |
 | `unmerged-ship-advisory` | Stop<br>未驗證 | — | — | — |
 | `version-drift-check` | SessionStart<br>未驗證 | — | — | — |
+| `waiting-on-remind` | PostToolUse<br>未驗證 | — | — | — |
 | `waiting-typed-guard` | PreToolUse<br>未驗證 | — | — | — |
 
 `opt-in-multiplexer` hosts the opt-in PreToolUse / PostToolUse / Stop stems for Claude Code; their tiers are in `scripts/check-hook-inventory.js`. `post-tool-chain` hosts the PostToolUse stems named in its hooks.json command (one process instead of several).

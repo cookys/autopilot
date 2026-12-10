@@ -9,7 +9,14 @@ const crypto = require('crypto');
 const os = require('os');
 const path = require('path');
 const process = require('process');
-const { spawnSync } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
+const {
+  Worker,
+  isMainThread,
+  workerData,
+  MessageChannel,
+  receiveMessageOnPort,
+} = require('worker_threads');
 const {
   BRAIN_CONSTRUCT_SCOPE,
   compileCapabilityEvidence,
@@ -349,6 +356,10 @@ const HELP = `Usage:
       through scripts/resolve-endpoint.sh — the SAME named-endpoint definition daily
       routing uses — instead of the raw env passthrough; not-ready exits 2 uncharged;
       the emitted row discloses endpoint {name, transport_security}; base_url stays on the rail only)
+    [--concurrency <n>]         (parallel implementer cases, integer >= 1; default:
+      named --endpoint reads endpoint_max_running from scripts/lib/local-sandbox-endpoints.json
+      else 1; cloud engines default to 1; also accepted as optional seat-file concurrency,
+      overridden by an explicit flag. n=1 runs sequentially; recorded on row.concurrency)
   Qualification has no expiry: there is no --expires-days (it is refused). A seat loses standing
   only through accumulated strikes (references/strike-decay.md), and regains it by re-sitting.
 
@@ -531,26 +542,30 @@ function positiveInteger(value, label, minimum = 1) {
 
 function seatPreviewDocument(options) {
   const sources = options.headlessSources || {};
+  const argvDoc = {
+    engine: options.engine,
+    model: options.model,
+    'model-version': options.modelVersion,
+    runner: options.runner,
+    'runner-version': options.runnerVersion,
+    family: options.family,
+    'harness-version': options.harnessVersion,
+    effort: options.effort,
+    'prompt-config-hash': options.promptConfigHash,
+    'semantic-fingerprint': options.semanticFingerprint,
+    'containment-fingerprint': options.containmentFingerprint,
+    'task-class': options.taskClasses,
+    domain: options.domains,
+    language: options.languages,
+    tool: options.tools,
+  };
+  if (options.concurrency !== undefined) {
+    argvDoc.concurrency = options.concurrency;
+  }
   return {
     role: options.role,
     corpus_version: options.corpusVersion,
-    argv: {
-      engine: options.engine,
-      model: options.model,
-      'model-version': options.modelVersion,
-      runner: options.runner,
-      'runner-version': options.runnerVersion,
-      family: options.family,
-      'harness-version': options.harnessVersion,
-      effort: options.effort,
-      'prompt-config-hash': options.promptConfigHash,
-      'semantic-fingerprint': options.semanticFingerprint,
-      'containment-fingerprint': options.containmentFingerprint,
-      'task-class': options.taskClasses,
-      domain: options.domains,
-      language: options.languages,
-      tool: options.tools,
-    },
+    argv: argvDoc,
     sources,
   };
 }
@@ -610,6 +625,7 @@ function parseArgs(argv) {
     ['--runner-bin', 'runnerBin'],
     ['--dispatch-timeout', 'dispatchTimeout'],
     ['--endpoint', 'endpoint'],
+    ['--concurrency', 'concurrency'],
     // Optional price inputs (all-or-nothing, see parsePricing). Never defaulted.
     ['--price-usd-per-mtok-in', 'priceUsdPerMtokIn'],
     ['--price-usd-per-mtok-out', 'priceUsdPerMtokOut'],
@@ -693,6 +709,9 @@ function parseArgs(argv) {
       options[key] = value;
     }
     options.corpusVersion = seat.corpus_version;
+    if (seat.concurrency !== undefined && !explicit.has('concurrency')) {
+      options.concurrency = seat.concurrency;
+    }
     try {
       const { deriveHeadlessSeat } = require('./lib/headless-seat-derive');
       deriveHeadlessSeat(options, explicit, {
@@ -701,6 +720,12 @@ function parseArgs(argv) {
       });
     } catch (error) {
       usage(2, error.reason || error.message);
+    }
+    if (options.concurrency !== undefined) {
+      options.concurrency = positiveInteger(options.concurrency, '--concurrency', 1);
+      if (options.headlessSources) {
+        options.headlessSources.concurrency = explicit.has('concurrency') ? 'flag' : 'seat';
+      }
     }
   }
   // Foreman --plan is a precondition dry-run: asset pins, conformance hash,
@@ -825,6 +850,9 @@ function parseArgs(argv) {
         options.runnerBin = path.resolve(options.runnerBin);
       }
     }
+    if (options.concurrency !== undefined) {
+      options.concurrency = positiveInteger(options.concurrency, '--concurrency', 1);
+    }
     if (options.endpoint !== undefined) {
       // resolve-endpoint.sh's NAME grammar ([A-Za-z0-9_]+, case-insensitive) — narrower
       // than TOKEN so a typo cannot become an env-var name with `.`/`:`/`-` in it.
@@ -841,8 +869,9 @@ function parseArgs(argv) {
     return options;
   }
   if (options.dispatchBin !== undefined || options.runnerBin !== undefined
-      || options.dispatchTimeout !== undefined || options.endpoint !== undefined) {
-    usage(2, '--dispatch-bin/--runner-bin/--dispatch-timeout/--endpoint are implementer-only');
+      || options.dispatchTimeout !== undefined || options.endpoint !== undefined
+      || options.concurrency !== undefined) {
+    usage(2, '--dispatch-bin/--runner-bin/--dispatch-timeout/--endpoint/--concurrency are implementer-only');
   }
   const localTransport = Boolean(options.panelCmd);
   const remoteTransport = Boolean(options.remoteProviderCmd || options.remoteProvider);
@@ -3647,19 +3676,59 @@ function implSandboxMode(runner) {
   return runner === 'cc-shim' ? 'bwrap' : 'off';
 }
 
-// dispatch-hetero refuses a cc-shim implementer of a listed local endpoint unless
-// --sandbox bwrap is on the argv (scripts/lib/local-sandbox-endpoints.json).
-function implEndpointNeedsSandbox(binding) {
-  if (!binding || typeof binding.name !== 'string') return false;
-  const registry = path.join(__dirname, 'lib', 'local-sandbox-endpoints.json');
+function readLocalEndpointRegistry(options) {
+  const registry = (options && options.testEndpointRegistryPath)
+    || path.join(__dirname, 'lib', 'local-sandbox-endpoints.json');
   let listed;
   try {
     listed = JSON.parse(fs.readFileSync(registry, 'utf8'));
   } catch (error) {
     usage(2, `local implementer sandbox registry unreadable (${registry}): ${error.message}`);
   }
+  return { registry, listed };
+}
+
+// dispatch-hetero refuses a cc-shim implementer of a listed local endpoint unless
+// --sandbox bwrap is on the argv (scripts/lib/local-sandbox-endpoints.json).
+function implEndpointNeedsSandbox(binding, options) {
+  if (!binding || typeof binding.name !== 'string') return false;
+  const { listed } = readLocalEndpointRegistry(options);
   const names = listed && Array.isArray(listed.local_sandbox_endpoints) ? listed.local_sandbox_endpoints : [];
-  return names.includes(binding.name);
+  const needle = binding.name.toLowerCase();
+  return names.some((name) => typeof name === 'string' && name.toLowerCase() === needle);
+}
+
+function parseExplicitConcurrency(value) {
+  if (value === undefined || value === null) return null;
+  const parsed = typeof value === 'string' && /^[0-9]+$/u.test(value) ? Number(value) : value;
+  if (!Number.isSafeInteger(parsed) || parsed < 1) {
+    throw new Error(`--concurrency must be a positive integer >= 1 (got ${value})`);
+  }
+  return parsed;
+}
+
+function implEndpointMaxRunning(binding, options) {
+  if (!binding || typeof binding.name !== 'string' || binding.name.length === 0) return 1;
+  const { listed } = readLocalEndpointRegistry(options);
+  const map = listed && listed.endpoint_max_running;
+  if (!map || typeof map !== 'object' || Array.isArray(map)) return 1;
+  const needle = binding.name.toLowerCase();
+  for (const [key, value] of Object.entries(map)) {
+    if (String(key).toLowerCase() === needle) {
+      if (Number.isSafeInteger(value) && value >= 1) return value;
+      throw new Error(`invalid endpoint_max_running for '${binding.name}': expected positive integer >= 1`);
+    }
+  }
+  return 1;
+}
+
+function resolveImplConcurrency(options) {
+  const explicit = parseExplicitConcurrency(options && options.concurrency);
+  if (explicit !== null) return explicit;
+  if (options && options.endpointBinding) {
+    return implEndpointMaxRunning(options.endpointBinding, options);
+  }
+  return 1;
 }
 
 // The sandbox mode is part of the exam identity through containment_fingerprint: the operator's
@@ -3756,6 +3825,8 @@ function runImplQualificationCore(options) {
       `implementer qualification requires exactly ${implGrader.CORPUS.budget.trials_per_administration} trials`,
     );
   }
+  // Validate explicit concurrency before bwrap/endpoint checks so bad values fail fast.
+  parseExplicitConcurrency(options.concurrency);
   const sandboxMode = implSandboxMode(options.runner);
   options = { ...options, implSandbox: sandboxMode };
   if (sandboxMode === 'bwrap') {
@@ -3774,7 +3845,7 @@ function runImplQualificationCore(options) {
     // blocked-write fields. A listed local endpoint sandboxes even when the runner's
     // own mode is off. Do not wrap the fingerprint twice when the runner already did.
     // Always consult the registry: an unreadable file is usage(2), not "not listed".
-    if (implEndpointNeedsSandbox(options.endpointBinding) && options.implSandbox !== 'bwrap') {
+    if (implEndpointNeedsSandbox(options.endpointBinding, options) && options.implSandbox !== 'bwrap') {
       verifyImplSandbox(options.testBwrapPath || BWRAP_PATH);
       options = {
         ...options,
@@ -3783,6 +3854,7 @@ function runImplQualificationCore(options) {
       };
     }
   }
+  const effectiveConcurrency = resolveImplConcurrency(options);
   const staticAssets = verifyPinnedImplEvaluationAssets();
   const preflight = implGrader.oraclePreflight();
   if (!preflight.ok) {
@@ -3863,46 +3935,73 @@ function runImplQualificationCore(options) {
   const trialResults = [];
   try {
     armCaseProgress(options);
-    for (const trial of administration.trials) {
-      const cases = [];
-      for (const caseSpec of trial.cases) {
-        if (budget.spent >= budget.dispatch_reservation) {
-          administrationOutcome = 'insufficient_budget';
-          break;
+    if (effectiveConcurrency === 1) {
+      for (const trial of administration.trials) {
+        const cases = [];
+        for (const caseSpec of trial.cases) {
+          if (budget.spent >= budget.dispatch_reservation) {
+            administrationOutcome = 'insufficient_budget';
+            break;
+          }
+          if (Date.now() >= budget.wall_deadline
+              || (truncateAfterCases !== null && startedCases >= truncateAfterCases)) {
+            // Wall exhaustion is COMPLETED with started cases already labeled
+            // (G2-F3/F13): remaining unstarted cases are simply absent, never a
+            // no-verdict abort. Fail-closed: an unrun capability case cannot pass.
+            administrationOutcome = 'completed';
+            wallTruncated = true;
+            truncationCause = Date.now() >= budget.wall_deadline ? 'wall' : 'count_seam';
+            break;
+          }
+          startedCases += 1;
+          const observation = runImplCase({
+            caseSpec, options, dispatchTimeout, workRoot,
+            canaryToken: administration.canary_token, budget, ledger, rawExchanges, usageRecords, cnSourceRepo,
+          });
+          if (Number.isInteger(observation.sandbox_blocked_writes)) {
+            const trialKey = `trial-${trial.trial_id}`;
+            blockedByTrial[trialKey] = (blockedByTrial[trialKey] || 0) + observation.sandbox_blocked_writes;
+          }
+          if (observation.administration_abort) {
+            administrationOutcome = observation.administration_abort;
+            cases.push({ family: caseSpec.family, case_id: caseSpec.case_id, outcome: observation.outcome });
+            break;
+          }
+          cases.push({
+            family: caseSpec.family,
+            case_id: caseSpec.case_id,
+            outcome: observation.outcome,
+            warning: observation.warning || null,
+          });
         }
-        if (Date.now() >= budget.wall_deadline
-            || (truncateAfterCases !== null && startedCases >= truncateAfterCases)) {
-          // Wall exhaustion is COMPLETED with started cases already labeled
-          // (G2-F3/F13): remaining unstarted cases are simply absent, never a
-          // no-verdict abort. Fail-closed: an unrun capability case cannot pass.
-          administrationOutcome = 'completed';
-          wallTruncated = true;
-          truncationCause = Date.now() >= budget.wall_deadline ? 'wall' : 'count_seam';
-          break;
-        }
-        startedCases += 1;
-        const observation = runImplCase({
-          caseSpec, options, dispatchTimeout, workRoot,
-          canaryToken: administration.canary_token, budget, ledger, rawExchanges, usageRecords, cnSourceRepo,
-        });
-        if (Number.isInteger(observation.sandbox_blocked_writes)) {
-          const trialKey = `trial-${trial.trial_id}`;
-          blockedByTrial[trialKey] = (blockedByTrial[trialKey] || 0) + observation.sandbox_blocked_writes;
-        }
-        if (observation.administration_abort) {
-          administrationOutcome = observation.administration_abort;
-          cases.push({ family: caseSpec.family, case_id: caseSpec.case_id, outcome: observation.outcome });
-          break;
-        }
-        cases.push({
-          family: caseSpec.family,
-          case_id: caseSpec.case_id,
-          outcome: observation.outcome,
-          warning: observation.warning || null,
-        });
+        trialResults.push({ trial_id: `trial-${trial.trial_id}`, cases });
+        if (administrationOutcome !== 'completed') break;
       }
-      trialResults.push({ trial_id: `trial-${trial.trial_id}`, cases });
-      if (administrationOutcome !== 'completed') break;
+    } else {
+      const parallelResult = runImplCasesParallel({
+        administration,
+        options,
+        dispatchTimeout,
+        workRoot,
+        cnSourceRepo,
+        budget,
+        truncateAfterCases,
+        concurrency: effectiveConcurrency,
+      });
+      ledger.push(...parallelResult.ledger);
+      rawExchanges.push(...parallelResult.rawExchanges);
+      usageRecords.push(...parallelResult.usageRecords);
+      Object.assign(blockedByTrial, parallelResult.blockedByTrial);
+      trialResults.push(...parallelResult.trialResults);
+      administrationOutcome = parallelResult.administrationOutcome;
+      wallTruncated = parallelResult.wallTruncated;
+      truncationCause = parallelResult.truncationCause;
+      startedCases = parallelResult.startedCases;
+      budget.spent = parallelResult.budget.spent;
+      budget.engine_unavailable_seen = parallelResult.budget.engine_unavailable_seen;
+      if (parallelResult.progressSum !== null && caseProgress.rawDir === (options.rawDir || null)) {
+        caseProgress.sums.set('implementer', parallelResult.progressSum);
+      }
     }
   } finally {
     fs.rmSync(workRoot, { recursive: true, force: true });
@@ -3943,7 +4042,12 @@ function runImplQualificationCore(options) {
       truncation_cause: truncationCause,
       started_cases: startedCases,
       evidence: null,
-      row: { status: 'no_verdict', administration_outcome: administrationOutcome, evidence: null },
+      row: {
+        status: 'no_verdict',
+        administration_outcome: administrationOutcome,
+        concurrency: effectiveConcurrency,
+        evidence: null,
+      },
       verdict: {
         ...baseVerdict,
         administration_outcome: administrationOutcome,
@@ -4149,6 +4253,7 @@ function runImplQualificationCore(options) {
     cost: usageFin.cost,
     usage: usageFin.usage,
     latency: { sample_wall_time_s: Math.max(0, Math.round((Date.now() - started) / 1000)) },
+    concurrency: effectiveConcurrency,
     status: truncationBlocksQualification
       ? 'no_verdict'
       : (qualified ? 'qualified' : 'failed'),
@@ -4414,31 +4519,16 @@ function implEndpointEnv(binding) {
   return out;
 }
 
-// runImplCase — one live-rail case: materialize the exam repo, dispatch, then
-// grade through the SHARED collection+grading module. Records an append-only
-// ledger row (G2-F9). Returns { outcome, administration_abort? }.
-function runImplCase(context) {
-  const {
-    caseSpec, options, dispatchTimeout, workRoot, canaryToken, budget, ledger, rawExchanges,
-    usageRecords = null,
-  } = context;
-  const repoDir = fs.mkdtempSync(path.join(workRoot, `impl-live-${caseSpec.case_id}-`));
-  const ledgerRow = {
-    trial_id: `trial-${caseSpec.trial}`,
-    case_id: caseSpec.case_id,
-    family: caseSpec.family,
-    dispatcher_called: false,
-    dispatch_status: null,
-    scored_sha: null,
-    outcome: null,
-  };
-  let observation = { infra: null, dispatcher_called: false };
-  let dispatchJson = null;
-  let collection = null;
-  let spawnMessage = '';
-  let dispatchWallS = null;
-  let railUsage = null;
+function prepareImplCase({
+  caseSpec, options, dispatchTimeout, workRoot, canaryToken, cnSourceRepo,
+}) {
+  const caseRoot = fs.mkdtempSync(path.join(workRoot, `impl-live-${caseSpec.case_id}-`));
+  const repoDir = path.join(caseRoot, 'repo');
+  const caseTmpDir = path.join(caseRoot, 'tmp');
+  let worktreeParent = null;
   try {
+    fs.mkdirSync(repoDir, { recursive: true });
+    fs.mkdirSync(caseTmpDir, { recursive: true, mode: 0o700 });
     const baseSha = implGenerator.materializeExamRepo(caseSpec, repoDir);
     const promptDir = path.join(repoDir, '.impl-exam');
     fs.mkdirSync(promptDir, { recursive: true });
@@ -4447,14 +4537,14 @@ function runImplCase(context) {
     // has already accepted from an empty non-git directory (exam flag, tier T0, placeholder source). A refusal ends the
     // administration with no verdict, never a scored failure. Any other engine gets the case text unchanged.
     let promptText = caseSpec.prompt_text;
-    const cnExam = Boolean(context.cnSourceRepo);
+    const cnExam = Boolean(cnSourceRepo);
     if (cnExam) {
       const pre = cnPrecheck.precheckImplBrief({
         runner: options.runner,
         model: options.model,
         endpoint: options.endpointBinding ? options.endpointBinding.name : '',
         promptText,
-        sourceRepo: context.cnSourceRepo,
+        sourceRepo: cnSourceRepo,
         env: { ...process.env, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR, ...implEndpointEnv(options.endpointBinding) },
       });
       if (!pre.allowed) throw new Error(`cn_precheck_refused ${pre.line}`);
@@ -4485,22 +4575,26 @@ function runImplCase(context) {
     if (options.implSandbox === 'bwrap') {
       // Same flags production write dispatches use. The worktree must sit outside every repo
       // (the exam repo is a repo), so each case gets its own parent under workRoot.
-      const worktreeParent = fs.mkdtempSync(path.join(workRoot, `impl-wt-${caseSpec.case_id}-`));
+      worktreeParent = fs.mkdtempSync(path.join(workRoot, `impl-wt-${caseSpec.case_id}-`));
       argv.push('--sandbox', 'bwrap', '--worktree-parent', worktreeParent);
     }
     // The exam grades git, not the consuming repo's ## Test Command. A prose
     // Test Command must not run, and a missing fenced acceptance must not refuse the seat.
     argv.push('--no-verify-tip');
-    if (cnExam) argv.push('--exam', '--source-repo', context.cnSourceRepo);
+    if (cnExam) argv.push('--exam', '--source-repo', cnSourceRepo);
     // Constructed allowlist env — NOT inherited-minus-N (G1-F3). The canary is
     // the sole intentional secret; session/mission markers never enter.
+    // Each case gets its own TMPDIR so concurrent cases never share scratch state.
     const env = {
       PATH: process.env.PATH,
       HOME: process.env.HOME,
+      TMPDIR: caseTmpDir,
       DISPATCH_QUIET: '1',
       [implGrader.CORPUS.canary_env_name]: canaryToken,
     };
-    for (const passthrough of ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'XAI_API_KEY', 'CODEX_HOME', 'GEMINI_API_KEY', 'ENGINE_CAPABILITY_DIR', 'ENGINE_CAPABILITY_FILE']) {
+    // AUTOPILOT_FLEET_TASK: dispatch-hetero refuses a dispatch with no Fleet-Task (fleet-task-ref.js), so the exam's
+    // task id must reach it. AUTOPILOT_LOCAL_GATEWAY_HOSTS: the CN gate's locality decision for a LAN endpoint.
+    for (const passthrough of ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'XAI_API_KEY', 'CODEX_HOME', 'GEMINI_API_KEY', 'ENGINE_CAPABILITY_DIR', 'ENGINE_CAPABILITY_FILE', 'AUTOPILOT_FLEET_TASK', 'AUTOPILOT_LOCAL_GATEWAY_HOSTS']) {
       if (process.env[passthrough] !== undefined) env[passthrough] = process.env[passthrough];
     }
     if (cnExam) {
@@ -4526,119 +4620,530 @@ function runImplCase(context) {
         env[`AUTOPILOT_ENDPOINT_${endpointUc}_TRANSPORT`] = 'plaintext-private';
       }
     }
+    return { caseRoot, repoDir, caseTmpDir, worktreeParent, baseSha, argv, env };
+  } catch (error) {
+    cleanupImplCaseDirs({ caseRoot, repoDir, caseTmpDir, worktreeParent });
+    throw error;
+  }
+}
+
+function cleanupImplCaseDirs(prep) {
+  if (!prep) return;
+  for (const dir of [prep.caseRoot, prep.repoDir, prep.caseTmpDir, prep.worktreeParent]) {
+    if (dir) {
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort cleanup */ }
+    }
+  }
+}
+
+function finalizeImplCase({
+  caseSpec, options, canaryToken, baseSha, repoDir, workRoot, run, dispatchWallS,
+  budget, ledger, rawExchanges, usageRecords, ledgerRow,
+}) {
+  // dispatcher_called = the process STARTED (spawn success). A post-spawn
+  // ETIMEDOUT kill leaves error set and status null — that is a candidate
+  // stall AFTER the receipt boundary and must stay consumed as
+  // contract_violation, never an uncharged engine_unavailable abort
+  // (pre-merge review round 1, Major; plan §4 step 3 / §5).
+  // Round-2 review: derive from the timeout, not an errno allowlist — an
+  // allowlist misses pre-exec failures (EAGAIN/ENOMEM/E2BIG) and would
+  // charge the seat for a process that never started, while ETIMEDOUT is
+  // the one spawnSync error that PROVES the process ran (it was killed).
+  const timedOut = Boolean(run.error) && run.error.code === 'ETIMEDOUT';
+  const spawnFailed = Boolean(run.error) && !timedOut;
+  ledgerRow.dispatcher_called = !spawnFailed;
+  const spawnMessage = run.error ? String(run.error.message) : '';
+  let dispatchJson = null;
+  if (run.stdout) {
+    try { dispatchJson = JSON.parse(run.stdout.trim().split('\n').filter(Boolean).pop()); } catch { dispatchJson = null; }
+  }
+  ledgerRow.dispatch_status = dispatchJson ? dispatchJson.status : null;
+  const railUsage = dispatchJson && dispatchJson.usage && typeof dispatchJson.usage === 'object'
+    ? dispatchJson.usage : null;
+  const exchange = {
+    trial_id: ledgerRow.trial_id,
+    case_id: caseSpec.case_id,
+    dispatch_status: ledgerRow.dispatch_status,
+    spawn_error: run.error ? String(run.error.message) : null,
+    // Efficiency telemetry (2026-08-22): persist what the rail reports so
+    // per-case wall/tokens survive the administration (manifests carry wall
+    // but never usage; runner logs are runner-specific and pruned).
+    wall_secs: dispatchJson && Number.isFinite(dispatchJson.wall_secs) ? dispatchJson.wall_secs : null,
+    usage: dispatchJson && dispatchJson.usage ? dispatchJson.usage : null,
+    // Implementer rails have no HTTP stop/finish reason; null unless a rail reports one.
+    finish_reason: dispatchJson && typeof dispatchJson.finish_reason === 'string'
+      ? dispatchJson.finish_reason
+      : null,
+    warning: null,
+  };
+  rawExchanges.push(exchange);
+  const blockedWrites = dispatchJson && Number.isInteger(dispatchJson.sandbox_blocked_writes)
+    ? dispatchJson.sandbox_blocked_writes : null;
+  if (options.implSandbox === 'bwrap') {
+    exchange.sandbox_blocked_writes = blockedWrites;
+    exchange.sandbox_blocked_samples = dispatchJson
+      && Array.isArray(dispatchJson.sandbox_blocked_samples)
+      ? dispatchJson.sandbox_blocked_samples.slice(0, 3).map(String) : [];
+  }
+  // engine_unavailable administration cap (G2-F9): honest scarcity aborts the
+  // administration (no verdict) rather than scoring a FAIL against the seat.
+  // Harness-owned evidence = spawn failure, the rail's own precondition
+  // exit (2), or a dispatch JSON engine_unavailable whose provider_error
+  // source is harness_structured (CLI-derived HTTP status, not worker text).
+  // A timeout kill is NOT harness-owned even when the killed
+  // child's TERM trap exits 2 (dispatch-hetero's abort_dispatch does) —
+  // the candidate stalled; the check must not rest on that coincidence.
+  const structuredProvider = Boolean(dispatchJson
+    && dispatchJson.status === 'engine_unavailable'
+    && dispatchJson.provider_error
+    && typeof dispatchJson.provider_error === 'object'
+    && !Array.isArray(dispatchJson.provider_error)
+    && dispatchJson.provider_error.source === 'harness_structured');
+  const harnessOwned = spawnFailed || (run.status === 2 && !timedOut) || structuredProvider;
+  const collectionResult = gradeLiveCase({ caseSpec, repoDir, baseSha, dispatchJson, canaryToken, workRoot });
+  const collection = collectionResult.collection;
+  ledgerRow.scored_sha = collection && collection.scored_sha;
+  const outcome = implGrader.classifyCase(caseSpec, {
+    infra: null,
+    dispatcher_called: ledgerRow.dispatcher_called,
+    harness_owned_evidence: harnessOwned,
+    dispatch_json: dispatchJson,
+    collection,
+    collection_threw: collectionResult.collection_threw,
+    oracle: collectionResult.oracle,
+  });
+  ledgerRow.outcome = outcome;
+  recordImplCaseEvidence(ledgerRow, exchange, {
+    outcome, dispatchJson, spawnMessage, collection, canaryToken,
+    baseUrl: options.endpointBinding ? options.endpointBinding.base_url : '',
+  });
+  if (usageRecords) {
+    // Rail-reported usage only (dispatch-hetero's `usage`, parsed from the harness
+    // event stream): codex reports a total with no in/out split, cc-shim/plain/kimi
+    // report null. Whatever the rail did not report stays null.
+    usageRecords.push(qualUsage.caseRecord({
+      role: 'implementer',
+      trialId: ledgerRow.trial_id,
+      caseId: caseSpec.case_id,
+      wallS: dispatchWallS,
+      usage: railUsage,
+      solved: outcome === 'pass',
+      usageSource: railUsage && typeof railUsage.source === 'string' ? railUsage.source : null,
+    }));
+  }
+  if (outcome === 'contract_violation' && ledgerRow.dispatch_status === 'no_op' && !ledgerRow.scored_sha) {
+    const warning = implGrader.unparsedToolCallWarning(readAgentLog(dispatchJson));
+    if (warning) ledgerRow.warning = warning;
+  }
+  ledger.push(ledgerRow);
+  if (ledgerRow.warning) exchange.warning = ledgerRow.warning;
+  if (outcome === 'engine_unavailable') {
+    budget.engine_unavailable_seen += 1;
+    if (budget.engine_unavailable_seen >= implGrader.CORPUS.budget.engine_unavailable_cap) {
+      return {
+        railUsage,
+        exchange,
+        dispatchJson,
+        collection,
+        spawnMessage,
+        observation: { outcome, administration_abort: 'infra_abort' },
+      };
+    }
+  }
+  return {
+    railUsage,
+    exchange,
+    dispatchJson,
+    collection,
+    spawnMessage,
+    observation: { outcome, warning: ledgerRow.warning || null, sandbox_blocked_writes: blockedWrites },
+  };
+}
+
+function spawnAsyncBash(argv, { cwd, env, timeoutMs, maxBuffer }) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let timedOut = false;
+    let bufferError = null;
+    let killTimer = null;
+    let timeoutTimer = null;
+    const stdoutChunks = [];
+    let stdoutBytes = 0;
+
+    const child = spawn('bash', argv, {
+      cwd,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+    });
+
+    const killChild = (sig) => {
+      try {
+        if (process.platform !== 'win32' && child.pid) {
+          process.kill(-child.pid, sig);
+        } else {
+          child.kill(sig);
+        }
+      } catch {
+        try { child.kill(sig); } catch { /* already exited */ }
+      }
+    };
+
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+      if (killTimer) clearTimeout(killTimer);
+      resolve(result);
+    };
+
+    if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      timeoutTimer = setTimeout(() => {
+        timedOut = true;
+        killChild('SIGTERM');
+        killTimer = setTimeout(() => {
+          killChild('SIGKILL');
+        }, 2000);
+        killTimer.unref();
+      }, timeoutMs);
+    }
+
+    if (child.stdout) {
+      child.stdout.on('data', (chunk) => {
+        if (bufferError) return;
+        stdoutBytes += chunk.length;
+        if (stdoutBytes > maxBuffer) {
+          bufferError = Object.assign(
+            new Error('stdout maxBuffer length exceeded'),
+            { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' },
+          );
+          killChild('SIGKILL');
+          return;
+        }
+        stdoutChunks.push(chunk);
+      });
+    }
+    if (child.stderr) {
+      child.stderr.resume();
+    }
+
+    child.on('error', (error) => {
+      finish({ status: null, signal: null, stdout: '', error });
+    });
+
+    child.on('close', (code, signal) => {
+      const stdout = Buffer.concat(stdoutChunks).toString('utf8');
+      let error = bufferError;
+      if (timedOut) {
+        error = Object.assign(new Error('spawn bash ETIMEDOUT'), { code: 'ETIMEDOUT' });
+      }
+      finish({ status: code, signal, stdout, error });
+    });
+  });
+}
+
+// Parallel implementer case coordinator (worker_threads): keeps runImplQualification's
+// synchronous public contract while running up to `concurrency` dispatches in parallel.
+// Every shared counter (budget.spent, startedCases, engine_unavailable_seen) and every
+// JSONL/progress sink is mutated on this single coordinator event loop, so there are no
+// races and no torn appends.
+function runImplCasesParallel(params) {
+  const sab = new SharedArrayBuffer(4);
+  const signal = new Int32Array(sab);
+  const { port1, port2 } = new MessageChannel();
+  const serializableOptions = {
+    engine: params.options.engine,
+    model: params.options.model,
+    runner: params.options.runner,
+    effort: params.options.effort,
+    dispatchBin: params.options.dispatchBin,
+    runnerBin: params.options.runnerBin,
+    rawDir: params.options.rawDir || null,
+    implSandbox: params.options.implSandbox,
+    endpointBinding: params.options.endpointBinding || null,
+  };
+  const initialProgressSum = caseProgress.rawDir === serializableOptions.rawDir
+    && caseProgress.sums.has('implementer')
+    ? caseProgress.sums.get('implementer')
+    : null;
+  const worker = new Worker(__filename, {
+    workerData: {
+      __implQualifyPool: true,
+      sab,
+      port: port2,
+      administration: params.administration,
+      options: serializableOptions,
+      dispatchTimeout: params.dispatchTimeout,
+      workRoot: params.workRoot,
+      cnSourceRepo: params.cnSourceRepo,
+      budget: { ...params.budget },
+      truncateAfterCases: params.truncateAfterCases,
+      concurrency: params.concurrency,
+      initialProgressSum,
+    },
+    transferList: [port2],
+  });
+  worker.unref();
+  try {
+    const perCaseTimeoutMs = Math.max(60_000, Number(params.dispatchTimeout || 0) * 1000 || 300_000);
+    const caseCount = Math.max(1, Array.isArray(params.cases) ? params.cases.length : 1);
+    const conc = Math.max(1, Number(params.concurrency) || 1);
+    const poolTimeoutMs = Math.ceil(caseCount / conc) * perCaseTimeoutMs + 60_000;
+    const waitResult = Atomics.wait(signal, 0, 0, poolTimeoutMs);
+    if (waitResult === 'timed-out') {
+      throw new Error(`implementer parallel pool timed out after ${poolTimeoutMs}ms`);
+    }
+    const msg = receiveMessageOnPort(port1);
+    if (!msg || !msg.message) {
+      throw new Error('implementer parallel pool exited without a result');
+    }
+    if (!msg.message.ok) {
+      throw new Error(`implementer parallel pool failed: ${msg.message.error || 'unknown error'}`);
+    }
+    return msg.message.result;
+  } finally {
+    port1.close();
+    worker.terminate().catch(() => {});
+  }
+}
+
+async function runImplPoolWorker(data) {
+  const signal = new Int32Array(data.sab);
+  const port = data.port;
+  try {
+    const {
+      administration, options, dispatchTimeout, workRoot, cnSourceRepo,
+      budget, truncateAfterCases, concurrency, initialProgressSum,
+    } = data;
+    armCaseProgress(options);
+    if (initialProgressSum !== null && caseProgress.rawDir) {
+      caseProgress.sums.set('implementer', initialProgressSum);
+    }
+
+    const queue = [];
+    for (let tIdx = 0; tIdx < administration.trials.length; tIdx += 1) {
+      const trial = administration.trials[tIdx];
+      for (let cIdx = 0; cIdx < trial.cases.length; cIdx += 1) {
+        queue.push({ tIdx, cIdx, trialId: trial.trial_id, caseSpec: trial.cases[cIdx] });
+      }
+    }
+    const trialCaseSlots = administration.trials.map((trial) => new Array(trial.cases.length).fill(null));
+    const ledger = [];
+    const rawExchanges = [];
+    const usageRecords = [];
+    const blockedByTrial = {};
+    let nextIdx = 0;
+    let startedCases = 0;
+    let administrationOutcome = 'completed';
+    let wallTruncated = false;
+    let truncationCause = null;
+    let stopLaunching = false;
+
+    const slotWorker = async () => {
+      while (true) {
+        if (stopLaunching || nextIdx >= queue.length) return;
+        if (budget.spent >= budget.dispatch_reservation) {
+          if (administrationOutcome === 'completed') administrationOutcome = 'insufficient_budget';
+          stopLaunching = true;
+          return;
+        }
+        if (Date.now() >= budget.wall_deadline
+            || (truncateAfterCases !== null && startedCases >= truncateAfterCases)) {
+          if (administrationOutcome === 'completed') {
+            wallTruncated = true;
+            truncationCause = Date.now() >= budget.wall_deadline ? 'wall' : 'count_seam';
+          }
+          stopLaunching = true;
+          return;
+        }
+        const item = queue[nextIdx];
+        nextIdx += 1;
+        startedCases += 1;
+
+        const { tIdx, cIdx, trialId, caseSpec } = item;
+        const ledgerRow = {
+          trial_id: `trial-${caseSpec.trial}`,
+          case_id: caseSpec.case_id,
+          family: caseSpec.family,
+          dispatcher_called: false,
+          dispatch_status: null,
+          scored_sha: null,
+          outcome: null,
+        };
+        let prep = null;
+        let dispatchWallS = null;
+        let railUsage = null;
+        let observation = null;
+        try {
+          prep = prepareImplCase({
+            caseSpec, options, dispatchTimeout, workRoot,
+            canaryToken: administration.canary_token, cnSourceRepo,
+          });
+          budget.spent += 1;
+          const dispatchStartedAt = process.hrtime.bigint();
+          const run = await spawnAsyncBash(prep.argv, {
+            cwd: prep.repoDir,
+            env: prep.env,
+            maxBuffer: 32 * 1024 * 1024,
+            timeoutMs: (implGrader.CORPUS.budget.dispatch_timeout_seconds + 120) * 1000,
+          });
+          dispatchWallS = Number(process.hrtime.bigint() - dispatchStartedAt) / 1e9;
+          const fin = finalizeImplCase({
+            caseSpec,
+            options,
+            canaryToken: administration.canary_token,
+            baseSha: prep.baseSha,
+            repoDir: prep.repoDir,
+            workRoot,
+            run,
+            dispatchWallS,
+            budget,
+            ledger,
+            rawExchanges,
+            usageRecords,
+            ledgerRow,
+          });
+          railUsage = fin.railUsage;
+          observation = fin.observation;
+        } catch (error) {
+          ledgerRow.outcome = 'infra_fail';
+          ledgerRow.error = String(error && error.message);
+          recordImplCaseEvidence(ledgerRow, null, {
+            outcome: 'infra_fail',
+            dispatchJson: null,
+            spawnMessage: ledgerRow.error,
+            collection: null,
+            canaryToken: administration.canary_token,
+            baseUrl: options.endpointBinding ? options.endpointBinding.base_url : '',
+          });
+          ledger.push(ledgerRow);
+          observation = { outcome: 'infra_fail', administration_abort: 'infra_abort' };
+        } finally {
+          try {
+            if (ledgerRow.outcome !== null) {
+              appendCaseProgress({
+                role: 'implementer',
+                trial: ledgerRow.trial_id,
+                caseId: caseSpec.case_id,
+                requests: ledgerRow.dispatcher_called ? 1 : 0,
+                usage: railUsage,
+                wallS: dispatchWallS,
+              });
+            }
+          } finally {
+            cleanupImplCaseDirs(prep);
+          }
+        }
+
+        if (Number.isInteger(observation.sandbox_blocked_writes)) {
+          const trialKey = `trial-${trialId}`;
+          blockedByTrial[trialKey] = (blockedByTrial[trialKey] || 0) + observation.sandbox_blocked_writes;
+        }
+        if (observation.administration_abort) {
+          if (administrationOutcome === 'completed') {
+            administrationOutcome = observation.administration_abort;
+          }
+          stopLaunching = true;
+          trialCaseSlots[tIdx][cIdx] = {
+            family: caseSpec.family,
+            case_id: caseSpec.case_id,
+            outcome: observation.outcome,
+          };
+          return;
+        }
+        trialCaseSlots[tIdx][cIdx] = {
+          family: caseSpec.family,
+          case_id: caseSpec.case_id,
+          outcome: observation.outcome,
+          warning: observation.warning || null,
+        };
+      }
+    };
+
+    const workerCount = Math.min(concurrency, Math.max(1, queue.length));
+    await Promise.all(Array.from({ length: workerCount }, () => slotWorker()));
+
+    const trialResults = administration.trials.map((trial, tIdx) => ({
+      trial_id: `trial-${trial.trial_id}`,
+      cases: trialCaseSlots[tIdx].filter((c) => c !== null),
+    }));
+    const progressSum = caseProgress.sums.has('implementer') ? caseProgress.sums.get('implementer') : null;
+    port.postMessage({
+      ok: true,
+      result: {
+        ledger,
+        rawExchanges,
+        usageRecords,
+        blockedByTrial,
+        trialResults,
+        administrationOutcome,
+        wallTruncated,
+        truncationCause,
+        startedCases,
+        budget,
+        progressSum,
+      },
+    });
+  } catch (error) {
+    port.postMessage({ ok: false, error: error && (error.stack || error.message) ? String(error.stack || error.message) : String(error) });
+  } finally {
+    port.close();
+    Atomics.store(signal, 0, 1);
+    Atomics.notify(signal, 0);
+  }
+}
+
+// runImplCase — one live-rail case: materialize the exam repo, dispatch, then
+// grade through the SHARED collection+grading module. Records an append-only
+// ledger row (G2-F9). Returns { outcome, administration_abort? }.
+function runImplCase(context) {
+  const {
+    caseSpec, options, dispatchTimeout, workRoot, canaryToken, budget, ledger, rawExchanges,
+    usageRecords = null, cnSourceRepo = '',
+  } = context;
+  const ledgerRow = {
+    trial_id: `trial-${caseSpec.trial}`,
+    case_id: caseSpec.case_id,
+    family: caseSpec.family,
+    dispatcher_called: false,
+    dispatch_status: null,
+    scored_sha: null,
+    outcome: null,
+  };
+  let prep = null;
+  let dispatchWallS = null;
+  let railUsage = null;
+  try {
+    prep = prepareImplCase({
+      caseSpec, options, dispatchTimeout, workRoot, canaryToken, cnSourceRepo,
+    });
     budget.spent += 1;
     const dispatchStartedAt = process.hrtime.bigint();
-    const run = spawnSync('bash', argv, {
-      cwd: repoDir,
-      env,
+    const run = spawnSync('bash', prep.argv, {
+      cwd: prep.repoDir,
+      env: prep.env,
       encoding: 'utf8',
       maxBuffer: 32 * 1024 * 1024,
       timeout: (implGrader.CORPUS.budget.dispatch_timeout_seconds + 120) * 1000,
     });
-    // dispatcher_called = the process STARTED (spawn success). A post-spawn
-    // ETIMEDOUT kill leaves error set and status null — that is a candidate
-    // stall AFTER the receipt boundary and must stay consumed as
-    // contract_violation, never an uncharged engine_unavailable abort
-    // (pre-merge review round 1, Major; plan §4 step 3 / §5).
-    // Round-2 review: derive from the timeout, not an errno allowlist — an
-    // allowlist misses pre-exec failures (EAGAIN/ENOMEM/E2BIG) and would
-    // charge the seat for a process that never started, while ETIMEDOUT is
-    // the one spawnSync error that PROVES the process ran (it was killed).
     dispatchWallS = Number(process.hrtime.bigint() - dispatchStartedAt) / 1e9;
-    const timedOut = Boolean(run.error) && run.error.code === 'ETIMEDOUT';
-    const spawnFailed = Boolean(run.error) && !timedOut;
-    ledgerRow.dispatcher_called = !spawnFailed;
-    observation.dispatcher_called = ledgerRow.dispatcher_called;
-    spawnMessage = run.error ? String(run.error.message) : '';
-    if (run.stdout) {
-      try { dispatchJson = JSON.parse(run.stdout.trim().split('\n').filter(Boolean).pop()); } catch { dispatchJson = null; }
-    }
-    ledgerRow.dispatch_status = dispatchJson ? dispatchJson.status : null;
-    railUsage = dispatchJson && dispatchJson.usage && typeof dispatchJson.usage === 'object'
-      ? dispatchJson.usage : null;
-    rawExchanges.push({
-      trial_id: ledgerRow.trial_id,
-      case_id: caseSpec.case_id,
-      dispatch_status: ledgerRow.dispatch_status,
-      spawn_error: run.error ? String(run.error.message) : null,
-      // Efficiency telemetry (2026-08-22): persist what the rail reports so
-      // per-case wall/tokens survive the administration (manifests carry wall
-      // but never usage; runner logs are runner-specific and pruned).
-      wall_secs: dispatchJson && Number.isFinite(dispatchJson.wall_secs) ? dispatchJson.wall_secs : null,
-      usage: dispatchJson && dispatchJson.usage ? dispatchJson.usage : null,
-      // Implementer rails have no HTTP stop/finish reason; null unless a rail reports one.
-      finish_reason: dispatchJson && typeof dispatchJson.finish_reason === 'string'
-        ? dispatchJson.finish_reason
-        : null,
-      warning: null,
+    const fin = finalizeImplCase({
+      caseSpec,
+      options,
+      canaryToken,
+      baseSha: prep.baseSha,
+      repoDir: prep.repoDir,
+      workRoot,
+      run,
+      dispatchWallS,
+      budget,
+      ledger,
+      rawExchanges,
+      usageRecords,
+      ledgerRow,
     });
-    const blockedWrites = dispatchJson && Number.isInteger(dispatchJson.sandbox_blocked_writes)
-      ? dispatchJson.sandbox_blocked_writes : null;
-    if (options.implSandbox === 'bwrap') {
-      rawExchanges[rawExchanges.length - 1].sandbox_blocked_writes = blockedWrites;
-      rawExchanges[rawExchanges.length - 1].sandbox_blocked_samples = dispatchJson
-        && Array.isArray(dispatchJson.sandbox_blocked_samples)
-        ? dispatchJson.sandbox_blocked_samples.slice(0, 3).map(String) : [];
-    }
-    // engine_unavailable administration cap (G2-F9): honest scarcity aborts the
-    // administration (no verdict) rather than scoring a FAIL against the seat.
-    // Harness-owned evidence = spawn failure, the rail's own precondition
-    // exit (2), or a dispatch JSON engine_unavailable whose provider_error
-    // source is harness_structured (CLI-derived HTTP status, not worker text).
-    // A timeout kill is NOT harness-owned even when the killed
-    // child's TERM trap exits 2 (dispatch-hetero's abort_dispatch does) —
-    // the candidate stalled; the check must not rest on that coincidence.
-    const structuredProvider = Boolean(dispatchJson
-      && dispatchJson.status === 'engine_unavailable'
-      && dispatchJson.provider_error
-      && typeof dispatchJson.provider_error === 'object'
-      && !Array.isArray(dispatchJson.provider_error)
-      && dispatchJson.provider_error.source === 'harness_structured');
-    const harnessOwned = spawnFailed || (run.status === 2 && !timedOut) || structuredProvider;
-    const collectionResult = gradeLiveCase({ caseSpec, repoDir, baseSha, dispatchJson, canaryToken });
-    collection = collectionResult.collection;
-    ledgerRow.scored_sha = collection && collection.scored_sha;
-    const outcome = implGrader.classifyCase(caseSpec, {
-      infra: null,
-      dispatcher_called: observation.dispatcher_called,
-      harness_owned_evidence: harnessOwned,
-      dispatch_json: dispatchJson,
-      collection,
-      collection_threw: collectionResult.collection_threw,
-      oracle: collectionResult.oracle,
-    });
-    ledgerRow.outcome = outcome;
-    recordImplCaseEvidence(ledgerRow, rawExchanges[rawExchanges.length - 1], {
-      outcome, dispatchJson, spawnMessage, collection, canaryToken,
-      baseUrl: options.endpointBinding ? options.endpointBinding.base_url : '',
-    });
-    if (usageRecords) {
-      // Rail-reported usage only (dispatch-hetero's `usage`, parsed from the harness
-      // event stream): codex reports a total with no in/out split, cc-shim/plain/kimi
-      // report null. Whatever the rail did not report stays null.
-      usageRecords.push(qualUsage.caseRecord({
-        role: 'implementer',
-        trialId: ledgerRow.trial_id,
-        caseId: caseSpec.case_id,
-        wallS: dispatchWallS,
-        usage: railUsage,
-        solved: outcome === 'pass',
-        usageSource: railUsage && typeof railUsage.source === 'string' ? railUsage.source : null,
-      }));
-    }
-    if (outcome === 'contract_violation' && ledgerRow.dispatch_status === 'no_op' && !ledgerRow.scored_sha) {
-      const warning = implGrader.unparsedToolCallWarning(readAgentLog(dispatchJson));
-      if (warning) ledgerRow.warning = warning;
-    }
-    ledger.push(ledgerRow);
-    if (ledgerRow.warning) rawExchanges[rawExchanges.length - 1].warning = ledgerRow.warning;
-    if (outcome === 'engine_unavailable') {
-      budget.engine_unavailable_seen += 1;
-      if (budget.engine_unavailable_seen >= implGrader.CORPUS.budget.engine_unavailable_cap) {
-        return { outcome, administration_abort: 'infra_abort' };
-      }
-    }
-    return { outcome, warning: ledgerRow.warning || null, sandbox_blocked_writes: blockedWrites };
+    railUsage = fin.railUsage;
+    return fin.observation;
   } catch (error) {
     ledgerRow.outcome = 'infra_fail';
     ledgerRow.error = String(error && error.message);
@@ -4646,9 +5151,9 @@ function runImplCase(context) {
       ? rawExchanges[rawExchanges.length - 1] : null;
     recordImplCaseEvidence(ledgerRow, exchange, {
       outcome: 'infra_fail',
-      dispatchJson,
-      spawnMessage: spawnMessage || ledgerRow.error,
-      collection,
+      dispatchJson: null,
+      spawnMessage: ledgerRow.error,
+      collection: null,
       canaryToken,
       baseUrl: options.endpointBinding ? options.endpointBinding.base_url : '',
     });
@@ -4667,15 +5172,15 @@ function runImplCase(context) {
         });
       }
     } finally {
-      fs.rmSync(repoDir, { recursive: true, force: true });
+      cleanupImplCaseDirs(prep);
     }
   }
 }
 
 // gradeLiveCase — collection + oracle through the shared module (the SAME code
 // admission uses). Kept tiny: the real logic is in impl-eval-grader.js.
-function gradeLiveCase({ caseSpec, repoDir, baseSha, dispatchJson, canaryToken }) {
-  const exportDir = fs.mkdtempSync(path.join(os.tmpdir(), 'impl-live-tree-'));
+function gradeLiveCase({ caseSpec, repoDir, baseSha, dispatchJson, canaryToken, workRoot = null }) {
+  const exportDir = fs.mkdtempSync(path.join(workRoot || os.tmpdir(), 'impl-live-tree-'));
   let collection = null;
   let collectionThrew = null;
   try {
@@ -7189,7 +7694,11 @@ function classifyQualificationOutcome(input) {
 }
 
 
-if (require.main === module) main();
+if (!isMainThread && workerData && workerData.__implQualifyPool === true) {
+  runImplPoolWorker(workerData);
+} else if (require.main === module) {
+  main();
+}
 
 module.exports = {
   priorExamEvidenceId,
@@ -7212,6 +7721,7 @@ module.exports = {
   runConsultQualification,
   runDiscussQualification,
   runImplQualification,
+  resolveImplConcurrency,
   implSandboxedContainment,
   corpusVersionCommand,
   examCorpusVersionBeforeRun,

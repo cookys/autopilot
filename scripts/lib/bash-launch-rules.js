@@ -1218,8 +1218,7 @@ function detectBareLsUnguarded(cmd) {
   }
   return {
     rule: 'bare-ls',
-    why: 'a bare `ls` in the Bash tool runs this machine\'s interactive alias/function (eza or similar) and can hang the whole call. '
-      + 'Use `command ls` or `/bin/ls`, or the Glob / Read tools',
+    why: '裸 ls 會跑別名而卡住。改用 command ls、/bin/ls，或 Glob/Read。',
     rewrite,
   };
 }

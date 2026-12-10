@@ -1,9 +1,10 @@
 'use strict';
 // routing-table.js — single-source reader for scripts/lib/routing-table.json.
 //
-// Exports: load(), role(name), treeRole(name), trio(), seatPreference(), lanes(), pace(), poolMechRoute(), ROUTING_TABLE_PATH.
+// Exports: load(), role(name), treeRole(name), implementerEngines(), implementerEngine(name, opts), trio(), seatPreference(), lanes(), pace(), poolMechRoute(), ROUTING_TABLE_PATH.
 // CLI:     node scripts/lib/routing-table.js role <name>
 //          node scripts/lib/routing-table.js tree-role <name>
+//          node scripts/lib/routing-table.js implementer-engine <name> [--role <role>]
 //          node scripts/lib/routing-table.js trio
 //
 // Node >= 20.10, built-ins only.
@@ -56,6 +57,83 @@ function role(name) {
 function treeRole(name) {
   const treeRoles = load().tree_roles || {};
   return Object.prototype.hasOwnProperty.call(treeRoles, name) ? treeRoles[name] : null;
+}
+
+function resolveEndpointsPath(endpointsPath) {
+  if (endpointsPath) return endpointsPath;
+  const sibling = path.join(path.dirname(resolvePath()), 'local-sandbox-endpoints.json');
+  if (fs.existsSync(sibling)) return sibling;
+  return path.join(__dirname, 'local-sandbox-endpoints.json');
+}
+
+function endpointMaxRunning(endpoint, endpointsPath) {
+  if (!endpoint || typeof endpoint !== 'string') return 1;
+  let doc;
+  try {
+    doc = JSON.parse(fs.readFileSync(resolveEndpointsPath(endpointsPath), 'utf8'));
+  } catch (e) {
+    const err = new Error(`routing-table: unreadable local-sandbox-endpoints.json (${e.message})`);
+    err.code = 3;
+    throw err;
+  }
+  const map = doc && doc.endpoint_max_running;
+  if (!map || typeof map !== 'object' || Array.isArray(map)) return 1;
+  const needle = endpoint.trim().toLowerCase();
+  for (const [k, v] of Object.entries(map)) {
+    if (String(k).toLowerCase() === needle) {
+      if (Number.isSafeInteger(v) && v >= 1) return v;
+      const err = new Error(`routing-table: invalid endpoint_max_running for '${endpoint}': expected positive integer >= 1`);
+      err.code = 3;
+      throw err;
+    }
+  }
+  return 1;
+}
+
+function implementerEngines() {
+  const engines = load().implementer_engines;
+  return engines && typeof engines === 'object' && !Array.isArray(engines) ? engines : {};
+}
+
+function implementerEngine(name, opts = {}) {
+  const needle = String(name || '').trim().toLowerCase();
+  if (!needle) return null;
+  const engines = implementerEngines();
+  let matched = null;
+  for (const [entryName, entry] of Object.entries(engines)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const candidates = [entryName, entry.key, entry.model, entry.endpoint, ...(Array.isArray(entry.aliases) ? entry.aliases : [])]
+      .filter((x) => typeof x === 'string' && x.trim())
+      .map((x) => x.trim().toLowerCase());
+    if (candidates.includes(needle)) {
+      matched = entry;
+      break;
+    }
+  }
+  if (!matched) return null;
+  const entryRole = matched.role || 'implementer';
+  if (opts.role && String(opts.role).trim().toLowerCase() !== String(entryRole).toLowerCase()) {
+    return null;
+  }
+  const foremanEntry = role('foreman');
+  const foreman = matched.foreman || (foremanEntry && foremanEntry.model) || 'sonnet-5.5';
+  const maxRunning = matched.endpoint ? endpointMaxRunning(matched.endpoint, opts.endpointsPath) : 1;
+  return {
+    engine: matched.key || matched.model,
+    model: matched.model,
+    mode: matched.mode || 'default',
+    agent: matched.agent || '',
+    runner: matched.runner,
+    endpoint: matched.endpoint || '',
+    role: entryRole,
+    foreman,
+    family: matched.family || 'unknown',
+    local: Boolean(matched.local),
+    counts_toward_claude_subagent_cap: matched.counts_toward_claude_subagent_cap === true,
+    max_running: maxRunning,
+    max_running_source: matched.max_running_source || 'endpoint_max_running',
+    provenance: matched.provenance || '',
+  };
 }
 
 function trio() {
@@ -137,6 +215,27 @@ function main(argv) {
     process.stdout.write(`${JSON.stringify(entry)}\n`);
     return 0;
   }
+  if (cmd === 'implementer-engine') {
+    if (!name) {
+      process.stderr.write('routing-table: missing implementer engine name\n');
+      return 2;
+    }
+    let roleFilter = '';
+    for (let i = 2; i < argv.length; i += 1) {
+      if (argv[i] === '--role' && argv[i + 1]) {
+        roleFilter = argv[i + 1];
+        i += 1;
+      }
+    }
+    const entry = implementerEngine(name, { role: roleFilter });
+    if (!entry) {
+      const known = Object.keys(implementerEngines()).join(' ');
+      process.stderr.write(`unknown implementer engine: ${name}${roleFilter ? ` for role ${roleFilter}` : ''} (known: ${known || 'none'})\n`);
+      return 1;
+    }
+    process.stdout.write(`${JSON.stringify(entry)}\n`);
+    return 0;
+  }
   if (cmd === 'trio') {
     process.stdout.write(`${JSON.stringify(trio())}\n`);
     return 0;
@@ -149,6 +248,9 @@ module.exports = {
   load,
   role,
   treeRole,
+  implementerEngines,
+  implementerEngine,
+  endpointMaxRunning,
   trio,
   seatPreference,
   lanes,

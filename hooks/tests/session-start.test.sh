@@ -65,7 +65,7 @@ assert_file_exists "$AP/compaction-state-sess-a.md" "startup leaves a fresh file
 
 run_hook session-start.js "$COMPACT_A"
 assert_contains "$__RUN_STDOUT" "[Autopilot State Recovery — Post-Compaction]" "contains recovery title"
-assert_not_contains "$__RUN_STDOUT" "fleet recent --unseen" "default fleet stub (no recent): section 2 restore has no fleet-message line"
+assert_not_contains "$__RUN_STDOUT" "fleet recent --unseen" "restore wrapper no longer adds a fleet-message line"
 assert_contains "$__RUN_STDOUT" "RestoreStateTestContent" "contains compaction state content"
 assert_file_absent "$AP/compaction-state-sess-a.md" "the hook consumes the file after injecting"
 run_hook session-start.js "$COMPACT_A"
@@ -79,7 +79,7 @@ printf '#!/bin/sh\nprintf "usage: fleet <command>\\n  fleet send <to>\\n  fleet 
 chmod +x "$TEST_TMP/fleet-yes/fleet" "$TEST_TMP/fleet-no/fleet"
 echo "RestoreStateTestContent" > "$AP/compaction-state-sess-a.md"
 AUTOPILOT_FLEET_BIN="$TEST_TMP/fleet-yes/fleet" run_hook session-start.js "$COMPACT_A"
-assert_contains "$__RUN_STDOUT" "$FLEET_LINE" "fleet supporting recent: the restore text carries the fleet-message line"
+assert_not_contains "$__RUN_STDOUT" "$FLEET_LINE" "fleet supporting recent: the restore wrapper stays two lines and does not add a fleet-message line"
 echo "RestoreStateTestContent" > "$AP/compaction-state-sess-a.md"
 AUTOPILOT_FLEET_BIN="$TEST_TMP/fleet-no/fleet" run_hook session-start.js "$COMPACT_A"
 assert_contains "$__RUN_STDOUT" "RestoreStateTestContent" "fleet without recent: restore still injected"
@@ -128,10 +128,7 @@ intent_file="$HOOK_HOME/.autopilot/intent/${cwd_hash}.json"
 echo "{\"hostname\":\"$hostname\",\"last_updated\":\"12:34\",\"last_tool_input_summary\":\"git commit -m 'hello'\",\"git_branch\":\"feat/test-branch\"}" > "$intent_file"
 
 run_hook session-start.js
-assert_contains "$__RUN_STDOUT" "[Autopilot Resume Hint]" "contains resume hint title"
-assert_contains "$__RUN_STDOUT" "12:34" "contains last updated time"
-assert_contains "$__RUN_STDOUT" "git commit -m 'hello'" "contains tool summary"
-assert_contains "$__RUN_STDOUT" "Branch: feat/test-branch" "contains branch name"
+assert_not_contains "$__RUN_STDOUT" "[Autopilot Resume Hint]" "resume hint is not injected"
 
 # 6. Test Intent Resume Hint (Mismatching Hostname)
 echo "{\"hostname\":\"different-host-name\",\"last_updated\":\"12:34\",\"last_tool_input_summary\":\"git commit -m 'hello'\",\"git_branch\":\"feat/test-branch\"}" > "$intent_file"

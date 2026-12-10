@@ -48,7 +48,8 @@ try {
   check(lanePolicy(laneFile).status !== 0, 'negative control: a brief with no lane is private and refused for a Chinese cloud engine');
 
   check(pc.needsCnBrief(MM.runner, MM.model, MM.endpoint, { XDG_RUNTIME_DIR: rt }) === true, 'a restricted cloud operator needs the pre-checked brief');
-  check(pc.needsCnBrief('cc-shim', 'MiniMax-M4', 'https://127.0.0.1:8443/v1', { XDG_RUNTIME_DIR: rt }) === false, 'a local endpoint keeps its raw case (exam identity unchanged)');
+  check(pc.needsCnBrief('cc-shim', 'MiniMax-M4', 'qwen_local', { XDG_RUNTIME_DIR: rt, AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: 'https://127.0.0.1:8443/v1' }) === true, 'a local name whose /v1/models probe cannot be verified (nothing serves it) is treated as cloud and gets the pre-checked brief (PM 01M9F9JN72; the verified path is covered in cn-model-dispatch-gate.test.js f12/f14)');
+  check(pc.needsCnBrief('cc-shim', 'MiniMax-M4', 'https://127.0.0.1:8443/v1', { XDG_RUNTIME_DIR: rt }) === true, 'negative control: a raw loopback URL for a cloud CN family is not treated as local');
   check(pc.needsCnBrief('codex', 'gpt-6', '', { XDG_RUNTIME_DIR: rt }) === false, 'a non-CN engine keeps its raw case');
 
   // (2) negative control: the same wrapped brief WITHOUT the exam flag / tier is still refused by the real gate.
@@ -107,9 +108,9 @@ try {
   check(pc.verifyExamRepo(examRepo).ok === false, 'negative control: an untracked file added after marking invalidates it');
   fs.unlinkSync(path.join(examRepo, 'secret.txt'));
   check(pc.verifyExamRepo(examRepo).ok === true, 'removing the extra file restores it');
-  check(!/exam_real_workdir/.test(dh(path.join(__dirname, '..'), '--exam')), 'a marked exam repo passes the workdir binding (source check still decides)');
+  check(!/exam_real_workdir/.test(dh(realSrc, '--exam')), 'a marked exam repo passes the workdir binding (source check still decides)');
   check(/restricted_operator_private_workdir/.test(dh(placeholder)), 'negative control: dispatch-hetero without --exam is still refused from the git exam repo');
-  check(/restricted_operator_exam_real_source/.test(dh(path.join(__dirname, '..'), '--exam')), 'negative control: dispatch-hetero --exam with a real source repo is refused');
+  check(/restricted_operator_exam_real_source/.test(dh(realSrc, '--exam')), 'negative control: dispatch-hetero --exam with a real source repo is refused');
 
   // (4) SWE34 private originals stay closed. A de-identified pack is T1 and opens only after a clean leak-scan.
   const sw = pc.bankEligibility('swe34', MM.runner, MM.model, MM.endpoint);

@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-09-engine-quota.md@fe381be959c6817b26394595cd8fd85b6fac7388#engine-quota",
+  "plan_base_sha": "fe381be959c6817b26394595cd8fd85b6fac7388",
+  "trio_artifact": "trio-engine-quota.json",
+  "pm_ruling": "01M9D5BQC1NCQFBYFQNQ7K8T9H",
+  "note": "PM ruling 01M9D5BQC1NCQFBYFQNQ7K8T9H: one single-seat SHIP-AS-IS review (of cc3fca311d024a39e33e330632f53dfd0612dc7b) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "engine-quota",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "cc3fca311d024a39e33e330632f53dfd0612dc7b",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/engine-quota.js, platforms/codex/plugin/scripts/engine-quota.js, and scripts/engine-quota.test.js against g2 MUST-FIX [quota-null-blocks-fallback]; evidence=all eight hasOwnProperty fallback sites in sevenDayWindow and quotaFromEntry were replaced with nonEmptyString checks and nullish-coalescing chains over finiteOrNull/resetOrNull/isoFromMs preserving 0, both engine-quota.js copies have identical git blob hashes (59875b31c3..162deb24b6), and the new regression test covers explicit null used_7d/seven_day_pct/used_5h/reset_at, null/empty window labels, and used_7d: 0 preservation; conclusion=the g2 MUST-FIX is fully resolved with no new in-scope defects introduced",
+      "raw_log": "/tmp/dispatch-review-log-6UJGNI",
+      "error": null,
+      "usage": {
+        "total_tokens": 8606,
+        "input_tokens": 4974,
+        "output_tokens": 3632,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "4cb0ee4d0a679de0e02cadcaf930885945d04502b6b2cf8b9ec856d17de91eb7",
+      "head_sha": "cc3fca311d024a39e33e330632f53dfd0612dc7b"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/engine-quota.js",
+      "mode": "100644",
+      "before": null,
+      "after": "162deb24b694453a27450a281c50f790586976ac"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "74047bf704e4a152407f9474f12be66d06b65ef9",
+      "after": "edf6b9288e41efa13cd7b71ecc35b6ed2126d963"
+    }
+  ]
+}

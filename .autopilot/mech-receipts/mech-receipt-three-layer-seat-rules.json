@@ -1,0 +1,63 @@
+{
+  "plan": "autopilot:project/plans/2026-12-10-three-layer-seat-rules.md@8f120be160d51ee6f0d193ccc2edc6bc0c3d9551#three-layer-seat-rules",
+  "plan_base_sha": "8f120be160d51ee6f0d193ccc2edc6bc0c3d9551",
+  "trio_artifact": "trio-three-layer-seat-rules.json",
+  "pm_ruling": "01M9EQ1GZV266G5J1RGXGSBM8Y",
+  "note": "PM ruling 01M9EQ1GZV266G5J1RGXGSBM8Y: one single-seat SHIP-AS-IS review (of 8f120be160d51ee6f0d193ccc2edc6bc0c3d9551) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "three-layer-seat-rules",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "8f120be160d51ee6f0d193ccc2edc6bc0c3d9551",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=manifest schema and L1/L2/L3 rule files (references/seat-rules/**), loader/allowlist/role-resolution/path-containment/measurement module (scripts/lib/seat-rule-layers.js), CLI render/measure/check/pilot commands (scripts/seat-rule-layers.js), SessionStart opt-in wiring and compaction recovery preservation (hooks/session-start.js, src/hooks/handlers/session-start.js), config-keys and inventory docs (scripts/lib/config-keys.json, docs/scripts-inventory.md, docs/dev/scripts-index.md), and unit/integration/negative-control tests (scripts/tests/seat-rule-layers.test.js); evidence=all L1/L2 required_anchors are present and forbidden_anchors are absent within 1,200 B budgets, default-off allowlist with AUTOPILOT_RULE_LAYERS=0 kill switch leaves non-allowlisted SessionStart output byte-identical, fail-open try/catch protects SessionStart, resolveContainedPath blocks repo-root escapes across L1/L2/L3, rendered prefix has no volatile paths/timestamps/session IDs for byte-stability, compaction recovery is preserved in both composeWithRecoveryObject and composeSessionStartContext, and 9 negative controls verify each guard fails when mutated; conclusion=all frozen spec requirements for three-layer rules, single-seat opt-in canary isolation, governance CLI, and test coverage are met with no in-scope MUST-FIX defect remaining",
+      "raw_log": "/fast/seats-twgame/tmp/tmpdir/dispatch-review-log-o5LLJx",
+      "error": null,
+      "usage": {
+        "total_tokens": 50939,
+        "input_tokens": 34477,
+        "output_tokens": 16462,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "1f606ac1bf7cf609246669a09cdf4a864efc17cc4db31b4fc0fa6124f974ed47",
+      "head_sha": "8f120be160d51ee6f0d193ccc2edc6bc0c3d9551"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/session-start.js",
+      "mode": "100644",
+      "before": "070db8328c819d7d207924691d97bff83265161d",
+      "after": "31a62f81e3816cc2b8fcc77590bf703137bc11c9"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "c279e80bb47dcdf6a750fe208e6abe9297bc9840",
+      "after": "667d2cbdfd5759ef7f91b072d96fe877ad6f3c61"
+    },
+    {
+      "path": "scripts/lib/seat-rule-layers.js",
+      "mode": "100644",
+      "before": null,
+      "after": "d3f75f897d8e57053fdb9dcb9a72dac5f75b0fd6"
+    },
+    {
+      "path": "scripts/seat-rule-layers.js",
+      "mode": "100755",
+      "before": null,
+      "after": "bea4830240a446e16ab0d7126685ed5e248cc22e"
+    }
+  ]
+}

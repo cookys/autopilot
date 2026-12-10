@@ -111,15 +111,28 @@ function summarize(dirs, days, now) {
   };
 }
 
+// Fields a pushed row may carry. Anything else stays on the host.
+const pick = (r, keys) => { const o = {}; for (const k of keys) if (r[k] !== undefined) o[k] = r[k]; return o; };
+function projectSkill(r) { return pick(r, ['schema', 'ts', 'host', 'seat', 'skill', 'task_id']); }
+function projectRun(r) {
+  const o = pick(r, ['schema', 'run_id', 'host', 'seat', 'courier', 'role', 'subagent_type', 'runner', 'model', 'status', 'error_category',
+    'timed_out', 'started_at', 'ended_at', 'wall_secs', 'usage', 'usd']);
+  if (r.served_by && typeof r.served_by === 'object') o.served_by = pick(r.served_by, ['runner', 'model']);
+  if (r.requester && typeof r.requester === 'object') o.requester = pick(r.requester, ['member']);
+  if (r.upstream && typeof r.upstream === 'object') o.upstream = pick(r.upstream, ['task_id']);
+  return o;
+}
+
 function main(argv, env) {
   let o;
   try { o = parseArgs(argv); } catch (e) { process.stderr.write(`usage-count: ${e.message}\n`); return 2; }
   const now = /^\d+$/.test(String(env.USAGE_COUNT_NOW || '')) ? Number(env.USAGE_COUNT_NOW) : Date.now();
   if (o.exportDays !== undefined) {
-    // Local rows only, both kinds, raw (the ledger writers copy no token or credential), one line each; empty window -> empty file.
+    // Local rows only, both kinds, projected to usage fields (PM 01M9DX5D3B: seat, host, task, counts, time; no branch, commit,
+    // account or OS user leaves the host), one line each; empty window -> empty file.
     const dirs = o.dirs.length ? o.dirs : [stateDir(env)];
     const { skills, runs } = collect(dirs, o.exportDays, now);
-    const lines = [...skills, ...runs].map((r) => JSON.stringify(r)).join('\n');
+    const lines = [...skills.map(projectSkill), ...runs.map(projectRun)].map((r) => JSON.stringify(r)).join('\n');
     try { fs.writeFileSync(o.out, lines ? `${lines}\n` : '', { mode: 0o600 }); } catch (e) { process.stderr.write(`usage-count: cannot write ${o.out}\n`); return 1; }
     return 0;
   }

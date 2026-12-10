@@ -316,7 +316,7 @@ function emitDeny(reason) {
 
 // The rewritten command is supplied through updatedInput.
 function rewriteNote() {
-  return '已自動改寫指令';
+  return '';
 }
 
 function classify(tool, input) {
@@ -380,14 +380,10 @@ function classify(tool, input) {
         : '';
       if (ls && cfg.lsMode === 'deny') {
         if (ls.rewrite && ls.rewrite !== cmd && !detectBareLs(ls.rewrite)) {
-          const prev = cmd;
           cmd = ls.rewrite;
-          launchWarns.push(rewriteNote(prev, cmd));
         } else {
-          emitDeny(`bash-launch-guard (${ls.rule}): ${ls.why}. Set AUTOPILOT_BASH_GUARD_LS_MODE=warn|off `
-            + '(or depth0_delegate_gate.bare_ls in ~/.autopilot/config.json) to relax.'
-            + lsRewrite
-            + gateHint('ls 要帶顯式路徑（ls <path>）；要探索目錄改用 Glob/Read 工具', 'hooks/README.md'));
+          emitDeny(`bash-launch-guard (bare-ls): 裸 ls 會卡住。改 command ls。AUTOPILOT_BASH_GUARD_LS_MODE=warn|off。`
+            + gateHint('改 command ls 或 Glob/Read', 'hooks/README.md'));
           process.exit(0);
         }
       } else if (ls) {
@@ -438,9 +434,7 @@ function classify(tool, input) {
         const z = detectZshExpansion(cmd, zshCwd);
         if (z) {
           if (z.rewrite && z.rewrite !== cmd && !detectZshExpansion(z.rewrite, zshCwd)) {
-            const prev = cmd;
             cmd = z.rewrite;
-            launchWarns.push(rewriteNote(prev, cmd));
           } else {
             const zRewrite = z.rewrite ? `\n改寫後的指令（直接照抄）：${z.rewrite}` : '';
             launchWarns.push(`bash-launch-guard (${z.rule}, warn only): ${z.why}${zRewrite}`);
@@ -468,7 +462,7 @@ function classify(tool, input) {
       };
       // Non-PM (and a first emit) keeps additionalContext, including '' when there was no line.
       // A PM repeat drops the text and still ships updatedInput.
-      if (shown || !advisory) hookSpecificOutput.additionalContext = shown;
+      if (shown || (!advisory && !rewrittenInput)) hookSpecificOutput.additionalContext = shown;
       process.stdout.write(`${JSON.stringify({ hookSpecificOutput })}\n`);
     };
     // Presence, not truthiness: an empty/null agent_id still marks a subagent fire (review 🟠 agent-id-presence).

@@ -1,0 +1,36 @@
+# 程序細節（L3・派工標頭、深度 0 編排與審查）
+
+> 按需載入（Layer 3）：僅在派工子代理、執行 hetero 審查迴圈、或作為深度 0 控制器調度多階段任務時讀取，不常駐每席。
+
+## 1. Agent 派工簡報標頭（完整範本）
+
+```text
+Engine: <model> (intentional: <why>)
+Role: <role>
+Lane: <slug>
+Size: XS|S|M|L|XL
+Used-by: user|e2e|n/a <reason>
+refs 已由派工端備好，不要 git fetch
+Cost: 最貴的模型，會燒光共用池；只做最難的判斷，讀檔、搜尋、整理一律派 haiku/sonnet subagent
+Model-Reason: <why>
+```
+
+- `Cost:` 與 `Model-Reason:` 僅在派 `opus` / `fable` 時必填；中價 `sonnet` 視需要提示機械讀檔可轉 `haiku`。
+- 禁止在 skill 內寫死派工模型／模式，一律以 `scripts/resolve-dispatch.sh` 解析角色對應設定。
+- 禁止於文件寫「手動檢查 TODO/FIXME」，一律呼叫 `scripts/completeness-scan.sh`；審查禁止語句檢查呼叫 `scripts/check-redispatch-prompt.sh`。
+
+## 2. 深度 0 編排紀律（摘要，完整事件背景見 `references/CLAUDE.md`）
+
+- 來源計畫的 `P0..PN` 章節不是執行階段；正規化為有界交付 DAG（預設最多 8 個交付項），測試、審查席、修補代數與文件同步屬交付項內閘門。
+- 失敗須在原交付項內修補，禁止新增假階段掩飾重試；未結案 Mission 不得以新分支／新單／新模型重開譜系或預算。
+- 環境變數與消費指令須寫在同一 shell 呼叫；git 狀態操作前鎖定絕對路徑或 `cd <repo-root> &&`，重入 worktree 前確認 `git worktree list`。
+- 等待子席完成時交叉核對 dispatcher 狀態查詢（不採信停泊代理自述），再顯式喚醒收成與推進。
+- 判讀失敗測試僅以 runner 的 Summary 區段（`❌ N / M test files FAILED:`）或單檔 `PASS` 行為準，禁止對 log 做 `grep FAIL`。
+- GitHub Actions `run:` 步驟預設無 `pipefail`，含管線測試命令須顯式指定 `shell: bash` 或 `set -o pipefail`。
+
+## 3. 派工鐵軌與審查規範指標
+
+- 異質派工選型表與鐵軌：`references/hetero-dispatch.md`（`scripts/dispatch-{consult,explore,review,batch,foreman,author,hetero}.sh`、`dispatch-{discuss,plan-review}.js`）
+- 狀態查詢與等待：`node scripts/dispatch-status.js`、`node scripts/wait-dispatch-results.js`
+- 盲測與驗證者隔離：`references/blind-dispatch.md`、`skills/hetero-review/SKILL.md`
+- 審查證據紀律：`references/evidence-discipline.md`、`docs/dev/adr/0001-verification-over-attestation.md`

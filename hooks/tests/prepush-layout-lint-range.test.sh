@@ -19,7 +19,8 @@ export LL_MARK="$MARK"
 $GIT -C "$SBX" init -q
 $GIT -C "$SBX" config autopilot.testIdentityGate off
 printf 'a\n' > "$SBX/keep.txt"
-$GIT -C "$SBX" add keep.txt
+printf '%s\n' '#!/bin/bash' 'exit 0' > "$SBX/scripts/validate.sh"
+$GIT -C "$SBX" add keep.txt scripts/validate.sh
 $GIT -C "$SBX" commit -q -m base
 BASE="$($GIT -C "$SBX" rev-parse HEAD)"
 

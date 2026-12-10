@@ -1,0 +1,524 @@
+#!/usr/bin/env bash
+# hooks/tests/m6-autoplan.test.sh — positive and negative-control tests for scripts/m6-autoplan.js.
+# Uses only sandbox HOME and temporary git repos inside $TEST_TMP. Never touches real repo state.
+. "$(dirname "$0")/lib.sh"
+
+# Sandbox isolation: temp HOME, no real state dir, local bare remotes allowed.
+export HOME="$TEST_TMP/home"
+mkdir -p "$HOME"
+unset AUTOPILOT_STATE_DIR XDG_STATE_HOME GIT_ALLOW_PROTOCOL
+export GIT_CONFIG_COUNT=0
+export GIT_AUTHOR_NAME=tester
+export GIT_AUTHOR_EMAIL=tester@example.com
+export GIT_COMMITTER_NAME=tester
+export GIT_COMMITTER_EMAIL=tester@example.com
+
+SCRIPT="$REPO_ROOT/scripts/m6-autoplan.js"
+CHECK_GATE="$REPO_ROOT/scripts/check-phase-review-receipt.js"
+LAND_SCRIPT="$REPO_ROOT/scripts/land-branch.js"
+CONFIG_FILE="$REPO_ROOT/scripts/lib/m6-autoplan-config.json"
+PM_RULING="01M9ENSBCWPKTM1HY0XP82BSKB"
+FLEET_ID="01M9ECQMN4MHPEHPDKE4DA8ZM9"
+
+assert_file_exists "$SCRIPT" "scripts/m6-autoplan.js exists"
+assert_file_exists "$CONFIG_FILE" "scripts/lib/m6-autoplan-config.json exists"
+
+# Verify default shipped config has expected PM ruling and enabled=true
+node -e '
+  const c = require(process.argv[1]);
+  process.exit(c.pm_ruling_msg === process.argv[2] && c.enabled === true ? 0 : 1);
+' "$CONFIG_FILE" "$PM_RULING"
+assert_eq "$?" "0" "shipped config matches PM ruling and enabled=true"
+
+jget() {
+  node -e '
+    const obj = JSON.parse(process.argv[1]);
+    const parts = process.argv[2].split(".");
+    let cur = obj;
+    for (const p of parts) cur = cur == null ? undefined : cur[p];
+    process.stdout.write(cur == null ? "" : (typeof cur === "string" ? cur : JSON.stringify(cur)));
+  ' "$1" "$2"
+}
+
+sha256_file() {
+  node -e 'const fs=require("fs"),c=require("crypto"); process.stdout.write(c.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"));' "$1"
+}
+
+make_fixture_repo() {
+  local dir="$1"
+  mkdir -p "$dir/scripts/lib" "$dir/project/plans" "$dir/docs"
+  git -C "$dir" init -q -b develop
+  cp "$REPO_ROOT/scripts/lib/managed-paths.json" "$dir/scripts/lib/managed-paths.json"
+  printf '# fixture\n' > "$dir/README.md"
+  printf 'line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10\n' > "$dir/scripts/existing.js"
+  git -C "$dir" add -A
+  git -C "$dir" commit -q -m "chore: fixture base"
+}
+
+write_brief() {
+  local out="$1" size="$2" engine="$3" scope="$4"
+  cat > "$out" <<EOF
+Fleet-Task: $FLEET_ID
+Size: $size
+Engine: $engine
+
+## 問題
+修正 S 級本機實作單的參數檢查。
+
+## 做法
+修改目標腳本並補測試。
+
+## Scope
+$scope
+
+## 不做
+不改動閘門規則。
+
+## 驗收
+測試通過且異質審查 SHIP-AS-IS。
+EOF
+}
+
+write_review_json() {
+  local out="$1" runner="$2" model="$3" verdict="$4" head_sha="$5" extra="${6:-}"
+  node -e '
+    const fs = require("fs");
+    const obj = { runner: process.argv[2], model: process.argv[3], status: "reviewed", verdict: process.argv[4], findings: "none", head_sha: process.argv[5] };
+    if (process.argv[6]) Object.assign(obj, JSON.parse(process.argv[6]));
+    fs.writeFileSync(process.argv[1], JSON.stringify(obj) + "\n");
+  ' "$out" "$runner" "$model" "$verdict" "$head_sha" "$extra"
+}
+
+COUNTER="$HOME/.local/state/autopilot/m6-autoplan-runs.jsonl"
+
+# =========================================================================
+# T1: plan happy path (S-grade local qwen4, exact file scope, brief sha256)
+# =========================================================================
+R1="$TEST_TMP/repo-t1"
+make_fixture_repo "$R1"
+BASE1="$(git -C "$R1" rev-parse develop)"
+BRIEF1="$TEST_TMP/brief-t1.md"
+write_brief "$BRIEF1" "S" "qwen4" "- scripts/demo.js"
+BRIEF1_SHA="$(sha256_file "$BRIEF1")"
+
+OUT="$(timeout 60 node "$SCRIPT" plan --repo-root "$R1" --brief-file "$BRIEF1" --id demo --base develop --date 2026-12-10 2>"$TEST_TMP/t1.err")"
+RC=$?
+assert_eq "$RC" "0" "T1: plan exits 0 (err=$(cat "$TEST_TMP/t1.err"))"
+assert_eq "$(jget "$OUT" m6)" "generated" "T1: m6=generated"
+PLAN1_PATH="$(jget "$OUT" plan_path)"
+PLAN1_SHA="$(jget "$OUT" plan_sha)"
+assert_eq "$PLAN1_PATH" "project/plans/2026-12-10-demo.md" "T1: plan_path"
+assert_eq "$(jget "$OUT" brief_sha256)" "$BRIEF1_SHA" "T1: output brief_sha256 matches brief"
+assert_eq "$(jget "$OUT" seed_ref)" "refs/heads/m6seed/demo" "T1: seed_ref"
+
+git -C "$R1" merge-base --is-ancestor "$BASE1" "$PLAN1_SHA"
+assert_eq "$?" "0" "T1: plan commit descends from base"
+
+PLAN1_CONTENT="$(git -C "$R1" show "${PLAN1_SHA}:${PLAN1_PATH}")"
+assert_contains "$PLAN1_CONTENT" "工頭自動產生" "T1: plan marks 工頭自動產生"
+assert_contains "$PLAN1_CONTENT" "Brief-SHA256: $BRIEF1_SHA" "T1: plan records brief sha256"
+assert_contains "$PLAN1_CONTENT" "- { id: demo, repo: autopilot, paths: [scripts/demo.js] }" "T1: plan scope exact"
+
+assert_file_exists "$COUNTER" "T1: counter file created under sandbox HOME"
+LAST_ROW="$(tail -n 1 "$COUNTER")"
+assert_eq "$(jget "$LAST_ROW" result)" "generated" "T1: counter result=generated"
+assert_eq "$(jget "$LAST_ROW" reason)" "plan_generated" "T1: counter reason=plan_generated"
+assert_eq "$(jget "$LAST_ROW" branch)" "refs/heads/m6seed/demo" "T1: counter branch"
+assert_neq "$(jget "$LAST_ROW" ts)" "" "T1: counter has ts"
+
+# =========================================================================
+# T2 + T3: receipt happy path + real M6 gate dry-run -> plan_receipt_ok
+# =========================================================================
+git -C "$R1" switch -q -c feat/demo "$PLAN1_SHA"
+printf '#!/usr/bin/env node\nif (process.argv.length < 2) process.exit(2);\n' > "$R1/scripts/demo.js"
+git -C "$R1" add scripts/demo.js
+git -C "$R1" commit -q -m "feat(demo): add demo script"
+IMPL1_SHA="$(git -C "$R1" rev-parse HEAD)"
+git -C "$R1" switch -q develop
+
+REV1="$TEST_TMP/rev-t2.json"
+write_review_json "$REV1" "grok" "grok-4.7" "SHIP-AS-IS" "$IMPL1_SHA"
+BODY1="$TEST_TMP/body-t2.txt"
+OUT_BODY1="$TEST_TMP/out-body-t2.txt"
+printf '%s\n' '[feat] demo script' '' 'S-grade local implementer fix.' > "$BODY1"
+
+OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$R1" --branch feat/demo --plan "${PLAN1_PATH}@${PLAN1_SHA}" --id demo --review-json "$REV1" --base develop --body-file "$BODY1" --out-body "$OUT_BODY1" --clean-seed-ref refs/heads/m6seed/demo 2>"$TEST_TMP/t2.err")"
+RC=$?
+assert_eq "$RC" "0" "T2: receipt exits 0 (err=$(cat "$TEST_TMP/t2.err"))"
+assert_eq "$(jget "$OUT" m6)" "generated" "T2: receipt m6=generated"
+assert_eq "$(jget "$OUT" gate_reason)" "plan_receipt_ok" "T2: receipt gate_reason=plan_receipt_ok"
+assert_eq "$(jget "$OUT" impl_family)" "alibaba" "T2: impl_family=alibaba"
+assert_eq "$(jget "$OUT" reviewer_family)" "xai" "T2: reviewer_family=xai"
+
+RCPT1_TIP="$(git -C "$R1" rev-parse feat/demo)"
+assert_neq "$RCPT1_TIP" "$IMPL1_SHA" "T2: branch advanced with receipt commit"
+RCPT1_JSON="$(git -C "$R1" show "${RCPT1_TIP}:.autopilot/mech-receipts/mech-receipt-demo.json")"
+TRIO1_JSON="$(git -C "$R1" show "${RCPT1_TIP}:.autopilot/mech-receipts/trio-demo.json")"
+assert_contains "$RCPT1_JSON" "工頭自動產生" "T2: receipt marks 工頭自動產生"
+assert_contains "$RCPT1_JSON" "$BRIEF1_SHA" "T2: receipt records brief sha256"
+assert_contains "$RCPT1_JSON" "$PM_RULING" "T2: receipt records PM ruling"
+assert_contains "$TRIO1_JSON" "工頭自動產生" "T2: trio marks 工頭自動產生"
+assert_contains "$TRIO1_JSON" "$BRIEF1_SHA" "T2: trio records brief sha256"
+
+assert_file_exists "$OUT_BODY1" "T2: out-body written"
+assert_contains "$(cat "$OUT_BODY1")" "Plan: autopilot:${PLAN1_PATH}@${PLAN1_SHA}#demo" "T2: out-body includes Plan trailer"
+
+LAST_ROW="$(tail -n 1 "$COUNTER")"
+assert_eq "$(jget "$LAST_ROW" result)" "generated" "T2: counter result=generated"
+assert_eq "$(jget "$LAST_ROW" reason)" "receipt_generated" "T2: counter reason=receipt_generated"
+assert_eq "$(jget "$LAST_ROW" branch)" "feat/demo" "T2: counter branch=feat/demo"
+
+# T3: independently dry-run real M6 gate using pre-merge-commit arguments
+MERGED_TREE1="$(git -C "$R1" merge-tree --write-tree develop feat/demo | head -n 1)"
+LEDGER1="$TEST_TMP/ledger-t3"
+mkdir -p "$LEDGER1"
+git -C "$R1" show "${RCPT1_TIP}:.autopilot/mech-receipts/mech-receipt-demo.json" > "$LEDGER1/mech-receipt-demo.json"
+git -C "$R1" show "${RCPT1_TIP}:.autopilot/mech-receipts/trio-demo.json" > "$LEDGER1/trio-demo.json"
+GATE_OUT="$(timeout 60 node "$CHECK_GATE" --mech-gate --repo-root "$R1" --base develop --tip "$MERGED_TREE1" --message-file "$OUT_BODY1" --ledger "$LEDGER1" 2>&1)"
+assert_eq "$?" "0" "T3: real M6 gate exits 0 ($GATE_OUT)"
+assert_contains "$GATE_OUT" "plan_receipt_ok" "T3: real M6 gate reports plan_receipt_ok"
+
+# =========================================================================
+# T4: brief with only test/docs files -> plan returns not_needed, no commit
+# =========================================================================
+BRIEF_T4="$TEST_TMP/brief-t4.md"
+write_brief "$BRIEF_T4" "S" "qwen4" $'- hooks/tests/demo.test.sh\n- docs/notes.md'
+OUT="$(timeout 60 node "$SCRIPT" plan --repo-root "$R1" --brief-file "$BRIEF_T4" --id docs-only --base develop 2>"$TEST_TMP/t4.err")"
+RC=$?
+assert_eq "$RC" "0" "T4: non-managed brief exits 0"
+assert_eq "$(jget "$OUT" m6)" "not_needed" "T4: m6=not_needed"
+git -C "$R1" show-ref --verify --quiet refs/heads/m6seed/docs-only
+assert_neq "$?" "0" "T4: no seed ref created"
+LAST_ROW="$(tail -n 1 "$COUNTER")"
+assert_eq "$(jget "$LAST_ROW" result)" "stopped" "T4: counter result=stopped"
+assert_eq "$(jget "$LAST_ROW" reason)" "not_needed" "T4: counter reason=not_needed"
+
+# =========================================================================
+# T5: non-new-mechanism branch -> receipt returns not_needed, no receipt
+# =========================================================================
+R5="$TEST_TMP/repo-t5"
+make_fixture_repo "$R5"
+BRIEF5="$TEST_TMP/brief-t5.md"
+write_brief "$BRIEF5" "S" "qwen4" "- scripts/existing.js"
+P5="$(timeout 60 node "$SCRIPT" plan --repo-root "$R5" --brief-file "$BRIEF5" --id minor-edit --base develop --date 2026-12-10)"
+P5_PATH="$(jget "$P5" plan_path)"
+P5_SHA="$(jget "$P5" plan_sha)"
+git -C "$R5" switch -q -c feat/minor "$P5_SHA"
+printf '// harmless comment\n' >> "$R5/scripts/existing.js"
+git -C "$R5" add scripts/existing.js
+git -C "$R5" commit -q -m "chore: comment only"
+T5_TIP="$(git -C "$R5" rev-parse HEAD)"
+git -C "$R5" switch -q develop
+REV5="$TEST_TMP/rev-t5.json"
+write_review_json "$REV5" "grok" "grok-4.7" "SHIP-AS-IS" "$T5_TIP"
+OUT_BODY5="$TEST_TMP/out-body-t5.txt"
+OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$R5" --branch feat/minor --plan "${P5_PATH}@${P5_SHA}" --id minor-edit --review-json "$REV5" --base develop --body-file "$BODY1" --out-body "$OUT_BODY5")"
+RC=$?
+assert_eq "$RC" "0" "T5: non-new-mechanism receipt exits 0"
+assert_eq "$(jget "$OUT" m6)" "not_needed" "T5: m6=not_needed"
+assert_eq "$(git -C "$R5" rev-parse feat/minor)" "$T5_TIP" "T5: no receipt commit added"
+assert_not_contains "$(cat "$OUT_BODY5")" "Plan:" "T5: out-body unchanged without Plan:"
+
+# =========================================================================
+# N1: diff touches ANY file outside scope -> exit 3 (scope_gap), no receipt
+# =========================================================================
+RN1="$TEST_TMP/repo-n1"
+make_fixture_repo "$RN1"
+PN1="$(timeout 60 node "$SCRIPT" plan --repo-root "$RN1" --brief-file "$BRIEF1" --id demo --base develop --date 2026-12-10)"
+PN1_PATH="$(jget "$PN1" plan_path)"
+PN1_SHA="$(jget "$PN1" plan_sha)"
+
+# N1a: extra managed file scripts/other.js
+git -C "$RN1" switch -q -c feat/n1a "$PN1_SHA"
+printf 'process.exit(2);\n' > "$RN1/scripts/demo.js"
+printf 'module.exports = 1;\n' > "$RN1/scripts/other.js"
+git -C "$RN1" add -A
+git -C "$RN1" commit -q -m "feat: out of scope managed file"
+N1A_TIP="$(git -C "$RN1" rev-parse HEAD)"
+git -C "$RN1" switch -q develop
+REV_N1A="$TEST_TMP/rev-n1a.json"
+write_review_json "$REV_N1A" "grok" "grok-4.7" "SHIP-AS-IS" "$N1A_TIP"
+OUT_N1A="$TEST_TMP/out-body-n1a.txt"
+OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$RN1" --branch feat/n1a --plan "${PN1_PATH}@${PN1_SHA}" --id demo --review-json "$REV_N1A" --base develop --body-file "$BODY1" --out-body "$OUT_N1A" 2>/dev/null)"
+RC=$?
+assert_eq "$RC" "3" "N1a: extra managed file exits 3"
+assert_eq "$(jget "$OUT" reason)" "scope_gap" "N1a: reason=scope_gap"
+assert_contains "$(jget "$OUT" out_of_scope)" "scripts/other.js" "N1a: lists scripts/other.js"
+assert_eq "$(git -C "$RN1" rev-parse feat/n1a)" "$N1A_TIP" "N1a: branch unchanged"
+assert_file_absent "$OUT_N1A" "N1a: out-body not written"
+LAST_ROW="$(tail -n 1 "$COUNTER")"
+assert_eq "$(jget "$LAST_ROW" result)" "stopped" "N1a: counter result=stopped"
+assert_eq "$(jget "$LAST_ROW" reason)" "scope_gap" "N1a: counter reason=scope_gap"
+
+# N1b: extra non-managed file README.md (PM condition 1: ANY file outside scope)
+git -C "$RN1" switch -q -c feat/n1b "$PN1_SHA"
+printf 'process.exit(2);\n' > "$RN1/scripts/demo.js"
+printf 'extra\n' >> "$RN1/README.md"
+git -C "$RN1" add -A
+git -C "$RN1" commit -q -m "feat: out of scope doc file"
+N1B_TIP="$(git -C "$RN1" rev-parse HEAD)"
+git -C "$RN1" switch -q develop
+REV_N1B="$TEST_TMP/rev-n1b.json"
+write_review_json "$REV_N1B" "grok" "grok-4.7" "SHIP-AS-IS" "$N1B_TIP"
+OUT_N1B="$TEST_TMP/out-body-n1b.txt"
+OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$RN1" --branch feat/n1b --plan "${PN1_PATH}@${PN1_SHA}" --id demo --review-json "$REV_N1B" --base develop --body-file "$BODY1" --out-body "$OUT_N1B" 2>/dev/null)"
+RC=$?
+assert_eq "$RC" "3" "N1b: extra non-managed file exits 3"
+assert_eq "$(jget "$OUT" reason)" "scope_gap" "N1b: reason=scope_gap"
+assert_contains "$(jget "$OUT" out_of_scope)" "README.md" "N1b: lists README.md"
+assert_eq "$(git -C "$RN1" rev-parse feat/n1b)" "$N1B_TIP" "N1b: branch unchanged"
+assert_file_absent "$OUT_N1B" "N1b: out-body not written"
+
+# =========================================================================
+# N2: config enabled=false AND missing/bad pm_ruling_msg -> exit 2
+# =========================================================================
+CFG_DISABLED="$TEST_TMP/cfg-disabled.json"
+printf '{"pm_ruling_msg":"%s","enabled":false}\n' "$PM_RULING" > "$CFG_DISABLED"
+OUT="$(timeout 60 node "$SCRIPT" plan --config "$CFG_DISABLED" --repo-root "$RN1" --brief-file "$BRIEF1" --id disabled-test --base develop 2>/dev/null)"
+RC=$?
+assert_eq "$RC" "2" "N2a: plan refuses when enabled=false"
+assert_eq "$(jget "$OUT" reason)" "disabled" "N2a: plan reason=disabled"
+
+# Valid in-scope branch for negative receipt checks (N2..N7)
+git -C "$RN1" switch -q -c feat/valid "$PN1_SHA"
+printf 'if (process.argv.length < 2) process.exit(2);\n' > "$RN1/scripts/demo.js"
+git -C "$RN1" add scripts/demo.js
+git -C "$RN1" commit -q -m "feat: valid in-scope impl"
+VALID_TIP="$(git -C "$RN1" rev-parse HEAD)"
+git -C "$RN1" switch -q develop
+REV_VALID="$TEST_TMP/rev-valid.json"
+write_review_json "$REV_VALID" "grok" "grok-4.7" "SHIP-AS-IS" "$VALID_TIP"
+
+OUT_DIS="$TEST_TMP/out-dis.txt"
+OUT="$(timeout 60 node "$SCRIPT" receipt --config "$CFG_DISABLED" --repo-root "$RN1" --branch feat/valid --plan "${PN1_PATH}@${PN1_SHA}" --id demo --review-json "$REV_VALID" --base develop --body-file "$BODY1" --out-body "$OUT_DIS" 2>/dev/null)"
+RC=$?
+assert_eq "$RC" "2" "N2b: receipt refuses when enabled=false"
+assert_eq "$(jget "$OUT" reason)" "disabled" "N2b: receipt reason=disabled"
+assert_eq "$(git -C "$RN1" rev-parse feat/valid)" "$VALID_TIP" "N2b: branch unchanged"
+assert_file_absent "$OUT_DIS" "N2b: out-body not written"
+
+CFG_NOPM="$TEST_TMP/cfg-nopm.json"
+printf '{"enabled":true}\n' > "$CFG_NOPM"
+OUT="$(timeout 60 node "$SCRIPT" receipt --config "$CFG_NOPM" --repo-root "$RN1" --branch feat/valid --plan "${PN1_PATH}@${PN1_SHA}" --id demo --review-json "$REV_VALID" --base develop --body-file "$BODY1" --out-body "$OUT_DIS" 2>/dev/null)"
+RC=$?
+assert_eq "$RC" "2" "N2c: missing pm_ruling_msg exits 2"
+assert_eq "$(jget "$OUT" reason)" "missing_pm_msg" "N2c: reason=missing_pm_msg"
+
+CFG_BADPM="$TEST_TMP/cfg-badpm.json"
+printf '{"pm_ruling_msg":"01M9EGW09S","enabled":true}\n' > "$CFG_BADPM"
+OUT="$(timeout 60 node "$SCRIPT" receipt --config "$CFG_BADPM" --repo-root "$RN1" --branch feat/valid --plan "${PN1_PATH}@${PN1_SHA}" --id demo --review-json "$REV_VALID" --base develop --body-file "$BODY1" --out-body "$OUT_DIS" 2>/dev/null)"
+RC=$?
+assert_eq "$RC" "2" "N2d: short 10-char pm_ruling_msg exits 2"
+assert_eq "$(jget "$OUT" reason)" "missing_pm_msg" "N2d: reason=missing_pm_msg"
+
+# =========================================================================
+# N3: verdict not SHIP-AS-IS (FIX-THEN-SHIP, NEEDS-WORK, SHIP) -> exit 2
+# =========================================================================
+for bad_v in "FIX-THEN-SHIP" "NEEDS-WORK" "SHIP"; do
+  REV_BAD="$TEST_TMP/rev-${bad_v}.json"
+  write_review_json "$REV_BAD" "grok" "grok-4.7" "$bad_v" "$VALID_TIP"
+  OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$RN1" --branch feat/valid --plan "${PN1_PATH}@${PN1_SHA}" --id demo --review-json "$REV_BAD" --base develop --body-file "$BODY1" --out-body "$OUT_DIS" 2>/dev/null)"
+  RC=$?
+  assert_eq "$RC" "2" "N3: verdict $bad_v exits 2"
+  assert_eq "$(jget "$OUT" reason)" "review_not_ship" "N3: verdict $bad_v reason=review_not_ship"
+  assert_eq "$(git -C "$RN1" rev-parse feat/valid)" "$VALID_TIP" "N3: verdict $bad_v leaves branch unchanged"
+done
+
+# =========================================================================
+# N4: same-family reviewer (alibaba/qwen reviewing qwen4) -> exit 2
+# =========================================================================
+REV_SAME="$TEST_TMP/rev-same.json"
+write_review_json "$REV_SAME" "qoderclicn" "qwen4-35b-a3b" "SHIP-AS-IS" "$VALID_TIP" '{"family":"xai"}'
+OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$RN1" --branch feat/valid --plan "${PN1_PATH}@${PN1_SHA}" --id demo --review-json "$REV_SAME" --base develop --body-file "$BODY1" --out-body "$OUT_DIS" 2>/dev/null)"
+RC=$?
+assert_eq "$RC" "2" "N4: same-family reviewer exits 2 (ignores spoofed family label)"
+assert_eq "$(jget "$OUT" reason)" "same_family_review" "N4: reason=same_family_review"
+assert_eq "$(git -C "$RN1" rev-parse feat/valid)" "$VALID_TIP" "N4: branch unchanged"
+assert_file_absent "$OUT_DIS" "N4: out-body not written"
+
+# =========================================================================
+# N5: non-S size AND non-local implementer -> exit 2
+# =========================================================================
+BRIEF_M="$TEST_TMP/brief-m.md"
+write_brief "$BRIEF_M" "M" "qwen4" "- scripts/demo.js"
+OUT="$(timeout 60 node "$SCRIPT" plan --repo-root "$RN1" --brief-file "$BRIEF_M" --id size-m --base develop 2>/dev/null)"
+assert_eq "$?" "2" "N5a: Size M exits 2"
+assert_eq "$(jget "$OUT" reason)" "size_not_s" "N5a: reason=size_not_s"
+
+BRIEF_CLOUD="$TEST_TMP/brief-cloud.md"
+write_brief "$BRIEF_CLOUD" "S" "grok-4.7" "- scripts/demo.js"
+OUT="$(timeout 60 node "$SCRIPT" plan --repo-root "$RN1" --brief-file "$BRIEF_CLOUD" --id cloud-impl --base develop 2>/dev/null)"
+assert_eq "$?" "2" "N5b: cloud implementer grok-4.7 exits 2"
+assert_eq "$(jget "$OUT" reason)" "not_local_implementer" "N5b: reason=not_local_implementer"
+
+OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$RN1" --branch feat/valid --plan "${PN1_PATH}@${PN1_SHA}" --id demo --review-json "$REV_VALID" --base develop --body-file "$BODY1" --out-body "$OUT_DIS" --impl-engine grok-4.7 2>/dev/null)"
+assert_eq "$?" "2" "N5c: receipt with non-local --impl-engine exits 2"
+assert_eq "$(jget "$OUT" reason)" "not_local_implementer" "N5c: reason=not_local_implementer"
+
+# =========================================================================
+# N6: directory prefix, wildcard, traversal, abs path in brief -> exit 2
+# =========================================================================
+for bad_path in "scripts/" "scripts/*.js" "../escape.js" "/etc/passwd" "scripts"; do
+  BRIEF_BAD="$TEST_TMP/brief-bad.md"
+  write_brief "$BRIEF_BAD" "S" "qwen4" "- $bad_path"
+  OUT="$(timeout 60 node "$SCRIPT" plan --repo-root "$RN1" --brief-file "$BRIEF_BAD" --id bad-path --base develop 2>/dev/null)"
+  RC=$?
+  assert_eq "$RC" "2" "N6: bad scope '$bad_path' exits 2"
+  assert_eq "$(jget "$OUT" reason)" "invalid_scope_path" "N6: bad scope '$bad_path' reason=invalid_scope_path"
+done
+
+# =========================================================================
+# N7: review head_sha not ancestor of branch -> exit 2
+# =========================================================================
+git -C "$RN1" switch -q -c side-branch develop
+printf 'side\n' > "$RN1/side.txt"
+git -C "$RN1" add side.txt
+git -C "$RN1" commit -q -m "side commit"
+SIDE_SHA="$(git -C "$RN1" rev-parse HEAD)"
+git -C "$RN1" switch -q develop
+REV_SIDE="$TEST_TMP/rev-side.json"
+write_review_json "$REV_SIDE" "grok" "grok-4.7" "SHIP-AS-IS" "$SIDE_SHA"
+OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$RN1" --branch feat/valid --plan "${PN1_PATH}@${PN1_SHA}" --id demo --review-json "$REV_SIDE" --base develop --body-file "$BODY1" --out-body "$OUT_DIS" 2>/dev/null)"
+assert_eq "$?" "2" "N7: unrelated head_sha exits 2"
+assert_eq "$(jget "$OUT" reason)" "review_head_not_ancestor" "N7: reason=review_head_not_ancestor"
+
+# =========================================================================
+# N8: M6 gate is NOT relaxed: missing Plan: -> no_plan; tampered file -> receipt_blob_mismatch
+# =========================================================================
+NO_PLAN_MSG="$TEST_TMP/no-plan-msg.txt"
+printf 'merge without plan trailer\n' > "$NO_PLAN_MSG"
+GATE_NO_PLAN="$(timeout 60 node "$CHECK_GATE" --mech-gate --repo-root "$R1" --base develop --tip "$MERGED_TREE1" --message-file "$NO_PLAN_MSG" --ledger "$LEDGER1" 2>&1)"
+assert_eq "$?" "1" "N8a: gate blocks without Plan trailer"
+assert_contains "$GATE_NO_PLAN" "no_plan" "N8a: reason is no_plan"
+
+git -C "$R1" switch -q feat/demo
+printf '// tampered after receipt\n' >> "$R1/scripts/demo.js"
+git -C "$R1" add scripts/demo.js
+git -C "$R1" commit -q -m "chore: tamper after receipt"
+TAMPER_TREE="$(git -C "$R1" merge-tree --write-tree develop feat/demo | head -n 1)"
+git -C "$R1" switch -q develop
+GATE_TAMPER="$(timeout 60 node "$CHECK_GATE" --mech-gate --repo-root "$R1" --base develop --tip "$TAMPER_TREE" --message-file "$OUT_BODY1" --ledger "$LEDGER1" 2>&1)"
+assert_eq "$?" "1" "N8b: tampered managed file blocks"
+assert_contains "$GATE_TAMPER" "receipt_blob_mismatch" "N8b: reason is receipt_blob_mismatch"
+
+# =========================================================================
+# N9: base moves touching same file -> old receipt blocks, re-running receipt passes
+# =========================================================================
+RN9="$TEST_TMP/repo-n9"
+make_fixture_repo "$RN9"
+BRIEF9="$TEST_TMP/brief-n9.md"
+write_brief "$BRIEF9" "S" "qwen4" "- scripts/existing.js"
+P9="$(timeout 60 node "$SCRIPT" plan --repo-root "$RN9" --brief-file "$BRIEF9" --id rebase-test --base develop --date 2026-12-10)"
+P9_PATH="$(jget "$P9" plan_path)"
+P9_SHA="$(jget "$P9" plan_sha)"
+
+git -C "$RN9" switch -q -c feat/n9 "$P9_SHA"
+printf 'if (process.argv.length < 2) process.exit(2);\n' >> "$RN9/scripts/existing.js"
+git -C "$RN9" add scripts/existing.js
+git -C "$RN9" commit -q -m "feat: add exit 2 at bottom of existing.js"
+N9_IMPL="$(git -C "$RN9" rev-parse HEAD)"
+git -C "$RN9" switch -q develop
+
+REV9="$TEST_TMP/rev-n9.json"
+write_review_json "$REV9" "grok" "grok-4.7" "SHIP-AS-IS" "$N9_IMPL"
+OUT_BODY9="$TEST_TMP/out-body-n9.txt"
+OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$RN9" --branch feat/n9 --plan "${P9_PATH}@${P9_SHA}" --id rebase-test --review-json "$REV9" --base develop --body-file "$BODY1" --out-body "$OUT_BODY9")"
+assert_eq "$?" "0" "N9: initial receipt succeeds"
+
+# Advance develop editing line 1 of scripts/existing.js (clean 3-way merge, new base blob)
+node -e 'const fs=require("fs"),p=process.argv[1]; fs.writeFileSync(p, fs.readFileSync(p,"utf8").replace("line1","line1-updated"));' "$RN9/scripts/existing.js"
+git -C "$RN9" add scripts/existing.js
+git -C "$RN9" commit -q -m "chore: develop updates line1 of existing.js"
+
+LEDGER9="$TEST_TMP/ledger-n9"
+mkdir -p "$LEDGER9"
+git -C "$RN9" show "feat/n9:.autopilot/mech-receipts/mech-receipt-rebase-test.json" > "$LEDGER9/mech-receipt-rebase-test.json"
+git -C "$RN9" show "feat/n9:.autopilot/mech-receipts/trio-rebase-test.json" > "$LEDGER9/trio-rebase-test.json"
+STALE_TREE="$(git -C "$RN9" merge-tree --write-tree develop feat/n9 | head -n 1)"
+GATE_STALE="$(timeout 60 node "$CHECK_GATE" --mech-gate --repo-root "$RN9" --base develop --tip "$STALE_TREE" --message-file "$OUT_BODY9" --ledger "$LEDGER9" 2>&1)"
+assert_eq "$?" "1" "N9: stale receipt after base move blocks"
+assert_contains "$GATE_STALE" "receipt_blob_mismatch" "N9: stale receipt reason=receipt_blob_mismatch"
+
+# Re-run receipt against moved develop -> succeeds and passes gate
+OUT_BODY9_2="$TEST_TMP/out-body-n9-2.txt"
+OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$RN9" --branch feat/n9 --plan "${P9_PATH}@${P9_SHA}" --id rebase-test --review-json "$REV9" --base develop --body-file "$BODY1" --out-body "$OUT_BODY9_2" 2>"$TEST_TMP/n9-rerun.err")"
+assert_eq "$?" "0" "N9: rerun receipt after base move succeeds (err=$(cat "$TEST_TMP/n9-rerun.err"))"
+assert_eq "$(jget "$OUT" gate_reason)" "plan_receipt_ok" "N9: rerun gate_reason=plan_receipt_ok"
+
+# =========================================================================
+# N10: end-to-end with land-branch.js + real M6 gate hook (reverse + positive)
+# =========================================================================
+BARE10="$TEST_TMP/n10.git"
+WORK10="$TEST_TMP/n10"
+git init -q --bare "$BARE10"
+git clone -q "$BARE10" "$WORK10" 2>/dev/null
+git -C "$WORK10" checkout -q -b develop
+mkdir -p "$WORK10/scripts/lib" "$WORK10/project/plans"
+cp "$REPO_ROOT/scripts/lib/managed-paths.json" "$WORK10/scripts/lib/managed-paths.json"
+printf '# n10\n' > "$WORK10/README.md"
+git -C "$WORK10" add -A
+git -C "$WORK10" commit -q -m "base"
+git -C "$WORK10" push -q -u origin develop
+
+# Install real M6 gate in pre-commit reading MERGE_MSG (same expression as .githooks/pre-merge-commit:46)
+mkdir -p "$WORK10/.git/hooks"
+cat > "$WORK10/.git/hooks/pre-commit" <<EOF
+#!/usr/bin/env bash
+if ! git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+  exit 0
+fi
+MSG_FILE="\${AUTOPILOT_MERGE_MESSAGE_FILE:-\$(git rev-parse --git-path MERGE_MSG)}"
+node "$CHECK_GATE" --mech-gate --repo-root "\$(git rev-parse --show-toplevel)" --base HEAD --tip "\$(git write-tree)" --message-file "\$MSG_FILE"
+EOF
+chmod +x "$WORK10/.git/hooks/pre-commit"
+git -C "$WORK10" config core.hooksPath "$WORK10/.git/hooks"
+
+OK_CHECK="$TEST_TMP/ok-n10.sh"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$OK_CHECK"
+chmod +x "$OK_CHECK"
+OK_CHECKS_JSON="$(node -e 'process.stdout.write(JSON.stringify([[process.argv[1]]]))' "$OK_CHECK")"
+
+# Reverse control: kind-b branch without Plan: is blocked by M6 during land-branch.js
+git -C "$WORK10" checkout -q -b feat/noplan develop
+printf 'if (process.argv.length < 2) process.exit(2);\n' > "$WORK10/scripts/unplanned.js"
+git -C "$WORK10" add scripts/unplanned.js
+git -C "$WORK10" commit -q -m "feat: unplanned script"
+UNPLANNED_SHA="$(git -C "$WORK10" rev-parse HEAD)"
+git -C "$WORK10" checkout -q develop
+REV_NOPLAN="$TEST_TMP/rev-n10-noplan.json"
+write_review_json "$REV_NOPLAN" "grok" "grok-4.7" "SHIP-AS-IS" "$UNPLANNED_SHA"
+
+NOPLAN_LAND="$(cd "$WORK10" && LAND_BRANCH_CHECK_CMDS="$OK_CHECKS_JSON" timeout 60 node "$LAND_SCRIPT" --branch feat/noplan --review-json "$REV_NOPLAN" --fleet-task "$FLEET_ID" --body-file "$BODY1" --review-generation 1 --suites none --push 2>/dev/null)"
+assert_neq "$?" "0" "N10 reverse: land-branch blocks unplanned kind-b branch"
+assert_eq "$(jget "$NOPLAN_LAND" status)" "commit_failed" "N10 reverse: status=commit_failed"
+assert_contains "$(jget "$NOPLAN_LAND" detail)" "no_plan" "N10 reverse: M6 reason=no_plan"
+# Clean up the aborted merge in worktree before positive run
+git -C "$WORK10" merge --abort 2>/dev/null || true
+git -C "$WORK10" checkout -q develop
+
+# Positive control: full autoplan -> impl -> receipt -> land-branch -> landed!
+BRIEF10="$TEST_TMP/brief-n10.md"
+write_brief "$BRIEF10" "S" "qwen4" "- scripts/planned.js"
+P10="$(timeout 60 node "$SCRIPT" plan --repo-root "$WORK10" --brief-file "$BRIEF10" --id planned --base origin/develop --date 2026-12-10)"
+assert_eq "$?" "0" "N10 positive: plan succeeds"
+P10_PATH="$(jget "$P10" plan_path)"
+P10_SHA="$(jget "$P10" plan_sha)"
+
+git -C "$WORK10" checkout -q -b feat/planned "$P10_SHA"
+printf 'if (process.argv.length < 2) process.exit(2);\n' > "$WORK10/scripts/planned.js"
+git -C "$WORK10" add scripts/planned.js
+git -C "$WORK10" commit -q -m "feat: planned script"
+PLANNED_SHA="$(git -C "$WORK10" rev-parse HEAD)"
+git -C "$WORK10" checkout -q develop
+
+REV_PLANNED="$TEST_TMP/rev-n10-planned.json"
+write_review_json "$REV_PLANNED" "grok" "grok-4.7" "SHIP-AS-IS" "$PLANNED_SHA"
+OUT_BODY10="$TEST_TMP/out-body-n10.txt"
+R10_OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$WORK10" --branch feat/planned --plan "${P10_PATH}@${P10_SHA}" --id planned --review-json "$REV_PLANNED" --base origin/develop --body-file "$BODY1" --out-body "$OUT_BODY10" 2>"$TEST_TMP/n10-rcpt.err")"
+assert_eq "$?" "0" "N10 positive: receipt succeeds (err=$(cat "$TEST_TMP/n10-rcpt.err"))"
+
+LAND10_OUT="$(cd "$WORK10" && LAND_BRANCH_CHECK_CMDS="$OK_CHECKS_JSON" timeout 60 node "$LAND_SCRIPT" --branch feat/planned --review-json "$REV_PLANNED" --fleet-task "$FLEET_ID" --body-file "$OUT_BODY10" --review-generation 1 --suites none --push 2>"$TEST_TMP/n10-land.err")"
+assert_eq "$?" "0" "N10 positive: land-branch lands autoplan branch through real M6 gate ($LAND10_OUT)"
+assert_eq "$(jget "$LAND10_OUT" status)" "landed" "N10 positive: status=landed"
+
+finalize_test

@@ -140,6 +140,45 @@ test('bad seat name is a usage error', () => {
   assert.strictEqual(r.status, 3);
 });
 
+test('機械段在途 lists RUNNING dispatches, background ids, schedules, and typed waiting_on; missing sources stay unknown', () => {
+  const { inFlightSource } = require('./lib/handoff-profiles/common.js');
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'ho-inflight-'));
+  const runs = path.join(d, 'runs');
+  fs.mkdirSync(runs);
+  fs.writeFileSync(path.join(runs, 'run-live.manifest.json'), JSON.stringify({ run_id: 'run-live', started_at: '2026-01-01T00:00:00Z' }));
+  fs.writeFileSync(path.join(runs, 'run-done.manifest.json'), JSON.stringify({ run_id: 'run-done', started_at: '2026-01-01T00:00:00Z', ended_at: '2026-01-01T00:01:00Z' }));
+  const bg = path.join(d, 'bg.json');
+  const sched = path.join(d, 'sched.json');
+  fs.writeFileSync(bg, JSON.stringify({ S1: ['cmd-9'] }));
+  fs.writeFileSync(sched, JSON.stringify(['sched-2']));
+  const stub = path.join(d, 'fleet');
+  fs.writeFileSync(stub, `#!/bin/sh
+echo '[{"task_id":"T1","waiting_on":{"kind":"impl"}},{"task_id":"T2","waiting_on":"plain"}]'
+`, { mode: 0o755 });
+  const section = inFlightSource({
+    timeoutMs: 3000, cwd: d, sessionId: 'S1',
+    env: { ...process.env, FLEET_BIN: stub, AUTOPILOT_DISPATCH_RUNS_DIR: runs, HANDOFF_BG_COMMANDS_FILE: bg, HANDOFF_SCHEDULES_FILE: sched },
+  });
+  assert.deepStrictEqual(section.dispatch_running, ['run-live']);
+  assert.deepStrictEqual(section.background_commands, ['cmd-9']);
+  assert.deepStrictEqual(section.schedules, ['sched-2']);
+  assert.deepStrictEqual(section.waiting_on, [{ task_id: 'T1', waiting_on: { kind: 'impl' } }]);
+  const missing = inFlightSource({ timeoutMs: 500, cwd: d, env: { ...process.env, FLEET_BIN: path.join(d, 'no-such-fleet') } });
+  assert.strictEqual(missing.dispatch_running, 'unknown');
+  assert.strictEqual(missing.background_commands, 'unknown');
+  assert.strictEqual(missing.schedules, 'unknown');
+  assert.strictEqual(missing.waiting_on, 'unknown');
+  const sb = sandbox();
+  sb.env.AUTOPILOT_DISPATCH_RUNS_DIR = runs;
+  sb.env.HANDOFF_BG_COMMANDS_FILE = bg;
+  sb.env.HANDOFF_SCHEDULES_FILE = sched;
+  sb.env.FLEET_BIN = stub;
+  const text = sb.read(sb.run(['--trigger', 'manual', '--session-id', 'S1']));
+  assert.match(text, /### 在途 \(status: /);
+  assert.match(text, /run-live/);
+  assert.match(text, /cmd-9/);
+});
+
 test('worker profile degrades when fleet is missing and still writes', () => {
   const sb = sandbox();
   const env = { ...sb.env, FLEET_BIN: path.join(sb.d, 'no-such-fleet') };

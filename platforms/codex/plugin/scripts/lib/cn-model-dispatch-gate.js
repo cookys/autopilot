@@ -12,6 +12,7 @@ const fs = require('node:fs');
 const crypto = require('node:crypto');
 const { StringDecoder } = require('node:string_decoder');
 const path = require('node:path');
+const os = require('node:os');
 const { spawnSync } = require('node:child_process');
 const { familyOfEngine } = require('./stage-write');
 const { redactText, defaultRules } = require('./ar-redact-rules');
@@ -21,6 +22,7 @@ const { configPath } = require('./config-path');
 
 const TASK = '01M7E2A1';
 const CARD = 'd-1dfcf757';
+const CN_REPO_ALLOWLIST = Object.freeze(['cookys/autopilot', 'cookys/fleet']); // d-68d55b35 (operator, 2026-12-09)
 const BARRED_FAMILIES = Object.freeze(['moonshot', 'zhipu', 'alibaba', 'deepseek', 'minimax', 'qoder']);
 const LOCAL_ENDPOINTS_PATH = path.join(__dirname, 'local-sandbox-endpoints.json');
 const OPERATORS_PATH = path.join(__dirname, 'cloud-operators.json');
@@ -59,6 +61,18 @@ function isLocalHost(host, env) {
   if (!octets) return listed.includes(host);
   const [a, b, c, d] = octets.slice(1).map(Number);
   if ([a, b, c, d].some((n) => n > 255) || !listed.includes(host)) return false;
+  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+}
+// A roster endpoint (local-sandbox-endpoints.json) on a private LAN IPv4 literal is our own hardware, not a CN cloud:
+// the roster itself is the attestation, so no per-host gateway list is needed (PM 01M9F5DHC4). Hostnames still need
+// listing (a name can resolve anywhere); public IPs stay barred.
+function isRosterLanHost(host) {
+  const o = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(String(host || ''));
+  if (!o) return false;
+  // Only canonical dotted decimal (callers pass a WHATWG-normalized host); a leading zero would be octal to URL parsers.
+  if (o.slice(1).some((t) => t !== String(Number(t)))) return false;
+  const [a, b, c, d] = o.slice(1).map(Number);
+  if ([a, b, c, d].some((n) => n > 255)) return false;
   return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
 }
 function operatorFor(endpoint, host, inventory) {
@@ -296,6 +310,100 @@ function shingleHits(text, data, env) {
 }
 // Tier rule shared with the qualification bank eligibility check: T0 for every restricted family, T1 except MiniMax.
 function tierAllowed(family, tier) { const t = String(tier || '').toUpperCase(); return t === 'T0' || (t === 'T1' && family !== 'minimax'); }
+// ssh git@<host-alias>:owner/name and https://github.com/owner/name, trailing .git removed. Extra path segments stay in the slug.
+// Anything else (a local path, a non-GitHub URL, an SSH host that contains '/' or whitespace) is not a slug.
+function normalizeOriginSlug(url) {
+  const s = String(url || '').trim().replace(/\.git$/, '');
+  const ssh = /^git@[^:/\s]+:(.+)$/.exec(s);
+  if (ssh) return ssh[1].replace(/\/+$/, '');
+  const https = /^https:\/\/github\.com\/(.+)$/.exec(s);
+  if (https) return https[1].replace(/\/+$/, '');
+  return '';
+}
+function declaredSourceRepos(opts) {
+  const listed = [];
+  if (opts.sourceRepo) listed.push(opts.sourceRepo);
+  if (Array.isArray(opts.sourceRepos)) for (const repo of opts.sourceRepos) if (repo) listed.push(repo);
+  return listed;
+}
+function originAllowlisted(cwd, opts) {
+  const cwdRoot = repoRootOf(cwd);
+  const roots = cwdRoot ? [cwdRoot] : declaredSourceRepos(opts);
+  if (!roots.length) return false;
+  const env = { ...process.env };
+  for (const k of GIT_ENV_KEYS) delete env[k];
+  for (const root of roots) {
+    const r = spawnSync('git', ['config', '--get', 'remote.origin.url'], { cwd: root, env, encoding: 'utf8', timeout: 5000 });
+    if (r.status !== 0 || r.error || !r.stdout) return false;
+    if (!CN_REPO_ALLOWLIST.includes(normalizeOriginSlug(String(r.stdout).trim()))) return false;
+  }
+  return true;
+}
+const LOCAL_PROBE_TTL_MS = 10 * 60 * 1000;
+function probeCachePath(baseUrl, env) {
+  const dir = (env && env.XDG_RUNTIME_DIR) || os.tmpdir();
+  const hash = crypto.createHash('sha256').update(String(baseUrl)).digest('hex').slice(0, 24);
+  return path.join(dir, `cn-gate-models-${hash}.json`);
+}
+function hasExpectedModel(ids, expectedList) {
+  if (!Array.isArray(expectedList) || expectedList.length === 0 || !Array.isArray(ids)) return false;
+  const needles = new Set(expectedList.map((e) => String(e || '').toLowerCase()).filter(Boolean));
+  if (needles.size === 0) return false;
+  return ids.some((id) => needles.has(String(id).toLowerCase()));
+}
+function buildModelsProbeUrl(baseUrl) {
+  const clean = String(baseUrl || '').replace(/\/+$/, '');
+  if (!clean) return '';
+  const withV1 = clean.endsWith('/v1') ? clean : `${clean}/v1`;
+  return `${withV1}/models`;
+}
+function verifyLocalEndpoint(resolved, meta, env = process.env) {
+  if (!meta || meta.kind === 'gateway' || meta.kind !== 'engine' || !Array.isArray(meta.expected_models) || meta.expected_models.length === 0) {
+    return { allowed: false, cls: 'local_name_unverified' };
+  }
+  const baseUrl = String((resolved && resolved.base_url) || '').replace(/\/+$/, '');
+  if (!baseUrl) return { allowed: false, cls: 'local_name_unverified' };
+  const probeUrl = buildModelsProbeUrl(baseUrl);
+  const cacheFile = probeCachePath(baseUrl, env);
+  try {
+    // Only trust a cache file this uid wrote with mode 0600: os.tmpdir() may be shared, and a planted file must not stand in for a probe.
+    const st = fs.lstatSync(cacheFile);
+    if (!st.isFile() || (typeof process.getuid === 'function' && st.uid !== process.getuid()) || (st.mode & 0o077) !== 0) throw new Error('untrusted cache');
+    const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    if (cached && typeof cached.ts === 'number' && Date.now() - cached.ts < LOCAL_PROBE_TTL_MS && hasExpectedModel(cached.ids, meta.expected_models)) {
+      return { allowed: true };
+    }
+  } catch { /* cache miss or unreadable */ }
+  const token = (resolved && (resolved.token || resolved.api_key)) || '';
+  const probeScript = [
+    'const url = process.env.PROBE_URL;',
+    'const tok = process.env.PROBE_TOKEN;',
+    'const headers = tok ? { Authorization: "Bearer " + tok } : {};',
+    'fetch(url, { headers, signal: AbortSignal.timeout(3000) })',
+    '  .then(async (r) => {',
+    '    if (!r.ok) process.exit(2);',
+    '    const j = await r.json();',
+    '    if (!j || !Array.isArray(j.data)) process.exit(3);',
+    '    process.stdout.write(JSON.stringify(j.data.map((x) => x && x.id).filter(Boolean)));',
+    '  })',
+    '  .catch(() => process.exit(1));',
+  ].join('\n');
+  const r = spawnSync(process.execPath, ['-e', probeScript], {
+    encoding: 'utf8',
+    timeout: 4000,
+    env: { ...process.env, ...env, PROBE_URL: probeUrl, PROBE_TOKEN: token },
+  });
+  if (r.status !== 0 || r.error || !r.stdout) return { allowed: false, cls: 'local_name_unverified' };
+  let ids;
+  try { ids = JSON.parse(r.stdout); } catch { return { allowed: false, cls: 'local_name_unverified' }; }
+  if (!hasExpectedModel(ids, meta.expected_models)) return { allowed: false, cls: 'local_name_model_mismatch' };
+  try {
+    const tmp = `${cacheFile}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ ts: Date.now(), ids }), { mode: 0o600, flag: 'wx' });
+    fs.renameSync(tmp, cacheFile);
+  } catch { /* best-effort cache write */ }
+  return { allowed: true };
+}
 function check(opts = {}) {
   const { runner = '', model = '', cwd = process.cwd(), files = [], env = process.env } = opts;
   let { endpoint = '' } = opts;
@@ -307,7 +415,11 @@ function check(opts = {}) {
   if (localName) {
     const resolved = resolveEndpoint(localName, env);
     const host = resolved && hostOf(resolved.base_url);
-    if (!host || !isLocalHost(host, env)) return { allowed: false, family, cls: 'local_name_external_host', line: refusalLine(family, 'local_name_external_host') };
+    if (!host || !(isLocalHost(host, env) || isRosterLanHost(host))) return { allowed: false, family, cls: 'local_name_external_host', line: refusalLine(family, 'local_name_external_host') };
+    const metaMap = readJson(LOCAL_ENDPOINTS_PATH).endpoint_meta || {};
+    const metaKey = Object.keys(metaMap).find((k) => k.toLowerCase() === localName.toLowerCase());
+    const v = verifyLocalEndpoint(resolved, metaKey ? metaMap[metaKey] : null, env);
+    if (!v.allowed) return { allowed: false, family, cls: v.cls, line: refusalLine(family, v.cls) };
     return { allowed: true, family };
   }
   let rawUrl = '';
@@ -318,12 +430,23 @@ function check(opts = {}) {
   const resolved = rawUrl ? { base_url: rawUrl } : (endpoint ? resolveEndpoint(endpoint, env) : null);
   const host = resolved && hostOf(resolved.base_url);
   // Decisions follow where the payload goes: a raw URL or a resolved endpoint name that points at a local gateway host is allowed, whatever the model family.
-  if (host && isLocalHost(host, env)) return { allowed: true, family };
+  // A cloud Chinese family reaches 'local' only through a name in local-sandbox-endpoints.json (handled above):
+  // a loopback URL could be a tunnel or proxy to the cloud, so it is judged as a remote endpoint.
+  if (host && isLocalHost(host, env) && family !== 'moonshot' && family !== 'minimax') return { allowed: true, family };
   const inventory = readJson(OPERATORS_PATH, null);
   const operator = inventory && operatorFor(endpoint, host, inventory);
   if (!operator) return { allowed: false, family, cls: 'restricted_operator_unknown_endpoint', line: refusalLine(family, 'restricted_operator_unknown_endpoint') };
   if (!operator.restricted) return { allowed: true, family };
   const block = (cls) => ({ allowed: false, family, cls, line: refusalLine(family, cls) });
+  // d-68d55b35: moonshot (kimi) and minimax may take a code-only brief from cookys/autopilot or cookys/fleet.
+  // A miss leaves the tier, sandbox, and shingle checks below unchanged.
+  if ((family === 'moonshot' || family === 'minimax') && originAllowlisted(cwd, opts)) {
+    if (!scanBrief(files)) return block('restricted_operator_brief_scan');
+    let briefText;
+    try { briefText = files.map((file) => fs.readFileSync(file, 'utf8')).join('\n'); } catch { return block('restricted_operator_brief_scan'); }
+    if (personal.findAll(briefText).length > 0 || personal.hasHostSerial(briefText) || outbound.scanText(briefText).length > 0) return block('restricted_operator_brief_scan');
+    return { allowed: true, family, cls: 'repo_allowlist', card: 'd-68d55b35' };
+  }
   // d-38676fad (2026-11-25): restricted operators take only public-source work. The caller must declare the tier (opts.tier or
   // AUTOPILOT_CN_WORK_TIER): T0/T1 pass, MiniMax takes T0 only, anything else (including undeclared, i.e. any brief rewritten from private requirements) is T2 and stops here.
   const tier = String(opts.tier || env.AUTOPILOT_CN_WORK_TIER || '').toUpperCase();
@@ -354,12 +477,12 @@ function main(argv) {
   for (let i = 1; i < argv.length; i++) { const a = argv[i]; if (a === '--') { rest.push(...argv.slice(i + 1)); break; }
     if (a === '--exam') { o.exam = true; continue; }
     if (a === '--require-placeholder') { o.requirePlaceholder = true; continue; }
-    if (['--runner', '--model', '--endpoint', '--cwd', '--prompt-file', '--source-repo'].includes(a)) { const k = a.slice(2); const v = argv[++i]; if (k === 'prompt-file') o.files.push(v); else if (k === 'source-repo') o.sourceRepos.push(v); else o[k] = v; }
+    if (['--runner', '--model', '--endpoint', '--cwd', '--prompt-file', '--source-repo'].includes(a)) { const k = a.slice(2); const v = argv[++i]; if (k === 'prompt-file') o.files.push(v); else if (k === 'source-repo') { o.sourceRepos.push(v); if (o.sourceRepo === undefined) o.sourceRepo = v; } else o[k] = v; }
     else { process.stderr.write(`cn-model-dispatch-gate: unknown arg ${a}\n`); return 64; }
   }
   if (cmd === 'check') { const c = check(o); if (!c.allowed) { process.stderr.write(`${c.line}\n`); return 2; } return 0; }
   if (cmd === 'filter-ladder') { const r = filterLadder(rest, o); if (!r.kept.length && r.barred.length) { process.stderr.write(`${r.barred[0].line}\n`); return 2; } for (const x of r.kept) process.stdout.write(`${x}\n`); return 0; }
   process.stderr.write('usage: cn-model-dispatch-gate.js check|filter-ladder ...\n'); return 64;
 }
-module.exports = { BARRED_FAMILIES, tierAllowed, localEndpoints, TASK, CARD, familyOf, check, filterLadder, refusalLine, repoRootOf, isLocalHost, hostOf };
+module.exports = { BARRED_FAMILIES, tierAllowed, localEndpoints, TASK, CARD, familyOf, check, filterLadder, refusalLine, repoRootOf, isLocalHost, hostOf, isRosterLanHost, verifyLocalEndpoint };
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

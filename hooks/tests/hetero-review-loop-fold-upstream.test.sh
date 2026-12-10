@@ -105,4 +105,28 @@ assert_exit_code "$FC_RC" "1" "fold conflict: collect refuses when the upstream 
 assert_contains "$FC_OUT" "conflicts in: a.txt" "fold conflict: the error names the conflicting path"
 assert_contains "$FC_OUT" "second parent of merge" "fold conflict: the error names the merge"
 assert_file_absent "$FC_L/review-pc/g2" "fold conflict: no generation directory is consumed"
+
+# Main-only repo (only refs/remotes/origin/main, no origin/develop): default fold and checker anchor both resolve origin/main
+FM="$TEST_TMP/fu_repo_main"; mkdir -p "$FM/scripts"; cp "$SCRATCH_REPO/scripts/"* "$FM/scripts/"
+(
+  cd "$FM"; git init -q -b main; git config user.email t@example.com; git config user.name T
+  echo base > a.txt; git add -A; git commit -q -m base
+  git checkout -q -b work main; echo own1 > own1.txt; git add -A; git commit -q -m own1
+)
+FM_BASE=$(git -C "$FM" rev-parse main)
+FM_L="$TEST_TMP/fu_ledger_main"
+fu_g1 "$FM" "$FM_L" pm
+(
+  cd "$FM"; git checkout -q main; echo up > up-main.txt; git add -A; git commit -q -m upstream-main
+  git update-ref refs/remotes/origin/main main
+  git checkout -q work; git merge -q --no-ff main -m "merge main"
+  echo own2 > own2.txt; git add -A; git commit -q -m own2
+)
+FM_OUT=$(fu_g2 "$SCRIPT" "$FM" "$FM_L" pm); FM_RC=$?
+assert_exit_code "$FM_RC" "0" "fold main-only: gen-2 collect with default target (origin/main) exits 0 ($FM_OUT)"
+assert_not_contains "$(cat "$FM_L/review-pm/g2/diff.txt")" "up-main.txt" "fold main-only: default target folds origin/main out of diff"
+echo '{ "schema_version": 1, "phase": "pm", "generation": 2, "findings": [] }' > "$TEST_TMP/fm_disp2.json"
+node "$SCRIPT" finalize --repo-root "$FM" --ledger "$FM_L" --phase pm --generation 2 --branch work --dispositions "$TEST_TMP/fm_disp2.json" >/dev/null 2>&1
+FM_CHK=$(node "$CHK" --repo-root "$FM" --ledger "$FM_L" --phase pm --branch work --phase-base "$FM_BASE" 2>&1); FM_CHK_RC=$?
+assert_exit_code "$FM_CHK_RC" "0" "fold main-only: check-phase-review-receipt verifies folded_upstream on origin/main-only repo ($FM_CHK)"
 finalize_test

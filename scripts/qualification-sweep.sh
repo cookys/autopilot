@@ -96,6 +96,8 @@
 #   --yes                Required with --execute to proceed non-interactively.
 #   --progress <file>    --execute only. Per-run progress log. Default:
 #                        <evidence_root>/qualification-sweep-progress.txt
+#   --concurrency <n>    Override per-seat concurrency (integer >= 1) forwarded
+#                        as --concurrency <n> to engine-qualify.js.
 #   -h, --help           Print this header and exit 0.
 #
 # EXIT CODES: 0 success · 1 roster/validation failure (bad path, malformed
@@ -119,6 +121,7 @@ MODE="plan"
 ROSTER=""
 YES=0
 PROGRESS_OVERRIDE=""
+CONCURRENCY_OVERRIDE=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -146,6 +149,21 @@ while [ $# -gt 0 ]; do
     --progress)
       [ $# -ge 2 ] || { echo "qualification-sweep.sh: missing value for --progress" >&2; exit 2; }
       PROGRESS_OVERRIDE="$2"
+      shift 2
+      ;;
+    --concurrency)
+      [ $# -ge 2 ] || { echo "qualification-sweep.sh: missing value for --concurrency" >&2; exit 2; }
+      case "$2" in
+        ''|*[!0-9]*)
+          echo "qualification-sweep.sh: --concurrency must be a positive integer >= 1 (got '$2')" >&2
+          exit 2
+          ;;
+      esac
+      if [ "$2" -lt 1 ]; then
+        echo "qualification-sweep.sh: --concurrency must be a positive integer >= 1 (got '$2')" >&2
+        exit 2
+      fi
+      CONCURRENCY_OVERRIDE="$2"
       shift 2
       ;;
     *)
@@ -222,8 +240,17 @@ console.log(['CORPUS', corpus.prompt_config_hash, corpus.semantic_fingerprint,
   data.evidence_root, data.role].join(T));
 for (const seat of data.seats) {
   req(seat, ['slug', 'runner', 'model', 'family', 'version_source', 'endpoint', 'effort'], 'roster.seats[]');
+  let conc = '-';
+  if (seat.concurrency !== undefined && seat.concurrency !== null && seat.concurrency !== '') {
+    const n = Number(seat.concurrency);
+    if (!Number.isInteger(n) || n < 1) {
+      console.error(`qualification-sweep.sh: roster seat '${seat.slug}' has invalid concurrency '${seat.concurrency}' (must be integer >= 1): ${rosterPath}`);
+      process.exit(1);
+    }
+    conc = String(n);
+  }
   console.log(['SEAT', seat.slug, seat.runner, seat.model, seat.family,
-    seat.version_source, seat.endpoint, seat.effort].join(T));
+    seat.version_source, seat.endpoint, seat.effort, conc].join(T));
 }
 NODE_EOF
 
@@ -266,7 +293,11 @@ row_summary() {
 
 plan_sweep() {
   for seat_line in "${SEAT_LINES[@]}"; do
-    IFS=$'\t' read -r _tag slug runner model family vsrc endpoint effort <<< "$seat_line"
+    IFS=$'\t' read -r _tag slug runner model family vsrc endpoint effort seat_conc <<< "$seat_line"
+    local eff_conc="${CONCURRENCY_OVERRIDE:-}"
+    if [ -z "$eff_conc" ] && [ -n "$seat_conc" ] && [ "$seat_conc" != "-" ]; then
+      eff_conc="$seat_conc"
+    fi
     # model_version is a strict protocol TOKEN in capability-evidence; a provider/model id
     # (opencode-go/…) carries "/" which that grammar rejects — derive the token by mapping
     # "/" to ":" (2026-09-03: a charged 24-case opencode administration was refused at the
@@ -325,6 +356,9 @@ plan_sweep() {
     echo "    --version-source $vsrc \\"
     if [ "$endpoint" != "-" ] && [ "$endpoint" != "anthropic-native" ] && [ "$runner" = "cc-shim" ]; then
       echo "    --endpoint $endpoint \\"
+    fi
+    if [ -n "$eff_conc" ]; then
+      echo "    --concurrency $eff_conc \\"
     fi
     echo "    --raw-dir $bundle/raw --emit-row \\"
     echo "    > $bundle/qualify-out.json 2> $bundle/qualify-err.log"
@@ -525,6 +559,10 @@ run_seat() { # slug runner model family vsrc endpoint effort
   if [ "$endpoint" != "-" ] && [ "$endpoint" != "anthropic-native" ] && [ "$runner" = "cc-shim" ]; then
     endpoint_args=(--endpoint "$endpoint")
   fi
+  local conc_args=()
+  if [ -n "$eff_conc" ]; then
+    conc_args=(--concurrency "$eff_conc")
+  fi
   # Each administration writes its raw output into its OWN fresh directory (never judged by time stamps, so a stale file from an
   # earlier run cannot be mistaken for this one); the files are copied into $bundle/raw only after they were judged.
   local raw_run; raw_run="$(mktemp -d -t qualification-sweep-raw-XXXXXX)"
@@ -537,6 +575,7 @@ run_seat() { # slug runner model family vsrc endpoint effort
     --task-class bounded_implementation --domain repository --language en --tool git_commit \
     --version-source "$vsrc" \
     "${endpoint_args[@]}" \
+    "${conc_args[@]}" \
     --raw-dir "$raw_run" --emit-row \
     > "$bundle/qualify-out.json" 2> "$bundle/qualify-err.log"
   local qexit=$?
@@ -601,7 +640,11 @@ execute_sweep() {
 
   log "QUALIFICATION-SWEEP START $(date -u +%H:%M:%SZ) ($n_seats seats)"
   for seat_line in "${SEAT_LINES[@]}"; do
-    IFS=$'\t' read -r _tag slug runner model family vsrc endpoint effort <<< "$seat_line"
+    IFS=$'\t' read -r _tag slug runner model family vsrc endpoint effort seat_conc <<< "$seat_line"
+    local eff_conc="${CONCURRENCY_OVERRIDE:-}"
+    if [ -z "$eff_conc" ] && [ -n "$seat_conc" ] && [ "$seat_conc" != "-" ]; then
+      eff_conc="$seat_conc"
+    fi
     run_seat "$slug" "$runner" "$model" "$family" "$vsrc" "$endpoint" "$effort"
     if [ -n "$AUTH_STOP_ID" ]; then
       log "STOP_AUTH after $AUTH_STOP_ID - the remaining seats were NOT run (re-authenticate, then re-run with a roster narrowed to the unfinished seats)"

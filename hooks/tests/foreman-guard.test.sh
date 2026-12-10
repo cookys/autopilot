@@ -66,16 +66,29 @@ run_hook foreman-guard.js "$(bash_payload agent-1 'sleep 30')"
 assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "foreground sleep still denied"
 run_hook foreman-guard.js "$(bash_payload agent-1 'tail -c 8000 /tmp/x/tasks/t1.output')"
 assert_contains "$__RUN_STDOUT" 'dispatch-status.js --run' "leaf-output-read warn points at dispatch-status"
+assert_contains "$__RUN_STDERR" 'warn-only' "leaf-output-read first reminder is one short line"
 # leaf-output-read warns and allows. Negative control: the sleep/Monitor denies above stay deny;
 # if leaf-output-read is switched back to block, these asserts go red.
+# The same session already printed the one reminder above, so later reads stay silent.
 for cmd in 'tail -c 8000 $HOME/.claude/tasks/abc.output' 'cat /tmp/x/tasks/t1.output | head'; do
   run_hook foreman-guard.js "$(bash_payload agent-1 "$cmd")"
   assert_eq 0 "$__RUN_EXIT" "leaf read '$cmd': exit 0"
   assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "leaf read '$cmd' is warn, not deny"
-  assert_contains "$__RUN_STDOUT" 'leaf-output-read' "leaf read '$cmd' names the rule"
-  assert_contains "$__RUN_STDOUT" 'additionalContext' "leaf read '$cmd' reaches the model as context"
-  assert_contains "$__RUN_STDERR" 'warn only, allowed' "leaf read '$cmd' stderr is warn-only"
+  assert_eq "" "$__RUN_STDOUT" "leaf read '$cmd' is silent after the first reminder"
+  assert_eq "" "$__RUN_STDERR" "leaf read '$cmd' stderr is silent after the first reminder"
 done
+# No session id and no session env: do not fall back to one shared flag. Every read prints.
+_fg_saved_sid="$AUTOPILOT_SESSION_ID"
+unset AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID
+_fg_nosid='{"tool_name":"Bash","agent_id":"agent-nosid","tool_input":{"command":"tail -c 100 /tmp/x/tasks/t1.output","run_in_background":false},"hook_event_name":"PreToolUse","cwd":"'"$REPO"'"}'
+run_hook foreman-guard.js "$_fg_nosid"
+assert_eq 0 "$__RUN_EXIT" "leaf read without session id: exit 0"
+assert_contains "$__RUN_STDERR" 'warn-only' "leaf read without session id prints"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "leaf read without session id is not a deny"
+run_hook foreman-guard.js "$_fg_nosid"
+assert_contains "$__RUN_STDERR" 'warn-only' "leaf read without session id prints again"
+assert_file_absent "$AUTOPILOT_FOREMAN_GUARD_DIR/session.leaf-output-read" "no shared session flag file"
+export AUTOPILOT_SESSION_ID="$_fg_saved_sid"
 # background waits are the sanctioned form
 run_hook foreman-guard.js "$(bash_payload agent-1 'sleep 600; echo WAKE' true)"
 assert_eq "" "$__RUN_STDOUT" "background dead-man sleep is allowed"
@@ -326,6 +339,51 @@ write_tasks fg-test-session '[{"id":"agent-1","tokenCount":190000,"contextWindow
 run_hook foreman-guard.js "$(bash_payload agent-1 'echo work')"
 assert_eq "" "$__RUN_STDOUT" "context-ceiling: no marker ⇒ untouched even with a denyable row"
 assert_eq "" "$__RUN_STDERR" "context-ceiling: no marker ⇒ no diagnostic either"
+
+# ── single explicit dispatch-status read is not a poll; loops, chains and pgrep stay denied (01M9D3HY0M) ──
+set_marker l5; reset_state
+write_tasks fg-test-session '[{"id":"agent-1","tokenCount":1000,"contextWindowSize":200000}]'
+for cmd in 'node scripts/dispatch-status.js --run hetero-1796700000-123-ab' \
+           'node scripts/dispatch-status.js --run hetero-1796700000-123-ab --json | head -20' \
+           'node ./scripts/dispatch-status.js --list | jq -c .' \
+           'node scripts/dispatch-status.js --list | tail -5' \
+           'node scripts/dispatch-status.js --list | jq .'; do
+  run_hook foreman-guard.js "$(bash_payload agent-1 "$cmd")"
+  assert_eq "" "$__RUN_STDOUT" "status-read: single explicit read allowed: $cmd"
+done
+for cmd in 'while true; do node scripts/dispatch-status.js --run X; sleep 5; done' \
+           'until node scripts/dispatch-status.js --run X | grep -q exited; do :; done' \
+           'node scripts/dispatch-status.js --run X && sleep 30 && node scripts/dispatch-status.js --run X' \
+           'node scripts/dispatch-status.js --run X; pgrep -fa claude' \
+           'node scripts/dispatch-status.js --list | head | sh -c "sleep 5"' \
+           'node scripts/dispatch-status.js --list | bash -c "sleep 5"' \
+           'node scripts/dispatch-status.js --list | xargs sleep 5' \
+           'node scripts/dispatch-status.js --list | tail -f x | xargs sleep 5' \
+           'node ./evil/dispatch-status.js --list | xargs sleep 5' \
+           'pgrep -f dispatch-hetero' \
+           'ps -p 123 -o etime'; do
+  run_hook foreman-guard.js "$(bash_payload agent-1 "$cmd")"
+  assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "status-read: still denied: $cmd"
+done
+
+# Exemption lives on the checkPollTool path (no foreman marker, poll_scope=all); the commands below match a poll rule
+# (pgrep / sleep) so the exemption is what separates allow from deny. Negative control: old pipeline charset let the
+# shell/xargs/tail -f/foreign-dir cases through.
+clear_marker; reset_state
+for cmd in 'node scripts/dispatch-status.js --list | grep -c pgrep' \
+           'node ./scripts/dispatch-status.js --run X | tail -5 | grep pgrep'; do
+  run_hook foreman-guard.js "$(bash_payload agent-1 "$cmd")"
+  assert_eq "" "$__RUN_STDOUT" "status-read(poll_scope=all): single read with pipeline allowed: $cmd"
+done
+for cmd in 'node scripts/dispatch-status.js --list | head | sh -c "sleep 5"' \
+           'node scripts/dispatch-status.js --list | bash -c "sleep 5"' \
+           'node scripts/dispatch-status.js --list | xargs sleep 5' \
+           'node scripts/dispatch-status.js --list | tail -f x | grep pgrep' \
+           'node scripts/dispatch-status.js --list | head | sh | grep pgrep' \
+           'node ./evil/dispatch-status.js --list | grep pgrep'; do
+  run_hook foreman-guard.js "$(bash_payload agent-1 "$cmd")"
+  assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "status-read(poll_scope=all): bypass denied: $cmd"
+done
 
 unset AUTOPILOT_LIVE_DIR
 

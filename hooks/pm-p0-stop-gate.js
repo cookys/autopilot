@@ -24,7 +24,18 @@
  * Node >= 20.10, built-ins only.
  */
 const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const { appendRow, auditPath, notifyPatrol, auditOverride, deriveTaskId } = require('./stop-aggregator-lib.js');
+
+const EVENT_TAIL = 512 * 1024;
+
+function fleetStateDir(env = process.env) {
+  const over = env.AUTOPILOT_FLEET_STATE_DIR;
+  if (typeof over === 'string' && path.isAbsolute(over)) return over;
+  const home = typeof env.HOME === 'string' && path.isAbsolute(env.HOME) ? env.HOME : os.homedir();
+  return path.join(home, '.local', 'state', 'fleet');
+}
 
 const GATE = 'pm-p0-stop-gate';
 const FLEET_TIMEOUT_CAP_MS = 1000; // a reminder is not worth more of a Stop than this
@@ -97,11 +108,37 @@ function summaryOf(t) {
   return line.slice(0, 80);
 }
 
+function readLeaseProgress(env) {
+  const out = new Map();
+  let fd;
+  try {
+    fd = fs.openSync(path.join(fleetStateDir(env), 'agent-events.jsonl'), 'r');
+    const size = fs.fstatSync(fd).size;
+    const len = Math.min(size, EVENT_TAIL);
+    const buf = Buffer.alloc(len);
+    fs.readSync(fd, buf, 0, len, size - len);
+    for (const line of buf.toString('utf8').split('\n')) {
+      if (!line) continue;
+      let e;
+      try { e = JSON.parse(line); } catch { continue; }
+      if (!e || e.state !== 'stage' || typeof e.task_id !== 'string' || !e.task_id) continue;
+      if (typeof e.detail !== 'string' || (!e.detail.startsWith('progress:commit') && !e.detail.startsWith('progress:test'))) continue;
+      const ms = Number.isFinite(e.ts) ? e.ts : Date.parse(e.ts);
+      if (!Number.isFinite(ms)) continue;
+      const prev = out.get(e.task_id);
+      if (prev === undefined || ms > prev) out.set(e.task_id, ms);
+    }
+  } catch { /* absent or unreadable: fail-open */ } finally {
+    if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* ignore */ } }
+  }
+  return out;
+}
+
 /**
  * Pure. tasks: the fleet array. Returns the stalled in-scope rows
  * { task, lastIso, summary }. nowMs defaults to Date.now().
  */
-function selectStalled(tasks, nowMs = Date.now()) {
+function selectStalled(tasks, nowMs = Date.now(), leaseProgress = null) {
   const out = [];
   for (const t of tasks) {
     if (!t || typeof t !== 'object') continue;
@@ -110,7 +147,11 @@ function selectStalled(tasks, nowMs = Date.now()) {
     if (typeof t.state !== 'string' || !t.state || ENDED.has(t.state)) continue;
     const wait = typeof t.waiting_on === 'string' ? t.waiting_on : '';
     if (memberOf(t.requester_addr) !== 'pm--claude' && !waitsOnPm(wait)) continue;
-    const stamp = progressStamp(t);
+    let stamp = progressStamp(t);
+    const evMs = leaseProgress instanceof Map ? leaseProgress.get(taskIdOf(t)) : undefined;
+    if (Number.isFinite(evMs) && (!stamp || evMs > stamp.ms)) {
+      stamp = { iso: new Date(evMs).toISOString(), ms: evMs };
+    }
     const dueMs = Date.parse(t.next_evidence_due);
     const duePast = Number.isFinite(dueMs) && dueMs < nowMs;
     const noTs = !stamp && !Number.isFinite(dueMs);
@@ -171,7 +212,7 @@ async function main(stdinText, env) {
   if (!st.ok) { auditRow(env, payload, 'unknown_allow', `unknown_allow: ${st.why}`); return null; }
   const nowMs = Date.now();
   if (!tri.fresh(st.readAtMs, nowMs)) { auditRow(env, payload, 'unknown_allow', 'unknown_allow: read older than 60 s', { age_ms: nowMs - st.readAtMs }); return null; }
-  const rows = selectStalled(st.json, nowMs);
+  const rows = selectStalled(st.json, nowMs, readLeaseProgress(env));
   if (rows.length === 0) return null;
   const reason = `${blockReason(rows)}\n${tri.evidenceLine(EVIDENCE_SOURCE, st.readAtMs, nowMs)}`;
   const queued = tri.hint(env, { session: payload.session_id, gate: GATE, text: `[P0 提醒，不擋停] ${reason}`, key: rows.map((r) => taskIdOf(r.task)).sort().join(',') });

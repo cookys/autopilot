@@ -38,6 +38,7 @@ const { stateDir } = require('./state-dir');
 const { classifyFleetRead } = require('./pm-readback');
 const { claudeAccount, codexAccount } = require('./account-alias');
 const { fleetTask, memberFor } = require('./event-attribution');
+const { normalizeList: normalizePerRequestTokens, KEYS: PER_REQUEST_KEYS } = require('./per-request-tokens');
 
 const SCHEMA = 'dispatch_usage/1';
 const ROLES = ['reviewer', 'implementer', 'consult', 'exam', 'author', 'plan-review', 'other'];
@@ -109,6 +110,10 @@ function normalizeFallbacks(list) {
 }
 
 // input: flat object (see rowFromResult). Missing means null. Returns the row object (not yet validated).
+// Task size label: only XS|S|M|L|XL, anything else (absent, unknown value) is null; never guessed.
+const SIZES = ['XS', 'S', 'M', 'L', 'XL'];
+function normalizeSize(v) { return typeof v === 'string' && SIZES.includes(v) ? v : null; }
+
 function normalizeRow(i) {
   const x = i || {};
   const usage = normalizeUsage(x.usage);
@@ -163,6 +168,8 @@ function normalizeRow(i) {
     base: str(x.base),
     commit: str(x.commit),
     sandbox_blocked_writes: intOrNull(x.sandbox_blocked_writes),
+    per_request_tokens: normalizePerRequestTokens(x.per_request_tokens),
+    size: normalizeSize(x.size),
   };
 }
 
@@ -193,6 +200,18 @@ function validateRow(row) {
   // Dedupe key: a claude-family row that claims provider usage must name the child Claude session.
   if (CLAUDE_FAMILY.includes(row.runner) && row.usage_source !== 'none' && !row.provider_session_id) {
     return 'claude_family_missing_provider_session_id';
+  }
+  const prt = row.per_request_tokens;
+  // Absent on older rows is the same as null. A present value must be null or an array of six-key objects.
+  if (prt != null) {
+    if (!Array.isArray(prt)) return 'per_request_tokens_not_array';
+    for (const el of prt) {
+      if (!el || typeof el !== 'object' || Array.isArray(el)) return 'per_request_tokens_elem';
+      const keys = Object.keys(el);
+      if (keys.length !== PER_REQUEST_KEYS.length || PER_REQUEST_KEYS.some((k) => !Object.prototype.hasOwnProperty.call(el, k))) {
+        return 'per_request_tokens_keys';
+      }
+    }
   }
   return null;
 }
@@ -244,6 +263,8 @@ function rowFromResult(result, ctx) {
     base: r.base,
     commit: r.commit,
     sandbox_blocked_writes: r.sandbox_blocked_writes,
+    per_request_tokens: r.per_request_tokens,
+    size: c.size !== undefined && c.size !== null ? c.size : r.size,
   };
 }
 
@@ -399,6 +420,9 @@ function runAppend(args, env, nowSecs, isStart) {
     requester_member: str(args.requester_member) || str(env.AUTOPILOT_REQUESTER_MEMBER) || seat,
     requester_session_id: str(env.CLAUDE_CODE_SESSION_ID),
     lane: str(args.lane) || str(env.AUTOPILOT_DISPATCH_LANE),
+    size: args.size !== undefined
+      ? normalizeSize(str(args.size))
+      : normalizeSize(str(env.AUTOPILOT_DISPATCH_SIZE) || str(env.AUTOPILOT_TASK_SIZE)),
     upstream_task_id: upstreamTask,
     upstream_message_id: str(args.upstream_message_id) || str(env.AUTOPILOT_UPSTREAM_MESSAGE_ID),
     ...ctx0,

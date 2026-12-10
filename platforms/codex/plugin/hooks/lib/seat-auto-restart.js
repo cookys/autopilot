@@ -1,43 +1,117 @@
 'use strict';
 /**
- * seat-auto-restart — ask the seat's courier for a fresh restart once a handoff note has landed.
+ * seat-auto-restart — ask the seat's courier once a handoff note has landed.
  * Called by context-land-gate only in the `landed` branch. Never `--wait` (the courier rejects wait_on_self;
  * the engine waits for idle itself). Fail-open: never throws, never blocks the stop.
  * Skips: auto_restart not true, no fleet address, member in auto_restart_exclude, stamp < 10 min old.
+ * requestAfterHandoff sends `seat clear` unless context_budget.auto_action is restart.
+ * requestFreshRestart stays and always sends the fresh restart command.
  */
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
 const COOLDOWN_MS = 10 * 60 * 1000;
+const FAIL_BACKOFF_MS = 60 * 1000;
 const TIMEOUT_MS = 4000;
 
-function requestFreshRestart({ tier, state, stateDir, config, env = process.env } = {}) {
+function fingerprintPath(stateDir, sid) {
+  return path.join(stateDir, `fingerprint-${sid}.json`);
+}
+
+function remember(state, tier, action, out, extra) {
+  if (state && typeof state === 'object') {
+    state.autoRestart = { at: new Date().toISOString(), tier, action, ...extra, ...out };
+  }
+  return out;
+}
+
+// Positive whitelist (context_budget.auto_restart_include) for the NEW early-clear paths only (fresh-grace release and
+// the task-boundary clear). T2/T3 full-context clears never consult it: a full context is always cleared.
+// Non-empty list: only the named seats; empty or absent: NO seat (fail closed, early paths default off). Both sides are normalised (strip `@suffix`, take
+// the last `/` segment), so a bare member name and a full fleet address both match.
+function normMember(x) { return String(x || '').trim().replace(/@.*$/, '').split('/').pop(); }
+function seatIncluded(config, member) {
+  const inc = config && Array.isArray(config.autoRestartInclude) ? config.autoRestartInclude : [];
+  if (inc.length === 0) return false;
+  const m = normMember(member);
+  return !!m && inc.some((x) => normMember(x) === m);
+}
+
+function memberOf(addr) { return normMember(addr); }
+
+// Natural breakpoint (task boundary): a seat closed a fleet task as done and its context is at least
+// config.boundaryClearMin (default 120k; 0 disables). Pure decision, no IO.
+function boundaryDecision(config, contextTokens) {
+  const min = config && Number.isFinite(config.boundaryClearMin) ? config.boundaryClearMin : 120_000;
+  if (!(min > 0)) return { clear: false, reason: 'disabled' };
+  if (!Number.isFinite(contextTokens)) return { clear: false, reason: 'no-context' };
+  return contextTokens >= min ? { clear: true, reason: 'at-boundary' } : { clear: false, reason: 'below-min' };
+}
+
+function dispatch({ tier, state, stateDir, config, env = process.env, sid, action, memberGate } = {}) {
   try {
-    if (!config || config.autoRestart !== true) return { outcome: 'disabled' };
+    if (!config || config.autoRestart !== true) return remember(state, tier, action, { outcome: 'disabled' });
     const ft = require('../../scripts/lib/fleet-task.js');
     const addr = ft.ownerAddress();
-    if (!addr) return { outcome: 'skip-no-address' };
-    const member = addr.slice(addr.lastIndexOf('/') + 1);
+    if (!addr) return remember(state, tier, action, { outcome: 'skip-no-address' });
+    const member = normMember(addr);
     const excl = Array.isArray(config.autoRestartExclude) ? config.autoRestartExclude : [];
-    if (excl.includes(member)) return { outcome: 'skip-excluded' };
+    if (excl.some((x) => normMember(x) === member)) return remember(state, tier, action, { outcome: 'skip-excluded' });
+    if (typeof memberGate === 'function') { const g = memberGate(member); if (g) return remember(state, tier, action, { outcome: g }); }
     const stamp = path.join(stateDir, `autorestart-${member}.stamp`);
+    // Pre-upgrade stamps were keyed by the raw last address segment (with any `@suffix`): honour both keys, newer wins.
+    const legacy = addr.slice(addr.lastIndexOf('/') + 1);
+    const stampAge = (f) => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } };
+    const lastStamp = Math.max(stampAge(stamp), legacy !== member ? stampAge(path.join(stateDir, `autorestart-${legacy}.stamp`)) : 0);
     try {
-      if (Date.now() - fs.statSync(stamp).mtimeMs < COOLDOWN_MS) return { outcome: 'skip-cooldown' };
+      if (lastStamp && Date.now() - lastStamp < COOLDOWN_MS) return remember(state, tier, action, { outcome: 'skip-cooldown' });
     } catch { /* no stamp yet */ }
-    const r = spawnSync(ft.bin(env), ['seat', 'restart', '--member', addr, '--mode', 'fresh', '--source', 'hook',
-      '--reason', `autopilot context-land-gate ${tier}`], { encoding: 'utf8', timeout: TIMEOUT_MS, env });
-    try { fs.writeFileSync(stamp, String(Date.now())); } catch { /* best effort */ }
+    const failAge = (f) => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } };
+    const failStamp = path.join(stateDir, `autorestart-${member}.fail`);
+    try {
+      // honour the pre-upgrade raw-segment key too, same as the cooldown stamp
+      const lastFail = Math.max(failAge(failStamp), legacy !== member ? failAge(path.join(stateDir, `autorestart-${legacy}.fail`)) : 0);
+      if (lastFail && Date.now() - lastFail < FAIL_BACKOFF_MS) return remember(state, tier, action, { outcome: 'skip-backoff' });
+    } catch { /* no recent failure */ }
+    const fp = fingerprintPath(stateDir, sid);
+    const args = action === 'restart'
+      ? ['seat', 'restart', '--member', addr, '--mode', 'fresh', '--source', 'hook', '--reason', `autopilot context-land-gate ${tier}`]
+      : ['seat', 'clear', addr, '--reason', `autopilot handoff-landed ${tier} fp=${fp}`];
+    const r = spawnSync(ft.bin(env), args, { encoding: 'utf8', timeout: TIMEOUT_MS, env });
     const rc = r.error ? `error:${r.error.code || r.error.message}` : r.status;
     const out = {
       outcome: !r.error && r.status === 0 ? 'requested' : 'failed', rc,
       stderr: String(r.stderr || '').split('\n')[0].slice(0, 200),
     };
-    if (state && typeof state === 'object') state.autoRestart = { at: new Date().toISOString(), tier, ...out };
-    return out;
+    // Cooldown starts only after the courier accepted the request. A failure is retried on the next Stop.
+    // A failure writes a short backoff stamp so a down courier costs one spawn a minute, not one per Stop.
+    if (out.outcome === 'requested') {
+      try { fs.writeFileSync(stamp, String(Date.now())); } catch { /* best effort */ }
+      try { fs.rmSync(failStamp, { force: true }); } catch { /* best effort */ }
+    } else {
+      try { fs.writeFileSync(failStamp, String(Date.now())); } catch { /* best effort */ }
+    }
+    return remember(state, tier, action, out, { fp });
   } catch (e) {
-    return { outcome: 'error', rc: String(e && e.message || e).slice(0, 100) };
+    return remember(state, tier, action, { outcome: 'error', rc: String(e && e.message || e).slice(0, 100) });
   }
 }
 
-module.exports = { requestFreshRestart, COOLDOWN_MS };
+function requestFreshRestart(opts = {}) {
+  return dispatch({ ...opts, action: 'restart' });
+}
+
+function requestAfterHandoff(opts = {}) {
+  const action = opts.config && opts.config.autoAction === 'restart' ? 'restart' : 'clear';
+  return dispatch({ ...opts, action });
+}
+
+// Task-boundary clear: same courier path, same cooldown, include / exclude lists and auto_restart switch.
+function requestAtBoundary(opts = {}) {
+  const d = boundaryDecision(opts.config, opts.contextTokens);
+  if (!d.clear) return { outcome: `skip-${d.reason}` };
+  return dispatch({ ...opts, tier: 'boundary', action: 'clear', memberGate: (m) => (seatIncluded(opts.config, m) ? null : 'skip-not-included') });
+}
+
+module.exports = { requestFreshRestart, requestAfterHandoff, requestAtBoundary, boundaryDecision, seatIncluded, memberOf, COOLDOWN_MS };

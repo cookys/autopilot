@@ -524,10 +524,10 @@ for (const cmd of ['git config a =b', 'echo foo ==x', 'curl https://x.test/a?b=1
     const r = run(cmd, { shell: 'zsh' });
     assert.strictEqual(r.decision, ''); // a rewrite never answers the permission prompt
     assert.ok(r.updatedInput && r.updatedInput.command && r.updatedInput.command !== cmd);
-    assert.match(r.ctx, /已自動改寫/);
+    assert.strictEqual(r.ctx, '');
   });
   test(`rule3 silent under bash: ${cmd}`, () => {
-    assert.doesNotMatch(run(cmd, { shell: 'bash' }).ctx, /zsh-expansion|已自動改寫/);
+    assert.doesNotMatch(run(cmd, { shell: 'bash' }).ctx, /zsh-expansion/);
   });
 }
 for (const cmd of ["echo '=' x", 'echo "a = b"', 'echo foo = bar', '[ "$x" = y ]', 'test a = a', 'echo "a"=b', 'ls "$HOME"/projects/*', 'ls ~/.claude/*.json', 'ls $HOME/.claude/*.json', 'cd hooks && ls *.test.js', "bash -c 'ls /nonexistent-dir-blg/*.zzz'", "bash -c 'echo =x'", 'ls /*/*/*/*/*/*/*.zzqq', 'ls a*/b*/c*/d*/e*.zzqq', 'ls nonexistent-a*/b*.zzqq', 'ls /nonexistent-dir-blg/**/*.zzz', 'FOO=bar env', 'ls --color=auto', 'grep -E "[a-z]+" f', "ls '*.js'", 'echo $?', '[[ a == b ]] && echo y', 'echo $((1*2))', 'cat <<EOF\n= x\n*.zzz\nEOF', 'case $x in\n  *) echo y;;\nesac', 'case $x in a|*.zzq) echo y;; esac', 'x=*.zzq', 'export X=*.zzq; echo $X']) {
@@ -897,7 +897,7 @@ test('only the first few globs per command are resolved (stay silent past the ca
 
 // Drift guard: every launching rail script in scripts/ is on the guard's explicit list. A new
 // scripts/dispatch-*.sh|js must either be a rail (add it to RAIL_NAMES) or an observer (add it here).
-const OBSERVERS = new Set(['dispatch-status.js', 'dispatch-contract.js', 'dispatch-tree.js', 'dispatch-usage-push.sh', 'dispatch-usage-report.js', 'dispatch-round-table.js']);
+const OBSERVERS = new Set(['dispatch-status.js', 'dispatch-contract.js', 'dispatch-tree.js', 'dispatch-usage-push.sh', 'dispatch-usage-report.js', 'dispatch-round-table.js', 'dispatch-brief-header.js']);
 for (const f of fs.readdirSync(path.join(__dirname, '..', 'scripts'))) {
   if (!/^dispatch-.*\.(sh|js)$/.test(f) || /\.test\./.test(f) || OBSERVERS.has(f)) continue;
   test(`rail on the explicit list: ${f}`, () => {
@@ -1138,7 +1138,7 @@ for (const [cmd, expected] of BARE_LS_REWRITE_CASES) {
     const r = run(cmd, { lsDefault: true });
     assert.strictEqual(r.decision, ''); // a rewrite never answers the permission prompt
     assert.strictEqual(r.updatedInput && r.updatedInput.command, expected);
-    assert.match(r.ctx, /已自動改寫/);
+    assert.strictEqual(r.ctx, '');
   });
 }
 test('rule4 rewrite in warn message', () => {
@@ -1261,10 +1261,10 @@ for (const cmd of BARE_LS_DENY) {
     assert.strictEqual(r.decision, ''); // a rewrite never answers the permission prompt
     assert.ok(r.updatedInput && r.updatedInput.command, `expected updatedInput.command for ${cmd}`);
     assert.notStrictEqual(r.updatedInput.command, cmd);
-    assert.match(r.ctx, /已自動改寫/);
+    assert.strictEqual(r.ctx, '');
     const recheck = run(r.updatedInput.command, { lsDefault: true });
     assert.strictEqual(recheck.deny, false);
-    assert.doesNotMatch(recheck.ctx, /bare-ls|已自動改寫/);
+    assert.doesNotMatch(recheck.ctx, /bare-ls/);
   });
 }
 test('rule4 bare-ls no-safe-rewrite set is pinned', () => {
@@ -2440,10 +2440,10 @@ test('P2 paste-ready rewrites: every changed rule emits a copyable rewrite that 
     assert.strictEqual(r.deny, false);
     assert.strictEqual(r.decision, ''); // a rewrite never answers the permission prompt
     assert.ok(r.updatedInput && r.updatedInput.command, `missing updatedInput.command in: ${JSON.stringify(r)}`);
-    assert.match(r.ctx, /已自動改寫/);
+    assert.strictEqual(r.ctx, '');
     const recheck = run(r.updatedInput.command, { shell: 'zsh' });
     assert.strictEqual(recheck.deny, false);
-    assert.doesNotMatch(recheck.ctx, /zsh-expansion|已自動改寫/);
+    assert.doesNotMatch(recheck.ctx, /zsh-expansion/);
   }
   // 4. zsh-only-syntax
   {
@@ -2493,7 +2493,7 @@ test('auto-rewrite: bare-ls returns updatedInput.command and additionalContext, 
   assert.strictEqual(r.decision, ''); // a rewrite never answers the permission prompt
   assert.ok(r.updatedInput, 'expected updatedInput');
   assert.strictEqual(r.updatedInput.command, 'command ls -la');
-  assert.strictEqual(r.ctx, '已自動改寫指令');
+  assert.strictEqual(r.ctx, '');
 });
 
 test('auto-rewrite: unquoted no-match glob under zsh returns updatedInput.command, no permission decision', () => {
@@ -2502,14 +2502,24 @@ test('auto-rewrite: unquoted no-match glob under zsh returns updatedInput.comman
   assert.strictEqual(r.decision, ''); // a rewrite never answers the permission prompt
   assert.ok(r.updatedInput, 'expected updatedInput');
   assert.strictEqual(r.updatedInput.command, "echo '*.nonexistent_ext_xyz'");
-  assert.strictEqual(r.ctx, '已自動改寫指令');
+  assert.strictEqual(r.ctx, '');
 });
 
-test('rewrite note stays within 60 bytes for a long rewritten command', () => {
+test('rewrite of a long command emits no note', () => {
   const longTail = ' && echo ' + 'x'.repeat(900);
   const cmd = 'echo *.nonexistent_ext_xyz' + longTail;
   const r = run(cmd, { shell: 'zsh' });
-  assert.match(r.ctx, /已自動改寫/);
-  assert.ok(Buffer.byteLength(r.ctx) <= 60, `ctx is ${Buffer.byteLength(r.ctx)} bytes`);
+  assert.strictEqual(r.ctx, '');
   assert.strictEqual(r.updatedInput && r.updatedInput.command, "echo '*.nonexistent_ext_xyz'" + longTail);
+});
+
+test('bare-ls deny stays a deny and the message is under 150 characters', () => {
+  const r = run('ls $(ls)', { lsDefault: true });
+  assert.strictEqual(r.deny, true);
+  assert.match(r.reason, /bare-ls/);
+  assert.match(r.reason, /command ls/);
+  assert.ok([...r.reason].length <= 150, `reason length ${[...r.reason].length}: ${r.reason}`);
+  const ok = run('echo ok', { lsDefault: true });
+  assert.strictEqual(ok.deny, false);
+  assert.strictEqual(ok.ctx, '');
 });

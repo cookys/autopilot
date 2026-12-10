@@ -1456,3 +1456,149 @@ test('subagent-refill-hint ON (config or env): SubagentStop queues child end AND
   assert.equal(hints(sb2, sid2).length, 1, 'env AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT=1 restores SubagentStop refill hint');
   fs.rmSync(sb2.root, { recursive: true, force: true });
 });
+
+test('狀態未知 prints once per outage and again after the hub file is cleared', () => {
+  const sb = sandbox();
+  process.env.AUTOPILOT_LIVE_DIR = sb.live;
+  const { unknownWindowText } = require(HOOK);
+  const sid = 'sess-unknown-once';
+  const plain = '狀態未知（hub timeout）：可開工清單未核對';
+  const first = unknownWindowText(sid, plain, 'timeout');
+  assert.equal(first, plain);
+  assert.ok([...first].length <= 200);
+  assert.equal(unknownWindowText(sid, plain, 'timeout'), null);
+  const file = path.join(sb.live, 'subagent-refill', sid, 'hub-unknown.json');
+  fs.unlinkSync(file);
+  assert.equal(unknownWindowText(sid, plain, 'timeout'), plain);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('escalation prints once for the same outage window', () => {
+  const sb = sandbox();
+  process.env.AUTOPILOT_LIVE_DIR = sb.live;
+  const { unknownWindowText } = require(HOOK);
+  // liveBase() is memoized on the first call in this process, which may not be sb.live.
+  const { liveBase } = require('./live-session-lib.js');
+  const { sanitizeSessionId } = require('../scripts/lib/live-state-dir.js');
+  const sid = 'sess-unknown-escalate';
+  const plain = '狀態未知（hub timeout）：可開工清單未核對';
+  const file = path.join(liveBase(), 'subagent-refill', sanitizeSessionId(sid), 'hub-unknown.json');
+  const age = () => {
+    const st = JSON.parse(fs.readFileSync(file, 'utf8'));
+    st.lastAt = Date.now() - 60 * 60 * 1000;
+    fs.writeFileSync(file, JSON.stringify(st));
+  };
+  assert.equal(unknownWindowText(sid, plain, 'timeout'), plain);
+  age();
+  // The same sentence is not printed again; the window counter still advances.
+  assert.equal(unknownWindowText(sid, plain, 'timeout'), null);
+  age();
+  assert.match(unknownWindowText(sid, plain, 'timeout'), /請回報 PM/);
+  // Same outage window, different plain text (the other hook): still one escalation line.
+  assert.equal(unknownWindowText(sid, '狀態未知（hub timeout）：另一句', 'timeout'), null);
+  const st = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(st.escalated, true);
+  assert.equal(st.count, 3);
+  fs.rmSync(path.dirname(file), { recursive: true, force: true });
+});
+
+test('subagent-refill-hint ON: a pending.json from 2 hours ago is deleted and not delivered; one from 1 minute ago still is', () => {
+  const sb = sandbox();
+  const sid = 'sess-stale-pending';
+  const dir = path.dirname(pendingFile(sb, sid));
+  fs.mkdirSync(dir, { recursive: true });
+  const staleTask = '01REFILLTASK0000000000000S';
+  const freshTask = '01REFILLTASK0000000000000F';
+  const twoHours = Date.now() - 2 * 60 * 60 * 1000;
+  // at_ms stays fresh so the 10-minute field check alone would still deliver; mtime is the on-disk age.
+  fs.writeFileSync(pendingFile(sb, sid), JSON.stringify({ task_id: staleTask, title: '過時', deficit: 1, at_ms: Date.now() }));
+  fs.utimesSync(pendingFile(sb, sid), twoHours / 1000, twoHours / 1000);
+  const stale = run(sb, {
+    hook_event_name: 'PreToolUse', session_id: sid, tool_name: 'Agent', tool_use_id: 'tu-stale', tool_input: { prompt: 'no id' },
+  });
+  assert.equal(stale.status, 0);
+  assert.equal(stale.stdout, '', 'a 2-hour-old pending.json is not delivered after the hint switch is on');
+  assert.equal(fs.existsSync(pendingFile(sb, sid)), false, 'a 2-hour-old pending.json is deleted');
+  assert.equal(hints(sb, sid).some((text) => text.includes(staleTask)), false);
+
+  const oneMin = Date.now() - 60 * 1000;
+  fs.writeFileSync(pendingFile(sb, sid), JSON.stringify({ task_id: freshTask, title: '仍新', deficit: 1, at_ms: oneMin }));
+  fs.utimesSync(pendingFile(sb, sid), oneMin / 1000, oneMin / 1000);
+  const fresh = run(sb, {
+    hook_event_name: 'PreToolUse', session_id: sid, tool_name: 'Agent', tool_use_id: 'tu-fresh', tool_input: { prompt: 'no id' },
+  });
+  assert.equal(fresh.status, 0);
+  const out = JSON.parse(fresh.stdout);
+  assert.match(out.hookSpecificOutput.additionalContext, new RegExp(`候選單 ${freshTask}`));
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('subagent-refill-hint off -> on: a 1-minute-old pending.json from while hint was OFF is dropped; one created AFTER turning ON is delivered', () => {
+  const sb = sandbox();
+  const sid = 'sess-off-to-on';
+  const dir = path.dirname(pendingFile(sb, sid));
+  fs.mkdirSync(dir, { recursive: true });
+  const preSwitchTask = '01REFILLTASK000000000000P1';
+  const postSwitchTask = '01REFILLTASK000000000000P2';
+  const offEnv = { AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT: '', AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' };
+  const onEnv = { AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT: '1', AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' };
+
+  // Step 1: Hook runs while subagent-refill-hint is OFF, recording enabled:false in hint-switch.json.
+  const whileOff = run(sb, {
+    hook_event_name: 'PreToolUse', session_id: sid, tool_name: 'Agent', tool_use_id: 'tu-off-1', tool_input: { prompt: 'no id' },
+  }, offEnv);
+  assert.equal(whileOff.status, 0);
+  assert.equal(whileOff.stdout, '');
+
+  // Step 2: A pending.json from 1 minute ago (well inside both 10-minute and 1-hour caps) sits on disk before switch turns ON.
+  const oneMinAgo = Date.now() - 60 * 1000;
+  fs.writeFileSync(pendingFile(sb, sid), JSON.stringify({ task_id: preSwitchTask, title: '關閉期間殘留', deficit: 1, at_ms: oneMinAgo }));
+  fs.utimesSync(pendingFile(sb, sid), oneMinAgo / 1000, oneMinAgo / 1000);
+
+  // Step 3: Turn subagent-refill-hint ON; the pre-switch pending.json must be deleted and NOT delivered.
+  const onFirst = run(sb, {
+    hook_event_name: 'PreToolUse', session_id: sid, tool_name: 'Agent', tool_use_id: 'tu-on-1', tool_input: { prompt: 'no id' },
+  }, onEnv);
+  assert.equal(onFirst.status, 0);
+  assert.equal(onFirst.stdout, '', 'pending.json originating before off->on must not be delivered');
+  assert.equal(fs.existsSync(pendingFile(sb, sid)), false, 'pre-switch pending.json must be deleted');
+  assert.equal(hints(sb, sid).some((text) => text.includes(preSwitchTask)), false);
+
+  // Step 4: A fresh pending.json created AFTER opened_at_ms must still be delivered with the current rule wording.
+  const afterOpen = Date.now() + 5 * 1000;
+  fs.writeFileSync(pendingFile(sb, sid), JSON.stringify({ task_id: postSwitchTask, title: '開啟後新單', deficit: 1, at_ms: afterOpen }));
+  fs.utimesSync(pendingFile(sb, sid), afterOpen / 1000, afterOpen / 1000);
+  const onSecond = run(sb, {
+    hook_event_name: 'PreToolUse', session_id: sid, tool_name: 'Agent', tool_use_id: 'tu-on-2', tool_input: { prompt: 'no id' },
+  }, onEnv);
+  assert.equal(onSecond.status, 0);
+  const out = JSON.parse(onSecond.stdout);
+  assert.match(out.hookSpecificOutput.additionalContext, new RegExp(`子代理上限 8，只為可開工的工作開，不補滿，沒有每回合補單閘。 候選單 ${postSwitchTask}`));
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('config-keys.json: subagent-refill knob notes match current rules (no legacy stop-fill gate or seat-floor nudge claims)', () => {
+  const keysPath = path.join(__dirname, '..', 'scripts', 'lib', 'config-keys.json');
+  const codexKeysPath = path.join(__dirname, '..', 'platforms', 'codex', 'plugin', 'scripts', 'lib', 'config-keys.json');
+  const raw = fs.readFileSync(keysPath, 'utf8');
+  assert.equal(fs.readFileSync(codexKeysPath, 'utf8'), raw, 'codex mirror of config-keys.json must stay in sync');
+  const doc = JSON.parse(raw);
+  const byName = new Map((doc.keys || doc.entries || []).map((k) => [k.name, k]));
+  const targets = [
+    'AUTOPILOT_LIVE_CHILD_IDLE_MIN',
+    'AUTOPILOT_AGENT_CHILD_REPORT',
+    'AUTOPILOT_STOP_FILL',
+    'AUTOPILOT_SUBAGENT_REFILL',
+  ];
+  for (const name of targets) {
+    const entry = byName.get(name);
+    assert.ok(entry, `config-keys.json must register ${name}`);
+    const note = String(entry.note || '');
+    assert.doesNotMatch(note, /\bin the refill gate\b/i, `${name} must not describe a legacy refill gate`);
+    assert.doesNotMatch(note, /seat-floor nudge/i, `${name} must not describe a UserPromptSubmit seat-floor nudge`);
+    assert.doesNotMatch(note, /stop-fill gate on/i, `${name} must not claim the stop-fill gate is on`);
+    assert.doesNotMatch(note, /skips the subagent-stop refill hook/i, `${name} must distinguish Tier A reporting from default-off subagent-refill-hint`);
+  }
+  assert.match(byName.get('AUTOPILOT_SUBAGENT_REFILL').note, /subagent-refill-hint/);
+  assert.match(byName.get('AUTOPILOT_STOP_FILL').note, /never blocks/i);
+});

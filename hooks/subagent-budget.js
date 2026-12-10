@@ -41,7 +41,8 @@
  *
  * ACK: `Budget-Ack: <reason>` (>= 8 chars) in the first 10 lines passes a would-be deny and appends a decision-ledger row.
  * The first deny per (session, lane-or-root) opens one owner panel card (pointer file dedup); later denies open none.
- * Every allowed dispatch gets one additionalContext line: last-hour turns, estimated USD, heaviest lane.
+ * An allowed dispatch adds the last-hour line (turns, estimated USD, heaviest lane) only when
+ * hour turns are at or over root_turns_per_hour_max. Under that cap the line is omitted.
  *
  * TICKET CEILING (warn only, per Fleet-Task): the brief's `Fleet-Task: <26-char ULID>` line (scripts/lib/fleet-task-ref.js
  * findTaskId) names the ticket. Spend = the sum over this session's EARLIER subagent dispatches (the subagents dir this
@@ -979,8 +980,16 @@ function run(payload) {
     });
   }
 
-  const line = contextLine(c) + ticketAdvisory;
-  if (hits.length === 0) { emitAllowContext(payload, 'subagent-budget:allow', withAdvisory(payload, line)); return; }
+  // hourTurns >= root_turns_per_hour_max always pushes a hit above, so a status line on the
+  // empty-hits path can never be reached. The hour line is printed only from a hit path.
+  const statusLine = hits.some((h) => h.id === 'root_turns_per_hour_max') ? contextLine(c) : '';
+  const line = statusLine + ticketAdvisory;
+  if (hits.length === 0) {
+    // Ticket warnings and the concurrency advisory still surface. The hour line does not.
+    const text = withAdvisory(payload, ticketAdvisory.trim());
+    if (text.trim()) emitAllowContext(payload, 'subagent-budget:allow', text);
+    return;
+  }
 
   const summary = hits.map((h) => h.text).join('; ');
   const ack = ackFromBrief(brief);
@@ -1043,6 +1052,7 @@ function run(payload) {
   emit({
     permissionDecision: 'deny',
     permissionDecisionReason: `subagent-budget: dispatch denied. ${summary}. `
+      + (statusLine ? `${statusLine} ` : '')
       + `Counts: lane dispatches ${c.laneDispatches}, lane turns ${c.laneTurns}, root turns in last 60 min ${c.hourTurns}. `
       + `${laneNote}${ackNote}To proceed anyway, re-dispatch with a line "Budget-Ack: <reason, at least 8 characters>" in the first 10 lines of the brief `
       + '(it is logged to the decision ledger); otherwise stop re-dispatching this lane and report to the owner. '

@@ -119,7 +119,7 @@ run_hook foreman-guard.js "$(bash_payload agent-leaf "cat $TASK_OUT")"
 assert_eq 0 "$__RUN_EXIT" "leaf read: exit 0"
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "leaf read: not denied"
 assert_contains "$__RUN_STDOUT" 'additionalContext' "leaf read: additionalContext"
-assert_contains "$__RUN_STDERR" 'warn only, allowed' "leaf read: warn-only stderr"
+assert_contains "$__RUN_STDERR" 'warn-only' "leaf read: warn-only stderr"
 assert_event_line "leaf read warn" "agent-leaf" "leaf-output-read" "advise"
 node -e '
   const fs = require("fs");

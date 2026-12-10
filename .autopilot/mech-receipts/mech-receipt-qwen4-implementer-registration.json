@@ -1,0 +1,93 @@
+{
+  "plan": "autopilot:project/plans/2026-12-10-qwen4-implementer-registration.md@805dede12a968f934fd33d5a33c12bd9f8b6fbf4#qwen4-implementer-registration",
+  "plan_base_sha": "805dede12a968f934fd33d5a33c12bd9f8b6fbf4",
+  "trio_artifact": "trio-qwen4-implementer-registration.json",
+  "pm_ruling": "01M9ECQMN4MHPEHPDKE4DA8ZM9",
+  "note": "PM ruling 01M9ECQMN4MHPEHPDKE4DA8ZM9: one single-seat SHIP-AS-IS review (of 9d97ee8fcceb6e09c405d5b9b9a064f95220c4bc) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/claude-sonnet-5-5",
+    "verdict": "implements",
+    "mechanism_id": "qwen4-implementer-registration",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "9d97ee8fcceb6e09c405d5b9b9a064f95220c4bc",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "claude-sonnet-5-5",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=launch-decision.js, dispatch-command.js and resolve-dispatch.sh (each in scripts/ and in the platforms/codex/plugin mirror), plus the two new tests in qwen4-implementer-registration.test.js; evidence=(1) scope-leak-other-engines: in both launch-decision.js and dispatch-command.js, the --sandbox bwrap and launch-decision's --endpoint are now gated on runner==cc-shim, local===true and endpoint==qwen4_35b_local (case-insensitive), so minimax, qwen_local and glm_local get no new flags. The new scope test asserts the exact argv/command for those three engines, including glm_local with local:true, so it turns red if the broadening comes back. dispatch-command.js still emits --endpoint generically, and the test expects that for minimax. (2) engine-flag-endpoint-override: resolve-dispatch.sh now exits 2 when --endpoint is given with --engine and differs from the engine's own endpoint, comparing case-insensitively and running before the tree branch. finish_ok now receives only the engine's endpoint, so --endpoint can no longer change the data-class check. The `$# -ge 3` form keeps an explicitly empty third argument from falling back to $ENDPOINT. The new test covers mismatches, case-insensitive matches, --tree, and a synthetic engine whose own endpoint is denied but whose model is allowed. It also covers an endpointless engine with --endpoint, and a matching endpoint still failing on transcript (exit 3). Reverting the check would turn these assertions red. (3) The codex mirror files match the main files hunk for hunk. The only restriction added is the endpoint-mismatch rejection, and nothing is relaxed for other engines. I did not run the tests; this is from reading the diff only; conclusion=both required fixes are in place, no other engine's argv or policy is widened, and the new tests have negative controls, so no MUST-FIX remains.",
+      "raw_log": "/fast/seats-twgame/tmp/tmpdir/dispatch-review-log-cYds8H",
+      "error": null,
+      "usage": {
+        "total_tokens": 15985,
+        "input_tokens": 13790,
+        "output_tokens": 2195,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "b2ece1f950edcea8a81af95b6d6c104434f9b27c880c3aa39aec7f1bc730ebc9",
+      "head_sha": "9d97ee8fcceb6e09c405d5b9b9a064f95220c4bc"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "245791de2a5bf2055ec0518f0759608b9fc6df13",
+      "after": "b07345da5fc721a77f9334ce1ca71dc644f5af4f"
+    },
+    {
+      "path": "scripts/lib/data-class-policy.js",
+      "mode": "100644",
+      "before": "56e018065b7f80b86f77d398a43e40ae7b493058",
+      "after": "188cc7a5478c4c14507b6b0788cfc0cee2eabfd4"
+    },
+    {
+      "path": "scripts/lib/dispatch-command.js",
+      "mode": "100644",
+      "before": "f55e813adb84f5503b718420eebff32cb1f13216",
+      "after": "d44ad966d9315004f35294339100dedf7005c652"
+    },
+    {
+      "path": "scripts/lib/launch-decision.js",
+      "mode": "100644",
+      "before": "fe81219915650eb2690d79ac2f91d5ed3b632a0c",
+      "after": "ca012cf4dbb8212a3b7980ffeefbe4fb0e73243c"
+    },
+    {
+      "path": "scripts/lib/local-reviewer-exclusion.js",
+      "mode": "100644",
+      "before": "970615e3374a180e3dda2c57f62122d063d2b590",
+      "after": "0f9ef9b8ae2739079ff427ac1f8dd13e544d4d7d"
+    },
+    {
+      "path": "scripts/lib/pool-mech-route.js",
+      "mode": "100644",
+      "before": "a62f6e1e7ea95790af50869719aa9ec39bb74a1b",
+      "after": "ee39f6fa47fb79c9faf801396f7520614acd5456"
+    },
+    {
+      "path": "scripts/lib/routing-table.js",
+      "mode": "100644",
+      "before": "0a0088e26444e0e917337f99ef15a464f2f02267",
+      "after": "14c6b6749588680c9693ce1ca6b0136f6f7014b1"
+    },
+    {
+      "path": "scripts/lib/routing-table.json",
+      "mode": "100644",
+      "before": "3a16015addb9cb2437fc2cb7314444b8f3c9b6e8",
+      "after": "633194a8c2d51f5cc0e13affbd531b070f15ee7c"
+    },
+    {
+      "path": "scripts/resolve-dispatch.sh",
+      "mode": "100755",
+      "before": "7a4e1bc9026fd4a79aea5e2c6cb1616f53d71342",
+      "after": "627cbe9b8840116828a5d9cccebdfbeecffaa8bf"
+    }
+  ]
+}

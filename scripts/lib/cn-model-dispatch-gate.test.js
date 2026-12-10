@@ -92,9 +92,14 @@ test('(e) a common isolated eight-token sentence does not block', () => fixture(
   for (let i = 0; i < 21; i++) fs.writeFileSync(path.join(repo, `common${i}.txt`), `${common}\nunique${i} extra words for distinct source windows here\n`);
   assert.equal(check(withInputs(common)).allowed, true);
 }));
-test('(f) local gateway and non-restricted operator bypass both layers; Kimi remains paused', () => {
+test('(f) raw loopback no longer exempts kimi/minimax; non-restricted operator bypasses both layers; Kimi remains paused', () => {
   const poison = { runner: 'kimi', cwd: '/nonexistent', files: ['/nonexistent'], sourceRepo: '/nonexistent', env: {} };
-  assert.equal(gate.check({ ...poison, endpoint: 'http://127.0.0.1:1234' }).allowed, true);
+  // Review 01M9CMG9C1: a raw loopback URL is not 'local' for moonshot/minimax (a tunnel can reach the cloud);
+  // only a name in local-sandbox-endpoints.json counts.
+  for (const u of ['http://127.0.0.1:1234', 'http://localhost:1', 'http://[::1]:1']) {
+    assert.equal(gate.check({ ...poison, endpoint: u }).allowed, false, u);
+    assert.equal(gate.check({ ...poison, runner: 'minimax', endpoint: u }).allowed, false, 'minimax ' + u);
+  }
   assert.equal(gate.check({ ...poison, endpoint: 'https://openrouter.ai/api' }).allowed, true);
   assert.equal(require('./kimi-local-stop').isStopped({}), true);
   // Kimi pause is a separate exported guard, not a path inside check().

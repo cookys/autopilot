@@ -121,20 +121,23 @@ function scenarioTwoHitsOneCharge(cmd) { // E3: two hooks hit the same Stop -> o
     && reason.indexOf('operator-quote-source-guard') < reason.indexOf('owner-question-guard')
     && counter(s) === 1 && rows.length === 2 && rows.every((x) => x.counter === 1 && x.hits_in_stop === 2));
 }
-function scenarioThirdReleases(cmd) { // E4: block, block, then release on the 3rd Stop of the same input
-  const s = sid('e4'); const tp = transcript(s, CLEAN);
-  fs.writeFileSync(CONFIG, JSON.stringify(CONFIG_TURN));
+function scenarioThirdReleases(cmd) { // E4: three different gates; the 3rd Stop of one input is released (cap 2)
+  const s = sid('e4'); const tp = transcript(s, QUOTE);
+  fs.writeFileSync(CONFIG, '{}');
   const a = stop(cmd, payloadOf(s, tp, false), envFor());
+  fs.writeFileSync(tp, line('請你確認是否要合併這個分支。'));
   const b = stop(cmd, payloadOf(s, tp, true), envFor());
+  fs.writeFileSync(tp, line(CLEAN));
+  fs.writeFileSync(CONFIG, JSON.stringify(CONFIG_TURN));
   const c = stop(cmd, payloadOf(s, tp, true), envFor());
   const rel = rowsOf(s).filter((x) => x.verdict === 'release');
   return Boolean(a.json && b.json && c.out === '' && counter(s) === 2 && rel.length === 1 && rel[0].gate === 'per-turn-gate' && /^cap\(2\)/.test(rel[0].reason));
 }
-function scenarioWakeupRecount(cmd) { // E5: operator offline, fleet wake-ups: each new input starts a fresh budget of 2
+function scenarioWakeupRecount(cmd) { // E5: each new input clears the same-gate dedup and the cap
   const s = sid('e5'); const tp = transcript(s, CLEAN);
   fs.writeFileSync(CONFIG, JSON.stringify(CONFIG_TURN));
   const seqs = [false, true, true, false, true, true, false].map((active) => (stop(cmd, payloadOf(s, tp, active), envFor()).out ? 'B' : 'A'));
-  return seqs.join('') === 'BBABBAB' && counter(s) === 1;
+  return seqs.join('') === 'BAABAAB' && counter(s) === 1;
 }
 function scenarioFirstStopActiveTrue(cmd) { // E6 boundary: no state yet but the payload says re-entry -> counts from 0, so it still blocks once
   const s = sid('e6'); const tp = transcript(s, CLEAN);
@@ -303,6 +306,60 @@ test('negative control: failing closed on an aggregator fault is caught by the C
 });
 test('negative control: auditing a capped release as a block is caught by the 3rd-Stop case', () => {
   assert.ok(!scenarioThirdReleases(mutant('norelease', "verdict: d.verdict === 'block' ? 'block' : 'release'", "verdict: 'block'")));
+});
+
+function memberScript(reason) {
+  if (!reason) return 'process.exit(0)\n';
+  return `process.stdout.write(JSON.stringify({decision:"block",reason:${JSON.stringify(reason)}})+"\\n")\n`;
+}
+
+async function scenarioSameGateDedup(lib) {
+  const dir = path.join(SB, `dedup-m-${sid('dir')}`);
+  fs.mkdirSync(dir, { recursive: true });
+  const audit = path.join(SB, `dedup-audit-${path.basename(dir)}.jsonl`);
+  const env = envFor({ AUTOPILOT_STOP_AUDIT: audit });
+  const s = sid('same');
+  fs.writeFileSync(path.join(dir, 'operator-quote-source-guard.js'), memberScript('unsourced quote "the operator said it"'));
+  const a = await lib.run(JSON.stringify({ session_id: s, stop_hook_active: false }), { env, dir, members: ['operator-quote-source-guard'] });
+  const b = await lib.run(JSON.stringify({ session_id: s, stop_hook_active: true }), { env, dir, members: ['operator-quote-source-guard'] });
+  const rows = readRows(audit).filter((x) => x.session === s && x.gate === 'operator-quote-source-guard');
+  return Boolean(a.stdout && JSON.parse(a.stdout).decision === 'block' && b.stdout === ''
+    && rows.length === 2 && rows[0].verdict === 'block' && rows[0].counter === 1
+    && rows[1].verdict === 'release' && rows[1].reason === 'dedup' && rows[1].counter === 1);
+}
+
+async function scenarioTwoGatesBlock(lib) {
+  const dir = path.join(SB, `twogate-${sid('dir')}`);
+  fs.mkdirSync(dir, { recursive: true });
+  const audit = path.join(SB, `twogate-audit-${path.basename(dir)}.jsonl`);
+  const env = envFor({ AUTOPILOT_STOP_AUDIT: audit });
+  const s = sid('two');
+  const members = ['operator-quote-source-guard', 'owner-question-guard'];
+  fs.writeFileSync(path.join(dir, 'operator-quote-source-guard.js'), memberScript('unsourced quote'));
+  fs.writeFileSync(path.join(dir, 'owner-question-guard.js'), memberScript(null));
+  const a = await lib.run(JSON.stringify({ session_id: s, stop_hook_active: false }), { env, dir, members });
+  fs.writeFileSync(path.join(dir, 'operator-quote-source-guard.js'), memberScript(null));
+  fs.writeFileSync(path.join(dir, 'owner-question-guard.js'), memberScript('question: "請你確認" -> open a card'));
+  const b = await lib.run(JSON.stringify({ session_id: s, stop_hook_active: true }), { env, dir, members });
+  const rows = readRows(audit).filter((x) => x.session === s && x.verdict === 'block');
+  return Boolean(a.stdout && b.stdout && JSON.parse(a.stdout).decision === 'block' && JSON.parse(b.stdout).decision === 'block'
+    && rows.map((x) => x.gate).join(',') === 'operator-quote-source-guard,owner-question-guard'
+    && rows[0].counter === 1 && rows[1].counter === 2);
+}
+
+test('same gate blocks once, the 2nd Stop of the turn is released as dedup', async () => {
+  assert.equal(await scenarioSameGateDedup(require('./stop-aggregator-lib.js')), true);
+});
+test('two different gates in one turn both block', async () => {
+  assert.equal(await scenarioTwoGatesBlock(require('./stop-aggregator-lib.js')), true);
+});
+test('negative control: without same-gate dedup the 2nd Stop still blocks', async () => {
+  const cmd = mutant('nodedup', 'seenSet.has(h.stem) ? deduped : fresh', 'fresh');
+  assert.ok(cmd);
+  const dir = path.join(SB, 'mut-nodedup');
+  const resolved = require.resolve(path.join(dir, 'stop-aggregator-lib.js'));
+  delete require.cache[resolved];
+  assert.equal(await scenarioSameGateDedup(require(resolved)), false);
 });
 
 // ---- member-failure handling (C1 at member level) through the same spawn path, with fake members ----

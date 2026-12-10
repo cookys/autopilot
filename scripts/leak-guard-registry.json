@@ -337,6 +337,11 @@
    "reason": "guard test: the control addresses must NOT look like test identities (a noreply-style domain), so the address shape is the subject under test; values are fake"
   },
   {
+   "path": "hooks/tests/dispatch-hetero-grok-identity.test.sh",
+   "category": "email",
+   "reason": "grok author test: the repo author must NOT be a test identity so test-identity-gate lets the push through; reuses the fake control address declared in test-identity-guard.test.sh"
+  },
+  {
    "path": "hooks/tests/test-snapshot.test.sh",
    "category": "email",
    "reason": "guard test: the control addresses must NOT look like test identities (a noreply-style domain), so the address shape is the subject under test; values are fake"

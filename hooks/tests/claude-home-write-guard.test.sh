@@ -118,4 +118,16 @@ checkbash allow "python3 -B $tmp/work/reseal.py 2>&1 | tail -80"
 checkbash allow "cd $tmp/work && /usr/bin/env python3 -B reseal.py"
 printf '#!/bin/sh\ncat $HOME/.claude/settings.json\n' > "$tmp/work/real2.sh"
 checkbash deny "bash $tmp/work/real2.sh"               # a shell script that really reads it is still denied
+# Non-recursive read (cat/head of one regular file) through an intermediate directory symlink.
+# The symlink is a path component, not the leaf. After realpath the target is inside ~/.claude, so deny.
+# The same shape aimed at an ordinary sandbox directory is allowed.
+mkdir -p "$tmp/via" "$tmp/normal/plain"
+printf 'secret\n' > "$HOME/.claude/settings.json"
+printf 'note\n' > "$tmp/normal/plain/notes.txt"
+ln -s "$HOME/.claude" "$tmp/via/into-claude"
+ln -s "$tmp/normal/plain" "$tmp/via/into-plain"
+checkbash deny "cat $tmp/via/into-claude/settings.json"
+checkbash deny "head $tmp/via/into-claude/settings.json"
+checkbash allow "cat $tmp/via/into-plain/notes.txt"
+checkbash allow "head -n 1 $tmp/via/into-plain/notes.txt"
 echo 'PASS: claude-home write guard'

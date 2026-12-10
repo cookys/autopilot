@@ -44,7 +44,7 @@ try {
       if (!ids.has(id)) { ids.add(id); rows.push(`- ${id} ${row.slice(0, 80)}`); }
     }
   }
-  const body = `## 目標\n（無）\n\n## 現況\n見未完成事項及 fleet pm resume。\n\n## 已決事項(不重議)\n（無）\n\n## 下一步\n重查 fleet pm resume 並接續在途工作。\n\n## 驗證方式\n重查任務及其驗證結果。\n\n## Read-order\n先讀本 handoff，再讀 fleet pm resume。\n\n## 陷阱\n本檔為快照，狀態可能已改變。\n\n## 接續表\n\`\`\`yaml\noperator_thread: 無\nartifacts: 無\npending_rulings: 無\nsubagent_outputs: 無\ncard_notes:\n  executor: 無\n\`\`\`\n\n## 操作員最近說的話\n${operator || '（無）'}\n\n## 未完成事項\n${rows.join('\n') || '（無）'}\n`;
+  const body = `## 目標\n（無）\n\n## 現況\n見未完成事項。\n\n## 已決事項(不重議)\n（無）\n\n## 下一步\n接續在途工作。若本輪已看到完整的 resume 區塊才不要重跑 fleet pm resume；沒看到、讀不到或被截斷，就跑 fleet pm resume。\n\n## 驗證方式\n重查任務及其驗證結果。\n\n## Read-order\n本 handoff 通常已由 SessionStart 注入；若本輪已看到 handoff 與 resume 區塊就不要重讀，沒看到或被截斷才讀。\n\n## 陷阱\n本檔為快照，狀態可能已改變。\n\n## 接續表\n\`\`\`yaml\noperator_thread: 無\nartifacts: 無\npending_rulings: 無\nsubagent_outputs: 無\ncard_notes:\n  executor: 無\n\`\`\`\n\n## 操作員最近說的話\n${operator || '（無）'}\n\n## 未完成事項\n${rows.join('\n') || '（無）'}\n`;
   let out = opts['--out'] || modelNotePath(opts['--sid'], {});
   fs.mkdirSync(path.dirname(out), { recursive: true, mode: 0o700 });
   // An existing non-empty file is the model's own hand-written (append-only) handoff: never overwrite it. The

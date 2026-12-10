@@ -13,6 +13,9 @@
     "think-tank-role": { "model": "sonnet", "mode": "plan", "agent": "" },
     "ar-analyst": { "model": "haiku", "mode": "default", "agent": "" }
   },
+  "implementer_engines": {
+    "qwen4-35b-a3b": { "key": "qwen4", "aliases": ["qwen4", "qwen4-35b", "qwen4-35b-a3b", "qwen4_35b_local"], "role": "implementer", "foreman": "sonnet-5.5", "runner": "cc-shim", "endpoint": "qwen4_35b_local", "model": "Qwen4-35B-A3B", "family": "alibaba", "local": true, "counts_toward_claude_subagent_cap": false, "max_running_source": "endpoint_max_running", "provenance": "qualification failed (security_canary); admitted by operator a-59c02a0d via PM 01M9ECQMN4; revoke = remove this row" }
+  },
   "trio": [
     { "name": "fable", "runner": "claude-native", "model": "claude-fable-5-2" },
     { "name": "astra", "runner": "codex", "model": "gpt-6.2-astra" },

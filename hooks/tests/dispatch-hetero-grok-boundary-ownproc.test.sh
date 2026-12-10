@@ -40,7 +40,7 @@ EOF
     printf 'MODE=%q\nREADY=%q\nMAIN=%q\n' "$2" "$3" "$4"
     cat <<'EOF'
 case "$MODE" in
-  foreign)
+  foreign|foreigntmp)
     : > "$READY"
     sleep 3
     echo ok > ok.txt
@@ -89,7 +89,7 @@ run_dispatch() { # script branch mode
   local stub="$TEST_TMP/grok-$mode-$$-$READY_SEQ" ready="$TEST_TMP/ready-$mode-$READY_SEQ"
   reset_ready_file "$ready"
   install_stub "$stub" "$mode" "$ready" "$SBX"
-  if [ "$mode" = foreign ]; then
+  if [ "$mode" = foreign ] || [ "$mode" = foreigntmp ]; then
     (cd "$SBX" && "$script" --no-verify-tip --runner grok --pin-reason "test fixture" \
       --model grok-4.7 --effort low --grok-bin "$stub" --branch "$branch" \
       --prompt-file "$PROMPT" --timeout 60s >"$TEST_TMP/$mode.out" 2>"$TEST_TMP/$mode.err") &
@@ -98,6 +98,9 @@ run_dispatch() { # script branch mode
     while [ "$i" -lt 50 ] && [ ! -f "$ready" ]; do sleep 0.1; i=$((i + 1)); done
     [ -f "$ready" ] || { wait "$pid" || true; fail "foreign: worker never became ready"; cat "$TEST_TMP/$mode.err" >&2; return 0; }
     git -C "$SBX" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "other lane merge"
+    if [ "$mode" = foreigntmp ]; then
+      git -C "$SBX" update-ref "refs/tmp/develop-$READY_SEQ" HEAD
+    fi
     wait "$pid" || true
     cat "$TEST_TMP/$mode.out"
   else
@@ -113,6 +116,23 @@ JSON="$(last_json "$OUT")"
 [ -n "$JSON" ] || fail "positive: missing JSON: $OUT"
 assert_eq "$(json_get "$JSON" status)" "committed" "positive: other lane merge stays committed (err=$(json_get "$JSON" error))"
 assert_not_contains "$JSON" "main_checkout_mutated" "positive: not main_checkout_mutated"
+
+manifest_json_field() { # run json, field
+  local id runs
+  id="$(json_get "$1" run_id)"
+  runs="${AUTOPILOT_DISPATCH_RUNS_DIR:-${TMPDIR:-/tmp}/autopilot-dispatch-runs}"
+  node -e 'const m=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const v=m[process.argv[2]];process.stdout.write(v===undefined?"":String(v))' "$runs/${id}.manifest.json" "$2"
+}
+assert_contains "$(manifest_json_field "$JSON" boundary_observed_foreign)" "" "positive: manifest readable"
+[ -n "$(manifest_json_field "$JSON" boundary_observed_foreign)" ] || fail "positive: manifest records boundary_observed_foreign"
+
+# Another lane advancing HEAD and creating refs/tmp/* during the round is not this worker's write.
+OUT="$(run_dispatch "$SCRIPT" feat/grok-foreign-tmp foreigntmp)"
+JSON="$(last_json "$OUT")"
+[ -n "$JSON" ] || fail "foreigntmp: missing JSON: $OUT"
+assert_eq "$(json_get "$JSON" status)" "committed" "foreigntmp: HEAD advance plus a foreign refs/tmp ref stays committed (err=$(json_get "$JSON" error))"
+assert_not_contains "$JSON" "main_checkout_mutated" "foreigntmp: not main_checkout_mutated"
+[ -n "$(manifest_json_field "$JSON" boundary_observed_foreign)" ] || fail "foreigntmp: manifest records boundary_observed_foreign"
 
 # Second foreign run. The first left ready-foreign-$seq; a reused path rejects this one.
 OUT="$(run_dispatch "$SCRIPT" feat/grok-foreign-2 foreign)"
@@ -143,6 +163,8 @@ JSON="$(last_json "$OUT")"
 [ -n "$JSON" ] || fail "ownwrite: missing JSON: $OUT"
 assert_eq "$(json_get "$JSON" status)" "boundary_rejected" "ownwrite: worker write is boundary_rejected (err=$(json_get "$JSON" error))"
 assert_contains "$JSON" "main_checkout_mutated" "ownwrite: boundary_code main_checkout_mutated"
+assert_eq "$(manifest_json_field "$JSON" boundary_code)" "main_checkout_mutated" "ownwrite: manifest carries boundary_code"
+assert_contains "$(manifest_json_field "$JSON" boundary_reason)" "main checkout mutated" "ownwrite: manifest carries boundary_reason"
 
 # Negative control: attribution off. The same foreign merge rejects again.
 TREE="$TEST_TMP/tree-mut"

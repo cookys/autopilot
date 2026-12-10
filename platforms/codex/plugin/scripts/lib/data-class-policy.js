@@ -205,8 +205,14 @@ function isLocalGlmExplicit(name) {
 }
 
 // True when a private lane may use this model/endpoint name: allowed vendor family or local self-hosted.
-function privateNameOk(name) {
-  return PRIVATE_ALLOWED_FAMILIES.includes(familyOfEngine(name)) || isLocalGlmExplicit(name) || isLocalEndpointName(name);
+// Narrow local-qwen4 allowance (operator a-59c02a0d via PM 01M9ECQMN4): only when endpoint is the registered
+// local endpoint `qwen4_35b_local` and the model is Alibaba/Qwen; cloud Qwen and all other CN engines stay barred.
+function privateNameOk(name, endpoint) {
+  if (PRIVATE_ALLOWED_FAMILIES.includes(familyOfEngine(name)) || isLocalGlmExplicit(name) || isLocalEndpointName(name)) {
+    return true;
+  }
+  const ep = String(endpoint || '').trim().toLowerCase();
+  return ep === 'qwen4_35b_local' && isLocalEndpointName(ep) && familyOfEngine(name) === 'alibaba';
 }
 
 function isLocalGlm53(name) {
@@ -311,6 +317,102 @@ function laneFromPromptFile(file) {
   return '';
 }
 
+// Lane inferred from the source repo's origin remote. The origin must match a pinned "host/owner/name" (config key
+// cn_lane_origin_pins, operator config; unreadable or invalid -> defaults); the lane is the pin's name segment.
+// Anything else (other host or owner, local path, missing remote, git failure) gives '' (unregistered, hence private:
+// fail-closed). ssh://, scp-like and https:// forms are normalized before the comparison.
+const DEFAULT_ORIGIN_PINS = ['github.com/cookys/autopilot', 'github-autopilot/cookys/autopilot', 'github.com/cookys/fleet'];
+// Only these lanes may ever be inferred, whatever a pin says (review neon 2026-12-10).
+const INFERRABLE_LANES = new Set(['autopilot', 'fleet']);
+// A pin host without a dot (an ssh config alias) has no DNS anchor: it is honoured only in ssh:// and scp-like forms.
+const PIN_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+function originPins() {
+  const explicit = !!process.env.AUTOPILOT_CONFIG_FILE;
+  let raw;
+  try { raw = fs.readFileSync(require('./config-path.js').configPath({ env: process.env }), 'utf8'); }
+  catch (e) { return (!explicit && e && e.code === 'ENOENT') ? DEFAULT_ORIGIN_PINS : []; }
+  let cfg;
+  try { cfg = JSON.parse(raw); } catch { return []; }
+  if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return [];
+  if (!Object.prototype.hasOwnProperty.call(cfg, 'cn_lane_origin_pins')) return DEFAULT_ORIGIN_PINS;
+  const v = cfg.cn_lane_origin_pins;
+  // Present but malformed or empty -> no inference at all (an empty list is how an operator turns inference off).
+  if (!Array.isArray(v)) return [];
+  const ok = v.filter((x) => typeof x === 'string' && x.split('/').length === 3 && x.split('/').every((seg) => PIN_SEGMENT.test(seg)));
+  return ok.length === v.length ? ok.map((x) => x.toLowerCase()) : [];
+}
+// Returns { norm, scheme } or null. Anything outside printable ASCII (Unicode case folding such as U+212A, control
+// characters, whitespace) and '#', '?', '\\' fail closed: they let userinfo/fragment tricks hide the real host.
+function normalizeOrigin(url) {
+  if (typeof url !== 'string' || /[^\x21-\x7e]|[#?\\]/.test(url)) return null;
+  let m = url.match(/^(ssh|https):\/\/(?:[A-Za-z0-9._-]+@)?([A-Za-z0-9.-]+)\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/);
+  if (m) return { norm: `${m[2]}/${m[3]}/${m[4]}`.toLowerCase(), scheme: m[1] };
+  m = url.match(/^(?:[A-Za-z0-9._-]+@)?([A-Za-z0-9.-]+):([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/);
+  return m ? { norm: `${m[1]}/${m[2]}/${m[3]}`.toLowerCase(), scheme: 'scp' } : null;
+}
+function laneFromRepo(dir) {
+  if (!dir) return '';
+  try {
+    const cp = require('node:child_process');
+    // Strip GIT_* and ignore system and global git config, so neither the environment nor ~/.gitconfig
+    // (remotes, insteadOf) can change what this repository's own config says.
+    const env = {};
+    for (const [k, v] of Object.entries(process.env)) if (!k.startsWith('GIT_')) env[k] = v;
+    env.GIT_CONFIG_NOSYSTEM = '1';
+    env.GIT_CONFIG_GLOBAL = '/dev/null';
+    const opt = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000, env };
+    const real = fs.realpathSync(dir);
+    const top = cp.execFileSync('git', ['-C', real, 'rev-parse', '--show-toplevel'], opt).replace(/\n$/, '');
+    if (top.includes('\n') || fs.realpathSync(top) !== real) return '';
+    // Raw values, NUL-separated: a value holding a newline or an empty value cannot be split away unseen.
+    const cfg = cp.execFileSync('git', ['-C', real, 'config', '--local', '--null', '--list'], opt);
+    const entries = cfg.split('\0').filter((e) => e !== '').map((e) => { const i = e.indexOf('\n'); return i < 0 ? [e, null] : [e.slice(0, i), e.slice(i + 1)]; });
+    const remotes = new Map();
+    const refs = [];
+    // Config this read cannot see (includes, per-worktree config, legacy remotes/ and branches/ files) could redefine a
+    // remote: their presence alone infers nothing.
+    const gitDir = cp.execFileSync('git', ['-C', real, 'rev-parse', '--absolute-git-dir'], opt).replace(/\n$/, '');
+    for (const legacy of ['remotes', 'branches']) {
+      try { if (fs.readdirSync(path.join(gitDir, legacy)).length) return ''; } catch { /* absent */ }
+    }
+    for (const [key, val] of entries) {
+      // Section and variable names are case-insensitive, the subsection is not: lower only the outer parts.
+      const first = key.indexOf('.'); const last = key.lastIndexOf('.');
+      const k = first < 0 ? key.toLowerCase() : (first === last ? key.toLowerCase() : key.slice(0, first).toLowerCase() + key.slice(first, last) + key.slice(last).toLowerCase());
+      if (/^(include|includeif)\./si.test(k) || k === 'extensions.worktreeconfig') return '';
+      if (/^url\..*\.(pushinsteadof|insteadof)$/s.test(k)) return ''; // rewriting hides the real destination
+      let m = k.match(/^remote\.(.+)\.(url|pushurl)$/s);
+      if (m) { if (val === null) return ''; const r = remotes.get(m[1]) || { url: [], pushurl: [] }; r[m[2]].push(val); remotes.set(m[1], r); continue; }
+      if (k === 'remote.pushdefault' || /^branch\..+\.(remote|pushremote)$/s.test(k)) refs.push(val === null ? '' : val);
+    }
+    // Every remote, fetch and push, must normalize to one pinned origin; a fork that keeps a pinned origin but
+    // adds a private remote infers nothing.
+    if (!remotes.has('origin') || !remotes.get('origin').url.length) return '';
+    const pins = originPins();
+    let lane = '';
+    for (const r of remotes.values()) {
+      if (!r.url.length) return '';
+      for (const url of [...r.url, ...r.pushurl]) {
+        const o = normalizeOrigin(url);
+        if (!o || !pins.includes(o.norm)) return '';
+        const host = o.norm.split('/')[0];
+        if (!host.includes('.') && o.scheme === 'https') return '';
+        const name = o.norm.split('/')[2];
+        if (!INFERRABLE_LANES.has(name) || (lane && lane !== name)) return '';
+        lane = name;
+      }
+    }
+    // pushDefault / branch.*.remote / pushRemote must name a remote checked above ('.' is the local repo).
+    for (const ref of refs) if (ref !== '.' && !remotes.has(ref)) return '';
+    return lane;
+  } catch { return ''; }
+}
+
+// Known limit (review neon g3, Medium): global and system git config are ignored on purpose; they belong to the
+// operator of the dispatch host, not to the repository, so a rewrite there is out of this gate's reach.
+// Known limit (review neon g2, Low): a .git gitfile or symlink pointing into a pinned repository is trusted as that
+// repository; planting one needs local write access to the dispatch directory, which already outranks this gate.
+
 function assertDataClass(engine, endpoint, cls, lane) {
   const v = (lane !== undefined && lane !== null && lane !== '')
     ? checkLane({ lane, engine, endpoint, dataClass: cls }, loadPolicy(), loadLanes())
@@ -343,13 +445,14 @@ function main(argv) {
   }
   let lane = '';
   let promptFile = '';
+  let repoDir = '';
   let engine = '';
   let model = '';
   let endpoint = '';
   let cls = '';
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--lane' || a === '--prompt-file' || a === '--engine' || a === '--model' || a === '--endpoint' || a === '--data-class') {
+    if (a === '--lane' || a === '--prompt-file' || a === '--repo-dir' || a === '--engine' || a === '--model' || a === '--endpoint' || a === '--data-class') {
       const v = take(argv, i);
       if (v === null) {
         process.stderr.write(`data-class-policy: missing ${a} value\n`);
@@ -358,6 +461,7 @@ function main(argv) {
       i += 1;
       if (a === '--lane') lane = v;
       else if (a === '--prompt-file') promptFile = v;
+      else if (a === '--repo-dir') repoDir = v;
       else if (a === '--engine') engine = v;
       else if (a === '--model') model = v;
       else if (a === '--endpoint') endpoint = v;
@@ -369,6 +473,7 @@ function main(argv) {
   }
   if (cmd === 'check-lane') {
     if (!lane && promptFile) lane = laneFromPromptFile(promptFile);
+    if (!lane && repoDir) lane = laneFromRepo(repoDir);
     const v = checkLane({ lane, engine, model, endpoint, dataClass: cls }, loadPolicy(), loadLanes());
     if (!v.ok) {
       process.stderr.write(`${v.reason}\n`);
@@ -391,7 +496,7 @@ function main(argv) {
   return 0;
 }
 
-module.exports = { privateNameOk, PRIVATE_ALLOWED_FAMILIES, assertDataClass, verdict, loadPolicy, loadLanes, laneEntry, checkLane, endpointModelName, checkNames, seatPreference: routingTable.seatPreference, POLICY_PATH, LANES_PATH };
+module.exports = { laneFromRepo, laneFromPromptFile, privateNameOk, PRIVATE_ALLOWED_FAMILIES, assertDataClass, verdict, loadPolicy, loadLanes, laneEntry, checkLane, endpointModelName, checkNames, seatPreference: routingTable.seatPreference, POLICY_PATH, LANES_PATH };
 
 if (require.main === module) {
   try {

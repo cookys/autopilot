@@ -358,7 +358,20 @@ R_EMPTY="$(hs_mkrepo emptyfiles)"
 node "$LIB" flush --target "$R_EMPTY" 2>/dev/null; eq 0 "$?" "flush in files state with an empty spool -> exit 0"
 
 # --- the sandbox ignores an inherited GIT_TEMPLATE_DIR: a template hook must not run during hs_scrub_git_env + hs_mkrepo
-TPL_OWN="$(mktemp -d /tmp/ap-tpl-XXXXXX)"
+TPL_OWN="$(mktemp -d "${TMPDIR:-/tmp}/ap-tpl-XXXXXX")"
+# TPL_OWN must not outlive the suite when an assertion below fails, not just on the
+# success path's rm -rf: chain its removal into the EXIT trap, keeping lib.sh's
+# cleanup_test_tmp (this re-arms the trap and calls it). BASHPID-guarded like
+# cleanup_test_tmp so a forked subshell's inherited trap cannot wipe the fixture
+# while the top-level suite is still running.
+__TPL_OWN_TOP_BASHPID="$BASHPID"
+cleanup_tpl_own() {
+  [ "$BASHPID" = "$__TPL_OWN_TOP_BASHPID" ] || return 0
+  [ -n "${TPL_OWN:-}" ] || return 0
+  chmod -R u+w "$TPL_OWN" 2>/dev/null || true
+  rm -rf "$TPL_OWN"
+}
+trap 'cleanup_tpl_own; cleanup_test_tmp' EXIT
 mkdir -p "$TPL_OWN/tpl/hooks"
 printf '#!/bin/sh\ntouch "%s/sentinel"\n' "$TPL_OWN" > "$TPL_OWN/tpl/hooks/post-commit"
 chmod +x "$TPL_OWN/tpl/hooks/post-commit"

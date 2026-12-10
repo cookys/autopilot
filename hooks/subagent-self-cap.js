@@ -22,7 +22,7 @@
  *     cache_creation_input_tokens (the size of the context the next turn would enter).
  *
  * CEILING (defaults; env AUTOPILOT_SUBAGENT_CAP_CACHE_READ=8000000,
- * AUTOPILOT_SUBAGENT_CAP_CTX=120000): cacheReadSum >= 8000000 or ctx >= 120000. Over the
+ * AUTOPILOT_SUBAGENT_CAP_CTX=250000): cacheReadSum >= 8000000 or ctx >= 250000. Over the
  * ceiling the hook exits 2 (PostToolUse stderr reaches the model) with one Traditional
  * Chinese directive: stop making new tool calls, report a handoff summary to the
  * dispatcher. Per agent at most 3 reminders; the 4th and later breaches exit 0 silently
@@ -41,7 +41,7 @@ const fs = require('fs');
 const path = require('path');
 
 const DEFAULT_CAP_CACHE_READ = 8_000_000;
-const DEFAULT_CAP_CTX = 120_000;
+const DEFAULT_CAP_CTX = 250_000; // PM 01M9F4Q9WY: 120k stopped foremen after 2 tool calls (base ~82k).
 // Remind at most this many times per agent; after that exit 0 silently.
 const MAX_REMINDERS = 3;
 

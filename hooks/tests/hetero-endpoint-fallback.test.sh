@@ -184,6 +184,16 @@ assert_eq "$(jget "$CASE_JSON" fell_back)" "null" "(0) no fell_back without opt-
 [ ! -s "$CODEX_ARGV_LOG" ] || fail "(0) codex must not run without opt-in"
 [ ! -e "$CASE_CAP/cloud-fallbacks.jsonl" ] || fail "(0) no cloud-fallbacks row without opt-in"
 
+# --- (0b) a dead local endpoint without --allow-cloud-fallback does not reach the cloud seat ---
+dispatch_case dead_no_fb "$DEAD_PORT" ok "$CFG_FB"
+assert_eq "$CASE_RC" "1" "(0b) dead endpoint without --allow-cloud-fallback exits 1"
+assert_eq "$(jget "$CASE_JSON" status)" "engine_unavailable" "(0b) dead endpoint without opt-in stays engine_unavailable"
+assert_eq "$(jget "$CASE_JSON" fell_back)" "null" "(0b) no fell_back without opt-in"
+assert_eq "$(jget "$CASE_JSON" probe.decision)" "unreachable" "(0b) probe decision is unreachable"
+[ ! -s "$AGY_ARGV_LOG" ] || fail "(0b) dead endpoint: the cloud seat must not run"
+[ ! -s "$CODEX_ARGV_LOG" ] || fail "(0b) dead endpoint: codex must not run"
+[ ! -e "$CASE_CAP/cloud-fallbacks.jsonl" ] || fail "(0b) no cloud-fallbacks row without opt-in"
+
 # --- (1) 503 with --allow-cloud-fallback re-dispatches to the named cloud seat, same bwrap, fell_back written ---
 dispatch_case busy "$SRV_PORT" busy "$CFG_FB" --allow-cloud-fallback
 assert_neq "$(jget "$CASE_JSON" status)" "engine_unavailable" "(1) 503 must not end as engine_unavailable (rc=$CASE_RC stderr=$(printf '%s' "$CASE_ERR" | tail -c 500))"

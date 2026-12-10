@@ -76,6 +76,11 @@ for entry in "${CANDIDATES[@]}"; do
   IFS='|' read -r label runner endpoint model <<< "$entry"
   out=""
   rc=0
+  # A host without the kimi broker (build hosts) never offers kimi: skip it up front instead of trying and failing.
+  if [[ "$runner" == "kimi" ]] && ! node "$SCRIPT_DIR/lib/cursor-broker-client.js" available kimi >/dev/null 2>&1; then
+    REASONS+=("$label: 此主機沒有 kimi broker (skipped, not tried)")
+    continue
+  fi
   ep_args=()
   [[ -z "$endpoint" ]] || ep_args=(--endpoint "$endpoint")
   out="$(cd "$SB" && "$AUTHOR_BIN" --runner "$runner" ${ep_args[@]+"${ep_args[@]}"} --model "$model" --prompt-file "$SB/$BRIEF_NAME" 2>&1)" || rc=$?

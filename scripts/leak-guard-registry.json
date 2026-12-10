@@ -740,6 +740,16 @@
    "path": "tests/open-decision-pm-forward-target.test.js",
    "category": "host",
    "reason": "機隊 PM 位址，功能值"
+  },
+  {
+   "path": "evals/foreman-eval-sandbox.js",
+   "category": "home_path",
+   "reason": "sandbox-internal fixed HOME of the foreman eval bwrap sandbox, not a personal path; rewriting it to $HOME broke the canary probe (canary-missing)"
+  },
+  {
+   "path": "platforms/codex/plugin/evals/foreman-eval-sandbox.js",
+   "category": "home_path",
+   "reason": "sandbox-internal fixed HOME of the foreman eval bwrap sandbox, not a personal path; rewriting it to $HOME broke the canary probe (canary-missing)"
   }
  ]
 }

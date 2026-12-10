@@ -284,6 +284,60 @@ test('post-merge deletes the recorded branch once it is an ancestor and ignores 
   assert.throws(() => git(repo, ['rev-parse', '--verify', 'refs/heads/fix/land']));
 });
 
+test('post-merge honors persisted keep, lease, reuse, resume, and detach-keep', () => {
+  const repo = initRepo();
+  const soon = Math.floor(Date.now() / 1000) + 3600;
+  const cases = [
+    ['keep', { keep: 1, 'lease-until': soon }, 'keep'],
+    ['reuse', { reuse: 1 }, 'reuse'],
+    ['resume', { resume: 1 }, 'resume'],
+    ['detach', { 'detach-keep': 1 }, 'detach_keep'],
+  ];
+  for (const [name, extra, field] of cases) {
+    const wt = addWorktree(repo, `fix/pm-${name}`);
+    const tip = commitFile(wt, `${name}.txt`);
+    closeout(repo, {
+      run: `pm-${name}`, branch: `fix/pm-${name}`, tip, worktree: wt,
+      outcome: 'committed', 'integration-ref': 'develop', ...extra,
+    });
+    const before = recordOf(repo, `pm-${name}`);
+    assert.equal(before[field], true, name);
+    if (name === 'keep') assert.equal(before.lease_until, soon);
+    git(repo, ['merge', '--ff-only', `fix/pm-${name}`]);
+    const result = spawnSync(process.execPath, [script, 'post-merge', '--repo', repo], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(fs.existsSync(path.join(wt, `${name}.txt`)), true, name);
+    const after = recordOf(repo, `pm-${name}`);
+    assert.equal(after.worktree_kept, true, name);
+    assert.equal(after[field], true, name);
+  }
+});
+
+test('invalid run id fail-opens and stays inside the residue directory', () => {
+  const repo = initRepo();
+  const tip = git(repo, ['rev-parse', 'HEAD']);
+  const common = git(repo, ['rev-parse', '--git-common-dir']);
+  const abs = path.isAbsolute(common) ? common : path.resolve(repo, common);
+  const residue = path.join(abs, 'autopilot', 'residue');
+  const outside = path.join(abs, 'autopilot', 'escaped.json');
+  for (const run of ['', '.', '..', '../escaped', 'a/b', 'id with space']) {
+    const result = spawnSync(process.execPath, [
+      script, 'closeout', '--repo', repo, '--run', run, '--branch', 'develop',
+      '--tip', tip, '--worktree', '', '--outcome', 'committed', '--integration-ref', 'develop',
+    ], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    const summary = JSON.parse(result.stdout);
+    assert.equal(summary.ok, false, run || '(empty)');
+    assert.equal(summary.fail_open, true, run || '(empty)');
+  }
+  assert.equal(fs.existsSync(outside), false);
+  assert.equal(fs.existsSync(path.join(residue, '.json')), false);
+  if (fs.existsSync(residue)) {
+    const leaked = fs.readdirSync(residue).filter((name) => name !== '.lock');
+    assert.deepEqual(leaked, []);
+  }
+});
+
 test('dirty tree is kept', () => {
   const repo = initRepo();
   const wt = addWorktree(repo, 'fix/dirty');

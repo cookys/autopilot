@@ -80,7 +80,15 @@ function residueDir(repo) {
   return path.join(abs, 'autopilot', 'residue');
 }
 
+function isSafeRunId(runId) {
+  return typeof runId === 'string'
+    && runId !== '.'
+    && runId !== '..'
+    && /^[A-Za-z0-9._-]+$/.test(runId);
+}
+
 function recordPath(dir, runId) {
+  if (!isSafeRunId(runId)) return null;
   return path.join(dir, `${runId}.json`);
 }
 
@@ -198,12 +206,23 @@ function dirtyTree(worktree) {
 }
 
 function loadRecord(dir, runId) {
-  return readJson(recordPath(dir, runId), null);
+  const file = recordPath(dir, runId);
+  if (!file) return null;
+  return readJson(file, null);
+}
+
+function truthy(value) {
+  return value === true || value === 1 || value === '1' || value === 'true';
 }
 
 function decide(input, existing) {
   const reasons = [];
   const outcome = input.outcome || existing?.outcome || 'interrupted';
+  const keep = truthy(input.keep) || truthy(existing?.keep);
+  const reuse = truthy(input.reuse) || truthy(existing?.reuse);
+  const resume = truthy(input.resume) || truthy(existing?.resume);
+  const detachKeep = truthy(input.detachKeep) || truthy(existing?.detach_keep);
+  const leaseUntil = Number(input.leaseUntil || existing?.lease_until || 0);
   if (input.parentTransferred) {
     return {
       removeWt: false,
@@ -211,22 +230,26 @@ function decide(input, existing) {
       branchState: existing?.branch_state || 'kept',
       reasons: ['parent_transferred'],
       outcome,
+      keep,
+      reuse,
+      resume,
+      detachKeep,
+      leaseUntil,
     };
   }
   let removeWt = REMOVE_OUTCOMES.has(outcome) && !KEEP_OUTCOMES.has(outcome);
-  if (input.keep || input.reuse || outcome === 'reuse') {
+  if (keep || reuse || outcome === 'reuse') {
     removeWt = false;
-    reasons.push(input.reuse || outcome === 'reuse' ? 'reuse' : 'lease');
+    reasons.push(reuse || outcome === 'reuse' ? 'reuse' : 'lease');
   }
-  if (input.resume || outcome === 'resume') {
+  if (resume || outcome === 'resume') {
     removeWt = false;
     reasons.push('resume');
   }
-  if (input.detachKeep || outcome === 'detach_keep') {
+  if (detachKeep || outcome === 'detach_keep') {
     removeWt = false;
     reasons.push('detach_keep');
   }
-  const leaseUntil = Number(input.leaseUntil || 0);
   if (leaseUntil > Math.floor(Date.now() / 1000) || outcome === 'lease') {
     removeWt = false;
     if (!reasons.includes('lease')) reasons.push('lease');
@@ -239,13 +262,28 @@ function decide(input, existing) {
     removeWt = false;
     if (!reasons.includes(outcome)) reasons.push(outcome);
   }
-  return { removeWt, deleteBranch: false, branchState: 'kept', reasons, outcome };
+  return {
+    removeWt,
+    deleteBranch: false,
+    branchState: 'kept',
+    reasons,
+    outcome,
+    keep,
+    reuse,
+    resume,
+    detachKeep,
+    leaseUntil,
+  };
 }
 
 function applyCloseout(repo, input) {
   const dir = residueDir(repo);
   if (!dir) {
     failOpen(`cannot resolve residue dir for ${repo}`);
+    return { ok: false, fail_open: true };
+  }
+  if (!isSafeRunId(input.runId)) {
+    failOpen(`invalid run id; refusing residue path`);
     return { ok: false, fail_open: true };
   }
   return withLock(dir, () => {
@@ -355,6 +393,11 @@ function applyCloseout(repo, input) {
       reasons: uniqueReasons,
       zero_residue: zero,
       outcome: decision.outcome,
+      keep: Boolean(decision.keep),
+      lease_until: decision.leaseUntil > 0 ? decision.leaseUntil : null,
+      reuse: Boolean(decision.reuse),
+      resume: Boolean(decision.resume),
+      detach_keep: Boolean(decision.detachKeep),
       worktree_kept: worktreeKept,
       branch_state: branchState,
       remote_tip: remoteKept || null,
@@ -419,6 +462,11 @@ function postMerge(repo) {
         integrationRef: existing.integration_ref,
         size: existing.size,
         dirty: false,
+        keep: existing.keep,
+        leaseUntil: existing.lease_until,
+        reuse: existing.reuse,
+        resume: existing.resume,
+        detachKeep: existing.detach_keep,
       }));
     }
   }

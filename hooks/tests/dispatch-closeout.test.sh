@@ -62,4 +62,39 @@ assert_contains "$(sed -n '/^dispatch_residue_closeout/,/^}/p' "$ROOT/scripts/di
 assert_contains "$(grep -n 'dispatch_residue_closeout' "$ROOT/scripts/dispatch-hetero.sh")" \
   'dispatch_residue_closeout' "dispatch calls closeout"
 
+# Closeout follows the continuation finalizer, and cleanup is armed at worktree attach.
+python3 - "$ROOT/scripts/dispatch-hetero.sh" <<'PY'
+import sys
+text = open(sys.argv[1]).read()
+
+def between(src, start, end):
+    i = src.find(start)
+    assert i != -1, start
+    j = src.find(end, i + len(start))
+    assert j != -1, end
+    return src[i:j]
+
+detached = between(text, "detached_main() {", "\n# dispatch_detached_run")
+inline = between(text, "# ---- inline path", "\nexit \"$OUTCOME_EXIT\"")
+for label, body in (("detached", detached), ("inline", inline)):
+    fin = body.find("_cont_finalize_or_die")
+    close = body.find("dispatch_residue_closeout")
+    emit = body.find('emit "$OUTCOME_STATUS"')
+    assert fin != -1 and close != -1 and emit != -1, label
+    assert fin < close < emit, (label, fin, close, emit)
+    assert "DISPATCH_CLOSEOUT_ARMED=1" not in body, label
+
+add = text.find('git worktree add --quiet "$WT"')
+arm = text.find("DISPATCH_CLOSEOUT_ARMED=1", add)
+run = text.find("\nrun_agent\n", arm)
+assert add != -1 and add < arm < run, (add, arm, run)
+
+dump = text.find("declare -p DISPATCH_CLOSEOUT_DONE DISPATCH_CLOSEOUT_ARMED")
+xfer = text.find("_CONT_WO_PARENT_TRANSFERRED=1", dump)
+disarm = text.find("DISPATCH_CLOSEOUT_ARMED=0", xfer)
+setsid = text.find("setsid bash", disarm)
+assert dump != -1 and dump < xfer < disarm < setsid, (dump, xfer, disarm, setsid)
+PY
+assert_eq "$?" 0 "closeout order and cleanup arming"
+
 finalize_test

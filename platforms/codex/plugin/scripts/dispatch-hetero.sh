@@ -6853,6 +6853,9 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] \
   # even when dir creation fails (verified 2026-06-22). Reap it before bailing.
   _wt_lock_fail "git worktree add failed"
 fi
+# Arm residue closeout as soon as the worktree exists (created or attached).
+# A later SIGINT/SIGTERM must still write an interrupted record from cleanup().
+DISPATCH_CLOSEOUT_ARMED=1
 DIFF_BASE_SHA="$BASE_SHA"
 if [ "$SCRATCH" -eq 1 ]; then
   DIFF_BASE_SHA="$(git hash-object -t tree -w /dev/null)" \
@@ -10310,10 +10313,9 @@ detached_main() {
   capture_scratch_files || { AGENT_EXIT=1; }
   [ -n "$hb_pid" ] && { kill "$hb_pid" 2>/dev/null || true; wait "$hb_pid" 2>/dev/null || true; }
   compute_artifacts
-  DISPATCH_CLOSEOUT_ARMED=1
   classify_outcome
-  dispatch_residue_closeout || true
   # Detached child owns continuation WO terminalization; parent must not mark stale failed.
+  # Closeout runs after this so a finalizer failure (keep outcome) is what gets recorded.
   if [ -n "${_CONT_WO_CLAIMED_ROOT:-}" ]; then
     if ! _cont_finalize_or_die; then
       OUTCOME_STATUS="failure"
@@ -10321,6 +10323,7 @@ detached_main() {
       OUTCOME_EXIT=1
     fi
   fi
+  dispatch_residue_closeout || true
   if [ "$OUTCOME_STATUS" = "committed" ]; then
     sync_branch_to_repo_root
   fi
@@ -10439,7 +10442,10 @@ dispatch_detached_run() {
   unset CAMPAIGN_PROMPT_FILE
   # Transfer continuation WO ownership to detached child: parent must NOT mark WO failed on EXIT
   # with a stale empty OUTCOME (child serializes/updates its own terminal state).
+  # State file already snapshotted DISPATCH_CLOSEOUT_ARMED=1 for the child. Disarm the
+  # parent so its EXIT cleanup does not close out the worktree the child now owns.
   _CONT_WO_PARENT_TRANSFERRED=1
+  DISPATCH_CLOSEOUT_ARMED=0
   # The child removes the state file right after sourcing (before the long run) so a caller-kill
   # of the parent — which skips the parent's own cleanup below — cannot leak it.
   # Preserve WT_LOCK_FD across setsid/execve via POSIX fd 9, then re-dup to a CLOEXEC shell fd
@@ -10596,14 +10602,18 @@ capture_scratch_files || { AGENT_EXIT=1; }
 [ -n "${CAMPAIGN_PROMPT_FILE:-}" ] && rm -f "$CAMPAIGN_PROMPT_FILE"
 trap - INT TERM
 compute_artifacts
-DISPATCH_CLOSEOUT_ARMED=1
 classify_outcome
-dispatch_residue_closeout || true
 # Terminal finalizer before success JSON — never emit success with a nonterminal claimed WO.
+# Closeout is after the finalizer so a downgraded failure is recorded, not "committed".
+_cont_finalizer_failed=0
 if ! _cont_finalize_or_die; then
   OUTCOME_STATUS="failure"
   OUTCOME_ERR="work order terminal finalizer failed closed"
   OUTCOME_EXIT=1
+  _cont_finalizer_failed=1
+fi
+dispatch_residue_closeout || true
+if [ "$_cont_finalizer_failed" = 1 ]; then
   emit "$OUTCOME_STATUS" "$OUTCOME_COMMIT" "$OUTCOME_FILES" "$OUTCOME_INS" "$OUTCOME_DEL" "$OUTCOME_WT" "$OUTCOME_ERR"
   exit 1
 fi

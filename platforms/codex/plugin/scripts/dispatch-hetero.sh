@@ -476,6 +476,19 @@ DISPATCH_START_MS="$(date +%s%3N)"
 export DISPATCH_START_MS
 FIRST_GATEWAY_REQUEST_NOTED=0
 
+# Printed once, from DISPATCH_START_MS until the first outbound gateway request is
+# about to be sent. endpoint_preprobe calls this before GET /models; run_worker calls
+# it again so a path that never probes still logs once.
+note_first_gateway_request() {
+  [ "${FIRST_GATEWAY_REQUEST_NOTED:-0}" -eq 1 ] && return 0
+  FIRST_GATEWAY_REQUEST_NOTED=1
+  export FIRST_GATEWAY_REQUEST_NOTED
+  local now since
+  now="$(date +%s%3N)"
+  since=$((now - ${DISPATCH_START_MS:-now}))
+  echo "dispatch-hetero: first_request_at_ms=${now} since_start_ms=${since}" >&2
+}
+
 # PM 01M9FJKVD9 #12: the Strix bench-window wait is not on the dispatch path.
 
 # Test seams: the HETERO_TEST_* knobs below (watchdog / containment fault injection) are
@@ -4724,8 +4737,13 @@ if [ -n "$ENDPOINT" ]; then
   # nothing is recorded about the endpoint, so the next dispatch probes it afresh.
   # shellcheck source=lib/endpoint-probe.sh
   . "$SELF_DIR/lib/endpoint-probe.sh"
-  # PM 01M9FJKVD9 #11: reachability only. Do not pin the model id.
-  endpoint_preprobe "$ENDPOINT" "$MODEL" ""
+  # PM 01M9FJKVD9 #11: reachability only. An explicit --model stays as written.
+  # An omitted --model may adopt the first id /models lists.
+  if [ "$MODEL_SUPPLIED" -eq 1 ]; then
+    endpoint_preprobe "$ENDPOINT" "$MODEL" pin
+  else
+    endpoint_preprobe "$ENDPOINT" "$MODEL" ""
+  fi
   case "$PROBE_DECISION" in
     unreachable|busy)
       if [ "$PROBE_DECISION" = "busy" ]; then
@@ -7481,16 +7499,6 @@ worker_env_build() {
   for _kv in ${HANDS_GIT_ENV[@]+"${HANDS_GIT_ENV[@]}"}; do
     [ -n "$_kv" ] && WORKER_ENV_ARGS+=("$_kv")
   done
-}
-
-note_first_gateway_request() {
-  [ "${FIRST_GATEWAY_REQUEST_NOTED:-0}" -eq 1 ] && return 0
-  FIRST_GATEWAY_REQUEST_NOTED=1
-  export FIRST_GATEWAY_REQUEST_NOTED
-  local now since
-  now="$(date +%s%3N)"
-  since=$((now - ${DISPATCH_START_MS:-now}))
-  echo "dispatch-hetero: first_request_at_ms=${now} since_start_ms=${since}" >&2
 }
 
 run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + CONTAINMENT

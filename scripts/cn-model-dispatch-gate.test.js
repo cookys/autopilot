@@ -314,17 +314,17 @@ test('(f6) roster local engine with a different served id is still allowed (no e
     });
   } finally { srv.close(); }
 });
-test('(f7) roster local gateway or missing endpoint_meta is refused local_name_unverified', () => {
-  const { verifyLocalEndpoint } = require('./lib/cn-model-dispatch-gate.js');
-  fixture(() => {
-    const gw = verifyLocalEndpoint({ base_url: 'http://' + [127, 0, 0, 1].join('.') + ':8000/v1' }, { kind: 'gateway', expected_model: 'glm' }, { XDG_RUNTIME_DIR: RT });
-    assert.equal(gw.allowed, false);
-    assert.equal(gw.cls, 'local_name_unverified');
-    const missing = verifyLocalEndpoint({ base_url: 'http://' + [127, 0, 0, 1].join('.') + ':8000/v1' }, null, { XDG_RUNTIME_DIR: RT });
-    assert.equal(missing.allowed, false);
-    assert.equal(missing.cls, 'local_name_unverified');
-  });
-});
+test('(f7) roster name on loopback or LAN is allowed when endpoint_meta is absent (check does not probe)', () => fixture((root) => {
+  const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);
+  const config = path.join(root, 'config.json'); fs.writeFileSync(config, '{}');
+  const loopUrl = 'http://' + [127, 0, 0, 1].join('.') + ':9/v1';
+  const lanUrl = 'http://' + LAN_HOST + ':9/v1';
+  for (const url of [loopUrl, lanUrl]) {
+    const got = check({ runner: 'cc-shim', model: 'qwen', endpoint: 'qwen_local', cwd, files: [prompt], env: { ...endpointEnv('qwen_local', url), XDG_RUNTIME_DIR: RT, AUTOPILOT_CONFIG: config } });
+    assert.equal(got.allowed, true, url);
+    assert.notEqual(got.cls, 'local_name_unverified', url);
+  }
+}));
 test('(f8) roster local engine with server down is allowed after the host check (no second /models probe)', () => fixture((root) => {
   const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);
   const config = path.join(root, 'config.json'); fs.writeFileSync(config, '{}');

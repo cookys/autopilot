@@ -233,11 +233,9 @@ __ts_inplace_wrap() {
   ts_guard_before "$REPO_ROOT" "$TS_GUARD_STATE"
 }
 
-# Outer run only. Inner snapshots set AUTOPILOT_TEST_SNAPSHOT_ROOT and skip.
-# Fixture repos that copy this runner without dispatch-hetero.sh skip too.
-if [ -z "${AUTOPILOT_TEST_SNAPSHOT_ROOT:-}" ] && [ -f "$REPO_ROOT/$SCRIPTS_DIR_REL/dispatch-hetero.sh" ]; then
-  bash "$REPO_ROOT/$SCRIPTS_DIR_REL/dispatch-hetero.sh" --wait-bench-window || exit $?
-fi
+# PM 01M9FJKVD9 #12: the suite does not call --wait-bench-window. That flag is gone
+# from dispatch-hetero.sh; invoking it aborted the suite (unknown argument) or, while
+# the flag existed, exited 75 and skipped the run.
 
 # G3: inner / opt-out / missing rsync / outer snapshot. Snapshot is default for
 # every run, including --parallel; original argv is passed through unchanged.

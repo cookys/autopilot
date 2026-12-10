@@ -367,6 +367,8 @@ function runWorker(launch, promptFile, timeoutSec) {
       clearTimeout(timer);
       resolve({ out, err, timedOut, code });
     });
+    // EPIPE from a worker that died before reading stdin arrives as an async 'error' event; try/catch cannot see it.
+    if (child.stdin) child.stdin.on('error', () => {});
     try {
       if (launch.runner === 'cc-shim' && promptFile) child.stdin.end(fs.readFileSync(promptFile));
       else child.stdin.end();

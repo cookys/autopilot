@@ -11,6 +11,13 @@ const { spawnSync } = require('node:child_process');
 
 const HOOK_PATH = path.join(__dirname, 'subagent-fleet-task.js');
 const TASK_ID = '01M7R609WK44HJP629E6C93Q9N';
+const ENV_TASK_ID = '01M9DV1DPSK0MBYCGXGJ3HC87B';
+
+function hookEnv(stub, extra = {}) {
+  const env = { ...process.env, FLEET_BIN: stub, ...extra };
+  if (!Object.prototype.hasOwnProperty.call(extra, 'AUTOPILOT_FLEET_TASK')) delete env.AUTOPILOT_FLEET_TASK;
+  return env;
+}
 
 function withStub(exitCode = 0, fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'subagent-fleet-task-test-'));
@@ -117,7 +124,7 @@ test('SubagentStop without Fleet-Task writes nothing and fleet failure stays fai
         agent_id: 'no-task',
         transcript_path: subTp,
       }),
-      env: { ...process.env, FLEET_BIN: stub },
+      env: hookEnv(stub),
       encoding: 'utf8',
     });
     assert.equal(r1.status, 0);
@@ -169,10 +176,62 @@ test('P5: brief without Fleet-Task falls back to the session marker fleet_task_i
     writeAgentTranscript(path.join(dir, sid, 'subagents'), 'mk-1', 'Engine: sonnet\nRole: reviewer\nno task here');
     const r = spawnSync('node', [HOOK_PATH], {
       input: JSON.stringify({ hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'mk-1', transcript_path: mainTp }),
-      env: { ...process.env, FLEET_BIN: stub, AUTOPILOT_SESSION_MODE_DIR: markers }, encoding: 'utf8',
+      env: hookEnv(stub, { AUTOPILOT_SESSION_MODE_DIR: markers }), encoding: 'utf8',
     });
     assert.equal(r.status, 0);
     assert.match(fs.readFileSync(argvLog, 'utf8'), new RegExp(`^task update ${TASK_ID} \\[dispatch:reviewer\\] mk-1 stopped sha=- log=`, 'm'));
+  });
+});
+
+test('brief without Fleet-Task inherits a valid AUTOPILOT_FLEET_TASK', () => {
+  withStub(0, ({ dir, argvLog, stub }) => {
+    const sid = 'sess-env-1';
+    const mainTp = path.join(dir, `${sid}.jsonl`);
+    fs.writeFileSync(mainTp, '');
+    writeAgentTranscript(path.join(dir, sid, 'subagents'), 'env-1', 'Engine: sonnet\nRole: implementer\nno Fleet-Task line');
+    const r = spawnSync('node', [HOOK_PATH], {
+      input: JSON.stringify({ hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'env-1', transcript_path: mainTp }),
+      env: hookEnv(stub, { AUTOPILOT_FLEET_TASK: ENV_TASK_ID }),
+      encoding: 'utf8',
+    });
+    assert.equal(r.status, 0);
+    assert.equal(r.stdout, '');
+    assert.match(fs.readFileSync(argvLog, 'utf8'), new RegExp(`^task update ${ENV_TASK_ID} \\[dispatch:implementer\\] env-1 stopped sha=- log=`, 'm'));
+  });
+});
+
+test('brief Fleet-Task wins when AUTOPILOT_FLEET_TASK is also set', () => {
+  withStub(0, ({ dir, argvLog, stub }) => {
+    const sid = 'sess-env-brief';
+    const mainTp = path.join(dir, `${sid}.jsonl`);
+    fs.writeFileSync(mainTp, '');
+    writeAgentTranscript(path.join(dir, sid, 'subagents'), 'both-1', `Role: implementer\nFleet-Task: ${TASK_ID}\n`);
+    const r = spawnSync('node', [HOOK_PATH], {
+      input: JSON.stringify({ hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'both-1', transcript_path: mainTp }),
+      env: hookEnv(stub, { AUTOPILOT_FLEET_TASK: ENV_TASK_ID }),
+      encoding: 'utf8',
+    });
+    assert.equal(r.status, 0);
+    const log = fs.readFileSync(argvLog, 'utf8');
+    assert.match(log, new RegExp(`^task update ${TASK_ID} \\[dispatch:implementer\\] both-1 stopped sha=- log=`, 'm'));
+    assert.equal(log.includes(ENV_TASK_ID), false);
+  });
+});
+
+test('invalid AUTOPILOT_FLEET_TASK and no brief line writes nothing', () => {
+  withStub(0, ({ dir, argvLog, stub }) => {
+    const sid = 'sess-env-bad';
+    const mainTp = path.join(dir, `${sid}.jsonl`);
+    fs.writeFileSync(mainTp, '');
+    writeAgentTranscript(path.join(dir, sid, 'subagents'), 'bad-1', 'Role: implementer\nno Fleet-Task line');
+    const r = spawnSync('node', [HOOK_PATH], {
+      input: JSON.stringify({ hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'bad-1', transcript_path: mainTp }),
+      env: hookEnv(stub, { AUTOPILOT_FLEET_TASK: 'not-a-crockford-id' }),
+      encoding: 'utf8',
+    });
+    assert.equal(r.status, 0);
+    assert.equal(r.stdout, '');
+    assert.equal(fs.existsSync(argvLog), false);
   });
 });
 

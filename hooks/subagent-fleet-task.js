@@ -4,8 +4,9 @@
 // subagent-fleet-task — SubagentStop + PostToolUse(TaskStop) + SessionEnd + SessionStart(resume) [default-on]
 // TaskStop / SessionEnd / resume also close the seat subagent registry rows via `fleet child end` (hooks/lib/child-close.js).
 // Writes ONE fail-soft progress line `[dispatch:<role>] <run_id> <status> sha=<sha|-> log=<path|->` to the Fleet-Task
-// named by the subagent's brief (first user message) or, failing that, the session marker's fleet_task_id, when a
-// subagent stops (stopped) or is stopped (cancelled). PostToolUse(Agent) at launch never writes.
+// named by the subagent's brief (first user message) or, failing that, AUTOPILOT_FLEET_TASK on this process when it
+// is a 26-char Crockford id, or, failing that, the session marker's fleet_task_id, when a subagent stops (stopped)
+// or is stopped (cancelled). The brief line wins when both the brief and the env var are set. PostToolUse(Agent) at launch never writes.
 // Never auto-marks a task done; fleet failure/timeout -> swallowed, exit 0, nothing on stdout.
 
 const fs = require('fs');
@@ -63,6 +64,11 @@ function readAgentStamp(sessionId, agentId) {
   }
 }
 
+function envTaskId() {
+  const id = String(process.env.AUTOPILOT_FLEET_TASK || '').trim();
+  return isValidTaskId(id) ? id : null;
+}
+
 function markerTaskId(sessionId) {
   try {
     const { readSessionRecord } = require('../scripts/session-mode.js');
@@ -100,7 +106,7 @@ function lastShaOf(file) {
 function writeBack(payload, agentId, status) {
   const transcript = findSubagentTranscript(payload, agentId);
   const brief = briefOf(transcript);
-  const taskId = findTaskId(brief) || markerTaskId(payload.session_id);
+  const taskId = findTaskId(brief) || envTaskId() || markerTaskId(payload.session_id);
   if (!taskId) return;
   const t = Number(process.env.AUTOPILOT_FLEET_WRITEBACK_TIMEOUT_MS);
   try {

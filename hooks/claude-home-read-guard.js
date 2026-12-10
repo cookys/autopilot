@@ -1390,6 +1390,9 @@ function commandSubstitutions(body) {
   return out;
 }
 function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false) {
+  // Latch dotglob from the outer text before judging substitutions, so a glob inside $(...) sees it.
+  if (depth === 0) cmdDotglob = false;
+  if (dotglobOn(command)) cmdDotglob = true;
   if (depth < 4) {
     // Commands inside $(...), backticks and <(...) run with their stdout consumed by the outer command: judged with composed=true.
     for (const sub of commandSubstitutions(command)) {
@@ -1404,8 +1407,6 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     }
   }
   const homes = protectedHomes(); let cwd = payload.cwd || process.cwd(); let entered = null;
-  if (depth === 0) cmdDotglob = false;
-  if (dotglobOn(command)) cmdDotglob = true;
   const composed = forceComposed || stdoutComposed(command);
   const segments = splitCommands(command);
   for (let si = 0; si < segments.length; si++) {

@@ -1074,6 +1074,11 @@ test('seat-scope j: dotglob and piped/substituted names-only listings are denied
     `shopt -s dotglob; cat ${homes}/*/*`, `set -o dotglob; cat ${homes}/*/*`,
     `shopt -s nullglob dotglob; cat ${homes}/*/*`, `shopt -s dotglob && cat ${homes}/*/*`,
   ]) denied(call('Bash', { command }, NOT_LISTED));
+  // Review dotglob-judged-too-late: a glob only inside a substitution must see the outer dotglob.
+  // Known limit (PM 01M9FX644Z, ruling A): a double-quoted "$(echo <glob>)" fed to a reader is not caught; the boundary is the sandbox.
+  for (const command of [
+    `shopt -s dotglob; x="$(cat ${homes}/*/*)"`, `shopt -s dotglob; cat $(printf %s ${homes}/*/*)`, `shopt -s dotglob; cat \`echo ${homes}/*/*\``,
+  ]) assert.equal(call('Bash', { command }, NOT_LISTED)?.hookSpecificOutput?.permissionDecision, 'deny', command);
   denied(call('Bash', { command: `cat ${homes}/*/*` }, { ...NOT_LISTED, BASHOPTS: 'dotglob' }));
   denied(call('Bash', { command: `cat ${homes}/*/*` }, { ...NOT_LISTED, SHELLOPTS: 'braceexpand:dotglob' }));
   for (const command of [

@@ -31,5 +31,5 @@ git revert 本 commit；或單點：刪 cloud-operators.json meta 列、EXAM_LAN
 
 ```yaml
 scope:
-  - { id: data-class-preflight, repo: autopilot, paths: [scripts/engine-qualify.js, scripts/qualification-review-provider.js, scripts/engine-qualify-impl-hardening.test.js, scripts/lib/cloud-operators.json, scripts/lib/cn-model-dispatch-gate.js, scripts/lib/data-class-policy.js, scripts/lib/qualification-cn-precheck.js, scripts/lib/routing-table.json, scripts/lib/supplier-preflight.js, scripts/tests/supplier-preflight.test.js, skills/engine-onboarding/references/supplier-preflight.md, platforms/codex/plugin/scripts/, platforms/codex/plugin/skills/engine-onboarding/references/supplier-preflight.md] }
+  - { id: data-class-preflight, repo: autopilot, paths: [scripts/leak-guard-registry.json, scripts/engine-qualify.js, scripts/qualification-review-provider.js, scripts/engine-qualify-impl-hardening.test.js, scripts/lib/cloud-operators.json, scripts/lib/cn-model-dispatch-gate.js, scripts/lib/data-class-policy.js, scripts/lib/qualification-cn-precheck.js, scripts/lib/routing-table.json, scripts/lib/supplier-preflight.js, scripts/tests/supplier-preflight.test.js, skills/engine-onboarding/references/supplier-preflight.md, platforms/codex/plugin/scripts/, platforms/codex/plugin/skills/engine-onboarding/references/supplier-preflight.md] }
 ```

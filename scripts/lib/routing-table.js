@@ -124,7 +124,7 @@ function implementerEngine(name, opts = {}) {
     return null;
   }
   const foremanEntry = role('foreman');
-  const foreman = matched.foreman || (foremanEntry && foremanEntry.model) || 'sonnet-5.5';
+  const foreman = matched.foreman || (foremanEntry && foremanEntry.model) || 'grok-4.7';
   const maxRunning = matched.endpoint ? endpointMaxRunning(matched.endpoint, opts.endpointsPath) : 1;
   return {
     engine: matched.key || matched.model,
@@ -133,6 +133,7 @@ function implementerEngine(name, opts = {}) {
     agent: matched.agent || '',
     runner: matched.runner,
     endpoint: matched.endpoint || '',
+    sandbox: matched.sandbox || '',
     role: entryRole,
     foreman,
     family: matched.family || 'unknown',

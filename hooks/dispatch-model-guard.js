@@ -356,6 +356,54 @@ function resolveAgentFrontmatterModel(subagentType, cwd) {
   return '';
 }
 
+const CLAUDE_WORKER_AGENT_GATE = 'claude-worker-agent-block';
+const CLAUDE_WORKER_ALLOW_ROLES = new Set([
+  'probe', 'reviewer', 'hands', 'consult', 'transcript-digest', 'planner', 'debugger',
+]);
+const CLAUDE_WORKER_ALLOW_TYPES = new Set([
+  'autopilot:probe', 'autopilot:reviewer', 'autopilot:hands', 'autopilot:planner',
+  'autopilot:transcript-digest', 'autopilot:debugger', 'Explore', 'Plan',
+]);
+const PASS_FOREMAN = 'bash scripts/dispatch-hetero.sh --runner grok --model grok-4.7 --effort low ...';
+const PASS_IMPLEMENTER = 'bash scripts/dispatch-hetero.sh --runner cc-shim --model Qwen4-35B-A3B --endpoint qwen4_35b_local --sandbox bwrap ...';
+
+function briefRole(prompt) {
+  const lines = String(prompt || '').split('\n').slice(0, 12);
+  for (const line of lines) {
+    const m = line.match(/(?:^|\|)\s*Role:\s*([A-Za-z][\w-]*)/i);
+    if (m) return m[1].toLowerCase();
+  }
+  return '';
+}
+
+// Block-mode gate (hooks/gate-modes.json, incident 01M9G8HYGK5QMZEYGHQC4Q681A):
+// Claude Code Agent/Task spawns burn the Claude pool. Worker roles, and a brief
+// with no Role, are denied. Read-only roles and read-only subagent types pass.
+function applyClaudeWorkerAgentBlock(toolName, toolInput) {
+  if (toolName !== 'Agent' && toolName !== 'Task') return;
+  const { gateMode, recordGate, withPassLine } = require('./lib/gate-mode.js');
+  const mode = gateMode(CLAUDE_WORKER_AGENT_GATE);
+  if (mode === 'off') return;
+  if (!toolInput || typeof toolInput !== 'object') toolInput = {};
+  const subagentType = String(toolInput.subagent_type || '').trim();
+  if (CLAUDE_WORKER_ALLOW_TYPES.has(subagentType)) return;
+  const prompt = typeof toolInput.prompt === 'string' ? toolInput.prompt : '';
+  const role = briefRole(prompt);
+  if (role && CLAUDE_WORKER_ALLOW_ROLES.has(role)) return;
+  const who = role ? `Role ${role}` : 'no Role';
+  const detail = `dispatch-model-guard: ${CLAUDE_WORKER_AGENT_GATE} ${toolName} ${who} denied`;
+  if (mode === 'log') {
+    recordGate(CLAUDE_WORKER_AGENT_GATE, detail);
+    process.stderr.write(`${detail}\n`);
+    return;
+  }
+  emitDeny(withPassLine(
+    `${detail}. Foreman and implementer go through hetero dispatch, not the Claude Agent tool.`,
+    `${PASS_FOREMAN}\n${PASS_IMPLEMENTER}`,
+  ));
+  flushDenials();
+}
+
 function engineTokenFromPrompt(prompt) {
   let firstLine = null;
   for (const line of String(prompt || '').split('\n')) {
@@ -980,6 +1028,8 @@ try {
     process.exit(0);
   }
 
+  applyClaudeWorkerAgentBlock(toolName, input.tool_input || {});
+
   const cwd = input.cwd || process.cwd();
   const config = loadConfig(cwd);
 
@@ -995,7 +1045,7 @@ try {
   // Implementer default route (hooks/lib/implementer-route.js). It lives in THIS hook because
   // parallel PreToolUse updatedInput rewrites on one matcher do not merge. Skipped on a
   // non-Claude seat/chair, where agent-dispatch-shed owns the model rewrite.
-  const routed = mainSeatIsNonClaude() || !chairIsClaude() ? null : implementerRoute(toolInput, { cwd });
+  let routed = mainSeatIsNonClaude() || !chairIsClaude() ? null : implementerRoute(toolInput, { cwd });
   if (routed) {
     const { engine } = routed.route;
     advisories.push(engine

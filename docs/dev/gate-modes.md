@@ -21,6 +21,7 @@
 | tmux-server-guard | `hooks/lib/gate-mode.js` `judgeTmux`，由 depth0 呼叫 | block | 見 gate-block-count |
 | pm-terminal-call-guard | `hooks/pm-terminal-call-guard.js`（只放寬 hub 狀態未知與管線寫法） | log | 見 gate-block-count |
 | hub-state-unknown | `hooks/lib/tri-state.js`（Stop 本來就放行，現在多記一行） | log | 見 gate-block-count |
-| claude-home-read-guard | `hooks/claude-home-read-guard.js`（只登記，模式維持 block；E 類紅線守門，不提供 log/off 路徑）。席位工具清單 `hooks/lib/seat-tool-allowlist.json`（資料，不是新閘） | block | 見 gate-block-count |
+| claude-home-read-guard | `hooks/claude-home-read-guard.js`（只登記，模式維持 block；E 類紅線守門，不提供 log/off 路徑） | block | 見 gate-block-count |
+| claude-worker-agent-block | `hooks/dispatch-model-guard.js`（Agent/Task 做工角色 deny，事故 01M9G8HYGK5QMZEYGHQC4Q681A） | block | 見 gate-block-count |
 
 E 類不動：secret-print-guard、send-needs-dispatch、oplog-guard、沙箱、密鑰掃描。`claude-home-read-guard` 只登記模式，行為不動。

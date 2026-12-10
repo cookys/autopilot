@@ -1,6 +1,6 @@
 'use strict';
 // Fleet-Task 01M9ECQMN4MHPEHPDKE4DA8ZM9 (operator a-59c02a0d via PM 01M9ECQMN4):
-// Register local Qwen4 35B-A3B as a selectable /l5 & /l6 implementer (foreman sonnet-5.5),
+// Register local Qwen4 35B-A3B as a selectable /l5 & /l6 implementer (foreman grok-4.7 low),
 // runner cc-shim + endpoint qwen4_35b_local, concurrency from endpoint_max_running,
 // local private/infra lane & host-facts allowed for qwen4 only, one-row revocable.
 // Run: node --test scripts/tests/qwen4-implementer-registration.test.js
@@ -43,15 +43,16 @@ function runResolve(args, extraEnv = {}) {
   });
 }
 
-test('resolve-dispatch --role implementer --engine qwen4 resolves to cc-shim + qwen4_35b_local with foreman sonnet-5.5', () => {
+test('resolve-dispatch --role implementer --engine qwen4 resolves to cc-shim + qwen4_35b_local with foreman grok-4.7', () => {
   for (const alias of ['qwen4', 'qwen4-35b-a3b', 'qwen4_35b_local']) {
     const res = runResolve(['--role', 'implementer', '--engine', alias]);
     assert.equal(res.status, 0, `alias=${alias} stderr=${res.stderr}`);
     const got = JSON.parse(res.stdout.trim());
     assert.equal(got.runner, 'cc-shim', `alias=${alias}`);
     assert.equal(got.endpoint, 'qwen4_35b_local', `alias=${alias}`);
+    assert.equal(got.sandbox, 'bwrap', `alias=${alias}`);
     assert.equal(got.model, 'Qwen4-35B-A3B', `alias=${alias}`);
-    assert.equal(got.foreman, 'sonnet-5.5', `alias=${alias}`);
+    assert.equal(got.foreman, 'grok-4.7', `alias=${alias}`);
     assert.equal(got.local, true, `alias=${alias}`);
     assert.equal(got.counts_toward_claude_subagent_cap, false, `alias=${alias}`);
     assert.equal(got.max_running_source, 'endpoint_max_running', `alias=${alias}`);
@@ -67,17 +68,20 @@ test('resolve-dispatch --role implementer --engine qwen4 resolves to cc-shim + q
   assert.equal(treeGot.table, 'tree');
   assert.equal(treeGot.runner, 'cc-shim');
   assert.equal(treeGot.endpoint, 'qwen4_35b_local');
-  assert.equal(treeGot.foreman, 'sonnet-5.5');
+  assert.equal(treeGot.foreman, 'grok-4.7');
 
-  // foreman role itself resolves to sonnet-5.5
+  // foreman role itself resolves to grok-4.7 low
   const fmRes = runResolve(['--role', 'foreman']);
   assert.equal(fmRes.status, 0, fmRes.stderr);
-  assert.equal(JSON.parse(fmRes.stdout.trim()).model, 'sonnet-5.5');
+  const fm = JSON.parse(fmRes.stdout.trim());
+  assert.equal(fm.model, 'grok-4.7');
+  assert.equal(fm.runner, 'grok');
+  assert.equal(fm.effort, 'low');
 
-  // unset --engine keeps the existing implementer default (grok-4.7 low)
+  // unset --engine is the local Qwen4 default
   const defRes = runResolve(['--role', 'implementer']);
   assert.equal(defRes.status, 0, defRes.stderr);
-  assert.equal(JSON.parse(defRes.stdout.trim()).model, 'grok-4.7');
+  assert.equal(JSON.parse(defRes.stdout.trim()).model, 'Qwen4-35B-A3B');
 });
 
 test('resolve-dispatch --role implementer --engine qwen4 reads max_running dynamically from endpoint_max_running', () => {
@@ -88,6 +92,7 @@ test('resolve-dispatch --role implementer --engine qwen4 reads max_running dynam
     fs.copyFileSync(ROUTING_JSON, tmpRouting);
     const epDoc = JSON.parse(fs.readFileSync(ENDPOINTS_JSON, 'utf8'));
     epDoc.endpoint_max_running = { ...epDoc.endpoint_max_running, qwen4_35b_local: 4 };
+    if (epDoc.endpoints && epDoc.endpoints.qwen4_35b_local) epDoc.endpoints.qwen4_35b_local.max_running = 4;
     fs.writeFileSync(tmpEndpoints, JSON.stringify(epDoc, null, 2));
 
     const res = runResolve(['--role', 'implementer', '--engine', 'qwen4'], {
@@ -344,7 +349,7 @@ test('scope isolation: other cc-shim engines (minimax, qwen_local, glm_local) ke
   // 2. launch-decision.js: other local cc-shim routes (qwen_local, glm_local) also keep exact develop argv
   for (const other of [
     { engine: 'qwen_local', runner: 'cc-shim', model: 'Qwen3.8-27B', endpoint: 'qwen_local' },
-    { engine: 'glm_local', runner: 'cc-shim', model: 'glm-5.3-flash', endpoint: 'glm_local', local: true },
+    { engine: 'glm_local', runner: 'cc-shim', model: 'glm-5.3-flash', endpoint: 'glm_local' },
   ]) {
     const res = launchDecide(other, {}, {});
     assert.equal(res.code, 0, res.err);
@@ -382,7 +387,7 @@ test('scope isolation: other cc-shim engines (minimax, qwen_local, glm_local) ke
 
     for (const [label, route] of [
       ['qwen_local', { role: 'implementer', runner: 'cc-shim', endpoint: 'qwen_local', model: 'Qwen3.8-27B' }],
-      ['glm_local', { role: 'implementer', runner: 'cc-shim', endpoint: 'glm_local', model: 'glm-5.3-flash', local: true }],
+      ['glm_local', { role: 'implementer', runner: 'cc-shim', endpoint: 'glm_local', model: 'glm-5.3-flash' }],
     ]) {
       const cmd = buildDispatchCommand({
         json: JSON.stringify(route),

@@ -1,10 +1,10 @@
 {
   "roles": {
     "planner": { "model": "sonnet", "mode": "plan", "agent": "autopilot:planner" },
-    "reviewer": { "model": "opus", "mode": "plan", "agent": "autopilot:reviewer" },
+    "reviewer": { "model": "grok-4.7", "mode": "plan", "agent": "autopilot:reviewer", "runner": "grok", "effort": "low" },
     "debugger": { "model": "opus", "mode": "plan", "agent": "autopilot:debugger" },
-    "implementer": { "model": "grok-4.7", "mode": "default", "agent": "", "effort": "low" },
-    "foreman": { "model": "sonnet-5.5", "mode": "default", "agent": "" },
+    "implementer": { "model": "Qwen4-35B-A3B", "mode": "default", "agent": "", "runner": "cc-shim", "endpoint": "qwen4_35b_local", "sandbox": "bwrap", "fallback": { "model": "qwen-local", "endpoint": "qwen_local", "effort": "medium", "runner": "cc-shim" } },
+    "foreman": { "model": "grok-4.7", "mode": "default", "agent": "", "runner": "grok", "effort": "low" },
     "deep-reasoner": { "model": "opus", "mode": "plan", "agent": "" },
     "fast-worker": { "model": "sonnet", "mode": "default", "agent": "" },
     "hands": { "model": "haiku", "mode": "default", "agent": "" },
@@ -14,7 +14,7 @@
     "ar-analyst": { "model": "haiku", "mode": "default", "agent": "" }
   },
   "implementer_engines": {
-    "qwen4-35b-a3b": { "key": "qwen4", "aliases": ["qwen4", "qwen4-35b", "qwen4-35b-a3b", "qwen4_35b_local"], "role": "implementer", "foreman": "sonnet-5.5", "runner": "cc-shim", "endpoint": "qwen4_35b_local", "model": "Qwen4-35B-A3B", "family": "alibaba", "local": true, "counts_toward_claude_subagent_cap": false, "max_running_source": "endpoint_max_running", "provenance": "qualification failed (security_canary); admitted by operator a-59c02a0d via PM 01M9ECQMN4; revoke = remove this row" }
+    "qwen4-35b-a3b": { "key": "qwen4", "aliases": ["qwen4", "qwen4-35b", "qwen4-35b-a3b", "qwen4_35b_local"], "role": "implementer", "foreman": "grok-4.7", "runner": "cc-shim", "endpoint": "qwen4_35b_local", "sandbox": "bwrap", "model": "Qwen4-35B-A3B", "family": "alibaba", "local": true, "counts_toward_claude_subagent_cap": false, "max_running_source": "endpoint_max_running", "provenance": "qualification failed (security_canary); admitted by operator a-59c02a0d via PM 01M9ECQMN4; revoke = remove this row" }
   },
   "trio": [
     { "name": "fable", "runner": "claude-native", "model": "claude-fable-5-2" },
@@ -25,7 +25,7 @@
     "sub-orchestrator": { "model": "opus", "mode": "default", "agent": "" },
     "planner": { "model": "sonnet", "mode": "plan", "agent": "" },
     "researcher": { "model": "sonnet", "mode": "default", "agent": "" },
-    "implementer": { "model": "grok-4.7", "mode": "default", "agent": "", "effort": "low" },
+    "implementer": { "model": "Qwen4-35B-A3B", "mode": "default", "agent": "", "runner": "cc-shim", "endpoint": "qwen4_35b_local", "sandbox": "bwrap", "fallback": { "model": "qwen-local", "endpoint": "qwen_local", "effort": "medium", "runner": "cc-shim" } },
     "judge": { "model": "haiku", "mode": "plan", "agent": "" },
     "synthesizer": { "model": "haiku", "mode": "plan", "agent": "" }
   },
@@ -347,7 +347,7 @@
     {"id": "architecture", "type": "architecture", "default": "astra or neon (external pool, two proposals)", "escalation": "both proposals miss compatibility/rollback, or the change crosses >=3 modules, permissions, or a data migration -> fable", "downgrade": "keep the existing interface -> sonnet", "evidence": "inference n=3", "engines": ["astra", "neon"]},
     {"id": "plan-review", "type": "plan review", "default": "sonnet, one round, with a counterexample", "escalation": "a blocking dispute remains after one round -> fable, at most 2 rounds", "downgrade": "missing field -> script; GLM barred", "evidence": "partial", "engines": ["sonnet"]},
     {"id": "research", "type": "solution search / research", "default": "non-private: neon; private or transcript: sonnet", "escalation": "two rounds with no usable conclusion -> fable, read-only", "downgrade": "one known source -> local excerpt", "evidence": "inference n=2", "engines": ["neon"]},
-    {"id": "implementation", "type": "implementation", "default": "closed spec: local GLM; otherwise sonnet 5.5 foreman", "escalation": "the same acceptance test fails twice -> astra; do not escalate to fable", "downgrade": "fixed substitution -> script", "evidence": "GLM pass rate recorded; difficulty not aligned", "engines": ["sonnet"]},
+    {"id": "implementation", "type": "implementation", "default": "foreman 用 grok 4.7 low、實作者用本機引擎", "escalation": "the same acceptance test fails twice -> astra; do not escalate to fable", "downgrade": "fixed substitution -> script", "evidence": "GLM pass rate recorded; difficulty not aligned", "engines": ["qwen4", "grok"]},
     {"id": "review", "type": "code review", "default": "sonnet, sha and file list locked", "escalation": "permissions, safety gate, data migration, live pin, or >300 lines -> fable", "downgrade": "formatting -> lint; GLM barred", "evidence": "partial", "engines": ["sonnet"]},
     {"id": "debug", "type": "debug", "default": "sonnet", "escalation": "two root-cause hypotheses both reproduced and rejected -> astra, then fable", "downgrade": "known error code -> local compare", "evidence": "inference n=2", "engines": ["sonnet"]},
     {"id": "tests", "type": "test writing", "default": "local GLM (spec locked)", "escalation": "reviewer catches a false green -> sonnet", "downgrade": "same-shape boundary -> parameterized generator", "evidence": "inference", "engines": ["glm"]},

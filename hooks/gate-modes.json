@@ -13,5 +13,6 @@
   "tmux-server-guard": "block",
   "pm-terminal-call-guard": "log",
   "hub-state-unknown": "log",
-  "claude-home-read-guard": "block"
+  "claude-home-read-guard": "block",
+  "claude-worker-agent-block": "block"
 }

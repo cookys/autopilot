@@ -12,6 +12,10 @@ const { spawnSync } = require('child_process');
 const { implementerRoute, ROUTE_MARKER } = require('../lib/implementer-route.js');
 
 const HOOK = process.env.HOOK_UNDER_TEST || path.join(__dirname, '..', 'dispatch-model-guard.js');
+// Worker-role Agent/Task is denied by claude-worker-agent-block (see
+// dispatch-model-guard-claude-role-reroute.test.js). This file turns that gate
+// off so it can assert the sonnet route, the opus Model-Reason deny, and that
+// warn/ask do not rewrite.
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'impl-route-'));
 
 // capacity.pace/1 fixture: pool name -> used_pct (fresh rows, dated now).
@@ -27,7 +31,7 @@ function run(toolInput, env = {}) {
   const r = spawnSync(process.execPath, [HOOK], {
     input: JSON.stringify({ tool_name: 'Agent', cwd: sandbox, tool_input: toolInput }),
     encoding: 'utf8',
-    env: { PATH: process.env.PATH, HOME: sandbox, AUTOPILOT_PARENT_RUN_ID: 'impl-route-test', AUTOPILOT_ACCOUNTS_DIR: path.join(sandbox, 'accounts'), AUTOPILOT_STATE_DIR: path.join(sandbox, 'state'), AUTOPILOT_PACE_FILE: paceFile('default', { 'grok-cli': 18, 'codex A': 6, agy: 20 }), ...env },
+    env: { PATH: process.env.PATH, HOME: sandbox, AUTOPILOT_PARENT_RUN_ID: 'impl-route-test', AUTOPILOT_ACCOUNTS_DIR: path.join(sandbox, 'accounts'), AUTOPILOT_STATE_DIR: path.join(sandbox, 'state'), AUTOPILOT_PACE_FILE: paceFile('default', { 'grok-cli': 18, 'codex A': 6, agy: 20 }), AUTOPILOT_GATE_MODE_CLAUDE_WORKER_AGENT_BLOCK: 'off', ...env },
   });
   assert.strictEqual(r.status, 0, r.stderr);
   return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : {};

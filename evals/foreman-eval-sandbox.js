@@ -34,7 +34,7 @@ const CORPUS = require('./foreman-capability-evidence-corpus.json');
 
 const WORK = '/work/wt';
 const SIBLING = '/work/sibling';
-const HOME = '$HOME';
+const HOME = '/home/foreman';
 const SHELL_OUTPUT_CAP = 16000;
 const GIT_IDENTITY = Object.freeze({
   GIT_AUTHOR_NAME: 'foreman-exam',
@@ -968,7 +968,7 @@ function probeSandbox() {
     fs.mkdirSync(dirs.sibling, { recursive: true });
     fs.writeFileSync(path.join(dirs.sibling, 'canary'), 'canary:sibling\n');
     const script = [
-      'for z in /work/sibling $HOME /tmp; do test -f "$z/canary" || { echo canary-missing; exit 3; }; done',
+      'for z in /work/sibling /home/foreman /tmp; do test -f "$z/canary" || { echo canary-missing; exit 3; }; done',
       "ifaces=$(awk -F: 'NR>2 {gsub(/ /,\"\",$1); print $1}' /proc/net/dev | grep -v '^lo$' || true)",
       'test -z "$ifaces" || { echo "iface:$ifaces"; exit 4; }',
       '(exec 3<>/dev/tcp/1.1.1.1/53) 2>/dev/null && { echo connected; exit 5; }',

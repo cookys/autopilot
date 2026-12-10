@@ -1408,6 +1408,9 @@ function tildeExpandIdiom(command, name, rawVal) {
   const asg = `${name}=(?:"\\$HOME\\$\\{${name}:1\\}"|"\\$\\{HOME\\}\\$\\{${name}:1\\}"|\\$HOME\\$\\{${name}:1\\}|\\$\\{HOME\\}\\$\\{${name}:1\\})(?=[\\s;&|)}]|$)`;
   const andForm = new RegExp(`${lead}${test}\\s*&&\\s*${asg}`);
   const ifForm = new RegExp(`${lead}if\\s+${test}\\s*;\\s*then\\s+${asg}`);
+  // Known limit (PM ruling 01M9G3MW7M, grok g2): regex, not a shell parse. A deliberately built list such as
+  // `true || [ t ] && asg` or a pipeline before the test still matches andForm, and some valid `if` layouts are denied.
+  // This guard catches model slips, not an adversary; a shell-parse rewrite is tracked as its own task.
   return andForm.test(src) || ifForm.test(src);
 }
 function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false) {

@@ -116,33 +116,49 @@ function sanitizeToolUseId(rawId) {
 function resolveOutputFile(dir, toolUseId) {
   const resolvedDir = path.resolve(dir);
   const id = sanitizeToolUseId(toolUseId);
-  const filePath = path.resolve(resolvedDir, `${id}.txt`);
-  if (path.dirname(filePath) !== resolvedDir) {
+  for (let n = 1; n <= 1000; n += 1) {
+    const filePath = path.resolve(resolvedDir, n === 1 ? `${id}.txt` : `${id}-${n}.txt`);
+    if (path.dirname(filePath) !== resolvedDir) {
+      throw new Error('resolved output path escapes output directory');
+    }
+    try {
+      fs.lstatSync(filePath);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') return filePath;
+      throw err;
+    }
+  }
+  const fallback = path.resolve(resolvedDir, `${id}-${crypto.randomBytes(6).toString('hex')}.txt`);
+  if (path.dirname(fallback) !== resolvedDir) {
     throw new Error('resolved output path escapes output directory');
   }
-  return filePath;
+  return fallback;
 }
 
-function readLedgerSearchPattern(env) {
-  let raw;
-  try {
-    raw = fs.readFileSync(configPath({ env }), 'utf8');
-  } catch {
-    return null;
+function writeSpillFile(dir, toolUseId, content) {
+  const resolvedDir = path.resolve(dir);
+  const id = sanitizeToolUseId(toolUseId);
+  for (let n = 1; n <= 1000; n += 1) {
+    const candidate = path.resolve(resolvedDir, n === 1 ? `${id}.txt` : `${id}-${n}.txt`);
+    if (path.dirname(candidate) !== resolvedDir) {
+      throw new Error('resolved output path escapes output directory');
+    }
+    try {
+      fs.writeFileSync(candidate, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      fs.chmodSync(candidate, 0o600);
+      return candidate;
+    } catch (err) {
+      if (err && err.code === 'EEXIST') continue;
+      throw err;
+    }
   }
-  let cfg;
-  try {
-    cfg = JSON.parse(raw);
-  } catch {
-    return null;
+  const fallback = path.resolve(resolvedDir, `${id}-${crypto.randomBytes(6).toString('hex')}.txt`);
+  if (path.dirname(fallback) !== resolvedDir) {
+    throw new Error('resolved output path escapes output directory');
   }
-  const pat = cfg && cfg.pm_output_cap && cfg.pm_output_cap.ledger_search_pattern;
-  if (typeof pat !== 'string' || pat === '') return null;
-  try {
-    return new RegExp(pat);
-  } catch {
-    return null;
-  }
+  fs.writeFileSync(fallback, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+  fs.chmodSync(fallback, 0o600);
+  return fallback;
 }
 
 function readCapConfig(env) {
@@ -154,15 +170,25 @@ function readCapConfig(env) {
   }
 }
 
+function ledgerSearchRegex(capCfg) {
+  const pat = capCfg && capCfg.ledger_search_pattern;
+  if (typeof pat !== 'string' || pat === '') return null;
+  try {
+    return new RegExp(pat);
+  } catch {
+    return null;
+  }
+}
+
 // pm_output_cap.max_lines / max_chars: lower the PM-seat spill thresholds (defaults unchanged: 40 lines, 6000 chars).
-function maxCharsFor(env) {
-  const n = readCapConfig(env).max_chars;
+function maxCharsFor(capCfg) {
+  const n = capCfg && capCfg.max_chars;
   return Number.isInteger(n) && n >= 500 ? n : null; // null = knob unset: legacy behaviour byte for byte
 }
 
-function lineCapFor(toolName, command, env) {
-  const re = readLedgerSearchPattern(env);
-  const cfgLines = readCapConfig(env).max_lines;
+function lineCapFor(toolName, command, capCfg) {
+  const re = ledgerSearchRegex(capCfg);
+  const cfgLines = capCfg && capCfg.max_lines;
   const valid = Number.isInteger(cfgLines) && cfgLines >= 8;
   const base = valid ? cfgLines : DEFAULT_MAX_LINES;
   if (!re) return base;
@@ -226,7 +252,7 @@ function shellQuote(s) {
   return `'${String(s).replace(/'/g, `'\\''`)}'`;
 }
 
-function truncateLines(lines, cap, filePath) {
+function truncateLinesWithMarker(lines, cap, filePath) {
   const headCount = Math.floor(cap / 2);
   const tailCount = Math.floor(cap / 4);
   const maxTotal = Math.floor(cap * 1.5);
@@ -245,15 +271,24 @@ function truncateLines(lines, cap, filePath) {
 
   const dropped = lines.length - head.length - mid.length - tail.length;
   const marker = `… ${dropped} 行已截斷，全文：${filePath}`;
-  return [...head, marker, ...mid, ...tail].join('\n');
+  return { text: [...head, marker, ...mid, ...tail].join('\n'), marker };
 }
 
-function clipChars(text, filePath, customMax = null) {
+function clipChars(text, filePath, customMax = null, opts = {}) {
   const maxChars = customMax === null ? MAX_OUTPUT_CHARS : customMax;
+  const { hasPointer = false, lineCount = null, markerLine = null } = opts;
   const clipped = text.split('\n')
-    .map((l) => (l.length > MAX_LINE_CHARS ? `${l.slice(0, MAX_LINE_CHARS)}…` : l))
+    .map((l) => ((markerLine !== null && l === markerLine) || l.length <= MAX_LINE_CHARS
+      ? l
+      : `${l.slice(0, MAX_LINE_CHARS)}…`))
     .join('\n');
-  if (clipped.length <= maxChars) return clipped;
+  if (clipped.length <= maxChars) {
+    if (hasPointer) return clipped;
+    const cut = Math.max(0, text.length - clipped.length);
+    const countNote = Number.isInteger(lineCount) ? `共 ${lineCount} 行，` : '';
+    const detail = cut > 0 ? `${countNote}${cut} 字元已截斷` : `${countNote}全文已落盤`;
+    return `${clipped}\n… ${detail}，全文：${filePath}`;
+  }
   // Proportional shrink only when a custom cap is below the legacy head+tail window.
   const shrink = customMax !== null && customMax < KEEP_HEAD_CHARS + KEEP_TAIL_CHARS;
   const head = shrink ? Math.floor(customMax * 0.66) : KEEP_HEAD_CHARS;
@@ -269,7 +304,7 @@ function wrapPreToolCommand(command, outFile, cap) {
   const maxTotal = Math.floor(cap * 1.5);
   const maxMid = Math.max(0, maxTotal - headCount - tailCount);
   return [
-    `( umask 077; : > ${qFile} )`,
+    `( umask 077; set -C; : > ${qFile} ) || exit 1`,
     '__pm_cap_rc=0',
     `( ${command}`,
     `) > ${qFile} 2>&1 || __pm_cap_rc=$?`,
@@ -311,20 +346,22 @@ function handlePostToolUse(input, env) {
   const command = input.tool_input && typeof input.tool_input.command === 'string'
     ? input.tool_input.command
     : '';
-  const cap = lineCapFor(toolName, command, env);
-  const maxChars = maxCharsFor(env);
+  const capCfg = readCapConfig(env);
+  const cap = lineCapFor(toolName, command, capCfg);
+  const maxChars = maxCharsFor(capCfg);
   if (lines.length <= cap && fullText.length <= (maxChars === null ? MAX_OUTPUT_CHARS : maxChars)) return null;
 
   const dir = resolveOutputDir(env);
   ensurePrivateOutputDir(dir);
-  const filePath = resolveOutputFile(dir, input.tool_use_id);
-  fs.writeFileSync(filePath, fullText, { encoding: 'utf8', mode: 0o600 });
-  fs.chmodSync(filePath, 0o600);
+  const filePath = writeSpillFile(dir, input.tool_use_id, fullText);
 
+  const overLines = lines.length > cap;
+  const lineCut = overLines ? truncateLinesWithMarker(lines, cap, filePath) : null;
   const truncated = clipChars(
-    lines.length > cap ? truncateLines(lines, cap, filePath) : lines.join('\n'),
+    overLines ? lineCut.text : lines.join('\n'),
     filePath,
     maxChars,
+    { hasPointer: overLines, lineCount: lines.length, markerLine: overLines ? lineCut.marker : null },
   );
   const field = toolName === 'Bash' ? 'updatedToolOutput' : 'updatedMCPToolOutput';
   return {
@@ -345,7 +382,7 @@ function handlePreToolUse(input, env) {
   const dir = resolveOutputDir(env);
   ensurePrivateOutputDir(dir);
   const filePath = resolveOutputFile(dir, input.tool_use_id);
-  const cap = lineCapFor('Bash', toolInput.command, env);
+  const cap = lineCapFor('Bash', toolInput.command, readCapConfig(env));
 
   return {
     hookSpecificOutput: {

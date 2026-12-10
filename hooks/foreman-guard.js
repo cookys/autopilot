@@ -618,14 +618,113 @@ function isSingleStatusRead(text) {
   return true;
 }
 
+// Comments and heredocs are already gone (executableText). Quoted data is blanked
+// so `echo "until x; do sleep 1; done"` is not a sleep and not a loop. A quote that
+// is the script for bash/sh/zsh/eval -c stays, because that string is executed.
+function pollScanText(cmd) {
+  const s = executableText(cmd);
+  let out = '';
+  let q = null;
+  let keep = false;
+  let recent = '';
+  const shellC = /(?:^|[;&|(`\n])\s*(?:[\w./]*\/)?(?:bash|sh|dash|zsh|ksh|eval)\b[^'"]*?-[a-zA-Z]*c[a-zA-Z]*\s*$/;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (q) {
+      if (c === '\\' && q === '"' && i + 1 < s.length) {
+        out += keep ? c + s[i + 1] : '  ';
+        i += 1;
+        continue;
+      }
+      if (c === q) { q = null; out += c; continue; }
+      out += keep ? c : (c === '\n' ? '\n' : ' ');
+      continue;
+    }
+    if (c === '\\' && i + 1 < s.length) { out += c + s[i + 1]; recent += c + s[i + 1]; i += 1; continue; }
+    if (c === "'" || c === '"') {
+      q = c;
+      keep = shellC.test(recent);
+      recent = '';
+      out += c;
+      continue;
+    }
+    recent += c;
+    if (recent.length > 120) recent = recent.slice(-120);
+    out += c;
+  }
+  return out;
+}
+
 function matchPollRule(cmd, background) {
   if (background) return null;
-  const text = executableText(cmd);
-  if (isSingleStatusRead(text)) return null;
+  const raw = executableText(cmd);
+  if (isSingleStatusRead(raw)) return null;
+  const text = pollScanText(cmd);
   for (const r of POLL_RULES) {
     if (r.re.test(text)) return r;
   }
   return null;
+}
+
+// bash-poll-loop: any until/while/for whose BODY runs sleep, for every Bash caller.
+// A bare `sleep N` stays on the foreman-sleep rule and is not matched here.
+
+const LOOP_TOKEN_RE = /\b(?:while|until|for|do|done)\b|(?:^|[;&|(`\s'"])(?:\/[\w./-]*\/)?sleep\b/g;
+
+function loopBodySleeps(cmd) {
+  const text = pollScanText(cmd);
+  const stack = [];
+  LOOP_TOKEN_RE.lastIndex = 0;
+  let m;
+  while ((m = LOOP_TOKEN_RE.exec(text)) !== null) {
+    const tok = m[0];
+    const word = tok.endsWith('sleep') || tok === 'sleep' ? 'sleep' : tok;
+    if (word === 'while' || word === 'until' || word === 'for') {
+      stack.push('need-do');
+      continue;
+    }
+    if (word === 'do') {
+      if (stack.length && stack[stack.length - 1] === 'need-do') stack[stack.length - 1] = 'body';
+      continue;
+    }
+    if (word === 'sleep') {
+      if (stack.includes('body')) return true;
+      continue;
+    }
+    if (word === 'done') {
+      for (let i = stack.length - 1; i >= 0; i--) {
+        if (stack[i] === 'body' || stack[i] === 'need-do') { stack.splice(i, 1); break; }
+      }
+    }
+  }
+  return false;
+}
+
+function bashPollLoopReason() {
+  return 'foreman-guard: a while/until/for loop whose body sleeps is a poll (rule bash-poll-loop). '
+    + 'The only waits that pass are `fleet watch --pid <pid>`, `fleet watch --until-file <path>`, '
+    + '`fleet watch --until <argv>` (the MCP watch tool takes the same parameter names), or Claude Code\'s Monitor tool. '
+    + 'A subagent that is not woken by fleet watch must not use '
+    + '`timeout N bash -c \'until …; do sleep 5; done\'` (background or not). '
+    + 'Use one foreground blocking call instead: `timeout N <wait command>` '
+    + '(for example `timeout 600 tail --pid=<pid> -f /dev/null` or `timeout 600 inotifywait -e close_write <file>`). '
+    + 'That is a single blocking call, not a poll.'
+    + gateHint('改用 fleet watch、Monitor，或一行前景 timeout N <等待指令>', 'docs/dev/gate-modes.md');
+}
+
+// Applies to every Bash caller. Independent of poll_scope, run_in_background, and the foreman marker.
+function bashPollLoopVerdict(payload) {
+  if ((payload.tool_name || '') !== 'Bash') return null;
+  const input = payload.tool_input || {};
+  const cmd = typeof input.command === 'string' ? input.command : '';
+  if (!loopBodySleeps(cmd)) return null;
+  const { gateMode, recordGate } = require('./lib/gate-mode.js');
+  const reason = bashPollLoopReason();
+  if (gateMode('bash-poll-loop') !== 'block') {
+    recordGate('bash-poll-loop', reason);
+    return null;
+  }
+  return reason;
 }
 
 // Sanctioned way to read a dispatch's liveness (never blocked or warned): the status summary,
@@ -835,7 +934,7 @@ function decide(payload, cfg, st, ceiling = {}, role = 'foreman', briefCap = nul
     return { deny: true, rule: 'bash-cap', count: n, reason, diagnostic: ceiling.diagnostic };
   }
   if (!background) {
-    const text = executableText(cmd);
+    const text = pollScanText(cmd);
     for (const r of POLL_RULES) {
       if (r.re.test(text)) {
         const { gateMode, recordGate } = require('./lib/gate-mode.js');
@@ -885,6 +984,11 @@ function decide(payload, cfg, st, ceiling = {}, role = 'foreman', briefCap = nul
     let payload = {};
     try { payload = raw.trim() ? JSON.parse(raw) : {}; } catch { process.exit(0); }
     const marker = readMarker();
+    const pollLoopReason = bashPollLoopVerdict(payload || {});
+    if (pollLoopReason) {
+      emit('deny', pollLoopReason);
+      process.exit(0);
+    }
     // poll_scope=all covers depth-0 (no agent_id). Bash cap and the other
     // non-poll rules stay subagent-only. poll_scope=foreman leaves depth-0 inert.
     if (!payload || !payload.agent_id) {

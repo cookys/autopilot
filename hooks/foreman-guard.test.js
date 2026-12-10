@@ -56,3 +56,55 @@ test('leaf-output-read reminds once per session and never denies', () => {
   assert.match(sleep.stdout, /permissionDecision":"deny/);
   fs.rmSync(home, { recursive: true, force: true });
 });
+
+function runAs(home, command, agentId) {
+  const payload = {
+    hook_event_name: 'PreToolUse',
+    tool_name: 'Bash',
+    session_id: 'poll-loop-sess',
+    cwd: home,
+    tool_input: { command },
+  };
+  if (agentId) payload.agent_id = agentId;
+  return spawnSync(process.execPath, [HOOK], {
+    input: JSON.stringify(payload),
+    encoding: 'utf8',
+    timeout: 8000,
+    env: {
+      PATH: process.env.PATH,
+      HOME: home,
+      AUTOPILOT_HOOK_LOG: 'off',
+      AUTOPILOT_GUARD_STATS: 'off',
+      AUTOPILOT_CONFIG_FILE: path.join(home, 'no-config.json'),
+      AUTOPILOT_FOREMAN_GUARD_POLL_ENFORCE_FROM: '2000-01-01T00:00:00Z',
+      AUTOPILOT_GATE_ASSUME_BLOCK: '1',
+    },
+  });
+}
+
+test('bash-poll-loop denies until/while/for sleep loops for mainline and subagents', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-poll-'));
+  const loops = [
+    'until test -f /tmp/x; do sleep 5; done',
+    'while ! test -f /tmp/x; do sleep 2; done',
+    'for i in 1 2 3; do echo "$i"; sleep 1; done',
+  ];
+  for (const agentId of [undefined, 'agent-sub']) {
+    for (const cmd of loops) {
+      const r = runAs(home, cmd, agentId);
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(r.stdout, /permissionDecision":"deny/, cmd);
+      assert.match(r.stdout, /bash-poll-loop/);
+      assert.match(r.stdout, /fleet watch/);
+      assert.match(r.stdout, /Monitor/);
+    }
+  }
+  const allow = runAs(home, 'timeout 600 tail --pid=123 -f /dev/null');
+  assert.equal(allow.status, 0, allow.stderr);
+  assert.doesNotMatch(allow.stdout, /permissionDecision":"deny/);
+  const quoted = runAs(home, 'echo "until x; do sleep 1; done"');
+  assert.doesNotMatch(quoted.stdout, /permissionDecision":"deny/);
+  const comment = runAs(home, 'echo ok # while true; do sleep 1; done');
+  assert.doesNotMatch(comment.stdout, /permissionDecision":"deny/);
+  fs.rmSync(home, { recursive: true, force: true });
+});

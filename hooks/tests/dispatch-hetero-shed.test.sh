@@ -41,6 +41,7 @@ mkdir -p "$ENGINE_CAPABILITY_DIR"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" "$SCRIPT" --no-verify-tip --context-window off --codex-bin "$TEST_TMP/bin/codex" --branch feat/shed-test --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/dispatch.err")"
 EXIT=$?
 assert_eq 0 "$EXIT" 'shed codex dispatch exits successfully'
+case "$OUT" in actual_engine:*) ;; *) fail "shed opt-in first line is actual_engine: $(printf '%s' "$OUT" | head -n 1)" ;; esac
 JSON="$(printf '%s\n' "$OUT" | node -e 'let s="";process.stdin.on("data",x=>s+=x).on("end",()=>{const o=s.trim().split(/\r?\n/).filter(x=>x.startsWith("{")).map(JSON.parse).pop();process.stdout.write(JSON.stringify(o||{}))})')"
 node -e 'const o=JSON.parse(process.argv[1]); if(o.runner!=="codex"||!o.shed||o.shed.run_id!=="bm-hook-fixture") { console.error(JSON.stringify({runner:o.runner,shed:o.shed})); process.exit(1); }' "$JSON" || fail 'status JSON carries shed.run_id and selects codex'
 MF="$(node -e 'const fs=require("fs"),p=process.argv[1]; const f=fs.readdirSync(p).find(x=>x.endsWith(".manifest.json")); process.stdout.write(f?`${p}/${f}`:"")' "$AUTOPILOT_DISPATCH_RUNS_DIR")"

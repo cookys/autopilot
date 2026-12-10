@@ -3156,7 +3156,9 @@ redispatch_cloud_default_busy() {
       printf '%s\n' "busy_at_run"
       CLOUD_FALLBACK_STATED=1
     fi
-    return 1
+    # Not-applicable guards above return 1 so the caller can continue. A real
+    # refusal must stop the process; otherwise emit still exits 0.
+    exit 1
   fi
   local -a args=()
   local i=0 a

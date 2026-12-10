@@ -84,9 +84,11 @@ finish_ok() {
     exit 0
   fi
   if [[ "$LOCAL_FIRST_MISS" == 1 ]]; then
-    local runner
-    runner="$(node -e 'try{const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.runner||"cloud"))}catch{process.stdout.write("cloud")}' "$json")"
-    printf 'actual_engine: %s/%s (requested %s; reason %s)\n' "$runner" "$model" "$LOCAL_FIRST_REQUESTED" "$LOCAL_FIRST_REASON"
+    local runner actual_model parsed
+    parsed="$(node -e 'try{const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.runner||"cloud")+"\n"+String(o.model??""))}catch{process.stdout.write("cloud\n")}' "$json")"
+    runner="${parsed%%$'\n'*}"
+    actual_model="${parsed#*$'\n'}"
+    printf 'actual_engine: %s/%s (requested %s; reason %s)\n' "$runner" "$actual_model" "$LOCAL_FIRST_REQUESTED" "$LOCAL_FIRST_REASON"
   fi
   printf '%s\n' "$json"
   exit 0

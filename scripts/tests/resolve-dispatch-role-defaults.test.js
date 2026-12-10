@@ -92,8 +92,10 @@ test('hands uses healthy local model and falls back to haiku', async (t) => {
   assert.match(failed, /^engine_unavailable: /);
   env.AUTOPILOT_ALLOW_CLOUD_FALLBACK = '1';
   const fell = await exec('bash', [RESOLVE, '--role', 'hands'], { env, cwd: ROOT });
-  assert.match(fell.stdout, /^actual_engine: /);
-  assert.equal(JSON.parse(fell.stdout.trim().split(/\n/).reverse().find((l) => l.trim().startsWith('{'))).model, 'haiku');
+  const fellBody = JSON.parse(fell.stdout.trim().split(/\n/).reverse().find((l) => l.trim().startsWith('{')));
+  const fellRunner = fellBody.runner || 'cloud';
+  assert.ok(fell.stdout.startsWith(`actual_engine: ${fellRunner}/${fellBody.model} `), fell.stdout.split('\n')[0]);
+  assert.equal(fellBody.model, 'haiku');
 });
 
 async function probedHands(t, extraEnv, args = []) {

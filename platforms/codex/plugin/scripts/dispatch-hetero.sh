@@ -2996,7 +2996,14 @@ die_probe_unavailable() {
 # Returns 1 when this death stays engine_unavailable (ask, no rung, campaign, already retreated).
 # Does not return on a retreat: the child process's stdout is the result. Never invents a seat.
 hetero_endpoint_cloud_fallback() {
-  [ "${ALLOW_CLOUD_FALLBACK:-0}" = "1" ] || return 1
+  if [ "${ALLOW_CLOUD_FALLBACK:-0}" != "1" ]; then
+    if [ -z "${CLOUD_FALLBACK_STATED:-}" ]; then
+      printf 'engine_unavailable: %s/%s reason %s\n' "$(current_runner_name)" "${MODEL:-}" "${PROBE_CLASS:-engine_unavailable}"
+      printf '%s\n' "${PROBE_REASON:-}"
+      CLOUD_FALLBACK_STATED=1
+    fi
+    return 1
+  fi
   [ "${AUTOPILOT_HETERO_FELL_BACK:-}" = "1" ] && return 1
   [ -n "${CAMPAIGN_CONTRACT_FILE:-}" ] && return 1
   local errf pick_errf resolved rc parsed policy engine effort runner target_endpoint to_rung cur_runner
@@ -3129,9 +3136,11 @@ process.stdout.write(JSON.stringify({
   export AUTOPILOT_HETERO_PIN_ORIGIN="$PINNED"
   export AUTOPILOT_HETERO_FELL_BACK=1
   export AUTOPILOT_HETERO_FELL_BACK_JSON="$FELL_BACK_JSON"
+  printf 'actual_engine: %s/%s (requested %s/%s; reason %s)\n' "$runner" "$engine" "$cur_runner" "${MODEL:-}" "${PROBE_CLASS:-engine_unavailable}"
   exec "$0" "${args[@]}" < /dev/null
   return 1
 }
+
 
 # Implicit local default only: the slot was taken between the free-slot check and
 # the call. One re-exec onto the cloud default (grok-4.7). Explicit --runner local
@@ -3140,6 +3149,16 @@ redispatch_cloud_default_busy() {
   [ "${IMPLICIT_LOCAL_DEFAULT:-0}" = "1" ] || return 1
   [ "${LOCAL_BUSY_REDISPATCH:-}" = "1" ] && return 1
   [ "${RUNNER_SUPPLIED:-0}" = "0" ] || return 1
+  if [ "${ALLOW_CLOUD_FALLBACK:-0}" != "1" ]; then
+    if [ -z "${CLOUD_FALLBACK_STATED:-}" ]; then
+      printf 'engine_unavailable: %s/%s reason no_free_slot\n' "$(current_runner_name)" "${MODEL:-}"
+      printf '%s\n' "busy_at_run"
+      CLOUD_FALLBACK_STATED=1
+    fi
+    # Not-applicable guards above return 1 so the caller can continue. A real
+    # refusal must stop the process; otherwise emit still exits 0.
+    exit 1
+  fi
   local -a args=()
   local i=0 a
   while [ "$i" -lt "${#ORIG_ARGS[@]}" ]; do
@@ -3187,9 +3206,11 @@ NODE
   export LOCAL_BUSY_REDISPATCH=1
   export AUTOPILOT_LOCAL_FALLBACK_PRESET='{"reason":"no_free_slot","detail":"busy_at_run"}'
   release_local_lease || true
+  printf 'actual_engine: grok/grok-4.7 (requested %s/%s; reason no_free_slot)\n' "$(current_runner_name)" "${MODEL:-}"
   exec "$0" "${args[@]}" < /dev/null
   return 1
 }
+
 
 # Called only after emit returns, so identity restoration and the result row finish first.
 maybe_redispatch_cloud_busy() {
@@ -4119,6 +4140,12 @@ declare -F dispatch_export_attribution >/dev/null 2>&1 && dispatch_export_attrib
 # PACE_CHOICE_JSON (manifest pace_choice), keeps the caller's LOCAL_FALLBACK_JSON reason, and
 # raises LOCAL_CTX_CODEX_FALLBACK so the default pace block below does not run a second time.
 pace_cloud_fallback() {
+  if [ "${ALLOW_CLOUD_FALLBACK:-0}" != "1" ]; then
+    printf 'engine_unavailable: %s/%s reason pace_cloud_fallback\n' "${RUNNER:-auto}" "${MODEL:-}"
+    printf '%s\n' "${LOCAL_FALLBACK_JSON:-pace_cloud_fallback}"
+    exit 1
+  fi
+  local _req_runner="${RUNNER:-auto}" _req_model="${MODEL:-}"
   _pcf_args=(--dispatch --role "${PACE_ROLE:-implementer}")
   [ -z "${PROMPT_FILE:-}" ] || _pcf_args+=(--prompt-file "$PROMPT_FILE")
   local _pcf _pcf_ep
@@ -4129,14 +4156,18 @@ pace_cloud_fallback() {
     LOCAL_CTX_CODEX_FALLBACK=1
     if [ "$MODEL_SUPPLIED" -eq 0 ] && printf '%s' "$MODEL" | grep -qiE 'carbon|argon|astra|fable|opus'; then
       RUNNER="codex"; MODEL=""; ENDPOINT=""; PACE_CHOICE_JSON=""; ENGINE_CHOICE_JSON=""
+      printf 'actual_engine: codex/ (requested %s/%s; reason pace_cloud_fallback)\n' "$_req_runner" "$_req_model"
       return 1
     fi
+    printf 'actual_engine: %s/%s (requested %s/%s; reason pace_cloud_fallback)\n' "$RUNNER" "$MODEL" "$_req_runner" "$_req_model"
     return 0
   fi
   RUNNER="codex"; MODEL=""; ENDPOINT=""; PACE_CHOICE_JSON=""; ENGINE_CHOICE_JSON=""
   LOCAL_CTX_CODEX_FALLBACK=1
+  printf 'actual_engine: codex/ (requested %s/%s; reason pace_cloud_fallback)\n' "$_req_runner" "$_req_model"
   return 1
 }
+
 # An unpinned implementer uses an available local qwen or GLM seat when its endpoint
 # is ready, a gateway lease is granted, the estimated prompt context fits, and the CN
 # gate allows that seat (operator via PM 01M7XHF4). Otherwise the unpinned path
@@ -4205,9 +4236,23 @@ if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_S
     fi
     SHED_ROUTE_TARGET="$(node -e 'try { const x=JSON.parse(process.argv[1]); process.stdout.write(x.shed ? String(x.target || "") : ""); } catch (_) {}' "$SHED_ROUTE_JSON")"
     case "$SHED_ROUTE_TARGET" in
+      minimax|kimi|codex)
+        if [ "${ALLOW_CLOUD_FALLBACK:-0}" != "1" ]; then
+          printf 'engine_unavailable: %s/%s reason shed_%s\n' "${RUNNER:-auto}" "${MODEL:-}" "$SHED_ROUTE_TARGET"
+          printf '%s\n' "$SHED_ROUTE_JSON"
+          exit 1
+        fi
+        ;;
+    esac
+    case "$SHED_ROUTE_TARGET" in
       minimax) RUNNER="cc-shim"; ENDPOINT="minimax"; MODEL="MiniMax-M3"; MODEL_IS_DEFAULT=0 ;;
       kimi) RUNNER="kimi" ;;
       codex) RUNNER="codex" ;;
+    esac
+    case "$SHED_ROUTE_TARGET" in
+      minimax|kimi|codex)
+        printf 'actual_engine: %s/%s (requested auto/auto; reason shed_%s)\n' "$RUNNER" "${MODEL:-}" "$SHED_ROUTE_TARGET"
+        ;;
     esac
   fi
   unset _shed_args _shed_skips _shed_skip _shed_skip_target _shed_runner _shed_model _shed_endpoint _shed_reason _shed_gate_msg _shed_gate_rc _shed_iterations _shed_iteration_limit

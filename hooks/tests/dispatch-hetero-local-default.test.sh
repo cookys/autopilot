@@ -505,7 +505,7 @@ CFG="$TEST_TMP/ctx-config.json"
 printf '%s\n' '{"local_context_bytes":100}' > "$CFG"
 : > "$GROK_ARGV"; : > "$LEASE_LOG"; RUNS="$TEST_TMP/runs-g"; mkdir -p "$RUNS"
 OUT="$(cd "$SBX" && env AUTOPILOT_CONFIG_FILE="$CFG" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  "$SCRIPT" --no-verify-tip --context-window off --grok-bin "$STUB_GROK" \
+  "$SCRIPT" --allow-cloud-fallback --no-verify-tip --context-window off --grok-bin "$STUB_GROK" \
   --branch feat/local-g --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/g.err")"
 EXIT=$?
 assert_eq "0" "$EXIT" "g: oversized context exits 0"
@@ -514,6 +514,15 @@ FB_G="$(node -e 'const o=JSON.parse(String(process.argv[1]).split(/\n/).reverse(
 assert_eq "context_too_large" "$FB_G" "g: context_too_large fallback"
 assert_not_contains "$(cat "$LEASE_LOG")" '"method":"POST","url":"/v1/local/lease"' "g: oversized context does not grant a lease"
 assert_not_contains "$(cat "$LEASE_LOG")" '"method":"DELETE"' "g: oversized context has no lease to release"
+
+# (g-deny) pace_cloud_fallback without the flag exits non-zero; first line is engine_unavailable.
+RUNS="$TEST_TMP/runs-g-deny"; mkdir -p "$RUNS"
+OUT="$(cd "$SBX" && env -u AUTOPILOT_ALLOW_CLOUD_FALLBACK AUTOPILOT_CONFIG_FILE="$CFG" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
+  "$SCRIPT" --no-verify-tip --context-window off --grok-bin "$STUB_GROK" \
+  --branch feat/local-g-deny --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/g-deny.err")"
+EXIT=$?
+[ "$EXIT" -ne 0 ] || fail "g-deny: pace fallback without flag must exit non-zero"
+case "$OUT" in engine_unavailable:*) ;; *) fail "g-deny: first line is engine_unavailable: $(printf '%s' "$OUT" | head -n 1)" ;; esac
 
 # (h) a pre-probe 503 triggers the cloud retry and releases the lease before re-exec.
 PROMPT="$TEST_TMP/prompt-h.txt"
@@ -525,12 +534,24 @@ OUT="$(cd "$SBX" && env AUTOPILOT_ENDPOINT_PREPROBE=on AUTOPILOT_DISPATCH_RUNS_D
 EXIT=$?
 : > "$LEASE_BUSY_FILE"
 assert_eq "$EXIT" "0" "h: pre-probe busy cloud retry exits 0"
+case "$OUT" in actual_engine:*) ;; *) fail "h: opt-in redispatch first line is actual_engine: $(printf '%s' "$OUT" | head -n 1)" ;; esac
 assert_eq "grok" "$(json_get "$OUT" runner)" "h: pre-probe busy retry uses grok"
 assert_not_contains "$(cat "$TEST_TMP/h.err")" 'engine-preflight:' "h: busy-at-run re-dispatch is explicitly pinned and skips preflight"
 FB_H="$(node -e 'const o=JSON.parse(String(process.argv[1]).split(/\n/).reverse().find(l=>l.trim().startsWith("{")));process.stdout.write(JSON.stringify(o.local_fallback))' "$OUT")"
 assert_eq '{"reason":"no_free_slot","detail":"busy_at_run"}' "$FB_H" "h: pre-probe busy fallback detail"
 DELETE_COUNT="$(node -e 'const fs=require("fs");const rows=fs.readFileSync(process.argv[1],"utf8").trim().split(/\n/).filter(Boolean).map(JSON.parse);process.stdout.write(String(rows.filter(r=>r.method==="DELETE"&&r.url==="/v1/local/lease/test-lease-id").length))' "$LEASE_LOG")"
 assert_eq "1" "$DELETE_COUNT" "h: pre-probe retry releases its granted lease exactly once"
+
+# (h-deny) redispatch_cloud_default_busy without the flag exits non-zero and does not keep dispatching.
+printf 'busy\n' > "$LEASE_BUSY_FILE"; : > "$GROK_ARGV"; RUNS="$TEST_TMP/runs-h-deny"; mkdir -p "$RUNS"
+OUT="$(cd "$SBX" && env -u AUTOPILOT_ALLOW_CLOUD_FALLBACK AUTOPILOT_ENDPOINT_PREPROBE=on AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
+  "$SCRIPT" --no-verify-tip --context-window off --grok-bin "$STUB_GROK" \
+  --branch feat/local-h-deny --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/h-deny.err")"
+EXIT=$?
+: > "$LEASE_BUSY_FILE"
+[ "$EXIT" -ne 0 ] || fail "h-deny: busy redispatch without flag must exit non-zero"
+case "$OUT" in engine_unavailable:*) ;; *) fail "h-deny: first line is engine_unavailable: $(printf '%s' "$OUT" | head -n 1)" ;; esac
+assert_eq "" "$(cat "$GROK_ARGV")" "h-deny: cloud runner is not started"
 
 # (h2) a lease denial is no_free_slot and keeps the selection unpinned for pace preflight.
 PROMPT="$TEST_TMP/prompt-h2.txt"
@@ -539,7 +560,7 @@ printf '201\n' > "$LEASE_STATUS_FILE"; : > "$GROK_ARGV"; : > "$LEASE_LOG"; RUNS=
 H2_PACE="$TEST_TMP/h2-pace.json"
 node -e 'const fs=require("fs");fs.writeFileSync(process.argv[1],JSON.stringify({schema:"capacity.pace/1",generated_at:new Date().toISOString(),rows:[{pool:"grok-cli",class:"other",stale:false,used_pct:30,expected_pct:40,hours_to_reset:24}]}))' "$H2_PACE"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_PACE_FILE="$H2_PACE" AUTOPILOT_LOCAL_SLOTS_CMD="printf %s '{\"free\":0,\"draining\":false}'" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  "$SCRIPT" --no-verify-tip --context-window off --grok-bin "$STUB_GROK" \
+  "$SCRIPT" --allow-cloud-fallback --no-verify-tip --context-window off --grok-bin "$STUB_GROK" \
   --branch feat/local-h2 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/h2.err")"
 EXIT=$?
 printf '201\n' > "$LEASE_STATUS_FILE"
@@ -564,6 +585,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="
   --branch feat/local-j --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/j.err")"
 EXIT=$?
 assert_eq "0" "$EXIT" "j: busy-at-run cloud retry exits 0"
+case "$OUT" in actual_engine:*) ;; *) fail "j: opt-in redispatch first line is actual_engine: $(printf '%s' "$OUT" | head -n 1)" ;; esac
 assert_eq "grok" "$(json_get "$OUT" runner)" "j: busy-at-run retry uses grok"
 FB_J="$(node -e 'const o=JSON.parse(String(process.argv[1]).split(/\n/).reverse().find(l=>l.trim().startsWith("{")));process.stdout.write(JSON.stringify(o.local_fallback))' "$OUT")"
 assert_eq '{"reason":"no_free_slot","detail":"busy_at_run"}' "$FB_J" "j: busy-at-run fallback detail"
@@ -580,7 +602,7 @@ write_stub_claude
 # (i) capacity denial falls back to cloud with the lease status detail.
 PROMPT="$TEST_TMP/prompt-i.txt"; printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nedit impl-defaults-fixture.txt\n' > "$PROMPT"
 printf '429\n' > "$LEASE_STATUS_FILE"; : > "$GROK_ARGV"; : > "$LEASE_LOG"; RUNS="$TEST_TMP/runs-i"; mkdir -p "$RUNS"
-OUT="$(cd "$SBX" && env AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" "$SCRIPT" --no-verify-tip --context-window off --grok-bin "$STUB_GROK" --branch feat/local-i --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/i.err")"; EXIT=$?
+OUT="$(cd "$SBX" && env AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" "$SCRIPT" --allow-cloud-fallback --no-verify-tip --context-window off --grok-bin "$STUB_GROK" --branch feat/local-i --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/i.err")"; EXIT=$?
 assert_eq "$EXIT" "0" "i: lease 429 cloud fallback exits 0"
 assert_eq "$(json_get "$OUT" runner)" "grok" "i: lease 429 selects grok"
 assert_contains "$(node -e 'const o=JSON.parse(String(process.argv[1]).split(/\n/).reverse().find(l=>l.trim().startsWith("{")));process.stdout.write(JSON.stringify(o.local_fallback))' "$OUT")" 'lease_429' "i: fallback detail is lease_429"
@@ -588,7 +610,7 @@ assert_not_contains "$(cat "$LEASE_LOG")" '"method":"DELETE"' "i: denied lease i
 
 # (i2) conflict denial has the documented fallback detail.
 printf '409\n' > "$LEASE_STATUS_FILE"; RUNS="$TEST_TMP/runs-i2"; mkdir -p "$RUNS"
-OUT="$(cd "$SBX" && env AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" "$SCRIPT" --no-verify-tip --context-window off --grok-bin "$STUB_GROK" --branch feat/local-i2 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/i2.err")"; EXIT=$?
+OUT="$(cd "$SBX" && env AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" "$SCRIPT" --allow-cloud-fallback --no-verify-tip --context-window off --grok-bin "$STUB_GROK" --branch feat/local-i2 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/i2.err")"; EXIT=$?
 assert_eq "$EXIT" "0" "i2: lease 409 cloud fallback exits 0"
 assert_contains "$(node -e 'const o=JSON.parse(String(process.argv[1]).split(/\n/).reverse().find(l=>l.trim().startsWith("{")));process.stdout.write(JSON.stringify(o.local_fallback))' "$OUT")" 'lease_409' "i2: fallback detail is lease_409"
 
@@ -713,6 +735,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_PACE_FILE="$PACE_N"
   "$SCRIPT" --allow-cloud-fallback --no-verify-tip --context-window off --grok-bin "$STUB_GROK" --branch feat/local-n2 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/n2.err")"; EXIT=$?
 MF="$(find "$RUNS" -name "*.manifest.json" | head -1)"
 assert_eq "$EXIT" "0" "n2: shed-local pace fallback exits 0"
+case "$OUT" in actual_engine:*) ;; *) fail "n2: opt-in first line is actual_engine: $(printf '%s' "$OUT" | head -n 1)" ;; esac
 assert_eq "grok" "$(json_get "$OUT" runner)" "n2: shed-local fallback uses the pace seat (grok)"
 
 # (n4) an expensive pace pick (model carries an opus/fable/... token) falls back to codex
@@ -734,6 +757,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_PACE_FILE="$PACE_N4
   "$SCRIPT" --allow-cloud-fallback --no-verify-tip --context-window off --branch feat/local-n4 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/n4.err")"; EXIT=$?
 MF="$(find "$RUNS" -name "*.manifest.json" | head -1)"
 assert_eq "$EXIT" "0" "n4: expensive pace pick falls back to codex and exits 0"
+case "$OUT" in actual_engine:*) ;; *) fail "n4: opt-in first line is actual_engine: $(printf '%s' "$OUT" | head -n 1)" ;; esac
 assert_eq "codex" "$(json_get "$OUT" runner)" "n4: expensive pick dispatches codex"
 assert_eq "$(node -e 'const o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(o.pace_choice===null||o.pace_choice===undefined?"null":"present")' "$MF")" "null" "n4: pace_choice cleared on the expensive fallback"
 assert_not_contains "$(node -e 'process.stdout.write(require("fs").readFileSync(process.argv[1],"utf8"))' "$MF")" '"engine_choice"' "n4: engine_choice cleared on the expensive fallback"

@@ -1,4 +1,10 @@
 #!/bin/sh
+# Bridge to the repo .githooks/post-merge (dispatch residue closeout + advisory),
+# then the hippo check. Never blocks.
+r=$(git rev-parse --show-toplevel 2>/dev/null || true)
+if [ -n "$r" ] && [ -f "$r/.githooks/post-merge" ]; then
+  sh "$r/.githooks/post-merge" "$@" || true
+fi
 # hippo-guard v1
 # Installed by hippo. hippo is looked up on PATH, then at $HOME/.local/bin/hippo (the installer's link;
 # agent sessions started from tmux often lack ~/.local/bin on PATH). Without either the check is skipped with a warning.

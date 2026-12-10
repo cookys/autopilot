@@ -21,9 +21,26 @@
 #
 # Always exits 0: an advisory must never disrupt the user's git flow.
 
+# Git hook env must not hide the repo that just merged.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
+
 # Resolve repo root; bail quietly if anything is off.
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
 cd "$REPO_ROOT" || exit 0
+
+# Dispatch residue closeout. Fail-open: a hook error must not disrupt git.
+# Fast-forward and merge commits both qualify; integration_ref comes from the
+# per-run record (not a hard-coded develop/main). The helper lives next to
+# this hook so a checkout of another repo still finds it when hooksPath is set.
+HOOK_DIR="$(CDPATH= cd "$(dirname "$0")" && pwd)"
+RESIDUE_JS="$HOOK_DIR/../scripts/lib/dispatch-residue.js"
+if [ ! -f "$RESIDUE_JS" ]; then
+  RESIDUE_JS="$REPO_ROOT/scripts/lib/dispatch-residue.js"
+fi
+if [ -f "$RESIDUE_JS" ] && command -v node >/dev/null 2>&1; then
+  timeout 30 node "$RESIDUE_JS" post-merge --repo "$REPO_ROOT" \
+    >/dev/null || echo "post-merge: dispatch residue closeout fail-open" >&2
+fi
 
 # --- gate 1: only on develop / main ---
 BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null)"

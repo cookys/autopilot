@@ -3900,6 +3900,22 @@
       "type": "array"
     },
     {
+      "name": "dispatch.engine_exclude",
+      "kind": "config_key",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": [],
+      "readers": [
+        "scripts/lib/engine-exclude.js"
+      ],
+      "doc": null,
+      "relates": [
+        "topology.exclude_seats"
+      ],
+      "note": "Engine entries (e.g. \"kimi\") that scripts/resolve-dispatch.sh auto paths never emit on this host: a host without the engine excludes it here in its own operator config, never in the repo (no hostname is compared). Missing file or key = no exclusions; a malformed list is a hard error (exit 2), never silently ignored. Matched case-insensitively against a seat's model (boundary -//), runner, engine and endpoint. Explicit --engine, the local-first probe, --role trio and the pace/topology ladders keep their own lists.",
+      "type": "array"
+    },
+    {
       "name": "ui.locale",
       "kind": "config_key",
       "audience": "user",

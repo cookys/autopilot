@@ -80,9 +80,10 @@ test('running counts only live implementer processes; GONE is excluded', () => {
   const rows = JSON.parse(r.stdout);
   const by = Object.fromEntries(rows.map((row) => [row.engine, row]));
   assert.equal(by.glm_local.running, 1);
-  assert.equal(by.qwen27b_local.running, 1);
+  assert.equal(by.qwen_local.running, 2);
+  assert.equal(by.qwen27b_local, undefined);
   assert.equal(by.glm_local.cap, 14);
-  assert.equal(by.qwen27b_local.cap, 14);
+  assert.equal(by.qwen_local.cap, 14);
   assert.match(by.glm_local.note, /01M9D5B5/);
   assert.equal(by.grok.running, 1);
   assert.equal(by.grok.used_7d, 11);

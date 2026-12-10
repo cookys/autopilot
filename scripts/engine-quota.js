@@ -7,7 +7,7 @@
 // Lock free is GONE even if the pid still answers (pid reuse). ended_at is GONE.
 // Unknown probes are not running. Unreadable numbers stay null, never 0.
 //
-// Local caps are the team-wide limit 14 for glm_local and qwen27b_local (PM 01M9D5B5).
+// Local caps are the team-wide limit 14 for glm_local and qwen_local (PM 01M9D5B5).
 // grok and kimi quota: `fleet seats --quota --json` (15s). minimax (runner pi) has no quota source.
 //
 // Env: AUTOPILOT_DISPATCH_RUNS_DIR, AUTOPILOT_FLEET_QUOTA_JSON_FILE, AUTOPILOT_FLEET_QUOTA_CMD.
@@ -23,7 +23,7 @@ const LOCAL_CAP = 14;
 const FLEET_TIMEOUT_MS = 15000;
 const FLEET_SOURCE = 'fleet seats --quota --json';
 
-const ENGINES = ['glm_local', 'qwen27b_local', 'grok', 'kimi', 'minimax'];
+const ENGINES = ['glm_local', 'qwen_local', 'grok', 'kimi', 'minimax'];
 
 function probeLock(lockPath) {
   if (!lockPath) return 'n/a';
@@ -76,7 +76,8 @@ function isImplementer(m) {
 function engineOf(m) {
   if (!m || typeof m !== 'object' || !isImplementer(m)) return null;
   if (m.runner === 'local') {
-    if (m.endpoint === 'glm_local' || m.endpoint === 'qwen27b_local') return m.endpoint;
+    if (m.endpoint === 'glm_local' || m.endpoint === 'qwen_local') return m.endpoint;
+    if (m.endpoint === 'qwen27b_local') return 'qwen_local';
     return null;
   }
   if (m.runner === 'grok') return 'grok';
@@ -262,7 +263,7 @@ function buildRows(opts) {
   const rows = ENGINES.map((engine) => {
     const row = blank(engine);
     if (counted.counts) row.running = counted.counts[engine];
-    if (engine === 'glm_local' || engine === 'qwen27b_local') {
+    if (engine === 'glm_local' || engine === 'qwen_local') {
       row.cap = LOCAL_CAP;
       row.source = 'PM 01M9D5B5';
       row.note = 'team cap 14 (PM 01M9D5B5)';
@@ -277,7 +278,7 @@ function buildRows(opts) {
       row.reset_at = q.reset_at;
       row.source = FLEET_SOURCE;
     }
-    if (counted.error && (engine === 'glm_local' || engine === 'qwen27b_local' || engine === 'minimax')) {
+    if (counted.error && (engine === 'glm_local' || engine === 'qwen_local' || engine === 'minimax')) {
       row.note = `ledger unreadable: ${counted.error}`;
     } else if (counted.error && fleet.ok) {
       row.note = `ledger unreadable: ${counted.error}`;

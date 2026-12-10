@@ -349,19 +349,17 @@ test('scope isolation: other cc-shim engines (minimax, qwen_local, glm_local) ke
   // 2. launch-decision.js: other local cc-shim routes (qwen_local, glm_local) also keep exact develop argv
   for (const other of [
     { engine: 'qwen_local', runner: 'cc-shim', model: 'Qwen3.8-27B', endpoint: 'qwen_local' },
-    { engine: 'glm_local', runner: 'cc-shim', model: 'glm-5.3-flash', endpoint: 'glm_local', local: true },
+    { engine: 'glm_local', runner: 'cc-shim', model: 'glm-5.3-flash', endpoint: 'glm_local' },
   ]) {
     const res = launchDecide(other, {}, {});
     assert.equal(res.code, 0, res.err);
-    const sandboxed = other.local === true;
     assert.deepEqual(res.out.argv, [
       'scripts/dispatch-hetero.sh',
       '--runner', 'cc-shim',
       '--model', other.model,
       '--no-campaign',
       '--pin-reason', `pool-route ${other.engine}`,
-      ...(sandboxed ? ['--endpoint', other.endpoint, '--sandbox', 'bwrap'] : []),
-    ], `launch-decision argv for ${other.engine}`);
+    ], `launch-decision leaked extra flags for ${other.engine}`);
   }
 
   // 3. dispatch-command.js: minimax, qwen_local, glm_local keep exact develop command (no --sandbox bwrap)
@@ -389,7 +387,7 @@ test('scope isolation: other cc-shim engines (minimax, qwen_local, glm_local) ke
 
     for (const [label, route] of [
       ['qwen_local', { role: 'implementer', runner: 'cc-shim', endpoint: 'qwen_local', model: 'Qwen3.8-27B' }],
-      ['glm_local', { role: 'implementer', runner: 'cc-shim', endpoint: 'glm_local', model: 'glm-5.3-flash', local: true }],
+      ['glm_local', { role: 'implementer', runner: 'cc-shim', endpoint: 'glm_local', model: 'glm-5.3-flash' }],
     ]) {
       const cmd = buildDispatchCommand({
         json: JSON.stringify(route),
@@ -397,10 +395,9 @@ test('scope isolation: other cc-shim engines (minimax, qwen_local, glm_local) ke
         branch: `feat/${label}-cmd-check`,
         repoDir: ROOT,
       });
-      const sandbox = route.local === true ? ' --sandbox bwrap' : '';
       assert.equal(
         cmd.command,
-        `scripts/dispatch-hetero.sh --branch feat/${label}-cmd-check --no-campaign --prompt-file ${brief} --runner cc-shim --endpoint ${route.endpoint}${sandbox} --model ${route.model}`,
+        `scripts/dispatch-hetero.sh --branch feat/${label}-cmd-check --no-campaign --prompt-file ${brief} --runner cc-shim --endpoint ${route.endpoint} --model ${route.model}`,
         `dispatch-command leaked --sandbox for ${label}`,
       );
     }

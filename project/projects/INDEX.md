@@ -8,6 +8,7 @@
 
 | Date | Project | Target version | Branch |
 |------|---------|----------------|--------|
+| 2026-12-10 | [bash-poll-loop：迴圈帶 sleep 一律擋下](../plans/2026-12-10-bash-poll-loop.md) | active | — | [plan](../plans/2026-12-10-bash-poll-loop.md) |
 | 2026-12-10 | [read-guard 認 hangar bin 席位工具](../plans/2026-12-10-readguard-hangar-bin.md) | active | — | [plan](../plans/2026-12-10-readguard-hangar-bin.md) |
 | 2026-12-10 | [各席各模型用量統計 seat-usage-by-model](../plans/2026-12-10-seat-usage-by-model.md) | active | — | [plan](../plans/2026-12-10-seat-usage-by-model.md) |
 | 2026-12-10 | [閘門模式表 gate-mode-table](../plans/2026-12-10-gate-mode-table.md) | active | — | [plan](../plans/2026-12-10-gate-mode-table.md) |
@@ -92,6 +93,7 @@
 
 | Date | Project | Version | Merge | Plan |
 |------|---------|---------|-------|------|
+| 2026-12-10 | [bash-poll-loop：迴圈帶 sleep 一律擋下](../plans/2026-12-10-bash-poll-loop.md) | active | — | [plan](../plans/2026-12-10-bash-poll-loop.md) |
 | 2026-12-10 | [read-guard 認 hangar bin 席位工具](../plans/2026-12-10-readguard-hangar-bin.md) | active | — | [plan](../plans/2026-12-10-readguard-hangar-bin.md) |
 | 2026-12-10 | [各席各模型用量統計 seat-usage-by-model](../plans/2026-12-10-seat-usage-by-model.md) | active | — | [plan](../plans/2026-12-10-seat-usage-by-model.md) |
 | 2026-12-10 | [claude-home read-guard 席位範圍](../plans/2026-12-10-claude-home-seat-scope.md) | active | — | [plan](../plans/2026-12-10-claude-home-seat-scope.md) |
@@ -313,6 +315,7 @@ Small batches that bump the version but don't warrant a project README. Source o
 
 | Date | Ship | Version | Merge |
 |------|------|---------|-------|
+| 2026-12-10 | [bash-poll-loop：迴圈帶 sleep 一律擋下](../plans/2026-12-10-bash-poll-loop.md) | active | — | [plan](../plans/2026-12-10-bash-poll-loop.md) |
 | 2026-12-10 | [read-guard 認 hangar bin 席位工具](../plans/2026-12-10-readguard-hangar-bin.md) | active | — | [plan](../plans/2026-12-10-readguard-hangar-bin.md) |
 | 2026-12-10 | [各席各模型用量統計 seat-usage-by-model](../plans/2026-12-10-seat-usage-by-model.md) | active | — | [plan](../plans/2026-12-10-seat-usage-by-model.md) |
 | 2026-12-10 | [claude-home read-guard 席位範圍](../plans/2026-12-10-claude-home-seat-scope.md) | active | — | [plan](../plans/2026-12-10-claude-home-seat-scope.md) |
@@ -555,6 +558,7 @@ These L-size ships predate the `docs/projects/` convention. They are intentional
 
 | Version | Ship | Plan | Notes |
 |---------|------|------|-------|
+| 2026-12-10 | [bash-poll-loop：迴圈帶 sleep 一律擋下](../plans/2026-12-10-bash-poll-loop.md) | active | — | [plan](../plans/2026-12-10-bash-poll-loop.md) |
 | 2026-12-10 | [read-guard 認 hangar bin 席位工具](../plans/2026-12-10-readguard-hangar-bin.md) | active | — | [plan](../plans/2026-12-10-readguard-hangar-bin.md) |
 | 2026-12-10 | [各席各模型用量統計 seat-usage-by-model](../plans/2026-12-10-seat-usage-by-model.md) | active | — | [plan](../plans/2026-12-10-seat-usage-by-model.md) |
 | 2026-12-10 | [claude-home read-guard 席位範圍](../plans/2026-12-10-claude-home-seat-scope.md) | active | — | [plan](../plans/2026-12-10-claude-home-seat-scope.md) |
@@ -572,6 +576,7 @@ The 2026-05-14 retro-roundup row originally claimed `v2.7.3`. Relabelled to `v2.
 
 | Plan | Status |
 |------|--------|
+| 2026-12-10 | [bash-poll-loop：迴圈帶 sleep 一律擋下](../plans/2026-12-10-bash-poll-loop.md) | active | — | [plan](../plans/2026-12-10-bash-poll-loop.md) |
 | 2026-12-10 | [read-guard 認 hangar bin 席位工具](../plans/2026-12-10-readguard-hangar-bin.md) | active | — | [plan](../plans/2026-12-10-readguard-hangar-bin.md) |
 | 2026-12-10 | [各席各模型用量統計 seat-usage-by-model](../plans/2026-12-10-seat-usage-by-model.md) | active | — | [plan](../plans/2026-12-10-seat-usage-by-model.md) |
 | 2026-12-10 | [claude-home read-guard 席位範圍](../plans/2026-12-10-claude-home-seat-scope.md) | active | — | [plan](../plans/2026-12-10-claude-home-seat-scope.md) |
@@ -583,6 +588,7 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 
 | Plan | Status |
 |------|--------|
+| 2026-12-10 | [bash-poll-loop：迴圈帶 sleep 一律擋下](../plans/2026-12-10-bash-poll-loop.md) | active | — | [plan](../plans/2026-12-10-bash-poll-loop.md) |
 | 2026-12-10 | [read-guard 認 hangar bin 席位工具](../plans/2026-12-10-readguard-hangar-bin.md) | active | — | [plan](../plans/2026-12-10-readguard-hangar-bin.md) |
 | 2026-12-10 | [各席各模型用量統計 seat-usage-by-model](../plans/2026-12-10-seat-usage-by-model.md) | active | — | [plan](../plans/2026-12-10-seat-usage-by-model.md) |
 | 2026-12-10 | [claude-home read-guard 席位範圍](../plans/2026-12-10-claude-home-seat-scope.md) | active | — | [plan](../plans/2026-12-10-claude-home-seat-scope.md) |
@@ -595,6 +601,7 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 
 | Date | Project | Version |
 |------|---------|---------|
+| 2026-12-10 | [bash-poll-loop：迴圈帶 sleep 一律擋下](../plans/2026-12-10-bash-poll-loop.md) | active | — | [plan](../plans/2026-12-10-bash-poll-loop.md) |
 | 2026-12-10 | [read-guard 認 hangar bin 席位工具](../plans/2026-12-10-readguard-hangar-bin.md) | active | — | [plan](../plans/2026-12-10-readguard-hangar-bin.md) |
 | 2026-12-10 | [各席各模型用量統計 seat-usage-by-model](../plans/2026-12-10-seat-usage-by-model.md) | active | — | [plan](../plans/2026-12-10-seat-usage-by-model.md) |
 | 2026-12-10 | [claude-home read-guard 席位範圍](../plans/2026-12-10-claude-home-seat-scope.md) | active | — | [plan](../plans/2026-12-10-claude-home-seat-scope.md) |

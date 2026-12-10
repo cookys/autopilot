@@ -76,6 +76,7 @@ test('B: owner-question and commit-needs-object-id log, then block', () => {
 test('B: missing Role stamps class subagent; block mode denies', () => {
   const { decide } = require('./fleet-dispatch-class.js');
   const input = { tool_name: 'mcp__fleet__dispatch', tool_input: { task: 'do the work' } };
+  process.env.AUTOPILOT_GATE_MODE_LOG = isolated().log;
   delete process.env.AUTOPILOT_GATE_MODE_FLEET_DISPATCH_ROLE;
   const allowed = decide(input);
   assert.equal(allowed.hookSpecificOutput.updatedInput.class, 'subagent');
@@ -86,6 +87,7 @@ test('B: missing Role stamps class subagent; block mode denies', () => {
   assert.equal(denied.hookSpecificOutput.permissionDecision, 'deny');
   assert.match(denied.hookSpecificOutput.permissionDecisionReason, /會過的那一行指令：Role: subagent/);
   delete process.env.AUTOPILOT_GATE_MODE_FLEET_DISPATCH_ROLE;
+  delete process.env.AUTOPILOT_GATE_MODE_LOG;
 });
 
 test('B: Size M without Plan is logged; block mode denies', () => {
@@ -206,5 +208,37 @@ test('recordGate appends one jsonl row', () => {
   const file = recordGate('owner-question-guard', 'sample');
   assert.equal(file, box.log);
   assert.equal(logPath(), box.log);
+  delete process.env.AUTOPILOT_GATE_MODE_LOG;
+});
+
+test('review fix: tmux options with an argument are skipped before the subcommand', () => {
+  assert.equal(judgeTmux('tmux -f x kill-server').block, true);
+  assert.equal(judgeTmux('tmux -c cmd kill-session').block, true);
+  assert.equal(judgeTmux('tmux -T 256 kill-server').block, true);
+  assert.equal(judgeTmux('tmux -L sock kill-server').block, false);
+  assert.equal(judgeTmux('tmux -S /tmp/s kill-server').block, false);
+});
+
+test('review fix: tmux block message ends with the pass line', () => {
+  const box = isolated();
+  const r = spawnSync('node', [path.join(__dirname, 'depth0-delegate-gate.js')], {
+    input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'tmux -f x kill-server' }, cwd: box.home }),
+    env: box.env, encoding: 'utf8',
+  });
+  const reason = JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason;
+  assert.match(reason.split('\n').pop(), /^會過的那一行指令：/);
+});
+
+test('review fix: off mode writes no log row', () => {
+  const box = isolated();
+  process.env.AUTOPILOT_GATE_MODE_LOG = box.log;
+  process.env.AUTOPILOT_GATE_MODE_OFF_PROBE = 'off';
+  assert.equal(recordGate('off-probe', 'x'), null);
+  delete process.env.AUTOPILOT_GATE_MODE_OFF_PROBE;
+  assert.equal(fs.existsSync(box.log), false);
+  process.env.AUTOPILOT_GATE_MODE_OFF_PROBE = 'log';
+  recordGate('off-probe', 'x');
+  delete process.env.AUTOPILOT_GATE_MODE_OFF_PROBE;
+  assert.equal(fs.readFileSync(box.log, 'utf8').trim().split('\n').length, 1);
   delete process.env.AUTOPILOT_GATE_MODE_LOG;
 });

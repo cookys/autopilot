@@ -355,7 +355,7 @@ function classify(tool, input) {
       const { gateMode, recordGate, withPassLine, judgeTmux } = require('./lib/gate-mode.js');
       const tmuxHit = judgeTmux(cmd);
       if (tmuxHit.block && gateMode('tmux-server-guard') === 'block') {
-        emitDeny(`tmux-server-guard (${tmuxHit.rule}): 只擋預設 server 的 kill-server，或沒有 -L/-S 的破壞性子命令。` + withPassLine('', tmuxHit.passLine).trim());
+        emitDeny(withPassLine(`tmux-server-guard (${tmuxHit.rule}): 只擋預設 server 的 kill-server，或沒有 -L/-S 的破壞性子命令。`, tmuxHit.passLine));
         process.exit(0);
       }
       if (tmuxHit.block) recordGate('tmux-server-guard', tmuxHit.rule);

@@ -6,7 +6,7 @@
 
 | id | 檔案 | 模式 | 7 天擋次 |
 |---|---|---|---|
-| idle-subagent-gate | 本倉庫沒有這個 stem（hooks.json、stop-aggregator、post-tool-chain 都沒有） | off | 2168 |
+| subagent-refill | Stop 路徑已移除 | off | 2168 |
 | bash-launch-guard | `hooks/depth0-delegate-gate.js`（不是獨立註冊） | off | 見 gate-block-count |
 | owner-question-guard | `hooks/owner-question-guard.js` | log | 1309 |
 | fleet-dispatch-role | `hooks/fleet-dispatch-class.js`（缺 Role 時預設 class `subagent`） | log | 見 gate-block-count |

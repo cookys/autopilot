@@ -55,6 +55,7 @@ function logPath() {
 }
 
 function recordGate(id, detail) {
+  if (gateMode(id) === 'off') return null;
   try {
     const file = logPath();
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -93,6 +94,7 @@ function judgeTmux(command) {
       if (w === '-L' || w === '-S') n += 1;
       continue;
     }
+    if (w === '-c' || w === '-f' || w === '-T') { n += 1; continue; }
     if (w.startsWith('-')) continue;
     sub = w;
     break;

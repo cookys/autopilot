@@ -2546,7 +2546,7 @@ NODE
         MISSION_ENFORCEMENT_MODE_SEEN="$mission_mode"
         return 0
       fi
-      die_precondition "Mission enforce mode requires a sealed campaign strict projection, or pass --no-campaign for ordinary backlog work outside any campaign"
+      die_precondition "Mission enforce mode requires a sealed campaign strict projection, or pass --no-campaign for ordinary backlog work outside any campaign. 帶 --campaign <id>，或一般 backlog 工作加 --no-campaign"
       ;;
     *)
       die_precondition "authoritative Mission governance returned invalid mode: $mission_mode"
@@ -4886,6 +4886,70 @@ if [ "${#PREFETCH_REFS[@]}" -gt 0 ]; then
   done
   unset _pf_top _pf_ref
 fi
+
+# P6 checklist (plan §5.5 + appendix D). Before the worktree. Exit 2 is a refusal
+# with a remedy. Any other failure is one log line and the round continues.
+# A missing --timeout with Size above XS is applied here, then the watchdog is
+# resolved again so 9m is not what the worker actually gets.
+_pc_args=(--runner "$RUNNER" --timeout-supplied "$TIMEOUT_SUPPLIED" --effort-supplied "${EFFORT_EXPLICIT:-0}")
+[ -n "${TIMEOUT:-}" ] && _pc_args+=(--timeout "$TIMEOUT")
+[ "${SIZE_ARG_SUPPLIED:-0}" -eq 1 ] && _pc_args+=(--size "$SIZE_ARG")
+[ -n "${PROMPT_FILE:-}" ] && [ -r "$PROMPT_FILE" ] && _pc_args+=(--brief "$PROMPT_FILE")
+[ "${NO_CAMPAIGN:-0}" -eq 1 ] && _pc_args+=(--no-campaign)
+if [ -n "${CAMPAIGN_ID:-}" ]; then
+  _pc_args+=(--campaign "$CAMPAIGN_ID")
+elif [ -n "${CAMPAIGN_CONTRACT_FILE:-}" ]; then
+  _pc_args+=(--campaign sealed)
+fi
+if [ -n "${MISSION_ENFORCEMENT_MODE_SEEN:-}" ]; then
+  _pc_args+=(--mission-mode "$MISSION_ENFORCEMENT_MODE_SEEN")
+fi
+_pc_repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+[ -n "$_pc_repo" ] && _pc_args+=(--repo "$_pc_repo")
+_pc_common="$(git rev-parse --git-common-dir 2>/dev/null || true)"
+if [ -n "$_pc_common" ] && [ -n "${DISPATCH_RUN_ID:-}" ]; then
+  case "$_pc_common" in /*) ;; *) _pc_common="$(git rev-parse --show-toplevel 2>/dev/null)/$_pc_common" ;; esac
+  _pc_args+=(--record-out "$_pc_common/autopilot/precheck/${DISPATCH_RUN_ID}.json")
+fi
+_pc_json="$(mktemp "${TMPDIR:-/tmp}/dispatch-precheck.XXXXXX")"
+_pc_err="$(mktemp "${TMPDIR:-/tmp}/dispatch-precheck.XXXXXX")"
+node "$SELF_DIR/dispatch-precheck.js" "${_pc_args[@]}" >"$_pc_json" 2>"$_pc_err"
+_pc_rc=$?
+if [ "$_pc_rc" -eq 2 ]; then
+  cat "$_pc_err" >&2
+  _pc_line="$(tail -n 1 "$_pc_err")"
+  rm -f "$_pc_json" "$_pc_err"
+  die_precondition "${_pc_line:-dispatch-precheck refused}"
+fi
+if [ "$_pc_rc" -ne 0 ]; then
+  printf 'precheck: failed open (rc %s); %s\n' "$_pc_rc" "$(tr '\n' ' ' < "$_pc_err")" >&2
+elif [ -s "$_pc_err" ]; then
+  cat "$_pc_err" >&2
+fi
+if [ "$_pc_rc" -eq 0 ]; then
+  _pc_apply="$(node -e '
+const o = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+if (o.timeout_applied && o.timeout) process.stdout.write("timeout " + o.timeout + "\n");
+if (o.effort_applied && o.effort) process.stdout.write("effort " + o.effort + "\n");
+' "$_pc_json" 2>/dev/null || true)"
+  _pc_timeout_applied=0
+  while IFS= read -r _pc_line; do
+    case "$_pc_line" in
+      "timeout "*) TIMEOUT="${_pc_line#timeout }"; TIMEOUT_SOURCE="size"; _pc_timeout_applied=1 ;;
+      "effort "*) [ "${EFFORT_EXPLICIT:-0}" -eq 0 ] && EFFORT="${_pc_line#effort }" ;;
+    esac
+  done <<< "$_pc_apply"
+  if [ "$_pc_timeout_applied" -eq 1 ]; then
+    _hetero_resolve_watch_limits || die_precondition "invalid size timeout from dispatch-precheck ($TIMEOUT)"
+    if [ "${RUNNER_RESOLVED:-0}" -eq 1 ] \
+      && [ "${IS_CODEX:-0}${IS_GROK:-0}${IS_CCSHIM:-0}${IS_PI:-0}${IS_CURSOR:-0}${IS_OPENCODE:-0}${IS_KIMI:-0}${IS_QODER:-0}${IS_CNATIVE:-0}" = "000000000" ]; then
+      _AGY_TIMEOUT_CHECK="$(agy_print_timeout "$TIMEOUT")" || die_precondition "$_AGY_TIMEOUT_CHECK"
+    fi
+  fi
+  unset _pc_apply _pc_line _pc_timeout_applied
+fi
+rm -f "$_pc_json" "$_pc_err"
+unset _pc_args _pc_repo _pc_common _pc_json _pc_err _pc_rc
 
 # --- --cursor-fast: runner-scoped, never a silent no-op (§3a, Global Constraint 5). ---
 if [ "$CURSOR_FAST" -eq 1 ]; then

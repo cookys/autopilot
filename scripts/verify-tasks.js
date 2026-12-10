@@ -313,7 +313,7 @@ function collectProbes(task, artifacts, repos, live) {
     const liveSha = live && live[name] != null ? String(live[name]) : '';
     let grepHits = [];
     if (taskId) {
-      const logged = add(runGitProbe(repo, ['log', '--all', '--format=%H %s', '-n', '20', `--grep=${taskId}`], PROBE_CLIP));
+      const logged = add(runGitProbe(repo, ['log', '--all', '--format=%H %s', '-n', '20', '--fixed-strings', `--grep=${taskId}`], PROBE_CLIP));
       if (logged.code === 0) {
         for (const line of logged.output.split(/\n/)) {
           const sha = line.trim().split(/\s+/)[0];
@@ -355,7 +355,9 @@ function requireProbeEvidence(judged, probes) {
   const ok = evidence.some((e) => {
     if (!e || e.probe_id == null) return false;
     const hit = (probes || []).find((p) => p.id === e.probe_id);
-    return !!(hit && hit.code === 0);
+    if (!hit || hit.code !== 0) return false;
+    if (/\blog\b/.test(hit.cmd)) return /^[0-9a-f]{7,40}\b/im.test(hit.output || '');
+    return true;
   });
   if (!ok) return { ...judged, verdict: 'cannot_verify', reason: 'evidence_not_from_probe' };
   return judged;

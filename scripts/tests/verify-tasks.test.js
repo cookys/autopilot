@@ -108,7 +108,17 @@ if (id === 'TIMEOUT') {
 if (id === 'S1' || id === 'S2') {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 800);
 }
-const probe = (prompt.match(/PROBE (p\\d+) code=0/) || [])[1] || 'p-missing';
+const probes = [];
+let cur = null;
+for (const line of prompt.split('\\n')) {
+  const m = line.match(/^PROBE (p\\d+) code=(\\d+)/);
+  if (m) { cur = { id: m[1], code: m[2], cmd: '' }; continue; }
+  if (cur && line.startsWith('cmd: ')) cur.cmd = line.slice(5);
+  if (cur && line === '---') { probes.push(cur); cur = null; }
+}
+const material = probes.find((p) => p.code === '0' && /\\b(show|merge-base|cat-file)\\b/.test(p.cmd));
+const logProbe = probes.find((p) => p.code === '0' && /\\blog\\b/.test(p.cmd));
+const probe = (id === 'EMPTYLOG' ? (logProbe && logProbe.id) : (material && material.id)) || 'p-missing';
 if (id === 'GREET') {
   process.stdout.write('I will look at this task now and then decide.\\n');
   process.stderr.write('permission required: headless run cannot ask for approval\\n');
@@ -221,6 +231,7 @@ putShow(bins.showDir, 'PM', { ...withCommit, requester: 'pm--claude' });
 putShow(bins.showDir, 'NOPROBE', withCommit);
 putShow(bins.showDir, 'GREET', withCommit);
 putShow(bins.showDir, 'EMPTY', { title: 'bare', comments: [{ body: 'nothing landed' }] });
+putShow(bins.showDir, 'EMPTYLOG', withCommit);
 
 test('verified row, equality downgrade, no_artifact skips worker, timeout, no fleet writes', () => {
   const a = cli(dir, bins, wrap, [
@@ -387,6 +398,14 @@ test('collectProbes reports is-ancestor code 0 when live is that commit', () => 
   assert.ok(anc, probes.map((p) => `${p.id} ${p.code} ${p.cmd}`).join('\n'));
   assert.equal(anc.code, 0);
   fs.rmSync(repo, { recursive: true, force: true });
+});
+
+test('citing an empty git log probe is evidence_not_from_probe', () => {
+  const a = cli(dir, bins, wrap, 'EMPTYLOG\tseat--claude\tall_judgment\tFalse\tops--claude\tNone\n', ['--jobs', '1']);
+  assert.equal(a.r.status, 0, a.r.stderr);
+  assert.equal(a.rows[0].verdict, 'cannot_verify');
+  assert.equal(a.rows[0].reason, 'evidence_not_from_probe');
+  assert.equal(a.rows[0].worker_spawned, true);
 });
 
 test('verified evidence with an unknown probe_id is evidence_not_from_probe', () => {

@@ -2195,6 +2195,12 @@ async function main() {
       fail('discuss prompt mode requires a case envelope JSON object with transcript and bundle');
     }
   }
+  // The CN gate below lets every non-barred family through, registered supplier or not, and this adapter never passed the
+  // dispatch-time data-class lane gate. For an http supplier the same registry preflight applies here (Fleet task 01M9FSMFPJ5F2G05TFPEEAAZWP).
+  if (transport === 'http') {
+    const sp = require('./lib/supplier-preflight').preflight({ model, baseUrl });
+    if (!sp.ok) fail(sp.reason);
+  }
   // CN gate (01M83DHGJ4): the host sends this case to a model operator, so the gate that
   // follows the receiving operator applies here too, with the payload as the brief.
   const gateRunner = transport === 'http' ? 'qrp-http' : cliKind;

@@ -1139,14 +1139,8 @@ set +e
 pd_out="$(timeout 30 "$REPO_ROOT/scripts/dispatch-hetero.sh" --branch bl/padded-deadline-probe --prompt-file "$pd_brief" 2>&1)"
 pd_rc=$?
 set -e
-assert_eq "$pd_rc" "2" "dispatch guard refuses a padded brief (exit $pd_rc)"
-assert_contains "$pd_out" "PADDED_DEADLINE" "dispatch guard returns the rule name"
-PD_LIMIT=$((PD_M_HOURS * 2))
-assert_contains "$pd_out" "(${PD_LIMIT}h)" "dispatch guard detail is the computed 2x budget (${PD_LIMIT}h), not a hardcoded die"
-assert_contains "$pd_out" "2x" "dispatch guard detail names the 2x multiple"
-assert_contains "$pd_out" '"status": "precondition_failed"' "padded brief is precondition_failed"
-assert_contains "$pd_out" '"dispatcher_called": false' "padded brief is returned to the dispatcher"
-assert_contains "$pd_out" '"model_calls": 0' "padded brief does not reach a model call"
+# PM 01M9FJKVD9 #5: dispatch-hetero no longer runs PADDED_DEADLINE. The rule stays in backlog-rules.js.
+assert_not_contains "$pd_out" "PADDED_DEADLINE" "dispatch does not apply PADDED_DEADLINE (exit $pd_rc)"
 
 # The record-files fixture, resolved from this repo root (the sidecar path is not under the fixture dir).
 FIX="$REPO_ROOT/hooks/tests/fixtures/record-files/base/docs/BACKLOG.md"

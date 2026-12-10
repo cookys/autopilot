@@ -33,6 +33,38 @@ const routingTable = require('./routing-table');
 const POLICY_PATH = path.join(__dirname, 'data-class-policy.json');
 const LANES_PATH = process.env.AUTOPILOT_DATA_CLASS_LANES_PATH || routingTable.ROUTING_TABLE_PATH;
 const ENDPOINTS_EXAMPLE = path.join(__dirname, '..', 'endpoints.env.example');
+const OPERATORS_PATH = path.join(__dirname, 'cloud-operators.json');
+
+// Supplier registry (scripts/lib/cloud-operators.json). A non-restricted operator row that carries model_patterns
+// names a model family the static familyOfEngine table does not know (meta/Muse). It is matched by model name or by
+// endpoint label. private_lane:true lets a private lane use it (same class as xai). Unreadable registry -> no extras.
+function registryRows() {
+  let data;
+  try { data = JSON.parse(fs.readFileSync(process.env.AUTOPILOT_CLOUD_OPERATORS_PATH || OPERATORS_PATH, 'utf8')); } catch { return []; }
+  return (Array.isArray(data && data.operators) ? data.operators : [])
+    .filter((r) => r && r.restricted === false && Array.isArray(r.model_patterns) && r.model_patterns.length);
+}
+function registryFamily(name) {
+  const n = String(name || '').trim().toLowerCase();
+  if (!n) return '';
+  for (const r of registryRows()) {
+    if ((r.endpoints || []).some((e) => String(e).toLowerCase() === n)) return String(r.operator);
+    for (const pat of r.model_patterns) {
+      let re; try { re = new RegExp(pat, 'i'); } catch { continue; }
+      if (re.test(n)) return String(r.operator);
+    }
+  }
+  return '';
+}
+// Static family first (so no existing verdict moves); only an otherwise-unknown name consults the registry.
+function famOf(name) {
+  const f = familyOfEngine(name);
+  return f === 'unknown' ? (registryFamily(name) || 'unknown') : f;
+}
+function privateFamilyOk(fam) {
+  if (PRIVATE_ALLOWED_FAMILIES.includes(fam)) return true;
+  return registryRows().some((r) => r.private_lane === true && String(r.operator) === fam);
+}
 
 function loadPolicy() {
   let policy;
@@ -208,11 +240,14 @@ function isLocalGlmExplicit(name) {
 // Narrow local-qwen4 allowance (operator a-59c02a0d via PM 01M9ECQMN4): only when endpoint is the registered
 // local endpoint `qwen4_35b_local` and the model is Alibaba/Qwen; cloud Qwen and all other CN engines stay barred.
 function privateNameOk(name, endpoint) {
-  if (PRIVATE_ALLOWED_FAMILIES.includes(familyOfEngine(name)) || isLocalGlmExplicit(name) || isLocalEndpointName(name)) {
+  if (privateFamilyOk(famOf(name)) || isLocalGlmExplicit(name) || isLocalEndpointName(name)) {
     return true;
   }
-  const ep = String(endpoint || '').trim().toLowerCase();
-  return ep === 'qwen4_35b_local' && isLocalEndpointName(ep) && familyOfEngine(name) === 'alibaba';
+  const ep = String(endpoint || '').trim();
+  if (!ep || !isLocalEndpointName(ep)) return false;
+  const roster = require('./local-sandbox-roster');
+  const hit = roster.find(roster.load(), ep);
+  return !!(hit && hit.rec.private_lane_ok === true);
 }
 
 function isLocalGlm53(name) {
@@ -259,8 +294,8 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass }, policy, l
     // The endpoint receives the prompt whatever the model is called, so it is judged too.
     if (endpoint && !localEp) {
       const epName = endpointModelName(endpoint);
-      const epFam = familyOfEngine(epName);
-      if (!PRIVATE_ALLOWED_FAMILIES.includes(epFam) && !isLocalGlmExplicit(epName)) {
+      const epFam = famOf(epName);
+      if (!privateFamilyOk(epFam) && !isLocalGlmExplicit(epName)) {
         return {
           ok: false,
           data_class: 'private',
@@ -270,8 +305,8 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass }, policy, l
       }
     }
     for (const n of names) {
-      const fam = familyOfEngine(n);
-      if (PRIVATE_ALLOWED_FAMILIES.includes(fam) || isLocalGlmExplicit(n) || (localEp && BARRED_FAMILIES.includes(fam))) continue;
+      const fam = famOf(n);
+      if (privateFamilyOk(fam) || isLocalGlmExplicit(n) || (localEp && BARRED_FAMILIES.includes(fam))) continue;
       return {
         ok: false,
         data_class: 'private',
@@ -279,14 +314,14 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass }, policy, l
         reason: `data-class-lane: private lane "${lane || '(missing)'}" refused ${n} family=${fam} (cloud Chinese or unknown)`,
       };
     }
-    return { ok: true, data_class: 'private', family: familyOfEngine(names[0]), reason: '' };
+    return { ok: true, data_class: 'private', family: famOf(names[0]), reason: '' };
   }
 
   // internal (public) lane: operator 2026-11-25 "private data stays off Chinese models, nothing else is restricted".
   // The transcript allowlist applies only when the task reads transcripts (dataClass === 'transcript').
   if (dataClass !== 'transcript') {
     // Known families (incl. glm, kimi, minimax) pass; an unknown name (a bare runner, a typo) stays refused.
-    const bad = names.find((n) => familyOfEngine(n) === 'unknown' && !isLocalGlm53(n));
+    const bad = names.find((n) => famOf(n) === 'unknown' && !isLocalGlm53(n));
     if (!names.length || bad !== undefined) {
       return {
         ok: false,
@@ -295,7 +330,7 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass }, policy, l
         reason: `data-class-lane: lane "${lane || '(missing)'}" refused ${bad === undefined ? '(no engine)' : bad + ' family=unknown'} (unknown engine)`,
       };
     }
-    return { ok: true, data_class: 'internal', family: familyOfEngine(names[0]), reason: '' };
+    return { ok: true, data_class: 'internal', family: famOf(names[0]), reason: '' };
   }
   if (info.origin === 'local-glm-5.3-flash' && names.length && names.every(isLocalGlm53)) {
     return { ok: true, data_class: 'internal', family: 'zhipu', reason: '' };
@@ -496,7 +531,7 @@ function main(argv) {
   return 0;
 }
 
-module.exports = { laneFromRepo, laneFromPromptFile, privateNameOk, PRIVATE_ALLOWED_FAMILIES, assertDataClass, verdict, loadPolicy, loadLanes, laneEntry, checkLane, endpointModelName, checkNames, seatPreference: routingTable.seatPreference, POLICY_PATH, LANES_PATH };
+module.exports = { famOf, registryFamily, laneFromRepo, laneFromPromptFile, privateNameOk, PRIVATE_ALLOWED_FAMILIES, assertDataClass, verdict, loadPolicy, loadLanes, laneEntry, checkLane, endpointModelName, checkNames, seatPreference: routingTable.seatPreference, POLICY_PATH, LANES_PATH };
 
 if (require.main === module) {
   try {

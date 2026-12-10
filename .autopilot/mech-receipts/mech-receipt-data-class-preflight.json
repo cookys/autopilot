@@ -1,0 +1,87 @@
+{
+  "plan": "autopilot:project/plans/2026-12-10-data-class-preflight.md@ce000570c48c2f3f122a98b7b557924ee232706c#data-class-preflight",
+  "plan_base_sha": "ce000570c48c2f3f122a98b7b557924ee232706c",
+  "trio_artifact": "trio-data-class-preflight.json",
+  "pm_ruling": "01M9FSMFPJ5F2G05TFPEEAAZWP",
+  "note": "PM ruling 01M9FSMFPJ5F2G05TFPEEAAZWP: one single-seat SHIP-AS-IS review (of 0e6a1714dfb20b008459eb22f5b8ed1a34a6ec63) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "data-class-preflight",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "0e6a1714dfb20b008459eb22f5b8ed1a34a6ec63",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=preflight lane/operator/family/lane-gate plus local and runner-only skips; famOf, registryFamily, and privateFamilyOk in privateNameOk and checkLaneStrict; meta operator row and the codex mirror; qualification-exam lane and EXAM_LANE; Lane header injection in prepareImplCase; engine-qualify forQualifyOptions before case work; QRP http preflight; supplier-preflight.test.js acceptance cases; evidence=an undeclared lane fails step lane, an unregistered label or host fails step operator and prints the registry row, an unmatched model id fails step family, muse-ember-1.1 and meta/ ids resolve to operator meta only after the static family is unknown, private_lane lets lane 308 accept that family while zhipu, kimi, unknown names, and transcript checks stay refused, loopback and runner-only seats skip the registry, and the scripts and codex copies carry the same registry, policy, preflight, and qualify wiring; conclusion=the onboarding gate fails closed for unregistered remote suppliers and the synthetic exam lane is declared internal with a Lane header, so no in-scope correctness, security, or completeness failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-UpCEHx",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "ab189081a152a4cbcbe280344922904be3abf062c7fd10b20dc6c0f410689df7",
+      "head_sha": "0e6a1714dfb20b008459eb22f5b8ed1a34a6ec63"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/engine-qualify.js",
+      "mode": "100755",
+      "before": "32b8dffd0c788ba91aa1fa97c0302b5cc85bd8bf",
+      "after": "ca5d8d54a76653cd3d908af7e6425bf7370375e2"
+    },
+    {
+      "path": "scripts/leak-guard-registry.json",
+      "mode": "100644",
+      "before": "7463a74ad2a12514394b9b372962de57140d8848",
+      "after": "bf47e3bd23d11796ae2f4689a611817a170acaa2"
+    },
+    {
+      "path": "scripts/lib/cloud-operators.json",
+      "mode": "100644",
+      "before": "94c6275b736523017fe364988724cda93aed1c58",
+      "after": "35ffc961090aa188a874e629085023b0620b5ab8"
+    },
+    {
+      "path": "scripts/lib/cn-model-dispatch-gate.js",
+      "mode": "100644",
+      "before": "6d7cd8f8d1feef7a30f6ddb8250096407cd4592b",
+      "after": "811c78a1cd0371b319e70ff46b2ac30c9ff13beb"
+    },
+    {
+      "path": "scripts/lib/data-class-policy.js",
+      "mode": "100644",
+      "before": "9755ab1e0dfe92b7068b2d7bd427abe3f6d87e2c",
+      "after": "a9be9b857a15528ff579bed74d92d3cbb5610520"
+    },
+    {
+      "path": "scripts/lib/qualification-cn-precheck.js",
+      "mode": "100644",
+      "before": "c87a3406e30dee3ed7267d7901f16c29eaaa2db5",
+      "after": "a1056bd9f1a1cd46c8c3a9d5553afa1242a04f80"
+    },
+    {
+      "path": "scripts/lib/routing-table.json",
+      "mode": "100644",
+      "before": "44d93a2c528ed154a8305b0326148738dcd5bdcd",
+      "after": "3328aa8116204dbe970c847321eed58137014fd3"
+    },
+    {
+      "path": "scripts/lib/supplier-preflight.js",
+      "mode": "100644",
+      "before": null,
+      "after": "235ced82a6b2ce495e77641428d4bfe530851855"
+    },
+    {
+      "path": "scripts/qualification-review-provider.js",
+      "mode": "100644",
+      "before": "8680cb0c8634b701d45b214fad3ba358c41ff6fa",
+      "after": "be164b23f551671f933e3f9495cfa7cbf647f202"
+    }
+  ]
+}

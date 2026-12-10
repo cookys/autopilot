@@ -1,0 +1,52 @@
+{
+  "plan": "autopilot:project/plans/2026-12-10-claude-home-seat-scope.md@c0e9b92735eb88d1e56742f67830a2d3f43f7231#claude-home-seat-scope",
+  "plan_base_sha": "c0e9b92735eb88d1e56742f67830a2d3f43f7231",
+  "trio_artifact": "trio-claude-home-seat-scope.json",
+  "pm_ruling": "01M9FX644Z5GT7AVQYRQJX3970",
+  "note": "PM ruling 01M9FX644Z5GT7AVQYRQJX3970: generation 5 of cap 5 adjudicated (follows 01M9FJKVD9B8ZT8DAR7DMARCKK); review verdict FIX-THEN-SHIP kept as given.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "FIX-THEN-SHIP",
+    "mechanism_id": "claude-home-seat-scope",
+    "source_verdict": "FIX-THEN-SHIP",
+    "source_head_sha": "647a439d20e84f82bc8c47bbf1addfc89c53aaff",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "FIX-THEN-SHIP",
+      "findings": "🟠 [subst-echo-printf-glob] MUST-FIX the new deny assert covers `cat $(printf %s <homes>/*/*)` and ``cat `echo <homes>/*/*` ``, but those stay allowed: the latch only helps a substitution whose own argv0 is a reader, `printf`/`echo` are not, and the outer `cat` words keep a trailing `)` or backtick so the glob segment does not match `.claude`. The unquoted echo form still IFS-splits expanded dot paths into `cat` after `shopt -s dotglob`. On a forceComposed substitution, run the glob reachability check on every glob word, including when the inner command is not a reader. The inner `x=\"$(cat <homes>/*/*)\"` case already matches the latch and can stay.\nclass: composed-nonreader-glob\nclass_sites: [\"hooks/claude-home-read-guard.test.js:1080\", \"hooks/claude-home-read-guard.test.js:1081\"]",
+      "findings_list": [
+        "🟠 [subst-echo-printf-glob] MUST-FIX the new deny assert covers `cat $(printf %s <homes>/*/*)` and ``cat `echo <homes>/*/*` ``, but those stay allowed: the latch only helps a substitution whose own argv0 is a reader, `printf`/`echo` are not, and the outer `cat` words keep a trailing `)` or backtick so the glob segment does not match `.claude`. The unquoted echo form still IFS-splits expanded dot paths into `cat` after `shopt -s dotglob`. On a forceComposed substitution, run the glob reachability check on every glob word, including when the inner command is not a reader. The inner `x=\"$(cat <homes>/*/*)\"` case already matches the latch and can stay.\nclass: composed-nonreader-glob\nclass_sites: [\"hooks/claude-home-read-guard.test.js:1080\", \"hooks/claude-home-read-guard.test.js:1081\"]"
+      ],
+      "no_finding_proof": null,
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-g46WkJ",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "8621bb9489b67e2cd8d86b44abf1fb7c5c9ed7d82d5c5966480c397dcb2e6a39",
+      "head_sha": "647a439d20e84f82bc8c47bbf1addfc89c53aaff"
+    },
+    "policy_version": 2,
+    "basis": "pm_adjudicated",
+    "generation": 5,
+    "generation_cap": 5,
+    "pm_msg": "01M9FX644Z5GT7AVQYRQJX3970",
+    "follows_task": "01M9FJKVD9B8ZT8DAR7DMARCKK"
+  },
+  "files": [
+    {
+      "path": "hooks/claude-home-read-guard.js",
+      "mode": "100644",
+      "before": "d1b045a6ecd473c5b840a8ad380b0349de46cc71",
+      "after": "3da0d61a20bf1619d113f9ba3b9a5585132f0f44"
+    },
+    {
+      "path": "hooks/claude-home-redline-accounts.json",
+      "mode": "100644",
+      "before": null,
+      "after": "56666747d3b69bf7022451a9f8f7d3232cff41da"
+    }
+  ]
+}

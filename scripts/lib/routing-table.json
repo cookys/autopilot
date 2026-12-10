@@ -80,6 +80,11 @@
       "origin": "manual",
       "note": "Program repo lane (PM authority row); registered so the lane gate does not refuse ordinary dispatch."
     },
+    "qualification-exam": {
+      "data_class": "internal",
+      "origin": "synthetic-exam-bank",
+      "note": "Engine qualification exams (engine-qualify.js): synthetic public bank, no repo or transcript content. Declared explicitly so an exam never falls to the unregistered-lane private default (Fleet task 01M9FSMFPJ5F2G05TFPEEAAZWP)."
+    },
     "fleet": {
       "data_class": "internal",
       "origin": "manual",

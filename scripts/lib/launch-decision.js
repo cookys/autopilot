@@ -38,8 +38,11 @@ function decide(resolved, opts, env) {
   }
   const argv = ['scripts/dispatch-hetero.sh', '--runner', runner, '--model', resolved.model,
     '--no-campaign', '--pin-reason', `pool-route ${resolved.pool || engine}`]; // outside a sealed campaign dispatch-hetero refuses without it; campaign callers drop it
-  if (runner === 'cc-shim' && resolved.local === true && String(resolved.endpoint || '').toLowerCase() === 'qwen4_35b_local') {
-    argv.push('--endpoint', resolved.endpoint, '--sandbox', 'bwrap');
+  const roster = require('./local-sandbox-roster');
+  const listed = roster.names(roster.load()) || [];
+  const ep = String(resolved.endpoint || '');
+  if (runner === 'cc-shim' && resolved.local === true && ep && listed.some((n) => n.toLowerCase() === ep.toLowerCase())) {
+    argv.push('--endpoint', ep, '--sandbox', 'bwrap');
   }
   if (opts.branch) argv.push('--branch', opts.branch);
   if (opts['prompt-file']) argv.push('--prompt-file', opts['prompt-file']);

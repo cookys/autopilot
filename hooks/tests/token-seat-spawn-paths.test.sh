@@ -20,12 +20,16 @@ printf '{"claudeAiOauth":{"accessToken":"stub"}}\n' > "$REAL/.credentials.json"
 export CLAUDE_CONFIG_DIR="$REAL"
 SHA_FILE="$TEST_TMP/sha"
 INVOKED="$TEST_TMP/invoked"
+BASE_FILE="$TEST_TMP/base-url"
 BIN="$TEST_TMP/bin"
 mkdir -p "$BIN"
 cat > "$BIN/claude" <<EOF
 #!/usr/bin/env bash
 printf '%s' "\${CLAUDE_CODE_OAUTH_TOKEN-}" | sha256sum | awk '{print \$1}' > "$SHA_FILE"
 : > "$INVOKED"
+printf '%s' "\${ANTHROPIC_BASE_URL-}" > "$BASE_FILE"
+printf 'STUB_BASE_URL=%s\n' "\${ANTHROPIC_BASE_URL-}" >&2
+printf 'STUB_OAUTH_SHA=%s\n' "\$(printf '%s' "\${CLAUDE_CODE_OAUTH_TOKEN-}" | sha256sum | awk '{print \$1}')" >&2
 printf '%s\n' '{"verdict":"READY","findings":[]}'
 printf '%s\n' '{"type":"result","is_error":false,"result":"done"}'
 EOF
@@ -45,7 +49,7 @@ FAKE_URL="http://127.0.0.1:9/anthropic"
 FAKE_AUTH="fake-token-0000"
 FAKE_KEY="fake-key-0000"
 
-reset_stub() { rm -f "$SHA_FILE" "$INVOKED"; }
+reset_stub() { rm -f "$SHA_FILE" "$INVOKED" "$BASE_FILE"; }
 see_sha() { cat "$SHA_FILE" 2>/dev/null || true; }
 
 # rail <review|author> <claude-native|cc-shim> [auto|none] -- extra env is already exported
@@ -301,5 +305,24 @@ OUT="$(CLAUDE_CODE_OAUTH_TOKEN="$TOKEN_A" AUTOPILOT_TOKEN_SEAT=1 bash "$REPO_ROO
 assert_neq "$SK_RC" "0" "(skill-opt token present) still stops on the missing eval file"
 assert_not_contains "$OUT" "credentials.json" "(skill-opt token present) did not open a credentials file"
 assert_not_contains "$OUT" "$TOKEN_A" "(skill-opt token present) does not print the token"
+
+# hetero cc-shim + tokenless local endpoint (loopback, no bearer): not refused; the child gets the local
+# base_url and never the oauth token (no host-login fallback). Without --endpoint the same env stays refused.
+export AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_URL="http://127.0.0.1:9"
+run_cc_local() { (cd "$SBX" && AUTOPILOT_TEST_CN_GATE_OFF=1 "$HETERO" --no-verify-tip --runner cc-shim --model Qwen4-35B-A3B --effort low --endpoint qwen4_35b_local --sandbox bwrap --prompt-file "$PROMPT" --context-window off --branch "$1" 2>&1); }
+reset_stub
+OUT="$(AUTOPILOT_TOKEN_SEAT=1 run_cc_local feat/cc-local-tokenless)"; RC=$?
+assert_not_contains "$OUT" "token seat refused" "(hetero cc-shim tokenless local endpoint) not refused"
+# bwrap makes TEST_TMP read-only for the child, so the stub reports on stderr and we read the agent log.
+LOGF="$(printf '%s' "$OUT" | grep -o '"agent_log": "[^"]*' | cut -d'"' -f4)"
+assert_contains "$(cat "$LOGF" 2>/dev/null)" "STUB_BASE_URL=" "(hetero cc-shim tokenless local endpoint) stub was invoked (rc=$RC)"
+assert_contains "$(cat "$LOGF" 2>/dev/null)" "STUB_BASE_URL=http://127.0.0.1:9" "(hetero cc-shim tokenless local endpoint) child gets the local base_url"
+assert_contains "$(cat "$LOGF" 2>/dev/null)" "STUB_OAUTH_SHA=$EMPTY_SHA" "(hetero cc-shim tokenless local endpoint) no oauth token in child"
+# reverse: no --endpoint, only a base_url in env and no auth -> still refused
+reset_stub
+OUT="$(AUTOPILOT_TOKEN_SEAT=1 ANTHROPIC_BASE_URL="http://127.0.0.1:9" run_cc_raw feat/cc-local-noendpoint)"; RC=$?
+assert_neq "$RC" "0" "(hetero cc-shim env base_url without --endpoint) exits non-zero"
+assert_contains "$OUT" "token seat refused" "(hetero cc-shim env base_url without --endpoint) refusal"
+assert_file_absent "$INVOKED" "(hetero cc-shim env base_url without --endpoint) stub never invoked"
 
 finalize_test

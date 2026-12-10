@@ -262,6 +262,40 @@ function configRoot(p, homes, cfgDirs = null) {
   }
   return undefined;
 }
+// Red-line accounts: only these accounts' config dir is fully protected. A fleet seat account reading its OWN
+// config dir (non-credential, read-only) is allowed. List: claude-home-redline-accounts.json; env overrides.
+function redlineAccounts() {
+  const env = process.env.AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS;
+  if (env !== undefined) return env.split(path.delimiter).filter(Boolean);
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(__dirname, 'claude-home-redline-accounts.json'), 'utf8'));
+    if (Array.isArray(j.accounts)) return j.accounts.map(String);
+  } catch { /* unreadable list: fail closed below */ }
+  return ['*'];
+}
+function ownSeatConfigRead(p, write, namesOnly = false) {
+  if (write || isUnresolvedPath(p)) return false;
+  const home = realOrLexical(process.env.HOME || require('node:os').homedir());
+  const accounts = redlineAccounts();
+  if (accounts.includes('*') || accounts.includes(path.basename(home))) return false;
+  const cfg = realOrLexical(path.join(home, '.claude'));
+  if (p !== cfg && !p.startsWith(cfg + path.sep)) return false;
+  if (path.relative(cfg, p).split(path.sep).some((seg) => CRED_NAME.test(seg))) return false;
+  // An existing directory (the config dir itself or a subdirectory) is never a plain readable file: recursive
+  // readers, in-tree globs (credential-named descendants) and tar/grep -r all start from it. Only a non-recursive
+  // `ls` (names only, namesOnly) may name it.
+  let isDir = false;
+  try { isDir = fs.statSync(p).isDirectory(); } catch { /* absent: treated as a file path */ }
+  return isDir ? namesOnly : true;
+}
+// find over the unlisted seat's own home that only prints names (no -exec/-ok/-fprint*, which could read content).
+function ownSeatHomeNamesOnly(p, ws) {
+  if (ws.some((x) => /^-(?:exec|execdir|ok|okdir|fprint0?|fprintf|fls|delete)$/.test(x))) return false;
+  const home = realOrLexical(process.env.HOME || require('node:os').homedir());
+  if (p !== home) return false;
+  const accounts = redlineAccounts();
+  return !(accounts.includes('*') || accounts.includes(path.basename(home)));
+}
 function isOwnProject(p, ownRoot) { return p === ownRoot || p.startsWith(ownRoot + path.sep); }
 function exceptionAllows(p, ownRoot, isWrite, envMode) {
   const home = realOrLexical(process.env.HOME || require('node:os').homedir());
@@ -583,12 +617,12 @@ function ownProjectRoots(payload) {
   }
   return dirs.map((d) => path.join(home, '.claude', 'projects', d.replace(/[^a-zA-Z0-9]/g, '-')));
 }
-function targetDecision(raw, payload, { write = false, hooksRead = true, homes = null, cfgDirs = null, resolved = false, variant = false, home = null } = {}) {
+function targetDecision(raw, payload, { write = false, hooksRead = true, homes = null, cfgDirs = null, resolved = false, variant = false, home = null, namesOnly = false } = {}) {
   if (typeof raw !== 'string' || !raw) return null;
   if (!resolved && !variant) {
     if (opaqueAdjacentProtected(raw)) return raw;
     for (const v of expandArgVariants(raw, home)) {
-      const hit = targetDecision(v, payload, { write, hooksRead, homes, cfgDirs, home, variant: true });
+      const hit = targetDecision(v, payload, { write, hooksRead, homes, cfgDirs, home, namesOnly, variant: true });
       if (hit) return hit;
     }
     return null;
@@ -598,6 +632,7 @@ function targetDecision(raw, payload, { write = false, hooksRead = true, homes =
   const resolvedHomes = homes || protectedHomes();
   const root = configRoot(p, resolvedHomes, cfgDirs);
   if (!root) return null;
+  if (ownSeatConfigRead(p, write, namesOnly)) return null;
   const mode = process.env.AUTOPILOT_CLAUDE_HOME_EXCEPTION;
   for (const own of ownProjectRoots(payload)) {
     if (exceptionAllows(p, own, write, mode)) return null;
@@ -642,12 +677,41 @@ function globSegToRe(pat) {
   re += '$';
   try { return new RegExp(re); } catch { return /.*/; }
 }
+// Shell dot-name semantics apply to Bash globs only; the Glob tool matches dot-names with a bare wildcard.
+let globShellDots = true;
+// Known limit: this guard is literal static analysis of the command text. It does not defend against eval, variables
+// that assemble a command, or shell options set in a way the text does not show; the real boundary is the sandbox.
+// A command that turns on dotglob (shopt / set -o / SHELLOPTS / BASHOPTS) makes a bare `*` match dot-names.
+let cmdDotglob = false;
+const DOTGLOB_RE = /(?:\bshopt\b[^;\n&|]*\s-s\b[^;\n&|]*\bdotglob\b|\bset\b[^;\n&|]*-o\s+dotglob\b|\b(?:SHELLOPTS|BASHOPTS)=[^\s;]*dotglob)/;
+function dotglobOn(command) { return DOTGLOB_RE.test(command) || /dotglob/.test(`${process.env.SHELLOPTS || ''}:${process.env.BASHOPTS || ''}`); }
+// True when some command's stdout may feed another reader: a pipe, process substitution, or command substitution
+// (outside single quotes). The names-only exemptions (ls of the own config dir, find over the own home) never apply then,
+// since `find ... | xargs cat` would turn listed names into reads.
+function stdoutComposed(command) {
+  let q = '';
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (c === '\\' && q !== "'") { i++; continue; }
+    if (q === "'") { if (c === "'") q = ''; continue; }
+    if (c === "'" && !q) { q = "'"; continue; }
+    if (c === '"') { q = q === '"' ? '' : '"'; continue; }
+    if (c === '`') return true;
+    if (c === '$' && command[i + 1] === '(') return true;
+    if (!q) {
+      if ((c === '<' || c === '>') && command[i + 1] === '(') return true;
+      if (c === '|' && command[i + 1] !== '|' && command[i - 1] !== '|' && command[i - 1] !== '>') return true;
+    }
+  }
+  return false;
+}
 function globSegMatches(patSeg, literal) {
   if (patSeg === '**') return true;
   if (/[!+@]\(/.test(patSeg)) return true;
   const alts = expandGlobBraces(patSeg);
   if (alts.length >= 64) return true;
-  return alts.some((a) => globSegToRe(a).test(literal));
+  // Shell semantics: an alternative that does not start with a literal dot never matches a dot-name.
+  return alts.some((a) => (!globShellDots || !literal.startsWith('.') || a.startsWith('.')) && globSegToRe(a).test(literal));
 }
 function globPathCanReach(patSegs, targetSegs, allowAncestor = false) {
   const seen = new Set();
@@ -778,6 +842,7 @@ function ancestorOfHome(p, homes) {
 // symlinks via realOrLexical) to a canonical base `cur`, then decide whether `cur` itself or any path reachable by
 // the remaining glob segments can hit a protected config directory.
 function globReachesConfig(pattern, root, homes, payload = null, targetOpts = undefined) {
+  globShellDots = payload?.tool_name !== 'Glob' && !cmdDotglob;
   let pat = expandHomeVars(pattern || '', targetOpts?.home || null);
   // A newline that is only leading or trailing whitespace (a quoted path can end
   // with one) is not a script body. Trim it, then judge the path. An interior
@@ -821,6 +886,8 @@ function globReachesConfig(pattern, root, homes, payload = null, targetOpts = un
   const curPrefix = cur === '/' ? '/' : `${cur}/`;
   for (const cfg of cfgDirs) {
     if (!cfg.startsWith(curPrefix)) continue;
+    // The own seat config dir is readable; the entry walk below still denies credential-named matches and writes.
+    if (!targetOpts?.write && ownSeatConfigRead(cfg, false, Boolean(targetOpts?.namesOnly))) continue;
     const rel = path.relative(cur, cfg).split('/').filter(Boolean);
     if (globPathCanReach(rest, rel, descend)) return true;
   }
@@ -1310,7 +1377,7 @@ function commandSubstitutions(body) {
       if (end > i) { out.push(src.slice(i + 1, end)); i = end; }
       continue;
     }
-    if (src[i] === '$' && src[i + 1] === '(') {
+    if ((src[i] === '$' || src[i] === '<' || src[i] === '>') && src[i + 1] === '(') {
       let depth = 1;
       let j = i + 2;
       for (; j < src.length && depth > 0; j++) {
@@ -1322,8 +1389,16 @@ function commandSubstitutions(body) {
   }
   return out;
 }
-function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS) {
+function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false) {
+  // Latch dotglob from the outer text before judging substitutions, so a glob inside $(...) sees it.
+  if (depth === 0) cmdDotglob = false;
+  if (dotglobOn(command)) cmdDotglob = true;
   if (depth < 4) {
+    // Commands inside $(...), backticks and <(...) run with their stdout consumed by the outer command: judged with composed=true.
+    for (const sub of commandSubstitutions(command)) {
+      const hit = bashDecision(sub, payload, depth + 1, deadline, true);
+      if (hit) return hit;
+    }
     for (const body of heredocBodies(command)) {
       for (const sub of commandSubstitutions(body)) {
         const hit = bashDecision(sub, payload, depth + 1, deadline);
@@ -1332,6 +1407,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     }
   }
   const homes = protectedHomes(); let cwd = payload.cwd || process.cwd(); let entered = null;
+  const composed = forceComposed || stdoutComposed(command);
   const segments = splitCommands(command);
   for (let si = 0; si < segments.length; si++) {
     const segment = segments[si];
@@ -1467,7 +1543,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         if (/^(?:\d*[<>])/.test(arg)) continue;
         if (arg === '<' || arg === '>' || arg === '>>' || arg === '2>' || arg === '<<<') continue;
         if (opaqueAdjacentProtected(arg)) return arg;
-        const opts = { write, hooksRead: HOOKS_READ_SAFE.has(cmd), descend, deadline, variant: true };
+        const opts = { write, hooksRead: HOOKS_READ_SAFE.has(cmd), descend, deadline, variant: true, namesOnly: cmd === 'ls' && !descend && !composed };
         for (const variant of expandArgVariants(arg)) {
           const target = HAS_GLOB.test(variant)
             ? (globReachesConfig(variant, cwd, homes, { ...payload, cwd }, opts) ? expand(variant, cwd) : null)
@@ -1479,7 +1555,10 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     if (recursive && !excluded) {
       for (const arg of classifyOperands(cmd, ws.slice(1)).paths) {
         if (arg.startsWith('-')) continue;
-        const p = expand(arg, cwd); if (ancestorOfHome(p, homes)) return p;
+        const p = expand(arg, cwd);
+        // A non-red-line seat account listing names (find without exec/ok/fprint) from its OWN home is allowed.
+        if (cmd === 'find' && !composed && ownSeatHomeNamesOnly(p, ws)) continue;
+        if (ancestorOfHome(p, homes)) return p;
       }
     }
   }
@@ -1492,6 +1571,7 @@ function deny(p) {
 }
 function handle(payload) {
   if (payload?.hook_event_name !== 'PreToolUse') return null;
+  cmdDotglob = false;
   const name = payload.tool_name; const input = payload.tool_input || {}; let hit = null;
   if (name === 'Bash') {
     const command = input.command || '';

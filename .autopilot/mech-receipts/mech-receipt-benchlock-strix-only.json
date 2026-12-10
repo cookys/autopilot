@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-10-benchlock-strix-only.md@1cd86cfff7defdce75e4d215a2f3e303b6ef4d45#benchlock-strix-only",
+  "plan_base_sha": "1cd86cfff7defdce75e4d215a2f3e303b6ef4d45",
+  "trio_artifact": "trio-benchlock-strix-only.json",
+  "pm_ruling": "01M9FT3F01PHYWPJZ9BSGFQCX9",
+  "note": "PM ruling 01M9FT3F01PHYWPJZ9BSGFQCX9: one single-seat SHIP-AS-IS review (of c3732ff3b610797497b08353efbe665b2adc3d01) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "benchlock-strix-only",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "c3732ff3b610797497b08353efbe665b2adc3d01",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=redispatch_cloud_default_busy deny/opt-in, hetero_endpoint_cloud_fallback deny/opt-in, pace_cloud_fallback deny/opt-in, shed cloud deny/opt-in, finish_ok actual_engine JSON fields, and both platforms/codex mirrors; evidence=no-flag redispatch and pace call exit 1 after an engine_unavailable: line while the not-applicable guards still return 1, hetero deny still returns 1 on the path whose test already expects rc 1 and now asserts that prefix, opt-in hetero/redispatch/shed/pace printf actual_engine: before exec or the result JSON, finish_ok reads o.runner and o.model from the same $json object (resolve-dispatch-role-defaults 7/7, including the haiku actual_engine prefix and engine_unavailable deny), shed run showed actual_engine: codex/, forbidden gate files are untouched; conclusion=the three MUST-FIX items are met and no in-scope fail-open or mismatched engine line remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-wiaprh",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "c58d77242ebebadcb4e4b3ab87f6d9be1d9803f33c1aa61c65dea12d6dac19c8",
+      "head_sha": "c3732ff3b610797497b08353efbe665b2adc3d01"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "365f1259a18ea2004771f3f52b6af4b3134237bf",
+      "after": "4095f384ea8741bfb6fe1a85159284dfcd78d0ec"
+    },
+    {
+      "path": "scripts/resolve-dispatch.sh",
+      "mode": "100755",
+      "before": "627cbe9b8840116828a5d9cccebdfbeecffaa8bf",
+      "after": "f520eadf73f55a9b267eab10403afeb4967990ee"
+    }
+  ]
+}

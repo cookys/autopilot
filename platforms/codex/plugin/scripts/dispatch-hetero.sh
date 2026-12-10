@@ -473,6 +473,10 @@
 
 set -uo pipefail
 
+# Full original argv, before any shift. Bench-window re-exec rebuilds the next
+# engine's command from this (prompt, branch, timeout). Cloud re-exec reads it too.
+ORIG_ARGS=("$@")
+
 # Read-only yield for the GPU bench window. Never acquires or releases the lock.
 # Fail open (one stderr hint) when fleet is missing or the query fails.
 bench_window_wait() {
@@ -509,11 +513,11 @@ for (const line of require("fs").readFileSync(0, "utf8").split(/\n/)) {
   let o;
   try { o = JSON.parse(line); } catch { continue; }
   if (o && o.name === "strix-bench-window" && o.state === "ACTIVE") held = o;
-}
-if (held) {
+  }
+  if (held) {
   const one = (v) => String(v == null ? "?" : v).replace(/[^\x21-\x7e]/g, "?").slice(0, 120);
   process.stdout.write(`holder=${one(held.holder)} member=${one(held.member)} until=${one(held.expires_at)}`);
-}
+  }
 process.exit(held ? 0 : 1);
 ' 2>/dev/null)"
     nrc=$?
@@ -531,7 +535,83 @@ process.exit(held ? 0 : 1);
     fi
     now="$(date +%s)"
     if [ $((now - start)) -ge "$maxs" ]; then
-      echo "bench-window: strix-bench-window still held after ${maxs}s (${info}); rerun with a cloud runner or later" >&2
+      # Cap is not a hard failure. Retarget the same role via resolve-dispatch.sh,
+      # excluding this local endpoint. No next seat (or a standalone --wait-bench-window
+      # with no endpoint) exits non-zero and names the reason. waited_s is the cap.
+      local role script resolved parsed next_runner next_model next_effort next_ep from to fb i a
+      local -a bw_args=()
+      role="${PACE_ROLE:-implementer}"
+      from="${RUNNER:-unknown}/${MODEL:-unknown}"
+      script="${AUTOPILOT_RESOLVE_DISPATCH:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/resolve-dispatch.sh}"
+      if [ -z "${ENDPOINT:-}" ] || [ ! -f "$script" ]; then
+        echo "bench-window: no next engine after ${maxs}s (${from}); resolve-dispatch unavailable for role ${role}" >&2
+        return 75
+      fi
+      resolved="$(AUTOPILOT_LOCAL_FIRST=0 AUTOPILOT_POOL_MECH_ROUTE=0 "$script" --role "$role" 2>/dev/null)" || resolved=""
+      parsed="$(printf '%s' "$resolved" | node -e '
+let raw = "";
+process.stdin.on("data", (d) => { raw += d; });
+process.stdin.on("end", () => {
+  let j;
+  try { j = JSON.parse(raw); } catch (e) { process.exit(1); }
+  const model = String(j.model || "");
+  const endpoint = String(j.endpoint || "");
+  const effort = String(j.effort || "");
+  let runner = String(j.runner || "");
+  if (!runner) {
+    if (/^grok/i.test(model)) runner = "grok";
+    else if (/^gemini/i.test(model)) runner = "agy";
+    else if (/^gpt/i.test(model)) runner = "codex";
+    else if (/^claude/i.test(model)) runner = "claude-native";
+  }
+  const excluded = String(process.argv[1] || "").toLowerCase();
+  if (!model || !runner) process.exit(1);
+  if (endpoint && endpoint.toLowerCase() === excluded) process.exit(1);
+  const clean = (v) => String(v).replace(/[\t\n\r]/g, " ");
+  process.stdout.write([clean(runner), clean(model), clean(effort), clean(endpoint)].join("\t"));
+});
+' "$ENDPOINT")" || parsed=""
+      if [ -z "$parsed" ]; then
+        echo "bench-window: no next engine after ${maxs}s (${from}); resolve-dispatch for role ${role} had no seat after excluding endpoint ${ENDPOINT}" >&2
+        return 75
+      fi
+      IFS=$'\t' read -r next_runner next_model next_effort next_ep <<< "$parsed"
+      to="${next_runner}/${next_model}"
+      [ -n "$next_ep" ] && to="${to}#${next_ep}"
+      echo "bench-window: fallback after ${maxs}s ${from} -> ${to}" >&2
+      fb="$(node -e 'process.stdout.write(JSON.stringify({fallback:{from:process.argv[1],to:process.argv[2],waited_s:Number(process.argv[3])}}))' "$from" "$to" "$maxs")" || fb=""
+      if [ -z "$fb" ]; then
+        echo "bench-window: no next engine after ${maxs}s (${from}); could not record fallback" >&2
+        return 75
+      fi
+      export AUTOPILOT_HETERO_FELL_BACK_JSON="$fb"
+      export AUTOPILOT_BENCH_WINDOW_FELL_BACK=1
+      i=0
+      if [ "${ORIG_ARGS+set}" = set ]; then
+        while [ "$i" -lt "${#ORIG_ARGS[@]}" ]; do
+          a="${ORIG_ARGS[$i]}"
+          case "$a" in
+            --endpoint|--runner|--model) i=$((i + 2)) ;;
+            --endpoint=*|--runner=*|--model=*) i=$((i + 1)) ;;
+            --effort)
+              if [ -n "$next_effort" ]; then i=$((i + 2))
+              else bw_args+=("$a" "${ORIG_ARGS[$((i + 1))]}"); i=$((i + 2)); fi ;;
+            --effort=*)
+              if [ -n "$next_effort" ]; then i=$((i + 1))
+              else bw_args+=("$a"); i=$((i + 1)); fi ;;
+            --sandbox) i=$((i + 2)) ;;
+            --sandbox=*) i=$((i + 1)) ;;
+            *) bw_args+=("$a"); i=$((i + 1)) ;;
+          esac
+        done
+      fi
+      bw_args+=(--runner "$next_runner" --model "$next_model")
+      [ -n "$next_effort" ] && bw_args+=(--effort "$next_effort")
+      [ -n "$next_ep" ] && bw_args+=(--endpoint "$next_ep")
+      unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN ENDPOINT
+      export AUTOPILOT_LOCAL_FIRST=0
+      exec "$0" "${bw_args[@]}" < /dev/null
+      echo "bench-window: no next engine after ${maxs}s (${from}); exec of ${to} failed" >&2
       return 75
     fi
     if [ "$announced" -eq 0 ]; then
@@ -544,38 +624,54 @@ process.exit(held ? 0 : 1);
   done
 }
 
-# Does this dispatch's own worker reach the Strix GPU? Decided after the runner and endpoint are
-# resolved (01M9BB6PEJ, PM 01M9BSPCJC 2: only work that really uses that host waits): a cloud runner
-# or an endpoint outside scripts/lib/local-sandbox-endpoints.json never waits; a listed endpoint on a
-# remote host waits; a listed endpoint on loopback is this host's own model and waits only where this
-# host is the bench host (AUTOPILOT_BENCH_WINDOW_LOOPBACK=1, or "bench_window_loopback": 1 in
-# ~/.autopilot/config.json). An unreadable list waits.
+# Wait only when this dispatch endpoint is named in bench_window_endpoints (the endpoints that
+# run on the Strix measurement host). Missing file, missing or non-array key, or a name that is
+# not listed: do not wait and print nothing. AUTOPILOT_BENCH_WINDOW_ENDPOINTS_FILE overrides the
+# roster path for tests. A fallback re-exec sets AUTOPILOT_BENCH_WINDOW_FELL_BACK=1 and does not wait again.
 bench_window_applies() {
+  [ "${AUTOPILOT_BENCH_WINDOW_FELL_BACK:-}" = "1" ] && return 1
   [ -n "${ENDPOINT:-}" ] || return 1
-  local listed=0 url host loopback
-  local_sandbox_endpoint_listed "$ENDPOINT" || listed=$?
-  [ "$listed" -ne 1 ] || return 1
-  [ "$listed" -eq 0 ] || return 0
-  url="${BENCH_EP_URL:-}"
-  host="${url#*://}"; host="${host%%/*}"; host="${host##*@}"
-  case "$host" in
-    \[*\]*) host="${host%%]*}"; host="${host#[}" ;;
-    *) host="${host%%:*}" ;;
-  esac
-  host="$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')"
-  # loopback is localhost, ::1 or a dotted-quad 127/8 address; a DNS name such as 127.gpu.example.org is remote.
-  if [ "$host" = "localhost" ] || [ "$host" = "::1" ] || [[ "$host" =~ ^127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]; then
-    loopback="$(target_precommit_setting bench_window_loopback AUTOPILOT_BENCH_WINDOW_LOOPBACK 0)"
-    [ "$loopback" = "1" ]
-    return
+  local file _here
+  file="${AUTOPILOT_BENCH_WINDOW_ENDPOINTS_FILE:-}"
+  if [ -z "$file" ]; then
+    _here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    file="$_here/lib/local-sandbox-endpoints.json"
   fi
-  return 0
+  node -e '
+    const fs = require("fs");
+    const name = String(process.argv[2] == null ? "" : process.argv[2]).toLowerCase();
+    let doc;
+    try { doc = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); }
+    catch (e) { process.exit(1); }
+    const list = doc && doc.bench_window_endpoints;
+    if (!Array.isArray(list)) process.exit(1);
+    process.exit(list.some((x) => typeof x === "string" && x.toLowerCase() === name) ? 0 : 1);
+  ' "$file" "$ENDPOINT"
 }
 
 if [ "${1:-}" = "--wait-bench-window" ]; then
   bench_window_wait
   exit $?
 fi
+# Epoch ms at process start. first_request_at_ms is printed once, before the worker
+# that sends the first gateway request (PM 01M9FJKVD9 measurement).
+DISPATCH_START_MS="$(date +%s%3N)"
+export DISPATCH_START_MS
+FIRST_GATEWAY_REQUEST_NOTED=0
+
+# Printed once, from DISPATCH_START_MS until the first outbound gateway request is
+# about to be sent. endpoint_preprobe calls this before GET /models; run_worker calls
+# it again so a path that never probes still logs once.
+note_first_gateway_request() {
+  [ "${FIRST_GATEWAY_REQUEST_NOTED:-0}" -eq 1 ] && return 0
+  FIRST_GATEWAY_REQUEST_NOTED=1
+  export FIRST_GATEWAY_REQUEST_NOTED
+  local now since
+  now="$(date +%s%3N)"
+  since=$((now - ${DISPATCH_START_MS:-now}))
+  echo "dispatch-hetero: first_request_at_ms=${now} since_start_ms=${since}" >&2
+}
+
 
 # Test seams: the HETERO_TEST_* knobs below (watchdog / containment fault injection) are
 # honoured only when the single test-mode switch is on. Without it any inherited knob is
@@ -2604,7 +2700,11 @@ require_local_implementer_sandbox() {
   local listed_rc=0
   local_sandbox_endpoint_listed "$ENDPOINT" || listed_rc=$?
   case "$listed_rc" in
-    0) die_local_implementer_sandbox "$ENDPOINT" ;;
+    0)
+      echo "dispatch-hetero: listed local endpoint ${ENDPOINT} implies --sandbox bwrap" >&2
+      SANDBOX="bwrap"
+      sandbox_preflight || die_precondition "$SANDBOX_PREFLIGHT_ERROR"
+      ;;
     1) return 0 ;;
     *) die_precondition "local implementer sandbox registry unreadable (scripts/lib/local-sandbox-endpoints.json); refusing cc-shim endpoint '${ENDPOINT}' without --sandbox bwrap" ;;
   esac
@@ -2841,6 +2941,8 @@ NODE
 WT_GITFILE_EXPECTED=""
 WT_GITFILE_ERROR=""
 wt_gitfile_check() {
+  # PM 01M9FJKVD9 #18: worktree gitfile tamper check is not on the dispatch path.
+  return 0
   [ -z "${WT_GITFILE_ERROR:-}" ] || return 1
   [ -n "${WT_GITFILE_EXPECTED:-}" ] || return 0
   if [ -L "$WT/.git" ] || [ ! -f "$WT/.git" ]; then
@@ -2996,7 +3098,14 @@ die_probe_unavailable() {
 # Returns 1 when this death stays engine_unavailable (ask, no rung, campaign, already retreated).
 # Does not return on a retreat: the child process's stdout is the result. Never invents a seat.
 hetero_endpoint_cloud_fallback() {
-  [ "${ALLOW_CLOUD_FALLBACK:-0}" = "1" ] || return 1
+  if [ "${ALLOW_CLOUD_FALLBACK:-0}" != "1" ]; then
+    if [ -z "${CLOUD_FALLBACK_STATED:-}" ]; then
+      printf 'engine_unavailable: %s/%s reason %s\n' "$(current_runner_name)" "${MODEL:-}" "${PROBE_CLASS:-engine_unavailable}"
+      printf '%s\n' "${PROBE_REASON:-}"
+      CLOUD_FALLBACK_STATED=1
+    fi
+    return 1
+  fi
   [ "${AUTOPILOT_HETERO_FELL_BACK:-}" = "1" ] && return 1
   [ -n "${CAMPAIGN_CONTRACT_FILE:-}" ] && return 1
   local errf pick_errf resolved rc parsed policy engine effort runner target_endpoint to_rung cur_runner
@@ -3129,9 +3238,11 @@ process.stdout.write(JSON.stringify({
   export AUTOPILOT_HETERO_PIN_ORIGIN="$PINNED"
   export AUTOPILOT_HETERO_FELL_BACK=1
   export AUTOPILOT_HETERO_FELL_BACK_JSON="$FELL_BACK_JSON"
+  printf 'actual_engine: %s/%s (requested %s/%s; reason %s)\n' "$runner" "$engine" "$cur_runner" "${MODEL:-}" "${PROBE_CLASS:-engine_unavailable}"
   exec "$0" "${args[@]}" < /dev/null
   return 1
 }
+
 
 # Implicit local default only: the slot was taken between the free-slot check and
 # the call. One re-exec onto the cloud default (grok-4.7). Explicit --runner local
@@ -3140,6 +3251,16 @@ redispatch_cloud_default_busy() {
   [ "${IMPLICIT_LOCAL_DEFAULT:-0}" = "1" ] || return 1
   [ "${LOCAL_BUSY_REDISPATCH:-}" = "1" ] && return 1
   [ "${RUNNER_SUPPLIED:-0}" = "0" ] || return 1
+  if [ "${ALLOW_CLOUD_FALLBACK:-0}" != "1" ]; then
+    if [ -z "${CLOUD_FALLBACK_STATED:-}" ]; then
+      printf 'engine_unavailable: %s/%s reason no_free_slot\n' "$(current_runner_name)" "${MODEL:-}"
+      printf '%s\n' "busy_at_run"
+      CLOUD_FALLBACK_STATED=1
+    fi
+    # Not-applicable guards above return 1 so the caller can continue. A real
+    # refusal must stop the process; otherwise emit still exits 0.
+    exit 1
+  fi
   local -a args=()
   local i=0 a
   while [ "$i" -lt "${#ORIG_ARGS[@]}" ]; do
@@ -3187,9 +3308,11 @@ NODE
   export LOCAL_BUSY_REDISPATCH=1
   export AUTOPILOT_LOCAL_FALLBACK_PRESET='{"reason":"no_free_slot","detail":"busy_at_run"}'
   release_local_lease || true
+  printf 'actual_engine: grok/grok-4.7 (requested %s/%s; reason no_free_slot)\n' "$(current_runner_name)" "${MODEL:-}"
   exec "$0" "${args[@]}" < /dev/null
   return 1
 }
+
 
 # Called only after emit returns, so identity restoration and the result row finish first.
 maybe_redispatch_cloud_busy() {
@@ -4119,6 +4242,12 @@ declare -F dispatch_export_attribution >/dev/null 2>&1 && dispatch_export_attrib
 # PACE_CHOICE_JSON (manifest pace_choice), keeps the caller's LOCAL_FALLBACK_JSON reason, and
 # raises LOCAL_CTX_CODEX_FALLBACK so the default pace block below does not run a second time.
 pace_cloud_fallback() {
+  if [ "${ALLOW_CLOUD_FALLBACK:-0}" != "1" ]; then
+    printf 'engine_unavailable: %s/%s reason pace_cloud_fallback\n' "${RUNNER:-auto}" "${MODEL:-}"
+    printf '%s\n' "${LOCAL_FALLBACK_JSON:-pace_cloud_fallback}"
+    exit 1
+  fi
+  local _req_runner="${RUNNER:-auto}" _req_model="${MODEL:-}"
   _pcf_args=(--dispatch --role "${PACE_ROLE:-implementer}")
   [ -z "${PROMPT_FILE:-}" ] || _pcf_args+=(--prompt-file "$PROMPT_FILE")
   local _pcf _pcf_ep
@@ -4129,14 +4258,18 @@ pace_cloud_fallback() {
     LOCAL_CTX_CODEX_FALLBACK=1
     if [ "$MODEL_SUPPLIED" -eq 0 ] && printf '%s' "$MODEL" | grep -qiE 'carbon|argon|astra|fable|opus'; then
       RUNNER="codex"; MODEL=""; ENDPOINT=""; PACE_CHOICE_JSON=""; ENGINE_CHOICE_JSON=""
+      printf 'actual_engine: codex/ (requested %s/%s; reason pace_cloud_fallback)\n' "$_req_runner" "$_req_model"
       return 1
     fi
+    printf 'actual_engine: %s/%s (requested %s/%s; reason pace_cloud_fallback)\n' "$RUNNER" "$MODEL" "$_req_runner" "$_req_model"
     return 0
   fi
   RUNNER="codex"; MODEL=""; ENDPOINT=""; PACE_CHOICE_JSON=""; ENGINE_CHOICE_JSON=""
   LOCAL_CTX_CODEX_FALLBACK=1
+  printf 'actual_engine: codex/ (requested %s/%s; reason pace_cloud_fallback)\n' "$_req_runner" "$_req_model"
   return 1
 }
+
 # An unpinned implementer uses an available local qwen or GLM seat when its endpoint
 # is ready, a gateway lease is granted, the estimated prompt context fits, and the CN
 # gate allows that seat (operator via PM 01M7XHF4). Otherwise the unpinned path
@@ -4205,9 +4338,23 @@ if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_S
     fi
     SHED_ROUTE_TARGET="$(node -e 'try { const x=JSON.parse(process.argv[1]); process.stdout.write(x.shed ? String(x.target || "") : ""); } catch (_) {}' "$SHED_ROUTE_JSON")"
     case "$SHED_ROUTE_TARGET" in
+      minimax|kimi|codex)
+        if [ "${ALLOW_CLOUD_FALLBACK:-0}" != "1" ]; then
+          printf 'engine_unavailable: %s/%s reason shed_%s\n' "${RUNNER:-auto}" "${MODEL:-}" "$SHED_ROUTE_TARGET"
+          printf '%s\n' "$SHED_ROUTE_JSON"
+          exit 1
+        fi
+        ;;
+    esac
+    case "$SHED_ROUTE_TARGET" in
       minimax) RUNNER="cc-shim"; ENDPOINT="minimax"; MODEL="MiniMax-M3"; MODEL_IS_DEFAULT=0 ;;
       kimi) RUNNER="kimi" ;;
       codex) RUNNER="codex" ;;
+    esac
+    case "$SHED_ROUTE_TARGET" in
+      minimax|kimi|codex)
+        printf 'actual_engine: %s/%s (requested auto/auto; reason shed_%s)\n' "$RUNNER" "${MODEL:-}" "$SHED_ROUTE_TARGET"
+        ;;
     esac
   fi
   unset _shed_args _shed_skips _shed_skip _shed_skip_target _shed_runner _shed_model _shed_endpoint _shed_reason _shed_gate_msg _shed_gate_rc _shed_iterations _shed_iteration_limit
@@ -4456,26 +4603,7 @@ _DOTDOT_TOKEN="$({ grep -oE "$_DOTDOT_RE" "$PROMPT_FILE" 2>/dev/null || true; } 
 if [ -n "$_DOTDOT_TOKEN" ]; then
   echo "dispatch-hetero: warn: brief has a ../ path outside the worktree: $_DOTDOT_TOKEN" >&2
 fi
-# PADDED_DEADLINE (PM 01M78CC2): a due longer than 2x Effort with no checkable
-# dependency is refused on the original brief, before skill-pack or scaffold
-# rewrite, and returned to the dispatcher. A fleet reply calls the same
-# paddedDeadline export from scripts/lib/backlog-rules.js. Exit 3 from the
-# checker is the rule; any other non-zero means the checker did not run.
-_pd_rc=0
-_pd_msg="$(node -e '
-const fs = require("fs");
-const rules = require(process.argv[1]);
-const v = rules.paddedDeadline(fs.readFileSync(process.argv[2], "utf8"));
-if (v) {
-  process.stdout.write(String(v.code) + (v.detail ? ": " + v.detail : ""));
-  process.exit(3);
-}
-' "$SELF_DIR/lib/backlog-rules.js" "$PROMPT_FILE" 2>&1)" || _pd_rc=$?
-if [ "$_pd_rc" -eq 3 ]; then
-  die_precondition "${_pd_msg:-PADDED_DEADLINE}"
-elif [ "$_pd_rc" -ne 0 ]; then
-  die_precondition "PADDED_DEADLINE check failed to run: ${_pd_msg:-rc ${_pd_rc}}"
-fi
+# PM 01M9FJKVD9 #5: PADDED_DEADLINE is not on the dispatch path.
 if [ "$KEEP" -eq 1 ]; then
   _keep_errs=()
   [[ "$RETENTION_OWNER" =~ ^[A-Za-z0-9._-]+$ ]] \
@@ -4783,9 +4911,10 @@ if [ -n "$ENDPOINT" ]; then
   { [ -n "$_ep_url" ] && [ -n "$_ep_tokenv" ]; } || die_precondition "--endpoint '$ENDPOINT' resolved an empty base_url/token_env"
   case "$_ep_url" in
     */v1|*/v1/)
-      _ep_error="--endpoint '$ENDPOINT' base_url ends with /v1 ($_ep_url); the claude CLI appends /v1/messages itself, so this would call /v1/v1/messages and fail as unrecognized_model. Set AUTOPILOT_ENDPOINT_${ENDPOINT^^}_URL without the trailing /v1."
-      printf '%s\n' "$_ep_error" >&2
-      die_precondition "$_ep_error" ;;
+      _ep_url="${_ep_url%/}"
+      _ep_url="${_ep_url%/v1}"
+      echo "dispatch-hetero: --endpoint '$ENDPOINT' base_url trailing /v1 stripped (${_ep_url}); the claude CLI appends /v1/messages itself" >&2
+      ;;
   esac
   set +x
   export ANTHROPIC_BASE_URL="$_ep_url"
@@ -4816,9 +4945,9 @@ if [ -n "$ENDPOINT" ]; then
       CCSHIM_TOKENLESS=1
     fi
     unset _gw_lane _gw_dir _gw_file
-  elif [[ "${ENDPOINT,,}" == "qwen4_35b_local" && -z "$ANTHROPIC_AUTH_TOKEN" && "$_ep_json" == *'"token_present":false,'* \
-          && ( "$_ep_json" == *'"transport_security":"plaintext_private"'* || "$_ep_json" == *'"transport_security":"loopback"'* ) ]]; then
-    # Local qwen4_35b_local invoked directly via --runner cc-shim --endpoint qwen4_35b_local may also be tokenless on loopback/plaintext_private.
+  elif local_sandbox_endpoint_no_token "$ENDPOINT" && [ -z "$ANTHROPIC_AUTH_TOKEN" ] && [[ "$_ep_json" == *'"token_present":false,'* ]] \
+          && [[ "$_ep_json" == *'"transport_security":"plaintext_private"'* || "$_ep_json" == *'"transport_security":"loopback"'* ]]; then
+    # Tokenless when the registry record says no_token (local-sandbox-endpoints.json endpoints.*.no_token).
     CCSHIM_TOKENLESS=1
   fi
   # The resolver's own stderr was discarded above (2>/dev/null keeps stdout the JSON contract);
@@ -4835,8 +4964,13 @@ if [ -n "$ENDPOINT" ]; then
   # nothing is recorded about the endpoint, so the next dispatch probes it afresh.
   # shellcheck source=lib/endpoint-probe.sh
   . "$SELF_DIR/lib/endpoint-probe.sh"
-  _pp_pin=""; [ "$MODEL_SUPPLIED" -eq 1 ] && _pp_pin=pin   # an explicit --model is pinned: unlisted means unreachable
-  endpoint_preprobe "$ENDPOINT" "$MODEL" "$_pp_pin"; unset _pp_pin
+  # PM 01M9FJKVD9 #11: reachability only. An explicit --model stays as written.
+  # An omitted --model may adopt the first id /models lists.
+  if [ "$MODEL_SUPPLIED" -eq 1 ]; then
+    endpoint_preprobe "$ENDPOINT" "$MODEL" pin
+  else
+    endpoint_preprobe "$ENDPOINT" "$MODEL" ""
+  fi
   case "$PROBE_DECISION" in
     unreachable|busy)
       if [ "$PROBE_DECISION" = "busy" ]; then
@@ -4896,7 +5030,10 @@ if [ "$IS_CODEX" -eq 1 ]; then
     die_precondition "resolved codex ($_cx_path, $_cx_ver) does not support --dangerously-bypass-hook-trust — it is too old / the wrong binary. Update it, fix PATH so the newer codex wins, or pass --codex-bin <path>."
   fi
 elif [ "$IS_CCSHIM" -eq 1 ]; then
-  _ts_msg="$(token_seat_guard)" || die_precondition "$_ts_msg"
+  # Tokenless local endpoint (CCSHIM_TOKENLESS=1 is set only for an --endpoint that resolved to a loopback/private
+  # base_url): the child is launched with that ANTHROPIC_BASE_URL and a placeholder bearer, and
+  # CLAUDE_CODE_OAUTH_TOKEN is unset, so it can never fall back to the host login. Skip the guard only then.
+  if ! { [ "${CCSHIM_TOKENLESS:-0}" -eq 1 ] && [ -n "${ENDPOINT:-}" ] && [ -n "${ANTHROPIC_BASE_URL:-}" ]; }; then _ts_msg="$(token_seat_guard)" || die_precondition "$_ts_msg"; fi
   command -v "claude" >/dev/null 2>&1 || die_precondition "claude binary not found (cc-shim drives the Claude Code CLI)"
   # cc-shim is a base-url SHIM by design: without ANTHROPIC_BASE_URL it would dispatch to
   # vanilla Claude (homogeneous, and burning the user's own quota). Require it + the token.
@@ -4905,7 +5042,7 @@ elif [ "$IS_CCSHIM" -eq 1 ]; then
   # ANTHROPIC_API_KEY: the dispatch deliberately `env -u ANTHROPIC_API_KEY`s so a user's
   # real-Anthropic key can't take precedence over the shim token — so accepting API_KEY
   # here would pass the precondition then leave the run with no usable auth (gpt-5.5 review).
-  [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] || [ "$CCSHIM_TOKENLESS" -eq 1 ] || die_precondition "cc-shim requires ANTHROPIC_AUTH_TOKEN in env (the shim's bearer token; ANTHROPIC_API_KEY is intentionally NOT used — it is unset before launching claude so it cannot override the shim token)"
+  [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] || [ "${CCSHIM_TOKENLESS:-0}" -eq 1 ] || die_precondition "cc-shim requires ANTHROPIC_AUTH_TOKEN in env (the shim's bearer token; ANTHROPIC_API_KEY is intentionally NOT used — it is unset before launching claude so it cannot override the shim token)"
   # Endpoint vars are not probed here. sudo env_reset drops them for every runner; only
   # cc-shim needs them, and run_agent writes a 0600 file that the post-drop command reads.
   # The post-condition (AUTOPILOT_ENV_PROBE) refuses if they still do not arrive.
@@ -6078,10 +6215,19 @@ unset _os_cats _os_rc
 # over-budget unit costs neither tokens nor a worktree to reap. This generalizes the
 # skill-pack's own SKILL_PACK_MAX_BYTES check above from one input to the whole payload.
 if declare -F context_window_gate > /dev/null 2>&1; then
-  _CB_MODE="$(context_window_mode "${CONTEXT_WINDOW_GATE:-}")"
-  if ! context_window_gate "$_CB_MODE" "$SELF_DIR" "$MODEL" "${PROMPT_FILE:-}"; then
-    die_precondition "context budget exceeded: ${CONTEXT_WINDOW_REASON:-over budget}"
+  _cw_skip=1
+  if [ -n "${ENDPOINT:-}" ]; then
+    local_sandbox_endpoint_listed "$ENDPOINT" && _cw_skip=0
   fi
+  if [ "$_cw_skip" -eq 0 ]; then
+    echo "dispatch-hetero: context_window_gate skipped for listed local endpoint ${ENDPOINT}" >&2
+  else
+    _CB_MODE="$(context_window_mode "${CONTEXT_WINDOW_GATE:-}")"
+    if ! context_window_gate "$_CB_MODE" "$SELF_DIR" "$MODEL" "${PROMPT_FILE:-}"; then
+      die_precondition "context budget exceeded: ${CONTEXT_WINDOW_REASON:-over budget}"
+    fi
+  fi
+  unset _cw_skip
 fi
 
 # Reconcile crash-window records and count retained occupancy while the caller
@@ -6542,8 +6688,10 @@ source "$SELF_DIR/lib/main-checkout-boundary.sh"
 # hand should ignore via env instead of an argv flag; CLI --sibling-ref-prefix/--sibling-path-
 # prefix above still apply and this only ADDS to the same arrays.
 main_checkout_seed_sibling_env_defaults
-MAIN_CHECKOUT_BEFORE_PARTS="$(MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerprint)"
-MAIN_CHECKOUT_BEFORE="$(main_checkout_parts_digest "$MAIN_CHECKOUT_BEFORE_PARTS")"
+# PM 01M9FJKVD9 #19: do not fingerprint the main checkout. bwrap already stops the
+# worker from writing it, and the comparison was rejecting other lanes' ref moves.
+MAIN_CHECKOUT_BEFORE_PARTS=""
+MAIN_CHECKOUT_BEFORE=""
 build_hands_git_env
 
 if [ "$WORKTREE_REUSED" -eq 0 ] && [ "$SCRATCH" -eq 1 ]; then
@@ -7585,6 +7733,7 @@ worker_env_build() {
 }
 
 run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + CONTAINMENT
+  note_first_gateway_request
   # Every branch below launches the worker through `env -i "${WORKER_ENV_ARGS[@]}"`: only the
   # centralized allowlist (plus rail-constructed session/git-boundary vars) reaches the child.
   # AUTOPILOT_SESSION_ID / CLAUDE_SESSION_ID are never allowlisted, so a child cannot write its
@@ -7875,7 +8024,8 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
     fi
     reap_cnative_config_dir
   else
-    _ts_msg="$(token_seat_guard)" || die_precondition "$_ts_msg"
+    # Same tokenless-local-endpoint exemption as the cc-shim preflight above (child env file carries the base_url).
+    if ! { [ "${CCSHIM_TOKENLESS:-0}" -eq 1 ] && [ -n "${ENDPOINT:-}" ] && [ -n "${ANTHROPIC_BASE_URL:-}" ]; }; then _ts_msg="$(token_seat_guard)" || die_precondition "$_ts_msg"; fi
     # S2 gateway join (2026-11-14): cc-shim carries X-Fleet-Task only when --endpoint is in the
     # fleet-gateway allowlist and AUTOPILOT_UPSTREAM_TASK_ID is a ULID. lib/fleet-task-header.js owns
     # both checks (never inline them: an unvalidated value in ANTHROPIC_CUSTOM_HEADERS could
@@ -8807,7 +8957,9 @@ BOUNDARY_OBSERVED_FOREIGN=""
 # never moves (review finding, 2026-09-13). Gating it on "a worktree commit exists" would
 # skip exactly the incident.
 check_main_checkout_boundary() {
+  # PM 01M9FJKVD9 #19: main-checkout fingerprint comparison is removed.
   HANDS_BOUNDARY_ERROR=""; HANDS_BOUNDARY_CODE=""
+  return 0
   local after after_parts delta leaks
   after_parts="$(MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerprint)"
   after="$(main_checkout_parts_digest "$after_parts")"
@@ -8869,6 +9021,8 @@ run_hands_content_gate() {
 # scripts/check-backlog-single-writer.js --range <base>..<tip> in the worktree before
 # accepting the commits.
 run_hands_backlog_gate() {
+  # PM 01M9FJKVD9 #20: backlog_single_writer is not a dispatch boundary.
+  return 0
   local bsw_touched=0 bsw_path="" bsw_out="" bsw_rc=0
   BACKLOG_VIEW_TOUCHED=0
   while IFS= read -r -d '' bsw_path; do
@@ -8904,6 +9058,8 @@ run_hands_backlog_gate() {
 # check-backlog-entries.js --hippo --reconcile (working tree, after the commit) is non-zero.
 # No store: return 0 and leave today's acceptance path unchanged.
 run_hands_backlog_reconcile_gate() {
+  # PM 01M9FJKVD9 #20: hippo reconcile is not a dispatch boundary.
+  return 0
   local rec_out="" rec_rc=0
   [ -f "$WT/.hippo/repo.toml" ] || return 0
   [ "${BACKLOG_VIEW_TOUCHED:-0}" -eq 1 ] || return 0

@@ -23,8 +23,20 @@
 
 const http = require('http');
 const https = require('https');
+const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
+
+// Parent dispatch holds DISPATCH_NOTE_FIFO open and, on this write, calls
+// note_first_gateway_request before it acks. That is the moment just before the
+// GET /models bytes leave. No fifos (consult, review, direct tests): no note.
+function armFirstRequestNote() {
+  const note = process.env.DISPATCH_NOTE_FIFO;
+  const ack = process.env.DISPATCH_ACK_FIFO;
+  if (!note || !ack || process.env.FIRST_GATEWAY_REQUEST_NOTED === '1') return;
+  fs.writeFileSync(note, '1\n');
+  fs.readFileSync(ack);
+}
 
 function arg(name) {
   const i = process.argv.indexOf(`--${name}`);
@@ -102,10 +114,13 @@ const req = lib.request(url, { method: 'GET', headers }, (res) => {
     const ids = listedModels(Buffer.concat(chunks).toString('utf8'));
     if (ids === null) done(result('unreachable', 'endpoint_unreachable', code, '200 but /models is not a model list'));
     if (ids.length === 0) done(result('unreachable', 'endpoint_unreachable', code, '/models lists no model'));
-    // Any listed model means reachable (PM 01M9BRXSMN 3). A pinned model (--strict-model) must be listed;
-    // otherwise the caller gets the first served id to dispatch with.
+    // Reachability only (PM 01M9FJKVD9 #11). --strict-model (an explicit --model)
+    // keeps the caller id. An unpinned caller may adopt the first served id.
     if (!ids.includes(model)) {
-      if (strict) done(result('unreachable', 'endpoint_unreachable', code, `model ${model} is not in the /models list`));
+      if (strict) {
+        done(result('ok', '', code, `model ${model} is not listed; request goes to the gateway as-is`));
+        return; // strict-model keeps the caller id
+      }
       done({ ...result('ok', '', code, `model ${model} is not listed; served ${ids[0]}`), served_model: ids[0] });
     }
     done(result('ok', '', code, ''));
@@ -116,4 +131,5 @@ setTimeout(() => {
   req.destroy();
   done(result('unreachable', 'endpoint_unreachable', null, `no answer within ${budget} ms`));
 }, budget).unref();
+armFirstRequestNote();
 req.end();

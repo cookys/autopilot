@@ -750,6 +750,11 @@
    "path": "platforms/codex/plugin/evals/foreman-eval-sandbox.js",
    "category": "home_path",
    "reason": "sandbox-internal fixed HOME of the foreman eval bwrap sandbox, not a personal path; rewriting it to $HOME broke the canary probe (canary-missing)"
+  },
+  {
+   "path": "scripts/engine-qualify-impl-hardening.test.js",
+   "category": "private_ip",
+   "reason": "test fixture: a LAN endpoint URL must be private-range for the supplier preflight local/LAN path; the address is a placeholder"
   }
  ]
 }

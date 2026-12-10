@@ -13,7 +13,8 @@ fs.mkdirSync(path.join(home, '.claude', 'projects'), { recursive: true });
 fs.mkdirSync(path.join(operator, '.claude'), { recursive: true });
 fs.mkdirSync(cwd, { recursive: true });
 const ownHash = cwd.replace(/[^a-zA-Z0-9]/g, '-');
-const env = { HOME: home, AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(temp, 'homes'), CLAUDE_PROJECT_DIR: cwd };
+const env = { AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*', HOME: home, AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(temp, 'homes'), CLAUDE_PROJECT_DIR: cwd };
+process.env.AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS = '*';
 const { handle, expand } = require('./claude-home-read-guard.js');
 function call(tool_name, tool_input, extraEnv = {}, cwdOverride = cwd) {
   const old = {};
@@ -971,4 +972,121 @@ test('narrowing: required deny cases, builtin redirections, and fail-closed bare
   const repo = path.resolve(__dirname, '..');
   allowed(call('Bash', { command: 'bash scripts/resolve-knowledge-routing.sh' }, {}, repo));
   allowed(call('Bash', { command: 'bash scripts/resolve-dispatch.sh --help' }, {}, repo));
+});
+
+// Seat-scope: only red-line accounts have their own config dir fully protected. Any other account may read its
+// own config dir (never credential-named files, never writes). Sandbox HOME basename is "seat".
+const NOT_LISTED = { AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: 'someone-else' };
+const LISTED = { AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: 'seat' };
+test('seat-scope a: account not on the red-line list may read its own config dir projects', () => {
+  fs.writeFileSync(path.join(home, '.claude', 'projects', 'own-note.jsonl'), '{}\n');
+  allowed(call('Read', { file_path: `${home}/.claude/projects/-elsewhere/abc.jsonl` }, NOT_LISTED));
+  allowed(call('Read', { file_path: `${home}/.claude/settings.json` }, NOT_LISTED));
+  allowed(call('Bash', { command: `cat ${home}/.claude/projects/own-note.jsonl` }, NOT_LISTED));
+  // another account's config dir stays a red line
+  denied(call('Read', { file_path: `${operator}/.claude/settings.json` }, NOT_LISTED));
+});
+test('seat-scope b: account on the red-line list is blocked from its own config dir', () => {
+  denied(call('Read', { file_path: `${home}/.claude/settings.json` }, LISTED));
+  denied(call('Read', { file_path: `${home}/.claude/projects/-elsewhere/abc.jsonl` }, LISTED));
+  denied(call('Bash', { command: `cat ${home}/.claude/settings.json` }, LISTED));
+});
+test('seat-scope c: credential files are blocked for every account', () => {
+  fs.writeFileSync(path.join(home, '.claude', '.credentials.json'), '{}\n');
+  for (const extra of [NOT_LISTED, LISTED, { AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*' }]) {
+    denied(call('Read', { file_path: `${home}/.claude/.credentials.json` }, extra));
+    denied(call('Bash', { command: `cat ${home}/.claude/.credentials.json` }, extra));
+    denied(call('Bash', { command: 'cat ~/.claude/.credentials.json' }, extra));
+  }
+});
+test('seat-scope d: name-only glob listings from the home dir are allowed for listed and unlisted accounts', () => {
+  for (const extra of [NOT_LISTED, LISTED]) {
+    for (const command of ['ls *.claude', 'ls ~/*', 'ls ~/?claude']) {
+      allowed(call('Bash', { command }, extra, home));
+    }
+  }
+});
+test('seat-scope e: writes into the own config dir are blocked for every account', () => {
+  for (const extra of [NOT_LISTED, LISTED]) {
+    denied(call('Write', { file_path: `${home}/.claude/settings.json`, content: 'x' }, extra));
+    denied(call('Edit', { file_path: `${home}/.claude/settings.json`, old_string: 'a', new_string: 'b' }, extra));
+    denied(call('Bash', { command: `echo x > ${home}/.claude/settings.json` }, extra));
+  }
+});
+
+// Real misfire shapes reported by ops: globs / brace expansion / seat-home find whose endpoint is not a config dir.
+test('seat-scope f: real misfire shapes allowed (glob in bin dir, log glob, brace list, user-segment star, seat-home find)', () => {
+  const ph = (rel) => { const p = path.join(temp, rel); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, 'x\n'); };
+  ph('live/hangar/bin/proc-stop-owned.sh'); ph('root/hangar-ts/a.log'); ph('wt/x/a.js'); ph('wt/x/b.js');
+  fs.mkdirSync(path.join(temp, 'homes', 'infra', 'projects', 'local-llm-gateway'), { recursive: true });
+  for (const extra of [NOT_LISTED, LISTED, { AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*' }]) {
+    allowed(call('Bash', { command: `ls ${temp}/live/hangar/bin/proc-stop-owned*` }, extra));
+    allowed(call('Bash', { command: `tail ${temp}/root/hangar-ts/*.log` }, extra));
+    allowed(call('Bash', { command: `cat ${temp}/wt/x/{a.js,b.js}` }, extra));
+    allowed(call('Bash', { command: `ls ${temp}/homes/*/projects/local-llm-gateway` }, extra));
+  }
+  // 5: fleet seat account (not on the list) lists names in its own home
+  allowed(call('Bash', { command: `find ${home} -name x` }, NOT_LISTED));
+});
+test('seat-scope g: narrowing keeps explicit config-dir globs, credential reads, find -exec readers and listed own dir blocked', () => {
+  for (const extra of [NOT_LISTED, LISTED]) {
+    denied(call('Bash', { command: `ls ${temp}/homes/*/.claude` }, extra));
+    denied(call('Bash', { command: `cat ${operator}/.claude/settings.json` }, extra));
+    denied(call('Bash', { command: `find ${home} -name .credentials.json -exec cat {} +` }, extra));
+    denied(call('Bash', { command: `cat ${home}/.claude/.credentials.json` }, extra));
+  }
+  denied(call('Bash', { command: `find ${operator} -name x` }, NOT_LISTED));
+  denied(call('Bash', { command: `find ${home} -name x` }, LISTED));
+  denied(call('Bash', { command: `find ${home} -name x -exec cat {} +` }, NOT_LISTED));
+});
+
+// Review own-seat-cred-descendant: the own config dir (and subdirs) is never readable as a directory; in-tree
+// globs, recursive readers and find -exec stay blocked. Single non-credential files and `ls` names stay allowed.
+test('seat-scope h: own config dir, in-tree globs and recursive readers are denied; single files and ls names allowed', () => {
+  const c = `${home}/.claude`;
+  fs.writeFileSync(path.join(c, '.credentials.json'), '{}\n');
+  fs.mkdirSync(path.join(c, 'projects', 'sub'), { recursive: true });
+  fs.writeFileSync(path.join(c, 'projects', 'sub', 'credentials.json'), '{}\n');
+  fs.writeFileSync(path.join(c, 'projects', 'own-note.jsonl'), '{}\n');
+  for (const command of [
+    `cat ${c}/.*`, `cat ${c}/*token*`, `cat ${c}/**/credentials.json`, `cat ${c}/projects/*/credentials.json`,
+    `grep -r x ${c}`, `rg x ${c}`, `find ${c} -exec cat {} +`, `find ${c} -name x -exec grep -r x {} +`,
+    `tar cf - ${c}`, `tar cf - ${c}/projects`, `cat ${c}`, `grep -r x ${c}/projects`, `ls -R ${c}`,
+    `cd ${c} && cat .*`, `cd ${c} && cat *token*`,
+  ]) denied(call('Bash', { command }, NOT_LISTED));
+  allowed(call('Bash', { command: `cat ${c}/projects/own-note.jsonl` }, NOT_LISTED));
+  allowed(call('Bash', { command: `cat ${c}/settings.json` }, NOT_LISTED));
+  allowed(call('Bash', { command: `ls ${c}/projects` }, NOT_LISTED));
+  allowed(call('Bash', { command: `ls ${c}` }, NOT_LISTED));
+});
+test('seat-scope i: find over the own home lists names only; it cannot read content or write files', () => {
+  allowed(call('Bash', { command: `find ${home} -name x -print` }, NOT_LISTED));
+  for (const command of [`find ${home} -name x -fprint /tmp/o`, `find ${home} -exec cat {} +`, `find ${home} -execdir cat {} ;`, `find ${home} -ok cat {} ;`])
+    denied(call('Bash', { command }, NOT_LISTED));
+});
+
+// Review shell-dotglob-bypass / names-only-composed-read: dotglob makes a bare `*` match dot-names, and the names-only
+// exemptions (ls of own config dir, find over own home) never apply when stdout feeds another command.
+test('seat-scope j: dotglob and piped/substituted names-only listings are denied; plain ones stay allowed', () => {
+  const c = `${home}/.claude`;
+  const homes = `${temp}/homes`;
+  for (const command of [
+    `shopt -s dotglob; cat ${homes}/*/*`, `set -o dotglob; cat ${homes}/*/*`,
+    `shopt -s nullglob dotglob; cat ${homes}/*/*`, `shopt -s dotglob && cat ${homes}/*/*`,
+  ]) denied(call('Bash', { command }, NOT_LISTED));
+  // Review dotglob-judged-too-late: a glob only inside a substitution must see the outer dotglob.
+  // Known limit (PM 01M9FX644Z, ruling A): a double-quoted "$(echo <glob>)" fed to a reader is not caught; the boundary is the sandbox.
+  for (const command of [
+    `shopt -s dotglob; x="$(cat ${homes}/*/*)"`, `shopt -s dotglob; cat $(printf %s ${homes}/*/*)`, `shopt -s dotglob; cat \`echo ${homes}/*/*\``,
+  ]) assert.equal(call('Bash', { command }, NOT_LISTED)?.hookSpecificOutput?.permissionDecision, 'deny', command);
+  denied(call('Bash', { command: `cat ${homes}/*/*` }, { ...NOT_LISTED, BASHOPTS: 'dotglob' }));
+  denied(call('Bash', { command: `cat ${homes}/*/*` }, { ...NOT_LISTED, SHELLOPTS: 'braceexpand:dotglob' }));
+  for (const command of [
+    `find ${home} -type f -print | xargs cat`, `find $HOME -type f -print | xargs cat`,
+    `ls ${c} | xargs cat`, `cat $(ls ${c})`, `cat \`ls ${c}\``, `cat <(ls ${c})`,
+    `find ${home} -name x | xargs cat`, `ls ${c}/projects | xargs cat`,
+  ]) denied(call('Bash', { command }, { ...NOT_LISTED, HOME: home }));
+  allowed(call('Bash', { command: `ls ${c}` }, NOT_LISTED));
+  allowed(call('Bash', { command: `find ${home} -name x -print` }, NOT_LISTED));
+  allowed(call('Bash', { command: `echo 'a|b'; ls ${c}` }, NOT_LISTED));
 });

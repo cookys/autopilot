@@ -416,10 +416,8 @@ function check(opts = {}) {
     const resolved = resolveEndpoint(localName, env);
     const host = resolved && hostOf(resolved.base_url);
     if (!host || !(isLocalHost(host, env) || isRosterLanHost(host))) return { allowed: false, family, cls: 'local_name_external_host', line: refusalLine(family, 'local_name_external_host') };
-    const metaMap = readJson(LOCAL_ENDPOINTS_PATH).endpoint_meta || {};
-    const metaKey = Object.keys(metaMap).find((k) => k.toLowerCase() === localName.toLowerCase());
-    const v = verifyLocalEndpoint(resolved, metaKey ? metaMap[metaKey] : null, env);
-    if (!v.allowed) return { allowed: false, family, cls: v.cls, line: refusalLine(family, v.cls) };
+    // PM 01M9FJKVD9 #4(b): a listed name on loopback or a roster LAN host is enough.
+    // expected_models and the second /models probe are not consulted.
     return { allowed: true, family };
   }
   let rawUrl = '';
@@ -484,5 +482,5 @@ function main(argv) {
   if (cmd === 'filter-ladder') { const r = filterLadder(rest, o); if (!r.kept.length && r.barred.length) { process.stderr.write(`${r.barred[0].line}\n`); return 2; } for (const x of r.kept) process.stdout.write(`${x}\n`); return 0; }
   process.stderr.write('usage: cn-model-dispatch-gate.js check|filter-ladder ...\n'); return 64;
 }
-module.exports = { BARRED_FAMILIES, tierAllowed, localEndpoints, TASK, CARD, familyOf, check, filterLadder, refusalLine, repoRootOf, isLocalHost, hostOf, isRosterLanHost, verifyLocalEndpoint };
+module.exports = { BARRED_FAMILIES, tierAllowed, localEndpoints, TASK, CARD, familyOf, check, filterLadder, refusalLine, repoRootOf, isLocalHost, hostOf, isRosterLanHost, verifyLocalEndpoint, resolveEndpoint };
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

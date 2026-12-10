@@ -367,15 +367,7 @@ so the supply is real, but the authorization must be mechanical).
 
 ### Dispatching the foreman (the P0-verified mechanism)
 
-Depth-0 opens the foreman with `bash scripts/dispatch-hetero.sh --runner grok --model grok-4.7 --effort low`, not the Claude `Agent` tool and not `Role: worker` on that tool. The 2026-06-22 P0 spike recorded a native `Agent` path (`Agent(run_in_background: true, isolation: "worktree", subagent_type: "general-purpose", model: "opus", prompt: <foreman brief>)`); `claude-worker-agent-block` now denies that spawn. Do not put the foreman on the Claude Agent tool.
-- `Agent(run_in_background, isolation:"worktree")` returns an **`agentId`** that
-  is usable as a `TaskStop` `task_id`.
-- The foreman's worktree is at a **deterministic** path:
-  `.claude/worktrees/agent-<agentId>` (created `locked` — reap needs `--force`).
-- `TaskStop <agentId>` **force-kills a mid-run foreman** (verified: target killed
-  on its 2nd work item; status `killed`).
-- On kill: an **unchanged** worktree **auto-cleans** (Agent contract
-  "auto-cleaned if unchanged" — no leak). A **changed** worktree is **kept**.
+Depth-0 opens the foreman with `bash scripts/dispatch-hetero.sh --runner grok --model grok-4.7 --effort low`, not the Claude `Agent` tool and not `Role: worker` on that tool. The 2026-06-22 P0 spike recorded a native `Agent` path (`Agent(run_in_background: true, isolation: "worktree", subagent_type: "general-purpose", model: "opus", prompt: <foreman brief>)`); `claude-worker-agent-block` now denies that spawn. Do not put the foreman on the Claude Agent tool. Do not record an `agentId`, do not create `.claude/worktrees/agent-<id>`, and do not `TaskStop` that id — the hetero command is the dispatch.
 
 #### Visibility & control surface — NOT uniform across the three dispatch kinds
 
@@ -428,8 +420,7 @@ Source incident (`QUOTA-DIGEST-2026-09-04.md`): ≈$2,200 API-equivalent in 36 h
 - **Takeover read-list cap.** The next foreman reads the brief for THIS cut only (≤ 300 lines) and
   the ledger split for its lane. "Read the whole file first" chains (full ledger, kernel sources,
   historical rulings) are forbidden in a foreman brief; depth-0 owns the whole picture.
-- **No inherited `[1m]`/Fable.** Every foreman dispatch names `model:`; `dispatch-model-guard`
-  (default-on since v2.35.15) asks on an omitted model or a guarded engine. A 1M-window foreman
+- **No inherited `[1m]`/Fable.** Open the foreman with `bash scripts/dispatch-hetero.sh --runner grok --model grok-4.7 --effort low`, not a Claude `Agent` `model:` field. A 1M-window session
   auto-compacts at ≈967K — the multiplier behind the digest — so the operator's
   `~/.claude/settings.json` `model=…[1m]` must not be the foreman's model.
 - **Cost visibility.** `cost-tracker` (default-on) prints a stderr line when a session's cumulative

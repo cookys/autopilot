@@ -29,6 +29,11 @@
   },
   {
    "file": "scripts/dispatch-hetero.sh",
+   "match": "_prot_list+=(\"$TMPDIR\")",
+   "reason": "protection list only, no allocation"
+  },
+  {
+   "file": "scripts/dispatch-hetero.sh",
    "match": "_local_wt_base=",
    "reason": "Selects a parent passed to local-sandbox-parent.js; this assignment allocates nothing."
   },

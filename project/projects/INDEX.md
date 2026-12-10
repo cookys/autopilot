@@ -8,6 +8,7 @@
 
 | Date | Project | Target version | Branch |
 |------|---------|----------------|--------|
+| 2026-12-10 | [card-overreach-external](../plans/2026-12-10-card-overreach-external.md) | active | — | [plan](../plans/2026-12-10-card-overreach-external.md) |
 | 2026-12-10 | [local-autocompact-cap](../plans/2026-12-10-local-autocompact-cap.md) | active | — | [plan](../plans/2026-12-10-local-autocompact-cap.md) |
 | 2026-12-10 | [seat-rules-owner-address](../plans/2026-12-10-seat-rules-owner-address.md) | active | — | [plan](../plans/2026-12-10-seat-rules-owner-address.md) |
 | 2026-12-10 | [muse-all-roles](../plans/2026-12-10-muse-all-roles.md) | active | — | [plan](../plans/2026-12-10-muse-all-roles.md) |

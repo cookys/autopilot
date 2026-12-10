@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export AUTOPILOT_GATE_ASSUME_BLOCK=1
 # Test for fleet-dispatch-class.js PreToolUse hook (matcher: mcp__fleet__dispatch)
 unset AUTOPILOT_TOKEN_SEAT AUTOPILOT_SESSION_ID
 . "$(dirname "$0")/lib.sh"

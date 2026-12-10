@@ -256,6 +256,7 @@ function applyResolvedId(raw, assign, problems, env, deps) {
     if (r.unknown) {
       audit('prefix-unknown', 'allow', false, env);
       logUnreadable(s, r.refuse);
+      try { require('./lib/gate-mode.js').recordGate('pm-terminal-call-guard', r.refuse); } catch { /* log is best-effort */ }
     } else problems.push(r.refuse);
   } else if (r.id) {
     assign(r.id);
@@ -263,7 +264,9 @@ function applyResolvedId(raw, assign, problems, env, deps) {
 }
 
 function checkCall(c, problems, env, deps = {}) {
-  if (c.why) problems.push(WHY[c.why]);
+  if (c.why === 'pipe' && require('./lib/gate-mode.js').gateMode('pm-terminal-call-guard') !== 'block') {
+    require('./lib/gate-mode.js').recordGate('pm-terminal-call-guard', WHY.pipe);
+  } else if (c.why) problems.push(WHY[c.why]);
   if (c.verb !== '?') {
     if (c.idDyn) problems.push(`單號是變數或命令替換，無法靜態確認，現為「${c.id || '（空）'}」`);
     else applyResolvedId(c.id, (id) => { c.id = id; }, problems, env, deps);

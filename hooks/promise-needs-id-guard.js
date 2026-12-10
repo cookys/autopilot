@@ -17,6 +17,7 @@ const fs = require('fs');
 const path = require('path');
 
 const DENY_REASON = '承諾要帶物件 id：請補 d- 卡號或請求訊息 id';
+const { gateMode, recordGate, withPassLine } = require('./lib/gate-mode.js');
 
 const TRIGGER_RE = /已報 PM 開.{0,4}卡|已開卡|卡在排|等操作員|waiting_on_operator|等 operator/;
 const CARD_ID_RE = /d-[0-9a-f]{8}/;
@@ -91,7 +92,11 @@ function decide(input, env = envBag()) {
   for (const clause of clauses) {
     if (!clause) continue;
     if (TRIGGER_RE.test(clause.replace(QUOTED_SPAN_RE, '')) && !hasObjectId(clause)) {
-      return preToolDeny(DENY_REASON);
+      if (gateMode('commit-needs-object-id') !== 'block') {
+        recordGate('commit-needs-object-id', DENY_REASON);
+        return null;
+      }
+      return preToolDeny(withPassLine(DENY_REASON, '補上 d-xxxxxxxx 或 26 碼單號後再送'));
     }
   }
   return null;

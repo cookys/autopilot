@@ -156,8 +156,13 @@ function decideDispatch(input) {
   const effectiveSize = bodySize || structuredSize;
   if (!effectiveSize) pushSize();
   if (effectiveSize && isMPlus(effectiveSize)) {
-    if (!parsed.plan) reasons.push(DISPATCH_PLAN_DENY_REASON);
-    else if (parsed.plan.legacy) reasons.push(DISPATCH_LEGACY_PLAN_DENY_REASON);
+    const planMode = require('./lib/gate-mode.js').gateMode('size-m-plan');
+    if (!parsed.plan || parsed.plan.legacy) {
+      if (planMode !== 'block') {
+        require('./lib/gate-mode.js').recordGate('size-m-plan', parsed.plan && parsed.plan.legacy ? 'legacy plan' : 'missing plan');
+      } else if (!parsed.plan) reasons.push(require('./lib/gate-mode.js').withPassLine(DISPATCH_PLAN_DENY_REASON, 'Plan: path/to.md@abcdef1'));
+      else reasons.push(require('./lib/gate-mode.js').withPassLine(DISPATCH_LEGACY_PLAN_DENY_REASON, 'Plan: path/to.md@abcdef1'));
+    }
   }
   // Plan is unknown only when size is unknown. The hint is not part of the size
   // reason; decide() adds it as its own line only once other problems exist,

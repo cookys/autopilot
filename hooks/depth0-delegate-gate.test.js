@@ -1,3 +1,4 @@
+process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 /**
  * Tests for depth0-delegate-gate.js (PreToolUse WebFetch|WebSearch|Read|Grep|Glob|Bash|
  * Agent|Task|Skill, default-on, v2.36.1 P3). Black-box: spawns the real hook.

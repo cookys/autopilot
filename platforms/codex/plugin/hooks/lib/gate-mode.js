@@ -1,0 +1,114 @@
+'use strict';
+
+// Gate mode table. hooks/gate-modes.json maps a gate id to block | log | off.
+// An id that is missing stays block. AUTOPILOT_GATE_ASSUME_BLOCK=1 forces block
+// (existing suites). AUTOPILOT_GATE_MODE_<ID> (hyphens become underscores, upper case)
+// overrides one id with block, log, or off.
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const TABLE = path.join(__dirname, '..', 'gate-modes.json');
+const MODES = new Set(['block', 'log', 'off']);
+const DESTRUCTIVE_TMUX = new Set(['kill-server', 'kill-session', 'kill-window', 'kill-pane']);
+
+let cached = null;
+let cachedKey = '';
+
+function envKey(id) {
+  return `AUTOPILOT_GATE_MODE_${String(id).replace(/-/g, '_').toUpperCase()}`;
+}
+
+function loadTable() {
+  const file = (process.env.AUTOPILOT_GATE_MODES_FILE || '').trim() || TABLE;
+  if (cached && cachedKey === file) return cached;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    cached = parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    cached = {};
+  }
+  cachedKey = file;
+  return cached;
+}
+
+function gateMode(id) {
+  if (process.env.AUTOPILOT_GATE_ASSUME_BLOCK === '1') return 'block';
+  const over = process.env[envKey(id)];
+  if (typeof over === 'string' && MODES.has(over.trim())) return over.trim();
+  const v = loadTable()[id];
+  return MODES.has(v) ? v : 'block';
+}
+
+function resetGateModeCache() {
+  cached = null;
+  cachedKey = '';
+}
+
+function logPath() {
+  const explicit = (process.env.AUTOPILOT_GATE_MODE_LOG || '').trim();
+  if (explicit) return explicit;
+  const xdg = (process.env.XDG_STATE_HOME || '').trim();
+  const root = xdg || path.join(process.env.HOME || os.homedir(), '.local', 'state');
+  return path.join(root, 'autopilot', 'gate-mode.jsonl');
+}
+
+function recordGate(id, detail) {
+  try {
+    const file = logPath();
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const row = { at: new Date().toISOString(), gate: id, mode: gateMode(id), detail: String(detail || '').slice(0, 500) };
+    fs.appendFileSync(file, `${JSON.stringify(row)}\n`, { mode: 0o600 });
+    return file;
+  } catch {
+    return null;
+  }
+}
+
+function withPassLine(reason, passLine) {
+  const text = String(reason || '');
+  if (process.env.AUTOPILOT_GATE_ASSUME_BLOCK === '1') return text;
+  if (text.includes('會過的那一行指令：')) return text;
+  return `${text}\n會過的那一行指令：${passLine}`;
+}
+
+// Only a tmux invocation. Prose, echo, or a path that mentions tmux is not a hit.
+function judgeTmux(command) {
+  const raw = String(command || '');
+  const words = raw.trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return { block: false };
+  let i = 0;
+  const head = words[0].split('/').pop();
+  if (head === 'command' || head === 'exec') i = 1;
+  const bin = (words[i] || '').split('/').pop();
+  if (bin !== 'tmux') return { block: false };
+  const rest = words.slice(i + 1);
+  let hasTarget = false;
+  let sub = null;
+  for (let n = 0; n < rest.length; n += 1) {
+    const w = rest[n];
+    if (w === '-L' || w === '-S' || w.startsWith('--socket-name') || w.startsWith('--socket-path')) {
+      hasTarget = true;
+      if (w === '-L' || w === '-S') n += 1;
+      continue;
+    }
+    if (w.startsWith('-')) continue;
+    sub = w;
+    break;
+  }
+  if (!sub || !DESTRUCTIVE_TMUX.has(sub)) return { block: false };
+  if (hasTarget) return { block: false };
+  const pass = sub === 'kill-server'
+    ? 'tmux -L <socket> kill-server'
+    : `tmux -L <socket> ${sub}`;
+  return {
+    block: true,
+    rule: sub === 'kill-server' ? 'default-server-kill' : 'destructive-without-target',
+    passLine: pass,
+  };
+}
+
+module.exports = {
+  gateMode, recordGate, withPassLine, judgeTmux, logPath, resetGateModeCache, envKey,
+};

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export AUTOPILOT_GATE_ASSUME_BLOCK=1
 # foreman-guard.js — poll_scope=all: polling rules on every subagent (agent_id).
 . "$(dirname "$0")/lib.sh"
 

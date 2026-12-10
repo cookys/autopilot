@@ -1,0 +1,16 @@
+{
+  "idle-subagent-gate": "off",
+  "bash-launch-guard": "off",
+  "owner-question-guard": "log",
+  "fleet-dispatch-role": "log",
+  "commit-needs-object-id": "log",
+  "size-m-plan": "log",
+  "fleet-task-precondition": "log",
+  "foreman-sleep": "log",
+  "foreman-liveness-poll": "log",
+  "foreground-wait-60s": "log",
+  "bash-footgun-guard": "log",
+  "tmux-server-guard": "block",
+  "pm-terminal-call-guard": "log",
+  "hub-state-unknown": "log"
+}

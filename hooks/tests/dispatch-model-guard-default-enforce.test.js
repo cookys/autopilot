@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 'use strict';
 
 // With AUTOPILOT_MECHANICAL_REROUTE unset the mechanical reroute denies (enforce), it does not only log (shadow).

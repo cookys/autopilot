@@ -1,3 +1,4 @@
+process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 'use strict';
 // M10: the guard honours `model:` in an agent file's frontmatter instead of rewriting to sonnet.
 // GUARD_UNDER_TEST overrides the guard path (used to show red against the pre-M10 guard).

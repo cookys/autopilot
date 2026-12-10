@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 'use strict';
 
 require('../../scripts/lib/test-git-env');

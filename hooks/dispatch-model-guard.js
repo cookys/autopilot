@@ -403,10 +403,14 @@ function checkPmFleetTask(input, toolInput, prompt) {
     text: head,
   });
   if (!res.allowed) {
-    emitDeny(
-      res.reason
-      + gateHint('先開或挑一個 open 的 fleet 任務，把 Fleet-Task: <id> 放進 brief 前 10 行再派工', 'hooks/README.md')
-    );
+    const { gateMode, recordGate, withPassLine } = require('./lib/gate-mode.js');
+    const reason = res.reason
+      + gateHint('先開或挑一個 open 的 fleet 任務，把 Fleet-Task: <id> 放進 brief 前 10 行再派工', 'hooks/README.md');
+    if (gateMode('fleet-task-precondition') !== 'block') {
+      recordGate('fleet-task-precondition', reason);
+    } else {
+      emitDeny(withPassLine(reason, 'Fleet-Task: <26 碼單號>'));
+    }
   }
   if (res.note) {
     process.stderr.write(`dispatch-model-guard: ${res.note}\n`);

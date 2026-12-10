@@ -659,6 +659,12 @@ function checkPollTool(payload) {
   const background = isAffirmative(input.run_in_background);
   const rule = matchPollRule(cmd, background);
   if (!rule) return null;
+  const { gateMode, recordGate } = require('./lib/gate-mode.js');
+  const softId = rule.id === 'sleep' ? 'foreman-sleep' : (rule.id === 'liveness-poll' ? 'foreman-liveness-poll' : null);
+  if (softId && gateMode(softId) !== 'block') {
+    recordGate(softId, pollRuleReason(rule, ''));
+    return null;
+  }
   return { deny: true, rule: rule.id, reason: pollRuleReason(rule, '') };
 }
 
@@ -832,6 +838,12 @@ function decide(payload, cfg, st, ceiling = {}, role = 'foreman', briefCap = nul
     const text = executableText(cmd);
     for (const r of POLL_RULES) {
       if (r.re.test(text)) {
+        const { gateMode, recordGate } = require('./lib/gate-mode.js');
+        const softId = r.id === 'sleep' ? 'foreman-sleep' : (r.id === 'liveness-poll' ? 'foreman-liveness-poll' : null);
+        if (softId && gateMode(softId) !== 'block') {
+          recordGate(softId, pollRuleReason(r, `(Bash call ${n}/${cap} spent.)`));
+          continue;
+        }
         return {
           deny: true,
           rule: r.id,

@@ -1,3 +1,4 @@
+process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 /**
  * Table-driven phrase tests for hooks/owner-question-guard.js findOwnerQuestion. Run: node --test hooks/owner-question-guard-patterns.test.js
  * SHOULD = sentences that wait for the owner to approve / decide / answer (must be found); SHOULD_NOT = sentences that must pass.

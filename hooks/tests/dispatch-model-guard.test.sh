@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export AUTOPILOT_GATE_ASSUME_BLOCK=1
 # RED at 895b778d3: no model with first line "Engine: sonnet" still lists engine (missingBriefHeaders exited 2). 92 passed, 1 failed.
 # RED at 48aa19a3fdc8eb21ab3a1036dbc7a32a6a61e0ef: 87 passed, 4 failed — both-missing deny had no "Lane:", no three-line template, and did not name subagent-budget.
 # Test for dispatch-model-guard.js hook

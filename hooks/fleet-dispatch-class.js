@@ -20,6 +20,7 @@ require('./_shared/hook-log.js').armStats('fleet-dispatch-class', module);
 
 const fs = require('fs');
 const { gateHint } = require('./lib/gate-hint.js');
+const { gateMode, recordGate, withPassLine } = require('./lib/gate-mode.js');
 const { readBurnMoreSignal } = require('../scripts/lib/shed-route.js');
 const { checkLane, loadPolicy, loadLanes } = require('../scripts/lib/data-class-policy.js');
 
@@ -278,10 +279,14 @@ function decide(input) {
 
   const roleHeader = extractRoleHeader(toolInput.task);
   if (!roleHeader) {
-    return preToolDeny(
-      `mcp__fleet__dispatch 缺少 Role: 標頭；請在 task 前 15 行加上「Role: <角色>」，或明確傳入 class（${ALLOWED_CLASSES_TEXT} 十擇一）。`
-      + gateHint('在 task 前 15 行加「Role: <角色>」，或明確傳入 class 十擇一', 'hooks/README.md'),
-    );
+    const reason = `mcp__fleet__dispatch 缺少 Role: 標頭；請在 task 前 15 行加上「Role: <角色>」，或明確傳入 class（${ALLOWED_CLASSES_TEXT} 十擇一）。`
+      + gateHint('在 task 前 15 行加「Role: <角色>」，或明確傳入 class 十擇一', 'hooks/README.md');
+    if (gateMode('fleet-dispatch-role') !== 'block') {
+      recordGate('fleet-dispatch-role', 'missing Role; default class subagent');
+      const task = typeof toolInput.task === 'string' ? `Role: subagent\n${toolInput.task}` : 'Role: subagent\n';
+      return preToolAllowUpdated({ ...toolInput, task }, 'subagent');
+    }
+    return preToolDeny(withPassLine(reason, 'Role: subagent'));
   }
 
   const mappedClass = resolveClassFromRole(roleHeader);

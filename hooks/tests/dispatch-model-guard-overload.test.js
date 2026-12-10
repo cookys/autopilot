@@ -1,3 +1,4 @@
+process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 'use strict';
 // BL-0533: "Claude pool overloaded" needs EVERY real Claude pool at the ceiling; a pool with headroom or a pseudo row
 // (no reading, e.g. ALERT_CAPACITY_STALE) must not block a mechanical Claude subagent.

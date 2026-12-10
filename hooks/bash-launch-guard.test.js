@@ -1,3 +1,4 @@
+process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 /**
  * Tests for the Bash-launch guard inside depth0-delegate-gate.js (BL-0019), rules in
  * scripts/lib/bash-launch-rules.js. Black-box: spawns the real hook.

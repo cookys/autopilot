@@ -1,3 +1,4 @@
+process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 'use strict';
 
 const { describe, it, beforeEach, afterEach } = require('node:test');

@@ -8,6 +8,7 @@
 
 | Date | Project | Target version | Branch |
 |------|---------|----------------|--------|
+| 2026-12-10 | [閘門模式表 gate-mode-table](../plans/2026-12-10-gate-mode-table.md) | active | — | [plan](../plans/2026-12-10-gate-mode-table.md) |
 | 2026-12-10 | [ops reports](../plans/2026-12-10-ops-reports.md) | active | — | [plan](../plans/2026-12-10-ops-reports.md) |
 | 2026-12-10 | [紅測收據工具 red-test-receipt.js](../plans/2026-12-10-red-test-receipt.md) | active | — | [plan](../plans/2026-12-10-red-test-receipt.md) |
 | 2026-12-06 | [review-loop convergence: open-blocker accounting](../plans/2026-12-06-loop-convergence.md) | active | — | [plan](../plans/2026-12-06-loop-convergence.md) |

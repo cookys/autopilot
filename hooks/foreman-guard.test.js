@@ -1,3 +1,4 @@
+process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 'use strict';
 
 const test = require('node:test');
@@ -29,6 +30,7 @@ function run(home, command) {
       AUTOPILOT_GUARD_STATS: 'off',
       AUTOPILOT_CONFIG_FILE: path.join(home, 'no-config.json'),
       AUTOPILOT_FOREMAN_GUARD_POLL_ENFORCE_FROM: '2000-01-01T00:00:00Z',
+      AUTOPILOT_GATE_ASSUME_BLOCK: '1',
     },
   });
 }

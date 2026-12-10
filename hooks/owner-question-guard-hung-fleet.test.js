@@ -1,3 +1,4 @@
+process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 'use strict';
 // Stop budget: owner-question-guard on a hung fleet. A turn with no operator question never reads fleet;
 // a turn with one stays inside its cap and still blocks (state unknown keeps the due escape closed).

@@ -1,3 +1,4 @@
+process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 'use strict';
 // M4 (fleet-routing-mechanization): Role is read-only but subagent_type is general-purpose.
 // shadow (default) = allow + log; enforce = deny naming the type to use. Sandbox HOME, no real fleet.

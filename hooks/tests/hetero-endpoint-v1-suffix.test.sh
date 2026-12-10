@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reject duplicate API-version suffixes before starting a cc-shim worker.
+# A base_url that ends in /v1 is stripped, not refused (PM #9).
 . "$(dirname "$0")/lib.sh"
 unset AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID \
   AUTOPILOT_MISSION_ROOT_RUN_ID AUTOPILOT_PARENT_RUN_ID AUTOPILOT_RECONCILE_RECEIPT \
@@ -28,13 +28,10 @@ for suffix in /v1 /v1/ ''; do
   rc=$?
   err="$(cat "$TEST_TMP/err")"
   if [ -n "$suffix" ]; then
-    if [ "$rc" = 2 ] && [[ "$err" == *'ends with /v1'* ]]; then
-      assert_eq yes yes "$suffix rejected with precondition"
-    else
-      assert_eq yes no "$suffix rejected with precondition (exit $rc)"
-    fi
+    assert_contains "$err" "trailing /v1 stripped" "$suffix is stripped, not refused"
+    assert_not_contains "$err" 'ends with /v1' "$suffix is not a precondition refusal"
   else
-    assert_not_contains "$err" 'ends with /v1' 'bare URL is accepted by suffix check'
+    assert_not_contains "$err" 'trailing /v1 stripped' 'bare URL is not rewritten'
   fi
 done
 finalize_test

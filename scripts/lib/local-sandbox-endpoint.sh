@@ -21,6 +21,26 @@ local_sandbox_endpoint_listed() {
   ' "$_here/local-sandbox-endpoints.json" "$1"
 }
 
+# local_sandbox_endpoint_no_token <name>
+# Exit 0 when endpoints.<name>.no_token is true. Exit 1 otherwise.
+local_sandbox_endpoint_no_token() {
+  local _here
+  _here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  node -e '
+    const fs = require("fs");
+    let doc;
+    try { doc = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); }
+    catch (e) { process.exit(1); }
+    const name = String(process.argv[2] == null ? "" : process.argv[2]).toLowerCase();
+    const eps = doc && doc.endpoints;
+    if (!eps || typeof eps !== "object") process.exit(1);
+    for (const [k, v] of Object.entries(eps)) {
+      if (k.toLowerCase() === name && v && v.no_token === true) process.exit(0);
+    }
+    process.exit(1);
+  ' "$_here/local-sandbox-endpoints.json" "$1"
+}
+
 # local_sandbox_worktree_parent
 # One per-uid directory, mode 0700, owned by this user. Prints the path.
 # The implementation is scripts/lib/local-sandbox-parent.js (also required by

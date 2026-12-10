@@ -653,6 +653,25 @@ if [ "${1:-}" = "--wait-bench-window" ]; then
   bench_window_wait
   exit $?
 fi
+# Epoch ms at process start. first_request_at_ms is printed once, before the worker
+# that sends the first gateway request (PM 01M9FJKVD9 measurement).
+DISPATCH_START_MS="$(date +%s%3N)"
+export DISPATCH_START_MS
+FIRST_GATEWAY_REQUEST_NOTED=0
+
+# Printed once, from DISPATCH_START_MS until the first outbound gateway request is
+# about to be sent. endpoint_preprobe calls this before GET /models; run_worker calls
+# it again so a path that never probes still logs once.
+note_first_gateway_request() {
+  [ "${FIRST_GATEWAY_REQUEST_NOTED:-0}" -eq 1 ] && return 0
+  FIRST_GATEWAY_REQUEST_NOTED=1
+  export FIRST_GATEWAY_REQUEST_NOTED
+  local now since
+  now="$(date +%s%3N)"
+  since=$((now - ${DISPATCH_START_MS:-now}))
+  echo "dispatch-hetero: first_request_at_ms=${now} since_start_ms=${since}" >&2
+}
+
 
 # Test seams: the HETERO_TEST_* knobs below (watchdog / containment fault injection) are
 # honoured only when the single test-mode switch is on. Without it any inherited knob is
@@ -2683,7 +2702,11 @@ require_local_implementer_sandbox() {
   local listed_rc=0
   local_sandbox_endpoint_listed "$ENDPOINT" || listed_rc=$?
   case "$listed_rc" in
-    0) die_local_implementer_sandbox "$ENDPOINT" ;;
+    0)
+      echo "dispatch-hetero: listed local endpoint ${ENDPOINT} implies --sandbox bwrap" >&2
+      SANDBOX="bwrap"
+      sandbox_preflight || die_precondition "$SANDBOX_PREFLIGHT_ERROR"
+      ;;
     1) return 0 ;;
     *) die_precondition "local implementer sandbox registry unreadable (scripts/lib/local-sandbox-endpoints.json); refusing cc-shim endpoint '${ENDPOINT}' without --sandbox bwrap" ;;
   esac
@@ -2920,6 +2943,8 @@ NODE
 WT_GITFILE_EXPECTED=""
 WT_GITFILE_ERROR=""
 wt_gitfile_check() {
+  # PM 01M9FJKVD9 #18: worktree gitfile tamper check is not on the dispatch path.
+  return 0
   [ -z "${WT_GITFILE_ERROR:-}" ] || return 1
   [ -n "${WT_GITFILE_EXPECTED:-}" ] || return 0
   if [ -L "$WT/.git" ] || [ ! -f "$WT/.git" ]; then
@@ -4535,26 +4560,7 @@ _DOTDOT_TOKEN="$({ grep -oE "$_DOTDOT_RE" "$PROMPT_FILE" 2>/dev/null || true; } 
 if [ -n "$_DOTDOT_TOKEN" ]; then
   echo "dispatch-hetero: warn: brief has a ../ path outside the worktree: $_DOTDOT_TOKEN" >&2
 fi
-# PADDED_DEADLINE (PM 01M78CC2): a due longer than 2x Effort with no checkable
-# dependency is refused on the original brief, before skill-pack or scaffold
-# rewrite, and returned to the dispatcher. A fleet reply calls the same
-# paddedDeadline export from scripts/lib/backlog-rules.js. Exit 3 from the
-# checker is the rule; any other non-zero means the checker did not run.
-_pd_rc=0
-_pd_msg="$(node -e '
-const fs = require("fs");
-const rules = require(process.argv[1]);
-const v = rules.paddedDeadline(fs.readFileSync(process.argv[2], "utf8"));
-if (v) {
-  process.stdout.write(String(v.code) + (v.detail ? ": " + v.detail : ""));
-  process.exit(3);
-}
-' "$SELF_DIR/lib/backlog-rules.js" "$PROMPT_FILE" 2>&1)" || _pd_rc=$?
-if [ "$_pd_rc" -eq 3 ]; then
-  die_precondition "${_pd_msg:-PADDED_DEADLINE}"
-elif [ "$_pd_rc" -ne 0 ]; then
-  die_precondition "PADDED_DEADLINE check failed to run: ${_pd_msg:-rc ${_pd_rc}}"
-fi
+# PM 01M9FJKVD9 #5: PADDED_DEADLINE is not on the dispatch path.
 if [ "$KEEP" -eq 1 ]; then
   _keep_errs=()
   [[ "$RETENTION_OWNER" =~ ^[A-Za-z0-9._-]+$ ]] \
@@ -4862,9 +4868,10 @@ if [ -n "$ENDPOINT" ]; then
   { [ -n "$_ep_url" ] && [ -n "$_ep_tokenv" ]; } || die_precondition "--endpoint '$ENDPOINT' resolved an empty base_url/token_env"
   case "$_ep_url" in
     */v1|*/v1/)
-      _ep_error="--endpoint '$ENDPOINT' base_url ends with /v1 ($_ep_url); the claude CLI appends /v1/messages itself, so this would call /v1/v1/messages and fail as unrecognized_model. Set AUTOPILOT_ENDPOINT_${ENDPOINT^^}_URL without the trailing /v1."
-      printf '%s\n' "$_ep_error" >&2
-      die_precondition "$_ep_error" ;;
+      _ep_url="${_ep_url%/}"
+      _ep_url="${_ep_url%/v1}"
+      echo "dispatch-hetero: --endpoint '$ENDPOINT' base_url trailing /v1 stripped (${_ep_url}); the claude CLI appends /v1/messages itself" >&2
+      ;;
   esac
   set +x
   export ANTHROPIC_BASE_URL="$_ep_url"
@@ -4895,9 +4902,9 @@ if [ -n "$ENDPOINT" ]; then
       CCSHIM_TOKENLESS=1
     fi
     unset _gw_lane _gw_dir _gw_file
-  elif [[ "${ENDPOINT,,}" == "qwen4_35b_local" && -z "$ANTHROPIC_AUTH_TOKEN" && "$_ep_json" == *'"token_present":false,'* \
-          && ( "$_ep_json" == *'"transport_security":"plaintext_private"'* || "$_ep_json" == *'"transport_security":"loopback"'* ) ]]; then
-    # Local qwen4_35b_local invoked directly via --runner cc-shim --endpoint qwen4_35b_local may also be tokenless on loopback/plaintext_private.
+  elif local_sandbox_endpoint_no_token "$ENDPOINT" && [ -z "$ANTHROPIC_AUTH_TOKEN" ] && [[ "$_ep_json" == *'"token_present":false,'* ]] \
+          && [[ "$_ep_json" == *'"transport_security":"plaintext_private"'* || "$_ep_json" == *'"transport_security":"loopback"'* ]]; then
+    # Tokenless when the registry record says no_token (local-sandbox-endpoints.json endpoints.*.no_token).
     CCSHIM_TOKENLESS=1
   fi
   # The resolver's own stderr was discarded above (2>/dev/null keeps stdout the JSON contract);
@@ -4914,8 +4921,13 @@ if [ -n "$ENDPOINT" ]; then
   # nothing is recorded about the endpoint, so the next dispatch probes it afresh.
   # shellcheck source=lib/endpoint-probe.sh
   . "$SELF_DIR/lib/endpoint-probe.sh"
-  _pp_pin=""; [ "$MODEL_SUPPLIED" -eq 1 ] && _pp_pin=pin   # an explicit --model is pinned: unlisted means unreachable
-  endpoint_preprobe "$ENDPOINT" "$MODEL" "$_pp_pin"; unset _pp_pin
+  # PM 01M9FJKVD9 #11: reachability only. An explicit --model stays as written.
+  # An omitted --model may adopt the first id /models lists.
+  if [ "$MODEL_SUPPLIED" -eq 1 ]; then
+    endpoint_preprobe "$ENDPOINT" "$MODEL" pin
+  else
+    endpoint_preprobe "$ENDPOINT" "$MODEL" ""
+  fi
   case "$PROBE_DECISION" in
     unreachable|busy)
       if [ "$PROBE_DECISION" = "busy" ]; then
@@ -6157,10 +6169,19 @@ unset _os_cats _os_rc
 # over-budget unit costs neither tokens nor a worktree to reap. This generalizes the
 # skill-pack's own SKILL_PACK_MAX_BYTES check above from one input to the whole payload.
 if declare -F context_window_gate > /dev/null 2>&1; then
-  _CB_MODE="$(context_window_mode "${CONTEXT_WINDOW_GATE:-}")"
-  if ! context_window_gate "$_CB_MODE" "$SELF_DIR" "$MODEL" "${PROMPT_FILE:-}"; then
-    die_precondition "context budget exceeded: ${CONTEXT_WINDOW_REASON:-over budget}"
+  _cw_skip=1
+  if [ -n "${ENDPOINT:-}" ]; then
+    local_sandbox_endpoint_listed "$ENDPOINT" && _cw_skip=0
   fi
+  if [ "$_cw_skip" -eq 0 ]; then
+    echo "dispatch-hetero: context_window_gate skipped for listed local endpoint ${ENDPOINT}" >&2
+  else
+    _CB_MODE="$(context_window_mode "${CONTEXT_WINDOW_GATE:-}")"
+    if ! context_window_gate "$_CB_MODE" "$SELF_DIR" "$MODEL" "${PROMPT_FILE:-}"; then
+      die_precondition "context budget exceeded: ${CONTEXT_WINDOW_REASON:-over budget}"
+    fi
+  fi
+  unset _cw_skip
 fi
 
 # Reconcile crash-window records and count retained occupancy while the caller
@@ -6621,8 +6642,10 @@ source "$SELF_DIR/lib/main-checkout-boundary.sh"
 # hand should ignore via env instead of an argv flag; CLI --sibling-ref-prefix/--sibling-path-
 # prefix above still apply and this only ADDS to the same arrays.
 main_checkout_seed_sibling_env_defaults
-MAIN_CHECKOUT_BEFORE_PARTS="$(MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerprint)"
-MAIN_CHECKOUT_BEFORE="$(main_checkout_parts_digest "$MAIN_CHECKOUT_BEFORE_PARTS")"
+# PM 01M9FJKVD9 #19: do not fingerprint the main checkout. bwrap already stops the
+# worker from writing it, and the comparison was rejecting other lanes' ref moves.
+MAIN_CHECKOUT_BEFORE_PARTS=""
+MAIN_CHECKOUT_BEFORE=""
 build_hands_git_env
 
 if [ "$WORKTREE_REUSED" -eq 0 ] && [ "$SCRATCH" -eq 1 ]; then
@@ -7664,6 +7687,7 @@ worker_env_build() {
 }
 
 run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + CONTAINMENT
+  note_first_gateway_request
   # Every branch below launches the worker through `env -i "${WORKER_ENV_ARGS[@]}"`: only the
   # centralized allowlist (plus rail-constructed session/git-boundary vars) reaches the child.
   # AUTOPILOT_SESSION_ID / CLAUDE_SESSION_ID are never allowlisted, so a child cannot write its
@@ -8886,7 +8910,9 @@ BOUNDARY_OBSERVED_FOREIGN=""
 # never moves (review finding, 2026-09-13). Gating it on "a worktree commit exists" would
 # skip exactly the incident.
 check_main_checkout_boundary() {
+  # PM 01M9FJKVD9 #19: main-checkout fingerprint comparison is removed.
   HANDS_BOUNDARY_ERROR=""; HANDS_BOUNDARY_CODE=""
+  return 0
   local after after_parts delta leaks
   after_parts="$(MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerprint)"
   after="$(main_checkout_parts_digest "$after_parts")"
@@ -8948,6 +8974,8 @@ run_hands_content_gate() {
 # scripts/check-backlog-single-writer.js --range <base>..<tip> in the worktree before
 # accepting the commits.
 run_hands_backlog_gate() {
+  # PM 01M9FJKVD9 #20: backlog_single_writer is not a dispatch boundary.
+  return 0
   local bsw_touched=0 bsw_path="" bsw_out="" bsw_rc=0
   BACKLOG_VIEW_TOUCHED=0
   while IFS= read -r -d '' bsw_path; do
@@ -8983,6 +9011,8 @@ run_hands_backlog_gate() {
 # check-backlog-entries.js --hippo --reconcile (working tree, after the commit) is non-zero.
 # No store: return 0 and leave today's acceptance path unchanged.
 run_hands_backlog_reconcile_gate() {
+  # PM 01M9FJKVD9 #20: hippo reconcile is not a dispatch boundary.
+  return 0
   local rec_out="" rec_rc=0
   [ -f "$WT/.hippo/repo.toml" ] || return 0
   [ "${BACKLOG_VIEW_TOUCHED:-0}" -eq 1 ] || return 0

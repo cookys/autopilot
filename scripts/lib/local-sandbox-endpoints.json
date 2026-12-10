@@ -8,6 +8,35 @@
   "local_gateway_hosts": [],
   "bench_window_endpoints": [],
   "endpoint_max_running": { "qwen4_35b_local": 40, "glm_local": 16, "qwen_local": 4 },
+  "endpoints": {
+    "glm_local": {
+      "models": ["GLM-5.3-Flash-NVFP4"],
+      "max_running": 16,
+      "no_token": false,
+      "private_lane_ok": false,
+      "bench_window": false,
+      "kind": "engine",
+      "aliases": ["glm_local"]
+    },
+    "qwen4_35b_local": {
+      "models": ["Qwen4-35B-A3B", "qwen4-35b"],
+      "max_running": 40,
+      "no_token": true,
+      "private_lane_ok": true,
+      "bench_window": false,
+      "kind": "engine",
+      "aliases": ["qwen4", "qwen4-35b", "qwen4-35b-a3b", "qwen4_35b_local"]
+    },
+    "qwen_local": {
+      "models": ["Qwen3.8-27B-QUASAR-NVFP4"],
+      "max_running": 4,
+      "no_token": false,
+      "private_lane_ok": false,
+      "bench_window": false,
+      "kind": "engine",
+      "aliases": ["qwen_local"]
+    }
+  },
   "endpoint_meta": {
     "glm_local": { "kind": "engine", "expected_models": ["GLM-5.3-Flash-NVFP4"] },
     "qwen4_35b_local": { "kind": "engine", "expected_models": ["Qwen4-35B-A3B", "qwen4-35b"] },

@@ -238,7 +238,7 @@ if case_enabled h; then
   # Socket failure must never fall back to this machine's CLI.
   AUTOPILOT_KIMI_BROKER_SOCK="$TEST_SHORT_TMP/absent.sock" run_dispatch h-absent --runner kimi
   assert_eq "$DISPATCH_RC" 2 '(h) absent broker refuses before dispatch'
-  assert_contains "$(cat "$TEST_TMP/h-absent.json")" 'broker unavailable' '(h) socket refusal reason'
+  assert_contains "$(cat "$TEST_TMP/h-absent.json")" "此主機沒有 kimi broker（socket: $TEST_SHORT_TMP/absent.sock）" '(h) socket refusal reason'
   assert_file_absent "$TEST_TMP/local-kimi-invocations" '(h) absent socket never starts local Kimi'
   run_dispatch h-local --runner kimi --kimi-bin "$TEST_TMP/bin/kimi" --model kimi-code/kimi-for-coding
   assert_eq "$DISPATCH_RC" 2 '(h) explicit local CLI refuses'

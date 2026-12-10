@@ -4932,6 +4932,11 @@ elif [ "$IS_KIMI" -eq 1 ]; then
       die_precondition "$_kimi_avail_msg"
     fi
     if [ "$_kimi_avail_rc" -ne 0 ]; then
+      _kimi_broker_sock="${AUTOPILOT_KIMI_BROKER_SOCK:-/srv/kimi-broker-team/sock}"
+      _kimi_sock_dir="$(dirname "$_kimi_broker_sock")"
+      if [ ! -e "$_kimi_broker_sock" ] && { [ ! -d "$_kimi_sock_dir" ] || [ -x "$_kimi_sock_dir" ]; }; then
+        die_precondition "此主機沒有 kimi broker（socket: ${_kimi_broker_sock}）"
+      fi
       _qwc_json="$(node "$SELF_DIR/quota-wait-check.js" --engine kimi --json 2>/dev/null || true)"
       _qwc_verdict="$(node -e 'try{const d=JSON.parse(process.argv[1]);process.stdout.write(d.verdict||"unknown")}catch{process.stdout.write("unknown")}' "$_qwc_json" 2>/dev/null || echo "unknown")"
       _qwc_reading="$(node -e 'try{const d=JSON.parse(process.argv[1]);process.stdout.write(d.reading_line||"")}catch{}' "$_qwc_json" 2>/dev/null || true)"

@@ -11,7 +11,7 @@
   "endpoints": {
     "glm_local": {
       "models": ["GLM-5.3-Flash-NVFP4"],
-      "max_running": 16,
+      "max_running": 32,
       "no_token": false,
       "private_lane_ok": false,
       "bench_window": false,
@@ -20,7 +20,7 @@
     },
     "qwen4_35b_local": {
       "models": ["Qwen4-35B-A3B", "qwen4-35b"],
-      "max_running": 40,
+      "max_running": 64,
       "no_token": true,
       "private_lane_ok": true,
       "bench_window": false,
@@ -29,7 +29,7 @@
     },
     "qwen_local": {
       "models": ["Qwen3.8-27B-QUASAR-NVFP4", "qwen-local"],
-      "max_running": 12,
+      "max_running": 20,
       "no_token": false,
       "private_lane_ok": false,
       "bench_window": false,

@@ -56,7 +56,7 @@ test('resolve-dispatch --role implementer --engine qwen4 resolves to cc-shim + q
     assert.equal(got.local, true, `alias=${alias}`);
     assert.equal(got.counts_toward_claude_subagent_cap, false, `alias=${alias}`);
     assert.equal(got.max_running_source, 'endpoint_max_running', `alias=${alias}`);
-    assert.equal(got.max_running, 40, `alias=${alias} committed cap (GPU line 01M9F5Y302: 2x32 slots, 100-way clean; operator c=40)`);
+    assert.equal(got.max_running, 64, `alias=${alias} committed cap (gpu-lead readback 01M9GPZ8WJ: two backends x 32 slots behind sticky-router; operator a-7be944be two cards = 64)`);
     assert.equal(got.provenance, EXPECTED_PROVENANCE, `alias=${alias}`);
     assert.equal(got.source, 'default', `alias=${alias}`);
   }

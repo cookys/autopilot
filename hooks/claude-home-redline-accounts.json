@@ -1,0 +1,4 @@
+{
+  "_comment": "Accounts whose Claude default config dir is a red line for the read guard. Any other account may read its OWN config dir (never credential-named files, never writes). Env AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS (colon-separated; '*' = every account) overrides this list.",
+  "accounts": ["cookys"]
+}

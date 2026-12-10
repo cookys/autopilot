@@ -513,6 +513,11 @@
       "file": "scripts/tool-exam.js",
       "status": "out_of_scope",
       "reason": "manual small-model tool exam (P0 scaffold): runs one tool-less claude print call per question, only through scripts/lib/seed-claude-config.js into a throwaway HOME seeded with credentials alone (never the operator default config dir), and it is not a dispatch rail; not yet routed through the account layer (follow-up when the exam joins a campaign)"
+    },
+    {
+      "file": "scripts/verify-tasks.js",
+      "status": "out_of_scope",
+      "reason": "claude -p starts only for cc-shim workers, which point at a local engine endpoint (Qwen4/27b) resolved by resolve-endpoint.sh; no Claude model or account is used."
     }
   ],
   "reviewed_non_spawns": [

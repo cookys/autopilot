@@ -8089,6 +8089,23 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
         || die_precondition "cc-shim could not isolate Claude config"
       _ccshim_config="$CCSHIM_CONFIG_TMP"
     fi
+    # cc-shim only (this else is not claude-native). Pass --autocompact when the
+    # endpoint record (or AUTOPILOT_LOCAL_AUTOCOMPACT_TOKENS) yields an integer
+    # >= 100000. A too-small or non-integer result is logged and omitted.
+    CCSHIM_AUTOCOMPACT=""
+    if [ -n "${ENDPOINT:-}" ] || [ -n "${AUTOPILOT_LOCAL_AUTOCOMPACT_TOKENS:-}" ]; then
+      _ac_err="$(mktemp -t dispatch-hetero-autocompact-XXXXXX)"
+      CCSHIM_AUTOCOMPACT="$(node "$SELF_DIR/lib/local-autocompact.js" "${ENDPOINT:-}" 2>"$_ac_err" || true)"
+      if ! [[ "$CCSHIM_AUTOCOMPACT" =~ ^[0-9]+$ ]]; then
+        CCSHIM_AUTOCOMPACT=""
+        _ac_reason="$(head -n 1 "$_ac_err" 2>/dev/null || true)"
+        if [ -n "$_ac_reason" ]; then
+          echo "autocompact: skipped (${_ac_reason})" >>"$LOG"
+        fi
+      fi
+      rm -f "$_ac_err"
+      unset _ac_err _ac_reason
+    fi
     run_worker bash -c 'cd "$1" || exit 1
         _ccshim_env_file="$9"
         # ccshim-env-load
@@ -8112,8 +8129,8 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
         # ccshim-env-load-end
         exec env -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR -u ANTHROPIC_CUSTOM_HEADERS HOME="${11:-$HOME}" CLAUDE_CONFIG_DIR="${12}" ${8:+ANTHROPIC_CUSTOM_HEADERS="$8"} ${10:+ENABLE_TOOL_SEARCH=false} claude -p ${4:+--session-id "$4"} --model "$2" \
         --strict-mcp-config --dangerously-skip-permissions --disallowedTools TaskCreate,TaskUpdate,TaskGet,TaskList \
-        ${5:+--effort "$5"} ${7:+--settings "$7"} --output-format json < "$3" >"$6"' \
-        _ "${WORKER_CWD:-$WT}" "$MODEL" "$CCSHIM_PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "$CCSHIM_ENVELOPE" "${GATE_ARGV[0]-}" "$FLEET_TASK_HEADER" "$CCSHIM_ENV_FILE" "$([ "${LOCAL_RUNNER:-0}" -eq 1 ] && printf 1)" "${SCRATCH_HOME:-$HOME}" "$_ccshim_config" "$CCSHIM_TOKENLESS"
+        ${5:+--effort "$5"} ${7:+--settings "$7"} ${14:+--autocompact "$14"} --output-format json < "$3" >"$6"' \
+        _ "${WORKER_CWD:-$WT}" "$MODEL" "$CCSHIM_PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "$CCSHIM_ENVELOPE" "${GATE_ARGV[0]-}" "$FLEET_TASK_HEADER" "$CCSHIM_ENV_FILE" "$([ "${LOCAL_RUNNER:-0}" -eq 1 ] && printf 1)" "${SCRATCH_HOME:-$HOME}" "$_ccshim_config" "$CCSHIM_TOKENLESS" "$CCSHIM_AUTOCOMPACT"
     # Read the disposable transcript before _reap_ccshim_env_dir deletes CCSHIM_CONFIG_TMP.
     # bwrap uses $SANDBOX_TMP/claude-config, already folded into _ccshim_config above.
     _prt_raw="$(node "$SELF_DIR/lib/per-request-tokens.js" --config-dir "$_ccshim_config" --session "${CHILD_SESSION_ID:-}" 2>/dev/null || true)"

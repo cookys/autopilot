@@ -132,6 +132,7 @@ for (const k of Object.keys(process.env)) if (k.startsWith('AUTOPILOT_ENDPOINT_'
 const NO_ENDPOINTS_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'lis-noep-'));
 process.on('exit', () => { try { fs.rmSync(NO_ENDPOINTS_DIR, { recursive: true, force: true }); } catch { /* best effort */ } });
 
+let rrSeq = 0;
 function readyEnv(extra = {}) {
   const env = {
     ...process.env,
@@ -141,6 +142,7 @@ function readyEnv(extra = {}) {
     // never read the real ~/.autopilot/endpoints.env (resolve-endpoint.sh and endpointFileMeta both load it):
     // an absent child of a fresh per-run directory, removed when the process exits
     AUTOPILOT_ENDPOINTS_ENV: path.join(NO_ENDPOINTS_DIR, 'absent-endpoints.env'),
+    AUTOPILOT_LOCAL_SLOT_RR_FILE: path.join(NO_ENDPOINTS_DIR, `rr-${++rrSeq}.json`),
   };
   delete env.AUTOPILOT_LOCAL_SLOTS_CMD;
   delete env.AUTOPILOT_LOCAL_SLOTS_URL;
@@ -639,4 +641,144 @@ test('mixed-failure-detail', async t => {
   assert.equal(result.local_lease.granted, false);
   assert.equal(result.detail, 'glm=http_503;qwen=lease_429');
   assert.equal(qwen.requests.length, 1);
+});
+
+async function startHealthEndpoints(t, specs) {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'lis-rr-home-'));
+  t.after(() => fs.rmSync(tmpHome, { recursive: true, force: true }));
+  const rrFile = path.join(tmpHome, 'local-slot-rr.json');
+  const env = readyEnv({ HOME: tmpHome, AUTOPILOT_LOCAL_SLOT_RR_FILE: rrFile });
+  const requests = [];
+  for (const { endpoint, status, model } of specs) {
+    const server = http.createServer((req, res) => {
+      requests.push([endpoint, req.method, req.url]);
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ data: [{ id: model }] }));
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => server.close());
+    const prefix = `AUTOPILOT_ENDPOINT_${endpoint.toUpperCase()}_`;
+    Object.assign(env, {
+      [`${prefix}URL`]: `http://127.0.0.1:${server.address().port}/v1`,
+      [`${prefix}MODEL`]: model,
+      [`${prefix}TOKEN`]: '',
+      [`${prefix}TRANSPORT`]: 'plaintext-private',
+    });
+  }
+  return { env, rrFile, requests };
+}
+
+test('health mode alternates glm and qwen via rrFile when both are healthy', async (t) => {
+  const { env, rrFile } = await startHealthEndpoints(t, [
+    { endpoint: 'glm_local', status: 200, model: 'glm' },
+    { endpoint: 'qwen_local', status: 200, model: 'qwen' },
+  ]);
+  const first = await decide({ env });
+  const second = await decide({ env });
+  const third = await decide({ env });
+  assert.deepEqual(
+    [first, second, third].map((r) => [r.choose, r.family, r.endpoint, r.local_lease.mode]),
+    [
+      [true, 'glm', 'glm_local', 'health'],
+      [true, 'qwen', 'qwen_local', 'health'],
+      [true, 'glm', 'glm_local', 'health'],
+    ],
+  );
+  assert.deepEqual(JSON.parse(fs.readFileSync(rrFile, 'utf8')), { family: 'glm' });
+});
+
+test('health mode negative control: picks glm twice when only glm is healthy', async (t) => {
+  const { env, rrFile } = await startHealthEndpoints(t, [
+    { endpoint: 'glm_local', status: 200, model: 'glm' },
+    { endpoint: 'qwen_local', status: 503, model: 'qwen' },
+  ]);
+  const first = await decide({ env });
+  const second = await decide({ env });
+  assert.deepEqual(
+    [first, second].map((r) => [r.choose, r.family, r.endpoint, r.local_lease.mode]),
+    [
+      [true, 'glm', 'glm_local', 'health'],
+      [true, 'glm', 'glm_local', 'health'],
+    ],
+  );
+  assert.deepEqual(JSON.parse(fs.readFileSync(rrFile, 'utf8')), { family: 'glm' });
+});
+
+test('health mode rotates across a third registered family (qwen4_35b_local)', async (t) => {
+  const { env, rrFile } = await startHealthEndpoints(t, [
+    { endpoint: 'glm_local', status: 200, model: 'GLM-5.3-Flash-NVFP4' },
+    { endpoint: 'qwen_local', status: 200, model: 'Qwen3.8-27B-QUASAR-NVFP4' },
+    { endpoint: 'qwen4_35b_local', status: 200, model: 'Qwen4-35B-A3B' },
+  ]);
+  const endpoints = ['glm_local', 'qwen_local', 'qwen4_35b_local'];
+  const picks = [];
+  for (let i = 0; i < 4; i += 1) picks.push(await decide({ env, endpoints }));
+  assert.deepEqual(
+    picks.map((r) => [r.choose, r.family, r.endpoint, r.local_lease.mode]),
+    [
+      [true, 'glm', 'glm_local', 'health'],
+      [true, 'qwen', 'qwen_local', 'health'],
+      [true, 'qwen4', 'qwen4_35b_local', 'health'],
+      [true, 'glm', 'glm_local', 'health'],
+    ],
+  );
+  assert.deepEqual(JSON.parse(fs.readFileSync(rrFile, 'utf8')), { family: 'glm' });
+});
+
+test('extensible family list: previousFamily, namesFamily separation, and 3-family gateway round-robin', async (t) => {
+  const mod = require('./local-impl-slot');
+  assert.ok(Array.isArray(mod.LOCAL_FAMILIES), 'LOCAL_FAMILIES constant must be exported');
+  assert.deepEqual(mod.LOCAL_FAMILIES.map((f) => f.family), ['qwen', 'glm']);
+  const threeFamilies = [...mod.LOCAL_FAMILIES, { family: 'qwen4', endpoint: 'qwen4_35b_local' }];
+
+  const qwen4Ep = { id: 'qwen4-a', models: ['Qwen4-35B-A3B'], state: 'up', free: 2 };
+  const qwen27bEp = { id: 'qwen-a', models: ['Qwen3.8-27B-QUASAR-NVFP4'], state: 'up', free: 2 };
+  const glmEp = { id: 'glm-a', models: ['GLM-5.3-Flash-NVFP4'], state: 'up', free: 2 };
+
+  assert.equal(mod.namesFamily(qwen4Ep, 'qwen4', threeFamilies), true);
+  assert.equal(mod.namesFamily(qwen4Ep, 'qwen', threeFamilies), false);
+  assert.equal(mod.namesFamily(qwen27bEp, 'qwen', threeFamilies), true);
+  assert.equal(mod.namesFamily(qwen27bEp, 'qwen4', threeFamilies), false);
+  assert.equal(mod.namesFamily({ id: 'qwen4_35b_local' }, 'qwen', threeFamilies), false);
+  assert.equal(mod.namesFamily({ id: 'qwen4_35b_local' }, 'qwen4', threeFamilies), true);
+  assert.equal(mod.namesFamily({ id: 'qwen-gpu', models: ['Qwen4-35B-A3B'] }, 'qwen', threeFamilies), false);
+  assert.equal(mod.namesFamily({ id: 'qwen-gpu', models: ['Qwen4-35B-A3B'] }, 'qwen4', threeFamilies), true);
+
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'lis-rr3-home-'));
+  t.after(() => fs.rmSync(tmpHome, { recursive: true, force: true }));
+  const rrFile = path.join(tmpHome, 'local-slot-rr.json');
+  fs.writeFileSync(rrFile, JSON.stringify({ family: 'qwen4' }));
+  assert.equal(mod.previousFamily(rrFile), 'qwen4');
+  fs.writeFileSync(rrFile, JSON.stringify({ family: 'bad family' }));
+  assert.equal(mod.previousFamily(rrFile), null);
+  fs.unlinkSync(rrFile);
+
+  const env = readyEnv({
+    HOME: tmpHome,
+    AUTOPILOT_LOCAL_SLOT_RR_FILE: rrFile,
+    AUTOPILOT_LOCAL_SLOTS_CMD: `printf '%s\\n' '${JSON.stringify({ endpoints: [qwen27bEp, glmEp, qwen4Ep] })}'`,
+  });
+  const picks = [];
+  for (let i = 0; i < 4; i += 1) {
+    picks.push(await mod.acquireLocalSlot({ env, cfg: {}, families: threeFamilies }));
+  }
+  assert.deepEqual(
+    picks.map((d) => [d.family, d.endpoint, d.pick_reason]),
+    [
+      ['qwen', 'qwen_local', 'tie_round_robin'],
+      ['glm', 'glm_local', 'tie_round_robin'],
+      ['qwen4', 'qwen4_35b_local', 'tie_round_robin'],
+      ['qwen', 'qwen_local', 'tie_round_robin'],
+    ],
+  );
+
+  const moreFreeEnv = readyEnv({
+    HOME: tmpHome,
+    AUTOPILOT_LOCAL_SLOT_RR_FILE: rrFile,
+    AUTOPILOT_LOCAL_SLOTS_CMD: `printf '%s\\n' '${JSON.stringify({ endpoints: [qwen27bEp, glmEp, { ...qwen4Ep, free: 5 }] })}'`,
+  });
+  const picked = await mod.acquireLocalSlot({ env: moreFreeEnv, cfg: {}, families: threeFamilies });
+  assert.equal(picked.family, 'qwen4');
+  assert.equal(picked.endpoint, 'qwen4_35b_local');
+  assert.equal(picked.pick_reason, 'more_free');
 });

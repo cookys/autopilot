@@ -10,7 +10,7 @@
 // AUTOPILOT_LOCAL_SLOTS_CMD, including an empty string, replaces the config command.
 // AUTOPILOT_LOCAL_SLOTS_URL, including an empty string, replaces config local_slots_url.
 // No command: HTTP GET <origin>/v1/local/slots (origin from qwen_local), 2s, no token.
-// Tokenless plaintext-private endpoints use GET /v1/models for health, GLM then qwen.
+// Tokenless plaintext-private endpoints use GET /v1/models for health, rotating across healthy endpoints via the shared round-robin state file.
 // Token-backed endpoints acquire a gateway lease.
 
 const fs = require('fs');
@@ -23,6 +23,15 @@ const DEFAULT_BYTES = 400000;
 const DEFAULT_CONTEXT_TOKENS = 262144;
 const DEFAULT_OUTPUT_RESERVE_TOKENS = 32000;
 const HTTP_TIMEOUT_MS = 2000;
+const FAMILY_NAME_RE = /^[a-z0-9][a-z0-9_-]*$/i;
+const LOCAL_FAMILIES = Object.freeze([
+  Object.freeze({ family: 'qwen', endpoint: 'qwen_local' }),
+  Object.freeze({ family: 'glm', endpoint: 'glm_local' }),
+]);
+const DEFAULT_HEALTH_ENDPOINTS = Object.freeze([
+  'glm_local',
+  ...LOCAL_FAMILIES.map((entry) => entry.endpoint).filter((ep) => ep !== 'glm_local'),
+]);
 
 function childEnv(env) {
   const result = { ...process.env, ...env };
@@ -222,25 +231,66 @@ function queryFailed(source, why) {
   };
 }
 
-function namesFamily(ep, family) {
-  if (!ep || typeof ep !== 'object') return false;
+function normalizeFamilies(families = LOCAL_FAMILIES) {
+  const list = Array.isArray(families) && families.length ? families : LOCAL_FAMILIES;
+  return list
+    .map((entry) => {
+      if (typeof entry === 'string') return { family: entry, endpoint: `${entry}_local` };
+      if (entry && typeof entry.family === 'string') {
+        return {
+          family: entry.family,
+          endpoint: typeof entry.endpoint === 'string' && entry.endpoint ? entry.endpoint : `${entry.family}_local`,
+          match: entry.match instanceof RegExp ? entry.match : undefined,
+        };
+      }
+      return null;
+    })
+    .filter(Boolean);
+}
+
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function familyPattern(family) {
+  const escaped = escapeRegExp(family);
+  const tail = /\d$/.test(family) ? '(?=$|[^a-z0-9])' : '';
+  return new RegExp(`(?:^|[^a-z0-9])${escaped}${tail}`, 'i');
+}
+
+function modelIdentifiers(ep) {
+  if (!ep || typeof ep !== 'object') return [];
+  const out = [];
   const models = ep.models;
   if (models && typeof models === 'object' && !Array.isArray(models)) {
-    for (const k of Object.keys(models)) {
-      if (new RegExp(family, 'i').test(k)) return true;
-    }
+    for (const k of Object.keys(models)) out.push(k);
   }
   if (Array.isArray(models)) {
     for (const m of models) {
-      if (typeof m === 'string' && new RegExp(family, 'i').test(m)) return true;
-      if (m && typeof m === 'object') {
+      if (typeof m === 'string') out.push(m);
+      else if (m && typeof m === 'object') {
         const id = m.id || m.name || m.alias;
-        if (typeof id === 'string' && new RegExp(family, 'i').test(id)) return true;
+        if (typeof id === 'string') out.push(id);
       }
     }
   }
-  if (typeof ep.id === 'string' && new RegExp(family, 'i').test(ep.id)) return true;
-  return false;
+  return out;
+}
+
+function namesFamily(ep, family, families = LOCAL_FAMILIES) {
+  if (!ep || typeof ep !== 'object') return false;
+  const name = typeof family === 'string' ? family : family && family.family;
+  if (!name) return false;
+  const pat = family && family.match instanceof RegExp ? family.match : familyPattern(name);
+  const lower = name.toLowerCase();
+  const moreSpecific = normalizeFamilies(families)
+    .filter((entry) => entry.family.toLowerCase() !== lower && entry.family.toLowerCase().startsWith(lower))
+    .map((entry) => entry.match || familyPattern(entry.family));
+  const matchesOnlyThis = (id) => pat.test(id) && !moreSpecific.some((other) => other.test(id));
+  const models = modelIdentifiers(ep);
+  if (models.some(matchesOnlyThis)) return true;
+  if (models.some((id) => moreSpecific.some((other) => other.test(id)))) return false;
+  return typeof ep.id === 'string' && matchesOnlyThis(ep.id);
 }
 
 function integerFree(v) {
@@ -263,7 +313,7 @@ function roundRobinFile(env) {
 function previousFamily(file) {
   try {
     const state = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return state && (state.family === 'qwen' || state.family === 'glm') ? state.family : null;
+    return state && typeof state.family === 'string' && FAMILY_NAME_RE.test(state.family) ? state.family : null;
   } catch { return null; }
 }
 
@@ -276,11 +326,13 @@ function recordFamily(file, family) {
   } catch { /* an unavailable state file behaves like no prior choice */ }
 }
 
-function interpretGateway(o, source, env = process.env) {
+function interpretGateway(o, source, env = process.env, families = LOCAL_FAMILIES) {
   const endpoints = Array.isArray(o.endpoints) ? o.endpoints : null;
   if (!endpoints) return null;
-  const familyResult = (family) => {
-    const named = endpoints.filter((ep) => namesFamily(ep, family));
+  const familyList = normalizeFamilies(families);
+  const familyResult = (entry) => {
+    const { family, endpoint } = entry;
+    const named = endpoints.filter((ep) => namesFamily(ep, entry, familyList));
     const ups = [];
     for (const ep of named) {
       if (ep.state !== 'up') continue;
@@ -288,45 +340,48 @@ function interpretGateway(o, source, env = process.env) {
       if (free !== null) ups.push({ id: typeof ep.id === 'string' ? ep.id : null, free });
     }
     ups.sort((a, b) => b.free - a.free);
-    if (ups.length && ups[0].free > 0) return { local: true, family, endpoint: `${family}_local`, backend: ups[0].id, free: ups[0].free, fallback: null, source, detail: 'free' };
+    if (ups.length && ups[0].free > 0) return { local: true, family, endpoint, backend: ups[0].id, free: ups[0].free, fallback: null, source, detail: 'free' };
     if (ups.length) return { local: false, family, backend: ups[0].id, free: 0, fallback: { reason: 'no_free_slot', detail: 'all_full' }, source, detail: 'all_full' };
     if (named.length && named.every((ep) => ep.state === 'draining')) return { local: false, family, backend: null, free: null, fallback: { reason: 'draining', detail: 'draining' }, source, detail: 'draining' };
     return null;
   };
-  const qwen = familyResult('qwen');
-  const glm = familyResult('glm');
-  const available = [qwen, glm].filter((result) => result && result.local);
-  if (available.length === 2) {
-    let selected;
-    if (qwen.free > glm.free) {
-      selected = qwen;
+  const results = familyList.map((entry) => familyResult(entry));
+  const available = results.filter((result) => result && result.local);
+  if (available.length > 1) {
+    const maxFree = Math.max(...available.map((result) => result.free));
+    const top = available.filter((result) => result.free === maxFree);
+    if (top.length === 1) {
+      const selected = top[0];
       selected.pick_reason = 'more_free';
-    } else if (glm.free > qwen.free) {
-      selected = glm;
-      selected.pick_reason = 'more_free';
-    } else {
-      const file = roundRobinFile(env);
-      selected = previousFamily(file) === 'qwen' ? glm : qwen;
-      selected.pick_reason = 'tie_round_robin';
-      recordFamily(file, selected.family);
+      return selected;
     }
+    const file = roundRobinFile(env);
+    const topFamilies = new Set(top.map((result) => result.family));
+    const rotated = rotateByPrevious(familyList, previousFamily(file), (entry) => entry.family);
+    const nextEntry = rotated.find((entry) => topFamilies.has(entry.family));
+    const selected = top.find((result) => result.family === (nextEntry ? nextEntry.family : top[0].family)) || top[0];
+    selected.pick_reason = 'tie_round_robin';
+    recordFamily(file, selected.family);
     return selected;
   }
   if (available.length === 1) {
     const selected = available[0];
     selected.pick_reason = 'only_free';
-    if (selected.family === 'glm' && qwen && qwen.fallback) selected.local_fallback_from = { family: 'qwen', reason: qwen.fallback.reason };
+    const primary = results[0];
+    if (primary && primary.family !== selected.family && primary.fallback) {
+      selected.local_fallback_from = { family: primary.family, reason: primary.fallback.reason };
+    }
     recordFamily(roundRobinFile(env), selected.family);
     return selected;
   }
-  if (qwen && qwen.fallback) return qwen;
-  if (glm && glm.fallback) return glm;
+  const firstFallback = results.find((result) => result && result.fallback);
+  if (firstFallback) return firstFallback;
   return queryFailed(source, 'no_backend');
 }
 
-function interpretPayload(o, source, env = process.env) {
+function interpretPayload(o, source, env = process.env, families = LOCAL_FAMILIES) {
   if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
-  if (Array.isArray(o.endpoints) || Array.isArray(o.models)) return interpretGateway(o, source, env);
+  if (Array.isArray(o.endpoints) || Array.isArray(o.models)) return interpretGateway(o, source, env, families);
   const free = o.free;
   if (typeof free === 'number' && Number.isInteger(free) && typeof o.draining === 'boolean') {
     if (o.draining) {
@@ -354,7 +409,7 @@ function interpretPayload(o, source, env = process.env) {
   return null;
 }
 
-function slotsFromCmd(cmd, env) {
+function slotsFromCmd(cmd, env, families = LOCAL_FAMILIES) {
   const r = spawnSync('timeout', ['--signal=KILL', '3', 'bash', '-c', cmd], {
     env: childEnv(env), encoding: 'utf8', timeout: 5000,
   });
@@ -364,7 +419,7 @@ function slotsFromCmd(cmd, env) {
   if (!line) return queryFailed('cmd', 'malformed');
   let o;
   try { o = JSON.parse(line); } catch { return queryFailed('cmd', 'malformed'); }
-  return interpretPayload(o, 'cmd', env) || queryFailed('cmd', 'malformed');
+  return interpretPayload(o, 'cmd', env, families) || queryFailed('cmd', 'malformed');
 }
 
 // Keep the query on this event loop so in-process gateway stubs and callers can
@@ -429,23 +484,44 @@ async function probeLocalHealth(info, timeoutMs = HTTP_TIMEOUT_MS) {
   return { status: result.status, model: ids.includes(info.model) ? info.model : ids[0] };
 }
 
+function endpointFamily(endpoint, families = LOCAL_FAMILIES) {
+  const found = normalizeFamilies(families).find((entry) => entry.endpoint === endpoint);
+  if (found) return found.family;
+  return String(endpoint || '').split('_')[0];
+}
+
+function rotateByPrevious(items, prevFamily, getFamily) {
+  if (!prevFamily || items.length <= 1) return items;
+  const idx = items.findIndex((item) => getFamily(item) === prevFamily);
+  if (idx < 0) return items;
+  return [...items.slice(idx + 1), ...items.slice(0, idx + 1)];
+}
+
 async function chooseEndpoint(env, endpoints, knownEndpoints = {}, leaseConfig) {
+  const rrFile = endpoints.length > 1 ? roundRobinFile(env) : null;
+  const ordered = rrFile ? rotateByPrevious(endpoints, previousFamily(rrFile), endpointFamily) : endpoints;
   const failures = [];
   let leaseFailure;
-  for (const endpoint of endpoints) {
+  for (const endpoint of ordered) {
     const info = knownEndpoints[endpoint] || endpointInfo(env, endpoint);
-    const family = endpoint.split('_')[0];
+    const family = endpointFamily(endpoint);
     if (info.ready && !info.health && leaseConfig) {
       const lease = await acquireLocalLease({ env, cfg: leaseConfig, endpoint: info, family });
-      if (lease.choose) return { ...lease, family, endpoint };
+      if (lease.choose) {
+        if (rrFile) recordFamily(rrFile, family);
+        return { ...lease, family, endpoint };
+      }
       leaseFailure = lease;
       failures.push(`${family}=${lease.detail}`);
       continue;
     }
     const result = info.ready && info.health ? await probeLocalHealth(info) : { error: 'endpoint_not_ready' };
-    if (!result.error) return { choose: true, family, endpoint, model: result.model,
-      local_lease: { id: null, granted: false, mode: 'health', status: result.status,
-        heartbeats: 0, released: false, detail: null } };
+    if (!result.error) {
+      if (rrFile) recordFamily(rrFile, family);
+      return { choose: true, family, endpoint, model: result.model,
+        local_lease: { id: null, granted: false, mode: 'health', status: result.status,
+          heartbeats: 0, released: false, detail: null } };
+    }
     failures.push(`${family}=${result.error}`);
   }
   // Mixed failure (one probe, one lease): keep the lease fields and name every endpoint's error.
@@ -458,7 +534,7 @@ async function chooseEndpoint(env, endpoints, knownEndpoints = {}, leaseConfig) 
   return { choose: false, reason: 'no_free_slot', detail: 'health_probe_failed:' + failures.join(';') };
 }
 
-async function slotsFromHttp(urlStr, env = process.env) {
+async function slotsFromHttp(urlStr, env = process.env, families = LOCAL_FAMILIES) {
   const res = await httpGet(urlStr, HTTP_TIMEOUT_MS);
   if (!res || res.error === 'timeout') return queryFailed('gateway', 'timeout');
   if (res.error) return queryFailed('gateway', 'unreachable');
@@ -468,7 +544,7 @@ async function slotsFromHttp(urlStr, env = process.env) {
   }
   let o;
   try { o = JSON.parse(res.body); } catch { return queryFailed('gateway', 'malformed'); }
-  return interpretPayload(o, 'gateway', env) || queryFailed('gateway', 'malformed');
+  return interpretPayload(o, 'gateway', env, families) || queryFailed('gateway', 'malformed');
 }
 
 function slotsUrl(cfg, env, baseUrl) {
@@ -488,14 +564,15 @@ function slotsUrl(cfg, env, baseUrl) {
 async function acquireLocalSlot(opts = {}) {
   const env = opts.env || process.env;
   const cfg = opts.cfg || readConfig(env);
+  const families = opts.families || LOCAL_FAMILIES;
   const cmd = (Object.prototype.hasOwnProperty.call(env, 'AUTOPILOT_LOCAL_SLOTS_CMD')
     ? String(env.AUTOPILOT_LOCAL_SLOTS_CMD)
     : String(cfg.local_slots_cmd || '')).trim();
-  if (cmd) return slotsFromCmd(cmd, env);
+  if (cmd) return slotsFromCmd(cmd, env, families);
   const info = opts.endpoint || endpointInfo(env);
   const url = slotsUrl(cfg, env, info.baseUrl);
   if (!url) return queryFailed('gateway', 'unreachable');
-  return slotsFromHttp(url, env);
+  return slotsFromHttp(url, env, families);
 }
 
 function slotView(slot) {
@@ -532,11 +609,12 @@ async function decide(opts = {}) {
   const cmd = Object.prototype.hasOwnProperty.call(env, 'AUTOPILOT_LOCAL_SLOTS_CMD') ? String(env.AUTOPILOT_LOCAL_SLOTS_CMD).trim() : String(cfg.local_slots_cmd || '').trim();
   const explicitSlotsUrl = Object.prototype.hasOwnProperty.call(env, 'AUTOPILOT_LOCAL_SLOTS_URL') || String(cfg.local_slots_url || '').trim();
   if (!cmd && !explicitSlotsUrl) {
-    return chooseEndpoint(env, ['glm_local', 'qwen_local'], { qwen_local: info }, cfg);
+    const endpoints = Array.isArray(opts.endpoints) && opts.endpoints.length ? opts.endpoints : DEFAULT_HEALTH_ENDPOINTS;
+    return chooseEndpoint(env, endpoints, { qwen_local: info }, cfg);
   }
-  const slot = await acquireLocalSlot({ env, cfg, endpoint: info });
+  const slot = await acquireLocalSlot({ env, cfg, endpoint: info, families: opts.families });
   if (!slot.local) return { choose: false, reason: slot.fallback.reason, detail: slot.fallback.detail, local_slots: slotView(slot), family: slot.family || null };
-  const leaseInfo = slot.family === 'glm' ? endpointInfo(env, 'glm_local') : info;
+  const leaseInfo = slot.endpoint && slot.endpoint !== 'qwen_local' ? endpointInfo(env, slot.endpoint) : info;
   if (!leaseInfo.ready) return { choose: false, reason: 'no_free_slot', detail: 'endpoint_not_ready', family: slot.family, endpoint: slot.endpoint, local_slots: slotView(slot) };
   const lease = leaseInfo.health
     ? await chooseEndpoint(env, [slot.endpoint], { [slot.endpoint]: leaseInfo })
@@ -553,7 +631,7 @@ async function main() {
       process.exitCode = 1;
       return;
     }
-    const result = await chooseEndpoint(process.env, config?.endpoints || ['glm_local', 'qwen_local']);
+    const result = await chooseEndpoint(process.env, config?.endpoints || DEFAULT_HEALTH_ENDPOINTS);
     console.log(JSON.stringify(result));
     // Not chosen exits 1, so resolve-dispatch keeps pool and load routing for this role.
     if (!result.choose) process.exitCode = 1;
@@ -580,4 +658,18 @@ async function main() {
 
 if (require.main === module) main();
 
-module.exports = { decide, contextBytes, estimateLocalContext, acquireLocalSlot, acquireLocalLease, leaseRequest, DEFAULT_BYTES };
+module.exports = {
+  decide,
+  contextBytes,
+  estimateLocalContext,
+  acquireLocalSlot,
+  acquireLocalLease,
+  leaseRequest,
+  DEFAULT_BYTES,
+  LOCAL_FAMILIES,
+  DEFAULT_HEALTH_ENDPOINTS,
+  namesFamily,
+  previousFamily,
+  recordFamily,
+  chooseEndpoint,
+};

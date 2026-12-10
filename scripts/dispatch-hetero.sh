@@ -5029,7 +5029,10 @@ if [ "$IS_CODEX" -eq 1 ]; then
     die_precondition "resolved codex ($_cx_path, $_cx_ver) does not support --dangerously-bypass-hook-trust — it is too old / the wrong binary. Update it, fix PATH so the newer codex wins, or pass --codex-bin <path>."
   fi
 elif [ "$IS_CCSHIM" -eq 1 ]; then
-  _ts_msg="$(token_seat_guard)" || die_precondition "$_ts_msg"
+  # Tokenless local endpoint (CCSHIM_TOKENLESS=1 is set only for an --endpoint that resolved to a loopback/private
+  # base_url): the child is launched with that ANTHROPIC_BASE_URL and a placeholder bearer, and
+  # CLAUDE_CODE_OAUTH_TOKEN is unset, so it can never fall back to the host login. Skip the guard only then.
+  if ! { [ "${CCSHIM_TOKENLESS:-0}" -eq 1 ] && [ -n "${ENDPOINT:-}" ] && [ -n "${ANTHROPIC_BASE_URL:-}" ]; }; then _ts_msg="$(token_seat_guard)" || die_precondition "$_ts_msg"; fi
   command -v "claude" >/dev/null 2>&1 || die_precondition "claude binary not found (cc-shim drives the Claude Code CLI)"
   # cc-shim is a base-url SHIM by design: without ANTHROPIC_BASE_URL it would dispatch to
   # vanilla Claude (homogeneous, and burning the user's own quota). Require it + the token.
@@ -5038,7 +5041,7 @@ elif [ "$IS_CCSHIM" -eq 1 ]; then
   # ANTHROPIC_API_KEY: the dispatch deliberately `env -u ANTHROPIC_API_KEY`s so a user's
   # real-Anthropic key can't take precedence over the shim token — so accepting API_KEY
   # here would pass the precondition then leave the run with no usable auth (gpt-5.5 review).
-  [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] || [ "$CCSHIM_TOKENLESS" -eq 1 ] || die_precondition "cc-shim requires ANTHROPIC_AUTH_TOKEN in env (the shim's bearer token; ANTHROPIC_API_KEY is intentionally NOT used — it is unset before launching claude so it cannot override the shim token)"
+  [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] || [ "${CCSHIM_TOKENLESS:-0}" -eq 1 ] || die_precondition "cc-shim requires ANTHROPIC_AUTH_TOKEN in env (the shim's bearer token; ANTHROPIC_API_KEY is intentionally NOT used — it is unset before launching claude so it cannot override the shim token)"
   # Endpoint vars are not probed here. sudo env_reset drops them for every runner; only
   # cc-shim needs them, and run_agent writes a 0600 file that the post-drop command reads.
   # The post-condition (AUTOPILOT_ENV_PROBE) refuses if they still do not arrive.
@@ -8020,7 +8023,8 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
     fi
     reap_cnative_config_dir
   else
-    _ts_msg="$(token_seat_guard)" || die_precondition "$_ts_msg"
+    # Same tokenless-local-endpoint exemption as the cc-shim preflight above (child env file carries the base_url).
+    if ! { [ "${CCSHIM_TOKENLESS:-0}" -eq 1 ] && [ -n "${ENDPOINT:-}" ] && [ -n "${ANTHROPIC_BASE_URL:-}" ]; }; then _ts_msg="$(token_seat_guard)" || die_precondition "$_ts_msg"; fi
     # S2 gateway join (2026-11-14): cc-shim carries X-Fleet-Task only when --endpoint is in the
     # fleet-gateway allowlist and AUTOPILOT_UPSTREAM_TASK_ID is a ULID. lib/fleet-task-header.js owns
     # both checks (never inline them: an unvalidated value in ANTHROPIC_CUSTOM_HEADERS could

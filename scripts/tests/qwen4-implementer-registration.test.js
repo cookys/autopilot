@@ -406,6 +406,44 @@ test('scope isolation: other cc-shim engines (minimax, qwen_local, glm_local) ke
   }
 });
 
+test('reverse control: a local route with a case-differing or unlisted model/endpoint name still goes local (no cloud fall-through)', () => {
+  // Operator ruling (fleet 01M9FH07YQ): the local flags are no longer gated on a
+  // case-insensitive list-membership match. A local cc-shim route hits its endpoint
+  // with the roster-registered model as-is; nothing is rewritten and nothing is
+  // re-dispatched to cloud over a name the list does not carry.
+  for (const route of [
+    { engine: 'qwen4', runner: 'cc-shim', model: 'Qwen4-35B-A3B', endpoint: 'QWEN4_35B_LOCAL', local: true }, // endpoint name case differs from the roster
+    { engine: 'qwen4', runner: 'cc-shim', model: 'qwen4-35b-a3b', endpoint: 'qwen4_35b_local', local: true }, // model id case differs / not a roster models id
+    { engine: 'brandnew', runner: 'cc-shim', model: 'Brand-New-Model', endpoint: 'brand_new_local', local: true }, // endpoint not in the roster list at all
+  ]) {
+    const res = launchDecide(route, {}, {});
+    assert.equal(res.code, 0, res.err);
+    assert.ok(res.out.argv.includes('--endpoint'), `launch-decision dropped --endpoint for ${route.endpoint}`);
+    assert.equal(res.out.argv[res.out.argv.indexOf('--endpoint') + 1], route.endpoint, 'endpoint must pass through as written');
+    assert.ok(res.out.argv.includes('--sandbox'), `launch-decision dropped --sandbox for ${route.endpoint}`);
+    assert.equal(res.out.argv[res.out.argv.indexOf('--sandbox') + 1], 'bwrap');
+    assert.equal(res.out.argv[res.out.argv.indexOf('--model') + 1], route.model, 'the roster-registered model must pass through as-is');
+  }
+  // dispatch-command.js: the emitted command keeps both local flags the same way
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen4-rev-'));
+  try {
+    const brief = path.join(dir, 'brief.md');
+    fs.writeFileSync(brief, 'Lane: autopilot\nRole: implementer\nTask: reverse control\n');
+    for (const [label, ep] of [['case-differs', 'QWEN4_35B_LOCAL'], ['unlisted', 'brand_new_local']]) {
+      const cmd = buildDispatchCommand({
+        json: JSON.stringify({ role: 'implementer', runner: 'cc-shim', endpoint: ep, model: 'Qwen4-35B-A3B', local: true }),
+        promptFile: brief,
+        branch: `feat/rev-${label}`,
+        repoDir: ROOT,
+      });
+      assert.ok(cmd.command.includes(`--endpoint ${ep}`), `dispatch-command dropped --endpoint ${ep}`);
+      assert.match(cmd.command, /--sandbox bwrap/, `dispatch-command dropped --sandbox for ${label} endpoint`);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('engine-flag endpoint binding: mismatched --endpoint is rejected and cannot override engine endpoint in data-class check', () => {
   // 1. Mismatched --endpoint on --engine qwen4 (with or without --tree / --data-class) is rejected (exit 2)
   for (const args of [

@@ -41,10 +41,11 @@ function build({ json, promptFile, branch, repoDir }) {
   }
   if (r.runner && /^[A-Za-z0-9._-]+$/.test(r.runner)) args.push('--runner', r.runner);
   if (r.endpoint && /^[A-Za-z0-9._-]+$/.test(r.endpoint)) args.push('--endpoint', r.endpoint);
-  const roster = require('./local-sandbox-roster');
-  const listed = roster.names(roster.load()) || [];
+  // Operator ruling (fleet 01M9FH07YQ): no list-membership match on the endpoint name —
+  // a local cc-shim route keeps --sandbox bwrap for any registered endpoint name; the
+  // token check below mirrors the --endpoint push above.
   const ep = String(r.endpoint || '');
-  if (r.runner === 'cc-shim' && r.local === true && ep && listed.some((n) => n.toLowerCase() === ep.toLowerCase())) {
+  if (r.runner === 'cc-shim' && r.local === true && /^[A-Za-z0-9._-]+$/.test(ep)) {
     args.push('--sandbox', 'bwrap');
   }
   if (r.model && /^[A-Za-z0-9._\/-]+$/.test(r.model)) args.push('--model', r.model);

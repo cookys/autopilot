@@ -8,7 +8,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const script = path.join(__dirname, '..', 'verify-tasks.js');
-const { enforceVerdict, artifactsFromTask, buildReadonlyRunner, extractJsonObject, applyActions, gitRevParse, collectProbes, requireProbeEvidence } = require(script);
+const { enforceVerdict, artifactsFromTask, buildReadonlyRunner, extractJsonObject, applyActions, gitRevParse, collectProbes, requireProbeEvidence, workerPrompt } = require(script);
 
 function test(name, fn) {
   try {
@@ -491,5 +491,100 @@ test('greeting-only worker output is bad_worker_output with raw_tail', () => {
   assert.equal(typeof a.rows[0].raw_tail, 'string');
   assert.ok(a.rows[0].raw_tail.includes('I will look at this task now'), a.rows[0].raw_tail);
   assert.ok(a.rows[0].raw_tail.includes('permission required'), a.rows[0].raw_tail);
+});
+
+test('--help lists --live', () => {
+  const r = spawnSync(process.execPath, [script, '--help'], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /--live name=<sha-or-ref>/);
+});
+
+test('--live pins an older commit and live_source is flag', () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'verify-tasks-live-'));
+  assert.equal(realGit(repo, ['init']).status, 0);
+  fs.writeFileSync(path.join(repo, 'f.txt'), 'a\n');
+  assert.equal(realGit(repo, ['add', 'f.txt']).status, 0);
+  assert.equal(realGit(repo, ['commit', '-m', 'old']).status, 0);
+  const oldSha = realGit(repo, ['rev-parse', 'HEAD']).stdout.trim();
+  fs.writeFileSync(path.join(repo, 'f.txt'), 'b\n');
+  assert.equal(realGit(repo, ['add', 'f.txt']).status, 0);
+  assert.equal(realGit(repo, ['commit', '-m', 'new']).status, 0);
+  const head = realGit(repo, ['rev-parse', 'HEAD']).stdout.trim();
+  assert.notEqual(oldSha, head);
+  const list = path.join(dir, 'list-live.tsv');
+  const out = path.join(dir, 'out-live.jsonl');
+  fs.writeFileSync(list, 'NA\tseat--claude\tnone\tFalse\tops--claude\tNone\n');
+  const r = spawnSync(process.execPath, [
+    script, '--list', list, '--out', out, '--jobs', '1',
+    '--repos', `demo=${repo}`, '--live', `demo=${oldSha}`,
+  ], {
+    encoding: 'utf8',
+    env: {
+      PATH: '/usr/bin:/bin',
+      HOME: dir,
+      TMPDIR: dir,
+      VERIFY_TASKS_FLEET: wrap.fleetBin,
+      VERIFY_TASKS_WORKER: wrap.workerBin,
+      FLEET_LOG: path.join(dir, 'fleet-live.log'),
+      WORKER_LOG: path.join(dir, 'worker-live.log'),
+      SHOW_DIR: bins.showDir,
+    },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const row = JSON.parse(fs.readFileSync(out, 'utf8').trim());
+  assert.equal(row.live.demo, oldSha);
+  assert.notEqual(row.live.demo, head);
+  assert.equal(row.live_source.demo, 'flag');
+  fs.rmSync(repo, { recursive: true, force: true });
+});
+
+test('--live of a missing ref exits non-zero and does not fall back to HEAD', () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'verify-tasks-live-miss-'));
+  assert.equal(realGit(repo, ['init']).status, 0);
+  fs.writeFileSync(path.join(repo, 'f.txt'), 'a\n');
+  assert.equal(realGit(repo, ['add', 'f.txt']).status, 0);
+  assert.equal(realGit(repo, ['commit', '-m', 'only']).status, 0);
+  const list = path.join(dir, 'list-live-miss.tsv');
+  const out = path.join(dir, 'out-live-miss.jsonl');
+  fs.writeFileSync(list, 'NA\tseat--claude\tnone\tFalse\tops--claude\tNone\n');
+  const r = spawnSync(process.execPath, [
+    script, '--list', list, '--out', out, '--jobs', '1',
+    '--repos', `demo=${repo}`, '--live', 'demo=refs/does-not-exist-verify-tasks',
+  ], {
+    encoding: 'utf8',
+    env: {
+      PATH: '/usr/bin:/bin',
+      HOME: dir,
+      TMPDIR: dir,
+      VERIFY_TASKS_FLEET: wrap.fleetBin,
+      VERIFY_TASKS_GIT: '/usr/bin/git',
+      FLEET_LOG: path.join(dir, 'fleet-live-miss.log'),
+      SHOW_DIR: bins.showDir,
+    },
+  });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /did not resolve/);
+  assert.equal(fs.existsSync(out), false);
+  fs.rmSync(repo, { recursive: true, force: true });
+});
+
+test('checkout HEAD rows record live_source checkout_head', () => {
+  const a = cli(dir, bins, wrap, 'NA\tseat--claude\tnone\tFalse\tops--claude\tNone\n', ['--jobs', '1']);
+  assert.equal(a.r.status, 0, a.r.stderr);
+  assert.equal(a.rows[0].live.autopilot, 'abc1234');
+  assert.equal(a.rows[0].live_source.autopilot, 'checkout_head');
+});
+
+test('done_when array of text objects is printed as bullets', () => {
+  const prompt = workerPrompt(
+    { task_id: 'DW', requester: 'ops' },
+    { title: 't', done_when: [{ text: 'A' }, { text: 'B' }] },
+    { shas: [], branches: [] },
+    {},
+    [],
+  );
+  assert.match(prompt, /^- A$/m);
+  assert.match(prompt, /^- B$/m);
+  assert.equal(prompt.includes('[object Object]'), false);
 });
 

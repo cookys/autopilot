@@ -43,15 +43,18 @@ const SHOW_CLIP = 1500;
 function usage() {
   return [
     'Usage: node scripts/verify-tasks.js --list <tsv> --out <jsonl> [--limit N] [--jobs 8]',
-    '       [--engine grok|qwen4|27b] [--repos name=path ...] [--timeout-sec 600] [--apply]',
+    '       [--engine grok|qwen4|27b] [--repos name=path ...] [--live name=<sha-or-ref> ...]',
+    '       [--timeout-sec 600] [--apply]',
     'Without --apply, fleet write commands are printed in the row and not executed.',
+    '--live is repeatable. A named repo uses that commit instead of checkout HEAD.',
+    'Resolution is `git rev-parse --verify <value>^{commit}`; failure exits the run.',
   ].join('\n');
 }
 
 function parseArgs(argv) {
   const out = {
     list: null, out: null, limit: null, jobs: 8, engine: 'grok',
-    repos: {}, timeoutSec: 600, apply: false,
+    repos: {}, live: {}, timeoutSec: 600, apply: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -68,6 +71,13 @@ function parseArgs(argv) {
       const eq = String(next || '').indexOf('=');
       if (eq <= 0) throw new Error('--repos needs name=path');
       out.repos[next.slice(0, eq)] = next.slice(eq + 1);
+      i++;
+      continue;
+    }
+    if (a === '--live') {
+      const eq = String(next || '').indexOf('=');
+      if (eq <= 0) throw new Error('--live needs name=<sha-or-ref>');
+      out.live[next.slice(0, eq)] = next.slice(eq + 1);
       i++;
       continue;
     }
@@ -271,6 +281,59 @@ function gitRevParse(repoPath) {
   return (r.stdout || '').trim();
 }
 
+// Full commit from an explicit --live value. Empty string means fail closed (do not use HEAD).
+function gitRevParseVerify(repoPath, rev) {
+  const r = spawnSync(gitBin(), ['-C', repoPath, 'rev-parse', '--verify', `${rev}^{commit}`], { encoding: 'utf8' });
+  if (r.status !== 0) return '';
+  return (r.stdout || '').trim();
+}
+
+function resolveLiveMaps(repos, pins) {
+  const live = {};
+  const liveSource = {};
+  const pinned = pins || {};
+  for (const name of Object.keys(pinned)) {
+    if (!Object.prototype.hasOwnProperty.call(repos, name)) {
+      throw new Error(`--live ${name} has no matching --repos entry`);
+    }
+  }
+  for (const [name, repoPath] of Object.entries(repos || {})) {
+    if (Object.prototype.hasOwnProperty.call(pinned, name)) {
+      const spec = String(pinned[name] ?? '');
+      const sha = gitRevParseVerify(repoPath, spec);
+      if (!sha) throw new Error(`--live ${name}=${spec} did not resolve to a commit`);
+      live[name] = sha;
+      liveSource[name] = 'flag';
+    } else {
+      live[name] = gitRevParse(repoPath);
+      liveSource[name] = 'checkout_head';
+    }
+  }
+  return { live, liveSource };
+}
+
+function doneWhenItemText(item) {
+  if (typeof item === 'string') return item;
+  if (item && typeof item === 'object') {
+    if (typeof item.text === 'string') return item.text;
+    if (typeof item.title === 'string') return item.title;
+    if (typeof item.desc === 'string') return item.desc;
+    return JSON.stringify(item);
+  }
+  return JSON.stringify(item);
+}
+
+function formatDoneWhen(done) {
+  if (typeof done === 'string') return done;
+  if (done == null || done === '') return '';
+  if (Array.isArray(done)) {
+    const bullets = done.map((item) => `- ${doneWhenItemText(item)}`).join('\n');
+    return bullets ? `\n${bullets}` : '';
+  }
+  if (typeof done === 'object') return JSON.stringify(done);
+  return String(done);
+}
+
 function clipText(text, limit) {
   const s = String(text || '');
   if (s.length <= limit) return s;
@@ -435,7 +498,7 @@ function workerPrompt(row, task, artifacts, live, probes) {
     '你沒有任何工具，不要嘗試執行指令；只根據下列探測結果判斷。',
     'You have no tools. Do not try to run any command. Judge only from the probe results below.',
     `Title: ${task.title || ''}`,
-    `Done when: ${task.done_when || ''}`,
+    `Done when: ${formatDoneWhen(task.done_when)}`,
     `Requester: ${row.requester}`,
     `Commits: ${(artifacts.shas || []).join(' ') || '(none)'}`,
     `Branches: ${(artifacts.branches || []).join(' ') || '(none)'}`,
@@ -505,16 +568,26 @@ function closedRecord(row, verdict, reason) {
 async function verifyOne(row, opts) {
   const show = fleetSync(['task', 'show', row.task_id, '--json']);
   if (show.error || show.status !== 0) {
-    return closedRecord(row, 'cannot_verify', 'task_show_failed');
+    const resolvedEarly = opts.resolvedLive || resolveLiveMaps(opts.repos, opts.live);
+    const record = closedRecord(row, 'cannot_verify', 'task_show_failed');
+    record.live = resolvedEarly.live;
+    record.live_source = resolvedEarly.liveSource;
+    return record;
   }
   const task = parseTaskShow(show.stdout || '');
   if (task.requester && !row.requester) row.requester = String(task.requester);
   const artifacts = artifactsFromTask(task);
-  const live = {};
-  for (const [name, repoPath] of Object.entries(opts.repos)) live[name] = gitRevParse(repoPath);
+  const resolved = opts.resolvedLive || resolveLiveMaps(opts.repos, opts.live);
+  const live = resolved.live;
+  const liveSource = resolved.liveSource;
+  const stamp = (record) => {
+    record.live_source = liveSource;
+    if (record.live == null) record.live = live;
+    return record;
+  };
   const probes = collectProbes({ ...task, task_id: row.task_id }, artifacts, opts.repos, live);
   if (!probesHaveMaterial(artifacts, probes)) {
-    return {
+    return stamp({
       task_id: row.task_id,
       seat: row.seat,
       requester: row.requester,
@@ -523,14 +596,14 @@ async function verifyOne(row, opts) {
       worker_spawned: false,
       needs_pm_accept: false,
       planned: [],
-    };
+    });
   }
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'verify-tasks-'));
   const promptFile = path.join(scratch, 'prompt.txt');
   fs.writeFileSync(promptFile, workerPrompt(row, task, artifacts, live, probes));
   const ep = resolveEndpoint(ENGINES[opts.engine].endpoint);
   if (ENGINES[opts.engine].endpoint && !ep.baseUrl && !process.env.VERIFY_TASKS_WORKER) {
-    return closedRecord(row, 'cannot_verify', 'endpoint_unresolved');
+    return stamp(closedRecord(row, 'cannot_verify', 'endpoint_unresolved'));
   }
   const launch = buildReadonlyRunner({
     engine: opts.engine,
@@ -570,6 +643,7 @@ async function verifyOne(row, opts) {
     missing: judged.missing || '',
     measured: judged.measured || '',
     live,
+    live_source: liveSource,
     planned: planned.actions.map((a) => a.argv.join(' ')),
   };
   if (judged.reason === 'bad_worker_output') record.raw_tail = judged.raw_tail || '';
@@ -607,6 +681,12 @@ async function main(argv) {
     process.stderr.write(`unknown --engine ${opts.engine}\n`);
     return 2;
   }
+  try {
+    opts.resolvedLive = resolveLiveMaps(opts.repos, opts.live);
+  } catch (err) {
+    process.stderr.write(`${err.message}\n`);
+    return 1;
+  }
   let rows = parseList(fs.readFileSync(opts.list, 'utf8'));
   if (opts.limit != null) rows = rows.slice(0, opts.limit);
   const results = await mapPool(rows, opts.jobs, (row) => verifyOne(row, opts));
@@ -619,7 +699,8 @@ async function main(argv) {
 module.exports = {
   parseArgs, parseList, parseTaskShow, artifactsFromTask, versionEqualityOnly,
   enforceVerdict, buildReadonlyRunner, planActions, ENGINES, extractJsonObject,
-  applyActions, gitRevParse, collectProbes, requireProbeEvidence, probesHaveMaterial,
+  applyActions, gitRevParse, gitRevParseVerify, resolveLiveMaps, collectProbes, requireProbeEvidence, probesHaveMaterial,
+  formatDoneWhen, workerPrompt,
 };
 
 if (require.main === module) {

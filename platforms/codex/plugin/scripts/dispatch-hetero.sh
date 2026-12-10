@@ -105,6 +105,11 @@
 #                                              #   (AUTOPILOT_ENDPOINT_<NAME>_*) into
 #                                              #   ANTHROPIC_BASE_URL/AUTH_TOKEN; raw env still
 #                                              #   used when omitted (byte-identical)
+#       [--allow-cloud-fallback]               # opt-in to one-shot cloud fallback when --endpoint
+#                                              #   pre-probe is unreachable/busy (also
+#                                              #   AUTOPILOT_ALLOW_CLOUD_FALLBACK=1). Default off:
+#                                              #   unavailable endpoints fail closed (exit 1,
+#                                              #   engine_unavailable) without switching to cloud.
 #       [--sandbox off|bwrap]                  # cc-shim only (any other runner is refused). bwrap: the worker
 #                                              #   runs inside bubblewrap with `/` read-only, so a write outside
 #                                              #   the worker's own directories fails BEFORE it lands (EROFS) instead of
@@ -817,6 +822,7 @@ AGY_EDIT_ONLY_MODE="${AUTOPILOT_AGY_EDIT_ONLY:-0}"  # --agy-edit-only (agy only)
 SANDBOX_TMP=""         # bwrap: this dispatch's own writable scratch dir (made by the cc-shim arm, removed after the worker)
 PER_REQUEST_TOKENS_JSON="null"  # cc-shim transcript rows; read before the config dir is reaped; null otherwise
 # BL-0435: set on the cloud-seat re-exec after a failed endpoint pre-probe. Empty on the first attempt.
+ALLOW_CLOUD_FALLBACK="${AUTOPILOT_ALLOW_CLOUD_FALLBACK:-0}"  # --allow-cloud-fallback / AUTOPILOT_ALLOW_CLOUD_FALLBACK=1
 FELL_BACK_JSON="${AUTOPILOT_HETERO_FELL_BACK_JSON:-}"
 FELL_BACK_LOGGED=0
 SANDBOX_ARGV=()        # bwrap: the argv prefix run_worker puts in front of the worker
@@ -2639,6 +2645,70 @@ sandbox_setup() {
     [ -d "${HOME:-/nonexistent}/.claude" ] && SANDBOX_ARGV+=(--ro-bind "$SANDBOX_TMP/empty" "$HOME/.claude")
     [ -f "${HOME:-/nonexistent}/.claude.json" ] && SANDBOX_ARGV+=(--ro-bind /dev/null "$HOME/.claude.json")
   fi
+  # sandbox-hide-creds
+  # Hide endpoint credential dir (endpoints.env location), user ~/.ssh, and lane token dir
+  # (AUTOPILOT_GATEWAY_TOKEN_DIR) from the sandboxed worker without reading any secret file.
+  local _ep_env="${AUTOPILOT_ENDPOINTS_ENV:-${HOME:-/nonexistent}/.autopilot/endpoints.env}"
+  local _ep_dir _gw_dir _cand _real _prot _prot_real _is_prot _seen_hit _seen_item _pdir
+  _ep_dir="$(dirname "$_ep_env")"
+  _gw_dir="${AUTOPILOT_GATEWAY_TOKEN_DIR:-${HOME:-/nonexistent}/.config/local-llm-gateway/tokens}"
+  local -a _prot_list=("/" "/tmp" "$WT" "$SANDBOX_TMP")
+  [ -n "${HOME:-}" ] && _prot_list+=("$HOME")
+  [ -n "${TMPDIR:-}" ] && _prot_list+=("$TMPDIR")
+  local -a _path_dirs=()
+  IFS=: read -r -a _path_dirs <<< "${PATH:-}"
+  for _pdir in "${_path_dirs[@]+"${_path_dirs[@]}"}"; do
+    [[ "$_pdir" == /* ]] && _prot_list+=("$_pdir")
+  done
+  local -a _prot_reals=()
+  for _prot in "${_prot_list[@]}"; do
+    _prot_real="$(readlink -m -- "$_prot" 2>/dev/null || printf '%s' "$_prot")"
+    [ -n "$_prot_real" ] && _prot_reals+=("$_prot_real")
+  done
+  local -a _hide_dirs=()
+  [ -n "$_ep_dir" ] && _hide_dirs+=("$_ep_dir")
+  [ -n "${HOME:-}" ] && _hide_dirs+=("$HOME/.autopilot" "$HOME/.ssh" "$HOME/.config/local-llm-gateway/tokens")
+  [ -n "$_gw_dir" ] && _hide_dirs+=("$_gw_dir")
+  local -a _masked_dirs=()
+  for _cand in "${_hide_dirs[@]}"; do
+    [ -n "$_cand" ] && [ -d "$_cand" ] || continue
+    _real="$(readlink -m -- "$_cand" 2>/dev/null || printf '%s' "$_cand")"
+    [ -n "$_real" ] && [ -d "$_real" ] || continue
+    _is_prot=0
+    for _prot_real in "${_prot_reals[@]}"; do
+      if [ "$_real" = "$_prot_real" ] || [ "$_real" = "/" ]; then
+        _is_prot=1; break
+      fi
+      case "$_prot_real" in
+        "$_real"/*) _is_prot=1; break ;;
+      esac
+    done
+    if [ "$_is_prot" -eq 1 ]; then
+      if [ "$_cand" = "$_ep_dir" ]; then
+        if [ -f "$_ep_env" ]; then
+          local _ep_file_real
+          _ep_file_real="$(readlink -m -- "$_ep_env" 2>/dev/null || printf '%s' "$_ep_env")"
+          [ -n "$_ep_file_real" ] && [ -f "$_ep_file_real" ] && SANDBOX_ARGV+=(--ro-bind /dev/null "$_ep_file_real")
+        fi
+        if [ -d "$_ep_dir/endpoints.d" ]; then
+          local _epd_real
+          _epd_real="$(readlink -m -- "$_ep_dir/endpoints.d" 2>/dev/null || printf '%s' "$_ep_dir/endpoints.d")"
+          if [ -n "$_epd_real" ] && [ -d "$_epd_real" ]; then
+            SANDBOX_ARGV+=(--ro-bind "$SANDBOX_TMP/empty" "$_epd_real")
+          fi
+        fi
+      fi
+      continue
+    fi
+    _seen_hit=0
+    for _seen_item in "${_masked_dirs[@]+"${_masked_dirs[@]}"}"; do
+      if [ "$_seen_item" = "$_real" ]; then _seen_hit=1; break; fi
+    done
+    [ "$_seen_hit" -eq 1 ] && continue
+    _masked_dirs+=("$_real")
+    SANDBOX_ARGV+=(--ro-bind "$SANDBOX_TMP/empty" "$_real")
+  done
+  # sandbox-hide-creds-end
   if [ "$(current_runner_name)" = "agy" ]; then
     # agy writes its own state under $HOME/.gemini (conversation cache, auth refresh).
     # Only bind $HOME/.gemini writable for the agy runner; keep $HOME/.claude masked/read-only.
@@ -2926,6 +2996,7 @@ die_probe_unavailable() {
 # Returns 1 when this death stays engine_unavailable (ask, no rung, campaign, already retreated).
 # Does not return on a retreat: the child process's stdout is the result. Never invents a seat.
 hetero_endpoint_cloud_fallback() {
+  [ "${ALLOW_CLOUD_FALLBACK:-0}" = "1" ] || return 1
   [ "${AUTOPILOT_HETERO_FELL_BACK:-}" = "1" ] && return 1
   [ -n "${CAMPAIGN_CONTRACT_FILE:-}" ] && return 1
   local errf pick_errf resolved rc parsed policy engine effort runner target_endpoint to_rung cur_runner
@@ -3036,6 +3107,7 @@ process.stdout.write(JSON.stringify({
       --runner) args+=(--runner "$runner"); saw_runner=1; i=$((i + 2)) ;;
       --model) args+=(--model "$engine"); saw_model=1; i=$((i + 2)) ;;
       --effort) args+=(--effort "$effort"); saw_effort=1; i=$((i + 2)) ;;
+      --allow-cloud-fallback) i=$((i + 1)) ;;
       --sandbox|--worktree-parent) # BL-0435 keep the caller bwrap on this one re-exec
         args+=("$a" "${ORIG_ARGS[$((i + 1))]}")
         i=$((i + 2)) ;;
@@ -3488,6 +3560,7 @@ while [ $# -gt 0 ]; do
     --context-window) CONTEXT_WINDOW_GATE="${2:-}"; shift 2 ;;
     --endpoint) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--endpoint requires a non-empty value"; ENDPOINT="$2"; [ "$ENDPOINT" = "@none" ] && ENDPOINT=""; ENDPOINT_SUPPLIED=1; shift 2 ;;
     --endpoint=*) ENDPOINT="${1#--endpoint=}"; [ -n "$ENDPOINT" ] || die_precondition "--endpoint requires a non-empty value"; [ "$ENDPOINT" = "@none" ] && ENDPOINT=""; ENDPOINT_SUPPLIED=1; shift ;;
+    --allow-cloud-fallback) ALLOW_CLOUD_FALLBACK=1; shift ;;
     --sandbox) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--sandbox requires off|bwrap"; SANDBOX="$2"; SANDBOX_SUPPLIED=1; shift 2 ;;
     --worktree-parent) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--worktree-parent requires a non-empty directory path"; WORKTREE_PARENT="$2"; shift 2 ;;
     --repo-root) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--repo-root requires a non-empty directory path"; REPO_ROOT="$2"; shift 2 ;;

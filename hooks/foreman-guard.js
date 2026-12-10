@@ -669,25 +669,70 @@ function skipWrapperArgs(wrapper, tokens, i) {
   return i;
 }
 
-// prefix is the text before this quote. True when the quote is a shell -c script
-// or part of an eval argument list (wrappers may precede the shell or eval).
+// Quote-aware words of a prefix that ends just before the quote under test.
+// Quotes already closed in the prefix stay one token (`'printf %s "$0"'`).
+function tokensOfPrefix(seg) {
+  const tokens = [];
+  let cur = '';
+  let q = null;
+  for (let i = 0; i < seg.length; i++) {
+    const c = seg[i];
+    if (q) {
+      cur += c;
+      if (c === '\\' && q === '"' && i + 1 < seg.length) { cur += seg[i + 1]; i += 1; continue; }
+      if (c === q) q = null;
+      continue;
+    }
+    if (c === '\\' && i + 1 < seg.length) { cur += c + seg[i + 1]; i += 1; continue; }
+    if (c === "'" || c === '"') { q = c; cur += c; continue; }
+    if (c === ' ' || c === '\t' || c === '\n' || c === '\r') {
+      if (cur) { tokens.push(cur); cur = ''; }
+      continue;
+    }
+    cur += c;
+  }
+  if (cur) tokens.push(cur);
+  return tokens;
+}
+
+function unquotedToken(tok) {
+  return String(tok).replace(/^['"]|['"]$/g, '');
+}
+
+// prefix is the text before this quote. True only for the script operand of
+// bash/sh/dash/zsh/ksh -c (the first word after -c, wrappers allowed) or for
+// every argument of eval. A later operand (`bash -c 'printf %s "$0"' "$1"`)
+// is data, not the script.
 function quoteIsExecutedScript(prefix) {
   let start = 0;
   for (let i = 0; i < prefix.length; i++) {
     const c = prefix[i];
     if (c === ';' || c === '\n' || c === '(' || c === '`' || c === '|' || c === '&' || c === '{') start = i + 1;
   }
-  const tokens = prefix.slice(start).trim().split(/\s+/).filter(Boolean);
+  const tokens = tokensOfPrefix(prefix.slice(start).trim());
   let i = 0;
-  while (i < tokens.length && POLL_WRAPPERS.has(basenameToken(tokens[i]))) {
-    const w = basenameToken(tokens[i]);
+  while (i < tokens.length && POLL_WRAPPERS.has(basenameToken(unquotedToken(tokens[i])))) {
+    const w = basenameToken(unquotedToken(tokens[i]));
     i = skipWrapperArgs(w, tokens, i + 1);
   }
   if (i >= tokens.length) return false;
-  const cmd = basenameToken(tokens[i]);
+  const cmd = basenameToken(unquotedToken(tokens[i]));
   if (cmd === 'eval') return true;
   if (!POLL_SHELLS.has(cmd)) return false;
-  return tokens.slice(i + 1).some((t) => t === '-c' || /^-[a-zA-Z]*c[a-zA-Z]*$/.test(t));
+  let sawC = false;
+  for (let j = i + 1; j < tokens.length; j++) {
+    const t = tokens[j];
+    if (!sawC) {
+      if (t === '--') return false;
+      if (t === '-c' || /^-[a-zA-Z]*c$/.test(t)) { sawC = true; continue; }
+      // `-cSCRIPT` already consumed the script; the quote ahead is not it.
+      if (/^-[a-zA-Z]*c./.test(t)) return false;
+      if (t.startsWith('-')) continue;
+      return false;
+    }
+    return false;
+  }
+  return sawC;
 }
 
 function pollScanText(cmd) {
@@ -733,17 +778,60 @@ function matchPollRule(cmd, background) {
 // bash-poll-loop: any until/while/for whose BODY runs sleep, for every Bash caller.
 // A bare `sleep N` stays on the foreman-sleep rule and is not matched here.
 
-// `do` / `done` count only in command position (start, or after ; & | newline && ||
-// and the other command starters). A `done` operand (`/tmp/done`, `echo done`) must
-// not close the frame. Backslashes may escape the sleep command word (`\sleep`).
-const LOOP_TOKEN_RE = /\b(?:while|until|for|do|done)\b|(?:^|[;&|(`\s'"])\\*(?:\/[\w./-]*\/)?sleep\b/g;
+// Loop keywords and a sleep command word (`sleep`, `\sleep`, `/bin/sleep`).
+// `done` still counts only in command position, so `/tmp/done` and `echo done`
+// do not close a frame. `sleep` counts only as the command word.
+const LOOP_TOKEN_RE = /(?<![\w])\\*(?:\/[\w./-]*\/)?sleep\b|\b(?:while|until|for|do|done)\b/g;
+const LOOP_INTRODUCERS = new Set(['do', 'then', 'else', 'time']);
 
 function isCommandPosition(text, idx) {
   let i = idx - 1;
   while (i >= 0 && (text[i] === ' ' || text[i] === '\t' || text[i] === '\r')) i -= 1;
   if (i < 0) return true;
   const c = text[i];
-  return c === ';' || c === '&' || c === '|' || c === '\n' || c === '(' || c === '{' || c === '`';
+  // Quotes survive in pollScanText only around an executed script (bash -c / eval).
+  // Data quotes are blanked, so a quote here is a command boundary.
+  return c === ';' || c === '&' || c === '|' || c === '\n' || c === '(' || c === '{' || c === '`'
+    || c === "'" || c === '"';
+}
+
+// `while`/`until`/`for` arm a frame only as a command, or immediately after
+// `do`/`then`/`else`/`time` (themselves in command position). An argument
+// word `for` must not arm the path.
+function introducesLoop(text, idx) {
+  if (isCommandPosition(text, idx)) return true;
+  let i = idx - 1;
+  while (i >= 0 && (text[i] === ' ' || text[i] === '\t' || text[i] === '\r')) i -= 1;
+  if (i < 0) return false;
+  const end = i;
+  while (i >= 0 && /[A-Za-z_]/.test(text[i])) i -= 1;
+  const w = text.slice(i + 1, end + 1);
+  if (!LOOP_INTRODUCERS.has(w)) return false;
+  return isCommandPosition(text, i + 1);
+}
+
+// Bash allows `do` with no extra separator after `))`, `)`, or `}`.
+// `while true do` is not legal and is left alone.
+function doOpensBody(text, idx) {
+  if (isCommandPosition(text, idx)) return true;
+  let i = idx - 1;
+  while (i >= 0 && (text[i] === ' ' || text[i] === '\t' || text[i] === '\r')) i -= 1;
+  if (i < 0) return false;
+  return text[i] === ')' || text[i] === '}';
+}
+
+// Command word: separator before it, or the reserved words that take a command.
+function isSleepCommand(text, idx) {
+  if (isCommandPosition(text, idx)) return true;
+  let i = idx - 1;
+  while (i >= 0 && (text[i] === ' ' || text[i] === '\t' || text[i] === '\r')) i -= 1;
+  if (i < 0) return false;
+  const end = i;
+  while (i >= 0 && /[A-Za-z_]/.test(text[i])) i -= 1;
+  const w = text.slice(i + 1, end + 1);
+  if (w === 'do') return doOpensBody(text, i + 1);
+  if (w !== 'then' && w !== 'else') return false;
+  return isCommandPosition(text, i + 1);
 }
 
 function loopBodySleeps(cmd) {
@@ -753,21 +841,24 @@ function loopBodySleeps(cmd) {
   let m;
   while ((m = LOOP_TOKEN_RE.exec(text)) !== null) {
     const tok = m[0];
-    const word = /\\*(?:\/[\w./-]*\/)?sleep$/.test(tok) ? 'sleep' : tok;
-    if ((word === 'do' || word === 'done') && !isCommandPosition(text, m.index)) continue;
-    if (word === 'while' || word === 'until' || word === 'for') {
-      stack.push('need-do');
-      continue;
-    }
-    if (word === 'do') {
-      if (stack.length && stack[stack.length - 1] === 'need-do') stack[stack.length - 1] = 'body';
-      continue;
-    }
-    if (word === 'sleep') {
+    const isSleep = tok === 'sleep' || /\\*(?:\/[\w./-]*\/)?sleep$/.test(tok);
+    if (isSleep && tok !== 'do' && tok !== 'done') {
+      if (!isSleepCommand(text, m.index)) continue;
       if (stack.includes('body')) return true;
       continue;
     }
+    const word = tok;
+    if (word === 'while' || word === 'until' || word === 'for') {
+      if (introducesLoop(text, m.index)) stack.push('need-do');
+      continue;
+    }
+    if (word === 'do') {
+      if (!doOpensBody(text, m.index)) continue;
+      if (stack.length && stack[stack.length - 1] === 'need-do') stack[stack.length - 1] = 'body';
+      continue;
+    }
     if (word === 'done') {
+      if (!isCommandPosition(text, m.index)) continue;
       for (let i = stack.length - 1; i >= 0; i--) {
         if (stack[i] === 'body' || stack[i] === 'need-do') { stack.splice(i, 1); break; }
       }

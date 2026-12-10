@@ -162,3 +162,91 @@ test('bash-poll-loop sees a backslash-escaped sleep command word', () => {
   }
   fs.rmSync(home, { recursive: true, force: true });
 });
+
+test('bash-poll-loop accepts do after )) ) or } and ignores illegal word-do', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-poll-do-'));
+  const deny = [
+    'for ((i=0;i<9;i++)) do sleep 1; done',
+    'while ((1)) do sleep 1; done',
+    'while { true; } do sleep 1; done',
+    'while (true) do sleep 1; done',
+    'time while true; do sleep 1; done',
+  ];
+  for (const cmd of deny) {
+    const r = runAs(home, cmd, 'agent-sub');
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /permissionDecision":"deny/, cmd);
+    assert.match(r.stdout, /bash-poll-loop/, cmd);
+    assert.match(r.stdout, /fleet watch/);
+    assert.match(r.stdout, /Monitor/);
+  }
+  // Not legal shell (`do` has no separator after a word), so the gate leaves them.
+  for (const cmd of [
+    'while true do sleep 1; done',
+    'until test -f /tmp/x do sleep 5; done',
+  ]) {
+    const r = runAs(home, cmd, 'agent-sub');
+    assert.equal(r.status, 0, r.stderr);
+    assert.doesNotMatch(r.stdout, /bash-poll-loop/, cmd);
+  }
+  // An argument word `for` must not arm a frame (`do` here is a syntax error, not a loop).
+  const argFor = runAs(home, 'echo for i in 1; do sleep 1; done', 'agent-sub');
+  assert.doesNotMatch(argFor.stdout, /bash-poll-loop/);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('bash-poll-loop counts sleep only as the command word', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-poll-sleep-arg-'));
+  const allow = [
+    'for f in *.log; do grep sleep "$f"; done',
+    'for f in *.log; do echo sleep; done',
+    'echo sleep',
+    'grep sleep file',
+  ];
+  for (const cmd of allow) {
+    const r = runAs(home, cmd, 'agent-sub');
+    assert.equal(r.status, 0, r.stderr);
+    assert.doesNotMatch(r.stdout, /permissionDecision":"deny/, cmd);
+    assert.doesNotMatch(r.stdout, /bash-poll-loop/, cmd);
+  }
+  const deny = [
+    'for i in 1; do /bin/sleep 1; done',
+    'until test -f /tmp/x; do \\sleep 1; done',
+    'while true; do sleep 1; done',
+  ];
+  for (const cmd of deny) {
+    const r = runAs(home, cmd, 'agent-sub');
+    assert.match(r.stdout, /permissionDecision":"deny/, cmd);
+    assert.match(r.stdout, /bash-poll-loop/, cmd);
+  }
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('bash-poll-loop keeps only the first bash -c operand and ignores quoted sleep', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-poll-c1-'));
+  const data = runAs(
+    home,
+    'bash -c \'printf %s "$0"\' "until x; do sleep 1; done"',
+    'agent-sub',
+  );
+  assert.equal(data.status, 0, data.stderr);
+  assert.doesNotMatch(data.stdout, /permissionDecision":"deny/);
+  assert.doesNotMatch(data.stdout, /bash-poll-loop/);
+  const evalBoth = runAs(
+    home,
+    "eval 'echo hi' 'until test -f /tmp/x; do sleep 1; done'",
+    'agent-sub',
+  );
+  assert.match(evalBoth.stdout, /bash-poll-loop/);
+  for (const cmd of [
+    'printf \'sleep 30\'',
+    'printf "until x; do sleep 1; done"',
+    'printf "%s\\n" "for ((i=0;i<3;i++)) do sleep 1; done"',
+    'echo "sleep 30"',
+  ]) {
+    const r = runAs(home, cmd, 'agent-sub');
+    assert.equal(r.status, 0, r.stderr);
+    assert.doesNotMatch(r.stdout, /permissionDecision":"deny/, cmd);
+  }
+  fs.rmSync(home, { recursive: true, force: true });
+});

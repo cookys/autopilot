@@ -1392,26 +1392,100 @@ function commandSubstitutions(body) {
 // The tilde-expansion helper idiom `f() { local p=$1; [ "${p:0:1}" = "~" ] && p="$HOME${p:1}"; ... }` (seen in hangar
 // seat-lifecycle.sh). `${p:1}` is opaque next to $HOME, so the bare-assignment rule failed closed on it. Exempt ONLY when
 // (a) the value is exactly "$HOME${NAME:1}", (b) NAME is assigned from a positional parameter and nowhere else (so it never
-// holds a literal path from the text), and (c) the assignment follows a `${NAME:0:1}` = "~" test directly (`[ t ] && asg` or `if [ t ]; then asg`; never `||`). An argument naming the config dir is still
+// holds a literal path from the text), and (c) the assignment is gated by a `${NAME:0:1}` = "~" test, judged on a small shell tokenizer (shellListItems), not a regex: either a list of exactly `[ t ] && asg` that starts a list (never after `||`, `&&`, `|`; nothing chained after asg), or asg is the first command of the `then` block of `if [ t ]; then`. An argument naming the config dir is still
 // judged at its own call site; `p=x/.claude; p="$HOME${p:1}"` fails (b) and stays denied.
 function tildeExpandIdiom(command, name, rawVal) {
   const v = String(rawVal).replace(/^(['"])(.*)\1$/, '$2');
   if (v !== `$HOME\${${name}:1}` && v !== `\${HOME}\${${name}:1}`) return false;
   const src = maskShellComments(command);
-  const lead = '(?:^|[;&|({]|\\n)\\s*';
+  const lead = '(?:^|[;&|({]|\\n|\\b(?:then|do|else))\\s*';
   const all = src.match(new RegExp(`${lead}(?:local\\s+|declare\\s+|export\\s+|readonly\\s+)?${name}=`, 'g')) || [];
   const pos = src.match(new RegExp(`${lead}local\\s+${name}=["']?\\$\\{?[1-9]\\}?["']?(?=[\\s;&|)}]|$)`, 'g')) || [];
   if (pos.length !== 1 || all.length !== 2) return false;
   if (new RegExp(`\\b(?:read|mapfile|readarray|getopts)\\b[^;&|\\n]*\\b${name}\\b|\\bfor\\s+${name}\\b|printf\\s+-v\\s+${name}\\b`).test(src)) return false;
-  // Only two shapes, with the assignment directly after the test; `||` and detached tests never qualify.
-  const test = `\\[\\[?\\s*"?\\$\\{${name}:0:1\\}"?\\s*==?\\s*["']?~["']?\\s*\\]\\]?`;
-  const asg = `${name}=(?:"\\$HOME\\$\\{${name}:1\\}"|"\\$\\{HOME\\}\\$\\{${name}:1\\}"|\\$HOME\\$\\{${name}:1\\}|\\$\\{HOME\\}\\$\\{${name}:1\\})(?=[\\s;&|)}]|$)`;
-  const andForm = new RegExp(`${lead}${test}\\s*&&\\s*${asg}`);
-  const ifForm = new RegExp(`${lead}if\\s+${test}\\s*;\\s*then\\s+${asg}`);
-  // Known limit (PM ruling 01M9G3MW7M, grok g2): regex, not a shell parse. A deliberately built list such as
-  // `true || [ t ] && asg` or a pipeline before the test still matches andForm, and some valid `if` layouts are denied.
-  // This guard catches model slips, not an adversary; a shell-parse rewrite is tracked as its own task.
-  return andForm.test(src) || ifForm.test(src);
+  const items = shellListItems(src);
+  const want = (w) => { const x = String(w).replace(/^(['"])(.*)\1$/, '$2'); return x === `$HOME\${${name}:1}` || x === `\${HOME}\${${name}:1}`; };
+  const isAsg = (ws) => ws.length === 1 && ws[0].startsWith(`${name}=`) && want(ws[0].slice(name.length + 1));
+  const isTest = (ws) => ws.length === 5 && /^\[\[?$/.test(ws[0]) && /^\]\]?$/.test(ws[4])
+    && (ws[1] === `\${${name}:0:1}` || ws[1] === `"\${${name}:0:1}"`) && /^==?$/.test(ws[2]) && (ws[3] === '"~"' || ws[3] === "'~'");
+  const LEAD_KW = new Set(['then', 'do', 'else', '{']);
+  const sepOk = (op) => op === '' || op === ';' || op === '\n' || op === '&' || op === '(';
+  for (let i = 0; i < items.length; i++) {
+    let ws = items[i].words;
+    // (b) if [ t ]; then asg ... : asg is the first command of the then block.
+    if (ws[0] === 'if' && isTest(ws.slice(1)) && i + 1 < items.length && (items[i + 1].sep === ';' || items[i + 1].sep === '\n') && items[i + 1].words[0] === 'then') {
+      const rest = items[i + 1].words.slice(1);
+      if (rest.length ? isAsg(rest) : (i + 2 < items.length && (items[i + 2].sep === ';' || items[i + 2].sep === '\n') && isAsg(items[i + 2].words))) return true;
+    }
+    // (a) a list of exactly `[ t ] && asg` that begins a list.
+    let stripped = false;
+    while (ws.length && LEAD_KW.has(ws[0])) { ws = ws.slice(1); stripped = true; }
+    if (!isTest(ws) || !(stripped || sepOk(items[i].sep))) continue;
+    const nx = items[i + 1];
+    if (!nx || nx.sep !== '&&' || !isAsg(nx.words)) continue;
+    const after = items[i + 2];
+    if (after && !(after.sep === ';' || after.sep === '\n' || after.sep === ')')) continue;
+    return true;
+  }
+  return false;
+}
+// Small shell tokenizer for tildeExpandIdiom: cuts text into simple commands, each with the operator that precedes it.
+// Quotes, $(...), ${...} and heredoc bodies stay inside words / are skipped; comments must be masked by the caller.
+function shellListItems(src) {
+  const items = []; let words = []; let cur = ''; let sep = ''; let q = ''; let esc = false;
+  const heredocs = [];
+  const endWord = () => { if (cur !== '') { words.push(cur); cur = ''; } };
+  const endItem = (op) => { endWord(); if (words.length) { items.push({ sep, words }); words = []; } sep = op; };
+  const skipBalanced = (i, open, close) => { // returns index after the matching close, copying text into cur
+    let depth = 0; let j = i;
+    for (; j < src.length; j++) {
+      if (src[j] === open) depth++;
+      else if (src[j] === close && --depth === 0) { j++; break; }
+    }
+    cur += src.slice(i, j); return j;
+  };
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (esc) { cur += c; esc = false; continue; }
+    if (c === '\\' && q !== "'") { cur += c; esc = true; continue; }
+    if (q) {
+      cur += c; if (c === q) q = ''; continue;
+    }
+    if (c === "'" || c === '"') { q = c; cur += c; continue; }
+    if (c === '$' && (src[i + 1] === '{' || src[i + 1] === '(')) { cur += '$'; i = skipBalanced(i + 1, src[i + 1], src[i + 1] === '{' ? '}' : ')') - 1; continue; }
+    if (c === '<' && src.startsWith('<<<', i)) { cur += '<<<'; i += 2; continue; }
+    if (c === '<' && src[i + 1] === '<') {
+      const m = /^<<-?\s*(?:'([^']*)'|"([^"]*)"|\\?([A-Za-z_][A-Za-z0-9_]*))/.exec(src.slice(i));
+      if (m) { heredocs.push({ tag: m[1] || m[2] || m[3], strip: src[i + 2] === '-' }); cur += m[0]; i += m[0].length - 1; continue; }
+    }
+    if (c === '\n') {
+      // A line ending in `&&` / `||` / `|` continues into the next line: keep the pending operator, do not rewrite it to a newline.
+      if (!(cur === '' && !words.length && (sep === '&&' || sep === '||' || sep === '|'))) endItem('\n');
+      if (heredocs.length) {
+        for (const h of heredocs) {
+          for (;;) {
+            if (i + 1 >= src.length) break;
+            let e = src.indexOf('\n', i + 1); if (e < 0) e = src.length;
+            const line = src.slice(i + 1, e); i = e;
+            if ((h.strip ? line.replace(/^\t+/, '') : line) === h.tag) break;
+          }
+        }
+        heredocs.length = 0;
+      }
+      continue;
+    }
+    if (/\s/.test(c)) { endWord(); continue; }
+    if ((c === '|' && cur.endsWith('>')) || (c === '&' && (cur.endsWith('>') || src[i + 1] === '>'))) { cur += c; continue; }
+    if (c === ';' || c === '|' || c === '&') {
+      const op = (c === '|' || c === '&') && src[i + 1] === c ? c + c : c;
+      if (op.length === 2) i++;
+      endItem(op); continue;
+    }
+    if (c === '(' || c === ')') { endItem(c); continue; }
+    cur += c;
+  }
+  endItem('');
+  return items;
 }
 function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false) {
   // Latch dotglob from the outer text before judging substitutions, so a glob inside $(...) sees it.
@@ -1436,12 +1510,15 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
   for (let si = 0; si < segments.length; si++) {
     const segment = segments[si];
     let ws = words(segment); if (!ws.length) continue;
+    // A compound-command keyword (`then asg`, `do asg`, `else asg`) leads the first command of its block: judge that command, not the keyword.
+    let kw = 0; while (kw < ws.length - 1 && (ws[kw] === 'then' || ws[kw] === 'do' || ws[kw] === 'else')) kw++;
+    if (kw) ws = ws.slice(kw);
     const parsed = unwrapCommand(ws, depth); let cmd = parsed.cmd;
     if (!cmd) {
       // Fail closed on bare assignments naming a protected config path when a subsequent
       // segment references that variable (e.g. D=~/.claude; cat $D/x).
       // Single-quoted literals starting with ~ or $ are not expanded by bash and are skipped.
-      const raws = rawWords(segment);
+      const raws = rawWords(segment).slice(kw);
       for (let k = 0; k < ws.length; k++) {
         const tok = ws[k];
         const eq = tok.indexOf('=');

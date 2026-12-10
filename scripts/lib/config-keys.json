@@ -3585,6 +3585,22 @@
       "note": "Where guard run statistics are written: a file path, or off. Default is autopilot/guard-stats.jsonl under the XDG state dir."
     },
     {
+      "name": "AUTOPILOT_GUARD_STATS_MAX_BYTES",
+      "kind": "env",
+      "audience": "user",
+      "class": "threshold",
+      "default": 20971520,
+      "summary": "Max size in bytes for guard-stats.jsonl before rotating to .1 (default 20MB).",
+      "readers": [
+        "hooks/_shared/hook-log.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_GUARD_STATS"
+      ],
+      "note": "Maximum size in bytes for guard-stats.jsonl before rotating to guard-stats.jsonl.1. Default 20MB (20971520)."
+    },
+    {
       "name": "AUTOPILOT_RUN_QUARANTINED",
       "kind": "env",
       "audience": "internal",

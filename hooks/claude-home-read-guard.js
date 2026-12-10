@@ -15,6 +15,26 @@ const WRITE_COMMANDS = new Set('cp mv rsync install ln tee truncate touch mkdir 
 const INTERPRETERS = new Set('python python3 node ruby perl'.split(' '));
 const SHELLS = new Set(['bash', 'sh', 'zsh']);
 const SCRIPT_SCAN_BYTES = 256 * 1024;
+// Hangar bin seat tools (hooks/lib/seat-tool-allowlist.json). Executing one of these from
+// */hangar/bin/<name> does not deny on what the script body might read. The command line itself is still judged.
+let seatToolNames = null;
+function seatToolAllowlist() {
+  if (seatToolNames) return seatToolNames;
+  seatToolNames = new Set();
+  try {
+    const raw = fs.readFileSync(path.join(__dirname, 'lib', 'seat-tool-allowlist.json'), 'utf8');
+    const json = JSON.parse(raw.replace(/^(?:\/\/[^\n]*\n)+/, ''));
+    for (const name of json.tools || []) seatToolNames.add(String(name));
+  } catch { /* missing list: no exemption */ }
+  return seatToolNames;
+}
+function hangarBinSeatTool(resolved) {
+  if (!resolved || isUnresolvedPath(resolved)) return false;
+  const base = path.basename(resolved);
+  if (!seatToolAllowlist().has(base)) return false;
+  const binDir = path.dirname(resolved);
+  return path.basename(binDir) === 'bin' && path.basename(path.dirname(binDir)) === 'hangar';
+}
 // Words in an interpreter body / stdin script that mean the named path is being written, not just read.
 const WRITE_HINT = /(?:\bopen\s*\([^)]*,\s*['"][^'"]*[wax+]|\bwrite|appendFile|createWriteStream|\bunlink|\brename|\bcopyFile|\bshutil\.|\bos\.(?:remove|replace)|\bsed\s+(?:-\w*i|--in-place)|\btee\b|\bcp\b|\bmv\b|>|\binstall\b|\bln\b|\btruncate\b|\bdd\b|\brsync\b|\bperl\s+-\w*i|\.dump\b|\bsave\b)/;
 // hooks-read grants (d-194fa034) cover only commands that cannot write: no sed/awk/perl/python/node -i, no find -delete/-exec, no fd -x, no xxd -r, no tree -o, rg/ugrep/ag --pre, file -C.
@@ -1576,7 +1596,10 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     // A script file that runs: scan its content (first 256 KB) with the same rules; an unreadable path is not blocked here.
     if (depth < 3) {
       const script = scriptOperand(cmd, parsed.raw, ws.slice(1));
-      const content = script ? readBounded(expand(script, cwd)) : null;
+      const scriptPath = script ? expand(script, cwd) : null;
+      // Registered hangar bin tool: do not scan the script body. A direct read on this command line is judged above and in other segments.
+      if (scriptPath && hangarBinSeatTool(scriptPath)) continue;
+      const content = script ? readBounded(scriptPath) : null;
       // Shell scripts are judged by the commands they run (bashDecision) and only that: a shell script may merely name the config dir
       // (read-only mask, comment) next to unrelated redirections. An interpreter script (python, node, ...) is NOT shell source: its
       // lines are never re-parsed as command lines (`rg = json.loads(...)` is an assignment, not a read of `/`), only the text write rule applies.

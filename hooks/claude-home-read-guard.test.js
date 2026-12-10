@@ -1189,3 +1189,22 @@ test('tilde idiom is judged on list structure: `||`/pipe-prefixed tests deny, if
     `g() { read -r x <<<"$1"; python3 - <<'PY';\nprint("it's")\nPY\n}\nf() { local p=$1; ${t} && ${asg}; printf %s "$p"; }`,
   ]) { writeScript(body); allowed(run()); }
 });
+
+// Hangar bin seat tools (hooks/lib/seat-tool-allowlist.json). The command shapes are
+// `bash /x/hangar/bin/seat-fresh-restart.sh --help` and `/x/live/hangar/bin/seat-lifecycle.sh open --dry-run`.
+// /x is not writable here, so the prefix is this test's temp dir; the matched suffix is /hangar/bin/<name>.
+test('registered hangar bin seat tool is allowed; a copy outside hangar/bin and a direct read on the same line stay denied', () => {
+  const body = '#!/bin/bash\nCFGDIR=${SFR_DEFAULT_CONFIG:-$HOME/.claude}\necho "$CFGDIR/.claude.json"\n';
+  const hangar = path.join(temp, 'x', 'hangar', 'bin');
+  const live = path.join(temp, 'x', 'live', 'hangar', 'bin');
+  fs.mkdirSync(hangar, { recursive: true });
+  fs.mkdirSync(live, { recursive: true });
+  fs.writeFileSync(path.join(hangar, 'seat-fresh-restart.sh'), body, { mode: 0o755 });
+  fs.writeFileSync(path.join(live, 'seat-lifecycle.sh'), body, { mode: 0o755 });
+  const outside = path.join(temp, 'seat-fresh-restart.sh');
+  fs.writeFileSync(outside, body, { mode: 0o755 });
+  allowed(call('Bash', { command: `bash ${hangar}/seat-fresh-restart.sh --help` }));
+  allowed(call('Bash', { command: `${live}/seat-lifecycle.sh open --dry-run` }));
+  denied(call('Bash', { command: `bash ${outside} --help` }));
+  denied(call('Bash', { command: `bash ${hangar}/seat-fresh-restart.sh --help; cat ~/.claude/projects/x/y.jsonl` }));
+});

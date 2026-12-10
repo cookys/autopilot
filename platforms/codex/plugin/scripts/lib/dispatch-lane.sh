@@ -80,10 +80,12 @@ dispatch_brief_header_json() {
 }
 
 # dispatch_size_value [prompt-file] [brief-header-json]  prints XS|S|M|L|XL or the empty string. Source order: $AUTOPILOT_DISPATCH_SIZE,
-# then the brief header Size (from the given header json, else parsed from the file). Anything outside the five values is "" (never guessed,
-# no case folding for the env; a header size is upper-cased first). A non-empty $AUTOPILOT_DISPATCH_SIZE always decides: an invalid value is "" and does NOT fall through to the brief.
+# then $AUTOPILOT_TASK_SIZE, then the brief header Size (from the given header json, else parsed from the file). Anything outside the five
+# values is "" (never guessed, no case folding for env; a header size is upper-cased first). A non-empty env always decides: an invalid
+# value is "" and does NOT fall through to the brief.
 dispatch_size_value() {
   local v="${AUTOPILOT_DISPATCH_SIZE:-}" h="${2:-}"
+  [ -n "$v" ] || v="${AUTOPILOT_TASK_SIZE:-}"
   if [ -n "$v" ]; then
     case "$v" in XS|S|M|L|XL) printf '%s' "$v" ;; esac
     return 0

@@ -121,8 +121,11 @@ for rail in hetero author; do
   eq "<null>" "$(size_of $rail "$SZM" "$TEST_TMP/s-$rail-envbad" AUTOPILOT_DISPATCH_SIZE=large)" "$rail: invalid env is null, does not fall through to the brief"
   eq "<null>" "$(size_of $rail "$SZM" "$TEST_TMP/s-$rail-envlow" AUTOPILOT_DISPATCH_SIZE=m)" "$rail: lowercase env is null, not folded"
 done
-eq "\"S\"" "$(. "$LIB"; unset AUTOPILOT_DISPATCH_SIZE; dispatch_size_json "$HDR")" "resolver: Size S"
-eq "null" "$(. "$LIB"; unset AUTOPILOT_DISPATCH_SIZE; dispatch_size_json "$TEST_TMP/missing-file")" "resolver: unreadable brief -> null"
+eq "\"S\"" "$(. "$LIB"; unset AUTOPILOT_DISPATCH_SIZE AUTOPILOT_TASK_SIZE; dispatch_size_json "$HDR")" "resolver: Size S"
+eq "null" "$(. "$LIB"; unset AUTOPILOT_DISPATCH_SIZE AUTOPILOT_TASK_SIZE; dispatch_size_json "$TEST_TMP/missing-file")" "resolver: unreadable brief -> null"
+eq "XL" "$(. "$LIB"; unset AUTOPILOT_DISPATCH_SIZE; AUTOPILOT_TASK_SIZE=XL dispatch_size_value "$SZM")" "resolver: AUTOPILOT_TASK_SIZE=XL beats brief M"
+eq "" "$(. "$LIB"; unset AUTOPILOT_DISPATCH_SIZE; AUTOPILOT_TASK_SIZE=huge dispatch_size_value "$SZM")" "resolver: invalid AUTOPILOT_TASK_SIZE=huge -> empty (no fallthrough)"
+eq "S" "$(. "$LIB"; AUTOPILOT_DISPATCH_SIZE=S AUTOPILOT_TASK_SIZE=XL dispatch_size_value "$SZM")" "resolver: AUTOPILOT_DISPATCH_SIZE beats AUTOPILOT_TASK_SIZE"
 # resolver: env decides when set (invalid -> empty), header json is parsed tolerantly, snapshot argument wins
 eq "" "$(. "$LIB"; AUTOPILOT_DISPATCH_SIZE=large dispatch_size_value "$SZM")" "resolver: invalid env, brief M -> empty"
 eq "M" "$(. "$LIB"; unset AUTOPILOT_DISPATCH_SIZE; dispatch_size_value "" '{"engine": null,"size":"M","lane": null}')" "resolver: header json without a space after the colon"

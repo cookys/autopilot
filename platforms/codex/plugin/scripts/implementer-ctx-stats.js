@@ -83,7 +83,11 @@ function collectRuns({ runsDir, stateDirPath, resultsDir, since }) {
     r.status = typeof o.final_status === 'string' ? o.final_status : r.status;
     // effort is a short setting label (low/medium/high ...); anything else is dropped so no free text can leak
     if (typeof o.effort === 'string' && /^[a-z]{2,10}$/.test(o.effort)) r.effort = o.effort;
-    r.size = sizeOf(o.size) || sizeOf(o.brief_header && o.brief_header.size) || r.size;
+    // When a manifest explicitly carries a top-level `size` key (even null or invalid), treat it as authoritative
+    // so an explicit size:null (e.g. invalid override) is not re-read from brief_header.size; legacy manifests without
+    // top-level `size` still fall back to brief_header.size.
+    const mfSize = Object.prototype.hasOwnProperty.call(o, 'size') ? sizeOf(o.size) : sizeOf(o.brief_header && o.brief_header.size);
+    if (mfSize !== null) r.size = mfSize;
   }
   for (const f of listDir(stateDirPath, /^dispatch-usage-.*\.jsonl$/)) {
     let txt = '';

@@ -10,6 +10,7 @@
 |------|---------|----------------|--------|
 | 2026-12-10 | [閘門模式表 gate-mode-table](../plans/2026-12-10-gate-mode-table.md) | active | — | [plan](../plans/2026-12-10-gate-mode-table.md) |
 | 2026-12-10 | [check-fleet-task-merged](../plans/2026-12-10-check-fleet-task-merged.md) | active | — | [plan](../plans/2026-12-10-check-fleet-task-merged.md) |
+| 2026-12-10 | [read-guard shell 結構判斷 readguard-shell-parse](../plans/2026-12-10-readguard-shell-parse.md) | active | — | [plan](../plans/2026-12-10-readguard-shell-parse.md) |
 | 2026-12-10 | [read-guard 擋次記錄 readguard-deny-log](../plans/2026-12-10-readguard-deny-log.md) | active | — | [plan](../plans/2026-12-10-readguard-deny-log.md) |
 | 2026-12-10 | [claude-home read-guard 席位範圍](../plans/2026-12-10-claude-home-seat-scope.md) | active | — | [plan](../plans/2026-12-10-claude-home-seat-scope.md) |
 | 2026-12-10 | [ops reports](../plans/2026-12-10-ops-reports.md) | active | — | [plan](../plans/2026-12-10-ops-reports.md) |

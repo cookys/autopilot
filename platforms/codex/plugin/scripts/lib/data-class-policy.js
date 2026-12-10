@@ -407,8 +407,18 @@ function laneFromRepo(dir) {
     // Config this read cannot see (includes, per-worktree config, legacy remotes/ and branches/ files) could redefine a
     // remote: their presence alone infers nothing.
     const gitDir = cp.execFileSync('git', ['-C', real, 'rev-parse', '--absolute-git-dir'], opt).replace(/\n$/, '');
-    for (const legacy of ['remotes', 'branches']) {
-      try { if (fs.readdirSync(path.join(gitDir, legacy)).length) return ''; } catch { /* absent */ }
+    // A linked worktree's --absolute-git-dir is <common>/.git/worktrees/<name>. Git reads legacy
+    // remotes/ and branches/ from --git-common-dir (<common>/.git), which is relative to the work tree.
+    const commonRaw = cp.execFileSync('git', ['-C', real, 'rev-parse', '--git-common-dir'], opt).replace(/\n$/, '');
+    if (commonRaw === '' || /[\n\0]/.test(gitDir) || /[\n\0]/.test(commonRaw)) return '';
+    const gitCommonDir = path.resolve(real, commonRaw);
+    for (const base of new Set([gitDir, gitCommonDir])) {
+      for (const legacy of ['remotes', 'branches']) {
+        let names;
+        try { names = fs.readdirSync(path.join(base, legacy)); }
+        catch (e) { if (!e || e.code !== 'ENOENT') return ''; continue; }
+        if (names.length) return '';
+      }
     }
     for (const [key, val] of entries) {
       // Section and variable names are case-insensitive, the subsection is not: lower only the outer parts.

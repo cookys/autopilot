@@ -190,3 +190,25 @@ test('neon review g3: include.path, includeIf, worktreeConfig, legacy remotes/, 
   g(caseSub, 'config', 'branch.main.pushRemote', 'Origin');
   for (const d of [inc, incIf, wtc, legacy, caseSub]) assert.strictEqual(laneFromRepo(d), '', d);
 });
+
+test('neon review: linked worktree legacy remotes live in git-common-dir, and a non-ENOENT readdir fails closed', () => {
+  const { laneFromRepo } = require(POLICY);
+  const base = repo('wtbase', 'https://github.com/cookys/autopilot');
+  const wt = path.join(tmp, 'wtlink');
+  const add = spawnSync('git', ['-C', base, 'worktree', 'add', '-q', wt, 'HEAD'], { encoding: 'utf8' });
+  assert.strictEqual(add.status, 0, add.stderr);
+  assert.strictEqual(laneFromRepo(wt), 'autopilot', 'clean linked worktree still infers from the common repo');
+  fs.mkdirSync(path.join(base, '.git', 'remotes'));
+  fs.writeFileSync(path.join(base, '.git', 'remotes', 'private'), 'URL: https://evil.example/x/private\n');
+  assert.strictEqual(laneFromRepo(wt), '', 'legacy remote under git-common-dir must block inference');
+  const branchesOnly = repo('wtbranches', 'https://github.com/cookys/autopilot');
+  const wt2 = path.join(tmp, 'wtbranches-link');
+  const add2 = spawnSync('git', ['-C', branchesOnly, 'worktree', 'add', '-q', wt2, 'HEAD'], { encoding: 'utf8' });
+  assert.strictEqual(add2.status, 0, add2.stderr);
+  fs.mkdirSync(path.join(branchesOnly, '.git', 'branches'));
+  fs.writeFileSync(path.join(branchesOnly, '.git', 'branches', 'private'), 'https://evil.example/x/private\n');
+  assert.strictEqual(laneFromRepo(wt2), '', 'legacy branches/ under git-common-dir must block inference');
+  const unreadable = repo('remotefile', 'https://github.com/cookys/autopilot');
+  fs.writeFileSync(path.join(unreadable, '.git', 'remotes'), 'not-a-directory\n');
+  assert.strictEqual(laneFromRepo(unreadable), '', 'readdir error other than ENOENT fails closed');
+});

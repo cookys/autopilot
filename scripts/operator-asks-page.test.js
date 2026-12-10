@@ -130,3 +130,162 @@ test('CLI: files in, summary + json (<=10 lines) + json out, sandbox HOME', () =
   assert.equal(run(['--html', 'x']).status, 2);
   assert.equal(run(['--bogus']).status, 2);
 });
+
+test('gap 1: ask ledger fallback lookup reports actual path read, and lists every tried path when missing', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'opasks-gap1-'));
+  try {
+    const tasksFile = path.join(dir, 'tasks.json');
+    const originFile = path.join(dir, 'origin.json');
+    fs.writeFileSync(tasksFile, JSON.stringify([T('DONEOK', { progress: `做完。\n${live}`, stage: stageDone })]));
+    fs.writeFileSync(originFile, JSON.stringify([OP('DONEOK', '做 X')]));
+    const baseEnv = {
+      PATH: process.env.PATH,
+      HOME: dir,
+      AUTOPILOT_STATE_DIR: path.join(dir, 'empty-state'),
+      XDG_STATE_HOME: path.join(dir, 'empty-xdg'),
+    };
+    const runCli = (extra, envOver = {}) => spawnSync(
+      'node',
+      [path.join(__dirname, 'operator-asks-page.js'), '--tasks-json', tasksFile, '--origin-json', originFile, '--now', new Date(NOW).toISOString(), ...extra],
+      { encoding: 'utf8', timeout: 60000, env: { ...baseEnv, ...envOver } },
+    );
+
+    // Case A: none of the candidate paths exist -> summary line 1 must list every tried path, not bare "未讀到".
+    const miss = runCli([]);
+    assert.equal(miss.status, 0, miss.stderr);
+    const missLine1 = miss.stdout.split('\n')[0];
+    const expectedState = path.join(dir, 'empty-state', 'askpm.jsonl');
+    const expectedXdg = path.join(dir, 'empty-xdg', 'autopilot', 'askpm.jsonl');
+    const expectedDefault = path.join(dir, '.local', 'state', 'autopilot', 'askpm.jsonl');
+    const expectedLegacy = path.join(dir, '.autopilot', 'askpm.jsonl');
+    assert.match(missLine1, /未讀到/);
+    assert.ok(missLine1.includes(expectedState), `missing AUTOPILOT_STATE_DIR path in: ${missLine1}`);
+    assert.ok(missLine1.includes(expectedXdg), `missing XDG_STATE_HOME path in: ${missLine1}`);
+    assert.ok(missLine1.includes(expectedDefault), `missing default ~/.local/state path in: ${missLine1}`);
+    assert.ok(missLine1.includes(expectedLegacy), `missing ~/.autopilot path in: ${missLine1}`);
+
+    const missJson = JSON.parse(runCli(['--json']).stdout);
+    assert.equal(missJson.ledger_read, false);
+    assert.equal(missJson.ledger_path, null);
+    assert.deepEqual(missJson.ledger_tried, [expectedState, expectedXdg, expectedDefault, expectedLegacy]);
+
+    // Case B: AUTOPILOT_STATE_DIR and XDG_STATE_HOME lack askpm.jsonl, fallback finds ~/.local/state/autopilot/askpm.jsonl
+    // and reports the exact path actually read.
+    const askRow = { schema: 'autopilot.askpm/1', kind: 'ask', ask_id: 'a-deadbeef', at: h(6), text: '操作員問帳本路徑' };
+    fs.mkdirSync(path.dirname(expectedDefault), { recursive: true });
+    fs.writeFileSync(expectedDefault, `${JSON.stringify(askRow)}\n`);
+
+    const hitDefault = runCli([]);
+    assert.equal(hitDefault.status, 0, hitDefault.stderr);
+    const hitLine1 = hitDefault.stdout.split('\n')[0];
+    assert.ok(hitLine1.includes(expectedDefault), `actual path read not reported in: ${hitLine1}`);
+    assert.match(hitLine1, /ask 帳本 1 則/);
+
+    const hitJson = JSON.parse(runCli(['--json']).stdout);
+    assert.equal(hitJson.ledger_read, true);
+    assert.equal(hitJson.ledger_path, expectedDefault);
+    assert.deepEqual(hitJson.ledger_tried, [expectedState, expectedXdg, expectedDefault]);
+
+    // Case C: when ~/.local/state/autopilot/askpm.jsonl is also absent, falls back to ~/.autopilot/askpm.jsonl.
+    fs.rmSync(expectedDefault);
+    fs.mkdirSync(path.dirname(expectedLegacy), { recursive: true });
+    fs.writeFileSync(expectedLegacy, `${JSON.stringify(askRow)}\n`);
+
+    const hitLegacy = runCli([]);
+    assert.equal(hitLegacy.status, 0, hitLegacy.stderr);
+    assert.ok(hitLegacy.stdout.split('\n')[0].includes(expectedLegacy), `legacy path not reported in: ${hitLegacy.stdout}`);
+    const hitLegacyJson = JSON.parse(runCli(['--json']).stdout);
+    assert.equal(hitLegacyJson.ledger_read, true);
+    assert.equal(hitLegacyJson.ledger_path, expectedLegacy);
+    assert.deepEqual(hitLegacyJson.ledger_tried, [expectedState, expectedXdg, expectedDefault, expectedLegacy]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('gap 2: PM-requested tasks with origin=operator or operator ask/quote in title or body are included (01M9D0K55J repro)', () => {
+  const pmReq = { requester: 'pm--claude', requester_addr: 'cookys/h/pm--claude' };
+  const gapTasks = [
+    T('01M9D0K55J', {
+      ...pmReq,
+      title: '操作員交辦：評估 MFlashKV 導入可行性',
+      body: '請查 MFlashKV 並回報結論。',
+      state: 'running',
+      last_progress_at: h(3),
+      done_at_ms: null,
+    }),
+    T('01M9D0K55J_BODY', {
+      ...pmReq,
+      title: 'MFlashKV 瓶頸評估',
+      body: '操作員原話：「MFlashKV 能不能解我們 KV cache 瓶頸？」\n請查完回報。',
+      progress: `結論：現階段不做。因為它解容量不解速度。\n${live}`,
+      stage: stageDone,
+    }),
+    T('01M9D0K55J_ORIGIN', {
+      ...pmReq,
+      title: 'MFlashKV 追蹤',
+      body: 'PM 代派，已標記來源。',
+      origin: 'operator',
+      progress: `做完。\n${live}`,
+      stage: stageDone,
+    }),
+    T('01M9D0K55J_OPMSG', {
+      ...pmReq,
+      title: 'MFlashKV 來源標記',
+      body: '來源：operator_msg:01M9D0K55J',
+      state: 'running',
+      last_progress_at: h(1),
+      done_at_ms: null,
+    }),
+  ];
+  const m = page.build({ tasks: gapTasks, originList: [], askRows: [], annotations: {}, now: NOW });
+  assert.equal(m.counts.operator_tasks, 4);
+  assert.deepEqual(ids(m.running), ['01M9D0K55J', '01M9D0K55J_OPMSG']);
+  assert.deepEqual(ids(m.changed), ['01M9D0K55J_BODY']);
+  assert.deepEqual(ids(m.done), ['01M9D0K55J_BODY', '01M9D0K55J_ORIGIN']);
+  const bodyItem = m.items.find((i) => i.id === 'op:01M9D0K55J_BODY');
+  assert.ok(bodyItem);
+  assert.equal(bodyItem.category, 'direction_changed');
+  assert.match(bodyItem.detail.quote, /MFlashKV 能不能解我們 KV cache 瓶頸/);
+});
+
+test('negative control: ordinary PM-dispatched tasks are NOT counted as operator asks', () => {
+  const pmReq = { requester: 'pm--claude', requester_addr: 'cookys/h/pm--claude' };
+  const pmTasks = [
+    T('PM_ROUTINE', {
+      ...pmReq,
+      title: '例行巡檢：修補測試逾時',
+      body: 'PM 例行排程，請調整 timeout 並補測試。',
+      state: 'running',
+      done_at_ms: null,
+    }),
+    T('PM_ORIGIN_PM', {
+      ...pmReq,
+      title: 'PM 自開重構單',
+      body: '內部整理，與操作員無關。',
+      origin: 'pm',
+      state: 'cancelled',
+    }),
+    T('PM_ORIGIN_SELF', {
+      ...pmReq,
+      title: '背景補漏單',
+      body: '自動補漏。',
+      origin: 'self',
+      state: 'running',
+      done_at_ms: null,
+    }),
+    T('PM_DOC_MENTION', {
+      ...pmReq,
+      title: '更新操作員手冊',
+      body: '補上 CLI 範例給操作員參考，PM 例行文件整理。',
+      state: 'running',
+      done_at_ms: null,
+    }),
+  ];
+  const m = page.build({ tasks: pmTasks, originList: [], askRows: [], annotations: {}, now: NOW });
+  assert.equal(m.counts.operator_tasks, 0);
+  assert.equal(m.items.length, 0);
+  assert.equal(m.changed.length, 0);
+  assert.equal(m.running.length, 0);
+  assert.equal(m.done.length, 0);
+});

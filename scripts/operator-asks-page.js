@@ -10,20 +10,23 @@
  *   2. still running (or accepted with no live reading): seat, age of last evidence, > 24 h flagged.
  *   3. done (7 days) with a live reading / use evidence line.
  *
- * Operator-initiated = any of: task in the `fleet tasks --origin operator` list (origin_quote); a task with a non-null
- * origin; a task linked from the ask ledger (askpm.jsonl `disposition` row with action=progress, task=<ulid>); a task whose
- * TITLE names an ask id (a-xxxxxxxx). Ask-level supersede
+ * Operator-initiated = any of: task in the `fleet tasks --origin operator` list (origin_quote); a task with an operator
+ * origin (`origin=operator` or `operator_msg:...`, regardless of requester); a task linked from the ask ledger
+ * (askpm.jsonl `disposition` row with action=progress, task=<ulid>); a task whose title/body names an ask id (a-xxxxxxxx)
+ * or cites an operator assignment/quote (e.g. 操作員交辦 / 操作員原話 / origin=operator / operator_msg:...). Ask-level supersede
  * dispositions also show in section 1.
  *
  * Inputs (all read-only, never opens a seat screen, transcript or ~/.claude):
  *   --tasks-json <file>   output of `fleet tasks --all --json` (default: run `fleet tasks --all --json`; FLEET_BIN overrides)
  *   --origin-json <file>  output of `fleet tasks --all --json --origin operator` (default: run it when --tasks-json absent)
- *   --asks <file>         the ask ledger askpm.jsonl (schema autopilot.askpm/1; rows kind ask|disposition|void). Default:
- *                         <stateDir>/askpm.jsonl when it exists. It lives on the PM control host (the PM seat's state dir).
+ *   --asks <file>         the ask ledger askpm.jsonl (schema autopilot.askpm/1; rows kind ask|disposition|void). Default
+ *                         lookup order (deduplicated): <AUTOPILOT_STATE_DIR>/askpm.jsonl, <XDG_STATE_HOME>/autopilot/askpm.jsonl,
+ *                         <HOME>/.local/state/autopilot/askpm.jsonl, <HOME>/.autopilot/askpm.jsonl. Reports the actual path read
+ *                         or every path tried when none was readable.
  *   --annotations <file>  JSON {"<task id>": "PM note"} shown on that task's rows
  *   --json [path]         structured JSON (schema autopilot.operator-asks/1) to stdout (or to path); primary output
  *   --now <iso>           clock override (tests)
- * JSON: {schema, generated_at, counts, ledger_read, items:[{id, category: direction_changed|in_flight|done, summary,
+ * JSON: {schema, generated_at, counts, ledger_read, ledger_path, ledger_tried, items:[{id, category: direction_changed|in_flight|done, summary,
  *   detail:{quote, verdict, reason, kind, seat, state, last_evidence_at, age_hours, stale, reading, note, via, ask_id}, related_tasks:[]}]}.
  *   id = `<ask id>:<task id>`, or `op:<task id>` with no ask id (ask-only rows: `<ask id>:ask`); stable across reruns; one item per id
  *   (precedence direction_changed > in_flight > done).
@@ -32,6 +35,7 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
@@ -46,8 +50,17 @@ const KEYWORDS = ['不做', '暫緩', '延後', '不採用', '併入', 'supersed
 // Scope shrink phrases.
 const SCOPE_CUT = ['縮範圍', '縮小範圍', '範圍縮', '縮減範圍', '只做'];
 const TERMINAL_BAD = new Set(['cancelled', 'declined']);
-const ACTIVE_STATES = new Set(['open', 'queued', 'waiting', 'running', 'blocked_human', 'blocked', 'result_reported', 'suspect', 'lost', 'unknown']);
+const ACTIVE_STATES = new Set(['open', 'queued', 'waiting', 'running', 'task_accepted', 'blocked_human', 'blocked', 'result_reported', 'suspect', 'lost', 'unknown']);
 const REASON_HINT = /因為|因|理由|原因|解的|不對口|所以|由於|無法|不符/;
+// Operator assignment / quote markers in task title or body (ignores bare "操作員" doc mentions and "非操作員...").
+const OP_TITLE_BODY_RE = /(?<!非|不是)操作員(?:本人|本席)?(?:親口)?(?:交辦|指派|交代|指示|要求|原話|說|表示|提?問|回覆|答)|(?<!非|不是)操作員[^\n「『"“]{0,12}[：:]\s*[「『"“]|\boperator\s+(?:said|says|asked|requested|replied|told)\b|\borigin\s*[:=]\s*operator(?:$|\b|[_\s/-])|\boperator_msg:\S+/i;
+
+function isOperatorOrigin(origin) {
+  if (!origin) return false;
+  if (typeof origin === 'string') return /^operator(?:$|_msg\b|[:=\s/-])/i.test(origin.trim());
+  if (typeof origin === 'object') return isOperatorOrigin(origin.kind || origin.type || origin.source || origin.from);
+  return false;
+}
 
 const ULID_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 function ulidTimeMs(id) {
@@ -83,7 +96,9 @@ function normTask(t) {
   return {
     id: t.task_id,
     title: String(t.title || ''),
+    body: String(t.body || t.description || t.task || ''),
     state: t.state || 'unknown',
+    requester: memberOf(t.requester_addr || t.requester),
     assignee: memberOf(t.assignee_addr || t.assignee),
     progress: String(t.progress || ''),
     stageName: stage.stage || null,
@@ -200,6 +215,19 @@ function quoteOf(title) {
   return m ? m[1] : title;
 }
 
+function extractOperatorQuote(title, body) {
+  for (const src of [body, title]) {
+    for (const line of String(src || '').split(/\r?\n/)) {
+      if (!OP_TITLE_BODY_RE.test(line)) continue;
+      const q = line.match(/[「『"“]([^」』"”]{2,})[」』"”]/);
+      if (q) return q[1].trim();
+      const after = line.match(/操作員(?:本人|本席)?(?:親口)?(?:交辦|指派|交代|指示|要求|原話|說|表示|提?問|回覆|答)[：:]\s*(.+)$/);
+      if (after && after[1].trim() && !/^(?:operator_msg:|origin\s*[:=])/i.test(after[1].trim())) return after[1].trim();
+    }
+  }
+  return quoteOf(title);
+}
+
 /** Build the page model. All inputs plain data; `now` ms. */
 function build({ tasks, originList, askRows, annotations, now }, opts = {}) {
   const ledger = indexAsks(askRows || []);
@@ -212,17 +240,30 @@ function build({ tasks, originList, askRows, annotations, now }, opts = {}) {
   for (const t of byId.values()) {
     let quote = null; let askId = null; let via = null;
     const oq = originQuotes.get(t.id);
-    if (oq && oq.origin_quote) { quote = oq.origin_quote; via = 'origin'; }
+    if (oq) { quote = oq.origin_quote || t.originQuote || extractOperatorQuote(t.title, t.body); via = 'origin'; }
     else if (t.originQuote) { quote = t.originQuote; via = 'origin'; }
-    else if (t.origin) { quote = quoteOf(t.title); via = 'origin'; }
+    else if (isOperatorOrigin(t.origin)) { quote = extractOperatorQuote(t.title, t.body); via = 'origin'; }
     if (ledger.links.has(t.id)) {
       askId = ledger.links.get(t.id);
       if (!quote) { quote = ledger.asks.get(askId).text; via = 'ledger'; }
     }
     if (!via) {
-      const m = t.title.match(/\ba-[0-9a-f]{8}\b/);
+      const mt = t.title.match(/\ba-[0-9a-f]{8}\b/);
+      const mb = !mt && t.body ? t.body.match(/\ba-[0-9a-f]{8}\b/) : null;
+      const m = mt || mb;
       if (m) {
-        askId = m[0]; quote = ledger.asks.has(m[0]) ? ledger.asks.get(m[0]).text : quoteOf(t.title); via = 'title-ask-id';
+        askId = m[0];
+        quote = ledger.asks.has(m[0]) ? ledger.asks.get(m[0]).text : extractOperatorQuote(t.title, t.body);
+        via = mt ? 'title-ask-id' : 'body-ask-id';
+      }
+    }
+    if (!via) {
+      if (t.body && OP_TITLE_BODY_RE.test(t.body)) {
+        quote = extractOperatorQuote(t.title, t.body);
+        via = 'body-quote';
+      } else if (t.title && OP_TITLE_BODY_RE.test(t.title)) {
+        quote = extractOperatorQuote(t.title, '');
+        via = 'title-mention';
       }
     }
     if (!via) continue;
@@ -277,7 +318,10 @@ function build({ tasks, originList, askRows, annotations, now }, opts = {}) {
 }
 
 function summary(model, meta) {
-  const lines = [`操作員交辦追蹤 ${model.generated_at}：操作員單 ${model.counts.operator_tasks}，ask 帳本${meta.ledgerRead ? ` ${model.ledger.asks} 則` : '未讀到'}`];
+  const ledgerText = meta.ledgerRead
+    ? ` ${model.ledger.asks} 則${meta.ledgerPath ? `（${meta.ledgerPath}）` : ''}`
+    : `未讀到${Array.isArray(meta.ledgerTried) && meta.ledgerTried.length ? `（已試：${meta.ledgerTried.join('、')}）` : ''}`;
+  const lines = [`操作員交辦追蹤 ${model.generated_at}：操作員單 ${model.counts.operator_tasks}，ask 帳本${ledgerText}`];
   lines.push(`方向被改 ${model.changed.length}${model.changed.length ? '：' : '（無）'}`);
   for (const r of model.changed.slice(0, 4)) lines.push(`  ${r.task || r.ask} ${r.kind} 「${r.quote}」`);
   if (model.changed.length > 4) lines.push(`  … 另 ${model.changed.length - 4} 件見 --json`);
@@ -312,6 +356,45 @@ function parseArgs(argv) {
   return o;
 }
 
+function askLedgerCandidates(explicitPath, env = process.env) {
+  if (explicitPath) return [explicitPath];
+  const e = env || {};
+  const abs = (v) => (typeof v === 'string' && path.isAbsolute(v) ? v : '');
+  const { stateDir } = require('./lib/state-dir');
+  const home = abs(e.HOME) || os.homedir();
+  const raw = [
+    path.join(stateDir(e), 'askpm.jsonl'),
+    abs(e.XDG_STATE_HOME) ? path.join(e.XDG_STATE_HOME, 'autopilot', 'askpm.jsonl') : null,
+    path.join(home, '.local', 'state', 'autopilot', 'askpm.jsonl'),
+    path.join(home, '.autopilot', 'askpm.jsonl'),
+  ];
+  const out = [];
+  const seen = new Set();
+  for (const p of raw) {
+    if (!p) continue;
+    const norm = path.resolve(p);
+    if (seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(p);
+  }
+  return out;
+}
+
+function readAskLedger(explicitPath, env = process.env) {
+  const candidates = askLedgerCandidates(explicitPath, env);
+  const tried = [];
+  for (const f of candidates) {
+    tried.push(f);
+    try {
+      const text = fs.readFileSync(f, 'utf8');
+      return { rows: parseAskRows(text), ledgerRead: true, ledgerPath: f, ledgerTried: tried };
+    } catch (e) {
+      if (explicitPath) throw new Error(`cannot read asks ${f}: ${e.message}`);
+    }
+  }
+  return { rows: [], ledgerRead: false, ledgerPath: null, ledgerTried: tried };
+}
+
 function main(argv, env = process.env) {
   const o = parseArgs(argv);
   const now = o.now ? Date.parse(o.now) : Date.now();
@@ -325,20 +408,12 @@ function main(argv, env = process.env) {
     originList = o.originJson ? readJson(o.originJson, 'origin list') : runFleet(['tasks', '--all', '--json', '--origin', 'operator']);
   }
   if (!Array.isArray(tasks)) throw new Error('tasks json is not an array');
-  let askRows = []; let ledgerRead = false;
-  const askFile = o.asks || (() => {
-    const { stateDir } = require('./lib/state-dir');
-    const f = path.join(stateDir(env), 'askpm.jsonl');
-    return fs.existsSync(f) ? f : null;
-  })();
-  if (askFile) {
-    try { askRows = parseAskRows(fs.readFileSync(askFile, 'utf8')); ledgerRead = true; } catch (e) { if (o.asks) throw new Error(`cannot read asks ${askFile}: ${e.message}`); }
-  }
+  const { rows: askRows, ledgerRead, ledgerPath, ledgerTried } = readAskLedger(o.asks, env);
   const annotations = o.annotations ? readJson(o.annotations, 'annotations') : {};
   const model = build({ tasks, originList, askRows, annotations, now });
-  const meta = { source: o.tasksJson ? `tasks-json ${path.basename(o.tasksJson)}` : 'fleet CLI', ledgerRead };
+  const meta = { source: o.tasksJson ? `tasks-json ${path.basename(o.tasksJson)}` : 'fleet CLI', ledgerRead, ledgerPath, ledgerTried };
   if (o.json) {
-    const body = `${JSON.stringify({ schema: SCHEMA, generated_at: model.generated_at, counts: model.counts, ledger_read: ledgerRead, items: model.items }, null, 2)}\n`;
+    const body = `${JSON.stringify({ schema: SCHEMA, generated_at: model.generated_at, counts: model.counts, ledger_read: ledgerRead, ledger_path: ledgerPath, ledger_tried: ledgerTried, items: model.items }, null, 2)}\n`;
     if (o.jsonPath) fs.writeFileSync(o.jsonPath, body); else process.stdout.write(body);
     if (o.jsonPath) process.stdout.write(summary(model, meta));
   } else {
@@ -351,4 +426,4 @@ if (require.main === module) {
   try { process.exit(main(process.argv.slice(2))); } catch (e) { process.stderr.write(`operator-asks-page: ${e.message}\n`); process.exit(2); }
 }
 
-module.exports = { build, classifyChange, normTask, reading, parseAskRows, summary, SCHEMA, KEYWORDS, SCOPE_CUT };
+module.exports = { build, classifyChange, normTask, reading, parseAskRows, summary, askLedgerCandidates, readAskLedger, isOperatorOrigin, OP_TITLE_BODY_RE, SCHEMA, KEYWORDS, SCOPE_CUT };

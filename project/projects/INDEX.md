@@ -8,6 +8,7 @@
 
 | Date | Project | Target version | Branch |
 |------|---------|----------------|--------|
+| 2026-12-10 | [buildhost-drop-kimi](../plans/2026-12-10-buildhost-drop-kimi.md) | active | — | [plan](../plans/2026-12-10-buildhost-drop-kimi.md) |
 | 2026-12-10 | [drop-local-modelid-match](../plans/2026-12-10-drop-local-modelid-match.md) | active | — | [plan](../plans/2026-12-10-drop-local-modelid-match.md) |
 | 2026-12-10 | [驗收執行器 verify-tasks](../plans/2026-12-10-verify-tasks.md) | active | — | [plan](../plans/2026-12-10-verify-tasks.md) |
 | 2026-12-10 | [實作者與 foreman 不用 Claude：路由與 Agent 守門](../plans/2026-12-10-no-claude-worker-routing.md) | active | — | [plan](../plans/2026-12-10-no-claude-worker-routing.md) |

@@ -8,6 +8,7 @@
 
 | Date | Project | Target version | Branch |
 |------|---------|----------------|--------|
+| 2026-12-10 | [local-busy-minimax-fallback-2](../plans/2026-12-10-local-busy-minimax-fallback-2.md) | active | — | [plan](../plans/2026-12-10-local-busy-minimax-fallback-2.md) |
 | 2026-12-10 | [usage-hourly-hetero-2](../plans/2026-12-10-usage-hourly-hetero-2.md) | active | — | [plan](../plans/2026-12-10-usage-hourly-hetero-2.md) |
 | 2026-12-10 | [buildhost-drop-kimi](../plans/2026-12-10-buildhost-drop-kimi.md) | active | — | [plan](../plans/2026-12-10-buildhost-drop-kimi.md) |
 | 2026-12-10 | [drop-local-modelid-match](../plans/2026-12-10-drop-local-modelid-match.md) | active | — | [plan](../plans/2026-12-10-drop-local-modelid-match.md) |

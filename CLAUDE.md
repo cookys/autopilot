@@ -72,6 +72,7 @@ Bump with `scripts/sync-version.js` only. 3.0.0 final is the operator's "3.0.0.0
 
 ## Process rules
 
+- 設計或改良任何閘門、檢查、hook、審查輪、流程規定之前，先讀並回答 pm repo `knowledge/harness-structure-earns-its-place.md` 第 3 節的九條；審查到「新增一道檢查」的改動，要求作者附第 1、5、6 條的答案。
 - Mission graphs: node `verification_commands` stay fast and fixed, never `bash hooks/tests/run.sh`; the whole suite runs once, alone, before a campaign merges into `develop`; red means no merge. Editing a sealed graph breaks its pinned digest.
 - Pre-merge: `affected-suites.js --base develop --fast --run` (5 min cap; over it exits 5, split); if `develop` moved, a clean `git merge-tree` skips the rerun. Full run: `scripts/post-merge-suite.sh` in the background after the merge; revert your own merge on a NEW red. A slow gate opens a fleet task itself: cut the tests it names that round.
 - The merge gate runs `check-phase-review-receipt.js` against the branch tip being merged, never the last reviewed head; any product-code delta after the reviewed head needs its own review, and at the generation cap only a PM ruling plus a post-head ledger passes ([`skills/dev-flow/references/hetero-loops.md`](skills/dev-flow/references/hetero-loops.md)).

@@ -14,8 +14,9 @@
  *         (no --always-approve)
  *   cc-shim: resolve-endpoint.sh <name> then claude -p with
  *         ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN and --endpoint <name>
- *         (review uses --tools ""; this worker keeps Bash so it can run
- *         the read-only checks named in the prompt).
+ *         (runner args unchanged, including --tools Bash).
+ * The script runs the git probes itself (spawnSync argv, no shell). The
+ * worker has no commands to run and judges only those probe results.
  *
  * Contract: this header. Tests: scripts/tests/verify-tasks.test.js.
  */
@@ -33,6 +34,11 @@ const ENGINES = {
 
 const EQ_PHRASE = /班車讀回通過|live\s*==\s*tip/i;
 const VERDICTS = new Set(['verified', 'not_met', 'cannot_verify', 'no_artifact']);
+const SHA_OK = /^[0-9a-f]{7,40}$/i;
+const BRANCH_OK = /^[A-Za-z0-9._/-]{1,120}$/;
+const PROBE_TIMEOUT_MS = 20000;
+const PROBE_CLIP = 4000;
+const SHOW_CLIP = 1500;
 
 function usage() {
   return [
@@ -255,11 +261,108 @@ function fleetSync(args, input) {
   return spawnSync(fleetBin(), args, { encoding: 'utf8', input: input || undefined });
 }
 
+function gitBin() {
+  return process.env.VERIFY_TASKS_GIT || 'git';
+}
+
 function gitRevParse(repoPath) {
-  const bin = process.env.VERIFY_TASKS_GIT || 'git';
-  const r = spawnSync(bin, ['-C', repoPath, 'rev-parse', 'HEAD'], { encoding: 'utf8' });
+  const r = spawnSync(gitBin(), ['-C', repoPath, 'rev-parse', 'HEAD'], { encoding: 'utf8' });
   if (r.status !== 0) return '';
   return (r.stdout || '').trim();
+}
+
+function clipText(text, limit) {
+  const s = String(text || '');
+  if (s.length <= limit) return s;
+  return s.slice(0, limit);
+}
+
+function branchOk(name) {
+  const s = String(name || '');
+  return BRANCH_OK.test(s) && !s.startsWith('-');
+}
+
+function runGitProbe(repo, args, limit) {
+  const bin = gitBin();
+  const argv = [bin, '-C', repo, ...args];
+  const r = spawnSync(bin, ['-C', repo, ...args], {
+    encoding: 'utf8',
+    timeout: PROBE_TIMEOUT_MS,
+  });
+  const output = clipText(`${r.stdout || ''}${r.stderr || ''}`, limit);
+  const code = typeof r.status === 'number' ? r.status : 124;
+  return { argv, code, output };
+}
+
+/**
+ * Fixed read-only git probes. argv form only (no shell). Invalid sha or
+ * branch text from the task is skipped so it cannot become an argument.
+ * @returns {{id:string,cmd:string,subcmd:string,code:number,output:string}[]}
+ */
+function collectProbes(task, artifacts, repos, live) {
+  const probes = [];
+  const shas = [...new Set((artifacts && artifacts.shas) || [])].filter((s) => SHA_OK.test(String(s)));
+  const branches = [...new Set((artifacts && artifacts.branches) || [])].filter((b) => branchOk(b));
+  const taskId = String((task && (task.task_id || task.id)) || '');
+  const add = (ran) => {
+    const id = `p${probes.length + 1}`;
+    const cIdx = ran.argv.indexOf('-C');
+    const subcmd = cIdx >= 0 ? String(ran.argv[cIdx + 2] || '') : '';
+    probes.push({ id, cmd: ran.argv.join(' '), subcmd, code: ran.code, output: ran.output });
+    return ran;
+  };
+  for (const [name, repo] of Object.entries(repos || {})) {
+    const liveSha = live && live[name] != null ? String(live[name]) : '';
+    let grepHits = [];
+    if (taskId) {
+      const logged = add(runGitProbe(repo, ['log', '--all', '--format=%H %s', '-n', '20', '--fixed-strings', `--grep=${taskId}`], PROBE_CLIP));
+      if (logged.code === 0) {
+        for (const line of logged.output.split(/\n/)) {
+          const sha = line.trim().split(/\s+/)[0];
+          if (SHA_OK.test(sha)) grepHits.push(sha);
+        }
+      }
+    }
+    grepHits = [...new Set(grepHits)].slice(0, 5);
+    const ancestor = (rev) => {
+      if (!liveSha) return;
+      add(runGitProbe(repo, ['merge-base', '--is-ancestor', rev, liveSha], PROBE_CLIP));
+    };
+    for (const sha of shas) {
+      const exists = add(runGitProbe(repo, ['cat-file', '-e', `${sha}^{commit}`], PROBE_CLIP));
+      if (exists.code === 0) {
+        ancestor(sha);
+        add(runGitProbe(repo, ['show', '--stat', '--format=%H%n%s', '-n', '1', sha], SHOW_CLIP));
+      }
+    }
+    for (const branch of branches) {
+      const exists = add(runGitProbe(repo, ['rev-parse', '--verify', '--quiet', branch], PROBE_CLIP));
+      if (exists.code === 0) ancestor(branch);
+    }
+    for (const sha of grepHits) ancestor(sha);
+  }
+  return probes;
+}
+
+function probesHaveMaterial(artifacts, probes) {
+  const shaOk = ((artifacts && artifacts.shas) || []).some((s) => SHA_OK.test(String(s)));
+  const brOk = ((artifacts && artifacts.branches) || []).some((b) => branchOk(b));
+  const grepHit = (probes || []).some((p) => /\blog\b/.test(p.cmd) && p.code === 0 && /^[0-9a-f]{7,40}\b/im.test(p.output));
+  return shaOk || brOk || grepHit;
+}
+
+function requireProbeEvidence(judged, probes) {
+  if (!judged || judged.verdict !== 'verified') return judged;
+  const evidence = Array.isArray(judged.evidence) ? judged.evidence : [];
+  const ok = evidence.some((e) => {
+    if (!e || e.probe_id == null) return false;
+    const hit = (probes || []).find((p) => p.id === e.probe_id);
+    if (!hit || hit.code !== 0) return false;
+    if (hit.subcmd === 'log') return /^[0-9a-f]{7,40}\b/im.test(hit.output || '');
+    return true;
+  });
+  if (!ok) return { ...judged, verdict: 'cannot_verify', reason: 'evidence_not_from_probe' };
+  return judged;
 }
 
 function isEventType(t) {
@@ -326,21 +429,31 @@ function applyActions(actions, evidenceText) {
   return ran;
 }
 
-function workerPrompt(row, task, artifacts, live) {
-  return [
+function workerPrompt(row, task, artifacts, live, probes) {
+  const lines = [
     `TASK ${row.task_id}`,
-    'You are a read-only verifier. Run read-only commands. Do not write files, git commit, push, or any fleet write.',
+    '你沒有任何工具，不要嘗試執行指令；只根據下列探測結果判斷。',
+    'You have no tools. Do not try to run any command. Judge only from the probe results below.',
     `Title: ${task.title || ''}`,
     `Done when: ${task.done_when || ''}`,
     `Requester: ${row.requester}`,
-    `Commits: ${artifacts.shas.join(' ') || '(none)'}`,
-    `Branches: ${artifacts.branches.join(' ') || '(none)'}`,
+    `Commits: ${(artifacts.shas || []).join(' ') || '(none)'}`,
+    `Branches: ${(artifacts.branches || []).join(' ') || '(none)'}`,
     `Live SHAs: ${JSON.stringify(live)}`,
     'Reply with one JSON object only:',
-    '{"verdict":"verified|not_met|cannot_verify|no_artifact","evidence":[{"cmd":"...","output_summary":"...","at":"ISO"}],"live":{"repo":"sha"},"missing":"...","measured":"...","wait_event":"...","reason":"..."}',
-    'A verified verdict needs at least one evidence item whose output_summary is real command output, not only "班車讀回通過" or "live == tip".',
-    'Allowed examples: git merge-base --is-ancestor <commit> <live>, the command named by the task, curl -s, reading a config value.',
-  ].join('\n');
+    '{"verdict":"verified|not_met|cannot_verify|no_artifact","evidence":[{"probe_id":"p1","cmd":"...","output_summary":"...","at":"ISO"}],"live":{"repo":"sha"},"missing":"...","measured":"...","wait_event":"...","reason":"..."}',
+    'Every evidence item must set probe_id to one of the probe ids below and output_summary must quote a fragment of that probe output.',
+    'A verified verdict needs at least one evidence item whose probe_id is a real probe with code 0, and whose output_summary is real probe output, not only "班車讀回通過" or "live == tip".',
+    'PROBES:',
+  ];
+  for (const p of probes || []) {
+    lines.push(`PROBE ${p.id} code=${p.code}`);
+    lines.push(`cmd: ${p.cmd}`);
+    lines.push('output:');
+    lines.push(p.output);
+    lines.push('---');
+  }
+  return lines.join('\n');
 }
 
 function runWorker(launch, promptFile, timeoutSec) {
@@ -397,7 +510,10 @@ async function verifyOne(row, opts) {
   const task = parseTaskShow(show.stdout || '');
   if (task.requester && !row.requester) row.requester = String(task.requester);
   const artifacts = artifactsFromTask(task);
-  if (artifacts.shas.length === 0 && artifacts.branches.length === 0) {
+  const live = {};
+  for (const [name, repoPath] of Object.entries(opts.repos)) live[name] = gitRevParse(repoPath);
+  const probes = collectProbes({ ...task, task_id: row.task_id }, artifacts, opts.repos, live);
+  if (!probesHaveMaterial(artifacts, probes)) {
     return {
       task_id: row.task_id,
       seat: row.seat,
@@ -409,11 +525,9 @@ async function verifyOne(row, opts) {
       planned: [],
     };
   }
-  const live = {};
-  for (const [name, repoPath] of Object.entries(opts.repos)) live[name] = gitRevParse(repoPath);
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'verify-tasks-'));
   const promptFile = path.join(scratch, 'prompt.txt');
-  fs.writeFileSync(promptFile, workerPrompt(row, task, artifacts, live));
+  fs.writeFileSync(promptFile, workerPrompt(row, task, artifacts, live, probes));
   const ep = resolveEndpoint(ENGINES[opts.engine].endpoint);
   if (ENGINES[opts.engine].endpoint && !ep.baseUrl && !process.env.VERIFY_TASKS_WORKER) {
     return closedRecord(row, 'cannot_verify', 'endpoint_unresolved');
@@ -432,8 +546,14 @@ async function verifyOne(row, opts) {
       judged = { verdict: 'cannot_verify', reason: 'timeout', evidence: [] };
     } else {
       const parsed = extractJsonObject(ran.out);
-      if (!parsed) judged = { verdict: 'cannot_verify', reason: 'bad_worker_output', evidence: [] };
-      else judged = enforceVerdict(parsed);
+      if (!parsed) {
+        judged = {
+          verdict: 'cannot_verify',
+          reason: 'bad_worker_output',
+          evidence: [],
+          raw_tail: `${String(ran.out || '').slice(-600)}${ran.err ? `\n${String(ran.err).slice(-300)}` : ''}`,
+        };
+      } else judged = requireProbeEvidence(enforceVerdict(parsed), probes);
     }
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
@@ -452,6 +572,7 @@ async function verifyOne(row, opts) {
     live,
     planned: planned.actions.map((a) => a.argv.join(' ')),
   };
+  if (judged.reason === 'bad_worker_output') record.raw_tail = judged.raw_tail || '';
   if (opts.apply && planned.actions.length) {
     const evidenceText = JSON.stringify(judged.evidence || []);
     record.applied = applyActions(planned.actions, evidenceText);
@@ -498,7 +619,7 @@ async function main(argv) {
 module.exports = {
   parseArgs, parseList, parseTaskShow, artifactsFromTask, versionEqualityOnly,
   enforceVerdict, buildReadonlyRunner, planActions, ENGINES, extractJsonObject,
-  applyActions, gitRevParse,
+  applyActions, gitRevParse, collectProbes, requireProbeEvidence, probesHaveMaterial,
 };
 
 if (require.main === module) {

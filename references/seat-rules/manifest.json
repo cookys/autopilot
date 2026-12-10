@@ -1,0 +1,188 @@
+{
+  "schema": "seat-rule-layers/1",
+  "description": "三層席位規則分層清單：L1（人人常駐核心原則）、L2（派工或起席依角色載入）、L3（程序細節按需讀取）。",
+  "token_divisor": 3.5,
+  "layers": {
+    "core": {
+      "path": "references/seat-rules/core.md",
+      "max_bytes": 1200,
+      "required_anchors": [
+        "~/.claude",
+        "force-push",
+        "hosted CI",
+        "負對照",
+        "🔴 Critical / 🟠 Major / 🟡 Minor / 🔵 Suggestion",
+        "[待決回覆]",
+        "references/seat-rules/procedural/branch-and-merge.md",
+        "references/seat-rules/procedural/dispatch-and-review.md"
+      ]
+    },
+    "roles": {
+      "pm": {
+        "label": "PM 席",
+        "path": "references/seat-rules/roles/pm.md",
+        "max_bytes": 1200,
+        "load_at": ["session-start", "dispatch"],
+        "required_anchors": [
+          "open-decision.js open",
+          "waiting_on",
+          "不手寫產品碼"
+        ],
+        "forbidden_anchors": [
+          "request-decision.js send"
+        ]
+      },
+      "lead": {
+        "label": "Lead / Foreman 席",
+        "path": "references/seat-rules/roles/lead.md",
+        "max_bytes": 1200,
+        "load_at": ["session-start", "dispatch"],
+        "required_anchors": [
+          "request-decision.js send",
+          "深度 0 委派",
+          "Model-Reason:",
+          "git merge --no-ff"
+        ],
+        "forbidden_anchors": [
+          "open-decision.js open"
+        ]
+      },
+      "member": {
+        "label": "一般席",
+        "path": "references/seat-rules/roles/member.md",
+        "max_bytes": 1200,
+        "load_at": ["session-start", "dispatch"],
+        "required_anchors": [
+          "request-decision.js send",
+          "task_progress running",
+          "Fleet-Task:",
+          "platforms/codex/plugin"
+        ],
+        "forbidden_anchors": [
+          "open-decision.js open",
+          "Model-Reason:"
+        ]
+      },
+      "implementer": {
+        "label": "派工實作席",
+        "path": "references/seat-rules/roles/implementer.md",
+        "max_bytes": 1200,
+        "load_at": ["dispatch"],
+        "required_anchors": [
+          "worktree",
+          "負對照",
+          "Fleet-Task:",
+          "platforms/codex/plugin"
+        ],
+        "forbidden_anchors": [
+          "open-decision.js open",
+          "Model-Reason:"
+        ]
+      },
+      "reviewer": {
+        "label": "派工審查席",
+        "path": "references/seat-rules/roles/reviewer.md",
+        "max_bytes": 1200,
+        "load_at": ["dispatch"],
+        "required_anchors": [
+          "不修改產品碼",
+          "references/blind-dispatch.md",
+          "🔴 Critical / 🟠 Major / 🟡 Minor / 🔵 Suggestion"
+        ],
+        "forbidden_anchors": [
+          "open-decision.js open",
+          "Model-Reason:"
+        ]
+      },
+      "research": {
+        "label": "唯讀調研席",
+        "path": "references/seat-rules/roles/research.md",
+        "max_bytes": 1200,
+        "load_at": ["dispatch"],
+        "required_anchors": [
+          "唯讀",
+          "spike before assert"
+        ],
+        "forbidden_anchors": [
+          "open-decision.js open",
+          "Model-Reason:"
+        ]
+      }
+    },
+    "procedural": [
+      {
+        "id": "branch-and-merge",
+        "trigger": "開分支、建／清 worktree、合併 develop/main、pre-merge 閘門、live pin 換版、CN gate",
+        "path": "references/seat-rules/procedural/branch-and-merge.md"
+      },
+      {
+        "id": "dispatch-and-review",
+        "trigger": "派工子代理、填寫派工標頭與成本提示、深度 0 編排紀律、hetero 審查迴圈",
+        "path": "references/seat-rules/procedural/dispatch-and-review.md"
+      },
+      {
+        "id": "scripts-dir-rules",
+        "trigger": "讀寫 scripts/ 下檔案、新增腳本、同步腳本索引與語言選型",
+        "path": "scripts/CLAUDE.md"
+      },
+      {
+        "id": "skills-dir-rules",
+        "trigger": "讀寫 skills/ 下檔案與技能演進規則",
+        "path": "skills/CLAUDE.md"
+      },
+      {
+        "id": "references-dir-rules",
+        "trigger": "讀寫 references/ 與完整深度 0 編排歷史背景",
+        "path": "references/CLAUDE.md"
+      },
+      {
+        "id": "platforms-dir-rules",
+        "trigger": "讀寫 platforms/、Codex/OpenCode 外掛與跨平台差異",
+        "path": "platforms/CLAUDE.md"
+      },
+      {
+        "id": "mods-dir-rules",
+        "trigger": "讀寫 mods/ 下元件",
+        "path": "mods/CLAUDE.md"
+      },
+      {
+        "id": "token-discipline",
+        "trigger": "調整上下文預算、跨工具 token 紀律與常駐席狀態檔",
+        "path": "docs/guide/token-discipline.md"
+      },
+      {
+        "id": "versioning",
+        "trigger": "升版與版本衝突處理",
+        "path": "docs/dev/versioning.md"
+      },
+      {
+        "id": "blind-dispatch",
+        "trigger": "獨立審查與驗證者隔離細節",
+        "path": "references/blind-dispatch.md"
+      },
+      {
+        "id": "hetero-dispatch",
+        "trigger": "異質派工鐵軌選型、憑證沙箱與帳號分層細節",
+        "path": "references/hetero-dispatch.md"
+      },
+      {
+        "id": "evidence-discipline",
+        "trigger": "負對照、證據紀律與反作弊規則",
+        "path": "references/evidence-discipline.md"
+      }
+    ]
+  },
+  "baseline_sources": {
+    "entry_docs": [
+      "CLAUDE.md",
+      "AGENTS.md"
+    ],
+    "subdir_docs": [
+      "scripts/CLAUDE.md",
+      "skills/CLAUDE.md",
+      "references/CLAUDE.md",
+      "platforms/CLAUDE.md",
+      "mods/CLAUDE.md"
+    ]
+  }
+}

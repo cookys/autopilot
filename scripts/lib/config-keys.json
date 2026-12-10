@@ -12125,6 +12125,71 @@
       "doc": null,
       "relates": [],
       "note": "Rows of the rolling prompt file reloaded after a clear."
+    },
+    {
+      "name": "AUTOPILOT_RULE_LAYERS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "experiment_flag",
+      "default": null,
+      "readers": [
+        "scripts/lib/seat-rule-layers.js"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_RULE_LAYERS_SEATS",
+        "rule_layers"
+      ],
+      "note": "Set to 0 to force-disable three-layer seat rules even when the seat is allowlisted."
+    },
+    {
+      "name": "AUTOPILOT_RULE_LAYERS_SEATS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "experiment_flag",
+      "default": null,
+      "readers": [
+        "scripts/lib/seat-rule-layers.js"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_RULE_LAYERS",
+        "rule_layers"
+      ],
+      "note": "Comma-separated seat allowlist for opt-in three-layer seat rules canary (empty = disabled)."
+    },
+    {
+      "name": "AUTOPILOT_RULE_LAYER_ROLE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "experiment_flag",
+      "default": null,
+      "readers": [
+        "scripts/lib/seat-rule-layers.js"
+      ],
+      "doc": null,
+      "relates": [
+        "rule_layers"
+      ],
+      "note": "Explicit Layer-2 role override (pm|lead|member|implementer|reviewer|research) for dispatch or single-seat pilot."
+    },
+    {
+      "name": "rule_layers",
+      "kind": "config_key",
+      "audience": "internal",
+      "class": "experiment_flag",
+      "default": {},
+      "readers": [
+        "scripts/lib/seat-rule-layers.js"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_RULE_LAYERS",
+        "AUTOPILOT_RULE_LAYERS_SEATS",
+        "AUTOPILOT_RULE_LAYER_ROLE"
+      ],
+      "note": "Opt-in three-layer seat rules canary config ({ seats: string[], role?: string }). Default empty = disabled.",
+      "type": "object"
     }
   ]
 }

@@ -687,4 +687,62 @@ assert_eq "$(jfield status)" "landed" "reap-protect-target landed"
 if has_branch "$WORK" release; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "reap-protect-target branch removed"; fi
 assert_contains "$LAND_ERR" "reap: warning:" "reap-protect-target warning line"
 
+# --- commit hook sees the real formatted merge message in MERGE_MSG (incl. Plan: trailer) ---
+# git merge --no-commit + git commit -F fires pre-commit (not pre-merge-commit); before the fix,
+# MERGE_MSG still held git's default "Merge branch ..." text without the body's Plan: line.
+reset_env
+make_repo merge_hook_msg
+HOOK_SEEN="$TEST_TMP/hook-seen-msg.txt"
+PLAN_BODY="$TEST_TMP/body-with-plan.txt"
+PLAN_LINE="Plan: autopilot:project/plans/2026-12-10-demo.md@0123456789abcdef0123456789abcdef01234567#demo"
+printf '%s\n' 'land with m6 plan trailer' '' "$PLAN_LINE" > "$PLAN_BODY"
+mkdir -p "$WORK/.git/hooks"
+cat > "$WORK/.git/hooks/pre-commit" <<EOF
+#!/usr/bin/env bash
+MSG_FILE="\${AUTOPILOT_MERGE_MESSAGE_FILE:-\$(git rev-parse --git-path MERGE_MSG)}"
+if [ -f "\$MSG_FILE" ]; then
+  cat "\$MSG_FILE" > "$HOOK_SEEN"
+fi
+exit 0
+EOF
+chmod +x "$WORK/.git/hooks/pre-commit"
+git -C "$WORK" config core.hooksPath "$WORK/.git/hooks"
+REVIEW="$TEST_TMP/review-hook-msg.json"
+write_review "$REVIEW" SHIP-AS-IS
+LAND_SUITES_CMD="$OK_SUITES_JSON"
+LAND_CHECK_CMDS="$OK_CHECKS_JSON"
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$PLAN_BODY" --review-generation 1 --push
+assert_one_json_line "merge-hook-msg"
+assert_eq "$LAND_RC" "0" "merge-hook-msg exits 0"
+assert_eq "$(jfield status)" "landed" "merge-hook-msg landed"
+assert_file_exists "$HOOK_SEEN" "merge-hook-msg hook recorded the message"
+assert_contains "$(cat "$HOOK_SEEN")" "$PLAN_LINE" "merge-hook-msg commit hook sees Plan trailer"
+
+# --- negative control: a commit hook requiring Plan: blocks when body lacks Plan: ---
+reset_env
+make_repo merge_hook_block
+mkdir -p "$WORK/.git/hooks"
+cat > "$WORK/.git/hooks/pre-commit" <<'EOF'
+#!/usr/bin/env bash
+MSG_FILE="${AUTOPILOT_MERGE_MESSAGE_FILE:-$(git rev-parse --git-path MERGE_MSG)}"
+if [ ! -f "$MSG_FILE" ] || ! grep -q '^Plan:' "$MSG_FILE"; then
+  echo "no_plan" >&2
+  exit 1
+fi
+exit 0
+EOF
+chmod +x "$WORK/.git/hooks/pre-commit"
+git -C "$WORK" config core.hooksPath "$WORK/.git/hooks"
+REVIEW="$TEST_TMP/review-hook-block.json"
+write_review "$REVIEW" SHIP-AS-IS
+LAND_SUITES_CMD="$OK_SUITES_JSON"
+LAND_CHECK_CMDS="$OK_CHECKS_JSON"
+BEFORE="$(git -C "$BARE" rev-parse develop)"
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --push
+assert_one_json_line "merge-hook-block"
+assert_neq "$LAND_RC" "0" "merge-hook-block exits non-zero when Plan: is absent"
+assert_eq "$(jfield status)" "commit_failed" "merge-hook-block status commit_failed"
+assert_contains "$(jfield detail)" "no_plan" "merge-hook-block reports no_plan"
+assert_eq "$(git -C "$BARE" rev-parse develop)" "$BEFORE" "merge-hook-block remote unchanged"
+
 finalize_test

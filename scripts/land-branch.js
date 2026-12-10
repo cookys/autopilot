@@ -533,7 +533,12 @@ function main() {
   if (!merging(git)) finish({ status: 'merge_failed', detail: tail(merged.stdout || merged.stderr) || 'merge did not start' }, 1);
 
   const messagePath = path.join(log.dir, 'message.txt');
-  fs.writeFileSync(messagePath, commitMessage(opts.branch, opts.body, opts.review.model, opts.fleetTask, opts.reviewGeneration));
+  const messageText = commitMessage(opts.branch, opts.body, opts.review.model, opts.fleetTask, opts.reviewGeneration);
+  fs.writeFileSync(messagePath, messageText);
+  const mergeMsgPath = git(['rev-parse', '--git-path', 'MERGE_MSG']);
+  if (mergeMsgPath.status === 0 && mergeMsgPath.stdout.trim()) {
+    fs.writeFileSync(path.resolve(mergeMsgPath.stdout.trim()), messageText);
+  }
   const committed = git(['commit', '-F', messagePath, '--cleanup=verbatim']);
   if (committed.status !== 0) finish({ status: 'commit_failed', detail: tail(committed.stderr || committed.stdout) }, 1);
 

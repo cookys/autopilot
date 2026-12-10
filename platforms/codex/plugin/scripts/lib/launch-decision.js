@@ -38,10 +38,12 @@ function decide(resolved, opts, env) {
   }
   const argv = ['scripts/dispatch-hetero.sh', '--runner', runner, '--model', resolved.model,
     '--no-campaign', '--pin-reason', `pool-route ${resolved.pool || engine}`]; // outside a sealed campaign dispatch-hetero refuses without it; campaign callers drop it
-  const roster = require('./local-sandbox-roster');
-  const listed = roster.names(roster.load()) || [];
+  // Operator ruling (fleet 01M9FH07YQ): no model/endpoint list-membership match. A local
+  // cc-shim route (resolved.local) goes to its endpoint with the roster-registered model
+  // as-is; the token check keeps the argv safe. A genuinely failed local engine fails
+  // closed (engine_unavailable) unless the caller passes --allow-cloud-fallback.
   const ep = String(resolved.endpoint || '');
-  if (runner === 'cc-shim' && resolved.local === true && ep && listed.some((n) => n.toLowerCase() === ep.toLowerCase())) {
+  if (runner === 'cc-shim' && resolved.local === true && TOKEN.test(ep)) {
     argv.push('--endpoint', ep, '--sandbox', 'bwrap');
   }
   if (opts.branch) argv.push('--branch', opts.branch);

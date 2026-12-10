@@ -1,4 +1,4 @@
 {
   "plan_sha256": "dc81a19d6dadc69242e5c19e2779e9de471bc73c458fddf6e07e33daf0b6f02d",
-  "note": "Plan base 8ca14f66fce80ddf68bc8c80493bde66e7d72ef2 (A == B, no later plan edit); no trio plan review. PM ruling 01M9FA97A8HXNHK6XP8ZEQEEJ5: one single-seat grok SHIP-AS-IS review of the whole diff counts as implements (precedent 07ed0ffe68)."
+  "note": "Plan base 8ca14f66fce80ddf68bc8c80493bde66e7d72ef2 (A == B, no later plan edit); no trio plan review. PM ruling 01M9FA97A8HXNHK6XP8ZEQEEJ5: one single-seat grok SHIP-AS-IS review of the whole diff counts as implements (precedent 07ed0ffe68). Post-review delta: tmp-residue allowlist entry only."
 }

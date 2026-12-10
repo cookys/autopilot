@@ -3,7 +3,7 @@
   "plan_base_sha": "8ca14f66fce80ddf68bc8c80493bde66e7d72ef2",
   "trio_artifact": "trio-cn-gate-models-probe.json",
   "pm_ruling": "01M9FA97A8HXNHK6XP8ZEQEEJ5",
-  "note": "PM ruling 01M9FA97A8HXNHK6XP8ZEQEEJ5: one single-seat grok SHIP-AS-IS review of the whole diff counts as implements (precedent 07ed0ffe68).",
+  "note": "PM ruling 01M9FA97A8HXNHK6XP8ZEQEEJ5: one single-seat grok SHIP-AS-IS review of the whole diff counts as implements (precedent 07ed0ffe68). Post-review delta: tmp-residue allowlist entry only.",
   "impl_review": {
     "reviewer": "grok/grok-4.7",
     "verdict": "implements",
@@ -40,6 +40,12 @@
       "mode": "100644",
       "before": "c90ffaed7a3d0917c030cac15afbdefb2a2feb0c",
       "after": "ab41a31f54951ab68826897307980cf6a5e1baa7"
+    },
+    {
+      "path": "scripts/tmp-residue-allowlist.json",
+      "mode": "100644",
+      "before": "e9d2e6615881f5414fb0872a86d6b4abbcf7227c",
+      "after": "af24e47bd9ae209d373db8ef012d80f54df48db4"
     }
   ]
 }

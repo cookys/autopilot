@@ -377,6 +377,21 @@ describe('owner-question-rules false-block regressions', () => {
   // Known limits of the negation scan, pinned to today's verdicts (not the ideal ones).
   // See the known-limits comment next to PROMISE_NEG_DISPOSAL_GAP in lib/owner-question-rules.js.
   // If one of these goes red the behaviour changed: update that comment and these cases together.
+  describe('speaker will-not and own remaining work are not asks', () => {
+    for (const text of [
+      '我不會加白名單',
+      '- 核對片3（01M9DQ4NQD）還剩哪些缺口。',
+      '42 張單要整理，回報 PM。',
+    ]) {
+      it(`passes: ${text}`, () => assert.deepEqual(rules.unresolvedHits(text), []));
+    }
+    it('a real question to the operator still blocks', () => {
+      const hits = rules.unresolvedHits('請你確認是否要合併這個分支。');
+      assert.ok(hits.length >= 1);
+      assert.ok(hits.some((h) => h.classes.includes('question')));
+    });
+  });
+
   describe('known-limit: negation scan gaps pinned to current verdicts', () => {
     it('known-limit: relative-clause negation is taken as the main-clause negation, promise passes: 我把不會把資料外傳的廠商加進清單。', () => {
       assert.deepEqual(rules.unresolvedHits('我把不會把資料外傳的廠商加進清單。'), []);

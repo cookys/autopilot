@@ -79,6 +79,16 @@ test('(f2) qwen4_35b_local is a registered local name, but only when it resolves
   const loc = check({ runner: 'cc-shim', model: 'Qwen4-35B-A3B', endpoint: 'qwen4_35b_local', cwd, files: [prompt], env: { ...endpointEnv('qwen4_35b_local', 'http://127.0.0.1:30010/v1'), AUTOPILOT_CONFIG: config } });
   assert.equal(loc.allowed, true, 'a loopback resolution of the registered name is local');
 }));
+test('(f3) a roster local name on a private LAN IP is our own hardware (PM 01M9F5DHC4); public IP and unlisted hostname stay barred', () => fixture((root) => {
+  const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);
+  const config = path.join(root, 'config.json'); fs.writeFileSync(config, '{}');
+  const run = (name, model, url) => check({ runner: 'cc-shim', model, endpoint: name, cwd, files: [prompt], env: { ...endpointEnv(name, url), AUTOPILOT_CONFIG: config } });
+  assert.equal(run('qwen4_35b_local', 'Qwen4-35B-A3B', 'http://' + [192, 168, 0, 2].join('.') + ':30010/v1').allowed, true, 'roster name on RFC1918 is local');
+  assert.equal(run('glm_local', 'glm', 'http://' + [10, 0, 0, 5].join('.') + ':8000/v1').allowed, true, 'glm roster name on RFC1918 is local');
+  assert.equal(run('qwen4_35b_local', 'Qwen4-35B-A3B', 'http://' + [8, 8, 8, 8].join('.') + ':30010/v1').cls, 'local_name_external_host', 'public IP stays barred');
+  assert.equal(run('qwen4_35b_local', 'Qwen4-35B-A3B', 'http://gpu-box.lan:30010/v1').cls, 'local_name_external_host', 'an unlisted hostname stays barred');
+  assert.equal(run('qwen4_35b_local', 'Qwen4-35B-A3B', 'http://' + [172, 32, 0, 1].join('.') + ':30010/v1').cls, 'local_name_external_host', '172.32 is not RFC1918');
+}));
 test('(g) an unresolved operator for a Chinese model fails closed', () => fixture((root) => {
   const cwd = path.join(root, 'sandbox'); fs.mkdirSync(cwd); const prompt = brief(cwd);
   const got = check({ runner: 'kimi', model: 'kimi', endpoint: 'mystery', cwd, files: [prompt], env: endpointEnv('mystery', 'https://unlisted.example/v1') });

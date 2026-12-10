@@ -62,6 +62,16 @@ function isLocalHost(host, env) {
   if ([a, b, c, d].some((n) => n > 255) || !listed.includes(host)) return false;
   return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
 }
+// A roster endpoint (local-sandbox-endpoints.json) on a private LAN IPv4 literal is our own hardware, not a CN cloud:
+// the roster itself is the attestation, so no per-host gateway list is needed (PM 01M9F5DHC4). Hostnames still need
+// listing (a name can resolve anywhere); public IPs stay barred.
+function isRosterLanHost(host) {
+  const o = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(String(host || ''));
+  if (!o) return false;
+  const [a, b, c, d] = o.slice(1).map(Number);
+  if ([a, b, c, d].some((n) => n > 255)) return false;
+  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+}
 function operatorFor(endpoint, host, inventory) {
   const name = String(endpoint || '').toLowerCase();
   host = String(host || '');
@@ -337,7 +347,7 @@ function check(opts = {}) {
   if (localName) {
     const resolved = resolveEndpoint(localName, env);
     const host = resolved && hostOf(resolved.base_url);
-    if (!host || !isLocalHost(host, env)) return { allowed: false, family, cls: 'local_name_external_host', line: refusalLine(family, 'local_name_external_host') };
+    if (!host || !(isLocalHost(host, env) || isRosterLanHost(host))) return { allowed: false, family, cls: 'local_name_external_host', line: refusalLine(family, 'local_name_external_host') };
     return { allowed: true, family };
   }
   let rawUrl = '';

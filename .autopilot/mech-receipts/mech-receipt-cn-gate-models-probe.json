@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-10-cn-gate-models-probe.md@8ca14f66fce80ddf68bc8c80493bde66e7d72ef2#cn-gate-models-probe",
+  "plan_base_sha": "8ca14f66fce80ddf68bc8c80493bde66e7d72ef2",
+  "trio_artifact": "trio-cn-gate-models-probe.json",
+  "pm_ruling": "01M9FA97A8HXNHK6XP8ZEQEEJ5",
+  "note": "PM ruling 01M9FA97A8HXNHK6XP8ZEQEEJ5: one single-seat grok SHIP-AS-IS review of the whole diff counts as implements (precedent 07ed0ffe68).",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "cn-gate-models-probe",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "e786fd44df2346ade2b379cec87edc85bafba43d",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=hasExpectedModel exact whole-id match, buildModelsProbeUrl /v1 append, verifyLocalEndpoint refusal classes and cache trust (uid, 0600, regular file, 10 min TTL, wx then rename, positive-only), endpoint_meta plus qwen_local cap 4 in both roster copies, check() wiring after the host gate, tests f5–f14; evidence=Set.has on full lowercased ids rejects qwen-max, qwen-plus, glm-4-plus, qwen4-max, qwen4-plus, gpt-4o, and glm-4.7-flash against GLM-5.3-Flash-NVFP4, Qwen4-35B-A3B, qwen4-35b, and Qwen3.8-27B-QUASAR-NVFP4; a base without /v1 becomes /v1/models; lstat requires a regular file, same uid, and mode&077==0, and only a match is cached for 10*60*1000 ms via 0600 wx+rename; missing meta and kind gateway return local_name_unverified, a live list without the registered id returns local_name_model_mismatch, and the external-host return still happens before the probe; f12 allows a no-/v1 base, the 0666 cache case stays unverified while 0600 is honored, f14 allows both remaining registered ids through check() so dropping qwen_local fails it; conclusion=the substring bypass is closed by exact id equality and every in-scope acceptance check holds, so no MUST-FIX remains",
+      "raw_log": "/tmp/dispatch-review-log-lu3yl9",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "41e9f45abc17f2d7d4decca2efd9270fa7634ab416b684d5299329c80ecef779",
+      "head_sha": "e786fd44df2346ade2b379cec87edc85bafba43d"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/cn-model-dispatch-gate.js",
+      "mode": "100644",
+      "before": "9b96019cc306db6d42c455ad538fc5188477d07f",
+      "after": "73440ed710397ddeab0cdf5c5596893931029862"
+    },
+    {
+      "path": "scripts/lib/local-sandbox-endpoints.json",
+      "mode": "100644",
+      "before": "c90ffaed7a3d0917c030cac15afbdefb2a2feb0c",
+      "after": "ab41a31f54951ab68826897307980cf6a5e1baa7"
+    }
+  ]
+}

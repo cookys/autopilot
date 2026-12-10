@@ -142,7 +142,7 @@ run_retreat_case() {
       --runner cc-shim --model Qwen3.8-27B-QUASAR-NVFP4 --effort high \
       --branch "feat/sbx-agy-$tag" \
       --prompt-file "$PROMPT" --context-window off \
-      --endpoint qwen_local --sandbox bwrap --allow-cloud-fallback --worktree-parent "$WTS" \
+      --endpoint qwen_local --sandbox bwrap --worktree-parent "$WTS" \
       >"$out" 2>"$err" < /dev/null) || CASE_RC=$?
   CASE_ERR="$(cat "$err" 2>/dev/null || true)"
   CASE_JSON="$(result_line "$out")"

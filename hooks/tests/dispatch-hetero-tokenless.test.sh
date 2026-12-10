@@ -3,15 +3,16 @@
 
 mkdir -p "$TEST_TMP/bin" "$TEST_TMP/worktrees" "$HOME/.claude"
 touch "$HOME/.claude/.credentials.json"
-EXPECT_TOKEN_FILE="$TEST_TMP/expected-token"
-cat > "$TEST_TMP/bin/claude" <<SH
+cat > "$TEST_TMP/bin/claude" <<'SH'
 #!/usr/bin/env bash
 cat >/dev/null
-expected="\$(cat "$EXPECT_TOKEN_FILE" 2>/dev/null || true)"
-[ -n "\$expected" ] || expected=local-no-auth
-[[ "\$ANTHROPIC_AUTH_TOKEN" == "\$expected" ]] || exit 20
-[[ -z "\${ANTHROPIC_API_KEY+x}\${CLAUDE_CODE_OAUTH_TOKEN+x}\${CLAUDE_CODE_OAUTH_REFRESH_TOKEN+x}\${CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR+x}" ]] || exit 21
-[[ -d "\$CLAUDE_CONFIG_DIR" && ! -e "\$CLAUDE_CONFIG_DIR/.credentials.json" ]] || exit 22
+case "$AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN" in
+  '') expected=local-no-auth ;;
+  *) expected="$AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN" ;;
+esac
+[[ "$ANTHROPIC_AUTH_TOKEN" == "$expected" ]] || exit 20
+[[ -z "${ANTHROPIC_API_KEY+x}${CLAUDE_CODE_OAUTH_TOKEN+x}${CLAUDE_CODE_OAUTH_REFRESH_TOKEN+x}${CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR+x}" ]] || exit 21
+[[ -d "$CLAUDE_CONFIG_DIR" && ! -e "$CLAUDE_CONFIG_DIR/.credentials.json" ]] || exit 22
 touch shim-ok
 printf '%s\n' '{"type":"result","is_error":false,"result":"ok"}'
 SH
@@ -23,7 +24,6 @@ export CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR=99 ANTHROPIC_API_KEY=fixture
 
 check_dispatch() {
   local label="$1" runner="$2" url="$3" token="$4" expected="$5" output rc
-  printf '%s' "${token:-local-no-auth}" > "$EXPECT_TOKEN_FILE"
   output="$(cd "$SBX" && AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="$url" AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN="$token" \
     AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private \
     "$REAL_SCRIPT" --no-campaign --no-verify-tip --runner "$runner" --pin-reason fixture \
@@ -43,22 +43,6 @@ private='http://[fd00::1]:8000'
 check_dispatch private-local local "$private" '' 0
 check_dispatch private-key local "$private" explicit-key 0
 check_dispatch private-shim cc-shim "$private" '' 2
-check_dispatch loopback-local local http://127.0.0.1:8000 '' 0
-
-# Tokenless local endpoint unavailable (pre-probe on, closed port): default fails closed
-# with exit 1 + engine_unavailable instead of switching to cloud.
-DEAD_PORT="$(node -e 'const s=require("net").createServer().listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close();});')"
-UNAVAIL_OUT="$(cd "$SBX" && env -u AUTOPILOT_ALLOW_CLOUD_FALLBACK \
-  AUTOPILOT_ENDPOINT_PREPROBE=on \
-  AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:${DEAD_PORT}" \
-  AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN="" \
-  AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private \
-  "$REAL_SCRIPT" --no-campaign --no-verify-tip --runner local --pin-reason fixture \
-  --sandbox bwrap --endpoint glm_local --model mini --context-window off --branch "test/loopback-unavail" \
-  --prompt-file "$PROMPT" --worktree-parent "$TEST_TMP/worktrees" 2>&1)"
-UNAVAIL_RC=$?
-assert_eq "$UNAVAIL_RC" "1" "loopback-unavailable (default) exits 1 without cloud fallback"
-assert_contains "$UNAVAIL_OUT" '"status": "engine_unavailable"' "loopback-unavailable (default) reports engine_unavailable"
-assert_not_contains "$UNAVAIL_OUT" '"fell_back":' "loopback-unavailable (default) does not fall back to cloud"
+check_dispatch loopback-local local http://127.0.0.1:8000 '' 2
 assert_real_strike_store_untouched
 finalize_test

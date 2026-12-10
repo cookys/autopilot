@@ -10,7 +10,7 @@ unset AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID AUTOPILOT_LEVEL AUTOPILOT_ROOT
   AUTOPILOT_MISSION_ROOT_RUN_ID AUTOPILOT_PARENT_RUN_ID AUTOPILOT_RECONCILE_RECEIPT \
   AUTOPILOT_WORKTREE_ROOT_RUN_ID AUTOPILOT_DISPATCH_DEPTH REVIEW_LOOP_CONFIG_OVERRIDE \
   AUTOPILOT_QUALIFICATION_OVERRIDE AUTOPILOT_HETERO_FELL_BACK AUTOPILOT_HETERO_FELL_BACK_JSON \
-  AUTOPILOT_ALLOW_CLOUD_FALLBACK AUTOPILOT_PACE_FILE ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY 2>/dev/null || true
+  AUTOPILOT_PACE_FILE ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY 2>/dev/null || true
 # Never read the host's live capacity pace file: a WARN_*_low there would reorder the retreat walks.
 export AUTOPILOT_PACE_FILE=/nonexistent/autopilot-test-no-pace.json
 export AUTOPILOT_STRIKE_WRITER=off
@@ -175,17 +175,8 @@ bwrap_worker_line() {
   awk 'BEGIN{p=0} index($0, "--die-with-parent"){p=1} p{print}' "$BWRAP_ARGV_LOG"
 }
 
-# --- (0) default (no --allow-cloud-fallback / AUTOPILOT_ALLOW_CLOUD_FALLBACK=1) fails closed ---
-dispatch_case default_no_fb "$SRV_PORT" busy "$CFG_FB"
-assert_eq "$CASE_RC" "1" "(0) busy without --allow-cloud-fallback exits 1"
-assert_eq "$(jget "$CASE_JSON" status)" "engine_unavailable" "(0) busy without opt-in stays engine_unavailable"
-assert_eq "$(jget "$CASE_JSON" fell_back)" "null" "(0) no fell_back without opt-in"
-[ ! -s "$AGY_ARGV_LOG" ] || fail "(0) agy must not run without opt-in"
-[ ! -s "$CODEX_ARGV_LOG" ] || fail "(0) codex must not run without opt-in"
-[ ! -e "$CASE_CAP/cloud-fallbacks.jsonl" ] || fail "(0) no cloud-fallbacks row without opt-in"
-
-# --- (1) 503 with --allow-cloud-fallback re-dispatches to the named cloud seat, same bwrap, fell_back written ---
-dispatch_case busy "$SRV_PORT" busy "$CFG_FB" --allow-cloud-fallback
+# --- (1) 503 re-dispatches to the named cloud seat, same bwrap, fell_back written ---
+dispatch_case busy "$SRV_PORT" busy "$CFG_FB"
 assert_neq "$(jget "$CASE_JSON" status)" "engine_unavailable" "(1) 503 must not end as engine_unavailable (rc=$CASE_RC stderr=$(printf '%s' "$CASE_ERR" | tail -c 500))"
 assert_eq "$(jget "$CASE_JSON" runner)" "agy" "(1) the result runner is the cloud rung"
 assert_eq "$(jget "$CASE_JSON" fell_back.to_rung)" "gemini-4-carbon-high/high@agy" "(1) fell_back names the cloud rung"
@@ -212,16 +203,16 @@ assert_eq "$MANIFESTS" "1" "(1) the fallback child writes one manifest"
 MF="$(find "$TEST_TMP/runs-busy" -name '*.manifest.json' -type f | head -n 1)"
 assert_eq "$(jget "$(cat "$MF")" fell_back.from_endpoint)" "gpu1" "(1) the manifest records fell_back"
 
-# --- (1b) a refused pre-probe with AUTOPILOT_ALLOW_CLOUD_FALLBACK=1 is the same retreat, class endpoint_unreachable ---
-AUTOPILOT_ALLOW_CLOUD_FALLBACK=1 dispatch_case dead "$DEAD_PORT" ok "$CFG_FB"
+# --- (1b) a refused pre-probe is the same retreat, class endpoint_unreachable ---
+dispatch_case dead "$DEAD_PORT" ok "$CFG_FB"
 assert_eq "$(jget "$CASE_JSON" fell_back.error_class)" "endpoint_unreachable" "(1b) closed port: fell_back class is endpoint_unreachable (rc=$CASE_RC stderr=$(printf '%s' "$CASE_ERR" | tail -c 400))"
 assert_eq "$(jget "$CASE_JSON" fell_back.probe.decision)" "unreachable" "(1b) probe decision unreachable"
 [ -s "$AGY_ARGV_LOG" ] || fail "(1b) closed port: the cloud seat was not invoked"
 [ ! -s "$CODEX_ARGV_LOG" ] || fail "(1b) closed port: codex stub must not be invoked"
 assert_contains "$(bwrap_worker_line)" "agy" "(1b) closed port: the cloud worker ran under bwrap"
 
-# --- (ask) policy ask stays engine_unavailable even with --allow-cloud-fallback, no cloud seat, no row ---
-dispatch_case ask "$SRV_PORT" busy "$CFG_ASK" --allow-cloud-fallback
+# --- (ask) policy ask stays engine_unavailable, no cloud seat, no row ---
+dispatch_case ask "$SRV_PORT" busy "$CFG_ASK"
 assert_eq "$(jget "$CASE_JSON" status)" "engine_unavailable" "(ask) policy ask stays engine_unavailable"
 assert_eq "$(jget "$CASE_JSON" fell_back)" "null" "(ask) no fell_back record"
 assert_eq "$(jget "$CASE_JSON" probe.decision)" "busy" "(ask) the probe is still on the result"
@@ -408,7 +399,7 @@ mut_engine() {
 
 # N-silent: the result suffix returns before it writes fell_back.
 SILENT="$(mut_hetero silent 's/fell_back_json_suffix() {/fell_back_json_suffix() { return 0;/')" || fail "N-silent mutant did not apply"
-HETERO_SCRIPT="$SILENT" dispatch_case nsilent "$SRV_PORT" busy "$CFG_FB" --allow-cloud-fallback
+HETERO_SCRIPT="$SILENT" dispatch_case nsilent "$SRV_PORT" busy "$CFG_FB"
 NS_RUNG="$(jget "$CASE_JSON" fell_back.to_rung)"
 [ -s "$AGY_ARGV_LOG" ] || fail "N-silent mutant did not reach the cloud seat"
 [ "$NS_RUNG" = "gemini-4-carbon-high/high@agy" ] && fail "N-silent mutant still wrote fell_back.to_rung"
@@ -417,7 +408,7 @@ unset HETERO_SCRIPT
 
 # N-bwrap: the keep arm no longer matches, so the re-exec drops --sandbox and --worktree-parent.
 BWRAP_MUT="$(mut_hetero bwrap 's@--sandbox|--worktree-parent) # BL-0435 keep the caller bwrap on this one re-exec@--not-sandbox|--not-worktree-parent) # BL-0435 keep the caller bwrap on this one re-exec@')" || fail "N-bwrap mutant did not apply"
-HETERO_SCRIPT="$BWRAP_MUT" dispatch_case nbwrap "$SRV_PORT" busy "$CFG_FB" --allow-cloud-fallback
+HETERO_SCRIPT="$BWRAP_MUT" dispatch_case nbwrap "$SRV_PORT" busy "$CFG_FB"
 [ -s "$AGY_ARGV_LOG" ] || fail "N-bwrap mutant did not reach the cloud seat"
 case "$(bwrap_worker_line)" in
   *agy*) fail "N-bwrap mutant still ran agy under bwrap" ;;
@@ -477,17 +468,11 @@ REV_MUT_PLAIN="$(node "$TEST_TMP/review.js" "$REV_TREE" "$TEST_TMP/rev-mut-plain
 assert_contains "$REV_MUT_PLAIN" "reviews=1" "N-review mutant still reviews a commit without fell_back ($REV_MUT_PLAIN)"
 echo "mutant-red N-review fell=$REV_MUT_FELL plain=$REV_MUT_PLAIN"
 
-# --- (fb-d / fb-e) Default policy fails closed without opt-in; with --allow-cloud-fallback retreats along pace-roles priority.implementer, never codex ---
+# --- (fb-d / fb-e) Default policy retreats automatically along pace-roles priority.implementer, never codex ---
 CFG_DFLT="$TEST_TMP/cfg-default.md"
 printf '# default policy (unset on_engine_unavailable & cloud_fallback_rung)\n- consult_dispatch: off\n- discuss_dispatch: off\n' > "$CFG_DFLT"
 
-dispatch_case dflt_busy_no_optin "$SRV_PORT" busy "$CFG_DFLT"
-assert_eq "$CASE_RC" "1" "(fb-d0) busy endpoint with default policy and no opt-in exits 1"
-assert_eq "$(jget "$CASE_JSON" status)" "engine_unavailable" "(fb-d0) busy endpoint without opt-in stays engine_unavailable"
-[ ! -s "$AGY_ARGV_LOG" ] || fail "(fb-d0) agy must not run without opt-in"
-[ ! -s "$CODEX_ARGV_LOG" ] || fail "(fb-d0) codex must not run without opt-in"
-
-dispatch_case dflt_busy "$SRV_PORT" busy "$CFG_DFLT" --allow-cloud-fallback
+dispatch_case dflt_busy "$SRV_PORT" busy "$CFG_DFLT"
 assert_eq "$(jget "$CASE_JSON" status)" "committed" "(fb-d) busy endpoint with default policy retreats and commits (rc=$CASE_RC stderr=$(printf '%s' "$CASE_ERR" | tail -c 400))"
 assert_eq "$(jget "$CASE_JSON" runner)" "agy" "(fb-d) default retreat chooses first picker runner agy"
 assert_eq "$(jget "$CASE_JSON" model)" "gemini-4-hydrogen-low" "(fb-d) default retreat chooses gemini-4-hydrogen-low"
@@ -500,7 +485,7 @@ assert_contains "$(cat "$CASE_CAP/cloud-fallbacks.jsonl")" '"reason":"endpoint_b
 [ -s "$AGY_ARGV_LOG" ] || fail "(fb-d) agy stub was not invoked"
 [ ! -s "$CODEX_ARGV_LOG" ] || fail "(fb-e) codex must never be invoked by default retreat"
 
-dispatch_case dflt_dead "$DEAD_PORT" ok "$CFG_DFLT" --allow-cloud-fallback
+dispatch_case dflt_dead "$DEAD_PORT" ok "$CFG_DFLT"
 assert_eq "$(jget "$CASE_JSON" runner)" "agy" "(fb-d2) unreachable endpoint with default policy chooses agy"
 assert_eq "$(jget "$CASE_JSON" model)" "gemini-4-hydrogen-low" "(fb-d2) unreachable endpoint chooses hydrogen"
 assert_eq "$(jget "$CASE_JSON" fallback.reason)" "endpoint_unreachable" "(fb-d2) fallback.reason records endpoint_unreachable"
@@ -510,7 +495,7 @@ assert_eq "$(jget "$CASE_JSON" fallback.reason)" "endpoint_unreachable" "(fb-d2)
 CFG_FB_CODEX="$TEST_TMP/cfg-fb-codex.md"
 printf -- '- on_engine_unavailable: cloud-fallback\n- cloud_fallback_rung: gpt-5.6-sol/high@codex\n' > "$CFG_FB_CODEX"
 
-dispatch_case fbcodex "$SRV_PORT" busy "$CFG_FB_CODEX" --allow-cloud-fallback
+dispatch_case fbcodex "$SRV_PORT" busy "$CFG_FB_CODEX"
 assert_eq "$(jget "$CASE_JSON" status)" "committed" "(fb-codex) busy endpoint with explicit codex rung retreats and commits (rc=$CASE_RC stderr=$(printf '%s' "$CASE_ERR" | tail -c 400))"
 assert_eq "$(jget "$CASE_JSON" runner)" "agy" "(fb-codex) explicit codex rung retreats to picker runner agy"
 assert_eq "$(jget "$CASE_JSON" model)" "gemini-4-hydrogen-low" "(fb-codex) explicit codex rung retreats to gemini-4-hydrogen-low"

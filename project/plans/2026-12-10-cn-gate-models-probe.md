@@ -20,8 +20,9 @@ CN 守門只看本機端點名稱和位址形狀就放行。閘道聚合口可�
 
 ```yaml
 scope:
-  - { id: cn-gate-models-probe, repo: autopilot, paths: [scripts/lib/cn-model-dispatch-gate.js, scripts/lib/local-sandbox-endpoints.json, scripts/cn-model-dispatch-gate.test.js, platforms/codex/plugin/scripts/lib/cn-model-dispatch-gate.js, platforms/codex/plugin/scripts/lib/local-sandbox-endpoints.json] }
+  - { id: cn-gate-models-probe, repo: autopilot, paths: [scripts/lib/cn-model-dispatch-gate.js, scripts/lib/local-sandbox-endpoints.json, scripts/cn-model-dispatch-gate.test.js, platforms/codex/plugin/scripts/lib/cn-model-dispatch-gate.js, platforms/codex/plugin/scripts/lib/local-sandbox-endpoints.json, scripts/tmp-residue-allowlist.json, platforms/codex/plugin/scripts/tmp-residue-allowlist.json] }
 ```
 
 ## Review log
 - R0 qwen4 實作；grok-4.7 第 1 輪 FIX-THEN-SHIP（子字串比對可被雲端 id 冒充）已改精確比對；補登 GPU 線實測 id。
+- 合併時 tmp-residue 閘門指出探測快取路徑無字面前綴；它是固定名快取檔不是暫存殘留，加 allowlist 條目並補入 scope。

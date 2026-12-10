@@ -59,10 +59,10 @@ assert_contains "$OUT" '"agent":"autopilot:planner"'         "legacy planner age
 assert_contains "$OUT" '"source":"default"'                  "legacy planner source=default"
 assert_not_contains "$OUT" '"table"'                         "legacy planner no table field"
 
-# reviewer → opus/plan (v2.32.0: headroom on the safety-critical gate; 2026-04 parity benchmark stale)
+# reviewer → grok-4.7/plan (non-Claude; reviewer must not be the Claude family)
 OUT="$(run_dispatch --role reviewer)"; EXIT=$?
 assert_eq "0" "$EXIT"                                        "legacy reviewer exit code"
-assert_contains "$OUT" '"model":"opus"'                      "legacy reviewer model=opus"
+assert_contains "$OUT" '"model":"grok-4.7"'                  "legacy reviewer model=grok-4.7"
 assert_contains "$OUT" '"mode":"plan"'                       "legacy reviewer mode=plan"
 assert_contains "$OUT" '"agent":"autopilot:reviewer"'        "legacy reviewer agent"
 assert_not_contains "$OUT" '"table"'                         "legacy reviewer no table field"
@@ -75,11 +75,13 @@ assert_contains "$OUT" '"mode":"plan"'                       "legacy debugger mo
 assert_contains "$OUT" '"agent":"autopilot:debugger"'        "legacy debugger agent"
 assert_not_contains "$OUT" '"table"'                         "legacy debugger no table field"
 
-# implementer → grok-4.7/default/low (PM 01M8TEEK5D)
+# implementer → local Qwen4-35B-A3B (cc-shim / qwen4_35b_local / bwrap)
 OUT="$(run_dispatch --role implementer)"; EXIT=$?
 assert_eq "0" "$EXIT"                                        "legacy implementer exit code"
-assert_contains "$OUT" '"model":"grok-4.7"'                  "legacy implementer model=grok-4.7"
-assert_contains "$OUT" '"effort":"low"'                      "legacy implementer effort=low"
+assert_contains "$OUT" '"model":"Qwen4-35B-A3B"'             "legacy implementer model=Qwen4-35B-A3B"
+assert_contains "$OUT" '"runner":"cc-shim"'                  "legacy implementer runner=cc-shim"
+assert_contains "$OUT" '"endpoint":"qwen4_35b_local"'        "legacy implementer endpoint=qwen4_35b_local"
+assert_contains "$OUT" '"sandbox":"bwrap"'                   "legacy implementer sandbox=bwrap"
 assert_contains "$OUT" '"mode":"default"'                    "legacy implementer mode=default"
 assert_contains "$OUT" '"agent":""'                          "legacy implementer agent empty"
 assert_not_contains "$OUT" '"table"'                         "legacy implementer no table field (byte-stability proxy)"
@@ -155,11 +157,11 @@ assert_contains "$OUT" '"model":"sonnet"'            "tree researcher model=sonn
 assert_contains "$OUT" '"mode":"default"'            "tree researcher mode=default"
 assert_contains "$OUT" '"table":"tree"'              "tree researcher table=tree"
 
-# implementer → grok-4.7/default/low (PM 01M8TEEK5D)
+# implementer → local Qwen4-35B-A3B
 OUT="$(run_dispatch --role implementer --tree)"; EXIT=$?
 assert_eq "0" "$EXIT"                                "tree implementer exit code"
-assert_contains "$OUT" '"model":"grok-4.7"'          "tree implementer model=grok-4.7"
-assert_contains "$OUT" '"effort":"low"'              "tree implementer effort=low"
+assert_contains "$OUT" '"model":"Qwen4-35B-A3B"'     "tree implementer model=Qwen4-35B-A3B"
+assert_contains "$OUT" '"endpoint":"qwen4_35b_local"' "tree implementer endpoint=qwen4_35b_local"
 assert_contains "$OUT" '"mode":"default"'            "tree implementer mode=default"
 assert_contains "$OUT" '"table":"tree"'              "tree implementer table=tree"
 assert_contains "$OUT" '"source":"default"'          "tree implementer source=default"
@@ -227,7 +229,7 @@ cat > "$OVERRIDE_FILE" <<'CFGEOF'
 CFGEOF
 OUT="$(run_dispatch --role implementer --tree)"; EXIT=$?
 assert_eq "0" "$EXIT"                            "bare-only config: tree fallback exit code"
-assert_contains "$OUT" '"model":"grok-4.7"'       "bare-only config: tree falls back to grok-4.7 default (not haiku)"
+assert_contains "$OUT" '"model":"Qwen4-35B-A3B"'  "bare-only config: tree falls back to Qwen4 default (not haiku)"
 assert_contains "$OUT" '"source":"default"'       "bare-only config: tree source=default"
 assert_contains "$OUT" '"table":"tree"'           "bare-only config: tree table present"
 
@@ -240,7 +242,7 @@ cat > "$OVERRIDE_FILE" <<'CFGEOF'
 CFGEOF
 OUT="$(run_dispatch --role implementer)"; EXIT=$?
 assert_eq "0" "$EXIT"                            "tree-only config: legacy fallback exit code"
-assert_contains "$OUT" '"model":"grok-4.7"'       "tree-only config: legacy falls back to grok-4.7 default"
+assert_contains "$OUT" '"model":"Qwen4-35B-A3B"'  "tree-only config: legacy falls back to Qwen4 default"
 assert_contains "$OUT" '"source":"default"'       "tree-only config: legacy source=default"
 assert_not_contains "$OUT" '"table"'              "tree-only config: legacy no table field"
 
@@ -265,11 +267,11 @@ assert_contains "$OUT" "invalid --role"          "sanitize: pipe-in-role --tree 
 # Clean valid inputs still work (regression)
 OUT="$(run_dispatch --role implementer)"; EXIT=$?
 assert_eq "0" "$EXIT"                            "sanitize: clean legacy still works"
-assert_contains "$OUT" '"model":"grok-4.7"'       "sanitize: clean legacy correct model"
+assert_contains "$OUT" '"model":"Qwen4-35B-A3B"'  "sanitize: clean legacy correct model"
 
 OUT="$(run_dispatch --role implementer --tree)"; EXIT=$?
 assert_eq "0" "$EXIT"                            "sanitize: clean tree still works"
-assert_contains "$OUT" '"model":"grok-4.7"'       "sanitize: clean tree correct model"
+assert_contains "$OUT" '"model":"Qwen4-35B-A3B"'  "sanitize: clean tree correct model"
 
 # ── 11. Malformed override → no crash, falls back to defaults ────────────
 MALFORMED_FILE="$TEST_TMP/malformed-routing.md"
@@ -281,12 +283,12 @@ BEOF
 OUT="$(MODEL_ROUTING_CONFIG_OVERRIDE="$MALFORMED_FILE" \
   bash "$SCRIPT" --role implementer 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT"                            "malformed legacy: exit code (no crash)"
-assert_contains "$OUT" '"model":"grok-4.7"'       "malformed legacy: falls back to grok-4.7 default"
+assert_contains "$OUT" '"model":"Qwen4-35B-A3B"'  "malformed legacy: falls back to Qwen4 default"
 
 OUT="$(MODEL_ROUTING_CONFIG_OVERRIDE="$MALFORMED_FILE" \
   bash "$SCRIPT" --role implementer --tree 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT"                            "malformed tree: exit code (no crash)"
-assert_contains "$OUT" '"model":"grok-4.7"'       "malformed tree: falls back to grok-4.7 default"
+assert_contains "$OUT" '"model":"Qwen4-35B-A3B"'  "malformed tree: falls back to Qwen4 default"
 assert_contains "$OUT" '"table":"tree"'           "malformed tree: table=tree still present"
 
 # ── 12. --help must not leak implementation code ──────────────────────────
@@ -307,7 +309,7 @@ OUT="$(MODEL_ROUTING_CONFIG_OVERRIDE="$INJECT_FILE" \
   bash "$SCRIPT" --role implementer --tree 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT"                             "inject tree: exit code (no crash)"
 assert_not_contains "$OUT" '"injected"'            "inject tree: crafted field NOT in output"
-assert_contains "$OUT" '"model":"grok-4.7"'        "inject tree: falls back to tree default"
+assert_contains "$OUT" '"model":"Qwen4-35B-A3B"'   "inject tree: falls back to tree default"
 assert_contains "$OUT" '"source":"default"'        "inject tree: source=default (row ignored)"
 assert_contains "$OUT" "warning: ignoring override row" "inject tree: loud stderr warning"
 
@@ -315,7 +317,7 @@ OUT="$(MODEL_ROUTING_CONFIG_OVERRIDE="$INJECT_FILE" \
   bash "$SCRIPT" --role implementer 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT"                             "inject legacy: exit code (no crash)"
 assert_not_contains "$OUT" 'bad"value'             "inject legacy: crafted value NOT in output"
-assert_contains "$OUT" '"model":"grok-4.7"'        "inject legacy: falls back to grok-4.7 default"
+assert_contains "$OUT" '"model":"Qwen4-35B-A3B"'   "inject legacy: falls back to Qwen4 default"
 
 # ── 14. Negative-control: no legacy default resolves to opus ─────────────
 for r in implementer fast-worker test-runner researcher hands; do

@@ -1,17 +1,17 @@
 'use strict';
-// claude-impl-foreman-reroute (gate-modes.json mode log): Role implementer/foreman
-// on a Claude engine or model is rewritten. Other roles are left alone.
+// claude-worker-agent-block (gate-modes.json mode block, incident 01M9G8HYGK5QMZEYGHQC4Q681A):
+// Agent/Task worker roles and a missing Role are denied. Read-only roles and
+// read-only subagent types are allowed. The negative test strips the rule.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('path');
 const { spawnSync } = require('node:child_process');
 
 const HOOK = path.resolve(__dirname, '..', 'dispatch-model-guard.js');
+const PASS_FOREMAN = 'bash scripts/dispatch-hetero.sh --runner grok --model grok-4.7 --effort low';
 
-function runGuard(hookPath, payload, extraEnv = {}) {
-  const log = path.join(os.tmpdir(), `gate-mode-${process.pid}-${Math.random().toString(16).slice(2)}.jsonl`);
+function runGuard(hookPath, payload) {
   const res = spawnSync(process.execPath, [hookPath], {
     input: JSON.stringify(payload),
     encoding: 'utf8',
@@ -22,74 +22,80 @@ function runGuard(hookPath, payload, extraEnv = {}) {
       AUTOPILOT_MECHANICAL_REROUTE: 'off',
       AUTOPILOT_FLEET_TASK: '01M7ZDSR7X7C6GVSB6T3Q6YC3G',
       AUTOPILOT_PARENT_RUN_ID: 'test-parent-run',
-      AUTOPILOT_GATE_MODE_LOG: log,
-      ...extraEnv,
+      AUTOPILOT_GATE_MODE_CLAUDE_WORKER_AGENT_BLOCK: '',
     },
   });
   let json = null;
   const stdout = (res.stdout || '').trim();
   if (stdout) json = JSON.parse(stdout.split('\n').filter((l) => l.startsWith('{')).pop());
-  const logged = fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '';
-  try { fs.rmSync(log, { force: true }); } catch { /* temp */ }
-  return { status: res.status, stderr: res.stderr || '', json, logged };
+  return { status: res.status, stderr: res.stderr || '', json };
 }
 
-function agent(role, engine, model = engine) {
+function agent({ role, subagentType, tool = 'Agent', model = 'haiku' } = {}) {
+  const lines = [`Engine: ${model}`];
+  if (role) lines.push(`Role: ${role}`);
+  lines.push('Lane: autopilot', 'Size: S', 'Used-by: n/a probe', 'Do the task.');
   return {
-    tool_name: 'Agent',
+    tool_name: tool,
     cwd: process.cwd(),
     tool_input: {
       model,
-      prompt: `Engine: ${engine}\nRole: ${role}\nLane: autopilot\nDo the task.\n`,
+      ...(subagentType ? { subagent_type: subagentType } : {}),
+      prompt: `${lines.join('\n')}\n`,
     },
   };
 }
 
-test('Claude implementer is rewritten off Claude and a log line is written', () => {
-  const res = runGuard(HOOK, agent('implementer', 'sonnet'));
+function assertDenied(res, label) {
+  assert.equal(res.status, 0, label);
+  assert.equal(res.json?.hookSpecificOutput?.permissionDecision, 'deny', label);
+  const reason = res.json?.hookSpecificOutput?.permissionDecisionReason || '';
+  assert.match(reason, /claude-worker-agent-block/, label);
+  assert.match(reason, new RegExp(PASS_FOREMAN.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), label);
+  assert.match(reason, /--runner cc-shim --model Qwen4-35B-A3B --endpoint qwen4_35b_local --sandbox bwrap/, label);
+}
+
+test('Agent + Role implementer is denied with both hetero pass lines', () => {
+  assertDenied(runGuard(HOOK, agent({ role: 'implementer', model: 'sonnet' })), 'implementer');
+});
+
+test('Agent with no Role is denied as a worker', () => {
+  assertDenied(runGuard(HOOK, agent({ model: 'sonnet' })), 'no-role');
+});
+
+test('Task + Role foreman is denied', () => {
+  assertDenied(runGuard(HOOK, agent({ role: 'foreman', tool: 'Task', model: 'grok-4.7' })), 'foreman');
+});
+
+test('Agent + subagent_type autopilot:probe is allowed', () => {
+  const res = runGuard(HOOK, agent({ subagentType: 'autopilot:probe' }));
   assert.equal(res.status, 0);
-  const updated = res.json?.hookSpecificOutput?.updatedInput;
-  assert.equal(updated.model, 'Qwen4-35B-A3B');
-  assert.match(updated.prompt, /^Engine: Qwen4-35B-A3B/);
-  assert.match(res.stderr, /claude-impl-foreman-reroute Role implementer sonnet -> Qwen4-35B-A3B/);
-  assert.match(res.logged, /claude-impl-foreman-reroute/);
-  assert.equal(res.json?.hookSpecificOutput?.permissionDecision, undefined);
+  assert.notEqual(res.json?.hookSpecificOutput?.permissionDecision, 'deny');
 });
 
-test('grok foreman is left unchanged', () => {
-  const res = runGuard(HOOK, agent('foreman', 'grok-4.7'));
+test('Agent + Role reviewer is allowed', () => {
+  const res = runGuard(HOOK, agent({ role: 'reviewer' }));
   assert.equal(res.status, 0);
-  assert.equal(res.json?.hookSpecificOutput?.updatedInput, undefined);
-  assert.doesNotMatch(res.stderr, /claude-impl-foreman-reroute/);
-  assert.equal(res.logged, '');
+  assert.notEqual(res.json?.hookSpecificOutput?.permissionDecision, 'deny');
+  assert.doesNotMatch(res.json?.hookSpecificOutput?.permissionDecisionReason || '', /claude-worker-agent-block/);
 });
 
-test('integrator and reviewer are not rewritten', () => {
-  for (const role of ['integrator', 'reviewer']) {
-    const res = runGuard(HOOK, agent(role, 'sonnet'));
-    assert.equal(res.status, 0, role);
-    const model = res.json?.hookSpecificOutput?.updatedInput?.model;
-    assert.notEqual(model, 'Qwen4-35B-A3B', role);
-    assert.notEqual(model, 'grok-4.7', role);
-    assert.doesNotMatch(res.stderr, /claude-impl-foreman-reroute/);
-  }
-});
-
-test('negative control: removing the rewrite leaves the Claude implementer red', () => {
+test('negative control: stripping the rule lets the implementer deny case through', () => {
+  // How to verify: this copies the hook, replaces applyClaudeWorkerAgentBlock with a
+  // no-op, and asserts the implementer payload is no longer denied. That is the red
+  // the deny tests would show if the rule were removed.
   const src = fs.readFileSync(HOOK, 'utf8');
   const mutated = src.replace(
-    /function applyClaudeImplForemanReroute\(toolInput\) \{[\s\S]*?\n\}\n\nfunction engineTokenFromPrompt/,
-    'function applyClaudeImplForemanReroute() { return null; }\n\nfunction engineTokenFromPrompt',
+    /function applyClaudeWorkerAgentBlock\(toolName, toolInput\) \{[\s\S]*?\n\}\n\nfunction engineTokenFromPrompt/,
+    'function applyClaudeWorkerAgentBlock() {}\n\nfunction engineTokenFromPrompt',
   );
-  assert.notEqual(mutated, src, 'rewrite function was not found to strip');
-  assert.match(mutated, /function applyClaudeImplForemanReroute\(\) \{ return null; \}/);
-  const copy = path.join(path.dirname(HOOK), `.dispatch-model-guard-reroute-neg-${process.pid}.js`);
+  assert.notEqual(mutated, src, 'block function was not found to strip');
+  const copy = path.join(path.dirname(HOOK), `.dispatch-model-guard-block-neg-${process.pid}.js`);
   fs.writeFileSync(copy, mutated);
   try {
-    const res = runGuard(copy, agent('implementer', 'sonnet'));
-    const model = res.json?.hookSpecificOutput?.updatedInput?.model;
-    assert.notEqual(model, 'Qwen4-35B-A3B');
-    assert.doesNotMatch(res.stderr, /claude-impl-foreman-reroute Role implementer/);
+    const res = runGuard(copy, agent({ role: 'implementer', model: 'sonnet' }));
+    assert.notEqual(res.json?.hookSpecificOutput?.permissionDecision, 'deny');
+    assert.doesNotMatch(res.json?.hookSpecificOutput?.permissionDecisionReason || '', /claude-worker-agent-block/);
   } finally {
     fs.rmSync(copy, { force: true });
   }

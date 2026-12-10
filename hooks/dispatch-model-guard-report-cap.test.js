@@ -13,7 +13,7 @@ const { REPORT_CAP_RULE } = require('./lib/brief-header-template.js');
 
 const LANE_BRIEF = [
   'Engine: haiku',
-  'Role: implementer',
+  'Role: reviewer',
   'Lane: probe',
   'Size: S',
   'Used-by: n/a internal',

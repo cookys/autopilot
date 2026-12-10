@@ -13,5 +13,5 @@
   "pm-terminal-call-guard": "log",
   "hub-state-unknown": "log",
   "claude-home-read-guard": "block",
-  "claude-impl-foreman-reroute": "log"
+  "claude-worker-agent-block": "block"
 }

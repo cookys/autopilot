@@ -1131,3 +1131,25 @@ test('tilde-expansion helper in a run script (hangar seat-lifecycle.sh open --dr
   denied(run('p=x/.claude; p="$HOME${p:1}"; cat $p'));
   denied(run('cat ~/.claude/settings.json'));
 });
+
+test('deny writes one jsonl row without the raw hit; allow and off write nothing', () => {
+  const log = path.join(temp, 'deny-log', 'gate-deny.jsonl');
+  const target = `${operator}/.claude/settings.json`;
+  const run = (extra) => { try { fs.rmSync(path.dirname(log), { recursive: true, force: true }); } catch {} return call('Read', { file_path: target }, { AUTOPILOT_GATE_DENY_LOG: log, ...extra }); };
+  denied(run({}));
+  const rows = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(rows.length, 1);
+  assert.deepEqual(Object.keys(rows[0]).sort(), ['gate', 'hit_sha', 'operator_dir', 'rule', 'seat', 'ts']);
+  assert.equal(rows[0].gate, 'claude-home-read-guard');
+  assert.equal(rows[0].rule, 'targetDecision');
+  assert.equal(rows[0].operator_dir, true);
+  assert.match(rows[0].hit_sha, /^[0-9a-f]{16}$/);
+  assert.ok(!JSON.stringify(rows[0]).includes(operator));
+  // off mode: still denies, writes nothing
+  denied(run({ AUTOPILOT_GATE_MODE_CLAUDE_HOME_READ_GUARD: 'off' }));
+  assert.ok(!fs.existsSync(log));
+  // allow: nothing written
+  fs.rmSync(path.dirname(log), { recursive: true, force: true });
+  allowed(call('Read', { file_path: `${home}/.claude/projects/${ownHash}/abc.jsonl` }, { AUTOPILOT_GATE_DENY_LOG: log }));
+  assert.ok(!fs.existsSync(log));
+});

@@ -1597,12 +1597,12 @@ function deny(p) {
 function handle(payload) {
   if (payload?.hook_event_name !== 'PreToolUse') return null;
   cmdDotglob = false;
-  const name = payload.tool_name; const input = payload.tool_input || {}; let hit = null;
+  const name = payload.tool_name; const input = payload.tool_input || {}; let hit = null; let rule = 'targetDecision';
   if (name === 'Bash') {
     const command = input.command || '';
-    hit = bashDecision(command, payload);
+    hit = bashDecision(command, payload); rule = 'bashDecision';
     if (mentionsFleetDrift(command)) {
-      if (!(driftCommandExact(command) && driftGrantUsed())) hit = hit || driftMdPath();
+      if (!(driftCommandExact(command) && driftGrantUsed())) { if (!hit) rule = 'fleetDrift'; hit = hit || driftMdPath(); }
       else hit = null;
     }
   } else if (name === 'Read') {
@@ -1613,12 +1613,21 @@ function handle(payload) {
   else if (name === 'Grep' || name === 'Glob') {
     const root = expand(input.path || payload.cwd || '.', payload.cwd || process.cwd());
     hit = targetDecision(root, payload);
-    if (!hit && name === 'Glob' && globReachesConfig(input.pattern, root, protectedHomes(), payload)) hit = root;
-    if (!hit && name === 'Grep' && ancestorOfHome(root, protectedHomes())) hit = root;
+    if (!hit && name === 'Glob' && globReachesConfig(input.pattern, root, protectedHomes(), payload)) { hit = root; rule = 'globReachesConfig'; }
+    if (!hit && name === 'Grep' && ancestorOfHome(root, protectedHomes())) { hit = root; rule = 'ancestorOfHome'; }
   }
   if (hit && name === 'Bash' && /^\s*(?:tar|find|sha256sum)\s/.test(input.command || '') &&
       cardGrants('copy', true).some((g) => copyCommandAllowed(input.command, payload, g))) hit = null;
+  if (hit) recordDenyRow(rule, hit);
   return hit ? deny(hit) : null;
+}
+// A deny row for the 7-day count. Never throws; the verdict does not depend on it.
+function recordDenyRow(rule, hit) {
+  try {
+    const text = String(hit);
+    const operatorDir = !isUnresolvedPath(text) && /(^|\/)\.claude(\/|$)/.test(text);
+    require('./lib/gate-mode.js').recordDeny('claude-home-read-guard', { rule, hit: text, operatorDir });
+  } catch { /* logging must never change the verdict */ }
 }
 if (require.main === module) {
   try { const result = handle(JSON.parse(fs.readFileSync(0, 'utf8'))); if (result) process.stdout.write(JSON.stringify(result)); }

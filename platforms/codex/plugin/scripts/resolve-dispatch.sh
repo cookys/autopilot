@@ -39,13 +39,22 @@
 # Reviewer stays off the Claude family (grok-4.7).
 # ar-analyst's default seat is haiku, first of haiku, sonnet, grok, carbon, hydrogen, astra.
 #
+# Operator engine exclusion list (scripts/lib/engine-exclude.js, operator config
+#   dispatch.engine_exclude): the auto paths below never emit an excluded engine — a host
+#   without the engine (e.g. kimi on a build host) excludes it in its own operator config,
+#   never in this script or the repo table. Missing list = no exclusions (the default
+#   excludes nothing); a malformed list is a hard error (exit 2). Explicit --engine, the
+#   local-first probe and --role trio are not filtered.
+#
 # Exit codes:
 #   0  success (JSON on stdout)
 #   1  unknown role
-#   2  usage / missing required argument / invalid input
+#   2  usage / missing required argument / invalid input, or a malformed
+#      operator engine-exclusion list
 #   3  manager role with --tree (manager is Fable-class and never dispatched
 #      as a delegate — Amendment 11; MANAGER_NOT_DISPATCHABLE on stderr),
-#      or a data-class refusal
+#      a data-class refusal, or the resolved default/tree seat is on the
+#      operator engine-exclusion list (engine_excluded reason on stderr)
 
 set -euo pipefail
 
@@ -94,6 +103,20 @@ finish_ok() {
   fi
   printf '%s\n' "$json"
   exit 0
+}
+
+# Operator engine exclusion list (scripts/lib/engine-exclude.js): auto paths never emit an
+# excluded engine; explicit --engine, the local-first probe and trio are not filtered.
+# A missing list excludes nothing; a malformed list is a hard error (exit 2), never ignored.
+# Usage: seat_excluded <check args> — e.g. seat_excluded --json "$routed" or seat_excluded --model "$model"
+seat_excluded() {
+  local rc=0
+  node "$SCRIPT_DIR/lib/engine-exclude.js" check "$@" || rc=$?
+  if [[ "$rc" -eq 2 ]]; then
+    printf 'engine-exclude: operator exclusion list is malformed; refusing to resolve\n' >&2
+    exit 2
+  fi
+  return "$rc"
 }
 
 while [[ $# -gt 0 ]]; do
@@ -224,15 +247,24 @@ if [[ "$TREE_MODE" -eq 1 ]]; then
       model="$(echo "$row" | awk -F'|' '{print $3}' | tr -d ' *')"
       mode="$(echo "$row"  | awk -F'|' '{print $4}' | tr -d ' *')"
       if valid_token "$model" && valid_token "$mode"; then
-        finish_ok "$model" "$(printf '{"model":"%s","mode":"%s","agent":"","table":"tree","source":"project"}' "$model" "$mode")"
+        if seat_excluded --model "$model"; then
+          echo "warning: override row for tree:${ROLE} names an excluded engine; using defaults" >&2
+        else
+          finish_ok "$model" "$(printf '{"model":"%s","mode":"%s","agent":"","table":"tree","source":"project"}' "$model" "$mode")"
+        fi
+      else
+        echo "warning: ignoring override row for tree:${ROLE} (model/mode must match [A-Za-z0-9._-]+); using defaults" >&2
       fi
-      echo "warning: ignoring override row for tree:${ROLE} (model/mode must match [A-Za-z0-9._-]+); using defaults" >&2
     fi
   fi
 
   # Fall back to tree defaults
   result="$(node "$ROUTING_TABLE_JS" tree-role "$ROLE")" || exit $?
   _tree_model="$(printf '%s' "$result" | sed -n 's/.*"model":"\([^"]*\)".*/\1/p')"
+  if seat_excluded --json "$result"; then
+    printf 'engine_excluded: tree default %s for %s is on the operator exclusion list\n' "$_tree_model" "$ROLE" >&2
+    exit 3
+  fi
   finish_ok "$_tree_model" "${result%\}},\"table\":\"tree\",\"source\":\"default\"}"
 fi
 
@@ -284,9 +316,13 @@ if [[ -n "$probe" ]]; then
   fi
 fi
 if [[ "$local_first" == 0 ]] && routed="$(node "$POOL_ROUTE_JS" route --role "$ROLE" 2>/dev/null)"; then
-  # Same data-class gate as every other success path (finish_ok exits).
-  _routed_engine="$(printf '%s' "$routed" | sed -n 's/.*"model":"\([^"]*\)".*/\1/p')"
-  finish_ok "$_routed_engine" "$routed"
+  if seat_excluded --json "$routed"; then
+    echo "warning: pool route names an excluded engine for ${ROLE}; using the next candidate" >&2
+  else
+    # Same data-class gate as every other success path (finish_ok exits).
+    _routed_engine="$(printf '%s' "$routed" | sed -n 's/.*"model":"\([^"]*\)".*/\1/p')"
+    finish_ok "$_routed_engine" "$routed"
+  fi
 fi
 
 # Try project override (bare role rows only — tree: prefixed rows are ignored)
@@ -302,11 +338,16 @@ if [[ -f "$CONFIG" ]]; then
     model="$(echo "$row" | awk -F'|' '{print $3}' | tr -d ' *')"
     mode="$(echo "$row"  | awk -F'|' '{print $4}' | tr -d ' *')"
     if valid_token "$model" && valid_token "$mode"; then
+      # The operator exclusion list first (a host without the engine must not try
+      # it), then the private-lane gate.
+      if seat_excluded --model "$model"; then
+        echo "warning: override row for ${ROLE} names an excluded engine; using defaults" >&2
       # Private lanes (308, mple2/MSN, thinksmart, alfred) never resolve to kimi or other Chinese-model engines.
-      if node "$POOL_ROUTE_JS" private-model-ok --model "$model" 2>/dev/null; then
+      elif node "$POOL_ROUTE_JS" private-model-ok --model "$model" 2>/dev/null; then
         finish_ok "$model" "$(printf '{"model":"%s","mode":"%s","agent":"","source":"project"}' "$model" "$mode")"
+      else
+        echo "warning: private lane refuses a Chinese-model override for ${ROLE}; using defaults" >&2
       fi
-      echo "warning: private lane refuses a Chinese-model override for ${ROLE}; using defaults" >&2
     else
       echo "warning: ignoring override row for ${ROLE} (model/mode must match [A-Za-z0-9._-]+); using defaults" >&2
     fi
@@ -323,11 +364,19 @@ fi
 # (default 70). Unreadable usage or a low reading falls through to the table default.
 # After the project override, so an explicit row still wins. Off: AUTOPILOT_POOL_MECH_ROUTE=0.
 if routed="$(node "$POOL_ROUTE_JS" route --load --role "$ROLE" 2>/dev/null)"; then
-  _routed_engine="$(printf '%s' "$routed" | sed -n 's/.*"model":"\([^"]*\)".*/\1/p')"
-  finish_ok "$_routed_engine" "$routed"
+  if seat_excluded --json "$routed"; then
+    echo "warning: load route names an excluded engine for ${ROLE}; using defaults" >&2
+  else
+    _routed_engine="$(printf '%s' "$routed" | sed -n 's/.*"model":"\([^"]*\)".*/\1/p')"
+    finish_ok "$_routed_engine" "$routed"
+  fi
 fi
 
 # Fall back to defaults
 result="$(node "$ROUTING_TABLE_JS" role "$ROLE")" || exit $?
 _legacy_model="$(printf '%s' "$result" | sed -n 's/.*"model":"\([^"]*\)".*/\1/p')"
+if seat_excluded --json "$result"; then
+  printf 'engine_excluded: default %s for %s is on the operator exclusion list\n' "$_legacy_model" "$ROLE" >&2
+  exit 3
+fi
 finish_ok "$_legacy_model" "${result%\}},\"source\":\"default\"}"

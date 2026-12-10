@@ -88,10 +88,32 @@ function behindHint(from) {
   return `main checkout is ${r.behind} commit${r.behind === 1 ? '' : 's'} behind origin; run in the main checkout: git -C ${r.main_checkout} pull --ff-only`;
 }
 
+// Worktrees go to the host's fast data disk when it has one, never the small root fs (2026-12-10: seven hetero
+// worktrees under <repo>/.claude/worktrees held 3.2G of root). Root: AUTOPILOT_FAST_ROOT (env, "off" disables),
+// else the first line of ~/.config/autopilot/fast-root, else /fast/<user> when writable; worktrees live in
+// <root>/hetero-wt. null => keep the in-repo placement below.
+function fastWorktreeRoot() {
+  let root = process.env.AUTOPILOT_FAST_ROOT || '';
+  if (!root) {
+    try { root = fs.readFileSync(path.join(os.homedir(), '.config', 'autopilot', 'fast-root'), 'utf8').split('\n')[0].trim(); } catch (_e) { root = ''; }
+  }
+  if (root === 'off') return null;
+  if (!root) root = path.join('/fast', os.userInfo().username);
+  try { fs.accessSync(root, fs.constants.W_OK); if (!fs.statSync(root).isDirectory()) return null; } catch (_e) { return null; }
+  return path.join(root.replace(/\/+$/, ''), 'hetero-wt');
+}
+
 function worktreeTemplate(from, prefix, slug) {
   const name = `${prefix}-${slug.replace(/\//g, '-')}-XXXXXX`;
   const main = mainCheckout(from);
   const temp = path.join(os.tmpdir(), name);
+  const fast = fastWorktreeRoot();
+  if (fast !== null) {
+    try {
+      fs.mkdirSync(fast, { recursive: true });
+      return { template: path.join(fast, name), fallback: false };
+    } catch (_err) { /* degrade to the in-repo placement below */ }
+  }
   if (main === null) return { template: temp, fallback: true, reason: 'no non-bare main checkout' };
   try {
     fs.mkdirSync(path.join(main, '.claude', 'worktrees'), { recursive: true });

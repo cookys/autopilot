@@ -129,7 +129,7 @@ test('B: foreground 60s cap logs; block mode denies with a pass line', () => {
   delete process.env.AUTOPILOT_GATE_MODE_LOG;
 });
 
-test('B: foreman sleep and liveness-poll log instead of deny', () => {
+test('B: foreman sleep and liveness-poll deny (restored to block, PM 01M9G8XFF5)', () => {
   const box = isolated();
   const hook = path.join(__dirname, 'foreman-guard.js');
   function run(command) {
@@ -150,11 +150,8 @@ test('B: foreman sleep and liveness-poll log instead of deny', () => {
   }
   for (const cmd of ['sleep 30', 'pgrep -x node']) {
     const r = run(cmd);
-    assert.equal(r.status, 0, r.stderr);
-    assert.doesNotMatch(r.stdout, /permissionDecision":"deny/);
+    assert.match(r.stdout + r.stderr, /deny|BLOCKED/, cmd);
   }
-  assert.match(fs.readFileSync(box.log, 'utf8'), /foreman-sleep/);
-  assert.match(fs.readFileSync(box.log, 'utf8'), /foreman-liveness-poll/);
   const blocked = spawnSync(process.execPath, [hook], {
     input: JSON.stringify({
       hook_event_name: 'PreToolUse', tool_name: 'Bash', session_id: 's2', agent_id: 'a', cwd: box.home,

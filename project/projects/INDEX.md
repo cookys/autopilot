@@ -8,6 +8,8 @@
 
 | Date | Project | Target version | Branch |
 |------|---------|----------------|--------|
+| 2026-12-10 | [read-guard 認 hangar bin 席位工具](../plans/2026-12-10-readguard-hangar-bin.md) | active | — | [plan](../plans/2026-12-10-readguard-hangar-bin.md) |
+| 2026-12-10 | [各席各模型用量統計 seat-usage-by-model](../plans/2026-12-10-seat-usage-by-model.md) | active | — | [plan](../plans/2026-12-10-seat-usage-by-model.md) |
 | 2026-12-10 | [閘門模式表 gate-mode-table](../plans/2026-12-10-gate-mode-table.md) | active | — | [plan](../plans/2026-12-10-gate-mode-table.md) |
 | 2026-12-10 | [check-fleet-task-merged](../plans/2026-12-10-check-fleet-task-merged.md) | active | — | [plan](../plans/2026-12-10-check-fleet-task-merged.md) |
 | 2026-12-10 | [read-guard shell 結構判斷 readguard-shell-parse](../plans/2026-12-10-readguard-shell-parse.md) | active | — | [plan](../plans/2026-12-10-readguard-shell-parse.md) |
@@ -90,6 +92,8 @@
 
 | Date | Project | Version | Merge | Plan |
 |------|---------|---------|-------|------|
+| 2026-12-10 | [read-guard 認 hangar bin 席位工具](../plans/2026-12-10-readguard-hangar-bin.md) | active | — | [plan](../plans/2026-12-10-readguard-hangar-bin.md) |
+| 2026-12-10 | [各席各模型用量統計 seat-usage-by-model](../plans/2026-12-10-seat-usage-by-model.md) | active | — | [plan](../plans/2026-12-10-seat-usage-by-model.md) |
 | 2026-12-10 | [claude-home read-guard 席位範圍](../plans/2026-12-10-claude-home-seat-scope.md) | active | — | [plan](../plans/2026-12-10-claude-home-seat-scope.md) |
 | 2026-10-19 | [t14-gate-batch](_archive/2026/10/2026-10-19-t14-gate-batch/report.md) — BL-0055 每回合驗證閘實驗，haiku-4-5、30 對，裁決 FAIL-TRADE（約束守住 C 1/30、G 29/30；功能建成 C 23/30、G 17/30）。原始 run 目錄留在 session scratch，未入庫 | — | — | [plan](../plans/2026-10-19-t14-per-turn-gate-experiment.md) |
 | 2026-10-20 | [t14-gate-batch second experiment](_archive/2026/10/2026-10-19-t14-gate-batch/report-r2.md) — BL-0055 第二輪，重試帶違規與功能缺口，haiku-4-5，裁決 SUCCESS（M1 C 5/29、G 28/29；M2 C 11/29、G 27/29；M3 C 0/29、G 26/29）。原始 run 目錄留在 session scratch，未入庫 | — | — | [plan](../plans/2026-10-19-t14-gate-round2.md) |
@@ -309,6 +313,8 @@ Small batches that bump the version but don't warrant a project README. Source o
 
 | Date | Ship | Version | Merge |
 |------|------|---------|-------|
+| 2026-12-10 | [read-guard 認 hangar bin 席位工具](../plans/2026-12-10-readguard-hangar-bin.md) | active | — | [plan](../plans/2026-12-10-readguard-hangar-bin.md) |
+| 2026-12-10 | [各席各模型用量統計 seat-usage-by-model](../plans/2026-12-10-seat-usage-by-model.md) | active | — | [plan](../plans/2026-12-10-seat-usage-by-model.md) |
 | 2026-12-10 | [claude-home read-guard 席位範圍](../plans/2026-12-10-claude-home-seat-scope.md) | active | — | [plan](../plans/2026-12-10-claude-home-seat-scope.md) |
 | 2026-10-11 | 同一個 session 開第二個任務用 `session-mode set --new-task` 重走階段流程；鍵盤 Ctrl+x Tab 再按 Enter 穩定切分頁；用量分頁新增 24 小時花費走勢線；g8 新題組與 stage-graph v10 回歸通過 | v3.0.0-alpha.6 | — | [CHANGELOG](../../CHANGELOG.md) |
 | 2026-10-10 | 即時 TUI 重新設計：資訊圖表化的 band 與六個分頁的面板，支援英文與正體中文（`ui.locale`）；band 的 `wt N` 改為 `⚑N`；兩輪實機 gate 驗證 | v3.0.0-alpha.5 | — | [CHANGELOG](../../CHANGELOG.md) |
@@ -549,6 +555,8 @@ These L-size ships predate the `docs/projects/` convention. They are intentional
 
 | Version | Ship | Plan | Notes |
 |---------|------|------|-------|
+| 2026-12-10 | [read-guard 認 hangar bin 席位工具](../plans/2026-12-10-readguard-hangar-bin.md) | active | — | [plan](../plans/2026-12-10-readguard-hangar-bin.md) |
+| 2026-12-10 | [各席各模型用量統計 seat-usage-by-model](../plans/2026-12-10-seat-usage-by-model.md) | active | — | [plan](../plans/2026-12-10-seat-usage-by-model.md) |
 | 2026-12-10 | [claude-home read-guard 席位範圍](../plans/2026-12-10-claude-home-seat-scope.md) | active | — | [plan](../plans/2026-12-10-claude-home-seat-scope.md) |
 | v2.3.0 | L-1.6 skill routing forcing function | no plan doc | CHANGELOG entry only |
 | v2.2.0 | [think-tank-dialectic](../plans/_archive/2026/04/2026-04-11-think-tank-dialectic.md) | plan exists | plan has full design + review loop history |
@@ -564,6 +572,8 @@ The 2026-05-14 retro-roundup row originally claimed `v2.7.3`. Relabelled to `v2.
 
 | Plan | Status |
 |------|--------|
+| 2026-12-10 | [read-guard 認 hangar bin 席位工具](../plans/2026-12-10-readguard-hangar-bin.md) | active | — | [plan](../plans/2026-12-10-readguard-hangar-bin.md) |
+| 2026-12-10 | [各席各模型用量統計 seat-usage-by-model](../plans/2026-12-10-seat-usage-by-model.md) | active | — | [plan](../plans/2026-12-10-seat-usage-by-model.md) |
 | 2026-12-10 | [claude-home read-guard 席位範圍](../plans/2026-12-10-claude-home-seat-scope.md) | active | — | [plan](../plans/2026-12-10-claude-home-seat-scope.md) |
 | [fable-skills absorption](../plans/2026-07-08-fable-skills-absorption.md) | R0 only; implementation requires an explicit Board decision and the tracking row was removed on 2026-08-28 by 1631709a7; remaining work is listed in the project file, if any |
 
@@ -573,6 +583,8 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 
 | Plan | Status |
 |------|--------|
+| 2026-12-10 | [read-guard 認 hangar bin 席位工具](../plans/2026-12-10-readguard-hangar-bin.md) | active | — | [plan](../plans/2026-12-10-readguard-hangar-bin.md) |
+| 2026-12-10 | [各席各模型用量統計 seat-usage-by-model](../plans/2026-12-10-seat-usage-by-model.md) | active | — | [plan](../plans/2026-12-10-seat-usage-by-model.md) |
 | 2026-12-10 | [claude-home read-guard 席位範圍](../plans/2026-12-10-claude-home-seat-scope.md) | active | — | [plan](../plans/2026-12-10-claude-home-seat-scope.md) |
 | [2026-05-14-eval-router-judge](../plans/_archive/2026/05/2026-05-14-eval-router-judge.md) | referenced in CHANGELOG (eval harness work) |
 | [2026-05-14-reload-plugins-agent-invokable](../plans/_archive/2026/05/2026-05-14-reload-plugins-agent-invokable.md) | referenced in CHANGELOG (reload-plugins work) |
@@ -583,6 +595,8 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 
 | Date | Project | Version |
 |------|---------|---------|
+| 2026-12-10 | [read-guard 認 hangar bin 席位工具](../plans/2026-12-10-readguard-hangar-bin.md) | active | — | [plan](../plans/2026-12-10-readguard-hangar-bin.md) |
+| 2026-12-10 | [各席各模型用量統計 seat-usage-by-model](../plans/2026-12-10-seat-usage-by-model.md) | active | — | [plan](../plans/2026-12-10-seat-usage-by-model.md) |
 | 2026-12-10 | [claude-home read-guard 席位範圍](../plans/2026-12-10-claude-home-seat-scope.md) | active | — | [plan](../plans/2026-12-10-claude-home-seat-scope.md) |
 | 2026-11-10 | [Claude login profile switching (move a lane to the subscription that has room)](../plans/2026-11-10-profile-switch.md) | superseded | — | [plan](../plans/2026-11-10-profile-switch.md) |
 | 2026-11-09 | [lane interactive menus become PM-panel decision cards (menu cards)](../plans/2026-11-09-menu-cards.md) | superseded | — | [plan](../plans/2026-11-09-menu-cards.md) |

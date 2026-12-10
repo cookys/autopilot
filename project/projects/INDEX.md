@@ -8,6 +8,7 @@
 
 | Date | Project | Target version | Branch |
 |------|---------|----------------|--------|
+| 2026-12-10 | [muse-all-roles](../plans/2026-12-10-muse-all-roles.md) | active | — | [plan](../plans/2026-12-10-muse-all-roles.md) |
 | 2026-12-10 | [read-guard-glob-2](../plans/2026-12-10-read-guard-glob-2.md) | active | — | [plan](../plans/2026-12-10-read-guard-glob-2.md) |
 | 2026-12-10 | [cn-gate-models-check](../plans/2026-12-10-cn-gate-models-check.md) | active | — | [plan](../plans/2026-12-10-cn-gate-models-check.md) |
 | 2026-12-10 | [local-busy-minimax-fallback-2](../plans/2026-12-10-local-busy-minimax-fallback-2.md) | active | — | [plan](../plans/2026-12-10-local-busy-minimax-fallback-2.md) |

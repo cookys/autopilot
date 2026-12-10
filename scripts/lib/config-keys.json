@@ -9011,6 +9011,20 @@
       "summary": "Days dispatch scripts keep their temp logs; 0 disables the prune."
     },
     {
+      "name": "AUTOPILOT_TMP_ROOT",
+      "kind": "env",
+      "audience": "user",
+      "group": "residue",
+      "default": null,
+      "readers": [
+        "scripts/lib/tmp-root.sh",
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "When set to an existing directory, dispatch-hetero.sh exports TMPDIR to it before creating temp files. Unset, empty, or not a directory leaves TMPDIR unchanged."
+    },
+    {
       "name": "AUTOPILOT_TOPOLOGY_FILE",
       "kind": "env",
       "audience": "user",

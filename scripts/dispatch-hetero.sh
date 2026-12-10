@@ -710,6 +710,10 @@ LOCAL_HEALTH_LEASE_JSON="" LOCAL_LEASE_ID="" LOCAL_LEASE_URL="" LOCAL_LEASE_TOKE
 LOCAL_LEASE_STATUS="null" LOCAL_LEASE_GRANTED=0 LOCAL_LEASE_RELEASED=0 LOCAL_LEASE_RELEASE_ATTEMPTED=0 LOCAL_LEASE_DETAIL=""
 LOCAL_LEASE_HEARTBEATS=0 LOCAL_LEASE_HEARTBEAT_PID="" LOCAL_LEASE_HEARTBEAT_FILE="" LOCAL_LEASE_HEARTBEAT_SLEEP_FILE=""
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+# AUTOPILOT_TMP_ROOT: one TMPDIR export before any mktemp. Unset or not a directory changes nothing.
+# shellcheck source=lib/tmp-root.sh
+. "$SELF_DIR/lib/tmp-root.sh"
+apply_tmp_root
 # shellcheck source=lib/repo-identity.sh
 # Fail-open: a missing helper only degrades the manifest to repo_identity null (telemetry sidecar).
 [ -r "$SELF_DIR/lib/repo-identity.sh" ] && . "$SELF_DIR/lib/repo-identity.sh" || true

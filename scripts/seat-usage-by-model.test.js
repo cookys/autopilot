@@ -15,9 +15,10 @@ const { spawnSync } = require('node:child_process');
 const SCRIPT = path.join(__dirname, 'seat-usage-by-model.js');
 // Assembled from segments, never written as a literal in source (the live guard scans for it).
 const CFG = '.' + 'claude';
+const PROFILES = CFG + '-profiles';
 const MARKER = 'MARKER-DO-NOT-LEAK-7c1f';
 const H = 3600000;
-const COLS = ['seat', 'lane', 'model', 'bucket', 'messages', 'input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'];
+const COLS = ['pool', 'seat', 'lane', 'model', 'bucket', 'messages', 'input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'];
 
 const ago = (ms) => new Date(Date.now() - ms).toISOString();
 const usage = (input, output, cacheRead, cacheCreate) => ({
@@ -45,8 +46,18 @@ function writeJsonl(home, rel, lines) {
   mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(file, lines.join('\n') + '\n');
 }
+function writeAt(file, lines) {
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, lines.join('\n') + '\n');
+}
 function run(home, ...args) {
-  return spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+  const env = { ...process.env, HOME: home };
+  delete env.CLAUDE_CONFIG_DIR; // never inherit a real config dir
+  return spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env });
+}
+function runEnv(home, envExtra, ...args) {
+  const env = { ...process.env, HOME: home, ...envExtra };
+  return spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env });
 }
 function textRows(stdout) {
   return stdout.split('\n').filter((l) => l.trim()).map((l) => l.split('\t'));
@@ -84,22 +95,22 @@ test('sums per seat × lane × model, sorted desc by cache_read+output', (t) => 
   const rows = textRows(res.stdout);
   // Expected order by cache_read+output desc: beta/main/sonnet 2030, alpha/main/sonnet 1650,
   // beta/sub/sonnet 315, alpha/sub/haiku 60, alpha/sub/sonnet 12, beta/main/opus 3.
-  assert.deepEqual(rows.map((r) => r.slice(0, 3).join('/')), [
-    'seat-beta/main/claude-sonnet-5', 'seat-alpha/main/claude-sonnet-5',
-    'seat-beta/sub/claude-sonnet-5', 'seat-alpha/sub/claude-haiku-5',
-    'seat-alpha/sub/claude-sonnet-5', 'seat-beta/main/claude-opus-5',
+  assert.deepEqual(rows.map((r) => r.slice(0, 4).join('/')), [
+    'default/seat-beta/main/claude-sonnet-5', 'default/seat-alpha/main/claude-sonnet-5',
+    'default/seat-beta/sub/claude-sonnet-5', 'default/seat-alpha/sub/claude-haiku-5',
+    'default/seat-alpha/sub/claude-sonnet-5', 'default/seat-beta/main/claude-opus-5',
   ]);
-  assert.equal(rows[0][4], '1', 'messages');
-  assert.equal(rows[0][5], '70', 'input_tokens');
-  assert.equal(rows[0][6], '30', 'output_tokens');
-  assert.equal(rows[0][7], '2000', 'cache_read_input_tokens');
-  assert.equal(rows[0][8], '100', 'cache_creation_input_tokens');
-  const alphaMain = rows.find((r) => r[0] === 'seat-alpha' && r[1] === 'main' && r[2] === 'claude-sonnet-5');
-  assert.equal(alphaMain[4], '2');
-  assert.equal(alphaMain[5], '300', 'sum of 100+200');
-  assert.equal(alphaMain[6], '150', 'sum of 50+100');
-  assert.equal(alphaMain[7], '1500', 'sum of 1000+500');
-  assert.equal(alphaMain[8], '30', 'sum of 20+10');
+  assert.equal(rows[0][5], '1', 'messages');
+  assert.equal(rows[0][6], '70', 'input_tokens');
+  assert.equal(rows[0][7], '30', 'output_tokens');
+  assert.equal(rows[0][8], '2000', 'cache_read_input_tokens');
+  assert.equal(rows[0][9], '100', 'cache_creation_input_tokens');
+  const alphaMain = rows.find((r) => r[1] === 'seat-alpha' && r[2] === 'main' && r[3] === 'claude-sonnet-5');
+  assert.equal(alphaMain[5], '2');
+  assert.equal(alphaMain[6], '300', 'sum of 100+200');
+  assert.equal(alphaMain[7], '150', 'sum of 50+100');
+  assert.equal(alphaMain[8], '1500', 'sum of 1000+500');
+  assert.equal(alphaMain[9], '30', 'sum of 20+10');
 });
 
 test('time window: --hours 24 default excludes 48h rows; --hours 1 keeps only recent', (t) => {
@@ -112,11 +123,11 @@ test('time window: --hours 24 default excludes 48h rows; --hours 1 keeps only re
   // Only the 0.5h-ago rows survive: alpha/main/sonnet, beta/main/sonnet, alpha/sub/haiku,
   // alpha/sub/sonnet. The 2h sub row and the 3h opus row are out.
   assert.equal(rows.length, 4);
-  assert.ok(!rows.some((r) => r[2] === 'claude-opus-5'), '3h-old row leaked past --hours 1');
-  assert.ok(!rows.some((r) => r[0] === 'seat-beta' && r[1] === 'sub'), '2h-old sub row leaked past --hours 1');
-  const alphaMain = rows.find((r) => r[0] === 'seat-alpha' && r[1] === 'main' && r[2] === 'claude-sonnet-5');
-  assert.equal(alphaMain[4], '1', '2h-old row leaked past --hours 1');
-  assert.equal(alphaMain[5], '100');
+  assert.ok(!rows.some((r) => r[3] === 'claude-opus-5'), '3h-old row leaked past --hours 1');
+  assert.ok(!rows.some((r) => r[1] === 'seat-beta' && r[2] === 'sub'), '2h-old sub row leaked past --hours 1');
+  const alphaMain = rows.find((r) => r[1] === 'seat-alpha' && r[2] === 'main' && r[3] === 'claude-sonnet-5');
+  assert.equal(alphaMain[5], '1', '2h-old row leaked past --hours 1');
+  assert.equal(alphaMain[6], '100');
 });
 
 test('main line and subagents stay separate (subagents dir and isSidechain)', (t) => {
@@ -155,14 +166,85 @@ test('--by hour buckets are hour-shaped, --by day buckets are day-shaped', (t) =
   for (const r of daily.rows) assert.match(r.bucket, /^\d{4}-\d{2}-\d{2}$/);
 });
 
-test('missing projects dir: 0 rows, exit 0', (t) => {
+test('missing projects dir: 0 rows, exit 0, stderr names the scanned path', (t) => {
   const home = fakeHome(t); // no config dir at all
   const text = run(home);
-  assert.equal(text.status, 0, text.stderr);
+  assert.equal(text.status, 0);
   assert.equal(text.stdout.trim(), '', 'expected 0 rows on text output');
+  assert.match(text.stderr, /no session files under:/);
+  assert.ok(text.stderr.includes(path.join(home, CFG, 'projects')));
   const json = run(home, '--json');
-  assert.equal(json.status, 0, json.stderr);
+  assert.equal(json.status, 0);
   assert.deepEqual(JSON.parse(json.stdout).rows, []);
+  assert.match(json.stderr, /no session files under:/);
+});
+
+test('CLAUDE_CONFIG_DIR projects are scanned', (t) => {
+  const home = fakeHome(t);
+  const cfg = path.join(home, 'cfg-override');
+  writeAt(path.join(cfg, 'projects', 'seat-cfg', 's.jsonl'), [
+    row({ ts: ago(0.5 * H), model: 'claude-sonnet-5', usage: usage(11, 4, 9, 1) }),
+  ]);
+  const res = runEnv(home, { CLAUDE_CONFIG_DIR: cfg }, '--json');
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(res.stderr, '');
+  assert.ok(!res.stdout.includes(MARKER));
+  const out = JSON.parse(res.stdout);
+  assert.equal(out.rows.length, 1);
+  assert.equal(out.rows[0].pool, 'cfg-override');
+  assert.equal(out.rows[0].seat, 'seat-cfg');
+  assert.equal(out.rows[0].input_tokens, 11);
+});
+
+test('profile dir is scanned and the pool column is the profile name', (t) => {
+  // Reverse control: the only session file lives under the profile projects dir.
+  // Removing the profile walk makes this assertion fail (0 rows / missing pool).
+  const home = fakeHome(t);
+  const pool = 'singularaion';
+  writeAt(path.join(home, PROFILES, pool, 'projects', 'seat-p', 's.jsonl'), [
+    row({ ts: ago(0.5 * H), model: 'claude-opus-5', usage: usage(8, 3, 40, 2) }),
+  ]);
+  const res = run(home, '--json');
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(res.stderr, '');
+  assert.ok(!res.stdout.includes(MARKER));
+  const out = JSON.parse(res.stdout);
+  assert.equal(out.rows.length, 1);
+  assert.equal(out.rows[0].pool, pool);
+  assert.equal(out.rows[0].seat, 'seat-p');
+  assert.equal(out.rows[0].input_tokens, 8);
+  const text = textRows(run(home).stdout);
+  assert.equal(text[0][0], pool);
+});
+
+test('the same projects path is not counted twice', (t) => {
+  const home = fakeHome(t);
+  const pool = 'singularaion';
+  const cfg = path.join(home, PROFILES, pool);
+  writeAt(path.join(cfg, 'projects', 'seat-p', 's.jsonl'), [
+    row({ ts: ago(0.5 * H), model: 'claude-opus-5', usage: usage(8, 3, 40, 2) }),
+  ]);
+  const res = runEnv(home, { CLAUDE_CONFIG_DIR: cfg }, '--json');
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(res.stdout.includes(MARKER), false);
+  const out = JSON.parse(res.stdout);
+  assert.equal(out.rows.length, 1);
+  assert.equal(out.rows[0].pool, pool);
+  assert.equal(out.rows[0].messages, 1);
+});
+
+test('no session file under the default dir or a profile dir: stderr names both, exit 0', (t) => {
+  const home = fakeHome(t);
+  mkdirSync(path.join(home, CFG, 'projects'), { recursive: true });
+  mkdirSync(path.join(home, PROFILES, 'empty-pool', 'projects'), { recursive: true });
+  const res = run(home);
+  assert.equal(res.status, 0);
+  assert.equal(res.stdout.trim(), '');
+  assert.match(res.stderr, /no session files under:/);
+  assert.ok(res.stderr.includes(path.join(home, CFG, 'projects')));
+  assert.ok(res.stderr.includes(path.join(home, PROFILES, 'empty-pool', 'projects')));
+  const lines = res.stderr.trim().split('\n');
+  assert.equal(lines.length, 1);
 });
 
 test('bad arguments exit 2', (t) => {

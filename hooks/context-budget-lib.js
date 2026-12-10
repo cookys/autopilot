@@ -351,7 +351,7 @@ function budgetDecision(state, cfg) {
   const point = win && !isT3 && Number.isFinite(cfg.compactionPoint) && cfg.compactionPoint < win && contextTokens >= (cfg.t2 || Infinity)
     ? cfg.compactionPoint : null;
   const pct = !win ? '' : point
-    ? ` = ${Math.round((contextTokens / point) * 100)}% of the ~${Math.round(point / 1000)}k auto-compact window (model window ~${Math.round(win / 1000)}k ${windowClause})`
+    ? ` = ${Math.round((contextTokens / point) * 100)}% of the ~${Math.round(point / 1000)}k auto-compact window (${Math.round((contextTokens / win) * 100)}% of model window ~${Math.round(win / 1000)}k ${windowClause})`
     : ` = ${Math.round((contextTokens / win) * 100)}% of the ~${Math.round(win / 1000)}k window ${windowClause}`;
   // T3 outranks T2. Only above t2 (a default 70% of a 200K window sits below t2: then T2 is the last tier).
   // Resident seats and an unknown window never get it by default (cfg.t3 is 0 there).

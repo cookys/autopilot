@@ -397,6 +397,33 @@ function advisePostCompact(st, sid, liveTokens, cfg) {
   emitT1(sid, message);
 }
 
+// Current context token count from the statusline live file (never prefer cumulative total_input_tokens
+// over the current-turn usage):
+//   1. current_usage (input_tokens + cache_creation_input_tokens + cache_read_input_tokens) when present;
+//   2. round(used_percentage * window / 100) when current_usage is absent and used_percentage + window are present;
+//   3. total_input_tokens only when neither of the above is present.
+// Zero/non-positive is treated as null (0 = published right after compaction, not a measurement).
+function liveTotalOf(cw, window) {
+  if (!cw || typeof cw !== 'object') return null;
+  const cu = cw.current_usage;
+  if (cu && typeof cu === 'object') {
+    const hasField = Number.isFinite(cu.input_tokens)
+      || Number.isFinite(cu.cache_creation_input_tokens)
+      || Number.isFinite(cu.cache_read_input_tokens);
+    if (hasField) {
+      const sum = (Number.isFinite(cu.input_tokens) ? cu.input_tokens : 0)
+        + (Number.isFinite(cu.cache_creation_input_tokens) ? cu.cache_creation_input_tokens : 0)
+        + (Number.isFinite(cu.cache_read_input_tokens) ? cu.cache_read_input_tokens : 0);
+      return sum > 0 ? sum : null;
+    }
+  }
+  if (Number.isFinite(cw.used_percentage) && Number.isFinite(window) && window > 0) {
+    const est = Math.round((cw.used_percentage * window) / 100);
+    return est > 0 ? est : null;
+  }
+  return Number.isFinite(cw.total_input_tokens) && cw.total_input_tokens > 0 ? cw.total_input_tokens : null;
+}
+
 (function main() {
   let exitCode = 0;
   let releaseLock = () => {};
@@ -463,9 +490,8 @@ function advisePostCompact(st, sid, liveTokens, cfg) {
     // The window/model from the same record stay usable.
     const liveWrittenMs = liveMain ? Date.parse(liveMain.written_at) : NaN;
     const preCompactLive = Number.isFinite(st.postCompactArmedAt) && Number.isFinite(liveWrittenMs) && liveWrittenMs <= st.postCompactArmedAt;
-    const liveTotal = liveMain && liveMain.context_window && !preCompactLive
-      && liveMain.context_window.total_input_tokens > 0 // 0 = published right after a compaction, not a measurement
-      ? liveMain.context_window.total_input_tokens : null;
+    const liveTotal = liveMain && !preCompactLive
+      ? liveTotalOf(liveMain.context_window, liveWindow) : null;
     const liveUsable = liveWindow !== null && liveTotal !== null;
     st.lastLive.used = liveUsable; // false also when present but the window/total was rejected (review 🟡)
     let measuredLive = null;

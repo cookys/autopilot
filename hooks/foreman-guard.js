@@ -776,6 +776,10 @@ function matchPollRule(cmd, background) {
 }
 
 // bash-poll-loop: any until/while/for whose BODY runs sleep, for every Bash caller.
+// Known limits (PM ruling 01M9GCP6GQ, review stopped at generation 3): not caught are `NAME=v bash -c '…'`,
+// `bash -c $'…'`, and a quoted command word (`"bash" -c`, `"eval"`); not chased until a real case shows up in
+// gate-block-count or a trace. Over-blocked: a loop phrase printed inside a `bash -c` script; the deny message
+// prints the passing form (print it outside bash -c).
 // A bare `sleep N` stays on the foreman-sleep rule and is not matched here.
 
 // Loop keywords and a sleep command word (`sleep`, `\sleep`, `/bin/sleep`).
@@ -876,6 +880,8 @@ function bashPollLoopReason() {
     + 'Use one foreground blocking call instead: `timeout N <wait command>` '
     + '(for example `timeout 600 tail --pid=<pid> -f /dev/null` or `timeout 600 inotifywait -e close_write <file>`). '
     + 'That is a single blocking call, not a poll.'
+    + ' If the loop text is only data you are printing (not a wait), print it outside bash -c so the quotes stay data: '
+    + '`printf \'%s\\n\' \'until test -f x; do sleep 1; done\'` passes.'
     + gateHint('改用 fleet watch、Monitor，或一行前景 timeout N <等待指令>', 'docs/dev/gate-modes.md');
 }
 

@@ -637,6 +637,11 @@
    "file": "scripts/post-merge-suite.sh",
    "match": "tmp=$(mktemp -d \"$big_tmp/post-merge-suite.XXXXXX\")",
    "reason": "Registered prefix post-merge-suite.* under the big-scratch root; the cleanup trap set right after removes it."
+  },
+  {
+   "file": "scripts/lib/cn-model-dispatch-gate.js",
+   "match": "const dir = (env && env.XDG_RUNTIME_DIR) || os.tmpdir();",
+   "reason": "Not temp residue: one fixed-name cache file per probed endpoint (cn-gate-models-<sha24>.json, 0600, overwritten via rename) holding a 10-minute pass result of the CN gate /v1/models probe; it is meant to outlive the process, never a mkdtemp dir."
   }
  ]
 }

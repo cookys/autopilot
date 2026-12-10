@@ -338,6 +338,71 @@ function originAllowlisted(cwd, opts) {
   }
   return true;
 }
+const LOCAL_PROBE_TTL_MS = 10 * 60 * 1000;
+function probeCachePath(baseUrl, env) {
+  const dir = (env && env.XDG_RUNTIME_DIR) || os.tmpdir();
+  const hash = crypto.createHash('sha256').update(String(baseUrl)).digest('hex').slice(0, 24);
+  return path.join(dir, `cn-gate-models-${hash}.json`);
+}
+function hasExpectedModel(ids, expectedList) {
+  if (!Array.isArray(expectedList) || expectedList.length === 0 || !Array.isArray(ids)) return false;
+  const needles = new Set(expectedList.map((e) => String(e || '').toLowerCase()).filter(Boolean));
+  if (needles.size === 0) return false;
+  return ids.some((id) => needles.has(String(id).toLowerCase()));
+}
+function buildModelsProbeUrl(baseUrl) {
+  const clean = String(baseUrl || '').replace(/\/+$/, '');
+  if (!clean) return '';
+  const withV1 = clean.endsWith('/v1') ? clean : `${clean}/v1`;
+  return `${withV1}/models`;
+}
+function verifyLocalEndpoint(resolved, meta, env = process.env) {
+  if (!meta || meta.kind === 'gateway' || meta.kind !== 'engine' || !Array.isArray(meta.expected_models) || meta.expected_models.length === 0) {
+    return { allowed: false, cls: 'local_name_unverified' };
+  }
+  const baseUrl = String((resolved && resolved.base_url) || '').replace(/\/+$/, '');
+  if (!baseUrl) return { allowed: false, cls: 'local_name_unverified' };
+  const probeUrl = buildModelsProbeUrl(baseUrl);
+  const cacheFile = probeCachePath(baseUrl, env);
+  try {
+    // Only trust a cache file this uid wrote with mode 0600: os.tmpdir() may be shared, and a planted file must not stand in for a probe.
+    const st = fs.lstatSync(cacheFile);
+    if (!st.isFile() || (typeof process.getuid === 'function' && st.uid !== process.getuid()) || (st.mode & 0o077) !== 0) throw new Error('untrusted cache');
+    const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    if (cached && typeof cached.ts === 'number' && Date.now() - cached.ts < LOCAL_PROBE_TTL_MS && hasExpectedModel(cached.ids, meta.expected_models)) {
+      return { allowed: true };
+    }
+  } catch { /* cache miss or unreadable */ }
+  const token = (resolved && (resolved.token || resolved.api_key)) || '';
+  const probeScript = [
+    'const url = process.env.PROBE_URL;',
+    'const tok = process.env.PROBE_TOKEN;',
+    'const headers = tok ? { Authorization: "Bearer " + tok } : {};',
+    'fetch(url, { headers, signal: AbortSignal.timeout(3000) })',
+    '  .then(async (r) => {',
+    '    if (!r.ok) process.exit(2);',
+    '    const j = await r.json();',
+    '    if (!j || !Array.isArray(j.data)) process.exit(3);',
+    '    process.stdout.write(JSON.stringify(j.data.map((x) => x && x.id).filter(Boolean)));',
+    '  })',
+    '  .catch(() => process.exit(1));',
+  ].join('\n');
+  const r = spawnSync(process.execPath, ['-e', probeScript], {
+    encoding: 'utf8',
+    timeout: 4000,
+    env: { ...process.env, ...env, PROBE_URL: probeUrl, PROBE_TOKEN: token },
+  });
+  if (r.status !== 0 || r.error || !r.stdout) return { allowed: false, cls: 'local_name_unverified' };
+  let ids;
+  try { ids = JSON.parse(r.stdout); } catch { return { allowed: false, cls: 'local_name_unverified' }; }
+  if (!hasExpectedModel(ids, meta.expected_models)) return { allowed: false, cls: 'local_name_model_mismatch' };
+  try {
+    const tmp = `${cacheFile}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ ts: Date.now(), ids }), { mode: 0o600, flag: 'wx' });
+    fs.renameSync(tmp, cacheFile);
+  } catch { /* best-effort cache write */ }
+  return { allowed: true };
+}
 function check(opts = {}) {
   const { runner = '', model = '', cwd = process.cwd(), files = [], env = process.env } = opts;
   let { endpoint = '' } = opts;
@@ -350,6 +415,10 @@ function check(opts = {}) {
     const resolved = resolveEndpoint(localName, env);
     const host = resolved && hostOf(resolved.base_url);
     if (!host || !(isLocalHost(host, env) || isRosterLanHost(host))) return { allowed: false, family, cls: 'local_name_external_host', line: refusalLine(family, 'local_name_external_host') };
+    const metaMap = readJson(LOCAL_ENDPOINTS_PATH).endpoint_meta || {};
+    const metaKey = Object.keys(metaMap).find((k) => k.toLowerCase() === localName.toLowerCase());
+    const v = verifyLocalEndpoint(resolved, metaKey ? metaMap[metaKey] : null, env);
+    if (!v.allowed) return { allowed: false, family, cls: v.cls, line: refusalLine(family, v.cls) };
     return { allowed: true, family };
   }
   let rawUrl = '';
@@ -414,5 +483,5 @@ function main(argv) {
   if (cmd === 'filter-ladder') { const r = filterLadder(rest, o); if (!r.kept.length && r.barred.length) { process.stderr.write(`${r.barred[0].line}\n`); return 2; } for (const x of r.kept) process.stdout.write(`${x}\n`); return 0; }
   process.stderr.write('usage: cn-model-dispatch-gate.js check|filter-ladder ...\n'); return 64;
 }
-module.exports = { BARRED_FAMILIES, tierAllowed, localEndpoints, TASK, CARD, familyOf, check, filterLadder, refusalLine, repoRootOf, isLocalHost, hostOf, isRosterLanHost };
+module.exports = { BARRED_FAMILIES, tierAllowed, localEndpoints, TASK, CARD, familyOf, check, filterLadder, refusalLine, repoRootOf, isLocalHost, hostOf, isRosterLanHost, verifyLocalEndpoint };
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

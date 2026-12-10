@@ -48,7 +48,7 @@ try {
   check(lanePolicy(laneFile).status !== 0, 'negative control: a brief with no lane is private and refused for a Chinese cloud engine');
 
   check(pc.needsCnBrief(MM.runner, MM.model, MM.endpoint, { XDG_RUNTIME_DIR: rt }) === true, 'a restricted cloud operator needs the pre-checked brief');
-  check(pc.needsCnBrief('cc-shim', 'MiniMax-M4', 'qwen_local', { XDG_RUNTIME_DIR: rt, AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: 'https://127.0.0.1:8443/v1' }) === false, 'a local endpoint keeps its raw case (exam identity unchanged)');
+  check(pc.needsCnBrief('cc-shim', 'MiniMax-M4', 'qwen_local', { XDG_RUNTIME_DIR: rt, AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: 'https://127.0.0.1:8443/v1' }) === true, 'a local name whose /v1/models probe cannot be verified (nothing serves it) is treated as cloud and gets the pre-checked brief (PM 01M9F9JN72; the verified path is covered in cn-model-dispatch-gate.test.js f12/f14)');
   check(pc.needsCnBrief('cc-shim', 'MiniMax-M4', 'https://127.0.0.1:8443/v1', { XDG_RUNTIME_DIR: rt }) === true, 'negative control: a raw loopback URL for a cloud CN family is not treated as local');
   check(pc.needsCnBrief('codex', 'gpt-6', '', { XDG_RUNTIME_DIR: rt }) === false, 'a non-CN engine keeps its raw case');
 

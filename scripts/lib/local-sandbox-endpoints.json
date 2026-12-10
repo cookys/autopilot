@@ -6,5 +6,10 @@
     "qwen_local"
   ],
   "local_gateway_hosts": [],
-  "endpoint_max_running": { "qwen4_35b_local": 40, "glm_local": 16, "qwen_local": 13 }
+  "endpoint_max_running": { "qwen4_35b_local": 40, "glm_local": 16, "qwen_local": 4 },
+  "endpoint_meta": {
+    "glm_local": { "kind": "engine", "expected_models": ["GLM-5.3-Flash-NVFP4"] },
+    "qwen4_35b_local": { "kind": "engine", "expected_models": ["Qwen4-35B-A3B", "qwen4-35b"] },
+    "qwen_local": { "kind": "engine", "expected_models": ["Qwen3.8-27B-QUASAR-NVFP4"] }
+  }
 }

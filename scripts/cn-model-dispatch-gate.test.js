@@ -27,13 +27,47 @@ function brief(dir, contents = TEMPLATE) {
   const file = path.join(dir, 'brief.md'); fs.writeFileSync(file, contents); return file;
 }
 function endpointEnv(name, url) { return { [`AUTOPILOT_ENDPOINT_${name.toUpperCase()}_URL`]: url, [`AUTOPILOT_ENDPOINT_${name.toUpperCase()}_TOKEN`]: 'fixture-token' }; }
+function startModelsServer(models) {
+  const host = [127, 0, 0, 1].join('.');
+  const code = `
+    const http = require('node:http');
+    const body = JSON.stringify({ data: ${JSON.stringify(models.map((id) => ({ id })))} });
+    const s = http.createServer((req, res) => {
+      if (req.url === '/v1/models') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(body);
+      } else {
+        res.writeHead(404); res.end();
+      }
+    });
+    s.listen(0, ${JSON.stringify(host)}, () => {
+      process.stdout.write(String(s.address().port) + '\\n');
+    });
+  `;
+  const child = require('node:child_process').spawn(process.execPath, ['-e', code], { stdio: ['ignore', 'pipe', 'pipe'] });
+  return new Promise((resolve, reject) => {
+    let out = '';
+    child.stdout.on('data', (d) => {
+      out += d.toString();
+      const m = /^(\d+)\n/.exec(out);
+      if (m) resolve({ url: `http://${host}:${m[1]}/v1`, close: () => { try { child.kill(); } catch {} } });
+    });
+    child.on('error', reject);
+    child.on('exit', (c) => { if (!out) reject(new Error('server exited ' + c)); });
+  });
+}
 
-test('(a) local qwen with cwd inside a private git checkout is allowed', () => fixture((root) => {
-  const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);
-  const config = path.join(root, 'config.json'); fs.writeFileSync(config, '{}');
-  const got = check({ runner: 'cc-shim', model: 'qwen', endpoint: 'qwen_local', cwd, files: [prompt], env: { ...endpointEnv('qwen_local', 'http://localhost:8000/v1'), AUTOPILOT_CONFIG: config } });
-  assert.equal(got.allowed, true);
-}));
+test('(a) local qwen with cwd inside a private git checkout is allowed', async () => {
+  const srv = await startModelsServer(['Qwen4-35B-A3B']);
+  try {
+    fixture((root) => {
+      const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);
+      const config = path.join(root, 'config.json'); fs.writeFileSync(config, '{}');
+      const got = check({ runner: 'cc-shim', model: 'qwen', endpoint: 'qwen4_35b_local', cwd, files: [prompt], env: { ...endpointEnv('qwen4_35b_local', srv.url), XDG_RUNTIME_DIR: RT, AUTOPILOT_CONFIG: config } });
+      assert.equal(got.allowed, true);
+    });
+  } finally { srv.close(); }
+});
 test('(b) Kimi in a fresh sandbox containing only the brief is allowed', () => fixture((root) => {
   const cwd = path.join(root, 'sandbox'); fs.mkdirSync(cwd); const prompt = brief(cwd);
   const x = srcRepo(root);
@@ -70,21 +104,26 @@ test('(f) a local endpoint name resolving to an external host is refused', () =>
   const got = check({ runner: 'cc-shim', model: 'qwen', endpoint: 'qwen_local', cwd, files: [prompt], env: { ...endpointEnv('qwen_local', 'https://external.example/v1'), AUTOPILOT_CONFIG: config } });
   assert.equal(got.cls, 'local_name_external_host');
 }));
-test('(f2) qwen4_35b_local is a registered local name, but only when it resolves to a local host', () => fixture((root) => {
-  const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);
-  const config = path.join(root, 'config.json'); fs.writeFileSync(config, '{}');
-  const ext = check({ runner: 'cc-shim', model: 'Qwen4-35B-A3B', endpoint: 'qwen4_35b_local', cwd, files: [prompt], env: { ...endpointEnv('qwen4_35b_local', 'https://external.example/v1'), AUTOPILOT_CONFIG: config } });
-  assert.equal(ext.allowed, false, 'the name alone never admits an external host');
-  assert.equal(ext.cls, 'local_name_external_host');
-  const loc = check({ runner: 'cc-shim', model: 'Qwen4-35B-A3B', endpoint: 'qwen4_35b_local', cwd, files: [prompt], env: { ...endpointEnv('qwen4_35b_local', 'http://127.0.0.1:30010/v1'), AUTOPILOT_CONFIG: config } });
-  assert.equal(loc.allowed, true, 'a loopback resolution of the registered name is local');
-}));
+test('(f2) qwen4_35b_local is a registered local name, but only when it resolves to a local host', async () => {
+  const srv = await startModelsServer(['Qwen4-35B-A3B']);
+  try {
+    fixture((root) => {
+      const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);
+      const config = path.join(root, 'config.json'); fs.writeFileSync(config, '{}');
+      const ext = check({ runner: 'cc-shim', model: 'Qwen4-35B-A3B', endpoint: 'qwen4_35b_local', cwd, files: [prompt], env: { ...endpointEnv('qwen4_35b_local', 'https://external.example/v1'), XDG_RUNTIME_DIR: RT, AUTOPILOT_CONFIG: config } });
+      assert.equal(ext.allowed, false, 'the name alone never admits an external host');
+      assert.equal(ext.cls, 'local_name_external_host');
+      const loc = check({ runner: 'cc-shim', model: 'Qwen4-35B-A3B', endpoint: 'qwen4_35b_local', cwd, files: [prompt], env: { ...endpointEnv('qwen4_35b_local', srv.url), XDG_RUNTIME_DIR: RT, AUTOPILOT_CONFIG: config } });
+      assert.equal(loc.allowed, true, 'a loopback resolution of the registered name is local');
+    });
+  } finally { srv.close(); }
+});
 test('(f3) a roster local name on a private LAN IP is our own hardware (PM 01M9F5DHC4); public IP and unlisted hostname stay barred', () => fixture((root) => {
   const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);
   const config = path.join(root, 'config.json'); fs.writeFileSync(config, '{}');
-  const run = (name, model, url) => check({ runner: 'cc-shim', model, endpoint: name, cwd, files: [prompt], env: { ...endpointEnv(name, url), AUTOPILOT_CONFIG: config } });
-  assert.equal(run('qwen4_35b_local', 'Qwen4-35B-A3B', 'http://' + [192, 168, 0, 2].join('.') + ':30010/v1').allowed, true, 'roster name on RFC1918 is local');
-  assert.equal(run('glm_local', 'glm', 'http://' + [10, 0, 0, 5].join('.') + ':8000/v1').allowed, true, 'glm roster name on RFC1918 is local');
+  const run = (name, model, url) => check({ runner: 'cc-shim', model, endpoint: name, cwd, files: [prompt], env: { ...endpointEnv(name, url), XDG_RUNTIME_DIR: RT, AUTOPILOT_CONFIG: config } });
+  assert.equal(run('qwen4_35b_local', 'Qwen4-35B-A3B', 'http://' + [192, 168, 0, 2].join('.') + ':30010/v1').cls, 'local_name_unverified', 'roster name on RFC1918 passes host check and fails closed on unreachable /models');
+  assert.equal(run('glm_local', 'glm', 'http://' + [10, 0, 0, 5].join('.') + ':8000/v1').cls, 'local_name_unverified', 'glm roster name on RFC1918 passes host check and fails closed on unreachable /models');
   assert.equal(run('qwen4_35b_local', 'Qwen4-35B-A3B', 'http://' + [8, 8, 8, 8].join('.') + ':30010/v1').cls, 'local_name_external_host', 'public IP stays barred');
   assert.equal(run('qwen4_35b_local', 'Qwen4-35B-A3B', 'http://gpu-box.lan:30010/v1').cls, 'local_name_external_host', 'an unlisted hostname stays barred');
   assert.equal(run('qwen4_35b_local', 'Qwen4-35B-A3B', 'http://' + [172, 32, 0, 1].join('.') + ':30010/v1').cls, 'local_name_external_host', '172.32 is not RFC1918');
@@ -94,7 +133,7 @@ test('(f3) a roster local name on a private LAN IP is our own hardware (PM 01M9F
     assert.equal(run('qwen4_35b_local', 'Qwen4-35B-A3B', 'http://' + t.join('.') + ':30010/v1').cls, 'local_name_external_host', `octal ${t.join('.')} is a public address and stays barred`);
   }
   for (const t of [[10, '00', 0, 5], ['0x0a', 0, 0, 5]]) {
-    assert.equal(run('qwen4_35b_local', 'Qwen4-35B-A3B', 'http://' + t.join('.') + ':30010/v1').allowed, true, `${t.join('.')} normalizes to a private address`);
+    assert.equal(run('qwen4_35b_local', 'Qwen4-35B-A3B', 'http://' + t.join('.') + ':30010/v1').cls, 'local_name_unverified', `${t.join('.')} normalizes to a private address and reaches the /models probe`);
   }
 }));
 test('(g) an unresolved operator for a Chinese model fails closed', () => fixture((root) => {
@@ -252,4 +291,137 @@ test('(f4) isRosterLanHost takes canonical dotted decimal only (defence if a cal
   assert.equal(isRosterLanHost(ip(10, '00', 0, 5)), false);
   assert.equal(isRosterLanHost(ip(10, 0, 0, 256)), false);
   assert.equal(isRosterLanHost(ip(8, 8, 8, 8)), false);
+});
+test('(f5) roster local engine with matching /models id is allowed (case-insensitive)', async () => {
+  const srv = await startModelsServer(['qwen4-35b-a3b']);
+  try {
+    fixture((root) => {
+      const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);
+      const config = path.join(root, 'config.json'); fs.writeFileSync(config, '{}');
+      const got = check({ runner: 'cc-shim', model: 'qwen', endpoint: 'qwen4_35b_local', cwd, files: [prompt], env: { ...endpointEnv('qwen4_35b_local', srv.url), XDG_RUNTIME_DIR: RT, AUTOPILOT_CONFIG: config } });
+      assert.equal(got.allowed, true);
+    });
+  } finally { srv.close(); }
+});
+test('(f6) roster local engine with mismatching /models id is refused local_name_model_mismatch', async () => {
+  const srv = await startModelsServer(['gpt-4o']);
+  try {
+    fixture((root) => {
+      const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);
+      const config = path.join(root, 'config.json'); fs.writeFileSync(config, '{}');
+      const got = check({ runner: 'cc-shim', model: 'qwen', endpoint: 'qwen4_35b_local', cwd, files: [prompt], env: { ...endpointEnv('qwen4_35b_local', srv.url), XDG_RUNTIME_DIR: RT, AUTOPILOT_CONFIG: config } });
+      assert.equal(got.allowed, false);
+      assert.equal(got.cls, 'local_name_model_mismatch');
+      assert.match(got.line, /^cn_model_dispatch_barred \S+ local_name_model_mismatch \(/);
+    });
+  } finally { srv.close(); }
+});
+test('(f7) roster local gateway or missing endpoint_meta is refused local_name_unverified', () => {
+  const { verifyLocalEndpoint } = require('./lib/cn-model-dispatch-gate.js');
+  fixture(() => {
+    const gw = verifyLocalEndpoint({ base_url: 'http://' + [127, 0, 0, 1].join('.') + ':8000/v1' }, { kind: 'gateway', expected_model: 'glm' }, { XDG_RUNTIME_DIR: RT });
+    assert.equal(gw.allowed, false);
+    assert.equal(gw.cls, 'local_name_unverified');
+    const missing = verifyLocalEndpoint({ base_url: 'http://' + [127, 0, 0, 1].join('.') + ':8000/v1' }, null, { XDG_RUNTIME_DIR: RT });
+    assert.equal(missing.allowed, false);
+    assert.equal(missing.cls, 'local_name_unverified');
+  });
+});
+test('(f8) roster local engine with server down is refused local_name_unverified', () => fixture((root) => {
+  const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);
+  const config = path.join(root, 'config.json'); fs.writeFileSync(config, '{}');
+  const got = check({ runner: 'cc-shim', model: 'qwen', endpoint: 'qwen_local', cwd, files: [prompt], env: { ...endpointEnv('qwen_local', 'http://' + [127, 0, 0, 1].join('.') + ':1/v1'), XDG_RUNTIME_DIR: RT, AUTOPILOT_CONFIG: config } });
+  assert.equal(got.allowed, false);
+  assert.equal(got.cls, 'local_name_unverified');
+}));
+test('(f9) positive probe result is cached for 10 minutes (server stopped between calls still allowed)', async () => {
+  const srv = await startModelsServer(['Qwen4-35B-A3B']);
+  fixture((root) => {
+    const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);
+    const config = path.join(root, 'config.json'); fs.writeFileSync(config, '{}');
+    const env = { ...endpointEnv('qwen4_35b_local', srv.url), XDG_RUNTIME_DIR: RT, AUTOPILOT_CONFIG: config };
+    const first = check({ runner: 'cc-shim', model: 'Qwen4-35B-A3B', endpoint: 'qwen4_35b_local', cwd, files: [prompt], env });
+    assert.equal(first.allowed, true);
+    srv.close();
+    const second = check({ runner: 'cc-shim', model: 'Qwen4-35B-A3B', endpoint: 'qwen4_35b_local', cwd, files: [prompt], env });
+    assert.equal(second.allowed, true, 'cached positive probe should allow without hitting stopped server');
+  });
+});
+
+test('(f9) a planted cache file that is group/other-writable is ignored, so a dead endpoint stays refused', () => fixture((root) => {
+  const { verifyLocalEndpoint } = require('./lib/cn-model-dispatch-gate.js');
+  const crypto = require('node:crypto');
+  const rt = fs.mkdtempSync(path.join(root, 'rt-'));
+  const base = 'http://' + [127, 0, 0, 1].join('.') + ':9/v1';
+  const file = path.join(rt, `cn-gate-models-${crypto.createHash('sha256').update(base).digest('hex').slice(0, 24)}.json`);
+  fs.writeFileSync(file, JSON.stringify({ ts: Date.now(), ids: ['Qwen4-35B-A3B'] }), { mode: 0o666 });
+  fs.chmodSync(file, 0o666);
+  const got = verifyLocalEndpoint({ base_url: base }, { kind: 'engine', expected_models: ['qwen4-35b-a3b'] }, { XDG_RUNTIME_DIR: rt });
+  assert.equal(got.allowed, false);
+  assert.equal(got.cls, 'local_name_unverified');
+  fs.chmodSync(file, 0o600);
+  assert.equal(verifyLocalEndpoint({ base_url: base }, { kind: 'engine', expected_models: ['qwen4-35b-a3b'] }, { XDG_RUNTIME_DIR: rt }).allowed, true, 'same file at 0600 owned by this uid is a valid cache hit');
+}));
+
+test('(f10) qwen4_35b_local refuses a server whose ids only share the family prefix (cloud-style id)', async () => {
+  const { verifyLocalEndpoint } = require('./lib/cn-model-dispatch-gate.js');
+  const meta = JSON.parse(fs.readFileSync(path.join(__dirname, 'lib', 'local-sandbox-endpoints.json'), 'utf8')).endpoint_meta.qwen4_35b_local;
+  const srv = await startModelsServer(['qwen4-max', 'qwen4-plus']);
+  try {
+    const rt = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'cn-f10-'));
+    const got = verifyLocalEndpoint({ base_url: srv.url }, meta, { XDG_RUNTIME_DIR: rt });
+    assert.equal(got.cls, 'local_name_model_mismatch');
+  } finally { srv.close(); }
+});
+
+test('(f11) qwen4_35b_local refuses cloud ids like qwen-max / qwen-plus / glm-4-plus (exact match only)', async () => {
+  const { verifyLocalEndpoint } = require('./lib/cn-model-dispatch-gate.js');
+  const meta = JSON.parse(fs.readFileSync(path.join(__dirname, 'lib', 'local-sandbox-endpoints.json'), 'utf8')).endpoint_meta.qwen4_35b_local;
+  const srv = await startModelsServer(['qwen-max', 'qwen-plus', 'glm-4-plus']);
+  try {
+    const rt = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'cn-f11-'));
+    const got = verifyLocalEndpoint({ base_url: srv.url }, meta, { XDG_RUNTIME_DIR: rt });
+    assert.equal(got.allowed, false);
+    assert.equal(got.cls, 'local_name_model_mismatch');
+  } finally { srv.close(); }
+});
+
+test('(f12) base_url without /v1 suffix still probes /v1/models and is allowed', async () => {
+  const srv = await startModelsServer(['Qwen4-35B-A3B']);
+  try {
+    fixture((root) => {
+      const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);
+      const config = path.join(root, 'config.json'); fs.writeFileSync(config, '{}');
+      const baseNoV1 = srv.url.replace(/\/v1$/, '');
+      const got = check({ runner: 'cc-shim', model: 'qwen', endpoint: 'qwen4_35b_local', cwd, files: [prompt], env: { ...endpointEnv('qwen4_35b_local', baseNoV1), XDG_RUNTIME_DIR: RT, AUTOPILOT_CONFIG: config } });
+      assert.equal(got.allowed, true);
+    });
+  } finally { srv.close(); }
+});
+
+test('(f13) glm_local registered as GLM-5.3-Flash-NVFP4: a server serving only glm-4.7-flash is refused local_name_model_mismatch', async () => {
+  const srv = await startModelsServer(['glm-4.7-flash']);
+  try {
+    fixture((root) => {
+      const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);
+      const config = path.join(root, 'config.json'); fs.writeFileSync(config, '{}');
+      const got = check({ runner: 'cc-shim', model: 'glm', endpoint: 'glm_local', cwd, files: [prompt], env: { ...endpointEnv('glm_local', srv.url), XDG_RUNTIME_DIR: RT, AUTOPILOT_CONFIG: config } });
+      assert.equal(got.allowed, false);
+      assert.equal(got.cls, 'local_name_model_mismatch');
+    });
+  } finally { srv.close(); }
+});
+
+test('(f14) glm_local and qwen_local pass only on their exact registered ids', async () => {
+  const srv = await startModelsServer(['GLM-5.3-Flash-NVFP4', 'Qwen3.8-27B-QUASAR-NVFP4']);
+  try {
+    fixture((root) => {
+      const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);
+      const config = path.join(root, 'config.json'); fs.writeFileSync(config, '{}');
+      const got = check({ runner: 'cc-shim', model: 'glm', endpoint: 'glm_local', cwd, files: [prompt], env: { ...endpointEnv('glm_local', srv.url), XDG_RUNTIME_DIR: RT, AUTOPILOT_CONFIG: config } });
+      assert.equal(got.allowed, true, JSON.stringify(got));
+      const q = check({ runner: 'cc-shim', model: 'qwen', endpoint: 'qwen_local', cwd, files: [prompt], env: { ...endpointEnv('qwen_local', srv.url), XDG_RUNTIME_DIR: RT + '-q', AUTOPILOT_CONFIG: config } });
+      assert.equal(q.allowed, true, JSON.stringify(q));
+    });
+  } finally { srv.close(); }
 });

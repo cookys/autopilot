@@ -950,7 +950,7 @@ function deleteHeadMerged(mainPath, branch, extraRefs) {
 function originHeadBranch(mainPath) {
   const r = git(mainPath, ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD']);
   if (!r.ok) return '';
-  return shortBranchName(r.out.replace(/^refs\/remotes\/origin\//, ''));
+  return shortBranchName(r.out.trim().replace(/^refs\/remotes\/origin\//, ''));
 }
 function closeSessionProtected(mainPath, branch, extraRefs) {
   const short = shortBranchName(branch);
@@ -963,12 +963,13 @@ function closeSessionProtected(mainPath, branch, extraRefs) {
 // No upstream, or upstream is exactly the integration branch (not another ref, including a remote).
 function upstreamAllowsCloseDelete(mainPath, branch, integrationBranch) {
   const up = git(mainPath, ['rev-parse', '--abbrev-ref', `${branch}@{upstream}`]);
-  if (!up.ok || !up.out || up.out === '@{upstream}') return true;
-  return up.out === integrationBranch;
+  const upName = (up.out || '').trim();
+  if (!up.ok || !upName || upName === '@{upstream}') return true;
+  return upName === String(integrationBranch || '').trim();
 }
 function emitCloseKept(report) {
   for (const k of report.kept) {
-    const why = k.why || k.skipped || 'kept';
+    const why = String(k.why || k.skipped || 'kept').replace(/[\r\n]+/g, ' ');
     process.stderr.write(`kept ${k.branch} ${why}\n`);
   }
   process.stderr.write(`kept=${report.kept.length}\n`);
@@ -1499,27 +1500,27 @@ function runCloseSession(o, mainPath, integrationSha, integrationBranch, common)
   }
   const deletePlan = optInUnintegrated ? planDelete.slice() : integratedPlan;
 
-  if (!o.yes) {
-    for (const b of deletePlan) report.deleted.push({ branch: b.branch, tip: b.tip, integrated: b.class === 'integrated' });
-    emitCloseKept(report);
-    writeStdout(`${JSON.stringify(report)}\n`);
-    return 0;
-  }
-
-  // one anchor pass over everything to delete, then delete (no archive ref: owner ruling 2026-10-10)
+  // Read-only filters run before the dry-run return so the plan matches --yes:
+  // release/*, origin/HEAD, and upstream_other stay in kept on every path.
   const protectRefs = [integrationBranch, o.integrationRef];
   const toDelete = [];
   for (const b of deletePlan) {
-    const protectedNow = optInUnintegrated
-      ? branchIsProtected(b.branch, protectedBranchNames(mainPath, protectRefs))
-      : closeSessionProtected(mainPath, b.branch, protectRefs);
-    if (protectedNow) { report.kept.push(protectedSkip(b.branch)); continue; }
+    if (closeSessionProtected(mainPath, b.branch, protectRefs)) { report.kept.push(protectedSkip(b.branch)); continue; }
     if (!optInUnintegrated && b.class === 'integrated' && !upstreamAllowsCloseDelete(mainPath, b.branch, integrationBranch)) {
       report.kept.push({ branch: b.branch, why: 'upstream_other' });
       continue;
     }
     toDelete.push({ b, mergedDefault: !optInUnintegrated && b.class === 'integrated' });
   }
+
+  if (!o.yes) {
+    for (const { b } of toDelete) report.deleted.push({ branch: b.branch, tip: b.tip, integrated: b.class === 'integrated' });
+    emitCloseKept(report);
+    writeStdout(`${JSON.stringify(report)}\n`);
+    return 0;
+  }
+
+  // one anchor pass over everything to delete, then delete (no archive ref: owner ruling 2026-10-10)
   if (toDelete.length > 0) {
     const args = [path.join(__dirname, 'pin-evidence-anchors.js'), 'apply', '--repo-root', mainPath, '--json'];
     for (const { b } of toDelete) args.push('--exclude-ref', `refs/heads/${b.branch}`);

@@ -27,6 +27,8 @@ const FAMILY_NAME_RE = /^[a-z0-9][a-z0-9_-]*$/i;
 const LOCAL_FAMILIES = Object.freeze([
   Object.freeze({ family: 'qwen', endpoint: 'qwen_local' }),
   Object.freeze({ family: 'glm', endpoint: 'glm_local' }),
+  // Qwen4 35B-A3B (routing-table implementer_engines.qwen4-35b-a3b; PM 01M9F1Y0C6: the same probe must reach it).
+  Object.freeze({ family: 'qwen4', endpoint: 'qwen4_35b_local' }),
 ]);
 const DEFAULT_HEALTH_ENDPOINTS = Object.freeze([
   'glm_local',

@@ -13,7 +13,11 @@
 
 const fs = require('fs');
 const path = require('path');
+const { spawnSync } = require('child_process');
 const lib = require('./build-artifacts.js');
+
+// Never du these (or anything under them). A size line for the directory itself is fine.
+const OCCUPANT_EXCLUDE = ['.claude', '.claude-pools', '.grok'];
 
 let fakeCalls = 0;
 function freePct(dir) {
@@ -38,6 +42,121 @@ function human(n) {
   let i = 0;
   while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
   return `${n.toFixed(i ? 1 : 0)}${u[i]}`;
+}
+
+function homeDir() {
+  return process.env.HOME || '';
+}
+
+// True when `p` is exactly ~/.claude, ~/.claude-pools, ~/.grok, or anything under them.
+function forbiddenDuRoot(p) {
+  const home = homeDir();
+  if (!home || !p) return false;
+  let r;
+  try { r = path.resolve(p); } catch { return false; }
+  for (const name of OCCUPANT_EXCLUDE) {
+    const ban = path.resolve(home, name);
+    if (r === ban || r.startsWith(ban + path.sep)) return true;
+  }
+  return false;
+}
+
+// Contents under the three excluded dirs must not be listed. The dir itself may be.
+function belowExcluded(p) {
+  const home = homeDir();
+  if (!home || !p) return false;
+  let r;
+  try { r = path.resolve(p); } catch { return false; }
+  for (const name of OCCUPANT_EXCLUDE) {
+    const ban = path.resolve(home, name);
+    if (r.startsWith(ban + path.sep)) return true;
+  }
+  return false;
+}
+
+let uidNames;
+function ownerOf(p) {
+  let uid;
+  try { uid = fs.statSync(p).uid; } catch { return null; }
+  try {
+    if (!uidNames) {
+      uidNames = new Map();
+      for (const line of fs.readFileSync('/etc/passwd', 'utf8').split('\n')) {
+        const parts = line.split(':');
+        if (parts.length >= 3 && parts[0]) uidNames.set(Number(parts[2]), parts[0]);
+      }
+    }
+    return uidNames.get(uid) || String(uid);
+  } catch {
+    return String(uid);
+  }
+}
+
+function occupantRoots(repo) {
+  const roots = [];
+  if (process.env.HOME) roots.push(process.env.HOME);
+  roots.push('/tmp');
+  if (!repo) return roots;
+  const nested = path.join(repo, '.claude', 'worktrees');
+  if (fs.existsSync(nested)) roots.push(nested);
+  let parent = '';
+  try { parent = path.dirname(path.resolve(repo)); } catch { return roots; }
+  if (!parent || parent === path.resolve(repo)) return roots;
+  let ents = [];
+  try { ents = fs.readdirSync(parent, { withFileTypes: true }); } catch { return roots; }
+  const repoReal = path.resolve(repo);
+  for (const ent of ents) {
+    if (!ent.isDirectory()) continue;
+    const full = path.join(parent, ent.name);
+    if (path.resolve(full) === repoReal) continue;
+    // Linked worktrees keep a .git file, not a .git directory.
+    let st;
+    try { st = fs.lstatSync(path.join(full, '.git')); } catch { continue; }
+    if (st.isFile()) roots.push(full);
+  }
+  return roots;
+}
+
+// Up to 5 `disk-guard: occupant:` lines. Never throws; a failure prints nothing.
+function printOccupants(repo) {
+  try {
+    const rows = [];
+    const seenRoot = new Set();
+    for (const root of occupantRoots(repo)) {
+      if (!root || forbiddenDuRoot(root)) continue;
+      let key;
+      try { key = path.resolve(root); } catch { continue; }
+      if (seenRoot.has(key)) continue;
+      seenRoot.add(key);
+      if (!fs.existsSync(root)) continue;
+      const args = ['-x', '--max-depth=2', '-B1'];
+      for (const name of OCCUPANT_EXCLUDE) args.push(`--exclude=${name}`);
+      args.push(root);
+      let out = '';
+      try {
+        const r = spawnSync('du', args, { timeout: 10000, encoding: 'utf8' });
+        out = (r && r.stdout) || '';
+      } catch { continue; }
+      for (const line of String(out).split('\n')) {
+        const m = /^(\d+)\s+(.+)$/.exec(line);
+        if (!m) continue;
+        const p = m[2];
+        if (belowExcluded(p)) continue;
+        rows.push({ bytes: Number(m[1]), p });
+      }
+    }
+    rows.sort((a, b) => b.bytes - a.bytes || (a.p < b.p ? -1 : a.p > b.p ? 1 : 0));
+    const seenPath = new Set();
+    let n = 0;
+    for (const row of rows) {
+      if (seenPath.has(row.p)) continue;
+      seenPath.add(row.p);
+      const owner = ownerOf(row.p);
+      if (owner == null) continue;
+      process.stderr.write(`disk-guard: occupant: ${row.p} ${human(row.bytes)} ${owner}\n`);
+      if (++n >= 5) break;
+    }
+  } catch { /* listing must not change the refusal */ }
 }
 
 function main(argv) {
@@ -69,6 +188,7 @@ function main(argv) {
     if (top.length) hint = top.join(', ');
   }
   process.stderr.write(`disk-guard: refused: free ${free.toFixed(1)}% < min ${min}% on ${dir}; biggest reclaimable declared artifacts: ${hint}\n`);
+  printOccupants(repo);
   return 3;
 }
 

@@ -448,6 +448,7 @@ test('size: only XS|S|M|L|XL reaches the row, anything else is null; CLI --size 
   const sizeOfRun = (args, extra, n) => {
     const env = Object.assign({}, process.env, { AUTOPILOT_STATE_DIR: live, DISPATCH_QUIET: '1' }, extra); delete env.AUTOPILOT_DISPATCH_USAGE;
     if (!extra || !('AUTOPILOT_DISPATCH_SIZE' in extra)) delete env.AUTOPILOT_DISPATCH_SIZE;
+    if (!extra || !('AUTOPILOT_TASK_SIZE' in extra)) delete env.AUTOPILOT_TASK_SIZE;
     spawnSync(process.execPath, [cli, 'append', '--from-result', resFile, '--role', 'implementer', '--ended-at', String(1793000000 + n), ...args], { env, encoding: 'utf8' });
     const lines = fs.readFileSync(path.join(live, 'dispatch-usage-202610.jsonl'), 'utf8').trim().split('\n');
     return JSON.parse(lines[lines.length - 1]).size;
@@ -456,4 +457,8 @@ test('size: only XS|S|M|L|XL reaches the row, anything else is null; CLI --size 
   assert.strictEqual(sizeOfRun(['--size', ''], {}, 2), null);
   assert.strictEqual(sizeOfRun(['--size', 'XXL'], {}, 3), null);
   assert.strictEqual(sizeOfRun([], { AUTOPILOT_DISPATCH_SIZE: 'L' }, 4), 'L');
+  assert.strictEqual(sizeOfRun([], { AUTOPILOT_TASK_SIZE: 'S' }, 5), 'S');
+  assert.strictEqual(sizeOfRun([], { AUTOPILOT_TASK_SIZE: 'huge' }, 6), null);
+  assert.strictEqual(sizeOfRun([], { AUTOPILOT_DISPATCH_SIZE: 'M', AUTOPILOT_TASK_SIZE: 'S' }, 7), 'M');
+  assert.strictEqual(sizeOfRun(['--size', ''], { AUTOPILOT_TASK_SIZE: 'M' }, 8), null);
 });

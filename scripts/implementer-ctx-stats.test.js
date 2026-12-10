@@ -349,3 +349,14 @@ test('18 a request with a missing cache field counts as 0 and never turns the di
   assert.strictEqual(g.call_input.max, 12); assert.strictEqual(g.call_input.p50, 5);
   assert.strictEqual(g.task_cum_input.max, 17);
 });
+
+test('19 explicit top-level size:null in a new manifest lands in 未標 even when brief_header.size is present', () => {
+  const f = fixture();
+  fs.writeFileSync(path.join(f.runs, 'sn.manifest.json'), JSON.stringify({
+    run_id: 'r-explicit-null', role: 'implementer', runner: 'grok', model: 'grok-4.7',
+    started_epoch: NOW - 200, ended_epoch: NOW - 150, size: null, brief_header: { size: 'S' },
+  }));
+  const r = M.buildStats(opts(f));
+  assert.strictEqual(r.engines.grok.by_size.S, undefined);
+  assert.strictEqual(r.engines.grok.by_size[M.UNLABELED].n_runs, 2); // r-grok1 + r-explicit-null
+});

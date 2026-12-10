@@ -420,7 +420,9 @@ function runAppend(args, env, nowSecs, isStart) {
     requester_member: str(args.requester_member) || str(env.AUTOPILOT_REQUESTER_MEMBER) || seat,
     requester_session_id: str(env.CLAUDE_CODE_SESSION_ID),
     lane: str(args.lane) || str(env.AUTOPILOT_DISPATCH_LANE),
-    size: normalizeSize(str(args.size) || str(env.AUTOPILOT_DISPATCH_SIZE)),
+    size: args.size !== undefined
+      ? normalizeSize(str(args.size))
+      : normalizeSize(str(env.AUTOPILOT_DISPATCH_SIZE) || str(env.AUTOPILOT_TASK_SIZE)),
     upstream_task_id: upstreamTask,
     upstream_message_id: str(args.upstream_message_id) || str(env.AUTOPILOT_UPSTREAM_MESSAGE_ID),
     ...ctx0,

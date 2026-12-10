@@ -9,6 +9,7 @@
 | Date | Project | Target version | Branch |
 |------|---------|----------------|--------|
 | 2026-12-10 | [閘門模式表 gate-mode-table](../plans/2026-12-10-gate-mode-table.md) | active | — | [plan](../plans/2026-12-10-gate-mode-table.md) |
+| 2026-12-10 | [check-fleet-task-merged](../plans/2026-12-10-check-fleet-task-merged.md) | active | — | [plan](../plans/2026-12-10-check-fleet-task-merged.md) |
 | 2026-12-10 | [claude-home read-guard 席位範圍](../plans/2026-12-10-claude-home-seat-scope.md) | active | — | [plan](../plans/2026-12-10-claude-home-seat-scope.md) |
 | 2026-12-10 | [ops reports](../plans/2026-12-10-ops-reports.md) | active | — | [plan](../plans/2026-12-10-ops-reports.md) |
 | 2026-12-10 | [紅測收據工具 red-test-receipt.js](../plans/2026-12-10-red-test-receipt.md) | active | — | [plan](../plans/2026-12-10-red-test-receipt.md) |

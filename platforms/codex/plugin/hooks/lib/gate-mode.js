@@ -67,6 +67,33 @@ function recordGate(id, detail) {
   }
 }
 
+// One row per deny, for "how many times did this gate block in N days". Never stores the
+// matched text (it may hold a path): only a 16-hex sha256 prefix. Same dir and off rule as recordGate.
+function denyLogPath() {
+  const explicit = (process.env.AUTOPILOT_GATE_DENY_LOG || '').trim();
+  return explicit || path.join(path.dirname(logPath()), 'gate-deny.jsonl');
+}
+
+function recordDeny(id, { rule, hit, operatorDir } = {}) {
+  if (gateMode(id) === 'off') return null;
+  try {
+    const file = denyLogPath();
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const row = {
+      ts: new Date().toISOString(),
+      seat: (process.env.FLEET_ADDRESS || '').trim(),
+      gate: id,
+      rule: String(rule || 'unknown'),
+      hit_sha: require('crypto').createHash('sha256').update(String(hit || '')).digest('hex').slice(0, 16),
+      operator_dir: operatorDir === true,
+    };
+    fs.appendFileSync(file, `${JSON.stringify(row)}\n`, { mode: 0o600 });
+    return file;
+  } catch {
+    return null;
+  }
+}
+
 function withPassLine(reason, passLine) {
   const text = String(reason || '');
   if (process.env.AUTOPILOT_GATE_ASSUME_BLOCK === '1') return text;
@@ -112,5 +139,5 @@ function judgeTmux(command) {
 }
 
 module.exports = {
-  gateMode, recordGate, withPassLine, judgeTmux, logPath, resetGateModeCache, envKey,
+  gateMode, recordGate, recordDeny, denyLogPath, withPassLine, judgeTmux, logPath, resetGateModeCache, envKey,
 };

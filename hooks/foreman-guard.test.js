@@ -108,3 +108,57 @@ test('bash-poll-loop denies until/while/for sleep loops for mainline and subagen
   assert.doesNotMatch(comment.stdout, /permissionDecision":"deny/);
   fs.rmSync(home, { recursive: true, force: true });
 });
+
+test('bash-poll-loop treats do/done only in command position', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-poll-done-'));
+  const loops = [
+    'until test -f /tmp/done; do sleep 1; done',
+    'for i in 1; do echo done; sleep 1; done',
+  ];
+  for (const agentId of [undefined, 'agent-sub']) {
+    for (const cmd of loops) {
+      const r = runAs(home, cmd, agentId);
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(r.stdout, /permissionDecision":"deny/, cmd);
+      assert.match(r.stdout, /bash-poll-loop/);
+      assert.match(r.stdout, /fleet watch/);
+      assert.match(r.stdout, /Monitor/);
+    }
+  }
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('bash-poll-loop keeps shell -c and eval scripts after wrappers', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-poll-c-'));
+  const loops = [
+    "timeout 600 bash -c 'until test -f /tmp/x; do sleep 5; done'",
+    "command bash -c 'until test -f /tmp/x; do sleep 5; done'",
+    "env FOO=1 bash -c 'until test -f /tmp/x; do sleep 5; done'",
+    "nice bash -c 'until test -f /tmp/x; do sleep 5; done'",
+    "nohup bash -c 'until test -f /tmp/x; do sleep 5; done'",
+    "time bash -c 'until test -f /tmp/x; do sleep 5; done'",
+    "eval 'until test -f /tmp/x; do sleep 1; done'",
+  ];
+  for (const cmd of loops) {
+    const r = runAs(home, cmd, 'agent-sub');
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /permissionDecision":"deny/, cmd);
+    assert.match(r.stdout, /bash-poll-loop/, cmd);
+  }
+  const data = runAs(home, 'echo "until x; do sleep 1; done"', 'agent-sub');
+  assert.doesNotMatch(data.stdout, /permissionDecision":"deny/);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('bash-poll-loop sees a backslash-escaped sleep command word', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-poll-esc-'));
+  for (const agentId of [undefined, 'agent-sub']) {
+    const r = runAs(home, 'until test -f /tmp/x; do \\sleep 1; done', agentId);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /permissionDecision":"deny/);
+    assert.match(r.stdout, /bash-poll-loop/);
+    assert.match(r.stdout, /fleet watch/);
+    assert.match(r.stdout, /Monitor/);
+  }
+  fs.rmSync(home, { recursive: true, force: true });
+});

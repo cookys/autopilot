@@ -1064,3 +1064,24 @@ test('seat-scope i: find over the own home lists names only; it cannot read cont
   for (const command of [`find ${home} -name x -fprint /tmp/o`, `find ${home} -exec cat {} +`, `find ${home} -execdir cat {} ;`, `find ${home} -ok cat {} ;`])
     denied(call('Bash', { command }, NOT_LISTED));
 });
+
+// Review shell-dotglob-bypass / names-only-composed-read: dotglob makes a bare `*` match dot-names, and the names-only
+// exemptions (ls of own config dir, find over own home) never apply when stdout feeds another command.
+test('seat-scope j: dotglob and piped/substituted names-only listings are denied; plain ones stay allowed', () => {
+  const c = `${home}/.claude`;
+  const homes = `${temp}/homes`;
+  for (const command of [
+    `shopt -s dotglob; cat ${homes}/*/*`, `set -o dotglob; cat ${homes}/*/*`,
+    `shopt -s nullglob dotglob; cat ${homes}/*/*`, `shopt -s dotglob && cat ${homes}/*/*`,
+  ]) denied(call('Bash', { command }, NOT_LISTED));
+  denied(call('Bash', { command: `cat ${homes}/*/*` }, { ...NOT_LISTED, BASHOPTS: 'dotglob' }));
+  denied(call('Bash', { command: `cat ${homes}/*/*` }, { ...NOT_LISTED, SHELLOPTS: 'braceexpand:dotglob' }));
+  for (const command of [
+    `find ${home} -type f -print | xargs cat`, `find $HOME -type f -print | xargs cat`,
+    `ls ${c} | xargs cat`, `cat $(ls ${c})`, `cat \`ls ${c}\``, `cat <(ls ${c})`,
+    `find ${home} -name x | xargs cat`, `ls ${c}/projects | xargs cat`,
+  ]) denied(call('Bash', { command }, { ...NOT_LISTED, HOME: home }));
+  allowed(call('Bash', { command: `ls ${c}` }, NOT_LISTED));
+  allowed(call('Bash', { command: `find ${home} -name x -print` }, NOT_LISTED));
+  allowed(call('Bash', { command: `echo 'a|b'; ls ${c}` }, NOT_LISTED));
+});

@@ -8,6 +8,7 @@
 
 | Date | Project | Target version | Branch |
 |------|---------|----------------|--------|
+| 2026-12-10 | [dispatch-closeout-p5-g2](../plans/2026-12-10-dispatch-closeout-p5-g2.md) | active | — | [plan](../plans/2026-12-10-dispatch-closeout-p5-g2.md) |
 | 2026-12-10 | [dispatch-closeout-p1-g2](../plans/2026-12-10-dispatch-closeout-p1-g2.md) | active | — | [plan](../plans/2026-12-10-dispatch-closeout-p1-g2.md) |
 | 2026-12-10 | [card-overreach-external](../plans/2026-12-10-card-overreach-external.md) | active | — | [plan](../plans/2026-12-10-card-overreach-external.md) |
 | 2026-12-10 | [local-autocompact-cap](../plans/2026-12-10-local-autocompact-cap.md) | active | — | [plan](../plans/2026-12-10-local-autocompact-cap.md) |

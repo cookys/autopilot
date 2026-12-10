@@ -11,5 +11,6 @@
   "bash-footgun-guard": "log",
   "tmux-server-guard": "block",
   "pm-terminal-call-guard": "log",
-  "hub-state-unknown": "log"
+  "hub-state-unknown": "log",
+  "claude-home-read-guard": "block"
 }

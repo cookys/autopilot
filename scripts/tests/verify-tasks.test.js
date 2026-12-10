@@ -8,7 +8,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const script = path.join(__dirname, '..', 'verify-tasks.js');
-const { enforceVerdict, artifactsFromTask, buildReadonlyRunner, extractJsonObject, applyActions, gitRevParse, collectProbes } = require(script);
+const { enforceVerdict, artifactsFromTask, buildReadonlyRunner, extractJsonObject, applyActions, gitRevParse, collectProbes, requireProbeEvidence } = require(script);
 
 function test(name, fn) {
   try {
@@ -113,12 +113,21 @@ let cur = null;
 for (const line of prompt.split('\\n')) {
   const m = line.match(/^PROBE (p\\d+) code=(\\d+)/);
   if (m) { cur = { id: m[1], code: m[2], cmd: '' }; continue; }
-  if (cur && line.startsWith('cmd: ')) cur.cmd = line.slice(5);
+  if (cur && line.startsWith('cmd: ')) {
+    cur.cmd = line.slice(5);
+    const parts = cur.cmd.split(/\\s+/);
+    const at = parts.indexOf('-C');
+    cur.subcmd = at >= 0 ? (parts[at + 2] || '') : '';
+  }
   if (cur && line === '---') { probes.push(cur); cur = null; }
 }
-const material = probes.find((p) => p.code === '0' && /\\b(show|merge-base|cat-file)\\b/.test(p.cmd));
-const logProbe = probes.find((p) => p.code === '0' && /\\blog\\b/.test(p.cmd));
-const probe = (id === 'EMPTYLOG' ? (logProbe && logProbe.id) : (material && material.id)) || 'p-missing';
+const material = probes.find((p) => p.code === '0' && /^(show|merge-base|cat-file)$/.test(p.subcmd));
+const logProbe = probes.find((p) => p.code === '0' && p.subcmd === 'log');
+if (id === 'EMPTYLOG' && !logProbe) {
+  process.stderr.write('EMPTYLOG log probe missing\\n');
+  process.exit(1);
+}
+const probe = (id === 'EMPTYLOG' ? logProbe.id : (material && material.id)) || 'p-missing';
 if (id === 'GREET') {
   process.stdout.write('I will look at this task now and then decide.\\n');
   process.stderr.write('permission required: headless run cannot ask for approval\\n');
@@ -397,6 +406,31 @@ test('collectProbes reports is-ancestor code 0 when live is that commit', () => 
   const anc = probes.find((p) => p.cmd.includes('merge-base') && p.cmd.includes('--is-ancestor') && p.cmd.includes(sha));
   assert.ok(anc, probes.map((p) => `${p.id} ${p.code} ${p.cmd}`).join('\n'));
   assert.equal(anc.code, 0);
+  fs.rmSync(repo, { recursive: true, force: true });
+});
+
+test('cat-file probe in a repo path containing log stays verified when output is empty', () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'audit-log-'));
+  const prev = process.env.VERIFY_TASKS_GIT;
+  process.env.VERIFY_TASKS_GIT = wrap.gitBin;
+  const probes = collectProbes(
+    { task_id: 'LOGPATH' },
+    { shas: ['abcdef1'], branches: [] },
+    { demo: repo },
+    { demo: '' },
+  );
+  if (prev == null) delete process.env.VERIFY_TASKS_GIT;
+  else process.env.VERIFY_TASKS_GIT = prev;
+  const cat = probes.find((p) => p.code === 0 && p.cmd.includes(' cat-file '));
+  assert.ok(cat, probes.map((p) => `${p.code} ${p.cmd}`).join('\n'));
+  assert.equal(cat.output, '');
+  assert.match(cat.cmd, /\blog\b/);
+  const judged = requireProbeEvidence({
+    verdict: 'verified',
+    evidence: [{ probe_id: cat.id, cmd: cat.cmd, output_summary: '', at: '2026-01-01T00:00:00.000Z' }],
+  }, probes);
+  assert.equal(judged.verdict, 'verified');
+  assert.equal(cat.subcmd, 'cat-file');
   fs.rmSync(repo, { recursive: true, force: true });
 });
 

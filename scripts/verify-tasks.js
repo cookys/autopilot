@@ -297,7 +297,7 @@ function runGitProbe(repo, args, limit) {
 /**
  * Fixed read-only git probes. argv form only (no shell). Invalid sha or
  * branch text from the task is skipped so it cannot become an argument.
- * @returns {{id:string,cmd:string,code:number,output:string}[]}
+ * @returns {{id:string,cmd:string,subcmd:string,code:number,output:string}[]}
  */
 function collectProbes(task, artifacts, repos, live) {
   const probes = [];
@@ -306,7 +306,9 @@ function collectProbes(task, artifacts, repos, live) {
   const taskId = String((task && (task.task_id || task.id)) || '');
   const add = (ran) => {
     const id = `p${probes.length + 1}`;
-    probes.push({ id, cmd: ran.argv.join(' '), code: ran.code, output: ran.output });
+    const cIdx = ran.argv.indexOf('-C');
+    const subcmd = cIdx >= 0 ? String(ran.argv[cIdx + 2] || '') : '';
+    probes.push({ id, cmd: ran.argv.join(' '), subcmd, code: ran.code, output: ran.output });
     return ran;
   };
   for (const [name, repo] of Object.entries(repos || {})) {
@@ -356,7 +358,7 @@ function requireProbeEvidence(judged, probes) {
     if (!e || e.probe_id == null) return false;
     const hit = (probes || []).find((p) => p.id === e.probe_id);
     if (!hit || hit.code !== 0) return false;
-    if (/\blog\b/.test(hit.cmd)) return /^[0-9a-f]{7,40}\b/im.test(hit.output || '');
+    if (hit.subcmd === 'log') return /^[0-9a-f]{7,40}\b/im.test(hit.output || '');
     return true;
   });
   if (!ok) return { ...judged, verdict: 'cannot_verify', reason: 'evidence_not_from_probe' };

@@ -124,19 +124,26 @@
 //         process cwd inside (or /proc unknowable) or an unexpired lease; stale ledger row; campaign signal unreliable
 //         (campaign_signal_unavailable); a row's root_run_id/run_id (or the marker's) in an unresolved
 //         campaign/Mission (unresolved_campaign);
-//   integrated (same rule as the sweep: ancestor, else full stable patch-id equivalence) and
-//   unintegrated are deleted ONLY with --delete-branches or residue.delete_branches. Then:
-//         print `<branch> <tip>`, pin-evidence-anchors apply, then `git update-ref -d` with the
-//         expected tip (compare-and-swap). Without the flag they are kept (why delete_branches_off).
-//   unintegrated -> abandoned work (finish-flow close-out ends the round; handoff does not run close-out):
-//         NO refs/archive ref is written. Recovery: for each unintegrated delete one stderr line
-//         `git branch <branch> <tip>` works until git gc prunes the unreachable commits (~2 weeks by default).
-//         (`reap --auto`'s 14-day path still archives, but only when branch deletion is opted in:
-//         those are sessions that never finished.)
+//   integrated (tip is an ancestor of the integration ref; patch-id-only matches are attempted with
+//   `git branch -d` and kept if Git refuses) are deleted by default on --yes. close-session does NOT
+//   read residue.delete_branches (that switch stays on reap / reap --auto only). No --delete-branches
+//   is required for a merged local branch. Deletion is `git branch -d` (never -D, never
+//   worktree remove --force) after the same ownership checks: this session's ledger row, tip unchanged,
+//   no upstream or upstream equal to the integration branch, not protected, not checked out.
+//   Protected names never deleted: develop, main, master, release/*, the current HEAD branch,
+//   the branch origin/HEAD points at, and --integration-ref itself.
+//   unintegrated stay unless --delete-branches (CLI only). They are kept with why unintegrated.
+//   With the flag, unintegrated deletion is unchanged: print `<branch> <tip>`, pin-evidence-anchors,
+//   `git update-ref -d` compare-and-swap, and one stderr recovery line `git branch <branch> <tip>`.
+//   NO refs/archive ref is written. Remote branches are never deleted.
+//   Each kept item is one stderr line `kept <branch> <why>` (dirty, lease, unintegrated, tip_changed,
+//   live pid, protected, upstream_other, checked_out, …) and a final line `kept=<N>`.
+//   With --yes and without --delete-branches, N>0 exits 1 (a kept item never exits 0 quietly).
+//   Dry run (no --yes) prints the plan, including kept=<N>, and exits 0.
+//   With --delete-branches, exit 1 only when a delete that was asked for failed (legacy keep rules
+//   still exit 0) and kept=<N> is still printed.
 // Output {schema:"autopilot.close-session/1", session, dry_run, deleted:[{branch,tip,integrated:true|false}],
-// kept:[{branch,why}]} (no `archived` list). Exit 0 = nothing left behind except by a keep rule;
-// 1 = something it was asked to remove stayed (evidence_anchoring_failed, tip_changed,
-// a failed delete, integration_unverifiable); a branch checked out between planning and deletion is kept as checked_out_late; 2 = usage / ledger unreadable.
+// kept:[{branch,why}]} (no `archived` list). 2 = usage / ledger unreadable.
 // LEDGER COMPACTION: `reap --auto` drops ledger rows whose branch no longer exists (unparseable lines are
 // kept), rewriting atomically under the same flock the rails append under; failure is a note, never fatal.
 //
@@ -933,6 +940,39 @@ function deleteHeadCas(mainPath, branch, tip, extraRefs) {
   }
   return git(mainPath, ['update-ref', '-d', `refs/heads/${branch}`, tip]);
 }
+// close-session default path: Git's own merged check. Never -D.
+function deleteHeadMerged(mainPath, branch, extraRefs) {
+  if (closeSessionProtected(mainPath, branch, extraRefs)) {
+    return { ok: false, protected: true, entry: protectedSkip(branch) };
+  }
+  return git(mainPath, ['branch', '-d', branch]);
+}
+function originHeadBranch(mainPath) {
+  const r = git(mainPath, ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD']);
+  if (!r.ok) return '';
+  return shortBranchName(r.out.replace(/^refs\/remotes\/origin\//, ''));
+}
+function closeSessionProtected(mainPath, branch, extraRefs) {
+  const short = shortBranchName(branch);
+  if (short.startsWith('release/')) return true;
+  const names = protectedBranchNames(mainPath, extraRefs);
+  const originHead = originHeadBranch(mainPath);
+  if (originHead) names.add(originHead);
+  return names.has(short);
+}
+// No upstream, or upstream is exactly the integration branch (not another ref, including a remote).
+function upstreamAllowsCloseDelete(mainPath, branch, integrationBranch) {
+  const up = git(mainPath, ['rev-parse', '--abbrev-ref', `${branch}@{upstream}`]);
+  if (!up.ok || !up.out || up.out === '@{upstream}') return true;
+  return up.out === integrationBranch;
+}
+function emitCloseKept(report) {
+  for (const k of report.kept) {
+    const why = k.why || k.skipped || 'kept';
+    process.stderr.write(`kept ${k.branch} ${why}\n`);
+  }
+  process.stderr.write(`kept=${report.kept.length}\n`);
+}
 function printBranchTips(branches) {
   for (const b of branches) process.stderr.write(`${b.branch} ${b.tip}\n`);
 }
@@ -1449,15 +1489,19 @@ function runCloseSession(o, mainPath, integrationSha, integrationBranch, common)
     else report.kept.push({ branch: name, why: 'integration_unverifiable', failed: true });
   }
 
-  if (!o.yes) {
-    for (const b of planDelete) report.deleted.push({ branch: b.branch, tip: b.tip, integrated: b.class === 'integrated' });
-    writeStdout(`${JSON.stringify(report)}\n`);
-    return 0;
+  // Integrated locals are deleted by default. residue.delete_branches is not consulted
+  // (reap / reap --auto still honor that switch). --delete-branches only adds unintegrated.
+  const optInUnintegrated = o.deleteBranches === true;
+  const integratedPlan = [];
+  for (const b of planDelete) {
+    if (b.class === 'integrated') integratedPlan.push(b);
+    else if (!optInUnintegrated) report.kept.push({ branch: b.branch, why: 'unintegrated' });
   }
+  const deletePlan = optInUnintegrated ? planDelete.slice() : integratedPlan;
 
-  const branchDelete = branchDeleteOn(o, cfg);
-  if (!branchDelete) {
-    for (const b of planDelete) report.kept.push({ branch: b.branch, why: 'delete_branches_off' });
+  if (!o.yes) {
+    for (const b of deletePlan) report.deleted.push({ branch: b.branch, tip: b.tip, integrated: b.class === 'integrated' });
+    emitCloseKept(report);
     writeStdout(`${JSON.stringify(report)}\n`);
     return 0;
   }
@@ -1465,9 +1509,16 @@ function runCloseSession(o, mainPath, integrationSha, integrationBranch, common)
   // one anchor pass over everything to delete, then delete (no archive ref: owner ruling 2026-10-10)
   const protectRefs = [integrationBranch, o.integrationRef];
   const toDelete = [];
-  for (const b of planDelete) {
-    if (branchIsProtected(b.branch, protectedBranchNames(mainPath, protectRefs))) { report.kept.push(protectedSkip(b.branch)); continue; }
-    toDelete.push({ b });
+  for (const b of deletePlan) {
+    const protectedNow = optInUnintegrated
+      ? branchIsProtected(b.branch, protectedBranchNames(mainPath, protectRefs))
+      : closeSessionProtected(mainPath, b.branch, protectRefs);
+    if (protectedNow) { report.kept.push(protectedSkip(b.branch)); continue; }
+    if (!optInUnintegrated && b.class === 'integrated' && !upstreamAllowsCloseDelete(mainPath, b.branch, integrationBranch)) {
+      report.kept.push({ branch: b.branch, why: 'upstream_other' });
+      continue;
+    }
+    toDelete.push({ b, mergedDefault: !optInUnintegrated && b.class === 'integrated' });
   }
   if (toDelete.length > 0) {
     const args = [path.join(__dirname, 'pin-evidence-anchors.js'), 'apply', '--repo-root', mainPath, '--json'];
@@ -1477,20 +1528,24 @@ function runCloseSession(o, mainPath, integrationSha, integrationBranch, common)
       for (const { b } of toDelete) report.kept.push({ branch: b.branch, why: 'evidence_anchoring_failed', failed: true });
     } else {
       const ready = [];
-      for (const { b } of toDelete) {
+      for (const item of toDelete) {
+        const b = item.b;
         const nowTip = git(mainPath, ['rev-parse', '--verify', '--quiet', `refs/heads/${b.branch}`]);
         if (!nowTip.ok || nowTip.out.trim() !== b.tip) { report.kept.push({ branch: b.branch, why: 'tip_changed', failed: true }); continue; }
         // anchoring took time: a worktree may have checked the branch out meanwhile
         if (listWorktrees(mainPath).some((w) => w.branch === b.branch)) { report.kept.push({ branch: b.branch, why: 'checked_out_late' }); continue; }
-        ready.push(b);
+        ready.push(item);
       }
-      printBranchTips(ready);
-      for (const b of ready) {
+      printBranchTips(ready.map((item) => item.b));
+      for (const item of ready) {
+        const b = item.b;
         const nowTip = git(mainPath, ['rev-parse', '--verify', '--quiet', `refs/heads/${b.branch}`]);
         if (!nowTip.ok || nowTip.out.trim() !== b.tip) { report.kept.push({ branch: b.branch, why: 'tip_changed', failed: true }); continue; }
         if (listWorktrees(mainPath).some((w) => w.branch === b.branch)) { report.kept.push({ branch: b.branch, why: 'checked_out_late' }); continue; }
-        // compare-and-swap: refuses if the branch moved since classification
-        const d = deleteHeadCas(mainPath, b.branch, b.tip, protectRefs);
+        // default merged path: git branch -d (Git re-checks). Flag path: compare-and-swap update-ref -d.
+        const d = item.mergedDefault
+          ? deleteHeadMerged(mainPath, b.branch, protectRefs)
+          : deleteHeadCas(mainPath, b.branch, b.tip, protectRefs);
         if (d.protected) { report.kept.push(d.entry); continue; }
         if (!d.ok) { report.kept.push({ branch: b.branch, why: d.err.trim().slice(0, 200) || 'branch_delete_failed', failed: true }); continue; }
         const integrated = b.class === 'integrated';
@@ -1501,7 +1556,9 @@ function runCloseSession(o, mainPath, integrationSha, integrationBranch, common)
   }
   const failed = report.kept.some((k) => k.failed);
   for (const k of report.kept) delete k.failed;
+  emitCloseKept(report);
   writeStdout(`${JSON.stringify(report)}\n`);
+  if (!optInUnintegrated && report.kept.length > 0) return 1;
   return failed ? 1 : 0;
 }
 

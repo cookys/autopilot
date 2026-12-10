@@ -374,7 +374,9 @@ function verifyLocalEndpoint(resolved, meta, env = process.env) {
       return { allowed: true };
     }
   } catch { /* cache miss or unreadable */ }
-  const token = (resolved && (resolved.token || resolved.api_key)) || '';
+  // The resolver reports only the variable NAME (token_env), never the value; read the value from env here and hand it to the probe child via PROBE_TOKEN only (never logged).
+  const tokenEnvName = resolved && typeof resolved.token_env === 'string' ? resolved.token_env : '';
+  const token = (tokenEnvName && (env[tokenEnvName] || process.env[tokenEnvName])) || (resolved && (resolved.token || resolved.api_key)) || '';
   const probeScript = [
     'const url = process.env.PROBE_URL;',
     'const tok = process.env.PROBE_TOKEN;',

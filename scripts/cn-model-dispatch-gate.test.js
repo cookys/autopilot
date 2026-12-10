@@ -27,12 +27,15 @@ function brief(dir, contents = TEMPLATE) {
   const file = path.join(dir, 'brief.md'); fs.writeFileSync(file, contents); return file;
 }
 function endpointEnv(name, url) { return { [`AUTOPILOT_ENDPOINT_${name.toUpperCase()}_URL`]: url, [`AUTOPILOT_ENDPOINT_${name.toUpperCase()}_TOKEN`]: 'fixture-token' }; }
-function startModelsServer(models) {
+function startModelsServer(models, opts = {}) {
   const host = [127, 0, 0, 1].join('.');
   const code = `
     const http = require('node:http');
     const body = JSON.stringify({ data: ${JSON.stringify(models.map((id) => ({ id })))} });
     const s = http.createServer((req, res) => {
+      if (${JSON.stringify(!!opts.requireBearer)} && !/^Bearer .+/.test(String(req.headers.authorization || ''))) {
+        res.writeHead(401); res.end(); return;
+      }
       if (req.url === '/v1/models') {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(body);
@@ -423,5 +426,42 @@ test('(f14) glm_local and qwen_local pass only on their exact registered ids', a
       const q = check({ runner: 'cc-shim', model: 'qwen', endpoint: 'qwen_local', cwd, files: [prompt], env: { ...endpointEnv('qwen_local', srv.url), XDG_RUNTIME_DIR: RT + '-q', AUTOPILOT_CONFIG: config } });
       assert.equal(q.allowed, true, JSON.stringify(q));
     });
+  } finally { srv.close(); }
+});
+
+function f1xFixture(srv, tag, extraEnv, models) {
+  let got;
+  fixture((root) => {
+    const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);
+    const config = path.join(root, 'config.json'); fs.writeFileSync(config, '{}');
+    const env = { ...endpointEnv('qwen_local', srv.url), ...extraEnv, XDG_RUNTIME_DIR: RT + tag, AUTOPILOT_CONFIG: config, TMPDIR: root };
+    got = check({ runner: 'cc-shim', model: 'qwen', endpoint: 'qwen_local', cwd, files: [prompt], env });
+  });
+  return got;
+}
+
+test('(f15) probe sends the Bearer credential read from the resolver-named env var (401 without it)', async () => {
+  const srv = await startModelsServer(['Qwen3.8-27B-QUASAR-NVFP4'], { requireBearer: true });
+  try {
+    const got = f1xFixture(srv, '-f15', {});
+    assert.equal(got.allowed, true, JSON.stringify(got));
+    assert.ok(!JSON.stringify(got).includes('fixture-token'), 'credential value must not appear in the result');
+  } finally { srv.close(); }
+});
+
+test('(f16) reverse: the env var named by the resolver is empty -> probe gets 401 -> still barred', async () => {
+  const srv = await startModelsServer(['Qwen3.8-27B-QUASAR-NVFP4'], { requireBearer: true });
+  try {
+    const got = f1xFixture(srv, '-f16', { AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN: '' });
+    assert.equal(got.allowed, false);
+    assert.equal(got.cls, 'local_name_unverified');
+  } finally { srv.close(); }
+});
+
+test('(f17) qwen_local passes when the gateway lists only the alias qwen-local', async () => {
+  const srv = await startModelsServer(['qwen-local']);
+  try {
+    const got = f1xFixture(srv, '-f17', {});
+    assert.equal(got.allowed, true, JSON.stringify(got));
   } finally { srv.close(); }
 });

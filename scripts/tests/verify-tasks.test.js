@@ -8,7 +8,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const script = path.join(__dirname, '..', 'verify-tasks.js');
-const { enforceVerdict, artifactsFromTask, buildReadonlyRunner, extractJsonObject, applyActions, gitRevParse } = require(script);
+const { enforceVerdict, artifactsFromTask, buildReadonlyRunner, extractJsonObject, applyActions, gitRevParse, collectProbes } = require(script);
 
 function test(name, fn) {
   try {
@@ -96,6 +96,11 @@ if (i >= 0) prompt = fs.readFileSync(args[i + 1], 'utf8');
 else prompt = fs.readFileSync(0, 'utf8');
 const id = (prompt.match(/TASK (\\S+)/) || [])[1] || '';
 fs.appendFileSync(process.env.WORKER_LOG, id + ' ' + Date.now() + '\\n');
+if (process.env.WORKER_COUNT_FILE) {
+  let n = 0;
+  try { n = Number(fs.readFileSync(process.env.WORKER_COUNT_FILE, 'utf8')) || 0; } catch (e) {}
+  fs.writeFileSync(process.env.WORKER_COUNT_FILE, String(n + 1));
+}
 if (id === 'TIMEOUT') {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 4000);
   process.exit(0);
@@ -103,9 +108,23 @@ if (id === 'TIMEOUT') {
 if (id === 'S1' || id === 'S2') {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 800);
 }
+const probe = (prompt.match(/PROBE (p\\d+) code=0/) || [])[1] || 'p-missing';
+if (id === 'GREET') {
+  process.stdout.write('I will look at this task now and then decide.\\n');
+  process.stderr.write('permission required: headless run cannot ask for approval\\n');
+  process.exit(0);
+}
+if (id === 'NOPROBE') {
+  process.stdout.write(JSON.stringify({
+    verdict: 'verified',
+    evidence: [{ probe_id: 'no-such', cmd: 'git merge-base --is-ancestor', output_summary: 'code 0 ancestor', at: '2026-01-01T00:00:00.000Z' }],
+    live: {}, missing: '', measured: '', wait_event: '', reason: '',
+  }));
+  process.exit(0);
+}
 const verified = JSON.stringify({
   verdict: 'verified',
-  evidence: [{ cmd: 'curl -s http://127.0.0.1/health', output_summary: 'status 200 body ok', at: '2026-01-01T00:00:00.000Z' }],
+  evidence: [{ probe_id: probe, cmd: 'curl -s http://127.0.0.1/health', output_summary: 'status 200 body ok', at: '2026-01-01T00:00:00.000Z' }],
   live: {}, missing: '', measured: '200', wait_event: '', reason: '',
 });
 const equality = JSON.stringify({
@@ -116,8 +135,25 @@ const equality = JSON.stringify({
 if (id === 'EQ') process.stdout.write(equality);
 else process.stdout.write(verified);
 `);
-  const git = path.join(dir, 'git.js');
-  fs.writeFileSync(git, `process.stdout.write('abc1234\\n');`);
+  const git = path.join(dir, 'git.sh');
+  fs.writeFileSync(git, `#!/bin/sh
+has() {
+  needle=$1
+  shift
+  for a in "$@"; do
+    [ "$a" = "$needle" ] && return 0
+  done
+  return 1
+}
+if has log "$@"; then exit 0; fi
+if has rev-parse "$@" && has HEAD "$@"; then printf 'abc1234\\n'; exit 0; fi
+if has cat-file "$@"; then exit 0; fi
+if has merge-base "$@"; then exit 0; fi
+if has show "$@"; then printf 'abc1234\\nsubject\\n'; exit 0; fi
+if has --verify "$@"; then printf 'abc1234\\n'; exit 0; fi
+printf 'abc1234\\n'
+`);
+  fs.chmodSync(git, 0o755);
   return { fleet, worker, git, showDir };
 }
 
@@ -135,7 +171,8 @@ function wrappers(dir, bins) {
   };
   wrap(fleetBin, bins.fleet);
   wrap(workerBin, bins.worker);
-  wrap(gitBin, bins.git);
+  fs.copyFileSync(bins.git, gitBin);
+  fs.chmodSync(gitBin, 0o755);
   return { fleetBin, workerBin, gitBin };
 }
 
@@ -181,6 +218,9 @@ putShow(bins.showDir, 'TIMEOUT', withCommit);
 putShow(bins.showDir, 'S1', withCommit);
 putShow(bins.showDir, 'S2', withCommit);
 putShow(bins.showDir, 'PM', { ...withCommit, requester: 'pm--claude' });
+putShow(bins.showDir, 'NOPROBE', withCommit);
+putShow(bins.showDir, 'GREET', withCommit);
+putShow(bins.showDir, 'EMPTY', { title: 'bare', comments: [{ body: 'nothing landed' }] });
 
 test('verified row, equality downgrade, no_artifact skips worker, timeout, no fleet writes', () => {
   const a = cli(dir, bins, wrap, [
@@ -311,5 +351,92 @@ test('qwen4 with no resolved base url does not spawn a worker', () => {
   assert.equal(row.reason, 'endpoint_unresolved');
   assert.equal(row.worker_spawned, false);
   assert.equal(fs.readFileSync(workerLog, 'utf8'), '');
+});
+
+function realGit(repo, args) {
+  return spawnSync('git', ['-C', repo, ...args], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 't',
+      GIT_AUTHOR_EMAIL: 't@example.com',
+      GIT_COMMITTER_NAME: 't',
+      GIT_COMMITTER_EMAIL: 't@example.com',
+    },
+  });
+}
+
+test('collectProbes reports is-ancestor code 0 when live is that commit', () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'verify-tasks-repo-'));
+  assert.equal(realGit(repo, ['init']).status, 0);
+  fs.writeFileSync(path.join(repo, 'f.txt'), 'a\n');
+  assert.equal(realGit(repo, ['add', 'f.txt']).status, 0);
+  assert.equal(realGit(repo, ['commit', '-m', 'land']).status, 0);
+  const sha = realGit(repo, ['rev-parse', 'HEAD']).stdout.trim();
+  const prev = process.env.VERIFY_TASKS_GIT;
+  delete process.env.VERIFY_TASKS_GIT;
+  const probes = collectProbes(
+    { task_id: 'TASKLOCAL' },
+    { shas: [sha], branches: [] },
+    { demo: repo },
+    { demo: sha },
+  );
+  if (prev == null) delete process.env.VERIFY_TASKS_GIT;
+  else process.env.VERIFY_TASKS_GIT = prev;
+  const anc = probes.find((p) => p.cmd.includes('merge-base') && p.cmd.includes('--is-ancestor') && p.cmd.includes(sha));
+  assert.ok(anc, probes.map((p) => `${p.id} ${p.code} ${p.cmd}`).join('\n'));
+  assert.equal(anc.code, 0);
+  fs.rmSync(repo, { recursive: true, force: true });
+});
+
+test('verified evidence with an unknown probe_id is evidence_not_from_probe', () => {
+  const a = cli(dir, bins, wrap, 'NOPROBE\tseat--claude\tall_judgment\tFalse\tops--claude\tNone\n', ['--jobs', '1']);
+  assert.equal(a.r.status, 0, a.r.stderr);
+  assert.equal(a.rows[0].verdict, 'cannot_verify');
+  assert.equal(a.rows[0].reason, 'evidence_not_from_probe');
+  assert.equal(a.rows[0].worker_spawned, true);
+});
+
+test('sha text with shell metacharacters is not passed to git argv', () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'verify-tasks-inject-'));
+  const marker = path.join(repo, 'x');
+  const cwdMarker = path.join(process.cwd(), 'x');
+  const prev = process.env.VERIFY_TASKS_GIT;
+  delete process.env.VERIFY_TASKS_GIT;
+  const probes = collectProbes(
+    { task_id: 'INJECT' },
+    { shas: ['abc1234;touch x'], branches: [';touch x'] },
+    { demo: repo },
+    { demo: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+  );
+  if (prev == null) delete process.env.VERIFY_TASKS_GIT;
+  else process.env.VERIFY_TASKS_GIT = prev;
+  const joined = probes.map((p) => p.cmd).join('\n');
+  assert.equal(joined.includes(';'), false, joined);
+  assert.equal(joined.includes('touch'), false, joined);
+  assert.equal(fs.existsSync(marker), false);
+  assert.equal(fs.existsSync(cwdMarker), false);
+  fs.rmSync(repo, { recursive: true, force: true });
+});
+
+test('no probe material skips the worker and a count file stays zero', () => {
+  const countFile = path.join(dir, 'worker-count.txt');
+  fs.writeFileSync(countFile, '0');
+  const a = cli(dir, bins, wrap, 'EMPTY\tseat--claude\tnone\tFalse\tops--claude\tNone\n', ['--jobs', '1'], { WORKER_COUNT_FILE: countFile });
+  assert.equal(a.r.status, 0, a.r.stderr);
+  assert.equal(a.rows[0].verdict, 'no_artifact');
+  assert.equal(a.rows[0].worker_spawned, false);
+  assert.equal(fs.readFileSync(countFile, 'utf8'), '0');
+  assert.equal(a.workerLines.some((l) => l.startsWith('EMPTY ')), false);
+});
+
+test('greeting-only worker output is bad_worker_output with raw_tail', () => {
+  const a = cli(dir, bins, wrap, 'GREET\tseat--claude\tall_judgment\tFalse\tops--claude\tNone\n', ['--jobs', '1']);
+  assert.equal(a.r.status, 0, a.r.stderr);
+  assert.equal(a.rows[0].verdict, 'cannot_verify');
+  assert.equal(a.rows[0].reason, 'bad_worker_output');
+  assert.equal(typeof a.rows[0].raw_tail, 'string');
+  assert.ok(a.rows[0].raw_tail.includes('I will look at this task now'), a.rows[0].raw_tail);
+  assert.ok(a.rows[0].raw_tail.includes('permission required'), a.rows[0].raw_tail);
 });
 

@@ -74,7 +74,7 @@
     {
       "id": "d-ef530b64",
       "expect": "refuse",
-      "reason": "tier 0",
+      "reason": "已有 hangar 路徑",
       "args": {
         "category": "money",
         "tier": "0",
@@ -112,7 +112,7 @@
     {
       "id": "d-ce3b6e93",
       "expect": "refuse",
-      "reason": "tier 1",
+      "reason": "已有 hangar 路徑",
       "args": {
         "category": "money",
         "tier": "1",

@@ -165,6 +165,7 @@ function scan(opts, cutoff) {
   const processLine = (line, pool, seat, laneFromFile) => {
     let o;
     try { o = JSON.parse(line); } catch { return; }
+    if (!o || typeof o !== 'object') return;
     const ts = typeof o.timestamp === 'string' ? Date.parse(o.timestamp) : NaN;
     if (!Number.isFinite(ts) || ts < cutoff) return;
     const model = o.message && o.message.model;

@@ -229,6 +229,8 @@ _REVIEW_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 # shellcheck source=lib/codeforge-collect.sh
 # Best-effort: a missing helper skips usage collect; it never changes the review result.
 [ -r "$_REVIEW_SELF_DIR/lib/codeforge-collect.sh" ] && . "$_REVIEW_SELF_DIR/lib/codeforge-collect.sh" || true
+# Unset TMPDIR defaults to the fast data disk when the host has one (never the small root fs; lib/fast-tmp.sh).
+[ -r "$_REVIEW_SELF_DIR/lib/fast-tmp.sh" ] && . "$_REVIEW_SELF_DIR/lib/fast-tmp.sh" && autopilot_fast_tmp_default || true
 # A TMPDIR that is set but missing is made before anything below uses it (BL-0336); a failure prints its reason and the run carries on.
 if declare -F runs_tmpdir_ensure >/dev/null 2>&1; then runs_tmpdir_ensure || true; fi
 # Startup retention prune of OUR OWN aged ${TMPDIR} residue (raw logs, prompt/out/err

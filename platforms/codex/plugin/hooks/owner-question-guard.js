@@ -184,7 +184,6 @@ function decide(input, opts = {}) {
   return { decision: 'block', reason: withPassLine(full, '依上一行修正回覆後再結束這個 turn') };
 }
 
-
 function main() {
   try {
     const guardOn = !rules.optedOut(rules.envBag(), rules.loadCfg());

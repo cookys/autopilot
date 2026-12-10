@@ -8,18 +8,16 @@
  *
  * 任一步失敗就停,印出失敗步驟與已完成步驟,exit 1。用法錯誤 exit 2。
  * 內文不可含 40 碼連續十六進位(守門會當憑證擋),只寫 12 碼前綴。
- * ledger 只 append,不 commit。
+ * ledger 只在給了 --ledger 時 append,不 commit。
  */
 'use strict';
 
 const fs = require('fs');
-const path = require('path');
 const { spawnSync } = require('child_process');
 
 const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/i;
 const PREFIX_RE = /^[0-9a-f]{7,40}$/i;
 const HEX40_RE = /[0-9a-f]{40}/i;
-const DEFAULT_LOG_DIR = path.join(require('os').homedir(), 'projects', 'pm', 'log');
 
 function defaultRunner(cmd, args) {
   const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 60000, maxBuffer: 16 * 1024 * 1024 });
@@ -63,15 +61,24 @@ function give(opts, ctx) {
   if (!PREFIX_RE.test(opts.sha)) { io.err('--sha 要 7 至 40 碼十六進位前綴'); return 2; }
   const executors = opts.executors.split(',').map((s) => s.trim()).filter(Boolean);
   if (!executors.length) { io.err('--executors 至少一個位址'); return 2; }
-  for (const k of ['task', 'branch', 'executors', 'scopeText']) {
-    if (/[\r\n]/.test(opts[k])) { io.err(`--${k.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase())} 不可含換行`); return 2; }
+  for (const to of executors) {
+    if (to.startsWith('-')) { io.err(`--executors 位址不可以 - 開頭: ${to}`); return 2; }
+  }
+  const ctrlFields = ['task', 'repo', 'sha', 'branch', 'executors', 'scopeText'];
+  if (opts.ledger != null) ctrlFields.push('ledger');
+  for (const k of ctrlFields) {
+    if (/[\u0000-\u001f\u007f]/.test(String(opts[k]))) {
+      io.err(`--${k.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase())} 不可含控制字元`);
+      return 2;
+    }
   }
   try {
     assertNo40Hex('--scope-text', opts.scopeText);
     assertNo40Hex('--branch', opts.branch);
   } catch (e) { io.err(e.message); return 2; }
+  if (/[\^~:?\\*[]|\.\.|@\{/.test(opts.branch)) { io.err('--branch 含不允許的修訂字元'); return 2; }
   const dry = !!opts.dryRun;
-  const ledger = opts.ledger || path.join(process.env.PM_LOG_DIR || DEFAULT_LOG_DIR, isoWeekFile(now()));
+  const ledger = opts.ledger || null;
 
   // 步驟 1:補全碼並核對與 origin/<branch> 的祖先關係(唯讀,dry-run 也執行)
   const S1 = '1 補全碼與祖先核對';
@@ -80,12 +87,11 @@ function give(opts, ctx) {
     const r = runner('git', ['-C', opts.repo, 'rev-parse', '--verify', '--quiet', `${opts.sha}^{commit}`]);
     full = r.stdout.trim();
     if (r.status !== 0 || !/^[0-9a-f]{40}$/.test(full)) return fail(done, S1, `前綴 ${opts.sha} 找不到或不唯一`, io);
-    const t = runner('git', ['-C', opts.repo, 'rev-parse', '--verify', '--quiet', `origin/${opts.branch}^{commit}`]);
+    const t = runner('git', ['-C', opts.repo, 'rev-parse', '--verify', '--quiet', `refs/remotes/origin/${opts.branch}^{commit}`]);
     const tip = t.stdout.trim();
     if (t.status !== 0 || !tip) return fail(done, S1, `找不到 origin/${opts.branch}`, io);
     const a = runner('git', ['-C', opts.repo, 'merge-base', '--is-ancestor', full, tip]);
-    const b = a.status === 0 ? a : runner('git', ['-C', opts.repo, 'merge-base', '--is-ancestor', tip, full]);
-    if (b.status !== 0) return fail(done, S1, `${full.slice(0, 12)} 與 origin/${opts.branch} 互非祖先(非純快轉)`, io);
+    if (a.status !== 0) return fail(done, S1, `${full.slice(0, 12)} 不是 origin/${opts.branch} 的祖先(非純快轉)`, io);
     done.push(`${S1} -> ${full.slice(0, 12)}`);
     io.out(`[1] ${full.slice(0, 12)} 與 origin/${opts.branch} 為祖先關係`);
   }
@@ -113,15 +119,17 @@ function give(opts, ctx) {
   }
   done.push(S3 + (dry ? '(dry-run)' : ''));
 
-  // 步驟 4:ledger append,不 commit
-  const S4 = '4 記 go ledger';
-  const line = `- ${isoMinute(now())} go ${opts.scopeText}(${full.slice(0, 12)} -> ${opts.branch}),單 ${opts.task},執行席 ${executors.join(',')}\n`;
-  if (dry) io.out(`[4] dry-run: append ${ledger}: ${line.trim()}`);
-  else {
-    try { fs.appendFileSync(ledger, line); } catch (e) { return fail(done, S4, e.message, io); }
-    io.out(`[4] 已 append ${ledger}(未 commit)`);
+  // 步驟 4:只有明確給 --ledger 才 append,不 commit
+  if (ledger) {
+    const S4 = '4 記 go ledger';
+    const line = `- ${isoMinute(now())} go ${opts.scopeText}(${full.slice(0, 12)} -> ${opts.branch}),單 ${opts.task},執行席 ${executors.join(',')}\n`;
+    if (dry) io.out(`[4] dry-run: append ${ledger}: ${line.trim()}`);
+    else {
+      try { fs.appendFileSync(ledger, line); } catch (e) { return fail(done, S4, e.message, io); }
+      io.out(`[4] 已 append ${ledger}(未 commit)`);
+    }
+    done.push(S4 + (dry ? '(dry-run)' : ''));
   }
-  done.push(S4 + (dry ? '(dry-run)' : ''));
   return 0;
 }
 
@@ -130,6 +138,7 @@ function reply(opts, ctx) {
   for (const k of ['task', 'to', 'text']) if (!opts[k]) { io.err(`缺少參數 --${k}`); return 2; }
   if (!ULID_RE.test(opts.task)) { io.err('--task 要 26 碼單號'); return 2; }
   if (/[\r\n]/.test(opts.to)) { io.err('--to 不可含換行'); return 2; }
+  if (opts.to.startsWith('-')) { io.err('--to 不可以 - 開頭'); return 2; }
   if (HEX40_RE.test(opts.text)) { io.err('--text 含 40 碼十六進位,請改用 12 碼前綴'); return 2; }
   const body = `${opts.task}\n${opts.text}`;
   if (opts.dryRun) { io.out(`dry-run: fleet send ${opts.to} <<\n${body}`); return 0; }

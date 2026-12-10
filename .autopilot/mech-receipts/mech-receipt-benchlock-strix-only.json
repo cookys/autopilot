@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-10-benchlock-strix-only.md@1cd86cfff7defdce75e4d215a2f3e303b6ef4d45#benchlock-strix-only",
+  "plan_base_sha": "1cd86cfff7defdce75e4d215a2f3e303b6ef4d45",
+  "trio_artifact": "trio-benchlock-strix-only.json",
+  "pm_ruling": "01M9FT3F01PHYWPJZ9BSGFQCX9",
+  "note": "PM ruling 01M9FT3F01PHYWPJZ9BSGFQCX9: one single-seat SHIP-AS-IS review (of f8c5c1917730d1e3bec31abf25742f86b1499a2c) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "benchlock-strix-only",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "f8c5c1917730d1e3bec31abf25742f86b1499a2c",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=bench_window_applies roster gate, bench_window_wait cap fallback and re-exec, scripts/lib and codex-mirror local-sandbox-endpoints.json, mirrored dispatch-hetero.sh, bench-window-yield cases (a)(b)(c)(d) plus standalone --wait-bench-window; evidence=applies() returns 1 with no output when the file is missing, the key is not an array, the name is absent, or a fallback re-exec is already marked, and returns 0 only for a case-insensitive bench_window_endpoints hit; loopback and bench_window_loopback branches are gone; on the cap it logs `bench-window: fallback after Ns from -> to`, exports fallback {from,to,waited_s}, re-execs the resolve-dispatch seat for the same role after excluding this endpoint and keeping prompt/branch, otherwise returns 75 with an explicit no-next-engine reason; both rosters initialize the key to []; mirror hunks match; tests cover unlisted, listed (including loopback URL), unreadable roster, and cap fallback with reverse assertions, using MAX_S 0 or 1 except the listed-wait probe which stops at the first wait line; conclusion=the frozen wait rule, cap fallback, tests, and allowed file scope are met and no concrete in-scope failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-SCb8Eb",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "329e97a49f486a64ec9bac4da2ac5a8d89c6b29dae49d58409f69d2ec6e71bfa",
+      "head_sha": "f8c5c1917730d1e3bec31abf25742f86b1499a2c"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "4271a1cd2bb0e5e3d156dbd11775390a47e9cc95",
+      "after": "1ae1f4d1b00cdf8207fbcb8153e0e768ee181564"
+    },
+    {
+      "path": "scripts/lib/local-sandbox-endpoints.json",
+      "mode": "100644",
+      "before": "ab41a31f54951ab68826897307980cf6a5e1baa7",
+      "after": "52c67534df3adcc23d708072d85bd8b7f115adc8"
+    }
+  ]
+}

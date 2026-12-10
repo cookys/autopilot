@@ -49,7 +49,7 @@ for cmd in 'true' ':' 'sleep 10' 'sleep 240; echo waited' 'while ! grep -q REVIE
   run_hook foreman-guard.js "$(bash_payload agent-1 "$cmd")"
   assert_eq 0 "$__RUN_EXIT" "poll '$cmd': exit 0"
   assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "poll '$cmd' denied"
-  assert_contains "$__RUN_STDOUT" 'run_in_background' "poll '$cmd' deny names the sanctioned wait"
+  assert_contains "$__RUN_STDOUT" 'fleet watch' "poll '$cmd' deny names the sanctioned wait"
 done
 # Liveness probe path: dispatch-status is never denied or warned; pid probes and a foreground sleep
 # stay denied, and the deny names dispatch-status as the sanctioned read.
@@ -94,7 +94,8 @@ export AUTOPILOT_SESSION_ID="$_fg_saved_sid"
 run_hook foreman-guard.js "$(bash_payload agent-1 'sleep 600; echo WAKE' true)"
 assert_eq "" "$__RUN_STDOUT" "background dead-man sleep is allowed"
 run_hook foreman-guard.js "$(bash_payload agent-1 'until grep -q DONE out.txt; do sleep 5; done' true)"
-assert_eq "" "$__RUN_STDOUT" "background until-loop is allowed"
+# bash-poll-loop (PM P0 01M9G8XFF5): a loop whose body sleeps is denied even in the background.
+assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "background until-loop with sleep is denied (bash-poll-loop)"
 # ordinary work is allowed
 run_hook foreman-guard.js "$(bash_payload agent-1 'git status --porcelain && npm test')"
 assert_eq "" "$__RUN_STDOUT" "ordinary Bash allowed"

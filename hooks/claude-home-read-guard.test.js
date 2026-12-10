@@ -583,6 +583,16 @@ test('home glob protections and session exception survive large-directory reads'
   denied(call('Read', { file_path: `${home}/.claude/.credentials.json` }));
 });
 
+test('absolute glob outside the config dir is allowed; home config globs stay denied', () => {
+  // HOME must not sit under the glob's literal prefix. The default test home is
+  // created in os.tmpdir(), which is that prefix, so the directory would not be disjoint.
+  const roots = { HOME: '/home/seats-twgame', AUTOPILOT_CLAUDE_HOME_ROOTS: '/home:/root' };
+  allowed(call('Bash', { command: 'rm -rf /fast/seats-twgame/tmp/tmpdir/grokprobe-*' }, roots));
+  allowed(call('Bash', { command: 'cat <<EOF\nrm -rf /fast/seats-twgame/tmp/tmpdir/grokprobe-*\nEOF' }, roots));
+  denied(call('Bash', { command: 'cat ~/.claude/settings.json' }, roots));
+  denied(call('Bash', { command: 'ls ~/.claude/*' }, roots));
+});
+
 test('large multi-segment disjoint glob fails closed promptly under traversal and time caps', (t) => {
   const big = path.join(cwd, 'multi-seg-big');
   for (let i = 0; i < 18; i++) {

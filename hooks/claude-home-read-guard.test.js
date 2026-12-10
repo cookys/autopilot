@@ -1039,3 +1039,28 @@ test('seat-scope g: narrowing keeps explicit config-dir globs, credential reads,
   denied(call('Bash', { command: `find ${home} -name x` }, LISTED));
   denied(call('Bash', { command: `find ${home} -name x -exec cat {} +` }, NOT_LISTED));
 });
+
+// Review own-seat-cred-descendant: the own config dir (and subdirs) is never readable as a directory; in-tree
+// globs, recursive readers and find -exec stay blocked. Single non-credential files and `ls` names stay allowed.
+test('seat-scope h: own config dir, in-tree globs and recursive readers are denied; single files and ls names allowed', () => {
+  const c = `${home}/.claude`;
+  fs.writeFileSync(path.join(c, '.credentials.json'), '{}\n');
+  fs.mkdirSync(path.join(c, 'projects', 'sub'), { recursive: true });
+  fs.writeFileSync(path.join(c, 'projects', 'sub', 'credentials.json'), '{}\n');
+  fs.writeFileSync(path.join(c, 'projects', 'own-note.jsonl'), '{}\n');
+  for (const command of [
+    `cat ${c}/.*`, `cat ${c}/*token*`, `cat ${c}/**/credentials.json`, `cat ${c}/projects/*/credentials.json`,
+    `grep -r x ${c}`, `rg x ${c}`, `find ${c} -exec cat {} +`, `find ${c} -name x -exec grep -r x {} +`,
+    `tar cf - ${c}`, `tar cf - ${c}/projects`, `cat ${c}`, `grep -r x ${c}/projects`, `ls -R ${c}`,
+    `cd ${c} && cat .*`, `cd ${c} && cat *token*`,
+  ]) denied(call('Bash', { command }, NOT_LISTED));
+  allowed(call('Bash', { command: `cat ${c}/projects/own-note.jsonl` }, NOT_LISTED));
+  allowed(call('Bash', { command: `cat ${c}/settings.json` }, NOT_LISTED));
+  allowed(call('Bash', { command: `ls ${c}/projects` }, NOT_LISTED));
+  allowed(call('Bash', { command: `ls ${c}` }, NOT_LISTED));
+});
+test('seat-scope i: find over the own home lists names only; it cannot read content or write files', () => {
+  allowed(call('Bash', { command: `find ${home} -name x -print` }, NOT_LISTED));
+  for (const command of [`find ${home} -name x -fprint /tmp/o`, `find ${home} -exec cat {} +`, `find ${home} -execdir cat {} ;`, `find ${home} -ok cat {} ;`])
+    denied(call('Bash', { command }, NOT_LISTED));
+});

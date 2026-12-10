@@ -273,14 +273,20 @@ function redlineAccounts() {
   } catch { /* unreadable list: fail closed below */ }
   return ['*'];
 }
-function ownSeatConfigRead(p, write) {
+function ownSeatConfigRead(p, write, namesOnly = false) {
   if (write || isUnresolvedPath(p)) return false;
   const home = realOrLexical(process.env.HOME || require('node:os').homedir());
   const accounts = redlineAccounts();
   if (accounts.includes('*') || accounts.includes(path.basename(home))) return false;
   const cfg = realOrLexical(path.join(home, '.claude'));
   if (p !== cfg && !p.startsWith(cfg + path.sep)) return false;
-  return !path.relative(cfg, p).split(path.sep).some((seg) => CRED_NAME.test(seg));
+  if (path.relative(cfg, p).split(path.sep).some((seg) => CRED_NAME.test(seg))) return false;
+  // An existing directory (the config dir itself or a subdirectory) is never a plain readable file: recursive
+  // readers, in-tree globs (credential-named descendants) and tar/grep -r all start from it. Only a non-recursive
+  // `ls` (names only, namesOnly) may name it.
+  let isDir = false;
+  try { isDir = fs.statSync(p).isDirectory(); } catch { /* absent: treated as a file path */ }
+  return isDir ? namesOnly : true;
 }
 // find over the unlisted seat's own home that only prints names (no -exec/-ok/-fprint*, which could read content).
 function ownSeatHomeNamesOnly(p, ws) {
@@ -611,12 +617,12 @@ function ownProjectRoots(payload) {
   }
   return dirs.map((d) => path.join(home, '.claude', 'projects', d.replace(/[^a-zA-Z0-9]/g, '-')));
 }
-function targetDecision(raw, payload, { write = false, hooksRead = true, homes = null, cfgDirs = null, resolved = false, variant = false, home = null } = {}) {
+function targetDecision(raw, payload, { write = false, hooksRead = true, homes = null, cfgDirs = null, resolved = false, variant = false, home = null, namesOnly = false } = {}) {
   if (typeof raw !== 'string' || !raw) return null;
   if (!resolved && !variant) {
     if (opaqueAdjacentProtected(raw)) return raw;
     for (const v of expandArgVariants(raw, home)) {
-      const hit = targetDecision(v, payload, { write, hooksRead, homes, cfgDirs, home, variant: true });
+      const hit = targetDecision(v, payload, { write, hooksRead, homes, cfgDirs, home, namesOnly, variant: true });
       if (hit) return hit;
     }
     return null;
@@ -626,7 +632,7 @@ function targetDecision(raw, payload, { write = false, hooksRead = true, homes =
   const resolvedHomes = homes || protectedHomes();
   const root = configRoot(p, resolvedHomes, cfgDirs);
   if (!root) return null;
-  if (ownSeatConfigRead(p, write)) return null;
+  if (ownSeatConfigRead(p, write, namesOnly)) return null;
   const mode = process.env.AUTOPILOT_CLAUDE_HOME_EXCEPTION;
   for (const own of ownProjectRoots(payload)) {
     if (exceptionAllows(p, own, write, mode)) return null;
@@ -855,7 +861,7 @@ function globReachesConfig(pattern, root, homes, payload = null, targetOpts = un
   for (const cfg of cfgDirs) {
     if (!cfg.startsWith(curPrefix)) continue;
     // The own seat config dir is readable; the entry walk below still denies credential-named matches and writes.
-    if (!targetOpts?.write && ownSeatConfigRead(cfg, false)) continue;
+    if (!targetOpts?.write && ownSeatConfigRead(cfg, false, Boolean(targetOpts?.namesOnly))) continue;
     const rel = path.relative(cur, cfg).split('/').filter(Boolean);
     if (globPathCanReach(rest, rel, descend)) return true;
   }
@@ -1502,7 +1508,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         if (/^(?:\d*[<>])/.test(arg)) continue;
         if (arg === '<' || arg === '>' || arg === '>>' || arg === '2>' || arg === '<<<') continue;
         if (opaqueAdjacentProtected(arg)) return arg;
-        const opts = { write, hooksRead: HOOKS_READ_SAFE.has(cmd), descend, deadline, variant: true };
+        const opts = { write, hooksRead: HOOKS_READ_SAFE.has(cmd), descend, deadline, variant: true, namesOnly: cmd === 'ls' && !descend };
         for (const variant of expandArgVariants(arg)) {
           const target = HAS_GLOB.test(variant)
             ? (globReachesConfig(variant, cwd, homes, { ...payload, cwd }, opts) ? expand(variant, cwd) : null)

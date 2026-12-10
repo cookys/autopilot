@@ -21,12 +21,8 @@ Work stops only at acceptance (global "Done = used"; when to stop midway: global
 - XS 修正（單檔、約 20 行內、含測試）由本席直接改並在 fleet 單記一行，不派外部引擎；同一件事失敗兩次就換方法或換引擎。
 - 隨時至少保留兩件可以直接開工的工作。手上這件卡住或做完時，下一件要已經準備好（預檢已通過）。
 - 要 go 的時候，同一時間把下一件準備好，不要空等。內部換版的 go 跟 PM 要，先跑 canary，再全面換。
-- KR 和觀察期只量測，不擋上線。計畫要寫上上線日和 fleet 單號，不能一放好幾週。
 - 卡住時只回報一次，附上建議，回報對象是 PM 或你的 lead。在等別人時，寫上帶型別的 waiting_on（等哪張單、哪張卡、哪個人的哪則訊息）。
-- 單狀態照實寫（診斷 01M95V1KE4）：在做的單用 `task_progress running`，不用 `task_result in_progress`（會停成空 waiting）；開 subagent 當回合跑 `fleet child start`；被等的單過時就當場改，不掛在作廢的 go 上。
-- 自己開出去的未結單（PM 01M9GKAEBT，操作員 ask a-e40fe978）逐張只有四種處置，當回合執行：過時→取消寫原因；被取代或重疊→取消並指向留下的那張；做完→`fleet task done-when <id> attach <n> <ref>` 掛證據再 accept；沒做完→退回執行，單上收成一句「只差哪一步、交哪個讀數」。
-- 不准：催對方補標籤、分類或等待說明；改交期拖著；換狀態當作處理過；為了數字叫人批次交件。
-- 開單前先查自己同題的未結單（`fleet tasks --all --open-only --requester`），有就加進那張不另開；新開的單至少一條機器查得了的完成條件。
+- 單狀態、未結單處置、禁止事項、開單查同題、KR：見 [`docs/dev/how-we-work.md`](docs/dev/how-we-work.md)。
 
 ## Worktree and branch hygiene
 - **先確認分支再動手**：每次開始編輯前，以及恢復 session 或切換情境之後，先跑 `git status` 和 `git branch --show-current`，確認自己在對的分支和對的 worktree。

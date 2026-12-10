@@ -201,7 +201,22 @@ function tapStdinOnce() {
 // AUTOPILOT_GUARD_STATS=<file>|off; default ${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/guard-stats.jsonl.
 // Test runs (AUTOPILOT_TEST_RUN_GUARD=1) record only when the file is named explicitly.
 const REPORT_AFTER_DAYS = 14;
+const DEFAULT_STATS_MAX_BYTES = 20 * 1024 * 1024;
 const RESULTS = ['allow', 'warn', 'rewrite', 'ask', 'block', 'error'];
+
+function statsMaxBytes(env = process.env) {
+  const raw = envVar(env, 'AUTOPILOT_GUARD_STATS_MAX_BYTES');
+  if (!raw) return DEFAULT_STATS_MAX_BYTES;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : DEFAULT_STATS_MAX_BYTES;
+}
+
+function rotateStatsIfNeeded(file, maxBytes) {
+  try {
+    const st = fs.statSync(file);
+    if (st.isFile() && st.size > maxBytes) fs.renameSync(file, `${file}.1`);
+  } catch { /* rotation error must never break the hook */ }
+}
 
 function statsPath(env = process.env) {
   const o = envVar(env, 'AUTOPILOT_GUARD_STATS');
@@ -216,6 +231,7 @@ function recordStat(hook, result, seconds, env = process.env, fields = null) {
     const file = statsPath(env);
     if (!file) return;
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    rotateStatsIfNeeded(file, statsMaxBytes(env));
     const meta = fields && typeof fields === 'object' ? fields : null;
     const session = clip(meta && meta.session);
     const tool = clip(meta && meta.tool);

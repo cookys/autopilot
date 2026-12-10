@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
-const { logDecision } = require('../_shared/hook-log');
+const { logDecision, recordStat } = require('../_shared/hook-log');
 const HOOKS = path.join(__dirname, '..');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-log-'));
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -251,4 +251,24 @@ test('negative control: malformed or extra-key digest never leaks content in log
   const rows = lines(f);
   assert.deepStrictEqual(rows[0].digest, { sha16: '0123456789abcdef', len: 12 });
   assert.strictEqual(rows[1].digest, undefined);
+});
+
+test('recordStat rotates guard-stats.jsonl to .1 when size exceeds AUTOPILOT_GUARD_STATS_MAX_BYTES', () => {
+  const dir = fs.mkdtempSync(path.join(tmp, 'rotate-'));
+  const file = path.join(dir, 'guard-stats.jsonl');
+  const oldContent = `${'x'.repeat(199)}\n`;
+  assert.strictEqual(Buffer.byteLength(oldContent, 'utf8'), 200);
+  fs.writeFileSync(file, oldContent);
+
+  recordStat('depth0-delegate-gate', 'allow', 0.01, {
+    AUTOPILOT_GUARD_STATS: file,
+    AUTOPILOT_GUARD_STATS_MAX_BYTES: '100',
+  });
+
+  assert.strictEqual(fs.readFileSync(`${file}.1`, 'utf8'), oldContent);
+  const fresh = fs.readFileSync(file, 'utf8');
+  assert.ok(fresh.length > 0 && fresh.length < 200, `expected fresh small file, got ${fresh.length} bytes`);
+  const parsed = JSON.parse(fresh.trim());
+  assert.strictEqual(parsed.hook, 'depth0-delegate-gate');
+  assert.strictEqual(parsed.result, 'allow');
 });

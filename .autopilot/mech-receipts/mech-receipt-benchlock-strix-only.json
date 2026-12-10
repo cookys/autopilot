@@ -3,13 +3,13 @@
   "plan_base_sha": "1cd86cfff7defdce75e4d215a2f3e303b6ef4d45",
   "trio_artifact": "trio-benchlock-strix-only.json",
   "pm_ruling": "01M9FT3F01PHYWPJZ9BSGFQCX9",
-  "note": "PM ruling 01M9FT3F01PHYWPJZ9BSGFQCX9: one single-seat SHIP-AS-IS review (of b574adb651d242f7d71cd5ef69e9c0ee2fe6ac7e) counts as implements.",
+  "note": "PM ruling 01M9FT3F01PHYWPJZ9BSGFQCX9: one single-seat SHIP-AS-IS review (of c3732ff3b610797497b08353efbe665b2adc3d01) counts as implements.",
   "impl_review": {
     "reviewer": "grok/grok-4.7",
     "verdict": "implements",
     "mechanism_id": "benchlock-strix-only",
     "source_verdict": "SHIP-AS-IS",
-    "source_head_sha": "b574adb651d242f7d71cd5ef69e9c0ee2fe6ac7e",
+    "source_head_sha": "c3732ff3b610797497b08353efbe665b2adc3d01",
     "review_verbatim": {
       "runner": "grok",
       "model": "grok-4.7",
@@ -17,14 +17,14 @@
       "verdict": "SHIP-AS-IS",
       "findings": "none",
       "findings_list": [],
-      "no_finding_proof": "checked=hooks/tests/run.sh plus both dispatch-hetero.sh bench-window paths; cn-model-dispatch-gate check() and scripts/cn-model-dispatch-gate.test.js f7; first_request_at_ms in both endpoint-probe.sh/.js and run_worker; explicit --model pin in both dispatch-hetero.sh copies and both endpoint-probe.js copies, with the reverse mutants in hooks/tests/explicit-model-preprobe.test.sh; evidence=run.sh's --wait-bench-window invocation is removed and the yield test rejects that flag and a bench exit 75; check() returns allowed:true after the loopback/LAN host check and f7 asserts allowed true for both; armFirstRequestNote() runs before req.end() and the parent prints first_request_at_ms from DISPATCH_START_MS before the ack, while run_worker still notes when no probe is sent; MODEL_SUPPLIED=1 passes pin, the strict branch returns ok without served_model, and the mutant that drops that return rewrites to ids[0]; conclusion=the four required fixes match the frozen spec and no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-ZAQorm",
+      "no_finding_proof": "checked=redispatch_cloud_default_busy deny/opt-in, hetero_endpoint_cloud_fallback deny/opt-in, pace_cloud_fallback deny/opt-in, shed cloud deny/opt-in, finish_ok actual_engine JSON fields, and both platforms/codex mirrors; evidence=no-flag redispatch and pace call exit 1 after an engine_unavailable: line while the not-applicable guards still return 1, hetero deny still returns 1 on the path whose test already expects rc 1 and now asserts that prefix, opt-in hetero/redispatch/shed/pace printf actual_engine: before exec or the result JSON, finish_ok reads o.runner and o.model from the same $json object (resolve-dispatch-role-defaults 7/7, including the haiku actual_engine prefix and engine_unavailable deny), shed run showed actual_engine: codex/, forbidden gate files are untouched; conclusion=the three MUST-FIX items are met and no in-scope fail-open or mismatched engine line remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-wiaprh",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",
       "claude_home_deny_hits": 0,
-      "diff_sha256": "ea158eaea66949207f35d7de1456cf1bc560c1cf267d30ff36debfa3fe88fee3",
-      "head_sha": "b574adb651d242f7d71cd5ef69e9c0ee2fe6ac7e"
+      "diff_sha256": "c58d77242ebebadcb4e4b3ab87f6d9be1d9803f33c1aa61c65dea12d6dac19c8",
+      "head_sha": "c3732ff3b610797497b08353efbe665b2adc3d01"
     },
     "policy_version": 2
   },
@@ -32,68 +32,14 @@
     {
       "path": "scripts/dispatch-hetero.sh",
       "mode": "100755",
-      "before": "1ae1f4d1b00cdf8207fbcb8153e0e768ee181564",
-      "after": "365f1259a18ea2004771f3f52b6af4b3134237bf"
+      "before": "365f1259a18ea2004771f3f52b6af4b3134237bf",
+      "after": "4095f384ea8741bfb6fe1a85159284dfcd78d0ec"
     },
     {
-      "path": "scripts/lib/cn-model-dispatch-gate.js",
-      "mode": "100644",
-      "before": "5eaec4ac446a3fb6a0f0cf679f2d96a9365fba37",
-      "after": "6d7cd8f8d1feef7a30f6ddb8250096407cd4592b"
-    },
-    {
-      "path": "scripts/lib/data-class-policy.js",
-      "mode": "100644",
-      "before": "188cc7a5478c4c14507b6b0788cfc0cee2eabfd4",
-      "after": "9755ab1e0dfe92b7068b2d7bd427abe3f6d87e2c"
-    },
-    {
-      "path": "scripts/lib/dispatch-command.js",
-      "mode": "100644",
-      "before": "d44ad966d9315004f35294339100dedf7005c652",
-      "after": "bf248cdc7033f02fd8524fef410343293113aec1"
-    },
-    {
-      "path": "scripts/lib/endpoint-probe.js",
+      "path": "scripts/resolve-dispatch.sh",
       "mode": "100755",
-      "before": "d598c8d1fed14cc94635a1f8a786f26b78adb939",
-      "after": "13342654232d4aa34f7466e79c95388e15cad297"
-    },
-    {
-      "path": "scripts/lib/endpoint-probe.sh",
-      "mode": "100644",
-      "before": "f893218b053180f9070b31f332f1cf2e589e2986",
-      "after": "858ca7a7373b1a64167d4f6a2fdecad7a045e569"
-    },
-    {
-      "path": "scripts/lib/launch-decision.js",
-      "mode": "100644",
-      "before": "ca012cf4dbb8212a3b7980ffeefbe4fb0e73243c",
-      "after": "560130cbba96eb3b1979ad479fa3b0dc95fa4762"
-    },
-    {
-      "path": "scripts/lib/local-sandbox-endpoint.sh",
-      "mode": "100644",
-      "before": "2f68ebc75526858fcd1f2bde9369a2e16300b18b",
-      "after": "4c675e62dc86fdc85c95f4def8f992cacc16c30f"
-    },
-    {
-      "path": "scripts/lib/local-sandbox-endpoints.json",
-      "mode": "100644",
-      "before": "52c67534df3adcc23d708072d85bd8b7f115adc8",
-      "after": "3d3686aa20eb19a8468a0513feaac0f61187ef33"
-    },
-    {
-      "path": "scripts/lib/local-sandbox-roster.js",
-      "mode": "100644",
-      "before": null,
-      "after": "0605f904ac79fa65a9407f84a5b34fb84d4c730f"
-    },
-    {
-      "path": "scripts/lib/routing-table.js",
-      "mode": "100644",
-      "before": "14c6b6749588680c9693ce1ca6b0136f6f7014b1",
-      "after": "16f2fe9dd9ad0413e38e39679d3e91154d57b756"
+      "before": "627cbe9b8840116828a5d9cccebdfbeecffaa8bf",
+      "after": "f520eadf73f55a9b267eab10403afeb4967990ee"
     }
   ]
 }

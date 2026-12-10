@@ -31,7 +31,8 @@ const ENGINES = {
   '27b': { runner: 'cc-shim', model: 'qwen-local', endpoint: 'qwen_local' },
 };
 
-const EQ_PHRASE = /班車讀回通過|live\s*==\s*tip/;
+const EQ_PHRASE = /班車讀回通過|live\s*==\s*tip/i;
+const VERDICTS = new Set(['verified', 'not_met', 'cannot_verify', 'no_artifact']);
 
 function usage() {
   return [
@@ -137,6 +138,10 @@ function versionEqualityOnly(evidence) {
 
 function enforceVerdict(parsed) {
   const verdict = parsed && parsed.verdict;
+  if (!VERDICTS.has(verdict)) {
+    const base = parsed && typeof parsed === 'object' ? parsed : {};
+    return { ...base, verdict: 'cannot_verify', reason: 'bad_worker_output' };
+  }
   if (verdict === 'verified') {
     const evidence = Array.isArray(parsed.evidence) ? parsed.evidence : [];
     if (evidence.length < 1 || evidence.some((e) => !e || !e.cmd || !e.output_summary)) {
@@ -172,7 +177,7 @@ function extractJsonObject(text) {
         if (depth === 0) {
           try {
             const obj = JSON.parse(s.slice(i, j + 1));
-            if (obj && typeof obj === 'object' && obj.verdict) found = obj;
+            if (obj && typeof obj === 'object' && VERDICTS.has(obj.verdict)) found = obj;
           } catch { /* keep scanning */ }
           break;
         }
@@ -253,6 +258,7 @@ function fleetSync(args, input) {
 function gitRevParse(repoPath) {
   const bin = process.env.VERIFY_TASKS_GIT || 'git';
   const r = spawnSync(bin, ['-C', repoPath, 'rev-parse', 'HEAD'], { encoding: 'utf8' });
+  if (r.status !== 0) return '';
   return (r.stdout || '').trim();
 }
 
@@ -310,9 +316,11 @@ function applyActions(actions, evidenceText) {
     if (argv[0] === 'upload') input = evidenceText;
     const r = fleetSync(argv, input);
     ran.push({ argv, status: r.status });
+    if (r.error || r.status !== 0) break;
     if (argv[0] === 'upload') {
-      const ref = (r.stdout || '').trim().split(/\s+/).pop();
-      if (ref) blob = ref;
+      const ref = (r.stdout || '').trim().split(/\s+/).filter(Boolean).pop();
+      if (!ref) break;
+      blob = ref;
     }
   }
   return ran;
@@ -339,7 +347,7 @@ function runWorker(launch, promptFile, timeoutSec) {
   return new Promise((resolve) => {
     const child = spawn(launch.bin, launch.args, {
       env: { ...process.env, ...launch.env },
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['pipe', 'pipe', 'pipe'],
     });
     let out = '';
     let err = '';
@@ -359,14 +367,31 @@ function runWorker(launch, promptFile, timeoutSec) {
       clearTimeout(timer);
       resolve({ out, err, timedOut, code });
     });
-    if (launch.runner === 'cc-shim' && promptFile) {
-      /* prompt is on VERIFY_TASKS_PROMPT_FILE; grok reads --prompt-file itself */
-    }
+    try {
+      if (launch.runner === 'cc-shim' && promptFile) child.stdin.end(fs.readFileSync(promptFile));
+      else child.stdin.end();
+    } catch { /* stdin already closed */ }
   });
+}
+
+function closedRecord(row, verdict, reason) {
+  return {
+    task_id: row.task_id,
+    seat: row.seat,
+    requester: row.requester,
+    verdict,
+    reason,
+    worker_spawned: false,
+    needs_pm_accept: false,
+    planned: [],
+  };
 }
 
 async function verifyOne(row, opts) {
   const show = fleetSync(['task', 'show', row.task_id, '--json']);
+  if (show.error || show.status !== 0) {
+    return closedRecord(row, 'cannot_verify', 'task_show_failed');
+  }
   const task = parseTaskShow(show.stdout || '');
   if (task.requester && !row.requester) row.requester = String(task.requester);
   const artifacts = artifactsFromTask(task);
@@ -388,6 +413,9 @@ async function verifyOne(row, opts) {
   const promptFile = path.join(scratch, 'prompt.txt');
   fs.writeFileSync(promptFile, workerPrompt(row, task, artifacts, live));
   const ep = resolveEndpoint(ENGINES[opts.engine].endpoint);
+  if (ENGINES[opts.engine].endpoint && !ep.baseUrl && !process.env.VERIFY_TASKS_WORKER) {
+    return closedRecord(row, 'cannot_verify', 'endpoint_unresolved');
+  }
   const launch = buildReadonlyRunner({
     engine: opts.engine,
     promptFile,
@@ -468,6 +496,7 @@ async function main(argv) {
 module.exports = {
   parseArgs, parseList, parseTaskShow, artifactsFromTask, versionEqualityOnly,
   enforceVerdict, buildReadonlyRunner, planActions, ENGINES, extractJsonObject,
+  applyActions, gitRevParse,
 };
 
 if (require.main === module) {

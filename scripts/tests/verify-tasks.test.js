@@ -8,7 +8,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const script = path.join(__dirname, '..', 'verify-tasks.js');
-const { enforceVerdict, artifactsFromTask, buildReadonlyRunner } = require(script);
+const { enforceVerdict, artifactsFromTask, buildReadonlyRunner, extractJsonObject, applyActions, gitRevParse } = require(script);
 
 function test(name, fn) {
   try {
@@ -73,11 +73,17 @@ const fs = require('fs');
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.FLEET_LOG, args.join(' ') + '\\n');
 if (args[0] === 'task' && args[1] === 'show') {
+  if (args[2] === 'SHOWFAIL') process.exit(1);
   const p = process.env.SHOW_DIR + '/' + args[2] + '.json';
   process.stdout.write(fs.readFileSync(p, 'utf8'));
   process.exit(0);
 }
-if (args[0] === 'upload') { process.stdout.write('blob-ref-1\\n'); process.exit(0); }
+if (args[0] === 'upload') {
+  if (process.env.UPLOAD_MODE === 'fail') process.exit(1);
+  if (process.env.UPLOAD_MODE === 'empty') process.exit(0);
+  process.stdout.write('blob-ref-1\\n');
+  process.exit(0);
+}
 process.exit(0);
 `);
   const worker = path.join(dir, 'worker.js');
@@ -87,7 +93,7 @@ const args = process.argv.slice(2);
 let prompt = '';
 const i = args.indexOf('--prompt-file');
 if (i >= 0) prompt = fs.readFileSync(args[i + 1], 'utf8');
-else if (process.env.VERIFY_TASKS_PROMPT_FILE) prompt = fs.readFileSync(process.env.VERIFY_TASKS_PROMPT_FILE, 'utf8');
+else prompt = fs.readFileSync(0, 'utf8');
 const id = (prompt.match(/TASK (\\S+)/) || [])[1] || '';
 fs.appendFileSync(process.env.WORKER_LOG, id + ' ' + Date.now() + '\\n');
 if (id === 'TIMEOUT') {
@@ -133,7 +139,7 @@ function wrappers(dir, bins) {
   return { fleetBin, workerBin, gitBin };
 }
 
-function cli(dir, bins, wrap, listText, extra) {
+function cli(dir, bins, wrap, listText, extra, extraEnv) {
   const list = path.join(dir, `list-${Date.now()}-${Math.random().toString(16).slice(2)}.tsv`);
   const out = path.join(dir, `out-${Date.now()}-${Math.random().toString(16).slice(2)}.jsonl`);
   const fleetLog = path.join(dir, 'fleet.log');
@@ -154,6 +160,7 @@ function cli(dir, bins, wrap, listText, extra) {
       FLEET_LOG: fleetLog,
       WORKER_LOG: workerLog,
       SHOW_DIR: bins.showDir,
+      ...(extraEnv || {}),
     },
   });
   const rows = fs.readFileSync(out, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
@@ -205,5 +212,104 @@ test('--jobs runs workers in parallel', () => {
   const times = c.workerLines.map((l) => Number(l.split(' ')[1]));
   assert.ok(Math.abs(times[0] - times[1]) < 300, `starts ${times.join(',')}`);
   assert.equal(c.writes.length, 0);
+});
+
+test('uppercase LIVE == TIP is version_equality_only and unknown verdicts are rejected', () => {
+  const upper = enforceVerdict({
+    verdict: 'verified',
+    evidence: [{ cmd: 'git rev-parse', output_summary: 'LIVE == TIP', at: '2026-01-01T00:00:00Z' }],
+  });
+  assert.equal(upper.verdict, 'not_met');
+  assert.equal(upper.reason, 'version_equality_only');
+  const bad = enforceVerdict({ verdict: 'ship_it', evidence: [] });
+  assert.equal(bad.verdict, 'cannot_verify');
+  assert.equal(bad.reason, 'bad_worker_output');
+  assert.equal(extractJsonObject('noise {"verdict":"ship_it"} tail'), null);
+  const kept = extractJsonObject('{"verdict":"not_met","reason":"x"}');
+  assert.equal(kept.verdict, 'not_met');
+});
+
+test('cc-shim delivers the prompt on stdin', () => {
+  const a = cli(dir, bins, wrap, 'OK\tseat--claude\tall_judgment\tFalse\tops--claude\tNone\n', ['--jobs', '1', '--engine', 'qwen4']);
+  assert.equal(a.r.status, 0, a.r.stderr);
+  assert.equal(a.rows[0].verdict, 'verified');
+  assert.equal(a.rows[0].worker_spawned, true);
+  assert.ok(a.workerLines.some((l) => l.startsWith('OK ')), a.workerLines.join('|'));
+});
+
+test('applyActions aborts on upload failure and on an empty upload ref', () => {
+  const fail = cli(dir, bins, wrap, 'OK\tseat--claude\tall_judgment\tFalse\tops--claude\tNone\n', ['--jobs', '1', '--apply'], { UPLOAD_MODE: 'fail' });
+  assert.equal(fail.r.status, 0, fail.r.stderr);
+  assert.deepEqual(fail.writes, ['upload --stdin']);
+  const empty = cli(dir, bins, wrap, 'OK\tseat--claude\tall_judgment\tFalse\tops--claude\tNone\n', ['--jobs', '1', '--apply'], { UPLOAD_MODE: 'empty' });
+  assert.deepEqual(empty.writes, ['upload --stdin']);
+  const ok = cli(dir, bins, wrap, 'OK\tseat--claude\tall_judgment\tFalse\tops--claude\tNone\n', ['--jobs', '1', '--apply']);
+  assert.ok(ok.writes.includes('upload --stdin'));
+  assert.ok(ok.writes.some((l) => l.includes('attach') && l.includes('blob-ref-1')), ok.writes.join('|'));
+  assert.ok(ok.writes.some((l) => l.startsWith('task result ')));
+  const prevFleet = process.env.VERIFY_TASKS_FLEET;
+  process.env.VERIFY_TASKS_FLEET = wrap.fleetBin;
+  process.env.FLEET_LOG = path.join(dir, 'fleet-unit.log');
+  process.env.UPLOAD_MODE = 'fail';
+  fs.writeFileSync(process.env.FLEET_LOG, '');
+  const ran = applyActions([
+    { argv: ['upload', '--stdin'] },
+    { argv: ['task', 'result', 'OK', 'done'], stdin: 'x' },
+  ], 'evidence');
+  assert.equal(ran.length, 1);
+  assert.notEqual(ran[0].status, 0);
+  if (prevFleet == null) delete process.env.VERIFY_TASKS_FLEET;
+  else process.env.VERIFY_TASKS_FLEET = prevFleet;
+  delete process.env.UPLOAD_MODE;
+});
+
+test('fleet task show failure is cannot_verify and gitRevParse drops non-zero status', () => {
+  const a = cli(dir, bins, wrap, 'SHOWFAIL\tseat--claude\tall_judgment\tFalse\tops--claude\tNone\n', ['--jobs', '1']);
+  assert.equal(a.r.status, 0, a.r.stderr);
+  assert.equal(a.rows[0].verdict, 'cannot_verify');
+  assert.equal(a.rows[0].reason, 'task_show_failed');
+  assert.equal(a.rows[0].worker_spawned, false);
+  assert.equal(a.workerLines.length, 0);
+  const badGit = path.join(dir, 'git-bad.js');
+  fs.writeFileSync(badGit, 'process.stdout.write("deadbeef\\n"); process.exit(1);\n');
+  const badBin = path.join(dir, 'git-bad-bin');
+  fs.writeFileSync(badBin, `#!/bin/sh\nexec "${process.execPath}" "${badGit}" "$@"\n`);
+  fs.chmodSync(badBin, 0o755);
+  const prev = process.env.VERIFY_TASKS_GIT;
+  process.env.VERIFY_TASKS_GIT = badBin;
+  assert.equal(gitRevParse('/repos/autopilot'), '');
+  process.env.VERIFY_TASKS_GIT = wrap.gitBin;
+  assert.equal(gitRevParse('/repos/autopilot'), 'abc1234');
+  if (prev == null) delete process.env.VERIFY_TASKS_GIT;
+  else process.env.VERIFY_TASKS_GIT = prev;
+});
+
+test('qwen4 with no resolved base url does not spawn a worker', () => {
+  const list = path.join(dir, 'list-ep.tsv');
+  const out = path.join(dir, 'out-ep.jsonl');
+  const fleetLog = path.join(dir, 'fleet-ep.log');
+  const workerLog = path.join(dir, 'worker-ep.log');
+  fs.writeFileSync(list, 'OK\tseat--claude\tall_judgment\tFalse\tops--claude\tNone\n');
+  fs.writeFileSync(fleetLog, '');
+  fs.writeFileSync(workerLog, '');
+  const r = spawnSync(process.execPath, [script, '--list', list, '--out', out, '--engine', 'qwen4', '--repos', 'autopilot=/repos/autopilot', '--jobs', '1'], {
+    encoding: 'utf8',
+    env: {
+      PATH: '/usr/bin:/bin',
+      HOME: dir,
+      TMPDIR: dir,
+      VERIFY_TASKS_FLEET: wrap.fleetBin,
+      VERIFY_TASKS_GIT: wrap.gitBin,
+      FLEET_LOG: fleetLog,
+      WORKER_LOG: workerLog,
+      SHOW_DIR: bins.showDir,
+    },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const row = JSON.parse(fs.readFileSync(out, 'utf8').trim());
+  assert.equal(row.verdict, 'cannot_verify');
+  assert.equal(row.reason, 'endpoint_unresolved');
+  assert.equal(row.worker_spawned, false);
+  assert.equal(fs.readFileSync(workerLog, 'utf8'), '');
 });
 

@@ -146,10 +146,6 @@ cat >"$DRIVER" <<EOS
 #!/usr/bin/env bash
 set -uo pipefail
 . "$FUNCS"
-if [ "\${AUTOPILOT_BENCH_WINDOW_FELL_BACK:-}" = 1 ]; then
-  printf '%s\n' "\$AUTOPILOT_HETERO_FELL_BACK_JSON"
-  exit 0
-fi
 export HOME="$HOME" CLAUDE_CONFIG_DIR="$TEST_TMP/claude-cfg"
 mkdir -p "\$CLAUDE_CONFIG_DIR"
 export AUTOPILOT_RESOLVE_DISPATCH="$REPO_ROOT/scripts/resolve-dispatch.sh"
@@ -204,26 +200,84 @@ assert_eq "$?" 0 "(d) unreadable roster does not wait"
 assert_contains "$(cat "$derr")" "bench-window-skipped" "(d) driver skipped the wait"
 assert_not_contains "$(cat "$derr")" "bench-window:" "(d) unreadable roster prints no bench-window line"
 assert_not_contains "$(cat "$LOG")" "lock list" "(d) unreadable roster never queries the lock"
-# (c) listed, still held at the cap (0s): fallback line and JSON from/to/waited_s.
-# Reverse of exit 75 and "still held".
+# (c) listed, still held at the cap (0s): the real re-exec's result JSON carries fallback,
+# and the next engine is started with the original --prompt-file and --branch.
+# Reverse of fallback-reexec-incomplete: delete ORIG_ARGS=("$@") (top of dispatch-hetero.sh
+# and the copy just before the parse loop) and the runner argv loses --prompt-file/--branch.
+# Reverse of fallback-json-unrecorded: drop the AUTOPILOT_HETERO_FELL_BACK_JSON export in
+# bench_window_wait and the result line has no .fallback object.
+printf '%s\n' '{"bench_window_endpoints":["TESTEP"]}' >"$ROSTER"
 held_json >"$STATE"; : >"$LOG"
+C_PROMPT="$TEST_TMP/c-prompt.txt"
+C_BRANCH="feat/bench-fb-$RANDOM"
+C_ARGV="$TEST_TMP/c-reexec.argv"
+C_ENV="$TEST_TMP/c-bash-env.sh"
+printf '%s\n' "Fleet-Task: 01M9BB6PEJXW8TJTXASDCM3YF6" "say ok" >"$C_PROMPT"
+# exec "$0" replaces the process, so the re-exec argv is recorded from BASH_ENV
+# (sourced by the next bash before the script body). The grok stub records its own argv.
+cat >"$C_ENV" <<EOF
+if [ "\${AUTOPILOT_BENCH_WINDOW_FELL_BACK:-}" = 1 ]; then
+  printf '%s\\n' "\$*" >>"$C_ARGV"
+fi
+EOF
+STUB_GROK_C="$TEST_TMP/grok-fb"
+cat >"$STUB_GROK_C" <<EOF
+#!/usr/bin/env bash
+printf '%s\\n' "\$@" >>"$C_ARGV"
+case " \$* " in
+  *" __autopilot_probe__ "*) echo "Error: unknown effort __autopilot_probe__; use one of: high, medium, low" >&2; exit 1 ;;
+esac
+echo edited > bench-edit.txt
+git add bench-edit.txt && git commit -q -m "stub edit" || true
+exit 0
+EOF
+chmod +x "$STUB_GROK_C"
+: >"$C_ARGV"
 cerr="$TEST_TMP/c.err"; cout="$TEST_TMP/c.out"
-timeout 30 env AUTOPILOT_BENCH_WINDOW_ENDPOINTS_FILE="$ROSTER" AUTOPILOT_BENCH_WINDOW_MAX_S=0 AUTOPILOT_BENCH_WINDOW_POLL_S=1 \
-  HOME="$HOME" CLAUDE_CONFIG_DIR="$TEST_TMP/claude-cfg" \
-  bash "$DRIVER" wait >"$cout" 2>"$cerr"
-assert_contains "$(cat "$cerr")" "bench-window: fallback after 0s cc-shim/qwen -> grok/grok-4.7" "(c) fallback line ($(tail -c 300 "$cerr"))"
+c_rc=0
+(cd "$SBX" && timeout 150 env \
+  TMPDIR="${TMPDIR:-/tmp}" \
+  BASH_ENV="$C_ENV" \
+  AUTOPILOT_BENCH_WINDOW_ENDPOINTS_FILE="$ROSTER" \
+  AUTOPILOT_BENCH_WINDOW_MAX_S=0 AUTOPILOT_BENCH_WINDOW_POLL_S=1 \
+  AUTOPILOT_ENDPOINT_PREPROBE=off \
+  AUTOPILOT_ENDPOINT_TESTEP_URL="http://127.0.0.1:9" \
+  AUTOPILOT_ENDPOINT_TESTEP_TOKEN=t \
+  AUTOPILOT_DATA_CLASS_LANE_MODE=off \
+  AUTOPILOT_NONCLAUDE_HOME_DENY=0 \
+  AUTOPILOT_FLEET_TASK=01M9BB6PEJXW8TJTXASDCM3YF6 \
+  DISPATCH_DETACH=0 AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 \
+  PATH="$TEST_TMP:$PATH" \
+  bash "$SCRIPT" --no-campaign --no-verify-tip --context-window off \
+  --runner cc-shim --model qwen --endpoint TESTEP --pin-reason "bench-window test" \
+  --grok-bin "$STUB_GROK_C" --timeout 60s --prompt-file "$C_PROMPT" --branch "$C_BRANCH" \
+  >"$cout" 2>"$cerr") || c_rc=$?
+unset BASH_ENV
+assert_contains "$(cat "$cerr")" "bench-window: fallback after 0s cc-shim/qwen -> grok/grok-4.7" "(c) fallback line ($(tail -c 400 "$cerr"))"
 assert_not_contains "$(cat "$cerr")" "still held" "(c) the cap is not the old hard failure"
 fb_fields="$(node -e '
-let raw=""; process.stdin.on("data",d=>raw+=d); process.stdin.on("end",()=>{
-  let j; try { j=JSON.parse(raw); } catch(e) { process.exit(3); }
-  const f=j.fallback;
-  if(!f||typeof f!=="object") process.exit(4);
-  process.stdout.write([f.from,f.to,String(f.waited_s)].join("\n"));
-});' <"$cout")"
-assert_eq "$?" 0 "(c) result JSON records fallback ($(cat "$cout"))"
+const fs=require("fs");
+const lines=fs.readFileSync(process.argv[1],"utf8").split(/\n/).map(s=>s.trim()).filter(Boolean);
+let j=null;
+for (let i=lines.length-1;i>=0;i--) {
+  if (!lines[i].startsWith("{")) continue;
+  try { j=JSON.parse(lines[i]); break; } catch (e) {}
+}
+if (!j) process.exit(3);
+const f=j.fallback;
+if (!f || typeof f!=="object") process.exit(4);
+process.stdout.write([f.from,f.to,String(f.waited_s),j.branch||""].join("\n"));
+' "$cout")"
+assert_eq "$?" 0 "(c) result JSON records fallback ($(tail -c 400 "$cout") rc=$c_rc)"
 assert_eq "$(printf '%s\n' "$fb_fields" | sed -n '1p')" "cc-shim/qwen" "(c) fallback.from"
 assert_eq "$(printf '%s\n' "$fb_fields" | sed -n '2p')" "grok/grok-4.7" "(c) fallback.to"
 assert_eq "$(printf '%s\n' "$fb_fields" | sed -n '3p')" "0" "(c) fallback.waited_s"
+assert_eq "$(printf '%s\n' "$fb_fields" | sed -n '4p')" "$C_BRANCH" "(c) re-exec kept --branch"
+reexec_argv="$(tr '\n' ' ' <"$C_ARGV")"
+assert_contains "$reexec_argv" "--prompt-file" "(c) re-exec argv kept --prompt-file ($reexec_argv)"
+assert_contains "$reexec_argv" "--branch" "(c) re-exec argv kept --branch ($reexec_argv)"
+assert_contains "$reexec_argv" "$C_PROMPT" "(c) re-exec argv kept the prompt file ($reexec_argv)"
+assert_contains "$reexec_argv" "$C_BRANCH" "(c) re-exec argv kept the branch name ($reexec_argv)"
 export AUTOPILOT_BENCH_WINDOW_MAX_S=20
 
 # --- EXPIRED passes immediately and prints nothing ---

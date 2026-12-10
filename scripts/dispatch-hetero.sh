@@ -473,6 +473,10 @@
 
 set -uo pipefail
 
+# Full original argv, before any shift. Bench-window re-exec rebuilds the next
+# engine's command from this (prompt, branch, timeout). Cloud re-exec reads it too.
+ORIG_ARGS=("$@")
+
 # Read-only yield for the GPU bench window. Never acquires or releases the lock.
 # Fail open (one stderr hint) when fleet is missing or the query fails.
 bench_window_wait() {
@@ -604,7 +608,8 @@ process.stdin.on("end", () => {
       bw_args+=(--runner "$next_runner" --model "$next_model")
       [ -n "$next_effort" ] && bw_args+=(--effort "$next_effort")
       [ -n "$next_ep" ] && bw_args+=(--endpoint "$next_ep")
-      unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN
+      unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN ENDPOINT
+      export AUTOPILOT_LOCAL_FIRST=0
       exec "$0" "${bw_args[@]}" < /dev/null
       echo "bench-window: no next engine after ${maxs}s (${from}); exec of ${to} failed" >&2
       return 75

@@ -94,10 +94,10 @@ test('red: cache_read sum 8.5M with agent_id exits 2 and stderr names the cap', 
   assert.match(r.stderr, /交接報告/);
 });
 
-test('red: ctx 130k exits 2', () => {
+test('red: ctx 260k exits 2 (default ceiling 250k)', () => {
   const env = freshEnv();
   const dir = mkTmp(os.tmpdir(), 'selfcap-t-');
-  const rows = [usageRow(10_000, 100_000, 20_000)]; // cache_read 100k < 8M, ctx 130k
+  const rows = [usageRow(10_000, 100_000, 150_000)]; // cache_read 100k < 8M, ctx 260k
   const tp = agentTranscript(dir, 'cap-sess-ctx', 'agentB', rows);
   const r = runHook(payload(tp, { agent_id: 'agentB', session_id: 'cap-sess-ctx' }), env);
   assert.equal(r.status, 2, `status=${r.status} stderr=${r.stderr}`);
@@ -173,7 +173,7 @@ test('transcript_path that already is an agent-*.jsonl is used directly', () => 
 test('env overrides: AUTOPILOT_SUBAGENT_CAP_CTX lowers the ctx ceiling', () => {
   const env = freshEnv({ AUTOPILOT_SUBAGENT_CAP_CTX: '60000' });
   const dir = mkTmp(os.tmpdir(), 'selfcap-t-');
-  const rows = [usageRow(50_000, 15_000, 5_000)]; // ctx 70k < default 120k, >= override 60k
+  const rows = [usageRow(50_000, 15_000, 5_000)]; // ctx 70k < default 250k, >= override 60k
   const tp = agentTranscript(dir, 'cap-sess-env', 'agentI', rows);
   const r = runHook(payload(tp, { session_id: 'cap-sess-env', agent_id: 'agentI' }), env);
   assert.equal(r.status, 2, `status=${r.status} stderr=${r.stderr}`);
@@ -193,4 +193,14 @@ test('pure usageFromLines: sums cache_read and takes the last usage ctx', () => 
   assert.deepEqual(usageFromLines([JSON.stringify({ type: 'assistant', message: { usage: { input_tokens: 5 } } })]), { cacheReadSum: 0, ctx: 5 });
   // non-assistant usage carriers are ignored
   assert.deepEqual(usageFromLines([JSON.stringify({ type: 'user', message: { usage: { input_tokens: 9, cache_read_input_tokens: 9, cache_creation_input_tokens: 9 } } })]), { cacheReadSum: 0, ctx: 0 });
+});
+
+// PM 01M9F4Q9WY: the old 120k default stopped sonnet foremen after two tool calls (base ~82k).
+test('green: ctx 130k is under the 250k default (was a stop at 120k)', () => {
+  const env = freshEnv();
+  const dir = mkTmp(os.tmpdir(), 'selfcap-t-');
+  const rows = [usageRow(10_000, 100_000, 20_000)]; // ctx 130k
+  const tp = agentTranscript(dir, 'cap-sess-130k', 'agentF', rows);
+  const r = runHook(payload(tp, { agent_id: 'agentF', session_id: 'cap-sess-130k' }), env);
+  assert.equal(r.status, 0, r.stderr);
 });

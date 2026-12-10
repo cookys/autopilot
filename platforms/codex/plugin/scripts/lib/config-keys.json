@@ -7773,12 +7773,12 @@
       "kind": "env",
       "audience": "user",
       "group": "hooks",
-      "default": "120000",
+      "default": "250000",
       "readers": [
         "hooks/subagent-self-cap.js"
       ],
       "doc": "docs/guide/settings-reference.md",
-      "summary": "Per-subagent ceiling on the last usage's input + cache_read + cache_creation (subagent-self-cap hook); a positive integer overriding the 120000 default."
+      "summary": "Per-subagent ceiling on the last usage's input + cache_read + cache_creation (subagent-self-cap hook); a positive integer overriding the 250000 default."
     },
     {
       "name": "AUTOPILOT_SUBAGENT_SELF_CAP",

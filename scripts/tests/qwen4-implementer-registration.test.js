@@ -50,7 +50,7 @@ test('resolve-dispatch --role implementer --engine qwen4 resolves to cc-shim + q
     const got = JSON.parse(res.stdout.trim());
     assert.equal(got.runner, 'cc-shim', `alias=${alias}`);
     assert.equal(got.endpoint, 'qwen4_35b_local', `alias=${alias}`);
-    assert.equal(got.model, 'qwen4-35b-a3b', `alias=${alias}`);
+    assert.equal(got.model, 'Qwen4-35B-A3B', `alias=${alias}`);
     assert.equal(got.foreman, 'sonnet-5.5', `alias=${alias}`);
     assert.equal(got.local, true, `alias=${alias}`);
     assert.equal(got.counts_toward_claude_subagent_cap, false, `alias=${alias}`);
@@ -120,7 +120,7 @@ test('resolve-dispatch --role implementer --engine qwen4 --emit-command includes
     assert.match(cmd, /--runner cc-shim\b/);
     assert.match(cmd, /--endpoint qwen4_35b_local\b/);
     assert.match(cmd, /--sandbox bwrap\b/);
-    assert.match(cmd, /--model qwen4-35b-a3b\b/);
+    assert.match(cmd, /--model Qwen4-35B-A3B\b/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -232,6 +232,11 @@ test('private & infra lanes + host facts in brief are allowed for local qwen4_35
     fs.writeFileSync(brief, `Lane: 308\nHost: node01.internal (${syntheticRfc1918})\nTask: fix private repo\n`);
     const cfgPath = path.join(dir, 'config.json');
     fs.writeFileSync(cfgPath, '{}');
+    // The gate verifies a local engine by its /models list; seed this uid's 0600 probe cache (no server in the test).
+    const xdg = path.join(dir, 'xdg');
+    fs.mkdirSync(xdg, { mode: 0o700 });
+    const probeHash = require('node:crypto').createHash('sha256').update('http://127.0.0.1:30010').digest('hex').slice(0, 24);
+    fs.writeFileSync(path.join(xdg, `cn-gate-models-${probeHash}.json`), JSON.stringify({ ts: Date.now(), ids: ['Qwen4-35B-A3B'] }), { mode: 0o600 });
 
     const localAllowed = cnGate.check({
       runner: 'cc-shim',
@@ -243,6 +248,7 @@ test('private & infra lanes + host facts in brief are allowed for local qwen4_35
         AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_URL: 'http://127.0.0.1:30010',
         AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_TOKEN: '',
         AUTOPILOT_CONFIG: cfgPath,
+        XDG_RUNTIME_DIR: xdg,
       },
     });
     assert.equal(localAllowed.allowed, true, `local qwen4 must pass CN gate on private repo with host facts: ${JSON.stringify(localAllowed)}`);

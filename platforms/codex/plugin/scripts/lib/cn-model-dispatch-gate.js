@@ -12,6 +12,7 @@ const fs = require('node:fs');
 const crypto = require('node:crypto');
 const { StringDecoder } = require('node:string_decoder');
 const path = require('node:path');
+const os = require('node:os');
 const { spawnSync } = require('node:child_process');
 const { familyOfEngine } = require('./stage-write');
 const { redactText, defaultRules } = require('./ar-redact-rules');

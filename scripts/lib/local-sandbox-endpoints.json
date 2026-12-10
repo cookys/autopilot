@@ -9,7 +9,7 @@
   "endpoint_max_running": { "qwen4_35b_local": 40, "glm_local": 16, "qwen_local": 13 },
   "endpoint_meta": {
     "glm_local": { "kind": "engine", "expected_model": "glm" },
-    "qwen4_35b_local": { "kind": "engine", "expected_model": "qwen4" },
+    "qwen4_35b_local": { "kind": "engine", "expected_model": "qwen4-35b-a3b" },
     "qwen_local": { "kind": "engine", "expected_model": "qwen" }
   }
 }

@@ -357,6 +357,9 @@ function verifyLocalEndpoint(resolved, meta, env = process.env) {
   if (!baseUrl) return { allowed: false, cls: 'local_name_unverified' };
   const cacheFile = probeCachePath(baseUrl, env);
   try {
+    // Only trust a cache file this uid wrote with mode 0600: os.tmpdir() may be shared, and a planted file must not stand in for a probe.
+    const st = fs.lstatSync(cacheFile);
+    if (!st.isFile() || (typeof process.getuid === 'function' && st.uid !== process.getuid()) || (st.mode & 0o077) !== 0) throw new Error('untrusted cache');
     const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
     if (cached && typeof cached.ts === 'number' && Date.now() - cached.ts < LOCAL_PROBE_TTL_MS && hasExpectedModel(cached.ids, meta.expected_model)) {
       return { allowed: true };
@@ -386,7 +389,9 @@ function verifyLocalEndpoint(resolved, meta, env = process.env) {
   try { ids = JSON.parse(r.stdout); } catch { return { allowed: false, cls: 'local_name_unverified' }; }
   if (!hasExpectedModel(ids, meta.expected_model)) return { allowed: false, cls: 'local_name_model_mismatch' };
   try {
-    fs.writeFileSync(cacheFile, JSON.stringify({ ts: Date.now(), ids }), { mode: 0o600 });
+    const tmp = `${cacheFile}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ ts: Date.now(), ids }), { mode: 0o600, flag: 'wx' });
+    fs.renameSync(tmp, cacheFile);
   } catch { /* best-effort cache write */ }
   return { allowed: true };
 }

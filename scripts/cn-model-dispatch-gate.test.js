@@ -347,3 +347,29 @@ test('(f9) positive probe result is cached for 10 minutes (server stopped betwee
     assert.equal(second.allowed, true, 'cached positive probe should allow without hitting stopped server');
   });
 });
+
+test('(f9) a planted cache file that is group/other-writable is ignored, so a dead endpoint stays refused', () => fixture((root) => {
+  const { verifyLocalEndpoint } = require('./lib/cn-model-dispatch-gate.js');
+  const crypto = require('node:crypto');
+  const rt = fs.mkdtempSync(path.join(root, 'rt-'));
+  const base = 'http://' + [127, 0, 0, 1].join('.') + ':9/v1';
+  const file = path.join(rt, `cn-gate-models-${crypto.createHash('sha256').update(base).digest('hex').slice(0, 24)}.json`);
+  fs.writeFileSync(file, JSON.stringify({ ts: Date.now(), ids: ['Qwen4-35B-A3B'] }), { mode: 0o666 });
+  fs.chmodSync(file, 0o666);
+  const got = verifyLocalEndpoint({ base_url: base }, { kind: 'engine', expected_model: 'qwen4-35b-a3b' }, { XDG_RUNTIME_DIR: rt });
+  assert.equal(got.allowed, false);
+  assert.equal(got.cls, 'local_name_unverified');
+  fs.chmodSync(file, 0o600);
+  assert.equal(verifyLocalEndpoint({ base_url: base }, { kind: 'engine', expected_model: 'qwen4-35b-a3b' }, { XDG_RUNTIME_DIR: rt }).allowed, true, 'same file at 0600 owned by this uid is a valid cache hit');
+}));
+
+test('(f10) qwen4_35b_local refuses a server whose ids only share the family prefix (cloud-style id)', async () => {
+  const { verifyLocalEndpoint } = require('./lib/cn-model-dispatch-gate.js');
+  const meta = JSON.parse(fs.readFileSync(path.join(__dirname, 'lib', 'local-sandbox-endpoints.json'), 'utf8')).endpoint_meta.qwen4_35b_local;
+  const srv = await startModelsServer(['qwen4-max', 'qwen4-plus']);
+  try {
+    const rt = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'cn-f10-'));
+    const got = verifyLocalEndpoint({ base_url: srv.url }, meta, { XDG_RUNTIME_DIR: rt });
+    assert.equal(got.cls, 'local_name_model_mismatch');
+  } finally { srv.close(); }
+});

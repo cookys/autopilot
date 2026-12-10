@@ -364,10 +364,11 @@ function classify(tool, input) {
         cfg.pkillMode = 'off';
         cfg.busyLoopMode = 'off';
         cfg.lsMode = 'off';
-        cfg.rmVarMode = 'off';
-        cfg.subagentRmMode = 'off';
-        cfg.sharedRmMode = 'off';
-        cfg.rmWrappedMode = 'off';
+        // rm-safety rules carry the bash-launch-guard label but guard destructive ops (Red lines):
+        // never hard-block under off, but keep the advisory so a bad rm -r is still flagged.
+        if (cfg.rmVarMode === 'deny') cfg.rmVarMode = 'warn';
+        if (cfg.subagentRmMode === 'deny') cfg.subagentRmMode = 'warn';
+        if (cfg.rmWrappedMode === 'deny') cfg.rmWrappedMode = 'warn';
       }
       const detach = launchOff ? null : detectDetachNoWake(cmd);
       if (detach) {

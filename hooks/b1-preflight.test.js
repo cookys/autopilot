@@ -20,6 +20,7 @@ function cleanEnv(extra) {
     // so a breaker opened by another suite running in parallel made this one read hub_down.
     AUTOPILOT_LIVE_DIR: path.join(HOME, 'live'),
     AUTOPILOT_HOOK_LOG: 'off',
+    AUTOPILOT_GATE_ASSUME_BLOCK: '1',
   }, extra);
 }
 

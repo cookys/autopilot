@@ -505,12 +505,17 @@ OUT_FR="$(cd "$SBX" && AUTOPILOT_TEST_CN_GATE_OFF=1 WORKER_MOUNT_FORCE_MODE=no_r
 [ "$RC_FR" -ne 0 ] && eq ok ok "foreman --resume no_root mount brief exits non-zero" || fail "foreman --resume no_root mount brief exited 0"
 assert_file_absent "$TEST_TMP/foreman.ran" "foreman --resume runner never ran under the brief gate"
 assert_contains "$(cat "$TEST_TMP/foreman-resume.err")" "mount_brief_refused: mount at line" "foreman --resume stderr names the word and line"
-printf 'mount --rbind /sys /x\n' > "$TEST_TMP/aprompt.txt"
+# PM 01M9FVAH9G: dispatch-author does not scan brief text. A brief that merely mentions mount/unshare runs.
+printf 'mount --rbind /sys /x\nnote: unshare is described here\n' > "$TEST_TMP/aprompt.txt"
 # shellcheck disable=SC2086
 author_run "gate" WORKER_MOUNT_FORCE_MODE=no_root PATH="$TEST_TMP/abin:$PATH" AUTOPILOT_GROK_EFFORT_PROBE=0 -- --runner grok --model grok-4.5 --effort high --bin "$ASTUB"
-[ "$A_RC" -ne 0 ] && eq ok ok "author no_root mount brief exits non-zero" || fail "author no_root mount brief exited 0"
-assert_file_absent "$A_MARK" "author runner never ran under the brief gate"
-assert_contains "$(cat "$TEST_TMP/a-gate.err")" "mount_brief_refused: mount at line" "author stderr names the word and line"
+assert_file_exists "$A_MARK" "author runner ran: brief text with mount/unshare words is not refused"
+# Reverse probe: the actual mount containment mode refuse still blocks.
+# shellcheck disable=SC2086
+author_run "gaterefuse" WORKER_MOUNT_FORCE_MODE=refuse PATH="$TEST_TMP/abin:$PATH" AUTOPILOT_GROK_EFFORT_PROBE=0 -- --runner grok --model grok-4.5 --effort high --bin "$ASTUB"
+[ "$A_RC" -ne 0 ] && eq ok ok "author refuse mode still exits non-zero" || fail "author refuse mode exited 0"
+assert_file_absent "$A_MARK" "author runner never ran under refuse"
+assert_contains "$(cat "$TEST_TMP/a-gaterefuse.err")" "mount_containment_unavailable" "author refuse names mount_containment_unavailable"
 printf 'mount --rbind /sys /x\n' > "$TEST_TMP/aprompt.txt"
 # shellcheck disable=SC2086
 author_run "gateok" WORKER_MOUNT_FORCE_MODE=sudo_private_ns PATH="$TEST_TMP/abin:$PATH" AUTOPILOT_GROK_EFFORT_PROBE=0 -- --runner grok --model grok-4.5 --effort high --bin "$ASTUB"

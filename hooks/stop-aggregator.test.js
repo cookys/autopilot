@@ -1,4 +1,5 @@
 'use strict';
+process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 // M0 Stop aggregator (plan pm:knowledge/plans/2026-12-02-mechanize-backlog-gates.md#M0).
 // The e2e cases enter through the REAL registration: the Stop command in hooks/hooks.json, run as a shell command
 // with the Stop payload on stdin, in a sandbox (HOME, live dir, audit, config are all temp). Verdicts are read back
@@ -50,7 +51,7 @@ function envFor(extra = {}) {
   for (const k of Object.keys(env)) if (/^(FLEET|AUTOPILOT_|CLAUDE_CODE_SESSION)/.test(k)) delete env[k];
   return {
     ...env, HOME: SB, XDG_STATE_HOME: path.join(SB, 'xdg'), AUTOPILOT_LIVE_DIR: LIVE, AUTOPILOT_STOP_AUDIT: AUDIT,
-    AUTOPILOT_PATROL_NOTICES: PATROL, AUTOPILOT_CONFIG_FILE: CONFIG, AUTOPILOT_HOOK_LOG: 'off', AUTOPILOT_PATROL_ROLLUP_MS: '0', AUTOPILOT_REPLY_LANGUAGE: 'off',
+    AUTOPILOT_PATROL_NOTICES: PATROL, AUTOPILOT_CONFIG_FILE: CONFIG, AUTOPILOT_HOOK_LOG: 'off', AUTOPILOT_GATE_ASSUME_BLOCK: '1', AUTOPILOT_PATROL_ROLLUP_MS: '0', AUTOPILOT_REPLY_LANGUAGE: 'off',
     AUTOPILOT_SESSION_MODE_DIR: path.join(SB, 'modes'), FLEET_BIN: '/bin/false', PM_HOST_DENY_FILE: path.join(SB, 'none'), ...extra,
   };
 }

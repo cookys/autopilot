@@ -25,7 +25,7 @@ function run(t, text) {
   const env = {
     PATH: `${bin}:${process.env.PATH}`, HOME: root, AUTOPILOT_LIVE_DIR: path.join(root, 'live'),
     CLAUDE_CODE_SESSION_ID: 'sess-hung', FLEET_BIN: path.join(bin, 'fleet'),
-    AUTOPILOT_REPLY_LANGUAGE: 'off', AUTOPILOT_CONFIG_FILE: path.join(root, 'none.json'),
+    AUTOPILOT_REPLY_LANGUAGE: 'off', AUTOPILOT_GATE_ASSUME_BLOCK: '1', AUTOPILOT_CONFIG_FILE: path.join(root, 'none.json'),
   };
   const t0 = Date.now();
   const r = spawnSync('node', [HOOK], { input: JSON.stringify({ transcript_path: tp, session_id: 'sess-hung', cwd: root }), env, encoding: 'utf8', timeout: 10000 });

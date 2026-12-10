@@ -1,5 +1,4 @@
 'use strict';
-process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 // R8 S1: with a hung hub (every `fleet` verb blocks 60 s) each Stop hook finishes <= 1.5 s and each UserPromptSubmit
 // hook <= 1 s, then follows its existing unknown / fail-open path (a timed-out read is never an empty list).
 // Everything runs in a sandbox: HOME, XDG_*, state and live dirs are temp; the fake `fleet` is the only binary reached.
@@ -30,7 +29,7 @@ function env(extra = {}) {
   fs.mkdirSync(home, { recursive: true }); fs.mkdirSync(xdg, { recursive: true, mode: 0o700 });
   return {
     ...e, HOME: home, XDG_RUNTIME_DIR: xdg, XDG_STATE_HOME: path.join(xdg, 'state'), AUTOPILOT_LIVE_DIR: path.join(xdg, 'live'),
-    AUTOPILOT_HOOK_LOG: 'off', AUTOPILOT_FLEET_READ_CACHE: '0', PATH: `${BIN}:${e.PATH}`, FLEET_BIN: path.join(BIN, 'fleet'),
+    AUTOPILOT_GATE_ASSUME_BLOCK: '1', AUTOPILOT_HOOK_LOG: 'off', AUTOPILOT_FLEET_READ_CACHE: '0', PATH: `${BIN}:${e.PATH}`, FLEET_BIN: path.join(BIN, 'fleet'),
     FAKE_FLEET_LOG: LOG, CLAUDE_CODE_SESSION_ID: 's-r8', ...extra,
   };
 }

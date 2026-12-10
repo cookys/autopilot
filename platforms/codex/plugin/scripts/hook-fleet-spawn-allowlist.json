@@ -176,8 +176,8 @@
   },
   {
     "file": "subagent-refill.js",
-    "sites": 23,
-    "reason": "runFleet/runFloor/runFleetCached helpers: floor + console reads and floor-event write on legacy paths; +2: the detached --hub-retry child (one cachedFleetRead, off the hook budget, at most one per 60 s per session) and its fleetBin() lookup. Hook-slim C3: registered on dispatch PreToolUse, SubagentStart and SubagentStop only; SubagentStart and SubagentStop read local caches only and queue child writes through the write outbox (sync fallback only under AUTOPILOT_WRITE_OUTBOX=0); Stop / UserPromptSubmit sites are unreachable and are removed in C6."
+    "sites": 21,
+    "reason": "runFleet/runFloor/runFleetCached helpers: floor + console reads and floor-event write on legacy paths; +2: the detached --hub-retry child (one cachedFleetRead, off the hook budget, at most one per 60 s per session) and its fleetBin() lookup. Hook-slim C3: registered on dispatch PreToolUse, SubagentStart and SubagentStop only; SubagentStart and SubagentStop read local caches only and queue child writes through the write outbox (sync fallback only under AUTOPILOT_WRITE_OUTBOX=0); the Stop fill path (onStopFill) is removed (gate-mode-table, PM 01M9FWHVGD)."
   },
   {
     "file": "unmerged-ship-advisory.js",

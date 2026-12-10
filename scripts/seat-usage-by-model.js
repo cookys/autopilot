@@ -16,13 +16,30 @@
 // sessionId and isSidechain are read; every other field (message.content and friends)
 // is never read, printed or stored.
 //
-// Usage: node scripts/seat-usage-by-model.js [--hours N] [--by hour|day] [--json]
-//   --hours N  time window, default 24; only lines with timestamp >= now - N hours count
-//   --by       hour|day time bucket (UTC), default day
-//   --json     emit {hours, by, since, rows:[...]} instead of TSV
+// Usage: node scripts/seat-usage-by-model.js [--hours N] [--by hour|day] [--bucket hour]
+//   [--since <ISO>] [--json]
+//   --hours N     time window, default 24; only lines with timestamp >= now - N hours count
+//   --by          hour|day time bucket (UTC), default day (per-model report)
+//   --bucket hour seat-level hourly report: one row per pool × seat × hour with the main-lane
+//                 token total (input+output+cache_read+cache_creation, main lane only) plus two
+//                 dispatch-hetero columns for that seat in that hour: grok and local engine
+//                 (runners cc-shim and local). --by does not apply in this mode.
+//   --since <ISO> absolute cutoff; overrides the --hours window (transcript lines AND run
+//                 manifests are filtered by it)
+//   --json        emit {hours, by|bucket, since, rows:[...]} instead of TSV
 // Output: one row per pool × seat × lane(main|sub) × model × bucket, sorted desc by
 //   cache_read + output. TSV columns: pool, seat, lane, model, bucket, messages,
 //   input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens.
+//   --bucket hour TSV columns: pool, seat, bucket, main_tokens, grok_dispatches,
+//   local_dispatches, sorted by pool, seat, bucket ascending.
+// Dispatch counts (--bucket hour) read the run manifests in the runs dir dispatch-status.js
+//   reads (lib/runtime-paths runsDir: $AUTOPILOT_DISPATCH_RUNS_DIR else the private chain):
+//   only role "implementer" (the dispatch-hetero rail; panels, author and review roles are
+//   excluded), bucketed by started_at (started_epoch seconds is the fallback), seat mapped
+//   from the repo root in repo_identity (git-common-dir minus /.git) or, when absent, the
+//   run worktree, encoded like Claude Code encodes a cwd (every non-alphanumeric -> '-').
+//   Counts join onto transcript rows: a seat×hour with dispatches but no main-lane
+//   transcript row in the window shows no row.
 // No session file on any scanned path: one stderr line naming those paths, exit 0.
 // Unreadable files are skipped. Exit: 0 ok; 2 bad arguments.
 
@@ -35,6 +52,8 @@ const CONFIG_NAME = '.' + 'claude';
 const PROFILES_NAME = CONFIG_NAME + '-profiles';
 const USAGE_KEYS = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'];
 const COLS = ['pool', 'seat', 'lane', 'model', 'bucket', 'messages', ...USAGE_KEYS];
+const BUCKET_COLS = ['pool', 'seat', 'bucket', 'main_tokens', 'grok_dispatches', 'local_dispatches'];
+const { runsDir } = require('./lib/runtime-paths');
 
 function homeDir() {
   return process.env.HOME || require('node:os').homedir();
@@ -80,7 +99,7 @@ function scanRoots() {
 function fail(msg) { process.stderr.write(`seat-usage-by-model: ${msg}\n`); process.exit(2); }
 
 function parseArgs(argv) {
-  const opts = { hours: 24, by: 'day', json: false };
+  const opts = { hours: 24, by: 'day', json: false, bucket: null, sinceMs: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--hours') {
@@ -91,6 +110,14 @@ function parseArgs(argv) {
       const v = argv[++i];
       if (v !== 'hour' && v !== 'day') fail('--by must be hour or day');
       opts.by = v;
+    } else if (a === '--bucket') {
+      const v = argv[++i];
+      if (v !== 'hour') fail('--bucket must be hour');
+      opts.bucket = v;
+    } else if (a === '--since') {
+      const ms = Date.parse(argv[++i]);
+      if (!Number.isFinite(ms)) fail('--since needs an ISO timestamp');
+      opts.sinceMs = ms;
     } else if (a === '--json') {
       opts.json = true;
     } else {
@@ -173,12 +200,100 @@ function scan(opts, cutoff) {
   return { rows: sorted, sessionFiles, scanned: roots.map((r) => r.projectsDir) };
 }
 
+// ---- dispatch-hetero counts (--bucket hour) -------------------------------------------------------------------
+// The seat name Claude Code derives from a cwd: every non-alphanumeric char becomes '-'.
+const seatFromPath = (p) => path.resolve(p).replace(/[^a-zA-Z0-9]/g, '-');
+
+// Seat of a run manifest: the repo root behind repo_identity ("git-common-dir:<p>", p ending
+// in /.git), else the run worktree path. Null when neither is present.
+function manifestSeat(m) {
+  let p = '';
+  const id = typeof m.repo_identity === 'string' ? m.repo_identity : '';
+  const mm = /^git-common-dir:(.+)$/.exec(id);
+  if (mm) {
+    p = mm[1];
+    if (p.endsWith('/.git')) p = p.slice(0, -5);
+    else if (p.endsWith('/.git/')) p = p.slice(0, -6);
+  }
+  if (!p && typeof m.worktree === 'string' && m.worktree) p = m.worktree;
+  return p ? seatFromPath(p) : null;
+}
+
+// grok column vs local-engine column: the runners the guard's pass lines name. --runner local
+// resolves to cc-shim (resolved_runner), so both spellings count as the local engine.
+function dispatchLane(runner) {
+  if (runner === 'grok') return 'grok';
+  if (runner === 'cc-shim' || runner === 'local') return 'local';
+  return null;
+}
+
+// Map of `${seat}\t${hourBucket}` -> {grok, local} over the run manifests in the runs dir
+// dispatch-status.js reads. Only dispatch-hetero runs count: role "implementer" (the rail's
+// manifest hardcodes it; panels carry artifact_type, author/review rails other roles).
+// Bucketed by started_at (started_epoch seconds is the fallback); unreadable files skipped.
+function dispatchCounts(cutoffMs) {
+  const counts = new Map();
+  const dir = runsDir(process.env);
+  let names;
+  try { names = fs.readdirSync(dir); } catch { return counts; }
+  for (const name of names) {
+    if (!name.endsWith('.manifest.json')) continue;
+    let m;
+    try { m = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')); } catch { continue; }
+    if (!m || typeof m !== 'object' || Array.isArray(m)) continue;
+    if (m.artifact_type === 'plan_review_panel_manifest') continue;
+    if (m.role !== 'implementer') continue;
+    const lane = dispatchLane(m.runner);
+    if (!lane) continue;
+    let ts = typeof m.started_at === 'string' ? Date.parse(m.started_at) : NaN;
+    if (!Number.isFinite(ts) && Number.isFinite(m.started_epoch)) ts = m.started_epoch * 1000;
+    if (!Number.isFinite(ts) || ts < cutoffMs) continue;
+    const seat = manifestSeat(m);
+    if (!seat) continue;
+    const key = `${seat}\t${bucketOf(ts, 'hour')}`;
+    let c = counts.get(key);
+    if (!c) counts.set(key, c = { grok: 0, local: 0 });
+    c[lane] += 1;
+  }
+  return counts;
+}
+
+// Bucket mode: transcript rows re-aggregated to pool × seat × hour (main lane only, all
+// models merged) with the dispatch counts joined on seat × hour.
+function bucketRows(rows, counts) {
+  const seatRows = new Map();
+  for (const r of rows) {
+    if (r.lane !== 'main') continue;
+    const key = `${r.pool}\t${r.seat}\t${r.bucket}`;
+    let s = seatRows.get(key);
+    if (!s) {
+      seatRows.set(key, s = { pool: r.pool, seat: r.seat, bucket: r.bucket, main_tokens: 0, grok_dispatches: 0, local_dispatches: 0 });
+    }
+    for (const k of USAGE_KEYS) s.main_tokens += r[k] || 0;
+    const c = counts.get(`${r.seat}\t${r.bucket}`);
+    if (c) { s.grok_dispatches = c.grok; s.local_dispatches = c.local; }
+  }
+  return [...seatRows.values()].sort((a, b) =>
+    a.pool.localeCompare(b.pool) || a.seat.localeCompare(b.seat) || a.bucket.localeCompare(b.bucket));
+}
+
 function main() {
   const opts = parseArgs(process.argv.slice(2));
-  const cutoff = Date.now() - opts.hours * 3600000;
+  // Seat mode buckets by hour by definition; --by does not apply to it.
+  if (opts.bucket === 'hour') opts.by = 'hour';
+  const cutoff = opts.sinceMs !== null ? opts.sinceMs : Date.now() - opts.hours * 3600000;
   const { rows, sessionFiles, scanned } = scan(opts, cutoff);
   if (sessionFiles === 0) {
     process.stderr.write(`seat-usage-by-model: no session files under: ${scanned.join(', ')}\n`);
+  }
+  if (opts.bucket === 'hour') {
+    const out = bucketRows(rows, dispatchCounts(cutoff));
+    if (opts.json) {
+      console.log(JSON.stringify({ hours: opts.hours, bucket: 'hour', since: new Date(cutoff).toISOString(), rows: out }, null, 1));
+      return;
+    }
+    for (const r of out) console.log(BUCKET_COLS.map((c) => r[c]).join('\t'));
+    return;
   }
   if (opts.json) {
     console.log(JSON.stringify({ hours: opts.hours, by: opts.by, since: new Date(cutoff).toISOString(), rows }, null, 1));

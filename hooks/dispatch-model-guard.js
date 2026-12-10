@@ -397,9 +397,10 @@ function applyClaudeWorkerAgentBlock(toolName, toolInput) {
     process.stderr.write(`${detail}\n`);
     return;
   }
+  // After the two pass lines: read-only work has haiku roles; the main line must not absorb it.
   emitDeny(withPassLine(
     `${detail}. Foreman and implementer go through hetero dispatch, not the Claude Agent tool.`,
-    `${PASS_FOREMAN}\n${PASS_IMPLEMENTER}`,
+    `${PASS_FOREMAN}\n${PASS_IMPLEMENTER}\n查資料、製表這類唯讀工作可以用 haiku 的唯讀角色（probe、hands），不要改由主線自己做。`,
   ));
   flushDenials();
 }

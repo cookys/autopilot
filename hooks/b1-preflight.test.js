@@ -1,5 +1,5 @@
-process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 'use strict';
+process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 
 require('../scripts/lib/test-git-env');
 const assert = require('node:assert');

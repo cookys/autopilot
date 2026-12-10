@@ -27,15 +27,21 @@ test('unlisted id defaults to block; table ids match the file', () => {
   assert.equal(gateMode('tmux-server-guard'), 'block');
 });
 
-test('A: idle-subagent-gate and bash-launch-guard are not registered', () => {
+test('A: bash-launch-guard is not registered; subagent-refill is off the Stop chain', () => {
   const hooks = fs.readFileSync(path.join(__dirname, 'hooks.json'), 'utf8');
   const stop = fs.readFileSync(path.join(__dirname, 'stop-aggregator-lib.js'), 'utf8');
   const pre = fs.readFileSync(path.join(__dirname, 'post-tool-chain-lib.js'), 'utf8');
-  for (const name of ['idle-subagent-gate', 'bash-launch-guard']) {
-    assert.equal(hooks.includes(name), false, name);
-    assert.equal(stop.includes(`'${name}'`), false, name);
-    assert.equal(pre.includes(`'${name}'`), false, name);
-  }
+  assert.equal(hooks.includes('bash-launch-guard'), false);
+  assert.equal(stop.includes("'bash-launch-guard'"), false);
+  assert.equal(pre.includes("'bash-launch-guard'"), false);
+  const cfg = JSON.parse(hooks);
+  const stopGroups = (cfg.hooks && cfg.hooks.Stop) || [];
+  const stopCmds = JSON.stringify(stopGroups);
+  assert.equal(stopCmds.includes('subagent-refill'), false, 'subagent-refill must not be on Stop');
+  assert.equal(stop.includes('subagent-refill'), false);
+  const src = fs.readFileSync(path.join(__dirname, 'subagent-refill.js'), 'utf8');
+  assert.equal(src.includes('onStopFill'), false);
+  assert.equal(src.includes('本席可開工'), false);
 });
 
 test('B: owner-question and commit-needs-object-id log, then block', () => {

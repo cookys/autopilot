@@ -1,4 +1,3 @@
-process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 /**
  * Tests for the Bash-launch guard inside depth0-delegate-gate.js (BL-0019), rules in
  * scripts/lib/bash-launch-rules.js. Black-box: spawns the real hook.
@@ -6,6 +5,7 @@ process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
  * Run: node --test hooks/bash-launch-guard.test.js
  */
 'use strict';
+process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 
 // Tests never write the real state dir: the decision log is off unless a test sets its own path.
 process.env.AUTOPILOT_HOOK_LOG = process.env.AUTOPILOT_HOOK_LOG || 'off';
@@ -2523,4 +2523,10 @@ test('bare-ls deny stays a deny and the message is under 150 characters', () => 
   const ok = run('echo ok', { lsDefault: true });
   assert.strictEqual(ok.deny, false);
   assert.strictEqual(ok.ctx, '');
+});
+
+test('E class: rm-var still denies when bash-launch-guard is off (rm rules ignore the mode table)', () => {
+  const r = run('rm -rf "$D"', { env: { AUTOPILOT_GATE_MODE_BASH_LAUNCH_GUARD: 'off' } });
+  assert.strictEqual(r.deny, true, r.reason);
+  assert.match(r.reason, /rm-var-target/);
 });

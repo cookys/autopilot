@@ -1,5 +1,5 @@
-process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 'use strict';
+process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 // M4 (fleet-routing-mechanization): Role is read-only but subagent_type is general-purpose.
 // shadow (default) = allow + log; enforce = deny naming the type to use. Sandbox HOME, no real fleet.
 const test = require('node:test');

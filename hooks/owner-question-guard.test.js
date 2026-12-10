@@ -1,5 +1,5 @@
-process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 'use strict';
+process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 process.env.AUTOPILOT_ALLOW_SCRATCH_CARD = '1'; // this suite opens cards in temp repos on purpose (scratch-card guard, scripts/open-decision.js)
 // Shared rules: hooks/lib/owner-question-rules.js.
 

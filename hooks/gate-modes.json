@@ -1,5 +1,4 @@
 {
-  "idle-subagent-gate": "off",
   "bash-launch-guard": "off",
   "owner-question-guard": "log",
   "fleet-dispatch-role": "log",

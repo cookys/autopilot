@@ -1,4 +1,3 @@
-process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 /**
  * Tests for depth0-delegate-gate.js (PreToolUse WebFetch|WebSearch|Read|Grep|Glob|Bash|
  * Agent|Task|Skill, default-on, v2.36.1 P3). Black-box: spawns the real hook.
@@ -6,6 +5,7 @@ process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
  * Run: node --test hooks/depth0-delegate-gate.test.js
  */
 'use strict';
+process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 
 // Tests never write the real state dir: the decision log is off unless a test sets its own path.
 process.env.AUTOPILOT_HOOK_LOG = process.env.AUTOPILOT_HOOK_LOG || 'off';

@@ -1,4 +1,5 @@
 'use strict';
+process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 // R8 S1: with a hung hub (every `fleet` verb blocks 60 s) each Stop hook finishes <= 1.5 s and each UserPromptSubmit
 // hook <= 1 s, then follows its existing unknown / fail-open path (a timed-out read is never an empty list).
 // Everything runs in a sandbox: HOME, XDG_*, state and live dirs are temp; the fake `fleet` is the only binary reached.

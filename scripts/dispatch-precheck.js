@@ -33,6 +33,10 @@ const SIBLING_REF_WARNING = '同 repo 有其他 worktree 正在動 ref 時本輪
 const MERGE_WORKAROUND = 'pre-merge-commit 讀不到 git merge -F 的訊息。替代做法：merge --no-commit 再 commit -F';
 const MISSION_REMEDY = '帶 --campaign <id>，或一般 backlog 工作加 --no-campaign';
 
+function oneLine(text) {
+  return String(text || '').split('\n')[0];
+}
+
 function loadManaged(configPath) {
   const file = configPath || path.join(__dirname, 'lib', 'managed-paths.json');
   const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -217,27 +221,39 @@ function runPrecheck(opts) {
     logs.push(`worktree list failed: ${error.message || error}`);
   }
 
-  const gate = opts.gate || loadManaged(opts.managedPathsFile);
-  const paths = [];
-  for (const p of [...(opts.paths || []), ...briefPaths(brief)]) {
-    const norm = String(p).replace(/^\.\//, '').replace(/\\/g, '/');
-    if (norm && !paths.includes(norm)) paths.push(norm);
+  let gate = opts.gate || null;
+  if (!gate) {
+    try {
+      gate = loadManaged(opts.managedPathsFile);
+    } catch (error) {
+      logs.push(oneLine(`managed paths unreadable: ${error.message || error}`));
+      gate = { managed: [], nonManaged: [] };
+    }
   }
-  const plansDir = opts.plansDir || (opts.repo ? path.join(opts.repo, 'project', 'plans') : '');
-  if (plansDir && !fs.existsSync(plansDir)) {
-    if (paths.some((p) => isManagedPath(p, gate))) logs.push(`計畫目錄讀不到，缺計畫檔檢查略過: ${plansDir}`);
-  } else if (plansDir) {
-    for (const rel of paths) {
-      if (!isManagedPath(rel, gate)) continue;
-      let covered = '';
-      try { covered = planCovers(plansDir, rel); } catch (error) {
-        logs.push(`plan scan failed: ${error.message || error}`);
-        break;
-      }
-      if (!covered) {
-        warnings.push(`缺計畫檔：${rel} 落在 managed paths，找不到含它的 scope 計畫檔（只提醒，不擋）`);
+  try {
+    const paths = [];
+    for (const p of [...(opts.paths || []), ...briefPaths(brief)]) {
+      const norm = String(p).replace(/^\.\//, '').replace(/\\/g, '/');
+      if (norm && !paths.includes(norm)) paths.push(norm);
+    }
+    const plansDir = opts.plansDir || (opts.repo ? path.join(opts.repo, 'project', 'plans') : '');
+    if (plansDir && !fs.existsSync(plansDir)) {
+      if (paths.some((p) => isManagedPath(p, gate))) logs.push(`計畫目錄讀不到，缺計畫檔檢查略過: ${plansDir}`);
+    } else if (plansDir) {
+      for (const rel of paths) {
+        if (!isManagedPath(rel, gate)) continue;
+        let covered = '';
+        try { covered = planCovers(plansDir, rel); } catch (error) {
+          logs.push(oneLine(`plan scan failed: ${error.message || error}`));
+          break;
+        }
+        if (!covered) {
+          warnings.push(`缺計畫檔：${rel} 落在 managed paths，找不到含它的 scope 計畫檔（只提醒，不擋）`);
+        }
       }
     }
+  } catch (error) {
+    logs.push(oneLine(`managed path check failed: ${error.message || error}`));
   }
 
   const reviewCap = isSmallTool(brief) ? 2 : null;
@@ -317,7 +333,13 @@ function main(argv) {
       process.stderr.write(`precheck: brief unreadable (${error.message}); continuing\n`);
     }
   }
-  const result = runPrecheck({ ...args, briefText });
+  let result;
+  try {
+    result = module.exports.runPrecheck({ ...args, briefText });
+  } catch (error) {
+    process.stderr.write(`precheck: ${oneLine(error.message || error)}\n`);
+    return 0;
+  }
   const json = `${JSON.stringify(result)}\n`;
   process.stdout.write(json);
   for (const line of result.logs) process.stderr.write(`precheck: ${line}\n`);
@@ -337,10 +359,9 @@ function main(argv) {
   return 0;
 }
 
-if (require.main === module) process.exit(main(process.argv.slice(2)));
-
 module.exports = {
   runPrecheck,
+  main,
   parseScope,
   isManagedPath,
   loadManaged,
@@ -349,3 +370,5 @@ module.exports = {
   MERGE_WORKAROUND,
   MISSION_REMEDY,
 };
+
+if (require.main === module) process.exit(main(process.argv.slice(2)));

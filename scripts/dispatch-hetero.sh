@@ -4908,13 +4908,13 @@ _pc_repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 [ -n "$_pc_repo" ] && _pc_args+=(--repo "$_pc_repo")
 _pc_common="$(git rev-parse --git-common-dir 2>/dev/null || true)"
 if [ -n "$_pc_common" ] && [ -n "${DISPATCH_RUN_ID:-}" ]; then
-  case "$_pc_common" in /*) ;; *) _pc_common="$(git rev-parse --show-toplevel 2>/dev/null)/$_pc_common" ;; esac
+  case "$_pc_common" in /*) ;; *) _pc_common="$PWD/$_pc_common" ;; esac
   _pc_args+=(--record-out "$_pc_common/autopilot/precheck/${DISPATCH_RUN_ID}.json")
 fi
 _pc_json="$(mktemp "${TMPDIR:-/tmp}/dispatch-precheck.XXXXXX")"
 _pc_err="$(mktemp "${TMPDIR:-/tmp}/dispatch-precheck.XXXXXX")"
-node "$SELF_DIR/dispatch-precheck.js" "${_pc_args[@]}" >"$_pc_json" 2>"$_pc_err"
-_pc_rc=$?
+_pc_rc=0
+node "$SELF_DIR/dispatch-precheck.js" "${_pc_args[@]}" >"$_pc_json" 2>"$_pc_err" || _pc_rc=$?
 if [ "$_pc_rc" -eq 2 ]; then
   cat "$_pc_err" >&2
   _pc_line="$(tail -n 1 "$_pc_err")"

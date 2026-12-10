@@ -150,3 +150,135 @@ test('scope parser reads the phase paths list', () => {
   assert.equal(items.length, 1);
   assert.deepEqual(items[0].paths, ['scripts/a.js', 'scripts/b.js']);
 });
+
+const HETERO = path.join(__dirname, 'dispatch-hetero.sh');
+
+function heteroLines() {
+  return fs.readFileSync(HETERO, 'utf8').split('\n');
+}
+
+function sliceBetween(startPred, endPred) {
+  const lines = heteroLines();
+  const start = lines.findIndex(startPred);
+  const end = lines.findIndex((line, i) => i > start && endPred(line));
+  assert.ok(start >= 0 && end > start, `slice ${start}..${end}`);
+  return lines.slice(start, end).join('\n');
+}
+
+function bash(script, extra) {
+  return spawnSync('bash', ['-c', script], {
+    encoding: 'utf8',
+    cwd: extra && extra.cwd,
+    env: { ...process.env, ...(extra && extra.env) },
+  });
+}
+
+test('precheck invocation keeps a non-zero exit under set -e and keeps the remedy', () => {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'precheck-node-'));
+  fs.writeFileSync(path.join(bin, 'node'), '#!/bin/sh\necho \'remedy: pass --campaign\' >&2\nexit 2\n');
+  fs.chmodSync(path.join(bin, 'node'), 0o755);
+  const body = sliceBetween(
+    (l) => l.includes('_pc_json="$(mktemp'),
+    (l) => l.includes('if [ "$_pc_rc" -eq 2 ]'),
+  );
+  const ran = bash([
+    'set -e',
+    '_pc_args=()',
+    body,
+    'echo "RC:${_pc_rc}"',
+    'echo "ERR:$(cat "$_pc_err")"',
+  ].join('\n'), {
+    env: {
+      PATH: `${bin}:${process.env.PATH}`,
+      AUTOPILOT_ACCOUNTS_DIR: process.env.AUTOPILOT_ACCOUNTS_DIR || '',
+    },
+  });
+  assert.equal(ran.status, 0, ran.stderr || ran.stdout);
+  assert.match(ran.stdout, /RC:2/);
+  assert.match(ran.stdout, /remedy: pass --campaign/);
+});
+
+test('a relative git-common-dir is resolved against PWD, including a bare repo', () => {
+  const body = sliceBetween(
+    (l) => l.startsWith('_pc_common="$(git rev-parse --git-common-dir'),
+    (l) => l.startsWith('_pc_json='),
+  );
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'precheck-wt-'));
+  spawnSync('git', ['init', '-q', root], { encoding: 'utf8' });
+  const sub = path.join(root, 'sub');
+  fs.mkdirSync(sub);
+  const fromSub = bash([
+    'set -e',
+    '_pc_args=()',
+    'DISPATCH_RUN_ID=run1',
+    body,
+    'printf "%s\\n" "$_pc_common"',
+  ].join('\n'), { cwd: sub });
+  assert.equal(fromSub.status, 0, fromSub.stderr);
+  assert.equal(path.resolve(fromSub.stdout.trim()), path.join(root, '.git'));
+
+  const bare = fs.mkdtempSync(path.join(os.tmpdir(), 'precheck-bare-'));
+  spawnSync('git', ['init', '-q', '--bare', bare], { encoding: 'utf8' });
+  const fromBare = bash([
+    'set -e',
+    '_pc_args=()',
+    'DISPATCH_RUN_ID=run1',
+    body,
+    'echo OK',
+    'printf "%s\\n" "$_pc_common"',
+  ].join('\n'), { cwd: bare });
+  assert.equal(fromBare.status, 0, fromBare.stderr);
+  assert.match(fromBare.stdout, /^OK\n/);
+  assert.equal(path.resolve(bare, fromBare.stdout.split('\n')[1]), path.resolve(bare));
+});
+
+test('a missing, broken, or crashing managed-path check fail-opens in one line', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'precheck-managed-'));
+  const missing = path.join(dir, 'nope.json');
+  const badJson = path.join(dir, 'bad.json');
+  fs.writeFileSync(badJson, '{');
+  const badRe = path.join(dir, 're.json');
+  fs.writeFileSync(badRe, JSON.stringify({ managed: ['scripts/'], non_managed_patterns: ['('] }));
+  for (const file of [missing, badJson, badRe]) {
+    const ran = spawnSync(process.execPath, [
+      SCRIPT, '--managed-paths', file, '--size', 'S', '--mission-mode', 'off', '--runner', 'grok',
+    ], { encoding: 'utf8' });
+    assert.equal(ran.status, 0, ran.stderr);
+    const lines = ran.stderr.split('\n').filter(Boolean);
+    assert.equal(lines.filter((l) => !l.includes('未帶 --timeout')).length, 1, ran.stderr);
+    assert.equal(lines.every((l) => l.startsWith('precheck: ') && !l.includes('    at ')), true, ran.stderr);
+    assert.equal(JSON.parse(ran.stdout).timeout, '20m');
+    assert.equal(JSON.parse(ran.stdout).ok, true);
+  }
+  const crashed = runPrecheck({
+    missionMode: 'off',
+    size: 'S',
+    paths: ['scripts/dispatch-precheck.js'],
+    plansDir: dir,
+    gate: {
+      get managed() { throw new Error('check crashed'); },
+      nonManaged: [],
+    },
+  });
+  assert.equal(crashed.ok, true);
+  assert.equal(crashed.timeout, '20m');
+  assert.equal(crashed.logs.length, 1);
+  assert.match(crashed.logs[0], /check crashed/);
+  assert.equal(crashed.logs[0].includes('\n'), false);
+});
+
+test('main fail-opens with one stderr line when a check throws', () => {
+  const mod = require('./dispatch-precheck.js');
+  const orig = mod.runPrecheck;
+  mod.runPrecheck = () => { throw new Error('check crashed\n    at fake'); };
+  let err = '';
+  const write = process.stderr.write;
+  process.stderr.write = (chunk) => { err += chunk; return true; };
+  try {
+    assert.equal(mod.main(['--size', 'S', '--mission-mode', 'off']), 0);
+  } finally {
+    process.stderr.write = write;
+    mod.runPrecheck = orig;
+  }
+  assert.equal(err, 'precheck: check crashed\n');
+});

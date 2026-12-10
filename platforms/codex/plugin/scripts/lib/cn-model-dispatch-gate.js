@@ -351,6 +351,47 @@ function hasExpectedModel(ids, expectedList) {
   if (needles.size === 0) return false;
   return ids.some((id) => needles.has(String(id).toLowerCase()));
 }
+function endpointMeta(name) {
+  const meta = readJson(LOCAL_ENDPOINTS_PATH).endpoint_meta;
+  if (!meta || typeof meta !== 'object') return null;
+  const needle = String(name || '').toLowerCase();
+  for (const [k, v] of Object.entries(meta)) if (k.toLowerCase() === needle) return v;
+  return null;
+}
+// Families present in a model-id list. Unknown labels do not count: a direct engine
+// may publish an alias the family table does not name. Two known families means the
+// address is a forwarding gateway, which the roster must not accept as a local engine.
+function knownFamilies(ids) {
+  const fams = new Set();
+  for (const id of Array.isArray(ids) ? ids : []) {
+    const f = familyOfEngine(String(id || ''));
+    if (f && f !== 'unknown') fams.add(f);
+  }
+  return [...fams].sort();
+}
+// Roster rule: a local name is a GPU-line physical engine. A gateway registration
+// (kind gateway, or one address whose /v1/models lists more than one family) is refused.
+function rosterProbeVerdict(meta, ids) {
+  if (!meta || meta.kind === 'gateway' || meta.kind !== 'engine' || !Array.isArray(meta.expected_models) || meta.expected_models.length === 0) {
+    return { allowed: false, cls: 'local_name_unverified', reason: 'roster accepts only a direct GPU engine endpoint' };
+  }
+  const expectedFams = knownFamilies(meta.expected_models);
+  if (expectedFams.length !== 1) {
+    return { allowed: false, cls: 'local_name_unverified', reason: `roster model list spans families (${expectedFams.join(', ')})` };
+  }
+  const servedFams = knownFamilies(ids);
+  if (servedFams.length > 1) {
+    return { allowed: false, cls: 'local_name_gateway', reason: `gateway address reports multiple families (${servedFams.join(', ')})` };
+  }
+  if (!hasExpectedModel(ids, meta.expected_models)) {
+    const served = Array.isArray(ids) ? ids.join(', ') : '';
+    return { allowed: false, cls: 'local_name_model_mismatch', reason: `served [${served}] != roster [${meta.expected_models.join(', ')}]` };
+  }
+  if (servedFams.length === 1 && servedFams[0] !== expectedFams[0]) {
+    return { allowed: false, cls: 'local_name_model_mismatch', reason: `served family ${servedFams[0]} != roster family ${expectedFams[0]}` };
+  }
+  return { allowed: true };
+}
 function buildModelsProbeUrl(baseUrl) {
   const clean = String(baseUrl || '').replace(/\/+$/, '');
   if (!clean) return '';
@@ -358,9 +399,9 @@ function buildModelsProbeUrl(baseUrl) {
   return `${withV1}/models`;
 }
 function verifyLocalEndpoint(resolved, meta, env = process.env) {
-  if (!meta || meta.kind === 'gateway' || meta.kind !== 'engine' || !Array.isArray(meta.expected_models) || meta.expected_models.length === 0) {
-    return { allowed: false, cls: 'local_name_unverified' };
-  }
+  const registered = rosterProbeVerdict(meta, []);
+  // Empty id list fails the name match; a gateway kind or a multi-family roster row fails before any dial.
+  if (!registered.allowed && registered.cls !== 'local_name_model_mismatch') return registered;
   const baseUrl = String((resolved && resolved.base_url) || '').replace(/\/+$/, '');
   if (!baseUrl) return { allowed: false, cls: 'local_name_unverified' };
   const probeUrl = buildModelsProbeUrl(baseUrl);
@@ -370,8 +411,9 @@ function verifyLocalEndpoint(resolved, meta, env = process.env) {
     const st = fs.lstatSync(cacheFile);
     if (!st.isFile() || (typeof process.getuid === 'function' && st.uid !== process.getuid()) || (st.mode & 0o077) !== 0) throw new Error('untrusted cache');
     const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
-    if (cached && typeof cached.ts === 'number' && Date.now() - cached.ts < LOCAL_PROBE_TTL_MS && hasExpectedModel(cached.ids, meta.expected_models)) {
-      return { allowed: true };
+    if (cached && typeof cached.ts === 'number' && Date.now() - cached.ts < LOCAL_PROBE_TTL_MS) {
+      const hit = rosterProbeVerdict(meta, cached.ids);
+      if (hit.allowed) return { allowed: true };
     }
   } catch { /* cache miss or unreadable */ }
   const token = (resolved && (resolved.token || resolved.api_key)) || '';
@@ -396,7 +438,8 @@ function verifyLocalEndpoint(resolved, meta, env = process.env) {
   if (r.status !== 0 || r.error || !r.stdout) return { allowed: false, cls: 'local_name_unverified' };
   let ids;
   try { ids = JSON.parse(r.stdout); } catch { return { allowed: false, cls: 'local_name_unverified' }; }
-  if (!hasExpectedModel(ids, meta.expected_models)) return { allowed: false, cls: 'local_name_model_mismatch' };
+  const verdict = rosterProbeVerdict(meta, ids);
+  if (!verdict.allowed) return verdict;
   try {
     const tmp = `${cacheFile}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify({ ts: Date.now(), ids }), { mode: 0o600, flag: 'wx' });
@@ -416,8 +459,14 @@ function check(opts = {}) {
     const resolved = resolveEndpoint(localName, env);
     const host = resolved && hostOf(resolved.base_url);
     if (!host || !(isLocalHost(host, env) || isRosterLanHost(host))) return { allowed: false, family, cls: 'local_name_external_host', line: refusalLine(family, 'local_name_external_host') };
-    // PM 01M9FJKVD9 #4(b): a listed name on loopback or a roster LAN host is enough.
-    // expected_models and the second /models probe are not consulted.
+    // The name is local. Confirm the address is the direct engine the roster names:
+    // GET /v1/models and compare served ids with endpoint_meta.expected_models.
+    // This is the endpoint's identity, not the dispatch model id.
+    const verdict = verifyLocalEndpoint(resolved, endpointMeta(localName), env);
+    if (!verdict.allowed) {
+      const line = refusalLine(family, verdict.cls) + (verdict.reason ? `: ${verdict.reason}` : '');
+      return { allowed: false, family, cls: verdict.cls, line, reason: verdict.reason || '' };
+    }
     return { allowed: true, family };
   }
   let rawUrl = '';
@@ -482,5 +531,5 @@ function main(argv) {
   if (cmd === 'filter-ladder') { const r = filterLadder(rest, o); if (!r.kept.length && r.barred.length) { process.stderr.write(`${r.barred[0].line}\n`); return 2; } for (const x of r.kept) process.stdout.write(`${x}\n`); return 0; }
   process.stderr.write('usage: cn-model-dispatch-gate.js check|filter-ladder ...\n'); return 64;
 }
-module.exports = { BARRED_FAMILIES, tierAllowed, localEndpoints, TASK, CARD, familyOf, check, filterLadder, refusalLine, repoRootOf, isLocalHost, hostOf, isRosterLanHost, verifyLocalEndpoint, resolveEndpoint };
+module.exports = { BARRED_FAMILIES, tierAllowed, localEndpoints, TASK, CARD, familyOf, check, filterLadder, refusalLine, repoRootOf, isLocalHost, hostOf, isRosterLanHost, verifyLocalEndpoint, resolveEndpoint, rosterProbeVerdict, endpointMeta };
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

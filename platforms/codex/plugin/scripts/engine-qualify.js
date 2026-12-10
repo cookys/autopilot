@@ -7711,6 +7711,9 @@ if (!isMainThread && workerData && workerData.__implQualifyPool === true) {
 }
 
 module.exports = {
+  // Exported so qualification-exam-plan.js reads the ONE list of roles that ship a suite
+  // instead of keeping its own copy (Fleet task 01M9FM36FCZNQ3D2TN5HBVSE8B).
+  CORPUS_VERSION_ROLES,
   priorExamEvidenceId,
   parsePanelResult,
   rawRowsText,

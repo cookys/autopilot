@@ -12,6 +12,7 @@
     { "operator": "google", "restricted": false, "endpoints": ["google", "vertex", "vertex_ai"], "host_suffixes": ["googleapis.com", "generativelanguage.googleapis.com"] },
     { "operator": "amazon", "restricted": false, "endpoints": ["bedrock", "aws_bedrock"], "host_suffixes": ["amazonaws.com"] },
     { "operator": "mistral", "restricted": false, "endpoints": ["mistral"], "host_suffixes": ["mistral.ai"] },
+    { "operator": "meta", "restricted": false, "private_lane": true, "endpoints": ["meta", "muse"], "host_suffixes": ["meta.ai"], "model_patterns": ["(^|[/-])muse(-|$)", "^meta/"] },
     { "operator": "xai", "restricted": false, "endpoints": ["xai", "grok"], "host_suffixes": ["x.ai"] },
     { "operator": "groq", "restricted": false, "endpoints": ["groq"], "host_suffixes": ["groq.com"] },
     { "operator": "together", "restricted": false, "endpoints": ["together"], "host_suffixes": ["together.ai"] },

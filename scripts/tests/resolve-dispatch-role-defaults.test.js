@@ -1,6 +1,6 @@
 'use strict';
-// PM 01M8TEEK5D: unset engine → implementer (and --tree) is grok-4.7 low;
-// foreman is sonnet 5.5. --model stays a data-class probe. A project row still wins.
+// Unset engine → implementer (and --tree) is local Qwen4-35B-A3B, fallback qwen-local;
+// foreman is grok-4.7 low. --model stays a data-class probe. A project row still wins.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -21,25 +21,38 @@ function run(args, extraEnv = {}) {
   return JSON.parse(line);
 }
 
-test('unset engine: implementer and --tree resolve to grok-4.7 low', () => {
+test('unset engine: implementer and --tree resolve to local Qwen4, fallback qwen-local', () => {
   for (const args of [['--role', 'implementer'], ['--role', 'implementer', '--tree']]) {
     const got = run(args);
-    assert.match(got.model, /grok-4\.7/, args.join(' '));
+    assert.equal(got.model, 'Qwen4-35B-A3B', args.join(' '));
+    assert.equal(got.runner, 'cc-shim', args.join(' '));
+    assert.equal(got.endpoint, 'qwen4_35b_local', args.join(' '));
+    assert.equal(got.sandbox, 'bwrap', args.join(' '));
     assert.equal(got.source, 'default');
-    assert.equal(got.effort, 'low', args.join(' '));
+    assert.equal(got.fallback.model, 'qwen-local', args.join(' '));
+    assert.equal(got.fallback.endpoint, 'qwen_local', args.join(' '));
+    assert.equal(got.fallback.effort, 'medium', args.join(' '));
   }
 });
 
-test('unset engine: foreman resolves to sonnet 5.5', () => {
+test('unset engine: foreman resolves to grok-4.7 low', () => {
   const got = run(['--role', 'foreman']);
-  assert.match(got.model, /sonnet/);
-  assert.match(got.model, /5\.5|5-5/);
+  assert.equal(got.model, 'grok-4.7');
+  assert.equal(got.runner, 'grok');
+  assert.equal(got.effort, 'low');
   assert.equal(got.source, 'default');
+});
+
+test('unset engine: reviewer is not a Claude-family model', () => {
+  const got = run(['--role', 'reviewer']);
+  assert.equal(got.model, 'grok-4.7');
+  assert.equal(got.runner, 'grok');
+  assert.doesNotMatch(got.model, /sonnet|opus|haiku|claude-/i);
 });
 
 test('--model probe does not replace the resolved engine', () => {
   const got = run(['--role', 'implementer', '--model', 'opus']);
-  assert.match(got.model, /grok-4\.7/);
+  assert.equal(got.model, 'Qwen4-35B-A3B');
   assert.equal(got.source, 'default');
   assert.notEqual(got.model, 'opus');
 });
@@ -81,7 +94,7 @@ test('hands uses healthy local model and falls back to haiku', async (t) => {
   const got = await role('hands');
   assert.equal(got.runner, 'local');
   assert.equal(got.model, 'glm-fixture');
-  assert.match((await role('implementer')).model, /grok/);
+  assert.equal((await role('implementer')).model, 'Qwen4-35B-A3B');
   env.AUTOPILOT_LOCAL_FIRST = '0';
   assert.equal((await role('hands')).model, 'haiku');
   env.AUTOPILOT_LOCAL_FIRST = '1';

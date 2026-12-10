@@ -327,7 +327,7 @@ directory is shared). Fetch the hands' branches into the main checkout only afte
 Full recipe, brief template and receipts: `evidence/2026-09-18-parallel-kimi-foremen/`.
 
 **Sonnet foremen as Agent subagents (measured 2026-09-19, v2.36.71: six units, 15 hand commits, ~3 h wall incl. two sweep-driven fixture rounds).**
-Same clone-per-unit shape, but the foreman is a `sonnet` Agent subagent of the depth-0 session rather than `dispatch-foreman.sh`
+Same clone-per-unit shape, but the foreman is a grok-4.7 low Agent subagent of the depth-0 session (foreman 用 grok 4.7 low、實作者用本機引擎) rather than `dispatch-foreman.sh`
 (kimi-only). What the brief must then carry: the hand dispatch runs with the Bash tool's `run_in_background: true` (a 40-min
 foreground call hits the tool timeout) paired with a background dead-man (`sleep N; echo WAKE-<unit>`) started in the SAME turn,
 and the foreman ends its turn — on any wake it checks `rc=` in the dispatch stderr, else waits once more via

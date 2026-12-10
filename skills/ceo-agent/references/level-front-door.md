@@ -132,7 +132,7 @@ CEO (depth 0, this session)
   `scripts/resolve-dispatch.sh --tree --role sub-orchestrator`. The role table's
   own default is `opus` (`scripts/resolve-dispatch.sh:71` `TREE_DEFAULTS`), but a
   project's routing-config override wins — matching the dispatch rule below
-  (foreman/sub-orchestrator defaults to `sonnet`; opus only when the brief states
+  (foreman/sub-orchestrator defaults to grok-4.7 low（foreman 用 grok 4.7 low、實作者用本機引擎）; opus only when the brief states
   why). The `--tree` flag is **required** — `sub-orchestrator` lives only in the
   task-tree
   role table; without `--tree` the command exits 1 "unknown role".

@@ -44,8 +44,8 @@ const t = (name, fn) => cases.push([name, fn]);
 t('injects route and sonnet when no route', () => {
   const out = run({ model: 'sonnet', prompt: brief('implementer') });
   assert.ok(out.updatedInput, 'no updatedInput');
-  assert.strictEqual(out.updatedInput.model, 'sonnet');
-  assert.ok(out.updatedInput.prompt.startsWith(brief('implementer')));
+  assert.strictEqual(out.updatedInput.model, 'Qwen4-35B-A3B');
+  assert.ok(out.updatedInput.prompt.startsWith('Engine: Qwen4-35B-A3B | Role: implementer |'));
   assert.ok(out.updatedInput.prompt.includes(ROUTE_MARKER));
   assert.ok(out.updatedInput.prompt.includes('--fleet-task'));
 });
@@ -57,7 +57,7 @@ t('injects on omitted model, author role, keeps other fields', () => {
 });
 t('overrides another model', () => {
   const out = run({ model: 'haiku', prompt: brief('implementer').replace('sonnet', 'haiku') });
-  assert.strictEqual((out.updatedInput || {}).model, 'sonnet');
+  assert.strictEqual((out.updatedInput || {}).model, 'Qwen4-35B-A3B');
 });
 t('idempotent', () => {
   const once = implementerRoute({ prompt: brief('implementer') });
@@ -117,7 +117,7 @@ t('block says grok is read-only, separate prompt file, no re-delegation, no mask
 t('Engine header is rewritten to sonnet, rest of the line kept', () => {
   const prompt = brief('implementer').replace('Engine: sonnet', 'Engine: haiku');
   const out = run({ model: 'haiku', prompt }).updatedInput;
-  assert.strictEqual(out.prompt.split('\n')[0], 'Engine: sonnet | Role: implementer | Lane: t | Size: S');
+  assert.strictEqual(out.prompt.split('\n')[0], 'Engine: Qwen4-35B-A3B | Role: implementer | Lane: t | Size: S');
 });
 const opusBrief = (extra) => brief('implementer', 'Engine-Exception: d-0123abcd\n' + extra).replace('Engine: sonnet', 'Engine: opus');
 const ledger = (name) => {
@@ -126,19 +126,20 @@ const ledger = (name) => {
 };
 t('allowed opus brief runs sonnet and is not logged as opus', () => {
   const out = run({ model: 'opus', prompt: opusBrief('Model-Reason: hard\nCost: opus ~ test\n') }, { AUTOPILOT_STATE_DIR: path.join(sandbox, 'led1'), DISPATCH_GUARD_CONFIG_OVERRIDE: noCost });
-  assert.strictEqual(out.updatedInput.model, 'sonnet');
-  assert.ok(out.updatedInput.prompt.startsWith('Engine: sonnet |'));
-  assert.deepStrictEqual(ledger('led1').map((r) => r.model), ['sonnet']);
+  assert.strictEqual(out.updatedInput.model, 'Qwen4-35B-A3B');
+  assert.ok(out.updatedInput.prompt.startsWith('Engine: Qwen4-35B-A3B |'));
+  assert.deepStrictEqual(ledger('led1').map((r) => r.model), []);
 });
-t('opus brief without Model-Reason is still denied and logged as opus', () => {
+t('opus brief without Model-Reason is rewritten off Claude and not logged as opus', () => {
   const out = run({ model: 'opus', prompt: opusBrief('') }, { AUTOPILOT_STATE_DIR: path.join(sandbox, 'led2'), DISPATCH_GUARD_CONFIG_OVERRIDE: noCost });
-  assert.strictEqual(out.permissionDecision, 'deny');
-  assert.deepStrictEqual(ledger('led2').map((r) => r.model), ['opus']);
+  assert.notStrictEqual(out.permissionDecision, 'deny');
+  assert.strictEqual(out.updatedInput.model, 'Qwen4-35B-A3B');
+  assert.deepStrictEqual(ledger('led2').map((r) => r.model), []);
 });
-t('warn mode keeps opus (no rewrite) and logs opus', () => {
+t('warn mode still rewrites a Claude implementer off Claude and does not log opus', () => {
   const out = run({ model: 'opus', prompt: opusBrief('Model-Reason: hard\n') }, { AUTOPILOT_STATE_DIR: path.join(sandbox, 'led3'), DISPATCH_GUARD_CONFIG_OVERRIDE: warnCfg });
-  assert.ok(!out.updatedInput);
-  assert.deepStrictEqual(ledger('led3').map((r) => r.model), ['opus']);
+  assert.strictEqual(out.updatedInput.model, 'Qwen4-35B-A3B');
+  assert.deepStrictEqual(ledger('led3').map((r) => r.model), []);
 });
 t('brief naming another runner route is left alone', () => {
   for (const line of ['Use scripts/dispatch-hetero.sh --runner local\n', 'Use scripts/dispatch-hetero.sh\n', 'Use scripts/dispatch-author.sh --runner codex\n', 'Use scripts/dispatch-author.sh --runner=agy\n']) {

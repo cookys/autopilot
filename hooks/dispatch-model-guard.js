@@ -356,6 +356,49 @@ function resolveAgentFrontmatterModel(subagentType, cwd) {
   return '';
 }
 
+const CLAUDE_IMPL_FOREMAN_GATE = 'claude-impl-foreman-reroute';
+
+function claudeFamilyToken(token) {
+  const head = String(token || '').trim().toLowerCase().split(/[@/]/)[0];
+  if (!head) return false;
+  return head === 'sonnet' || head === 'opus' || head === 'haiku'
+    || head.startsWith('sonnet-') || head.startsWith('opus-') || head.startsWith('haiku-')
+    || head.startsWith('claude-') || head === 'claude';
+}
+
+function briefRole(prompt) {
+  const lines = String(prompt || '').split('\n').slice(0, 12);
+  for (const line of lines) {
+    const m = line.match(/(?:^|\|)\s*Role:\s*([A-Za-z][\w-]*)/i);
+    if (m) return m[1].toLowerCase();
+  }
+  return '';
+}
+
+// Log-mode gate: Role implementer/foreman on a Claude engine or model is rewritten
+// to a non-Claude seat. Registered in hooks/gate-modes.json. Off and block skip
+// (block is the suite assume-block switch; this rule does not deny).
+function applyClaudeImplForemanReroute(toolInput) {
+  const { gateMode, recordGate } = require('./lib/gate-mode.js');
+  if (gateMode(CLAUDE_IMPL_FOREMAN_GATE) !== 'log') return null;
+  if (!toolInput || typeof toolInput !== 'object') return null;
+  const prompt = typeof toolInput.prompt === 'string' ? toolInput.prompt : '';
+  const role = briefRole(prompt);
+  if (role !== 'implementer' && role !== 'foreman') return null;
+  const engine = engineTokenFromPrompt(prompt);
+  const model = String(toolInput.model || '').trim();
+  if (!claudeFamilyToken(engine) && !claudeFamilyToken(model)) return null;
+  const next = role === 'foreman' ? 'grok-4.7' : 'Qwen4-35B-A3B';
+  const from = claudeFamilyToken(engine) ? engine : model;
+  const nextPrompt = engine
+    ? prompt.replace(/^(Engine:\s*)(\S+)/m, `$1${next}`)
+    : prompt;
+  const log = `dispatch-model-guard: ${CLAUDE_IMPL_FOREMAN_GATE} Role ${role} ${from} -> ${next}`;
+  recordGate(CLAUDE_IMPL_FOREMAN_GATE, log);
+  process.stderr.write(`${log}\n`);
+  return { model: next, prompt: nextPrompt, log };
+}
+
 function engineTokenFromPrompt(prompt) {
   let firstLine = null;
   for (const line of String(prompt || '').split('\n')) {
@@ -995,7 +1038,19 @@ try {
   // Implementer default route (hooks/lib/implementer-route.js). It lives in THIS hook because
   // parallel PreToolUse updatedInput rewrites on one matcher do not merge. Skipped on a
   // non-Claude seat/chair, where agent-dispatch-shed owns the model rewrite.
-  const routed = mainSeatIsNonClaude() || !chairIsClaude() ? null : implementerRoute(toolInput, { cwd });
+  let routed = mainSeatIsNonClaude() || !chairIsClaude() ? null : implementerRoute(toolInput, { cwd });
+  const claudeReroute = applyClaudeImplForemanReroute(routed || toolInput);
+  if (claudeReroute) {
+    toolInput.model = claudeReroute.model;
+    toolInput.prompt = claudeReroute.prompt;
+    if (routed) {
+      routed.model = claudeReroute.model;
+      routed.prompt = claudeReroute.prompt;
+    } else {
+      routed = { ...toolInput };
+    }
+    advisories.push(claudeReroute.log);
+  }
   if (routed) {
     const { engine } = routed.route;
     advisories.push(engine

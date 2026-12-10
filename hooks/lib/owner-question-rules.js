@@ -476,6 +476,16 @@ function sentences(text) {
 const COLON_HEADER = /[：:][\s*_~]*$/;
 const BULLET_START = /^[-*]\s/;
 
+// The speaker's own remaining work is not an operator step and does not need a request id.
+// A question mark or an address to 你/您 keeps the sentence a real ask.
+function speakerOwnWork(sentence) {
+  const t = sentence.trim();
+  if (ENDS_WITH_QUESTION.test(t)) return false;
+  if (/(?:請|麻煩)(?:你|您)|(?:需要|要|等)(?:你|您)|[你您]/.test(t)) return false;
+  if (/張單要整理/.test(t) && /回報\s*PM/.test(t)) return true;
+  return /^[-*]\s+\S/.test(t) && /(?:核對|整理|回報|還剩)/.test(t);
+}
+
 // One hit per sentence, with every matching class. Exemptions are evaluated separately.
 function findHits(text) {
   const hits = [];
@@ -483,6 +493,7 @@ function findHits(text) {
     if (raw.startsWith(LABEL_MARK)) continue;
     const heading = raw.startsWith(HEADING_MARK);
     const s = heading ? raw.slice(1).trim() : raw;
+    if (speakerOwnWork(s)) continue;
     // exclusions are scoped to the question-mark rule only; the wait rule below always runs
     const classes = new Set();
     if (!heading && !TITLE_STYLE.test(s) && ENDS_WITH_QUESTION.test(s) && !RHETORICAL.some((re) => re.test(s))) classes.add('question');

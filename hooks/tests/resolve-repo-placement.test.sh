@@ -5,6 +5,7 @@
 # and handoff keys that are per repo (manual) and per worktree (/clear).
 
 set -uo pipefail
+export AUTOPILOT_FAST_ROOT=off   # the in-repo placement is under test; a host fast disk must not leak in
 . "$(dirname "$0")/lib.sh"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -48,6 +49,11 @@ eq "template from a linked worktree is under the main checkout" "$A/.claude/work
 eq "template from the main checkout is the same" "$T1" "$(rp worktree --prefix hetero --slug feat/x --from "$A")"
 W="$(mktemp -u -d "$T1")"; G "$A" worktree add -q --detach "$W" HEAD
 case "$W" in "$A/.claude/worktrees/hetero-feat-x-"??????) ok "mktemp fills the template" ;; *) no "mktemp fills the template" "$A/.claude/worktrees/hetero-feat-x-??????" "$W" ;; esac
+# 3b. a host fast disk (AUTOPILOT_FAST_ROOT) takes the worktree out of the repo (root fs stays free); "off" keeps it in the repo.
+mkdir -p "$TMP/fastroot"
+eq "fast root: worktree template under <root>/hetero-wt" "$TMP/fastroot/hetero-wt/hetero-feat-x-XXXXXX" "$(AUTOPILOT_FAST_ROOT="$TMP/fastroot" rp worktree --prefix hetero --slug feat/x --from "$A")"
+eq "fast root off: template stays under the repo" "$T1" "$(AUTOPILOT_FAST_ROOT=off rp worktree --prefix hetero --slug feat/x --from "$A")"
+eq "fast root missing dir: template stays under the repo" "$T1" "$(AUTOPILOT_FAST_ROOT="$TMP/nope" rp worktree --prefix hetero --slug feat/x --from "$A")"
 eq "a worktree inside .claude/worktrees still answers the main checkout" "$A" "$(rp main --from "$W" | field main_checkout)"
 
 # 4. Fallback: a bare repo has no main checkout; the template stays in the temp dir and says so.

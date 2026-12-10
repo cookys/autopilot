@@ -728,7 +728,7 @@ test('health mode rotates across a third registered family (qwen4_35b_local)', a
 test('extensible family list: previousFamily, namesFamily separation, and 3-family gateway round-robin', async (t) => {
   const mod = require('./local-impl-slot');
   assert.ok(Array.isArray(mod.LOCAL_FAMILIES), 'LOCAL_FAMILIES constant must be exported');
-  assert.deepEqual(mod.LOCAL_FAMILIES.map((f) => f.family), ['qwen', 'glm']);
+  assert.deepEqual(mod.LOCAL_FAMILIES.map((f) => f.family), ['qwen', 'glm', 'qwen4']);
   const threeFamilies = [...mod.LOCAL_FAMILIES, { family: 'qwen4', endpoint: 'qwen4_35b_local' }];
 
   const qwen4Ep = { id: 'qwen4-a', models: ['Qwen4-35B-A3B'], state: 'up', free: 2 };

@@ -247,7 +247,8 @@ function normalizeFamilies(families = LOCAL_FAMILIES) {
       }
       return null;
     })
-    .filter(Boolean);
+    // A family named twice (built-in list plus a caller's list) keeps its first entry, so rotation never repeats it.
+    .filter((entry, i, all) => entry && all.findIndex((e) => e && e.family === entry.family) === i);
 }
 
 function escapeRegExp(str) {
@@ -533,7 +534,8 @@ async function chooseEndpoint(env, endpoints, knownEndpoints = {}, leaseConfig) 
   if (failures.every((f) => f.endsWith('=endpoint_not_ready'))) {
     return { choose: false, reason: 'no_free_slot', detail: 'endpoint_not_ready', local_slots: null };
   }
-  return { choose: false, reason: 'no_free_slot', detail: 'health_probe_failed:' + failures.join(';') };
+  // An unconfigured endpoint (not ready) ran no probe: leave it out of the probe-failure detail.
+  return { choose: false, reason: 'no_free_slot', detail: 'health_probe_failed:' + tried.join(';') };
 }
 
 async function slotsFromHttp(urlStr, env = process.env, families = LOCAL_FAMILIES) {

@@ -1,0 +1,123 @@
+{
+  "plan": "autopilot:project/plans/2026-12-10-gate-mode-table.md@ada385e2c50eafac0f90d3cab4849b5d63abca9b#gate-mode-table",
+  "plan_base_sha": "ada385e2c50eafac0f90d3cab4849b5d63abca9b",
+  "trio_artifact": "trio-gate-mode-table.json",
+  "pm_ruling": "01M9FTV8TJWMX8QZ8029FYDPEG",
+  "note": "PM ruling 01M9FTV8TJWMX8QZ8029FYDPEG: one single-seat SHIP-AS-IS review (of bfa6fcaf30aaa85c759933231e78f7149f7fc45d) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "gate-mode-table",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "bfa6fcaf30aaa85c759933231e78f7149f7fc45d",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=judgeTmux skip and recordGate off short-circuit in hooks/lib/gate-mode.js and platforms/codex/plugin/hooks/lib/gate-mode.js, tmux emitDeny path in hooks/depth0-delegate-gate.js, new cases in hooks/gate-mode.test.js, subagent-refill row in docs/gate-modes.md; evidence=exact -c/-f/-T tokens bump the same n skip already used for -L/-S and the new assertions require block for tmux -f x kill-server, tmux -c cmd kill-session, and tmux -T 256 kill-server while -L/-S kill-server stay unblocked; emitDeny now passes the full reason through withPassLine and the spawn test requires the last reason line to match ^會過的那一行指令：; recordGate returns null before mkdir/append when gateMode is off, and the off-probe test requires no log file until one later log-mode write; both gate-mode copies carry the same hunks; conclusion=the review fixes for the deny-line, spaced tmux option arguments, and off-mode logging are in place and no in-scope correctness, security, or completeness failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-tUj7FW",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "c278966840e4278c991bf29de1c45b8c98d0ea1f61c6062e08077eac2800ada1",
+      "head_sha": "bfa6fcaf30aaa85c759933231e78f7149f7fc45d"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/_shared/long-call.js",
+      "mode": "100644",
+      "before": "71f4fd3ebe545bfe07668c86c95d2548e84285ae",
+      "after": "733f5ae92f1063a8bd1f0f3a769a9288e8aa940d"
+    },
+    {
+      "path": "hooks/depth0-delegate-gate.js",
+      "mode": "100644",
+      "before": "106e9b2ef2f9bd0f36c1c1ada855c47bb9c2b823",
+      "after": "a1f583eb4eb9a1f0385b2a49221c60b0a84dbfed"
+    },
+    {
+      "path": "hooks/dispatch-model-guard.js",
+      "mode": "100644",
+      "before": "a2975d97b3481622cb17229051d87beb063cd2b1",
+      "after": "769e5b89c19fd7c1f2ec1838e33af2304c232368"
+    },
+    {
+      "path": "hooks/fleet-dispatch-class.js",
+      "mode": "100644",
+      "before": "0b46ed86fc43608304150712bd641a46b9ecea7f",
+      "after": "1ee6609aa57651ff81490a5c1b79e376227d8f06"
+    },
+    {
+      "path": "hooks/fleet-send-work-order-guard.js",
+      "mode": "100644",
+      "before": "caa14c5090cad698dc4a299503b7c6df6e1ac6a4",
+      "after": "e6c24d22cef9fd277f33625da218293c7b791692"
+    },
+    {
+      "path": "hooks/foreman-guard.js",
+      "mode": "100755",
+      "before": "5a4b6b719055a31a628051792361a1a7c065f9ef",
+      "after": "6acd2545b8bfbfb1829d79a8539a66552df7be7d"
+    },
+    {
+      "path": "hooks/gate-modes.json",
+      "mode": "100644",
+      "before": null,
+      "after": "b37f45c773a8399ce9f3010efca46f4fc602c4be"
+    },
+    {
+      "path": "hooks/lib/gate-mode.js",
+      "mode": "100644",
+      "before": null,
+      "after": "6212d1be2f3c3da04fc73923d7671c3bb3909cd5"
+    },
+    {
+      "path": "hooks/lib/tri-state.js",
+      "mode": "100644",
+      "before": "3146ec20da25fae7541831f01d6e9e603950f741",
+      "after": "5d1196db8627bdb82cb98e74d97be99b6264947d"
+    },
+    {
+      "path": "hooks/owner-question-guard.js",
+      "mode": "100755",
+      "before": "680042f0181399f4e93d36107a79daaad5154650",
+      "after": "f212c3f8d6a76eb94799c116bb679c72e62c7830"
+    },
+    {
+      "path": "hooks/pm-terminal-call-guard.js",
+      "mode": "100644",
+      "before": "7437255178cc57df5a63a2e55b60b41722fff236",
+      "after": "463ba37aca52890756a62650ba30362f3d14a588"
+    },
+    {
+      "path": "hooks/promise-needs-id-guard.js",
+      "mode": "100644",
+      "before": "cfe813511deb39e3cbf8637e9126122cda6066ad",
+      "after": "4e49fc5e576026c160528804af382fb15b440ca4"
+    },
+    {
+      "path": "hooks/subagent-refill.js",
+      "mode": "100644",
+      "before": "693a07c5ada4d1949f612d2b79ffaf5ea94dcdbf",
+      "after": "88211e869f5aabea82e562359fba2a74c9130c94"
+    },
+    {
+      "path": "scripts/dispatch-author.sh",
+      "mode": "100755",
+      "before": "e75d990b9fde650c6f309ca317a9ae96e0444b7f",
+      "after": "9ddd4b583156aaef80feaf89c99b8e6100c6bd5e"
+    },
+    {
+      "path": "scripts/hook-fleet-spawn-allowlist.json",
+      "mode": "100644",
+      "before": "a58ba58460f6e0c7fb5c07d5177c055484b94f2d",
+      "after": "a3a7eb130b1c48ae4198ce14a36508e6ce69bcf9"
+    }
+  ]
+}

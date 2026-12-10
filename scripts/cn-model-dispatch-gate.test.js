@@ -88,6 +88,14 @@ test('(f3) a roster local name on a private LAN IP is our own hardware (PM 01M9F
   assert.equal(run('qwen4_35b_local', 'Qwen4-35B-A3B', 'http://' + [8, 8, 8, 8].join('.') + ':30010/v1').cls, 'local_name_external_host', 'public IP stays barred');
   assert.equal(run('qwen4_35b_local', 'Qwen4-35B-A3B', 'http://gpu-box.lan:30010/v1').cls, 'local_name_external_host', 'an unlisted hostname stays barred');
   assert.equal(run('qwen4_35b_local', 'Qwen4-35B-A3B', 'http://' + [172, 32, 0, 1].join('.') + ':30010/v1').cls, 'local_name_external_host', '172.32 is not RFC1918');
+  // grok review 2026-12-10: octal/hex octets. The gate judges the WHATWG-normalized host, the same address the HTTP client dials:
+  // a leading-zero public octet normalizes to a public address (barred); a "00" or hex octet inside 10/8 normalizes to a private one.
+  for (const t of [['010', 8, 8, 8], ['0172', 16, 0, 1]]) {
+    assert.equal(run('qwen4_35b_local', 'Qwen4-35B-A3B', 'http://' + t.join('.') + ':30010/v1').cls, 'local_name_external_host', `octal ${t.join('.')} is a public address and stays barred`);
+  }
+  for (const t of [[10, '00', 0, 5], ['0x0a', 0, 0, 5]]) {
+    assert.equal(run('qwen4_35b_local', 'Qwen4-35B-A3B', 'http://' + t.join('.') + ':30010/v1').allowed, true, `${t.join('.')} normalizes to a private address`);
+  }
 }));
 test('(g) an unresolved operator for a Chinese model fails closed', () => fixture((root) => {
   const cwd = path.join(root, 'sandbox'); fs.mkdirSync(cwd); const prompt = brief(cwd);
@@ -235,3 +243,13 @@ test('(w) a non-URL origin, or an SSH host containing a slash or space, is not a
     fs.rmSync(cwd, { recursive: true, force: true });
   }
 }));
+test('(f4) isRosterLanHost takes canonical dotted decimal only (defence if a caller ever passes a raw host)', () => {
+  const { isRosterLanHost } = require('./lib/cn-model-dispatch-gate.js');
+  const ip = (...o) => o.join('.');
+  assert.equal(isRosterLanHost(ip(10, 0, 0, 5)), true);
+  assert.equal(isRosterLanHost(ip(192, 168, 1, 20)), true);
+  assert.equal(isRosterLanHost(ip('010', 8, 8, 8)), false, 'leading zero is octal elsewhere');
+  assert.equal(isRosterLanHost(ip(10, '00', 0, 5)), false);
+  assert.equal(isRosterLanHost(ip(10, 0, 0, 256)), false);
+  assert.equal(isRosterLanHost(ip(8, 8, 8, 8)), false);
+});

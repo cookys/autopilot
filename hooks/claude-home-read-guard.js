@@ -282,6 +282,14 @@ function ownSeatConfigRead(p, write) {
   if (p !== cfg && !p.startsWith(cfg + path.sep)) return false;
   return !path.relative(cfg, p).split(path.sep).some((seg) => CRED_NAME.test(seg));
 }
+// find over the unlisted seat's own home that only prints names (no -exec/-ok/-fprint*, which could read content).
+function ownSeatHomeNamesOnly(p, ws) {
+  if (ws.some((x) => /^-(?:exec|execdir|ok|okdir|fprint0?|fprintf|fls|delete)$/.test(x))) return false;
+  const home = realOrLexical(process.env.HOME || require('node:os').homedir());
+  if (p !== home) return false;
+  const accounts = redlineAccounts();
+  return !(accounts.includes('*') || accounts.includes(path.basename(home)));
+}
 function isOwnProject(p, ownRoot) { return p === ownRoot || p.startsWith(ownRoot + path.sep); }
 function exceptionAllows(p, ownRoot, isWrite, envMode) {
   const home = realOrLexical(process.env.HOME || require('node:os').homedir());
@@ -1506,7 +1514,10 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     if (recursive && !excluded) {
       for (const arg of classifyOperands(cmd, ws.slice(1)).paths) {
         if (arg.startsWith('-')) continue;
-        const p = expand(arg, cwd); if (ancestorOfHome(p, homes)) return p;
+        const p = expand(arg, cwd);
+        // A non-red-line seat account listing names (find without exec/ok/fprint) from its OWN home is allowed.
+        if (cmd === 'find' && ownSeatHomeNamesOnly(p, ws)) continue;
+        if (ancestorOfHome(p, homes)) return p;
       }
     }
   }

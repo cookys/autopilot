@@ -1013,3 +1013,29 @@ test('seat-scope e: writes into the own config dir are blocked for every account
     denied(call('Bash', { command: `echo x > ${home}/.claude/settings.json` }, extra));
   }
 });
+
+// Real misfire shapes reported by ops: globs / brace expansion / seat-home find whose endpoint is not a config dir.
+test('seat-scope f: real misfire shapes allowed (glob in bin dir, log glob, brace list, user-segment star, seat-home find)', () => {
+  const ph = (rel) => { const p = path.join(temp, rel); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, 'x\n'); };
+  ph('live/hangar/bin/proc-stop-owned.sh'); ph('root/hangar-ts/a.log'); ph('wt/x/a.js'); ph('wt/x/b.js');
+  fs.mkdirSync(path.join(temp, 'homes', 'infra', 'projects', 'local-llm-gateway'), { recursive: true });
+  for (const extra of [NOT_LISTED, LISTED, { AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*' }]) {
+    allowed(call('Bash', { command: `ls ${temp}/live/hangar/bin/proc-stop-owned*` }, extra));
+    allowed(call('Bash', { command: `tail ${temp}/root/hangar-ts/*.log` }, extra));
+    allowed(call('Bash', { command: `cat ${temp}/wt/x/{a.js,b.js}` }, extra));
+    allowed(call('Bash', { command: `ls ${temp}/homes/*/projects/local-llm-gateway` }, extra));
+  }
+  // 5: fleet seat account (not on the list) lists names in its own home
+  allowed(call('Bash', { command: `find ${home} -name x` }, NOT_LISTED));
+});
+test('seat-scope g: narrowing keeps explicit config-dir globs, credential reads, find -exec readers and listed own dir blocked', () => {
+  for (const extra of [NOT_LISTED, LISTED]) {
+    denied(call('Bash', { command: `ls ${temp}/homes/*/.claude` }, extra));
+    denied(call('Bash', { command: `cat ${operator}/.claude/settings.json` }, extra));
+    denied(call('Bash', { command: `find ${home} -name .credentials.json -exec cat {} +` }, extra));
+    denied(call('Bash', { command: `cat ${home}/.claude/.credentials.json` }, extra));
+  }
+  denied(call('Bash', { command: `find ${operator} -name x` }, NOT_LISTED));
+  denied(call('Bash', { command: `find ${home} -name x` }, LISTED));
+  denied(call('Bash', { command: `find ${home} -name x -exec cat {} +` }, NOT_LISTED));
+});

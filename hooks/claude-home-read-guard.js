@@ -1392,17 +1392,23 @@ function commandSubstitutions(body) {
 // The tilde-expansion helper idiom `f() { local p=$1; [ "${p:0:1}" = "~" ] && p="$HOME${p:1}"; ... }` (seen in hangar
 // seat-lifecycle.sh). `${p:1}` is opaque next to $HOME, so the bare-assignment rule failed closed on it. Exempt ONLY when
 // (a) the value is exactly "$HOME${NAME:1}", (b) NAME is assigned from a positional parameter and nowhere else (so it never
-// holds a literal path from the text), and (c) a `${NAME:0:1}` = "~" test is present. An argument naming the config dir is still
+// holds a literal path from the text), and (c) the assignment follows a `${NAME:0:1}` = "~" test directly (`[ t ] && asg` or `if [ t ]; then asg`; never `||`). An argument naming the config dir is still
 // judged at its own call site; `p=x/.claude; p="$HOME${p:1}"` fails (b) and stays denied.
 function tildeExpandIdiom(command, name, rawVal) {
   const v = String(rawVal).replace(/^(['"])(.*)\1$/, '$2');
   if (v !== `$HOME\${${name}:1}` && v !== `\${HOME}\${${name}:1}`) return false;
+  const src = maskShellComments(command);
   const lead = '(?:^|[;&|({]|\\n)\\s*';
-  const all = String(command).match(new RegExp(`${lead}(?:local\\s+|declare\\s+|export\\s+|readonly\\s+)?${name}=`, 'g')) || [];
-  const pos = String(command).match(new RegExp(`${lead}local\\s+${name}=["']?\\$\\{?[1-9]\\}?["']?(?=[\\s;&|)}]|$)`, 'g')) || [];
+  const all = src.match(new RegExp(`${lead}(?:local\\s+|declare\\s+|export\\s+|readonly\\s+)?${name}=`, 'g')) || [];
+  const pos = src.match(new RegExp(`${lead}local\\s+${name}=["']?\\$\\{?[1-9]\\}?["']?(?=[\\s;&|)}]|$)`, 'g')) || [];
   if (pos.length !== 1 || all.length !== 2) return false;
-  if (new RegExp(`\\b(?:read|mapfile|readarray|getopts)\\b[^;&|\\n]*\\b${name}\\b|\\bfor\\s+${name}\\b|printf\\s+-v\\s+${name}\\b`).test(command)) return false;
-  return new RegExp(`\\$\\{${name}:0:1\\}"?\\s*=\\s*"?~`).test(command);
+  if (new RegExp(`\\b(?:read|mapfile|readarray|getopts)\\b[^;&|\\n]*\\b${name}\\b|\\bfor\\s+${name}\\b|printf\\s+-v\\s+${name}\\b`).test(src)) return false;
+  // Only two shapes, with the assignment directly after the test; `||` and detached tests never qualify.
+  const test = `\\[\\[?\\s*"?\\$\\{${name}:0:1\\}"?\\s*==?\\s*["']?~["']?\\s*\\]\\]?`;
+  const asg = `${name}=(?:"\\$HOME\\$\\{${name}:1\\}"|"\\$\\{HOME\\}\\$\\{${name}:1\\}"|\\$HOME\\$\\{${name}:1\\}|\\$\\{HOME\\}\\$\\{${name}:1\\})(?=[\\s;&|)}]|$)`;
+  const andForm = new RegExp(`${lead}${test}\\s*&&\\s*${asg}`);
+  const ifForm = new RegExp(`${lead}if\\s+${test}\\s*;\\s*then\\s+${asg}`);
+  return andForm.test(src) || ifForm.test(src);
 }
 function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false) {
   // Latch dotglob from the outer text before judging substitutions, so a glob inside $(...) sees it.

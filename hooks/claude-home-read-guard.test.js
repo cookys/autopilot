@@ -1112,6 +1112,21 @@ test('tilde-expansion helper in a run script (hangar seat-lifecycle.sh open --dr
   // Reverse: no tilde test means the opaque expansion stays fail-closed.
   writeScript('f() { local p=$1; p="$HOME${p:1}"; cat $p; }');
   denied(run('bin/seat-lifecycle.sh --help'));
+  // Review delta: the test must directly gate the assignment. Each escape shape stays denied.
+  const t = '[ "${p:0:1}" = "~" ]';
+  const asg = 'p="$HOME${p:1}"';
+  for (const body of [
+    `f() { local p=$1; ${t} || ${asg}; cat $p; }`, // inverted: expands when p is NOT a tilde path
+    `# ${t}\nf() { local p=$1; ${asg}; cat $p; }`, // check only in a comment
+    `f() { local p=$1; ${t}; ${asg}; cat $p; }`, // unrelated, detached check
+    `f() { local p=$1; local pp=$1; [ "\${pp:0:1}" = "~" ] && ${asg}; cat $p; }`, // check on a different (substring) name
+    `f() { local p=$1; if ${t}; then :; fi; ${asg}; cat $p; }`, // check does not gate the assignment
+  ]) { writeScript(body); denied(run('bin/seat-lifecycle.sh --help')); }
+  // Positive: the two accepted shapes.
+  writeScript(`f() { local p=$1; if ${t}; then ${asg}; fi; printf %s "$p"; }`);
+  allowed(run('bin/seat-lifecycle.sh --help'));
+  writeScript(`f() { local p=$1; [[ "\${p:0:1}" == "~" ]] && ${asg}; printf %s "$p"; }`);
+  allowed(run('bin/seat-lifecycle.sh --help'));
   // Reverse: the direct command forms stay denied.
   denied(run('p=x/.claude; p="$HOME${p:1}"; cat $p'));
   denied(run('cat ~/.claude/settings.json'));

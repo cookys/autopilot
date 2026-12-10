@@ -583,14 +583,25 @@ test('home glob protections and session exception survive large-directory reads'
   denied(call('Read', { file_path: `${home}/.claude/.credentials.json` }));
 });
 
-test('absolute glob outside the config dir is allowed; home config globs stay denied', () => {
-  // HOME must not sit under the glob's literal prefix. The default test home is
-  // created in os.tmpdir(), which is that prefix, so the directory would not be disjoint.
-  const roots = { HOME: '/home/seats-twgame', AUTOPILOT_CLAUDE_HOME_ROOTS: '/home:/root' };
-  allowed(call('Bash', { command: 'rm -rf /fast/seats-twgame/tmp/tmpdir/grokprobe-*' }, roots));
-  allowed(call('Bash', { command: 'cat <<EOF\nrm -rf /fast/seats-twgame/tmp/tmpdir/grokprobe-*\nEOF' }, roots));
-  denied(call('Bash', { command: 'cat ~/.claude/settings.json' }, roots));
-  denied(call('Bash', { command: 'ls ~/.claude/*' }, roots));
+test('absolute write glob over a large dir outside the config dir is allowed; config globs stay denied', (t) => {
+  // Hermetic: a >256-entry directory disjoint from HOME and from every protected
+  // config dir (its own mkdtemp, no "claud" in the path), so the write cap branch runs.
+  const big = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-glob-big-'));
+  t.after(() => fs.rmSync(big, { recursive: true, force: true }));
+  for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(big, `grokprobe-${i}`), 'x');
+  allowed(call('Bash', { command: `rm -rf ${big}/grokprobe-*` }));
+  allowed(call('Bash', { command: `cat <<EOF\nrm -rf ${big}/grokprobe-*\nEOF` }));
+  // A matching symlink into the config dir is still denied by the walk.
+  fs.symlinkSync(path.join(home, '.claude'), path.join(big, 'grokprobe-link'));
+  denied(call('Bash', { command: `rm -rf ${big}/grokprobe-*` }));
+  // A >256-entry directory under HOME keeps the tight write cap and fails closed.
+  const underHome = path.join(home, 'bigdir');
+  fs.mkdirSync(underHome, { recursive: true });
+  t.after(() => fs.rmSync(underHome, { recursive: true, force: true }));
+  for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(underHome, `x-${i}`), 'x');
+  denied(call('Bash', { command: `rm -rf ${underHome}/x-*` }));
+  denied(call('Bash', { command: 'cat ~/.claude/settings.json' }));
+  denied(call('Bash', { command: 'ls ~/.claude/*' }));
 });
 
 test('large multi-segment disjoint glob fails closed promptly under traversal and time caps', (t) => {

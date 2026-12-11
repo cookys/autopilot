@@ -343,12 +343,12 @@ function isIntegrated(repo, ref, integrationSha) {
   if (!verdict.merged) return { integrated: false };
   if (verdict.how === 'ancestor') return { integrated: true, basis: 'ancestor' };
   const mb = git(repo, ['merge-base', integrationSha, ref]);
-  // Unreadable merge-base: no tip check possible, so the shared verdict stands rather than becoming
-  // unverifiable — the library already answered, and git could answer for it.
-  if (mb.status === 0 && mb.out.trim()) {
-    const present = changePresentAtTip(repo, mb.out.trim(), ref, integrationSha);
-    if (present === false) return { integrated: false }; // reverted at the tip
-  }
+  // This verdict feeds a reap/delete path, so any git failure is unverifiable (null), never integrated.
+  if (mb.status !== 0 && mb.status !== 1) return null;
+  if (mb.status === 1 || !mb.out.trim()) return { integrated: false }; // no common ancestor
+  const present = changePresentAtTip(repo, mb.out.trim(), ref, integrationSha);
+  if (present === null) return null;
+  if (present === false) return { integrated: false }; // reverted at the tip
   return { integrated: true, basis: 'patch_id', matches: patchMatches(repo, ref, integrationSha) };
 }
 

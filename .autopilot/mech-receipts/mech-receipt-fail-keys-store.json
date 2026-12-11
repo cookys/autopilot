@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-11-fail-keys-store.md@2623a2586d1dce161185a347f86d51a2e088ba76#fail-keys-store",
+  "plan_base_sha": "2623a2586d1dce161185a347f86d51a2e088ba76",
+  "trio_artifact": "trio-fail-keys-store.json",
+  "pm_ruling": "01M9JJJS5BJC427J9RDF31D76K",
+  "note": "PM ruling 01M9JJJS5BJC427J9RDF31D76K: one single-seat SHIP-AS-IS review (of 44f329078213876fde0a5d3ca0684fcea70fea6e) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "fail-keys-store",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "44f329078213876fde0a5d3ca0684fcea70fea6e",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=stage-event.js fail-key filename change and parity across scripts/ and platforms/codex/plugin/scripts/, both *.json marker loops in dispatch-hetero.sh (check_session_mode_gate and check_marker_campaign_admission_bridge), shell quoting and safety, and regression tests in hooks/tests/dispatch-hetero-part2.test.sh and hooks/tests/task-fail-lines.test.sh; evidence=both stage-event.js copies consistently rename the local dedupe store to task-fail-keys.state (identical blob 36fa55f663), both dispatch-hetero.sh copies skip stage-events.json and leftover task-fail-keys.json using quoted basename matching in both marker glob loops (identical blob ce7c050477), and the added tests verify both that new fail-line stores are never *.json and that a leftover task-fail-keys.json still allows dispatch without triggering session-mode gate errors; conclusion=the fix is complete, mirrored accurately, and free of concrete in-scope MUST-FIX defects",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-wTz2QN",
+      "error": null,
+      "usage": {
+        "total_tokens": 17516,
+        "input_tokens": 4409,
+        "output_tokens": 13107,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "91f32bcdf84f9f17bf964556b378e32301ac7f09433a3ada02bb6cf8a610d738",
+      "head_sha": "44f329078213876fde0a5d3ca0684fcea70fea6e"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "8518e3a8a75bf9258627e466a0cc4143635dcc43",
+      "after": "ce7c0504775483ba50272010875f8abafe35e331"
+    },
+    {
+      "path": "scripts/lib/stage-event.js",
+      "mode": "100644",
+      "before": "d0557fc369e4f86b675b311010abc6cadcf16c3c",
+      "after": "36fa55f6633f0a22ea74381e8511aecbadb1fd57"
+    }
+  ]
+}

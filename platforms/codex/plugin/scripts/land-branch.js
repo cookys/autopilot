@@ -3,6 +3,13 @@
 
 // land-branch.js — merge a reviewed branch into the base and optionally push develop.
 // Stage event: `[stage:merged] <merge sha>` after a landed or merged_not_pushed commit (scripts/lib/stage-event.js).
+// A finish whose status is not landed, when --fleet-task is set and AUTOPILOT_TASK_FAIL_WRITE
+// is not 0, also spawns stage-event.js fail (path: AUTOPILOT_STAGE_EVENT_JS, else
+// scripts/lib/stage-event.js) with a 10s cap. Counted kinds: conflict, new_red, check_failed,
+// merge_failed, commit_failed, review_not_ship. Other non-landed kinds are uncounted.
+// A missing script, timeout, or non-zero exit is one `stage-event:` stderr line. The JSON
+// line and the exit code stay the same. Fail --event is this run's merge short SHA only
+// after the merge commit succeeds; earlier failures use <branch-tip>-<timestamp>.
 // Runs in the current git repo (a scratch clone). Stops at the first failure.
 // Stdout is exactly one JSON line. Command output goes to the log file.
 //
@@ -433,6 +440,86 @@ function headSha(git) {
   return result.status === 0 ? result.stdout.trim() : null;
 }
 
+// Counted merge failures. Every other non-landed status is uncounted.
+function mergeFailCounted(status) {
+  switch (status) {
+    case 'conflict':
+    case 'new_red':
+    case 'check_failed':
+    case 'merge_failed':
+    case 'commit_failed':
+    case 'review_not_ship':
+      return true;
+    default:
+      return false;
+  }
+}
+
+function quietGit(args) {
+  const result = spawnSync('git', args, {
+    encoding: 'utf8',
+    timeout: 5000,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (!result || result.status !== 0) return '';
+  return String(result.stdout || '').trim();
+}
+
+// Set only after this run's merge commit succeeds. A develop tip that is already
+// a merge still has HEAD^2, so that check would reuse the previous merge SHA.
+let mergeCommitCreated = false;
+
+function failEventId(branch) {
+  if (mergeCommitCreated) {
+    const head = quietGit(['rev-parse', '--short', 'HEAD']);
+    if (head) return head;
+  }
+  const tip = quietGit(['rev-parse', '--short', branch || 'HEAD']);
+  return `${tip || 'none'}-${Date.now()}`;
+}
+
+function failDetail(result) {
+  if (result.status === 'conflict' && Array.isArray(result.conflicted)) {
+    return result.conflicted.map((name) => String(name).replace(/[\r\n]+/g, ' ')).join(',');
+  }
+  if (result.detail == null || result.detail === '') return '';
+  return String(result.detail).replace(/[\r\n]+/g, ' ');
+}
+
+function noteTaskFail(opts, result) {
+  try {
+    if (process.env.AUTOPILOT_TASK_FAIL_WRITE === '0') return;
+    if (!result || result.status === 'landed') return;
+    const task = opts && typeof opts.fleetTask === 'string' ? opts.fleetTask.trim() : '';
+    if (!task) return;
+    const script = process.env.AUTOPILOT_STAGE_EVENT_JS || path.join(__dirname, 'lib', 'stage-event.js');
+    const model = opts.review && typeof opts.review.model === 'string' ? opts.review.model.trim() : '';
+    const engine = model && !/[\r\n]/.test(model) ? model : 'none';
+    const args = [
+      script, 'fail',
+      '--task', task,
+      '--phase', '合併',
+      '--kind', String(result.status),
+      '--engine', engine,
+      '--event', failEventId(opts.branch),
+      mergeFailCounted(result.status) ? '--counted' : '--uncounted',
+    ];
+    const detail = failDetail(result);
+    if (detail) args.push('--detail', detail);
+    const child = spawnSync(process.execPath, args, {
+      encoding: 'utf8',
+      timeout: 10000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    if (!child || child.error || child.status !== 0) {
+      const why = (child && child.error && child.error.message) || `exit ${child ? child.status : 'null'}`;
+      process.stderr.write(`stage-event: ${String(why).split('\n')[0]}\n`);
+    }
+  } catch (error) {
+    process.stderr.write(`stage-event: ${error && error.message ? error.message : error}\n`);
+  }
+}
+
 function emit(logPath, git, result, code) {
   const payload = {
     status: result.status,
@@ -465,7 +552,10 @@ function main() {
   }
   const run = makeRunner(log.logPath);
   const git = (args) => run(['git', ...args]);
-  const finish = (result, code) => emit(log.logPath, git, result, code);
+  const finish = (result, code) => {
+    noteTaskFail(opts, result);
+    emit(log.logPath, git, result, code);
+  };
   let opts;
   try {
     opts = parseArgs(argv);
@@ -541,6 +631,7 @@ function main() {
   }
   const committed = git(['commit', '-F', messagePath, '--cleanup=verbatim']);
   if (committed.status !== 0) finish({ status: 'commit_failed', detail: tail(committed.stderr || committed.stdout) }, 1);
+  mergeCommitCreated = true;
 
   if (opts.suiteCmd) {
     const suites = run(opts.suiteCmd);

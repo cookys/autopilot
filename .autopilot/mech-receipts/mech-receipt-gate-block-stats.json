@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-12-gate-block-stats.md@60cd1761103882f26a9957f52fdeed160ee7aa8f#gate-block-stats",
+  "plan_base_sha": "60cd1761103882f26a9957f52fdeed160ee7aa8f",
+  "trio_artifact": "trio-gate-block-stats.json",
+  "pm_ruling": "01M9K8CSWPSZAQKAWCVRM08RFA",
+  "note": "PM ruling 01M9K8CSWPSZAQKAWCVRM08RFA: one single-seat SHIP-AS-IS review (of f6b31688258bde2b4936c1035160e191bd487be6) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "gate-block-stats",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "f6b31688258bde2b4936c1035160e191bd487be6",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=extractGate shape-4 post-tool-chain fallthrough, readdir failure exit and stderr path redaction, inventory shape contract, and both new tests; evidence=shape 4 sets a basename only when it is not exactly post-tool-chain so the prefix table and chain label still run, while other hook basenames are unchanged. The readdir catch exits 3 for every errno and writes only A-Z characters from e.code, never e.path or e.message. The unreadable-dir test requires status 3 and rejects stderr containing locked-dir-xyz, and mode 000 is a real denial for a non-root uid (skipped only when getuid is 0). The extractGate test requires the secret-print prefix to win through a post-tool-chain.js wrapper and an unmatched chain message to remain post-tool-chain. The inventory text now says six shapes, matching header shapes 1, 2, 4, 5, 6, and 3.; conclusion=fallthrough, path redaction, exit status, and the documented shape count match the tests and the stated contract, so no in-scope correctness or security failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-J6ySR3",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "7201fc33c3984395903ed1005777dcb321bd343e87917bcaad2e69de35d6fd7d",
+      "head_sha": "f6b31688258bde2b4936c1035160e191bd487be6"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/gate-block-stats.js",
+      "mode": "100644",
+      "before": null,
+      "after": "347a2c9be3c8cef8c7062472281d7cacb84de370"
+    },
+    {
+      "path": "scripts/sync-codex-plugin-skills.sh",
+      "mode": "100755",
+      "before": "aaa75b29e59979a8885eee271a464a8349e5e7a2",
+      "after": "78263e9b6fb7d29db102fe8e5cf5ed10257763ae"
+    }
+  ]
+}

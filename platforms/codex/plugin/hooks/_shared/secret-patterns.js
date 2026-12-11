@@ -122,7 +122,9 @@ function luhnValid(digits) {
   return sum % 10 === 0;
 }
 // Placeholder email domains (Co-Authored-By trailers, test identities): neither masked nor counted toward blocking.
-const PLACEHOLDER_DOMAIN = /^(?:noreply\..+|users\.noreply\.github\.com|(?:.+\.)?example\.(?:com|org|net)|.+\.invalid|invalid|localhost)$/;
+// Internal-only suffixes (.lan .local .internal .localdomain .home.arpa) are ssh account-at-host, not mailboxes:
+// hangar-ops-bootstrap.bats (2551 lines, 9 ssh targets on .lan) was denied whole on Read (fleet 01M9J8WGSN).
+const PLACEHOLDER_DOMAIN = /^(?:noreply\..+|users\.noreply\.github\.com|(?:.+\.)?example\.(?:com|org|net)|.+\.invalid|invalid|localhost|.+\.(?:lan|local|internal|localdomain|home\.arpa))$/;
 function placeholderEmail(email) {
   const at = email.lastIndexOf('@');
   const local = email.slice(0, at).toLowerCase();

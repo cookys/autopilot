@@ -23,26 +23,29 @@
 //   'ancestor'            `ref` is an ancestor of `target` (a real merge, a fast-forward, or a branch
 //                         that never moved off the target).
 //   'patch-equivalent'    `ref` is NOT an ancestor, but every commit it adds has a patch-equal commit on
-//                         `target`, AND `ref` is named by some ref of the repo. Two spellings of the
-//                         patch-equality, because each covered a case the other missed:
+//                         `target`. Two spellings of the patch-equality, because each covered a case the
+//                         other missed:
 //                           (a) `git cherry target ref` prints '-' for every commit (a cherry-pick re-land,
 //                               or a branch whose commits were replayed individually);
 //                           (b) the NET patch of `ref` against its merge-base equals a single commit's
 //                               patch on `target` (a squash re-land: N commits became one).
 //                         An empty cherry range that is not an ancestor is NOT equivalent: there is nothing
-//                         to equate, so it is not merged. An empty net diff is NOT equivalent either: a
-//                         commit whose tree equals the target's may sit on no ref at all.
+//                         to equate, so it is not merged. An empty net diff is NOT equivalent either: it
+//                         rejects the orphan `commit-tree` case (a commit whose tree equals the target's
+//                         sits on no ref at all and has nothing to equate).
 //   'none'                known not to be merged.
 //   'unknown'             git could not answer (a missing object, an unreadable repo). Never merged.
 // `merged` is true only for 'ancestor' and 'patch-equivalent'. Callers that treat unknown as "leave it alone"
 //   are the safe direction — reap and sweep only remove on merged === true.
 //
-// The containment half matters more than it looks. Both patch criteria compare PATCHES, and a patch match
-// says nothing about whether the commit is NAMED anywhere: a detached HEAD whose tree happens to equal the
-// target's is patch-equal to it while being unreachable. A reaper asks this question to decide whether a
-// commit's last reference can be dropped, so a patch-equal answer additionally requires the commit to be
-// contained in some branch, remote-tracking ref or tag. (This was not in any one former site and had to be
-// added: the reap-scratch suite's orphan `commit-tree` case read as merged and its worktree was reaped.)
+// The containment question is answered by the criteria themselves, not by a separate ref gate. Both patch
+// criteria compare PATCHES against `target`, so a "yes" already means the commit's change landed there:
+// a detached HEAD whose tree merely equals the target's has an EMPTY net diff (rejected by (b)) or an
+// EMPTY cherry range (rejected by (a)) — the orphan `commit-tree` case the old `containedInARef` gate was
+// added for cannot reach patch-equivalent anymore. Gating on "named by some ref" instead regressed the
+// real landed cases: a branch squash-merged or cherry-picked onto `target` whose temporary branch was
+// then deleted reads as unmerged, which makes check-unmerged-ship alert on reviewed work that did land
+// and makes repo-residue-sweep keep detached worktrees whose commits are on `target`.
 //
 // What this module deliberately does NOT decide, so nobody wires it into the wrong place:
 //   - WHICH patch-equal commit matched (sweep reports per-commit matches; a caller that needs that
@@ -122,10 +125,9 @@ function squashEquivalent(repo, ref, target) {
   if (!base) return false;
   const net = git(repo, ['diff', base, ref]);
   if (!net.ok) return null;
-  // An empty net change is NOT evidence of a squash re-land: `ref` could be a commit that sits on no ref at
-  // all (a detached HEAD, or one whose branch was already deleted) whose tree happens to equal the target's.
-  // Such a commit has nothing to land, so calling it merged would let a reaper drop the only name for it.
-  // The caller's containment check (isMerged) is what decides that case.
+  // An empty net change is NOT evidence of a squash re-land: `ref` could be an orphan `commit-tree` whose
+  // tree happens to equal the target's — such a commit sits on no ref at all and has nothing to land, so
+  // calling it merged would let a reaper drop the only name for it. The empty range is the rejection.
   if (net.out === '') return false;
   const want = git(repo, ['patch-id', '--stable'], { input: net.out });
   const wantId = want.ok ? (want.out.split(' ')[0] || '') : '';
@@ -154,27 +156,17 @@ function isMerged(repoRoot, ref, target) {
   // definite false from either is a definite false (the criteria are ORed, but "unknown" outranks both so
   // an unreadable repo never reads as merged).
   //
-  // Both criteria compare PATCHES, and a patch comparison says nothing about whether the commit is named
-  // anywhere: a detached HEAD whose tree equals the target's is patch-equal to it while being unreachable.
-  // Reapers call this to decide whether a commit's only name can be dropped, so a patch-equal answer also
-  // requires the commit to be contained in some ref of the repo. Without that, "merged" would authorise
-  // deleting the last reference to work that was never landed. (Found by the reap-scratch suite: an orphan
-  // commit-tree read as merged and its worktree was reaped.)
+  // No ref-containment gate here on purpose. Both criteria compare patches AGAINST `target`, so a true
+  // answer already means the commit's change landed there — including when the branch was squash-merged
+  // or cherry-picked and then deleted (the commit survives through the re-land, and `git cherry`/the net
+  // diff still reach it). The orphan case the gate was once added for (an empty-tree `commit-tree`) is
+  // rejected by the criteria themselves: its net diff is empty and its cherry range is empty.
   const cherry = cherryEquivalent(repoRoot, ref, tgt);
   if (cherry !== true) {
     const squash = squashEquivalent(repoRoot, ref, tgt);
     if (squash !== true) return (cherry === null || squash === null) ? { merged: false, how: 'unknown' } : { merged: false, how: 'none' };
   }
-  if (!containedInARef(repoRoot, ref)) return { merged: false, how: 'none' };
   return { merged: true, how: 'patch-equivalent' };
-}
-
-// Is `ref` named by any branch, remote-tracking ref or tag? A commit no ref names has no permanent home:
-// it survives only through the reflog, and a reaper must not treat it as landed.
-function containedInARef(repoRoot, ref) {
-  const r = git(repoRoot, ['for-each-ref', '--count=1', '--contains', ref, 'refs/heads', 'refs/remotes', 'refs/tags']);
-  if (!r.ok) return false; // an unreadable ref list is not a pass
-  return (r.out || '').trim() !== '';
 }
 
 module.exports = { integrationTarget, isMerged };

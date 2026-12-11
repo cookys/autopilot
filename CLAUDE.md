@@ -47,7 +47,7 @@ For Claude Code sessions working **on** the autopilot plugin itself. Other agent
 
 See the [project overview](docs/dev/_archive/entry-docs/claude-md-detail.md#what-this-repo-is).
 
-32 skills, 3 methodology agents, 93 hooks (70 default-on, 23 opt-in).
+32 skills, 3 methodology agents, 94 hooks (71 default-on, 23 opt-in).
 
 ## Scripts (prefer over LLM judgment)
 

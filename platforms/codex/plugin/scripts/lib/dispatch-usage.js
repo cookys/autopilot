@@ -170,6 +170,8 @@ function normalizeRow(i) {
     sandbox_blocked_writes: intOrNull(x.sandbox_blocked_writes),
     per_request_tokens: normalizePerRequestTokens(x.per_request_tokens),
     size: normalizeSize(x.size),
+    entry: str(x.entry),
+    fleet_task: str(x.fleet_task),
   };
 }
 
@@ -265,6 +267,8 @@ function rowFromResult(result, ctx) {
     sandbox_blocked_writes: r.sandbox_blocked_writes,
     per_request_tokens: r.per_request_tokens,
     size: c.size !== undefined && c.size !== null ? c.size : r.size,
+    entry: c.entry,
+    fleet_task: c.fleet_task,
   };
 }
 
@@ -338,6 +342,29 @@ function seatOf(env) {
   } catch (_) { return null; }
 }
 
+const FLEET_TASK_TEXT_RE = /^[ \t]*Fleet-Task:[ \t]*([0-9A-HJKMNP-TV-Z]{26})\b/m;
+
+// First `Fleet-Task: <ULID>` in the first 64 KiB of a string. null when absent.
+function taskFromText(text) {
+  const s = String(text == null ? '' : text).slice(0, 65536);
+  const m = FLEET_TASK_TEXT_RE.exec(s);
+  return m ? m[1] : null;
+}
+
+// Seat stamped on an Agent/Task usage row: env only, never a fleet CLI call.
+function seatFromEnv(env) {
+  const e = env || {};
+  return str(e.FLEET_ADDRESS) || str(e.FLEET_MEMBER);
+}
+
+// entry column: autopilot-typed agents vs a bare Claude subagent.
+function agentEntry(subagentType) {
+  const t = str(subagentType);
+  if (!t) return 'bare-subagent:general-purpose';
+  if (t.startsWith('autopilot:')) return `autopilot-agent:${t}`;
+  return `bare-subagent:${t}`;
+}
+
 // First `Fleet-Task: <ULID>` line of the brief (first 64 KiB); null when absent or unreadable.
 function taskFromBrief(file) {
   if (!str(file)) return null;
@@ -346,8 +373,7 @@ function taskFromBrief(file) {
     try {
       const buf = Buffer.alloc(65536);
       const n = fs.readSync(fd, buf, 0, buf.length, 0);
-      const m = /^[ \t]*Fleet-Task:[ \t]*([0-9A-HJKMNP-TV-Z]{26})\b/m.exec(buf.toString('utf8', 0, n));
-      return m ? m[1] : null;
+      return taskFromText(buf.toString('utf8', 0, n));
     } finally { fs.closeSync(fd); }
   } catch (_) { return null; }
 }
@@ -445,6 +471,7 @@ function main(argv, env) {
 module.exports = {
   SCHEMA, ROLES, USAGE_KEYS, CLAUDE_FAMILY,
   accountFor, normalizeUsage, normalizeRow, validateRow, rowFromResult, ledgerFileName, appendRow, courierFromFleet, main,
+  taskFromText, taskFromBrief, seatFromEnv, agentEntry,
 };
 
 if (require.main === module) {

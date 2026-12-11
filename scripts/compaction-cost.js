@@ -109,15 +109,19 @@ function analyzeFile(filePath) {
 
     const before = [];
     for (let j = i - 1; j >= 0 && before.length < 5; j--) {
-      if (records[j].type === 'assistant' && records[j].usage) {
-        before.push(records[j]);
+      const prev = records[j];
+      if (prev.type === 'system' && prev.subtype === 'compact_boundary') break;
+      if (prev.type === 'assistant' && prev.usage) {
+        before.push(prev);
       }
     }
 
     const after = [];
     for (let j = i + 1; j < records.length && after.length < 5; j++) {
-      if (records[j].type === 'assistant' && records[j].usage) {
-        after.push(records[j]);
+      const next = records[j];
+      if (next.type === 'system' && next.subtype === 'compact_boundary') break;
+      if (next.type === 'assistant' && next.usage) {
+        after.push(next);
       }
     }
 

@@ -49,15 +49,6 @@ try {
   fs.mkdirSync(dir1);
 
   const secretSentinel = 'SECRET_TRANSCRIPT_CONTENT_DO_NOT_LEAK_98765';
-  const file1 = [
-    ...Array(5).fill(assistantLine('model-a', 50, 30, 20, secretSentinel)),
-    boundaryLine(),
-    ...Array(5).fill(assistantLine('model-a', 100, 60, 40, secretSentinel)),
-    boundaryLine(),
-    ...Array(5).fill(assistantLine('model-b', 200, 100, 100)),
-  ].join('\n');
-  // Wait: in file1, Event 2's "before" is the 5 turns of model-a (5 * 200 = 1000),
-  // and "after" is 5 * 400 = 2000 => cost = 1000. Let's put Event 2 in file2 so it's clean!
   fs.writeFileSync(
     path.join(dir1, 'a.jsonl'),
     [
@@ -141,6 +132,44 @@ try {
   const parsedRec = JSON.parse(resRec.stdout);
   assert.strictEqual(parsedRec.events, 4);
   assert.strictEqual(parsedRec.byModel['model-c'], 200);
+
+  // 5. Two compactions with only 2 assistant turns between them: both skipped.
+  // Enough turns outside the pair so a scan that crosses the neighbor boundary would count both.
+  const dirGap = path.join(tmp, 'gap2');
+  fs.mkdirSync(dirGap);
+  fs.writeFileSync(
+    path.join(dirGap, 'gap.jsonl'),
+    [
+      ...Array(5).fill(assistantLine('model-a', 50, 30, 20)),
+      boundaryLine(),
+      ...Array(2).fill(assistantLine('model-a', 100, 60, 40)),
+      boundaryLine(),
+      ...Array(5).fill(assistantLine('model-a', 80, 40, 40)),
+    ].join('\n')
+  );
+  const resGap = spawnSync(process.execPath, [SCRIPT, '--dir', dirGap, '--json'], { encoding: 'utf8' });
+  assert.strictEqual(resGap.status, 0, `stderr: ${resGap.stderr}`);
+  const parsedGap = JSON.parse(resGap.stdout);
+  assert.strictEqual(parsedGap.events, 0);
+  assert.strictEqual(parsedGap.skipped, 2);
+
+  // 6. Consecutive boundaries (0 assistant turns between): both skipped.
+  const dirAdj = path.join(tmp, 'adjacent');
+  fs.mkdirSync(dirAdj);
+  fs.writeFileSync(
+    path.join(dirAdj, 'adjacent.jsonl'),
+    [
+      ...Array(5).fill(assistantLine('model-b', 50, 30, 20)),
+      boundaryLine(),
+      boundaryLine(),
+      ...Array(5).fill(assistantLine('model-b', 200, 100, 100)),
+    ].join('\n')
+  );
+  const resAdj = spawnSync(process.execPath, [SCRIPT, '--dir', dirAdj, '--json'], { encoding: 'utf8' });
+  assert.strictEqual(resAdj.status, 0, `stderr: ${resAdj.stderr}`);
+  const parsedAdj = JSON.parse(resAdj.stdout);
+  assert.strictEqual(parsedAdj.events, 0);
+  assert.strictEqual(parsedAdj.skipped, 2);
 
   console.log('PASS: all compaction-cost tests passed');
 } finally {

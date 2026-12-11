@@ -2,7 +2,8 @@
 // reap-scratch-checkouts.js - list (and with --apply remove) clean, merged worktrees piled up in a scratch dir.
 // Usage: reap-scratch-checkouts.js --root DIR --repo MAIN [--keep a,b] [--warn-gb N] [--apply] [--json]
 // REAP = top-level entry of DIR that is a worktree of MAIN, `git status --porcelain` empty (ignored files only),
-// HEAD contained in a ref of MAIN, no process cwd inside, not in --keep. Everything else is reported with a reason
+// HEAD merged into MAIN's integration target (scripts/lib/merged-status.js), no process cwd inside, not in --keep.
+// Everything else is reported with a reason
 // and never touched. --apply runs `git worktree remove` (no --force) on REAP entries only; the branch ref stays.
 // Test-only injection (proc reader, between-classify-and-apply callback) goes through run(argv, inj); the CLI takes none.
 // Clones and plain directories are reported, never deleted. Exit 0 except bad usage (2) and a refused/stopped --apply (1: an unreadable process cwd with no 0700 ancestor).
@@ -20,6 +21,20 @@ for (const candidate of [
     if (fs.existsSync(candidate)) { removalLog = require(candidate); break; }
   } catch { /* standalone mutant copy outside repo */ }
 }
+
+// The merged/unmerged judgement. Same two-candidate lookup as above: this script is copied whole into
+// scratch dirs by its own tests, and a copy outside the repo still finds the library by cwd.
+const mergedStatus = (() => {
+  for (const candidate of [
+    path.join(__dirname, 'lib', 'merged-status.js'),
+    path.resolve(process.cwd(), 'scripts', 'lib', 'merged-status.js'),
+  ]) {
+    try {
+      if (fs.existsSync(candidate)) return require(candidate);
+    } catch { /* keep looking */ }
+  }
+  throw new Error('reap-scratch-checkouts: scripts/lib/merged-status.js not found');
+})();
 
 class UsageError extends Error {}
 function run(argv, inj) {
@@ -51,7 +66,13 @@ function run(argv, inj) {
   }
   function reachable(sha) {
     if (!sha || git(main, 'cat-file', '-e', sha + '^{commit}') === null) return false;
-    return (git(main, 'for-each-ref', '--count=1', '--contains', sha, 'refs/heads', 'refs/remotes', 'refs/tags') || '') !== '';
+    // Merged-ness is scripts/lib/merged-status.js's judgement: the tip is in the integration target
+    // (ancestor, or every commit patch-equivalent there). This reaper used to ask a broader question —
+    // `--contains` over every local branch, remote and tag — which also reaped a tip that had merely been
+    // pushed to some unrelated ref or tagged. The target is the branch this repo integrates into.
+    const target = mergedStatus.integrationTarget(main);
+    if (!target) return false;
+    return mergedStatus.isMerged(main, sha, target).merged;
   }
   function sizeKb(p) {
     try { return Number(execFileSync('du', ['-sk', p], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\t')[0]) || 0; } catch { return 0; }

@@ -402,6 +402,24 @@ function recentActivityHours() {
   const v = process.env.AUTOPILOT_RESIDUE_RECENT_HOURS;
   return v !== undefined && /^\d+(\.\d+)?$/.test(v) ? Number(v) : RECENT_ACTIVITY_HOURS;
 }
+// logs/HEAD mtime counts as activity, except when its newest entries are no-ops
+// (old sha == new sha, e.g. `git reset` at HEAD run by a sweep tool): those rewrite
+// the file without using the worktree and kept idle worktrees "recent" forever. Then
+// the newest entry that moved HEAD stands in for the mtime.
+function headLogStamp(file, stamps) {
+  let text;
+  let mtimeMs;
+  try { text = fs.readFileSync(file, 'utf8'); mtimeMs = fs.statSync(file).mtimeMs; } catch { return; }
+  const lines = text.split('\n').filter(Boolean);
+  const parse = (l) => /^([0-9a-f]+) ([0-9a-f]+) .*> (\d+) [+-]\d{4}\t/.exec(l);
+  const last = lines.length ? parse(lines[lines.length - 1]) : null;
+  if (!last || last[1] !== last[2]) { stamps.push(mtimeMs); return; }
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const m = parse(lines[i]);
+    if (m && m[1] !== m[2]) { stamps.push(Number(m[3]) * 1000); return; }
+  }
+}
+
 function recentActivityMs(repo, p, branch) {
   const stamps = [];
   const mt = (f) => { try { stamps.push(fs.statSync(f).mtimeMs); } catch { /* absent */ } };
@@ -409,7 +427,8 @@ function recentActivityMs(repo, p, branch) {
   const gd = git(p, ['rev-parse', '--absolute-git-dir']);
   if (gd.ok) {
     const dir = gd.out.trim();
-    for (const f of ['HEAD', 'index', 'logs/HEAD']) mt(path.join(dir, f));
+    for (const f of ['HEAD', 'index']) mt(path.join(dir, f));
+    headLogStamp(path.join(dir, 'logs', 'HEAD'), stamps);
   }
   if (branch) {
     const cd = git(p, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
@@ -424,16 +443,22 @@ function recentActivityMs(repo, p, branch) {
   return stamps.length ? Math.max(...stamps) : null;
 }
 
-// This repo merges with `git merge --no-ff`. Skip the 24h window only when HEAD is
-// already integrated and the integration ref has a merge commit whose second-or-later
-// parent is that HEAD (`git rev-list --merges --parents`). An ff, rebase, or reset
-// does not record that parent, so the window stays. Any git failure keeps the
-// protection (skip false). The caller does not call this when the window is 0.
+// Merges here are `git merge --no-ff`, sometimes two-level (fleet: worktree branch ->
+// impl/<x> -> develop). Skip the 24h window only when HEAD is already integrated, some
+// merge reachable from the integration ref has HEAD as a second-or-later parent, and HEAD
+// is not on the integration ref's first-parent chain. The last test keeps a fresh
+// worktree at a develop commit live even when a side branch synced that commit in with
+// `git merge develop`. An ff, rebase, or reset records no such parent, so the window
+// stays. Any git failure keeps the protection (skip false). The caller does not call
+// this when the window is 0.
 function mergedBranchSkipsRecent(repo, wt, integrationSha) {
   if (!wt.head || !integrationSha) return { skip: false, verdict: undefined };
   const verdict = isIntegrated(repo, wt.head, integrationSha);
   if (!verdict || verdict.integrated !== true) return { skip: false, verdict: verdict || undefined };
-  const merges = git(repo, ['rev-list', '--first-parent', '--merges', '--parents', integrationSha]);
+  const mainline = git(repo, ['rev-list', '--first-parent', integrationSha]);
+  if (!mainline.ok) return { skip: false, verdict };
+  if (mainline.out.split('\n').includes(wt.head)) return { skip: false, verdict };
+  const merges = git(repo, ['rev-list', '--merges', '--parents', integrationSha]);
   if (!merges.ok) return { skip: false, verdict };
   for (const line of merges.out ? merges.out.split('\n') : []) {
     if (!line) continue;

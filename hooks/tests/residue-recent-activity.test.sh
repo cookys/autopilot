@@ -116,6 +116,32 @@ WT_ATSYNC="$TEST_TMP/wt-at-sync"
 G worktree add -q "$WT_ATSYNC" -b at-sync "$SYNC"
 assert_eq "$(class_reason "$WT_ATSYNC" | cut -d'|' -f1)" "live" "fresh worktree at a develop commit that is only a side-branch sync parent stays live"
 
+# 7. two-level merge (fleet): own commit merged --no-ff into impl/<x>, impl/<x> merged --no-ff into develop
+WT_TWO="$TEST_TMP/wt-two-level"
+G worktree add -q "$WT_TWO" -b two-level "$BASE"
+git -C "$WT_TWO" -c user.email=t@t -c user.name=t commit -q --allow-empty -m two-own
+G branch impl-two "$(G rev-parse HEAD)"
+G checkout -q impl-two
+G merge -q --no-ff two-level -m 'merge two-level into impl'
+G checkout -q -
+G merge -q --no-ff impl-two -m 'merge impl-two'
+assert_eq "$(class_reason "$WT_TWO" | cut -d'|' -f1)" "clean-integrated" "two-level --no-ff merge (branch -> impl -> develop) is clean-integrated"
+
+# 8. only no-op HEAD reflog entries are new (a sweep tool ran `git reset` at HEAD): not activity
+WT_NOOP="$TEST_TMP/wt-noop-reset"
+G worktree add -q "$WT_NOOP" -b noop-reset "$BASE"
+ADMINN="$(git -C "$WT_NOOP" rev-parse --absolute-git-dir)"
+COMMONN="$(git -C "$WT_NOOP" rev-parse --path-format=absolute --git-common-dir)"
+sed -i "s/> [0-9]\{10\} /> $OLD /" "$COMMONN/logs/refs/heads/noop-reset" "$ADMINN/logs/HEAD"
+git -C "$WT_NOOP" -c user.email=t@t -c user.name=t reset -q --hard HEAD
+touch -d "@$OLD" "$WT_NOOP" "$ADMINN/HEAD" "$ADMINN/index" 2>/dev/null
+assert_eq "$(class_reason "$WT_NOOP" | cut -d'|' -f1)" "clean-integrated" "a no-op reset at HEAD does not count as recent activity"
+# negative control: a reset that moves HEAD to a new commit is activity
+G commit -q --allow-empty -m 'noop-case moves'
+git -C "$WT_NOOP" -c user.email=t@t -c user.name=t reset -q --hard "$(G rev-parse HEAD)"
+touch -d "@$OLD" "$WT_NOOP" "$ADMINN/HEAD" "$ADMINN/index" 2>/dev/null
+assert_eq "$(class_reason "$WT_NOOP" | cut -d'|' -f1)" "live" "a reset that moves HEAD still counts as recent activity"
+
 # 4. merged but lock held → live because of the lock
 exec 8>"$WT_MERGED/.autopilot-worktree.lock"
 flock -n 8

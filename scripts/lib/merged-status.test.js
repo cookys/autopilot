@@ -2,7 +2,9 @@
 /**
  * Tests for scripts/lib/merged-status.js — the two judgements it now owns.
  * Run: node --test scripts/lib/merged-status.test.js
- * Every repo is a fresh mkdtemp dir; nothing here reads or writes a real HOME or the live store.
+ * Every repo is a fresh mkdtemp dir under the sandbox root, removed when its test ends (test.after);
+ * every git/CLI subprocess runs with a sandbox HOME, GIT_CONFIG_NOSYSTEM and the fixed test identity,
+ * so nothing here reads or writes a real HOME, the live store, or the account's global git config.
  */
 const test = require('node:test');
 const assert = require('assert');
@@ -14,22 +16,42 @@ const MS = require('./merged-status.js');
 
 const CLI = path.join(__dirname, 'merged-status.js');
 
-function mk() { return fs.mkdtempSync(path.join(os.tmpdir(), 'merged-status-')); }
+// One sandbox root per run: every fixture dir and the sandbox HOME live under it, and the whole
+// root is removed once (test.after). Nothing leaks into the host tmpdir between runs.
+const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), 'merged-status-run-'));
+test.after(() => { fs.rmSync(SANDBOX, { recursive: true, force: true }); });
+const SANDBOX_HOME = path.join(SANDBOX, 'home');
+fs.mkdirSync(SANDBOX_HOME, { recursive: true });
+const ENV = {
+  ...process.env,
+  HOME: SANDBOX_HOME,
+  GIT_CONFIG_GLOBAL: path.join(__dirname, 'test-gitconfig'),
+  GIT_CONFIG_NOSYSTEM: '1',
+};
+delete ENV.GIT_DIR; // a fixture must never be redirected into the launching repo
+
+// Dirs handed to mk() are registered for removal when their test ends: a failed assertion inside
+// the test body must not leave the fixture behind.
+function mk(t) {
+  const dir = fs.mkdtempSync(path.join(SANDBOX, 'repo-'));
+  t.after(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+  return dir;
+}
 function git(dir, ...args) {
-  const r = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 30000 });
+  const r = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 30000, env: ENV });
   if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
   return (r.stdout || '').trim();
 }
 // git answers several questions with a non-zero exit (merge-base --is-ancestor on "no", rev-parse
 // --verify on a missing ref). Those are answers, not failures, so this variant returns the status.
 function gitStatus(dir, ...args) {
-  return spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 30000 }).status;
+  return spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 30000, env: ENV }).status;
 }
 const rev = (dir, ref) => git(dir, 'rev-parse', '--verify', ref);
 
 // A repo on `main` with one commit. No remote: integrationTarget falls to the local trunk.
-function repo(opts = {}) {
-  const dir = mk();
+function repo(t, opts = {}) {
+  const dir = mk(t);
   git(dir, 'init', '-q', '-b', opts.branch || 'main');
   git(dir, 'config', 'user.email', 't@example.com');
   git(dir, 'config', 'user.name', 'T');
@@ -50,7 +72,7 @@ function commit(dir, name, content = name) {
 // ---- isMerged: the three answers --------------------------------------------------------------------------------------
 
 test('isMerged: ancestor — a merged branch and a branch that never left the target', (t) => {
-  const dir = repo();
+  const dir = repo(t);
   git(dir, 'checkout', '-qb', 'develop');
   fs.writeFileSync(path.join(dir, 'd.txt'), 'd\n');
   git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'develop base');
@@ -67,7 +89,7 @@ test('isMerged: ancestor — a merged branch and a branch that never left the ta
 });
 
 test('isMerged: patch-equivalent — cherry-pick re-land', (t) => {
-  const dir = repo();
+  const dir = repo(t);
   git(dir, 'checkout', '-qb', 'develop');
   fs.writeFileSync(path.join(dir, 'd.txt'), 'd\n');
   git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'develop base');
@@ -91,7 +113,7 @@ test('isMerged: patch-equivalent — cherry-pick re-land', (t) => {
 });
 
 test('isMerged: patch-equivalent — squash re-land (N commits become one)', (t) => {
-  const dir = repo();
+  const dir = repo(t);
   git(dir, 'checkout', '-qb', 'develop');
   fs.writeFileSync(path.join(dir, 'd.txt'), 'd\n');
   git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'develop base');
@@ -112,8 +134,50 @@ test('isMerged: patch-equivalent — squash re-land (N commits become one)', (t)
   assert.strictEqual(r.how, 'patch-equivalent');
 });
 
+test('isMerged: patch-equivalent — re-land whose temporary branch was deleted (squash AND cherry-pick)', (t) => {
+  // The regression this guards: a branch squash-merged or cherry-picked onto the target and then deleted
+  // leaves no ref naming its commits, and a "named by some ref" gate read that as unmerged — false
+  // unmerged alerts in check-unmerged-ship and kept detached worktrees in repo-residue-sweep. The patch
+  // criteria compare against the TARGET, so the deleted branch must still read merged.
+  const dir = repo(t);
+  git(dir, 'checkout', '-qb', 'develop');
+  fs.writeFileSync(path.join(dir, 'd.txt'), 'd\n');
+  git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'develop base');
+  // squash case: two commits become one on develop, then feat is deleted.
+  git(dir, 'checkout', '-q', '-b', 'feat');
+  fs.writeFileSync(path.join(dir, 'one.txt'), '1\n');
+  git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'one');
+  fs.writeFileSync(path.join(dir, 'two.txt'), '2\n');
+  git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'two');
+  const squashTip = rev(dir, 'HEAD');
+  git(dir, 'checkout', '-q', 'develop');
+  git(dir, 'merge', '-q', '--squash', 'feat');
+  git(dir, 'commit', '-qm', 'squash feat');
+  git(dir, 'branch', '-D', 'feat');
+  assert.strictEqual(gitStatus(dir, 'rev-parse', '--verify', '-q', 'refs/heads/feat'), 1, 'fixture: feat is gone');
+  const sq = MS.isMerged(dir, squashTip, 'develop');
+  assert.strictEqual(sq.merged, true, `squash-merged then deleted must read merged: ${JSON.stringify(sq)}`);
+  assert.strictEqual(sq.how, 'patch-equivalent');
+  // cherry-pick case: develop moves on, the change is cherry-picked, feat2 is deleted.
+  git(dir, 'checkout', '-q', '-b', 'feat2');
+  fs.writeFileSync(path.join(dir, 'cp.txt'), 'cp\n');
+  git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'cp');
+  const cpTip = rev(dir, 'HEAD');
+  git(dir, 'checkout', '-q', 'develop');
+  fs.writeFileSync(path.join(dir, 'more.txt'), 'more\n');
+  git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'develop moves on');
+  git(dir, 'cherry-pick', '--quiet', cpTip);
+  git(dir, 'branch', '-D', 'feat2');
+  assert.strictEqual(gitStatus(dir, 'rev-parse', '--verify', '-q', 'refs/heads/feat2'), 1, 'fixture: feat2 is gone');
+  assert.notStrictEqual(gitStatus(dir, 'merge-base', '--is-ancestor', cpTip, 'develop'), 0,
+    'fixture: the cherry-picked tip must stay a non-ancestor');
+  const cp = MS.isMerged(dir, cpTip, 'develop');
+  assert.strictEqual(cp.merged, true, `cherry-picked then deleted must read merged: ${JSON.stringify(cp)}`);
+  assert.strictEqual(cp.how, 'patch-equivalent');
+});
+
 test('isMerged: none — real unmerged work', (t) => {
-  const dir = repo();
+  const dir = repo(t);
   git(dir, 'checkout', '-qb', 'develop');
   fs.writeFileSync(path.join(dir, 'd.txt'), 'd\n');
   git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'develop base');
@@ -125,7 +189,7 @@ test('isMerged: none — real unmerged work', (t) => {
 });
 
 test('isMerged: unknown — a ref the repo does not have, and a missing target', (t) => {
-  const dir = repo();
+  const dir = repo(t);
   git(dir, 'checkout', '-qb', 'develop');
   fs.writeFileSync(path.join(dir, 'd.txt'), 'd\n');
   git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'develop base');
@@ -140,11 +204,12 @@ test('isMerged: unknown — a ref the repo does not have, and a missing target',
   assert.strictEqual(MS.isMerged(dir, feat, 'develop').how, 'none');
 });
 
-test('isMerged: none — a patch-equal commit that NO ref names is not merged', (t) => {
-  // The regression this guards: a reaper asks isMerged to decide whether a commit's last reference can be
-  // dropped. A commit whose tree equals the target's is patch-equal to it, and a pure patch comparison says
-  // "landed" — but it sits on no branch, so reaping it would destroy work that exists nowhere else.
-  const dir = repo();
+test('isMerged: none — an orphan commit-tree whose tree equals the target is not merged', (t) => {
+  // The orphan case the old ref-containment gate existed for is rejected by the criteria themselves:
+  // an empty-tree `commit-tree` has an EMPTY net diff (squash criterion) and an EMPTY cherry range
+  // (cherry criterion), so it never reaches patch-equivalent. A reaper asking whether this commit's
+  // last reference can be dropped must get "no" — there is nothing landed to point at.
+  const dir = repo(t);
   git(dir, 'checkout', '-qb', 'develop');
   fs.writeFileSync(path.join(dir, 'd.txt'), 'd\n');
   git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'develop base');
@@ -154,7 +219,7 @@ test('isMerged: none — a patch-equal commit that NO ref names is not merged', 
   assert.strictEqual(gitStatus(dir, 'merge-base', '--is-ancestor', orphan, 'develop') === 0, false,
     'fixture: the orphan is not an ancestor');
   const r = MS.isMerged(dir, orphan, 'develop');
-  assert.strictEqual(r.merged, false, `an unnamed commit must never read as merged: ${JSON.stringify(r)}`);
+  assert.strictEqual(r.merged, false, `an orphan commit with nothing landed must never read as merged: ${JSON.stringify(r)}`);
   assert.strictEqual(r.how, 'none');
 });
 
@@ -162,22 +227,22 @@ test('isMerged: none — a patch-equal commit that NO ref names is not merged', 
 
 test('integrationTarget: local develop, else main, else develop; origin/HEAD wins over both', (t) => {
   // main only
-  const onlyMain = repo();
+  const onlyMain = repo(t);
   assert.strictEqual(MS.integrationTarget(onlyMain), 'main');
   // develop wins when both exist
   git(onlyMain, 'branch', 'develop');
   assert.strictEqual(MS.integrationTarget(onlyMain), 'develop');
   // neither: the derivation's own default
-  const bare = repo({ branch: 'trunk' });
+  const bare = repo(t, { branch: 'trunk' });
   assert.strictEqual(MS.integrationTarget(bare), 'develop');
   // not a repo at all: null, so a caller can tell "no answer" from "develop"
-  assert.strictEqual(MS.integrationTarget(mk()), null);
+  assert.strictEqual(MS.integrationTarget(mk(t)), null);
 });
 
 test('integrationTarget: origin/HEAD names the branch, and a malformed remote target falls through', (t) => {
-  const dir = repo();
+  const dir = repo(t);
   git(dir, 'branch', 'develop'); // a local develop exists, so a malformed origin/HEAD must NOT win
-  const origin = mk();
+  const origin = mk(t);
   git(origin, 'init', '-q', '--bare', '-b', 'trunk');
   git(dir, 'remote', 'add', 'origin', origin);
   // Set the remote-tracking ref directly: `git push` over the file transport is refused on these hosts,
@@ -194,11 +259,11 @@ test('integrationTarget: origin/HEAD names the branch, and a malformed remote ta
 // ---- CLI --------------------------------------------------------------------------------------------------------------
 
 function cli(args) {
-  return spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', timeout: 30000 });
+  return spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', timeout: 30000, env: ENV });
 }
 
 test('CLI: target prints one line of JSON; merged prints one line of JSON', (t) => {
-  const dir = repo();
+  const dir = repo(t);
   git(dir, 'checkout', '-qb', 'develop');
   fs.writeFileSync(path.join(dir, 'd.txt'), 'd\n');
   git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'develop base');
@@ -230,19 +295,37 @@ test('CLI: target prints one line of JSON; merged prints one line of JSON', (t) 
 test('CLI: usage is exit 2, a non-repo target is exit 1', (t) => {
   assert.strictEqual(cli([]).status, 2);
   assert.strictEqual(cli(['target']).status, 2);
-  assert.strictEqual(cli(['merged', mk()]).status, 2);
+  assert.strictEqual(cli(['merged', mk(t)]).status, 2);
   assert.strictEqual(cli(['nonsense', 'x']).status, 2);
-  const nonRepo = cli(['target', mk()]);
+  const nonRepo = cli(['target', mk(t)]);
   assert.strictEqual(nonRepo.status, 1);
 });
 
 // ---- negative control -----------------------------------------------------------------------------------------------
-// The criterion is not decorative: break it and the suite goes red. Run the SAME cases against a mutated
-// copy of the module and require that the mutated copy disagrees, rather than trusting that this file
-// would notice. A copy whose only difference is the ancestor check must call a merged branch unmerged.
+// The criteria are not decorative: break them and the verdicts go wrong. Each control writes a MUTATED
+// temp copy of merged-status.js, require()s it, and asserts the mutant returns the WRONG verdict on the
+// same fixture the real module answers correctly — so a future edit that silently disables a criterion
+// turns these tests red instead of passing unnoticed.
 
-test('negative control: removing the patch-equivalence criteria flips squash and cherry-pick to unmerged', (t) => {
-  const dir = repo();
+// Write a mutated copy of the module under the sandbox and load it. `edits` is an array of
+// [find, replace] pairs applied to the source; every pair must match exactly once, so a refactor that
+// moves the mutated line makes the control fail loudly instead of testing nothing.
+function mutant(t, edits) {
+  let src = fs.readFileSync(CLI, 'utf8');
+  for (const [find, replace] of edits) {
+    const i = src.indexOf(find);
+    assert.ok(i >= 0, `mutant fixture: source line not found: ${find}`);
+    assert.strictEqual(src.indexOf(find, i + find.length), -1, `mutant fixture: line not unique: ${find}`);
+    src = src.slice(0, i) + replace + src.slice(i + find.length);
+  }
+  const file = path.join(SANDBOX, `mutant-${Math.random().toString(36).slice(2)}.js`);
+  fs.writeFileSync(file, src);
+  t.after(() => { fs.rmSync(file, { force: true }); });
+  return require(file);
+}
+
+test('negative control: disabling the patch-equivalence criteria flips squash and cherry-pick to unmerged', (t) => {
+  const dir = repo(t);
   git(dir, 'checkout', '-qb', 'develop');
   fs.writeFileSync(path.join(dir, 'd.txt'), 'd\n');
   git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'develop base');
@@ -254,28 +337,38 @@ test('negative control: removing the patch-equivalence criteria flips squash and
   git(dir, 'merge', '-q', '--squash', 'feat');
   git(dir, 'commit', '-qm', 'squash feat');
 
-  // The real module says merged; the mutant that only checks ancestry says not merged. If the mutant ever
-  // agreed, the criterion would be untested by this file.
+  // The real module says merged.
   const real = MS.isMerged(dir, feat, 'develop');
   assert.strictEqual(real.merged, true, JSON.stringify(real));
-  const ancestorOnly = gitStatus(dir, 'merge-base', '--is-ancestor', feat, 'develop');
-  assert.notStrictEqual(ancestorOnly, 0, 'the mutant premise: this case is NOT an ancestor merge');
+  assert.notStrictEqual(gitStatus(dir, 'merge-base', '--is-ancestor', feat, 'develop'), 0,
+    'the mutant premise: this case is NOT an ancestor merge');
+  // The mutant: both patch criteria forced to a definite false, so isMerged can only ever say none.
+  const M = mutant(t, [
+    ['  if (lines.length === 0) return false;', '  if (lines.length === 0) return false;\n  return false; // MUTANT'],
+    ['  if (net.out === \'\') return false;', '  if (net.out === \'\') return false;\n  return false; // MUTANT'],
+  ]);
+  const broken = M.isMerged(dir, feat, 'develop');
+  assert.strictEqual(broken.merged, false, `the mutant must read the squash re-land as unmerged: ${JSON.stringify(broken)}`);
+  assert.strictEqual(broken.how, 'none');
 });
 
-// The mutant premise, spelled out rather than merely asserted: the origin/HEAD step is the one that
-// matters, so this is what a module WITHOUT it would compute on the same repo.
-test('negative control: an integrationTarget that skips origin/HEAD picks the wrong branch', (t) => {
-  const dir = repo();
+// The origin/HEAD step is the one that matters for integrationTarget, so this is what a module WITHOUT
+// it would compute on the same repo: a mutated copy whose origin/HEAD branch is disabled.
+test('negative control: an integrationTarget mutant that skips origin/HEAD picks the wrong branch', (t) => {
+  const dir = repo(t);
   git(dir, 'branch', 'develop');
-  const origin = mk();
+  const origin = mk(t);
   git(origin, 'init', '-q', '--bare', '-b', 'trunk');
   git(dir, 'remote', 'add', 'origin', origin);
   git(dir, 'update-ref', 'refs/remotes/origin/trunk', rev(dir, 'HEAD'));
   git(dir, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk');
   // Real module follows origin/HEAD.
   assert.strictEqual(MS.integrationTarget(dir), 'trunk');
-  // A mutant that goes straight to the local trunks says develop — a DIFFERENT answer on the same repo,
-  // so this fixture does exercise the step. Were the two equal, the step would be untested here.
-  const mutant = git(dir, 'rev-parse', '--verify', '-q', 'refs/heads/develop') ? 'develop' : 'main';
-  assert.notStrictEqual(mutant, MS.integrationTarget(dir), 'the mutant premise must be a different answer');
+  // The mutant: the origin/HEAD match is disabled, so it falls through to the local trunks and says
+  // develop — a DIFFERENT answer on the same repo, so this fixture does exercise the step.
+  const M = mutant(t, [
+    ['  if (mm) return mm[1];', '  // MUTANT: origin/HEAD disabled\n  void mm;'],
+  ]);
+  assert.strictEqual(M.integrationTarget(dir), 'develop',
+    'the mutant must pick the local trunk, proving the origin/HEAD step is what changes the answer');
 });

@@ -920,10 +920,11 @@ assert_file_exists "$AUTHOR_CODEX_ARGV" "author codex stub recorded argv"
 # Under default nonclaude-home-deny outer bwrap (--ro-bind / /), inner codex uses
 # --sandbox danger-full-access because nested --sandbox read-only cannot create a userns.
 assert_eq "$(normalize_argv < "$AUTHOR_CODEX_ARGV")" "$(printf '%s\n' \
-  exec --model gpt-5.5 --sandbox danger-full-access --skip-git-repo-check \
+  exec --model gpt-5.5 --sandbox danger-full-access -c 'approval_policy="never"' --skip-git-repo-check \
   -c 'model_reasoning_effort="xhigh"' \
   --disable fast_mode --disable ultrafast_mode --output-last-message PATH)" \
   "author codex argv matches frozen literal (preservation, green at base)"
+# approval_policy="never" added deliberately in 874f6d9974 (codex 0.174 approval-warning block).
 
 AUTHOR_CC_ARGV="$TEST_TMP/author-cc.argv"
 cat > "$TEST_TMP/author-cc-argv" <<EOF

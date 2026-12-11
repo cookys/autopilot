@@ -152,20 +152,36 @@ function collectCalls(lines) {
   return calls;
 }
 
+// Earliest j where a block of n >= 3 calls repeats a non-overlapping earlier block (i + n <= j); the longest such
+// block wins at that j. The old version joined strings for every (n, i, j) and ran for 15+ minutes at 100% CPU on a
+// 6-hour window (01M9CZ29HP). This keeps the same answer with a common-extension table: O(len^2) integer steps.
 function findRepeat(calls) {
-  const sig = calls.map((c) => `${c.name}\0${c.norm}`);
-  let best = null;
-  const maxN = Math.floor(sig.length / 2);
-  for (let n = 3; n <= maxN; n += 1) {
-    for (let i = 0; i + n <= sig.length; i += 1) {
-      const needle = sig.slice(i, i + n).join('\n');
-      for (let j = i + n; j + n <= sig.length; j += 1) {
-        if (sig.slice(j, j + n).join('\n') !== needle) continue;
-        if (!best || j < best.j || (j === best.j && n > best.n)) best = { j, n };
-      }
+  const ids = new Map();
+  const sig = calls.map((c) => {
+    const key = `${c.name}\0${c.norm}`;
+    if (!ids.has(key)) ids.set(key, ids.size);
+    return ids.get(key);
+  });
+  const len = sig.length;
+  const maxN = Math.floor(len / 2);
+  if (maxN < 3) return null;
+  const bestN = new Int32Array(len);
+  let next = new Int32Array(len + 1); // common extension of (i + 1, j + 1)
+  let cur = new Int32Array(len + 1);
+  for (let i = len - 1; i >= 0; i -= 1) {
+    for (let j = len - 1; j > i; j -= 1) {
+      const ext = sig[i] === sig[j] ? next[j + 1] + 1 : 0;
+      cur[j] = ext;
+      const n = Math.min(ext, j - i, maxN);
+      if (n >= 3 && n > bestN[j]) bestN[j] = n;
     }
+    cur[i] = 0;
+    [next, cur] = [cur, next];
   }
-  return best;
+  for (let j = 0; j < len; j += 1) {
+    if (bestN[j] >= 3) return { j, n: bestN[j] };
+  }
+  return null;
 }
 
 function mechanical(lines, seat, taskId) {
@@ -899,4 +915,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { main, callModel, spawnCapture };
+module.exports = { main, callModel, spawnCapture, findRepeat };

@@ -49,6 +49,13 @@
 //   | merge_failed | commit_failed | not_a_repo | usage
 // conflict adds conflicted (paths). push_failed adds stderr_tail. new_red lists the names.
 // checks maps each check that ran to its exit code.
+// A landed or merged_not_pushed line adds writeback (ok | failed | skipped) and, when no
+// task id could be resolved, task: unknown. After a landed merge the result is written
+// back: one `[land] merge=<sha12> target=<branch> cleanup=<ok|partial:…> train=<…|none>`
+// comment on the fleet ticket (task id: --fleet-task when it is one 26-char id, else the
+// Fleet-Task trailer on HEAD) and one JSON line {task, merge, target, cleanup, train, at}
+// in ${AUTOPILOT_STATE_DIR:-~/.autopilot}/land-records.jsonl. A writeback problem never
+// fails the land: it only shows as writeback: failed on the JSON line (no stderr line).
 //
 // A parseable review object is accepted. A verdict other than SHIP-AS-IS, including
 // null or a missing verdict, is review_not_ship (exit 1). Unparseable JSON or a
@@ -531,6 +538,8 @@ function emit(logPath, git, result, code) {
   if (result.conflicted) payload.conflicted = result.conflicted;
   if (result.stderr_tail !== undefined) payload.stderr_tail = result.stderr_tail;
   if (result.detail) payload.detail = result.detail;
+  if (result.writeback) payload.writeback = result.writeback;
+  if (result.task) payload.task = result.task;
   process.stdout.write(`${JSON.stringify(payload)}\n`);
   process.exit(code);
 }
@@ -649,8 +658,9 @@ function main() {
   }
 
   if (!opts.push) {
+    const writeback = writebackMergeResult(opts, git);
     noteMerged(git, opts.fleetTask);
-    finish({ status: 'merged_not_pushed', checks }, 0);
+    finish({ status: 'merged_not_pushed', checks, writeback: writeback.writeback, task: writeback.task }, 0);
   }
 
   const again = git(['fetch', opts.remote]);
@@ -667,8 +677,12 @@ function main() {
   } catch (error) {
     reapNote(`reap: warning: ${error && error.message ? error.message : error}`);
   }
+  // Writeback runs after reap on purpose: the comment reports the cleanup that
+  // just happened. The merge commit carries the Fleet-Task trailer, so HEAD
+  // resolves the task id even after the branch was reaped.
+  const writeback = writebackMergeResult(opts, git);
   noteMerged(git, opts.fleetTask);
-  finish({ status: 'landed', checks }, 0);
+  finish({ status: 'landed', checks, writeback: writeback.writeback, task: writeback.task }, 0);
 }
 
 function noteMerged(git, taskId) {
@@ -681,6 +695,100 @@ function noteMerged(git, taskId) {
   } catch (error) {
     process.stderr.write(`stage-event: ${error.message}\n`);
   }
+}
+
+// Extract Fleet-Task trailer from branch commits. Returns 26-char task ID or null.
+function extractFleetTask(git, ref) {
+  const log = git(['log', ref, '--format=%B', '--max-count=20']);
+  if (log.status !== 0) return null;
+  const lines = String(log.stdout || '').split('\n');
+  for (const line of lines) {
+    const match = /^Fleet-Task:\s*([0-9A-Z]{26})\s*$/.exec(line.trim());
+    if (match) return match[1];
+  }
+  return null;
+}
+
+// Write task comment to fleet. Returns {ok: true} or {ok: false, error}.
+// Binary resolution follows scripts/lib/fleet-task.js bin(): FLEET_BIN, else
+// ~/.local/bin/fleet when it exists, else `fleet` on PATH.
+function writeTaskComment(taskId, text) {
+  try {
+    const fleetBin = require('./lib/fleet-task').bin();
+    const result = spawnSync(fleetBin, ['task', 'comment', taskId, text], {
+      encoding: 'utf8',
+      timeout: 8000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    if (result.error) return { ok: false, error: result.error.message };
+    if (result.status !== 0) {
+      const detail = (result.stderr || result.stdout || '').trim().split('\n')[0];
+      return { ok: false, error: detail || `exit ${result.status}` };
+    }
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
+}
+
+// Append one JSON line to land-records.jsonl.
+function appendLandRecord({ task, merge, target, cleanup, train }) {
+  try {
+    const stateDir = process.env.AUTOPILOT_STATE_DIR
+      || require('path').join(require('os').homedir(), '.autopilot');
+    require('fs').mkdirSync(stateDir, { recursive: true });
+    const recordPath = require('path').join(stateDir, 'land-records.jsonl');
+    const record = {
+      task,
+      merge,
+      target,
+      cleanup,
+      train,
+      at: new Date().toISOString(),
+    };
+    require('fs').appendFileSync(recordPath, `${JSON.stringify(record)}\n`);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
+}
+
+// Write back merge result to fleet task and local record. Never fails the land:
+// a fleet or local-record problem only adds `writeback: failed` to the stdout
+// JSON line (no stderr line). `task: unknown` means no task ID could be
+// resolved, and the writeback is skipped entirely.
+// Returns { writeback: 'ok' | 'failed' | 'skipped', task?: 'unknown' }.
+function writebackMergeResult(opts, git) {
+  const merge = headSha(git);
+  if (!merge) return { writeback: 'failed' };
+
+  const merge12 = merge.slice(0, 12);
+  const target = branchLabel(opts.branch);
+  const train = 'none'; // land-branch.js does not know which train a land waits on
+
+  let cleanup = 'ok';
+  if (opts.keepBranch) {
+    cleanup = 'partial: --keep-branch';
+  } else if (reapProtected(target, opts)) {
+    cleanup = 'partial: protected branch';
+  }
+
+  // Task ID: the --fleet-task arg when it is one 26-char id, else the trailer on
+  // the branch commits. Neither resolves -> skipped with task unknown.
+  let taskId = typeof opts.fleetTask === 'string' && /^[0-9A-Z]{26}$/.test(opts.fleetTask.trim())
+    ? opts.fleetTask.trim()
+    : null;
+  if (!taskId) {
+    // The merge commit carries the trailer and is still HEAD even after the
+    // branch was reaped, so read it before the branch ref is needed.
+    taskId = extractFleetTask(git, 'HEAD');
+  }
+  if (!taskId) return { writeback: 'skipped', task: 'unknown' };
+
+  const commentLine = `[land] merge=${merge12} target=${target} cleanup=${cleanup} train=${train}`;
+  const fleetResult = writeTaskComment(taskId, commentLine);
+  appendLandRecord({ task: taskId, merge: merge12, target, cleanup, train });
+  return fleetResult.ok ? { writeback: 'ok' } : { writeback: 'failed' };
 }
 
 main();

@@ -293,6 +293,9 @@ fi
 review_args=(--diff-file "$DIFF_FILE" --head-sha "$HEAD_SHA")
 [ -n "$REVIEW_RUNNER" ] && review_args+=(--runner "$REVIEW_RUNNER")
 [ -n "$REVIEW_MODEL" ] && review_args+=(--model "$REVIEW_MODEL")
+# dispatch-review caps each runner at 5m by default; grok-4.7 at xhigh routinely needs longer and came back
+# rc=124 with no verdict (01M9KHSTJX, 2026-12-12). Stay under the outer TIMEOUT_REVIEW so the verdict is parsed.
+review_args+=(--timeout "$(( TIMEOUT_REVIEW / 60 - 5 ))m")
 REVIEW_STDOUT="$(mktemp -t ticket-run-review-XXXXXX.out)"
 # stdout is the result document; stderr is the log. A stderr line with no newline
 # must not be concatenated onto the verdict JSON.

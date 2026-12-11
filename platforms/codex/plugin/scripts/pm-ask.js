@@ -40,6 +40,8 @@ const SHA_RE = /^[0-9a-f]{7,40}$/i;
 const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/i;
 const CLOSED_TASK_STATES = new Set(['done', 'cancelled', 'canceled', 'declined', 'failed', 'closed', 'merged']);
 // triage: a bound task counts as still open unless it is in this set (per the triage contract: non done/cancelled/failed is open).
+// The full hub listing is ~30 MB and takes tens of seconds (3241 tasks, 2026-12-12).
+const TRIAGE_FLEET_TIMEOUT_MS = 120000;
 const TRIAGE_CLOSED_TASK_STATES = new Set(['done', 'cancelled', 'failed']);
 // 問現況：命中任一關鍵字，或呼叫端帶 --status-question，純回答就必須附 --reading。
 const STATUS_QUESTION_KEYWORDS = Object.freeze(['現況', '狀態', '進度', '讀數', '多少', '幾張', '幾筆', 'status', 'how many']);
@@ -486,7 +488,7 @@ function readTasksJsonFile(file) {
 // Default hub source: one `fleet tasks --all --json` call, same style as fleetShow (FLEET_BIN, timeout).
 // Triage refuses to run on an unreadable hub rather than report every ask as 沒綁單.
 function fetchHubTasks() {
-  const r = spawnSync(process.env.FLEET_BIN || 'fleet', ['tasks', '--all', '--json'], { encoding: 'utf8', timeout: FLEET_SHOW_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 });
+  const r = spawnSync(process.env.FLEET_BIN || 'fleet', ['tasks', '--all', '--json'], { encoding: 'utf8', timeout: TRIAGE_FLEET_TIMEOUT_MS, maxBuffer: 256 * 1024 * 1024 });
   if (r.error) throw usageError(`pm-ask triage: fleet unreadable (${r.error.code === 'ETIMEDOUT' ? 'timeout' : r.error.message})`);
   if (r.status !== 0) {
     const why = `${r.stderr || r.stdout || ''}`.trim().split('\n')[0] || `exit ${r.status}`;

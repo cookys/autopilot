@@ -189,7 +189,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
   {
     echo "[dry-run] impl:    timeout $TIMEOUT_IMPL bash $HETERO_SCRIPT ${IMPL_RUNNER:+--runner $IMPL_RUNNER} ${IMPL_MODEL:+--model $IMPL_MODEL} --fleet-task $FLEET_TASK --branch $BRANCH --base $BASE --prompt-file $BRIEF --repo-root $REPO_ROOT --no-campaign"
     echo "[dry-run] review:  timeout $TIMEOUT_REVIEW bash $REVIEW_SCRIPT ${REVIEW_RUNNER:+--runner $REVIEW_RUNNER} ${REVIEW_MODEL:+--model $REVIEW_MODEL} --diff-file <base...tip diff> --head-sha <40-hex tip sha>"
-    echo "[dry-run] tests:   timeout $TIMEOUT_TESTS node $SUITES_SCRIPT --base $BASE --fast --run   (cwd: $REPO_ROOT on $BRANCH)"
+    echo "[dry-run] tests:   timeout $TIMEOUT_TESTS node $SUITES_SCRIPT --root $REPO_ROOT --base $BASE --fast --run   (cwd: $REPO_ROOT on $BRANCH)"
     echo "[dry-run] merge:   git -C $REPO_ROOT checkout develop && git -C $REPO_ROOT pull --ff-only && git -C $REPO_ROOT merge --no-ff $BRANCH   (message via AUTOPILOT_MERGE_MESSAGE_FILE)"
     if [ "$NO_PUSH" -eq 0 ]; then
       echo "[dry-run] push:    git -C $REPO_ROOT push origin develop"
@@ -346,7 +346,7 @@ if [ "$CHECKOUT_RC" -ne 0 ]; then
     process.stdout.write(JSON.stringify({detail:{checkout_rc:Number(rc),tests_log:log,reason:"git checkout branch failed"}}));
   ' "$CHECKOUT_RC" "$TESTS_LOG")"
 fi
-( cd "$REPO_ROOT" && timeout "$TIMEOUT_TESTS" node "$SUITES_SCRIPT" --base "$BASE" --fast --run ) >>"$TESTS_LOG" 2>&1
+( cd "$REPO_ROOT" && timeout "$TIMEOUT_TESTS" node "$SUITES_SCRIPT" --root "$REPO_ROOT" --base "$BASE" --fast --run ) >>"$TESTS_LOG" 2>&1
 TESTS_RC=$?
 TESTS_ENDED="$(now_iso)"
 record_step "tests" "$([ "$TESTS_RC" -eq 0 ] && echo ok || echo "rc=$TESTS_RC")" "$HEAD_SHA" "$TESTS_LOG" "$TESTS_STARTED" "$TESTS_ENDED"

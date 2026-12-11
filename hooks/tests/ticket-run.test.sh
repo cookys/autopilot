@@ -319,6 +319,9 @@ assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "checkout-before-suites st
 # check feat/ticket out before affected-suites.
 FAKE_ARGS="$(cat "$TEST_TMP/fake-args.txt")"
 assert_contains "$FAKE_ARGS" "SHOW_CURRENT=feat/ticket" "suites ran on feat/ticket"
+# The suites script lives in the plugin checkout, not in --repo-root: without --root it
+# diffs the plugin checkout and selects nothing (01M9KDZ5R4 merged after "selected 0 of 1355").
+assert_contains "$FAKE_ARGS" "$(printf -- '--root\n%s' "$WORK")" "suites get --root <repo-root>"
 TESTS_LOG_PATH="$(step_field "$TICKET_OUT" tests log)"
 assert_file_exists "$TESTS_LOG_PATH" "tests step records its log"
 assert_contains "$(cat "$TESTS_LOG_PATH")" "feat/ticket" "tests log contains the branch checkout"

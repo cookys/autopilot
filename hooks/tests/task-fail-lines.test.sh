@@ -188,7 +188,7 @@ assert_exit_code "$?" "0" "attempts group the chain under the head"
 # Head listed before the child, and --task on the head: child comments and jsonl still count.
 node -e 'const fs=require("fs"); const p=process.argv[1]; const rows=JSON.parse(fs.readFileSync(p,"utf8")); const head=process.argv[2]; const child=process.argv[3]; rows.sort((a,b) => (a.task_id===head ? -1 : b.task_id===head ? 1 : a.task_id===child ? -1 : 1)); fs.writeFileSync(p, JSON.stringify(rows));' \
   "$STATE/tasks.json" "$HEAD_ID" "$CHILD_ID"
-printf '%s\n' "{\"at\":\"2026-12-11T00:00:00.000Z\",\"task\":\"$CHILD_ID\",\"key\":\"k\",\"line\":\"[fail:合併/1] land-red engine=grok run=from-jsonl\"}" >> "$MODE/task-failures.jsonl"
+printf '%s\n' "{\"at\":\"$(date -u +%Y-%m-%dT%H:%M:%S.000Z)\",\"task\":\"$CHILD_ID\",\"key\":\"k\",\"line\":\"[fail:合併/1] land-red engine=grok run=from-jsonl\"}" >> "$MODE/task-failures.jsonl"
 REP_HEAD="$(node "$ATTEMPTS" --since 24h --json)"
 node -e '
 const rep = JSON.parse(process.argv[1]);
@@ -242,6 +242,8 @@ node "$ATTEMPTS" --task --json >/dev/null 2>"$TEST_TMP/bad-task.err"
 assert_exit_code "$?" "2" "--task --json does not take the flag as an id"
 node "$ATTEMPTS" --sinse 1h >/dev/null 2>"$TEST_TMP/bad-flag.err"
 assert_exit_code "$?" "2" "unknown flag exits 2"
+node "$ATTEMPTS" --task "" >/dev/null 2>"$TEST_TMP/bad-empty.err"
+assert_exit_code "$?" "2" "--task with an empty value exits 2"
 
 # emitStage still writes a progress update, not a comment-only path
 node -e 'require(process.argv[1]).emitStage({taskId:process.argv[2], stage:"merged", sha:"abc123", detail:"abc123"})' "$STAGE" "$CHILD_ID" >/dev/null

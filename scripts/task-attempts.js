@@ -175,7 +175,7 @@ function main(argv) {
       return 2;
     }
     const next = argv[i + 1];
-    if (next == null || next.startsWith('--')) {
+    if (!next || !next.trim() || next.startsWith('--')) {
       process.stderr.write(`task-attempts: ${arg} needs a value\n`);
       return 2;
     }

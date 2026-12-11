@@ -921,8 +921,10 @@ function globReachesConfig(pattern, root, homes, payload = null, targetOpts = un
     // scanned entries, and wall-clock time stay strictly bounded and fail closed.
     const disjoint = !cfgDirs.some((cfg) => cfg === cur || cfg.startsWith(curPrefix) || cur.startsWith(cfg + '/'));
     // A glob is not "maybe the config dir" just because it has `*`. The tight
-    // write cap (fail closed past 256 entries) applies when the literal pattern
-    // is anchored on a home, on /home or /root, or on the config-dir name.
+    // write cap (fail closed past 256 matching names on the last glob segment,
+    // or past 256 directory entries on an earlier wildcard segment) applies when
+    // the literal pattern is anchored on a home, on /home or /root, or on the
+    // config-dir name.
     // An absolute prefix disjoint from every protected config dir uses the
     // disjoint read limits: one directory's size is not a deny, and a symlink
     // into the config dir is still denied by the walk below.
@@ -951,20 +953,31 @@ function globReachesConfig(pattern, root, homes, payload = null, targetOpts = un
 // Finite traversal bounds and a wall-clock deadline well under the 5s PreToolUse hook timeout.
 // Past any bound the walk cannot prove the glob misses the config dir, so it fails closed.
 const GLOB_EXPAND_MAX_ENTRIES = 256;
+// A single readdir is capped even when only matching names are charged. Past this
+// the walk cannot finish inside the hook budget, so it fails closed.
+const GLOB_READDIR_HARD_CAP = 100000;
 const GLOB_EXPAND_MAX_DEPTH = 8;
 const GLOB_DISJOINT_MAX_DIRS = 256;
 const GLOB_DISJOINT_MAX_VISITED = 8192;
 const GLOB_DISJOINT_MAX_SCANNED = 65536;
 const GLOB_EXPAND_TIMEOUT_MS = 1500;
-function readGlobEntries(dir, budget) {
+function readGlobEntries(dir, budget, matchSeg) {
   if (Date.now() >= budget.deadline) return null;
   if (budget.dirs >= budget.maxDirs) return null;
   let ents;
   try { ents = fs.readdirSync(dir, { withFileTypes: true }); }
   catch (e) { return e && (e.code === 'ENOENT' || e.code === 'ENOTDIR') ? [] : null; }
   if (Date.now() >= budget.deadline) return null;
+  if (ents.length > GLOB_READDIR_HARD_CAP) return null;
   budget.dirs += 1;
-  budget.scanned += ents.length;
+  // Last glob segment: charge names that match that segment. Earlier wildcard
+  // segments still charge every directory entry.
+  let charge = ents.length;
+  if (matchSeg) {
+    charge = 0;
+    for (let i = 0; i < ents.length; i++) if (globSegMatches(matchSeg, ents[i].name)) charge += 1;
+  }
+  budget.scanned += charge;
   if (budget.bounded ? budget.scanned > budget.maxScanned : (budget.dirs > 1 && budget.scanned > budget.maxScanned)) return null;
   return ents;
 }
@@ -1039,7 +1052,7 @@ function globWildReaches(cur, rest, depth, budget, inProtected, matchLeaf = inPr
     }
     return false;
   }
-  const ents = readGlobEntries(cur, budget);
+  const ents = readGlobEntries(cur, budget, tail.length === 0 ? seg : null);
   if (ents === null) return true;
   const literalTail = tail.length > 0 && tail.every((s) => s !== '..' && !HAS_GLOB.test(s));
   const fastPlainDir = !budget.bounded && !budget.descend && literalTail;

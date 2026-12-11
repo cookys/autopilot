@@ -320,6 +320,32 @@ over_flag=$(node "$CLI" current --runner codex --model gpt-5.5 --role reviewer -
 pin_out=$(node "$CLI" pin-seat --engine gemini-3.8 --runner agy --role implementer --effort low --endpoint local --reason owner-mark --operator tester --now 2026-07-02T00:00:00Z --store "$TESTDIR")
 pin_at=$(printf '%s' "$pin_out" | jq_get pinned_at)
 [ "$pin_at" = "2026-07-02T00:00:00Z" ] && ok "16e: pin-seat record has pinned_at" || bad "16e: pinned_at=$pin_at"
+# 16. quota source is a closed set; observed_at must be ISO; legacy rows omit both
+reset
+base=$(event_json codex gpt-5.5 reviewer available high 3600 2026-07-02T00:00:00Z)
+printf '%s\n' "$base" | node "$CLI" record >/dev/null 2>"$TESTDIR/q16-legacy.err"; ec_legacy=$?
+node -e '
+const fs = require("fs");
+const ev = JSON.parse(fs.readFileSync(0, "utf8"));
+ev.capability.quota.source = "machine_probe";
+ev.capability.quota.observed_at = "2026-07-02T00:00:00Z";
+process.stdout.write(JSON.stringify(ev));
+' <<<"$base" | node "$CLI" record >/dev/null 2>"$TESTDIR/q16-ok.err"; ec_probe=$?
+node -e '
+const fs = require("fs");
+const ev = JSON.parse(fs.readFileSync(0, "utf8"));
+ev.capability.quota.source = "guess";
+process.stdout.write(JSON.stringify(ev));
+' <<<"$base" | node "$CLI" record >/dev/null 2>"$TESTDIR/q16-bad.err"; ec_guess=$?
+node -e '
+const fs = require("fs");
+const ev = JSON.parse(fs.readFileSync(0, "utf8"));
+ev.capability.quota.observed_at = "yesterday";
+process.stdout.write(JSON.stringify(ev));
+' <<<"$base" | node "$CLI" record >/dev/null 2>"$TESTDIR/q16-iso.err"; ec_iso=$?
+[ "$ec_legacy" = "0" ] && [ "$ec_probe" = "0" ] && [ "$ec_guess" = "1" ] && [ "$ec_iso" = "1" ] \
+  && ok "16: quota source machine_probe accepted, guess rejected, legacy row without source accepted" \
+  || bad "16: legacy=$ec_legacy probe=$ec_probe guess=$ec_guess iso=$ec_iso"
 
 echo "----"
 echo "engine-capability-state unit tests: $PASS passed, $FAIL failed"

@@ -9,6 +9,8 @@
 const fs = require('fs');
 const { StringDecoder } = require('string_decoder');
 const { parseAssistantTurns } = require('../../hooks/cost-tracker-lib.js');
+// Output carries only a short hash of a repeated command chain, never its text (PM ruling 01M9HF0Q2W: counts only).
+function shapeId(shape) { return require('crypto').createHash('sha256').update(shape).digest('hex').slice(0, 12); }
 
 const DEFAULT_HIT_FACTOR = 0.10;
 const DEFAULT_MISS_FACTOR = 2.0;
@@ -407,10 +409,10 @@ function classifyTranscript(raw, options = {}) {
   const chains = [];
   for (const [shape, count] of chainCounts.entries()) {
     if (count >= 2) {
-      chains.push({ shape, count });
+      chains.push({ shape_id: shapeId(shape), count });
     }
   }
-  chains.sort((a, b) => b.count - a.count || a.shape.localeCompare(b.shape));
+  chains.sort((a, b) => b.count - a.count || a.shape_id.localeCompare(b.shape_id));
 
   const turnsTotal = toolEvents.length;
   const whiffTurns = stopBlock.turns + hookBlock.turns + helpLookup.turns + errorRetry.turns;
@@ -580,10 +582,10 @@ async function classifyTranscriptStream(linesOrPaths, options = {}) {
   const chains = [];
   for (const [shape, count] of chainCounts.entries()) {
     if (count >= 2) {
-      chains.push({ shape, count });
+      chains.push({ shape_id: shapeId(shape), count });
     }
   }
-  chains.sort((a, b) => b.count - a.count || a.shape.localeCompare(b.shape));
+  chains.sort((a, b) => b.count - a.count || a.shape_id.localeCompare(b.shape_id));
 
   const turnsTotal = toolEvents.length;
   const whiffTurns = stopBlock.turns + hookBlock.turns + helpLookup.turns + errorRetry.turns;

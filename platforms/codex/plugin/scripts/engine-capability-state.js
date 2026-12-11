@@ -28,7 +28,6 @@ const EVIDENCE_PRODUCERS = new Set([
 ]);
 const ENDPOINT_NAME_RE = /^[A-Za-z0-9_]{1,128}$/;
 const ENDPOINT_NULL_SELECTOR = '@none';
-const QUOTA_MARK_SOURCES = new Set(['operator', 'machine_probe', 'runner_error']);
 const DEFAULT_HUMAN_MARK_STALE_MIN = 30;
 
 const HELP_TEXT = `Usage:
@@ -67,6 +66,8 @@ Options:
                        Omit only for backward-compatible legacy ambiguous rows.
   --role-scope <scope> Quota merge scope for current: account pool (default) or exact role.
   --capability <name>  Specify capability name (default: quota).
+                       Optional capability.quota.source is machine_probe, runner_error, or operator;
+                       optional capability.quota.observed_at is an ISO-8601 timestamp. Rows that omit both stay valid.
   --scope-file <path>  Read an exact capability scope JSON object.
   --identity-file <path>  Read an exact deployment identity JSON object.
   --observation-file <path>  Read an optional revocation observation into telemetry.
@@ -253,11 +254,19 @@ function validateEvent(event) {
     failValidation('capability.quota must be an object');
   }
 
-  const quotaAllowed = new Set(['status', 'reset_at', 'confidence', 'evidence', 'ttl_seconds', 'source']);
+  const quotaAllowed = new Set(['status', 'reset_at', 'confidence', 'evidence', 'ttl_seconds', 'source', 'observed_at']);
   for (const key of Object.keys(quota)) {
     if (!quotaAllowed.has(key)) {
       failValidation(`unknown key in capability.quota: ${key}`);
     }
+  }
+
+  const quotaSources = new Set(['machine_probe', 'runner_error', 'operator']);
+  if (Object.prototype.hasOwnProperty.call(quota, 'source') && !quotaSources.has(quota.source)) {
+    failValidation('quota.source must be one of machine_probe|runner_error|operator');
+  }
+  if (Object.prototype.hasOwnProperty.call(quota, 'observed_at') && !isValidISO8601(quota.observed_at)) {
+    failValidation('quota.observed_at must be a valid ISO-8601 UTC date string');
   }
 
   const validStatuses = new Set(['available', 'limited', 'exhausted', 'unknown']);
@@ -282,10 +291,6 @@ function validateEvent(event) {
 
   if (quota.evidence !== undefined && quota.evidence !== null && typeof quota.evidence !== 'string') {
     failValidation('quota.evidence must be a string or null');
-  }
-
-  if (quota.source !== undefined && !QUOTA_MARK_SOURCES.has(quota.source)) {
-    failValidation('quota.source must be operator, machine_probe, or runner_error');
   }
 
   const skill = event.capability.skill_transport;

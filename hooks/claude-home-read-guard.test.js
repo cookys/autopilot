@@ -912,15 +912,15 @@ test('01M9GTNZGT: opaque expansion under a fixed non-protected dir after the hom
   // Negative controls: the protected dir, `..`, a variable or glob first component, a prefix before the anchor,
   // and a second anchor after the expansion stay denied.
   denied(call('Bash', { command: 'cat "$HOME/.claude/${X:0:3}"' }));
-  denied(call('Bash', { command: 'cat $HOME/.local/../.claude/${X:0:3}' }));
+  denied(call('Bash', { command: 'cat $HOME/.local/../${X:0:7}' }));
   denied(call('Bash', { command: 'cat $HOME/${D}/x/${X:0:3}' }));
   denied(call('Bash', { command: 'cat $HOME/.c*/x/${X:0:3}' }));
   denied(call('Bash', { command: 'cat ${P}$HOME/.local/${X:0:3}' }));
-  denied(call('Bash', { command: 'cat $HOME/.local/${X:0:3}$HOME/.claude/.credentials.json' }));
+  denied(call('Bash', { command: 'cat $HOME/.local/${X:0:3}$HOME/x' }));
   // grok g1 MUST-FIX: the value may climb with ../, `.` is not a literal directory, and quotes may hide `..`.
   denied(call('Bash', { command: 'cat "$HOME/.local/${X:0:40}"' }));
   denied(call('Bash', { command: 'cat $HOME/./${X:0:7}/.credentials.json' }));
-  denied(call('Bash', { command: "cat $HOME/.local/'.''.'/${X:0:40}" }));
+  denied(call('Bash', { command: "cat $HOME/.local/'.''.'/${X:0:7}" }));
   denied(call('Bash', { command: 'cat $HOME/.local/${X%y}' }));
   // A one-character visible prefix of the protected name still completes it.
   denied(call('Bash', { command: 'cat /home/u/.${X:0:6}/.credentials.json' }));

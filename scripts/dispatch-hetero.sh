@@ -1200,11 +1200,18 @@ dispatch_residue_closeout() {
   if ! out="$(timeout 30 node "$js" closeout --repo "$repo" --run "${DISPATCH_RUN_ID:-unknown}" \
       --branch "${BRANCH:-}" --tip "$tip" --worktree "${OUTCOME_WT:-${WT:-}}" \
       --outcome "$outcome" --integration-ref "$integ" --size "${DISPATCH_SIZE_VALUE:-}" \
+      --base-sha "${BASE_SHA:-}" \
       "${extra[@]}" 2>>"${ORPHAN_LOG:-/dev/stderr}")"; then
     printf 'dispatch-hetero: closeout fail-open (rc=%s)\n' "$?" >&2
-    return 0
+  else
+    CLOSEOUT_EMIT_JSON="$out"
   fi
-  CLOSEOUT_EMIT_JSON="$out"
+  # Reap expired hetero-clone worktrees without blocking or changing this exit.
+  if [ "${AUTOPILOT_DISPATCH_END_SWEEP:-1}" != "0" ]; then
+    setsid timeout 120 node "$SELF_DIR/repo-residue-sweep.js" reap --auto --yes --repo "$repo" \
+      >>"${ORPHAN_LOG:-/dev/null}" 2>&1 </dev/null &
+    true
+  fi
   return 0
 }
 

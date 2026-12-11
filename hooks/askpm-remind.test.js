@@ -239,6 +239,14 @@ test('Stop 1 blocks undisposed ask; Stop 2 never blocks and writes Stop 1 pendin
     assert.equal(remindedRow.ask_id, askRow.ask_id);
     assert.equal(remindedRow.pending_reply, '建議今晚 20:00 部署\n等待確認');
 
+    // A non-blocking systemMessage ends the turn, so Stop 2 may never run.
+    // The reply row must already exist after Stop 1.
+    const repliesAfterStop1 = s.readRows().filter((r) => r.kind === 'reply');
+    assert.equal(repliesAfterStop1.length, 1, 'reply row is written on Stop 1 without Stop 2');
+    assert.equal(repliesAfterStop1[0].text, '建議今晚 20:00 部署\n等待確認');
+    assert.deepEqual(repliesAfterStop1[0].lines, ['建議今晚 20:00 部署', '等待確認']);
+    assert.equal(repliesAfterStop1[0].ask_id, askRow.ask_id);
+
     // Stop 2: transcript's last user entry is now the block reason, not the original ask
     const tp2 = s.writeTranscript('t2.jsonl', [
       entry('user', prompt),

@@ -2,8 +2,11 @@
 // hooks/askpm-remind.js — PM session Stop hook (direct hooks.json entry; default-on since G6 P3, AUTOPILOT_HOOK_ASKPM_REMIND=0|off or hooks.askpm-remind=false switches it off).
 // With PM gate (hooks/_shared/pm-console.js) and opt-in `askpm-remind` on:
 // - Stop 1 on an undisposed open ask: appends {kind:'reminded', ask_id, pending_reply}
-//   and emits a non-blocking systemMessage naming the three dispositions (bind, answer, duplicate).
-// - Stop 2 (reminded row exists for that ask_id): never blocks; writes the reply row from pending_reply.
+//   and the {kind:'reply'} row (same pending text), and emits a non-blocking systemMessage
+//   naming the three dispositions (bind, answer, duplicate). A non-blocking Stop ends the turn,
+//   so the reply cannot wait for Stop 2.
+// - Stop 2 (reminded row exists for that ask_id): never blocks; writes the reply from pending_reply
+//   only when Stop 1 did not (writeReply skips a duplicate reply for the same ask_id).
 // - Already disposed at Stop 1: writes the reply row as askpm-log does.
 // - No open ask / fleet turn / agent_id / askpm-log off: never blocks.
 'use strict';
@@ -91,6 +94,11 @@ function handle(input, env) {
     ask_id: askId,
     pending_reply: pendingReply,
   });
+  // Write the reply on this Stop. systemMessage does not block, so Stop 2 may never run.
+  // writeReply drops a second reply for the same ask_id if a later Stop still fires.
+  if (pendingReply) {
+    writeReply(env, pendingReply, { ask_id: askId, session_id: gate.ask.session_id });
+  }
 
   return {
     systemMessage: `ask_id ${askId} 尚未處置（提醒，不擋停）。三種處置：`

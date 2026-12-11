@@ -187,6 +187,7 @@ function quotaFromEntry(entry) {
     used_7d: finiteOrNull(used7),
     used_5h: finiteOrNull(used5),
     reset_at: reset,
+    observed_at: isoFromMs(entry.seen_at_ms),
   };
 }
 
@@ -252,6 +253,7 @@ function blank(engine) {
     used_5h: null,
     reset_at: null,
     source: null,
+    observed_at: null,
     note: null,
   };
 }
@@ -276,6 +278,7 @@ function buildRows(opts) {
       row.used_7d = q.used_7d;
       row.used_5h = q.used_5h;
       row.reset_at = q.reset_at;
+      row.observed_at = q.observed_at;
       row.source = FLEET_SOURCE;
     }
     if (counted.error && (engine === 'glm_local' || engine === 'qwen_local' || engine === 'minimax')) {
@@ -296,7 +299,7 @@ function cell(v) {
 }
 
 function formatTable(rows) {
-  const cols = ['engine', 'running', 'cap', 'used_7d', 'used_5h', 'reset_at', 'source', 'note'];
+  const cols = ['engine', 'running', 'cap', 'used_7d', 'used_5h', 'reset_at', 'source', 'observed_at', 'note'];
   const width = {};
   for (const c of cols) width[c] = c.length;
   for (const row of rows) {

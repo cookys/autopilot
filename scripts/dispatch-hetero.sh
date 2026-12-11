@@ -245,6 +245,15 @@
 #       [--campaign-seal <path>]                # intake-validated seal, rechecked at leaf admission
 #       [--strict-contract]                     # required together with --contract-file
 #       [--contract-file <path>]                # required together with --strict-contract
+#       [--write-scope <comma-separated paths>] # the worker may create or modify ONLY these
+#                                               #   paths. When absent, the scope is derived
+#                                               #   from the --prompt-file brief's
+#                                               #   "SCOPE: You may create or modify ONLY these
+#                                               #   paths: ..." line (scripts/lib/write-scope.js).
+#                                               #   Neither given: no check (existing behavior).
+#                                               #   A staged change outside the scope refuses the
+#                                               #   wrapper commit before it happens: status
+#                                               #   scope_violation, worktree kept (fail closed).
 #       [--conformance-intent <path>]           # REQUIRED when the contract carries
 #                                               #   frozen_four_tuple: the round's declared
 #                                               #   intent, gated pre-spawn by
@@ -319,7 +328,7 @@
 # OUTPUT: one JSON object on stdout (agent stdout goes to a log file, never
 # stdout — keeps the JSON parseable):
 #   { "status": "committed" | "no_op" | "question_suspected" | "dirty"
-#               | "failure" | "precondition_failed" | "verify_failed" | "capability_refused" | "secret_in_diff",
+#               | "failure" | "precondition_failed" | "verify_failed" | "capability_refused" | "secret_in_diff" | "scope_violation",
 #     "runner": "codex"|"agy"|"grok"|"cc-shim"|"local"|"pi"|"cursor"|"opencode"|"kimi"|"claude-native"|"qoderclicn", "model": "...",   # engine provenance (model = --model)
 #     "resolved_runner": "cc-shim", "endpoint": "<qwen_local by default, or the listed --endpoint>",   # only when --runner local
 #     "gateway_token": "lane-file"|"endpoint",   # only when --runner local; which auth source won, never the secret
@@ -360,7 +369,7 @@
 # EXIT: 0 = committed (new commit + clean tree + agent exit 0; worktree removed
 #           unless --keep-worktree; the branch survives for review/merge)
 #       1 = ran but did not yield a reviewable clean commit — one of: failure,
-#           dirty, no_op, question_suspected, secret_in_diff (worktree KEPT for inspection — clean up
+#           dirty, no_op, question_suspected, secret_in_diff, scope_violation (worktree KEPT for inspection — clean up
 #           with `git worktree remove`)
 #           A kept worktree's marker carries `retention_reason=<token>` and
 #           `retention_expires_at=<now + residue.lease_hours (default 72 h)>` (also on boundary_rejected,
@@ -786,6 +795,7 @@ MAIN_CHECKOUT_FP_EXCLUDE_PATHS=()     # --sibling-path-prefix; pruned from the f
 # round's own refs, not every refs/heads/* in the shared ref store. Foreman leaves it unset.
 MAIN_CHECKOUT_FP_REF_SCOPE=round
 WRAPPER_COMMITTED=0  # set when the rail's own capture commit is made; gates --expect-wrapper-subject
+WRITERESOLVE_DONE=0  # 1 once run_wrapper_write_scope_check has resolved the scope (empty list = no scope declared)
 RETENTION_OWNER=""
 FLEET_TASK_ARG=""      # --fleet-task; empty until the parser or the Fleet-Task gate fills it
 FLEET_TASK_CLI=0       # 1 only when --fleet-task was on the command line (preflight does not follow an inherited id)
@@ -1003,6 +1013,7 @@ STRICT_ENGINE_ASSURANCE=""
 STRICT_SCOPE_ALLOW_PATHS=()
 STRICT_SCOPE_DENY_PATHS=()
 STRICT_SCOPE_GENERATED_MIRROR_ALLOW_PATHS=()
+WRITE_SCOPE_ARG=""            # --write-scope: comma-separated allowlist; empty = derive from the brief's SCOPE line (lib/write-scope.js); both absent = no check
 STRICT_SCOPE_MAX_FILES=""
 STRICT_SCOPE_MAX_DIFF_LINES=""
 STRICT_OUTPUT_PATHS=()
@@ -1623,7 +1634,7 @@ task_fail_line_mode() {
     return 0
   fi
   case "$status" in
-    no_op|question_suspected|verify_failed|dirty|failure|failed|secret_in_diff|target_precommit_failed|boundary_rejected)
+    no_op|question_suspected|verify_failed|dirty|failure|failed|secret_in_diff|scope_violation|target_precommit_failed|boundary_rejected)
       printf '%s' counted
       return 0
       ;;
@@ -1909,6 +1920,10 @@ NODE
   if [ "$1" = "secret_in_diff" ]; then
     secret_reject_fields=", \"secret_files\": ${WRAPPER_SECRET_FILES_JSON:-[]}"
   fi
+  local scope_reject_fields=""
+  if [ "$1" = "scope_violation" ]; then
+    scope_reject_fields=", \"outside_scope_files\": ${WRAPPER_SCOPE_OUTSIDE_JSON:-[]}"
+  fi
   # ADDITIVE identity_drift — only when the rail detected a mutation (clean runs omit the key).
   local identity_fields=""
   if [ "${IDENTITY_DRIFT:-0}" -eq 1 ]; then
@@ -2056,7 +2071,7 @@ NODE
     "$EFFECTIVE_SKILL_MODE" "$SKILLS_INJECTED_JSON" "$orphan_json" \
     "$run_id_json" "$usage_json" "$num_turns_json" "$wall_json" "$duplex_json" \
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
-    "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields" "$identity_fields" \
+    "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields$scope_reject_fields" "$identity_fields" \
     "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}")"
   printf '%s\n' "$_emit_json"
   record_task_fail_line "$1" "${6:-}" "${7:-}"
@@ -3879,11 +3894,18 @@ write_manifest() {
   if [ "${MANIFEST_FINAL_STATUS:-}" = "secret_in_diff" ]; then
     _mf_sfiles="${WRAPPER_SECRET_FILES_JSON:-[]}"
   fi
-  if [ -n "$_mf_bcode$_mf_breason$_mf_sfiles${BOUNDARY_OBSERVED_FOREIGN:-}${TIP_VERIFY_RESULT_JSON:-}" ]; then
-    MF_BCODE="$_mf_bcode" MF_BREASON="$_mf_breason" MF_SFILES="$_mf_sfiles" MF_FOREIGN="${BOUNDARY_OBSERVED_FOREIGN:-}" MF_TIPV="${TIP_VERIFY_RESULT_JSON:-}" \
+  # scope_violation carries the offending paths in the error text; the manifest gets the
+  # same treatment secret_in_diff gets (a named field), derived from WRAPPER_SCOPE_ERROR.
+  local _mf_soutside=""
+  if [ "${MANIFEST_FINAL_STATUS:-}" = "scope_violation" ]; then
+    _mf_soutside="${WRAPPER_SCOPE_OUTSIDE_JSON:-[]}"
+  fi
+  if [ -n "$_mf_bcode$_mf_breason$_mf_sfiles$_mf_soutside${BOUNDARY_OBSERVED_FOREIGN:-}${TIP_VERIFY_RESULT_JSON:-}" ]; then
+    MF_BCODE="$_mf_bcode" MF_BREASON="$_mf_breason" MF_SFILES="$_mf_sfiles" MF_SOUTSIDE="$_mf_soutside" MF_FOREIGN="${BOUNDARY_OBSERVED_FOREIGN:-}" MF_TIPV="${TIP_VERIFY_RESULT_JSON:-}" \
       node -e 'const fs=require("fs"),f=process.argv[1];const j=JSON.parse(fs.readFileSync(f,"utf8"));const e=process.env;
         if(e.MF_BCODE){j.boundary_code=e.MF_BCODE;j.boundary_reason=e.MF_BREASON.slice(0,2000);}
         if(e.MF_SFILES){try{const sf=JSON.parse(e.MF_SFILES);if(Array.isArray(sf))j.secret_files=sf;}catch(x){}}
+        if(e.MF_SOUTSIDE){try{const so=JSON.parse(e.MF_SOUTSIDE);if(Array.isArray(so))j.outside_scope_files=so;}catch(x){}}
         if(e.MF_FOREIGN){j.boundary_observed_foreign=e.MF_FOREIGN.slice(0,2000);}
         if(e.MF_TIPV){try{const t=JSON.parse(e.MF_TIPV);if(t&&typeof t==="object"&&typeof t.verify_tail==="string"&&t.verify_tail)j.verify_tail=t.verify_tail;}catch(x){}}
         fs.writeFileSync(f,JSON.stringify(j)+"\n")' "$tmp" 2>/dev/null || true
@@ -3992,6 +4014,9 @@ while [ $# -gt 0 ]; do
       ;;
     --strict-contract) STRICT_CONTRACT=1; shift ;;
     --contract-file) CONTRACT_FILE="${2:-}"; CONTRACT_FILE_SUPPLIED=1; shift 2 ;;
+    --write-scope)
+      [ $# -ge 2 ] && [ -n "${2:-}" ] || die_precondition "--write-scope requires a non-empty comma-separated path list"
+      WRITE_SCOPE_ARG="$2"; shift 2 ;;
     --verify-cmd)
       [ $# -ge 2 ] && [ -n "${2:-}" ] || die_precondition "--verify-cmd requires a non-empty shell command"
       VERIFY_CMDS+=("$2"); shift 2 ;;
@@ -9287,6 +9312,11 @@ if { [ "$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)" = "$BASE_SHA" ] 
     # Secret detected in staged diff (or scanner failed closed): do NOT commit;
     # leave worktree kept for inspection; classify_outcome surfaces secret_in_diff.
     :
+  elif ! run_wrapper_write_scope_check; then
+    # Staged change outside the brief's write scope (or the checker failed closed):
+    # do NOT commit; leave worktree kept for inspection; classify_outcome surfaces
+    # scope_violation.
+    :
   else
   # Identity = the one recorded BEFORE the runner (a worker may rewrite the shared .git/config
   # mid-run; the restore only happens later). Never a placeholder; fail closed when none exists.
@@ -9709,6 +9739,104 @@ run_wrapper_diff_secret_scan() {
   fi
   WRAPPER_SECRET_FILES_JSON="[]"
   WRAPPER_SECRET_ERROR="secret_in_diff: diff secret scan could not verify staged diff (rc=${scan_rc}); commit refused (fail closed), worktree kept"
+  return 1
+}
+
+# Pre-commit write-scope check: the worker may create or modify ONLY the paths the brief
+# declares (or --write-scope names). Runs scripts/lib/write-scope.js check against $WT's
+# staged diff before the wrapper commit. A path outside the scope (rc=1) or a checker
+# failure (rc=2, fail closed) refuses the commit; the error names ONLY the offending
+# paths, never file contents. No scope declared (no --write-scope and no SCOPE line in the
+# brief) → the check is a no-op and the run behaves exactly as before.
+WRAPPER_SCOPE_REJECTED=0
+WRAPPER_SCOPE_ERROR=""
+WRAPPER_SCOPE_OUTSIDE_JSON="[]"   # JSON array of the offending paths, for the manifest sidecar
+run_wrapper_write_scope_check() {
+  WRAPPER_SCOPE_REJECTED=0
+  WRAPPER_SCOPE_ERROR=""
+  WRAPPER_SCOPE_OUTSIDE_JSON="[]"
+  # Resolve the declared scope ONCE per run: --write-scope wins; otherwise the brief's
+  # SCOPE line (scripts/lib/write-scope.js scope). Empty result = no scope declared = no
+  # check at all (existing behavior untouched).
+  if [ "$WRITERESOLVE_DONE" -eq 0 ]; then
+    WRITERESOLVE_DONE=1
+    WRITE_SCOPE_PATHS=()
+    if [ -n "$WRITE_SCOPE_ARG" ]; then
+      # Explicit --write-scope: comma-separated, trimmed; empty entries are dropped.
+      local _ws_ifs="$IFS" _ws_p _ws_clean=()
+      IFS=',' read -r -a WRITE_SCOPE_PATHS <<< "$WRITE_SCOPE_ARG"
+      IFS="$_ws_ifs"
+      for _ws_p in ${WRITE_SCOPE_PATHS[@]+"${WRITE_SCOPE_PATHS[@]}"}; do
+        _ws_p="${_ws_p#"${_ws_p%%[![:space:]]*}"}"
+        _ws_p="${_ws_p%"${_ws_p##*[![:space:]]}"}"
+        [ -n "$_ws_p" ] && _ws_clean+=("$_ws_p")
+      done
+      WRITE_SCOPE_PATHS=(${_ws_clean[@]+"${_ws_clean[@]}"})
+    elif [ -n "${PROMPT_FILE:-}" ]; then
+      # An unreadable brief makes the parser below exit non-zero, which refuses the commit.
+      # Derive from the brief: one node call prints the comma-separated paths (empty
+      # stdout = no SCOPE line → no check). A parser failure is not "no scope": the brief
+      # may declare one we could not read, so refuse the commit (fail closed).
+      local _ws_scope="" _ws_ifs="$IFS"
+      if ! _ws_scope="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE node "$SELF_DIR/lib/write-scope.js" scope --brief "$PROMPT_FILE" 2>/dev/null)"; then
+        WRAPPER_SCOPE_REJECTED=1
+        WRAPPER_SCOPE_ERROR="scope_violation: write scope could not be read from the brief; commit refused (fail closed), worktree kept"
+        return 1
+      fi
+      if [ -n "$_ws_scope" ]; then
+        IFS=',' read -r -a WRITE_SCOPE_PATHS <<< "$_ws_scope"
+        IFS="$_ws_ifs"
+      fi
+    fi
+  fi
+  [ "${#WRITE_SCOPE_PATHS[@]}" -gt 0 ] || return 0   # no scope declared → existing behavior, no check
+  # Join with an explicit comma: ${arr[*]} would join with $IFS's first char (a space here),
+  # which the CLI would read as ONE mangled path.
+  local ws_paths_csv="" ws_first=1 ws_out="" ws_out_json="" ws_rc=0 ws_p
+  for ws_p in ${WRITE_SCOPE_PATHS[@]+"${WRITE_SCOPE_PATHS[@]}"}; do
+    if [ "$ws_first" -eq 1 ]; then ws_paths_csv="$ws_p"; ws_first=0; else ws_paths_csv="$ws_paths_csv,$ws_p"; fi
+  done
+  ws_out="$(node "$SELF_DIR/lib/write-scope.js" check --repo "$WT" --paths "$ws_paths_csv" 2>/dev/null)" || ws_rc=$?
+  if [ "$ws_rc" -eq 0 ]; then
+    return 0
+  fi
+  WRAPPER_SCOPE_REJECTED=1
+  if [ "$ws_rc" -eq 1 ]; then
+    local ws_csv=""
+    ws_out_json="$(printf '%s' "$ws_out" | node -e '
+      let raw = "";
+      process.stdin.setEncoding("utf8");
+      process.stdin.on("data", (c) => { raw += c; });
+      process.stdin.on("end", () => {
+        try {
+          const doc = JSON.parse(raw);
+          const out = Array.isArray(doc && doc.outside) ? doc.outside.filter((p) => typeof p === "string" && p.length > 0) : [];
+          process.stdout.write(JSON.stringify(out));
+        } catch {
+          process.stdout.write("[]");
+        }
+      });
+    ' 2>/dev/null)" || ws_out_json="[]"
+    [ -n "$ws_out_json" ] || ws_out_json="[]"
+    WRAPPER_SCOPE_OUTSIDE_JSON="$ws_out_json"
+    ws_csv="$(printf '%s' "$ws_out_json" | node -e '
+      let raw = "";
+      process.stdin.setEncoding("utf8");
+      process.stdin.on("data", (c) => { raw += c; });
+      process.stdin.on("end", () => {
+        try {
+          const arr = JSON.parse(raw);
+          process.stdout.write(Array.isArray(arr) ? arr.join(", ") : "");
+        } catch {
+          process.stdout.write("");
+        }
+      });
+    ' 2>/dev/null)" || ws_csv=""
+    [ -n "$ws_csv" ] || ws_csv="<unparsed>"
+    WRAPPER_SCOPE_ERROR="scope_violation: changes outside write scope: ${ws_csv}; commit refused, worktree kept"
+    return 1
+  fi
+  WRAPPER_SCOPE_ERROR="scope_violation: write-scope check could not verify staged diff (rc=${ws_rc}); commit refused (fail closed), worktree kept"
   return 1
 }
 
@@ -10359,6 +10487,12 @@ classify_outcome() {
       passive_capture "secret_in_diff"
       OUTCOME_STATUS="secret_in_diff"; OUTCOME_COMMIT=""; OUTCOME_FILES=0; OUTCOME_INS=0; OUTCOME_DEL=0; OUTCOME_WT="$WT"
       OUTCOME_ERR="$WRAPPER_SECRET_ERROR"; OUTCOME_EXIT=1
+    elif [ "${WRAPPER_SCOPE_REJECTED:-0}" -eq 1 ]; then
+      # Pre-commit write-scope refusal: a staged change sits outside the brief's declared
+      # write scope (or the checker failed closed); commit never created, worktree kept.
+      passive_capture "scope_violation"
+      OUTCOME_STATUS="scope_violation"; OUTCOME_COMMIT=""; OUTCOME_FILES=0; OUTCOME_INS=0; OUTCOME_DEL=0; OUTCOME_WT="$WT"
+      OUTCOME_ERR="$WRAPPER_SCOPE_ERROR"; OUTCOME_EXIT=1
     elif [ -n "$DIRTY" ]; then
       # edits exist but were never committed — e.g. the agy wrapper-commit above failed,
       # or the worker hand-edited without committing. Surface it (don't mis-score no_op).
@@ -10445,7 +10579,7 @@ classify_outcome() {
       OUTCOME_ERR="codex model ${MODEL:-unknown} is not available for this account (models_cache: unavailable)"
     fi
   fi
-  if [ "${WORKER_TIMED_OUT:-0}" -eq 1 ] && [ "$OUTCOME_STATUS" != "secret_in_diff" ]; then
+  if [ "${WORKER_TIMED_OUT:-0}" -eq 1 ] && [ "$OUTCOME_STATUS" != "secret_in_diff" ] && [ "$OUTCOME_STATUS" != "scope_violation" ]; then
     OUTCOME_STATUS="failure"
     OUTCOME_EXIT=1
     if [ "${WORKER_TIMEOUT_KIND:-}" = "hard" ]; then
@@ -10460,7 +10594,7 @@ classify_outcome() {
     CLASSIFIED_ERROR="timeout"
   fi
   # Do not default an empty verdict to done: that hid a missing verdict on exit 0.
-  if [ -n "${BROKER_RUNNER:-}" ] && [ "$OUTCOME_STATUS" != "secret_in_diff" ] && { [ "${AGENT_EXIT:-0}" -ne 0 ] || [ "${BROKER_VERDICT:-}" != done ]; }; then
+  if [ -n "${BROKER_RUNNER:-}" ] && [ "$OUTCOME_STATUS" != "secret_in_diff" ] && [ "$OUTCOME_STATUS" != "scope_violation" ] && { [ "${AGENT_EXIT:-0}" -ne 0 ] || [ "${BROKER_VERDICT:-}" != done ]; }; then
     if [ "${WORKER_TIMED_OUT:-0}" -ne 1 ]; then
       _broker_unknown=0
       case "${BROKER_VERDICT_KIND:-}" in
@@ -10535,7 +10669,7 @@ classify_outcome() {
   # agy --print-timeout: the helper named the cut-off on its own stderr. This wins over
   # question_suspected, engine_unavailable, network_failed and committed. A commit already
   # captured stays in OUTCOME_COMMIT and the worktree stays; uncommitted edits stay dirty.
-  if [ "${AGY_PRINT_TIMED_OUT:-0}" = 1 ] && [ "$OUTCOME_STATUS" != "secret_in_diff" ]; then
+  if [ "${AGY_PRINT_TIMED_OUT:-0}" = 1 ] && [ "$OUTCOME_STATUS" != "secret_in_diff" ] && [ "$OUTCOME_STATUS" != "scope_violation" ]; then
     CLASSIFIED_ERROR="timeout"
     if [ "$OUTCOME_STATUS" != "dirty" ]; then
       OUTCOME_STATUS="failure"
@@ -10797,7 +10931,7 @@ dispatch_detached_run() {
       LOCAL_HEALTH_LEASE_JSON LOCAL_LEASE_ID LOCAL_LEASE_URL LOCAL_LEASE_TOKEN_ENV LOCAL_LEASE_STATUS LOCAL_LEASE_GRANTED LOCAL_LEASE_RELEASED LOCAL_LEASE_RELEASE_ATTEMPTED LOCAL_LEASE_DETAIL LOCAL_LEASE_HEARTBEATS LOCAL_LEASE_HEARTBEAT_PID LOCAL_LEASE_HEARTBEAT_FILE \
       MANIFEST_SCOPE_UNIT MANIFEST_MOUNT_CONTAINMENT WORKER_MOUNT_MODE WORKER_MOUNT_PREFIX MANIFEST_PID_RECORDED MANIFEST_ENDED_AT MANIFEST_ENDED_EPOCH MANIFEST_FINAL_STATUS \
       TIMEOUT_SOURCE TIMEOUT_SUPPLIED WORKER_TIMED_OUT IDLE_TIMEOUT IDLE_TIMEOUT_SUPPLIED HARD_TIMEOUT HARD_TIMEOUT_SUPPLIED WATCHDOG_IDLE_S WATCHDOG_HARD_S WATCHDOG_SAMPLE_S WATCHDOG_SOFT_S WORKER_TIMEOUT_KIND KILLED_ELAPSED_S KILLED_LAST_PROGRESS_S COMMIT_QUIET_SECS COMMIT_QUIET_ENDED REPO_IDENTITY_FIELDS _REPO_IDENTITY_FIELDS_KEY CHILD_SESSION_ID 2>/dev/null
-    declare -p NO_VERIFY_TIP VERIFY_TIMEOUT TIP_VERIFY_SKIP TIP_VERIFY_SOURCE TIP_VERIFY_CMDS_JSON TIP_VERIFY_RESULT_JSON VERIFY_CMDS 2>/dev/null || true
+    declare -p NO_VERIFY_TIP VERIFY_TIMEOUT TIP_VERIFY_SKIP TIP_VERIFY_SOURCE TIP_VERIFY_CMDS_JSON TIP_VERIFY_RESULT_JSON VERIFY_CMDS WRITE_SCOPE_ARG WRITERESOLVE_DONE 2>/dev/null || true
     # Hands boundary gates (item (E)): the pre-hands main-checkout fingerprint MUST cross the
     # detach boundary as the parent measured it, and the push-blocking env with it.
     declare -p MAIN_CHECKOUT MAIN_CHECKOUT_BEFORE MAIN_CHECKOUT_BEFORE_PARTS HANDS_GIT_ENV HANDS_BOUNDARY_ERROR HANDS_BOUNDARY_CODE 2>/dev/null || true
@@ -10807,7 +10941,7 @@ dispatch_detached_run() {
     declare -p MAIN_CHECKOUT_FP_REF_SCOPE 2>/dev/null || true
     declare -p MAIN_CHECKOUT_FP_EXCLUDE_PREFIXES 2>/dev/null || true
     declare -p MAIN_CHECKOUT_FP_EXCLUDE_PATHS 2>/dev/null || true
-    declare -p WRAPPER_COMMITTED WRAPPER_SECRET_REJECTED WRAPPER_SECRET_FILES_JSON WRAPPER_SECRET_ERROR 2>/dev/null || true
+    declare -p WRAPPER_COMMITTED WRAPPER_SECRET_REJECTED WRAPPER_SECRET_FILES_JSON WRAPPER_SECRET_ERROR WRAPPER_SCOPE_REJECTED WRAPPER_SCOPE_ERROR WRAPPER_SCOPE_OUTSIDE_JSON 2>/dev/null || true
     declare -p REPO_ROOT REPO_ROOT_BRANCH_JSON REPO_ROOT_BRANCH_ERROR 2>/dev/null || true
     declare -p SCRATCH SCRATCH_DIR SCRATCH_WORK_DIR SCRATCH_REJECTED_FILE SCRATCH_FINAL_PROMPT SCRATCH_HOME SCRATCH_CONFIG_DIR SCRATCH_FILES WORKER_CWD 2>/dev/null || true
     declare -p DETACH_PRECLAIM_GEN DETACH_PRECLAIM_NONCE 2>/dev/null
@@ -10837,7 +10971,7 @@ dispatch_detached_run() {
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f dispatch_lane_json dispatch_fleet_task_json dispatch_pool_json dispatch_brief_header_json dispatch_size_value dispatch_size_json dispatch_attr_fields 2>/dev/null || true
     declare -f agy_print_timeout agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds run_worker run_agent compute_artifacts capture_structured_provider_error _prefer_structured_classified_error passive_capture \
-      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture classify_outcome _emit_question_waiting_event _repo_root_common_git_dir sync_branch_to_repo_root heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks grok_boundary_foreign_ignored check_main_checkout_boundary grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate \
+      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture classify_outcome _emit_question_waiting_event _repo_root_common_git_dir sync_branch_to_repo_root heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks grok_boundary_foreign_ignored check_main_checkout_boundary grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate \
       capture_scratch_files _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \

@@ -28,6 +28,9 @@ SBX="$TEST_TMP/repo"
 mkdir -p "$SBX"
 $GIT -C "$SBX" init -q
 $GIT -C "$SBX" commit -q --allow-empty -m base
+# Pre-create the target branches: "branch already exists" is a stable die_precondition.
+$GIT -C "$SBX" branch feat/gate-fleet
+$GIT -C "$SBX" branch feat/gate-plain
 PROMPT="$TEST_TMP/prompt.txt"
 printf 'Fleet-Task: %s\n\ncreate ok.txt\n' "$TASK" > "$PROMPT"
 STUB="$TEST_TMP/grok"
@@ -85,6 +88,6 @@ assert_contains "$RROW" "\"fleet_task\":\"$TASK\"" "review refusal row carries f
 LIB="$REPO_ROOT/scripts/lib/dispatch-lane.sh"
 ATTR="$(. "$LIB"; DISPATCH_POOL_JSON_CACHE=null; dispatch_attr_fields "$PROMPT" grok "" abcdef1)"
 assert_contains "$ATTR" "\"fleet_task\": \"$TASK\"" "committed manifest fields include fleet_task"
-assert_contains "$(sed -n '3690,3705p' "$HETERO")" 'MANIFEST_FINAL_STATUS:+${OUTCOME_COMMIT:-}' "committed manifest passes the commit into dispatch_attr_fields"
+assert_contains "$(cat "$HETERO")" 'MANIFEST_FINAL_STATUS:+${OUTCOME_COMMIT:-}' "committed manifest passes the commit into dispatch_attr_fields"
 
 finalize_test

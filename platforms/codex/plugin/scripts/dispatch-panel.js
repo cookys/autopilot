@@ -272,7 +272,11 @@ function parseArgs(argv) {
     else if (a === '--timeout') opts.timeout = next();
     else if (a === '--author-cmd') opts.authorCmd = next();
     else if (a === '--fleet-task') opts.fleetTask = next();
-    else if (a === '--lane') opts.lane = next();
+    else if (a === '--lane') {
+      const v = String(next()).trim();
+      if (!v) fail(2, '--lane requires a non-empty value');
+      opts.lane = v;
+    }
     else if (a === '--base-url') opts.baseUrl = next();
     else if (a === '--allow-same-family') opts.allowSameFamily = true;
     else if (a === '--seat') {

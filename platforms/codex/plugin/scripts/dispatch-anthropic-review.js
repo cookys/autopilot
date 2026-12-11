@@ -147,9 +147,16 @@ function parseArgs(argv) {
       case '--endpoint':
         out.endpoint = argv[++i] || '';
         break;
-      case '--lane':
-        out.lane = argv[++i] || '';
+      case '--lane': {
+        // A present --lane must be a non-empty value. Missing or "" must not fall
+        // through to AUTOPILOT_REVIEW_LANE or laneFromRepo (fail-open).
+        const v = argv[++i];
+        if (v === undefined || String(v).trim() === '') {
+          return { error: '--lane requires a non-empty value' };
+        }
+        out.lane = String(v).trim();
         break;
+      }
       case '--token-env': {
         // Require a non-empty value: a dangling `--token-env` (no arg) must NOT silently
         // fall back to hostname token resolution — that would be fail-open (gpt-5.5 R3).

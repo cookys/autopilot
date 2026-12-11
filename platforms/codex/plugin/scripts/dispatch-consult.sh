@@ -130,7 +130,7 @@ while [ $# -gt 0 ]; do
     --repo-root) [ $# -ge 2 ] || { echo "dispatch-consult: missing value for $1" >&2; exit 2; }; REPO_ROOT="$2"; shift 2 ;;
     --timeout) [ $# -ge 2 ] || { echo "dispatch-consult: missing value for $1" >&2; exit 2; }; TIMEOUT="$2"; shift 2 ;;
     --dispatch-author-bin) [ $# -ge 2 ] || { echo "dispatch-consult: missing value for $1" >&2; exit 2; }; AUTHOR_BIN="$2"; shift 2 ;;
-    --lane) [ $# -ge 2 ] || { echo "dispatch-consult: missing value for $1" >&2; exit 2; }; CONSULT_LANE="$2"; shift 2 ;;
+    --lane) { [ $# -ge 2 ] && [ -n "${2//[[:space:]]/}" ]; } || { echo "dispatch-consult: --lane requires a non-empty value" >&2; exit 2; }; CONSULT_LANE="${2#"${2%%[![:space:]]*}"}"; CONSULT_LANE="${CONSULT_LANE%"${CONSULT_LANE##*[![:space:]]}"}"; shift 2 ;;
     --base-url) [ $# -ge 2 ] || { echo "dispatch-consult: missing value for $1" >&2; exit 2; }; CONSULT_BASE_URL="$2"; shift 2 ;;
     -h|--help) sed -n '2,50p' "$0"; exit 0 ;;
     --ladder-receipt) [ $# -ge 2 ] || die_usage "missing value for --ladder-receipt"; LADDER_RECEIPT="$2"; shift 2 ;;

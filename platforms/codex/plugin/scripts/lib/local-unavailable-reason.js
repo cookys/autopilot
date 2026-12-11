@@ -70,6 +70,8 @@ function classifyLocalUnavailable(text, httpStatus) {
   const is429 = status === '429' || /\b429\b/.test(raw) || /request rejected\s*\(\s*429\s*\)/i.test(raw);
   const is5xx = /^5\d\d$/.test(status) || /\b5\d\d\b/.test(raw);
   const down = /econnrefused|connection refused|econnreset|connection reset|enotfound|timed out|etimedout|fetch failed|unable to connect|connection error/i.test(raw);
+  // An explicit 5xx status is the outcome of this call; a 429 quota line earlier in the log is history.
+  if (/^5\d\d$/.test(status)) return { reason: 'engine_down', detail: '' };
   if (is429 && quotaLine(raw, status)) return { reason: 'quota_exhausted', detail: quotaDetail(raw, status) };
   if (is429 || is5xx || down) return { reason: 'engine_down', detail: '' };
   return null;

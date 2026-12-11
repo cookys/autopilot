@@ -91,6 +91,8 @@ assert_contains "$DETAIL" "seat-dev" "detail identity comes from the quota line"
 assert_contains "$DETAIL" "2026-12-12 00:00" "detail reset time comes from the quota line"
 assert_not_contains "$DETAIL" "2020-01-01" "detail ignores an earlier timestamp"
 assert_eq "$(printf '%s\n' "$OUT" | grep -c .)" "2" "quota detail stays on one line"
+OUT="$(node "$REASON_JS" --log "$TEST_TMP/quota-log.txt" --envelope "$TEST_TMP/empty-env.txt" --status 503)"
+assert_eq "$(printf '%s\n' "$OUT" | sed -n '1p')" "engine_down" "explicit 5xx status wins over an earlier 429 quota line in the log"
 
 run_local() {
   local branch="$1"

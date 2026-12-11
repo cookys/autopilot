@@ -9730,7 +9730,8 @@ run_wrapper_write_scope_check() {
         [ -n "$_ws_p" ] && _ws_clean+=("$_ws_p")
       done
       WRITE_SCOPE_PATHS=(${_ws_clean[@]+"${_ws_clean[@]}"})
-    elif [ -n "${PROMPT_FILE:-}" ] && [ -r "${PROMPT_FILE:-}" ]; then
+    elif [ -n "${PROMPT_FILE:-}" ]; then
+      # An unreadable brief makes the parser below exit non-zero, which refuses the commit.
       # Derive from the brief: one node call prints the comma-separated paths (empty
       # stdout = no SCOPE line → no check). A parser failure is not "no scope": the brief
       # may declare one we could not read, so refuse the commit (fail closed).

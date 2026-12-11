@@ -842,6 +842,62 @@ function recordCoverage(opts = {}) {
 
 // Injection-only slim. The on-disk checkpoint may still be this text; SessionStart runs it again so a fat file
 // (worktree list, GONE rows, every open task) does not re-enter the model context.
+// Injection only. The checkpoint file stays complete. When the resume block already lists work, Open fleet
+// tasks and stuck tasks are one pointer line. A buffer failure (ENOBUFS) is one reason line.
+// A failed resume line may name a card ULID; that is not a work list. A task title may say ENOBUFS;
+// only a !! warning before the ### subsections is a buffer failure.
+const RESUME_FAIL_LINE_RE = /^\[fleet pm resume\](?!\s*—)|讀不到|讀取失敗/;
+const FLEET_BUFFER_FAIL_RE = /ENOBUFS|ERR_CHILD_PROCESS_STDIO_MAXBUFFER|maxBuffer/;
+
+function resumeListsWork(text) {
+  return String(text || '').split(/\r?\n/).some((l) => {
+    if (RESUME_FAIL_LINE_RE.test(l)) return false;
+    return /\b[0-9A-HJKMNP-TV-Z]{26}\b/.test(l) || /^[A-Z][A-Z_]+[\s\u3000]+[1-9]/.test(l);
+  });
+}
+
+function fleetBufferWarning(sec) {
+  const nl = sec.indexOf('\n');
+  const body = nl < 0 ? '' : sec.slice(nl + 1);
+  const preamble = body.split(/^### /m)[0];
+  return preamble.split(/\r?\n/).some((l) => l.startsWith('!! ') && FLEET_BUFFER_FAIL_RE.test(l));
+}
+
+function slimFleetChunk(sec, resumeText) {
+  const nl = sec.indexOf('\n');
+  const header = nl < 0 ? sec : sec.slice(0, nl);
+  const body = nl < 0 ? '' : sec.slice(nl + 1);
+  if (fleetBufferWarning(sec)) {
+    return `${header}\n讀取失敗：ENOBUFS\n\n`;
+  }
+  if (!resumeListsWork(resumeText)) return sec;
+  const total = (body.match(/總數\s+(\d+)/) || [, '0'])[1];
+  const parts = body.split(/^(?=### )/m);
+  const kept = parts.map((p) => {
+    if (p.startsWith('### Open fleet tasks')) return `### Open fleet tasks (reserved, never cut)\n任務狀態見 resume 區塊（總數 ${total}）\n`;
+    if (p.startsWith('### fleet tasks --stuck')) return '';
+    return p;
+  });
+  return `${header}\n${kept.join('')}`;
+}
+
+function deferFleetToResume(text, resumeText) {
+  const src = String(text || '');
+  const starts = [];
+  const re = /^## [^\n]*/gm;
+  let m;
+  while ((m = re.exec(src)) !== null) starts.push(m.index);
+  if (!starts.length) return src;
+  const chunks = [];
+  if (starts[0] > 0) chunks.push(src.slice(0, starts[0]));
+  for (let i = 0; i < starts.length; i++) {
+    const end = i + 1 < starts.length ? starts[i + 1] : src.length;
+    const chunk = src.slice(starts[i], end);
+    chunks.push(chunk.startsWith('## Fleet State') ? slimFleetChunk(chunk, resumeText) : chunk);
+  }
+  return chunks.join('');
+}
+
 function slimForInjection(text) {
   const src = String(text || '');
   const starts = [];
@@ -1206,7 +1262,7 @@ function recordCompactionPoint(opts = {}) {
 }
 
 module.exports = {
-  buildHandoff, newestLedgerName, fleetStateSection, openTasksPart, openFleetTasksFile, OPEN_TASKS_BUDGET, fleetBinResolved, recordCoverage, coverageRecordFile, COVERAGE_ID_RE, gitSection, dispatchSection, markerLedgerSection, modelNoteSection, modelNotePath, handoffTableSection, slimForInjection,
+  buildHandoff, newestLedgerName, fleetStateSection, openTasksPart, openFleetTasksFile, OPEN_TASKS_BUDGET, fleetBinResolved, recordCoverage, coverageRecordFile, COVERAGE_ID_RE, gitSection, dispatchSection, markerLedgerSection, modelNoteSection, modelNotePath, handoffTableSection, slimForInjection, deferFleetToResume,
   budgetWarning, readBudget, recordCompactionPoint, lastCompactBoundary, compactionPointsFile,
   AUTOCOMPACT_BUFFER_TOKENS, DEFAULT_GAP_TOKENS, DEFAULT_T2_TOKENS, BODY_CAP, SECTION_CAPS, INBOUND_BUDGET, inboundSection, HANDOFF_DEADLINE_MS,
 };

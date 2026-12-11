@@ -36,6 +36,18 @@ function parseArgs(argv) {
 
 const fmt = (list) => list.map((e) => `  ${e.field}: ${e.reason}`).join('\n');
 
+// Prefer a timestamp the source already carries. Otherwise the handoff generation time.
+function sourceObservedAt(data, generatedAt) {
+  const keys = ['observed_at', 'pinned_at', 'as_of', 'collected_at', 'updated_at', 'ts'];
+  if (data && typeof data === 'object') {
+    for (const key of keys) {
+      const value = data[key];
+      if (typeof value === 'string' && value.trim()) return value.trim();
+    }
+  }
+  return generatedAt;
+}
+
 function noteBody(text) {
   const i = text.indexOf(`\n${NOTE_HEAD}\n`);
   return i < 0 ? null : text.slice(i + NOTE_HEAD.length + 2).replace(/\s+$/, '');
@@ -94,7 +106,10 @@ function write(opts) {
         `hub_truncated: ${profile.hub_truncated}`, '---', '',
       ];
       const mech = ['## 機械段'];
-      for (const [name, data] of Object.entries(profile.sources)) mech.push(`### ${name} (status: ${data.status})`, JSON.stringify(data));
+      for (const [name, data] of Object.entries(profile.sources)) {
+        const observed = sourceObservedAt(data, ctx.ts);
+        mech.push(`### ${name} (status: ${data.status}, observed_at: ${observed})`, JSON.stringify(data));
+      }
       const text = fm.concat(mech, body === null ? [] : ['', NOTE_HEAD, body], ['']).join('\n');
       return { text, has_model_note: body !== null, open_ids: profile.open_ids, work_cursor: profile.work_cursor || '', summary: profile.summary };
     },
@@ -103,7 +118,7 @@ function write(opts) {
   return res.ok ? { exit: 0, result: res } : { exit: 1, error: res.error, result: res };
 }
 
-module.exports = { write, parseArgs };
+module.exports = { write, parseArgs, sourceObservedAt };
 
 if (require.main === module) {
   const a = parseArgs(process.argv.slice(2));

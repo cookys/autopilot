@@ -162,7 +162,7 @@ describe('handoff P4: seat_lease_id, work_cursor, seat-close-handoff', () => {
     assert.equal(res.output.close, 'ok');
     const text = fs.readFileSync(path.join(store.seatDir('pm-partial', env), res.output.file), 'utf8');
     assert.match(text, /^hub_truncated: true$/m);
-    assert.match(text, /\(status: partial\)/);
+    assert.match(text, /\(status: partial[,)]/);
   });
 
   it('carried model note is preserved with carried_from on seat-close', () => {

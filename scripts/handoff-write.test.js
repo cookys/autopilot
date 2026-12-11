@@ -51,14 +51,24 @@ test('writes a handoff with frontmatter, bounded arrays and git state', () => {
   assert.ok(Buffer.byteLength(t) < 12288);
 });
 
+test('each source heading carries observed_at', () => {
+  const sb = sandbox();
+  const t = sb.read(sb.run(['--trigger', 'manual']));
+  assert.match(t, /### git \(status: ok, observed_at: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\)/);
+  assert.match(t, /### fleet_resume \(status: ok, observed_at: \d{4}-\d{2}-\d{2}T/);
+  const hw = require('./handoff-write.js');
+  assert.strictEqual(hw.sourceObservedAt({ status: 'ok', observed_at: '2026-07-02T00:00:00Z' }, '2026-07-02T01:00:00Z'), '2026-07-02T00:00:00Z');
+  assert.strictEqual(hw.sourceObservedAt({ status: 'ok' }, '2026-07-02T01:00:00Z'), '2026-07-02T01:00:00Z');
+});
+
 test('a source that times out degrades to unavailable and the file is still written (bad way 1)', () => {
   const sb = sandbox({ sleep: 3 });
   const r = sb.run(['--trigger', 'manual', '--source-timeout-ms', '300']);
   assert.strictEqual(r.status, 0, r.stderr);
   const t = sb.read(r);
-  assert.match(t, /### fleet_resume \(status: unavailable\)/);
+  assert.match(t, /### fleet_resume \(status: unavailable, observed_at: /);
   assert.match(t, /timeout 300ms/);
-  assert.match(t, /### git \(status: ok\)/);
+  assert.match(t, /### git \(status: ok, observed_at: /);
 });
 
 test('hub_truncated is set when the resume output says 已截斷 (bad way 2)', () => {
@@ -185,8 +195,8 @@ test('worker profile degrades when fleet is missing and still writes', () => {
   const r = spawnSync(process.execPath, [WRITER, '--seat', 'lane--claude', '--role', 'worker', '--trigger', 'seat-close', '--cwd', path.join(sb.d, 'repo')], { env, encoding: 'utf8' });
   assert.strictEqual(r.status, 0, r.stderr);
   const t = fs.readFileSync(path.join(sb.d, 'root', 'lane--claude', JSON.parse(r.stdout).file), 'utf8');
-  assert.match(t, /### tasks \(status: unavailable\)/);
-  assert.match(t, /### git \(status: ok\)/);
+  assert.match(t, /### tasks \(status: unavailable, observed_at: /);
+  assert.match(t, /### git \(status: ok, observed_at: /);
 });
 
 test('worker profile reads the real fleet tasks shape (task_id/state), open ones only', () => {
@@ -197,6 +207,6 @@ test('worker profile reads the real fleet tasks shape (task_id/state), open ones
   const r = spawnSync(process.execPath, [WRITER, '--seat', 'lane--claude', '--role', 'worker', '--trigger', 'manual', '--cwd', path.join(sb.d, 'repo')], { env: { ...sb.env, FLEET_BIN: stub }, encoding: 'utf8' });
   assert.strictEqual(r.status, 0, r.stderr);
   const t = fs.readFileSync(path.join(sb.d, 'root', 'lane--claude', JSON.parse(r.stdout).file), 'utf8');
-  assert.match(t, /### tasks \(status: ok\)/);
+  assert.match(t, /### tasks \(status: ok, observed_at: /);
   assert.ok(t.includes(ID1) && !t.includes('01M8Q7AVS0DF2PRNWNXBK7J5H9'), t);
 });

@@ -273,6 +273,54 @@ c15c=$(node "$CLI" classify-error --string "You have hit your usage limit")
   && ok "15: claude -p 429 envelope (not your usage limit) is rate_limited; real usage-limit text stays quota_exhausted" \
   || bad "15: plain429=$c15a usage429=$c15b bare=$c15c"
 
+# 16. Operator failure marks age out; machine probes do not. The stored row stays.
+reset
+NOW16=2026-07-02T01:00:00Z
+mark16() { # status observed source
+  event_json codex gpt-5.5 reviewer "$1" high 86400 "$2" | node -e '
+    let s=""; process.stdin.on("data", (d) => { s += d; });
+    process.stdin.on("end", () => {
+      const e = JSON.parse(s);
+      e.capability.quota.source = process.argv[1];
+      process.stdout.write(JSON.stringify(e));
+    });
+  ' "$3"
+}
+echo "$(mark16 exhausted 2026-07-02T00:29:00Z operator)" | node "$CLI" record --store "$TESTDIR" >/dev/null
+stale_status=$(node "$CLI" current --runner codex --model gpt-5.5 --role reviewer --now "$NOW16" --store "$TESTDIR" | jq_get capability.quota.status)
+stale_flag=$(node "$CLI" current --runner codex --model gpt-5.5 --role reviewer --now "$NOW16" --store "$TESTDIR" | jq_get capability.quota.stale)
+[ "$stale_status" = "unknown" ] && [ "$stale_flag" = "true" ] \
+  && ok "16: operator mark 31 min old reads unknown stale" \
+  || bad "16: status=$stale_status stale=$stale_flag"
+
+reset
+echo "$(mark16 exhausted 2026-07-02T00:31:00Z operator)" | node "$CLI" record --store "$TESTDIR" >/dev/null
+fresh_status=$(node "$CLI" current --runner codex --model gpt-5.5 --role reviewer --now "$NOW16" --store "$TESTDIR" | jq_get capability.quota.status)
+fresh_flag=$(node "$CLI" current --runner codex --model gpt-5.5 --role reviewer --now "$NOW16" --store "$TESTDIR" | jq_get capability.quota.stale)
+[ "$fresh_status" = "exhausted" ] && [ "$fresh_flag" = "undefined" ] \
+  && ok "16b: operator mark 29 min old keeps exhausted" \
+  || bad "16b: status=$fresh_status stale=$fresh_flag"
+
+reset
+echo "$(mark16 exhausted 2026-07-02T00:29:00Z machine_probe)" | node "$CLI" record --store "$TESTDIR" >/dev/null
+probe_status=$(node "$CLI" current --runner codex --model gpt-5.5 --role reviewer --now "$NOW16" --store "$TESTDIR" | jq_get capability.quota.status)
+probe_flag=$(node "$CLI" current --runner codex --model gpt-5.5 --role reviewer --now "$NOW16" --store "$TESTDIR" | jq_get capability.quota.stale)
+[ "$probe_status" = "exhausted" ] && [ "$probe_flag" = "undefined" ] \
+  && ok "16c: machine_probe 31 min old is unchanged" \
+  || bad "16c: status=$probe_status stale=$probe_flag"
+
+reset
+echo "$(mark16 limited 2026-07-02T00:29:00Z operator)" | node "$CLI" record --store "$TESTDIR" >/dev/null
+over_status=$(node "$CLI" current --runner codex --model gpt-5.5 --role reviewer --now "$NOW16" --stale-min 20 --store "$TESTDIR" | jq_get capability.quota.status)
+over_flag=$(node "$CLI" current --runner codex --model gpt-5.5 --role reviewer --now "$NOW16" --stale-min 60 --store "$TESTDIR" | jq_get capability.quota.status)
+[ "$over_status" = "unknown" ] && [ "$over_flag" = "limited" ] \
+  && ok "16d: --stale-min overrides the 30 minute default" \
+  || bad "16d: at20=$over_status at60=$over_flag"
+
+pin_out=$(node "$CLI" pin-seat --engine gemini-3.8 --runner agy --role implementer --effort low --endpoint local --reason owner-mark --operator tester --now 2026-07-02T00:00:00Z --store "$TESTDIR")
+pin_at=$(printf '%s' "$pin_out" | jq_get pinned_at)
+[ "$pin_at" = "2026-07-02T00:00:00Z" ] && ok "16e: pin-seat record has pinned_at" || bad "16e: pinned_at=$pin_at"
+
 echo "----"
 echo "engine-capability-state unit tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = "0" ]

@@ -158,6 +158,37 @@ function computeCounts(rows, interval, enrichCap, bound = null) {
   return counts;
 }
 
+// A row computeCounts would call unknown (not exited, not confirmed_live).
+function isUnknownRow(r, freshBound) {
+  if (r.phase === 'exited' || r.ended_at || r.final_status) return false;
+  if (r.alive === true && Number.isFinite(r.probe_age_s) && r.probe_age_s <= freshBound) return false;
+  return true;
+}
+
+// Last activity of an unknown row: updated_at, else fact_at, else started_at, else the probe instant of a run probed alive
+// (a dead or inconclusive probe is re-run every tick, so its instant is not activity — neon g1).
+// observed_at is excluded — an unprobed collect stamps it to "now" every tick, which would pin idle forever.
+// null when none of those fields is readable.
+function unknownActivityMs(r, nowMs) {
+  let latest = null;
+  for (const field of ['updated_at', 'fact_at', 'started_at']) {
+    const ms = Date.parse(r && r[field]);
+    if (Number.isFinite(ms) && (latest === null || ms > latest)) latest = ms;
+  }
+  if (r && r.alive === true && Number.isFinite(r.probe_age_s)) {
+    const ms = nowMs - r.probe_age_s * 1000;
+    if (latest === null || ms > latest) latest = ms;
+  }
+  return latest;
+}
+
+// Unknown holds idle only while its last activity is inside the idle window. Older than that, it does not.
+function unknownHoldsIdle(r, nowMs, windowS) {
+  const at = unknownActivityMs(r, nowMs);
+  if (at === null) return false;
+  return nowMs - at < windowS * 1000;
+}
+
 // --- session-mode markers (dir resolution identical to scripts/session-mode.js markerDir) -----------
 function markerDirOf(env) {
   return env.AUTOPILOT_SESSION_MODE_DIR || path.join(os.homedir(), '.autopilot', 'session-mode');
@@ -519,7 +550,7 @@ function createWatcher({
   const state = {
     lastSources: null, lastSignature: null, lastPublishMs: null, lastRuns: null, lastObservedAt: null, lastPaths: null,
     roots: new Set(), lastCounts: new Map(), lastCost: { sessions: {}, host_today_usd: null, host_today_as_of: null, host_today_brain_usd: null, brain_cap_usd: brainSpend.read().brain_cap_usd },
-    idleSince: null, lastPathsWhy: null, // lastPathsWhy: the last logged reason `git worktree list` failed (log again only when it changes)
+    idleSince: null, idleHoldLog: {}, lastPathsWhy: null, // lastPathsWhy: the last logged reason `git worktree list` failed (log again only when it changes)
     rootActiveAt: new Map(), droppedRoots: new Set(), sessionRoots: new Map(), // root retention (ROOT_RETENTION_S)
     // --render: last-seen signature per root, roots awaiting a publish, the debounce deadline, cached task receipts
     render: { seen: new Map(), dirty: new Set(), dueAt: null, task: new Map(), dates: new Map() },
@@ -932,26 +963,54 @@ function createWatcher({
     if (render) {
       try { renderPass(rows, nowMs, roots); } catch (error) { log(`render pass failed: ${error.message}`); }
     }
-    // Idle exit: N consecutive seconds with nothing confirmed live and nothing unknown, and no
+    // Idle exit: N consecutive seconds with nothing confirmed live and no *recent* unknown, and no
     // unexpired session-mode marker of this project and no open owner card of it (a live session keeps the watcher up).
+    // (a) markers already drop once expires_at passes (readLiveMarkers); a marker with no expires_at does not hold.
+    // (b) recent session files are already limited to the idle window.
+    // (c) an open owner card holds only while this watcher is not orphaned.
+    // (d) confirmed_live holds; unknown holds only while its last update is inside the same window
+    //     (idleExitS, else ROOT_RETENTION_S). A stuck unknown must not pin the process for hours.
     const total = counts.get(null);
+    const idleWindowS = idleExitS || ROOT_RETENTION_S;
+    const holdMarkers = markers.filter((m) => {
+      const exp = Date.parse(m && m.expires_at);
+      return Number.isFinite(exp) && exp > nowMs;
+    });
+    const sessionN = recentSessionFiles(env, key, nowMs, idleWindowS);
+    const otherLive = holdMarkers.length > 0 || sessionN > 0;
     // An open owner card (the owner is deciding, no prompt or tool call needed) holds the watcher only while it is not an orphan:
     // cards have no expiry, so a card left open after the terminal and session are gone must not pin the process forever.
-    const otherLive = markers.length > 0 || recentSessionFiles(env, key, nowMs, idleExitS || DEFAULT_IDLE_EXIT_S) > 0;
+    let cardN = 0;
     let cardHolds = false;
-    if (!otherLive && openDecisionCount(identity, key) > 0) {
-      const orphan = isOrphaned();
-      if (orphan && !state.orphanLogged) { state.orphanLogged = true; log(`orphaned (${orphan}): an open owner card no longer holds the watcher`); }
-      cardHolds = !orphan;
+    if (!otherLive) {
+      cardN = openDecisionCount(identity, key);
+      if (cardN > 0) {
+        const orphan = isOrphaned();
+        if (orphan && !state.orphanLogged) { state.orphanLogged = true; log(`orphaned (${orphan}): an open owner card no longer holds the watcher`); }
+        cardHolds = !orphan;
+      }
     }
+    const freshUnknown = rows.reduce((n, r) => n + (isUnknownRow(r, bound) && unknownHoldsIdle(r, nowMs, idleWindowS) ? 1 : 0), 0);
+    const runHold = total.confirmed_live + freshUnknown;
     const sessionLive = otherLive || cardHolds;
-    if (sessionLive) {
-      state.idleSince = null; // a live session holds the watcher open; the clock restarts when it ends
-    } else if (total.confirmed_live === 0 && total.unknown === 0) {
-      if (state.idleSince === null) state.idleSince = nowMs;
-    } else {
-      state.idleSince = null;
+    if (sessionLive || runHold > 0) {
+      state.idleSince = null; // a live session or a still-fresh run holds the watcher open; the clock restarts when it ends
+    } else if (state.idleSince === null) {
+      state.idleSince = nowMs;
     }
+    // First time a reason holds, then again every 10 minutes, so a long pin is visible in watcher.log.
+    const holdNote = (kind, count) => {
+      if (!(count > 0)) { delete state.idleHoldLog[kind]; return; }
+      const prev = state.idleHoldLog[kind];
+      if (prev === undefined || nowMs - prev >= 10 * 60 * 1000) {
+        log(`idle held by ${kind} (${count})`);
+        state.idleHoldLog[kind] = nowMs;
+      }
+    };
+    holdNote('a', holdMarkers.length);
+    holdNote('b', sessionN);
+    holdNote('c', cardHolds ? cardN : 0);
+    holdNote('d', runHold);
     if (idleExitS && state.idleSince !== null && nowMs - state.idleSince >= idleExitS * 1000 && !sessionLive) {
       return { published, changed, exit: 'idle_exit' };
     }

@@ -228,19 +228,35 @@ function truthy(value) {
   return value === true || value === 1 || value === '1' || value === 'true';
 }
 
-// Empty tip, tip == base, or tip == merge-base(tip, base): nothing new on the worktree.
-// Missing base means the caller did not opt in; callers keep the old lease behavior.
-function noNewCommits(repo, tip, baseSha) {
+// A rev has no commits of its own when it is base, or merge-base(rev, base) is rev.
+// Any git resolution error fails closed (treat as new commits / do not remove).
+function revHasNoNewCommits(repo, rev, resolvedBase) {
+  const resolved = git(repo, ['rev-parse', '--verify', `${rev}^{commit}`]);
+  if (resolved.status !== 0 || !resolved.stdout) return false;
+  if (resolved.stdout === resolvedBase) return true;
+  const mb = git(repo, ['merge-base', resolved.stdout, resolvedBase]);
+  return mb.status === 0 && mb.stdout === resolved.stdout;
+}
+
+// Empty tip is "no new commits" only when baseSha resolves and no worktree is on disk.
+// When a worktree exists, its HEAD^{commit} (and any non-empty tip) must match base.
+// Missing or invalid base means the caller did not opt in; callers keep the worktree.
+function noNewCommits(repo, tip, baseSha, worktree) {
   const base = String(baseSha || '').trim();
   if (!base) return false;
-  const t = String(tip || '').trim();
-  if (!t) return true;
-  const resolvedTip = git(repo, ['rev-parse', '--verify', `${t}^{commit}`]);
   const resolvedBase = git(repo, ['rev-parse', '--verify', `${base}^{commit}`]);
-  if (resolvedTip.status !== 0 || resolvedBase.status !== 0) return false;
-  if (resolvedTip.stdout === resolvedBase.stdout) return true;
-  const mb = git(repo, ['merge-base', resolvedTip.stdout, resolvedBase.stdout]);
-  return mb.status === 0 && mb.stdout === resolvedTip.stdout;
+  if (resolvedBase.status !== 0 || !resolvedBase.stdout) return false;
+  const t = String(tip || '').trim();
+  const wt = String(worktree || '').trim();
+  if (wt && fs.existsSync(wt)) {
+    const head = git(wt, ['rev-parse', '--verify', 'HEAD^{commit}']);
+    if (head.status !== 0 || !head.stdout) return false;
+    if (!revHasNoNewCommits(wt, head.stdout, resolvedBase.stdout)) return false;
+    if (!t) return true;
+    return revHasNoNewCommits(repo, t, resolvedBase.stdout);
+  }
+  if (!t) return true;
+  return revHasNoNewCommits(repo, t, resolvedBase.stdout);
 }
 
 function decide(input, existing) {
@@ -338,7 +354,7 @@ function applyCloseout(repo, input) {
     const integrationRef = branchShort(input.integrationRef || existing.integration_ref || 'develop');
     const baseSha = String(input.baseSha || '').trim();
     input.baseSha = baseSha;
-    input.noNewCommits = noNewCommits(repo, tip, baseSha);
+    input.noNewCommits = noNewCommits(repo, tip, baseSha, worktree);
     const decision = decide(input, existing);
     const reasons = [...decision.reasons];
     let worktreeKept = true;

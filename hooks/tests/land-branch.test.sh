@@ -784,6 +784,39 @@ assert_eq "$(node -e 'const r=JSON.parse(process.argv[1]); process.stdout.write(
 assert_eq "$(node -e 'const a=JSON.parse(process.argv[1])[0]; process.stdout.write([a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8],a[9],a[11],a[12],a[13]].join(" "))' "$FAIL_ROWS")" "fail --task $FLEET_ID --phase 合併 --kind conflict --engine grok-4.7 --event --counted --detail a.txt" "fail-conflict argv"
 node -e 'const a=JSON.parse(process.argv[1])[0]; if(!/^[0-9a-f]+-[0-9]+$/.test(a[10])) process.exit(1)' "$FAIL_ROWS" || fail "fail-conflict event is tip short sha plus timestamp"
 
+# develop already ends in a merge commit. A pre-commit conflict must not reuse that SHA.
+reset_env
+make_repo fail_stale_head
+git -C "$WORK" checkout -q develop
+git -C "$WORK" checkout -q -b side
+printf 'side\n' > "$WORK/a.txt"
+git -C "$WORK" commit -qam 'side edit'
+git -C "$WORK" checkout -q develop
+git -C "$WORK" merge -q --no-ff side -m 'prior land'
+git -C "$WORK" push -q origin develop
+PRIOR_MERGE="$(git -C "$WORK" rev-parse --short HEAD)"
+git -C "$WORK" checkout -q feat/land
+printf 'branch-side\n' > "$WORK/a.txt"
+git -C "$WORK" commit -qam 'branch edit'
+STALE_TIP="$(git -C "$WORK" rev-parse --short HEAD)"
+git -C "$WORK" checkout -q develop
+REVIEW="$TEST_TMP/review-fail-stale.json"
+write_review "$REVIEW" SHIP-AS-IS
+LAND_SUITES_CMD="$OK_SUITES_JSON"
+LAND_CHECK_CMDS="$OK_CHECKS_JSON"
+FAIL_LOG="$TEST_TMP/fail-stale.log"
+rm -f "$FAIL_LOG"
+export AUTOPILOT_STAGE_EVENT_JS="$FAIL_FAKE" FAIL_LINE_LOG="$FAIL_LOG"
+unset AUTOPILOT_TASK_FAIL_WRITE
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --push
+assert_one_json_line "fail-stale-head"
+assert_eq "$(jfield status)" "conflict" "fail-stale-head status"
+assert_file_exists "$FAIL_LOG" "fail-stale-head recorder was invoked"
+FAIL_ROWS="$(fail_args "$FAIL_LOG")"
+STALE_EVENT="$(node -e 'const a=JSON.parse(process.argv[1])[0]; process.stdout.write(a[10])' "$FAIL_ROWS")"
+assert_neq "$STALE_EVENT" "$PRIOR_MERGE" "fail-stale-head event is not the previous merge sha"
+node -e 'const ev=process.argv[1]; const tip=process.argv[2]; if(!new RegExp("^"+tip+"-[0-9]+$").test(ev)) process.exit(1)' "$STALE_EVENT" "$STALE_TIP" || fail "fail-stale-head event is branch tip plus timestamp"
+
 # merged_not_pushed is uncounted and still exits 0.
 reset_env
 make_repo fail_unpushed

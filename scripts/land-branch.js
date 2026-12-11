@@ -8,7 +8,8 @@
 // scripts/lib/stage-event.js) with a 10s cap. Counted kinds: conflict, new_red, check_failed,
 // merge_failed, commit_failed, review_not_ship. Other non-landed kinds are uncounted.
 // A missing script, timeout, or non-zero exit is one `stage-event:` stderr line. The JSON
-// line and the exit code stay the same.
+// line and the exit code stay the same. Fail --event is this run's merge short SHA only
+// after the merge commit succeeds; earlier failures use <branch-tip>-<timestamp>.
 // Runs in the current git repo (a scratch clone). Stops at the first failure.
 // Stdout is exactly one JSON line. Command output goes to the log file.
 //
@@ -464,8 +465,12 @@ function quietGit(args) {
   return String(result.stdout || '').trim();
 }
 
+// Set only after this run's merge commit succeeds. A develop tip that is already
+// a merge still has HEAD^2, so that check would reuse the previous merge SHA.
+let mergeCommitCreated = false;
+
 function failEventId(branch) {
-  if (quietGit(['rev-parse', '--verify', '--quiet', 'HEAD^2'])) {
+  if (mergeCommitCreated) {
     const head = quietGit(['rev-parse', '--short', 'HEAD']);
     if (head) return head;
   }
@@ -626,6 +631,7 @@ function main() {
   }
   const committed = git(['commit', '-F', messagePath, '--cleanup=verbatim']);
   if (committed.status !== 0) finish({ status: 'commit_failed', detail: tail(committed.stderr || committed.stdout) }, 1);
+  mergeCommitCreated = true;
 
   if (opts.suiteCmd) {
     const suites = run(opts.suiteCmd);

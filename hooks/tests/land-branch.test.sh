@@ -745,4 +745,108 @@ assert_eq "$(jfield status)" "commit_failed" "merge-hook-block status commit_fai
 assert_contains "$(jfield detail)" "no_plan" "merge-hook-block reports no_plan"
 assert_eq "$(git -C "$BARE" rev-parse develop)" "$BEFORE" "merge-hook-block remote unchanged"
 
+# --- fail line: stage-event CLI (fake recorder). Sandbox HOME is already TEST_TMP/home. ---
+FAIL_FAKE="$TEST_TMP/stage-event-fake.js"
+cat > "$FAIL_FAKE" << 'EOF'
+const fs = require('fs');
+const out = process.env.FAIL_LINE_LOG;
+if (out) fs.appendFileSync(out, JSON.stringify(process.argv.slice(2)) + '\n');
+process.stdout.write('{"ok":true,"line":"recorded"}\n');
+EOF
+fail_args() { node -e 'const fs=require("fs"); const t=fs.readFileSync(process.argv[1],"utf8").trim(); if(!t){process.exit(2)} const rows=t.split("\n").map(JSON.parse); process.stdout.write(JSON.stringify(rows));' "$1"; }
+
+# conflict is counted and names the path. Red until land-branch spawns the recorder.
+reset_env
+make_repo fail_conflict
+git -C "$WORK" checkout -q feat/land
+printf 'branch-side\n' > "$WORK/a.txt"
+git -C "$WORK" commit -qam 'branch edit'
+git -C "$WORK" checkout -q develop
+printf 'develop-side\n' > "$WORK/a.txt"
+git -C "$WORK" commit -qam 'develop edit'
+git -C "$WORK" push -q origin develop
+REVIEW="$TEST_TMP/review-fail-conflict.json"
+write_review "$REVIEW" SHIP-AS-IS
+LAND_SUITES_CMD="$OK_SUITES_JSON"
+LAND_CHECK_CMDS="$OK_CHECKS_JSON"
+FAIL_LOG="$TEST_TMP/fail-conflict.log"
+rm -f "$FAIL_LOG"
+export AUTOPILOT_STAGE_EVENT_JS="$FAIL_FAKE" FAIL_LINE_LOG="$FAIL_LOG"
+unset AUTOPILOT_TASK_FAIL_WRITE
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --push
+assert_one_json_line "fail-conflict"
+assert_neq "$LAND_RC" "0" "fail-conflict exits non-zero"
+assert_eq "$(jfield status)" "conflict" "fail-conflict status"
+assert_eq "$(jfield conflicted)" '["a.txt"]' "fail-conflict stdout conflicted unchanged"
+assert_file_exists "$FAIL_LOG" "fail-conflict recorder was invoked"
+FAIL_ROWS="$(fail_args "$FAIL_LOG")"
+assert_eq "$(node -e 'const r=JSON.parse(process.argv[1]); process.stdout.write(String(r.length))' "$FAIL_ROWS")" "1" "fail-conflict one call"
+assert_eq "$(node -e 'const a=JSON.parse(process.argv[1])[0]; process.stdout.write([a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8],a[9],a[11],a[12],a[13]].join(" "))' "$FAIL_ROWS")" "fail --task $FLEET_ID --phase 合併 --kind conflict --engine grok-4.7 --event --counted --detail a.txt" "fail-conflict argv"
+node -e 'const a=JSON.parse(process.argv[1])[0]; if(!/^[0-9a-f]+-[0-9]+$/.test(a[10])) process.exit(1)' "$FAIL_ROWS" || fail "fail-conflict event is tip short sha plus timestamp"
+
+# merged_not_pushed is uncounted and still exits 0.
+reset_env
+make_repo fail_unpushed
+REVIEW="$TEST_TMP/review-fail-unpushed.json"
+write_review "$REVIEW" SHIP-AS-IS
+LAND_SUITES_CMD="$OK_SUITES_JSON"
+LAND_CHECK_CMDS="$OK_CHECKS_JSON"
+FAIL_LOG="$TEST_TMP/fail-unpushed.log"
+rm -f "$FAIL_LOG"
+export AUTOPILOT_STAGE_EVENT_JS="$FAIL_FAKE" FAIL_LINE_LOG="$FAIL_LOG"
+unset AUTOPILOT_TASK_FAIL_WRITE
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1
+assert_one_json_line "fail-unpushed"
+assert_eq "$LAND_RC" "0" "fail-unpushed exits 0"
+assert_eq "$(jfield status)" "merged_not_pushed" "fail-unpushed status"
+SHORT="$(git -C "$WORK" rev-parse --short HEAD)"
+assert_file_exists "$FAIL_LOG" "fail-unpushed recorder was invoked"
+FAIL_ROWS="$(fail_args "$FAIL_LOG")"
+assert_eq "$(node -e 'const a=JSON.parse(process.argv[1])[0]; process.stdout.write([a[0],a[3],a[4],a[5],a[6],a[9],a[10],a[11]].join(" "))' "$FAIL_ROWS")" "fail --phase 合併 --kind merged_not_pushed --event $SHORT --uncounted" "fail-unpushed argv"
+
+# landed does not call.
+reset_env
+make_repo fail_landed
+REVIEW="$TEST_TMP/review-fail-landed.json"
+write_review "$REVIEW" SHIP-AS-IS
+LAND_SUITES_CMD="$OK_SUITES_JSON"
+LAND_CHECK_CMDS="$OK_CHECKS_JSON"
+FAIL_LOG="$TEST_TMP/fail-landed.log"
+rm -f "$FAIL_LOG"
+export AUTOPILOT_STAGE_EVENT_JS="$FAIL_FAKE" FAIL_LINE_LOG="$FAIL_LOG"
+unset AUTOPILOT_TASK_FAIL_WRITE
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --push
+assert_one_json_line "fail-landed"
+assert_eq "$LAND_RC" "0" "fail-landed exits 0"
+assert_eq "$(jfield status)" "landed" "fail-landed status"
+assert_file_absent "$FAIL_LOG" "fail-landed does not call stage-event"
+
+# missing recorder does not change the exit code.
+reset_env
+make_repo fail_missing
+REVIEW="$TEST_TMP/review-fail-missing.json"
+write_review "$REVIEW" NEEDS-WORK
+export AUTOPILOT_STAGE_EVENT_JS="$TEST_TMP/no-such-stage-event.js"
+unset AUTOPILOT_TASK_FAIL_WRITE FAIL_LINE_LOG
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1
+assert_one_json_line "fail-missing"
+assert_eq "$LAND_RC" "1" "fail-missing exit stays 1"
+assert_eq "$(jfield status)" "review_not_ship" "fail-missing status"
+assert_contains "$LAND_ERR" "stage-event:" "fail-missing stderr notes the miss"
+
+# AUTOPILOT_TASK_FAIL_WRITE=0 skips the call.
+reset_env
+make_repo fail_off
+REVIEW="$TEST_TMP/review-fail-off.json"
+write_review "$REVIEW" NEEDS-WORK
+FAIL_LOG="$TEST_TMP/fail-off.log"
+rm -f "$FAIL_LOG"
+export AUTOPILOT_STAGE_EVENT_JS="$FAIL_FAKE" FAIL_LINE_LOG="$FAIL_LOG" AUTOPILOT_TASK_FAIL_WRITE=0
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1
+assert_one_json_line "fail-off"
+assert_eq "$LAND_RC" "1" "fail-off exits 1"
+assert_eq "$(jfield status)" "review_not_ship" "fail-off status"
+assert_file_absent "$FAIL_LOG" "fail-off does not call stage-event"
+unset AUTOPILOT_STAGE_EVENT_JS FAIL_LINE_LOG AUTOPILOT_TASK_FAIL_WRITE
+
 finalize_test

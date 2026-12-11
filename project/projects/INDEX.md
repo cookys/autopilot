@@ -644,3 +644,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-11 | [review-paths-supplier-preflight](../plans/2026-12-11-review-paths-supplier-preflight.md) | active | — | [plan](../plans/2026-12-11-review-paths-supplier-preflight.md) |
 | 2026-12-11 | [gate-gatestats](../plans/2026-12-11-gate-gatestats.md) | active | — | [plan](../plans/2026-12-11-gate-gatestats.md) |
 | 2026-12-11 | [gate-prune](../plans/2026-12-11-gate-prune.md) | active | — | [plan](../plans/2026-12-11-gate-prune.md) |
+| 2026-12-11 | [ticket-run](../plans/2026-12-11-ticket-run.md) | active | — | [plan](../plans/2026-12-11-ticket-run.md) |

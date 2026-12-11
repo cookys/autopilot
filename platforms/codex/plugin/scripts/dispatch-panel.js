@@ -952,8 +952,10 @@ async function main() {
     for (const seat of opts.seats) {
       const resolved = resolveSeat(seat, path.resolve(opts.promptFile));
       if (!resolved.allowed) continue;
+      // A Claude CLI alias (fable, opus, ...) is a bare name the family table does not hold: check it as claude-<alias>.
+      const cliAlias = resolved.runner === 'claude-native' && CLAUDE_CLI_ALIASES.has(String(resolved.model || '').toLowerCase());
       const sp = preflight({
-        model: resolved.model,
+        model: cliAlias ? `claude-${String(resolved.model).toLowerCase()}` : resolved.model,
         endpoint: resolved.endpoint || '',
         baseUrl: opts.baseUrl || '',
         lane,

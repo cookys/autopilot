@@ -4,10 +4,13 @@
 // Deterministic string comparison over Claude Code session transcripts (*.jsonl). No model calls, no network.
 // Input: the FIRST LEVEL of --dir only (required, no default; nothing under the home dir is ever touched).
 //
-// A block is a tool_result with is_error true whose text matches one of three gate message shapes:
+// A block is a tool_result with is_error true whose text contains "hook error" (a failed command is not a
+// block); its gate comes from the first shape that matches:
 //   1. PreToolUse:<Tool> hook error: <gate>: ...            -> the leading name right after "hook error: "
 //   2. hook error: [sh <...>/fleet-hook-run.sh <gate>] ...  -> the last bracketed path segment
 //   3. hook error: <free text> (<gate>) ...                 -> the last (... [a-z0-9-]+ ...) on the first line
+//   5. a fixed message-prefix table (PREFIX_GATES) for gates whose text names no gate
+//   6. hook error: [node <...>/post-tool-chain.js ...]     -> "post-tool-chain" (the chain hides which gate)
 // A block with no extractable name is counted under "unknown".
 // retried_ok: within the SAME transcript file, a later tool_use of the same tool name inside the next
 // 3 tool_uses after the blocked call whose tool_result is is_error-not-true counts as one retried_ok
@@ -41,6 +44,20 @@ const RE_SHAPE4 = /hook error:\s*\[(?:node|sh|bash) [^\]\n]*\/hooks\/([a-z0-9-]+
 // Shape 3: "hook error: <free text> (<gate>)" — the LAST hyphenated paren token on the first line wins.
 // Gate names are hyphenated; a bare "(s)" or "(2)" in the prose is not one.
 const RE_SHAPE3_PAREN = /\(([a-z][a-z0-9]*-[a-z0-9-]+)\)/g;
+// Shape 5: gates whose message names no gate. A fixed prefix -> gate table, each prefix copied from the
+// emitting hook's source (grep the prefix to find it); checked anywhere in the first line.
+const PREFIX_GATES = [
+  ['這個指令會印出秘密', 'secret-print'],                              // scripts/lib/bash-launch-rules.js
+  ['會讀到真正的 Claude 預設設定目錄', 'claude-home-read-guard'],        // hooks/claude-home-read-guard.js
+  ['這則 send 是在派工', 'fleet-send-work-order-guard'],                // hooks/fleet-send-work-order-guard.js
+  ['fleet 終態呼叫', 'pm-terminal-call-guard'],                         // hooks/pm-terminal-call-guard.js
+  ['Fleet-Task precondition failed', 'fleet-task-ref'],                // scripts/lib/fleet-task-ref.js
+  ['dispatch 缺少 Ro', 'fleet-dispatch-class'],                         // hooks/fleet-dispatch-class.js
+];
+// Shape 6: "hook error: [node /x/hooks/post-tool-chain.js --pre <gates...>]: ..." — the chain runs many gates
+// and the message does not say which one blocked; counted as "post-tool-chain" (not "unknown") when shape 5
+// finds no prefix.
+const RE_SHAPE6_CHAIN = /hook error:\s*\[node [^\]\n]*\/hooks\/post-tool-chain\.js[ \]]/;
 
 // Extract a gate name from a blocked tool_result text, or null when no shape matches.
 function extractGate(text) {
@@ -57,6 +74,11 @@ function extractGate(text) {
     const m4 = RE_SHAPE4.exec(text);
     if (m4) name = m4[1];
   }
+  if (name === null) {
+    const hit = PREFIX_GATES.find(([prefix]) => firstLine.includes(prefix));
+    if (hit) name = hit[1];
+  }
+  if (name === null && RE_SHAPE6_CHAIN.test(firstLine)) name = 'post-tool-chain';
   if (name === null) {
     // Shape 3 scans the first line only; later lines may carry unrelated paren tokens.
     const parens = [...firstLine.matchAll(RE_SHAPE3_PAREN)].map((m) => m[1]);
@@ -156,7 +178,10 @@ function analyzeTranscript(lines, window = RETRY_WINDOW) {
       const isError = block.is_error === true;
       results.set(idx, isError);
       if (!isError) continue;
-      const gate = extractGate(resultText(block.content)) || UNKNOWN;
+      // Only a hook's refusal is a gate block; an ordinary failed command ("Exit code 1") is not.
+      const text = resultText(block.content);
+      if (!text.includes('hook error')) continue;
+      const gate = extractGate(text) || UNKNOWN;
       gateOf.set(idx, gate);
       bump(gate, 'blocked');
     }

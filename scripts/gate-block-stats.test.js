@@ -54,13 +54,12 @@ const result = (id, isError, text) => JSON.stringify({
 // The three shapes, one block each; texts carry the fake path and hostname on purpose.
 const BLOCK1 = `PreToolUse:Bash hook error: foreman-guard: depth-0 denied at ${FAKE_PATH} on ${FAKE_HOST}`;
 const BLOCK2 = `hook error: [sh /repo/hooks/fleet-hook-run.sh bash-test-timeout-guard]: BLOCKED (see ${FAKE_PATH} on ${FAKE_HOST})`;
-const BLOCK3 = `這個指令會印出秘密。請把建檔和讀取拆成兩次執行。 (secret-print) 修正方式見 ${FAKE_PATH} (${FAKE_HOST})`;
+const BLOCK3 = `PreToolUse:Bash hook error: 這個指令會印出秘密。請把建檔和讀取拆成兩次執行。 (secret-print) 修正方式見 ${FAKE_PATH} (${FAKE_HOST})`;
 const UNNAMABLE = 'hook error: something went wrong with no shape at all';
 
 // ---- fixtures: one transcript per scenario, each with its own call ids ----
-// Per the task rule, ANY is_error:true tool_result is a block; one with no gate shape counts as
-// `unknown`. So every non-block failure below carries is_error:false (a plain tool error, never a
-// block), and the only is_error:true lines are the intended blocks.
+// A block is an is_error:true tool_result whose text contains "hook error"; one with no gate shape
+// counts as `unknown`. A plain failed command (is_error:true, no "hook error") is not a block.
 // Transcript A: the three block shapes plus one unnamable block.
 //   a1 Bash blocked (shape 1) -> a2 Bash ok      => foreman-guard retried_ok
 //   a3 Bash blocked (shape 2) -> a5 Bash ok      => bash-test-timeout-guard retried_ok
@@ -227,4 +226,26 @@ test('extractGate: hook file basename, rule suffix, and non-hyphenated parens', 
   assert.strictEqual(extractGate('PreToolUse:Bash hook error: bash-launch-guard (bare-ls): a bare ls'), 'bash-launch-guard');
   assert.strictEqual(extractGate('PreToolUse:Bash hook error: 這個(s)不是閘門 (2)'), null);
   assert.strictEqual(extractGate('PreToolUse:Bash hook error: 會印出秘密 (secret-print)修正'), 'secret-print');
+});
+
+test('extractGate: prefix table and post-tool-chain label', () => {
+  const { extractGate } = require('./gate-block-stats.js');
+  assert.strictEqual(extractGate('PreToolUse:Bash hook error: 這個指令會印出秘密。要檢查設定'), 'secret-print');
+  assert.strictEqual(extractGate('PreToolUse:Read hook error: 這個操作會讀到真正的 Claude 預設設定目錄（x）'), 'claude-home-read-guard');
+  assert.strictEqual(extractGate('PreToolUse:mcp__fleet__dispatch hook error: mcp__fleet__dispatch 缺少 Role'), 'fleet-dispatch-class');
+  // the chain message names no gate; a known prefix inside it still wins over the chain label
+  assert.strictEqual(extractGate('PreToolUse:mcp__fleet__task_accept hook error: [node /x/hooks/post-tool-chain.js --pre a-guard b-guard]: BLOCKED: fleet 終態呼叫（cancel）'), 'pm-terminal-call-guard');
+  assert.strictEqual(extractGate('PreToolUse:mcp__fleet__task_accept hook error: [node /x/hooks/post-tool-chain.js --pre a-guard b-guard]: BLOCKED: 結案寫了建議'), 'post-tool-chain');
+  // negative control: an unrelated message stays unknown
+  assert.strictEqual(extractGate('PreToolUse:Bash hook error: 完全無關的訊息'), null);
+});
+
+test('a failed command (is_error true, no "hook error") is not a block', () => {
+  const { analyzeTranscript } = require('./gate-block-stats.js');
+  const lines = [
+    JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_x1', name: 'Bash', input: {} }] } }),
+    JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_x1', is_error: true, content: 'Exit code 1\nsomething failed' }] } }),
+  ];
+  const { stats } = analyzeTranscript(lines);
+  assert.strictEqual(stats.size, 0);
 });

@@ -424,6 +424,27 @@ function recentActivityMs(repo, p, branch) {
   return stamps.length ? Math.max(...stamps) : null;
 }
 
+// This repo merges with `git merge --no-ff`. Skip the 24h window only when HEAD is
+// already integrated and the integration ref has a merge commit whose second-or-later
+// parent is that HEAD (`git rev-list --merges --parents`). An ff, rebase, or reset
+// does not record that parent, so the window stays. Any git failure keeps the
+// protection (skip false). The caller does not call this when the window is 0.
+function mergedBranchSkipsRecent(repo, wt, integrationSha) {
+  if (!wt.head || !integrationSha) return { skip: false, verdict: undefined };
+  const verdict = isIntegrated(repo, wt.head, integrationSha);
+  if (!verdict || verdict.integrated !== true) return { skip: false, verdict: verdict || undefined };
+  const merges = git(repo, ['rev-list', '--first-parent', '--merges', '--parents', integrationSha]);
+  if (!merges.ok) return { skip: false, verdict };
+  for (const line of merges.out ? merges.out.split('\n') : []) {
+    if (!line) continue;
+    const parts = line.split(' ');
+    for (let i = 2; i < parts.length; i++) {
+      if (parts[i] === wt.head) return { skip: true, verdict };
+    }
+  }
+  return { skip: false, verdict };
+}
+
 function classifyWorktrees(repo, mainPath, integrationSha) {
   const now = Date.now();
   const rows = [];
@@ -449,14 +470,20 @@ function classifyWorktrees(repo, mainPath, integrationSha) {
     row.dirty_lines = lines.length;
     if (lines.length > 0) { row.class = 'dirty'; row.reason += `${lines.length} uncommitted path(s)`; rows.push(row); continue; }
     const rh = recentActivityHours();
-    if (rh > 0) {
+    // Window already off: do not look for a no-ff merge parent or claim the recent-activity skip.
+    const merged = rh > 0 ? mergedBranchSkipsRecent(repo, wt, integrationSha) : { skip: false, verdict: undefined };
+    if (!merged.skip && rh > 0) {
       const last = recentActivityMs(repo, p, wt.branch);
       if (last !== null && now - last < rh * 3600 * 1000) { row.class = 'live'; row.reason += `${row.reason ? '; ' : ''}recent activity (under ${rh}h): in use, not a leftover`; rows.push(row); continue; }
     }
     if (!wt.head) row.integrated = null;
-    else assignIntegrated(row, isIntegrated(repo, wt.head, integrationSha));
+    else assignIntegrated(row, merged.verdict !== undefined ? merged.verdict : isIntegrated(repo, wt.head, integrationSha));
     if (row.integrated === null) { row.class = 'unverifiable'; row.reason += 'merge-base could not run'; }
-    else if (row.integrated) { row.class = 'clean-integrated'; row.reason += row.integrated_by === 'patch_id' ? 'every commit matches the integration ref by patch-id' : 'HEAD is an ancestor of the integration ref'; }
+    else if (row.integrated) {
+      row.class = 'clean-integrated';
+      row.reason += row.integrated_by === 'patch_id' ? 'every commit matches the integration ref by patch-id' : 'HEAD is an ancestor of the integration ref';
+      if (merged.skip) row.reason += `${row.reason ? '; ' : ''}merged branch: recent-activity protection not applied`;
+    }
     else { row.class = 'clean-unintegrated'; row.reason += 'clean, but HEAD is not integrated'; }
     rows.push(row);
   }

@@ -642,8 +642,24 @@ for (const r of plan.chain) {
 }
 
 die_precondition() {
-  local _dp_json
-  _dp_json="$(printf '{ "runner": "%s", "model": "%s", "status": "precondition_failed", "verdict": null, "findings": "", "no_finding_proof": null, "raw_log": null, "error": "%s", "usage": null%s }' "$(_rv_esc "$RUNNER")" "$(_rv_esc "$MODEL")" "$(_rv_esc "$1")" "$(review_probe_suffix)")"
+  local _dp_json _dp_ft="null"
+  if declare -F dispatch_fleet_task_json >/dev/null 2>&1; then
+    _dp_ft="$(dispatch_fleet_task_json "${SPEC_FILE:-}" 2>/dev/null || printf 'null')"
+    case "$_dp_ft" in null|\"*\") ;; *) _dp_ft=null ;; esac
+  fi
+  local _dp_dir="${XDG_RUNTIME_DIR:-/tmp}/autopilot"
+  mkdir -p "$_dp_dir" 2>/dev/null && chmod 700 "$_dp_dir" 2>/dev/null || true
+  node -e '
+const fs = require("fs");
+let gateName = () => "other";
+try { gateName = require(process.argv[1]).gateName; } catch {}
+const msg = process.argv[2] || "";
+let fleet = null;
+try { const v = JSON.parse(process.argv[3]); if (typeof v === "string" && v) fleet = v; } catch {}
+const row = { ts: new Date().toISOString(), script: process.argv[4], reason: msg.slice(0, 200), gate: gateName(msg), fleet_task: fleet, runner: process.argv[5] || null, model: process.argv[6] || null };
+try { fs.appendFileSync(process.argv[7], JSON.stringify(row) + "\n"); } catch {}
+' "$_REVIEW_SELF_DIR/lib/dispatch-gate-names.js" "$1" "$_dp_ft" "dispatch-review" "${RUNNER:-}" "${MODEL:-}" "$_dp_dir/dispatch-refusals.jsonl" >/dev/null 2>&1 || true
+  _dp_json="$(printf '{ "runner": "%s", "model": "%s", "status": "precondition_failed", "fleet_task": %s, "verdict": null, "findings": "", "no_finding_proof": null, "raw_log": null, "error": "%s", "usage": null%s }' "$(_rv_esc "$RUNNER")" "$(_rv_esc "$MODEL")" "$_dp_ft" "$(_rv_esc "$1")" "$(review_probe_suffix)")"
   printf '%s\n' "$_dp_json"
   review_log_fallback "precondition_failed"
   # A start row was written (the run got as far as the dispatch): close it so it does not stay "running" forever.

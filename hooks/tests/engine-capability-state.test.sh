@@ -317,6 +317,20 @@ over_flag=$(node "$CLI" current --runner codex --model gpt-5.5 --role reviewer -
   && ok "16d: --stale-min overrides the 30 minute default" \
   || bad "16d: at20=$over_status at60=$over_flag"
 
+reset
+echo "$(mark16 exhausted 2026-07-02T00:31:00Z operator)" | node -e '
+  let s=""; process.stdin.on("data", (d) => { s += d; });
+  process.stdin.on("end", () => {
+    const e = JSON.parse(s);
+    e.capability.quota.observed_at = "2026-07-02T00:20:00Z";
+    process.stdout.write(JSON.stringify(e));
+  });
+' | node "$CLI" record --store "$TESTDIR" >/dev/null
+qobs_status=$(node "$CLI" current --runner codex --model gpt-5.5 --role reviewer --now "$NOW16" --store "$TESTDIR" | jq_get capability.quota.status)
+[ "$qobs_status" = "unknown" ] \
+  && ok "16f: quota.observed_at older than stale-min wins over a fresh envelope observed_at" \
+  || bad "16f: status=$qobs_status"
+
 pin_out=$(node "$CLI" pin-seat --engine gemini-3.8 --runner agy --role implementer --effort low --endpoint local --reason owner-mark --operator tester --now 2026-07-02T00:00:00Z --store "$TESTDIR")
 pin_at=$(printf '%s' "$pin_out" | jq_get pinned_at)
 [ "$pin_at" = "2026-07-02T00:00:00Z" ] && ok "16e: pin-seat record has pinned_at" || bad "16e: pinned_at=$pin_at"

@@ -1817,7 +1817,7 @@ function mergeCurrentState(
         ttl_seconds,
         isExpired,
         observedMs,
-        observedAt: row.observed_at,
+        observedAt: q.observed_at || q.pinned_at || row.observed_at || row.pinned_at || null,
         pinnedAt: row.pinned_at || q.pinned_at || null,
         source: q.source || null,
         sourceRole: row.role,

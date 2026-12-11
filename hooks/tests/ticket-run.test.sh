@@ -263,6 +263,8 @@ assert_eq "ok" "$(step_field "$TICKET_OUT" impl status)" "impl ok before needs_f
 assert_neq "ok" "$(step_field "$(cat "$STATE")" review status)" "--out review step is not ok when rc=0 but verdict is FIX-THEN-SHIP"
 assert_eq "skipped" "$(step_field "$TICKET_OUT" tests status)" "tests skipped after needs_fix"
 assert_eq "skipped" "$(step_field "$TICKET_OUT" merge status)" "merge skipped after needs_fix"
+RLOG="$(step_field "$TICKET_OUT" review log)"
+assert_contains "$(cat "$RLOG" 2>/dev/null)" "\"status\":\"reviewed\"" "review step log keeps the rail stdout (verdict line)"
 REVIEW_LOG_FIELD="$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.write((j.detail&&j.detail.review_log)||"")' "$TICKET_OUT")"
 assert_file_exists "$REVIEW_LOG_FIELD" "needs_fix attaches the review record path"
 # negative control: no_verdict (fail-closed) is also needs_fix, never SHIP-AS-IS

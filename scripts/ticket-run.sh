@@ -106,7 +106,7 @@ fi
 STATE_TMP="$(mktemp -t ticket-run-state-XXXXXX)"
 DIFF_FILE=""
 MSG_FILE=""
-trap 'rm -f "$STATE_TMP" ${DIFF_FILE:+"$DIFF_FILE"} ${MSG_FILE:+"$MSG_FILE"}' EXIT
+trap 'rm -f "$STATE_TMP" ${DIFF_FILE:+"$DIFF_FILE"} ${MSG_FILE:+"$MSG_FILE"} ${IMPL_STDOUT:+"$IMPL_STDOUT"} ${REVIEW_STDOUT:+"$REVIEW_STDOUT"}' EXIT
 
 json_escape() {
   node -e 'const s=process.argv[1]||"";process.stdout.write(JSON.stringify(s))' "$1"
@@ -231,6 +231,7 @@ IMPL_JSON="$(node -e '
   }
   process.exit(1);
 ' "$IMPL_STDOUT" 2>/dev/null)" || IMPL_JSON=""
+{ printf '\n--- stdout ---\n'; cat "$IMPL_STDOUT"; } >>"$IMPL_LOG" 2>/dev/null || true
 
 IMPL_STATUS="" ; TIP_VERIFY="" ; COMMIT=""
 if [ -n "$IMPL_JSON" ]; then
@@ -295,7 +296,7 @@ review_args=(--diff-file "$DIFF_FILE" --head-sha "$HEAD_SHA")
 REVIEW_STDOUT="$(mktemp -t ticket-run-review-XXXXXX.out)"
 # stdout is the result document; stderr is the log. A stderr line with no newline
 # must not be concatenated onto the verdict JSON.
-timeout "$TIMEOUT_REVIEW" bash "$REVIEW_SCRIPT" "${review_args[@]}" >"$REVIEW_STDOUT" 2>"$REVIEW_LOG"
+timeout "$TIMEOUT_REVIEW" bash "$REVIEW_SCRIPT" "${review_args[@]}" >"$REVIEW_STDOUT" 2>>"$REVIEW_LOG"
 REVIEW_RC=$?
 REVIEW_ENDED="$(now_iso)"
 REVIEW_JSON="$(node -e '
@@ -308,6 +309,7 @@ REVIEW_JSON="$(node -e '
   }
   process.exit(1);
 ' "$REVIEW_STDOUT" 2>/dev/null)" || REVIEW_JSON=""
+{ printf '\n--- stdout ---\n'; cat "$REVIEW_STDOUT"; } >>"$REVIEW_LOG" 2>/dev/null || true
 VERDICT="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(String(j.verdict??""))}catch{process.stdout.write("")}' "$REVIEW_JSON")"
 REVIEW_MODEL_ECHO="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.model==="string"?j.model:"")}catch{process.stdout.write("")}' "$REVIEW_JSON")"
 # ok only for SHIP-AS-IS. rc=0 with any other verdict is needs_fix, never ok.

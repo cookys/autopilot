@@ -1110,6 +1110,104 @@
    "owner": "hooks/fleet-hook-run.sh",
    "retention_days": 1,
    "reason": "per-call stdin/stdout/stderr holder for the fleet-hook binary; removed by the EXIT trap or before exec of node"
+  },
+  {
+   "pattern": "compact-reinject-*",
+   "kind": "scratch",
+   "owner": "scripts/compact-reinject-measure.js",
+   "retention_days": 1,
+   "reason": "Fixture root (home/repo/tmp) of one compact-reinject measurement run; removed in measureAll's finally block."
+  },
+  {
+   "pattern": "dispatch-precheck.*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-hetero.sh",
+   "retention_days": 1,
+   "reason": "Precheck JSON and stderr capture of one dispatch; rm -f'd right after the precheck call on every path."
+  },
+  {
+   "pattern": "followup-list-*",
+   "kind": "scratch",
+   "owner": "scripts/followup-list.js",
+   "retention_days": 1,
+   "reason": "Scratch dir holding the fleet CLI's stdout/stderr for one followup-list poll; removed in the finally block."
+  },
+  {
+   "pattern": "ep-note.*",
+   "kind": "scratch",
+   "owner": "scripts/lib/endpoint-probe.sh",
+   "retention_days": 1,
+   "reason": "Note fifo of one endpoint pre-probe; rm -f'd by the function after the probe."
+  },
+  {
+   "pattern": "ep-ack.*",
+   "kind": "scratch",
+   "owner": "scripts/lib/endpoint-probe.sh",
+   "retention_days": 1,
+   "reason": "Ack fifo of one endpoint pre-probe; rm -f'd by the function after the probe."
+  },
+  {
+   "pattern": "ep-out.*",
+   "kind": "scratch",
+   "owner": "scripts/lib/endpoint-probe.sh",
+   "retention_days": 1,
+   "reason": "stdout capture of one endpoint pre-probe; rm -f'd by the function after the probe."
+  },
+  {
+   "pattern": "ticket-run-state-*",
+   "kind": "scratch",
+   "owner": "scripts/ticket-run.sh",
+   "retention_days": 1,
+   "reason": "State JSON scratch of one ticket-run; the temp copy is removed by the EXIT trap (the final --out file is the deliverable)."
+  },
+  {
+   "pattern": "ticket-run-impl-*",
+   "kind": "scratch",
+   "owner": "scripts/ticket-run.sh",
+   "retention_days": 1,
+   "reason": "Impl-step stdout and log of one ticket-run; the stdout is removed by the EXIT trap, the log path is stored in the state JSON and age-reaped."
+  },
+  {
+   "pattern": "ticket-run-review-*",
+   "kind": "scratch",
+   "owner": "scripts/ticket-run.sh",
+   "retention_days": 1,
+   "reason": "Review-step stdout and log of one ticket-run; the stdout is removed by the EXIT trap, the log path is stored in the state JSON and age-reaped."
+  },
+  {
+   "pattern": "ticket-run-diff-*",
+   "kind": "scratch",
+   "owner": "scripts/ticket-run.sh",
+   "retention_days": 1,
+   "reason": "Base...head diff of one ticket-run review; removed by the EXIT trap."
+  },
+  {
+   "pattern": "ticket-run-tests-*",
+   "kind": "scratch",
+   "owner": "scripts/ticket-run.sh",
+   "retention_days": 1,
+   "reason": "Affected-suite run log of one ticket-run; the path is stored in the state JSON and age-reaped."
+  },
+  {
+   "pattern": "ticket-run-merge-msg-*",
+   "kind": "scratch",
+   "owner": "scripts/ticket-run.sh",
+   "retention_days": 1,
+   "reason": "Merge commit message scratch of one ticket-run; removed by the EXIT trap."
+  },
+  {
+   "pattern": "ticket-run-merge-*",
+   "kind": "scratch",
+   "owner": "scripts/ticket-run.sh",
+   "retention_days": 1,
+   "reason": "Merge-step log of one ticket-run; the path is stored in the state JSON and age-reaped."
+  },
+  {
+   "pattern": "verify-tasks-*",
+   "kind": "scratch",
+   "owner": "scripts/verify-tasks.js",
+   "retention_days": 1,
+   "reason": "Worker scratch (prompt file and cwd) of one verify-tasks probe run; removed in the finally block."
   }
  ]
 }

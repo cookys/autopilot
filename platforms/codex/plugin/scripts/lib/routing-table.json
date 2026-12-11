@@ -18,7 +18,7 @@
   },
   "trio": [
     { "name": "fable", "runner": "claude-native", "model": "claude-fable-5-2" },
-    { "name": "astra", "runner": "codex", "model": "gpt-6.2-astra" },
+    { "name": "astra", "runner": "codex", "model": "gpt-6.3-astra" },
     { "name": "neon", "runner": "agy", "model": "gemini-4-neon-high" }
   ],
   "tree_roles": {

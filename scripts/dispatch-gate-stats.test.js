@@ -16,23 +16,26 @@ const refusals = path.join(sandbox, 'dispatch-refusals.jsonl');
 const runs = path.join(sandbox, 'runs');
 fs.mkdirSync(runs, { mode: 0o700 });
 
+// Fixture times are relative to now so the --since 14d window never ages them out.
+const ago = (days) => new Date(Date.now() - days * 86400000).toISOString();
 const task = '01HZZZZZZZZZZZZZZZZZZZZZZZ';
 const other = '01HYYYYYYYYYYYYYYYYYYYYYYY';
 fs.writeFileSync(refusals, [
-  JSON.stringify({ ts: '2026-12-01T00:00:00.000Z', script: 'dispatch-hetero', reason: 'cn_model_dispatch_barred', gate: 'cn-gate', fleet_task: task, runner: 'grok', model: 'm' }),
-  JSON.stringify({ ts: '2026-12-02T00:00:00.000Z', script: 'dispatch-review', reason: 'pace selection refused', gate: 'pace', fleet_task: other, runner: 'codex', model: 'm' }),
-  JSON.stringify({ ts: '2026-12-03T00:00:00.000Z', script: 'dispatch-hetero', reason: 'something else', gate: 'other', fleet_task: null, runner: 'codex', model: 'm' }),
+  JSON.stringify({ ts: ago(5), script: 'dispatch-hetero', reason: 'cn_model_dispatch_barred', gate: 'cn-gate', fleet_task: task, runner: 'grok', model: 'm' }),
+  JSON.stringify({ ts: ago(4), script: 'dispatch-review', reason: 'pace selection refused', gate: 'pace', fleet_task: other, runner: 'codex', model: 'm' }),
+  JSON.stringify({ ts: ago(3), script: 'dispatch-hetero', reason: 'something else', gate: 'other', fleet_task: null, runner: 'codex', model: 'm' }),
+  JSON.stringify({ ts: ago(3), script: 'dispatch-review', reason: 'branch already exists: feat/x', fleet_task: other, runner: 'codex', model: 'm' }),
   JSON.stringify({ ts: '2020-01-01T00:00:00.000Z', script: 'dispatch-hetero', reason: 'bwrap not found', gate: 'bwrap-missing', fleet_task: task, runner: 'local', model: 'm' }),
 ].join('\n') + '\n');
 
 fs.writeFileSync(path.join(runs, 'later.manifest.json'), JSON.stringify({
-  fleet_task: task, final_status: 'committed', ended_at: '2026-12-04T00:00:00.000Z',
+  fleet_task: task, final_status: 'committed', ended_at: ago(1),
 }) + '\n');
 fs.writeFileSync(path.join(runs, 'earlier.manifest.json'), JSON.stringify({
-  fleet_task: other, final_status: 'committed', ended_at: '2026-11-01T00:00:00.000Z',
+  fleet_task: other, final_status: 'committed', ended_at: ago(30),
 }) + '\n');
 fs.writeFileSync(path.join(runs, 'not-committed.manifest.json'), JSON.stringify({
-  fleet_task: other, final_status: 'failure', ended_at: '2026-12-05T00:00:00.000Z',
+  fleet_task: other, final_status: 'failure', ended_at: ago(1),
 }) + '\n');
 
 function run(args) {
@@ -77,6 +80,8 @@ assert.strictEqual(byGate.pace.blocks, 1);
 assert.strictEqual(byGate.pace.false_blocks, 0);
 assert.strictEqual(byGate['bwrap-missing'].blocks, 1);
 assert.strictEqual(byGate['bwrap-missing'].false_blocks, 1);
+// A row with no gate field is classified from its reason by lib/dispatch-gate-names.js.
+assert.strictEqual(byGate['branch-exists'].blocks, 1);
 assert.strictEqual(report.unknown, 1);
 
 fs.rmSync(sandbox, { recursive: true, force: true });

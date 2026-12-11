@@ -9,6 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 const { manifestDir } = require('./dispatch-status');
+const { gateName } = require('./lib/dispatch-gate-names');
 
 function defaultRefusals() {
   const root = process.env.XDG_RUNTIME_DIR || '/tmp';
@@ -101,7 +102,8 @@ function collect(refusals, runsDir, cutoff) {
   for (const row of refusals) {
     const ts = Date.parse(row.ts || '');
     if (cutoff != null && (!Number.isFinite(ts) || ts < cutoff)) continue;
-    const gate = typeof row.gate === 'string' && row.gate ? row.gate : 'other';
+    const named = typeof row.gate === 'string' && row.gate && row.gate !== 'other' ? row.gate : '';
+    const gate = named || gateName(typeof row.reason === 'string' ? row.reason : '');
     const bucket = gates.get(gate) || { gate, blocks: 0, false_blocks: 0 };
     bucket.blocks += 1;
     const task = typeof row.fleet_task === 'string' && row.fleet_task ? row.fleet_task : '';

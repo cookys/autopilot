@@ -57,7 +57,7 @@ assert_eq "$AFTER" "$((BEFORE + 1))" "die_precondition appends one refusals row"
 ROW="$(tail -n 1 "$REFUSALS")"
 assert_contains "$ROW" '"script":"dispatch-hetero"' "refusal row names dispatch-hetero"
 assert_contains "$ROW" "\"fleet_task\":\"$TASK\"" "refusal row carries fleet_task"
-assert_contains "$ROW" '"gate":"' "refusal row names a gate"
+assert_contains "$ROW" '"gate":"branch-exists"' "refusal row names the branch-exists gate"
 MODE="$(stat -c '%a' "$XDG_RUNTIME_DIR/autopilot")"
 assert_eq "$MODE" "700" "refusals directory is mode 0700"
 

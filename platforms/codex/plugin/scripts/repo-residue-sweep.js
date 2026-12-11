@@ -424,6 +424,24 @@ function recentActivityMs(repo, p, branch) {
   return stamps.length ? Math.max(...stamps) : null;
 }
 
+// Oldest reflog line is the branch creation point. Missing or unreadable reflog does not qualify.
+function branchCreationSha(repo, branch) {
+  const r = git(repo, ['reflog', 'show', '--format=%H', `refs/heads/${branch}`]);
+  if (!r.ok || !r.out) return null;
+  const lines = r.out.split('\n').filter(Boolean);
+  return lines.length ? lines[lines.length - 1] : null;
+}
+
+// A branch that produced its own commit and is already in the integration ref is not the
+// 2026-10-16 shape (clean, HEAD still the creation point). It skips the 24h window.
+function mergedBranchSkipsRecent(repo, wt, integrationSha) {
+  if (!wt.branch || !wt.head) return { skip: false, verdict: undefined };
+  const created = branchCreationSha(repo, wt.branch);
+  if (!created || wt.head === created) return { skip: false, verdict: undefined };
+  const verdict = isIntegrated(repo, wt.head, integrationSha);
+  return { skip: !!(verdict && verdict.integrated === true), verdict };
+}
+
 function classifyWorktrees(repo, mainPath, integrationSha) {
   const now = Date.now();
   const rows = [];
@@ -448,15 +466,20 @@ function classifyWorktrees(repo, mainPath, integrationSha) {
     const lines = st.out ? st.out.split('\n').filter((l) => l && !/^\?\? \.autopilot-worktree(\.lock)?$/.test(l)) : [];
     row.dirty_lines = lines.length;
     if (lines.length > 0) { row.class = 'dirty'; row.reason += `${lines.length} uncommitted path(s)`; rows.push(row); continue; }
+    const merged = mergedBranchSkipsRecent(repo, wt, integrationSha);
     const rh = recentActivityHours();
-    if (rh > 0) {
+    if (!merged.skip && rh > 0) {
       const last = recentActivityMs(repo, p, wt.branch);
       if (last !== null && now - last < rh * 3600 * 1000) { row.class = 'live'; row.reason += `${row.reason ? '; ' : ''}recent activity (under ${rh}h): in use, not a leftover`; rows.push(row); continue; }
     }
     if (!wt.head) row.integrated = null;
-    else assignIntegrated(row, isIntegrated(repo, wt.head, integrationSha));
+    else assignIntegrated(row, merged.verdict !== undefined ? merged.verdict : isIntegrated(repo, wt.head, integrationSha));
     if (row.integrated === null) { row.class = 'unverifiable'; row.reason += 'merge-base could not run'; }
-    else if (row.integrated) { row.class = 'clean-integrated'; row.reason += row.integrated_by === 'patch_id' ? 'every commit matches the integration ref by patch-id' : 'HEAD is an ancestor of the integration ref'; }
+    else if (row.integrated) {
+      row.class = 'clean-integrated';
+      row.reason += row.integrated_by === 'patch_id' ? 'every commit matches the integration ref by patch-id' : 'HEAD is an ancestor of the integration ref';
+      if (merged.skip) row.reason += `${row.reason ? '; ' : ''}merged branch: recent-activity protection not applied`;
+    }
     else { row.class = 'clean-unintegrated'; row.reason += 'clean, but HEAD is not integrated'; }
     rows.push(row);
   }

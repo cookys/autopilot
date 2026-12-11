@@ -70,7 +70,7 @@ pf_drop_wt() {
 
 assert_contains "$HELP_OUT" "--allow-merged" "--help documents --allow-merged"
 assert_contains "$HELP_OUT" "--allow-umbrella" "--help documents --allow-umbrella"
-OUT="$(cd "$SBX" && PATH="$PF_BIN:$PATH" FLEET_STUB_MODE=clear "$SCRIPT" --no-verify-tip \
+OUT="$(cd "$SBX" && PATH="$PF_BIN:$PATH" AUTOPILOT_FLEET_BIN="$PF_BIN/fleet" FLEET_STUB_MODE=clear "$SCRIPT" --no-verify-tip \
   --fleet-task "$PF_MERGED" --branch feat/pf-merged --prompt-file "$PROMPT" --agy-bin "$PF_STUB" 2>&1)"; EXIT=$?
 assert_eq "$EXIT" "3" "merged fleet task is refused"
 assert_contains "$(pf_json "$OUT")" '"status":"refused"' "merged refusal status"
@@ -80,7 +80,7 @@ assert_contains "$(pf_json "$OUT")" "\"merged_commit\":\"$PF_MERGED_SHA\"" "merg
 assert_contains "$(pf_json "$OUT")" "已合併／已上線，請讀回；同單後續修正請加 --allow-merged" "merged refusal hint"
 assert_eq "$(pf_branches feat/pf-merged)" "0" "merged refusal creates no branch"
 
-OUT="$(cd "$SBX" && PATH="$PF_BIN:$PATH" FLEET_STUB_MODE=clear AUTOPILOT_NONCLAUDE_HOME_DENY=0 "$SCRIPT" --no-verify-tip --allow-merged \
+OUT="$(cd "$SBX" && PATH="$PF_BIN:$PATH" AUTOPILOT_FLEET_BIN="$PF_BIN/fleet" FLEET_STUB_MODE=clear AUTOPILOT_NONCLAUDE_HOME_DENY=0 "$SCRIPT" --no-verify-tip --allow-merged \
   --fleet-task "$PF_MERGED" --branch feat/pf-allow-merged --prompt-file "$PROMPT" --agy-bin "$PF_STUB" 2>&1)"; EXIT=$?
 assert_eq "$EXIT" "0" "--allow-merged dispatches a merged task"
 assert_contains "$(pf_json "$OUT")" '"allow_merged": true' "--allow-merged records allow_merged"
@@ -115,7 +115,7 @@ while IFS= read -r d; do
 done <<EOF
 $(printf '%s\n' "$PATH" | tr ':' '\n')
 EOF
-OUT="$(cd "$SBX" && PATH="$PF_NOFLEET" FLEET_STUB_MODE=clear AUTOPILOT_NONCLAUDE_HOME_DENY=0 "$SCRIPT" --no-verify-tip \
+OUT="$(cd "$SBX" && unset AUTOPILOT_FLEET_BIN FLEET_BIN && PATH="$PF_NOFLEET" FLEET_STUB_MODE=clear AUTOPILOT_NONCLAUDE_HOME_DENY=0 "$SCRIPT" --no-verify-tip \
   --fleet-task "$PF_OPEN" --branch feat/pf-nofleet --prompt-file "$PROMPT" --agy-bin "$PF_STUB" 2>&1)"; EXIT=$?
 assert_eq "$EXIT" "0" "missing fleet fails open"
 assert_contains "$(pf_json "$OUT")" '"preflight_warning":' "missing fleet records preflight_warning"

@@ -11,8 +11,11 @@
 # never a candidate.
 #
 # Removal:
-#   1. Tip is an ancestor of origin/<base> (local <base> when the remote ref
-#      is missing): remove.
+#   1. Tip is merged into origin/<base> (local <base> when the remote ref
+#      is missing): remove. "Merged" is scripts/lib/merged-status.js's isMerged, read through its
+#      CLI (this file is bash and must not link against node): ancestor, or every commit
+#      patch-equivalent on the base (a cherry-pick or squash re-land). The old check here was
+#      `merge-base --is-ancestor` alone, which kept a re-landed tree until the age cap.
 #   2. Clean, and both the tip committer time and the directory mtime are
 #      older than --max-age-days: for an unmerged branch, push
 #      origin <tip>:refs/heads/archive/<branch>, read it back with ls-remote,
@@ -115,6 +118,17 @@ elif git -C "$repo" rev-parse --verify --quiet "refs/heads/${base}" >/dev/null; 
   base_ref="$base"
 fi
 
+# The merged/unmerged judgement, from scripts/lib/merged-status.js through its CLI. Empty output or a
+# non-zero exit means the library could not answer, and the caller treats that as not merged: a tree
+# whose status is unverifiable is kept, never removed.
+merged_status_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")/lib" && pwd)/merged-status.js"
+is_merged() { # <ref> <target> -> 0 when merged
+  [[ -n "$1" && -n "$2" && -f "$merged_status_lib" ]] || return 1
+  local out
+  out="$(node "$merged_status_lib" merged "$repo" "$1" "$2" 2>/dev/null)" || return 1
+  [[ "$out" == *'"merged":true'* ]]
+}
+
 json_escape() {
   local s="$1"
   s="${s//\\/\\\\}"
@@ -167,7 +181,7 @@ flush_record() {
     reason="dirty"
   elif [[ -z "$tip" ]]; then
     reason="no_commit"
-  elif [[ -n "$base_ref" ]] && git -C "$repo" merge-base --is-ancestor "$tip" "$base_ref" 2>/dev/null; then
+  elif [[ -n "$base_ref" ]] && is_merged "$tip" "$base_ref"; then
     merged=1
     action="remove"
     reason="merged"

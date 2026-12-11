@@ -111,7 +111,13 @@ is_scannable() {
 # Pattern definitions (POSIX ERE)
 # Three to five X in a row is a marker; six or more is a mktemp template, not a marker.
 # Built from pieces so this definition line never matches its own scan.
-PAT_MARKER='(TO''DO|FIX''ME|HA''CK|TE''MP)\b|(^|[^X])X{3,5}\b'
+PAT_MARKER='(TO''DO|FIX''ME|HA''CK)\b|(^|[^X])X{3,5}\b'
+# 01M9KCTVCN0FCE0EF1EFTXF9NP: the T-E-M-P word counts as a marker only right after a comment
+# opener (see PAT_TEMP_MARKER below). Code such as SQL CREATE TEMP TRIGGER / CREATE TEMP TABLE
+# or a shell TEMP="$X" is not a leftover marker. Same grep path as PAT_MARKER, so both share
+# the line-level output and counting; the literal is split into pieces so this definition never
+# matches its own scan (not even this comment line).
+PAT_TEMP_MARKER='(//|#|--|/\*)[[:space:]]*(TE''MP)\b'
 # 01M9AP11S8: a temp-file template is not a marker. strip_templates prints the file line for line
 # with X runs (three or more) masked to lowercase inside the FIRST OPERAND of a temp-file call, and
 # nowhere else (masking, not deleting, so no word boundary is invented). A small state machine over
@@ -252,6 +258,12 @@ scan_file() {
   local -a orig=()
   mapfile -t orig < "$file" 2>/dev/null || true
   strip_templates "$file" 2>/dev/null | grep -nE "$PAT_MARKER" 2>/dev/null | while IFS=: read -r ln _; do
+    rest="${orig[ln - 1]}"
+    emit_finding "$file" "$ln" "marker" "${rest#"${rest%%[![:space:]]*}"}"
+  done
+  # comment-context TEMP (PAT_TEMP_MARKER): same template-stripped copy, same output shape
+  # and counting as the marker rule above — two grep paths, one finding type.
+  strip_templates "$file" 2>/dev/null | grep -nE "$PAT_TEMP_MARKER" 2>/dev/null | while IFS=: read -r ln _; do
     rest="${orig[ln - 1]}"
     emit_finding "$file" "$ln" "marker" "${rest#"${rest%%[![:space:]]*}"}"
   done

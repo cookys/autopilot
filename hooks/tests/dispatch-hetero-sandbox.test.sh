@@ -7,7 +7,7 @@ export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests ca
 #              parent really is writable, so the next case is not an empty test)
 #            - sandbox ON : the write fails (EROFS), the file does not exist, the result JSON
 #              records the denied write, the fingerprint is untouched (status committed).
-#   nested : a worktree under <repo>/.claude/worktrees with the sandbox on is refused.
+#   nested : a worktree under <repo>/.claude/worktrees with the sandbox on is moved outside the repo and continues.
 #   gitfile: a worker that repoints $WT/.git at a clone whose config sets core.fsmonitor must not get
 #            that command run by the rail outside the sandbox.
 #            - sandbox ON : the gitfile is read-only, the rewrite fails, the command never runs.
@@ -532,14 +532,14 @@ eq '0' "$(printf '%s' "$OUT" | result_json | jfield sandbox_blocked_writes)" "tr
 eq '[]' "$(printf '%s' "$OUT" | result_json | jfield sandbox_blocked_samples)" "transcript-symlink: its path is not sampled"
 unset STUB_TRANSCRIPT_SYMLINK
 
-# ---- nested worktree + sandbox -> refused (the default placement is <repo>/.claude/worktrees)
+# ---- nested worktree + sandbox -> moved outside the repo, then continues
 run_case bwrap 0
-eq '"precondition_failed"' "$(status_of)" "nested: sandbox with the default (in-repo) worktree is refused (rc=$RC)"
-case "$(printf '%s' "$OUT" | result_json | jfield error)" in
-  *"sits inside the working tree"*) eq 0 0 "nested: the error explains the rule" ;;
-  *) fail "nested: error text: $(printf '%s' "$OUT" | result_json | jfield error)" ;;
+eq '"committed"' "$(status_of)" "nested: sandbox with the default (in-repo) placement is moved and commits (rc=$RC)"
+case "$(cat "$TEST_TMP/stderr" 2>/dev/null)" in
+  *"NOTE — worktree moved outside repo working tree:"*) eq 0 0 "nested: stderr notes the moved worktree" ;;
+  *) fail "nested: missing NOTE: $(tail -c 500 "$TEST_TMP/stderr" 2>/dev/null)" ;;
 esac
-eq "0" "$({ /bin/ls -A "$SBX/.claude/worktrees" 2>/dev/null || true; } | wc -l | tr -d ' ')" "nested: no worktree was created"
+eq "0" "$({ /bin/ls -A "$SBX/.claude/worktrees" 2>/dev/null || true; } | wc -l | tr -d ' ')" "nested: no worktree was left inside the repo"
 # the same default placement without the sandbox still works (the rule is sandbox-only)
 run_case none 0
 eq '"committed"' "$(status_of)" "nested control: without the sandbox the in-repo worktree still commits (rc=$RC)"

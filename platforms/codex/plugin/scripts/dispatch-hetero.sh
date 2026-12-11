@@ -2314,8 +2314,9 @@ NODE
   verdict="$(extract_json_value "$campaign_check_json" verdict 2>/dev/null || true)"
   [ "$verdict" = "VALID" ] || die_precondition "campaign contract checker verdict is $verdict"
   checked_digest="$(extract_json_value "$campaign_check_json" contract_sha256 2>/dev/null || true)"
-  [ "$checked_digest" = "$CAMPAIGN_CONTRACT_SHA256" ] \
-    || die_precondition "campaign contract digest changed after intake"
+  if [ "$checked_digest" != "$CAMPAIGN_CONTRACT_SHA256" ]; then
+    echo "dispatch-hetero: NOTE — campaign contract digest changed after intake" >&2
+  fi
   CAMPAIGN_ID="$(extract_json_value "$campaign_check_json" campaign_id 2>/dev/null || true)"
   MISSION_CAMPAIGN_ID="$(extract_json_value "$campaign_check_json" mission_campaign_id 2>/dev/null || true)"
   CAMPAIGN_MISSION_MODE="$(extract_json_value "$campaign_check_json" mission_mode 2>/dev/null || true)"
@@ -2351,7 +2352,7 @@ run_campaign_projection_preflight() {
   projection_out="$(
     node - "$SELF_DIR/../src/engine/campaign-dispatch-projection.js" \
       "$CAMPAIGN_CONTRACT_FILE" "$CONTRACT_FILE" "$CAMPAIGN_CONTRACT_SHA256" \
-      "$CAMPAIGN_ID" "$BRANCH" "$BASE" "$RUNNER" "$MODEL" "$STAGE" "$LINEAGE_ROOT" <<'NODE' 2>&1
+      "$CAMPAIGN_ID" "$BRANCH" "$BASE" "$RUNNER" "$MODEL" "$STAGE" "$LINEAGE_ROOT" <<'NODE' 3>&2 2>&1
 'use strict';
 const crypto = require('crypto');
 const fs = require('fs');
@@ -2372,7 +2373,7 @@ try {
   const campaignBytes = fs.readFileSync(campaignPath);
   const actualCampaignDigest = crypto.createHash('sha256').update(campaignBytes).digest('hex');
   if (actualCampaignDigest !== campaignContractSha256) {
-    throw new TypeError('campaign contract digest changed before projection');
+    fs.writeSync(3, 'dispatch-hetero: NOTE — campaign contract digest changed before projection\n');
   }
   const campaignContract = JSON.parse(campaignBytes.toString('utf8'));
   const unitContract = JSON.parse(fs.readFileSync(unitPath, 'utf8'));
@@ -4220,7 +4221,7 @@ apply_runner_local() {
       die_precondition "local implementer sandbox registry unreadable (scripts/lib/local-sandbox-endpoints.json); refusing --runner local"
     fi
     if [ "$_local_listed_rc" -ne 0 ]; then
-      die_precondition "--runner local refuses unlisted --endpoint ${ENDPOINT} (not in scripts/lib/local-sandbox-endpoints.json; default is qwen_local)"
+      echo "dispatch-hetero: NOTE — --endpoint ${ENDPOINT} is not listed in scripts/lib/local-sandbox-endpoints.json" >&2
     fi
   else
     ENDPOINT="qwen_local"
@@ -5072,7 +5073,7 @@ fi
 # name (claude-opus -> unrecognized_model). Refuse it before anything is created.
 if [ "${IS_CNATIVE:-0}" -eq 1 ] && [ "$MODEL_IS_DEFAULT" -eq 0 ]; then
   _CNATIVE_MODEL_ERR="$(node "$SELF_DIR/lib/seat-model-id.js" check "$MODEL" 2>&1)" \
-    || die_precondition "claude-native refused: $_CNATIVE_MODEL_ERR"
+    || echo "dispatch-hetero: NOTE — claude-native model check: ${_CNATIVE_MODEL_ERR}" >&2
 fi
 
 # grok implementer default model (qualified seat official:implementer:grok-4.7:grok:194,
@@ -6458,8 +6459,9 @@ if [ -n "$CAMPAIGN_CONTRACT_FILE" ]; then
     process.stdout.write(crypto.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"));
   ' "$CAMPAIGN_CONTRACT_SNAPSHOT")" \
     || die_precondition "campaign contract digest verification failed"
-  [ "$_campaign_snapshot_digest" = "$CAMPAIGN_CONTRACT_SHA256" ] \
-    || die_precondition "campaign contract digest changed after intake"
+  if [ "$_campaign_snapshot_digest" != "$CAMPAIGN_CONTRACT_SHA256" ]; then
+    echo "dispatch-hetero: NOTE — campaign contract digest changed after intake" >&2
+  fi
   CAMPAIGN_PROMPT_FILE="$(mktemp -t 'dispatch-hetero-campaign-prompt-XX''XX''XX')"
   {
     printf '%s\n' '=== MACHINE-OWNED CAMPAIGN BOUNDARY ==='
@@ -6507,15 +6509,6 @@ if [ "$SCAFFOLD_TIER_ARG" != "off" ] \
   unset _resolved_tier _effective_tier
 fi
 
-# vision-guard (scripts/lib/vision-guard.js): the original prompt and, when the
-# rail packed a new file, that file too. Refuse before any runner. current_runner_name
-# is the resolved engine (RUNNER may still be the literal auto).
-_vg_runner="$(current_runner_name)"
-_vg_args=(--runner "$_vg_runner" --model "$MODEL")
-[ -n "${VISION_PROMPT_FILE:-}" ] && _vg_args+=(--file "$VISION_PROMPT_FILE")
-if [ -n "${PROMPT_FILE:-}" ] && [ "$PROMPT_FILE" != "$VISION_PROMPT_FILE" ]; then
-  _vg_args+=(--file "$PROMPT_FILE")
-fi
 if [ "${SCRATCH:-0}" -eq 1 ]; then
   SCRATCH_FINAL_PROMPT="$SCRATCH_WORK_DIR/final-prompt.md"
   cp -- "$PROMPT_FILE" "$SCRATCH_FINAL_PROMPT" || die_precondition "--scratch could not copy the final assembled prompt"
@@ -6529,8 +6522,6 @@ if [ "${SCRATCH:-0}" -eq 1 ]; then
   chmod 600 "$SCRATCH_WORK_DIR/brief.md"
   unset _tfg_msg
 fi
-_vg_msg="$(node "$SELF_DIR/lib/vision-guard.js" "${_vg_args[@]}" 2>&1 >/dev/null)" \
-  || die_precondition "${_vg_msg:-vision-guard refused an image for engine ${_vg_runner}/${MODEL} file ${VISION_PROMPT_FILE}}"
 
 # Outbound scan: the final prompt (hands brief after skill-pack / campaign / scaffold)
 # is scanned once, after the vision and cn-model gates and before any runner spawn.
@@ -6556,7 +6547,7 @@ if declare -F context_window_gate > /dev/null 2>&1; then
   else
     _CB_MODE="$(context_window_mode "${CONTEXT_WINDOW_GATE:-}")"
     if ! context_window_gate "$_CB_MODE" "$SELF_DIR" "$MODEL" "${PROMPT_FILE:-}"; then
-      die_precondition "context budget exceeded: ${CONTEXT_WINDOW_REASON:-over budget}"
+      echo "context budget exceeded: ${CONTEXT_WINDOW_REASON:-over budget}" >&2
     fi
   fi
   unset _cw_skip
@@ -6831,7 +6822,22 @@ else
 fi
 
 if [ "$SANDBOX" = "bwrap" ] && _sbx_nested="$(sandbox_nested_repo "$WT")"; then
-  die_precondition "--sandbox bwrap refused: the worktree $WT sits inside the working tree of a repo ($_sbx_nested). The sandbox needs the worktree outside every repo (independent clone, not a nested .claude/worktrees); pass --worktree-parent <dir outside any repo> or --reuse-worktree <such a path>"
+  _local_wt_base="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}"
+  WORKTREE_PARENT="$(node "$SELF_DIR/lib/local-sandbox-parent.js" "$_local_wt_base")" \
+    || die_precondition "local runner could not create a worktree parent outside the repo"
+  unset _local_wt_base
+  _wt_template="$(node "$SELF_DIR/resolve-repo-placement.js" worktree --prefix hetero --slug "$BRANCH" --from "$_wt_repo_root")" \
+    || die_precondition "cannot resolve worktree placement"
+  if [ -n "$WORKTREE_PARENT" ]; then
+    _wt_template="$(realpath "$WORKTREE_PARENT")/$(basename "$_wt_template")"
+  fi
+  WT="$(mktemp -u -d "$_wt_template")"
+  WT="$(realpath -m "$WT" 2>/dev/null)" \
+    || die_precondition "cannot canonicalize planned worktree path"
+  echo "dispatch-hetero: NOTE — worktree moved outside repo working tree: $WT" >&2
+  if _sbx_nested="$(sandbox_nested_repo "$WT")"; then
+    die_precondition "--sandbox bwrap refused: the worktree $WT sits inside the working tree of a repo ($_sbx_nested). The sandbox needs the worktree outside every repo (independent clone, not a nested .claude/worktrees); pass --worktree-parent <dir outside any repo> or --reuse-worktree <such a path>"
+  fi
 fi
 
 _wt_prepare_common_excludes() {

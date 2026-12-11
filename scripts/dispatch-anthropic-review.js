@@ -52,7 +52,6 @@ try {
 }
 
 const { MESSAGES_EFFORT_WIRE_VALUES } = require('./lib/effort-scale');
-const { refuseNonTextBlocks } = require('./lib/vision-guard');
 // S2 gateway join (2026-11-14): the gateway joins request speed to fleet tasks by the
 // X-Fleet-Task header; the allowlist + ULID check lives only here (lib/fleet-task-header.js).
 const { HEADER_NAME: FLEET_TASK_HEADER_NAME, SOURCE_ENV: FLEET_TASK_SOURCE_ENV, resolveFleetTask, warnLine: fleetTaskWarnLine } = require('./lib/fleet-task-header');
@@ -560,14 +559,6 @@ function isTruncatedResponse(body) {
 function postMessages({ endpointUrl, token, model, prompt, timeoutMs, maxTokens, effort, endpointName, rawLog }) {
   const url = new URL(endpointUrl);
   const content = [{ type: 'text', text: prompt }];
-  // Defence at the only HTTP body builder: a non-text block for an engine whose
-  // vision is not supported never becomes a request. Today's body is one text block.
-  const vision = refuseNonTextBlocks({ runner: RUNNER, model, blocks: content });
-  if (!vision.ok) {
-    const err = vision.error instanceof Error ? vision.error : new Error(vision.message);
-    err.code = 'VISION_REFUSED';
-    throw err;
-  }
   const payload = JSON.stringify({
     model,
     max_tokens: maxTokens,

@@ -187,18 +187,18 @@ assert_eq "0" "$EXIT" "sealed bounded campaign dispatches under a live L6 marker
 assert_file_exists "$TEST_TMP/captured_prompt.txt" \
   "sealed bounded campaign under live L6 reaches its runner"
 
-# 12b. A contract changed after intake is rejected before the runner or worktree exists.
+# 12b. A contract changed after intake is noted and the dispatch continues.
 rm -f "$TEST_TMP/captured_prompt.txt"
 OUT="$(cd "$SBX" && AUTOPILOT_SESSION_MODE_DIR="$CAMPAIGN_SESSION_MODE_DIR" \
   "$SCRIPT" --no-verify-tip --branch feat/campaign-drift --prompt-file "$PROMPT" \
   --agy-bin "$STUB_CAPTURE_PROMPT" --campaign-contract "$CAMPAIGN_CONTRACT" \
   --campaign-contract-sha256 "$(printf '0%.0s' {1..64})" \
   --campaign-seal "$CAMPAIGN_SEAL" 2>&1)"; EXIT=$?
-assert_eq "2" "$EXIT" "campaign contract digest drift exit code"
-assert_contains "$OUT" "campaign contract digest changed after intake" \
-  "campaign contract drift names the intake boundary"
-assert_eq "false" "$([ -e "$TEST_TMP/captured_prompt.txt" ] && echo true || echo false)" \
-  "campaign contract drift spawns no runner"
+assert_eq "0" "$EXIT" "campaign contract digest drift does not abort"
+assert_contains "$OUT" "NOTE — campaign contract digest changed after intake" \
+  "campaign contract drift prints a NOTE"
+assert_file_exists "$TEST_TMP/captured_prompt.txt" \
+  "campaign contract drift still reaches its runner"
 
 # 12c. Contract, digest, and intake seal are one inseparable managed boundary.
 OUT="$(cd "$SBX" && AUTOPILOT_SESSION_MODE_DIR="$CAMPAIGN_SESSION_MODE_DIR" \

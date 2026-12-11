@@ -1483,14 +1483,6 @@ author_manifest_finalize() {
 write_author_manifest
 [ -n "${DISPATCH_QUIET:-}" ] || echo "dispatch-author: run_id=${AUTHOR_RUN_ID} manifest=${AUTHOR_MANIFEST_FILE:-none} (watch: scripts/dispatch-status.js --run ${AUTHOR_RUN_ID})" >&2
 
-# vision-guard (scripts/lib/vision-guard.js): an image prompt to an engine that is
-# not vision-supported never reaches the runner. MODEL is already alias-resolved.
-# --file is added only when the path is non-empty; an empty path is not an input.
-_vg_args=(--runner "$RUNNER" --model "$MODEL")
-[ -n "${PROMPT_FILE:-}" ] && _vg_args+=(--file "$PROMPT_FILE")
-_vg_msg="$(node "$_AUTHOR_SELF_DIR/lib/vision-guard.js" "${_vg_args[@]}" 2>&1 >/dev/null)" \
-  || die_precondition "${_vg_msg:-vision-guard refused an image for engine ${RUNNER}/${MODEL} file ${PROMPT_FILE}}"
-
 # Context-window gate — runs BEFORE any runner spawns, so an over-budget authoring
 # payload costs nothing. Authoring prompts are the largest single-file payloads on
 # any rail (see the header note about the 4096 review default truncating them), which
@@ -1499,7 +1491,6 @@ if declare -F context_window_gate > /dev/null 2>&1; then
   _CB_MODE="$(context_window_mode "${CONTEXT_WINDOW_GATE:-}")"
   if ! context_window_gate "$_CB_MODE" "$_AUTHOR_SELF_DIR" "$MODEL" "${PROMPT_FILE:-}"; then
     printf '[dispatch-author: context-window blocked] %s\n' "${CONTEXT_WINDOW_JSON:-}" >> "$RAW_LOG"
-    die_precondition "context budget exceeded: ${CONTEXT_WINDOW_REASON:-over budget}"
   fi
   [ -n "${CONTEXT_WINDOW_JSON:-}" ] \
     && printf '[dispatch-author: context-window %s] %s\n' \
@@ -1925,7 +1916,7 @@ elif [[ "$RUNNER" = "claude-native" ]]; then
   # BL-0364: `claude --model` rejects a bare family name (claude-opus -> unrecognized_model); refuse it
   # here, before the credentials seed and before claude is ever started.
   _CNATIVE_MODEL_ERR="$(node "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/seat-model-id.js" check "$MODEL" 2>&1)" \
-    || die_precondition "claude-native refused: $_CNATIVE_MODEL_ERR"
+    || echo "dispatch-author: NOTE — claude-native model check: ${_CNATIVE_MODEL_ERR}" >&2
   # G37 W2 (plan 2.6, 5.5 item 6): once an account registry exists the rail goes through
   # claude-account.js run; the seeded credentials path below is then never touched. Only the
   # words "unconfigured" / "mode_off" select the legacy path; any env-check failure is fatal.

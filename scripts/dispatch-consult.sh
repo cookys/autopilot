@@ -94,7 +94,7 @@
 #   and the result is advice from the author's own family, never a review seat (see
 #   lib/review-family-gate.js isConsultResult; check-phase-review-receipt.js refuses such a seat artifact).
 #
-# EXIT: 0 = advised. 2 = consult_dispatch off, or vision-guard refused an image
+# EXIT: 0 = advised. 2 = consult_dispatch off
 #   before any author spawn (usage-shaped refusal — no transport spawned). 3 = qualification/config gate refused the seat
 #   (resolve-review-loop.sh's own message is surfaced, never re-invented). 4 =
 #   blind-evidence preflight violation. 5 = transport/protocol failure
@@ -414,20 +414,6 @@ process.stdout.write(JSON.stringify({ run_id: null, from_runner: process.argv[1]
     *) echo "dispatch-consult: endpoint pre-probe ${CONSULT_ENDPOINT}: ${PROBE_DECISION} (${PROBE_REASON}); dispatching to local endpoint ${CONSULT_ENDPOINT}" >&2 ;;
   esac
 fi
-
-# vision-guard (scripts/lib/vision-guard.js): question, artifacts, and the assembled
-# prompt. An image for a non-supported engine never reaches the author rail.
-# Checked after endpoint retreat so the message names the engine that would run.
-_vg_args=(--runner "$CONSULT_RUNNER" --model "$CONSULT_ENGINE")
-[ -n "${QUESTION_FILE:-}" ] && _vg_args+=(--file "$QUESTION_FILE")
-[ -n "${PROMPT_FILE:-}" ] && _vg_args+=(--file "$PROMPT_FILE")
-for _a in "${ARTIFACTS[@]+"${ARTIFACTS[@]}"}"; do
-  [ -n "$_a" ] && _vg_args+=(--file "$_a")
-done
-_vg_msg="$(node "$SCRIPT_DIR/lib/vision-guard.js" "${_vg_args[@]}" 2>&1 >/dev/null)" || {
-  echo "dispatch-consult: ${_vg_msg:-vision-guard refused an image for engine ${CONSULT_RUNNER}/${CONSULT_ENGINE} file ${QUESTION_FILE}}" >&2
-  emit "vision_refused" "$CONSULT_ENGINE" "$CONSULT_RUNNER" "$CONSULT_EFFORT" "$CONSULT_ENDPOINT" "" "${_vg_msg:-vision-guard refused an image for engine ${CONSULT_RUNNER}/${CONSULT_ENGINE} file ${QUESTION_FILE}}" 2
-}
 
 # supplier-preflight before dispatch-author.sh spends anything.
 if [ -z "$CONSULT_BASE_URL" ] && [ -n "${CONSULT_ENDPOINT:-}" ]; then

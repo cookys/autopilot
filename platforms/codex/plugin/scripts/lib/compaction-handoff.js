@@ -369,14 +369,49 @@ const TABLE_READ_BYTES = 256 * 1024;
 // Same seat resolution as the model note (env, else `fleet whoami --session`).
 function isPmSeat(deadlineAt, sessionId) { return /(^|\/)pm--claude(@|$)/.test(String(fleetSelfAddress(deadlineAt, sessionId) || '')); }
 
+// Empty success (total=0) is not a section: the resume block stays byte-for-byte. A real table or
+// `PM-TRACKER unavailable` is. The subsection shares RESERVED_CAP with the rest of Fleet State;
+// past the leftover bytes, keep the heading and the first lines that fit, then one pointer line.
+const PM_TRACKER_MORE = (n) => `其餘 ${n} 列：node scripts/pm-tracker.js`;
+
 function pmTrackerAddon() {
   try {
-    const text = require('../pm-tracker.js').hookText({ env: process.env, limit: 15, timeoutMs: 10000 });
-    return `### PM tracker\n${text}\n`;
+    const env = { ...process.env };
+    if (!env.FLEET_BIN && env.AUTOPILOT_FLEET_BIN) env.FLEET_BIN = env.AUTOPILOT_FLEET_BIN;
+    const text = require('../pm-tracker.js').hookText({ env, limit: 15, timeoutMs: 10000 });
+    const trimmed = String(text || '').replace(/\s*$/, '');
+    if (!trimmed) return '';
+    const head = trimmed.split('\n')[0];
+    if (/^PM-TRACKER unavailable\b/.test(head)) return `### PM tracker\n${head}\n`;
+    const m = /^PM-TRACKER total=(\d+)\b/.exec(head);
+    if (!m || Number(m[1]) === 0) return '';
+    return `### PM tracker\n${trimmed}\n`;
   } catch (e) {
     const reason = String(e && e.message || e).split('\n')[0].slice(0, 180);
     return `### PM tracker\nPM-TRACKER unavailable reason=${reason}\n`;
   }
+}
+
+function clipPmTracker(addon, budget) {
+  if (!addon || budget < 0) return '';
+  if (Buffer.byteLength(addon) <= budget) return addon;
+  const body = addon.replace(/\n$/, '').split('\n').slice(1);
+  const pack = (kept) => {
+    const omitted = body.length - kept.length;
+    const lines = ['### PM tracker', ...kept];
+    if (omitted > 0) lines.push(PM_TRACKER_MORE(omitted));
+    return `${lines.join('\n')}\n`;
+  };
+  let best = '';
+  let lo = 0;
+  let hi = body.length;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const t = pack(body.slice(0, mid));
+    if (Buffer.byteLength(t) <= budget) { best = t; lo = mid + 1; }
+    else hi = mid - 1;
+  }
+  return best;
 }
 function handoffTableSection(noteText, pm) {
   if (!pm) return '';
@@ -962,26 +997,42 @@ function buildHandoff(opts = {}) {
   const pmSeat = safe(() => isPmSeat(deadlineAt, sessionId)) === true;
   const tableReserve = pmSeat ? Buffer.byteLength(`## ${TABLE_TITLE}\n`) + TABLE_CAP + 2 : 0; // known before the note is read
   const fleetRaw = safe(() => collectFleetState({ cwd: opts.cwd, sessionId, dirs, deadlineAt }));
-  let fleetText = typeof fleetRaw === 'string' ? fleetRaw : renderFleetState(fleetRaw, 1);
-  if (Buffer.byteLength(inboundText) + Buffer.byteLength(fleetText) > RESERVED_CAP && fleetRaw && typeof fleetRaw === 'object') {
-    const allowance = RESERVED_CAP - Buffer.byteLength(inboundText);
-    const p = fleetRaw.openPart;
-    if (p && p.rendered) {
-      const [pointer, ...bodyLines] = p.body.split('\n');
-      const rows = bodyLines.filter((line) => /^\S+ \S+ /.test(line));
-      p.body = pointer;
-      const baseBytes = Buffer.byteLength(renderFleetState(fleetRaw, 1));
-      let used = Math.max(0, allowance - baseBytes - 48);
-      const keep = [];
-      for (const line of rows) {
-        if (Buffer.byteLength(line) + (keep.length ? 1 : 0) > used) break;
-        keep.push(line); used += Buffer.byteLength(line) + 1;
+  let fleetScale = 1;
+  let fleetText = typeof fleetRaw === 'string' ? fleetRaw : renderFleetState(fleetRaw, fleetScale);
+  const trackerFull = (pmSeat && typeof fleetText === 'string' && fleetText.includes('## Fleet State')) ? pmTrackerAddon() : '';
+  // PM tracker shares the reserved inbound + Fleet State budget. Shrink open-task rows until the
+  // heading plus at least the overflow pointer fit, then clip the table to the bytes still left.
+  const fitFleetReserved = () => {
+    if (typeof fleetText !== 'string') return;
+    const trackerMin = trackerFull
+      ? Buffer.byteLength(`### PM tracker\n${PM_TRACKER_MORE(Math.max(1, trackerFull.replace(/\n$/, '').split('\n').length - 1))}\n`)
+      : 0;
+    if (Buffer.byteLength(inboundText) + Buffer.byteLength(fleetText) + trackerMin > RESERVED_CAP && fleetRaw && typeof fleetRaw === 'object') {
+      const allowance = RESERVED_CAP - Buffer.byteLength(inboundText) - trackerMin;
+      const p = fleetRaw.openPart;
+      if (p && p.rendered) {
+        const [pointer, ...bodyLines] = p.body.split('\n');
+        const rows = bodyLines.filter((line) => /^\S+ \S+ /.test(line));
+        p.body = pointer;
+        const baseBytes = Buffer.byteLength(renderFleetState(fleetRaw, fleetScale));
+        let used = Math.max(0, allowance - baseBytes - 48);
+        const keep = [];
+        for (const line of rows) {
+          if (Buffer.byteLength(line) + (keep.length ? 1 : 0) > used) break;
+          keep.push(line); used += Buffer.byteLength(line) + 1;
+        }
+        const omitted = rows.length - keep.length;
+        p.body = [pointer, ...keep, ...(omitted ? [`... ${omitted} more`] : [])].join('\n');
       }
-      const omitted = rows.length - keep.length;
-      p.body = [pointer, ...keep, ...(omitted ? [`... ${omitted} more`] : [])].join('\n');
+      fleetText = safe(() => renderFleetState(fleetRaw, fleetScale));
     }
-    fleetText = safe(() => renderFleetState(fleetRaw, 1));
-  }
+    if (!trackerFull || typeof fleetText !== 'string' || !fleetText.includes('## Fleet State')) return;
+    const base = fleetText.endsWith('\n') ? fleetText : `${fleetText}\n`;
+    const room = RESERVED_CAP - Buffer.byteLength(inboundText) - Buffer.byteLength(base);
+    const clipped = clipPmTracker(trackerFull, Math.max(0, room));
+    if (clipped) fleetText = base + clipped;
+  };
+  fitFleetReserved();
   const frame = (t) => Buffer.byteLength(`## ${t}\n\n\n`);
   // the "tail omitted" line (~115 bytes) is reserved too, so a full body never overshoots BODY_CAP
   const fixed = (opts.tail ? 120 : 0) + Buffer.byteLength(machine) + frame(modelTitle) + frame(titles.git) + frame(titles.dispatch) + frame(titles.marker);
@@ -992,12 +1043,9 @@ function buildHandoff(opts = {}) {
   const floorReserve = () => Object.keys(titles).reduce((n, k) => n + Math.min(SECTION_FLOOR, Buffer.byteLength(render(k))), 0);
   const modelRoom = () => BODY_CAP - tableReserve - Buffer.byteLength(inboundText) - Buffer.byteLength(fleetText) - fixed - floorReserve();
   if (fleetText && modelRoom() < MODEL_ROOM_MIN && fleetRaw && typeof fleetRaw === 'object') {
-    const scale = Math.max(0.25, 1 - (MODEL_ROOM_MIN - modelRoom()) / Math.max(1, Buffer.byteLength(fleetText)));
-    fleetText = safe(() => renderFleetState(fleetRaw, scale));
-  }
-  // Reserved with the fleet block. One read, 10s, fail-open. Not part of the byte-scale loop.
-  if (pmSeat && typeof fleetText === 'string' && fleetText.includes('## Fleet State')) {
-    fleetText = `${fleetText.replace(/\n*$/, '\n')}${pmTrackerAddon()}`;
+    fleetScale = Math.max(0.25, 1 - (MODEL_ROOM_MIN - modelRoom()) / Math.max(1, Buffer.byteLength(fleetText)));
+    fleetText = safe(() => renderFleetState(fleetRaw, fleetScale));
+    fitFleetReserved();
   }
   const bodyCap = BODY_CAP - tableReserve - Buffer.byteLength(inboundText) - Buffer.byteLength(fleetText); // reserved sections come off the top
   const othersLen = () => Object.keys(titles).reduce((n, k) => n + Buffer.byteLength(render(k)), 0);

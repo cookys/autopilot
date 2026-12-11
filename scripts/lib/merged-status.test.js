@@ -30,8 +30,10 @@ const ENV = {
 // The module snapshots process.env at load (GIT_ENV), so the sandbox goes into process.env first;
 // the mutant copies required later see the same sandbox.
 Object.assign(process.env, { HOME: ENV.HOME, GIT_CONFIG_GLOBAL: ENV.GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM: '1' });
+// A fixture must never be redirected into the launching repo: drop GIT_DIR before the snapshot.
+delete ENV.GIT_DIR;
+delete process.env.GIT_DIR;
 const MS = require('./merged-status.js');
-delete ENV.GIT_DIR; // a fixture must never be redirected into the launching repo
 
 // Dirs handed to mk() are registered for removal when their test ends: a failed assertion inside
 // the test body must not leave the fixture behind.

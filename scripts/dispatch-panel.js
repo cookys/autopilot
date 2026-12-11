@@ -98,6 +98,7 @@ const ALLOWED_FAMILIES = new Set(['anthropic', 'openai', 'google', 'xai']);
 const SUPPLEMENTAL_MODELS_BY_RUNNER = Object.freeze({
   codex: [
     'gpt-6.3-astra',
+    'gpt-6.2-astra', // rollback target named on the astra default above, accepted but not default
     'gpt-6-astra',
     'gpt-6.1-sol',
     'gpt-6-sol',

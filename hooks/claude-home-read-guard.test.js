@@ -604,6 +604,26 @@ test('absolute write glob over a large dir outside the config dir is allowed; co
   denied(call('Bash', { command: 'ls ~/.claude/*' }));
 });
 
+test('write glob under a populated tmpdir segment is not the config dir; a glob that reaches it stays denied', (t) => {
+  // Same shape as /fast/.../tmp/tmpdir/grokprobe-*: the parent is named tmpdir and holds
+  // more entries than the tight write cap. The directory is created here, not on the host.
+  // Prefix avoids the config-dir name so the path is not anchored by a substring of it.
+  const sb = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-td-'));
+  t.after(() => fs.rmSync(sb, { recursive: true, force: true }));
+  const td = path.join(sb, 'tmpdir');
+  fs.mkdirSync(path.join(td, 'grokprobe-1'), { recursive: true });
+  for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(td, `noise-${i}`), 'x');
+  const foo = path.join(sb, 'foo');
+  fs.mkdirSync(foo, { recursive: true });
+  for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(foo, `grokprobe-${i}`), 'x');
+  allowed(call('Bash', { command: `rm -rf ${td}/grokprobe-*` }));
+  allowed(call('Bash', { command: `rm -rf ${td}/grokprobe-x` }));
+  allowed(call('Bash', { command: `rm -rf ${foo}/grokprobe-*` }));
+  allowed(call('Bash', { command: `ls ${sb}/x/*` }));
+  denied(call('Bash', { command: `rm -rf ${home}/.claude/*` }));
+  denied(call('Bash', { command: `cat ${home}/.claude/*` }));
+});
+
 test('large multi-segment disjoint glob fails closed promptly under traversal and time caps', (t) => {
   const big = path.join(cwd, 'multi-seg-big');
   for (let i = 0; i < 18; i++) {

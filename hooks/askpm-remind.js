@@ -2,14 +2,13 @@
 // hooks/askpm-remind.js — PM session Stop hook (direct hooks.json entry; default-on since G6 P3, AUTOPILOT_HOOK_ASKPM_REMIND=0|off or hooks.askpm-remind=false switches it off).
 // With PM gate (hooks/_shared/pm-console.js) and opt-in `askpm-remind` on:
 // - Stop 1 on an undisposed open ask: appends {kind:'reminded', ask_id, pending_reply}
-//   and emits {"decision":"block","reason":"ask_id a-xxxxxxxx 尚未處置：pm-ask close/progress/supersede"}.
+//   and emits a non-blocking systemMessage naming the three dispositions (bind, answer, duplicate).
 // - Stop 2 (reminded row exists for that ask_id): never blocks; writes the reply row from pending_reply.
 // - Already disposed at Stop 1: writes the reply row as askpm-log does.
 // - No open ask / fleet turn / agent_id / askpm-log off: never blocks.
 'use strict';
 
 const fs = require('fs');
-const { gateHint } = require('./lib/gate-hint.js');
 const { isPmConsole } = require('./_shared/pm-console');
 const {
   isOn,
@@ -94,9 +93,10 @@ function handle(input, env) {
   });
 
   return {
-    decision: 'block',
-    reason: `ask_id ${askId} 尚未處置：pm-ask close/progress/supersede`
-      + gateHint('用 node scripts/pm-ask.js close|progress|supersede <ask_id> 處置後再結束', 'hooks/README.md'),
+    systemMessage: `ask_id ${askId} 尚未處置（提醒，不擋停）。三種處置：`
+      + `綁單（bind 到既有未結單：pm-ask progress ${askId} --task <未結單號>）、`
+      + `純回答（pm-ask answer ${askId}；問現況要加 --reading）、`
+      + `重複（pm-ask duplicate ${askId} --of <ask_id 或單號>）。`,
   };
 }
 

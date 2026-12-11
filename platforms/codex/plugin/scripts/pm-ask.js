@@ -3,14 +3,16 @@
  * pm-ask.js — Request register CLI for PM operator asks (askpm.jsonl).
  *
  * Subcommands:
- *   close <ask_id> --evidence <ref>   Dispose ask as closed; the ref must be an artifact dated NOT BEFORE the ask (G6 sample 1):
- *                                     `<abs repo>@<sha>` or a bare sha in the cwd repo (commit time), a fleet task/message ULID
- *                                     (creation time decoded from the ULID), or an existing absolute path (mtime). URLs and d-cards
- *                                     cannot be compared with the ask time and are refused.
- *   progress <ask_id> --task <ulid>   Dispose ask as tracked under a fleet task: `fleet task show` must succeed, its requester must be
- *                                     this PM seat and its creation time (ULID) must not precede the ask. Fleet timeout/unreadable -> allowed with a warning.
+ *   close <ask_id> --evidence <ref>   Dispose ask as closed. The ref is a 7–40 hex commit in the cwd repo, or a 26-char
+ *                                     task or message id. Its time must not precede the ask. A file path is always refused.
+ *   progress <ask_id> --task <ulid>   Bind the ask to an existing unclosed fleet task (`fleet task show`). Unreadable or already closed is refused.
+ *   answer <ask_id> [--reading <line>] [--status-question]
+ *                                     Dispose as a pure answer. A status question (keywords, or the flag) requires --reading.
+ *   duplicate <ask_id> --of <ask_id|ulid>
+ *                                     Dispose as a duplicate of an existing ask or fleet task.
  *   supersede <old_id> <new_id>       Dispose <old_id> as superseded by newer <new_id>
  *   list [--open] [--answers [--json]]         List asks (<= 30 lines, `id age first-60-chars`, `… N more`)
+ *   undisposed                        Print `未處置 ask 數為 N`
  *   overdue [--hours 24]              List open asks older than N hours (default 24, <= 30 lines)
  *   purge-injected [--drop-prefix <text>]... [--apply]  Remove injected/voided asks and paired rows
  *
@@ -32,7 +34,11 @@ const PREFIX_WINDOW_MS = 30 * 60 * 1000;
 const MIN_PREFIX_LEN = 8;
 const SHA_RE = /^[0-9a-f]{7,40}$/i;
 const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/i;
-const CARD_RE = /^d-[0-9a-f]{8}$/i;
+const CLOSED_TASK_STATES = new Set(['done', 'cancelled', 'canceled', 'declined', 'failed', 'closed', 'merged']);
+// 問現況：命中任一關鍵字，或呼叫端帶 --status-question，純回答就必須附 --reading。
+const STATUS_QUESTION_KEYWORDS = Object.freeze(['現況', '狀態', '進度', '讀數', '多少', '幾張', '幾筆', 'status', 'how many']);
+const STATUS_QUESTION_RE = new RegExp(STATUS_QUESTION_KEYWORDS.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'i');
+const EVIDENCE_HINT = '改用 7～40 位 hex 提交短碼、26 碼單號或訊息編號';
 
 function envFromProcess() {
   return {
@@ -46,15 +52,8 @@ function isValidUlid(v) {
   return typeof v === 'string' && ULID_RE.test(v);
 }
 
-function isValidHttpsUrl(ref) {
-  if (typeof ref !== 'string' || !/^https:\/\//i.test(ref)) return false;
-  if (/\s/.test(ref)) return false;
-  try {
-    const u = new URL(ref);
-    return u.protocol === 'https:' && typeof u.hostname === 'string' && u.hostname.length > 0;
-  } catch {
-    return false;
-  }
+function looksLikePath(ref) {
+  return typeof ref === 'string' && (path.isAbsolute(ref) || ref.startsWith('./') || ref.startsWith('../') || ref.includes('/') || ref.includes('\\'));
 }
 
 const ULID_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
@@ -67,7 +66,6 @@ function ulidTimeMs(id) {
 }
 
 const FLEET_SHOW_TIMEOUT_MS = 15000;
-const memberOfAddr = (a) => String(a || '').replace(/@.*$/, '').split('/').pop();
 
 /** `fleet task show <id> --json` via FLEET_BIN. { ok, task } | { ok:false, notFound } | { ok:false, unreadable, why } */
 function fleetShow(id) {
@@ -89,38 +87,30 @@ function gitCommitMs(repo, sha) {
 }
 
 /**
- * G6 sample 1: close evidence must be a re-derivable artifact dated not before the ask (never a self-report).
- * Returns null when accepted, else the refusal reason.
+ * Close evidence is a cwd commit (7–40 hex) or a 26-char task/message id, dated not before the ask.
+ * A file path is never evidence. Returns null when accepted, else the refusal reason.
  */
 function evidenceTimeRefusal(ref, askAtIso) {
+  if (looksLikePath(ref)) return `檔案路徑不收；${EVIDENCE_HINT}`;
   const askMs = Date.parse(askAtIso);
   if (!Number.isFinite(askMs)) return 'ask has no usable time';
-  const m = /^(\/.+)@([0-9a-f]{7,40})$/i.exec(ref);
   let ms;
-  if (m) ms = gitCommitMs(m[1], m[2]);
-  else if (SHA_RE.test(ref)) ms = gitCommitMs(process.cwd(), ref);
-  else if (isValidUlid(ref)) {
-    const shown = fleetShow(ref);
-    if (shown.notFound) return `fleet task/message ${ref} does not exist (${shown.why})`;
-    if (shown.unreadable) process.stderr.write(`pm-ask: fleet unreadable (${shown.why}); ${ref} not verified, using its ULID time\n`);
-    ms = ulidTimeMs(ref);
-  } else if (path.isAbsolute(ref) && fs.existsSync(ref) && fs.statSync(ref).isFile()) ms = fs.statSync(ref).mtimeMs;
-  else return `${CARD_RE.test(ref) ? 'a d-card' : 'a URL'} cannot be compared with the ask time; give <repo>@<sha>, a fleet task/message id or a path created after the ask`;
+  if (SHA_RE.test(ref)) ms = gitCommitMs(process.cwd(), ref);
+  else if (isValidUlid(ref)) ms = ulidTimeMs(ref);
+  else return EVIDENCE_HINT;
   if (!Number.isFinite(ms)) return 'the artifact cannot be read back (unknown sha / repo)';
   if (ms < askMs) return `the artifact predates the ask (${new Date(ms).toISOString()} < ${askAtIso})`;
   return null;
 }
 
 function isValidEvidence(ref) {
-  if (typeof ref === 'string' && /^\/.+@[0-9a-f]{7,40}$/i.test(ref)) return true;
-  if (typeof ref !== 'string' || ref === '') return false;
-  if (ref.trim() !== ref) return false;
-  if (SHA_RE.test(ref)) return true;
-  if (isValidUlid(ref)) return true;
-  if (CARD_RE.test(ref)) return true;
-  if (isValidHttpsUrl(ref)) return true;
-  if (path.isAbsolute(ref) && fs.existsSync(ref)) return true;
-  return false;
+  if (typeof ref !== 'string' || ref === '' || ref.trim() !== ref) return false;
+  if (looksLikePath(ref)) return false;
+  return SHA_RE.test(ref) || isValidUlid(ref);
+}
+
+function taskState(task) {
+  return String(task && (task.state || task.status) || '').trim().toLowerCase();
 }
 
 // Legacy rows before the first row carrying an ask_id are ignored by every pm-ask view.
@@ -161,7 +151,7 @@ function loadState(env) {
     } else if ((r.kind === 'reply' || r.kind === 'disposition') && typeof r.ask_id === 'string' && r.ask_id !== '') {
       // hooks/askpm-log.js writes the PM's answer as kind 'reply'; the older writer and hand-made rows use disposition + action 'reply'
       if (r.kind === 'reply') r = { ...r, action: 'reply' };
-      if (r.action === 'close' || r.action === 'progress' || r.action === 'supersede') {
+      if (r.action === 'close' || r.action === 'progress' || r.action === 'supersede' || r.action === 'answer' || r.action === 'duplicate') {
         disposed.add(r.ask_id);
       } else if (r.action === 'reply') {
         const list = repliesByAskId.get(r.ask_id) || [];
@@ -426,13 +416,16 @@ function usageError(msg) {
 function runCommand(argv, env = envFromProcess(), nowMs = Date.now()) {
   const cmd = argv[0];
   if (!cmd || cmd === '--help' || cmd === '-h') {
-    if (!cmd) throw usageError('pm-ask: missing subcommand (close|progress|supersede|list|overdue|where)');
+    if (!cmd) throw usageError('pm-ask: missing subcommand (close|progress|answer|duplicate|supersede|list|undisposed|overdue|where)');
     return [
       'Usage:',
-      '  pm-ask.js close <ask_id> --evidence <ref>',
+      '  pm-ask.js close <ask_id> --evidence <sha|26-char id>',
       '  pm-ask.js progress <ask_id> --task <ulid>',
+      '  pm-ask.js answer <ask_id> [--reading <line>] [--status-question]',
+      '  pm-ask.js duplicate <ask_id> --of <ask_id|ulid>',
       '  pm-ask.js supersede <old_id> <new_id>',
       '  pm-ask.js list [--open] [--answers]',
+      '  pm-ask.js undisposed',
       '  pm-ask.js overdue [--hours 24]',
       '  pm-ask.js purge-injected [--drop-prefix <text>]... [--apply]',
     ].join('\n');
@@ -460,7 +453,8 @@ function runCommand(argv, env = envFromProcess(), nowMs = Date.now()) {
     }
     if (!askId) throw usageError('pm-ask close: missing <ask_id>');
     if (!evidence) throw usageError('pm-ask close: missing --evidence <ref>');
-    if (!isValidEvidence(evidence)) throw usageError(`pm-ask close: invalid --evidence "${evidence}"`);
+    if (looksLikePath(evidence)) throw usageError(`pm-ask close: --evidence refused: 檔案路徑不收；${EVIDENCE_HINT}`);
+    if (!isValidEvidence(evidence)) throw usageError(`pm-ask close: invalid --evidence "${evidence}"; ${EVIDENCE_HINT}`);
     const { askById } = loadState(env);
     if (!askById.has(askId)) throw usageError(`pm-ask close: unknown ask_id ${askId}`);
     const evRefusal = evidenceTimeRefusal(evidence, askById.get(askId).row.at);
@@ -501,15 +495,9 @@ function runCommand(argv, env = envFromProcess(), nowMs = Date.now()) {
     if (!askById.has(askId)) throw usageError(`pm-ask progress: unknown ask_id ${askId}`);
     const shown = fleetShow(task);
     if (shown.notFound) throw usageError(`pm-ask progress: task ${task} does not exist (${shown.why})`);
-    if (shown.unreadable) process.stderr.write(`pm-ask progress: fleet unreadable (${shown.why}); task ${task} not verified\n`);
-    else {
-      const me = memberOfAddr(process.env.AUTOPILOT_FLEET_ADDRESS || process.env.FLEET_ADDRESS) || 'pm--claude';
-      const req = memberOfAddr(shown.task && (shown.task.requester_addr || shown.task.requester));
-      if (req !== me) throw usageError(`pm-ask progress: task ${task} requester is ${req || '?'}, not this PM seat (${me})`);
-      const askMs = Date.parse(askById.get(askId).row.at);
-      const madeMs = ulidTimeMs(task);
-      if (!(madeMs >= askMs)) throw usageError(`pm-ask progress: task ${task} was created before the ask (${new Date(madeMs).toISOString()} < ${askById.get(askId).row.at}); open a task for this ask`);
-    }
+    if (shown.unreadable) throw usageError(`pm-ask progress: fleet unreadable (${shown.why}); task ${task} 讀不到，未綁單`);
+    const st = taskState(shown.task);
+    if (CLOSED_TASK_STATES.has(st)) throw usageError(`pm-ask progress: task ${task} 已結（${st}）`);
     append(env, {
       schema: SCHEMA,
       kind: 'disposition',
@@ -519,6 +507,94 @@ function runCommand(argv, env = envFromProcess(), nowMs = Date.now()) {
       task,
     });
     return `progress ${askId} -> ${task}`;
+  }
+
+  if (cmd === 'answer') {
+    let askId = null;
+    let reading = null;
+    let statusQuestion = false;
+    for (let i = 0; i < rest.length; i += 1) {
+      const arg = rest[i];
+      if (arg === '--reading') {
+        if (i + 1 >= rest.length) throw usageError('pm-ask answer: --reading requires a value');
+        reading = rest[++i];
+      } else if (arg.startsWith('--reading=')) {
+        reading = arg.slice('--reading='.length);
+      } else if (arg === '--status-question') {
+        statusQuestion = true;
+      } else if (arg.startsWith('-')) {
+        throw usageError(`pm-ask answer: unknown option ${arg}`);
+      } else if (askId === null) {
+        askId = arg;
+      } else {
+        throw usageError(`pm-ask answer: unexpected argument ${arg}`);
+      }
+    }
+    if (!askId) throw usageError('pm-ask answer: missing <ask_id>');
+    const { askById } = loadState(env);
+    const entry = askById.get(askId);
+    if (!entry) throw usageError(`pm-ask answer: unknown ask_id ${askId}`);
+    const text = typeof entry.row.text === 'string' ? entry.row.text : '';
+    const needsReading = statusQuestion || STATUS_QUESTION_RE.test(text);
+    if (needsReading && (typeof reading !== 'string' || reading.trim() === '')) {
+      throw usageError('pm-ask answer: 問現況必須帶 --reading <讀數文字或指令輸出的一行>');
+    }
+    if (typeof reading === 'string' && /[\r\n]/.test(reading)) {
+      throw usageError('pm-ask answer: --reading 只能是一行');
+    }
+    append(env, {
+      schema: SCHEMA,
+      kind: 'disposition',
+      at: new Date().toISOString(),
+      ask_id: askId,
+      action: 'answer',
+      ...(typeof reading === 'string' && reading !== '' ? { reading } : {}),
+      ...(statusQuestion ? { status_question: true } : {}),
+    });
+    return `answered ${askId}`;
+  }
+
+  if (cmd === 'duplicate') {
+    let askId = null;
+    let ofId = null;
+    for (let i = 0; i < rest.length; i += 1) {
+      const arg = rest[i];
+      if (arg === '--of') {
+        if (i + 1 >= rest.length) throw usageError('pm-ask duplicate: --of requires a value');
+        ofId = rest[++i];
+      } else if (arg.startsWith('--of=')) {
+        ofId = arg.slice('--of='.length);
+      } else if (arg.startsWith('-')) {
+        throw usageError(`pm-ask duplicate: unknown option ${arg}`);
+      } else if (askId === null) {
+        askId = arg;
+      } else {
+        throw usageError(`pm-ask duplicate: unexpected argument ${arg}`);
+      }
+    }
+    if (!askId) throw usageError('pm-ask duplicate: missing <ask_id>');
+    if (!ofId) throw usageError('pm-ask duplicate: missing --of <ask_id|ulid>');
+    if (askId === ofId) throw usageError(`pm-ask duplicate: --of must differ from ${askId}`);
+    const { askById } = loadState(env);
+    if (!askById.has(askId)) throw usageError(`pm-ask duplicate: unknown ask_id ${askId}`);
+    if (askById.has(ofId)) {
+      /* existing ask */
+    } else if (isValidUlid(ofId)) {
+      const shown = fleetShow(ofId);
+      if (shown.notFound) throw usageError(`pm-ask duplicate: ${ofId} 不是已知的 ask，fleet 也沒有這張單（${shown.why}）`);
+      if (shown.unreadable) throw usageError(`pm-ask duplicate: fleet unreadable (${shown.why}); ${ofId} 讀不到`);
+    } else {
+      throw usageError('pm-ask duplicate: --of 要是 ask_id 或 26 碼單號');
+    }
+    append(env, {
+      schema: SCHEMA,
+      kind: 'disposition',
+      at: new Date().toISOString(),
+      ask_id: askId,
+      action: 'duplicate',
+      duplicate_of: ofId,
+    });
+    return `duplicate ${askId} -> ${ofId}`;
   }
 
   if (cmd === 'supersede') {
@@ -564,6 +640,14 @@ function runCommand(argv, env = envFromProcess(), nowMs = Date.now()) {
     }
     if (json && !answers) throw usageError('pm-ask list: --json needs --answers');
     return listOutput(env, { open: openOnly, answers, json, nowMs });
+  }
+
+  if (cmd === 'undisposed') {
+    if (rest.length) throw usageError(`pm-ask undisposed: unknown argument ${rest[0]}`);
+    const { asks, disposed } = loadState(env);
+    let n = 0;
+    for (const e of asks) if (!disposed.has(e.row.ask_id)) n += 1;
+    return `未處置 ask 數為 ${n}`;
   }
 
   if (cmd === 'where') {

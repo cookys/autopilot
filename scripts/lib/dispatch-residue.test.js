@@ -338,6 +338,103 @@ test('invalid run id fail-opens and stays inside the residue directory', () => {
   }
 });
 
+test('verify_failed with no new commits and a clean tree is removed as no_commits', () => {
+  const repo = initRepo();
+  const base = git(repo, ['rev-parse', 'HEAD']);
+  const wt = addWorktree(repo, 'fix/vf-clean');
+  const summary = closeout(repo, {
+    run: 'run-vf-clean', branch: 'fix/vf-clean', tip: base, worktree: wt,
+    outcome: 'verify_failed', 'integration-ref': 'develop', 'base-sha': base,
+  });
+  assert.equal(summary.worktree.kept, false);
+  assert.equal(fs.existsSync(wt), false);
+  assert.ok(summary.reasons.includes('no_commits'));
+});
+
+test('verify_failed with new commits keeps the worktree', () => {
+  const repo = initRepo();
+  const base = git(repo, ['rev-parse', 'HEAD']);
+  const wt = addWorktree(repo, 'fix/vf-commit');
+  const tip = commitFile(wt, 'keep.txt');
+  const summary = closeout(repo, {
+    run: 'run-vf-commit', branch: 'fix/vf-commit', tip, worktree: wt,
+    outcome: 'verify_failed', 'integration-ref': 'develop', 'base-sha': base,
+  });
+  assert.equal(summary.worktree.kept, true);
+  assert.equal(fs.existsSync(path.join(wt, 'keep.txt')), true);
+  assert.ok(summary.reasons.includes('verify_failed'));
+});
+
+test('verify_failed with no new commits but a dirty tree keeps the worktree', () => {
+  const repo = initRepo();
+  const base = git(repo, ['rev-parse', 'HEAD']);
+  const wt = addWorktree(repo, 'fix/vf-dirty');
+  const summary = closeout(repo, {
+    run: 'run-vf-dirty', branch: 'fix/vf-dirty', tip: base, worktree: wt,
+    outcome: 'verify_failed', 'integration-ref': 'develop', 'base-sha': base, dirty: 1,
+  });
+  assert.equal(summary.worktree.kept, true);
+  assert.equal(fs.existsSync(wt), true);
+  assert.ok(summary.reasons.includes('verify_failed'));
+});
+
+test('verify_failed with no new commits and no --base-sha keeps the worktree', () => {
+  const repo = initRepo();
+  const base = git(repo, ['rev-parse', 'HEAD']);
+  const wt = addWorktree(repo, 'fix/vf-nobase');
+  const summary = closeout(repo, {
+    run: 'run-vf-nobase', branch: 'fix/vf-nobase', tip: base, worktree: wt,
+    outcome: 'verify_failed', 'integration-ref': 'develop',
+  });
+  assert.equal(summary.worktree.kept, true);
+  assert.equal(fs.existsSync(wt), true);
+  assert.ok(summary.reasons.includes('verify_failed'));
+});
+
+test('verify_failed with an empty tip keeps a worktree whose HEAD has new commits', () => {
+  const repo = initRepo();
+  const base = git(repo, ['rev-parse', 'HEAD']);
+  const wt = addWorktree(repo, 'fix/vf-empty-tip');
+  commitFile(wt, 'keep.txt');
+  const summary = closeout(repo, {
+    run: 'run-vf-empty-tip', branch: 'fix/vf-empty-tip', tip: '', worktree: wt,
+    outcome: 'verify_failed', 'integration-ref': 'develop', 'base-sha': base,
+  });
+  assert.equal(summary.worktree.kept, true);
+  assert.equal(fs.existsSync(path.join(wt, 'keep.txt')), true);
+  assert.ok(summary.reasons.includes('verify_failed'));
+});
+
+test('verify_failed with a stale recorded_tip equal to base keeps a worktree whose HEAD has new commits', () => {
+  const repo = initRepo();
+  const base = git(repo, ['rev-parse', 'HEAD']);
+  const wt = addWorktree(repo, 'fix/vf-stale-tip');
+  closeout(repo, {
+    run: 'run-vf-stale-tip', branch: 'fix/vf-stale-tip', tip: base, worktree: wt,
+    outcome: 'verify_failed', 'integration-ref': 'develop',
+  });
+  commitFile(wt, 'keep.txt');
+  const summary = closeout(repo, {
+    run: 'run-vf-stale-tip', branch: 'fix/vf-stale-tip', tip: '', worktree: wt,
+    outcome: 'verify_failed', 'integration-ref': 'develop', 'base-sha': base,
+  });
+  assert.equal(summary.worktree.kept, true);
+  assert.equal(fs.existsSync(path.join(wt, 'keep.txt')), true);
+  assert.ok(summary.reasons.includes('verify_failed'));
+});
+
+test('verify_failed with an invalid base-sha does not remove the worktree', () => {
+  const repo = initRepo();
+  const wt = addWorktree(repo, 'fix/vf-badbase');
+  const summary = closeout(repo, {
+    run: 'run-vf-badbase', branch: 'fix/vf-badbase', tip: '', worktree: wt,
+    outcome: 'verify_failed', 'integration-ref': 'develop', 'base-sha': 'not-a-sha',
+  });
+  assert.equal(summary.worktree.kept, true);
+  assert.equal(fs.existsSync(wt), true);
+  assert.ok(summary.reasons.includes('verify_failed'));
+});
+
 test('dirty tree is kept', () => {
   const repo = initRepo();
   const wt = addWorktree(repo, 'fix/dirty');

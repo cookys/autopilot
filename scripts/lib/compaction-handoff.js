@@ -93,6 +93,73 @@ function unavailable(reason) { return `unavailable: ${clip(reason, 160)}`; }
 function msLeft(deadlineAt) { return Number.isFinite(deadlineAt) ? deadlineAt - Date.now() : Infinity; }
 function boundedTimeout(own, deadlineAt) { return Math.max(1, Math.min(own, Math.floor(msLeft(deadlineAt)))); }
 
+// Open-task rows that fit a byte budget. The counter goes down (a counter that adds keeps every
+// row that fits the original allowance). A previous "... N more" trailer is not a row.
+function selectOpenTaskLines(lines, byteBudget) {
+  const rows = (lines || []).filter((line) => /^\S+ \S+ /.test(line) && !/^\.\.\. \d+ more$/.test(line));
+  let remaining = Math.max(0, byteBudget);
+  const keep = [];
+  for (const line of rows) {
+    const need = Buffer.byteLength(line) + (keep.length ? 1 : 0);
+    if (need > remaining) break;
+    keep.push(line);
+    remaining -= need;
+  }
+  return { keep, omitted: rows.length - keep.length };
+}
+
+// First fit uses the reserved cap. After the fleet block is scaled to leave the model note
+// MODEL_ROOM_MIN, the list must use that tighter cap or it grows back into the note.
+function followupReservedCap(spec) {
+  if (!spec || !spec.scaled) return spec.reservedCap;
+  return Math.min(spec.reservedCap, spec.bodyCap - spec.tableReserve - spec.modelRoomMin - spec.fixed - spec.floorReserve);
+}
+
+// Remaining time of the handoff deadline. Never a fixed 10s. Zero or less means do not spawn.
+function followupTimeoutMs(deadlineAt) {
+  const left = msLeft(deadlineAt);
+  if (!Number.isFinite(left)) return HANDOFF_DEADLINE_MS;
+  return Math.floor(left);
+}
+
+function followupListAddon(deadlineAt, opts = {}) {
+  const timeoutMs = followupTimeoutMs(deadlineAt);
+  if (!(timeoutMs > 0)) return '### 未結清單\n讀取失敗：handoff deadline reached\n';
+  try {
+    const env = { ...(opts.env || process.env) };
+    if (!env.FLEET_BIN && env.AUTOPILOT_FLEET_BIN) env.FLEET_BIN = env.AUTOPILOT_FLEET_BIN;
+    const text = require('../followup-list.js').hookText({ env, timeoutMs });
+    const trimmed = String(text || '').replace(/\s*$/, '');
+    if (!trimmed) return '### 未結清單\n讀取失敗：empty\n';
+    return `### 未結清單\n${trimmed}\n`;
+  } catch (e) {
+    const reason = String(e && e.message || e).split('\n')[0].slice(0, 180);
+    return `### 未結清單\n讀取失敗：${reason}\n`;
+  }
+}
+
+function clipFollowup(addon, budget) {
+  if (!addon || budget <= 0) return '';
+  if (Buffer.byteLength(addon) <= budget) return addon;
+  const body = addon.replace(/\n$/, '').split('\n').slice(1);
+  const pack = (kept) => {
+    const omitted = body.length - kept.length;
+    const lines = ['### 未結清單', ...kept];
+    if (omitted > 0) lines.push(`其餘 ${omitted} 列：node scripts/followup-list.js`);
+    return `${lines.join('\n')}\n`;
+  };
+  let best = '';
+  let lo = 0;
+  let hi = body.length;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const t = pack(body.slice(0, mid));
+    if (Buffer.byteLength(t) <= budget) { best = t; lo = mid + 1; }
+    else hi = mid - 1;
+  }
+  return best;
+}
+
 // Cut whole lines to a byte cap; says how many lines went. Never splits a multi-byte character.
 function capLines(text, maxBytes) {
   const lines = String(text).split('\n');
@@ -1008,26 +1075,37 @@ function buildHandoff(opts = {}) {
   const pmSeat = safe(() => isPmSeat(deadlineAt, sessionId)) === true;
   const tableReserve = pmSeat ? Buffer.byteLength(`## ${TABLE_TITLE}\n`) + TABLE_CAP + 2 : 0; // known before the note is read
   const fleetRaw = safe(() => collectFleetState({ cwd: opts.cwd, sessionId, dirs, deadlineAt }));
-  let fleetText = typeof fleetRaw === 'string' ? fleetRaw : renderFleetState(fleetRaw, 1);
-  if (Buffer.byteLength(inboundText) + Buffer.byteLength(fleetText) > RESERVED_CAP && fleetRaw && typeof fleetRaw === 'object') {
-    const allowance = RESERVED_CAP - Buffer.byteLength(inboundText);
-    const p = fleetRaw.openPart;
-    if (p && p.rendered) {
-      const [pointer, ...bodyLines] = p.body.split('\n');
-      const rows = bodyLines.filter((line) => /^\S+ \S+ /.test(line));
-      p.body = pointer;
-      const baseBytes = Buffer.byteLength(renderFleetState(fleetRaw, 1));
-      let used = Math.max(0, allowance - baseBytes - 48);
-      const keep = [];
-      for (const line of rows) {
-        if (Buffer.byteLength(line) + (keep.length ? 1 : 0) > used) break;
-        keep.push(line); used += Buffer.byteLength(line) + 1;
+  let fleetScale = 1;
+  let fleetText = typeof fleetRaw === 'string' ? fleetRaw : renderFleetState(fleetRaw, fleetScale);
+  const openOriginal = (fleetRaw && typeof fleetRaw === 'object' && fleetRaw.openPart && typeof fleetRaw.openPart.body === 'string')
+    ? fleetRaw.openPart.body : null;
+  const listFull = (typeof fleetText === 'string' && fleetText.includes('## Fleet State')) ? followupListAddon(deadlineAt) : '';
+  const fitFleetReserved = (cap) => {
+    if (typeof fleetText !== 'string' || !fleetRaw || typeof fleetRaw !== 'object') return;
+    if (openOriginal != null && fleetRaw.openPart) fleetRaw.openPart.body = openOriginal;
+    const listMin = listFull ? Math.min(Buffer.byteLength(listFull), Buffer.byteLength('### 未結清單\n其餘 99 列：node scripts/followup-list.js\n')) : 0;
+    const renderedNow = () => renderFleetState(fleetRaw, fleetScale);
+    if (Buffer.byteLength(inboundText) + Buffer.byteLength(renderedNow()) + listMin > cap) {
+      const allowance = cap - Buffer.byteLength(inboundText) - listMin;
+      const p = fleetRaw.openPart;
+      if (p && p.rendered && openOriginal != null) {
+        const [pointer, ...bodyLines] = openOriginal.split('\n');
+        p.body = pointer;
+        const baseBytes = Buffer.byteLength(renderedNow());
+        const picked = selectOpenTaskLines(bodyLines, Math.max(0, allowance - baseBytes - 48));
+        p.body = [pointer, ...picked.keep, ...(picked.omitted ? [`... ${picked.omitted} more`] : [])].join('\n');
       }
-      const omitted = rows.length - keep.length;
-      p.body = [pointer, ...keep, ...(omitted ? [`... ${omitted} more`] : [])].join('\n');
     }
-    fleetText = safe(() => renderFleetState(fleetRaw, 1));
-  }
+    fleetText = safe(() => renderFleetState(fleetRaw, fleetScale));
+    if (!listFull || typeof fleetText !== 'string' || !fleetText.includes('## Fleet State')) return;
+    const base = fleetText.endsWith('\n') ? fleetText : `${fleetText}\n`;
+    const room = cap - Buffer.byteLength(inboundText) - Buffer.byteLength(base);
+    const clipped = clipFollowup(listFull, Math.max(0, room));
+    if (clipped) fleetText = base + clipped;
+  };
+  fitFleetReserved(followupReservedCap({
+    reservedCap: RESERVED_CAP, bodyCap: BODY_CAP, tableReserve, modelRoomMin: MODEL_ROOM_MIN, fixed: 0, floorReserve: 0, scaled: false,
+  }));
   const frame = (t) => Buffer.byteLength(`## ${t}\n\n\n`);
   // the "tail omitted" line (~115 bytes) is reserved too, so a full body never overshoots BODY_CAP
   const fixed = (opts.tail ? 120 : 0) + Buffer.byteLength(machine) + frame(modelTitle) + frame(titles.git) + frame(titles.dispatch) + frame(titles.marker);
@@ -1038,8 +1116,16 @@ function buildHandoff(opts = {}) {
   const floorReserve = () => Object.keys(titles).reduce((n, k) => n + Math.min(SECTION_FLOOR, Buffer.byteLength(render(k))), 0);
   const modelRoom = () => BODY_CAP - tableReserve - Buffer.byteLength(inboundText) - Buffer.byteLength(fleetText) - fixed - floorReserve();
   if (fleetText && modelRoom() < MODEL_ROOM_MIN && fleetRaw && typeof fleetRaw === 'object') {
-    const scale = Math.max(0.25, 1 - (MODEL_ROOM_MIN - modelRoom()) / Math.max(1, Buffer.byteLength(fleetText)));
-    fleetText = safe(() => renderFleetState(fleetRaw, scale));
+    fleetScale = Math.max(0.25, 1 - (MODEL_ROOM_MIN - modelRoom()) / Math.max(1, Buffer.byteLength(fleetText)));
+    fitFleetReserved(followupReservedCap({
+      reservedCap: RESERVED_CAP,
+      bodyCap: BODY_CAP,
+      tableReserve,
+      modelRoomMin: MODEL_ROOM_MIN,
+      fixed,
+      floorReserve: floorReserve(),
+      scaled: true,
+    }));
   }
   const bodyCap = BODY_CAP - tableReserve - Buffer.byteLength(inboundText) - Buffer.byteLength(fleetText); // reserved sections come off the top
   const othersLen = () => Object.keys(titles).reduce((n, k) => n + Buffer.byteLength(render(k)), 0);
@@ -1263,6 +1349,7 @@ function recordCompactionPoint(opts = {}) {
 
 module.exports = {
   buildHandoff, newestLedgerName, fleetStateSection, openTasksPart, openFleetTasksFile, OPEN_TASKS_BUDGET, fleetBinResolved, recordCoverage, coverageRecordFile, COVERAGE_ID_RE, gitSection, dispatchSection, markerLedgerSection, modelNoteSection, modelNotePath, handoffTableSection, slimForInjection, deferFleetToResume,
+  selectOpenTaskLines, followupReservedCap, followupTimeoutMs, followupListAddon,
   budgetWarning, readBudget, recordCompactionPoint, lastCompactBoundary, compactionPointsFile,
   AUTOCOMPACT_BUFFER_TOKENS, DEFAULT_GAP_TOKENS, DEFAULT_T2_TOKENS, BODY_CAP, SECTION_CAPS, INBOUND_BUDGET, inboundSection, HANDOFF_DEADLINE_MS,
 };

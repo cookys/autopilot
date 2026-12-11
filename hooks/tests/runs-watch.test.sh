@@ -473,6 +473,59 @@ eq "null" "$(cj "$RE" 'j.plus3')" "3 s after expiry (N = 5) still does not exit"
 eq "idle_exit" "$(cj "$RE" 'j.plus6')" "N s after expiry the watcher idle-exits"
 rm -f "$AHOME/session-mode/rearm.json"
 
+# --- stale unknown must not pin --idle-exit (fleet 01M9HHYB0Z) ---------------------------------------
+# RED before the bound: a single unknown row (no probe, old updated_at) kept idleSince null, so exit stayed null.
+cat > "$SB/stale-unknown.js" <<'JS'
+const R = process.argv[2];
+const { createWatcher } = require(`${R}/src/status/runs-watch.js`);
+const fs = require('fs');
+const path = require('path');
+const [key, cwd, ident, mode] = process.argv.slice(3);
+const t0 = Date.parse('2026-10-04T12:00:00Z');
+let t = t0;
+const base = { root_run_id: 'root-u', project: ident, phase: 'running', alive: null, probe_age_s: null, ended_at: null, final_status: null };
+let rows;
+if (mode === 'stale') {
+  rows = [{ ...base, run_id: 'old-unknown', updated_at: new Date(t0 - 120000).toISOString() }];
+} else if (mode === 'fresh') {
+  rows = null; // rebuilt each tick so updated_at tracks the clock
+} else if (mode === 'live') {
+  rows = [{ ...base, run_id: 'confirmed', alive: true, probe_age_s: 1, updated_at: new Date(t0 - 120000).toISOString() }];
+}
+const logFile = path.join(process.env.HOME, '.autopilot', 'review', key, 'live', 'watcher.log');
+try { fs.rmSync(logFile); } catch (_error) { /* none yet */ }
+const w = createWatcher({
+  key, cwd, now: () => t, interval: 1, idleExitS: 5,
+  collect: () => (mode === 'fresh' ? [{ ...base, run_id: 'fresh-unknown', updated_at: new Date(t).toISOString() }] : rows),
+});
+w.start();
+let exit = null;
+const steps = mode === 'fresh' || mode === 'live' ? 40 : 12;
+for (let i = 0; i < steps && !exit; i += 1) {
+  const r = w.tick();
+  if (r.exit) exit = r.exit;
+  t += 1000;
+}
+if (mode === 'fresh') {
+  t += 10 * 60 * 1000;
+  w.tick();
+}
+let held = [];
+try {
+  held = fs.readFileSync(logFile, 'utf8').split('\n').filter((line) => line.includes('idle held by'));
+} catch (_error) { held = []; }
+process.stdout.write(JSON.stringify({ exit, held }));
+JS
+rm -f "$LIVE/runs/$KEY_A.json"
+SU="$(wenv AUTOPILOT_COSTS_FILE="$SB/absent-costs.jsonl" "$NODE" "$SB/stale-unknown.js" "$REPO_ROOT" "$KEY_A" "$REPO_A" "$IDENT_A" stale)"
+eq "idle_exit" "$(cj "$SU" 'j.exit')" "one long-unknown run older than idle-exit: watcher returns idle_exit"
+SU="$(wenv AUTOPILOT_COSTS_FILE="$SB/absent-costs.jsonl" "$NODE" "$SB/stale-unknown.js" "$REPO_ROOT" "$KEY_A" "$REPO_A" "$IDENT_A" fresh)"
+eq "null" "$(cj "$SU" 'j.exit')" "an unknown run whose updated_at keeps moving still blocks idle-exit"
+eq "2" "$(cj "$SU" 'j.held.length')" "idle hold is logged once, then again after 10 minutes"
+eq "true" "$(cj "$SU" 'j.held.every(l=>l.includes("idle held by d (1)"))')" "hold log names reason d and the count"
+SU="$(wenv AUTOPILOT_COSTS_FILE="$SB/absent-costs.jsonl" "$NODE" "$SB/stale-unknown.js" "$REPO_ROOT" "$KEY_A" "$REPO_A" "$IDENT_A" live)"
+eq "null" "$(cj "$SU" 'j.exit')" "confirmed_live still blocks idle-exit even when updated_at is old"
+
 # --- open owner card holds the watcher (a plain session waiting on the owner fires no prompt / tool call) ---------------
 # RED with the openDecisionCount term removed from sessionLive: (a) expected 'none', got 'idle_exit'.
 cat > "$SB/card-hold.js" <<'JS'

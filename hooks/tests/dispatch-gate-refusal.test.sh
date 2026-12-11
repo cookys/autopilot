@@ -83,6 +83,18 @@ RROW="$(tail -n 1 "$REFUSALS")"
 assert_contains "$RROW" '"script":"dispatch-review"' "review refusal row names dispatch-review"
 assert_contains "$RROW" "\"fleet_task\":\"$TASK\"" "review refusal row carries fleet_task"
 
+# Author hits die_precondition when --model is omitted (cursor has no roster default).
+AUTHOR="$REPO_ROOT/scripts/dispatch-author.sh"
+ABEFORE="$(wc -l < "$REFUSALS")"
+AOUT="$(cd "$SBX" && "$AUTHOR" --runner cursor --prompt-file "$SPEC" </dev/null 2>"$TEST_TMP/author.err")"
+AEXIT=$?
+assert_eq "$AEXIT" "2" "author die_precondition exits 2"
+AAFTER="$(wc -l < "$REFUSALS")"
+assert_eq "$AAFTER" "$((ABEFORE + 1))" "author die_precondition appends one refusals row"
+AROW="$(tail -n 1 "$REFUSALS")"
+assert_contains "$AROW" '"script":"dispatch-author"' "author refusal row names dispatch-author"
+assert_contains "$AROW" "\"fleet_task\":\"$TASK\"" "author refusal row carries fleet_task"
+
 # The committed manifest writer appends dispatch_attr_fields, and that helper
 # emits fleet_task. A commit sha is passed only once final_status is known.
 LIB="$REPO_ROOT/scripts/lib/dispatch-lane.sh"

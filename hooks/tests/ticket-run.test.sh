@@ -13,7 +13,7 @@ for _i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
   unset "GIT_CONFIG_KEY_${_i}" "GIT_CONFIG_VALUE_${_i}"
 done
 unset _i
-export GIT_CONFIG_COUNT="${GIT_CONFIG_COUNT:-}"
+unset GIT_CONFIG_COUNT
 
 SCRIPT="$REPO_ROOT/scripts/ticket-run.sh"
 if [ ! -f "$SCRIPT" ]; then
@@ -48,6 +48,17 @@ case "$MODE" in
     SHA="$(git rev-parse HEAD)"
     printf '{"status":"committed","tip_verify":{"status":"pass","commit":"%s"},"commit":"%s"}\n' "$SHA" "$SHA"
     exit 0 ;;
+  committed_on_develop)
+    # Same commit, then leave the worktree on develop so step 3 must check the branch out.
+    cd "$TICKET_RUN_REPO" || exit 1
+    git checkout -q "$TICKET_RUN_BRANCH" 2>/dev/null
+    printf 'impl\n' > impl.txt
+    git add impl.txt
+    git commit -qm "impl: $TICKET_RUN_FLEET"
+    SHA="$(git rev-parse HEAD)"
+    git checkout -q develop
+    printf '{"status":"committed","tip_verify":{"status":"pass","commit":"%s"},"commit":"%s"}\n' "$SHA" "$SHA"
+    exit 0 ;;
   dirty)
     printf '{"status":"dirty","tip_verify":{"status":"pass"},"commit":null}\n'
     exit 1 ;;
@@ -77,7 +88,11 @@ EOF
 cat > "$FAKE_SUITES" <<'EOF'
 #!/usr/bin/env node
 const fs = require('fs');
+const { execSync } = require('child_process');
 fs.appendFileSync(process.env.TICKET_RUN_FAKE_ARGS_FILE, process.argv.slice(2).join('\n') + '\n');
+let show = 'ERR';
+try { show = execSync('git branch --show-current', { encoding: 'utf8' }).trim(); } catch (e) {}
+fs.appendFileSync(process.env.TICKET_RUN_FAKE_ARGS_FILE, 'SHOW_CURRENT=' + show + '\n');
 const mode = fs.readFileSync(process.env.TICKET_RUN_FAKE_MODE_DIR + '/suites', 'utf8').trim() || 'pass';
 process.exit(mode === 'fail' ? 1 : 0);
 EOF
@@ -266,5 +281,36 @@ assert_eq "$BEFORE_FEAT" "$(git -C "$WORK" rev-parse feat/ticket)" "dry-run did 
 assert_eq "$BEFORE_DEVELOP" "$(git -C "$WORK" rev-parse develop)" "dry-run did not move develop"
 assert_file_absent "$WORK/impl.txt" "dry-run ran no implementer"
 assert_contains "$TICKET_OUT" '"dry_run"' "state json says dry_run"
+
+# ---- 7. suites run on $BRANCH even when dispatch left the worktree on develop ----
+make_repo suites_branch
+printf 'committed_on_develop\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+STATE="$TEST_TMP/state-suites-branch.json"
+run_ticket "$WORK" "$STATE"
+assert_eq "$TICKET_RC" "0" "checkout-before-suites exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "checkout-before-suites still merges"
+# The stub records the branch it actually ran on. Dispatch left develop; ticket-run must
+# check feat/ticket out before affected-suites.
+FAKE_ARGS="$(cat "$TEST_TMP/fake-args.txt")"
+assert_contains "$FAKE_ARGS" "SHOW_CURRENT=feat/ticket" "suites ran on feat/ticket"
+TESTS_LOG_PATH="$(step_field "$TICKET_OUT" tests log)"
+assert_file_exists "$TESTS_LOG_PATH" "tests step records its log"
+assert_contains "$(cat "$TESTS_LOG_PATH")" "feat/ticket" "tests log contains the branch checkout"
+
+# ---- 8. a failing git call still writes the terminal JSON (no silent abort) ----
+make_repo git_fail
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+STATE="$TEST_TMP/state-git-fail.json"
+run_ticket "$WORK" "$STATE" --base refs/does-not-exist
+assert_eq "$TICKET_RC" "1" "unresolvable base exits 1"
+assert_file_exists "$STATE" "unresolvable base writes --out JSON"
+assert_eq "needs_fix" "$(jfield "$(cat "$STATE")" terminal)" "--out terminal is needs_fix"
+assert_eq "needs_fix" "$(jfield "$TICKET_OUT" terminal)" "stdout terminal matches --out"
+assert_eq "failed" "$(step_field "$TICKET_OUT" review status)" "review step status failed on git error"
 
 finalize_test

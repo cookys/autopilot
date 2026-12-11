@@ -19,8 +19,9 @@
 #              branch at repo-root, 40 hex). Diff file = base..tip. Verdict must be
 #              SHIP-AS-IS, else terminal needs_fix (review record path attached). No
 #              automatic re-dispatch.
-#   3. tests   node scripts/affected-suites.js --base <base> --fast --run in repo-root
-#              on the branch; non-zero exit → terminal red.
+#   3. tests   git checkout <branch> in repo-root (output appended to the tests log;
+#              checkout failure → terminal red), then node scripts/affected-suites.js
+#              --base <base> --fast --run; non-zero exit → terminal red.
 #   4. merge   checkout develop, pull --ff-only, git merge --no-ff <branch>; the message
 #              goes to a temp file exported as AUTOPILOT_MERGE_MESSAGE_FILE (title line,
 #              QC-Verdict: PASS (<review model> SHIP-AS-IS, <date>), Fleet-Task: <id>).
@@ -103,7 +104,9 @@ fi
 
 # ---- state JSON ----
 STATE_TMP="$(mktemp -t ticket-run-state-XXXXXX)"
-trap 'rm -f "$STATE_TMP"' EXIT
+DIFF_FILE=""
+MSG_FILE=""
+trap 'rm -f "$STATE_TMP" ${DIFF_FILE:+"$DIFF_FILE"} ${MSG_FILE:+"$MSG_FILE"}' EXIT
 
 json_escape() {
   node -e 'const s=process.argv[1]||"";process.stdout.write(JSON.stringify(s))' "$1"
@@ -190,10 +193,8 @@ impl_args=(--fleet-task "$FLEET_TASK" --branch "$BRANCH" --base "$BASE"
            --prompt-file "$BRIEF" --repo-root "$REPO_ROOT" --no-campaign)
 [ -n "$IMPL_RUNNER" ] && impl_args+=(--runner "$IMPL_RUNNER")
 [ -n "$IMPL_MODEL" ] && impl_args+=(--model "$IMPL_MODEL")
-set +e
 timeout "$TIMEOUT_IMPL" bash "$HETERO_SCRIPT" "${impl_args[@]}" >"$IMPL_LOG" 2>&1
 IMPL_RC=$?
-set -e
 IMPL_ENDED="$(now_iso)"
 # The rail prints exactly one result JSON object on stdout; take the LAST line that parses.
 IMPL_JSON="$(node -e '
@@ -229,31 +230,38 @@ fi
 # ---- step 2: review the branch tip ----
 REVIEW_LOG="$(mktemp -t ticket-run-review-XXXXXX.log)"
 REVIEW_STARTED="$(now_iso)"
-HEAD_SHA="$(git_t rev-parse "$BRANCH" 2>/dev/null)" || {
-  record_step "review" "error" "" "$REVIEW_LOG" "$REVIEW_STARTED" "$(now_iso)"
+fail_review_git() { # detail-json
+  record_step "review" "failed" "" "$REVIEW_LOG" "$REVIEW_STARTED" "$(now_iso)"
   record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"
   record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
-  finish "needs_fix" 1 '{"detail":"branch tip not resolvable at repo-root"}'
+  finish "needs_fix" 1 "$1"
 }
+HEAD_SHA="$(git_t rev-parse "$BRANCH" 2>/dev/null)" || \
+  fail_review_git '{"detail":"branch tip not resolvable at repo-root"}'
 if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-  HEAD_SHA="$(git_t rev-parse "$HEAD_SHA" 2>/dev/null)"
+  HEAD_SHA="$(git_t rev-parse "$HEAD_SHA" 2>/dev/null)" || \
+    fail_review_git '{"detail":"branch tip not resolvable at repo-root"}'
 fi
-BASE_SHA="$(git_t rev-parse "$BASE" 2>/dev/null)" || {
-  record_step "review" "error" "" "$REVIEW_LOG" "$REVIEW_STARTED" "$(now_iso)"
-  record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"
-  record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
-  finish "needs_fix" 1 '{"detail":"base ref not resolvable at repo-root"}'
-}
+if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+  fail_review_git '{"detail":"branch tip not resolvable at repo-root"}'
+fi
+BASE_SHA="$(git_t rev-parse "$BASE" 2>/dev/null)" || \
+  fail_review_git '{"detail":"base ref not resolvable at repo-root"}'
 DIFF_FILE="$(mktemp -t ticket-run-diff-XXXXXX.diff)"
 git_t diff "$BASE_SHA..$HEAD_SHA" >"$DIFF_FILE" 2>>"$REVIEW_LOG"
+DIFF_RC=$?
+if [ "$DIFF_RC" -ne 0 ]; then
+  fail_review_git "$(node -e '
+    const [rc] = process.argv.slice(1);
+    process.stdout.write(JSON.stringify({detail:{diff_rc:Number(rc),reason:"git diff failed"}}));
+  ' "$DIFF_RC")"
+fi
 
 review_args=(--diff-file "$DIFF_FILE" --head-sha "$HEAD_SHA")
 [ -n "$REVIEW_RUNNER" ] && review_args+=(--runner "$REVIEW_RUNNER")
 [ -n "$REVIEW_MODEL" ] && review_args+=(--model "$REVIEW_MODEL")
-set +e
 timeout "$TIMEOUT_REVIEW" bash "$REVIEW_SCRIPT" "${review_args[@]}" >"$REVIEW_LOG" 2>&1
 REVIEW_RC=$?
-set -e
 REVIEW_ENDED="$(now_iso)"
 REVIEW_JSON="$(node -e '
   const fs = require("fs");
@@ -281,10 +289,20 @@ fi
 # ---- step 3: affected suites ----
 TESTS_LOG="$(mktemp -t ticket-run-tests-XXXXXX.log)"
 TESTS_STARTED="$(now_iso)"
-set +e
-( cd "$REPO_ROOT" && timeout "$TIMEOUT_TESTS" node "$SUITES_SCRIPT" --base "$BASE" --fast --run ) >"$TESTS_LOG" 2>&1
+# Dispatch may leave the worktree on another branch. Suites must run on $BRANCH.
+git_t checkout "$BRANCH" >>"$TESTS_LOG" 2>&1
+CHECKOUT_RC=$?
+if [ "$CHECKOUT_RC" -ne 0 ]; then
+  TESTS_ENDED="$(now_iso)"
+  record_step "tests" "failed" "$HEAD_SHA" "$TESTS_LOG" "$TESTS_STARTED" "$TESTS_ENDED"
+  record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+  finish "red" 1 "$(node -e '
+    const [rc,log] = process.argv.slice(1);
+    process.stdout.write(JSON.stringify({detail:{checkout_rc:Number(rc),tests_log:log,reason:"git checkout branch failed"}}));
+  ' "$CHECKOUT_RC" "$TESTS_LOG")"
+fi
+( cd "$REPO_ROOT" && timeout "$TIMEOUT_TESTS" node "$SUITES_SCRIPT" --base "$BASE" --fast --run ) >>"$TESTS_LOG" 2>&1
 TESTS_RC=$?
-set -e
 TESTS_ENDED="$(now_iso)"
 record_step "tests" "$([ "$TESTS_RC" -eq 0 ] && echo ok || echo "rc=$TESTS_RC")" "$HEAD_SHA" "$TESTS_LOG" "$TESTS_STARTED" "$TESTS_ENDED"
 if [ "$TESTS_RC" -ne 0 ]; then
@@ -325,19 +343,23 @@ if [ "$merge_ok" -eq 1 ]; then
 fi
 if [ "$merge_ok" -eq 1 ]; then
   MERGE_SHA="$(git_t rev-parse HEAD 2>/dev/null)"
-  if [ "$NO_PUSH" -eq 0 ]; then
-    set +e
-    timeout "$TIMEOUT_GIT" git -C "$REPO_ROOT" push origin develop >>"$MERGE_LOG" 2>&1
-    PUSH_RC=$?
-    set -e
-    if [ "$PUSH_RC" -ne 0 ]; then
-      MERGE_ENDED="$(now_iso)"
-      record_step "merge" "push_failed" "$MERGE_SHA" "$MERGE_LOG" "$MERGE_STARTED" "$MERGE_ENDED"
-      finish "push_failed" 1 "$(node -e '
-        const [rc,log] = process.argv.slice(1);
-        process.stdout.write(JSON.stringify({detail:{push_rc:Number(rc),merge_log:log}}));
-      ' "$PUSH_RC" "$MERGE_LOG")"
-    fi
+  REV_RC=$?
+  if [ "$REV_RC" -ne 0 ] || [ -z "$MERGE_SHA" ]; then
+    merge_ok=0
+    MERGE_SHA=""
+    echo "ticket-run: git rev-parse HEAD failed rc=$REV_RC" >>"$MERGE_LOG"
+  fi
+fi
+if [ "$merge_ok" -eq 1 ] && [ "$NO_PUSH" -eq 0 ]; then
+  timeout "$TIMEOUT_GIT" git -C "$REPO_ROOT" push origin develop >>"$MERGE_LOG" 2>&1
+  PUSH_RC=$?
+  if [ "$PUSH_RC" -ne 0 ]; then
+    MERGE_ENDED="$(now_iso)"
+    record_step "merge" "push_failed" "$MERGE_SHA" "$MERGE_LOG" "$MERGE_STARTED" "$MERGE_ENDED"
+    finish "push_failed" 1 "$(node -e '
+      const [rc,log] = process.argv.slice(1);
+      process.stdout.write(JSON.stringify({detail:{push_rc:Number(rc),merge_log:log}}));
+    ' "$PUSH_RC" "$MERGE_LOG")"
   fi
 fi
 MERGE_ENDED="$(now_iso)"

@@ -8,9 +8,11 @@
 // block); its gate comes from the first shape that matches:
 //   1. PreToolUse:<Tool> hook error: <gate>: ...            -> the leading name right after "hook error: "
 //   2. hook error: [sh <...>/fleet-hook-run.sh <gate>] ...  -> the last bracketed path segment
-//   3. hook error: <free text> (<gate>) ...                 -> the last (... [a-z0-9-]+ ...) on the first line
+//   4. hook error: [node <...>/hooks/<gate>.js] ...         -> the hook file's basename (not post-tool-chain)
 //   5. a fixed message-prefix table (PREFIX_GATES) for gates whose text names no gate
 //   6. hook error: [node <...>/post-tool-chain.js ...]     -> "post-tool-chain" (the chain hides which gate)
+//   3. hook error: <free text> (<gate>) ...                 -> the last (... [a-z0-9-]+ ...) on the first line
+// (listed in evaluation order; the numbers are the RE_SHAPE names in the code)
 // A block with no extractable name is counted under "unknown".
 // retried_ok: within the SAME transcript file, a later tool_use of the same tool name inside the next
 // 3 tool_uses after the blocked call whose tool_result is is_error-not-true counts as one retried_ok
@@ -72,7 +74,8 @@ function extractGate(text) {
   }
   if (name === null) {
     const m4 = RE_SHAPE4.exec(text);
-    if (m4) name = m4[1];
+    // The chain hides which gate blocked: leave it to the prefix table (shape 5) and the chain label (shape 6).
+    if (m4 && m4[1] !== 'post-tool-chain') name = m4[1];
   }
   if (name === null) {
     const hit = PREFIX_GATES.find(([prefix]) => firstLine.includes(prefix));
@@ -256,11 +259,10 @@ function main(argv) {
   try {
     entries = fs.readdirSync(a.dir, { withFileTypes: true });
   } catch (e) {
-    if (e.code === 'ENOENT' || e.code === 'ENOTDIR') {
-      process.stderr.write('gate-block-stats: --dir is not a readable directory\n');
-      process.exit(3);
-    }
-    throw e;
+    // Any readdir failure (ENOENT, ENOTDIR, EACCES, EPERM...) exits 3 with a fixed message: an uncaught
+    // error would print the --dir path to stderr.
+    process.stderr.write(`gate-block-stats: --dir is not a readable directory (${String(e.code || 'error').replace(/[^A-Z]/g, '')})\n`);
+    process.exit(3);
   }
   const files = entries
     .filter((d) => d.isFile() && /\.jsonl$/.test(d.name))

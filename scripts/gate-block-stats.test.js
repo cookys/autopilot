@@ -249,3 +249,19 @@ test('a failed command (is_error true, no "hook error") is not a block', () => {
   const { stats } = analyzeTranscript(lines);
   assert.strictEqual(stats.size, 0);
 });
+
+test('an unreadable --dir exits 3 and stderr never carries the path', { skip: process.getuid && process.getuid() === 0 }, () => {
+  const locked = path.join(sandbox, 'locked-dir-xyz');
+  fs.mkdirSync(locked, { mode: 0o000 });
+  try {
+    const r = run(['--dir', locked]);
+    assert.strictEqual(r.status, 3);
+    assert.ok(!r.stderr.includes('locked-dir-xyz'), 'stderr leaks the --dir path');
+  } finally { fs.chmodSync(locked, 0o700); }
+});
+
+test('an argument-less post-tool-chain block still reaches the prefix table', () => {
+  const { extractGate } = require('./gate-block-stats.js');
+  assert.strictEqual(extractGate('PreToolUse:Bash hook error: [node /x/hooks/post-tool-chain.js]: 這個指令會印出秘密'), 'secret-print');
+  assert.strictEqual(extractGate('PreToolUse:Bash hook error: [node /x/hooks/post-tool-chain.js]: BLOCKED: other'), 'post-tool-chain');
+});

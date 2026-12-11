@@ -180,6 +180,26 @@ test('fleet failure leaves quota fields null, not 0', () => {
   }
 });
 
+test('fleet seen_at_ms becomes observed_at ISO; missing seen_at_ms is null', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eq-seen-'));
+  const fleet = path.join(dir, 'fleet.json');
+  const seenAtMs = 1796874138000;
+  fs.writeFileSync(fleet, JSON.stringify({
+    grok: { used_7d: 3, used_5h: 1, reset_at: null, seen_at_ms: seenAtMs },
+    kimi: { used_7d: 1, used_5h: 0, reset_at: null },
+  }));
+  const r = run(['--json', '--dir', dir, '--fleet-json', fleet]);
+  assert.equal(r.status, 0, r.stderr);
+  const rows = JSON.parse(r.stdout);
+  const grok = rows.find((row) => row.engine === 'grok');
+  const kimi = rows.find((row) => row.engine === 'kimi');
+  const local = rows.find((row) => row.engine === 'glm_local');
+  assert.equal(grok.observed_at, new Date(seenAtMs).toISOString());
+  assert.equal(grok.source, 'fleet seats --quota --json');
+  assert.equal(kimi.observed_at, null);
+  assert.equal(local.observed_at, null);
+});
+
 test('default output is a human table', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eq-text-'));
   const fleet = path.join(dir, 'empty.json');

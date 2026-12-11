@@ -73,6 +73,17 @@ G worktree add -q "$WT_OPEN" -b unmerged-own "$BASE"
 git -C "$WT_OPEN" -c user.email=t@t -c user.name=t commit -q --allow-empty -m own
 assert_eq "$(class_reason "$WT_OPEN" | cut -d'|' -f1)" "live" "unmerged branch with its own commit stays live"
 
+# Own commit fast-forwarded onto develop, no merge commit. This repo merges with
+# --no-ff; an ff-only update leaves no second-or-later parent equal to the branch
+# tip, so the 24h window still applies. Staying live is the accepted conservative result.
+WT_FFOWN="$TEST_TMP/wt-ff-own"
+FFBASE="$(G rev-parse HEAD)"
+G worktree add -q "$WT_FFOWN" -b ff-own "$FFBASE"
+git -C "$WT_FFOWN" -c user.email=t@t -c user.name=t commit -q --allow-empty -m own
+G merge -q --ff-only ff-own
+[ "$(G rev-parse HEAD)" = "$(git -C "$WT_FFOWN" rev-parse HEAD)" ] || fail "fixture: ff-only of own commit did not land on develop"
+assert_eq "$(class_reason "$WT_FFOWN" | cut -d'|' -f1)" "live" "own commit fast-forwarded into develop (no merge commit) stays live"
+
 # 5. synced onto a newer integration commit with no commit of its own stays inside the window
 # (pull/merge --ff-only, rebase, reset --hard). HEAD is no longer the creation SHA and is integrated,
 # but the reflog never records a commit this branch produced.

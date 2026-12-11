@@ -18,14 +18,16 @@ function env() {
 }
 const run = (e, r) => buildResumeBlock({ source: 'compact', session_id: 'sid-1' }, { env: e, runner: () => r });
 
-test('timeout after a good run: live read is unknown; cache is historical and not a successful resume', () => {
+// f549c55375 (fix/trunc-review4): a failed live read is unknown and the cache is never printed, so a closed task
+// cannot be re-dispatched from stale text.
+test('timeout after a good run: live read is unknown; the cached text is not printed', () => {
   const { dir, env: e } = env();
   try {
     assert.ok(run(e, ok).includes(ID));
     const out = run(e, timedOut);
     assert.match(out, /狀態未知/);
-    assert.ok(out.includes('快取') && out.includes('分鐘前'), out);
-    assert.ok(out.includes(ID), 'cached text may stay as historical context');
+    assert.ok(!out.includes('分鐘前'), out);
+    assert.ok(!out.includes(ID), out);
     assert.ok(!out.includes('<fleet-pm-resume'), out);
     assert.strictEqual(readMarker('sid-1', e).ok, false);
     assert.strictEqual(readMarker('sid-1', e).unknown, true);
@@ -72,7 +74,8 @@ test('a cache replay does not refresh the cache timestamp', () => {
     const old = JSON.parse(fs.readFileSync(p, 'utf8'));
     old.at -= 30 * 60000; fs.writeFileSync(p, JSON.stringify(old));
     const out = run(e, timedOut);
-    assert.ok(/3\d 分鐘前|30 分鐘前/.test(out), out);
+    assert.match(out, /狀態未知/);
+    assert.ok(!out.includes(ID), out);
     assert.strictEqual(JSON.parse(fs.readFileSync(p, 'utf8')).at, old.at);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

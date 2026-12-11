@@ -11,6 +11,25 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const SEL = path.join(__dirname, 'affected-suites.js');
+// Same EROFS guard as affected-suites.test.js: with TMPDIR stripped on a read-only /tmp host, os.tmpdir()
+// resolves to /tmp and every mkdtemp dies; when it is not writable, repoint TMPDIR at lib/big-tmp.js's
+// root, or at a scratch dir under the worktree when even that is unwritable. os.tmpdir() reads TMPDIR
+// live, so the order matters: env first, then mkdtemp.
+{
+  let writable = false;
+  try { fs.accessSync(os.tmpdir(), fs.constants.W_OK); writable = true; } catch { /* EROFS/EACCES */ }
+  if (!writable) {
+    const { bigTmpRoot } = require('./lib/big-tmp.js');
+    let root = bigTmpRoot();
+    if (root === os.tmpdir()) { // big-tmp fell through to the unwritable os.tmpdir()
+      root = fs.mkdtempSync(path.join(__dirname, '..', '.affected-fast-scratch-'));
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.mkdirSync(root, { mode: 0o700 });
+      process.on('exit', () => { try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* best effort */ } });
+    }
+    process.env.TMPDIR = root;
+  }
+}
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'fast-home-'));
 
 function gitEnv(dir) {

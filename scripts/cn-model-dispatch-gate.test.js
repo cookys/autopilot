@@ -336,3 +336,11 @@ test('(pm-c) the CLI refusal ends with one command that passes', () => fixture((
   const last = r.stderr.trim().split('\n').pop();
   assert.match(last, /^cn_model_dispatch_barred \S+ local_name_unresolved .* \| pass: AUTOPILOT_CN_LOCAL_BYPASS=<Fleet-Task id> <same command>/);
 }));
+test('(pm-d) the filter-ladder refusal also ends with one command that passes', () => fixture((root) => {
+  const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);
+  const config = path.join(root, 'config.json'); fs.writeFileSync(config, '{}');
+  const r = spawnSync(process.execPath, [path.join(__dirname, 'lib', 'cn-model-dispatch-gate.js'), 'filter-ladder', '--cwd', cwd, '--prompt-file', prompt, '--', 'qwen@cc-shim#qwen_local'],
+    { encoding: 'utf8', env: { ...process.env, HOME: root, AUTOPILOT_CONFIG: config, AUTOPILOT_CN_LOCAL_BYPASS: '', AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: '', AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN: '' } });
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr.trim().split('\n').pop(), /local_name_unresolved .* \| pass: AUTOPILOT_CN_LOCAL_BYPASS=/);
+}));

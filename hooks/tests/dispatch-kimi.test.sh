@@ -45,8 +45,9 @@ fi
 unset _cand
 KIMI_PRIVATE_RUNS="$(mktemp -d "$KIMI_PRIVATE_BASE/kimi-runs-XXXXXX")" \
   || { echo "FAIL [dispatch-kimi] cannot create the runs base under $KIMI_PRIVATE_BASE" >&2; exit 1; }
-export TMPDIR="$KIMI_PRIVATE_BASE/kimi-tmp-$$"
-mkdir -p "$TMPDIR"
+TMPDIR="$(mktemp -d "$KIMI_PRIVATE_BASE/kimi-tmp-XXXXXX")" \
+  || { echo "FAIL [dispatch-kimi] cannot create the scratch TMPDIR under $KIMI_PRIVATE_BASE" >&2; exit 1; }
+export TMPDIR
 # Chain lib.sh's EXIT trap: the runs base and the scratch TMPDIR may live outside TEST_TMP
 # (e.g. /dev/shm when the ambient chain is refused here); clean both up, then hand back to
 # the standard TEST_TMP cleanup.

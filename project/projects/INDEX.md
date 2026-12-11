@@ -640,3 +640,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-07-29 | [mission-convergence-portfolio](_archive/2026/07/2026-07-26-mission-convergence-portfolio/README.md) — bounded Mission/campaign authority、reviewer minimum-shippable portfolio、parser-valid no-finding proof、follow-up backlog admission、provider/worktree/task closeout contracts；本地合併 `c66349e`，remote publish 未宣稱。 | v2.34.0 |
 | 2026-12-11 | [t5-dispatch-preflight](../plans/2026-12-11-t5-dispatch-preflight.md) | active | — | [plan](../plans/2026-12-11-t5-dispatch-preflight.md) |
 | 2026-12-11 | [wasted-turns-refuse](../plans/2026-12-11-wasted-turns-refuse.md) | active | — | [plan](../plans/2026-12-11-wasted-turns-refuse.md) |
+| 2026-12-11 | [review-paths-supplier-preflight](../plans/2026-12-11-review-paths-supplier-preflight.md) | active | — | [plan](../plans/2026-12-11-review-paths-supplier-preflight.md) |

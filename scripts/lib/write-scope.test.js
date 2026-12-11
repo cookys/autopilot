@@ -224,3 +224,12 @@ test('CLI scope: prints the derived allowlist, empty when no SCOPE line', () => 
   assert.strictEqual(r2.status, 0, r2.stderr);
   assert.strictEqual(r2.stdout.trim(), '');
 });
+// The wrapper treats a non-zero `scope` exit as "scope unreadable" and refuses the commit
+// (fail closed), so an unreadable brief must exit non-zero, never print an empty scope.
+test('scope CLI exits non-zero on an unreadable brief (missing file or directory)', () => {
+  const missing = cli(['scope', '--brief', path.join(SANDBOX, 'no-such-brief.md')]);
+  assert.notStrictEqual(missing.status, 0);
+  assert.strictEqual(missing.stdout.trim(), '');
+  const dirBrief = cli(['scope', '--brief', SANDBOX]);
+  assert.notStrictEqual(dirBrief.status, 0);
+});

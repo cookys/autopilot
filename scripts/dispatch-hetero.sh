@@ -9732,10 +9732,14 @@ run_wrapper_write_scope_check() {
       WRITE_SCOPE_PATHS=(${_ws_clean[@]+"${_ws_clean[@]}"})
     elif [ -n "${PROMPT_FILE:-}" ] && [ -r "${PROMPT_FILE:-}" ]; then
       # Derive from the brief: one node call prints the comma-separated paths (empty
-      # stdout = no SCOPE line → no check). A failed parse here means "no scope", the
-      # same as no SCOPE line; the check itself still fails closed on any git problem.
+      # stdout = no SCOPE line → no check). A parser failure is not "no scope": the brief
+      # may declare one we could not read, so refuse the commit (fail closed).
       local _ws_scope="" _ws_ifs="$IFS"
-      _ws_scope="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE node "$SELF_DIR/lib/write-scope.js" scope --brief "$PROMPT_FILE" 2>/dev/null)" || _ws_scope=""
+      if ! _ws_scope="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE node "$SELF_DIR/lib/write-scope.js" scope --brief "$PROMPT_FILE" 2>/dev/null)"; then
+        WRAPPER_SCOPE_REJECTED=1
+        WRAPPER_SCOPE_ERROR="scope_violation: write scope could not be read from the brief; commit refused (fail closed), worktree kept"
+        return 1
+      fi
       if [ -n "$_ws_scope" ]; then
         IFS=',' read -r -a WRITE_SCOPE_PATHS <<< "$_ws_scope"
         IFS="$_ws_ifs"

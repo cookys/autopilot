@@ -165,7 +165,8 @@ function isUnknownRow(r, freshBound) {
   return true;
 }
 
-// Last activity of an unknown row: updated_at, else fact_at, else started_at, else the probe instant.
+// Last activity of an unknown row: updated_at, else fact_at, else started_at, else the probe instant of a run probed alive
+// (a dead or inconclusive probe is re-run every tick, so its instant is not activity — neon g1).
 // observed_at is excluded — an unprobed collect stamps it to "now" every tick, which would pin idle forever.
 // null when none of those fields is readable.
 function unknownActivityMs(r, nowMs) {
@@ -174,7 +175,7 @@ function unknownActivityMs(r, nowMs) {
     const ms = Date.parse(r && r[field]);
     if (Number.isFinite(ms) && (latest === null || ms > latest)) latest = ms;
   }
-  if (r && Number.isFinite(r.probe_age_s)) {
+  if (r && r.alive === true && Number.isFinite(r.probe_age_s)) {
     const ms = nowMs - r.probe_age_s * 1000;
     if (latest === null || ms > latest) latest = ms;
   }

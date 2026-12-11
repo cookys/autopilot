@@ -489,6 +489,8 @@ if (mode === 'stale') {
   rows = [{ ...base, run_id: 'old-unknown', updated_at: new Date(t0 - 120000).toISOString() }];
 } else if (mode === 'fresh') {
   rows = null; // rebuilt each tick so updated_at tracks the clock
+} else if (mode === 'deadprobe') {
+  rows = null; // re-probed dead every tick: probe_age_s stays 1 while updated_at is old
 } else if (mode === 'live') {
   rows = [{ ...base, run_id: 'confirmed', alive: true, probe_age_s: 1, updated_at: new Date(t0 - 120000).toISOString() }];
 }
@@ -496,7 +498,8 @@ const logFile = path.join(process.env.HOME, '.autopilot', 'review', key, 'live',
 try { fs.rmSync(logFile); } catch (_error) { /* none yet */ }
 const w = createWatcher({
   key, cwd, now: () => t, interval: 1, idleExitS: 5,
-  collect: () => (mode === 'fresh' ? [{ ...base, run_id: 'fresh-unknown', updated_at: new Date(t).toISOString() }] : rows),
+  collect: () => (mode === 'fresh' ? [{ ...base, run_id: 'fresh-unknown', updated_at: new Date(t).toISOString() }]
+    : mode === 'deadprobe' ? [{ ...base, run_id: 'dead-probe', alive: false, probe_age_s: 1, updated_at: new Date(t0 - 120000).toISOString() }] : rows),
 });
 w.start();
 let exit = null;
@@ -525,6 +528,8 @@ eq "2" "$(cj "$SU" 'j.held.length')" "idle hold is logged once, then again after
 eq "true" "$(cj "$SU" 'j.held.every(l=>l.includes("idle held by d (1)"))')" "hold log names reason d and the count"
 SU="$(wenv AUTOPILOT_COSTS_FILE="$SB/absent-costs.jsonl" "$NODE" "$SB/stale-unknown.js" "$REPO_ROOT" "$KEY_A" "$REPO_A" "$IDENT_A" live)"
 eq "null" "$(cj "$SU" 'j.exit')" "confirmed_live still blocks idle-exit even when updated_at is old"
+SU="$(wenv AUTOPILOT_COSTS_FILE="$SB/absent-costs.jsonl" "$NODE" "$SB/stale-unknown.js" "$REPO_ROOT" "$KEY_A" "$REPO_A" "$IDENT_A" deadprobe)"
+eq "idle_exit" "$(cj "$SU" 'j.exit')" "a run re-probed dead every tick (old updated_at) does not pin idle-exit"
 
 # --- open owner card holds the watcher (a plain session waiting on the owner fires no prompt / tool call) ---------------
 # RED with the openDecisionCount term removed from sessionLive: (a) expected 'none', got 'idle_exit'.

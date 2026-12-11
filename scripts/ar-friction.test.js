@@ -807,3 +807,41 @@ test('N9 mutation: ar-friction.js invalid layer no longer returns before spawn',
     fx.cleanup();
   }
 });
+
+// 01M9CZ29HP: findRepeat must give the same answer as the old string-join search, and finish on a long window.
+function findRepeatReference(calls) {
+  const sig = calls.map((c) => `${c.name}\0${c.norm}`);
+  let best = null;
+  const maxN = Math.floor(sig.length / 2);
+  for (let n = 3; n <= maxN; n += 1) {
+    for (let i = 0; i + n <= sig.length; i += 1) {
+      const needle = sig.slice(i, i + n).join('\n');
+      for (let j = i + n; j + n <= sig.length; j += 1) {
+        if (sig.slice(j, j + n).join('\n') !== needle) continue;
+        if (!best || j < best.j || (j === best.j && n > best.n)) best = { j, n };
+      }
+    }
+  }
+  return best;
+}
+
+test('findRepeat matches the reference search on random call sequences', () => {
+  const { findRepeat } = require('./ar-friction');
+  let seed = 7;
+  const rnd = (k) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % k; };
+  for (let round = 0; round < 400; round += 1) {
+    const len = rnd(28);
+    const alphabet = 1 + rnd(4);
+    const calls = Array.from({ length: len }, () => ({ name: 'Bash', norm: `c${rnd(alphabet)}` }));
+    assert.deepEqual(findRepeat(calls), findRepeatReference(calls), JSON.stringify(calls.map((c) => c.norm)));
+  }
+});
+
+test('findRepeat finishes on a 4000-call window', () => {
+  const { findRepeat } = require('./ar-friction');
+  const calls = Array.from({ length: 4000 }, (_, k) => ({ name: 'Bash', norm: `c${k % 7}` }));
+  const t0 = Date.now();
+  const got = findRepeat(calls);
+  assert.deepEqual(got, { j: 7, n: 7 });
+  assert.ok(Date.now() - t0 < 5000, `took ${Date.now() - t0}ms`);
+});

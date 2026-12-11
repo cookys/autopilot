@@ -73,6 +73,24 @@ G worktree add -q "$WT_OPEN" -b unmerged-own "$BASE"
 git -C "$WT_OPEN" -c user.email=t@t -c user.name=t commit -q --allow-empty -m own
 assert_eq "$(class_reason "$WT_OPEN" | cut -d'|' -f1)" "live" "unmerged branch with its own commit stays live"
 
+# 5. synced onto a newer integration commit with no commit of its own stays inside the window
+# (pull/merge --ff-only, rebase, reset --hard). HEAD is no longer the creation SHA and is integrated,
+# but the reflog never records a commit this branch produced.
+G commit -q --allow-empty -m 'integration moves'
+NEW="$(G rev-parse HEAD)"
+WT_FF="$TEST_TMP/wt-ff-sync"
+G worktree add -q "$WT_FF" -b ff-sync "$BASE"
+git -C "$WT_FF" -c user.email=t@t -c user.name=t merge -q --ff-only "$NEW"
+assert_eq "$(class_reason "$WT_FF" | cut -d'|' -f1)" "live" "fast-forward onto a newer integration commit without an own commit stays live"
+WT_RB="$TEST_TMP/wt-rebase-sync"
+G worktree add -q "$WT_RB" -b rebase-sync "$BASE"
+git -C "$WT_RB" -c user.email=t@t -c user.name=t rebase -q "$NEW"
+assert_eq "$(class_reason "$WT_RB" | cut -d'|' -f1)" "live" "rebase onto a newer integration commit without an own commit stays live"
+WT_RS="$TEST_TMP/wt-reset-sync"
+G worktree add -q "$WT_RS" -b reset-sync "$BASE"
+git -C "$WT_RS" -c user.email=t@t -c user.name=t reset -q --hard "$NEW"
+assert_eq "$(class_reason "$WT_RS" | cut -d'|' -f1)" "live" "reset --hard onto a newer integration commit without an own commit stays live"
+
 # 4. merged but lock held → live because of the lock
 exec 8>"$WT_MERGED/.autopilot-worktree.lock"
 flock -n 8

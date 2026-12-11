@@ -424,20 +424,48 @@ function recentActivityMs(repo, p, branch) {
   return stamps.length ? Math.max(...stamps) : null;
 }
 
-// Oldest reflog line is the branch creation point. Missing or unreadable reflog does not qualify.
-function branchCreationSha(repo, branch) {
-  const r = git(repo, ['reflog', 'show', '--format=%H', `refs/heads/${branch}`]);
+// One reflog read. Oldest SHA is the branch creation point. Subjects distinguish a commit
+// this branch produced from a base sync (ff, reset, rebase onto a newer integration commit).
+// Missing or unreadable reflog does not qualify.
+function branchReflog(repo, branch) {
+  const r = git(repo, ['reflog', 'show', '--format=%H%x09%gs', `refs/heads/${branch}`]);
   if (!r.ok || !r.out) return null;
-  const lines = r.out.split('\n').filter(Boolean);
-  return lines.length ? lines[lines.length - 1] : null;
+  const entries = [];
+  for (const line of r.out.split('\n')) {
+    if (!line) continue;
+    const tab = line.indexOf('\t');
+    entries.push({ sha: tab < 0 ? line : line.slice(0, tab), subject: tab < 0 ? '' : line.slice(tab + 1) });
+  }
+  return entries.length ? entries : null;
+}
+
+// commit / cherry-pick / revert / am, or a non-ff merge that recorded a merge commit.
+// Fast-forward and rebase/reset moves do not count.
+function reflogProducedOwnCommit(entries) {
+  return entries.some((e) => {
+    const s = e.subject;
+    if (/^(commit|cherry-pick|revert|am)(\s|:|\(|$)/.test(s)) return true;
+    if (/^(merge|pull)\b/.test(s) && /Merge made by/.test(s) && !/Fast-forward/.test(s)) return true;
+    return false;
+  });
+}
+
+function newestReflogIsBaseSync(subject) {
+  return /^reset:/.test(subject) || /Fast-forward/.test(subject);
 }
 
 // A branch that produced its own commit and is already in the integration ref is not the
 // 2026-10-16 shape (clean, HEAD still the creation point). It skips the 24h window.
+// Moving HEAD onto a newer integration commit (ff-only, rebase, reset --hard) does not.
 function mergedBranchSkipsRecent(repo, wt, integrationSha) {
   if (!wt.branch || !wt.head) return { skip: false, verdict: undefined };
-  const created = branchCreationSha(repo, wt.branch);
+  const entries = branchReflog(repo, wt.branch);
+  if (!entries) return { skip: false, verdict: undefined };
+  const created = entries[entries.length - 1].sha;
   if (!created || wt.head === created) return { skip: false, verdict: undefined };
+  if (!reflogProducedOwnCommit(entries) || newestReflogIsBaseSync(entries[0].subject)) {
+    return { skip: false, verdict: undefined };
+  }
   const verdict = isIntegrated(repo, wt.head, integrationSha);
   return { skip: !!(verdict && verdict.integrated === true), verdict };
 }
@@ -466,8 +494,9 @@ function classifyWorktrees(repo, mainPath, integrationSha) {
     const lines = st.out ? st.out.split('\n').filter((l) => l && !/^\?\? \.autopilot-worktree(\.lock)?$/.test(l)) : [];
     row.dirty_lines = lines.length;
     if (lines.length > 0) { row.class = 'dirty'; row.reason += `${lines.length} uncommitted path(s)`; rows.push(row); continue; }
-    const merged = mergedBranchSkipsRecent(repo, wt, integrationSha);
     const rh = recentActivityHours();
+    // Window already off: do not spawn reflog or claim the recent-activity skip.
+    const merged = rh > 0 ? mergedBranchSkipsRecent(repo, wt, integrationSha) : { skip: false, verdict: undefined };
     if (!merged.skip && rh > 0) {
       const last = recentActivityMs(repo, p, wt.branch);
       if (last !== null && now - last < rh * 3600 * 1000) { row.class = 'live'; row.reason += `${row.reason ? '; ' : ''}recent activity (under ${rh}h): in use, not a leftover`; rows.push(row); continue; }

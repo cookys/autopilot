@@ -10432,7 +10432,8 @@ classify_outcome() {
   if [ "${OUTCOME_STATUS:-}" = "engine_unavailable" ] && [ "${LOCAL_RUNNER:-0}" -eq 1 ]; then
     _unavail_parsed="$(node "$SELF_DIR/lib/local-unavailable-reason.js" --log "${LOG:-}" --envelope "${CCSHIM_ENVELOPE:-}" --status "${PROVIDER_ERROR_STATUS:-}" 2>/dev/null || true)"
     ENGINE_UNAVAIL_REASON="$(printf '%s\n' "$_unavail_parsed" | sed -n '1p')"
-    ENGINE_UNAVAIL_DETAIL="$(printf '%s\n' "$_unavail_parsed" | sed -n '2p')"
+    # One detail field. Join any extra lines so a newline in the helper cannot drop the tail.
+    ENGINE_UNAVAIL_DETAIL="$(printf '%s\n' "$_unavail_parsed" | awk 'NR>1 { printf "%s%s", sep, $0; sep=" " }')"
     unset _unavail_parsed
   fi
   release_local_lease

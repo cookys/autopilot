@@ -4,7 +4,7 @@
 # suite-timeout-secs: 180
 . "$(dirname "$0")/lib/dispatch-hetero-prelude.sh"
 
-unset AUTOPILOT_LANE AUTOPILOT_LOCAL_GATEWAY_HOSTS AUTOPILOT_CONFIG 2>/dev/null || true
+unset AUTOPILOT_LANE AUTOPILOT_LOCAL_GATEWAY_HOSTS AUTOPILOT_CONFIG FLEET_BIN AUTOPILOT_FLEET_BIN 2>/dev/null || true
 mkdir -p "$TEST_TMP/no-gw-tokens" "$TEST_TMP/local-wts" "$TEST_TMP/local-runs" "$TEST_TMP/bin"
 # User namespaces are blocked here. This bwrap drops bind flags and runs the command.
 LANE_RUNS="$TEST_TMP/local-runs"
@@ -23,6 +23,12 @@ printf '%s\n' "bwrap stub found no command" >&2
 exit 2
 EOF
 chmod +x "$TEST_TMP/bin/bwrap"
+# Host fleet must not supply the lane. fleet-cli / exit 1 both fall back to autopilot.
+cat > "$TEST_TMP/bin/fleet" <<'EOF'
+#!/bin/sh
+exit 1
+EOF
+chmod +x "$TEST_TMP/bin/fleet"
 export AUTOPILOT_GATEWAY_TOKEN_DIR="$TEST_TMP/no-gw-tokens"
 export ENGINE_CAPABILITY_DIR="$TEST_TMP/engine-capability-lane"
 mkdir -p "$ENGINE_CAPABILITY_DIR"
@@ -61,6 +67,30 @@ git -c user.name=fixture -c user.email=fixture commit -q -m "lane auth probe"
 printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
 EOF
 chmod +x "$TEST_TMP/bin/claude"
+
+# Classifier contract, before any dispatch. These stay red until the 429 line is scoped.
+REASON_JS="$REPO_ROOT/scripts/lib/local-unavailable-reason.js"
+: > "$TEST_TMP/empty-env.txt"
+printf '%s\n' 'note: context limit is configured' > "$TEST_TMP/limit-log.txt"
+printf '%s\n' 'connect ECONNREFUSED 127.0.0.1' > "$TEST_TMP/down-env.txt"
+OUT="$(node "$REASON_JS" --log "$TEST_TMP/limit-log.txt" --envelope "$TEST_TMP/down-env.txt" --status 502)"
+assert_eq "$(printf '%s\n' "$OUT" | sed -n '1p')" "engine_down" "5xx envelope wins over a log line that says limit"
+printf '%s\n' 'earlier 額度 mention in the agent log' > "$TEST_TMP/quota-word-log.txt"
+printf '%s\n' 'Request rejected (429): upstream closed' > "$TEST_TMP/closed-env.txt"
+OUT="$(node "$REASON_JS" --log "$TEST_TMP/quota-word-log.txt" --envelope "$TEST_TMP/closed-env.txt" --status "")"
+assert_eq "$(printf '%s\n' "$OUT" | sed -n '1p')" "engine_down" "non-quota 429 envelope is engine_down"
+assert_not_contains "$OUT" "quota_exhausted" "agent-log quota words do not override the envelope"
+printf '%s\n' 'HTTP 500 upstream' 'hint: raise the limit' > "$TEST_TMP/five.txt"
+OUT="$(node "$REASON_JS" --log "$TEST_TMP/five.txt" --envelope "$TEST_TMP/empty-env.txt" --status 500)"
+assert_eq "$(printf '%s\n' "$OUT" | sed -n '1p')" "engine_down" "5xx whose log says limit is engine_down"
+printf '%s\n' '2020-01-01 00:00 worker noted a token limit' 'Request rejected (429): 身分 seat-dev 每日額度已滿（上限 2000000 tokens，額度 2026-12-12 00:00 重置）' > "$TEST_TMP/quota-log.txt"
+OUT="$(node "$REASON_JS" --log "$TEST_TMP/quota-log.txt" --envelope "$TEST_TMP/empty-env.txt" --status "")"
+assert_eq "$(printf '%s\n' "$OUT" | sed -n '1p')" "quota_exhausted" "429 quota line is quota_exhausted"
+DETAIL="$(printf '%s\n' "$OUT" | sed -n '2p')"
+assert_contains "$DETAIL" "seat-dev" "detail identity comes from the quota line"
+assert_contains "$DETAIL" "2026-12-12 00:00" "detail reset time comes from the quota line"
+assert_not_contains "$DETAIL" "2020-01-01" "detail ignores an earlier timestamp"
+assert_eq "$(printf '%s\n' "$OUT" | grep -c .)" "2" "quota detail stays on one line"
 
 run_local() {
   local branch="$1"

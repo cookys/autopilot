@@ -7,7 +7,7 @@
   "properties": {
     "status": {
       "type": "string",
-      "enum": ["reviewed", "no_verdict", "precondition_failed"]
+      "enum": ["reviewed", "no_verdict", "precondition_failed", "refused"]
     },
     "runner": {
       "type": "string"

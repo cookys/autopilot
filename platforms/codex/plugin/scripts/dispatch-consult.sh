@@ -20,6 +20,7 @@
 # USAGE:
 #   scripts/dispatch-consult.sh --question-file <path> --artifact <path> [--artifact <path> ...]
 #       [--repo-root <path>] [--timeout <dur>] [--dispatch-author-bin <path>]
+#       [--lane <name>] [--base-url <url>]
 #       [--ladder-receipt <ledger.jsonl> --ladder-terms a,b,c --ladder-unknown-type how|why|whether
 #        [--ladder-signals S1,S4] [--ladder-work-unit <id>] [--ladder-round <n>]]
 #
@@ -62,6 +63,12 @@
 #                       cwd-relative config lookup.
 #   --timeout           forwarded to dispatch-author.sh (default:
 #                       $AUTOPILOT_CONSULT_TIMEOUT or 5m).
+#   --lane              spend lane (else $AUTOPILOT_REVIEW_LANE, else the caller repo's
+#                       origin lane, same inference as dispatch-hetero.sh check-lane).
+#                       supplier-preflight runs before dispatch-author.sh; a refusal is
+#                       status refused, reason supplier_preflight, exit 3.
+#   --base-url          remote supplier URL passed to that preflight (else the seat
+#                       endpoint's resolved base_url, when it has one).
 #   --dispatch-author-bin / AUTOPILOT_DISPATCH_AUTHOR_BIN  TEST SEAM ONLY:
 #                       overrides the dispatch-author.sh binary invoked for
 #                       transport (default: the sibling
@@ -79,7 +86,7 @@
 #
 # OUTPUT: one JSON object on stdout:
 #   { "role": "consult", "status": "advised|switch_off|qualification_failed|
-#       blind_evidence_violation|vision_refused|transport_failed|protocol_violation|verdict_rejected|engine_unavailable",
+#       blind_evidence_violation|vision_refused|transport_failed|protocol_violation|verdict_rejected|engine_unavailable|refused",
 #     "engine": "...", "runner": "...", "effort": "...", "endpoint": "..."|null,
 #     "response": <frozen consult schema>|null, "error": "..."|null }
 #   plus leading "same_family_opinion": true|false and "opinion_label". true when the consult seat is
@@ -113,6 +120,8 @@ declare -a ARTIFACTS=()
 REPO_ROOT="$PWD"
 TIMEOUT="${AUTOPILOT_CONSULT_TIMEOUT:-5m}"
 AUTHOR_BIN="${AUTOPILOT_DISPATCH_AUTHOR_BIN:-$SCRIPT_DIR/dispatch-author.sh}"
+CONSULT_LANE=""
+CONSULT_BASE_URL=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -121,6 +130,8 @@ while [ $# -gt 0 ]; do
     --repo-root) [ $# -ge 2 ] || { echo "dispatch-consult: missing value for $1" >&2; exit 2; }; REPO_ROOT="$2"; shift 2 ;;
     --timeout) [ $# -ge 2 ] || { echo "dispatch-consult: missing value for $1" >&2; exit 2; }; TIMEOUT="$2"; shift 2 ;;
     --dispatch-author-bin) [ $# -ge 2 ] || { echo "dispatch-consult: missing value for $1" >&2; exit 2; }; AUTHOR_BIN="$2"; shift 2 ;;
+    --lane) { [ $# -ge 2 ] && [ -n "${2//[[:space:]]/}" ]; } || { echo "dispatch-consult: --lane requires a non-empty value" >&2; exit 2; }; CONSULT_LANE="${2#"${2%%[![:space:]]*}"}"; CONSULT_LANE="${CONSULT_LANE%"${CONSULT_LANE##*[![:space:]]}"}"; shift 2 ;;
+    --base-url) [ $# -ge 2 ] || { echo "dispatch-consult: missing value for $1" >&2; exit 2; }; CONSULT_BASE_URL="$2"; shift 2 ;;
     -h|--help) sed -n '2,50p' "$0"; exit 0 ;;
     --ladder-receipt) [ $# -ge 2 ] || die_usage "missing value for --ladder-receipt"; LADDER_RECEIPT="$2"; shift 2 ;;
     --ladder-terms) [ $# -ge 2 ] || die_usage "missing value for --ladder-terms"; LADDER_TERMS="$2"; shift 2 ;;
@@ -197,9 +208,13 @@ emit() {
     sf_label="同家族意見 (same_family_opinion): consult 席位屬 Claude 家族,結果僅供參考,不算審查席位"
     printf '%s\n' "$sf_label" >&2
   fi
-  _cs_json="$(printf '{ "same_family_opinion": %s, "opinion_label": "%s", "role": "consult", "status": "%s", "engine": "%s", "runner": "%s", "effort": "%s", "endpoint": %s, "response": %s, "error": %s%s }' \
+  local _sp_fields=""
+  if [ "$status" = "refused" ]; then
+    _sp_fields="$(printf ', "reason": "supplier_preflight", "step": "%s"' "$(json_escape "${REVIEW_SUPPLIER_STEP:-supplier}")")"
+  fi
+  _cs_json="$(printf '{ "same_family_opinion": %s, "opinion_label": "%s", "role": "consult", "status": "%s", "engine": "%s", "runner": "%s", "effort": "%s", "endpoint": %s, "response": %s, "error": %s%s%s }' \
     "$sf_json" "$(json_escape "$sf_label")" "$(json_escape "$status")" "$(json_escape "$engine")" "$(json_escape "$runner")" "$(json_escape "$effort")" \
-    "$endpoint_json" "$response_json" "$error_json" "$probe_fields")"
+    "$endpoint_json" "$response_json" "$error_json" "$_sp_fields" "$probe_fields")"
   printf '%s\n' "$_cs_json"
   # dispatch_usage/1 ledger row: only for a run that reached the transport (dispatch-author.sh is told not to write its own).
   # After a cloud-fallback the row names the REQUESTED seat and records the served seat and the fallback.
@@ -413,6 +428,16 @@ _vg_msg="$(node "$SCRIPT_DIR/lib/vision-guard.js" "${_vg_args[@]}" 2>&1 >/dev/nu
   echo "dispatch-consult: ${_vg_msg:-vision-guard refused an image for engine ${CONSULT_RUNNER}/${CONSULT_ENGINE} file ${QUESTION_FILE}}" >&2
   emit "vision_refused" "$CONSULT_ENGINE" "$CONSULT_RUNNER" "$CONSULT_EFFORT" "$CONSULT_ENDPOINT" "" "${_vg_msg:-vision-guard refused an image for engine ${CONSULT_RUNNER}/${CONSULT_ENGINE} file ${QUESTION_FILE}}" 2
 }
+
+# supplier-preflight before dispatch-author.sh spends anything.
+if [ -z "$CONSULT_BASE_URL" ] && [ -n "${CONSULT_ENDPOINT:-}" ]; then
+  CONSULT_BASE_URL="$(node -e 'try{const g=require(process.argv[1]); const r=g.resolveEndpoint(process.argv[2], process.env); process.stdout.write((r&&r.base_url)||"")}catch(e){}' "$SCRIPT_DIR/lib/cn-model-dispatch-gate.js" "$CONSULT_ENDPOINT" 2>/dev/null)" || CONSULT_BASE_URL=""
+fi
+# shellcheck source=lib/review-supplier-preflight.sh
+. "$SCRIPT_DIR/lib/review-supplier-preflight.sh"
+if ! review_supplier_preflight_cli "$SCRIPT_DIR/lib" "$CONSULT_ENGINE" "${CONSULT_ENDPOINT:-}" "${CONSULT_BASE_URL:-}" "${CONSULT_LANE:-}" "${REPO_ROOT:-$PWD}"; then
+  emit "refused" "$CONSULT_ENGINE" "$CONSULT_RUNNER" "$CONSULT_EFFORT" "$CONSULT_ENDPOINT" "" "supplier-preflight refused step=${REVIEW_SUPPLIER_STEP:-supplier}" 3
+fi
 
 # ── 4. Dispatch — the raw-prompt dispatch-author.sh rail. Tuple → argv:
 # consult_runner → --runner, consult_engine → --model, consult_effort →

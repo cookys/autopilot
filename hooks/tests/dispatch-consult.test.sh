@@ -205,7 +205,11 @@ printf '{ "runner": "cc-shim", "model": "glm-5.2", "status": "authored", "raw_lo
 exit 0
 EOF
 chmod +x "$EP_BIN"
-EP_OUT="$(REVIEW_LOOP_CONFIG_OVERRIDE="$EP_CFG" AUTOPILOT_QUALIFICATION_OVERRIDE="$EP_OVR" "$SCRIPT" --question-file "$Q" --artifact "$ART" --dispatch-author-bin "$EP_BIN")"
+# The review-path supplier preflight (fleet 01M9FY073N) refuses an unregistered endpoint: register MY_EP in a
+# fixture copy of cloud-operators.json so this case still exercises the forwarding, not the gate.
+EP_OPS="$TEST_TMP/cloud-operators.json"
+node -e 'const f=require("fs");const j=JSON.parse(f.readFileSync(process.argv[1],"utf8"));j.operators.push({operator:"fixture_ep",restricted:false,endpoints:["MY_EP"],host_suffixes:[]});f.writeFileSync(process.argv[2],JSON.stringify(j))' "$REPO_ROOT/scripts/lib/cloud-operators.json" "$EP_OPS"
+EP_OUT="$(AUTOPILOT_CLOUD_OPERATORS_PATH="$EP_OPS" REVIEW_LOOP_CONFIG_OVERRIDE="$EP_CFG" AUTOPILOT_QUALIFICATION_OVERRIDE="$EP_OVR" "$SCRIPT" --question-file "$Q" --artifact "$ART" --dispatch-author-bin "$EP_BIN")"
 EP_EXIT=$?
 assert_eq "0" "$EP_EXIT" "endpoint-configured seat dispatches successfully"
 EP_ARGV_TEXT="$(cat "$EP_ARGV")"

@@ -82,6 +82,11 @@ USAGE:
       [--base-url <url>]    # default ANTHROPIC_COMPATIBLE_BASE_URL,
                             # AUTOPILOT_MINIMAX_BASE_URL, or https://api.minimax.io/anthropic
       [--endpoint <name>]   # optional named endpoint for fleet gateway allowlist check
+      [--lane <name>]       # spend lane (else AUTOPILOT_REVIEW_LANE, else the caller
+                            # repo origin lane, same as dispatch-hetero.sh check-lane).
+                            # supplier-preflight refuses an undeclared lane or an
+                            # unregistered remote supplier before any HTTP request
+                            # (exit 3, status refused, reason supplier_preflight).
       [--spec-file <file>]  # optional task spec file included in outbound checks
 
 AUTH (env only — never accepted as a CLI argument):
@@ -91,7 +96,7 @@ AUTH (env only — never accepted as a CLI argument):
 
 OUTPUT: one JSON object on stdout (same shape as dispatch-review.sh).
 
-EXIT: 0 = reviewed ; 1 = no_verdict ; 2 = precondition_failed`;
+EXIT: 0 = reviewed ; 1 = no_verdict ; 2 = precondition_failed ; 3 = supplier-preflight refused`;
   process.stdout.write(`${text}\n`);
 }
 
@@ -107,6 +112,7 @@ function parseArgs(argv) {
     baseUrl: '',
     tokenEnv: '',
     endpoint: '',
+    lane: '',
     raw: false,
     help: false,
   };
@@ -141,6 +147,16 @@ function parseArgs(argv) {
       case '--endpoint':
         out.endpoint = argv[++i] || '';
         break;
+      case '--lane': {
+        // A present --lane must be a non-empty value. Missing or "" must not fall
+        // through to AUTOPILOT_REVIEW_LANE or laneFromRepo (fail-open).
+        const v = argv[++i];
+        if (v === undefined || String(v).trim() === '') {
+          return { error: '--lane requires a non-empty value' };
+        }
+        out.lane = String(v).trim();
+        break;
+      }
       case '--token-env': {
         // Require a non-empty value: a dangling `--token-env` (no arg) must NOT silently
         // fall back to hostname token resolution — that would be fail-open (gpt-5.5 R3).
@@ -375,6 +391,10 @@ function jsonField(value) {
 }
 
 function emitResult(result) {
+  const extra = [];
+  if (result.reason) extra.push(`"reason": ${jsonField(result.reason)}`);
+  if (result.step) extra.push(`"step": ${jsonField(result.step)}`);
+  const tail = extra.length ? `, ${extra.join(', ')}` : '';
   process.stdout.write(
     `{ "runner": ${jsonField(result.runner)}, "model": ${jsonField(result.model)}, `
     + `"status": ${jsonField(result.status)}, "verdict": ${jsonField(result.verdict)}, `
@@ -382,7 +402,7 @@ function emitResult(result) {
     + `"no_finding_proof": ${jsonField(result.no_finding_proof)}, `
     + `"raw_log": ${jsonField(result.raw_log)}, `
     + `"error": ${jsonField(result.error)}, `
-    + `"usage": ${jsonField(result.usage)} }\n`,
+    + `"usage": ${jsonField(result.usage)}${tail} }\n`,
   );
 }
 
@@ -669,6 +689,42 @@ async function main() {
 
   if (!model) {
     failPrecondition('--model is required');
+  }
+
+  // Declared lane and registered supplier, before credentials or any HTTP request.
+  {
+    const { preflight } = require('./lib/supplier-preflight');
+    const { resolveReviewLane } = require('./lib/review-path-lane');
+    const lane = resolveReviewLane({ lane: args.lane, repoDir: process.cwd() });
+    const spendUrl = resolveBaseUrl(args.baseUrl);
+    const sp = preflight({
+      model,
+      endpoint: args.endpoint || '',
+      baseUrl: spendUrl,
+      lane,
+    });
+    if (!sp.ok) {
+      process.stderr.write(`${sp.reason}\n`);
+      const step = sp.step || 'supplier';
+      if (rawMode) {
+        process.stdout.write(`${JSON.stringify({ status: 'refused', reason: 'supplier_preflight', step })}\n`);
+        process.exit(3);
+      }
+      emitResult({
+        runner: RUNNER,
+        model,
+        status: 'refused',
+        verdict: null,
+        findings: '',
+        no_finding_proof: null,
+        raw_log: null,
+        error: sp.reason,
+        usage: null,
+        reason: 'supplier_preflight',
+        step,
+      });
+      process.exit(3);
+    }
   }
 
   // Gate the actual outbound brief before credentials are read or a runner is spawned.

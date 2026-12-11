@@ -75,6 +75,10 @@
 #                               #   against the model's window; over budget ⇒ fail closed with
 #                               #   no runner spawn. Replaces the old fixed 96 KB diff advisory.
 #                               #   See references/hetero-dispatch.md § Context-window gate.
+#       [--lane <name>]         # spend lane (else $AUTOPILOT_REVIEW_LANE, else the caller repo's
+#                               #   origin lane, same inference as dispatch-hetero.sh check-lane).
+#                               #   Undeclared lanes and unregistered remote suppliers are refused
+#                               #   by supplier-preflight before any runner spawn (exit 3, status refused).
 #       [--endpoint <name>]     # anthropic-compatible/cc-shim: resolve creds via
 #                               #   resolve-endpoint.sh (AUTOPILOT_ENDPOINT_<NAME>_*);
 #                               #   raw env still used when omitted (byte-identical).
@@ -186,7 +190,8 @@
 #   by check-canonical-invariants.sh reader-allowlist).
 #
 # EXIT: 0 = reviewed (a verdict was parsed) ; 1 = no_verdict (FAIL-CLOSED — caller must
-#   NOT treat as pass) ; 2 = precondition_failed.
+#   NOT treat as pass) ; 2 = precondition_failed ; 3 = supplier-preflight refused
+#   (status refused, reason supplier_preflight, step = the failing preflight step).
 #
 # Seat tiers (the table lives only in review_seat_tier below):
 #   packet     anthropic-compatible cc-shim claude-native opencode (prompt-only)
@@ -298,7 +303,7 @@ ROLE_KIT_DIR=""   # --role-kit (lib/role-kit.sh)
 HEAD_SHA=""        # --head-sha (caller-declared; echoed only, never inferred)
 DIFF_SHA256=""     # sha256 of --diff-file; set once that precondition passes
 RAW_ANSWER=0       # --raw-answer: return runner text for a caller-owned strict schema
-RUNNER=""; MODEL=""; DIFF_FILE=""; SPEC_FILE=""; EFFORT="xhigh"; EFFORT_EXPLICIT=0; TIMEOUT="5m"; IDLE_TIMEOUT="${AUTOPILOT_REVIEW_IDLE_TIMEOUT:-}"; IDLE_MARKER=""; IDLE_WRAP=(); BIN=""; ENDPOINT=""; CHECKLISTS=""; PACK_FILE=""; ALLOW_NARRATIVE=""
+RUNNER=""; MODEL=""; DIFF_FILE=""; SPEC_FILE=""; EFFORT="xhigh"; EFFORT_EXPLICIT=0; TIMEOUT="5m"; IDLE_TIMEOUT="${AUTOPILOT_REVIEW_IDLE_TIMEOUT:-}"; IDLE_MARKER=""; IDLE_WRAP=(); BIN=""; ENDPOINT=""; CHECKLISTS=""; PACK_FILE=""; ALLOW_NARRATIVE=""; REVIEW_LANE=""
 QODER_BIN_EXPLICIT=""   # --qoder-bin; wins over --bin for the qoderclicn seat
 QODER_CONFIG_DIR=""     # --qoder-config-dir; forwarded as --config-dir only when set
 REVIEW_USAGE_JSON="null"
@@ -352,6 +357,7 @@ while [[ $# -gt 0 ]]; do
     --ledger)    LEDGER="${2:-}"; shift 2 ;;
     --run-id)    RUN_ID="${2:-}"; shift 2 ;;
     --stage)     STAGE="${2:-}"; shift 2 ;;
+    --lane)      { [ $# -ge 2 ] && [ -n "$2" ]; } || { echo "--lane requires a non-empty value" >&2; exit 2; }; REVIEW_LANE="$2"; shift 2 ;;
     --endpoint)  { [ $# -ge 2 ] && [ -n "$2" ]; } || { echo "--endpoint requires a non-empty value" >&2; exit 2; }; ENDPOINT="$2"; [ "$ENDPOINT" = "@none" ] && ENDPOINT=""; shift 2 ;;
     -h|--help)   awk 'NR>1 { if ($0 !~ /^#/) exit; print }' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
@@ -2142,6 +2148,21 @@ _vg_args=(--runner "$RUNNER" --model "$MODEL")
 [ -n "${SPEC_FILE:-}" ] && _vg_args+=(--file "$SPEC_FILE")
 _vg_msg="$(node "$_REVIEW_SELF_DIR/lib/vision-guard.js" "${_vg_args[@]}" 2>&1 >/dev/null)" \
   || die_precondition "${_vg_msg:-vision-guard refused an image for engine ${RUNNER}/${MODEL} file ${DIFF_FILE}${SPEC_FILE:+ ${SPEC_FILE}}}"
+# supplier-preflight: declared lane + registered remote supplier, before any runner spawn.
+# shellcheck source=lib/review-supplier-preflight.sh
+. "$_REVIEW_SELF_DIR/lib/review-supplier-preflight.sh"
+_sp_base=""
+if [[ "$RUNNER" = "anthropic-compatible" ]]; then
+  _sp_base="${ANTHROPIC_BASE_URL:-${ANTHROPIC_COMPATIBLE_BASE_URL:-${AUTOPILOT_MINIMAX_BASE_URL:-https://api.minimax.io/anthropic}}}"
+elif [[ "$RUNNER" = "cc-shim" ]]; then
+  _sp_base="${ANTHROPIC_BASE_URL:-}"
+fi
+if ! review_supplier_preflight_cli "$_REVIEW_SELF_DIR/lib" "$MODEL" "${ENDPOINT:-}" "$_sp_base" "${REVIEW_LANE:-}" "${SOURCE_REPO:-${REPO_ROOT:-$PWD}}"; then
+  _sp_json="$(printf '{ "runner": "%s", "model": "%s", "status": "refused", "reason": "supplier_preflight", "step": "%s", "verdict": null, "findings": "", "no_finding_proof": null, "raw_log": null, "error": "%s", "usage": null%s }' \
+    "$(_rv_esc "$RUNNER")" "$(_rv_esc "$MODEL")" "$(_rv_esc "${REVIEW_SUPPLIER_STEP:-supplier}")" "$(_rv_esc "supplier-preflight refused step=${REVIEW_SUPPLIER_STEP:-supplier}")" "$(review_probe_suffix)")"
+  printf '%s\n' "$_sp_json"
+  exit 3
+fi
 # Outbound scan (alfred audit 01M7QZ9T): the fully assembled prompt (diff + spec + pack + checklists) is
 # scanned right before any runner spawns, for every runner. Output is categories only, never matched text.
 _os_cats="$(node "$_REVIEW_SELF_DIR/lib/outbound-secret-scan.js" --categories "$PROMPT_FILE")"; _os_rc=$?
@@ -2820,6 +2841,9 @@ elif [[ "$RUNNER" = "anthropic-compatible" ]]; then
     --timeout-ms "$TIMEOUT_MS"
     --base-url "$ANTHROPIC_BASE_URL"
   )
+  # The lane preflight already resolved (explicit, env, or SOURCE_REPO/REPO_ROOT). Always
+  # forward it so dispatch-anthropic-review.js does not infer again from its own cwd.
+  ANTHROPIC_ARGS+=(--lane "${REVIEW_SUPPLIER_LANE:-}")
   if [[ -n "$ANTHROPIC_TOKEN_ENV" ]]; then
     ANTHROPIC_ARGS+=(--token-env "$ANTHROPIC_TOKEN_ENV")
   fi

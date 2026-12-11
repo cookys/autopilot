@@ -87,7 +87,8 @@ if paths:
     pathlib.Path(sys.argv[2], 'parts-dir').write_text(str(pathlib.Path(paths[0]).parent))
     pathlib.Path(sys.argv[2], 'reassembled').write_bytes(b''.join(pathlib.Path(p).read_bytes() for p in paths))
 PYFAKE
-[ "\${FAKE_KIMI_FAIL:-0}" = 0 ] || exit 1
+# The rail runs kimi in a scrubbed env, so the failure switch is a file, not an env var.
+[ ! -e "$TEST_TMP/kimi-fail-flag" ] || exit 1
 echo kimi-edited > ki_out.txt
 printf 'done\n'
 __EOF1
@@ -166,8 +167,8 @@ pathlib.Path(sys.argv[1]).write_bytes((b'UNIQUE-PROMPT-CONTENT-' * 10000)[:20000
 PYBIG
 for outcome in success failure; do
   rm -f "$ARGV_LOG" "$TEST_TMP/parts-dir" "$TEST_TMP/reassembled"
-  failure=0; [ "$outcome" = success ] || failure=1
-  OUT="$(cd "$SBX" && FAKE_KIMI_FAIL="$failure" "$SCRIPT" --no-verify-tip --runner kimi --model kimi-code/k3 --branch "feat/kimi-big-$outcome" --prompt-file "$BIG_PROMPT" --kimi-bin "$STUB_OK" --context-window off 2>&1)"
+  rm -f "$TEST_TMP/kimi-fail-flag"; [ "$outcome" = success ] || : > "$TEST_TMP/kimi-fail-flag"
+  OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner kimi --model kimi-code/k3 --branch "feat/kimi-big-$outcome" --prompt-file "$BIG_PROMPT" --kimi-bin "$STUB_OK" --context-window off 2>&1)"
   RC=$?
   if [ "$outcome" = success ]; then
     assert_eq "$RC" 0 'large prompt accepted'

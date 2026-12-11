@@ -12,6 +12,7 @@
 | 2026-12-10 | [codex-mirror-resync-g2](../plans/2026-12-10-codex-mirror-resync-g2.md) | active | — | [plan](../plans/2026-12-10-codex-mirror-resync-g2.md) |
 | 2026-12-10 | [cn-gate-posthoc-review](../plans/2026-12-10-cn-gate-posthoc-review.md) | active | — | [plan](../plans/2026-12-10-cn-gate-posthoc-review.md) |
 | 2026-12-10 | [dispatch-closeout-p6-g2](../plans/2026-12-10-dispatch-closeout-p6-g2.md) | active | — | [plan](../plans/2026-12-10-dispatch-closeout-p6-g2.md) |
+| 2026-12-11 | [trunk1-merged-status](../plans/2026-12-11-trunk1-merged-status.md) | active | — | [plan](../plans/2026-12-11-trunk1-merged-status.md) |
 | 2026-12-11 | [trunk1-land-writeback](../plans/2026-12-11-trunk1-land-writeback.md) | active | — | [plan](../plans/2026-12-11-trunk1-land-writeback.md) |
 | 2026-12-11 | [followup-b](../plans/2026-12-11-followup-b.md) | active | — | [plan](../plans/2026-12-11-followup-b.md) |
 | 2026-12-11 | [followup-a](../plans/2026-12-11-followup-a.md) | active | — | [plan](../plans/2026-12-11-followup-a.md) |

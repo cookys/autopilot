@@ -1099,11 +1099,11 @@ function postRun(log, toolInput, toolResponse) {
 }
 const postRows = (log) => fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
 
-test('post: a successful response without a follow-up id warns and writes waive_followup_missing', () => {
+test('post: a successful response without a follow-up id stays quiet and writes waive_followup_missing', () => {
   const log = path.join(TMP, 'post-missing.jsonl');
   const r = postRun(log, { task_id: A, waive: ['4:PM 裁定 A'] }, { content: [{ type: 'text', text: 'accepted' }] });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stderr, /後續單號/);
+  assert.doesNotMatch(r.stderr, /後續單號/);
   const row = postRows(log).find((x) => x.rule === 'waive_followup_missing');
   assert.ok(row, JSON.stringify(postRows(log)));
   assert.equal(row.hook, 'pm-terminal-call-guard');
@@ -1142,7 +1142,7 @@ test('post: a structured follow-up field wins over the text scan; the parent id 
   const log2 = path.join(TMP, 'post-structured-fallback.jsonl');
   const r2 = postRun(log2, { task_id: A, waive: ['4:PM 裁定 A'] }, { content: [{ type: 'text', text: `accepted ${A}` }] });
   assert.equal(r2.status, 0, r2.stderr);
-  assert.match(r2.stderr, /後續單號/);
+  assert.equal(r2.stderr, '');
   assert.ok(postRows(log2).some((x) => x.rule === 'waive_followup_missing'), JSON.stringify(postRows(log2)));
 });
 
@@ -1182,7 +1182,7 @@ test('post: a failed response, a non-waive accept and garbage input write nothin
   assert.equal(r.status, 0);
 });
 
-test('post: negative control — a mutant that drops the follow-up branch warns on a receipt the real hook accepts', () => {
+test('post: negative control — a mutant that drops the follow-up branch records missing on a receipt the real hook accepts', () => {
   const log = path.join(TMP, 'post-mutant.jsonl');
   const src = fs.readFileSync(SRC, 'utf8');
   const from = "if (followup) audit('waive_followup',";
@@ -1203,7 +1203,6 @@ test('post: negative control — a mutant that drops the follow-up branch warns 
     input: payload, encoding: 'utf8', timeout: 5000, env: { PATH: process.env.PATH, HOME: TMP, AUTOPILOT_HOOK_LOG: log },
   });
   assert.equal(mutant.status, 0);
-  assert.match(mutant.stderr, /後續單號/);
   assert.ok(postRows(log).some((x) => x.rule === 'waive_followup_missing'), 'the mutant treats a found receipt as missing');
   fs.rmSync(file, { force: true });
 });

@@ -866,10 +866,9 @@ function postDecide(input, env) {
   }
   const base = { task_id: String(ti.task_id || ''), waived: waivedNumbers(ti.waive) };
   if (followup) audit('waive_followup', 'allow', false, env, { ...base, followup });
-  else {
-    process.stderr.write('pm-terminal-call-guard: waive accept 的回應裡找不到伺服器開出的後續單號（26 碼）。請確認後續單已開。\n');
-    audit('waive_followup_missing', 'allow', false, env, base);
-  }
+  // The live task_accept response carries no follow-up id yet (fleet c39480bd: {task_id, state, note?}),
+  // so a stderr warning here fired on every waive. Record only, until the server returns followups.
+  else audit('waive_followup_missing', 'allow', false, env, base);
 }
 
 function mainPost() {

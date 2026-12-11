@@ -1568,6 +1568,31 @@ process.exit(2);
 ' "$1"
 }
 
+# dispatch_is_review_class — true when the dispatch is a read-only review seat.
+# Checks: AUTOPILOT_DISPATCH_ROLE=reviewer (case-insensitive), or the first 30 lines of
+# $PROMPT_FILE contain a line matching ^Role:[[:space:]]*reviewer (case-insensitive).
+dispatch_is_review_class() {
+  local role="${AUTOPILOT_DISPATCH_ROLE:-}"
+  case "$role" in
+    reviewer|Reviewer|REVIEWER) return 0 ;;
+  esac
+  # Also match case-insensitively for any casing.
+  if printf '%s' "$role" | grep -qi '^reviewer$'; then return 0; fi
+  local pf="${PROMPT_FILE:-}"
+  [ -n "$pf" ] && [ -r "$pf" ] || return 1
+  head -n 30 "$pf" | grep -qi '^[[:space:]]*Role:[[:space:]]*reviewer' && return 0
+  return 1
+}
+
+# review_verdict_from_log — print the last VERDICT token from $LOG, or nothing.
+# Matches: VERDICT:[[:space:]]*([A-Z][A-Z-]*)  (uppercase token only).
+# Prints only the token (e.g. SHIP-AS-IS, FIX-THEN-SHIP, REJECT). No log content.
+review_verdict_from_log() {
+  local log="${LOG:-}"
+  [ -n "$log" ] && [ -r "$log" ] || return 0
+  grep -oE 'VERDICT:[[:space:]]*[A-Z][A-Z-]*' "$log" | tail -n 1 | sed -E 's/^VERDICT:[[:space:]]*//' || true
+}
+
 # task_fail_line_mode STATUS [ERROR] — one table for the 實作 fail line.
 # counted: implementer delivery (no output, question, verify red, timeout, dirty).
 # uncounted: engine down, endpoint, quota, seat full, lock, precondition, base move, in-script fallback.
@@ -1620,6 +1645,23 @@ record_task_fail_line() { # $1 kind (status/reason as already emitted)  $2 detai
   [ "${AUTOPILOT_TASK_FAIL_WRITE:-1}" = "0" ] && return 0
   local task="${FLEET_TASK_ARG:-${HETERO_FLEET_TASK_ID:-${AUTOPILOT_FLEET_TASK:-}}}"
   [ -n "$task" ] || return 0
+  # Review-class + no_op + verdict: write a [review] line, not a fail line.
+  if [ "$1" = "no_op" ] && dispatch_is_review_class; then
+    local _rv
+    _rv="$(review_verdict_from_log)"
+    if [ -n "$_rv" ]; then
+      local js="${AUTOPILOT_STAGE_EVENT_JS:-$SELF_DIR/lib/stage-event.js}"
+      if [ -f "$js" ]; then
+        local engine event rc
+        engine="$(current_runner_name)/${MODEL:-}"
+        event="${DISPATCH_RUN_ID:-unknown}"
+        rc=0
+        timeout 10 node "$js" review --task "$task" --engine "$engine" --event "$event" --verdict "$_rv" >/dev/null 2>/dev/null || rc=$?
+        [ "$rc" -ne 0 ] && _task_fail_note "dispatch-hetero: review line not written (rc $rc)"
+      fi
+      return 0
+    fi
+  fi
   local mode
   mode="$(task_fail_line_mode "$1" "${3:-}")" || return 0
   [ "$mode" = "skip" ] && return 0

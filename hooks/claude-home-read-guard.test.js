@@ -922,6 +922,9 @@ test('01M9GTNZGT: opaque expansion under a fixed non-protected dir after the hom
   denied(call('Bash', { command: 'cat $HOME/./${X:0:7}/.credentials.json' }));
   denied(call('Bash', { command: "cat $HOME/.local/'.''.'/${X:0:7}" }));
   denied(call('Bash', { command: 'cat $HOME/.local/${X%y}' }));
+  // codex g3: a one-character expansion beside a short literal cannot reach a protected component.
+  allowed(call('Bash', { command: 'echo ".${EXT:0:1}"' }));
+  allowed(call('Bash', { command: 'echo "${X:0:1}e"' }));
   // A one-character visible prefix of the protected name still completes it.
   denied(call('Bash', { command: 'cat /home/u/.${X:0:6}/.credentials.json' }));
 });

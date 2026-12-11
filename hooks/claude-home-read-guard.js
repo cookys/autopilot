@@ -187,10 +187,9 @@ function peelShellParams(s) {
 // expansion (no whitespace between) names $HOME, ~, or a prefix/suffix of a protected
 // directory name (leading dots stripped, length at least 2).
 const OPAQUE_PARAM_RE = /\$\{(?:![A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*(?::\d+(?::\d+)?|,,?[^}]*|\^\^?[^}]*|##?[^}]*|%%?[^}]*|\/{1,2}[^}]*|@[A-Za-z]+))\}/g;
-// Known limitation (PM 01M9DC1FG6, ruling A): an opaque expansion is judged by fragment containment in the
-// adjacent text, so it can over-block an unrelated path whose neighbour contains a short protected-name fragment
-// (e.g. `code/${X:2}`). Kept on purpose: this guard protects credentials and must fail closed. Revisit only when
-// a real ops or implementer command is hit, with that command attached.
+// An opaque expansion is judged by the path component it touches (pieceMayFormProtected). The earlier rule
+// (PM 01M9DC1FG6, ruling A) tested fragment containment in the whole adjacent text and over-blocked
+// resolve-dispatch.sh; containment is still used when that component holds another expansion.
 function protectedDirFragments() {
   // The protected directory name without its leading dot. Derived from '.claude' so the spawn-site lint
   // (check-claude-spawn-sites S3/S9) does not read a bare program name; this guard never starts a process.
@@ -213,9 +212,33 @@ function opaqueAdjacentProtected(s) {
     const right = (text.slice(m.index + m[0].length).match(/^[^\s]*/) || [''])[0];
     const adj = left + '\n' + right;
     if (adj.includes('$HOME') || adj.includes('${HOME}') || adj.includes('~')) return true;
-    if (frags.some((f) => left.includes(f) || right.includes(f))) return true;
+    // The whole protected name on either side (e.g. `${HOME/x/y}/.claude/...`): the expansion may be a home path.
+    if (cleanPiece(adj).includes('.' + 'claude')) return true;
+    if (pieceMayFormProtected(lastPiece(left), frags, 'left') || pieceMayFormProtected(firstPiece(right), frags, 'right')) return true;
   }
   return false;
+}
+// The expansion can only complete the protected name inside the path component it touches. Pieces are cut at
+// path and word punctuation after quotes and backslashes are dropped (01M9KJ3W86: `"${result%\}},\"source\":\"default\"}"`
+// in resolve-dispatch.sh was denied because "default" contains "de").
+const PIECE_SPLIT_RE = /[/=:,{}()<>|;&]/;
+function cleanPiece(s) {
+  // Collapse other expansions to a bare `$` first so brace splitting does not cut them apart.
+  return String(s).replace(/["'\\]/g, '').replace(/\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*/g, '$');
+}
+function lastPiece(left) {
+  const parts = cleanPiece(left).split(PIECE_SPLIT_RE);
+  return parts[parts.length - 1];
+}
+function firstPiece(right) {
+  return cleanPiece(right).split(PIECE_SPLIT_RE)[0];
+}
+function pieceMayFormProtected(piece, frags, side) {
+  if (piece.length < 2) return false;
+  // Another expansion in the same piece hides what precedes or follows it: keep the old containment test there.
+  if (/[$`]/.test(piece)) return frags.some((f) => piece.includes(f));
+  const full = '.' + 'claude';
+  return side === 'left' ? full.startsWith(piece) : full.endsWith(piece);
 }
 function expandArgVariants(raw, homeOverride = null) {
   let p = String(raw || '');

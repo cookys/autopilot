@@ -892,6 +892,19 @@ test('review g1 finding 3: :+ empty branch, opaque params, and heredoc command s
   denied(call('Bash', { command: 'cat <<EOF\n`cat ~/.claude/.credentials.json`\nEOF' }));
 });
 
+test('01M9KJ3W86: a protected-name fragment outside the touched path component no longer denies', () => {
+  allowed(call('Bash', { command: 'echo "${result%\\}},\\"source\\":\\"default\\"}"' }));
+  allowed(call('Bash', { command: 'echo code/${X:2}/default' }));
+  // Negative controls: a fragment in the touched component, split by quotes, after NAME=, in a brace list, or next to
+  // another expansion still denies.
+  denied(call('Bash', { command: 'cat ~/.cl${X,,}aude/.credentials.json' }));
+  denied(call('Bash', { command: 'cat /home/u/${D:0:2}laude/.credentials.json' }));
+  denied(call('Bash', { command: 'cat /home/u/.cl"${X:0:1}"aude/f' }));
+  denied(call('Bash', { command: 'P=.cla${X:0:2}; cat /home/u/$P/f' }));
+  denied(call('Bash', { command: 'cat /home/u/{x,.cl${X:0:4}}/f' }));
+  denied(call('Bash', { command: 'cat /home/u/${A}cl${X:0:4}/f' }));
+});
+
 test('opaque ${X@op} transformations next to the protected dir are denied', () => {
   denied(call('Bash', { command: 'cat $HOME/.${X@L}claude/.credentials.json' }));
   denied(call('Bash', { command: 'cat ~/.${X@Q}claude/.credentials.json' }));

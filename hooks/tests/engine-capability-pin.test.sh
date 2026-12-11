@@ -59,8 +59,8 @@ ec_pins=$?
 count=$(node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(d.length))' "$OUT")
 keys=$(node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(Object.keys(d[0]||{}).sort().join(","))' "$OUT")
 if [ "$ec" = "0" ] && [ "$ec_pins" = "0" ] && [ "$count" = "1" ] \
-  && [ "$keys" = "effort,endpoint,engine,operator,reason,role,runner" ]; then
-  ok "1: round-trip pin-seat → pins returns one seven-key row with no expiry key"
+  && [ "$keys" = "effort,endpoint,engine,operator,pinned_at,reason,role,runner" ]; then
+  ok "1: round-trip pin-seat → pins returns one row with pinned_at and no expiry key"
 else
   bad "1: ec=$ec ec_pins=$ec_pins count=$count keys=$keys out=$(cat "$OUT") err=$(cat "$ERR")"
 fi

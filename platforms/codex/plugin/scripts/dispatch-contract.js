@@ -248,6 +248,7 @@ function loadResolvedLive(resolvedLivePath, reasons) {
 const PIN_ROW_KEYS = Object.freeze([
   'engine', 'runner', 'role', 'effort', 'endpoint', 'reason', 'operator',
 ]);
+const PIN_OPTIONAL_KEYS = Object.freeze(['pinned_at']);
 
 function isPinRow(pin, docRole, reasons) {
   if (typeof pin !== 'object' || Array.isArray(pin)) {
@@ -256,8 +257,14 @@ function isPinRow(pin, docRole, reasons) {
   }
   const keys = Object.keys(pin).sort();
   const want = [...PIN_ROW_KEYS].sort();
-  if (keys.length !== want.length || keys.some((k, i) => k !== want[i])) {
+  const core = keys.filter((key) => !PIN_OPTIONAL_KEYS.includes(key));
+  if (core.length !== want.length || core.some((k, i) => k !== want[i])) {
     reasons.push(`resolved-live: operator_pin must carry exactly ${want.join(',')}`);
+    return false;
+  }
+  if (Object.prototype.hasOwnProperty.call(pin, 'pinned_at')
+      && (typeof pin.pinned_at !== 'string' || !pin.pinned_at.trim())) {
+    reasons.push('resolved-live: operator_pin.pinned_at must be a non-empty string');
     return false;
   }
   for (const key of ['engine', 'runner', 'role', 'effort', 'reason', 'operator']) {

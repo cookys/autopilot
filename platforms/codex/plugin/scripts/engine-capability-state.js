@@ -28,11 +28,12 @@ const EVIDENCE_PRODUCERS = new Set([
 ]);
 const ENDPOINT_NAME_RE = /^[A-Za-z0-9_]{1,128}$/;
 const ENDPOINT_NULL_SELECTOR = '@none';
+const DEFAULT_HUMAN_MARK_STALE_MIN = 30;
 
 const HELP_TEXT = `Usage:
   node scripts/engine-capability-state.js record [--file <path>] [--store <path>]
-  node scripts/engine-capability-state.js current --runner <runner> --model <model> --role <role> [--effort <effort>] [--endpoint <name|@none>] [--role-scope pool|exact] [--now <ISO-date>] [--store <path>]
-  node scripts/engine-capability-state.js report --capability <name> [--now <ISO-date>] [--store <path>]
+  node scripts/engine-capability-state.js current --runner <runner> --model <model> --role <role> [--effort <effort>] [--endpoint <name|@none>] [--role-scope pool|exact] [--now <ISO-date>] [--stale-min <minutes>] [--store <path>]
+  node scripts/engine-capability-state.js report --capability <name> [--now <ISO-date>] [--stale-min <minutes>] [--store <path>]
   node scripts/engine-capability-state.js record-evidence [--file <path>] [--store <path>]
   node scripts/engine-capability-state.js current-evidence --role <role> --scope-file <path> --identity-file <path> [--observation-file <path>] [--now <ISO-date>] [--store <path>]
   node scripts/engine-capability-state.js report-evidence --role <role> [--now <ISO-date>] [--store <path>]
@@ -44,7 +45,7 @@ const HELP_TEXT = `Usage:
   node scripts/engine-capability-state.js strike-seat --engine <token> --runner <token> --role <token> [--effort <effort>] [--seat-kind brain] --class ordinary_strike|critical_reexam_trigger [--predicate-id <id>] --cause-class engine_output|runner_delivery|ambiguous --writer <allowlisted> --dedup-key <string> --detector-id <token> --detector-version <token> --artifact-sha256 <64hex> --receipt-ref <string> [--now <ISO-date>] [--store <path>]
   node scripts/engine-capability-state.js invalidate-strike --engine <token> --runner <token> --role <token> [--effort <effort>] [--seat-kind brain] --invalidates-event-id <int> --proof-artifact-sha256 <64hex> --proof-detector-id <token> --writer <allowlisted> --dedup-key <string> --detector-id <token> --detector-version <token> --artifact-sha256 <64hex> --receipt-ref <string> [--now <ISO-date>] [--store <path>]
   node scripts/engine-capability-state.js seat-hash --engine <token> --runner <token> --role <token> [--effort <effort>] [--seat-kind brain]
-  node scripts/engine-capability-state.js pin-seat --engine <token> --runner <token> --role <token> --effort <effort> --endpoint <name|@none> --reason <text> --operator <who> [--store <path>]
+  node scripts/engine-capability-state.js pin-seat --engine <token> --runner <token> --role <token> --effort <effort> --endpoint <name|@none> --reason <text> --operator <who> [--now <ISO-date>] [--store <path>]
   node scripts/engine-capability-state.js unpin-seat --role <token> [--engine <token> --runner <token> [--endpoint <name|@none>]] [--store <path>]
   node scripts/engine-capability-state.js pins [--role <token>] [--store <path>]
 
@@ -52,6 +53,11 @@ Options:
   --file <path>        Read event JSON from file (for record) or classify error from file.
   --store <path>       Override capability store directory or file.
   --now <ISO-date>     Use this ISO-8601 UTC timestamp for deterministic tests.
+                       pin-seat stores it as pinned_at (default: the current time).
+  --stale-min <n>      Minutes after which an operator quota mark (source=operator)
+                       reads as unknown with stale:true. Default 30, or
+                       AUTOPILOT_HUMAN_MARK_STALE_MIN. machine_probe and runner_error
+                       are not aged out. The stored row is left in place.
   --runner <runner>    Specify runner name.
   --model <model>      Specify model name.
   --role <role>        Specify role.
@@ -133,6 +139,34 @@ function toDateMs(value) {
   if (value === undefined || value === null || value === '') return null;
   const ms = Date.parse(String(value));
   return Number.isFinite(ms) ? ms : null;
+}
+
+function resolveHumanMarkStaleMin(options, env = process.env) {
+  const fromFlag = Object.prototype.hasOwnProperty.call(options, 'stale-min');
+  const raw = fromFlag
+    ? options['stale-min']
+    : (env.AUTOPILOT_HUMAN_MARK_STALE_MIN != null && env.AUTOPILOT_HUMAN_MARK_STALE_MIN !== ''
+      ? env.AUTOPILOT_HUMAN_MARK_STALE_MIN
+      : String(DEFAULT_HUMAN_MARK_STALE_MIN));
+  if (!/^(0|[1-9]\d*)$/.test(String(raw))) {
+    failUsage(`invalid --stale-min / AUTOPILOT_HUMAN_MARK_STALE_MIN: ${raw}`);
+  }
+  return Number(raw);
+}
+
+// Operator failure marks (quota.source=operator) older than N minutes read as
+// unknown. machine_probe and runner_error are never aged by this rule.
+// A legacy operator mark with neither observed_at nor pinned_at keeps its
+// recorded status: there is no timestamp to judge, so it is not stale.
+function operatorMarkIsStale(source, observedAt, pinnedAt, nowMs, staleMin) {
+  if (source !== 'operator') return false;
+  const stamp = (typeof observedAt === 'string' && observedAt)
+    ? observedAt
+    : ((typeof pinnedAt === 'string' && pinnedAt) ? pinnedAt : null);
+  if (!stamp) return false;
+  const ms = Date.parse(stamp);
+  if (!Number.isFinite(ms)) return false;
+  return (nowMs - ms) >= staleMin * 60 * 1000;
 }
 
 function isValidISO8601(value) {
@@ -941,6 +975,8 @@ function seatHashOf(seatIdentity) {
 const PIN_ROW_KEYS = Object.freeze([
   'engine', 'runner', 'role', 'effort', 'endpoint', 'reason', 'operator',
 ]);
+// Written on every new pin. Absent on rows stored before S4; those stay readable.
+const PIN_OPTIONAL_KEYS = Object.freeze(['pinned_at']);
 
 // Unlike readTextLines' other callers, an unparsable pin row is operator state
 // that would otherwise vanish the moment the next writeSnapshot persists only
@@ -996,7 +1032,7 @@ function validatePinRow(row) {
     throw new Error('pin row carries a pre-2026-10-26 `expires` key; run once: node scripts/engine-scorecard.js strip-expiry');
   }
   for (const key of keys) {
-    if (!PIN_ROW_KEYS.includes(key)) {
+    if (!PIN_ROW_KEYS.includes(key) && !PIN_OPTIONAL_KEYS.includes(key)) {
       throw new Error(`pin row unknown key: ${key}`);
     }
   }
@@ -1005,8 +1041,12 @@ function validatePinRow(row) {
       throw new Error(`pin row missing key: ${key}`);
     }
   }
-  if (keys.length !== PIN_ROW_KEYS.length) {
-    throw new Error(`pin row must have exactly seven keys (got ${keys.length})`);
+  let pinnedAt;
+  if (Object.prototype.hasOwnProperty.call(row, 'pinned_at')) {
+    if (!isValidISO8601(row.pinned_at)) {
+      throw new Error('pinned_at must be a valid ISO-8601 date string');
+    }
+    pinnedAt = row.pinned_at;
   }
   // Reuse seat-verb validators for engine/runner/role/effort; endpoint reuses
   // the same ENDPOINT_NAME_RE / @none rule the current verb already uses.
@@ -1032,10 +1072,15 @@ function validatePinRow(row) {
     endpoint: row.endpoint,
     reason: row.reason.trim(),
     operator: row.operator.trim(),
+    ...(pinnedAt !== undefined ? { pinned_at: pinnedAt } : {}),
   };
 }
 
 function buildPinRow(input) {
+  const pinnedAt = input.pinnedAt || new Date().toISOString();
+  if (!isValidISO8601(pinnedAt)) {
+    throw new Error('pinned_at must be a valid ISO-8601 date string');
+  }
   return validatePinRow({
     engine: input.engine,
     runner: input.runner,
@@ -1044,6 +1089,7 @@ function buildPinRow(input) {
     endpoint: normalizePinEndpoint(input.endpoint),
     reason: input.reason,
     operator: input.operator,
+    pinned_at: pinnedAt,
   });
 }
 
@@ -1722,6 +1768,7 @@ function mergeCurrentState(
   endpoint = endpointSelection(null, false),
   effort = effortSelection(null, false),
   quotaRoleScope = 'pool',
+  staleMin = DEFAULT_HUMAN_MARK_STALE_MIN,
 ) {
   let mergedQuota = null;
   let mergedSkill = null;
@@ -1770,7 +1817,9 @@ function mergeCurrentState(
         ttl_seconds,
         isExpired,
         observedMs,
-        observedAt: row.observed_at,
+        observedAt: q.observed_at || q.pinned_at || row.observed_at || row.pinned_at || null,
+        pinnedAt: row.pinned_at || q.pinned_at || null,
+        source: q.source || null,
         sourceRole: row.role,
         eventId: toEventId(row.event_id) || 0
       };
@@ -1879,7 +1928,17 @@ function mergeCurrentState(
   }
 
   // Construct final merged output
-  const quotaStatus = mergedQuota ? mergedQuota.status : 'unknown';
+  let quotaStatus = mergedQuota ? mergedQuota.status : 'unknown';
+  const operatorStale = mergedQuota
+    ? operatorMarkIsStale(
+      mergedQuota.source,
+      mergedQuota.observedAt,
+      mergedQuota.pinnedAt,
+      nowMs,
+      staleMin,
+    )
+    : false;
+  if (operatorStale) quotaStatus = 'unknown';
   const quotaConfidence = mergedQuota ? mergedQuota.confidence : 'low';
   const quotaResetAt = mergedQuota ? mergedQuota.reset_at : null;
   const quotaEvidence = mergedQuota ? mergedQuota.evidence : null;
@@ -1925,7 +1984,9 @@ function mergeCurrentState(
         event_id: mergedQuota ? mergedQuota.eventId : null,
         // Output-only (not part of the recorded event schema): which role's observation
         // won the role-agnostic per-model merge. Provenance for cross-role clears.
-        source_role: mergedQuota ? mergedQuota.sourceRole : null
+        source_role: mergedQuota ? mergedQuota.sourceRole : null,
+        ...(mergedQuota && mergedQuota.source ? { source: mergedQuota.source } : {}),
+        ...(operatorStale ? { stale: true } : {}),
       },
       skill_transport: {
         native: skillNative,
@@ -1959,9 +2020,10 @@ function parseCommandLineArgs(argv) {
       'endpoint',
       'role-scope',
       'now',
+      'stale-min',
       'store',
     ])],
-    ['report', new Set(['capability', 'now', 'store'])],
+    ['report', new Set(['capability', 'now', 'stale-min', 'store'])],
     ['record-evidence', new Set(['file', 'store'])],
     ['current-evidence', new Set([
       'role',
@@ -1990,7 +2052,7 @@ function parseCommandLineArgs(argv) {
     ])],
     ['seat-hash', new Set(['engine', 'runner', 'role', 'effort', 'seat-kind'])],
     ['pin-seat', new Set([
-      'engine', 'runner', 'role', 'effort', 'endpoint', 'reason', 'operator', 'store',
+      'engine', 'runner', 'role', 'effort', 'endpoint', 'reason', 'operator', 'now', 'store',
     ])],
     ['unpin-seat', new Set(['role', 'engine', 'runner', 'endpoint', 'store'])],
     ['pins', new Set(['role', 'store'])],
@@ -2430,6 +2492,7 @@ function main() {
         endpoint: options.endpoint,
         reason: options.reason,
         operator: options.operator,
+        pinnedAt: options.now,
       });
     } catch (error) {
       failValidation(`pin-seat: ${error.message}`);
@@ -2566,6 +2629,7 @@ function main() {
     if (roleScope !== 'pool' && roleScope !== 'exact') {
       failUsage('--role-scope must be "pool" or "exact"');
     }
+    const staleMin = resolveHumanMarkStaleMin(options);
     const merged = mergeCurrentState(
       rows,
       options.runner,
@@ -2575,6 +2639,7 @@ function main() {
       selectedEndpoint,
       selectedEffort,
       roleScope,
+      staleMin,
     );
     process.stdout.write(`${JSON.stringify(merged)}\n`);
     process.exit(0);
@@ -2615,6 +2680,7 @@ function main() {
       });
     }
 
+    const staleMin = resolveHumanMarkStaleMin(options);
     const mergedList = [];
     for (const {
       runner,
@@ -2632,9 +2698,12 @@ function main() {
         nowMs,
         endpoint,
         effort,
+        'pool',
+        staleMin,
       );
       const q = probe.capability && probe.capability.quota;
-      if (q && q.status !== 'unknown') {
+      // A stale operator mark reads as unknown but must still be reported (stale:true).
+      if (q && (q.status !== 'unknown' || q.stale === true)) {
         const merged = (q.source_role != null)
           ? mergeCurrentState(
             rows,
@@ -2644,6 +2713,8 @@ function main() {
             nowMs,
             endpoint,
             effort,
+            'pool',
+            staleMin,
           )
           : probe;
         mergedList.push(merged);

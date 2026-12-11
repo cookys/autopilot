@@ -144,7 +144,7 @@ Based on benchmark (2026-04-13, 90 runs, 10 real cases, 6 providers):
 
 ```bash
 scripts/resolve-dispatch.sh --role implementer --tree
-# {"model":"Qwen4-35B-A3B","mode":"default","agent":"","runner":"cc-shim","endpoint":"qwen4_35b_local","sandbox":"bwrap","table":"tree","source":"default"}
+# {"model":"qwen4-a3b","mode":"default","agent":"","runner":"cc-shim","endpoint":"qwen4_35b_local","sandbox":"bwrap","table":"tree","source":"default"}
 scripts/resolve-dispatch.sh --role manager --tree
 # MANAGER_NOT_DISPATCHABLE (exit 3) — Amendment 11 enforced at the tool layer
 ```

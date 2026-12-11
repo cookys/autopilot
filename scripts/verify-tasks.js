@@ -5,7 +5,7 @@
  * Read-only fleet task acceptance (scripts/verify-tasks.js).
  *
  * One JSONL row per task. Workers are grok-4.7 low, or a local cc-shim
- * engine (Qwen4-35B-A3B / qwen-local). No Claude model. No worktree and
+ * engine (qwen4-a3b / qwen-local). No Claude model. No worktree and
  * no commit. Fleet writes run only with --apply.
  *
  * Readonly launch matches scripts/dispatch-review.sh:
@@ -28,7 +28,7 @@ const { spawn, spawnSync } = require('node:child_process');
 
 const ENGINES = {
   grok: { runner: 'grok', model: 'grok-4.7', endpoint: null },
-  qwen4: { runner: 'cc-shim', model: 'Qwen4-35B-A3B', endpoint: 'qwen4_35b_local' },
+  qwen4: { runner: 'cc-shim', model: 'qwen4-a3b', endpoint: 'qwen4_35b_local' },
   '27b': { runner: 'cc-shim', model: 'qwen-local', endpoint: 'qwen_local' },
 };
 

@@ -365,7 +365,7 @@ const CLAUDE_WORKER_ALLOW_TYPES = new Set([
   'autopilot:transcript-digest', 'autopilot:debugger', 'Explore', 'Plan',
 ]);
 const PASS_FOREMAN = 'bash scripts/dispatch-hetero.sh --runner grok --model grok-4.7 --effort low ...';
-const PASS_IMPLEMENTER = 'bash scripts/dispatch-hetero.sh --runner cc-shim --model Qwen4-35B-A3B --endpoint qwen4_35b_local --sandbox bwrap ...';
+const PASS_IMPLEMENTER = 'bash scripts/dispatch-hetero.sh --runner cc-shim --model qwen4-a3b --endpoint qwen4_35b_local --sandbox bwrap ...';
 
 function briefRole(prompt) {
   const lines = String(prompt || '').split('\n').slice(0, 12);

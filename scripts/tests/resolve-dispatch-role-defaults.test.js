@@ -1,5 +1,5 @@
 'use strict';
-// Unset engine → implementer (and --tree) is local Qwen4-35B-A3B, fallback qwen-local;
+// Unset engine → implementer (and --tree) is local qwen4-a3b, fallback qwen-local;
 // foreman is grok-4.7 low. --model stays a data-class probe. A project row still wins.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -24,7 +24,7 @@ function run(args, extraEnv = {}) {
 test('unset engine: implementer and --tree resolve to local Qwen4, fallback qwen-local', () => {
   for (const args of [['--role', 'implementer'], ['--role', 'implementer', '--tree']]) {
     const got = run(args);
-    assert.equal(got.model, 'Qwen4-35B-A3B', args.join(' '));
+    assert.equal(got.model, 'qwen4-a3b', args.join(' '));
     assert.equal(got.runner, 'cc-shim', args.join(' '));
     assert.equal(got.endpoint, 'qwen4_35b_local', args.join(' '));
     assert.equal(got.sandbox, 'bwrap', args.join(' '));
@@ -52,7 +52,7 @@ test('unset engine: reviewer is not a Claude-family model', () => {
 
 test('--model probe does not replace the resolved engine', () => {
   const got = run(['--role', 'implementer', '--model', 'opus']);
-  assert.equal(got.model, 'Qwen4-35B-A3B');
+  assert.equal(got.model, 'qwen4-a3b');
   assert.equal(got.source, 'default');
   assert.notEqual(got.model, 'opus');
 });
@@ -94,7 +94,7 @@ test('hands uses healthy local model and falls back to haiku', async (t) => {
   const got = await role('hands');
   assert.equal(got.runner, 'local');
   assert.equal(got.model, 'glm-fixture');
-  assert.equal((await role('implementer')).model, 'Qwen4-35B-A3B');
+  assert.equal((await role('implementer')).model, 'qwen4-a3b');
   env.AUTOPILOT_LOCAL_FIRST = '0';
   assert.equal((await role('hands')).model, 'haiku');
   env.AUTOPILOT_LOCAL_FIRST = '1';

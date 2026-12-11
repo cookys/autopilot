@@ -10,7 +10,7 @@ const { spawnSync } = require('node:child_process');
 
 const HOOK = path.resolve(__dirname, '..', 'dispatch-model-guard.js');
 const PASS_FOREMAN = 'bash scripts/dispatch-hetero.sh --runner grok --model grok-4.7 --effort low';
-const PASS_LOCAL_LINE = '--runner cc-shim --model Qwen4-35B-A3B --endpoint qwen4_35b_local --sandbox bwrap';
+const PASS_LOCAL_LINE = '--runner cc-shim --model qwen4-a3b --endpoint qwen4_35b_local --sandbox bwrap';
 // The deny message must also point read-only work at the haiku read-only roles instead of
 // the main line doing it itself (PM ruling 01M9GFNFQP95F049K5GY9V6MY7, 2026-12-10).
 const READONLY_HINT = '查資料、製表這類唯讀工作可以用 haiku 的唯讀角色（probe、hands），不要改由主線自己做。';

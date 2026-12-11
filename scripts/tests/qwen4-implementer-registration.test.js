@@ -44,14 +44,14 @@ function runResolve(args, extraEnv = {}) {
 }
 
 test('resolve-dispatch --role implementer --engine qwen4 resolves to cc-shim + qwen4_35b_local with foreman grok-4.7', () => {
-  for (const alias of ['qwen4', 'qwen4-35b-a3b', 'qwen4_35b_local']) {
+  for (const alias of ['qwen4', 'qwen4-35b-a3b', 'qwen4-a3b', 'qwen4_35b_local']) {
     const res = runResolve(['--role', 'implementer', '--engine', alias]);
     assert.equal(res.status, 0, `alias=${alias} stderr=${res.stderr}`);
     const got = JSON.parse(res.stdout.trim());
     assert.equal(got.runner, 'cc-shim', `alias=${alias}`);
     assert.equal(got.endpoint, 'qwen4_35b_local', `alias=${alias}`);
     assert.equal(got.sandbox, 'bwrap', `alias=${alias}`);
-    assert.equal(got.model, 'Qwen4-35B-A3B', `alias=${alias}`);
+    assert.equal(got.model, 'qwen4-a3b', `alias=${alias}`);
     assert.equal(got.foreman, 'grok-4.7', `alias=${alias}`);
     assert.equal(got.local, true, `alias=${alias}`);
     assert.equal(got.counts_toward_claude_subagent_cap, false, `alias=${alias}`);
@@ -81,7 +81,20 @@ test('resolve-dispatch --role implementer --engine qwen4 resolves to cc-shim + q
   // unset --engine is the local Qwen4 default
   const defRes = runResolve(['--role', 'implementer']);
   assert.equal(defRes.status, 0, defRes.stderr);
-  assert.equal(JSON.parse(defRes.stdout.trim()).model, 'Qwen4-35B-A3B');
+  assert.equal(JSON.parse(defRes.stdout.trim()).model, 'qwen4-a3b');
+});
+
+test('gateway model qwen4-a3b is the roster primary and the old id Qwen4-35B-A3B is still accepted', () => {
+  const doc = JSON.parse(fs.readFileSync(ENDPOINTS_JSON, 'utf8'));
+  const row = doc.endpoints.qwen4_35b_local;
+  const meta = doc.endpoint_meta.qwen4_35b_local;
+  assert.equal(row.models[0], 'qwen4-a3b');
+  assert.equal(meta.expected_models[0], 'qwen4-a3b');
+  assert.ok(row.models.includes('Qwen4-35B-A3B'));
+  assert.ok(meta.expected_models.includes('Qwen4-35B-A3B'));
+  assert.ok(row.aliases.includes('qwen4-a3b'));
+  assert.equal(cnGate.rosterProbeVerdict(meta, ['qwen4-a3b']).allowed, true);
+  assert.equal(cnGate.rosterProbeVerdict(meta, ['Qwen4-35B-A3B']).allowed, true, 'old gateway id remains an accepted served model');
 });
 
 test('resolve-dispatch --role implementer --engine qwen4 reads max_running dynamically from endpoint_max_running', () => {
@@ -125,7 +138,7 @@ test('resolve-dispatch --role implementer --engine qwen4 --emit-command includes
     assert.match(cmd, /--runner cc-shim\b/);
     assert.match(cmd, /--endpoint qwen4_35b_local\b/);
     assert.match(cmd, /--sandbox bwrap\b/);
-    assert.match(cmd, /--model Qwen4-35B-A3B\b/);
+    assert.match(cmd, /--model qwen4-a3b\b/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

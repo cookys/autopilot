@@ -201,6 +201,21 @@ function protectedDirFragments() {
   }
   return [...frags];
 }
+// A real ops command (hangar ap-pin-safe-ask.sh, 01M9GTNZGT) puts an opaque expansion under a literal first
+// directory after the home anchor, so it cannot name the protected directory. Allowed only when the token starts
+// at the anchor (optionally NAME= and a quote), that first component is a plain literal other than the protected
+// name, no `..` segment follows, and no second home anchor appears on either side.
+function underFixedNonProtectedDir(left, right) {
+  if (right.includes('$HOME') || right.includes('${HOME}') || right.includes('~')) return false;
+  const m = left.match(/^(?:[A-Za-z_][A-Za-z0-9_]*=)?["']?(?:\$HOME|\$\{HOME\}|~)\/([^/]*)\/(.*)$/s);
+  if (!m) return false;
+  const first = m[1];
+  const rest = m[2];
+  if (first === '' || first === '.' + 'claude' || /[$`*?[\]{}'"\\]/.test(first)) return false;
+  if (/(^|\/)\.\.(\/|$)/.test(rest)) return false;
+  if (rest.includes('$HOME') || rest.includes('${HOME}') || rest.includes('~')) return false;
+  return true;
+}
 function opaqueAdjacentProtected(s) {
   const text = String(s || '');
   if (!text.includes('${')) return false;
@@ -211,7 +226,7 @@ function opaqueAdjacentProtected(s) {
     const left = (text.slice(0, m.index).match(/[^\s]*$/) || [''])[0];
     const right = (text.slice(m.index + m[0].length).match(/^[^\s]*/) || [''])[0];
     const adj = left + '\n' + right;
-    if (adj.includes('$HOME') || adj.includes('${HOME}') || adj.includes('~')) return true;
+    if ((adj.includes('$HOME') || adj.includes('${HOME}') || adj.includes('~')) && !underFixedNonProtectedDir(left, right)) return true;
     // The whole protected name on either side (e.g. `${HOME/x/y}/.claude/...`): the expansion may be a home path.
     if (cleanPiece(adj).includes('.' + 'claude')) return true;
     if (pieceMayFormProtected(lastPiece(left), frags, 'left') || pieceMayFormProtected(firstPiece(right), frags, 'right')) return true;

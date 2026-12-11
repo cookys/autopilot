@@ -905,6 +905,20 @@ test('01M9KJ3W86: a protected-name fragment outside the touched path component n
   denied(call('Bash', { command: 'cat /home/u/${A}cl${X:0:4}/f' }));
 });
 
+test('01M9GTNZGT: opaque expansion under a fixed non-protected dir after the home anchor is allowed', () => {
+  // The real hangar ap-pin-safe-ask.sh state path.
+  allowed(call('Bash', { command: 'STATE="$HOME/.local/state/hangar/ap-pin-safe-ask/${SHA:0:12}.tsv"; cat "$STATE"' }));
+  allowed(call('Bash', { command: 'cat ~/.local/state/x/${SHA:0:12}.tsv' }));
+  // Negative controls: the protected dir, `..`, a variable or glob first component, a prefix before the anchor,
+  // and a second anchor after the expansion stay denied.
+  denied(call('Bash', { command: 'cat "$HOME/.claude/${X:0:3}"' }));
+  denied(call('Bash', { command: 'cat $HOME/.local/../.claude/${X:0:3}' }));
+  denied(call('Bash', { command: 'cat $HOME/${D}/x/${X:0:3}' }));
+  denied(call('Bash', { command: 'cat $HOME/.c*/x/${X:0:3}' }));
+  denied(call('Bash', { command: 'cat ${P}$HOME/.local/${X:0:3}' }));
+  denied(call('Bash', { command: 'cat $HOME/.local/${X:0:3}$HOME/.claude/.credentials.json' }));
+});
+
 test('opaque ${X@op} transformations next to the protected dir are denied', () => {
   denied(call('Bash', { command: 'cat $HOME/.${X@L}claude/.credentials.json' }));
   denied(call('Bash', { command: 'cat ~/.${X@Q}claude/.credentials.json' }));

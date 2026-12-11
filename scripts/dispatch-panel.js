@@ -5,7 +5,7 @@
  * dispatch-panel.js — parallel consultant barrier with fail-closed de-identification.
  *
  * Usage:
- *   node scripts/dispatch-panel.js --prompt-file F --seat <runner>:<model>[:<effort>] ... --out-dir D [--timeout 15m] [--author-cmd <path>] [--allow-same-family] [--fleet-task <id>]
+ *   node scripts/dispatch-panel.js --prompt-file F --seat <runner>:<model>[:<effort>] ... --out-dir D [--timeout 15m] [--author-cmd <path>] [--allow-same-family] [--fleet-task <id>] [--lane <name>] [--base-url <url>]
  *
  * Flow (fail-closed before any disk write or model call):
  *   1. Read F once into memory; empty, binary, or unreadable -> exit 4.
@@ -36,6 +36,9 @@
  * Exit codes:
  *   0  panel.json written (all seats completed or timed out with complete:false)
  *   2  usage / CLI argument error
+ *   3  supplier-preflight refused before any seat spawn (status refused,
+ *      reason supplier_preflight, step). Lane is --lane, else AUTOPILOT_REVIEW_LANE,
+ *      else the caller repo origin lane (same inference as dispatch-hetero.sh).
  *   4  fail-closed refusal (unreadable/empty prompt, fleet directory failure,
  *      de-identification hit or scanner/rule-file error, or symlinked --out-dir)
  *
@@ -196,7 +199,8 @@ function isKnownModelForRunner(runner, model) {
 }
 
 function usageText() {
-  return 'usage: dispatch-panel.js --prompt-file F --seat <runner>:<model>[:<effort>] ... --out-dir D [--timeout 15m] [--author-cmd <path>] [--allow-same-family] [--fleet-task <id>]\n';
+  return 'usage: dispatch-panel.js --prompt-file F --seat <runner>:<model>[:<effort>] ... --out-dir D [--timeout 15m] [--author-cmd <path>] [--allow-same-family] [--fleet-task <id>] [--lane <name>] [--base-url <url>]\n'
+    + 'Lane defaults to AUTOPILOT_REVIEW_LANE or the caller repo origin (dispatch-hetero check-lane). supplier-preflight runs before any seat spawn; refusal exits 3.\n';
 }
 
 function fail(code, msg) {
@@ -268,6 +272,8 @@ function parseArgs(argv) {
     else if (a === '--timeout') opts.timeout = next();
     else if (a === '--author-cmd') opts.authorCmd = next();
     else if (a === '--fleet-task') opts.fleetTask = next();
+    else if (a === '--lane') opts.lane = next();
+    else if (a === '--base-url') opts.baseUrl = next();
     else if (a === '--allow-same-family') opts.allowSameFamily = true;
     else if (a === '--seat') {
       const parsed = parseSeat(next());
@@ -933,6 +939,28 @@ async function main() {
     const message = `same_family_vote: ${collision.first.raw} and ${collision.second.raw} (${collision.family})`;
     if (!opts.allowSameFamily) fail(4, message);
     process.stderr.write(`dispatch-panel: warning: ${message}\n`);
+  }
+  // supplier-preflight on every seat that would be spawned, before any write or author process.
+  {
+    const { preflight } = require('./lib/supplier-preflight');
+    const { resolveReviewLane } = require('./lib/review-path-lane');
+    const lane = resolveReviewLane({ lane: opts.lane || '', repoDir: process.cwd() });
+    for (const seat of opts.seats) {
+      const resolved = resolveSeat(seat, path.resolve(opts.promptFile));
+      if (!resolved.allowed) continue;
+      const sp = preflight({
+        model: resolved.model,
+        endpoint: resolved.endpoint || '',
+        baseUrl: opts.baseUrl || '',
+        lane,
+      });
+      if (!sp.ok) {
+        const step = sp.step || 'supplier';
+        process.stderr.write(`${sp.reason}\n`);
+        process.stdout.write(`${JSON.stringify({ status: 'refused', reason: 'supplier_preflight', step })}\n`);
+        process.exit(3);
+      }
+    }
   }
   const { outDir, promptPath } = prepareOutDirAndPrompt(opts.outDir, promptText);
   await runPanel(opts, outDir, promptPath);

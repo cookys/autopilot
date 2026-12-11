@@ -277,7 +277,10 @@ function resetBelowTiers(st, contextTokens, cfg) {
   if (contextTokens < cfg.t1) { st.lastT1Context = 0; clearNagTier(st, 't1'); }
   if (contextTokens < cfg.t2) { st.lastT2Context = 0; clearLandFire(st, 't2'); clearNagTier(st, 't2'); }
   if (contextTokens < cfg.t3) { st.lastT3Context = 0; clearLandFire(st, 't3'); clearNagTier(st, 't3'); }
-  if (Number.isFinite(cfg.softTrigger) && contextTokens < cfg.softTrigger) clearLandFire(st, 'soft');
+  if (Number.isFinite(cfg.softTrigger) && contextTokens < cfg.softTrigger) {
+    clearLandFire(st, 'soft');
+    clearNagTier(st, 'soft');
+  }
 }
 
 // Land gate (hooks/context-land-gate.js): the first directive fire of a tier in a cycle records its time here;
@@ -362,10 +365,17 @@ function handoffLanded(seat, triggerAt) {
     return !!(gate && gate.valid && Number.isFinite(ts) && ts >= triggerAt);
   } catch { return false; }
 }
+// A T2 decision below the window land T2 is the hard trigger. Its land time lives on landFire.soft
+// (noteSoft), and resetBelowTiers drops nag.t2 whenever context is still under land T2. Key that nag
+// as soft so the same cycle throttles and a newer handoff can silence it.
+function remindTierKey(d, contextTokens, landTiers) {
+  if (d && d.tier === 't2' && landTiers && Number.isFinite(landTiers.t2) && contextTokens < landTiers.t2) return 'soft';
+  return d ? d.tier : null;
+}
 // null ⇒ do not paste. Otherwise {tier, kind, text} with kind 完整段 or 一行.
-function consumeRemind(st, d, contextTokens) {
+function consumeRemind(st, d, contextTokens, landTiers) {
   if (!d || (d.tier !== 't1' && d.tier !== 't2' && d.tier !== 't3') || !d.message) return null;
-  const tier = d.tier;
+  const tier = remindTierKey(d, contextTokens, landTiers);
   if (!st.nag || typeof st.nag !== 'object') st.nag = {};
   if (!st.nag[tier] || typeof st.nag[tier] !== 'object') st.nag[tier] = {};
   const rec = st.nag[tier];
@@ -380,13 +390,13 @@ function consumeRemind(st, d, contextTokens) {
   if (contextTokens - rec.lastTokens >= nagInterval()) {
     rec.lastTokens = contextTokens;
     const k = Math.round(contextTokens / 1000);
-    return { tier, kind: '一行', text: `${tier.toUpperCase()} 目前 ${k}k tokens，還沒交 handoff` };
+    return { tier, kind: '一行', text: `${String(d.tier).toUpperCase()} 目前 ${k}k tokens，還沒交 handoff` };
   }
   return null;
 }
 // Writes the reminder when consumeRemind allows it. Returns 2 when the model must see a T2/T3 paste, else 0.
 function applyRemind(st, d, contextTokens, sid, stDir, cfg, landTiers, tip) {
-  const shaped = consumeRemind(st, d, contextTokens);
+  const shaped = consumeRemind(st, d, contextTokens, landTiers);
   if (!shaped) return 0;
   let text = shaped.text;
   if (shaped.kind === '完整段' && d.tier === 't1' && tip) text = withAutocompactTip(text, tip.window, tip.payload, tip.model);

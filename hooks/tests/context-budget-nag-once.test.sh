@@ -75,10 +75,15 @@ use_context 160000
 ec=$(fire)
 err="$(cat "$TMP/fire.err")"
 if printf '%s' "$err" | grep -q '先落地'; then ok "a seed fire is the full checklist"; else bad "a seed fire missing full checklist (exit $ec): $err"; fi
-write_note "a-landed"
+if write_note "a-landed"; then
+  ok "a write_note succeeded"
+else
+  bad "a write_note failed"
+fi
 a_full=0; a_other=0
 for i in 1 2 3 4 5; do
-  use_context 160000
+  # Each step grows by more than the nag interval, so a broken handoff check would still speak.
+  use_context $((160000 + i * 25000))
   ec=$(fire)
   err="$(cat "$TMP/fire.err")"
   if printf '%s' "$err" | grep -q '先落地'; then a_full=$((a_full+1));
@@ -140,6 +145,44 @@ if [ "$ec" = 0 ] && [ -z "$(printf '%s' "$err" | tr -d '[:space:]')" ] && [ -f "
 else
   bad "d expected silent exit 0 plus a log line, exit $ec log=$(cat "$LOG" 2>/dev/null) err=$err"
 fi
+
+# (e) Hard trigger emits a T2 decision below the land T2. Nag state must follow landFire.soft:
+# one full paste, then a one-liner only after +20000, then silence once a newer handoff lands.
+# A reset that deletes nag.t2 on every call below land T2 re-pastes the full checklist.
+saved_t2="${AUTOPILOT_CONTEXT_BUDGET_T2}"
+export AUTOPILOT_CONTEXT_BUDGET_T2=850000
+use_sid "eeeeeeee-bbbb-cccc-dddd-eeeeeeeeeeee"
+use_context 270000
+ec=$(fire)
+err="$(cat "$TMP/fire.err")"
+if [ "$ec" = 2 ] && printf '%s' "$err" | grep -q '先落地'; then ok "e soft-band seed is the full checklist"; else bad "e seed expected full exit 2, got $ec: $err"; fi
+use_context 270000
+ec=$(fire)
+err="$(cat "$TMP/fire.err")"
+if [ "$ec" = 0 ] && [ -z "$(printf '%s' "$err" | tr -d '[:space:]')" ]; then ok "e flat soft-band usage stays silent"; else bad "e flat re-fired (exit $ec): $err"; fi
+use_context 295000
+ec=$(fire)
+err="$(cat "$TMP/fire.err")"
+if [ "$ec" = 2 ] && printf '%s' "$err" | grep -q 'T2' && printf '%s' "$err" | grep -q 'handoff' && ! printf '%s' "$err" | grep -q '先落地'; then
+  ok "e +25000 in the soft band is one line"
+else
+  bad "e +25000 expected one line exit 2, got exit $ec: $err"
+fi
+if write_note "e-landed"; then ok "e write_note succeeded"; else bad "e write_note failed"; fi
+e_spoke=0
+for i in 1 2 3 4 5; do
+  use_context $((295000 + i * 25000))
+  ec=$(fire)
+  err="$(cat "$TMP/fire.err")"
+  if [ "$ec" != 0 ] || [ -n "$(printf '%s' "$err" | tr -d '[:space:]')" ]; then e_spoke=$((e_spoke+1)); fi
+done
+if [ "$e_spoke" -eq 0 ]; then ok "e newer handoff silences the soft-band nag"; else bad "e expected silence after handoff, spoke=$e_spoke"; fi
+if [ -f "$LOG" ] && grep -q 'soft chars=.*完整段' "$LOG" && grep -q 'soft chars=.*一行' "$LOG"; then
+  ok "e remind log keys the soft band"
+else
+  bad "e remind log missing soft tier: $(cat "$LOG" 2>/dev/null)"
+fi
+export AUTOPILOT_CONTEXT_BUDGET_T2="$saved_t2"
 
 printf '\n%s\n' "context-budget-nag-once: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

@@ -11,6 +11,7 @@
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const { StringDecoder } = require('node:string_decoder');
+const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { familyOfEngine } = require('./stage-write');
@@ -26,6 +27,22 @@ const BARRED_FAMILIES = Object.freeze(['moonshot', 'zhipu', 'alibaba', 'deepseek
 const LOCAL_ENDPOINTS_PATH = path.join(__dirname, 'local-sandbox-endpoints.json');
 const OPERATORS_PATH = path.join(__dirname, 'cloud-operators.json');
 function refusalLine(family, cls) { return `cn_model_dispatch_barred ${family} ${cls} (${TASK}, ${CARD})`; }
+// Every refusal ends with one command that passes (PM rule): the last segment of the line.
+function passHint(cls) {
+  if (cls === 'local_name_unresolved' || cls === 'local_name_external_host') return 'pass: AUTOPILOT_CN_LOCAL_BYPASS=<Fleet-Task id> <same command> (PM seat; audited), or set the endpoint URL in endpoints.env';
+  if (cls === 'restricted_operator_not_public_source') return 'pass: AUTOPILOT_CN_WORK_TIER=T0 <same command> (public-source work only), or --runner local --model qwen4-a3b';
+  if (cls === 'restricted_operator_private_workdir') return 'pass: cd "$(mktemp -d)" && <same command> (fresh non-repo sandbox), or --runner local --model qwen4-a3b';
+  return 'pass: <same command> with --runner local --model qwen4-a3b (local engine)';
+}
+function auditLocalBypass(env, row) {
+  const who = String(env.FLEET_ADDRESS || env.FLEET_MEMBER || env.USER || 'unknown');
+  const line = JSON.stringify({ ts: new Date().toISOString(), who, endpoint: row.endpoint, cls: row.cls, task: row.task }) + '\n';
+  try {
+    const dir = path.join(env.HOME || os.homedir(), '.autopilot', 'audit');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.appendFileSync(path.join(dir, 'cn-gate-local-bypass.jsonl'), line, { mode: 0o600 });
+  } catch (e) { process.stderr.write(`cn-gate: audit line not written (${e.code || e.message})\n`); }
+}
 function readJson(file, fallback = {}) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; } }
 function localEndpoints() { const a = readJson(LOCAL_ENDPOINTS_PATH).local_sandbox_endpoints; return Array.isArray(a) ? a.map(String) : []; }
 function familyOf(runner, model, endpoint) {
@@ -360,8 +377,19 @@ function check(opts = {}) {
     const host = resolved && hostOf(resolved.base_url);
     // No base_url (the endpoint is not configured on this host) is its own reason: still barred, but it is
     // a missing setting, not an external host (01M9K8CN4P: a seat without the qwen_local URL read as external).
-    if (!host) return { allowed: false, family, cls: 'local_name_unresolved', line: refusalLine(family, 'local_name_unresolved') };
-    if (!(isLocalHost(host, env) || isRosterLanHost(host))) return { allowed: false, family, cls: 'local_name_external_host', line: refusalLine(family, 'local_name_external_host') };
+    const localCls = !host ? 'local_name_unresolved' : (!(isLocalHost(host, env) || isRosterLanHost(host)) ? 'local_name_external_host' : '');
+    if (localCls) {
+      // PM release path (operator ask a-098dcc9d, 01M9K8CN4P): a roster name is our own engine, so a PM seat may
+      // pass a local-name refusal with an explicit task id; every pass leaves one audit line. Cloud endpoints
+      // never reach this branch.
+      const bypass = String(env.AUTOPILOT_CN_LOCAL_BYPASS || '').trim();
+      if (/^[0-9A-HJKMNP-TV-Z]{26}$/.test(bypass)) {
+        auditLocalBypass(env, { endpoint: localName, cls: localCls, task: bypass });
+        process.stderr.write(`cn-gate: local endpoint ${localName} passed by AUTOPILOT_CN_LOCAL_BYPASS (${localCls}, task ${bypass})\n`);
+        return { allowed: true, family, bypass: localCls };
+      }
+      return { allowed: false, family, cls: localCls, line: refusalLine(family, localCls) };
+    }
     process.stderr.write(`cn-gate: local endpoint ${localName} allowed (gateway/local host)\n`);
     return { allowed: true, family };
   }
@@ -427,7 +455,7 @@ function main(argv) {
     process.stdout.write(isListedGatewayHost(hostOf(o.url || '')) ? 'yes\n' : 'no\n');
     return 0;
   }
-  if (cmd === 'check') { const c = check(o); if (!c.allowed) { process.stderr.write(`${c.line}\n`); return 2; } return 0; }
+  if (cmd === 'check') { const c = check(o); if (!c.allowed) { process.stderr.write(`${c.line} | ${passHint(c.cls)}\n`); return 2; } return 0; }
   if (cmd === 'filter-ladder') { const r = filterLadder(rest, o); if (!r.kept.length && r.barred.length) { process.stderr.write(`${r.barred[0].line}\n`); return 2; } for (const x of r.kept) process.stdout.write(`${x}\n`); return 0; }
   process.stderr.write('usage: cn-model-dispatch-gate.js check|filter-ladder ...\n'); return 64;
 }

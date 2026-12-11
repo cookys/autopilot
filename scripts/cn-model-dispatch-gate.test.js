@@ -301,3 +301,38 @@ test('(f4) isRosterLanHost takes canonical dotted decimal only (defence if a cal
   assert.equal(isRosterLanHost(ip(10, 0, 0, 256)), false);
   assert.equal(isRosterLanHost(ip(8, 8, 8, 8)), false);
 });
+
+// PM release path (01M9K8CN4P): a roster local name refused for a missing or external URL passes with
+// AUTOPILOT_CN_LOCAL_BYPASS=<task id> and leaves one audit line; cloud endpoints and malformed ids do not pass.
+const BYPASS_TASK = '01M9K8CN4PVWK8JVH3F085SAF6';
+test('(pm-a) PM bypass passes local_name_unresolved and local_name_external_host, one audit line each', () => fixture((root) => {
+  const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);
+  const home = path.join(root, 'home'); fs.mkdirSync(home);
+  const config = path.join(root, 'config.json'); fs.writeFileSync(config, '{}');
+  const base = { HOME: home, AUTOPILOT_CONFIG: config, AUTOPILOT_CN_LOCAL_BYPASS: BYPASS_TASK, FLEET_MEMBER: 'pm--claude' };
+  const unresolved = check({ runner: 'cc-shim', model: 'qwen', endpoint: 'qwen_local', cwd, files: [prompt], env: { ...base, AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: '', AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN: '' } });
+  assert.equal(unresolved.allowed, true); assert.equal(unresolved.bypass, 'local_name_unresolved');
+  const external = check({ runner: 'cc-shim', model: 'qwen', endpoint: 'qwen_local', cwd, files: [prompt], env: { ...base, ...endpointEnv('qwen_local', 'https://external.example/v1') } });
+  assert.equal(external.allowed, true); assert.equal(external.bypass, 'local_name_external_host');
+  const rows = fs.readFileSync(path.join(home, '.autopilot', 'audit', 'cn-gate-local-bypass.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(rows.map((r) => [r.who, r.endpoint, r.cls, r.task]), [['pm--claude', 'qwen_local', 'local_name_unresolved', BYPASS_TASK], ['pm--claude', 'qwen_local', 'local_name_external_host', BYPASS_TASK]]);
+}));
+test('(pm-b) negative control: the bypass never passes a cloud endpoint, and a malformed id passes nothing', () => fixture((root) => {
+  const cwd = path.join(root, 'sandbox'); fs.mkdirSync(cwd); const prompt = brief(cwd);
+  const home = path.join(root, 'home'); fs.mkdirSync(home);
+  const cloud = check({ runner: 'kimi', model: 'kimi', endpoint: 'mystery', cwd, files: [prompt], env: { HOME: home, AUTOPILOT_CN_LOCAL_BYPASS: BYPASS_TASK, ...endpointEnv('mystery', 'https://unlisted.example/v1') } });
+  assert.equal(cloud.allowed, false); assert.equal(cloud.cls, 'restricted_operator_unknown_endpoint');
+  const config = path.join(root, 'config.json'); fs.writeFileSync(config, '{}');
+  const bad = check({ runner: 'cc-shim', model: 'qwen', endpoint: 'qwen_local', cwd, files: [prompt], env: { HOME: home, AUTOPILOT_CONFIG: config, AUTOPILOT_CN_LOCAL_BYPASS: '1', ...endpointEnv('qwen_local', 'https://external.example/v1') } });
+  assert.equal(bad.allowed, false); assert.equal(bad.cls, 'local_name_external_host');
+  assert.equal(fs.existsSync(path.join(home, '.autopilot', 'audit')), false, 'no audit without a pass');
+}));
+test('(pm-c) the CLI refusal ends with one command that passes', () => fixture((root) => {
+  const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);
+  const config = path.join(root, 'config.json'); fs.writeFileSync(config, '{}');
+  const r = spawnSync(process.execPath, [path.join(__dirname, 'lib', 'cn-model-dispatch-gate.js'), 'check', '--runner', 'cc-shim', '--model', 'qwen', '--endpoint', 'qwen_local', '--cwd', cwd, '--prompt-file', prompt],
+    { encoding: 'utf8', env: { ...process.env, HOME: root, AUTOPILOT_CONFIG: config, AUTOPILOT_CN_LOCAL_BYPASS: '', AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: '', AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN: '' } });
+  assert.equal(r.status, 2);
+  const last = r.stderr.trim().split('\n').pop();
+  assert.match(last, /^cn_model_dispatch_barred \S+ local_name_unresolved .* \| pass: AUTOPILOT_CN_LOCAL_BYPASS=<Fleet-Task id> <same command>/);
+}));

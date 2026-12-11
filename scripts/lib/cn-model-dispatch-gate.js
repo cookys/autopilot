@@ -358,7 +358,10 @@ function check(opts = {}) {
   if (localName) {
     const resolved = resolveEndpoint(localName, env);
     const host = resolved && hostOf(resolved.base_url);
-    if (!host || !(isLocalHost(host, env) || isRosterLanHost(host))) return { allowed: false, family, cls: 'local_name_external_host', line: refusalLine(family, 'local_name_external_host') };
+    // No base_url (the endpoint is not configured on this host) is its own reason: still barred, but it is
+    // a missing setting, not an external host (01M9K8CN4P: a seat without the qwen_local URL read as external).
+    if (!host) return { allowed: false, family, cls: 'local_name_unresolved', line: refusalLine(family, 'local_name_unresolved') };
+    if (!(isLocalHost(host, env) || isRosterLanHost(host))) return { allowed: false, family, cls: 'local_name_external_host', line: refusalLine(family, 'local_name_external_host') };
     process.stderr.write(`cn-gate: local endpoint ${localName} allowed (gateway/local host)\n`);
     return { allowed: true, family };
   }

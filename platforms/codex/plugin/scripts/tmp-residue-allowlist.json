@@ -639,9 +639,34 @@
    "reason": "Registered prefix post-merge-suite.* under the big-scratch root; the cleanup trap set right after removes it."
   },
   {
+   "file": "hooks/fleet-hook-run.sh",
+   "match": "tmp_root=${TMPDIR:-/tmp}",
+   "reason": "Only resolves the temp root; this line allocates nothing."
+  },
+  {
+   "file": "hooks/fleet-hook-run.sh",
+   "match": "tmp=$(mktemp -d \"$tmp_root/autopilot-fleet-hook.XXXXXX\"",
+   "reason": "Allocates the registered autopilot-fleet-hook.* dir under the resolved temp root; the EXIT trap removes it and the in-script find sweep reaps SIGKILLed leftovers (the trap's rm is guarded, so the gate's trap rule does not see it)."
+  },
+  {
+   "file": "scripts/followup-list.js",
+   "match": "const base = (env && env.TMPDIR) || os.tmpdir();",
+   "reason": "Only resolves the temp root; the allocation on the next line uses the registered followup-list- prefix."
+  },
+  {
    "file": "scripts/lib/cn-model-dispatch-gate.js",
-   "match": "const dir = (env && env.XDG_RUNTIME_DIR) || os.tmpdir();",
-   "reason": "Not temp residue: one fixed-name cache file per probed endpoint (cn-gate-models-<sha24>.json, 0600, overwritten via rename) holding a 10-minute pass result of the CN gate /v1/models probe; it is meant to outlive the process, never a mkdtemp dir."
+   "match": "cd \"$(mktemp -d)\" && <same command> (fresh non-repo sandbox)",
+   "reason": "Advisory hint text in the refusal line telling the operator which command passes; the script allocates nothing."
+  },
+  {
+   "file": "scripts/lib/fast-tmp.sh",
+   "match": "case \"${TMPDIR:-}\" in \"\"|/tmp|/tmp/) ;; *) return 0 ;; esac",
+   "reason": "Case pattern that only tests TMPDIR; the mkdir below it creates $fast-root/tmp on the data disk, not an entry in the temp root."
+  },
+  {
+   "file": "scripts/ticket-run.sh",
+   "match": "out_tmp=\"$(mktemp \"$out_dir/ticket-run-out-XXXXXX\")\"",
+   "reason": "Sibling temp in the --out file's own directory; mv-consumed onto --out immediately (rm -f'd on failure); its parent comes from the caller's --out, not the temp root."
   }
  ]
 }

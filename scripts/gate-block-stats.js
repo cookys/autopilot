@@ -31,12 +31,16 @@ const GATE_RE = /^[a-z0-9-]{1,48}$/;
 const UNKNOWN = 'unknown';
 
 // Shape 1: "PreToolUse:Bash hook error: foreman-guard: ..." — the token right after "hook error: " up to the colon.
-const RE_SHAPE1 = /hook error:\s*([a-zA-Z0-9][a-zA-Z0-9._-]*)\s*:/;
+// A rule suffix ("bash-launch-guard (bare-ls): ...") is skipped: the gate is the leading token.
+const RE_SHAPE1 = /hook error:\s*([a-zA-Z0-9][a-zA-Z0-9._-]*)(?:\s*\([a-z0-9-]+\))?\s*:/;
 // Shape 2: "hook error: [sh /x/hooks/fleet-hook-run.sh bash-test-timeout-guard]: BLOCKED" — last bracketed
 // path segment of fleet-hook-run.sh.
 const RE_SHAPE2 = /hook error:\s*\[sh [^\]\n]*\/fleet-hook-run\.sh ([^\]\n]+)\]/;
-// Shape 3: "hook error: <free text> (<gate>)" — the LAST [a-z0-9-]+ paren token on the first line wins.
-const RE_SHAPE3_PAREN = /\(([a-z0-9-]+)\)/g;
+// Shape 4: "hook error: [node /x/hooks/close-dangling.js]: ..." — the hook file's basename.
+const RE_SHAPE4 = /hook error:\s*\[(?:node|sh|bash) [^\]\n]*\/hooks\/([a-z0-9-]+)\.(?:js|sh)\]/;
+// Shape 3: "hook error: <free text> (<gate>)" — the LAST hyphenated paren token on the first line wins.
+// Gate names are hyphenated; a bare "(s)" or "(2)" in the prose is not one.
+const RE_SHAPE3_PAREN = /\(([a-z][a-z0-9]*-[a-z0-9-]+)\)/g;
 
 // Extract a gate name from a blocked tool_result text, or null when no shape matches.
 function extractGate(text) {
@@ -48,6 +52,10 @@ function extractGate(text) {
   if (name === null) {
     const m2 = RE_SHAPE2.exec(text);
     if (m2) name = m2[1];
+  }
+  if (name === null) {
+    const m4 = RE_SHAPE4.exec(text);
+    if (m4) name = m4[1];
   }
   if (name === null) {
     // Shape 3 scans the first line only; later lines may carry unrelated paren tokens.
@@ -81,6 +89,30 @@ function safeToolName(name) {
 // in the same file (calls i+1 .. i+window): a later tool_use whose name equals the blocked call's name
 // and whose tool_result is is_error-not-true counts as ONE retried_ok for that block (max 1 per
 // block). A call with no result line yet can never be a successful retry.
+// Yield lines in chunks: seat transcripts exceed V8's max string length (~512 MiB), so a
+// whole-file readFileSync would throw and silently drop the busiest transcripts.
+function* readLines(file) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buf = Buffer.alloc(1 << 20);
+    let rest = Buffer.alloc(0);
+    for (;;) {
+      const n = fs.readSync(fd, buf, 0, buf.length, null);
+      if (n === 0) break;
+      let chunk = Buffer.concat([rest, buf.subarray(0, n)]);
+      let start = 0;
+      for (let i = chunk.indexOf(10); i !== -1; i = chunk.indexOf(10, start)) {
+        yield chunk.toString('utf8', start, i);
+        start = i + 1;
+      }
+      rest = chunk.subarray(start);
+    }
+    if (rest.length) yield rest.toString('utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function analyzeTranscript(lines, window = RETRY_WINDOW) {
   const stats = new Map();
   let badLines = 0;
@@ -211,13 +243,14 @@ function main(argv) {
     .sort();
   const total = new Map();
   let badLines = 0;
+  let unreadable = 0;
   for (const name of files) {
-    let raw;
-    try { raw = fs.readFileSync(path.join(a.dir, name), 'utf8'); } catch { continue; }
-    const part = analyzeTranscript(raw.split('\n'));
+    let part;
+    try { part = analyzeTranscript(readLines(path.join(a.dir, name))); } catch { unreadable += 1; continue; }
     mergeStats(total, part.stats);
     badLines += part.badLines;
   }
+  if (unreadable > 0) process.stderr.write(`gate-block-stats: skipped ${unreadable} unreadable file(s)\n`);
   if (badLines > 0) {
     // count only — the unparseable lines may carry arbitrary transcript content
     process.stderr.write(`gate-block-stats: skipped ${badLines} unparseable line(s)\n`);
@@ -230,4 +263,4 @@ function main(argv) {
 
 if (require.main === module) process.exit(main(process.argv.slice(2)));
 
-module.exports = { extractGate, analyzeTranscript, main };
+module.exports = { extractGate, analyzeTranscript, readLines, main };

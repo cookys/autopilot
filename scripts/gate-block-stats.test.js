@@ -219,3 +219,12 @@ test('usage: --dir is required; a missing dir exits 3', () => {
   const badDir = run(['--dir', path.join(sandbox, 'nope')]);
   assert.strictEqual(badDir.status, 3);
 });
+// Real seat transcripts also carry these shapes; before this fix they fell to `unknown` or leaked
+// prose tokens like "(s)" as gate names.
+test('extractGate: hook file basename, rule suffix, and non-hyphenated parens', () => {
+  const { extractGate } = require('./gate-block-stats.js');
+  assert.strictEqual(extractGate('PreToolUse:Bash hook error: [node /x/hooks/close-dangling.js]: blocked'), 'close-dangling');
+  assert.strictEqual(extractGate('PreToolUse:Bash hook error: bash-launch-guard (bare-ls): a bare ls'), 'bash-launch-guard');
+  assert.strictEqual(extractGate('PreToolUse:Bash hook error: 這個(s)不是閘門 (2)'), null);
+  assert.strictEqual(extractGate('PreToolUse:Bash hook error: 會印出秘密 (secret-print)修正'), 'secret-print');
+});

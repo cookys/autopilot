@@ -44,7 +44,7 @@ runTest('categories fixture: hand-computed counts for all 5 categories', () => {
   assert.strictEqual(res.whiff.help_lookup.turns, 1); // git status --help; echo --help foo is negative
   assert.strictEqual(res.whiff.error_retry.turns, 1); // git   push -> git push; git pull -> git status is negative
   assert.strictEqual(res.whiff_turns, 4);
-  assert.ok(res.whiff.repeat_chain.chains.some((c) => c.shape === 'ls -la && pwd' && c.count === 2));
+  assert.ok(res.whiff.repeat_chain.chains.some((c) => c.shape_id === require('crypto').createHash('sha256').update('ls -la && pwd').digest('hex').slice(0, 12) && c.count === 2));
 
   // Cost check: stop_block had ctx 5000, cacheRead 4000 (hit -> 500)
   assert.strictEqual(res.whiff.stop_block.ctx_tokens, 5000);

@@ -307,6 +307,64 @@ test('seat maps only in-window files for that member', () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('seat uuid is resolved from @uuid, directory generation, or --session', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ar-friction-'));
+  const uuid = '2e85aa5e-676f-4545-b178-6451708e5e9d';
+  const member = 'autopilot--claude';
+  const file = seatFile(dir, 'proj', `${uuid}.jsonl`, frictionSession());
+  seatFile(dir, 'other', 'not-the-session.jsonl', withMember(frictionSession(), member));
+  seatFile(dir, 'stale', `${uuid}.jsonl`, frictionSession(), Date.parse('2020-01-01T00:00:00.000Z'));
+  const stub = writeStub(dir, PLAIN_STUB);
+  const dirCmd = writeStub(dir, `process.stdout.write(${JSON.stringify(`${member}   kind=Other generation=${uuid} state=live`)}\n);\n`);
+  const env = { AR_FRICTION_LLM_CMD: stub, AR_FRICTION_TRANSCRIPT_ROOT: dir, AR_FRICTION_DIRECTORY_CMD: dirCmd };
+  const byAt = run(
+    ['extract', '--seat', `ns/courier/${member}@${uuid}`, '--since', SINCE, '--dry'],
+    env
+  );
+  assert.equal(byAt.status, 0, byAt.stderr);
+  const atRows = byAt.stdout.trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(atRows.length, 1);
+  assert.equal(atRows[0].file, `${uuid}.jsonl`);
+  assert.equal(atRows[0].bytes, fs.statSync(file).size);
+
+  const byName = run(
+    ['extract', '--seat', `ns/courier/${member}`, '--since', SINCE, '--dry'],
+    env
+  );
+  assert.equal(byName.status, 0, byName.stderr);
+  const nameRows = byName.stdout.trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(nameRows.length, 1);
+  assert.equal(nameRows[0].file, `${uuid}.jsonl`);
+
+  const bySession = run(
+    ['extract', '--session', uuid, '--since', SINCE, '--dry'],
+    env
+  );
+  assert.equal(bySession.status, 0, bySession.stderr);
+  assert.equal(JSON.parse(bySession.stdout.trim()).file, `${uuid}.jsonl`);
+
+  const miss = run(
+    ['extract', '--seat', 'ns/courier/missing-seat', '--since', SINCE],
+    env
+  );
+  assert.equal(miss.status, 2);
+  assert.equal(miss.stderr.trim(), 'no matching transcript');
+
+  const bad = run(
+    ['extract', '--session', 'not-a-uuid', '--since', SINCE],
+    { AR_FRICTION_LLM_CMD: stub, AR_FRICTION_TRANSCRIPT_ROOT: dir }
+  );
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /usage/);
+  const badAt = run(
+    ['extract', '--seat', `ns/courier/${member}@zzzzzzzz`, '--since', SINCE],
+    env
+  );
+  assert.equal(badAt.status, 2);
+  assert.match(badAt.stderr, /usage/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test('dry lists basename and bytes and does not call the stub', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ar-friction-'));
   const member = 'autopilot--claude';

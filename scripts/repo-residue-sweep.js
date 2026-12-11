@@ -433,7 +433,7 @@ function mergedBranchSkipsRecent(repo, wt, integrationSha) {
   if (!wt.head || !integrationSha) return { skip: false, verdict: undefined };
   const verdict = isIntegrated(repo, wt.head, integrationSha);
   if (!verdict || verdict.integrated !== true) return { skip: false, verdict: verdict || undefined };
-  const merges = git(repo, ['rev-list', '--merges', '--parents', integrationSha]);
+  const merges = git(repo, ['rev-list', '--first-parent', '--merges', '--parents', integrationSha]);
   if (!merges.ok) return { skip: false, verdict };
   for (const line of merges.out ? merges.out.split('\n') : []) {
     if (!line) continue;

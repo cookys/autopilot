@@ -102,6 +102,20 @@ G worktree add -q "$WT_RS" -b reset-sync "$BASE"
 git -C "$WT_RS" -c user.email=t@t -c user.name=t reset -q --hard "$NEW"
 assert_eq "$(class_reason "$WT_RS" | cut -d'|' -f1)" "live" "reset --hard onto a newer integration commit without an own commit stays live"
 
+# 6. a side branch synced from develop with `git merge develop` records a develop commit as a
+# second parent; once that side branch is merged --no-ff, a fresh worktree sitting at that develop
+# commit must still be live (only first-parent merges on the integration branch count).
+G commit -q --allow-empty -m 'dev sync point'
+SYNC="$(G rev-parse HEAD)"
+WT_SIDE="$TEST_TMP/wt-side-sync"
+G worktree add -q "$WT_SIDE" -b side-sync "$BASE"
+git -C "$WT_SIDE" -c user.email=t@t -c user.name=t commit -q --allow-empty -m side-own
+git -C "$WT_SIDE" -c user.email=t@t -c user.name=t merge -q --no-ff "$SYNC" -m 'sync develop into side'
+G merge -q --no-ff side-sync -m 'merge side-sync'
+WT_ATSYNC="$TEST_TMP/wt-at-sync"
+G worktree add -q "$WT_ATSYNC" -b at-sync "$SYNC"
+assert_eq "$(class_reason "$WT_ATSYNC" | cut -d'|' -f1)" "live" "fresh worktree at a develop commit that is only a side-branch sync parent stays live"
+
 # 4. merged but lock held → live because of the lock
 exec 8>"$WT_MERGED/.autopilot-worktree.lock"
 flock -n 8

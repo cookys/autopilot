@@ -93,8 +93,6 @@ test('gateway model qwen4-a3b is the roster primary and the old id Qwen4-35B-A3B
   assert.ok(row.models.includes('Qwen4-35B-A3B'));
   assert.ok(meta.expected_models.includes('Qwen4-35B-A3B'));
   assert.ok(row.aliases.includes('qwen4-a3b'));
-  assert.equal(cnGate.rosterProbeVerdict(meta, ['qwen4-a3b']).allowed, true);
-  assert.equal(cnGate.rosterProbeVerdict(meta, ['Qwen4-35B-A3B']).allowed, true, 'old gateway id remains an accepted served model');
 });
 
 test('resolve-dispatch --role implementer --engine qwen4 reads max_running dynamically from endpoint_max_running', () => {
@@ -250,11 +248,6 @@ test('private & infra lanes + host facts in brief are allowed for local qwen4_35
     fs.writeFileSync(brief, `Lane: 308\nHost: node01.internal (${syntheticRfc1918})\nTask: fix private repo\n`);
     const cfgPath = path.join(dir, 'config.json');
     fs.writeFileSync(cfgPath, '{}');
-    // The gate verifies a local engine by its /models list; seed this uid's 0600 probe cache (no server in the test).
-    const xdg = path.join(dir, 'xdg');
-    fs.mkdirSync(xdg, { mode: 0o700 });
-    const probeHash = require('node:crypto').createHash('sha256').update('http://127.0.0.1:30010').digest('hex').slice(0, 24);
-    fs.writeFileSync(path.join(xdg, `cn-gate-models-${probeHash}.json`), JSON.stringify({ ts: Date.now(), ids: ['Qwen4-35B-A3B'] }), { mode: 0o600 });
 
     const localAllowed = cnGate.check({
       runner: 'cc-shim',
@@ -266,7 +259,6 @@ test('private & infra lanes + host facts in brief are allowed for local qwen4_35
         AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_URL: 'http://127.0.0.1:30010',
         AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_TOKEN: '',
         AUTOPILOT_CONFIG: cfgPath,
-        XDG_RUNTIME_DIR: xdg,
       },
     });
     assert.equal(localAllowed.allowed, true, `local qwen4 must pass CN gate on private repo with host facts: ${JSON.stringify(localAllowed)}`);

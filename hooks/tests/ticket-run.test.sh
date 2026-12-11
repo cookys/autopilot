@@ -1,0 +1,387 @@
+#!/usr/bin/env bash
+# ticket-run.test.sh — unit tests for scripts/ticket-run.sh.
+# The three external rails (dispatch-hetero, dispatch-review, affected-suites) are
+# replaced by fake scripts via TICKET_RUN_HETERO / TICKET_RUN_REVIEW / TICKET_RUN_SUITES.
+# Every case runs in a throwaway clone of a local bare remote; no real remote, no real
+# engine, no real fleet is contacted.
+. "$(dirname "$0")/lib.sh"
+# The harness sandbox pins protocol.*=never via GIT_CONFIG_COUNT/GIT_CONFIG_KEY_* env;
+# the fixture's bare remote is a local file path, so drop that lockdown (same as
+# land-branch.test.sh / dispatch-hetero-prelude.sh).
+unset GIT_ALLOW_PROTOCOL
+for _i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  unset "GIT_CONFIG_KEY_${_i}" "GIT_CONFIG_VALUE_${_i}"
+done
+unset _i
+unset GIT_CONFIG_COUNT
+
+SCRIPT="$REPO_ROOT/scripts/ticket-run.sh"
+if [ ! -f "$SCRIPT" ]; then
+  echo "FAIL [$TEST_NAME] scripts/ticket-run.sh does not exist" >&2
+  exit 1
+fi
+
+FLEET_ID="01M9GB2AN9A20M8P01Z64NRXK9"
+SHORT_ID="01M9GB2AN9A20M8P01Z64NRX"   # 25 chars — must be refused
+BRIEF="$TEST_TMP/brief.txt"
+printf '%s\n' 'do the thing' > "$BRIEF"
+
+# ---- fake rails ----
+# Each fake echoes its argv (for assertion) and then behaves per its mode file.
+FAKE_HETERO="$TEST_TMP/fake-hetero.sh"
+FAKE_REVIEW="$TEST_TMP/fake-review.sh"
+FAKE_SUITES="$TEST_TMP/fake-suites.js"
+
+cat > "$FAKE_HETERO" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$TICKET_RUN_FAKE_ARGS_FILE"
+MODE_FILE="$TICKET_RUN_FAKE_MODE_DIR/hetero"
+MODE="$(cat "$MODE_FILE" 2>/dev/null || echo committed)"
+case "$MODE" in
+  committed)
+    # commit the branch change the fake "implementer" would make, then emit the rail JSON
+    cd "$TICKET_RUN_REPO" || exit 1
+    git checkout -q "$TICKET_RUN_BRANCH" 2>/dev/null
+    printf 'impl\n' > impl.txt
+    git add impl.txt
+    git commit -qm "impl: $TICKET_RUN_FLEET"
+    SHA="$(git rev-parse HEAD)"
+    printf '{"status":"committed","tip_verify":{"status":"pass","commit":"%s"},"commit":"%s"}\n' "$SHA" "$SHA"
+    exit 0 ;;
+  committed_on_develop)
+    # Same commit, then leave the worktree on develop so step 3 must check the branch out.
+    cd "$TICKET_RUN_REPO" || exit 1
+    git checkout -q "$TICKET_RUN_BRANCH" 2>/dev/null
+    printf 'impl\n' > impl.txt
+    git add impl.txt
+    git commit -qm "impl: $TICKET_RUN_FLEET"
+    SHA="$(git rev-parse HEAD)"
+    git checkout -q develop
+    printf '{"status":"committed","tip_verify":{"status":"pass","commit":"%s"},"commit":"%s"}\n' "$SHA" "$SHA"
+    exit 0 ;;
+  dirty)
+    printf '{"status":"dirty","tip_verify":{"status":"pass"},"commit":null}\n'
+    exit 1 ;;
+  no_tip_verify)
+    printf '{"status":"committed","tip_verify":"no_source","commit":null}\n'
+    exit 0 ;;
+esac
+EOF
+
+cat > "$FAKE_REVIEW" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$TICKET_RUN_FAKE_ARGS_FILE"
+# Mid-review snapshot of --out: step 1 must already be on disk before review returns.
+if [ -n "${TICKET_RUN_OUT_SNAPSHOT:-}" ] && [ -n "${TICKET_RUN_OUT:-}" ]; then
+  cp "$TICKET_RUN_OUT" "$TICKET_RUN_OUT_SNAPSHOT"
+fi
+if [ -n "${TICKET_RUN_DIFF_SNAPSHOT:-}" ]; then
+  _prev=""
+  for _a in "$@"; do
+    if [ "$_prev" = "--diff-file" ]; then
+      cp "$_a" "$TICKET_RUN_DIFF_SNAPSHOT"
+    fi
+    _prev="$_a"
+  done
+  unset _prev _a
+fi
+MODE="$(cat "$TICKET_RUN_FAKE_MODE_DIR/review" 2>/dev/null || echo ship)"
+case "$MODE" in
+  ship)
+    printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"SHIP-AS-IS"}\n'
+    exit 0 ;;
+  fix)
+    printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"FIX-THEN-SHIP"}\n'
+    exit 0 ;;
+  no_verdict)
+    printf '{"runner":"agy","status":"no_verdict","verdict":null}\n'
+    exit 1 ;;
+  stderr_verdict)
+    # Poison stderr with a verdict JSON and no trailing newline. stdout is authoritative.
+    printf '{"verdict":"FIX-THEN-SHIP"}' >&2
+    printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"SHIP-AS-IS"}\n'
+    exit 0 ;;
+esac
+EOF
+
+cat > "$FAKE_SUITES" <<'EOF'
+#!/usr/bin/env node
+const fs = require('fs');
+const { execSync } = require('child_process');
+fs.appendFileSync(process.env.TICKET_RUN_FAKE_ARGS_FILE, process.argv.slice(2).join('\n') + '\n');
+let show = 'ERR';
+try { show = execSync('git branch --show-current', { encoding: 'utf8' }).trim(); } catch (e) {}
+fs.appendFileSync(process.env.TICKET_RUN_FAKE_ARGS_FILE, 'SHOW_CURRENT=' + show + '\n');
+const mode = fs.readFileSync(process.env.TICKET_RUN_FAKE_MODE_DIR + '/suites', 'utf8').trim() || 'pass';
+process.exit(mode === 'fail' ? 1 : 0);
+EOF
+
+chmod +x "$FAKE_HETERO" "$FAKE_REVIEW" "$FAKE_SUITES"
+
+# ---- fixtures ----
+# make_repo <label>: bare remote + clone, develop pushed, feat/ticket one commit ahead,
+# clone left on develop (the fake implementer checks the branch out and commits there).
+make_repo() {
+  local label="$1"
+  BARE="$TEST_TMP/$label.git"
+  WORK="$TEST_TMP/$label"
+  git init -q --bare "$BARE"
+  git clone -q "$BARE" "$WORK" 2>/dev/null
+  git -C "$WORK" checkout -q -b develop
+  printf 'base\n' > "$WORK/a.txt"
+  git -C "$WORK" add a.txt
+  git -C "$WORK" commit -qm base
+  git -C "$WORK" push -q -u origin develop
+  git -C "$WORK" checkout -q -b feat/ticket
+  printf 'feature\n' > "$WORK/b.txt"
+  git -C "$WORK" add b.txt
+  git -C "$WORK" commit -qm feature
+  FEAT_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  git -C "$WORK" checkout -q develop
+}
+
+MODE_DIR="$TEST_TMP/modes"
+mkdir -p "$MODE_DIR"
+run_ticket() { # <repo> <out> [extra args...]
+  local repo="$1" out="$2"; shift 2
+  (
+    cd "$repo" || exit 99
+    TICKET_RUN_HETERO="$FAKE_HETERO" \
+    TICKET_RUN_REVIEW="$FAKE_REVIEW" \
+    TICKET_RUN_SUITES="$FAKE_SUITES" \
+    TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" \
+    TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+    TICKET_RUN_REPO="$repo" \
+    TICKET_RUN_BRANCH="feat/ticket" \
+    TICKET_RUN_FLEET="$FLEET_ID" \
+    TICKET_RUN_OUT="$out" \
+    bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+      --repo-root "$repo" --out "$out" --no-push "$@"
+  ) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
+  TICKET_RC=$?
+  # Capture BEFORE any further command: $? must be read immediately.
+  TICKET_OUT="$(cat "$TEST_TMP/ticket-run.out")"
+  TICKET_ERR="$(cat "$TEST_TMP/ticket-run.err")"
+  return "$TICKET_RC"
+}
+
+jfield() { node -e 'const j=JSON.parse(process.argv[1]);const v=j[process.argv[2]];process.stdout.write(v==null?"":(typeof v==="string"?v:JSON.stringify(v)))' "$1" "$2"; }
+step_field() { # <state-json> <step> <field>
+  node -e '
+    const j = JSON.parse(process.argv[1]);
+    const s = (j.steps || []).find((x) => x.step === process.argv[2]);
+    const v = s ? s[process.argv[3]] : null;
+    process.stdout.write(v == null ? "" : (typeof v === "string" ? v : JSON.stringify(v)));
+  ' "$1" "$2" "$3"
+}
+
+# ---- 1. usage errors ----
+bash "$SCRIPT" >/dev/null 2>&1
+assert_eq "2" "$?" "no args exits 2"
+
+bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$SHORT_ID" --branch feat/ticket --repo-root "$TEST_TMP" >/dev/null 2>&1
+assert_eq "2" "$?" "25-char fleet-task exits 2"
+
+bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket >/dev/null 2>&1
+assert_eq "2" "$?" "missing --repo-root exits 2"
+
+bash "$SCRIPT" --fleet-task "$FLEET_ID" --branch feat/ticket --repo-root "$TEST_TMP" >/dev/null 2>&1
+assert_eq "2" "$?" "missing --brief exits 2"
+
+bash "$SCRIPT" --brief "$BRIEF" --fleet-task "not-a-ulid-at-all-xx" --branch feat/ticket --repo-root "$TEST_TMP" >/dev/null 2>&1
+assert_eq "2" "$?" "non-ULID fleet-task exits 2"
+
+# ---- 2. merged ----
+make_repo merged
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+STATE="$TEST_TMP/state-merged.json"
+run_ticket "$WORK" "$STATE"
+assert_eq "$TICKET_RC" "0" "merged exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "terminal merged"
+assert_eq "$FLEET_ID" "$(jfield "$TICKET_OUT" task)" "state records the fleet task"
+assert_eq "4" "$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.write(String(j.steps.length))' "$TICKET_OUT")" "four step records (impl/review/tests/merge)"
+assert_eq "ok" "$(step_field "$TICKET_OUT" impl status)" "impl step ok"
+assert_eq "ok" "$(step_field "$TICKET_OUT" review status)" "review step ok"
+assert_eq "ok" "$(step_field "$TICKET_OUT" tests status)" "tests step ok"
+assert_eq "ok" "$(step_field "$TICKET_OUT" merge status)" "merge step ok"
+MERGE_SHA="$(jfield "$TICKET_OUT" merge_sha)"
+assert_neq "" "$MERGE_SHA" "merge_sha present"
+# the merge commit exists, has two parents, and carries the QC-Verdict + Fleet-Task lines
+assert_eq "2" "$(git -C "$WORK" rev-list --parents -n 1 "$MERGE_SHA" | wc -w | awk '{print $1-1}')" "merge commit has two parents"
+MERGE_MSG="$(git -C "$WORK" log -1 --format=%B "$MERGE_SHA")"
+assert_contains "$MERGE_MSG" "QC-Verdict: PASS (gemini-4-neon-high SHIP-AS-IS," "merge message carries QC-Verdict with review model"
+assert_contains "$MERGE_MSG" "Fleet-Task: $FLEET_ID" "merge message carries Fleet-Task trailer"
+assert_contains "$MERGE_MSG" "Merge feat/ticket" "merge message has a title line"
+# the state file on disk matches stdout
+assert_eq "merged" "$(jfield "$(cat "$STATE")" terminal)" "--out file holds the same terminal state"
+# the fake rails saw the flags we promised them (captured right after the run; later
+# cases overwrite the file, so read it here)
+FAKE_ARGS="$(cat "$TEST_TMP/fake-args.txt" 2>/dev/null)"
+assert_contains "$FAKE_ARGS" "--fleet-task" "impl rail received --fleet-task"
+assert_contains "$FAKE_ARGS" "--no-campaign" "impl rail received --no-campaign"
+assert_contains "$FAKE_ARGS" "--prompt-file" "impl rail received --prompt-file"
+assert_contains "$FAKE_ARGS" "--repo-root" "impl rail received --repo-root"
+# every step record carries the six contract fields
+FIELDS_OK="$(node -e '
+  const j = JSON.parse(process.argv[1]);
+  const need = ["step","status","sha","log","started_at","ended_at"];
+  const ok = (j.steps || []).every((s) => need.every((k) => k in s));
+  process.stdout.write(ok ? "yes" : "no");
+' "$TICKET_OUT")"
+assert_eq "yes" "$FIELDS_OK" "every step record has step/status/sha/log/started_at/ended_at"
+
+# ---- 3. impl_failed (dirty tree: status not committed) ----
+make_repo impl_failed
+printf 'dirty\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+STATE="$TEST_TMP/state-impl-failed.json"
+run_ticket "$WORK" "$STATE"
+assert_eq "$TICKET_RC" "1" "impl_failed exits 1"
+assert_eq "impl_failed" "$(jfield "$TICKET_OUT" terminal)" "terminal impl_failed"
+assert_eq "skipped" "$(step_field "$TICKET_OUT" review status)" "review skipped after impl_failed"
+assert_eq "skipped" "$(step_field "$TICKET_OUT" merge status)" "merge skipped after impl_failed"
+# negative control: committed WITHOUT tip_verify pass must also fail closed
+make_repo impl_no_tip
+printf 'no_tip_verify\n' > "$MODE_DIR/hetero"
+run_ticket "$WORK" "$TEST_TMP/state-no-tip.json"
+assert_eq "$TICKET_RC" "1" "tip_verify missing exits 1"
+assert_eq "impl_failed" "$(jfield "$TICKET_OUT" terminal)" "tip_verify not pass -> impl_failed"
+
+# ---- 4. needs_fix ----
+make_repo needs_fix
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'fix\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+STATE="$TEST_TMP/state-needs-fix.json"
+run_ticket "$WORK" "$STATE"
+assert_eq "$TICKET_RC" "1" "needs_fix exits 1"
+assert_eq "needs_fix" "$(jfield "$TICKET_OUT" terminal)" "terminal needs_fix"
+assert_eq "ok" "$(step_field "$TICKET_OUT" impl status)" "impl ok before needs_fix"
+assert_neq "ok" "$(step_field "$(cat "$STATE")" review status)" "--out review step is not ok when rc=0 but verdict is FIX-THEN-SHIP"
+assert_eq "skipped" "$(step_field "$TICKET_OUT" tests status)" "tests skipped after needs_fix"
+assert_eq "skipped" "$(step_field "$TICKET_OUT" merge status)" "merge skipped after needs_fix"
+RLOG="$(step_field "$TICKET_OUT" review log)"
+assert_contains "$(cat "$RLOG" 2>/dev/null)" "\"status\":\"reviewed\"" "review step log keeps the rail stdout (verdict line)"
+REVIEW_LOG_FIELD="$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.write((j.detail&&j.detail.review_log)||"")' "$TICKET_OUT")"
+assert_file_exists "$REVIEW_LOG_FIELD" "needs_fix attaches the review record path"
+# negative control: no_verdict (fail-closed) is also needs_fix, never SHIP-AS-IS
+printf 'no_verdict\n' > "$MODE_DIR/review"
+run_ticket "$WORK" "$TEST_TMP/state-no-verdict.json"
+assert_eq "$TICKET_RC" "1" "no_verdict exits 1"
+assert_eq "needs_fix" "$(jfield "$TICKET_OUT" terminal)" "no_verdict -> needs_fix (fail closed)"
+
+# ---- 5. red ----
+make_repo red
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'fail\n' > "$MODE_DIR/suites"
+STATE="$TEST_TMP/state-red.json"
+run_ticket "$WORK" "$STATE"
+assert_eq "$TICKET_RC" "1" "red exits 1"
+assert_eq "red" "$(jfield "$TICKET_OUT" terminal)" "terminal red"
+assert_eq "ok" "$(step_field "$TICKET_OUT" review status)" "review ok before red"
+assert_eq "skipped" "$(step_field "$TICKET_OUT" merge status)" "merge skipped after red"
+# the suites fake ran inside the repo on the right base
+SUITES_ARGS="$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.write((j.detail&&j.detail.tests_log)||"")' "$TICKET_OUT")"
+assert_file_exists "$SUITES_ARGS" "red attaches the tests log path"
+
+# ---- 6. dry_run ----
+make_repo dry
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+STATE="$TEST_TMP/state-dry.json"
+BEFORE_FEAT="$(git -C "$WORK" rev-parse feat/ticket)"
+BEFORE_DEVELOP="$(git -C "$WORK" rev-parse develop)"
+run_ticket "$WORK" "$STATE" --dry-run
+assert_eq "$TICKET_RC" "0" "dry-run exits 0"
+assert_eq "dry_run" "$(jfield "$TICKET_OUT" terminal)" "terminal dry_run"
+# nothing executed: branch tips and fake-mode reads untouched
+assert_eq "$BEFORE_FEAT" "$(git -C "$WORK" rev-parse feat/ticket)" "dry-run did not move feat/ticket"
+assert_eq "$BEFORE_DEVELOP" "$(git -C "$WORK" rev-parse develop)" "dry-run did not move develop"
+assert_file_absent "$WORK/impl.txt" "dry-run ran no implementer"
+assert_contains "$TICKET_OUT" '"dry_run"' "state json says dry_run"
+
+# ---- 7. suites run on $BRANCH even when dispatch left the worktree on develop ----
+make_repo suites_branch
+printf 'committed_on_develop\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+STATE="$TEST_TMP/state-suites-branch.json"
+run_ticket "$WORK" "$STATE"
+assert_eq "$TICKET_RC" "0" "checkout-before-suites exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "checkout-before-suites still merges"
+# The stub records the branch it actually ran on. Dispatch left develop; ticket-run must
+# check feat/ticket out before affected-suites.
+FAKE_ARGS="$(cat "$TEST_TMP/fake-args.txt")"
+assert_contains "$FAKE_ARGS" "SHOW_CURRENT=feat/ticket" "suites ran on feat/ticket"
+TESTS_LOG_PATH="$(step_field "$TICKET_OUT" tests log)"
+assert_file_exists "$TESTS_LOG_PATH" "tests step records its log"
+assert_contains "$(cat "$TESTS_LOG_PATH")" "feat/ticket" "tests log contains the branch checkout"
+
+# ---- 8. --out already holds step 1 while step 2 (review) is still running ----
+make_repo mid_out
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+STATE="$TEST_TMP/state-mid-out.json"
+SNAP="$TEST_TMP/out-during-review.json"
+export TICKET_RUN_OUT_SNAPSHOT="$SNAP"
+run_ticket "$WORK" "$STATE"
+unset TICKET_RUN_OUT_SNAPSHOT
+assert_eq "$TICKET_RC" "0" "mid-out run exits 0"
+assert_file_exists "$SNAP" "review stub copied --out while review was running"
+assert_eq "ok" "$(step_field "$(cat "$SNAP")" impl status)" "--out during review already records impl ok"
+assert_eq "" "$(step_field "$(cat "$SNAP")" review status)" "--out during review does not yet record review"
+
+# ---- 9. a failing git call still writes the terminal JSON (no silent abort) ----
+make_repo git_fail
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+STATE="$TEST_TMP/state-git-fail.json"
+run_ticket "$WORK" "$STATE" --base refs/does-not-exist
+assert_eq "$TICKET_RC" "1" "unresolvable base exits 1"
+assert_file_exists "$STATE" "unresolvable base writes --out JSON"
+assert_eq "needs_fix" "$(jfield "$(cat "$STATE")" terminal)" "--out terminal is needs_fix"
+assert_eq "needs_fix" "$(jfield "$TICKET_OUT" terminal)" "stdout terminal matches --out"
+assert_eq "failed" "$(step_field "$TICKET_OUT" review status)" "review step status failed on git error"
+
+# ---- 10. stderr JSON must not override the stdout verdict ----
+make_repo stderr_json
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'stderr_verdict\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+STATE="$TEST_TMP/state-stderr-verdict.json"
+run_ticket "$WORK" "$STATE"
+assert_eq "$TICKET_RC" "0" "stderr verdict poison still exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "stdout SHIP-AS-IS wins over stderr verdict JSON"
+assert_eq "ok" "$(step_field "$(cat "$STATE")" review status)" "--out review step stays ok when stderr carries another verdict"
+
+# ---- 11. review diff is three-dot: commits only on base are not reversed ----
+make_repo threedot
+# develop gains an unrelated commit the feature branch does not contain.
+git -C "$WORK" checkout -q develop
+printf 'unrelated\n' > "$WORK/c.txt"
+git -C "$WORK" add c.txt
+git -C "$WORK" commit -qm 'unrelated on develop'
+git -C "$WORK" push -q origin develop
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+STATE="$TEST_TMP/state-threedot.json"
+DIFF_SNAP="$TEST_TMP/review-diff.snap"
+export TICKET_RUN_DIFF_SNAPSHOT="$DIFF_SNAP"
+run_ticket "$WORK" "$STATE"
+unset TICKET_RUN_DIFF_SNAPSHOT
+assert_eq "$TICKET_RC" "0" "three-dot diff run exits 0"
+assert_file_exists "$DIFF_SNAP" "review stub saved the diff file"
+assert_contains "$(cat "$DIFF_SNAP")" "impl.txt" "three-dot diff includes the branch change"
+assert_not_contains "$(cat "$DIFF_SNAP")" "c.txt" "three-dot diff omits the reverse of a base-only commit"
+assert_not_contains "$(cat "$DIFF_SNAP")" "unrelated" "three-dot diff omits base-only file content"
+
+finalize_test

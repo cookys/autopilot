@@ -53,15 +53,20 @@ test('close row after the start row reports done 1 and writes no model text', ()
     assert.equal(rows[1].entry, 'bare-subagent:Explore');
     assert.equal(rows[1].seat, 'ns/host/worker--claude');
     assert.ok(Number.isInteger(rows[1].ended_at));
+    const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-close-empty-'));
+    try {
     const report = spawnSync(process.execPath, [REPORT, '--dir', dir, '--skills-dir', skills, '--json'], {
       encoding: 'utf8',
-      env: { ...env, AUTOPILOT_STATE_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'agent-close-empty-')) },
+      env: { ...env, AUTOPILOT_STATE_DIR: empty },
     });
     assert.equal(report.status, 0, report.stderr);
     const j = JSON.parse(report.stdout);
     assert.equal(j.windows['24h'].agent.status.done, 1);
     assert.equal(j.windows['24h'].agent.status.running, 0);
     assert.equal(j.windows['24h'].agent.fleet_task, 1);
+    } finally {
+      fs.rmSync(empty, { recursive: true, force: true });
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(skills, { recursive: true, force: true });
@@ -89,5 +94,48 @@ test('tool_response.error closes the run as failed', () => {
     assert.equal(row.entry, 'bare-subagent:Plan');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('PostToolUseFailure and a top-level error close the run as failed', () => {
+  const cases = [
+    { hook_event_name: 'PostToolUseFailure', tool_use_id: 'toolu_fail_event' },
+    { error: 'spawn failed', tool_use_id: 'toolu_fail_top' },
+  ];
+  for (const extra of cases) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-close-failhook-'));
+    const env = { ...process.env, AUTOPILOT_STATE_DIR: dir };
+    delete env.AUTOPILOT_LIVE_DIR;
+    try {
+      const payload = {
+        tool_name: 'Task',
+        tool_use_id: extra.tool_use_id,
+        session_id: 'sess-pf',
+        tool_input: { subagent_type: 'Explore', prompt: 'Engine: haiku | Role: reviewer | Lane: x | Size: S | Used-by: n/a probe\nlook' },
+        ...extra,
+      };
+      const r = spawnHook(CLOSE, payload, env);
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.stdout, '');
+      const file = fs.readdirSync(dir).find((n) => /^dispatch-usage-\d{6}\.jsonl$/.test(n));
+      const row = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8').trim());
+      assert.equal(row.status, 'failed');
+      assert.equal(row.run_id, extra.tool_use_id);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('both hook manifests wire agent-usage-close on PostToolUseFailure Agent|Task', () => {
+  const files = [
+    path.resolve(__dirname, 'hooks.json'),
+    path.resolve(__dirname, '..', 'platforms', 'codex', 'plugin', 'profiles', 'baselines', 'claude-hooks.json'),
+  ];
+  for (const file of files) {
+    const hooks = JSON.parse(fs.readFileSync(file, 'utf8')).hooks.PostToolUseFailure;
+    const block = hooks.find((m) => m.matcher === 'Agent|Task');
+    assert.ok(block, file);
+    assert.match(block.hooks[0].command, /agent-usage-close\.js$/);
   }
 });

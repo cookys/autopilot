@@ -21,6 +21,8 @@ function roleFromPrompt(prompt) {
 }
 
 function failed(input) {
+  // Claude Code fires PostToolUseFailure for a failed Agent/Task, with the error on input.error, not tool_response.
+  if (input && (input.hook_event_name === 'PostToolUseFailure' || input.error)) return true;
   if (input && input.is_error === true) return true;
   const tr = input && input.tool_response;
   if (tr && typeof tr === 'object') {

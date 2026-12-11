@@ -1899,6 +1899,13 @@ NODE
   if [ -n "${CLASSIFIED_ERROR:-}" ] && [ "$CLASSIFIED_ERROR" != "unknown" ]; then
     error_category_json="\"$(_flat_json_escape "$CLASSIFIED_ERROR")\""
   fi
+  local unavail_reason_fields=""
+  if [ "$1" = "engine_unavailable" ] && [ -n "${ENGINE_UNAVAIL_REASON:-}" ]; then
+    unavail_reason_fields=", \"reason\": \"$(_flat_json_escape "$ENGINE_UNAVAIL_REASON")\""
+    if [ -n "${ENGINE_UNAVAIL_DETAIL:-}" ]; then
+      unavail_reason_fields="$unavail_reason_fields, \"detail\": \"$(_flat_json_escape "$ENGINE_UNAVAIL_DETAIL")\""
+    fi
+  fi
   local agent_last_suffix=""
   if [ "$1" = "no_op" ] && [ "${CLASSIFIED_ERROR:-}" = "agent_declined" ]; then
     agent_last_suffix="$(AGENT_LAST_MESSAGE="${AGENT_LAST_MESSAGE:-}" node -e 'process.stdout.write(", \"agent_last_message\": " + JSON.stringify(process.env.AGENT_LAST_MESSAGE ?? ""))')"
@@ -1997,7 +2004,7 @@ NODE
   fi
   hetero_log_fallback "$1"
   local _emit_json
-  _emit_json="$(printf '{ "status": "%s", "runner": "%s", "model": "%s", "containment": "%s", "contained": %s, "branch": "%s", "base": "%s", "commit": %s, "files_changed": %s, "insertions": %s, "deletions": %s, "worktree": %s, "agent_log": "%s", "error": %s, "dispatcher_called": %s, "model_calls": %s, "mutation_attempts": %s, "gate_attempts": %s, "resources_created": %s, "zero_diff_receipt_digest": %s, "skill_mode_effective": "%s", "skills_injected": %s, "orphan_worktree": %s, "run_id": %s, "usage": %s, "num_turns": %s, "wall_secs": %s, "duplex": %s, "provider_session_id": %s, "provider_session_reused": %s, "worktree_reused": %s, "retention_lease": %s%s%s%s%s%s%s%s%s%s%s%s%s%s }\n' \
+  _emit_json="$(printf '{ "status": "%s", "runner": "%s", "model": "%s", "containment": "%s", "contained": %s, "branch": "%s", "base": "%s", "commit": %s, "files_changed": %s, "insertions": %s, "deletions": %s, "worktree": %s, "agent_log": "%s", "error": %s, "dispatcher_called": %s, "model_calls": %s, "mutation_attempts": %s, "gate_attempts": %s, "resources_created": %s, "zero_diff_receipt_digest": %s, "skill_mode_effective": "%s", "skills_injected": %s, "orphan_worktree": %s, "run_id": %s, "usage": %s, "num_turns": %s, "wall_secs": %s, "duplex": %s, "provider_session_id": %s, "provider_session_reused": %s, "worktree_reused": %s, "retention_lease": %s%s%s%s%s%s%s%s%s%s%s%s%s%s%s }\n' \
     "$1" "$runner" "$(_flat_json_escape "$MODEL")" "$CONTAINMENT" "$contained_json" "$(_flat_json_escape "$BRANCH")" "$(_flat_json_escape "$BASE")" \
     "$commit_json" "${3:-0}" "${4:-0}" "${5:-0}" \
     "$wt_json" "$(_flat_json_escape "${LOG:-}")" "$err_json" \
@@ -2008,7 +2015,7 @@ NODE
     "$run_id_json" "$usage_json" "$num_turns_json" "$wall_json" "$duplex_json" \
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields" "$identity_fields" \
-    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}")"
+    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}")"
   printf '%s\n' "$_emit_json"
   record_task_fail_line "$1" "${6:-}" "${7:-}"
   # dispatch_usage/1 ledger row (never affects the result or the exit code; see lib/dispatch-usage.js).
@@ -4326,6 +4333,36 @@ validate_d2_agy_claims() {
     || die_precondition "D2 capability claim validation failed"
 }
 
+# Seat name for x-lane when AUTOPILOT_LANE is unset. fleet whoami's member, then
+# only [A-Za-z0-9._-]. The CLI identity fleet-cli is not a seat. Failure stays empty.
+_sanitize_lane_name() {
+  local clean
+  clean="$(printf '%s' "${1:-}" | tr -cd 'A-Za-z0-9._-')"
+  case "$clean" in ''|.|..) return 1 ;; esac
+  printf '%s' "$clean"
+}
+_local_lane_from_seat() {
+  local bin="" raw="" member="" clean="" sid=""
+  if [ -n "${FLEET_BIN:-}" ] && [ -x "${FLEET_BIN}" ]; then bin="$FLEET_BIN"
+  elif [ -n "${AUTOPILOT_FLEET_BIN:-}" ] && [ -x "${AUTOPILOT_FLEET_BIN}" ]; then bin="$AUTOPILOT_FLEET_BIN"
+  elif command -v fleet >/dev/null 2>&1; then bin="$(command -v fleet)"
+  else return 0
+  fi
+  sid="${CLAUDE_CODE_SESSION_ID:-${AUTOPILOT_SESSION_ID:-}}"
+  if [ -n "$sid" ]; then
+    raw="$(timeout 3 "$bin" whoami --session "$sid" --json 2>/dev/null || true)"
+  fi
+  if [ -z "$raw" ]; then
+    raw="$(timeout 3 "$bin" whoami --json 2>/dev/null || true)"
+  fi
+  member="$(printf '%s' "$raw" | sed -n 's/.*"member"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+  [ -n "$member" ] || member="$(printf '%s\n' "$raw" | sed -n 's/^member:[[:space:]]*//p' | head -n 1)"
+  [ -n "$member" ] || return 0
+  [ "$member" = "fleet-cli" ] && return 0
+  clean="$(_sanitize_lane_name "$member" 2>/dev/null || true)"
+  printf '%s' "$clean"
+}
+
 # --runner local is the named shorthand for a listed local seat. Resolve it
 # before effort and runner checks so they see cc-shim + that endpoint + bwrap.
 # The endpoint is qwen_local by default, or --endpoint when that name is listed
@@ -4358,7 +4395,8 @@ apply_runner_local() {
   if [ -n "${AUTOPILOT_LANE+x}" ]; then
     LOCAL_LANE="$AUTOPILOT_LANE"
   else
-    LOCAL_LANE="autopilot"
+    LOCAL_LANE="$(_local_lane_from_seat)"
+    [ -n "$LOCAL_LANE" ] || LOCAL_LANE="autopilot"
   fi
   case "$LOCAL_LANE" in
     *$'\n'*|*$'\r'*) die_precondition "--runner local refuses AUTOPILOT_LANE that contains a newline" ;;
@@ -5276,6 +5314,14 @@ if [ -n "$ENDPOINT" ]; then
   set +x
   export ANTHROPIC_BASE_URL="$_ep_url"
   export ANTHROPIC_AUTH_TOKEN="${!_ep_tokenv-}"
+  # Lane gateway: the host is on the same local_gateway_hosts list the CN gate reads.
+  # The child must not carry the personal token; the placeholder is applied at the env file.
+  LOCAL_LANE_GATEWAY=0
+  if [ "${LOCAL_RUNNER:-0}" -eq 1 ]; then
+    _listed_gw="$(node "$SELF_DIR/lib/cn-model-dispatch-gate.js" gateway-host --url "$ANTHROPIC_BASE_URL" 2>/dev/null || true)"
+    [ "$_listed_gw" = "yes" ] && LOCAL_LANE_GATEWAY=1
+    unset _listed_gw
+  fi
   # Per-lane gateway token (local seats only). A non-empty file wins over the
   # endpoint key. The bytes stay in ANTHROPIC_AUTH_TOKEN; manifest/result record
   # only which source won. set +x so an ambient trace cannot print the value.
@@ -8541,8 +8587,14 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
       || die_precondition "cc-shim 拒絕啟動：無法建立端點環境檔目錄"
     CCSHIM_ENV_FILE="$CCSHIM_ENV_DIR/endpoint.env"
     ( umask 077
-      printf 'ANTHROPIC_BASE_URL=%q\nANTHROPIC_AUTH_TOKEN=%q\n' \
-        "$ANTHROPIC_BASE_URL" "$ANTHROPIC_AUTH_TOKEN" > "$CCSHIM_ENV_FILE"
+      # A listed gateway host gets the fixed placeholder. The personal token is not written.
+      if [ "${LOCAL_LANE_GATEWAY:-0}" -eq 1 ]; then
+        printf 'ANTHROPIC_BASE_URL=%q\nANTHROPIC_AUTH_TOKEN=%q\n' \
+          "$ANTHROPIC_BASE_URL" "lane" > "$CCSHIM_ENV_FILE"
+      else
+        printf 'ANTHROPIC_BASE_URL=%q\nANTHROPIC_AUTH_TOKEN=%q\n' \
+          "$ANTHROPIC_BASE_URL" "$ANTHROPIC_AUTH_TOKEN" > "$CCSHIM_ENV_FILE"
+      fi
     ) || die_precondition "cc-shim 拒絕啟動：無法寫入端點環境檔"
     chmod 600 "$CCSHIM_ENV_FILE" || die_precondition "cc-shim 拒絕啟動：無法保護端點環境檔"
     _ccshim_config="${SCRATCH_CONFIG_DIR:-${SANDBOX_TMP:+$SANDBOX_TMP/claude-config}}"
@@ -10472,6 +10524,15 @@ classify_outcome() {
   fi
   # Observability: stamp the manifest so post-mortem status reads phase:"exited" with the
   # final status even after processes/locks are gone (both inline and detached paths).
+  ENGINE_UNAVAIL_REASON=""
+  ENGINE_UNAVAIL_DETAIL=""
+  if [ "${OUTCOME_STATUS:-}" = "engine_unavailable" ] && [ "${LOCAL_RUNNER:-0}" -eq 1 ]; then
+    _unavail_parsed="$(node "$SELF_DIR/lib/local-unavailable-reason.js" --log "${LOG:-}" --envelope "${CCSHIM_ENVELOPE:-}" --status "${PROVIDER_ERROR_STATUS:-}" 2>/dev/null || true)"
+    ENGINE_UNAVAIL_REASON="$(printf '%s\n' "$_unavail_parsed" | sed -n '1p')"
+    # One detail field. Join any extra lines so a newline in the helper cannot drop the tail.
+    ENGINE_UNAVAIL_DETAIL="$(printf '%s\n' "$_unavail_parsed" | awk 'NR>1 { printf "%s%s", sep, $0; sep=" " }')"
+    unset _unavail_parsed
+  fi
   release_local_lease
   manifest_finalize "$OUTCOME_STATUS"
   # Seat strike writer (P4, references/strike-decay.md) — fail-soft, never mutates

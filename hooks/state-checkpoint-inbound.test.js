@@ -51,10 +51,14 @@ const body = (file) => file.slice(file.indexOf('\n') + 1, file.indexOf('\n## LLM
 const listed = (file, ids) => ids.filter((i) => file.includes(ID(i)));
 const section = (file) => { const a = file.indexOf('## Unanswered Fleet Messages'); return a < 0 ? '' : file.slice(a, file.indexOf('\n\n', a) + 1); };
 
-test('E2E: handoff note fills the cap, 8 of 8 unanswered messages are still listed', () => {
+test('E2E: handoff note fills the cap, 8 unanswered messages stay in the list file and the newest 3 are injected', () => {
   const file = runHook(eight(), { noteBytes: 8000, cwd: path.join(__dirname, '..') });
-  assert.deepEqual(listed(section(file), [1, 2, 3, 4, 5, 6, 7, 8]), [1, 2, 3, 4, 5, 6, 7, 8]);
+  const sec = section(file);
+  assert.deepEqual(listed(sec, [1, 2, 3, 4, 5, 6, 7, 8]), [6, 7, 8]);
   assert.match(file, /這 8 則在壓縮前到達，請重讀/);
+  const listFile = pathOf(sec);
+  assert.ok(listFile && fs.existsSync(listFile));
+  assert.deepEqual(listed(fs.readFileSync(listFile, 'utf8'), [1, 2, 3, 4, 5, 6, 7, 8]), [1, 2, 3, 4, 5, 6, 7, 8]);
   assert.match(file, /Transcript Tail[\s\S]*omitted: the sections above used the handoff size cap/, 'the cap really was full');
   assert.ok(Buffer.byteLength(body(file)) <= BODY_CAP, `body ${Buffer.byteLength(body(file))} > ${BODY_CAP}`);
   assert.ok(Buffer.byteLength(section(file)) <= INBOUND_BUDGET);
@@ -69,8 +73,10 @@ test('E2E: 3 answered (reply, task_result, send reply_to) leave only the other 5
   r.push(tool('mcp__fleet__task_result', { message_id: ID(2), result: 'x' }));
   r.push(tool('mcp__fleet__send', { to: 'ns/courier/member', reply_to: ID(3), text: 'x' }));
   const sec = section(runHook(r, { noteBytes: 8000, cwd: path.join(__dirname, '..') }));
-  assert.deepEqual(listed(sec, [1, 2, 3, 4, 5, 6, 7, 8]), [4, 5, 6, 7, 8]);
+  assert.deepEqual(listed(sec, [1, 2, 3, 4, 5, 6, 7, 8]), [6, 7, 8]);
   assert.match(sec, /這 5 則/);
+  const listFile = pathOf(sec);
+  assert.deepEqual(listed(fs.readFileSync(listFile, 'utf8'), [1, 2, 3, 4, 5, 6, 7, 8]), [4, 5, 6, 7, 8]);
 });
 
 test('answered means a LATER call: a reply before the message arrives answers nothing', () => {
@@ -83,15 +89,18 @@ test('a send without reply_to, or a plain Bash call naming the id, does not answ
   assert.equal(lib.extractUnansweredChannels(jsonl(r)).length, 1);
 });
 
-test('30 blocks over budget: every id + from stays listed, only the message text is cut', () => {
+test('30 blocks: the injection keeps the total and the newest 3; the file keeps every id', () => {
   const r = []; for (let i = 1; i <= 30; i++) r.push(channel(i, { body: 'FAKE ' + 'long request text '.repeat(10) }));
   const file = runHook(r, { noteBytes: 8000, cwd: path.join(__dirname, '..') });
   const sec = section(file);
   const all = Array.from({ length: 30 }, (_, i) => i + 1);
-  assert.deepEqual(listed(sec, all), all, 'no unanswered id dropped');
+  assert.deepEqual(listed(sec, all), [28, 29, 30]);
+  assert.match(sec, /這 30 則/);
   assert.ok(sec.includes(`from=${FROM_BARE}`), 'from kept');
   assert.doesNotMatch(sec, /則已省略/);
-  assert.doesNotMatch(sec, /long request text long request text long request text/, 'the body summary was cut');
+  assert.ok(!sec.includes('01FAKEMSG00000000000000001'), 'older ids stay out of the injection');
+  const listFile = pathOf(sec);
+  assert.deepEqual(listed(fs.readFileSync(listFile, 'utf8'), all), all);
   assert.ok(Buffer.byteLength(sec) <= INBOUND_BUDGET);
   assert.ok(Buffer.byteLength(body(file)) <= BODY_CAP);
 });
@@ -130,8 +139,10 @@ test('12 unanswered messages with 150-char first_line: all ids + from listed, te
   const r = [];
   for (let i = 1; i <= 12; i++) r.push(channel(i, { body: `${i}:${line150.slice(String(i).length + 1)}` }));
   const sec = section(runHook(r, { noteBytes: 8000, cwd: path.join(__dirname, '..') }));
-  assert.deepEqual(listed(sec, Array.from({ length: 12 }, (_, i) => i + 1)), Array.from({ length: 12 }, (_, i) => i + 1));
+  assert.deepEqual(listed(sec, Array.from({ length: 12 }, (_, i) => i + 1)), [10, 11, 12]);
   assert.ok(sec.includes(`from=${FROM_BARE}`));
+  const listFile = pathOf(sec);
+  assert.deepEqual(listed(fs.readFileSync(listFile, 'utf8'), Array.from({ length: 12 }, (_, i) => i + 1)), Array.from({ length: 12 }, (_, i) => i + 1));
   assert.ok(Buffer.byteLength(sec) <= INBOUND_BUDGET);
 });
 
@@ -141,7 +152,7 @@ test('80 unanswered messages: the injection names the count + a file path, the f
   const r = [];
   for (let i = 1; i <= 80; i++) r.push(channel(i, { body: `msg-${i}-` + 'x'.repeat(140) }));
   const sec = section(runHook(r, { noteBytes: 8000, cwd: path.join(__dirname, '..') }));
-  assert.match(sec, /80 則未答/);
+  assert.match(sec, /這 80 則/);
   assert.ok(sec.includes('fleet recent --unseen'));
   const f = pathOf(sec);
   assert.ok(f && fs.existsSync(f), 'list file exists');
@@ -155,7 +166,7 @@ test('752 unanswered messages: injection has N + path, the file has every one of
   const r = [];
   for (let i = 1; i <= 752; i++) r.push(channel(i, { body: `m${i}` }));
   const sec = section(runHook(r, { noteBytes: 8000, cwd: path.join(__dirname, '..') }));
-  assert.match(sec, /752 則未答/);
+  assert.match(sec, /這 752 則/);
   assert.doesNotMatch(sec, /則已省略/);
   const f = pathOf(sec);
   assert.ok(f && fs.existsSync(f), 'list file exists');

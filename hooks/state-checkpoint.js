@@ -416,7 +416,13 @@ function writeSeatHandoff(input) {
     // stay on stderr and in the log.
     if (input.session_id && process.env.AUTOPILOT_PRECOMPACT_STDOUT !== '0') {
       const snap = renderWorkflowSnapshot(collectedSnapshot, SNAPSHOT_STDOUT_BYTES);
-      process.stdout.write(`Preserve the following workflow state verbatim in the compaction summary (branch, stage, open tasks, dispatches, review state):\n${snap}\n`);
+      // The checkpoint file keeps every line. Stdout is what the summarizer copies back, so only the first lines go out.
+      const STDOUT_KEEP_LINES = 4;
+      const snapLines = snap.split('\n');
+      const shown = snapLines.length > STDOUT_KEEP_LINES
+        ? `${snapLines.slice(0, STDOUT_KEEP_LINES).join('\n')}\n... ${snapLines.length - STDOUT_KEEP_LINES} more lines in ${stateName || 'the compaction checkpoint'}`
+        : snap;
+      process.stdout.write(`Preserve the following workflow state verbatim in the compaction summary (branch, stage, open tasks, dispatches, review state):\n${shown}\n`);
     }
 
     // Final log entry

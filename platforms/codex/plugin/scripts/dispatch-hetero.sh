@@ -2043,7 +2043,7 @@ check_session_mode_gate() {
       continue
     fi
     # stage-events.json is stage-event.js's dedupe store, not a session marker (it has no level).
-    [ "${marker##*/}" = "stage-events.json" ] && continue
+    case "${marker##*/}" in stage-events.json|task-fail-keys.json) continue ;; esac
     markers+=("$marker")
   done
   [ "${#markers[@]}" -gt 0 ] || return 0
@@ -2526,6 +2526,8 @@ check_marker_campaign_admission_bridge() {
     if [ "$marker" = "$marker_dir/*.json" ] && [ ! -e "$marker" ]; then
       continue
     fi
+    # stage-event.js stores (dedupe keys), not session markers; they have no level.
+    case "${marker##*/}" in stage-events.json|task-fail-keys.json) continue ;; esac
     [ -f "$marker" ] \
       || die_precondition "authoritative session-mode marker is not a regular file: $marker"
     bridge_state="$(

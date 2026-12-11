@@ -1,0 +1,359 @@
+#!/usr/bin/env bash
+# ticket-run.sh — one fleet ticket from dispatch to merge, with NO main-line (Claude)
+# model call anywhere in between: implement via dispatch-hetero.sh, review via
+# dispatch-review.sh, test via affected-suites.js, then merge into develop. The main
+# line only writes the brief and reads the terminal-state JSON (--out).
+#
+# USAGE:
+#   bash scripts/ticket-run.sh --brief <file> --fleet-task <26-char ULID> --branch <feat/x>
+#       --repo-root <clone> [--impl-runner local|grok|...] [--impl-model <id>]
+#       [--review-runner agy] [--review-model gemini-4-neon-high] [--base origin/develop]
+#       [--out <state.json>] [--no-push] [--dry-run]
+#
+# STEPS (each writes one entry into the --out JSON array):
+#   1. impl    dispatch-hetero.sh (--runner/--model per flags, --fleet-task, --branch,
+#              --base, --prompt-file, --repo-root, --no-campaign). stdout JSON: status
+#              must be "committed" AND tip_verify.status "pass", else terminal impl_failed.
+#              The commit sha is taken from the JSON.
+#   2. review  dispatch-review.sh on the branch tip (--head-sha = git rev-parse of the
+#              branch at repo-root, 40 hex). Diff file = base..tip. Verdict must be
+#              SHIP-AS-IS, else terminal needs_fix (review record path attached). No
+#              automatic re-dispatch.
+#   3. tests   node scripts/affected-suites.js --base <base> --fast --run in repo-root
+#              on the branch; non-zero exit → terminal red.
+#   4. merge   checkout develop, pull --ff-only, git merge --no-ff <branch>; the message
+#              goes to a temp file exported as AUTOPILOT_MERGE_MESSAGE_FILE (title line,
+#              QC-Verdict: PASS (<review model> SHIP-AS-IS, <date>), Fleet-Task: <id>).
+#              --no-push skips the push; otherwise git push origin develop, failure →
+#              terminal push_failed.
+#   5. merged  terminal state with the merge sha.
+#
+# --dry-run prints each step's command and executes nothing; terminal dry_run.
+#
+# RULES: never calls Claude; never reads/writes the user's Claude config dir; no
+# force-push, no stash, no --no-verify. Every external command carries a timeout
+# (impl 3600s, review 1800s, tests 300s, git 120s).
+#
+# TEST SEAMS (script paths, for hooks/tests/ticket-run.test.sh):
+#   TICKET_RUN_HETERO   default <repo>/scripts/dispatch-hetero.sh
+#   TICKET_RUN_REVIEW   default <repo>/scripts/dispatch-review.sh
+#   TICKET_RUN_SUITES   default <repo>/scripts/affected-suites.js
+#
+# OUT JSON: {"task": "<26-char>", "branch": "...", "base": "...", "repo_root": "...",
+#            "steps": [{"step","status","sha","log","started_at","ended_at"}, ...],
+#            "terminal": "merged"|"impl_failed"|"needs_fix"|"red"|"push_failed"|"merge_failed"|"dry_run"}
+# EXIT: 0 = merged or dry_run; 1 = impl_failed / needs_fix / red / push_failed / merge_failed; 2 = usage.
+
+set -uo pipefail
+
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+HETERO_SCRIPT="${TICKET_RUN_HETERO:-$SELF_DIR/dispatch-hetero.sh}"
+REVIEW_SCRIPT="${TICKET_RUN_REVIEW:-$SELF_DIR/dispatch-review.sh}"
+SUITES_SCRIPT="${TICKET_RUN_SUITES:-$SELF_DIR/affected-suites.js}"
+
+TIMEOUT_IMPL=3600
+TIMEOUT_REVIEW=1800
+TIMEOUT_TESTS=300
+TIMEOUT_GIT=120
+
+usage() {
+  cat >&2 <<'EOF'
+usage: bash scripts/ticket-run.sh --brief <file> --fleet-task <26-char ULID> --branch <feat/x>
+       --repo-root <clone> [--impl-runner <runner>] [--impl-model <id>]
+       [--review-runner <runner>] [--review-model <id>] [--base <ref>]
+       [--out <state.json>] [--no-push] [--dry-run]
+EOF
+  exit 2
+}
+
+# ---- args ----
+BRIEF="" ; FLEET_TASK="" ; BRANCH="" ; REPO_ROOT="" ; BASE="origin/develop"
+IMPL_RUNNER="" ; IMPL_MODEL="" ; REVIEW_RUNNER="" ; REVIEW_MODEL=""
+OUT="" ; NO_PUSH=0 ; DRY_RUN=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --brief)         [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; BRIEF="$2"; shift 2 ;;
+    --fleet-task)    [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; FLEET_TASK="$2"; shift 2 ;;
+    --branch)        [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; BRANCH="$2"; shift 2 ;;
+    --repo-root)     [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REPO_ROOT="$2"; shift 2 ;;
+    --impl-runner)   [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; IMPL_RUNNER="$2"; shift 2 ;;
+    --impl-model)    [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; IMPL_MODEL="$2"; shift 2 ;;
+    --review-runner) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REVIEW_RUNNER="$2"; shift 2 ;;
+    --review-model)  [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REVIEW_MODEL="$2"; shift 2 ;;
+    --base)          [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; BASE="$2"; shift 2 ;;
+    --out)           [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; OUT="$2"; shift 2 ;;
+    --no-push)       NO_PUSH=1; shift ;;
+    --dry-run)       DRY_RUN=1; shift ;;
+    *) usage ;;
+  esac
+done
+
+[ -n "$BRIEF" ] || usage
+[ -n "$FLEET_TASK" ] || usage
+[ -n "$BRANCH" ] || usage
+[ -n "$REPO_ROOT" ] || usage
+[[ "$FLEET_TASK" =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]] || usage
+[ -f "$BRIEF" ] && [ -r "$BRIEF" ] || { echo "ticket-run: brief not readable: $BRIEF" >&2; exit 2; }
+[ -d "$REPO_ROOT" ] || { echo "ticket-run: repo-root not a directory: $REPO_ROOT" >&2; exit 2; }
+command -v timeout >/dev/null 2>&1 || { echo "ticket-run: timeout binary not found" >&2; exit 2; }
+
+if [ -z "$OUT" ]; then
+  OUT="$(mktemp -t ticket-run-state-XXXXXX.json)"
+fi
+
+# ---- state JSON ----
+STATE_TMP="$(mktemp -t ticket-run-state-XXXXXX)"
+trap 'rm -f "$STATE_TMP"' EXIT
+
+json_escape() {
+  node -e 'const s=process.argv[1]||"";process.stdout.write(JSON.stringify(s))' "$1"
+}
+now_iso() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+STEPS_JSON="[]"
+
+record_step() { # step status sha log started ended
+  local entry
+  entry="$(node -e '
+    const [step,status,sha,log,started,ended] = process.argv.slice(1);
+    process.stdout.write(JSON.stringify({
+      step, status,
+      sha: sha || null, log: log || null,
+      started_at: started || null, ended_at: ended || null,
+    }));
+  ' "$1" "$2" "${3:-}" "${4:-}" "${5:-}" "${6:-}")" || exit 1
+  STEPS_JSON="$(node -e '
+    const steps = JSON.parse(process.argv[1]);
+    steps.push(JSON.parse(process.argv[2]));
+    process.stdout.write(JSON.stringify(steps));
+  ' "$STEPS_JSON" "$entry")" || exit 1
+}
+
+write_state() { # terminal [extra_json_object]
+  local terminal="$1" extra="${2:-}"
+  node -e '
+    const [task,branch,base,repoRoot,stepsJson,terminal,extraJson] = process.argv.slice(1);
+    const doc = {
+      task, branch, base, repo_root: repoRoot,
+      steps: JSON.parse(stepsJson),
+      terminal,
+    };
+    if (extraJson) Object.assign(doc, JSON.parse(extraJson));
+    process.stdout.write(JSON.stringify(doc, null, 2) + "\n");
+  ' "$FLEET_TASK" "$BRANCH" "$BASE" "$REPO_ROOT" "$STEPS_JSON" "$terminal" "$extra" > "$STATE_TMP" \
+    || { echo "ticket-run: cannot write state" >&2; exit 1; }
+  cp "$STATE_TMP" "$OUT"
+}
+
+finish() { # terminal exit_code [extra_json_object]
+  local terminal="$1" rc="$2" extra="${3:-}"
+  write_state "$terminal" "$extra"
+  cat "$STATE_TMP"
+  exit "$rc"
+}
+
+dry_finish() {
+  write_state "dry_run"
+  cat "$STATE_TMP"
+  exit 0
+}
+
+# ---- dry-run: print the commands to stderr, execute nothing ----
+# (stdout stays reserved for the terminal-state JSON, so the caller can pipe it.)
+if [ "$DRY_RUN" -eq 1 ]; then
+  {
+    echo "[dry-run] impl:    timeout $TIMEOUT_IMPL bash $HETERO_SCRIPT ${IMPL_RUNNER:+--runner $IMPL_RUNNER} ${IMPL_MODEL:+--model $IMPL_MODEL} --fleet-task $FLEET_TASK --branch $BRANCH --base $BASE --prompt-file $BRIEF --repo-root $REPO_ROOT --no-campaign"
+    echo "[dry-run] review:  timeout $TIMEOUT_REVIEW bash $REVIEW_SCRIPT ${REVIEW_RUNNER:+--runner $REVIEW_RUNNER} ${REVIEW_MODEL:+--model $REVIEW_MODEL} --diff-file <base..tip diff> --head-sha <40-hex tip sha>"
+    echo "[dry-run] tests:   timeout $TIMEOUT_TESTS node $SUITES_SCRIPT --base $BASE --fast --run   (cwd: $REPO_ROOT on $BRANCH)"
+    echo "[dry-run] merge:   git -C $REPO_ROOT checkout develop && git -C $REPO_ROOT pull --ff-only && git -C $REPO_ROOT merge --no-ff $BRANCH   (message via AUTOPILOT_MERGE_MESSAGE_FILE)"
+    if [ "$NO_PUSH" -eq 0 ]; then
+      echo "[dry-run] push:    git -C $REPO_ROOT push origin develop"
+    else
+      echo "[dry-run] push:    skipped (--no-push)"
+    fi
+  } >&2
+  dry_finish
+fi
+
+# ---- repo sanity (git reads only; every git command carries a timeout) ----
+git_t() { timeout "$TIMEOUT_GIT" git -C "$REPO_ROOT" "$@"; }
+
+if ! git_t rev-parse --git-dir >/dev/null 2>&1; then
+  echo "ticket-run: repo-root is not a git repository: $REPO_ROOT" >&2
+  exit 2
+fi
+
+# ---- step 1: implement ----
+IMPL_LOG="$(mktemp -t ticket-run-impl-XXXXXX.log)"
+IMPL_STARTED="$(now_iso)"
+impl_args=(--fleet-task "$FLEET_TASK" --branch "$BRANCH" --base "$BASE"
+           --prompt-file "$BRIEF" --repo-root "$REPO_ROOT" --no-campaign)
+[ -n "$IMPL_RUNNER" ] && impl_args+=(--runner "$IMPL_RUNNER")
+[ -n "$IMPL_MODEL" ] && impl_args+=(--model "$IMPL_MODEL")
+set +e
+timeout "$TIMEOUT_IMPL" bash "$HETERO_SCRIPT" "${impl_args[@]}" >"$IMPL_LOG" 2>&1
+IMPL_RC=$?
+set -e
+IMPL_ENDED="$(now_iso)"
+# The rail prints exactly one result JSON object on stdout; take the LAST line that parses.
+IMPL_JSON="$(node -e '
+  const fs = require("fs");
+  const lines = fs.readFileSync(process.argv[1], "utf8").split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const t = lines[i].trim();
+    if (!t.startsWith("{")) continue;
+    try { const j = JSON.parse(t); if (j && typeof j === "object" && "status" in j) { process.stdout.write(t); process.exit(0); } } catch {}
+  }
+  process.exit(1);
+' "$IMPL_LOG" 2>/dev/null)" || IMPL_JSON=""
+
+IMPL_STATUS="" ; TIP_VERIFY="" ; COMMIT=""
+if [ -n "$IMPL_JSON" ]; then
+  IMPL_STATUS="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(String(j.status??""))}catch{process.stdout.write("")}' "$IMPL_JSON")"
+  TIP_VERIFY="$(node -e 'try{const j=JSON.parse(process.argv[1]);const t=j.tip_verify;process.stdout.write(typeof t==="object"&&t?String(t.status??""):"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
+  COMMIT="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.commit==="string"?j.commit:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
+fi
+
+record_step "impl" "$([ "$IMPL_RC" -eq 0 ] && echo ok || echo "rc=$IMPL_RC")" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
+
+if [ "$IMPL_RC" -ne 0 ] || [ "$IMPL_STATUS" != "committed" ] || [ "$TIP_VERIFY" != "pass" ] || [ -z "$COMMIT" ]; then
+  record_step "review" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+  record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+  record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+  finish "impl_failed" 1 "$(node -e '
+    const [rc,status,tipVerify] = process.argv.slice(1);
+    process.stdout.write(JSON.stringify({detail:{impl_rc:Number(rc),impl_status:status||null,tip_verify:tipVerify||null}}));
+  ' "$IMPL_RC" "$IMPL_STATUS" "$TIP_VERIFY")"
+fi
+
+# ---- step 2: review the branch tip ----
+REVIEW_LOG="$(mktemp -t ticket-run-review-XXXXXX.log)"
+REVIEW_STARTED="$(now_iso)"
+HEAD_SHA="$(git_t rev-parse "$BRANCH" 2>/dev/null)" || {
+  record_step "review" "error" "" "$REVIEW_LOG" "$REVIEW_STARTED" "$(now_iso)"
+  record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+  record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+  finish "needs_fix" 1 '{"detail":"branch tip not resolvable at repo-root"}'
+}
+if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+  HEAD_SHA="$(git_t rev-parse "$HEAD_SHA" 2>/dev/null)"
+fi
+BASE_SHA="$(git_t rev-parse "$BASE" 2>/dev/null)" || {
+  record_step "review" "error" "" "$REVIEW_LOG" "$REVIEW_STARTED" "$(now_iso)"
+  record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+  record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+  finish "needs_fix" 1 '{"detail":"base ref not resolvable at repo-root"}'
+}
+DIFF_FILE="$(mktemp -t ticket-run-diff-XXXXXX.diff)"
+git_t diff "$BASE_SHA..$HEAD_SHA" >"$DIFF_FILE" 2>>"$REVIEW_LOG"
+
+review_args=(--diff-file "$DIFF_FILE" --head-sha "$HEAD_SHA")
+[ -n "$REVIEW_RUNNER" ] && review_args+=(--runner "$REVIEW_RUNNER")
+[ -n "$REVIEW_MODEL" ] && review_args+=(--model "$REVIEW_MODEL")
+set +e
+timeout "$TIMEOUT_REVIEW" bash "$REVIEW_SCRIPT" "${review_args[@]}" >"$REVIEW_LOG" 2>&1
+REVIEW_RC=$?
+set -e
+REVIEW_ENDED="$(now_iso)"
+REVIEW_JSON="$(node -e '
+  const fs = require("fs");
+  const lines = fs.readFileSync(process.argv[1], "utf8").split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const t = lines[i].trim();
+    if (!t.startsWith("{")) continue;
+    try { const j = JSON.parse(t); if (j && typeof j === "object" && "verdict" in j) { process.stdout.write(t); process.exit(0); } } catch {}
+  }
+  process.exit(1);
+' "$REVIEW_LOG" 2>/dev/null)" || REVIEW_JSON=""
+VERDICT="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(String(j.verdict??""))}catch{process.stdout.write("")}' "$REVIEW_JSON")"
+REVIEW_MODEL_ECHO="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.model==="string"?j.model:"")}catch{process.stdout.write("")}' "$REVIEW_JSON")"
+record_step "review" "$([ "$REVIEW_RC" -eq 0 ] && echo ok || echo "rc=$REVIEW_RC")" "$HEAD_SHA" "$REVIEW_LOG" "$REVIEW_STARTED" "$REVIEW_ENDED"
+
+if [ "$REVIEW_RC" -ne 0 ] || [ "$VERDICT" != "SHIP-AS-IS" ]; then
+  record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+  record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+  finish "needs_fix" 1 "$(node -e '
+    const [rc,verdict,log] = process.argv.slice(1);
+    process.stdout.write(JSON.stringify({detail:{review_rc:Number(rc),verdict:verdict||null,review_log:log}}));
+  ' "$REVIEW_RC" "$VERDICT" "$REVIEW_LOG")"
+fi
+
+# ---- step 3: affected suites ----
+TESTS_LOG="$(mktemp -t ticket-run-tests-XXXXXX.log)"
+TESTS_STARTED="$(now_iso)"
+set +e
+( cd "$REPO_ROOT" && timeout "$TIMEOUT_TESTS" node "$SUITES_SCRIPT" --base "$BASE" --fast --run ) >"$TESTS_LOG" 2>&1
+TESTS_RC=$?
+set -e
+TESTS_ENDED="$(now_iso)"
+record_step "tests" "$([ "$TESTS_RC" -eq 0 ] && echo ok || echo "rc=$TESTS_RC")" "$HEAD_SHA" "$TESTS_LOG" "$TESTS_STARTED" "$TESTS_ENDED"
+if [ "$TESTS_RC" -ne 0 ]; then
+  record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+  finish "red" 1 "$(node -e '
+    const [rc,log] = process.argv.slice(1);
+    process.stdout.write(JSON.stringify({detail:{tests_rc:Number(rc),tests_log:log}}));
+  ' "$TESTS_RC" "$TESTS_LOG")"
+fi
+
+# ---- step 4: merge ----
+MERGE_LOG="$(mktemp -t ticket-run-merge-XXXXXX.log)"
+MERGE_STARTED="$(now_iso)"
+MERGE_MODEL="${REVIEW_MODEL_ECHO:-${REVIEW_MODEL:-unknown}}"
+MERGE_DATE="$(date -u +%Y-%m-%d)"
+MSG_FILE="$(mktemp -t ticket-run-merge-msg-XXXXXX)"
+{
+  echo "Merge $BRANCH: $FLEET_TASK"
+  echo ""
+  echo "QC-Verdict: PASS ($MERGE_MODEL SHIP-AS-IS, $MERGE_DATE)"
+  echo "Fleet-Task: $FLEET_TASK"
+} > "$MSG_FILE"
+
+MERGE_SHA=""
+merge_ok=1
+git_t checkout develop >>"$MERGE_LOG" 2>&1 || merge_ok=0
+if [ "$merge_ok" -eq 1 ]; then
+  git_t pull --ff-only >>"$MERGE_LOG" 2>&1 || merge_ok=0
+fi
+if [ "$merge_ok" -eq 1 ]; then
+  # AUTOPILOT_MERGE_MESSAGE_FILE: repo hooks (.githooks/pre-merge-commit and friends)
+  # read the merge message from this file when set; keep it in the environment of the
+  # merge so a hook gate sees the same text git records.
+  if ! AUTOPILOT_MERGE_MESSAGE_FILE="$MSG_FILE" git_t merge --no-ff "$BRANCH" -F "$MSG_FILE" >>"$MERGE_LOG" 2>&1; then
+    git_t merge --abort >>"$MERGE_LOG" 2>&1 || true
+    merge_ok=0
+  fi
+fi
+if [ "$merge_ok" -eq 1 ]; then
+  MERGE_SHA="$(git_t rev-parse HEAD 2>/dev/null)"
+  if [ "$NO_PUSH" -eq 0 ]; then
+    set +e
+    timeout "$TIMEOUT_GIT" git -C "$REPO_ROOT" push origin develop >>"$MERGE_LOG" 2>&1
+    PUSH_RC=$?
+    set -e
+    if [ "$PUSH_RC" -ne 0 ]; then
+      MERGE_ENDED="$(now_iso)"
+      record_step "merge" "push_failed" "$MERGE_SHA" "$MERGE_LOG" "$MERGE_STARTED" "$MERGE_ENDED"
+      finish "push_failed" 1 "$(node -e '
+        const [rc,log] = process.argv.slice(1);
+        process.stdout.write(JSON.stringify({detail:{push_rc:Number(rc),merge_log:log}}));
+      ' "$PUSH_RC" "$MERGE_LOG")"
+    fi
+  fi
+fi
+MERGE_ENDED="$(now_iso)"
+record_step "merge" "$([ "$merge_ok" -eq 1 ] && echo ok || echo failed)" "${MERGE_SHA:-}" "$MERGE_LOG" "$MERGE_STARTED" "$MERGE_ENDED"
+
+if [ "$merge_ok" -ne 1 ] || [ -z "$MERGE_SHA" ]; then
+  # checkout/pull/merge failed (the task names only push_failed for push; a failed
+  # merge gets its own terminal so the state file never claims a push problem).
+  finish "merge_failed" 1 "$(node -e '
+    const [log] = process.argv.slice(1);
+    process.stdout.write(JSON.stringify({detail:{merge_log:log}}));
+  ' "$MERGE_LOG")"
+fi
+
+# ---- step 5: terminal merged ----
+finish "merged" 0 "$(node -e '
+  const [sha] = process.argv.slice(1);
+  process.stdout.write(JSON.stringify({merge_sha:sha}));
+' "$MERGE_SHA")"

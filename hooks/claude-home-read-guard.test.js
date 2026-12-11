@@ -892,6 +892,43 @@ test('review g1 finding 3: :+ empty branch, opaque params, and heredoc command s
   denied(call('Bash', { command: 'cat <<EOF\n`cat ~/.claude/.credentials.json`\nEOF' }));
 });
 
+test('01M9KJ3W86: a protected-name fragment outside the touched path component no longer denies', () => {
+  allowed(call('Bash', { command: 'echo "${result%\\}},\\"source\\":\\"default\\"}"' }));
+  allowed(call('Bash', { command: 'echo code/${X:2}/default' }));
+  // Negative controls: a fragment in the touched component, split by quotes, after NAME=, in a brace list, or next to
+  // another expansion still denies.
+  denied(call('Bash', { command: 'cat ~/.cl${X,,}aude/.credentials.json' }));
+  denied(call('Bash', { command: 'cat /home/u/${D:0:2}laude/.credentials.json' }));
+  denied(call('Bash', { command: 'cat /home/u/.cl"${X:0:1}"aude/f' }));
+  denied(call('Bash', { command: 'P=.cla${X:0:2}; cat /home/u/$P/f' }));
+  denied(call('Bash', { command: 'cat /home/u/{x,.cl${X:0:4}}/f' }));
+  denied(call('Bash', { command: 'cat /home/u/${A}cl${X:0:4}/f' }));
+});
+
+test('01M9GTNZGT: opaque expansion under a fixed non-protected dir after the home anchor is allowed', () => {
+  // The real hangar ap-pin-safe-ask.sh state path.
+  allowed(call('Bash', { command: 'STATE="$HOME/.local/state/hangar/ap-pin-safe-ask/${SHA:0:12}.tsv"; cat "$STATE"' }));
+  allowed(call('Bash', { command: 'cat ~/.local/state/x/${SHA:0:12}.tsv' }));
+  // Negative controls: the protected dir, `..`, a variable or glob first component, a prefix before the anchor,
+  // and a second anchor after the expansion stay denied.
+  denied(call('Bash', { command: 'cat "$HOME/.claude/${X:0:3}"' }));
+  denied(call('Bash', { command: 'cat $HOME/.local/../${X:0:7}' }));
+  denied(call('Bash', { command: 'cat $HOME/${D}/x/${X:0:3}' }));
+  denied(call('Bash', { command: 'cat $HOME/.c*/x/${X:0:3}' }));
+  denied(call('Bash', { command: 'cat ${P}$HOME/.local/${X:0:3}' }));
+  denied(call('Bash', { command: 'cat $HOME/.local/${X:0:3}$HOME/x' }));
+  // grok g1 MUST-FIX: the value may climb with ../, `.` is not a literal directory, and quotes may hide `..`.
+  denied(call('Bash', { command: 'cat "$HOME/.local/${X:0:40}"' }));
+  denied(call('Bash', { command: 'cat $HOME/./${X:0:7}/.credentials.json' }));
+  denied(call('Bash', { command: "cat $HOME/.local/'.''.'/${X:0:7}" }));
+  denied(call('Bash', { command: 'cat $HOME/.local/${X%y}' }));
+  // codex g3: a one-character expansion beside a short literal cannot reach a protected component.
+  allowed(call('Bash', { command: 'echo ".${EXT:0:1}"' }));
+  allowed(call('Bash', { command: 'echo "${X:0:1}e"' }));
+  // A one-character visible prefix of the protected name still completes it.
+  denied(call('Bash', { command: 'cat /home/u/.${X:0:6}/.credentials.json' }));
+});
+
 test('opaque ${X@op} transformations next to the protected dir are denied', () => {
   denied(call('Bash', { command: 'cat $HOME/.${X@L}claude/.credentials.json' }));
   denied(call('Bash', { command: 'cat ~/.${X@Q}claude/.credentials.json' }));

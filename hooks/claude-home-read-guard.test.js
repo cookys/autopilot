@@ -604,6 +604,37 @@ test('absolute write glob over a large dir outside the config dir is allowed; co
   denied(call('Bash', { command: 'ls ~/.claude/*' }));
 });
 
+test('write glob under a populated tmpdir segment is not the config dir; a glob that reaches it stays denied', (t) => {
+  // Same shape as a seat-home tmp/tmpdir/grokprobe-*: the parent is named tmpdir and holds
+  // more entries than the tight write cap. It lives under the sandbox HOME so the write
+  // walk is bounded. Unmatched names must not spend that cap; matched names still do.
+  // The directory is created here, not on the host.
+  const sb = fs.mkdtempSync(path.join(home, 'seat-tmp-'));
+  t.after(() => fs.rmSync(sb, { recursive: true, force: true }));
+  const td = path.join(sb, 'tmpdir');
+  fs.mkdirSync(path.join(td, 'grokprobe-1'), { recursive: true });
+  for (let i = 0; i < 400; i++) fs.writeFileSync(path.join(td, `noise-${i}`), 'x');
+  allowed(call('Bash', { command: `rm -rf ${td}/grokprobe-*` }));
+  allowed(call('Bash', { command: `rm -rf ${td}/grokprobe-x` }));
+  // An earlier wildcard segment still charges every directory entry.
+  denied(call('Bash', { command: `rm -rf ${td}/*/leaf` }));
+  // Matching names over the 256 cap still fail closed.
+  const many = path.join(sb, 'many');
+  fs.mkdirSync(many, { recursive: true });
+  for (let i = 0; i < 257; i++) fs.mkdirSync(path.join(many, `grokprobe-${i}`));
+  denied(call('Bash', { command: `rm -rf ${many}/grokprobe-*` }));
+  // A disjoint directory (not under HOME, no config-dir substring) keeps the single-dir read.
+  const foo = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-foo-'));
+  t.after(() => fs.rmSync(foo, { recursive: true, force: true }));
+  for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(foo, `grokprobe-${i}`), 'x');
+  allowed(call('Bash', { command: `rm -rf ${foo}/grokprobe-*` }));
+  allowed(call('Bash', { command: `ls ${sb}/x/*` }));
+  denied(call('Bash', { command: `rm -rf ${home}/.claude/*` }));
+  denied(call('Bash', { command: `cat ${home}/.claude/*` }));
+  fs.symlinkSync(path.join(home, '.claude'), path.join(td, 'grokprobe-link'));
+  denied(call('Bash', { command: `rm -rf ${td}/grokprobe-*` }));
+});
+
 test('large multi-segment disjoint glob fails closed promptly under traversal and time caps', (t) => {
   const big = path.join(cwd, 'multi-seg-big');
   for (let i = 0; i < 18; i++) {

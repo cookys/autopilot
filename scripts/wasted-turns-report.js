@@ -6,7 +6,14 @@
  * Claude Code session transcripts.
  *
  * Modes:
- *   --self (default)                 Analyze this seat's transcripts
+ *   --self (default)                 This seat only. Reads one transcript directory:
+ *                                    the seat's project_dir from seat-decl when that
+ *                                    row names one, otherwise CLAUDE_PROJECT_DIR, otherwise
+ *                                    cwd. Encoded as ~/.claude/projects/<slug>/. Never scans
+ *                                    other projects on the same OS account.
+ *                                    Refuses (exit 4, no transcript read) when the current
+ *                                    OS account is an operator account, or when --seat is
+ *                                    operator_only. --aggregate and --usage-only do not refuse.
  *   --usage-only --transcript <path> Other seat: usage fields + timestamp only
  *   --aggregate <dir>                Rank seat JSONs in <dir> (autopilot.wasted-turns.rank/1)
  *
@@ -17,15 +24,22 @@
  *   --hit-factor <num>               Cache-hit cost multiplier (default: 0.10)
  *   --miss-factor <num>              Cache-miss cost multiplier (default: 2.0)
  *   --seat <label>                   Seat label in output JSON
+ *   --seat-decl <path>               seat-decl.tsv (else AUTOPILOT_SEAT_DECL). operator_only column.
+ *   --refuse-log <path>              On --self refuse, append one JSON line (default: no file)
  *   --now <ISO>                      Override current timestamp (for testing)
  *   --help                           Show this help
+ *
+ * Operator accounts: os.userInfo().username is listed in
+ * hooks/claude-home-redline-accounts.json "accounts", or in
+ * AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS (colon-separated). "*" means every account.
+ * operator_only: seat-decl column yes/true/1/y (see scripts/lib/seat-decl.js). "-" is not.
  */
 
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const { resolveTranscriptPath } = require('../hooks/transcript-reader-lib.js');
+const { readSeatDecl } = require('./lib/seat-decl.js');
 const {
   DEFAULT_HIT_FACTOR,
   DEFAULT_MISS_FACTOR,
@@ -43,7 +57,11 @@ function printHelp() {
     '  --hit-factor <num>    Cache-hit multiplier (default: 0.10)\n' +
     '  --miss-factor <num>   Cache-miss multiplier (default: 2.0)\n' +
     '  --seat <label>        Seat label\n' +
-    '  --now <ISO>           Override current time\n'
+    '  --seat-decl <path>    seat-decl.tsv for the operator_only check\n' +
+    '  --refuse-log <path>   Append one JSON line when --self refuses\n' +
+    '  --now <ISO>           Override current time\n' +
+    '  --self reads only this seat project transcript dir and refuses operator accounts\n' +
+    '  and operator_only seats (exit 4). --aggregate and --usage-only are unchanged.\n'
   );
 }
 
@@ -58,6 +76,8 @@ function parseArgs(argv) {
     hitFactor: DEFAULT_HIT_FACTOR,
     missFactor: DEFAULT_MISS_FACTOR,
     seat: process.env.FLEET_SEAT || os.hostname() || 'self',
+    seatDecl: null,
+    refuseLog: null,
     nowMs: Date.now(),
     help: false,
   };
@@ -95,6 +115,10 @@ function parseArgs(argv) {
       opts.missFactor = n;
     } else if (a === '--seat' && i + 1 < argv.length) {
       opts.seat = argv[++i];
+    } else if (a === '--seat-decl' && i + 1 < argv.length) {
+      opts.seatDecl = argv[++i];
+    } else if (a === '--refuse-log' && i + 1 < argv.length) {
+      opts.refuseLog = argv[++i];
     } else if (a === '--now' && i + 1 < argv.length) {
       const ms = Date.parse(argv[++i]);
       if (!Number.isFinite(ms)) throw new Error('Invalid --now');
@@ -106,32 +130,104 @@ function parseArgs(argv) {
   return opts;
 }
 
-function findSelfTranscripts(windowFromMs) {
+function redlineAccounts() {
+  const env = process.env.AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS;
+  if (env !== undefined) return env.split(path.delimiter).filter(Boolean);
+  try {
+    const file = path.join(__dirname, '..', 'hooks', 'claude-home-redline-accounts.json');
+    const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (Array.isArray(j.accounts)) return j.accounts.map(String);
+  } catch { /* unreadable list: no operator-account match */ }
+  return [];
+}
+
+function isOperatorAccount(username) {
+  const accounts = redlineAccounts();
+  return accounts.includes('*') || accounts.includes(username);
+}
+
+// seat-decl stores "-" as null. A set operator_only cell is yes/true/1/y.
+function isOperatorOnlyValue(value) {
+  if (value == null) return false;
+  return /^(1|y|yes|true)$/i.test(String(value).trim());
+}
+
+function loadSeatRows(declPath) {
+  if (!declPath) return [];
+  try {
+    return readSeatDecl(declPath);
+  } catch {
+    return [];
+  }
+}
+
+function matchingSeatRows(rows, seat) {
+  const named = rows.filter((r) => r.seat === seat);
+  const host = os.hostname();
+  const here = named.filter((r) => r.host === host);
+  return here.length ? here : named;
+}
+
+function isOperatorOnlySeat(seat, declPath) {
+  if (!seat) return false;
+  return matchingSeatRows(loadSeatRows(declPath), seat).some((r) => isOperatorOnlyValue(r.operator_only));
+}
+
+function seatDeclPath(opts) {
+  return opts.seatDecl || process.env.AUTOPILOT_SEAT_DECL || null;
+}
+
+function projectSlug(dir) {
+  return path.resolve(dir).replace(/[^a-zA-Z0-9]/g, '-');
+}
+
+// One directory: seat project_dir when the decl names it, else this project.
+function selfProjectRoot(opts) {
+  const rows = matchingSeatRows(loadSeatRows(seatDeclPath(opts)), opts.seat);
+  const named = rows.find((r) => r.project_dir);
+  if (named) return named.project_dir;
+  return process.env.CLAUDE_PROJECT_DIR || process.cwd();
+}
+
+function selfTranscriptDir(opts) {
+  return path.join(os.homedir(), '.claude', 'projects', projectSlug(selfProjectRoot(opts)));
+}
+
+// --self default scan: this seat's project directory only. A session id is
+// resolved inside that directory, not across every project on the account.
+function findSelfTranscripts(windowFromMs, opts) {
+  const dirPath = selfTranscriptDir(opts);
   const sessionId = process.env.CLAUDE_CODE_SESSION_ID;
   if (sessionId) {
-    const p = resolveTranscriptPath({ sessionId });
-    if (p) return [p];
+    const one = path.join(dirPath, `${sessionId}.jsonl`);
+    try {
+      if (fs.statSync(one).isFile()) return [one];
+    } catch { /* not in this seat's project */ }
+    return [];
   }
-  const base = path.join(os.homedir(), '.claude', 'projects');
   const found = [];
-  let dirs = [];
-  try { dirs = fs.readdirSync(base); } catch { return []; }
-  for (const d of dirs) {
-    const dirPath = path.join(base, d);
-    let files = [];
-    try { files = fs.readdirSync(dirPath); } catch { continue; }
-    for (const f of files) {
-      if (!f.endsWith('.jsonl')) continue;
-      const full = path.join(dirPath, f);
-      try {
-        const st = fs.statSync(full);
-        if (st.isFile() && st.mtimeMs >= windowFromMs) {
-          found.push(full);
-        }
-      } catch { /* skip */ }
-    }
+  let files = [];
+  try { files = fs.readdirSync(dirPath); } catch { return []; }
+  for (const f of files) {
+    if (!f.endsWith('.jsonl')) continue;
+    const full = path.join(dirPath, f);
+    try {
+      const st = fs.statSync(full);
+      if (st.isFile() && st.mtimeMs >= windowFromMs) found.push(full);
+    } catch { /* skip */ }
   }
   return found;
+}
+
+function refuseSelf(opts, reason) {
+  const account = os.userInfo().username;
+  const line = `wasted-turns: refused account=${account} reason=${reason}`;
+  process.stderr.write(`${line}\n`);
+  if (opts.refuseLog) {
+    fs.mkdirSync(path.dirname(path.resolve(opts.refuseLog)), { recursive: true });
+    fs.appendFileSync(opts.refuseLog, `${JSON.stringify(line)}\n`, 'utf8');
+  }
+  process.exit(4);
 }
 
 function runAggregate(dir, topN) {
@@ -236,7 +332,10 @@ async function main() {
       whiff_share: null,
     };
   } else {
-    const paths = opts.transcript ? [opts.transcript] : findSelfTranscripts(windowFromMs);
+    const account = os.userInfo().username;
+    if (isOperatorAccount(account)) refuseSelf(opts, 'operator_account');
+    if (isOperatorOnlySeat(opts.seat, seatDeclPath(opts))) refuseSelf(opts, 'operator_only_seat');
+    const paths = opts.transcript ? [opts.transcript] : findSelfTranscripts(windowFromMs, opts);
     const res = await classifyTranscriptStream(paths, {
       hitFactor: opts.hitFactor,
       missFactor: opts.missFactor,
@@ -272,4 +371,11 @@ if (require.main === module) {
   });
 }
 
-module.exports = { parseArgs, runAggregate };
+module.exports = {
+  parseArgs,
+  runAggregate,
+  isOperatorAccount,
+  isOperatorOnlySeat,
+  findSelfTranscripts,
+  selfTranscriptDir,
+};

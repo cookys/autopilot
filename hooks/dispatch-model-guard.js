@@ -76,7 +76,7 @@ const { resolveFleetSeat } = require('./_shared/fleet-seat.js');
 const { ensurePrivateDir } = require('../scripts/lib/runtime-paths.js');
 const { stateDir } = require('../scripts/lib/state-dir.js');
 const { SEEN_AT_FRESH_MS } = require('../scripts/lib/pace-reading.js');
-const { normalizeRow: normalizeUsageRow, appendRow: appendUsageRow } = require('../scripts/lib/dispatch-usage.js');
+const { normalizeRow: normalizeUsageRow, appendRow: appendUsageRow, seatFromEnv, taskFromText, agentEntry } = require('../scripts/lib/dispatch-usage.js');
 const { checkLane, loadPolicy, loadLanes } = require('../scripts/lib/data-class-policy.js');
 const { implementerRoute } = require('./lib/implementer-route.js');
 const { opusImplBlock } = require('./lib/opus-impl-block.js');
@@ -920,6 +920,11 @@ function recordAgentDispatchUsage(input, toolInput, prompt, effectiveModel, rout
       }] : [],
       started_at: nowSecs,
       ended_at: null,
+      // Env only. A fleet CLI call here would run on every Agent/Task.
+      seat: seatFromEnv(process.env),
+      requester_session_id: String(input.session_id || '').trim() || null,
+      fleet_task: taskFromText(prompt),
+      entry: agentEntry(subagentType),
     }));
   } catch {
     // fail-open: never block dispatch on usage ledger write failure

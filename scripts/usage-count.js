@@ -69,9 +69,8 @@ function collect(dirs, days, now) {
         if (!Number.isFinite(t) || t < cutoff || t > now) continue;
         skills.set(`${r.ts}\u0001${r.seat}\u0001${r.session_id}\u0001${r.skill}\u0001${r.host}`, r);
       } else if (r.schema === 'dispatch_usage/1' && strOr(r.run_id)) {
-        const prev = runs.get(r.run_id);
-        // last row wins: a finished row (has ended_at) replaces a running start row
-        if (!prev || (r.ended_at !== null && r.ended_at !== undefined) || (prev.ended_at === null || prev.ended_at === undefined)) runs.set(r.run_id, r);
+        // Last row in read order wins, including its status and ended_at.
+        runs.set(r.run_id, r);
       }
     }
   }

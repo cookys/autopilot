@@ -126,9 +126,20 @@ function build(dirs, skillsDir, now) {
     }
     const eng = new Map();
     let running = 0;
+    const agent = { done: 0, failed: 0, running: 0, fleet_task: 0, by_entry: new Map() };
     for (const r of all.runs) {
       const s = Number.isInteger(r.started_at) ? r.started_at : r.ended_at;
       if (s * 1000 < from || s * 1000 > now) continue;
+      if (strOr(r.subagent_type) || strOr(r.entry)) {
+        const bucket = r.status === 'done' || r.status === 'failed' || r.status === 'running' ? r.status : null;
+        if (bucket) agent[bucket] += 1;
+        if (strOr(r.fleet_task)) agent.fleet_task += 1;
+        const entry = strOr(r.entry) || '(none)';
+        const g = agent.by_entry.get(entry) || { entry, done: 0, failed: 0, running: 0, fleet_task: 0 };
+        if (bucket) g[bucket] += 1;
+        if (strOr(r.fleet_task)) g.fleet_task += 1;
+        agent.by_entry.set(entry, g);
+      }
       if (r.status === 'running') { running += 1; continue; }
       const e = eng.get(engineOf(r)) || { success: 0, failure: 0 };
       if (SUCCESS.has(r.status)) e.success += 1; else e.failure += 1;
@@ -142,6 +153,11 @@ function build(dirs, skillsDir, now) {
       hook_blocks: hookStats(hooks, from, now),
       dispatch_by_engine: [...eng.entries()].map(([engine, v]) => ({ engine, ...v })).sort((a, b) => (b.success + b.failure) - (a.success + a.failure) || (a.engine < b.engine ? -1 : 1)),
       dispatch_running: running,
+      agent: {
+        status: { done: agent.done, failed: agent.failed, running: agent.running },
+        fleet_task: agent.fleet_task,
+        by_entry: [...agent.by_entry.values()].sort((a, b) => (a.entry < b.entry ? -1 : 1)),
+      },
     };
   }
   const never = [...sizes.keys()].filter((n) => !called.has(n)).sort();
@@ -167,8 +183,15 @@ function renderText(rep) {
     const hs = w.hook_blocks;
     L.push(`  擋下 ${hs.total} 次; 重試 ${hs.retries === null ? `${NO_DATA}(擋下列缺 session 或 digest.sha16 欄位)` : `${hs.retries} 次(同 session+tool+digest 在 10 分鐘內再被擋)`}`);
     for (const [h, n] of top(new Map(Object.entries(hs.by_hook)), 10)) L.push(`  ${h}\t${n}`);
-    L.push('-- 呼叫後該回合有無產出(合併/交件/派單)');
-    L.push(`  ${NO_DATA}: skill 列只有 ts/seat/skill/session_id/task_id, 缺「呼叫與回合結果」的關聯欄位`);
+    L.push('-- Agent 子代理 (entry / status / fleet_task)');
+    const ag = w.agent;
+    const agentN = ag.status.done + ag.status.failed + ag.status.running + ag.by_entry.length;
+    if (!agentN) L.push(`  ${NO_DATA}`);
+    else {
+      L.push(`  status\tdone ${ag.status.done}\tfailed ${ag.status.failed}\trunning ${ag.status.running}`);
+      L.push(`  fleet_task\t${ag.fleet_task}`);
+      for (const g of ag.by_entry) L.push(`  entry\t${g.entry}\tdone ${g.done}\tfailed ${g.failed}\trunning ${g.running}\tfleet_task ${g.fleet_task}`);
+    }
     L.push('-- 每席 skill 載入 token (估計 = SKILL.md 位元組/4 * 呼叫次數; 不是實測)');
     if (!w.load_tokens_by_seat.length) L.push(`  ${NO_DATA}`);
     for (const g of w.load_tokens_by_seat) L.push(`  ${g.seat}\t~${g.est_load_tokens}`);

@@ -30,10 +30,11 @@
 #                                             #   AUTOPILOT_UPSTREAM_TASK_ID, and a Fleet-Task line in the brief.
 #                                             #   Passed to fleet-task-ref.js resolve-parent and pm-check.
 #                                             #   Before any worktree: check-fleet-task-merged.js
-#                                             #   (--repo main checkout, --target origin/develop, --json).
+#                                             #   (--repo-root this checkout, --target origin/develop, --json).
 #                                             #   A merged task exits 3 (status refused, reason already_merged)
-#                                             #   unless --allow-merged. An umbrella task (fleet tasks --all --json,
-#                                             #   20s; any parent_task_id equals this id) exits 3 (reason umbrella_task)
+#                                             #   unless --allow-merged. An umbrella task (AUTOPILOT_FLEET_BIN,
+#                                             #   default fleet, tasks --all --json, 20s; any parent_task_id equals
+#                                             #   this id) exits 3 (reason umbrella_task)
 #                                             #   unless --allow-umbrella. Missing fleet, timeout, bad output, or a
 #                                             #   checker failure continues and adds preflight_warning.
 #       [--allow-merged]                      # Dispatch a --fleet-task that is already on origin/develop.
@@ -5381,10 +5382,11 @@ fleet_task_preflight() {
     ' "$1" "$FLEET_TASK_ARG" "$2" "${3:-}"
     exit 3
   }
-  local repo merged_out merged_rc parsed kind sha fleet_out fleet_rc umb
-  repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  local repo merged_out merged_rc parsed kind sha fleet_out fleet_rc umb fleet_bin
+  # This checkout only. A leaked GIT_DIR must not make origin/develop mean another repo.
+  repo="$(env -u GIT_DIR -u GIT_WORK_TREE git rev-parse --show-toplevel 2>/dev/null || true)"
   [ -n "$repo" ] || repo="."
-  merged_out="$(node "$SELF_DIR/check-fleet-task-merged.js" "$FLEET_TASK_ARG" --repo "$repo" --target origin/develop --json 2>/dev/null)"
+  merged_out="$(node "$SELF_DIR/check-fleet-task-merged.js" "$FLEET_TASK_ARG" --repo-root "$repo" --target origin/develop --json 2>/dev/null)"
   merged_rc=$?
   parsed="$(printf '%s' "$merged_out" | node -e '
     let s = "";
@@ -5413,11 +5415,12 @@ fleet_task_preflight() {
   else
     _pf_warn "check-fleet-task-merged 無法判斷（rc ${merged_rc}），照常派工"
   fi
-  if ! command -v fleet >/dev/null 2>&1; then
+  fleet_bin="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
+  if ! command -v "$fleet_bin" >/dev/null 2>&1; then
     _pf_warn "fleet 不在 PATH，傘形單檢查略過"
     return 0
   fi
-  fleet_out="$(timeout 20 fleet tasks --all --json 2>/dev/null)"
+  fleet_out="$(timeout 20 "$fleet_bin" tasks --all --json 2>/dev/null)"
   fleet_rc=$?
   if [ "$fleet_rc" -ne 0 ]; then
     _pf_warn "fleet tasks --all --json 失敗（rc ${fleet_rc}），傘形單檢查略過"

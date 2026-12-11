@@ -88,14 +88,14 @@ assert_contains "$(pf_json "$OUT")" '"status": "committed"' "--allow-merged reac
 assert_eq "$(pf_branches feat/pf-allow-merged)" "1" "--allow-merged creates the branch"
 pf_drop_wt "$OUT" feat/pf-allow-merged
 
-OUT="$(cd "$SBX" && PATH="$PF_BIN:$PATH" FLEET_STUB_MODE=umbrella FLEET_STUB_PARENT="$PF_UMBRELLA" FLEET_STUB_CHILD="$PF_CHILD" \
+OUT="$(cd "$SBX" && PATH="$PF_BIN:$PATH" AUTOPILOT_FLEET_BIN="$PF_BIN/fleet" FLEET_STUB_MODE=umbrella FLEET_STUB_PARENT="$PF_UMBRELLA" FLEET_STUB_CHILD="$PF_CHILD" \
   "$SCRIPT" --no-verify-tip --fleet-task "$PF_UMBRELLA" --branch feat/pf-umbrella --prompt-file "$PROMPT" --agy-bin "$PF_STUB" 2>&1)"; EXIT=$?
 assert_eq "$EXIT" "3" "umbrella fleet task is refused"
 assert_contains "$(pf_json "$OUT")" '"reason":"umbrella_task"' "umbrella refusal reason"
 assert_contains "$(pf_json "$OUT")" "傘形單不開新分支，請派到子單" "umbrella refusal hint"
 assert_eq "$(pf_branches feat/pf-umbrella)" "0" "umbrella refusal creates no branch"
 
-OUT="$(cd "$SBX" && PATH="$PF_BIN:$PATH" FLEET_STUB_MODE=umbrella FLEET_STUB_PARENT="$PF_UMBRELLA" FLEET_STUB_CHILD="$PF_CHILD" \
+OUT="$(cd "$SBX" && PATH="$PF_BIN:$PATH" AUTOPILOT_FLEET_BIN="$PF_BIN/fleet" FLEET_STUB_MODE=umbrella FLEET_STUB_PARENT="$PF_UMBRELLA" FLEET_STUB_CHILD="$PF_CHILD" \
   AUTOPILOT_NONCLAUDE_HOME_DENY=0 "$SCRIPT" --no-verify-tip --allow-umbrella --fleet-task "$PF_UMBRELLA" --branch feat/pf-allow-umbrella \
   --prompt-file "$PROMPT" --agy-bin "$PF_STUB" 2>&1)"; EXIT=$?
 assert_eq "$EXIT" "0" "--allow-umbrella dispatches an umbrella task"
@@ -122,6 +122,9 @@ assert_contains "$(pf_json "$OUT")" '"preflight_warning":' "missing fleet record
 assert_contains "$(pf_json "$OUT")" "fleet 不在 PATH" "missing fleet warning names the skip"
 assert_eq "$(pf_branches feat/pf-nofleet)" "1" "missing fleet still creates the branch"
 pf_drop_wt "$OUT" feat/pf-nofleet
+# The merged fixture points origin/develop at a commit that carries PF_MERGED, the same id later
+# wrapper cases pass as --fleet-task. Drop it so those cases are not refused as already_merged.
+git -C "$SBX" update-ref -d refs/remotes/origin/develop
 
 # 2. missing --branch → precondition_failed, exit 2
 OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --prompt-file "$PROMPT" 2>&1)"; EXIT=$?

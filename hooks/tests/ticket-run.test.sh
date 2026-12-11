@@ -221,6 +221,7 @@ assert_eq "merged" "$(jfield "$(cat "$STATE")" terminal)" "--out file holds the 
 FAKE_ARGS="$(cat "$TEST_TMP/fake-args.txt" 2>/dev/null)"
 assert_contains "$FAKE_ARGS" "--fleet-task" "impl rail received --fleet-task"
 assert_contains "$FAKE_ARGS" "--no-campaign" "impl rail received --no-campaign"
+assert_contains "$FAKE_ARGS" "--timeout 25m" "review rail gets a per-runner timeout under the outer cap"
 assert_contains "$FAKE_ARGS" "--prompt-file" "impl rail received --prompt-file"
 assert_contains "$FAKE_ARGS" "--repo-root" "impl rail received --repo-root"
 # every step record carries the six contract fields

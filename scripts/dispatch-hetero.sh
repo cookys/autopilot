@@ -499,6 +499,8 @@
 # not computed. Command tails stay in the result JSON.
 
 set -uo pipefail
+# Later stages point fd 2 at the worker log. Failure-line notices stay on the original stderr.
+exec {HETERO_ORIG_STDERR}>&2
 
 # Full original argv, before any shift. Bench-window re-exec rebuilds the next
 # engine's command from this (prompt, branch, timeout). Cloud re-exec reads it too.
@@ -1562,6 +1564,83 @@ process.exit(2);
 ' "$1"
 }
 
+# task_fail_line_mode STATUS [ERROR] — one table for the 實作 fail line.
+# counted: implementer delivery (no output, question, verify red, timeout, dirty).
+# uncounted: engine down, endpoint, quota, seat full, lock, precondition, base move, in-script fallback.
+# skip: committed after verify passed, or any other exit-0 success.
+task_fail_line_mode() {
+  local status="${1:-}" err="${2:-}"
+  case "$status" in
+    committed|attached|consumed) printf '%s' skip; return 0 ;;
+  esac
+  if [ "$status" = "no_op" ] && [ "${OUTCOME_EXIT:-1}" = "0" ]; then
+    printf '%s' skip
+    return 0
+  fi
+  case "$status" in
+    engine_unavailable|precondition_failed|capability_refused|blocked|refused|already_merged)
+      printf '%s' uncounted
+      return 0
+      ;;
+  esac
+  case "$err" in
+    *'main checkout mutated'*|*'no_free_slot'*|*'resource_budget'*)
+      printf '%s' uncounted
+      return 0
+      ;;
+  esac
+  if [ "${AUTOPILOT_HETERO_FELL_BACK:-}" = "1" ] && [ "${OUTCOME_DISPATCHER_CALLED:-1}" = "0" ]; then
+    printf '%s' uncounted
+    return 0
+  fi
+  case "$status" in
+    no_op|question_suspected|verify_failed|dirty|failure|failed|secret_in_diff|target_precommit_failed|boundary_rejected)
+      printf '%s' counted
+      return 0
+      ;;
+  esac
+  printf '%s' uncounted
+}
+
+# Best-effort fleet fail line. Never writes stdout and never changes the caller's exit.
+# AUTOPILOT_TASK_FAIL_WRITE=0 skips. AUTOPILOT_STAGE_EVENT_JS overrides the CLI path.
+_task_fail_note() {
+  if [ -n "${HETERO_ORIG_STDERR:-}" ]; then
+    printf '%s\n' "$1" >&"$HETERO_ORIG_STDERR" 2>/dev/null || printf '%s\n' "$1" >&2
+  else
+    printf '%s\n' "$1" >&2
+  fi
+}
+
+record_task_fail_line() { # $1 kind (status/reason as already emitted)  $2 detail  $3 error text
+  [ "${AUTOPILOT_TASK_FAIL_WRITE:-1}" = "0" ] && return 0
+  local task="${FLEET_TASK_ARG:-${HETERO_FLEET_TASK_ID:-${AUTOPILOT_FLEET_TASK:-}}}"
+  [ -n "$task" ] || return 0
+  local mode
+  mode="$(task_fail_line_mode "$1" "${3:-}")" || return 0
+  [ "$mode" = "skip" ] && return 0
+  local js="${AUTOPILOT_STAGE_EVENT_JS:-$SELF_DIR/lib/stage-event.js}"
+  if [ ! -f "$js" ]; then
+    _task_fail_note "dispatch-hetero: task fail line not written (stage-event missing)"
+    return 0
+  fi
+  local engine event flag rc
+  engine="$(current_runner_name)/${MODEL:-}"
+  event="${DISPATCH_RUN_ID:-unknown}"
+  flag="--counted"
+  [ "$mode" = "uncounted" ] && flag="--uncounted"
+  rc=0
+  if [ -n "${2:-}" ]; then
+    timeout 10 node "$js" fail --task "$task" --phase "實作" --kind "$1" --engine "$engine" --event "$event" "$flag" --detail "$2" >/dev/null 2>/dev/null || rc=$?
+  else
+    timeout 10 node "$js" fail --task "$task" --phase "實作" --kind "$1" --engine "$engine" --event "$event" "$flag" >/dev/null 2>/dev/null || rc=$?
+  fi
+  if [ "$rc" -ne 0 ]; then
+    _task_fail_note "dispatch-hetero: task fail line not written (rc $rc)"
+  fi
+  return 0
+}
+
 emit() { # status commit files ins del worktree error
   # Identity containment rail (shared emit path — every outcome): compare post-run
   # consuming-repo user.name/email to the pre-run snapshot; restore + flag on drift.
@@ -1927,6 +2006,7 @@ NODE
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields" "$identity_fields" \
     "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}")"
   printf '%s\n' "$_emit_json"
+  record_task_fail_line "$1" "${6:-}" "${7:-}"
   # dispatch_usage/1 ledger row (never affects the result or the exit code; see lib/dispatch-usage.js).
   printf '%s' "$_emit_json" | node "$SELF_DIR/lib/dispatch-usage.js" append --from-result - --role "${AUTOPILOT_DISPATCH_ROLE:-implementer}" \
     --size "${DISPATCH_SIZE_VALUE:-}" --run-id "${DISPATCH_RUN_ID:-}" --parent-run-id "${LINEAGE_PARENT:-}" --root-run-id "${LINEAGE_ROOT:-}" \
@@ -2748,6 +2828,7 @@ try { fs.appendFileSync(process.argv[7], JSON.stringify(row) + "\n"); } catch {}
   printf '{ "status": "precondition_failed", "fleet_task": %s, "runner": "%s", "model": "%s", "branch": "%s", "base": "%s", "commit": null, "files_changed": 0, "insertions": 0, "deletions": 0, "worktree": null, "agent_log": null, "error": "%s", "dispatcher_called": false, "model_calls": 0, "mutation_attempts": 0, "gate_attempts": 0, "resources_created": 0, "zero_diff_receipt_digest": null, "skill_mode_effective": "%s", "skills_injected": %s, "run_id": %s, "duplex": %s, "retention_lease": null, "usage": null, "num_turns": null%s }\n' \
     "$_dp_ft" "$runner" "$(_flat_json_escape "$MODEL")" "$(_flat_json_escape "$BRANCH")" "$(_flat_json_escape "$BASE")" "$(_flat_json_escape "$1")" \
     "$EFFECTIVE_SKILL_MODE" "$SKILLS_INJECTED_JSON" "$run_id_json" "$duplex_json" "$(fell_back_json_suffix)"
+  record_task_fail_line "precondition_failed" "" "$1"
   exit 2
 }
 
@@ -2764,6 +2845,7 @@ die_capability() {
   printf '{ "status": "capability_refused", "runner": "%s", "model": "%s", "branch": "%s", "base": "%s", "commit": null, "files_changed": 0, "insertions": 0, "deletions": 0, "worktree": null, "agent_log": null, "error": "%s", "dispatcher_called": false, "model_calls": 0, "mutation_attempts": 0, "gate_attempts": 0, "resources_created": 0, "zero_diff_receipt_digest": null, "skill_mode_effective": "%s", "skills_injected": %s, "run_id": %s, "duplex": %s, "retention_lease": null, "usage": null, "num_turns": null%s }\n' \
     "$runner" "$(_flat_json_escape "$MODEL")" "$(_flat_json_escape "$BRANCH")" "$(_flat_json_escape "$BASE")" "$(_flat_json_escape "$1")" \
     "$EFFECTIVE_SKILL_MODE" "$SKILLS_INJECTED_JSON" "$run_id_json" "$duplex_json" "$(fell_back_json_suffix)"
+  record_task_fail_line "capability_refused" "" "$1"
   exit 6
 }
 
@@ -2811,6 +2893,7 @@ die_local_implementer_sandbox() {
   printf '{ "status": "precondition_failed", "runner": "%s", "model": "%s", "branch": "%s", "base": "%s", "commit": null, "files_changed": 0, "insertions": 0, "deletions": 0, "worktree": null, "agent_log": null, "error": "%s", "dispatcher_called": false, "model_calls": 0, "mutation_attempts": 0, "gate_attempts": 0, "resources_created": 0, "zero_diff_receipt_digest": null, "skill_mode_effective": "%s", "skills_injected": %s, "run_id": %s, "duplex": %s, "retention_lease": null, "usage": null, "num_turns": null, "boundary_code": "local_implementer_sandbox_required" }\n' \
     "$runner" "$(_flat_json_escape "$MODEL")" "$(_flat_json_escape "$BRANCH")" "$(_flat_json_escape "$BASE")" "$(_flat_json_escape "$msg")" \
     "$EFFECTIVE_SKILL_MODE" "$SKILLS_INJECTED_JSON" "$run_id_json" "$duplex_json"
+  record_task_fail_line "precondition_failed" "" "$msg"
   exit 2
 }
 
@@ -3211,6 +3294,7 @@ die_probe_unavailable() {
     "$(_flat_json_escape "$BRANCH")" "$(_flat_json_escape "$BASE")" \
     "$PROBE_CLASS" "$(_flat_json_escape "$ENDPOINT")" "$(_flat_json_escape "$PROBE_REASON")" \
     "$EFFECTIVE_SKILL_MODE" "$SKILLS_INJECTED_JSON" "$run_id_json" "$PROBE_JSON" "$(fell_back_json_suffix)"
+  record_task_fail_line "engine_unavailable" "" "engine unavailable ($PROBE_CLASS)"
   exit 1
 }
 
@@ -3379,6 +3463,7 @@ redispatch_cloud_default_busy() {
     fi
     # Not-applicable guards above return 1 so the caller can continue. A real
     # refusal must stop the process; otherwise emit still exits 0.
+    record_task_fail_line "engine_unavailable" "" "no_free_slot"
     exit 1
   fi
   local -a args=()
@@ -3443,6 +3528,7 @@ maybe_redispatch_cloud_busy() {
 die_dev_flow_admission() {
   printf '{ "status": "blocked", "phase": "dev_flow_admission", "rejection_code": "DEV_FLOW_ADMISSION_REQUIRED_OR_STALE", "reason": "%s", "dispatcher_called": false, "model_calls": 0, "mutation_attempts": 0, "resources_created": 0 }\n' \
     "$(_flat_json_escape "$1")"
+  record_task_fail_line "blocked" "" "$1"
   exit 2
 }
 
@@ -3503,6 +3589,7 @@ die_resource_budget() {
     "$(_flat_json_escape "$BASE")" "$(_flat_json_escape "$WORKTREE_ROOT_RUN_ID")" \
     "$count" "$limit" "$EFFECTIVE_SKILL_MODE" "$SKILLS_INJECTED_JSON" \
     "$(_flat_json_escape "$DISPATCH_RUN_ID")"
+  record_task_fail_line "precondition_failed" "" "resource_budget exhausted"
   exit 2
 }
 
@@ -5405,6 +5492,7 @@ fleet_task_preflight() {
       if (process.argv[4]) o.merged_commit = process.argv[4];
       process.stdout.write(JSON.stringify(o) + "\n");
     ' "$1" "$FLEET_TASK_ARG" "$2" "${3:-}"
+    record_task_fail_line "$1" "" "$1"
     exit 3
   }
   local repo merged_out merged_rc parsed kind sha fleet_out fleet_rc umb fleet_bin
@@ -7324,6 +7412,7 @@ abort_dispatch() {
     reap_worktree_minimal "$WT"
     [ ! -d "$WT" ] && git branch -D "$BRANCH" >/dev/null 2>&1
   fi
+  record_task_fail_line "precondition_failed" "${WT:-}" "abort"
   exit 2
 }
 trap 'abort_dispatch INT' INT
@@ -10636,7 +10725,7 @@ dispatch_detached_run() {
     # detached_main releases the local lease and runs the fixture-literal advisory; both must cross the setsid boundary.
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f dispatch_lane_json dispatch_fleet_task_json dispatch_pool_json dispatch_brief_header_json dispatch_size_value dispatch_size_json dispatch_attr_fields 2>/dev/null || true
-    declare -f agy_print_timeout agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds run_worker run_agent compute_artifacts capture_structured_provider_error _prefer_structured_classified_error passive_capture \
+    declare -f agy_print_timeout agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds run_worker run_agent compute_artifacts capture_structured_provider_error _prefer_structured_classified_error passive_capture \
       _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture classify_outcome _emit_question_waiting_event _repo_root_common_git_dir sync_branch_to_repo_root heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks grok_boundary_foreign_ignored check_main_checkout_boundary grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate \
       capture_scratch_files _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \

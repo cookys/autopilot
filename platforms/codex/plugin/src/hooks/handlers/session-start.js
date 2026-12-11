@@ -138,7 +138,13 @@ function volatileBaseLines(cwd = process.cwd()) {
   return `${openDecisionCardLine(cwd)}${landedAnswerLines(cwd)}${stuckNoCardLines()}`;
 }
 
-function buildBaseContext(cwd = process.cwd(), { slim = false, layered = null } = {}) {
+// source=compact already carried these rules before the summary. One pointer each, not the full template.
+const COMPACT_RULE_POINTERS = 'After compact the standing rules are pointers: open a card with scripts/open-decision.js; a line starting [待決回覆] closes cards; token rules are docs/guide/token-discipline.md; agent brief fields are hooks/lib/brief-header-template.js.';
+
+function buildBaseContext(cwd = process.cwd(), { slim = false, layered = null, compact = false } = {}) {
+  if (compact && !(layered && typeof layered.text === 'string' && layered.text)) {
+    return `${BASE_AUTOPILOT_CONTEXT}\n${COMPACT_RULE_POINTERS}${slim ? '' : volatileBaseLines(cwd)}`;
+  }
   if (layered && typeof layered.text === 'string' && layered.text) {
     if (slim) {
       return `${BASE_AUTOPILOT_CONTEXT}\n${layered.text}`;
@@ -279,11 +285,12 @@ function composeWithRecoveryObject({
   cwd,
   slim = false,
   layered = null,
+  compact = false,
 }) {
   const head = compactionRecovery.head;
   const body = compactionRecovery.body;
   const tail = compactionRecovery.tail;
-  const base = buildBaseContext(cwd, { slim, layered });
+  const base = buildBaseContext(cwd, { slim, layered, compact });
 
   const applySections = (recoveryText) => {
     let context = base;
@@ -378,6 +385,7 @@ function composeSessionStartContext({
   cwd,
   slim = false,
   layered = null,
+  compact = false,
 }) {
   if (isRecoveryParts(compactionRecovery)) {
     return composeWithRecoveryObject({
@@ -393,10 +401,11 @@ function composeSessionStartContext({
       cwd,
       slim,
       layered,
+      compact,
     });
   }
 
-  let context = buildBaseContext(cwd, { slim, layered });
+  let context = buildBaseContext(cwd, { slim, layered, compact });
 
   if (compactionRecovery) {
     context += compactionRecovery;

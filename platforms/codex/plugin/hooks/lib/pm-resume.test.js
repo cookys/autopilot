@@ -18,6 +18,31 @@ test('digestResume over the cap prints category counts and five cards', () => {
   assert.ok(!out.slice(0, 400) || !d.startsWith(out.slice(0, 80)));
 });
 
+test('dropResumeNoise keeps an IN_FLIGHT title that mentions fleet-courierd', () => {
+  const line = 'IN_FLIGHT 01M9DDEMGR0000000000000001 fix fleet-courierd socket';
+  const out = require('./pm-resume.js').dropResumeNoise([
+    'ts=1 fleet-courierd: warning: courier socket is stale',
+    'fleet-courierd: warning: delivery delayed',
+    line,
+    'COUNTS 0 張',
+  ].join('\n'));
+  assert.ok(out.includes(line));
+  assert.ok(!/fleet-courierd:\s*warning/i.test(out));
+});
+
+test('exit 0 stdout that strips to empty is a clean resume, not a failure', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-resume-empty-'));
+  const env = { HOME: home, FLEET_ADDRESS: 'pm--claude@host', AUTOPILOT_HANDOFF_READER: 'legacy' };
+  const out = buildResumeBlock({ source: 'startup', session_id: 'empty-strip' }, {
+    env,
+    runner: () => ({ status: 0, stdout: 'COUNTS 0 張\nHANDOFF 0 張\nPLAN_GAPS 0 張\n', stderr: '' }),
+  });
+  assert.match(out, /<fleet-pm-resume seat="pm--claude" role="pm">/);
+  assert.match(out, /fleet pm resume：無待辦/);
+  assert.ok(!out.includes('結束碼'));
+  assert.ok(!out.includes('狀態未知'));
+});
+
 test('unknown resume state is one line and the cache is not printed', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-resume-'));
   const env = { HOME: home, FLEET_ADDRESS: 'pm--claude@host', AUTOPILOT_HANDOFF_READER: 'legacy' };
@@ -33,4 +58,15 @@ test('unknown resume state is one line and the cache is not printed', () => {
   assert.strictEqual(bad.trim().split('\n').length, 1);
   assert.match(bad, /狀態未知（boom detail）/);
   assert.ok(!bad.includes('CACHE_MARKER_ROW'));
+});
+
+test('dropResumeNoise drops only bare zero-count rows; a title or a non-zero row ending in 0 張 stays', () => {
+  const { dropResumeNoise } = require('./pm-resume.js');
+  const keepA = 'IN_FLIGHT 01M9DDEMGR0000000000000001 trim COUNTS 0 張';
+  const keepB = 'COUNTS IN_FLIGHT 2 張 HANDOFF 0 張';
+  const out = dropResumeNoise(['HANDOFF 0 張', 'AWAITING_MY_ACCEPT 0 張', keepA, keepB].join('\n'));
+  assert.ok(!/^HANDOFF 0 張$/m.test(out), out);
+  assert.ok(!/^AWAITING_MY_ACCEPT 0 張$/m.test(out), out);
+  assert.ok(out.includes(keepA), out);
+  assert.ok(out.includes(keepB), out);
 });

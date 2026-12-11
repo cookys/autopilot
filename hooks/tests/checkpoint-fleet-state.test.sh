@@ -205,8 +205,6 @@ CTX="$(node -e 'const j=JSON.parse(require("fs").readFileSync(0,"utf8"));process
 if [ "${#CTX}" -le 10000 ]; then assert_eq 1 1 "full load: SessionStart injection ${#CTX} chars <= 10000"; else assert_eq "${#CTX}" "<=10000" "full load: injection over the limit"; fi
 assert_contains "$CTX" "overdue_open: $U1 (days 3)" "full load: ar-gate line survives the injection"
 assert_contains "$CTX" "FULLLEDGER-30" "full load: ledger tail survives the injection"
-# The compact injection budget (session-start: 8000 minus the fleet resume block) cuts the optional LLM Context template at BODY_CAP, by design; the cut is announced.
-assert_contains "$CTX" "[...cut to fit the injection limit]" "full load: an over-budget checkpoint is cut and says so (the optional LLM Context template goes first)"
 # coverage ids come from the text actually injected: an id past the cut is not recorded
 UE="01TEST""EEEE""EEEEEEEEEEEEEEEE"; UL="01TEST""MMMM""MMMMMMMMMMMMMMMM"
 { printf '# Autopilot Compaction Checkpoint\nEARLY %s\n' "$UE"; printf 'z%.0s' $(seq 1 12000); printf '\nLATE %s\n' "$UL"; } > "$FILE"
@@ -225,18 +223,22 @@ mkfleet 'echo ROW'
 AUTOPILOT_INITIATIVES_CMD="$INIT" checkpoint
 if [[ "$OUT" != *"Operator initiatives"* && "$OUT" != *"initiatives 狀態未知"* && ! -e "$TEST_TMP/retired-ran" ]]; then assert_eq 1 1 "retired source ignored"; else assert_eq 0 1 "retired source ignored"; fi
 
-# --- 10. stuck part: 80 lines, none dropped (tree keeps its cap) --------------------------------
+# --- 10. stuck part: injection keeps the count, the path, and the newest 3; the file keeps all 80
 mkfleet 'case "$*" in *--stuck*) i=0; while [ $i -lt 80 ]; do echo "STUCK80-$i"; i=$((i+1)); done;; *--tree*) i=0; while [ $i -lt 120 ]; do echo "TREE80-$i"; i=$((i+1)); done;; esac'
 checkpoint
+assert_contains "$OUT" "總數 80" "stuck injection names the count"
+assert_contains "$OUT" "STUCK80-77" "stuck newest three start"
+assert_contains "$OUT" "STUCK80-79" "stuck tail present"
+assert_not_contains "$OUT" "STUCK80-0" "older stuck rows stay out of the injection"
+STUCK_LIST=$(printf '%s\n' "$OUT" | sed -n 's/^full list (80): //p' | head -1)
+assert_file_exists "$STUCK_LIST" "stuck full list file exists"
 miss=0
 i=0
 while [ "$i" -lt 80 ]; do
-  printf '%s\n' "$OUT" | grep -F -x -q "STUCK80-$i" || miss=$((miss+1))
+  printf '%s\n' "$(cat "$STUCK_LIST")" | grep -F -x -q "STUCK80-$i" || miss=$((miss+1))
   i=$((i+1))
 done
-assert_eq "$miss" 0 "all 80 stuck lines present"
-assert_contains "$OUT" "STUCK80-0" "stuck head present"
-assert_contains "$OUT" "STUCK80-79" "stuck tail present"
+assert_eq "$miss" 0 "all 80 stuck lines are in the list file"
 assert_not_contains "$OUT" "TREE80-119" "tree cap still drops its tail"
 
 # --- 11. open fleet tasks: 55 open + finished, full-list pointer and count-based readable selection ---

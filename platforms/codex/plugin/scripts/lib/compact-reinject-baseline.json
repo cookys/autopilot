@@ -1,0 +1,12 @@
+{
+  "note": "Normalized inject bytes before the compact-reinject trim, measured with --fixture realistic against origin/develop hooks. tokens = bytes/3.5.",
+  "total_bytes": 8938,
+  "total_tokens": 2553.714285714286,
+  "hooks": [
+    {"event": "PreCompact", "hook": "state-checkpoint.js", "bytes": 1197, "tokens": 342},
+    {"event": "SessionStart", "hook": "session-start.js", "bytes": 7741, "tokens": 2211.714285714286},
+    {"event": "SessionStart", "hook": "version-drift-check.js", "bytes": 0, "tokens": 0},
+    {"event": "SessionStart", "hook": "runs-watch-autostart.js", "bytes": 0, "tokens": 0},
+    {"event": "SessionStart", "hook": "residue-auto-reap.js", "bytes": 0, "tokens": 0}
+  ]
+}

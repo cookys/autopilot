@@ -396,40 +396,25 @@ function inboundSection(items, budget = INBOUND_BUDGET, writeList = null) {
     if (it.kind === 'dispatch') t += `  fleet task show ${e(it.message_id)}\n`;
     return t;
   };
+  // The full list is always the file. The injection keeps the reserved title, the total, the newest three, and the path.
+  let file = null;
+  if (typeof writeList === 'function') {
+    file = writeList(items.map((it) => `${String(it.message_id == null ? '' : it.message_id)} from=${String(it.from == null ? '' : it.from)} kind=${String(it.kind == null ? '' : it.kind)}`).join('\n') + '\n');
+  }
+  // Periodic courier patrol wakes must not crowd out real unanswered chats or dispatches.
   const isPatrol = (it) => it.kind === 'wake' && /(?:^|\/)courier(?:\/|$)/.test(String(it.from || ''));
-  const chats = items.filter((it) => !isPatrol(it));
-  const wakes = items.filter(isPatrol);
-  const wakeLine = wakes.length ? `${wakes.length} patrol wakes (oldest ${e(wakes[0].message_id)}, newest ${e(wakes[wakes.length - 1].message_id)})\n` : '';
-  const head = (n) => `## Unanswered Fleet Messages (reserved, never cut)\n這 ${n + wakes.length} 則在壓縮前到達，請重讀：\n`;
-  const tail = (omitted) => wakeLine + (omitted ? `${omitted} 則已省略\n` : '') + `${INBOUND_REREAD_PLACEHOLDER}\n\n`;
-  const render = (kept, omitted, firstMax) => head(kept.length) + kept.map((it) => lines(it, firstMax)).join('') + tail(omitted);
+  const preferred = items.filter((it) => !isPatrol(it));
+  const latest = (preferred.length ? preferred : items).slice(-3);
+  const head = `## Unanswered Fleet Messages (reserved, never cut)\n這 ${items.length} 則在壓縮前到達，請重讀：\n`;
+  const pathLine = file ? `完整清單：${escapeText(file)}\n` : '';
   const fits = (t) => Buffer.byteLength(t) <= budget;
-  // Over budget, the message text goes first (first_line cut shorter, then dropped); id + from of every message stay.
-  for (const firstMax of [200, 100, 40, 0]) {
-    const t = render(chats, 0, firstMax);
+  const render = (firstMax, withHint) => head + latest.map((it) => lines(it, firstMax)).join('') + pathLine + (withHint ? `${INBOUND_REREAD_PLACEHOLDER}\n\n` : '\n');
+  for (const firstMax of [200, 80, 0]) {
+    const t = render(firstMax, true);
     if (fits(t)) return t;
   }
-  // Still over: one line per sender, ids only.
-  const bySender = new Map();
-  for (const it of chats) { const k = e(it.from); if (!bySender.has(k)) bySender.set(k, []); bySender.get(k).push(e(it.message_id)); }
-  const compact = head(chats.length) + [...bySender].map(([from, ids]) => `- from=${from}: ${ids.join(' ')}\n`).join('') + tail(0);
-  if (fits(compact)) return compact;
-  // More ids than the budget can hold: the full id + from list goes to a file in the session state dir; the injection names the count and the path.
-  if (typeof writeList === 'function') {
-    const file = writeList(items.map((it) => `${String(it.message_id == null ? '' : it.message_id)} from=${String(it.from == null ? '' : it.from)} kind=${String(it.kind == null ? '' : it.kind)}`).join('\n') + '\n');
-    if (file) {
-      const t = head(chats.length) + `${items.length} 則未答，完整 id+from 清單在檔案（逐行一則）：${escapeText(file)}\n` + tail(0);
-      if (fits(t)) return t;
-    }
-  }
-  // Last resort (no writable state dir): the newest that fit, the count of older ones is written.
-  let kept = [];
-  for (let i = chats.length - 1; i >= 0; i--) {
-    const next = [chats[i], ...kept];
-    if (!fits(render(next, chats.length - next.length, 0))) break;
-    kept = next;
-  }
-  return render(kept, chats.length - kept.length, 0);
+  const short = render(0, false);
+  return fits(short) ? short : head + pathLine + '\n';
 }
 
 // --- fleet task state + PM ledger tail + capacity ar-gate ---------------
@@ -707,7 +692,36 @@ function writeOpenTasksFile(tasks, sessionId, dirs) {
 // Fit open tasks by reducing the number of rows. A shown title remains readable; full task data is in the pointer file.
 function fitOpenTaskLines(tasks) {
   if (!tasks.length) return 'none';
-  return tasks.slice(0, 3).map((t) => `${t.id} ${t.state}${t.rawTitle ? ` ${escapeText(t.rawTitle)}` : ''}`).join('\n');
+  const shown = tasks.slice(0, 3).map((t) => `${t.id} ${t.state}${t.rawTitle ? ` ${escapeText(t.rawTitle)}` : ''}`);
+  if (tasks.length <= 3) return shown.join('\n');
+  return `${shown.join('\n')}\n... ${tasks.length - 3} more`;
+}
+
+function writeNamedLinesFile(kind, lines, sessionId, dirs) {
+  try {
+    const { resolveLiveDir, sanitizeSessionId } = require('./live-state-dir');
+    const base = dirs && dirs.live ? dirs.live : resolveLiveDir({ warn: () => {} }).base;
+    const file = path.join(base, kind, `${sanitizeSessionId(sessionId)}.txt`);
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const tmp = `${file}.tmp.${process.pid}`;
+    fs.writeFileSync(tmp, `${lines.join('\n')}\n`, { mode: 0o600 });
+    fs.renameSync(tmp, file);
+    return { ok: true, file };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e).slice(0, 80) };
+  }
+}
+
+// Reserved fleet parts keep the title, the count, and the file. More than three rows become a pointer plus the newest three.
+function trimListedPart(part, sessionId, dirs, kind) {
+  if (!part || part.err || typeof part.body !== 'string') return part;
+  const lines = part.body.split('\n').filter((l) => l.trim());
+  if (lines.length <= 3) return part;
+  const fileRes = writeNamedLinesFile(kind, lines, sessionId, dirs);
+  const pathLine = fileRes.ok
+    ? `full list (${lines.length}): ${escapeText(fileRes.file)}`
+    : `full list (${lines.length}): unavailable (${escapeText(fileRes.error)})`;
+  return { ...part, body: `總數 ${lines.length}\n${pathLine}\n${lines.slice(-3).join('\n')}` };
 }
 
 function openTasksPart({ sessionId, dirs, deadlineAt } = {}) {
@@ -752,7 +766,7 @@ function openTasksPart({ sessionId, dirs, deadlineAt } = {}) {
       ? `full list (${tasks.length}): ${escapeText(fileRes.file)}`
       : `full list (${tasks.length}): unavailable (${escapeText(fileRes.error)})`;
     const taskBody = fitOpenTaskLines(tasks);
-    return { rendered: true, title: OPEN_TASKS_TITLE, body: `${pathLine}\n${taskBody}` };
+    return { rendered: true, title: OPEN_TASKS_TITLE, body: `總數 ${tasks.length}\n${pathLine}\n${taskBody}` };
   } catch (e) {
     return { err: `tasks --mine: ${String(e && e.message).slice(0, 60)}`, rendered: false };
   }
@@ -772,7 +786,10 @@ function collectFleetState(opts = {}) {
   if (String(process.env.AUTOPILOT_CHECKPOINT_FLEET || '').toLowerCase() === 'off') return null;
   const deadlineAt = Number.isFinite(opts.deadlineAt) ? opts.deadlineAt : Date.now() + HANDOFF_DEADLINE_MS;
   const openPart = openTasksPart({ sessionId: opts.sessionId, dirs: opts.dirs, deadlineAt });
-  const stuckPart = fleetTasksPart('fleet tasks --stuck --mine', ['tasks', '--stuck', '--mine'], null, deadlineAt);
+  const stuckPart = trimListedPart(
+    fleetTasksPart('fleet tasks --stuck --mine', ['tasks', '--stuck', '--mine'], null, deadlineAt),
+    opts.sessionId, opts.dirs, 'stuck-fleet-tasks',
+  );
   const treeRaw = (!openPart.rendered && !openPart.err) ? fleetTreeRaw(deadlineAt) : null;
   return { openPart, stuckPart, treeRaw, deadlineAt, sessionId: opts.sessionId || '' };
 }

@@ -6,7 +6,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { modelNoteSection } = require('./compaction-handoff.js');
+const { modelNoteSection, inboundSection } = require('./compaction-handoff.js');
 
 function withSeatEnv(d, binBody, fn) {
   const bin = path.join(d, 'fleet');
@@ -133,4 +133,21 @@ printf '%s\\n' 'address: ns/host/fleet-cli'; exit 0
       else delete process.env[k];
     }
   }
+});
+
+test('inboundSection prefers non-patrol messages when patrol wakes arrive after chats', () => {
+  const chats = [0, 1, 2].map((i) => ({ message_id: `chat-${i}`, from: 'ns/member/a', kind: 'chat', first_line: 'please answer' }));
+  const wakes = [0, 1, 2, 3, 4].map((i) => ({ message_id: `wake-${i}`, from: 'ns/courier/member', kind: 'wake', first_line: 'patrol wake' }));
+  const items = [...chats, ...wakes];
+  let listed = '';
+  const out = inboundSection(items, undefined, (text) => { listed = text; return '/tmp/inbound-list.txt'; });
+  assert.match(out, /這 8 則在壓縮前到達/);
+  for (const chat of chats) assert.match(out, new RegExp(chat.message_id));
+  assert.ok(!/wake-\d/.test(out), out);
+  assert.match(listed, /wake-4/);
+  assert.match(listed, /chat-0/);
+  const onlyWakes = inboundSection(wakes);
+  assert.match(onlyWakes, /wake-2/);
+  assert.match(onlyWakes, /wake-4/);
+  assert.ok(!/wake-0/.test(onlyWakes));
 });

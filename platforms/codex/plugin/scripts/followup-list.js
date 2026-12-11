@@ -91,7 +91,7 @@ function selectRows(tasks) {
 }
 
 function fail(reason) {
-  const line = oneLine(reason) || 'unknown';
+  const line = clipChars(oneLine(reason) || 'unknown', 180);
   return { ok: false, text: `讀取失敗：${line}\n` };
 }
 
@@ -108,11 +108,13 @@ function readFd(fd) {
 }
 
 function loadTasks(env, timeoutMs) {
-  const cmd = bin(env);
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'followup-list-'));
+  let dir;
   let fd;
   let efd;
   try {
+    const cmd = bin(env);
+    const base = (env && env.TMPDIR) || os.tmpdir();
+    dir = fs.mkdtempSync(path.join(base, 'followup-list-'));
     fs.chmodSync(dir, 0o700);
     const outPath = path.join(dir, 'out');
     const errPath = path.join(dir, 'err');
@@ -147,7 +149,7 @@ function loadTasks(env, timeoutMs) {
   } finally {
     if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* ignore */ } }
     if (efd !== undefined) { try { fs.closeSync(efd); } catch { /* ignore */ } }
-    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+    if (dir) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ } }
   }
 }
 

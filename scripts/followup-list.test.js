@@ -82,6 +82,39 @@ test('at most 12 rows and 1200 chars; shown plus rest equals total', () => {
   assert.strictEqual(js.shown, shown);
 });
 
+test('fail-reason-uncapped: a multi-line fleet stderr stays one short failure line', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ful-long-'));
+  const bin = path.join(dir, 'fleet');
+  const noise = `boom\\n${'stack frame '.repeat(400)}\\n`;
+  fs.writeFileSync(bin, `#!/bin/sh\nprintf '%s' "${noise}" >&2\nexit 3\n`, { mode: 0o755 });
+  const r = run(dir, bin, []);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^讀取失敗：/);
+  assert.strictEqual(r.stdout.trim().split('\n').length, 1);
+  assert.ok([...r.stdout].length <= 1200, String([...r.stdout].length));
+  const body = r.stdout.replace(/^讀取失敗：/, '').replace(/\n$/, '');
+  assert.ok([...body].length <= 180, String([...body].length));
+  assert.ok(body.endsWith('…'));
+});
+
+test('loadtasks-setup-outside-try: unusable TMPDIR is one failure line, not a throw', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ful-notmp-'));
+  const bin = writeFleet(dir, '[]');
+  const fl = require('./followup-list.js');
+  const missing = path.join(dir, 'no-such-tmp');
+  let thrown = null;
+  let loaded;
+  try {
+    loaded = fl.loadTasks({ PATH: '/usr/bin:/bin', HOME: dir, TMPDIR: missing, FLEET_BIN: bin }, 8000);
+  } catch (e) {
+    thrown = e;
+  }
+  assert.strictEqual(thrown, null, thrown && thrown.message);
+  assert.strictEqual(loaded.ok, false);
+  assert.match(loaded.text, /^讀取失敗：/);
+  assert.strictEqual(loaded.text.trim().split('\n').length, 1);
+});
+
 test('unreadable fleet is one reason line and not a partial list', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ful-bad-'));
   const bin = path.join(dir, 'fleet');
@@ -121,6 +154,8 @@ test('pm-tracker-predictable-tmpfile: private mkdtemp dir, O_EXCL, removed after
     const flag = f.flag;
     const excl = flag === 'wx' || flag === 'ax' || (typeof flag === 'number' && (flag & fs.constants.O_EXCL) !== 0);
     assert.ok(excl, `flags ${flag}`);
+    assert.ok(String(f.p).startsWith(`${dir}${path.sep}`), f.p);
+    assert.ok(!fs.existsSync(path.dirname(f.p)), f.p);
   }
   const left = fs.readdirSync(dir).filter((n) => n.startsWith('followup-list-'));
   assert.deepStrictEqual(left, []);

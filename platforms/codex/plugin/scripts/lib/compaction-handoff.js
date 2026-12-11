@@ -1083,7 +1083,7 @@ function buildHandoff(opts = {}) {
   const fitFleetReserved = (cap) => {
     if (typeof fleetText !== 'string' || !fleetRaw || typeof fleetRaw !== 'object') return;
     if (openOriginal != null && fleetRaw.openPart) fleetRaw.openPart.body = openOriginal;
-    const listMin = listFull ? Buffer.byteLength('### 未結清單\n其餘 0 張\n') : 0;
+    const listMin = listFull ? Math.min(Buffer.byteLength(listFull), Buffer.byteLength('### 未結清單\n其餘 99 列：node scripts/followup-list.js\n')) : 0;
     const renderedNow = () => renderFleetState(fleetRaw, fleetScale);
     if (Buffer.byteLength(inboundText) + Buffer.byteLength(renderedNow()) + listMin > cap) {
       const allowance = cap - Buffer.byteLength(inboundText) - listMin;

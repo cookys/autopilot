@@ -40,6 +40,20 @@ test('pm-tracker-ignores-deadline: no time left does not spawn and is not a 10s 
   assert.notStrictEqual(timeoutMs, 10000);
 });
 
+test('followup-listmin-under-reserves: listMin covers the smallest non-empty clipped line', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'compaction-handoff.js'), 'utf8');
+  assert.match(
+    src,
+    /const listMin = listFull \? Math\.min\(Buffer\.byteLength\(listFull\), Buffer\.byteLength\('### 未結清單\\n其餘 99 列：node scripts\/followup-list\.js\\n'\)\) : 0;/,
+  );
+  const oldReserve = Buffer.byteLength('### 未結清單\n其餘 0 張\n');
+  const smallest = Buffer.byteLength('### 未結清單\n其餘 1 列：node scripts/followup-list.js\n');
+  const reserved = Buffer.byteLength('### 未結清單\n其餘 99 列：node scripts/followup-list.js\n');
+  assert.ok(oldReserve < smallest);
+  assert.ok(reserved >= smallest);
+  assert.ok(oldReserve >= 30 && oldReserve <= 61);
+});
+
 test('model-room-reinflation: scaled retry caps the list under the model-note floor', () => {
   const cap = h.followupReservedCap({
     reservedCap: 2760,

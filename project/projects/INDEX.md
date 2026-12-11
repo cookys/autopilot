@@ -12,6 +12,7 @@
 | 2026-12-10 | [codex-mirror-resync-g2](../plans/2026-12-10-codex-mirror-resync-g2.md) | active | — | [plan](../plans/2026-12-10-codex-mirror-resync-g2.md) |
 | 2026-12-10 | [cn-gate-posthoc-review](../plans/2026-12-10-cn-gate-posthoc-review.md) | active | — | [plan](../plans/2026-12-10-cn-gate-posthoc-review.md) |
 | 2026-12-10 | [dispatch-closeout-p6-g2](../plans/2026-12-10-dispatch-closeout-p6-g2.md) | active | — | [plan](../plans/2026-12-10-dispatch-closeout-p6-g2.md) |
+| 2026-12-11 | [dispatch-closeout-table](../plans/2026-12-11-dispatch-closeout-table.md) | active | — | [plan](../plans/2026-12-11-dispatch-closeout-table.md) |
 | 2026-12-11 | [dispatch-end-sweep](../plans/2026-12-11-dispatch-end-sweep.md) | active | — | [plan](../plans/2026-12-11-dispatch-end-sweep.md) |
 | 2026-12-10 | [dispatch-closeout-p5-g2](../plans/2026-12-10-dispatch-closeout-p5-g2.md) | active | — | [plan](../plans/2026-12-10-dispatch-closeout-p5-g2.md) |
 | 2026-12-10 | [dispatch-closeout-p1-g2](../plans/2026-12-10-dispatch-closeout-p1-g2.md) | active | — | [plan](../plans/2026-12-10-dispatch-closeout-p1-g2.md) |

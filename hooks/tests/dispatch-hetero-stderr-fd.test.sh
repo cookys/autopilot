@@ -68,4 +68,11 @@ fdnum="$(cat "$FDNUM")"
 assert_not_contains "$(cat "$WITH")" " ${fdnum} -> " "detached child drops orig stderr fd"
 assert_contains "$(cat "$WITHOUT")" " ${fdnum} -> " "without the close the fd is inherited"
 
+# Detached launchers also unset the variable, so detached_main never writes to a stale fd number.
+for f in "$SCRIPT" "$MIRROR"; do
+  n_setsid=$(grep -c "setsid bash -c '\[ -n \"\${HETERO_ORIG_STDERR:-}\" \] && exec {HETERO_ORIG_STDERR}>&-" "$f")
+  n_unset=$(grep -c "exec {HETERO_ORIG_STDERR}>&-; unset HETERO_ORIG_STDERR; IN_DETACHED_CHILD=1" "$f")
+  assert_eq "$n_unset" "$n_setsid" "every setsid close also unsets HETERO_ORIG_STDERR ($f)"
+done
+
 finalize_test

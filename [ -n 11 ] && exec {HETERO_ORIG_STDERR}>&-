@@ -1,9 +1,0 @@
-total 0
-lrwx------ 1 seats-twgame seats-twgame 64 Dec 11  2026 0 -> /dev/null
-l-wx------ 1 seats-twgame seats-twgame 64 Dec 11  2026 1 -> /fast/seats-twgame/q4wt/hetero-feat-fail-lines-dispatch-g2-O6T8jA/[ -n 11 ] && exec {HETERO_ORIG_STDERR}>&-
-l-wx------ 1 seats-twgame seats-twgame 64 Dec 11  2026 10 -> /fast/seats-twgame/q4wt/hetero-feat-fail-lines-dispatch-g2-O6T8jA/.autopilot-worktree.lock
-l-wx------ 1 seats-twgame seats-twgame 64 Dec 11  2026 12 -> /fast/seats-twgame/tmp/autopilot-test-dispatch-hetero-stderr-fd-3Et3pL/.autopilot-live.lock
-l-wx------ 1 seats-twgame seats-twgame 64 Dec 11  2026 13 -> /fast/seats-twgame/tmp/apt.6bG9Qd/.autopilot-live.lock
-l-wx------ 1 seats-twgame seats-twgame 64 Dec 11  2026 2 -> /dev/null
-lr-x------ 1 seats-twgame seats-twgame 64 Dec 11  2026 3 -> pipe:[2728933672]
-lr-x------ 1 seats-twgame seats-twgame 64 Dec 11  2026 4 -> /proc/1898120/fd

@@ -510,3 +510,33 @@ test('edge cases: TAP reporter, ANSI colors, short fix-commit resolved to full S
     sb.cleanup();
   }
 });
+
+test('fix commit that also adds its test: the new test is kept at base and reads red; --revert-tests reverts it too and reads green', () => {
+  const sb = makeSandbox();
+  try {
+    const repo = path.join(sb.root, 'combo');
+    fs.mkdirSync(repo, { recursive: true });
+    git(repo, ['init', '-q', '-b', 'main'], sb.env);
+    fs.writeFileSync(path.join(repo, 'm.js'), 'module.exports = () => 1;\n');
+    fs.writeFileSync(path.join(repo, 'm.test.js'), "const t=require('node:test');const a=require('assert');t.test('old',()=>a.ok(true));\n");
+    git(repo, ['add', '.'], sb.env);
+    git(repo, ['commit', '-q', '-m', 'base'], sb.env);
+    fs.writeFileSync(path.join(repo, 'm.js'), 'module.exports = () => 2;\n');
+    fs.writeFileSync(path.join(repo, 'm.test.js'), "const t=require('node:test');const a=require('assert');t.test('fixed',()=>a.strictEqual(require('./m.js')(),2));\n");
+    git(repo, ['add', '.'], sb.env);
+    git(repo, ['commit', '-q', '-m', 'fix with its test'], sb.env);
+    const fixSha = git(repo, ['rev-parse', 'HEAD'], sb.env);
+    const out = path.join(sb.root, 'combo.json');
+    const res = runCli(['--repo', repo, '--fix-commit', fixSha, '--test-cmd', 'node --test m.test.js', '--test-name', 'fixed', '--out', out], sb.env);
+    assert.strictEqual(res.status, 0, res.stderr);
+    const r = JSON.parse(fs.readFileSync(out, 'utf8'));
+    assert.strictEqual(r.red_ok, true);
+    assert.ok(r.fail_count >= 1);
+    const out2 = path.join(sb.root, 'combo-legacy.json');
+    const res2 = runCli(['--repo', repo, '--fix-commit', fixSha, '--revert-tests', '--test-cmd', 'node --test m.test.js', '--test-name', 'fixed', '--out', out2], sb.env);
+    assert.strictEqual(res2.status, 1);
+    assert.strictEqual(JSON.parse(fs.readFileSync(out2, 'utf8')).red_ok, false);
+  } finally {
+    sb.cleanup();
+  }
+});

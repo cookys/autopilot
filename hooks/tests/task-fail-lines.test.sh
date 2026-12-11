@@ -144,7 +144,6 @@ assert_contains "$OUT8" '"skipped":"disabled"' "write switch skips"
 AFTER="$(grep -c '^comment$' "$FLEET_LOG" || true)"
 assert_eq "$AFTER" "$BEFORE" "write switch issues no comment"
 unset AUTOPILOT_TASK_FAIL_WRITE
-node -e 'const fs=require("fs"); const p=process.argv[1]; const j=JSON.parse(fs.readFileSync(p,"utf8")); j.comments=[]; fs.writeFileSync(p, JSON.stringify(j));' "$STATE/$SW_ID.json" 2>/dev/null || true
 assert_not_contains "$(node -e 'const fs=require("fs"); process.stdout.write(fs.readFileSync(process.argv[1],"utf8"));' "$STATE/$SW_ID.json")" "run-off" "disabled call did not leave a comment"
 
 # task-attempts: counted, uncounted, ? resolved by a later numbered line, unresolved ?, unreadable chain
@@ -185,6 +184,64 @@ if (!ids.includes(process.argv[2])) { console.error("missing head"); process.exi
 if (ids.includes(process.argv[3])) { console.error("child listed separately"); process.exit(1); }
 ' "$REP3" "$HEAD_ID" "$CHILD_ID"
 assert_exit_code "$?" "0" "attempts group the chain under the head"
+
+# Head listed before the child, and --task on the head: child comments and jsonl still count.
+node -e 'const fs=require("fs"); const p=process.argv[1]; const rows=JSON.parse(fs.readFileSync(p,"utf8")); const head=process.argv[2]; const child=process.argv[3]; rows.sort((a,b) => (a.task_id===head ? -1 : b.task_id===head ? 1 : a.task_id===child ? -1 : 1)); fs.writeFileSync(p, JSON.stringify(rows));' \
+  "$STATE/tasks.json" "$HEAD_ID" "$CHILD_ID"
+printf '%s\n' "{\"at\":\"2026-12-11T00:00:00.000Z\",\"task\":\"$CHILD_ID\",\"key\":\"k\",\"line\":\"[fail:合併/1] land-red engine=grok run=from-jsonl\"}" >> "$MODE/task-failures.jsonl"
+REP_HEAD="$(node "$ATTEMPTS" --since 24h --json)"
+node -e '
+const rep = JSON.parse(process.argv[1]);
+const row = (rep.tasks || []).find((t) => t.task === process.argv[2]);
+if (!row) { console.error("missing head in mine list"); process.exit(1); }
+const impl = row.phases["實作"];
+const merge = row.phases["合併"];
+if (!impl || impl.counted !== 2) { console.error("impl", JSON.stringify(impl)); process.exit(1); }
+if (!merge || merge.counted !== 1) { console.error("merge", JSON.stringify(merge)); process.exit(1); }
+' "$REP_HEAD" "$HEAD_ID"
+assert_exit_code "$?" "0" "head-before-child mine list keeps the child lines"
+
+REP_TASK="$(node "$ATTEMPTS" --since 24h --task "$HEAD_ID" --json)"
+node -e '
+const rep = JSON.parse(process.argv[1]);
+const row = (rep.tasks || []).find((t) => t.task === process.argv[2]);
+if (!row) { console.error("missing head for --task"); process.exit(1); }
+if (row.phases["實作"].counted !== 2) { console.error(JSON.stringify(row)); process.exit(1); }
+if (row.phases["合併"].counted !== 1) { console.error(JSON.stringify(row)); process.exit(1); }
+' "$REP_TASK" "$HEAD_ID"
+assert_exit_code "$?" "0" "--task head includes child comments and jsonl"
+
+OUT_N="$(run_fail --task "$HEAD_ID" --phase 實作 --kind build-red --engine grok --event run-c --counted)"
+assert_contains "$OUT_N" '[fail:實作/3]' "counted n on the head includes descendant lines"
+OUT_DUP_HEAD="$(run_fail --task "$HEAD_ID" --phase 實作 --kind build-red --engine grok --event run-a --counted)"
+assert_contains "$OUT_DUP_HEAD" '"skipped":"duplicate"' "descendant run is a duplicate on the head"
+
+# A later ? on the same run stays unknown after an earlier numbered line.
+LATE_ID="${HEAD_ID:0:25}H"
+put_task "$LATE_ID" "$(node -e '
+const id = process.argv[1];
+const comments = [
+  { text: "[fail:實作/?] build-red engine=grok run=run-mix" },
+  { text: "[fail:實作/1] build-red engine=grok run=run-mix" },
+  { text: "[fail:實作/?] other-kind engine=grok run=run-mix" }
+];
+process.stdout.write(JSON.stringify({ task_id: id, title: "late-q", comments }));
+' "$LATE_ID")"
+REP_LATE="$(node "$ATTEMPTS" --since 24h --task "$LATE_ID" --json)"
+node -e '
+const rep = JSON.parse(process.argv[1]);
+const row = (rep.tasks || [])[0];
+if (!row || row.phases["實作"].unknown !== true) { console.error(process.argv[1]); process.exit(1); }
+' "$REP_LATE"
+assert_exit_code "$?" "0" "a later ? on the same run stays unknown"
+
+# Bad arguments exit 2.
+node "$ATTEMPTS" --since >/dev/null 2>"$TEST_TMP/bad-since.err"
+assert_exit_code "$?" "2" "--since without a value exits 2"
+node "$ATTEMPTS" --task --json >/dev/null 2>"$TEST_TMP/bad-task.err"
+assert_exit_code "$?" "2" "--task --json does not take the flag as an id"
+node "$ATTEMPTS" --sinse 1h >/dev/null 2>"$TEST_TMP/bad-flag.err"
+assert_exit_code "$?" "2" "unknown flag exits 2"
 
 # emitStage still writes a progress update, not a comment-only path
 node -e 'require(process.argv[1]).emitStage({taskId:process.argv[2], stage:"merged", sha:"abc123", detail:"abc123"})' "$STAGE" "$CHILD_ID" >/dev/null

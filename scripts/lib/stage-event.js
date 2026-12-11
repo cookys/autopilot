@@ -145,12 +145,14 @@ function loadFailHistory(taskId) {
     return result.task;
   }
 
+  const backward = [];
   let cursor = String(taskId || '');
   const guard = new Set();
   while (cursor && !guard.has(cursor)) {
     guard.add(cursor);
     const task = load(cursor);
     if (!task) break;
+    backward.push(cursor);
     const prev = taskRef(task.supersedes);
     if (!prev) break;
     cursor = prev;
@@ -160,13 +162,18 @@ function loadFailHistory(taskId) {
   const ordered = [];
   const seen = new Set();
   let walk = tasks.has(head) ? head : '';
-  while (walk && tasks.has(walk) && !seen.has(walk)) {
+  while (walk && !seen.has(walk)) {
+    const task = load(walk);
+    if (!task) break;
     seen.add(walk);
     ordered.push(walk);
-    walk = taskRef(tasks.get(walk).superseded_by);
+    walk = taskRef(task.superseded_by);
   }
-  for (const id of tasks.keys()) {
-    if (!seen.has(id)) ordered.push(id);
+  for (let i = backward.length - 1; i >= 0; i -= 1) {
+    const id = backward[i];
+    if (seen.has(id)) continue;
+    seen.add(id);
+    ordered.push(id);
   }
 
   const texts = [];

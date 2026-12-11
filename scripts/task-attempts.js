@@ -34,12 +34,6 @@ function ulidMs(id) {
   return t;
 }
 
-function argValue(argv, name) {
-  const i = argv.indexOf(name);
-  if (i < 0) return undefined;
-  return argv[i + 1];
-}
-
 function readJsonl() {
   const file = path.join(stateDir(), 'task-failures.jsonl');
   let raw;
@@ -97,7 +91,7 @@ function summarize(texts, unreadable) {
         const key = `${parsed.kind}\n${parsed.eventId}`;
         if (parsed.slot === '-') dashes.add(key);
         else if (parsed.slot === '?') {
-          if (!questionAt.has(parsed.eventId)) questionAt.set(parsed.eventId, ord);
+          questionAt.set(parsed.eventId, ord);
         } else if (parsed.n != null) {
           numbered.add(key);
           numberAt.set(parsed.eventId, ord);
@@ -170,20 +164,32 @@ function printHuman(report) {
 }
 
 function main(argv) {
-  const sinceRaw = argValue(argv, '--since');
-  const sinceText = sinceRaw == null ? '24h' : sinceRaw;
+  let sinceText = '24h';
+  let taskId = '';
+  let json = false;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--json') { json = true; continue; }
+    if (arg !== '--since' && arg !== '--task') {
+      process.stderr.write(`task-attempts: unknown arg ${arg}\n`);
+      return 2;
+    }
+    const next = argv[i + 1];
+    if (next == null || next.startsWith('--')) {
+      process.stderr.write(`task-attempts: ${arg} needs a value\n`);
+      return 2;
+    }
+    i += 1;
+    if (arg === '--since') sinceText = next;
+    else taskId = next;
+  }
   const match = /^(\d+)h$/.exec(sinceText);
   if (!match || Number(match[1]) <= 0) {
     process.stderr.write('task-attempts: --since must look like 24h\n');
     return 2;
   }
-  const taskId = argValue(argv, '--task');
-  if (argv.includes('--task') && !taskId) {
-    process.stderr.write('task-attempts: --task needs an id\n');
-    return 2;
-  }
-  const report = attempts({ sinceHours: Number(match[1]), taskId: taskId || '', now: Date.now() });
-  if (argv.includes('--json')) process.stdout.write(`${JSON.stringify(report)}\n`);
+  const report = attempts({ sinceHours: Number(match[1]), taskId, now: Date.now() });
+  if (json) process.stdout.write(`${JSON.stringify(report)}\n`);
   else if (!report.ok) process.stdout.write('unknown\n');
   else printHuman(report);
   return 0;

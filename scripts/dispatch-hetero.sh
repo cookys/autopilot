@@ -29,6 +29,17 @@
 #       [--fleet-task <id>]                   # 26-character ULID. Wins over AUTOPILOT_FLEET_TASK,
 #                                             #   AUTOPILOT_UPSTREAM_TASK_ID, and a Fleet-Task line in the brief.
 #                                             #   Passed to fleet-task-ref.js resolve-parent and pm-check.
+#                                             #   Before any worktree: check-fleet-task-merged.js
+#                                             #   (--repo-root this checkout, --target origin/develop, --json).
+#                                             #   A merged task exits 3 (status refused, reason already_merged)
+#                                             #   unless --allow-merged. An umbrella task (AUTOPILOT_FLEET_BIN,
+#                                             #   default fleet, tasks --all --json, 20s; any parent_task_id equals
+#                                             #   this id) exits 3 (reason umbrella_task)
+#                                             #   unless --allow-umbrella. Missing fleet, timeout, bad output, or a
+#                                             #   checker failure continues and adds preflight_warning.
+#       [--allow-merged]                      # Dispatch a --fleet-task that is already on origin/develop.
+#                                             #   Result JSON includes allow_merged:true.
+#       [--allow-umbrella]                    # Dispatch an umbrella task. Prefer a child task.
 #       [--fill-file <file>]                  # wake-brief text carrying the courier [fill] block.
 #                                             #   With no --fleet-task, no env task and no
 #                                             #   Fleet-Task line in the brief, the oldest listed task nobody claimed
@@ -771,6 +782,10 @@ MAIN_CHECKOUT_FP_REF_SCOPE=round
 WRAPPER_COMMITTED=0  # set when the rail's own capture commit is made; gates --expect-wrapper-subject
 RETENTION_OWNER=""
 FLEET_TASK_ARG=""      # --fleet-task; empty until the parser or the Fleet-Task gate fills it
+FLEET_TASK_CLI=0       # 1 only when --fleet-task was on the command line (preflight does not follow an inherited id)
+ALLOW_MERGED=0         # --allow-merged: a task already on origin/develop may still dispatch
+ALLOW_UMBRELLA=0       # --allow-umbrella: a task that already has children may still dispatch
+PREFLIGHT_WARNING=""   # fail-open note for the merged / umbrella checks; empty when both ran clean
 RETENTION_REASON=""
 RETENTION_REASON_SHA256=""
 RETENTION_EXPIRES_AT=""
@@ -1883,6 +1898,13 @@ NODE
   if [ -n "${CLOSEOUT_EMIT_JSON:-}" ]; then
     closeout_fields=", \"closeout\": ${CLOSEOUT_EMIT_JSON}"
   fi
+  local preflight_fields=""
+  if [ "${ALLOW_MERGED:-0}" -eq 1 ]; then
+    preflight_fields="${preflight_fields}, \"allow_merged\": true"
+  fi
+  if [ -n "${PREFLIGHT_WARNING:-}" ]; then
+    preflight_fields="${preflight_fields}, \"preflight_warning\": \"$(_flat_json_escape "$PREFLIGHT_WARNING")\""
+  fi
   hetero_log_fallback "$1"
   local _emit_json
   _emit_json="$(printf '{ "status": "%s", "runner": "%s", "model": "%s", "containment": "%s", "contained": %s, "branch": "%s", "base": "%s", "commit": %s, "files_changed": %s, "insertions": %s, "deletions": %s, "worktree": %s, "agent_log": "%s", "error": %s, "dispatcher_called": %s, "model_calls": %s, "mutation_attempts": %s, "gate_attempts": %s, "resources_created": %s, "zero_diff_receipt_digest": %s, "skill_mode_effective": "%s", "skills_injected": %s, "orphan_worktree": %s, "run_id": %s, "usage": %s, "num_turns": %s, "wall_secs": %s, "duplex": %s, "provider_session_id": %s, "provider_session_reused": %s, "worktree_reused": %s, "retention_lease": %s%s%s%s%s%s%s%s%s%s%s%s%s%s }\n' \
@@ -1896,7 +1918,7 @@ NODE
     "$run_id_json" "$usage_json" "$num_turns_json" "$wall_json" "$duplex_json" \
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields" "$identity_fields" \
-    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}")"
+    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}")"
   printf '%s\n' "$_emit_json"
   # dispatch_usage/1 ledger row (never affects the result or the exit code; see lib/dispatch-usage.js).
   printf '%s' "$_emit_json" | node "$SELF_DIR/lib/dispatch-usage.js" append --from-result - --role "${AUTOPILOT_DISPATCH_ROLE:-implementer}" \
@@ -3722,7 +3744,9 @@ while [ $# -gt 0 ]; do
     --fleet-task)
       [ $# -ge 2 ] && [[ "${2:-}" =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]] \
         || die_precondition "--fleet-task requires a 26-character ULID"
-      FLEET_TASK_ARG="$2"; shift 2 ;;
+      FLEET_TASK_ARG="$2"; FLEET_TASK_CLI=1; shift 2 ;;
+    --allow-merged) ALLOW_MERGED=1; shift ;;
+    --allow-umbrella) ALLOW_UMBRELLA=1; shift ;;
     --prompt-file) PROMPT_FILE="${2:-}"; shift 2 ;;
     --fill-file) FILL_FILE_ARG="${2:-}"; shift 2 ;;
     --source-repo)  SOURCE_REPO="${2:-}"; export SOURCE_REPO; shift 2 ;;
@@ -5337,6 +5361,101 @@ else
   AGY_BIN="$(runner_bin_fallback "$AGY_BIN")"
   command -v "$AGY_BIN" >/dev/null 2>&1 || die_precondition "agy binary not found: $AGY_BIN (install Antigravity CLI or pass --agy-bin)"
 fi
+
+# T5: a --fleet-task that already landed on origin/develop, or that is an umbrella
+# (some other task's parent_task_id), does not get a new branch. Both checks fail open.
+fleet_task_preflight() {
+  [ "${FLEET_TASK_CLI:-0}" -eq 1 ] || return 0
+  _pf_warn() {
+    if [ -n "$PREFLIGHT_WARNING" ]; then
+      PREFLIGHT_WARNING="${PREFLIGHT_WARNING}; $1"
+    else
+      PREFLIGHT_WARNING="$1"
+    fi
+  }
+  _pf_refuse() {
+    # $1 reason  $2 hint  $3 merged_commit (empty omits the field)
+    node -e '
+      const o = { status: "refused", reason: process.argv[1], fleet_task: process.argv[2], hint: process.argv[3] };
+      if (process.argv[4]) o.merged_commit = process.argv[4];
+      process.stdout.write(JSON.stringify(o) + "\n");
+    ' "$1" "$FLEET_TASK_ARG" "$2" "${3:-}"
+    exit 3
+  }
+  local repo merged_out merged_rc parsed kind sha fleet_out fleet_rc umb fleet_bin
+  # This checkout only. A leaked GIT_DIR must not make origin/develop mean another repo.
+  repo="$(env -u GIT_DIR -u GIT_WORK_TREE git rev-parse --show-toplevel 2>/dev/null || true)"
+  [ -n "$repo" ] || repo="."
+  merged_out="$(node "$SELF_DIR/check-fleet-task-merged.js" "$FLEET_TASK_ARG" --repo-root "$repo" --target origin/develop --json 2>/dev/null)"
+  merged_rc=$?
+  parsed="$(printf '%s' "$merged_out" | node -e '
+    let s = "";
+    process.stdin.on("data", (d) => { s += d; });
+    process.stdin.on("end", () => {
+      try {
+        const j = JSON.parse(s);
+        const sha = Array.isArray(j.commits) && j.commits.length ? String(j.commits[0]) : "";
+        process.stdout.write((j.merged === true ? "merged" : "clear") + "\t" + sha);
+      } catch (e) {
+        process.stdout.write("bad");
+      }
+    });
+  ')"
+  kind="${parsed%%$'\t'*}"
+  sha="${parsed#*$'\t'}"
+  [ "$sha" = "$parsed" ] && sha=""
+  if [ "$merged_rc" -eq 3 ] && [ "$kind" = "merged" ] && [ -n "$sha" ]; then
+    if [ "$ALLOW_MERGED" -eq 1 ]; then
+      :
+    else
+      _pf_refuse "already_merged" "已合併／已上線，請讀回；同單後續修正請加 --allow-merged" "$sha"
+    fi
+  elif [ "$merged_rc" -eq 0 ] && [ "$kind" = "clear" ]; then
+    :
+  else
+    _pf_warn "check-fleet-task-merged 無法判斷（rc ${merged_rc}），照常派工"
+  fi
+  fleet_bin="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
+  if ! command -v "$fleet_bin" >/dev/null 2>&1; then
+    _pf_warn "fleet 不在 PATH，傘形單檢查略過"
+    return 0
+  fi
+  fleet_out="$(timeout 20 "$fleet_bin" tasks --all --json 2>/dev/null)"
+  fleet_rc=$?
+  if [ "$fleet_rc" -ne 0 ]; then
+    _pf_warn "fleet tasks --all --json 失敗（rc ${fleet_rc}），傘形單檢查略過"
+    return 0
+  fi
+  umb="$(printf '%s' "$fleet_out" | node -e '
+    let s = "";
+    process.stdin.on("data", (d) => { s += d; });
+    process.stdin.on("end", () => {
+      let j;
+      try { j = JSON.parse(s); } catch (e) { process.stdout.write("bad"); return; }
+      const rows = Array.isArray(j) ? j : (j && Array.isArray(j.tasks) ? j.tasks : null);
+      if (!rows) { process.stdout.write("bad"); return; }
+      const id = process.argv[1];
+      const hit = rows.some((t) => {
+        if (!t || typeof t !== "object") return false;
+        const p = t.parent_task_id != null && t.parent_task_id !== "" ? String(t.parent_task_id)
+          : (t.parent_id != null && t.parent_id !== "" ? String(t.parent_id) : "");
+        return p === id;
+      });
+      process.stdout.write(hit ? "umbrella" : "clear");
+    });
+  ' "$FLEET_TASK_ARG")"
+  case "$umb" in
+    umbrella)
+      if [ "$ALLOW_UMBRELLA" -ne 1 ]; then
+        _pf_refuse "umbrella_task" "傘形單不開新分支，請派到子單" ""
+      fi
+      ;;
+    clear) ;;
+    *) _pf_warn "fleet tasks 輸出無法解析，傘形單檢查略過" ;;
+  esac
+}
+
+fleet_task_preflight
 
 # Non-Claude worker Claude-home deny sandbox (Fleet-Task: 01M99NQP8Z2JJ1959P3G58A98J):
 # fail closed before creating any worktree when bwrap is unavailable on PATH.

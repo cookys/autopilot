@@ -8,11 +8,12 @@
 // evidence: the id may appear mid-sentence in prose. A commit counts only when its full message carries
 // a line that is exactly `Fleet-Task: <id>`.
 //
-// usage: check-fleet-task-merged.js <26-char fleet task id> [--repo <dir>] [--target <ref>] [--json]
-//   --repo     repository to search (default cwd)
+// usage: check-fleet-task-merged.js <26-char fleet task id> [--repo <dir> | --repo-root <dir>] [--target <ref>] [--json]
+//   --repo / --repo-root   repository to search (default cwd). Only that checkout is read.
 //   --target   branch the commit must be reachable from (default origin/develop)
 //   --json     print {"merged":bool,"task":"<id>","commits":["<sha>",...]} instead of the text line
 // exit: 3 merged (stdout lists the hit short shas), 0 not merged, 1 git failed, 2 usage/bad id.
+// A missing target ref is a git failure (exit 1). Callers that dispatch fail open on that.
 //
 // Node built-ins only. git runs through spawnSync with an argv array (never a shell).
 
@@ -25,6 +26,13 @@ function oneLine(text) {
   return String(text).replace(/[\r\n]+/g, ' ').trim();
 }
 
+function gitEnv() {
+  const env = { ...process.env };
+  delete env.GIT_DIR;
+  delete env.GIT_WORK_TREE;
+  return env;
+}
+
 function main(argv) {
   let repo = process.cwd();
   let target = DEFAULT_TARGET;
@@ -34,13 +42,13 @@ function main(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--json') { json = true; continue; }
-    if (a === '--repo' || a === '--target') {
+    if (a === '--repo' || a === '--repo-root' || a === '--target') {
       const v = argv[++i];
       if (v === undefined) {
         process.stderr.write(`check-fleet-task-merged: ${a} needs a value\n`);
         return 2;
       }
-      if (a === '--repo') repo = v; else target = v;
+      if (a === '--repo' || a === '--repo-root') repo = v; else target = v;
       continue;
     }
     if (a.startsWith('--')) {
@@ -50,7 +58,7 @@ function main(argv) {
     positionals.push(a);
   }
   if (positionals.length !== 1) {
-    process.stderr.write('check-fleet-task-merged: usage: check-fleet-task-merged.js <26-char fleet task id> [--repo <dir>] [--target <ref>] [--json]\n');
+    process.stderr.write('check-fleet-task-merged: usage: check-fleet-task-merged.js <26-char fleet task id> [--repo <dir> | --repo-root <dir>] [--target <ref>] [--json]\n');
     return 2;
   }
   taskId = positionals[0];
@@ -59,7 +67,7 @@ function main(argv) {
     return 2;
   }
 
-  const r = spawnSync('git', ['-C', repo, 'log', target, '--format=%h%x00%B%x01', `--grep=${taskId}`], { encoding: 'utf8' });
+  const r = spawnSync('git', ['-C', repo, 'log', target, '--format=%h%x00%B%x01', `--grep=${taskId}`], { encoding: 'utf8', env: gitEnv() });
   if (r.error || r.status !== 0 || r.signal) {
     const raw = r.error ? r.error.message : String(r.stderr || '');
     const detail = raw.split('\n').map((s) => s.trim()).filter(Boolean)[0]

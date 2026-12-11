@@ -20,6 +20,112 @@ assert_eq "2" "$EXIT" "accepted --fleet-task still requires --branch and --promp
 assert_contains "$OUT" "--branch is required" "accepted --fleet-task reaches the branch precondition"
 assert_not_contains "$OUT" "unknown argument" "accepted --fleet-task is not an unknown argument"
 
+# 1c. T5 preflight: merged task and umbrella task refuse before a worktree exists.
+# Sandbox HOME comes from lib.sh. A fake `fleet` is prepended on PATH. No mailbox literals.
+PF_MERGED="01M8W5372WK7A5Y2MA2RV5CVKW"
+PF_UMBRELLA="01M9BD3C4R8MSM7APD6ZWPYW6W"
+PF_OPEN="01M9DF3QS69B64GQE0WWXFEM33"
+PF_CHILD="01M8YECCBY1D3TY3K26JRCZN6H"
+PF_BIN="$TEST_TMP/pf-fleet-bin"
+mkdir -p "$PF_BIN"
+cat > "$PF_BIN/fleet" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "tasks" ] && [ "${2:-}" = "--all" ] && [ "${3:-}" = "--json" ]; then
+  case "${FLEET_STUB_MODE:-clear}" in
+    umbrella) printf '%s\n' "[{\"task_id\":\"${FLEET_STUB_CHILD}\",\"parent_task_id\":\"${FLEET_STUB_PARENT}\"}]"; exit 0 ;;
+    bad) printf '%s\n' 'not-json'; exit 0 ;;
+    hang) sleep 30; exit 0 ;;
+    *) printf '%s\n' '[]'; exit 0 ;;
+  esac
+fi
+exit 0
+EOF
+chmod +x "$PF_BIN/fleet"
+PF_STUB="$TEST_TMP/agy-pf"
+cat > "$PF_STUB" <<'EOF'
+#!/usr/bin/env bash
+echo ok > ok.txt
+git add ok.txt
+ae="$(git log -1 --format=%ae)"
+an="$(git log -1 --format=%an)"
+git -c user.email="$ae" -c user.name="$an" commit -q -m "test: smoke" || true
+printf '%s\n' '{"status":"SUCCESS","response":"done"}'
+exit 0
+EOF
+chmod +x "$PF_STUB"
+make_agy_stub_versioned "$PF_STUB"
+PF_AE="$(git -C "$SBX" log -1 --format='%ae')"
+PF_AN="$(git -C "$SBX" log -1 --format='%an')"
+git -C "$SBX" -c user.email="$PF_AE" -c user.name="$PF_AN" commit -q --allow-empty -m "$(printf 'landed\n\nFleet-Task: %s\n' "$PF_MERGED")"
+git -C "$SBX" update-ref refs/remotes/origin/develop HEAD
+PF_MERGED_SHA="$(git -C "$SBX" rev-parse --short HEAD)"
+pf_branches() { git -C "$SBX" branch --list "$1" | wc -l | tr -d ' '; }
+pf_json() { printf '%s\n' "$1" | grep '^{' | tail -n 1; }
+pf_drop_wt() {
+  local wt
+  wt="$(printf '%s' "$1" | grep -o '"worktree": "[^"]*"' | head -1 | cut -d'"' -f4)"
+  [ -n "$wt" ] && [ -d "$wt" ] && git -C "$SBX" worktree remove --force "$wt" >/dev/null 2>&1 || true
+  git -C "$SBX" branch -D "$2" >/dev/null 2>&1 || true
+}
+
+assert_contains "$HELP_OUT" "--allow-merged" "--help documents --allow-merged"
+assert_contains "$HELP_OUT" "--allow-umbrella" "--help documents --allow-umbrella"
+OUT="$(cd "$SBX" && PATH="$PF_BIN:$PATH" AUTOPILOT_FLEET_BIN="$PF_BIN/fleet" FLEET_STUB_MODE=clear "$SCRIPT" --no-verify-tip \
+  --fleet-task "$PF_MERGED" --branch feat/pf-merged --prompt-file "$PROMPT" --agy-bin "$PF_STUB" 2>&1)"; EXIT=$?
+assert_eq "$EXIT" "3" "merged fleet task is refused"
+assert_contains "$(pf_json "$OUT")" '"status":"refused"' "merged refusal status"
+assert_contains "$(pf_json "$OUT")" '"reason":"already_merged"' "merged refusal reason"
+assert_contains "$(pf_json "$OUT")" "\"fleet_task\":\"$PF_MERGED\"" "merged refusal names the task"
+assert_contains "$(pf_json "$OUT")" "\"merged_commit\":\"$PF_MERGED_SHA\"" "merged refusal names the commit"
+assert_contains "$(pf_json "$OUT")" "已合併／已上線，請讀回；同單後續修正請加 --allow-merged" "merged refusal hint"
+assert_eq "$(pf_branches feat/pf-merged)" "0" "merged refusal creates no branch"
+
+OUT="$(cd "$SBX" && PATH="$PF_BIN:$PATH" AUTOPILOT_FLEET_BIN="$PF_BIN/fleet" FLEET_STUB_MODE=clear AUTOPILOT_NONCLAUDE_HOME_DENY=0 "$SCRIPT" --no-verify-tip --allow-merged \
+  --fleet-task "$PF_MERGED" --branch feat/pf-allow-merged --prompt-file "$PROMPT" --agy-bin "$PF_STUB" 2>&1)"; EXIT=$?
+assert_eq "$EXIT" "0" "--allow-merged dispatches a merged task"
+assert_contains "$(pf_json "$OUT")" '"allow_merged": true' "--allow-merged records allow_merged"
+assert_contains "$(pf_json "$OUT")" '"status": "committed"' "--allow-merged reaches a normal result"
+assert_eq "$(pf_branches feat/pf-allow-merged)" "1" "--allow-merged creates the branch"
+pf_drop_wt "$OUT" feat/pf-allow-merged
+
+OUT="$(cd "$SBX" && PATH="$PF_BIN:$PATH" AUTOPILOT_FLEET_BIN="$PF_BIN/fleet" FLEET_STUB_MODE=umbrella FLEET_STUB_PARENT="$PF_UMBRELLA" FLEET_STUB_CHILD="$PF_CHILD" \
+  "$SCRIPT" --no-verify-tip --fleet-task "$PF_UMBRELLA" --branch feat/pf-umbrella --prompt-file "$PROMPT" --agy-bin "$PF_STUB" 2>&1)"; EXIT=$?
+assert_eq "$EXIT" "3" "umbrella fleet task is refused"
+assert_contains "$(pf_json "$OUT")" '"reason":"umbrella_task"' "umbrella refusal reason"
+assert_contains "$(pf_json "$OUT")" "傘形單不開新分支，請派到子單" "umbrella refusal hint"
+assert_eq "$(pf_branches feat/pf-umbrella)" "0" "umbrella refusal creates no branch"
+
+OUT="$(cd "$SBX" && PATH="$PF_BIN:$PATH" AUTOPILOT_FLEET_BIN="$PF_BIN/fleet" FLEET_STUB_MODE=umbrella FLEET_STUB_PARENT="$PF_UMBRELLA" FLEET_STUB_CHILD="$PF_CHILD" \
+  AUTOPILOT_NONCLAUDE_HOME_DENY=0 "$SCRIPT" --no-verify-tip --allow-umbrella --fleet-task "$PF_UMBRELLA" --branch feat/pf-allow-umbrella \
+  --prompt-file "$PROMPT" --agy-bin "$PF_STUB" 2>&1)"; EXIT=$?
+assert_eq "$EXIT" "0" "--allow-umbrella dispatches an umbrella task"
+assert_contains "$(pf_json "$OUT")" '"status": "committed"' "--allow-umbrella reaches a normal result"
+assert_eq "$(pf_branches feat/pf-allow-umbrella)" "1" "--allow-umbrella creates the branch"
+pf_drop_wt "$OUT" feat/pf-allow-umbrella
+
+PF_KEEP="$TEST_TMP/pf-keep"
+mkdir -p "$PF_KEEP"
+ln -s "$(command -v node)" "$PF_KEEP/node"
+ln -s "$(command -v git)" "$PF_KEEP/git"
+PF_NOFLEET="$PF_KEEP"
+while IFS= read -r d; do
+  [ -n "$d" ] || continue
+  [ -x "$d/fleet" ] && continue
+  PF_NOFLEET="${PF_NOFLEET}:$d"
+done <<EOF
+$(printf '%s\n' "$PATH" | tr ':' '\n')
+EOF
+OUT="$(cd "$SBX" && unset AUTOPILOT_FLEET_BIN FLEET_BIN && PATH="$PF_NOFLEET" FLEET_STUB_MODE=clear AUTOPILOT_NONCLAUDE_HOME_DENY=0 "$SCRIPT" --no-verify-tip \
+  --fleet-task "$PF_OPEN" --branch feat/pf-nofleet --prompt-file "$PROMPT" --agy-bin "$PF_STUB" 2>&1)"; EXIT=$?
+assert_eq "$EXIT" "0" "missing fleet fails open"
+assert_contains "$(pf_json "$OUT")" '"preflight_warning":' "missing fleet records preflight_warning"
+assert_contains "$(pf_json "$OUT")" "fleet 不在 PATH" "missing fleet warning names the skip"
+assert_eq "$(pf_branches feat/pf-nofleet)" "1" "missing fleet still creates the branch"
+pf_drop_wt "$OUT" feat/pf-nofleet
+# The merged fixture points origin/develop at a commit that carries PF_MERGED, the same id later
+# wrapper cases pass as --fleet-task. Drop it so those cases are not refused as already_merged.
+git -C "$SBX" update-ref -d refs/remotes/origin/develop
+
 # 2. missing --branch → precondition_failed, exit 2
 OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "missing --branch exit code"

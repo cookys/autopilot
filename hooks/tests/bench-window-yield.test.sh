@@ -77,13 +77,13 @@ held_json >"$STATE"
 export AUTOPILOT_BENCH_WINDOW_MAX_S=20
 : >"$LOG"
 cout="$TEST_TMP/cloud.out"; cerr="$TEST_TMP/cloud.err"
-timeout 30 bash "$SCRIPT" --runner codex --model gpt-6.2-astra --no-verify-tip --verify-cmd true >"$cout" 2>"$cerr"
+timeout 30 bash "$SCRIPT" --runner codex --model gpt-6.3-astra --no-verify-tip --verify-cmd true >"$cout" 2>"$cerr"
 assert_eq "$?" 2 "codex dispatch reaches the precondition at once while the claim is ACTIVE"
 assert_not_contains "$(cat "$cerr")" "strix-bench-window" "codex dispatch prints no bench-window line"
 assert_not_contains "$(cat "$LOG")" "lock list" "codex dispatch never queries the lock"
 
 # --- cc-shim / codex with an endpoint that is not a listed local one: no lock query, no wait ---
-for args in "--runner cc-shim --endpoint some_cloud_gw" "--runner codex --model gpt-6.2-astra --endpoint qwen_local"; do
+for args in "--runner cc-shim --endpoint some_cloud_gw" "--runner codex --model gpt-6.3-astra --endpoint qwen_local"; do
   : >"$LOG"
   # shellcheck disable=SC2086
   timeout 30 bash "$SCRIPT" $args --no-verify-tip --verify-cmd true >/dev/null 2>"$TEST_TMP/ep.err"
@@ -93,7 +93,7 @@ done
 
 # --- auto with an explicit cloud model does not query the lock ---
 : >"$LOG"
-timeout 30 bash "$SCRIPT" --runner auto --model gpt-6.2-astra --no-verify-tip --verify-cmd true >/dev/null 2>"$TEST_TMP/auto.err"
+timeout 30 bash "$SCRIPT" --runner auto --model gpt-6.3-astra --no-verify-tip --verify-cmd true >/dev/null 2>"$TEST_TMP/auto.err"
 assert_not_contains "$(cat "$LOG")" "lock list" "auto + cloud model never queries the lock"
 
 # --- acceptance: a full codex dispatch runs while the lock is ACTIVE; its fleet events still go out ---
@@ -117,7 +117,7 @@ held_json >"$STATE"
 frc=0
 (cd "$SBX" && timeout 120 env -u REPO_ROOT -u CONSUMING_REPO_ROOT CODEX_HOME="$TEST_TMP/codex-home" BENCH_CODEX_ARGV="$CODEX_ARGV" \
   DISPATCH_DETACH=0 AUTOPILOT_SETTLE_MS=0 AUTOPILOT_FLEET_TASK=01M9BB6PEJXW8TJTXASDCM3YF6 \
-  bash "$SCRIPT" --no-campaign --no-verify-tip --runner codex --model gpt-6.2-astra --pin-reason "bench-window test" \
+  bash "$SCRIPT" --no-campaign --no-verify-tip --runner codex --model gpt-6.3-astra --pin-reason "bench-window test" \
   --codex-bin "$STUB_CODEX" --timeout 30s --prompt-file "$TEST_TMP/prompt.txt" --branch "feat/bench-$RANDOM" \
   >"$TEST_TMP/full.out" 2>"$TEST_TMP/full.err") || frc=$?
 assert_eq "$frc" 0 "codex dispatch completes while the claim is ACTIVE ($(tail -c 300 "$TEST_TMP/full.out"))"

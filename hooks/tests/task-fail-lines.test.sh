@@ -251,4 +251,11 @@ assert_contains "$(cat "$FLEET_LOG")" "task
 update
 $CHILD_ID" "emitStage still uses task update"
 
+# The marker directory is globbed as *.json by dispatch-hetero's session-mode gate; only
+# stage-events.json is skipped there. A fail-line store named *.json made every later dispatch
+# from that account precondition_failed ("marker level is invalid").
+STRAY="$(cd "$MODE" && ls -1 -- *.json 2>/dev/null | grep -vx 'stage-events.json' || true)"
+assert_eq "$STRAY" "" "fail-line stores in the marker dir are never *.json besides stage-events.json"
+[ -n "$(ls -A "$MODE" 2>/dev/null)" ] || fail "marker dir got no fail-line store (negative control lost)"
+
 finalize_test

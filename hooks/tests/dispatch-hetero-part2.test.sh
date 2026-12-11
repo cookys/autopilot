@@ -279,6 +279,21 @@ assert_not_contains "$OUT" "session-mode marker is invalid" "stage-events.json i
 assert_eq "true" "$([ -e "$TEST_TMP/captured_prompt.txt" ] && echo true || echo false)" \
   "a dir holding only stage-events.json still spawns the runner"
 
+# 12g1b. task-fail-keys.json (the fail-line dedupe store before it became .state) left on a host
+# made every dispatch after one failure precondition_failed. A leftover copy must not fail the gate.
+printf '%s\n' '{"keys":{"T\nrun-1\nconflict":true}}' > "$STAGE_EVENTS_DIR/task-fail-keys.json"
+rm -f "$TEST_TMP/captured_prompt.txt"
+OUT="$(cd "$SBX" && AUTOPILOT_SESSION_MODE_DIR="$STAGE_EVENTS_DIR" \
+  "$SCRIPT" --no-verify-tip --branch feat/campaign-fail-keys --prompt-file "$PROMPT" \
+  --agy-bin "$STUB_CAPTURE_PROMPT" 2>&1)"; EXIT=$?
+assert_not_contains "$OUT" "session-mode marker is invalid" "leftover task-fail-keys.json is not read as a session marker"
+assert_eq "true" "$([ -e "$TEST_TMP/captured_prompt.txt" ] && echo true || echo false)" \
+  "a dir holding a leftover task-fail-keys.json still spawns the runner"
+# Every *.json marker glob in the script skips the stage-event stores (the campaign bridge loop did not).
+N_GLOB="$(grep -c 'for marker in "\$marker_dir"/\*\.json\|markers=("\$marker_dir"/\*\.json)' "$REAL_SCRIPT")"
+N_SKIP="$(grep -c 'in stage-events.json|task-fail-keys.json) continue' "$REAL_SCRIPT")"
+assert_eq "$N_SKIP" "$N_GLOB" "every marker glob skips the stage-event stores"
+
 # 12g2-12g4. Several markers: the gate classifies them in one node process and maps the
 # results back by position, so each case puts the deciding marker SECOND — an index slip
 # would read the first marker's verdict instead. First offender in glob order wins.

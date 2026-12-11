@@ -17,7 +17,7 @@
 // Failure line (fleet task comment, never task progress / task update):
 //   [fail:<實作|合併>/<n|->] <kind> engine=<engine> run=<eventId>[ <detail>]
 //   n starts at 1 from the max numbered line of that phase on the supersedes chain.
-//   The same task + event id + kind is not written again (local task-fail-keys.json, or a comment
+//   The same task + event id + kind is not written again (local task-fail-keys.state — never *.json: the marker dir is globbed for markers —, or a comment
 //   that already has that run and kind). A counted event whose history cannot be read uses `?`.
 //   AUTOPILOT_TASK_FAIL_WRITE=0 writes nothing. A failed comment is appended to task-failures.jsonl
 //   (at, task, key, line) in the same state directory.
@@ -234,7 +234,7 @@ function emitFailure({ taskId, phase, kind, engine, eventId, counted, detail } =
     if (!detailText || /[\r\n]/.test(detailText)) return { ok: false, error: 'bad detail' };
   }
 
-  const keyFile = path.join(stateDir(), 'task-fail-keys.json');
+  const keyFile = path.join(stateDir(), 'task-fail-keys.state');
   const key = `${id}\n${eventText}\n${kindText}`;
   const keys = readKeys(keyFile);
   if (keys[key]) return { ok: true, skipped: 'duplicate' };

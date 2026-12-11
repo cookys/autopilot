@@ -23,8 +23,6 @@ const SEL = path.join(__dirname, 'affected-suites.js');
     let root = bigTmpRoot();
     if (root === os.tmpdir()) { // big-tmp fell through to the unwritable os.tmpdir()
       root = fs.mkdtempSync(path.join(__dirname, '..', '.affected-fast-scratch-'));
-      fs.rmSync(root, { recursive: true, force: true });
-      fs.mkdirSync(root, { mode: 0o700 });
       process.on('exit', () => { try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* best effort */ } });
     }
     process.env.TMPDIR = root;

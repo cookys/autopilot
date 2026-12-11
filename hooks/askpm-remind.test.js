@@ -228,19 +228,30 @@ test('Stop 1 blocks undisposed ask; Stop 2 never blocks and writes Stop 1 pendin
     const remindStop1 = s.runRemind({ hook_event_name: 'Stop', transcript_path: tp1 });
     assert.equal(remindStop1.status, 0, remindStop1.stderr);
     const blockJson = JSON.parse(remindStop1.stdout);
-    assert.equal(blockJson.decision, 'block');
-    assert.equal(blockJson.reason, `ask_id ${askRow.ask_id} 尚未處置：pm-ask close/progress/supersede` + '修正：用 node scripts/pm-ask.js close|progress|supersede <ask_id> 處置後再結束 參閱：hooks/README.md');
+    assert.equal(blockJson.decision, undefined);
+    assert.match(blockJson.systemMessage, /綁單/);
+    assert.match(blockJson.systemMessage, /純回答/);
+    assert.match(blockJson.systemMessage, /重複/);
+    assert.match(blockJson.systemMessage, /未結/);
 
     const remindedRow = s.readRows().find((r) => r.kind === 'reminded');
     assert.ok(remindedRow);
     assert.equal(remindedRow.ask_id, askRow.ask_id);
     assert.equal(remindedRow.pending_reply, '建議今晚 20:00 部署\n等待確認');
 
+    // A non-blocking systemMessage ends the turn, so Stop 2 may never run.
+    // The reply row must already exist after Stop 1.
+    const repliesAfterStop1 = s.readRows().filter((r) => r.kind === 'reply');
+    assert.equal(repliesAfterStop1.length, 1, 'reply row is written on Stop 1 without Stop 2');
+    assert.equal(repliesAfterStop1[0].text, '建議今晚 20:00 部署\n等待確認');
+    assert.deepEqual(repliesAfterStop1[0].lines, ['建議今晚 20:00 部署', '等待確認']);
+    assert.equal(repliesAfterStop1[0].ask_id, askRow.ask_id);
+
     // Stop 2: transcript's last user entry is now the block reason, not the original ask
     const tp2 = s.writeTranscript('t2.jsonl', [
       entry('user', prompt),
       entry('assistant', [{ type: 'text', text: '建議今晚 20:00 部署\n等待確認' }]),
-      entry('user', blockJson.reason),
+      entry('user', blockJson.systemMessage),
       entry('assistant', [{ type: 'text', text: '已補記進度' }]),
     ]);
     const logStop2 = s.runLog({ hook_event_name: 'Stop', transcript_path: tp2, stop_hook_active: true });
@@ -270,9 +281,7 @@ test('Stop 1 on already-disposed ask writes reply without blocking', () => {
     const prompt = '幫我開卡';
     s.runRelay({ hook_event_name: 'UserPromptSubmit', prompt });
     const askId = s.readRows().find((r) => r.kind === 'ask').ask_id;
-    const proof = path.join(os.tmpdir(), `askpm-proof-${process.pid}.txt`); fs.writeFileSync(proof, 'ok');
-    const closed = s.runPmAsk(['close', askId, '--evidence', proof]);
-    fs.rmSync(proof, { force: true });
+    const closed = s.runPmAsk(['answer', askId]);
     assert.equal(closed.status, 0, closed.stderr);
 
     const tp = s.writeTranscript('t.jsonl', [

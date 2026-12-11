@@ -46,15 +46,24 @@ function resolveEndpoint(name, env) {
   try { return JSON.parse(String(r.stdout).split('\n').find((s) => s.startsWith('{')) || 'null'); } catch { return null; }
 }
 function hostOf(url) { try { return new URL(url).hostname.toLowerCase(); } catch { return ''; } }
-function isLocalHost(host, env) {
-  const normalized = host.replace(/^\[|\]$/g, '');
-  if (normalized === 'localhost' || normalized === '::1' || /^127(?:\.\d{1,3}){3}$/.test(normalized)) return true;
+// Same three sources isLocalHost already unions. Empty pieces are dropped.
+function listedGatewayHosts(env = process.env) {
   let configured = [];
   try {
     const config = JSON.parse(fs.readFileSync(env.AUTOPILOT_CONFIG || configPath({ env }), 'utf8'));
     configured = Array.isArray(config.local_gateway_hosts) ? config.local_gateway_hosts : [];
   } catch { /* missing or invalid optional config contributes no host */ }
-  const listed = [...(readJson(LOCAL_ENDPOINTS_PATH).local_gateway_hosts || []), ...String(env.AUTOPILOT_LOCAL_GATEWAY_HOSTS || '').split(','), ...configured].map((x) => String(x).toLowerCase().trim());
+  return [...(readJson(LOCAL_ENDPOINTS_PATH).local_gateway_hosts || []), ...String(env.AUTOPILOT_LOCAL_GATEWAY_HOSTS || '').split(','), ...configured]
+    .map((x) => String(x).toLowerCase().trim()).filter(Boolean);
+}
+function isListedGatewayHost(host, env = process.env) {
+  const normalized = String(host || '').toLowerCase().replace(/^\[|\]$/g, '');
+  return normalized !== '' && listedGatewayHosts(env).includes(normalized);
+}
+function isLocalHost(host, env) {
+  const normalized = host.replace(/^\[|\]$/g, '');
+  if (normalized === 'localhost' || normalized === '::1' || /^127(?:\.\d{1,3}){3}$/.test(normalized)) return true;
+  const listed = listedGatewayHosts(env);
   if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/.test(host)) return false;
   const octets = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
   if (!octets) return listed.includes(host);
@@ -408,12 +417,16 @@ function main(argv) {
   for (let i = 1; i < argv.length; i++) { const a = argv[i]; if (a === '--') { rest.push(...argv.slice(i + 1)); break; }
     if (a === '--exam') { o.exam = true; continue; }
     if (a === '--require-placeholder') { o.requirePlaceholder = true; continue; }
-    if (['--runner', '--model', '--endpoint', '--cwd', '--prompt-file', '--source-repo'].includes(a)) { const k = a.slice(2); const v = argv[++i]; if (k === 'prompt-file') o.files.push(v); else if (k === 'source-repo') { o.sourceRepos.push(v); if (o.sourceRepo === undefined) o.sourceRepo = v; } else o[k] = v; }
+    if (['--runner', '--model', '--endpoint', '--cwd', '--prompt-file', '--source-repo', '--url'].includes(a)) { const k = a.slice(2); const v = argv[++i]; if (k === 'prompt-file') o.files.push(v); else if (k === 'source-repo') { o.sourceRepos.push(v); if (o.sourceRepo === undefined) o.sourceRepo = v; } else o[k] = v; }
     else { process.stderr.write(`cn-model-dispatch-gate: unknown arg ${a}\n`); return 64; }
+  }
+  if (cmd === 'gateway-host') {
+    process.stdout.write(isListedGatewayHost(hostOf(o.url || '')) ? 'yes\n' : 'no\n');
+    return 0;
   }
   if (cmd === 'check') { const c = check(o); if (!c.allowed) { process.stderr.write(`${c.line}\n`); return 2; } return 0; }
   if (cmd === 'filter-ladder') { const r = filterLadder(rest, o); if (!r.kept.length && r.barred.length) { process.stderr.write(`${r.barred[0].line}\n`); return 2; } for (const x of r.kept) process.stdout.write(`${x}\n`); return 0; }
   process.stderr.write('usage: cn-model-dispatch-gate.js check|filter-ladder ...\n'); return 64;
 }
-module.exports = { BARRED_FAMILIES, tierAllowed, localEndpoints, TASK, CARD, familyOf, check, filterLadder, refusalLine, repoRootOf, isLocalHost, hostOf, isRosterLanHost, resolveEndpoint };
+module.exports = { BARRED_FAMILIES, tierAllowed, localEndpoints, TASK, CARD, familyOf, check, filterLadder, refusalLine, repoRootOf, isLocalHost, hostOf, isRosterLanHost, resolveEndpoint, listedGatewayHosts, isListedGatewayHost };
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

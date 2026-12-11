@@ -51,6 +51,13 @@ test('(gw-a) a local endpoint name on a loopback host is allowed, logs once, and
     net.Socket.prototype.connect = origConnect;
   }
 }));
+test('(gw-u) a local endpoint name with no configured URL is local_name_unresolved, still barred', () => fixture((root) => {
+  const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);
+  const config = path.join(root, 'config.json'); fs.writeFileSync(config, '{}');
+  const got = check({ runner: 'cc-shim', model: 'qwen', endpoint: 'qwen_local', cwd, files: [prompt], env: { AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: '', AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN: '', AUTOPILOT_CONFIG: config } });
+  assert.equal(got.allowed, false);
+  assert.equal(got.cls, 'local_name_unresolved');
+}));
 test('(gw-b) a local endpoint name that resolves to an external host stays local_name_external_host', () => fixture((root) => {
   const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);
   const config = path.join(root, 'config.json'); fs.writeFileSync(config, '{}');

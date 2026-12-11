@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-11-fail-lines-land.md@4ea441dfa4bdc156271e747db528b04828449505#fail-lines-land",
+  "plan_base_sha": "4ea441dfa4bdc156271e747db528b04828449505",
+  "trio_artifact": "trio-fail-lines-land.json",
+  "pm_ruling": "01M9JF50W3QDSR0S8R7F1K98EV",
+  "note": "PM ruling 01M9JF50W3QDSR0S8R7F1K98EV: one single-seat SHIP-AS-IS review (of 623d525c307f5767e9e04dd1a8f356fd23b6e70f) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "fail-lines-land",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "623d525c307f5767e9e04dd1a8f356fd23b6e70f",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=failEventId and mergeCommitCreated gating in scripts/land-branch.js and platforms/codex/plugin/scripts/land-branch.js, plus the fail_stale_head regression test in hooks/tests/land-branch.test.sh; evidence=mergeCommitCreated starts false and is set to true only after git commit exits 0 so pre-commit failures (including conflict and commit_failed) cannot reuse a pre-existing HEAD^2 merge SHA on develop, both script copies remain byte-identical (57f1037f0d..5284101e51), and the added test exercises a prior --no-ff merge on develop followed by a conflicting branch and asserts the recorded event differs from PRIOR_MERGE and matches ^<branch-tip>-[0-9]+$; conclusion=the bug is fixed cleanly across both copies with direct test coverage and no in-scope correctness, security, or completeness defect remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-DwTPde",
+      "error": null,
+      "usage": {
+        "total_tokens": 6118,
+        "input_tokens": 3805,
+        "output_tokens": 2313,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "abb7490eb7d98b667f46057c5cd5d0063290f53535d0abbdfa84c3c00d0e383f",
+      "head_sha": "623d525c307f5767e9e04dd1a8f356fd23b6e70f"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/land-branch.js",
+      "mode": "100644",
+      "before": "992cca39ef7aba3d88208b5cb7801dfcbbd403fe",
+      "after": "5284101e5135b45de76f1d6cff30d02ed6a1b2d8"
+    }
+  ]
+}

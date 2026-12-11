@@ -114,7 +114,7 @@ test('exclusion list set: resolve result contains no kimi; the override row fall
   assert.doesNotMatch(got.stdout, /kimi/i);
   const seat = lastJson(got.stdout);
   assert.equal(seat.source, 'default');
-  assert.equal(seat.model, 'Qwen4-35B-A3B');
+  assert.equal(seat.model, 'qwen4-a3b');
   assert.match(got.stderr, /excluded engine/i);
 });
 
@@ -130,7 +130,7 @@ test('exclusion list set: excluded default seat exits 3 with a reason (legacy an
 test('explicit --engine is not filtered (documented boundary)', () => {
   const got = run(['--role', 'implementer', '--engine', 'qwen4'], { AUTOPILOT_CONFIG_FILE: QWEN_CFG });
   assert.equal(got.rc, 0);
-  assert.equal(lastJson(got.stdout).model, 'Qwen4-35B-A3B');
+  assert.equal(lastJson(got.stdout).model, 'qwen4-a3b');
 });
 
 // ── Hard error: a malformed list is never silently ignored ───────────────────

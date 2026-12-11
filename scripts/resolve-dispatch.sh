@@ -34,7 +34,8 @@
 # deny list) exits 3 with one reason line on stderr. No flag overrides that file.
 # implementer and the mechanical roles move to grok (then agy, codex) while the Claude 5H usage is over 70%
 # (scripts/lib/pool-mech-route.js route --load); otherwise they stay on the table default.
-# Unset engine: implementer (legacy and --tree) is local Qwen4-35B-A3B (cc-shim, qwen4_35b_local, bwrap),
+# Unset engine: implementer (legacy and --tree) is local qwen4-a3b (cc-shim, qwen4_35b_local, bwrap),
+# gateway model name; Qwen4-35B-A3B remains an accepted alias.
 # fallback qwen-local / qwen_local effort medium; foreman is grok-4.7 effort low on runner grok.
 # Reviewer stays off the Claude family (grok-4.7).
 # ar-analyst's default seat is haiku, first of haiku, sonnet, grok, carbon, hydrogen, astra.

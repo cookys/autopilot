@@ -71,6 +71,20 @@ EOF
 cat > "$FAKE_REVIEW" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$TICKET_RUN_FAKE_ARGS_FILE"
+# Mid-review snapshot of --out: step 1 must already be on disk before review returns.
+if [ -n "${TICKET_RUN_OUT_SNAPSHOT:-}" ] && [ -n "${TICKET_RUN_OUT:-}" ]; then
+  cp "$TICKET_RUN_OUT" "$TICKET_RUN_OUT_SNAPSHOT"
+fi
+if [ -n "${TICKET_RUN_DIFF_SNAPSHOT:-}" ]; then
+  _prev=""
+  for _a in "$@"; do
+    if [ "$_prev" = "--diff-file" ]; then
+      cp "$_a" "$TICKET_RUN_DIFF_SNAPSHOT"
+    fi
+    _prev="$_a"
+  done
+  unset _prev _a
+fi
 MODE="$(cat "$TICKET_RUN_FAKE_MODE_DIR/review" 2>/dev/null || echo ship)"
 case "$MODE" in
   ship)
@@ -82,6 +96,11 @@ case "$MODE" in
   no_verdict)
     printf '{"runner":"agy","status":"no_verdict","verdict":null}\n'
     exit 1 ;;
+  stderr_verdict)
+    # Poison stderr with a verdict JSON and no trailing newline. stdout is authoritative.
+    printf '{"verdict":"FIX-THEN-SHIP"}' >&2
+    printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"SHIP-AS-IS"}\n'
+    exit 0 ;;
 esac
 EOF
 
@@ -135,6 +154,7 @@ run_ticket() { # <repo> <out> [extra args...]
     TICKET_RUN_REPO="$repo" \
     TICKET_RUN_BRANCH="feat/ticket" \
     TICKET_RUN_FLEET="$FLEET_ID" \
+    TICKET_RUN_OUT="$out" \
     bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
       --repo-root "$repo" --out "$out" --no-push "$@"
   ) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
@@ -240,6 +260,7 @@ run_ticket "$WORK" "$STATE"
 assert_eq "$TICKET_RC" "1" "needs_fix exits 1"
 assert_eq "needs_fix" "$(jfield "$TICKET_OUT" terminal)" "terminal needs_fix"
 assert_eq "ok" "$(step_field "$TICKET_OUT" impl status)" "impl ok before needs_fix"
+assert_neq "ok" "$(step_field "$(cat "$STATE")" review status)" "--out review step is not ok when rc=0 but verdict is FIX-THEN-SHIP"
 assert_eq "skipped" "$(step_field "$TICKET_OUT" tests status)" "tests skipped after needs_fix"
 assert_eq "skipped" "$(step_field "$TICKET_OUT" merge status)" "merge skipped after needs_fix"
 REVIEW_LOG_FIELD="$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.write((j.detail&&j.detail.review_log)||"")' "$TICKET_OUT")"
@@ -300,7 +321,22 @@ TESTS_LOG_PATH="$(step_field "$TICKET_OUT" tests log)"
 assert_file_exists "$TESTS_LOG_PATH" "tests step records its log"
 assert_contains "$(cat "$TESTS_LOG_PATH")" "feat/ticket" "tests log contains the branch checkout"
 
-# ---- 8. a failing git call still writes the terminal JSON (no silent abort) ----
+# ---- 8. --out already holds step 1 while step 2 (review) is still running ----
+make_repo mid_out
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+STATE="$TEST_TMP/state-mid-out.json"
+SNAP="$TEST_TMP/out-during-review.json"
+export TICKET_RUN_OUT_SNAPSHOT="$SNAP"
+run_ticket "$WORK" "$STATE"
+unset TICKET_RUN_OUT_SNAPSHOT
+assert_eq "$TICKET_RC" "0" "mid-out run exits 0"
+assert_file_exists "$SNAP" "review stub copied --out while review was running"
+assert_eq "ok" "$(step_field "$(cat "$SNAP")" impl status)" "--out during review already records impl ok"
+assert_eq "" "$(step_field "$(cat "$SNAP")" review status)" "--out during review does not yet record review"
+
+# ---- 9. a failing git call still writes the terminal JSON (no silent abort) ----
 make_repo git_fail
 printf 'committed\n' > "$MODE_DIR/hetero"
 printf 'ship\n' > "$MODE_DIR/review"
@@ -312,5 +348,38 @@ assert_file_exists "$STATE" "unresolvable base writes --out JSON"
 assert_eq "needs_fix" "$(jfield "$(cat "$STATE")" terminal)" "--out terminal is needs_fix"
 assert_eq "needs_fix" "$(jfield "$TICKET_OUT" terminal)" "stdout terminal matches --out"
 assert_eq "failed" "$(step_field "$TICKET_OUT" review status)" "review step status failed on git error"
+
+# ---- 10. stderr JSON must not override the stdout verdict ----
+make_repo stderr_json
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'stderr_verdict\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+STATE="$TEST_TMP/state-stderr-verdict.json"
+run_ticket "$WORK" "$STATE"
+assert_eq "$TICKET_RC" "0" "stderr verdict poison still exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "stdout SHIP-AS-IS wins over stderr verdict JSON"
+assert_eq "ok" "$(step_field "$(cat "$STATE")" review status)" "--out review step stays ok when stderr carries another verdict"
+
+# ---- 11. review diff is three-dot: commits only on base are not reversed ----
+make_repo threedot
+# develop gains an unrelated commit the feature branch does not contain.
+git -C "$WORK" checkout -q develop
+printf 'unrelated\n' > "$WORK/c.txt"
+git -C "$WORK" add c.txt
+git -C "$WORK" commit -qm 'unrelated on develop'
+git -C "$WORK" push -q origin develop
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+STATE="$TEST_TMP/state-threedot.json"
+DIFF_SNAP="$TEST_TMP/review-diff.snap"
+export TICKET_RUN_DIFF_SNAPSHOT="$DIFF_SNAP"
+run_ticket "$WORK" "$STATE"
+unset TICKET_RUN_DIFF_SNAPSHOT
+assert_eq "$TICKET_RC" "0" "three-dot diff run exits 0"
+assert_file_exists "$DIFF_SNAP" "review stub saved the diff file"
+assert_contains "$(cat "$DIFF_SNAP")" "impl.txt" "three-dot diff includes the branch change"
+assert_not_contains "$(cat "$DIFF_SNAP")" "c.txt" "three-dot diff omits the reverse of a base-only commit"
+assert_not_contains "$(cat "$DIFF_SNAP")" "unrelated" "three-dot diff omits base-only file content"
 
 finalize_test

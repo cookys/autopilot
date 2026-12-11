@@ -16,7 +16,7 @@
 #              must be "committed" AND tip_verify.status "pass", else terminal impl_failed.
 #              The commit sha is taken from the JSON.
 #   2. review  dispatch-review.sh on the branch tip (--head-sha = git rev-parse of the
-#              branch at repo-root, 40 hex). Diff file = base..tip. Verdict must be
+#              branch at repo-root, 40 hex). Diff file = base...tip (three-dot). Verdict must be
 #              SHIP-AS-IS, else terminal needs_fix (review record path attached). No
 #              automatic re-dispatch.
 #   3. tests   git checkout <branch> in repo-root (output appended to the tests log;
@@ -114,6 +114,41 @@ json_escape() {
 now_iso() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
 STEPS_JSON="[]"
+# Overwritten by finish(); intermediate snapshots say the run is still in progress.
+TERMINAL_NOW="running"
+
+write_state() { # terminal [extra_json_object]
+  local terminal="$1" extra="${2:-}"
+  local out_dir out_tmp cp_rc mv_rc
+  node -e '
+    const [task,branch,base,repoRoot,stepsJson,terminal,extraJson] = process.argv.slice(1);
+    const doc = {
+      task, branch, base, repo_root: repoRoot,
+      steps: JSON.parse(stepsJson),
+      terminal,
+    };
+    if (extraJson) Object.assign(doc, JSON.parse(extraJson));
+    process.stdout.write(JSON.stringify(doc, null, 2) + "\n");
+  ' "$FLEET_TASK" "$BRANCH" "$BASE" "$REPO_ROOT" "$STEPS_JSON" "$terminal" "$extra" > "$STATE_TMP" \
+    || { echo "ticket-run: cannot write state" >&2; exit 1; }
+  # Write a sibling temp, then mv onto --out so readers never see a partial file.
+  out_dir="$(dirname "$OUT")"
+  out_tmp="$(mktemp "$out_dir/ticket-run-out-XXXXXX")" || { echo "ticket-run: mktemp for state failed" >&2; exit 1; }
+  cp "$STATE_TMP" "$out_tmp"
+  cp_rc=$?
+  if [ "$cp_rc" -ne 0 ]; then
+    echo "ticket-run: cp state failed rc=$cp_rc" >&2
+    rm -f "$out_tmp"
+    exit 1
+  fi
+  mv "$out_tmp" "$OUT"
+  mv_rc=$?
+  if [ "$mv_rc" -ne 0 ]; then
+    echo "ticket-run: mv state failed rc=$mv_rc" >&2
+    rm -f "$out_tmp"
+    exit 1
+  fi
+}
 
 record_step() { # step status sha log started ended
   local entry
@@ -130,26 +165,13 @@ record_step() { # step status sha log started ended
     steps.push(JSON.parse(process.argv[2]));
     process.stdout.write(JSON.stringify(steps));
   ' "$STEPS_JSON" "$entry")" || exit 1
-}
-
-write_state() { # terminal [extra_json_object]
-  local terminal="$1" extra="${2:-}"
-  node -e '
-    const [task,branch,base,repoRoot,stepsJson,terminal,extraJson] = process.argv.slice(1);
-    const doc = {
-      task, branch, base, repo_root: repoRoot,
-      steps: JSON.parse(stepsJson),
-      terminal,
-    };
-    if (extraJson) Object.assign(doc, JSON.parse(extraJson));
-    process.stdout.write(JSON.stringify(doc, null, 2) + "\n");
-  ' "$FLEET_TASK" "$BRANCH" "$BASE" "$REPO_ROOT" "$STEPS_JSON" "$terminal" "$extra" > "$STATE_TMP" \
-    || { echo "ticket-run: cannot write state" >&2; exit 1; }
-  cp "$STATE_TMP" "$OUT"
+  # Flush after every step so a later step can observe earlier records in --out.
+  write_state "$TERMINAL_NOW"
 }
 
 finish() { # terminal exit_code [extra_json_object]
   local terminal="$1" rc="$2" extra="${3:-}"
+  TERMINAL_NOW="$terminal"
   write_state "$terminal" "$extra"
   cat "$STATE_TMP"
   exit "$rc"
@@ -166,7 +188,7 @@ dry_finish() {
 if [ "$DRY_RUN" -eq 1 ]; then
   {
     echo "[dry-run] impl:    timeout $TIMEOUT_IMPL bash $HETERO_SCRIPT ${IMPL_RUNNER:+--runner $IMPL_RUNNER} ${IMPL_MODEL:+--model $IMPL_MODEL} --fleet-task $FLEET_TASK --branch $BRANCH --base $BASE --prompt-file $BRIEF --repo-root $REPO_ROOT --no-campaign"
-    echo "[dry-run] review:  timeout $TIMEOUT_REVIEW bash $REVIEW_SCRIPT ${REVIEW_RUNNER:+--runner $REVIEW_RUNNER} ${REVIEW_MODEL:+--model $REVIEW_MODEL} --diff-file <base..tip diff> --head-sha <40-hex tip sha>"
+    echo "[dry-run] review:  timeout $TIMEOUT_REVIEW bash $REVIEW_SCRIPT ${REVIEW_RUNNER:+--runner $REVIEW_RUNNER} ${REVIEW_MODEL:+--model $REVIEW_MODEL} --diff-file <base...tip diff> --head-sha <40-hex tip sha>"
     echo "[dry-run] tests:   timeout $TIMEOUT_TESTS node $SUITES_SCRIPT --base $BASE --fast --run   (cwd: $REPO_ROOT on $BRANCH)"
     echo "[dry-run] merge:   git -C $REPO_ROOT checkout develop && git -C $REPO_ROOT pull --ff-only && git -C $REPO_ROOT merge --no-ff $BRANCH   (message via AUTOPILOT_MERGE_MESSAGE_FILE)"
     if [ "$NO_PUSH" -eq 0 ]; then
@@ -193,7 +215,9 @@ impl_args=(--fleet-task "$FLEET_TASK" --branch "$BRANCH" --base "$BASE"
            --prompt-file "$BRIEF" --repo-root "$REPO_ROOT" --no-campaign)
 [ -n "$IMPL_RUNNER" ] && impl_args+=(--runner "$IMPL_RUNNER")
 [ -n "$IMPL_MODEL" ] && impl_args+=(--model "$IMPL_MODEL")
-timeout "$TIMEOUT_IMPL" bash "$HETERO_SCRIPT" "${impl_args[@]}" >"$IMPL_LOG" 2>&1
+IMPL_STDOUT="$(mktemp -t ticket-run-impl-XXXXXX.out)"
+# stdout is the result document; stderr is the log. Never parse stderr.
+timeout "$TIMEOUT_IMPL" bash "$HETERO_SCRIPT" "${impl_args[@]}" >"$IMPL_STDOUT" 2>"$IMPL_LOG"
 IMPL_RC=$?
 IMPL_ENDED="$(now_iso)"
 # The rail prints exactly one result JSON object on stdout; take the LAST line that parses.
@@ -206,7 +230,7 @@ IMPL_JSON="$(node -e '
     try { const j = JSON.parse(t); if (j && typeof j === "object" && "status" in j) { process.stdout.write(t); process.exit(0); } } catch {}
   }
   process.exit(1);
-' "$IMPL_LOG" 2>/dev/null)" || IMPL_JSON=""
+' "$IMPL_STDOUT" 2>/dev/null)" || IMPL_JSON=""
 
 IMPL_STATUS="" ; TIP_VERIFY="" ; COMMIT=""
 if [ -n "$IMPL_JSON" ]; then
@@ -215,7 +239,15 @@ if [ -n "$IMPL_JSON" ]; then
   COMMIT="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.commit==="string"?j.commit:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
 fi
 
-record_step "impl" "$([ "$IMPL_RC" -eq 0 ] && echo ok || echo "rc=$IMPL_RC")" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
+# ok only when the semantic gate passes. rc=0 with a failed gate is impl_failed, never ok.
+if [ "$IMPL_RC" -eq 0 ] && [ "$IMPL_STATUS" = "committed" ] && [ "$TIP_VERIFY" = "pass" ] && [ -n "$COMMIT" ]; then
+  IMPL_STEP_STATUS="ok"
+elif [ "$IMPL_RC" -ne 0 ]; then
+  IMPL_STEP_STATUS="rc=$IMPL_RC"
+else
+  IMPL_STEP_STATUS="impl_failed"
+fi
+record_step "impl" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
 
 if [ "$IMPL_RC" -ne 0 ] || [ "$IMPL_STATUS" != "committed" ] || [ "$TIP_VERIFY" != "pass" ] || [ -z "$COMMIT" ]; then
   record_step "review" "skipped" "" "" "$(now_iso)" "$(now_iso)"
@@ -248,7 +280,7 @@ fi
 BASE_SHA="$(git_t rev-parse "$BASE" 2>/dev/null)" || \
   fail_review_git '{"detail":"base ref not resolvable at repo-root"}'
 DIFF_FILE="$(mktemp -t ticket-run-diff-XXXXXX.diff)"
-git_t diff "$BASE_SHA..$HEAD_SHA" >"$DIFF_FILE" 2>>"$REVIEW_LOG"
+git_t diff "$BASE_SHA...$HEAD_SHA" >"$DIFF_FILE" 2>>"$REVIEW_LOG"
 DIFF_RC=$?
 if [ "$DIFF_RC" -ne 0 ]; then
   fail_review_git "$(node -e '
@@ -260,7 +292,10 @@ fi
 review_args=(--diff-file "$DIFF_FILE" --head-sha "$HEAD_SHA")
 [ -n "$REVIEW_RUNNER" ] && review_args+=(--runner "$REVIEW_RUNNER")
 [ -n "$REVIEW_MODEL" ] && review_args+=(--model "$REVIEW_MODEL")
-timeout "$TIMEOUT_REVIEW" bash "$REVIEW_SCRIPT" "${review_args[@]}" >"$REVIEW_LOG" 2>&1
+REVIEW_STDOUT="$(mktemp -t ticket-run-review-XXXXXX.out)"
+# stdout is the result document; stderr is the log. A stderr line with no newline
+# must not be concatenated onto the verdict JSON.
+timeout "$TIMEOUT_REVIEW" bash "$REVIEW_SCRIPT" "${review_args[@]}" >"$REVIEW_STDOUT" 2>"$REVIEW_LOG"
 REVIEW_RC=$?
 REVIEW_ENDED="$(now_iso)"
 REVIEW_JSON="$(node -e '
@@ -272,10 +307,18 @@ REVIEW_JSON="$(node -e '
     try { const j = JSON.parse(t); if (j && typeof j === "object" && "verdict" in j) { process.stdout.write(t); process.exit(0); } } catch {}
   }
   process.exit(1);
-' "$REVIEW_LOG" 2>/dev/null)" || REVIEW_JSON=""
+' "$REVIEW_STDOUT" 2>/dev/null)" || REVIEW_JSON=""
 VERDICT="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(String(j.verdict??""))}catch{process.stdout.write("")}' "$REVIEW_JSON")"
 REVIEW_MODEL_ECHO="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.model==="string"?j.model:"")}catch{process.stdout.write("")}' "$REVIEW_JSON")"
-record_step "review" "$([ "$REVIEW_RC" -eq 0 ] && echo ok || echo "rc=$REVIEW_RC")" "$HEAD_SHA" "$REVIEW_LOG" "$REVIEW_STARTED" "$REVIEW_ENDED"
+# ok only for SHIP-AS-IS. rc=0 with any other verdict is needs_fix, never ok.
+if [ "$REVIEW_RC" -eq 0 ] && [ "$VERDICT" = "SHIP-AS-IS" ]; then
+  REVIEW_STEP_STATUS="ok"
+elif [ "$REVIEW_RC" -ne 0 ]; then
+  REVIEW_STEP_STATUS="rc=$REVIEW_RC"
+else
+  REVIEW_STEP_STATUS="needs_fix"
+fi
+record_step "review" "$REVIEW_STEP_STATUS" "$HEAD_SHA" "$REVIEW_LOG" "$REVIEW_STARTED" "$REVIEW_ENDED"
 
 if [ "$REVIEW_RC" -ne 0 ] || [ "$VERDICT" != "SHIP-AS-IS" ]; then
   record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"

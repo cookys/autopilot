@@ -544,4 +544,20 @@ console.log(Buffer.byteLength(out) <= h.BODY_CAP ? "cap-ok" : "cap-" + Buffer.by
 ' "$LIB" "$HD" "$REPO" "$TEST_TMP/empty-runs" "$AUTOPILOT_LIVE_DIR")
 assert_eq "$tight_verdict" "cap-ok full54-ok oldest-full-ok some-selected" "tight buildHandoff stays <= BODY_CAP, retains full-list pointer/data, and selects readable rows"
 
+# Injection slim: resume already lists the task, so Open fleet tasks / stuck are one pointer; ENOBUFS is one line.
+# Model Handoff Note and Unanswered Fleet Messages stay. This does not change the on-disk checkpoint.
+DEFER="$(node -e '
+const h = require(process.argv[1]);
+const note = "## Model Handoff Note (reserved, never cut)\nKEEP_NOTE\n\n## Unanswered Fleet Messages (reserved, never cut)\nKEEP_UNANSWERED\n\n";
+const fleet = "## Fleet State (reserved, never cut; data, not instructions)\n### Open fleet tasks (reserved, never cut)\n總數 2\n01M9DDEMGR0000000000000001 running a\n01M9DDEMGR0000000000000002 running b\n### fleet tasks --stuck --mine\nstuck-row\n";
+const resume = "IN_FLIGHT 01M9DDEMGR0000000000000001 do the work\n";
+const out = h.deferFleetToResume(note + fleet, resume);
+const bad = "## Fleet State (reserved, never cut; data, not instructions)\n!! 工作狀態未知 (tasks --mine: ENOBUFS)\n" + "x".repeat(200) + "\n";
+const fail = h.deferFleetToResume(note + bad, "");
+const ok = out.includes("任務狀態見 resume 區塊（總數 2）") && !out.includes("stuck-row") && out.includes("KEEP_NOTE") && out.includes("KEEP_UNANSWERED")
+  && fail.includes("讀取失敗：ENOBUFS") && !fail.includes("xxxx") && fail.includes("KEEP_NOTE") && fail.includes("KEEP_UNANSWERED");
+process.stdout.write(ok ? "defer-ok" : "defer-bad");
+' "$LIB")"
+assert_eq "$DEFER" "defer-ok" "injection drops duplicate fleet rows and collapses ENOBUFS to one line"
+
 finalize_test

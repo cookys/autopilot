@@ -35,6 +35,12 @@
  *    mode "once" (config context_budget.mode / env AUTOPILOT_CONTEXT_BUDGET_MODE=once): each tier speaks at most
  *    once per session, however far context grows; flags onceT1Fired/onceT2Fired in the same state file, never
  *    cleared by a drop below the threshold. The default mode (warn) is unchanged.
+ *    PostToolUse paste (T1/T2/T3 each a layer): the first reminder of a layer is the full text. Later reminders
+ *    of the same layer are one line (tier, current usage, handoff still missing) and only after context grew by
+ *    AUTOPILOT_CONTEXT_BUDGET_NAG_INTERVAL (default 20000) since the last reminder of that layer. A handoff the
+ *    Stop gate already accepts as newer than that layer's fire (scripts/lib/handoff-note-validate.js gateStatus,
+ *    same comparison as hooks/context-land-gate.js) silences the layer until the next one. Each real reminder
+ *    appends one line to <state dir>/<sid>.remind.log. A corrupt state file logs one line and exits 0 with no paste.
  *    Two restart rules: context falling by >= step since the last reminder starts a new count,
  *    and context dropping below a tier's threshold resets that tier (the next climb reminds).
  *    PostToolUse cannot deny and /clear is a USER action — no pretend
@@ -48,7 +54,7 @@
  * Cost control: below T1 the transcript is parsed only every 5th call; at/after
  * T1, every call (burst-overshoot finding). State (call counters, last-fire
  * marks) lives in ~/.autopilot/context-budget/<sid>.json — host-stable, NOT
- * TMPDIR (docker-exec visibility); corrupt state ⇒ reset-and-continue.
+ * TMPDIR (docker-exec visibility); corrupt state ⇒ one remind-log line, no reminder, exit 0.
  *
  * Default-on (since v2.35.15, no enabling step). Opt out: context_budget.mode=off in ~/.autopilot/config.json or
  * AUTOPILOT_CONTEXT_BUDGET_MODE=off (case-insensitive; any other value is warned about and ignored).
@@ -229,12 +235,22 @@ function applyModelTiers(st, cfg) {
   return next;
 }
 
-function loadState(file) {
-  try {
-    const st = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (st && typeof st === 'object' && Number.isFinite(st.calls)) return st;
-  } catch { /* corrupt/absent ⇒ reset-and-continue */ }
+function freshState() {
   return { calls: 0, lastT1Context: 0, lastT2Context: 0, lastT3Context: 0, lastContext: 0, observedMax: 0 };
+}
+// Absent ⇒ start clean. Unreadable or not a state object ⇒ fail open (caller logs and does not remind).
+function loadState(file) {
+  let raw;
+  try { raw = fs.readFileSync(file, 'utf8'); }
+  catch (e) {
+    if (e && e.code === 'ENOENT') return { ok: true, st: freshState() };
+    return { ok: false };
+  }
+  try {
+    const st = JSON.parse(raw);
+    if (st && typeof st === 'object' && Number.isFinite(st.calls)) return { ok: true, st };
+  } catch { /* corrupt */ }
+  return { ok: false };
 }
 
 // The seat's autoCompactWindow (env / settings, via scripts/lib/autocompact-window.js), read once per session and kept
@@ -258,9 +274,9 @@ function acwOf(st, payload) {
 // A tier's step throttle restarts when context falls back under that tier's threshold
 // (compaction / clear): the next climb past it is a NEW cycle and must remind at once.
 function resetBelowTiers(st, contextTokens, cfg) {
-  if (contextTokens < cfg.t1) st.lastT1Context = 0;
-  if (contextTokens < cfg.t2) { st.lastT2Context = 0; clearLandFire(st, 't2'); }
-  if (contextTokens < cfg.t3) { st.lastT3Context = 0; clearLandFire(st, 't3'); }
+  if (contextTokens < cfg.t1) { st.lastT1Context = 0; clearNagTier(st, 't1'); }
+  if (contextTokens < cfg.t2) { st.lastT2Context = 0; clearLandFire(st, 't2'); clearNagTier(st, 't2'); }
+  if (contextTokens < cfg.t3) { st.lastT3Context = 0; clearLandFire(st, 't3'); clearNagTier(st, 't3'); }
   if (Number.isFinite(cfg.softTrigger) && contextTokens < cfg.softTrigger) clearLandFire(st, 'soft');
 }
 
@@ -319,6 +335,71 @@ function withHard(decisionCfg, contextTokens, cfg) {
 }
 function clearLandFire(st, tier) {
   if (st.landFire && st.landFire[tier]) delete st.landFire[tier];
+}
+
+// Repeat gap for a PostToolUse reminder that is not the first of its tier. Env overrides the constant.
+const NAG_INTERVAL_DEFAULT = 20_000;
+function nagInterval() {
+  const raw = process.env.AUTOPILOT_CONTEXT_BUDGET_NAG_INTERVAL;
+  if (raw === undefined || raw === null || String(raw).trim() === '') return NAG_INTERVAL_DEFAULT;
+  if (!/^\s*\d+\s*$/.test(String(raw))) return NAG_INTERVAL_DEFAULT;
+  const n = Number(String(raw).trim());
+  return Number.isInteger(n) && n >= 0 ? n : NAG_INTERVAL_DEFAULT;
+}
+function clearNagTier(st, tier) {
+  if (st.nag && st.nag[tier]) delete st.nag[tier];
+}
+function remindLog(stDir, sid, line) {
+  try { fs.appendFileSync(path.join(stDir, `${sid}.remind.log`), `${line}\n`); } catch { /* the log never breaks the hook */ }
+}
+// Same store judgement as hooks/context-land-gate.js: gateStatus, then the note's index ts >= the fire.
+function handoffLanded(seat, triggerAt) {
+  if (!seat || !Number.isFinite(triggerAt)) return false;
+  try {
+    const { gateStatus } = require('../scripts/lib/handoff-note-validate.js');
+    const gate = gateStatus(seat);
+    const ts = gate && gate.ts ? Date.parse(gate.ts) : NaN;
+    return !!(gate && gate.valid && Number.isFinite(ts) && ts >= triggerAt);
+  } catch { return false; }
+}
+// null ⇒ do not paste. Otherwise {tier, kind, text} with kind 完整段 or 一行.
+function consumeRemind(st, d, contextTokens) {
+  if (!d || (d.tier !== 't1' && d.tier !== 't2' && d.tier !== 't3') || !d.message) return null;
+  const tier = d.tier;
+  if (!st.nag || typeof st.nag !== 'object') st.nag = {};
+  if (!st.nag[tier] || typeof st.nag[tier] !== 'object') st.nag[tier] = {};
+  const rec = st.nag[tier];
+  const landAt = st.landFire && st.landFire[tier] && Number.isFinite(st.landFire[tier].at) ? st.landFire[tier].at : null;
+  if (!Number.isFinite(rec.at)) rec.at = landAt !== null ? landAt : Date.now();
+  const triggerAt = landAt !== null ? Math.min(landAt, rec.at) : rec.at;
+  if (handoffLanded(storeSeat(), triggerAt)) return null;
+  if (!Number.isFinite(rec.lastTokens)) {
+    rec.lastTokens = contextTokens;
+    return { tier, kind: '完整段', text: d.message };
+  }
+  if (contextTokens - rec.lastTokens >= nagInterval()) {
+    rec.lastTokens = contextTokens;
+    const k = Math.round(contextTokens / 1000);
+    return { tier, kind: '一行', text: `${tier.toUpperCase()} 目前 ${k}k tokens，還沒交 handoff` };
+  }
+  return null;
+}
+// Writes the reminder when consumeRemind allows it. Returns 2 when the model must see a T2/T3 paste, else 0.
+function applyRemind(st, d, contextTokens, sid, stDir, cfg, landTiers, tip) {
+  const shaped = consumeRemind(st, d, contextTokens);
+  if (!shaped) return 0;
+  let text = shaped.text;
+  if (shaped.kind === '完整段' && d.tier === 't1' && tip) text = withAutocompactTip(text, tip.window, tip.payload, tip.model);
+  if (d.tier === 't1') st.lastT1Context = contextTokens;
+  else if (d.tier === 't2') st.lastT2Context = contextTokens;
+  else if (d.tier === 't3') st.lastT3Context = contextTokens;
+  process.stderr.write(`${text}\n`);
+  remindLog(stDir, sid, `${shaped.tier} chars=${text.length} ${shaped.kind}`);
+  onceMark(st, cfg, d);
+  if (d.tier === 't1') { emitT1(sid, text); return 0; }
+  if (d.advisory) { emitInjected(text); return 0; }
+  recordLandFire(st, d, contextTokens, landTiers);
+  return 2;
 }
 
 // context_budget.mode "once" (BL-0309 gap 6): each tier speaks at most once per session. The flags live in the
@@ -460,7 +541,13 @@ function liveTotalOf(cw, window) {
     // Release exactly once (a second release could drop another process's lock): right after the save, or on exit.
     releaseLock = () => { if (lockHeld) { lockHeld = false; try { rawRelease(); } catch { /* ignore */ } } };
     process.on('exit', releaseLock);
-    const st = loadState(stateFile);
+    const loaded = loadState(stateFile);
+    if (!loaded.ok) {
+      remindLog(stDir, sid, '狀態檔壞掉');
+      releaseLock();
+      process.exit(0);
+    }
+    const st = loaded.st;
     noteSkillLanding(st, payload);
     st.calls += 1;
     for (const w of cfg.warnings || []) warnOnce(st, w);
@@ -542,19 +629,8 @@ function liveTotalOf(cw, window) {
         { contextTokens, calls: st.calls, lastT1Context: st.lastT1Context, lastT2Context: st.lastT2Context, lastT3Context: st.lastT3Context },
         liveDecisionCfg,
       ), contextTokens, cfg.softTrigger, cfg, seatMember));
-      if (d.tier === 't1') {
-        st.lastT1Context = contextTokens;
-        const message = withAutocompactTip(d.message, liveWindow, payload, st.knownModel);
-        process.stderr.write(`${message}\n`);
-        onceMark(st, cfg, d);
-        emitT1(sid, message);
-      } else if (d.tier === 't2' || d.tier === 't3') {
-        st[d.tier === 't3' ? 'lastT3Context' : 'lastT2Context'] = contextTokens;
-        process.stderr.write(`${d.message}\n`);
-        onceMark(st, cfg, d);
-        recordLandFire(st, d, contextTokens, liveCfg);
-        exitCode = 2; // PostToolUse exit 2 ⇒ stderr reaches the model
-      }
+      const liveExit = applyRemind(st, d, contextTokens, sid, stDir, cfg, liveCfg, { window: liveWindow, payload, model: st.knownModel });
+      if (liveExit === 2) exitCode = 2; // PostToolUse exit 2 ⇒ stderr reaches the model
     } else {
       // Unchanged inference path: no usable live file (absent, stale, wrong
       // schema_version, or malformed) ⇒ v2.36.0 behaviour, byte-for-byte.
@@ -613,22 +689,8 @@ function liveTotalOf(cw, window) {
             { contextTokens: tokens, calls: st.calls, lastT1Context: st.lastT1Context, lastT2Context: st.lastT2Context, lastT3Context: st.lastT3Context },
             inferredDecisionCfg,
           ), tokens, cfg.softTrigger, cfg, seatMember));
-          if (d.tier === 't1' || (d.tier === 't2' && d.advisory)) {
-            if (d.tier === 't2') { st.lastT2Context = tokens; }
-            else { st.lastT1Context = tokens; }
-            const message = d.tier === 't1'
-              ? withAutocompactTip(d.message, rememberedWindow, payload, st.knownModel) : d.message;
-            process.stderr.write(`${message}\n`);
-            onceMark(st, cfg, d);
-            if (d.tier === 't1') emitT1(sid, message);
-            else emitInjected(message); // the unknown-window T2 advisory stays model-facing
-          } else if (d.tier === 't2' || d.tier === 't3') {
-            st[d.tier === 't3' ? 'lastT3Context' : 'lastT2Context'] = tokens;
-            process.stderr.write(`${d.message}\n`);
-            onceMark(st, cfg, d);
-            recordLandFire(st, d, tokens, effCfg);
-            exitCode = 2; // PostToolUse exit 2 ⇒ stderr reaches the model
-          }
+          const inferredExit = applyRemind(st, d, tokens, sid, stDir, cfg, effCfg, { window: rememberedWindow, payload, model: st.knownModel });
+          if (inferredExit === 2) exitCode = 2; // PostToolUse exit 2 ⇒ stderr reaches the model
         }
       }
     }

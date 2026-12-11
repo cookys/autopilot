@@ -12,6 +12,7 @@
 | 2026-12-10 | [codex-mirror-resync-g2](../plans/2026-12-10-codex-mirror-resync-g2.md) | active | — | [plan](../plans/2026-12-10-codex-mirror-resync-g2.md) |
 | 2026-12-10 | [cn-gate-posthoc-review](../plans/2026-12-10-cn-gate-posthoc-review.md) | active | — | [plan](../plans/2026-12-10-cn-gate-posthoc-review.md) |
 | 2026-12-10 | [dispatch-closeout-p6-g2](../plans/2026-12-10-dispatch-closeout-p6-g2.md) | active | — | [plan](../plans/2026-12-10-dispatch-closeout-p6-g2.md) |
+| 2026-12-11 | [local-lane-auth](../plans/2026-12-11-local-lane-auth.md) | active | — | [plan](../plans/2026-12-11-local-lane-auth.md) |
 | 2026-12-11 | [fail-keys-store](../plans/2026-12-11-fail-keys-store.md) | active | — | [plan](../plans/2026-12-11-fail-keys-store.md) |
 | 2026-12-11 | [inject-slim](../plans/2026-12-11-inject-slim.md) | active | — | [plan](../plans/2026-12-11-inject-slim.md) |
 | 2026-12-11 | [fail-lines-dispatch](../plans/2026-12-11-fail-lines-dispatch.md) | active | — | [plan](../plans/2026-12-11-fail-lines-dispatch.md) |

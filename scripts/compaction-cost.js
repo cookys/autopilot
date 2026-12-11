@@ -204,16 +204,22 @@ function buildCurve(B, g) {
   let to = minIdx;
   while (from > 0 && curve[from - 1].perTurn <= limit) from--;
   while (to + 1 < curve.length && curve[to + 1].perTurn <= limit) to++;
-  const left = perTurnCost(283000, B, g);
-  const right = perTurnCost(400000, B, g);
-  const gap283to400 = Math.abs(right - left) / Math.min(left, right);
+  // perTurnCost is undefined for T <= B: no 283k/400k comparison then.
+  let gap283to400 = null;
+  let verdict = 'insufficient_base';
+  if (B < 283000) {
+    const left = perTurnCost(283000, B, g);
+    const right = perTurnCost(400000, B, g);
+    gap283to400 = Math.abs(right - left) / Math.min(left, right);
+    verdict = gap283to400 < 0.05 ? '差不多，維持現值' : '有差';
+  }
   return {
     curve,
     minT: curve[minIdx].T,
     minPerTurn,
     flat: { from: curve[from].T, to: curve[to].T },
     gap283to400,
-    verdict: gap283to400 < 0.05 ? '差不多，維持現值' : '有差',
+    verdict,
   };
 }
 

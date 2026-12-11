@@ -347,6 +347,15 @@ try {
   assert.strictEqual(gapCurve.verdict, '有差');
   assert.ok(gapCurve.gap283to400 >= 0.05);
 
+  // B at or above 283k: perTurnCost(283k) would divide by zero or go negative.
+  const { buildCurve: bc } = require(path.join(__dirname, '..', 'scripts', 'compaction-cost.js'));
+  for (const B of [283000, 300000, 400000]) {
+    const r = bc(B, 1000);
+    assert.strictEqual(r.gap283to400, null, `B=${B} gap must be null`);
+    assert.strictEqual(r.verdict, 'insufficient_base', `B=${B}`);
+    assert.ok(r.curve.every((pt) => Number.isFinite(pt.perTurn) && pt.T > B));
+  }
+
   console.log('PASS: all compaction-cost tests passed');
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });

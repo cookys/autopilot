@@ -83,22 +83,48 @@ function quantile(sorted, q) {
   return sorted[base];
 }
 
+// 1MB blocks. A line may span blocks; incomplete trailing UTF-8 stays with the half-line.
+const READ_CHUNK = 1024 * 1024;
+
+function forEachFileLine(filePath, onLine) {
+  const fd = fs.openSync(filePath, 'r');
+  const buf = Buffer.allocUnsafe(READ_CHUNK);
+  let pending = Buffer.alloc(0);
+  try {
+    for (;;) {
+      const n = fs.readSync(fd, buf, 0, READ_CHUNK, null);
+      if (n === 0) break;
+      const data = pending.length ? Buffer.concat([pending, buf.subarray(0, n)]) : buf.subarray(0, n);
+      let start = 0;
+      for (let i = 0; i < data.length; i++) {
+        if (data[i] !== 0x0a) continue;
+        let end = i;
+        if (end > start && data[end - 1] === 0x0d) end--;
+        onLine(data.toString('utf8', start, end));
+        start = i + 1;
+      }
+      pending = Buffer.from(data.subarray(start));
+    }
+    if (pending.length) onLine(pending.toString('utf8'));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function analyzeFile(filePath) {
-  const content = fs.readFileSync(filePath, 'utf8');
-  const lines = content.split(/\r?\n/);
   const records = [];
-  for (const line of lines) {
+  forEachFileLine(filePath, (line) => {
     const trimmed = line.trim();
-    if (!trimmed) continue;
+    if (!trimmed) return;
     let parsed;
     try {
       parsed = JSON.parse(trimmed);
     } catch {
-      continue;
+      return;
     }
-    if (!parsed || typeof parsed !== 'object') continue;
+    if (!parsed || typeof parsed !== 'object') return;
     records.push(extractLineFields(parsed));
-  }
+  });
 
   const eventCosts = [];
   let skipped = 0;

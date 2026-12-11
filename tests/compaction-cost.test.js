@@ -171,6 +171,44 @@ try {
   assert.strictEqual(parsedAdj.events, 0);
   assert.strictEqual(parsedAdj.skipped, 2);
 
+  // 7. Multi-block file: a line ends exactly on a 1MB boundary, a longer line
+  // spans the next block, and a non-JSON line spans another block. Counts match
+  // a whole-file read of the same records (one event, cost 500).
+  const CHUNK = 1024 * 1024;
+  const dirBig = path.join(tmp, 'multiblock');
+  fs.mkdirSync(dirBig);
+  const bigPath = path.join(dirBig, 'span.jsonl');
+  const bigFd = fs.openSync(bigPath, 'w');
+  const writeChunk = (text) => fs.writeSync(bigFd, text);
+  const exactHead = '{"type":"user","pad":"';
+  const exactTail = '"}\n';
+  const exactBody = CHUNK - Buffer.byteLength(exactHead) - Buffer.byteLength(exactTail);
+  assert.ok(exactBody > 0);
+  writeChunk(exactHead + 'e'.repeat(exactBody) + exactTail);
+  assert.strictEqual(fs.statSync(bigPath).size, CHUNK);
+  writeChunk('{"type":"user","pad":"' + 's'.repeat(CHUNK + 64) + '"}\n');
+  writeChunk(
+    [
+      ...Array(5).fill(assistantLine('model-a', 50, 30, 20)),
+      boundaryLine(),
+      ...Array(5).fill(assistantLine('model-a', 100, 60, 40)),
+    ].join('\n') + '\n'
+  );
+  writeChunk('{"broken":' + 'z'.repeat(CHUNK + 32) + '\n');
+  writeChunk('{"type":"user"}\n');
+  fs.closeSync(bigFd);
+  assert.ok(fs.statSync(bigPath).size > 3 * CHUNK);
+
+  const resBig = spawnSync(process.execPath, [SCRIPT, '--dir', dirBig, '--json'], { encoding: 'utf8' });
+  assert.strictEqual(resBig.status, 0, `stderr: ${resBig.stderr}`);
+  const parsedBig = JSON.parse(resBig.stdout);
+  assert.strictEqual(parsedBig.events, 1);
+  assert.strictEqual(parsedBig.skipped, 0);
+  assert.strictEqual(parsedBig.median, 500);
+  assert.strictEqual(parsedBig.p25, 500);
+  assert.strictEqual(parsedBig.p75, 500);
+  assert.deepStrictEqual(parsedBig.byModel, { 'model-a': 500 });
+
   console.log('PASS: all compaction-cost tests passed');
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });

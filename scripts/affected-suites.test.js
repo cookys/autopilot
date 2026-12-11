@@ -753,7 +753,7 @@ test('BL-0213 a helper call that reads a named file as data still creates a weak
 
 test('BL-0213 real tree: dev-setup, mirror, plan, and the three merges stay under per-revision bounds', () => {
   // --files on this tree: dev-setup.sh measured 171 of 1353 suites (12.6%) at 6a5e2ce577 (2026-12-12),
-  // bound 270 = 0.2 * total_suites, the same fraction class as the 3765302f3 merge bound below.
+  // bound 216 = 0.16 * total_suites (headroom +45 above the measurement; below 300 until >1875 suites).
   // The old cap 150 was pinned 2026-10-20 when the measurement was 39; the selector and dev-setup.sh
   // are unchanged since (zero diff a9352b212f..HEAD), the growth is the repo's (39 -> 171), and the
   // bound keeps its intent: headroom above the measurement, red well before "nearly every suite".
@@ -768,7 +768,7 @@ test('BL-0213 real tree: dev-setup, mirror, plan, and the three merges stay unde
   // before the old shared 0.5 cap, where a regression to 300 would have stayed green.
   const run = (files) => JSON.parse(execFileSync('node', [SEL, '--root', REAL_ROOT, '--files', ...files, '--allow-missing', '--json'], { stdio: 'pipe' }).toString());
   const dev = run(['scripts/dev-setup.sh']);
-  const devCap = dev.stats.total_suites * 0.2;
+  const devCap = dev.stats.total_suites * 0.16;
   assert.ok(dev.suites.length < devCap, `dev-setup selected ${dev.suites.length} of ${dev.stats.total_suites} (cap ${devCap})`);
   assert.ok(dev.suites.includes('hooks/tests/dev-setup.test.sh'));
   const mirror = run(['platforms/codex/plugin/src/engine/review-resolution.js']);

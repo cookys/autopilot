@@ -16,6 +16,9 @@
 //
 // Failure line (fleet task comment, never task progress / task update):
 //   [fail:<實作|合併>/<n|->] <kind> engine=<engine> run=<eventId>[ <detail>]
+// Review line (fleet task comment, no fail semantics):
+//   [review] verdict=<V> engine=<engine> run=<event>
+//   Dedup key: task + event + verdict (review-scoped, separate from task-fail-keys.state).
 //   n starts at 1 from the max numbered line of that phase on the supersedes chain.
 //   The same task + event id + kind is not written again (local task-fail-keys.state — never *.json: the marker dir is globbed for markers —, or a comment
 //   that already has that run and kind). A counted event whose history cannot be read uses `?`.
@@ -24,6 +27,7 @@
 // CLI (only when this file is the main module):
 //   node scripts/lib/stage-event.js fail --task <id> --phase <實作|合併> --kind <k> --engine <e>
 //     --event <id> (--counted|--uncounted) [--detail <one line>]
+//   node scripts/lib/stage-event.js review --task <id> --engine <e> --event <id> --verdict <V>
 //   Always exits 0 and prints one JSON object.
 // Node >= 20.10, built-ins only.
 
@@ -323,13 +327,91 @@ function failCli(argv) {
   return emitFailure(opts);
 }
 
+// emitReview — write a [review] verdict line to the fleet task comment (no fail semantics).
+// Dedup key: task + event + verdict, scoped under 'review' prefix in task-fail-keys.state.
+function emitReview({ taskId, engine, eventId, verdict } = {}) {
+  if (process.env.AUTOPILOT_TASK_FAIL_WRITE === '0') return { ok: true, skipped: 'disabled' };
+  const id = resolveTaskId(taskId);
+  if (!id) return { ok: true, skipped: 'no-task' };
+  const engineText = token(engine);
+  const eventText = token(eventId);
+  const verdictText = token(verdict);
+  if (!engineText || !eventText || !verdictText) return { ok: false, error: 'bad token' };
+
+  const keyFile = path.join(stateDir(), 'task-fail-keys.state');
+  // Review-scoped key: prefix distinguishes from fail lines sharing the same task+event.
+  const key = `review\n${id}\n${eventText}\n${verdictText}`;
+  const keys = readKeys(keyFile);
+  if (keys[key]) return { ok: true, skipped: 'duplicate' };
+
+  const line = `[review] verdict=${verdictText} engine=${engineText} run=${eventText}`;
+
+  let result;
+  try {
+    const run = spawnSync(fleetTask.bin(), ['task', 'comment', id, line], {
+      encoding: 'utf8',
+      timeout: 8000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    if (run.error) {
+      result = { ok: false, error: run.error.code === 'ETIMEDOUT' ? 'timed out after 8000ms' : run.error.message };
+    } else if (run.status !== 0) {
+      const why = (run.stderr || '').trim().split('\n')[0];
+      result = { ok: false, error: why || `exit ${run.status}` };
+    } else {
+      result = { ok: true };
+    }
+  } catch (error) {
+    result = { ok: false, error: error.message };
+  }
+
+  if (!result.ok) {
+    const why = String(result.error || 'fleet comment failed').split('\n')[0];
+    process.stderr.write(`stage-event: ${why}\n`);
+    try {
+      const file = path.join(stateDir(), 'task-failures.jsonl');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.appendFileSync(file, `${JSON.stringify({ at: new Date().toISOString(), task: id, key, line })}\n`);
+    } catch (error) {
+      const disk = String(error.message || error).split('\n')[0];
+      process.stderr.write(`stage-event: ${disk}\n`);
+      return { ok: false, line, error: why };
+    }
+    try { writeKeys(keyFile, { ...keys, [key]: true }); } catch { /* the jsonl row is the record */ }
+    return { ok: false, line, error: why };
+  }
+
+  try { writeKeys(keyFile, { ...keys, [key]: true }); } catch (error) {
+    process.stderr.write(`stage-event: ${String(error.message || error).split('\n')[0]}\n`);
+  }
+  return { ok: true, line };
+}
+
+function reviewCli(argv) {
+  const opts = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    const next = argv[i + 1];
+    if (next == null || next.startsWith('--')) return { ok: false, error: `missing value for ${arg}` };
+    i += 1;
+    if (arg === '--task') opts.taskId = next;
+    else if (arg === '--engine') opts.engine = next;
+    else if (arg === '--event') opts.eventId = next;
+    else if (arg === '--verdict') opts.verdict = next;
+    else return { ok: false, error: `unknown arg ${arg}` };
+  }
+  return emitReview(opts);
+}
+
 if (require.main === module) {
   const argv = process.argv.slice(2);
   const result = argv[0] === 'fail'
     ? failCli(argv.slice(1))
-    : { ok: false, error: 'usage' };
+    : argv[0] === 'review'
+      ? reviewCli(argv.slice(1))
+      : { ok: false, error: 'usage' };
   process.stdout.write(`${JSON.stringify(result)}\n`);
   process.exit(0);
 }
 
-module.exports = { emitStage, emitFailure, stateDir, parseFailLine, loadFailHistory, FAIL_PHASES };
+module.exports = { emitStage, emitFailure, emitReview, stateDir, parseFailLine, loadFailHistory, FAIL_PHASES };

@@ -200,4 +200,100 @@ assert_status "$JSON" "question_suspected" "kill switch keeps status"
 assert_eq "$(arg_rows | wc -l | tr -d ' ')" "0" "kill switch does not call"
 assert_not_contains "$RUN_ERR" "task fail line" "kill switch is silent"
 
+# --- review-class no_op tests ---
+
+# Helper: run cc-shim with a custom prompt file and capture the stage-event args.
+run_cc_prompt() {
+  local stub="$1" branch="$2" prompt_file="$3"
+  shift 3
+  local bindir="$TEST_TMP/bin-$branch"
+  mkdir -p "$bindir"
+  ln -sfn "$stub" "$bindir/claude"
+  local out err rc
+  out="$TEST_TMP/out-$branch"
+  err="$TEST_TMP/err-$branch"
+  set +e
+  (cd "$SBX" && env PATH="$bindir:$PATH" \
+      STAGE_EVENT_ARGS="$ARGS" \
+      ANTHROPIC_BASE_URL="http://127.0.0.1:9" ANTHROPIC_AUTH_TOKEN="test-token" \
+      AUTOPILOT_STAGE_EVENT_JS="${AUTOPILOT_STAGE_EVENT_JS:-$FAKE}" \
+      "$@" \
+      "$SCRIPT" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model mini \
+      --branch "$branch" --fleet-task "$TASK_ID" --prompt-file "$prompt_file" --context-window off \
+      --timeout 60s) >"$out" 2>"$err"
+  rc=$?
+  set +e
+  RUN_RC="$rc"
+  RUN_OUT="$(cat "$out")"
+  RUN_ERR="$(cat "$err")"
+}
+
+# Stub: reviewer no_op with VERDICT: SHIP-AS-IS (exits 0, no commit, prints VERDICT to stdout→LOG)
+STUB_REVIEW_NOOP_VERDICT="$TEST_TMP/claude-review-noop-verdict"
+cat > "$STUB_REVIEW_NOOP_VERDICT" <<'EOF'
+#!/usr/bin/env bash
+printf 'VERDICT: SHIP-AS-IS\n'
+exit 0
+EOF
+chmod +x "$STUB_REVIEW_NOOP_VERDICT"
+
+# Stub: reviewer no_op without VERDICT (exits 0, no commit, no VERDICT line)
+STUB_REVIEW_NOOP_NO_VERDICT="$TEST_TMP/claude-review-noop-no-verdict"
+cat > "$STUB_REVIEW_NOOP_NO_VERDICT" <<'EOF'
+#!/usr/bin/env bash
+printf 'no changes needed\n'
+exit 0
+EOF
+chmod +x "$STUB_REVIEW_NOOP_NO_VERDICT"
+
+# Prompt with Role: reviewer
+PROMPT_REVIEWER="$TEST_TMP/prompt-reviewer.txt"
+printf 'Role: reviewer\nReview the branch and report.\n' > "$PROMPT_REVIEWER"
+
+# Prompt without Role: reviewer (plain implementer prompt)
+PROMPT_PLAIN="$TEST_TMP/prompt-plain.txt"
+printf 'Implement the feature described here.\n' > "$PROMPT_PLAIN"
+
+# (a) Review-class (Role: reviewer in brief) + no_op stub + log has VERDICT → review call, no fail
+reset_args
+run_cc_prompt "$STUB_REVIEW_NOOP_VERDICT" "feat-review-noop-verdict" "$PROMPT_REVIEWER"
+JSON="$(last_json "$RUN_OUT")"
+assert_status "$JSON" "no_op" "review no_op status"
+_n_rows="$(arg_rows | wc -l | tr -d ' ')"
+assert_eq "$_n_rows" "1" "review no_op: one stage-event call"
+_review_arg="$(arg_rows | tail -n 1)"
+node -e '
+  const row = JSON.parse(process.argv[1]);
+  if (row[0] !== "review") { console.error("expected review, got", row[0]); process.exit(1); }
+  if (!row.includes("--verdict")) { console.error("no --verdict"); process.exit(1); }
+  if (row[row.indexOf("--verdict") + 1] !== "SHIP-AS-IS") { console.error("verdict wrong:", row[row.indexOf("--verdict")+1]); process.exit(1); }
+  if (row.includes("fail")) { console.error("unexpected fail in args"); process.exit(1); }
+' "$_review_arg" || fail "review no_op verdict call"
+
+# (b) Negative control: no Role: reviewer in brief → fail line (not review)
+reset_args
+run_cc_prompt "$STUB_REVIEW_NOOP_VERDICT" "feat-review-noop-no-role" "$PROMPT_PLAIN"
+JSON="$(last_json "$RUN_OUT")"
+assert_status "$JSON" "no_op" "no-role no_op status"
+_n_rows_b="$(arg_rows | wc -l | tr -d ' ')"
+assert_eq "$_n_rows_b" "1" "no-role no_op: one stage-event call"
+_norole_arg="$(arg_rows | tail -n 1)"
+node -e '
+  const row = JSON.parse(process.argv[1]);
+  if (row[0] !== "fail") { console.error("expected fail, got", row[0]); process.exit(1); }
+' "$_norole_arg" || fail "no-role no_op writes fail not review"
+
+# (c) Review-class (Role: reviewer) but log has no VERDICT → fail line (not review)
+reset_args
+run_cc_prompt "$STUB_REVIEW_NOOP_NO_VERDICT" "feat-review-noop-no-verdict" "$PROMPT_REVIEWER"
+JSON="$(last_json "$RUN_OUT")"
+assert_status "$JSON" "no_op" "reviewer no-verdict no_op status"
+_n_rows_c="$(arg_rows | wc -l | tr -d ' ')"
+assert_eq "$_n_rows_c" "1" "reviewer no-verdict: one stage-event call"
+_noVerdict_arg="$(arg_rows | tail -n 1)"
+node -e '
+  const row = JSON.parse(process.argv[1]);
+  if (row[0] !== "fail") { console.error("expected fail, got", row[0]); process.exit(1); }
+' "$_noVerdict_arg" || fail "reviewer no-verdict writes fail not review"
+
 finalize_test

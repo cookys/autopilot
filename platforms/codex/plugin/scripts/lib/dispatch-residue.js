@@ -20,6 +20,7 @@ const KEEP_OUTCOMES = new Set([
   'target_precommit_failed',
   'dirty',
   'secret_in_diff',
+  'scope_violation',
   'detach_keep',
   'lease',
   'reuse',
@@ -30,7 +31,7 @@ const KEEP_OUTCOMES = new Set([
 const REMOVE_OUTCOMES = new Set(['committed', 'no_op', 'sealed_no_op']);
 
 // Keep-class outcomes with no commits of their own are removed at closeout.
-// lease / reuse / resume / detach_keep / dirty / secret_in_diff stay kept.
+// lease / reuse / resume / detach_keep / dirty / secret_in_diff / scope_violation stay kept.
 const NO_COMMIT_REMOVE_OUTCOMES = new Set([
   'verify_failed',
   'boundary_rejected',

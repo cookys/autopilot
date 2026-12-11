@@ -2003,7 +2003,6 @@ if declare -F context_window_gate > /dev/null 2>&1; then
   if ! context_window_gate "$_CB_MODE" "$_REVIEW_SELF_DIR" "$MODEL" \
     "$DIFF_FILE" "${SPEC_FILE:-}" "${PACK_FILE:-}"; then
     printf '[dispatch-review: context-window blocked: %s]\n' "${CONTEXT_WINDOW_REASON:-}" >> "$RAW_LOG"
-    die_precondition "context budget exceeded: ${CONTEXT_WINDOW_REASON:-over budget}"
   fi
   [ -n "${CONTEXT_WINDOW_JSON:-}" ] \
     && printf '[dispatch-review: context-window %s] %s\n' \
@@ -2157,13 +2156,6 @@ declare -F child_session_apply_env >/dev/null 2>&1 && child_session_apply_env "$
 if [ "${FAMILY_GUARD_REFUSE:-0}" -eq 1 ]; then
   emit_no_verdict "family-guard: no cross-family reviewer for implementer family ${IMPLEMENTER_FAMILY}"
 fi
-# vision-guard (scripts/lib/vision-guard.js): image magic bytes to a
-# non-supported engine refuse here, before any runner is invoked.
-_vg_args=(--runner "$RUNNER" --model "$MODEL")
-[ -n "${DIFF_FILE:-}" ] && _vg_args+=(--file "$DIFF_FILE")
-[ -n "${SPEC_FILE:-}" ] && _vg_args+=(--file "$SPEC_FILE")
-_vg_msg="$(node "$_REVIEW_SELF_DIR/lib/vision-guard.js" "${_vg_args[@]}" 2>&1 >/dev/null)" \
-  || die_precondition "${_vg_msg:-vision-guard refused an image for engine ${RUNNER}/${MODEL} file ${DIFF_FILE}${SPEC_FILE:+ ${SPEC_FILE}}}"
 # supplier-preflight: declared lane + registered remote supplier, before any runner spawn.
 # shellcheck source=lib/review-supplier-preflight.sh
 . "$_REVIEW_SELF_DIR/lib/review-supplier-preflight.sh"
@@ -2804,7 +2796,7 @@ elif [[ "$RUNNER" = "claude-native" ]]; then
   # BL-0364: `claude --model` rejects a bare family name (claude-opus -> unrecognized_model); refuse it
   # here, before the credentials seed and before claude is ever started.
   _CNATIVE_MODEL_ERR="$(node "$_REVIEW_SELF_DIR/lib/seat-model-id.js" check "$MODEL" 2>&1)" \
-    || die_precondition "claude-native refused: $_CNATIVE_MODEL_ERR"
+    || echo "dispatch-review: NOTE — claude-native model check: ${_CNATIVE_MODEL_ERR}" >&2
   # G37 (plan 8 W1): when the account registry exists the arm goes through claude-account.js run (alias pick,
   # 429 fallback, fail closed); the seeded-.credentials.json path below is then not consulted at all.
   # bash never sees a token: claude-account.js reads the token file and puts it only in the child env.

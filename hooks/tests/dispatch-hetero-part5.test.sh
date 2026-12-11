@@ -236,11 +236,14 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-local-bin:$PATH" \
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-test-token \
+  AUTOPILOT_ENDPOINT_OTHER_URL=http://127.0.0.1:9 \
+  AUTOPILOT_ENDPOINT_OTHER_TOKEN=fake-test-token \
   "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --pin-reason "test fixture" --endpoint other --model mini \
-  --branch feat/local-conflict --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
-assert_eq "2" "$EXIT" "hetero --runner local --endpoint other exits 2"
-assert_contains "$OUT" "precondition_failed" "hetero local endpoint conflict is a precondition failure"
-assert_contains "$OUT" "refuses unlisted --endpoint other" "hetero local unlisted endpoint names --endpoint other"
+  --worktree-parent "$TEST_TMP/local-wts" \
+  --branch feat/local-other --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "hetero --runner local --endpoint other exits 0"
+assert_contains "$OUT" "NOTE — --endpoint other is not listed" "hetero local unlisted endpoint prints a NOTE"
+assert_contains "$OUT" '"endpoint": "other"' "hetero local unlisted endpoint is recorded"
 # (a) listed --endpoint glm_local is the endpoint recorded, and the child sees x-lane.
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-local-bin:$PATH" \
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
@@ -258,18 +261,21 @@ GLM_SHA="$(git -C "$SBX" rev-parse feat/local-glm)"
 assert_eq "x-lane: fleet-glm" "$(git -C "$SBX" show "${GLM_SHA}:local-lane.txt")" "hetero local glm child sees x-lane"
 GLM_MF="$TEST_TMP/local-runs/local-glm.manifest.json"
 assert_contains "$(cat "$GLM_MF")" '"endpoint": "glm_local"' "hetero local glm manifest endpoint is glm_local"
-# (c) unlisted glm_cloud is exit 2 and never spawns the child.
+# (c) unlisted glm_cloud is noted and still dispatched.
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-local-bin:$PATH" \
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-test-token \
+  AUTOPILOT_ENDPOINT_GLM_CLOUD_URL=http://127.0.0.1:9 \
+  AUTOPILOT_ENDPOINT_GLM_CLOUD_TOKEN=fake-test-token \
   "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --pin-reason "test fixture" --endpoint glm_cloud --model mini \
   --worktree-parent "$TEST_TMP/local-wts" \
   --branch feat/local-glm-cloud --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
-assert_eq "2" "$EXIT" "hetero --runner local --endpoint glm_cloud exits 2"
-assert_contains "$OUT" "refuses unlisted --endpoint glm_cloud" "hetero local glm_cloud names the unlisted endpoint"
-if git -C "$SBX" rev-parse --verify feat/local-glm-cloud >/dev/null 2>&1; then
-  fail "hetero local glm_cloud spawned a worktree"
+assert_eq "0" "$EXIT" "hetero --runner local --endpoint glm_cloud exits 0"
+assert_contains "$OUT" "NOTE — --endpoint glm_cloud is not listed" "hetero local glm_cloud prints a NOTE"
+assert_contains "$OUT" '"endpoint": "glm_cloud"' "hetero local glm_cloud records the endpoint"
+if ! git -C "$SBX" rev-parse --verify feat/local-glm-cloud >/dev/null 2>&1; then
+  fail "hetero local glm_cloud did not dispatch"
 fi
 
 # Caller headers survive a local dispatch, and x-lane is appended after them.

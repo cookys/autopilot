@@ -812,6 +812,14 @@ function run() {
     // The compaction checkpoint already carries the handoff block (modelNoteSection): the resume block adds none then.
     const skipHandoff = !!handoffInjected || !!(compactionRecovery && String(compactionRecovery.body).includes(`<${require('../scripts/lib/handoff-read.js').BLOCK_TAG} `));
     try { resumeBlock = require('./lib/pm-resume.js').buildResumeBlock(payload, { skipHandoff }); } catch (e) { resumeBlock = `\n\n[fleet pm resume] resume 讀不到：${String(e && e.message || e).slice(0, 120)}`; }
+    // Data only. A slow or dead fleet becomes one line and does not block SessionStart.
+    try {
+      const seat = require('./lib/pm-resume.js').resolveSeat(payload, process.env);
+      if (seat && seat.role === 'pm') {
+        const table = require('../scripts/pm-tracker.js').hookText({ env: process.env, limit: 15, timeoutMs: 10000 });
+        resumeBlock += `\n\n${table}`;
+      }
+    } catch (e) { resumeBlock += `\n\nPM-TRACKER unavailable reason=${String(e && e.message || e).split('\n')[0].slice(0, 180)}`; }
     const contextLimit = source === 'compact' ? Math.max(4000, 8000 - resumeBlock.length) : EXTRA_CONTEXT_LIMIT;
         // Slim prefix (member seats, switch on): the SessionStart text is a fixed template; every per-session block is parked
     // and delivered once with the first UserPromptSubmit (advisory-relay). Compaction keeps its blocks here: recovery cannot wait.

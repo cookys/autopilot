@@ -368,6 +368,16 @@ const TABLE_CAP = 900;
 const TABLE_READ_BYTES = 256 * 1024;
 // Same seat resolution as the model note (env, else `fleet whoami --session`).
 function isPmSeat(deadlineAt, sessionId) { return /(^|\/)pm--claude(@|$)/.test(String(fleetSelfAddress(deadlineAt, sessionId) || '')); }
+
+function pmTrackerAddon() {
+  try {
+    const text = require('../pm-tracker.js').hookText({ env: process.env, limit: 15, timeoutMs: 10000 });
+    return `### PM tracker\n${text}\n`;
+  } catch (e) {
+    const reason = String(e && e.message || e).split('\n')[0].slice(0, 180);
+    return `### PM tracker\nPM-TRACKER unavailable reason=${reason}\n`;
+  }
+}
 function handoffTableSection(noteText, pm) {
   if (!pm) return '';
   // The note is appended to: several 接續表 blocks mean the LAST one is the newest.
@@ -984,6 +994,10 @@ function buildHandoff(opts = {}) {
   if (fleetText && modelRoom() < MODEL_ROOM_MIN && fleetRaw && typeof fleetRaw === 'object') {
     const scale = Math.max(0.25, 1 - (MODEL_ROOM_MIN - modelRoom()) / Math.max(1, Buffer.byteLength(fleetText)));
     fleetText = safe(() => renderFleetState(fleetRaw, scale));
+  }
+  // Reserved with the fleet block. One read, 10s, fail-open. Not part of the byte-scale loop.
+  if (pmSeat && typeof fleetText === 'string' && fleetText.includes('## Fleet State')) {
+    fleetText = `${fleetText.replace(/\n*$/, '\n')}${pmTrackerAddon()}`;
   }
   const bodyCap = BODY_CAP - tableReserve - Buffer.byteLength(inboundText) - Buffer.byteLength(fleetText); // reserved sections come off the top
   const othersLen = () => Object.keys(titles).reduce((n, k) => n + Buffer.byteLength(render(k)), 0);

@@ -60,6 +60,22 @@ test('unknown resume state is one line and the cache is not printed', () => {
   assert.ok(!bad.includes('CACHE_MARKER_ROW'));
 });
 
+test('compact SessionStart does not reprint a dozen empty COUNTS 0 張 rows', () => {
+  const cats = ['COUNTS', 'HANDOFF', 'PLAN_GAPS', 'RESOURCES', 'RULINGS', 'PLANS', 'ACCEPT_BACKLOG', 'WAITING', 'CONSOLE', 'UNLANDED', 'DECISIONS', 'UNANSWERED'];
+  const lines = [...cats, 'IN_FLIGHT'];
+  for (let i = 0; i < 8; i++) lines.push(`01M9DDEMGR00000000000000${String(i).padStart(2, '0')} card ${'x'.repeat(80)}`);
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-resume-zeros-'));
+  const env = { HOME: home, PATH: process.env.PATH, FLEET_ADDRESS: 'ns/courier/pm--claude', AUTOPILOT_HANDOFF_READER: 'legacy' };
+  const out = buildResumeBlock({ source: 'compact', session_id: 'zeros' }, {
+    env,
+    runner: () => ({ status: 0, stdout: lines.join('\n'), stderr: '' }),
+  });
+  const zeros = out.split(/\r?\n/).filter((l) => /^[A-Z][A-Z_]+ 0 張$/.test(l));
+  assert.deepStrictEqual(zeros, []);
+  assert.match(out, /IN_FLIGHT/);
+  assert.match(out, /01M9DDEMGR0000000000000000/);
+});
+
 test('dropResumeNoise drops only bare zero-count rows; a title or a non-zero row ending in 0 張 stays', () => {
   const { dropResumeNoise } = require('./pm-resume.js');
   const keepA = 'IN_FLIGHT 01M9DDEMGR0000000000000001 trim COUNTS 0 張';

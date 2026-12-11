@@ -110,6 +110,12 @@ function write(opts) {
         const observed = sourceObservedAt(data, ctx.ts);
         mech.push(`### ${name} (status: ${data.status}, observed_at: ${observed})`, JSON.stringify(data));
       }
+      if (role === 'pm') {
+        let table;
+        try { table = require('./pm-tracker.js').hookText({ env, limit: 15, timeoutMs: 10000 }); }
+        catch (e) { table = `PM-TRACKER unavailable reason=${String(e && e.message || e).split('\n')[0].slice(0, 180)}`; }
+        mech.push('### PM tracker', table);
+      }
       const text = fm.concat(mech, body === null ? [] : ['', NOTE_HEAD, body], ['']).join('\n');
       return { text, has_model_note: body !== null, open_ids: profile.open_ids, work_cursor: profile.work_cursor || '', summary: profile.summary };
     },

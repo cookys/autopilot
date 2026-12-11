@@ -96,6 +96,8 @@ function stderrBody(r) {
 
 // A zero-count row ("COUNTS 0 張", "HANDOFF 0 張") adds no work. Identical COUNTS rows are one row.
 // fleet-courierd warnings are transport noise and are not pasted into the model context.
+// Compact digest builds "NAME 0 張" from an empty section header after this filter has already run,
+// so buildResumeBlock runs it again on the digested text. A bare "NAME" header is not a zero row.
 function dropResumeNoise(text) {
   const seenCounts = new Set();
   const kept = [];
@@ -153,7 +155,7 @@ function digestResume(out, { maxChars = 800 } = {}) {
       const cards = lines.filter((l) => l.trim()).slice(0, 5);
       const key = header.split(/\s+/)[0];
       return { head: `${key} ${lines.filter((l) => l.trim()).length} 張`, cards };
-    });
+    }).filter((b) => !/^[A-Z][A-Z_]+ 0 張$/.test(b.head));
     const pack = (clip) => blocks.map((b) => [b.head, ...b.cards.map((c) => (clip && c.length > clip ? c.slice(0, clip) : c))].join('\n')).join('\n');
     let text = pack(0);
     if ((`${text}\n${instruction}`).length <= maxChars) return text;
@@ -298,7 +300,8 @@ function buildResumeBlock(payload, { env = process.env, runner, fromCache = fals
     const note = file ? `<handoff path="${path.join(dir, file)}">\n${capHandoff(handoff, HANDOFF_MAX)}\n</handoff>` : `handoff 找不到：${dir} 下沒有 .md（resume 照常提供）`;
     return `\n\n${HEAD}\n${warnings.length ? warnings.join('\n') + '\n' : ''}<fleet-pm-resume seat="${seat.member}" role="${seat.role}">\n${out}${err ? `\n${err}` : ''}${capFooter(out, 'clear', { member: seat.member, role: seat.role, err })}\n</fleet-pm-resume>\n${note}`;
   }
-  const body = source === 'compact' ? digestResume(out, { maxChars: 800 }).replace('<member>', seat.member).replace('<role>', seat.role) : capResumeSections(out, { softCapChars: 1500, maxRowChars: 400 });
+  const shaped = source === 'compact' ? digestResume(out, { maxChars: 800 }).replace('<member>', seat.member).replace('<role>', seat.role) : capResumeSections(out, { softCapChars: 1500, maxRowChars: 400 });
+  const body = dropResumeNoise(shaped).trim();
   const foot = source === 'compact' ? '' : capFooter(body, source, { member: seat.member, role: seat.role, err });
   const resumeBlock = `\n\n${HEAD}\n<fleet-pm-resume seat="${seat.member}" role="${seat.role}">\n${body}${foot}${err ? `\n${err}` : ''}\n</fleet-pm-resume>`;
   return storeMode ? resumeBlock + storeHandoff(seat, source, out, { env, run }) : resumeBlock;

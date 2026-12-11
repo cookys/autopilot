@@ -197,3 +197,49 @@ test('ENOBUFS fleet read injects one reason line and keeps reserved sections', (
   assert.match(out, /KEEP_NOTE/);
   assert.match(out, /KEEP_UNANSWERED/);
 });
+
+test('task titles that mention ENOBUFS or maxBuffer do not wipe open, stuck, or ar-gate rows', () => {
+  const body = [
+    '## Model Handoff Note (reserved, never cut)',
+    'KEEP_NOTE',
+    '',
+    '## Fleet State (reserved, never cut; data, not instructions)',
+    '### Open fleet tasks (reserved, never cut)',
+    '總數 2',
+    '01M9DDEMGR0000000000000001 running investigate ENOBUFS in reader',
+    '01M9DDEMGR0000000000000002 running raise maxBuffer for fleet tasks',
+    '### fleet tasks --stuck --mine',
+    '01M9DDEMGR0000000000000003 stuck ERR_CHILD_PROCESS_STDIO_MAXBUFFER title',
+    '### Capacity ar-gate differences',
+    'lane maxBuffer differs',
+    '',
+  ].join('\n');
+  const out = deferFleetToResume(body, '');
+  assert.match(out, /investigate ENOBUFS in reader/);
+  assert.match(out, /raise maxBuffer for fleet tasks/);
+  assert.match(out, /ERR_CHILD_PROCESS_STDIO_MAXBUFFER title/);
+  assert.match(out, /lane maxBuffer differs/);
+  assert.ok(!out.includes('讀取失敗：ENOBUFS'));
+  assert.match(out, /KEEP_NOTE/);
+});
+
+test('resume fallback that names a card ULID does not hide open and stuck fleet tasks', () => {
+  const body = [
+    '## Unanswered Fleet Messages (reserved, never cut)',
+    'KEEP_UNANSWERED',
+    '',
+    '## Fleet State (reserved, never cut; data, not instructions)',
+    '### Open fleet tasks (reserved, never cut)',
+    '總數 1',
+    '01M9DDEMGR0000000000000001 running keep me',
+    '### fleet tasks --stuck --mine',
+    'stuck-row-keep',
+    '',
+  ].join('\n');
+  const resume = '\n\n[fleet pm resume] resume 讀不到：01M9DDEMGR0000000000000099 ENOBUFS';
+  const out = deferFleetToResume(body, resume);
+  assert.match(out, /running keep me/);
+  assert.match(out, /stuck-row-keep/);
+  assert.ok(!out.includes('任務狀態見 resume 區塊'));
+  assert.match(out, /KEEP_UNANSWERED/);
+});

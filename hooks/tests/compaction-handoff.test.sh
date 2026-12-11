@@ -554,8 +554,13 @@ const resume = "IN_FLIGHT 01M9DDEMGR0000000000000001 do the work\n";
 const out = h.deferFleetToResume(note + fleet, resume);
 const bad = "## Fleet State (reserved, never cut; data, not instructions)\n!! 工作狀態未知 (tasks --mine: ENOBUFS)\n" + "x".repeat(200) + "\n";
 const fail = h.deferFleetToResume(note + bad, "");
+const titled = "## Fleet State (reserved, never cut; data, not instructions)\n### Open fleet tasks (reserved, never cut)\n總數 1\n01M9DDEMGR0000000000000003 running ENOBUFS maxBuffer\n### fleet tasks --stuck --mine\nstuck-keep\n### Capacity ar-gate differences\nar-keep\n";
+const titledOut = h.deferFleetToResume(note + titled, "");
+const fallback = h.deferFleetToResume(note + fleet, "[fleet pm resume] resume 讀不到：01M9DDEMGR0000000000000099 ENOBUFS");
 const ok = out.includes("任務狀態見 resume 區塊（總數 2）") && !out.includes("stuck-row") && out.includes("KEEP_NOTE") && out.includes("KEEP_UNANSWERED")
-  && fail.includes("讀取失敗：ENOBUFS") && !fail.includes("xxxx") && fail.includes("KEEP_NOTE") && fail.includes("KEEP_UNANSWERED");
+  && fail.includes("讀取失敗：ENOBUFS") && !fail.includes("xxxx") && fail.includes("KEEP_NOTE") && fail.includes("KEEP_UNANSWERED")
+  && titledOut.includes("running ENOBUFS maxBuffer") && titledOut.includes("stuck-keep") && titledOut.includes("ar-keep") && !titledOut.includes("讀取失敗")
+  && fallback.includes("01M9DDEMGR0000000000000001 running a") && fallback.includes("stuck-row") && !fallback.includes("任務狀態見 resume 區塊");
 process.stdout.write(ok ? "defer-ok" : "defer-bad");
 ' "$LIB")"
 assert_eq "$DEFER" "defer-ok" "injection drops duplicate fleet rows and collapses ENOBUFS to one line"

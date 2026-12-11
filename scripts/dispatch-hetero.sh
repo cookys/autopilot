@@ -2719,9 +2719,26 @@ die_precondition() {
   [ -n "${DISPATCH_RUN_ID:-}" ] && run_id_json="\"$(_flat_json_escape "$DISPATCH_RUN_ID")\""
   local duplex_json="null"
   [ "${IS_PI:-0}" -eq 1 ] && duplex_json="\"rpc\""
+  local _dp_ft="null"
+  if declare -F dispatch_fleet_task_json >/dev/null 2>&1; then
+    _dp_ft="$(dispatch_fleet_task_json "${PROMPT_FILE:-}" 2>/dev/null || printf 'null')"
+    case "$_dp_ft" in null|\"*\") ;; *) _dp_ft=null ;; esac
+  fi
+  local _dp_dir="${XDG_RUNTIME_DIR:-/tmp}/autopilot"
+  mkdir -p "$_dp_dir" 2>/dev/null && chmod 700 "$_dp_dir" 2>/dev/null || true
+  node -e '
+const fs = require("fs");
+let gateName = () => "other";
+try { gateName = require(process.argv[1]).gateName; } catch {}
+const msg = process.argv[2] || "";
+let fleet = null;
+try { const v = JSON.parse(process.argv[3]); if (typeof v === "string" && v) fleet = v; } catch {}
+const row = { ts: new Date().toISOString(), script: process.argv[4], reason: msg.slice(0, 200), gate: gateName(msg), fleet_task: fleet, runner: process.argv[5] || null, model: process.argv[6] || null };
+try { fs.appendFileSync(process.argv[7], JSON.stringify(row) + "\n"); } catch {}
+' "$SELF_DIR/lib/dispatch-gate-names.js" "$1" "$_dp_ft" "dispatch-hetero" "$runner" "${MODEL:-}" "$_dp_dir/dispatch-refusals.jsonl" >/dev/null 2>&1 || true
   hetero_log_fallback "precondition_failed"
-  printf '{ "status": "precondition_failed", "runner": "%s", "model": "%s", "branch": "%s", "base": "%s", "commit": null, "files_changed": 0, "insertions": 0, "deletions": 0, "worktree": null, "agent_log": null, "error": "%s", "dispatcher_called": false, "model_calls": 0, "mutation_attempts": 0, "gate_attempts": 0, "resources_created": 0, "zero_diff_receipt_digest": null, "skill_mode_effective": "%s", "skills_injected": %s, "run_id": %s, "duplex": %s, "retention_lease": null, "usage": null, "num_turns": null%s }\n' \
-    "$runner" "$(_flat_json_escape "$MODEL")" "$(_flat_json_escape "$BRANCH")" "$(_flat_json_escape "$BASE")" "$(_flat_json_escape "$1")" \
+  printf '{ "status": "precondition_failed", "fleet_task": %s, "runner": "%s", "model": "%s", "branch": "%s", "base": "%s", "commit": null, "files_changed": 0, "insertions": 0, "deletions": 0, "worktree": null, "agent_log": null, "error": "%s", "dispatcher_called": false, "model_calls": 0, "mutation_attempts": 0, "gate_attempts": 0, "resources_created": 0, "zero_diff_receipt_digest": null, "skill_mode_effective": "%s", "skills_injected": %s, "run_id": %s, "duplex": %s, "retention_lease": null, "usage": null, "num_turns": null%s }\n' \
+    "$_dp_ft" "$runner" "$(_flat_json_escape "$MODEL")" "$(_flat_json_escape "$BRANCH")" "$(_flat_json_escape "$BASE")" "$(_flat_json_escape "$1")" \
     "$EFFECTIVE_SKILL_MODE" "$SKILLS_INJECTED_JSON" "$run_id_json" "$duplex_json" "$(fell_back_json_suffix)"
   exit 2
 }

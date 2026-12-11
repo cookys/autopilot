@@ -97,8 +97,9 @@ assert_one_call() {
     if (row[row.indexOf("--phase") + 1] !== "實作") process.exit(1);
     if (row[row.indexOf("--task") + 1] !== task) process.exit(1);
     if (row[row.indexOf("--engine") + 1] !== "cc-shim/mini") process.exit(1);
+    if (!row.includes("--event")) { console.error("no event flag"); process.exit(1); }
     const ev = row[row.indexOf("--event") + 1] || "";
-    if (!ev) { console.error("no event"); process.exit(1); }
+    if (!ev || ev.startsWith("--")) { console.error("no event"); process.exit(1); }
     const detail = row[row.indexOf("--detail") + 1] || "";
     if (!detail.startsWith("/")) { console.error("detail", detail); process.exit(1); }
   ' "$ARGS" "$mode" "$kind" "$TASK_ID" || fail "$label argv"

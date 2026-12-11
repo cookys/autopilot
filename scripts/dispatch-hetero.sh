@@ -501,6 +501,9 @@
 set -uo pipefail
 # Later stages point fd 2 at the worker log. Failure-line notices stay on the original stderr.
 exec {HETERO_ORIG_STDERR}>&2
+# The dup is not FD_CLOEXEC. Export the number so a setsid child can close it;
+# re-exec sites close it themselves before exec so the next process does not inherit it.
+export HETERO_ORIG_STDERR
 
 # Full original argv, before any shift. Bench-window re-exec rebuilds the next
 # engine's command from this (prompt, branch, timeout). Cloud re-exec reads it too.
@@ -639,6 +642,7 @@ process.stdin.on("end", () => {
       [ -n "$next_ep" ] && bw_args+=(--endpoint "$next_ep")
       unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN ENDPOINT
       export AUTOPILOT_LOCAL_FIRST=0
+      [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-
       exec "$0" "${bw_args[@]}" < /dev/null
       echo "bench-window: no next engine after ${maxs}s (${from}); exec of ${to} failed" >&2
       return 75
@@ -3444,6 +3448,7 @@ process.stdout.write(JSON.stringify({
   export AUTOPILOT_HETERO_FELL_BACK=1
   export AUTOPILOT_HETERO_FELL_BACK_JSON="$FELL_BACK_JSON"
   printf 'actual_engine: %s/%s (requested %s/%s; reason %s)\n' "$runner" "$engine" "$cur_runner" "${MODEL:-}" "${PROBE_CLASS:-engine_unavailable}"
+  [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-
   exec "$0" "${args[@]}" < /dev/null
   return 1
 }
@@ -3514,6 +3519,7 @@ NODE
   export AUTOPILOT_LOCAL_FALLBACK_PRESET='{"reason":"no_free_slot","detail":"busy_at_run"}'
   release_local_lease || true
   printf 'actual_engine: grok/grok-4.7 (requested %s/%s; reason no_free_slot)\n' "$(current_runner_name)" "${MODEL:-}"
+  [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-
   exec "$0" "${args[@]}" < /dev/null
   return 1
 }
@@ -10754,9 +10760,9 @@ dispatch_detached_run() {
   # inside detached_main's shell so the lifetime flock stays held until detached_main exits
   # without leaking into worker subprocesses.
   if [ -n "${WT_LOCK_FD:-}" ]; then
-    setsid bash -c 'IN_DETACHED_CHILD=1; source "$1"; exec {_wt_detached_fd}>&9 && exec 9>&- && WT_LOCK_FD="$_wt_detached_fd"; rm -f "$1"; detached_main' bash "$state_file" 9>&"$WT_LOCK_FD" >/dev/null 2>&1 &
+    setsid bash -c '[ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-; IN_DETACHED_CHILD=1; source "$1"; exec {_wt_detached_fd}>&9 && exec 9>&- && WT_LOCK_FD="$_wt_detached_fd"; rm -f "$1"; detached_main' bash "$state_file" 9>&"$WT_LOCK_FD" >/dev/null 2>&1 &
   else
-    setsid bash -c 'IN_DETACHED_CHILD=1; source "$1"; rm -f "$1"; detached_main' bash "$state_file" >/dev/null 2>&1 &
+    setsid bash -c '[ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-; IN_DETACHED_CHILD=1; source "$1"; rm -f "$1"; detached_main' bash "$state_file" >/dev/null 2>&1 &
   fi
   local child=$!
   # The detached child owns scratch until it has captured and committed the output.

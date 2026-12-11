@@ -5,7 +5,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 
 const {
   toTaipeiIso,
@@ -295,7 +295,14 @@ runTest('3 MB transcript runs under --max-old-space-size=64 in --self and --usag
     }
     fs.closeSync(fd);
 
-    const env = { ...process.env, HOME: tmpDir, WASTED_TURNS_MAX_CHUNK: '1024' };
+    const env = {
+      ...process.env,
+      HOME: tmpDir,
+      WASTED_TURNS_MAX_CHUNK: '1024',
+      // Keep this case on the normal-account path even when the runner is listed.
+      AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: 'not-this-runner',
+      AUTOPILOT_SEAT_DECL: '',
+    };
     const selfOut = execFileSync(
       process.execPath,
       ['--max-old-space-size=64', CLI_PATH, '--self', '--transcript', filePath, '--now', nowIso],
@@ -313,6 +320,204 @@ runTest('3 MB transcript runs under --max-old-space-size=64 in --self and --usag
     const usageParsed = JSON.parse(usageOut);
     assert.strictEqual(usageParsed.mode, 'usage-only');
     assert.ok(usageParsed.turns_total > 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+const MARKER = 'FIXTURE_MARKER_WT_9F3C';
+
+function seatDeclTsv(seat, operatorOnly) {
+  const { COLUMNS } = require('./lib/seat-decl.js');
+  const cells = {
+    seat,
+    host: os.hostname(),
+    os_account: 'seat-user',
+    harness: 'claude',
+    project_dir: '-',
+    operator_only: operatorOnly ? 'yes' : 'no',
+  };
+  return `${COLUMNS.map((c) => (cells[c] === undefined ? '-' : cells[c])).join('\t')}\n`;
+}
+
+function runCli(args, env, cwd) {
+  return spawnSync(process.execPath, [CLI_PATH, ...args], {
+    cwd,
+    env,
+    encoding: 'utf8',
+    timeout: 10000,
+  });
+}
+
+runTest('--self refuses an operator account with exit 4 and one refuse-log JSON line', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wt-op-acct-'));
+  try {
+    const leak = path.join(tmpDir, '.claude', 'projects', 'anywhere', 'leak.jsonl');
+    fs.mkdirSync(path.dirname(leak), { recursive: true });
+    fs.writeFileSync(leak, `${JSON.stringify({
+      type: 'user',
+      message: { content: [{ type: 'tool_result', content: MARKER }] },
+    })}\n`);
+    const logPath = path.join(tmpDir, 'refuse.log');
+    const account = os.userInfo().username;
+    const res = runCli(
+      ['--self', '--seat', 'plain-seat', '--refuse-log', logPath, '--transcript', leak],
+      {
+        ...process.env,
+        HOME: tmpDir,
+        AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: `${account}:other`,
+        AUTOPILOT_SEAT_DECL: '',
+      },
+      tmpDir,
+    );
+    assert.strictEqual(res.status, 4);
+    const line = `wasted-turns: refused account=${account} reason=operator_account`;
+    assert.strictEqual(res.stderr.trim(), line);
+    assert.ok(!res.stdout.includes(MARKER));
+    assert.ok(!res.stderr.includes(MARKER));
+    const logged = fs.readFileSync(logPath, 'utf8').trim().split('\n');
+    assert.strictEqual(logged.length, 1);
+    assert.strictEqual(JSON.parse(logged[0]), line);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+runTest('--self refuses an operator_only seat with exit 4', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wt-op-seat-'));
+  try {
+    const decl = path.join(tmpDir, 'seat-decl.tsv');
+    fs.writeFileSync(decl, seatDeclTsv('ops-seat', true));
+    const logPath = path.join(tmpDir, 'refuse.log');
+    const account = os.userInfo().username;
+    const res = runCli(
+      ['--self', '--seat', 'ops-seat', '--seat-decl', decl, '--refuse-log', logPath],
+      {
+        ...process.env,
+        HOME: tmpDir,
+        AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: 'not-this-runner',
+      },
+      tmpDir,
+    );
+    assert.strictEqual(res.status, 4);
+    const line = `wasted-turns: refused account=${account} reason=operator_only_seat`;
+    assert.strictEqual(res.stderr.trim(), line);
+    assert.strictEqual(JSON.parse(fs.readFileSync(logPath, 'utf8')), line);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+runTest('--self on a normal account counts the fixture and omits tool text', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wt-normal-'));
+  try {
+    const transcript = path.join(tmpDir, 'one.jsonl');
+    fs.writeFileSync(transcript, `${JSON.stringify({
+      type: 'assistant',
+      timestamp: '2026-11-22T09:00:00Z',
+      message: {
+        id: 'n1',
+        usage: { input_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        content: [{ type: 'tool_use', id: 'tu1', name: 'Bash', input: { command: 'echo ok' } }],
+      },
+    })}\n${JSON.stringify({
+      type: 'user',
+      message: { content: [{ type: 'tool_result', tool_use_id: 'tu1', content: MARKER, is_error: false }] },
+    })}\n`);
+    const decl = path.join(tmpDir, 'seat-decl.tsv');
+    fs.writeFileSync(decl, seatDeclTsv('plain-seat', false));
+    const res = runCli(
+      ['--self', '--seat', 'plain-seat', '--seat-decl', decl, '--transcript', transcript, '--now', '2026-11-22T10:00:00Z'],
+      {
+        ...process.env,
+        HOME: tmpDir,
+        AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: 'not-this-runner',
+      },
+      tmpDir,
+    );
+    assert.strictEqual(res.status, 0, res.stderr);
+    assert.ok(!res.stdout.includes(MARKER));
+    assert.ok(!res.stderr.includes(MARKER));
+    const parsed = JSON.parse(res.stdout);
+    assert.strictEqual(parsed.mode, 'self');
+    assert.strictEqual(parsed.turns_total, 1);
+    assert.ok(parsed.window.from.endsWith('+08:00'));
+    assert.ok(parsed.window.to.endsWith('+08:00'));
+    assert.ok(!JSON.stringify(parsed).includes('tool_use'));
+    assert.ok(!JSON.stringify(parsed).includes('tool_result'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+runTest('--self scans only this seat project directory', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wt-scope-'));
+  try {
+    const project = path.join(tmpDir, 'this-seat');
+    fs.mkdirSync(project, { recursive: true });
+    const slug = path.resolve(project).replace(/[^a-zA-Z0-9]/g, '-');
+    const own = path.join(tmpDir, '.claude', 'projects', slug, 'own.jsonl');
+    const other = path.join(tmpDir, '.claude', 'projects', 'other-seat', 'leak.jsonl');
+    fs.mkdirSync(path.dirname(own), { recursive: true });
+    fs.mkdirSync(path.dirname(other), { recursive: true });
+    const turn = JSON.stringify({
+      type: 'assistant',
+      timestamp: '2026-11-22T09:00:00Z',
+      message: {
+        id: 's1',
+        usage: { input_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        content: [{ type: 'tool_use', id: 'st1', name: 'Bash', input: { command: 'echo own' } }],
+      },
+    });
+    fs.writeFileSync(own, `${turn}\n`);
+    fs.writeFileSync(other, `${JSON.stringify({
+      type: 'user',
+      message: { content: [{ type: 'tool_result', content: MARKER }] },
+    })}\n${turn}\n${turn}\n`);
+    const res = runCli(
+      ['--self', '--seat', 'plain-seat', '--now', '2026-11-22T12:00:00Z', '--window', '3650'],
+      {
+        ...process.env,
+        HOME: tmpDir,
+        CLAUDE_PROJECT_DIR: project,
+        AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: 'not-this-runner',
+        AUTOPILOT_SEAT_DECL: '',
+        CLAUDE_CODE_SESSION_ID: '',
+      },
+      tmpDir,
+    );
+    assert.strictEqual(res.status, 0, res.stderr);
+    assert.ok(!res.stdout.includes(MARKER));
+    const parsed = JSON.parse(res.stdout);
+    assert.strictEqual(parsed.turns_total, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+runTest('--aggregate still runs for an operator account', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wt-agg-op-'));
+  try {
+    fs.writeFileSync(path.join(tmpDir, 'a.json'), JSON.stringify({
+      schema: 'autopilot.wasted-turns/1',
+      seat: 'seat-a',
+      mode: 'self',
+      turns_total: 10,
+      whiff_turns: 1,
+      whiff_per_100: 10,
+      whiff: {},
+    }));
+    const res = runCli(
+      ['--aggregate', tmpDir],
+      {
+        ...process.env,
+        HOME: tmpDir,
+        AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*',
+      },
+      tmpDir,
+    );
+    assert.strictEqual(res.status, 0, res.stderr);
+    assert.strictEqual(JSON.parse(res.stdout).schema, 'autopilot.wasted-turns.rank/1');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

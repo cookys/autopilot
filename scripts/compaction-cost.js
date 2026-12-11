@@ -2,13 +2,13 @@
 'use strict';
 
 // compaction-cost.js — Measure post-compaction input-token cost delta across *.jsonl transcripts.
-// Usage: node scripts/compaction-cost.js --dir <transcripts dir> [--json] [--recursive]
+// Usage: node scripts/compaction-cost.js --dir <transcripts dir> [--json] [--recursive] [--curve]
 
 const fs = require('fs');
 const path = require('path');
 
 function parseArgs(argv) {
-  const args = { dir: null, json: false, recursive: false };
+  const args = { dir: null, json: false, recursive: false, curve: false };
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--dir' && i + 1 < argv.length) {
@@ -17,8 +17,10 @@ function parseArgs(argv) {
       args.json = true;
     } else if (a === '--recursive') {
       args.recursive = true;
+    } else if (a === '--curve') {
+      args.curve = true;
     } else if (a === '--help' || a === '-h') {
-      console.log('Usage: node scripts/compaction-cost.js --dir <transcripts dir> [--json] [--recursive]');
+      console.log('Usage: node scripts/compaction-cost.js --dir <transcripts dir> [--json] [--recursive] [--curve]');
       process.exit(0);
     } else {
       console.error(`Unknown argument: ${a}`);
@@ -128,64 +130,122 @@ function analyzeFile(filePath) {
 
   const eventCosts = [];
   let skipped = 0;
+  const syntheticSeen = new Set();
+
+  // "<synthetic>" is not a turn and does not consume one of the 5 slots.
+  function collectSide(start, step) {
+    const turns = [];
+    for (let j = start; j >= 0 && j < records.length && turns.length < 5; j += step) {
+      const rec = records[j];
+      if (rec.type === 'system' && rec.subtype === 'compact_boundary') break;
+      if (rec.type === 'assistant' && rec.model === '<synthetic>') {
+        syntheticSeen.add(j);
+        continue;
+      }
+      if (rec.type === 'assistant' && rec.usage) turns.push(rec);
+    }
+    return turns;
+  }
 
   for (let i = 0; i < records.length; i++) {
     const rec = records[i];
     if (rec.type !== 'system' || rec.subtype !== 'compact_boundary') continue;
 
-    const before = [];
-    for (let j = i - 1; j >= 0 && before.length < 5; j--) {
-      const prev = records[j];
-      if (prev.type === 'system' && prev.subtype === 'compact_boundary') break;
-      if (prev.type === 'assistant' && prev.usage) {
-        before.push(prev);
-      }
-    }
-
-    const after = [];
-    for (let j = i + 1; j < records.length && after.length < 5; j++) {
-      const next = records[j];
-      if (next.type === 'system' && next.subtype === 'compact_boundary') break;
-      if (next.type === 'assistant' && next.usage) {
-        after.push(next);
-      }
-    }
+    const before = collectSide(i - 1, -1);
+    const after = collectSide(i + 1, 1);
 
     if (before.length < 5 || after.length < 5) {
       skipped++;
       continue;
     }
 
-    const beforeSum = before.reduce((acc, r) => acc + inputSideTokens(r.usage), 0);
-    const afterSum = after.reduce((acc, r) => acc + inputSideTokens(r.usage), 0);
+    const beforeInputs = before.map((r) => inputSideTokens(r.usage));
+    const afterInputs = after.map((r) => inputSideTokens(r.usage));
+    const beforeSum = beforeInputs.reduce((acc, n) => acc + n, 0);
+    const afterSum = afterInputs.reduce((acc, n) => acc + n, 0);
+    // before[0] is the turn nearest the boundary (scan walks toward it).
+    const growth = Math.max(0, (beforeInputs[0] - beforeInputs[beforeInputs.length - 1]) / 4);
     const model = after[0].model || 'unknown';
-    eventCosts.push({ cost: afterSum - beforeSum, model });
+    eventCosts.push({
+      cost: afterSum - beforeSum,
+      model,
+      preSize: beforeSum / beforeInputs.length,
+      postBase: afterSum / afterInputs.length,
+      growth,
+    });
   }
 
-  return { eventCosts, skipped };
+  return { eventCosts, skipped, syntheticExcluded: syntheticSeen.size };
+}
+
+// One compaction cycle: mean input across the climb from postBase B up to threshold T,
+// plus the compaction turn (~T) spread over (T-B)/g turns. Undefined for T<=B.
+function perTurnCost(T, B, g) {
+  return (B + T) / 2 + (g * T) / (T - B);
+}
+
+function buildCurve(B, g) {
+  if (!(typeof g === 'number' && g > 0) || typeof B !== 'number') {
+    return { curve: null, note: 'insufficient_growth' };
+  }
+  const curve = [];
+  for (let T = 150000; T <= 450000; T += 10000) {
+    if (T <= B) continue;
+    curve.push({ T, perTurn: perTurnCost(T, B, g) });
+  }
+  if (curve.length === 0) return { curve: null, note: 'insufficient_growth' };
+  let minIdx = 0;
+  for (let i = 1; i < curve.length; i++) {
+    if (curve[i].perTurn < curve[minIdx].perTurn) minIdx = i;
+  }
+  const minPerTurn = curve[minIdx].perTurn;
+  const limit = minPerTurn * 1.05;
+  let from = minIdx;
+  let to = minIdx;
+  while (from > 0 && curve[from - 1].perTurn <= limit) from--;
+  while (to + 1 < curve.length && curve[to + 1].perTurn <= limit) to++;
+  const left = perTurnCost(283000, B, g);
+  const right = perTurnCost(400000, B, g);
+  const gap283to400 = Math.abs(right - left) / Math.min(left, right);
+  return {
+    curve,
+    minT: curve[minIdx].T,
+    minPerTurn,
+    flat: { from: curve[from].T, to: curve[to].T },
+    gap283to400,
+    verdict: gap283to400 < 0.05 ? '差不多，維持現值' : '有差',
+  };
 }
 
 function summarize(dir, recursive) {
   const files = collectJsonlFiles(dir, recursive);
   const allCosts = [];
+  const preSizes = [];
+  const postBases = [];
+  const growths = [];
   const byModelCosts = new Map();
   let skipped = 0;
+  let syntheticExcluded = 0;
 
   for (const f of files) {
     const res = analyzeFile(f);
     skipped += res.skipped;
+    syntheticExcluded += res.syntheticExcluded;
     for (const ev of res.eventCosts) {
       allCosts.push(ev.cost);
+      preSizes.push(ev.preSize);
+      postBases.push(ev.postBase);
+      growths.push(ev.growth);
       if (!byModelCosts.has(ev.model)) byModelCosts.set(ev.model, []);
       byModelCosts.get(ev.model).push(ev.cost);
     }
   }
 
   const sorted = allCosts.slice().sort((a, b) => a - b);
+  const sortNum = (xs) => xs.slice().sort((a, b) => a - b);
   const byModel = {};
   for (const [model, costs] of Array.from(byModelCosts.entries()).sort((a, b) => a[0].localeCompare(b[0]))) {
-    const s = costs.slice().sort((a, b) => a - b);
-    byModel[model] = quantile(s, 0.5);
+    byModel[model] = quantile(sortNum(costs), 0.5);
   }
 
   return {
@@ -195,6 +255,10 @@ function summarize(dir, recursive) {
     p25: quantile(sorted, 0.25),
     p75: quantile(sorted, 0.75),
     byModel,
+    preSizeMedian: quantile(sortNum(preSizes), 0.5),
+    postBaseMedian: quantile(sortNum(postBases), 0.5),
+    growthMedian: quantile(sortNum(growths), 0.5),
+    syntheticExcluded,
   };
 }
 
@@ -205,6 +269,7 @@ function main() {
     process.exit(1);
   }
   const summary = summarize(args.dir, args.recursive);
+  if (args.curve) Object.assign(summary, buildCurve(summary.postBaseMedian, summary.growthMedian));
   if (args.json) {
     console.log(JSON.stringify(summary, null, 2));
   } else {
@@ -217,6 +282,21 @@ function main() {
       .map(([m, v]) => `${m}=${v}`)
       .join(', ');
     console.log(`byModel: ${models || 'none'}`);
+    console.log(`preSizeMedian: ${summary.preSizeMedian}`);
+    console.log(`postBaseMedian: ${summary.postBaseMedian}`);
+    console.log(`growthMedian: ${summary.growthMedian}`);
+    console.log(`syntheticExcluded: ${summary.syntheticExcluded}`);
+    if (args.curve) {
+      console.log(`curve: ${summary.curve == null ? 'null' : JSON.stringify(summary.curve)}`);
+      if (summary.note) console.log(`note: ${summary.note}`);
+      if (summary.curve) {
+        console.log(`minT: ${summary.minT}`);
+        console.log(`minPerTurn: ${summary.minPerTurn}`);
+        console.log(`flat: ${summary.flat.from} ${summary.flat.to}`);
+        console.log(`gap283to400: ${summary.gap283to400}`);
+        console.log(`verdict: ${summary.verdict}`);
+      }
+    }
   }
 }
 
@@ -224,4 +304,4 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { summarize, analyzeFile, extractLineFields, quantile };
+module.exports = { summarize, analyzeFile, extractLineFields, quantile, buildCurve, perTurnCost };

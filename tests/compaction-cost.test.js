@@ -209,6 +209,144 @@ try {
   assert.strictEqual(parsedBig.p75, 500);
   assert.deepStrictEqual(parsedBig.byModel, { 'model-a': 500 });
 
+  // Constant windows: preSize 100, postBase values 200/400/160, growth 0.
+  assert.strictEqual(parsed.preSizeMedian, 100);
+  assert.strictEqual(parsed.postBaseMedian, 200);
+  assert.strictEqual(parsed.growthMedian, 0);
+  assert.strictEqual(parsed.syntheticExcluded, 0);
+  assert.strictEqual(Object.hasOwn(parsed, 'curve'), false);
+  assert.ok(resHuman.stdout.includes('preSizeMedian: 100'));
+  assert.ok(resHuman.stdout.includes('postBaseMedian: 200'));
+  assert.ok(resHuman.stdout.includes('growthMedian: 0'));
+  assert.ok(resHuman.stdout.includes('syntheticExcluded: 0'));
+
+  // g = 0 => --curve emits null and names insufficient_growth. No filenames or content.
+  const resFlatZero = spawnSync(process.execPath, [SCRIPT, '--dir', dir1, '--json', '--curve'], { encoding: 'utf8' });
+  assert.strictEqual(resFlatZero.status, 0, `stderr: ${resFlatZero.stderr}`);
+  const zeroCurve = JSON.parse(resFlatZero.stdout);
+  assert.strictEqual(zeroCurve.curve, null);
+  assert.strictEqual(zeroCurve.note, 'insufficient_growth');
+  assert.strictEqual(resFlatZero.stdout.includes(secretSentinel), false);
+  assert.strictEqual(resFlatZero.stdout.includes('a.jsonl'), false);
+
+  // f(T) = (B+T)/2 + g*T/(T-B). Minimum at T* = B + sqrt(2gB), snapped to the 10_000 grid.
+  function perTurnCost(T, B, g) {
+    return (B + T) / 2 + (g * T) / (T - B);
+  }
+  function expectCurve(B, g) {
+    const curve = [];
+    for (let T = 150000; T <= 450000; T += 10000) {
+      if (T <= B) continue;
+      curve.push({ T, perTurn: perTurnCost(T, B, g) });
+    }
+    let minIdx = 0;
+    for (let i = 1; i < curve.length; i++) {
+      if (curve[i].perTurn < curve[minIdx].perTurn) minIdx = i;
+    }
+    const minPerTurn = curve[minIdx].perTurn;
+    const limit = minPerTurn * 1.05;
+    let from = minIdx;
+    let to = minIdx;
+    while (from > 0 && curve[from - 1].perTurn <= limit) from--;
+    while (to + 1 < curve.length && curve[to + 1].perTurn <= limit) to++;
+    const left = perTurnCost(283000, B, g);
+    const right = perTurnCost(400000, B, g);
+    const gap = Math.abs(right - left) / Math.min(left, right);
+    const tStar = B + Math.sqrt(2 * g * B);
+    const nearest = 150000 + Math.round((tStar - 150000) / 10000) * 10000;
+    return {
+      curve,
+      minT: curve[minIdx].T,
+      minPerTurn,
+      flat: { from: curve[from].T, to: curve[to].T },
+      gap283to400: gap,
+      verdict: gap < 0.05 ? '差不多，維持現值' : '有差',
+      nearest,
+    };
+  }
+
+  // Rising toward the boundary so a reversed growth formula clamps to 0.
+  // Chronological pre inputs differ by g; post inputs are B.
+  // "<synthetic>" sits inside both windows and must not take a slot.
+  // A second file has only 4 real pre turns plus one synthetic: that event stays skipped.
+  function ramp(base, step, n) {
+    const values = [];
+    for (let i = 0; i < n; i++) values.push(base + step * i);
+    return values;
+  }
+  function writeCurveDir(name, B, g, withSynthetic) {
+    const dir = path.join(tmp, name);
+    fs.mkdirSync(dir);
+    const pre = ramp(1000, g, 5);
+    const post = Array(5).fill(B);
+    const preLines = pre.map((v) => assistantLine('model-a', v, 0, 0));
+    const postLines = post.map((v) => assistantLine('model-a', v, 0, 0));
+    if (withSynthetic) {
+      preLines.splice(1, 0, assistantLine('<synthetic>', 999999, 0, 0));
+      preLines.splice(5, 0, assistantLine('<synthetic>', 1, 0, 0));
+      postLines.splice(1, 0, assistantLine('<synthetic>', 500000, 0, 0));
+    }
+    fs.writeFileSync(
+      path.join(dir, 'curve.jsonl'),
+      [...preLines, boundaryLine(), ...postLines].join('\n')
+    );
+    if (withSynthetic) {
+      fs.writeFileSync(
+        path.join(dir, 'short.jsonl'),
+        [
+          ...Array(4).fill(assistantLine('model-a', 10, 0, 0)),
+          assistantLine('<synthetic>', 10, 0, 0),
+          boundaryLine(),
+          ...Array(5).fill(assistantLine('model-a', 10, 0, 0)),
+        ].join('\n')
+      );
+    }
+    return dir;
+  }
+
+  // B=80000, g=250000 => T* = 280000 on a grid point; gap(283k, 400k) < 0.05.
+  const flatDir = writeCurveDir('curve-flat', 80000, 250000, true);
+  const flatExpect = expectCurve(80000, 250000);
+  assert.strictEqual(flatExpect.nearest, 280000);
+  assert.strictEqual(flatExpect.verdict, '差不多，維持現值');
+  const resFlat = spawnSync(process.execPath, [SCRIPT, '--dir', flatDir, '--json', '--curve'], { encoding: 'utf8' });
+  assert.strictEqual(resFlat.status, 0, `stderr: ${resFlat.stderr}`);
+  const flat = JSON.parse(resFlat.stdout);
+  assert.strictEqual(flat.events, 1);
+  assert.strictEqual(flat.skipped, 1);
+  assert.strictEqual(flat.syntheticExcluded, 4);
+  assert.strictEqual(flat.preSizeMedian, 501000);
+  assert.strictEqual(flat.postBaseMedian, 80000);
+  assert.strictEqual(flat.growthMedian, 250000);
+  assert.strictEqual(flat.minT, flatExpect.minT);
+  assert.strictEqual(flat.minPerTurn, flatExpect.minPerTurn);
+  assert.deepStrictEqual(flat.flat, flatExpect.flat);
+  assert.strictEqual(flat.gap283to400, flatExpect.gap283to400);
+  assert.strictEqual(flat.verdict, flatExpect.verdict);
+  assert.strictEqual(flat.curve.length, flatExpect.curve.length);
+  assert.strictEqual(flat.curve[0].T, 150000);
+  assert.strictEqual(flat.curve[flat.curve.length - 1].T, 450000);
+  assert.ok(Math.abs(flat.curve.find((p) => p.T === 280000).perTurn - 530000) < 1e-6);
+  assert.strictEqual(resFlat.stdout.includes('curve.jsonl'), false);
+  assert.strictEqual(resFlat.stdout.includes('999999'), false);
+
+  // B=40000, g=245000 => T* = 180000; gap >= 0.05 => 有差.
+  const gapDir = writeCurveDir('curve-gap', 40000, 245000, false);
+  const gapExpect = expectCurve(40000, 245000);
+  assert.strictEqual(gapExpect.nearest, 180000);
+  assert.strictEqual(gapExpect.verdict, '有差');
+  const resGapCurve = spawnSync(process.execPath, [SCRIPT, '--dir', gapDir, '--json', '--curve'], { encoding: 'utf8' });
+  assert.strictEqual(resGapCurve.status, 0, `stderr: ${resGapCurve.stderr}`);
+  const gapCurve = JSON.parse(resGapCurve.stdout);
+  assert.strictEqual(gapCurve.events, 1);
+  assert.strictEqual(gapCurve.syntheticExcluded, 0);
+  assert.strictEqual(gapCurve.postBaseMedian, 40000);
+  assert.strictEqual(gapCurve.growthMedian, 245000);
+  assert.strictEqual(gapCurve.minT, gapExpect.minT);
+  assert.deepStrictEqual(gapCurve.flat, gapExpect.flat);
+  assert.strictEqual(gapCurve.verdict, '有差');
+  assert.ok(gapCurve.gap283to400 >= 0.05);
+
   console.log('PASS: all compaction-cost tests passed');
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });

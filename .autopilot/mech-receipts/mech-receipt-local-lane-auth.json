@@ -1,0 +1,57 @@
+{
+  "plan": "autopilot:project/plans/2026-12-11-local-lane-auth.md@98a57d90fa1a9835ef4de4ec6f30cad036640aa5#local-lane-auth",
+  "plan_base_sha": "98a57d90fa1a9835ef4de4ec6f30cad036640aa5",
+  "trio_artifact": "trio-local-lane-auth.json",
+  "pm_ruling": "01M9JGH3AJTF6TW3VPVYWRJVNK",
+  "note": "PM ruling 01M9JGH3AJTF6TW3VPVYWRJVNK: one single-seat SHIP-AS-IS review (of c3662c7dfc671dfbd477c17ce88037e82d483908) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "local-lane-auth",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "c3662c7dfc671dfbd477c17ce88037e82d483908",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=classifyLocalUnavailable precedence in scripts/lib/local-unavailable-reason.js, mirrored copy in platforms/codex/plugin/scripts/lib/local-unavailable-reason.js, and regression test in hooks/tests/dispatch-hetero-local-lane-auth.test.sh; evidence=both mirrored JS files have identical blob hashes before (71c5b67739) and after (600b679e2a), the added anchored /^5\\d\\d$/.test(status) guard only changes behavior when an explicit 5xx HTTP status coincides with a stale 429 quota line in raw logs without affecting 429 or empty-status paths, and the test invokes REASON_JS with --status 503 against the verified quota-log.txt fixture asserting engine_down; conclusion=correctness, mirror parity, security, and test coverage are satisfied with no in-scope MUST-FIX remaining",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-CSKaJN",
+      "error": null,
+      "usage": {
+        "total_tokens": 5232,
+        "input_tokens": 2841,
+        "output_tokens": 2391,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "cbce3c2f8d8335d50bc3916e7e0c0fbfc4fdd48f7334331f7785646c3df26a9d",
+      "head_sha": "c3662c7dfc671dfbd477c17ce88037e82d483908"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "ce7c0504775483ba50272010875f8abafe35e331",
+      "after": "aada490a0b9bb4ffbea2c3a3fb9b79e1c6e2693f"
+    },
+    {
+      "path": "scripts/lib/cn-model-dispatch-gate.js",
+      "mode": "100644",
+      "before": "b3954aff6af830c33b0ce1a82f2ed2eb7845b596",
+      "after": "1ebf19fbea41ff1587740231798ac58bcabcdbd9"
+    },
+    {
+      "path": "scripts/lib/local-unavailable-reason.js",
+      "mode": "100644",
+      "before": null,
+      "after": "600b679e2a99a4c0b2e9c41c1c9788c670f5d6d9"
+    }
+  ]
+}

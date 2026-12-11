@@ -2,10 +2,10 @@
 
 ## Goal
 
-- End goal: 打造給機隊的好用快速的底層環境，讓 agent 高效率、省 token、省時間、有智慧的系統化持續推進需要的事項。版號照舊走 3.0.0-alpha.N 遞增。
-- Current milestone: 一張 S 級單從派出到合併、上線讀回，中間不靠模型記得叫流程、不靠人催。判準兩個讀數：(a) 走 ticket-run／land-branch 的單，主線從審過到收尾完成的呼叫次數與 token 中位數，低於基準：本席 2026-12-09 至 12-11 共 71 段，呼叫中位數 14 次、token 中位數 465 萬（含快取讀取；量法：本席 session 紀錄裡審查 SHIP-AS-IS 結果之後到刪分支或 worktree prune 之間的工具呼叫與 usage 加總）；(b) 每週已合併的單裡讀回自動結掉的占 80% 以上，sweep 的 needs_human 為 0（audit-readback、repo-residue-sweep）。
-- Not goals now: 開發 repo 重排 P2–P5、白名單匯出工具與 public repo 往後排（不動派工與收尾路徑，對本期兩個讀數沒有貢獻；匯出、改名、轉私有本來就要操作員本人動手）；角色套件往後排（弱模型的需求現在由本機引擎受控派工加審查迴圈承擔，評測證明前不設預設）；升 3.1、hosted CI 維持不做。
-- Source: 操作員在 PM 席親口說（ask a-1d6fdadb），PM 核於單 01M9JRP5TH85W6NATP2DBSAT2N（2026-12-11）。前一版出處：10/31 定稿 addendum C、操作員 d-fb9989dc（2026-11-05）。
+- End goal: 打造給機隊的好用快速的底層環境，讓 agent 高效率、省 token、省時間、有智慧的系統化持續推進需要的事項。
+- Current milestone: 一張 S 級單從派出到合併、上線讀回，中間不靠模型記得叫流程、不靠人催。判準：(a) 走 ticket-run／land-branch 的單，主線從審查 SHIP 到收尾完成的呼叫數與 token 中位數低於基準（本席 12-09～12-11 共 71 段：14 次、465 萬含快取讀取，量法見單 01M9JRP5TH85W6NATP2DBSAT2N）；(b) 每週已合併的單讀回自動結掉 ≥80%，repo-residue-sweep 的 needs_human 為 0。
+- Not goals now: 重排 P2–P5、白名單匯出與 public repo、角色套件往後排（不動派工與收尾路徑，理由見同單）；升 3.1、hosted CI 不做。
+- Source: 操作員在 PM 席親口說（ask a-1d6fdadb），PM 核於單 01M9JRP5TH85W6NATP2DBSAT2N（2026-12-11）。
 
 ## This repo is yours
 

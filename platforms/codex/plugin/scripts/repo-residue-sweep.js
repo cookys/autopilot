@@ -22,15 +22,17 @@
 //   worktree: live | busy | missing-dir | dirty | clean-integrated | clean-unintegrated   (busy = a process uses it: cwd, exe or a mapped file inside, or /proc unreadable; never removable)
 //     live      — `.autopilot-worktree.lock` is held (a rail is running in it): never touched
 //     dirty     — any `git status --porcelain` line (staged, unstaged, untracked)
-//     integrated— the worktree's HEAD is an ancestor of --integration-ref (default: the main
-//                 checkout's HEAD), or every non-merge commit in integration..HEAD has the
-//                 same stable patch-id as a distinct commit on that ref. git cherry is only a
-//                 set check (all '-' is not enough); each target sha is used once. A partial
-//                 match, a merge in the range, or an empty non-ancestor range is not integrated.
+//     integrated— the worktree's HEAD is integrated into --integration-ref (default: the main
+//                 checkout's HEAD), by scripts/lib/merged-status.js's isMerged: an ancestor, or every
+//                 commit patch-equivalent on that ref (a cherry-pick re-land or a squash re-land), and
+//                 for a patch-equal answer the commit is named by some ref. Then this script's own
+//                 addition: a change the target later REVERTED is not integrated (the reverse-apply tip
+//                 check), because reap deletes on integrated === true.
 //                 Rows with integrated true carry integrated_by "ancestor"|"patch_id"; patch_id
-//                 rows also carry patch_id_matches [{branch, target}] one per branch commit.
+//                 rows also carry patch_id_matches [{branch, target}] one per branch commit — a report
+//                 field, empty when the pairing cannot be drawn (a squash re-land has nothing to pair).
 //   branch:   checked-out | integrated | unintegrated  (+ ahead count, last commit date;
-//             integrated uses the same ancestor-or-patch-id rule, with integrated_by)
+//             integrated uses the same rule, with integrated_by)
 //
 // PRESERVE: for a dirty worktree, write <out>/<name>/{staged.patch,unstaged.patch,
 // untracked.tar,manifest.json}. A patch is VERIFIED by `git apply --check` against the
@@ -166,6 +168,10 @@ const {
   findLivePids,
   logWorktreeRemoval,
 } = require('./lib/worktree-removal-log');
+// The merged judgement is shared: scripts/lib/merged-status.js's isMerged. This script keeps only the
+// reporting on top of it (which branch commit matched which target) and the one check the module
+// documents it does not own: the reverse-apply revert check at the tip.
+const mergedStatus = require('./lib/merged-status.js');
 
 // An `unknown` seat subtree (campaign not found in the readable journal generations) may still
 // belong to a parked, resumable campaign whose rows rotated out; no lock proves nothing about it.
@@ -314,56 +320,76 @@ function stablePatchId(repo, sha) {
   return pid.stdout.split(/\s+/)[0] || null;
 }
 
-// One judge for worktrees, branches and close-session.
+// One judge for worktrees, branches and close-session, on top of the shared verdict.
 // { integrated:true, basis:'ancestor' }
 // { integrated:true, basis:'patch_id', matches:[{branch, target}] }
 // { integrated:false } when the ref is known not to qualify
-// null when git could not run (same unverifiable outcome as a failed merge-base)
+// null when the answer is unverifiable (the shared verdict's 'unknown')
+//
+// The verdict is scripts/lib/merged-status.js's isMerged: ancestry, or every commit patch-equivalent on
+// the target (cherry-pick re-land or squash re-land), and for a patch-equal verdict the commit is named
+// by some ref, so an unreachable twin of the target's tree is not "landed". This script keeps only the
+// one thing that module documents it deliberately does NOT decide (its header, "What this module
+// deliberately does NOT decide") and that this caller needs: whether the change was later REVERTED. A
+// cherry-pick the target then reverted still patch-matches, so the library answers merged, while the
+// branch's net diff no longer applies in reverse onto the target's tip — how changePresentAtTip sees it.
+// That check is the only thing here allowed to turn the shared merged into unintegrated, and it is a
+// guard because reap deletes on merged === true.
+// The per-commit accounting is NOT such a guard: a squash re-land has N branch commits against one
+// target commit, so there is nothing to pair, and an empty report must not read as "not landed".
 function isIntegrated(repo, ref, integrationSha) {
-  const anc = isAncestor(repo, ref, integrationSha);
-  if (anc === null) return null;
-  if (anc === true) return { integrated: true, basis: 'ancestor' };
-  const merges = git(repo, ['rev-list', '--merges', `${integrationSha}..${ref}`]);
-  if (!merges.ok) return null;
-  if (merges.out.trim()) return { integrated: false };
-  // git cherry is only a set check and is not sufficient on its own: a later branch
-  // commit can share a patch-id with an earlier one, and cherry still prints '-' for both.
-  // Binary content differences are blocked by git cherry (a text patch-id only sees
-  // "Binary files differ"), so nobody should remove the cherry check later.
+  const verdict = mergedStatus.isMerged(repo, ref, integrationSha);
+  if (verdict.how === 'unknown') return null; // git could not answer: the unverifiable outcome
+  if (!verdict.merged) return { integrated: false };
+  if (verdict.how === 'ancestor') return { integrated: true, basis: 'ancestor' };
+  const mb = git(repo, ['merge-base', integrationSha, ref]);
+  // Unreadable merge-base: no tip check possible, so the shared verdict stands rather than becoming
+  // unverifiable — the library already answered, and git could answer for it.
+  if (mb.status === 0 && mb.out.trim()) {
+    const present = changePresentAtTip(repo, mb.out.trim(), ref, integrationSha);
+    if (present === false) return { integrated: false }; // reverted at the tip
+  }
+  return { integrated: true, basis: 'patch_id', matches: patchMatches(repo, ref, integrationSha) };
+}
+
+// The per-commit accounting for a patch-equivalent verdict: [{branch, target}], one entry per branch
+// commit whose patch-id pairs with a target commit, each target commit spent at most once.
+// [] when the pairing cannot be drawn — a squash re-land (N branch commits, one target commit), an
+// empty cherry range, or an unreadable range. Reporting only: the verdict is already decided.
+function patchMatches(repo, ref, integrationSha) {
+  const mb = git(repo, ['merge-base', integrationSha, ref]);
+  // Exit 1 is "no common ancestor"; any other failure is unverifiable. Either way the verdict stands.
+  if (mb.status !== 0 || !mb.out.trim()) return [];
+  // git cherry is only a set check and is not sufficient on its own: a later branch commit can share a
+  // patch-id with an earlier one, and cherry still prints '-' for both. Binary content differences are
+  // blocked by git cherry (a text patch-id only sees "Binary files differ"), so nobody should remove the
+  // cherry check later.
   const cherry = git(repo, ['cherry', integrationSha, ref]);
-  if (!cherry.ok) return null;
+  if (!cherry.ok) return [];
   const lines = cherry.out ? cherry.out.split('\n').filter(Boolean) : [];
-  // Empty range that is not an ancestor: nothing to equate, so not integrated.
-  if (lines.length === 0) return { integrated: false };
+  if (lines.length === 0) return []; // nothing to account for
   const branchShas = [];
   for (const line of lines) {
     const m = /^([+-]) ([0-9a-f]{7,64})\b/.exec(line);
-    if (!m) return null;
-    if (m[1] !== '-') return { integrated: false };
+    if (!m) return [];
+    if (m[1] !== '-') return []; // a commit the target does not carry: no pairing to report
     branchShas.push(m[2]);
   }
-  const mb = git(repo, ['merge-base', integrationSha, ref]);
-  // Exit 1 is "no common ancestor" and is a known miss. Any other failure is unverifiable.
-  if (mb.status !== 0) return mb.status === 1 ? { integrated: false } : null;
-  if (!mb.out.trim()) return { integrated: false };
   const upstream = patchIdMap(repo, `${mb.out.trim()}..${integrationSha}`);
-  if (upstream === null) return null;
+  if (upstream === null) return [];
   // Per-call copies. The cache is shared across refs and must not be mutated.
   const remaining = new Map();
   for (const [id, shas] of upstream) remaining.set(id, shas.slice());
   const matches = [];
   for (const sha of branchShas) {
     const full = git(repo, ['rev-parse', '--verify', `${sha}^{commit}`]);
-    if (!full.ok) return null;
+    if (!full.ok) return [];
     const id = stablePatchId(repo, full.out.trim());
     const pool = id ? remaining.get(id) : null;
-    if (!pool || pool.length === 0) return { integrated: false };
+    if (!pool || pool.length === 0) return [];
     matches.push({ branch: full.out.trim(), target: pool.shift() });
   }
-  const present = changePresentAtTip(repo, mb.out.trim(), ref, integrationSha);
-  if (present === null) return null;
-  if (!present) return { integrated: false };
-  return { integrated: true, basis: 'patch_id', matches };
+  return matches;
 }
 
 // True when the branch's net change (base..ref) is still in the integration tip, i.e. a
@@ -1637,6 +1663,12 @@ function main() {
   // local tip is an ancestor of its already-fetched upstream, measure against the upstream: a strict
   // superset, so every HEAD that was integrated stays integrated and the only new "integrated" ones are
   // real ancestors of a ref. No fetch. An explicit --integration-ref is taken literally.
+  // NOT scripts/lib/merged-status.js's integrationTarget, which is deliberately not used here: that one
+  // answers "which BRANCH does this repo integrate into" (origin/HEAD, else develop, else main) and returns
+  // a NAME. This one answers "which COMMIT is the baseline for this run", starting at the main checkout's
+  // HEAD and widening to its remote-tracking tip when the local branch is stale. The library cannot answer
+  // it — it has no notion of HEAD or of an upstream ahead of the local branch, and substituting it would
+  // measure a stale develop and report `develop` instead of the upstream (BL-0127).
   let reportedRef = integrationRef; // the ref integration_sha was actually resolved from (BL-0127)
   if (!o.integrationRef) {
     // Only a remote-tracking upstream widens: a LOCAL branch as upstream (set-upstream-to=hands/x) would

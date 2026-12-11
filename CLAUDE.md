@@ -2,10 +2,10 @@
 
 ## Goal
 
-- End goal: 3.0.0 這條線（開發中版號 3.0.0-alpha.N 遞增；3.0.0 正式版即操作員說的「3.0.0.0 大版」）：開發 repo 照 10/31 定稿完整重排，再用白名單匯出成新的 public repo 發佈，開發 repo 轉為私有。同一條線上加入「角色套件」，讓弱模型也能做出好結果；評測證明有效之後，才改成預設。
-- Current milestone: 完成重排 P2–P5 和匯出工具；角色套件先做小規模試驗（pilot），由 PM 判定是否過門檻。backlog 從 146 條整理到約 82 條。
-- Not goals now: 升版到 3.1；hosted CI；改名、轉私有、建 public repo（這三件要 operator 本人動手）。
-- Source: 出處：10/31 定稿 addendum C；operator 11/5 說的「盤點完，全部 refactor」、角色套件的方向，d-c76529c3「做，撥額度」，以及 11/5 版號規則（3.0.0.0 大版、開發中 alpha 遞增）。；操作員 d-fb9989dc 定案（2026-11-05）
+- End goal: 打造給機隊的好用快速的底層環境，讓 agent 高效率、省 token、省時間、有智慧的系統化持續推進需要的事項。版號照舊走 3.0.0-alpha.N 遞增。
+- Current milestone: 一張 S 級單從派出到合併、上線讀回，中間不靠模型記得叫流程、不靠人催。判準兩個讀數：(a) 走 ticket-run／land-branch 的單，主線從審過到收尾完成的呼叫次數與 token 中位數，低於基準：本席 2026-12-09 至 12-11 共 71 段，呼叫中位數 14 次、token 中位數 465 萬（含快取讀取；量法：本席 session 紀錄裡審查 SHIP-AS-IS 結果之後到刪分支或 worktree prune 之間的工具呼叫與 usage 加總）；(b) 每週已合併的單裡讀回自動結掉的占 80% 以上，sweep 的 needs_human 為 0（audit-readback、repo-residue-sweep）。
+- Not goals now: 開發 repo 重排 P2–P5、白名單匯出工具與 public repo 往後排（不動派工與收尾路徑，對本期兩個讀數沒有貢獻；匯出、改名、轉私有本來就要操作員本人動手）；角色套件往後排（弱模型的需求現在由本機引擎受控派工加審查迴圈承擔，評測證明前不設預設）；升 3.1、hosted CI 維持不做。
+- Source: 操作員在 PM 席親口說（ask a-1d6fdadb），PM 核於單 01M9JRP5TH85W6NATP2DBSAT2N（2026-12-11）。前一版出處：10/31 定稿 addendum C、操作員 d-fb9989dc（2026-11-05）。
 
 ## This repo is yours
 

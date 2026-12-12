@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-12-efficiency-items-verify.md@fb8a17c5611d9b9d8cf356e2ffecdb6df7670abf#efficiency-items-verify",
+  "plan_base_sha": "fb8a17c5611d9b9d8cf356e2ffecdb6df7670abf",
+  "trio_artifact": "trio-efficiency-items-verify.json",
+  "pm_ruling": "01M9N0NJ8JYASBSFSXHZJH4MQ0",
+  "note": "PM ruling 01M9N0NJ8JYASBSFSXHZJH4MQ0: one single-seat SHIP-AS-IS review (of 1e6c4d987e7a715b01be7190d36659587e1b120c) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "efficiency-items-verify",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "1e6c4d987e7a715b01be7190d36659587e1b120c",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=parseRows 9-column/malformed split; evaluate codes no_owner, no_verify_cmd, no_reading_source, owner_not_done, verify_failed; fleet first-to-last JSON and task.state with one lookup per id; status-done lookup skip; col-7 ticket-as-owner; --run bash -c 60s ceiling and no exec without --run; --claimed-done; text and --json shapes; usage exit 2; byte-identical mirror; scripts index and inventory; evidence=assertions match the code: command or 26-char col-7 suppresses no_owner and no_verify_cmd, 缺讀數來源 sets no_reading_source, non-done or unparseable fleet yields owner_not_done, null spawn status is verify_failed, claimedDoneOnly drops other rows, text is id TAB pass|缺: codes plus malformed TAB got TAB 9 and total N pass P, --json is an object with rows/malformed/total/pass, both scripts are blob d2d5350397, fleet is argv with TASK_ID_RE not a shell; conclusion=the verifier matches its acceptance tests and stated contract, unknown owner state fails closed, and no in-scope correctness, security, or completeness failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-uL47TC",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "1e6bdfeec9092669fd5f02b49e4c24ba5647400255c7f3e03a336b61edbcac0f",
+      "head_sha": "1e6c4d987e7a715b01be7190d36659587e1b120c"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/efficiency-items-verify.js",
+      "mode": "100644",
+      "before": null,
+      "after": "d2d5350397f1b43af303f0c3185995fe86d53749"
+    }
+  ]
+}

@@ -10906,10 +10906,15 @@ sync_branch_to_repo_root() {
 # ============================ R1 DETACH (setsid kill-survival) ============================
 # heartbeat_loop — periodic liveness beat to the ledger, keyed to the detached child's lease
 # (generation/nonce/pid). Immediate first beat, then every HEARTBEAT_SECS. Runs backgrounded
-# inside the detached child and is killed once the worker completes.
+# inside the detached child and is killed once the worker completes; it also exits on its
+# own when the detached child (DETACH_SELF_PID) is no longer alive.
 heartbeat_loop() {
   local run_ledger="$SELF_DIR/run-ledger.sh"
   while :; do
+    # Stop once the detached child that owns this beat is gone (killed, or a test that
+    # tore it down): otherwise the loop is reparented to pid 1 and beats forever
+    # (01M9KSZG5A: test orphans running 2.5 days, each reading the ledger every 20 s).
+    kill -0 "$DETACH_SELF_PID" 2>/dev/null || break
     bash "$run_ledger" stage-heartbeat --ledger "$LEDGER" --run-id "$RUN_ID" --stage "$STAGE" \
       --generation "$DETACH_GEN" --nonce "$DETACH_NONCE" --pid "$DETACH_SELF_PID" >/dev/null 2>&1 || true
     sleep "${HEARTBEAT_SECS:-20}"

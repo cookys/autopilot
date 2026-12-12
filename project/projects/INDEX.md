@@ -682,3 +682,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-13 | [gw-traffic-bus](../plans/2026-12-13-gw-traffic-bus.md) | active | — | [plan](../plans/2026-12-13-gw-traffic-bus.md) |
 | 2026-12-13 | [foreman-tests-fixture](../plans/2026-12-13-foreman-tests-fixture.md) | active | — | [plan](../plans/2026-12-13-foreman-tests-fixture.md) |
 | 2026-12-13 | [conv-g6](../plans/2026-12-13-conv-g6.md) | active | — | [plan](../plans/2026-12-13-conv-g6.md) |
+| 2026-12-13 | [conv-g2](../plans/2026-12-13-conv-g2.md) | active | — | [plan](../plans/2026-12-13-conv-g2.md) |

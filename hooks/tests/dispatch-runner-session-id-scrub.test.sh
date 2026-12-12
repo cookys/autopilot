@@ -186,7 +186,7 @@ echo "brief" > "$TEST_TMP/brief.md"; echo "plan" > "$TEST_TMP/plan.md"
 if [ -n "$REAL_SETSID" ]; then
   (cd "$SBX" && PATH="$TEST_TMP/foreman-bin:$PATH" KIMI_STUB_DIR="$FSD" KIMI_STUB_REPORT_DIR="$TEST_TMP/foreman-run" \
     AUTOPILOT_KEEP_ME=kept \
-    bash "$REPO_ROOT/scripts/dispatch-foreman.sh" --brief-file "$TEST_TMP/brief.md" --plan-file "$TEST_TMP/plan.md" \
+    AUTOPILOT_FOREMAN_ALLOW_KIMI=1 bash "$REPO_ROOT/scripts/dispatch-foreman.sh" --model kimi-code/k3 --brief-file "$TEST_TMP/brief.md" --plan-file "$TEST_TMP/plan.md" \
     --run-id sidscrub --run-dir "$TEST_TMP/foreman-run" --poll 0.2 --env-passthrough AUTOPILOT_SESSION_ID \
     --env-passthrough AUTOPILOT_KEEP_ME >"$TEST_TMP/foreman.out" 2>&1)
   check_scrubbed "4 foreman" "$FSD/env.all"

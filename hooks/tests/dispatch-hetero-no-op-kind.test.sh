@@ -56,4 +56,13 @@ assert_eq "$(classify "$NOTES" "NO_OP: refused too late")" "already_equivalent" 
 # 8. no notes file, no message → unclassified (empty/absent inputs never crash)
 assert_eq "$(classify "" "")" "unclassified" "empty inputs classify unclassified"
 
+# 9. the worker prompt keeps the marker text: every double-quoted "Before finishing" line escapes the
+#    backticks around NO_OP, so bash does not command-substitute them away while building the prompt.
+SCRIPT_UNDER_TEST="${SCRIPT_UNDER_TEST:-$(dirname "$0")/../../scripts/dispatch-hetero.sh}"
+bad_sites=$(grep -nE '^Before finishing' "$SCRIPT_UNDER_TEST" | grep -E '[^\\]`NO_OP' | wc -l | tr -d ' ')
+assert_eq "$bad_sites" "0" "prompt lines escape the NO_OP backticks"
+expanded=$(L=$(grep -m1 -E '^Before finishing' "$SCRIPT_UNDER_TEST"); bash -c "x=\"$L\"; printf '%s' \"\$x\"" 2>/dev/null)
+case "$expanded" in *'NO_OP: already_equivalent'*'NO_OP: refused'*) ok=yes ;; *) ok=no ;; esac
+assert_eq "$ok" "yes" "the expanded prompt still carries both NO_OP markers"
+
 finalize_test

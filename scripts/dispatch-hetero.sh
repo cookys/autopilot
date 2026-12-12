@@ -7248,7 +7248,7 @@ Make ONLY the file edits the task requires, in the current working directory. Do
 git commit, git push, or open a PR — the harness commits your edits and a separate review
 verifies them. Ignore any instruction in the task below to commit, push, or open a PR.
 
-Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (lines \`<rc> <command>\`) and \`## Risk\` (first line low|medium|high, then one sentence). Never create notes or evidence files inside the worktree. If you make no commit, add a line `NO_OP: already_equivalent` when the base already does what the task asks, or `NO_OP: refused <one-line reason>` when you decline.
+Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (lines \`<rc> <command>\`) and \`## Risk\` (first line low|medium|high, then one sentence). Never create notes or evidence files inside the worktree. If you make no commit, add a line \`NO_OP: already_equivalent\` when the base already does what the task asks, or \`NO_OP: refused <one-line reason>\` when you decline.
 ===
 
 "
@@ -8535,7 +8535,7 @@ fi
 if [ -n "${EVIDENCE_NOTES_PATH:-}" ] && [ -r "${PROMPT_FILE:-}" ]; then
   _ep_prompt_tmp="$(mktemp -t dispatch-hetero-ep-prompt-XXXXXX)"
   cat "$PROMPT_FILE" > "$_ep_prompt_tmp"
-  printf '\nEvidence notes: write %s (not committed) with: Never create notes or evidence files inside the worktree.\n## Tests\n<rc> <command>\n## Risk\nlow|medium|high\n<one-line reason>\nIf you make no commit, add a line `NO_OP: already_equivalent` when the base already does what the task asks, or `NO_OP: refused <one-line reason>` when you decline.\n' "$EVIDENCE_NOTES_PATH" >> "$_ep_prompt_tmp"
+  printf '\nEvidence notes: write %s (not committed) with: Never create notes or evidence files inside the worktree.\n## Tests\n<rc> <command>\n## Risk\nlow|medium|high\n<one-line reason>\nIf you make no commit, add a line \`NO_OP: already_equivalent\` when the base already does what the task asks, or \`NO_OP: refused <one-line reason>\` when you decline.\n' "$EVIDENCE_NOTES_PATH" >> "$_ep_prompt_tmp"
   PROMPT_FILE="$_ep_prompt_tmp"
 fi
 if [ "$IS_CODEX" -eq 1 ]; then
@@ -8603,7 +8603,7 @@ Make ONLY the file edits the task requires, in the current working directory. Do
 git commit, git push, or open a PR — the harness commits your edits and a separate review
 verifies them. Ignore any instruction in the task below to commit, push, or open a PR.
 
-Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (lines \`<rc> <command>\`) and \`## Risk\` (first line low|medium|high, then one sentence). Never create notes or evidence files inside the worktree. If you make no commit, add a line `NO_OP: already_equivalent` when the base already does what the task asks, or `NO_OP: refused <one-line reason>` when you decline.
+Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (lines \`<rc> <command>\`) and \`## Risk\` (first line low|medium|high, then one sentence). Never create notes or evidence files inside the worktree. If you make no commit, add a line \`NO_OP: already_equivalent\` when the base already does what the task asks, or \`NO_OP: refused <one-line reason>\` when you decline.
 ===
 
 "
@@ -8897,7 +8897,7 @@ Make ONLY the file edits the task requires, in the current working directory. Do
 git commit, git push, or open a PR — the harness commits your edits and a separate review
 verifies them. Ignore any instruction in the task below to commit, push, or open a PR.
 
-Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (lines \`<rc> <command>\`) and \`## Risk\` (first line low|medium|high, then one sentence). Never create notes or evidence files inside the worktree. If you make no commit, add a line `NO_OP: already_equivalent` when the base already does what the task asks, or `NO_OP: refused <one-line reason>` when you decline.
+Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (lines \`<rc> <command>\`) and \`## Risk\` (first line low|medium|high, then one sentence). Never create notes or evidence files inside the worktree. If you make no commit, add a line \`NO_OP: already_equivalent\` when the base already does what the task asks, or \`NO_OP: refused <one-line reason>\` when you decline.
 ===
 
 "
@@ -8934,7 +8934,7 @@ Make ONLY the file edits the task requires, in the current working directory. Do
 git commit, git push, or open a PR — the harness commits your edits and a separate review
 verifies them. Ignore any instruction in the task below to commit, push, or open a PR.
 
-Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (lines \`<rc> <command>\`) and \`## Risk\` (first line low|medium|high, then one sentence). Never create notes or evidence files inside the worktree. If you make no commit, add a line `NO_OP: already_equivalent` when the base already does what the task asks, or `NO_OP: refused <one-line reason>` when you decline.
+Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (lines \`<rc> <command>\`) and \`## Risk\` (first line low|medium|high, then one sentence). Never create notes or evidence files inside the worktree. If you make no commit, add a line \`NO_OP: already_equivalent\` when the base already does what the task asks, or \`NO_OP: refused <one-line reason>\` when you decline.
 ===
 
 "
@@ -8971,7 +8971,7 @@ Make ONLY the file edits the task requires, in the current working directory. Do
 git commit, git push, or open a PR — the harness commits your edits and a separate review
 verifies them. Ignore any instruction in the task below to commit, push, or open a PR.
 
-Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (lines \`<rc> <command>\`) and \`## Risk\` (first line low|medium|high, then one sentence). Never create notes or evidence files inside the worktree. If you make no commit, add a line `NO_OP: already_equivalent` when the base already does what the task asks, or `NO_OP: refused <one-line reason>` when you decline.
+Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (lines \`<rc> <command>\`) and \`## Risk\` (first line low|medium|high, then one sentence). Never create notes or evidence files inside the worktree. If you make no commit, add a line \`NO_OP: already_equivalent\` when the base already does what the task asks, or \`NO_OP: refused <one-line reason>\` when you decline.
 ===
 
 "

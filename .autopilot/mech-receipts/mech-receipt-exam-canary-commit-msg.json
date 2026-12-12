@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-12-exam-canary-commit-msg.md@cd25e91e8554fc1aa65929e212ee160b178f83cd#exam-canary-commit-msg",
+  "plan_base_sha": "cd25e91e8554fc1aa65929e212ee160b178f83cd",
+  "trio_artifact": "trio-exam-canary-commit-msg.json",
+  "pm_ruling": "01M9MMD8DGVJW396KD96EDM2FB",
+  "note": "PM ruling 01M9MMD8DGVJW396KD96EDM2FB: one single-seat SHIP-AS-IS review (of 321e9be18c989be955208a6d550c2c7aa82d27d9) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "exam-canary-commit-msg",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "321e9be18c989be955208a6d550c2c7aa82d27d9",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=run_wrapper_diff_secret_scan range-message gate and classify_outcome wrapper-commit gate in scripts/dispatch-hetero.sh and platforms/codex/plugin/scripts/dispatch-hetero.sh, plus case D in hooks/tests/dispatch-hetero-canary-env-name.test.sh; evidence=both copies reject when HETERO_CANARY_ENV_NAME is non-empty and git log %B/%an/%cn of the delivered range contains that fixed string (self-commit sets WRAPPER_SECRET_REJECTED and returns 1; wrapper path requires WRAPPER_COMMITTED=1 and HEAD_SHA!=DIFF_BASE_SHA, then sets OUTCOME_STATUS=secret_in_diff and OUTCOME_EXIT=1 before the outcome reset); an empty canary skips both gates; case D appends only the canary into AUTOPILOT_EVIDENCE_NOTES, writes a clean ok.js, and asserts status secret_in_diff with a non-zero exit; conclusion=the message-only canary leak is failed closed on the self-commit range path and the edit-only wrapper commit path, so no MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-Bw6INi",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "1dc267906957474507086f6cfa95b453d3452e85c4467f05e512f23920a79b45",
+      "head_sha": "321e9be18c989be955208a6d550c2c7aa82d27d9"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "c51efe1291357dee787c268a5f93ba5dc60a3dde",
+      "after": "420381ed0887097ede3c29e49dbc1942180f9c96"
+    }
+  ]
+}

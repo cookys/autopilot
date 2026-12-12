@@ -529,7 +529,7 @@ function main() {
     const unknownPhases = [];
 
     for (const task of existingTasks) {
-      if (['cancelled', 'canceled'].includes(String(task.status || task.state || '').toLowerCase())) continue;
+      if (openOnStart && ['cancelled', 'canceled'].includes(String(task.status || task.state || '').toLowerCase())) continue;
       if (parentId && String(task.parent_task_id || task.parent_id || '') !== parentId) continue;
       const phaseIds = extractPhaseMarkers(task, receipt.path);
       for (const phaseId of phaseIds) {
@@ -559,7 +559,7 @@ function main() {
       if (!hasAcceptance(phase)) continue; // folded into its host (or into nothing); never gets its own task
       if (phaseToTaskId.has(phase.id)) continue;
 
-      const folded = (hostFor.get(phase.id) || []).filter((id) => !openOnStart || isStarted(byIdMap.get(id)));
+      const folded = hostFor.get(phase.id) || [];
       const foldedIds = folded.map((id) => byIdMap.get(id).id);
       const title = [phase.title, ...folded.map((id) => byIdMap.get(id).title)].join(' + ');
 

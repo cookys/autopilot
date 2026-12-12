@@ -3683,6 +3683,36 @@
       "note": "Directory of per-lane gateway token files for --runner local. Default $HOME/.config/local-llm-gateway/tokens. A non-empty $dir/<lane> file replaces the endpoint key. Tests point this at a temp dir. The token value is never logged."
     },
     {
+      "name": "AUTOPILOT_GW_METRICS_URL",
+      "kind": "env",
+      "audience": "user",
+      "group": "dispatch",
+      "default": null,
+      "readers": [
+        "scripts/gw-traffic.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_GW_SAMPLE_MS"
+      ],
+      "summary": "Prometheus exposition URL the gateway traffic side reader (scripts/gw-traffic.js) samples; required. Missing or blank makes the reader print missing AUTOPILOT_GW_METRICS_URL on stderr and exit 2."
+    },
+    {
+      "name": "AUTOPILOT_GW_SAMPLE_MS",
+      "kind": "env",
+      "audience": "user",
+      "group": "dispatch",
+      "default": 1000,
+      "readers": [
+        "scripts/gw-traffic.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_GW_METRICS_URL"
+      ],
+      "summary": "Milliseconds between the two samples the gateway traffic side reader takes to compute per-backend token rates; non-numeric or negative falls back to the 1000 default."
+    },
+    {
       "name": "AUTOPILOT_GATE_FILE",
       "kind": "env",
       "audience": "internal",

@@ -50,3 +50,35 @@ test('empty store emits an empty array on stdout', t => {
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), []);
 });
+
+test('imports evidence idempotently, preserving qualification state', t => {
+  fs.mkdirSync(scratch, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(scratch, 'qualified-import-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = path.join(dir, 'scorecard.jsonl');
+  const evidence = path.join(dir, 'evidence.jsonl');
+  const identities = ['implementer', 'reviewer'].map((role, i) => {
+    const file = path.join(dir, `seat-${i}.json`);
+    fs.writeFileSync(file, JSON.stringify({ role, runner: `runner-${i}`, model: `model-${i}` }));
+    return file;
+  });
+  fs.writeFileSync(evidence, ['degraded', 'degraded', 'qualified'].map((state, i) => JSON.stringify({ event_id: `event-${i}`, producer: 'test', transcript_hash: 'hash', evidence: { role: i < 2 ? 'implementer' : 'reviewer', state, observed_at: '2026-01-01T00:00:00Z' } })).join('\n') + '\n');
+  const args = ['import', '--evidence', evidence, '--identity', identities[0], '--identity', identities[1], '--store', store];
+  const dry = run(script, ...args);
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.equal(fs.existsSync(store), false);
+  assert.equal(JSON.parse(dry.stdout).length, 3);
+  const applied = run(script, ...args, '--apply');
+  assert.equal(applied.status, 0, applied.stderr);
+  let rows = fs.readFileSync(store, 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(rows.length, 3);
+  assert.equal(rows[0].admission_status, 'degraded');
+  assert.equal(rows[1].admission_status, 'degraded');
+  assert.equal(rows[2].admission_status, 'qualified');
+  assert.equal(run(script, ...args, '--apply').status, 0);
+  rows = fs.readFileSync(store, 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(rows.length, 3);
+  const table = run(script, '--store', store);
+  assert.equal(table.status, 0, table.stderr);
+  assert.equal(JSON.parse(table.stdout)[0].admission_status, 'degraded');
+});

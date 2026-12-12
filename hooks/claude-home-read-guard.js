@@ -706,6 +706,21 @@ function targetDecision(raw, payload, { write = false, hooksRead = true, homes =
   return p;
 }
 const HAS_GLOB = /[*?[\]{}]|[!+@]\(/;
+// Bash brace-expands `{...}` only when it holds a top-level `,` or `..`; `try{a()}catch{}` or a `${V:+x` fragment is a literal word.
+// Such a word is judged as the exact path it names, never walked as a glob (a walk past its deadline fails closed).
+function literalBracesOnly(s) {
+  if (/[*?[\]]|[!+@]\(/.test(s)) return false;
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] !== '{') continue;
+    let d = 0;
+    for (let j = i; j < s.length; j++) {
+      if (s[j] === '{') d++;
+      else if (s[j] === '}') { if (--d === 0) break; }
+      else if (d === 1 && (s[j] === ',' || (s[j] === '.' && s[j + 1] === '.'))) return false;
+    }
+  }
+  return true;
+}
 function expandGlobBraces(pat) {
   const m = /\{([^{}]+)\}/.exec(pat);
   if (!m) return [pat];
@@ -799,6 +814,12 @@ const OPERAND_OPTIONS = {
   ugrep: { value: { e: 'pattern', regexp: 'pattern', f: 'pattern-path', file: 'pattern-path', g: 'glob', glob: 'glob', include: 'glob', exclude: 'glob', 'exclude-dir': 'glob', m: 'value', A: 'value', B: 'value', C: 'value', 'max-count': 'value', 'after-context': 'value', 'before-context': 'value', context: 'value' } },
   ag: { value: { e: 'pattern', regexp: 'pattern', f: 'pattern-path', file: 'pattern-path', g: 'glob', glob: 'glob', include: 'glob', exclude: 'glob', 'max-count': 'value', after: 'value', before: 'value', context: 'value', depth: 'value' } },
   sed: { value: { e: 'script', f: 'pattern-path', expression: 'script', file: 'pattern-path' } },
+  // Interpreter -e/-c bodies are code, judged by textWriteDecision; never path operands (01M9KT26PG). Later argv stays a path.
+  node: { value: { e: 'script', eval: 'script', p: 'script', print: 'script', r: 'path', require: 'path', import: 'path' } },
+  python: { value: { c: 'script' } },
+  python3: { value: { c: 'script' } },
+  perl: { value: { e: 'script', E: 'script' } },
+  ruby: { value: { e: 'script' } },
   awk: { value: { e: 'script', f: 'pattern-path', F: 'value', v: 'value', 'field-separator': 'value', assign: 'value' } },
   jq: { value: { f: 'pattern-path', 'from-file': 'pattern-path', arg: 'two-values', argjson: 'two-values', rawfile: 'name-path', slurpfile: 'name-path', argfile: 'path', 'run-tests': 'path' } },
 };
@@ -1737,7 +1758,10 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         if (opaqueAdjacentProtected(arg)) return arg;
         const opts = { write, hooksRead: HOOKS_READ_SAFE.has(cmd), descend, deadline, variant: true, namesOnly: cmd === 'ls' && !descend && !composed };
         for (const variant of expandArgVariants(arg)) {
-          const target = HAS_GLOB.test(variant)
+          // Inside an executed script body (depth > 0) a spent deadline stops glob walks: the word is judged as the literal
+          // path it names. Otherwise a long script on a loaded host fails closed on any word with `[`/`{` (01M9KT26PG).
+          const walk = HAS_GLOB.test(variant) && !literalBracesOnly(variant) && !(depth > 0 && Date.now() >= deadline);
+          const target = walk
             ? (globReachesConfig(variant, cwd, homes, { ...payload, cwd }, opts) ? expand(variant, cwd) : null)
             : targetDecision(variant, { ...payload, cwd }, opts);
           if (target) return target;

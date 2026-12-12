@@ -667,3 +667,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-12 | [convergence-readout](../plans/2026-12-12-convergence-readout.md) | active | — | [plan](../plans/2026-12-12-convergence-readout.md) |
 | 2026-12-12 | [subagent-child-task](../plans/2026-12-12-subagent-child-task.md) | active | — | [plan](../plans/2026-12-12-subagent-child-task.md) |
 | 2026-12-12 | [release-wait-backfill](../plans/2026-12-12-release-wait-backfill.md) | active | — | [plan](../plans/2026-12-12-release-wait-backfill.md) |
+| 2026-12-12 | [usage-inbox-pull](../plans/2026-12-12-usage-inbox-pull.md) | active | — | [plan](../plans/2026-12-12-usage-inbox-pull.md) |

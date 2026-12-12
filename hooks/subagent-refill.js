@@ -1594,10 +1594,12 @@ function shrinkAdvice(ft, running) {
 // 01M9KSDJETM: an Agent/Task launch that names a parent ticket (the brief's Fleet-Task line, else this session's
 // marker) opens a fleet child ticket for the subagent: `task open "[子代理] <description>" --parent <p> --kind probe`.
 // Returns the child id (first 26-char Crockford id on stdout that is not the parent) to ride the pending-start row
-// to SubagentStart. Every failure — switch off, no parent, empty description, timeout, non-zero exit, no id —
+// to SubagentStart. Every failure — switch not set to 1 (the default), no parent, empty description, timeout, non-zero exit, no id —
 // returns null: the launch is never blocked and nothing is printed.
 function openChildTask(prompt, description, sessionId) {
-  if (process.env.AUTOPILOT_SUBAGENT_CHILD_TASK === '0') return null;
+  // Default off (PM ruling 01M9KW7NJV): auto-opened child tickets are a new ticket source; tracking goes by run
+  // records until the fleet reconcile script can count them. Opt in with AUTOPILOT_SUBAGENT_CHILD_TASK=1.
+  if (process.env.AUTOPILOT_SUBAGENT_CHILD_TASK !== '1') return null;
   const desc = typeof description === 'string' ? description.trim() : '';
   if (!desc) return null;
   const { findTaskId } = require('../scripts/lib/fleet-task-ref.js');

@@ -89,7 +89,7 @@ function fleetCalls(sbx) {
 function clean(sbx) { fs.rmSync(sbx.root, { recursive: true, force: true }); }
 
 test('child ticket: PreToolUse opens it, SubagentStart records it, SubagentStop closes it and drops the record', () => {
-  const sbx = sandbox('a');
+  const sbx = sandbox('a', { AUTOPILOT_SUBAGENT_CHILD_TASK: '1' });
   const sid = 'sessA';
   const agent = 'subA';
   const tu = 'tuA';
@@ -122,8 +122,8 @@ test('child ticket: PreToolUse opens it, SubagentStart records it, SubagentStop 
   }
 });
 
-test('AUTOPILOT_SUBAGENT_CHILD_TASK=0: no child ticket is opened', () => {
-  const sbx = sandbox('b', { AUTOPILOT_SUBAGENT_CHILD_TASK: '0' });
+for (const [label, extra] of [['unset (default off)', {}], ['=0', { AUTOPILOT_SUBAGENT_CHILD_TASK: '0' }]]) test(`AUTOPILOT_SUBAGENT_CHILD_TASK ${label}: no child ticket is opened`, () => {
+  const sbx = sandbox('b', extra);
   const sid = 'sessB';
   try {
     runHook(sbx, {
@@ -142,7 +142,7 @@ test('AUTOPILOT_SUBAGENT_CHILD_TASK=0: no child ticket is opened', () => {
 });
 
 test('closeSession comments (never closes) each child ticket and drops the record', () => {
-  const sbx = sandbox('c');
+  const sbx = sandbox('c', { AUTOPILOT_SUBAGENT_CHILD_TASK: '1' });
   const sid = 'sessC';
   const agent = 'subC';
   const rec = path.join(sbx.live, 'subagent-refill', sid, 'child-task', agent);

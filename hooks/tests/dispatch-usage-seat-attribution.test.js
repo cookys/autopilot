@@ -28,7 +28,7 @@ function sandboxHome() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'duse-home-'));
 }
 
-function runGuard(home) {
+function runGuard(home, hook = GUARD, event = 'PreToolUse') {
   // No courier call: a fleet stub that always fails, so an identity-cache miss stays a miss.
   const stub = path.join(home, 'fleet-stub');
   fs.writeFileSync(stub, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
@@ -45,9 +45,9 @@ function runGuard(home) {
   const input = {
     tool_name: 'Agent', session_id: SESSION, cwd: home,
     tool_input: { subagent_type: 'general-purpose', prompt: 'Engine: sonnet\nDo work.' },
-    hook_event_name: 'PreToolUse',
+    hook_event_name: event, tool_use_id: 'toolu_close_1', tool_response: { status: 'completed' },
   };
-  const r = spawnSync('node', [GUARD], { input: JSON.stringify(input), env: e, encoding: 'utf8', timeout: 60000 });
+  const r = spawnSync('node', [hook], { input: JSON.stringify(input), env: e, encoding: 'utf8', timeout: 60000 });
   return r;
 }
 
@@ -126,4 +126,16 @@ test('(c) usage-daily-report labels an all-attribution-empty legacy row (舊紀�
   assert.strictEqual(r.status, 0, r.stderr);
   assert.ok(r.stdout.includes('(舊紀錄未歸戶)'), `legacy label missing:\n${r.stdout}`);
   assert.ok(!r.stdout.includes('(unknown)'), `(unknown) leaked:\n${r.stdout}`);
+});
+test('(d) close row (agent-usage-close.js) carries the cache seat, host and os_user too', (t) => {
+  const home = sandboxHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  seedIdentityCache(path.join(home, 'rt', 'autopilot'), SESSION, ADDRESS);
+  const r = runGuard(home, path.join(__dirname, '..', 'agent-usage-close.js'), 'PostToolUse');
+  assert.strictEqual(r.status, 0, r.stderr);
+  const row = usageRow(path.join(home, 'state'));
+  assert.ok(row, 'no closing dispatch_usage row written');
+  assert.strictEqual(row.seat, ADDRESS);
+  assert.ok(row.host && row.host.length > 0, `host empty: ${JSON.stringify(row.host)}`);
+  assert.ok(row.os_user && row.os_user.length > 0, `os_user empty: ${JSON.stringify(row.os_user)}`);
 });

@@ -407,6 +407,12 @@
 #      list (unset reads the file next to this script; not a user knob).
 #      --no-verify-tip opts out and records tip_verify:"skipped_by_flag"
 #      (no commands run).
+#      Host-level default: env AUTOPILOT_DISPATCH_TIP_VERIFY or config
+#      dispatch.tip_verify=skip (nested under "dispatch" in
+#      ${AUTOPILOT_CONFIG_FILE:-$HOME/.autopilot/config.json}; env wins) skips
+#      tip verification when no --verify-cmd is given, records
+#      tip_verify:"skipped_by_host" and prints one stderr line. An explicit
+#      --verify-cmd still runs. Any other value behaves as unset.
 #
 # Acceptance extraction (deterministic; the original brief, before skill-pack):
 #   put acceptance commands in a fenced block under ## Acceptance.
@@ -494,7 +500,9 @@
 #   When no source yields a command and the grace list is non-empty,
 #   "tip_verify" is the string "no_source" (not an object). An empty grace
 #   list, and AUTOPILOT_TIP_VERIFY_REQUIRE=1, refuse that case instead (exit 2).
-#   --no-verify-tip sets the string "skipped_by_flag".
+#   --no-verify-tip sets the string "skipped_by_flag"; a host setting
+#   AUTOPILOT_DISPATCH_TIP_VERIFY / dispatch.tip_verify=skip (with no
+#   --verify-cmd) sets "skipped_by_host".
 # A non-zero rc that baseline comparison did not accept, or a timeout →
 # dispatch status verify_failed, exit 3.
 # no_source is not verify_failed.
@@ -3288,6 +3296,22 @@ try {
 NODE
 }
 
+# host_tip_verify_mode — host-level default for tip verification. Env wins;
+# otherwise the nested key dispatch.tip_verify in the same config file
+# target_precommit_setting reads. Empty string when unreadable or absent.
+host_tip_verify_mode() {
+  local value="${AUTOPILOT_DISPATCH_TIP_VERIFY:-}" config_file="${AUTOPILOT_CONFIG_FILE:-${HOME:-}/.autopilot/config.json}"
+  if [ -n "$value" ]; then printf '%s' "$value"; return 0; fi
+  node - "$config_file" <<'NODE'
+const fs = require('fs');
+try {
+  const config = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+  const value = config && config.dispatch && config.dispatch.tip_verify;
+  if (typeof value === 'string') process.stdout.write(value);
+} catch {}
+NODE
+}
+
 target_precommit_json() {
   TARGET_PRECOMMIT_STATUS="${TARGET_PRECOMMIT_STATUS:-skipped}" \
   TARGET_PRECOMMIT_HOOK="${TARGET_PRECOMMIT_HOOK:-}" \
@@ -5951,6 +5975,17 @@ resolve_tip_verify_commands() {
     TIP_VERIFY_RESULT_JSON='"skipped_by_flag"'
     return 0
   fi
+  # Host-level default: an explicit --verify-cmd (the next block) still wins.
+  if [ "${#VERIFY_CMDS[@]}" -eq 0 ]; then
+    local _host_tv_mode=""
+    _host_tv_mode="$(host_tip_verify_mode || true)"
+    if [ "$_host_tv_mode" = skip ]; then
+      TIP_VERIFY_SKIP=1
+      TIP_VERIFY_RESULT_JSON='"skipped_by_host"'
+      printf '%s\n' "dispatch-hetero: tip verify skipped by host setting dispatch.tip_verify=skip (unverified)" >&2
+      return 0
+    fi
+  fi
   if [ "${#VERIFY_CMDS[@]}" -gt 0 ]; then
     TIP_VERIFY_SOURCE="flag"
     TIP_VERIFY_CMDS_JSON="$(node -e 'process.stdout.write(JSON.stringify(process.argv.slice(1)))' -- "${VERIFY_CMDS[@]}")" \
@@ -6085,7 +6120,9 @@ run_tip_verify() {
   fi
   if [ "${TIP_VERIFY_SKIP:-0}" -eq 1 ] || [ "${NO_VERIFY_TIP:-0}" -eq 1 ]; then
     # no_source is recorded before the worker. Do not rewrite it as a flag skip.
-    if [ "${TIP_VERIFY_RESULT_JSON:-}" != '"no_source"' ]; then
+    # skipped_by_host was recorded by resolve_tip_verify_commands from the host
+    # setting; keep it too.
+    if [ "${TIP_VERIFY_RESULT_JSON:-}" != '"no_source"' ] && [ "${TIP_VERIFY_RESULT_JSON:-}" != '"skipped_by_host"' ]; then
       TIP_VERIFY_RESULT_JSON='"skipped_by_flag"'
     fi
     return 0
@@ -10979,7 +11016,7 @@ dispatch_detached_run() {
     declare -p WORKER_ENV_ALLOWLIST_BASE WORKER_ENV_ALLOWLIST_CCSHIM WORKER_ENV_ALLOWLIST_CNATIVE_LEGACY WORKER_ENV_ALLOWLIST_CNATIVE_ACCOUNT WORKER_ENV_ALLOWLIST_CODEX WORKER_ENV_ALLOWLIST_GROK WORKER_ENV_ALLOWLIST_AGY WORKER_ENV_ALLOWLIST_QODER WORKER_ENV_ALLOWLIST_OPENCODE WORKER_ENV_ALLOWLIST_KIMI_CLI WORKER_ENV_ALLOWLIST_BROKER WORKER_ENV_ALLOWLIST_PI WORKER_ENV_CNATIVE_ACCOUNT 2>/dev/null || true
     declare -p NONCLAUDE_HOME_DENY_LIB_DIR NONCLAUDE_HOME_DENY_JS NONCLAUDE_HOME_DENY_ACTIVE NONCLAUDE_HOME_DENY_DISABLED NONCLAUDE_HOME_DENY_PREPARED NONCLAUDE_HOME_DENY_RUNNER NONCLAUDE_HOME_DENY_BWRAP_BIN NONCLAUDE_HOME_DENY_BWRAP_ARGS NONCLAUDE_HOME_DENY_WRITABLE NONCLAUDE_HOME_DENY_PREFIX NONCLAUDE_HOME_DENY_TARGETS NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR NONCLAUDE_HOME_DENY_TMPDIR NONCLAUDE_HOME_DENY_CODEX_HOME NONCLAUDE_HOME_DENY_ERR CLAUDE_HOME_DENY_HITS CLAUDE_HOME_DENY_SCANNED 2>/dev/null || true
     declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_require_regular_auth nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs 2>/dev/null || true
-    declare -f wt_gitfile_check _wt_git target_precommit_setting target_precommit_json run_target_precommit 2>/dev/null || true
+    declare -f wt_gitfile_check _wt_git target_precommit_setting host_tip_verify_mode target_precommit_json run_target_precommit 2>/dev/null || true
     declare -f current_runner_name sandbox_preflight sandbox_nested_repo sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir 2>/dev/null || true
     # token_seat_guard (lib/token-seat.sh) is called inside run_agent's claude branches; without it the
     # detached child dies with "command not found" before the claude worker starts.

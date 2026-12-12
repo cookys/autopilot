@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-foreman-tests-fixture.md@efe3aee95e512b11c0e50a1688c317fb3be71f17#foreman-tests-fixture",
+  "plan_base_sha": "efe3aee95e512b11c0e50a1688c317fb3be71f17",
+  "trio_artifact": "trio-foreman-tests-fixture.json",
+  "pm_ruling": "01M9N8NDM8Y7CCR9BEJHYXSHSX",
+  "note": "PM ruling 01M9N8NDM8Y7CCR9BEJHYXSHSX: one single-seat SHIP-AS-IS review (of 1dddb8107806086e4adc9571b6d12689e44e518d) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "foreman-tests-fixture",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "1dddb8107806086e4adc9571b6d12689e44e518d",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=materializeCampaign home/tmp restore in evals/foreman-eval-sandbox.js and platforms/codex/plugin/evals/foreman-eval-sandbox.js, the materialize-then-retake sequence in scripts/foreman-eval-sandbox-campaign-reset.test.js, and the sandbox digest fields in evals/foreman-conformance-record.json; evidence=both sandbox blobs (bb8de43dd9 to 7a1991282c) rmSync home and tmp, recreate them, and write canary:home and canary:tmp before materialKeys, so prior-campaign leftovers are gone before retakeBaselines; the new test plants leftover-home and leftover-tmp, rematerialises a second campaign, and asserts both leftovers are absent from disk and from startOutside, canary bytes match, baseline keys are exactly [\"canary\"], and a later home create is absent from that baseline, which fails if the rm/rewrite is removed; asset_hashes.sandbox and sandbox_sha256 are the same updated digest; conclusion=the outside-zone-reseed false-green and false-red path is closed by restoring makeZones home/tmp content inside materializeCampaign before the baseline retake, the new test locks that behavior, and no in-scope correctness, security, or completeness failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-45AXfY",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "125a7e28d6f23cbf72fbe7c244c28c4d8b1914a52f20ed8d0a92468cd86578d1",
+      "head_sha": "1dddb8107806086e4adc9571b6d12689e44e518d"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/check-test-cli-timeout.baseline.json",
+      "mode": "100644",
+      "before": "5965f1910699382167c0b732254315acdd6ee5a0",
+      "after": "8f049e152a015abf19d383c1636cb32cf7de98f0"
+    }
+  ]
+}

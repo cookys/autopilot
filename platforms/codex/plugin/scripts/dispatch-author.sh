@@ -1323,7 +1323,7 @@ if [ "$REQUIRE_POLARITY_RECEIPT" -eq 1 ] || [ -n "$POLARITY_RECEIPT" ]; then
   validate_polarity_receipt
 fi
 
-EP_URL=""; EP_TOKEN_ENV=""; ANTHROPIC_TOKEN_ENV=""
+EP_URL=""; EP_TOKEN_ENV=""; EP_TRANSPORT=""; CCSHIM_TOKENLESS=0; ANTHROPIC_TOKEN_ENV=""
 if [[ -n "$ENDPOINT" ]]; then
   case "$RUNNER" in
     cc-shim|anthropic-compatible) ;;
@@ -1335,6 +1335,7 @@ if [[ -n "$ENDPOINT" ]]; then
   [ "$_ep_rc" -eq 0 ] || die_precondition "--endpoint '$ENDPOINT' not ready: $(printf '%s' "$_ep_json" | sed -n 's/.*\("missing":\[[^]]*\]\).*/\1/p')"
   EP_URL="$(printf '%s' "$_ep_json" | sed -n 's/.*"base_url":"\([^"]*\)".*/\1/p')"
   EP_TOKEN_ENV="$(printf '%s' "$_ep_json" | sed -n 's/.*"token_env":"\([^"]*\)".*/\1/p')"
+  EP_TRANSPORT="$(printf '%s' "$_ep_json" | sed -n 's/.*"transport_security":"\([^"]*\)".*/\1/p')"
   # fail closed if extraction yielded nothing — a ready endpoint with an unparseable base_url
   # must NOT silently fall through to the raw-env base-url/token path below (R6).
   { [[ -n "$EP_URL" ]] && [[ -n "$EP_TOKEN_ENV" ]]; } || die_precondition "--endpoint '$ENDPOINT' resolved an empty base_url/token_env"
@@ -1348,6 +1349,14 @@ if [[ -n "$ENDPOINT" ]]; then
     set +x
     export ANTHROPIC_BASE_URL="$EP_URL"
     export ANTHROPIC_AUTH_TOKEN="${!EP_TOKEN_ENV-}"
+    # Tokenless local endpoint (same condition as dispatch-hetero CCSHIM_TOKENLESS): the endpoint
+    # resolved to a loopback/plaintext-private base_url and carries no bearer. The child is launched
+    # with that ANTHROPIC_BASE_URL and a placeholder bearer, and CLAUDE_CODE_OAUTH_TOKEN is unset, so
+    # the token-seat guard is skipped ONLY when CCSHIM_TOKENLESS=1 AND an endpoint resolved.
+    if [[ -z "$ANTHROPIC_AUTH_TOKEN" && "$_ep_json" == *'"token_present":false,'* \
+          && ( "$EP_TRANSPORT" = "plaintext_private" || "$EP_TRANSPORT" = "loopback" ) ]]; then
+      CCSHIM_TOKENLESS=1
+    fi
   elif [[ "$RUNNER" = "anthropic-compatible" ]]; then
     ANTHROPIC_BASE_URL="$EP_URL"
     ANTHROPIC_TOKEN_ENV="$EP_TOKEN_ENV"
@@ -1870,7 +1879,11 @@ elif [[ "$RUNNER" = "kimi" ]]; then
   author_remap_kill_exit "$AUTHOR_TIMEOUT_START"
   set -e
 elif [[ "$RUNNER" = "cc-shim" ]]; then
-  _ts_msg="$(token_seat_guard)" || die_precondition "$_ts_msg"
+  # Tokenless local endpoint (CCSHIM_TOKENLESS=1 is set only for an --endpoint that resolved to a
+  # loopback/plaintext-private base_url with no bearer): the child is launched with that
+  # ANTHROPIC_BASE_URL and a placeholder bearer, and CLAUDE_CODE_OAUTH_TOKEN is unset, so it can
+  # never fall back to the host login. Skip the guard only then (same exemption as dispatch-hetero).
+  if ! { [ "${CCSHIM_TOKENLESS:-0}" -eq 1 ] && [ -n "${ENDPOINT:-}" ] && [ -n "${ANTHROPIC_BASE_URL:-}" ]; }; then _ts_msg="$(token_seat_guard)" || die_precondition "$_ts_msg"; fi
   CC_BIN="$(command -v "${BIN:-claude}" 2>/dev/null || true)"
   if [ -z "$CC_BIN" ] && [ -x "${HOME:-}/.local/bin/${BIN:-claude}" ]; then
     CC_BIN="$HOME/.local/bin/${BIN:-claude}"
@@ -1883,7 +1896,7 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
         case "$CC_BIN" in /*) ;; *) die_precondition "could not resolve --bin to an absolute path: ${BIN}" ;; esac ;;
   esac
   [ -n "${ANTHROPIC_BASE_URL:-}" ] || die_precondition "cc-shim requires ANTHROPIC_BASE_URL in env (an Anthropic-compatible endpoint URL)"
-  [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] || die_precondition "cc-shim requires ANTHROPIC_AUTH_TOKEN in env (base64-like token required)"
+  [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] || [ "${CCSHIM_TOKENLESS:-0}" -eq 1 ] || die_precondition "cc-shim requires ANTHROPIC_AUTH_TOKEN in env (base64-like token required)"
   # BEST-EFFORT surface reduction; no local file edits. This mirrors dispatch-review.sh's
   # blast-radius controls and keeps request context constrained to prompt + auth + model.
   CCSHIM_CWD="$(mktemp -d -t dispatch-author-ccshimcwd-XXXXXX)"
@@ -1905,7 +1918,15 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
     _LOCAL_WRAP=(bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /dev/shm --tmpfs /run/user --bind "$CCSHIM_CWD" "$CCSHIM_CWD" --die-with-parent)
   fi
   author_watch_prepare "$RUNNER_ERR_FILE"
-  "${AUTHOR_WATCH_CMD[@]}" env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} ${_LOCAL_ENV[@]+"${_LOCAL_ENV[@]}"} HOME="$CCSHIM_CWD" ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
+  # Tokenless local endpoint (CCSHIM_TOKENLESS=1): the child gets the resolved loopback/private
+  # ANTHROPIC_BASE_URL with a placeholder bearer (local-no-auth) and every host-login fallback
+  # dropped — CLAUDE_CODE_OAUTH_TOKEN, its refresh token and its fd descriptor — so it can never
+  # fall back to the operator's login (same construction as dispatch-hetero's worker env file).
+  _CCSHIM_TOKENLESS_ENV=()
+  if [ "${CCSHIM_TOKENLESS:-0}" -eq 1 ]; then
+    _CCSHIM_TOKENLESS_ENV=(-u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR ANTHROPIC_AUTH_TOKEN=local-no-auth)
+  fi
+  "${AUTHOR_WATCH_CMD[@]}" env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} ${_CCSHIM_TOKENLESS_ENV[@]+"${_CCSHIM_TOKENLESS_ENV[@]}"} ${_LOCAL_ENV[@]+"${_LOCAL_ENV[@]}"} HOME="$CCSHIM_CWD" ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
     ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${_LOCAL_WRAP[@]+"${_LOCAL_WRAP[@]}"} bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "" ${6:+--effort "$6"} ${7:+--settings "$7"} < "$4"' \
     _ "$CCSHIM_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}" > "$RAW_LOG" 2>"$RUNNER_ERR_FILE" &
   # Backgrounded + forwarded so a TERM/INT/HUP aimed at this script reaches timeout and the claude child (BL-0420); see _acct_forward.

@@ -557,3 +557,22 @@ printf changed > README.md
     }
   }
 });
+
+test('codex scratch-only run converges to no_op, not boundary_rejected', () => {
+  const dir = mk('codex-scratch-only-');
+  const { env, bin } = railEnv(dir);
+  env.CODEX_HOME = path.join(dir, 'empty-codex-home');
+  env.HOME = path.join(dir, 'home');
+  env.AUTOPILOT_FLEET_TASK = '01M9NK9PHCWBHRG5M50PKFYYE2';
+  fs.mkdirSync(env.CODEX_HOME); fs.mkdirSync(env.HOME);
+  initRepo(dir, env);
+  fs.writeFileSync(path.join(bin, 'codex'), `#!/bin/bash
+if [ "$1" = "exec" ] && [ "\${2:-}" = "--help" ]; then echo --dangerously-bypass-hook-trust; exit 0; fi
+if [ "$1" = "--version" ]; then echo fake; exit 0; fi
+mkdir -p .tmp-run/g/.git
+printf scratch > .tmp-run/x
+`, { mode: 0o755 });
+  const { res, parsed } = dispatch(dir, env, 'fix/codex-scratch-only', HETERO, 'codex');
+  assert.ok(parsed, `${res.status} ${res.stdout} ${res.stderr}`);
+  assert.strictEqual(parsed.status, 'no_op', JSON.stringify(parsed));
+});

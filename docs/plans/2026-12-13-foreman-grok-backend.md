@@ -53,13 +53,13 @@ Frame：只寫計畫，本次不改任何腳本、hook 或文件（除了這一�
 
 ## 3. 後端抽象：`--model` 前綴選後端
 
-`--model` 前綴決定後端（沿用 `dispatch-hetero.sh:4088-4119` 的家族比對語感）：`grok*|composer*` → `grok`；其餘（含 `kimi*`）→ `kimi`；`--model` 必填、無預設（fix/foreman-kimi-gate 已改）。新增 `--foreman-backend kimi|grok` 當顯式覆蓋：`--model` 前綴沒給就用它，兩個都沒就守門。**kimi 只在 `AUTOPILOT_FOREMAN_ALLOW_KIMI=1` 下可選**：預設後端是 grok，帶 kimi 前綴但沒有這個環境變數 → `precondition_failed`，訊息點名該變數（不是「不支援」）。grok 前綴不需任何例外變數。
+`--model` 前綴決定後端（沿用 `dispatch-hetero.sh:4088-4119` 的家族比對語感）：`grok*|composer*` → `grok`；其餘（含 `kimi*`）→ `kimi`；`--model` 必填、無預設（fix/foreman-kimi-gate 已改）。新增 `--foreman-backend kimi|grok` 當顯式覆蓋：`--model` 前綴沒給就用它，兩個都沒就守門。**kimi 只在 `AUTOPILOT_FOREMAN_ALLOW_KIMI=1` 下可選**：例外檢查以**解析後的後端**為準（kimi 前綴與 `--foreman-backend kimi` 一視同仁），`--model <id>` 仍必填；解析為 kimi 而沒有這個環境變數 → `precondition_failed`，訊息點名該變數（不是「不支援」）。grok 前綴不需任何例外變數。
 
 每個後端要實作的函式（放在 `scripts/lib/foreman-backend.sh`，source 自 foreman rail）：
 
 | 函式 | kimi | grok |
 |---|---|---|
-| `foreman_backend_preflight` | `kimi-local-stop.js check`＋binary 存在 | binary 存在（`runner_bin_fallback`）＋ `grok_effort_clamp low <model>` |
+| `foreman_backend_preflight` | `kimi-local-stop.js check`＋binary 存在 | binary 存在（`runner_bin_fallback`）＋ `grok_effort_clamp low <model>`＋CN 守門**必跑**，帶 hetero grok 臂同一組 runner／endpoint（不是 `--runner kimi --endpoint kimi`） |
 | `foreman_backend_argv <kind>` | `-m M -p <短prompt> --output-format stream-json`；continuation `-c -p …` | `--prompt-file <run_dir 內絕對路徑> --cwd <WT> --model M --reasoning-effort low --no-alt-screen --output-format json`（**不給 `--always-approve`**：工頭不用任何工具，決策 JSON 放在最終訊息、由 rail 從 json envelope 取出並寫成 `decision-<n>.json`；輸入全部內嵌進 prompt 檔）；continuation 加 `--resume <session-id>` |
 | `foreman_backend_count <stream>` | 數 `role:assistant` 的 `tool_calls[name=Bash]`（現行） | 數 decision JSON 的 `actions[]` 個數＋`type:run` 的 argv 白名單命中率；stream 只做稽核，不做計數 |
 | `foreman_backend_session <stream>` | 讀 `session.resume_hint` | rail 自己在首回合前鑄 UUID，傳 `--session-id`（同 `dispatch-hetero.sh:8577`） |
@@ -77,7 +77,8 @@ grok stub（新檔 `hooks/tests/fixtures/foreman-grok-stub.sh`，或直接在 `d
 1. `--model grok-4.7`（rail 不轉發 effort，固定送 `low`，見 §3 與 §6 風險 3）→ argv 含 `--reasoning-effort low`、不含 `--always-approve`、`--output-format json`、`--cwd <WT>`。
 2. 合法 decision → rail 代跑白名單 argv、結果回餵下一回合、`next:finish` → `completed`。
 3. decision 白名單外 argv → `decision_rejected` 且不執行（stub 的 argv log 裡沒有那條指令）。
-4. 無 `AUTOPILOT_FOREMAN_ALLOW_KIMI=1` 時 `--model kimi-code/k3` → rc 2，訊息點名變數名；設了則走原 kimi 路徑（既有案例不破）。
+4. 無 `AUTOPILOT_FOREMAN_ALLOW_KIMI=1` 時 `--model kimi-code/k3`、以及 `--model <任意> --foreman-backend kimi` → 都 rc 2，訊息點名變數名；設了則走原 kimi 路徑（既有案例不破）。
+6. grok 路徑拿掉 CN 守門呼叫 → 本案紅（stub 記錄 CN 守門被以 grok 的 runner／endpoint 呼叫一次）。
 5. `--max-turns` 用盡 → 交接回合 happened、`handoff_written` 可為 false。
 
 **負對照**（每條都要先紅再綠）：(a) 拿掉後端選擇（把前綴比對改成常數 `kimi`）→ 案例 1 紅；(b) 拿掉 `AUTOPILOT_FOREMAN_ALLOW_KIMI` 守門 → 案例 4 紅；(c) 拿掉 argv 白名單 → 案例 3 紅；(d) 加回 `--always-approve` → grok stub 的 argv 斷言紅。
@@ -98,7 +99,7 @@ grok stub（新檔 `hooks/tests/fixtures/foreman-grok-stub.sh`，或直接在 `d
 ## 6. 風險與讀數
 
 風險（依嚴重度）：
-1. **工頭不得自己跑 shell**：argv 不給 `--always-approve`，工頭只出決策、rail 照白名單代跑；若日後要給工具，需另審——現有 kill／指紋／push 封鎖蓋得住，但 `env -i` 允許清單（`:441-452`）只放 `KIMI_*`／`AUTOPILOT_*`，grok 需要 `XAI_API_KEY`／`GROK_API_KEY`／`XAI_BASE_URL`／`GROK_BASE_URL`（對照 `dispatch-hetero.sh:7961-7966`）。不加這四個，grok 工頭會 401；加了就是本軌第一條非 `AUTOPILOT_*` 憑證路徑，要在 review 裡明講。
+1. **工頭不得自己跑 shell**：argv 不給 `--always-approve`，工頭只出決策、rail 照白名單代跑；若日後要給工具，需另審——現有 kill／指紋／push 封鎖蓋得住，但 `env -i` 允許清單（`:441-452`）只放 `KIMI_*`／`AUTOPILOT_*`，grok 需要 `XAI_API_KEY`／`GROK_API_KEY`／`XAI_BASE_URL`／`GROK_BASE_URL`（對照 `dispatch-hetero.sh:7961-7966`）。做法：`:441-452` 的共用 `env -i` 清單**不動**；這四個變數只在啟動 grok 工頭子行程那一處另外傳入，不進 rail 代跑的 action 子行程、不寫進任何 prompt 檔或 run_dir。
 2. **grok headless 沒有 stream-json**：只有 `--output-format json`（單份 envelope，hetero 用）與 `plain`（review 用）。所以 cap 不能靠串流即時數，只能在回合邊界數 action；回合中卡死只能靠 deadline kill。這條限制是代跑制的主因，實作時不要假設可以逐事件計數。
 3. **effort**：`grok-effort.sh` 的頭註明說 enum 每模型會變；本計畫固定送 `low`（4.6+ 都收），不做 5 級映射。若操作員要 high/xhigh，另開單。
 4. **decision schema 由弱模型產出**：schema 錯、白名單外、路徑跳出 `<run_dir>` 都要回餵而不是失敗，否則 grok 一個錯字就整輪作廢。

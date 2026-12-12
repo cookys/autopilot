@@ -175,10 +175,10 @@ function taskIdOf(t) {
  * `id:reason` parts, sha256, first 16 hex — and the per-session last-sent signature, stored in a file under the
  * same fleet state directory fleetStateDir() uses (0600). Returns true when the reminder is suppressed because
  * the signature equals the last one sent for this session. Fail-open: any error counts as "changed".
- * reasonOf: how the row stalled, e.g. 'stale' | 'due_past' | 'no_ts'.
+ * reasonOf(row): how the row stalled, e.g. 'stale' | 'due_past' | 'no_ts'.
  */
 function hitsSignature(rows, reasonOf) {
-  const parts = rows.map(({ task: t }) => `${taskIdOf(t)}:${reasonOf(t)}`).sort();
+  const parts = rows.map((row) => `${taskIdOf(row.task)}:${reasonOf(row)}`).sort();
   return crypto.createHash('sha256').update(parts.join(',')).digest('hex').slice(0, 16);
 }
 
@@ -255,7 +255,7 @@ async function main(stdinText, env) {
     return null;
   }
   const reason = `${blockReason(rows)}\n${tri.evidenceLine(EVIDENCE_SOURCE, st.readAtMs, nowMs)}`;
-  const queued = tri.hint(env, { session: payload.session_id, gate: GATE, text: `[P0 提醒，不擋停] ${reason}`, key: rows.map((r) => taskIdOf(r.task)).sort().join(',') });
+  const queued = tri.hint(env, { session: payload.session_id, gate: GATE, text: `[P0 提醒，不擋停] ${reason}`, key: sig });
   auditRow(env, payload, 'hint', reason, { hint: queued, evidence_at_ms: st.readAtMs });
   return null;
 }

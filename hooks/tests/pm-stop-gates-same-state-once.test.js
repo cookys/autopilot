@@ -134,6 +134,14 @@ test('p0: a second stalled task changes the signature and reminds again', () => 
   assert.equal(b.audit.filter((x) => x.verdict === 'repeat_suppressed').length, 0);
 });
 
+test('p0: the same task changing how it stalled (stale -> due past) changes the signature and reminds again', () => {
+  const dir = sandbox();
+  runP0(dir, [p0Task('01M9P0AAAAAAAAAAAAAAAAAA1')], {}, 'sess-p0-why');
+  const b = runP0(dir, [p0Task('01M9P0AAAAAAAAAAAAAAAAAA1', { next_evidence_due: new Date(NOW - HOUR).toISOString() })], {}, 'sess-p0-why');
+  assert.equal(b.newHints, 1, 'reason changed: remind again');
+  assert.equal(b.audit.filter((x) => x.verdict === 'repeat_suppressed').length, 0);
+});
+
 test('p0: negative control — deleting the signature file makes the same batch remind once more', () => {
   const dir = sandbox();
   const tasks = [p0Task('01M9P0AAAAAAAAAAAAAAAAAA1')];

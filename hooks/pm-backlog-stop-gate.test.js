@@ -353,7 +353,9 @@ test('the same RED list is hinted once per 10 minutes per session', () => {
   const s = sid('dedupe'); const tp = transcript(WAKE);
   runHook(REAL, tp, envFor(), s); runHook(REAL, tp, envFor(), s);
   assert.equal(queueRows(s).length, 1);
-  assert.deepEqual(rows(AUDIT).filter((x) => x.session === s && x.verdict === 'hint').map((x) => x.hint), ['queued', 'deduped']);
+  // Same-state-once: the repeat never reaches the advisory queue; it writes one repeat_suppressed row.
+  assert.deepEqual(rows(AUDIT).filter((x) => x.session === s && x.verdict === 'hint').map((x) => x.hint), ['queued']);
+  assert.equal(rows(AUDIT).filter((x) => x.session === s && x.verdict === 'repeat_suppressed').length, 1);
 });
 test('negative control: allowing an unreadable fleet without the audit row is caught', () => {
   assert.ok(!scFleetFails(mutant('open', "auditRow(env, payload, 'unknown_allow', `unknown_allow: ${why}`);", ''), 'fail'));

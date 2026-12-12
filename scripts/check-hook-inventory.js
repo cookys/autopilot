@@ -367,4 +367,5 @@ function main() {
   printInventory(inv);
 }
 
-main();
+module.exports = { deriveInventory };
+if (require.main === module) main();

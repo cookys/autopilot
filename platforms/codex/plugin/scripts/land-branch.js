@@ -16,7 +16,7 @@
 // Usage:
 //   node scripts/land-branch.js --branch <ref> --review-json <file> --fleet-task <id> --body-file <file>
 //     --review-generation <n> [--base-ref origin/develop] [--known-red <file>] [--suites affected|none]
-//     [--push] [--remote origin] [--keep-branch] [--prune-remote]
+//     [--push] [--remote origin] [--keep-branch] [--prune-remote] [--component <name>]
 //
 // After the merge commit is pushed (status landed only), the landed branch is reaped:
 // worktrees checked out on it go through `repo-residue-sweep.js reap --repo <dir> --yes
@@ -62,6 +62,20 @@
 // writeback: failed on the JSON line (no stderr line), and a failed local-record write
 // fails the writeback too.
 //
+// Release wait (landed only): after the [land] comment, the same fleet bin and task
+// id receive one more call: `fleet task progress <task> waiting --waiting-on
+// release:<component>@<merge-sha12> land-branch: merged, awaiting rollout readback`.
+// This parks the ticket on the fleet's standing release wait, so when <component>
+// rolls out to <sha12> the assignee is woken for the read-only verification. The
+// component defaults to the repo name from `git remote get-url <remote>` (path
+// prefix, trailing slash, and .git suffix stripped) and can be overridden with
+// --component <name>. The result adds release_wait (ok | failed | skipped):
+// 'skipped' for every non-landed status and when no task id resolved, 'failed'
+// when the progress call fails (for example the caller is not the assignee and
+// the fleet refuses). Like a writeback problem, a failed release wait never
+// changes status or the exit code. The land-records.jsonl line carries the same
+// release_wait field.
+//
 // A parseable review object is accepted. A verdict other than SHIP-AS-IS, including
 // null or a missing verdict, is review_not_ship (exit 1). Unparseable JSON or a
 // non-object is usage (exit 2).
@@ -91,7 +105,7 @@ function usage(stream) {
   stream.write(
     'Usage: node scripts/land-branch.js --branch <ref> --review-json <file> --fleet-task <id> --body-file <file> --review-generation <n>\n' +
     '  [--base-ref origin/develop] [--known-red <file>] [--suites affected|none] [--push] [--remote origin]\n' +
-    '  [--keep-branch] [--prune-remote]\n' +
+    '  [--keep-branch] [--prune-remote] [--component <name>]\n' +
     'Stdout is one JSON line: {"status","sha","new_red","checks","log"}.\n' +
     'Exit 0 only for landed or merged_not_pushed.\n',
   );
@@ -106,6 +120,7 @@ function parseArgs(argv) {
     knownRed: null,
     keepBranch: false,
     pruneRemote: false,
+    component: null,
   };
   const valued = {
     branch: 'branch',
@@ -117,6 +132,7 @@ function parseArgs(argv) {
     'known-red': 'knownRed',
     suites: 'suites',
     remote: 'remote',
+    component: 'component',
   };
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i];
@@ -151,6 +167,9 @@ function parseArgs(argv) {
     if (value.startsWith('-') || /\s/.test(value)) throw new Error(`${label} is not a single ref`);
   }
   if (!opts.fleetTask.trim() || /\s/.test(opts.fleetTask)) throw new Error('--fleet-task must be one token');
+  if (opts.component !== null && (!opts.component.trim() || /\s/.test(opts.component))) {
+    throw new Error('--component must be one token');
+  }
   return opts;
 }
 
@@ -545,6 +564,7 @@ function emit(logPath, git, result, code) {
   if (result.stderr_tail !== undefined) payload.stderr_tail = result.stderr_tail;
   if (result.detail) payload.detail = result.detail;
   if (result.writeback) payload.writeback = result.writeback;
+  if (result.release_wait) payload.release_wait = result.release_wait;
   if (result.task) payload.task = result.task;
   process.stdout.write(`${JSON.stringify(payload)}\n`);
   process.exit(code);
@@ -668,9 +688,10 @@ function main() {
     const writeback = writebackMergeResult(opts, git, {
       cleanup: 'partial:not-pushed',
       target: mergeTargetBranch(opts.baseRef, opts.remote),
+      releaseWait: null,
     });
     noteMerged(git, opts.fleetTask);
-    finish({ status: 'merged_not_pushed', checks, writeback: writeback.writeback, task: writeback.task }, 0);
+    finish({ status: 'merged_not_pushed', checks, writeback: writeback.writeback, release_wait: writeback.releaseWait, task: writeback.task }, 0);
   }
 
   const again = git(['fetch', opts.remote]);
@@ -697,9 +718,10 @@ function main() {
   const writeback = writebackMergeResult(opts, git, {
     cleanup,
     target: mergeTargetBranch(opts.baseRef, opts.remote),
+    releaseWait: 'landed',
   });
   noteMerged(git, opts.fleetTask);
-  finish({ status: 'landed', checks, writeback: writeback.writeback, task: writeback.task }, 0);
+  finish({ status: 'landed', checks, writeback: writeback.writeback, release_wait: writeback.releaseWait, task: writeback.task }, 0);
 }
 
 function noteMerged(git, taskId) {
@@ -752,8 +774,44 @@ function writeTaskComment(taskId, text) {
   }
 }
 
+// Repo name from the remote URL: strip a trailing `.git`, take the last path
+// segment. Accepts ssh (git@host:path/repo.git), https, and file paths.
+function repoNameFromRemote(url) {
+  const s = String(url || '').trim().replace(/\.git$/, '').replace(/\/+$/, '');
+  const colon = s.lastIndexOf(':');
+  const slash = s.lastIndexOf('/');
+  const cut = Math.max(colon, slash);
+  const name = cut >= 0 ? s.slice(cut + 1) : s;
+  return name || null;
+}
+
+// Park the ticket on the fleet's standing release wait for this merge's version:
+// `fleet task progress <task> waiting --waiting-on release:<component>@<sha12>`.
+// When the version rolls out to production the fleet wakes the assignee for the
+// read-only rollout verification. Same bin resolution as writeTaskComment.
+// Returns {ok: true} or {ok: false, error}.
+function requestReleaseWait(taskId, component, merge12) {
+  try {
+    const fleetBin = require('./lib/fleet-task').bin();
+    const result = spawnSync(
+      fleetBin,
+      ['task', 'progress', taskId, 'waiting', '--waiting-on', `release:${component}@${merge12}`,
+        'land-branch: merged, awaiting rollout readback'],
+      { encoding: 'utf8', timeout: 8000, stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    if (result.error) return { ok: false, error: result.error.message };
+    if (result.status !== 0) {
+      const detail = (result.stderr || result.stdout || '').trim().split('\n')[0];
+      return { ok: false, error: detail || `exit ${result.status}` };
+    }
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
+}
+
 // Append one JSON line to land-records.jsonl.
-function appendLandRecord({ task, merge, target, cleanup, train }) {
+function appendLandRecord({ task, merge, target, cleanup, train, releaseWait }) {
   try {
     const stateDir = process.env.AUTOPILOT_STATE_DIR
       || require('path').join(require('os').homedir(), '.autopilot');
@@ -765,6 +823,7 @@ function appendLandRecord({ task, merge, target, cleanup, train }) {
       target,
       cleanup,
       train,
+      release_wait: releaseWait,
       at: new Date().toISOString(),
     };
     require('fs').appendFileSync(recordPath, `${JSON.stringify(record)}\n`);
@@ -781,11 +840,12 @@ function appendLandRecord({ task, merge, target, cleanup, train }) {
 // reported by the caller ('ok' | 'partial:<reason>', reason without spaces so the
 // `[land]` line stays whitespace-delimited key=value). `target` is the merge
 // target branch name (the --base-ref name after the remote prefix), not the
-// source branch being reaped.
-// Returns { writeback: 'ok' | 'failed' | 'skipped', task?: 'unknown' }.
-function writebackMergeResult(opts, git, { cleanup, target }) {
+// source branch being reaped. `releaseWait` is 'landed' when the merge was
+// actually pushed (the release-wait call runs) or null otherwise (skipped).
+// Returns { writeback: 'ok' | 'failed' | 'skipped', releaseWait: 'ok' | 'failed' | 'skipped', task?: 'unknown' }.
+function writebackMergeResult(opts, git, { cleanup, target, releaseWait }) {
   const merge = headSha(git);
-  if (!merge) return { writeback: 'failed' };
+  if (!merge) return { writeback: 'failed', releaseWait: 'skipped' };
 
   const merge12 = merge.slice(0, 12);
   const train = 'none'; // land-branch.js does not know which train a land waits on
@@ -800,12 +860,32 @@ function writebackMergeResult(opts, git, { cleanup, target }) {
     // branch was reaped, so read it before the branch ref is needed.
     taskId = extractFleetTask(git);
   }
-  if (!taskId) return { writeback: 'skipped', task: 'unknown' };
+  if (!taskId) return { writeback: 'skipped', releaseWait: 'skipped', task: 'unknown' };
+
+  // Release wait: landed merges only. Same task id and fleet bin as the comment;
+  // a failure (for example the fleet refusing a non-assignee) never fails the
+  // land and only shows as release_wait: failed on the JSON line.
+  let waitOutcome = 'skipped';
+  if (releaseWait === 'landed') {
+    let component = typeof opts.component === 'string' && opts.component.trim() ? opts.component.trim() : null;
+    if (!component) {
+      const url = git(['remote', 'get-url', opts.remote]);
+      component = url.status === 0 ? repoNameFromRemote(url.stdout) : null;
+    }
+    if (component) {
+      waitOutcome = requestReleaseWait(taskId, component, merge12).ok ? 'ok' : 'failed';
+    } else {
+      waitOutcome = 'failed';
+    }
+  }
 
   const commentLine = `[land] merge=${merge12} target=${target} cleanup=${cleanup} train=${train}`;
   const fleetResult = writeTaskComment(taskId, commentLine);
-  const recordResult = appendLandRecord({ task: taskId, merge: merge12, target, cleanup, train });
-  return fleetResult.ok && recordResult.ok ? { writeback: 'ok' } : { writeback: 'failed' };
+  const recordResult = appendLandRecord({ task: taskId, merge: merge12, target, cleanup, train, releaseWait: waitOutcome });
+  return {
+    writeback: fleetResult.ok && recordResult.ok ? 'ok' : 'failed',
+    releaseWait: waitOutcome,
+  };
 }
 
 main();

@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-12-usage-inbox-pull.md@f78fcc99fe380a3afd5b4e2c81fffbc2eab4285c#usage-inbox-pull",
+  "plan_base_sha": "f78fcc99fe380a3afd5b4e2c81fffbc2eab4285c",
+  "trio_artifact": "trio-usage-inbox-pull.json",
+  "pm_ruling": "01M9M9XATKY8HTQGPE2Q72HX5Q",
+  "note": "PM ruling 01M9M9XATKY8HTQGPE2Q72HX5Q: one single-seat SHIP-AS-IS review (of ea824d5fe27c40fd492098d57c1a5c345fdc2f35) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "usage-inbox-pull",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "ea824d5fe27c40fd492098d57c1a5c345fdc2f35",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=bad_host guard in scripts/usage-inbox-pull.js and platforms/codex/plugin/scripts/usage-inbox-pull.js; fixture and assertions in scripts/usage-inbox-pull.test.js (first pull, second pull, failing fetch, --json row count, exists-skip mutant, parent-dir write check); evidence=both copies skip exact host '.' and '..' as bad_host and continue before fetch/write; fixture adds `usage-rows ..` and every summary moves skipped 1→2 (rows 3→4) while fetched/exists/failed stay on the two real hosts; action('..') expects bad_host and dirname(inbox) must contain no .jsonl; conclusion=the frozen host-dotdot-escape acceptance is met on both entry points and the updated counts stay consistent, so no in-scope failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-Pcxqxs",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "13bd9c557e9690ebab5c7dce86e0454d0cfbdb413f1be5ab6f4a9b3e071c79c3",
+      "head_sha": "ea824d5fe27c40fd492098d57c1a5c345fdc2f35"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/usage-daily-report.js",
+      "mode": "100644",
+      "before": "a2eaab3bfbfddacb5a4b4a524c9cdfe7efc47d5a",
+      "after": "df9634126ea32774e84f5dde76f4bcc0de6c407a"
+    },
+    {
+      "path": "scripts/usage-inbox-pull.js",
+      "mode": "100644",
+      "before": null,
+      "after": "3912078086cab2685dee29a7d35634b882b5cd77"
+    }
+  ]
+}

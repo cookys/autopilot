@@ -3,21 +3,27 @@
 // tip-verify-repo-default.js — the one reader of a repo's default tip-verify command.
 //
 // Reads `.claude/quality-gate-config.md` and returns the command list under
+// `## Tip Verify Command` when that section yields one, else under
 // `## Test Command`. Same rules the rail used to inline: a fenced ``` / ```bash /
 // ```sh block, or a whole line that is one inline span `...`, kept only when the
 // text is executable-looking and contains no <word> placeholder. A placeholder is
 // skipped, not a precondition error (the brief fence is the path that refuses).
 // Anything else, including prose and a numbered step with an inline span, is not
-// a command.
+// a command. `## Tip Verify Command` is the narrower, affected-range command;
+// `## Test Command` is the full suite. When both are present the former wins, so
+// a repo can keep its full-suite section and still give a dispatch a scoped one.
+// Without a Tip Verify Command section the result is byte-for-byte what the
+// Test Command section alone returned.
 //
-// CLI (byte-for-byte with the old heredoc): 
+// CLI (byte-for-byte with the old heredoc):
 //   node scripts/lib/tip-verify-repo-default.js <config-file>
 //   stdout: JSON array of command strings, or nothing when there is no command.
 //   No trailing newline. A missing file is the Node read error (non-zero).
 //
 // module.exports:
-//   commandsFromText(text) -> string[]
+//   commandsFromText(text) -> string[]          (Tip Verify Command, else Test Command)
 //   commandsFromFile(file) -> string[]
+//   sectionCommands(text, section) -> string[]  (one named section, no fallback)
 //   repoName(originUrl, toplevel) -> the basename of the origin URL minus a
 //     trailing .git, else the toplevel directory basename
 //   graceRepoCount(file) -> repos.length, or 0 when missing or unreadable
@@ -38,14 +44,17 @@ function hasPlaceholder(s) {
   return /<[A-Za-z_][A-Za-z0-9_-]*>/.test(s);
 }
 
-function commandsFromText(text) {
+const TIP_VERIFY_SECTION = 'Tip Verify Command';
+const TEST_COMMAND_SECTION = 'Test Command';
+
+function commandsInSection(text, heading) {
   const lines = text.split(/\n/);
   let inSection = false;
   let fence = null;
   const cmds = [];
   for (const line of lines) {
     if (!inSection) {
-      if (/^## Test Command\s*$/.test(line)) inSection = true;
+      if (line === '## ' + heading) inSection = true;
       continue;
     }
     if (/^## /.test(line)) break;
@@ -68,6 +77,15 @@ function commandsFromText(text) {
     if (executableLooking(candidate)) cmds.push(candidate);
   }
   return cmds;
+}
+
+// The narrower affected-range section wins; the full-suite section is the fallback.
+// A section that parses to no command does not mask the other one.
+function commandsFromText(text) {
+  const t = String(text);
+  const scoped = commandsInSection(t, TIP_VERIFY_SECTION);
+  if (scoped.length) return scoped;
+  return commandsInSection(t, TEST_COMMAND_SECTION);
 }
 
 function commandsFromFile(file) {
@@ -131,6 +149,8 @@ function removeFromGrace(file, okNames) {
 module.exports = {
   commandsFromText,
   commandsFromFile,
+  commandsInSection,
+  sectionCommands: commandsInSection,
   repoName,
   graceRepoCount,
   removeFromGrace,

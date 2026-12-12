@@ -1,15 +1,15 @@
 {
-  "plan": "autopilot:project/plans/2026-12-13-conv-S8.md@702f0c1e76bace9222d1086d8c15afdb5a59dfeb#conv-S8",
-  "plan_base_sha": "702f0c1e76bace9222d1086d8c15afdb5a59dfeb",
+  "plan": "autopilot:project/plans/2026-12-13-conv-S8.md@d9e034a2db51ae1e924dee366eba01ba449e6ec1#conv-S8",
+  "plan_base_sha": "d9e034a2db51ae1e924dee366eba01ba449e6ec1",
   "trio_artifact": "trio-conv-S8.json",
   "pm_ruling": "01M9NKF97PKXM02FDZVM0NMD4V",
-  "note": "PM ruling 01M9NKF97PKXM02FDZVM0NMD4V: one single-seat SHIP-AS-IS review (of 4cdf425eea36cb0b15a60f9fd433b6f740920aa5) counts as implements.",
+  "note": "PM ruling 01M9NKF97PKXM02FDZVM0NMD4V: one single-seat SHIP-AS-IS review (of e50777496ed4bebb2ebd2e755f0cfd044768e036) counts as implements.",
   "impl_review": {
     "reviewer": "grok/grok-4.7",
     "verdict": "implements",
     "mechanism_id": "conv-S8",
     "source_verdict": "SHIP-AS-IS",
-    "source_head_sha": "4cdf425eea36cb0b15a60f9fd433b6f740920aa5",
+    "source_head_sha": "e50777496ed4bebb2ebd2e755f0cfd044768e036",
     "review_verbatim": {
       "runner": "grok",
       "model": "grok-4.7",
@@ -17,14 +17,14 @@
       "verdict": "SHIP-AS-IS",
       "findings": "none",
       "findings_list": [],
-      "no_finding_proof": "checked=S8 batch counters and verdict in both convergence-readout.js copies; handoff ordering, merge-base ancestry, readback gate, exclusive reserve-before-write, and accept incompatibility in both finish-triage.js copies; new S8 and handoff tests; mirror parity; evidence=totals, missing, notMerged, and noStep are computed from the ids file, matched fleet rows, and countS8, and the new assertions lock empty/missing/unmerged to 未驗 and the merged D-only batch to 通過; handoff returns before any fleet result on task mismatch, non-running, empty content, failed ancestry, triage not ok, non-readback pin, and failed reserve, and the new tests require no write in those cases; --handoff with --accept or without --content-file/--merged-ref exits 2; both script pairs carry the same hunks; conclusion=live S8 counts, negative controls, mirror equality, and the existing accept/sha/task gates all hold, so no MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-vmlVLr",
+      "no_finding_proof": "checked=S8 batch counts and verdict in both convergence-readout.js copies; handoff gate order, --accept exclusivity, reserve-then-write in both finish-triage.js copies; mirror index hashes; negative controls in scripts/convergence-readout.test.js and scripts/tests/finish-triage-handoff.test.js; evidence=verdict is empty/missing/not-merged → 未驗, else countS8(rows) → 未通過, else 通過, with totals taken from the id file and fleet rows, and the new test locks four different computed lines (missing with 無下一步=1 → 未驗, empty → 未驗, merged-with-step → 通過, stage implement → 非merged=1/未驗). Handoff writes only after task_id match, state running, non-empty content, merge-base --is-ancestor, evaluateAccept ok, and live_pin.kind readback, then one O_EXCL 0600 reserve; tests require no write on repair_original, already_reported, unknown_state, task_mismatch, not_merged, and failed reserve, one send each for A and B, readback_required with no log, and off-target sha with no sent file. --handoff with --accept or without --content-file/--merged-ref exits 2. evaluateAccept's body is unchanged. Blob ids match across mirrors (convergence 5594b6ddd2..7e716958b4, finish-triage 206c72b9e6..7d491141c4). Git and fleet use argv spawnSync; a leading-dash mergedRef is rejected; conclusion=S8 figures are computed, mirrors match, existing accept gates stay in place, and handoff fails closed before a fleet result, so no in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-dhg0sV",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",
       "claude_home_deny_hits": 0,
-      "diff_sha256": "9c0176c0774e917819468ba9eb46953d056490cb3d987a38478b49308443fcfb",
-      "head_sha": "4cdf425eea36cb0b15a60f9fd433b6f740920aa5"
+      "diff_sha256": "23c5df091369da214aa60a076713d9bbcc9ad0d5dade0da6cbecc7e128409dcd",
+      "head_sha": "e50777496ed4bebb2ebd2e755f0cfd044768e036"
     },
     "policy_version": 2
   },

@@ -19,13 +19,16 @@ const ROOT = path.join(__dirname, '..');
 const HETERO = path.join(__dirname, 'dispatch-hetero.sh');
 const SCAN = path.join(__dirname, 'lib', 'outbound-secret-scan.js');
 
+// Byte-exact pin of the GROK_EDIT_ONLY banner the grok rail (scripts/dispatch-hetero.sh)
+// prepends for --runner grok. If the rail's banner text changes, this fails by design:
+// update it to match what the rail actually sends (see the clean-prompt test below).
 const HARNESS_BANNER = [
   '=== HARNESS DIRECTIVE (overrides any conflicting instruction in the task) ===',
   'Make ONLY the file edits the task requires, in the current working directory. Do NOT',
   'git commit, git push, or open a PR — the harness commits your edits and a separate review',
   'verifies them. Ignore any instruction in the task below to commit, push, or open a PR.',
   '',
-  'Before finishing, write $AUTOPILOT_EVIDENCE_NOTES with sections `## Tests` (lines `<rc> <command>`) and `## Risk` (first line low|medium|high, then one sentence). Never create notes or evidence files inside the worktree.',
+  'Before finishing, write $AUTOPILOT_EVIDENCE_NOTES with sections `## Tests` (lines `<rc> <command>`) and `## Risk` (first line low|medium|high, then one sentence). Never create notes or evidence files inside the worktree. If you make no commit, add a line `NO_OP: already_equivalent` when the base already does what the task asks, or `NO_OP: refused <one-line reason>` when you decline.',
   '===',
   '',
   '',
@@ -159,6 +162,10 @@ function dispatch(dir, env, promptBody, branch) {
     '--context-window', 'off',
     '--scaffold-tier', 'off',
     '--skill-mode', 'off',
+    // This suite tests the outbound scan and the prompt sha, not tip verification. Without the flag the
+    // no-source case is host-state dependent: fatal when AUTOPILOT_TIP_VERIFY_REQUIRE=1 is set on the
+    // machine, non-fatal otherwise.
+    '--no-verify-tip',
   ], {
     encoding: 'utf8',
     cwd: dir,

@@ -442,6 +442,7 @@ assert_eq "$(git -C "$SBX" branch --list '*rdisk*' | wc -l | tr -d ' ')" "0" "di
 # The foreman is grok 4.7 low by rule; this rail only drives the kimi CLI, and kimi is
 # selectable only under the fleet/autopilot exception (AUTOPILOT_FOREMAN_ALLOW_KIMI=1).
 # Negative control: each violation exits 2 with the exact contract line on stderr.
+GATE_WT_BEFORE="$(git -C "$SBX" worktree list --porcelain | grep -c '^worktree ')"
 OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" 2>"$TEST_TMP/gate1.err")"; RC=$?
 assert_eq "$RC" "2" "15: missing --model → 2"
 assert_contains "$(cat "$TEST_TMP/gate1.err")" 'dispatch-foreman: --model required; foreman is grok 4.7 low by rule (kimi only under the fleet/autopilot exception: AUTOPILOT_FOREMAN_ALLOW_KIMI=1)' "15: missing --model names the rule and the exception"
@@ -453,6 +454,6 @@ assert_eq "$RC" "2" "15: --model grok-4.7 (not kimi) → 2"
 assert_contains "$(cat "$TEST_TMP/gate3.err")" 'only the kimi foreman' "15: non-kimi model names the kimi-only rail"
 assert_contains "$(cat "$TEST_TMP/gate3.err")" 'dispatch-foreman: only the kimi foreman is implemented; for a grok foreman run the main line as foreman with dispatch-hetero.sh (see ticket 01M9K9EM79)' "15: non-kimi model names the grok alternative and the ticket"
 # the gate refuses before any worktree or git action
-assert_eq "$(git -C "$SBX" worktree list --porcelain | grep -c '^worktree .*/foreman-')" "0" "15: the gate created no foreman worktree"
+assert_eq "$(git -C "$SBX" worktree list --porcelain | grep -c '^worktree ')" "$GATE_WT_BEFORE" "15: the gate created no worktree"
 
 finalize_test

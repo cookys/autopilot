@@ -545,8 +545,11 @@ function tailBlock(lines, cap) {
   return (older > 0 ? `... ${older} older\n` : '') + kept.join('\n');
 }
 
+// A PM seat holds ~600 open tasks: `tasks --mine --json` runs past 1 MB and spawnSync failed ENOBUFS, so the
+// restored block lost the open list (01M9JHFRVH). 64 MB covers tens of thousands of rows.
+const FLEET_CALL_MAX_BUFFER = 64 << 20;
 function fleetCall(args, deadlineAt) {
-  const r = spawnSync(fleetBinResolved(), args, { encoding: 'utf8', timeout: boundedTimeout(FLEET_CALL_TIMEOUT_MS, deadlineAt), stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 20 });
+  const r = spawnSync(fleetBinResolved(), args, { encoding: 'utf8', timeout: boundedTimeout(FLEET_CALL_TIMEOUT_MS, deadlineAt), stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: FLEET_CALL_MAX_BUFFER });
   if (r.error) return { err: r.error.code === 'ETIMEDOUT' ? 'timeout' : String((r.error && r.error.code) || r.error.message).slice(0, 60) };
   if (r.status !== 0) return { err: `exit ${r.status}` };
   return { lines: String(r.stdout || '').split('\n').map((l) => l.replace(/\s+$/, '')).filter(Boolean), text: String(r.stdout || '') };
@@ -648,7 +651,7 @@ function whoamiBin() {
   return fleetBinResolved();
 }
 function fleetCallBin(binPath, args, deadlineAt) {
-  const r = spawnSync(binPath, args, { encoding: 'utf8', timeout: boundedTimeout(FLEET_CALL_TIMEOUT_MS, deadlineAt), stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 20 });
+  const r = spawnSync(binPath, args, { encoding: 'utf8', timeout: boundedTimeout(FLEET_CALL_TIMEOUT_MS, deadlineAt), stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: FLEET_CALL_MAX_BUFFER });
   if (r.error) return { err: r.error.code === 'ETIMEDOUT' ? 'timeout' : String((r.error && r.error.code) || r.error.message).slice(0, 60) };
   if (r.status !== 0) return { err: `exit ${r.status}` };
   return { lines: String(r.stdout || '').split('\n').map((l) => l.replace(/\s+$/, '')).filter(Boolean), text: String(r.stdout || '') };

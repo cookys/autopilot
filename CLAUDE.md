@@ -22,6 +22,9 @@ Work stops only at acceptance (global "Done = used"; when to stop midway: global
 - 隨時至少保留兩件可以直接開工的工作。手上這件卡住或做完時，下一件要已經準備好（預檢已通過）。
 - 要 go 的時候，同一時間把下一件準備好，不要空等。內部換版的 go 跟 PM 要，先跑 canary，再全面換。
 - 卡住時只回報一次，附上建議，回報對象是 PM 或你的 lead。在等別人時，寫上帶型別的 waiting_on（等哪張單、哪張卡、哪個人的哪則訊息）。
+- 能加速的實作、製表、回讀、審查前整理，一律派本機模型；主線只寫 brief、判結果、合併。
+- 不輪詢。等待只用 fleet watch、背景執行的完成通知，或單上帶型別的等待；不用 session 排程、sleep 迴圈、反覆讀同一個狀態，也不開子代理去等。派出去的子代理也照這條，寫進 brief。
+- 一件可以獨立驗收的交付物開一張單。回覆、轉交、查數、席位操作不開單；沒做完的沿用原單號；取消前，每一項未交付的內容都要有承接的單號。
 - 單狀態、未結單處置、禁止事項、開單查同題、KR：見 [`docs/dev/how-we-work.md`](docs/dev/how-we-work.md)。
 
 ## Worktree and branch hygiene

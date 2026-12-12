@@ -528,6 +528,33 @@ assert_eq "$TICKET_RC" "1" "needs_fix with --live exits 1"
 assert_eq "needs_fix" "$(jfield "$TICKET_OUT" terminal)" "needs_fix is not hidden by live_not_met"
 assert_eq "not_met" "$(step_field "$TICKET_OUT" live status)" "live step still recorded after needs_fix"
 
+# ---- 13e. --live readback: not_own_account and non-git rows are not applicable ----
+make_repo live_not_applicable
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+printf 'host\tsubject\tlive_sha\tupstream\tbehind\treason\nhangar-a\thangar live\t-\tmain\t0\tnot_own_account\nhangar-b\thangar live\t2.1.325\tmain\t0\t\n' > "$MODE_DIR/not_applicable"
+printf 'not_applicable\n' > "$MODE_DIR/pins-tsv"
+STATE="$TEST_TMP/state-live-not-applicable.json"
+run_ticket "$WORK" "$STATE" --live hangar=abcdef12
+assert_eq "$TICKET_RC" "0" "all-not-applicable live exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "terminal stays merged when every row is not applicable"
+assert_eq "not_applicable" "$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.write((j.live||[])[0]?.status||"")' "$TICKET_OUT")" "live entry status is not_applicable"
+assert_eq "not_applicable rows=2" "$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.write((j.live||[])[0]?.reason||"")' "$TICKET_OUT")" "live reason counts the not-applicable rows"
+
+# ---- 13f. --live readback: judgeable row still judged when not-applicable rows exist ----
+make_repo live_na_plus_match
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+printf 'host\tsubject\tlive_sha\tupstream\tbehind\treason\nhangar-a\thangar live\t-\tmain\t0\tnot_own_account\nhangar-b\thangar live\t2.1.325\tmain\t0\t\nhangar-c\thangar live\tabcdef1234\tmain\t0\t\n' > "$MODE_DIR/na_plus_match"
+printf 'na_plus_match\n' > "$MODE_DIR/pins-tsv"
+STATE="$TEST_TMP/state-live-na-plus-match.json"
+run_ticket "$WORK" "$STATE" --live hangar=abcdef12
+assert_eq "$TICKET_RC" "0" "live with one judgeable row exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "terminal stays merged when the judgeable row verifies"
+assert_eq "verified" "$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.write((j.live||[])[0]?.status||"")' "$TICKET_OUT")" "the judgeable row still verifies by prefix"
+
 # ---- 13c. --dry-run --live: the readback never runs (pins-json not executed, exit 0) ----
 make_repo live_dry
 printf 'committed\n' > "$MODE_DIR/hetero"

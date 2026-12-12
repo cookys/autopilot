@@ -38,9 +38,14 @@
 #              called as `timeout 300 <bin> --check`, stdout only (stderr goes to the
 #              step log). stdout is TSV with header host subject live_sha upstream
 #              behind reason; a row matches <name> when its subject contains the literal
-#              "<name> live". Per name: no matching row → not_met (no_rows); any matching
-#              row with live_sha "-" or empty → not_met (unreadable host=<host>); else the
-#              name is verified when EVERY row's live_sha is a prefix of <sha> or vice
+#              "<name> live". Rows whose reason contains not_own_account, or whose
+#              live_sha is neither a 7–40 hex git sha nor "-" nor empty (e.g. an npm
+#              version like 2.1.325), are not readable here — this seat cannot judge
+#              them — and are set aside as not applicable. Per name: no matching row
+#              → not_met (no_rows); no applicable rows but some not-applicable →
+#              not_applicable, never live_not_met; any applicable row with live_sha
+#              "-" or empty → not_met (unreadable host=<host>); else the
+#              name is verified when EVERY applicable row's live_sha is a prefix of <sha> or vice
 #              versa, not_met (mismatch host=<host> live=<live_sha>) otherwise. Records a
 #              step="live" entry and a top-level "live": [{name,sha,status,reason}] in the
 #              --out JSON. Any not_met after a merge → exit 4 with terminal live_not_met;
@@ -237,8 +242,12 @@ record_step() { # step status sha log started ended
 # that prevented it). Calls pins-json --check, reads its stdout TSV
 # (header: host	subject	live_sha	upstream	behind	reason), and judges each
 # <name>=<sha>: rows whose subject contains the literal "<name> live" (case-sensitive)
-# are that name's rows. No rows -> not_met (no_rows); any row live_sha "-" or empty ->
-# not_met (unreadable host=<host>); otherwise verified only when EVERY row's live_sha
+# are that name's rows. Rows whose reason contains not_own_account (another account's
+# version, unreadable from this seat), or whose live_sha is not "-" / empty / a 7-40 hex
+# git sha (e.g. an npm version like 2.1.325), are not applicable. No rows -> not_met
+# (no_rows); no applicable rows but some not applicable -> not_applicable, which never
+# turns the terminal live_not_met; any applicable row live_sha "-" or empty ->
+# not_met (unreadable host=<host>); otherwise verified only when EVERY applicable row's live_sha
 # is a prefix of <sha> or vice versa. Sets LIVE_JSON, LIVE_ALL_VERIFIED, records one
 # step="live" entry. The pins-json binary: $TICKET_RUN_PINS_JSON_BIN, else
 # $HOME/projects/hangar/bin/pins-json. Never the real binary in tests.
@@ -281,7 +290,7 @@ run_live_check() {
       if (!line.trim()) continue;
       const cols = line.split("\t");
       if (cols[0] === "host" && cols[1] === "subject") continue; // header
-      rows.push({ host: cols[0] || "", subject: cols[1] || "", live_sha: cols[2] || "" });
+      rows.push({ host: cols[0] || "", subject: cols[1] || "", live_sha: cols[2] || "", reason: cols[5] || "" });
     }
     const out = [];
     let allVerified = true;
@@ -290,16 +299,28 @@ run_live_check() {
       const name = spec.slice(0, eq);
       const sha = spec.slice(eq + 1);
       const matching = rows.filter((r) => r.subject.includes(name + " live"));
+      // A row is not applicable when this seat cannot judge it: another account
+      // version (reason carries not_own_account) or a non-git live_sha (present but
+      // not a 7-40 hex git sha, e.g. an npm version like 2.1.325). "-" and empty
+      // stay applicable so the existing unreadable verdict still fires.
+      const isApplicable = (r) =>
+        !r.reason.includes("not_own_account") &&
+        (r.live_sha === "-" || r.live_sha === "" || /^[0-9a-fA-F]{7,40}$/.test(r.live_sha));
+      const applicable = matching.filter(isApplicable);
+      const inapplicable = matching.filter((r) => !isApplicable(r));
       let status = "verified";
       let reason = "";
       if (matching.length === 0) {
         status = "not_met"; reason = "no_rows";
+      } else if (applicable.length === 0) {
+        // Nothing judgeable: not a failure, and allVerified stays untouched.
+        status = "not_applicable"; reason = "not_applicable rows=" + inapplicable.length;
       } else {
-        const unreadable = matching.find((r) => r.live_sha === "-" || r.live_sha === "");
+        const unreadable = applicable.find((r) => r.live_sha === "-" || r.live_sha === "");
         if (unreadable) {
           status = "not_met"; reason = "unreadable host=" + unreadable.host;
         } else {
-          for (const r of matching) {
+          for (const r of applicable) {
             const a = r.live_sha.toLowerCase(), b = sha.toLowerCase();
             if (!(a.startsWith(b) || b.startsWith(a))) {
               status = "not_met"; reason = "mismatch host=" + r.host + " live=" + r.live_sha;
@@ -308,7 +329,7 @@ run_live_check() {
           }
         }
       }
-      if (status !== "verified") allVerified = false;
+      if (status !== "verified" && status !== "not_applicable") allVerified = false;
       out.push({ name, sha, status, reason });
     }
     process.stdout.write(JSON.stringify({ rows: out, all: allVerified }));

@@ -1,0 +1,268 @@
+#!/usr/bin/env node
+'use strict';
+
+// scripts/local-dispatch-board.js — one board over the dispatch usage ledger: per seat, the local-engine runs still
+// going, the ones handed in today, and today's refill triggers.
+//
+//   node scripts/local-dispatch-board.js [--state-dir DIR]... [--file F]... [--date YYYY-MM-DD]
+//                                        [--stale-mins N] [--refill-secs N] [--json]
+//
+// Source: the `dispatch_usage/1` ledger (writer scripts/lib/dispatch-usage.js, see references/hetero-dispatch.md §
+// Dispatch usage ledger). --state-dir (repeatable) reads <DIR>/dispatch-usage-YYYYMM.jsonl — lib/state-dir.js resolves
+// the default when the flag is absent; --file (repeatable) names a ledger file outright, which is how a bundle pulled
+// back from another host is read. A --date (default: today, UTC) picks the day the two "today" columns count.
+//
+// Rows of one run_id collapse to the LAST row seen (the ledger appends a start row and a finished row; the writer's
+// contract is last-row-wins), read in file order: --state-dir dirs in the order given, then each --file in order.
+// A run is LOCAL when isLocalRow(row) says so — the runner is `local`, the endpoint name ends in `_local`, or the
+// model starts with `qwen`. That one predicate is the only definition of "local engine" here; every column uses it.
+//
+// Columns, per seat, all local-only:
+//   running_local    last row still `running`, started_at within --stale-mins (default 30) of now. A start row left
+//                    `running` past that window is a crashed run, not a live one (same rule as scripts/seat-tps.js).
+//   handed_in_today  last row `committed`, ended_at on --date.
+//   refills_today    runs started on --date that began within --refill-secs (default 180) of the END of that seat's
+//                    previous local run. The first local run of the day has no predecessor, so it never counts.
+//                    A still-running previous run is skipped: it has no end, so it cannot be a predecessor.
+// A final TOTAL row sums the three columns. Plain output is a fixed-width table; --json prints one JSON line
+// { schema: "local-dispatch-board/1", date, generated_at, now, stale_mins, refill_secs, sources, seats[], total,
+// skipped_lines, skipped_files[] } — names and counts only, never a token, a credential or a row body.
+//
+// Seats come from row.seat, else requester.member, else `host:<host>`, else `(unknown)`. Rows are grouped by seat
+// BEFORE the local filter, so a seat's row count in `sources` is every row read for it.
+// Unreadable files print one `local-dispatch-board: warn: ...` line on stderr and are skipped; an unparseable or
+// field-less line is skipped silently and counted in skipped_lines. Read-only: no file is written, no network call.
+// LOCAL_BOARD_NOW (epoch seconds) pins "now" and the default --date for tests. Exit 0; bad arguments exit 2.
+//
+// Node >= 20.10, built-ins only.
+
+const fs = require('fs');
+const path = require('path');
+const { stateDir } = require('./lib/state-dir');
+
+const SCHEMA = 'local-dispatch-board/1';
+const LEDGER_SCHEMA = 'dispatch_usage/1';
+const DAY_SECS = 86400;
+const DEFAULT_STALE_MINS = 30;
+const DEFAULT_REFILL_SECS = 180;
+
+const str = (v) => (typeof v === 'string' && v.length > 0 ? v : null);
+const epoch = (v) => (Number.isInteger(v) ? v : null);
+
+// ---- arguments ---------------------------------------------------------------------------------------------
+function usage() {
+  process.stderr.write(
+    'usage: node scripts/local-dispatch-board.js [--state-dir DIR]... [--file F]... [--date YYYY-MM-DD]\n' +
+    '                                              [--stale-mins N] [--refill-secs N] [--json]\n');
+}
+
+function parseArgs(argv) {
+  const o = { dirs: [], files: [], date: null, staleMins: DEFAULT_STALE_MINS, refillSecs: DEFAULT_REFILL_SECS, json: false };
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    const next = () => {
+      const v = argv[i + 1];
+      if (v === undefined || v.startsWith('--')) throw new RangeError(`${a} needs a value`);
+      i += 1;
+      return v;
+    };
+    if (a === '--state-dir') o.dirs.push(next());
+    else if (a === '--file') o.files.push(next());
+    else if (a === '--date') o.date = next();
+    else if (a === '--stale-mins') o.staleMins = next();
+    else if (a === '--refill-secs') o.refillSecs = next();
+    else if (a === '--json') o.json = true;
+    else if (a === '--help' || a === '-h') { usage(); process.exit(0); }
+    else throw new RangeError(`unknown argument ${a}`);
+  }
+  const nonNegInt = (v, name) => {
+    if (!/^\d{1,6}$/.test(String(v))) throw new RangeError(`${name} must be an integer 0..999999`);
+    return Number(v);
+  };
+  o.staleMins = nonNegInt(o.staleMins, '--stale-mins');
+  o.refillSecs = nonNegInt(o.refillSecs, '--refill-secs');
+  if (o.date !== null && !/^\d{4}-\d{2}-\d{2}$/.test(o.date)) throw new RangeError('--date must be YYYY-MM-DD');
+  return o;
+}
+
+// ---- the one local-engine predicate -----------------------------------------------------------------------
+// A row is a local-engine run when the runner is `local`, the named endpoint ends in `_local`, or the model starts
+// with `qwen`. This is the single definition; nothing else in this file decides what "local" means.
+function isLocalRow(row) {
+  if (!row || typeof row !== 'object') return false;
+  if (str(row.runner) === 'local') return true;
+  const endpoint = str(row.endpoint);
+  if (endpoint && endpoint.endsWith('_local')) return true;
+  const model = str(row.model);
+  return !!model && model.toLowerCase().startsWith('qwen');
+}
+
+// ---- reading ---------------------------------------------------------------------------------------------
+function ledgerName(epochSecs) {
+  const d = new Date(epochSecs * 1000);
+  return `dispatch-usage-${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, '0')}.jsonl`;
+}
+
+// Files to read, in order: each --state-dir's ledger for --date's month first, then the dir's other month files (so a
+// run that started before midnight still contributes its predecessor), then each --file. A dir that does not exist
+// contributes nothing and says nothing; a dir that exists but cannot be listed is left to the read step to report.
+function planFiles(o, dateStart) {
+  const files = [];
+  const dirs = o.dirs.length ? o.dirs : [stateDir(process.env)];
+  for (const dir of dirs) {
+    let names;
+    try {
+      names = fs.readdirSync(dir).filter((n) => /^dispatch-usage-\d{6}\.jsonl$/.test(n)).sort();
+    } catch (e) {
+      if (!e || e.code !== 'ENOENT') files.push(path.join(dir, ledgerName(dateStart)));
+      continue;
+    }
+    const want = ledgerName(dateStart);
+    for (const n of (names.includes(want) ? [want, ...names.filter((x) => x !== want)] : names)) files.push(path.join(dir, n));
+  }
+  for (const f of o.files) files.push(f);
+  return files;
+}
+
+// Rows in read order. { rows, skippedLines, skippedFiles } — a file that cannot be read names itself on stderr once.
+function readRows(files, warn) {
+  const rows = [];
+  let skippedLines = 0;
+  const skippedFiles = [];
+  for (const file of files) {
+    let text;
+    try {
+      text = fs.readFileSync(file, 'utf8');
+    } catch (e) {
+      skippedFiles.push(file);
+      warn(`cannot read ${file}: ${(e && e.code) || (e && e.message) || e}`);
+      continue;
+    }
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue;
+      let r;
+      try { r = JSON.parse(line); } catch (_) { skippedLines += 1; continue; }
+      if (!r || typeof r !== 'object' || Array.isArray(r) || r.schema !== LEDGER_SCHEMA || !str(r.run_id)) { skippedLines += 1; continue; }
+      rows.push(r);
+    }
+  }
+  return { rows, skippedLines, skippedFiles };
+}
+
+// ---- grouping --------------------------------------------------------------------------------------------
+const seatOf = (r) => str(r.seat) || str(r.requester && r.requester.member) || (str(r.host) ? `host:${r.host}` : '(unknown)');
+
+// Last row wins per run_id, in read order. Returns [row] sorted by started_at (null last), then run_id.
+function lastWins(rows) {
+  const byRun = new Map();
+  for (const r of rows) {
+    const prev = byRun.get(r.run_id);
+    // A finished row (ended_at set) replaces a running start row; two finished rows keep the later one.
+    if (!prev || epoch(r.ended_at) !== null || epoch(prev.ended_at) === null) byRun.set(r.run_id, r);
+  }
+  return [...byRun.values()].sort((a, b) => {
+    const sa = epoch(a.started_at), sb = epoch(b.started_at);
+    if (sa === null && sb === null) return cmpId(a, b);
+    if (sa === null) return 1;
+    if (sb === null) return -1;
+    if (sa !== sb) return sa - sb;
+    return cmpId(a, b);
+  });
+}
+
+const cmpId = (a, b) => (String(a.run_id) < String(b.run_id) ? -1 : String(a.run_id) > String(b.run_id) ? 1 : 0);
+
+const onDate = (epochSecs, dateStart) => epochSecs !== null && epochSecs >= dateStart && epochSecs < dateStart + DAY_SECS;
+
+// ---- the board --------------------------------------------------------------------------------------------
+function buildBoard(o, now, dateStart, rows) {
+  const staleCutoff = now - o.staleMins * 60;
+  const bySeat = new Map();
+  for (const r of lastWins(rows)) {
+    const seat = seatOf(r);
+    if (!bySeat.has(seat)) bySeat.set(seat, []);
+    bySeat.get(seat).push(r);
+  }
+  const seats = [];
+  for (const seat of [...bySeat.keys()].sort()) {
+    const all = bySeat.get(seat);
+    const local = all.filter(isLocalRow);
+    let runningLocal = 0;
+    let handedInToday = 0;
+    let refillsToday = 0;
+    let prevEnd = null; // end of this seat's previous local run, for the refill gap
+    for (const r of local) {
+      const started = epoch(r.started_at);
+      const ended = epoch(r.ended_at);
+      const stillRunning = ended === null && str(r.status) === 'running';
+      if (stillRunning) {
+        // A live run has no end, so it is not a predecessor for a later refill.
+        if (started !== null && started >= staleCutoff && started <= now) runningLocal += 1;
+        continue;
+      }
+      if (onDate(ended, dateStart) && str(r.status) === 'committed') handedInToday += 1;
+      if (started !== null && onDate(started, dateStart) && prevEnd !== null) {
+        // A negative gap means the run started before its predecessor ended, i.e. it overlapped that run rather
+        // than refilling it, so it does not count. `started - prevEnd <= refillSecs` alone would count it.
+        const gap = started - prevEnd;
+        if (gap >= 0 && gap <= o.refillSecs) refillsToday += 1;
+      }
+      if (ended !== null && (prevEnd === null || ended > prevEnd)) prevEnd = ended;
+    }
+    seats.push({ seat, running_local: runningLocal, handed_in_today: handedInToday, refills_today: refillsToday });
+  }
+  const total = {
+    seat: 'TOTAL',
+    running_local: seats.reduce((n, s) => n + s.running_local, 0),
+    handed_in_today: seats.reduce((n, s) => n + s.handed_in_today, 0),
+    refills_today: seats.reduce((n, s) => n + s.refills_today, 0),
+  };
+  return { seats, total };
+}
+
+// ---- output ----------------------------------------------------------------------------------------------
+const COLS = [
+  ['seat', (s) => s.seat],
+  ['running_local', (s) => String(s.running_local)],
+  ['handed_in_today', (s) => String(s.handed_in_today)],
+  ['refills_today', (s) => String(s.refills_today)],
+];
+
+// A fixed-width table: the seat column left-aligned, the three counts right-aligned, TOTAL as the LAST row.
+// The read-summary footnote goes above the table so TOTAL stays the last line.
+function renderTable(board, head) {
+  const widths = COLS.map(([name], i) => Math.max(name.length, ...[...board.seats, board.total].map((s) => String(COLS[i][1](s)).length)));
+  const line = (cells) => cells.map((c, i) => (i === 0 ? c.padEnd(widths[i]) : c.padStart(widths[i]))).join('  ').trimEnd();
+  const rows = [line(COLS.map(([n]) => n)), line(widths.map((w) => '-'.repeat(w))),
+    ...board.seats.map((s) => line(COLS.map(([, f]) => f(s)))), line(COLS.map(([, f]) => f(board.total)))];
+  return (head ? [head, ''] : []).concat(rows).join('\n') + '\n';
+}
+
+function main(argv, env) {
+  let o;
+  try { o = parseArgs(argv); } catch (e) { usage(); process.stderr.write(`local-dispatch-board: ${e.message}\n`); return 2; }
+  const pinned = env.LOCAL_BOARD_NOW !== undefined && /^\d+$/.test(String(env.LOCAL_BOARD_NOW)) ? Number(env.LOCAL_BOARD_NOW) : null;
+  const now = pinned !== null ? pinned : Math.floor(Date.now() / 1000);
+  const dateStart = o.date !== null
+    ? Math.floor(Date.parse(`${o.date}T00:00:00Z`) / 1000)
+    : Math.floor(now / DAY_SECS) * DAY_SECS;
+  if (!Number.isFinite(dateStart)) { usage(); process.stderr.write('local-dispatch-board: --date is not a real date\n'); return 2; }
+  const warn = (msg) => { try { fs.writeSync(2, `local-dispatch-board: warn: ${msg}\n`); } catch (_) { /* nothing left */ } };
+  const { rows, skippedLines, skippedFiles } = readRows(planFiles(o, dateStart), warn);
+  const { seats, total } = buildBoard(o, now, dateStart, rows);
+  const date = o.date !== null ? o.date : new Date(dateStart * 1000).toISOString().slice(0, 10);
+  if (o.json) {
+    process.stdout.write(`${JSON.stringify({
+      schema: SCHEMA, date, generated_at: new Date(now * 1000).toISOString(), now,
+      stale_mins: o.staleMins, refill_secs: o.refillSecs, sources: rows.length, seats, total,
+      skipped_lines: skippedLines, skipped_files: skippedFiles,
+    })}\n`);
+    return 0;
+  }
+  process.stdout.write(renderTable({ seats, total }, `# ${seats.length} seat(s); ${rows.length} row(s) read; ${skippedLines} line(s) skipped`));
+  return 0;
+}
+
+module.exports = { SCHEMA, isLocalRow, lastWins, buildBoard, seatOf, ledgerName, main };
+
+if (require.main === module) process.exitCode = main(process.argv.slice(2), process.env);

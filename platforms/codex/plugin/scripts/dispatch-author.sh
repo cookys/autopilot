@@ -1329,9 +1329,27 @@ if [[ -n "$ENDPOINT" ]]; then
     cc-shim|anthropic-compatible) ;;
     *) die_precondition "--endpoint applies only to --runner anthropic-compatible or cc-shim (got: $RUNNER)" ;;
   esac
+  # Resolve file credentials without exporting them to intermediate subprocesses.
+  _cc_file_token=""
+  if [[ "$RUNNER" = cc-shim && "$ENDPOINT" =~ ^[A-Za-z0-9_]+$ ]]; then
+    _cc_token_var="AUTOPILOT_ENDPOINT_${ENDPOINT^^}_TOKEN"
+    _cc_file_var="${_cc_token_var}_FILE"
+    if [[ -z "${!_cc_token_var-}" && -n "${!_cc_file_var-}" ]]; then
+      set +x
+      _cc_file_token="$(node -e 'const r=require(process.argv[1]).resolveTokenFromFile(process.argv[2],process.env); if(typeof r === "string") process.stdout.write(r); else process.exit(r.error === "missing" ? 2 : 3)' "$_AUTHOR_SELF_DIR/lib/load-endpoints-env.js" "$ENDPOINT")"; _cc_file_rc=$?
+      if [ "$_cc_file_rc" -ne 0 ]; then
+        [ "$_cc_file_rc" -eq 2 ] && die_precondition "缺權杖"
+        die_precondition "權杖檔權限過寬／讀不到"
+      fi
+    fi
+  fi
   # Readiness = the resolver's EXIT CODE (0=ready), not a stdout grep (spoofable by
   # attacker-controlled field content); exit code is the authoritative fail-closed signal (gpt-5.5 R5).
-  _ep_json="$("$(cd "$(dirname "$0")" && pwd)/resolve-endpoint.sh" "$ENDPOINT" 2>/dev/null)"; _ep_rc=$?
+  if [[ -n "$_cc_file_token" ]]; then
+    _ep_json="$(env "$_cc_token_var=present" "$_AUTHOR_SELF_DIR/resolve-endpoint.sh" "$ENDPOINT" 2>/dev/null)"; _ep_rc=$?
+  else
+    _ep_json="$("$_AUTHOR_SELF_DIR/resolve-endpoint.sh" "$ENDPOINT" 2>/dev/null)"; _ep_rc=$?
+  fi
   if [[ "$RUNNER" = "cc-shim" && "$_ep_json" == *'"token_present":false,'* ]]; then
     . "$_AUTHOR_SELF_DIR/lib/local-sandbox-endpoint.sh"
     local_sandbox_endpoint_no_token "$ENDPOINT" || die_precondition "endpoint $ENDPOINT 在這個帳號沒有權杖（token_present=false），不是模型名問題；請向 hangar 申請該端點權杖"
@@ -1352,7 +1370,8 @@ if [[ -n "$ENDPOINT" ]]; then
     esac
     set +x
     export ANTHROPIC_BASE_URL="$EP_URL"
-    export ANTHROPIC_AUTH_TOKEN="${!EP_TOKEN_ENV-}"
+    ANTHROPIC_AUTH_TOKEN="${!EP_TOKEN_ENV:-$_cc_file_token}"
+    export -n ANTHROPIC_AUTH_TOKEN
     # Tokenless local endpoint (same condition as dispatch-hetero CCSHIM_TOKENLESS): the endpoint
     # resolved to a loopback/plaintext-private base_url and carries no bearer. The child is launched
     # with that ANTHROPIC_BASE_URL and a placeholder bearer, and CLAUDE_CODE_OAUTH_TOKEN is unset, so
@@ -1930,7 +1949,7 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
   if [ "${CCSHIM_TOKENLESS:-0}" -eq 1 ]; then
     _CCSHIM_TOKENLESS_ENV=(-u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR ANTHROPIC_AUTH_TOKEN=local-no-auth)
   fi
-  "${AUTHOR_WATCH_CMD[@]}" env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} ${_CCSHIM_TOKENLESS_ENV[@]+"${_CCSHIM_TOKENLESS_ENV[@]}"} ${_LOCAL_ENV[@]+"${_LOCAL_ENV[@]}"} HOME="$CCSHIM_CWD" ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
+  "${AUTHOR_WATCH_CMD[@]}" env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} ${_CCSHIM_TOKENLESS_ENV[@]+"${_CCSHIM_TOKENLESS_ENV[@]}"} ${ANTHROPIC_AUTH_TOKEN:+"ANTHROPIC_AUTH_TOKEN=$ANTHROPIC_AUTH_TOKEN"} ${_LOCAL_ENV[@]+"${_LOCAL_ENV[@]}"} HOME="$CCSHIM_CWD" ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
     ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${_LOCAL_WRAP[@]+"${_LOCAL_WRAP[@]}"} bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "" ${6:+--effort "$6"} ${7:+--settings "$7"} < "$4"' \
     _ "$CCSHIM_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}" > "$RAW_LOG" 2>"$RUNNER_ERR_FILE" &
   # Backgrounded + forwarded so a TERM/INT/HUP aimed at this script reaches timeout and the claude child (BL-0420); see _acct_forward.

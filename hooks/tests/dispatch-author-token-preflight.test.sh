@@ -31,4 +31,40 @@ assert_contains "$OUT" '沒有權杖' 'unready endpoint reports missing token'
 OUT=$(FAKE_PRESENT=false DISPATCH_QUIET=1 bash "$TEST_TMP/repo/scripts/dispatch-author.sh" --runner cc-shim --endpoint qwen4_35b_local --model qwen4-a3b --prompt-file "$TEST_TMP/prompt" --bin /nonexistent/fixture-runner 2>&1)
 assert_not_contains "$OUT" '沒有權杖' 'no_token endpoint passes token preflight'
 assert_contains "$OUT" 'fixture-runner' 'no_token endpoint reaches runner check'
+# File-only, invalid permissions, and env precedence. The stub records only booleans.
+cat > "$TEST_TMP/claude" <<'EOF'
+#!/usr/bin/env bash
+[ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] || exit 9
+echo token-nonempty >&2
+if [ "${EXPECT_ENV:-0}" = 1 ]; then [ "$ANTHROPIC_AUTH_TOKEN" = env-fixture ] || exit 10; echo token-env-wins >&2; fi
+prompt=$(cat)
+begin=$(printf '%s\n' "$prompt" | grep -E '^<<<AUTOPILOT-AUTHOR-[0-9a-f]{32}>>>$' | head -1)
+end=$(printf '%s\n' "$prompt" | grep -E '^<<<AUTOPILOT-END-[0-9a-f]{32}>>>$' | head -1)
+printf '%s\nfixture authored response\n%s\n' "$begin" "$end"
+EOF
+chmod +x "$TEST_TMP/claude"
+printf 'file-fixture-secret\n' > "$TEST_TMP/token"
+chmod 600 "$TEST_TMP/token"
+export AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN_FILE="$TEST_TMP/token"
+unset FAKE_ENDPOINT_TOKEN AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN
+OUT=$(FAKE_PRESENT=true DISPATCH_QUIET=1 bash "$TEST_TMP/repo/scripts/dispatch-author.sh" --runner cc-shim --endpoint qwen_local --model qwen-local --prompt-file "$TEST_TMP/prompt" --bin "$TEST_TMP/claude" 2>&1); RC=$?
+assert_eq 0 "$RC" 'file token authors'
+assert_contains "$OUT" '"status": "authored"' 'file token status authored'
+assert_not_contains "$OUT" 'precondition_failed' 'file token passes preflight'
+chmod 644 "$TEST_TMP/token"
+OUT=$(FAKE_PRESENT=true DISPATCH_QUIET=1 bash "$TEST_TMP/repo/scripts/dispatch-author.sh" --runner cc-shim --endpoint qwen_local --model qwen-local --prompt-file "$TEST_TMP/prompt" --bin "$TEST_TMP/claude" 2>&1); RC=$?
+assert_eq 2 "$RC" 'wide file mode rejected'
+assert_contains "$OUT" 'precondition_failed' 'wide file mode precondition'
+assert_not_contains "$OUT" 'file-fixture-secret' 'wide file mode never leaks token'
+chmod 600 "$TEST_TMP/token"
+OUT=$(EXPECT_ENV=1 FAKE_ENDPOINT_TOKEN=env-fixture AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=env-fixture FAKE_PRESENT=true DISPATCH_QUIET=1 bash "$TEST_TMP/repo/scripts/dispatch-author.sh" --runner cc-shim --endpoint qwen_local --model qwen-local --prompt-file "$TEST_TMP/prompt" --bin "$TEST_TMP/claude" 2>&1); RC=$?
+assert_eq 0 "$RC" 'env token authors with file present'
+assert_contains "$OUT" '"status": "authored"' 'env token status authored'
+# Exercise the real resolver as well as the stubbed preflight seam.
+cp "$REPO_ROOT/scripts/resolve-endpoint.sh" "$TEST_TMP/repo/scripts/resolve-endpoint.sh"
+export AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:1234
+OUT=$(DISPATCH_QUIET=1 bash "$TEST_TMP/repo/scripts/dispatch-author.sh" --runner cc-shim --endpoint qwen_local --model qwen-local --prompt-file "$TEST_TMP/prompt" --bin "$TEST_TMP/claude" 2>&1); RC=$?
+assert_eq 0 "$RC" 'real resolver file token authors'
+assert_contains "$OUT" '"status": "authored"' 'real resolver status authored'
+assert_not_contains "$OUT" 'file-fixture-secret' 'real resolver output never leaks token'
 finalize_test

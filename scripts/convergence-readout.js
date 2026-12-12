@@ -311,22 +311,32 @@ function g1Readout(opts, env = process.env) {
     const rows = JSON.parse(fs.readFileSync(opts.qualifiedFile, 'utf8'));
     if (!Array.isArray(rows)) throw new Error('qualification file must be an array');
     const seats = new Set();
+    const recorded = new Set();
     let failures = 0;
     for (const row of rows) {
       if (!row || typeof row.runner !== 'string' || typeof row.model !== 'string') throw new Error('qualification row needs runner and model');
       if (row.role && row.role !== 'implementer') continue;
       const status = row.admission_status || row.status;
       if (status === 'qualified') seats.add(JSON.stringify([row.runner, row.model]));
+      if (status && status !== 'no_record') recorded.add(JSON.stringify([row.runner, row.model]));
       if (status === 'failed') failures++;
     }
     const dir = opts.runsDir || path.join(env.TMPDIR || os.tmpdir(), 'autopilot-dispatch-runs');
     let unqualified = 0;
+    let recordedNotQualified = 0;
+    const noRecord = new Map();
     for (const name of fs.readdirSync(dir).filter(n => n.endsWith('.manifest.json'))) {
       const row = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
       if ((row.kind || row.role) !== 'implementer') continue;
-      if (!seats.has(JSON.stringify([row.runner, row.model]))) unqualified++;
+      const key = JSON.stringify([row.runner, row.model]);
+      if (seats.has(key)) continue;
+      unqualified++;
+      if (recorded.has(key)) recordedNotQualified++;
+      else { const engine = `${row.runner}/${row.model}`; noRecord.set(engine, (noRecord.get(engine) || 0) + 1); }
     }
-    return { exit: 0, text: `正式路徑資格測試失敗數：${failures}\n未合格引擎正式派工數：${unqualified}\n` };
+    const noRecordTotal = [...noRecord.values()].reduce((a, b) => a + b, 0);
+    const top5 = [...noRecord.entries()].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0])).slice(0, 5).map(([e, n]) => `${e}=${n}`).join('、');
+    return { exit: 0, text: `正式路徑資格測試失敗數：${failures}\n未合格引擎正式派工數：${unqualified}\nG1(a) 有考試紀錄且未合格卻被派：${recordedNotQualified}（判準，目標 0）\nG1(b) 無考試紀錄引擎派工數：${noRecordTotal}（不算 G1 未過；前五：${top5 || '無'}）\n` };
   } catch (e) {
     return { exit: 2, text: `G1 讀取失敗：${oneLine(e.message)}\n` };
   }

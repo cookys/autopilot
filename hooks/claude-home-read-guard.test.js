@@ -892,6 +892,43 @@ test('review g1 finding 3: :+ empty branch, opaque params, and heredoc command s
   denied(call('Bash', { command: 'cat <<EOF\n`cat ~/.claude/.credentials.json`\nEOF' }));
 });
 
+test('01M9KJ3W86: a protected-name fragment outside the touched path component no longer denies', () => {
+  allowed(call('Bash', { command: 'echo "${result%\\}},\\"source\\":\\"default\\"}"' }));
+  allowed(call('Bash', { command: 'echo code/${X:2}/default' }));
+  // Negative controls: a fragment in the touched component, split by quotes, after NAME=, in a brace list, or next to
+  // another expansion still denies.
+  denied(call('Bash', { command: 'cat ~/.cl${X,,}aude/.credentials.json' }));
+  denied(call('Bash', { command: 'cat /home/u/${D:0:2}laude/.credentials.json' }));
+  denied(call('Bash', { command: 'cat /home/u/.cl"${X:0:1}"aude/f' }));
+  denied(call('Bash', { command: 'P=.cla${X:0:2}; cat /home/u/$P/f' }));
+  denied(call('Bash', { command: 'cat /home/u/{x,.cl${X:0:4}}/f' }));
+  denied(call('Bash', { command: 'cat /home/u/${A}cl${X:0:4}/f' }));
+});
+
+test('01M9GTNZGT: opaque expansion under a fixed non-protected dir after the home anchor is allowed', () => {
+  // The real hangar ap-pin-safe-ask.sh state path.
+  allowed(call('Bash', { command: 'STATE="$HOME/.local/state/hangar/ap-pin-safe-ask/${SHA:0:12}.tsv"; cat "$STATE"' }));
+  allowed(call('Bash', { command: 'cat ~/.local/state/x/${SHA:0:12}.tsv' }));
+  // Negative controls: the protected dir, `..`, a variable or glob first component, a prefix before the anchor,
+  // and a second anchor after the expansion stay denied.
+  denied(call('Bash', { command: 'cat "$HOME/.claude/${X:0:3}"' }));
+  denied(call('Bash', { command: 'cat $HOME/.local/../${X:0:7}' }));
+  denied(call('Bash', { command: 'cat $HOME/${D}/x/${X:0:3}' }));
+  denied(call('Bash', { command: 'cat $HOME/.c*/x/${X:0:3}' }));
+  denied(call('Bash', { command: 'cat ${P}$HOME/.local/${X:0:3}' }));
+  denied(call('Bash', { command: 'cat $HOME/.local/${X:0:3}$HOME/x' }));
+  // grok g1 MUST-FIX: the value may climb with ../, `.` is not a literal directory, and quotes may hide `..`.
+  denied(call('Bash', { command: 'cat "$HOME/.local/${X:0:40}"' }));
+  denied(call('Bash', { command: 'cat $HOME/./${X:0:7}/.credentials.json' }));
+  denied(call('Bash', { command: "cat $HOME/.local/'.''.'/${X:0:7}" }));
+  denied(call('Bash', { command: 'cat $HOME/.local/${X%y}' }));
+  // codex g3: a one-character expansion beside a short literal cannot reach a protected component.
+  allowed(call('Bash', { command: 'echo ".${EXT:0:1}"' }));
+  allowed(call('Bash', { command: 'echo "${X:0:1}e"' }));
+  // A one-character visible prefix of the protected name still completes it.
+  denied(call('Bash', { command: 'cat /home/u/.${X:0:6}/.credentials.json' }));
+});
+
 test('opaque ${X@op} transformations next to the protected dir are denied', () => {
   denied(call('Bash', { command: 'cat $HOME/.${X@L}claude/.credentials.json' }));
   denied(call('Bash', { command: 'cat ~/.${X@Q}claude/.credentials.json' }));
@@ -1259,4 +1296,45 @@ test('registered hangar bin seat tool is allowed; a copy outside hangar/bin and 
   allowed(call('Bash', { command: `${live}/seat-lifecycle.sh open --dry-run` }));
   denied(call('Bash', { command: `bash ${outside} --help` }));
   denied(call('Bash', { command: `bash ${hangar}/seat-fresh-restart.sh --help; cat ~/.claude/projects/x/y.jsonl` }));
+});
+
+// 01M9KT26PG: under host load the shared scan deadline ran out inside dispatch-hetero.sh, and the node -e body
+// `try{...}catch{}` / a `${V:+--flag` fragment was walked as a brace glob that fails closed. Braces without a
+// top-level `,` or `..` do not expand in bash: the word is a literal path, judged without a walk.
+test('literal braces are not walked as a glob, even past the deadline', () => {
+  const { bashDecision } = require('./claude-home-read-guard.js');
+  const old = {};
+  for (const [k, v] of Object.entries(env)) { old[k] = process.env[k]; process.env[k] = v; }
+  try {
+    const p = { hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd };
+    const expired = Date.now() - 1;
+    assert.equal(bashDecision(`node -e 'try{a()}catch{}' z`, p, 0, expired), null);
+    assert.equal(bashDecision('node x.js ${D:+--flag "$D"}', p, 0, expired), null);
+    // A real brace expansion into another home's config dir still denies, deadline or not.
+    assert.ok(bashDecision(`cat ${operator}/.cl{a,x}ude/settings.json`, p, 0, expired));
+    assert.ok(bashDecision(`cat ${operator}/.cl{a,x}ude/settings.json`, p));
+    assert.ok(bashDecision(`cat ${operator}/.claude/s{e}ttings.json`, p, 0, expired));
+    // Interpreter -e body is code, not a path operand.
+    assert.equal(bashDecision(`node -e 'x({a:1,b:2})' "$f"`, p, 0, expired), null);
+    // Executed script body past the deadline: glob-looking words are literal; a literal config read still denies.
+    const sdir = fs.mkdtempSync(path.join(temp, 'script-'));
+    fs.writeFileSync(path.join(sdir, 'quiet.sh'), '#!/bin/bash\nprintf "[x:y] unknown %s\\n" "$1" >&2\n');
+    fs.writeFileSync(path.join(sdir, 'reads.sh'), `#!/bin/bash\ncat ${operator}/.claude/settings.json\n`);
+    assert.equal(bashDecision(`bash ${sdir}/quiet.sh`, p, 0, expired), null);
+    assert.ok(bashDecision(`bash ${sdir}/reads.sh`, p, 0, expired));
+    // The top-level command keeps failing closed on a glob walk past the deadline.
+    assert.ok(bashDecision(`cat ${operator}/.cl*/settings.json`, p, 0, expired));
+    // Known trade-off (PM ruling, 01M9KT26PG): a glob that spells a config path inside a script body is let through
+    // once the deadline is spent, and leaves a gate-mode row naming the script. Not a leak: allowed and recorded.
+    const log = path.join(sdir, 'gate-mode.jsonl');
+    fs.writeFileSync(path.join(sdir, 'globbed.sh'), `#!/bin/bash\ncat ${operator}/.cl*/settings.json\n`);
+    process.env.AUTOPILOT_GATE_MODE_LOG = log;
+    try {
+      assert.equal(bashDecision(`bash ${sdir}/globbed.sh`, p, 0, expired), null);
+      const rows = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+      assert.ok(rows.some((r) => r.gate === 'claude-home-read-guard' && r.detail.includes(`script=${sdir}/globbed.sh`) && /lines=\d+ ms=\d+/.test(r.detail)));
+      // Before the deadline the same script body is still walked and denied.
+      assert.ok(bashDecision(`bash ${sdir}/globbed.sh`, p));
+    } finally { delete process.env.AUTOPILOT_GATE_MODE_LOG; }
+  } finally { for (const k of Object.keys(env)) { if (old[k] === undefined) delete process.env[k]; else process.env[k] = old[k]; } }
 });

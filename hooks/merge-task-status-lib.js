@@ -12,9 +12,8 @@
  *      (`git merge --abort|--quit` is not a merge);
  *   4. the tool reported success (PostToolUse only fires on success; an `is_error` / `interrupted` / non-zero
  *      exit field is also refused);
- *   5. the repo's current branch after the command is the integration target: origin/HEAD's name, else the one
- *      local develop/main (develop wins when both exist), else `develop` (the finish-flow derivation, minus the
- *      project-config read which has no stable file today).
+ *   5. the repo's current branch after the command is the integration target, per
+ *      scripts/lib/merged-status.js's integrationTarget (this hook is the canonical statement of that rule).
  * At most once per (root, HEAD sha): a stamp `<live>/merge-task-status/<root>.json` {sha} is written BEFORE the
  * spawn. Identity + pointers only (the W1b contract); a false trigger writes a harmless bundle `status task`
  * re-derives. Fail-open: any error -> one stderr line.
@@ -133,15 +132,10 @@ function git(dir, args) {
   }
 }
 
-function integrationTarget(dir) {
-  const head = git(dir, ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD']);
-  const mm = head && /^refs\/remotes\/origin\/([^/\s][^\s]*)$/.exec(head);
-  if (mm) return mm[1];
-  const has = (b) => git(dir, ['rev-parse', '--verify', '-q', `refs/heads/${b}`]) !== null;
-  if (has('develop')) return 'develop';
-  if (has('main')) return 'main';
-  return 'develop';
-}
+// The integration-target rule lives in scripts/lib/merged-status.js, which every other caller of this
+// judgement also uses. This hook is on the Bash PostToolUse hot path, so it requires the module rather
+// than shelling out to the CLI; the derivation itself is not repeated here.
+const { integrationTarget } = require('../scripts/lib/merged-status.js');
 
 function markerRoot(sessionId) {
   return require('./ask-decision.js').markerRoot(sessionId);

@@ -22,15 +22,17 @@
 //   worktree: live | busy | missing-dir | dirty | clean-integrated | clean-unintegrated   (busy = a process uses it: cwd, exe or a mapped file inside, or /proc unreadable; never removable)
 //     live      — `.autopilot-worktree.lock` is held (a rail is running in it): never touched
 //     dirty     — any `git status --porcelain` line (staged, unstaged, untracked)
-//     integrated— the worktree's HEAD is an ancestor of --integration-ref (default: the main
-//                 checkout's HEAD), or every non-merge commit in integration..HEAD has the
-//                 same stable patch-id as a distinct commit on that ref. git cherry is only a
-//                 set check (all '-' is not enough); each target sha is used once. A partial
-//                 match, a merge in the range, or an empty non-ancestor range is not integrated.
+//     integrated— the worktree's HEAD is integrated into --integration-ref (default: the main
+//                 checkout's HEAD), by scripts/lib/merged-status.js's isMerged: an ancestor, or every
+//                 commit patch-equivalent on that ref (a cherry-pick re-land or a squash re-land), and
+//                 for a patch-equal answer the commit is named by some ref. Then this script's own
+//                 addition: a change the target later REVERTED is not integrated (the reverse-apply tip
+//                 check), because reap deletes on integrated === true.
 //                 Rows with integrated true carry integrated_by "ancestor"|"patch_id"; patch_id
-//                 rows also carry patch_id_matches [{branch, target}] one per branch commit.
+//                 rows also carry patch_id_matches [{branch, target}] one per branch commit — a report
+//                 field, empty when the pairing cannot be drawn (a squash re-land has nothing to pair).
 //   branch:   checked-out | integrated | unintegrated  (+ ahead count, last commit date;
-//             integrated uses the same ancestor-or-patch-id rule, with integrated_by)
+//             integrated uses the same rule, with integrated_by)
 //
 // PRESERVE: for a dirty worktree, write <out>/<name>/{staged.patch,unstaged.patch,
 // untracked.tar,manifest.json}. A patch is VERIFIED by `git apply --check` against the
@@ -166,6 +168,10 @@ const {
   findLivePids,
   logWorktreeRemoval,
 } = require('./lib/worktree-removal-log');
+// The merged judgement is shared: scripts/lib/merged-status.js's isMerged. This script keeps only the
+// reporting on top of it (which branch commit matched which target) and the one check the module
+// documents it does not own: the reverse-apply revert check at the tip.
+const mergedStatus = require('./lib/merged-status.js');
 
 // An `unknown` seat subtree (campaign not found in the readable journal generations) may still
 // belong to a parked, resumable campaign whose rows rotated out; no lock proves nothing about it.
@@ -314,56 +320,76 @@ function stablePatchId(repo, sha) {
   return pid.stdout.split(/\s+/)[0] || null;
 }
 
-// One judge for worktrees, branches and close-session.
+// One judge for worktrees, branches and close-session, on top of the shared verdict.
 // { integrated:true, basis:'ancestor' }
 // { integrated:true, basis:'patch_id', matches:[{branch, target}] }
 // { integrated:false } when the ref is known not to qualify
-// null when git could not run (same unverifiable outcome as a failed merge-base)
+// null when the answer is unverifiable (the shared verdict's 'unknown')
+//
+// The verdict is scripts/lib/merged-status.js's isMerged: ancestry, or every commit patch-equivalent on
+// the target (cherry-pick re-land or squash re-land), and for a patch-equal verdict the commit is named
+// by some ref, so an unreachable twin of the target's tree is not "landed". This script keeps only the
+// one thing that module documents it deliberately does NOT decide (its header, "What this module
+// deliberately does NOT decide") and that this caller needs: whether the change was later REVERTED. A
+// cherry-pick the target then reverted still patch-matches, so the library answers merged, while the
+// branch's net diff no longer applies in reverse onto the target's tip — how changePresentAtTip sees it.
+// That check is the only thing here allowed to turn the shared merged into unintegrated, and it is a
+// guard because reap deletes on merged === true.
+// The per-commit accounting is NOT such a guard: a squash re-land has N branch commits against one
+// target commit, so there is nothing to pair, and an empty report must not read as "not landed".
 function isIntegrated(repo, ref, integrationSha) {
-  const anc = isAncestor(repo, ref, integrationSha);
-  if (anc === null) return null;
-  if (anc === true) return { integrated: true, basis: 'ancestor' };
-  const merges = git(repo, ['rev-list', '--merges', `${integrationSha}..${ref}`]);
-  if (!merges.ok) return null;
-  if (merges.out.trim()) return { integrated: false };
-  // git cherry is only a set check and is not sufficient on its own: a later branch
-  // commit can share a patch-id with an earlier one, and cherry still prints '-' for both.
-  // Binary content differences are blocked by git cherry (a text patch-id only sees
-  // "Binary files differ"), so nobody should remove the cherry check later.
+  const verdict = mergedStatus.isMerged(repo, ref, integrationSha);
+  if (verdict.how === 'unknown') return null; // git could not answer: the unverifiable outcome
+  if (!verdict.merged) return { integrated: false };
+  if (verdict.how === 'ancestor') return { integrated: true, basis: 'ancestor' };
+  const mb = git(repo, ['merge-base', integrationSha, ref]);
+  // This verdict feeds a reap/delete path, so any git failure is unverifiable (null), never integrated.
+  if (mb.status !== 0 && mb.status !== 1) return null;
+  if (mb.status === 1 || !mb.out.trim()) return { integrated: false }; // no common ancestor
+  const present = changePresentAtTip(repo, mb.out.trim(), ref, integrationSha);
+  if (present === null) return null;
+  if (present === false) return { integrated: false }; // reverted at the tip
+  return { integrated: true, basis: 'patch_id', matches: patchMatches(repo, ref, integrationSha) };
+}
+
+// The per-commit accounting for a patch-equivalent verdict: [{branch, target}], one entry per branch
+// commit whose patch-id pairs with a target commit, each target commit spent at most once.
+// [] when the pairing cannot be drawn — a squash re-land (N branch commits, one target commit), an
+// empty cherry range, or an unreadable range. Reporting only: the verdict is already decided.
+function patchMatches(repo, ref, integrationSha) {
+  const mb = git(repo, ['merge-base', integrationSha, ref]);
+  // Exit 1 is "no common ancestor"; any other failure is unverifiable. Either way the verdict stands.
+  if (mb.status !== 0 || !mb.out.trim()) return [];
+  // git cherry is only a set check and is not sufficient on its own: a later branch commit can share a
+  // patch-id with an earlier one, and cherry still prints '-' for both. Binary content differences are
+  // blocked by git cherry (a text patch-id only sees "Binary files differ"), so nobody should remove the
+  // cherry check later.
   const cherry = git(repo, ['cherry', integrationSha, ref]);
-  if (!cherry.ok) return null;
+  if (!cherry.ok) return [];
   const lines = cherry.out ? cherry.out.split('\n').filter(Boolean) : [];
-  // Empty range that is not an ancestor: nothing to equate, so not integrated.
-  if (lines.length === 0) return { integrated: false };
+  if (lines.length === 0) return []; // nothing to account for
   const branchShas = [];
   for (const line of lines) {
     const m = /^([+-]) ([0-9a-f]{7,64})\b/.exec(line);
-    if (!m) return null;
-    if (m[1] !== '-') return { integrated: false };
+    if (!m) return [];
+    if (m[1] !== '-') return []; // a commit the target does not carry: no pairing to report
     branchShas.push(m[2]);
   }
-  const mb = git(repo, ['merge-base', integrationSha, ref]);
-  // Exit 1 is "no common ancestor" and is a known miss. Any other failure is unverifiable.
-  if (mb.status !== 0) return mb.status === 1 ? { integrated: false } : null;
-  if (!mb.out.trim()) return { integrated: false };
   const upstream = patchIdMap(repo, `${mb.out.trim()}..${integrationSha}`);
-  if (upstream === null) return null;
+  if (upstream === null) return [];
   // Per-call copies. The cache is shared across refs and must not be mutated.
   const remaining = new Map();
   for (const [id, shas] of upstream) remaining.set(id, shas.slice());
   const matches = [];
   for (const sha of branchShas) {
     const full = git(repo, ['rev-parse', '--verify', `${sha}^{commit}`]);
-    if (!full.ok) return null;
+    if (!full.ok) return [];
     const id = stablePatchId(repo, full.out.trim());
     const pool = id ? remaining.get(id) : null;
-    if (!pool || pool.length === 0) return { integrated: false };
+    if (!pool || pool.length === 0) return [];
     matches.push({ branch: full.out.trim(), target: pool.shift() });
   }
-  const present = changePresentAtTip(repo, mb.out.trim(), ref, integrationSha);
-  if (present === null) return null;
-  if (!present) return { integrated: false };
-  return { integrated: true, basis: 'patch_id', matches };
+  return matches;
 }
 
 // True when the branch's net change (base..ref) is still in the integration tip, i.e. a
@@ -402,6 +428,27 @@ function recentActivityHours() {
   const v = process.env.AUTOPILOT_RESIDUE_RECENT_HOURS;
   return v !== undefined && /^\d+(\.\d+)?$/.test(v) ? Number(v) : RECENT_ACTIVITY_HOURS;
 }
+// logs/HEAD mtime counts as activity, except when its newest entries are no-ops
+// (old sha == new sha, e.g. `git reset` at HEAD run by a sweep tool): those rewrite
+// the file without using the worktree and kept idle worktrees "recent" forever. Then
+// the newest entry that moved HEAD stands in for the mtime.
+function headLogStamp(file, stamps) {
+  let text;
+  let mtimeMs;
+  try { text = fs.readFileSync(file, 'utf8'); mtimeMs = fs.statSync(file).mtimeMs; } catch { return; }
+  const lines = text.split('\n').filter(Boolean);
+  const parse = (l) => /^([0-9a-f]+) ([0-9a-f]+) .*> (\d+) [+-]\d{4}\t/.exec(l);
+  const last = lines.length ? parse(lines[lines.length - 1]) : null;
+  if (!last) { stamps.push(mtimeMs); return; }
+  // The newest entry's own time bounds the mtime: a tool that rewrites the file without
+  // adding an entry (reflog expire, a copy) left idle worktrees "recent" (fleet repo, 2026-12-12).
+  if (last[1] !== last[2]) { stamps.push(Math.min(mtimeMs, Number(last[3]) * 1000)); return; }
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const m = parse(lines[i]);
+    if (m && m[1] !== m[2]) { stamps.push(Number(m[3]) * 1000); return; }
+  }
+}
+
 function recentActivityMs(repo, p, branch) {
   const stamps = [];
   const mt = (f) => { try { stamps.push(fs.statSync(f).mtimeMs); } catch { /* absent */ } };
@@ -409,7 +456,8 @@ function recentActivityMs(repo, p, branch) {
   const gd = git(p, ['rev-parse', '--absolute-git-dir']);
   if (gd.ok) {
     const dir = gd.out.trim();
-    for (const f of ['HEAD', 'index', 'logs/HEAD']) mt(path.join(dir, f));
+    for (const f of ['HEAD', 'index']) mt(path.join(dir, f));
+    headLogStamp(path.join(dir, 'logs', 'HEAD'), stamps);
   }
   if (branch) {
     const cd = git(p, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
@@ -422,6 +470,33 @@ function recentActivityMs(repo, p, branch) {
     }
   }
   return stamps.length ? Math.max(...stamps) : null;
+}
+
+// Merges here are `git merge --no-ff`, sometimes two-level (fleet: worktree branch ->
+// impl/<x> -> develop). Skip the 24h window only when HEAD is already integrated, some
+// merge reachable from the integration ref has HEAD as a second-or-later parent, and HEAD
+// is not on the integration ref's first-parent chain. The last test keeps a fresh
+// worktree at a develop commit live even when a side branch synced that commit in with
+// `git merge develop`. An ff, rebase, or reset records no such parent, so the window
+// stays. Any git failure keeps the protection (skip false). The caller does not call
+// this when the window is 0.
+function mergedBranchSkipsRecent(repo, wt, integrationSha) {
+  if (!wt.head || !integrationSha) return { skip: false, verdict: undefined };
+  const verdict = isIntegrated(repo, wt.head, integrationSha);
+  if (!verdict || verdict.integrated !== true) return { skip: false, verdict: verdict || undefined };
+  const mainline = git(repo, ['rev-list', '--first-parent', integrationSha]);
+  if (!mainline.ok) return { skip: false, verdict };
+  if (mainline.out.split('\n').includes(wt.head)) return { skip: false, verdict };
+  const merges = git(repo, ['rev-list', '--merges', '--parents', integrationSha]);
+  if (!merges.ok) return { skip: false, verdict };
+  for (const line of merges.out ? merges.out.split('\n') : []) {
+    if (!line) continue;
+    const parts = line.split(' ');
+    for (let i = 2; i < parts.length; i++) {
+      if (parts[i] === wt.head) return { skip: true, verdict };
+    }
+  }
+  return { skip: false, verdict };
 }
 
 function classifyWorktrees(repo, mainPath, integrationSha) {
@@ -449,14 +524,20 @@ function classifyWorktrees(repo, mainPath, integrationSha) {
     row.dirty_lines = lines.length;
     if (lines.length > 0) { row.class = 'dirty'; row.reason += `${lines.length} uncommitted path(s)`; rows.push(row); continue; }
     const rh = recentActivityHours();
-    if (rh > 0) {
+    // Window already off: do not look for a no-ff merge parent or claim the recent-activity skip.
+    const merged = rh > 0 ? mergedBranchSkipsRecent(repo, wt, integrationSha) : { skip: false, verdict: undefined };
+    if (!merged.skip && rh > 0) {
       const last = recentActivityMs(repo, p, wt.branch);
       if (last !== null && now - last < rh * 3600 * 1000) { row.class = 'live'; row.reason += `${row.reason ? '; ' : ''}recent activity (under ${rh}h): in use, not a leftover`; rows.push(row); continue; }
     }
     if (!wt.head) row.integrated = null;
-    else assignIntegrated(row, isIntegrated(repo, wt.head, integrationSha));
+    else assignIntegrated(row, merged.verdict !== undefined ? merged.verdict : isIntegrated(repo, wt.head, integrationSha));
     if (row.integrated === null) { row.class = 'unverifiable'; row.reason += 'merge-base could not run'; }
-    else if (row.integrated) { row.class = 'clean-integrated'; row.reason += row.integrated_by === 'patch_id' ? 'every commit matches the integration ref by patch-id' : 'HEAD is an ancestor of the integration ref'; }
+    else if (row.integrated) {
+      row.class = 'clean-integrated';
+      row.reason += row.integrated_by === 'patch_id' ? 'every commit matches the integration ref by patch-id' : 'HEAD is an ancestor of the integration ref';
+      if (merged.skip) row.reason += `${row.reason ? '; ' : ''}merged branch: recent-activity protection not applied`;
+    }
     else { row.class = 'clean-unintegrated'; row.reason += 'clean, but HEAD is not integrated'; }
     rows.push(row);
   }
@@ -1585,6 +1666,12 @@ function main() {
   // local tip is an ancestor of its already-fetched upstream, measure against the upstream: a strict
   // superset, so every HEAD that was integrated stays integrated and the only new "integrated" ones are
   // real ancestors of a ref. No fetch. An explicit --integration-ref is taken literally.
+  // NOT scripts/lib/merged-status.js's integrationTarget, which is deliberately not used here: that one
+  // answers "which BRANCH does this repo integrate into" (origin/HEAD, else develop, else main) and returns
+  // a NAME. This one answers "which COMMIT is the baseline for this run", starting at the main checkout's
+  // HEAD and widening to its remote-tracking tip when the local branch is stale. The library cannot answer
+  // it — it has no notion of HEAD or of an upstream ahead of the local branch, and substituting it would
+  // measure a stale develop and report `develop` instead of the upstream (BL-0127).
   let reportedRef = integrationRef; // the ref integration_sha was actually resolved from (BL-0127)
   if (!o.integrationRef) {
     // Only a remote-tracking upstream widens: a LOCAL branch as upstream (set-upstream-to=hands/x) would

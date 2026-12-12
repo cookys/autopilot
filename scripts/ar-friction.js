@@ -15,7 +15,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
 const { redactText } = require('./lib/ar-redact-rules');
 const accountRail = require('./lib/account-rail');
 
@@ -23,7 +23,7 @@ const ALLOW = ['ts', 'seat', 'task_id', 'category', 'minutes', 'turns', 'gate', 
 
 function usage() {
   process.stderr.write(
-    'usage: ar-friction.js extract (--seat <ns/courier/member> | --transcript <jsonl>) [--hours N] [--since <ISO>] [--category <c>]... [--question <text>] [--task <id>] [--dry] [--out <jsonl>]\n' +
+    'usage: ar-friction.js extract (--seat <ns/courier/member[@uuid]> | --session <uuid> | --transcript <jsonl>) [--hours N] [--since <ISO>] [--category <c>]... [--question <text>] [--task <id>] [--dry] [--out <jsonl>]\n' +
     '       ar-friction.js rollup <a.jsonl> [b.jsonl ...] [--top N] [--json]\n'
   );
 }
@@ -152,20 +152,36 @@ function collectCalls(lines) {
   return calls;
 }
 
+// Earliest j where a block of n >= 3 calls repeats a non-overlapping earlier block (i + n <= j); the longest such
+// block wins at that j. The old version joined strings for every (n, i, j) and ran for 15+ minutes at 100% CPU on a
+// 6-hour window (01M9CZ29HP). This keeps the same answer with a common-extension table: O(len^2) integer steps.
 function findRepeat(calls) {
-  const sig = calls.map((c) => `${c.name}\0${c.norm}`);
-  let best = null;
-  const maxN = Math.floor(sig.length / 2);
-  for (let n = 3; n <= maxN; n += 1) {
-    for (let i = 0; i + n <= sig.length; i += 1) {
-      const needle = sig.slice(i, i + n).join('\n');
-      for (let j = i + n; j + n <= sig.length; j += 1) {
-        if (sig.slice(j, j + n).join('\n') !== needle) continue;
-        if (!best || j < best.j || (j === best.j && n > best.n)) best = { j, n };
-      }
+  const ids = new Map();
+  const sig = calls.map((c) => {
+    const key = `${c.name}\0${c.norm}`;
+    if (!ids.has(key)) ids.set(key, ids.size);
+    return ids.get(key);
+  });
+  const len = sig.length;
+  const maxN = Math.floor(len / 2);
+  if (maxN < 3) return null;
+  const bestN = new Int32Array(len);
+  let next = new Int32Array(len + 1); // common extension of (i + 1, j + 1)
+  let cur = new Int32Array(len + 1);
+  for (let i = len - 1; i >= 0; i -= 1) {
+    for (let j = len - 1; j > i; j -= 1) {
+      const ext = sig[i] === sig[j] ? next[j + 1] + 1 : 0;
+      cur[j] = ext;
+      const n = Math.min(ext, j - i, maxN);
+      if (n >= 3 && n > bestN[j]) bestN[j] = n;
     }
+    cur[i] = 0;
+    [next, cur] = [cur, next];
   }
-  return best;
+  for (let j = 0; j < len; j += 1) {
+    if (bestN[j] >= 3) return { j, n: bestN[j] };
+  }
+  return null;
 }
 
 function mechanical(lines, seat, taskId) {
@@ -529,6 +545,8 @@ function fleetMatches(fleet, member, addr) {
     || sameMember(fleet.identity, member, addr);
 }
 
+const UUID_RE = /^[0-9a-f-]{8,64}$/i;
+
 function fileMatchesSeat(file, member, addr) {
   let rows;
   try {
@@ -554,7 +572,7 @@ function transcriptRoot() {
   return path.join(home, '.claude', 'projects');
 }
 
-function listSeatFiles(root, cutoffMs, member, addr) {
+function listJsonl(root, cutoffMs, keep) {
   const found = [];
   let entries;
   try {
@@ -573,6 +591,7 @@ function listSeatFiles(root, cutoffMs, member, addr) {
     }
     for (const ent of names) {
       if (!ent.isFile() || ent.isSymbolicLink() || !ent.name.endsWith('.jsonl')) continue;
+      if (keep && !keep(ent.name)) continue;
       const file = path.join(dir, ent.name);
       let st;
       try {
@@ -581,12 +600,58 @@ function listSeatFiles(root, cutoffMs, member, addr) {
         continue;
       }
       if (!st.isFile() || st.isSymbolicLink() || st.mtimeMs < cutoffMs) continue;
-      if (!fileMatchesSeat(file, member, addr)) continue;
       found.push({ file, bytes: st.size, mtime: st.mtime });
     }
   }
-  found.sort((a, b) => path.basename(a.file).localeCompare(path.basename(b.file)));
+  found.sort((a, b) => path.basename(a.file).localeCompare(path.basename(b.file)) || a.file.localeCompare(b.file));
   return found;
+}
+
+function listUuidFiles(root, cutoffMs, uuid) {
+  const name = `${uuid}.jsonl`;
+  return listJsonl(root, cutoffMs, (filename) => filename === name);
+}
+
+function listSeatFiles(root, cutoffMs, member, addr) {
+  return listJsonl(root, cutoffMs, null).filter((item) => fileMatchesSeat(item.file, member, addr));
+}
+
+function memberName(addr) {
+  const raw = memberOf(addr);
+  const at = raw.lastIndexOf('@');
+  return at >= 0 ? raw.slice(0, at) : raw;
+}
+
+function uuidFromSeat(addr) {
+  const at = String(addr || '').lastIndexOf('@');
+  if (at < 0) return '';
+  return addr.slice(at + 1);
+}
+
+function generationForMember(member) {
+  const override = process.env.AR_FRICTION_DIRECTORY_CMD;
+  const parts = override ? override.trim().split(/\s+/) : ['fleet', 'directory', '--local'];
+  if (!parts[0]) return '';
+  let stdout;
+  try {
+    stdout = execFileSync(parts[0], parts.slice(1), {
+      timeout: 30000,
+      encoding: 'utf8',
+      maxBuffer: 8 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+  } catch {
+    return '';
+  }
+  for (const line of String(stdout).split('\n')) {
+    const cols = line.trim().split(/\s+/);
+    if (!cols[0] || cols[0] !== member) continue;
+    const gen = cols.find((col) => col.startsWith('generation='));
+    if (!gen) return '';
+    const uuid = gen.slice('generation='.length);
+    return UUID_RE.test(uuid) ? uuid : '';
+  }
+  return '';
 }
 
 function loadFile(file) {
@@ -669,12 +734,21 @@ function summaryText(rows, answer, question) {
 async function extractMain(argv) {
   const transcript = flag(argv, '--transcript');
   const seat = flag(argv, '--seat');
+  const session = flag(argv, '--session');
   const out = flag(argv, '--out');
   const taskId = flag(argv, '--task') || '';
   const question = flag(argv, '--question');
   const categories = flags(argv, '--category');
   const dry = hasFlag(argv, '--dry');
-  if (!transcript && !seat) {
+  if (!transcript && !seat && !session) {
+    usage();
+    return 2;
+  }
+  if (session && !UUID_RE.test(session)) {
+    usage();
+    return 2;
+  }
+  if (!transcript && seat && seat.includes('@') && !UUID_RE.test(uuidFromSeat(seat))) {
     usage();
     return 2;
   }
@@ -700,12 +774,15 @@ async function extractMain(argv) {
     }
     sources = [{ file: transcript, bytes: st.size, mtime: st.mtime }];
   } else {
-    const member = memberOf(seat);
-    if (!member) {
-      usage();
-      return 2;
+    const root = transcriptRoot();
+    let uuid = session;
+    if (!uuid && seat && seat.includes('@')) uuid = uuidFromSeat(seat);
+    if (!uuid && seat) uuid = generationForMember(memberName(seat));
+    if (uuid) sources = listUuidFiles(root, cutoffMs, uuid);
+    if (!sources || !sources.length) {
+      const member = memberName(seat);
+      sources = member ? listSeatFiles(root, cutoffMs, member, seat) : [];
     }
-    sources = listSeatFiles(transcriptRoot(), cutoffMs, member, seat);
     if (!sources.length) {
       process.stderr.write('no matching transcript\n');
       return 2;
@@ -838,4 +915,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { main, callModel, spawnCapture };
+module.exports = { main, callModel, spawnCapture, findRepeat };

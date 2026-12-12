@@ -79,6 +79,64 @@ EXIT_FILES=$?
 # because the range was filtered to big.txt.
 assert_eq "0" "$EXIT_FILES" "--files restricting to the clean 3 MiB file exits 0"
 
+# --- runner env secret-class names (default on; --no-env-names / AUTOPILOT_DIFF_SCAN_ENV_NAMES=0 off) ---
+git init -q "$TEST_TMP/envrepo"
+cd "$TEST_TMP/envrepo"
+git config user.email "test@example.com"
+git config user.name "Test"
+echo "initial" > app.js
+git add app.js
+git commit -q -m "initial"
+
+# Fake value assembled at runtime so this suite file itself stays clean under the scanners.
+# The fixture name is built the same way: no complete env-var-shaped literal here, so the
+# scanner-over-this-suite-file case below cannot trip on it.
+ENVNAME="FAKE_SERVICE_""API_KEY"
+EV="abcdefgh""12345678"
+export "$ENVNAME"="$EV"
+
+echo "const k = process.env.${ENVNAME};" >> app.js
+git add app.js
+OUT_ENV_NAME="$(node "$REPO_ROOT/scripts/secret-scan-diff.js" --staged --env-names 2>"$TEST_TMP/env-stderr.txt")"
+EXIT_ENV_NAME=$?
+assert_eq "1" "$EXIT_ENV_NAME" "env-name: exit 1 on staged added line naming a runner env secret"
+assert_contains "$OUT_ENV_NAME" "runner_env_name" "env-name: finding rule is runner_env_name"
+assert_contains "$OUT_ENV_NAME" "app.js" "env-name: finding names the file"
+assert_not_contains "$OUT_ENV_NAME" "$EV" "env-name: value never in stdout"
+assert_not_contains "$(cat "$TEST_TMP/env-stderr.txt")" "$EV" "env-name: value never in stderr"
+
+git reset --hard -q
+printf 'const k = "%s";\n' "$EV" >> app.js
+git add app.js
+OUT_ENV_VALUE="$(node "$REPO_ROOT/scripts/secret-scan-diff.js" --staged --env-names 2>"$TEST_TMP/env-stderr2.txt")"
+EXIT_ENV_VALUE=$?
+assert_eq "1" "$EXIT_ENV_VALUE" "env-value: exit 1 on staged added line carrying the value"
+assert_contains "$OUT_ENV_VALUE" "runner_env_value" "env-value: finding rule is runner_env_value"
+assert_not_contains "$OUT_ENV_VALUE" "$EV" "env-value: value never in stdout"
+assert_not_contains "$(cat "$TEST_TMP/env-stderr2.txt")" "$EV" "env-value: value never in stderr"
+
+git reset --hard -q
+echo "const nothing = 42;" >> app.js
+git add app.js
+OUT_ENV_CLEAN="$(node "$REPO_ROOT/scripts/secret-scan-diff.js" --staged --env-names 2>&1)"
+EXIT_ENV_CLEAN=$?
+assert_eq "0" "$EXIT_ENV_CLEAN" "env negative control: exit 0 when the added line mentions neither name nor value"
+
+git reset --hard -q
+echo "const k = process.env.${ENVNAME};" >> app.js
+git add app.js
+OUT_ENV_DEFAULT="$(node "$REPO_ROOT/scripts/secret-scan-diff.js" --staged 2>&1)"
+EXIT_ENV_DEFAULT=$?
+assert_eq "0" "$EXIT_ENV_DEFAULT" "env default off: exit 0 on the name case without --env-names (range/merge scans unaffected)"
+OUT_ENV_OFF="$(node "$REPO_ROOT/scripts/secret-scan-diff.js" --staged --env-names --no-env-names 2>&1)"
+EXIT_ENV_OFF=$?
+assert_eq "0" "$EXIT_ENV_OFF" "env --no-env-names after --env-names: exit 0 on the name case"
+OUT_ENV_ENV_ON="$(AUTOPILOT_DIFF_SCAN_ENV_NAMES=1 node "$REPO_ROOT/scripts/secret-scan-diff.js" --staged 2>&1)"
+EXIT_ENV_ENV_ON=$?
+assert_eq "1" "$EXIT_ENV_ENV_ON" "env AUTOPILOT_DIFF_SCAN_ENV_NAMES=1: exit 1 on the name case"
+git reset --hard -q
+unset "$ENVNAME"
+
 # --- quoted-paths: non-ASCII filename must not be C-quoted and skipped ---
 git init -q "$TEST_TMP/quoterepo"
 cd "$TEST_TMP/quoterepo"

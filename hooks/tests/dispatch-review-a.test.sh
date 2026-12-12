@@ -65,15 +65,22 @@ assert_contains "$OUT" '"usage": null' "foreign D2 review receipt has no usage"
 assert_file_absent "$SPAWN_MARKER_FILE" "foreign D2 review receipt spawns no runner"
 
 # 2c. Supported rails receive their exact native argv; omission synthesizes no argument or result field.
+# supplier-preflight（commit 0e6a1714df / 314fe527a2，2026-12-10/11）在 runner spawn 前檢查 lane/operator/family：
+# 無 --endpoint 時 anthropic-compatible 的預設 base 是 remote minimax，--model fixture 無已知 family → exit 3 refused。
+# 對齊方式與 shard b 的 parity 測例相同（dispatch-review-b.test.sh 的 PARITYEP）：loopback endpoint fixture。
+export AUTOPILOT_ENDPOINT_ANT_FIX_URL="http://127.0.0.1:9"
+export AUTOPILOT_ENDPOINT_ANT_FIX_TOKEN="t"
 ANTHROPIC_ARGV_FILE="$TEST_TMP/anthropic-max.argv"; export ANTHROPIC_ARGV_FILE
-OUT="$(PATH="$FAKE_NODE_DIR:$PATH" DISPATCH_QUIET=1 "$SCRIPT" --runner anthropic-compatible --model fixture --diff-file "$DIFF" --context-window off --max-tokens 1 2>&1)"; EXIT=$?
+OUT="$(PATH="$FAKE_NODE_DIR:$PATH" DISPATCH_QUIET=1 "$SCRIPT" --runner anthropic-compatible --model fixture --diff-file "$DIFF" --context-window off --endpoint ANT_FIX --max-tokens 1 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "anthropic-compatible accepts lower-bound --max-tokens"
 assert_contains "$(paste -sd ' ' "$ANTHROPIC_ARGV_FILE")" '--max-tokens 1' "anthropic-compatible receives exact adapter argv"
-OUT="$(PATH="$FAKE_NODE_DIR:$PATH" DISPATCH_QUIET=1 "$SCRIPT" --runner anthropic-compatible --model fixture --diff-file "$DIFF" --context-window off 2>&1)"; EXIT=$?
+OUT="$(PATH="$FAKE_NODE_DIR:$PATH" DISPATCH_QUIET=1 "$SCRIPT" --runner anthropic-compatible --model fixture --diff-file "$DIFF" --context-window off --endpoint ANT_FIX 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "anthropic-compatible omission preserves reviewed behavior"
 assert_not_contains "$(cat "$ANTHROPIC_ARGV_FILE")" '--max-tokens' "anthropic-compatible omission adds no adapter argv"
 RESULT_KEYS="$(node -e 'const v=JSON.parse(process.argv[1]); console.log(Object.keys(v).sort().join(","))' "$OUT")"
-assert_eq "diff_sha256,error,findings,findings_list,frame_closed_by,model,no_finding_proof,raw_log,runner,status,usage,verdict" "$RESULT_KEYS" \
+# claude_home_deny_hits：commit 489214c616 / 3aad898199（2026-12-09）刻意加進 reviewed result JSON
+# 並登記進 schemas/review-result.schema.json；期望 keys 跟隨產品行為。
+assert_eq "claude_home_deny_hits,diff_sha256,error,findings,findings_list,frame_closed_by,model,no_finding_proof,raw_log,runner,status,usage,verdict" "$RESULT_KEYS" \
   "omitted --max-tokens preserves result JSON shape"
 
 # 3. codex path: verdict parsed → reviewed, exit 0

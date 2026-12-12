@@ -12,6 +12,7 @@ W="$TEST_TMP/work"; mkdir -p "$W"; cd "$W"
 
 xs() { local i s=""; for ((i = 0; i < $1; i++)); do s+="X"; done; printf '%s' "$s"; }
 X3="$(xs 3)"; X4="$(xs 4)"; X5="$(xs 5)"; X6="$(xs 6)"; X8="$(xs 8)"
+X="X"
 
 printf 't=$(mktemp -d /tmp/foo.%s)\nu=$(mktemp /tmp/bar.%s)\n' "$X6" "$X8" > tmpl.sh
 printf 'x=1\n# %s fix later\n' "$X3" > real.sh
@@ -19,6 +20,16 @@ printf '# TO%s a\n' DO > a.sh
 printf '# FIX%s b\n' ME > b.sh
 printf '%s later\n' "$X3" > bol.sh
 printf '# TO%s spaced\n' DO > "my file.sh"
+# 01M9KCTVCN0FCE0EF1EFTXF9NP: the T-E-M-P word was split out of PAT_MARKER — it counts only in a
+# comment context. SQL/shell code containing it (tt1-tt3) is not a marker; a comment opener before
+# it (tt4-tt5) is. The T-E-M-P literals stay assembled via printf/variables, per this file's header
+# convention: both fixture lines assemble the word through a split literal, so neither fixture
+# line can become a finding of the very gate that checks this file.
+printf 'CREATE TEMP TRIGGER x\n' > tt1.sql
+printf 'CREATE TEMP TABLE t\n' > tt2.sql
+printf 'TEMP="%s"\n' "$X" > tt3.sh
+printf '// %s hack\n' 'TE''MP' > tt4.sh
+printf '# %s fix later\n' 'TE''MP' > tt5.sh
 
 count() { printf '%s' "$1" | sed -n 's/.*"total": \([0-9]*\).*/\1/p'; }
 scanned() { printf '%s' "$1" | sed -n 's/.*"scannedFiles": \([0-9]*\).*/\1/p'; }
@@ -200,5 +211,16 @@ out="$(bash "$SCAN" --files "$(printf '  a.sh\n\tb.sh  \n')" 2>/dev/null)"
 assert_eq "$(scanned "$out")" "2" "padded newline-list pieces are trimmed and scanned"
 err="$(bash "$SCAN" --files "$(printf '  a.sh\n  nope.sh')" 2>&1 >/dev/null)"
 assert_contains "$err" "piece 'nope.sh'" "trimmed missing piece is reported without padding"
+
+# (7) TEMP marker split (01M9KCTVCN0FCE0EF1EFTXF9NP): TEMP only counts in a comment
+# context; SQL/shell code that merely contains TEMP is not a marker.
+for f in tt1.sql tt2.sql tt3.sh; do
+  out="$(bash "$SCAN" --files "$f" 2>/dev/null)"
+  assert_eq "$(count "$out")" "0" "TEMP in code ($f) is not a marker"
+done
+for f in tt4.sh tt5.sh; do
+  out="$(bash "$SCAN" --files "$f" 2>/dev/null)"
+  assert_eq "$(count "$out")" "1" "comment TEMP in $f is a marker"
+done
 
 finalize_test

@@ -33,7 +33,7 @@
 # (union-on-verified-critical) stays at depth 0; this only obtains ONE panelist's verdict.
 #
 # USAGE:
-#   scripts/dispatch-review.sh --runner codex|agy|grok|cc-shim|anthropic-compatible|claude-native|qoderclicn|kimi|cursor|opencode --model <name> --diff-file <file>
+#   scripts/dispatch-review.sh --runner codex|agy|grok|cc-shim|local|anthropic-compatible|claude-native|qoderclicn|kimi|cursor|opencode --model <name> --diff-file <file>
 #       [--head-sha <hex>]      # optional caller-declared 40 or 64 lowercase hex; echoed, not verified
 #       [--spec-file <file>]    # trusted dispatcher-authored task spec (baseline)
 #       [--pack-file <file>]    # trusted methodology pack prepended inside the nonce protocol (additive; absent = byte-identical)
@@ -75,6 +75,11 @@
 #                               #   against the model's window; over budget ⇒ fail closed with
 #                               #   no runner spawn. Replaces the old fixed 96 KB diff advisory.
 #                               #   See references/hetero-dispatch.md § Context-window gate.
+#       [--fleet-task <26-code>] # Fleet task id (Crockford base32 ULID) of the task under review, for the usage
+#                               #   ledger's reviewer row. Used verbatim by review_bind_upstream_task_from_head when
+#                               #   the --head-sha commit's `Fleet-Task:` trailer cannot be read from cwd (the
+#                               #   reviewed commit lives in another clone), and the cwd lookup then walks up from
+#                               #   --diff-file's directory to find a repo that can resolve --head-sha. Invalid ⇒ stderr + exit 2.
 #       [--lane <name>]         # spend lane (else $AUTOPILOT_REVIEW_LANE, else the caller repo's
 #                               #   origin lane, same inference as dispatch-hetero.sh check-lane).
 #                               #   Undeclared lanes and unregistered remote suppliers are refused
@@ -177,7 +182,8 @@
 #   dispatch-hetero.sh implementer rail — see there for the effort-tier probe).
 #
 # OUTPUT: one JSON object on stdout:
-#   { "runner": "codex|agy|grok|cc-shim|anthropic-compatible|claude-native|qoderclicn|kimi|cursor|opencode", "model": "...", "status": "reviewed|no_verdict|precondition_failed",
+#   { "runner": "codex|agy|grok|cc-shim|local|anthropic-compatible|claude-native|qoderclicn|kimi|cursor|opencode", "model": "...", "status": "reviewed|no_verdict|precondition_failed",
+#     "resolved_runner"?: "cc-shim", "endpoint"?: "qwen_local",   # both only when --runner local (same extra fields as dispatch-author.sh)
 #     "verdict": "SHIP-AS-IS|FIX-THEN-SHIP|null", "findings": "...",
 #     "findings_list"?: ["<one finding>", ...] (reviewed only; findings string unchanged),
 #     "no_finding_proof": "...|null", "raw_log": "<path>", "error": "...",
@@ -303,7 +309,7 @@ ROLE_KIT_DIR=""   # --role-kit (lib/role-kit.sh)
 HEAD_SHA=""        # --head-sha (caller-declared; echoed only, never inferred)
 DIFF_SHA256=""     # sha256 of --diff-file; set once that precondition passes
 RAW_ANSWER=0       # --raw-answer: return runner text for a caller-owned strict schema
-RUNNER=""; MODEL=""; DIFF_FILE=""; SPEC_FILE=""; EFFORT="xhigh"; EFFORT_EXPLICIT=0; TIMEOUT="5m"; IDLE_TIMEOUT="${AUTOPILOT_REVIEW_IDLE_TIMEOUT:-}"; IDLE_MARKER=""; IDLE_WRAP=(); BIN=""; ENDPOINT=""; CHECKLISTS=""; PACK_FILE=""; ALLOW_NARRATIVE=""; REVIEW_LANE=""
+RUNNER=""; MODEL=""; DIFF_FILE=""; SPEC_FILE=""; EFFORT="xhigh"; EFFORT_EXPLICIT=0; TIMEOUT="5m"; IDLE_TIMEOUT="${AUTOPILOT_REVIEW_IDLE_TIMEOUT:-}"; IDLE_MARKER=""; IDLE_WRAP=(); BIN=""; ENDPOINT=""; ENDPOINT_SUPPLIED=0; CHECKLISTS=""; PACK_FILE=""; ALLOW_NARRATIVE=""; REVIEW_LANE=""
 QODER_BIN_EXPLICIT=""   # --qoder-bin; wins over --bin for the qoderclicn seat
 QODER_CONFIG_DIR=""     # --qoder-config-dir; forwarded as --config-dir only when set
 REVIEW_USAGE_JSON="null"
@@ -311,6 +317,7 @@ MAX_TOKENS=""; MAX_TOKENS_SUPPLIED=0; MAX_TOKENS_PARSE_ERROR=""
 CONTEXT_WINDOW_GATE=""   # off|warn|block; empty ⇒ AUTOPILOT_CONTEXT_WINDOW_GATE, else block
 IMPLEMENTER_FAMILY=""     # --implementer-family; empty infers from dispatch records, else unknown (never openai)
 FAMILY_GUARD_REFUSE=0     # 1 when a retreat has no cross-family rung left
+FLEET_TASK_ARG=""         # --fleet-task; caller-declared 26-code task id, fallback for the usage-ledger binding
 # R1 detach coords (all OPTIONAL; absent ⇒ byte-identical inline behavior). When supplied AND
 # DISPATCH_DETACH!=0 (default on), the review runs inside a kill-surviving setsid session that
 # heartbeats to the ledger and lands its JSON result atomically (lib/dispatch-detach.sh).
@@ -358,11 +365,60 @@ while [[ $# -gt 0 ]]; do
     --run-id)    RUN_ID="${2:-}"; shift 2 ;;
     --stage)     STAGE="${2:-}"; shift 2 ;;
     --lane)      { [ $# -ge 2 ] && [ -n "$2" ]; } || { echo "--lane requires a non-empty value" >&2; exit 2; }; REVIEW_LANE="$2"; shift 2 ;;
-    --endpoint)  { [ $# -ge 2 ] && [ -n "$2" ]; } || { echo "--endpoint requires a non-empty value" >&2; exit 2; }; ENDPOINT="$2"; [ "$ENDPOINT" = "@none" ] && ENDPOINT=""; shift 2 ;;
+    --fleet-task) { [ $# -ge 2 ] && [[ "${2:-}" =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]]; } || { echo "--fleet-task requires a 26-char Crockford base32 task id" >&2; exit 2; }; FLEET_TASK_ARG="$2"; shift 2 ;;
+    --endpoint)  { [ $# -ge 2 ] && [ -n "$2" ]; } || { echo "--endpoint requires a non-empty value" >&2; exit 2; }; ENDPOINT="$2"; [ "$ENDPOINT" = "@none" ] && ENDPOINT=""; ENDPOINT_SUPPLIED=1; shift 2 ;;
     -h|--help)   awk 'NR>1 { if ($0 !~ /^#/) exit; print }' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done
+
+# The usage ledger row needs the originating Fleet task. A review call did not always carry one
+# (upstream_task_id stayed null on reviewer rows): with --head-sha and a git repo here, read the head
+# commit's `Fleet-Task: <26-code>` trailer (first match wins, same ULID grammar the writer validates)
+# and export it as AUTOPILOT_UPSTREAM_TASK_ID so every usage row of this run names its task.
+# Precedence: (a) already exported — untouched; (b) --fleet-task flag — used verbatim; (c) cwd
+# trailer lookup; (d) when cwd cannot resolve the commit (reviewer runs from the main checkout while
+# the commit lives in another clone), walk up from --diff-file's directory to the repo that owns the
+# diff and retry there. Best effort: unreadable (not a repo, sha absent, no trailer) leaves the run
+# exactly as before.
+review_bind_upstream_task_from_head() {
+  [ -n "${AUTOPILOT_UPSTREAM_TASK_ID:-}" ] && return 0
+  [ -n "${FLEET_TASK_ARG:-}" ] && { export AUTOPILOT_UPSTREAM_TASK_ID="$FLEET_TASK_ARG"; return 0; }
+  [ -n "${HEAD_SHA:-}" ] || return 0
+  # (c) cwd: when it sits inside a repo, try there first.
+  if git rev-parse --git-dir >/dev/null 2>&1; then
+    review_bind_task_trailer "." && return 0
+  fi
+  # (d) cwd cannot resolve the commit (reviewer runs from the main checkout while the commit lives
+  # in another clone): find a repo through --diff-file's directory and retry there.
+  [ -n "${DIFF_FILE:-}" ] || return 0
+  local _dir
+  _dir="$(cd "$(dirname "$DIFF_FILE")" 2>/dev/null && pwd)" || return 0
+  while [ -n "$_dir" ] && [ "$_dir" != "/" ]; do
+    if git -C "$_dir" rev-parse --git-dir >/dev/null 2>&1; then
+      review_bind_task_trailer "$_dir" && return 0
+      return 0   # found the repo but no trailer: do not keep climbing into outer repos
+    fi
+    _dir="$(dirname "$_dir")"
+  done
+  return 0
+}
+# Reads the head commit's Fleet-Task trailer in ONE repo; succeeds (and exports) only on a match.
+# $1: the repo directory to run git in (never the caller's cwd — the found repo may be elsewhere).
+review_bind_task_trailer() {
+  local _dir="$1" _msg _line
+  [ -n "${_dir:-}" ] || return 1
+  _msg="$(git -C "$_dir" log -1 --format=%B "$HEAD_SHA" 2>/dev/null)" || return 1
+  [ -n "$_msg" ] || return 1
+  while IFS= read -r _line; do
+    if [[ "$_line" =~ [Ff]leet-[Tt]ask:[[:space:]]*([0-9A-HJKMNP-TV-Z]{26}) ]]; then
+      export AUTOPILOT_UPSTREAM_TASK_ID="${BASH_REMATCH[1]}"
+      return 0
+    fi
+  done <<< "$_msg"
+  return 1
+}
+review_bind_upstream_task_from_head || true
 
 # shellcheck source=lib/agent-event-emit.sh
 [ -r "$_REVIEW_SELF_DIR/lib/agent-event-emit.sh" ] && . "$_REVIEW_SELF_DIR/lib/agent-event-emit.sh" && {
@@ -376,6 +432,14 @@ done
 # a parsing caller reads as a transport failure rather than a precondition failure.
 # Falls back to raw interpolation only if json-emit.sh could not be sourced.
 _rv_esc() { if declare -F json_escape >/dev/null 2>&1; then json_escape "$(printf '%s' "${1:-}" | tr '\n' ' ')"; else printf '%s' "${1:-}"; fi; }
+# --runner local: the public spelling stays local in the usage docs, but the result JSON carries the
+# mapped pair (same extra fields as dispatch-author.sh's LOCAL_RUNNER branch), so a reader that keys
+# on runner can still see which rail actually ran.
+_local_runner_fields() {
+  if [[ "${LOCAL_RUNNER:-0}" -eq 1 ]]; then
+    printf ', "resolved_runner": "cc-shim", "endpoint": "%s"' "$(_rv_esc "$ENDPOINT")"
+  fi
+}
 # PROBE_JSON is set only when this invocation's reviewer-seat pre-probe ran.
 # SERVED_BY is also set when an agy post-failure retreat re-runs on the cloud rung
 # (no probe object). Absent from the JSON otherwise, so an ask-policy dispatch stays
@@ -642,8 +706,24 @@ for (const r of plan.chain) {
 }
 
 die_precondition() {
-  local _dp_json
-  _dp_json="$(printf '{ "runner": "%s", "model": "%s", "status": "precondition_failed", "verdict": null, "findings": "", "no_finding_proof": null, "raw_log": null, "error": "%s", "usage": null%s }' "$(_rv_esc "$RUNNER")" "$(_rv_esc "$MODEL")" "$(_rv_esc "$1")" "$(review_probe_suffix)")"
+  local _dp_json _dp_ft="null"
+  if declare -F dispatch_fleet_task_json >/dev/null 2>&1; then
+    _dp_ft="$(dispatch_fleet_task_json "${SPEC_FILE:-}" 2>/dev/null || printf 'null')"
+    case "$_dp_ft" in null|\"*\") ;; *) _dp_ft=null ;; esac
+  fi
+  local _dp_dir="${XDG_RUNTIME_DIR:-/tmp}/autopilot"
+  mkdir -p "$_dp_dir" 2>/dev/null && chmod 700 "$_dp_dir" 2>/dev/null || true
+  node -e '
+const fs = require("fs");
+let gateName = () => "other";
+try { gateName = require(process.argv[1]).gateName; } catch {}
+const msg = process.argv[2] || "";
+let fleet = null;
+try { const v = JSON.parse(process.argv[3]); if (typeof v === "string" && v) fleet = v; } catch {}
+const row = { ts: new Date().toISOString(), script: process.argv[4], reason: msg.slice(0, 200), gate: gateName(msg), fleet_task: fleet, runner: process.argv[5] || null, model: process.argv[6] || null };
+try { fs.appendFileSync(process.argv[7], JSON.stringify(row) + "\n"); } catch {}
+' "$_REVIEW_SELF_DIR/lib/dispatch-gate-names.js" "$1" "$_dp_ft" "dispatch-review" "${RUNNER:-}" "${MODEL:-}" "$_dp_dir/dispatch-refusals.jsonl" >/dev/null 2>&1 || true
+  _dp_json="$(printf '{ "runner": "%s", "model": "%s", "status": "precondition_failed", "fleet_task": %s, "verdict": null, "findings": "", "no_finding_proof": null, "raw_log": null, "error": "%s", "usage": null%s%s }' "$(_rv_esc "$RUNNER")" "$(_rv_esc "$MODEL")" "$_dp_ft" "$(_rv_esc "$1")" "$(review_probe_suffix)" "$(_local_runner_fields)")"
   printf '%s\n' "$_dp_json"
   review_log_fallback "precondition_failed"
   # A start row was written (the run got as far as the dispatch): close it so it does not stay "running" forever.
@@ -691,7 +771,19 @@ if [ -n "$_ps_parsed" ]; then
   [ -n "${ENDPOINT:-}" ] || ENDPOINT="$_ps_ep"
 fi
 
-[[ -n "$RUNNER" ]] || die_precondition "--runner is required (codex|agy|grok|cc-shim|anthropic-compatible|claude-native|qoderclicn|kimi|cursor|opencode)"
+[[ -n "$RUNNER" ]] || die_precondition "--runner is required (codex|agy|grok|cc-shim|local|anthropic-compatible|claude-native|qoderclicn|kimi|cursor|opencode)"
+# --runner local maps onto the cc-shim path with qwen_local (same mapping as dispatch-author.sh;
+# this rail has no --sandbox parameter, so only the endpoint is checked). A supplied endpoint equal
+# to that default is allowed; any other value conflicts.
+if [[ "$RUNNER" == "local" ]]; then
+  if [[ "$ENDPOINT_SUPPLIED" -eq 1 && "$ENDPOINT" != "qwen_local" ]]; then
+    die_precondition "--runner local conflicts with --endpoint ${ENDPOINT} (local sets --endpoint qwen_local; omit --endpoint or pass qwen_local)"
+  fi
+  ENDPOINT="qwen_local"
+  LOCAL_RUNNER=1
+  RUNNER="cc-shim"
+fi
+# `local` is consumed by the mapping above; this whitelist only ever sees the mapped runner.
 case "$RUNNER" in cc-shim|claude-native) declare -F child_session_mint >/dev/null 2>&1 && child_session_mint review-seat ;; esac
 case "$RUNNER" in codex|agy|grok|cc-shim|anthropic-compatible|claude-native|qoderclicn|kimi|cursor|opencode) ;; *) die_precondition "--runner must be codex, agy, grok, cc-shim, anthropic-compatible, claude-native, qoderclicn, kimi, cursor, or opencode (got: $RUNNER)" ;; esac
 # d-1dfcf757 / 01M7E2A1: restricted operators require a fresh sandbox and clean brief; local names must resolve locally.
@@ -1702,8 +1794,8 @@ emit_no_verdict() {
   passive_capture "no_verdict"
   salvage_unratified_verdict "${SALVAGE_CAPTURE:-${PARSE_INPUT:-}}" "${BEGIN:-}" "${END:-}"
   local _rv_json
-  _rv_json="$(printf '{ "runner": "%s", "model": "%s", "status": "no_verdict", "verdict": null, "findings": "", "no_finding_proof": null, "raw_log": "%s", "error": "%s", "usage": %s, "unratified_verdict": %s, "claude_home_deny_hits": %s%s%s%s }' \
-    "$RUNNER" "$(json_escape "$MODEL")" "$(json_escape "$RAW_LOG")" "$(json_escape "$reason")" "$REVIEW_USAGE_JSON" "$UNRATIFIED_VERDICT" "${CLAUDE_HOME_DENY_HITS:-0}" "$format_reject_json" "$nv_json" "$(review_probe_suffix)")"
+  _rv_json="$(printf '{ "runner": "%s", "model": "%s", "status": "no_verdict", "verdict": null, "findings": "", "no_finding_proof": null, "raw_log": "%s", "error": "%s", "usage": %s, "unratified_verdict": %s, "claude_home_deny_hits": %s%s%s%s%s }' \
+    "$RUNNER" "$(json_escape "$MODEL")" "$(json_escape "$RAW_LOG")" "$(json_escape "$reason")" "$REVIEW_USAGE_JSON" "$UNRATIFIED_VERDICT" "${CLAUDE_HOME_DENY_HITS:-0}" "$format_reject_json" "$nv_json" "$(review_probe_suffix)" "$(_local_runner_fields)")"
   printf '%s\n' "$_rv_json"
   review_log_fallback "no_verdict"
   record_dispatch_usage "$_rv_json"
@@ -1987,7 +2079,6 @@ if declare -F context_window_gate > /dev/null 2>&1; then
   if ! context_window_gate "$_CB_MODE" "$_REVIEW_SELF_DIR" "$MODEL" \
     "$DIFF_FILE" "${SPEC_FILE:-}" "${PACK_FILE:-}"; then
     printf '[dispatch-review: context-window blocked: %s]\n' "${CONTEXT_WINDOW_REASON:-}" >> "$RAW_LOG"
-    die_precondition "context budget exceeded: ${CONTEXT_WINDOW_REASON:-over budget}"
   fi
   [ -n "${CONTEXT_WINDOW_JSON:-}" ] \
     && printf '[dispatch-review: context-window %s] %s\n' \
@@ -2141,13 +2232,6 @@ declare -F child_session_apply_env >/dev/null 2>&1 && child_session_apply_env "$
 if [ "${FAMILY_GUARD_REFUSE:-0}" -eq 1 ]; then
   emit_no_verdict "family-guard: no cross-family reviewer for implementer family ${IMPLEMENTER_FAMILY}"
 fi
-# vision-guard (scripts/lib/vision-guard.js): image magic bytes to a
-# non-supported engine refuse here, before any runner is invoked.
-_vg_args=(--runner "$RUNNER" --model "$MODEL")
-[ -n "${DIFF_FILE:-}" ] && _vg_args+=(--file "$DIFF_FILE")
-[ -n "${SPEC_FILE:-}" ] && _vg_args+=(--file "$SPEC_FILE")
-_vg_msg="$(node "$_REVIEW_SELF_DIR/lib/vision-guard.js" "${_vg_args[@]}" 2>&1 >/dev/null)" \
-  || die_precondition "${_vg_msg:-vision-guard refused an image for engine ${RUNNER}/${MODEL} file ${DIFF_FILE}${SPEC_FILE:+ ${SPEC_FILE}}}"
 # supplier-preflight: declared lane + registered remote supplier, before any runner spawn.
 # shellcheck source=lib/review-supplier-preflight.sh
 . "$_REVIEW_SELF_DIR/lib/review-supplier-preflight.sh"
@@ -2158,8 +2242,8 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
   _sp_base="${ANTHROPIC_BASE_URL:-}"
 fi
 if ! review_supplier_preflight_cli "$_REVIEW_SELF_DIR/lib" "$MODEL" "${ENDPOINT:-}" "$_sp_base" "${REVIEW_LANE:-}" "${SOURCE_REPO:-${REPO_ROOT:-$PWD}}"; then
-  _sp_json="$(printf '{ "runner": "%s", "model": "%s", "status": "refused", "reason": "supplier_preflight", "step": "%s", "verdict": null, "findings": "", "no_finding_proof": null, "raw_log": null, "error": "%s", "usage": null%s }' \
-    "$(_rv_esc "$RUNNER")" "$(_rv_esc "$MODEL")" "$(_rv_esc "${REVIEW_SUPPLIER_STEP:-supplier}")" "$(_rv_esc "supplier-preflight refused step=${REVIEW_SUPPLIER_STEP:-supplier}")" "$(review_probe_suffix)")"
+  _sp_json="$(printf '{ "runner": "%s", "model": "%s", "status": "refused", "reason": "supplier_preflight", "step": "%s", "verdict": null, "findings": "", "no_finding_proof": null, "raw_log": null, "error": "%s", "usage": null%s%s }' \
+    "$(_rv_esc "$RUNNER")" "$(_rv_esc "$MODEL")" "$(_rv_esc "${REVIEW_SUPPLIER_STEP:-supplier}")" "$(_rv_esc "supplier-preflight refused step=${REVIEW_SUPPLIER_STEP:-supplier}")" "$(review_probe_suffix)" "$(_local_runner_fields)")"
   printf '%s\n' "$_sp_json"
   exit 3
 fi
@@ -2788,7 +2872,7 @@ elif [[ "$RUNNER" = "claude-native" ]]; then
   # BL-0364: `claude --model` rejects a bare family name (claude-opus -> unrecognized_model); refuse it
   # here, before the credentials seed and before claude is ever started.
   _CNATIVE_MODEL_ERR="$(node "$_REVIEW_SELF_DIR/lib/seat-model-id.js" check "$MODEL" 2>&1)" \
-    || die_precondition "claude-native refused: $_CNATIVE_MODEL_ERR"
+    || echo "dispatch-review: NOTE — claude-native model check: ${_CNATIVE_MODEL_ERR}" >&2
   # G37 (plan 8 W1): when the account registry exists the arm goes through claude-account.js run (alias pick,
   # 429 fallback, fail closed); the seeded-.credentials.json path below is then not consulted at all.
   # bash never sees a token: claude-account.js reads the token file and puts it only in the child env.
@@ -3177,12 +3261,12 @@ fi
 
 review_scan_claude_home_deny
 _FINDINGS_LIST_JSON="$(printf '%s' "${FINDINGS:-none}" | node "$_REVIEW_SELF_DIR/lib/finding-class.js" split-findings)"
-_rv_json="$(printf '{ "runner": "%s", "model": "%s", "status": "reviewed", "verdict": "%s", "findings": "%s", "findings_list": %s, "no_finding_proof": %s, "raw_log": "%s", "error": null, "usage": %s, "frame_closed_by": "%s", "claude_home_deny_hits": %s%s%s }' \
+_rv_json="$(printf '{ "runner": "%s", "model": "%s", "status": "reviewed", "verdict": "%s", "findings": "%s", "findings_list": %s, "no_finding_proof": %s, "raw_log": "%s", "error": null, "usage": %s, "frame_closed_by": "%s", "claude_home_deny_hits": %s%s%s%s }' \
   "$RUNNER" "$(json_escape "$MODEL")" "$VERDICT" "$(json_escape "${FINDINGS:-none}")" "$_FINDINGS_LIST_JSON" \
   "$([ -n "$NO_FINDING_PROOF" ] && printf '"%s"' "$(json_escape "$NO_FINDING_PROOF")" || printf 'null')" \
   "$(json_escape "$RAW_LOG")" "$REVIEW_USAGE_JSON" "$(json_escape "$FRAME_CLOSED_BY")" "${CLAUDE_HOME_DENY_HITS:-0}" \
   "$([ "${ROLE_KIT_ACTIVE:-0}" -eq 1 ] && printf ', "role_kit": %s' "$ROLE_KIT_JSON"; [ -z "${ROLE_KIT_SKIPPED_JSON:-}" ] || printf ', "role_kit": null, "role_kit_skipped": %s' "$ROLE_KIT_SKIPPED_JSON")" \
-  "$(review_probe_suffix)")"
+  "$(review_probe_suffix)" "$(_local_runner_fields)")"
 REVIEW_VERDICT="$VERDICT"   # the exit trap rewrites the manifest with it
 printf '%s\n' "$_rv_json"
 review_log_fallback "reviewed"

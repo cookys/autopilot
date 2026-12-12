@@ -33,6 +33,7 @@ const IMPLEMENT_STATUSES = [
   'precondition_failed',
   'engine_unavailable',
   'boundary_rejected',
+  'scope_violation',
 ];
 
 function isSealedZeroDiffAdmission(value) {

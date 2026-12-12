@@ -187,10 +187,9 @@ function peelShellParams(s) {
 // expansion (no whitespace between) names $HOME, ~, or a prefix/suffix of a protected
 // directory name (leading dots stripped, length at least 2).
 const OPAQUE_PARAM_RE = /\$\{(?:![A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*(?::\d+(?::\d+)?|,,?[^}]*|\^\^?[^}]*|##?[^}]*|%%?[^}]*|\/{1,2}[^}]*|@[A-Za-z]+))\}/g;
-// Known limitation (PM 01M9DC1FG6, ruling A): an opaque expansion is judged by fragment containment in the
-// adjacent text, so it can over-block an unrelated path whose neighbour contains a short protected-name fragment
-// (e.g. `code/${X:2}`). Kept on purpose: this guard protects credentials and must fail closed. Revisit only when
-// a real ops or implementer command is hit, with that command attached.
+// An opaque expansion is judged by the path component it touches (pieceMayFormProtected). The earlier rule
+// (PM 01M9DC1FG6, ruling A) tested fragment containment in the whole adjacent text and over-blocked
+// resolve-dispatch.sh; containment is still used when that component holds another expansion.
 function protectedDirFragments() {
   // The protected directory name without its leading dot. Derived from '.claude' so the spawn-site lint
   // (check-claude-spawn-sites S3/S9) does not read a bare program name; this guard never starts a process.
@@ -202,6 +201,26 @@ function protectedDirFragments() {
   }
   return [...frags];
 }
+// A real ops command (hangar ap-pin-safe-ask.sh, 01M9GTNZGT) writes `$HOME/.local/state/hangar/ap-pin-safe-ask/${SHA:0:12}.tsv`.
+// The expansion is a bounded substring `${NAME:off:len}` sitting d literal directories deep under a first directory
+// that is not the protected one. Its value may hold `../`, so it is allowed only when len < 3*d + 7: too short to
+// climb back to the home anchor and also spell the protected name. Every directory before it must be a plain
+// literal (not `.` or `..`, no quotes hiding dots, no glob or expansion), and neither side may hold another
+// expansion or home anchor. The protected-name checks on the touched pieces still run after this.
+function underFixedNonProtectedDir(left, right, expr) {
+  const sub = expr.match(/^\$\{[A-Za-z_][A-Za-z0-9_]*:\d+:(\d+)\}$/);
+  if (!sub) return false;
+  const len = Number(sub[1]);
+  if (/[$`~]/.test(right)) return false;
+  const m = left.replace(/["'\\]/g, '').match(/^(?:[A-Za-z_][A-Za-z0-9_]*=)?(?:\$HOME|\$\{HOME\}|~)\/(.*)$/s);
+  if (!m || /[$`~]/.test(left.replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=)?["']?(?:\$HOME|\$\{HOME\}|~)/, ''))) return false;
+  const parts = m[1].split('/');
+  const dirs = parts.slice(0, -1);
+  if (dirs.length === 0 || dirs[0] === '.' + 'claude') return false;
+  if (dirs.some((d) => d === '' || d === '.' || d === '..' || /[*?[\]{}]/.test(d))) return false;
+  if (/[*?[\]{}]/.test(parts[parts.length - 1])) return false;
+  return len < 3 * dirs.length + 7;
+}
 function opaqueAdjacentProtected(s) {
   const text = String(s || '');
   if (!text.includes('${')) return false;
@@ -212,10 +231,34 @@ function opaqueAdjacentProtected(s) {
     const left = (text.slice(0, m.index).match(/[^\s]*$/) || [''])[0];
     const right = (text.slice(m.index + m[0].length).match(/^[^\s]*/) || [''])[0];
     const adj = left + '\n' + right;
-    if (adj.includes('$HOME') || adj.includes('${HOME}') || adj.includes('~')) return true;
-    if (frags.some((f) => left.includes(f) || right.includes(f))) return true;
+    if ((adj.includes('$HOME') || adj.includes('${HOME}') || adj.includes('~')) && !underFixedNonProtectedDir(left, right, m[0])) return true;
+    // The whole protected name on either side (e.g. `${HOME/x/y}/.claude/...`): the expansion may be a home path.
+    if (cleanPiece(adj).includes('.' + 'claude')) return true;
+    if (pieceMayFormProtected(lastPiece(left), frags, 'left') || pieceMayFormProtected(firstPiece(right), frags, 'right')) return true;
   }
   return false;
+}
+// The expansion can only complete the protected name inside the path component it touches. Pieces are cut at
+// path and word punctuation after quotes and backslashes are dropped (01M9KJ3W86: `"${result%\}},\"source\":\"default\"}"`
+// in resolve-dispatch.sh was denied because "default" contains "de").
+const PIECE_SPLIT_RE = /[/=:,{}()<>|;&]/;
+function cleanPiece(s) {
+  // Collapse other expansions to a bare `$` first so brace splitting does not cut them apart.
+  return String(s).replace(/["'\\]/g, '').replace(/\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*/g, '$');
+}
+function lastPiece(left) {
+  const parts = cleanPiece(left).split(PIECE_SPLIT_RE);
+  return parts[parts.length - 1];
+}
+function firstPiece(right) {
+  return cleanPiece(right).split(PIECE_SPLIT_RE)[0];
+}
+function pieceMayFormProtected(piece, frags, side) {
+  if (piece.length < 1) return false;
+  // Another expansion in the same piece hides what precedes or follows it: keep the old containment test there.
+  if (/[$`]/.test(piece)) return frags.some((f) => piece.includes(f));
+  const full = '.' + 'claude';
+  return side === 'left' ? full.startsWith(piece) : full.endsWith(piece);
 }
 function expandArgVariants(raw, homeOverride = null) {
   let p = String(raw || '');
@@ -663,6 +706,29 @@ function targetDecision(raw, payload, { write = false, hooksRead = true, homes =
   return p;
 }
 const HAS_GLOB = /[*?[\]{}]|[!+@]\(/;
+// Bash brace-expands `{...}` only when it holds a top-level `,` or `..`; `try{a()}catch{}` or a `${V:+x` fragment is a literal word.
+// Such a word is judged as the exact path it names, never walked as a glob (a walk past its deadline fails closed).
+const deadlineLogged = new Set();
+function logDeadlineLiteral(payload, deadline) {
+  const key = `${payload.scriptPath || '?'}\0${deadline}`;
+  if (deadlineLogged.has(key)) return;
+  deadlineLogged.add(key);
+  const ms = Date.now() - (deadline - GLOB_EXPAND_TIMEOUT_MS);
+  try { require('./lib/gate-mode.js').recordGate('claude-home-read-guard', `deadline_literal script=${payload.scriptPath || '?'} lines=${payload.scriptLines ?? '?'} ms=${ms}`); } catch { /* logging never changes the verdict */ }
+}
+function literalBracesOnly(s) {
+  if (/[*?[\]]|[!+@]\(/.test(s)) return false;
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] !== '{') continue;
+    let d = 0;
+    for (let j = i; j < s.length; j++) {
+      if (s[j] === '{') d++;
+      else if (s[j] === '}') { if (--d === 0) break; }
+      else if (d === 1 && (s[j] === ',' || (s[j] === '.' && s[j + 1] === '.'))) return false;
+    }
+  }
+  return true;
+}
 function expandGlobBraces(pat) {
   const m = /\{([^{}]+)\}/.exec(pat);
   if (!m) return [pat];
@@ -756,6 +822,12 @@ const OPERAND_OPTIONS = {
   ugrep: { value: { e: 'pattern', regexp: 'pattern', f: 'pattern-path', file: 'pattern-path', g: 'glob', glob: 'glob', include: 'glob', exclude: 'glob', 'exclude-dir': 'glob', m: 'value', A: 'value', B: 'value', C: 'value', 'max-count': 'value', 'after-context': 'value', 'before-context': 'value', context: 'value' } },
   ag: { value: { e: 'pattern', regexp: 'pattern', f: 'pattern-path', file: 'pattern-path', g: 'glob', glob: 'glob', include: 'glob', exclude: 'glob', 'max-count': 'value', after: 'value', before: 'value', context: 'value', depth: 'value' } },
   sed: { value: { e: 'script', f: 'pattern-path', expression: 'script', file: 'pattern-path' } },
+  // Interpreter -e/-c bodies are code, judged by textWriteDecision; never path operands (01M9KT26PG). Later argv stays a path.
+  node: { value: { e: 'script', eval: 'script', p: 'script', print: 'script', r: 'path', require: 'path', import: 'path' } },
+  python: { value: { c: 'script' } },
+  python3: { value: { c: 'script' } },
+  perl: { value: { e: 'script', E: 'script' } },
+  ruby: { value: { e: 'script' } },
   awk: { value: { e: 'script', f: 'pattern-path', F: 'value', v: 'value', 'field-separator': 'value', assign: 'value' } },
   jq: { value: { f: 'pattern-path', 'from-file': 'pattern-path', arg: 'two-values', argjson: 'two-values', rawfile: 'name-path', slurpfile: 'name-path', argfile: 'path', 'run-tests': 'path' } },
 };
@@ -1634,7 +1706,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
           ? resolveHomeOverride(parsed.homeOverride, cwd)
           : null;
         const hit = isShellScript
-          ? bashDecision(content, here, depth + 1, deadline)
+          ? bashDecision(content, { ...here, scriptPath, scriptLines: content.split('\n').length }, depth + 1, deadline)
           : textWriteDecision(content, here, { home: childHome, jsComments: isJsScript });
         if (hit) return hit;
       }
@@ -1694,7 +1766,15 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         if (opaqueAdjacentProtected(arg)) return arg;
         const opts = { write, hooksRead: HOOKS_READ_SAFE.has(cmd), descend, deadline, variant: true, namesOnly: cmd === 'ls' && !descend && !composed };
         for (const variant of expandArgVariants(arg)) {
-          const target = HAS_GLOB.test(variant)
+          // Inside an executed script body (depth > 0) a spent deadline stops glob walks: the word is judged as the literal
+          // path it names. Otherwise a long script on a loaded host fails closed on any word with `[`/`{` (01M9KT26PG).
+          const globWord = HAS_GLOB.test(variant) && !literalBracesOnly(variant);
+          const spent = globWord && depth > 0 && Date.now() >= deadline;
+          // Known trade-off (PM ruling on 01M9KT26PG): a glob that spells a config path inside a script body is let through
+          // once the deadline is spent, never silently: one gate-mode row per script per call (path, lines, ms used).
+          if (spent) logDeadlineLiteral(payload, deadline);
+          const walk = globWord && !spent;
+          const target = walk
             ? (globReachesConfig(variant, cwd, homes, { ...payload, cwd }, opts) ? expand(variant, cwd) : null)
             : targetDecision(variant, { ...payload, cwd }, opts);
           if (target) return target;

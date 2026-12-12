@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-12-subagent-child-task.md@4e92d90b411153ac21c1a190d928d88dbf0fe52e#subagent-child-task",
+  "plan_base_sha": "4e92d90b411153ac21c1a190d928d88dbf0fe52e",
+  "trio_artifact": "trio-subagent-child-task.json",
+  "pm_ruling": "01M9KW7NJVT1ZN9T0SA8A5PF53",
+  "note": "PM ruling 01M9KW7NJVT1ZN9T0SA8A5PF53: one single-seat SHIP-AS-IS review (of 55d3b637c2a6ff9c88bccdea1a055f89ef0b760a) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "subagent-child-task",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "55d3b637c2a6ff9c88bccdea1a055f89ef0b760a",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=openChildTask env gate and the child-ticket tests (lifecycle, unset/=0, closeSession); evidence=the gate returns null unless AUTOPILOT_SUBAGENT_CHILD_TASK is exactly '1', lifecycle and closeSession pass that opt-in, and the negative cases cover an absent var and '=0' while still returning null and not blocking launch; conclusion=default-off matches the stated contract and every test that assumed default-on was updated, so no in-scope correctness, security, or completeness failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-l1EbTW",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "461b2d2a5200568cb6ba96cbfe18ce77cef7d8ca8ddab0ded976c353dfcdacd2",
+      "head_sha": "55d3b637c2a6ff9c88bccdea1a055f89ef0b760a"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/lib/child-close.js",
+      "mode": "100644",
+      "before": "8b5257f0460210a0066a009f9a0376b2d8d0d51f",
+      "after": "5d02e30d451e9b03a7e0bd7e0ca04e4a6ef89c0f"
+    },
+    {
+      "path": "hooks/subagent-refill.js",
+      "mode": "100644",
+      "before": "88211e869f5aabea82e562359fba2a74c9130c94",
+      "after": "0c0fe4caf6396a7ecd1f1cf550f321b88c38f23f"
+    },
+    {
+      "path": "scripts/hook-fleet-spawn-allowlist.json",
+      "mode": "100644",
+      "before": "a3a7eb130b1c48ae4198ce14a36508e6ce69bcf9",
+      "after": "9a0a88ead03fddf6e1f05e9d2400831e385fe962"
+    }
+  ]
+}

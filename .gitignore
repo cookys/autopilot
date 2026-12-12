@@ -69,3 +69,7 @@ evals/skill-onoff/results/qs*.cells/
 .hippo/.cache/
 # evidence/ left the public tree (leak forward-fix); a local copy stays untracked.
 /evidence/
+# affected-suites tests' worktree-internal scratch dirs (left behind when a read-only tmpdir
+# forces the fallback and the run dies mid-test on timeout).
+.affected-suites-scratch-*/
+.affected-fast-scratch-*/

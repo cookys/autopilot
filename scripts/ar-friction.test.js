@@ -307,6 +307,64 @@ test('seat maps only in-window files for that member', () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('seat uuid is resolved from @uuid, directory generation, or --session', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ar-friction-'));
+  const uuid = '2e85aa5e-676f-4545-b178-6451708e5e9d';
+  const member = 'autopilot--claude';
+  const file = seatFile(dir, 'proj', `${uuid}.jsonl`, frictionSession());
+  seatFile(dir, 'other', 'not-the-session.jsonl', withMember(frictionSession(), member));
+  seatFile(dir, 'stale', `${uuid}.jsonl`, frictionSession(), Date.parse('2020-01-01T00:00:00.000Z'));
+  const stub = writeStub(dir, PLAIN_STUB);
+  const dirCmd = writeStub(dir, `process.stdout.write(${JSON.stringify(`${member}   kind=Other generation=${uuid} state=live`)}\n);\n`);
+  const env = { AR_FRICTION_LLM_CMD: stub, AR_FRICTION_TRANSCRIPT_ROOT: dir, AR_FRICTION_DIRECTORY_CMD: dirCmd };
+  const byAt = run(
+    ['extract', '--seat', `ns/courier/${member}@${uuid}`, '--since', SINCE, '--dry'],
+    env
+  );
+  assert.equal(byAt.status, 0, byAt.stderr);
+  const atRows = byAt.stdout.trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(atRows.length, 1);
+  assert.equal(atRows[0].file, `${uuid}.jsonl`);
+  assert.equal(atRows[0].bytes, fs.statSync(file).size);
+
+  const byName = run(
+    ['extract', '--seat', `ns/courier/${member}`, '--since', SINCE, '--dry'],
+    env
+  );
+  assert.equal(byName.status, 0, byName.stderr);
+  const nameRows = byName.stdout.trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(nameRows.length, 1);
+  assert.equal(nameRows[0].file, `${uuid}.jsonl`);
+
+  const bySession = run(
+    ['extract', '--session', uuid, '--since', SINCE, '--dry'],
+    env
+  );
+  assert.equal(bySession.status, 0, bySession.stderr);
+  assert.equal(JSON.parse(bySession.stdout.trim()).file, `${uuid}.jsonl`);
+
+  const miss = run(
+    ['extract', '--seat', 'ns/courier/missing-seat', '--since', SINCE],
+    env
+  );
+  assert.equal(miss.status, 2);
+  assert.equal(miss.stderr.trim(), 'no matching transcript');
+
+  const bad = run(
+    ['extract', '--session', 'not-a-uuid', '--since', SINCE],
+    { AR_FRICTION_LLM_CMD: stub, AR_FRICTION_TRANSCRIPT_ROOT: dir }
+  );
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /usage/);
+  const badAt = run(
+    ['extract', '--seat', `ns/courier/${member}@zzzzzzzz`, '--since', SINCE],
+    env
+  );
+  assert.equal(badAt.status, 2);
+  assert.match(badAt.stderr, /usage/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test('dry lists basename and bytes and does not call the stub', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ar-friction-'));
   const member = 'autopilot--claude';
@@ -748,4 +806,42 @@ test('N9 mutation: ar-friction.js invalid layer no longer returns before spawn',
   } finally {
     fx.cleanup();
   }
+});
+
+// 01M9CZ29HP: findRepeat must give the same answer as the old string-join search, and finish on a long window.
+function findRepeatReference(calls) {
+  const sig = calls.map((c) => `${c.name}\0${c.norm}`);
+  let best = null;
+  const maxN = Math.floor(sig.length / 2);
+  for (let n = 3; n <= maxN; n += 1) {
+    for (let i = 0; i + n <= sig.length; i += 1) {
+      const needle = sig.slice(i, i + n).join('\n');
+      for (let j = i + n; j + n <= sig.length; j += 1) {
+        if (sig.slice(j, j + n).join('\n') !== needle) continue;
+        if (!best || j < best.j || (j === best.j && n > best.n)) best = { j, n };
+      }
+    }
+  }
+  return best;
+}
+
+test('findRepeat matches the reference search on random call sequences', () => {
+  const { findRepeat } = require('./ar-friction');
+  let seed = 7;
+  const rnd = (k) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % k; };
+  for (let round = 0; round < 400; round += 1) {
+    const len = rnd(28);
+    const alphabet = 1 + rnd(4);
+    const calls = Array.from({ length: len }, () => ({ name: 'Bash', norm: `c${rnd(alphabet)}` }));
+    assert.deepEqual(findRepeat(calls), findRepeatReference(calls), JSON.stringify(calls.map((c) => c.norm)));
+  }
+});
+
+test('findRepeat finishes on a 4000-call window', () => {
+  const { findRepeat } = require('./ar-friction');
+  const calls = Array.from({ length: 4000 }, (_, k) => ({ name: 'Bash', norm: `c${k % 7}` }));
+  const t0 = Date.now();
+  const got = findRepeat(calls);
+  assert.deepEqual(got, { j: 7, n: 7 });
+  assert.ok(Date.now() - t0 < 5000, `took ${Date.now() - t0}ms`);
 });

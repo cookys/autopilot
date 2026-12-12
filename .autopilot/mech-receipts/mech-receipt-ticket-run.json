@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-11-ticket-run.md@0e3bd27d7415b1cb3a1bf6d02e4c2c703bd2986f#ticket-run",
+  "plan_base_sha": "0e3bd27d7415b1cb3a1bf6d02e4c2c703bd2986f",
+  "trio_artifact": "trio-ticket-run.json",
+  "pm_ruling": "01M9HW7HXHERDXFZ4AWKM1BB4Y",
+  "note": "PM ruling 01M9HW7HXHERDXFZ4AWKM1BB4Y: one single-seat SHIP-AS-IS review (of 8f903c41cad211435c23976487c1d6a749d260b7) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "ticket-run",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "8f903c41cad211435c23976487c1d6a749d260b7",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/ticket-run.sh CLI parsing/validation, per-step state JSON persistence, all four step pipelines (impl/review/tests/merge) and timeouts, dry-run mode, fail-closed gating, hook/rule constraints, hooks/tests/ticket-run.test.sh coverage, docs/scripts-inventory.md, and docs/dev/scripts-index.md; evidence=ticket-run.sh validates 26-char ULID and required flags (exit 2), wraps external commands with 3600/1800/300/120s timeouts, parses stdout-only JSON via process.argv without shell injection, computes a three-dot diff against resolved 40-hex SHAs, checks out the feature branch before affected-suites, sets AUTOPILOT_MERGE_MESSAGE_FILE with QC-Verdict and Fleet-Task trailers on --no-ff merge, avoids Claude/force-push/stash/--no-verify, supports TICKET_RUN_HETERO/REVIEW/SUITES seams, and ticket-run.test.sh exercises usage errors, merged (2 parents + trailers), impl_failed, needs_fix, red, dry_run, branch checkout, incremental --out writes, git failure handling, stderr isolation, and three-dot diff; conclusion=all specification requirements and safety rules are satisfied with no concrete in-scope failure remaining",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-4HP02t",
+      "error": null,
+      "usage": {
+        "total_tokens": 36672,
+        "input_tokens": 18817,
+        "output_tokens": 17855,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "a1cbfbfe9dddfae5955b957e3a91cb2a493fd43cd3ddef6edf514c634c8cdf60",
+      "head_sha": "8f903c41cad211435c23976487c1d6a749d260b7"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/ticket-run.sh",
+      "mode": "100644",
+      "before": null,
+      "after": "7a7d2b4553b5f508fa4eab24630fcff83d44f979"
+    }
+  ]
+}

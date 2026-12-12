@@ -93,6 +93,73 @@ function unavailable(reason) { return `unavailable: ${clip(reason, 160)}`; }
 function msLeft(deadlineAt) { return Number.isFinite(deadlineAt) ? deadlineAt - Date.now() : Infinity; }
 function boundedTimeout(own, deadlineAt) { return Math.max(1, Math.min(own, Math.floor(msLeft(deadlineAt)))); }
 
+// Open-task rows that fit a byte budget. The counter goes down (a counter that adds keeps every
+// row that fits the original allowance). A previous "... N more" trailer is not a row.
+function selectOpenTaskLines(lines, byteBudget) {
+  const rows = (lines || []).filter((line) => /^\S+ \S+ /.test(line) && !/^\.\.\. \d+ more$/.test(line));
+  let remaining = Math.max(0, byteBudget);
+  const keep = [];
+  for (const line of rows) {
+    const need = Buffer.byteLength(line) + (keep.length ? 1 : 0);
+    if (need > remaining) break;
+    keep.push(line);
+    remaining -= need;
+  }
+  return { keep, omitted: rows.length - keep.length };
+}
+
+// First fit uses the reserved cap. After the fleet block is scaled to leave the model note
+// MODEL_ROOM_MIN, the list must use that tighter cap or it grows back into the note.
+function followupReservedCap(spec) {
+  if (!spec || !spec.scaled) return spec.reservedCap;
+  return Math.min(spec.reservedCap, spec.bodyCap - spec.tableReserve - spec.modelRoomMin - spec.fixed - spec.floorReserve);
+}
+
+// Remaining time of the handoff deadline. Never a fixed 10s. Zero or less means do not spawn.
+function followupTimeoutMs(deadlineAt) {
+  const left = msLeft(deadlineAt);
+  if (!Number.isFinite(left)) return HANDOFF_DEADLINE_MS;
+  return Math.floor(left);
+}
+
+function followupListAddon(deadlineAt, opts = {}) {
+  const timeoutMs = followupTimeoutMs(deadlineAt);
+  if (!(timeoutMs > 0)) return '### 未結清單\n讀取失敗：handoff deadline reached\n';
+  try {
+    const env = { ...(opts.env || process.env) };
+    if (!env.FLEET_BIN && env.AUTOPILOT_FLEET_BIN) env.FLEET_BIN = env.AUTOPILOT_FLEET_BIN;
+    const text = require('../followup-list.js').hookText({ env, timeoutMs });
+    const trimmed = String(text || '').replace(/\s*$/, '');
+    if (!trimmed) return '### 未結清單\n讀取失敗：empty\n';
+    return `### 未結清單\n${trimmed}\n`;
+  } catch (e) {
+    const reason = String(e && e.message || e).split('\n')[0].slice(0, 180);
+    return `### 未結清單\n讀取失敗：${reason}\n`;
+  }
+}
+
+function clipFollowup(addon, budget) {
+  if (!addon || budget <= 0) return '';
+  if (Buffer.byteLength(addon) <= budget) return addon;
+  const body = addon.replace(/\n$/, '').split('\n').slice(1);
+  const pack = (kept) => {
+    const omitted = body.length - kept.length;
+    const lines = ['### 未結清單', ...kept];
+    if (omitted > 0) lines.push(`其餘 ${omitted} 列：node scripts/followup-list.js`);
+    return `${lines.join('\n')}\n`;
+  };
+  let best = '';
+  let lo = 0;
+  let hi = body.length;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const t = pack(body.slice(0, mid));
+    if (Buffer.byteLength(t) <= budget) { best = t; lo = mid + 1; }
+    else hi = mid - 1;
+  }
+  return best;
+}
+
 // Cut whole lines to a byte cap; says how many lines went. Never splits a multi-byte character.
 function capLines(text, maxBytes) {
   const lines = String(text).split('\n');
@@ -269,6 +336,8 @@ function modelNoteSeat(sessionId) {
 // One line when this seat did not hand in a model section. The seat-handoff tag stays so compact skip logic still sees it.
 function shrinkNoModelNote(text) {
   if (!/本席未交模型段|沒有重寫模型段/.test(text)) return text;
+  // The latest file has no model section but an earlier one does: the reader already put that body here. Keep it.
+  if (/以下模型段是較舊的一份/.test(text)) return text;
   const open = String(text).match(/<seat-handoff\b[^>]*>/);
   if (!open) return '本席未交模型段';
   return `${open[0]}本席未交模型段</seat-handoff>`;
@@ -478,8 +547,11 @@ function tailBlock(lines, cap) {
   return (older > 0 ? `... ${older} older\n` : '') + kept.join('\n');
 }
 
+// A PM seat holds ~600 open tasks: `tasks --mine --json` runs past 1 MB and spawnSync failed ENOBUFS, so the
+// restored block lost the open list (01M9JHFRVH). 64 MB covers tens of thousands of rows.
+const FLEET_CALL_MAX_BUFFER = 64 << 20;
 function fleetCall(args, deadlineAt) {
-  const r = spawnSync(fleetBinResolved(), args, { encoding: 'utf8', timeout: boundedTimeout(FLEET_CALL_TIMEOUT_MS, deadlineAt), stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 20 });
+  const r = spawnSync(fleetBinResolved(), args, { encoding: 'utf8', timeout: boundedTimeout(FLEET_CALL_TIMEOUT_MS, deadlineAt), stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: FLEET_CALL_MAX_BUFFER });
   if (r.error) return { err: r.error.code === 'ETIMEDOUT' ? 'timeout' : String((r.error && r.error.code) || r.error.message).slice(0, 60) };
   if (r.status !== 0) return { err: `exit ${r.status}` };
   return { lines: String(r.stdout || '').split('\n').map((l) => l.replace(/\s+$/, '')).filter(Boolean), text: String(r.stdout || '') };
@@ -581,7 +653,7 @@ function whoamiBin() {
   return fleetBinResolved();
 }
 function fleetCallBin(binPath, args, deadlineAt) {
-  const r = spawnSync(binPath, args, { encoding: 'utf8', timeout: boundedTimeout(FLEET_CALL_TIMEOUT_MS, deadlineAt), stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 20 });
+  const r = spawnSync(binPath, args, { encoding: 'utf8', timeout: boundedTimeout(FLEET_CALL_TIMEOUT_MS, deadlineAt), stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: FLEET_CALL_MAX_BUFFER });
   if (r.error) return { err: r.error.code === 'ETIMEDOUT' ? 'timeout' : String((r.error && r.error.code) || r.error.message).slice(0, 60) };
   if (r.status !== 0) return { err: `exit ${r.status}` };
   return { lines: String(r.stdout || '').split('\n').map((l) => l.replace(/\s+$/, '')).filter(Boolean), text: String(r.stdout || '') };
@@ -842,6 +914,65 @@ function recordCoverage(opts = {}) {
 
 // Injection-only slim. The on-disk checkpoint may still be this text; SessionStart runs it again so a fat file
 // (worktree list, GONE rows, every open task) does not re-enter the model context.
+// Injection only. The checkpoint file stays complete. When the resume block already lists work, Open fleet
+// tasks and stuck tasks are one pointer line. A buffer failure (ENOBUFS) is one reason line.
+// A failed resume line may name a card ULID; that is not a work list. A task title may say ENOBUFS;
+// only a !! warning before the ### subsections is a buffer failure.
+const RESUME_FAIL_LINE_RE = /^\[fleet pm resume\](?!\s*—)|讀不到|讀取失敗/;
+const FLEET_BUFFER_FAIL_RE = /ENOBUFS|ERR_CHILD_PROCESS_STDIO_MAXBUFFER|maxBuffer/;
+
+// Only task categories count. RESOURCES rows (orphan GPU pids and the like) list no task, so a resume block whose
+// every task category is 0 must not replace the open-task section with a pointer to itself.
+const RESUME_NON_TASK_RE = /^\s*(RESOURCES|ORPHAN)\b/;
+function resumeListsWork(text) {
+  return String(text || '').split(/\r?\n/).some((l) => {
+    if (RESUME_FAIL_LINE_RE.test(l) || RESUME_NON_TASK_RE.test(l)) return false;
+    return /\b[0-9A-HJKMNP-TV-Z]{26}\b/.test(l) || /^[A-Z][A-Z_]+[\s\u3000]+[1-9]/.test(l);
+  });
+}
+
+function fleetBufferWarning(sec) {
+  const nl = sec.indexOf('\n');
+  const body = nl < 0 ? '' : sec.slice(nl + 1);
+  const preamble = body.split(/^### /m)[0];
+  return preamble.split(/\r?\n/).some((l) => l.startsWith('!! ') && FLEET_BUFFER_FAIL_RE.test(l));
+}
+
+function slimFleetChunk(sec, resumeText) {
+  const nl = sec.indexOf('\n');
+  const header = nl < 0 ? sec : sec.slice(0, nl);
+  const body = nl < 0 ? '' : sec.slice(nl + 1);
+  if (fleetBufferWarning(sec)) {
+    return `${header}\n讀取失敗：ENOBUFS\n\n`;
+  }
+  if (!resumeListsWork(resumeText)) return sec;
+  const total = (body.match(/總數\s+(\d+)/) || [, '0'])[1];
+  const parts = body.split(/^(?=### )/m);
+  const kept = parts.map((p) => {
+    if (p.startsWith('### Open fleet tasks')) return `### Open fleet tasks (reserved, never cut)\n任務狀態見 resume 區塊（總數 ${total}）\n`;
+    if (p.startsWith('### fleet tasks --stuck')) return '';
+    return p;
+  });
+  return `${header}\n${kept.join('')}`;
+}
+
+function deferFleetToResume(text, resumeText) {
+  const src = String(text || '');
+  const starts = [];
+  const re = /^## [^\n]*/gm;
+  let m;
+  while ((m = re.exec(src)) !== null) starts.push(m.index);
+  if (!starts.length) return src;
+  const chunks = [];
+  if (starts[0] > 0) chunks.push(src.slice(0, starts[0]));
+  for (let i = 0; i < starts.length; i++) {
+    const end = i + 1 < starts.length ? starts[i + 1] : src.length;
+    const chunk = src.slice(starts[i], end);
+    chunks.push(chunk.startsWith('## Fleet State') ? slimFleetChunk(chunk, resumeText) : chunk);
+  }
+  return chunks.join('');
+}
+
 function slimForInjection(text) {
   const src = String(text || '');
   const starts = [];
@@ -952,26 +1083,37 @@ function buildHandoff(opts = {}) {
   const pmSeat = safe(() => isPmSeat(deadlineAt, sessionId)) === true;
   const tableReserve = pmSeat ? Buffer.byteLength(`## ${TABLE_TITLE}\n`) + TABLE_CAP + 2 : 0; // known before the note is read
   const fleetRaw = safe(() => collectFleetState({ cwd: opts.cwd, sessionId, dirs, deadlineAt }));
-  let fleetText = typeof fleetRaw === 'string' ? fleetRaw : renderFleetState(fleetRaw, 1);
-  if (Buffer.byteLength(inboundText) + Buffer.byteLength(fleetText) > RESERVED_CAP && fleetRaw && typeof fleetRaw === 'object') {
-    const allowance = RESERVED_CAP - Buffer.byteLength(inboundText);
-    const p = fleetRaw.openPart;
-    if (p && p.rendered) {
-      const [pointer, ...bodyLines] = p.body.split('\n');
-      const rows = bodyLines.filter((line) => /^\S+ \S+ /.test(line));
-      p.body = pointer;
-      const baseBytes = Buffer.byteLength(renderFleetState(fleetRaw, 1));
-      let used = Math.max(0, allowance - baseBytes - 48);
-      const keep = [];
-      for (const line of rows) {
-        if (Buffer.byteLength(line) + (keep.length ? 1 : 0) > used) break;
-        keep.push(line); used += Buffer.byteLength(line) + 1;
+  let fleetScale = 1;
+  let fleetText = typeof fleetRaw === 'string' ? fleetRaw : renderFleetState(fleetRaw, fleetScale);
+  const openOriginal = (fleetRaw && typeof fleetRaw === 'object' && fleetRaw.openPart && typeof fleetRaw.openPart.body === 'string')
+    ? fleetRaw.openPart.body : null;
+  const listFull = (typeof fleetText === 'string' && fleetText.includes('## Fleet State')) ? followupListAddon(deadlineAt) : '';
+  const fitFleetReserved = (cap) => {
+    if (typeof fleetText !== 'string' || !fleetRaw || typeof fleetRaw !== 'object') return;
+    if (openOriginal != null && fleetRaw.openPart) fleetRaw.openPart.body = openOriginal;
+    const listMin = listFull ? Math.min(Buffer.byteLength(listFull), Buffer.byteLength('### 未結清單\n其餘 99 列：node scripts/followup-list.js\n')) : 0;
+    const renderedNow = () => renderFleetState(fleetRaw, fleetScale);
+    if (Buffer.byteLength(inboundText) + Buffer.byteLength(renderedNow()) + listMin > cap) {
+      const allowance = cap - Buffer.byteLength(inboundText) - listMin;
+      const p = fleetRaw.openPart;
+      if (p && p.rendered && openOriginal != null) {
+        const [pointer, ...bodyLines] = openOriginal.split('\n');
+        p.body = pointer;
+        const baseBytes = Buffer.byteLength(renderedNow());
+        const picked = selectOpenTaskLines(bodyLines, Math.max(0, allowance - baseBytes - 48));
+        p.body = [pointer, ...picked.keep, ...(picked.omitted ? [`... ${picked.omitted} more`] : [])].join('\n');
       }
-      const omitted = rows.length - keep.length;
-      p.body = [pointer, ...keep, ...(omitted ? [`... ${omitted} more`] : [])].join('\n');
     }
-    fleetText = safe(() => renderFleetState(fleetRaw, 1));
-  }
+    fleetText = safe(() => renderFleetState(fleetRaw, fleetScale));
+    if (!listFull || typeof fleetText !== 'string' || !fleetText.includes('## Fleet State')) return;
+    const base = fleetText.endsWith('\n') ? fleetText : `${fleetText}\n`;
+    const room = cap - Buffer.byteLength(inboundText) - Buffer.byteLength(base);
+    const clipped = clipFollowup(listFull, Math.max(0, room));
+    if (clipped) fleetText = base + clipped;
+  };
+  fitFleetReserved(followupReservedCap({
+    reservedCap: RESERVED_CAP, bodyCap: BODY_CAP, tableReserve, modelRoomMin: MODEL_ROOM_MIN, fixed: 0, floorReserve: 0, scaled: false,
+  }));
   const frame = (t) => Buffer.byteLength(`## ${t}\n\n\n`);
   // the "tail omitted" line (~115 bytes) is reserved too, so a full body never overshoots BODY_CAP
   const fixed = (opts.tail ? 120 : 0) + Buffer.byteLength(machine) + frame(modelTitle) + frame(titles.git) + frame(titles.dispatch) + frame(titles.marker);
@@ -982,8 +1124,16 @@ function buildHandoff(opts = {}) {
   const floorReserve = () => Object.keys(titles).reduce((n, k) => n + Math.min(SECTION_FLOOR, Buffer.byteLength(render(k))), 0);
   const modelRoom = () => BODY_CAP - tableReserve - Buffer.byteLength(inboundText) - Buffer.byteLength(fleetText) - fixed - floorReserve();
   if (fleetText && modelRoom() < MODEL_ROOM_MIN && fleetRaw && typeof fleetRaw === 'object') {
-    const scale = Math.max(0.25, 1 - (MODEL_ROOM_MIN - modelRoom()) / Math.max(1, Buffer.byteLength(fleetText)));
-    fleetText = safe(() => renderFleetState(fleetRaw, scale));
+    fleetScale = Math.max(0.25, 1 - (MODEL_ROOM_MIN - modelRoom()) / Math.max(1, Buffer.byteLength(fleetText)));
+    fitFleetReserved(followupReservedCap({
+      reservedCap: RESERVED_CAP,
+      bodyCap: BODY_CAP,
+      tableReserve,
+      modelRoomMin: MODEL_ROOM_MIN,
+      fixed,
+      floorReserve: floorReserve(),
+      scaled: true,
+    }));
   }
   const bodyCap = BODY_CAP - tableReserve - Buffer.byteLength(inboundText) - Buffer.byteLength(fleetText); // reserved sections come off the top
   const othersLen = () => Object.keys(titles).reduce((n, k) => n + Buffer.byteLength(render(k)), 0);
@@ -1206,7 +1356,9 @@ function recordCompactionPoint(opts = {}) {
 }
 
 module.exports = {
-  buildHandoff, newestLedgerName, fleetStateSection, openTasksPart, openFleetTasksFile, OPEN_TASKS_BUDGET, fleetBinResolved, recordCoverage, coverageRecordFile, COVERAGE_ID_RE, gitSection, dispatchSection, markerLedgerSection, modelNoteSection, modelNotePath, handoffTableSection, slimForInjection,
+  resumeListsWork, shrinkNoModelNote,
+  buildHandoff, newestLedgerName, fleetStateSection, openTasksPart, openFleetTasksFile, OPEN_TASKS_BUDGET, fleetBinResolved, recordCoverage, coverageRecordFile, COVERAGE_ID_RE, gitSection, dispatchSection, markerLedgerSection, modelNoteSection, modelNotePath, handoffTableSection, slimForInjection, deferFleetToResume,
+  selectOpenTaskLines, followupReservedCap, followupTimeoutMs, followupListAddon,
   budgetWarning, readBudget, recordCompactionPoint, lastCompactBoundary, compactionPointsFile,
   AUTOCOMPACT_BUFFER_TOKENS, DEFAULT_GAP_TOKENS, DEFAULT_T2_TOKENS, BODY_CAP, SECTION_CAPS, INBOUND_BUDGET, inboundSection, HANDOFF_DEADLINE_MS,
 };

@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-11-dispatch-closeout-table.md@81888a91cb5337c999ed202e548cd7b4abbdaba9#dispatch-closeout-table",
+  "plan_base_sha": "81888a91cb5337c999ed202e548cd7b4abbdaba9",
+  "trio_artifact": "trio-dispatch-closeout-table.json",
+  "pm_ruling": "01M9J9KS47RAD4G82BK8BR590B",
+  "note": "PM ruling 01M9J9KS47RAD4G82BK8BR590B: one single-seat SHIP-AS-IS review (of 62232031f5e4243ebca65cd7c53d60b1a4b4f01b) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "dispatch-closeout-table",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "62232031f5e4243ebca65cd7c53d60b1a4b4f01b",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/dispatch-closeout-table.test.js:54 git fixture user.email configuration for git compatibility, argument safety, and completeness; evidence=g(['config', 'user.email', 'fixture']) supplies a static non-empty argv string that git accepts for commit identities without requiring an '@' sign, matching adjacent user.name='fixture' with no injection or PII exposure; conclusion=no concrete correctness, security, or completeness failure exists in the diff",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-AwRuoj",
+      "error": null,
+      "usage": {
+        "total_tokens": 3817,
+        "input_tokens": 1948,
+        "output_tokens": 1869,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "4f1b952aa1e7410256f91a930d31c5576a114da8b30d2d19627478d2c6d3daf8",
+      "head_sha": "62232031f5e4243ebca65cd7c53d60b1a4b4f01b"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-closeout-table.js",
+      "mode": "100644",
+      "before": null,
+      "after": "ad67c0ddb7af5b8598eeb04802e15dca9fa83f7b"
+    }
+  ]
+}

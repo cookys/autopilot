@@ -9854,7 +9854,7 @@ run_wrapper_diff_secret_scan() {
     return 1
   fi
   local scan_out="" scan_rc=0
-  scan_out="$(cd "$WT" && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE node "$scanner" --staged 2>/dev/null)" || scan_rc=$?
+  scan_out="$(cd "$WT" && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE node "$scanner" --staged --env-names 2>/dev/null)" || scan_rc=$?
   local parsed="" parse_status="" files_json="[]" files_csv=""
   parsed="$(printf '%s' "$scan_out" | node -e '
     let raw = "";

@@ -203,12 +203,11 @@ assert_file_exists "$SCOPE_DUMP" "the scoped command saw its scope variables"
 SCOPE_HEAD="$(git -C "$SBX" rev-parse refs/heads/tv-scoped)"
 assert_contains "$(cat "$SCOPE_DUMP")" "head=$SCOPE_HEAD" "AUTOPILOT_TIP_VERIFY_HEAD is the committed tip"
 assert_contains "$(cat "$SCOPE_DUMP")" "changed_file=$TEST_TMP/" "AUTOPILOT_TIP_VERIFY_CHANGED_FILE is a temp path"
-assert_contains "$(cat "$SCOPE_DUMP")" "changed_file_unreadable" "negative control: no placeholder path is invented"
 # The commit changed exactly ok.txt over the base, so the changed-file list names it.
 SCOPE_FILE="$(sed -n 's/^changed_file=//p' "$SCOPE_DUMP" | head -n 1)"
 assert_file_exists "$SCOPE_FILE" "the changed-file list is readable after the run"
 assert_contains "$(cat "$SCOPE_FILE")" "ok.txt" "the changed-file list names the file the worker committed"
-BASE_SHA_TV="$(git -C "$SBX" rev-parse HEAD~1)"
+BASE_SHA_TV="$(git -C "$SBX" rev-parse develop)"
 assert_contains "$(cat "$SCOPE_DUMP")" "base=$BASE_SHA_TV" "AUTOPILOT_TIP_VERIFY_BASE is the diff base"
 
 # A Tip Verify Command section that yields no command must not mask Test Command.

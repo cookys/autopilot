@@ -17,7 +17,9 @@ Work stops only at acceptance (global "Done = used"; when to stop midway: global
 
 ## How we work
 - 工作狀態只記在 fleet task：開工、卡住、改期、交件都寫回單上。
-- 可開工的同時開工。實作、製表、回讀、審查前整理派本機模型，每條一個 worktree；主線只寫 brief、判結果、合併，做完立刻審。
+- 主線只自己做極短工（幾個指令、一兩分鐘內完成），其餘當輪派本機引擎或 grok，每條一個 worktree；主線寫 brief、判結果、合併、回覆。
+- PM 或操作員的訊息進來，當輪先回一行並派出去，不排在手上工作後；主線不留佔住數分鐘以上的前景工作。
+- 兩件以上可做就同時開，不排單線；進度回報附此刻在跑的子代理與本機派工路數。
 - XS 修正（單檔約 20 行內含測試）本席直接改、單上記一行；同一件事失敗兩次換方法或引擎。
 - 隨時保留兩件預檢已過、可直接開工的工作；等 go 時不空等。內部換版的 go 跟 PM 要，先 canary 再全面換。
 - 卡住只向 PM 或 lead 回報一次，附建議；等別人時寫帶型別的 waiting_on。
@@ -52,13 +54,9 @@ See the [project overview](docs/dev/_archive/entry-docs/claude-md-detail.md#what
 
 ## Scripts (prefer over LLM judgment)
 
-**Before hand-coding any mechanical step, check `scripts/` first**: group index below, full name list in `scripts/CLAUDE.md`, descriptions in [`docs/scripts-inventory.md`](docs/scripts-inventory.md).
+**Before hand-coding any mechanical step, check `scripts/` first** ([guidance](docs/dev/_archive/entry-docs/claude-md-detail.md#script-guidance)): group index and full name list in `scripts/CLAUDE.md`, descriptions in [`docs/scripts-inventory.md`](docs/scripts-inventory.md).
 
 - Every new or modified check (gate, hook, scan) ships a negative control: a deliberately broken case shown red before green ([evidence-discipline §58](references/evidence-discipline.md)).
-
-See the [script guidance](docs/dev/_archive/entry-docs/claude-md-detail.md#script-guidance).
-
-**Group index**: see [`scripts/CLAUDE.md`](scripts/CLAUDE.md) and [original wording](docs/dev/_archive/entry-docs/claude-md-detail.md).
 
 ## Skill evolution rules and severity vocabulary
 
@@ -84,10 +82,6 @@ Bump with `scripts/sync-version.js` only. 3.0.0 final is the operator's "3.0.0.0
 ## Where context lives
 
 See the [context index](docs/dev/_archive/entry-docs/claude-md-detail.md#where-context-lives).
-
-## Reply preference
-
-See [reply preference](docs/dev/_archive/entry-docs/claude-md-detail.md#reply-preference).
 
 ## Don't
 

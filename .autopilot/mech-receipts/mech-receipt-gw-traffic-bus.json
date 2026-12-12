@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-gw-traffic-bus.md@c236a907d3e72dc4630636bfbb8f608375dee88e#gw-traffic-bus",
+  "plan_base_sha": "c236a907d3e72dc4630636bfbb8f608375dee88e",
+  "trio_artifact": "trio-gw-traffic-bus.json",
+  "pm_ruling": "01M9MPC6JJGB3A64EBXWS2NPJA",
+  "note": "PM ruling 01M9MPC6JJGB3A64EBXWS2NPJA: one single-seat SHIP-AS-IS review (of d8b36cde3be8b77a0eba34aaa6573c6f10983f97) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "gw-traffic-bus",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "d8b36cde3be8b77a0eba34aaa6573c6f10983f97",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/lib/config-keys.json, platforms/codex/plugin/scripts/lib/config-keys.json, and the bench_window_loopback row in docs/guide/settings-reference.md; evidence=both catalogs share blobs 1f78e16ab8..461c061001 and the same nine hunks, filling defaults 0, 20000, 1, 30, and 1 and appending readers resolve-dispatch.sh, wasted-turns-report.js, supplier-preflight.js, resolve-repo-placement.js, and local-autocompact.js with valid JSON commas and no readers or keys removed; settings-reference.md drops only the named bench_window_loopback row and leaves the adjacent table rows in place; conclusion=byte-identical catalogs, the null-default and missing-reader edits, and the single specified dead-row deletion meet the notes-layer spec, so no in-scope correctness, security, or completeness failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-gJnuTY",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "6a79abc65e07957618f3da314bdce877350ebbaa2be314a746cdf726a070d348",
+      "head_sha": "d8b36cde3be8b77a0eba34aaa6573c6f10983f97"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/gw-traffic.js",
+      "mode": "100755",
+      "before": null,
+      "after": "6d8e8a366a953f33cd00819f6f53214d18fdd250"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "f72c9893ab823fdb8d7d5305df2a2ddd00e5f259",
+      "after": "461c06100118733010ccc157b228df0c61acae39"
+    },
+    {
+      "path": "scripts/lib/gw-traffic.js",
+      "mode": "100644",
+      "before": null,
+      "after": "fd514649aea0c3acfc99ec8c542f7076be9ef4e0"
+    }
+  ]
+}

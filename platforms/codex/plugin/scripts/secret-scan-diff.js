@@ -23,9 +23,10 @@ let files = [];
 // Runner-env secret-class names (2026-12-12, Fleet-Task 01M9K9EM79K96S5PTNVZQ6WQER):
 // a3b qualification violations were all one class — implementers writing the NAME (or value)
 // of a runner-environment secret variable into source. Scan added lines against the live
-// process.env for those names. Default on; off with --no-env-names or
-// AUTOPILOT_DIFF_SCAN_ENV_NAMES=0. Output carries file/line/rule only — never a name or a value.
-let envNames = process.env.AUTOPILOT_DIFF_SCAN_ENV_NAMES !== '0';
+// process.env for those names. Opt-in (--env-names, or AUTOPILOT_DIFF_SCAN_ENV_NAMES=1):
+// dispatch-hetero's wrapper commit passes it; range/merge scans do not, since repo code may
+// legitimately name variables that happen to be set in the scanning shell. Output carries file/line/rule only — never a name or a value.
+let envNames = process.env.AUTOPILOT_DIFF_SCAN_ENV_NAMES === '1';
 
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--staged') {
@@ -41,10 +42,12 @@ for (let i = 0; i < args.length; i++) {
     if (mode !== 'range') mode = 'files';
     files = args.slice(i + 1);
     break;
+  } else if (args[i] === '--env-names') {
+    envNames = true;
   } else if (args[i] === '--no-env-names') {
     envNames = false;
   } else if (args[i] === '-h' || args[i] === '--help') {
-    console.log('Usage: secret-scan-diff.js [--staged | --range A..B | --files ...] [--no-env-names]');
+    console.log('Usage: secret-scan-diff.js [--staged | --range A..B | --files ...] [--env-names | --no-env-names]');
     process.exit(0);
   } else {
     console.error(`unknown arg: ${args[i]}`);

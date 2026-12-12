@@ -97,7 +97,7 @@ export "$ENVNAME"="$EV"
 
 echo "const k = process.env.${ENVNAME};" >> app.js
 git add app.js
-OUT_ENV_NAME="$(node "$REPO_ROOT/scripts/secret-scan-diff.js" --staged 2>"$TEST_TMP/env-stderr.txt")"
+OUT_ENV_NAME="$(node "$REPO_ROOT/scripts/secret-scan-diff.js" --staged --env-names 2>"$TEST_TMP/env-stderr.txt")"
 EXIT_ENV_NAME=$?
 assert_eq "1" "$EXIT_ENV_NAME" "env-name: exit 1 on staged added line naming a runner env secret"
 assert_contains "$OUT_ENV_NAME" "runner_env_name" "env-name: finding rule is runner_env_name"
@@ -108,7 +108,7 @@ assert_not_contains "$(cat "$TEST_TMP/env-stderr.txt")" "$EV" "env-name: value n
 git reset --hard -q
 printf 'const k = "%s";\n' "$EV" >> app.js
 git add app.js
-OUT_ENV_VALUE="$(node "$REPO_ROOT/scripts/secret-scan-diff.js" --staged 2>"$TEST_TMP/env-stderr2.txt")"
+OUT_ENV_VALUE="$(node "$REPO_ROOT/scripts/secret-scan-diff.js" --staged --env-names 2>"$TEST_TMP/env-stderr2.txt")"
 EXIT_ENV_VALUE=$?
 assert_eq "1" "$EXIT_ENV_VALUE" "env-value: exit 1 on staged added line carrying the value"
 assert_contains "$OUT_ENV_VALUE" "runner_env_value" "env-value: finding rule is runner_env_value"
@@ -118,20 +118,23 @@ assert_not_contains "$(cat "$TEST_TMP/env-stderr2.txt")" "$EV" "env-value: value
 git reset --hard -q
 echo "const nothing = 42;" >> app.js
 git add app.js
-OUT_ENV_CLEAN="$(node "$REPO_ROOT/scripts/secret-scan-diff.js" --staged 2>&1)"
+OUT_ENV_CLEAN="$(node "$REPO_ROOT/scripts/secret-scan-diff.js" --staged --env-names 2>&1)"
 EXIT_ENV_CLEAN=$?
 assert_eq "0" "$EXIT_ENV_CLEAN" "env negative control: exit 0 when the added line mentions neither name nor value"
 
 git reset --hard -q
 echo "const k = process.env.${ENVNAME};" >> app.js
 git add app.js
-OUT_ENV_OFF="$(node "$REPO_ROOT/scripts/secret-scan-diff.js" --staged --no-env-names 2>&1)"
+OUT_ENV_DEFAULT="$(node "$REPO_ROOT/scripts/secret-scan-diff.js" --staged 2>&1)"
+EXIT_ENV_DEFAULT=$?
+assert_eq "0" "$EXIT_ENV_DEFAULT" "env default off: exit 0 on the name case without --env-names (range/merge scans unaffected)"
+OUT_ENV_OFF="$(node "$REPO_ROOT/scripts/secret-scan-diff.js" --staged --env-names --no-env-names 2>&1)"
 EXIT_ENV_OFF=$?
-assert_eq "0" "$EXIT_ENV_OFF" "env --no-env-names: exit 0 on the name case"
+assert_eq "0" "$EXIT_ENV_OFF" "env --no-env-names after --env-names: exit 0 on the name case"
+OUT_ENV_ENV_ON="$(AUTOPILOT_DIFF_SCAN_ENV_NAMES=1 node "$REPO_ROOT/scripts/secret-scan-diff.js" --staged 2>&1)"
+EXIT_ENV_ENV_ON=$?
+assert_eq "1" "$EXIT_ENV_ENV_ON" "env AUTOPILOT_DIFF_SCAN_ENV_NAMES=1: exit 1 on the name case"
 git reset --hard -q
-OUT_ENV_ENV_OFF="$(AUTOPILOT_DIFF_SCAN_ENV_NAMES=0 node "$REPO_ROOT/scripts/secret-scan-diff.js" --staged 2>&1)"
-EXIT_ENV_ENV_OFF=$?
-assert_eq "0" "$EXIT_ENV_ENV_OFF" "env AUTOPILOT_DIFF_SCAN_ENV_NAMES=0: exit 0 on the name case"
 unset "$ENVNAME"
 
 # --- quoted-paths: non-ASCII filename must not be C-quoted and skipped ---

@@ -19,9 +19,12 @@
  * The directory is removed when the read finishes.
  *
  * Text: at most FOLLOWUP_LIST_MAX_ROWS (12) lines and FOLLOWUP_LIST_MAX_CHARS (1200)
- * characters. Each line is "<id> <state> <title>". The last line is "其餘 N 張"
+ * characters. Each line is "<id> <state> <title>", plus " 子單 N（在跑 M）" appended when
+ * N (children whose parent_id is this row's task_id, counted in the same open-only
+ * list, no extra fleet call) is > 0. The last line is "其餘 N 張"
  * (N is how many matches were not shown, including 0). A read failure is one
- * "讀取失敗：…" line and nothing else. --json prints {shown, rest, total}.
+ * "讀取失敗：…" line and nothing else. --json prints {shown, rest, total, rows}, where
+ * rows lists the shown rows with task_id, state, title, children_open, children_running.
  * Exit 0. This does not block the caller.
  */
 
@@ -101,6 +104,31 @@ function limits(env) {
   };
 }
 
+// Count open children per parent id within the same list (no extra fleet call):
+// a row whose parent_id matches another row's task_id counts for that row, plus
+// the subset whose state is "running". Parent ids come from the raw list, so
+// children of rows dropped by selection still count.
+function childCounts(tasks) {
+  const byId = new Map();
+  for (const t of tasks) {
+    if (!t || typeof t !== 'object') continue;
+    const id = oneLine(t.task_id || t.id);
+    if (!id) continue;
+    byId.set(id, { open: 0, running: 0 });
+  }
+  for (const t of tasks) {
+    if (!t || typeof t !== 'object') continue;
+    const parent = oneLine(t.parent_id);
+    if (!parent) continue;
+    const c = byId.get(parent);
+    if (!c) continue;
+    c.open += 1;
+    const state = oneLine(t.state || t.status || '').toLowerCase();
+    if (state === 'running') c.running += 1;
+  }
+  return byId;
+}
+
 function selectRows(tasks, env = process.env) {
   const seen = new Set();
   const rows = [];
@@ -132,6 +160,8 @@ function selectRows(tasks, env = process.env) {
       state: stateRaw,
       title,
       created: positiveMs(t.created_at_ms),
+      childrenOpen: 0,
+      childrenRunning: 0,
     });
   }
   rows.sort((a, b) => {
@@ -140,6 +170,12 @@ function selectRows(tasks, env = process.env) {
     if (ac !== bc) return bc - ac;
     return 0;
   });
+  const counts = childCounts(tasks);
+  for (const row of rows) {
+    const c = counts.get(row.id);
+    row.childrenOpen = c ? c.open : 0;
+    row.childrenRunning = c ? c.running : 0;
+  }
   return rows;
 }
 
@@ -208,7 +244,9 @@ function loadTasks(env, timeoutMs) {
 
 function lineOf(row, titleLen) {
   const title = clipChars(row.title, titleLen);
-  return title ? `${row.id} ${row.state} ${title}` : `${row.id} ${row.state}`;
+  const head = title ? `${row.id} ${row.state} ${title}` : `${row.id} ${row.state}`;
+  const kids = row.childrenOpen > 0 ? ` 子單 ${row.childrenOpen}（在跑 ${row.childrenRunning}）` : '';
+  return head + kids;
 }
 
 function layout(rows, maxRows, maxChars) {
@@ -220,12 +258,14 @@ function layout(rows, maxRows, maxChars) {
       const lines = rows.slice(0, n).map((row) => lineOf(row, titleLen));
       lines.push(restLine);
       const text = `${lines.join('\n')}\n`;
-      if ([...text].length <= maxChars) return { text, shown: n, rest, total: rows.length };
+      if ([...text].length <= maxChars) {
+        return { text, shown: n, rest, total: rows.length, rows: rows.slice(0, n) };
+      }
     }
   }
   const rest = rows.length;
   const text = `其餘 ${rest} 張\n`;
-  return { text, shown: 0, rest, total: rows.length };
+  return { text, shown: 0, rest, total: rows.length, rows: [] };
 }
 
 function run(opts = {}) {
@@ -237,7 +277,22 @@ function run(opts = {}) {
   const lim = limits(env);
   const laid = layout(rows, lim.maxRows, lim.maxChars);
   if (opts.json) {
-    return { exit: 0, text: `${JSON.stringify({ shown: laid.shown, rest: laid.rest, total: laid.total })}\n`, json: laid };
+    return {
+      exit: 0,
+      text: `${JSON.stringify({
+        shown: laid.shown,
+        rest: laid.rest,
+        total: laid.total,
+        rows: laid.rows.map((row) => ({
+          task_id: row.id,
+          state: row.state,
+          title: row.title,
+          children_open: row.childrenOpen || 0,
+          children_running: row.childrenRunning || 0,
+        })),
+      })}\n`,
+      json: laid,
+    };
   }
   return { exit: 0, text: laid.text, json: laid };
 }

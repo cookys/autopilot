@@ -495,6 +495,40 @@ runTest('--self scans only this seat project directory', () => {
   }
 });
 
+runTest('--self reads transcripts under CLAUDE_CONFIG_DIR when it is set', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wt-cfgdir-'));
+  try {
+    const project = path.join(tmpDir, 'this-seat');
+    fs.mkdirSync(project, { recursive: true });
+    const slug = path.resolve(project).replace(/[^a-zA-Z0-9]/g, '-');
+    const profile = path.join(tmpDir, 'profile');
+    const own = path.join(profile, 'projects', slug, 'own.jsonl');
+    fs.mkdirSync(path.dirname(own), { recursive: true });
+    fs.writeFileSync(own, `${JSON.stringify({
+      type: 'assistant',
+      timestamp: '2026-11-22T09:00:00Z',
+      message: { id: 'c1', usage: { input_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, content: [{ type: 'tool_use', id: 'ct1', name: 'Bash', input: { command: 'echo own' } }] },
+    })}\n`);
+    const res = runCli(
+      ['--self', '--seat', 'plain-seat', '--now', '2026-11-22T12:00:00Z', '--window', '3650'],
+      {
+        ...process.env,
+        HOME: tmpDir,
+        CLAUDE_CONFIG_DIR: profile,
+        CLAUDE_PROJECT_DIR: project,
+        AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: 'not-this-runner',
+        AUTOPILOT_SEAT_DECL: '',
+        CLAUDE_CODE_SESSION_ID: '',
+      },
+      tmpDir,
+    );
+    assert.strictEqual(res.status, 0, res.stderr);
+    assert.strictEqual(JSON.parse(res.stdout).turns_total, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 runTest('--aggregate still runs for an operator account', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wt-agg-op-'));
   try {

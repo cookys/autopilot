@@ -10,6 +10,15 @@
  *
  * G6 is a separate offline budget and hook review readout; see
  * docs/scripts-inventory.md. Its startup figure is an estimate, not actual session usage.
+ *   node scripts/convergence-readout.js --g4-only [--g4-events <file>]
+ *
+ * G4 snapshot JSON (provided by the system that observes these events):
+ *   {"downgrade":{"observations":N,"count":N},
+ *    "unlock":{"observations":N,"seconds":N},
+ *    "conflict":{"observations":N,"count":N}}
+ * A count covers its stated observations; seconds is the latest gate-end to
+ * actual unlock duration. Missing, malformed, or zero-sample metrics are 未驗.
+ * --g4-only never calls fleet and exits 0 after printing the available evidence.
  *
  * Source: the JSON array of `fleet tasks --all --json --open-only`. The fleet binary is
  * AUTOPILOT_FLEET_BIN, else `fleet`. stdout goes to a private temp file (mkdtemp 0700 +
@@ -241,6 +250,16 @@ function fmtPrev(v) {
   return typeof v === 'number' && Number.isFinite(v) ? String(v) : '無';
 }
 
+function g4Readout(file) {
+  let data = {};
+  try { data = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* no evidence */ }
+  const samples = row => row && Number.isSafeInteger(row.observations) && row.observations > 0;
+  const count = row => samples(row) && Number.isSafeInteger(row.count) && row.count >= 0 && row.count <= row.observations ? row.count : '未驗';
+  const unlock = data && data.unlock;
+  const seconds = samples(unlock) && typeof unlock.seconds === 'number' && Number.isFinite(unlock.seconds) && unlock.seconds >= 0 ? unlock.seconds : '未驗';
+  return `G4 降版=${count(data && data.downgrade)} 閘門結束到解鎖秒數=${seconds} 並行寫入衝突=${count(data && data.conflict)}\n`;
+}
+
 function run(opts = {}) {
   const env = opts.env || process.env;
   const timeoutMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : DEFAULT_TIMEOUT_MS;
@@ -263,12 +282,12 @@ function run(opts = {}) {
     if (!fs.existsSync(base)) fs.writeFileSync(base, ids.join('\n') + (ids.length ? '\n' : ''));
   } catch { /* the id lists are side outputs; the counts still print */ }
   const exit = grew ? 0 : 1;
-  const text = `${S4_RULE}\n${S8_RULE}\nS4=${cur.s4}（上次 ${fmtPrev(prevS4)}） S8=${cur.s8}（上次 ${fmtPrev(prevS8)}）\n`;
+  const text = `${S4_RULE}\n${S8_RULE}\nS4=${cur.s4}（上次 ${fmtPrev(prevS4)}） S8=${cur.s8}（上次 ${fmtPrev(prevS8)}）\n${opts.g4Events ? g4Readout(opts.g4Events) : ''}`;
   return { exit, text, cur, prev };
 }
 
 function parseArgs(argv) {
-  const o = { state: null, fleetJson: null };
+  const o = { state: null, fleetJson: null, g4Events: null, g4Only: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--state') {
@@ -277,6 +296,11 @@ function parseArgs(argv) {
     } else if (a === '--fleet-json') {
       o.fleetJson = argv[++i];
       if (!o.fleetJson) return { error: '--fleet-json needs a file path' };
+    } else if (a === '--g4-events') {
+      o.g4Events = argv[++i];
+      if (!o.g4Events) return { error: '--g4-events needs a file path' };
+    } else if (a === '--g4-only') {
+      o.g4Only = true;
     } else {
       return { error: `unknown argument ${a}` };
     }
@@ -316,6 +340,10 @@ function main(argv) {
   if (o.error) {
     process.stderr.write(`${o.error}\n`);
     return 2;
+  }
+  if (o.g4Only) {
+    process.stdout.write(g4Readout(o.g4Events));
+    return 0;
   }
   const r = run(o);
   process.stdout.write(r.text);

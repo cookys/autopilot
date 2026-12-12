@@ -43,7 +43,8 @@
 #              name is verified when EVERY row's live_sha is a prefix of <sha> or vice
 #              versa, not_met (mismatch host=<host> live=<live_sha>) otherwise. Records a
 #              step="live" entry and a top-level "live": [{name,sha,status,reason}] in the
-#              --out JSON. Any not_met → exit 4 with terminal live_not_met.
+#              --out JSON. Any not_met after a merge → exit 4 with terminal live_not_met;
+#              an earlier failure keeps its own terminal and exit code.
 #   6. merged  terminal state with the merge sha.
 #
 # --dry-run prints each step's command and executes nothing; terminal dry_run.
@@ -343,7 +344,9 @@ finish() { # terminal exit_code [extra_json_object]
     LIVE_CHECKED=1
     run_live_check
     # run_live_check set LIVE_JSON and recorded the "live" step.
-    if [ "$LIVE_ALL_VERIFIED" -ne 1 ]; then
+    # Only a merged run turns into live_not_met: a run that already failed keeps its own
+    # terminal (needs_fix, red, ...) so the cause is not hidden behind the live readback.
+    if [ "$LIVE_ALL_VERIFIED" -ne 1 ] && [ "$terminal" = "merged" ]; then
       terminal="live_not_met"
       rc=4
     fi

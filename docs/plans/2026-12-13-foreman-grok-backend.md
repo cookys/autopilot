@@ -7,7 +7,7 @@ Frame：只寫計畫，本次不改任何腳本、hook 或文件（除了這一�
 
 | 綁定點 | 位置 | 現況 |
 |---|---|---|
-| 預設模型 | `:126` | `MODEL="kimi-code/k3"` 寫死在變數初始化 |
+| 模型選擇 | `:126`、`:200-220` | develop ae5246cd37 起 `MODEL=""`、`--model` 必填；kimi 需 `AUTOPILOT_FOREMAN_ALLOW_KIMI=1`；非 kimi 一律拒（本計畫要把這裡換成後端分派） |
 | 預設 binary ＋ CLI 縫 | `:128`、`:152` | `KIMI_BIN="kimi"`；`--kimi-bin` 是唯一測試縫 |
 | 結果 JSON 的 `runner` 與 audit 註記 | `:185` | `"runner":"kimi"` 與 `audit_note` 都寫死字面 |
 | kimi 停權閘 | `:220` | `lib/kimi-local-stop.js check`：沒有 `AUTOPILOT_KIMI_LOCAL_ALLOW=1` 就 `precondition_failed`（grok 路徑不需要這道） |
@@ -53,7 +53,7 @@ Frame：只寫計畫，本次不改任何腳本、hook 或文件（除了這一�
 
 ## 3. 後端抽象：`--model` 前綴選後端
 
-`--model` 前綴決定後端（沿用 `dispatch-hetero.sh:4088-4119` 的家族比對語感）：`grok*|composer*` → `grok`；其餘（含 `kimi*`）→ `kimi`；`--model` 必填、無預設（fix/foreman-kimi-gate 已改）。新增 `--foreman-backend kimi|grok` 當顯式覆蓋：`--model` 前綴沒給就用它，兩個都沒就守門。**kimi 只在 `AUTOPILOT_FOREMAN_ALLOW_KIMI=1` 下可選**：例外檢查以**解析後的後端**為準（kimi 前綴與 `--foreman-backend kimi` 一視同仁），`--model <id>` 仍必填；解析為 kimi 而沒有這個環境變數 → `precondition_failed`，訊息點名該變數（不是「不支援」）。grok 前綴不需任何例外變數。
+`--model` 前綴決定後端（沿用 `dispatch-hetero.sh:4088-4119` 的家族比對語感）：`grok*|composer*` → `grok`；其餘（含 `kimi*`）→ `kimi`；`--model` 必填、無預設（fix/foreman-kimi-gate 已改）。優先序只有一種：有給 `--foreman-backend kimi|grok` 就以它為準；沒給才看 `--model` 前綴（`grok*|composer*` → grok，其他 → kimi）；沒給 `--model` → `precondition_failed`。**kimi 只在 `AUTOPILOT_FOREMAN_ALLOW_KIMI=1` 下可選**：例外檢查以**解析後的後端**為準（kimi 前綴與 `--foreman-backend kimi` 一視同仁），`--model <id>` 仍必填；解析為 kimi 而沒有這個環境變數 → `precondition_failed`，訊息點名該變數（不是「不支援」）。grok 前綴不需任何例外變數。
 
 每個後端要實作的函式（放在 `scripts/lib/foreman-backend.sh`，source 自 foreman rail）：
 
@@ -73,7 +73,7 @@ Frame：只寫計畫，本次不改任何腳本、hook 或文件（除了這一�
 
 grok stub（新檔 `hooks/tests/fixtures/foreman-grok-stub.sh`，或直接在 `dispatch-foreman.test.sh` 加一個 stub 目錄）：照 kimi stub 的形狀（`:52-84`）——記 argv/env/cwd/pid，模式由 `GROK_STUB_MODE` 驅動：`decision_ok`（stdout 輸出一份 json envelope，最終訊息是合法 decision；stub 不寫任何檔）、`decision_bad`（schema 錯）、`hang`、`escalate`、`handoff`、`fail`。decision 檔一律由 rail 從 envelope 取出後寫成 `decision-<n>.json`，stub 只負責 stdout。
 
-新增案例（掛在 `hooks/tests/dispatch-foreman.test.sh` 新 section，不動既有 kimi 案例）：
+新增案例（掛在 `hooks/tests/dispatch-foreman.test.sh` 新 section）。既有 kimi 案例已在 ae5246cd37 改為帶 `--model kimi-code/k3` 與 `AUTOPILOT_FOREMAN_ALLOW_KIMI=1`，本計畫不再改它們的預期：
 1. `--model grok-4.7`（rail 不轉發 effort，固定送 `low`，見 §3 與 §6 風險 3）→ argv 含 `--reasoning-effort low`、不含 `--always-approve`、`--output-format json`、`--cwd <WT>`。
 2. 合法 decision → rail 代跑白名單 argv、結果回餵下一回合、`next:finish` → `completed`。
 3. decision 白名單外 argv → `decision_rejected` 且不執行（stub 的 argv log 裡沒有那條指令）。

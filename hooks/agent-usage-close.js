@@ -4,7 +4,20 @@
 // Fail-open. No stdout (that text would reach the model). No network and no fleet CLI.
 
 const fs = require('fs');
+const os = require('os');
+const { memberFor } = require('../scripts/lib/event-attribution.js');
 const { normalizeRow, appendRow, seatFromEnv, taskFromText, agentEntry } = require('../scripts/lib/dispatch-usage.js');
+
+// Same read-only fallback as hooks/dispatch-model-guard.js sessionSeat: the identity cache file, never a fleet call.
+function sessionSeat(input) {
+  const sid = String(input.session_id || '').trim();
+  if (!sid) return null;
+  try {
+    const env = process.env;
+    const bin = require('../scripts/lib/fleet-task.js').bin(env);
+    return memberFor({ env: {}, sessionId: sid, whoami: (s) => require('../scripts/lib/fleet-identity-cache.js').get(env, s, bin) });
+  } catch { return null; }
+}
 
 function readStdin() {
   try { return fs.readFileSync(0, 'utf8'); } catch (_) {
@@ -54,7 +67,9 @@ function main() {
     fallbacks: [],
     started_at: null,
     ended_at: Math.floor(Date.now() / 1000),
-    seat: seatFromEnv(process.env),
+    seat: seatFromEnv(process.env) || sessionSeat(input),
+    os_user: os.userInfo().username,
+    host: os.hostname() || String(process.env.HOSTNAME || '').trim() || null,
     requester_session_id: String(input.session_id || '').trim() || null,
     fleet_task: taskFromText(prompt),
     entry: agentEntry(subagentType),

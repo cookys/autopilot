@@ -41,6 +41,10 @@ function parseArgs(argv) {
 const bare = (s) => String(s).replace(/^.*:/, '');
 const strOr = (v) => (typeof v === 'string' && v ? v : null);
 
+// usage-count seatOf's last-resort bucket: a row written before dispatch-model-guard stamped seat/host/os_user.
+// Labelled so the report tells pre-fix legacy rows apart from genuine unknowns (01M9DWW1Q36JCQ6TQKVRPDHSE2).
+const seatLabel = (r) => { const s = seatOf(r); return s === '(unknown)' ? '(舊紀錄未歸戶)' : s; };
+
 function listSkills(dir) {
   const out = new Map();
   let names;
@@ -106,12 +110,12 @@ function build(dirs, skillsDir, now) {
   const called = new Set();
   const windows = {};
   const calls = []; // { t, seat, skill }
-  for (const r of all.skills) { const t = Date.parse(r.ts); if (strOr(r.skill)) calls.push({ t, seat: seatOf(r), skill: bare(r.skill) }); }
+  for (const r of all.skills) { const t = Date.parse(r.ts); if (strOr(r.skill)) calls.push({ t, seat: seatLabel(r), skill: bare(r.skill) }); }
   for (const r of all.runs) {
     const st = strOr(r.subagent_type);
     if (!st) continue;
     const s = Number.isInteger(r.started_at) ? r.started_at : r.ended_at;
-    calls.push({ t: s * 1000, seat: seatOf(r), skill: bare(st) });
+    calls.push({ t: s * 1000, seat: seatLabel(r), skill: bare(st) });
   }
   for (const c of calls) called.add(c.skill);
   for (const [label, span] of [['24h', DAY], ['7d', 7 * DAY]]) {

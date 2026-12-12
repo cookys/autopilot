@@ -439,7 +439,10 @@ function headLogStamp(file, stamps) {
   const lines = text.split('\n').filter(Boolean);
   const parse = (l) => /^([0-9a-f]+) ([0-9a-f]+) .*> (\d+) [+-]\d{4}\t/.exec(l);
   const last = lines.length ? parse(lines[lines.length - 1]) : null;
-  if (!last || last[1] !== last[2]) { stamps.push(mtimeMs); return; }
+  if (!last) { stamps.push(mtimeMs); return; }
+  // The newest entry's own time bounds the mtime: a tool that rewrites the file without
+  // adding an entry (reflog expire, a copy) left idle worktrees "recent" (fleet repo, 2026-12-12).
+  if (last[1] !== last[2]) { stamps.push(Math.min(mtimeMs, Number(last[3]) * 1000)); return; }
   for (let i = lines.length - 1; i >= 0; i--) {
     const m = parse(lines[i]);
     if (m && m[1] !== m[2]) { stamps.push(Number(m[3]) * 1000); return; }

@@ -142,6 +142,16 @@ git -C "$WT_NOOP" -c user.email=t@t -c user.name=t reset -q --hard "$(G rev-pars
 touch -d "@$OLD" "$WT_NOOP" "$ADMINN/HEAD" "$ADMINN/index" 2>/dev/null
 assert_eq "$(class_reason "$WT_NOOP" | cut -d'|' -f1)" "live" "a reset that moves HEAD still counts as recent activity"
 
+# 9. logs/HEAD rewritten without a new entry (fresh mtime, newest entry old): not activity
+WT_RW="$TEST_TMP/wt-reflog-rewrite"
+G worktree add -q "$WT_RW" -b reflog-rewrite "$BASE"
+git -C "$WT_RW" -c user.email=t@t -c user.name=t reset -q --hard "$SYNC"   # newest entry moves HEAD
+ADMINR="$(git -C "$WT_RW" rev-parse --absolute-git-dir)"
+COMMONR="$(git -C "$WT_RW" rev-parse --path-format=absolute --git-common-dir)"
+sed -i "s/> [0-9]\{10\} /> $OLD /" "$COMMONR/logs/refs/heads/reflog-rewrite" "$ADMINR/logs/HEAD"
+touch -d "@$OLD" "$WT_RW" "$ADMINR/HEAD" "$ADMINR/index" 2>/dev/null
+assert_eq "$(class_reason "$WT_RW" | cut -d'|' -f1)" "clean-integrated" "a rewritten logs/HEAD whose newest entry is old is not recent activity"
+
 # 4. merged but lock held → live because of the lock
 exec 8>"$WT_MERGED/.autopilot-worktree.lock"
 flock -n 8

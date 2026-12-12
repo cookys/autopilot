@@ -3629,21 +3629,6 @@
       "note": "Multiplier suites apply to upper-bound timing assertions. run.sh --parallel N and affected-suites --jobs N default it to N for pooled suites and 1 for the serial part; a value already in the environment wins."
     },
     {
-      "name": "AUTOPILOT_BENCH_WINDOW_LOOPBACK",
-      "kind": "env",
-      "audience": "internal",
-      "class": "plumbing",
-      "default": "0",
-      "readers": [
-        "scripts/dispatch-hetero.sh"
-      ],
-      "doc": null,
-      "relates": [
-        "bench_window_loopback"
-      ],
-      "note": "Env override of config key bench_window_loopback (1 = this host is the Strix bench host, so a loopback local endpoint yields to the bench window). Tests set it per run."
-    },
-    {
       "name": "AUTOPILOT_BENCH_WINDOW_MAX_S",
       "kind": "env",
       "audience": "internal",
@@ -10378,22 +10363,6 @@
       "type": "array"
     },
     {
-      "name": "bench_window_loopback",
-      "kind": "config_key",
-      "audience": "user",
-      "group": "dispatch",
-      "default": 0,
-      "readers": [
-        "scripts/dispatch-hetero.sh"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "AUTOPILOT_BENCH_WINDOW_LOOPBACK"
-      ],
-      "summary": "Set to 1 on the host that serves the Strix bench model: a local-endpoint dispatch whose endpoint is loopback then yields to strix-bench-window. Elsewhere loopback is that host's own model and never waits.",
-      "type": "number"
-    },
-    {
       "name": "local_context_bytes",
       "kind": "config_key",
       "audience": "user",
@@ -12431,6 +12400,254 @@
       "doc": null,
       "relates": [],
       "note": "Fleet task id dispatch-usage-push.sh also comments every sent usage ref onto (fleet recent only returns the newest 50 messages, so a busy seat would lose packs between runs); usage-inbox-pull.js --task reads them back. A failed comment only warns."
+    },
+    {
+      "name": "AUTOPILOT_ALLOW_CLOUD_FALLBACK",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Legacy env read by scripts/dispatch-hetero.sh; registered during gw-traffic pre-commit debt sweep (12-12)."
+    },
+    {
+      "name": "AUTOPILOT_BENCH_WINDOW_ENDPOINTS_FILE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Legacy env read by scripts/dispatch-hetero.sh; registered during gw-traffic pre-commit debt sweep (12-12)."
+    },
+    {
+      "name": "AUTOPILOT_BENCH_WINDOW_FELL_BACK",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Legacy env read by scripts/dispatch-hetero.sh; registered during gw-traffic pre-commit debt sweep (12-12)."
+    },
+    {
+      "name": "AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "hooks/claude-home-read-guard.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Legacy env read by hooks/claude-home-read-guard.js; registered during gw-traffic pre-commit debt sweep (12-12)."
+    },
+    {
+      "name": "AUTOPILOT_CLOUD_OPERATORS_PATH",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/data-class-policy.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Legacy env read by scripts/lib/data-class-policy.js; registered during gw-traffic pre-commit debt sweep (12-12)."
+    },
+    {
+      "name": "AUTOPILOT_CN_LOCAL_BYPASS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/lib/cn-model-dispatch-gate.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Legacy env read by scripts/lib/cn-model-dispatch-gate.js; registered during gw-traffic pre-commit debt sweep (12-12)."
+    },
+    {
+      "name": "AUTOPILOT_CONTEXT_BUDGET_NAG_INTERVAL",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "hooks/context-budget.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Legacy env read by hooks/context-budget.js; registered during gw-traffic pre-commit debt sweep (12-12)."
+    },
+    {
+      "name": "AUTOPILOT_DIFF_SCAN_ENV_NAMES",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/secret-scan-diff.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Legacy env read by scripts/secret-scan-diff.js; registered during gw-traffic pre-commit debt sweep (12-12)."
+    },
+    {
+      "name": "AUTOPILOT_DISPATCH_END_SWEEP",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Legacy env read by scripts/dispatch-hetero.sh; registered during gw-traffic pre-commit debt sweep (12-12)."
+    },
+    {
+      "name": "AUTOPILOT_DISPATCH_TIP_VERIFY",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Legacy env read by scripts/dispatch-hetero.sh; registered during gw-traffic pre-commit debt sweep (12-12)."
+    },
+    {
+      "name": "AUTOPILOT_FAST_ROOT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/fast-tmp.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Legacy env read by scripts/lib/fast-tmp.sh; registered during gw-traffic pre-commit debt sweep (12-12)."
+    },
+    {
+      "name": "AUTOPILOT_GATE_ASSUME_BLOCK",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "hooks/lib/gate-mode.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Legacy env read by hooks/lib/gate-mode.js; registered during gw-traffic pre-commit debt sweep (12-12)."
+    },
+    {
+      "name": "AUTOPILOT_GATE_DENY_LOG",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "hooks/lib/gate-mode.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Legacy env read by hooks/lib/gate-mode.js; registered during gw-traffic pre-commit debt sweep (12-12)."
+    },
+    {
+      "name": "AUTOPILOT_GATE_MODES_FILE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "hooks/lib/gate-mode.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Legacy env read by hooks/lib/gate-mode.js; registered during gw-traffic pre-commit debt sweep (12-12)."
+    },
+    {
+      "name": "AUTOPILOT_GATE_MODE_*",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "hooks/lib/gate-mode.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Legacy env read by hooks/lib/gate-mode.js; registered during gw-traffic pre-commit debt sweep (12-12).",
+      "prefix": "AUTOPILOT_GATE_MODE_"
+    },
+    {
+      "name": "AUTOPILOT_GATE_MODE_LOG",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "hooks/lib/gate-mode.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Legacy env read by hooks/lib/gate-mode.js; registered during gw-traffic pre-commit debt sweep (12-12)."
+    },
+    {
+      "name": "AUTOPILOT_HUMAN_MARK_STALE_MIN",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/engine-capability-state.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Legacy env read by scripts/engine-capability-state.js; registered during gw-traffic pre-commit debt sweep (12-12)."
+    },
+    {
+      "name": "AUTOPILOT_LOCAL_AUTOCOMPACT_TOKENS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Legacy env read by scripts/dispatch-hetero.sh; registered during gw-traffic pre-commit debt sweep (12-12)."
+    },
+    {
+      "name": "AUTOPILOT_LOCAL_BUSY_MINIMAX_FALLBACK",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Legacy env read by scripts/dispatch-hetero.sh; registered during gw-traffic pre-commit debt sweep (12-12)."
     }
   ]
 }

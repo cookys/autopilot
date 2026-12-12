@@ -245,7 +245,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-local-bin:$PATH" \
   --run-id local-by-model-qwen4 --branch feat/local-by-model-qwen4 --prompt-file "$PROMPT" 2>"$TEST_TMP/local-by-model-qwen4.err")"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'dispatch-hetero diagnostic (local by-model qwen4): %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/local-by-model-qwen4.err" 2>/dev/null)" >&2
 assert_eq "0" "$EXIT" "hetero --runner local --model qwen4-a3b (no --endpoint) exits 0"
-BM_Q4_EP="$(node -e 'const o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(o.endpoint||""))' "$TEST_TMP/local-runs/local-by-model-qwen4.manifest.json")"
+BM_Q4_EP="$(printf '%s' "$OUT" | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{let o={};try{o=JSON.parse(t.trim().split("\n").pop())}catch{}process.stdout.write(String(o.endpoint||""))})')"
 assert_eq "qwen4_35b_local" "$BM_Q4_EP" "hetero local no-endpoint --model qwen4-a3b resolves the endpoint by model"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-local-bin:$PATH" \
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
@@ -256,7 +256,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-local-bin:$PATH" \
   --run-id local-by-model-qwenlocal --branch feat/local-by-model-qwenlocal --prompt-file "$PROMPT" 2>"$TEST_TMP/local-by-model-qwenlocal.err")"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'dispatch-hetero diagnostic (local by-model qwen-local): %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/local-by-model-qwenlocal.err" 2>/dev/null)" >&2
 assert_eq "0" "$EXIT" "hetero --runner local --model qwen-local (no --endpoint) exits 0"
-BM_QL_EP="$(node -e 'const o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(o.endpoint||""))' "$TEST_TMP/local-runs/local-by-model-qwenlocal.manifest.json")"
+BM_QL_EP="$(printf '%s' "$OUT" | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{let o={};try{o=JSON.parse(t.trim().split("\n").pop())}catch{}process.stdout.write(String(o.endpoint||""))})')"
 assert_eq "qwen_local" "$BM_QL_EP" "hetero local no-endpoint --model qwen-local keeps the qwen_local endpoint"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-local-bin:$PATH" \
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \

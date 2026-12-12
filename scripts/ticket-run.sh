@@ -8,7 +8,8 @@
 #   bash scripts/ticket-run.sh --brief <file> --fleet-task <26-char ULID> --branch <feat/x>
 #       --repo-root <clone> [--impl-runner local|grok|...] [--impl-model <id>]
 #       [--review-runner agy] [--review-model gemini-4-neon-high] [--base origin/develop]
-#       [--out <state.json>] [--no-push] [--dry-run]
+#       [--out <state.json>] [--no-push] [--allow-merged] [--dry-run]
+#       [--live <name>=<sha>]   (repeatable; readback after merge via pins-json)
 #
 # STEPS (each writes one entry into the --out JSON array):
 #   1. impl    dispatch-hetero.sh (--runner/--model per flags, --fleet-task, --branch,
@@ -26,8 +27,24 @@
 #              goes to a temp file exported as AUTOPILOT_MERGE_MESSAGE_FILE (title line,
 #              QC-Verdict: PASS (<review model> SHIP-AS-IS, <date>), Fleet-Task: <id>).
 #              --no-push skips the push; otherwise git push origin develop, failure →
-#              terminal push_failed.
-#   5. merged  terminal state with the merge sha.
+#              terminal push_failed. --allow-merged is passed through to
+#              dispatch-hetero so a ticket that already has a merge commit can still be
+#              dispatched for follow-up fixes (the rail otherwise refuses with
+#              already_merged).
+#   5. live    (only when --live <name>=<sha> was given) pins-json readback, run after
+#              the merge step — including when the merge failed or was skipped, so the
+#              readback always reflects what is actually live. The executable is
+#              $TICKET_RUN_PINS_JSON_BIN, else $HOME/projects/hangar/bin/pins-json;
+#              called as `timeout 300 <bin> --check`, stdout only (stderr goes to the
+#              step log). stdout is TSV with header host subject live_sha upstream
+#              behind reason; a row matches <name> when its subject contains the literal
+#              "<name> live". Per name: no matching row → not_met (no_rows); any matching
+#              row with live_sha "-" or empty → not_met (unreadable host=<host>); else the
+#              name is verified when EVERY row's live_sha is a prefix of <sha> or vice
+#              versa, not_met (mismatch host=<host> live=<live_sha>) otherwise. Records a
+#              step="live" entry and a top-level "live": [{name,sha,status,reason}] in the
+#              --out JSON. Any not_met → exit 4 with terminal live_not_met.
+#   6. merged  terminal state with the merge sha.
 #
 # --dry-run prints each step's command and executes nothing; terminal dry_run.
 #
@@ -39,11 +56,14 @@
 #   TICKET_RUN_HETERO   default <repo>/scripts/dispatch-hetero.sh
 #   TICKET_RUN_REVIEW   default <repo>/scripts/dispatch-review.sh
 #   TICKET_RUN_SUITES   default <repo>/scripts/affected-suites.js
+#   TICKET_RUN_PINS_JSON_BIN  default $HOME/projects/hangar/bin/pins-json
 #
 # OUT JSON: {"task": "<26-char>", "branch": "...", "base": "...", "repo_root": "...",
 #            "steps": [{"step","status","sha","log","started_at","ended_at"}, ...],
-#            "terminal": "merged"|"impl_failed"|"needs_fix"|"red"|"push_failed"|"merge_failed"|"dry_run"}
-# EXIT: 0 = merged or dry_run; 1 = impl_failed / needs_fix / red / push_failed / merge_failed; 2 = usage.
+#            "live": [{"name","sha","status","reason"}, ...]   (only with --live),
+#            "terminal": "merged"|"live_not_met"|"impl_failed"|"needs_fix"|"red"|"push_failed"|"merge_failed"|"dry_run"}
+# EXIT: 0 = merged or dry_run; 1 = impl_failed / needs_fix / red / push_failed / merge_failed;
+#       4 = live_not_met (a --live readback name did not verify); 2 = usage.
 
 set -uo pipefail
 
@@ -51,18 +71,26 @@ SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 HETERO_SCRIPT="${TICKET_RUN_HETERO:-$SELF_DIR/dispatch-hetero.sh}"
 REVIEW_SCRIPT="${TICKET_RUN_REVIEW:-$SELF_DIR/dispatch-review.sh}"
 SUITES_SCRIPT="${TICKET_RUN_SUITES:-$SELF_DIR/affected-suites.js}"
+PINS_JSON_BIN="${TICKET_RUN_PINS_JSON_BIN:-$HOME/projects/hangar/bin/pins-json}"
 
 TIMEOUT_IMPL=3600
 TIMEOUT_REVIEW=1800
 TIMEOUT_TESTS=300
 TIMEOUT_GIT=120
+TIMEOUT_LIVE=300
 
 usage() {
   cat >&2 <<'EOF'
 usage: bash scripts/ticket-run.sh --brief <file> --fleet-task <26-char ULID> --branch <feat/x>
        --repo-root <clone> [--impl-runner <runner>] [--impl-model <id>]
        [--review-runner <runner>] [--review-model <id>] [--base <ref>]
-       [--out <state.json>] [--no-push] [--dry-run]
+       [--out <state.json>] [--no-push] [--allow-merged] [--live <name>=<sha>] [--dry-run]
+
+  --allow-merged   pass --allow-merged through to dispatch-hetero (a ticket that already
+                   has a merge commit may still be dispatched for follow-up fixes).
+  --live           repeatable; after the merge step, read live state back via pins-json
+                   --check and require <name>'s live rows to match <sha> (prefix either
+                   direction). Any name unverified exits 4 (terminal live_not_met).
 EOF
   exit 2
 }
@@ -70,7 +98,8 @@ EOF
 # ---- args ----
 BRIEF="" ; FLEET_TASK="" ; BRANCH="" ; REPO_ROOT="" ; BASE="origin/develop"
 IMPL_RUNNER="" ; IMPL_MODEL="" ; REVIEW_RUNNER="" ; REVIEW_MODEL=""
-OUT="" ; NO_PUSH=0 ; DRY_RUN=0
+OUT="" ; NO_PUSH=0 ; ALLOW_MERGED=0 ; DRY_RUN=0
+LIVE_SPECS=()   # each "<name>=<sha>", in the order given
 while [ $# -gt 0 ]; do
   case "$1" in
     --brief)         [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; BRIEF="$2"; shift 2 ;;
@@ -84,6 +113,25 @@ while [ $# -gt 0 ]; do
     --base)          [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; BASE="$2"; shift 2 ;;
     --out)           [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; OUT="$2"; shift 2 ;;
     --no-push)       NO_PUSH=1; shift ;;
+    --allow-merged)  ALLOW_MERGED=1; shift ;;
+    --live)
+      [ $# -ge 2 ] && [ -n "${2:-}" ] || usage
+      # <name>=<sha>: split on the FIRST '=' so an empty name or sha is refused
+      # cleanly (a later '=' belongs to the sha side and fails the sha pattern check
+      # below; live names never carry '=').
+      LIVE_ARG="$2"
+      case "$LIVE_ARG" in
+        *=*)
+          LIVE_NAME="${LIVE_ARG%%=*}"
+          LIVE_SHA_SPEC="${LIVE_ARG#*=}"
+          if [ -z "$LIVE_NAME" ] || [ -z "$LIVE_SHA_SPEC" ]; then usage; fi
+          if [[ ! "$LIVE_NAME" =~ ^[A-Za-z0-9._-]+$ ]] || [[ ! "$LIVE_SHA_SPEC" =~ ^[0-9A-Fa-f]{4,40}$ ]]; then usage; fi
+          LIVE_SPECS+=("$LIVE_ARG")
+          ;;
+        *) usage ;;
+      esac
+      shift 2
+      ;;
     --dry-run)       DRY_RUN=1; shift ;;
     *) usage ;;
   esac
@@ -114,6 +162,19 @@ json_escape() {
 now_iso() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
 STEPS_JSON="[]"
+# --live readback: LIVE_SPECS holds the "<name>=<sha>" args in order (set at parse
+# time). LIVE_ENABLED (1 when any --live was given) decides whether the top-level "live"
+# key appears at all; LIVE_JSON carries the computed [{name,sha,status,reason}] rows.
+# HAS_LIVE_FLAG is the argv form of LIVE_ENABLED: "${arr[@]+x}" always expands to exactly
+# one word (empty array included), so it cannot double as a boolean.
+LIVE_ENABLED=0
+HAS_LIVE_FLAG=""
+if [ "${#LIVE_SPECS[@]}" -gt 0 ]; then
+  LIVE_ENABLED=1
+  HAS_LIVE_FLAG="1"
+fi
+LIVE_JSON=""
+LIVE_CHECKED=0
 # Overwritten by finish(); intermediate snapshots say the run is still in progress.
 TERMINAL_NOW="running"
 
@@ -121,15 +182,16 @@ write_state() { # terminal [extra_json_object]
   local terminal="$1" extra="${2:-}"
   local out_dir out_tmp cp_rc mv_rc
   node -e '
-    const [task,branch,base,repoRoot,stepsJson,terminal,extraJson] = process.argv.slice(1);
+    const [task,branch,base,repoRoot,stepsJson,terminal,extraJson,hasLive,liveJson] = process.argv.slice(1);
     const doc = {
       task, branch, base, repo_root: repoRoot,
       steps: JSON.parse(stepsJson),
       terminal,
     };
+    if (hasLive) doc.live = JSON.parse(liveJson || "[]");
     if (extraJson) Object.assign(doc, JSON.parse(extraJson));
     process.stdout.write(JSON.stringify(doc, null, 2) + "\n");
-  ' "$FLEET_TASK" "$BRANCH" "$BASE" "$REPO_ROOT" "$STEPS_JSON" "$terminal" "$extra" > "$STATE_TMP" \
+  ' "$FLEET_TASK" "$BRANCH" "$BASE" "$REPO_ROOT" "$STEPS_JSON" "$terminal" "$extra" "$HAS_LIVE_FLAG" "$LIVE_JSON" > "$STATE_TMP" \
     || { echo "ticket-run: cannot write state" >&2; exit 1; }
   # Write a sibling temp, then mv onto --out so readers never see a partial file.
   out_dir="$(dirname "$OUT")"
@@ -169,9 +231,123 @@ record_step() { # step status sha log started ended
   write_state "$TERMINAL_NOW"
 }
 
+# ---- live readback (--live <name>=<sha>, repeatable) ----
+# Runs inside finish() on EVERY terminal path, after the merge step (or after the skip
+# that prevented it). Calls pins-json --check, reads its stdout TSV
+# (header: host	subject	live_sha	upstream	behind	reason), and judges each
+# <name>=<sha>: rows whose subject contains the literal "<name> live" (case-sensitive)
+# are that name's rows. No rows -> not_met (no_rows); any row live_sha "-" or empty ->
+# not_met (unreadable host=<host>); otherwise verified only when EVERY row's live_sha
+# is a prefix of <sha> or vice versa. Sets LIVE_JSON, LIVE_ALL_VERIFIED, records one
+# step="live" entry. The pins-json binary: $TICKET_RUN_PINS_JSON_BIN, else
+# $HOME/projects/hangar/bin/pins-json. Never the real binary in tests.
+LIVE_ALL_VERIFIED=1
+
+run_live_check() {
+  local live_log live_started live_ended live_tsv pins_rc
+  local live_rows_json=""
+  live_log="$(mktemp -t ticket-run-live-XXXXXX.log)"
+  live_started="$(now_iso)"
+  live_tsv="$(mktemp -t ticket-run-live-XXXXXX.tsv)"
+  echo "ticket-run: live readback via $PINS_JSON_BIN --check" >"$live_log"
+  pins_rc=0
+  timeout "$TIMEOUT_LIVE" "$PINS_JSON_BIN" --check >"$live_tsv" 2>>"$live_log" || pins_rc=$?
+  if [ "$pins_rc" -ne 0 ]; then
+    echo "ticket-run: pins-json --check failed rc=$pins_rc" >>"$live_log"
+    # Fail closed: no usable TSV means nothing can be verified.
+    live_rows_json="$(node -e '
+      const pinsRc = process.argv[1];
+      const specs = process.argv.slice(2);
+      process.stdout.write(JSON.stringify(specs.map((s) => {
+        const i = s.indexOf("=");
+        return { name: s.slice(0, i), sha: s.slice(i + 1), status: "not_met", reason: "pins_json_failed rc=" + pinsRc };
+      })));
+    ' "$pins_rc" "${LIVE_SPECS[@]}" 2>/dev/null)" || live_rows_json="[]"
+    LIVE_JSON="$live_rows_json"
+    LIVE_ALL_VERIFIED=0
+    live_ended="$(now_iso)"
+    record_step "live" "not_met" "" "$live_log" "$live_started" "$live_ended"
+    return 0
+  fi
+  # Judge each spec against the TSV in one node pass (TSV parsing, substring match,
+  # prefix check): the verdict JSON is {"rows":[{name,sha,status,reason},...],"all":bool}.
+  live_rows_json="$(node -e '
+    const fs = require("fs");
+    const [tsvPath] = process.argv.slice(1);
+    const specs = process.argv.slice(2);
+    const rows = [];
+    for (const line of fs.readFileSync(tsvPath, "utf8").split("\n")) {
+      if (!line.trim()) continue;
+      const cols = line.split("\t");
+      if (cols[0] === "host" && cols[1] === "subject") continue; // header
+      rows.push({ host: cols[0] || "", subject: cols[1] || "", live_sha: cols[2] || "" });
+    }
+    const out = [];
+    let allVerified = true;
+    for (const spec of specs) {
+      const eq = spec.indexOf("=");
+      const name = spec.slice(0, eq);
+      const sha = spec.slice(eq + 1);
+      const matching = rows.filter((r) => r.subject.includes(name + " live"));
+      let status = "verified";
+      let reason = "";
+      if (matching.length === 0) {
+        status = "not_met"; reason = "no_rows";
+      } else {
+        const unreadable = matching.find((r) => r.live_sha === "-" || r.live_sha === "");
+        if (unreadable) {
+          status = "not_met"; reason = "unreadable host=" + unreadable.host;
+        } else {
+          for (const r of matching) {
+            const a = r.live_sha.toLowerCase(), b = sha.toLowerCase();
+            if (!(a.startsWith(b) || b.startsWith(a))) {
+              status = "not_met"; reason = "mismatch host=" + r.host + " live=" + r.live_sha;
+              break;
+            }
+          }
+        }
+      }
+      if (status !== "verified") allVerified = false;
+      out.push({ name, sha, status, reason });
+    }
+    process.stdout.write(JSON.stringify({ rows: out, all: allVerified }));
+  ' "$live_tsv" "${LIVE_SPECS[@]}" 2>>"$live_log")" || live_rows_json=""
+  rm -f "$live_tsv"
+  if [ -z "$live_rows_json" ]; then
+    echo "ticket-run: live TSV judging failed; failing closed" >>"$live_log"
+    live_rows_json="$(node -e '
+      const specs = process.argv.slice(1);
+      process.stdout.write(JSON.stringify(specs.map((s) => {
+        const i = s.indexOf("=");
+        return { name: s.slice(0, i), sha: s.slice(i + 1), status: "not_met", reason: "judge_failed" };
+      })));
+    ' "${LIVE_SPECS[@]}" 2>/dev/null)" || live_rows_json="[]"
+    LIVE_JSON="$live_rows_json"
+    LIVE_ALL_VERIFIED=0
+  else
+    LIVE_JSON="$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.write(JSON.stringify(j.rows))' "$live_rows_json")"
+    if [ "$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.write(j.all?"1":"0")' "$live_rows_json")" != "1" ]; then
+      LIVE_ALL_VERIFIED=0
+    fi
+  fi
+  live_ended="$(now_iso)"
+  record_step "live" "$([ "$LIVE_ALL_VERIFIED" -eq 1 ] && echo verified || echo not_met)" "" "$live_log" "$live_started" "$live_ended"
+}
+
 finish() { # terminal exit_code [extra_json_object]
   local terminal="$1" rc="$2" extra="${3:-}"
   TERMINAL_NOW="$terminal"
+  # A --live readback runs on EVERY terminal path (merged, failed, skipped): it reads
+  # what is actually live, independent of whether this run's merge succeeded.
+  if [ "$LIVE_ENABLED" -eq 1 ] && [ "$LIVE_CHECKED" -eq 0 ]; then
+    LIVE_CHECKED=1
+    run_live_check
+    # run_live_check set LIVE_JSON and recorded the "live" step.
+    if [ "$LIVE_ALL_VERIFIED" -ne 1 ]; then
+      terminal="live_not_met"
+      rc=4
+    fi
+  fi
   write_state "$terminal" "$extra"
   cat "$STATE_TMP"
   exit "$rc"
@@ -187,7 +363,7 @@ dry_finish() {
 # (stdout stays reserved for the terminal-state JSON, so the caller can pipe it.)
 if [ "$DRY_RUN" -eq 1 ]; then
   {
-    echo "[dry-run] impl:    timeout $TIMEOUT_IMPL bash $HETERO_SCRIPT ${IMPL_RUNNER:+--runner $IMPL_RUNNER} ${IMPL_MODEL:+--model $IMPL_MODEL} --fleet-task $FLEET_TASK --branch $BRANCH --base $BASE --prompt-file $BRIEF --repo-root $REPO_ROOT --no-campaign"
+    echo "[dry-run] impl:    timeout $TIMEOUT_IMPL bash $HETERO_SCRIPT ${IMPL_RUNNER:+--runner $IMPL_RUNNER} ${IMPL_MODEL:+--model $IMPL_MODEL} --fleet-task $FLEET_TASK --branch $BRANCH --base $BASE --prompt-file $BRIEF --repo-root $REPO_ROOT --no-campaign${ALLOW_MERGED:+ --allow-merged}"
     echo "[dry-run] review:  timeout $TIMEOUT_REVIEW bash $REVIEW_SCRIPT ${REVIEW_RUNNER:+--runner $REVIEW_RUNNER} ${REVIEW_MODEL:+--model $REVIEW_MODEL} --diff-file <base...tip diff> --head-sha <40-hex tip sha>"
     echo "[dry-run] tests:   timeout $TIMEOUT_TESTS node $SUITES_SCRIPT --root $REPO_ROOT --base $BASE --fast --run   (cwd: $REPO_ROOT on $BRANCH)"
     echo "[dry-run] merge:   git -C $REPO_ROOT checkout develop && git -C $REPO_ROOT pull --ff-only && git -C $REPO_ROOT merge --no-ff $BRANCH   (message via AUTOPILOT_MERGE_MESSAGE_FILE)"
@@ -195,6 +371,9 @@ if [ "$DRY_RUN" -eq 1 ]; then
       echo "[dry-run] push:    git -C $REPO_ROOT push origin develop"
     else
       echo "[dry-run] push:    skipped (--no-push)"
+    fi
+    if [ "$LIVE_ENABLED" -eq 1 ]; then
+      echo "[dry-run] live:    timeout $TIMEOUT_LIVE $PINS_JSON_BIN --check   (readback: ${LIVE_SPECS[*]})"
     fi
   } >&2
   dry_finish
@@ -215,6 +394,9 @@ impl_args=(--fleet-task "$FLEET_TASK" --branch "$BRANCH" --base "$BASE"
            --prompt-file "$BRIEF" --repo-root "$REPO_ROOT" --no-campaign)
 [ -n "$IMPL_RUNNER" ] && impl_args+=(--runner "$IMPL_RUNNER")
 [ -n "$IMPL_MODEL" ] && impl_args+=(--model "$IMPL_MODEL")
+# A ticket that already has a merge commit must still be dispatchable for follow-up
+# fixes; without this the rail refuses with already_merged.
+[ "$ALLOW_MERGED" -eq 1 ] && impl_args+=(--allow-merged)
 IMPL_STDOUT="$(mktemp -t ticket-run-impl-XXXXXX.out)"
 # stdout is the result document; stderr is the log. Never parse stderr.
 timeout "$TIMEOUT_IMPL" bash "$HETERO_SCRIPT" "${impl_args[@]}" >"$IMPL_STDOUT" 2>"$IMPL_LOG"

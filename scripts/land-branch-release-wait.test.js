@@ -270,3 +270,20 @@ test('(d) --component foo: the wait names release:foo@<sha12>', (t) => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+test('(e) a remote URL ending in .git/ still yields the bare repo name (grok g1)', (t) => {
+  const dir = tempDir();
+  try {
+    const { bare, work } = makeRepo(dir);
+    git(['remote', 'set-url', 'origin', `${bare}/`], work);
+    const fleet = fakeFleet(dir);
+    const stateDir = path.join(dir, 'state');
+    const result = runLand(work, { fleetBin: fleet.bin, binDir: fleet.binDir, stateDir });
+    assert.strictEqual(result.status, 0, `land failed: ${result.stderr}\nstdout: ${result.stdout}`);
+    const out = JSON.parse(result.stdout);
+    const waits = progressCalls(fleet.log);
+    assert.strictEqual(waits.length, 1);
+    assert.match(waits[0], new RegExp(`release:remote@${out.sha.slice(0, 12)} `));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

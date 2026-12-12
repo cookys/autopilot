@@ -777,7 +777,7 @@ function writeTaskComment(taskId, text) {
 // Repo name from the remote URL: strip a trailing `.git`, take the last path
 // segment. Accepts ssh (git@host:path/repo.git), https, and file paths.
 function repoNameFromRemote(url) {
-  const s = String(url || '').trim().replace(/\.git$/, '').replace(/\/+$/, '');
+  const s = String(url || '').trim().replace(/\/+$/, '').replace(/\.git$/, '');
   const colon = s.lastIndexOf(':');
   const slash = s.lastIndexOf('/');
   const cut = Math.max(colon, slash);

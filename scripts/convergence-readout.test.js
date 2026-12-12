@@ -247,7 +247,26 @@ test('G1 counts failed exams and unqualified formal implementer manifests withou
   assert.strictEqual(r.status, 0, r.stderr);
   assert.match(r.stdout, /正式路徑資格測試失敗數：1/);
   assert.match(r.stdout, /未合格引擎正式派工數：1/);
+  assert.match(r.stdout, /G1\(a\) 有考試紀錄且未合格卻被派：1/);
+  assert.match(r.stdout, /G1\(b\) 無考試紀錄引擎派工數：0（不算 G1 未過；前五：無）/);
   assert.ok(!fs.existsSync(sbx.state));
+});
+
+test('G1 splits no-record engines from recorded-but-unqualified ones and lists the top five', () => {
+  const sbx = sandbox('g1-split');
+  const runs = path.join(sbx.dir, 'runs');
+  fs.mkdirSync(runs);
+  const qualified = path.join(sbx.dir, 'qualified.json');
+  fs.writeFileSync(qualified, JSON.stringify([
+    { runner: 'muse', model: 'm', role: 'implementer', admission_status: 'degraded' },
+    { runner: 'nobody', model: 'm', role: 'implementer', admission_status: 'no_record' },
+  ]));
+  const rows = [['muse', 'm'], ['codex', 'x'], ['codex', 'x'], ['codex', 'x'], ['grok', 'g'], ['grok', 'g'], ['nobody', 'm'], ['e4', 'm'], ['e5', 'm'], ['e6', 'm']];
+  rows.forEach(([runner, model], i) => fs.writeFileSync(path.join(runs, `r${i}.manifest.json`), JSON.stringify({ kind: 'implementer', runner, model })));
+  const r = run(sbx, ['--runs-dir', runs, '--qualified-file', qualified]);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.match(r.stdout, /G1\(a\) 有考試紀錄且未合格卻被派：1/);
+  assert.match(r.stdout, /G1\(b\) 無考試紀錄引擎派工數：9（不算 G1 未過；前五：codex\/x=3、grok\/g=2、e4\/m=1、e5\/m=1、e6\/m=1）/);
 });
 
 test('G1 refuses missing or malformed inputs instead of reporting zero', () => {

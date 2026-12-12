@@ -516,6 +516,18 @@ assert_eq "live_not_met" "$(jfield "$TICKET_OUT" terminal)" "terminal live_not_m
 assert_eq "verified" "$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.write((j.live||[]).find((x)=>x.name==="hangar").status)' "$TICKET_OUT")" "hangar verifies by prefix"
 assert_eq "mismatch host=api-b live=deadbeef" "$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.write((j.live||[]).find((x)=>x.name==="api").reason)' "$TICKET_OUT")" "api mismatch names host and live sha"
 
+# ---- 13d. --live with a failed review: terminal stays needs_fix, live still recorded ----
+make_repo live_needs_fix
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'fix\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+printf 'unreadable\n' > "$MODE_DIR/pins-tsv"
+STATE="$TEST_TMP/state-live-needs-fix.json"
+run_ticket "$WORK" "$STATE" --live hangar=abcdef12
+assert_eq "$TICKET_RC" "1" "needs_fix with --live exits 1"
+assert_eq "needs_fix" "$(jfield "$TICKET_OUT" terminal)" "needs_fix is not hidden by live_not_met"
+assert_eq "not_met" "$(step_field "$TICKET_OUT" live status)" "live step still recorded after needs_fix"
+
 # ---- 13c. --dry-run --live: the readback never runs (pins-json not executed, exit 0) ----
 make_repo live_dry
 printf 'committed\n' > "$MODE_DIR/hetero"

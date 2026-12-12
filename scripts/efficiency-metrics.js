@@ -90,41 +90,32 @@ function readCtlCourierRestartsPerDay() {
 /**
  * pm_wakes_per_hour — PM seat wakes per hour over the last week.
  * Source: `fleet pm wakes --hours 168 --json` (read-only, no hub; the courier's inbox
- * ledger). woken / hours. Verified live 2026-12-12: schema fleet.pm-wakes/1.
+ * ledger). woken / hours. Only the courier that hosts the PM seat has its ledger: on
+ * any other courier every counter is 0, which is "not readable here", never 0 wakes.
  */
-function readPmWakesPerHour() {
-  const r = runReadonly('fleet', ['pm', 'wakes', '--hours', '168', '--json']);
-  if (r.status !== 0) return { unknown: true, missing: `fleet pm wakes exited ${r.status}: ${r.stderr.trim().split('\n')[0] || 'no output'}` };
-  const obj = sliceJson(r.stdout);
+function pmWakesFromJson(obj) {
   if (!obj || typeof obj.woken !== 'number' || typeof obj.hours !== 'number' || obj.hours <= 0) {
     return { unknown: true, missing: 'fleet pm wakes JSON lacks woken/hours' };
   }
+  const seen = obj.woken + (Number(obj.held) || 0) + (Number(obj.unbound) || 0);
+  if (seen === 0) return { unknown: true, missing: 'fleet pm wakes ledger is empty (run on the courier that hosts the PM seat)' };
   return obj.woken / obj.hours;
 }
 
+function readPmWakesPerHour() {
+  const r = runReadonly('fleet', ['pm', 'wakes', '--hours', '168', '--json']);
+  if (r.status !== 0) return { unknown: true, missing: `fleet pm wakes exited ${r.status}: ${r.stderr.trim().split('\n')[0] || 'no output'}` };
+  return pmWakesFromJson(sliceJson(r.stdout));
+}
+
 /**
- * unknown_state_blocks — fleet tasks currently in state waiting with no typed wait
- * (no wait_kind and no waiting_on), i.e. blocks whose state nobody can read.
- * Source: `fleet tasks --json` (the whole-task list; wait_kind / waiting_on fields
- * verified live 2026-12-12). Count is a snapshot, not week-bounded; the column asks
- * for the current unknown-state block count.
+ * unknown_state_blocks — actions blocked in the week because a state could not be read.
+ * No read-only source is known to this script (probed 2026-12-12: fleet tasks lists
+ * untyped waits, which is a different quantity). Reported unknown until PM names the
+ * source behind the 2026-12-07 reading.
  */
 function readUnknownStateBlocks() {
-  const r = runReadonly('fleet', ['tasks', '--json']);
-  if (r.status !== 0) return { unknown: true, missing: `fleet tasks exited ${r.status}: ${r.stderr.trim().split('\n')[0] || 'no output'}` };
-  let data;
-  try { data = JSON.parse(r.stdout); } catch { return { unknown: true, missing: 'fleet tasks output is not JSON' }; }
-  if (!Array.isArray(data)) return { unknown: true, missing: 'fleet tasks output is not an array' };
-  let blocks = 0;
-  for (const row of data) {
-    if (!row || typeof row !== 'object') continue;
-    if (row.state !== 'waiting') continue;
-    const wk = typeof row.wait_kind === 'string' && row.wait_kind ? row.wait_kind : null;
-    const wo = row.waiting_on;
-    const woTyped = (typeof wo === 'string' && wo) || (wo && typeof wo === 'object' && typeof wo.kind === 'string');
-    if (!wk && !woTyped) blocks += 1;
-  }
-  return blocks;
+  return { unknown: true, missing: 'no known source for blocks caused by unreadable state (PM to name the source)' };
 }
 
 /**
@@ -262,4 +253,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { main, parseArgs, validateWeekOf, buildRow, writeRow, formatNumber, DEFAULT_READERS, COLUMNS, READER_COLUMNS };
+module.exports = { pmWakesFromJson, main, parseArgs, validateWeekOf, buildRow, writeRow, formatNumber, DEFAULT_READERS, COLUMNS, READER_COLUMNS };

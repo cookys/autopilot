@@ -266,3 +266,12 @@ test('mirror: platforms/codex/plugin copy of the script is byte-identical', () =
   const mir = fs.readFileSync(MIRROR);
   assert.ok(src.equals(mir), 'mirror must be an exact copy of scripts/efficiency-metrics.js');
 });
+test('pmWakesFromJson: an empty ledger (not the PM courier) is unknown, never 0', () => {
+  const { pmWakesFromJson } = require('./efficiency-metrics.js');
+  const empty = pmWakesFromJson({ schema: 'fleet.pm-wakes/1', hours: 168, woken: 0, held: 0, unbound: 0 });
+  assert.equal(empty.unknown, true);
+  assert.match(empty.missing, /ledger is empty/);
+  assert.equal(pmWakesFromJson({ hours: 168, woken: 336, held: 10, unbound: 2 }), 2);
+  assert.equal(pmWakesFromJson({ hours: 168, woken: 0, held: 5, unbound: 0 }), 0);
+  assert.equal(pmWakesFromJson(null).unknown, true);
+});

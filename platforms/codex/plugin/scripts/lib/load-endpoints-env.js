@@ -31,7 +31,7 @@ function keyAllowed(key) {
   }
   // _TRANSPORT: the non-secret plaintext-private opt-in read by resolve-endpoint.sh.
   // _MODEL: the non-secret served model id read by lib/local-impl-slot.js.
-  return /^AUTOPILOT_ENDPOINT_([A-Za-z0-9_]+)_(URL|TOKEN|TRANSPORT|MODEL)$/.test(key);
+  return /^AUTOPILOT_ENDPOINT_([A-Za-z0-9_]+)_(URL|TOKEN|TOKEN_FILE|TRANSPORT|MODEL)$/.test(key);
 }
 
 function stripOneQuoteLayer(val) {

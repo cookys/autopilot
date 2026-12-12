@@ -53,9 +53,9 @@ _autopilot_endpoints_key_allowed() {
   # (_TRANSPORT is the non-secret plaintext-private opt-in read by resolve-endpoint.sh;
   #  _MODEL is the non-secret served model id read by lib/local-impl-slot.js)
   case "$1" in
-    AUTOPILOT_ENDPOINT_*_URL|AUTOPILOT_ENDPOINT_*_TOKEN|AUTOPILOT_ENDPOINT_*_TRANSPORT|AUTOPILOT_ENDPOINT_*_MODEL)
+    AUTOPILOT_ENDPOINT_*_URL|AUTOPILOT_ENDPOINT_*_TOKEN|AUTOPILOT_ENDPOINT_*_TOKEN_FILE|AUTOPILOT_ENDPOINT_*_TRANSPORT|AUTOPILOT_ENDPOINT_*_MODEL)
       local base="${1#AUTOPILOT_ENDPOINT_}"
-      base="${base%_*}"   # strip only the final suffix (the case above fixed it to one of the four)
+      case "$base" in *_TOKEN_FILE) base="${base%_TOKEN_FILE}" ;; *) base="${base%_*}" ;; esac
       [[ "$base" =~ ^[A-Za-z0-9_]+$ ]] && return 0 ;;
   esac
   return 1

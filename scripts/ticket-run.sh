@@ -233,11 +233,12 @@ IMPL_JSON="$(node -e '
 ' "$IMPL_STDOUT" 2>/dev/null)" || IMPL_JSON=""
 { printf '\n--- stdout ---\n'; cat "$IMPL_STDOUT"; } >>"$IMPL_LOG" 2>/dev/null || true
 
-IMPL_STATUS="" ; TIP_VERIFY="" ; COMMIT=""
+IMPL_STATUS="" ; TIP_VERIFY="" ; COMMIT="" ; WORKTREE=""
 if [ -n "$IMPL_JSON" ]; then
   IMPL_STATUS="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(String(j.status??""))}catch{process.stdout.write("")}' "$IMPL_JSON")"
   TIP_VERIFY="$(node -e 'try{const j=JSON.parse(process.argv[1]);const t=j.tip_verify;process.stdout.write(typeof t==="object"&&t?String(t.status??""):"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
   COMMIT="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.commit==="string"?j.commit:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
+  WORKTREE="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.worktree==="string"?j.worktree:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
 fi
 
 # ok only when the semantic gate passes. rc=0 with a failed gate is impl_failed, never ok.
@@ -255,9 +256,9 @@ if [ "$IMPL_RC" -ne 0 ] || [ "$IMPL_STATUS" != "committed" ] || [ "$TIP_VERIFY" 
   record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"
   record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
   finish "impl_failed" 1 "$(node -e '
-    const [rc,status,tipVerify] = process.argv.slice(1);
-    process.stdout.write(JSON.stringify({detail:{impl_rc:Number(rc),impl_status:status||null,tip_verify:tipVerify||null}}));
-  ' "$IMPL_RC" "$IMPL_STATUS" "$TIP_VERIFY")"
+    const [rc,status,tipVerify,commit,worktree] = process.argv.slice(1);
+    process.stdout.write(JSON.stringify({detail:{impl_rc:Number(rc),impl_status:status||null,tip_verify:tipVerify||null,commit:commit||null,worktree:worktree||null}}));
+  ' "$IMPL_RC" "$IMPL_STATUS" "$TIP_VERIFY" "$COMMIT" "$WORKTREE")"
 fi
 
 # ---- step 2: review the branch tip ----

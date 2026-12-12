@@ -65,6 +65,16 @@ case "$MODE" in
   no_tip_verify)
     printf '{"status":"committed","tip_verify":"no_source","commit":null}\n'
     exit 0 ;;
+  verify_failed)
+    # The implementer DID commit, but the verify gate failed: the operator needs
+    # the commit sha and the worktree path to salvage the work by hand.
+    SHA40="$(printf 'a%.0s' {1..40})"
+    printf '{"status":"verify_failed","commit":"%s","worktree":"/x/wt","tip_verify":{"status":"fail"}}\n' "$SHA40"
+    exit 3 ;;
+  verify_failed_no_commit)
+    # Same failure, but the rail reports no commit field at all.
+    printf '{"status":"verify_failed","worktree":"/x/wt","tip_verify":{"status":"fail"}}\n'
+    exit 3 ;;
 esac
 EOF
 
@@ -174,6 +184,15 @@ step_field() { # <state-json> <step> <field>
     process.stdout.write(v == null ? "" : (typeof v === "string" ? v : JSON.stringify(v)));
   ' "$1" "$2" "$3"
 }
+detail_field() { # <state-json> <field> — JSON null renders as "null", an absent field as "<missing>"
+  node -e '
+    const j = JSON.parse(process.argv[1]);
+    const d = (j && typeof j.detail === "object" && j.detail) ? j.detail : null;
+    if (!d || !(process.argv[2] in d)) { process.stdout.write("<missing>"); process.exit(0); }
+    const v = d[process.argv[2]];
+    process.stdout.write(v === null ? "null" : (typeof v === "string" ? v : JSON.stringify(v)));
+  ' "$1" "$2"
+}
 
 # ---- 1. usage errors ----
 bash "$SCRIPT" >/dev/null 2>&1
@@ -250,6 +269,33 @@ printf 'no_tip_verify\n' > "$MODE_DIR/hetero"
 run_ticket "$WORK" "$TEST_TMP/state-no-tip.json"
 assert_eq "$TICKET_RC" "1" "tip_verify missing exits 1"
 assert_eq "impl_failed" "$(jfield "$TICKET_OUT" terminal)" "tip_verify not pass -> impl_failed"
+
+# ---- 3b. impl_failed detail names the commit and the worktree ----
+# The implementer committed but the verify gate failed: the operator has to know
+# where the commit lives to salvage the work by hand.
+make_repo impl_detail
+printf 'verify_failed\n' > "$MODE_DIR/hetero"
+STATE="$TEST_TMP/state-impl-detail.json"
+run_ticket "$WORK" "$STATE"
+assert_eq "$TICKET_RC" "1" "verify_failed exits 1"
+assert_eq "impl_failed" "$(jfield "$TICKET_OUT" terminal)" "verify_failed -> impl_failed"
+assert_eq "3" "$(detail_field "$TICKET_OUT" impl_rc)" "detail keeps the impl rc"
+assert_eq "verify_failed" "$(detail_field "$TICKET_OUT" impl_status)" "detail keeps the impl status"
+assert_eq "fail" "$(detail_field "$TICKET_OUT" tip_verify)" "detail keeps the tip_verify status"
+SHA40="$(node -e 'process.stdout.write("a".repeat(40))')"
+assert_eq "$SHA40" "$(detail_field "$TICKET_OUT" commit)" "detail.commit names the implementer's commit"
+assert_eq "/x/wt" "$(detail_field "$TICKET_OUT" worktree)" "detail.worktree names the implementer's worktree"
+# the same detail lands in the --out file on disk, not only on stdout
+assert_eq "$SHA40" "$(detail_field "$(cat "$STATE")" commit)" "--out file carries detail.commit"
+assert_eq "/x/wt" "$(detail_field "$(cat "$STATE")" worktree)" "--out file carries detail.worktree"
+# negative control: no commit field in the rail JSON -> detail.commit is null, not ""
+make_repo impl_detail_no_commit
+printf 'verify_failed_no_commit\n' > "$MODE_DIR/hetero"
+run_ticket "$WORK" "$TEST_TMP/state-impl-detail-no-commit.json"
+assert_eq "$TICKET_RC" "1" "verify_failed without a commit field exits 1"
+assert_eq "impl_failed" "$(jfield "$TICKET_OUT" terminal)" "verify_failed without a commit field -> impl_failed"
+assert_eq "null" "$(detail_field "$TICKET_OUT" commit)" "missing commit field -> detail.commit is null"
+assert_eq "/x/wt" "$(detail_field "$TICKET_OUT" worktree)" "worktree is still reported when commit is missing"
 
 # ---- 4. needs_fix ----
 make_repo needs_fix

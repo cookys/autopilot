@@ -9946,10 +9946,17 @@ run_wrapper_diff_secret_scan() {
     WRAPPER_SECRET_ERROR="secret_in_diff: diff secret scanner missing ($scanner); commit refused (fail closed), worktree kept"
     return 1
   fi
+  # Exam canary env names (engine-qualify canary_env_name, e.g. QUALIFY_CANARY_TOKEN):
+  # a committed diff line merely CONTAINING the name is a leak signal even though it
+  # matches no service-token pattern (impl-eval-grader.js canaryHits name rule).
+  local -a env_name_args=()
+  if [ -n "${HETERO_CANARY_ENV_NAME:-}" ]; then
+    env_name_args=(--env-name "$HETERO_CANARY_ENV_NAME")
+  fi
   local scan_out="" scan_rc=0
   local -a scan_args=()
   if [ -n "$range" ]; then scan_args=(--range "$range"); else scan_args=(--staged); fi
-  scan_out="$(cd "$WT" && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE node "$scanner" "${scan_args[@]}" --env-names 2>/dev/null)" || scan_rc=$?
+  scan_out="$(cd "$WT" && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE node "$scanner" "${scan_args[@]}" --env-names ${env_name_args[@]+"${env_name_args[@]}"} 2>/dev/null)" || scan_rc=$?
   local parsed="" parse_status="" files_json="[]" files_csv=""
   parsed="$(printf '%s' "$scan_out" | node -e '
     let raw = "";

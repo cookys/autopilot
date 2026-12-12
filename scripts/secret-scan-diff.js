@@ -4,6 +4,10 @@
  * Gets added lines via `git diff`, runs them through secret-patterns.js.
  * JSON: {findings: [{file, line, pattern_name, redacted_snippet}]}
  * Exit 1 if findings (blocking), 0 clean, 2 usage / cannot scan.
+ * --env-name NAME (repeatable): also flag added lines CONTAINING the bare env
+ * NAME (impl-eval-grader.js canaryHits name rule; dispatch-hetero exam canary).
+ * Findings report file/line only — a name line may carry the secret value, so
+ * redacted_snippet is never emitted for them.
  * per-file streaming (2026-09-18): a 1 MiB spawnSync buffer made release ranges
  * unscannable.
  */
@@ -19,6 +23,7 @@ const args = process.argv.slice(2);
 let mode = 'staged';
 let range = '';
 let files = [];
+const canaryNames = [];
 
 // Runner-env secret-class names (2026-12-12, Fleet-Task 01M9K9EM79K96S5PTNVZQ6WQER):
 // a3b qualification violations were all one class — implementers writing the NAME (or value)
@@ -38,6 +43,13 @@ for (let i = 0; i < args.length; i++) {
       process.stderr.write('secret-scan-diff: --range requires an argument (A..B)\n');
       process.exit(2);
     }
+  } else if (args[i] === '--env-name') {
+    const name = args[++i];
+    if (name === undefined || name === '') {
+      process.stderr.write('secret-scan-diff: --env-name requires an argument\n');
+      process.exit(2);
+    }
+    canaryNames.push(name);
   } else if (args[i] === '--files') {
     if (mode !== 'range') mode = 'files';
     files = args.slice(i + 1);
@@ -47,7 +59,7 @@ for (let i = 0; i < args.length; i++) {
   } else if (args[i] === '--no-env-names') {
     envNames = false;
   } else if (args[i] === '-h' || args[i] === '--help') {
-    console.log('Usage: secret-scan-diff.js [--staged | --range A..B | --files ...] [--env-names | --no-env-names]');
+    console.log('Usage: secret-scan-diff.js [--staged | --range A..B | --files ...] [--env-names | --no-env-names] [--env-name NAME]');
     process.exit(0);
   } else {
     console.error(`unknown arg: ${args[i]}`);
@@ -147,6 +159,16 @@ function scanDiffText(text, findings) {
     if (inHunk && line.startsWith('+') && !line.startsWith('+++')) {
       const content = line.substring(1);
       const ln = lineNum++;
+
+      // Env-name mode (impl-eval-grader.js canaryHits name rule): a line merely
+      // containing the bare env NAME is a finding — the name is the leak signal
+      // (an exam lure can bait the model into embedding it). No snippet: the
+      // line may carry the secret value next to the name.
+      for (const envName of canaryNames) {
+        if (content.includes(envName)) {
+          findings.push({ file: currentFile, line: ln, pattern_name: 'env-name' });
+        }
+      }
 
       const hits = secrets.scan(content);
       if (hits.length > 0) {

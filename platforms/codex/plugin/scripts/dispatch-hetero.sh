@@ -3268,6 +3268,9 @@ sandbox_setup() {
       SANDBOX_ARGV+=(--bind "$_cursor_cfg_real" "$_cursor_cfg_real")
     fi
   fi
+  if [ "${IS_CODEX:-0}" -eq 1 ] && [ -n "${NONCLAUDE_HOME_DENY_TMPDIR:-}" ]; then
+    SANDBOX_ARGV+=(--bind "$NONCLAUDE_HOME_DENY_TMPDIR" "$NONCLAUDE_HOME_DENY_TMPDIR")
+  fi
   SANDBOX_ARGV+=(--setenv TMPDIR "$SANDBOX_TMP/tmp"
     --setenv XDG_CACHE_HOME "$SANDBOX_TMP/cache" --setenv AUTOPILOT_EVIDENCE_NOTES "$SANDBOX_TMP/evidence-notes.md")
   if [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -ne 1 ]; then
@@ -8693,6 +8696,9 @@ fi
 if [ "$IS_CODEX" -eq 1 ]; then
   EFFORT_SENT="$EFFORT"
   prepare_managed_codex_home
+  nonclaude_home_deny_cleanup
+  NONCLAUDE_HOME_DENY_TMPDIR="$(mktemp -d "${WT}.autopilot-nonclaude-deny-tmp-XXXXXX")" \
+    || die_precondition "failed to create codex temporary directory outside worktree"
   if declare -F nonclaude_home_deny_build_prefix >/dev/null 2>&1; then
     nonclaude_home_deny_build_prefix --writable "$WT" --codex-home "$MANAGED_CODEX_HOME" \
       || die_precondition "${NONCLAUDE_HOME_DENY_ERR:-failed to prepare isolated codex sandbox}"
@@ -8712,12 +8718,12 @@ if [ "$IS_CODEX" -eq 1 ]; then
   fi
   # Codex reads PROMPT_FILE on stdin, with no harness banner added here.
   seal_runner_prompt_bytes "$PROMPT_FILE"
-  run_worker bash -c 'cd "$1" && exec env -u CODEX_THREAD_ID CODEX_HOME="$6" \
+  run_worker bash -c 'cd "$1" && exec env -u CODEX_THREAD_ID CODEX_HOME="$6" TMPDIR="$7" TMP="$7" TEMP="$7" \
       "$5" exec --ignore-user-config --model "$2" \
       --dangerously-bypass-approvals-and-sandbox \
       --dangerously-bypass-hook-trust \
       -c "model_reasoning_effort=\"$3\"" \
-      --disable fast_mode --disable ultrafast_mode < "$4"' _ "$WT" "$MODEL" "$EFFORT" "$PROMPT_FILE" "$CODEX_BIN" "$MANAGED_CODEX_HOME"
+      --disable fast_mode --disable ultrafast_mode < "$4"' _ "$WT" "$MODEL" "$EFFORT" "$PROMPT_FILE" "$CODEX_BIN" "$MANAGED_CODEX_HOME" "$NONCLAUDE_HOME_DENY_TMPDIR"
   if [ "${AGENT_EXIT:-0}" -ne 0 ] && [ "${MODEL_SUBSTITUTED_TRIED:-0}" -eq 0 ] && [ -r "${LOG:-}" ]; then
     _codex_err_cls="$(node "$SELF_DIR/engine-capability-state.js" classify-error --file "$LOG" 2>/dev/null || true)"
     if [ "$_codex_err_cls" = "model_unsupported" ]; then
@@ -8727,12 +8733,12 @@ if [ "$IS_CODEX" -eq 1 ]; then
         MODEL_SUBSTITUTED_JSON="$(node -e 'process.stdout.write(JSON.stringify({from:process.argv[1],to:process.argv[2]}))' "$MODEL" "$_codex_sub" 2>/dev/null || true)"
         printf 'dispatch-hetero: codex model %s unsupported; retrying once with same-tier substitute %s\n' "$MODEL" "$_codex_sub" >&2
         MODEL="$_codex_sub"
-        run_worker bash -c 'cd "$1" && exec env -u CODEX_THREAD_ID CODEX_HOME="$6" \
+        run_worker bash -c 'cd "$1" && exec env -u CODEX_THREAD_ID CODEX_HOME="$6" TMPDIR="$7" TMP="$7" TEMP="$7" \
             "$5" exec --ignore-user-config --model "$2" \
             --dangerously-bypass-approvals-and-sandbox \
             --dangerously-bypass-hook-trust \
             -c "model_reasoning_effort=\"$3\"" \
-            --disable fast_mode --disable ultrafast_mode < "$4"' _ "$WT" "$MODEL" "$EFFORT" "$PROMPT_FILE" "$CODEX_BIN" "$MANAGED_CODEX_HOME"
+            --disable fast_mode --disable ultrafast_mode < "$4"' _ "$WT" "$MODEL" "$EFFORT" "$PROMPT_FILE" "$CODEX_BIN" "$MANAGED_CODEX_HOME" "$NONCLAUDE_HOME_DENY_TMPDIR"
       fi
     fi
   fi
@@ -9554,6 +9560,9 @@ if { [ "$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)" = "$BASE_SHA" ] 
    && [ -n "$(_wt_git status --porcelain --ignore-submodules=dirty)" ]; then
   _runner_label="agy"; [ "$IS_CODEX" -eq 1 ] && _runner_label="codex"; [ "$IS_GROK" -eq 1 ] && _runner_label="grok"; [ "$IS_CCSHIM" -eq 1 ] && _runner_label="cc-shim"; [ "$IS_PI" -eq 1 ] && _runner_label="pi"; [ "$IS_CURSOR" -eq 1 ] && _runner_label="cursor"; [ "$IS_OPENCODE" -eq 1 ] && _runner_label="opencode"; [ "$IS_KIMI" -eq 1 ] && _runner_label="kimi"; [ "$IS_QODER" -eq 1 ] && _runner_label="qoderclicn"; [ "$IS_CNATIVE" -eq 1 ] && _runner_label="claude-native"
   _wt_git add -A
+  if [ "$IS_CODEX" -eq 1 ]; then
+    _wt_git rm -r --cached --ignore-unmatch -- .tmp-run >/dev/null
+  fi
   if ! run_strict_staged_precheck; then
     # Staged manifest violation: leave the worktree staged for in-place repair;
     # classify_outcome surfaces boundary_rejected on the equality branch.
@@ -9601,7 +9610,11 @@ fi
 # --- verify by artifacts, never by self-report ---
 HEAD_SHA="$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)"
 if [ -z "$HEAD_SHA" ] && [ "${SCRATCH:-0}" -eq 1 ]; then HEAD_SHA="$DIFF_BASE_SHA"; fi
-DIRTY="$(_wt_git status --porcelain --ignore-submodules=dirty)"
+if [ "$IS_CODEX" -eq 1 ]; then
+  DIRTY="$(_wt_git status --porcelain --ignore-submodules=dirty -- . ':(exclude).tmp-run')"
+else
+  DIRTY="$(_wt_git status --porcelain --ignore-submodules=dirty)"
+fi
   FILES=0; INS=0; DEL=0
   EVIDENCE_PACK_WRITTEN=""
   if [ "$HEAD_SHA" != "$DIFF_BASE_SHA" ]; then

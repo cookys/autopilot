@@ -131,7 +131,7 @@ nonclaude_home_deny_prepare_codex_home() {
 nonclaude_home_deny_cleanup() {
   if [ -n "${NONCLAUDE_HOME_DENY_TMPDIR:-}" ]; then
     case "$NONCLAUDE_HOME_DENY_TMPDIR" in
-      */autopilot-nonclaude-deny-tmp-*)
+      */autopilot-nonclaude-deny-tmp-*|*.autopilot-nonclaude-deny-tmp-*)
         rm -rf -- "$NONCLAUDE_HOME_DENY_TMPDIR" 2>/dev/null || true
         ;;
     esac

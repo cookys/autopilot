@@ -845,3 +845,19 @@ test('findRepeat finishes on a 4000-call window', () => {
   assert.deepEqual(got, { j: 7, n: 7 });
   assert.ok(Date.now() - t0 < 5000, `took ${Date.now() - t0}ms`);
 });
+
+test('transcriptRoot honours CLAUDE_CONFIG_DIR, override first', () => {
+  const { transcriptRoot } = require('./ar-friction.js');
+  const keys = ['AR_FRICTION_TRANSCRIPT_ROOT', 'CLAUDE_CONFIG_DIR', 'HOME'];
+  const saved = keys.map((k) => process.env[k]);
+  try {
+    delete process.env.AR_FRICTION_TRANSCRIPT_ROOT; delete process.env.CLAUDE_CONFIG_DIR; process.env.HOME = '/h';
+    assert.equal(transcriptRoot(), path.join('/h', '.claude', 'projects'));
+    process.env.CLAUDE_CONFIG_DIR = '/cfg';
+    assert.equal(transcriptRoot(), path.join('/cfg', 'projects'));
+    process.env.AR_FRICTION_TRANSCRIPT_ROOT = '/o';
+    assert.equal(transcriptRoot(), '/o');
+  } finally {
+    keys.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; });
+  }
+});

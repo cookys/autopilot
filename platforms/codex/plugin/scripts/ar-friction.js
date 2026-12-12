@@ -568,6 +568,9 @@ function fileMatchesSeat(file, member, addr) {
 
 function transcriptRoot() {
   if (process.env.AR_FRICTION_TRANSCRIPT_ROOT) return process.env.AR_FRICTION_TRANSCRIPT_ROOT;
+  // A seat run with CLAUDE_CONFIG_DIR keeps its transcripts under that dir, not under $HOME (hangar ctl
+  // infra seat, 2026-12-12: --seat found nothing, rc 2).
+  if (process.env.CLAUDE_CONFIG_DIR) return path.join(process.env.CLAUDE_CONFIG_DIR, 'projects');
   const home = process.env.HOME || '';
   return path.join(home, '.claude', 'projects');
 }
@@ -910,9 +913,11 @@ function main(argv) {
 if (require.main === module) {
   Promise.resolve(main(process.argv.slice(2))).then((code) => {
     process.exitCode = code;
-  }).catch(() => {
+  }).catch((err) => {
+    // Name the failure: a silent exit 1 left the caller nothing to act on. Message only, no stack.
+    process.stderr.write(`ar-friction: ${String((err && err.message) || err).slice(0, 300)}\n`);
     process.exitCode = 1;
   });
 }
 
-module.exports = { main, callModel, spawnCapture, findRepeat };
+module.exports = { main, callModel, spawnCapture, findRepeat, transcriptRoot };

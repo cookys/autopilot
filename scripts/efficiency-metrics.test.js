@@ -275,3 +275,43 @@ test('pmWakesFromJson: an empty ledger (not the PM courier) is unknown, never 0'
   assert.equal(pmWakesFromJson({ hours: 168, woken: 0, held: 5, unbound: 0 }), 0);
   assert.equal(pmWakesFromJson(null).unknown, true);
 });
+
+test('sources per efficiency-status.sh L59-89: train, courier, unknown_stop parsers', () => {
+  const m = require('./efficiency-metrics.js');
+  assert.equal(m.WINDOW_DAYS, 7);
+  const tj = ['x shipped: done', 'x shipped: done', 'x shipped: done', 'y stop: rollback_ok', 'z stop: rollback_failed', 'w stop: rollback_skipped'].join('\n');
+  assert.equal(m.trainFailFromJournal(tj), 2 / 5);
+  assert.equal(m.trainFailFromJournal('').unknown, true);
+  assert.equal(m.trainFailFromJournal('-- No entries --').unknown, true);
+  const cj = ['Dec 10 systemd[1]: Started fleet-courier.service - fleet', 'Dec 11 systemd[1]: Stopped fleet-courier.service', 'Dec 12 systemd[1]: Started fleet-courier.service'].join('\n');
+  assert.equal(m.courierRestartsFromJournal(cj, true), 2 / 7);
+  assert.equal(m.courierRestartsFromJournal(cj, false).unknown, true);
+  const now = Date.parse('2026-12-12T12:00:00Z');
+  const jl = [
+    JSON.stringify({ event: 'unknown_stop', ts: '2026-12-11T00:00:00+00:00' }),
+    JSON.stringify({ event: 'unknown_stop', ts: '2026-12-01T00:00:00+00:00' }),
+    JSON.stringify({ event: 'other', ts: '2026-12-11T00:00:00+00:00' }),
+    'not json',
+    JSON.stringify({ event: 'unknown_stop', ts: '2026-12-05T12:00:00+00:00' }),
+  ].join('\n');
+  assert.equal(m.unknownStopsFromJsonl(jl, now), 2);
+});
+
+test('--pm-root: unknown_state_blocks reads <root>/log/unknown-stop.jsonl; missing file is unknown', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'eff-pmroot-'));
+  try {
+    const metrics = path.join(root, 'metrics.tsv');
+    fs.writeFileSync(metrics, HEADER.join('\t') + '\n');
+    let r = spawnSync(process.execPath, [SCRIPT, metrics, '--week-of', '2026-12-07', '--pm-root', root, '--dry-run'], { encoding: 'utf8', timeout: 120000 });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /missing unknown_state_blocks: log\/unknown-stop\.jsonl/);
+    fs.mkdirSync(path.join(root, 'log'));
+    fs.writeFileSync(path.join(root, 'log', 'unknown-stop.jsonl'), JSON.stringify({ event: 'unknown_stop', ts: new Date().toISOString() }) + '\n');
+    r = spawnSync(process.execPath, [SCRIPT, metrics, '--week-of', '2026-12-07', '--pm-root', root, '--dry-run'], { encoding: 'utf8', timeout: 120000 });
+    assert.equal(r.status, 0, r.stderr);
+    assert.doesNotMatch(r.stderr, /missing unknown_state_blocks/);
+    assert.equal(r.stdout.trim().split('\t')[4], '1');
+    r = spawnSync(process.execPath, [SCRIPT, metrics, '--week-of', '2026-12-07', '--pm-root'], { encoding: 'utf8', timeout: 60000 });
+    assert.equal(r.status, 2);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});

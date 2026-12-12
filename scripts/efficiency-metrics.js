@@ -18,7 +18,7 @@
 // Readers are injectable via main(argv, { readers }) for tests; the default set runs
 // the real fleet commands below. Which commands were tried is recorded per reader.
 //
-// Usage:  node scripts/efficiency-metrics.js <metrics.tsv> --week-of <YYYY-MM-DD Monday UTC> [--dry-run]
+// Usage:  node scripts/efficiency-metrics.js <metrics.tsv> --week-of <YYYY-MM-DD Monday UTC> [--pm-root <dir>] [--dry-run]
 // Exit:   0 ok (unknowns are not failures), 2 usage error.
 //
 // Contract: Fleet-Task 01M9AA67ENP7NMNEPKBR3KFRZV; tests: scripts/efficiency-metrics.test.js
@@ -63,28 +63,47 @@ function formatNumber(n) {
 // Commands explored (fleet --help and subcommand --help, 2026-12-12) are named in the
 // comment so a later round knows what was tried before declaring a column unknown.
 
-/**
- * train_switch_fail_rate — share of rollout-train switches that failed this week.
- * Tried: `fleet pm trains --json` (the release train board; on this host it exits with
- * "directory returned no seats" and exposes no per-switch failure counter),
- * `fleet seat-change status --json` (pool_switch/harness_update attempts, but its
- * transitions carry no week-bounded fail/succeed totals), `fleet acceptance report --json`
- * (courier-only, exits 1 without a courier socket). No read-only source yields a
- * week-bounded switch-failure rate -> honest unknown.
- */
-function readTrainSwitchFailRate() {
-  return { unknown: true, missing: 'fleet pm trains / seat-change status expose no week-bounded switch-failure counter (probed 2026-12-12)' };
+// Window and algorithms follow pm repo scripts/efficiency-status.sh (commit 2dcd99e7)
+// lines 59-89 verbatim: the last WINDOW_DAYS days counted back from now. The journal
+// and the jsonl live only on the control host; elsewhere a source reads empty or fails
+// and the column is unknown with the missing source printed.
+const WINDOW_DAYS = 7;
+
+/** efficiency-status.sh L63-64: fail = rollback_ok + rollback_failed, ok = "shipped: done". */
+function trainFailFromJournal(text) {
+  if (!String(text).trim()) return { unknown: true, missing: '讀不到 fleet-rollout-train 的 user journal' };
+  const lines = String(text).split('\n');
+  const ok = lines.filter((l) => l.includes('shipped: done')).length;
+  const bad = lines.filter((l) => /stop: rollback_(ok|failed)/.test(l)).length;
+  if (ok + bad === 0) return { unknown: true, missing: `fleet-rollout-train journal has no shipped/rollback in ${WINDOW_DAYS}d` };
+  return bad / (ok + bad);
 }
 
 /**
- * ctl_courier_restarts_per_day — control-host courier restarts per day this week.
- * Tried: `fleet courier conn-stats --json` (CPU table only, needs a courier socket),
- * `fleet obs couriers --json` (seat MCP state, not restarts),
- * `fleet recent --dead --limit N --json` (dropped messages, not restarts).
- * Courier restart counts live in host-local logs this sandbox cannot read -> unknown.
+ * train_switch_fail_rate — rollback / (shipped + rollback) over the window.
+ * Source: journalctl --user -u fleet-rollout-train --since "7 days ago" --no-pager.
+ */
+function readTrainSwitchFailRate() {
+  const r = runReadonly('journalctl', ['--user', '-u', 'fleet-rollout-train', '--since', `${WINDOW_DAYS} days ago`, '--no-pager']);
+  return trainFailFromJournal(r.status === 0 ? r.stdout : '');
+}
+
+/** efficiency-status.sh L68-70: count of "systemd…: Started fleet-courier.service" lines / days. */
+function courierRestartsFromJournal(text, readable) {
+  if (!readable) return { unknown: true, missing: '讀不到 fleet-courier 的 user journal' };
+  const starts = String(text).split('\n').filter((l) => /systemd.*: Started fleet-courier\.service/.test(l)).length;
+  return starts / WINDOW_DAYS;
+}
+
+/**
+ * ctl_courier_restarts_per_day — courier unit start events per day over the window.
+ * Source: journalctl --user -u fleet-courier --since "7 days ago" --no-pager; the unit
+ * counts as readable when journalctl --user -u fleet-courier -n1 exits 0 (as L69).
  */
 function readCtlCourierRestartsPerDay() {
-  return { unknown: true, missing: 'no read-only fleet command exposes courier restart counts (probed 2026-12-12)' };
+  const probe = runReadonly('journalctl', ['--user', '-u', 'fleet-courier', '-n1', '--no-pager']);
+  const r = runReadonly('journalctl', ['--user', '-u', 'fleet-courier', '--since', `${WINDOW_DAYS} days ago`, '--no-pager']);
+  return courierRestartsFromJournal(r.stdout, probe.status === 0);
 }
 
 /**
@@ -108,26 +127,33 @@ function readPmWakesPerHour() {
   return pmWakesFromJson(sliceJson(r.stdout));
 }
 
-/**
- * unknown_state_blocks — actions blocked in the week because a state could not be read.
- * No read-only source is known to this script (probed 2026-12-12: fleet tasks lists
- * untyped waits, which is a different quantity). Reported unknown until PM names the
- * source behind the 2026-12-07 reading.
- */
-function readUnknownStateBlocks() {
-  return { unknown: true, missing: 'no known source for blocks caused by unreadable state (PM to name the source)' };
+/** efficiency-status.sh L77-84: event=unknown_stop rows whose ts is inside the window. */
+function unknownStopsFromJsonl(text, nowMs) {
+  const cutMs = nowMs - WINDOW_DAYS * DAY_MS;
+  let n = 0;
+  for (const line of String(text).split('\n')) {
+    let e;
+    try { e = JSON.parse(line); } catch { continue; }
+    if (e && e.event === 'unknown_stop' && Date.parse(e.ts) >= cutMs) n += 1;
+  }
+  return n;
 }
 
 /**
- * verified_defects — defects verified fixed this week.
- * Tried: `fleet acceptance report --json` (hub acceptance report: pending / median_h /
- * machine_share / self_verify / cmd_ratio / runner_queue_wait_p95 — no defect counter;
- * exits 1 without a courier socket), `fleet obs msgs --json` (message list, not defect
- * verdicts), `fleet pm search` (task text search, not verified-defect records).
- * No read-only source yields a week-bounded verified-defect count -> unknown.
+ * unknown_state_blocks — unknown_stop gate events over the window.
+ * Source: <pm-root>/log/unknown-stop.jsonl (pm-root: --pm-root, default cwd).
  */
+let PM_ROOT = process.cwd();
+function readUnknownStateBlocks() {
+  const p = require('node:path').join(PM_ROOT, 'log', 'unknown-stop.jsonl');
+  let text;
+  try { text = fs.readFileSync(p, 'utf8'); } catch { return { unknown: true, missing: 'log/unknown-stop.jsonl 讀不到（--pm-root 指 pm repo，只在控制主機）' }; }
+  return unknownStopsFromJsonl(text, Date.now());
+}
+
+/** verified_defects — efficiency-status.sh L89: no machine source exists. */
 function readVerifiedDefects() {
-  return { unknown: true, missing: 'fleet acceptance report / obs msgs expose no verified-defect counter (probed 2026-12-12)' };
+  return { unknown: true, missing: '機隊沒有「驗證屬實的缺陷」的紀錄檔或指令' };
 }
 
 const DEFAULT_READERS = {
@@ -201,16 +227,21 @@ function writeRow(file, row, dryRun) {
 }
 
 function parseArgs(argv) {
-  const opts = { file: null, weekOf: null, dryRun: false };
+  const opts = { file: null, weekOf: null, dryRun: false, pmRoot: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--week-of') opts.weekOf = argv[++i];
+    else if (a === '--pm-root') {
+      const v = argv[++i];
+      if (v === undefined || v === '' || v.startsWith('-')) throw new Error('--pm-root needs a value');
+      opts.pmRoot = v;
+    }
     else if (a.startsWith('-')) throw new Error(`unknown flag: ${a}`);
     else if (!opts.file) opts.file = a;
     else throw new Error(`unexpected argument: ${a}`);
   }
-  if (!opts.file) throw new Error('usage: node scripts/efficiency-metrics.js <metrics.tsv> --week-of <YYYY-MM-DD Monday UTC> [--dry-run]');
+  if (!opts.file) throw new Error('usage: node scripts/efficiency-metrics.js <metrics.tsv> --week-of <YYYY-MM-DD Monday UTC> [--pm-root <dir>] [--dry-run]');
   if (!opts.weekOf) throw new Error('--week-of <YYYY-MM-DD Monday UTC> is required');
   return opts;
 }
@@ -233,6 +264,7 @@ function main(argv, opts = {}) {
     console.error(err.message || String(err));
     return 2;
   }
+  if (parsed.pmRoot) PM_ROOT = parsed.pmRoot;
   const readers = opts.readers && typeof opts.readers === 'object' ? opts.readers : DEFAULT_READERS;
   for (const col of READER_COLUMNS) {
     if (typeof readers[col] !== 'function') throw new Error(`missing reader for column: ${col}`);
@@ -253,4 +285,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { pmWakesFromJson, main, parseArgs, validateWeekOf, buildRow, writeRow, formatNumber, DEFAULT_READERS, COLUMNS, READER_COLUMNS };
+module.exports = { trainFailFromJournal, courierRestartsFromJournal, unknownStopsFromJsonl, WINDOW_DAYS, pmWakesFromJson, main, parseArgs, validateWeekOf, buildRow, writeRow, formatNumber, DEFAULT_READERS, COLUMNS, READER_COLUMNS };

@@ -247,6 +247,7 @@ test('clean prompt dispatches and manifest prompt_sha256 matches the prompt the 
   const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
   assert.ok(fs.existsSync(marker), `stub was not invoked\n${combined}`);
   const got = fs.readFileSync(received);
+  assert.match(got.toString("utf8"), /an unwritable notes path is never a reason to refuse/, 'evidence-notes tail must tell the worker an unwritable path is no reason to refuse');
   const banner = Buffer.from(HARNESS_BANNER, 'utf8');
   assert.ok(got.subarray(0, banner.length).equals(banner), 'stub prompt is missing the harness banner');
   const promptBody = got.subarray(banner.length);

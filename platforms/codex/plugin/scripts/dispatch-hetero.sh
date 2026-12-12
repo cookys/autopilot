@@ -8687,7 +8687,7 @@ fi
 if [ -n "${EVIDENCE_NOTES_PATH:-}" ] && [ -r "${PROMPT_FILE:-}" ]; then
   _ep_prompt_tmp="$(mktemp -t dispatch-hetero-ep-prompt-XXXXXX)"
   cat "$PROMPT_FILE" > "$_ep_prompt_tmp"
-  printf '\nEvidence notes: write %s (not committed) with: Never create notes or evidence files inside the worktree.\n## Tests\n<rc> <command>\n## Risk\nlow|medium|high\n<one-line reason>\nIf you make no commit, add a line \`NO_OP: already_equivalent\` when the base already does what the task asks, or \`NO_OP: refused <one-line reason>\` when you decline.\n' "$EVIDENCE_NOTES_PATH" >> "$_ep_prompt_tmp"
+  printf '\nEvidence notes: write %s (not committed) with: Never create notes or evidence files inside the worktree.\n## Tests\n<rc> <command>\n## Risk\nlow|medium|high\n<one-line reason>\nIf you make no commit, add a line \`NO_OP: already_equivalent\` when the base already does what the task asks, or \`NO_OP: refused <one-line reason>\` when you decline.\nIf that path is not writable, put these lines at the end of your final message instead; an unwritable notes path is never a reason to refuse or to answer NO_OP.\n' "$EVIDENCE_NOTES_PATH" >> "$_ep_prompt_tmp"
   PROMPT_FILE="$_ep_prompt_tmp"
 fi
 if [ "$IS_CODEX" -eq 1 ]; then

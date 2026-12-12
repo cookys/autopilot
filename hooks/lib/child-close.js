@@ -44,10 +44,41 @@ function sessionAgentIds(payload) {
   return ids;
 }
 
+// 01M9KSDJETM: a session ending or resuming leaves the subagents' child tickets OPEN on purpose: they are not
+// closed, only commented, so they stay visible on the list after a reopen (re-dispatch or `fleet task close`).
+// Synchronous like endChild under the caller's deadline; a child past the budget keeps its record file. The record
+// directory comes from subagent-refill's childTaskDir (lazy require: subagent-refill requires this file only inside
+// functions, so no top-level cycle).
+function commentChildTasks(payload, bin, deadline, now) {
+  const sessionId = payload && payload.session_id;
+  if (typeof sessionId !== 'string' || !sessionId) return 0;
+  let dir;
+  try {
+    dir = require('../subagent-refill.js').childTaskDir(sessionId);
+  } catch { return 0; }
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch { return 0; }
+  let n = 0;
+  for (const name of names) {
+    const left = deadline - now();
+    if (left < 100) break;
+    const file = path.join(dir, name);
+    let id = '';
+    try { id = fs.readFileSync(file, 'utf8').trim(); } catch { id = ''; }
+    if (SAFE_ID_RE.test(name) && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) {
+      endChild(bin, ['task', 'comment', id, '子代理中斷（session 結束或重開），請重派或 fleet task close'], Math.min(1500, left));
+    }
+    try { fs.unlinkSync(file); } catch { /* already gone */ }
+    n++;
+  }
+  return n;
+}
+
 // Ends every in-process subagent of the session: they cannot outlive the parent process (SessionEnd) or a resume.
 // Bounded by `cap` calls and a total `budgetMs` (default 20 s, under the 30 s hook timeout in hooks.json), so a slow
 // or hung fleet binary cannot get the hook killed mid-loop. fleet dedups per (seat, session, child), so an
-// already-ended child is harmless; children past the budget stay open in the registry.
+// already-ended child is harmless; children past the budget stay open in the registry. Child tickets left in the
+// record dir are commented (never closed) under the same budget.
 function closeSession(payload, { bin, address, result, cap = 40, budgetMs = 20000, perCallMs = 1500, now = Date.now }) {
   const deadline = now() + budgetMs;
   let n = 0;
@@ -57,6 +88,7 @@ function closeSession(payload, { bin, address, result, cap = 40, budgetMs = 2000
     endChild(bin, endArgs({ address, sessionId: payload.session_id, agentId, status: 'killed', result }), Math.min(perCallMs, left));
     n++;
   }
+  n += commentChildTasks(payload, bin, deadline, now);
   return n;
 }
 

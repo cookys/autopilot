@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-CST.md@f362737d408f5d10f6f60aac89c248fece059123#conv-CST",
+  "plan_base_sha": "f362737d408f5d10f6f60aac89c248fece059123",
+  "trio_artifact": "trio-conv-CST.json",
+  "pm_ruling": "01M9K9EM79K96S5PTNVZQ6WQER",
+  "note": "PM ruling 01M9K9EM79K96S5PTNVZQ6WQER: one single-seat SHIP-AS-IS review (of 61071068a3106a6559bda6f87f19a1afd4601f1e) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-CST",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "61071068a3106a6559bda6f87f19a1afd4601f1e",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=cc-shim file-token load and child launch in scripts/dispatch-author.sh and platforms/codex/plugin/scripts/dispatch-author.sh; resolveTokenFromFile in both load-endpoints-env.js copies; hooks/tests/dispatch-author-token-preflight.test.sh (mode 600, mode 644, env precedence, real resolver, leak asserts); evidence=mask 0o7177 is setuid|setgid|sticky|owner-exec|group|other so 0600 is accepted and 0644 is rejected on the opened fd before any read, O_NOFOLLOW is set, and perm/unreadable exits call die_precondition; the secret is captured from node stdout into an unexported shell var, the resolver subprocess is given only TOKEN=present, and cc-shim re-exports ANTHROPIC_AUTH_TOKEN for the fork then export -n after $! so the bearer is not an env argv; both trees carry the same hunks; the 644 case expects rc 2, precondition_failed, and no file-fixture-secret, and the env case exits 10 unless the value is env-fixture; the no-token token_present=false denial is unchanged; conclusion=file credentials stay fail-closed, the existing missing-token gate is not relaxed, the secret stays off world-readable cmdline, and the mirrors match, so no in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-aFXfOT",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "dd1e4eb1373a91d1d2db988d8acd0fcd92ced7540d6208bfa342e9ef04e16bd5",
+      "head_sha": "61071068a3106a6559bda6f87f19a1afd4601f1e"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-author.sh",
+      "mode": "100755",
+      "before": "67f1379830df9c15e2e165689f8d77033583544b",
+      "after": "607b54a58e9d679e5c8eebe6a55f70f5caf56d46"
+    },
+    {
+      "path": "scripts/lib/load-endpoints-env.js",
+      "mode": "100644",
+      "before": "d6fec287c9713ec6ad7fd99a9f0505b625a74f65",
+      "after": "6c26ac73f958512db1fbd9e02de737b602d0b020"
+    }
+  ]
+}

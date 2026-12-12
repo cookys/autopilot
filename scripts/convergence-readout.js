@@ -1,0 +1,266 @@
+#!/usr/bin/env node
+'use strict';
+/**
+ * convergence-readout.js — read-only convergence readout: two open-task counts, one line,
+ * exit code for `fleet watch --until` wake-up. Never writes a fleet task, never sends a message.
+ *
+ * Usage:
+ *   node scripts/convergence-readout.js [--state <file>] [--fleet-json <file>]
+ *
+ * Source: the JSON array of `fleet tasks --all --json --open-only`. The fleet binary is
+ * AUTOPILOT_FLEET_BIN, else `fleet`. stdout goes to a private temp file (mkdtemp 0700 +
+ * O_EXCL, streamed with readSync, then deleted) instead of a pipe: 600+ rows would exceed
+ * spawnSync's default maxBuffer. --fleet-json <file> reads that file directly and skips the
+ * fleet call (tests).
+ *
+ * Counts:
+ *   S4  a row whose title, body or any comments[].text has one line starting with "Plan: "
+ *       that also contains " Phase: " on the same line (the plan-to-tasks marker), and whose
+ *       first_progress_at is empty (not started yet).
+ *   S8  a row whose stage is an object with stage.stage === "merged" and whose next_step is
+ *       empty or absent.
+ *
+ * State: --state <file>, default $HOME/.autopilot/state/convergence-readout.json,
+ * storing {s4, s8, at}. Every run writes this run's numbers back, except a failed read.
+ *
+ * One output line: "S4=<n>（上次 <m|無>） S8=<n>（上次 <m|無>）".
+ * Exit (for courier `fleet watch --until`; exit 0 wakes):
+ *   either count larger than the stored one, or the fleet read fails / the JSON is broken
+ *   -> exit 0 (a failure prints one "讀取失敗：<原因>" line and leaves the state file alone);
+ *   numbers unchanged or smaller -> exit 1 (a missing previous reading counts as unchanged;
+ *   the state file is still written).
+ * Node >= 20.10, built-ins only.
+ */
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawnSync } = require('child_process');
+
+const DEFAULT_TIMEOUT_MS = 15000;
+const MAX_REASON_CHARS = 180;
+
+function fleetBin(env) {
+  return (env && env.AUTOPILOT_FLEET_BIN) || 'fleet';
+}
+
+function oneLine(s) {
+  return String(s == null ? '' : s).replace(/[\t\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function isBlank(v) {
+  if (v == null) return true;
+  if (typeof v === 'number') return false; // a finite or non-finite number is a value, not blank
+  if (typeof v === 'string') return oneLine(v) === '';
+  return false; // other types (objects, arrays, booleans) are values
+}
+
+function hasMarker(v) {
+  // One line starting with "Plan: " that also contains " Phase: " on the same line.
+  return String(v == null ? '' : v)
+    .split(/\r\n|\r|\n/)
+    .some((line) => line.startsWith('Plan: ') && line.includes(' Phase: '));
+}
+
+function rowTexts(t) {
+  const texts = [];
+  if (t && typeof t === 'object') {
+    texts.push(t.title, t.body);
+    const comments = Array.isArray(t.comments) ? t.comments : [];
+    for (const c of comments) {
+      if (c && typeof c === 'object') texts.push(c.text);
+    }
+  }
+  return texts;
+}
+
+function countS4(tasks) {
+  let n = 0;
+  for (const t of tasks) {
+    if (!t || typeof t !== 'object') continue;
+    if (!isBlank(t.first_progress_at)) continue;
+    if (rowTexts(t).some(hasMarker)) n += 1;
+  }
+  return n;
+}
+
+function countS8(tasks) {
+  let n = 0;
+  for (const t of tasks) {
+    if (!t || typeof t !== 'object') continue;
+    if (!t.stage || typeof t.stage !== 'object' || Array.isArray(t.stage)) continue;
+    if (t.stage.stage !== 'merged') continue;
+    if (isBlank(t.next_step)) n += 1;
+  }
+  return n;
+}
+
+function count(tasks) {
+  return { s4: countS4(tasks), s8: countS8(tasks) };
+}
+
+function fail(reason) {
+  const chars = Array.from(oneLine(reason) || 'unknown');
+  const line = chars.length <= MAX_REASON_CHARS ? chars.join('') : chars.slice(0, MAX_REASON_CHARS - 1).join('') + '…';
+  return { ok: false, text: `讀取失敗：${line}\n` };
+}
+
+function readFd(fd) {
+  const chunks = [];
+  const buf = Buffer.alloc(64 * 1024);
+  let pos = 0;
+  let n;
+  while ((n = fs.readSync(fd, buf, 0, buf.length, pos)) > 0) {
+    chunks.push(Buffer.from(buf.subarray(0, n)));
+    pos += n;
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+// Parse a fleet tasks JSON document (array, or {tasks: [...]} envelope) into a row array.
+function parseTasks(text) {
+  if (!text.trim()) return fail('empty output');
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return fail('unparsable json');
+  }
+  if (parsed && !Array.isArray(parsed) && Array.isArray(parsed.tasks)) {
+    if (parsed.complete === false || parsed.error) return fail(oneLine(parsed.error) || 'incomplete task list');
+    parsed = parsed.tasks;
+  }
+  if (!Array.isArray(parsed)) return fail('not an array');
+  return { ok: true, tasks: parsed };
+}
+
+// Read the JSON from a file path (--fleet-json); no spawn.
+function loadFromFile(file) {
+  try {
+    return parseTasks(fs.readFileSync(String(file), 'utf8'));
+  } catch (e) {
+    return fail(e.code || e.message);
+  }
+}
+
+// Read via the fleet binary: stdout to a private temp file, never a pipe.
+function loadFromFleet(env, timeoutMs) {
+  let dir;
+  let fd;
+  let efd;
+  try {
+    const base = (env && env.TMPDIR) || os.tmpdir();
+    dir = fs.mkdtempSync(path.join(base, 'convergence-readout-'));
+    fs.chmodSync(dir, 0o700);
+    const outPath = path.join(dir, 'out');
+    const errPath = path.join(dir, 'err');
+    const flags = fs.constants.O_RDWR | fs.constants.O_CREAT | fs.constants.O_EXCL;
+    fd = fs.openSync(outPath, flags, 0o600);
+    efd = fs.openSync(errPath, flags, 0o600);
+    const r = spawnSync(fleetBin(env), ['tasks', '--all', '--json', '--open-only'], {
+      env,
+      timeout: timeoutMs,
+      stdio: ['ignore', fd, efd],
+    });
+    let stderr = '';
+    try { stderr = oneLine(readFd(efd)); } catch { stderr = ''; }
+    if (r.error) {
+      const code = r.error.code === 'ETIMEDOUT' ? `timeout ${timeoutMs}ms` : (r.error.code || r.error.message);
+      return fail(code);
+    }
+    if (r.status !== 0) return fail(stderr || `exit ${r.status}`);
+    let text = '';
+    try { text = readFd(fd); } catch (e) { return fail(e.code || e.message); }
+    return parseTasks(text);
+  } catch (e) {
+    return fail(e.code || e.message);
+  } finally {
+    if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* ignore */ } }
+    if (efd !== undefined) { try { fs.closeSync(efd); } catch { /* ignore */ } }
+    if (dir) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ } }
+  }
+}
+
+function defaultStatePath(env) {
+  const home = (env && env.HOME) || os.homedir() || '';
+  return path.join(home, '.autopilot', 'state', 'convergence-readout.json');
+}
+
+function readState(statePath) {
+  let raw;
+  try {
+    raw = fs.readFileSync(statePath, 'utf8');
+  } catch (e) {
+    if (e.code === 'ENOENT') return null;
+    return null; // unreadable state is the same as no previous reading: exit 1 path, state rewritten
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object') return null;
+  return { s4: parsed.s4, s8: parsed.s8, at: parsed.at };
+}
+
+function writeState(statePath, cur) {
+  fs.mkdirSync(path.dirname(statePath), { recursive: true });
+  fs.writeFileSync(statePath, JSON.stringify({ s4: cur.s4, s8: cur.s8, at: new Date().toISOString() }) + '\n');
+}
+
+function fmtPrev(v) {
+  return typeof v === 'number' && Number.isFinite(v) ? String(v) : '無';
+}
+
+function run(opts = {}) {
+  const env = opts.env || process.env;
+  const timeoutMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : DEFAULT_TIMEOUT_MS;
+  const statePath = opts.state ? String(opts.state) : defaultStatePath(env);
+  const loaded = opts.fleetJson ? loadFromFile(opts.fleetJson) : loadFromFleet(env, timeoutMs);
+  if (!loaded.ok) return { exit: 0, text: loaded.text, cur: null, prev: null };
+  const cur = count(loaded.tasks);
+  const prev = readState(statePath);
+  const prevS4 = prev ? prev.s4 : null;
+  const prevS8 = prev ? prev.s8 : null;
+  const grew = (typeof prevS4 === 'number' && Number.isFinite(prevS4) && cur.s4 > prevS4)
+    || (typeof prevS8 === 'number' && Number.isFinite(prevS8) && cur.s8 > prevS8);
+  try {
+    writeState(statePath, cur);
+  } catch { /* a failed state write does not change the verdict; the line still prints */ }
+  const exit = grew ? 0 : 1;
+  const text = `S4=${cur.s4}（上次 ${fmtPrev(prevS4)}） S8=${cur.s8}（上次 ${fmtPrev(prevS8)}）\n`;
+  return { exit, text, cur, prev };
+}
+
+function parseArgs(argv) {
+  const o = { state: null, fleetJson: null };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--state') {
+      o.state = argv[++i];
+      if (!o.state) return { error: '--state needs a file path' };
+    } else if (a === '--fleet-json') {
+      o.fleetJson = argv[++i];
+      if (!o.fleetJson) return { error: '--fleet-json needs a file path' };
+    } else {
+      return { error: `unknown argument ${a}` };
+    }
+  }
+  return o;
+}
+
+function main(argv) {
+  const o = parseArgs(argv);
+  if (o.error) {
+    process.stderr.write(`${o.error}\n`);
+    return 2;
+  }
+  const r = run(o);
+  process.stdout.write(r.text);
+  return r.exit;
+}
+
+module.exports = { run, count, countS4, countS8, hasMarker, isBlank, main, parseTasks, defaultStatePath };
+
+if (require.main === module) process.exit(main(process.argv.slice(2)));

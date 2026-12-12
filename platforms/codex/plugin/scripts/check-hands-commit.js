@@ -64,6 +64,9 @@ function git(argv, input) {
   // instead of the real commit (measured 2026-09-13: a replaced head hid a 120000 entry).
   const r = spawnSync('git', ['-C', opts.repo, ...argv], {
     input, env: { ...process.env, GIT_NO_REPLACE_OBJECTS: '1' },
+    // Default maxBuffer is 1 MiB: a 6238-file base..head range overflowed it and diff-tree
+    // came back status null, reported as "cannot run" (fleet local route, 2026-12-12).
+    maxBuffer: 512 * 1024 * 1024,
   });
   return {
     status: r.status,

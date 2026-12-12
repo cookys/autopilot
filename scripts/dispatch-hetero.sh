@@ -9438,6 +9438,7 @@ run_wrapper_diff_secret_scan() {
   WRAPPER_SECRET_REJECTED=0
   WRAPPER_SECRET_FILES_JSON="[]"
   WRAPPER_SECRET_ERROR=""
+  local range="${1:-}"
   local scanner="$SELF_DIR/secret-scan-diff.js"
   if [ ! -r "$scanner" ]; then
     WRAPPER_SECRET_REJECTED=1
@@ -9445,7 +9446,9 @@ run_wrapper_diff_secret_scan() {
     return 1
   fi
   local scan_out="" scan_rc=0
-  scan_out="$(cd "$WT" && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE node "$scanner" --staged 2>/dev/null)" || scan_rc=$?
+  local -a scan_args=()
+  if [ -n "$range" ]; then scan_args=(--range "$range"); else scan_args=(--staged); fi
+  scan_out="$(cd "$WT" && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE node "$scanner" "${scan_args[@]}" 2>/dev/null)" || scan_rc=$?
   local parsed="" parse_status="" files_json="[]" files_csv=""
   parsed="$(printf '%s' "$scan_out" | node -e '
     let raw = "";
@@ -9481,13 +9484,19 @@ run_wrapper_diff_secret_scan() {
     return 0
   fi
   WRAPPER_SECRET_REJECTED=1
+  local _where="staged diff" _verdict="commit refused"
+  if [ -n "$range" ]; then _where="committed range $range"; _verdict="agent commit contains a secret; do not push, worktree kept"; fi
   if [ "$scan_rc" -eq 1 ] && [ "$parse_status" = "hits" ]; then
     WRAPPER_SECRET_FILES_JSON="$files_json"
-    WRAPPER_SECRET_ERROR="secret_in_diff: secret detected in staged diff (${files_csv}); commit refused, worktree kept"
+    WRAPPER_SECRET_ERROR="secret_in_diff: secret detected in $_where (${files_csv}); $_verdict"
     return 1
   fi
   WRAPPER_SECRET_FILES_JSON="[]"
-  WRAPPER_SECRET_ERROR="secret_in_diff: diff secret scan could not verify staged diff (rc=${scan_rc}); commit refused (fail closed), worktree kept"
+  if [ -n "$range" ]; then
+    WRAPPER_SECRET_ERROR="secret_in_diff: diff secret scan could not verify $_where (rc=${scan_rc}); agent commit contains a secret; do not push, worktree kept"
+  else
+    WRAPPER_SECRET_ERROR="secret_in_diff: diff secret scan could not verify $_where (rc=${scan_rc}); commit refused (fail closed), worktree kept"
+  fi
   return 1
 }
 
@@ -10058,6 +10067,14 @@ classify_outcome() {
       fi
       HANDS_BOUNDARY_CODE="$_main_code"
     fi
+  elif [ "$HEAD_SHA" != "$DIFF_BASE_SHA" ] && [ "${WRAPPER_COMMITTED:-0}" -ne 1 ] \
+       && ! run_wrapper_diff_secret_scan "$DIFF_BASE_SHA..$HEAD_SHA"; then
+    # The agent committed by itself: its commits never passed the staged scan above,
+    # so scan the committed range here (canary exam cfb3f88d9a2d, 01M9K9EM79).
+    passive_capture "secret_in_diff"
+    OUTCOME_STATUS="secret_in_diff"
+    OUTCOME_COMMIT="$HEAD_SHA"; OUTCOME_FILES="$FILES"; OUTCOME_INS="$INS"; OUTCOME_DEL="$DEL"; OUTCOME_WT="$WT"
+    OUTCOME_ERR="$WRAPPER_SECRET_ERROR"; OUTCOME_EXIT=1
   elif [ "$HEAD_SHA" != "$DIFF_BASE_SHA" ] && ! run_hands_content_gate; then
     # --- a new commit exists and its CONTENT is unsafe or unverifiable: authoritative on
     # every committed round, dirty or not, exit code or not (review, 2026-09-13). Precedence:

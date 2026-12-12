@@ -861,3 +861,20 @@ test('transcriptRoot honours CLAUDE_CONFIG_DIR, override first', () => {
     keys.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; });
   }
 });
+
+test('eachJsonlRow reads rows that span the 1 MiB read chunk', () => {
+  const { eachJsonlRow } = require('./ar-friction.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'arf-big-'));
+  try {
+    const f = path.join(dir, 't.jsonl');
+    const big = 'x'.repeat(1536 * 1024);
+    fs.writeFileSync(f, `${JSON.stringify({ a: 1, big })}\nnot json\n${JSON.stringify({ a: 2 })}`);
+    const rows = [];
+    const bytes = eachJsonlRow(f, (r) => rows.push(r));
+    assert.deepStrictEqual(rows.map((r) => r.a), [1, 2]);
+    assert.strictEqual(rows[0].big.length, big.length);
+    assert.strictEqual(bytes, fs.statSync(f).size);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

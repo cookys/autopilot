@@ -28,18 +28,41 @@ function usage() {
   );
 }
 
-function readJsonl(file) {
-  const text = fs.readFileSync(file, 'utf8');
-  const rows = [];
-  for (const line of text.split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    try {
-      rows.push(JSON.parse(trimmed));
-    } catch {
-      /* skip a broken line; do not copy it into the excerpt */
+// Read a JSONL file line by line in 1 MiB chunks, so a transcript over node's ~512 MB string
+// limit still parses (hangar seat 2026-12-13: "Cannot create a string longer than 0x1fffffe8").
+function eachJsonlRow(file, onRow) {
+  const fd = fs.openSync(file, 'r');
+  const chunk = Buffer.alloc(1 << 20);
+  let bytes = 0;
+  let rest = Buffer.alloc(0);
+  const emit = (buf) => {
+    const trimmed = buf.toString('utf8').trim();
+    if (!trimmed) return;
+    try { onRow(JSON.parse(trimmed)); } catch { /* skip a broken line; do not copy it */ }
+  };
+  try {
+    for (;;) {
+      const n = fs.readSync(fd, chunk, 0, chunk.length, null);
+      if (n === 0) break;
+      bytes += n;
+      let buf = Buffer.concat([rest, chunk.subarray(0, n)]);
+      let nl;
+      while ((nl = buf.indexOf(10)) !== -1) {
+        emit(buf.subarray(0, nl));
+        buf = buf.subarray(nl + 1);
+      }
+      rest = Buffer.from(buf);
     }
+    emit(rest);
+  } finally {
+    fs.closeSync(fd);
   }
+  return bytes;
+}
+
+function readJsonl(file) {
+  const rows = [];
+  eachJsonlRow(file, (row) => rows.push(row));
   return rows;
 }
 
@@ -658,19 +681,9 @@ function generationForMember(member) {
 }
 
 function loadFile(file) {
-  const buf = fs.readFileSync(file);
-  const text = buf.toString('utf8');
   const rows = [];
-  for (const line of text.split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    try {
-      rows.push(JSON.parse(trimmed));
-    } catch {
-      /* skip a broken line */
-    }
-  }
-  return { rows, bytes: buf.length };
+  const bytes = eachJsonlRow(file, (row) => rows.push(row));
+  return { rows, bytes };
 }
 
 function flags(argv, name) {
@@ -920,4 +933,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { main, callModel, spawnCapture, findRepeat, transcriptRoot };
+module.exports = { main, callModel, spawnCapture, findRepeat, transcriptRoot, eachJsonlRow };

@@ -95,8 +95,11 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--now') opts.now = argv[++i];
-    else if (a === '--recur') opts.recur = argv[++i];
-    else if (a === '--date') opts.recurDate = argv[++i];
+    else if (a === '--recur' || a === '--date') {
+      const v = argv[++i];
+      if (v === undefined || v === '' || v.startsWith('-')) throw new Error(`${a} needs a value`);
+      if (a === '--recur') opts.recur = v; else opts.recurDate = v;
+    }
     else if (a.startsWith('-')) throw new Error(`unknown flag: ${a}`);
     else if (!opts.dir) opts.dir = a;
     else throw new Error(`unexpected argument: ${a}`);
@@ -201,7 +204,7 @@ function recurBack(dir, opts) {
   const actions = [`recur ${opts.id} <- ${path.relative(dir, found.file)} -> items.tsv (in-progress, [recurred:${opts.date}#${n}])`];
   if (!dryRun) {
     found.lines.splice(found.index, 1);
-    const body = found.lines.length > 0 ? joinLines(found.lines) : '';
+    const body = found.lines.length > 0 ? found.lines.join('\n') + '\n' : '';
     fs.writeFileSync(found.file, body, 'utf8');
     // Append safely even when items.tsv lacks a trailing newline.
     const existingItems = fs.readFileSync(itemsFile, 'utf8');

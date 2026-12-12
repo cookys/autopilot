@@ -312,3 +312,31 @@ test('mirror: platforms/codex/plugin copies of script and fixture are byte-ident
   const mirF = fs.readFileSync(MIRROR_FIXTURE);
   assert.ok(srcF.equals(mirF), 'mirror fixture must be an exact copy of scripts/fixtures/efficiency-archive-sample.tsv');
 });
+test('--recur from a month file that keeps other rows rewrites the leftovers (grok g1 #1)', () => {
+  const dir = tmpDir();
+  try {
+    writeItems(dir, []);
+    const a = row(ID_DONE, 'done', '通過 [verified:2026-11-01]');
+    const b = row(ID_OPEN, 'done', '通過 [verified:2026-11-02]');
+    fs.writeFileSync(path.join(dir, 'archive', '2026-11.tsv'), [a, b].map((c) => c.join('\t')).join('\n') + '\n', 'utf8');
+    const r = runCli(dir, ['--recur', ID_DONE, '--date', '2026-12-12']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(archiveFile(dir, '2026-11'), b.join('\t') + '\n');
+    const items = readItems(dir);
+    assert.equal(items.length, 1);
+    assert.match(items[0], /\[recurred:2026-12-12#1\]/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('--recur / --date without a value is a usage error and moves nothing (grok g1 #2)', () => {
+  const dir = tmpDir();
+  try {
+    const aged = row(ID_DONE, 'done', '通過 [verified:2026-11-01]');
+    writeItems(dir, [aged]);
+    for (const args of [['--recur'], ['--recur', ID_DONE, '--date'], ['--date', '--now', '2026-12-12T00:00:00Z']]) {
+      const r = runCli(dir, [...args]);
+      assert.notEqual(r.status, 0, `args ${args.join(' ')} must fail`);
+      assert.equal(readItems(dir).length, 1, `args ${args.join(' ')} must not sweep`);
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

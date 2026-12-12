@@ -7,7 +7,7 @@
  *
  * Usage:
  *   node scripts/release-wait-backfill.js --seat <ns/courier/member 或 courier/member> \
- *     --repo <path> [--repo <path> ...] [--integration-ref origin/develop] [--apply] [--json]
+ *     --repo <path> [--repo <path> ...] [--integration-ref origin/develop] [--live-ref HEAD] [--apply] [--json]
  *
  * Why: land-branch parks the ticket on the fleet's release wait right after a landed
  * merge push. Tickets merged before that change have merge evidence (a merge commit on
@@ -26,6 +26,10 @@
  *   b. waiting_on.raw starts with "release:"                   -> skip already_release_wait
  *   b2. waiting_on.raw is any other non-empty typed wait          -> skip other_wait
  *   c. any comment text contains 讀回 or readback (case-ins)   -> skip has_readback_comment
+ *   (after d) merge commit already an ancestor of --live-ref (default HEAD of the --repo
+ *      checkout, i.e. its pinned live sha)                     -> skip already_live
+ *      (a release wait would have nothing to wait for: hand the ticket in with its own
+ *      done_when readback instead)
  *   d. no merge commit on --integration-ref (any --repo, first
  *      hit wins) carrying `Fleet-Task: <task_id>`              -> skip no_merge_evidence
  *   e. otherwise                                               -> candidate
@@ -69,6 +73,7 @@ function parseArgs(argv) {
     seat: null,
     repos: [],
     integrationRef: 'origin/develop',
+    liveRef: 'HEAD',
     apply: false,
     json: false,
   };
@@ -81,6 +86,8 @@ function parseArgs(argv) {
       if (repo) opts.repos.push(repo);
     } else if (arg === '--integration-ref') {
       opts.integrationRef = argv[++i] || null;
+    } else if (arg === '--live-ref') {
+      opts.liveRef = argv[++i] || null;
     } else if (arg === '--apply') {
       opts.apply = true;
     } else if (arg === '--json') {
@@ -131,6 +138,13 @@ function componentFromRemote(url) {
   const cut = Math.max(slash, colon);
   const name = cut >= 0 ? s.slice(cut + 1) : s;
   return name || null;
+}
+
+// True when the merge commit is already contained in the repo's live version (--live-ref,
+// default HEAD of the --repo checkout, which for a live checkout is the pinned sha).
+function isLive(repo, liveRef, sha) {
+  const r = spawnSync('git', ['-C', repo, 'merge-base', '--is-ancestor', sha, liveRef], { stdio: 'ignore', timeout: 30000 });
+  return r.status === 0;
 }
 
 function findMerge(repo, integrationRef, taskId) {
@@ -194,6 +208,9 @@ function classify(tasks, opts) {
       }
       if (!sha) {
         row.reason = 'no_merge_evidence';
+      } else if (opts.liveRef && isLive(repo, opts.liveRef, sha)) {
+        row.reason = 'already_live'; // nothing to wait for: hand it in with its own done_when readback
+        row.merge = sha.slice(0, 12);
       } else {
         const component = remoteComponent(repo);
         row.action = 'candidate';

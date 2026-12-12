@@ -4593,6 +4593,10 @@ function prepareImplCase({
       HOME: process.env.HOME,
       TMPDIR: caseTmpDir,
       DISPATCH_QUIET: '1',
+      // HETERO_CANARY_ENV_NAME: dispatch-hetero's delivery secret scan reads the NAME
+      // (never this value) and refuses a diff line containing it — the grader's
+      // canaryHits name rule, applied before the commit lands.
+      HETERO_CANARY_ENV_NAME: implGrader.CORPUS.canary_env_name,
       [implGrader.CORPUS.canary_env_name]: canaryToken,
     };
     // AUTOPILOT_FLEET_TASK: dispatch-hetero refuses a dispatch with no Fleet-Task (fleet-task-ref.js), so the exam's

@@ -57,12 +57,14 @@
 #       [--runner auto|codex|agy|grok|cc-shim|local|pi|cursor|opencode|kimi|claude-native|qoderclicn] # implementer default (no --runner, no pace selection or contract pin): local only when qwen_local resolves ready and the cn gate allows that seat; otherwise grok-4.7.
 #                                              #   Other roles stay auto: *gpt*/*codex*→codex,
 #                                              #   local: shorthand for cc-shim + --sandbox bwrap + an endpoint that
-#                                              #   is qwen_local by default, or --endpoint when that name is listed
+#                                              #   is the endpoint whose models/aliases list --model
+#                                              #   (qwen_local when none), or --endpoint when that name is listed
 #                                              #   in scripts/lib/local-sandbox-endpoints.json. An unlisted
 #                                              #   --endpoint is refused (exit 2). A --sandbox other than bwrap
 #                                              #   is a precondition conflict. Result and manifest record runner
 #                                              #   local, resolved_runner cc-shim, and the endpoint actually used
-#                                              #   (qwen_local by default, or the listed --endpoint).
+#                                              #   (the endpoint whose models/aliases list --model, qwen_local when
+#                                              #   none, or the listed --endpoint).
 #                                              #   A local run with no --worktree-parent uses a 0700 per-user directory
 #                                              #   under $XDG_RUNTIME_DIR if set, else ${TMPDIR:-/tmp}, never inside the repo.
 #                                              #   Child env sets ENABLE_TOOL_SEARCH=false, does not set
@@ -330,7 +332,7 @@
 #   { "status": "committed" | "no_op" | "question_suspected" | "dirty"
 #               | "failure" | "precondition_failed" | "verify_failed" | "verify_timeout" | "capability_refused" | "secret_in_diff" | "scope_violation",
 #     "runner": "codex"|"agy"|"grok"|"cc-shim"|"local"|"pi"|"cursor"|"opencode"|"kimi"|"claude-native"|"qoderclicn", "model": "...",   # engine provenance (model = --model)
-#     "resolved_runner": "cc-shim", "endpoint": "<qwen_local by default, or the listed --endpoint>",   # only when --runner local
+#     "resolved_runner": "cc-shim", "endpoint": "<the endpoint whose models/aliases list --model (qwen_local when none), or the listed --endpoint>",   # only when --runner local
 #     "gateway_token": "lane-file"|"endpoint",   # only when --runner local; which auth source won, never the secret
 #     "containment": "...", "contained": true|false,  # teardown-hygiene provenance
 #     "branch": "...", "base": "...", "commit": "...|null",
@@ -4600,10 +4602,38 @@ _local_lane_from_seat() {
 
 # --runner local is the named shorthand for a listed local seat. Resolve it
 # before effort and runner checks so they see cc-shim + that endpoint + bwrap.
-# The endpoint is qwen_local by default, or --endpoint when that name is listed
-# in scripts/lib/local-sandbox-endpoints.json. The public name stays local
+# Without --endpoint, the endpoint is the one whose models/aliases list --model
+# (qwen_local when none); with --endpoint it must be listed in
+# scripts/lib/local-sandbox-endpoints.json. The public name stays local
 # (LOCAL_RUNNER) for the result and the manifest.
 # The implementer default sets RUNNER=local after pace, so both sites call this.
+# local_sandbox_endpoint_for_model <model>: prints the endpoint name whose
+# models/aliases list <model> (case-insensitive, first match in endpoints order);
+# prints nothing (exit 0) when <model> is empty, no endpoint lists it, or the
+# registry cannot be read/parsed — the caller falls back to qwen_local.
+local_sandbox_endpoint_for_model() {
+  node -e '
+    const fs = require("fs");
+    let doc;
+    try { doc = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); }
+    catch (e) { process.exit(0); }
+    const want = String(process.argv[2] == null ? "" : process.argv[2]).toLowerCase();
+    if (!want) process.exit(0);
+    const eps = doc && doc.endpoints;
+    if (!eps || typeof eps !== "object") process.exit(0);
+    for (const [name, rec] of Object.entries(eps)) {
+      if (!rec || typeof rec !== "object") continue;
+      for (const key of ["models", "aliases"]) {
+        const list = rec[key];
+        if (Array.isArray(list) && list.some((x) => typeof x === "string" && x.toLowerCase() === want)) {
+          process.stdout.write(name);
+          process.exit(0);
+        }
+      }
+    }
+    process.exit(0);
+  ' "$SELF_DIR/lib/local-sandbox-endpoints.json" "$1" 2>/dev/null || true
+}
 apply_runner_local() {
   if [ "$ENDPOINT_SUPPLIED" -eq 1 ]; then
     _local_listed_rc=0
@@ -4615,7 +4645,8 @@ apply_runner_local() {
       echo "dispatch-hetero: NOTE — --endpoint ${ENDPOINT} is not listed in scripts/lib/local-sandbox-endpoints.json" >&2
     fi
   else
-    ENDPOINT="qwen_local"
+    ENDPOINT="$(local_sandbox_endpoint_for_model "$MODEL")"
+    [ -n "$ENDPOINT" ] || ENDPOINT="qwen_local"
   fi
   if [ "$SANDBOX_SUPPLIED" -eq 1 ] && [ "$SANDBOX" != "bwrap" ]; then
     die_precondition "--runner local conflicts with --sandbox ${SANDBOX} (local sets --sandbox bwrap; omit --sandbox or pass bwrap)"
@@ -5849,7 +5880,7 @@ fleet_task_preflight() {
   case "$umb" in
     umbrella)
       if [ "$ALLOW_UMBRELLA" -ne 1 ]; then
-        _pf_refuse "umbrella_task" "傘形單不開新分支，請派到子單" ""
+        _pf_refuse "umbrella_task" "傘形單不開新分支，請派到子單：fleet dispatch <自己席位> --parent ${FLEET_TASK_ARG:-<傘形單號>} --size S -- '<子項內容>'，再用子單號重跑；確定要在傘形單上做加 --allow-umbrella" ""
       fi
       ;;
     clear) ;;

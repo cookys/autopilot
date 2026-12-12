@@ -34,6 +34,7 @@ function fleetJsonFile(sbx, tasks) {
 function last(out) {
   const lines = out.split('\n').filter(Boolean);
   assert.match(lines[0], /^S4 口徑：/);
+  assert.match(lines[1], /^S8 口徑：/);
   return lines[lines.length - 1] + '\n';
 }
 

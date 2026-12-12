@@ -26,7 +26,7 @@
  * State: --state <file>, default $HOME/.autopilot/state/convergence-readout.json,
  * storing {s4, s8, at}. Every run writes this run's numbers back, except a failed read.
  *
- * Output: line 1 is S4_RULE, line 2 "S4=<n>（上次 <m|無>） S8=<n>（上次 <m|無>）".
+ * Output: line 1 is S4_RULE, line 2 is S8_RULE, line 3 "S4=<n>（上次 <m|無>） S8=<n>（上次 <m|無>）".
  * Next to the state file: <state>.s4-ids.txt holds this run's S4 task ids (rewritten every run);
  * <state>.s4-baseline.txt is written once, on the first successful run, and never rewritten
  * (the frozen baseline list the moved-back == cancelled check is counted against).
@@ -81,6 +81,7 @@ function rowTexts(t) {
 }
 
 const S4_RULE = 'S4 口徑：未結、first_progress_at 空，且（母單 parent_task_id 為未結且標題含「計畫」或 plan 的單，或標題／留言有一行以「Plan: 」開頭且含「 Phase: 」）';
+const S8_RULE = 'S8 口徑：stage 為物件且 stage.stage 為 "merged"，而 next_step 空或缺（已合併、沒寫下一步）';
 const PLAN_TITLE = /計畫|plan/i;
 
 function parentOf(t) {
@@ -258,7 +259,7 @@ function run(opts = {}) {
     if (!fs.existsSync(base)) fs.writeFileSync(base, ids.join('\n') + (ids.length ? '\n' : ''));
   } catch { /* the id lists are side outputs; the counts still print */ }
   const exit = grew ? 0 : 1;
-  const text = `${S4_RULE}\nS4=${cur.s4}（上次 ${fmtPrev(prevS4)}） S8=${cur.s8}（上次 ${fmtPrev(prevS8)}）\n`;
+  const text = `${S4_RULE}\n${S8_RULE}\nS4=${cur.s4}（上次 ${fmtPrev(prevS4)}） S8=${cur.s8}（上次 ${fmtPrev(prevS8)}）\n`;
   return { exit, text, cur, prev };
 }
 
@@ -290,6 +291,6 @@ function main(argv) {
   return r.exit;
 }
 
-module.exports = { run, count, countS4, s4Ids, S4_RULE, countS8, hasMarker, isBlank, main, parseTasks, defaultStatePath };
+module.exports = { run, count, countS4, s4Ids, S4_RULE, S8_RULE, countS8, hasMarker, isBlank, main, parseTasks, defaultStatePath };
 
 if (require.main === module) process.exit(main(process.argv.slice(2)));

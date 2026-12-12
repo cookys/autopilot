@@ -34,10 +34,10 @@ dispatch-readback.sh --task <26碼ULID> [--repo <dir>] [--max-turns 6] [--timeou
 ```
 
 1. **引擎與守門（PM 改定 2026-12-13，ask a-2aa196c8）**：核對引擎預設 `gpt-6.1-terra`（codex runner），不限本機；必填 `--implementer-family <family>`，rail 拒絕與實作者同家的核對者（a3b 實作 → terra 核；terra 實作 → 本機 a3b 或 grok 核），違反 → `precondition_failed`。雲端核對者照既有邊界：prompt 只放單號與 rail 代跑的唯讀讀數中**欄位白名單**內的欄位（標題、狀態、done_when 文字、證據 ref、合併 sha），單內文、席位畫面、transcript、憑證值一律不進；欄位白名單外的內容只給單號，由模型以 §3.4 唯讀命令經 rail 代讀，rail 回餵前同樣過欄位白名單與 `data-class-policy.js check-lane`。本機核對者可收全文。
-2. **第一回合**：rail 先代跑固定讀數——`fleet task show <id> --json`、`fleet task done-when <id> show`——把輸出原文（截斷上限各自 32 KiB）內嵌進 prompt；模型用 `--tools ""`（全工具關，同 `dispatch-review.sh` cc-shim 臂的 READ-INTENT 降面），cwd 是 scratch 目錄，不建 worktree。
-3. **回合迴圈**：模型每回合回一份決策 JSON（schema `readback-decision/1`）：要更多唯讀命令（`requests[]`，argv 字串陣列）或給最終結論。白名單逐字比對（見下）；命中 → rail 代跑（`timeout 30 bash -c` 不經手；argv 直傳 exec 形式，免 shell 注入面），stdout/stderr/rc 回餵下一回合。白名單外 → `decision_rejected`：不執行、拒因回餵、該回合不算失敗。`--max-turns` 用盡或 deadline → 以「已得讀數＋未決項」強制收斂一回合。
+2. **第一回合**：rail 先代跑固定讀數——`fleet task show <id> --json`、`fleet task done-when <id> show`——本機核對者內嵌輸出原文（截斷上限各自 32 KiB）；雲端核對者只內嵌欄位投影（§3.1 欄位白名單：從 `--json` 取標題、狀態、done_when 文字、證據 ref、合併 sha，其餘欄位丟棄），之後每回合回餵的代跑結果也照同一投影，不回餵原文；模型用 `--tools ""`（全工具關，同 `dispatch-review.sh` cc-shim 臂的 READ-INTENT 降面），cwd 是 scratch 目錄，不建 worktree。
+3. **回合迴圈**：模型每回合回一份決策 JSON（schema `readback-decision/1`）：要更多唯讀命令（`requests[]`，argv 字串陣列）或給最終結論。白名單逐字比對（見下）；命中 → rail 代跑（`timeout 30 bash -c` 不經手；argv 直傳 exec 形式，免 shell 注入面），stdout/stderr/rc 回餵下一回合。白名單外 → `decision_rejected`：不執行、拒因回餵、該回合不算失敗。回合上限 N 含收斂回合：第 N 回合（或 deadline 前最後一次呼叫）就是收斂回合，prompt 明說只准出 `readback-verdict/1`；該回合即使回了 `requests[]` 也不執行，不合法 verdict → `status:no_verdict` 並附已得讀數。上限到了就停，不追加回合。
 4. **白名單（逐字，argv 前綴比對）**：`fleet task show <id> [--json]`、`fleet task done-when <id> show`、`git merge-base --is-ancestor <a> <b>`、`git log --oneline [-n N] <range>`、`git rev-parse <ref>`、讀版本檔（repo 相對路徑、唯讀、解析後不得跳脫 repo root）、`sha256sum <repo 相對路徑>`。git 命令以 `git -C <repo>` 固定目錄執行。名單外一律拒。任何會改主機狀態的命令（fleet 寫子命令、git 寫子命令、rm、curl…）不在名單，也不需要防——模型根本沒有工具。
-5. **收斂**：模型出 `readback-verdict/1`（§4 schema）。rail 驗證 schema；空／不可解析 → `status:no_verdict`（學 `dispatch-review.sh` 的 fail-closed：絕不預設「對得上」）。
+5. **收斂**：模型出 `readback-verdict/1`（§4 schema）。rail 驗證 schema；空／不可解析，或收斂回合仍未出合法 verdict → `status:no_verdict`（學 `dispatch-review.sh` 的 fail-closed：絕不預設「對得上」）。
 
 ## 4. 輸出 schema（固定 JSON，一個物件印 stdout）
 
@@ -73,7 +73,8 @@ stub：仿 `hooks/tests/dispatch-hetero-local-default.test.sh` 的假 `/v1/messa
 2. 白名單外：stub 要 `fleet task result <id> done "x"` → rc 非零、`rejected_requests[]` 有記錄且 stub 側 argv 記錄檔顯示**未執行**、拒因已回餵下一回合 prompt。
 3. 同家核對：`--implementer-family qwen` 配本機 a3b 核對者 → `precondition_failed`；雲端核對者的 prompt 不含欄位白名單外的單文（stub 記錄的請求內文比對）；被拒案例 stub server 收到 0 個請求。
 4. fail-closed：stub 回空 → `status:no_verdict`，絕不輸出 matches:true。
-5. 回合上限：stub 每回合都要命令 → `--max-turns 2` 後收斂回合發生、`turns:2`。
+5. 回合上限：stub 每回合都要命令 → `--max-turns 2`：第 1 回合的命令被代跑、第 2 回合（收斂回合）的命令不執行（argv 記錄檔只有 1 條）、輸出 `status:no_verdict`、`turns:2`。
+6. 雲端投影：雲端核對者的每個請求內文都不含 `--json` 原文中欄位白名單外的鍵（stub 記錄比對），本機核對者則含原文。
 
 **負對照**：(a) 拿掉同家守門或欄位白名單 → 案例 3 紅；(b) 拿掉白名單（任何 argv 都跑）→ 案例 2 紅；(c) 拿掉 verdict schema 驗證（直接印模型原文）→ 案例 4 紅。三條都要先看到紅再修到綠。
 

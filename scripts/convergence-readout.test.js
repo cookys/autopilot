@@ -209,3 +209,34 @@ test('S4 counts not-started children of an open plan umbrella; writes ids and a 
   assert.strictEqual(fs.readFileSync(`${sbx.state}.s4-ids.txt`, 'utf8'), 'K1\n');
   assert.strictEqual(fs.readFileSync(`${sbx.state}.s4-baseline.txt`, 'utf8'), 'K1\nK2\n');
 });
+
+test('G1 counts failed exams and unqualified formal implementer manifests without writing state', () => {
+  const sbx = sandbox('g1');
+  const runs = path.join(sbx.dir, 'runs');
+  fs.mkdirSync(runs);
+  const qualified = path.join(sbx.dir, 'qualified.json');
+  fs.writeFileSync(qualified, JSON.stringify([
+    { runner: 'good', model: 'm', role: 'implementer', status: 'qualified' },
+    { runner: 'bad', model: 'm', role: 'implementer', status: 'failed' },
+    { runner: 'other', model: 'm', role: 'reviewer', status: 'failed' },
+  ]));
+  for (const [name, row] of Object.entries({
+    a: { role: 'implementer', runner: 'good', model: 'm' },
+    b: { kind: 'implementer', runner: 'bad', model: 'm' },
+    c: { role: 'reviewer', runner: 'bad', model: 'm' },
+  })) fs.writeFileSync(path.join(runs, `${name}.manifest.json`), JSON.stringify(row));
+  const r = run(sbx, ['--runs-dir', runs, '--qualified-file', qualified]);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.match(r.stdout, /正式路徑資格測試失敗數：1/);
+  assert.match(r.stdout, /未合格引擎正式派工數：1/);
+  assert.ok(!fs.existsSync(sbx.state));
+});
+
+test('G1 refuses missing or malformed inputs instead of reporting zero', () => {
+  const sbx = sandbox('g1-invalid');
+  const file = path.join(sbx.dir, 'bad.json');
+  fs.writeFileSync(file, '{}');
+  const r = run(sbx, ['--runs-dir', sbx.dir, '--qualified-file', file]);
+  assert.notStrictEqual(r.status, 0);
+  assert.doesNotMatch(r.stdout, /正式路徑資格測試失敗數：0/);
+});

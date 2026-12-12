@@ -6,7 +6,8 @@
 //
 // Reads skill_usage/1 and dispatch_usage/1 rows (via usage-count.js collect: local state dir plus each --dir, the
 // bundles dispatch-usage-push.sh sends) and hook-log*.jsonl from the same dirs (decision "block" rows, plain hook-log
-// rows only; guard-stats is not read, it is millions of lines). Sections: last 24 h and last 7 days.
+// rows only; guard-stats is not read, it is millions of lines). With no --dir at all, every host subdirectory of the
+// default usage inbox (usage-inbox-pull.js: <state dir>/usage-inbox/<host>/) is added automatically. Sections: last 24 h and last 7 days.
 // Top three lines are fixed: 1 most blocked hooks, 2 skills never called, 3 three costliest skills (estimated load tokens).
 // Skill calls count Skill-tool rows plus dispatch rows whose subagent_type names the skill (agent), once per run_id.
 // Load tokens are an ESTIMATE: bytes of skills/<name>/SKILL.md / 4 * calls. Missing data is written "無資料", never invented.
@@ -210,7 +211,13 @@ function main(argv, env) {
   let o;
   try { o = parseArgs(argv); } catch (e) { process.stderr.write(`usage-daily-report: ${e.message}\n`); return 2; }
   const now = /^\d+$/.test(String(env.USAGE_REPORT_NOW || '')) ? Number(env.USAGE_REPORT_NOW) : Date.now();
-  const dirs = [...new Set([stateDir(env), ...o.dirs])];
+  const inbox = path.join(stateDir(env), 'usage-inbox');
+  // No --dir at all: read the usage-inbox-pull inbox (one subdirectory per host) as well.
+  let inboxDirs = [];
+  if (o.dirs.length === 0) {
+    try { inboxDirs = fs.readdirSync(inbox).map((n) => path.join(inbox, n)).filter((d) => fs.statSync(d).isDirectory()); } catch (_) { /* no inbox yet */ }
+  }
+  const dirs = [...new Set([stateDir(env), ...o.dirs, ...inboxDirs])];
   const rep = build(dirs, o.skillsDir, now);
   process.stdout.write(o.json ? `${JSON.stringify(rep)}\n` : renderText(rep));
   return 0;

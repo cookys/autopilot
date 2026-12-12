@@ -26,6 +26,7 @@ function fakeFleet(dir) {
     'set -euo pipefail',
     'cmd=${1:-}',
     'if [ "$cmd" = recent ]; then',
+    '  prev=""; for a in "$@"; do if [ "$prev" = --limit ] && [ "$a" -gt 50 ]; then echo "--limit must be an integer 1-50, got \'$a\'" >&2; exit 64; fi; prev="$a"; done',
     '  echo "warning: token cache is cold"',
     '  cat <<\'JSON\'',
     JSON.stringify([
@@ -106,6 +107,13 @@ test('first pull: fetched=2, files land under inbox/<host>/, bad_host skipped, c
   const dir = mk();
   const r = pull([], dir);
   assertFirstPull(r, path.join(dir, 'state', 'usage-inbox'));
+});
+
+test('--limit above 50 is capped to fleet recent\'s maximum, not exit 64', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-inbox-pull-'));
+  const r = pull(['--limit', '200'], dir);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.match(r.stdout.trim().split('\n').at(-1), /^summary fetched=2 /);
 });
 
 test('second pull: fetched=0 exists=2, fetch not called again', () => {

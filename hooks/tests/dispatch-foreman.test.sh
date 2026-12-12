@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 export AUTOPILOT_KIMI_LOCAL_ALLOW=1  # Test-only: this suite uses fake Kimi binaries.
 export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests carry no Size/Role/Scope
+export AUTOPILOT_FOREMAN_ALLOW_KIMI=1  # 01M9K9EM79: kimi foreman gate — this suite tests the kimi rail under the fleet/autopilot exception
 # dispatch-foreman.test.sh — the non-Claude foreman rail (Shape B), every rail-owned
 # enforcement from docs/plans/_archive/2026/09/2026-09-13-foreman-rail-b-build.md pinned against a PATH-stubbed
 # `kimi` (no network, no live LLM). The stub is driven ONLY through KIMI_* variables, which
@@ -92,25 +93,25 @@ run_foreman() {
   OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" SECRET_TOKEN=leak-me \
     KIMI_STUB_MODE="$mode" KIMI_STUB_DIR="$SD" KIMI_STUB_REPORT_DIR="$RD" KIMI_STUB_SCRIPT="${STUB_SCRIPT:-}" \
     KIMI_STUB_CONTINUE_MODE="${CONTINUE_MODE:-}" \
-    bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --run-id "$rid" --run-dir "$RD" --poll 0.2 "$@" 2>"$TEST_TMP/stderr.$N")"
+    bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model kimi-code/k3 --run-id "$rid" --run-dir "$RD" --poll 0.2 "$@" 2>"$TEST_TMP/stderr.$N")"
   RC=$?
 }
 field() { printf '%s' "$1" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);const v=j[process.argv[1]];process.stdout.write(v===undefined?"<undef>":(typeof v==="object"?JSON.stringify(v):String(v)));})' "$2"; }
 
 # ======================================================================= 1 preconditions
-OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --plan-file "$PLAN" 2>/dev/null)"; RC=$?
+OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --plan-file "$PLAN" --model kimi-code/k3 2>/dev/null)"; RC=$?
 assert_eq "$RC" "2" "1: missing brief → 2"
 assert_contains "$OUT" '"status":"precondition_failed"' "1: precondition status"
-OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --bogus 2>/dev/null)"; RC=$?
+OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model kimi-code/k3 --bogus 2>/dev/null)"; RC=$?
 assert_eq "$RC" "2" "1: unknown arg → 2"
-OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --tool-cap 0 --run-dir "$RUNS/pc1" 2>/dev/null)"; RC=$?
+OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model kimi-code/k3 --tool-cap 0 --run-dir "$RUNS/pc1" 2>/dev/null)"; RC=$?
 assert_eq "$RC" "2" "1: --tool-cap 0 → 2"
-OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --env-passthrough 'BAD-NAME' --run-dir "$RUNS/pc2" 2>/dev/null)"; RC=$?
+OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model kimi-code/k3 --env-passthrough 'BAD-NAME' --run-dir "$RUNS/pc2" 2>/dev/null)"; RC=$?
 assert_eq "$RC" "2" "1: bad passthrough name → 2"
-OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --kimi-bin /nonexistent/kimi --run-dir "$RUNS/pc3" 2>/dev/null)"; RC=$?
+OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model kimi-code/k3 --kimi-bin /nonexistent/kimi --run-dir "$RUNS/pc3" 2>/dev/null)"; RC=$?
 assert_eq "$RC" "2" "1: missing kimi → 2"
 assert_contains "$OUT" 'kimi binary not found' "1: missing kimi named"
-OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --resume --run-dir "$RUNS/nope" --answer-file "$PLAN" 2>/dev/null)"; RC=$?
+OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --resume --run-dir "$RUNS/nope" --answer-file "$PLAN" --model kimi-code/k3 2>/dev/null)"; RC=$?
 assert_eq "$RC" "2" "1: resume of a non-run-dir → 2"
 assert_eq "$(git -C "$SBX" worktree list --porcelain | grep -c '^worktree .*/foreman-')" "0" "1: preconditions created no worktree"
 
@@ -167,7 +168,7 @@ run_foreman complete r2nl --verify-cmd "$NL_CMD"
 assert_eq "$RC" "0" "2f: --verify-cmd with a newline still completes"
 assert_contains "$(cat "$RD/protocol.md")" "--verify-cmd ${NL_QUOTED}" "2f: newline verify-cmd lands in protocol.md verbatim"
 assert_not_contains "$(cat "$RD/protocol.md")" "__VERIFY_FORWARD_SLOT__" "2f: newline verify-cmd still replaces the slot"
-OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --verify-cmd true --no-verify-tip --run-dir "$RUNS/pcv" 2>/dev/null)"; RC=$?
+OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model kimi-code/k3 --verify-cmd true --no-verify-tip --run-dir "$RUNS/pcv" 2>/dev/null)"; RC=$?
 assert_eq "$RC" "2" "2d: --verify-cmd with --no-verify-tip is a precondition"
 assert_contains "$OUT" "mutually exclusive" "2d: names the mutual exclusion"
 # argv: -m model, -p under 1 KB, stream-json
@@ -193,7 +194,7 @@ assert_eq "$(git -C "$SBX" rev-parse foreman/r2)" "$BASE" "2: foreman branch exi
 # passthrough value actually arrives when set
 N=$((N+1)); SD="$TEST_TMP/stub.$N"; mkdir -p "$SD"; RD="$RUNS/r2b"
 OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" PASS_ME=yes KIMI_STUB_MODE=complete KIMI_STUB_DIR="$SD" KIMI_STUB_REPORT_DIR="$RD" \
-  bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --run-id r2b --run-dir "$RD" --poll 0.2 --env-passthrough PASS_ME 2>/dev/null)"
+  bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model kimi-code/k3 --run-id r2b --run-dir "$RD" --poll 0.2 --env-passthrough PASS_ME 2>/dev/null)"
 assert_contains "$(cat "$SD/env.0")" "PASS_ME=yes" "2: passthrough value delivered"
 
 # ======================================================================= 3 tool cap
@@ -244,7 +245,7 @@ assert_contains "$(cat "$WT5/.autopilot-worktree")" 'retention=inspect' "5: R1 k
 echo "unit-1 first" > "$TEST_TMP/answer.md"
 SD5="$SD"
 OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" KIMI_STUB_MODE=escalate KIMI_STUB_CONTINUE_MODE=complete KIMI_STUB_DIR="$SD5" KIMI_STUB_REPORT_DIR="$RD" \
-  bash "$SCRIPT" --resume --run-dir "$RD" --answer-file "$TEST_TMP/answer.md" --poll 0.2 2>"$TEST_TMP/stderr.resume")"; RC=$?
+  bash "$SCRIPT" --resume --run-dir "$RD" --answer-file "$TEST_TMP/answer.md" --poll 0.2 --model kimi-code/k3 2>"$TEST_TMP/stderr.resume")"; RC=$?
 assert_eq "$RC" "0" "5: resume → exit 0"
 assert_eq "$(field "$OUT" status)" "completed" "5: resumed run completed"
 assert_contains "$(cat "$SD5/argv.1")" "-c" "5: resume continues the session"
@@ -382,10 +383,10 @@ ENV13B="$(cat "$SD/env.0")"
 assert_contains "$ENV13B" "AUTOPILOT_DISPATCH_SIBLING_REF_PREFIX=refs/heads/foreman/:refs/heads/hands/r13b/" "13: FOREMAN_ENV joins the operator's --sibling-ref-prefix WITH this run's own hands namespace (':' join)"
 
 # argument validation mirrors dispatch-hetero.sh's own (shared validators in the lib).
-OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --run-id r13d --run-dir "$RUNS/r13d" --sibling-ref-prefix refs/heads/ 2>/dev/null)"; RC=$?
+OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model kimi-code/k3 --run-id r13d --run-dir "$RUNS/r13d" --sibling-ref-prefix refs/heads/ 2>/dev/null)"; RC=$?
 assert_eq "$RC" "2" "13: --sibling-ref-prefix refs/heads/ is refused"
 assert_contains "$OUT" 'sibling-ref-prefix' "13: …naming the flag"
-OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --run-id r13e --run-dir "$RUNS/r13e" --sibling-path-prefix /abs 2>/dev/null)"; RC=$?
+OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model kimi-code/k3 --run-id r13e --run-dir "$RUNS/r13e" --sibling-path-prefix /abs 2>/dev/null)"; RC=$?
 assert_eq "$RC" "2" "13: --sibling-path-prefix /abs (not checkout-relative) is refused"
 assert_contains "$OUT" 'sibling-path-prefix' "13: …naming the flag"
 
@@ -394,7 +395,7 @@ assert_contains "$OUT" 'sibling-path-prefix' "13: …naming the flag"
 # The intent record written BEFORE the add makes it discoverable, to the JS inventory too.
 INTENT_DIR="$SBX/.git/autopilot-worktree-creation"
 OUT="$(cd "$SBX" && FOREMAN_TEST_CRASH_AFTER_ADD=1 AUTOPILOT_WORKTREE_ROOT_RUN_ID=root14 PATH="$STUBDIR:$PATH" \
-  bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --run-id r14 --run-dir "$RUNS/r14" 2>/dev/null)"; RC=$?
+  bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model kimi-code/k3 --run-id r14 --run-dir "$RUNS/r14" 2>/dev/null)"; RC=$?
 assert_eq "$(ls "$INTENT_DIR"/r14.*.json 2>/dev/null | wc -l | tr -d ' ')" "1" "14: a crash after the add leaves its creation-intent record"
 REC="$(ls "$INTENT_DIR"/r14.*.json | head -1)"
 assert_eq "$(node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write([j.schema,j.root_run_id,j.run_id,j.loop_id,/^foreman\//.test(j.branch)||j.branch,j.base_sha,require("fs").existsSync(j.planned_path)].join("|"))' "$REC")" \
@@ -430,11 +431,28 @@ git -C "$SBX" worktree prune >/dev/null 2>&1 || true
 # A nearly full disk refuses BEFORE any worktree, branch or creation record (precondition, exit 2).
 printf '{"free_pct":1}\n' > "$TEST_TMP/dg-statfs.json"
 WT_BEFORE="$(git -C "$SBX" worktree list --porcelain | grep -c '^worktree ')"
-AUTOPILOT_DISK_GUARD_FAKE_STATFS="$TEST_TMP/dg-statfs.json" run_foreman complete rdisk --model kimi-code/k3
+AUTOPILOT_DISK_GUARD_FAKE_STATFS="$TEST_TMP/dg-statfs.json" run_foreman complete rdisk
 assert_eq "$RC" "2" "disk guard: low free space → precondition exit 2"
 assert_eq "$(field "$OUT" status)" "precondition_failed" "disk guard: status precondition_failed"
 assert_contains "$OUT" "disk-guard: refused" "disk guard: reason names the guard"
 assert_eq "$(git -C "$SBX" worktree list --porcelain | grep -c '^worktree ')" "$WT_BEFORE" "disk guard: no worktree created"
 assert_eq "$(git -C "$SBX" branch --list '*rdisk*' | wc -l | tr -d ' ')" "0" "disk guard: no branch created"
+
+# ======================================================================= 15 --model gate (01M9K9EM79)
+# The foreman is grok 4.7 low by rule; this rail only drives the kimi CLI, and kimi is
+# selectable only under the fleet/autopilot exception (AUTOPILOT_FOREMAN_ALLOW_KIMI=1).
+# Negative control: each violation exits 2 with the exact contract line on stderr.
+OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" 2>"$TEST_TMP/gate1.err")"; RC=$?
+assert_eq "$RC" "2" "15: missing --model → 2"
+assert_contains "$(cat "$TEST_TMP/gate1.err")" 'dispatch-foreman: --model required; foreman is grok 4.7 low by rule (kimi only under the fleet/autopilot exception: AUTOPILOT_FOREMAN_ALLOW_KIMI=1)' "15: missing --model names the rule and the exception"
+OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" env -u AUTOPILOT_FOREMAN_ALLOW_KIMI bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model kimi-code/k3 2>"$TEST_TMP/gate2.err")"; RC=$?
+assert_eq "$RC" "2" "15: --model kimi-* without AUTOPILOT_FOREMAN_ALLOW_KIMI=1 → 2"
+assert_contains "$(cat "$TEST_TMP/gate2.err")" 'dispatch-foreman: --model required; foreman is grok 4.7 low by rule (kimi only under the fleet/autopilot exception: AUTOPILOT_FOREMAN_ALLOW_KIMI=1)' "15: kimi without the exception names the same rule line"
+OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model grok-4.7 2>"$TEST_TMP/gate3.err")"; RC=$?
+assert_eq "$RC" "2" "15: --model grok-4.7 (not kimi) → 2"
+assert_contains "$(cat "$TEST_TMP/gate3.err")" 'only the kimi foreman' "15: non-kimi model names the kimi-only rail"
+assert_contains "$(cat "$TEST_TMP/gate3.err")" 'dispatch-foreman: only the kimi foreman is implemented; for a grok foreman run the main line as foreman with dispatch-hetero.sh (see ticket 01M9K9EM79)' "15: non-kimi model names the grok alternative and the ticket"
+# the gate refuses before any worktree or git action
+assert_eq "$(git -C "$SBX" worktree list --porcelain | grep -c '^worktree .*/foreman-')" "0" "15: the gate created no foreman worktree"
 
 finalize_test

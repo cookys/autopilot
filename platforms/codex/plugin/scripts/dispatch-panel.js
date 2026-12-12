@@ -669,10 +669,11 @@ function extractSeatOutput(stdoutBuf) {
   return { envelopeOk: true, bytesBuf: stdoutBuf };
 }
 
-function spawnWaitResults(waitBin, resultsDir, expectKeys, timeoutSecs) {
+function spawnWaitResults(waitBin, resultsDir, expectKeys, timeoutSecs, ack = false) {
   return new Promise((resolve, reject) => {
     const args = [waitBin, '--results-dir', resultsDir, '--timeout', String(timeoutSecs), '--poll', '0.1', '--json'];
     for (const k of expectKeys) args.push('--expect', k);
+    if (ack) args.push('--ack');
     const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
     const chunks = [];
     const errChunks = [];
@@ -732,8 +733,8 @@ async function runPanel(opts, outDir, promptPath) {
   process.once('SIGTERM', onSig);
 
   try {
-    resultsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatch-panel-res-'));
-    tempDirs.add(resultsDir);
+    resultsDir = path.join(outDir, `${runId}.results`);
+    fs.mkdirSync(resultsDir, { mode: 0o700 });
     fs.chmodSync(resultsDir, 0o700);
     const resolvedSeats = opts.seats.map((s) => {
       const seatCwd = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatch-panel-cwd-'));
@@ -904,6 +905,9 @@ async function runPanel(opts, outDir, promptPath) {
       return JSON.parse(fs.readFileSync(rf, 'utf8'));
     });
 
+    const readKeys = seatMeta.filter(m => !m.barred && !missingSet.has(m.expectKey)).map(m => m.expectKey);
+    if (readKeys.length) await spawnWaitResults(waitBin, resultsDir, readKeys, 0, true);
+
     const complete = Boolean(waitResult.complete);
     const panelDoc = {
       schema: 'autopilot.panel/1',
@@ -923,7 +927,6 @@ async function runPanel(opts, outDir, promptPath) {
     process.removeListener('SIGINT', onSig);
     process.removeListener('SIGTERM', onSig);
     cleanup();
-    if (resultsDir) fs.rmSync(resultsDir, { recursive: true, force: true });
   }
 }
 

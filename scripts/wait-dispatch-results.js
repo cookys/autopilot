@@ -10,13 +10,14 @@
 //   <ledger>.results/<run_id>.<stage>.exit          — the worker's exit code, written LAST,
 //   <ledger>.results/<run_id>.<stage>.result.json   — the durable result
 // atomically (tmp + rename). An explicit --ack records the caller’s acknowledgement.
-// The overdue_unacknowledged count covers only the requested keys, using exit-file mtime.
+// The overdue_unacknowledged count covers only the requested keys, using result-file mtime.
 // --ack requires the result file and binds the receipt to its SHA-256 content.
 //
 // USAGE:
 //   wait-dispatch-results.js --ledger <path> --expect <run_id>.<stage> [--expect …]
 //                            [--timeout <secs>] [--poll <secs>] [--json]
 //   --results-dir <dir>   use an explicit results dir instead of "<ledger>.results"
+//   --readout             report all results without writing acknowledgements
 //
 // OUTPUT (stdout, one JSON object):
 //   { "complete": bool, "results_dir": "…", "waited_secs": n,
@@ -52,12 +53,14 @@ function parseArgs(argv) {
     else if (k === '--timeout') out.timeout = Number(need());
     else if (k === '--poll') out.poll = Number(need());
     else if (k === '--ack') out.ack = true;
+    else if (k === '--readout') out.readout = true;
     else if (k === '--json') { /* default; accepted for symmetry with the other rails */ }
     else if (k === '--help' || k === '-h') { process.stdout.write(fs.readFileSync(__filename, 'utf8').split('\n').filter(l => l.startsWith('//')).join('\n') + '\n'); process.exit(0); }
     else usage(`unknown argument: ${k}`);
   }
   if (!out.ledger && !out.resultsDir) usage('--ledger <path> (or --results-dir <dir>) is required');
-  if (out.expect.length === 0) usage('at least one --expect <run_id>.<stage> is required');
+  if (!out.readout && out.expect.length === 0) usage('at least one --expect <run_id>.<stage> is required');
+  if (out.readout && (out.ack || out.expect.length)) usage('--readout cannot be combined with --ack or --expect');
   for (const e of out.expect) {
     if (!/^[A-Za-z0-9._-]+\.[A-Za-z0-9_-]+$/.test(e) || e.includes('/') || e.includes('..')) usage(`--expect must be <run_id>.<stage> (got: ${e})`);
   }
@@ -92,6 +95,23 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const started = Date.now();
+  if (opts.readout) {
+    const files = fs.readdirSync(opts.resultsDir).filter(f => f.endsWith('.result.json'));
+    let overdue = 0;
+    for (const file of files) {
+      const key = file.slice(0, -'.result.json'.length);
+      const result = path.join(opts.resultsDir, file);
+      const digest = crypto.createHash('sha256').update(fs.readFileSync(result)).digest('hex');
+      let valid = false;
+      try {
+        const ack = JSON.parse(fs.readFileSync(path.join(opts.resultsDir, `${key}.ack.json`), 'utf8'));
+        valid = ack.key === key && ack.sha256 === digest && Number.isFinite(Date.parse(ack.acknowledged_at));
+      } catch (e) { if (e.code && e.code !== 'ENOENT') throw e; }
+      if (!valid && Date.now() - fs.statSync(result).mtimeMs > 600000) overdue++;
+    }
+    process.stdout.write(`G2 overdue_unacknowledged=${overdue} 總數=${files.length}\n`);
+    return;
+  }
   let snap = snapshot(opts.resultsDir, opts.expect);
   while (snap.missing.length > 0 && (Date.now() - started) / 1000 < opts.timeout) {
     const remaining = opts.timeout - (Date.now() - started) / 1000;
@@ -113,7 +133,7 @@ async function main() {
       const ack = JSON.parse(fs.readFileSync(ackFile, 'utf8'));
       acknowledged = !!digest && ack.key === item.key && ack.sha256 === digest && Number.isFinite(Date.parse(ack.acknowledged_at));
     } catch (e) { if (e.code && e.code !== 'ENOENT') throw e; }
-    if (!acknowledged && Date.now() - fs.statSync(item.exit_file).mtimeMs > 600000) overdue++;
+    if (!acknowledged && digest && Date.now() - fs.statSync(item.result_file).mtimeMs > 600000) overdue++;
   }
   process.stdout.write(JSON.stringify({
     complete,

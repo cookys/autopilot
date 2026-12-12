@@ -1332,6 +1332,10 @@ if [[ -n "$ENDPOINT" ]]; then
   # Readiness = the resolver's EXIT CODE (0=ready), not a stdout grep (spoofable by
   # attacker-controlled field content); exit code is the authoritative fail-closed signal (gpt-5.5 R5).
   _ep_json="$("$(cd "$(dirname "$0")" && pwd)/resolve-endpoint.sh" "$ENDPOINT" 2>/dev/null)"; _ep_rc=$?
+  if [[ "$RUNNER" = "cc-shim" && "$_ep_json" == *'"token_present":false,'* ]]; then
+    . "$_AUTHOR_SELF_DIR/lib/local-sandbox-endpoint.sh"
+    local_sandbox_endpoint_no_token "$ENDPOINT" || die_precondition "endpoint $ENDPOINT 在這個帳號沒有權杖（token_present=false），不是模型名問題；請向 hangar 申請該端點權杖"
+  fi
   [ "$_ep_rc" -eq 0 ] || die_precondition "--endpoint '$ENDPOINT' not ready: $(printf '%s' "$_ep_json" | sed -n 's/.*\("missing":\[[^]]*\]\).*/\1/p')"
   EP_URL="$(printf '%s' "$_ep_json" | sed -n 's/.*"base_url":"\([^"]*\)".*/\1/p')"
   EP_TOKEN_ENV="$(printf '%s' "$_ep_json" | sed -n 's/.*"token_env":"\([^"]*\)".*/\1/p')"

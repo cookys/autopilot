@@ -60,7 +60,7 @@ Shared Cursor/Kimi broker transport and clone rail use the cursor-named helpers;
 `lib/finding-class.js` `lib/exclude-allowlist.js` `lib/seat-id-guard.js` `lib/raw-log-path.js` `review-ledger-archive.js` `lib/review-ledger-copy.js` `lib/review-ledger-tar.js` `evidence-pack.js` `evidence-pack.test.js` `lib/high-risk-paths.json`
 
 **Verification & review synthesis (cont.)** — `lib/plan-convergence.js` `fleet-tools-regress.js` `fleet-tools-regress.test.js` `review-jury.js` `render-fleet-inventory.js` `rule-effect-check.js` `post-merge-suite.sh` `lib/big-tmp.js` `big-tmp.test.js` `gate-receipt.js` `gate-receipt.test.js` `nightly-suites.sh` `gate-time-watch.js` `gate-time-watch.test.js` `gate-deny-summary.js` `gate-deny-summary.test.js`
-`replay-stop-guard.js` `reply-precheck.js` `check-unmerged-ship.js` `lesson-lint.js` `lesson-lint.test.js` `check-tip-verify-default.sh` `lib/tip-verify-repo-default.js` `lib/tip-verify-grace.json`
+`replay-stop-guard.js` `reply-precheck.js` `check-unmerged-ship.js` `lesson-lint.js` `lesson-lint.test.js` `check-tip-verify-default.sh` `lib/tip-verify-repo-default.js` `lib/tip-verify-grace.json` `efficiency-items-verify.js` `efficiency-items-verify.test.js`
 
 **Task tree & risk** — `tree.js` `risk-counter.js` `brain-tier-report.js` `check-batch-overlap.js` `hook-harness-matrix.js` `lib/chain-command.js` `hookq-parity.sh`
 

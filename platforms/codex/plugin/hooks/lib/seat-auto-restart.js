@@ -49,7 +49,31 @@ function boundaryDecision(config, contextTokens) {
   return contextTokens >= min ? { clear: true, reason: 'at-boundary' } : { clear: false, reason: 'below-min' };
 }
 
-function dispatch({ tier, state, stateDir, config, env = process.env, sid, action, memberGate } = {}) {
+// Count distinct live task ids from the Stop payload and the session's agent stamps.
+function hasRunningBackgroundWork(payload, sid, env = process.env) {
+  const ids = new Set();
+  const done = new Set(['completed', 'failed', 'killed', 'stopped', 'cancelled', 'error']);
+  for (const row of (Array.isArray(payload && payload.background_tasks) ? payload.background_tasks : [])) {
+    if (row && row.id && !done.has(String(row.status || '').toLowerCase())) ids.add(String(row.id));
+  }
+  if (sid) {
+    try {
+      const { resolveLiveDir, sanitizeSessionId } = require('../../scripts/lib/live-state-dir.js');
+      const base = env.AUTOPILOT_LIVE_DIR || resolveLiveDir().base;
+      const dir = path.join(base, 'agents', sanitizeSessionId(sid));
+      for (const file of fs.readdirSync(dir)) {
+        if (!file.endsWith('.json')) continue;
+        try {
+          const row = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+          if (row.session_id === sid && row.agent_id && !row.ended_at) ids.add(String(row.agent_id));
+        } catch { /* ignore unreadable stamp */ }
+      }
+    } catch { /* no session stamps */ }
+  }
+  return ids.size;
+}
+
+function dispatch({ tier, state, stateDir, config, env = process.env, sid, action, memberGate, payload } = {}) {
   try {
     if (!config || config.autoRestart !== true) return remember(state, tier, action, { outcome: 'disabled' });
     const ft = require('../../scripts/lib/fleet-task.js');
@@ -74,6 +98,8 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
       const lastFail = Math.max(failAge(failStamp), legacy !== member ? failAge(path.join(stateDir, `autorestart-${legacy}.fail`)) : 0);
       if (lastFail && Date.now() - lastFail < FAIL_BACKOFF_MS) return remember(state, tier, action, { outcome: 'skip-backoff' });
     } catch { /* no recent failure */ }
+    const count = hasRunningBackgroundWork(payload, sid, env);
+    if (count) return remember(state, tier, action, { outcome: 'deferred', deferred: true, reason: 'background_work', count });
     const fp = fingerprintPath(stateDir, sid);
     const args = action === 'restart'
       ? ['seat', 'restart', '--member', addr, '--mode', 'fresh', '--source', 'hook', '--reason', `autopilot context-land-gate ${tier}`]
@@ -114,4 +140,4 @@ function requestAtBoundary(opts = {}) {
   return dispatch({ ...opts, tier: 'boundary', action: 'clear', memberGate: (m) => (seatIncluded(opts.config, m) ? null : 'skip-not-included') });
 }
 
-module.exports = { requestFreshRestart, requestAfterHandoff, requestAtBoundary, boundaryDecision, seatIncluded, memberOf, COOLDOWN_MS };
+module.exports = { hasRunningBackgroundWork, requestFreshRestart, requestAfterHandoff, requestAtBoundary, boundaryDecision, seatIncluded, memberOf, COOLDOWN_MS };

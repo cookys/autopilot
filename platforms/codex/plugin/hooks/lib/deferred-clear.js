@@ -103,6 +103,11 @@ function round(ctx) {
     const ar = requestAfterHandoff({ tier: pending[0] || tier, sid, state: cur, stateDir, config: cfg });
     beat(stateFile);
     const retry = ar && (ar.outcome === 'failed' || ar.outcome === 'error' || ar.outcome === 'skip-backoff');
+    if (ar && ar.outcome === 'deferred') {
+      delete cur.clearDefer;
+      fs.writeFileSync(stateFile, JSON.stringify(cur));
+      return true; // leave the fire open for the next Stop
+    }
     cur.clearDefer.forcedBy = d.reason;
     cur.clearDefer.forcedAt = Date.now();
     if (!retry) {

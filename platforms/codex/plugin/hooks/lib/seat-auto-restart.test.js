@@ -193,3 +193,44 @@ test('N5: a pre-upgrade stamp keyed with the @suffix still holds the cooldown; n
     fs.rmSync(fleet.dir, { recursive: true, force: true });
   }
 });
+
+test('background work defers the request without cooldown and retries after completion', () => {
+  const fleet = fakeFleet();
+  try {
+    const running = { background_tasks: [{ id: 'shell1', type: 'bash', status: 'running' }] };
+    const first = call(fleet, { autoRestart: true }, { payload: running });
+    assert.equal(first.out.outcome, 'deferred');
+    assert.equal(first.state.autoRestart.reason, 'background_work');
+    assert.equal(first.state.autoRestart.count, 1);
+    assert.equal(first.state.autoRestart.deferred, true);
+    assert.deepEqual(fleet.argv(), []);
+    assert.equal(fs.existsSync(path.join(fleet.dir, 'state', 'autorestart-worker--claude.stamp')), false);
+    const done = call(fleet, { autoRestart: true }, { payload: { background_tasks: [{ id: 'shell1', status: 'completed' }] } });
+    assert.equal(done.out.outcome, 'requested');
+    assert.equal(fleet.argv().length, 1);
+  } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
+});
+
+test('session agent stamps defer boundary clear until ended, ignoring other sessions', () => {
+  const { requestAtBoundary } = require('./seat-auto-restart.js');
+  const fleet = fakeFleet();
+  const addr = 'cookys/testhost/worker--claude';
+  const previous = process.env.FLEET_ADDRESS;
+  process.env.FLEET_ADDRESS = addr;
+  try {
+    const live = path.join(fleet.dir, 'live');
+    const agents = path.join(live, 'agents', 'sid1');
+    fs.mkdirSync(agents, { recursive: true });
+    const stamp = path.join(agents, 'agent1.json');
+    fs.writeFileSync(stamp, JSON.stringify({ session_id: 'sid1', agent_id: 'agent1' }));
+    const stateDir = path.join(fleet.dir, 'state'); fs.mkdirSync(stateDir);
+    const run = () => requestAtBoundary({ sid: 'sid1', state: {}, stateDir, contextTokens: 150000, config: { autoRestart: true, autoRestartInclude: ['worker--claude'] }, env: { ...process.env, AUTOPILOT_LIVE_DIR: live, FLEET_BIN: fleet.bin } });
+    assert.equal(run().outcome, 'deferred');
+    assert.equal(fleet.argv().length, 0);
+    fs.writeFileSync(stamp, JSON.stringify({ session_id: 'sid1', agent_id: 'agent1', ended_at: '2026-01-01T00:00:00Z' }));
+    assert.equal(run().outcome, 'requested');
+  } finally {
+    if (previous === undefined) delete process.env.FLEET_ADDRESS; else process.env.FLEET_ADDRESS = previous;
+    fs.rmSync(fleet.dir, { recursive: true, force: true });
+  }
+});

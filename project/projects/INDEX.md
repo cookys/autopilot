@@ -678,3 +678,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-12 | [efficiency-archive-metrics](../plans/2026-12-12-efficiency-archive-metrics.md) | active | — | [plan](../plans/2026-12-12-efficiency-archive-metrics.md) |
 | 2026-12-12 | [efficiency-metrics-sources](../plans/2026-12-12-efficiency-metrics-sources.md) | active | — | [plan](../plans/2026-12-12-efficiency-metrics-sources.md) |
 | 2026-12-12 | [efficiency-metrics-journal-buffer](../plans/2026-12-12-efficiency-metrics-journal-buffer.md) | active | — | [plan](../plans/2026-12-12-efficiency-metrics-journal-buffer.md) |
+| 2026-12-12 | [review-local-tokenless](../plans/2026-12-12-review-local-tokenless.md) | active | — | [plan](../plans/2026-12-12-review-local-tokenless.md) |

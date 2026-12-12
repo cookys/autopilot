@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-G1S.md@e9366bdff3b1e31217690b4ddd011358e352ef0d#conv-G1S",
+  "plan_base_sha": "e9366bdff3b1e31217690b4ddd011358e352ef0d",
+  "trio_artifact": "trio-conv-G1S.json",
+  "pm_ruling": "01M9NKFCMSQQVMBKZTPPTJCGCD",
+  "note": "PM ruling 01M9NKFCMSQQVMBKZTPPTJCGCD: one single-seat SHIP-AS-IS review (of 9b727886bf47e06681b28373895d79b3037e6136) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-G1S",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "9b727886bf47e06681b28373895d79b3037e6136",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=g1Readout in scripts/convergence-readout.js and platforms/codex/plugin/scripts/convergence-readout.js, the preserved failure and unqualified counters, both exit paths, and the extended plus new G1 tests; evidence=both copies share the identical hunk (7e716958b4..ffb939db0f); failures still increment only on status==='failed'; every non-seat implementer manifest still increments unqualified before the G1(a)/G1(b) split; success stays exit 0 and read errors stay exit 2; the new fixture yields G1(a)=1 from the degraded muse/m dispatch and G1(b)=9 with top five codex/x=3,grok/g=2,e4/m=1,e5/m=1,e6/m=1 (nobody/m tied at 1 and sorted sixth); removing the new lines makes those asserts fail; conclusion=live counts, mirror parity, and the existing gates all hold, so no in-scope correctness, security, or completeness failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-l6MjJa",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "abede88f316dad8c19f6d52e8aec4c2245fa142496438b20aa8b280d1463f183",
+      "head_sha": "9b727886bf47e06681b28373895d79b3037e6136"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/convergence-readout.js",
+      "mode": "100644",
+      "before": "7e716958b40f1b9a971722bb7be5742f549a6721",
+      "after": "ffb939db0f78f8cfaf2dee9adf6021c558f048f5"
+    }
+  ]
+}

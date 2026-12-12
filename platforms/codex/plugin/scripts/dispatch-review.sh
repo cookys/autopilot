@@ -364,6 +364,28 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# The usage ledger row needs the originating Fleet task. A review call did not always carry one
+# (upstream_task_id stayed null on reviewer rows): with --head-sha and a git repo here, read the head
+# commit's `Fleet-Task: <26-code>` trailer (first match wins, same ULID grammar the writer validates)
+# and export it as AUTOPILOT_UPSTREAM_TASK_ID so every usage row of this run names its task.
+# Best effort: unreadable (not a repo, sha absent, no trailer) leaves the run exactly as before.
+review_bind_upstream_task_from_head() {
+  [ -n "${AUTOPILOT_UPSTREAM_TASK_ID:-}" ] && return 0
+  [ -n "${HEAD_SHA:-}" ] || return 0
+  git rev-parse --git-dir >/dev/null 2>&1 || return 0
+  local _msg _line
+  _msg="$(git log -1 --format=%B "$HEAD_SHA" 2>/dev/null)" || return 0
+  [ -n "$_msg" ] || return 0
+  while IFS= read -r _line; do
+    if [[ "$_line" =~ [Ff]leet-[Tt]ask:[[:space:]]*([0-9A-HJKMNP-TV-Z]{26}) ]]; then
+      export AUTOPILOT_UPSTREAM_TASK_ID="${BASH_REMATCH[1]}"
+      return 0
+    fi
+  done <<< "$_msg"
+  return 0
+}
+review_bind_upstream_task_from_head || true
+
 # shellcheck source=lib/agent-event-emit.sh
 [ -r "$_REVIEW_SELF_DIR/lib/agent-event-emit.sh" ] && . "$_REVIEW_SELF_DIR/lib/agent-event-emit.sh" && {
   agent_event_emit_init "reviewer" "${RUNNER:-claude}" ""

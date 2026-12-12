@@ -33,7 +33,7 @@ const PLUGIN_ROOT = process.env.CLAUDE_PLUGIN_ROOT || path.resolve(__dirname, '.
 // The child budgets add up to less than the hooks.json timeout for this hook
 // (pinned by plan-receipt.test.js).
 // R8: `show` is the budget for ALL hub reads of one run (shared, see hubSpawn), not per read.
-const TIMEOUTS_MS = { show: 1000, repoSearch: 4000, triage: 8000, comment: 5000 };
+const TIMEOUTS_MS = { show: 1000, repoSearch: 4000, triage: 8000, comment: 4000 }; // sum + 3 s margin must fit hooks.json timeout 20 s (706d6d1ade)
 const GIT_TIMEOUT_MS = 1000;
 const MAX_SIBLINGS = 64;
 const MAX_CANDIDATES = 40;

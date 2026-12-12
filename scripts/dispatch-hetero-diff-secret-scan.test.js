@@ -124,15 +124,16 @@ process.exit(0);
   return stub;
 }
 
-function dispatch(dir, env, branch, railPath = HETERO) {
+function dispatch(dir, env, branch, railPath = HETERO, runner = 'grok') {
   const prompt = path.join(dir, 'prompt.txt');
   fs.writeFileSync(prompt, 'Make a small update. No secrets in this prompt.\n');
   const res = cp.spawnSync('bash', [
     railPath,
-    '--runner', 'grok', '--pin-reason', 'test fixture',
-    '--model', 'grok-4.5',
+    '--runner', runner, '--pin-reason', 'test fixture',
+    '--model', runner === 'codex' ? 'gpt-6.1-terra' : 'grok-4.5',
     '--prompt-file', prompt,
     '--branch', branch,
+    '--base', 'HEAD',
     '--effort', 'low',
     '--timeout', '15s',
     '--context-window', 'off',
@@ -517,4 +518,61 @@ test('this test file itself has no outbound-secret-scan hits', () => {
   const self = path.join(SCRIPTS, 'dispatch-hetero-diff-secret-scan.test.js');
   const res = cp.spawnSync(process.execPath, [OUTBOUND_SCAN, '--categories', self], { encoding: 'utf8' });
   assert.strictEqual(res.status, 0, `${res.stdout || ''}\n${res.stderr || ''}`);
+});
+
+
+test('codex scratch is outside the worktree and wrapper excludes .tmp-run (with negative control)', () => {
+  for (const broken of [false, true]) {
+    const dir = mk('codex-scratch-');
+    const { env, bin } = railEnv(dir);
+    env.CODEX_HOME = path.join(dir, 'empty-codex-home');
+    env.HOME = path.join(dir, 'home');
+    env.AUTOPILOT_FLEET_TASK = '01M9NK9PHCWBHRG5M50PKFYYE2';
+    fs.mkdirSync(env.CODEX_HOME); fs.mkdirSync(env.HOME);
+    initRepo(dir, env);
+    fs.writeFileSync(path.join(bin, 'codex'), `#!/bin/bash
+if [ "$1" = "exec" ] && [ "\${2:-}" = "--help" ]; then echo --dangerously-bypass-hook-trust; exit 0; fi
+if [ "$1" = "--version" ]; then echo fake; exit 0; fi
+printf '%s\n' "$TMPDIR" > tmpdir-observed
+[ "$TMPDIR" = "$TMP" ] && [ "$TMPDIR" = "$TEMP" ] && [ -w "$TMPDIR" ] || exit 9
+case "$TMPDIR/" in "$PWD/"*) exit 10;; esac
+mkdir -p .tmp-run/g/.git
+printf scratch > .tmp-run/x
+printf changed > README.md
+`, { mode: 0o755 });
+    const rail = broken ? makeFarm({ 'dispatch-hetero.sh': src => src.replace('    _wt_git rm -r --cached --ignore-unmatch -- .tmp-run >/dev/null', '    :') }) : HETERO;
+    const { res, parsed } = dispatch(dir, env, 'fix/codex-scratch', rail, 'codex');
+    assert.ok(parsed, `${res.status} ${res.stdout} ${res.stderr}`);
+    if (broken) {
+      const files = git(dir, ['diff-tree', '--no-commit-id', '--name-only', '-r', 'fix/codex-scratch'], env);
+      assert.ok(files.includes('.tmp-run') || parsed.status === 'boundary_rejected', JSON.stringify(parsed));
+    } else {
+      assert.ok(parsed.commit, JSON.stringify(parsed));
+      const files = git(dir, ['diff-tree', '--no-commit-id', '--name-only', '-r', parsed.commit], env);
+      assert.match(files, /README\.md/);
+      assert.doesNotMatch(files, /\.tmp-run/);
+      const tmp = git(dir, ['show', `${parsed.commit}:tmpdir-observed`], env);
+      assert.ok(path.basename(tmp).includes('.autopilot-nonclaude-deny-tmp-'), tmp);
+      assert.ok(!fs.existsSync(tmp), 'scratch should be cleaned');
+    }
+  }
+});
+
+test('codex scratch-only run converges to no_op, not boundary_rejected', () => {
+  const dir = mk('codex-scratch-only-');
+  const { env, bin } = railEnv(dir);
+  env.CODEX_HOME = path.join(dir, 'empty-codex-home');
+  env.HOME = path.join(dir, 'home');
+  env.AUTOPILOT_FLEET_TASK = '01M9NK9PHCWBHRG5M50PKFYYE2';
+  fs.mkdirSync(env.CODEX_HOME); fs.mkdirSync(env.HOME);
+  initRepo(dir, env);
+  fs.writeFileSync(path.join(bin, 'codex'), `#!/bin/bash
+if [ "$1" = "exec" ] && [ "\${2:-}" = "--help" ]; then echo --dangerously-bypass-hook-trust; exit 0; fi
+if [ "$1" = "--version" ]; then echo fake; exit 0; fi
+mkdir -p .tmp-run/g/.git
+printf scratch > .tmp-run/x
+`, { mode: 0o755 });
+  const { res, parsed } = dispatch(dir, env, 'fix/codex-scratch-only', HETERO, 'codex');
+  assert.ok(parsed, `${res.status} ${res.stdout} ${res.stderr}`);
+  assert.strictEqual(parsed.status, 'no_op', JSON.stringify(parsed));
 });

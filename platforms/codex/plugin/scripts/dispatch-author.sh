@@ -1371,7 +1371,7 @@ if [[ -n "$ENDPOINT" ]]; then
     set +x
     export ANTHROPIC_BASE_URL="$EP_URL"
     ANTHROPIC_AUTH_TOKEN="${!EP_TOKEN_ENV:-$_cc_file_token}"
-    export -n ANTHROPIC_AUTH_TOKEN
+    if [ "$RUNNER" = cc-shim ]; then export -n ANTHROPIC_AUTH_TOKEN; else export ANTHROPIC_AUTH_TOKEN; fi
     # Tokenless local endpoint (same condition as dispatch-hetero CCSHIM_TOKENLESS): the endpoint
     # resolved to a loopback/plaintext-private base_url and carries no bearer. The child is launched
     # with that ANTHROPIC_BASE_URL and a placeholder bearer, and CLAUDE_CODE_OAUTH_TOKEN is unset, so

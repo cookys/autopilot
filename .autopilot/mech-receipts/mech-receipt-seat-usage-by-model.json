@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-10-seat-usage-by-model.md@4373efd1b2c4ff56241099ee59b1a8c4dd3cd14d#seat-usage-by-model",
+  "plan_base_sha": "4373efd1b2c4ff56241099ee59b1a8c4dd3cd14d",
+  "trio_artifact": "trio-seat-usage-by-model.json",
+  "pm_ruling": "01M9G8JNCT3QD587VH07MRY6XX",
+  "note": "PM ruling 01M9G8JNCT3QD587VH07MRY6XX: one single-seat SHIP-AS-IS review (of 4402afa2d5712e79f0dd72034fcb12dcad511a65) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "seat-usage-by-model",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "4402afa2d5712e79f0dd72034fcb12dcad511a65",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=foreman-sleep and foreman-liveness-poll in hooks/gate-modes.json, docs/dev/gate-modes.md, and the updated hooks/gate-mode.test.js case; scripts/seat-usage-by-model.js arg parsing, UTC bucketing, main-vs-sub lane split (subagents dir or isSidechain), usage summation, TSV/JSON output, missing-dir and bad-line handling; scripts/seat-usage-by-model.test.js fixtures and scripts/scripts-inventory.md contract line; evidence=block→log is applied in both the JSON map and the doc table, and the test requires status 0, no stdout permissionDecision deny, and both gate names in the log; the scanner counts only finite allow-listed usage numbers, skips unreadable files and bad JSON, exits 0 on a missing projects dir and 2 on bad args, flattens tab/newline in seat and model, and the fixture tests lock sort (cache_read+output), 24h vs 1h windows, lane separation, hour/day bucket shape, empty output, and that MARKER in message.content is absent from stdout and stderr; conclusion=the mode flip and the usage report match the header/inventory contract and the new tests, and no in-scope correctness, security, or completeness failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-O4zqvG",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "f399cb0b6e7460974266c511831e7ea832e6a7269495e7f289b836926ecc015a",
+      "head_sha": "4402afa2d5712e79f0dd72034fcb12dcad511a65"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/seat-usage-by-model.js",
+      "mode": "100644",
+      "before": null,
+      "after": "1107996064b6d04e9285acd6a8a58bb46d124428"
+    }
+  ]
+}

@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-10-reap-retained-hetero-wt.md@aea62dc2e6aee1371cab0fd79917b3216d56fc35#reap-retained-hetero-wt",
+  "plan_base_sha": "aea62dc2e6aee1371cab0fd79917b3216d56fc35",
+  "trio_artifact": "trio-reap-retained-hetero-wt.json",
+  "pm_ruling": "01M9FEDA45XGCGBR3862R7VSJM",
+  "note": "PM ruling 01M9FEDA45: one single-seat SHIP-AS-IS review counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "reap-retained-hetero-wt",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "4a5f4a11319e61aca61078625230608c7bfc8e96",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/reap-retained-hetero-worktrees.sh and platforms/codex/plugin/scripts/reap-retained-hetero-worktrees.sh (candidate filter, main-worktree skip, merge-base rule, aged archive readback, live_cwd, dirty, dry-run gates, worktree remove, branch -D, prune), hooks/tests/reap-retained-hetero-worktrees.test.sh (cases 1–6, bad args, main skip), docs/scripts-inventory.md and docs/dev/scripts-index.md; evidence=mode defaults to dry-run and push, worktree remove, branch -D, and prune run only for --yes; merged tips use merge-base --is-ancestor against origin/<base> else local <base>, and the merged test removes a tree whose directory mtime is new; unmerged aged clean trees push refs/heads/archive/<branch>, ls-remote readback must equal the tip, and a mismatch keeps with archive_readback_mismatch; live_cwd readlinks AUTOPILOT_REAP_PROC_ROOT or /proc and prefix-matches before dirty or archive; dirty uses status --porcelain; remove has no --force; branch -D runs only after a merged tip or a matching archive readback; both script copies match; the test sandbox sets HOME via mktemp, wraps commands in timeout, and has no token-like strings; reap-dispatch-worktrees.sh and hooks/disk-guard.js are untouched; conclusion=the frozen acceptance rules and the six required cases are met, so no in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-ffsBJZ",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "3d60bc716f189c9ee4343612938e98d579d20855f212e713ecf8839b25de8908",
+      "head_sha": "4a5f4a11319e61aca61078625230608c7bfc8e96"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/reap-retained-hetero-worktrees.sh",
+      "mode": "100755",
+      "before": null,
+      "after": "8b08f57752de16496a8125b40e1b99e2a2588bc0"
+    }
+  ]
+}

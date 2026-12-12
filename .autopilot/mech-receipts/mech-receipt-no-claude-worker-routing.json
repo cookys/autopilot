@@ -1,0 +1,69 @@
+{
+  "plan": "autopilot:project/plans/2026-12-10-no-claude-worker-routing.md@4253e699ce3c50c2fcbd319a79f41a6cddc30744#no-claude-worker-routing",
+  "plan_base_sha": "4253e699ce3c50c2fcbd319a79f41a6cddc30744",
+  "trio_artifact": "trio-no-claude-worker-routing.json",
+  "pm_ruling": "01M9G97VV69D1EBV1TNN3P401C",
+  "note": "PM ruling 01M9G97VV69D1EBV1TNN3P401C: one single-seat SHIP-AS-IS review (of 094613b2e4ea392017a05318226e97af7d50f3fb) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "no-claude-worker-routing",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "094613b2e4ea392017a05318226e97af7d50f3fb",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=hooks/dispatch-model-guard.js claude-worker-agent-block (allow roles/types, block/log/off, call before implementerRoute), hooks/gate-modes.json, both routing-table.json copies (roles, implementer_engines, tree, cp implementation row), both routing-table.js sandbox returns, resolve-dispatch and qwen registration tests; evidence=implementer, empty Role, and Task foreman deny with both hetero pass lines, reviewer and autopilot:probe do not deny, strip-function negative drops the deny, implementer-route tests set the gate off, and unset implementer/tree/foreman/reviewer assertions match the JSON (Qwen4-35B-A3B, cc-shim, qwen4_35b_local, bwrap, qwen-local fallback, grok-4.7 low); conclusion=the gate and route defaults match the stated spec and tests, and no in-scope correctness, security, or completeness failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-fYPZf8",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "31f118f56dc1f4f8827fb5e410d031e65effde7cb6e819ee79faaa2d0632dc4a",
+      "head_sha": "094613b2e4ea392017a05318226e97af7d50f3fb"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/README.md",
+      "mode": "100644",
+      "before": "3029294b8baf0c3fdedb11dc11321d213200dac5",
+      "after": "0fb45949ea9b8e672e2ab260bd03e3fe556b9a44"
+    },
+    {
+      "path": "hooks/dispatch-model-guard.js",
+      "mode": "100644",
+      "before": "769e5b89c19fd7c1f2ec1838e33af2304c232368",
+      "after": "ad519bb8f77d6ad88dcc71ad12e97b842a1fd198"
+    },
+    {
+      "path": "hooks/gate-modes.json",
+      "mode": "100644",
+      "before": "7199c55bbe8588a24de5279ee77e18d312834c78",
+      "after": "b52a968ff4eda71f806db00337e37872f4e32a53"
+    },
+    {
+      "path": "scripts/lib/routing-table.js",
+      "mode": "100644",
+      "before": "16f2fe9dd9ad0413e38e39679d3e91154d57b756",
+      "after": "d4eac2c6f4003e78b90d8bfc9643b1b7b7c1e4ea"
+    },
+    {
+      "path": "scripts/lib/routing-table.json",
+      "mode": "100644",
+      "before": "3328aa8116204dbe970c847321eed58137014fd3",
+      "after": "ad7dfa70e839341a8072d39bd5b0410388ccbaff"
+    },
+    {
+      "path": "scripts/resolve-dispatch.sh",
+      "mode": "100755",
+      "before": "f520eadf73f55a9b267eab10403afeb4967990ee",
+      "after": "026a7cb40c633180ba352171b5ed39447a6832a7"
+    }
+  ]
+}

@@ -1,11 +1,18 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * followup-list.js — open tasks whose origin is the operator, or whose priority is P0.
+ * followup-list.js — open tasks whose origin is the operator, whose priority is P0,
+ * or subagent rows: assignee is this seat and the title starts with `[子代理]`
+ * (tickets the subagent-dispatch hook opens via `fleet task open "[子代理] …"`).
  *
  * Fleet field (same record `fleet tasks --all --json` gives `scripts/operator-asks-page.js`):
  * `origin` is "operator" or "operator_msg:…" (object form uses kind/type/source/from).
  * Priority is `priority` === "P0". Terminal states are dropped. Same task id once.
+ *
+ * Seat address, in order: env FOLLOWUP_LIST_SEAT (tests), FLEET_ADDRESS with its `@…`
+ * suffix stripped, else lib/fleet-task.js ownerAddress(); a null seat skips the
+ * subagent class. Assignee comparison strips `@…` on both sides; a two-segment
+ * `courier/member` assignee matches the seat's last two segments.
  *
  * stdout of the list is written to a file under fs.mkdtempSync (0700) opened with O_EXCL,
  * then read with readSync. A pipe would hit spawnSync's default maxBuffer (ENOBUFS).
@@ -22,11 +29,12 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
-const { bin } = require('./lib/fleet-task.js');
+const { bin, ownerAddress } = require('./lib/fleet-task.js');
 
 const DEFAULT_ROWS = 12;
 const DEFAULT_CHARS = 1200;
 const TERMINAL = new Set(['done', 'failed', 'declined', 'cancelled', 'canceled', 'closed']);
+const SUBAGENT_PREFIX = '[子代理]';
 
 function positiveMs(v) {
   if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v;
@@ -37,6 +45,39 @@ function isOperatorOrigin(origin) {
   if (!origin) return false;
   if (typeof origin === 'string') return /^operator(?:$|_msg\b|[:=\s/-])/i.test(origin.trim());
   if (typeof origin === 'object') return isOperatorOrigin(origin.kind || origin.type || origin.source || origin.from);
+  return false;
+}
+
+function stripAt(v) {
+  return oneLine(v).replace(/@.*$/, '');
+}
+
+// This seat's address: FOLLOWUP_LIST_SEAT (tests), else bare FLEET_ADDRESS, else
+// fleet-task ownerAddress(); null when unresolvable (the subagent class is skipped).
+function seatAddress(env) {
+  const seat = stripAt(env && env.FOLLOWUP_LIST_SEAT);
+  if (seat) return seat;
+  const addr = stripAt(env && env.FLEET_ADDRESS);
+  if (addr) return addr;
+  try {
+    return ownerAddress();
+  } catch {
+    return null;
+  }
+}
+
+// assignee equals the seat after stripping `@…` on both sides; a two-segment
+// `courier/member` assignee matches the seat's last two segments.
+function isSeatAssignee(assignee, seat) {
+  const a = stripAt(assignee);
+  const s = stripAt(seat);
+  if (!a || !s) return false;
+  if (a === s) return true;
+  const ap = a.split('/');
+  const sp = s.split('/');
+  if (ap.length === 2 && sp.length >= 2) {
+    return ap[0] === sp[sp.length - 2] && ap[1] === sp[sp.length - 1];
+  }
   return false;
 }
 
@@ -60,24 +101,36 @@ function limits(env) {
   };
 }
 
-function selectRows(tasks) {
+function selectRows(tasks, env = process.env) {
   const seen = new Set();
   const rows = [];
+  let seat = null;
+  let seatTried = false;
+  const seatOf = () => {
+    if (!seatTried) {
+      seatTried = true;
+      seat = seatAddress(env);
+    }
+    return seat;
+  };
   for (const t of tasks) {
     if (!t || typeof t !== 'object') continue;
     const stateRaw = oneLine(t.state || t.status || '');
     const state = stateRaw.toLowerCase();
     if (!state || TERMINAL.has(state)) continue;
-    const origin = t.origin;
+    const title = oneLine(t.title || '');
     const p0 = String(t.priority || '') === 'P0';
-    if (!p0 && !isOperatorOrigin(origin)) continue;
+    if (!p0 && !isOperatorOrigin(t.origin)) {
+      const subagent = title.startsWith(SUBAGENT_PREFIX) && isSeatAssignee(t.assignee, seatOf());
+      if (!subagent) continue;
+    }
     const id = oneLine(t.task_id || t.id);
     if (!id || seen.has(id)) continue;
     seen.add(id);
     rows.push({
       id,
       state: stateRaw,
-      title: oneLine(t.title || ''),
+      title,
       created: positiveMs(t.created_at_ms),
     });
   }
@@ -180,7 +233,7 @@ function run(opts = {}) {
   const timeoutMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : 8000;
   const loaded = loadTasks(env, timeoutMs);
   if (!loaded.ok) return { exit: 0, text: loaded.text, json: null };
-  const rows = selectRows(loaded.tasks);
+  const rows = selectRows(loaded.tasks, env);
   const lim = limits(env);
   const laid = layout(rows, lim.maxRows, lim.maxChars);
   if (opts.json) {

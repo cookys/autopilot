@@ -516,6 +516,18 @@ assert_eq "live_not_met" "$(jfield "$TICKET_OUT" terminal)" "terminal live_not_m
 assert_eq "verified" "$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.write((j.live||[]).find((x)=>x.name==="hangar").status)' "$TICKET_OUT")" "hangar verifies by prefix"
 assert_eq "mismatch host=api-b live=deadbeef" "$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.write((j.live||[]).find((x)=>x.name==="api").reason)' "$TICKET_OUT")" "api mismatch names host and live sha"
 
+# ---- 13c. --dry-run --live: the readback never runs (pins-json not executed, exit 0) ----
+make_repo live_dry
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+printf 'unreadable\n' > "$MODE_DIR/pins-tsv"
+STATE="$TEST_TMP/state-live-dry.json"
+run_ticket "$WORK" "$STATE" --dry-run --live hangar=abcdef12
+assert_eq "$TICKET_RC" "0" "dry-run with --live exits 0"
+assert_eq "dry_run" "$(jfield "$TICKET_OUT" terminal)" "dry-run with --live stays terminal dry_run"
+assert_eq "" "$(step_field "$TICKET_OUT" live status)" "dry-run records no live step"
+
 # ---- 14. --allow-merged is passed through to dispatch-hetero ----
 make_repo allow_merged
 printf 'committed\n' > "$MODE_DIR/hetero"

@@ -126,8 +126,8 @@ const fat=[
 "NOTE",
 ""].join("\n");
 const slim=h.slimForInjection(fat);
-const git=(slim.match(/## Project and Git State\n([\s\S]*?)\n\n/)||[,""])[1];
-const dis=(slim.match(/## Dispatches\n([\s\S]*?)\n\n/)||[,""])[1];
+const git=(slim.match(/## Project and Git State\n([\s\S]*?)(?=\n## |$)/)||[,""])[1];
+const dis=(slim.match(/## Dispatches\n([\s\S]*?)(?=\n## |$)/)||[,""])[1];
 const gitLines=git.split("\n").filter(Boolean);
 const ok=gitLines.length===4
   && gitLines[0]==="branch: main" && /^HEAD: abcdef/.test(gitLines[1])

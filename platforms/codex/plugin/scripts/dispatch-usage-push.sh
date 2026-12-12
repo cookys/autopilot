@@ -7,6 +7,15 @@ if [[ -z ${AUTOPILOT_USAGE_PUSH_TO:-} ]]; then
   exit 0
 fi
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# fleet recent only returns the newest 50 messages, so a busy seat loses packs between runs. When
+# AUTOPILOT_USAGE_PUSH_TASK names a fleet task, every sent ref is also written to that task's comments,
+# which usage-inbox-pull.js --task reads back. A failed comment only warns; it never changes the exit code.
+comment_task() {
+  [[ -n ${AUTOPILOT_USAGE_PUSH_TASK:-} ]] || return 0
+  if ! "${FLEET_BIN:-fleet}" task comment "$AUTOPILOT_USAGE_PUSH_TASK" "$1" >/dev/null 2>&1; then
+    printf '%s\n' 'dispatch-usage-push: task comment failed' >&2
+  fi
+}
 umask 077
 if ! usage_tmp=$(mktemp "${XDG_RUNTIME_DIR:-/dev/shm}/dispatch-usage-push.XXXXXXXX"); then
   printf '%s\n' 'dispatch-usage-push: temporary file creation failed' >&2
@@ -32,6 +41,7 @@ if ! "${FLEET_BIN:-fleet}" send "$AUTOPILOT_USAGE_PUSH_TO" "$summary ref=$sha" >
   printf '%s\n' 'dispatch-usage-push: send failed' >&2
   exit 1
 fi
+comment_task "$summary ref=$sha"
 
 # Ledger rows bundle (skill-usage + dispatch-usage rows of the last seven days), sent the same way: upload, then send the ref.
 # usage-count.js --days reads such files from any host's directory. No rows in the window means nothing is sent.
@@ -59,4 +69,5 @@ if [[ -s $rows_tmp ]]; then
     printf '%s\n' 'dispatch-usage-push: rows send failed' >&2
     exit 1
   fi
+  comment_task "$rows_summary ref=$rows_sha"
 fi

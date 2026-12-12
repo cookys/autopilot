@@ -14,9 +14,19 @@
  *   2. `git show <commit>:<path>` bytes sha256 === receipt.sha256
  *   3. `check-plan-phases.js` lint passes
  *
+ * Deliverables-only: a phase row whose acceptance_cmd is "-" or empty is not an independently
+ * verifiable deliverable and gets no task of its own. It is folded into its host: the first
+ * phase in topological order that depends on it (directly or transitively) and has its own
+ * acceptance_cmd. The host task's body lists the folded ids on an `Includes: ` line, and its
+ * Title line joins the folded titles with " + "; the host also queues after the folded phases'
+ * dependencies (deduplicated, minus the host's own id and the folded ids). A phase without
+ * acceptance and without a dependent deliverable gets no task and prints
+ * "plan-to-tasks: phase <id> has no acceptance and no dependent deliverable; folded into nothing"
+ * to stderr (exit codes unchanged).
+ *
  * Exit codes:
- *   0 — all frozen phases exist 1-to-1 as fleet child tasks
- *   1 — verification failed, fleet error, or phase/task 1-to-1 mismatch
+ *   0 — every acceptance-holding phase has a fleet child task; folded phases are covered by their host's Includes line
+ *   1 — verification failed, fleet error, or an acceptance-holding phase/task mismatch
  *   2 — missing --receipt or invalid CLI arguments
  *
  * Node >= 20.10, built-ins only.
@@ -179,6 +189,53 @@ function topoSort(phases) {
   return sorted;
 }
 
+function hasAcceptance(phase) {
+  const cmd = String(phase.acceptanceCmd || '').trim();
+  return cmd !== '-' && cmd !== '';
+}
+
+/**
+ * Fold acceptance-less phases into hosts (deliverables-only policy).
+ * A host is the first phase in topological order that transitively depends on the folded phase
+ * and has its own acceptance_cmd. Returns { hostFor, foldedInto, orphans }.
+ *   hostFor: host id -> [folded phase ids]
+ *   foldedInto: folded phase id -> host id
+ *   orphans: [phase ids] with no acceptance and no dependent deliverable
+ */
+function computeFolding(phases) {
+  const byId = new Map(phases.map((p) => [p.id, p]));
+  const transitiveDeps = new Map(phases.map((p) => [p.id, new Set()]));
+  for (const p of phases) {
+    const acc = transitiveDeps.get(p.id);
+    for (const dep of p.deps) {
+      acc.add(dep);
+      for (const up of transitiveDeps.get(dep) || []) acc.add(up);
+    }
+  }
+  const hostFor = new Map();
+  const foldedInto = new Map();
+  const orphans = [];
+  for (const p of phases) {
+    if (hasAcceptance(p)) continue;
+    let host = null;
+    for (const cand of phases) {
+      if (cand.id === p.id || !hasAcceptance(cand)) continue;
+      if ((transitiveDeps.get(cand.id) || new Set()).has(p.id)) {
+        host = cand;
+        break;
+      }
+    }
+    if (!host) {
+      orphans.push(p.id);
+      continue;
+    }
+    foldedInto.set(p.id, host.id);
+    if (!hostFor.has(host.id)) hostFor.set(host.id, []);
+    hostFor.get(host.id).push(p.id);
+  }
+  return { hostFor, foldedInto, orphans };
+}
+
 function runFleet(fleetBin, args) {
   const res = spawnSync(fleetBin, args, {
     encoding: 'utf8',
@@ -197,15 +254,26 @@ function runFleet(fleetBin, args) {
 }
 
 function extractPhaseMarkers(task, planPath) {
+  // An `Includes: ` line only reads as a phase marker on a task that already carries the Plan: line;
+  // a bare Includes line in unrelated prose must not claim a phase.
   // The marker may sit in the title/body or in any task comment (a phase task filed without one gets it as a comment).
   const text = [String(task.title || task.body || ''), ...(Array.isArray(task.comments) ? task.comments.map((c) => String((c && c.text) || '')) : [])].join('\n');
   // Identity is the plan path; any @<sha> (or none) matches, so tasks filed before a plan commit still count.
   const prefix = new RegExp(`^(?:--tag\\s+\\S+\\s+)?Plan: ${planPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:@[0-9a-f]{7,40})? Phase: `);
+  const includesRe = /^Includes:\s*/;
   const ids = [];
+  let sawPlanLine = false;
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim();
+    let rest = null;
     const match = line.match(prefix);
-    const rest = match ? line.slice(match[0].length) : null;
+    if (match) {
+      sawPlanLine = true;
+      rest = line.slice(match[0].length);
+    } else {
+      const inc = line.match(includesRe);
+      if (inc && sawPlanLine) rest = line.slice(inc[0].length);
+    }
     if (rest !== null) {
       for (const token of rest.split(',')) {
         const id = token.trim().split(/\s+/)[0];
@@ -353,16 +421,21 @@ function main() {
       }
 
       // --sync mode: build plan-sync:v1 snapshot, write to parent task, list dispatchable only (no auto-dispatch, no --queue)
+      // A folded phase (no acceptance) has no task of its own: it inherits its host's task_ids.
+      const { foldedInto: syncFoldedInto } = computeFolding(phases);
+      const hostTaskIds = (hostId) => (phaseToTasks.get(hostId) || []).map((t) => String(t.task_id || t.id));
       const phaseEntries = phases.map((p) => {
         const matched = phaseToTasks.get(p.id) || [];
+        const foldedHost = hasAcceptance(p) ? null : syncFoldedInto.get(p.id);
+        const taskIds = foldedHost ? hostTaskIds(foldedHost) : matched.map((t) => String(t.task_id || t.id));
         return {
           id: p.id,
           size: p.size,
           depends_on: p.deps,
           needs_look: String(p.needsLook).toLowerCase() === 'yes',
           title: p.title,
-          task_ids: matched.map((t) => String(t.task_id || t.id)),
-          status: classifyTaskStatus(matched),
+          task_ids: taskIds,
+          status: classifyTaskStatus(foldedHost ? (phaseToTasks.get(foldedHost) || []) : matched),
         };
       });
       const statusById = new Map(phaseEntries.map((e) => [e.id, e.status]));
@@ -447,23 +520,44 @@ function main() {
       process.exit(1);
     }
 
+    const { hostFor, foldedInto, orphans } = computeFolding(phases);
+    const byIdMap = new Map(phases.map((p) => [p.id, p]));
+    for (const orphanId of orphans) {
+      process.stderr.write(`plan-to-tasks: phase ${orphanId} has no acceptance and no dependent deliverable; folded into nothing\n`);
+    }
+
     for (const phase of phases) {
+      if (!hasAcceptance(phase)) continue; // folded into its host (or into nothing); never gets its own task
       if (phaseToTaskId.has(phase.id)) continue;
 
-      const body = [
+      const folded = hostFor.get(phase.id) || [];
+      const foldedIds = folded.map((id) => byIdMap.get(id).id);
+      const title = [phase.title, ...folded.map((id) => byIdMap.get(id).title)].join(' + ');
+
+      const bodyLines = [
         `Plan: ${receipt.path}@${receipt.commit.slice(0, 12)} Phase: ${phase.id}`,
         `Role: implementer | Size: ${phase.size} | Needs-Look: ${phase.needsLook}`,
-        `Title: ${phase.title}`,
+        `Title: ${title}`,
         `Acceptance: ${phase.acceptanceCmd}`,
-        // No line may start with a receipt key: finish-triage reads the first line-start match.
-        'Report (each on its own line, or the receipt is incomplete): "Target: host or env" ; "Tests: count" ; "Pinned: host sha16" or "Pin: not-needed reason of 20+ chars"',
-      ].join('\n');
+      ];
+      if (foldedIds.length > 0) {
+        bodyLines.splice(3, 0, `Includes: ${foldedIds.join(', ')}`);
+      }
+      // No line may start with a receipt key: finish-triage reads the first line-start match.
+      bodyLines.push('Report (each on its own line, or the receipt is incomplete): "Target: host or env" ; "Tests: count" ; "Pinned: host sha16" or "Pin: not-needed reason of 20+ chars"');
+
+      // A folded phase's dependencies are taken over by its host: dedup, minus the host's own id and the folded ids.
+      const excluded = new Set([phase.id, ...foldedIds]);
+      const queueDeps = [];
+      for (const dep of [...phase.deps, ...folded.flatMap((id) => byIdMap.get(id).deps)]) {
+        if (!excluded.has(dep) && !queueDeps.includes(dep)) queueDeps.push(dep);
+      }
 
       const args = ['dispatch', assigneeFor(phase.id), '--size', phase.size];
       if (parentId) args.push('--parent', parentId);
-      if (phase.deps.length > 0) {
+      if (queueDeps.length > 0) {
         args.push('--queue');
-        for (const dep of phase.deps) {
+        for (const dep of queueDeps) {
           const depTaskId = phaseToTaskId.get(dep);
           if (!depTaskId) {
             throw new Error(`missing task id for dependency ${dep} of ${phase.id}`);
@@ -471,21 +565,23 @@ function main() {
           args.push('--after', depTaskId);
         }
       }
-      args.push(body);
+      args.push(bodyLines.join('\n'));
 
       const createdOut = runFleet(fleetBin, args);
       const createdId = parseCreatedTaskId(createdOut);
       phaseToTaskId.set(phase.id, createdId);
+      // Folded phases ride on the host's task ids (same for --sync status later).
+      for (const foldedId of foldedIds) phaseToTaskId.set(foldedId, createdId);
     }
 
-    const missing = phases.filter((p) => !phaseToTaskId.has(p.id)).map((p) => p.id);
+    const missing = phases.filter((p) => hasAcceptance(p) && !phaseToTaskId.has(p.id)).map((p) => p.id);
     if (missing.length > 0) {
       process.stderr.write(`plan-to-tasks: missing Phase(s) after creation: ${missing.join(', ')}\n`);
       process.exit(1);
     }
 
     process.stdout.write(
-      JSON.stringify({ ok: true, count: phases.length, tasks: Object.fromEntries(phaseToTaskId) }) + '\n'
+      JSON.stringify({ ok: true, count: phaseToTaskId.size, tasks: Object.fromEntries(phaseToTaskId) }) + '\n'
     );
   } catch (err) {
     process.stderr.write(`plan-to-tasks: ${err.message}\n`);
@@ -501,4 +597,6 @@ module.exports = {
   parsePhasesTable,
   parseTaskList,
   extractPhaseMarkers,
+  hasAcceptance,
+  computeFolding,
 };

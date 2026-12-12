@@ -12,7 +12,16 @@ export AUTOPILOT_MANAGED_SETTINGS_FILE="$TEST_TMP/.no-managed-settings.json"
 export CLAUDE_CONFIG_DIR="$TEST_TMP/claude"; mkdir -p "$CLAUDE_CONFIG_DIR"
 export AUTOPILOT_LIVE_DIR="$TEST_TMP/live"; mkdir -p "$AUTOPILOT_LIVE_DIR"; chmod 0700 "$AUTOPILOT_LIVE_DIR"
 export AUTOPILOT_MODEL_HANDOFF_DIR="$TEST_TMP/handoff"; mkdir -p "$AUTOPILOT_MODEL_HANDOFF_DIR"
-export AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs"; mkdir -p "$AUTOPILOT_DISPATCH_RUNS_DIR"
+# The runs dir must pass runtime-paths' private-dir walk (every ancestor owned by this user or root), and
+# this host mounts / and /fast as uid 65534, so a TEST_TMP path is refused and the dispatch section would
+# degrade to "runs directory unusable". lib.sh already makes a tmpfs dir for exactly this reason; reuse it
+# when present, else keep the TEST_TMP path (a host with a user-owned root passes the walk either way).
+if [ -n "${__TEST_OWN_LIVE_DIR:-}" ]; then
+  export AUTOPILOT_DISPATCH_RUNS_DIR="$__TEST_OWN_LIVE_DIR/autopilot-dispatch-runs"
+else
+  export AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs"
+fi
+mkdir -p "$AUTOPILOT_DISPATCH_RUNS_DIR"
 export AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/session-mode"; mkdir -p "$AUTOPILOT_SESSION_MODE_DIR"
 export AUTOPILOT_COMPACTION_POINTS_FILE="$TEST_TMP/calibration/compaction-points.jsonl"
 export AUTOPILOT_CONFIG_FILE="$TEST_TMP/config.json"
@@ -63,17 +72,20 @@ assert_exit_code "$__RUN_EXIT" 0 "hook exits 0"
 C=$(cat "$FILE" 2>/dev/null || echo "")
 assert_contains "$C" "branch: main" "git: branch"
 assert_contains "$C" "first commit subject" "git: HEAD subject and recent commits"
-assert_contains "$C" "untracked-b.txt" "git: untracked file listed"
-assert_contains "$C" " M a.txt" "git: modified file listed"
-assert_contains "$C" "upstream: unavailable" "git: no upstream says unavailable, not an error"
-assert_contains "$C" "worktrees: 1" "git: worktree list"
+# Slim (0e4a454af6): the git section carries counts only — no dirty path list, no upstream, no worktree rows.
+assert_contains "$C" "uncommitted: 2" "git: dirty count (2 paths), no file list"
+assert_not_contains "$C" "untracked-b.txt" "git: untracked file NOT listed (slim)"
+assert_not_contains "$C" " M a.txt" "git: modified file NOT listed (slim)"
+assert_not_contains "$C" "upstream:" "git: no upstream line (slim)"
+assert_contains "$C" "worktrees: 1" "git: worktree count"
 assert_contains "$C" "run-mine-1" "dispatch: own running run listed"
 assert_contains "$C" "RUNNING" "dispatch: marked running"
-assert_contains "$C" "dispatch-status.js --run run-mine-1" "dispatch: re-attach command"
+# Slim: only RUNNING rows survive; the re-attach hint line is gone from the checkpoint text itself.
+assert_not_contains "$C" "re-attach" "dispatch: no re-attach command (slim)"
 assert_not_contains "$C" "run-other-9" "dispatch: another session's run is not listed"
-assert_contains "$C" "kid-root RUNNING" "dispatch: child reachable only by root_run_id is listed (no marker)"
-assert_contains "$C" "kid-parent RUNNING" "dispatch: child reachable only by parent_run_id is listed"
-assert_contains "$C" "kid-grand RUNNING" "dispatch: grandchild (multi-level) is listed"
+# Ownership by root_run_id / parent_run_id (multi-level) now shows up in the count line: the fixture
+# has 4 open runs of this session (run-mine-1, kid-root, kid-parent, kid-grand), all with a live pid.
+assert_contains "$C" "dispatches: 4 without ended_at (4 running, 0 state unknown, 0 process gone), 0 most recent ended" "dispatch: ownership count line (root/parent/grandchild reachable, other session excluded)"
 assert_not_contains "$C" "other-kid" "dispatch: another session's child never mixes in"
 assert_contains "$C" "NOTE-FROM-MODEL" "model note merged"
 assert_contains "$C" "written 0 minutes ago" "model note carries its age"
@@ -88,6 +100,68 @@ assert_eq "$ordered" "yes" "sections in order: git, dispatches, marker/ledger, m
 [ -n "${HANDOFF_TEST_DUMP:-}" ] && printf "%s\n" "$C" > "$HANDOFF_TEST_DUMP"
 body_bytes=$(printf '%s' "$C" | wc -c)
 if [ "$body_bytes" -le 8500 ]; then assert_eq 1 1 "file stays under 8500 bytes"; else assert_eq "$body_bytes" "<=8500" "file size cap"; fi
+# Slim shape at the injection boundary (principle 2): slimForInjection is the second pass SessionStart(compact)
+# applies to a fat checkpoint. Fed a deliberately fat file it must keep only the four git count lines and the
+# dispatch count + RUNNING rows — no upstream, no recent-commit rows, no re-attach line, no GONE/UNKNOWN rows.
+slim_shape=$(node -e '
+const h=require(process.argv[1]);
+const fat=[
+"# Autopilot Compaction Checkpoint",
+"## Project and Git State",
+"branch: main",
+"HEAD: abcdef1234567 first commit subject",
+"uncommitted: 3",
+"worktrees: 2",
+"upstream: origin/main",
+"recent commits:",
+"  abc1111 one",
+"",
+"## Dispatches",
+"dispatches: 5 without ended_at (2 running, 1 state unknown, 2 process gone), 1 most recent ended",
+"  - run-a RUNNING implementer codex/gpt started 1s ago",
+"  - run-b GONE implementer codex/gpt started 9s ago",
+"  - re-attach: node scripts/dispatch-status.js --run run-a",
+"",
+"## Model Handoff Note (reserved, never cut)",
+"NOTE",
+""].join("\n");
+const slim=h.slimForInjection(fat);
+const git=(slim.match(/## Project and Git State\n([\s\S]*?)(?=\n## |$)/)||[,""])[1];
+const dis=(slim.match(/## Dispatches\n([\s\S]*?)(?=\n## |$)/)||[,""])[1];
+const gitLines=git.split("\n").filter(Boolean);
+const ok=gitLines.length===4
+  && gitLines[0]==="branch: main" && /^HEAD: abcdef/.test(gitLines[1])
+  && gitLines[2]==="uncommitted: 3" && gitLines[3]==="worktrees: 2"
+  && !/upstream|recent commits/.test(slim)
+  && /^dispatches:/.test(dis.split("\n")[0]||"")
+  && /- run-a RUNNING/.test(dis) && !/re-attach|run-b GONE/.test(slim);
+console.log(ok?"slim-ok":"slim-bad");
+' "$REPO_ROOT/scripts/lib/compaction-handoff.js")
+assert_eq "$slim_shape" "slim-ok" "slim: git section keeps exactly the four count lines, dispatch keeps only count + RUNNING rows"
+# negative control for the slim-shape check: the fat fixture above genuinely carries the extra lines,
+# so if slimForInjection ever stops slimming them the assertion above goes red (fat file kept whole).
+fat_kept=$(node -e '
+const fat=[
+"# Autopilot Compaction Checkpoint",
+"## Project and Git State",
+"branch: main",
+"HEAD: abcdef1234567 first commit subject",
+"uncommitted: 3",
+"worktrees: 2",
+"upstream: origin/main",
+"recent commits:",
+"  abc1111 one",
+"",
+"## Dispatches",
+"dispatches: 5 without ended_at (2 running, 1 state unknown, 2 process gone), 1 most recent ended",
+"  - run-a RUNNING implementer codex/gpt started 1s ago",
+"  - run-b GONE implementer codex/gpt started 9s ago",
+"  - re-attach: node scripts/dispatch-status.js --run run-a",
+""].join("\n");
+const keeps=/(upstream|recent commits|re-attach|run-b GONE)/.test(fat);
+console.log(keeps?"fat-kept":"fat-lost");
+' "$REPO_ROOT/scripts/lib/compaction-handoff.js")
+assert_eq "$fat_kept" "fat-kept" "negative control: the fat fixture carries upstream/recent/re-attach/GONE lines (slim-shape check goes red if slimming stops)"
 
 # --- 2. negative controls: every section degrades to 'unavailable' without failing the hook ----
 NOREPO="$TEST_TMP/not-a-repo"; mkdir -p "$NOREPO"
@@ -148,10 +222,10 @@ const h=require(process.argv[1]);
 console.log(h.dispatchSection({sessionId:process.argv[2],roots:new Set(),now:Date.now(),dirs:{dispatchRuns:process.argv[3]}}));
 ' "$REPO_ROOT/scripts/lib/compaction-handoff.js" "$SID" "$LIVEDIR")
 assert_contains "$out" "run-live-1 RUNNING" "liveness: a live pid is RUNNING whatever the run's age"
-assert_contains "$out" "run-gone-1 GONE" "liveness: a run whose pid is gone is not shown as running"
-assert_not_contains "$out" "run-gone-1 RUNNING" "liveness: a crashed run is never RUNNING"
-assert_contains "$out" "run-nopid-1 UNKNOWN" "liveness: no pid or lock -> state unknown, not running"
-assert_not_contains "$out" "run-nopid-1 RUNNING" "liveness: no pid or lock is never RUNNING"
+# Slim: GONE / UNKNOWN rows are no longer written; each state survives only as a count in the header line.
+assert_contains "$out" "dispatches: 3 without ended_at (1 running, 1 state unknown, 1 process gone), 0 most recent ended" "liveness: gone and unknown counted in the header line"
+assert_not_contains "$out" "run-gone-1" "liveness: a crashed run has no row (count only)"
+assert_not_contains "$out" "run-nopid-1" "liveness: an unknown-state run has no row (count only)"
 
 # deadline: the whole handoff has one wall-clock bound; sections that do not fit say so in the existing failure format
 out=$(node -e '
@@ -304,20 +378,27 @@ for i in 1 2 3 4 5 6; do printf '{"type":"assistant","timestamp":"T%s","message"
 run_hook state-checkpoint.js "{\"transcript_path\":\"$BIGT\",\"session_id\":\"$SID\",\"cwd\":\"$REPO\"}"
 assert_file_exists "$FILE" "full-sections checkpoint written"
 gitsec=$(awk '/^## Project and Git State/{f=1;next} /^## Dispatches/{f=0} f' "$FILE" | wc -c)
-# every git piece at its cap, but a 20 KB model note is also there: git yields room to the model note (floor 300, cap 1700)
-if [ "$gitsec" -ge 300 ] && [ "$gitsec" -le 1700 ]; then assert_eq 1 1 "packed: git section within floor..cap ($gitsec bytes)"; else assert_eq "$gitsec" "300..1700" "packed: git section size"; fi
-assert_contains "$(cat "$FILE")" "more lines cut" "packed: the git section hit its cap and says how many lines went"
+# Slim (0e4a454af6): the git section is four fixed count lines no matter how much repo content exists, so
+# even this packed repo cannot push it past its old cap: the section stays small and never says "more lines cut".
+if [ "$gitsec" -ge 1 ] && [ "$gitsec" -le 300 ]; then assert_eq 1 1 "packed: git section stays slim ($gitsec bytes, four count lines)"; else assert_eq "$gitsec" "<=300" "packed: git section size"; fi
+assert_not_contains "$(cat "$FILE")" "more lines cut" "packed: no cut marker in the slim git section"
+gitlines=$(awk '/^## Project and Git State/{f=1;next} /^## Dispatches/{f=0} f' "$FILE" | grep -c .)
+assert_eq "$gitlines" "4" "packed: git section is exactly four lines"
 # Plugin-root length, not this checkout's path, decides whether the base context's
 # open-decision.js and token-discipline.md paths push the injection over 10000.
 # Node realpath's symlinks, so each root is a hardlink tree at an exact length.
 # TEST_TMP from mktemp -t is ~45 chars (autopilot-test-compaction-handoff-XXXXXX).
 # A 48-char root needs stem "$ROOT_STAGE/short-" plus one pad char, so the stage
-# itself must be <= 40 chars. That does not fit under TEST_TMP. 96 and 160 would.
-# Stage stays on /tmp (same filesystem as a typical repo for cp -al). The EXIT
-# trap is inherited by command substitutions; only the outermost BASHPID removes
-# the stage, matching hooks/tests/lib.sh.
+# itself must be <= 42 chars. That does not fit under TEST_TMP (91 chars on this
+# host) nor $TMPDIR: the stage must come from a short writable base. /tmp is the
+# usual one (same filesystem as a typical repo, so cp -al works); when /tmp is
+# read-only, try lib.sh's short scratch dir (TEST_SHORT_TMP, e.g. /dev/shm/apt.XXX)
+# before giving up. The EXIT trap is inherited by command substitutions; only the
+# outermost BASHPID removes the stage, matching hooks/tests/lib.sh.
 __ROOT_STAGE_TOP_BASHPID=$BASHPID
-ROOT_STAGE=$(mktemp -d /tmp/apss-XXXXXX)
+ROOT_STAGE=$(mktemp -d /tmp/apss-XXXXXX 2>/dev/null) \
+  || ROOT_STAGE=$(mktemp -d "${TEST_SHORT_TMP:-/nonexistent}/apss-XXXXXX" 2>/dev/null)
+[ -n "$ROOT_STAGE" ] || { echo "no writable short base for the plugin-root stage (/tmp and TEST_SHORT_TMP both failed)" >&2; exit 1; }
 cleanup_root_stage() {
   [ "$BASHPID" = "$__ROOT_STAGE_TOP_BASHPID" ] || return 0
   rm -rf "$ROOT_STAGE"
@@ -470,20 +551,11 @@ node -e '
 const fs=require("fs");const h=require(process.argv[1]);let opens=0;const o=fs.openSync;fs.openSync=function(f,...r){if(String(f).endsWith("s8.md"))opens++;return o.call(fs,f,...r)};
 h.buildHandoff({sessionId:"s8",cwd:process.argv[3],dirs:{handoff:process.argv[2],dispatchRuns:process.argv[4]},snapshot:{snapshot:{bySource:{}}},machineState:"x",tail:null});console.log(opens)' "$TEST_TMP/mut-twice.js" "$HD" "$REPO" "$TEST_TMP/empty-runs" > "$TEST_TMP/opens2.txt"
 assert_eq "$(cat "$TEST_TMP/opens2.txt")" "2" "negative control: a double-read builder is counted as 2 opens (single-read test goes red)"
-node -e '
-const fs=require("fs");const h=require(process.argv[1]);
-const big="g".repeat(80);
-const out=h.buildHandoff({sessionId:"s8",cwd:process.argv[3],dirs:{handoff:process.argv[2],dispatchRuns:process.argv[4]},snapshot:{snapshot:{bySource:{marker:Array.from({length:60},(_,i)=>"marker line "+i+" "+big)}}},machineState:"## M\n",tail:null});
-const sec=(n)=>{const m=out.match(new RegExp("## "+n+"\\n([\\s\\S]*?)\\n\\n## "));return m?Buffer.byteLength(m[1]):0};
-console.log(sec("Project and Git State"),sec("Session Marker and Decision Ledger"))' "$LIB" "$HD" "$REPO" "$TEST_TMP/empty-runs" > "$TEST_TMP/shr.txt"
-read -r g_sz m_sz < "$TEST_TMP/shr.txt"
-if [ "$g_sz" -gt 1250 ] && [ "$m_sz" -lt 1500 ]; then assert_eq 1 1 "shrink: git ($g_sz) is not cut alone to its floor while marker ($m_sz) shrinks too"; else assert_eq "$g_sz/$m_sz" "git>1250,marker<1500" "shrink is shared"; fi
-sed_mutant "$LIB" "$TEST_TMP/mut-gitfirst.js" 's/const give = slack > 0 ? .*$/const give = k === "git" ? deficit : 0;/'
-node -e '
-const h=require(process.argv[1]);const big="g".repeat(80);
-const out=h.buildHandoff({sessionId:"s8",cwd:process.argv[3],dirs:{handoff:process.argv[2],dispatchRuns:process.argv[4]},snapshot:{snapshot:{bySource:{marker:Array.from({length:60},(_,i)=>"marker line "+i+" "+big)}}},machineState:"## M\n",tail:null});
-const m=out.match(/## Project and Git State\n([\s\S]*?)\n\n## /);console.log(Buffer.byteLength(m[1]))' "$TEST_TMP/mut-gitfirst.js" "$HD" "$REPO" "$TEST_TMP/empty-runs" > "$TEST_TMP/shr2.txt"
-if [ "$(cat "$TEST_TMP/shr2.txt")" -lt "$g_sz" ]; then assert_eq 1 1 "negative control: git-first shrinking leaves git at $(cat "$TEST_TMP/shr2.txt") < $g_sz (shrink test goes red)"; else assert_eq "$(cat "$TEST_TMP/shr2.txt")" "<$g_sz" "git-first mutant not red"; fi
+# "shrink is shared" and its git-first mutant are removed (0e4a454af6): after slimming the git section is
+# fixed at four count lines (~60-190 bytes, always under SECTION_FLOOR 300), so it never participates in
+# the shrink loop and a git-first mutant is indistinguishable from the product — the test could not go
+# red on a real regression. The shrink behaviour that remains observable is covered by the budget block
+# above (model note vs the other sections under the 6900-byte cap).
 
 # --- 7. reserved sections survive fitBodyToRoom and tight buildHandoff within BODY_CAP ---------
 fit_verdict=$(node -e '

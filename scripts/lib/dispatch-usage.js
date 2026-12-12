@@ -19,7 +19,9 @@
 //   --served-runner --served-model --served-endpoint --fallbacks-json '[{runner,model,endpoint,reason}]'
 //   --lane --upstream-task-id --upstream-message-id --requester-member --brief-file <path>   (env fallbacks: AUTOPILOT_DISPATCH_LANE,
 //   AUTOPILOT_UPSTREAM_TASK_ID, AUTOPILOT_UPSTREAM_MESSAGE_ID, AUTOPILOT_REQUESTER_MEMBER, AUTOPILOT_DISPATCH_BRIEF_FILE)
-// seat (row field, additive): the dispatching session's fleet address (env FLEET_ADDRESS family, else the session identity, else null).
+// seat (row field, additive): the dispatching session's fleet address (env FLEET_ADDRESS family, else the session identity,
+// else — when the upstream task is known — the task's assignee address via `fleet task show`, else null).
+// seat_source (row field, additive): "env" | "session" | "upstream_assignee", null when the seat is unknown.
 // upstream.task_id: --upstream-task-id, AUTOPILOT_UPSTREAM_TASK_ID, AUTOPILOT_FLEET_TASK, then the `Fleet-Task: <ULID>` line of
 // the brief file; null when none. requester.member defaults to the seat.
 //
@@ -37,12 +39,14 @@ const { spawnSync } = require('child_process');
 const { stateDir } = require('./state-dir');
 const { classifyFleetRead } = require('./pm-readback');
 const { claudeAccount, codexAccount } = require('./account-alias');
-const { fleetTask, memberFor } = require('./event-attribution');
+const { fleetTask, memberFor, memberAddress } = require('./event-attribution');
+const { bin: fleetBin } = require('./fleet-task');
 const { normalizeList: normalizePerRequestTokens, KEYS: PER_REQUEST_KEYS } = require('./per-request-tokens');
 
 const SCHEMA = 'dispatch_usage/1';
 const ROLES = ['reviewer', 'implementer', 'consult', 'exam', 'author', 'plan-review', 'other'];
 const USAGE_SOURCES = ['provider_response', 'transcript', 'none'];
+const SEAT_SOURCES = ['env', 'session', 'upstream_assignee'];
 const USAGE_KEYS = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'reasoning_tokens'];
 const USAGE_ALIASES = { cache_read_tokens: 'cache_read_input_tokens', cache_write_tokens: 'cache_creation_input_tokens' };
 // Runners that run the claude CLI: their child session id is the dedupe key against the Claude transcript.
@@ -137,6 +141,7 @@ function normalizeRow(i) {
     ended_at: endedAt,
     courier: str(x.courier),
     seat: str(x.seat),
+    seat_source: SEAT_SOURCES.includes(x.seat_source) ? x.seat_source : null,
     os_user: str(x.os_user),
     host: str(x.host),
     requester: {
@@ -233,6 +238,7 @@ function rowFromResult(result, ctx) {
     ended_at: c.ended_at,
     courier: c.courier,
     seat: c.seat,
+    seat_source: c.seat_source,
     os_user: c.os_user,
     host: c.host,
     requester_member: c.requester_member,
@@ -332,13 +338,38 @@ function courierFromFleet(env) {
 }
 
 // The dispatching session's seat address: env, else the session identity (fleet whoami --session, cached). null when unknown.
-function seatOf(env) {
+// seat_source: "env" when an env family member gave it, "session" when the session identity did, null when unknown.
+// `task show` answers and the whoami probe are injectable (opts) so tests never spawn a fleet CLI.
+function seatOf(env, opts = {}) {
+  const e = env || {};
+  const envHit = memberAddress(e.FLEET_ADDRESS) || memberAddress(e.AUTOPILOT_FLEET_ADDRESS) || memberAddress(e.FLEET_MEMBER) || memberAddress(e.FLEET_SEAT);
+  if (envHit) return { seat: envHit, seat_source: 'env' };
   try {
-    const sid = str(env.CLAUDE_CODE_SESSION_ID);
-    return memberFor({
-      env, sessionId: sid,
-      whoami: (s) => { const r = require('./fleet-task').whoamiSession(s, { env }); return r.ok ? r.address : null; },
+    const sid = str(e.CLAUDE_CODE_SESSION_ID);
+    if (!sid) return { seat: null, seat_source: null };
+    const addr = memberFor({
+      env: e, sessionId: sid,
+      whoami: opts.whoami || ((s) => { const r = require('./fleet-task').whoamiSession(s, { env: e }); return r.ok ? r.address : null; }),
     });
+    return { seat: addr, seat_source: addr ? 'session' : null };
+  } catch (_) { return { seat: null, seat_source: null }; }
+}
+
+// Fallback seat for a row whose seat is empty but whose upstream task is known: the task's assignee address
+// (`<fleet> task show <id> --json`, 5 s cap, silent on any failure). The @<session> suffix is dropped
+// (memberAddress does it); anything non-triple stays null. Never throws. `task show` injectable via opts.show.
+function seatOfTaskAssignee(env, taskId, opts = {}) {
+  try {
+    let text = null;
+    if (typeof opts.show === 'function') text = opts.show(String(taskId));
+    else {
+      const r = spawnSync(fleetBin(env), ['task', 'show', String(taskId), '--json'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'], env });
+      if (!r || r.error || r.signal || r.status !== 0) return null;
+      text = r.stdout;
+    }
+    const task = JSON.parse(String(text || ''));
+    if (!task || typeof task !== 'object' || Array.isArray(task)) return null;
+    return memberAddress(str(task.assignee_addr) || str(task.assignee));
   } catch (_) { return null; }
 }
 
@@ -423,10 +454,18 @@ function runAppend(args, env, nowSecs, isStart) {
   let usageJson = null;
   if (args.usage_json) { try { usageJson = JSON.parse(args.usage_json); } catch (_) { return { ok: false, error: 'usage_json_not_json' }; } }
   const courier = courierFromFleet(env);
-  const seat = seatOf(env);
+  const seatHit = seatOf(env);
   const noNone = (v) => (str(v) === 'none' ? null : str(v));
   const upstreamTask = noNone(args.upstream_task_id) || noNone(env.AUTOPILOT_UPSTREAM_TASK_ID) || fleetTask(env.AUTOPILOT_FLEET_TASK)
     || taskFromBrief(str(args.brief_file) || str(env.AUTOPILOT_DISPATCH_BRIEF_FILE));
+  // Every row should carry a seat: when env/session gave none but the upstream task is known, the task's
+  // assignee is the dispatching seat (silent, 5 s cap, stays null on any failure).
+  let seat = seatHit.seat;
+  let seatSource = seatHit.seat_source;
+  if (!seat && upstreamTask) {
+    const assigneeSeat = seatOfTaskAssignee(env, upstreamTask);
+    if (assigneeSeat) { seat = assigneeSeat; seatSource = 'upstream_assignee'; }
+  }
   const ctx0 = { claudeAccount: claudeAccount(env), codexAccount: codexAccount(env) };
   const ctx = {
     role: args.role, subagent_type: str(args.subagent_type), run_id: str(args.run_id), parent_run_id: str(args.parent_run_id), root_run_id: str(args.root_run_id),
@@ -442,7 +481,7 @@ function runAppend(args, env, nowSecs, isStart) {
     fallbacks: fallbacks === null ? null : fallbacks.map((f) => ({ ...f, endpointLocal: f && f.endpoint ? endpointIsLocal(f.endpoint, env) : false, courier, claudeAccount: ctx0.claudeAccount, codexAccount: ctx0.codexAccount })),
     provider_session_id: str(args.provider_session_id),
     usage_source: str(args.usage_source), usage_json: usageJson,
-    courier, seat, os_user: os.userInfo().username, host: os.hostname() || str(env.HOSTNAME),
+    courier, seat, seat_source: seatSource, os_user: os.userInfo().username, host: os.hostname() || str(env.HOSTNAME),
     requester_member: str(args.requester_member) || str(env.AUTOPILOT_REQUESTER_MEMBER) || seat,
     requester_session_id: str(env.CLAUDE_CODE_SESSION_ID),
     lane: str(args.lane) || str(env.AUTOPILOT_DISPATCH_LANE),
@@ -469,9 +508,9 @@ function main(argv, env) {
 }
 
 module.exports = {
-  SCHEMA, ROLES, USAGE_KEYS, CLAUDE_FAMILY,
+  SCHEMA, ROLES, USAGE_KEYS, CLAUDE_FAMILY, SEAT_SOURCES,
   accountFor, normalizeUsage, normalizeRow, validateRow, rowFromResult, ledgerFileName, appendRow, courierFromFleet, main,
-  taskFromText, taskFromBrief, seatFromEnv, agentEntry,
+  taskFromText, taskFromBrief, seatFromEnv, agentEntry, seatOfTaskAssignee,
 };
 
 if (require.main === module) {

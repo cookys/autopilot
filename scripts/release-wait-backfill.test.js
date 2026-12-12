@@ -10,6 +10,11 @@ require('./lib/test-git-env'); // drop ambient GIT_DIR & co so fixture git canno
 //   (3) --apply with the fake fleet failing on progress: exit 1, A's row applied:false.
 //   (4) envelope complete:false -> exit 3.
 //   (5) missing --seat -> exit 2.
+//   (6) fleet tasks output over 1 MiB is read, not ENOBUFS.
+//   (7) default --live-ref HEAD: A's merge commit is an ancestor of HEAD -> skip
+//       already_live with merge=sha12, candidates=0.
+//   (8) negative control for (7): --live-ref HEAD~1 (merge commit not its ancestor) ->
+//       A stays a candidate; the skip comes from the live ref, not from the fixture.
 // The fake repo's remote ends in a trailing slash (`<bare>/`) so the component rule
 // (strip slashes, strip .git, last segment) is exercised: widget.git -> widget.
 // Fixture identity stays on the git command line only; the fixture JSON never contains
@@ -147,7 +152,7 @@ function setup() {
 
 test('(1) listing --json: one candidate release:widget@<sha12>, four skips, summary 1/4', () => {
   const { baseEnv, repo } = setup();
-  const r = runScript(['--seat', SEAT, '--repo', repo.work, '--json'], baseEnv);
+  const r = runScript(['--seat', SEAT, '--repo', repo.work, '--live-ref', 'HEAD~1', '--json'], baseEnv);
   assert.strictEqual(r.status, 0, r.stderr);
   const doc = JSON.parse(r.stdout);
   assert.strictEqual(doc.seat, SEAT);
@@ -171,7 +176,7 @@ test('(1) listing --json: one candidate release:widget@<sha12>, four skips, summ
 
 test('(2) --apply: exactly one progress call with A id and the release string, exit 0', () => {
   const { baseEnv, repo, fleet } = setup();
-  const r = runScript(['--seat', SEAT, '--repo', repo.work, '--apply', '--json'], baseEnv);
+  const r = runScript(['--seat', SEAT, '--repo', repo.work, '--live-ref', 'HEAD~1', '--apply', '--json'], baseEnv);
   assert.strictEqual(r.status, 0, r.stderr);
   const log = fs.readFileSync(fleet.log, 'utf8').trim().split('\n').filter(Boolean);
   assert.strictEqual(log.length, 1, `expected exactly one progress call, got: ${log.join('|')}`);
@@ -186,7 +191,7 @@ test('(2) --apply: exactly one progress call with A id and the release string, e
 
 test('(3) --apply with fake fleet failing: exit 1, candidate row applied:false', () => {
   const { baseEnv, repo, fleet } = setup();
-  const r = runScript(['--seat', SEAT, '--repo', repo.work, '--apply', '--json'],
+  const r = runScript(['--seat', SEAT, '--repo', repo.work, '--live-ref', 'HEAD~1', '--apply', '--json'],
     { ...baseEnv, FAKE_FLEET_FAIL_PROGRESS: '1' });
   assert.strictEqual(r.status, 1, r.stdout + r.stderr);
   const doc = JSON.parse(r.stdout);
@@ -228,4 +233,27 @@ test('(6) fleet tasks output over 1 MiB (a seat with hundreds of tickets) is rea
   const r = runScript(['--seat', SEAT, '--repo', dir, '--json'], { ...env, FLEET_BIN: fleet.bin });
   assert.strictEqual(r.status, 0, r.stdout + r.stderr);
   assert.strictEqual(JSON.parse(r.stdout).summary.skipped, 600);
+});
+
+test('(7) default --live-ref HEAD: A is already live -> skip already_live, candidates 0', () => {
+  const { baseEnv, repo } = setup();
+  const r = runScript(['--seat', SEAT, '--repo', repo.work, '--json'], baseEnv);
+  assert.strictEqual(r.status, 0, r.stderr);
+  const doc = JSON.parse(r.stdout);
+  const a = doc.rows.find((row) => row.task_id === TASK_A);
+  assert.strictEqual(a.action, 'skip');
+  assert.strictEqual(a.reason, 'already_live');
+  assert.strictEqual(a.merge, repo.mergeSha.slice(0, 12));
+  assert.strictEqual(doc.summary.candidates, 0);
+});
+
+test('(8) negative control: --live-ref HEAD~1 keeps A a candidate (skip in (7) comes from the live ref)', () => {
+  const { baseEnv, repo } = setup();
+  const r = runScript(['--seat', SEAT, '--repo', repo.work, '--live-ref', 'HEAD~1', '--json'], baseEnv);
+  assert.strictEqual(r.status, 0, r.stderr);
+  const doc = JSON.parse(r.stdout);
+  const a = doc.rows.find((row) => row.task_id === TASK_A);
+  assert.strictEqual(a.action, 'candidate');
+  assert.strictEqual(a.release, `release:widget@${repo.merge12}`);
+  assert.strictEqual(doc.summary.candidates, 1);
 });

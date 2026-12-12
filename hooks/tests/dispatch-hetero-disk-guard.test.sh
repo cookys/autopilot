@@ -43,7 +43,7 @@ echo ok > ok.txt
 git add ok.txt
 git -c user.email=t@t -c user.name=t commit -q -m "test: backlog S fix"
 touch "$RAN"
-"\$AGY_FIXTURE_HELPER" "self-report: DONE"
+"$AGY_FIXTURE_HELPER" "self-report: DONE"
 exit 0
 EOF
 chmod +x "$STUB"

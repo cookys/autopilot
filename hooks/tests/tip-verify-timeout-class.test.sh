@@ -50,8 +50,9 @@ git -C "$SBX" init -q -b develop
 git -C "$SBX" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
 
 # Stub engine: answers the version/models probes, and for the stream-json run
-# commits one file and emits the native result envelope inline. The commit and
-# the envelope both happen in the stream branch: AGY_FIXTURE_HELPER-style env
+# commits one file and prints the legacy envelope (make_agy_stub_versioned puts
+# lib/agy-stdin-adapter.js in front, which hands the stub a `-p <prompt>` argv). The commit and
+# the envelope both happen in that branch: AGY_FIXTURE_HELPER-style env
 # does not survive the worker's env -i allowlist (same fixture shape as
 # dispatch-hetero-tip-verify-host-skip.test.sh).
 MARKER="$TEST_TMP/stub-ran"
@@ -67,13 +68,12 @@ if [ "\${1:-}" = "models" ]; then
   exit 0
 fi
 case " \$* " in
-  *" --input-format "*)
-    cat >/dev/null
+  *" -p "*)
     echo ran > "$MARKER"
     echo ok > ok.txt
     git add ok.txt
     git -c user.email=t@t -c user.name=t commit -q -m "test: tip"
-    printf '%s\n' '{"event":"result","result":{"conversation_id":"fixture","duration_seconds":1,"num_turns":1,"response":"self-report: all green","status":"SUCCESS","usage":{"cache_read_tokens":0,"input_tokens":1,"output_tokens":1,"thinking_tokens":0,"total_tokens":2}}}'
+    printf '%s\n' '{"conversation_id":"fixture","duration_seconds":1,"num_turns":1,"response":"self-report: all green","status":"SUCCESS","usage":{"cache_read_tokens":0,"input_tokens":1,"output_tokens":1,"thinking_tokens":0,"total_tokens":2}}'
     exit 0
     ;;
 esac
@@ -198,7 +198,10 @@ assert_eq "$EXIT" "0" "scoped repo config exits 0"
 assert_eq "$(jget "$J" status)" "committed" "scoped repo config is committed"
 assert_eq "$(jget "$J" tip_verify.status)" "pass" "scoped repo config passes"
 assert_eq "$(jget "$J" tip_verify.source)" "repo_config" "scoped repo config source"
-assert_eq "$(jget "$J" tip_verify.commands.0.cmd)" "bash \"$TEST_TMP/dump-scope.sh\"" "Tip Verify Command ran, not the Test Command fence"
+# The manifest passes through mask-secrets.js, which masks a mktemp dir name whose random suffix looks
+# high-entropy; compare against the same masking so the case does not depend on the suffix drawn.
+EXPECT_CMD="$(node -e 'const m=require(process.argv[1]);process.stdout.write(m.maskSecrets(process.argv[2]))' "$REPO_ROOT/scripts/lib/mask-secrets.js" "bash \"$TEST_TMP/dump-scope.sh\"")"
+assert_eq "$(jget "$J" tip_verify.commands.0.cmd)" "$EXPECT_CMD" "Tip Verify Command ran, not the Test Command fence"
 assert_file_exists "$SCOPE_DUMP" "the scoped command saw its scope variables"
 SCOPE_HEAD="$(git -C "$SBX" rev-parse refs/heads/tv-scoped)"
 assert_contains "$(cat "$SCOPE_DUMP")" "head=$SCOPE_HEAD" "AUTOPILOT_TIP_VERIFY_HEAD is the committed tip"
@@ -280,6 +283,12 @@ git -C "$TR_REPO" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "d
 TR_TIP="$(git -C "$TR_REPO" rev-parse HEAD)"
 git -C "$TR_REPO" checkout -q develop
 TR_BASE="$(git -C "$TR_REPO" rev-parse develop)"
+# ticket-run's merge step runs `pull --ff-only` on develop, which needs an upstream: give the fixture a
+# local bare remote with develop pushed (same shape as ticket-run.test.sh make_repo).
+TR_BARE="$TEST_TMP/ticket-bare.git"
+git init -q --bare "$TR_BARE"
+git -C "$TR_REPO" remote add origin "$TR_BARE"
+git -C "$TR_REPO" push -q -u origin develop feat/tv
 
 # A rail that prints one result document and stops. Its own exit code is the
 # rail's, so a nonzero rail rc is observable too.

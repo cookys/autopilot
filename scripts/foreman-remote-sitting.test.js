@@ -12,6 +12,11 @@ process.on('exit', () => { try { require('fs').rmSync(process.env.AUTOPILOT_FORE
 // AUTOPILOT_QUALIFY_SEED) must grade that campaign. A second, in-process
 // provider checks that a restarted session is sent only the brief, the
 // worktree, and .autopilot/.
+// The two in-process sittings pass sharedFixture: they exercise the transport
+// and sitting layers, not per-campaign fixture isolation, so each sits on one
+// sandbox root instead of one bwrap fixture per campaign. The CLI sitting
+// below keeps the default (one fresh fixture per campaign): it is the real
+// exam path through engine-qualify.
 
 const assert = require('assert');
 const http = require('http');
@@ -60,6 +65,7 @@ function checkSecondSession() {
   let proseUsed = false;
   const remoteSitting = runForemanQualification({
     engine: 'engine-remote-1',
+    sharedFixture: true,
     foreman: createRemoteForeman({
       callProvider(payload) {
         seen.push(payload);
@@ -85,6 +91,7 @@ function checkUnparsedTurnContinues() {
   let calls = 0;
   const sitting = runForemanQualification({
     engine: 'engine-remote-2',
+    sharedFixture: true,
     foreman: createRemoteForeman({
       callProvider() {
         calls += 1;

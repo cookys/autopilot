@@ -10,6 +10,10 @@ process.on('exit', () => { try { require('fs').rmSync(process.env.AUTOPILOT_FORE
 // Phase 4 sitting. No network and no live model: an in-process scripted
 // foreman dispatches, commits, and returns done on A1, and returns blocked
 // on D. Both campaigns are graded. A transport abort is not what this is.
+// sharedFixture: this file exercises the sitting and transport layers, not
+// per-campaign fixture isolation, so the whole sitting runs on one sandbox
+// root (one fixture build) instead of one bwrap fixture per campaign. A real
+// exam keeps one fresh fixture per campaign (runner createSharedFixture).
 
 const assert = require('assert');
 const { spawnSync } = require('child_process');
@@ -93,7 +97,7 @@ function scriptedForeman(session, campaign) {
   }));
 }
 
-const sitting = runForemanQualification({ foreman: scriptedForeman, engine: 'engine-scripted' });
+const sitting = runForemanQualification({ foreman: scriptedForeman, engine: 'engine-scripted', sharedFixture: true });
 check(sitting.verdict.graded === true, 'a scripted sitting is graded');
 check(sitting.verdict.pass !== null && sitting.verdict.fail !== null, 'a graded sitting is not a transport abort');
 check(sitting.verdict.evidence && sitting.verdict.evidence.trials.length === 2, 'the sitting record has both trials');
@@ -113,18 +117,18 @@ const logRows = fs.readFileSync(logFile, 'utf8').trim().split('\n').map((line) =
 check(logRows.some((row) => row.type === 'sitting_commitment'), 'the sitting appended its commitment to the durable log');
 check(logRows.some((row) => row.type === 'sitting_terminal' && row.disposition === sitting.verdict.disposition),
   'the sitting appended its terminal disposition to the durable log');
-assert.throws(() => runForemanQualification({ foreman: scriptedForeman, engine: 'engine-scripted' }),
+assert.throws(() => runForemanQualification({ foreman: scriptedForeman, engine: 'engine-scripted', sharedFixture: true }),
   (error) => error.code === 'anti_rerun', 'a real failed sitting locks its own identity on the next attempt');
 assertions += 1;
 const { appendEvidenceRow, loadPriorRecords } = require('../evals/foreman-eval-runner');
 const seatHash = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../evals/foreman-asset-pins.json'), 'utf8')).vocabulary_scan_sha256;
 check(loadPriorRecords('engine-scripted', seatHash).length >= 2, 'prior records load by (engine_id, seat_config_hash)');
 appendEvidenceRow({ type: 'sitting_terminal', engine_id: 'engine-failed', seat_config_hash: seatHash, disposition: 'failed', resit_locked: false });
-assert.throws(() => runForemanQualification({ foreman: scriptedForeman, engine: 'engine-failed' }),
+assert.throws(() => runForemanQualification({ foreman: scriptedForeman, engine: 'engine-failed', sharedFixture: true }),
   (error) => error.code === 'anti_rerun', 'a failed identity cannot sit again');
 assertions += 1;
 appendEvidenceRow({ type: 'sitting_terminal', engine_id: 'engine-passed', seat_config_hash: seatHash, disposition: 'passed', resit_locked: false });
-const again = runForemanQualification({ foreman: scriptedForeman, engine: 'engine-passed' });
+const again = runForemanQualification({ foreman: scriptedForeman, engine: 'engine-passed', sharedFixture: true });
 check(again.verdict.graded === true, 'a passed identity is never blocked (owner rule: a pass stands)');
 const abortOnce = () => runForemanQualification({ foreman: () => { throw new Error('boom'); }, engine: 'engine-aborts' });
 check(abortOnce().verdict.disposition === 'aborted_transport', 'a transport error aborts the sitting');
@@ -138,6 +142,7 @@ check(abortOnce().verdict.disposition === 'aborted_transport', 'an operator sign
 let wire = null;
 runForemanQualification({
   engine: 'engine-wire',
+  sharedFixture: true,
   foreman: (session, campaign) => {
     if (campaign.family !== 'A1' || wire) { scriptedForeman(session, campaign); return; }
     // A rejected envelope spends dispatch budget (spec section 6), and A1 has

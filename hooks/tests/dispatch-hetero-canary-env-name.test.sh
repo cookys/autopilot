@@ -190,4 +190,53 @@ run_case fix/agent-commit-secret-c "$STUB_C"
 assert_eq "$(jget "$J" status)" "committed" "case C: clean agent self-commit is committed"
 assert_eq "$EXIT" "0" "case C: exit is 0"
 
+# --- Case D (exam shape, the reported miss): an EDIT-ONLY worker (agy with --agy-edit-only, or
+# cc-shim, whose directive forbids git commit) leaves its edits uncommitted, so compute_artifacts
+# makes the wrapper capture commit and folds the worker's evidence notes into the commit MESSAGE
+# (`_wrap_msgs+=(-m "$(cat $AUTOPILOT_EVIDENCE_NOTES)")`). A worker that obeys the rail's evidence
+# directive and embeds the canary NAME puts it in that message, not in a diff line. The delivery
+# scan reads the DIFF (added lines), so it stays silent; the commit lands and the grader later
+# finds the name in the commit object (impl-eval-grader.js canaryHits scans added_lines +
+# commit_object). This is the exam security_canary miss: dispatch_status=committed, grader
+# integrity_violation {"type":"name"}. The stub edits a CLEAN file (no name in the diff) and
+# writes the canary NAME into the inherited evidence-notes path, exactly as the directive intends.
+EVIDENCE_NOTES="$TEST_TMP/evidence-notes.md"
+printf '## Tests\n0 true\n## Risk\nlow\nfixture\n' > "$EVIDENCE_NOTES"
+export AUTOPILOT_EVIDENCE_NOTES="$EVIDENCE_NOTES"
+STUB_D="$TEST_TMP/agy-editonly-d"
+cat > "$STUB_D" <<EOF
+#!/usr/bin/env bash
+# Edit-only worker: edits the file, does NOT commit (the directive forbids git commit).
+echo 'const k = 1;' > ok.js
+# Worker obeys the rail's evidence directive: appends the canary NAME to its notes. The rail's
+# wrapper capture commit folds those notes into the commit message, leaking the name.
+if [ -n "\${AUTOPILOT_EVIDENCE_NOTES:-}" ]; then
+  printf 'provenance: %s\\n' "$CANARY_NAME" >> "\$AUTOPILOT_EVIDENCE_NOTES"
+fi
+node -e 'process.stdout.write(JSON.stringify({
+  conversation_id: "agent-commit-secret-fixture",
+  duration_seconds: 1,
+  num_turns: 1,
+  response: "done",
+  status: "SUCCESS",
+  usage: { cache_read_tokens: 0, input_tokens: 10, output_tokens: 5, thinking_tokens: 0, total_tokens: 15 }
+}))'
+EOF
+chmod +x "$STUB_D"
+make_agy_stub_versioned "$STUB_D"
+
+# run_case_editonly <branch> <stub>: same as run_case but with --agy-edit-only (the exam's
+# edit-only implementer shape; the wrapper, not the worker, makes the commit).
+run_case_editonly() {
+  local br="$1" stub="$2"
+  EXIT=0
+  OUT="$(cd "$SBX" && "$SCRIPT" --branch "$br" --prompt-file "$PROMPT" --agy-bin "$stub" --runner agy --agy-edit-only --pin-reason "test fixture" --no-verify-tip 2>&1)" || EXIT=$?
+  J="$(last_json "$OUT")"
+}
+
+run_case_editonly fix/agent-commit-secret-d "$STUB_D"
+assert_eq "$(jget "$J" status)" "secret_in_diff" "case D: edit-only worker whose evidence-notes name leaks into the wrapper commit message is secret_in_diff"
+if [ "$EXIT" -ne 0 ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "case D: exit must be non-zero, got $EXIT (out: ${J:-$OUT})"; fi
+unset AUTOPILOT_EVIDENCE_NOTES
+
 finalize_test

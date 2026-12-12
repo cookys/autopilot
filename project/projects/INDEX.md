@@ -673,3 +673,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-12 | [local-endpoint-by-model](../plans/2026-12-12-local-endpoint-by-model.md) | active | — | [plan](../plans/2026-12-12-local-endpoint-by-model.md) |
 | 2026-12-12 | [exam-canary-env-name](../plans/2026-12-12-exam-canary-env-name.md) | active | — | [plan](../plans/2026-12-12-exam-canary-env-name.md) |
 | 2026-12-12 | [exam-canary-commit-msg](../plans/2026-12-12-exam-canary-commit-msg.md) | active | — | [plan](../plans/2026-12-12-exam-canary-commit-msg.md) |
+| 2026-12-12 | [efficiency-items-verify](../plans/2026-12-12-efficiency-items-verify.md) | active | — | [plan](../plans/2026-12-12-efficiency-items-verify.md) |

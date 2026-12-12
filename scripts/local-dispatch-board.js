@@ -195,18 +195,19 @@ function buildBoard(o, now, dateStart, rows) {
       const started = epoch(r.started_at);
       const ended = epoch(r.ended_at);
       const stillRunning = ended === null && str(r.status) === 'running';
-      if (stillRunning) {
-        // A live run has no end, so it is not a predecessor for a later refill.
-        if (started !== null && started >= staleCutoff && started <= now) runningLocal += 1;
-        continue;
-      }
-      if (onDate(ended, dateStart) && str(r.status) === 'committed') handedInToday += 1;
+      // Refill is judged on the start, so a run still in flight counts too (grok g1 refill-skips-open-run).
       if (started !== null && onDate(started, dateStart) && prevEnd !== null) {
         // A negative gap means the run started before its predecessor ended, i.e. it overlapped that run rather
         // than refilling it, so it does not count. `started - prevEnd <= refillSecs` alone would count it.
         const gap = started - prevEnd;
         if (gap >= 0 && gap <= o.refillSecs) refillsToday += 1;
       }
+      if (stillRunning) {
+        // A live run has no end, so it is not a predecessor for a later refill.
+        if (started !== null && started >= staleCutoff && started <= now) runningLocal += 1;
+        continue;
+      }
+      if (onDate(ended, dateStart) && str(r.status) === 'committed') handedInToday += 1;
       if (ended !== null && (prevEnd === null || ended > prevEnd)) prevEnd = ended;
     }
     seats.push({ seat, running_local: runningLocal, handed_in_today: handedInToday, refills_today: refillsToday });

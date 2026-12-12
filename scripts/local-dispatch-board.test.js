@@ -266,3 +266,12 @@ test('seat fallbacks: seat, else requester.member, else host:<host>, else (unkno
   assert.deepStrictEqual(out.seats.map((s) => s.seat), ['(unknown)', 'host:box9', 'ns/a', 'ns/b']);
   assert.strictEqual(out.total.handed_in_today, 4);
 });
+test('a run still in flight that started within --refill-secs of the previous end counts as a refill', () => {
+  const dir = seed([
+    row('c-done', 'seatC', { status: 'committed', started_at: T(600), ended_at: T(500) }),
+    row('c-live', 'seatC', { status: 'running', started_at: T(470), ended_at: null }),
+  ]);
+  const out = board(['--state-dir', dir]);
+  assert.strictEqual(cell(out, 'seatC').running_local, 1);
+  assert.strictEqual(cell(out, 'seatC').refills_today, 1, '30 s after the previous end, still running -> refill');
+});

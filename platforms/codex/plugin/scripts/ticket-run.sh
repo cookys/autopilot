@@ -339,8 +339,7 @@ finish() { # terminal exit_code [extra_json_object]
   TERMINAL_NOW="$terminal"
   # A --live readback runs on EVERY terminal path (merged, failed, skipped): it reads
   # what is actually live, independent of whether this run's merge succeeded.
-  # --dry-run only prints commands: never run the readback there.
-  if [ "$LIVE_ENABLED" -eq 1 ] && [ "$LIVE_CHECKED" -eq 0 ] && [ "$DRY_RUN" -eq 0 ]; then
+  if [ "$LIVE_ENABLED" -eq 1 ] && [ "$LIVE_CHECKED" -eq 0 ]; then
     LIVE_CHECKED=1
     run_live_check
     # run_live_check set LIVE_JSON and recorded the "live" step.

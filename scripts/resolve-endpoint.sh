@@ -98,6 +98,7 @@ token_is_present() {
 RESULT_NAME=""; RESULT_BASE_URL=""; RESULT_BASE_URL_SOURCE=""; RESULT_TOKEN_ENV=""
 RESULT_TOKEN_PRESENT="false"; RESULT_URL_SAFE="false"; RESULT_READY="false"
 RESULT_SOURCE=""; RESULT_MISSING=(); RESULT_TRANSPORT=""
+RESULT_TOKEN_SOURCE=""; RESULT_TOKEN_FILE_ERROR=""
 
 # _ipv4_octets_ok <a.b.c.d> -> 0 iff every octet is CANONICAL decimal 0..255. Zero-padded
 # octets are REJECTED, not normalized: WHATWG URL parsing (Node, browsers, curl) reads a
@@ -216,7 +217,7 @@ is_url_safe() {
 # a regular non-symlink file owned by the current uid with mode exactly 0600, otherwise NOTHING is
 # read and one reason line (never content) goes to stderr. Line-parsed, never sourced/evaled; only
 # `[export ]KEY=VALUE` with KEY matching the pattern below; a var already SET in the process wins.
-ENDPOINT_KEY_RE='^AUTOPILOT_ENDPOINT_[A-Z0-9_]+_(URL|TOKEN|TRANSPORT)$'
+ENDPOINT_KEY_RE='^AUTOPILOT_ENDPOINT_[A-Z0-9_]+_(URL|TOKEN|TOKEN_FILE|TRANSPORT)$'
 endpoints_file_fallback() {
   local f="${AUTOPILOT_ENDPOINTS_ENV:-${HOME:-}/.autopilot/endpoints.env}"
   if [ -L "$f" ]; then printf 'resolve-endpoint: endpoints.env is a symlink, refusing\n' >&2; return 1; fi
@@ -253,11 +254,12 @@ resolve_single() {
   local name_uc="${raw^^}"
   local ns_url_var="AUTOPILOT_ENDPOINT_${name_uc}_URL"
   local ns_token_var="AUTOPILOT_ENDPOINT_${name_uc}_TOKEN"
+  local ns_token_file_var="AUTOPILOT_ENDPOINT_${name_uc}_TOKEN_FILE"
   local ns_transport_var="AUTOPILOT_ENDPOINT_${name_uc}_TRANSPORT"
   local transport=""
 
   local base_url="" base_url_source="none" token_env="" source=""
-  local token_present="false" url_safe="false" ready="false"
+  local token_present="false" url_safe="false" ready="false" token_source="" token_file_error=""
   local -a missing=()
 
   # Trigger detection uses PRESENCE (var is SET, even if empty) via ${!name+x} — NOT
@@ -267,6 +269,7 @@ resolve_single() {
   local ns_url_set=0 ns_token_set=0
   [ -n "${!ns_url_var+x}" ] && ns_url_set=1
   [ -n "${!ns_token_var+x}" ] && ns_token_set=1
+  [ -n "${!ns_token_file_var+x}" ] && ns_token_set=1
 
   if [ "$ns_url_set" -eq 1 ] || [ "$ns_token_set" -eq 1 ]; then
     # candidate 1: autopilot-namespace (atomic — no fallthrough)
@@ -274,7 +277,23 @@ resolve_single() {
     token_env="$ns_token_var"
     base_url="${!ns_url_var-}"
     if [ -n "$base_url" ]; then base_url_source="env"; else missing+=("$ns_url_var"); fi
-    if token_is_present "$token_env"; then token_present="true"; else missing+=("$ns_token_var"); fi
+    if token_is_present "$token_env"; then
+      token_present="true"; token_source="env"
+    elif [ -n "${!ns_token_file_var+x}" ]; then
+      local token_path="${!ns_token_file_var}" token_mode token_value
+      if [ ! -e "$token_path" ]; then token_file_error="missing"
+      elif [ ! -f "$token_path" ]; then token_file_error="unreadable"
+      else
+        token_mode="$(stat -c '%a' -- "$token_path" 2>/dev/null)" || token_mode=""
+        if [[ ! "$token_mode" =~ ^[0-7]+$ ]]; then token_file_error="unreadable"
+        elif (( (8#$token_mode & 8#7177) != 0 )); then token_file_error="mode_too_open"
+        elif (( (8#$token_mode & 8#400) == 0 )) || [ ! -r "$token_path" ] || ! token_value="$(<"$token_path")"; then token_file_error="unreadable"
+        elif [ -n "$token_value" ]; then token_present="true"; token_source="file"
+        fi
+      fi
+      unset token_value
+      [ "$token_present" = "true" ] || missing+=("$ns_token_var")
+    else missing+=("$ns_token_var"); fi
     # transport opt-in is a namespace-candidate property (there is no provider-native or
     # generic-compatible plaintext story — those are always public https).
     transport="${!ns_transport_var-}"
@@ -318,6 +337,8 @@ resolve_single() {
   RESULT_TOKEN_ENV="$token_env"; RESULT_TOKEN_PRESENT="$token_present"; RESULT_URL_SAFE="$url_safe"
   RESULT_READY="$ready"; RESULT_SOURCE="$source"; RESULT_MISSING=("${missing[@]}")
   RESULT_TRANSPORT="$transport_security"
+  [ "$token_present" = "true" ] && [ -z "$token_source" ] && token_source="env"
+  RESULT_TOKEN_SOURCE="$token_source"; RESULT_TOKEN_FILE_ERROR="$token_file_error"
   if [ "$ready" = "true" ] && [ "$transport_security" = "plaintext_private" ]; then
     printf 'resolve-endpoint: WARNING endpoint %s is PLAINTEXT to a private-range address (%s): bearer and prompts travel unencrypted on this LAN (AUTOPILOT_ENDPOINT_%s_TRANSPORT=plaintext-private)\n' \
       "$name_lc" "$base_url" "$name_uc" >&2
@@ -327,9 +348,9 @@ resolve_single() {
 }
 
 emit_result_json() {
-  printf '{"name":"%s","base_url":"%s","base_url_source":"%s","token_env":"%s","token_present":%s,"url_safe":%s,"transport_security":"%s","ready":%s,"missing":%s,"source":"%s"}\n' \
+  printf '{"name":"%s","base_url":"%s","base_url_source":"%s","token_env":"%s","token_present":%s,"token_source":"%s","token_file_error":"%s","url_safe":%s,"transport_security":"%s","ready":%s,"missing":%s,"source":"%s"}\n' \
     "$(json_escape "$RESULT_NAME")" "$(json_escape "$RESULT_BASE_URL")" "$(json_escape "$RESULT_BASE_URL_SOURCE")" \
-    "$(json_escape "$RESULT_TOKEN_ENV")" "$RESULT_TOKEN_PRESENT" "$RESULT_URL_SAFE" "$(json_escape "$RESULT_TRANSPORT")" "$RESULT_READY" \
+    "$(json_escape "$RESULT_TOKEN_ENV")" "$RESULT_TOKEN_PRESENT" "$RESULT_TOKEN_SOURCE" "$RESULT_TOKEN_FILE_ERROR" "$RESULT_URL_SAFE" "$(json_escape "$RESULT_TRANSPORT")" "$RESULT_READY" \
     "$(json_array "${RESULT_MISSING[@]}")" "$(json_escape "$RESULT_SOURCE")"
 }
 
@@ -374,9 +395,9 @@ fi
 declare -A SEEN=()
 while IFS= read -r var; do
   case "$var" in
-    AUTOPILOT_ENDPOINT_*_URL|AUTOPILOT_ENDPOINT_*_TOKEN)
+    AUTOPILOT_ENDPOINT_*_URL|AUTOPILOT_ENDPOINT_*_TOKEN|AUTOPILOT_ENDPOINT_*_TOKEN_FILE)
       base="${var#AUTOPILOT_ENDPOINT_}"
-      base="${base%_URL}"; base="${base%_TOKEN}"
+      base="${base%_TOKEN_FILE}"; base="${base%_URL}"; base="${base%_TOKEN}"
       [[ "$base" =~ $NAME_RE ]] && SEEN["${base,,}"]=1 ;;
   esac
 done < <(compgen -v AUTOPILOT_ENDPOINT_ 2>/dev/null || true)

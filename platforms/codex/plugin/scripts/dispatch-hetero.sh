@@ -1177,6 +1177,20 @@ codex_notes_copyback() {
   [ -n "$_dst" ] && export AUTOPILOT_EVIDENCE_NOTES="$_dst"
   return "$_rc"
 }
+# Which ref the end-of-run residue sweep measures integration against. `integ` arrives already
+# stripped of its origin/ or refs/heads/ prefix. A hetero clone's LOCAL integration branch can sit
+# behind origin/<integ>: a branch merged from another host only lands on origin/<integ>, so measuring
+# against the stale local tip calls already-merged worktrees unintegrated, and the 24 h recent-activity
+# guard then keeps every one of them (fleet's clone had 128). Prefer the fetched remote-tracking tip
+# when it exists; fall back to the bare branch name. No fetch is performed here.
+_end_sweep_integration_ref() {
+  local repo="$1" integ="$2"
+  if git -C "$repo" rev-parse --verify --quiet "refs/remotes/origin/$integ" >/dev/null 2>&1; then
+    printf 'origin/%s' "$integ"
+  else
+    printf '%s' "$integ"
+  fi
+}
 # closeout() writes the per-run residue record and applies the outcome table.
 # The process that owns the worktree runs it (inline, or detached_main). A parent
 # that already transferred the worktree skips. A second call is a no-op.
@@ -1225,7 +1239,10 @@ dispatch_residue_closeout() {
   fi
   # Reap expired hetero-clone worktrees without blocking or changing this exit.
   if [ "${AUTOPILOT_DISPATCH_END_SWEEP:-1}" != "0" ]; then
+    local sweep_integ; sweep_integ="$(_end_sweep_integration_ref "$repo" "$integ")"
+    echo "dispatch-hetero: end-sweep integration-ref=$sweep_integ" >>"${ORPHAN_LOG:-/dev/stderr}" 2>/dev/null || true
     setsid timeout 120 node "$SELF_DIR/repo-residue-sweep.js" reap --auto --yes --repo "$repo" \
+      --integration-ref "$sweep_integ" \
       >>"${ORPHAN_LOG:-/dev/null}" 2>&1 </dev/null &
     true
   fi

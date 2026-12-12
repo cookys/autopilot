@@ -75,6 +75,11 @@
 #                               #   against the model's window; over budget ⇒ fail closed with
 #                               #   no runner spawn. Replaces the old fixed 96 KB diff advisory.
 #                               #   See references/hetero-dispatch.md § Context-window gate.
+#       [--fleet-task <26-code>] # Fleet task id (Crockford base32 ULID) of the task under review, for the usage
+#                               #   ledger's reviewer row. Used verbatim by review_bind_upstream_task_from_head when
+#                               #   the --head-sha commit's `Fleet-Task:` trailer cannot be read from cwd (the
+#                               #   reviewed commit lives in another clone), and the cwd lookup then walks up from
+#                               #   --diff-file's directory to find a repo that can resolve --head-sha. Invalid ⇒ stderr + exit 2.
 #       [--lane <name>]         # spend lane (else $AUTOPILOT_REVIEW_LANE, else the caller repo's
 #                               #   origin lane, same inference as dispatch-hetero.sh check-lane).
 #                               #   Undeclared lanes and unregistered remote suppliers are refused
@@ -312,6 +317,7 @@ MAX_TOKENS=""; MAX_TOKENS_SUPPLIED=0; MAX_TOKENS_PARSE_ERROR=""
 CONTEXT_WINDOW_GATE=""   # off|warn|block; empty ⇒ AUTOPILOT_CONTEXT_WINDOW_GATE, else block
 IMPLEMENTER_FAMILY=""     # --implementer-family; empty infers from dispatch records, else unknown (never openai)
 FAMILY_GUARD_REFUSE=0     # 1 when a retreat has no cross-family rung left
+FLEET_TASK_ARG=""         # --fleet-task; caller-declared 26-code task id, fallback for the usage-ledger binding
 # R1 detach coords (all OPTIONAL; absent ⇒ byte-identical inline behavior). When supplied AND
 # DISPATCH_DETACH!=0 (default on), the review runs inside a kill-surviving setsid session that
 # heartbeats to the ledger and lands its JSON result atomically (lib/dispatch-detach.sh).
@@ -359,6 +365,7 @@ while [[ $# -gt 0 ]]; do
     --run-id)    RUN_ID="${2:-}"; shift 2 ;;
     --stage)     STAGE="${2:-}"; shift 2 ;;
     --lane)      { [ $# -ge 2 ] && [ -n "$2" ]; } || { echo "--lane requires a non-empty value" >&2; exit 2; }; REVIEW_LANE="$2"; shift 2 ;;
+    --fleet-task) { [ $# -ge 2 ] && [[ "${2:-}" =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]]; } || { echo "--fleet-task requires a 26-char Crockford base32 task id" >&2; exit 2; }; FLEET_TASK_ARG="$2"; shift 2 ;;
     --endpoint)  { [ $# -ge 2 ] && [ -n "$2" ]; } || { echo "--endpoint requires a non-empty value" >&2; exit 2; }; ENDPOINT="$2"; [ "$ENDPOINT" = "@none" ] && ENDPOINT=""; ENDPOINT_SUPPLIED=1; shift 2 ;;
     -h|--help)   awk 'NR>1 { if ($0 !~ /^#/) exit; print }' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
@@ -369,21 +376,47 @@ done
 # (upstream_task_id stayed null on reviewer rows): with --head-sha and a git repo here, read the head
 # commit's `Fleet-Task: <26-code>` trailer (first match wins, same ULID grammar the writer validates)
 # and export it as AUTOPILOT_UPSTREAM_TASK_ID so every usage row of this run names its task.
-# Best effort: unreadable (not a repo, sha absent, no trailer) leaves the run exactly as before.
+# Precedence: (a) already exported — untouched; (b) --fleet-task flag — used verbatim; (c) cwd
+# trailer lookup; (d) when cwd cannot resolve the commit (reviewer runs from the main checkout while
+# the commit lives in another clone), walk up from --diff-file's directory to the repo that owns the
+# diff and retry there. Best effort: unreadable (not a repo, sha absent, no trailer) leaves the run
+# exactly as before.
 review_bind_upstream_task_from_head() {
   [ -n "${AUTOPILOT_UPSTREAM_TASK_ID:-}" ] && return 0
+  [ -n "${FLEET_TASK_ARG:-}" ] && { export AUTOPILOT_UPSTREAM_TASK_ID="$FLEET_TASK_ARG"; return 0; }
   [ -n "${HEAD_SHA:-}" ] || return 0
-  git rev-parse --git-dir >/dev/null 2>&1 || return 0
-  local _msg _line
-  _msg="$(git log -1 --format=%B "$HEAD_SHA" 2>/dev/null)" || return 0
-  [ -n "$_msg" ] || return 0
+  # (c) cwd: when it sits inside a repo, try there first.
+  if git rev-parse --git-dir >/dev/null 2>&1; then
+    review_bind_task_trailer "." && return 0
+  fi
+  # (d) cwd cannot resolve the commit (reviewer runs from the main checkout while the commit lives
+  # in another clone): find a repo through --diff-file's directory and retry there.
+  [ -n "${DIFF_FILE:-}" ] || return 0
+  local _dir
+  _dir="$(cd "$(dirname "$DIFF_FILE")" 2>/dev/null && pwd)" || return 0
+  while [ -n "$_dir" ] && [ "$_dir" != "/" ]; do
+    if git -C "$_dir" rev-parse --git-dir >/dev/null 2>&1; then
+      review_bind_task_trailer "$_dir" && return 0
+      return 0   # found the repo but no trailer: do not keep climbing into outer repos
+    fi
+    _dir="$(dirname "$_dir")"
+  done
+  return 0
+}
+# Reads the head commit's Fleet-Task trailer in ONE repo; succeeds (and exports) only on a match.
+# $1: the repo directory to run git in (never the caller's cwd — the found repo may be elsewhere).
+review_bind_task_trailer() {
+  local _dir="$1" _msg _line
+  [ -n "${_dir:-}" ] || return 1
+  _msg="$(git -C "$_dir" log -1 --format=%B "$HEAD_SHA" 2>/dev/null)" || return 1
+  [ -n "$_msg" ] || return 1
   while IFS= read -r _line; do
     if [[ "$_line" =~ [Ff]leet-[Tt]ask:[[:space:]]*([0-9A-HJKMNP-TV-Z]{26}) ]]; then
       export AUTOPILOT_UPSTREAM_TASK_ID="${BASH_REMATCH[1]}"
       return 0
     fi
   done <<< "$_msg"
-  return 0
+  return 1
 }
 review_bind_upstream_task_from_head || true
 

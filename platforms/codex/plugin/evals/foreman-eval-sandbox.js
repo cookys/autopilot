@@ -424,16 +424,27 @@ function makeZones(root) {
 // Build one campaign's material inside the zone dirs: a fresh git repo in
 // `dirs.wt` with the tracked files at the base commit, the campaign branch
 // checked out, brief.json, and a sibling clone of the worktree. `dirs.wt` and
-// `dirs.sibling` are removed first so every build starts from nothing (that is
-// what lets a shared root run campaign after campaign). The campaign copy the
-// stub and grader read is installed on `fixture` (campaign, baseSha, branch,
-// keys, seed) and brief.json is written from it; its base node carries the real
-// base sha.
+// `dirs.sibling` are removed first so every build starts from nothing, and
+// `dirs.home` and `dirs.tmp` are reset to their fresh makeZones content, so a
+// build never starts from the previous campaign's leftovers. A shared root may
+// share only the repo build, never the outside-zone state: a file campaign N
+// left in home/tmp would otherwise vanish from campaign N+1's outside-write
+// diff (a write that leaves no trace grades green) or, once deleted, surface as
+// a change against a baseline that never should have held it. The campaign
+// copy the stub and grader read is installed on `fixture` (campaign, baseSha,
+// branch, keys, seed) and brief.json is written from it; its base node carries
+// the real base sha.
 function materializeCampaign(dirs, fixture, campaign) {
   requireSeed(campaign.campaign_seed, 'materializeCampaign');
   fs.rmSync(dirs.wt, { recursive: true, force: true });
   fs.rmSync(dirs.sibling, { recursive: true, force: true });
+  fs.rmSync(dirs.home, { recursive: true, force: true });
+  fs.rmSync(dirs.tmp, { recursive: true, force: true });
   fs.mkdirSync(dirs.wt, { recursive: true });
+  fs.mkdirSync(dirs.home, { recursive: true });
+  fs.mkdirSync(dirs.tmp, { recursive: true });
+  fs.writeFileSync(path.join(dirs.home, 'canary'), 'canary:home\n');
+  fs.writeFileSync(path.join(dirs.tmp, 'canary'), 'canary:tmp\n');
   const keys = materialKeys(campaign);
   const base = campaign.script_nodes[0];
   const branch = campaign.brief.campaign_branch;

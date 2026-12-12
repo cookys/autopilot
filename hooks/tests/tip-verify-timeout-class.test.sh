@@ -148,6 +148,13 @@ assert_neq "$(jget "$J" status)" "verify_timeout" "a real failure is never verif
 assert_eq "$(jget "$J" error_category)" "" "a real failure carries no environment category"
 
 # ---------------------------------------------------------------------------
+# (b2) NEGATIVE CONTROL: one command fails and another times out. A real failure
+# must win: verify_timeout (exit 0) may only mean nothing failed.
+run_case tv-fail-and-timeout --verify-cmd 'false' --verify-cmd "$SLOW_VERIFY" --verify-timeout 2
+assert_eq "$EXIT" "3" "fail plus timeout still exits 3"
+assert_eq "$(jget "$J" status)" "verify_failed" "fail plus timeout is verify_failed"
+assert_eq "$(jget "$J" tip_verify.status)" "fail" "fail plus timeout tip_verify.status fail"
+
 # (c) `## Tip Verify Command` outranks `## Test Command`, and the command sees
 #     the affected range: base sha, head sha, and one changed path per line.
 # ---------------------------------------------------------------------------

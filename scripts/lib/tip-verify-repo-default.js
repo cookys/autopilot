@@ -54,7 +54,7 @@ function commandsInSection(text, heading) {
   const cmds = [];
   for (const line of lines) {
     if (!inSection) {
-      if (line === '## ' + heading) inSection = true;
+      if (line.trimEnd() === '## ' + heading) inSection = true; // trailing spaces allowed, as the old /^## Test Command\s*$/ did
       continue;
     }
     if (/^## /.test(line)) break;

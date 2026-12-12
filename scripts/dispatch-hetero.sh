@@ -6656,7 +6656,8 @@ for (const cmd of cmds) {
 }
 removeBaseWt();
 if (typeof devnull === "number") { try { fs.closeSync(devnull); } catch (e) { /* fd already closed */ } }
-const status = anyTimeout ? "timeout" : (anyFail ? "fail" : "pass");
+// A real failure wins over a timeout: verify_timeout (exit 0) must mean nothing failed.
+const status = anyFail ? "fail" : (anyTimeout ? "timeout" : "pass");
 const code = status === "pass" ? 0 : (status === "timeout" ? 2 : 1);
 const payload = { status, commit, source, commands };
 if (verifyTail) payload.verify_tail = verifyTail;
@@ -10640,7 +10641,8 @@ classify_outcome() {
           OUTCOME_EXIT=3
         fi
       fi
-      if [ -z "${OUTCOME_STATUS:-}" ]; then
+      # A target pre-commit failure leaves the status empty here on purpose: its override below is authoritative.
+      if [ -z "${OUTCOME_STATUS:-}" ] && [ "$TARGET_PRECOMMIT_STATUS" != fail ] && [ "$TARGET_PRECOMMIT_STATUS" != timeout ]; then
         # new commit + clean tree + agent exit 0 + tip verify passed → the only success path
         # Worktree removal is closeout()'s job (no --force), before emit.
         OUTCOME_STATUS="committed"; OUTCOME_COMMIT="$HEAD_SHA"; OUTCOME_FILES="$FILES"; OUTCOME_INS="$INS"; OUTCOME_DEL="$DEL"; OUTCOME_WT="$WT"; OUTCOME_ERR=""; OUTCOME_EXIT=0

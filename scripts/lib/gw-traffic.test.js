@@ -6,6 +6,8 @@
 //   rows-sorted-by-backend         (drop the sort in readTraffic)
 //   unlabelled-inflight-fallback   (drop the globalInflight fallback in readTraffic)
 //   gauge-defaults-to-empty        (drop the absent-series defaults in readTraffic)
+//   first-sample-non-2xx-exits-1   (drop the first res.ok guard in readTraffic)
+//   second-sample-non-2xx-exits-1  (drop the second res.ok guard in readTraffic)
 //
 // Offline by construction: fetchImpl and now are injected everywhere, sampleMs
 // is 0 so no timer fires, and the one spawn test exits before any fetch.
@@ -58,7 +60,7 @@ function fakeFetch(...bodies) {
   const impl = async (url) => {
     calls.push(url);
     const body = bodies.length > 1 ? bodies.shift() : bodies[0];
-    return { text: async () => body };
+    return { ok: true, status: 200, text: async () => body };
   };
   impl.calls = calls;
   return impl;
@@ -278,6 +280,91 @@ test('main exits 1 without echoing internals when the fetch fails', async () => 
       fetchImpl: async () => {
         throw new Error('boom');
       },
+      stderr: err,
+    },
+  );
+  assert.equal(code, 1);
+  assert.deepEqual(err.chunks, ['gw-traffic: metrics fetch failed\n']);
+});
+
+test('main exits 1 when the first sample returns non-2xx', async () => {
+  // Negative control for the first res.ok guard in readTraffic: dropping the
+  // guard turns this red (the HTML body parses as an empty snapshot).
+  const out = sink();
+  const err = sink();
+  const resps = [
+    { ok: false, status: 404, text: async () => '<html>404 not found</html>' },
+    { ok: true, status: 200, text: async () => SAMPLE_2 },
+  ];
+  const code = await cli.main(
+    { AUTOPILOT_GW_METRICS_URL: FAKE_URL, AUTOPILOT_GW_SAMPLE_MS: '0' },
+    {
+      fetchImpl: async () => resps.shift(),
+      now: fakeNow(0, 2000),
+      stdout: out,
+      stderr: err,
+    },
+  );
+  assert.equal(code, 1);
+  assert.deepEqual(out.chunks, []);
+  assert.deepEqual(err.chunks, ['gw-traffic: metrics fetch failed\n']);
+});
+
+test('main exits 1 when the second sample returns non-2xx', async () => {
+  // Negative control for the second res.ok guard in readTraffic.
+  const out = sink();
+  const err = sink();
+  const resps = [
+    { ok: true, status: 200, text: async () => SAMPLE_1 },
+    { ok: false, status: 503, text: async () => '<html>503 unavailable</html>' },
+  ];
+  const code = await cli.main(
+    { AUTOPILOT_GW_METRICS_URL: FAKE_URL, AUTOPILOT_GW_SAMPLE_MS: '0' },
+    {
+      fetchImpl: async () => resps.shift(),
+      now: fakeNow(0, 2000),
+      stdout: out,
+      stderr: err,
+    },
+  );
+  assert.equal(code, 1);
+  assert.deepEqual(out.chunks, []);
+  assert.deepEqual(err.chunks, ['gw-traffic: metrics fetch failed\n']);
+});
+
+test('a 200 response that is not a Prometheus exposition prints zero rows', async () => {
+  // Documented decision: a 2xx body that carries no llmgw_* series (for
+  // example an HTML page from a proxy) degrades to an empty snapshot and
+  // exit 0 with zero rows; it is not treated as a fetch failure.
+  const out = sink();
+  const err = sink();
+  const code = await cli.main(
+    { AUTOPILOT_GW_METRICS_URL: FAKE_URL, AUTOPILOT_GW_SAMPLE_MS: '0' },
+    {
+      fetchImpl: fakeFetch('<html><body>maintenance</body></html>'),
+      now: fakeNow(0, 1000),
+      stdout: out,
+      stderr: err,
+    },
+  );
+  assert.equal(code, 0);
+  assert.deepEqual(out.chunks, []);
+  assert.deepEqual(err.chunks, []);
+});
+
+test('main exits 1 when a response body cannot be read', async () => {
+  const err = sink();
+  const code = await cli.main(
+    { AUTOPILOT_GW_METRICS_URL: FAKE_URL, AUTOPILOT_GW_SAMPLE_MS: '0' },
+    {
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        text: async () => {
+          throw new Error('body read failed');
+        },
+      }),
+      now: fakeNow(0, 1000),
       stderr: err,
     },
   );

@@ -105,10 +105,12 @@ async function readTraffic({ fetchImpl, now, url, sampleMs } = {}) {
 
   const firstAt = clock();
   const firstRes = await doFetch(url);
+  if (!firstRes.ok) throw new Error('metrics fetch failed: HTTP ' + firstRes.status);
   const first = parseExposition(await firstRes.text());
   if (intervalMs > 0) await sleep(intervalMs);
   const secondAt = clock();
   const secondRes = await doFetch(url);
+  if (!secondRes.ok) throw new Error('metrics fetch failed: HTTP ' + secondRes.status);
   const second = parseExposition(await secondRes.text());
 
   const elapsedMs = secondAt - firstAt;

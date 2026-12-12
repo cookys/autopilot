@@ -1,0 +1,6 @@
+IMP-101	會話效率盤點	派工路徑	派工後主線仍需人工追狀態，等待靠輪詢	改用 fleet watch 帶型別等待，開工/卡住/交件寫回單	01AAAAAAAABBBBBBBBCCCCCCCC	$ true	not-started	讀數來源: fleet tasks 列表的 waiting_on 欄
+IMP-102	會話效率盤點	收尾路徑	合併後分支與 worktree 殘留無人清	合併當場跑 reap 腳本並 prune	-	$ true	done	讀數來源: git worktree list 為空
+IMP-103	闸門盤點	文件閘	新腳沒進索引清單，閘門漏報	新增腳本時同步補 index 與 inventory 兩處	-	manual review	in-progress	缺讀數來源: 尚無自動盤點指令
+IMP-104	闸門盤點	審查收據	收據對不上被審查的 head	合併閘改對 branch tip 跑收據檢查	01DDDDDDDDEEEEEEFFFFFFFFFF	$ false	open	讀數來源: 合併閘日誌末行
+IMP-105	測試基線	沙箱隔離	測試寫進正式設定目錄	測試一律用 mkdtemp 沙箱 HOME	-	$ true	done	讀數來源: 沙箱目录 mtime 與 live 設定目錄無交集
+IMP-BAD	格式對照	文件閘	这一列故意少一欄	報 malformed 並繼續	多此一欄

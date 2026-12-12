@@ -35,7 +35,7 @@ function importEvidence(args, defaultStore) {
     if (seen.has(event.event_id)) continue;
     seen.add(event.event_id);
     const identity = byRole.get(item.role);
-    rows.push({ runner: identity.runner, model: identity.model, role: item.role, admission_status: item.state, source_event_id: event.event_id, observed_at: item.observed_at, imported_at: new Date().toISOString() });
+    rows.push({ runner: identity.runner, engine: identity.model, role: item.role, admission_status: item.state, source_event_id: event.event_id, observed_at: item.observed_at, imported_at: new Date().toISOString() });
   }
   if (apply && rows.length) {
     fs.mkdirSync(path.dirname(store), { recursive: true });
@@ -57,8 +57,8 @@ function main(args) {
   const content = fs.readFileSync(store, 'utf8');
   const rows = content.split(/\r?\n/).filter(line => line.trim()).map(line => {
     const row = JSON.parse(line);
-    if (!row || typeof row.runner !== 'string' || typeof (row.model || row.engine) !== 'string' || typeof row.role !== 'string') throw new Error('scorecard row needs runner, model or engine, and role');
-    return { runner: row.runner, model: row.model || row.engine, role: row.role, admission_status: row.admission_status || row.status || 'no_record' };
+    if (!row || typeof row.runner !== 'string' || typeof row.engine !== 'string' || typeof row.role !== 'string') throw new Error('scorecard row needs runner, engine and role');
+    return { runner: row.runner, model: row.engine, role: row.role, admission_status: row.admission_status || row.status || 'no_record' };
   });
   const json = `${JSON.stringify(rows, null, 2)}\n`;
   if (out) fs.writeFileSync(out, json);

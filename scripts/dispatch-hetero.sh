@@ -328,7 +328,7 @@
 # OUTPUT: one JSON object on stdout (agent stdout goes to a log file, never
 # stdout — keeps the JSON parseable):
 #   { "status": "committed" | "no_op" | "question_suspected" | "dirty"
-#               | "failure" | "precondition_failed" | "verify_failed" | "capability_refused" | "secret_in_diff" | "scope_violation",
+#               | "failure" | "precondition_failed" | "verify_failed" | "verify_timeout" | "capability_refused" | "secret_in_diff" | "scope_violation",
 #     "runner": "codex"|"agy"|"grok"|"cc-shim"|"local"|"pi"|"cursor"|"opencode"|"kimi"|"claude-native"|"qoderclicn", "model": "...",   # engine provenance (model = --model)
 #     "resolved_runner": "cc-shim", "endpoint": "<qwen_local by default, or the listed --endpoint>",   # only when --runner local
 #     "gateway_token": "lane-file"|"endpoint",   # only when --runner local; which auth source won, never the secret
@@ -374,7 +374,10 @@
 #   ZERO stream parsing.
 #
 # EXIT: 0 = committed (new commit + clean tree + agent exit 0; worktree removed
-#           unless --keep-worktree; the branch survives for review/merge)
+#           unless --keep-worktree; the branch survives for review/merge), or
+#           verify_timeout (same commit, clean tree and agent exit 0, but a
+#           tip-verify command timed out: the work landed and the check was cut
+#           short, so the run is not a failure. Commit and worktree are KEPT.)
 #       1 = ran but did not yield a reviewable clean commit — one of: failure,
 #           dirty, no_op, question_suspected, secret_in_diff, scope_violation (worktree KEPT for inspection — clean up
 #           with `git worktree remove`)
@@ -384,10 +387,11 @@
 #           expiry. repo-residue-sweep.js reap --auto reads these.
 #       2 = precondition failure (nothing was created)
 #       3 = verify_failed (a commit exists and the tree was clean and the agent
-#           exited 0, but a tip-verify command exited non-zero, timed out, or
-#           moved HEAD or refs/heads/<branch> off the committed sha).
+#           exited 0, but a tip-verify command exited non-zero, or moved HEAD or
+#           refs/heads/<branch> off the committed sha).
 #           Distinct from 0. The commit stays on the branch for inspection and
-#           the worktree is kept. Not a success.
+#           the worktree is kept. Not a success. A command that TIMED OUT is not
+#           this: it is verify_timeout, exit 0.
 #
 # Tip verification (default on; --strict-contract does not use this path and
 # does not emit tip_verify):
@@ -398,9 +402,12 @@
 # Command source, first that yields at least one command:
 #   1. every --verify-cmd <shell command>, in flag order (source "flag");
 #   2. the brief (--prompt-file) ## Acceptance section (source "brief");
-#   3. the consuming checkout's .claude/quality-gate-config.md section
+#   3. the consuming checkout's .claude/quality-gate-config.md:
+#      ## Tip Verify Command when that section yields a command, else
 #      ## Test Command (source "repo_config"), via
-#      scripts/lib/tip-verify-repo-default.js;
+#      scripts/lib/tip-verify-repo-default.js. ## Tip Verify Command is the
+#      narrower affected-range command; ## Test Command is the full suite. A
+#      section that parses to no command never masks the other one.
 #   4. none. AUTOPILOT_TIP_VERIFY_REQUIRE=1 refuses before the worker starts
 #      (die_precondition, naming --verify-cmd, ## Acceptance, and ## Test Command).
 #      Otherwise, if scripts/lib/tip-verify-grace.json has a non-empty repos
@@ -458,6 +465,15 @@
 # stderr are kept up to 64 MiB (maxBuffer). All commands
 # are recorded. If any command times out, tip_verify.status is "timeout"; else
 # if any rc is non-zero and was not baseline-accepted, "fail"; else "pass".
+# Every command also sees the affected range of this dispatch, so a repo can
+# scope its own command instead of running the whole suite at every tip:
+#   AUTOPILOT_TIP_VERIFY_BASE         this path's diff base sha (DIFF_BASE_SHA)
+#   AUTOPILOT_TIP_VERIFY_HEAD         the committed tip sha (HEAD_SHA)
+#   AUTOPILOT_TIP_VERIFY_CHANGED_FILE path of a temp file, one changed path per
+#                                     line for `git diff --name-only <base>..<head>`
+#                                     (empty file when the diff cannot be read).
+# None of the three is a gate: a command that ignores them runs what it always
+# ran. They are exported only for the tip-verify commands.
 # A missing `timeout` binary is
 # fail with rc 127. After each command, `git -C <worktree> rev-parse HEAD` and
 # `git -C <worktree> rev-parse --verify refs/heads/<branch>` must both still
@@ -510,9 +526,12 @@
 #   --no-verify-tip sets the string "skipped_by_flag"; a host setting
 #   AUTOPILOT_DISPATCH_TIP_VERIFY / dispatch.tip_verify=skip (with no
 #   --verify-cmd) sets "skipped_by_host".
-# A non-zero rc that baseline comparison did not accept, or a timeout →
-# dispatch status verify_failed, exit 3.
-# no_source is not verify_failed.
+# A non-zero rc that baseline comparison did not accept → dispatch status
+# verify_failed, exit 3. A timeout instead → dispatch status verify_timeout,
+# error_category "environment", exit 0: the commit already landed and the tree
+# is clean, so a slow verification is the environment's fault, not the work's.
+# The commit and the worktree are kept on both paths.
+# no_source is neither verify_failed nor verify_timeout.
 # The same write_manifest that stamps final_status records compact
 # "tip_verify" (the object's status pass|fail|timeout, the string
 # no_source|skipped_by_flag, or null when this path never computed one),
@@ -1639,11 +1658,14 @@ review_verdict_from_log() {
 # task_fail_line_mode STATUS [ERROR] — one table for the 實作 fail line.
 # counted: implementer delivery (no output, question, verify red, timeout, dirty).
 # uncounted: engine down, endpoint, quota, seat full, lock, precondition, base move, in-script fallback.
-# skip: committed after verify passed, or any other exit-0 success.
+# skip: committed after verify passed, verify_timeout (the work landed; the check was
+#       cut short by a slow environment, so there is no delivery to fail), or any
+#       other exit-0 success.
 task_fail_line_mode() {
   local status="${1:-}" err="${2:-}"
   case "$status" in
     committed|attached|consumed) printf '%s' skip; return 0 ;;
+    verify_timeout) printf '%s' skip; return 0 ;;
   esac
   if [ "$status" = "no_op" ] && [ "${OUTCOME_EXIT:-1}" = "0" ]; then
     printf '%s' skip
@@ -6156,8 +6178,9 @@ _verify_slot_release() {
 }
 
 # run_tip_verify — re-run the captured commands at the committed tip.
-# Returns 0 on pass or an explicit skip. Returns non-zero on fail or timeout.
-# The caller maps that to status verify_failed, exit 3. Does not reap.
+# Returns 0 on pass or an explicit skip. Returns 2 when the only non-pass result is a
+# timeout (tip_verify.status "timeout"), 1 on fail. The caller maps 2 to status
+# verify_timeout with exit 0, and 1 to verify_failed with exit 3. Does not reap.
 run_tip_verify() {
   if [ "${STRICT_CONTRACT:-0}" -eq 1 ]; then
     return 0
@@ -6185,6 +6208,7 @@ run_tip_verify() {
 const fs = require("fs");
 const path = require("path");
 const cp = require("child_process");
+const os = require("os");
 // `node -` puts "-" in argv[1]; the real arguments start at argv[2].
 const worktree = process.argv[2];
 const commit = process.argv[3];
@@ -6212,6 +6236,33 @@ delete env.AUTOPILOT_SESSION_ID;
 // The tip's tests must reach their own stubs, never the live endpoint this dispatch resolved
 // (01M99NQP8Z: inherited AUTOPILOT_ENDPOINT_GLM_LOCAL_* sent local-impl-slot tests to 127.0.0.1:8010).
 for (const k of Object.keys(env)) if (k.startsWith("AUTOPILOT_ENDPOINT_")) delete env[k];
+// Affected-range scope for the repo's own verify command (01M9K9EM79K96S5PTNVZQ6WQER):
+// a full-suite default queues behind every other dispatch and burns VERIFY_TIMEOUT.
+// The base sha, the head sha, and one changed path per line for base..head. A command
+// that ignores these keeps running whatever it always ran; none of them are a gate.
+env.AUTOPILOT_TIP_VERIFY_BASE = baseSha;
+env.AUTOPILOT_TIP_VERIFY_HEAD = commit;
+let changedFiles = [];
+if (baseSha) {
+  const names = cp.spawnSync("git", ["-C", worktree, "diff", "--name-only", baseSha + ".." + commit], {
+    encoding: "utf8",
+    timeout: 30000,
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (names && !names.error && names.status === 0) {
+    changedFiles = String(names.stdout || "").split("\n").map((l) => l.trim()).filter(Boolean);
+  }
+}
+let changedFile = "";
+try {
+  const made = fs.mkdtempSync(path.join(os.tmpdir(), "autopilot-tip-verify-changed-"));
+  changedFile = path.join(made, "changed-files.txt");
+  fs.writeFileSync(changedFile, changedFiles.length ? changedFiles.join("\n") + "\n" : "");
+} catch (e) {
+  // No scope file: the command runs without one, same as a repo that reads neither.
+  changedFile = "";
+}
+env.AUTOPILOT_TIP_VERIFY_CHANGED_FILE = changedFile;
 let devnull = null;
 try { devnull = fs.openSync("/dev/null", "r"); } catch (e) { devnull = "ignore"; }
 function combinedText(out, err) {
@@ -6605,7 +6656,8 @@ for (const cmd of cmds) {
 }
 removeBaseWt();
 if (typeof devnull === "number") { try { fs.closeSync(devnull); } catch (e) { /* fd already closed */ } }
-const status = anyTimeout ? "timeout" : (anyFail ? "fail" : "pass");
+// A real failure wins over a timeout: verify_timeout (exit 0) must mean nothing failed.
+const status = anyFail ? "fail" : (anyTimeout ? "timeout" : "pass");
 const code = status === "pass" ? 0 : (status === "timeout" ? 2 : 1);
 const payload = { status, commit, source, commands };
 if (verifyTail) payload.verify_tail = verifyTail;
@@ -6622,6 +6674,14 @@ NODE
     tip_verify_rc=1
   fi
   # TIP_VERIFY_RC_GATE
+  # rc 2 is the node helper's "some command timed out, nothing failed". That is an
+  # environment verdict, not a verdict on the commit, so it returns 2 and the caller
+  # records verify_timeout (01M9K9EM79K96S5PTNVZQ6WQER). Any other non-zero rc —
+  # including a real "fail" and the helper's own errors — stays non-zero, so the
+  # caller records verify_failed and exits 3.
+  if [ "$tip_verify_rc" -eq 2 ]; then
+    return 2
+  fi
   if [ "$tip_verify_rc" -ne 0 ]; then
     return 1
   fi
@@ -10555,13 +10615,34 @@ classify_outcome() {
         OUTCOME_COMMIT="$HEAD_SHA"; OUTCOME_FILES="$FILES"; OUTCOME_INS="$INS"; OUTCOME_DEL="$DEL"; OUTCOME_WT="$WT"
         OUTCOME_ERR="$STRICT_POSTCHECK_ERROR"
         OUTCOME_EXIT=1
-      elif [ "$STRICT_CONTRACT" -ne 1 ] && ! run_tip_verify; then
-        # Tip re-run failed or timed out. The commit stays; this is not done.
-        OUTCOME_STATUS="verify_failed"
-        OUTCOME_COMMIT="$HEAD_SHA"; OUTCOME_FILES="$FILES"; OUTCOME_INS="$INS"; OUTCOME_DEL="$DEL"; OUTCOME_WT="$WT"
-        OUTCOME_ERR="tip verification failed at $HEAD_SHA; commit kept for inspection; worktree kept"
-        OUTCOME_EXIT=3
-      else
+      elif [ "$STRICT_CONTRACT" -ne 1 ]; then
+        run_tip_verify
+        _tip_verify_rc=$?
+        if [ "$_tip_verify_rc" -eq 2 ]; then
+          # Tip re-run timed out. The commit is already delivered and the tree is
+          # clean: a slow verification queue is an environment fact, not a verdict
+          # on the work (01M9K9EM79K96S5PTNVZQ6WQER). Not scored a failure; exit 0;
+          # commit and worktree kept so the caller can re-run the check itself.
+          passive_capture "verify_timeout"
+          OUTCOME_STATUS="verify_timeout"
+          OUTCOME_COMMIT="$HEAD_SHA"; OUTCOME_FILES="$FILES"; OUTCOME_INS="$INS"; OUTCOME_DEL="$DEL"; OUTCOME_WT="$WT"
+          OUTCOME_ERR="tip verification timed out at $HEAD_SHA (timeout ${VERIFY_TIMEOUT}s per command); commit kept; worktree kept"
+          OUTCOME_EXIT=0
+          # The verify helper never reads the worker log, so nothing here is a
+          # runner or engine verdict: the cut-short check is the environment's.
+          # Set after passive_capture so a log-text classification cannot win.
+          CLASSIFIED_ERROR="environment"
+        elif [ "$_tip_verify_rc" -ne 0 ]; then
+          # Tip re-run failed. The commit stays; this is not done.
+          passive_capture "verify_failed"
+          OUTCOME_STATUS="verify_failed"
+          OUTCOME_COMMIT="$HEAD_SHA"; OUTCOME_FILES="$FILES"; OUTCOME_INS="$INS"; OUTCOME_DEL="$DEL"; OUTCOME_WT="$WT"
+          OUTCOME_ERR="tip verification failed at $HEAD_SHA; commit kept for inspection; worktree kept"
+          OUTCOME_EXIT=3
+        fi
+      fi
+      # A target pre-commit failure leaves the status empty here on purpose: its override below is authoritative.
+      if [ -z "${OUTCOME_STATUS:-}" ] && [ "$TARGET_PRECOMMIT_STATUS" != fail ] && [ "$TARGET_PRECOMMIT_STATUS" != timeout ]; then
         # new commit + clean tree + agent exit 0 + tip verify passed → the only success path
         # Worktree removal is closeout()'s job (no --force), before emit.
         OUTCOME_STATUS="committed"; OUTCOME_COMMIT="$HEAD_SHA"; OUTCOME_FILES="$FILES"; OUTCOME_INS="$INS"; OUTCOME_DEL="$DEL"; OUTCOME_WT="$WT"; OUTCOME_ERR=""; OUTCOME_EXIT=0

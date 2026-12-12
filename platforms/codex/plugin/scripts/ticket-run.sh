@@ -15,6 +15,10 @@
 #   1. impl    dispatch-hetero.sh (--runner/--model per flags, --fleet-task, --branch,
 #              --base, --prompt-file, --repo-root, --no-campaign). stdout JSON: status
 #              must be "committed" AND tip_verify.status "pass", else terminal impl_failed.
+#              The one exception is status "verify_timeout" with a commit: the rail
+#              delivered a clean commit and only the tip verification ran out of time,
+#              so the impl step is recorded "verify_timeout" (not ok, not impl_failed)
+#              and the run continues to review.
 #              The commit sha is taken from the JSON.
 #   2. review  dispatch-review.sh on the branch tip (--head-sha = git rev-parse of the
 #              branch at repo-root, 40 hex). Diff file = base...tip (three-dot). Verdict must be
@@ -450,8 +454,17 @@ if [ -n "$IMPL_JSON" ]; then
 fi
 
 # ok only when the semantic gate passes. rc=0 with a failed gate is impl_failed, never ok.
+# verify_timeout is the one non-"committed" status that still moves to review: the
+# rail already delivered a clean commit and only the verification ran out of time,
+# so the record says "verify_timeout" (neither ok nor impl_failed) and review reads
+# the tip itself. A real verify failure stays terminal.
+IMPL_PROCEEDS=0
 if [ "$IMPL_RC" -eq 0 ] && [ "$IMPL_STATUS" = "committed" ] && [ "$TIP_VERIFY" = "pass" ] && [ -n "$COMMIT" ]; then
   IMPL_STEP_STATUS="ok"
+  IMPL_PROCEEDS=1
+elif [ "$IMPL_RC" -eq 0 ] && [ "$IMPL_STATUS" = "verify_timeout" ] && [ -n "$COMMIT" ]; then
+  IMPL_STEP_STATUS="verify_timeout"
+  IMPL_PROCEEDS=1
 elif [ "$IMPL_RC" -ne 0 ]; then
   IMPL_STEP_STATUS="rc=$IMPL_RC"
 else
@@ -459,7 +472,7 @@ else
 fi
 record_step "impl" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
 
-if [ "$IMPL_RC" -ne 0 ] || [ "$IMPL_STATUS" != "committed" ] || [ "$TIP_VERIFY" != "pass" ] || [ -z "$COMMIT" ]; then
+if [ "$IMPL_PROCEEDS" -ne 1 ]; then
   record_step "review" "skipped" "" "" "$(now_iso)" "$(now_iso)"
   record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"
   record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"

@@ -12,6 +12,7 @@ const { spawnSync } = require('node:child_process');
 
 const KEEP_OUTCOMES = new Set([
   'verify_failed',
+  'verify_timeout',
   'question_suspected',
   'engine_unavailable',
   'failure',
@@ -32,6 +33,8 @@ const REMOVE_OUTCOMES = new Set(['committed', 'no_op', 'sealed_no_op']);
 
 // Keep-class outcomes with no commits of their own are removed at closeout.
 // lease / reuse / resume / detach_keep / dirty / secret_in_diff / scope_violation stay kept.
+// verify_timeout is deliberately absent: it is only ever set on a path that
+// already has a commit, so it always keeps the worktree.
 const NO_COMMIT_REMOVE_OUTCOMES = new Set([
   'verify_failed',
   'boundary_rejected',

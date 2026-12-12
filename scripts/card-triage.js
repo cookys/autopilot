@@ -8,6 +8,7 @@ const REQUIRED_RECEIPT_FIELDS = ['card_id', 'answer_id', 'failure_class', 'times
 const VALID_FAILURE_CLASSES = new Set([
   'courier_unreachable',
   'verify_failed',
+  'verify_timeout',
   'target_offline',
   'scope_mismatch',
 ]);

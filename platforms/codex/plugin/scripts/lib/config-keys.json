@@ -12406,9 +12406,10 @@
       "kind": "env",
       "audience": "internal",
       "class": "plumbing",
-      "default": null,
+      "default": 0,
       "readers": [
-        "scripts/dispatch-hetero.sh"
+        "scripts/dispatch-hetero.sh",
+        "scripts/resolve-dispatch.sh"
       ],
       "doc": null,
       "relates": [],
@@ -12447,7 +12448,8 @@
       "class": "plumbing",
       "default": null,
       "readers": [
-        "hooks/claude-home-read-guard.js"
+        "hooks/claude-home-read-guard.js",
+        "scripts/wasted-turns-report.js"
       ],
       "doc": null,
       "relates": [],
@@ -12460,7 +12462,8 @@
       "class": "path_seam",
       "default": null,
       "readers": [
-        "scripts/lib/data-class-policy.js"
+        "scripts/lib/data-class-policy.js",
+        "scripts/lib/supplier-preflight.js"
       ],
       "doc": null,
       "relates": [],
@@ -12484,7 +12487,7 @@
       "kind": "env",
       "audience": "internal",
       "class": "plumbing",
-      "default": null,
+      "default": 20000,
       "readers": [
         "hooks/context-budget.js"
       ],
@@ -12510,7 +12513,7 @@
       "kind": "env",
       "audience": "internal",
       "class": "plumbing",
-      "default": null,
+      "default": 1,
       "readers": [
         "scripts/dispatch-hetero.sh"
       ],
@@ -12538,7 +12541,8 @@
       "class": "path_seam",
       "default": null,
       "readers": [
-        "scripts/lib/fast-tmp.sh"
+        "scripts/lib/fast-tmp.sh",
+        "scripts/resolve-repo-placement.js"
       ],
       "doc": null,
       "relates": [],
@@ -12615,7 +12619,7 @@
       "kind": "env",
       "audience": "internal",
       "class": "plumbing",
-      "default": null,
+      "default": 30,
       "readers": [
         "scripts/engine-capability-state.js"
       ],
@@ -12630,7 +12634,8 @@
       "class": "plumbing",
       "default": null,
       "readers": [
-        "scripts/dispatch-hetero.sh"
+        "scripts/dispatch-hetero.sh",
+        "scripts/lib/local-autocompact.js"
       ],
       "doc": null,
       "relates": [],
@@ -12641,7 +12646,7 @@
       "kind": "env",
       "audience": "internal",
       "class": "plumbing",
-      "default": null,
+      "default": 1,
       "readers": [
         "scripts/dispatch-hetero.sh"
       ],

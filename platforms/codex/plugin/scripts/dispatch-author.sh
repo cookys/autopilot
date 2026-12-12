@@ -189,7 +189,7 @@ ROLE_KIT_DIR=""   # --role-kit (lib/role-kit.sh)
 RUNNER=""; MODEL=""; PROMPT_FILE=""; EFFORT="xhigh"; EFFORT_EXPLICIT=0; TIMEOUT="5m"; BIN=""; BIN_SUPPLIED=0; ENDPOINT=""
 SANDBOX="off"; SANDBOX_SUPPLIED=0; LOCAL_RUNNER=0; AUTHOR_PUBLIC_RUNNER=""
 HARD_TIMEOUT=""; HARD_TIMEOUT_SUPPLIED=0
-AUTHOR_TRANSPORT_STATUS=""; AUTHOR_WATCH_KIND=""; AUTHOR_WATCH_STATUS=""
+AUTHOR_BACKEND_ERROR=""; AUTHOR_TRANSPORT_STATUS=""; AUTHOR_WATCH_KIND=""; AUTHOR_WATCH_STATUS=""
 AUTHOR_HARD_SPEC=""; AUTHOR_IDLE_S=""; AUTHOR_HARD_S=""; AUTHOR_SAMPLE_S=""
 FLEET_TASK_ARG=""; AUTHOR_FLEET_TASK_ID=""
 REPO_ROOT=""; STRICT_ROSTER=0; STRICT_CONTRACT=0; CONTRACT_FILE=""; CONTRACT_FILE_SUPPLIED=0
@@ -790,6 +790,20 @@ die_runner_failed() {
   status="$(runner_transport_status "$runner_exit_code")"
   AUTHOR_TRANSPORT_STATUS="$status"
   msg="runner exited $runner_exit_code"
+  local backend_error
+  backend_error="$(node -e '
+    const fs = require("fs");
+    try {
+      const lines = fs.readFileSync(process.argv[1], "utf8").split(/\r?\n/);
+      const line = lines.filter(l => /^API Error: [0-9]{3}/.test(l)).pop();
+      if (line) process.stdout.write(line.replace(/[A-Za-z0-9_+\/=-]{24,}/g, "[REDACTED]").slice(0, 200));
+    } catch (_) {}
+  ' "$RAW_LOG" 2>/dev/null || true)"
+  if [[ -n "$backend_error" ]]; then
+    msg="backend: $backend_error; $msg"
+    AUTHOR_BACKEND_ERROR="backend: $backend_error"
+    printf 'dispatch-author: backend: %s\n' "$backend_error" >&2
+  fi
   if [[ -n "$excerpt" ]]; then
     msg="$msg: $excerpt"
     # Keep the same redacted excerpt in the raw log so the cause survives the JSON.
@@ -835,7 +849,7 @@ die_runner_failed() {
     }
     const lines = chunks.join("\n").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     const last = lines.length ? lines[lines.length - 1] : "";
-    const red = redact(last).slice(0, 200);
+    const red = redact(last).replace(/[A-Za-z0-9_+\/=-]{24,}/g, "[REDACTED]").slice(0, 200);
     process.stdout.write(JSON.stringify(red));
   ' "$_AUTHOR_SELF_DIR" "$RAW_LOG" "$err_file" 2>/dev/null || echo '""')"
   rm -f "${RUNNER_ERR_FILE:-}" 2>/dev/null || true
@@ -1229,11 +1243,17 @@ if [ "$EFFORT" = "default" ]; then
 fi
 # claude CLI (cc-shim / claude-native) takes --effort low|medium|high|xhigh|max (claude 2.1.299 --help); the enum
 # check above already rejects anything else, so no value is ever silently remapped. It is forwarded ONLY when the
-# caller (or a strict roster) explicitly set EFFORT: the literal EFFORT="xhigh" above is a script default, not a
-# seat decision, and silently raising an unspecified call (sonnet medium -> xhigh; xhigh is unprobed on GLM/M3)
-# is not this change's job. `default` sends nothing.
+# caller (or a strict roster) explicitly set EFFORT, except for the cc-shim model defaults below.
+# The script default xhigh is not a seat decision; explicit `default` sends nothing.
 CLAUDE_EFFORT_ARG=""
-if [ "$EFFORT_EXPLICIT" -eq 1 ] && [ "$EFFORT" != "default" ]; then CLAUDE_EFFORT_ARG="$EFFORT"; fi
+if [ "$EFFORT_EXPLICIT" -eq 1 ] && [ "$EFFORT" != "default" ]; then
+  CLAUDE_EFFORT_ARG="$EFFORT"
+elif [ "$EFFORT_EXPLICIT" -eq 0 ] && [ "$RUNNER" = "cc-shim" ]; then
+  # Model-specific defaults for backends whose CLI default is unsupported.
+  case "$MODEL" in
+    qwen-local) CLAUDE_EFFORT_ARG="medium" ;;
+  esac
+fi
 # kimi has no effort flag: kimi-code reads KIMI_MODEL_THINKING_EFFORT (low|high|max), and without it runs
 # config.toml's default_effort (max) whatever tier the seat declares (peer report 2026-10-24: 21 exam requests
 # for a `high` seat all went out as max). Sent only for an EXPLICIT --effort (the xhigh script default is not a
@@ -1495,13 +1515,14 @@ write_author_manifest() {
   [ -n "${PACE_CHOICE_JSON:-}" ] && _rk_ident="$_rk_ident, \"pace_choice\": $PACE_CHOICE_JSON"
   declare -F dispatch_attr_fields >/dev/null 2>&1 && _rk_ident="$_rk_ident$(dispatch_attr_fields "${PROMPT_FILE_ORIG:-$PROMPT_FILE}" "${AUTHOR_PUBLIC_RUNNER:-$RUNNER}" "${ENDPOINT:-}")"
   [[ "${LOCAL_RUNNER:-0}" -eq 1 ]] && _rk_ident="$_rk_ident, \"resolved_runner\": \"cc-shim\""
-  local transport_json="null"
+  local transport_json="null" backend_json=""
+  [ -n "${AUTHOR_BACKEND_ERROR:-}" ] && backend_json=", \"backend_error\": \"$(json_escape "$AUTHOR_BACKEND_ERROR")\""
   case "${AUTHOR_TRANSPORT_STATUS:-}" in
     quota|idle_timeout|hard_timeout|exit_failure|timeout|outbound_secret)
       transport_json="\"$(json_escape "$AUTHOR_TRANSPORT_STATUS")\"" ;;
   esac
   {
-    printf '{ "schema": 1, "run_id": "%s", "role": "%s", "allow_narrative": null, "runner": "%s", "model": "%s", "branch": null, "base": null, "base_sha": null, "worktree": null, "lock_path": null, "log_path": "%s", "log_format": "%s", "aux_log": %s, "pid": %s, "scope_unit": null, "containment_planned": "scratch", "started_at": "%s", "started_epoch": %s, "prompt_file": "%s", "lane": %s, "diff_file": null, "ledger": %s, "stage": %s, "ended_at": %s, "ended_epoch": %s, "final_status": %s, "parent_run_id": %s, "root_run_id": %s, "depth": %s, %s, "session_id": %s, "child_session_id": %s, "child_transcript": %s, "transport_status": %s }\n' \
+    printf '{ "schema": 1, "run_id": "%s", "role": "%s", "allow_narrative": null, "runner": "%s", "model": "%s", "branch": null, "base": null, "base_sha": null, "worktree": null, "lock_path": null, "log_path": "%s", "log_format": "%s", "aux_log": %s, "pid": %s, "scope_unit": null, "containment_planned": "scratch", "started_at": "%s", "started_epoch": %s, "prompt_file": "%s", "lane": %s, "diff_file": null, "ledger": %s, "stage": %s, "ended_at": %s, "ended_epoch": %s, "final_status": %s, "parent_run_id": %s, "root_run_id": %s, "depth": %s, %s, "session_id": %s, "child_session_id": %s, "child_transcript": %s, "transport_status": %s%s }\n' \
       "$(json_escape "$AUTHOR_RUN_ID")" "$role_tok" "$(json_escape "${AUTHOR_PUBLIC_RUNNER:-$RUNNER}")" "$(json_escape "$MODEL")" \
       "$(json_escape "$RAW_LOG")" "$log_format" "$aux_json" "$$" \
       "$AUTHOR_STARTED_AT" "$AUTHOR_STARTED_EPOCH" \
@@ -1512,7 +1533,7 @@ write_author_manifest() {
       "$(declare -F manifest_session_id_json >/dev/null 2>&1 && manifest_session_id_json || printf null)" \
       "$(declare -F manifest_child_session_json >/dev/null 2>&1 && manifest_child_session_json || printf null)" \
       "$(declare -F manifest_child_transcript_json >/dev/null 2>&1 && manifest_child_transcript_json || printf null)" \
-      "$transport_json" > "$tmp"
+      "$transport_json" "$backend_json" > "$tmp"
   } 2>/dev/null && mv -f "$tmp" "$AUTHOR_MANIFEST_FILE" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
   return 0
 }

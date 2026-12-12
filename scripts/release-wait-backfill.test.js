@@ -215,3 +215,17 @@ test('(5) missing --seat -> exit 2', () => {
   const r = runScript(['--repo', baseEnv.HOME, '--json'], baseEnv);
   assert.strictEqual(r.status, 2, r.stdout + r.stderr);
 });
+test('(6) fleet tasks output over 1 MiB (a seat with hundreds of tickets) is read, not ENOBUFS', () => {
+  const dir = tempDir();
+  const env = testEnv(dir);
+  const p = path.join(dir, 'tasks-fixture.json');
+  const pad = 'x'.repeat(4096);
+  const tasks = [];
+  for (let i = 0; i < 600; i += 1) tasks.push({ task_id: `01M9K9EM79K96S5PTNVZQ${String(i).padStart(5, '0')}`, state: 'done', title: pad });
+  fs.writeFileSync(p, JSON.stringify({ complete: true, tasks }));
+  assert.ok(fs.statSync(p).size > 2 * 1024 * 1024);
+  const fleet = fakeFleet(dir, p);
+  const r = runScript(['--seat', SEAT, '--repo', dir, '--json'], { ...env, FLEET_BIN: fleet.bin });
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  assert.strictEqual(JSON.parse(r.stdout).summary.skipped, 600);
+});

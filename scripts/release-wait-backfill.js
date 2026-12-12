@@ -110,7 +110,7 @@ function sliceJson(stdout) {
 
 function readTasks(fleetBin, seat) {
   const result = spawnSync(fleetBin, ['tasks', '--assignee', seat, '--json', '--envelope'], {
-    encoding: 'utf8', timeout: FLEET_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'],
+    encoding: 'utf8', timeout: FLEET_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024, // busy seats list hundreds of tickets (> 1 MiB default)
   });
   if (result.error) fail(`fleet tasks failed: ${result.error.message}`, 3);
   if (result.status !== 0) fail(`fleet tasks exited ${result.status}`, 3);

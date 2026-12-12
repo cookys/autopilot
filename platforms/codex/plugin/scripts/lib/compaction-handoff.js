@@ -336,6 +336,8 @@ function modelNoteSeat(sessionId) {
 // One line when this seat did not hand in a model section. The seat-handoff tag stays so compact skip logic still sees it.
 function shrinkNoModelNote(text) {
   if (!/本席未交模型段|沒有重寫模型段/.test(text)) return text;
+  // The latest file has no model section but an earlier one does: the reader already put that body here. Keep it.
+  if (/以下模型段是較舊的一份/.test(text)) return text;
   const open = String(text).match(/<seat-handoff\b[^>]*>/);
   if (!open) return '本席未交模型段';
   return `${open[0]}本席未交模型段</seat-handoff>`;
@@ -919,9 +921,12 @@ function recordCoverage(opts = {}) {
 const RESUME_FAIL_LINE_RE = /^\[fleet pm resume\](?!\s*—)|讀不到|讀取失敗/;
 const FLEET_BUFFER_FAIL_RE = /ENOBUFS|ERR_CHILD_PROCESS_STDIO_MAXBUFFER|maxBuffer/;
 
+// Only task categories count. RESOURCES rows (orphan GPU pids and the like) list no task, so a resume block whose
+// every task category is 0 must not replace the open-task section with a pointer to itself.
+const RESUME_NON_TASK_RE = /^\s*(RESOURCES|ORPHAN)\b/;
 function resumeListsWork(text) {
   return String(text || '').split(/\r?\n/).some((l) => {
-    if (RESUME_FAIL_LINE_RE.test(l)) return false;
+    if (RESUME_FAIL_LINE_RE.test(l) || RESUME_NON_TASK_RE.test(l)) return false;
     return /\b[0-9A-HJKMNP-TV-Z]{26}\b/.test(l) || /^[A-Z][A-Z_]+[\s\u3000]+[1-9]/.test(l);
   });
 }
@@ -1351,6 +1356,7 @@ function recordCompactionPoint(opts = {}) {
 }
 
 module.exports = {
+  resumeListsWork, shrinkNoModelNote,
   buildHandoff, newestLedgerName, fleetStateSection, openTasksPart, openFleetTasksFile, OPEN_TASKS_BUDGET, fleetBinResolved, recordCoverage, coverageRecordFile, COVERAGE_ID_RE, gitSection, dispatchSection, markerLedgerSection, modelNoteSection, modelNotePath, handoffTableSection, slimForInjection, deferFleetToResume,
   selectOpenTaskLines, followupReservedCap, followupTimeoutMs, followupListAddon,
   budgetWarning, readBudget, recordCompactionPoint, lastCompactBoundary, compactionPointsFile,

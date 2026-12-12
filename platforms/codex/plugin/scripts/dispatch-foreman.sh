@@ -8,7 +8,7 @@
 # foreman. The verdict stays at depth 0: this rail produces branches and files, never a merge.
 #
 # Usage:
-#   dispatch-foreman.sh --brief-file <path> --plan-file <path> [--model kimi-code/k3]
+#   dispatch-foreman.sh --brief-file <path> --plan-file <path> --model <name>
 #       [--base <ref>]            # default HEAD of the main checkout; pinned to a SHA at start
 #       [--run-id <id>]           # default foreman-<epoch>-<pid>; also names the branch/run dir
 #       [--run-dir <dir>]         # default ${TMPDIR:-/tmp}/autopilot-foreman-runs/<run_id>
@@ -45,6 +45,11 @@
 #   dispatch-foreman.sh --resume --run-dir <dir> --answer-file <path> [same knobs]
 #       # depth 0 answers an ESCALATION: one more turn in the SAME worktree (kimi refuses to
 #       # resume a session from a different cwd — measured 2026-09-13, probe p6)
+#
+#   --model is REQUIRED (no default). The foreman is grok 4.7 low by rule; kimi is selectable
+#   only under the fleet/autopilot gate exception, via AUTOPILOT_FOREMAN_ALLOW_KIMI=1.
+#   This rail only drives the kimi CLI: a --model that does not start with "kimi" exits 2
+#   (run the main line as foreman with dispatch-hetero.sh for a grok foreman).
 #
 # What the RAIL owns (design §4, each one a mechanism with a test):
 #   1 audit log OUTSIDE the worktree — <run_dir>/foreman.stream.jsonl is kimi's stream-json
@@ -123,7 +128,7 @@ source "$SELF_DIR/lib/worker-containment.sh"
   agent_event_emit_register_exit_trap
 } || true
 
-BRIEF_FILE=""; PLAN_FILE=""; MODEL="kimi-code/k3"; BASE_REF=""; RUN_ID=""; RUN_DIR=""
+BRIEF_FILE=""; PLAN_FILE=""; MODEL=""; BASE_REF=""; RUN_ID=""; RUN_DIR=""
 LEDGER=""; TOOL_CAP=""; TIMEOUT_SECS=3600; HANDOFF_TIMEOUT=300; POLL=1
 KIMI_BIN="kimi"; KEEP=0; RESUME=0; ANSWER_FILE=""
 VERIFY_CMDS=(); NO_VERIFY_TIP=0
@@ -191,6 +196,28 @@ emit() {
   exit "$rc"
 }
 die_precondition() { STATUS="precondition_failed"; ERROR="$1"; emit; }
+
+# ---------------------------------------------------------------- --model gate (01M9K9EM79)
+# The foreman is grok 4.7 low by rule; kimi is selectable ONLY under the fleet/autopilot gate
+# exception. This rail drives the kimi CLI and nothing else. All three checks run right after
+# arg parsing, before any worktree or git action, and refuse as precondition_failed (exit 2):
+# the reason goes to stderr as one line (task contract) AND into the rail's standard JSON
+# result (sibling suites parse it). The gate runs before the kimi-local-stop and CN checks so
+# a wrong --model is reported as such, not as an environment refusal.
+FOREMAN_MODEL_REQUIRED_MSG='dispatch-foreman: --model required; foreman is grok 4.7 low by rule (kimi only under the fleet/autopilot exception: AUTOPILOT_FOREMAN_ALLOW_KIMI=1)'
+FOREMAN_KIMI_ONLY_MSG='dispatch-foreman: only the kimi foreman is implemented; for a grok foreman run the main line as foreman with dispatch-hetero.sh (see ticket 01M9K9EM79)'
+_foreman_model_refuse() { printf '%s\n' "$1" >&2; die_precondition "${1#dispatch-foreman: }"; }
+if [ -z "$MODEL" ]; then
+  _foreman_model_refuse "$FOREMAN_MODEL_REQUIRED_MSG"
+fi
+case "$MODEL" in
+  kimi*)
+    if [ "${AUTOPILOT_FOREMAN_ALLOW_KIMI:-}" != 1 ]; then
+      _foreman_model_refuse "$FOREMAN_MODEL_REQUIRED_MSG"
+    fi ;;
+  *)
+    _foreman_model_refuse "$FOREMAN_KIMI_ONLY_MSG" ;;
+esac
 
 if [ "$NO_VERIFY_TIP" -eq 1 ] && [ "${#VERIFY_CMDS[@]}" -gt 0 ]; then
   die_precondition "--no-verify-tip and --verify-cmd are mutually exclusive"

@@ -348,7 +348,7 @@ foreman_case() { # <label> <stub-dir> [extra args...]   (C inherited in the laun
   mkdir -p "$sd"; rm -f "$sd/env.all"
   ( cd "$SBX" && PATH="$TEST_TMP/foreman-bin:$PATH" KIMI_STUB_DIR="$sd" KIMI_STUB_REPORT_DIR="$TEST_TMP/foreman-run-$$-$RANDOM" \
       CLAUDE_CODE_SESSION_ID="$P" AUTOPILOT_CHILD_SESSION_ID="$C0" AUTOPILOT_KEEP_ME=kept \
-      bash "$FOREMAN" --brief-file "$TEST_TMP/brief.md" --plan-file "$TEST_TMP/plan.md" --run-id "cpr-f-$RANDOM" --poll 0.2 "$@" >"$sd/out" 2>&1 ) || true
+      AUTOPILOT_FOREMAN_ALLOW_KIMI=1 bash "$FOREMAN" --model kimi-code/k3 --brief-file "$TEST_TMP/brief.md" --plan-file "$TEST_TMP/plan.md" --run-id "cpr-f-$RANDOM" --poll 0.2 "$@" >"$sd/out" 2>&1 ) || true
   no_c_all "$label" "$sd/env.all"
   assert_contains "$(cat "$sd/env.all" 2>/dev/null)" "AUTOPILOT_KEEP_ME=kept" "$label: other AUTOPILOT_* still pass (the exclusion is targeted)"
 }

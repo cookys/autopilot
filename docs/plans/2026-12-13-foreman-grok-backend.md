@@ -27,16 +27,16 @@ Frame：只寫計畫，本次不改任何腳本、hook 或文件（除了這一�
 
 ## 2. 關鍵限制：grok 無頭不能自己跑指令 ⇒ rail 代跑 hands
 
-已知事實（`dispatch-hetero.sh:8545-8547`、`dispatch-review.sh:2256-2262`）：grok 的 headless 臂靠 `--always-approve` 自動批准工具，而 review 臂刻意不給這個旗標，因為「純-review prompt 不需要工具」。工頭要派 hand（跑 `dispatch-hetero.sh`、`wait-dispatch-results.js`、`git`），所以工頭回合**必須**開 `--always-approve`，並接受「工頭程序本身可以跑任意 shell」這個事實——rail 現有的機制正好覆蓋它：process-group kill、主 checkout 指紋、push/fetch 封鎖（`HANDS_GIT_ENV`）、mount isolation。**不放寬任何一道**。
+已知事實（`dispatch-hetero.sh:8545-8547`、`dispatch-review.sh:2256-2262`）：grok 的 headless 實作臂靠 `--always-approve` 自動批准工具；review 臂刻意不給，因為純判讀不需要工具。工頭只做判讀與決策，所以工頭回合**比照 review 臂，不給 `--always-approve`、不用任何工具**；派 hand、等結果、讀 git 全由 rail 代跑。
 
 因此回合協定改成「工頭只出結構化決策，rail 代執行、把結果回餵」：
 
-**輸入（每回合寫進 `<run_dir>/turn-<n>-input.md`，工頭用 Read 讀，不塞 argv）**
+**輸入（rail 每回合把下列內容內嵌進 `<run_dir>/turn-<n>-prompt.md`，以 `--prompt-file` 傳入；工頭不讀檔）**
 - `<run_dir>/protocol.md`（後端無關版，見 §5）、`brief.md`、`plan.md`
 - 上一回合的 `<run_dir>/turn-<n-1>-result.json`（rail 執行結果，含 rc、stdout 尾、hand 結果）
 - 已派出的 hand 清單與目前 HEAD（rail 從 git 現算）
 
-**輸出（工頭只寫檔案，不靠 stdout）**：`<run_dir>/decision-<n>.json`
+**輸出（只在最終訊息，由 `--output-format json` 的 envelope 帶回）**：一份 decision JSON；rail 從 envelope 取出、驗 schema，再由 rail 寫成 `<run_dir>/decision-<n>.json` 供稽核
 ```json
 {"schema":"foreman-decision/1","turn":2,
  "actions":[{"type":"run","id":"a1","argv":["node","scripts/wait-dispatch-results.js","--ledger","<run_dir>/hands.ledger","--expect","u1.implement"],"timeout_s":500},
@@ -71,7 +71,7 @@ Frame：只寫計畫，本次不改任何腳本、hook 或文件（除了這一�
 
 ## 4. 測試
 
-grok stub（新檔 `hooks/tests/fixtures/foreman-grok-stub.sh`，或直接在 `dispatch-foreman.test.sh` 加一個 stub 目錄）：照 kimi stub 的形狀（`:52-84`）——記 argv/env/cwd/pid，模式由 `GROK_STUB_MODE` 驅動：`decision_ok`（寫一份合法 decision）、`decision_bad`（schema 錯）、`hang`、`escalate`、`handoff`、`fail`。差別：stdout 吐 grok 的 jsonl 事件（`dispatch-status.js` 的 `jsonl` 格式吃的那種），decision 檔寫到 `GROK_STUB_REPORT_DIR`。
+grok stub（新檔 `hooks/tests/fixtures/foreman-grok-stub.sh`，或直接在 `dispatch-foreman.test.sh` 加一個 stub 目錄）：照 kimi stub 的形狀（`:52-84`）——記 argv/env/cwd/pid，模式由 `GROK_STUB_MODE` 驅動：`decision_ok`（stdout 輸出一份 json envelope，最終訊息是合法 decision；stub 不寫任何檔）、`decision_bad`（schema 錯）、`hang`、`escalate`、`handoff`、`fail`。差別：stdout 吐 grok 的 jsonl 事件（`dispatch-status.js` 的 `jsonl` 格式吃的那種），decision 檔寫到 `GROK_STUB_REPORT_DIR`。
 
 新增案例（掛在 `hooks/tests/dispatch-foreman.test.sh` 新 section，不動既有 kimi 案例）：
 1. `--model grok-4.7`（rail 不轉發 effort，固定送 `low`，見 §3 與 §6 風險 3）→ argv 含 `--reasoning-effort low`、不含 `--always-approve`、`--output-format json`、`--cwd <WT>`。

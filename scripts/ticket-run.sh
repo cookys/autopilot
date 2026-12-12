@@ -220,14 +220,16 @@ IMPL_STDOUT="$(mktemp -t ticket-run-impl-XXXXXX.out)"
 timeout "$TIMEOUT_IMPL" bash "$HETERO_SCRIPT" "${impl_args[@]}" >"$IMPL_STDOUT" 2>"$IMPL_LOG"
 IMPL_RC=$?
 IMPL_ENDED="$(now_iso)"
-# The rail prints exactly one result JSON object on stdout; take the LAST line that parses.
+# The rail prints one result JSON object on stdout (possibly multi-line); take the LAST that parses.
 IMPL_JSON="$(node -e '
   const fs = require("fs");
   const lines = fs.readFileSync(process.argv[1], "utf8").split("\n");
+  // The object may be pretty-printed over several lines: grow each "{" line until it parses.
   for (let i = lines.length - 1; i >= 0; i--) {
-    const t = lines[i].trim();
-    if (!t.startsWith("{")) continue;
-    try { const j = JSON.parse(t); if (j && typeof j === "object" && "status" in j) { process.stdout.write(t); process.exit(0); } } catch {}
+    if (!lines[i].trim().startsWith("{")) continue;
+    for (let k = i; k < lines.length; k++) {
+      try { const j = JSON.parse(lines.slice(i, k + 1).join("\n")); if (j && typeof j === "object" && "status" in j) { process.stdout.write(JSON.stringify(j)); process.exit(0); } break; } catch {}
+    }
   }
   process.exit(1);
 ' "$IMPL_STDOUT" 2>/dev/null)" || IMPL_JSON=""
@@ -306,10 +308,12 @@ REVIEW_ENDED="$(now_iso)"
 REVIEW_JSON="$(node -e '
   const fs = require("fs");
   const lines = fs.readFileSync(process.argv[1], "utf8").split("\n");
+  // The object may be pretty-printed over several lines: grow each "{" line until it parses.
   for (let i = lines.length - 1; i >= 0; i--) {
-    const t = lines[i].trim();
-    if (!t.startsWith("{")) continue;
-    try { const j = JSON.parse(t); if (j && typeof j === "object" && "verdict" in j) { process.stdout.write(t); process.exit(0); } } catch {}
+    if (!lines[i].trim().startsWith("{")) continue;
+    for (let k = i; k < lines.length; k++) {
+      try { const j = JSON.parse(lines.slice(i, k + 1).join("\n")); if (j && typeof j === "object" && "verdict" in j) { process.stdout.write(JSON.stringify(j)); process.exit(0); } break; } catch {}
+    }
   }
   process.exit(1);
 ' "$REVIEW_STDOUT" 2>/dev/null)" || REVIEW_JSON=""

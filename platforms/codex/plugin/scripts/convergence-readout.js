@@ -6,6 +6,10 @@
  *
  * Usage:
  *   node scripts/convergence-readout.js [--state <file>] [--fleet-json <file>]
+ *   node scripts/convergence-readout.js --g6
+ *
+ * G6 is a separate offline budget and hook review readout; see
+ * docs/scripts-inventory.md. Its startup figure is an estimate, not actual session usage.
  *
  * Source: the JSON array of `fleet tasks --all --json --open-only`. The fleet binary is
  * AUTOPILOT_FLEET_BIN, else `fleet`. stdout goes to a private temp file (mkdtemp 0700 +
@@ -280,7 +284,34 @@ function parseArgs(argv) {
   return o;
 }
 
+function evaluateG6(inventory, baseline, policy, today) {
+  const hooks = [...inventory.defaultOn, ...inventory.optIn];
+  const entries = policy.hooks || {};
+  const dateValid = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s)) && new Date(s).toISOString().slice(0, 10) === s;
+  const incomplete = hooks.filter((name) => {
+    const e = entries[name];
+    return !e || typeof e.owner !== 'string' || !e.owner.trim() || !dateValid(e.review_date);
+  });
+  const overdue = hooks.filter((name) => entries[name] && dateValid(entries[name].review_date) && entries[name].review_date < today);
+  const parts = [baseline.entry_docs?.['CLAUDE.md'], baseline.session_start_static?.default, baseline.skills_descriptions];
+  if (parts.some((v) => !v || !Number.isFinite(v.est_tokens))) throw new Error('startup baseline unavailable');
+  const tokens = parts.reduce((n, v) => n + v.est_tokens, 0);
+  if (!Number.isSafeInteger(policy.hook_limit) || policy.hook_limit < 1 || !Number.isSafeInteger(policy.startup_estimated_tokens_limit) || policy.startup_estimated_tokens_limit < 1) throw new Error('invalid G6 budget');
+  return { missing: incomplete.length, overdue: overdue.length, hooks: hooks.length, tokens,
+    ok: incomplete.length === 0 && overdue.length === 0 && !inventory.modErrors.length && hooks.length <= policy.hook_limit && tokens <= policy.startup_estimated_tokens_limit };
+}
+
 function main(argv) {
+  if (argv.length === 1 && argv[0] === '--g6') {
+    try {
+      const policy = JSON.parse(fs.readFileSync(path.join(__dirname, 'convergence-g6-policy.json'), 'utf8'));
+      const inventory = require('./check-hook-inventory.js').deriveInventory();
+      const baseline = require('./lib/seat-rule-layers.js').measureLayers().baseline;
+      const result = evaluateG6(inventory, baseline, policy, new Date().toISOString().slice(0, 10));
+      process.stdout.write(`G6 初始靜態載入估算=${result.tokens}/${policy.startup_estimated_tokens_limit} tokens（CLAUDE.md + SessionStart default + skills descriptions；非實測）\nG6 hooks=${result.hooks}/${policy.hook_limit} 缺責任人或複查日=${result.missing} 複查逾期=${result.overdue}\n`);
+      return result.ok ? 0 : 1;
+    } catch (error) { process.stderr.write(`G6 讀取失敗：${error.message}\n`); return 2; }
+  }
   const o = parseArgs(argv);
   if (o.error) {
     process.stderr.write(`${o.error}\n`);
@@ -291,6 +322,6 @@ function main(argv) {
   return r.exit;
 }
 
-module.exports = { run, count, countS4, s4Ids, S4_RULE, S8_RULE, countS8, hasMarker, isBlank, main, parseTasks, defaultStatePath };
+module.exports = { run, count, countS4, s4Ids, S4_RULE, S8_RULE, countS8, hasMarker, isBlank, main, parseTasks, defaultStatePath, evaluateG6 };
 
 if (require.main === module) process.exit(main(process.argv.slice(2)));

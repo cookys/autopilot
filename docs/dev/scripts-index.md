@@ -33,7 +33,7 @@ Shared Cursor/Kimi broker transport and clone rail use the cursor-named helpers;
 
 **Session efficiency** — `wasted-turns-report.js` `wake-turns-report.js` `wake-turns-report.test.js` `lib/wasted-turns-classify.js` `wasted-turns-report.test.js` `lib/no-op-rerun.js` `lib/no-op-rerun.test.js` `lib/seat-dispatch.js` `seat-closeout-counts.js` `seat-closeout-counts.test.js` `gate-block-stats.js` `gate-block-stats.test.js`
 
-**Weekly usage** — `usage-count.js` `usage-daily-report.js` `usage-daily-report.test.js` `usage-inbox-pull.js` `usage-inbox-pull.test.js` `lib/skill-usage.js` `usage-week-collect.js` `usage-week-collect.test.js` `usage-week-export.sh` `usage-week-report.js` `usage-week-report.test.js`
+**Weekly usage** — `usage-count.js` `usage-daily-report.js` `usage-daily-report.test.js` `local-dispatch-board.js` `local-dispatch-board.test.js` `usage-inbox-pull.js` `usage-inbox-pull.test.js` `lib/skill-usage.js` `usage-week-collect.js` `usage-week-collect.test.js` `usage-week-export.sh` `usage-week-report.js` `usage-week-report.test.js`
 
 **Rule landing** — `rule-landing-inventory.js` `rule-landing-inventory.test.js`
 **Mission, campaign & session state (cont.)** — `pm-ledger.js`

@@ -31,6 +31,12 @@ function fleetJsonFile(sbx, tasks) {
   return file;
 }
 
+function last(out) {
+  const lines = out.split('\n').filter(Boolean);
+  assert.match(lines[0], /^S4 口徑：/);
+  return lines[lines.length - 1] + '\n';
+}
+
 const MARK = 'Plan: docs/plans/x.md@abc1234 Phase: p1';
 
 const NOT_STARTED = { task_id: 'A', title: '開工前', body: `前情\n${MARK}\n後文` };
@@ -43,7 +49,7 @@ test('first run exits 1 and writes the state file', () => {
   const file = fleetJsonFile(sbx, [NOT_STARTED, ALREADY_STARTED, MERGED_NO_STEP, MERGED_WITH_STEP]);
   const r = run(sbx, ['--state', sbx.state, '--fleet-json', file]);
   assert.strictEqual(r.status, 1, `rc=${r.status} ${r.stderr}`);
-  assert.strictEqual(r.stdout, 'S4=1（上次 無） S8=1（上次 無）\n');
+  assert.strictEqual(last(r.stdout), 'S4=1（上次 無） S8=1（上次 無）\n');
   const state = JSON.parse(fs.readFileSync(sbx.state, 'utf8'));
   assert.strictEqual(state.s4, 1);
   assert.strictEqual(state.s8, 1);
@@ -58,7 +64,7 @@ test('S4 grows -> exit 0; state now holds the new numbers', () => {
   const grown = fleetJsonFile(sbx, [NOT_STARTED, { task_id: 'A2', title: MARK }, MERGED_NO_STEP]);
   const second = run(sbx, ['--state', sbx.state, '--fleet-json', grown]);
   assert.strictEqual(second.status, 0, `rc=${second.status} ${second.stderr}`);
-  assert.strictEqual(second.stdout, 'S4=2（上次 1） S8=1（上次 1）\n');
+  assert.strictEqual(last(second.stdout), 'S4=2（上次 1） S8=1（上次 1）\n');
   const state = JSON.parse(fs.readFileSync(sbx.state, 'utf8'));
   assert.deepStrictEqual({ s4: state.s4, s8: state.s8 }, { s4: 2, s8: 1 });
 });
@@ -70,7 +76,7 @@ test('numbers unchanged -> exit 1, state rewritten with the same numbers', () =>
   assert.strictEqual(first.status, 1, first.stderr);
   const second = run(sbx, ['--state', sbx.state, '--fleet-json', file]);
   assert.strictEqual(second.status, 1, `rc=${second.status} ${second.stderr}`);
-  assert.strictEqual(second.stdout, 'S4=1（上次 1） S8=1（上次 1）\n');
+  assert.strictEqual(last(second.stdout), 'S4=1（上次 1） S8=1（上次 1）\n');
   const state = JSON.parse(fs.readFileSync(sbx.state, 'utf8'));
   assert.deepStrictEqual({ s4: state.s4, s8: state.s8 }, { s4: 1, s8: 1 });
 });
@@ -81,11 +87,11 @@ test('S8 shrinks -> exit 1', () => {
   const file = fleetJsonFile(sbx, [NOT_STARTED, MERGED_NO_STEP]);
   const first = run(sbx, ['--state', sbx.state, '--fleet-json', file]);
   assert.strictEqual(first.status, 1, first.stderr);
-  assert.strictEqual(first.stdout, 'S4=1（上次 無） S8=1（上次 無）\n');
+  assert.strictEqual(last(first.stdout), 'S4=1（上次 無） S8=1（上次 無）\n');
   const shrunk = fleetJsonFile(sbx, [NOT_STARTED, MERGED_WITH_STEP]);
   const second = run(sbx, ['--state', sbx.state, '--fleet-json', shrunk]);
   assert.strictEqual(second.status, 1, `rc=${second.status} ${second.stderr}`);
-  assert.strictEqual(second.stdout, 'S4=1（上次 1） S8=0（上次 1）\n');
+  assert.strictEqual(last(second.stdout), 'S4=1（上次 1） S8=0（上次 1）\n');
   const state = JSON.parse(fs.readFileSync(sbx.state, 'utf8'));
   assert.deepStrictEqual({ s4: state.s4, s8: state.s8 }, { s4: 1, s8: 0 });
 });
@@ -120,7 +126,7 @@ test('marker in comments counts as S4; a row with first_progress_at does not', (
   const r = run(sbx, ['--state', sbx.state, '--fleet-json', file]);
   assert.strictEqual(r.status, 1, r.stderr);
   // CM1 (comment) and CM2 (title) count; FP1 started; NG1/NG2 wrong shape; CM3 no marker.
-  assert.strictEqual(r.stdout, 'S4=2（上次 無） S8=0（上次 無）\n');
+  assert.strictEqual(last(r.stdout), 'S4=2（上次 無） S8=0（上次 無）\n');
   const state = JSON.parse(fs.readFileSync(sbx.state, 'utf8'));
   assert.strictEqual(state.s4, 2);
 });
@@ -137,7 +143,7 @@ test('stage must be an object with stage.stage === "merged"; next_step empty or 
   const file = fleetJsonFile(sbx, tasks);
   const r = run(sbx, ['--state', sbx.state, '--fleet-json', file]);
   assert.strictEqual(r.status, 1, r.stderr);
-  assert.strictEqual(r.stdout, 'S4=0（上次 無） S8=2（上次 無）\n');
+  assert.strictEqual(last(r.stdout), 'S4=0（上次 無） S8=2（上次 無）\n');
 });
 
 test('default state path is $HOME/.autopilot/state/convergence-readout.json', () => {
@@ -145,7 +151,7 @@ test('default state path is $HOME/.autopilot/state/convergence-readout.json', ()
   const file = fleetJsonFile(sbx, [NOT_STARTED, MERGED_NO_STEP]);
   const r = run(sbx, ['--fleet-json', file]);
   assert.strictEqual(r.status, 1, r.stderr);
-  assert.strictEqual(r.stdout, 'S4=1（上次 無） S8=1（上次 無）\n');
+  assert.strictEqual(last(r.stdout), 'S4=1（上次 無） S8=1（上次 無）\n');
   const def = path.join(sbx.home, '.autopilot', 'state', 'convergence-readout.json');
   assert.ok(fs.existsSync(def), `missing ${def}`);
   const state = JSON.parse(fs.readFileSync(def, 'utf8'));
@@ -177,4 +183,28 @@ test('pure counters: countS4 / countS8 / hasMarker edge shapes', () => {
   assert.strictEqual(cr.count([null, 7, 'x']).s4, 0); // non-object rows are ignored
   assert.strictEqual(cr.count([{ stage: { stage: 'merged' }, next_step: null }]).s8, 1);
   assert.strictEqual(cr.count([{ stage: { stage: 'merged' }, next_step: 0 }]).s8, 0); // a number is a value
+});
+test('S4 counts not-started children of an open plan umbrella; writes ids and a frozen baseline', () => {
+  const sbx = sandbox('plan-parent');
+  const tasks = [
+    { task_id: 'U', title: '開 trio 盤點，寫成一份計畫交 PM 審' },
+    { task_id: 'K1', title: '子單一', parent_task_id: 'U' },
+    { task_id: 'K2', title: '子單二', parent_id: 'U' },
+    { task_id: 'K3', title: '已開工', parent_task_id: 'U', first_progress_at: '2026-12-11T09:00:00Z' },
+    // Negative controls: a parent whose title is not a plan, and a parent that is not open (absent).
+    { task_id: 'V', title: '一般母單' },
+    { task_id: 'N1', title: '一般子單', parent_task_id: 'V' },
+    { task_id: 'N2', title: '母單已結', parent_task_id: 'GONE' },
+  ];
+  const file = fleetJsonFile(sbx, tasks);
+  const r = run(sbx, ['--state', sbx.state, '--fleet-json', file]);
+  assert.strictEqual(r.status, 1, r.stderr);
+  assert.strictEqual(last(r.stdout), 'S4=2（上次 無） S8=0（上次 無）\n');
+  assert.strictEqual(fs.readFileSync(`${sbx.state}.s4-ids.txt`, 'utf8'), 'K1\nK2\n');
+  assert.strictEqual(fs.readFileSync(`${sbx.state}.s4-baseline.txt`, 'utf8'), 'K1\nK2\n');
+  // A second run with fewer rows rewrites the ids file but never the baseline.
+  const file2 = fleetJsonFile(sbx, tasks.filter((t) => t.task_id !== 'K2'));
+  run(sbx, ['--state', sbx.state, '--fleet-json', file2]);
+  assert.strictEqual(fs.readFileSync(`${sbx.state}.s4-ids.txt`, 'utf8'), 'K1\n');
+  assert.strictEqual(fs.readFileSync(`${sbx.state}.s4-baseline.txt`, 'utf8'), 'K1\nK2\n');
 });

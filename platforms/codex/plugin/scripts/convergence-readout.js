@@ -14,16 +14,22 @@
  * fleet call (tests).
  *
  * Counts:
- *   S4  a row whose title, body or any comments[].text has one line starting with "Plan: "
- *       that also contains " Phase: " on the same line (the plan-to-tasks marker), and whose
- *       first_progress_at is empty (not started yet).
+ *   S4  a row whose first_progress_at is empty (not started yet) and that is a plan task:
+ *       either its parent (parent_task_id, else parent_id) is an open row whose title matches
+ *       /計畫|plan/i (a plan umbrella; PM ruling 01M9KX5TQ5: `fleet tasks --json` has no body
+ *       field, so the plan-to-tasks marker alone undercounts), or its title or any
+ *       comments[].text has one line starting with "Plan: " that also contains " Phase: ".
+ *       The rule is printed as the first output line (S4_RULE).
  *   S8  a row whose stage is an object with stage.stage === "merged" and whose next_step is
  *       empty or absent.
  *
  * State: --state <file>, default $HOME/.autopilot/state/convergence-readout.json,
  * storing {s4, s8, at}. Every run writes this run's numbers back, except a failed read.
  *
- * One output line: "S4=<n>（上次 <m|無>） S8=<n>（上次 <m|無>）".
+ * Output: line 1 is S4_RULE, line 2 "S4=<n>（上次 <m|無>） S8=<n>（上次 <m|無>）".
+ * Next to the state file: <state>.s4-ids.txt holds this run's S4 task ids (rewritten every run);
+ * <state>.s4-baseline.txt is written once, on the first successful run, and never rewritten
+ * (the frozen baseline list the moved-back == cancelled check is counted against).
  * Exit (for courier `fleet watch --until`; exit 0 wakes):
  *   either count larger than the stored one, or the fleet read fails / the JSON is broken
  *   -> exit 0 (a failure prints one "讀取失敗：<原因>" line and leaves the state file alone);
@@ -74,14 +80,31 @@ function rowTexts(t) {
   return texts;
 }
 
-function countS4(tasks) {
-  let n = 0;
+const S4_RULE = 'S4 口徑：未結、first_progress_at 空，且（母單 parent_task_id 為未結且標題含「計畫」或 plan 的單，或標題／留言有一行以「Plan: 」開頭且含「 Phase: 」）';
+const PLAN_TITLE = /計畫|plan/i;
+
+function parentOf(t) {
+  return t.parent_task_id || t.parent_id || '';
+}
+
+function s4Ids(tasks) {
+  const byId = new Map();
+  for (const t of tasks) {
+    if (t && typeof t === 'object' && t.task_id) byId.set(String(t.task_id), t);
+  }
+  const ids = [];
   for (const t of tasks) {
     if (!t || typeof t !== 'object') continue;
     if (!isBlank(t.first_progress_at)) continue;
-    if (rowTexts(t).some(hasMarker)) n += 1;
+    const parent = byId.get(String(parentOf(t)));
+    const underPlan = parent && PLAN_TITLE.test(String(parent.title || ''));
+    if (underPlan || rowTexts(t).some(hasMarker)) ids.push(String(t.task_id || ''));
   }
-  return n;
+  return ids;
+}
+
+function countS4(tasks) {
+  return s4Ids(tasks).length;
 }
 
 function countS8(tasks) {
@@ -220,6 +243,7 @@ function run(opts = {}) {
   const loaded = opts.fleetJson ? loadFromFile(opts.fleetJson) : loadFromFleet(env, timeoutMs);
   if (!loaded.ok) return { exit: 0, text: loaded.text, cur: null, prev: null };
   const cur = count(loaded.tasks);
+  const ids = s4Ids(loaded.tasks);
   const prev = readState(statePath);
   const prevS4 = prev ? prev.s4 : null;
   const prevS8 = prev ? prev.s8 : null;
@@ -228,8 +252,13 @@ function run(opts = {}) {
   try {
     writeState(statePath, cur);
   } catch { /* a failed state write does not change the verdict; the line still prints */ }
+  try {
+    fs.writeFileSync(`${statePath}.s4-ids.txt`, ids.join('\n') + (ids.length ? '\n' : ''));
+    const base = `${statePath}.s4-baseline.txt`;
+    if (!fs.existsSync(base)) fs.writeFileSync(base, ids.join('\n') + (ids.length ? '\n' : ''));
+  } catch { /* the id lists are side outputs; the counts still print */ }
   const exit = grew ? 0 : 1;
-  const text = `S4=${cur.s4}（上次 ${fmtPrev(prevS4)}） S8=${cur.s8}（上次 ${fmtPrev(prevS8)}）\n`;
+  const text = `${S4_RULE}\nS4=${cur.s4}（上次 ${fmtPrev(prevS4)}） S8=${cur.s8}（上次 ${fmtPrev(prevS8)}）\n`;
   return { exit, text, cur, prev };
 }
 
@@ -261,6 +290,6 @@ function main(argv) {
   return r.exit;
 }
 
-module.exports = { run, count, countS4, countS8, hasMarker, isBlank, main, parseTasks, defaultStatePath };
+module.exports = { run, count, countS4, s4Ids, S4_RULE, countS8, hasMarker, isBlank, main, parseTasks, defaultStatePath };
 
 if (require.main === module) process.exit(main(process.argv.slice(2)));

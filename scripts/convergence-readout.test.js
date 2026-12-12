@@ -45,6 +45,24 @@ const ALREADY_STARTED = { task_id: 'B', title: '開工後', body: `前情\n${MAR
 const MERGED_NO_STEP = { task_id: 'C', title: '合併未讀回', stage: { stage: 'merged' } };
 const MERGED_WITH_STEP = { task_id: 'D', title: '合併有下一步', stage: { stage: 'merged' }, next_step: '等 PM' };
 
+test('S8 fixed batch reports missing and empty populations as unverified', () => {
+  const sbx = sandbox('s8-batch');
+  const file = fleetJsonFile(sbx, [MERGED_NO_STEP, MERGED_WITH_STEP, { task_id: 'E', stage: { stage: 'merged' } }]);
+  const batch = path.join(sbx.dir, 'batch.ids');
+  fs.writeFileSync(batch, 'C\nD\nMISSING\n');
+  const r = run(sbx, ['--state', sbx.state, '--fleet-json', file, '--s8-batch', batch]);
+  assert.match(r.stdout, /S8批次：總數=3 無下一步=1 未讀到=1 非merged=0 結果=未驗/);
+  fs.writeFileSync(batch, '');
+  const empty = run(sbx, ['--state', sbx.state, '--fleet-json', file, '--s8-batch', batch]);
+  assert.match(empty.stdout, /S8批次：總數=0 無下一步=0 未讀到=0 非merged=0 結果=未驗/);
+  fs.writeFileSync(batch, 'D\n');
+  const clean = run(sbx, ['--state', sbx.state, '--fleet-json', file, '--s8-batch', batch]);
+  assert.match(clean.stdout, /S8批次：總數=1 無下一步=0 未讀到=0 非merged=0 結果=通過/);
+  const unmerged = fleetJsonFile(sbx, [{ task_id: 'D', stage: { stage: 'implement' } }]);
+  const notEligible = run(sbx, ['--state', sbx.state, '--fleet-json', unmerged, '--s8-batch', batch]);
+  assert.match(notEligible.stdout, /S8批次：總數=1 無下一步=0 未讀到=0 非merged=1 結果=未驗/);
+});
+
 test('first run exits 1 and writes the state file', () => {
   const sbx = sandbox('first');
   const file = fleetJsonFile(sbx, [NOT_STARTED, ALREADY_STARTED, MERGED_NO_STEP, MERGED_WITH_STEP]);

@@ -94,8 +94,8 @@ function stderrBody(r) {
   return String(r && r.stderr || '').split('\n').map((l) => l.trimEnd()).filter((l) => l && !l.startsWith('fleet: courier socket') && !COURIER_WARN_RE.test(l)).join('\n').trim();
 }
 
-// A zero-count row ("COUNTS 0 張", "HANDOFF 0 張") adds no work. The count may be separated by a tab or
-// an ideographic space, and further columns may follow 張. Identical COUNTS rows are one row.
+// An empty zero-count section ("COUNTS 0 張", "HANDOFF 0 張") adds no work. The count may be separated by a
+// tab or an ideographic space, and further columns may follow 張. Populated sections keep their header.
 // fleet-courierd warnings are transport noise and are not pasted into the model context.
 const RESUME_CATEGORY_MAX_LINES = 40;
 const ZERO_COUNT_RE = /^[A-Z][A-Z_]+[\s\u3000]+0[\s\u3000]*張(?:[\s\u3000].*)?$/;
@@ -131,14 +131,25 @@ function resumeDumpReason(text) {
 }
 
 function dropResumeNoise(text) {
-  const seenCounts = new Set();
   const kept = [];
+  let pendingZero = [];
+  let previous = null;
   for (const line of String(text || '').split(/\r?\n/)) {
     if (COURIER_WARN_RE.test(line)) continue;
-    if (ZERO_COUNT_RE.test(line)) continue;
-    if (/^COUNTS\b/.test(line)) {
-      if (seenCounts.has(line)) continue;
-      seenCounts.add(line);
+    const header = /^[A-Z][A-Z_]+(?=[\s\u3000]|$)/.test(line);
+    if (header && line === previous) continue;
+    previous = line;
+    if (ZERO_COUNT_RE.test(line)) {
+      pendingZero = [line];
+      continue;
+    }
+    if (header) pendingZero = [];
+    else if (pendingZero.length && line.trim()) {
+      kept.push(...pendingZero);
+      pendingZero = [];
+    } else if (pendingZero.length) {
+      pendingZero.push(line);
+      continue;
     }
     kept.push(line);
   }

@@ -133,7 +133,7 @@ const ok=gitLines.length===4
   && gitLines[0]==="branch: main" && /^HEAD: abcdef/.test(gitLines[1])
   && gitLines[2]==="uncommitted: 3" && gitLines[3]==="worktrees: 2"
   && !/upstream|recent commits/.test(slim)
-  && /^(dispatches:|no dispatch|unavailable:)/.test(dis.split("\n")[0]||"")
+  && /^dispatches:/.test(dis.split("\n")[0]||"")
   && /- run-a RUNNING/.test(dis) && !/re-attach|run-b GONE/.test(slim);
 console.log(ok?"slim-ok":"slim-bad");
 ' "$REPO_ROOT/scripts/lib/compaction-handoff.js")
@@ -224,8 +224,8 @@ console.log(h.dispatchSection({sessionId:process.argv[2],roots:new Set(),now:Dat
 assert_contains "$out" "run-live-1 RUNNING" "liveness: a live pid is RUNNING whatever the run's age"
 # Slim: GONE / UNKNOWN rows are no longer written; each state survives only as a count in the header line.
 assert_contains "$out" "dispatches: 3 without ended_at (1 running, 1 state unknown, 1 process gone), 0 most recent ended" "liveness: gone and unknown counted in the header line"
-assert_not_contains "$out" "run-gone-1 RUNNING" "liveness: a crashed run is never RUNNING"
-assert_not_contains "$out" "run-nopid-1 RUNNING" "liveness: no pid or lock is never RUNNING"
+assert_not_contains "$out" "run-gone-1" "liveness: a crashed run has no row (count only)"
+assert_not_contains "$out" "run-nopid-1" "liveness: an unknown-state run has no row (count only)"
 
 # deadline: the whole handoff has one wall-clock bound; sections that do not fit say so in the existing failure format
 out=$(node -e '
@@ -398,7 +398,7 @@ assert_eq "$gitlines" "4" "packed: git section is exactly four lines"
 __ROOT_STAGE_TOP_BASHPID=$BASHPID
 ROOT_STAGE=$(mktemp -d /tmp/apss-XXXXXX 2>/dev/null) \
   || ROOT_STAGE=$(mktemp -d "${TEST_SHORT_TMP:-/nonexistent}/apss-XXXXXX" 2>/dev/null)
-[ -n "$ROOT_STAGE" ] || { echo "no writable short base for the plugin-root stage (/tmp and TEST_SHORT_TMP both failed)" >&2; }
+[ -n "$ROOT_STAGE" ] || { echo "no writable short base for the plugin-root stage (/tmp and TEST_SHORT_TMP both failed)" >&2; exit 1; }
 cleanup_root_stage() {
   [ "$BASHPID" = "$__ROOT_STAGE_TOP_BASHPID" ] || return 0
   rm -rf "$ROOT_STAGE"

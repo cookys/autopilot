@@ -9,7 +9,9 @@
 // (scripts/lib/dispatch-detach.sh, dispatch-hetero.sh's EXIT_FILE) lands
 //   <ledger>.results/<run_id>.<stage>.exit          — the worker's exit code, written LAST,
 //   <ledger>.results/<run_id>.<stage>.result.json   — the durable result
-// atomically (tmp + rename). This tool is the wait side of that contract and nothing more.
+// atomically (tmp + rename). An explicit --ack records the caller’s acknowledgement.
+// The overdue_unacknowledged count covers only the requested keys, using exit-file mtime.
+// --ack requires the result file and binds the receipt to its SHA-256 content.
 //
 // USAGE:
 //   wait-dispatch-results.js --ledger <path> --expect <run_id>.<stage> [--expect …]
@@ -31,6 +33,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 function usage(msg) {
   process.stderr.write(`wait-dispatch-results: ${msg}\n`);
@@ -48,6 +51,7 @@ function parseArgs(argv) {
     else if (k === '--expect') out.expect.push(need());
     else if (k === '--timeout') out.timeout = Number(need());
     else if (k === '--poll') out.poll = Number(need());
+    else if (k === '--ack') out.ack = true;
     else if (k === '--json') { /* default; accepted for symmetry with the other rails */ }
     else if (k === '--help' || k === '-h') { process.stdout.write(fs.readFileSync(__filename, 'utf8').split('\n').filter(l => l.startsWith('//')).join('\n') + '\n'); process.exit(0); }
     else usage(`unknown argument: ${k}`);
@@ -95,10 +99,27 @@ async function main() {
     snap = snapshot(opts.resultsDir, opts.expect);
   }
   const complete = snap.missing.length === 0;
+  let overdue = 0;
+  for (const item of snap.done) {
+    const ackFile = path.join(opts.resultsDir, `${item.key}.ack.json`);
+    let digest = null;
+    try { digest = crypto.createHash('sha256').update(fs.readFileSync(item.result_file)).digest('hex'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    if (opts.ack) {
+      if (!digest) throw new Error(`cannot acknowledge missing result: ${item.key}`);
+      fs.writeFileSync(ackFile, JSON.stringify({ key: item.key, sha256: digest, acknowledged_at: new Date().toISOString() }) + '\n');
+    }
+    let acknowledged = false;
+    try {
+      const ack = JSON.parse(fs.readFileSync(ackFile, 'utf8'));
+      acknowledged = !!digest && ack.key === item.key && ack.sha256 === digest && Number.isFinite(Date.parse(ack.acknowledged_at));
+    } catch (e) { if (e.code && e.code !== 'ENOENT') throw e; }
+    if (!acknowledged && Date.now() - fs.statSync(item.exit_file).mtimeMs > 600000) overdue++;
+  }
   process.stdout.write(JSON.stringify({
     complete,
     results_dir: opts.resultsDir,
     waited_secs: Math.round((Date.now() - started) / 100) / 10,
+    overdue_unacknowledged: overdue,
     done: snap.done,
     missing: snap.missing,
   }) + '\n');

@@ -62,7 +62,7 @@ dispatch-readback.sh --task <26碼ULID> [--repo <dir>] [--max-turns 6] [--timeou
 1. 不寫檔（輸出只有 stdout＋可選 `--json-out` 一處，由呼叫端決定落點）、不發訊息、不做任何終態動作：不跑 `fleet task result/progress/close`，交件、驗收由主線下。白名單本身不含任何 fleet 寫子命令。
 2. 不碰憑證與 `~/.claude`：child 的 HOME 指向本次 scratch（同 hetero 的 throwaway config dir 做法），只給 `ANTHROPIC_BASE_URL/AUTH_TOKEN`（resolve-endpoint 解析，rail 不印值）。
 3. 單的內文只進本機模型；雲端核對者只收欄位白名單內的欄位（§3.1），且在模型呼叫前把整份 prompt 過一遍 `scripts/lib/data-class-policy.js check-lane`，被擋即 `precondition_failed`，零模型呼叫。
-4. 沙箱連不到 courier 不影響本 rail：fleet 命令全部由 rail 在沙箱外代跑。另一條先行的最小修正（PM 改定第一件，分支 `fix/dispatch-fleet-readonly-c`）讓 `dispatch-hetero.sh --fleet-readonly` 的沙箱經外部唯讀 broker 跑白名單 fleet 讀命令——真 courier socket 不進沙箱（直綁時沙箱內可繞過包裝送寫入）；本 rail 與該 broker 共用同一份白名單常數。
+4. 沙箱連不到 courier 不影響本 rail：fleet 命令全部由 rail 在沙箱外代跑。另一條先行的最小修正（PM 改定第一件，分支 `fix/dispatch-fleet-readonly-c`）讓 `dispatch-hetero.sh --fleet-readonly` 的沙箱經外部唯讀 broker 跑白名單 fleet 讀命令——真 courier socket 不進沙箱（直綁時沙箱內可繞過包裝送寫入）；兩者只共用 fleet 讀命令那兩條（`fleet task show <id> --json`、`fleet task done-when <id> show`）的形狀定義；git、sha256sum、讀版本檔只在本 rail 的讀回專用名單，broker 永不載入，避免沙箱多出讀 repo 檔的通道。
 
 ## 6. 測試（stub 模型，負對照先行）
 

@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-11-dispatch-end-sweep.md@8b6bbdca59a66f6d6b6bec2b2096418b11eb75b5#dispatch-end-sweep",
+  "plan_base_sha": "8b6bbdca59a66f6d6b6bec2b2096418b11eb75b5",
+  "trio_artifact": "trio-dispatch-end-sweep.json",
+  "pm_ruling": "01M9JACD62XRPWJR1TM6PM9QNN",
+  "note": "PM ruling 01M9JACD62XRPWJR1TM6PM9QNN: one single-seat SHIP-AS-IS review (of 22b5af603889c6eb54b005108a2a958bd992a25b) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "dispatch-end-sweep",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "22b5af603889c6eb54b005108a2a958bd992a25b",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=revHasNoNewCommits, noNewCommits, and applyCloseout in both scripts/lib/dispatch-residue.js and platforms/codex/plugin/scripts/lib/dispatch-residue.js plus the three added regression tests in scripts/lib/dispatch-residue.test.js; evidence=both dispatch-residue.js copies have identical diffs (4e51fd6045..2912003b0f), baseSha is resolved and validated with rev-parse --verify before short-circuiting on empty tip, existing worktrees fail closed unless both worktree HEAD^{commit} and any non-empty tip resolve to base or an ancestor of base via merge-base, git resolution errors fail closed to false, optional worktree parameter preserves backward compatibility, and the added tests directly exercise empty tip with new HEAD commits, stale recorded_tip equal to base with new HEAD commits, and invalid base-sha; conclusion=all three closeout worktree-preservation edge cases are handled fail-closed with parity across both copies and no in-scope defect remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-IyuJcZ",
+      "error": null,
+      "usage": {
+        "total_tokens": 11926,
+        "input_tokens": 4597,
+        "output_tokens": 7329,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "05d1cd0d9fc1365b9cf6060f7db93f2543c64082ec69ae72f0fe343a1a84942a",
+      "head_sha": "22b5af603889c6eb54b005108a2a958bd992a25b"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "899a0c25359dc0c0f0b2ccffbebc40cbb9a9bf8e",
+      "after": "e150f0967766f2a4151490d17c2f51d150714bf3"
+    },
+    {
+      "path": "scripts/lib/dispatch-residue.js",
+      "mode": "100644",
+      "before": "c6b1802fc544a3e7eca2fcc765621776b3b1b226",
+      "after": "2912003b0f8d0aa339d3006fb44ba899c4968b5e"
+    }
+  ]
+}

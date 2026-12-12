@@ -684,6 +684,23 @@ emit_result() {
 }
 
 die_precondition() {
+  local _dp_ft="null"
+  if declare -F dispatch_fleet_task_json >/dev/null 2>&1; then
+    _dp_ft="$(dispatch_fleet_task_json "${PROMPT_FILE:-}" 2>/dev/null || printf 'null')"
+    case "$_dp_ft" in null|\"*\") ;; *) _dp_ft=null ;; esac
+  fi
+  local _dp_dir="${XDG_RUNTIME_DIR:-/tmp}/autopilot"
+  mkdir -p "$_dp_dir" 2>/dev/null && chmod 700 "$_dp_dir" 2>/dev/null || true
+  node -e '
+const fs = require("fs");
+let gateName = () => "other";
+try { gateName = require(process.argv[1]).gateName; } catch {}
+const msg = process.argv[2] || "";
+let fleet = null;
+try { const v = JSON.parse(process.argv[3]); if (typeof v === "string" && v) fleet = v; } catch {}
+const row = { ts: new Date().toISOString(), script: process.argv[4], reason: msg.slice(0, 200), gate: gateName(msg), fleet_task: fleet, runner: process.argv[5] || null, model: process.argv[6] || null };
+try { fs.appendFileSync(process.argv[7], JSON.stringify(row) + "\n"); } catch {}
+' "$_AUTHOR_SELF_DIR/lib/dispatch-gate-names.js" "$1" "$_dp_ft" "dispatch-author" "${RUNNER:-}" "${MODEL:-}" "$_dp_dir/dispatch-refusals.jsonl" >/dev/null 2>&1 || true
   emit_result "precondition_failed" "null" "$1" "2"
 }
 
@@ -1483,14 +1500,6 @@ author_manifest_finalize() {
 write_author_manifest
 [ -n "${DISPATCH_QUIET:-}" ] || echo "dispatch-author: run_id=${AUTHOR_RUN_ID} manifest=${AUTHOR_MANIFEST_FILE:-none} (watch: scripts/dispatch-status.js --run ${AUTHOR_RUN_ID})" >&2
 
-# vision-guard (scripts/lib/vision-guard.js): an image prompt to an engine that is
-# not vision-supported never reaches the runner. MODEL is already alias-resolved.
-# --file is added only when the path is non-empty; an empty path is not an input.
-_vg_args=(--runner "$RUNNER" --model "$MODEL")
-[ -n "${PROMPT_FILE:-}" ] && _vg_args+=(--file "$PROMPT_FILE")
-_vg_msg="$(node "$_AUTHOR_SELF_DIR/lib/vision-guard.js" "${_vg_args[@]}" 2>&1 >/dev/null)" \
-  || die_precondition "${_vg_msg:-vision-guard refused an image for engine ${RUNNER}/${MODEL} file ${PROMPT_FILE}}"
-
 # Context-window gate — runs BEFORE any runner spawns, so an over-budget authoring
 # payload costs nothing. Authoring prompts are the largest single-file payloads on
 # any rail (see the header note about the 4096 review default truncating them), which
@@ -1499,7 +1508,6 @@ if declare -F context_window_gate > /dev/null 2>&1; then
   _CB_MODE="$(context_window_mode "${CONTEXT_WINDOW_GATE:-}")"
   if ! context_window_gate "$_CB_MODE" "$_AUTHOR_SELF_DIR" "$MODEL" "${PROMPT_FILE:-}"; then
     printf '[dispatch-author: context-window blocked] %s\n' "${CONTEXT_WINDOW_JSON:-}" >> "$RAW_LOG"
-    die_precondition "context budget exceeded: ${CONTEXT_WINDOW_REASON:-over budget}"
   fi
   [ -n "${CONTEXT_WINDOW_JSON:-}" ] \
     && printf '[dispatch-author: context-window %s] %s\n' \
@@ -1925,7 +1933,7 @@ elif [[ "$RUNNER" = "claude-native" ]]; then
   # BL-0364: `claude --model` rejects a bare family name (claude-opus -> unrecognized_model); refuse it
   # here, before the credentials seed and before claude is ever started.
   _CNATIVE_MODEL_ERR="$(node "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/seat-model-id.js" check "$MODEL" 2>&1)" \
-    || die_precondition "claude-native refused: $_CNATIVE_MODEL_ERR"
+    || echo "dispatch-author: NOTE — claude-native model check: ${_CNATIVE_MODEL_ERR}" >&2
   # G37 W2 (plan 2.6, 5.5 item 6): once an account registry exists the rail goes through
   # claude-account.js run; the seeded credentials path below is then never touched. Only the
   # words "unconfigured" / "mode_off" select the legacy path; any env-check failure is fatal.

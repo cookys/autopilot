@@ -1,0 +1,81 @@
+{
+  "plan": "autopilot:project/plans/2026-12-11-gate-prune.md@589368829c68cdba7b411af7185d9c82b1fe147c#gate-prune",
+  "plan_base_sha": "589368829c68cdba7b411af7185d9c82b1fe147c",
+  "trio_artifact": "trio-gate-prune.json",
+  "pm_ruling": "01M9HW4CVYXVW9J92H9K5CW2KT",
+  "note": "PM ruling 01M9HW4CVYXVW9J92H9K5CW2KT: one single-seat SHIP-AS-IS review (of b3f7d2ddff10d08f5fed523ff0e800aea442503d) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "gate-prune",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "b3f7d2ddff10d08f5fed523ff0e800aea442503d",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=all six pruned gate sites across scripts/dispatch-{hetero,review,author,consult}.sh and scripts/dispatch-anthropic-review.js, byte-for-byte mirror parity under platforms/codex/plugin/scripts/, deleted vision-guard files and docs/scripts-inventory.md, CN/data-class gate untouched status, and all added/updated test suites in hooks/tests/; evidence=each primary script and its platforms/codex/plugin/scripts/ mirror share identical post-image git blob hashes (9da203cdd6, 1bd062cb7d, 1556c23f1b, 054193c93f, b9a88fa8ec) with both lib/vision-guard.js and lib/engine-vision.json deleted in both trees alongside scripts/vision-guard.test.js and the inventory row; bwrap nested worktree relocates via lib/local-sandbox-parent.js, recomputes WT, emits the exact NOTE, and retains fallback die; apply_runner_local emits NOTE for unlisted endpoints while preserving the exit-2 unreadable-registry die; claude-native model checks emit stderr NOTE while preserving credentials/account-registry checks; context_window_gate drops die_precondition while preserving RAW_LOG/stderr output; all three campaign-digest drift rejections emit stderr NOTE (including fd 3 via 3>&2 2>&1 in the embedded node projection to keep stdout clean); and hooks/tests/{dispatch-gate-prune,dispatch-hetero-sandbox,dispatch-hetero-part2,dispatch-hetero-part5,resolve-endpoint-transport,claude-native-model-preflight}.test.sh cover previously blocked inputs continuing for all six items; conclusion=all specification requirements are satisfied with mirror parity and test coverage and no concrete in-scope defect remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-8CypoW",
+      "error": null,
+      "usage": {
+        "total_tokens": 64994,
+        "input_tokens": 47552,
+        "output_tokens": 17442,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "a0e478cea465e0b88419798af024afab8b9df005df20490f9869a375be1c72af",
+      "head_sha": "b3f7d2ddff10d08f5fed523ff0e800aea442503d"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-anthropic-review.js",
+      "mode": "100755",
+      "before": "61cf5e23d9e37785f74836e2475625a3b915f125",
+      "after": "b9a88fa8ec2055f7723115a08345c690b9845467"
+    },
+    {
+      "path": "scripts/dispatch-author.sh",
+      "mode": "100755",
+      "before": "9ddd4b583156aaef80feaf89c99b8e6100c6bd5e",
+      "after": "1556c23f1ba106289be11dc1724ce806e4cc6598"
+    },
+    {
+      "path": "scripts/dispatch-consult.sh",
+      "mode": "100755",
+      "before": "81537c0e722a9259403293c1acae24ac0168b29d",
+      "after": "054193c93faceb2eecd5f0a25bcdb01fd14cf05d"
+    },
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "c31a9b004b7f98e27510a98f60ef2db61c82e244",
+      "after": "899a0c25359dc0c0f0b2ccffbebc40cbb9a9bf8e"
+    },
+    {
+      "path": "scripts/dispatch-review.sh",
+      "mode": "100755",
+      "before": "0edbbe4ba1c4176401bcdf2d29a2b61475558418",
+      "after": "5a885c461866664d3e1e5a890d8493b4166dea20"
+    },
+    {
+      "path": "scripts/lib/engine-vision.json",
+      "mode": "100644",
+      "before": "8b3e28fb221df14fdcbbb32c5092a3b2593ada6f",
+      "after": null
+    },
+    {
+      "path": "scripts/lib/vision-guard.js",
+      "mode": "100644",
+      "before": "ad56a2df4260c30f491ef63318f54b9199620e56",
+      "after": null
+    }
+  ]
+}

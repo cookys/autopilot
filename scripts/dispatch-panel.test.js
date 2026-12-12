@@ -935,7 +935,7 @@ process.exit(0);
   }
 });
 
-test('codex:astra resolves to gpt-6.2-astra and explicit codex:gpt-6-astra remains allowed', () => {
+test('codex:astra resolves to gpt-6.3-astra and explicit codex:gpt-6-astra remains allowed', () => {
   const { resolveSeat } = require('./dispatch-panel');
   const sb = makeSandbox();
   try {
@@ -947,7 +947,7 @@ test('codex:astra resolves to gpt-6.2-astra and explicit codex:gpt-6-astra remai
     );
     assert.equal(aliasSeat.allowed, true);
     assert.equal(aliasSeat.runner, 'codex');
-    assert.equal(aliasSeat.model, 'gpt-6.2-astra');
+    assert.equal(aliasSeat.model, 'gpt-6.3-astra');
 
     const explicitRollbackSeat = resolveSeat(
       { raw: 'codex:gpt-6-astra', runner: 'codex', model: 'gpt-6-astra', effort: '' },
@@ -974,7 +974,7 @@ test('codex:astra resolves to gpt-6.2-astra and explicit codex:gpt-6-astra remai
     assert.equal(panel.seats[0].seat, 'codex:astra');
     assert.equal(panel.seats[0].status, 'ok');
     assert.equal(Object.hasOwn(panel.seats[0], 'error'), false);
-    assert.equal(fs.readFileSync(panel.seats[0].out_path, 'utf8'), 'response-from:codex:gpt-6.2-astra\n');
+    assert.equal(fs.readFileSync(panel.seats[0].out_path, 'utf8'), 'response-from:codex:gpt-6.3-astra\n');
     assert.equal(panel.seats[1].seat, 'codex:gpt-6-astra');
     assert.equal(panel.seats[1].status, 'ok');
     assert.equal(fs.readFileSync(panel.seats[1].out_path, 'utf8'), 'response-from:codex:gpt-6-astra\n');
@@ -982,7 +982,7 @@ test('codex:astra resolves to gpt-6.2-astra and explicit codex:gpt-6-astra remai
     const calls = readCalls(sb.logDir);
     assert.equal(calls.length, 2);
     const pairs = calls.map((c) => `${c.runner}:${c.model}`).sort();
-    assert.deepEqual(pairs, ['codex:gpt-6-astra', 'codex:gpt-6.2-astra']);
+    assert.deepEqual(pairs, ['codex:gpt-6-astra', 'codex:gpt-6.3-astra']);
   } finally {
     sb.cleanup();
   }

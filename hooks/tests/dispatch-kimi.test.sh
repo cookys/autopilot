@@ -11,13 +11,61 @@ export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests ca
 # passed. Only the binary is stubbed; the real dispatch-hetero.sh runs.
 . "$(dirname "$0")/lib.sh"
 SCRIPT="$REPO_ROOT/scripts/dispatch-hetero.sh"
+# A host (or sandbox) that forbids non-privileged user namespaces makes the bwrap probe of the
+# non-Claude home deny sandbox (scripts/lib/nonclaude-home-deny.sh) fail, and every non-claude
+# rail — kimi included — would die_precondition before the fake binary is ever spawned. The
+# documented override keeps this suite about the kimi rail; the deny gate has its own suites
+# (nonclaude-home-deny*.test.sh). Probe first, exactly like dispatch-hetero-grok-identity.
+if ! bwrap --ro-bind / / --dev /dev --proc /proc true >/dev/null 2>&1; then
+  export AUTOPILOT_NONCLAUDE_HOME_DENY=0
+fi
+# The dispatch's private dirs (runs/manifests, worker scratch) go through
+# scripts/lib/runtime-paths.js, which refuses any chain below a parent not owned by this user
+# or root. Some sandboxes make the whole ambient TMPDIR chain unusable (manifest never written,
+# scratch missing); pick the first candidate the check accepts, same as
+# dispatch-hetero-local-busy-minimax.test.sh, so the suite runs in both places.
+REAL_NODE_PROBE="$(command -v node)"
+kimi_private_ok() { # $1 = candidate base dir
+  "$REAL_NODE_PROBE" -e '
+    const rp = require(process.argv[1]);
+    const env = Object.assign({}, process.env, { AUTOPILOT_DISPATCH_RUNS_DIR: process.argv[2] });
+    const r = rp.evaluateRunsDir(env);
+    process.exit(r.decision === "refuse" ? 1 : 0);
+  ' "$REPO_ROOT/scripts/lib/runtime-paths.js" "$1" 2>/dev/null
+}
+KIMI_PRIVATE_BASE=""
+for _cand in "${TMPDIR:-/tmp}" /dev/shm "$HOME"; do
+  [ -n "$_cand" ] && [ -d "$_cand" ] && [ -w "$_cand" ] || continue
+  if kimi_private_ok "$_cand/kimi-runs-probe"; then KIMI_PRIVATE_BASE="$_cand"; break; fi
+done
+if [ -z "$KIMI_PRIVATE_BASE" ]; then
+  echo "FAIL [dispatch-kimi] no usable private-dir base (runs/manifests) found" >&2
+  exit 1
+fi
+unset _cand
+KIMI_PRIVATE_RUNS="$(mktemp -d "$KIMI_PRIVATE_BASE/kimi-runs-XXXXXX")" \
+  || { echo "FAIL [dispatch-kimi] cannot create the runs base under $KIMI_PRIVATE_BASE" >&2; exit 1; }
+TMPDIR="$(mktemp -d "$KIMI_PRIVATE_BASE/kimi-tmp-XXXXXX")" \
+  || { echo "FAIL [dispatch-kimi] cannot create the scratch TMPDIR under $KIMI_PRIVATE_BASE" >&2; exit 1; }
+export TMPDIR
+# Chain lib.sh's EXIT trap: the runs base and the scratch TMPDIR may live outside TEST_TMP
+# (e.g. /dev/shm when the ambient chain is refused here); clean both up, then hand back to
+# the standard TEST_TMP cleanup.
+cleanup_kimi_private() {
+  if [ "$BASHPID" = "$__TEST_TOP_BASHPID" ]; then
+    rm -rf "$KIMI_PRIVATE_RUNS" 2>/dev/null || true
+    case "${TMPDIR:-}" in "$KIMI_PRIVATE_BASE"/kimi-tmp-*) rm -rf "$TMPDIR" 2>/dev/null || true ;; esac
+  fi
+  cleanup_test_tmp
+}
+trap cleanup_kimi_private EXIT
 SBX="$TEST_TMP/repo"
 mkdir -p "$SBX"
 git -C "$SBX" init -q -b develop
 git -C "$SBX" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
 PROMPT="$TEST_TMP/prompt.txt"
 printf 'update repo file\n' > "$PROMPT"
-RUNS_DIR="$TEST_TMP/runs"
+RUNS_DIR="$KIMI_PRIVATE_RUNS"
 mkdir -p "$RUNS_DIR"
 export AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS_DIR"
 export DISPATCH_QUIET=1
@@ -40,7 +88,8 @@ if paths:
     pathlib.Path(sys.argv[2], 'parts-dir').write_text(str(pathlib.Path(paths[0]).parent))
     pathlib.Path(sys.argv[2], 'reassembled').write_bytes(b''.join(pathlib.Path(p).read_bytes() for p in paths))
 PYFAKE
-[ "\${FAKE_KIMI_FAIL:-0}" = 0 ] || exit 1
+# The rail runs kimi in a scrubbed env, so the failure switch is a file, not an env var.
+[ ! -e "$TEST_TMP/kimi-fail-flag" ] || exit 1
 echo kimi-edited > ki_out.txt
 printf 'done\n'
 __EOF1
@@ -88,8 +137,13 @@ assert_eq "base" "$(git -C "$SBX" log -1 --format=%s)" "caller HEAD untouched"
 assert_eq "kimi-edited" "$(git -C "$SBX" show feat/kimi-ok:ki_out.txt)" "edited file is on the dispatch branch"
 RUN_ID="$(printf '%s' "$OUT_JSON" | sed -n 's/.*"run_id": "\([^"]*\)".*/\1/p')"
 assert_file_exists "$RUNS_DIR/$RUN_ID.manifest.json" "kimi run manifest written"
-assert_contains "$(cat "$RUNS_DIR/$RUN_ID.manifest.json")" '"runner": "kimi"' "manifest runner provenance"
-assert_contains "$(cat "$RUNS_DIR/$RUN_ID.manifest.json")" '"log_format": "plain"' "manifest log_format plain (kimi stream-json has no usage today)"
+# The manifest bytes are NOT a stable wire format: write_manifest printf's one layout, but any
+# extra-field write (engine_preflight, model_substituted, boundary/verify_tail — cd2915b9f9 made
+# the last one fire on EVERY run carrying tip_verify) rewrites the file through JSON.stringify,
+# which is compact ("runner":"kimi"). Read the fields as JSON, not as printf spacing.
+KIMI_MF="$(cat "$RUNS_DIR/$RUN_ID.manifest.json")"
+assert_eq "kimi" "$(printf '%s' "$KIMI_MF" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>process.stdout.write(JSON.parse(s).runner??""))')" "manifest runner provenance"
+assert_eq "plain" "$(printf '%s' "$KIMI_MF" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>process.stdout.write(JSON.parse(s).log_format??""))')" "manifest log_format plain (kimi stream-json has no usage today)"
 
 # 2) no_op path
 OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner kimi --model kimi-code/k3 --branch feat/kimi-noop --prompt-file "$PROMPT" --kimi-bin "$STUB_NOOP" --context-window off 2>&1)"
@@ -99,10 +153,12 @@ assert_contains "$OUT" '"runner": "kimi"' "no_op keeps runner provenance"
 # 3) failure path
 OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner kimi --model kimi-code/k3 --branch feat/kimi-fail --prompt-file "$PROMPT" --kimi-bin "$STUB_FAIL" --context-window off 2>&1)"
 RC=$?
+# Capture RC right after the call: the old `[ "$RC" -ne 0 ] && ... || fail` idiom could read a
+# stale RC when an earlier assertion's failure branch left $RC holding a previous value.
+if [ "$RC" -ne 0 ]; then assert_eq ok ok "failure path exits nonzero"; else fail "failure path exited 0"; fi
 # same classification every rail gives a nonzero exit with no commit: question_suspected
 assert_contains "$OUT" '"status": "question_suspected"' "nonzero exit + no edit → question_suspected (worktree kept)"
 assert_not_contains "$OUT" '"status": "committed"' "failure path is not committed"
-[ "$RC" -ne 0 ] && assert_eq ok ok "failure path exits nonzero" || fail "failure path exited 0"
 
 # 4) Large payload is carried in ordered part files, then removed on either exit.
 BIG_PROMPT="$TEST_TMP/kimi-big-prompt.txt"
@@ -112,8 +168,8 @@ pathlib.Path(sys.argv[1]).write_bytes((b'UNIQUE-PROMPT-CONTENT-' * 10000)[:20000
 PYBIG
 for outcome in success failure; do
   rm -f "$ARGV_LOG" "$TEST_TMP/parts-dir" "$TEST_TMP/reassembled"
-  failure=0; [ "$outcome" = success ] || failure=1
-  OUT="$(cd "$SBX" && FAKE_KIMI_FAIL="$failure" "$SCRIPT" --no-verify-tip --runner kimi --model kimi-code/k3 --branch "feat/kimi-big-$outcome" --prompt-file "$BIG_PROMPT" --kimi-bin "$STUB_OK" --context-window off 2>&1)"
+  rm -f "$TEST_TMP/kimi-fail-flag"; [ "$outcome" = success ] || : > "$TEST_TMP/kimi-fail-flag"
+  OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner kimi --model kimi-code/k3 --branch "feat/kimi-big-$outcome" --prompt-file "$BIG_PROMPT" --kimi-bin "$STUB_OK" --context-window off 2>&1)"
   RC=$?
   if [ "$outcome" = success ]; then
     assert_eq "$RC" 0 'large prompt accepted'

@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-10-compaction-cost.md@e28a96ce0576436c9e2afe86a654d48eb9175ba4#compaction-cost",
+  "plan_base_sha": "e28a96ce0576436c9e2afe86a654d48eb9175ba4",
+  "trio_artifact": "trio-compaction-cost.json",
+  "pm_ruling": "01M9DCRR2B98R7TBRQ3D60407N",
+  "note": "PM ruling 01M9DCRR2B98R7TBRQ3D60407N: one single-seat SHIP-AS-IS review (of c22c2ae1079bf39708a0ea505196ed56cbed679a) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "compaction-cost",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "c22c2ae1079bf39708a0ea505196ed56cbed679a",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/compaction-cost.js cost window, skip rule, type-7 quantile, field allowlist and stdout, default vs --recursive walk, CLI aggregates; tests/compaction-cost.test.js fixtures; docs/scripts-inventory.md and docs/dev/scripts-index.md; evidence=a/b/c input-side deltas are 500, 1500, and 300 so median 500, p25 400, p75 1000, byModel model-a 400 and model-b 1500, the 4-turn file increments skipped only (events 3, skipped 1), output_tokens are excluded, nested model-c cost 200 is omitted until --recursive (events 4), extractLineFields keeps only type/subtype/timestamp/model/usage and neither JSON nor text stdout contains the content sentinel or a.jsonl, and both docs list compaction-cost.js; conclusion=the fixture arithmetic, privacy allowlist, traversal, aggregates, and inventory entries match the spec, so no in-scope MUST-FIX remains",
+      "raw_log": "/tmp/dispatch-review-log-QP4Utv",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "863b1ddfdbe8e38f29a958b44d514cb4ec7dcdd710169304364ace1a01d6a562",
+      "head_sha": "c22c2ae1079bf39708a0ea505196ed56cbed679a"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/compaction-cost.js",
+      "mode": "100644",
+      "before": null,
+      "after": "3da338a019d1d404e1fda70780583234c2bed7b5"
+    }
+  ]
+}

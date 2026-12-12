@@ -2,10 +2,10 @@
 
 ## Goal
 
-- End goal: 3.0.0 這條線（開發中版號 3.0.0-alpha.N 遞增；3.0.0 正式版即操作員說的「3.0.0.0 大版」）：開發 repo 照 10/31 定稿完整重排，再用白名單匯出成新的 public repo 發佈，開發 repo 轉為私有。同一條線上加入「角色套件」，讓弱模型也能做出好結果；評測證明有效之後，才改成預設。
-- Current milestone: 完成重排 P2–P5 和匯出工具；角色套件先做小規模試驗（pilot），由 PM 判定是否過門檻。backlog 從 146 條整理到約 82 條。
-- Not goals now: 升版到 3.1；hosted CI；改名、轉私有、建 public repo（這三件要 operator 本人動手）。
-- Source: 出處：10/31 定稿 addendum C；operator 11/5 說的「盤點完，全部 refactor」、角色套件的方向，d-c76529c3「做，撥額度」，以及 11/5 版號規則（3.0.0.0 大版、開發中 alpha 遞增）。；操作員 d-fb9989dc 定案（2026-11-05）
+- End goal: 打造給機隊的好用快速的底層環境，讓 agent 高效率、省 token、省時間、有智慧的系統化持續推進需要的事項。
+- Current milestone: 一張 S 級單從派出到合併、上線讀回，中間不靠模型記得叫流程、不靠人催。判準：(a) 走 ticket-run／land-branch 的單，主線從審查 SHIP 到收尾完成的呼叫數與 token 中位數低於基準（本席 12-09～12-11 共 71 段：14 次、465 萬含快取讀取，量法見單 01M9JRP5TH85W6NATP2DBSAT2N）；(b) 每週已合併的單讀回自動結掉 ≥80%，repo-residue-sweep 的 needs_human 為 0。
+- Not goals now: 重排 P2–P5、白名單匯出與 public repo、角色套件往後排（不動派工與收尾路徑，理由見同單）；升 3.1、hosted CI 不做。
+- Source: 操作員在 PM 席親口說（ask a-1d6fdadb），PM 核於單 01M9JRP5TH85W6NATP2DBSAT2N（2026-12-11）。
 
 ## This repo is yours
 
@@ -16,16 +16,19 @@ This repo is yours and you are its long-term maintainer. When you see something 
 Work stops only at acceptance (global "Done = used"; when to stop midway: global "Decide reversible"). Acceptance also requires the change to be merged, live pinned to that SHA, and evidence of real use. For a gate-type change, perform one reverse probe on live: deliberately violate the gate and confirm it blocks the violation.
 
 ## How we work
-- 工作狀態只記在 fleet task。開工、卡住、改期、交件都寫回單上，不用聊天代替。
-- 可開工的同時開工。實作交便宜席（sonnet、codex terra、grok；機械單交 kimi），每條用一個 worktree。本席判斷、審查和整合；做完立刻審。
-- XS 修正（單檔、約 20 行內、含測試）由本席直接改並在 fleet 單記一行，不派外部引擎；同一件事失敗兩次就換方法或換引擎。
-- 隨時至少保留兩件可以直接開工的工作。手上這件卡住或做完時，下一件要已經準備好（預檢已通過）。
-- 要 go 的時候，同一時間把下一件準備好，不要空等。內部換版的 go 跟 PM 要，先跑 canary，再全面換。
-- 卡住時只回報一次，附上建議，回報對象是 PM 或你的 lead。在等別人時，寫上帶型別的 waiting_on（等哪張單、哪張卡、哪個人的哪則訊息）。
+- 工作狀態只記在 fleet task：開工、卡住、改期、交件都寫回單上。
+- 主線只自己做極短工（幾個指令、一兩分鐘內完成），其餘當輪派本機引擎或 grok，每條一個 worktree；主線寫 brief、判結果、合併、回覆。
+- PM 或操作員的訊息進來，當輪先回一行並派出去，不排在手上工作後；主線不留佔住數分鐘以上的前景工作。
+- 兩件以上可做就同時開，不排單線；進度回報附此刻在跑的子代理與本機派工路數。
+- XS 修正（單檔約 20 行內含測試）本席直接改、單上記一行；同一件事失敗兩次換方法或引擎。
+- 隨時保留兩件預檢已過、可直接開工的工作；等 go 時不空等。內部換版的 go 跟 PM 要，先 canary 再全面換。
+- 卡住只向 PM 或 lead 回報一次，附建議；等別人時寫帶型別的 waiting_on。
+- 不輪詢：等待只用 fleet watch、背景完成通知或單上帶型別的等待；不用 session 排程、sleep 迴圈、反覆讀同一狀態，不開子代理去等。子代理照這條，寫進 brief。
+- 一件可獨立驗收的交付物一張單；回覆、轉交、查數、席位操作不開單；沒做完沿用原單號；取消前每項未交付內容要有承接單號。
 - 單狀態、未結單處置、禁止事項、開單查同題、KR：見 [`docs/dev/how-we-work.md`](docs/dev/how-we-work.md)。
 
 ## Worktree and branch hygiene
-- **先確認分支再動手**：每次開始編輯前，以及恢復 session 或切換情境之後，先跑 `git status` 和 `git branch --show-current`，確認自己在對的分支和對的 worktree。
+- **先確認分支再動手**：編輯前、恢復 session 或換情境後，先跑 `git status` 與 `git branch --show-current`。
 - **一件工作一條分支一個 worktree**：分支命名用 `feat/<slug>` 或 `fix/<slug>`，從最新的 develop（或本 repo 的主幹）開出來。hetero worktree 放在 `<repo>/.claude/worktrees/`，由 repo 的 hetero rail script 建立、由 `scripts/reap-dispatch-worktrees.sh` 清理。主 checkout 只用來整合，不在上面直接開發。同時只留 1～2 個，換單用 `git switch` 重用。
 - **平行 worktree 不共用相依目錄**：每個 worktree 各有自己的 node_modules、venv、build 輸出，不用 symlink。
 - **commit 要帶 trailer**：每個 commit 都加上 `Fleet-Task: <26 碼單號>`。不在 develop 或 main 上直接 commit 功能改動。
@@ -47,17 +50,13 @@ For Claude Code sessions working **on** the autopilot plugin itself. Other agent
 
 See the [project overview](docs/dev/_archive/entry-docs/claude-md-detail.md#what-this-repo-is).
 
-32 skills, 3 methodology agents, 93 hooks (70 default-on, 23 opt-in).
+32 skills, 3 methodology agents, 94 hooks (71 default-on, 23 opt-in).
 
 ## Scripts (prefer over LLM judgment)
 
-**Before hand-coding any mechanical step, check `scripts/` first**: group index below, full name list in `scripts/CLAUDE.md`, descriptions in [`docs/scripts-inventory.md`](docs/scripts-inventory.md).
+**Before hand-coding any mechanical step, check `scripts/` first** ([guidance](docs/dev/_archive/entry-docs/claude-md-detail.md#script-guidance)): group index and full name list in `scripts/CLAUDE.md`, descriptions in [`docs/scripts-inventory.md`](docs/scripts-inventory.md).
 
 - Every new or modified check (gate, hook, scan) ships a negative control: a deliberately broken case shown red before green ([evidence-discipline §58](references/evidence-discipline.md)).
-
-See the [script guidance](docs/dev/_archive/entry-docs/claude-md-detail.md#script-guidance).
-
-**Group index**: see [`scripts/CLAUDE.md`](scripts/CLAUDE.md) and [original wording](docs/dev/_archive/entry-docs/claude-md-detail.md).
 
 ## Skill evolution rules and severity vocabulary
 
@@ -83,10 +82,6 @@ Bump with `scripts/sync-version.js` only. 3.0.0 final is the operator's "3.0.0.0
 ## Where context lives
 
 See the [context index](docs/dev/_archive/entry-docs/claude-md-detail.md#where-context-lives).
-
-## Reply preference
-
-See [reply preference](docs/dev/_archive/entry-docs/claude-md-detail.md#reply-preference).
 
 ## Don't
 

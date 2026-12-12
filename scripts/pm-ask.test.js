@@ -28,15 +28,19 @@ function makeStore(rows) {
     home,
     state,
     run(args, extraEnv = {}) {
+      const cwd = extraEnv.CWD;
+      const envExtra = { ...extraEnv };
+      delete envExtra.CWD;
       return spawnSync(process.execPath, [CLI, ...args], {
         encoding: 'utf8',
+        cwd,
         env: {
           PATH: process.env.PATH,
           HOME: home,
           TMPDIR: home,
           AUTOPILOT_STATE_DIR: state,
           ...(args[0] === 'list' ? { AUTOPILOT_PM_ASK_NOW: '2027-01-01T00:00:00.000Z' } : {}),
-          ...extraEnv,
+          ...envExtra,
         },
       });
     },
@@ -92,27 +96,20 @@ test('close: evidence must be an artifact dated not before the ask (self-reports
     assert.equal(s.run(['close', 'a-99999999', '--evidence', `${repo}@${newSha}`]).status, 2, 'unknown ask');
     // refused although well-formed: not comparable (URL, card) or older than the ask
     const ghost = fleetStub(s.home);
-    for (const ref of ['https://example.com/pr/42', 'd-522f32f4', `${repo}@${oldSha}`, OLD_ULID, absOld, 'abc1234', s.home, NEW_ULID]) {
-      const r = s.run(['close', 'a-11111111', '--evidence', ref], { FLEET_BIN: ghost.bin, STUB_DIR: ghost.dir });
-      assert.equal(r.status, 2, `${ref} must be refused`);
+    for (const ref of ['https://example.com/pr/42', 'd-522f32f4', `${repo}@${oldSha}`, OLD_ULID, absOld, 'abc1234', s.home, absNew]) {
+      const r = s.run(['close', 'a-11111111', '--evidence', ref], { FLEET_BIN: ghost.bin, STUB_DIR: ghost.dir, CWD: repo });
+      assert.equal(r.status, 2, `${ref} must be refused: ${r.stderr}`);
     }
-    assert.match(s.run(['close', 'a-11111111', '--evidence', `${repo}@${oldSha}`]).stderr, /predates the ask/);
-    // a well-formed ULID that no fleet knows (real stderr text) is refused, not trusted by its timestamp
-    const gone = s.run(['close', 'a-11111111', '--evidence', NEW_ULID], { FLEET_BIN: ghost.bin, STUB_DIR: ghost.dir });
-    assert.equal(gone.status, 2); assert.match(gone.stderr, /not exist|not found/i);
-    // a directory is not an artifact
+    assert.match(s.run(['close', 'a-11111111', '--evidence', absNew]).stderr, /檔案路徑/);
+    assert.match(s.run(['close', 'a-11111111', '--evidence', oldSha], { CWD: repo }).stderr, /predates the ask/);
     const dir = s.run(['close', 'a-11111111', '--evidence', s.home]);
     assert.equal(dir.status, 2);
     assert.equal(s.readRows().filter((r) => r.kind === 'disposition').length, 0);
-    // control: the same ask closes when only the artifact is newer
-    const st = fleetStub(s.home);
-    st.show(NEW_ULID, { requester: 'pm--claude', state: 'running' });
-    const fenv = { FLEET_BIN: st.bin, STUB_DIR: st.dir };
-    for (const ref of [`${repo}@${newSha}`, NEW_ULID, absNew]) {
-      const ok = s.run(['close', 'a-11111111', '--evidence', ref], fenv);
+    for (const ref of [newSha, NEW_ULID]) {
+      const ok = s.run(['close', 'a-11111111', '--evidence', ref], { CWD: repo });
       assert.equal(ok.status, 0, `${ref} should succeed: ${ok.stderr}`);
     }
-    assert.deepEqual(s.readRows().filter((r) => r.kind === 'disposition').map((d) => d.evidence), [`${repo}@${newSha}`, NEW_ULID, absNew]);
+    assert.deepEqual(s.readRows().filter((r) => r.kind === 'disposition').map((d) => d.evidence), [newSha, NEW_ULID]);
   } finally {
     s.cleanup();
   }
@@ -129,23 +126,18 @@ try{process.stdout.write(fs.readFileSync(d+'/show-'+a[2]+'.json','utf8'));}catch
   return { bin: f, dir, show(id, obj) { fs.writeFileSync(path.join(dir, `show-${id}.json`), JSON.stringify({ task_id: id, ...obj })); } };
 }
 
-test('progress validates task ULID, ask_id, and (G6) that the task exists, is the PM seat\'s and is not older than the ask', () => {
+test('progress validates task ULID and ask_id, and that fleet task show finds the task', () => {
   const s = makeStore([askRow('a-22222222', 'run p1', ASK_AT)]);
   try {
     const st = fleetStub(s.home);
     const env = { FLEET_BIN: st.bin, STUB_DIR: st.dir, AUTOPILOT_FLEET_ADDRESS: PM_ADDR };
     st.show(NEW_ULID, { requester: 'pm--claude', requester_addr: PM_ADDR, state: 'running' });
     st.show(OLD_ULID, { requester: 'pm--claude', requester_addr: PM_ADDR, state: 'running' });
-    const OTHER = ulidAt('2026-12-04T02:00:00.000Z'); st.show(OTHER, { requester: 'lane--claude', requester_addr: 'ns/courier/lane--claude', state: 'running' });
     const GONE = ulidAt('2026-12-04T03:00:00.000Z');
     assert.equal(s.run(['progress', 'a-22222222', '--task', 'bad-ulid'], env).status, 2);
     assert.equal(s.run(['progress', 'a-unknown1', '--task', NEW_ULID], env).status, 2);
     const noTask = s.run(['progress', 'a-22222222', '--task', GONE], env);
     assert.equal(noTask.status, 2); assert.match(noTask.stderr, /does not exist/);
-    const notMine = s.run(['progress', 'a-22222222', '--task', OTHER], env);
-    assert.equal(notMine.status, 2); assert.match(notMine.stderr, /requester is lane--claude/);
-    const tooOld = s.run(['progress', 'a-22222222', '--task', OLD_ULID], env);
-    assert.equal(tooOld.status, 2); assert.match(tooOld.stderr, /created before the ask/);
     assert.equal(s.readRows().filter((r) => r.kind === 'disposition').length, 0);
     // control: only the task changed
     const ok = s.run(['progress', 'a-22222222', '--task', NEW_ULID], env);
@@ -160,13 +152,14 @@ test('progress validates task ULID, ask_id, and (G6) that the task exists, is th
   }
 });
 
-test('progress: fleet unreadable (not "not found") is fail-open with a warning', () => {
+test('progress: fleet unreadable (not "not found") is refused', () => {
   const s = makeStore([askRow('a-33333333', 'run p1', ASK_AT)]);
   try {
     const st = fleetStub(s.home);
     const r = s.run(['progress', 'a-33333333', '--task', NEW_ULID], { FLEET_BIN: st.bin, STUB_DIR: st.dir, STUB_MODE: 'boom', AUTOPILOT_FLEET_ADDRESS: PM_ADDR });
-    assert.equal(r.status, 0, r.stderr);
-    assert.match(r.stderr, /not verified/);
+    assert.equal(r.status, 2, r.stderr);
+    assert.match(r.stderr, /unreadable/);
+    assert.equal(s.readRows().filter((row) => row.kind === 'disposition').length, 0);
   } finally {
     s.cleanup();
   }
@@ -551,7 +544,13 @@ test('list --answers --json gives newest-first records with status, count, ask a
     assert.equal(recs[0].status, '未答');
     assert.equal(recs[0].answer, null);
     assert.equal(recs[0].count, 1);
-    assert.equal(s.run(['list', '--json']).status === 0, false);
+    // --json no longer needs --answers: untruncated ask_id/at/status records, no ask text
+    const bareJson = s.run(['list', '--json']);
+    assert.equal(bareJson.status, 0, bareJson.stderr);
+    const bare = JSON.parse(bareJson.stdout);
+    assert.equal(bare.length, 2);
+    assert.deepEqual(bare[0], { ask_id: 'a-js000001', at: '2026-11-24T09:00:00.000Z', status: '舊紀錄' });
+    assert.equal(bareJson.stdout.includes('新的問題'), false, 'ask text must not leak into list --json');
   } finally {
     s.cleanup();
   }
@@ -642,6 +641,237 @@ test('list hides old polluted and voided asks; purge-injected dry-run and --appl
 
     const after = fs.readFileSync(file, 'utf8');
     assert.equal(after, `${rawLines[0]}\n${rawLines[1]}\n`);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('close refuses a file path and accepts only a 7-40 hex sha or a 26-char id', () => {
+  const s = makeStore([askRow('a-11111111', 'check build', ASK_AT)]);
+  try {
+    const { repo, oldSha, newSha } = gitRepo(s.home);
+    const absNew = path.join(s.home, 'proof-new.txt');
+    fs.writeFileSync(absNew, 'ok');
+    const pathRun = s.run(['close', 'a-11111111', '--evidence', absNew]);
+    assert.equal(pathRun.status, 2);
+    assert.match(pathRun.stderr, /檔案路徑/);
+    assert.match(pathRun.stderr, /7～40/);
+    assert.match(pathRun.stderr, /26 碼/);
+    const repoAt = s.run(['close', 'a-11111111', '--evidence', `${repo}@${newSha}`]);
+    assert.equal(repoAt.status, 2, repoAt.stderr);
+    const old = s.run(['close', 'a-11111111', '--evidence', oldSha], { CWD: repo });
+    assert.equal(old.status, 2, old.stderr);
+    assert.match(old.stderr, /predates the ask/);
+    const shaOk = s.run(['close', 'a-11111111', '--evidence', newSha], { CWD: repo });
+    assert.equal(shaOk.status, 0, shaOk.stderr);
+    const ulidOk = s.run(['close', 'a-11111111', '--evidence', NEW_ULID]);
+    assert.equal(ulidOk.status, 0, ulidOk.stderr);
+    assert.equal(s.run(['undisposed']).stdout.trim(), '未處置 ask 數為 0');
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('progress binds an older open task from any requester and refuses a closed or unreadable task', () => {
+  const s = makeStore([askRow('a-22222222', 'run p1', ASK_AT)]);
+  try {
+    const st = fleetStub(s.home);
+    const env = { FLEET_BIN: st.bin, STUB_DIR: st.dir, AUTOPILOT_FLEET_ADDRESS: PM_ADDR };
+    st.show(OLD_ULID, { requester: 'lane--claude', requester_addr: 'ns/courier/lane--claude', state: 'running' });
+    const older = s.run(['progress', 'a-22222222', '--task', OLD_ULID], env);
+    assert.equal(older.status, 0, older.stderr);
+    const CLOSED = ulidAt('2026-12-04T04:00:00.000Z');
+    st.show(CLOSED, { state: 'done' });
+    const closed = s.run(['progress', 'a-22222222', '--task', CLOSED], env);
+    assert.equal(closed.status, 2);
+    assert.match(closed.stderr, /已結|closed|done/);
+    const unread = s.run(['progress', 'a-22222222', '--task', NEW_ULID], { ...env, STUB_MODE: 'boom' });
+    assert.equal(unread.status, 2);
+    assert.match(unread.stderr, /unreadable|讀不到|not verified/);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('answer and duplicate dispose an ask; a status question needs --reading; undisposed count reaches 0', () => {
+  const s = makeStore([
+    askRow('a-aaaa0001', '現況有幾張未結單', ASK_AT),
+    askRow('a-bbbb0002', '幫我開一張卡', ASK_AT),
+    askRow('a-cccc0003', '再問一次開卡', '2026-12-04T02:00:00.000Z'),
+  ]);
+  try {
+    const st = fleetStub(s.home);
+    const env = { FLEET_BIN: st.bin, STUB_DIR: st.dir };
+    st.show(NEW_ULID, { state: 'running' });
+    const need = s.run(['answer', 'a-aaaa0001'], env);
+    assert.equal(need.status, 2);
+    assert.match(need.stderr, /--reading/);
+    const flagged = s.run(['answer', 'a-bbbb0002', '--status-question'], env);
+    assert.equal(flagged.status, 2);
+    const answered = s.run(['answer', 'a-aaaa0001', '--reading', '未結 3'], env);
+    assert.equal(answered.status, 0, answered.stderr);
+    const plain = s.run(['answer', 'a-bbbb0002'], env);
+    assert.equal(plain.status, 0, plain.stderr);
+    const dup = s.run(['duplicate', 'a-cccc0003', '--of', 'a-bbbb0002'], env);
+    assert.equal(dup.status, 0, dup.stderr);
+    const dupTask = s.run(['duplicate', 'a-cccc0003', '--of', NEW_ULID], env);
+    assert.equal(dupTask.status, 0, dupTask.stderr);
+    const count = s.run(['undisposed'], env);
+    assert.equal(count.status, 0, count.stderr);
+    assert.equal(count.stdout.trim(), '未處置 ask 數為 0');
+    const actions = s.readRows().filter((r) => r.kind === 'disposition').map((r) => r.action);
+    assert.ok(actions.includes('answer') && actions.includes('duplicate'));
+  } finally {
+    s.cleanup();
+  }
+});
+
+// triage fixture: three undisposed asks (each with a distinctive text marker that must never leak)
+// plus one disposed ask that must be excluded, and four hub tasks covering all three advice classes.
+function triageFixture(s) {
+  const done1 = ulidAt('2026-12-04T01:00:00.000Z');
+  const done2 = ulidAt('2026-12-05T02:00:00.000Z'); // newer done task: the 可關 evidence must be this one
+  const running1 = ulidAt('2026-12-04T03:00:00.000Z');
+  const cancelled1 = ulidAt('2026-12-04T04:00:00.000Z');
+  const tasks = [
+    { task_id: done1, title: 'fix ask a-6083375b first pass', state: 'done' },
+    { task_id: done2, title: 'fix ask a-6083375b follow-up', state: 'done' },
+    { task_id: running1, title: 'ask a-7094412c in flight', state: 'running' },
+    { task_id: cancelled1, title: 'ask a-8105530d dropped', state: 'cancelled' },
+  ];
+  const tasksFile = path.join(s.home, 'tasks.json');
+  fs.writeFileSync(tasksFile, JSON.stringify(tasks), 'utf8');
+  const reg = path.join(s.home, 'register.jsonl');
+  fs.writeFileSync(reg, [
+    JSON.stringify(askRow('a-6083375b', 'ZZMARK_ONE_9x7q ask text', ASK_AT)),
+    JSON.stringify(askRow('a-7094412c', 'ZZMARK_TWO_4m2k ask text', ASK_AT)),
+    JSON.stringify(askRow('a-8105530d', 'ZZMARK_THREE_8p1d ask text', ASK_AT)),
+    JSON.stringify(askRow('a-9000000f', 'already disposed ask', ASK_AT)),
+    JSON.stringify({ schema: SCHEMA, kind: 'disposition', at: ASK_AT, ask_id: 'a-9000000f', action: 'close', evidence: NEW_ULID }),
+  ].join('\n') + '\n', 'utf8');
+  return { reg, tasksFile, done1, done2, running1, cancelled1,
+    marks: ['ZZMARK_ONE_9x7q', 'ZZMARK_TWO_4m2k', 'ZZMARK_THREE_8p1d'] };
+}
+
+test('triage gives one of three advices per undisposed ask, prints paste-ready batch lines, and never prints ask text', () => {
+  const s = makeStore([]);
+  try {
+    const f = triageFixture(s);
+    const res = s.run(['triage', '--register', f.reg, '--tasks-json', f.tasksFile]);
+    assert.equal(res.status, 0, res.stderr);
+    const lines = res.stdout.trim().split('\n');
+    assert.equal(lines.length, 6, res.stdout);
+    // ask_id, bound task ids, their states, advice (tab separated)
+    assert.equal(lines[0], `a-6083375b\t${f.done1},${f.done2}\tdone,done\t可關`);
+    assert.equal(lines[1], `a-7094412c\t${f.running1}\trunning\t綁跑中單`);
+    // bound only to a cancelled task -> 沒綁單, but the bound task is still shown
+    assert.equal(lines[2], `a-8105530d\t${f.cancelled1}\tcancelled\t沒綁單`);
+    // evidence for 可關 is the newest done task (ULID timestamp order)
+    assert.equal(lines[3], `可關（1 筆）：node scripts/pm-ask.js close a-6083375b --evidence ${f.done2}`);
+    assert.equal(lines[4], `綁跑中單（1 筆）：node scripts/pm-ask.js progress a-7094412c --task ${f.running1}`);
+    assert.equal(lines[5], '沒綁單 1 筆');
+    // the ask's original text must not appear anywhere in the output
+    for (const mark of f.marks) assert.equal(res.stdout.includes(mark), false, `${mark} leaked`);
+    // Negative control: if the binding (task title includes ask_id, see triageRows in pm-ask.js)
+    // were changed to never bind, rows 1-2 would all read 沒綁單 and the 可關 / 綁跑中單
+    // line assertions above would go red.
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('triage --json reports rows, batch command strings, and counts', () => {
+  const s = makeStore([]);
+  try {
+    const f = triageFixture(s);
+    const res = s.run(['triage', '--register', f.reg, '--tasks-json', f.tasksFile, '--json']);
+    assert.equal(res.status, 0, res.stderr);
+    const out = JSON.parse(res.stdout);
+    assert.deepEqual(out.rows, [
+      { ask_id: 'a-6083375b', tasks: [f.done1, f.done2], states: ['done', 'done'], advice: '可關' },
+      { ask_id: 'a-7094412c', tasks: [f.running1], states: ['running'], advice: '綁跑中單' },
+      { ask_id: 'a-8105530d', tasks: [f.cancelled1], states: ['cancelled'], advice: '沒綁單' },
+    ]);
+    assert.equal(out.close_cmd, `node scripts/pm-ask.js close a-6083375b --evidence ${f.done2}`);
+    assert.equal(out.progress_cmd, `node scripts/pm-ask.js progress a-7094412c --task ${f.running1}`);
+    assert.deepEqual(out.counts, { close: 1, progress: 1, unbound: 1 });
+    for (const mark of f.marks) assert.equal(res.stdout.includes(mark), false, `${mark} leaked`);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('triage prints （0 筆） without commands when no ask qualifies for a batch', () => {
+  const s = makeStore([]);
+  try {
+    const tasksFile = path.join(s.home, 'tasks.json');
+    fs.writeFileSync(tasksFile, JSON.stringify([{ task_id: NEW_ULID, title: 'unrelated task', state: 'running' }]), 'utf8');
+    const reg = path.join(s.home, 'register.jsonl');
+    fs.writeFileSync(reg, JSON.stringify(askRow('a-00000000', 'ZZMARK_ZERO_5t3w ask text', ASK_AT)) + '\n', 'utf8');
+    const res = s.run(['triage', '--register', reg, '--tasks-json', tasksFile]);
+    assert.equal(res.status, 0, res.stderr);
+    const lines = res.stdout.trim().split('\n');
+    assert.equal(lines.length, 4, res.stdout);
+    assert.equal(lines[0], 'a-00000000\t-\t-\t沒綁單');
+    assert.equal(lines[1], '可關（0 筆）');
+    assert.equal(lines[2], '綁跑中單（0 筆）');
+    assert.equal(lines[3], '沒綁單 1 筆');
+    assert.equal(res.stdout.includes('ZZMARK_ZERO_5t3w'), false);
+    const jsonRes = s.run(['triage', '--register', reg, '--tasks-json', tasksFile, '--json']);
+    const out = JSON.parse(jsonRes.stdout);
+    assert.deepEqual(out.counts, { close: 0, progress: 0, unbound: 1 });
+    assert.equal(out.close_cmd, '');
+    assert.equal(out.progress_cmd, '');
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('list --all lifts the 30-line cap; the plain list still caps with "… N more"', () => {
+  const now = Date.now();
+  const rows = [];
+  for (let i = 1; i <= 35; i += 1) {
+    const hex = i.toString(16).padStart(8, '0');
+    rows.push(askRow(`a-all${hex}`, `distinct all-cap question ${i}`, new Date(now - (24 + i) * 3600 * 1000).toISOString()));
+  }
+  const s = makeStore(rows);
+  try {
+    const capped = s.run(['list']);
+    assert.equal(capped.status, 0, capped.stderr);
+    const cappedLines = capped.stdout.trim().split('\n');
+    assert.equal(cappedLines.length, 31);
+    assert.equal(cappedLines[30], '… 5 more');
+    const all = s.run(['list', '--all']);
+    assert.equal(all.status, 0, all.stderr);
+    const allLines = all.stdout.trim().split('\n');
+    assert.equal(allLines.length, 35, all.stdout);
+    assert.equal(allLines.includes('… 5 more'), false);
+    // --json without --answers is untruncated even past the cap
+    const jsonAll = s.run(['list', '--json']);
+    assert.equal(jsonAll.status, 0, jsonAll.stderr);
+    assert.equal(JSON.parse(jsonAll.stdout).length, 35);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('list --json without --answers prints untruncated ask_id/at/status records without ask text', () => {
+  const s = makeStore([
+    askRow('a-lj000001', 'LEAK_GUARD_alpha question one', '2026-11-24T09:00:00.000Z', 's1'),
+    askRow('a-lj000002', 'LEAK_GUARD_beta question two', '2026-11-24T11:30:00.000Z', 's2'),
+  ]);
+  try {
+    const res = s.run(['list', '--json']);
+    assert.equal(res.status, 0, res.stderr);
+    const recs = JSON.parse(res.stdout);
+    assert.equal(recs.length, 2);
+    for (const r of recs) assert.deepEqual(Object.keys(r).sort(), ['ask_id', 'at', 'status']);
+    assert.equal(recs[0].ask_id, 'a-lj000001');
+    assert.equal(recs[0].at, '2026-11-24T09:00:00.000Z');
+    // no-reply asks older than the 1 h floor are 舊紀錄 at the fixed now
+    assert.equal(recs[0].status, '舊紀錄');
+    assert.equal(res.stdout.includes('LEAK_GUARD_alpha'), false);
+    assert.equal(res.stdout.includes('LEAK_GUARD_beta'), false);
   } finally {
     s.cleanup();
   }

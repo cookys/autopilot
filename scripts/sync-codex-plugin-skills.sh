@@ -100,6 +100,7 @@ SCRIPT_EXCLUDES=(
   "ticket-claude-usage.js"
   "wasted-turns-report.js"
   "seat-closeout-counts.js"
+  "gate-block-stats.js"
   # Host-scheduled Claude transcript reporting runs from the checkout.
   "usage-week-collect.js"
   "usage-week-export.sh"

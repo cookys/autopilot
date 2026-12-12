@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-10-readguard-hangar-bin.md@c59fea138306642012c1875d08df3618be20e386#readguard-hangar-bin",
+  "plan_base_sha": "c59fea138306642012c1875d08df3618be20e386",
+  "trio_artifact": "trio-readguard-hangar-bin.json",
+  "pm_ruling": "01M9G9E9W1Q3QQNXB4WEVFYPGT",
+  "note": "PM ruling 01M9G9E9W1Q3QQNXB4WEVFYPGT: one single-seat SHIP-AS-IS review (of 8b165158d90b8f9b39699f97e3675b04d97ba8e8) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "readguard-hangar-bin",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "8b165158d90b8f9b39699f97e3675b04d97ba8e8",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=hooks/claude-home-read-guard.js seatToolAllowlist and hangarBinSeatTool, the bashDecision script-body branch, hooks/lib/seat-tool-allowlist.json, the new hooks/claude-home-read-guard.test.js case, the hooks/README.md guard row, and the docs/dev/gate-modes.md mode cell; evidence=the exemption runs only when the basename is in the parsed tools set and the two parent directory names are bin and hangar, a missing or unparseable allowlist leaves an empty set so the exemption stays off, continue is placed before readBounded so only that script body is skipped and a later semicolon segment is still judged, and the new test allows the $HOME/.claude body at temp/x/hangar/bin/seat-fresh-restart.sh and temp/x/live/hangar/bin/seat-lifecycle.sh, denies that body outside hangar/bin, and denies a same-line cat of ~/.claude/projects/x/y.jsonl, while the gate mode cell stays block; conclusion=the diff implements the stated */hangar/bin/<name> body exemption and still denies direct config-dir reads and copies outside that layout, so no in-scope correctness, security, or completeness failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-iyZfjQ",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 1,
+      "diff_sha256": "610f24a2f5748ba82262cbe09fd36d683d8923922a41d918bbc0226be5c95834",
+      "head_sha": "8b165158d90b8f9b39699f97e3675b04d97ba8e8"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/README.md",
+      "mode": "100644",
+      "before": "fafd03cc350467e09889c0875d9338f44fdfbaf6",
+      "after": "3029294b8baf0c3fdedb11dc11321d213200dac5"
+    },
+    {
+      "path": "hooks/claude-home-read-guard.js",
+      "mode": "100644",
+      "before": "ba3d018f21d746c9955895825b0ad2585bd71e92",
+      "after": "018aff1e825f0decec9ca3b4bb36d9ad426bb7a5"
+    },
+    {
+      "path": "hooks/lib/seat-tool-allowlist.json",
+      "mode": "100644",
+      "before": null,
+      "after": "689c1a82a84fc1b323884fc90db25e5608bad19c"
+    }
+  ]
+}

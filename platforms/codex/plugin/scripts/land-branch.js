@@ -3,13 +3,20 @@
 
 // land-branch.js — merge a reviewed branch into the base and optionally push develop.
 // Stage event: `[stage:merged] <merge sha>` after a landed or merged_not_pushed commit (scripts/lib/stage-event.js).
+// A finish whose status is not landed, when --fleet-task is set and AUTOPILOT_TASK_FAIL_WRITE
+// is not 0, also spawns stage-event.js fail (path: AUTOPILOT_STAGE_EVENT_JS, else
+// scripts/lib/stage-event.js) with a 10s cap. Counted kinds: conflict, new_red, check_failed,
+// merge_failed, commit_failed, review_not_ship. Other non-landed kinds are uncounted.
+// A missing script, timeout, or non-zero exit is one `stage-event:` stderr line. The JSON
+// line and the exit code stay the same. Fail --event is this run's merge short SHA only
+// after the merge commit succeeds; earlier failures use <branch-tip>-<timestamp>.
 // Runs in the current git repo (a scratch clone). Stops at the first failure.
 // Stdout is exactly one JSON line. Command output goes to the log file.
 //
 // Usage:
 //   node scripts/land-branch.js --branch <ref> --review-json <file> --fleet-task <id> --body-file <file>
 //     --review-generation <n> [--base-ref origin/develop] [--known-red <file>] [--suites affected|none]
-//     [--push] [--remote origin] [--keep-branch] [--prune-remote]
+//     [--push] [--remote origin] [--keep-branch] [--prune-remote] [--component <name>]
 //
 // After the merge commit is pushed (status landed only), the landed branch is reaped:
 // worktrees checked out on it go through `repo-residue-sweep.js reap --repo <dir> --yes
@@ -42,6 +49,32 @@
 //   | merge_failed | commit_failed | not_a_repo | usage
 // conflict adds conflicted (paths). push_failed adds stderr_tail. new_red lists the names.
 // checks maps each check that ran to its exit code.
+// A landed or merged_not_pushed line adds writeback (ok | failed | skipped) and, when no
+// task id could be resolved, task: unknown. After a merge the result is written
+// back: one `[land] merge=<sha12> target=<branch> cleanup=<ok|partial:…> train=<…|none>`
+// comment on the fleet ticket (task id: --fleet-task when it is one 26-char id, else the
+// Fleet-Task trailer on the merged branch commits, HEAD^1..HEAD^2 only) and one JSON line
+// {task, merge, target, cleanup, train, at} in ${AUTOPILOT_STATE_DIR:-~/.autopilot}/land-records.jsonl.
+// target is the merge target branch (--base-ref name after the remote prefix), not the
+// source branch. cleanup is 'ok' after a clean reap, else 'partial:<reason>' with no space
+// in the reason: not-pushed (--push omitted), skipped-keep-branch, skipped-protected,
+// reap-failed (the reap threw). A writeback problem never fails the land: it only shows as
+// writeback: failed on the JSON line (no stderr line), and a failed local-record write
+// fails the writeback too.
+//
+// Release wait (landed only): after the [land] comment, the same fleet bin and task
+// id receive one more call: `fleet task progress <task> waiting --waiting-on
+// release:<component>@<merge-sha12> land-branch: merged, awaiting rollout readback`.
+// This parks the ticket on the fleet's standing release wait, so when <component>
+// rolls out to <sha12> the assignee is woken for the read-only verification. The
+// component defaults to the repo name from `git remote get-url <remote>` (path
+// prefix, trailing slash, and .git suffix stripped) and can be overridden with
+// --component <name>. The result adds release_wait (ok | failed | skipped):
+// 'skipped' for every non-landed status and when no task id resolved, 'failed'
+// when the progress call fails (for example the caller is not the assignee and
+// the fleet refuses). Like a writeback problem, a failed release wait never
+// changes status or the exit code. The land-records.jsonl line carries the same
+// release_wait field.
 //
 // A parseable review object is accepted. A verdict other than SHIP-AS-IS, including
 // null or a missing verdict, is review_not_ship (exit 1). Unparseable JSON or a
@@ -72,7 +105,7 @@ function usage(stream) {
   stream.write(
     'Usage: node scripts/land-branch.js --branch <ref> --review-json <file> --fleet-task <id> --body-file <file> --review-generation <n>\n' +
     '  [--base-ref origin/develop] [--known-red <file>] [--suites affected|none] [--push] [--remote origin]\n' +
-    '  [--keep-branch] [--prune-remote]\n' +
+    '  [--keep-branch] [--prune-remote] [--component <name>]\n' +
     'Stdout is one JSON line: {"status","sha","new_red","checks","log"}.\n' +
     'Exit 0 only for landed or merged_not_pushed.\n',
   );
@@ -87,6 +120,7 @@ function parseArgs(argv) {
     knownRed: null,
     keepBranch: false,
     pruneRemote: false,
+    component: null,
   };
   const valued = {
     branch: 'branch',
@@ -98,6 +132,7 @@ function parseArgs(argv) {
     'known-red': 'knownRed',
     suites: 'suites',
     remote: 'remote',
+    component: 'component',
   };
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i];
@@ -132,6 +167,9 @@ function parseArgs(argv) {
     if (value.startsWith('-') || /\s/.test(value)) throw new Error(`${label} is not a single ref`);
   }
   if (!opts.fleetTask.trim() || /\s/.test(opts.fleetTask)) throw new Error('--fleet-task must be one token');
+  if (opts.component !== null && (!opts.component.trim() || /\s/.test(opts.component))) {
+    throw new Error('--component must be one token');
+  }
   return opts;
 }
 
@@ -362,11 +400,11 @@ function reapAfterLand(opts, git, run) {
   const branch = branchLabel(opts.branch);
   if (opts.keepBranch) {
     reapNote('reap: skipped: --keep-branch');
-    return;
+    return { status: 'skipped-keep-branch' };
   }
   if (reapProtected(branch, opts)) {
     reapNote(`reap: warning: skipped: refusing to reap protected branch ${branch}`);
-    return;
+    return { status: 'skipped-protected' };
   }
   const top = git(['rev-parse', '--show-toplevel']);
   const repo = top.status === 0 ? top.stdout.trim() : '';
@@ -409,10 +447,10 @@ function reapAfterLand(opts, git, run) {
   const deleted = git(['branch', '-d', branch]);
   if (deleted.status === 0) reapNote(`reap: removed local branch ${branch}`);
   else reapNote(`reap: warning: local branch ${branch} not removed: ${tail(deleted.stderr || deleted.stdout) || `exit ${deleted.status}`}`);
-  if (!opts.pruneRemote) return;
+  if (!opts.pruneRemote) return { status: 'ok' };
   if (!repo) {
     reapNote('reap: warning: remote branch not removed: repo path unknown');
-    return;
+    return { status: 'ok' };
   }
   const pruner = path.join(__dirname, 'prune-merged-branch.js');
   const result = run(['node', pruner, '--repo', repo, '--branch', branch, '--target', 'develop', '--remote', opts.remote]);
@@ -426,11 +464,92 @@ function reapAfterLand(opts, git, run) {
     const why = (report && (report.reason || report.action)) || tail(result.stderr || result.stdout) || `exit ${result.status}`;
     reapNote(`reap: warning: remote branch ${branch} not removed: ${why}`);
   }
+  return { status: 'ok' };
 }
 
 function headSha(git) {
   const result = git(['rev-parse', 'HEAD']);
   return result.status === 0 ? result.stdout.trim() : null;
+}
+
+// Counted merge failures. Every other non-landed status is uncounted.
+function mergeFailCounted(status) {
+  switch (status) {
+    case 'conflict':
+    case 'new_red':
+    case 'check_failed':
+    case 'merge_failed':
+    case 'commit_failed':
+    case 'review_not_ship':
+      return true;
+    default:
+      return false;
+  }
+}
+
+function quietGit(args) {
+  const result = spawnSync('git', args, {
+    encoding: 'utf8',
+    timeout: 5000,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (!result || result.status !== 0) return '';
+  return String(result.stdout || '').trim();
+}
+
+// Set only after this run's merge commit succeeds. A develop tip that is already
+// a merge still has HEAD^2, so that check would reuse the previous merge SHA.
+let mergeCommitCreated = false;
+
+function failEventId(branch) {
+  if (mergeCommitCreated) {
+    const head = quietGit(['rev-parse', '--short', 'HEAD']);
+    if (head) return head;
+  }
+  const tip = quietGit(['rev-parse', '--short', branch || 'HEAD']);
+  return `${tip || 'none'}-${Date.now()}`;
+}
+
+function failDetail(result) {
+  if (result.status === 'conflict' && Array.isArray(result.conflicted)) {
+    return result.conflicted.map((name) => String(name).replace(/[\r\n]+/g, ' ')).join(',');
+  }
+  if (result.detail == null || result.detail === '') return '';
+  return String(result.detail).replace(/[\r\n]+/g, ' ');
+}
+
+function noteTaskFail(opts, result) {
+  try {
+    if (process.env.AUTOPILOT_TASK_FAIL_WRITE === '0') return;
+    if (!result || result.status === 'landed') return;
+    const task = opts && typeof opts.fleetTask === 'string' ? opts.fleetTask.trim() : '';
+    if (!task) return;
+    const script = process.env.AUTOPILOT_STAGE_EVENT_JS || path.join(__dirname, 'lib', 'stage-event.js');
+    const model = opts.review && typeof opts.review.model === 'string' ? opts.review.model.trim() : '';
+    const engine = model && !/[\r\n]/.test(model) ? model : 'none';
+    const args = [
+      script, 'fail',
+      '--task', task,
+      '--phase', '合併',
+      '--kind', String(result.status),
+      '--engine', engine,
+      '--event', failEventId(opts.branch),
+      mergeFailCounted(result.status) ? '--counted' : '--uncounted',
+    ];
+    const detail = failDetail(result);
+    if (detail) args.push('--detail', detail);
+    const child = spawnSync(process.execPath, args, {
+      encoding: 'utf8',
+      timeout: 10000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    if (!child || child.error || child.status !== 0) {
+      const why = (child && child.error && child.error.message) || `exit ${child ? child.status : 'null'}`;
+      process.stderr.write(`stage-event: ${String(why).split('\n')[0]}\n`);
+    }
+  } catch (error) {
+    process.stderr.write(`stage-event: ${error && error.message ? error.message : error}\n`);
+  }
 }
 
 function emit(logPath, git, result, code) {
@@ -444,6 +563,9 @@ function emit(logPath, git, result, code) {
   if (result.conflicted) payload.conflicted = result.conflicted;
   if (result.stderr_tail !== undefined) payload.stderr_tail = result.stderr_tail;
   if (result.detail) payload.detail = result.detail;
+  if (result.writeback) payload.writeback = result.writeback;
+  if (result.release_wait) payload.release_wait = result.release_wait;
+  if (result.task) payload.task = result.task;
   process.stdout.write(`${JSON.stringify(payload)}\n`);
   process.exit(code);
 }
@@ -465,7 +587,10 @@ function main() {
   }
   const run = makeRunner(log.logPath);
   const git = (args) => run(['git', ...args]);
-  const finish = (result, code) => emit(log.logPath, git, result, code);
+  const finish = (result, code) => {
+    noteTaskFail(opts, result);
+    emit(log.logPath, git, result, code);
+  };
   let opts;
   try {
     opts = parseArgs(argv);
@@ -541,6 +666,7 @@ function main() {
   }
   const committed = git(['commit', '-F', messagePath, '--cleanup=verbatim']);
   if (committed.status !== 0) finish({ status: 'commit_failed', detail: tail(committed.stderr || committed.stdout) }, 1);
+  mergeCommitCreated = true;
 
   if (opts.suiteCmd) {
     const suites = run(opts.suiteCmd);
@@ -558,8 +684,14 @@ function main() {
   }
 
   if (!opts.push) {
+    // No push, so no reap ran: the merge lives only on the local HEAD.
+    const writeback = writebackMergeResult(opts, git, {
+      cleanup: 'partial:not-pushed',
+      target: mergeTargetBranch(opts.baseRef, opts.remote),
+      releaseWait: null,
+    });
     noteMerged(git, opts.fleetTask);
-    finish({ status: 'merged_not_pushed', checks }, 0);
+    finish({ status: 'merged_not_pushed', checks, writeback: writeback.writeback, release_wait: writeback.releaseWait, task: writeback.task }, 0);
   }
 
   const again = git(['fetch', opts.remote]);
@@ -571,13 +703,25 @@ function main() {
   if (pushed.status !== 0) {
     finish({ status: 'push_failed', stderr_tail: tail(pushed.stderr || pushed.stdout), checks }, 1);
   }
+  let reapStatus = 'ok';
   try {
-    reapAfterLand(opts, git, run);
+    const reap = reapAfterLand(opts, git, run);
+    if (reap && reap.status && reap.status !== 'ok') reapStatus = reap.status;
   } catch (error) {
+    reapStatus = 'reap-failed';
     reapNote(`reap: warning: ${error && error.message ? error.message : error}`);
   }
+  // Writeback runs after reap on purpose: the comment reports the cleanup that
+  // just happened. The merge commit carries the Fleet-Task trailer, so the
+  // merged branch commits resolve the task id even after the branch was reaped.
+  const cleanup = reapStatus === 'ok' ? 'ok' : `partial:${reapStatus}`;
+  const writeback = writebackMergeResult(opts, git, {
+    cleanup,
+    target: mergeTargetBranch(opts.baseRef, opts.remote),
+    releaseWait: 'landed',
+  });
   noteMerged(git, opts.fleetTask);
-  finish({ status: 'landed', checks }, 0);
+  finish({ status: 'landed', checks, writeback: writeback.writeback, release_wait: writeback.releaseWait, task: writeback.task }, 0);
 }
 
 function noteMerged(git, taskId) {
@@ -590,6 +734,158 @@ function noteMerged(git, taskId) {
   } catch (error) {
     process.stderr.write(`stage-event: ${error.message}\n`);
   }
+}
+
+// Extract the Fleet-Task trailer from the commits this merge brings in. The range
+// is strictly HEAD^1..HEAD^2 (the merged branch commits): `git log HEAD` would also
+// traverse HEAD^1 (the target branch), so a trailerless merge could pick up a
+// Fleet-Task: commit from the target's own history and write the [land] comment to
+// an unrelated ticket. Returns a 26-char task ID or null.
+function extractFleetTask(git) {
+  const log = git(['log', 'HEAD^1..HEAD^2', '--format=%B', '--max-count=20']);
+  if (log.status !== 0) return null;
+  const lines = String(log.stdout || '').split('\n');
+  for (const line of lines) {
+    const match = /^Fleet-Task:\s*([0-9A-Z]{26})\s*$/.exec(line.trim());
+    if (match) return match[1];
+  }
+  return null;
+}
+
+// Write task comment to fleet. Returns {ok: true} or {ok: false, error}.
+// Binary resolution follows scripts/lib/fleet-task.js bin(): FLEET_BIN, else
+// ~/.local/bin/fleet when it exists, else `fleet` on PATH.
+function writeTaskComment(taskId, text) {
+  try {
+    const fleetBin = require('./lib/fleet-task').bin();
+    const result = spawnSync(fleetBin, ['task', 'comment', taskId, text], {
+      encoding: 'utf8',
+      timeout: 8000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    if (result.error) return { ok: false, error: result.error.message };
+    if (result.status !== 0) {
+      const detail = (result.stderr || result.stdout || '').trim().split('\n')[0];
+      return { ok: false, error: detail || `exit ${result.status}` };
+    }
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
+}
+
+// Repo name from the remote URL: strip a trailing `.git`, take the last path
+// segment. Accepts ssh (git@host:path/repo.git), https, and file paths.
+function repoNameFromRemote(url) {
+  const s = String(url || '').trim().replace(/\/+$/, '').replace(/\.git$/, '');
+  const colon = s.lastIndexOf(':');
+  const slash = s.lastIndexOf('/');
+  const cut = Math.max(colon, slash);
+  const name = cut >= 0 ? s.slice(cut + 1) : s;
+  return name || null;
+}
+
+// Park the ticket on the fleet's standing release wait for this merge's version:
+// `fleet task progress <task> waiting --waiting-on release:<component>@<sha12>`.
+// When the version rolls out to production the fleet wakes the assignee for the
+// read-only rollout verification. Same bin resolution as writeTaskComment.
+// Returns {ok: true} or {ok: false, error}.
+function requestReleaseWait(taskId, component, merge12) {
+  try {
+    const fleetBin = require('./lib/fleet-task').bin();
+    const result = spawnSync(
+      fleetBin,
+      ['task', 'progress', taskId, 'waiting', '--waiting-on', `release:${component}@${merge12}`,
+        'land-branch: merged, awaiting rollout readback'],
+      { encoding: 'utf8', timeout: 8000, stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    if (result.error) return { ok: false, error: result.error.message };
+    if (result.status !== 0) {
+      const detail = (result.stderr || result.stdout || '').trim().split('\n')[0];
+      return { ok: false, error: detail || `exit ${result.status}` };
+    }
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
+}
+
+// Append one JSON line to land-records.jsonl.
+function appendLandRecord({ task, merge, target, cleanup, train, releaseWait }) {
+  try {
+    const stateDir = process.env.AUTOPILOT_STATE_DIR
+      || require('path').join(require('os').homedir(), '.autopilot');
+    require('fs').mkdirSync(stateDir, { recursive: true });
+    const recordPath = require('path').join(stateDir, 'land-records.jsonl');
+    const record = {
+      task,
+      merge,
+      target,
+      cleanup,
+      train,
+      release_wait: releaseWait,
+      at: new Date().toISOString(),
+    };
+    require('fs').appendFileSync(recordPath, `${JSON.stringify(record)}\n`);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
+}
+
+// Write back merge result to fleet task and local record. Never fails the land:
+// a fleet or local-record problem only adds `writeback: failed` to the stdout
+// JSON line (no stderr line). `task: unknown` means no task ID could be
+// resolved, and the writeback is skipped entirely. `cleanup` is the outcome
+// reported by the caller ('ok' | 'partial:<reason>', reason without spaces so the
+// `[land]` line stays whitespace-delimited key=value). `target` is the merge
+// target branch name (the --base-ref name after the remote prefix), not the
+// source branch being reaped. `releaseWait` is 'landed' when the merge was
+// actually pushed (the release-wait call runs) or null otherwise (skipped).
+// Returns { writeback: 'ok' | 'failed' | 'skipped', releaseWait: 'ok' | 'failed' | 'skipped', task?: 'unknown' }.
+function writebackMergeResult(opts, git, { cleanup, target, releaseWait }) {
+  const merge = headSha(git);
+  if (!merge) return { writeback: 'failed', releaseWait: 'skipped' };
+
+  const merge12 = merge.slice(0, 12);
+  const train = 'none'; // land-branch.js does not know which train a land waits on
+
+  // Task ID: the --fleet-task arg when it is one 26-char id, else the trailer on
+  // the merged branch commits. Neither resolves -> skipped with task unknown.
+  let taskId = typeof opts.fleetTask === 'string' && /^[0-9A-Z]{26}$/.test(opts.fleetTask.trim())
+    ? opts.fleetTask.trim()
+    : null;
+  if (!taskId) {
+    // The merge commit carries the trailer and is still HEAD even after the
+    // branch was reaped, so read it before the branch ref is needed.
+    taskId = extractFleetTask(git);
+  }
+  if (!taskId) return { writeback: 'skipped', releaseWait: 'skipped', task: 'unknown' };
+
+  // Release wait: landed merges only. Same task id and fleet bin as the comment;
+  // a failure (for example the fleet refusing a non-assignee) never fails the
+  // land and only shows as release_wait: failed on the JSON line.
+  let waitOutcome = 'skipped';
+  if (releaseWait === 'landed') {
+    let component = typeof opts.component === 'string' && opts.component.trim() ? opts.component.trim() : null;
+    if (!component) {
+      const url = git(['remote', 'get-url', opts.remote]);
+      component = url.status === 0 ? repoNameFromRemote(url.stdout) : null;
+    }
+    if (component) {
+      waitOutcome = requestReleaseWait(taskId, component, merge12).ok ? 'ok' : 'failed';
+    } else {
+      waitOutcome = 'failed';
+    }
+  }
+
+  const commentLine = `[land] merge=${merge12} target=${target} cleanup=${cleanup} train=${train}`;
+  const fleetResult = writeTaskComment(taskId, commentLine);
+  const recordResult = appendLandRecord({ task: taskId, merge: merge12, target, cleanup, train, releaseWait: waitOutcome });
+  return {
+    writeback: fleetResult.ok && recordResult.ok ? 'ok' : 'failed',
+    releaseWait: waitOutcome,
+  };
 }
 
 main();

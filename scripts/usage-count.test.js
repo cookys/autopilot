@@ -44,6 +44,36 @@ test('negative: rows outside the N-day window are not counted', () => {
   assert.deepStrictEqual(out.dispatches, [{ seat: 'ns/c/a', engine: 'grok/g4', count: 1 }]);
 });
 
+test('finished row beats a later running row; blank close fields keep start started_at, model, fallbacks', () => {
+  const { collect } = require('./usage-count');
+  const plugin = require('../platforms/codex/plugin/scripts/usage-count');
+  const start = dispRow('r1', 'ns/c/a', 'grok', 'g4', 1, {
+    status: 'running', ended_at: null,
+    fallbacks: [{ runner: 'claude-native', model: 'sonnet', reason: 'implementer-route: x' }],
+  });
+  const close = dispRow('r1', 'ns/c/a', 'claude-native', 'g4', 1, {
+    status: 'done', started_at: null, model: null, fallbacks: [],
+    served_by: { runner: 'claude-native', model: null },
+  });
+  const a = mk(); const b = mk();
+  write(a, 'dispatch-usage-202612.jsonl', [close]);
+  write(b, 'dispatch-usage-202612.jsonl', [start]);
+  for (const mod of [collect, plugin.collect]) {
+    const laterRunning = mod([a, b], 7, NOW).runs;
+    assert.strictEqual(laterRunning.length, 1);
+    assert.strictEqual(laterRunning[0].status, 'done');
+    assert.strictEqual(laterRunning[0].ended_at, close.ended_at);
+    assert.strictEqual(laterRunning[0].started_at, start.started_at);
+    assert.strictEqual(laterRunning[0].model, 'g4');
+    assert.strictEqual(laterRunning[0].fallbacks.length, 1);
+    const closeAfter = mod([b, a], 7, NOW).runs;
+    assert.strictEqual(closeAfter[0].status, 'done');
+    assert.strictEqual(closeAfter[0].started_at, start.started_at);
+    assert.strictEqual(closeAfter[0].model, 'g4');
+    assert.strictEqual(closeAfter[0].fallbacks[0].reason, 'implementer-route: x');
+  }
+});
+
 test('dispatch run counted once: start row and finished row of one run_id, and the same row seen in two dirs', () => {
   const a = mk(); const b = mk();
   const start = dispRow('r1', 'ns/c/a', 'grok', 'g4', 1, { status: 'running', ended_at: null });

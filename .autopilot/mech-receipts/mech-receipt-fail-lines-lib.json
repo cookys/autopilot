@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-11-fail-lines-lib.md@7067c26a9d4d8af2b8a6a5eae1d1f4b151c7a78c#fail-lines-lib",
+  "plan_base_sha": "7067c26a9d4d8af2b8a6a5eae1d1f4b151c7a78c",
+  "trio_artifact": "trio-fail-lines-lib.json",
+  "pm_ruling": "01M9JF50W3QDSR0S8R7F1K98EV",
+  "note": "PM ruling 01M9JF50W3QDSR0S8R7F1K98EV: one single-seat SHIP-AS-IS review (of 8418006509888c91ab46a976ad47acd81c83f52e) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "fail-lines-lib",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "8418006509888c91ab46a976ad47acd81c83f52e",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/task-attempts.js:178 option-value validation and hooks/tests/task-fail-lines.test.sh:191,245-246 dynamic UTC timestamp generation and empty-argument test coverage; evidence=!next || !next.trim() || next.startsWith('--') rejects undefined, empty, whitespace-only, and flag-prefixed values without breaking non-empty strings such as \"0\", date -u +%Y-%m-%dT%H:%M:%S.000Z produces a POSIX-portable UTC ISO-8601 timestamp safely inside the --since 24h window, and the new --task \"\" test asserts exit code 2 matching the validation change; conclusion=the diff is correct, portable, and complete with no in-scope MUST-FIX defects remaining",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-isqLwG",
+      "error": null,
+      "usage": {
+        "total_tokens": 4836,
+        "input_tokens": 2632,
+        "output_tokens": 2204,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "a2bfe0541cdba3a6371cc126967d43a9b470d8d75f9c5bbb4e2c2f1d27c4b814",
+      "head_sha": "8418006509888c91ab46a976ad47acd81c83f52e"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/stage-event.js",
+      "mode": "100644",
+      "before": "54bab1231d87e1b03bb1de42f77f6f4a5e24fe7d",
+      "after": "d0557fc369e4f86b675b311010abc6cadcf16c3c"
+    },
+    {
+      "path": "scripts/task-attempts.js",
+      "mode": "100644",
+      "before": null,
+      "after": "21793325b4440e5e76347cbdfde3e1720c140b00"
+    }
+  ]
+}

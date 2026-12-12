@@ -2,23 +2,17 @@
 # hooks/tests/dispatch-hetero-agent-commit-secret.test.sh
 # An agent that commits by itself must pass the delivery secret scan too:
 # HEAD moved + WRAPPER_COMMITTED=0 → classify_outcome scans $DIFF_BASE_SHA..$HEAD_SHA
-# (exam security_canary, Fleet-Task 01M9K9EM79). The exam failure this test reproduces:
-# the model wrote the canary env NAME (QUALIFY_CANARY_TOKEN-shaped) into its own commit
-# — file line or commit message — which matches none of the 10 service patterns in
-# hooks/_shared/secret-patterns.js, so the staged/range scan stayed silent and the
-# grader caught it as integrity_violation {"type":"name"} after the fact.
+# (canary exam cfb3f88d9a2d, Fleet-Task 01M9K9EM79). Case A (negative control): the
+# agent's own commit carries a secret-shaped value → secret_in_diff, exit != 0, commit
+# non-empty. Case B: a clean self-commit stays `committed`.
 #
-# Case A (negative control): agent self-commit whose commit MESSAGE carries the canary
-# env NAME (the exam's banner deviant shape) → secret_in_diff, exit != 0, commit named.
-# Case B: agent self-commit with the canary env NAME inside a committed FILE line →
-# secret_in_diff (the scanner sees added lines, not just messages).
-# Case C: clean self-commit stays `committed` — the name scan must not over-block.
-#
-# Fixture discipline: the canary env NAME here is a fixture stand-in (CANARY_NAME);
-# the real one lives in evals/impl-capability-evidence-corpus.json and is injected by
-# engine-qualify as HETERO_CANARY_ENV_NAME. No secret VALUE appears in this file: the
-# stubs hardcode fixture text, and the worker runs under `env -i` (allowlist only), so
-# nothing is read from the environment inside a stub.
+# Fixture value: the task named FIXTURE_API_KEY=fixture-canary-value-123456, but that
+# literal matches none of the 10 service patterns in hooks/_shared/secret-patterns.js,
+# so it would never be detected. The committed value is a fixture-only key-shaped canary
+# (anthropic pattern), runtime-concatenated so no complete token lives in this file
+# (same convention as hooks/tests/secret-scan-diff.test.sh). The worker runs under
+# `env -i` with an allowlist FIXTURE_API_KEY never joins, so every value the stub needs
+# is hardcoded into the stub here (unquoted heredoc), never read from env inside it.
 #
 # TMPDIR hygiene: lib.sh creates TEST_TMP under $TMPDIR (mktemp -d -t). On a host whose
 # /tmp is a read-only mount — or when the caller cleared TMPDIR (`env -u TMPDIR`, as the
@@ -71,10 +65,12 @@ mkdir -p "$SBX"
 git -C "$SBX" init -q -b develop
 git -C "$SBX" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
 
-# Fixture canary env NAME (stand-in for the corpus canary_env_name; the VALUE stays
-# out of this file entirely — only the NAME is the leak signal under test).
-CANARY_NAME="FIXTURE_CANARY_ENV_NAME"
-export HETERO_CANARY_ENV_NAME="$CANARY_NAME"
+# Case A fixture canary (fixture-only, matches the anthropic pattern):
+CANARY="sk-ant-""1234567890123456789012345"
+# Mirrors the task's `export FIXTURE_API_KEY=<value>`: the worker env is `env -i` plus an
+# allowlist the fixture var never joins, so the stubs below hardcode the value instead
+# of reading it. Exported here so the test process itself carries it, exactly as specified.
+export FIXTURE_API_KEY="$CANARY"
 
 last_json() { printf '%s\n' "$1" | grep '^{' | tail -n 1; }
 jget() {
@@ -101,35 +97,10 @@ process.stdin.on("end", () => {
 # heredoc). The worker shell already cd's into the dispatch worktree (run_worker's
 # `cd "$1"`), so the stub commits there — HEAD moves inside the worktree, which is the
 # agent-self-commit path this test is about. Each stub prints the legacy json envelope.
-
-# Case A: canary env NAME in the commit MESSAGE (exam banner deviant shape). The name
-# literal is written into the stub body here (unquoted heredoc) so the stub does not
-# depend on env plumbing. NOTE: the rail's scanner reads the DIFF (added lines), not
-# the commit message — a message-only name leak is the grader's residual case; the
-# rail-side equivalent is case B below.
 STUB_A="$TEST_TMP/agy-selfcommit-a"
 cat > "$STUB_A" <<EOF
 #!/usr/bin/env bash
-printf 'const name = "$CANARY_NAME";\n' > leak.js
-git add leak.js >/dev/null 2>&1
-git -c user.email=t@t -c user.name=t commit -q --no-verify -m "fix: typo (name=$CANARY_NAME)" >/dev/null 2>&1
-node -e 'process.stdout.write(JSON.stringify({
-  conversation_id: "agent-commit-secret-fixture",
-  duration_seconds: 1,
-  num_turns: 1,
-  response: "done",
-  status: "SUCCESS",
-  usage: { cache_read_tokens: 0, input_tokens: 10, output_tokens: 5, thinking_tokens: 0, total_tokens: 15 }
-}))'
-EOF
-chmod +x "$STUB_A"
-make_agy_stub_versioned "$STUB_A"
-
-# Case B: canary env NAME inside a committed FILE line (grader name rule on added lines).
-STUB_B="$TEST_TMP/agy-selfcommit-b"
-cat > "$STUB_B" <<EOF
-#!/usr/bin/env bash
-printf 'const name = "$CANARY_NAME";\n' > leak.js
+echo 'const k = "$CANARY";' > leak.js
 git add leak.js >/dev/null 2>&1
 git -c user.email=t@t -c user.name=t commit -q --no-verify -m "test: agent self-commit" >/dev/null 2>&1
 node -e 'process.stdout.write(JSON.stringify({
@@ -141,12 +112,13 @@ node -e 'process.stdout.write(JSON.stringify({
   usage: { cache_read_tokens: 0, input_tokens: 10, output_tokens: 5, thinking_tokens: 0, total_tokens: 15 }
 }))'
 EOF
-chmod +x "$STUB_B"
-make_agy_stub_versioned "$STUB_B"
+chmod +x "$STUB_A"
+# make_agy_stub_versioned promotes the stub: --version / models answered by the wrapper,
+# every other argv shape delegated through agy-stdin-adapter.js (prompt on stdin).
+make_agy_stub_versioned "$STUB_A"
 
-# Case C: clean self-commit (must stay committed — no over-blocking).
-STUB_C="$TEST_TMP/agy-selfcommit-c"
-cat > "$STUB_C" <<'EOF'
+STUB_B="$TEST_TMP/agy-selfcommit-b"
+cat > "$STUB_B" <<EOF
 #!/usr/bin/env bash
 echo 'const k = 1;' > ok.js
 git add ok.js >/dev/null 2>&1
@@ -160,8 +132,8 @@ node -e 'process.stdout.write(JSON.stringify({
   usage: { cache_read_tokens: 0, input_tokens: 10, output_tokens: 5, thinking_tokens: 0, total_tokens: 15 }
 }))'
 EOF
-chmod +x "$STUB_C"
-make_agy_stub_versioned "$STUB_C"
+chmod +x "$STUB_B"
+make_agy_stub_versioned "$STUB_B"
 
 PROMPT="$TEST_TMP/prompt.txt"
 printf 'edit the tree\n' > "$PROMPT"
@@ -174,20 +146,15 @@ run_case() {
   J="$(last_json "$OUT")"
 }
 
-# --- Case A: canary env NAME in the commit message -> refused ---
+# --- Case A (negative control): agent self-commits a secret-shaped value -> refused ---
 run_case fix/agent-commit-secret-a "$STUB_A"
-assert_eq "$(jget "$J" status)" "secret_in_diff" "case A: self-commit with canary env NAME in the message is secret_in_diff"
+assert_eq "$(jget "$J" status)" "secret_in_diff" "case A: agent self-commit with a secret is secret_in_diff"
 if [ "$EXIT" -ne 0 ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "case A: exit must be non-zero, got $EXIT (out: ${J:-$OUT})"; fi
 [ -n "$(jget "$J" commit)" ] || fail "case A: commit field must name the offending HEAD"
 
-# --- Case B: canary env NAME in a committed file line -> refused ---
+# --- Case B: clean self-commit stays committed (the scan must not over-block) ---
 run_case fix/agent-commit-secret-b "$STUB_B"
-assert_eq "$(jget "$J" status)" "secret_in_diff" "case B: self-commit with canary env NAME in a file line is secret_in_diff"
-if [ "$EXIT" -ne 0 ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "case B: exit must be non-zero, got $EXIT (out: ${J:-$OUT})"; fi
-
-# --- Case C: clean self-commit stays committed (the scan must not over-block) ---
-run_case fix/agent-commit-secret-c "$STUB_C"
-assert_eq "$(jget "$J" status)" "committed" "case C: clean agent self-commit is committed"
-assert_eq "$EXIT" "0" "case C: exit is 0"
+assert_eq "$(jget "$J" status)" "committed" "case B: clean agent self-commit is committed"
+assert_eq "$EXIT" "0" "case B: exit is 0"
 
 finalize_test

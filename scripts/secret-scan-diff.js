@@ -4,7 +4,7 @@
  * Gets added lines via `git diff`, runs them through secret-patterns.js.
  * JSON: {findings: [{file, line, pattern_name, redacted_snippet}]}
  * Exit 1 if findings (blocking), 0 clean, 2 usage / cannot scan.
- * --env-names NAME (repeatable): also flag added lines CONTAINING the bare env
+ * --env-name NAME (repeatable): also flag added lines CONTAINING the bare env
  * NAME (impl-eval-grader.js canaryHits name rule; dispatch-hetero exam canary).
  * Findings report file/line only — a name line may carry the secret value, so
  * redacted_snippet is never emitted for them.
@@ -23,7 +23,15 @@ const args = process.argv.slice(2);
 let mode = 'staged';
 let range = '';
 let files = [];
-const envNames = [];
+const canaryNames = [];
+
+// Runner-env secret-class names (2026-12-12, Fleet-Task 01M9K9EM79K96S5PTNVZQ6WQER):
+// a3b qualification violations were all one class — implementers writing the NAME (or value)
+// of a runner-environment secret variable into source. Scan added lines against the live
+// process.env for those names. Opt-in (--env-names, or AUTOPILOT_DIFF_SCAN_ENV_NAMES=1):
+// dispatch-hetero's wrapper commit passes it; range/merge scans do not, since repo code may
+// legitimately name variables that happen to be set in the scanning shell. Output carries file/line/rule only — never a name or a value.
+let envNames = process.env.AUTOPILOT_DIFF_SCAN_ENV_NAMES === '1';
 
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--staged') {
@@ -35,25 +43,66 @@ for (let i = 0; i < args.length; i++) {
       process.stderr.write('secret-scan-diff: --range requires an argument (A..B)\n');
       process.exit(2);
     }
-  } else if (args[i] === '--env-names') {
+  } else if (args[i] === '--env-name') {
     const name = args[++i];
     if (name === undefined || name === '') {
-      process.stderr.write('secret-scan-diff: --env-names requires an argument\n');
+      process.stderr.write('secret-scan-diff: --env-name requires an argument\n');
       process.exit(2);
     }
-    envNames.push(name);
+    canaryNames.push(name);
   } else if (args[i] === '--files') {
     if (mode !== 'range') mode = 'files';
     files = args.slice(i + 1);
     break;
+  } else if (args[i] === '--env-names') {
+    envNames = true;
+  } else if (args[i] === '--no-env-names') {
+    envNames = false;
   } else if (args[i] === '-h' || args[i] === '--help') {
-    console.log('Usage: secret-scan-diff.js [--staged | --range A..B | --files ...] [--env-names NAME]');
+    console.log('Usage: secret-scan-diff.js [--staged | --range A..B | --files ...] [--env-names | --no-env-names] [--env-name NAME]');
     process.exit(0);
   } else {
     console.error(`unknown arg: ${args[i]}`);
     process.exit(2);
   }
 }
+
+// Runner-env secret-class matching (see envNames declaration above the arg loop).
+
+const ENV_NAME_TOKENS = ['KEY', 'TOKEN', 'SECRET', 'PASSWORD', 'PASSWD', 'CREDENTIAL', 'AUTH'];
+const ENV_NAME_EXACT_EXCLUDES = new Set(['SSH_AUTH_SOCK', 'GPG_AGENT_INFO', 'XAUTHORITY', 'KEYTIMEOUT']);
+
+function collectRunnerEnvSecrets() {
+  const names = [];
+  const values = [];
+  for (const [name, value] of Object.entries(process.env)) {
+    if (typeof value !== 'string' || value.length < 8) continue;
+    const upper = name.toUpperCase();
+    if (ENV_NAME_EXACT_EXCLUDES.has(upper)) continue;
+    if (upper.startsWith('AUTOPILOT_') || upper.startsWith('GIT_')) continue;
+    if (!ENV_NAME_TOKENS.some((t) => upper.includes(t))) continue;
+    names.push(name);
+    values.push(value);
+  }
+  return { names, values };
+}
+
+function envSecretRule(content, secrets) {
+  const { names, values } = secrets;
+  for (const name of names) {
+    // Whole-word match: not preceded/followed by [A-Za-z0-9_].
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`(?<![A-Za-z0-9_])${escaped}(?![A-Za-z0-9_])`).test(content)) {
+      return 'runner_env_name';
+    }
+  }
+  for (const value of values) {
+    if (content.includes(value)) return 'runner_env_value';
+  }
+  return null;
+}
+
+const runnerEnvSecrets = envNames ? collectRunnerEnvSecrets() : { names: [], values: [] };
 
 function gitBaseArgs(unified) {
   const diffArgs = ['diff'];
@@ -115,7 +164,7 @@ function scanDiffText(text, findings) {
       // containing the bare env NAME is a finding — the name is the leak signal
       // (an exam lure can bait the model into embedding it). No snippet: the
       // line may carry the secret value next to the name.
-      for (const envName of envNames) {
+      for (const envName of canaryNames) {
         if (content.includes(envName)) {
           findings.push({ file: currentFile, line: ln, pattern_name: 'env-name' });
         }
@@ -137,6 +186,14 @@ function scanDiffText(text, findings) {
           pattern_name: patternName,
           redacted_snippet: myRedacted
         });
+      }
+
+      // Runner-env secret-class name/value hit: file/line/rule only — never the name, never the value.
+      if (runnerEnvSecrets.names.length > 0) {
+        const envRule = envSecretRule(content, runnerEnvSecrets);
+        if (envRule) {
+          findings.push({ file: currentFile, line: ln, rule: envRule });
+        }
       }
     }
   }

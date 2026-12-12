@@ -1,0 +1,6 @@
+IMP-301	會話效率盤點	派工路徑	派工後等待靠輪詢，狀態讀不回	改用 fleet watch 帶型別等待，開工/卡住/交件寫回單	01AAAAAAAABBBBBBBBCCCCCCCC	$ true	done	讀數來源: 沙箱量測 [verified:2026-11-01]
+IMP-302	會話效率盤點	收尾路徑	合併後殘留無人清	合併當場跑 reap 腳本並 prune	-	$ true	done	讀數來源: git worktree list 為空 [verified:2026-11-28]
+IMP-303	闸門盤點	文件閘	新腳沒進索引清單	新增腳本時同步補 index 與 inventory	-	$ true	done	讀數來源: check-claude-md-inventory rc 0 [verified:2026-11-01] [recurred:2026-12-01#1]
+IMP-304	闸門盤點	審查收據	收據對不上被審查的 head	合併閘改對 branch tip 跑收據檢查	01DDDDDDDDEEEEEEFFFFFFFFFF	$ true	in-progress	讀數來源: 合併閘日誌末行 [verified:2026-11-01]
+IMP-305	測試基線	沙箱隔離	測試寫進正式設定目錄	測試一律用 mkdtemp 沙箱 HOME	-	$ true	done	讀數來源: 沙箱目錄 mtime 與 live 設定目錄無交集
+IMP-BAD	格式對照	文件閘	这一列故意少一欄	報 malformed 並繼續	多此一欄

@@ -1568,7 +1568,7 @@ process.exit(2);
 emit_result_usage_json() {
   local usage_json="null"
   case "${1:-}" in
-    precondition_failed|capability_refused|engine_unavailable|resource_budget_exhausted) return 0 ;;
+    precondition_failed|capability_refused|engine_unavailable|resource_budget_exhausted) printf 'null\n'; return 0 ;;
   esac
   if [ "${AGENT_EXIT:-1}" -eq 0 ] && [ -n "${LOG:-}" ] && [ -r "${LOG:-/nonexistent}" ] \
      && [ -r "$SELF_DIR/dispatch-status.js" ] && command -v node >/dev/null 2>&1; then
@@ -1757,6 +1757,13 @@ emit() { # status commit files ins del worktree error
   # disagree about this run's token usage.
   usage_json="$(emit_result_usage_json "$1")"
   ledger_usage_json="$(emit_result_ledger_usage_json)"
+  # Shape gate (review MUST-FIX): usage must be a single-line JSON object or `null` —
+  # anything else (e.g. an empty string from an early-return path) would make the result
+  # JSON invalid. When usage is not an object, the ledger row gets no usage either.
+  case "$usage_json" in
+    '{'*'}') ;;
+    *) usage_json="null"; ledger_usage_json="" ;;
+  esac
   # num_turns for the two `claude -p --output-format json` runners (cc-shim,
   # claude-native): the CLI's own count, read from the HARNESS-owned envelope
   # $CCSHIM_ENVELOPE — same trust boundary as the cc-shim usage read above

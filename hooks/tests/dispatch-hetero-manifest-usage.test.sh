@@ -155,4 +155,29 @@ TOKENS_IN="$(printf '%s\n' "$REPORT" | node -e '
   });')"
 assert_eq "111" "$TOKENS_IN" "usage report sums tokens_in 111 from the manifest"
 
+# --- early-result paths print a parseable result line with usage null ---
+# A nonexistent --worktree-parent trips die_precondition (precondition_failed, exit 2)
+# before any worktree is created. The result line must still parse as JSON and carry
+# "usage": null — the early-return statuses (precondition_failed / capability_refused /
+# engine_unavailable / resource_budget_exhausted) must never hand the caller an empty
+# string. lib.sh exports a hermetic AUTOPILOT_FLEET_TASK and points FLEET_BIN at a
+# nonexistent binary, so the Fleet-Task gate fails open here and the run reaches the
+# --worktree-parent check.
+PRE_OUT="$(cd "$SBX" && "$SCRIPT" --branch mu-pre --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy \
+  --worktree-parent "$TEST_TMP/nonexistent-parent" --pin-reason "test fixture" --no-verify-tip 2>&1)"
+PRE_RC=$?
+assert_eq "2" "$PRE_RC" "nonexistent --worktree-parent dispatch exits 2 (precondition_failed): $PRE_OUT"
+PRE_RESULT="$(status_line "$PRE_OUT")"
+assert_contains "$PRE_RESULT" '"status": "precondition_failed"' "precondition failure publishes precondition_failed"
+PRE_PARSE="$(printf '%s\n' "$PRE_RESULT" | node -e '
+  let d = ""; process.stdin.on("data", (c) => d += c).on("end", () => {
+    try {
+      const o = JSON.parse(d);
+      process.stdout.write(o.usage === null ? "usage-null" : `usage-not-null:${JSON.stringify(o.usage)}`);
+    } catch (e) {
+      process.stdout.write("PARSE-FAIL");
+    }
+  });')"
+assert_eq "usage-null" "$PRE_PARSE" "precondition_failed result line parses via node and usage is null"
+
 finalize_test

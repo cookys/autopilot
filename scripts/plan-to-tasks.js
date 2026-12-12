@@ -7,6 +7,9 @@
  * Usage:
  *   node scripts/plan-to-tasks.js --receipt <freeze-receipt.json> [--repo <dir>]
  *   --repo: read the receipt commit from that git repo instead of cwd.
+ *   --open-on-start: preview missing deliverables whose title contains [started].
+ *   --open-on-start --apply: dispatch those deliverables; dependencies need existing tasks.
+ *   --coverage reports unstarted_with_tasks (non-cancelled, distinct phases).
  *   PLAN_TO_TASKS_ASSIGNEE_MAP="P1=addr,P2=addr": per-phase executor override.
  *
  * Pre-checks (exit 1 on failure, zero fleet mutations):
@@ -45,7 +48,7 @@ const SYNC_COMMENT_MAX_BYTES = 3500;
 
 function usage() {
   process.stderr.write(
-    'Usage: node scripts/plan-to-tasks.js --receipt <freeze-receipt.json> [--repo <dir>] [--parent <id>] [--sync | --coverage] [--bind <phase>=<task id>]...\n'
+    'Usage: node scripts/plan-to-tasks.js --receipt <freeze-receipt.json> [--repo <dir>] [--parent <id>] [--sync | --coverage | --open-on-start [--apply]] [--bind <phase>=<task id>]...\n'
   );
 }
 
@@ -55,6 +58,8 @@ function parseArgs(argv) {
   let parentId = null;
   let sync = false;
   let coverage = false;
+  let openOnStart = false;
+  let apply = false;
   const binds = new Map();
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -62,7 +67,11 @@ function parseArgs(argv) {
       usage();
       process.exit(0);
     }
-    if (arg === '--sync') {
+    if (arg === '--apply') {
+      apply = true;
+    } else if (arg === '--open-on-start') {
+      openOnStart = true;
+    } else if (arg === '--sync') {
       sync = true;
     } else if (arg === '--coverage') {
       coverage = true;
@@ -110,12 +119,16 @@ function parseArgs(argv) {
     usage();
     process.exit(2);
   }
-  if (sync && coverage) {
+  if (apply && !openOnStart) {
+    process.stderr.write('plan-to-tasks: --apply requires --open-on-start\n');
+    process.exit(2);
+  }
+  if ((sync && coverage) || (openOnStart && (sync || coverage))) {
     process.stderr.write('plan-to-tasks: --sync and --coverage are mutually exclusive\n');
     usage();
     process.exit(2);
   }
-  return { receiptPath, repoDir, parentId, sync, coverage, binds };
+  return { receiptPath, repoDir, parentId, sync, coverage, openOnStart, apply, binds };
 }
 
 function parsePhasesTable(markdown) {
@@ -187,6 +200,11 @@ function topoSort(phases) {
     throw new Error('cycle detected in phases:v1 table');
   }
   return sorted;
+}
+
+// A frozen phase is started only when explicitly marked in its title.
+function isStarted(phase) {
+  return /\[started\]/i.test(phase.title);
 }
 
 function hasAcceptance(phase) {
@@ -312,7 +330,7 @@ function parseCreatedTaskId(raw) {
 }
 
 function main() {
-  const { receiptPath, repoDir, parentId: cliParentId, sync, coverage, binds } = parseArgs(process.argv.slice(2));
+  const { receiptPath, repoDir, parentId: cliParentId, sync, coverage, openOnStart, apply, binds } = parseArgs(process.argv.slice(2));
 
   let receipt;
   try {
@@ -366,7 +384,7 @@ function main() {
   const fleetBin = process.env.PLAN_TO_TASKS_FLEET_BIN || 'fleet';
   const parentId = cliParentId || process.env.PLAN_TO_TASKS_PARENT || '';
 
-  if (sync || coverage) {
+  if (sync || coverage || (openOnStart && !apply)) {
     if (sync && !parentId) {
       process.stderr.write('plan-to-tasks: --sync requires --parent <id> or PLAN_TO_TASKS_PARENT\n');
       process.exit(2);
@@ -394,6 +412,14 @@ function main() {
         }
       }
 
+      if (openOnStart) {
+        const rows = phases.map((p) => ({ id: p.id, title: p.title,
+          action: !hasAcceptance(p) || !isStarted(p) ? 'skip' :
+            phaseToTasks.get(p.id).length ? 'already_open' : 'open' }));
+        process.stdout.write(JSON.stringify({ ok: true, mode: 'open-on-start', dry_run: true, phases: rows }) + '\n');
+        return;
+      }
+
       if (coverage) {
         const phaseRows = phases.map((p) => {
           const matched = phaseToTasks.get(p.id) || [];
@@ -414,6 +440,7 @@ function main() {
             total: phaseRows.length,
             covered,
             gaps,
+            unstarted_with_tasks: phases.filter((p) => !isStarted(p) && phaseToTasks.get(p.id).length > 0).length,
             phases: phaseRows,
           }) + '\n'
         );
@@ -502,6 +529,7 @@ function main() {
     const unknownPhases = [];
 
     for (const task of existingTasks) {
+      if (['cancelled', 'canceled'].includes(String(task.status || task.state || '').toLowerCase())) continue;
       if (parentId && String(task.parent_task_id || task.parent_id || '') !== parentId) continue;
       const phaseIds = extractPhaseMarkers(task, receipt.path);
       for (const phaseId of phaseIds) {
@@ -527,10 +555,11 @@ function main() {
     }
 
     for (const phase of phases) {
+      if (openOnStart && !isStarted(phase)) continue;
       if (!hasAcceptance(phase)) continue; // folded into its host (or into nothing); never gets its own task
       if (phaseToTaskId.has(phase.id)) continue;
 
-      const folded = hostFor.get(phase.id) || [];
+      const folded = (hostFor.get(phase.id) || []).filter((id) => !openOnStart || isStarted(byIdMap.get(id)));
       const foldedIds = folded.map((id) => byIdMap.get(id).id);
       const title = [phase.title, ...folded.map((id) => byIdMap.get(id).title)].join(' + ');
 
@@ -575,7 +604,7 @@ function main() {
       for (const foldedId of foldedIds) phaseToTaskId.set(foldedId, createdId);
     }
 
-    const missing = phases.filter((p) => hasAcceptance(p) && !phaseToTaskId.has(p.id)).map((p) => p.id);
+    const missing = phases.filter((p) => hasAcceptance(p) && (!openOnStart || isStarted(p)) && !phaseToTaskId.has(p.id)).map((p) => p.id);
     if (missing.length > 0) {
       process.stderr.write(`plan-to-tasks: missing Phase(s) after creation: ${missing.join(', ')}\n`);
       process.exit(1);

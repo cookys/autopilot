@@ -18,7 +18,7 @@ const SAMPLE_PLAN = `# Coverage Plan
 <!-- phases:v1 -->
 | id | size | depends_on | acceptance_cmd | needs_look | title |
 | --- | --- | --- | --- | --- | --- |
-| P1 | S | - | node -e "process.exit(0)" | no | Phase One |
+| P1 | S | - | node -e "process.exit(0)" | no | [started] Phase One |
 | P2 | S | P1 | node -e "process.exit(0)" | no | Phase Two |
 | P3 | M | P2 | node -e "process.exit(0)" | yes | Phase Three |
 <!-- /phases -->
@@ -194,5 +194,33 @@ describe('plan-to-tasks --coverage', () => {
       ]);
       assert.equal(out.gaps, 0);
     });
+  });
+});
+
+
+describe('open on start', () => {
+  it('previews only started missing phases, counts unstarted open phases, and removal of the flag fails the safety assertion', () => {
+    const fx = setupFixture();
+    try {
+      fs.writeFileSync(fx.tasksFile, JSON.stringify([
+        { task_id: '01CHILD2000000000000000000', status: 'pending', title: `Plan: ${fx.planRel} Phase: P2` },
+        { task_id: '01CHILD3000000000000000000', status: 'cancelled', title: `Plan: ${fx.planRel} Phase: P3` },
+      ]));
+      const args = [PLAN_TO_TASKS, '--receipt', fx.receiptPath, '--repo', fx.repoDir];
+      const opts = { encoding: 'utf8', env: { ...process.env, PLAN_TO_TASKS_FLEET_BIN: fx.fakeFleet, PLAN_TO_TASKS_ASSIGNEE: 'test' } };
+      const preview = spawnSync(process.execPath, [...args, '--open-on-start'], opts);
+      assert.equal(preview.status, 0, preview.stderr);
+      const output = JSON.parse(preview.stdout);
+      assert.equal(output.dry_run, true);
+      assert.deepEqual(output.phases.map(p => [p.id, p.action]), [['P1', 'open'], ['P2', 'skip'], ['P3', 'skip']]);
+      const coverage = spawnSync(process.execPath, [...args, '--coverage'], opts);
+      assert.equal(coverage.status, 1);
+      const reading = JSON.parse(coverage.stdout);
+      assert.equal(reading.total, 3);
+      assert.equal(reading.unstarted_with_tasks, 1);
+      const withoutFlag = spawnSync(process.execPath, args, opts);
+      assert.notEqual(withoutFlag.status, 0, 'removing the flag must fail the no-write safety assertion');
+      assert.match(withoutFlag.stderr, /unexpected fleet call: lock acquire/);
+    } finally { fs.rmSync(fx.tmpDir, { recursive: true, force: true }); }
   });
 });

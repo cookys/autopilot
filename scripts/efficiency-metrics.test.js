@@ -315,3 +315,19 @@ test('--pm-root: unknown_state_blocks reads <root>/log/unknown-stop.jsonl; missi
     assert.equal(r.status, 2);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test('runReadonly keeps output larger than 1 MB (a week of journal; PM side-by-side 12-12)', () => {
+  const { runReadonly } = require('./efficiency-metrics.js');
+  const line = 'Dec 12 host systemd[1]: Started fleet-courier.service - fleet courier\n';
+  const n = Math.ceil((5 * 1024 * 1024) / line.length);
+  const r = runReadonly(process.execPath, ['-e', `process.stdout.write(${JSON.stringify(line)}.repeat(${n}))`]);
+  assert.equal(r.status, 0, r.stderr);
+  const { courierRestartsFromJournal } = require('./efficiency-metrics.js');
+  assert.equal(courierRestartsFromJournal(r.stdout, true) * 7, n);
+});
+
+test('runReadonly: a spawn error is a failed read, never empty success', () => {
+  const { runReadonly } = require('./efficiency-metrics.js');
+  const r = runReadonly('/nonexistent-binary-for-efficiency-metrics', []);
+  assert.notEqual(r.status, 0);
+});

@@ -44,7 +44,7 @@ Frame：只寫計畫，本次不改任何腳本、hook 或文件（除了這一�
  "next":"continue|escalate|finish","question":"","handoff":""}
 ```
 - `type` 只有 `run` 與 `write`。`run` 的 `argv` 是字串陣列（rail 不經 shell 執行，免 `sh -c` 注入面）；`write` 只准寫 `<run_dir>/` 底下。
-- 白名單：`argv[0]` 限 `scripts/dispatch-hetero.sh`、`scripts/dispatch-review.sh`、`scripts/wait-dispatch-results.js`、`scripts/qc-panel.js`、`git`、`node`（僅這三支腳本）。其他一律 `decision_rejected`，該回合不算失敗，把拒因回餵下一回合。
+- 白名單（逐字比對 argv[0]，rail 一律不經 shell）：`scripts/dispatch-hetero.sh`、`scripts/dispatch-review.sh`；`node` 只准 `node scripts/wait-dispatch-results.js …` 與 `node scripts/qc-panel.js …`（argv[1] 必須逐字是這兩支之一，`-e`／`-p`／其他腳本一律拒）；`git` 只准唯讀子命令 `status`、`log`、`diff`、`show`、`rev-parse`、`branch --list`（push、fetch、commit、reset、checkout、worktree 等一律拒）。其他一律 `decision_rejected`，該回合不算失敗，把拒因回餵下一回合。
 - `next:"finish"` 且 `REPORT.md` 已寫 → `completed`；`next:"escalate"` 且 `ESCALATION.md` 已寫 → `escalated`；`handoff` 非空 → 寫 `HANDOFF.md`。
 
 **回合數與結束條件**：`--max-turns`，預設 12（新旗標）。結束條件依序：工頭 `next:"finish"`／`"escalate"`／tool cap（見 §3 計數）／deadline／`--max-turns` 用盡。用盡或 cap 命中 → 一次強制交接回合（協定同 §2，prompt 換成「寫 HANDOFF.md」），cap 5 個 action，rail 絕不自己代寫。
@@ -71,7 +71,7 @@ Frame：只寫計畫，本次不改任何腳本、hook 或文件（除了這一�
 
 ## 4. 測試
 
-grok stub（新檔 `hooks/tests/fixtures/foreman-grok-stub.sh`，或直接在 `dispatch-foreman.test.sh` 加一個 stub 目錄）：照 kimi stub 的形狀（`:52-84`）——記 argv/env/cwd/pid，模式由 `GROK_STUB_MODE` 驅動：`decision_ok`（stdout 輸出一份 json envelope，最終訊息是合法 decision；stub 不寫任何檔）、`decision_bad`（schema 錯）、`hang`、`escalate`、`handoff`、`fail`。差別：stdout 吐 grok 的 jsonl 事件（`dispatch-status.js` 的 `jsonl` 格式吃的那種），decision 檔寫到 `GROK_STUB_REPORT_DIR`。
+grok stub（新檔 `hooks/tests/fixtures/foreman-grok-stub.sh`，或直接在 `dispatch-foreman.test.sh` 加一個 stub 目錄）：照 kimi stub 的形狀（`:52-84`）——記 argv/env/cwd/pid，模式由 `GROK_STUB_MODE` 驅動：`decision_ok`（stdout 輸出一份 json envelope，最終訊息是合法 decision；stub 不寫任何檔）、`decision_bad`（schema 錯）、`hang`、`escalate`、`handoff`、`fail`。decision 檔一律由 rail 從 envelope 取出後寫成 `decision-<n>.json`，stub 只負責 stdout。
 
 新增案例（掛在 `hooks/tests/dispatch-foreman.test.sh` 新 section，不動既有 kimi 案例）：
 1. `--model grok-4.7`（rail 不轉發 effort，固定送 `low`，見 §3 與 §6 風險 3）→ argv 含 `--reasoning-effort low`、不含 `--always-approve`、`--output-format json`、`--cwd <WT>`。
@@ -103,7 +103,7 @@ grok stub（新檔 `hooks/tests/fixtures/foreman-grok-stub.sh`，或直接在 `d
 3. **effort**：`grok-effort.sh` 的頭註明說 enum 每模型會變；本計畫固定送 `low`（4.6+ 都收），不做 5 級映射。若操作員要 high/xhigh，另開單。
 4. **decision schema 由弱模型產出**：schema 錯、白名單外、路徑跳出 `<run_dir>` 都要回餵而不是失敗，否則 grok 一個錯字就整輪作廢。
 
-讀數（實作完成後量，不在本計畫內）：控制主機用本 rail 派一路——工頭 grok 4.7 low、實作 qwen4-a3b（`--runner local`）——要求：有提交（`foreman_commits` 或 hands 分支有 head）、`main_checkout_boundary: verified`、status `completed`、不被任何守門擋（CN 守門對 xai 家族應放行；`kimi-local-stop` 不適用）。對照組：主線當工頭的一路，記主線呼叫數（約 10 次），與 grok 工頭的 action 回合數、wall、escalation 次數並列。兩邊都失敗就不算過。
+讀數（實作完成後量，不在本計畫內）：控制主機用本 rail 派一路——工頭 grok 4.7 low、實作 qwen4-a3b（`--runner local`）——要求：有提交（`foreman_commits` 或 hands 分支有 head）、`main_checkout_boundary: verified`、status `completed`、不被任何守門擋（CN 守門對 xai 家族應放行；`kimi-local-stop` 不適用）。對照組：主線當工頭的一路，記主線呼叫數（以對照那一路實測為準，不預設數字），與 grok 工頭的 action 回合數、wall、escalation 次數並列。兩邊都失敗就不算過。
 
 ## 7. 驗收（本計畫本身）
 

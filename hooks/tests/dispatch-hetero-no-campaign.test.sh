@@ -59,7 +59,7 @@ echo ok > ok.txt
 git add ok.txt
 git -c user.email=t@t -c user.name=t commit -q -m "test: backlog S fix"
 touch "$RAN"
-"\$AGY_FIXTURE_HELPER" "self-report: DONE"
+"$AGY_FIXTURE_HELPER" "self-report: DONE"
 exit 0
 EOF
 chmod +x "$STUB"
@@ -139,8 +139,10 @@ B_JSON="$(status_line "$OUT")"
 B_RUN="$(printf '%s' "$B_JSON" | sed -n 's/.*"run_id": "\([^"]*\)".*/\1/p')"
 B_MF="$RUNS_DIR/$B_RUN.manifest.json"
 assert_file_exists "$B_MF" "(b) run manifest written"
-assert_contains "$(cat "$B_MF")" '"campaign_scope": "none_declared"' "(b) manifest campaign_scope is none_declared"
-assert_contains "$(cat "$B_MF")" '"enforcement_mode": "enforce"' "(b) manifest records the enforce mode seen"
+# Read the fields, not the bytes: the manifest is rewritten compact after the run.
+mf_field() { node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))[process.argv[2]]??""))' "$B_MF" "$1"; }
+assert_eq "none_declared" "$(mf_field campaign_scope)" "(b) manifest campaign_scope is none_declared"
+assert_eq "enforce" "$(mf_field enforcement_mode)" "(b) manifest records the enforce mode seen"
 B_LEDGER="$(git -C "$SBX" rev-parse --path-format=absolute --git-common-dir)/autopilot/dispatch-branches.jsonl"
 B_ROW="$(grep -F '"branch":"feat/no-campaign-b"' "$B_LEDGER")"
 assert_contains "$B_ROW" '"campaign_scope":"none_declared"' "(b) branch ledger line carries campaign_scope none_declared"

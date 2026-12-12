@@ -1118,7 +1118,7 @@ timeout_to_ms() {
 # (→ export ANTHROPIC_BASE_URL/AUTH_TOKEN). When absent, every existing caller is
 # byte-identical. resolve-endpoint.sh emits only the token's env NAME; the value is read
 # via ${!name} (cc-shim, set +x) or by the JS from --token-env — never printed here. ---
-EP_URL=""; EP_TOKEN_ENV=""; EP_TRANSPORT=""
+EP_URL=""; EP_TOKEN_ENV=""; EP_TRANSPORT=""; CCSHIM_TOKENLESS=0
 ANTHROPIC_BASE_URL="${ANTHROPIC_BASE_URL:-}"; ANTHROPIC_TOKEN_ENV=""; TIMEOUT_MS=""
 if [[ -n "$ENDPOINT" ]]; then
   case "$RUNNER" in
@@ -1145,6 +1145,14 @@ if [[ -n "$ENDPOINT" ]]; then
     set +x
     export ANTHROPIC_BASE_URL="$EP_URL"
     export ANTHROPIC_AUTH_TOKEN="${!EP_TOKEN_ENV-}"
+    # Tokenless local endpoint (same condition as dispatch-hetero CCSHIM_TOKENLESS): the endpoint
+    # resolved to a loopback/plaintext-private base_url and carries no bearer. The child is launched
+    # with that ANTHROPIC_BASE_URL and a placeholder bearer, and CLAUDE_CODE_OAUTH_TOKEN is unset, so
+    # the token-seat guard is skipped ONLY when CCSHIM_TOKENLESS=1 AND an endpoint resolved.
+    if [[ -z "$ANTHROPIC_AUTH_TOKEN" && "$_ep_json" == *'"token_present":false,'* \
+          && ( "$_ep_json" == *'"transport_security":"plaintext_private"'* || "$_ep_json" == *'"transport_security":"loopback"'* ) ]]; then
+      CCSHIM_TOKENLESS=1
+    fi
   else
     ANTHROPIC_BASE_URL="$EP_URL"
     ANTHROPIC_TOKEN_ENV="$EP_TOKEN_ENV"
@@ -1247,6 +1255,7 @@ process.stdout.write(JSON.stringify({ run_id: process.argv[1] ? process.argv[1] 
                 EP_URL=""
                 EP_TOKEN_ENV=""
                 EP_TRANSPORT=""
+                CCSHIM_TOKENLESS=0
                 ANTHROPIC_BASE_URL=""
                 ANTHROPIC_TOKEN_ENV=""
                 unset ANTHROPIC_AUTH_TOKEN
@@ -1267,6 +1276,11 @@ process.stdout.write(JSON.stringify({ run_id: process.argv[1] ? process.argv[1] 
                     set +x
                     export ANTHROPIC_BASE_URL="$EP_URL"
                     export ANTHROPIC_AUTH_TOKEN="${!EP_TOKEN_ENV-}"
+                    # Tokenless re-check for the retreated endpoint (same condition as the first resolution).
+                    if [[ -z "$ANTHROPIC_AUTH_TOKEN" && "$_ep_json" == *'"token_present":false,'* \
+                          && ( "$_ep_json" == *'"transport_security":"plaintext_private"'* || "$_ep_json" == *'"transport_security":"loopback"'* ) ]]; then
+                      CCSHIM_TOKENLESS=1
+                    fi
                   else
                     ANTHROPIC_BASE_URL="$EP_URL"
                     ANTHROPIC_TOKEN_ENV="$EP_TOKEN_ENV"
@@ -2772,7 +2786,11 @@ elif [[ "$RUNNER" = "opencode" ]]; then
   fi
   PARSE_INPUT="$OPENCODE_OUT"
 elif [[ "$RUNNER" = "cc-shim" ]]; then
-  _ts_msg="$(token_seat_guard)" || die_precondition "$_ts_msg"
+  # Tokenless local endpoint (CCSHIM_TOKENLESS=1 is set only for an --endpoint that resolved to a
+  # loopback/plaintext-private base_url with no bearer): the child is launched with that
+  # ANTHROPIC_BASE_URL and a placeholder bearer, and CLAUDE_CODE_OAUTH_TOKEN is unset, so it can
+  # never fall back to the host login. Skip the guard only then (same exemption as dispatch-hetero).
+  if ! { [ "${CCSHIM_TOKENLESS:-0}" -eq 1 ] && [ -n "${ENDPOINT:-}" ] && [ -n "${ANTHROPIC_BASE_URL:-}" ]; }; then _ts_msg="$(token_seat_guard)" || die_precondition "$_ts_msg"; fi
   CC_BIN="$(command -v "${BIN:-claude}" 2>/dev/null || true)"
   [ -n "$CC_BIN" ] || die_precondition "claude binary not found: ${BIN:-claude} (cc-shim drives the Claude Code CLI)"
   # Make CC_BIN ABSOLUTE before the inner shell cd's to the scratch dir (a relative --bin would
@@ -2785,7 +2803,7 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
         case "$CC_BIN" in /*) ;; *) die_precondition "could not resolve --bin to an absolute path: ${BIN}" ;; esac ;;
   esac
   [ -n "${ANTHROPIC_BASE_URL:-}" ] || die_precondition "cc-shim requires ANTHROPIC_BASE_URL in env (an Anthropic-compatible endpoint, e.g. https://api.minimax.io/anthropic)"
-  [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] || die_precondition "cc-shim requires ANTHROPIC_AUTH_TOKEN in env (the bearer token; ANTHROPIC_API_KEY is unset before launch so it can't override)"
+  [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] || [ "${CCSHIM_TOKENLESS:-0}" -eq 1 ] || die_precondition "cc-shim requires ANTHROPIC_AUTH_TOKEN in env (the bearer token; ANTHROPIC_API_KEY is unset before launch so it can't override)"
   # READ-INTENT review of an UNTRUSTED diff (prompt-injection surface) — BEST-EFFORT surface
   # reduction, NOT a hard OS sandbox. NOTE the honest ceiling: claude has no sandbox flag, and
   # codex's `--sandbox read-only` is only a REAL sandbox when bubblewrap (bwrap) is installed —
@@ -2833,7 +2851,15 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
   # both checks; never inline them). An inherited ANTHROPIC_CUSTOM_HEADERS never reaches the child:
   # env -u drops it first and the validated line is the only value set back. claude-native keeps no such header.
   _FT_HEADER="$(node "$_REVIEW_SELF_DIR/lib/fleet-task-header.js" --rail dispatch-review ${ENDPOINT:+--endpoint "$ENDPOINT"})"
-  timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} HOME="$CCSHIM_CWD" \
+  # Tokenless local endpoint (CCSHIM_TOKENLESS=1): the child gets the resolved loopback/private
+  # ANTHROPIC_BASE_URL with a placeholder bearer (local-no-auth) and every host-login fallback
+  # dropped — CLAUDE_CODE_OAUTH_TOKEN, its refresh token and its fd descriptor — so it can never
+  # fall back to the operator's login (same construction as dispatch-hetero's worker env file).
+  _CCSHIM_TOKENLESS_ENV=()
+  if [ "${CCSHIM_TOKENLESS:-0}" -eq 1 ]; then
+    _CCSHIM_TOKENLESS_ENV=(-u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR ANTHROPIC_AUTH_TOKEN=local-no-auth)
+  fi
+  timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} ${_CCSHIM_TOKENLESS_ENV[@]+"${_CCSHIM_TOKENLESS_ENV[@]}"} HOME="$CCSHIM_CWD" \
       CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
       bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "" ${6:+--effort "$6"} ${7:+--settings "$7"} < "$4"' \
       _ "$CCSHIM_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}" > "$RAW_LOG" 2>&1 &

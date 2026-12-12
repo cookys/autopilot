@@ -10732,7 +10732,6 @@ dispatch_detached_run() {
     cat "$RESULT_FILE"; printf '\n'
   else
     emit "failure" "" 0 0 0 "$WT" "detached worker produced no result file (run-id=$RUN_ID stage=$STAGE)"
-    manifest_stamp_usage "failure"
     out_rc=1
   fi
   rm -f "$state_file"

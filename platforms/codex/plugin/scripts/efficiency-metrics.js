@@ -30,13 +30,17 @@ const { spawnSync } = require('node:child_process');
 const COLUMNS = ['week_of', 'train_switch_fail_rate', 'ctl_courier_restarts_per_day', 'pm_wakes_per_hour', 'unknown_state_blocks', 'verified_defects'];
 const READER_COLUMNS = COLUMNS.slice(1);
 const TIMEOUT_MS = 60_000;
+// A week of user journal is tens of MB (25 MB for fleet-courier on one host, 2026-12-12);
+// spawnSync's 1 MB default kills the child with ENOBUFS and the count silently drops.
+const MAX_BUFFER = 1024 * 1024 * 1024;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MONDAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** Run one read-only command. Never throws; returns { stdout, stderr, status }. */
 function runReadonly(cmd, args) {
   try {
-    const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: TIMEOUT_MS });
+    const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: TIMEOUT_MS, maxBuffer: MAX_BUFFER });
+    if (r.error) return { stdout: '', stderr: `${cmd}: ${r.error.code || r.error.message}`, status: 1 };
     return { stdout: r.stdout || '', stderr: r.stderr || '', status: r.status === null ? 1 : r.status };
   } catch (err) {
     return { stdout: '', stderr: String(err && err.message ? err.message : err), status: 1 };
@@ -103,7 +107,7 @@ function courierRestartsFromJournal(text, readable) {
 function readCtlCourierRestartsPerDay() {
   const probe = runReadonly('journalctl', ['--user', '-u', 'fleet-courier', '-n1', '--no-pager']);
   const r = runReadonly('journalctl', ['--user', '-u', 'fleet-courier', '--since', `${WINDOW_DAYS} days ago`, '--no-pager']);
-  return courierRestartsFromJournal(r.stdout, probe.status === 0);
+  return courierRestartsFromJournal(r.stdout, probe.status === 0 && r.status === 0);
 }
 
 /**
@@ -285,4 +289,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { trainFailFromJournal, courierRestartsFromJournal, unknownStopsFromJsonl, WINDOW_DAYS, pmWakesFromJson, main, parseArgs, validateWeekOf, buildRow, writeRow, formatNumber, DEFAULT_READERS, COLUMNS, READER_COLUMNS };
+module.exports = { runReadonly, trainFailFromJournal, courierRestartsFromJournal, unknownStopsFromJsonl, WINDOW_DAYS, pmWakesFromJson, main, parseArgs, validateWeekOf, buildRow, writeRow, formatNumber, DEFAULT_READERS, COLUMNS, READER_COLUMNS };

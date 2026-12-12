@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-g6.md@e328d263cfbcff10d4a5d7d54ecaf76f07e3633a#conv-g6",
+  "plan_base_sha": "e328d263cfbcff10d4a5d7d54ecaf76f07e3633a",
+  "trio_artifact": "trio-conv-g6.json",
+  "pm_ruling": "01M9NKFHRGGP4CZCH172EBQKB5",
+  "note": "PM ruling 01M9NKFHRGGP4CZCH172EBQKB5: one single-seat SHIP-AS-IS review (of 57236042525d5db25136cd7d1f03ce40d26a19c1) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-g6",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "57236042525d5db25136cd7d1f03ce40d26a19c1",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=evaluateG6 owner/review-date/overdue/budget gates, --g6 exit 0/1/2 path, both convergence-g6-policy.json entries, convergence-g6.test.js negative cases, and the scripts vs platforms/codex mirror; evidence=tokens are the sum of baseline CLAUDE.md + session_start_static.default + skills_descriptions est_tokens and the function throws if any part is missing or non-finite; hook count is defaultOn.concat(optIn).length compared with policy.hook_limit; a hook with no entry, blank owner, or review_date that fails YYYY-MM-DD UTC round-trip increments missing, and a valid review_date before today increments overdue; ok is true only when missing, overdue, and modErrors are empty and both ceilings hold; main --g6 loads the sibling policy, deriveInventory(), and measureLayers().baseline, prints those live counts, and returns 0, 1, or 2; the test shows missing 0 and ok true on 2026-12-13, missing 1 when hook b is removed, ok false at hook_limit 1 and token ceiling 17, missing 1 for a blank owner and date, and overdue 2 on 2027-01-02; each of the 94 policy hooks has owner autopilot--claude and review_date 2027-01-13 with hook_limit 94 and startup_estimated_tokens_limit 5100; scripts and platforms/codex share policy blob d7bee9a6b2 and the same readout and check-hook-inventory index updates; conclusion=live inventory and baseline drive the readout, hooks without an owner or review date cannot pass, the supplied negative cases go red, and the mirrored policy and readout match, so no in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-xGo8K0",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "28baf460fd73933615261089470364740cc4134271236cd9203b78f75fb5b6c4",
+      "head_sha": "57236042525d5db25136cd7d1f03ce40d26a19c1"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/check-hook-inventory.js",
+      "mode": "100755",
+      "before": "44ae01b4e6ffd69e5d78a6468925272a35076c25",
+      "after": "0e33970ce71c9027ba401cc69333cf06ae116b4b"
+    },
+    {
+      "path": "scripts/convergence-g6-policy.json",
+      "mode": "100644",
+      "before": null,
+      "after": "d7bee9a6b23f13d324eb59fbe250a5166bd52c44"
+    },
+    {
+      "path": "scripts/convergence-readout.js",
+      "mode": "100644",
+      "before": "86d4b6d562d2fa79a2ca3546af6712ee0af00d8b",
+      "after": "cb1cda340db78b5eca06c7b5ebad1f892520b15b"
+    }
+  ]
+}

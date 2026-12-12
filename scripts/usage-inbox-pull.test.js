@@ -33,6 +33,7 @@ function fakeFleet(dir) {
       { text: 'anyone up for a review later today' },
       { message: MSG_B },
       { content: `dispatch-usage host/one 2026-12-10 ref=${REF_A}` },
+      { content: `usage-rows .. 2026-12-10 ref=${REF_B}` }, // would land in the state dir itself
     ]),
     'JSON',
     '  exit 0',
@@ -73,7 +74,7 @@ function runPull(args, env) {
 function assertFirstPull(r, inbox) {
   assert.strictEqual(r.status, 0, r.stderr);
   const lines = r.stdout.trim().split('\n');
-  assert.deepStrictEqual(lines.at(-1), 'summary fetched=2 exists=0 failed=0 skipped=1');
+  assert.deepStrictEqual(lines.at(-1), 'summary fetched=2 exists=0 failed=0 skipped=2');
   const action = (host) => lines.filter((l) => l.startsWith('fetched\t') || l.startsWith('skipped\t')).find((l) => l.split('\t')[1] === host);
   assert.strictEqual(action('host-a').split('\t')[0], 'fetched');
   assert.ok(action('host-a').includes(path.join(inbox, 'host-a', `dispatch-usage-2026-12-10-${REF_A.slice(0, 12)}.jsonl`)));
@@ -81,6 +82,8 @@ function assertFirstPull(r, inbox) {
   assert.ok(action('host-b').includes(path.join(inbox, 'host-b', `usage-rows-2026-12-10-${REF_B.slice(0, 12)}.jsonl`)));
   assert.strictEqual(action('host/one').split('\t')[0], 'skipped');
   assert.strictEqual(action('host/one').split('\t').at(-1), 'bad_host');
+  assert.strictEqual(action('..').split('\t').at(-1), 'bad_host');
+  assert.ok(!fs.readdirSync(path.dirname(inbox)).some((n) => n.endsWith('.jsonl')), 'nothing written above the inbox');
   assert.ok(fs.existsSync(path.join(inbox, 'host-a', `dispatch-usage-2026-12-10-${REF_A.slice(0, 12)}.jsonl`)));
   assert.ok(fs.existsSync(path.join(inbox, 'host-b', `usage-rows-2026-12-10-${REF_B.slice(0, 12)}.jsonl`)));
   // The chat message never reaches fetch; bad_host never reaches fetch either.
@@ -111,7 +114,7 @@ test('second pull: fetched=0 exists=2, fetch not called again', () => {
   const before = fs.readFileSync(lastEnv.FAKE_LOG, 'utf8').trim().split('\n').length;
   const r = pull([], dir);
   assert.strictEqual(r.status, 0, r.stderr);
-  assert.strictEqual(r.stdout.trim().split('\n').at(-1), 'summary fetched=0 exists=2 failed=0 skipped=1');
+  assert.strictEqual(r.stdout.trim().split('\n').at(-1), 'summary fetched=0 exists=2 failed=0 skipped=2');
   const after = fs.readFileSync(lastEnv.FAKE_LOG, 'utf8').trim().split('\n').length;
   assert.strictEqual(after, before, 'fetch must not run again');
 });
@@ -123,7 +126,7 @@ test('failing fetch: exit 1, failed=2, reason is fleet stderr first line', () =>
   const r = runPull([], env);
   assert.strictEqual(r.status, 1);
   const lines = r.stdout.trim().split('\n');
-  assert.strictEqual(lines.at(-1), 'summary fetched=0 exists=0 failed=2 skipped=1');
+  assert.strictEqual(lines.at(-1), 'summary fetched=0 exists=0 failed=2 skipped=2');
   assert.deepStrictEqual(lines.filter((l) => l.startsWith('failed\t')).map((l) => l.split('\t').at(-1)),
     ['fleet fetch: no such blob', 'fleet fetch: no such blob']);
 });
@@ -139,7 +142,7 @@ test('bad arguments exit 2; --json prints one object', () => {
   const j = JSON.parse(r.stdout);
   assert.strictEqual(j.inbox, path.join(dir, 'state', 'usage-inbox'));
   assert.strictEqual(j.summary.fetched, 2);
-  assert.strictEqual(j.rows.length, 3); // two fetched + one bad_host skip; chat ignored
+  assert.strictEqual(j.rows.length, 4); // two fetched + two bad_host skips; chat ignored
   assert.deepStrictEqual(Object.keys(j).sort(), ['inbox', 'rows', 'summary']);
 });
 
@@ -156,7 +159,7 @@ test('negative control: removing the exists-skip rule makes the second pull red'
   assert.strictEqual(first.status, 0, first.stderr);
   const logBefore = fs.readFileSync(env.FAKE_LOG, 'utf8').trim().split('\n').length;
   const second = spawnSync(process.execPath, [mutant], { encoding: 'utf8', env });
-  assert.strictEqual(second.stdout.trim().split('\n').at(-1), 'summary fetched=2 exists=0 failed=0 skipped=1');
+  assert.strictEqual(second.stdout.trim().split('\n').at(-1), 'summary fetched=2 exists=0 failed=0 skipped=2');
   assert.ok(fs.readFileSync(env.FAKE_LOG, 'utf8').trim().split('\n').length > logBefore,
     'mutant must fetch again — that is the red the real skip rule prevents');
 });

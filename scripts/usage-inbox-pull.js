@@ -98,7 +98,7 @@ function main(argv, env) {
     const [, kind, host, date, ref] = hit;
     const ref12 = ref.slice(0, 12);
     const base = { host, kind, date, ref12 };
-    if (!HOST_RE.test(host)) {
+    if (!HOST_RE.test(host) || host === '.' || host === '..') { // '.' and '..' would escape the inbox
       rows.push({ ...base, action: 'skipped', reason: 'bad_host' });
       summary.skipped += 1;
       continue;

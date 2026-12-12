@@ -29,7 +29,12 @@ function sandboxHome() {
 }
 
 function runGuard(home) {
+  // No courier call: a fleet stub that always fails, so an identity-cache miss stays a miss.
+  const stub = path.join(home, 'fleet-stub');
+  fs.writeFileSync(stub, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
   const e = {
+    FLEET_BIN: stub,
+    AUTOPILOT_FLEET_BIN: stub,
     PATH: process.env.PATH,
     HOME: home,
     XDG_RUNTIME_DIR: path.join(home, 'rt'),

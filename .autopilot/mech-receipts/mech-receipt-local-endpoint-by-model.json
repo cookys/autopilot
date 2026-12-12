@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-12-local-endpoint-by-model.md@92936d04f83195dae389e4f3748ba1503126131e#local-endpoint-by-model",
+  "plan_base_sha": "92936d04f83195dae389e4f3748ba1503126131e",
+  "trio_artifact": "trio-local-endpoint-by-model.json",
+  "pm_ruling": "01M9MR1TP8TQHQDN9EBSH6FK69",
+  "note": "PM ruling 01M9MR1TP8TQHQDN9EBSH6FK69: one single-seat SHIP-AS-IS review (of 9b1b3be56f50cc2dd71149b8664f68239720d4f9) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "local-endpoint-by-model",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "9b1b3be56f50cc2dd71149b8664f68239720d4f9",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=local_sandbox_endpoint_for_model and apply_runner_local in scripts/dispatch-hetero.sh and platforms/codex/plugin/scripts/dispatch-hetero.sh; the new no-endpoint qwen4-a3b and qwen-local cases in hooks/tests/dispatch-hetero-part5.test.sh; the umbrella refusal text evidence=the model is a node argv (argv[1] is the registry path, argv[2] is the model) and is not interpolated into JS; empty, unreadable, or unmatched input exits 0 and the caller sets qwen_local; a supplied --endpoint still uses the listed-name refusal; the qwen4 case asserts manifest endpoint qwen4_35b_local and the qwen-local case asserts qwen_local; both script copies carry the same lookup; the umbrella edit only lengthens the refusal string and stays inside double quotes conclusion=model-based local endpoint selection matches the stated contract and no in-scope correctness, security, or completeness failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-6muOgs",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "50d979db9e97951ea3a922f7192edbdd7e087130be36d5eb483cb3aec8663313",
+      "head_sha": "9b1b3be56f50cc2dd71149b8664f68239720d4f9"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "7eae320bd244496f5a2542857a80c9207e47dd84",
+      "after": "9f0a9e09385a954a5339efb1ffe4f523dfd39be6"
+    }
+  ]
+}

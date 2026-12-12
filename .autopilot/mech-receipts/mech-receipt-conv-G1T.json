@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-G1T.md@25b192f7e95e3e9b0c232a6017ce117c7c0395c1#conv-G1T",
+  "plan_base_sha": "25b192f7e95e3e9b0c232a6017ce117c7c0395c1",
+  "trio_artifact": "trio-conv-G1T.json",
+  "pm_ruling": "01M9NKFCMSQQVMBKZTPPTJCGCD",
+  "note": "PM ruling 01M9NKFCMSQQVMBKZTPPTJCGCD: one single-seat SHIP-AS-IS review (of 980f8689d3dea1dd05bbe9ec6f5cf22344baed57) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-G1T",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "980f8689d3dea1dd05bbe9ec6f5cf22344baed57",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/engine-qualified-table.js projection, CLI, overwrite guard, and exit path; scripts/engine-qualified-table.test.js mapping oracle, store immutability, same-path refusal, empty stdout, and G1 readout counts; docs/dev/scripts-index.md and docs/scripts-inventory.md; diff scope against existing gates evidence=JSONL rows map in order to runner, model=engine, role, and admission_status||status||no_record; same path.resolve or same dev+ino throws before write; tests lock those bytes, reject --out equal to the store, expect [] for an empty file, and match readout 正式路徑資格測試失敗數：1 and 未合格引擎正式派工數：1 from the temp store plus one manifest; both docs name the script, and the inventory names --store, --out, and the test; the diff only adds the script, its test, and those index lines conclusion=G1T counts come from the live scorecard through convergence-readout, reverting projection or the overwrite guard fails the new tests, the docs match the CLI, and no existing gate is weakened, so no in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-ozeHQU",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "8ea52062ec38e8cb554670cdf6284166cd0158580a894ac486f4f59d019409db",
+      "head_sha": "980f8689d3dea1dd05bbe9ec6f5cf22344baed57"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/engine-qualified-table.js",
+      "mode": "100644",
+      "before": null,
+      "after": "16cc4031e774583990b5bddb0b196d1f2b26c64c"
+    }
+  ]
+}

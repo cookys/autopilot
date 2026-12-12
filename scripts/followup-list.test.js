@@ -51,7 +51,13 @@ test('origin field is origin: operator and operator_msg match, P0 matches, same 
   assert.match(lines[0], /^OP1 running 交辦甲$/);
   assert.strictEqual(lines[3], '其餘 0 張');
   const js = JSON.parse(run(dir, bin, ['--json']).stdout);
-  assert.deepStrictEqual(js, { shown: 3, rest: 0, total: 3 });
+  assert.strictEqual(js.shown, 3);
+  assert.strictEqual(js.rest, 0);
+  assert.strictEqual(js.total, 3);
+  for (const row of js.rows) {
+    assert.strictEqual(row.children_open, 0);
+    assert.strictEqual(row.children_running, 0);
+  }
 });
 
 test('at most 12 rows and 1200 chars; shown plus rest equals total', () => {
@@ -224,4 +230,30 @@ test('subagent rows: @-suffix stripped on both sides; two-segment courier/member
   assert.deepStrictEqual(lines.slice(0, 2).map((l) => l.split(' ')[0]), ['SUBA', 'SUBB']);
   assert.strictEqual(lines[2], '其餘 0 張');
   assert.ok(!r.stdout.includes('SUBC'));
+});
+
+test('child counts: P0 parent with three open children shows 子單 3（在跑 2）and json fields', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ful-child-'));
+  const tasks = [
+    { task_id: 'PAR', state: 'running', priority: 'P0', origin: 'dispatch', title: '父單' },
+    { task_id: 'C1', state: 'running', parent_id: 'PAR', origin: 'dispatch', priority: 'P2', title: '子一' },
+    { task_id: 'C2', state: 'running', parent_id: 'PAR', origin: 'dispatch', priority: 'P2', title: '子二' },
+    { task_id: 'C3', state: 'waiting', parent_id: 'PAR', origin: 'dispatch', priority: 'P2', title: '子三' },
+    { task_id: 'LEAF', state: 'running', priority: 'P0', origin: 'dispatch', title: '獨立單' },
+  ];
+  const bin = writeFleet(dir, JSON.stringify(tasks));
+  const r = run(dir, bin, []);
+  assert.strictEqual(r.status, 0, r.stderr);
+  const lines = r.stdout.trim().split('\n');
+  const parLine = lines.find((l) => l.startsWith('PAR '));
+  assert.ok(parLine.includes('子單 3（在跑 2）'), parLine);
+  const leafLine = lines.find((l) => l.startsWith('LEAF '));
+  assert.ok(leafLine && !leafLine.includes('子單'), leafLine);
+  const js = JSON.parse(run(dir, bin, ['--json']).stdout);
+  const parRow = js.rows.find((row) => row.task_id === 'PAR');
+  assert.strictEqual(parRow.children_open, 3);
+  assert.strictEqual(parRow.children_running, 2);
+  const leafRow = js.rows.find((row) => row.task_id === 'LEAF');
+  assert.strictEqual(leafRow.children_open, 0);
+  assert.strictEqual(leafRow.children_running, 0);
 });

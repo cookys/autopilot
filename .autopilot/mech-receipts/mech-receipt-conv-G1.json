@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-G1.md@934e0e4a6914cfd3e01cb82015de5a639c174b64#conv-G1",
+  "plan_base_sha": "934e0e4a6914cfd3e01cb82015de5a639c174b64",
+  "trio_artifact": "trio-conv-G1.json",
+  "pm_ruling": "01M9NKFCMSQQVMBKZTPPTJCGCD",
+  "note": "PM ruling 01M9NKFCMSQQVMBKZTPPTJCGCD: one single-seat SHIP-AS-IS review (of a74547c98d3da76d2c19c399462b96bedfde210f) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-G1",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "a74547c98d3da76d2c19c399462b96bedfde210f",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=G1 qualification-row and manifest counting, malformed-input refusal, read-only state, main flag gating, and the scripts/ vs platforms/codex/plugin/scripts/ mirror; evidence=fixture trace gives failures 1 (reviewer failed row skipped) and unqualified 1 (only the bad implementer manifest; good seat admitted), exit 0, and no state write, while non-array {} returns exit 2 without a zero failure line; both js hunks match and run() plus the g4 early return stay in place unless --qualified-file is set; conclusion=counts come from the files, removing the branch or reporting a fake zero fails the new tests, the mirror matches, and no existing gate is widened",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-hOXJgK",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "8b68ff899c29d275f133c185c5f6f92547c1f4477cfb76ccc78d4b1bb892fc8d",
+      "head_sha": "a74547c98d3da76d2c19c399462b96bedfde210f"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/convergence-readout.js",
+      "mode": "100644",
+      "before": "7b1b11964bdc75e849e051ad1940791ab5674171",
+      "after": "5594b6ddd200b07b5ed420d776ae4980cb442a0e"
+    }
+  ]
+}

@@ -18,7 +18,7 @@ const SAMPLE_PLAN = `# Coverage Plan
 <!-- phases:v1 -->
 | id | size | depends_on | acceptance_cmd | needs_look | title |
 | --- | --- | --- | --- | --- | --- |
-| P1 | S | - | node -e "process.exit(0)" | no | Phase One |
+| P1 | S | - | node -e "process.exit(0)" | no | [started] Phase One |
 | P2 | S | P1 | node -e "process.exit(0)" | no | Phase Two |
 | P3 | M | P2 | node -e "process.exit(0)" | yes | Phase Three |
 <!-- /phases -->
@@ -194,5 +194,89 @@ describe('plan-to-tasks --coverage', () => {
       ]);
       assert.equal(out.gaps, 0);
     });
+  });
+});
+
+
+describe('open on start', () => {
+  it('claims cancelled tasks without the flag but replaces a started cancelled task with the flag', () => {
+    const fx = setupFixture();
+    try {
+      fs.writeFileSync(fx.tasksFile, JSON.stringify(['cancelled', 'canceled', 'cancelled'].map((status, i) => ({
+        task_id: `task${i + 1}`, status, title: `Plan: ${fx.planRel} Phase: P${i + 1}`,
+      }))));
+      const log = path.join(fx.tmpDir, 'fleet.log');
+      fs.writeFileSync(fx.fakeFleet, `#!/usr/bin/env bash
+echo "$*" >> "${log}"
+case "$1" in
+  tasks) cat "${fx.tasksFile}" ;;
+  dispatch) echo '{"task_id":"T-999"}' ;;
+esac
+`, { mode: 0o755 });
+      const args = [PLAN_TO_TASKS, '--receipt', fx.receiptPath, '--repo', fx.repoDir, '--apply'];
+      const opts = { encoding: 'utf8', env: { ...process.env, PLAN_TO_TASKS_FLEET_BIN: fx.fakeFleet, PLAN_TO_TASKS_ASSIGNEE: 'test' } };
+      const existing = spawnSync(process.execPath, args.filter(arg => arg !== '--apply'), opts);
+      assert.equal(existing.status, 0, existing.stderr);
+      assert.equal(JSON.parse(existing.stdout).tasks.P1, 'task1');
+      assert.doesNotMatch(fs.readFileSync(log, 'utf8'), /^dispatch /m);
+      const started = spawnSync(process.execPath, [...args, '--open-on-start'], opts);
+      assert.equal(started.status, 0, started.stderr);
+      assert.equal(JSON.parse(started.stdout).tasks.P1, 'T-999');
+      assert.equal((fs.readFileSync(log, 'utf8').match(/^dispatch /gm) || []).length, 1);
+    } finally { fs.rmSync(fx.tmpDir, { recursive: true, force: true }); }
+  });
+  it('folds an unstarted phase without acceptance into its started host on apply', () => {
+    const fx = setupFixture();
+    try {
+      const plan = SAMPLE_PLAN.replace('| P1 | S | - | node -e "process.exit(0)" | no | [started] Phase One |',
+        '| P1 | S | - | - | no | Phase One |').replace('| P2 | S | P1 | node -e "process.exit(0)" | no | Phase Two |',
+        '| P2 | S | P1 | node -e "process.exit(0)" | no | [started] Phase Two |');
+      const planFile = path.join(fx.repoDir, fx.planRel);
+      fs.writeFileSync(planFile, plan);
+      spawnSync('git', ['add', fx.planRel], { cwd: fx.repoDir });
+      spawnSync('git', ['commit', '-m', 'fold fixture'], { cwd: fx.repoDir });
+      const receipt = JSON.parse(fs.readFileSync(fx.receiptPath));
+      receipt.commit = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: fx.repoDir, encoding: 'utf8' }).stdout.trim();
+      receipt.sha256 = crypto.createHash('sha256').update(plan).digest('hex');
+      fs.writeFileSync(fx.receiptPath, JSON.stringify(receipt));
+      fs.writeFileSync(fx.tasksFile, '[]');
+      const log = path.join(fx.tmpDir, 'fleet.log');
+      fs.writeFileSync(fx.fakeFleet, `#!/usr/bin/env bash
+echo "$*" >> "${log}"
+case "$1" in
+  tasks) cat "${fx.tasksFile}" ;;
+  dispatch) echo T-999 ;;
+esac
+`, { mode: 0o755 });
+      const res = spawnSync(process.execPath, [PLAN_TO_TASKS, '--receipt', fx.receiptPath, '--repo', fx.repoDir, '--open-on-start', '--apply'],
+        { encoding: 'utf8', env: { ...process.env, PLAN_TO_TASKS_FLEET_BIN: fx.fakeFleet, PLAN_TO_TASKS_ASSIGNEE: 'test' } });
+      assert.equal(res.status, 0, res.stderr);
+      assert.deepEqual(JSON.parse(res.stdout).tasks, { P2: 'T-999', P1: 'T-999' });
+      assert.match(fs.readFileSync(log, 'utf8'), /Includes: P1/);
+    } finally { fs.rmSync(fx.tmpDir, { recursive: true, force: true }); }
+  });
+  it('previews only started missing phases, counts unstarted open phases, and removal of the flag fails the safety assertion', () => {
+    const fx = setupFixture();
+    try {
+      fs.writeFileSync(fx.tasksFile, JSON.stringify([
+        { task_id: '01CHILD2000000000000000000', status: 'pending', title: `Plan: ${fx.planRel} Phase: P2` },
+        { task_id: '01CHILD3000000000000000000', status: 'cancelled', title: `Plan: ${fx.planRel} Phase: P3` },
+      ]));
+      const args = [PLAN_TO_TASKS, '--receipt', fx.receiptPath, '--repo', fx.repoDir];
+      const opts = { encoding: 'utf8', env: { ...process.env, PLAN_TO_TASKS_FLEET_BIN: fx.fakeFleet, PLAN_TO_TASKS_ASSIGNEE: 'test' } };
+      const preview = spawnSync(process.execPath, [...args, '--open-on-start'], opts);
+      assert.equal(preview.status, 0, preview.stderr);
+      const output = JSON.parse(preview.stdout);
+      assert.equal(output.dry_run, true);
+      assert.deepEqual(output.phases.map(p => [p.id, p.action]), [['P1', 'open'], ['P2', 'skip'], ['P3', 'skip']]);
+      const coverage = spawnSync(process.execPath, [...args, '--coverage'], opts);
+      assert.equal(coverage.status, 1);
+      const reading = JSON.parse(coverage.stdout);
+      assert.equal(reading.total, 3);
+      assert.equal(reading.unstarted_with_tasks, 1);
+      const withoutFlag = spawnSync(process.execPath, args, opts);
+      assert.notEqual(withoutFlag.status, 0, 'removing the flag must fail the no-write safety assertion');
+      assert.match(withoutFlag.stderr, /unexpected fleet call: lock acquire/);
+    } finally { fs.rmSync(fx.tmpDir, { recursive: true, force: true }); }
   });
 });

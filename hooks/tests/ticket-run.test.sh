@@ -59,6 +59,17 @@ case "$MODE" in
     git checkout -q develop
     printf '{"status":"committed","tip_verify":{"status":"pass","commit":"%s"},"commit":"%s"}\n' "$SHA" "$SHA"
     exit 0 ;;
+  committed_pretty)
+    # Real rail output: a pretty-printed (multi-line) result object after log lines.
+    cd "$TICKET_RUN_REPO" || exit 1
+    git checkout -q "$TICKET_RUN_BRANCH" 2>/dev/null
+    printf 'impl\n' > impl.txt
+    git add impl.txt
+    git commit -qm "impl: $TICKET_RUN_FLEET"
+    SHA="$(git rev-parse HEAD)"
+    printf 'dispatch-hetero: done {not json}\n'
+    printf '{\n  "status": "committed",\n  "tip_verify": { "status": "pass", "commit": "%s" },\n  "commit": "%s"\n}\n' "$SHA" "$SHA"
+    exit 0 ;;
   dirty)
     printf '{"status":"dirty","tip_verify":{"status":"pass"},"commit":null}\n'
     exit 1 ;;
@@ -372,6 +383,15 @@ assert_contains "$FAKE_ARGS" "$(printf -- '--root\n%s' "$WORK")" "suites get --r
 TESTS_LOG_PATH="$(step_field "$TICKET_OUT" tests log)"
 assert_file_exists "$TESTS_LOG_PATH" "tests step records its log"
 assert_contains "$(cat "$TESTS_LOG_PATH")" "feat/ticket" "tests log contains the branch checkout"
+
+# ---- 7b. a pretty-printed (multi-line) rail result is still read (01M9KVHA1C misread it as impl_failed) ----
+make_repo pretty_json
+printf 'committed_pretty\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+STATE="$TEST_TMP/state-pretty.json"
+run_ticket "$WORK" "$STATE"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "multi-line rail JSON is parsed, run merges"
 
 # ---- 8. --out already holds step 1 while step 2 (review) is still running ----
 make_repo mid_out

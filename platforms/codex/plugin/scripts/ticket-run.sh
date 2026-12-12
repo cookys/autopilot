@@ -220,24 +220,27 @@ IMPL_STDOUT="$(mktemp -t ticket-run-impl-XXXXXX.out)"
 timeout "$TIMEOUT_IMPL" bash "$HETERO_SCRIPT" "${impl_args[@]}" >"$IMPL_STDOUT" 2>"$IMPL_LOG"
 IMPL_RC=$?
 IMPL_ENDED="$(now_iso)"
-# The rail prints exactly one result JSON object on stdout; take the LAST line that parses.
+# The rail prints one result JSON object on stdout (possibly multi-line); take the LAST that parses.
 IMPL_JSON="$(node -e '
   const fs = require("fs");
   const lines = fs.readFileSync(process.argv[1], "utf8").split("\n");
+  // The object may be pretty-printed over several lines: grow each "{" line until it parses.
   for (let i = lines.length - 1; i >= 0; i--) {
-    const t = lines[i].trim();
-    if (!t.startsWith("{")) continue;
-    try { const j = JSON.parse(t); if (j && typeof j === "object" && "status" in j) { process.stdout.write(t); process.exit(0); } } catch {}
+    if (!lines[i].trim().startsWith("{")) continue;
+    for (let k = i; k < lines.length; k++) {
+      try { const j = JSON.parse(lines.slice(i, k + 1).join("\n")); if (j && typeof j === "object" && "status" in j) { process.stdout.write(JSON.stringify(j)); process.exit(0); } break; } catch {}
+    }
   }
   process.exit(1);
 ' "$IMPL_STDOUT" 2>/dev/null)" || IMPL_JSON=""
 { printf '\n--- stdout ---\n'; cat "$IMPL_STDOUT"; } >>"$IMPL_LOG" 2>/dev/null || true
 
-IMPL_STATUS="" ; TIP_VERIFY="" ; COMMIT=""
+IMPL_STATUS="" ; TIP_VERIFY="" ; COMMIT="" ; WORKTREE=""
 if [ -n "$IMPL_JSON" ]; then
   IMPL_STATUS="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(String(j.status??""))}catch{process.stdout.write("")}' "$IMPL_JSON")"
   TIP_VERIFY="$(node -e 'try{const j=JSON.parse(process.argv[1]);const t=j.tip_verify;process.stdout.write(typeof t==="object"&&t?String(t.status??""):"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
   COMMIT="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.commit==="string"?j.commit:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
+  WORKTREE="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.worktree==="string"?j.worktree:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
 fi
 
 # ok only when the semantic gate passes. rc=0 with a failed gate is impl_failed, never ok.
@@ -255,9 +258,9 @@ if [ "$IMPL_RC" -ne 0 ] || [ "$IMPL_STATUS" != "committed" ] || [ "$TIP_VERIFY" 
   record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"
   record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
   finish "impl_failed" 1 "$(node -e '
-    const [rc,status,tipVerify] = process.argv.slice(1);
-    process.stdout.write(JSON.stringify({detail:{impl_rc:Number(rc),impl_status:status||null,tip_verify:tipVerify||null}}));
-  ' "$IMPL_RC" "$IMPL_STATUS" "$TIP_VERIFY")"
+    const [rc,status,tipVerify,commit,worktree] = process.argv.slice(1);
+    process.stdout.write(JSON.stringify({detail:{impl_rc:Number(rc),impl_status:status||null,tip_verify:tipVerify||null,commit:commit||null,worktree:worktree||null}}));
+  ' "$IMPL_RC" "$IMPL_STATUS" "$TIP_VERIFY" "$COMMIT" "$WORKTREE")"
 fi
 
 # ---- step 2: review the branch tip ----
@@ -305,10 +308,12 @@ REVIEW_ENDED="$(now_iso)"
 REVIEW_JSON="$(node -e '
   const fs = require("fs");
   const lines = fs.readFileSync(process.argv[1], "utf8").split("\n");
+  // The object may be pretty-printed over several lines: grow each "{" line until it parses.
   for (let i = lines.length - 1; i >= 0; i--) {
-    const t = lines[i].trim();
-    if (!t.startsWith("{")) continue;
-    try { const j = JSON.parse(t); if (j && typeof j === "object" && "verdict" in j) { process.stdout.write(t); process.exit(0); } } catch {}
+    if (!lines[i].trim().startsWith("{")) continue;
+    for (let k = i; k < lines.length; k++) {
+      try { const j = JSON.parse(lines.slice(i, k + 1).join("\n")); if (j && typeof j === "object" && "verdict" in j) { process.stdout.write(JSON.stringify(j)); process.exit(0); } break; } catch {}
+    }
   }
   process.exit(1);
 ' "$REVIEW_STDOUT" 2>/dev/null)" || REVIEW_JSON=""

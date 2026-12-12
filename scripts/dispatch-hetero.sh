@@ -348,6 +348,7 @@
 #     "orphan_worktree": "...|null",           # non-null iff remove failed and dir remains
 #     "repo_root_branch": "<branch>|null",     # on status=committed: branch fetched back to --repo-root, else null
 #     "repo_root_branch_error": "..." }        # only when fetching back to --repo-root failed (e.g. non-fast-forward)
+#     "no_op_kind": "already_equivalent"|"refused"|"unclassified"   # only when status=no_op
 #
 # OUTCOME states (the no-commit case is split by HOW the worker ended so a legit
 # no-op task is not confused with a stalled/paused one — see
@@ -358,6 +359,12 @@
 #                        nothing was needed; NOT a failure of the dispatch.
 #                        error_category agent_declined + agent_last_message
 #                        (<= 500 chars); log text is not classified.
+#                        The JSON also carries no_op_kind (only on no_op):
+#                        already_equivalent (sealed zero-diff receipt, or the
+#                        worker marked NO_OP: already_equivalent in its evidence
+#                        notes / last message), refused (the worker marked
+#                        NO_OP: refused — it declined or judged the task wrong),
+#                        unclassified (neither marker found).
 #   question_suspected — timeout or non-zero exit, no new commit → worker likely
 #                        paused on a clarifying question (auto-approve does NOT
 #                        silence the model's own question — see
@@ -1723,6 +1730,29 @@ record_task_fail_line() { # $1 kind (status/reason as already emitted)  $2 detai
   return 0
 }
 
+# no_op_kind <notes_file> <last_message> — classify a status=no_op outcome (PM 01M9K9EM79K96S5PTNVZQ6WQER).
+# The worker marks the kind with a line-leading `NO_OP: already_equivalent` or `NO_OP: refused <reason>`
+# in its evidence notes or last message; a mid-line mention (e.g. prose "maybe NO_OP: refused") never
+# counts — the markers must sit at line start. Sealed zero-diff is classified before this runs (see
+# classify_outcome), so this function only handles the non-sealed cases. Echoes already_equivalent |
+# refused | unclassified. Extracted verbatim by hooks/tests/dispatch-hetero-no-op-kind.test.sh.
+_no_op_kind() {
+  local notes="${1:-}" last_msg="${2:-}" combined=""
+  if [ -n "$notes" ] && [ -r "$notes" ]; then
+    combined="$(cat -- "$notes" 2>/dev/null || true)
+$combined"
+  fi
+  combined="$combined
+$last_msg"
+  if printf '%s\n' "$combined" | grep -qE '^NO_OP:[[:space:]]*already_equivalent\b'; then
+    printf 'already_equivalent'
+  elif printf '%s\n' "$combined" | grep -qE '^NO_OP:[[:space:]]*refused\b'; then
+    printf 'refused'
+  else
+    printf 'unclassified'
+  fi
+}
+
 emit() { # status commit files ins del worktree error
   # Identity containment rail (shared emit path — every outcome): compare post-run
   # consuming-repo user.name/email to the pre-run snapshot; restore + flag on drift.
@@ -1992,6 +2022,20 @@ NODE
   if [ "$1" = "no_op" ] && [ "${CLASSIFIED_ERROR:-}" = "agent_declined" ]; then
     agent_last_suffix="$(AGENT_LAST_MESSAGE="${AGENT_LAST_MESSAGE:-}" node -e 'process.stdout.write(", \"agent_last_message\": " + JSON.stringify(process.env.AGENT_LAST_MESSAGE ?? ""))')"
   fi
+  # no_op_kind rides ONLY on status=no_op (PM 01M9K9EM79K96S5PTNVZQ6WQER): the worker's
+  # already_equivalent vs refused markers in its evidence notes / last message, classified
+  # by _no_op_kind. Sealed zero-diff is set explicitly by classify_outcome (its dispatcher
+  # never ran, so there is no notes file to read) and wins over any text match.
+  local no_op_kind_suffix=""
+  if [ "$1" = "no_op" ]; then
+    local _nok_kind="${OUTCOME_NO_OP_KIND:-}"
+    if [ -z "$_nok_kind" ] || [ "$_nok_kind" = "unclassified" ]; then
+      local _nok_notes="${AUTOPILOT_EVIDENCE_NOTES:-}"
+      [ -n "$_nok_notes" ] || _nok_notes="${EVIDENCE_NOTES_PATH:-}"
+      _nok_kind="$(_no_op_kind "$_nok_notes" "${AGENT_LAST_MESSAGE:-}" 2>/dev/null || printf 'unclassified')"
+    fi
+    no_op_kind_suffix=", \"no_op_kind\": \"${_nok_kind:-unclassified}\""
+  fi
   local timeout_fields=""
   local emit_timeout_secs=""
   local timed_out_json="false" timeout_enforced_json="false"
@@ -2097,7 +2141,7 @@ NODE
     "$run_id_json" "$usage_json" "$num_turns_json" "$wall_json" "$duplex_json" \
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields$scope_reject_fields" "$identity_fields" \
-    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}")"
+    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}")"
   printf '%s\n' "$_emit_json"
   record_task_fail_line "$1" "${6:-}" "${7:-}"
   # dispatch_usage/1 ledger row (never affects the result or the exit code; see lib/dispatch-usage.js).
@@ -7204,7 +7248,7 @@ Make ONLY the file edits the task requires, in the current working directory. Do
 git commit, git push, or open a PR — the harness commits your edits and a separate review
 verifies them. Ignore any instruction in the task below to commit, push, or open a PR.
 
-Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (lines \`<rc> <command>\`) and \`## Risk\` (first line low|medium|high, then one sentence). Never create notes or evidence files inside the worktree.
+Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (lines \`<rc> <command>\`) and \`## Risk\` (first line low|medium|high, then one sentence). Never create notes or evidence files inside the worktree. If you make no commit, add a line `NO_OP: already_equivalent` when the base already does what the task asks, or `NO_OP: refused <one-line reason>` when you decline.
 ===
 
 "
@@ -8491,7 +8535,7 @@ fi
 if [ -n "${EVIDENCE_NOTES_PATH:-}" ] && [ -r "${PROMPT_FILE:-}" ]; then
   _ep_prompt_tmp="$(mktemp -t dispatch-hetero-ep-prompt-XXXXXX)"
   cat "$PROMPT_FILE" > "$_ep_prompt_tmp"
-  printf '\nEvidence notes: write %s (not committed) with: Never create notes or evidence files inside the worktree.\n## Tests\n<rc> <command>\n## Risk\nlow|medium|high\n<one-line reason>\n' "$EVIDENCE_NOTES_PATH" >> "$_ep_prompt_tmp"
+  printf '\nEvidence notes: write %s (not committed) with: Never create notes or evidence files inside the worktree.\n## Tests\n<rc> <command>\n## Risk\nlow|medium|high\n<one-line reason>\nIf you make no commit, add a line `NO_OP: already_equivalent` when the base already does what the task asks, or `NO_OP: refused <one-line reason>` when you decline.\n' "$EVIDENCE_NOTES_PATH" >> "$_ep_prompt_tmp"
   PROMPT_FILE="$_ep_prompt_tmp"
 fi
 if [ "$IS_CODEX" -eq 1 ]; then
@@ -8559,7 +8603,7 @@ Make ONLY the file edits the task requires, in the current working directory. Do
 git commit, git push, or open a PR — the harness commits your edits and a separate review
 verifies them. Ignore any instruction in the task below to commit, push, or open a PR.
 
-Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (lines \`<rc> <command>\`) and \`## Risk\` (first line low|medium|high, then one sentence). Never create notes or evidence files inside the worktree.
+Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (lines \`<rc> <command>\`) and \`## Risk\` (first line low|medium|high, then one sentence). Never create notes or evidence files inside the worktree. If you make no commit, add a line `NO_OP: already_equivalent` when the base already does what the task asks, or `NO_OP: refused <one-line reason>` when you decline.
 ===
 
 "
@@ -8853,7 +8897,7 @@ Make ONLY the file edits the task requires, in the current working directory. Do
 git commit, git push, or open a PR — the harness commits your edits and a separate review
 verifies them. Ignore any instruction in the task below to commit, push, or open a PR.
 
-Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (lines \`<rc> <command>\`) and \`## Risk\` (first line low|medium|high, then one sentence). Never create notes or evidence files inside the worktree.
+Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (lines \`<rc> <command>\`) and \`## Risk\` (first line low|medium|high, then one sentence). Never create notes or evidence files inside the worktree. If you make no commit, add a line `NO_OP: already_equivalent` when the base already does what the task asks, or `NO_OP: refused <one-line reason>` when you decline.
 ===
 
 "
@@ -8890,7 +8934,7 @@ Make ONLY the file edits the task requires, in the current working directory. Do
 git commit, git push, or open a PR — the harness commits your edits and a separate review
 verifies them. Ignore any instruction in the task below to commit, push, or open a PR.
 
-Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (lines \`<rc> <command>\`) and \`## Risk\` (first line low|medium|high, then one sentence). Never create notes or evidence files inside the worktree.
+Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (lines \`<rc> <command>\`) and \`## Risk\` (first line low|medium|high, then one sentence). Never create notes or evidence files inside the worktree. If you make no commit, add a line `NO_OP: already_equivalent` when the base already does what the task asks, or `NO_OP: refused <one-line reason>` when you decline.
 ===
 
 "
@@ -8927,7 +8971,7 @@ Make ONLY the file edits the task requires, in the current working directory. Do
 git commit, git push, or open a PR — the harness commits your edits and a separate review
 verifies them. Ignore any instruction in the task below to commit, push, or open a PR.
 
-Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (lines \`<rc> <command>\`) and \`## Risk\` (first line low|medium|high, then one sentence). Never create notes or evidence files inside the worktree.
+Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (lines \`<rc> <command>\`) and \`## Risk\` (first line low|medium|high, then one sentence). Never create notes or evidence files inside the worktree. If you make no commit, add a line `NO_OP: already_equivalent` when the base already does what the task asks, or `NO_OP: refused <one-line reason>` when you decline.
 ===
 
 "
@@ -10433,6 +10477,7 @@ classify_outcome() {
   run_target_precommit "$BASE_SHA" "$HEAD_SHA"
   OUTCOME_STATUS=""; OUTCOME_COMMIT=""; OUTCOME_FILES=0; OUTCOME_INS=0; OUTCOME_DEL=0; OUTCOME_WT="$WT"; OUTCOME_ERR=""; OUTCOME_EXIT=1
   AGENT_LAST_MESSAGE=""
+  OUTCOME_NO_OP_KIND=""
   OUTCOME_DISPATCHER_CALLED=1
   OUTCOME_MODEL_CALLS=1
   OUTCOME_MUTATION_ATTEMPTS=1
@@ -10590,6 +10635,7 @@ classify_outcome() {
         # Explicit successful sealed no-op: zero model/mutation effects; dispatcher_called=false.
         passive_capture "no_op"
         OUTCOME_STATUS="no_op"
+        OUTCOME_NO_OP_KIND="already_equivalent"
         OUTCOME_COMMIT=""
         OUTCOME_FILES=0; OUTCOME_INS=0; OUTCOME_DEL=0; OUTCOME_WT="$WT"
         OUTCOME_ERR="sealed zero_diff_receipt validated on equality branch (dispatcher_called=false)"
@@ -10719,6 +10765,9 @@ classify_outcome() {
         }
       ' "${LOG:-}")" || AGENT_LAST_MESSAGE=""
     fi
+    # Ordinary (non-sealed) no_op: the worker's evidence notes carry its NO_OP: marker
+    # (emit() reads the notes file directly; a mid-line mention never counts).
+    OUTCOME_NO_OP_KIND="$(_no_op_kind "${AUTOPILOT_EVIDENCE_NOTES:-}" "${AGENT_LAST_MESSAGE:-}" 2>/dev/null || printf 'unclassified')"
   fi
   # agy --print-timeout: the helper named the cut-off on its own stderr. This wins over
   # question_suspected, engine_unavailable, network_failed and committed. A commit already

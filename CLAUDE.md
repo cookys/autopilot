@@ -16,19 +16,17 @@ This repo is yours and you are its long-term maintainer. When you see something 
 Work stops only at acceptance (global "Done = used"; when to stop midway: global "Decide reversible"). Acceptance also requires the change to be merged, live pinned to that SHA, and evidence of real use. For a gate-type change, perform one reverse probe on live: deliberately violate the gate and confirm it blocks the violation.
 
 ## How we work
-- 工作狀態只記在 fleet task。開工、卡住、改期、交件都寫回單上，不用聊天代替。
-- 可開工的同時開工。實作交便宜席（sonnet、codex terra、grok；機械單交 kimi），每條用一個 worktree。本席判斷、審查和整合；做完立刻審。
-- XS 修正（單檔、約 20 行內、含測試）由本席直接改並在 fleet 單記一行，不派外部引擎；同一件事失敗兩次就換方法或換引擎。
-- 隨時至少保留兩件可以直接開工的工作。手上這件卡住或做完時，下一件要已經準備好（預檢已通過）。
-- 要 go 的時候，同一時間把下一件準備好，不要空等。內部換版的 go 跟 PM 要，先跑 canary，再全面換。
-- 卡住時只回報一次，附上建議，回報對象是 PM 或你的 lead。在等別人時，寫上帶型別的 waiting_on（等哪張單、哪張卡、哪個人的哪則訊息）。
-- 能加速的實作、製表、回讀、審查前整理，一律派本機模型；主線只寫 brief、判結果、合併。
-- 不輪詢。等待只用 fleet watch、背景執行的完成通知，或單上帶型別的等待；不用 session 排程、sleep 迴圈、反覆讀同一個狀態，也不開子代理去等。派出去的子代理也照這條，寫進 brief。
-- 一件可以獨立驗收的交付物開一張單。回覆、轉交、查數、席位操作不開單；沒做完的沿用原單號；取消前，每一項未交付的內容都要有承接的單號。
+- 工作狀態只記在 fleet task：開工、卡住、改期、交件都寫回單上。
+- 可開工的同時開工。實作、製表、回讀、審查前整理派本機模型，每條一個 worktree；主線只寫 brief、判結果、合併，做完立刻審。
+- XS 修正（單檔約 20 行內含測試）本席直接改、單上記一行；同一件事失敗兩次換方法或引擎。
+- 隨時保留兩件預檢已過、可直接開工的工作；等 go 時不空等。內部換版的 go 跟 PM 要，先 canary 再全面換。
+- 卡住只向 PM 或 lead 回報一次，附建議；等別人時寫帶型別的 waiting_on。
+- 不輪詢：等待只用 fleet watch、背景完成通知或單上帶型別的等待；不用 session 排程、sleep 迴圈、反覆讀同一狀態，不開子代理去等。子代理照這條，寫進 brief。
+- 一件可獨立驗收的交付物一張單；回覆、轉交、查數、席位操作不開單；沒做完沿用原單號；取消前每項未交付內容要有承接單號。
 - 單狀態、未結單處置、禁止事項、開單查同題、KR：見 [`docs/dev/how-we-work.md`](docs/dev/how-we-work.md)。
 
 ## Worktree and branch hygiene
-- **先確認分支再動手**：每次開始編輯前，以及恢復 session 或切換情境之後，先跑 `git status` 和 `git branch --show-current`，確認自己在對的分支和對的 worktree。
+- **先確認分支再動手**：編輯前、恢復 session 或換情境後，先跑 `git status` 與 `git branch --show-current`。
 - **一件工作一條分支一個 worktree**：分支命名用 `feat/<slug>` 或 `fix/<slug>`，從最新的 develop（或本 repo 的主幹）開出來。hetero worktree 放在 `<repo>/.claude/worktrees/`，由 repo 的 hetero rail script 建立、由 `scripts/reap-dispatch-worktrees.sh` 清理。主 checkout 只用來整合，不在上面直接開發。同時只留 1～2 個，換單用 `git switch` 重用。
 - **平行 worktree 不共用相依目錄**：每個 worktree 各有自己的 node_modules、venv、build 輸出，不用 symlink。
 - **commit 要帶 trailer**：每個 commit 都加上 `Fleet-Task: <26 碼單號>`。不在 develop 或 main 上直接 commit 功能改動。

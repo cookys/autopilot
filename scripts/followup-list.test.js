@@ -171,3 +171,57 @@ test('zero-timestamp-as-epoch: created_at_ms 0 is not 1970 and does not sort fir
   ]);
   assert.deepStrictEqual(rows.map((r) => r.id), ['NEW', 'OLD']);
 });
+
+test('subagent rows: open, assignee is this seat, [子代理] title, empty origin/priority — listed', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ful-sub-'));
+  const tasks = [
+    { task_id: 'SUB1', state: 'running', assignee: 'tw/a-1d6fdadb/member', title: '[子代理] 查 X' },
+    { task_id: 'NO', state: 'running', origin: 'dispatch', priority: 'P2', title: '別人的' },
+  ];
+  const bin = writeFleet(dir, JSON.stringify(tasks));
+  const r = run(dir, bin, [], { FOLLOWUP_LIST_SEAT: 'tw/a-1d6fdadb/member' });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const lines = r.stdout.trim().split('\n');
+  assert.strictEqual(lines[0], 'SUB1 running [子代理] 查 X');
+  assert.strictEqual(lines[1], '其餘 0 張');
+  assert.ok(!r.stdout.includes('NO'));
+  assert.ok(!r.stdout.includes('別人的'));
+});
+
+test('subagent rows: open, assignee is another seat, [子代理] title — not listed', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ful-sub-'));
+  const tasks = [
+    { task_id: 'SUB2', state: 'running', assignee: 'tw/a-99999999/member', title: '[子代理] 查 Y' },
+  ];
+  const bin = writeFleet(dir, JSON.stringify(tasks));
+  const r = run(dir, bin, [], { FOLLOWUP_LIST_SEAT: 'tw/a-1d6fdadb/member' });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(r.stdout.trim(), '其餘 0 張');
+});
+
+test('subagent rows: done, assignee is this seat, [子代理] title — not listed', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ful-sub-'));
+  const tasks = [
+    { task_id: 'SUB3', state: 'done', assignee: 'tw/a-1d6fdadb/member', title: '[子代理] 查 Z' },
+  ];
+  const bin = writeFleet(dir, JSON.stringify(tasks));
+  const r = run(dir, bin, [], { FOLLOWUP_LIST_SEAT: 'tw/a-1d6fdadb/member' });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(r.stdout.trim(), '其餘 0 張');
+});
+
+test('subagent rows: @-suffix stripped on both sides; two-segment courier/member matches the seat', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ful-sub-'));
+  const tasks = [
+    { task_id: 'SUBA', state: 'running', assignee: 'tw/a-1d6fdadb/member@sess-1', title: '[子代理] 甲' },
+    { task_id: 'SUBB', state: 'open', assignee: 'a-1d6fdadb/member', title: '[子代理] 乙' },
+    { task_id: 'SUBC', state: 'open', assignee: 'a-1d6fdadb', title: '[子代理] 丙' },
+  ];
+  const bin = writeFleet(dir, JSON.stringify(tasks));
+  const r = run(dir, bin, [], { FOLLOWUP_LIST_SEAT: 'tw/a-1d6fdadb/member@sess-1' });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const lines = r.stdout.trim().split('\n');
+  assert.deepStrictEqual(lines.slice(0, 2).map((l) => l.split(' ')[0]), ['SUBA', 'SUBB']);
+  assert.strictEqual(lines[2], '其餘 0 張');
+  assert.ok(!r.stdout.includes('SUBC'));
+});

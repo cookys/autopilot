@@ -1058,6 +1058,7 @@ MANIFEST_PID_RECORDED=""
 MANIFEST_ENDED_AT=""
 MANIFEST_ENDED_EPOCH=""
 MANIFEST_FINAL_STATUS=""
+MANIFEST_RESULT_USAGE_JSON=""   # the run's usage object (one line, or null) — stamped by manifest_stamp_usage after emit parses it; null before any usage is known
 OUTCOME_ORPHAN=""     # non-empty path when worktree remove failed and dir remains
 WT_LOCK_FD=""         # dedicated fd holding exclusive lifetime flock on the worktree lock
 WT_BUDGET_LOCK_FD=""  # common-dir creation transaction lock (managed lineage only)
@@ -1555,6 +1556,109 @@ process.exit(2);
 ' "$1"
 }
 
+# emit_result_usage_json [status] — the usage object of the result JSON, as one compact
+# line: `null` or a single-line JSON object. emit() prints it verbatim as the result's
+# "usage"; manifest_stamp_usage stamps the same object into the manifest sidecar. Both
+# read the HARNESS-owned channels only (agy's validated native envelope, the cc-shim
+# envelope file, dispatch-status.js --usage-only over the declared log format) — never
+# worker self-report. The AGENT_EXIT==0 gate and the single-line-object shape check are
+# emit()'s contract; the status argument lets the manifest stamp skip the parse on the
+# fail-soft early-result paths (precondition/capability/engine_unavailable), where no
+# worker ran and the result JSON already carries "usage": null. Any failure ⇒ null.
+emit_result_usage_json() {
+  local usage_json="null"
+  case "${1:-}" in
+    precondition_failed|capability_refused|engine_unavailable|resource_budget_exhausted) return 0 ;;
+  esac
+  if [ "${AGENT_EXIT:-1}" -eq 0 ] && [ -n "${LOG:-}" ] && [ -r "${LOG:-/nonexistent}" ] \
+     && [ -r "$SELF_DIR/dispatch-status.js" ] && command -v node >/dev/null 2>&1; then
+    if [ "${IS_CODEX:-0}" -eq 0 ] && [ "${IS_GROK:-0}" -eq 0 ] \
+       && [ "${IS_CCSHIM:-0}" -eq 0 ] && [ "${IS_PI:-0}" -eq 0 ] \
+       && [ "${IS_CURSOR:-0}" -eq 0 ] \
+       && [ "${IS_OPENCODE:-0}" -eq 0 ] && [ "${IS_KIMI:-0}" -eq 0 ] && [ "${IS_QODER:-0}" -eq 0 ] && [ "${IS_CNATIVE:-0}" -eq 0 ]; then
+      usage_json="${AGY_USAGE_JSON:-null}"
+    elif [ "${IS_CCSHIM:-0}" -eq 1 ]; then
+      local _ccs_out
+      _ccs_out="$(node - "${CCSHIM_ENVELOPE:-}" <<'NODE'
+const fs = require('fs');
+const p = process.argv[2];
+let raw;
+try { raw = fs.readFileSync(p, 'utf8'); } catch { console.log('null\nnull'); process.exit(0); }
+let doc;
+try { doc = JSON.parse(raw); } catch { console.log('null\nnull'); process.exit(0); }
+if (!doc || typeof doc !== 'object' || Array.isArray(doc) || doc.type !== 'result') {
+  console.log('null\nnull'); process.exit(0);
+}
+const u = doc.usage;
+if (!u || typeof u !== 'object' || Array.isArray(u)) { console.log('null\nnull'); process.exit(0); }
+const keys = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'];
+const pick = (k, miss) => (Number.isInteger(u[k]) && u[k] >= 0 ? u[k] : miss);
+const zero = {}; const raw0 = {};
+for (const k of keys) { zero[k] = pick(k, 0); raw0[k] = pick(k, null); }
+console.log(JSON.stringify(zero));
+console.log(JSON.stringify(raw0));
+NODE
+)" || _ccs_out="null"
+      usage_json="$(printf '%s\n' "$_ccs_out" | sed -n 1p)"
+    else
+      local log_format="plain"
+      [ "${IS_CODEX:-0}" -eq 1 ] && log_format="codex-chrome"
+      [ "${IS_GROK:-0}" -eq 1 ] && log_format="jsonl"
+      [ "${IS_PI:-0}" -eq 1 ] && log_format="pi-rpc"
+      usage_json="$(node "$SELF_DIR/dispatch-status.js" --log "$LOG" --format "$log_format" --usage-only 2>/dev/null)" || usage_json="null"
+    fi
+    case "$usage_json" in
+      '{'*'}') ;;   # single-line JSON object — accepted
+      *) usage_json="null" ;;
+    esac
+  fi
+  printf '%s\n' "$usage_json"
+}
+
+# emit_result_ledger_usage_json — cc-shim only: line 2 of the envelope reader, the
+# ledger usage with missing keys null (unknown is null, never guessed). "" elsewhere;
+# the caller's ${var:+...} keeps the dispatch-usage.js writer's contract unchanged.
+emit_result_ledger_usage_json() {
+  [ "${IS_CCSHIM:-0}" -eq 1 ] || return 0
+  local _ccs_out
+  _ccs_out="$(node - "${CCSHIM_ENVELOPE:-}" <<'NODE'
+const fs = require('fs');
+const p = process.argv[2];
+let raw;
+try { raw = fs.readFileSync(p, 'utf8'); } catch { console.log('null\nnull'); process.exit(0); }
+let doc;
+try { doc = JSON.parse(raw); } catch { console.log('null\nnull'); process.exit(0); }
+if (!doc || typeof doc !== 'object' || Array.isArray(doc) || doc.type !== 'result') {
+  console.log('null\nnull'); process.exit(0);
+}
+const u = doc.usage;
+if (!u || typeof u !== 'object' || Array.isArray(u)) { console.log('null\nnull'); process.exit(0); }
+const keys = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'];
+const pick = (k, miss) => (Number.isInteger(u[k]) && u[k] >= 0 ? u[k] : miss);
+const zero = {}; const raw0 = {};
+for (const k of keys) { zero[k] = pick(k, 0); raw0[k] = pick(k, null); }
+console.log(JSON.stringify(zero));
+console.log(JSON.stringify(raw0));
+NODE
+)" || _ccs_out="null"
+  printf '%s\n' "$_ccs_out" | sed -n 2p
+}
+
+# manifest_stamp_usage <status> — record the run's token usage on the manifest sidecar
+# (the "usage" key: the SAME object the result JSON carries, null before any usage is
+# known). classify_outcome's manifest_finalize stamps final_status BEFORE emit() parses
+# usage, so this second write (write_manifest, idempotent) is what lands the numbers;
+# both paths call it right after emit: inline (parent shell) and the detached child.
+# Best-effort like every manifest write — a failure never changes the result or exit.
+manifest_stamp_usage() {
+  [ "${AUTOPILOT_DISPATCH_MANIFEST:-1}" = "0" ] && return 0
+  [ -n "${DISPATCH_RUN_ID:-}" ] || return 0
+  local usage_json; usage_json="$(emit_result_usage_json "${1:-}")" || usage_json="null"
+  MANIFEST_RESULT_USAGE_JSON="$usage_json"
+  write_manifest
+  return 0
+}
+
 emit() { # status commit files ins del worktree error
   # Identity containment rail (shared emit path — every outcome): compare post-run
   # consuming-repo user.name/email to the pre-run snapshot; restore + flag on drift.
@@ -1647,74 +1751,21 @@ emit() { # status commit files ins del worktree error
   # `null`, never fails) — NOT worker self-report. Any parse/node failure ⇒ null.
   local run_id_json="null"
   [ -n "${DISPATCH_RUN_ID:-}" ] && run_id_json="\"$(_flat_json_escape "$DISPATCH_RUN_ID")\""
-  local usage_json="null" ledger_usage_json="" num_turns_json="null"
-  if [ "${AGENT_EXIT:-1}" -eq 0 ] && [ -n "${LOG:-}" ] && [ -r "${LOG:-/nonexistent}" ] \
-     && [ -r "$SELF_DIR/dispatch-status.js" ] && command -v node >/dev/null 2>&1; then
-    # Format is DECLARED by runner (this script knows its own invocation flags: codex =
-    # chrome text, grok = --output-format json, agy = response-only plain log with a
-    # separately validated native envelope, cc-shim = plain) — never content-
-    # sniffed, so a worker printing JSON/fake-chrome cannot self-report telemetry.
-    # AGENT_EXIT==0 gate: on a clean exit the harness footer always owns the log tail,
-    # so the parser's tail-anchored token read cannot be spoofed; on an abnormal exit
-    # the tail is worker-controlled → usage stays null (honest, not fabricated).
-    if [ "${IS_CODEX:-0}" -eq 0 ] && [ "${IS_GROK:-0}" -eq 0 ] \
-       && [ "${IS_CCSHIM:-0}" -eq 0 ] && [ "${IS_PI:-0}" -eq 0 ] \
-       && [ "${IS_CURSOR:-0}" -eq 0 ] \
-       && [ "${IS_OPENCODE:-0}" -eq 0 ] && [ "${IS_KIMI:-0}" -eq 0 ] && [ "${IS_QODER:-0}" -eq 0 ] && [ "${IS_CNATIVE:-0}" -eq 0 ]; then
-      usage_json="${AGY_USAGE_JSON:-null}"
-    elif [ "${IS_CCSHIM:-0}" -eq 1 ]; then
-      # cc-shim: $LOG is plain text with no token counts. $CCSHIM_ENVELOPE is the
-      # harness-written envelope — the claude CLI's `--output-format json` stdout
-      # captured by THIS script, unreachable from the worker — so its `usage` is the
-      # CLI's own count, not worker self-report. Only ONE JSON object with
-      # type=="result" and an object `usage` yields a value (four keys, each a
-      # non-negative integer, 0 when missing or non-integer); no file, bad JSON, a
-      # second document, a wrong type or a missing usage object all keep it null.
-      # Two lines: (1) the result-JSON usage (missing keys 0, unchanged contract), (2) the ledger usage
-      # (missing keys null: unknown is null, never guessed), handed to the writer via --usage-json.
-      local _ccs_out
-      _ccs_out="$(node - "${CCSHIM_ENVELOPE:-}" <<'NODE'
-const fs = require('fs');
-const p = process.argv[2];
-let raw;
-try { raw = fs.readFileSync(p, 'utf8'); } catch { console.log('null\nnull'); process.exit(0); }
-let doc;
-try { doc = JSON.parse(raw); } catch { console.log('null\nnull'); process.exit(0); }
-if (!doc || typeof doc !== 'object' || Array.isArray(doc) || doc.type !== 'result') {
-  console.log('null\nnull'); process.exit(0);
-}
-const u = doc.usage;
-if (!u || typeof u !== 'object' || Array.isArray(u)) { console.log('null\nnull'); process.exit(0); }
-const keys = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'];
-const pick = (k, miss) => (Number.isInteger(u[k]) && u[k] >= 0 ? u[k] : miss);
-const zero = {}; const raw0 = {};
-for (const k of keys) { zero[k] = pick(k, 0); raw0[k] = pick(k, null); }
-console.log(JSON.stringify(zero));
-console.log(JSON.stringify(raw0));
-NODE
-)" || _ccs_out="null"
-      usage_json="$(printf '%s\n' "$_ccs_out" | sed -n 1p)"
-      ledger_usage_json="$(printf '%s\n' "$_ccs_out" | sed -n 2p)"
-    else
-      local log_format="plain"
-      [ "${IS_CODEX:-0}" -eq 1 ] && log_format="codex-chrome"
-      [ "${IS_GROK:-0}" -eq 1 ] && log_format="jsonl"
-      [ "${IS_PI:-0}" -eq 1 ] && log_format="pi-rpc"
-      usage_json="$(node "$SELF_DIR/dispatch-status.js" --log "$LOG" --format "$log_format" --usage-only 2>/dev/null)" || usage_json="null"
-    fi
-    case "$usage_json" in
-      '{'*'}') ;;   # single-line JSON object — accepted
-      *) usage_json="null"; ledger_usage_json="" ;;
-    esac
-    # num_turns for the two `claude -p --output-format json` runners (cc-shim,
-    # claude-native): the CLI's own count, read from the HARNESS-owned envelope
-    # $CCSHIM_ENVELOPE — same trust boundary as the cc-shim usage read above
-    # (captured by this script, unreachable from the worker). Missing file, bad
-    # JSON, a non-result document or a non-integer num_turns all keep it null.
-    # claude-native's usage stays on its plain-log channel above; only num_turns
-    # comes from the envelope here.
-    if [ "${IS_CCSHIM:-0}" -eq 1 ] || [ "${IS_CNATIVE:-0}" -eq 1 ]; then
-      num_turns_json="$(node - "${CCSHIM_ENVELOPE:-}" <<'NODE'
+  local usage_json ledger_usage_json="" num_turns_json="null"
+  # Same parse manifest_stamp_usage stamps into the manifest — one implementation
+  # (emit_result_usage_json), so the result JSON and the manifest sidecar can never
+  # disagree about this run's token usage.
+  usage_json="$(emit_result_usage_json "$1")"
+  ledger_usage_json="$(emit_result_ledger_usage_json)"
+  # num_turns for the two `claude -p --output-format json` runners (cc-shim,
+  # claude-native): the CLI's own count, read from the HARNESS-owned envelope
+  # $CCSHIM_ENVELOPE — same trust boundary as the cc-shim usage read above
+  # (captured by this script, unreachable from the worker). Missing file, bad
+  # JSON, a non-result document or a non-integer num_turns all keep it null.
+  # claude-native's usage stays on its plain-log channel above; only num_turns
+  # comes from the envelope here.
+  if [ "${IS_CCSHIM:-0}" -eq 1 ] || [ "${IS_CNATIVE:-0}" -eq 1 ]; then
+    num_turns_json="$(node - "${CCSHIM_ENVELOPE:-}" <<'NODE'
 const fs = require('fs');
 const p = process.argv[2];
 let doc;
@@ -1723,11 +1774,10 @@ if (!doc || typeof doc !== 'object' || Array.isArray(doc) || doc.type !== 'resul
 const t = doc.num_turns;
 process.stdout.write(Number.isInteger(t) && t >= 0 ? String(t) : 'null');
 NODE
-      )" || num_turns_json="null"
-      case "$num_turns_json" in
-        ''|*[!0-9]*) num_turns_json="null" ;;
-      esac
-    fi
+    )" || num_turns_json="null"
+    case "$num_turns_json" in
+      ''|*[!0-9]*) num_turns_json="null" ;;
+    esac
   fi
   local wall_json="null"
   [ -n "${DISPATCH_STARTED_EPOCH:-}" ] && wall_json="$(( $(date +%s) - DISPATCH_STARTED_EPOCH ))"
@@ -3544,6 +3594,10 @@ write_manifest() {
   [ -n "${MANIFEST_ENDED_AT:-}" ] && ended_json="\"$MANIFEST_ENDED_AT\""
   [ -n "${MANIFEST_ENDED_EPOCH:-}" ] && endep_json="$MANIFEST_ENDED_EPOCH"
   [ -n "${MANIFEST_FINAL_STATUS:-}" ] && final_json="\"$(_flat_json_escape "$MANIFEST_FINAL_STATUS")\""
+  # The run's token usage (the result JSON's usage object, verbatim): null until
+  # manifest_stamp_usage sets it after emit() parsed it. Stdin-safe: the value is a
+  # dispatcher-parsed single-line JSON object or the literal null, never worker text.
+  local usage_manifest_json="${MANIFEST_RESULT_USAGE_JSON:-null}"
   local parent_json="null"; [ -n "${LINEAGE_PARENT:-}" ] && parent_json="\"$(_flat_json_escape "$LINEAGE_PARENT")\""
   local root_json="null"; [ -n "${LINEAGE_JOB_ROOT:-${LINEAGE_ROOT:-}}" ] && root_json="\"$(_flat_json_escape "${LINEAGE_JOB_ROOT:-$LINEAGE_ROOT}")\""
   local depth_json="${LINEAGE_DEPTH:-0}"; case "$depth_json" in *[!0-9]*|"") depth_json=0 ;; esac; depth_json=$((10#$depth_json))
@@ -3672,12 +3726,12 @@ write_manifest() {
     fi
   fi
   {
-    printf '{ "schema": 1, "run_id": "%s", "role": "implementer", "runner": "%s", "model": "%s", "branch": "%s", "base": "%s", "base_sha": "%s", "worktree": "%s", "lock_path": "%s", "log_path": "%s", "log_format": "%s", "duplex": %s, "aux_log": null, "pid": %s, "scope_unit": %s, "containment_planned": "%s", "started_at": "%s", "started_epoch": %s, "prompt_file": "%s", "prompt_sha256": %s, "lane": %s, "scaffold_tier": "%s", "ledger": %s, "stage": %s, "ended_at": %s, "ended_epoch": %s, "final_status": %s, "tip_verify": %s, "tip_verify_source": %s, "tip_verify_baseline": %s, "parent_run_id": %s, "root_run_id": %s, "depth": %s, "timeout_seconds": %s, "timeout_source": "%s", "timeout_enforced": %s%s%s%s%s%s, %s, "session_id": %s, "child_session_id": %s, "target_precommit": %s%s }\n' \
+    printf '{ "schema": 1, "run_id": "%s", "role": "implementer", "runner": "%s", "model": "%s", "branch": "%s", "base": "%s", "base_sha": "%s", "worktree": "%s", "lock_path": "%s", "log_path": "%s", "log_format": "%s", "duplex": %s, "aux_log": null, "pid": %s, "scope_unit": %s, "containment_planned": "%s", "started_at": "%s", "started_epoch": %s, "prompt_file": "%s", "prompt_sha256": %s, "lane": %s, "scaffold_tier": "%s", "ledger": %s, "stage": %s, "ended_at": %s, "ended_epoch": %s, "final_status": %s, "usage": %s, "tip_verify": %s, "tip_verify_source": %s, "tip_verify_baseline": %s, "parent_run_id": %s, "root_run_id": %s, "depth": %s, "timeout_seconds": %s, "timeout_source": "%s", "timeout_enforced": %s%s%s%s%s%s, %s, "session_id": %s, "child_session_id": %s, "target_precommit": %s%s }\n' \
       "$(_flat_json_escape "$DISPATCH_RUN_ID")" "$runner" "$(_flat_json_escape "$MODEL")" "$(_flat_json_escape "$BRANCH")" "$(_flat_json_escape "$BASE")" \
       "${BASE_SHA:-}" "$(_flat_json_escape "${WT:-}")" "$(_flat_json_escape "${WT:-}/.autopilot-worktree.lock")" "$(_flat_json_escape "${LOG:-}")" \
       "$log_format" "$duplex_json" "$pid_json" "$scope_json" "${MANIFEST_CONTAINMENT:-plain}" \
       "$DISPATCH_STARTED_AT" "${DISPATCH_STARTED_EPOCH:-null}" "$(_flat_json_escape "${PROMPT_FILE:-}")" "$prompt_sha_json" "${DISPATCH_LANE_JSON:-null}" "${SCAFFOLD_TIER_EFFECTIVE:-off}" \
-      "$ledger_json" "$stage_json" "$ended_json" "$endep_json" "$final_json" "$tip_verify_json" "$tip_verify_source_json" "$tip_verify_baseline_json" "$parent_json" "$root_json" "$depth_json" \
+      "$ledger_json" "$stage_json" "$ended_json" "$endep_json" "$final_json" "$usage_manifest_json" "$tip_verify_json" "$tip_verify_source_json" "$tip_verify_baseline_json" "$parent_json" "$root_json" "$depth_json" \
       "$mf_timeout_secs" "$(_flat_json_escape "$mf_timeout_source")" "$mf_timeout_enforced" "$strict_manifest_fields" "$strike_suppressed_fields" "$capability_suppressed_fields" "$effort_manifest_fields$role_kit_manifest_fields" "$campaign_scope_fields" "$REPO_IDENTITY_FIELDS$(declare -F dispatch_attr_fields >/dev/null 2>&1 && dispatch_attr_fields "${PROMPT_FILE:-}" "$runner" "${ENDPOINT:-}" "${MANIFEST_FINAL_STATUS:+${OUTCOME_COMMIT:-}}" "${DISPATCH_BRIEF_HEADER_JSON:-null}" "${DISPATCH_SIZE_VALUE:-}")" \
       "$(declare -F manifest_session_id_json >/dev/null 2>&1 && manifest_session_id_json || printf null)" \
       "$(declare -F manifest_child_session_json >/dev/null 2>&1 && manifest_child_session_json || printf null), \"local_fallback\": ${LOCAL_FALLBACK_JSON:-null}, \"local_slots\": ${LOCAL_SLOTS_JSON:-null}, \"local_lease\": $(local_lease_json), \"shed\": ${SHED_ROUTE_MANIFEST_JSON:-null}" \
@@ -10512,6 +10566,8 @@ detached_main() {
   fi
   # Build the SAME outcome JSON the inline path would print, and land it atomically.
   local json; json="$(emit "$OUTCOME_STATUS" "$OUTCOME_COMMIT" "$OUTCOME_FILES" "$OUTCOME_INS" "$OUTCOME_DEL" "$OUTCOME_WT" "$OUTCOME_ERR")"
+  # usage is parsed by emit(); re-stamp the manifest with it (finalize ran before the parse).
+  manifest_stamp_usage "$OUTCOME_STATUS"
   local payload_tmp="$RESULT_FILE.payload.$$"
   printf '%s' "$json" > "$payload_tmp"
   bash "$run_ledger" write-result --path "$RESULT_FILE" --payload-file "$payload_tmp" >/dev/null 2>&1 || true
@@ -10606,7 +10662,7 @@ dispatch_detached_run() {
     # detached_main releases the local lease and runs the fixture-literal advisory; both must cross the setsid boundary.
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f dispatch_lane_json dispatch_fleet_task_json dispatch_pool_json dispatch_brief_header_json dispatch_size_value dispatch_size_json dispatch_attr_fields 2>/dev/null || true
-    declare -f agy_print_timeout agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds run_worker run_agent compute_artifacts capture_structured_provider_error _prefer_structured_classified_error passive_capture \
+    declare -f agy_print_timeout agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first emit emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds run_worker run_agent compute_artifacts capture_structured_provider_error _prefer_structured_classified_error passive_capture \
       _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture classify_outcome _emit_question_waiting_event _repo_root_common_git_dir sync_branch_to_repo_root heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks grok_boundary_foreign_ignored check_main_checkout_boundary grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate \
       capture_scratch_files _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \
@@ -10669,6 +10725,7 @@ dispatch_detached_run() {
     cat "$RESULT_FILE"; printf '\n'
   else
     emit "failure" "" 0 0 0 "$WT" "detached worker produced no result file (run-id=$RUN_ID stage=$STAGE)"
+    manifest_stamp_usage "failure"
     out_rc=1
   fi
   rm -f "$state_file"
@@ -10798,12 +10855,15 @@ fi
 dispatch_residue_closeout || true
 if [ "$_cont_finalizer_failed" = 1 ]; then
   emit "$OUTCOME_STATUS" "$OUTCOME_COMMIT" "$OUTCOME_FILES" "$OUTCOME_INS" "$OUTCOME_DEL" "$OUTCOME_WT" "$OUTCOME_ERR"
+  manifest_stamp_usage "$OUTCOME_STATUS"
   exit 1
 fi
 if [ "$OUTCOME_STATUS" = "committed" ]; then
   sync_branch_to_repo_root
 fi
 emit "$OUTCOME_STATUS" "$OUTCOME_COMMIT" "$OUTCOME_FILES" "$OUTCOME_INS" "$OUTCOME_DEL" "$OUTCOME_WT" "$OUTCOME_ERR"
+# usage is parsed by emit(); re-stamp the manifest with it (finalize ran before the parse).
+manifest_stamp_usage "$OUTCOME_STATUS"
 [ -z "${HETERO_FLEET_TASK_ID:-}" ] || node "$SELF_DIR/lib/dispatch-strike.js" --task "$HETERO_FLEET_TASK_ID" >&2 || true
 maybe_redispatch_cloud_busy "$OUTCOME_STATUS"
 if [ -n "$RC_ALARM_LABEL" ]; then

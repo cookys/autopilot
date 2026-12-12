@@ -137,7 +137,22 @@ const mode = fs.readFileSync(process.env.TICKET_RUN_FAKE_MODE_DIR + '/suites', '
 process.exit(mode === 'fail' ? 1 : 0);
 EOF
 
-chmod +x "$FAKE_HETERO" "$FAKE_REVIEW" "$FAKE_SUITES"
+# Fake pins-json for the --live readback. Prints the TSV named by $MODE_DIR/pins-tsv,
+# or fails when that file says "fail" (a broken readback must fail closed, not pass).
+FAKE_PINS_JSON="$TEST_TMP/fake-pins-json.sh"
+cat > "$FAKE_PINS_JSON" <<'EOF'
+#!/usr/bin/env bash
+MODE="$(cat "$TICKET_RUN_FAKE_MODE_DIR/pins-tsv" 2>/dev/null || echo default)"
+case "$MODE" in
+  fail)
+    printf 'fake pins-json: boom\n' >&2
+    exit 1 ;;
+  *)
+    cat "$TICKET_RUN_FAKE_MODE_DIR/$MODE" ;;
+esac
+EOF
+
+chmod +x "$FAKE_HETERO" "$FAKE_REVIEW" "$FAKE_SUITES" "$FAKE_PINS_JSON"
 
 # ---- fixtures ----
 # make_repo <label>: bare remote + clone, develop pushed, feat/ticket one commit ahead,
@@ -170,6 +185,7 @@ run_ticket() { # <repo> <out> [extra args...]
     TICKET_RUN_HETERO="$FAKE_HETERO" \
     TICKET_RUN_REVIEW="$FAKE_REVIEW" \
     TICKET_RUN_SUITES="$FAKE_SUITES" \
+    TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
     TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" \
     TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
     TICKET_RUN_REPO="$repo" \
@@ -453,5 +469,64 @@ assert_file_exists "$DIFF_SNAP" "review stub saved the diff file"
 assert_contains "$(cat "$DIFF_SNAP")" "impl.txt" "three-dot diff includes the branch change"
 assert_not_contains "$(cat "$DIFF_SNAP")" "c.txt" "three-dot diff omits the reverse of a base-only commit"
 assert_not_contains "$(cat "$DIFF_SNAP")" "unrelated" "three-dot diff omits base-only file content"
+
+# ---- 12. --live readback: verified when every hangar live row matches by prefix ----
+make_repo live_ok
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+printf 'host\tsubject\tlive_sha\tupstream\tbehind\treason\nhangar-a\thangar live\tabcdef1234\tmain\t0\t\nhangar-b\thangar live\tabcdef12\tmain\t0\t\n' > "$MODE_DIR/verified"
+printf 'verified\n' > "$MODE_DIR/pins-tsv"
+STATE="$TEST_TMP/state-live-ok.json"
+run_ticket "$WORK" "$STATE" --live hangar=abcdef12
+assert_eq "$TICKET_RC" "0" "live verified exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "terminal stays merged when live verifies"
+assert_eq "verified" "$(step_field "$TICKET_OUT" live status)" "step live verified"
+assert_eq "verified" "$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.write((j.live||[]).map((x)=>x.status).join(","))' "$TICKET_OUT")" "top-level live array says verified"
+assert_eq "hangar" "$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.write((j.live||[])[0]?.name||"")' "$TICKET_OUT")" "live entry names the host group"
+assert_eq "abcdef12" "$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.write((j.live||[])[0]?.sha||"")' "$TICKET_OUT")" "live entry keeps the expected sha"
+# the readback ran after merge: the live step is the LAST step record
+assert_eq "live" "$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.write(j.steps[j.steps.length-1].step)' "$TICKET_OUT")" "live step runs after merge"
+
+# ---- 13. --live readback: one unreadable row fails closed (negative control) ----
+make_repo live_unreadable
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+printf 'host\tsubject\tlive_sha\tupstream\tbehind\treason\nhangar-a\thangar live\t-\tmain\t0\t\nhangar-b\thangar live\tabcdef12\tmain\t0\t\n' > "$MODE_DIR/unreadable"
+printf 'unreadable\n' > "$MODE_DIR/pins-tsv"
+STATE="$TEST_TMP/state-live-unreadable.json"
+run_ticket "$WORK" "$STATE" --live hangar=abcdef12
+assert_eq "$TICKET_RC" "4" "live not_met exits 4"
+assert_eq "live_not_met" "$(jfield "$TICKET_OUT" terminal)" "terminal live_not_met"
+assert_eq "not_met" "$(step_field "$TICKET_OUT" live status)" "step live not_met"
+assert_eq "unreadable host=hangar-a" "$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.write((j.live||[])[0]?.reason||"")' "$TICKET_OUT")" "live reason names the unreadable host"
+
+# ---- 13b. repeatable --live: two specs, one verified one not (argv parsing + per-name judge) ----
+make_repo live_two
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+printf 'host\tsubject\tlive_sha\tupstream\tbehind\treason\nhangar-a\thangar live\tabcdef1234\tmain\t0\t\napi-b\tapi live\tdeadbeef\tmain\t0\t\n' > "$MODE_DIR/two"
+printf 'two\n' > "$MODE_DIR/pins-tsv"
+STATE="$TEST_TMP/state-live-two.json"
+run_ticket "$WORK" "$STATE" --live hangar=abcdef12 --live api=cafe1234
+assert_eq "$TICKET_RC" "4" "one of two live specs failing exits 4"
+assert_eq "live_not_met" "$(jfield "$TICKET_OUT" terminal)" "terminal live_not_met with two specs"
+assert_eq "verified" "$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.write((j.live||[]).find((x)=>x.name==="hangar").status)' "$TICKET_OUT")" "hangar verifies by prefix"
+assert_eq "mismatch host=api-b live=deadbeef" "$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.write((j.live||[]).find((x)=>x.name==="api").reason)' "$TICKET_OUT")" "api mismatch names host and live sha"
+
+# ---- 14. --allow-merged is passed through to dispatch-hetero ----
+make_repo allow_merged
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+STATE="$TEST_TMP/state-allow-merged.json"
+run_ticket "$WORK" "$STATE" --allow-merged
+assert_eq "$TICKET_RC" "0" "--allow-merged run still exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "--allow-merged run merges"
+FAKE_ARGS="$(cat "$TEST_TMP/fake-args.txt" 2>/dev/null)"
+assert_contains "$FAKE_ARGS" "--allow-merged" "impl rail received --allow-merged"
 
 finalize_test

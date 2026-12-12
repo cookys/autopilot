@@ -2,7 +2,7 @@
 'use strict';
 // usage-inbox-pull.js — pull daily usage blobs from the fleet inbox into $HOME/.local/state/autopilot/usage-inbox/<host>/.
 //
-//   node scripts/usage-inbox-pull.js [--member <seat>] [--dir <inbox>] [--limit <n>] [--json]
+//   node scripts/usage-inbox-pull.js [--member <seat>] [--dir <inbox>] [--limit <n, capped at 50: fleet recent's maximum>] [--json]
 //
 // Reads `fleet recent` (--member/--limit, --json), matches every message against
 // `^(dispatch-usage|usage-rows) <host> <YYYY-MM-DD> ref=<sha256>` (the two kinds dispatch-usage-push.sh sends), and for each ref
@@ -61,7 +61,7 @@ function extractJson(text) {
 function readMessages(fleetBin, o) {
   const args = ['recent'];
   if (o.member) args.push('--member', o.member);
-  args.push('--limit', String(o.limit), '--json');
+  args.push('--limit', String(Math.min(o.limit, 50)), '--json'); // fleet recent accepts 1-50 only (exit 64 above that)
   const r = spawnSync(fleetBin, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   if (r.error || r.status !== 0) {
     process.stderr.write(`usage-inbox-pull: fleet recent failed${r.error ? ` (${r.error.message})` : ` (exit ${r.status})`}\n`);

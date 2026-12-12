@@ -1118,6 +1118,17 @@ timeout_to_ms() {
 # (→ export ANTHROPIC_BASE_URL/AUTH_TOKEN). When absent, every existing caller is
 # byte-identical. resolve-endpoint.sh emits only the token's env NAME; the value is read
 # via ${!name} (cc-shim, set +x) or by the JS from --token-env — never printed here. ---
+resolve_ccshim_file_token() {
+  _cc_file_token=""
+  if [[ "$ENDPOINT" =~ ^[A-Za-z0-9_]+$ ]]; then
+    local token_var="AUTOPILOT_ENDPOINT_${ENDPOINT^^}_TOKEN" file_var
+    file_var="${token_var}_FILE"
+    if [[ -z "${!token_var-}" && -n "${!file_var-}" ]]; then
+      set +x
+      _cc_file_token="$(node -e 'const r=require(process.argv[1]).resolveTokenFromFile(process.argv[2],process.env); if(typeof r === "string") process.stdout.write(r); else process.exit(r.error === "missing" ? 2 : 3)' "$_REVIEW_SELF_DIR/lib/load-endpoints-env.js" "$ENDPOINT")" || die_precondition "權杖檔權限過寬／讀不到或缺權杖"
+    fi
+  fi
+}
 EP_URL=""; EP_TOKEN_ENV=""; EP_TRANSPORT=""; CCSHIM_TOKENLESS=0
 ANTHROPIC_BASE_URL="${ANTHROPIC_BASE_URL:-}"; ANTHROPIC_TOKEN_ENV=""; TIMEOUT_MS=""
 if [[ -n "$ENDPOINT" ]]; then
@@ -1144,7 +1155,9 @@ if [[ -n "$ENDPOINT" ]]; then
     esac
     set +x
     export ANTHROPIC_BASE_URL="$EP_URL"
-    export ANTHROPIC_AUTH_TOKEN="${!EP_TOKEN_ENV-}"
+    resolve_ccshim_file_token
+    ANTHROPIC_AUTH_TOKEN="${!EP_TOKEN_ENV:-$_cc_file_token}"
+    export -n ANTHROPIC_AUTH_TOKEN
     # Tokenless local endpoint (same condition as dispatch-hetero CCSHIM_TOKENLESS): the endpoint
     # resolved to a loopback/plaintext-private base_url and carries no bearer. The child is launched
     # with that ANTHROPIC_BASE_URL and a placeholder bearer, and CLAUDE_CODE_OAUTH_TOKEN is unset, so
@@ -1275,7 +1288,9 @@ process.stdout.write(JSON.stringify({ run_id: process.argv[1] ? process.argv[1] 
                     esac
                     set +x
                     export ANTHROPIC_BASE_URL="$EP_URL"
-                    export ANTHROPIC_AUTH_TOKEN="${!EP_TOKEN_ENV-}"
+                    resolve_ccshim_file_token
+                    ANTHROPIC_AUTH_TOKEN="${!EP_TOKEN_ENV:-$_cc_file_token}"
+                    export -n ANTHROPIC_AUTH_TOKEN
                     # Tokenless re-check for the retreated endpoint (same condition as the first resolution).
                     if [[ -z "$ANTHROPIC_AUTH_TOKEN" && "$_ep_json" == *'"token_present":false,'* \
                           && ( "$_ep_json" == *'"transport_security":"plaintext_private"'* || "$_ep_json" == *'"transport_security":"loopback"'* ) ]]; then
@@ -2859,12 +2874,14 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
   if [ "${CCSHIM_TOKENLESS:-0}" -eq 1 ]; then
     _CCSHIM_TOKENLESS_ENV=(-u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR ANTHROPIC_AUTH_TOKEN=local-no-auth)
   fi
+  [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] && export ANTHROPIC_AUTH_TOKEN
   timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} ${_CCSHIM_TOKENLESS_ENV[@]+"${_CCSHIM_TOKENLESS_ENV[@]}"} HOME="$CCSHIM_CWD" \
       CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
       bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "" ${6:+--effort "$6"} ${7:+--settings "$7"} < "$4"' \
       _ "$CCSHIM_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}" > "$RAW_LOG" 2>&1 &
   # Backgrounded + forwarded so a TERM/INT/HUP aimed at this script reaches timeout and the claude child (BL-0420); see _acct_forward.
   _ACCT_CHILD=$!
+  export -n ANTHROPIC_AUTH_TOKEN 2>/dev/null || true
   trap _acct_forward TERM INT HUP
   wait "$_ACCT_CHILD"; CCSHIM_RC=$?
   trap - TERM INT HUP

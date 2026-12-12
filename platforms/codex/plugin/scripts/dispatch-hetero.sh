@@ -5582,7 +5582,16 @@ if [ -n "$ENDPOINT" ]; then
   esac
   set +x
   export ANTHROPIC_BASE_URL="$_ep_url"
-  export ANTHROPIC_AUTH_TOKEN="${!_ep_tokenv-}"
+  _cc_file_token=""
+  if [[ "$ENDPOINT" =~ ^[A-Za-z0-9_]+$ ]]; then
+    _cc_token_var="AUTOPILOT_ENDPOINT_${ENDPOINT^^}_TOKEN"
+    _cc_file_var="${_cc_token_var}_FILE"
+    if [[ -z "${!_cc_token_var-}" && -n "${!_cc_file_var-}" ]]; then
+      _cc_file_token="$(node -e 'const r=require(process.argv[1]).resolveTokenFromFile(process.argv[2],process.env); if(typeof r === "string") process.stdout.write(r); else process.exit(r.error === "missing" ? 2 : 3)' "$SELF_DIR/lib/load-endpoints-env.js" "$ENDPOINT")" || die_precondition "權杖檔權限過寬／讀不到或缺權杖"
+    fi
+  fi
+  ANTHROPIC_AUTH_TOKEN="${!_ep_tokenv:-$_cc_file_token}"
+  export -n ANTHROPIC_AUTH_TOKEN
   # Lane gateway: the host is on the same local_gateway_hosts list the CN gate reads.
   # The child must not carry the personal token; the placeholder is applied at the env file.
   LOCAL_LANE_GATEWAY=0
@@ -5605,7 +5614,8 @@ if [ -n "$ENDPOINT" ]; then
       _gw_raw="${_gw_raw#"${_gw_raw%%[![:space:]]*}"}"
       _gw_raw="${_gw_raw%"${_gw_raw##*[![:space:]]}"}"
       if [ -n "$_gw_raw" ]; then
-        export ANTHROPIC_AUTH_TOKEN="$_gw_raw"
+        ANTHROPIC_AUTH_TOKEN="$_gw_raw"
+        export -n ANTHROPIC_AUTH_TOKEN
         GATEWAY_TOKEN_SOURCE="lane-file"
       fi
       unset _gw_raw

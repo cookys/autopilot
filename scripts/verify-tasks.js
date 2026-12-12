@@ -39,6 +39,23 @@ const BRANCH_OK = /^[A-Za-z0-9._/-]{1,120}$/;
 const PROBE_TIMEOUT_MS = 20000;
 const PROBE_CLIP = 4000;
 const SHOW_CLIP = 1500;
+// `fleet task comment` accepts at most 4,000 bytes of text.
+const NOT_MET_COMMENT_BYTES = 4000;
+
+/**
+ * Clip to a UTF-8 byte budget on a character boundary, never splitting a
+ * multibyte character. The comment cap is bytes, so clipping by code unit
+ * (as clipText does) can overrun it.
+ */
+function clipBytes(text, limit) {
+  const s = String(text || '');
+  const buf = Buffer.from(s, 'utf8');
+  if (buf.length <= limit) return s;
+  let end = limit;
+  // Walk back off a trailing continuation byte (10xxxxxx) to the lead byte.
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) end--;
+  return buf.subarray(0, end).toString('utf8');
+}
 
 function usage() {
   return [
@@ -455,18 +472,14 @@ function planActions(row, judged) {
       stdin: `Used: e2e verify-tasks\n${judged.measured || ''}`,
     });
   } else if (judged.verdict === 'not_met') {
-    const body = [
-      `parent: ${id}`,
-      `assignee: ${row.seat}`,
-      `missing: ${judged.missing || ''}`,
-      `measured: ${judged.measured || ''}`,
-      `verify: ${(Array.isArray(judged.evidence) ? judged.evidence : []).map((e) => (e && e.cmd) || '').filter(Boolean).join(' | ')}`,
-    ].join('\n');
-    actions.push({
-      argv: ['dispatch', '--parent', id, '--assignee', row.seat || ''],
-      stdin: body,
-      note: 'correction task',
-    });
+    // No correction child task: a not_met row is fixed on the original task
+    // with its existing commits. Comment what is still missing, then clear the
+    // wait so the original returns to running on its current assignee.
+    const prefix = '[verify-tasks not_met] 沿用本單與既有提交修正，缺：';
+    // `fleet task comment <id> <text>` takes the text as argv (no stdin form)
+    // and caps the body at 4,000 bytes, so the missing list is clipped.
+    const text = clipBytes(`${prefix}${judged.missing || ''}`, NOT_MET_COMMENT_BYTES);
+    actions.push({ argv: ['task', 'comment', id, text], note: 'reopen on original' });
     actions.push({ argv: ['task', 'progress', id, 'clear-wait', 'verify-tasks not_met'], note: 'clear wait' });
   } else if (judged.verdict === 'cannot_verify') {
     if (isCatalogType(row.done_when_type)) {

@@ -1025,6 +1025,22 @@ assert_eq "$(normalize_argv < "$REVIEW_CC_ARGV" | sed -E 's#^\{"hooks":.*#SETTIN
   -p --session-id UUID --model mini --setting-sources project --strict-mcp-config --tools '' --settings SETTINGS_JSON)" \
   "review cc-shim argv matches frozen literal (no --effort given => none sent; the script's xhigh default is not forwarded)"
 
+# File-only bearer reaches only the runner; insecure file is refused without disclosure.
+printf 'fixture-file-bearer' > "$TEST_TMP/review-token"
+chmod 600 "$TEST_TMP/review-token"
+export AUTOPILOT_ENDPOINT_TESTEP_TOKEN_FILE="$TEST_TMP/review-token"
+unset AUTOPILOT_ENDPOINT_TESTEP_TOKEN ANTHROPIC_AUTH_TOKEN
+sed -i '2i [ "${ANTHROPIC_AUTH_TOKEN:-}" = fixture-file-bearer ] || exit 98' "$TEST_TMP/review-cc-stub"
+OUT="$(AUTOPILOT_SETTLE_MS=0 "$SCRIPT" --runner cc-shim --model mini --diff-file "$DIFF" --bin "$TEST_TMP/review-cc-stub" --endpoint TESTEP 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "review file-only token reaches child"
+chmod 644 "$TEST_TMP/review-token"
+OUT="$(AUTOPILOT_SETTLE_MS=0 "$SCRIPT" --runner cc-shim --model mini --diff-file "$DIFF" --bin "$TEST_TMP/review-cc-stub" --endpoint TESTEP 2>&1)"; EXIT=$?
+assert_contains "$OUT" 'precondition_failed' "review rejects insecure token file"
+assert_not_contains "$OUT" 'fixture-file-bearer' "review does not disclose token"
+unset AUTOPILOT_ENDPOINT_TESTEP_TOKEN_FILE
+export AUTOPILOT_ENDPOINT_TESTEP_TOKEN=t
+sed -i '2d' "$TEST_TMP/review-cc-stub"
+
 # cc-shim / claude-native forward the seat effort to `claude -p --effort` (they used to send nothing, so the
 # scorecard's effort label was not the value on the wire). `default` sends nothing; a value claude does not
 # accept is refused at the precondition, never remapped. Negative control: remove ${6:+--effort "$6"} from the

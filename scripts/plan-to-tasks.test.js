@@ -169,6 +169,23 @@ describe('plan-to-tasks deliverables-only', () => {
     assert.equal(parsed.count, 3);
   });
 
+  it('(d) a rerun reads Includes from the body of an existing host whose title is only the Plan line, and a later phase that depends on the folded id queues after that host', () => {
+    fx = setupFixture(planFile([
+      '| P1 | S | - | - | no | Prep work |',
+      '| P2 | S | P1 | node -e "process.exit(0)" | no | Real deliverable |',
+      '| P3 | S | P1 | node -e "process.exit(0)" | no | Second deliverable |',
+    ]));
+    const planLine = `Plan: ${fx.planRel}@abcdef123456 Phase: P2`;
+    const hostBody = [planLine, 'Role: implementer | Size: S | Needs-Look: no', 'Includes: P1', 'Title: Real deliverable + Prep work', 'Acceptance: x'].join('\n');
+    fs.writeFileSync(fx.tasksFile, JSON.stringify([{ task_id: 'T-HOST', title: planLine, body: hostBody }]));
+
+    const res = runPlanToTasks(fx);
+    assert.equal(res.status, 0, res.stderr);
+    const dispatchLines = fs.readFileSync(fx.fleetLog, 'utf8').split('\n').filter((l) => l.startsWith('dispatch '));
+    assert.equal(dispatchLines.length, 1, 'only P3 is new; the host P2 already exists');
+    assert.match(dispatchLines[0], /--queue --after T-HOST /, 'P3 depends on folded P1, so it queues after the host task');
+  });
+
   it('(c) an acceptance-less phase with no dependent deliverable gets no task and a stderr warning', () => {
     fx = setupFixture(planFile([
       '| P1 | S | - | - | no | Orphan prep |',

@@ -257,7 +257,7 @@ function extractPhaseMarkers(task, planPath) {
   // An `Includes: ` line only reads as a phase marker on a task that already carries the Plan: line;
   // a bare Includes line in unrelated prose must not claim a phase.
   // The marker may sit in the title/body or in any task comment (a phase task filed without one gets it as a comment).
-  const text = [String(task.title || task.body || ''), ...(Array.isArray(task.comments) ? task.comments.map((c) => String((c && c.text) || '')) : [])].join('\n');
+  const text = [String(task.title || ''), String(task.body || ''), ...(Array.isArray(task.comments) ? task.comments.map((c) => String((c && c.text) || '')) : [])].join('\n');
   // Identity is the plan path; any @<sha> (or none) matches, so tasks filed before a plan commit still count.
   const prefix = new RegExp(`^(?:--tag\\s+\\S+\\s+)?Plan: ${planPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:@[0-9a-f]{7,40})? Phase: `);
   const includesRe = /^Includes:\s*/;
@@ -558,7 +558,8 @@ function main() {
       if (queueDeps.length > 0) {
         args.push('--queue');
         for (const dep of queueDeps) {
-          const depTaskId = phaseToTaskId.get(dep);
+          // A dependency on a folded phase resolves to its host's task (the host may predate this run).
+          const depTaskId = phaseToTaskId.get(dep) || phaseToTaskId.get(foldedInto.get(dep));
           if (!depTaskId) {
             throw new Error(`missing task id for dependency ${dep} of ${phase.id}`);
           }

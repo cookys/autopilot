@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-S8.md@702f0c1e76bace9222d1086d8c15afdb5a59dfeb#conv-S8",
+  "plan_base_sha": "702f0c1e76bace9222d1086d8c15afdb5a59dfeb",
+  "trio_artifact": "trio-conv-S8.json",
+  "pm_ruling": "01M9NKF97PKXM02FDZVM0NMD4V",
+  "note": "PM ruling 01M9NKF97PKXM02FDZVM0NMD4V: one single-seat SHIP-AS-IS review (of 4cdf425eea36cb0b15a60f9fd433b6f740920aa5) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-S8",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "4cdf425eea36cb0b15a60f9fd433b6f740920aa5",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=S8 batch counters and verdict in both convergence-readout.js copies; handoff ordering, merge-base ancestry, readback gate, exclusive reserve-before-write, and accept incompatibility in both finish-triage.js copies; new S8 and handoff tests; mirror parity; evidence=totals, missing, notMerged, and noStep are computed from the ids file, matched fleet rows, and countS8, and the new assertions lock empty/missing/unmerged to 未驗 and the merged D-only batch to 通過; handoff returns before any fleet result on task mismatch, non-running, empty content, failed ancestry, triage not ok, non-readback pin, and failed reserve, and the new tests require no write in those cases; --handoff with --accept or without --content-file/--merged-ref exits 2; both script pairs carry the same hunks; conclusion=live S8 counts, negative controls, mirror equality, and the existing accept/sha/task gates all hold, so no MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-vmlVLr",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "9c0176c0774e917819468ba9eb46953d056490cb3d987a38478b49308443fcfb",
+      "head_sha": "4cdf425eea36cb0b15a60f9fd433b6f740920aa5"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/convergence-readout.js",
+      "mode": "100644",
+      "before": "5594b6ddd200b07b5ed420d776ae4980cb442a0e",
+      "after": "7e716958b40f1b9a971722bb7be5742f549a6721"
+    },
+    {
+      "path": "scripts/finish-triage.js",
+      "mode": "100644",
+      "before": "206c72b9e63b95cf340fbf67ce568cce6f800119",
+      "after": "7d491141c4b39d5bee269824987846487cd6d99a"
+    }
+  ]
+}

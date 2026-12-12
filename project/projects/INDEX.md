@@ -675,3 +675,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-12 | [exam-canary-commit-msg](../plans/2026-12-12-exam-canary-commit-msg.md) | active | — | [plan](../plans/2026-12-12-exam-canary-commit-msg.md) |
 | 2026-12-12 | [efficiency-items-verify](../plans/2026-12-12-efficiency-items-verify.md) | active | — | [plan](../plans/2026-12-12-efficiency-items-verify.md) |
 | 2026-12-12 | [exam-pipeline-blocked](../plans/2026-12-12-exam-pipeline-blocked.md) | active | — | [plan](../plans/2026-12-12-exam-pipeline-blocked.md) |
+| 2026-12-12 | [efficiency-archive-metrics](../plans/2026-12-12-efficiency-archive-metrics.md) | active | — | [plan](../plans/2026-12-12-efficiency-archive-metrics.md) |

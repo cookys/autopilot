@@ -19,6 +19,9 @@
  * A count covers its stated observations; seconds is the latest gate-end to
  * actual unlock duration. Missing, malformed, or zero-sample metrics are 未驗.
  * --g4-only never calls fleet and exits 0 after printing the available evidence.
+ *   node scripts/convergence-readout.js --qualified-file <JSON array> [--runs-dir <dir>]
+ * G1 mode is read-only: qualification rows use runner, model, role, status (or
+ * admission_status); failed implementer rows count exams, qualified rows admit seats.
  *
  * Source: the JSON array of `fleet tasks --all --json --open-only`. The fleet binary is
  * AUTOPILOT_FLEET_BIN, else `fleet`. stdout goes to a private temp file (mkdtemp 0700 +
@@ -286,11 +289,42 @@ function run(opts = {}) {
   return { exit, text, cur, prev };
 }
 
+function g1Readout(opts, env = process.env) {
+  try {
+    const rows = JSON.parse(fs.readFileSync(opts.qualifiedFile, 'utf8'));
+    if (!Array.isArray(rows)) throw new Error('qualification file must be an array');
+    const seats = new Set();
+    let failures = 0;
+    for (const row of rows) {
+      if (!row || typeof row.runner !== 'string' || typeof row.model !== 'string') throw new Error('qualification row needs runner and model');
+      if (row.role && row.role !== 'implementer') continue;
+      const status = row.admission_status || row.status;
+      if (status === 'qualified') seats.add(JSON.stringify([row.runner, row.model]));
+      if (status === 'failed') failures++;
+    }
+    const dir = opts.runsDir || path.join(env.TMPDIR || os.tmpdir(), 'autopilot-dispatch-runs');
+    let unqualified = 0;
+    for (const name of fs.readdirSync(dir).filter(n => n.endsWith('.manifest.json'))) {
+      const row = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+      if ((row.kind || row.role) !== 'implementer') continue;
+      if (!seats.has(JSON.stringify([row.runner, row.model]))) unqualified++;
+    }
+    return { exit: 0, text: `正式路徑資格測試失敗數：${failures}\n未合格引擎正式派工數：${unqualified}\n` };
+  } catch (e) {
+    return { exit: 2, text: `G1 讀取失敗：${oneLine(e.message)}\n` };
+  }
+}
+
 function parseArgs(argv) {
   const o = { state: null, fleetJson: null, g4Events: null, g4Only: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--state') {
+    if (a === '--runs-dir' || a === '--qualified-file') {
+      const value = argv[++i];
+      if (!value || value.startsWith('--')) return { error: `${a} needs a path` };
+      if (a === '--runs-dir') o.runsDir = value;
+      else o.qualifiedFile = value;
+    } else if (a === '--state') {
       o.state = argv[++i];
       if (!o.state) return { error: '--state needs a file path' };
     } else if (a === '--fleet-json') {
@@ -345,7 +379,11 @@ function main(argv) {
     process.stdout.write(g4Readout(o.g4Events));
     return 0;
   }
-  const r = run(o);
+  if (o.runsDir && !o.qualifiedFile) {
+    process.stderr.write('--runs-dir requires --qualified-file\n');
+    return 2;
+  }
+  const r = o.qualifiedFile ? g1Readout(o) : run(o);
   process.stdout.write(r.text);
   return r.exit;
 }

@@ -176,8 +176,8 @@
   },
   {
     "file": "subagent-refill.js",
-    "sites": 21,
-    "reason": "runFleet/runFloor/runFleetCached helpers: floor + console reads and floor-event write on legacy paths; +2: the detached --hub-retry child (one cachedFleetRead, off the hook budget, at most one per 60 s per session) and its fleetBin() lookup. Hook-slim C3: registered on dispatch PreToolUse, SubagentStart and SubagentStop only; SubagentStart and SubagentStop read local caches only and queue child writes through the write outbox (sync fallback only under AUTOPILOT_WRITE_OUTBOX=0); the Stop fill path (onStopFill) is removed (gate-mode-table, PM 01M9FWHVGD)."
+    "sites": 23,
+    "reason": "runFleet/runFloor/runFleetCached helpers: floor + console reads and floor-event write on legacy paths; +2: the detached --hub-retry child (one cachedFleetRead, off the hook budget, at most one per 60 s per session) and its fleetBin() lookup. Hook-slim C3: registered on dispatch PreToolUse, SubagentStart and SubagentStop only; SubagentStart and SubagentStop read local caches only and queue child writes through the write outbox (sync fallback only under AUTOPILOT_WRITE_OUTBOX=0); the Stop fill path (onStopFill) is removed (gate-mode-table, PM 01M9FWHVGD). +2 (01M9KSDJET): PreToolUse(Agent) 有父單時同步 `fleet task open` 開 [子代理] 子單（3000ms cap、fail-soft；PreToolUse(Agent) 原本 0 連線，加後 1，仍 ≤2），SubagentStop 經 outbox 排 `fleet task close`（不佔 hook 預算）。"
   },
   {
     "file": "unmerged-ship-advisory.js",

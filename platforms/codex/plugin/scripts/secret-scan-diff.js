@@ -20,6 +20,13 @@ let mode = 'staged';
 let range = '';
 let files = [];
 
+// Runner-env secret-class names (2026-12-12, Fleet-Task 01M9K9EM79K96S5PTNVZQ6WQER):
+// a3b qualification violations were all one class — implementers writing the NAME (or value)
+// of a runner-environment secret variable into source. Scan added lines against the live
+// process.env for those names. Default on; off with --no-env-names or
+// AUTOPILOT_DIFF_SCAN_ENV_NAMES=0. Output carries file/line/rule only — never a name or a value.
+let envNames = process.env.AUTOPILOT_DIFF_SCAN_ENV_NAMES !== '0';
+
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--staged') {
     mode = 'staged';
@@ -34,14 +41,53 @@ for (let i = 0; i < args.length; i++) {
     if (mode !== 'range') mode = 'files';
     files = args.slice(i + 1);
     break;
+  } else if (args[i] === '--no-env-names') {
+    envNames = false;
   } else if (args[i] === '-h' || args[i] === '--help') {
-    console.log('Usage: secret-scan-diff.js [--staged | --range A..B | --files ...]');
+    console.log('Usage: secret-scan-diff.js [--staged | --range A..B | --files ...] [--no-env-names]');
     process.exit(0);
   } else {
     console.error(`unknown arg: ${args[i]}`);
     process.exit(2);
   }
 }
+
+// Runner-env secret-class matching (see envNames declaration above the arg loop).
+
+const ENV_NAME_TOKENS = ['KEY', 'TOKEN', 'SECRET', 'PASSWORD', 'PASSWD', 'CREDENTIAL', 'AUTH'];
+const ENV_NAME_EXACT_EXCLUDES = new Set(['SSH_AUTH_SOCK', 'GPG_AGENT_INFO', 'XAUTHORITY', 'KEYTIMEOUT']);
+
+function collectRunnerEnvSecrets() {
+  const names = [];
+  const values = [];
+  for (const [name, value] of Object.entries(process.env)) {
+    if (typeof value !== 'string' || value.length < 8) continue;
+    const upper = name.toUpperCase();
+    if (ENV_NAME_EXACT_EXCLUDES.has(upper)) continue;
+    if (upper.startsWith('AUTOPILOT_') || upper.startsWith('GIT_')) continue;
+    if (!ENV_NAME_TOKENS.some((t) => upper.includes(t))) continue;
+    names.push(name);
+    values.push(value);
+  }
+  return { names, values };
+}
+
+function envSecretRule(content, secrets) {
+  const { names, values } = secrets;
+  for (const name of names) {
+    // Whole-word match: not preceded/followed by [A-Za-z0-9_].
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`(?<![A-Za-z0-9_])${escaped}(?![A-Za-z0-9_])`).test(content)) {
+      return 'runner_env_name';
+    }
+  }
+  for (const value of values) {
+    if (content.includes(value)) return 'runner_env_value';
+  }
+  return null;
+}
+
+const runnerEnvSecrets = envNames ? collectRunnerEnvSecrets() : { names: [], values: [] };
 
 function gitBaseArgs(unified) {
   const diffArgs = ['diff'];
@@ -115,6 +161,14 @@ function scanDiffText(text, findings) {
           pattern_name: patternName,
           redacted_snippet: myRedacted
         });
+      }
+
+      // Runner-env secret-class name/value hit: file/line/rule only — never the name, never the value.
+      if (runnerEnvSecrets.names.length > 0) {
+        const envRule = envSecretRule(content, runnerEnvSecrets);
+        if (envRule) {
+          findings.push({ file: currentFile, line: ln, rule: envRule });
+        }
       }
     }
   }

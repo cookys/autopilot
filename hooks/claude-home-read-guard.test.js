@@ -1297,3 +1297,44 @@ test('registered hangar bin seat tool is allowed; a copy outside hangar/bin and 
   denied(call('Bash', { command: `bash ${outside} --help` }));
   denied(call('Bash', { command: `bash ${hangar}/seat-fresh-restart.sh --help; cat ~/.claude/projects/x/y.jsonl` }));
 });
+
+// 01M9KT26PG: under host load the shared scan deadline ran out inside dispatch-hetero.sh, and the node -e body
+// `try{...}catch{}` / a `${V:+--flag` fragment was walked as a brace glob that fails closed. Braces without a
+// top-level `,` or `..` do not expand in bash: the word is a literal path, judged without a walk.
+test('literal braces are not walked as a glob, even past the deadline', () => {
+  const { bashDecision } = require('./claude-home-read-guard.js');
+  const old = {};
+  for (const [k, v] of Object.entries(env)) { old[k] = process.env[k]; process.env[k] = v; }
+  try {
+    const p = { hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd };
+    const expired = Date.now() - 1;
+    assert.equal(bashDecision(`node -e 'try{a()}catch{}' z`, p, 0, expired), null);
+    assert.equal(bashDecision('node x.js ${D:+--flag "$D"}', p, 0, expired), null);
+    // A real brace expansion into another home's config dir still denies, deadline or not.
+    assert.ok(bashDecision(`cat ${operator}/.cl{a,x}ude/settings.json`, p, 0, expired));
+    assert.ok(bashDecision(`cat ${operator}/.cl{a,x}ude/settings.json`, p));
+    assert.ok(bashDecision(`cat ${operator}/.claude/s{e}ttings.json`, p, 0, expired));
+    // Interpreter -e body is code, not a path operand.
+    assert.equal(bashDecision(`node -e 'x({a:1,b:2})' "$f"`, p, 0, expired), null);
+    // Executed script body past the deadline: glob-looking words are literal; a literal config read still denies.
+    const sdir = fs.mkdtempSync(path.join(temp, 'script-'));
+    fs.writeFileSync(path.join(sdir, 'quiet.sh'), '#!/bin/bash\nprintf "[x:y] unknown %s\\n" "$1" >&2\n');
+    fs.writeFileSync(path.join(sdir, 'reads.sh'), `#!/bin/bash\ncat ${operator}/.claude/settings.json\n`);
+    assert.equal(bashDecision(`bash ${sdir}/quiet.sh`, p, 0, expired), null);
+    assert.ok(bashDecision(`bash ${sdir}/reads.sh`, p, 0, expired));
+    // The top-level command keeps failing closed on a glob walk past the deadline.
+    assert.ok(bashDecision(`cat ${operator}/.cl*/settings.json`, p, 0, expired));
+    // Known trade-off (PM ruling, 01M9KT26PG): a glob that spells a config path inside a script body is let through
+    // once the deadline is spent, and leaves a gate-mode row naming the script. Not a leak: allowed and recorded.
+    const log = path.join(sdir, 'gate-mode.jsonl');
+    fs.writeFileSync(path.join(sdir, 'globbed.sh'), `#!/bin/bash\ncat ${operator}/.cl*/settings.json\n`);
+    process.env.AUTOPILOT_GATE_MODE_LOG = log;
+    try {
+      assert.equal(bashDecision(`bash ${sdir}/globbed.sh`, p, 0, expired), null);
+      const rows = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+      assert.ok(rows.some((r) => r.gate === 'claude-home-read-guard' && r.detail.includes(`script=${sdir}/globbed.sh`) && /lines=\d+ ms=\d+/.test(r.detail)));
+      // Before the deadline the same script body is still walked and denied.
+      assert.ok(bashDecision(`bash ${sdir}/globbed.sh`, p));
+    } finally { delete process.env.AUTOPILOT_GATE_MODE_LOG; }
+  } finally { for (const k of Object.keys(env)) { if (old[k] === undefined) delete process.env[k]; else process.env[k] = old[k]; } }
+});

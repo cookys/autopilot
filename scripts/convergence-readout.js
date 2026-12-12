@@ -5,7 +5,6 @@
  * exit code for `fleet watch --until` wake-up. Never writes a fleet task, never sends a message.
  *
  * Usage:
- *   node scripts/convergence-readout.js [--state <file>] [--fleet-json <file>]
  *   node scripts/convergence-readout.js --g6
  *
  * G6 is a separate offline budget and hook review readout; see
@@ -22,6 +21,7 @@
  *   node scripts/convergence-readout.js --qualified-file <JSON array> [--runs-dir <dir>]
  * G1 mode is read-only: qualification rows use runner, model, role, status (or
  * admission_status); failed implementer rows count exams, qualified rows admit seats.
+ *   node scripts/convergence-readout.js [--state <file>] [--fleet-json <file>] [--s8-batch <ids-file>]
  *
  * Source: the JSON array of `fleet tasks --all --json --open-only`. The fleet binary is
  * AUTOPILOT_FLEET_BIN, else `fleet`. stdout goes to a private temp file (mkdtemp 0700 +
@@ -269,6 +269,23 @@ function run(opts = {}) {
   const statePath = opts.state ? String(opts.state) : defaultStatePath(env);
   const loaded = opts.fleetJson ? loadFromFile(opts.fleetJson) : loadFromFleet(env, timeoutMs);
   if (!loaded.ok) return { exit: 0, text: loaded.text, cur: null, prev: null };
+  let batchLine = '';
+  if (opts.s8Batch) {
+    let ids;
+    try {
+      ids = fs.readFileSync(opts.s8Batch, 'utf8').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    } catch (e) {
+      return { exit: 0, text: fail(`S8 batch: ${e.message}`).text, cur: null, prev: null };
+    }
+    if (new Set(ids).size !== ids.length) return { exit: 0, text: fail('S8 batch: duplicate IDs').text, cur: null, prev: null };
+    const byId = new Map(loaded.tasks.filter((t) => t && t.task_id).map((t) => [String(t.task_id), t]));
+    const rows = ids.filter((id) => byId.has(id)).map((id) => byId.get(id));
+    const missing = ids.length - rows.length;
+    const noStep = countS8(rows);
+    const notMerged = rows.filter((t) => !t.stage || typeof t.stage !== 'object' || Array.isArray(t.stage) || t.stage.stage !== 'merged').length;
+    const verdict = !ids.length || missing || notMerged ? '未驗' : noStep ? '未通過' : '通過';
+    batchLine = `S8批次：總數=${ids.length} 無下一步=${noStep} 未讀到=${missing} 非merged=${notMerged} 結果=${verdict}\n`;
+  }
   const cur = count(loaded.tasks);
   const ids = s4Ids(loaded.tasks);
   const prev = readState(statePath);
@@ -285,7 +302,7 @@ function run(opts = {}) {
     if (!fs.existsSync(base)) fs.writeFileSync(base, ids.join('\n') + (ids.length ? '\n' : ''));
   } catch { /* the id lists are side outputs; the counts still print */ }
   const exit = grew ? 0 : 1;
-  const text = `${S4_RULE}\n${S8_RULE}\nS4=${cur.s4}（上次 ${fmtPrev(prevS4)}） S8=${cur.s8}（上次 ${fmtPrev(prevS8)}）\n${opts.g4Events ? g4Readout(opts.g4Events) : ''}`;
+  const text = `${S4_RULE}\n${S8_RULE}\nS4=${cur.s4}（上次 ${fmtPrev(prevS4)}） S8=${cur.s8}（上次 ${fmtPrev(prevS8)}）\n${batchLine}${opts.g4Events ? g4Readout(opts.g4Events) : ''}`;
   return { exit, text, cur, prev };
 }
 
@@ -335,6 +352,9 @@ function parseArgs(argv) {
       if (!o.g4Events) return { error: '--g4-events needs a file path' };
     } else if (a === '--g4-only') {
       o.g4Only = true;
+    } else if (a === '--s8-batch') {
+      o.s8Batch = argv[++i];
+      if (!o.s8Batch) return { error: '--s8-batch needs a file path' };
     } else {
       return { error: `unknown argument ${a}` };
     }

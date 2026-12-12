@@ -27,6 +27,7 @@ const TASK_B = '01M9K9EM79K96S5PTNVZQ6WQEA';
 const TASK_C = '01M9K9EM79K96S5PTNVZQ6WQEB';
 const TASK_D = '01M9K9EM79K96S5PTNVZQ6WQEC';
 const TASK_E = '01M9K9EM79K96S5PTNVZQ6WQED';
+const TASK_F = '01M9K9EM79K96S5PTNVZQ6WQEF'; // merged, but already parked on another typed wait
 const SEAT = 'tw/courier/member';
 
 function tempDir() {
@@ -92,11 +93,12 @@ function fixture(dir) {
   fs.writeFileSync(p, JSON.stringify({
     envelope: { complete: true },
     tasks: [
-      { id: TASK_A, state: 'running' },
-      { id: TASK_B, state: 'result_reported' },
-      { id: TASK_C, state: 'running', waiting_on: { raw: 'release:x@abc' } },
-      { id: TASK_D, state: 'running', comments: [{ text: '等上線後做唯讀讀回' }] },
-      { id: TASK_E, state: 'running' },
+      { task_id: TASK_A, state: 'running' },
+      { task_id: TASK_B, state: 'result_reported' },
+      { task_id: TASK_C, state: 'running', waiting_on: { raw: 'release:x@abc' } },
+      { task_id: TASK_D, state: 'running', comments: [{ text: '等上線後做唯讀讀回' }] },
+      { task_id: TASK_E, state: 'running' },
+      { task_id: TASK_F, state: 'waiting', waiting_on: 'task:01M9DXZKS1VV12J13N5VJAX1QD' },
     ],
   }, null, 2));
   return p;
@@ -121,7 +123,7 @@ function fakeRepo(dir, env) {
   git(['add', 'a.txt'], work, env);
   git(['commit', '-qm', 'feature\n\nFleet-Task: ' + TASK_A + '\n'], work, env);
   git(['checkout', '-q', 'develop'], work, env);
-  git(['merge', '--no-ff', '-m', 'Merge feat/a\n\nFleet-Task: ' + TASK_A + '\n', 'feat/a'], work, env);
+  git(['merge', '--no-ff', '-m', 'Merge feat/a\n\nFleet-Task: ' + TASK_A + '\nFleet-Task: ' + TASK_F + '\n', 'feat/a'], work, env);
   git(['push', '-q', 'origin', 'develop'], work, env);
   git(['remote', 'set-url', 'origin', bare + '/'], work, env);
   const mergeSha = git(['rev-parse', 'HEAD'], work, env);
@@ -157,10 +159,11 @@ test('(1) listing --json: one candidate release:widget@<sha12>, four skips, summ
   assert.strictEqual(byId[TASK_C].reason, 'already_release_wait');
   assert.strictEqual(byId[TASK_D].reason, 'has_readback_comment');
   assert.strictEqual(byId[TASK_E].reason, 'no_merge_evidence');
+  assert.strictEqual(byId[TASK_F].reason, 'other_wait');
   assert.strictEqual(doc.summary.candidates, 1);
-  assert.strictEqual(doc.summary.skipped, 4);
+  assert.strictEqual(doc.summary.skipped, 5);
   assert.deepStrictEqual(doc.summary.by_reason, {
-    handed_in: 1, already_release_wait: 1, has_readback_comment: 1, no_merge_evidence: 1,
+    handed_in: 1, already_release_wait: 1, has_readback_comment: 1, no_merge_evidence: 1, other_wait: 1,
   });
   assert.strictEqual(fs.existsSync(path.join(repo.work, '..', 'fleet-progress.log')), false,
     'listing mode must not write to the fleet');

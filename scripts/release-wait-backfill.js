@@ -24,6 +24,7 @@
  * Per ticket, first match wins:
  *   a. state done | cancelled | failed | result_reported      -> skip handed_in
  *   b. waiting_on.raw starts with "release:"                   -> skip already_release_wait
+ *   b2. waiting_on.raw is any other non-empty typed wait          -> skip other_wait
  *   c. any comment text contains 讀回 or readback (case-ins)   -> skip has_readback_comment
  *   d. no merge commit on --integration-ref (any --repo, first
  *      hit wins) carrying `Fleet-Task: <task_id>`              -> skip no_merge_evidence
@@ -169,13 +170,15 @@ function waitingRaw(task) {
 function classify(tasks, opts) {
   const rows = [];
   for (const task of tasks) {
-    const taskId = task && task.id != null ? String(task.id) : null;
+    const taskId = task && task.task_id != null ? String(task.task_id) : null; // fleet tasks rows carry task_id
     if (!taskId) continue; // not a row this script can act on
     const row = { task_id: taskId, action: 'skip' };
     if (HANDOFF_STATES.has(task.state)) {
       row.reason = 'handed_in';
     } else if (waitingRaw(task).startsWith('release:')) {
       row.reason = 'already_release_wait';
+    } else if (waitingRaw(task) !== '') {
+      row.reason = 'other_wait'; // a typed wait the assignee set; --apply would overwrite it
     } else if (hasReadbackComment(task)) {
       row.reason = 'has_readback_comment';
     } else {

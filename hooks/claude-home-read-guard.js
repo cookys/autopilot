@@ -708,6 +708,14 @@ function targetDecision(raw, payload, { write = false, hooksRead = true, homes =
 const HAS_GLOB = /[*?[\]{}]|[!+@]\(/;
 // Bash brace-expands `{...}` only when it holds a top-level `,` or `..`; `try{a()}catch{}` or a `${V:+x` fragment is a literal word.
 // Such a word is judged as the exact path it names, never walked as a glob (a walk past its deadline fails closed).
+const deadlineLogged = new Set();
+function logDeadlineLiteral(payload, deadline) {
+  const key = `${payload.scriptPath || '?'}\0${deadline}`;
+  if (deadlineLogged.has(key)) return;
+  deadlineLogged.add(key);
+  const ms = Date.now() - (deadline - GLOB_EXPAND_TIMEOUT_MS);
+  try { require('./lib/gate-mode.js').recordGate('claude-home-read-guard', `deadline_literal script=${payload.scriptPath || '?'} lines=${payload.scriptLines ?? '?'} ms=${ms}`); } catch { /* logging never changes the verdict */ }
+}
 function literalBracesOnly(s) {
   if (/[*?[\]]|[!+@]\(/.test(s)) return false;
   for (let i = 0; i < s.length; i++) {
@@ -1698,7 +1706,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
           ? resolveHomeOverride(parsed.homeOverride, cwd)
           : null;
         const hit = isShellScript
-          ? bashDecision(content, here, depth + 1, deadline)
+          ? bashDecision(content, { ...here, scriptPath, scriptLines: content.split('\n').length }, depth + 1, deadline)
           : textWriteDecision(content, here, { home: childHome, jsComments: isJsScript });
         if (hit) return hit;
       }
@@ -1760,7 +1768,12 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         for (const variant of expandArgVariants(arg)) {
           // Inside an executed script body (depth > 0) a spent deadline stops glob walks: the word is judged as the literal
           // path it names. Otherwise a long script on a loaded host fails closed on any word with `[`/`{` (01M9KT26PG).
-          const walk = HAS_GLOB.test(variant) && !literalBracesOnly(variant) && !(depth > 0 && Date.now() >= deadline);
+          const globWord = HAS_GLOB.test(variant) && !literalBracesOnly(variant);
+          const spent = globWord && depth > 0 && Date.now() >= deadline;
+          // Known trade-off (PM ruling on 01M9KT26PG): a glob that spells a config path inside a script body is let through
+          // once the deadline is spent, never silently: one gate-mode row per script per call (path, lines, ms used).
+          if (spent) logDeadlineLiteral(payload, deadline);
+          const walk = globWord && !spent;
           const target = walk
             ? (globReachesConfig(variant, cwd, homes, { ...payload, cwd }, opts) ? expand(variant, cwd) : null)
             : targetDecision(variant, { ...payload, cwd }, opts);

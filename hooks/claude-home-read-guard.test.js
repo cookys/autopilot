@@ -1324,5 +1324,17 @@ test('literal braces are not walked as a glob, even past the deadline', () => {
     assert.ok(bashDecision(`bash ${sdir}/reads.sh`, p, 0, expired));
     // The top-level command keeps failing closed on a glob walk past the deadline.
     assert.ok(bashDecision(`cat ${operator}/.cl*/settings.json`, p, 0, expired));
+    // Known trade-off (PM ruling, 01M9KT26PG): a glob that spells a config path inside a script body is let through
+    // once the deadline is spent, and leaves a gate-mode row naming the script. Not a leak: allowed and recorded.
+    const log = path.join(sdir, 'gate-mode.jsonl');
+    fs.writeFileSync(path.join(sdir, 'globbed.sh'), `#!/bin/bash\ncat ${operator}/.cl*/settings.json\n`);
+    process.env.AUTOPILOT_GATE_MODE_LOG = log;
+    try {
+      assert.equal(bashDecision(`bash ${sdir}/globbed.sh`, p, 0, expired), null);
+      const rows = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+      assert.ok(rows.some((r) => r.gate === 'claude-home-read-guard' && r.detail.includes(`script=${sdir}/globbed.sh`) && /lines=\d+ ms=\d+/.test(r.detail)));
+      // Before the deadline the same script body is still walked and denied.
+      assert.ok(bashDecision(`bash ${sdir}/globbed.sh`, p));
+    } finally { delete process.env.AUTOPILOT_GATE_MODE_LOG; }
   } finally { for (const k of Object.keys(env)) { if (old[k] === undefined) delete process.env[k]; else process.env[k] = old[k]; } }
 });

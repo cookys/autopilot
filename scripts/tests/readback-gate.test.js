@@ -313,3 +313,13 @@ test('validateVerdict rejects a waiting_on release that is already live', () => 
   assert.deepStrictEqual(gate.validateVerdict(v, { releases: [{ ref, status: 'LIVE' }] }), { ok: false, why: 'waits_on_live_release' });
   assert.strictEqual(gate.validateVerdict(v, { releases: [{ ref, status: 'NOT LIVE' }] }).ok, true);
 });
+
+test('validateVerdict rejects a prefixed or shorter-sha wait on a live release', () => {
+  const live = { releases: [{ ref: 'release:autopilot@abcdef123456', status: 'LIVE' }] };
+  for (const w of ['external:release:autopilot@abcdef1234', 'resource:release:autopilot@abcdef123456', 'release:autopilot@abcdef1']) {
+    const v = baseVerdict({ summary: { deliverable: 0, send_back: 0, keep_waiting: 1, named_waits: [w] } });
+    assert.deepStrictEqual(gate.validateVerdict(v, live), { ok: false, why: 'waits_on_live_release' }, w);
+  }
+  const other = baseVerdict({ summary: { deliverable: 0, send_back: 0, keep_waiting: 1, named_waits: ['external:release:fleet@abcdef1234'] } });
+  assert.strictEqual(gate.validateVerdict(other, live).ok, true);
+});

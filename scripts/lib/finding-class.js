@@ -53,11 +53,15 @@ function validateReview(doc) {
       || finding.class_sites.some((site) => !isPathLine(site))) {
       return { ok: false, reason: 'invalid review: finding has empty class_sites' };
     }
-    findings.push({
+    // Rule 1 (review convergence guards): the demotion runs at admission, so every consumer of a
+    // validated review (collect, finalize via the snapshot, fix-round, classesOf) sees the note
+    // instead of an unattached blocker, and the fix-round class_scan gate never asks for a class
+    // that was demoted away.
+    findings.push(demoteNoScenario({
       ...finding,
       class: klass,
       class_sites: finding.class_sites.map((site) => site.trim()),
-    });
+    }).finding);
   }
   return { ok: true, findings };
 }
@@ -158,7 +162,7 @@ function plainClassFindings(raw) {
     if (!block.trim()) continue;
     const parsed = parseClassBlock(block);
     if (!blockComplete(parsed)) return null;
-    findings.push(parsed);
+    findings.push(demoteNoScenario(parsed).finding);
   }
   return findings.length > 0 ? findings : null;
 }
@@ -287,6 +291,40 @@ function escalateTarget(currentEngine, ladder) {
     .filter(Boolean);
   const next = rungs.find((rung) => !current.includes(rung));
   return next || 'lane-seat';
+}
+
+// Rule 1 (review convergence guards): a blocking severity (Critical/Major) finding counts as a
+// blocker only when it carries an attachable failure scenario — the input or state that leads to
+// the wrong result. One that cannot attach one is demoted to a note: severity "Minor", with the
+// existing no_reachable_scenario vocabulary recorded, so it never enters a fix round. The same
+// rule already governs the plan loop (scripts/lib/plan-review-findings.js demoteNoReachableScenario).
+function isBlockingSeverity(severity) {
+  return severity === 'Critical' || severity === 'Major';
+}
+
+// The failure scenario is its own field, carried by the seat's finding JSON (prompt contract:
+// "failure_scenario=<input or state -> wrong result>"). Prose in the claim text is not the field:
+// an unstructured body is exactly what the guard must not honour.
+function failureScenarioAttached(finding) {
+  if (!finding || typeof finding !== 'object') return false;
+  return typeof finding.failure_scenario === 'string' && finding.failure_scenario.trim() !== '';
+}
+
+// Returns { finding, demoted }: the input object, or the same finding at severity "Minor" with
+// demoted_to_note / demotion_reason fields when a blocking severity carried no attachable scenario.
+function demoteNoScenario(finding) {
+  if (!finding || !isBlockingSeverity(finding.severity) || failureScenarioAttached(finding)) {
+    return { finding, demoted: false };
+  }
+  return {
+    finding: {
+      ...finding,
+      severity: 'Minor',
+      demoted_to_note: true,
+      demotion_reason: 'no_reachable_scenario',
+    },
+    demoted: true,
+  };
 }
 
 function readJson(filePath, fs) {
@@ -442,6 +480,9 @@ module.exports = {
   missingClassScan,
   repeatedClass,
   escalateTarget,
+  isBlockingSeverity,
+  failureScenarioAttached,
+  demoteNoScenario,
 };
 
 if (require.main === module) main(process.argv);

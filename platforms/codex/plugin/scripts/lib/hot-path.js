@@ -64,7 +64,7 @@ function globToRegex(glob) {
     }
   }
   re += '$';
-  return new RegExp(re);
+  return new RegExp(re, 's');
 }
 
 // A file matches a glob when the glob matches it exactly, or the glob is a plain (wildcard-free)
@@ -170,11 +170,15 @@ function loadConfigAtRef(root, ref, timeoutMs) {
   } catch (e) {
     return { globs: [], configPath, error: 'config unreadable from ref: base ref does not resolve: ' + ref };
   }
+  // ls-tree: empty output means the path is absent from that tree; any thrown git
+  // failure (timeout, spawn error) is an error, never "no hot paths".
+  let listed;
   try {
-    git(root, ['cat-file', '-e', `${ref}:${CONFIG_REL}`], timeoutMs);
+    listed = git(root, ['ls-tree', '--name-only', ref, '--', CONFIG_REL], timeoutMs);
   } catch (e) {
-    return { globs: [], configPath: null, error: null };
+    return { globs: [], configPath, error: 'config unreadable from ref: ' + String(e.stderr || e.message || '').trim().slice(0, 200) };
   }
+  if (!String(listed).trim()) return { globs: [], configPath: null, error: null };
   try {
     raw = git(root, ['show', `${ref}:${CONFIG_REL}`], timeoutMs);
   } catch (e) {

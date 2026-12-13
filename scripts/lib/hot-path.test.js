@@ -327,3 +327,14 @@ test('CLI: an unresolvable base ref is a judge failure (exit 3)', () => {
   const r = runCli(dir, 'no-such-ref-xyz', head);
   assert.equal(r.rc, 3);
 });
+
+test('a path with a newline under a hot ** prefix still matches', () => {
+  const { fileMatchesGlob } = require('./hot-path.js');
+  assert.equal(fileMatchesGlob('hub/a\nb.js', 'hub/**'), true);
+});
+
+test('loadConfigAtRef: a git failure while listing the config is an error, not "no hot paths"', () => {
+  const { dir, base } = tmpRepo();
+  const r = loadConfigAtRef(dir, base, 1);  // 1 ms: git cannot finish, the call throws
+  assert.ok(r.error, 'timeout must surface as an error');
+});

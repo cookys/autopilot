@@ -103,6 +103,10 @@ HETERO_SCRIPT="${TICKET_RUN_HETERO:-$SELF_DIR/dispatch-hetero.sh}"
 REVIEW_SCRIPT="${TICKET_RUN_REVIEW:-$SELF_DIR/dispatch-review.sh}"
 SUITES_SCRIPT="${TICKET_RUN_SUITES:-$SELF_DIR/affected-suites.js}"
 HOT_PATH_SCRIPT="${TICKET_RUN_HOT_PATH:-$SELF_DIR/lib/hot-path.js}"
+# The judge runs after the branch is checked out in repo-root; when this script lives
+# inside that checkout, the branch's own hot-path.js would judge itself. Snapshot it now.
+HOT_JUDGE_COPY="$(mktemp -t ticket-run-hot-judge-XXXXXX.js)"
+cp "$HOT_PATH_SCRIPT" "$HOT_JUDGE_COPY"
 PINS_JSON_BIN="${TICKET_RUN_PINS_JSON_BIN:-$HOME/projects/hangar/bin/pins-json}"
 
 TIMEOUT_IMPL=3600
@@ -201,7 +205,7 @@ fi
 STATE_TMP="$(mktemp -t ticket-run-state-XXXXXX)"
 DIFF_FILE=""
 MSG_FILE=""
-trap 'rm -f "$STATE_TMP" ${DIFF_FILE:+"$DIFF_FILE"} ${MSG_FILE:+"$MSG_FILE"} ${IMPL_STDOUT:+"$IMPL_STDOUT"} ${REVIEW_STDOUT:+"$REVIEW_STDOUT"} ${HOT_JSON:+"$HOT_JSON"}' EXIT
+trap 'rm -f "$STATE_TMP" ${DIFF_FILE:+"$DIFF_FILE"} ${MSG_FILE:+"$MSG_FILE"} ${IMPL_STDOUT:+"$IMPL_STDOUT"} ${REVIEW_STDOUT:+"$REVIEW_STDOUT"} ${HOT_JSON:+"$HOT_JSON"} ${HOT_JUDGE_COPY:+"$HOT_JUDGE_COPY"}' EXIT
 
 json_escape() {
   node -e 'const s=process.argv[1]||"";process.stdout.write(JSON.stringify(s))' "$1"
@@ -681,7 +685,7 @@ fi
 HOT_LOG="$(mktemp -t ticket-run-hot-XXXXXX.log)"
 HOT_STARTED="$(now_iso)"
 HOT_JSON="$(mktemp -t ticket-run-hot-XXXXXX.json)"
-timeout "$TIMEOUT_GIT" node "$HOT_PATH_SCRIPT" --repo-root "$REPO_ROOT" --base "$BASE_SHA" --head "$HEAD_SHA" >"$HOT_JSON" 2>>"$HOT_LOG"
+timeout "$TIMEOUT_GIT" node "$HOT_JUDGE_COPY" --repo-root "$REPO_ROOT" --base "$BASE_SHA" --head "$HEAD_SHA" >"$HOT_JSON" 2>>"$HOT_LOG"
 HOT_RC=$?
 HOT_ENDED="$(now_iso)"
 if [ "$HOT_RC" -ne 0 ]; then

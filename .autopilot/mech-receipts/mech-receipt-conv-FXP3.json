@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-FXP3.md@8aced1014ec17754311d54718c1a1eccfa0c79c5#conv-FXP3",
+  "plan_base_sha": "8aced1014ec17754311d54718c1a1eccfa0c79c5",
+  "trio_artifact": "trio-conv-FXP3.json",
+  "pm_ruling": "01M9K9EM79K96S5PTNVZQ6WQER",
+  "note": "PM ruling 01M9K9EM79K96S5PTNVZQ6WQER: one single-seat SHIP-AS-IS review (of 2cb1bd26f70a2061dee2caa31c828ad4e1842c4c) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "conv-FXP3",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "2cb1bd26f70a2061dee2caa31c828ad4e1842c4c",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=hooks/tests/campaign-dispatch-projection.test.sh (unquoted stub heredoc, PROJECTION_ACTION_FILE plumbing under env -i, AUTOPILOT_NONCLAUDE_HOME_DENY=0 negative-control anchor, bwrap probe/SKIP ordering) and mirrored scripts/seat-config-set.js + platforms/codex/plugin/scripts/seat-config-set.js (backup mode pinning and cp -p rollback); evidence=all deferred variables, subshells, and line continuations in <<STUB are properly escaped while baking PROJECTION_ACTION_FILE alongside STUB, the POSIX ERE grep anchor does not self-match and runs ahead of the bwrap SKIP so re-adding the export fails on any host, and both seat-config-set.js mirrors have identical blob hashes f1d8109897..27ffca481b with dynamic fs.statSync(config).mode & 0o777 chmod and cp -p rollback; conclusion=all FXP3 requirements (live-computed readings, revert-red negative control, mirror consistency, no gate relaxation) are met and no concrete MUST-FIX defect remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-qT5qAX",
+      "error": null,
+      "usage": {
+        "total_tokens": 27797,
+        "input_tokens": 4079,
+        "output_tokens": 23718,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "2f004f27411c288ea47ce1c07cd7fbef83319d999b0486120ca19406970e4d73",
+      "head_sha": "2cb1bd26f70a2061dee2caa31c828ad4e1842c4c"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/seat-config-set.js",
+      "mode": "100644",
+      "before": "f1d810989763addb29e36d9d22c7754b5ab34bc7",
+      "after": "27ffca481bd5f529f0dba29447bf3cabbcae905e"
+    }
+  ]
+}

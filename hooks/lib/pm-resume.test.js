@@ -80,12 +80,24 @@ test('dropResumeNoise removes empty zero-count sections and repeated headers wit
     'ACCEPT_BACKLOG 0 張',
     'AWAITING_MY_ACCEPT 0 張',
     'WAITING_ON_ME 0 張',
+    // The gate is whitespace-tolerant, so the fixture has to carry the shapes ZERO_COUNT_RE
+    // accepts beyond the plain single-space line: tab separators, U+3000 ideographic spaces,
+    // and a trailing field after 張. Narrowing these away would let them back into the cache.
+    'COUNTS\t0\t張',
+    'COUNTS　0　張',
+    'COUNTS 0 張\textra',
+    'COUNTS 0 張 extra',
+    'WAITING_ON_ME 0 張　note',
   ];
   const raw = [...empty, ...Array.from({ length: 17 }, () => 'COUNTS 0 張'), ...populated].join('\n');
   const out = dropResumeNoise(raw);
   console.log(`resume empty-section fixture before ${Buffer.byteLength(raw)} bytes after ${Buffer.byteLength(out)} bytes`);
   for (const header of empty) assert.ok(!out.includes(header), out);
-  assert.ok(!/^COUNTS 0 張$/m.test(out), out);
+  // No COUNTS zero-count row may survive in ANY whitespace shape. The old guard was the exact
+  // line /^COUNTS 0 張$/m, which lets a tab, U+3000 or trailing-field variant back through.
+  // (A blanket "no zero-count row" test is wrong here: ODDITY 0 張 above legitimately survives,
+  // because its detail row keeps that section non-empty.)
+  assert.ok(!/^COUNTS[\s　]+0[\s　]*張(?:[\s　].*)?$/m.test(out), out);
   assert.strictEqual(out, populated.join('\n'));
 });
 

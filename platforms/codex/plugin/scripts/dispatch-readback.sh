@@ -75,7 +75,7 @@ while [[ $# -gt 0 ]]; do
     --engine)             { [ $# -ge 2 ] && [ -n "${2:-}" ] && [[ "${2:-}" != --* ]]; } || { echo "--engine requires a non-empty model name" >&2; exit 2; }; ENGINE="$2"; shift 2 ;;
     --implementer-family) { [ $# -ge 2 ] && [ -n "${2:-}" ] && [[ "${2:-}" != --* ]]; } || { echo "--implementer-family requires a non-empty family" >&2; exit 2; }; IMPLEMENTER_FAMILY="$2"; shift 2 ;;
     --max-turns)          { [ $# -ge 2 ] && [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] && [ "${2:-}" -le 12 ]; } || { echo "--max-turns must be an integer in 1..12" >&2; exit 2; }; MAX_TURNS="$2"; shift 2 ;;
-    --timeout)            { [ $# -ge 2 ] && [[ "${2:-}" =~ ^([0-9]+(ms|s|m))?$ ]] && [ -n "${2:-}" ]; } || { echo "--timeout must be N, Ns, Nm or Nms" >&2; exit 2; }; TIMEOUT="$2"; shift 2 ;;
+    --timeout)            { [ $# -ge 2 ] && [[ "${2:-}" =~ ^[0-9]+(ms|s|m)?$ ]] && [ -n "${2:-}" ]; } || { echo "--timeout must be N, Ns, Nm or Nms" >&2; exit 2; }; TIMEOUT="$2"; shift 2 ;;
     --json-out)           { [ $# -ge 2 ] && [ -n "${2:-}" ]; } || { echo "--json-out requires a non-empty path" >&2; exit 2; }; JSON_OUT="$2"; shift 2 ;;
     --cloud-checker)      CLOUD_CHECKER=1; shift ;;
     -h|--help)            awk 'NR>1 { if ($0 !~ /^#/) exit; print }' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -306,6 +306,11 @@ while :; do
       # Out of allowlist: NOT executed. The reason is fed back next turn; this turn is not a failure.
       node "$LOOP_JS" record-reject --state-file "$STATE_FILE" --argv-file "$argv_file" \
         --why "${why:-not_in_allowlist}" >/dev/null 2>&1 || true
+      # The convergence turn ends the run: a refused request there must not buy another model call
+      # (grok RRAIL g1).
+      if [ "$converge" -eq 1 ]; then
+        emit_result no_verdict 1 "convergence_turn_request_refused: turn ${TURN} of ${MAX_TURNS} asked for a command outside the allowlist"
+      fi
       continue
       ;;
     verdict)

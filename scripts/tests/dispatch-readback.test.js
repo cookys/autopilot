@@ -44,8 +44,8 @@ function makeFixture() {
 const fs = require('fs');
 const argv = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(argv) + '\\n');
-if (argv[2] === 'show') { process.stdout.write('{"task_id":"' + (argv[3] || '') + '","title":"stub card","state":"waiting"}'); process.exit(0); }
-if (argv[2] === 'done-when') { process.stdout.write('1. [x] rail ships  check=judgment  evidence=-\\n'); process.exit(0); }
+if (argv[0] === 'task' && argv[1] === 'show') { process.stdout.write('{"task_id":"' + (argv[2] || '') + '","title":"stub card","state":"waiting"}'); process.exit(0); }
+if (argv[0] === 'task' && argv[1] === 'done-when') { process.stdout.write('1. [x] rail ships  check=judgment  evidence=-\\n'); process.exit(0); }
 process.stdout.write('stub fleet: unsupported\\n');
 process.exit(1);
 `,
@@ -93,6 +93,7 @@ const srv = http.createServer((req, res) => {
     fs.appendFileSync(reqFile, JSON.stringify({
       url: req.url, lane: req.headers['x-lane'] || null, model: parsed && parsed.model,
       hasTools: !!(parsed && parsed.tools),
+      body: Buffer.concat(chunks).toString('utf8'),
     }) + '\\n');
     const text = i < sequence.length ? sequence[i] : '';
     i += 1;
@@ -212,6 +213,10 @@ test('a legal argv is executed by the rail and its result is fed back', () => {
     assert.strictEqual(reqs.length, 2, JSON.stringify(reqs));
     assert.ok(reqs.every((q) => q.hasTools === false), 'the rail must send no tools');
     assert.strictEqual(reqs[0].lane, 'readback-test', 'the local path must carry x-lane');
+    // The fixed reads reach the model verbatim from the fleet response (grok RRAIL g1).
+    assert.ok(reqs[0].body.includes('stub card'), 'task show output missing from the first prompt');
+    assert.ok(reqs[0].body.includes('rail ships'), 'done-when show output missing from the first prompt');
+    assert.ok(!reqs[0].body.includes('stub fleet: unsupported'), 'a fixed read hit the unsupported branch');
   } finally {
     stub.stop();
     fs.rmSync(fx.root, { recursive: true, force: true });
@@ -234,6 +239,23 @@ test('an out-of-allowlist argv is refused and never executed', () => {
     assert.strictEqual(out.rejected_requests[0].why, 'not_in_allowlist');
     const calls = fleetCalls(fx);
     assert.ok(!calls.some((a) => a.includes('result')), `a write argv was executed: ${JSON.stringify(calls)}`);
+  } finally {
+    stub.stop();
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('a refused request on the convergence turn ends the run as no_verdict (grok RRAIL g1)', () => {
+  const fx = makeFixture();
+  const bad = decision(['fleet', 'task', 'result', TASK, 'done', 'x']);
+  const stub = startStub(fx, [bad, bad, bad, JSON.stringify(verdict())]);
+  try {
+    const r = runRail(fx, ['--task', TASK, '--repo-root', fx.repo, '--engine', 'qwen4-a3b', '--max-turns', '1', '--timeout', '60'], { stubPort: stub.port });
+    const out = parseOut(r);
+    assert.strictEqual(r.status, 1, `rc=${r.status}\n${r.stdout}\n${r.stderr}`);
+    assert.strictEqual(out.status, 'no_verdict');
+    assert.strictEqual(stubRequests(fx, stub).length, 1, 'the convergence turn must not buy another model call');
+    assert.ok(!fleetCalls(fx).some((a) => a.includes('result')), 'the refused write must not run');
   } finally {
     stub.stop();
     fs.rmSync(fx.root, { recursive: true, force: true });

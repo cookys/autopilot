@@ -181,22 +181,48 @@ if [ -n "$IMPLEMENTER_FAMILY" ]; then
   fi
 fi
 
-# ---- endpoint resolution: the same path as --runner local, never a hand-built URL ------------------
+# ---- endpoint resolution: the same path as dispatch-author, never a hand-built URL ------------------
 # Through the fleet gateway only the local path carries x-lane; a hand-written call gets 401
-# (references/hetero-dispatch.md). resolve-endpoint.sh emits metadata only, never a token value.
+# (references/hetero-dispatch.md). The shared lib (lib/endpoint-resolve.sh, 01M9K9EM79K96S5PTNVZQ6WQER)
+# loads the endpoints env, reads a _TOKEN_FILE credential the way dispatch-author does, and calls
+# resolve-endpoint.sh; it emits metadata only, never a token value.
 set +x
-ep_json="$("$SELF_DIR/resolve-endpoint.sh" "$ENDPOINT" 2>/dev/null)"; ep_rc=$?
+# shellcheck source=/dev/null
+. "$SELF_DIR/lib/endpoint-resolve.sh" || true
+if ! declare -F endpoint_resolve_named >/dev/null 2>&1; then
+  emit_result precondition_failed 2 \
+    "endpoint_not_ready: lib/endpoint-resolve.sh unreadable beside dispatch-readback.sh; refusing to guess a resolver path"
+fi
+if ! endpoint_resolve_named "$ENDPOINT" --with-file-token; then
+  # The lib failed a step (file-credential read, resolver unreadable): never guess, never reach the
+  # model. The lib message already ends with a "hint: ..." line (var NAMES only).
+  emit_result precondition_failed 2 "${endpoint_resolve_error:-endpoint_not_ready: ${ENDPOINT} did not resolve}"
+fi
+ep_json="$endpoint_resolve_json"; ep_rc="$endpoint_resolve_rc"
+# A not-ready resolution (rc != 0) is the caller's decision, same as the inline resolver call this
+# lib replaced: fail closed before any prompt or token leaves.
 if [ "$ep_rc" -ne 0 ]; then
   emit_result precondition_failed 2 \
-    "endpoint_not_ready: ${ENDPOINT} did not resolve (rc ${ep_rc}); set AUTOPILOT_ENDPOINT_${ENDPOINT^^}_URL or ~/.autopilot/endpoints.env"
+    "${endpoint_resolve_error:-endpoint_not_ready: ${ENDPOINT} did not resolve (rc ${ep_rc})}"
 fi
 BASE_URL="$(printf '%s' "$ep_json" | sed -n 's/.*"base_url":"\([^"]*\)".*/\1/p')"
 TOKEN_ENV="$(printf '%s' "$ep_json" | sed -n 's/.*"token_env":"\([^"]*\)".*/\1/p')"
 [ -n "$BASE_URL" ] || emit_result precondition_failed 2 "endpoint_not_ready: ${ENDPOINT} resolved an empty base_url"
+# The bearer the rail sends. A file token never rides in the environment (the loop JS reads the env
+# var NAME, so exporting it would leak it to every child): when the token came from _TOKEN_FILE it
+# is staged in a mode-600 file the loop JS reads by path (--token-file, below), removed with the
+# scratch dir.
+MODEL_TOKEN_FILE=""
 AUTH_TOKEN="${TOKEN_ENV:+${!TOKEN_ENV:-}}"
+if [ -z "$AUTH_TOKEN" ] && [ -n "${endpoint_resolve_file_token:-}" ]; then
+  MODEL_TOKEN_FILE="$SCRATCH/model-token"
+  ( umask 077; printf '%s' "$endpoint_resolve_file_token" > "$MODEL_TOKEN_FILE" ) \
+    || emit_result precondition_failed 2 "endpoint_not_ready: could not stage the ${ENDPOINT} file token for the model call"
+  AUTH_TOKEN="(file)"
+fi
 if [ -z "$AUTH_TOKEN" ] && ! { declare -F local_sandbox_endpoint_no_token >/dev/null 2>&1 && local_sandbox_endpoint_no_token "$ENDPOINT"; }; then
   emit_result precondition_failed 2 \
-    "endpoint_not_ready: ${ENDPOINT} carries no bearer (${TOKEN_ENV:-none} unset) and the registry does not mark it no_token"
+    "endpoint_not_ready: ${ENDPOINT} carries no bearer (${TOKEN_ENV:-none} unset) and the registry does not mark it no_token; hint: set ${TOKEN_ENV:-AUTOPILOT_ENDPOINT_${ENDPOINT^^}_TOKEN} or AUTOPILOT_ENDPOINT_${ENDPOINT^^}_TOKEN_FILE pointing at a mode-0600 file (never print the value)"
 fi
 
 # x-lane: AUTOPILOT_LANE wins, else the seat name from fleet whoami, else "autopilot". Never printed.
@@ -263,9 +289,12 @@ while :; do
     || emit_result no_verdict 1 "prompt_build_failed: turn ${TURN}"
 
   reply_file="$SCRATCH/reply-$TURN.txt"
+  # --token-file carries the staged _TOKEN_FILE bearer (empty when the token came from the env var
+  # named by token_env); the loop JS never prints it and the file dies with the scratch dir.
   if ! node "$LOOP_JS" call-model --state-file "$STATE_FILE" --base-url "$BASE_URL" \
       --model "$ENGINE" --lane "$LANE" --task "$TASK_ID" --turn "$TURN" \
-      --token-env "${TOKEN_ENV:-}" --prompt-file "$prompt_file" --out "$reply_file" 2>>"$SCRATCH/model.err"; then
+      --token-env "${TOKEN_ENV:-}" --token-file "${MODEL_TOKEN_FILE:-}" \
+      --prompt-file "$prompt_file" --out "$reply_file" 2>>"$SCRATCH/model.err"; then
     emit_result no_verdict 1 "model_call_failed: local checker ${ENGINE} did not answer on turn ${TURN}"
   fi
 

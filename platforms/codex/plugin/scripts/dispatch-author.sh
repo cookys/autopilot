@@ -1349,26 +1349,29 @@ if [[ -n "$ENDPOINT" ]]; then
     cc-shim|anthropic-compatible) ;;
     *) die_precondition "--endpoint applies only to --runner anthropic-compatible or cc-shim (got: $RUNNER)" ;;
   esac
-  # Resolve file credentials without exporting them to intermediate subprocesses.
-  _cc_file_token=""
-  if [[ "$RUNNER" = cc-shim && "$ENDPOINT" =~ ^[A-Za-z0-9_]+$ ]]; then
-    _cc_token_var="AUTOPILOT_ENDPOINT_${ENDPOINT^^}_TOKEN"
-    _cc_file_var="${_cc_token_var}_FILE"
-    if [[ -z "${!_cc_token_var-}" && -n "${!_cc_file_var-}" ]]; then
-      set +x
-      _cc_file_token="$(node -e 'const r=require(process.argv[1]).resolveTokenFromFile(process.argv[2],process.env); if(typeof r === "string") process.stdout.write(r); else process.exit(r.error === "missing" ? 2 : 3)' "$_AUTHOR_SELF_DIR/lib/load-endpoints-env.js" "$ENDPOINT")"; _cc_file_rc=$?
-      if [ "$_cc_file_rc" -ne 0 ]; then
-        [ "$_cc_file_rc" -eq 2 ] && die_precondition "缺權杖"
-        die_precondition "權杖檔權限過寬／讀不到"
-      fi
-    fi
-  fi
-  # Readiness = the resolver's EXIT CODE (0=ready), not a stdout grep (spoofable by
-  # attacker-controlled field content); exit code is the authoritative fail-closed signal (gpt-5.5 R5).
-  if [[ -n "$_cc_file_token" ]]; then
-    _ep_json="$(env "$_cc_token_var=present" "$_AUTHOR_SELF_DIR/resolve-endpoint.sh" "$ENDPOINT" 2>/dev/null)"; _ep_rc=$?
+  # One shared resolution path (lib/endpoint-resolve.sh): endpoints-env load + token-file read +
+  # resolve-endpoint.sh, stderr-discarded, as this rail always did. The file-token VALUE stays in
+  # $_cc_file_token (a shell variable, never exported); the resolver only ever sees the literal
+  # placeholder under AUTOPILOT_ENDPOINT_<NAME>_TOKEN, exactly as before. The lib returns 0 for a
+  # completed call (ready OR not-ready); only a file-credential / lib failure returns non-zero.
+  # shellcheck source=/dev/null
+  . "$_AUTHOR_SELF_DIR/lib/endpoint-resolve.sh" || true
+  _ep_json=""; _ep_rc=1
+  if endpoint_resolve_named "$ENDPOINT" --with-file-token; then
+    _ep_json="$endpoint_resolve_json"; _ep_rc="$endpoint_resolve_rc"
+    _cc_file_token="$endpoint_resolve_file_token"
   else
-    _ep_json="$("$_AUTHOR_SELF_DIR/resolve-endpoint.sh" "$ENDPOINT" 2>/dev/null)"; _ep_rc=$?
+    # Failures of the endpoint's own file-credential step keep their historical messages (with the
+    # hint appended, 01M9K9EM79K96S5PTNVZQ6WQER); anything else keeps the lib's message, which
+    # already ends with a "hint: ..." line (var NAMES only, never values).
+    if [[ "$RUNNER" = cc-shim ]]; then
+      case "$endpoint_resolve_error_kind" in
+        token_missing)  die_precondition "缺權杖 $(printf '%s' "$endpoint_resolve_error" | sed -n 's/.*\(hint: .*\)/\1/p')" ;;
+        token_file_perm) die_precondition "權杖檔權限過寬／讀不到 $(printf '%s' "$endpoint_resolve_error" | sed -n 's/.*\(hint: .*\)/\1/p')" ;;
+      esac
+    fi
+    [ -n "$endpoint_resolve_error" ] || endpoint_resolve_error="endpoint '$ENDPOINT' did not resolve"
+    die_precondition "$endpoint_resolve_error"
   fi
   if [[ "$RUNNER" = "cc-shim" && "$_ep_json" == *'"token_present":false,'* ]]; then
     . "$_AUTHOR_SELF_DIR/lib/local-sandbox-endpoint.sh"

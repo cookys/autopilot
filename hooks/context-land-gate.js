@@ -200,7 +200,12 @@ function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg, backgroundP
     // clearDeferLast counts only for the fire it forced (that fire is not newer than the force).
     const last = !cd && st.clearDeferLast && openTier(st.clearDeferLast.tier)
       && Number.isFinite(st.clearDeferLast.forcedAt) && st.landFire[st.clearDeferLast.tier].at <= st.clearDeferLast.forcedAt ? st.clearDeferLast : null;
-    const bgSince = cd && cd.backgroundSince || Date.now();
+    // The background clock belongs to the deferral, not to this Stop: a clearDefer that carried it, else the forced
+    // one that is still open (a background-timeout clear whose courier call failed retries on the next Stop instead
+    // of deferring for another full maxS window), else now.
+    const bgSince = (cd && Number.isFinite(cd.backgroundSince) && cd.backgroundSince)
+      || (last && Number.isFinite(last.backgroundSince) && last.backgroundSince)
+      || Date.now();
     const d = backgroundPayload && Date.now() - bgSince < rc.maxS * 1000
       ? { defer: true, reason: 'background_work' }
       : backgroundPayload ? { defer: false, reason: 'background-timeout' }
@@ -216,6 +221,12 @@ function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg, backgroundP
     const cur = cd || { since: last && Number.isFinite(last.since) ? last.since : Date.now(), fireAt, tier };
     cur.fireAt = fireAt;
     if (backgroundPayload) { cur.backgroundSince = bgSince; cur.backgroundPayload = backgroundPayload; }
+    else {
+      // No background work on this Stop: a snapshot left by an earlier one would keep deferred-clear.js deferring
+      // for background_work until maxS instead of firing on human idle.
+      delete cur.backgroundSince;
+      delete cur.backgroundPayload;
+    }
     // A worker whose heartbeat is stale but whose pid still exists is not replaced (no second worker).
     if (!cd || (!R.workerAlive(cur) && !R.pidExists(cur.pid))) {
       cur.hbFile = `${stateFile}.defer-hb`;
@@ -455,6 +466,9 @@ function main() {
 
 try { main(); } catch (e) {
   // The fail-open item already spooled one line; do not add a second (the landing contract is one line per event).
+  // An exception thrown after restartLog(...) (e.g. writing stateFile back) would otherwise land a second line
+  // alongside the fail-open one, so the restart audit is dropped: the fail-open line is the one event.
+  restartDecision = null;
   try { spoolLine(spoolSid, (e && e.item) || 'fail-open:exception'); } catch { /* ignore */ }
   try { process.stderr.write(`context-land-gate error (fail-open): ${e.message}\n`); } catch { /* ignore */ }
 }

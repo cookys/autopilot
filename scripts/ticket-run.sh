@@ -21,11 +21,20 @@
 #              and the run continues to review.
 #              The commit sha is taken from the JSON; a "usage" object on it is copied
 #              verbatim into tokens.local.
+#              A first-round needs_fix is NOT terminal: the findings are appended to the
+#              brief and the implementer runs ONE more time on the next engine (the
+#              resolve-dispatch table minus the first round's runner/endpoint, capped
+#              below TIMEOUT_IMPL). Second-round failure is terminal escalated: a
+#              [intake] step=handin line on the task ("退回重寫 brief 或換引擎") and
+#              no further automatic dispatch. The re-dispatch goes to the SAME branch:
+#              the rail's already-exists precondition is lifted for it via
+#              AUTOPILOT_HETERO_REUSE_BRANCH=1 (the rail refuses a pre-created branch
+#              otherwise; ticket-run created it in round 1).
 #   2. review  dispatch-review.sh on the branch tip (--head-sha = git rev-parse of the
 #              branch at repo-root, 40 hex). Diff file = base...tip (three-dot). Verdict must be
-#              SHIP-AS-IS, else terminal needs_fix (review record path attached). No
-#              automatic re-dispatch. A "usage" object on the verdict JSON is copied
-#              verbatim into tokens.review.
+#              SHIP-AS-IS; a non-ship verdict starts the second-round ladder above (round 2
+#              of this step, then terminal escalated). A "usage" object on the verdict JSON is
+#              copied verbatim into tokens.review (the latest round wins).
 #   3. tests   git checkout <branch> in repo-root (output appended to the tests log;
 #              checkout failure → terminal red), then node scripts/affected-suites.js
 #              --base <base> --fast --run; non-zero exit → terminal red.
@@ -58,6 +67,26 @@
 #              an earlier failure keeps its own terminal and exit code.
 #   6. merged  terminal state with the merge sha.
 #
+# TASK COMMENTS ([intake] ladder, Q2b): every step writes one line back to the original
+#   task via `fleet task comment` (scripts/lib/fleet-task.js comment(), binary from
+#   fleet-task bin(): $FLEET_BIN, else ~/.local/bin/fleet, else `fleet` on PATH; test seam
+#   FLEET_BIN):
+#   [intake] step=<review|gate|merge|live|readback|handin> task=<id> branch=<b> head=<sha12>
+#            hot=<0|1> review=<receipt 路徑>:<verdict> gate_run=<id> load=<affected 套件數/秒>
+#            train=<名|-> readback=<rc> next=<責任人>
+#   Fields the step does not know are "-"; hot/train are Q2a's (written as their fixed
+#   defaults hot=0 train=- until that lane lands). head is the 12-char tip the step acted
+#   on. A failed comment never fails the run: one stderr line, run continues.
+#
+# SECOND-ROUND LADDER (Q2b, two rounds max): round 1 needs_fix -> the review findings are
+#   appended to a copy of the brief ("## findings (round 1) — fix these"), the implementer
+#   runs ONE more time on the NEXT engine (resolve-dispatch table for the implementer role,
+#   minus the round-1 runner/endpoint; TIMEOUT_IMPL cap kept), then review runs again on
+#   the new tip. Round 2 still short of SHIP-AS-IS (or the next-engine resolution fails,
+#   or round 2's impl fails) -> terminal "escalated": one [intake] step=handin line on the
+#   task reading 退回重寫 brief 或換引擎, and no further automatic dispatch. Round-1
+#   failures stay terminal as before (impl_failed / needs_fix).
+#
 # --dry-run prints each step's command and executes nothing; terminal dry_run.
 #
 # RULES: never calls Claude; never reads/writes the user's Claude config dir; no
@@ -69,13 +98,19 @@
 #   TICKET_RUN_REVIEW   default <repo>/scripts/dispatch-review.sh
 #   TICKET_RUN_SUITES   default <repo>/scripts/affected-suites.js
 #   TICKET_RUN_PINS_JSON_BIN  default $HOME/projects/hangar/bin/pins-json
+#   TICKET_RUN_RESOLVE_DISPATCH  default <repo>/scripts/resolve-dispatch.sh (second-round
+#                     engine resolution; AUTOPILOT_RESOLVE_DISPATCH wins when set)
+#   FLEET_BIN           the fleet binary for [intake] task comments (same resolution as
+#                     scripts/lib/fleet-task.js bin()); tests point it at a stub
 #
 # OUT JSON: {"task": "<26-char>", "branch": "...", "base": "...", "repo_root": "...",
 #            "steps": [{"step","status","sha","log","started_at","ended_at"}, ...],
 #            "tokens": {"local": <usage object>|null, "review": <usage object>|null, "main": null},
 #            "live": [{"name","sha","status","reason"}, ...]   (only with --live),
-#            "terminal": "merged"|"live_not_met"|"impl_failed"|"needs_fix"|"red"|"push_failed"|"merge_failed"|"dry_run"}
+#            "rounds": <1|2>   (impl dispatches this run; 2 only via the second-round ladder),
+#            "terminal": "merged"|"live_not_met"|"impl_failed"|"needs_fix"|"escalated"|"red"|"push_failed"|"merge_failed"|"dry_run"}
 # EXIT: 0 = merged or dry_run; 1 = impl_failed / needs_fix / red / push_failed / merge_failed;
+#       3 = escalated (two rounds, second still short of SHIP-AS-IS);
 #       4 = live_not_met (a --live readback name did not verify); 2 = usage.
 
 set -uo pipefail
@@ -85,6 +120,11 @@ HETERO_SCRIPT="${TICKET_RUN_HETERO:-$SELF_DIR/dispatch-hetero.sh}"
 REVIEW_SCRIPT="${TICKET_RUN_REVIEW:-$SELF_DIR/dispatch-review.sh}"
 SUITES_SCRIPT="${TICKET_RUN_SUITES:-$SELF_DIR/affected-suites.js}"
 PINS_JSON_BIN="${TICKET_RUN_PINS_JSON_BIN:-$HOME/projects/hangar/bin/pins-json}"
+# Second-round engine resolution (Q2b). AUTOPILOT_RESOLVE_DISPATCH wins when set, the same
+# precedence dispatch-hetero.sh's bench-window fallback uses for the same job.
+RESOLVE_SCRIPT="${TICKET_RUN_RESOLVE_DISPATCH:-$SELF_DIR/resolve-dispatch.sh}"
+[ -n "${AUTOPILOT_RESOLVE_DISPATCH:-}" ] && RESOLVE_SCRIPT="$AUTOPILOT_RESOLVE_DISPATCH"
+FLEET_TASK_JS="$SELF_DIR/lib/fleet-task.js"
 
 TIMEOUT_IMPL=3600
 TIMEOUT_REVIEW=1800
@@ -175,6 +215,9 @@ json_escape() {
 now_iso() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
 STEPS_JSON="[]"
+# rounds: implementer dispatches of this run (1 = first round; 2 = the second-round ladder
+# re-dispatch). Written on every state flush so a reader can see the ladder position.
+ROUNDS=0
 # Token usage snapshot, always carried in --out as the top-level "tokens" object:
 # {"local": <usage object>|null, "review": <usage object>|null, "main": null}.
 # local/review are copied verbatim from each rail's result-JSON "usage" field when
@@ -209,22 +252,62 @@ LIVE_JSON=""
 LIVE_CHECKED=0
 # Overwritten by finish(); intermediate snapshots say the run is still in progress.
 TERMINAL_NOW="running"
+# ---- round tracking + [intake] task comments (Q2b) ----
+# IMPL_ROUNDS counts the implementer dispatches of THIS run (1 = first round; 2 = the
+# second-round ladder re-dispatch). HEAD_SHA12 is the 12-char tip the last step acted on;
+# LAST_* carry the per-step values the [intake] line reads. A comment failure never fails
+# the run (one stderr line); the ticket is the record, not the gate.
+IMPL_ROUNDS=0
+HEAD_SHA12="-"
+LAST_REVIEW="-:-"
+LAST_GATE_RUN="-"
+LAST_LOAD="-/-"
+LAST_READBACK="-"
+LAST_NEXT="-"
+# AUTOPILOT_TICKET_RUN_NO_COMMENT=1 suppresses the fleet call entirely (a caller that keeps
+# the run off the hub; tests default to their own stub via FLEET_BIN instead).
+intake_comment() { # step head_sha review gate_run load readback next [--detail <text>]
+  [ "${AUTOPILOT_TICKET_RUN_NO_COMMENT:-0}" = "1" ] && return 0
+  local detail=""
+  if [ "${8:-}" = "--detail" ]; then detail="${9:-}"; fi
+  local line
+  line="$(node -e '
+    const [step, task, branch, head, review, gateRun, load, readback, next, detail] = process.argv.slice(1);
+    // hot/train are Q2a fields: fixed defaults until that lane lands (plan §4 grammar).
+    let line = `[intake] step=${step} task=${task} branch=${branch} head=${head} hot=0 review=${review} gate_run=${gateRun} load=${load} train=- readback=${readback} next=${next}`;
+    if (detail) line += ` ${detail}`;
+    process.stdout.write(line);
+  ' "$1" "$FLEET_TASK" "$BRANCH" "${2:--}" "${3:--:-}" "${4:--}" "${5:--/-}" "${6:--}" "${7:--}" "$detail" 2>/dev/null)" || return 0
+  [ -n "$line" ] || return 0
+  # node -e cannot require by relative path; hand the lib an absolute one. bin() inside
+  # reads FLEET_BIN (test seam), else ~/.local/bin/fleet, else `fleet` on PATH. The
+  # hub-down breaker is parked off: a ticket line must not open or ride a shared state
+  # file, and a refused write is reported, never retried.
+  AUTOPILOT_HUB_BREAKER=0 node -e '
+    const ft = require(process.argv[1]);
+    const res = ft.comment(process.argv[2], process.argv[3]);
+    if (!res.ok) process.stderr.write(`ticket-run: [intake] comment failed (${res.error || res.status})\n`);
+  ' "$FLEET_TASK_JS" "$FLEET_TASK" "$line" >/dev/null 2>&1 || \
+    echo "ticket-run: [intake] comment call failed for step=$1" >&2
+  return 0
+}
 
 write_state() { # terminal [extra_json_object]
   local terminal="$1" extra="${2:-}"
   local out_dir out_tmp cp_rc mv_rc
   node -e '
-    const [task,branch,base,repoRoot,stepsJson,terminal,extraJson,hasLive,liveJson,tokensJson] = process.argv.slice(1);
+    const [task,branch,base,repoRoot,stepsJson,terminal,extraJson,hasLive,liveJson,tokensJson,rounds] = process.argv.slice(1);
     const doc = {
       task, branch, base, repo_root: repoRoot,
       steps: JSON.parse(stepsJson),
       tokens: JSON.parse(tokensJson),
+      rounds: Number(rounds) || 0,
       terminal,
     };
     if (hasLive) doc.live = JSON.parse(liveJson || "[]");
     if (extraJson) Object.assign(doc, JSON.parse(extraJson));
     process.stdout.write(JSON.stringify(doc, null, 2) + "\n");
-  ' "$FLEET_TASK" "$BRANCH" "$BASE" "$REPO_ROOT" "$STEPS_JSON" "$terminal" "$extra" "$HAS_LIVE_FLAG" "$LIVE_JSON" "$TOKENS_JSON" > "$STATE_TMP" \
+  ' "$FLEET_TASK" "$BRANCH" "$BASE" "$REPO_ROOT" "$STEPS_JSON" "$terminal" "$extra" "$HAS_LIVE_FLAG" "$LIVE_JSON" "$TOKENS_JSON" "$ROUNDS" > "$STATE_TMP" \
     || { echo "ticket-run: cannot write state" >&2; exit 1; }
   # Write a sibling temp, then mv onto --out so readers never see a partial file.
   out_dir="$(dirname "$OUT")"
@@ -304,6 +387,8 @@ run_live_check() {
     LIVE_ALL_VERIFIED=0
     live_ended="$(now_iso)"
     record_step "live" "not_met" "" "$live_log" "$live_started" "$live_ended"
+    LAST_READBACK="$pins_rc"
+    intake_comment "readback" "${HEAD_SHA12:--}" "$LAST_REVIEW" "-" "-" "$LAST_READBACK" "ticket"
     return 0
   fi
   # Judge each spec against the TSV in one node pass (TSV parsing, substring match,
@@ -381,6 +466,8 @@ run_live_check() {
   fi
   live_ended="$(now_iso)"
   record_step "live" "$([ "$LIVE_ALL_VERIFIED" -eq 1 ] && echo verified || echo not_met)" "" "$live_log" "$live_started" "$live_ended"
+  LAST_READBACK="$([ "$LIVE_ALL_VERIFIED" -eq 1 ] && echo 0 || echo 4)"
+  intake_comment "readback" "${HEAD_SHA12:--}" "$LAST_REVIEW" "-" "-" "$LAST_READBACK" "ticket"
 }
 
 finish() { # terminal exit_code [extra_json_object]
@@ -438,66 +525,138 @@ if ! git_t rev-parse --git-dir >/dev/null 2>&1; then
   exit 2
 fi
 
-# ---- step 1: implement ----
-IMPL_LOG="$(mktemp -t ticket-run-impl-XXXXXX.log)"
-IMPL_STARTED="$(now_iso)"
-impl_args=(--fleet-task "$FLEET_TASK" --branch "$BRANCH" --base "$BASE"
-           --prompt-file "$BRIEF" --repo-root "$REPO_ROOT" --no-campaign)
-[ -n "$IMPL_RUNNER" ] && impl_args+=(--runner "$IMPL_RUNNER")
-[ -n "$IMPL_MODEL" ] && impl_args+=(--model "$IMPL_MODEL")
-# A ticket that already has a merge commit must still be dispatchable for follow-up
-# fixes; without this the rail refuses with already_merged.
-[ "$ALLOW_MERGED" -eq 1 ] && impl_args+=(--allow-merged)
-IMPL_STDOUT="$(mktemp -t ticket-run-impl-XXXXXX.out)"
-# stdout is the result document; stderr is the log. Never parse stderr.
-timeout "$TIMEOUT_IMPL" bash "$HETERO_SCRIPT" "${impl_args[@]}" >"$IMPL_STDOUT" 2>"$IMPL_LOG"
-IMPL_RC=$?
-IMPL_ENDED="$(now_iso)"
-# The rail prints one result JSON object on stdout (possibly multi-line); take the LAST that parses.
-IMPL_JSON="$(node -e '
-  const fs = require("fs");
-  const lines = fs.readFileSync(process.argv[1], "utf8").split("\n");
-  // The object may be pretty-printed over several lines: grow each "{" line until it parses.
-  for (let i = lines.length - 1; i >= 0; i--) {
-    if (!lines[i].trim().startsWith("{")) continue;
-    for (let k = i; k < lines.length; k++) {
-      try { const j = JSON.parse(lines.slice(i, k + 1).join("\n")); if (j && typeof j === "object" && "status" in j) { process.stdout.write(JSON.stringify(j)); process.exit(0); } break; } catch {}
+# ---- step 1/2 ladder: implement -> review, two rounds max (Q2b) ----
+# Round 1: implement on $BRIEF, review the tip. A first-round needs_fix is NOT terminal:
+# the review findings are appended to a copy of the brief and the implementer runs ONE more
+# time on the next engine (resolve-dispatch for the implementer role, minus round 1's
+# runner/endpoint). Round 2 still short of SHIP-AS-IS (or either side fails) is terminal
+# escalated: one [intake] step=handin line on the task and no further automatic dispatch.
+run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispatch
+  local prompt_file="$1"; shift
+  IMPL_LOG="$(mktemp -t ticket-run-impl-XXXXXX.log)"
+  IMPL_STARTED="$(now_iso)"
+  local impl_args=(--fleet-task "$FLEET_TASK" --branch "$BRANCH" --base "$BASE"
+                   --prompt-file "$prompt_file" --repo-root "$REPO_ROOT" --no-campaign "$@")
+  [ -n "$IMPL_RUNNER" ] && impl_args+=(--runner "$IMPL_RUNNER")
+  [ -n "$IMPL_MODEL" ] && impl_args+=(--model "$IMPL_MODEL")
+  # A ticket that already has a merge commit must still be dispatchable for follow-up
+  # fixes; without this the rail refuses with already_merged.
+  [ "$ALLOW_MERGED" -eq 1 ] && impl_args+=(--allow-merged)
+  IMPL_STDOUT="$(mktemp -t ticket-run-impl-XXXXXX.out)"
+  # stdout is the result document; stderr is the log. Never parse stderr.
+  timeout "$TIMEOUT_IMPL" bash "$HETERO_SCRIPT" "${impl_args[@]}" >"$IMPL_STDOUT" 2>"$IMPL_LOG"
+  IMPL_RC=$?
+  IMPL_ENDED="$(now_iso)"
+  # The rail prints one result JSON object on stdout (possibly multi-line); take the LAST that parses.
+  IMPL_JSON="$(node -e '
+    const fs = require("fs");
+    const lines = fs.readFileSync(process.argv[1], "utf8").split("\n");
+    // The object may be pretty-printed over several lines: grow each "{" line until it parses.
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (!lines[i].trim().startsWith("{")) continue;
+      for (let k = i; k < lines.length; k++) {
+        try { const j = JSON.parse(lines.slice(i, k + 1).join("\n")); if (j && typeof j === "object" && "status" in j) { process.stdout.write(JSON.stringify(j)); process.exit(0); } break; } catch {}
+      }
     }
-  }
-  process.exit(1);
-' "$IMPL_STDOUT" 2>/dev/null)" || IMPL_JSON=""
-{ printf '\n--- stdout ---\n'; cat "$IMPL_STDOUT"; } >>"$IMPL_LOG" 2>/dev/null || true
+    process.exit(1);
+  ' "$IMPL_STDOUT" 2>/dev/null)" || IMPL_JSON=""
+  { printf '\n--- stdout ---\n'; cat "$IMPL_STDOUT"; } >>"$IMPL_LOG" 2>/dev/null || true
 
-IMPL_STATUS="" ; TIP_VERIFY="" ; COMMIT="" ; WORKTREE=""
-if [ -n "$IMPL_JSON" ]; then
-  IMPL_STATUS="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(String(j.status??""))}catch{process.stdout.write("")}' "$IMPL_JSON")"
-  TIP_VERIFY="$(node -e 'try{const j=JSON.parse(process.argv[1]);const t=j.tip_verify;process.stdout.write(typeof t==="object"&&t?String(t.status??""):"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
-  COMMIT="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.commit==="string"?j.commit:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
-  WORKTREE="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.worktree==="string"?j.worktree:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
-  # Copy the rail's usage object verbatim into tokens.local: set_tokens_field maps a
-  # missing or non-object "usage" to null (never 0), so "usage":null on the rail side
-  # and an absent field both land as null here.
-  IMPL_USAGE="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(j.usage===undefined?"null":JSON.stringify(j.usage))}catch{process.stdout.write("null")}' "$IMPL_JSON")" || IMPL_USAGE="null"
-  set_tokens_field local "$IMPL_USAGE"
-fi
+  IMPL_STATUS="" ; TIP_VERIFY="" ; COMMIT="" ; WORKTREE=""
+  if [ -n "$IMPL_JSON" ]; then
+    IMPL_STATUS="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(String(j.status??""))}catch{process.stdout.write("")}' "$IMPL_JSON")"
+    TIP_VERIFY="$(node -e 'try{const j=JSON.parse(process.argv[1]);const t=j.tip_verify;process.stdout.write(typeof t==="object"&&t?String(t.status??""):"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
+    COMMIT="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.commit==="string"?j.commit:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
+    WORKTREE="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.worktree==="string"?j.worktree:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
+    # The seat this dispatch actually ran on (the rail may re-exec onto another rung): the
+    # second-round resolver excludes it so round 2 never re-picks round 1's engine.
+    IMPL_ACTUAL_RUNNER="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.runner==="string"?j.runner:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
+    IMPL_ACTUAL_MODEL="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.model==="string"?j.model:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
+    IMPL_ACTUAL_ENDPOINT="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.endpoint==="string"?j.endpoint:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
+    # Copy the rail's usage object verbatim into tokens.local: set_tokens_field maps a
+    # missing or non-object "usage" to null (never 0), so "usage":null on the rail side
+    # and an absent field both land as null here.
+    IMPL_USAGE="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(j.usage===undefined?"null":JSON.stringify(j.usage))}catch{process.stdout.write("null")}' "$IMPL_JSON")" || IMPL_USAGE="null"
+    set_tokens_field local "$IMPL_USAGE"
+  fi
 
-# ok only when the semantic gate passes. rc=0 with a failed gate is impl_failed, never ok.
-# verify_timeout is the one non-"committed" status that still moves to review: the
-# rail already delivered a clean commit and only the verification ran out of time,
-# so the record says "verify_timeout" (neither ok nor impl_failed) and review reads
-# the tip itself. A real verify failure stays terminal.
-IMPL_PROCEEDS=0
-if [ "$IMPL_RC" -eq 0 ] && [ "$IMPL_STATUS" = "committed" ] && [ "$TIP_VERIFY" = "pass" ] && [ -n "$COMMIT" ]; then
-  IMPL_STEP_STATUS="ok"
-  IMPL_PROCEEDS=1
-elif [ "$IMPL_RC" -eq 0 ] && [ "$IMPL_STATUS" = "verify_timeout" ] && [ -n "$COMMIT" ]; then
-  IMPL_STEP_STATUS="verify_timeout"
-  IMPL_PROCEEDS=1
-elif [ "$IMPL_RC" -ne 0 ]; then
-  IMPL_STEP_STATUS="rc=$IMPL_RC"
-else
-  IMPL_STEP_STATUS="impl_failed"
-fi
+  # ok only when the semantic gate passes. rc=0 with a failed gate is impl_failed, never ok.
+  # verify_timeout is the one non-"committed" status that still moves to review: the
+  # rail already delivered a clean commit and only the verification ran out of time,
+  # so the record says "verify_timeout" (neither ok nor impl_failed) and review reads
+  # the tip itself. A real verify failure stays terminal.
+  IMPL_PROCEEDS=0
+  if [ "$IMPL_RC" -eq 0 ] && [ "$IMPL_STATUS" = "committed" ] && [ "$TIP_VERIFY" = "pass" ] && [ -n "$COMMIT" ]; then
+    IMPL_STEP_STATUS="ok"
+    IMPL_PROCEEDS=1
+  elif [ "$IMPL_RC" -eq 0 ] && [ "$IMPL_STATUS" = "verify_timeout" ] && [ -n "$COMMIT" ]; then
+    IMPL_STEP_STATUS="verify_timeout"
+    IMPL_PROCEEDS=1
+  elif [ "$IMPL_RC" -ne 0 ]; then
+    IMPL_STEP_STATUS="rc=$IMPL_RC"
+  else
+    IMPL_STEP_STATUS="impl_failed"
+  fi
+  return 0
+}
+
+# resolve_next_engine <from-runner> <from-endpoint> — print "<runner>\t<model>[\t<endpoint>]"
+# for the next implementer seat from the resolve-dispatch table, or nothing when the table
+# gives no different seat (then the ladder stops: escalated, no third dispatch). The local-first
+# probe and pool/load routing are off (AUTOPILOT_LOCAL_FIRST=0 AUTOPILOT_POOL_MECH_ROUTE=0),
+# the same posture dispatch-hetero.sh's bench-window fallback resolves with: the second round
+# wants the TABLE's next seat, not a re-roll of round 1's conditions.
+resolve_next_engine() { # <from-runner> <from-model> <from-endpoint>
+  local resolved parsed
+  resolved="$(AUTOPILOT_LOCAL_FIRST=0 AUTOPILOT_POOL_MECH_ROUTE=0 \
+    timeout 60 bash "$RESOLVE_SCRIPT" --role implementer 2>/dev/null)" || resolved=""
+  [ -n "$resolved" ] || return 1
+  parsed="$(printf '%s' "$resolved" | node -e '
+    let raw = "";
+    process.stdin.on("data", (d) => { raw += d; });
+    process.stdin.on("end", () => {
+      let j;
+      try { j = JSON.parse(raw); } catch { process.exit(1); }
+      const model = String(j.model || "");
+      const endpoint = String(j.endpoint || "");
+      let runner = String(j.runner || "");
+      if (!runner) {
+        if (/^grok/i.test(model)) runner = "grok";
+        else if (/^gemini/i.test(model)) runner = "agy";
+        else if (/^gpt/i.test(model)) runner = "codex";
+        else if (/^claude/i.test(model)) runner = "claude-native";
+      }
+      const fromRunner = String(process.argv[1] || "").toLowerCase();
+      const fromModel = String(process.argv[2] || "").toLowerCase();
+      const fromEndpoint = String(process.argv[3] || "").toLowerCase();
+      if (!model || !runner) process.exit(1);
+      // "Next" = a seat that is not round-1: different model, or same model on a different
+      // runner/endpoint. The round-1 seat must never be re-dispatched.
+      if (model.toLowerCase() === fromModel &&
+          (runner.toLowerCase() === fromRunner ||
+           (endpoint && endpoint.toLowerCase() === fromEndpoint))) process.exit(1);
+      if (endpoint && endpoint.toLowerCase() === fromEndpoint && runner.toLowerCase() === fromRunner) process.exit(1);
+      const clean = (v) => String(v).replace(/[\t\n\r]/g, " ");
+      process.stdout.write([clean(runner), clean(model), clean(endpoint)].join("\t"));
+    });
+  ' "${1:-}" "${2:-}" "${3:-}" 2>/dev/null)" || parsed=""
+  [ -n "$parsed" ] || return 1
+  printf '%s' "$parsed"
+}
+
+# escalate_finish <detail-json> — terminal escalated: record the handin line on the task
+# (退回重寫 brief 或換引擎), skipped steps, then finish. No further automatic dispatch.
+escalate_finish() { # detail-json
+  intake_comment "handin" "${HEAD_SHA12:--}" "${LAST_REVIEW:--:-}" "-" "-" "-" "ticket" \
+    --detail "退回重寫 brief 或換引擎"
+  record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+  record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+  finish "escalated" 3 "$1"
+}
+
+# round 1: implement on the original brief
+ROUNDS=1
+run_impl "$BRIEF"
 record_step "impl" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
 
 if [ "$IMPL_PROCEEDS" -ne 1 ]; then
@@ -511,68 +670,86 @@ if [ "$IMPL_PROCEEDS" -ne 1 ]; then
 fi
 
 # ---- step 2: review the branch tip ----
-REVIEW_LOG="$(mktemp -t ticket-run-review-XXXXXX.log)"
-REVIEW_STARTED="$(now_iso)"
 fail_review_git() { # detail-json
-  record_step "review" "failed" "" "$REVIEW_LOG" "$REVIEW_STARTED" "$(now_iso)"
+  record_step "review" "failed" "" "${REVIEW_LOG:-}" "${REVIEW_STARTED:-$(now_iso)}" "$(now_iso)"
   record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"
   record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
   finish "needs_fix" 1 "$1"
 }
-HEAD_SHA="$(git_t rev-parse "$BRANCH" 2>/dev/null)" || \
-  fail_review_git '{"detail":"branch tip not resolvable at repo-root"}'
-if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-  HEAD_SHA="$(git_t rev-parse "$HEAD_SHA" 2>/dev/null)" || \
-    fail_review_git '{"detail":"branch tip not resolvable at repo-root"}'
-fi
-if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-  fail_review_git '{"detail":"branch tip not resolvable at repo-root"}'
-fi
-BASE_SHA="$(git_t rev-parse "$BASE" 2>/dev/null)" || \
-  fail_review_git '{"detail":"base ref not resolvable at repo-root"}'
-DIFF_FILE="$(mktemp -t ticket-run-diff-XXXXXX.diff)"
-git_t diff "$BASE_SHA...$HEAD_SHA" >"$DIFF_FILE" 2>>"$REVIEW_LOG"
-DIFF_RC=$?
-if [ "$DIFF_RC" -ne 0 ]; then
-  fail_review_git "$(node -e '
-    const [rc] = process.argv.slice(1);
-    process.stdout.write(JSON.stringify({detail:{diff_rc:Number(rc),reason:"git diff failed"}}));
-  ' "$DIFF_RC")"
-fi
-
-review_args=(--diff-file "$DIFF_FILE" --head-sha "$HEAD_SHA")
-[ -n "$REVIEW_RUNNER" ] && review_args+=(--runner "$REVIEW_RUNNER")
-[ -n "$REVIEW_MODEL" ] && review_args+=(--model "$REVIEW_MODEL")
+resolve_tip() {
+  HEAD_SHA="$(git_t rev-parse "${BRANCH:-}" 2>/dev/null)" || return 1
+  if [[ ! "${HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+    HEAD_SHA="$(git_t rev-parse "${HEAD_SHA:-}" 2>/dev/null)" || return 1
+  fi
+  [[ "${HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || return 1
+  return 0
+}
+make_diff_file() { # <log> — sets DIFF_FILE from base...tip; returns 1 on git failure
+  BASE_SHA="$(git_t rev-parse "${BASE:-}" 2>/dev/null)" || return 1
+  DIFF_FILE="$(mktemp -t ticket-run-diff-XXXXXX.diff)"
+  git_t diff "${BASE_SHA}...${HEAD_SHA:-}" >"$DIFF_FILE" 2>>"$1" || return 1
+  return 0
+}
 # dispatch-review caps each runner at 5m by default; grok-4.7 at xhigh routinely needs longer and came back
 # rc=124 with no verdict (01M9KHSTJX, 2026-12-12). Stay under the outer TIMEOUT_REVIEW so the verdict is parsed.
+# The per-round --diff-file/--head-sha are appended inside run_review, once the tip is known.
+review_args=()
+[ -n "$REVIEW_RUNNER" ] && review_args+=(--runner "$REVIEW_RUNNER")
+[ -n "$REVIEW_MODEL" ] && review_args+=(--model "$REVIEW_MODEL")
 review_args+=(--timeout "$(( TIMEOUT_REVIEW / 60 - 5 ))m")
-REVIEW_STDOUT="$(mktemp -t ticket-run-review-XXXXXX.out)"
-# stdout is the result document; stderr is the log. A stderr line with no newline
-# must not be concatenated onto the verdict JSON.
-timeout "$TIMEOUT_REVIEW" bash "$REVIEW_SCRIPT" "${review_args[@]}" >"$REVIEW_STDOUT" 2>>"$REVIEW_LOG"
-REVIEW_RC=$?
-REVIEW_ENDED="$(now_iso)"
-REVIEW_JSON="$(node -e '
-  const fs = require("fs");
-  const lines = fs.readFileSync(process.argv[1], "utf8").split("\n");
-  // The object may be pretty-printed over several lines: grow each "{" line until it parses.
-  for (let i = lines.length - 1; i >= 0; i--) {
-    if (!lines[i].trim().startsWith("{")) continue;
-    for (let k = i; k < lines.length; k++) {
-      try { const j = JSON.parse(lines.slice(i, k + 1).join("\n")); if (j && typeof j === "object" && "verdict" in j) { process.stdout.write(JSON.stringify(j)); process.exit(0); } break; } catch {}
+
+run_review() { # <log> <stdout-file> — sets REVIEW_RC/REVIEW_JSON/VERDICT/REVIEW_MODEL_ECHO
+  REVIEW_LOG="$1"
+  REVIEW_STARTED="$(now_iso)"
+  local review_stdout="$2"
+  local full_args=("${review_args[@]}" --diff-file "$DIFF_FILE" --head-sha "$HEAD_SHA")
+  # stdout is the result document; stderr is the log. A stderr line with no newline
+  # must not be concatenated onto the verdict JSON.
+  timeout "$TIMEOUT_REVIEW" bash "$REVIEW_SCRIPT" "${full_args[@]}" >"$review_stdout" 2>>"$REVIEW_LOG"
+  REVIEW_RC=$?
+  REVIEW_ENDED="$(now_iso)"
+  REVIEW_JSON="$(node -e '
+    const fs = require("fs");
+    const lines = fs.readFileSync(process.argv[1], "utf8").split("\n");
+    // The object may be pretty-printed over several lines: grow each "{" line until it parses.
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (!lines[i].trim().startsWith("{")) continue;
+      for (let k = i; k < lines.length; k++) {
+        try { const j = JSON.parse(lines.slice(i, k + 1).join("\n")); if (j && typeof j === "object" && "verdict" in j) { process.stdout.write(JSON.stringify(j)); process.exit(0); } break; } catch {}
+      }
     }
-  }
-  process.exit(1);
-' "$REVIEW_STDOUT" 2>/dev/null)" || REVIEW_JSON=""
-{ printf '\n--- stdout ---\n'; cat "$REVIEW_STDOUT"; } >>"$REVIEW_LOG" 2>/dev/null || true
-VERDICT="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(String(j.verdict??""))}catch{process.stdout.write("")}' "$REVIEW_JSON")"
-REVIEW_MODEL_ECHO="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.model==="string"?j.model:"")}catch{process.stdout.write("")}' "$REVIEW_JSON")"
-# Copy the review's usage object verbatim into tokens.review (same rule as local:
-# missing or non-object → null).
-if [ -n "$REVIEW_JSON" ]; then
-  REVIEW_USAGE="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(j.usage===undefined?"null":JSON.stringify(j.usage))}catch{process.stdout.write("null")}' "$REVIEW_JSON")" || REVIEW_USAGE="null"
-  set_tokens_field review "$REVIEW_USAGE"
+    process.exit(1);
+  ' "$review_stdout" 2>/dev/null)" || REVIEW_JSON=""
+  { printf '\n--- stdout ---\n'; cat "$review_stdout"; } >>"$REVIEW_LOG" 2>/dev/null || true
+  VERDICT="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(String(j.verdict??""))}catch{process.stdout.write("")}' "$REVIEW_JSON")"
+  REVIEW_MODEL_ECHO="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.model==="string"?j.model:"")}catch{process.stdout.write("")}' "$REVIEW_JSON")"
+  # Copy the review's usage object verbatim into tokens.review (same rule as local:
+  # missing or non-object → null).
+  if [ -n "$REVIEW_JSON" ]; then
+    REVIEW_USAGE="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(j.usage===undefined?"null":JSON.stringify(j.usage))}catch{process.stdout.write("null")}' "$REVIEW_JSON")" || REVIEW_USAGE="null"
+    set_tokens_field review "$REVIEW_USAGE"
+  fi
+  return 0
+}
+
+review_receipt_path() { # <verdict> — "<receipt 路徑>:<verdict>" for the [intake] line
+  printf '%s:%s' "${REVIEW_LOG:--}" "${1:--}"
+}
+
+# round-1 review
+if ! resolve_tip; then
+  REVIEW_LOG="$(mktemp -t ticket-run-review-XXXXXX.log)"
+  fail_review_git '{"detail":"branch tip not resolvable at repo-root"}'
 fi
+HEAD_SHA12="${HEAD_SHA:0:12}"
+REVIEW_LOG="$(mktemp -t ticket-run-review-XXXXXX.log)"
+if ! make_diff_file "$REVIEW_LOG"; then
+  fail_review_git "$(node -e '
+    process.stdout.write(JSON.stringify({detail:{reason:"git diff failed"}}));
+  ')"
+fi
+REVIEW_STDOUT="$(mktemp -t ticket-run-review-XXXXXX.out)"
+run_review "$REVIEW_LOG" "$REVIEW_STDOUT"
 # ok only for SHIP-AS-IS. rc=0 with any other verdict is needs_fix, never ok.
 if [ "$REVIEW_RC" -eq 0 ] && [ "$VERDICT" = "SHIP-AS-IS" ]; then
   REVIEW_STEP_STATUS="ok"
@@ -581,16 +758,120 @@ elif [ "$REVIEW_RC" -ne 0 ]; then
 else
   REVIEW_STEP_STATUS="needs_fix"
 fi
+LAST_REVIEW="$(review_receipt_path "$VERDICT")"
 record_step "review" "$REVIEW_STEP_STATUS" "$HEAD_SHA" "$REVIEW_LOG" "$REVIEW_STARTED" "$REVIEW_ENDED"
+intake_comment "review" "$HEAD_SHA12" "$LAST_REVIEW" "-" "-" "-" "ticket"
 
-if [ "$REVIEW_RC" -ne 0 ] || [ "$VERDICT" != "SHIP-AS-IS" ]; then
-  record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"
-  record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
-  finish "needs_fix" 1 "$(node -e '
-    const [rc,verdict,log] = process.argv.slice(1);
-    process.stdout.write(JSON.stringify({detail:{review_rc:Number(rc),verdict:verdict||null,review_log:log}}));
-  ' "$REVIEW_RC" "$VERDICT" "$REVIEW_LOG")"
+if [ "$REVIEW_RC" -eq 0 ] && [ "$VERDICT" = "SHIP-AS-IS" ]; then
+  : # proceed to the suites gate
+else
+# ---- second-round ladder (Q2b): findings into the brief, re-dispatch on the next engine ----
+# Two-round cap: round 1 (above) plus AT MOST one more implementer dispatch. MAX_ROUNDS is
+# the only bound; lifting it (the mutant in the negative control) makes the ladder dispatch
+# a third time, which is exactly what the cap forbids.
+MAX_ROUNDS=2
+findings_round=0
+while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
+  # Extract the findings to hand back: the verdict's findings string plus any findings_list,
+  # deduplicated, trimmed.
+  FINDINGS_TEXT="$(node -e '
+    try {
+      const j = JSON.parse(process.argv[1]);
+      const f = typeof j.findings === "string" ? j.findings.trim() : "";
+      const list = Array.isArray(j.findings_list) ? j.findings_list.filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim()) : [];
+      const parts = [];
+      if (f) parts.push(f);
+      for (const x of list) if (!parts.includes(x)) parts.push(x);
+      process.stdout.write(parts.join("\n"));
+    } catch { process.stdout.write(""); }
+  ' "${REVIEW_JSON:-\{\}}" 2>/dev/null)" || FINDINGS_TEXT=""
+  NEXT_ENGINE="$(resolve_next_engine "${IMPL_ACTUAL_RUNNER:-${IMPL_RUNNER:-}}" "${IMPL_ACTUAL_MODEL:-${IMPL_MODEL:-}}" "${IMPL_ACTUAL_ENDPOINT:-}")" || NEXT_ENGINE=""
+  if [ -z "$NEXT_ENGINE" ] || [ -z "$FINDINGS_TEXT" ]; then
+    # The ladder cannot run: nothing to hand back (no findings in the verdict), or the
+    # resolve-dispatch table offers no seat different from round 1's. A third dispatch is
+    # exactly what the two-round cap forbids, so this is terminal — with the same terminal
+    # the pre-ladder run used (needs_fix), and the [intake] handin line says why.
+    record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+    record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+    intake_comment "handin" "$HEAD_SHA12" "$LAST_REVIEW" "-" "-" "-" "ticket" \
+      --detail "退回重寫 brief 或換引擎"
+    finish "needs_fix" 1 "$(node -e '
+      const [rc,verdict,log,reason] = process.argv.slice(1);
+      process.stdout.write(JSON.stringify({detail:{review_rc:Number(rc),verdict:verdict||null,review_log:log,reason}}));
+    ' "$REVIEW_RC" "$VERDICT" "$REVIEW_LOG" "$([ -z "$FINDINGS_TEXT" ] && echo 'no findings to hand back' || echo 'no next implementer engine from resolve-dispatch')")"
+  fi
+  IFS=$'\t' read -r NEXT_RUNNER NEXT_MODEL NEXT_ENDPOINT <<< "$NEXT_ENGINE"
+  BRIEF2="$(mktemp -t ticket-run-brief-r2-XXXXXX.txt)"
+  {
+    cat "$BRIEF"
+    # The findings being handed back are the ones review just produced (round $ROUNDS).
+    printf '\n\n## findings (round %d) — fix these\n\n' "$ROUNDS"
+    printf '%s\n' "$FINDINGS_TEXT"
+  } > "$BRIEF2"
+  # Round 2 goes to the SAME branch, which round 1 already created: the rail's
+  # already-exists precondition is lifted via AUTOPILOT_HETERO_REUSE_BRANCH=1 (a flag the
+  # shipped rail does not have yet — until it lands, the re-dispatch is refused by that
+  # precondition and the run escalates instead of dispatching a third time).
+  IMPL_RUNNER_KEEP="$IMPL_RUNNER" ; IMPL_MODEL_KEEP="$IMPL_MODEL"
+  IMPL_RUNNER="$NEXT_RUNNER" ; IMPL_MODEL="$NEXT_MODEL"
+  IMPL_ARGS_R2=()
+  [ -n "$NEXT_ENDPOINT" ] && IMPL_ARGS_R2+=(--endpoint "$NEXT_ENDPOINT")
+  # The rail's own pre-probe/retreat machinery may re-exec onto another rung; carry the
+  # round-1 seat so the record says where the second round actually started from.
+  ROUNDS="$((ROUNDS + 1))"
+  findings_round="$ROUNDS"
+  run_impl "$BRIEF2" "${IMPL_ARGS_R2[@]}"
+  record_step "impl_r$ROUNDS" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
+  IMPL_RUNNER="$IMPL_RUNNER_KEEP" ; IMPL_MODEL="$IMPL_MODEL_KEEP"
+  if [ "$IMPL_PROCEEDS" -ne 1 ]; then
+    LAST_REVIEW="$(review_receipt_path "$VERDICT")"
+    escalate_finish "$(node -e '
+      const [rc,status,tipVerify,commit,log] = process.argv.slice(1);
+      process.stdout.write(JSON.stringify({detail:{impl_rc:Number(rc),impl_status:status||null,tip_verify:tipVerify||null,commit:commit||null,impl_log:log,reason:"round-2 implementer failed"}}));
+    ' "$IMPL_RC" "$IMPL_STATUS" "$TIP_VERIFY" "$COMMIT" "$IMPL_LOG")"
+  fi
+  # Review the new tip.
+  if ! resolve_tip; then
+    LAST_REVIEW="$(review_receipt_path "$VERDICT")"
+    escalate_finish '{"detail":{"reason":"round-2 branch tip not resolvable at repo-root"}}'
+  fi
+  HEAD_SHA12="${HEAD_SHA:0:12}"
+  REVIEW_LOG_R2="$(mktemp -t ticket-run-review-r2-XXXXXX.log)"
+  if ! make_diff_file "$REVIEW_LOG_R2"; then
+    LAST_REVIEW="$(review_receipt_path "$VERDICT")"
+    escalate_finish '{"detail":{"reason":"round-2 git diff failed"}}'
+  fi
+  REVIEW_STDOUT_R2="$(mktemp -t ticket-run-review-r2-XXXXXX.out)"
+  run_review "$REVIEW_LOG_R2" "$REVIEW_STDOUT_R2"
+  if [ "$REVIEW_RC" -eq 0 ] && [ "$VERDICT" = "SHIP-AS-IS" ]; then
+    REVIEW_STEP_STATUS="ok_r2"
+  elif [ "$REVIEW_RC" -ne 0 ]; then
+    REVIEW_STEP_STATUS="rc=$REVIEW_RC"
+  else
+    REVIEW_STEP_STATUS="needs_fix_r2"
+  fi
+  LAST_REVIEW="$(review_receipt_path "$VERDICT")"
+  record_step "review_r$ROUNDS" "$REVIEW_STEP_STATUS" "$HEAD_SHA" "$REVIEW_LOG_R2" "$REVIEW_STARTED" "$REVIEW_ENDED"
+  intake_comment "review" "$HEAD_SHA12" "$LAST_REVIEW" "-" "-" "-" "ticket"
+  if [ "$REVIEW_RC" -eq 0 ] && [ "$VERDICT" = "SHIP-AS-IS" ]; then
+    break # shipped: fall through to the suites gate
+  fi
+  # Still short after the re-dispatch.
+  if [ "$ROUNDS" -ge "$MAX_ROUNDS" ]; then
+    # Two rounds spent, still short: terminal escalated. One line on the task, no more
+    # automatic dispatch — the brief rewrite or the engine choice is a human call now.
+    escalate_finish "$(node -e '
+      const [rc,verdict,log] = process.argv.slice(1);
+      process.stdout.write(JSON.stringify({detail:{review_rc:Number(rc),verdict:verdict||null,review_log:log,reason:"second round still short of SHIP-AS-IS"}}));
+    ' "$REVIEW_RC" "$VERDICT" "$REVIEW_LOG_R2")"
+  fi
+  # (Unreachable with MAX_ROUNDS=2; kept only so a lifted cap loops instead of falling
+  # through to the merge gate without a SHIP-AS-IS verdict.)
+done
 fi
+HEAD_SHA="$(git_t rev-parse "$BRANCH" 2>/dev/null)" || \
+  fail_review_git '{"detail":"branch tip not resolvable at repo-root"}'
+HEAD_SHA12="${HEAD_SHA:0:12}"
 
 # ---- step 3: affected suites ----
 TESTS_LOG="$(mktemp -t ticket-run-tests-XXXXXX.log)"
@@ -610,7 +891,11 @@ fi
 ( cd "$REPO_ROOT" && timeout "$TIMEOUT_TESTS" node "$SUITES_SCRIPT" --root "$REPO_ROOT" --base "$BASE" --fast --run ) >>"$TESTS_LOG" 2>&1
 TESTS_RC=$?
 TESTS_ENDED="$(now_iso)"
+# gate_run=<id> / load=<套件數/秒>: the suites script prints no run id and the wall seconds
+# only at the end of a full run; both stay "-" until Q2a's hot-path lane gives the line real
+# values (the grammar is fixed; the placeholders are this lane's honest unknowns).
 record_step "tests" "$([ "$TESTS_RC" -eq 0 ] && echo ok || echo "rc=$TESTS_RC")" "$HEAD_SHA" "$TESTS_LOG" "$TESTS_STARTED" "$TESTS_ENDED"
+intake_comment "gate" "$HEAD_SHA12" "$LAST_REVIEW" "-" "-" "-" "ticket"
 if [ "$TESTS_RC" -ne 0 ]; then
   record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
   finish "red" 1 "$(node -e '
@@ -662,6 +947,7 @@ if [ "$merge_ok" -eq 1 ] && [ "$NO_PUSH" -eq 0 ]; then
   if [ "$PUSH_RC" -ne 0 ]; then
     MERGE_ENDED="$(now_iso)"
     record_step "merge" "push_failed" "$MERGE_SHA" "$MERGE_LOG" "$MERGE_STARTED" "$MERGE_ENDED"
+    intake_comment "merge" "${MERGE_SHA:0:12}" "$LAST_REVIEW" "-" "-" "-" "ticket"
     finish "push_failed" 1 "$(node -e '
       const [rc,log] = process.argv.slice(1);
       process.stdout.write(JSON.stringify({detail:{push_rc:Number(rc),merge_log:log}}));
@@ -670,6 +956,7 @@ if [ "$merge_ok" -eq 1 ] && [ "$NO_PUSH" -eq 0 ]; then
 fi
 MERGE_ENDED="$(now_iso)"
 record_step "merge" "$([ "$merge_ok" -eq 1 ] && echo ok || echo failed)" "${MERGE_SHA:-}" "$MERGE_LOG" "$MERGE_STARTED" "$MERGE_ENDED"
+intake_comment "merge" "${MERGE_SHA:0:12}" "$LAST_REVIEW" "-" "-" "-" "ticket"
 
 if [ "$merge_ok" -ne 1 ] || [ -z "$MERGE_SHA" ]; then
   # checkout/pull/merge failed (the task names only push_failed for push; a failed
@@ -680,7 +967,11 @@ if [ "$merge_ok" -ne 1 ] || [ -z "$MERGE_SHA" ]; then
   ' "$MERGE_LOG")"
 fi
 
-# ---- step 5: terminal merged ----
+# ---- step 5: handin line, then terminal merged ----
+# finish-triage --handoff owns the done_when readback and the task_result write (plan §5);
+# this run's last [intake] line says the ticket is ready for it. readback=<rc> stays "-"
+# here: the readback runs after this process exits, on the live pin.
+intake_comment "handin" "${MERGE_SHA:0:12}" "$LAST_REVIEW" "-" "-" "-" "finish-triage"
 finish "merged" 0 "$(node -e '
   const [sha] = process.argv.slice(1);
   process.stdout.write(JSON.stringify({merge_sha:sha}));

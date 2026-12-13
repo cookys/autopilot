@@ -118,6 +118,20 @@ if [ -n "${TICKET_RUN_DIFF_SNAPSHOT:-}" ]; then
   unset _prev _a
 fi
 MODE="$(cat "$TICKET_RUN_FAKE_MODE_DIR/review" 2>/dev/null || echo ship)"
+# Ladder modes: the verdict depends on which review round this is. The fake counts its OWN
+# invocations (a marker file the test resets per case); round 1 answers per $MODE, round 2
+# per review_r2 (default: same mode as round 1).
+REVIEW_MARKER="$TICKET_RUN_FAKE_MODE_DIR/review-calls"
+REVIEW_CALLS="$(cat "$REVIEW_MARKER" 2>/dev/null || echo 0)"
+REVIEW_CALLS="$((REVIEW_CALLS + 1))"
+printf '%s' "$REVIEW_CALLS" > "$REVIEW_MARKER"
+ROUND=1
+[ "$REVIEW_CALLS" -ge 2 ] && ROUND=2
+case "$ROUND" in
+  2)
+    MODE="$(cat "$TICKET_RUN_FAKE_MODE_DIR/review_r2" 2>/dev/null || echo "$MODE")"
+    ;;
+esac
 case "$MODE" in
   ship)
     printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"SHIP-AS-IS"}\n'
@@ -128,7 +142,11 @@ case "$MODE" in
     printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"SHIP-AS-IS","usage":{"input_tokens":7}}\n'
     exit 0 ;;
   fix)
-    printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"FIX-THEN-SHIP"}\n'
+    printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"FIX-THEN-SHIP","findings":"missing edge case in the parser"}\n'
+    exit 0 ;;
+  fix_nofindings)
+    # FIX-THEN-SHIP with an empty findings string: the ladder has nothing to hand back.
+    printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"FIX-THEN-SHIP","findings":""}\n'
     exit 0 ;;
   no_verdict)
     printf '{"runner":"agy","status":"no_verdict","verdict":null}\n'
@@ -194,10 +212,26 @@ make_repo() {
 
 MODE_DIR="$TEST_TMP/modes"
 mkdir -p "$MODE_DIR"
+# Fake fleet for the [intake] task comments (Q2b): every call lands one line in
+# $FAKE_FLEET_LOG. run_ticket resets the log, so each case reads only its own lines.
+FAKE_FLEET="$TEST_TMP/fake-fleet.sh"
+cat > "$FAKE_FLEET" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_FLEET_LOG"
+exit 0
+EOF
+chmod +x "$FAKE_FLEET"
+export FAKE_FLEET_LOG="$TEST_TMP/fleet.log"
 run_ticket() { # <repo> <out> [extra args...]
   local repo="$1" out="$2"; shift 2
+  # Every case reads only its own lines: reset the fake fleet log, the fake-args rail log
+  # and the review-round marker before the run.
+  : > "$FAKE_FLEET_LOG"
+  : > "$TEST_TMP/fake-args.txt"
+  rm -f "$MODE_DIR/review-calls"
   (
     cd "$repo" || exit 99
+    FLEET_BIN="$FAKE_FLEET" \
     TICKET_RUN_HETERO="$FAKE_HETERO" \
     TICKET_RUN_REVIEW="$FAKE_REVIEW" \
     TICKET_RUN_SUITES="$FAKE_SUITES" \
@@ -217,6 +251,7 @@ run_ticket() { # <repo> <out> [extra args...]
   TICKET_ERR="$(cat "$TEST_TMP/ticket-run.err")"
   return "$TICKET_RC"
 }
+fleet_log() { cat "$FAKE_FLEET_LOG" 2>/dev/null; }
 
 jfield() { node -e 'const j=JSON.parse(process.argv[1]);const v=j[process.argv[2]];process.stdout.write(v==null?"":(typeof v==="string"?v:JSON.stringify(v)))' "$1" "$2"; }
 step_field() { # <state-json> <step> <field>
@@ -437,6 +472,164 @@ printf 'no_verdict\n' > "$MODE_DIR/review"
 run_ticket "$WORK" "$TEST_TMP/state-no-verdict.json"
 assert_eq "$TICKET_RC" "1" "no_verdict exits 1"
 assert_eq "needs_fix" "$(jfield "$TICKET_OUT" terminal)" "no_verdict -> needs_fix (fail closed)"
+# Q2b: a findings-less FIX-THEN-SHIP has nothing to hand back — the ladder cannot run,
+# so this stays terminal needs_fix (never a third dispatch, never escalated).
+printf 'fix_nofindings\n' > "$MODE_DIR/review"
+run_ticket "$WORK" "$TEST_TMP/state-fix-nofindings.json"
+assert_eq "$TICKET_RC" "1" "fix_nofindings exits 1"
+assert_eq "needs_fix" "$(jfield "$TICKET_OUT" terminal)" "fix without findings stays needs_fix (ladder cannot run)"
+HETERO_CALLS="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_eq "1" "${HETERO_CALLS:-0}" "fix without findings dispatches the implementer exactly once"
+rm -f "$TEST_TMP/fake-args.txt"
+
+# ---- 4b. Q2b second-round ladder: round 1 needs_fix -> re-dispatch on the next engine ----
+make_repo ladder
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'fix\n' > "$MODE_DIR/review"          # round 1: FIX-THEN-SHIP with findings
+printf 'ship\n' > "$MODE_DIR/review_r2"      # round 2: SHIP-AS-IS -> proceeds to merge
+printf 'pass\n' > "$MODE_DIR/suites"
+# Fake resolve-dispatch: the next implementer seat after round 1's (cc-shim/qwen4-a3b).
+# $FAKE_RESOLVE_OUT overrides the JSON line (a case can answer with nothing).
+FAKE_RESOLVE="$TEST_TMP/fake-resolve.sh"
+cat > "$FAKE_RESOLVE" <<'EOF'
+#!/usr/bin/env bash
+if [ -n "${FAKE_RESOLVE_OUT:-}" ]; then
+  printf '%s\n' "$FAKE_RESOLVE_OUT"
+else
+  printf '{"runner":"grok","model":"grok-4.7"}\n'
+fi
+exit 0
+EOF
+chmod +x "$FAKE_RESOLVE"
+: > "$TEST_TMP/fake-args.txt"
+rm -f "$MODE_DIR/review-calls"
+: > "$FAKE_FLEET_LOG"
+STATE="$TEST_TMP/state-ladder.json"
+(
+  cd "$WORK" || exit 99
+  TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+  FLEET_BIN="$FAKE_FLEET" \
+  TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+  TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+  TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+  TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+  bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+    --repo-root "$WORK" --out "$STATE" --no-push --impl-runner cc-shim --impl-model qwen4-a3b
+) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
+LADDER_RC=$?
+LADDER_OUT="$(cat "$TEST_TMP/ticket-run.out")"
+LADDER_ERR="$(cat "$TEST_TMP/ticket-run.err")"
+echo "DBG4B rc=$LADDER_RC out=$LADDER_OUT err<<$LADDER_ERR>>" >&2
+assert_eq "$LADDER_RC" "0" "ladder run exits 0 (round 2 ships)"
+assert_eq "merged" "$(jfield "$LADDER_OUT" terminal)" "ladder run merges after round 2"
+assert_eq "2" "$(jfield "$LADDER_OUT" rounds)" "state records rounds=2"
+assert_eq "ok" "$(step_field "$LADDER_OUT" impl status)" "round-1 impl ok"
+assert_eq "needs_fix" "$(step_field "$LADDER_OUT" review status)" "round-1 review needs_fix"
+assert_eq "ok" "$(step_field "$LADDER_OUT" impl_r2 status)" "round-2 impl ok"
+assert_eq "ok_r2" "$(step_field "$LADDER_OUT" review_r2 status)" "round-2 review ok"
+# the implementer ran exactly twice, and the second time on the next engine
+IMPL_CALLS="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_eq "2" "${IMPL_CALLS:-0}" "implementer dispatched exactly twice (two-round cap)"
+FAKE_ARGS_LADDER="$(cat "$TEST_TMP/fake-args.txt" 2>/dev/null)"
+assert_contains "$FAKE_ARGS_LADDER" "--runner grok --model grok-4.7" "round 2 runs on the resolved next engine"
+# the round-2 brief carries the round-1 findings
+BRIEF_R2="$(ls -t "${TMPDIR:-/tmp}"/ticket-run-brief-r2-* 2>/dev/null | head -1)"
+if [ -n "$BRIEF_R2" ]; then
+  assert_contains "$(cat "$BRIEF_R2")" "## findings (round 1) — fix these" "round-2 brief carries the findings header"
+  assert_contains "$(cat "$BRIEF_R2")" "missing edge case in the parser" "round-2 brief carries the round-1 findings text"
+fi
+# [intake] lines: review (twice), gate, merge, handin — every step of the ladder
+FLEET_LOG="$(fleet_log)"
+assert_contains "$FLEET_LOG" "task comment $FLEET_ID [intake] step=review" "ladder writes a review comment"
+REVIEW_COMMENTS="$(printf '%s\n' "$FLEET_LOG" | grep -c -- 'step=review ' || true)"
+assert_eq "2" "${REVIEW_COMMENTS:-0}" "ladder writes one review comment per round"
+assert_contains "$FLEET_LOG" "step=gate" "ladder writes a gate comment"
+assert_contains "$FLEET_LOG" "step=merge" "ladder writes a merge comment"
+assert_contains "$FLEET_LOG" "step=handin" "ladder writes a handin comment"
+assert_contains "$FLEET_LOG" "next=finish-triage" "the merged handin line names finish-triage as next"
+# the fixed grammar: every [intake] line carries all twelve fields in order. The fake fleet
+# logs "task comment <id> <line>"; strip that prefix before matching the line grammar.
+GRAMMAR_OK="$(printf '%s\n' "$FLEET_LOG" | grep -- '\[intake\] ' | node -e '
+  let s = ""; process.stdin.on("data", (d) => s += d);
+  process.stdin.on("end", () => {
+    const lines = s.split("\n").filter(Boolean);
+    const re = /^\[intake\] step=(review|gate|merge|live|readback|handin) task=\S+ branch=\S+ head=\S+ hot=[01] review=\S+ gate_run=\S+ load=\S+ train=\S+ readback=\S+ next=\S+( .+)?$/;
+    const bad = lines.filter((l) => {
+      const m = l.match(/^task comment \S+ (.*)$/);
+      return m ? !re.test(m[1]) : true;
+    });
+    process.stdout.write(bad.length === 0 && lines.length > 0 ? "yes" : "no:" + bad.join("|"));
+  });
+' "$FLEET_LOG")"
+assert_eq "yes" "$GRAMMAR_OK" "every [intake] line matches the plan §4 grammar"
+
+# ---- 4c. Q2b two-round cap negative control: round 2 also fails -> escalated, no third dispatch ----
+make_repo ladder2
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'fix\n' > "$MODE_DIR/review"
+printf 'fix\n' > "$MODE_DIR/review_r2"       # round 2 still FIX-THEN-SHIP
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+: > "$FAKE_FLEET_LOG"
+rm -f "$MODE_DIR/review-calls"
+STATE="$TEST_TMP/state-ladder2.json"
+(
+  cd "$WORK" || exit 99
+  TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+  FLEET_BIN="$FAKE_FLEET" \
+  TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+  TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+  TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+  TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+  bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+    --repo-root "$WORK" --out "$STATE" --no-push --impl-runner cc-shim --impl-model qwen4-a3b
+) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
+LADDER2_RC=$?
+LADDER2_OUT="$(cat "$TEST_TMP/ticket-run.out")"
+assert_eq "$LADDER2_RC" "3" "escalated exits 3"
+assert_eq "escalated" "$(jfield "$LADDER2_OUT" terminal)" "terminal escalated after two rounds"
+assert_eq "2" "$(jfield "$LADDER2_OUT" rounds)" "state records rounds=2"
+assert_eq "needs_fix_r2" "$(step_field "$LADDER2_OUT" review_r2 status)" "round-2 review needs_fix_r2"
+# THE cap: exactly two implementer dispatches, never a third
+IMPL_CALLS2="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_eq "2" "${IMPL_CALLS2:-0}" "two-round cap: implementer dispatched exactly twice"
+# the escalated handin line says 退回重寫 brief 或換引擎
+FLEET_LOG2="$(fleet_log)"
+assert_contains "$FLEET_LOG2" "step=handin" "escalated writes a handin comment"
+assert_contains "$FLEET_LOG2" "退回重寫 brief 或換引擎" "the escalated handin line carries the rewrite/switch note"
+
+# ---- 4d. negative control: removing the cap dispatches a third time (mutant is RED) ----
+# Mutate the script: MAX_ROUNDS=3 — the two-round bound lifted. With review still answering
+# fix, the mutant must dispatch the implementer a THIRD time; the real script refuses to.
+# If the mutation did not apply, this control proves nothing.
+MUT_DIR="$TEST_TMP/mutant-scripts"; mkdir -p "$MUT_DIR"
+sed 's|^MAX_ROUNDS=2$|MAX_ROUNDS=3|' "$SCRIPT" > "$MUT_DIR/ticket-run.sh"
+if cmp -s "$SCRIPT" "$MUT_DIR/ticket-run.sh"; then
+  fail "case4d: mutant identical to the real script (cap anchor missed)"
+else
+  ln -sfn "$REPO_ROOT/scripts/lib" "$MUT_DIR/lib"
+  : > "$TEST_TMP/fake-args.txt"
+  rm -f "$MODE_DIR/review-calls"
+  (
+    cd "$WORK" || exit 99
+    TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+    FLEET_BIN="$FAKE_FLEET" \
+    TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+    TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+    TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+    TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+    bash "$MUT_DIR/ticket-run.sh" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+      --repo-root "$WORK" --out "$TEST_TMP/state-mutant.json" --no-push --impl-runner cc-shim --impl-model qwen4-a3b
+  ) >"$TEST_TMP/ticket-run.out" 2>/dev/null
+  MUT_RC=$?
+  IMPL_CALLS_MUT="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+  # Cap removed: the mutant dispatches a THIRD time (exactly three — round 3 is the last
+  # bound now, so it escalates after round 3). What matters: the REAL script stopped at two.
+  assert_eq "3" "${IMPL_CALLS_MUT:-0}" "case4d: GREEN — cap removed, mutant dispatches a third time"
+  assert_eq "escalated" "$(jfield "$(cat "$TEST_TMP/ticket-run.out" 2>/dev/null)" terminal)" "case4d: mutant escalates after the (now three-round) cap"
+  assert_eq "2" "${IMPL_CALLS2:-0}" "case4d: the real script still stopped at exactly two dispatches"
+fi
+rm -f "$TEST_TMP/fake-args.txt"
 
 # ---- 5. red ----
 make_repo red

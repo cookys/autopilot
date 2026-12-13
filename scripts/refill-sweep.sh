@@ -8,99 +8,23 @@
 # "a lane just ended": a systemd user timer (scripts/systemd/autopilot-refill-sweep.{service,
 # timer}, OnUnitActiveSec=3min) calls it every 3 minutes for every seat, whatever their state.
 #
-# USAGE:
-#   bash scripts/refill-sweep.sh [--repo-root DIR] [--dry-run] [--json] [--max-per-seat N]
-#
-#   --repo-root     each dispatch-refill.sh --repo-root (default: this script's repo, which is
-#                   what dispatch-refill.sh answers "already dispatched" from).
-#   --dry-run       list what each seat WOULD get; call no dispatch-refill.sh, write no state row.
-#   --json          print each seat's row on stdout (a dry run prints whether or not this is set).
-#   --max-per-seat  the loop ceiling, a cap on this sweep's own iterations per seat (default:
-#                   $AUTOPILOT_REFILL_PER_SEAT, else 8). The FILL TARGET stays
-#                   AUTOPILOT_REFILL_PER_SEAT: the loop stops at the target, at the ceiling, or
-#                   when dispatch-refill.sh says none / slots full — whichever comes first.
-#
-# SEATS — `fleet directory --local` (the LOCAL registry; `--json` is refused by that subcommand):
-#   one line per seat, `<member> kind=... state=... project=... ...`; only `state=live` rows are
-#   filled (an offline seat has nobody to dispatch to), first whitespace token is the member.
-#   A trailing line `(--local: this courier's members only; ...)` and the `local members:` block
-#   are not seats; both are dropped.
-#   The address handed to dispatch-refill.sh is `namespace/courier/member`, from `fleet whoami`.
-#   `whoami` prints several member addresses and more than one is live, so the member is matched
-#   against those; an address that matches nothing is left bare, which is the form
-#   dispatch-refill.sh resolves through the member form of the list, not a guessed address.
-#   A directory that cannot be read, or that lists no live seat, is one stderr line and exit 3:
-#   never a silently empty sweep, which looks exactly like "nothing to do".
-#
-# BOARD KEY — `local-dispatch-board.js` takes seats[]'s `seat` from the ledger row, so the same
-#   seat can appear under its full address, its bare member, or `host:<host>`. The count for a
-#   seat is therefore the SUM of every board row whose seat is this seat's full address or its
-#   bare member; a row for some other seat never contributes. Summing, not matching one key, is
-#   what keeps a seat at 0 when its ledger rows carry the other form — reading 0 for a seat that
-#   is in fact full would over-dispatch, the failure this sweep is most expensive to cause.
-#
-# PER SEAT:
-#   1. running = that seat's local-engine lanes still in flight, from `local-dispatch-board.js
-#      --json` (seats[].running_local; the TOTAL row is never read as a seat's own count). A
-#      seat absent from the board is 0 — the case this sweep exists for.
-#   2. while running < AUTOPILOT_REFILL_PER_SEAT and the ceiling is not reached:
-#      `dispatch-refill.sh --seat <address> --repo-root <root>`. Stop when it prints
-#      `refill: none` or `refill: slots full`, on any non-zero exit (a hard error there — an
-#      unusable fleet lock, a bad cap — retried 8 times is 8 failures, not 8 attempts), or on an
-#      answer the contract does not describe.
-#   3. after each dispatch `running` is re-read from the board, never only incremented: the
-#      dispatch is detached and the ledger lags it, so a re-read alone would loop the full
-#      ceiling before the start row lands. The loop therefore stops on the LATER of the two —
-#      the board's own count, or the number this sweep already started. A board re-read that
-#      fails falls back to the counter, or the loop could not end at all.
-#
-# STATE ROW — one JSON line per seat appended to ${AUTOPILOT_HOME:-$HOME/.autopilot}/state/
-# refill-sweep.jsonl (AUTOPILOT_STATE_DIR overrides the directory wholesale):
-#   {at, seat, running, started, startable, reasons}
-#   running   in flight when the seat was measured (after the fill, so it reads at the target).
-#   started   dispatches THIS sweep started for that seat.
-#   startable tickets the seat could still be given: the ones dispatch-refill's own pick would
-#             take (open/accepted, waiting_on empty, no `Fleet-Task:` trailer on origin/develop),
-#             or 0 when the queue could not be read.
-#   reasons   one {id, reason} per ticket the seat holds that is NOT dispatchable, in
-#             dispatch-refill's own vocabulary: waiting_on / merged / claim_held / slots_full /
-#             queue_unreadable / refill_exit_<n> / none. `none` is the seat-level answer (no
-#             startable ticket left) and `refill_exit_<n>` a hard error from one call, so a
-#             ticket-level reason never masquerades as a sweep-wide verdict. A queue that could
-#             not be read gives {id:"-", reason:"queue_unreadable"} and startable 0 — the reason
-#             is the sweep's own, never a guess about a ticket.
-#   The reason list re-derives dispatch-refill's filter (same waiting_on test, same merged
-#   checker, same target ref) for the REPORT only; nothing here reads it to decide a dispatch.
-#
-# SINGLE INSTANCE — one `flock -n` on <state dir>/refill-sweep.lock for the whole run. A second
-# concurrent sweep exits 0 printing `refill-sweep: already running`: a 3-minute timer whose
-# sweep outran its interval is normal, and a non-zero every 3 minutes reads as a broken unit.
-#
-# TEST SEAMS (env):
-#   AUTOPILOT_HOME / AUTOPILOT_STATE_DIR   where the state row and the lock go
-#   AUTOPILOT_FLEET_BIN / FLEET_BIN        the fleet binary (default fleet)
-#   REFILL_SWEEP_BOARD_JS                  the board script (default <repo>/scripts/local-dispatch-board.js)
-#   REFILL_SWEEP_REFILL_SH                 dispatch-refill.sh (default <repo>/scripts/dispatch-refill.sh)
-#   REFILL_SWEEP_CHECK_MERGED_JS           the merged checker (default <repo>/scripts/check-fleet-task-merged.js)
-#   AUTOPILOT_REFILL_PER_SEAT              the fill target and the loop ceiling (default 8)
-#   AUTOPILOT_REFILL_SLOTS                 each dispatch-refill.sh --slots (unset = that script's own default)
-#
-# EXIT: 0 sweep done (the already-running case included); 2 usage; 3 the fleet directory could not
-# be read or lists no live seat. One seat failing never fails the sweep: its row says what
-# happened and the walk goes on.
-#
-# RULES: never reads credentials or transcripts; never fetches; every external command carries
-# a timeout.
+# Usage: bash scripts/refill-sweep.sh [--repo-root DIR] [--seat MEMBER] [--dry-run] [--json] [--max-per-seat N]
+# Count active digest:<task-id> fleet locks by task assignee member. Fail closed if the
+# lock list or a task cannot be read. AUTOPILOT_REFILL_PER_SEAT defaults to 8 and
+# AUTOPILOT_REFILL_MACHINE_CAP defaults to 92. AUTOPILOT_REFILL_SLOTS defaults to 8.
+# A dry run prints measured running, up to three candidates and rejection reasons.
+# Real runs append one JSON row per seat to the state directory under a single flock.
 
 set -uo pipefail
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 FLEET="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
-BOARD_JS="${REFILL_SWEEP_BOARD_JS:-$SELF_DIR/local-dispatch-board.js}"
 REFILL_SH="${REFILL_SWEEP_REFILL_SH:-$SELF_DIR/dispatch-refill.sh}"
 CHECK_MERGED_JS="${REFILL_SWEEP_CHECK_MERGED_JS:-$SELF_DIR/check-fleet-task-merged.js}"
 PER_SEAT_DEFAULT=8
 PER_SEAT="${AUTOPILOT_REFILL_PER_SEAT:-$PER_SEAT_DEFAULT}"
+MACHINE_CAP="${AUTOPILOT_REFILL_MACHINE_CAP:-92}"
+SLOTS="${AUTOPILOT_REFILL_SLOTS:-8}"
 
 usage() {
   cat >&2 <<'EOF'
@@ -113,9 +37,11 @@ REPO_ROOT="$(cd "$SELF_DIR/.." && pwd)"
 DRY_RUN=0
 JSON_OUT=0
 MAX_PER_SEAT="$PER_SEAT"
+SEAT_FILTER=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --repo-root)    [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REPO_ROOT="$2"; shift 2 ;;
+    --seat)         [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; SEAT_FILTER="$2"; shift 2 ;;
     --dry-run)      DRY_RUN=1; shift ;;
     --json)         JSON_OUT=1; shift ;;
     --max-per-seat) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; MAX_PER_SEAT="$2"; shift 2 ;;
@@ -131,6 +57,10 @@ esac
 case "$MAX_PER_SEAT" in
   ''|*[!0-9]*) echo "refill-sweep: --max-per-seat must be a non-negative integer, got: $MAX_PER_SEAT" >&2; exit 2 ;;
 esac
+
+for value in "$MACHINE_CAP" "$SLOTS"; do
+  case "$value" in ''|*[!0-9]*) echo "refill-sweep: invalid machine cap or slots" >&2; exit 2 ;; esac
+done
 
 # The state directory: AUTOPILOT_HOME's state/ is the contract's path; AUTOPILOT_STATE_DIR (what
 # lib/state-dir.js resolves) overrides it wholesale.
@@ -215,38 +145,27 @@ if [ -z "$seats" ]; then
   exit 3
 fi
 
-# ---- 2. the board: local lanes in flight per seat --------------------------------------------------------------------
-# ONE read for the whole sweep, so the sweep and an operator looking at the board cannot disagree
-# about what "running" means. A failed read makes every seat 0, which would over-fill: one stderr
-# line, never silence.
-board_rc=0
-board_json="$(timeout 30 node "$BOARD_JS" --json 2>/dev/null)" || board_rc=$?
-if [ "$board_rc" -ne 0 ] || [ -z "$board_json" ]; then
-  echo "refill-sweep: warn: the board read failed; every seat counts 0 running" >&2
-  board_json=""
-fi
-
-# <full address or member> -> that seat's running_local, summed over every board row that names it
-# by either form (see BOARD KEY above), or 0 when no row matches, the board is unreadable, or the
-# row is malformed. The TOTAL row is a seat name of its own in seats[] and is never matched.
-running_of() {
-  [ -n "$board_json" ] || { printf '0'; return 0; }
-  printf '%s' "$board_json" | node -e '
-    let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
-      let doc; try { doc = JSON.parse(s); } catch { process.stdout.write("0"); return; }
-      if (!doc || !Array.isArray(doc.seats)) { process.stdout.write("0"); return; }
-      const full = process.argv[1];
-      const bare = full.slice(full.lastIndexOf("/") + 1);
-      let sum = 0;
-      for (const row of doc.seats) {
-        if (!row || typeof row.seat !== "string") continue;
-        if (row.seat !== full && row.seat !== bare) continue;
-        const n = Number(row.running_local);
-        if (Number.isFinite(n) && n >= 0) sum += Math.floor(n);
-      }
-      process.stdout.write(String(sum));
-    });' "$1" 2>/dev/null || printf '0'
-}
+# ---- 2. digest locks: count tickets by their assignee, never by lock holder ----
+lock_output="$(timeout 30 "$FLEET" lock list --json 2>/dev/null)" || { echo "refill-sweep: lock list unreadable" >&2; exit 3; }
+lock_ids="$(printf '%s\n' "$lock_output" | node -e '
+  const s = require("fs").readFileSync(0, "utf8"); let rows;
+  try { const v = JSON.parse(s); rows = Array.isArray(v) ? v : [v]; }
+  catch { rows = []; for (const line of s.split(/\n/)) { if (!line.trim()) continue; try { rows.push(JSON.parse(line)); } catch { process.exit(1); } } }
+  for (const row of rows) if (row && /^digest:[0-9A-HJKMNP-TV-Z]{26}$/.test(row.name || "") && (!row.state || row.state === "ACTIVE")) console.log(row.name.slice(7));
+')" || { echo "refill-sweep: invalid lock list" >&2; exit 3; }
+digest_total=0
+running_counts=""
+while IFS= read -r id; do
+  [ -n "$id" ] || continue
+  digest_total=$((digest_total + 1))
+  task_json="$(timeout 20 "$FLEET" task show "$id" --json 2>/dev/null)" || { echo "refill-sweep: task $id unreadable" >&2; exit 3; }
+  assignee="$(printf '%s' "$task_json" | node -e '
+    const s = require("fs").readFileSync(0, "utf8");
+    try { const j = JSON.parse(s.slice(s.indexOf("{"), s.lastIndexOf("}") + 1)); const a = j.assignee || j.assignee_addr; const member = typeof a === "string" ? a.split("/").pop() : a && a.member; if (!member) process.exit(1); process.stdout.write(member); } catch { process.exit(1); }
+  ')" || { echo "refill-sweep: task $id has no assignee member" >&2; exit 3; }
+  running_counts="${running_counts}${assignee}"$'\n'
+done <<< "$lock_ids"
+running_of() { printf '%s' "$running_counts" | awk -v member="${1##*/}" '$0 == member {n++} END {print n+0}'; }
 
 # ---- 3. the seat's tickets -------------------------------------------------------------------------------------------
 # One node pass: every open/accepted ticket split into what dispatch-refill's pick would take and
@@ -301,7 +220,7 @@ sweep_seat() { # <member>
   local member="$1"
   local seat="$member"
   local running=0 started=0 startable=0 reason="" notes="" reason_json="" queue_json="" queue_ok=0
-  local fresh="" m="" cid="" out="" rc=0 refill_args=()
+  local m="" cid="" out="" rc=0 remaining=0 slots=0 candidates="[]" refill_args=()
 
   # whoami names this member's own address, so use it; otherwise the bare member, which
   # dispatch-refill.sh resolves through the member form of the list.
@@ -325,50 +244,40 @@ sweep_seat() { # <member>
 
   # ---- the fill ------------------------------------------------------------------------------------------
   while :; do
-    [ "$running" -lt "$PER_SEAT" ] || break
+    [ "$((digest_total + started))" -lt "$MACHINE_CAP" ] || { notes="machine_cap"; break; }
+    [ "$running" -lt "$PER_SEAT" ] || { notes="per_seat_cap"; break; }
     [ "$started" -lt "$MAX_PER_SEAT" ] || break
 
     if [ "$DRY_RUN" -eq 1 ]; then
-      # Nothing is dispatched and no state row is written, so the local counter is the only
-      # evidence there is: the dry run reports how many the seat would have been given.
-      started=$((started + 1))
-      running=$((running + 1))
-      continue
+      break
     fi
 
     refill_args=(--seat "$seat" --repo-root "$REPO_ROOT")
-    # Passed through only when set: an unset AUTOPILOT_REFILL_SLOTS must leave dispatch-refill.sh
-    # on its own default rather than pin it to a number this sweep invented.
-    [ -n "${AUTOPILOT_REFILL_SLOTS:-}" ] && refill_args+=(--slots "$AUTOPILOT_REFILL_SLOTS")
+    # Bound the configured slot count by remaining machine capacity.
+    remaining=$((MACHINE_CAP - digest_total - started))
+    [ "$remaining" -gt 0 ] || { notes="machine_cap"; break; }
+    slots="$SLOTS"; [ "$slots" -le "$remaining" ] || slots="$remaining"
+    [ "$slots" -gt 0 ] || { notes="slots_full"; break; }
+    refill_args+=(--slots "$slots")
 
     out="$(timeout 300 bash "$REFILL_SH" "${refill_args[@]}" 2>&1)"
     rc=$?
     if [ "$rc" -ne 0 ]; then
       # A hard error: one line and stop this seat. Retrying the same broken lock 8 times is
       # 8 failures, not 8 attempts.
-      notes="${notes:+$notes,}\"refill_exit_$rc\""
-      started=$((started + 1))
+      notes="refill_exit_$rc"
       break
     fi
     case "$out" in
-      *"refill: slots full"*) notes="${notes:+$notes,}\"slots_full\""; break ;;
-      *"refill: none"*)       notes="${notes:+$notes,}\"none\"";        break ;;
+      *"refill: slots full"*) notes="slots_full"; break ;;
+      *"refill: none"*)       notes="none";        break ;;
       *"refill: dispatched"*) started=$((started + 1)) ;;
       # An answer the contract does not describe is not a success: record it and stop, so a
       # dispatch-refill.sh that starts printing something else cannot be looped 8 times.
-      *) notes="${notes:+$notes,}\"unexpected_answer\""; break ;;
+      *) notes="unexpected_answer"; break ;;
     esac
 
-    # The ledger lags the detached child's start row, so a board re-read alone can report the
-    # pre-dispatch count and the loop would run to the ceiling. Stop on the LATER of the two.
-    fresh="$(running_of "$seat")"
-    case "$fresh" in ''|*[!0-9]*) fresh="" ;; esac
-    if [ -n "$fresh" ]; then
-      running="$fresh"
-      [ "$running" -ge "$started" ] || running="$started"
-    else
-      running=$((running + 1))
-    fi
+    running=$((running + 1))
   done
 
   # ---- the report ------------------------------------------------------------------------------------------
@@ -388,6 +297,9 @@ sweep_seat() { # <member>
       m="$(merged_verdict "$cid")"
       if [ "$m" = "clear" ]; then
         startable=$((startable + 1))
+        if [ "$startable" -le 3 ]; then
+          candidates="$(printf '%s' "$candidates" | node -e 'const fs=require("fs"); const a=JSON.parse(fs.readFileSync(0,"utf8")); a.push({id:process.argv[1],title:process.argv[2]}); process.stdout.write(JSON.stringify(a));' "$cid" "$_ctitle")"
+        fi
         continue
       fi
       [ "$m" = "merged" ] && reason="merged" || reason="claim_held"
@@ -402,15 +314,17 @@ sweep_seat() { # <member>
     done < <(seat_queue_rows "$queue_json" 2>/dev/null)
   fi
 
+  if [ -n "$notes" ]; then
+    reason_json="$(printf '%s' "$reason_json" | node -e 'const fs=require("fs"); const a=JSON.parse(fs.readFileSync(0,"utf8")); a.push({id:"-",reason:process.argv[1]}); process.stdout.write(JSON.stringify(a));' "$notes")"
+  fi
   node -e '
-    const [at, seat, running, started, startable, reasons] = process.argv.slice(1);
+    const [at, seat, running, started, startable, reasons, candidates] = process.argv.slice(1);
     process.stdout.write(JSON.stringify({
-      at, seat, running: Number(running), started: Number(started),
-      startable: Number(startable), reasons: JSON.parse(reasons),
+      at, seat, running_source: "digest_locks", running: Number(running), started: Number(started),
+      startable: Number(startable), candidates: JSON.parse(candidates), reasons: JSON.parse(reasons),
     }) + "\n");' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$seat" "$running" "$started" "$startable" "$reason_json" \
-    2>/dev/null || printf '{"at":"%s","seat":"%s","running":%s,"started":%s,"startable":%s,"reasons":[%s]}\n' \
-      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$seat" "$running" "$started" "$startable" "$notes"
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$seat" "$running" "$started" "$startable" "$reason_json" "$candidates" \
+    2>/dev/null
 }
 
 # ---- 5. the walk -----------------------------------------------------------------------------------------------
@@ -422,8 +336,11 @@ trap 'rm -f "$REFILL_SWEEP_REASONS_FILE"' EXIT
 
 while IFS= read -r member; do
   [ -n "$member" ] || continue
+  [ -z "$SEAT_FILTER" ] || [ "$member" = "${SEAT_FILTER##*/}" ] || continue
   row="$(sweep_seat "$member")"
   [ -n "$row" ] || continue
+  started_for_seat="$(printf '%s' "$row" | node -e 'const fs=require("fs"); try { console.log(JSON.parse(fs.readFileSync(0,"utf8")).started || 0); } catch { console.log(0); }')"
+  digest_total=$((digest_total + started_for_seat))
   if [ "$DRY_RUN" -eq 1 ] || [ "$JSON_OUT" -eq 1 ]; then
     printf '%s\n' "$row"
   fi

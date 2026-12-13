@@ -56,8 +56,9 @@ case "\$*" in
   *"exec --help"*) printf -- '--dangerously-bypass-approvals-and-sandbox\n--dangerously-bypass-hook-trust\n'; exit 0 ;;
   *"--version"*) echo "codex-cli 9.9.9 (test stub)"; exit 0 ;;
 esac
-printf '%s\n' "\$@" > '$CODEX_ARGV'
-printf 'codex argv\n' > codex-argv.txt
+# The dispatch runs codex contained (private /tmp), so the argv goes into the worktree,
+# where the dispatch commits it; the test reads it back from the dispatched branch.
+printf '%s\n' "\$@" > codex-argv.txt
 EOF
 chmod +x "$STUB_CODEX"
 
@@ -71,6 +72,7 @@ run_codex() {
     --timeout 30s "$@" 2>&1)"
   local code=$?
   assert_eq 0 "$code" "$label dispatch exit ($OUT)"
+  git -C "$SBX" show "feat/$label:codex-argv.txt" > "$CODEX_ARGV" 2>/dev/null || true
 }
 
 # 1. An unpinned Codex call defaults to low, never xhigh.

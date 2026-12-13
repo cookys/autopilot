@@ -35,6 +35,14 @@ function eventSessionId(agentId) {
   return `claude:${agentId}`;
 }
 
+// The one canonical runner id for a Claude subagent: the hyphen form `claude-<agent_id>`. Both spellings name the
+// same runner — `claude:<id>` is the fleet-side session id, `claude-<id>` the local file-name key — so anything that
+// counts runners (reclaim grouping, reclaim-guard.jsonl) canonicalizes first, or one agent reads as two.
+function canonicalRunnerId(id) {
+  const s = typeof id === 'string' ? id.trim() : '';
+  return s.startsWith('claude:') ? `claude-${s.slice('claude:'.length)}` : s;
+}
+
 // The Fleet-Task a subagent is bound to: its brief (first user message), else the session marker. Null when unbound.
 function boundTaskId(payload) {
   try {
@@ -57,4 +65,4 @@ function fleetBin(env = process.env) {
   return 'fleet';
 }
 
-module.exports = { SAFE_ID_RE, fleetStateDir, subagentId, runnerId, eventSessionId, boundTaskId, fleetBin };
+module.exports = { SAFE_ID_RE, fleetStateDir, subagentId, runnerId, eventSessionId, canonicalRunnerId, boundTaskId, fleetBin };

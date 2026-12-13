@@ -28,7 +28,7 @@ PRE='const L1 = lc.planLocusKey("R1","scope");'
 OUT="$(probe "(() => { $PRE
   const prior=[{id:'b1',locus_key:L1,kind:'accepted',status:'open'}];
   const f=(id,t)=>({id,locus_key:L1,severity:'blocking',failure_scenario:t,introduced_by_change:false,cites_changed:false});
-  const d=lc.deriveGeneration({generation:2,findings:[f('f1','wording one'),f('f2','different wording')],priorBlockers:prior,changedLocusKeys:[L1],priorCheckResults:[{id:'b1',status:'not_fixed'}],digestUnchanged:false,newRejectedIds:[],openHistoryPrev:[1],handoffReason:null});
+  const d=lc.deriveGeneration({generation:2,findings:[f('f1','wording one'),f('f2','different wording')],priorBlockers:prior,changedLocusKeys:[L1],priorCheckResults:[{id:'b1',status:'not_fixed'}],digestUnchanged:false,newRejectedIds:[],openHistoryPrev:[1],handoffReason:null,cap:lc.PLAN_CAP});
   return {classes:d.classified.map(x=>x.class),open:d.open.count,ids:d.open.items.map(x=>x.id),outcome:d.outcome};
 })()")"
 assert_eq "$OUT" '{"classes":["re_raised","re_raised"],"open":1,"ids":["b1"],"outcome":"continue"}' "NC1 reworded re-raise stays one open blocker, no new finding"
@@ -36,7 +36,7 @@ assert_eq "$OUT" '{"classes":["re_raised","re_raised"],"open":1,"ids":["b1"],"ou
 # --- NC2 ---------------------------------------------------------------------------------------------------------
 OUT="$(probe "(() => { $PRE
   const prior=[{id:'b1',locus_key:L1,kind:'accepted',status:'open'}];
-  const base={generation:2,findings:[],priorBlockers:prior,changedLocusKeys:[L1],digestUnchanged:false,newRejectedIds:[],openHistoryPrev:[1],handoffReason:null};
+  const base={generation:2,findings:[],priorBlockers:prior,changedLocusKeys:[L1],digestUnchanged:false,newRejectedIds:[],openHistoryPrev:[1],handoffReason:null,cap:lc.PLAN_CAP};
   const a=lc.deriveGeneration({...base,priorCheckResults:[{id:'b1',status:'not_fixed'}]});
   const b=lc.deriveGeneration({...base,priorCheckResults:null});
   const c=lc.deriveGeneration({...base,priorCheckResults:[{id:'b1',status:'fixed'}]});
@@ -47,7 +47,7 @@ assert_eq "$OUT" '["continue","cap","converged",1,1,0]' "NC2 not_fixed stays ope
 # --- NC3 ---------------------------------------------------------------------------------------------------------
 OUT="$(probe "(() => { $PRE
   const prior=[{id:'b1',locus_key:L1,kind:'accepted',status:'open'}];
-  const g=(n,h)=>lc.deriveGeneration({generation:n,findings:[],priorBlockers:prior,changedLocusKeys:[L1],priorCheckResults:[{id:'b1',status:'not_fixed'}],digestUnchanged:false,newRejectedIds:[],openHistoryPrev:h,handoffReason:null});
+  const g=(n,h)=>lc.deriveGeneration({generation:n,findings:[],priorBlockers:prior,changedLocusKeys:[L1],priorCheckResults:[{id:'b1',status:'not_fixed'}],digestUnchanged:false,newRejectedIds:[],openHistoryPrev:h,handoffReason:null,cap:lc.PLAN_CAP});
   return [g(2,[1]).outcome,g(3,[1,1]).outcome,g(3,[1,1]).open.items.map(x=>x.id)];
 })()")"
 assert_eq "$OUT" '["continue","diverging",["b1"]]' "NC3 g3 with open(3)>=open(2) is diverging"
@@ -64,7 +64,7 @@ const sha = (p) => crypto.createHash('sha256').update(fs.readFileSync(p)).digest
 const L1 = lc.planLocusKey('R1', 'scope');
 const input = { generation: 3, findings: [], priorBlockers: [{ id: 'b1', locus_key: L1, kind: 'accepted', status: 'open' }],
   changedLocusKeys: [L1], priorCheckResults: [{ id: 'b1', status: 'not_fixed' }], digestUnchanged: false,
-  newRejectedIds: [], openHistoryPrev: [1, 1], handoffReason: null };
+  newRejectedIds: [], openHistoryPrev: [1, 1], handoffReason: null, cap: lc.PLAN_CAP };
 const d = lc.deriveGeneration(input);
 const block = { policy_version: 2, generation: 3, prior_blockers: input.priorBlockers, findings: [], changed_loci: [L1],
   prior_checks: input.priorCheckResults, digest_unchanged: false, new_rejected_ids: [], open_history: d.open_history,
@@ -176,21 +176,21 @@ assert_exit_code "$RC" "0" "M2 control: the same freeze at generation 2 passes (
 # M3: a caller ceiling below the hard cap is a handoff (cap), never a continue that cannot freeze.
 OUT="$(probe "(() => { $PRE
   const prior=[{id:'b1',locus_key:L1,kind:'accepted',status:'open'}];
-  const input={generation:2,findings:[],priorBlockers:prior,changedLocusKeys:[L1],priorCheckResults:[{id:'b1',status:'not_fixed'}],digestUnchanged:false,newRejectedIds:[],openHistoryPrev:[1]};
+  const input={generation:2,findings:[],priorBlockers:prior,changedLocusKeys:[L1],priorCheckResults:[{id:'b1',status:'not_fixed'}],digestUnchanged:false,newRejectedIds:[],openHistoryPrev:[1],cap:lc.PLAN_CAP};
   const plain=lc.deriveGeneration({...input,handoffReason:null});
   const d=lc.deriveGeneration({...input,handoffReason:'caller_generation_cap'});
   const block={generation:2,prior_blockers:prior,findings:[],changed_loci:[L1],prior_checks:input.priorCheckResults,digest_unchanged:false,new_rejected_ids:[],open_history:d.open_history,open:d.open,handoff_reason:d.handoff_reason,outcome:d.outcome,handoff_threshold:{max_generations:2}};
-  return [plain.outcome,d.outcome,d.handoff_reason,lc.verifyConvergenceBlock(block).ok];
+  return [plain.outcome,d.outcome,d.handoff_reason,lc.verifyConvergenceBlock(block,{loopKind:'plan'}).ok];
 })()")"
 assert_eq "$OUT" '["continue","cap","caller_generation_cap",true]' "M3 caller_generation_cap turns continue into a re-derivable cap handoff"
 
 # #9: the verifier tests the recorded thresholds itself; a bare reason (or an unreached threshold) never verifies.
 OUT="$(probe "(() => { $PRE
   const prior=[{id:'b1',locus_key:L1,kind:'accepted',status:'open'}];
-  const input={generation:2,findings:[],priorBlockers:prior,changedLocusKeys:[L1],priorCheckResults:[{id:'b1',status:'not_fixed'}],digestUnchanged:false,newRejectedIds:[],openHistoryPrev:[1]};
+  const input={generation:2,findings:[],priorBlockers:prior,changedLocusKeys:[L1],priorCheckResults:[{id:'b1',status:'not_fixed'}],digestUnchanged:false,newRejectedIds:[],openHistoryPrev:[1],cap:lc.PLAN_CAP};
   const d=lc.deriveGeneration({...input,handoffReason:'caller_generation_cap'});
   const mk=(t)=>({generation:2,prior_blockers:prior,findings:[],changed_loci:[L1],prior_checks:input.priorCheckResults,digest_unchanged:false,new_rejected_ids:[],open_history:d.open_history,open:d.open,handoff_reason:d.handoff_reason,outcome:d.outcome,...(t?{handoff_threshold:t}:{})});
-  const ok=(t)=>lc.verifyConvergenceBlock(mk(t)).ok;
+  const ok=(t)=>lc.verifyConvergenceBlock(mk(t),{loopKind:'plan'}).ok;
   return [ok(null),ok({max_generations:3}),ok({max_generations:5}),ok({max_generations:2})];
 })()")"
 assert_eq "$OUT" '[false,false,false,true]' "#9 caller_generation_cap verifies only with a recorded ceiling the generation has reached"
@@ -205,10 +205,14 @@ OUT="$(probe "(() => { $PRE
 assert_eq "$OUT" '[false,false,true,false]' "#9 plan_growth_hard_stop verifies only when the recorded ratio exceeds a stop ratio within the 1.5 ceiling"
 
 # --- NC4 ---------------------------------------------------------------------------------------------------------
-OUT="$(probe "[rr.GENERATION_CAP, rr.generationCapFor(1), rr.generationCapFor(undefined), rr.generationCapFor(2), lc.computeOutcome({generation:5,openHistory:[3,2,2,1,0]}), lc.computeOutcome({generation:5,openHistory:[3,2,2,1,1]})]")"
-assert_eq "$OUT" '[5,2,2,5,"converged","cap"]' "NC4 cap 5, version 1 keeps 2, g5 converged/cap"
-OUT="$(probe "lc.computeOutcome({generation:6,openHistory:[1,1,1,1,1,1]})")"
-assert_contains "$OUT" "ERR:RangeError" "NC4 generation 6 refused"
+OUT="$(probe "[rr.GENERATION_CAP, rr.generationCapFor(1), rr.generationCapFor(undefined), rr.generationCapFor(2), lc.computeOutcome({generation:2,openHistory:[3,0]}), lc.computeOutcome({generation:2,openHistory:[3,1]})]")"
+assert_eq "$OUT" '[2,2,2,2,"converged","cap"]' "NC4 cap 2 (M1b), version 1 keeps 2, g2 converged/cap"
+# M1b: from generation 3 on the code loop dispatches no repair round — g3 is refused, and a would-be
+# g3 continue is instead the cap handoff at g2 that needs depth-0 adjudication.
+OUT="$(probe "lc.computeOutcome({generation:3,openHistory:[1,1,1]})")"
+assert_contains "$OUT" "ERR:RangeError" "NC4 code-loop generation 3 is refused: no repair round past the cap"
+OUT="$(probe "lc.computeOutcome({generation:2,openHistory:[1,1]})")"
+assert_eq "$OUT" '"cap"' "NC4 g2 still open is the cap handoff (needs depth-0 ruling), not a g3 repair"
 OUT="$(probe "lc.computeOutcome({generation:2,openHistory:[1,1],handoffReason:'prior_checks_unanswered'})")"
 assert_eq "$OUT" '"cap"' "NC4 g2 with unanswered prior_checks is cap with a handoff reason"
 # (gate v1/v2 cap acceptance is asserted in scripts/lib/new-mechanism-gate.test.js)
@@ -275,7 +279,7 @@ art.findings = [finding]; disp.findings = [{ fingerprint: 'r1', candidate_blocke
 const row = { id: 'r1', locus_key: L1, severity: 'note', failure_scenario: 'x', introduced_by_change: false, cites_changed: false, disposition: variant === 'accounted' ? 'rejected' : null };
 const input = { generation: 3, findings: variant === 'dropped' ? [] : [row], priorBlockers: art.convergence.prior_blockers, changedLocusKeys: [L1],
   priorCheckResults: art.convergence.prior_checks, digestUnchanged: false, newRejectedIds: variant === 'accounted' ? ['r1'] : [], openHistoryPrev: [1, 1], handoffReason: null,
-  pendingIds: [] };
+  pendingIds: [], cap: lc.PLAN_CAP };
 const d = lc.deriveGeneration(input);
 Object.assign(art.convergence, { findings: d.classified, new_rejected_ids: input.newRejectedIds, pending_ids: [], open_history: d.open_history, open: d.open, outcome: d.outcome, handoff_reason: d.handoff_reason });
 fs.writeFileSync(base + '.artifact.json', JSON.stringify(art)); fs.writeFileSync(base + '.disp.json', JSON.stringify(disp));
@@ -305,7 +309,7 @@ art.findings = [{ fingerprint: 'rr1', candidate_blocker: true, disposition: null
 disp.findings = [{ fingerprint: 'rr1', candidate_blocker: true, disposition: 'accepted_blocker', rationale: 'still broken' }];
 const row = { id: 'rr1', locus_key: L1, severity: sev, failure_scenario: 'x', introduced_by_change: false, cites_changed: false, disposition: 'accepted_blocker' };
 const input = { generation: 3, findings: [row], priorBlockers: art.convergence.prior_blockers, changedLocusKeys: [L1],
-  priorCheckResults: art.convergence.prior_checks, digestUnchanged: false, newRejectedIds: [], openHistoryPrev: [1, 1], handoffReason: null, pendingIds: [] };
+  priorCheckResults: art.convergence.prior_checks, digestUnchanged: false, newRejectedIds: [], openHistoryPrev: [1, 1], handoffReason: null, pendingIds: [], cap: lc.PLAN_CAP };
 const d = lc.deriveGeneration(input);
 Object.assign(art.convergence, { findings: d.classified, new_rejected_ids: [], pending_ids: [], open_history: d.open_history, open: d.open, outcome: d.outcome, handoff_reason: d.handoff_reason });
 fs.writeFileSync(base + '.artifact.json', JSON.stringify(art)); fs.writeFileSync(base + '.disp.json', JSON.stringify(disp));

@@ -28,7 +28,7 @@ process.stdout.write(JSON.stringify({ rejected: rejected.includes("最後一代"
 ' "$SCRIPT")"
 assert_eq "$PHRASE" '{"rejected":true,"normalOk":true}' "final-generation phrase is rejected; a normal delta prompt is kept"
 
-# --- pure: a non-blocking finding without a disposition still converges (base behaviour); code cap stays 5 ---
+# --- pure: a non-blocking finding without a disposition still converges (base behaviour); code cap is 2 (M1b) ---
 PURE="$(node -e '
 const pc = require(process.argv[1]);
 const rr = require(process.argv[2]);
@@ -40,6 +40,8 @@ const ruled = pc.derivePlanConvergence({ generation: 1, findings: [{ ...major, d
 const ready = pc.derivePlanConvergence({ generation: 1, findings: [], planText: plan, planSha256: "a", rubricIds: new Set(["R1"]), state: null });
 const seats = [{ id: "critic", family: "openai" }, { id: "other", family: "google" }];
 const pick = pc.selectPlanReviewSeats({ generation: 3, seats, priorCriticalSeatIds: ["critic"], depth0Family: "anthropic" });
+let g3code;
+try { g3code = lc.computeOutcome({ generation: 3, openHistory: [1, 1, 1] }); } catch (e) { g3code = "ERR:" + e.constructor.name; }
 process.stdout.write(JSON.stringify({
   majorOutcome: open.block.outcome,
   ruled: ruled.block.outcome,
@@ -49,11 +51,11 @@ process.stdout.write(JSON.stringify({
   codeCapNamed: rr.generationCapFor(2, "code"),
   planCap: rr.generationCapFor(2, "plan"),
   legacy: rr.generationCapFor(1, "plan"),
-  g5code: lc.computeOutcome({ generation: 5, openHistory: [1, 1, 1, 1, 1] }),
+  g3code,
   pick: [pick.mode, pick.chosen_seat, pick.reason],
 }));
 ' "$REPO/scripts/lib/plan-convergence.js" "$REPO/scripts/lib/repair-recheck.js" "$REPO/scripts/lib/loop-convergence.js")"
-assert_eq "$PURE" '{"majorOutcome":"converged","ruled":"converged","ready":"converged","readyHasSeatSelection":false,"codeCap":5,"codeCapNamed":5,"planCap":4,"legacy":2,"g5code":"cap","pick":["single","critic","prior_critical_cross_family"]}' "non-blocking finding with no disposition still converges; code cap stays 5; g3 picks the critical seat"
+assert_eq "$PURE" '{"majorOutcome":"converged","ruled":"converged","ready":"converged","readyHasSeatSelection":false,"codeCap":2,"codeCapNamed":2,"planCap":4,"legacy":2,"g3code":"ERR:RangeError","pick":["single","critic","prior_critical_cross_family"]}' "non-blocking finding with no disposition still converges; code cap is 2 (M1b) so a g3 code outcome is refused; g3 picks the critical seat"
 
 # --- synthetic dispatch: g2 still open, g3 one seat, g4 cap, no g5 ---
 WORK="$TEST_TMP/loop"
@@ -198,12 +200,13 @@ assert_contains "$(cat "$WORK/check5.err")" "exceeds the plan cap" "the rejectio
 KIND="$(node -e '
 const lc = require(process.argv[1]);
 const L = lc.planLocusKey("R1", "scope");
-const mk = (loopKind, cap, handoffReason, mutate) => {
-  const input = { generation: 4, findings: [], priorBlockers: [{ id: "b1", locus_key: L, kind: "accepted", status: "open" }],
+const mk = (loopKind, cap, handoffReason, mutate, generation) => {
+  const gen = generation == null ? 4 : generation;
+  const input = { generation: gen, findings: [], priorBlockers: [{ id: "b1", locus_key: L, kind: "accepted", status: "open" }],
     changedLocusKeys: [L], priorCheckResults: [{ id: "b1", status: "not_fixed" }], digestUnchanged: false,
-    newRejectedIds: [], openHistoryPrev: [1, 1, 1], handoffReason, loopKind, cap };
+    newRejectedIds: [], openHistoryPrev: Array.from({ length: gen - 1 }, () => 1), handoffReason, loopKind, cap };
   const d = lc.deriveGeneration(input);
-  const block = { policy_version: 2, generation: 4, prior_blockers: input.priorBlockers, findings: [], changed_loci: [L],
+  const block = { policy_version: 2, generation: gen, prior_blockers: input.priorBlockers, findings: [], changed_loci: [L],
     prior_checks: input.priorCheckResults, digest_unchanged: false, new_rejected_ids: [], open_history: d.open_history,
     open: d.open, handoff_reason: d.handoff_reason, outcome: d.outcome,
     ...(handoffReason ? { handoff_threshold: { max_generations: 4 } } : {}) };
@@ -211,20 +214,25 @@ const mk = (loopKind, cap, handoffReason, mutate) => {
   return block;
 };
 // A code-cap block that dresses a plan g4 up as a caller handoff, with the loop_kind removed or set to code.
+// The explicit cap (5, the pre-M1b code cap) records what the block author believed; the verifier
+// re-derives at the REAL cap of the loop kind the caller names, which is where the forgery is caught.
 const forgedNoKind = mk("code", 5, "caller_generation_cap");
 const forgedCode = mk("code", 5, "caller_generation_cap", (b) => { b.loop_kind = "code"; });
 // A legitimate plan block at its own cap, written without loop_kind.
 const legit = mk("plan", 4, null);
 const codePlanClaim = mk("code", 5, null, (b) => { b.loop_kind = "plan"; });
+// A legitimate code-loop block at the live code cap (lc.CAP = 2), with no loop_kind recorded.
+// Generation must equal the cap: a code block at generation 4 is outside 1..2 and deriveGeneration refuses it.
+const legitCode = mk("code", lc.CAP, null, null, 2);
 process.stdout.write(JSON.stringify({
   forgedNoKind: lc.verifyConvergenceBlock(forgedNoKind, { loopKind: "plan" }).ok,
   forgedCode: lc.verifyConvergenceBlock(forgedCode, { loopKind: "plan" }).ok,
   legitPlan: lc.verifyConvergenceBlock(legit, { loopKind: "plan" }).ok,
   codeClaimsPlan: lc.verifyConvergenceBlock(codePlanClaim, { loopKind: "code" }).ok,
-  codeStillCode: lc.verifyConvergenceBlock(mk("code", 5, null), { loopKind: "code" }).ok,
+  codeStillCode: lc.verifyConvergenceBlock(legitCode, { loopKind: "code" }).ok,
 }));
 ' "$REPO/scripts/lib/loop-convergence.js")"
-assert_eq "$KIND" '{"forgedNoKind":false,"forgedCode":false,"legitPlan":true,"codeClaimsPlan":false,"codeStillCode":true}' "the caller's loop kind picks the cap; a forged or missing loop_kind cannot"
+assert_eq "$KIND" '{"forgedNoKind":false,"forgedCode":false,"legitPlan":true,"codeClaimsPlan":false,"codeStillCode":true}' "the caller's loop kind picks the cap; a forged or missing loop_kind cannot; a legitimate code block at the live code cap still verifies"
 
 # --- review fixes: seat_selection inputs come from the checker ---
 SEL="$(node -e '

@@ -65,7 +65,10 @@ function hasRunningBackgroundWork(payload, sid, env = process.env) {
         if (!file.endsWith('.json')) continue;
         try {
           const row = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
-          if (row.session_id === sid && row.agent_id && !row.ended_at) ids.add(String(row.agent_id));
+          if (row.session_id === sid && row.agent_id) {
+            if (row.ended_at) ids.delete(String(row.agent_id));
+            else ids.add(String(row.agent_id));
+          }
         } catch { /* ignore unreadable stamp */ }
       }
     } catch { /* no session stamps */ }
@@ -73,7 +76,7 @@ function hasRunningBackgroundWork(payload, sid, env = process.env) {
   return ids.size;
 }
 
-function dispatch({ tier, state, stateDir, config, env = process.env, sid, action, memberGate, payload } = {}) {
+function dispatch({ tier, state, stateDir, config, env = process.env, sid, action, memberGate, payload, forceBackground = false } = {}) {
   try {
     if (!config || config.autoRestart !== true) return remember(state, tier, action, { outcome: 'disabled' });
     const ft = require('../../scripts/lib/fleet-task.js');
@@ -99,7 +102,7 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
       if (lastFail && Date.now() - lastFail < FAIL_BACKOFF_MS) return remember(state, tier, action, { outcome: 'skip-backoff' });
     } catch { /* no recent failure */ }
     const count = hasRunningBackgroundWork(payload, sid, env);
-    if (count) return remember(state, tier, action, { outcome: 'deferred', deferred: true, reason: 'background_work', count });
+    if (count && !forceBackground) return remember(state, tier, action, { outcome: 'deferred', deferred: true, reason: 'background_work', count });
     const fp = fingerprintPath(stateDir, sid);
     const args = action === 'restart'
       ? ['seat', 'restart', '--member', addr, '--mode', 'fresh', '--source', 'hook', '--reason', `autopilot context-land-gate ${tier}`]

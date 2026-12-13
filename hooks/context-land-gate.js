@@ -246,24 +246,26 @@ function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg, backgroundP
 }
 
 let spoolSid = 'unknown';
-let restartDecision = 'skip: no eligible handoff';
+// One-shot audit of the auto-restart decision. Set only when the restart path actually ran (landed, deferred,
+// or an error on that path); the spool stays silent on every other exit, as the landing tests require.
+let restartDecision = null;
+const restartLog = (msg) => { restartDecision = msg; };
 
 function main() {
   gitDeadline = Date.now() + GIT_BUDGET_MS;
   const cfg = readContextBudget();
-  if (cfg.mode === 'off') { restartDecision = 'skip: context budget disabled'; return; }
+  if (cfg.mode === 'off') return;
   let payload = {};
   try { payload = JSON.parse(fs.readFileSync(0, 'utf8')); } catch {
     spoolLine('unknown', 'fail-open:payload');
     return;
   }
-  if (!payload || payload.agent_id) { restartDecision = 'skip: subagent'; return; }
+  if (!payload || payload.agent_id) return;
 
   const sid = sessionIdOf(payload);
   spoolSid = sid;
   const live = resolveLiveDir();
   const stateFile = path.join(stateDirOf(live.base), `${sid}.json`);
-  fs.mkdirSync(path.dirname(stateFile), { recursive: true });
   const release = lockStateFile(stateFile);
   let st;
   try {
@@ -272,9 +274,11 @@ function main() {
       try {
         const recovered = JSON.parse(fs.readFileSync(`${stateFile}.fires`, 'utf8'));
         if (!recovered.landFire || !Number.isFinite(recovered.lastContext)) throw new Error('no recorded fire');
+        fs.mkdirSync(path.dirname(stateFile), { recursive: true });
         fs.writeFileSync(stateFile, JSON.stringify(recovered), { flag: 'wx' });
       } catch (err) {
-        if (err.code !== 'EEXIST') { restartDecision = 'skip: state and recoverable fire missing'; return; }
+        // No state and no usable fire record: nothing to recover, stay silent (pre-existing contract).
+        if (err.code !== 'EEXIST') return;
       }
     } else {
     spoolLine(sid, 'fail-open:state');
@@ -288,7 +292,6 @@ function main() {
     // A blocked Stop is retried with stop_hook_active. That retry must not block again, but the
     // deferred landing audit still has to be spooled while the landing is the one we already rejected.
     if (payload.stop_hook_active) {
-      restartDecision = 'skip: stop hook retry';
       if (st.landingGate && st.landingGate.blocked === true) spoolLine(sid, st.landingGate.item || 'missing');
       return;
     }
@@ -327,20 +330,19 @@ function main() {
     const landing = assessLanding(st, landingPaths, cwd);
     if (landing && landing.spool) spoolLine(sid, landing.item);
     if (landing && landing.block) {
-      restartDecision = 'skip: invalid landing';
       st.landingGate = { blocked: true, item: landing.item };
       fs.writeFileSync(stateFile, JSON.stringify(st));
       block(`這次 session 跑了 learn、distill、handoff 或 dev-flow（或 T2/T3 的模型段已寫），但 landing 還沒交或不合格（${landing.item}）。每一列只能是 <path>@<sha>、task:<26 字 Crockford id>、drop:<原因> 或 none；path@sha 必須過本 repo 的 git cat-file。同一 session 只擋這一次。`);
       return;
     }
-    if (!fires || pending.length === 0) { restartDecision = 'skip: no active fire'; return; }
+    if (!fires || pending.length === 0) return;
     // Soft trigger waits until the turn ends and nothing is in flight. Hard (t2/t3) still blocks now.
     if (pending.every((t) => t === 'soft')) {
       let busy = false;
       try {
         busy = inFlightBusy(inFlightSource({ timeoutMs: 1500, cwd, env: process.env, sessionId: sid }));
       } catch { busy = false; }
-      if (busy) { restartDecision = 'deferred: soft trigger has work in flight'; return; }
+      if (busy) return;
     }
     const newestFireAt = Math.max(...pending.map((t) => fires[t].at));
     // A seat with a fleet address is judged on its store: LATEST_WITH_NOTE must hold a valid, freshly written model
@@ -369,14 +371,14 @@ function main() {
         if (deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(live.base), cfg, payload)) {
           st.autoRestart = { at: new Date().toISOString(), tier: pending[0], outcome: 'deferred', reason: 'background_work' };
           fs.writeFileSync(stateFile, JSON.stringify(st));
-          restartDecision = 'deferred: background work';
+          restartLog('deferred: background work');
           return;
         }
         backgroundTimedOut = !!(st.clearDeferLast && st.clearDeferLast.forcedBy === 'background-timeout');
       }
-      if (!backgroundTimedOut && cfg.autoRestart === true && deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(live.base), cfg)) { restartDecision = 'deferred: recent human input'; return; }
+      if (!backgroundTimedOut && cfg.autoRestart === true && deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(live.base), cfg)) { restartLog('deferred: recent human input'); return; }
       const ar = requestAfterHandoff({ tier: pending[0], sid, state: st, stateDir: stateDirOf(live.base), config: cfg, payload, forceBackground: backgroundTimedOut });
-      restartDecision = `${ar.outcome}: ${ar.reason || ar.rc || 'handoff landed'}`;
+      restartLog(`${ar.outcome}: ${ar.reason || ar.rc || 'handoff landed'}`);
       const retry = ar && (ar.outcome === 'failed' || ar.outcome === 'error' || ar.outcome === 'skip-backoff' || ar.outcome === 'deferred');
       if (!retry) {
         for (const t of pending) fires[t].done = true;
@@ -385,7 +387,6 @@ function main() {
       return;
     }
 
-    restartDecision = 'skip: handoff missing, invalid or older than fire';
     const hardBlock = cfg.t2HardBlock === true && Object.hasOwn(cfg.t2PctBySeat || {}, resolveFleetSeat(payload));
 
     if (!gate && resolveFleetSeat(payload) === 'pm') {
@@ -453,9 +454,12 @@ function main() {
 }
 
 try { main(); } catch (e) {
-  restartDecision = `error: ${e.message}`;
+  // The fail-open item already spooled one line; do not add a second (the landing contract is one line per event).
   try { spoolLine(spoolSid, (e && e.item) || 'fail-open:exception'); } catch { /* ignore */ }
   try { process.stderr.write(`context-land-gate error (fail-open): ${e.message}\n`); } catch { /* ignore */ }
 }
-try { spoolLine(spoolSid, `auto-restart ${restartDecision}`); } catch { /* best effort */ }
+// One audit line for the auto-restart decision, only when the restart path itself ran (restartLog set by the
+// landed/deferred branches) — every other exit, including fail-open errors, stays silent so the landing spool
+// keeps its existing one-line-per-event contract.
+if (restartDecision !== null) { try { spoolLine(spoolSid, `auto-restart ${restartDecision}`); } catch { /* best effort */ } }
 process.exit(0);

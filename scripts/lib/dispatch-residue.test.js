@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
+const { expectedGitdir } = require('./gitfile-intact');
 
 const script = path.join(__dirname, 'dispatch-residue.js');
 
@@ -39,12 +40,12 @@ function commitFile(wt, name) {
   return git(wt, ['rev-parse', 'HEAD']);
 }
 
-function closeout(repo, fields) {
+function closeout(repo, fields, env = process.env) {
   const args = ['closeout', '--repo', repo];
   for (const [key, value] of Object.entries(fields)) {
     args.push(`--${key}`, String(value));
   }
-  const result = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+  const result = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env });
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout);
 }
@@ -205,6 +206,46 @@ test('a reused worktree path is not removed', () => {
   assert.ok(summary.reasons.includes('path_reused'));
   assert.equal(fs.existsSync(path.join(wt, 'a.txt')) || fs.existsSync(wt), true);
 });
+
+test('an unregistered directory is kept without running git inside it', () => {
+  const repo = initRepo();
+  const tip = git(repo, ['rev-parse', 'HEAD']);
+  const wt = fs.mkdtempSync(path.join(os.tmpdir(), 'residue-unregistered-'));
+  const marker = path.join(wt, 'keep.txt');
+  fs.writeFileSync(marker, 'keep\n');
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'residue-bin-'));
+  const log = path.join(bin, 'git-args');
+  const realGit = spawnSync('which', ['git'], { encoding: 'utf8' }).stdout.trim();
+  fs.writeFileSync(path.join(bin, 'git'), '#!/bin/sh\nprintf "%s\\n" "$@" >> "$RESIDUE_GIT_LOG"\nexec "$RESIDUE_REAL_GIT" "$@"\n', { mode: 0o755 });
+  const summary = closeout(repo, {
+    run: 'run-unregistered', branch: 'fix/unregistered', tip, worktree: wt,
+    outcome: 'committed', 'integration-ref': 'develop',
+  }, { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, RESIDUE_GIT_LOG: log, RESIDUE_REAL_GIT: realGit });
+  assert.equal(summary.worktree.kept, true);
+  assert.ok(summary.reasons.includes('unregistered_worktree'));
+  assert.equal(fs.readFileSync(marker, 'utf8'), 'keep\n');
+  assert.ok(!fs.readFileSync(log, 'utf8').split('\n').includes(wt));
+});
+
+for (const damage of ['missing', 'dangling symlink']) {
+  test(`registered worktree with ${damage} .git remains identifiable and is removed as tampered`, () => {
+    const repo = initRepo();
+    const wt = addWorktree(repo, `fix/${damage.replace(' ', '-')}`);
+    const tip = git(wt, ['rev-parse', 'HEAD']);
+    const gitfile = path.join(wt, '.git');
+    const gitdir = path.resolve(wt, fs.readFileSync(gitfile, 'utf8').trim().slice('gitdir: '.length));
+    fs.unlinkSync(gitfile);
+    if (damage === 'dangling symlink') fs.symlinkSync('missing-target', gitfile);
+    assert.equal(expectedGitdir(path.join(repo, '.git'), wt), gitdir);
+    const summary = closeout(repo, {
+      run: `run-${damage.replace(' ', '-')}`, branch: `fix/${damage.replace(' ', '-')}`, tip, worktree: wt,
+      outcome: 'committed', 'integration-ref': 'develop',
+    });
+    assert.ok(summary.reasons.includes('tampered'));
+    assert.equal(summary.worktree.kept, false);
+    assert.equal(fs.existsSync(wt), false);
+  });
+}
 
 test('protected branch names are not deleted', () => {
   const repo = initRepo();

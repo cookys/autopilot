@@ -160,6 +160,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
+const { gitfileIntact, expectedGitdir } = require('./lib/gitfile-intact');
 const seatStore = require('../src/engine/final-panel-seat-store');
 const { TERMINAL_STATES: MISSION_TERMINAL_STATES } = require('../src/engine/mission-convergence');
 const { loadResidueConfig } = require('./lib/residue-config');
@@ -234,7 +235,7 @@ function parseArgs(argv) {
 }
 
 function git(repo, args, opts = {}) {
-  const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0' }, ...opts });
+  const r = spawnSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-C', repo, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0' }, ...opts });
   return { ok: r.status === 0, out: (r.stdout || '').replace(/\n$/, ''), err: (r.stdout === undefined ? String(r.error) : r.stderr || ''), status: r.status };
 }
 function mustGit(repo, args) {
@@ -501,12 +502,15 @@ function mergedBranchSkipsRecent(repo, wt, integrationSha) {
 
 function classifyWorktrees(repo, mainPath, integrationSha) {
   const now = Date.now();
+  const common = mustGit(mainPath, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
   const rows = [];
   for (const wt of listWorktrees(repo)) {
     const p = path.resolve(wt.path);
     if (p === mainPath) continue;
     const row = { path: p, branch: wt.branch, head: wt.head, class: null, dirty_lines: null, lock_held: null, marker: null, age_days: null, integrated: null, reason: '' };
     if (!fs.existsSync(p)) { row.class = 'missing-dir'; row.reason = wt.prunable || 'directory absent'; rows.push(row); continue; }
+    row.expected_gitdir = expectedGitdir(common, p);
+    if (!row.expected_gitdir || !gitfileIntact(p, row.expected_gitdir)) { row.class = 'tampered'; row.reason = 'gitfile_repointed'; rows.push(row); continue; }
     row.marker = readMarker(p);
     row.marker_strict = parseSchema2Marker(path.join(p, '.autopilot-worktree'));
     row.lock_held = lockHeld(path.join(p, '.autopilot-worktree.lock'));
@@ -621,9 +625,9 @@ function patchAppliesToHead(wt, head, patchPath, cached) {
   if (fs.statSync(patchPath).size === 0) return true;
   const tmpIndex = path.join(os.tmpdir(), `residue-sweep-index-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
   try {
-    const rt = spawnSync('git', ['-C', wt, 'read-tree', head], { encoding: 'utf8', env: { ...process.env, GIT_INDEX_FILE: tmpIndex } });
+    const rt = spawnSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-C', wt, 'read-tree', head], { encoding: 'utf8', env: { ...process.env, GIT_INDEX_FILE: tmpIndex } });
     if (rt.status !== 0) return false;
-    const args = ['-C', wt, 'apply', '--check', '--cached', patchPath];
+    const args = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-C', wt, 'apply', '--check', '--cached', patchPath];
     const r = spawnSync('git', args, { encoding: 'utf8', env: { ...process.env, GIT_INDEX_FILE: tmpIndex } });
     // an unstaged patch is relative to the INDEX (staged) state; checking it against HEAD can
     // legitimately fail when staged hunks overlap. Fall back: staged+unstaged combined = HEAD..worktree.
@@ -1213,11 +1217,12 @@ function attachNeedsHuman(report, rows, branches, ctx, sizeMode, cachedSizes) {
 
 // ------------------------------------------------------------------ auto reap
 function removeMarkerWorktree(mainPath, w) {
+  if (!gitfileIntact(w.path, w.expected_gitdir)) return { ok: false, outcome: 'skipped', why: 'tampered' };
   // Under the worktree's own lifetime lock: re-check cleanliness (ignoring the two marker files),
   // then remove. A rail that took the lock in the meantime makes flock -n fail: nothing removed.
-  const script = 'st=$(git -C "$1" status --porcelain --untracked-files=all) || exit 3; '
+  const script = 'st=$(git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$1" status --porcelain --untracked-files=all) || exit 3; '
     + 'st=$(printf "%s\\n" "$st" | grep -v -E "^\\?\\? \\.autopilot-worktree(\\.lock)?$" || true); '
-    + '[ -z "$st" ] || exit 4; exec git -C "$2" worktree remove --force "$1"';
+    + '[ -z "$st" ] || exit 4; exec git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$2" worktree remove --force "$1"';
   const r = spawnSync('flock', ['-n', '-E', '75', path.join(w.path, '.autopilot-worktree.lock'), 'bash', '-c', script, '_', w.path, mainPath], { encoding: 'utf8' });
   if (r.error) return { ok: false, lock: 'unavailable', outcome: 'failed', why: `flock unavailable: ${r.error.message}` };
   if (r.status === 0) return { ok: true, lock: 'held_by_us', outcome: 'removed' };
@@ -1288,7 +1293,7 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
   for (const w of rows) {
     if (w.class === 'missing-dir') continue;
     const keep = (why, extra) => kept.push(Object.assign({ kind: 'worktree', path: w.path, class: w.class, why }, extra || {}));
-    if (w.class === 'live' || w.class === 'dirty' || w.class === 'unverifiable') { keep(w.class); continue; }
+    if (w.class === 'live' || w.class === 'dirty' || w.class === 'unverifiable' || w.class === 'tampered') { keep(w.class); continue; }
     if (w.marker_valid !== true) { keep(w.marker_valid === false ? 'marker_invalid' : 'no_marker'); continue; }
     const m = w.marker_strict;
     const livePids = findLivePids(w.path, { procRoot: procRootDir() });
@@ -1728,9 +1733,17 @@ function main() {
   // `reap --worktree <path>` (repeatable) narrows the run to those worktrees and skips the branch and seat phases; it never widens the candidate set
   const onlyWt = o.worktrees.map((p) => path.resolve(p));
   const removeManualWorktree = (w, force) => {
+    if (w.class === 'tampered' || (w.class !== 'missing-dir' && !gitfileIntact(w.path, w.expected_gitdir))) {
+      try {
+        fs.rmSync(w.path, { recursive: true, force: true });
+        const common = mustGit(mainPath, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+        const pruned = spawnSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', `--git-dir=${common}`, 'worktree', 'prune'], { encoding: 'utf8' });
+        return { ok: pruned.status === 0, lock: 'free', outcome: pruned.status === 0 ? 'removed' : 'failed', err: pruned.stderr || '' };
+      } catch (e) { return { ok: false, lock: 'unavailable', outcome: 'failed', err: e.message }; }
+    }
     const lp = path.join(w.path, '.autopilot-worktree.lock');
     if (w.class !== 'missing-dir' && fs.existsSync(lp)) {
-      const args = ['-n', '-E', '75', lp, 'git', '-C', mainPath, 'worktree', 'remove', ...(force ? ['--force'] : []), w.path];
+      const args = ['-n', '-E', '75', lp, 'git', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-C', mainPath, 'worktree', 'remove', ...(force ? ['--force'] : []), w.path];
       const fr = spawnSync('flock', args, { encoding: 'utf8', env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0' } });
       if (fr.error) return { ok: false, lock: 'unavailable', outcome: 'failed', err: String(fr.error.message || fr.error) };
       if (fr.status === 75) return { ok: false, lock: 'unavailable', outcome: 'skipped', err: 'lock held (live) at removal time' };
@@ -1741,6 +1754,10 @@ function main() {
   };
   for (const w of worktrees) {
     if (onlyWt.length > 0 && !onlyWt.includes(w.path)) continue;
+    if (w.class === 'tampered' && (onlyWt.length === 0 || lockHeld(path.join(w.path, '.autopilot-worktree.lock')) !== false)) {
+      actions.worktrees_kept.push({ path: w.path, class: w.class, why: 'tampered' });
+      continue;
+    }
     if (w.class !== 'missing-dir') {
       const livePids = findLivePids(w.path, { procRoot: procRootDir() });
       if (livePids.length > 0) {

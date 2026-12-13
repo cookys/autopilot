@@ -483,7 +483,9 @@ test('the prompt carries the keep_waiting rule and the missing-step rule', () =>
 test('every emitted document carries the full §4 shape, summary included', () => {
   const fx = makeFixture();
   const stub = startStub(fx, [JSON.stringify(verdict())]);
-  const SHAPE = ['schema', 'task', 'status', 'engine', 'turns', 'criteria', 'summary', 'commands_run', 'rejected_requests', 'error'];
+  // M3a (01M9QNQ3X119GC7M5ZQN438VKS) adds the per-item handin fields to the result JSON on every
+  // path: items[], all_met, handin_text (null unless all_met).
+  const SHAPE = ['schema', 'task', 'status', 'engine', 'turns', 'criteria', 'items', 'all_met', 'handin_text', 'summary', 'commands_run', 'rejected_requests', 'error'];
   try {
     // verdict path: summary comes from the verdict the library accepted, not a fabricated zero.
     const r = runRail(fx, ['--task', TASK, '--repo-root', fx.repo, '--engine', 'qwen4-a3b'], { stubPort: stub.port });

@@ -140,11 +140,12 @@ function extractText(body) {
 // The max_tokens the request carries: AUTOPILOT_READBACK_MAX_TOKENS when it is a safe positive
 // integer, else the default. Resolved per call so a test (or an operator) can pin the value without
 // editing this file.
-function resolveMaxTokens(env = process.env) {
+function resolveMaxTokens(env = process.env, model = '') {
+  const fallback = model === 'qwen-local' ? 8192 : DEFAULT_MAX_TOKENS;
   const raw = String(env.AUTOPILOT_READBACK_MAX_TOKENS == null ? '' : env.AUTOPILOT_READBACK_MAX_TOKENS).trim();
-  if (!/^[1-9][0-9]*$/.test(raw)) return DEFAULT_MAX_TOKENS;
+  if (!/^[1-9][0-9]*$/.test(raw)) return fallback;
   const n = Number(raw);
-  return Number.isSafeInteger(n) && n > 0 ? n : DEFAULT_MAX_TOKENS;
+  return Number.isSafeInteger(n) && n > 0 ? n : fallback;
 }
 
 function postMessages({ baseUrl, tokenEnv, tokenFile, model, lane, prompt, timeoutMs }) {
@@ -173,7 +174,8 @@ function postMessages({ baseUrl, tokenEnv, tokenFile, model, lane, prompt, timeo
   if (token) headers.authorization = `Bearer ${token}`;
   const payload = JSON.stringify({
     model,
-    max_tokens: resolveMaxTokens(),
+    max_tokens: resolveMaxTokens(process.env, model),
+    ...(model === 'qwen-local' ? { output_config: { effort: 'medium' } } : {}),
     // No tools: the rail is the model's only pair of hands, so the reply must be text.
     messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
   });
@@ -209,7 +211,12 @@ function postMessages({ baseUrl, tokenEnv, tokenFile, model, lane, prompt, timeo
           closed = true;
           const raw = Buffer.concat(chunks).toString('utf8');
           if (res.statusCode < 200 || res.statusCode >= 300) {
-            return reject(new Error(`HTTP ${res.statusCode}`));
+            let detail = raw.split(/\r?\n/, 1)[0].slice(0, 1024);
+            if (token) detail = detail.split(token).join('[REDACTED]');
+            detail = detail.replace(/\bBearer\s+[^\s"',}]+/gi, 'Bearer [REDACTED]')
+              .replace(/\b(?:sk|api[_-]?key)[-_][A-Za-z0-9_-]+/gi, '[REDACTED]')
+              .replace(/((?:api[_-]?key|token|authorization|password|secret)["']?\s*[:=]\s*["']?)[^\s"',}]+/gi, '$1[REDACTED]');
+            return reject(new Error(`HTTP ${res.statusCode}${detail ? `: ${detail}` : ''}`));
           }
           let parsed;
           try {
@@ -564,7 +571,7 @@ function main(argv) {
       model: arg(argv, 'model'),
       lane: arg(argv, 'lane'),
       prompt,
-      timeoutMs: 120000,
+      timeoutMs: arg(argv, 'model') === 'qwen-local' ? 300000 : 120000,
     }).then((body) => {
       const text = extractText(body);
       // A thinking model that spends the whole output budget on thinking blocks answers
@@ -578,7 +585,7 @@ function main(argv) {
           body.usage && Number.isInteger(body.usage.output_tokens) ? body.usage.output_tokens : 'unknown';
         throw new Error(
           `reply_truncated_in_thinking: stop_reason=max_tokens with no text block ` +
-            `(output_tokens=${outTok}, budget=${resolveMaxTokens()}); raise AUTOPILOT_READBACK_MAX_TOKENS`,
+            `(output_tokens=${outTok}, budget=${resolveMaxTokens(process.env, arg(argv, 'model'))}); raise AUTOPILOT_READBACK_MAX_TOKENS`,
         );
       }
       fs.writeFileSync(argFile(argv, 'out'), text);

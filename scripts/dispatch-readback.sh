@@ -312,7 +312,8 @@ while :; do
     if [ -n "$trunc" ]; then
       emit_result no_verdict 1 "${trunc} (turn ${TURN} of ${MAX_TURNS})"
     fi
-    emit_result no_verdict 1 "model_call_failed: local checker ${ENGINE} did not answer on turn ${TURN}"
+    model_error="$(tail -n 1 "$SCRATCH/model.err" | sed 's/^readback-loop: //')"
+    emit_result no_verdict 1 "model_call_failed: local checker ${ENGINE} did not answer on turn ${TURN}${model_error:+: $model_error}"
   fi
 
   # One judge for every reply: request / rejected / verdict, decided against the library.

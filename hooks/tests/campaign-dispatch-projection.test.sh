@@ -590,13 +590,24 @@ fs.writeFileSync(target, `${JSON.stringify(contract, null, 2)}\n`);
 NODE
 }
 
-# The bwrap Claude-home deny probe fails closed where unprivileged user namespaces are
-# blocked, and this suite's codex worker is a non-Claude runner: without the documented
-# override every strict case below dies at a precondition (exit 2) before the projected
-# unit runs, so the boundary/acceptance assertions never see a dispatch. The deny gate has
-# its own suites (nonclaude-home-deny*.test.sh); this one is about the projection.
-# Same knob tip-verify-timeout-class.test.sh and dispatch-hetero-manifest-usage.test.sh use.
-export AUTOPILOT_NONCLAUDE_HOME_DENY=0
+# Claude-home deny stays at its fail-closed default: the knob must not be exported
+# here. With it off, a dispatch that dies at the bwrap precondition (exit 2) continues,
+# and a green projection would not prove the gate fired. The deny gate has its own
+# suites (nonclaude-home-deny*.test.sh), which probe a working bwrap or skip.
+# Negative control (red on the revert, on any host): re-adding the export below trips
+# the source-level anchor, even on a bwrap-blocked host where the strict cases never run.
+if grep -Eq '^export[[:space:]]+AUTOPILOT_NONCLAUDE_HOME_DENY=0[[:space:]]*$' "$0"; then
+  fail "AUTOPILOT_NONCLAUDE_HOME_DENY=0 export is back in this suite: it forces the bwrap Claude-home deny off for every strict case, so a dispatch that fail-closes with exit 2 would continue instead of dying at the precondition"
+  finalize_test
+fi
+# On a host where bwrap cannot start, every strict dispatch below fail-closes before the
+# projected unit runs (exit 2 at the deny precondition): the suite SKIPs instead of
+# passing vacuously or going red on a host restriction, matching nonclaude-home-deny.test.sh.
+if ! command -v bwrap >/dev/null 2>&1 || ! bwrap --bind / / --dev-bind /dev /dev --proc /proc true >/dev/null 2>&1; then
+  echo "SKIP [campaign-dispatch-projection] bwrap cannot create a namespace on this host"
+  finalize_test
+  exit 0
+fi
 
 run_strict_case() {
   local name="$1"

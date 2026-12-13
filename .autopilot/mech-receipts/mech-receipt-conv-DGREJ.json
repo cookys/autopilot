@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-DGREJ.md@61d318a8b5bdb6ea28360fc13c37bd5c850ff5f8#conv-DGREJ",
+  "plan_base_sha": "61d318a8b5bdb6ea28360fc13c37bd5c850ff5f8",
+  "trio_artifact": "trio-conv-DGREJ.json",
+  "pm_ruling": "01M9PJ17S9AGZKT9KGARFA7MSH",
+  "note": "PM ruling 01M9PJ17S9AGZKT9KGARFA7MSH: one single-seat SHIP-AS-IS review (of fbb66b8e25f21735de474f3409246589eac7354b) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-DGREJ",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "fbb66b8e25f21735de474f3409246589eac7354b",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=refusal gate and post-worktree clear in scripts/dispatch-hetero.sh and platforms/codex/plugin/scripts/dispatch-hetero.sh; record/clear/list, empty-task no-op, one-line reason, and runs-dir order in both disk-refused-dispatches.js copies; hooks/tests/dispatch-hetero-disk-guard.test.sh; scripts/lib/disk-refused-dispatches.test.js; docs/dev/scripts-index.md and docs/scripts-inventory.md; evidence=rc 3 still records best-effort then calls die_precondition while any other rc only degrades, and the shell test still requires exit 2, precondition_failed, no runner, no worktree, and no branch; rerun is printf %q and the ledger reason is the guard's first line via JSON.stringify; clear is task-id only and a no-op when the id is empty; list only reads and prints 無被磁碟守門擋下的派工 when no rows remain; the new count is grep -c of the live jsonl; both shell hunks and both lib files match; conclusion=DGREJ holds, the existing disk-guard gate is unchanged, the mirrors match, and no in-scope correctness or security failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-oUOmim",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "14e60fc59c65f7f2e0639672bd397f38c24e644d7d4cec4417a6d8c949adb4cb",
+      "head_sha": "fbb66b8e25f21735de474f3409246589eac7354b"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "07b195fdd9629a68702716673a60c5ad477267fd",
+      "after": "7ba72600971a6ff9a4b75e0e796652468057a3b1"
+    },
+    {
+      "path": "scripts/lib/disk-refused-dispatches.js",
+      "mode": "100644",
+      "before": null,
+      "after": "3b0f4ca9c344bddb8c23dc47b78e2973653deb30"
+    }
+  ]
+}

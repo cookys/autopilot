@@ -1,0 +1,174 @@
+#!/usr/bin/env bash
+# dispatch-board-fleet.test.sh — the fleet-facing dispatch board: publish args, --fleet merge, not-configured exit 3.
+#
+# (a) scripts/dispatch-board-publish.js sends exactly ONE `fleet metrics put seat.local_dispatch` with three
+#     integer keys and --window-s 600, carrying ONLY this host's own seat row (the put is signed by the caller's
+#     seat, so another seat's row must never go out); with no seat identity, nothing is sent (unknown, not 0).
+# (a3) the ledger writer spawns publish in the background after every written row, at most one per seat per 5 s.
+# (b) scripts/local-dispatch-board.js --fleet merges the published rows with the local board and prints the last
+#     line 本機路數 已用 X / 92, X = sum of every seat's running; a non-JSON answer degrades to the local board.
+# (c) when `fleet metrics current` says metrics are not configured, --fleet exits 3 and relays that line verbatim.
+# Each case carries a negative control. A fake `fleet` on PATH records every argv; sandbox state dirs only.
+. "$(dirname "$0")/lib.sh"
+
+export HOME="$TEST_TMP/home"; mkdir -p "$HOME"
+export CLAUDE_CONFIG_DIR="$TEST_TMP/claude-config"; mkdir -p "$CLAUDE_CONFIG_DIR"
+export DISPATCH_QUIET=1
+export TMPDIR="$TEST_TMP/tmp"; mkdir -p "$TMPDIR"
+export AUTOPILOT_IDENTITY_CACHE=0   # never read or write the real identity cache
+# The writer's trigger is OFF for the unit-level cases below; (a3) turns it on and (a) never spawns it.
+export AUTOPILOT_DISPATCH_BOARD_PUBLISH=off
+# Every fleet-family env var cleared: cases below set exactly what they test. FLEET_BIN is the fleet-task.js
+# resolver (lib.sh pins it at a nonexistent path); the publisher and the board resolve through AUTOPILOT_FLEET_BIN.
+unset FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS FLEET_MEMBER FLEET_SEAT FLEET_BIN AUTOPILOT_FLEET_BIN \
+  AUTOPILOT_REQUESTER_MEMBER CLAUDE_CODE_SESSION_ID 2>/dev/null || true
+
+# ---- fake fleet: records every invocation; answers the verbs the two scripts use ----------------------------
+FAKE_DIR="$TEST_TMP/fake-bin"; mkdir -p "$FAKE_DIR"
+export ARGV_LOG="$TEST_TMP/fleet-argv.log"
+export ROWS_JSON="$TEST_TMP/fleet-rows.json"     # what `metrics current` prints (default: a valid empty list)
+export CURRENT_RC=0
+cat > "$FAKE_DIR/fleet" <<'EOS'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$ARGV_LOG"
+case "$1 $2" in
+  "metrics put") exit 0;;
+  "metrics current")
+    if [ "${CURRENT_RC:-0}" != "0" ]; then
+      echo "fleet metrics: metrics not configured: add a [metrics] table (read_url, pinned_fingerprint_sha256) to hub.toml" >&2
+      exit 1
+    fi
+    cat "$ROWS_JSON"
+    exit 0;;
+  "whoami") printf 'namespace: test\nerror: no courier in a test sandbox\n' >&2; exit 1;;
+  *) exit 1;;
+esac
+EOS
+chmod +x "$FAKE_DIR/fleet"
+export PATH="$FAKE_DIR:$PATH"
+export AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet"
+printf '[]\n' > "$ROWS_JSON"
+
+STATE="$TEST_TMP/state"; mkdir -p "$STATE"
+export AUTOPILOT_STATE_DIR="$STATE"
+PUBLISH="$REPO_ROOT/scripts/dispatch-board-publish.js"
+BOARD="$REPO_ROOT/scripts/local-dispatch-board.js"
+
+# Pinned clock: 2026-12-12T03:00:00Z (today = 2026-12-12 UTC), exported as LOCAL_BOARD_NOW so the board (which
+# has no --now) and the publisher (--now) count the same instant. Ledger rows: this seat has 1 running local run,
+# 2 committed today — done-1 is the day's first local run (never a refill), done-2 starts exactly 60 s before
+# done-1's end, inside the 180 s window, so it is one refill; the live run started 180 s after done-2's end
+# (outside the window, so it adds no second refill). The other seat has 3 running, 0 committed.
+NOW="$(node -e 'process.stdout.write(String(Date.UTC(2026,11,12,3,0,0)/1000))')"
+export LOCAL_BOARD_NOW="$NOW"
+ledger() {
+  local seat="$1" running="$2" done_n="$3" prefix="$4"
+  local i
+  # Live rows: i=1 starts 180 s before now (inside the 30-min stale window), each later one 60 s later.
+  for i in $(seq 1 "$running"); do
+    printf '{"schema":"dispatch_usage/1","run_id":"%s-live-%s","seat":"%s","host":"h","requester":{"member":null},"role":"implementer","runner":"cc-shim","model":"qwen-local","status":"running","started_at":%s,"ended_at":null}\n' \
+      "$prefix" "$i" "$seat" "$((NOW - 180 + (i - 1) * 60))"
+  done
+  local end start
+  # Committed rows: done-i ENDS at NOW-600-(i-1)*120, starts 120 s before — done-1 02:48→02:50, done-2 02:46→02:48,
+  # a 0-second end->start gap (inside the window). Nothing else sits between done-2 and the live run.
+  for i in $(seq 1 "$done_n"); do
+    end=$((NOW - 600 - (i - 1) * 120)); start=$((end - 120))
+    printf '{"schema":"dispatch_usage/1","run_id":"%s-done-%s","seat":"%s","host":"h","requester":{"member":null},"role":"implementer","runner":"cc-shim","model":"qwen-local","status":"committed","started_at":%s,"ended_at":%s}\n' \
+      "$prefix" "$i" "$seat" "$start" "$end"
+  done
+}
+
+eq() { assert_eq "$2" "$1" "$3"; }
+
+# ---- (a) publish: one put, own seat's numbers only, numeric args only -----------------------------------------
+: > "$ARGV_LOG"
+{
+  ledger "ns/cour/me" 1 2 me
+  ledger "ns/cour/other" 3 0 other
+} > "$STATE/dispatch-usage-202612.jsonl"
+FLEET_ADDRESS="ns/cour/me" node "$PUBLISH" --state-dir "$STATE" --now "$NOW" > "$TEST_TMP/pub.out" 2>"$TEST_TMP/pub.err"
+eq "0" "$?" "(a) publish exits 0"
+eq "1" "$(grep -c '^metrics put ' "$ARGV_LOG" || true)" "(a) exactly one metrics put"
+PUT_LINE="$(grep '^metrics put ' "$ARGV_LOG" | head -1)"
+eq "metrics put seat.local_dispatch running=1 done_today=2 refills_today=1 --window-s 600" "$PUT_LINE" \
+  "(a) the put carries only this host's own seat row, three integer keys, window 600"
+# Negative control: a second seat's row must NOT appear anywhere in the argv log.
+eq "0" "$(grep -c 'ns/cour/other' "$ARGV_LOG" || true)" "(a) negative: the other seat's row never left this host"
+eq "0" "$(grep -Ec 'run_id|seat=|qwen|cc-shim' "$ARGV_LOG" || true)" "(a) negative: no row body, seat name or runner in the argv"
+# stdout is the one JSON line with the own row.
+eq '{"seat":"ns/cour/me","running":1,"done_today":2,"refills_today":1,"sent":true}' "$(cat "$TEST_TMP/pub.out")" \
+  "(a) stdout: the own row, sent"
+
+# ---- (a2) negative control: no seat identity -> nothing is sent, exit 0 ----------------------------------------
+# The sandbox HOME has no identity cache and FLEET_BIN resolves nowhere, so the session lookup answers unknown.
+: > "$ARGV_LOG"
+node "$PUBLISH" --state-dir "$STATE" --now "$NOW" > "$TEST_TMP/pub2.out" 2>"$TEST_TMP/pub2.err"
+eq "0" "$?" "(a2) publish exits 0 with no seat identity"
+eq "0" "$(grep -c '^metrics put ' "$ARGV_LOG" || true)" "(a2) negative: no put without a seat identity (unknown is not 0)"
+eq '{"seat":null,"running":null,"done_today":null,"refills_today":null,"sent":false}' "$(cat "$TEST_TMP/pub2.out")" \
+  "(a2) stdout: nothing sent"
+
+# ---- (a3) the writer trigger: a ledger row spawns publish in the background, throttled to one per 5 s ----------
+# The trigger follows EVERY written row (the writer stamps + spawns inside appendRow), so the trigger case reads
+# its own throwaway state dir: the big fixture above would let the spawned publisher send a second put mid-case.
+TSTATE="$TEST_TMP/state-trig"; mkdir -p "$TSTATE"
+printf '{"runner":"cc-shim","model":"qwen-local","status":"committed","run_id":"trig-1"}\n' > "$TEST_TMP/trig.json"
+# The writer's courier probe (`fleet whoami`) also lands in ARGV_LOG, so the wait matches PUT lines only.
+wait_for_put() {   # bounded wait for one `metrics put` line: no sleep loop beyond this
+  local _
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    grep -q '^metrics put ' "$ARGV_LOG" 2>/dev/null && return 0
+    sleep 0.2
+  done
+  return 1
+}
+# (a3) first write: the detached publisher publishes whatever state dir the env points at — here the throwaway,
+# so exactly one put goes out. (Throttle stamp lives in the same dir.)
+rm -f "$TSTATE"/dispatch-board-publish-*.ts
+: > "$ARGV_LOG"
+AUTOPILOT_DISPATCH_BOARD_PUBLISH=on AUTOPILOT_STATE_DIR="$TSTATE" FLEET_ADDRESS="ns/cour/me" \
+  node "$REPO_ROOT/scripts/lib/dispatch-usage.js" append \
+  --from-result "$TEST_TMP/trig.json" --role implementer --run-id trig-1 --ended-at "$NOW" >/dev/null 2>&1
+wait_for_put
+eq "1" "$(grep -c '^metrics put ' "$ARGV_LOG" || true)" "(a3) the writer's row spawned exactly one background publish"
+# Negative control: a second write for the SAME seat inside the 5 s window stamps no second publish.
+: > "$ARGV_LOG"
+AUTOPILOT_DISPATCH_BOARD_PUBLISH=on AUTOPILOT_STATE_DIR="$TSTATE" FLEET_ADDRESS="ns/cour/me" \
+  node "$REPO_ROOT/scripts/lib/dispatch-usage.js" append \
+  --from-result "$TEST_TMP/trig.json" --role implementer --run-id trig-2 --ended-at "$((NOW + 1))" >/dev/null 2>&1
+wait_for_put || true
+sleep 1   # a late second put (unthrottled) would land here too; the assertion below sees it
+eq "0" "$(grep -c '^metrics put ' "$ARGV_LOG" || true)" "(a3) negative: the 5 s throttle held, no second put for the same seat"
+# Clean up the detached child's possible late put before switching the trigger off.
+sleep 0.5
+rm -f "$TSTATE"/dispatch-board-publish-*.ts
+
+# ---- (b) --fleet merges the published rows with the local board ------------------------------------------------
+# Rows shaped like `fleet metrics current seat.local_dispatch --json` seat rows: the publisher's own shape plus
+# a remote-only seat. Local rows win on a shared seat; the remote seat joins; 已用 = 1 (me) + 3 (other) + 4 (remote).
+printf '[{"seat":"ns/cour/me","values":{"running":1,"done_today":2,"refills_today":1}},
+       {"seat":"ns/cour/remote","values":{"running":4,"done_today":7,"refills_today":2}}]\n' > "$ROWS_JSON"
+OUT="$(node "$BOARD" --state-dir "$STATE" --date 2026-12-12 --fleet 2>"$TEST_TMP/fleet.err")"; RC=$?
+eq "0" "$RC" "(b) --fleet exits 0"
+LAST_LINE="$(printf '%s\n' "$OUT" | tail -1)"
+eq "本機路數 已用 8 / 92" "$LAST_LINE" "(b) last line: 1 + 3 local + 4 remote running, over the 92-lane budget"
+assert_contains "$OUT" "ns/cour/remote" "(b) the remote-only seat joined the board"
+assert_contains "$OUT" "ns/cour/me" "(b) the local seat kept its row"
+assert_contains "$OUT" "running_local" "(b) the per-seat header still prints"
+# Negative control: a non-JSON answer degrades to the local board — exit 0, but NO fleet line as if it succeeded.
+printf 'not json\n' > "$ROWS_JSON"
+OUT2="$(node "$BOARD" --state-dir "$STATE" --date 2026-12-12 --fleet 2>"$TEST_TMP/fleet2.err")"; RC2=$?
+eq "0" "$RC2" "(b2) a non-JSON answer degrades to the local board, exit 0"
+assert_not_contains "$OUT2" "本機路數" "(b2) negative: no fleet line was printed as if the merge succeeded"
+printf '[]\n' > "$ROWS_JSON"
+
+# ---- (c) metrics not configured: exit 3, the CLI's own line relayed verbatim ----------------------------------
+export CURRENT_RC=1
+OUT3="$(node "$BOARD" --state-dir "$STATE" --date 2026-12-12 --fleet 2>"$TEST_TMP/fleet3.err")"; RC3=$?
+eq "3" "$RC3" "(c) exit 3 when metrics are not configured"
+eq "" "$OUT3" "(c) nothing printed as if the board were complete"
+assert_contains "$(cat "$TEST_TMP/fleet3.err")" "metrics not configured" "(c) the CLI's own line is relayed"
+export CURRENT_RC=0
+
+finalize_test

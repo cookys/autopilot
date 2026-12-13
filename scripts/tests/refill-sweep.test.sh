@@ -2,7 +2,8 @@
 # Negative control: 把在跑數改回 0（不數鎖），第一案要紅。流水線執行負對照。
 . "$(dirname "$0")/../../hooks/tests/lib.sh"
 SCRIPT="$REPO_ROOT/scripts/refill-sweep.sh"
-export HOME="$TEST_TMP/home" AUTOPILOT_HOME="$TEST_TMP/home" TMPDIR="$TEST_TMP"
+export HOME="$TEST_TMP/home" AUTOPILOT_HOME="$TEST_TMP/home" AUTOPILOT_STATE_DIR="$TEST_TMP/home/state" TMPDIR="$TEST_TMP"
+assert_eq "${AUTOPILOT_STATE_DIR:-$AUTOPILOT_HOME/state}" "$TEST_TMP/home/state" 'state directory is isolated from the caller'
 export AUTOPILOT_REFILL_PER_SEAT=8 AUTOPILOT_REFILL_MACHINE_CAP=92
 export FAKE_DIR="$TEST_TMP/fleet" FAKE_CALLS="$TEST_TMP/calls"
 mkdir -p "$FAKE_DIR" "$HOME"
@@ -75,4 +76,16 @@ make_locks 0
 out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run)"
 assert_contains "$out" '"reason":"undecidable"' 'case6: failed merged check reports undecidable'
 assert_not_contains "$out" '"reason":"claim_held"' 'case6: failed merged check is not a held claim'
+# A detached refill child must not keep the sweep's lock after its parent exits.
+cat > "$FAKE_DIR/refill" <<'REFILL'
+#!/usr/bin/env bash
+sleep 60 </dev/null >/dev/null 2>&1 &
+printf '%s\n' "$!" >> "$FAKE_DIR/sleepers"
+echo 'refill: none'
+REFILL
+make_locks 0
+bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --json >/dev/null
+out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --json)"
+assert_not_contains "$out" 'already running' 'case7: detached refill child does not retain sweep lock'
+while read -r pid; do kill "$pid" 2>/dev/null || true; done < "$FAKE_DIR/sleepers"
 finalize_test

@@ -258,7 +258,7 @@ sweep_seat() { # <member>
     [ "$slots" -gt 0 ] || { notes="slots_full"; break; }
     refill_args+=(--slots "$slots")
 
-    out="$(timeout 300 bash "$REFILL_SH" "${refill_args[@]}" 2>&1)"
+    out="$(timeout 300 bash "$REFILL_SH" "${refill_args[@]}" 9>&- 2>&1)"
     rc=$?
     if [ "$rc" -ne 0 ]; then
       # A hard error: one line and stop this seat. Retrying the same broken lock 8 times is

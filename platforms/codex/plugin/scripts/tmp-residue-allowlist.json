@@ -667,6 +667,16 @@
    "file": "scripts/ticket-run.sh",
    "match": "out_tmp=\"$(mktemp \"$out_dir/ticket-run-out-XXXXXX\")\"",
    "reason": "Sibling temp in the --out file's own directory; mv-consumed onto --out immediately (rm -f'd on failure); its parent comes from the caller's --out, not the temp root."
+  },
+  {
+   "file": "scripts/dispatch-ticket.sh",
+   "match": "rail-runs-dir 2>/dev/null || printf '%s' \"${TMPDIR:-/tmp}\"",
+   "reason": "Runs-dir resolver fallback (same shape as dispatch-refill.sh's): prints the temp root path when the resolver is unavailable; allocates nothing itself — the mktemp'd wrapper prefix is registered in tmp-residue-registry.json."
+  },
+  {
+   "file": "scripts/dispatch-ticket.sh",
+   "match": "printf '%s' \"${TMPDIR:-/tmp}\"",
+   "reason": "The else-branch of the same runs-dir resolver: prints the temp root path; allocates nothing."
   }
  ]
 }

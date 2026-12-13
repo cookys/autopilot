@@ -226,8 +226,21 @@ function isTypedWaiting(v) {
   return typeof v === 'string' && TYPED_WAIT_RE.test(v.trim());
 }
 
+// A wait names a live release when it carries release:<component>@<sha> (bare or behind an
+// external:/resource: prefix) whose sha agrees, on the shorter length, with a LIVE fact.
 function waitsOnLiveRelease(wait, facts) {
-  return typeof wait === 'string' && (facts.releases || []).some((r) => r.status === 'LIVE' && r.ref === wait.trim());
+  if (typeof wait !== 'string') return false;
+  const live = (facts.releases || []).filter((r) => r.status === 'LIVE' && typeof r.ref === 'string');
+  if (live.some((r) => r.ref === wait.trim())) return true;
+  const REF = /^release:([a-z][a-z0-9_-]*)@([0-9a-f]{7,40})$/;
+  const named = wait.match(/release:[a-z][a-z0-9_-]*@[0-9a-f]{7,40}/g) || [];
+  return named.some((w) => {
+    const [, wc, ws] = REF.exec(w);
+    return live.some((r) => {
+      const m = REF.exec(r.ref);
+      return Boolean(m) && m[1] === wc && (m[2].startsWith(ws) || ws.startsWith(m[2]));
+    });
+  });
 }
 
 function validateVerdict(obj, facts = {}) {

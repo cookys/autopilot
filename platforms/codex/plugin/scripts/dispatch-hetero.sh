@@ -149,7 +149,10 @@
 #                                              #   write bypass with the codex CLI's own policy: the rail
 #                                              #   feature-detects `--sandbox <MODE>` in `codex exec --help` and
 #                                              #   puts `--sandbox read-only` on the argv instead of
-#                                              #   --dangerously-bypass-approvals-and-sandbox. Because a codex
+#                                              #   --dangerously-bypass-approvals-and-sandbox (every other
+#                                              #   SANDBOX keeps that flag). The ticket read captures STDOUT
+#                                              #   ONLY, so a fleet stderr warning can never become ticket
+#                                              #   text; a non-zero exit stays precondition_failed. Because a codex
 #                                              #   seat has no broker socket, the rail also PREFETCHES the ticket
 #                                              #   outside the worker (fleet task show <id>, plus
 #                                              #   fleet task done-when <id> show when that subcommand exists)
@@ -1022,7 +1025,7 @@ CCSHIM_ENVELOPE=""    # private claude -p --output-format json stdout; result te
 SANDBOX="off"          # --sandbox off|bwrap|read-only (bwrap: cc-shim or the one cloud fallback re-exec; read-only: codex only)
 SANDBOX_SUPPLIED=0
 FLEET_READONLY=0
-CODEX_RO_SANDBOX_ARG=()  # codex: the CLI's own read-only sandbox flag pair (--sandbox read-only), set in the IS_CODEX feature check; empty otherwise
+CODEX_RO_SANDBOX_ARG=(--dangerously-bypass-approvals-and-sandbox)  # codex: the argv position that carries the sandbox/write policy. Default = the write bypass; the IS_CODEX feature check replaces it with (--sandbox read-only) on that branch only. Both argv sites expand it via ${8+"$8"} ${9+"$9"}, so an empty array would drop the policy entirely.
 FLEET_BROKER_PID=""
 FLEET_BROKER_DIR=""
 AGY_EDIT_ONLY_MODE="${AUTOPILOT_AGY_EDIT_ONLY:-0}"  # --agy-edit-only (agy only)
@@ -5858,6 +5861,11 @@ if [ "$IS_CODEX" -eq 1 ]; then
     fi
     CODEX_RO_SANDBOX_ARG=(--sandbox read-only)
   fi
+  # Every other SANDBOX keeps the write bypass the argv pair carries by default: an empty
+  # array would expand to no ${8+"$8"} ${9+"$9"} words and silently drop the bypass.
+  if [ "$SANDBOX" != "read-only" ]; then
+    CODEX_RO_SANDBOX_ARG=(--dangerously-bypass-approvals-and-sandbox)
+  fi
 elif [ "$IS_CCSHIM" -eq 1 ]; then
   # Tokenless local endpoint (CCSHIM_TOKENLESS=1 is set only for an --endpoint that resolved to a loopback/private
   # base_url): the child is launched with that ANTHROPIC_BASE_URL and a placeholder bearer, and
@@ -6069,7 +6077,7 @@ codex_ro_ticket_prefetch() {
   fleet_bin="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
   command -v "$fleet_bin" >/dev/null 2>&1 || die_precondition "cannot prefetch ticket for sandboxed readonly dispatch (${fleet_bin} is not on PATH)"
   local out rc done_out done_rc
-  out="$(timeout 20 "$fleet_bin" task show "$task" 2>&1)"
+  out="$(timeout 20 "$fleet_bin" task show "$task")"
   rc=$?
   [ "$rc" -eq 0 ] || die_precondition "cannot prefetch ticket for sandboxed readonly dispatch (fleet task show ${task} exited ${rc})"
   # done_when is an optional second read: a fleet without the subcommand must not block the
@@ -8971,7 +8979,8 @@ if [ "$IS_CODEX" -eq 1 ]; then
   fi
   # Codex reads PROMPT_FILE on stdin, with no harness banner added here.
   # $8/$9 are the sandbox policy pair: `--sandbox read-only` for a read-only readback (CODEX_RO_SANDBOX_ARG,
-  # set from the CLI's own `exec --help`), otherwise both empty and the write bypass stays. The pair is
+  # set from the CLI's own `exec --help`), otherwise `--dangerously-bypass-approvals-and-sandbox` plus one
+  # empty word (CODEX_RO_SANDBOX_ARG's default). The pair is
   # carried as two positionals so a read-only dispatch can never keep the bypass flag; ${9+"$9"} is
   # required because ${8+"$8"} alone expands to exactly one word and drops the value.
   seal_runner_prompt_bytes "$PROMPT_FILE"

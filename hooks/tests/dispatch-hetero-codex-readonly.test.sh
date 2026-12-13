@@ -8,10 +8,15 @@
 #            sandboxed worker could read has nowhere to come from).
 #   red 2  : cc-shim + --sandbox read-only is refused (bwrap is that seat's sandbox).
 #   red 3  : the fake `fleet task show` fails => exit 2 with the prefetch refusal line.
+#   red 4  : `fleet task show` writes a stderr warning AND exits 0 => the prefetched ticket must
+#            carry stdout only; the warning is not ticket text in the prompt.
 #   keep   : cc-shim + --sandbox bwrap keeps its old behaviour (the flag is still accepted).
+#   keep 2 : an ordinary (non-read-only) codex dispatch keeps --dangerously-bypass-approvals-and-sandbox
+#            on its argv — the bypass default never silently disappears with --sandbox off.
 # Negative controls are the three red cases: each one goes red for the reason it names, and
 # the green case proves the argv really changed (the bypass flag is absent), so the suite is
-# not green on a stub that ignores the flag.
+# not green on a stub that ignores the flag. red 4 is a negative control on the stdout-only
+# capture: reverting the fix (2>&1) puts the warning into the ticket and red 4 fails.
 # Seam: stub codex + stub claude + stub fleet on PATH, sandbox HOME, temp dirs. No real CLI,
 # no courier, no user config or credential read.
 export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatches carry no Size/Role/Scope
@@ -45,11 +50,13 @@ DONE_WHEN_BODY="1. [ ] 判準一
 
 # --- fake fleet: `task show` / `task done-when ... show` are the only reads this rail makes.
 # FLEET_STUB_SHOW_FAIL=1 turns the first read into a failure (the red-3 case).
+# FLEET_STUB_SHOW_NOISY=1 makes the first read succeed WITH a stderr warning (the red-4 case).
 FLEET_BIN="$TEST_TMP/fleet-bin"; mkdir -p "$FLEET_BIN"
 cat > "$FLEET_BIN/fleet" <<EOF
 #!/usr/bin/env bash
 if [ "\${1:-}" = "task" ] && [ "\${2:-}" = "show" ]; then
   [ "\${FLEET_STUB_SHOW_FAIL:-0}" = "1" ] && { echo "fleet: courier unreachable" >&2; exit 1; }
+  [ "\${FLEET_STUB_SHOW_NOISY:-0}" = "1" ] && echo "fleet: cached view, courier sync pending" >&2
   printf '%s\n' '$TICKET_BODY'
   exit 0
 fi
@@ -177,5 +184,40 @@ assert_contains "$(status_line "$OUT")" '"status": "precondition_failed"' "prefe
 assert_contains "$(status_line "$OUT")" "cannot prefetch ticket for sandboxed readonly dispatch" "prefetch failure names the reason"
 assert_eq "$(git -C "$SBX" worktree list --porcelain | grep -c '^worktree ')" "$BEFORE_WT" "prefetch failure creates no worktree"
 if [ -s "$CODEX_ARGV" ]; then fail "negative control: a failed prefetch never reached the codex stub"; fi
+
+# --- red 4: `fleet task show` succeeds but writes a stderr warning => the prompt carries stdout only.
+# Negative control on the stdout-only capture: with `2>&1` back in place the warning would land
+# in the prefetched ticket and this case goes red.
+: > "$CODEX_ARGV"; : > "$CODEX_PROMPT"
+OUT="$(AUTOPILOT_FLEET_BIN="$FLEET_BIN/fleet" FLEET_BIN="$FLEET_BIN/fleet" FLEET_STUB_SHOW_NOISY=1 \
+  run_ro feat/ro-prefetch-noisy --runner codex --pin-reason "test fixture" --model gpt-6.1-terra \
+  --fleet-task "$TASK" --fleet-readonly --sandbox read-only)"
+RC="$(cat "$RC_FILE" 2>/dev/null || printf 0)"
+assert_eq "0" "$RC" "noisy zero-exit ticket read still dispatches"
+assert_contains "$(cat -- "$CODEX_PROMPT")" "$TICKET_BODY" "stdout ticket text is still prefetched"
+if grep -q "courier sync pending" "$CODEX_PROMPT"; then
+  fail "negative control: fleet stderr from task show is not ticket text (stdout-only capture)"
+fi
+drop_wt "$(status_line "$OUT")"
+
+# --- keep 2: an ordinary (non-read-only) codex dispatch keeps the write bypass on its argv.
+# Negative control on the sandbox-pair default: with CODEX_RO_SANDBOX_ARG left empty off the
+# read-only branch, the ${8+"$8"} ${9+"$9"} pair supplies no words and this case goes red.
+# No --fleet-task here: the write path resolves the task through fleet-task-ref.js, and this
+# fixture repo has no courier; the bypass argv is the assertion, not the fleet linkage.
+: > "$CODEX_ARGV"; : > "$CODEX_PROMPT"
+OUT="$(AUTOPILOT_FLEET_BIN="$FLEET_BIN/fleet" FLEET_BIN="$FLEET_BIN/fleet" \
+  run_ro feat/ro-bypass-default --runner codex --pin-reason "test fixture" --model gpt-6.1-terra)"
+RC="$(cat "$RC_FILE" 2>/dev/null || printf 0)"
+# A write dispatch whose stub makes no edits ends as no_op/agent_declined (rc 1): that is the
+# rail's expected verdict for a worker that changed nothing, NOT a dispatch failure. The argv
+# assertions below are the case's real subject.
+assert_eq "1" "$RC" "ordinary codex dispatch runs the worker (stub edits nothing => no_op)"
+grep -qx -- '--dangerously-bypass-approvals-and-sandbox' "$CODEX_ARGV" \
+  || fail "negative control: an ordinary codex dispatch keeps --dangerously-bypass-approvals-and-sandbox"
+if grep -qx -- '--sandbox' "$CODEX_ARGV"; then
+  fail "negative control: an ordinary codex dispatch does NOT carry --sandbox"
+fi
+drop_wt "$(status_line "$OUT")"
 
 finalize_test

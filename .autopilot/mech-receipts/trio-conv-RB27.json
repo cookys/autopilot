@@ -1,4 +1,4 @@
 {
-  "plan_sha256": "82da91bf2abc0f245e4c8b53818994873a5e6c384561438fa23950bff5ec1c08",
-  "note": "Plan base 1a55bb84dfaa86f35eb1b52816f4e5b1ca15223c (A == B, no later plan edit); no trio plan review. PM ruling 01M9QYW4XSG9YYVZ8RDM9Q79Y0: one single-seat SHIP-AS-IS review (of f366e29cba8d10dc6c6123cc82e1e1388e9a003e) counts as implements."
+  "plan_sha256": "72a239fb14329879f357454bec6fd744e1a126b8726c5c0ec5fbffab4ba5a479",
+  "note": "Plan base a662e112b446085c38463f3fc59f9ff1d5223b3a (A == B, no later plan edit); no trio plan review. PM ruling 01M9QYW4XSG9YYVZ8RDM9Q79Y0: one single-seat SHIP-AS-IS review (of b961b87c0c03435685b21bd13b8a4381f8994503) counts as implements."
 }

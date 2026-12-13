@@ -1,15 +1,15 @@
 {
-  "plan": "autopilot:project/plans/2026-12-14-conv-RB27.md@1a55bb84dfaa86f35eb1b52816f4e5b1ca15223c#conv-RB27",
-  "plan_base_sha": "1a55bb84dfaa86f35eb1b52816f4e5b1ca15223c",
+  "plan": "autopilot:project/plans/2026-12-14-conv-RB27.md@a662e112b446085c38463f3fc59f9ff1d5223b3a#conv-RB27",
+  "plan_base_sha": "a662e112b446085c38463f3fc59f9ff1d5223b3a",
   "trio_artifact": "trio-conv-RB27.json",
   "pm_ruling": "01M9QYW4XSG9YYVZ8RDM9Q79Y0",
-  "note": "PM ruling 01M9QYW4XSG9YYVZ8RDM9Q79Y0: one single-seat SHIP-AS-IS review (of f366e29cba8d10dc6c6123cc82e1e1388e9a003e) counts as implements.",
+  "note": "PM ruling 01M9QYW4XSG9YYVZ8RDM9Q79Y0: one single-seat SHIP-AS-IS review (of b961b87c0c03435685b21bd13b8a4381f8994503) counts as implements.",
   "impl_review": {
     "reviewer": "agy/gemini-4-neon-high",
     "verdict": "implements",
     "mechanism_id": "conv-RB27",
     "source_verdict": "SHIP-AS-IS",
-    "source_head_sha": "f366e29cba8d10dc6c6123cc82e1e1388e9a003e",
+    "source_head_sha": "b961b87c0c03435685b21bd13b8a4381f8994503",
     "review_verbatim": {
       "runner": "agy",
       "model": "gemini-4-neon-high",
@@ -17,20 +17,20 @@
       "verdict": "SHIP-AS-IS",
       "findings": "none",
       "findings_list": [],
-      "no_finding_proof": "checked=scripts/lib/readback-loop.js, scripts/dispatch-readback.sh, platforms/codex/plugin/scripts mirrors, docs/scripts-inventory.md, and scripts/tests/readback-loop-thinking.test.js; evidence=resolveMaxTokens enforces positive safe integer with 16384 fallback, call-model fails non-zero without writing --out only when extractText(body) is empty and stop_reason===max_tokens while computing output_tokens from body.usage and budget from resolveMaxTokens(), dispatch-readback.sh surfaces the stderr reason as fail-closed no_verdict rc 1 without relaxing existing gates, both codex mirror files match scripts/ byte-for-byte (ee740f4d7f and 3d6fab7f01), and readback-loop-thinking.test.js covers default/override max_tokens, thinking truncation, text-bearing max_tokens non-false-positive, end-to-end rail error, and textual-revert negative control N1 with no production seam; conclusion=all review criteria and fail-closed gates are satisfied and no in-scope MUST-FIX defect remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-Tpw3Ej",
+      "no_finding_proof": "checked=scripts/dispatch-readback.sh, scripts/lib/readback-loop.js, their platforms/codex/plugin/scripts mirrors, and scripts/tests/readback-loop-thinking.test.js; evidence=both mirror pairs share identical git blob hashes (ee740f4d7f..3b89cf2c3d and 3d6fab7f01..f7e10d29bb), qwen-local request parameters (max_tokens 8192, output_config.effort medium, timeoutMs 300000) preserve existing defaults and AUTOPILOT_READBACK_MAX_TOKENS precedence for all other models, truncation diagnostics compute budget dynamically via resolveMaxTokens(process.env, arg(argv, 'model')), HTTP non-2xx details redact the active token and credential patterns before 1024-char slicing and propagate safely through dispatch-readback.sh, and the test suite covers qwen-local limits, redaction including the 1024-char boundary, and an N2 source-mutating negative control asserting HTTP 400 failure on revert; conclusion=all in-scope correctness, security, mirror-consistency, and non-regression requirements are met with no MUST-FIX remaining",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-cAY26G",
       "error": null,
       "usage": {
-        "total_tokens": 22778,
-        "input_tokens": 13188,
-        "output_tokens": 9590,
+        "total_tokens": 18475,
+        "input_tokens": 7831,
+        "output_tokens": 10644,
         "cache_read_tokens": 0,
         "source": "agy-json"
       },
       "frame_closed_by": "end-marker",
       "claude_home_deny_hits": 0,
-      "diff_sha256": "807b3f0c29d7ada8100b0cf49cdf54602c09ff3b46a6af3df19567260a106343",
-      "head_sha": "f366e29cba8d10dc6c6123cc82e1e1388e9a003e"
+      "diff_sha256": "095df5706bf6da3074dc54d291ffa25c74e0f2171e7aa4351c9f1106cfb6ccf2",
+      "head_sha": "b961b87c0c03435685b21bd13b8a4381f8994503"
     },
     "policy_version": 2
   },
@@ -38,14 +38,14 @@
     {
       "path": "scripts/dispatch-readback.sh",
       "mode": "100644",
-      "before": "26b9edc8b4fd51e8b4acfd73b8ec59cf89097f59",
-      "after": "ee740f4d7f673d3c751e3d59d8fb75aebf7d4d55"
+      "before": "ee740f4d7f673d3c751e3d59d8fb75aebf7d4d55",
+      "after": "3b89cf2c3d4a1cbc07ac5141bb81e8d191c50a2c"
     },
     {
       "path": "scripts/lib/readback-loop.js",
       "mode": "100644",
-      "before": "06e649efa819d90da208482f5ef66dd0315d6e8c",
-      "after": "3d6fab7f01a0cb47d7b7a3ff05dee10075cb5e6a"
+      "before": "3d6fab7f01a0cb47d7b7a3ff05dee10075cb5e6a",
+      "after": "f7e10d29bb6323f6b7379dd2891f76f577c888d5"
     }
   ]
 }

@@ -189,7 +189,7 @@ if [ -n "$title" ] && [ -n "$body" ] && [ "$body" != "$title" ]; then
 
 $body"
 else
-  goal="$title$body"
+  goal="${title:-$body}"
 fi
 
 # ---- 2. repo root ------------------------------------------------------------------------------------

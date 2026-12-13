@@ -197,6 +197,13 @@ for spec in traversal dot slash prose valid; do
   assert_contains "repo $spec resolves safely" "$repo_out" "--repo-root $expected_repo --out "
 done
 
+# Identical title and body must appear only once in the goal section.
+printf '%s' '{"title":"same goal","body":"same goal"}' > "$TMP_ROOT/same-goal.json"
+export FAKE_TICKET_JSON="$TMP_ROOT/same-goal.json"
+same_goal_out="$(bash "$SCRIPT" "$ID_NODW" --dry-run 2>"$TMP_ROOT/same-goal.err")"
+assert_eq "identical title and body exits 0" "0" "$?"
+assert_contains "identical title and body appears once in goal" "$same_goal_out" "$(printf '## 目標\n\nsame goal\n\n## 驗收條件')"
+
 # Negative control: restore the empty title/body exit-3 guard; both blank-ticket
 # invocations must fail instead of reaching the specification/goal handling.
 printf '%s' '{"title":"","body":"","done_when_items":[]}' > "$TMP_ROOT/blank.json"

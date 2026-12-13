@@ -305,6 +305,13 @@ while :; do
       --model "$ENGINE" --lane "$LANE" --task "$TASK_ID" --turn "$TURN" \
       --token-env "${TOKEN_ENV:-}" --token-file "${MODEL_TOKEN_FILE:-}" \
       --prompt-file "$prompt_file" --out "$reply_file" 2>>"$SCRATCH/model.err"; then
+    # A thinking model that truncated inside its thinking blocks fails the call with the named
+    # reason on stderr; that reason is the terminal error, never unparseable_reply
+    # (01M9QYW4XSG9YYVZ8RDM9Q79Y0). The loop JS prefixes its stderr with "readback-loop: ".
+    trunc="$(grep 'reply_truncated_in_thinking' "$SCRATCH/model.err" 2>/dev/null | tail -n 1 | sed 's/^readback-loop: //')" || trunc=""
+    if [ -n "$trunc" ]; then
+      emit_result no_verdict 1 "${trunc} (turn ${TURN} of ${MAX_TURNS})"
+    fi
     emit_result no_verdict 1 "model_call_failed: local checker ${ENGINE} did not answer on turn ${TURN}"
   fi
 

@@ -184,7 +184,7 @@ function assessLanding(st, paths, cwd) {
 // Runs under the state lock with `st` freshly read from disk. The owner of the clear is decided here: when this Stop
 // takes it, clearDefer is removed and written back BEFORE the request, so a worker (which re-reads under the same
 // lock) sees it gone and exits. A deferral whose worker died (pid gone or heartbeat stale) gets a new worker.
-function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg) {
+function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg, backgroundPayload = null) {
   let spawned = false;
   let wrote = false; // we put a clearDefer without a confirmed worker on disk
   let R = null;
@@ -200,10 +200,23 @@ function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg) {
     // clearDeferLast counts only for the fire it forced (that fire is not newer than the force).
     const last = !cd && st.clearDeferLast && openTier(st.clearDeferLast.tier)
       && Number.isFinite(st.clearDeferLast.forcedAt) && st.landFire[st.clearDeferLast.tier].at <= st.clearDeferLast.forcedAt ? st.clearDeferLast : null;
-    const d = R.deferDecision({ now: Date.now(), lastPromptMs: lp, since: cd ? cd.since : (last ? last.since : null), idleS: rc.idleS, maxS: rc.maxS, ctx: st.lastContext, hard: cfg.hardTrigger });
+    // The background clock belongs to the deferral, not to this Stop: a clearDefer that carried it, else the forced
+    // one that is still open (a background-timeout clear whose courier call failed retries on the next Stop instead
+    // of deferring for another full maxS window), else now.
+    const bgSince = (cd && Number.isFinite(cd.backgroundSince) && cd.backgroundSince)
+      || (last && Number.isFinite(last.backgroundSince) && last.backgroundSince)
+      || Date.now();
+    const d = backgroundPayload && Date.now() - bgSince < rc.maxS * 1000
+      ? { defer: true, reason: 'background_work' }
+      : backgroundPayload ? { defer: false, reason: 'background-timeout' }
+        : R.deferDecision({ now: Date.now(), lastPromptMs: lp, since: cd ? cd.since : (last ? last.since : null), idleS: rc.idleS, maxS: rc.maxS, ctx: st.lastContext, hard: cfg.hardTrigger });
     if (!d.defer) {
-      if (st.clearDefer) {
-        st.clearDeferLast = { ...st.clearDefer, forcedBy: d.reason, forcedAt: Date.now() };
+      if (st.clearDefer || d.reason === 'background-timeout') {
+        st.clearDeferLast = { ...(cd || last || { since: bgSince, fireAt, tier, backgroundSince: bgSince }), forcedBy: d.reason, forcedAt: Date.now() };
+        if (!backgroundPayload) {
+          delete st.clearDeferLast.backgroundSince;
+          delete st.clearDeferLast.backgroundPayload;
+        }
         delete st.clearDefer;
         fs.writeFileSync(stateFile, JSON.stringify(st));
       }
@@ -211,6 +224,13 @@ function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg) {
     }
     const cur = cd || { since: last && Number.isFinite(last.since) ? last.since : Date.now(), fireAt, tier };
     cur.fireAt = fireAt;
+    if (backgroundPayload) { cur.backgroundSince = bgSince; cur.backgroundPayload = backgroundPayload; }
+    else {
+      // No background work on this Stop: a snapshot left by an earlier one would keep deferred-clear.js deferring
+      // for background_work until maxS instead of firing on human idle.
+      delete cur.backgroundSince;
+      delete cur.backgroundPayload;
+    }
     // A worker whose heartbeat is stale but whose pid still exists is not replaced (no second worker).
     if (!cd || (!R.workerAlive(cur) && !R.pidExists(cur.pid))) {
       cur.hbFile = `${stateFile}.defer-hb`;
@@ -241,6 +261,10 @@ function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg) {
 }
 
 let spoolSid = 'unknown';
+// One-shot audit of the auto-restart decision. Set only when the restart path actually ran (landed, deferred,
+// or an error on that path); the spool stays silent on every other exit, as the landing tests require.
+let restartDecision = null;
+const restartLog = (msg) => { restartDecision = msg; };
 
 function main() {
   gitDeadline = Date.now() + GIT_BUDGET_MS;
@@ -257,17 +281,25 @@ function main() {
   spoolSid = sid;
   const live = resolveLiveDir();
   const stateFile = path.join(stateDirOf(live.base), `${sid}.json`);
+  const release = lockStateFile(stateFile);
+  let st;
   try {
-    fs.statSync(stateFile);
-  } catch (e) {
-    if (e.code === 'ENOENT') return;
+    try { fs.statSync(stateFile); } catch (e) {
+    if (e.code === 'ENOENT') {
+      try {
+        const recovered = JSON.parse(fs.readFileSync(`${stateFile}.fires`, 'utf8'));
+        if (!recovered.landFire || !Number.isFinite(recovered.lastContext)) throw new Error('no recorded fire');
+        fs.mkdirSync(path.dirname(stateFile), { recursive: true });
+        fs.writeFileSync(stateFile, JSON.stringify(recovered), { flag: 'wx' });
+      } catch (err) {
+        // No state and no usable fire record: nothing to recover, stay silent (pre-existing contract).
+        if (err.code !== 'EEXIST') return;
+      }
+    } else {
     spoolLine(sid, 'fail-open:state');
     return;
-  }
-
-  const release = lockStateFile(stateFile);
-  try {
-    let st;
+    }
+    }
     try { st = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch {
       spoolLine(sid, 'fail-open:corrupt-state');
       return;
@@ -349,14 +381,21 @@ function main() {
       // open and the next Stop retries, at most once a minute. disabled / skip-* close, so nothing re-runs per Stop.
       // In-presence deferral: the human spoke less than defer_idle_s ago, so the clear waits for a pause. The fire stays open;
       // deferred-clear.js (detached) forces the clear on idle, on defer_max_s or on the hard trigger. Never gives the clear up.
+      let backgroundTimedOut = false;
       if (cfg.autoRestart === true && require('./lib/seat-auto-restart.js').hasRunningBackgroundWork(payload, sid)) {
-        requestAfterHandoff({ tier: pending[0], sid, state: st, stateDir: stateDirOf(live.base), config: cfg, payload });
-        delete st.clearDefer;
-        fs.writeFileSync(stateFile, JSON.stringify(st));
-        return;
+        if (deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(live.base), cfg, payload)) {
+          st.autoRestart = { at: new Date().toISOString(), tier: pending[0], outcome: 'deferred', reason: 'background_work' };
+          fs.writeFileSync(stateFile, JSON.stringify(st));
+          restartLog('deferred: background work');
+          return;
+        }
+        const last = st.clearDeferLast;
+        backgroundTimedOut = !!(last && last.forcedBy === 'background-timeout' && pending.includes(last.tier)
+          && Number.isFinite(last.forcedAt) && fires[last.tier].at <= last.forcedAt);
       }
-      if (cfg.autoRestart === true && deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(live.base), cfg)) return;
-      const ar = requestAfterHandoff({ tier: pending[0], sid, state: st, stateDir: stateDirOf(live.base), config: cfg, payload });
+      if (!backgroundTimedOut && cfg.autoRestart === true && deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(live.base), cfg)) { restartLog('deferred: recent human input'); return; }
+      const ar = requestAfterHandoff({ tier: pending[0], sid, state: st, stateDir: stateDirOf(live.base), config: cfg, payload, forceBackground: backgroundTimedOut });
+      restartLog(`${ar.outcome}: ${ar.reason || ar.rc || 'handoff landed'}`);
       const retry = ar && (ar.outcome === 'failed' || ar.outcome === 'error' || ar.outcome === 'skip-backoff' || ar.outcome === 'deferred');
       if (!retry) {
         for (const t of pending) fires[t].done = true;
@@ -424,12 +463,23 @@ function main() {
     st.landAudit.push(`${new Date().toISOString()} context-land-gate gave up: ${pending.join('+')} fired, no handoff newer than the fire after ${MAX_BLOCKS} blocks`);
     fs.writeFileSync(stateFile, JSON.stringify(st));
   } finally {
+    if (st) {
+      try { fs.writeFileSync(`${stateFile}.fires`, JSON.stringify({ landFire: st.landFire || {}, lastContext: st.lastContext })); } catch { /* best effort */ }
+    }
     if (release) { try { release(); } catch { /* ignore */ } }
   }
 }
 
 try { main(); } catch (e) {
+  // The fail-open item already spooled one line; do not add a second (the landing contract is one line per event).
+  // An exception thrown after restartLog(...) (e.g. writing stateFile back) would otherwise land a second line
+  // alongside the fail-open one, so the restart audit is dropped: the fail-open line is the one event.
+  restartDecision = null;
   try { spoolLine(spoolSid, (e && e.item) || 'fail-open:exception'); } catch { /* ignore */ }
   try { process.stderr.write(`context-land-gate error (fail-open): ${e.message}\n`); } catch { /* ignore */ }
 }
+// One audit line for the auto-restart decision, only when the restart path itself ran (restartLog set by the
+// landed/deferred branches) — every other exit, including fail-open errors, stays silent so the landing spool
+// keeps its existing one-line-per-event contract.
+if (restartDecision !== null) { try { spoolLine(spoolSid, `auto-restart ${restartDecision}`); } catch { /* best effort */ } }
 process.exit(0);

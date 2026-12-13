@@ -149,7 +149,8 @@ route_fields="$(node -e '
       const host=gate.hostOf((resolved && resolved.base_url) || endpoint);
       localEndpoint=!!host && (gate.isLocalHost(host, process.env) || gate.isRosterLanHost(host));
     }
-    if (!runner || !model || !(/^(local|qwen|qwen4)$/i.test(runner) || localEndpoint)) process.exit(1);
+    const isLocal = endpoint ? localEndpoint : /^(local|qwen|qwen4)$/i.test(runner);
+    if (!runner || !model || !isLocal) process.exit(1);
     if ([runner,model,endpoint].some(s=>/[\t\r\n]/.test(s))) process.exit(1);
     console.log([runner,model,endpoint].join("\t"));
   } catch { process.exit(1); }
@@ -429,7 +430,7 @@ wrapper_file="$(mktemp -t dispatch-refill-wrap-XXXXXX.sh)" || { rm -f "$brief_fi
   printf 'if [ "$rc" -ne 0 ]; then\n'
   printf '  mkdir -p %q && node -e %q %q %q %q "$rc" %q || echo "refill: cannot record failure" >&2\n' \
     "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}" \
-    'const fs=require("fs"); const [out,task,seat,rc,file]=process.argv.slice(1); let reason=""; try { const j=JSON.parse(fs.readFileSync(out,"utf8")); const find=x=>{if(!x||typeof x!=="object")return ""; for(const [k,v] of Object.entries(x)){if((k==="status"||k==="reason")&&typeof v==="string"&&v)return v; const found=find(v);if(found)return found;}return ""};reason=find(j)}catch{} fs.appendFileSync(file,JSON.stringify({at:Math.floor(Date.now()/1000),task,seat,rc:Number(rc),reason:reason||"rc_"+rc})+"\n");' \
+    'const fs=require("fs"); const [out,task,seat,rc,file]=process.argv.slice(1); let reason=""; try { const j=JSON.parse(fs.readFileSync(out,"utf8")); const find=x=>{if(!x||typeof x!=="object")return ""; if(Array.isArray(x)){for(const v of [...x].reverse()){const found=find(v);if(found)return found;}return ""} if(typeof x.reason==="string"&&x.reason.trim())return x.reason; for(const [k,v] of Object.entries(x)){if(k==="status"||k==="reason")continue; const found=find(v);if(found)return found;} return typeof x.status==="string"&&x.status.trim()&&!/^(ok|passed|done|clean|success)$/i.test(x.status.trim())?x.status:""};reason=find(j)}catch{} fs.appendFileSync(file,JSON.stringify({at:Math.floor(Date.now()/1000),task,seat,rc:Number(rc),reason:reason||"rc_"+rc})+"\n");' \
     "$out_file" "$pick_id" "$SEAT" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl"
   printf 'fi\nexit "$rc"\n'
 } > "$wrapper_file"

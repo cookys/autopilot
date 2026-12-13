@@ -596,7 +596,7 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
                    --prompt-file "$prompt_file" --repo-root "$REPO_ROOT" --no-campaign "$@")
   [ -n "$IMPL_RUNNER" ] && impl_args+=(--runner "$IMPL_RUNNER")
   [ -n "$IMPL_MODEL" ] && impl_args+=(--model "$IMPL_MODEL")
-  [ -n "$IMPL_ENDPOINT" ] && [ "$ROUNDS" -eq 1 ] && impl_args+=(--endpoint "$IMPL_ENDPOINT")
+  [ -n "$IMPL_ENDPOINT" ] && impl_args+=(--endpoint "$IMPL_ENDPOINT")
   # A ticket that already has a merge commit must still be dispatchable for follow-up
   # fixes; without this the rail refuses with already_merged.
   [ "$ALLOW_MERGED" -eq 1 ] && impl_args+=(--allow-merged)
@@ -872,8 +872,8 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   } > "$BRIEF2"
   # Round 2 goes to the SAME branch, which round 1 already created: the rail's
   # already-exists precondition is lifted via AUTOPILOT_HETERO_REUSE_BRANCH=1.
-  IMPL_RUNNER_KEEP="$IMPL_RUNNER" ; IMPL_MODEL_KEEP="$IMPL_MODEL"
-  IMPL_RUNNER="$NEXT_RUNNER" ; IMPL_MODEL="$NEXT_MODEL"
+  IMPL_RUNNER_KEEP="$IMPL_RUNNER" ; IMPL_MODEL_KEEP="$IMPL_MODEL" ; IMPL_ENDPOINT_KEEP="$IMPL_ENDPOINT"
+  IMPL_RUNNER="$NEXT_RUNNER" ; IMPL_MODEL="$NEXT_MODEL" ; IMPL_ENDPOINT=""
   IMPL_ARGS_R2=()
   [ -n "$NEXT_ENDPOINT" ] && IMPL_ARGS_R2+=(--endpoint "$NEXT_ENDPOINT")
   # The rail's own pre-probe/retreat machinery may re-exec onto another rung; carry the
@@ -882,7 +882,7 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   findings_round="$ROUNDS"
   AUTOPILOT_HETERO_REUSE_BRANCH=1 run_impl "$BRIEF2" "${IMPL_ARGS_R2[@]}"
   record_step "impl_r$ROUNDS" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
-  IMPL_RUNNER="$IMPL_RUNNER_KEEP" ; IMPL_MODEL="$IMPL_MODEL_KEEP"
+  IMPL_RUNNER="$IMPL_RUNNER_KEEP" ; IMPL_MODEL="$IMPL_MODEL_KEEP" ; IMPL_ENDPOINT="$IMPL_ENDPOINT_KEEP"
   if [ "$IMPL_PROCEEDS" -ne 1 ]; then
     LAST_REVIEW="$(review_receipt_path "$VERDICT")"
     escalate_finish "$(node -e '

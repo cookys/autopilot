@@ -39,10 +39,11 @@
 #   - the slot TTL and the EXIT trap below bound the leak: one abandoned slot expires on its own
 #     instead of permanently cutting the cap of 2.
 #   The parent's EXIT trap releases both holds on every exit path taken after they are acquired
-#   (and disarms itself only once the detached child is VERIFIED started — its exit is reaped
-#   with wait, so a failed detach exits 1 with the holds released instead of leaking them until
-#   the TTL), so it never releases what the running child holds; the detached child's own trap
-#   releases them when the run ends (see DISPATCH).
+#   (and disarms itself once the detached child is seen ALIVE after a brief post-spawn poll —
+#   its later ticket-run status belongs to the child, not the detach, so it is never reaped
+#   here; a detach that failed — the child already gone nonzero — still exits 1 with the holds
+#   released instead of leaking them until the TTL), so it never releases what the running child
+#   holds; the detached child's own trap releases them when the run ends (see DISPATCH).
 #
 # BRIEF: `fleet task show <id> --json` title + body into a temp file, header line
 #   `Fleet-Task: <id>` first.
@@ -220,6 +221,11 @@ lock_acquire() { # <name> <ttl> — rc 0 acquired, 1 already held, 2 CLI unusabl
     # "not acquired", which the caller already treats as a hard error.
     out="$(timeout 10 "$FLEET" lock acquire "$1" --ttl "$2" 2>&1)"; rc=$?
   fi
+  # The CLI prints its `fleet lock: ...` banner BEFORE the hub call, so a banner on stderr does
+  # not prove the answer is complete: a hung acquire killed by the timeout (rc 124) carries the
+  # banner AND timed out. Reading that as busy would exit 0 with `refill: slots full` and
+  # silently stop auto-refill. rc 124 is an unusable answer: decide on the rc first.
+  if [ "$rc" -eq 124 ]; then return 2; fi
   case "$out" in
     "acquired:"*) return 0 ;;
   esac
@@ -368,19 +374,47 @@ else
   nohup bash "$wrapper_file" >"$dispatch_log" 2>&1 &
 fi
 dispatch_pid=$!
-# The detach FAILED if bash could not open the log: the failed redirection kills the background
-# job before setsid/nohup runs, so the wrapper releaser never starts. A failed redirection can
-# land AFTER the fork, so the doomed child answers kill -0 for a beat — the verdict cannot be
-# one immediate poll. It REAPS the job (wait — the parent knows the exit status, unlike a blind
-# sleep): a child that exits NONZERO in this window IS the failed detach. A healthy wrapper runs
-# ticket-run (seconds at least), so it is still alive when the reaped exit shows up; a fast
-# failure is exactly the failure mode this guards. (wait -t is not portable — this bash build
-# lacks it — so the reap is unbounded; a failed detach's exit lands within milliseconds.)
-# On a failed detach the EXIT trap is still armed, so both holds are released instead of
-# leaking until the TTL.
-if ! wait "$dispatch_pid"; then
-  echo "dispatch-refill: detach failed (dispatch log not started: $dispatch_log)" >&2
-  exit 1
+# The detach FAILED only if bash could not open the log: the failed redirection kills the
+# background job before setsid/nohup runs, so the wrapper releaser never starts. The verdict is
+# a brief poll, NOT a `wait` held across the job: non-interactive bash is not a
+# process-group leader, so util-linux setsid execs in the SAME pid and `wait "$dispatch_pid"`
+# reaps the wrapper for its WHOLE lifetime — ticket-run's status then arrives as the detach's
+# verdict, a non-zero run (gate failure, push_failed, step timeout) is misreported as "detach
+# failed" (exit 1, the fleet comment skipped), and the releasing EXIT trap stays armed for the
+# whole run, so a parent signal drops both locks while the setsid child keeps going and a
+# second refill can dispatch the same ticket. So: poll briefly for the child to SETTLE — the
+# failed redirection lands within milliseconds, and a healthy wrapper is still running
+# ticket-run (seconds at least) after the window. Settled EXited (a zombie, state Z, or gone:
+# bash already reaped it) within the window → the early verdict: `wait` (which returns the
+# recorded status immediately, never blocking a live run) and fail on THAT non-zero only. Still
+# running when the window elapses → detached and healthy: disown, disarm the trap below,
+# comment, exit 0 — the run's own status is never reaped here. With the EXIT trap still armed
+# on a failed detach, both holds are released instead of leaking until the TTL.
+detach_exited=0
+detach_poll=0
+while [ "$detach_poll" -lt 5 ] && [ "$detach_exited" -eq 0 ]; do
+  if ! kill -0 "$dispatch_pid" 2>/dev/null; then
+    # The pid is invisible: the child exited and bash already reaped it (the early
+    # failed-detach shape; the failed redirection can land after the fork).
+    detach_exited=1
+    break
+  fi
+  state="$(awk '$1 == "State:" { print $2 }' "/proc/$dispatch_pid/status" 2>/dev/null)"
+  if [ "$state" = "Z" ]; then
+    # A zombie: exited within the window, not yet reaped.
+    detach_exited=1
+    break
+  fi
+  detach_poll=$((detach_poll + 1))
+  sleep 0.1
+done
+if [ "$detach_exited" -eq 1 ]; then
+  # The child already exited within the window: THIS early non-zero is the failed detach.
+  if ! wait "$dispatch_pid"; then
+    echo "dispatch-refill: detach failed (dispatch log not started: $dispatch_log)" >&2
+    exit 1
+  fi
+  # An early zero: the wrapper ran to completion (nothing left detached). Success either way.
 fi
 disown 2>/dev/null || true
 # The child is detached and owns the two holds now: its own cleanup trap releases them when the

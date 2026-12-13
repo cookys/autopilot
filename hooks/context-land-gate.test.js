@@ -329,6 +329,25 @@ test('auto restart: disabled and excluded member send nothing', () => {
   try { ex.state('s1'); stop(ex.sb, 's1', ex.env); assert.strictEqual(ex.argv().length, 0); assert.strictEqual(done(ex), true); } finally { rm(ex.sb); }
 });
 
+test('auto restart: skipped decisions are logged once per session and reason', () => {
+  for (const [opts, reason] of [[{ enabled: false }, 'disabled'], [{ exclude: ['worker--claude'] }, 'excluded']]) {
+    const t = restartSandbox(opts);
+    try {
+      for (let i = 0; i < 2; i++) { t.state('s1'); stop(t.sb, 's1', t.env); }
+      const log = fs.readFileSync(path.join(t.sb.stateDir, 'auto-restart.log'), 'utf8');
+      assert.strictEqual(log.split('\n').filter((line) => line.includes(`s1 skipped: ${reason}`)).length, 1);
+    } finally { rm(t.sb); }
+  }
+  const t = restartSandbox({ valid: false });
+  try {
+    t.state('missing');
+    stop(t.sb, 'missing', t.env);
+    stop(t.sb, 'missing', t.env);
+    const log = fs.readFileSync(path.join(t.sb.stateDir, 'auto-restart.log'), 'utf8');
+    assert.strictEqual(log.split('\n').filter((line) => line.includes('missing skipped: not-landed')).length, 1);
+  } finally { rm(t.sb); }
+});
+
 test('auto restart: a rejected courier leaves the fire open, writes the result, and the next Stop retries', () => {
   const t = restartSandbox();
   const stub = path.join(t.sb.work, 'fleet');
@@ -352,6 +371,30 @@ test('auto restart: a rejected courier leaves the fire open, writes the result, 
     fs.utimesSync(fail, old, old);
     stop(t.sb, 's1', t.env);
     assert.strictEqual(t.argv().length, 2);
+  } finally { rm(t.sb); }
+});
+
+test('auto restart: repeated failures are bounded and diagnosed', () => {
+  const t = restartSandbox();
+  const stub = path.join(t.sb.work, 'fleet');
+  fs.writeFileSync(stub, '#!/bin/sh\necho "$*" >> ' + JSON.stringify(path.join(t.sb.work, 'calls.log')) + '\necho broken >&2\nexit 7\n', { mode: 0o755 });
+  try {
+    t.state('s1');
+    const fail = path.join(t.sb.stateDir, 'autorestart-worker--claude.fail');
+    stop(t.sb, 's1', t.env);
+    stop(t.sb, 's1', t.env);
+    stop(t.sb, 's1', t.env);
+    for (let i = 0; i < 2; i++) {
+      const old = (Date.now() - 31 * 60 * 1000) / 1000;
+      fs.utimesSync(fail, old, old);
+      stop(t.sb, 's1', t.env);
+    }
+    stop(t.sb, 's1', t.env);
+    const log = fs.readFileSync(path.join(t.sb.stateDir, 'auto-restart.log'), 'utf8');
+    assert.strictEqual(t.argv().length, 3);
+    assert.strictEqual((log.match(/s1 skip-backoff:/g) || []).length, 1);
+    assert.match(log, /s1 gave-up:/);
+    assert.match(log, /s1 failed:.*(?:rc[=: ]+7).*broken/);
   } finally { rm(t.sb); }
 });
 

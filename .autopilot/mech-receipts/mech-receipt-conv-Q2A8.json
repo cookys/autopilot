@@ -2,8 +2,8 @@
   "plan": "autopilot:project/plans/2026-12-13-conv-Q2A8.md@3136c755abcb775f40b364ab67619d3a6a08985c#conv-Q2A8",
   "plan_base_sha": "3136c755abcb775f40b364ab67619d3a6a08985c",
   "trio_artifact": "trio-conv-Q2A8.json",
-  "pm_ruling": "01M9R13PXH4R3N0A8J0V4FW3Y2",
-  "note": "PM ruling 01M9R13PXH4R3N0A8J0V4FW3Y2: generation 5 of cap 2 adjudicated (follows 01M9QPJQM1JGF05B7GGF2VV2PF); review verdict FIX-THEN-SHIP kept as given.",
+  "pm_ruling": "01M9R13PXH0WCBSYKHYWFDA8M3",
+  "note": "PM ruling 01M9R13PXH0WCBSYKHYWFDA8M3: generation 5 of cap 2 adjudicated (follows 01M9QPJQM1JGF05B7GGF2VV2PF); review verdict FIX-THEN-SHIP kept as given.",
   "impl_review": {
     "reviewer": "grok/grok-4.7",
     "verdict": "FIX-THEN-SHIP",
@@ -35,7 +35,7 @@
     "basis": "pm_adjudicated",
     "generation": 5,
     "generation_cap": 2,
-    "pm_msg": "01M9R13PXH4R3N0A8J0V4FW3Y2",
+    "pm_msg": "01M9R13PXH0WCBSYKHYWFDA8M3",
     "follows_task": "01M9QPJQM1JGF05B7GGF2VV2PF"
   },
   "files": [

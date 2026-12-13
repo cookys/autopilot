@@ -73,6 +73,36 @@ state_dir="${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}"
 state_file="$state_dir/refill-sweep.jsonl"
 lock_file="$state_dir/refill-sweep.lock"
 
+# ---- running detection beyond the digest locks ----------------------------------------------------------------------
+# A ticket counts as running when any one of four signals says so (PM 01M9RVQEFX ruling 1):
+#   digest_locks — an active digest:<id> fleet lock (counted up front, below);
+#   manifest     — a dispatch-hetero run manifest whose fleet_task is the id, ended_at is absent
+#                  and its pid is still alive (kill -0; EPERM counts alive, the pid belongs to
+#                  another user, same rule as dispatch-status.js probePid);
+#   worktree     — a git worktree whose HEAD carries a `Fleet-Task: <id>` trailer among its
+#                  commits ahead of origin/develop (at most 20) and whose activity is within
+#                  AUTOPILOT_REFILL_RUNNING_WINDOW_SECS (default 1800 = 30 minutes);
+#   progress     — a recent progress comment on the ticket (tag progress, or text mentioning
+#                  auto commit / lane / dispatch), within the same window. Only the first 16
+#                  candidates are probed per seat, so the fleet call volume stays bounded.
+# AUTOPILOT_REFILL_DISPATCH_RUN_DIRS overrides the manifest scan (colon-separated directories;
+# tests use it). The defaults are the three places the rails write manifests (dispatch-hetero.sh
+# write_manifest via lib/runtime-paths.js rail-runs-dir):
+DEFAULT_RUN_DIRS="${TMPDIR:-/tmp}/autopilot-dispatch-runs:/run/user/$(id -u)/autopilot/autopilot-dispatch-runs:/fast/seats-twgame/tmp/autopilot-dispatch-runs"
+RUN_SCAN_DIRS="${REFILL_DISPATCH_RUN_DIRS:-$DEFAULT_RUN_DIRS}"
+RUNNING_WINDOW_SECS="${AUTOPILOT_REFILL_RUNNING_WINDOW_SECS:-1800}"
+case "$RUNNING_WINDOW_SECS" in
+  ''|*[!0-9]*) echo "refill-sweep: AUTOPILOT_REFILL_RUNNING_WINDOW_SECS must be a non-negative integer, got: $RUNNING_WINDOW_SECS" >&2; exit 2 ;;
+esac
+REFILL_SWEEP_LIVE_FILE="$(mktemp -t refill-sweep-live-XXXXXX)" || {
+  echo "refill-sweep: mktemp failed" >&2; exit 1; }
+# The scan cache starts "not this repo" so the first seat always scans: a stale empty value would
+# silently reuse another seat's (or a failed) scan.
+RUNNING_SCAN_WORKTREE_REPO="__unset__"
+# One progress probe per ticket per sweep: a ticket already probed is never re-read (the seat map
+# can move REPO_ROOT between seats, but the probe cost is per ticket, not per repo).
+REFILL_SWEEP_PROGRESS_SEEN_FILE="$(mktemp -t refill-sweep-progress-seen-XXXXXX)" || exit 1
+
 # ---- the single-instance lock -------------------------------------------------------------------------------------
 # Non-blocking, and a held lock is NOT a failure (see header). A directory that cannot be made,
 # or no `flock` at all, IS: two sweeps without the lock dispatch the same queue at once.
@@ -175,6 +205,129 @@ while IFS= read -r id; do
 done <<< "$lock_ids"
 running_of() { printf '%s' "$running_counts" | awk -v member="${1##*/}" '$0 == member {n++} END {print n+0}'; }
 
+# ---- 2b. running beyond the digest locks: manifest / worktree ------------------------------------------------------
+# One node pass per repo (and once per sweep for the manifests): the manifest directories
+# (fields per dispatch-hetero.sh write_manifest and lib/dispatch-lane.sh dispatch_attr_fields:
+# fleet_task, pid, ended_at) plus that repo's `git worktree list --porcelain` on stdin; prints
+# "id<TAB>source" per hit into $REFILL_SWEEP_LIVE_FILE. A missing directory or an unreadable file
+# is skipped, never fatal: a scan failure may cost one duplicate dispatch, it must never stall the
+# sweep. The worktree list is re-read per repo because sweep_seat may switch REPO_ROOT to the
+# seat's mapped repo. (RUNNING_SCAN_WORKTREE_REPO is initialized next to the temp files above.)
+RUNNING_SCAN_NODE='
+let text = ""; process.stdin.on("data", (d) => { text += d; });
+process.stdin.on("end", () => {
+  const fs = require("fs");
+  const path = require("path");
+  const { spawnSync } = require("child_process");
+  const [dirsArg, windowArg] = process.argv.slice(1);
+  const windowSecs = Math.max(0, Number(windowArg) || 0);
+  const nowMs = Date.now();
+  const hits = new Set();
+  const add = (id, source) => { if (id) hits.add(id + "\t" + source); };
+
+  // 1. live dispatch manifests: fleet_task matches, ended_at absent/null, pid alive (kill -0).
+  for (const dir of String(dirsArg || "").split(":").map((d) => d.trim()).filter(Boolean)) {
+    let names; try { names = fs.readdirSync(dir); } catch { continue; }
+    for (const name of names) {
+      if (!name.endsWith(".manifest.json")) continue;
+      let obj;
+      try { obj = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8")); } catch { continue; }
+      if (!obj || typeof obj !== "object" || Array.isArray(obj)) continue;
+      if (obj.ended_at !== null && obj.ended_at !== undefined && String(obj.ended_at) !== "") continue;
+      const pid = obj.pid;
+      if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) continue;
+      let alive = false;
+      try { process.kill(pid, 0); alive = true; } catch (err) { alive = !!(err && err.code === "EPERM"); }
+      if (!alive) continue;
+      if (typeof obj.fleet_task === "string" && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(obj.fleet_task)) add(obj.fleet_task, "manifest");
+    }
+  }
+
+  // 2. live worktrees: a Fleet-Task trailer among up to 20 commits ahead of origin/develop, plus
+  //    activity within the window (HEAD commit time or worktree dir mtime). A missing
+  //    origin/develop makes the ahead-set undecidable: no hit, never a guess.
+  const wtRe = /^worktree (.+)$/gm;
+  let wm;
+  while ((wm = wtRe.exec(text)) !== null) {
+    const wt = wm[1].trim();
+    if (!fs.existsSync(wt)) continue;
+    const ids = new Set();
+    const scan = (args) => {
+      const r = spawnSync("git", ["-C", wt, ...args], { encoding: "utf8", timeout: 20000 });
+      return r && !r.error && r.status === 0 ? String(r.stdout || "") : "";
+    };
+    if (scan(["rev-parse", "--verify", "--quiet", "origin/develop"]).trim()) {
+      for (const line of scan(["log", "origin/develop..HEAD", "--max-count=20", "--format=%B%x01"]).split("\n")) {
+        const m = line.match(/^\s*Fleet-Task:\s*([0-9A-HJKMNP-TV-Z]{26})\s*$/);
+        if (m) ids.add(m[1]);
+      }
+    }
+    if (ids.size === 0) continue;
+    let recent = false;
+    const headMs = Date.parse(scan(["log", "-1", "--format=%cI", "HEAD"]).trim());
+    if (Number.isFinite(headMs) && nowMs - headMs <= windowSecs * 1000) recent = true;
+    try {
+      const st = fs.statSync(wt);
+      if (Number.isFinite(st.mtimeMs) && nowMs - st.mtimeMs <= windowSecs * 1000) recent = true;
+    } catch { /* stat failure: HEAD time alone decides */ }
+    if (recent) for (const id of ids) add(id, "worktree");
+  }
+  process.stdout.write([...hits].join("\n") + (hits.size ? "\n" : ""));
+});'
+
+running_scan_worktrees() { # <repo-root> — manifest hits + this repo's worktree hits, cached per repo
+  local repo="$1" text=""
+  if [ "$RUNNING_SCAN_WORKTREE_REPO" = "$repo" ]; then return 0; fi
+  text="$(timeout 20 git -C "$repo" worktree list --porcelain 2>/dev/null)" || text=""
+  printf '%s\n' "$text" | node -e "$RUNNING_SCAN_NODE" "$RUN_SCAN_DIRS" "$RUNNING_WINDOW_SECS" > "$REFILL_SWEEP_LIVE_FILE" 2>/dev/null || : > "$REFILL_SWEEP_LIVE_FILE"
+  RUNNING_SCAN_WORKTREE_REPO="$repo"
+}
+
+running_hit_source() { # <id> -> manifest | worktree | "" (first hit wins; manifest before worktree)
+  local id="$1" line
+  line="$(awk -F '\t' -v want="$id" '$1 == want {print $2; exit}' "$REFILL_SWEEP_LIVE_FILE" 2>/dev/null)"
+  printf '%s' "$line"
+}
+
+# ---- 2c. recent progress comments -----------------------------------------------------------------------------------
+# `fleet task show <id> --json` comments (or progress text) with a tag progress, or text mentioning
+# auto commit / lane / dispatch, inside the running window. One call per ticket, so the caller
+# probes at most the first PROGRESS_PROBE_LIMIT candidates. A failed or unreadable read is NOT a
+# hit (fail open toward dispatching: the other three signals still guard).
+PROGRESS_PROBE_LIMIT=16
+RUNNING_PROGRESS_NODE='
+let s = ""; process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => {
+  const windowSecs = Math.max(0, Number(process.argv[1]) || 0);
+  const nowMs = Date.now();
+  const start = s.indexOf("{"); const end = s.lastIndexOf("}");
+  if (start === -1 || end <= start) process.exit(0);
+  let j; try { j = JSON.parse(s.slice(start, end + 1)); } catch { process.exit(0); }
+  const task = j && j.task && typeof j.task === "object" ? j.task : j;
+  if (!task || typeof task !== "object") process.exit(0);
+  const records = [];
+  if (Array.isArray(task.comments)) for (const c of task.comments) if (c && typeof c === "object") records.push(c);
+  if (typeof task.progress === "string" && task.progress.trim()) records.push({ text: task.progress, at: task.first_progress_at || task.updated_at || task.created_at });
+  const HIT = /\[tag:progress\b|"progress"|auto commit|\blane\b|dispatch/i;
+  for (const r of records) {
+    const text = String(r.text ?? r.content ?? r.message ?? "");
+    if (!HIT.test(text)) continue;
+    const tag = r.tag ?? r.tags;
+    if (tag !== undefined && tag !== null && !/progress/i.test(String(Array.isArray(tag) ? tag.join(",") : tag))) continue;
+    const at = Date.parse(String(r.at ?? r.created_at ?? r.ts ?? ""));
+    if (!Number.isFinite(at)) continue; // no timestamp: too old to prove, not recent
+    if (nowMs - at <= windowSecs * 1000) { process.stdout.write("progress\n"); process.exit(0); }
+  }
+  process.exit(0);
+});'
+progress_running() { # <id> -> progress | "" (one fleet read per ticket per sweep)
+  grep -qxF "$1" "$REFILL_SWEEP_PROGRESS_SEEN_FILE" 2>/dev/null && return 0
+  printf '%s\n' "$1" >> "$REFILL_SWEEP_PROGRESS_SEEN_FILE" 2>/dev/null || true
+  local out=""
+  out="$(timeout 20 "$FLEET" task show "$1" --json 2>/dev/null)" || { printf ''; return 0; }
+  printf '%s' "$out" | node -e "$RUNNING_PROGRESS_NODE" "$RUNNING_WINDOW_SECS" 2>/dev/null || true
+}
+
 # ---- 3. the seat's tickets -------------------------------------------------------------------------------------------
 # One node pass: every open/accepted ticket split into what dispatch-refill's pick would take and
 # what it would not. <id>\t<title>\n per line on stream 1, a JSON array of {id, reason} on stream 2.
@@ -249,6 +402,10 @@ sweep_seat() { # <member>
 
   running="$(running_of "$seat")"
   case "$running" in ''|*[!0-9]*) running=0 ;; esac
+  # The lock count is only the digest_locks share; the manifest/worktree/progress shares are
+  # added once the report has the candidate list (see below).
+  local digest_seat_running="$running"
+  local run_manifest=0 run_worktree=0 run_progress=0 skipped_json="[]"
 
   # ---- the fill ------------------------------------------------------------------------------------------
   local mapped_repo=""
@@ -278,7 +435,17 @@ sweep_seat() { # <member>
     # Bound the slot pool ceiling by machine capacity, not remaining headroom.
     slots="$SLOTS"; [ "$slots" -le "$MACHINE_CAP" ] || slots="$MACHINE_CAP"
     [ "$slots" -gt 0 ] || { notes="slots_full"; break; }
-    refill_args+=(--slots "$slots" --exclude "$(paste -sd, "$REFILL_SWEEP_PICKED_FILE")")
+    # The running signals (live manifest, live worktree, recent progress comment) bound what the
+    # fill may dispatch too: a ticket any of them marks joins --exclude, so refill picks around it
+    # instead of redispatching the ticket already being worked. The scan is cached per repo
+    # (running_scan_worktrees), so this costs one scan per seat, not one per iteration.
+    running_scan_worktrees "$REPO_ROOT"
+    local fill_exclude="" rid=""
+    fill_exclude="$(cut -f1 "$REFILL_SWEEP_LIVE_FILE" 2>/dev/null | paste -sd, -)"
+    local exclude_list
+    exclude_list="$(paste -sd, "$REFILL_SWEEP_PICKED_FILE")"
+    [ -z "$fill_exclude" ] || exclude_list="${exclude_list:+$exclude_list,}$fill_exclude"
+    refill_args+=(--slots "$slots" --exclude "$exclude_list")
 
     out="$(cd "$REPO_ROOT" && timeout 300 bash "$REFILL_SH" "${refill_args[@]}" 9>&- 2>&1)"
     rc=$?
@@ -315,9 +482,41 @@ sweep_seat() { # <member>
     [ -n "$reason_json" ] || reason_json="[]"
     # Candidates are narrowed by the same merged check dispatch-refill's pick runs, so a ticket
     # whose trailer already landed on origin/develop is reported merged and not counted.
+    # A candidate that any running signal says is being worked (live manifest, live worktree with
+    # a recent Fleet-Task commit, recent progress comment) leaves the candidates and counts into
+    # running instead (PM 01M9RVQEFX ruling 1).
+    # The progress probe reads at most the first PROGRESS_PROBE_LIMIT candidates so the fleet call
+    # volume stays bounded.
     startable=0
+    local probe_n=0 wt_hit="" src=""
+    running_scan_worktrees "$REPO_ROOT"
+    local queue_rows
+    queue_rows="$(seat_queue_rows "$queue_json" 2>/dev/null)"
     while IFS=$'\t' read -r cid _ctitle; do
       [ -n "$cid" ] || continue
+      wt_hit="$(running_hit_source "$cid")"
+      src="$wt_hit"
+      if [ -z "$src" ] && [ "$probe_n" -lt "$PROGRESS_PROBE_LIMIT" ]; then
+        probe_n=$((probe_n + 1))
+        [ -n "$(progress_running "$cid")" ] && src="progress"
+      fi
+      if [ -n "$src" ]; then
+        case "$src" in
+          manifest) run_manifest=$((run_manifest + 1)) ;;
+          worktree) run_worktree=$((run_worktree + 1)) ;;
+          progress) run_progress=$((run_progress + 1)) ;;
+        esac
+        running=$((running + 1))
+        skipped_json="$(printf '%s' "$skipped_json" | node -e '
+          let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
+            let arr; try { arr = JSON.parse(s); } catch { arr = []; }
+            if (!Array.isArray(arr)) arr = [];
+            arr.push({ id: process.argv[1], why: process.argv[2] });
+            process.stdout.write(JSON.stringify(arr));
+          });' "$cid" "$src")"
+        [ -n "$skipped_json" ] || skipped_json="[]"
+        continue
+      fi
       m="$(merged_verdict "$cid")"
       if [ "$m" = "clear" ]; then
         startable=$((startable + 1))
@@ -335,19 +534,22 @@ sweep_seat() { # <member>
           process.stdout.write(JSON.stringify(arr));
         });' "$cid" "$reason")"
       [ -n "$reason_json" ] || reason_json="[]"
-    done < <(seat_queue_rows "$queue_json" 2>/dev/null)
+    done <<< "$queue_rows"
   fi
 
   if [ -n "$notes" ]; then
     reason_json="$(printf '%s' "$reason_json" | node -e 'const fs=require("fs"); const a=JSON.parse(fs.readFileSync(0,"utf8")); a.push({id:"-",reason:process.argv[1]}); process.stdout.write(JSON.stringify(a));' "$notes")"
   fi
   node -e '
-    const [at, seat, running, started, startable, reasons, candidates] = process.argv.slice(1);
+    const [at, seat, running, started, startable, reasons, candidates, srcDigest, srcManifest, srcWorktree, srcProgress, skipped] = process.argv.slice(1);
     process.stdout.write(JSON.stringify({
-      at, seat, running_source: "digest_locks", running: Number(running), started: Number(started),
+      at, seat,
+      running_source: { digest_locks: Number(srcDigest), manifest: Number(srcManifest), worktree: Number(srcWorktree), progress: Number(srcProgress) },
+      running: Number(running), started: Number(started),
       startable: Number(startable), candidates: JSON.parse(candidates), reasons: JSON.parse(reasons),
+      skipped_running: JSON.parse(skipped),
     }) + "\n");' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$seat" "$running" "$started" "$startable" "$reason_json" "$candidates" \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$seat" "$running" "$started" "$startable" "$reason_json" "$candidates" "$digest_seat_running" "$run_manifest" "$run_worktree" "$run_progress" "$skipped_json" \
     2>/dev/null
 }
 
@@ -357,7 +559,7 @@ sweep_seat() { # <member>
 REFILL_SWEEP_REASONS_FILE="$(mktemp -t refill-sweep-reasons-XXXXXX)" || {
   echo "refill-sweep: mktemp failed" >&2; exit 1; }
 REFILL_SWEEP_PICKED_FILE="$(mktemp -t refill-sweep-picked-XXXXXX)" || exit 1
-trap 'rm -f "$REFILL_SWEEP_REASONS_FILE" "$REFILL_SWEEP_PICKED_FILE"' EXIT
+trap 'rm -f "$REFILL_SWEEP_REASONS_FILE" "$REFILL_SWEEP_PICKED_FILE" "$REFILL_SWEEP_LIVE_FILE" "$REFILL_SWEEP_PROGRESS_SEEN_FILE"' EXIT
 
 while IFS= read -r member; do
   [ -n "$member" ] || continue

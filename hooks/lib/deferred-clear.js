@@ -94,7 +94,7 @@ function round(ctx) {
     idleS: rc.idleS, maxS: rc.maxS, ctx: st.lastContext, hard: cfg.hardTrigger,
   });
   if (d.defer) {
-    try { fs.appendFileSync(path.join(stateDir, 'auto-restart.log'), `${new Date().toISOString()} ${sid} deferred: ${d.reason}\n`); } catch { /* best effort */ }
+    require('./seat-auto-restart.js').logDecision(stateDir, sid, 'skipped', d.reason);
     return false;
   }
   const release = lockStateFile(stateFile);
@@ -106,9 +106,9 @@ function round(ctx) {
     const pending = openFires(cur);
     if (pending.length === 0) { delete cur.clearDefer; fs.writeFileSync(stateFile, JSON.stringify(cur)); return true; }
     beat(stateFile);
-    const ar = requestAfterHandoff({ tier: pending[0] || tier, sid, state: cur, stateDir, config: cfg, payload: cur.clearDefer.backgroundPayload, forceBackground: expired });
+    const ar = requestAfterHandoff({ tier: pending[0] || tier, sid, state: cur, stateDir, config: cfg, payload: cur.clearDefer.backgroundPayload, forceBackground: expired, handoffAt: cur.clearDefer.handoffAt || 0 });
     beat(stateFile);
-    const retry = ar && (ar.outcome === 'failed' || ar.outcome === 'error' || ar.outcome === 'skip-backoff');
+    const retry = ar && !ar.gaveUp && (ar.outcome === 'failed' || ar.outcome === 'error' || ar.outcome === 'skip-backoff');
     if (ar && ar.outcome === 'deferred') {
       delete cur.clearDefer;
       fs.writeFileSync(stateFile, JSON.stringify(cur));
@@ -124,8 +124,9 @@ function round(ctx) {
     fs.writeFileSync(stateFile, JSON.stringify(cur));
     try {
       fs.writeFileSync(`${stateFile}.fires`, JSON.stringify({ landFire: cur.landFire || {}, lastContext: cur.lastContext }));
-      const log = path.join(stateDir, 'auto-restart.log');
-      fs.appendFileSync(log, `${new Date().toISOString()} ${sid} ${ar.outcome}: ${d.reason}\n`);
+      const { logDecision } = require('./seat-auto-restart.js');
+      logDecision(stateDir, sid, ar.outcome === 'disabled' || ar.outcome.startsWith('skip-') && ar.outcome !== 'skip-backoff' ? 'skipped' : ar.outcome, ar.outcome === 'failed' ? `${d.reason} rc=${ar.rc} ${ar.stderr}` : ar.outcome === 'disabled' || ar.outcome.startsWith('skip-') && ar.outcome !== 'skip-backoff' ? ar.outcome.replace(/^skip-/, '') : d.reason);
+      if (ar.gaveUp) logDecision(stateDir, sid, 'gave-up', d.reason);
     } catch { /* best effort */ }
     return !retry;
   } finally { try { release(); } catch { /* ignore */ } }

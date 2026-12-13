@@ -15,6 +15,20 @@ const COOLDOWN_MS = 10 * 60 * 1000;
 const FAIL_BACKOFF_MS = 60 * 1000;
 const TIMEOUT_MS = 4000;
 
+function logDecision(stateDir, sid, outcome, reason) {
+  try {
+    const file = path.join(stateDir, `autorestart-log-${sid}.json`);
+    let seen = {};
+    try { seen = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* first decision */ }
+    const key = `${outcome}:${reason}`;
+    if ((outcome === 'skipped' || outcome === 'skip-backoff') && seen[key]) return;
+    if (outcome === 'requested' || outcome === 'gave-up') seen = {};
+    seen[key] = true;
+    fs.writeFileSync(file, JSON.stringify(seen));
+    fs.appendFileSync(path.join(stateDir, 'auto-restart.log'), `${new Date().toISOString()} ${sid} ${outcome}: ${reason}\n`);
+  } catch { /* diagnostics are best effort */ }
+}
+
 function fingerprintPath(stateDir, sid) {
   return path.join(stateDir, `fingerprint-${sid}.json`);
 }
@@ -76,7 +90,7 @@ function hasRunningBackgroundWork(payload, sid, env = process.env) {
   return ids.size;
 }
 
-function dispatch({ tier, state, stateDir, config, env = process.env, sid, action, memberGate, payload, forceBackground = false } = {}) {
+function dispatch({ tier, state, stateDir, config, env = process.env, sid, action, memberGate, payload, forceBackground = false, handoffAt = 0 } = {}) {
   try {
     if (!config || config.autoRestart !== true) return remember(state, tier, action, { outcome: 'disabled' });
     const ft = require('../../scripts/lib/fleet-task.js');
@@ -96,10 +110,15 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
     } catch { /* no stamp yet */ }
     const failAge = (f) => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } };
     const failStamp = path.join(stateDir, `autorestart-${member}.fail`);
+    const sessionFail = path.join(stateDir, `autorestart-failure-${sid}.json`);
+    let failures = {};
+    try { failures = JSON.parse(fs.readFileSync(sessionFail, 'utf8')); } catch { /* first failure */ }
+    if (failures.sid !== sid || (failures.gaveUp && handoffAt > failures.gaveUp)) failures = {};
+    if (failures.gaveUp) return remember(state, tier, action, { outcome: 'gave-up' });
     try {
       // honour the pre-upgrade raw-segment key too, same as the cooldown stamp
       const lastFail = Math.max(failAge(failStamp), legacy !== member ? failAge(path.join(stateDir, `autorestart-${legacy}.fail`)) : 0);
-      if (lastFail && Date.now() - lastFail < FAIL_BACKOFF_MS) return remember(state, tier, action, { outcome: 'skip-backoff' });
+      if (lastFail && Date.now() - lastFail < Math.min(30 * 60 * 1000, FAIL_BACKOFF_MS * 2 ** Math.max(0, (failures.count || 1) - 1))) return remember(state, tier, action, { outcome: 'skip-backoff' });
     } catch { /* no recent failure */ }
     const count = hasRunningBackgroundWork(payload, sid, env);
     if (count && !forceBackground) return remember(state, tier, action, { outcome: 'deferred', deferred: true, reason: 'background_work', count });
@@ -118,8 +137,13 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
     if (out.outcome === 'requested') {
       try { fs.writeFileSync(stamp, String(Date.now())); } catch { /* best effort */ }
       try { fs.rmSync(failStamp, { force: true }); } catch { /* best effort */ }
+      try { fs.rmSync(sessionFail, { force: true }); } catch { /* best effort */ }
     } else {
-      try { fs.writeFileSync(failStamp, String(Date.now())); } catch { /* best effort */ }
+      failures = { sid, count: (failures.count || 0) + 1 };
+      if (failures.count >= 3) failures.gaveUp = Date.now();
+      try { fs.writeFileSync(failStamp, JSON.stringify(failures)); } catch { /* best effort */ }
+      try { fs.writeFileSync(sessionFail, JSON.stringify(failures)); } catch { /* best effort */ }
+      if (failures.gaveUp) out.gaveUp = true;
     }
     return remember(state, tier, action, out, { fp });
   } catch (e) {
@@ -143,4 +167,4 @@ function requestAtBoundary(opts = {}) {
   return dispatch({ ...opts, tier: 'boundary', action: 'clear', memberGate: (m) => (seatIncluded(opts.config, m) ? null : 'skip-not-included') });
 }
 
-module.exports = { hasRunningBackgroundWork, requestFreshRestart, requestAfterHandoff, requestAtBoundary, boundaryDecision, seatIncluded, memberOf, COOLDOWN_MS };
+module.exports = { hasRunningBackgroundWork, requestFreshRestart, requestAfterHandoff, requestAtBoundary, boundaryDecision, seatIncluded, memberOf, logDecision, COOLDOWN_MS };

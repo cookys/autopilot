@@ -140,8 +140,24 @@
 #                                              #   Off: AUTOPILOT_LOCAL_BUSY_MINIMAX_FALLBACK=0
 #                                              #   restores the pace fall-through.
 #       [--fleet-readonly]                    # expose only read-only fleet commands through a host broker
-#       [--sandbox off|bwrap]                  # cc-shim only (any other runner is refused). bwrap: the worker
-#                                              #   runs inside bubblewrap with `/` read-only, so a write outside
+#                                             #   (bwrap only). Also the pair-flag for --sandbox read-only: a
+#                                             #   read-only readback that must not write.
+#       [--sandbox off|bwrap|read-only]        # off: no sandbox. bwrap: cc-shim only (any other runner is
+#                                              #   refused). read-only: --runner codex only, and only together
+#                                              #   with --fleet-readonly (any other runner, or read-only without
+#                                              #   --fleet-readonly, is refused). read-only replaces the worker's
+#                                              #   write bypass with the codex CLI's own policy: the rail
+#                                              #   feature-detects `--sandbox <MODE>` in `codex exec --help` and
+#                                              #   puts `--sandbox read-only` on the argv instead of
+#                                              #   --dangerously-bypass-approvals-and-sandbox. Because a codex
+#                                              #   seat has no broker socket, the rail also PREFETCHES the ticket
+#                                              #   outside the worker (fleet task show <id>, plus
+#                                              #   fleet task done-when <id> show when that subcommand exists)
+#                                              #   and puts it at the head of the prompt under
+#                                              #   `## 原單內容（派工端預先取得，唯讀）`; a ticket that cannot be
+#                                              #   read is precondition_failed (exit 2), never a dispatch. No
+#                                              #   config, credential or transcript file is read for it.
+#                                              #   bwrap: the worker runs inside bubblewrap with `/` read-only, so a write outside
 #                                              #   the worker's own directories fails BEFORE it lands (EROFS) instead of
 #                                              #   being found afterwards by the main-checkout fingerprint (which still
 #                                              #   runs, second layer). Writable, and nothing else: (1) the worktree,
@@ -1003,9 +1019,10 @@ SCAFFOLD_TIER_EFFECTIVE="off" # recorded in the run manifest
 SCAFFOLD_PROMPT_FILE=""       # tier-envelope temp; init early for trap reap
 AGY_ENVELOPE=""       # private native JSON stdout; never exposed as agent_log
 CCSHIM_ENVELOPE=""    # private claude -p --output-format json stdout; result text is what reaches LOG
-SANDBOX="off"          # --sandbox off|bwrap (cc-shim, or the one cloud fallback re-exec)
+SANDBOX="off"          # --sandbox off|bwrap|read-only (bwrap: cc-shim or the one cloud fallback re-exec; read-only: codex only)
 SANDBOX_SUPPLIED=0
 FLEET_READONLY=0
+CODEX_RO_SANDBOX_ARG=()  # codex: the CLI's own read-only sandbox flag pair (--sandbox read-only), set in the IS_CODEX feature check; empty otherwise
 FLEET_BROKER_PID=""
 FLEET_BROKER_DIR=""
 AGY_EDIT_ONLY_MODE="${AUTOPILOT_AGY_EDIT_ONLY:-0}"  # --agy-edit-only (agy only)
@@ -1044,6 +1061,8 @@ EFFECTIVE_SKILL_MODE="off"
 SKILLS_INJECTED_JSON="[]"
 PACKED_PROMPT_TEMP=""
 CAMPAIGN_PROMPT_FILE=""
+CODEX_RO_PROMPT_FILE=""      # read-only: the ticket-prefixed prompt temp; init early for trap reap
+CODEX_TICKET_PREFETCH_FILE="" # read-only: the prefetched ticket text; init early for trap reap
 SKILL_PACK_CONTENT_TEMP=""
 STRICT_CONTRACT=0
 CONTRACT_FILE=""
@@ -1304,6 +1323,8 @@ cleanup() {
   [ "${LOCAL_LEASE_GRANTED:-0}" -eq 1 ] && write_manifest "$$" 2>/dev/null || true
   [ -n "${PACKED_PROMPT_TEMP:-}" ] && rm -f "$PACKED_PROMPT_TEMP"
   [ -n "${CAMPAIGN_PROMPT_FILE:-}" ] && rm -f "$CAMPAIGN_PROMPT_FILE"
+  [ -n "${CODEX_TICKET_PREFETCH_FILE:-}" ] && rm -f "$CODEX_TICKET_PREFETCH_FILE"
+  [ -n "${CODEX_RO_PROMPT_FILE:-}" ] && rm -f "$CODEX_RO_PROMPT_FILE"
   [ -n "${_ep_prompt_tmp:-}" ] && rm -f "$_ep_prompt_tmp"
   [ -n "${CAMPAIGN_CONTRACT_SNAPSHOT:-}" ] && rm -f "$CAMPAIGN_CONTRACT_SNAPSHOT"
   [ -n "${SKILL_PACK_CONTENT_TEMP:-}" ] && rm -f "$SKILL_PACK_CONTENT_TEMP"
@@ -4250,7 +4271,7 @@ while [ $# -gt 0 ]; do
     --endpoint=*) ENDPOINT="${1#--endpoint=}"; [ -n "$ENDPOINT" ] || die_precondition "--endpoint requires a non-empty value"; [ "$ENDPOINT" = "@none" ] && ENDPOINT=""; ENDPOINT_SUPPLIED=1; shift ;;
     --allow-cloud-fallback) ALLOW_CLOUD_FALLBACK=1; shift ;;
     --fleet-readonly) FLEET_READONLY=1; shift ;;
-    --sandbox) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--sandbox requires off|bwrap"; SANDBOX="$2"; SANDBOX_SUPPLIED=1; shift 2 ;;
+    --sandbox) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--sandbox requires off|bwrap|read-only"; SANDBOX="$2"; SANDBOX_SUPPLIED=1; shift 2 ;;
     --worktree-parent) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--worktree-parent requires a non-empty directory path"; WORKTREE_PARENT="$2"; shift 2 ;;
     --repo-root) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--repo-root requires a non-empty directory path"; REPO_ROOT="$2"; shift 2 ;;
     --repo-root=*) REPO_ROOT="${1#--repo-root=}"; [ -n "$REPO_ROOT" ] || die_precondition "--repo-root requires a non-empty directory path"; shift ;;
@@ -4625,11 +4646,11 @@ set_runner_flags() {
     GATE_RULES_FILE="$(cd "$(dirname "$GATE_RULES_FILE")" && pwd -P)/$(basename "$GATE_RULES_FILE")"
     [[ "${CHILD_SESSION_ID:-}" =~ ^[A-Za-z0-9-]{1,128}$ ]] || die_precondition "--gate-rules: could not mint a fresh session id; refusing to dispatch"
   fi
-  if [ "$FLEET_READONLY" -eq 1 ] && [ "$SANDBOX" != bwrap ]; then
-    die_precondition "--fleet-readonly requires --sandbox bwrap"
-  fi
   case "$SANDBOX" in
-    off) ;;
+    off)
+      # --fleet-readonly without a sandbox is the old refusal: the broker only exists under bwrap.
+      [ "$FLEET_READONLY" -eq 1 ] && die_precondition "--fleet-readonly requires --sandbox bwrap"
+      ;;
     bwrap)
       # The one cloud fallback re-exec keeps the caller's bwrap. Any other runner still refuses it.
       if [ "$IS_CCSHIM" -ne 1 ] && [ "${AUTOPILOT_HETERO_FELL_BACK:-}" != "1" ]; then
@@ -4637,7 +4658,14 @@ set_runner_flags() {
       fi
       sandbox_preflight || die_precondition "$SANDBOX_PREFLIGHT_ERROR"
       ;;
-    *) die_precondition "--sandbox must be off or bwrap (got: $SANDBOX)" ;;
+    read-only)
+      # Codex's OWN read-only sandbox, and only codex: a read-only readback that must not
+      # write. --fleet-readonly is what makes the ticket text reachable (the rail prefetches
+      # it below), so read-only without it is refused here, before any worktree exists.
+      [ "$IS_CODEX" -eq 1 ] || die_precondition "--sandbox read-only applies only to --runner codex (got runner: $RUNNER)"
+      [ "$FLEET_READONLY" -eq 1 ] || die_precondition "--sandbox read-only requires --fleet-readonly (the rail prefetches the ticket it hands a sandboxed worker)"
+      ;;
+    *) die_precondition "--sandbox must be off, bwrap or read-only (got: $SANDBOX)" ;;
   esac
   if [ -n "$WORKTREE_PARENT" ]; then
     case "$WORKTREE_PARENT" in /*) ;; *) die_precondition "--worktree-parent must be an absolute path (got: $WORKTREE_PARENT)" ;; esac
@@ -5820,6 +5848,16 @@ if [ "$IS_CODEX" -eq 1 ]; then
     _cx_path="$(command -v "$CODEX_BIN")"; _cx_ver="$("$CODEX_BIN" --version 2>&1 | head -1)"
     die_precondition "resolved codex ($_cx_path, $_cx_ver) does not support --dangerously-bypass-hook-trust — it is too old / the wrong binary. Update it, fix PATH so the newer codex wins, or pass --codex-bin <path>."
   fi
+  # --sandbox read-only: hand the CLI its OWN read-only policy instead of the write bypass.
+  # Feature-detected from the same `exec --help` the check above just ran, so a stale codex
+  # fails here (loud, with the path) instead of exiting 2 mid-run as question_suspected.
+  if [ "$SANDBOX" = "read-only" ]; then
+    if ! grep -qE '^\s*-s, --sandbox <' <("$CODEX_BIN" exec --help 2>&1); then
+      _cx_path="$(command -v "$CODEX_BIN")"; _cx_ver="$("$CODEX_BIN" --version 2>&1 | head -1)"
+      die_precondition "resolved codex ($_cx_path, $_cx_ver) does not accept --sandbox <MODE> — --sandbox read-only needs a codex that lists it in \`codex exec --help\`. Update it, fix PATH, or pass --codex-bin <path>."
+    fi
+    CODEX_RO_SANDBOX_ARG=(--sandbox read-only)
+  fi
 elif [ "$IS_CCSHIM" -eq 1 ]; then
   # Tokenless local endpoint (CCSHIM_TOKENLESS=1 is set only for an --endpoint that resolved to a loopback/private
   # base_url): the child is launched with that ANTHROPIC_BASE_URL and a placeholder bearer, and
@@ -6013,6 +6051,47 @@ fleet_task_preflight() {
 }
 
 fleet_task_preflight
+
+# --- ticket prefetch for a sandboxed read-only dispatch (--runner codex --fleet-readonly --sandbox read-only)
+# The worker's own sandbox blocks its writes, and a codex seat has no broker to reach the
+# courier through. So the rail reads the ticket OUTSIDE the worker's sandbox, before the
+# worker starts, and puts the text at the head of the prompt. Fail closed: a ticket that
+# cannot be read is a refusal, never a dispatch of a worker with nothing to check. The
+# bytes are `fleet task show` / `fleet task done-when ... show` stdout verbatim — no
+# config, credential or transcript file is read for them.
+CODEX_TICKET_PREFETCH_FILE=""   # the prefetched ticket text; init early above, reaped by abort_dispatch
+codex_ro_ticket_prefetch() {
+  [ "$SANDBOX" = "read-only" ] || return 0
+  [ "$FLEET_READONLY" -eq 1 ] || return 0
+  local task="${FLEET_TASK_ARG:-${HETERO_FLEET_TASK_ID:-${AUTOPILOT_FLEET_TASK:-}}}"
+  [ -n "$task" ] || die_precondition "cannot prefetch ticket for sandboxed readonly dispatch (no --fleet-task / AUTOPILOT_FLEET_TASK)"
+  local fleet_bin
+  fleet_bin="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
+  command -v "$fleet_bin" >/dev/null 2>&1 || die_precondition "cannot prefetch ticket for sandboxed readonly dispatch (${fleet_bin} is not on PATH)"
+  local out rc done_out done_rc
+  out="$(timeout 20 "$fleet_bin" task show "$task" 2>&1)"
+  rc=$?
+  [ "$rc" -eq 0 ] || die_precondition "cannot prefetch ticket for sandboxed readonly dispatch (fleet task show ${task} exited ${rc})"
+  # done_when is an optional second read: a fleet without the subcommand must not block the
+  # dispatch (the task text alone is the ticket), so only a success is appended.
+  done_out="$(timeout 20 "$fleet_bin" task done-when "$task" show 2>/dev/null)"
+  done_rc=$?
+  CODEX_TICKET_PREFETCH_FILE="$(mktemp -t 'dispatch-hetero-codex-ticket-XX''XX''XX')" \
+    || die_precondition "cannot prefetch ticket for sandboxed readonly dispatch (could not create the prompt temp)"
+  {
+    printf '## 原單內容（派工端預先取得，唯讀）\n\n'
+    printf '%s\n' "$out"
+    if [ "$done_rc" -eq 0 ]; then
+      printf '\n### 驗收條件（fleet task done-when %s show）\n\n' "$task"
+      printf '%s\n' "$done_out"
+    fi
+  } >> "$CODEX_TICKET_PREFETCH_FILE" \
+    || die_precondition "cannot prefetch ticket for sandboxed readonly dispatch (could not write the prompt temp)"
+  chmod 600 "$CODEX_TICKET_PREFETCH_FILE" 2>/dev/null || true
+  return 0
+}
+
+codex_ro_ticket_prefetch
 
 # Non-Claude worker Claude-home deny sandbox (Fleet-Task: 01M99NQP8Z2JJ1959P3G58A98J):
 # fail closed before creating any worktree when bwrap is unavailable on PATH.
@@ -7133,6 +7212,16 @@ fi
 # Outbound scan: the final prompt (hands brief after skill-pack / campaign / scaffold)
 # is scanned once, after the vision and cn-model gates and before any runner spawn.
 # Categories only — never the matched text. A hit is a no-spawn precondition failure.
+# The read-only ticket prefetch is prepended BEFORE this scan, so the ticket bytes it
+# carries go through the same scan as everything else.
+if [ -n "${CODEX_TICKET_PREFETCH_FILE:-}" ]; then
+  CODEX_RO_PROMPT_FILE="$(mktemp -t 'dispatch-hetero-codex-ro-prompt-XX''XX''XX')" \
+    || die_precondition "cannot prefetch ticket for sandboxed readonly dispatch (could not create the prompt temp)"
+  cat -- "$CODEX_TICKET_PREFETCH_FILE" > "$CODEX_RO_PROMPT_FILE" \
+    && cat -- "$PROMPT_FILE" >> "$CODEX_RO_PROMPT_FILE" \
+    || die_precondition "cannot prefetch ticket for sandboxed readonly dispatch (could not assemble the prompt)"
+  PROMPT_FILE="$CODEX_RO_PROMPT_FILE"
+fi
 _os_cats="$(node "$SELF_DIR/lib/outbound-secret-scan.js" --categories "$PROMPT_FILE")"; _os_rc=$?
 if [ "$_os_rc" -ne 0 ]; then
   die_precondition "outbound_secret: ${_os_cats:-unreadable}"
@@ -7922,6 +8011,8 @@ abort_dispatch() {
   [ -n "$AGY_STDERR" ] && rm -f "$AGY_STDERR"
   [ -n "$AGY_PARSED" ] && rm -f "$AGY_PARSED"
   [ -n "${PACKED_PROMPT_TEMP:-}" ] && rm -f "$PACKED_PROMPT_TEMP"
+  [ -n "${CODEX_TICKET_PREFETCH_FILE:-}" ] && rm -f "$CODEX_TICKET_PREFETCH_FILE"
+  [ -n "${CODEX_RO_PROMPT_FILE:-}" ] && rm -f "$CODEX_RO_PROMPT_FILE"
   if [ -n "${1:-}" ]; then
     record_interrupted_worktree "$1"
   elif [ -n "${AUTOPILOT_WORKTREE_ROOT_RUN_ID:-}" ]; then
@@ -8879,13 +8970,17 @@ if [ "$IS_CODEX" -eq 1 ]; then
     export AUTOPILOT_EVIDENCE_NOTES="$_codex_notes_priv"
   fi
   # Codex reads PROMPT_FILE on stdin, with no harness banner added here.
+  # $8/$9 are the sandbox policy pair: `--sandbox read-only` for a read-only readback (CODEX_RO_SANDBOX_ARG,
+  # set from the CLI's own `exec --help`), otherwise both empty and the write bypass stays. The pair is
+  # carried as two positionals so a read-only dispatch can never keep the bypass flag; ${9+"$9"} is
+  # required because ${8+"$8"} alone expands to exactly one word and drops the value.
   seal_runner_prompt_bytes "$PROMPT_FILE"
   run_worker bash -c 'cd "$1" && exec env -u CODEX_THREAD_ID CODEX_HOME="$6" TMPDIR="$7" TMP="$7" TEMP="$7" \
       "$5" exec --ignore-user-config --model "$2" \
-      --dangerously-bypass-approvals-and-sandbox \
+      ${8+"$8"} ${9+"$9"} \
       --dangerously-bypass-hook-trust \
       -c "model_reasoning_effort=\"$3\"" \
-      --disable fast_mode --disable ultrafast_mode < "$4"' _ "$WT" "$MODEL" "$EFFORT" "$PROMPT_FILE" "$CODEX_BIN" "$MANAGED_CODEX_HOME" "$NONCLAUDE_HOME_DENY_TMPDIR"
+      --disable fast_mode --disable ultrafast_mode < "$4"' _ "$WT" "$MODEL" "$EFFORT" "$PROMPT_FILE" "$CODEX_BIN" "$MANAGED_CODEX_HOME" "$NONCLAUDE_HOME_DENY_TMPDIR" "${CODEX_RO_SANDBOX_ARG[@]+"${CODEX_RO_SANDBOX_ARG[@]}"}"
   if [ "${AGENT_EXIT:-0}" -ne 0 ] && [ "${MODEL_SUBSTITUTED_TRIED:-0}" -eq 0 ] && [ -r "${LOG:-}" ]; then
     _codex_err_cls="$(node "$SELF_DIR/engine-capability-state.js" classify-error --file "$LOG" 2>/dev/null || true)"
     if [ "$_codex_err_cls" = "model_unsupported" ]; then
@@ -8897,10 +8992,10 @@ if [ "$IS_CODEX" -eq 1 ]; then
         MODEL="$_codex_sub"
         run_worker bash -c 'cd "$1" && exec env -u CODEX_THREAD_ID CODEX_HOME="$6" TMPDIR="$7" TMP="$7" TEMP="$7" \
             "$5" exec --ignore-user-config --model "$2" \
-            --dangerously-bypass-approvals-and-sandbox \
+            ${8+"$8"} ${9+"$9"} \
             --dangerously-bypass-hook-trust \
             -c "model_reasoning_effort=\"$3\"" \
-            --disable fast_mode --disable ultrafast_mode < "$4"' _ "$WT" "$MODEL" "$EFFORT" "$PROMPT_FILE" "$CODEX_BIN" "$MANAGED_CODEX_HOME" "$NONCLAUDE_HOME_DENY_TMPDIR"
+            --disable fast_mode --disable ultrafast_mode < "$4"' _ "$WT" "$MODEL" "$EFFORT" "$PROMPT_FILE" "$CODEX_BIN" "$MANAGED_CODEX_HOME" "$NONCLAUDE_HOME_DENY_TMPDIR" "${CODEX_RO_SANDBOX_ARG[@]+"${CODEX_RO_SANDBOX_ARG[@]}"}"
       fi
     fi
   fi
@@ -11476,7 +11571,7 @@ dispatch_detached_run() {
     declare -p WT_GITFILE_EXPECTED WT_GITFILE_ERROR 2>/dev/null || true
     # lease progress (lib/agent-event-emit.sh): the detached child runs the worker, so it needs the emitter state
     declare -p _AEE_SEQ _AEE_RUN_ID _AEE_TASK_ID _AEE_FLEET_TASK_ID _AEE_STAGE _AEE_RUNNER _AEE_SEAT 2>/dev/null || true
-    declare -p FLEET_READONLY FLEET_BROKER_PID FLEET_BROKER_DIR SANDBOX SANDBOX_ARGV SANDBOX_TMP SANDBOX_TMP_PATH SANDBOX_WT_PATH SANDBOX_DENIED SANDBOX_BLOCKED SANDBOX_BLOCKED_SAMPLES SANDBOX_FAIL WORKTREE_PARENT FELL_BACK_JSON FELL_BACK_LOGGED LOCAL_RUNNER CCSHIM_TOKENLESS CCSHIM_CONFIG_TMP GATEWAY_TOKEN_SOURCE 2>/dev/null || true
+    declare -p FLEET_READONLY FLEET_BROKER_PID FLEET_BROKER_DIR SANDBOX SANDBOX_ARGV SANDBOX_TMP SANDBOX_TMP_PATH SANDBOX_WT_PATH SANDBOX_DENIED SANDBOX_BLOCKED SANDBOX_BLOCKED_SAMPLES SANDBOX_FAIL WORKTREE_PARENT FELL_BACK_JSON FELL_BACK_LOGGED LOCAL_RUNNER CCSHIM_TOKENLESS CCSHIM_CONFIG_TMP GATEWAY_TOKEN_SOURCE CODEX_RO_SANDBOX_ARG 2>/dev/null || true
     # --runner local lane identity: the parent computes LOCAL_LANE/LOCAL_LANE_GATEWAY in
     # apply_runner_local and the lane-gateway step; the detached child's cc-shim arm reads
     # LOCAL_LANE unguarded (x-lane header) under set -u, so a missing value kills the child

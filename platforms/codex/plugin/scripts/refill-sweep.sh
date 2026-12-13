@@ -19,6 +19,11 @@ set -uo pipefail
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 FLEET="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
+if [ "$FLEET" = fleet ] && [ -z "${AUTOPILOT_FLEET_BIN:-}${FLEET_BIN:-}" ] && ! command -v fleet >/dev/null 2>&1; then
+  for fleet_candidate in "$HOME/.local/bin/fleet" /usr/local/bin/fleet; do
+    if [ -x "$fleet_candidate" ]; then FLEET="$fleet_candidate"; break; fi
+  done
+fi
 REFILL_SH="${REFILL_SWEEP_REFILL_SH:-$SELF_DIR/dispatch-refill.sh}"
 CHECK_MERGED_JS="${REFILL_SWEEP_CHECK_MERGED_JS:-$SELF_DIR/check-fleet-task-merged.js}"
 PER_SEAT_DEFAULT=8
@@ -88,9 +93,12 @@ fi
 # ---- 1. the seats of this courier ----------------------------------------------------------------------------------
 # `fleet directory --local` reads the LOCAL registry, so a courier outage does not empty the sweep.
 dir_rc=0
-dir_text="$(timeout 20 "$FLEET" directory --local 2>/dev/null)" || dir_rc=$?
+dir_err="$(mktemp -t refill-directory-XXXXXX)" || exit 3
+dir_text="$(timeout 20 "$FLEET" directory --local 2>"$dir_err")" || dir_rc=$?
+dir_error="$(head -n 1 "$dir_err")"
+rm -f "$dir_err"
 if [ "$dir_rc" -ne 0 ]; then
-  echo "refill-sweep: fleet directory --local unreadable; nothing swept" >&2
+  echo "refill-sweep: fleet directory --local unreadable rc=$dir_rc stderr=$dir_error; nothing swept" >&2
   exit 3
 fi
 
@@ -152,7 +160,7 @@ lock_ids="$(printf '%s\n' "$lock_output" | node -e '
   try { const v = JSON.parse(s); rows = Array.isArray(v) ? v : [v]; }
   catch { rows = []; for (const line of s.split(/\n/)) { if (!line.trim()) continue; try { rows.push(JSON.parse(line)); } catch { process.exit(1); } } }
   for (const row of rows) if (row && /^digest:[0-9A-HJKMNP-TV-Z]{26}$/.test(row.name || "") && (!row.state || row.state === "ACTIVE")) console.log(row.name.slice(7));
-')" || { echo "refill-sweep: invalid lock list" >&2; exit 3; }
+')" || { echo "refill-sweep: invalid lock list: ${lock_output:0:200}" >&2; exit 3; }
 digest_total=0
 running_counts=""
 while IFS= read -r id; do

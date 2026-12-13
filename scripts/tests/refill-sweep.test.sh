@@ -12,7 +12,7 @@ cat > "$FAKE_DIR/fleet" <<'FLEET'
 case "$1 $2" in
   'directory --local') printf 'alpha state=live\nbeta state=live\n' ;;
   'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
-  'lock list') cat "$FAKE_DIR/locks" ;;
+  'lock list') [ -z "${WARN_LOCK:-}" ] || echo 'broker warning' >&2; cat "$FAKE_DIR/locks" ;;
   'task show') printf 'warning before json\n{"assignee":{"member":"alpha"}}\n' ;;
   'tasks --assignee') cat "$FAKE_DIR/queue" ;;
   *) exit 1 ;;
@@ -121,4 +121,15 @@ make_locks 0
 out="$(bash "$SCRIPT" --seat alpha --json)"
 assert_contains "$out" '"reason":"no_seat_map"' 'missing seat map is reported'
 assert_eq "$(wc -l < "$FAKE_CALLS" | tr -d ' ')" '0' 'missing seat map never dispatches'
+# Fleet discovery must work without a PATH entry, and lock warnings stay on stderr.
+mkdir -p "$HOME/.local/bin"
+cp "$FAKE_DIR/fleet" "$HOME/.local/bin/fleet"
+unset AUTOPILOT_FLEET_BIN FLEET_BIN
+export WARN_LOCK=1
+mkdir -p "$TEST_TMP/bin"
+ln -s "$(command -v node)" "$TEST_TMP/bin/node"
+export PATH="$TEST_TMP/bin:/usr/bin:/bin"
+make_locks 0
+out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run)"
+assert_contains "$out" '"seat":"ns/box/alpha"' 'home fleet fallback and lock warning'
 finalize_test

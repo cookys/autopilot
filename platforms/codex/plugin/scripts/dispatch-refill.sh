@@ -82,6 +82,11 @@ set -uo pipefail
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 TICKET_RUN_SCRIPT="${DISPATCH_REFILL_TICKET_RUN:-$SELF_DIR/ticket-run.sh}"
 FLEET="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
+if [ "$FLEET" = fleet ] && [ -z "${AUTOPILOT_FLEET_BIN:-}${FLEET_BIN:-}" ] && ! command -v fleet >/dev/null 2>&1; then
+  for fleet_candidate in "$HOME/.local/bin/fleet" /usr/local/bin/fleet; do
+    if [ -x "$fleet_candidate" ]; then FLEET="$fleet_candidate"; break; fi
+  done
+fi
 CHECK_MERGED_JS="$SELF_DIR/check-fleet-task-merged.js"
 RUNTIME_PATHS_JS="$SELF_DIR/lib/runtime-paths.js"
 TASK_ID_RE='^[0-9A-HJKMNP-TV-Z]{26}$'
@@ -132,6 +137,25 @@ runs_dir() {
   fi
 }
 
+# Resolve the implementation seat before claiming work.
+route="$(timeout 60 bash "${DISPATCH_REFILL_RESOLVE_DISPATCH:-$SELF_DIR/resolve-dispatch.sh}" --role implementer 2>/dev/null)" || route=""
+route_fields="$(node -e '
+  try {
+    const r=JSON.parse(process.argv[1]), runner=String(r.runner||""), model=String(r.model||""), endpoint=String(r.endpoint||"");
+    const gate=require(process.argv[2]);
+    let localEndpoint=false;
+    if (endpoint) {
+      const resolved=gate.resolveEndpoint(endpoint, process.env);
+      const host=gate.hostOf((resolved && resolved.base_url) || endpoint);
+      localEndpoint=!!host && (gate.isLocalHost(host, process.env) || gate.isRosterLanHost(host));
+    }
+    if (!runner || !model || !(/^(local|qwen|qwen4)$/i.test(runner) || localEndpoint)) process.exit(1);
+    if ([runner,model,endpoint].some(s=>/[\t\r\n]/.test(s))) process.exit(1);
+    console.log([runner,model,endpoint].join("\t"));
+  } catch { process.exit(1); }
+' "$route" "$SELF_DIR/lib/cn-model-dispatch-gate.js")" || { echo 'refill: none reason=no_local_engine'; exit 0; }
+IFS=$'\t' read -r impl_runner impl_model impl_endpoint <<< "$route_fields"
+
 # ---- 1. the seat's queue -------------------------------------------------------------------------
 # The contract flag first; the shipped form when the CLI does not know it. Both must print one
 # JSON array on stdout; anything else is NOT a queue: exit 3.
@@ -163,11 +187,23 @@ candidates="$(printf '%s' "$queue_json" | node -e '
     if (!Array.isArray(rows)) process.exit(1);
     const PRIO = { P0: 0, P1: 1, P2: 2, P3: 3, P4: 4 };
     const excluded = new Set(process.argv[1].split(","));
+    const failures = new Map();
+    try {
+      for (const line of require("fs").readFileSync(process.argv[2], "utf8").split("\n")) {
+        try { const r = JSON.parse(line); if (r.task && r.reason) { const a = failures.get(r.task) || []; a.push(r.reason); failures.set(r.task, a.slice(-2)); } } catch {}
+      }
+    } catch {}
+
     const out = [];
     for (const r of rows) {
       if (!r || typeof r !== "object") continue;
       const id = typeof r.task_id === "string" ? r.task_id : (typeof r.id === "string" ? r.id : "");
       if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id) || excluded.has(id)) continue;
+      const history = failures.get(id) || [];
+      if (history.length === 2 && history[0] === history[1]) {
+        process.stderr.write(`refill: skip task=${id} reason=stuck_repeat_failure:${history[1]}\n`);
+        continue;
+      }
       const state = String(r.state || "");
       if (state !== "open" && state !== "task_accepted" && state !== "accepted") continue;
       const waiting = r.waiting_on;
@@ -178,7 +214,7 @@ candidates="$(printf '%s' "$queue_json" | node -e '
     }
     out.sort((a, b) => (a.prio - b.prio) || (a.created - b.created) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     for (const c of out) process.stdout.write(c.id + "\t" + c.title + "\n");
-  });' "$EXCLUDE")" || { echo "dispatch-refill: queue rows unparseable; nothing dispatched" >&2; exit 3; }
+  });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl")" || { echo "dispatch-refill: queue rows unparseable; nothing dispatched" >&2; exit 3; }
 
 # One merged-check for one candidate: rc 0 = clear (startable), anything else = skip. A checker
 # failure (rc 1: git failed / target ref missing) skips the candidate — fail closed, never
@@ -372,12 +408,13 @@ show_json="$(timeout 20 "$FLEET" task show "$pick_id" --json 2>/dev/null || true
 out_dir="$(runs_dir)"
 mkdir -p "$out_dir" 2>/dev/null || { echo "dispatch-refill: cannot create runs dir: $out_dir" >&2; exit 1; }
 out_file="$out_dir/refill-$pick_id.json"
+rm -f "$out_file" || { echo "dispatch-refill: cannot clear old output: $out_file" >&2; exit 1; }
 
 wrapper_file="$(mktemp -t dispatch-refill-wrap-XXXXXX.sh)" || { rm -f "$brief_file"; echo "dispatch-refill: mktemp failed" >&2; exit 1; }
 {
   printf '#!/usr/bin/env bash\nset -u\n'
   printf 'cleanup() {\n'
-  printf '  fleet_bin="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"\n'
+  printf '  fleet_bin=%q\n' "$FLEET"
   printf '  timeout 10 "$fleet_bin" lock release %q >/dev/null 2>&1 || true\n' "$claim_slot"
   printf '  timeout 10 "$fleet_bin" lock release %q >/dev/null 2>&1 || true\n' "digest:$pick_id"
   printf '  rm -f %q %q\n' "$brief_file" "$wrapper_file"
@@ -386,8 +423,15 @@ wrapper_file="$(mktemp -t dispatch-refill-wrap-XXXXXX.sh)" || { rm -f "$brief_fi
   # fire. Run ticket-run as a child; cleanup runs when the wrapper exits after it.
   printf 'AUTOPILOT_REFILL_CHILD=1'
   printf ' %q' bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
-    --branch "$branch" --repo-root "$REPO_ROOT" --out "$out_file"
-  printf '\n'
+    --branch "$branch" --repo-root "$REPO_ROOT" --out "$out_file" --impl-runner "$impl_runner" --impl-model "$impl_model"
+  [ -n "$impl_endpoint" ] && printf ' %q' --impl-endpoint "$impl_endpoint"
+  printf '\nrc=$?\n'
+  printf 'if [ "$rc" -ne 0 ]; then\n'
+  printf '  mkdir -p %q && node -e %q %q %q %q "$rc" %q || echo "refill: cannot record failure" >&2\n' \
+    "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}" \
+    'const fs=require("fs"); const [out,task,seat,rc,file]=process.argv.slice(1); let reason=""; try { const j=JSON.parse(fs.readFileSync(out,"utf8")); const find=x=>{if(!x||typeof x!=="object")return ""; for(const [k,v] of Object.entries(x)){if((k==="status"||k==="reason")&&typeof v==="string"&&v)return v; const found=find(v);if(found)return found;}return ""};reason=find(j)}catch{} fs.appendFileSync(file,JSON.stringify({at:Math.floor(Date.now()/1000),task,seat,rc:Number(rc),reason:reason||"rc_"+rc})+"\n");' \
+    "$out_file" "$pick_id" "$SEAT" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl"
+  printf 'fi\nexit "$rc"\n'
 } > "$wrapper_file"
 chmod +x "$wrapper_file"
 

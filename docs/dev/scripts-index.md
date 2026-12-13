@@ -11,7 +11,7 @@ Most scripts answer `<script> --help`, but 37 do not parse argv at all, and a fe
 `dispatch-hetero.sh` may run target pre-commit after capture in a disposable worktree (`target_precommit`, `target_precommit_timeout_s`).
 Shared Cursor/Kimi broker transport and clone rail use the cursor-named helpers; Kimi observer is listed under Review family gate.
 `lib/agy-model-alias.sh` `lib/agy-stream-json.js` `lib/plan-review-findings.js` `lib/plan-review-normalize.js` `lib/plan-review-timeout.js`
-`lib/fleet-read-cache.js` `lib/task-show-cache.js` `task-attempts.js` `lib/task-show-cache.test.js` `fleet-read-count.sh` `fleet-read-cache.test.js` `lib/fleet-hub-breaker.js` `lib/fleet-identity-cache.js` `lib/fleet-hub-breaker.test.js` `lib/fleet-write-outbox.js` `lib/local-terminal-tasks.js` `lib/fleet-write-outbox.test.js` `fleet-outbox-drain.js`
+`lib/fleet-read-cache.js` `lib/task-show-cache.js` `task-attempts.js` `lib/task-show-cache.test.js` `fleet-read-count.sh` `fleet-read-cache.test.js` `lib/fleet-hub-breaker.js` `lib/fleet-identity-cache.js` `lib/fleet-hub-breaker.test.js` `lib/fleet-write-outbox.js` `lib/local-terminal-tasks.js` `lib/fleet-write-outbox.test.js` `fleet-outbox-drain.js` `lib/fleet-read.js`
 `lib/hetero-child-event.sh` `lib/endpoint-probe.js` `lib/endpoint-probe.sh` `lib/worker-containment.sh` `lib/idle-watch.sh` `lib/idle-watch.js` `lib/plan-review-panel.js` `lib/ask-group-key.js` `lib/plan-review-context.js` `lib/review-fanout.js` `lib/repo-identity.sh` `lib/dispatch-branch-ledger.sh` `lib/gitconfig-containment.sh` `lib/seed-claude-config.js` `lib/codeforge-collect.sh` `lib/fleet-task-header.js` `lib/fleet-task-ref.js` `lib/fleet-task-ref.test.js` `lib/hetero-run-registry.js` `lib/hetero-run-registry.test.js` `lib/event-attribution.js` `lib/agent-event-emit.sh` `lib/agent-event-emit.js` `lib/dispatch-lane.sh` `dispatch-panel.js` `hetero-panel.sh` `hetero-panel.test.sh` `bg-quiet.sh` `bg-quiet.test.sh` `lane-ops.sh` `dispatch-from-scratch.sh` `dispatch-from-scratch.test.sh`
 `lib/nonclaude-home-deny.js` `lib/nonclaude-home-deny.sh`
 
@@ -32,7 +32,7 @@ Shared Cursor/Kimi broker transport and clone rail use the cursor-named helpers;
 
 **Mission, campaign & session state** — `check-blueprint-conformance.js` `decision-ledger.js` `open-decision.js` `lib/decision-recall.js` `lib/decision-recall-embed.js` `list-lane-cards.js` `lib/operator-step-check.js` `decision-claim.js` `card-exception-grant.js` `fleet-card-mirror.js` `lib/card-notice.js` `probe-unknown.js` `build-rehydration-bundle.js` `build-check-lane-bundle.js` `check-stall-fuse.js` `next-pick.js` `seat-close-handoff.js` `tool-exam.js`
 
-**Session efficiency** — `wasted-turns-report.js` `wake-turns-report.js` `wake-turns-report.test.js` `lib/wasted-turns-classify.js` `wasted-turns-report.test.js` `lib/no-op-rerun.js` `lib/no-op-rerun.test.js` `lib/seat-dispatch.js` `seat-closeout-counts.js` `seat-closeout-counts.test.js` `gate-block-stats.js` `gate-block-stats.test.js`
+**Session efficiency** — `wasted-turns-report.js` `wake-turns-report.js` `wake-turns-report.test.js` `lib/wasted-turns-classify.js` `wasted-turns-report.test.js` `lib/no-op-rerun.js` `lib/no-op-rerun.test.js` `lib/seat-dispatch.js` `seat-closeout-counts.js` `seat-closeout-counts.test.js` `gate-block-stats.js` `gate-block-stats.test.js` `reclaim-stats.js` `reclaim-stats.test.js`
 
 **Weekly usage** — `usage-count.js` `usage-daily-report.js` `usage-daily-report.test.js` `local-dispatch-board.js` `local-dispatch-board.test.js` `dispatch-board-publish.js` `usage-inbox-pull.js` `usage-inbox-pull.test.js` `lib/skill-usage.js` `usage-week-collect.js` `usage-week-collect.test.js` `usage-week-export.sh` `usage-week-report.js` `usage-week-report.test.js`
 
@@ -100,6 +100,8 @@ Shared Cursor/Kimi broker transport and clone rail use the cursor-named helpers;
 **Line-status observation** — `ls-observe.sh` `ls-observe.test.sh` `install-ls-observe-timer.sh` `lib/ls-observe-classify.js` `lib/ls-observe-classify.test.js` `lib/ls-observe-owners.json` `systemd/ls-observe.service` `systemd/ls-observe.timer`
 
 **PM, seat & operator-card tooling** — `seat-config-set.js` `seat-config-set.test.js` `handoff-note.js` `handoff-note.test.js` `lib/handoff-note-validate.js` `handoff-write.js` `handoff-write.test.js` `lib/handoff-read.js` `lib/handoff-read.test.js` `lib/handoff-hub-ids.js` `lib/handoff-store.js` `lib/handoff-store.test.js` `lib/handoff-scrub.js` `lib/handoff-scrub.test.js` `lib/handoff-profiles/common.js` `lib/handoff-profiles/pm.js` `lib/handoff-profiles/worker.js` `pm-handoff-write.js` `plan-sync-run.sh` `operator-stuck-no-card.js` `lane-rule-landing-scan.js` `lane-rule-landing-scan.test.js` `g6-reverse-probe.sh` `lib/seat-decl.js` `acp-usage-probe.js` `lib/grok-live-probe.js` `measure-cn-shingle-build.js` `release-wait-backfill.js` `release-wait-backfill.test.js`
+
+**PM, seat & operator-card tooling (cont.)** — `ticket-reconcile.js` `ticket-reconcile.test.js` `intake-stats.js` `intake-stats.test.js`
 
 **Test helpers** — `lib/test-reaper.js` `lib/test-tmux-claude-teardown.sh` `check-test-tmux-claude-teardown.js` `check-test-cli-timeout.js` `runaway-scan.sh` `check-test-bg-reap.js`
 

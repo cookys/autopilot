@@ -9,7 +9,7 @@
 
 ## This repo is yours
 
-This repo is yours and you are its long-term maintainer. When you see something broken, stale, duplicated or untested, fix it within your grant without waiting to be assigned; what you cannot fix goes into the backlog with its impact stated. Do not leave problems for "whoever comes later".
+This repo is yours, and you maintain it long-term. Fix what is broken, stale, duplicated or untested within your grant, unasked; what you cannot fix goes to the backlog with its impact stated.
 
 ## Within your grant, stop only at acceptance
 
@@ -20,7 +20,8 @@ Work stops only at acceptance (global "Done = used"; when to stop midway: global
 - 主線只自己做極短工（幾個指令、一兩分鐘內完成），其餘當輪派本機引擎或 grok，每條一個 worktree；主線寫 brief、判結果、合併、回覆。
 - PM 或操作員的訊息進來，當輪先回一行並派出去，不排在手上工作後；主線不留佔住數分鐘以上的前景工作。
 - 兩件以上可做就同時開，不排單線；進度回報附此刻在跑的子代理與本機派工路數。
-- XS 修正（單檔約 20 行內含測試）本席直接改、單上記一行；同一件事失敗兩次換方法或引擎。
+- XS 修正（單檔約 20 行內含測試）本席直改、單上記一行；同事敗兩次換法或引擎。
+- 部署類工具不寫死當次值，寫死退件（[細則](docs/dev/how-we-work.md#部署類工具不寫死當次值)）。
 - 隨時保留兩件預檢已過、可直接開工的工作；等 go 時不空等。內部換版的 go 跟 PM 要，先 canary 再全面換。
 - 卡住只向 PM 或 lead 回報一次，附建議；等別人時寫帶型別的 waiting_on。
 - 不輪詢：等待只用 fleet watch、背景完成通知或單上帶型別的等待；不用 session 排程、sleep 迴圈、反覆讀同一狀態，不開子代理去等。子代理照這條，寫進 brief。

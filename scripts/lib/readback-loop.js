@@ -21,7 +21,7 @@
 //   prompt     --state-file <f> --task <id> --turn <n> --max-turns <n> --converge <0|1>
 //              --fixed-reads-file <f> --out <f>
 //   call-model --state-file <f> --base-url <u> --model <m> --lane <l> --task <id> --turn <n>
-//              [--token-env <name>] --prompt-file <f> --out <f>
+//              [--token-env <name>] [--token-file <f>] --prompt-file <f> --out <f>
 //   decide     --state-file <f> --task <id> --repo-root <d> --reply-file <f> --argv-file <f> --verdict-file <f>
 //              prints "<kind>\t<why>"
 //   take-verdict --state-file <f> --out <f>
@@ -125,7 +125,7 @@ function extractText(body) {
   return '';
 }
 
-function postMessages({ baseUrl, tokenEnv, model, lane, prompt, timeoutMs }) {
+function postMessages({ baseUrl, tokenEnv, tokenFile, model, lane, prompt, timeoutMs }) {
   const url = new URL(resolveEndpointUrl(baseUrl));
   // The local path is the one that carries x-lane through the fleet gateway (references/
   // hetero-dispatch.md): a hand-written local call without it is answered 401.
@@ -137,9 +137,17 @@ function postMessages({ baseUrl, tokenEnv, model, lane, prompt, timeoutMs }) {
     connection: 'close',
   };
   if (lane) headers['x-lane'] = lane;
-  // The token is read from the env NAME resolve-endpoint.sh emitted, never from an argument, and
+  // The token is read from the env NAME resolve-endpoint.sh emitted (or, when the bearer came from
+  // a _TOKEN_FILE credential, from the mode-600 file the rail staged), never from an argument, and
   // never printed: a valueless local seat (registry no_token) simply sends no authorization.
-  const token = tokenEnv ? process.env[tokenEnv] || '' : '';
+  let token = tokenEnv ? process.env[tokenEnv] || '' : '';
+  if (!token && tokenFile) {
+    try {
+      token = fs.readFileSync(tokenFile, 'utf8').replace(/[\r\n]+$/, '');
+    } catch {
+      token = '';
+    }
+  }
   if (token) headers.authorization = `Bearer ${token}`;
   const payload = JSON.stringify({
     model,
@@ -384,6 +392,7 @@ function main(argv) {
     return postMessages({
       baseUrl: arg(argv, 'base-url'),
       tokenEnv: arg(argv, 'token-env'),
+      tokenFile: arg(argv, 'token-file'),
       model: arg(argv, 'model'),
       lane: arg(argv, 'lane'),
       prompt,

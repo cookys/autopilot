@@ -67,4 +67,19 @@ OUT=$(DISPATCH_QUIET=1 bash "$TEST_TMP/repo/scripts/dispatch-author.sh" --runner
 assert_eq 0 "$RC" 'real resolver file token authors'
 assert_contains "$OUT" '"status": "authored"' 'real resolver status authored'
 assert_not_contains "$OUT" 'file-fixture-secret' 'real resolver output never leaks token'
+# anthropic-compatible never receives the file token, so a _TOKEN_FILE alone must not mark it ready.
+# The stub resolver reports ready only when the endpoint's _TOKEN variable reaches it non-empty,
+# which is exactly what --with-file-token injects.
+cat > "$TEST_TMP/repo/scripts/resolve-endpoint.sh" <<'EOF2'
+#!/usr/bin/env bash
+if [ -n "${AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN:-}" ]; then
+  printf '{"base_url":"http://127.0.0.1:1234","token_env":"AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN","token_present":true,"transport_security":"loopback"}\n'; exit 0
+fi
+printf '{"base_url":"http://127.0.0.1:1234","token_env":"AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN","token_present":false,"missing":["token"],"transport_security":"loopback"}\n'; exit 1
+EOF2
+chmod +x "$TEST_TMP/repo/scripts/resolve-endpoint.sh"
+OUT=$(DISPATCH_QUIET=1 bash "$TEST_TMP/repo/scripts/dispatch-author.sh" --runner anthropic-compatible --endpoint qwen_local --model qwen-local --prompt-file "$TEST_TMP/prompt" --bin "$TEST_TMP/claude" 2>&1); RC=$?
+assert_eq 2 "$RC" 'anthropic-compatible with only a file token is not ready'
+assert_contains "$OUT" 'not ready' 'anthropic-compatible file-only reports not ready'
+assert_not_contains "$OUT" 'file-fixture-secret' 'anthropic-compatible output never leaks token'
 finalize_test

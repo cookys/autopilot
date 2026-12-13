@@ -1,0 +1,75 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-RAILNG6.md@6bfe27b9c4421d5dca9a0a5b21f7d2b147b7e4cd#conv-RAILNG6",
+  "plan_base_sha": "6bfe27b9c4421d5dca9a0a5b21f7d2b147b7e4cd",
+  "trio_artifact": "trio-conv-RAILNG6.json",
+  "pm_ruling": "01M9QWZF9DYPS64AX8S8AX4BXN",
+  "note": "PM ruling 01M9QWZF9DYPS64AX8S8AX4BXN: one single-seat SHIP-AS-IS review (of 165e8c7f47d6c5c38f04c3ec4bae9520cd3c148c) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "conv-RAILNG6",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "165e8c7f47d6c5c38f04c3ec4bae9520cd3c148c",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=dispatch-hetero.sh gitfile guard/pinning, agent-event-emit.sh progress watcher, write-scope.js --git-dir pinning, gitfile-intact.js verification, dispatch-residue.js closeout, repo-residue-sweep.js classification/reap, scripts vs platforms/codex/plugin/scripts mirror parity, and negative-control tests; evidence=wt_gitfile_check is re-enabled and compares realpath-resolved root .git against WT_GITFILE_EXPECTED before worktree git operations (setup, progress loop, capture_scratch_files, classify_outcome), _wt_safe_run/_wt_git/write-scope.js pin GIT_DIR/GIT_WORK_TREE and disable hooksPath/fsmonitor, dispatch-residue.js and repo-residue-sweep.js validate expectedGitdir+gitfileIntact before running git against worktrees and remove tampered registered worktrees via fs.rmSync+prune while keeping unregistered paths, all 6 mirrored production files share identical blob hashes across scripts/ and platforms/codex/plugin/scripts/, and added tests cover fsmonitor non-execution, unregistered path preservation, missing/dangling-symlink .git, and repointed gitfile rejection; conclusion=the RAILNG6 gitfile boundary hardening is complete, mirror-consistent, backed by negative controls, and leaves no in-scope MUST-FIX defect",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-fdodaK",
+      "error": null,
+      "usage": {
+        "total_tokens": 49853,
+        "input_tokens": 23291,
+        "output_tokens": 26562,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "bd2cb1ebb132f2f915fdab9b4bb30bad75f89f84bed0de7fd237570412105ef9",
+      "head_sha": "165e8c7f47d6c5c38f04c3ec4bae9520cd3c148c"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "24f68903895f1877736b0117d1eb9b3394b82472",
+      "after": "960c852068d6baca24b922833668641550fee936"
+    },
+    {
+      "path": "scripts/lib/agent-event-emit.sh",
+      "mode": "100644",
+      "before": "7cb20d9c2df053e60e50d84f1ffb18e46c5e1d2c",
+      "after": "be7138f317c959cf6a3549a18ed1b8f7abb52bef"
+    },
+    {
+      "path": "scripts/lib/dispatch-residue.js",
+      "mode": "100644",
+      "before": "8dca9893c56b064916c6f9568a55a8d33673e3ec",
+      "after": "764a5154e20ecd8b45419a097e73ccc12bb7de7d"
+    },
+    {
+      "path": "scripts/lib/gitfile-intact.js",
+      "mode": "100644",
+      "before": null,
+      "after": "292b007fb4eaec4461574af4240e5b7b1e715716"
+    },
+    {
+      "path": "scripts/lib/write-scope.js",
+      "mode": "100644",
+      "before": "2c346ae1f3a41547d0238e0634a8d2aa4e87c9a4",
+      "after": "313f28faaf57ca3dedfaf4817407c772cf9b833b"
+    },
+    {
+      "path": "scripts/repo-residue-sweep.js",
+      "mode": "100755",
+      "before": "c54142971a1c0404df8e5137b54ea4aebdac75b2",
+      "after": "d6daa6fb2070b9d79ef5518aa38aa4f4ad10b2c7"
+    }
+  ]
+}

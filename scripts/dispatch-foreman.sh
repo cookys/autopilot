@@ -693,7 +693,7 @@ if [ "$FOREMAN_BACKEND" = grok ]; then
     if [ "$_remaining" -le 0 ]; then FIRST_STOP=deadline; break; fi
     _prompt="$RUN_DIR/turn-${_turn}-prompt.md"
     {
-      printf '%s\n' 'You are a decision-only foreman. Do not call tools. Return only a foreman-decision/1 JSON object as the final message: schema, turn, actions (run argv array or write path/text), next (continue, finish, escalate), question, handoff. Run argv[0] must be scripts/dispatch-hetero.sh, scripts/dispatch-review.sh, node (only scripts/wait-dispatch-results.js or scripts/qc-panel.js), or git (status, log, diff, show, rev-parse, branch --list). Write only within the run directory. Finish requires REPORT.md; escalate requires ESCALATION.md.'
+      printf '%s\n' 'You are a decision-only foreman. Do not call tools. Return only a foreman-decision/1 JSON object as the final message: schema, turn, actions (each exactly {"type":"run","id":"a1","argv":[...]} or {"type":"write","id":"a2","path":"...","text":"..."}; type and id are required, no other key names), next (continue, finish, escalate), question, handoff. Run argv[0] must be scripts/dispatch-hetero.sh, scripts/dispatch-review.sh, node (only scripts/wait-dispatch-results.js or scripts/qc-panel.js), or git (status, log, diff, show, rev-parse, branch --list). Write only within the run directory. Finish requires REPORT.md; escalate requires ESCALATION.md.'
       printf '\nTurn: %s\nRun directory: %s\nHEAD: %s\nHands:\n' "$_turn" "$RUN_DIR" "$(git -C "$WT" rev-parse HEAD)"
       git for-each-ref --format='%(refname:short) %(objectname)' "refs/heads/hands/$RUN_ID/"
       for _input in protocol.md brief.md plan.md ANSWER.md; do

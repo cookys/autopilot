@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-RRBG2.md@950a4cdfbe0ce6358659db052b52cda09ef9a8ef#conv-RRBG2",
+  "plan_base_sha": "950a4cdfbe0ce6358659db052b52cda09ef9a8ef",
+  "trio_artifact": "trio-conv-RRBG2.json",
+  "pm_ruling": "01M9P828VZBR934MBYR05SVS6K",
+  "note": "PM ruling 01M9P828VZBR934MBYR05SVS6K: one single-seat SHIP-AS-IS review (of 36b453877e199a9a72acf08f863d5383591618f1) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-RRBG2",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "36b453877e199a9a72acf08f863d5383591618f1",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=checkArgv allowlist (fleet id pin, git -C rewrite, ref charset, log -n 1..50, sha256sum/readfile realpath jail and lexical `.`/`..` reject including link/../file), checkFamily/familyOfModel, projectTask whitelist, validateVerdict readback-verdict/1 including typed keep_waiting, READBACK_MUTANT negative control, and the two readback-gate.js mirrors; evidence=both new gate files are blob e5ce6760c8 and match the header contract, refusal tests assert not_in_allowlist/bad_ref/path_not_in_repo/task_id_mismatch/bad_log_count, the mutant injects an allow-all return before those checks so those assertions throw, projectTask drops body/comments/item extras and non-hex sha keys, prior dispatch-rail entries stay on the index line; conclusion=the §3–§6 decision library matches its stated gates and acceptance tests, and no in-scope correctness, security, or completeness failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-dOy2jD",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "abe1a297fd06f68fb4d810745c714843fc8f93b9afc711cb679b1f7ff77b366d",
+      "head_sha": "36b453877e199a9a72acf08f863d5383591618f1"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/readback-gate.js",
+      "mode": "100644",
+      "before": null,
+      "after": "e5ce6760c89a25443d0a914a5dc07e5312007f73"
+    }
+  ]
+}

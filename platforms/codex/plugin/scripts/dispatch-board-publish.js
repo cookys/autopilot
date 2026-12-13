@@ -118,8 +118,15 @@ function putArgs(v) {
 }
 
 let unknownSeen = false;
+// Fleet binary resolution: AUTOPILOT_FLEET_BIN first (seat-tps.js convention), then FLEET_BIN (the fleet-task.js
+// resolver), then `fleet` on PATH — the same order local-dispatch-board.js readFleet uses, so one env points the
+// reader and this publisher at the same fleet binary. `put`'s default and `main` both resolve through it.
+function fleetBin(env) {
+  return (env && (env.AUTOPILOT_FLEET_BIN || env.FLEET_BIN)) || 'fleet';
+}
+
 // -> 'ok' | 'throttled' | 'unknown' | 'skipped' | 'error'
-function put(v, { bin = process.env.AUTOPILOT_FLEET_BIN || 'fleet', run = spawnSync } = {}) {
+function put(v, { bin = fleetBin(process.env), run = spawnSync } = {}) {
   if (unknownSeen) return 'skipped';
   let r;
   try { r = run(bin, putArgs(v), { encoding: 'utf8', timeout: 4000 }); } catch (_) { return 'error'; }
@@ -149,13 +156,13 @@ function main(argv, env) {
     result.running = row.running;
     result.done_today = row.done_today;
     result.refills_today = row.refills_today;
-    if (!o.print) result.sent = put(row, { bin: env.AUTOPILOT_FLEET_BIN || 'fleet' }) !== 'error';
+    if (!o.print) result.sent = put(row, { bin: fleetBin(env) }) !== 'error';
   }
   process.stdout.write(`${JSON.stringify(result)}\n`);
   return 0;
 }
 
-module.exports = { WINDOW_S, ownSeatNames, ownRow, putArgs, put, main };
+module.exports = { WINDOW_S, ownSeatNames, ownRow, putArgs, fleetBin, put, main };
 
 if (require.main === module) {
   try { process.exitCode = main(process.argv.slice(2), process.env); } catch (_) { process.exitCode = 0; }

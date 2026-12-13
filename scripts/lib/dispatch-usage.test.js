@@ -124,7 +124,9 @@ test('append refuses an invalid row and writes nothing; never throws on an unwri
   const r = U.appendRow(bad, { dir });
   assert.deepStrictEqual(r, { ok: false, error: 'run_id_missing' });
   // A refused row writes no ledger row AND triggers no board publish (the trigger only follows a written row).
-  assert.deepStrictEqual(fs.readdirSync(dir).filter((f) => !f.startsWith('dispatch-board-publish-')), []);
+  // Assert the raw readdirSync result, unfiltered: a filter that dropped `dispatch-board-publish-*` names would
+  // let a throttle stamp left by a rejected row pass unnoticed.
+  assert.deepStrictEqual(fs.readdirSync(dir), [], 'a refused row leaves the state dir completely empty');
   const w = U.appendRow(rowOf({ runner: 'grok', model: 'm' }), { dir: path.join(dir, 'no', 'such') });
   assert.strictEqual(w.ok, false);
   assert.match(w.error, /^write_failed/);
@@ -152,13 +154,15 @@ test('board publish trigger: one stamp file per seat, throttled to 5 s, off-able
   assert.ok(evil.startsWith(dir + path.sep), 'the stamp file stays inside the state dir');
   assert.strictEqual(path.basename(evil), evil.slice(dir.length + 1), 'the seat contributes no path separator');
   assert.ok(!evil.includes('/etc/'), 'the escaped path never appears in the stamp file name');
-  // AUTOPILOT_DISPATCH_BOARD_PUBLISH=off: the row still writes, no stamp appears.
+  // AUTOPILOT_DISPATCH_BOARD_PUBLISH=off: the row still writes, no stamp appears. Assert the raw readdirSync
+  // result, unfiltered: exactly the ledger file, so a stray `dispatch-board-publish-*` stamp would fail here
+  // instead of being filtered out of the comparison.
   const dir2 = mk();
   const off = { AUTOPILOT_STATE_DIR: dir2, AUTOPILOT_DISPATCH_BOARD_PUBLISH: 'off' };
   const c = U.appendRow(rowOf({ runner: 'grok', model: 'm', status: 'committed', run_id: 'run-3' }), { dir: dir2, env: off });
   assert.ok(c.ok, JSON.stringify(c));
-  assert.deepStrictEqual(fs.readdirSync(dir2).filter((f) => f.endsWith('.jsonl')), ['dispatch-usage-202610.jsonl'],
-    'off writes the row (2026-10 by started_at) and no stamp file');
+  assert.deepStrictEqual(fs.readdirSync(dir2), ['dispatch-usage-202610.jsonl'],
+    'off writes the row (2026-10 by started_at) and nothing else');
 });
 
 test('no token in the file: a result carrying a fake token in error/log fields is not copied', () => {

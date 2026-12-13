@@ -99,6 +99,34 @@ eq "0" "$(grep -Ec 'run_id|seat=|qwen|cc-shim' "$ARGV_LOG" || true)" "(a) negati
 # stdout is the one JSON line with the own row.
 eq '{"seat":"ns/cour/me","running":1,"done_today":2,"refills_today":1,"sent":true}' "$(cat "$TEST_TMP/pub.out")" \
   "(a) stdout: the own row, sent"
+# ---- (a1) fleet binary resolution: reader and publisher share one order -----------------------------------------
+# AUTOPILOT_FLEET_BIN first, then FLEET_BIN, then `fleet` on PATH. (a1a): with ONLY FLEET_BIN set, the put must
+# land in THAT binary's argv log, not in `fleet`'s — before the fix the publisher resolved AUTOPILOT_FLEET_BIN||fleet
+# only, so a FLEET_BIN host published to the wrong binary while readFleet read the FLEET_BIN one. (a1b): AUTOPILOT_
+# FLEET_BIN wins over FLEET_BIN on the publisher side too (its old default ignored FLEET_BIN entirely).
+FLEET_ONLY_DIR="$TEST_TMP/fake-bin-only"; mkdir -p "$FLEET_ONLY_DIR"
+export FLEET_ONLY_LOG="$TEST_TMP/fleet-only-argv.log"
+export AUTOPILOT_BIN_LOG="$TEST_TMP/fleet-autopin-argv.log"
+sed "s|\$ARGV_LOG|\$FLEET_ONLY_LOG|" "$FAKE_DIR/fleet" > "$FLEET_ONLY_DIR/fleet"
+sed "s|\$ARGV_LOG|\$AUTOPILOT_BIN_LOG|" "$FAKE_DIR/fleet" > "$FAKE_DIR/fleet-autopin"
+chmod +x "$FLEET_ONLY_DIR/fleet" "$FAKE_DIR/fleet-autopin"
+: > "$ARGV_LOG"; : > "$FLEET_ONLY_LOG"; : > "$AUTOPILOT_BIN_LOG"
+FLEET_ADDRESS="ns/cour/me" FLEET_BIN="$FLEET_ONLY_DIR/fleet" AUTOPILOT_FLEET_BIN= node "$PUBLISH" --state-dir "$STATE" --now "$NOW" \
+  > "$TEST_TMP/pub1a.out" 2>/dev/null
+eq '{"seat":"ns/cour/me","running":1,"done_today":2,"refills_today":1,"sent":true}' "$(cat "$TEST_TMP/pub1a.out")" \
+  "(a1a) FLEET_BIN-only env: the put reports sent"
+eq "1" "$(grep -c '^metrics put ' "$FLEET_ONLY_LOG" || true)" "(a1a) the put went to the FLEET_BIN binary"
+eq "0" "$(grep -c '^metrics put ' "$ARGV_LOG" || true)" "(a1a) negative: the PATH fleet binary received no put (reader and publisher cannot split)"
+# (a1b): AUTOPILOT_FLEET_BIN is set to a third binary while FLEET_BIN points at another: the put must go to the
+# AUTOPILOT_FLEET_BIN one, and to nothing else. Fresh logs: (a1a)'s put sits in FLEET_ONLY_LOG.
+: > "$ARGV_LOG"; : > "$FLEET_ONLY_LOG"; : > "$AUTOPILOT_BIN_LOG"
+FLEET_ADDRESS="ns/cour/me" AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet-autopin" FLEET_BIN="$FLEET_ONLY_DIR/fleet" \
+  node "$PUBLISH" --state-dir "$STATE" --now "$NOW" > "$TEST_TMP/pub1b.out" 2>/dev/null
+eq '{"seat":"ns/cour/me","running":1,"done_today":2,"refills_today":1,"sent":true}' "$(cat "$TEST_TMP/pub1b.out")" \
+  "(a1b) AUTOPILOT_FLEET_BIN env: the put reports sent"
+eq "1" "$(grep -c '^metrics put ' "$AUTOPILOT_BIN_LOG" || true)" "(a1b) the put went to the AUTOPILOT_FLEET_BIN binary"
+eq "0" "$(grep -c '^metrics put ' "$FLEET_ONLY_LOG" || true)" "(a1b) negative: FLEET_BIN did not receive the put (AUTOPILOT_FLEET_BIN wins)"
+eq "0" "$(grep -c '^metrics put ' "$ARGV_LOG" || true)" "(a1b) negative: the PATH fleet binary received no put"
 
 # ---- (a2) negative control: no seat identity -> nothing is sent, exit 0 ----------------------------------------
 # The sandbox HOME has no identity cache and FLEET_BIN resolves nowhere, so the session lookup answers unknown.

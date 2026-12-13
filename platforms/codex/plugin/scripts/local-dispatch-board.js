@@ -269,12 +269,19 @@ function decodeFleetRow(r) {
   return out;
 }
 
+// Fleet binary resolution, one order for reader and publisher so a single env points both at the same fleet:
+// AUTOPILOT_FLEET_BIN first (seat-tps.js convention), then FLEET_BIN (the fleet-task.js resolver), then `fleet`
+// on PATH. scripts/dispatch-board-publish.js carries its own copy of this order — the two are separate entry
+// points shipped as bit-identical codex mirrors — and hooks/tests/dispatch-board-fleet.test.sh (a1) pins that
+// reader and publisher resolve identically.
+function fleetBin(env) {
+  return (env && (env.AUTOPILOT_FLEET_BIN || env.FLEET_BIN)) || 'fleet';
+}
+
 // `fleet metrics current seat.local_dispatch --json` -> { ok: true, rows } | { ok: false, notConfigured, message }.
 // notConfigured: the CLI's own `metrics not configured` line is relayed verbatim (caller exits 3 with it).
-// The binary resolves through AUTOPILOT_FLEET_BIN first (seat-tps.js convention), then FLEET_BIN, then PATH — the
-// same order as scripts/dispatch-board-publish.js, so one env points reader and publisher at the same fleet.
 function readFleet(env) {
-  const bin = (env && (env.AUTOPILOT_FLEET_BIN || env.FLEET_BIN)) || 'fleet';
+  const bin = fleetBin(env);
   let r;
   try {
     r = spawnSync(bin, ['metrics', 'current', FLEET_METRIC, '--json'],
@@ -382,7 +389,7 @@ function main(argv, env) {
 
 module.exports = {
   SCHEMA, isLocalRow, lastWins, buildBoard, seatOf, ledgerName, main, planFiles, readRows, decodeFleetRow, mergeFleet,
-  usedLine, readFleet, FLEET_METRIC, FLEET_LANES_MAX, DEFAULT_STALE_MINS, DEFAULT_REFILL_SECS,
+  usedLine, readFleet, fleetBin, FLEET_METRIC, FLEET_LANES_MAX, DEFAULT_STALE_MINS, DEFAULT_REFILL_SECS,
 };
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2), process.env);

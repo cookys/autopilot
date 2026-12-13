@@ -4,7 +4,7 @@ export HOME="$TEST_TMP/home" AUTOPILOT_HOME="$TEST_TMP/home" AUTOPILOT_STATE_DIR
 mkdir -p "$HOME" "$AUTOPILOT_STATE_DIR" "$AUTOPILOT_DISPATCH_RUNS_DIR" "$TEST_TMP/repo"
 export AUTOPILOT_FLEET_BIN="$TEST_TMP/fleet" DISPATCH_REFILL_TICKET_RUN="$TEST_TMP/ticket" DISPATCH_REFILL_RESOLVE_DISPATCH="$TEST_TMP/resolve"
 git -C "$TEST_TMP/repo" init -q
-git -C "$TEST_TMP/repo" -c user.name=test -c user.email=test@example.invalid commit -q --allow-empty -m initial
+git -C "$TEST_TMP/repo" -c user.name=test -c user.email=test commit -q --allow-empty -m initial
 git -C "$TEST_TMP/repo" update-ref refs/remotes/origin/develop HEAD
 cat > "$AUTOPILOT_FLEET_BIN" <<'STUB'
 #!/usr/bin/env bash

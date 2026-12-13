@@ -323,3 +323,8 @@ test('validateVerdict rejects a prefixed or shorter-sha wait on a live release',
   const other = baseVerdict({ summary: { deliverable: 0, send_back: 0, keep_waiting: 1, named_waits: ['external:release:fleet@abcdef1234'] } });
   assert.strictEqual(gate.validateVerdict(other, live).ok, true);
 });
+
+test('live-release matcher ignores malformed LIVE refs', () => {
+  const v = (w) => baseVerdict({ summary: { deliverable: 0, send_back: 0, keep_waiting: 1, named_waits: [w] } });
+  assert.strictEqual(gate.validateVerdict(v('release:autopilot@abcdef1234'), { releases: [{ ref: 'release:autopilot@', status: 'LIVE' }, { status: 'LIVE' }] }).ok, true);
+});

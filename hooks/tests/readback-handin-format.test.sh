@@ -11,14 +11,22 @@
 #                     (n runs 1,3) and all_met over what WAS returned is not a pass over the card;
 # (3b) malformed / duplicate row — all_met false, handin_text null (the fail-closed fix: a row
 #                    parseItems cannot carry is never silently skipped over a certified subset);
+#   (3c) incomplete card — two criteria, the second carrying NO usable items array (omitted, [],
+#                    null, or a single object instead of a list) — all_met false, handin_text null
+#                    (a criterion whose items never arrive is a dropped criterion: never a handin
+#                    over a partial card);
 #   (4) prompt       — the non-converge prompt asks for the per-item row shape.
 #
 # Negative control (N1): mutate allMet() to ignore the per-item verdict — case (2) must go red.
 # Shown red BEFORE the pristine module is restored (red-before-green, evidence-discipline §58).
+# Negative control (N2): strip deriveHandin's fail-closed guard — the (3c) cases then certify
+# all_met over an incomplete card; that mutant must be shown red in the same run, with the
+# pristine module green on the same fixtures. This is the regression pin for the M3A2 fix.
 . "$(dirname "$0")/lib.sh"
 
 LIB_SRC="$REPO_ROOT/scripts/lib/readback-loop.js"
 LIB_MUT="$TEST_TMP/readback-loop-mutant.js"
+LIB_MUT_N2="$TEST_TMP/readback-loop-mutant-n2.js"
 
 run_case() {
   # run_case <module-path> <state-json-file> <status> -> one JSON line on stdout
@@ -119,6 +127,48 @@ if (out.handin_text !== null) { console.error("handin_text must be null over a d
   assert_eq 0 $? "malformed/duplicate rows: all_met false, no handin_text ($(basename "$F"))"
 done
 
+# ---- (3c) incomplete card: a criterion whose items never arrive fails closed --------------------------
+# The M3A2 fail-open: a multi-criterion verdict where a trailing criterion omits items, carries
+# items:[], items:null or a single item object ({"n":2,"verdict":"unmet"}) instead of a list. The
+# first criterion alone is a complete met card, so countRawItems===items.length and allMet() both
+# pass over the SURVIVING subset — before the fix this certified all_met true and emitted handin_text
+# over a dropped/unmet second criterion. Each fixture must answer all_met false, handin_text null.
+# The first fixture carries a real second criterion with an UNMET item (items omitted entirely):
+# the unmet verdict is what was dropped, so the fix must not merely keep allMet's verdict check.
+OMIT_ITEMS="$TEST_TMP/omit-items.json"
+EMPTY_ITEMS="$TEST_TMP/empty-items.json"
+NULL_ITEMS="$TEST_TMP/null-items.json"
+OBJ_ITEMS="$TEST_TMP/obj-items.json"
+cat > "$OMIT_ITEMS" <<'EOF'
+{"verdict":{"criteria":[{"n":1,"items":[
+  {"n":1,"text":"rail ships","reading":"rc 0","verdict":"met","evidence":""}]},
+  {"n":2,"text":"suites green","reading":"rc 1","verdict":"unmet","matches":false,"missing_step":null}]}}
+EOF
+cat > "$EMPTY_ITEMS" <<'EOF'
+{"verdict":{"criteria":[{"n":1,"items":[
+  {"n":1,"text":"rail ships","reading":"rc 0","verdict":"met","evidence":""}]},
+  {"n":2,"items":[]}]}}
+EOF
+cat > "$NULL_ITEMS" <<'EOF'
+{"verdict":{"criteria":[{"n":1,"items":[
+  {"n":1,"text":"rail ships","reading":"rc 0","verdict":"met","evidence":""}]},
+  {"n":2,"items":null}]}}
+EOF
+cat > "$OBJ_ITEMS" <<'EOF'
+{"verdict":{"criteria":[{"n":1,"items":[
+  {"n":1,"text":"rail ships","reading":"rc 0","verdict":"met","evidence":""}]},
+  {"n":2,"items":{"n":2,"verdict":"unmet"}}]}}
+EOF
+for F in "$OMIT_ITEMS" "$EMPTY_ITEMS" "$NULL_ITEMS" "$OBJ_ITEMS"; do
+  OUTC="$(run_case "$LIB_SRC" "$F" verdict)"
+  node -e '
+const out = JSON.parse(process.argv[1]);
+if (out.all_met !== false) { console.error("all_met must be false over an incomplete card (trailing criterion carries no items array), got " + out.all_met); process.exit(1); }
+if (out.handin_text !== null) { console.error("handin_text must be null over an incomplete card"); process.exit(1); }
+' "$OUTC"
+  assert_eq 0 $? "incomplete card: all_met false, no handin_text ($(basename "$F"))"
+done
+
 # ---- (4) the prompt asks for the per-item row ----------------------------------------------------------
 # prompt writes to --out; seed a state file first so the command never touches the real HOME.
 printf '{"commands_run":[],"rejected_requests":[],"verdict":null}' > "$TEST_TMP/state.json"
@@ -157,5 +207,33 @@ const out = JSON.parse(process.argv[1]);
 if (out.all_met !== false || out.handin_text !== null) { console.error("pristine module wrong on the unmet case"); process.exit(1); }
 ' "$OUT_RESTORE"
 assert_eq 0 $? "negative control: pristine module says all_met false where the mutant said true"
+
+# ---- (N2) negative control: stripping the M3A2 completeness guard must turn case (3c) red ---------------
+# Mutant: incompleteCriteria() returns false unconditionally — the fail-closed guard removed, the
+# pre-fix fail-open restored. The mutant must answer all_met TRUE over the incomplete-card
+# fixtures (and emit handin_text); if it still says false the control is vacuous and this test
+# fails. Red-before-green in one run, then the PRISTINE module answers all_met false, handin_text
+# null over the same fixtures.
+sed_mutant "$LIB_SRC" "$LIB_MUT_N2" 's/^function incompleteCriteria(criteria, items) {$/function incompleteCriteria(criteria, items) { return false;/'
+for F in "$OMIT_ITEMS" "$EMPTY_ITEMS" "$NULL_ITEMS" "$OBJ_ITEMS"; do
+  OUT_N2="$(run_case "$LIB_MUT_N2" "$F" verdict)"
+  if node -e '
+const out = JSON.parse(process.argv[1]);
+if (out.all_met !== true || out.handin_text === null) { console.error("mutant did not flip 3c"); process.exit(1); }
+' "$OUT_N2" 2>/dev/null; then
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  else
+    fail "negative control is vacuous: the guard-stripped mutant did not turn $(basename "$F") red"
+  fi
+done
+# green in the same run: the pristine module over the same fixtures.
+for F in "$OMIT_ITEMS" "$EMPTY_ITEMS" "$NULL_ITEMS" "$OBJ_ITEMS"; do
+  OUT_N2_RESTORE="$(run_case "$LIB_SRC" "$F" verdict)"
+  node -e '
+const out = JSON.parse(process.argv[1]);
+if (out.all_met !== false || out.handin_text !== null) { console.error("pristine module wrong on the incomplete-card case"); process.exit(1); }
+' "$OUT_N2_RESTORE"
+  assert_eq 0 $? "negative control N2: pristine module says all_met false where the guard-stripped mutant said true ($(basename "$F"))"
+done
 
 finalize_test

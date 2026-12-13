@@ -398,6 +398,8 @@ function parseItems(criteria) {
 // How many raw item rows the criteria carried in total — the denominator parseItems' output is
 // checked against. Every entry under every criteria[].items counts, including rows parseItems
 // cannot carry: a criterion without an items array contributes nothing (there are no rows to drop).
+// M3A2: the silent skip of a non-array items is harmless because deriveHandin refuses the whole
+// card before this count can certify — a defined non-array items fails incompleteCriteria.
 function countRawItems(criteria) {
   let n = 0;
   for (const c of Array.isArray(criteria) ? criteria : []) {
@@ -410,6 +412,25 @@ function countRawItems(criteria) {
 // every row "met", and every "met" backed by a reading the model actually cites — an empty reading
 // or the word "unreadable" is not a met (prompt contract: "an item you cannot read is
 // \"unreadable\", never \"met\"").
+//
+// M3A2 fail-closed guard (01M9QNQ3X119GC7M5ZQN438VKS): the card is whole only when EVERY
+// criterion contributed its rows — criteria is an array, every entry is an object, no entry
+// carries a DEFINED non-array items (null, a single item object instead of a list), and the
+// parsed row count reaches the criteria count (a trailing criterion that omits items leaves
+// the card short). A surviving subset never certifies all_met or emits handin_text: on an
+// incomplete card deriveHandin keeps the base shape — all_met false, handin_text null, items[]
+// left as the rows that did parse so a caller can read the gap.
+function incompleteCriteria(criteria, items) {
+  if (!Array.isArray(criteria)) return true;
+  if (
+    criteria.some(
+      (c) => !c || typeof c !== 'object' || (c.items !== undefined && !Array.isArray(c.items)),
+    )
+  ) {
+    return true;
+  }
+  return items.length < criteria.length;
+}
 function allMet(items) {
   return (
     Array.isArray(items) &&
@@ -440,14 +461,16 @@ function buildHandinText(items) {
 // Fail-closed over an incomplete card: any raw row parseItems did not carry (non-object entry, no
 // positive integer n, unknown verdict, duplicate n) keeps all_met false — a surviving subset is
 // never certified as the whole card; a missing item shows up as a non-contiguous n run that
-// allMet refuses.
+// allMet refuses. M3A2 adds the criterion-level guard: a non-array criteria, a non-object criteria
+// entry, or a defined non-array items (null, a single object) on ANY criterion also keeps all_met
+// false — the card never arrived whole, so no subset of it certifies.
 function deriveHandin(state, status) {
   const base = { items: [], all_met: false, handin_text: null };
   if (status !== 'verdict' || !state || !state.verdict) return base;
   const criteria = state.verdict.criteria;
   const items = parseItems(criteria);
   const out = { ...base, items };
-  if (countRawItems(criteria) === items.length && allMet(items)) {
+  if (!incompleteCriteria(criteria, items) && countRawItems(criteria) === items.length && allMet(items)) {
     out.all_met = true;
     out.handin_text = buildHandinText(items);
   }

@@ -474,3 +474,13 @@ test('posix path verdict is unchanged by the root handling', () => {
   const v = rp.evaluatePrivateDir('/nope/a/b', { fs: missing, uid: 0, gid: 0, home: '/h' });
   assert.deepStrictEqual(v.would_create, ['/nope', '/nope/a', '/nope/a/b']);
 });
+
+test('rail-runs-dir CLI is print-only: --ensure exits 2 instead of ensuring the tmpdir', () => {
+  const cli = path.join(__dirname, 'runtime-paths.js');
+  const r = spawnSync(process.execPath, [cli, 'rail-runs-dir', '--ensure'], { encoding: 'utf8', env: { PATH: process.env.PATH, AUTOPILOT_DISPATCH_RUNS_DIR: '/nonexistent/runs' } });
+  assert.strictEqual(r.status, 2, r.stdout);
+  assert.strictEqual(r.stdout, '');
+  const p = spawnSync(process.execPath, [cli, 'rail-runs-dir'], { encoding: 'utf8', env: { PATH: process.env.PATH, AUTOPILOT_DISPATCH_RUNS_DIR: '/nonexistent/runs' } });
+  assert.strictEqual(p.status, 0);
+  assert.strictEqual(p.stdout.trim(), '/nonexistent/runs');
+});

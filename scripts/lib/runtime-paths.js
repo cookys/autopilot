@@ -361,7 +361,12 @@ if (require.main === module) {
   const [what, ...flags] = process.argv.slice(2);
   const ensure = flags.includes('--ensure');
   if (what !== 'runs-dir' && what !== 'tmpdir' && what !== 'rail-runs-dir') {
-    process.stderr.write('usage: runtime-paths.js runs-dir|tmpdir|rail-runs-dir [--ensure]\n');
+    process.stderr.write('usage: runtime-paths.js runs-dir|tmpdir [--ensure] | rail-runs-dir\n');
+    process.exit(2);
+  }
+  if (what === 'rail-runs-dir' && ensure) {
+    // Print-only: the rail ensures its own runs dir; an --ensure here would fall into the tmpdir branch below.
+    process.stderr.write('runtime-paths.js: rail-runs-dir takes no --ensure\n');
     process.exit(2);
   }
   if (!ensure) {

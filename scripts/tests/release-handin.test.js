@@ -435,12 +435,12 @@ test('(5) NEGATIVE CONTROL: an ancestry stub that always says "live" hands in th
 
   // The mutant: the same script with the ancestry leg forced to 'live'. A host that cannot tell
   // "not rolled out yet" from "rolled out" must write the pending ticket — which is what the
-  // legs above prove the shipped script does NOT do. It is written into the plugin mirror's
-  // scripts dir, the one shipped copy of this script whose ./lib requires resolve from a directory
-  // that is not scripts/ itself; the copy is deleted in t.after, before any gate can see it.
-  const mirrorDir = path.join(ROOT, 'platforms', 'codex', 'plugin', 'scripts');
-  const mutant = path.join(mirrorDir, `release-handin-mutant-${process.pid}.js`);
+  // legs above prove the shipped script does NOT do. Keep the mutant inside the fixture.
+  const mutant = path.join(fx.dir, `release-handin-mutant-${process.pid}.js`);
+  assert.strictEqual(path.dirname(mutant), fx.dir, 'mutant must stay in the fixture');
   const src = fs.readFileSync(SCRIPT, 'utf8')
+    .replace(/require\(['"]\.\/lib\/(fleet-read|merged-status)\.js['"]\)/g, (_, name) =>
+      `require(${JSON.stringify(path.join(ROOT, 'scripts', 'lib', `${name}.js`))})`)
     .replace('function ancestry(repo, sha, liveRef) {', 'function ancestry(repo, sha, liveRef) {\n  return \'live\';');
   assert.notStrictEqual(src, fs.readFileSync(SCRIPT, 'utf8'), 'the mutant patch did not apply');
   fs.writeFileSync(mutant, src);
@@ -564,4 +564,69 @@ test('unit: the release wait grammar and the pin line shape match finish-triage.
   assert.strictEqual(mod.pinnedLineFor(`Pinned: host1 ffffffffffffffff`, sha16), false);
   assert.strictEqual(mod.pinnedLineFor('Pin: not-needed docs only, no live binary', sha16), false);
   assert.strictEqual(mod.pinnedLineFor(`Pinned: ${sha16}`, sha16), false, 'a pin without a host is not a pin');
+  assert.strictEqual(mod.pinnedLineFor(`Pinned: host1\n${sha16}`, sha16), false, 'a sha on the next line is not a pin');
+  assert.strictEqual(mod.pinnedLineFor(`Pinned: host1 ${sha16}\r\nnext`, sha16), true, 'CRLF line endings remain valid');
+});
+test('fresh task read failure skips without readback or writes', (t) => {
+  const fx = setup([TASK_LIVE_A]);
+  t.after(() => fs.rmSync(fx.dir, { recursive: true, force: true }));
+  const source = fs.readFileSync(fx.fleet.bin, 'utf8').replace("if (argv[0] === 'task' && argv[1] === 'show') {", "if (argv[0] === 'task' && argv[1] === 'show') { process.exit(1);");
+  fs.writeFileSync(fx.fleet.bin, source);
+  const out = runScript([...BASE_ARGS, '--repo', fx.repo, '--task', TASK_LIVE_A, '--readback', `${process.execPath} ${fx.stub}`, '--apply', '--json'], fx.env);
+  assert.strictEqual(out.status, 0, out.stderr);
+  const row = JSON.parse(out.stdout).rows[0];
+  assert.strictEqual(row.action, 'skip');
+  assert.strictEqual(row.reason, 'read_error');
+  assert.deepStrictEqual(logLines(fx.tasksFile), []);
+});
+
+test('multi-repo nonlive reason and merge identify the same evidence', (t) => {
+  const fx = setup([TASK_LIVE_A]);
+  t.after(() => fs.rmSync(fx.dir, { recursive: true, force: true }));
+  const other = path.join(fx.dir, 'other');
+  fs.mkdirSync(other);
+  const repoB = fakeRepo(other, fx.env, [TASK_LIVE_A]);
+  const bSha = mergeTicket(repoB, fx.env, TASK_LIVE_A, { fileTag: '-unique', branchTag: '-unique' });
+  const aSha = git(['rev-parse', 'HEAD~1'], fx.repo, fx.env);
+  // A ref that exists only in repo A and precedes its merge.
+  git(['branch', 'rollout', 'HEAD~2'], fx.repo, fx.env);
+  const args = ['--seat', SEAT, '--live-ref', 'rollout', '--repo', repoB, '--task', TASK_LIVE_A, '--json'];
+  const unknown = runScript(args, fx.env);
+  assert.strictEqual(unknown.status, 0, unknown.stderr);
+  assert.strictEqual(JSON.parse(unknown.stdout).rows[0].reason, 'unknown_sha');
+  const mixed = runScript([...args, '--repo', fx.repo], fx.env);
+  assert.strictEqual(mixed.status, 0, mixed.stderr);
+  const row = JSON.parse(mixed.stdout).rows[0];
+  assert.strictEqual(row.reason, 'not_live');
+  assert.strictEqual(row.merge, aSha.slice(0, 12));
+  assert.notStrictEqual(row.merge, bSha.slice(0, 12));
+});
+
+test('readback and live-ref require non-empty values', () => {
+  for (const flag of ['--readback', '--live-ref']) {
+    for (const suffix of [[flag, ''], [flag]]) {
+      const out = runScript(['--seat', SEAT, '--repo', '.', ...suffix], process.env);
+      assert.strictEqual(out.status, 2, `${suffix.join(' ')}: ${out.stderr}`);
+    }
+  }
+});
+
+test('a valid old pin cannot validate a malformed current pin on another line', (t) => {
+  const fx = setup([TASK_LIVE_A]);
+  t.after(() => fs.rmSync(fx.dir, { recursive: true, force: true }));
+  const sha = git(['rev-parse', 'HEAD~1'], fx.repo, fx.env);
+  const doc = JSON.parse(fs.readFileSync(fx.fixtureFile, 'utf8'));
+  doc.tasks.find((row) => row.task_id === TASK_LIVE_A).comments = [
+    { text: `Pinned: old-host ${'a'.repeat(40)}\nPinned: new-host ${sha.slice(0, 16)} trailing-text` },
+  ];
+  fs.writeFileSync(fx.fixtureFile, JSON.stringify(doc));
+  const out = runScript([...BASE_ARGS, '--repo', fx.repo, '--task', TASK_LIVE_A, '--json'], fx.env);
+  assert.strictEqual(out.status, 0, out.stderr);
+  assert.strictEqual(JSON.parse(out.stdout).rows[0].action, 'candidate');
+});
+
+test('handin scratch logs are not tracked', () => {
+  const result = spawnSync('git', ['ls-files', '--', '.tmp/handin-*.log'], { cwd: ROOT, encoding: 'utf8' });
+  assert.strictEqual(result.status, 0, result.stderr);
+  assert.strictEqual(result.stdout, '', `tracked scratch logs: ${result.stdout}`);
 });

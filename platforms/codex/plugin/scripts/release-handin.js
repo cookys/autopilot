@@ -111,11 +111,13 @@ function parseArgs(argv) {
     } else if (arg === '--host') {
       opts.host = argv[++i] || null;
     } else if (arg === '--live-ref') {
-      opts.liveRef = argv[++i] || null;
+      opts.liveRef = argv[++i];
+      if (!opts.liveRef || opts.liveRef.startsWith('--')) fail('--live-ref requires a non-empty value', 2);
     } else if (arg === '--integration-ref') {
       opts.integrationRef = argv[++i] || null;
     } else if (arg === '--readback') {
-      opts.readback = argv[++i] || null;
+      opts.readback = argv[++i];
+      if (!opts.readback || opts.readback.startsWith('--')) fail('--readback requires a non-empty command', 2);
     } else if (arg === '--no-readback') {
       opts.readback = 'off';
     } else if (arg === '--apply') {
@@ -128,7 +130,6 @@ function parseArgs(argv) {
   }
   if (!opts.seat) fail('--seat is required', 2);
   if (opts.repos.length === 0) fail('at least one --repo is required', 2);
-  if (opts.readback !== null && !opts.readback) fail('--readback requires a non-empty command', 2);
   return opts;
 }
 
@@ -222,9 +223,7 @@ function collectTaskText(taskObj) {
 function pinnedLineFor(text, sha16) {
   const hex = String(sha16 || '').replace(/[^0-9a-fA-F]/g, '');
   if (!hex) return false;
-  return new RegExp(`^\\s*Pinned:\\s*(\\S+)\\s+([0-9a-fA-F]{16,})\\s*$`, 'im')
-    .test(String(text || ''))
-    && new RegExp(`^\\s*Pinned:\\s*\\S+\\s+${hex}`, 'im').test(String(text || ''));
+  return new RegExp('^[ \t]*Pinned:[ \t]*\\S+[ \t]+(?=[0-9a-fA-F]{16,}[ \t]*\\r?$)' + hex + '[0-9a-fA-F]*[ \t]*\\r?$', 'im').test(String(text || ''));
 }
 
 function shortHost() {
@@ -277,10 +276,13 @@ function classify(tasks, opts) {
         break;
       }
       if (!merge) merge = { sha, repo }; // non-live evidence for the skip reason
-      if (v === 'not_live' && mergeState !== 'not_live') mergeState = 'not_live';
+      if (v === 'not_live' && mergeState !== 'not_live') {
+        merge = { sha, repo };
+        mergeState = 'not_live';
+      }
     }
     if (mergeState !== 'live') {
-      row.reason = merge ? mergeState : 'unknown_sha';
+      row.reason = mergeState === 'not_live' ? 'not_live' : 'unknown_sha';
       if (merge) row.merge = merge.sha.slice(0, 12);
       rows.push(row);
       continue;
@@ -311,7 +313,10 @@ function classify(tasks, opts) {
       }
       if (fresh.task.state !== task.state) row.state = String(fresh.task.state);
     } else {
-      row.read_error = fresh.error; // still a candidate: the pin write is what the read is for
+      row.read_error = fresh.error;
+      row.reason = 'read_error';
+      rows.push(row);
+      continue;
     }
     row.action = 'candidate';
     rows.push(row);

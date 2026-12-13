@@ -1,0 +1,73 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawnSync } = require('child_process');
+const root = path.resolve(__dirname, '../..');
+const gate = require('../pm-own-fault-gate.js');
+const judge = require('../lib/pm-own-fault-judge.js');
+const user = () => ({ type: 'user', message: { role: 'user', content: 'synthetic request' } });
+const assistant = (...content) => ({ type: 'assistant', message: { role: 'assistant', content } });
+const text = (s) => ({ type: 'text', text: s });
+const tool = (name, input = {}) => ({ type: 'tool_use', name, input });
+function setup(rows) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'own-fault-test-'));
+  const file = path.join(dir, 'fixture.jsonl'); fs.writeFileSync(file, rows.map(JSON.stringify).join('\n') + '\n');
+  return { dir, file, raw: JSON.stringify({ transcript_path: file }), env: { HOME: dir, AUTOPILOT_STATE_DIR: dir, AUTOPILOT_FLEET_ADDRESS: 'team/pm--claude@host' } };
+}
+test('default log and block for admission without mechanism', () => {
+  const f = setup([user(), assistant(text('我漏了這一步'))]);
+  assert.equal(gate.main(f.raw, f.env), null);
+  const rows = fs.readFileSync(path.join(f.dir, 'state/pm-own-fault-gate.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(rows.length, 1); assert.equal(rows[0].phrase, '我漏了'); assert.equal(rows[0].has_mechanism, false);
+  assert.equal(gate.main(f.raw, { ...f.env, AUTOPILOT_PM_OWN_FAULT_GATE: 'block' }).decision, 'block');
+});
+test('dispatch and commit of rules release the stop', () => {
+  for (const tools of [[tool('mcp__fleet__dispatch')], [tool('Edit', {file_path:'CLAUDE.md'}), tool('Bash', {command:'git commit -m fix'})], [tool('Bash', {command:'echo fix > knowledge/foo.md'}), tool('Bash', {command:'git commit -m fix'})], [tool('Write', {file_path:'knowledge/plans/fix.md'})]]) {
+    const f = setup([user(), assistant(...tools), assistant(text('是我的錯'))]);
+    assert.equal(gate.main(f.raw, { ...f.env, AUTOPILOT_PM_OWN_FAULT_GATE:'block' }), null);
+  }
+});
+test('stdout-only commands mentioning rules do not count as writes', () => {
+  for (const command of ['cat CLAUDE.md', 'echo "check CLAUDE.md"', 'printf "%s" CLAUDE.md']) {
+    const f = setup([user(), assistant(tool('Bash', {command}), tool('Bash', {command:'git commit -m unrelated'})), assistant(text('my fault'))]);
+    assert.equal(gate.main(f.raw, {...f.env, AUTOPILOT_PM_OWN_FAULT_GATE:'block'}).decision, 'block', command);
+  }
+});
+test('quotes, code, prior turn and non-PM do not block', () => {
+  for (const s of ['```js\n我漏了\n```', '`my fault`', '「我漏了」', '> 我漏了']) {
+    const f = setup([user(), assistant(text(s))]); assert.equal(gate.main(f.raw, {...f.env, AUTOPILOT_PM_OWN_FAULT_GATE:'block'}), null);
+  }
+  const f = setup([user(), assistant(text('我漏了')), user(), assistant(text('done'))]);
+  assert.equal(gate.main(f.raw, {...f.env, AUTOPILOT_PM_OWN_FAULT_GATE:'block'}), null);
+  const n = setup([user(), assistant(text('我漏了'))]); assert.equal(gate.main(n.raw, {...n.env, AUTOPILOT_FLEET_ADDRESS:'team/engine'}), null);
+  assert.equal(fs.existsSync(path.join(n.dir,'state')), false);
+});
+test('contractions preserve admissions while quoted admissions remain ignored', () => {
+  const f = setup([user(), assistant(text("It's my fault, I didn't check."))]);
+  assert.equal(gate.main(f.raw, {...f.env, AUTOPILOT_PM_OWN_FAULT_GATE:'block'}).decision, 'block');
+  assert.equal(judge.judge([assistant(text("They said 'my fault'."))]).phrase, null);
+});
+test('replay counts admissions and mechanisms without transcript contents', () => {
+  const f = setup([user(), assistant(text('my fault')), user(), assistant(tool('mcp__fleet__dispatch')), assistant(text('我漏了')), user(), assistant(text('done'))]);
+  const p = spawnSync(process.execPath, [path.join(root,'scripts/pm-own-fault-replay.js'), f.file], {encoding:'utf8'});
+  assert.equal(p.status, 0); assert.deepEqual(JSON.parse(p.stdout), {turns:3, flagged:2, flagged_with_mechanism:1, samples:[{turn_index:0,phrase:'my fault'},{turn_index:1,phrase:'我漏了'}]});
+});
+test('negative control: an always-false judge is detected', () => {
+  const f = setup([user(), assistant(text('我漏了'))]);
+  const script = `const assert = require('node:assert/strict'); const f = require(${JSON.stringify(path.join(root,'hooks/lib/pm-own-fault-judge.js'))}); f.judge = () => ({phrase:null,has_mechanism:false}); const gate = require(${JSON.stringify(path.join(root,'hooks/pm-own-fault-gate.js'))}); assert.equal(gate.main(${JSON.stringify(f.raw)}, ${JSON.stringify({...f.env, AUTOPILOT_PM_OWN_FAULT_GATE:'block'})})?.decision, 'block');`;
+  const p = spawnSync(process.execPath, ['-e', script], {encoding:'utf8'}); assert.notEqual(p.status, 0); assert.match(p.stderr, /AssertionError/);
+});
+test('assistant parts with the same message id form one final response', () => {
+  const a = assistant(text('我漏了')); a.message.id = 'one'; const b = assistant(tool('Read')); b.message.id = 'one';
+  assert.equal(judge.judge([a,b]).phrase, '我漏了');
+});
+test('aggregator runs this gate and releases a repeated block', () => {
+  const f = setup([user(), assistant(text('我漏了'))]);
+  const env = {...process.env, ...f.env, AUTOPILOT_PM_OWN_FAULT_GATE:'block', AUTOPILOT_LIVE_DIR:path.join(f.dir,'live'), AUTOPILOT_HOOK_LOG:'off'};
+  const run = (active) => spawnSync(process.execPath, [path.join(root,'hooks/stop-aggregator.js'),'pm-own-fault-gate'], {input:JSON.stringify({session_id:'synthetic',transcript_path:f.file,stop_hook_active:active}),encoding:'utf8',env});
+  const first = run(false); assert.equal(first.status,0); assert.equal(JSON.parse(first.stdout).decision,'block');
+  const next = run(true); assert.equal(next.status,0); assert.equal(next.stdout.trim(),'');
+});

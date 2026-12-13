@@ -1,0 +1,57 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-ARS9.md@ae823a3e08562648d6b091ff6de2741668dd874a#conv-ARS9",
+  "plan_base_sha": "ae823a3e08562648d6b091ff6de2741668dd874a",
+  "trio_artifact": "trio-conv-ARS9.json",
+  "pm_ruling": "01M97DSFKPQ7W0YRQ3JW7QJXF3",
+  "note": "PM ruling 01M97DSFKPQ7W0YRQ3JW7QJXF3: one single-seat SHIP-AS-IS review (of 39fd5797034f4169b5c32317d92bdab2f709dbd8) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "conv-ARS9",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "39fd5797034f4169b5c32317d92bdab2f709dbd8",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=hooks/context-land-gate.js decision logging and deferClear handoffAt propagation, hooks/lib/seat-auto-restart.js logDecision deduplication and per-session bounded failure/backoff/gave-up/newer-handoff reset logic, hooks/lib/deferred-clear.js handoffAt forwarding and gaveUp/logging handling, platforms/codex/plugin/hooks/lib/{deferred-clear,seat-auto-restart}.js mirror parity, and hooks/context-land-gate.test.js regression tests; evidence=all deferClear call sites pass handoffAt and persist cur.handoffAt, logDecision wraps I/O in try/catch and deduplicates skipped and skip-backoff per session+reason without altering any landing/in-flight/not-landed gate semantics, dispatch caps retries at 3 per session with exponential backoff and resets gaveUp when handoffAt > failures.gaveUp, both codex plugin mirror files match source blob hashes identically (f8a896c06a and 4fe1edbbe4), and the four added tests exercise real hook and deferred-clear executions covering deduplicated skip logging, 3-attempt cap with rc/stderr diagnostics, disabled deferred-clear logging, and newer-handoff recovery after gave-up; conclusion=the ARS9 changes are correct, mirrored, fail-safe on existing gates, and covered by runtime tests with no remaining MUST-FIX defects",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-ZjZAYe",
+      "error": null,
+      "usage": {
+        "total_tokens": 28457,
+        "input_tokens": 10590,
+        "output_tokens": 17867,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "be001dc4637cb8e7b06ae3b11d05490ba12504d06a490853070d7124a0801593",
+      "head_sha": "39fd5797034f4169b5c32317d92bdab2f709dbd8"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/context-land-gate.js",
+      "mode": "100644",
+      "before": "bcf65d580f55bb203045e300f87fcf6b8254c44f",
+      "after": "5dbcf829e8506b4cb28044171e4e7b8001b722a1"
+    },
+    {
+      "path": "hooks/lib/deferred-clear.js",
+      "mode": "100644",
+      "before": "3d431263e761dc236de866a4cecb85f5400e165d",
+      "after": "f8a896c06ac93a424a2865a3ccdd980174b2a9ee"
+    },
+    {
+      "path": "hooks/lib/seat-auto-restart.js",
+      "mode": "100644",
+      "before": "0624dea63f3880773b96396b95a3de15163be3c7",
+      "after": "4fe1edbbe4906b7036177f956ef0f33f7db23b45"
+    }
+  ]
+}

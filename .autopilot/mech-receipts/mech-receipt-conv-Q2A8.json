@@ -1,0 +1,61 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-Q2A8.md@3136c755abcb775f40b364ab67619d3a6a08985c#conv-Q2A8",
+  "plan_base_sha": "3136c755abcb775f40b364ab67619d3a6a08985c",
+  "trio_artifact": "trio-conv-Q2A8.json",
+  "pm_ruling": "01M9R13PXH4R3N0A8J0V4FW3Y2",
+  "note": "PM ruling 01M9R13PXH4R3N0A8J0V4FW3Y2: generation 5 of cap 2 adjudicated (follows 01M9QPJQM1JGF05B7GGF2VV2PF); review verdict FIX-THEN-SHIP kept as given.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "FIX-THEN-SHIP",
+    "mechanism_id": "conv-Q2A8",
+    "source_verdict": "FIX-THEN-SHIP",
+    "source_head_sha": "ee4244346218f60d4f3fed38b2e90ef6034049c6",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "FIX-THEN-SHIP",
+      "findings": "🔴 [judge-script-after-checkout] MUST-FIX step 4 runs node on $HOT_PATH_SCRIPT only after step 3 checks the branch out in repo-root, and the default path is $SELF_DIR/lib/hot-path.js; when that file lives inside repo-root the branch's copy is what executes and can print hot false, so hot files auto-merge. Copy the judge to a temp file before the checkout and execute the copy.\nclass: judge-script-after-checkout\nclass_sites: [\"scripts/ticket-run.sh:684\", \"platforms/codex/plugin/scripts/ticket-run.sh:684\"]\n🔴 [cat-file-fail-open] MUST-FIX loadConfigAtRef turns every failed git cat-file -e into empty globs and a null error, so a timeout, spawn error, or unreadable policy blob is judged non-hot and ticket-run merges. Use git ls-tree (empty stdout means absent) and return an error on any thrown git failure so main exits 3.\nclass: cat-file-fail-open\nclass_sites: [\"scripts/lib/hot-path.js:176\", \"platforms/codex/plugin/scripts/lib/hot-path.js:176\"]\n🔴 [globstar-dot-newline] MUST-FIX ** is compiled to .* and new RegExp is called without the s flag, so a changed path under a hot prefix that contains a newline fails the match and the branch auto-merges. Call new RegExp(re, \"s\").\nclass: globstar-dot-newline\nclass_sites: [\"scripts/lib/hot-path.js:53\", \"scripts/lib/hot-path.js:67\", \"platforms/codex/plugin/scripts/lib/hot-path.js:53\", \"platforms/codex/plugin/scripts/lib/hot-path.js:67\"]\n🟠 [symlink-apply-replaces-link] MUST-FIX --apply renames the temp file onto the given config path after realpath is used only for the .claude check, so a symlinked config is replaced by a regular file, the link target keeps the old bytes, and the tool still prints success. After the check, read, back up, and rename using that realpath.\nclass: symlink-apply-replaces-link\nclass_sites: [\"platforms/codex/plugin/scripts/seat-config-set.js:46\", \"platforms/codex/plugin/scripts/seat-config-set.js:78\"]",
+      "findings_list": [
+        "🔴 [judge-script-after-checkout] MUST-FIX step 4 runs node on $HOT_PATH_SCRIPT only after step 3 checks the branch out in repo-root, and the default path is $SELF_DIR/lib/hot-path.js; when that file lives inside repo-root the branch's copy is what executes and can print hot false, so hot files auto-merge. Copy the judge to a temp file before the checkout and execute the copy.\nclass: judge-script-after-checkout\nclass_sites: [\"scripts/ticket-run.sh:684\", \"platforms/codex/plugin/scripts/ticket-run.sh:684\"]",
+        "🔴 [cat-file-fail-open] MUST-FIX loadConfigAtRef turns every failed git cat-file -e into empty globs and a null error, so a timeout, spawn error, or unreadable policy blob is judged non-hot and ticket-run merges. Use git ls-tree (empty stdout means absent) and return an error on any thrown git failure so main exits 3.\nclass: cat-file-fail-open\nclass_sites: [\"scripts/lib/hot-path.js:176\", \"platforms/codex/plugin/scripts/lib/hot-path.js:176\"]",
+        "🔴 [globstar-dot-newline] MUST-FIX ** is compiled to .* and new RegExp is called without the s flag, so a changed path under a hot prefix that contains a newline fails the match and the branch auto-merges. Call new RegExp(re, \"s\").\nclass: globstar-dot-newline\nclass_sites: [\"scripts/lib/hot-path.js:53\", \"scripts/lib/hot-path.js:67\", \"platforms/codex/plugin/scripts/lib/hot-path.js:53\", \"platforms/codex/plugin/scripts/lib/hot-path.js:67\"]",
+        "🟠 [symlink-apply-replaces-link] MUST-FIX --apply renames the temp file onto the given config path after realpath is used only for the .claude check, so a symlinked config is replaced by a regular file, the link target keeps the old bytes, and the tool still prints success. After the check, read, back up, and rename using that realpath.\nclass: symlink-apply-replaces-link\nclass_sites: [\"platforms/codex/plugin/scripts/seat-config-set.js:46\", \"platforms/codex/plugin/scripts/seat-config-set.js:78\"]"
+      ],
+      "no_finding_proof": null,
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-6Mwu11",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "7c5e1da9d5a922972418c1e4788e16e4285555f0606ba420a14c84b03f19d50a",
+      "head_sha": "ee4244346218f60d4f3fed38b2e90ef6034049c6"
+    },
+    "policy_version": 2,
+    "basis": "pm_adjudicated",
+    "generation": 5,
+    "generation_cap": 2,
+    "pm_msg": "01M9R13PXH4R3N0A8J0V4FW3Y2",
+    "follows_task": "01M9QPJQM1JGF05B7GGF2VV2PF"
+  },
+  "files": [
+    {
+      "path": "scripts/lib/hot-path.js",
+      "mode": "100644",
+      "before": null,
+      "after": "19e5a31a682929166ddd9728a66c3ff6ad676edb"
+    },
+    {
+      "path": "scripts/lib/tmp-residue-registry.json",
+      "mode": "100644",
+      "before": "383a1d7aeaeb469bab7befdcac258c03a198b7d0",
+      "after": "5578bf2298c07b1c7b16d5010d01b921f1629aef"
+    },
+    {
+      "path": "scripts/ticket-run.sh",
+      "mode": "100644",
+      "before": "59e8e58ef9f2f28a6450bdf2a80047b306c1a4c0",
+      "after": "8512afbba837a88aeb2f0d4fea77c679a433e162"
+    }
+  ]
+}

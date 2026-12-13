@@ -151,9 +151,9 @@ function programOf(ws) {
 // contains a family token (`hangar-glm-switch`); only this exact absolute prefix with a hangar basename is a local
 // tool. A bare name, a relative path, another directory, or another basename judges as before.
 function isLocalHangarTool(token) {
-  if (!token.startsWith('/') || token.includes('\0')) return false;  // execve stops at NUL
-  const norm = path.normalize(token);
-  return norm.startsWith('/usr/local/sbin/') && path.basename(norm).startsWith('hangar');
+  // Literal match on the raw word: the tool sits directly in /usr/local/sbin and its basename is a plain
+  // hangar* name. No normalisation, so `..`, subdirectories, NUL, brace or glob forms never qualify.
+  return /^\/usr\/local\/sbin\/hangar[A-Za-z0-9._-]*$/.test(token);
 }
 
 /** Barred-family CLI names found in the command, looking inside `bash -c '...'` too. */

@@ -178,3 +178,10 @@ test('a NUL-embedded token that normalizes into /usr/local/sbin/hangar* is still
   const tok = '/usr/bin/kimi\0/../../../../usr/local/sbin/hangar-glm-switch';
   assert.ok(cnClis(`${tok} -p "x"`).length > 0, 'execve stops at NUL and runs kimi');
 });
+
+test('subdirectory, dot-dot and brace forms under /usr/local/sbin do not earn the local hangar allow', () => {
+  const { cnClis } = require('../hooks/cn-cli-outbound-guard.js');
+  for (const tok of ['/usr/local/sbin/sub/hangar-glm-switch', '/usr/local/sbin/sub/../hangar-glm-switch', '/usr/local/sbin/{../../bin/kimi,a/hangar-glm}']) {
+    assert.ok(cnClis(`${tok} -p "x"`).length > 0, tok);
+  }
+});

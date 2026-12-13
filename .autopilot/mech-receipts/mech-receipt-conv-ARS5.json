@@ -1,0 +1,63 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-ARS5.md@c262fe5caf54f8028441d45b345cb11ef1623a1f#conv-ARS5",
+  "plan_base_sha": "c262fe5caf54f8028441d45b345cb11ef1623a1f",
+  "trio_artifact": "trio-conv-ARS5.json",
+  "pm_ruling": "01M97DSFKPQ7W0YRQ3JW7QJXF3",
+  "note": "PM ruling 01M97DSFKPQ7W0YRQ3JW7QJXF3: one single-seat SHIP-AS-IS review (of cc2457a9fb58b2ed6f6eb18518fdb795072c898f) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "conv-ARS5",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "cc2457a9fb58b2ed6f6eb18518fdb795072c898f",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=hooks/context-budget.js (.fires recovery persistence), hooks/context-land-gate.js (locked ENOENT recovery, deferClear background window/timeout/stale-snapshot cleanup, closed-fire timeout guard, single-line fail-open spool contract), hooks/lib/deferred-clear.js and hooks/lib/seat-auto-restart.js plus their platforms/codex/plugin/hooks/lib mirrors (background timeout dispatch, ended_at stamp removal, .fires sync), and regression tests in hooks/context-land-gate.test.js and hooks/tests/context-store-auto-restart.test.sh; evidence=codex mirrors match root libs byte-for-byte (identical blob hashes 3d431263e7 and 0624dea63f), recovery reads actual hook-written .fires without inferring fires from handoffs or relaxing note-freshness/closed-fire gates, background deferral computes elapsed time from persisted backgroundSince/clearDeferLast against rc.maxS and clears stale snapshots on human-idle paths, and each behavior has a negative-control test that fails if reverted; conclusion=all ARS5 correctness, security, mirror-parity, and gate-preservation requirements are satisfied with no in-scope MUST-FIX defects remaining",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-VahIEA",
+      "error": null,
+      "usage": {
+        "total_tokens": 40793,
+        "input_tokens": 12622,
+        "output_tokens": 28171,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "0e3342d23f2728b999e75c58afc931adfb046c3ef29466ef22b37344756d0bf4",
+      "head_sha": "cc2457a9fb58b2ed6f6eb18518fdb795072c898f"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/context-budget.js",
+      "mode": "100644",
+      "before": "75b62f017f7b0b8ebdb99917da736875c2b050a1",
+      "after": "1c1e9fcb83eba0e7431a5341491be608d1b8b086"
+    },
+    {
+      "path": "hooks/context-land-gate.js",
+      "mode": "100644",
+      "before": "df185c2c12b549944ee8a34eebd9cced4b3d1476",
+      "after": "bcf65d580f55bb203045e300f87fcf6b8254c44f"
+    },
+    {
+      "path": "hooks/lib/deferred-clear.js",
+      "mode": "100644",
+      "before": "27bedb212189a2199b25b401957d841cf02b1754",
+      "after": "3d431263e761dc236de866a4cecb85f5400e165d"
+    },
+    {
+      "path": "hooks/lib/seat-auto-restart.js",
+      "mode": "100644",
+      "before": "5db42849cb2db1038bc7777c076f0f6dff2a8955",
+      "after": "0624dea63f3880773b96396b95a3de15163be3c7"
+    }
+  ]
+}

@@ -278,3 +278,38 @@ if (MUTANT) {
     assert.ok(true);
   });
 }
+test('liveFacts classifies real checkout ancestry and missing commits', () => {
+  const cp = require('node:child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'readback-live-'));
+  const git = (args) => {
+    const r = cp.spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'readback-test', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'readback-test' } });
+    return { rc: r.status, stdout: r.stdout || '' };
+  };
+  try {
+    assert.strictEqual(git(['init', '-q']).rc, 0);
+    assert.strictEqual(git(['commit', '--allow-empty', '-qm', 'one']).rc, 0);
+    const first = git(['rev-parse', 'HEAD']).stdout.trim().slice(0, 12);
+    assert.strictEqual(git(['commit', '--allow-empty', '-qm', 'two']).rc, 0);
+    const head = git(['rev-parse', 'HEAD']).stdout.trim().slice(0, 12);
+    const facts = gate.liveFacts(JSON.stringify({ waiting_on: `release:autopilot@${first}` }), 'release:autopilot@deadbeefdead release:other@deadbeef', git);
+    assert.strictEqual(facts.head, head);
+    assert.deepStrictEqual(facts.releases, [{ ref: `release:autopilot@${first}`, status: 'LIVE' }, { ref: 'release:autopilot@deadbeefdead', status: 'UNKNOWN' }]);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('validateVerdict rejects a named wait on an already live release', () => {
+  const ref = 'release:autopilot@abcdef123456';
+  const v = baseVerdict({ summary: { deliverable: 0, send_back: 0, keep_waiting: 1, named_waits: [ref] } });
+  assert.deepStrictEqual(gate.validateVerdict(v, { releases: [{ ref, status: 'LIVE' }] }), { ok: false, why: 'waits_on_live_release' });
+  assert.strictEqual(gate.validateVerdict(v, { releases: [{ ref, status: 'NOT LIVE' }] }).ok, true);
+});
+
+test('validateVerdict rejects a waiting_on release that is already live', () => {
+  const ref = 'release:autopilot@abcdef123456';
+  const v = baseVerdict({
+    criteria: [{ n: 1, text: 'c', reading: 'r', matches: false, missing_step: 'x', recommend: { action: 'keep_waiting', waiting_on: ref } }],
+    summary: { deliverable: 0, send_back: 0, keep_waiting: 1, named_waits: [] },
+  });
+  assert.deepStrictEqual(gate.validateVerdict(v, { releases: [{ ref, status: 'LIVE' }] }), { ok: false, why: 'waits_on_live_release' });
+  assert.strictEqual(gate.validateVerdict(v, { releases: [{ ref, status: 'NOT LIVE' }] }).ok, true);
+});

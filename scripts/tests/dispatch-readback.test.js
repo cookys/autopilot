@@ -296,7 +296,7 @@ test('a convergence-turn request is recorded but not executed', () => {
     assert.match(String(out.error), /convergence_turn_request_not_executed/);
     // Turn 1's command ran; the convergence turn's did not.
     const revParses = fleetCalls(fx).filter((a) => a.includes('rev-parse'));
-    assert.strictEqual(revParses.length, 1, JSON.stringify(fleetCalls(fx)));
+    assert.strictEqual(revParses.length, 2, JSON.stringify(fleetCalls(fx)));
     assert.deepStrictEqual(revParses[0].slice(-1), ['HEAD']);
   } finally {
     stub.stop();
@@ -503,4 +503,21 @@ test('every emitted document carries the full §4 shape, summary included', () =
     stub.stop();
     fs.rmSync(fx.root, { recursive: true, force: true });
   }
+});
+
+test('live facts reach the first prompt and reject the same named wait', () => {
+  const fx = makeFixture();
+  const ref = 'release:autopilot@abcdef123456';
+  fs.writeFileSync(path.join(fx.bin, 'fleet'), `#!${process.execPath}\nif (process.argv[3] === 'show') console.log(JSON.stringify({ waiting_on: '${ref}' })); else console.log('done when ${ref}');\n`, { mode: 0o755 });
+  const v = verdict({ summary: { deliverable: 0, send_back: 0, keep_waiting: 1, named_waits: [ref] } });
+  const stub = startStub(fx, [JSON.stringify(v)]);
+  try {
+    const r = runRail(fx, ['--task', TASK, '--repo-root', fx.repo, '--engine', 'qwen4-a3b'], { stubPort: stub.port });
+    assert.strictEqual(r.status, 1, r.stdout);
+    assert.strictEqual(parseOut(r).status, 'no_verdict');
+    assert.match(parseOut(r).error, /waits_on_live_release/);
+    const prompt = JSON.parse(stubRequests(fx, stub)[0].body).messages[0].content[0].text;
+    assert.match(prompt, /LIVE FACTS/);
+    assert.ok(prompt.includes(`${ref} LIVE`), prompt);
+  } finally { stub.stop(); fs.rmSync(fx.root, { recursive: true, force: true }); }
 });

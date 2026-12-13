@@ -221,7 +221,7 @@ function postMessages({ baseUrl, tokenEnv, tokenFile, model, lane, prompt, timeo
 // The judging rules live HERE (in the prompt the model reads), not only in the schema: a card that
 // already names a wait whose target has not fired is keep_waiting with the target's current state,
 // never send_back; and a non-matching criterion names the seat plus one runnable line.
-function buildPrompt({ state, task, turn, maxTurns, converge, fixedReads }) {
+function buildPrompt({ state, task, turn, maxTurns, converge, fixedReads, liveFacts }) {
   const lines = [
     'You are a READ-ONLY readback checker for ONE fleet task. You have no tools and no file access.',
     'The rail is your only pair of hands: it runs the read-only commands you ask for and feeds the',
@@ -272,6 +272,8 @@ function buildPrompt({ state, task, turn, maxTurns, converge, fixedReads }) {
     '   its event has not arrived, set recommend.action = "keep_waiting" and put the target\'s CURRENT',
     '   STATE in waiting_on. Do NOT judge it send_back: a named wait that has not fired yet is not a',
     '   defect of the work.',
+    '   If a waited-for release is LIVE, never keep waiting on that release: judge deliverable or',
+    '   send_back from done_when, or name the next event.',
     '3. When a criterion does not match, missing_step names the seat that must act plus ONE runnable',
     '   line, e.g. "PM: fleet task accept 01M9… --check".',
     '4. waiting_on is typed: task:<26 id>[@merged] | card:d-xxxxxxxx | person:<addr> msg:<id> |',
@@ -287,6 +289,9 @@ function buildPrompt({ state, task, turn, maxTurns, converge, fixedReads }) {
     '  sha256sum <repo-relative path>',
     '  readfile <repo-relative path>',
     '',
+    '--- LIVE FACTS (rail-computed) ---',
+    `HEAD: ${(liveFacts || {}).head || 'UNKNOWN'}`,
+    ...((liveFacts || {}).releases || []).map((r) => `${r.ref} ${r.status}${r.status === 'LIVE' ? ' (是 HEAD 祖先)' : r.status === 'UNKNOWN' ? ' (sha 不存在或無法判定)' : ''}`),
     '--- fixed readings (rail-run, verbatim) ---',
     fixedReads,
   );
@@ -526,6 +531,7 @@ function main(argv) {
       maxTurns: Number(arg(argv, 'max-turns') || 6),
       converge: arg(argv, 'converge') === '1',
       fixedReads: fixed,
+      liveFacts: argFile(argv, 'live-facts-file') ? JSON.parse(fs.readFileSync(argFile(argv, 'live-facts-file'), 'utf8')) : {},
     });
     fs.writeFileSync(argFile(argv, 'out'), prompt);
     return;

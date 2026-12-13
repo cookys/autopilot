@@ -270,7 +270,17 @@ while IFS= read -r argv_json; do
   node "$LOOP_JS" record-run --state-file "$STATE_FILE" --argv-json "$argv_json" --rc "$rc" \
     --tail-file <(printf '%s\n' "$out") >/dev/null 2>&1 || true
   printf '%s\n' "$out" >> "$fixed_reads_file"
+  if [ "${argv[2]}" = show ]; then printf '%s\n' "$out" > "$SCRATCH/task-reading"; else printf '%s\n' "$out" > "$SCRATCH/done-reading"; fi
 done <<< "$shapes_json"
+
+live_facts_file="$SCRATCH/live-facts.json"
+node -e '
+  const fs = require("fs"), cp = require("child_process"), gate = require(process.argv[1]);
+  const read = p => { try { return fs.readFileSync(p, "utf8"); } catch { return ""; } };
+  const git = args => { const r = cp.spawnSync("git", ["-C", process.argv[2], ...args], { encoding: "utf8", timeout: 30000 }); return { rc: r.status, stdout: r.stdout || "" }; };
+  fs.writeFileSync(process.argv[5], JSON.stringify(gate.liveFacts(read(process.argv[3]), read(process.argv[4]), git)));
+' "$GATE_JS" "$REPO_ROOT" "$SCRATCH/task-reading" "$SCRATCH/done-reading" "$live_facts_file" \
+  || emit_result no_verdict 1 "live_facts_failed"
 
 # ---- the turn loop --------------------------------------------------------------------------------
 TURN=0
@@ -285,7 +295,7 @@ while :; do
   prompt_file="$SCRATCH/prompt-$TURN.txt"
   node "$LOOP_JS" prompt --state-file "$STATE_FILE" --task "$TASK_ID" --turn "$TURN" \
     --max-turns "$MAX_TURNS" --converge "$converge" --fixed-reads-file "$fixed_reads_file" \
-    --out "$prompt_file" >/dev/null 2>&1 \
+    --live-facts-file "$live_facts_file" --out "$prompt_file" >/dev/null 2>&1 \
     || emit_result no_verdict 1 "prompt_build_failed: turn ${TURN}"
 
   reply_file="$SCRATCH/reply-$TURN.txt"
@@ -358,8 +368,8 @@ checked="$(node -e '
   const g = require(process.argv[1]);
   let obj = null;
   try { obj = JSON.parse(require("fs").readFileSync(process.argv[2], "utf8")); } catch {}
-  process.stdout.write(JSON.stringify(obj ? g.validateVerdict(obj) : { ok: false, why: "not_an_object" }));
-' "$GATE_JS" "$verdict_file" 2>/dev/null)" || checked=""
+  process.stdout.write(JSON.stringify(obj ? g.validateVerdict(obj, JSON.parse(require("fs").readFileSync(process.argv[3], "utf8"))) : { ok: false, why: "not_an_object" }));
+' "$GATE_JS" "$verdict_file" "$live_facts_file" 2>/dev/null)" || checked=""
 if [ "$(printf '%s' "$checked" | sed -n 's/.*"ok":\(true\|false\).*/\1/p')" != "true" ]; then
   emit_result no_verdict 1 \
     "invalid_verdict: $(printf '%s' "$checked" | sed -n 's/.*"why":"\([^"]*\)".*/\1/p'); the readings gathered so far are kept"

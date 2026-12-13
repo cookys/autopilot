@@ -208,12 +208,17 @@ function digestResume(out, { maxChars = 800 } = {}) {
     const byKey = new Map();
     for (const { header, lines } of sections) {
       const rows = lines.filter((l) => l.trim());
-      if (!rows.length) continue;
+      // IN_FLIGHT and unanswered headers carry their IDs on the header line: that header is the block,
+      // kept whole even when the cap cuts every card.
+      if (!rows.length) {
+        if (/^IN_FLIGHT(?:\s|$)|UNANSWERED|UNSEEN|未回/.test(header)) byKey.set(`\0${byKey.size}`, { head: header, rows: [] });
+        continue;
+      }
       const key = header.split(/\s+/)[0];
-      if (!byKey.has(key)) byKey.set(key, []);
-      byKey.get(key).push(...rows);
+      if (!byKey.has(key)) byKey.set(key, { head: null, rows: [] });
+      byKey.get(key).rows.push(...rows);
     }
-    const blocks = [...byKey].map(([key, rows]) => ({ head: `${key} ${rows.length} 張`, cards: rows.slice(0, 5) }));
+    const blocks = [...byKey].map(([key, { head, rows }]) => ({ head: head || `${key} ${rows.length} 張`, cards: rows.slice(0, 5) }));
     const pack = (clip) => blocks.map((b) => [b.head, ...b.cards.map((c) => (clip && c.length > clip ? c.slice(0, clip) : c))].join('\n')).join('\n');
     let text = pack(0);
     if ((`${text}\n${instruction}`).length <= maxChars) return text;

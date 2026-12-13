@@ -24,6 +24,8 @@ const fleetOut = [
 }
 // Over the cap (many populated sections): the summary counts merged cards and skips empty ones.
 const many = [
+  ...Array.from({ length: 10 }, () => 'COUNTS fyi=0'),
+  'IN_FLIGHT 01M9CCCCCCCCCCCCCCCCCCCCCC',
   'RESOURCES', row('a', 5), 'RESOURCES', row('b', 5),
   ...Array.from({ length: 30 }, (_, i) => [`SEC_${String.fromCharCode(65 + (i % 26))}${i >= 26 ? "_X" : ""}`, row('card', 10)]).flat(),
   ...Array.from({ length: 10 }, () => 'COUNTS fyi=0'),
@@ -33,4 +35,5 @@ assert(/ 1 張/.test(over), `summary path taken:\n${over}`);
 assert(!/ 0 張/.test(over), `summary drops empty sections:\n${over}`);
 assert.strictEqual((over.match(/^RESOURCES /gm) || []).length, 1, `same-name sections merge:\n${over}`);
 assert(/^RESOURCES 2 張/m.test(over), `merged count:\n${over}`);
+assert(/01M9CCCCCCCCCCCCCCCCCCCCCC/.test(over), `header-only IN_FLIGHT keeps its ID over the cap:\n${over}`);
 console.log('PASS: pm-resume-digest-empty.test.js');

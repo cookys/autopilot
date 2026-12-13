@@ -138,10 +138,10 @@ test('pass: code review_kind stays at the code cap when a plan cap is higher', (
   assert.strictEqual(r.code, 0, JSON.stringify(r));
 });
 
-test('block: plan review_kind generation past the plan cap', () => {
+test('block: plan review_kind below the plan cap', () => {
   const rr = require('./repair-recheck');
   const planCap = rr.generationCapFor(2, 'plan');
-  const r = adjudicatedGate({ review_kind: 'plan', generation: planCap + 1, generation_cap: planCap });
+  const r = adjudicatedGate({ review_kind: 'plan', generation: planCap - 1, generation_cap: planCap });
   assert.strictEqual(r.code, 1);
   assert.strictEqual(r.out.reason, 'pm_adjudication_generation_not_at_cap');
 });
@@ -164,9 +164,17 @@ test('block: version 2 pm_adjudicated at generation 2 without a re-derived hando
   assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'pm_adjudication_convergence_mismatch');
 });
 
-test('block: generation past the cap', () => {
-  const r2 = adjudicatedGate({ generation: lib.GENERATION_CAP + 1, convergence: divergingBlock({ generation: lib.GENERATION_CAP + 1, open_history: [1, 1] }) });
-  assert.strictEqual(r2.code, 1); assert.strictEqual(r2.out.reason, 'pm_adjudication_generation_not_at_cap');
+test('pass: a code loop past the cap is adjudicated with its real generation (rounds before M1b)', () => {
+  const rr = require('./repair-recheck');
+  const cap = rr.generationCapFor(2, 'code');
+  const r = adjudicatedGate({ generation: 5, generation_cap: cap });
+  assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'plan_receipt_ok');
+});
+
+test('block: a first-generation pm_adjudicated receipt stays below the cap', () => {
+  const rr = require('./repair-recheck');
+  const r = adjudicatedGate({ generation: 1, generation_cap: rr.generationCapFor(2, 'code') });
+  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'pm_adjudication_generation_not_at_cap');
 });
 
 function divergingBlock(over = {}) {
@@ -199,10 +207,11 @@ test('pass: version 2 early handoff accepted when the re-derived outcome is dive
   assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'plan_receipt_ok');
 });
 
-test('block: version 2 code early handoff at g3 is past the code cap (M1b)', () => {
-  // no repair round is dispatched past generation 2, so a g3 code adjudication is refused outright.
+test('block: version 2 code adjudication past the cap is still held to its re-derived convergence block', () => {
+  // A g3 receipt is at-or-past the code cap now (PM ruling 01M9R13PXH), but a convergence block that
+  // does not re-derive still blocks it.
   const r = adjudicatedGate({ generation: 3, convergence: divergingBlock() });
-  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'pm_adjudication_generation_not_at_cap');
+  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'pm_adjudication_convergence_mismatch');
 });
 
 test('block: version 2 self-declared caller_generation_cap at generation 2 is not an early handoff', () => {

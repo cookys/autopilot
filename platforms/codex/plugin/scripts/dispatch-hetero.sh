@@ -11477,6 +11477,11 @@ dispatch_detached_run() {
     # lease progress (lib/agent-event-emit.sh): the detached child runs the worker, so it needs the emitter state
     declare -p _AEE_SEQ _AEE_RUN_ID _AEE_TASK_ID _AEE_FLEET_TASK_ID _AEE_STAGE _AEE_RUNNER _AEE_SEAT 2>/dev/null || true
     declare -p FLEET_READONLY FLEET_BROKER_PID FLEET_BROKER_DIR SANDBOX SANDBOX_ARGV SANDBOX_TMP SANDBOX_TMP_PATH SANDBOX_WT_PATH SANDBOX_DENIED SANDBOX_BLOCKED SANDBOX_BLOCKED_SAMPLES SANDBOX_FAIL WORKTREE_PARENT FELL_BACK_JSON FELL_BACK_LOGGED LOCAL_RUNNER CCSHIM_TOKENLESS CCSHIM_CONFIG_TMP GATEWAY_TOKEN_SOURCE 2>/dev/null || true
+    # --runner local lane identity: the parent computes LOCAL_LANE/LOCAL_LANE_GATEWAY in
+    # apply_runner_local and the lane-gateway step; the detached child's cc-shim arm reads
+    # LOCAL_LANE unguarded (x-lane header) under set -u, so a missing value kills the child
+    # before the worker starts (fleet 01M9P56FG0XV72KH8MPW7R43WS).
+    declare -p LOCAL_LANE LOCAL_LANE_GATEWAY 2>/dev/null || true
     declare -p ROLE_KIT_DIR ROLE_KIT_ACTIVE ROLE_KIT_TOOLS ROLE_KIT_EXTRA ROLE_KIT_ARGV ROLE_KIT_JSON 2>/dev/null || true
     declare -p ENGINE_CAPABILITY_DIR 2>/dev/null || true
     declare -p CAPABILITY_WRITE_GUARD CAPABILITY_WRITE_SUPPRESSED _CAPABILITY_WRITE_NOTE_DONE 2>/dev/null || true
@@ -11492,6 +11497,10 @@ dispatch_detached_run() {
     # token_seat_guard (lib/token-seat.sh) is called inside run_agent's claude branches; without it the
     # detached child dies with "command not found" before the claude worker starts.
     declare -f token_seat_guard _reap_ccshim_env_dir 2>/dev/null || true
+    # Same class for the local/cc-shim child (fleet 01M9P56FG0XV72KH8MPW7R43WS): the worker spawn,
+    # the end-sweep integration ref, the no-op classifier and the strict-contract JSON reader are all
+    # called from inside the detached child; a missing name degrades them to "command not found".
+    declare -f note_first_gateway_request _end_sweep_integration_ref _no_op_kind extract_file_json_value _job_control_on _job_control_off 2>/dev/null || true
     # detached_main releases the local lease and runs the fixture-literal advisory; both must cross the setsid boundary.
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f dispatch_lane_json dispatch_fleet_task_json dispatch_pool_json dispatch_brief_header_json dispatch_size_value dispatch_size_json dispatch_attr_fields 2>/dev/null || true

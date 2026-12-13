@@ -73,3 +73,4 @@ evals/skill-onoff/results/qs*.cells/
 # forces the fallback and the run dies mid-test on timeout).
 .affected-suites-scratch-*/
 .affected-fast-scratch-*/
+.release-handin-scratch-*/

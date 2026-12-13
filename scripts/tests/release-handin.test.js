@@ -18,7 +18,13 @@ require('../lib/test-git-env'); // drop ambient GIT_DIR & co so fixture git cann
 //   (5) NEGATIVE CONTROL: with the ancestry leg stubbed to always answer "live" (a mutant copy of
 //       the script whose `ancestry` returns 'live' unconditionally), case (2)'s ticket becomes a
 //       candidate and gets written. Proves case (2) is decided by the live ref and not by the
-//       fixture happening to lack the commit.
+//       fixture happening to lack the commit. The unmutated script is shown skipping the same
+//       ticket as not_live on the SAME fixture first, so the control cannot be vacuous.
+//   (7) MULTI-REPO: the ticket's merge commit is live in the SECOND --repo while the first holds
+//       only a not_live merge for the same id. The candidate must name the repo holding the live
+//       merge — readback and the pin must not run against the wrong repo's sha.
+//   (8) --no-readback --apply: with the readback off the pin is still written (one comment leading
+//       with `Pinned:`), the row counts as applied, and --apply exits 0 — no mode left broken.
 // Sandbox HOME and GIT_CONFIG_GLOBAL point at the temp dir; the fake fleet records every argv.
 const test = require('node:test');
 const assert = require('node:assert');
@@ -26,6 +32,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { ancestry: modAncestry } = require('../release-handin.js');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const SCRIPT = path.join(ROOT, 'scripts', 'release-handin.js');
@@ -38,9 +45,30 @@ const TASK_CLEARED = '01M9K9EM79K96S5PTNVZQ6WQEE'; // wait satisfied and CLEARED
 const TASK_CLEARED_NO_REF = '01M9K9EM79K96S5PTNVZQ6WQEF'; // cleared ball, no release sha anywhere
 const SEAT = 'tw/courier/member';
 
+// The suite builds every fixture under os.tmpdir(). On a host whose /tmp is read-only (the dispatch
+// verification command runs `env -u TMPDIR node --test ...`), os.tmpdir() resolves to /tmp and every
+// mkdtemp dies with EROFS. When os.tmpdir() is not writable, repoint TMPDIR at lib/big-tmp.js's root
+// ($AUTOPILOT_BIG_TMP, else /fast/<user>/autopilot-tmp); when even that resolves to the unwritable
+// os.tmpdir() (a host where the whole fast tree is read-only), fall back to a scratch dir under the
+// worktree, removed at exit. On a writable host this whole block is a no-op. (Same block as
+// affected-suites.test.js.)
+{
+  let writable = false;
+  try { fs.accessSync(os.tmpdir(), fs.constants.W_OK); writable = true; } catch { /* EROFS/EACCES */ }
+  if (!writable) {
+    const { bigTmpRoot } = require('../lib/big-tmp.js');
+    let root = bigTmpRoot();
+    if (root === os.tmpdir()) { // big-tmp fell through to the unwritable os.tmpdir()
+      root = fs.mkdtempSync(path.join(__dirname, '..', '.release-handin-scratch-'));
+      process.on('exit', () => { try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* best effort */ } });
+    }
+    process.env.TMPDIR = root;
+  }
+}
+
 function tempDir() {
-  // os.tmpdir() ignores TMPDIR, and this sandbox mounts /tmp read-only, so the fixture root
-  // follows TMPDIR the way every other rail in this repo does (lib/runtime-paths.js).
+  // tempDir() follows TMPDIR the way every other rail in this repo does (lib/runtime-paths.js); the
+  // block above guarantees TMPDIR names a writable root even when os.tmpdir() does not.
   const base = String(process.env.TMPDIR || os.tmpdir());
   return fs.mkdtempSync(path.join(base, 'release-handin-'));
 }
@@ -58,25 +86,33 @@ function testEnv(dir) {
 }
 
 const GIT_ID = ['git', '-c', 'user.name=t', '-c', 'user.email=t@t'];
+// Commit shas are only stable across runs when the dates are pinned too: two fixture repos built
+// in the same second can otherwise collide on identical (tree, message, parent, author) tuples and
+// produce the SAME sha, which silently breaks any test that compares shas between repos.
+const GIT_DATE = '2026-12-14T00:00:00+00:00';
+const GIT_DATE_ENV = { GIT_AUTHOR_DATE: GIT_DATE, GIT_COMMITTER_DATE: GIT_DATE };
 
 function git(args, cwd, env) {
   const result = spawnSync(GIT_ID[0], [...GIT_ID.slice(1), ...args], {
-    cwd, encoding: 'utf8', env, timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'],
+    cwd, encoding: 'utf8', env: { ...env, ...GIT_DATE_ENV }, timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'],
   });
   assert.strictEqual(result.status, 0, `git ${args.join(' ')} failed: ${result.stderr}`);
   return result.stdout.trim();
 }
 
 // One commit on develop whose merge message carries `Fleet-Task: <taskId>`, exactly the evidence
-// release-wait-backfill.js and ticket-reconcile.js look for.
-function mergeTicket(repo, env, taskId) {
-  git(['checkout', '-q', '-b', `feat/${taskId.slice(-4)}`], repo, env);
-  const f = path.join(repo, `${taskId.slice(-4)}.txt`);
+// release-wait-backfill.js and ticket-reconcile.js look for. `fileTag`/`branchTag` keep two
+// fixtures that merge the SAME id distinct: identical (tree, message, parent, author, date)
+// tuples hash to the SAME sha, which would silently break any test comparing shas between repos.
+function mergeTicket(repo, env, taskId, { fileTag = '', branchTag = '' } = {}) {
+  const branch = `feat/${taskId.slice(-4)}${branchTag}`;
+  git(['checkout', '-q', '-b', branch], repo, env);
+  const f = path.join(repo, `${taskId.slice(-4)}${fileTag}.txt`);
   fs.writeFileSync(f, `${taskId}\n`);
   git(['add', f], repo, env);
   git(['commit', '-qm', `work\n\nFleet-Task: ${taskId}\n`], repo, env);
   git(['checkout', '-q', 'develop'], repo, env);
-  git(['merge', '--no-ff', '-qm', `Merge ${taskId.slice(-4)}\n\nFleet-Task: ${taskId}\n`, `feat/${taskId.slice(-4)}`], repo, env);
+  git(['merge', '--no-ff', '-qm', `Merge ${taskId.slice(-4)}\n\nFleet-Task: ${taskId}\n`, branch], repo, env);
   return git(['rev-parse', 'HEAD'], repo, env);
 }
 
@@ -206,16 +242,20 @@ function logLines(file) {
 // One fixture: repo + fleet + readback stub. The repo is built FIRST so the wait can name a real
 // commit sha (the typed-wait grammar only accepts hex), and FLEET_BIN points every child at the
 // fake fleet — the script reads the binary through lib/fleet-read.js, never from argv.
-function setup(liveTasks) {
+function setup(liveTasks, { pending = false } = {}) {
   const dir = tempDir();
   const env = testEnv(dir);
   const repo = fakeRepo(dir, env, liveTasks);
-  const releaseSha = git(['rev-parse', 'HEAD~1'], repo, env); // a real, reachable commit
-  const fixtureFile = fixture(dir, releaseSha);
+  // With `pending`, TASK_PENDING's merge lands AFTER the post-release commit and liveSha is taken
+  // BEFORE that merge (test (2)/(5) shape): the pending merge is then strictly NOT an ancestor of
+  // liveSha by construction, not by accident of parent order.
+  const liveSha = pending ? git(['rev-parse', 'HEAD'], repo, env) : git(['rev-parse', 'HEAD~1'], repo, env);
+  if (pending) mergeTicket(repo, env, TASK_PENDING);
+  const fixtureFile = fixture(dir, liveSha);
   const tasksFile = path.join(dir, 'writes.log');
   const fleet = fakeFleet(dir, fixtureFile, tasksFile);
   const stub = readbackStub(dir, TASK_LIVE_A);
-  return { dir, env: { ...env, FLEET_BIN: fleet.bin }, fixtureFile, tasksFile, fleet, repo, stub, releaseSha };
+  return { dir, env: { ...env, FLEET_BIN: fleet.bin }, fixtureFile, tasksFile, fleet, repo, stub, releaseSha: liveSha };
 }
 
 const BASE_ARGS = ['--seat', SEAT, '--live-ref', 'HEAD', '--host', 'test-host'];
@@ -366,18 +406,38 @@ test('(6) a satisfied-and-cleared release wait is a candidate, not "no release w
 });
 
 test('(5) NEGATIVE CONTROL: an ancestry stub that always says "live" hands in the not-live ticket', (t) => {
-  const fx = setup([TASK_LIVE_A, TASK_LIVE_B, TASK_LIVE_C, TASK_PENDING]);
+  // Same fixture shape as case (2): the pending ticket merges AFTER liveSha is taken, so its
+  // merge commit is strictly NOT an ancestor of --live-ref by construction (agy review
+  // 2026-12-14: the old fixture took liveSha = HEAD~1 AFTER the pending merge, which git
+  // resolves through the merge's first parent — the liveSha assertion and the "not live" verdict
+  // both rested on parent order, and the unmutated script was never shown to block the ticket).
+  const fx = setup([TASK_LIVE_A, TASK_LIVE_B, TASK_LIVE_C], { pending: true });
   t.after(() => fs.rmSync(fx.dir, { recursive: true, force: true }));
-  // Every ticket merges BEFORE the post-release commit, so each merge IS an ancestor of HEAD. The
-  // pending one's "not live" comes from --live-ref stopping one release short, taken here before
-  // that commit — the mutant then has to be fooled into calling it live.
-  const liveSha = git(['rev-parse', 'HEAD~1'], fx.repo, fx.env);
+  const liveSha = fx.releaseSha;
+  const pendingSha = git(['rev-parse', 'HEAD'], fx.repo, fx.env);
+  // The fixture must be REAL for this control: the pending ticket's merge commit is NOT an
+  // ancestor of liveSha, and the shipped script must skip it as not_live — on THIS fixture,
+  // before the mutant runs. Without these two legs the mutant below proves nothing about the
+  // ancestry check (a vacuous negative control).
+  const isAncestor = spawnSync('git', ['-C', fx.repo, 'merge-base', '--is-ancestor', pendingSha, liveSha],
+    { encoding: 'utf8', env: fx.env, timeout: 30000 });
+  assert.strictEqual(isAncestor.status, 1,
+    `fixture broken: the pending merge must not be an ancestor of liveSha (rc=${isAncestor.status})`);
+
+  const args = ['--seat', SEAT, '--live-ref', liveSha, '--host', 'test-host', '--repo', fx.repo,
+    '--readback', `${process.execPath} ${fx.stub}`, '--task', TASK_PENDING, '--apply'];
+  const clean = runScript([...args, '--json'], fx.env); // the UNMUTATED script, same fixture
+  assert.strictEqual(clean.status, 0, clean.stderr);
+  const cleanDoc = JSON.parse(clean.stdout);
+  assert.strictEqual(cleanDoc.rows[0].action, 'skip', `unmutated script must skip the not-live ticket: ${clean.stdout}`);
+  assert.strictEqual(cleanDoc.rows[0].reason, 'not_live', JSON.stringify(cleanDoc.rows));
+  assert.deepStrictEqual(logLines(fx.tasksFile), [], 'the unmutated pass must write nothing');
 
   // The mutant: the same script with the ancestry leg forced to 'live'. A host that cannot tell
-  // "not rolled out yet" from "rolled out" must write the pending ticket — which is what case (2)
-  // proves the shipped script does NOT do. It is written into the plugin mirror's scripts dir, the
-  // one shipped copy of this script whose ./lib requires resolve from a directory that is not
-  // scripts/ itself; the copy is deleted in t.after, before any gate can see it.
+  // "not rolled out yet" from "rolled out" must write the pending ticket — which is what the
+  // legs above prove the shipped script does NOT do. It is written into the plugin mirror's
+  // scripts dir, the one shipped copy of this script whose ./lib requires resolve from a directory
+  // that is not scripts/ itself; the copy is deleted in t.after, before any gate can see it.
   const mirrorDir = path.join(ROOT, 'platforms', 'codex', 'plugin', 'scripts');
   const mutant = path.join(mirrorDir, `release-handin-mutant-${process.pid}.js`);
   const src = fs.readFileSync(SCRIPT, 'utf8')
@@ -386,17 +446,108 @@ test('(5) NEGATIVE CONTROL: an ancestry stub that always says "live" hands in th
   fs.writeFileSync(mutant, src);
   t.after(() => fs.rmSync(mutant, { force: true }));
 
-  const args = ['--seat', SEAT, '--live-ref', liveSha, '--host', 'test-host', '--repo', fx.repo,
-    '--readback', `${process.execPath} ${fx.stub}`, '--task', TASK_PENDING, '--apply'];
   const out = runScript([...args, '--json'], fx.env, mutant);
   assert.strictEqual(out.status, 0, out.stderr);
   const listed = JSON.parse(out.stdout);
-  const pendingSha = listed.rows[0].merge;
   assert.strictEqual(listed.rows[0].action, 'candidate', `mutant must treat the pending ticket as live: ${out.stdout}`);
   const writes = logLines(fx.tasksFile);
   assert.ok(writes.some((w) => w[2] === TASK_PENDING && w[1] === 'comment' && /^Pinned: /.test(w[3])),
     `the mutant must have written the not-live ticket: ${JSON.stringify(writes)}`);
   assert.ok(pendingSha.length >= 40);
+});
+
+// The ticket's merge lives in ONE of several --repos. The first repo asked may hold a merge for
+// the same Fleet-Task id that is NOT live in that repo (a repo whose develop carries the merge
+// but whose pinned rollout sha sits on a different line of history): the candidate must be
+// decided by, and read back and pinned against, the repo holding the LIVE merge — not latched
+// onto the first repo that merely HAS a merge.
+test('(7) multi-repo: the candidate names the repo holding the live merge, not the first one asked', (t) => {
+  const fx = setup([TASK_LIVE_A]);
+  t.after(() => fs.rmSync(fx.dir, { recursive: true, force: true }));
+  // aSha: fx.repo's merge for the id (setup([TASK_LIVE_A]) ends with one post-release commit on
+  // top, so the merge is HEAD~1); liveSha is the pinned rollout sha, the commit right after it.
+  const aSha = git(['rev-parse', 'HEAD~1'], fx.repo, fx.env);
+  const liveSha = git(['rev-parse', 'HEAD'], fx.repo, fx.env);
+  // repoB: its own history, ALSO merged TASK_LIVE_A. The file/branch tags keep its merge sha
+  // distinct from fx.repo's even though the dates are pinned (identical tuples hash identically).
+  const repoB = path.join(fx.dir, 'repo-b');
+  fs.mkdirSync(repoB);
+  git(['init', '-q', '-b', 'develop', repoB], repoB, fx.env);
+  fs.writeFileSync(path.join(repoB, 'base.txt'), 'base\n');
+  git(['add', 'base.txt'], repoB, fx.env);
+  git(['commit', '-qm', 'base'], repoB, fx.env);
+  mergeTicket(repoB, fx.env, TASK_LIVE_A, { fileTag: '-b', branchTag: '-b' }); // same Fleet-Task id, unrelated history
+  const bMergeSha = git(['rev-parse', 'HEAD'], repoB, fx.env); // repoB's merge for the id
+  assert.notStrictEqual(aSha, bMergeSha, 'the two repos must hold DIFFERENT merge commits for the id');
+  // liveSha (fx.repo's pinned sha) does not resolve in repoB at all (unrelated history): the
+  // first repo asked holds a merge for the id whose ancestry is UNKNOWN, while the second
+  // repo's merge is LIVE at liveSha. Asking repoB first must not latch.
+  assert.strictEqual(modAncestry(repoB, bMergeSha, liveSha), 'unknown',
+    'fixture: liveSha must not resolve in repoB (unknown, not silently not_live)');
+  assert.strictEqual(modAncestry(fx.repo, aSha, liveSha), 'live',
+    'fixture: fx.repo merge must be live at the pinned sha');
+
+  const args = [...BASE_ARGS, '--live-ref', liveSha, '--repo', repoB, '--repo', fx.repo,
+    '--task', TASK_LIVE_A, '--readback', `${process.execPath} ${fx.stub}`];
+  const listed = runScript([...args, '--json'], fx.env);
+  assert.strictEqual(listed.status, 0, listed.stderr);
+  const doc = JSON.parse(listed.stdout);
+  const row = doc.rows.find((r) => r.task_id === TASK_LIVE_A);
+  // The pre-fix classify() latched `merge` onto the FIRST repo carrying a merge for the id
+  // (repoB here) and, when a later repo held the live one, broke out with mergeState 'live' but
+  // never re-pointed merge — so readback ran in the wrong repo and `Pinned:` recorded the
+  // non-live repo's sha.
+  assert.strictEqual(row.action, 'candidate', JSON.stringify(doc.rows));
+  assert.strictEqual(path.resolve(row.repo), path.resolve(fx.repo),
+    `the row must name the repo holding the live merge, got ${row.repo}`);
+  assert.strictEqual(row.merge, aSha, `the row must carry the live merge sha, got ${row.merge}`);
+
+  const applied = runScript([...args, '--apply', '--json'], fx.env);
+  assert.strictEqual(applied.status, 0, applied.stderr);
+  const writes = logLines(fx.tasksFile);
+  // TASK_LIVE_A is the stub's all-met ticket, so its pin rides inside the hand-in text; any
+  // other write on it (a gap comment) would be a second pin — the readback ran in the wrong repo.
+  const onA = writes.filter((w) => w[2] === TASK_LIVE_A);
+  assert.strictEqual(onA.length, 1, `exactly one write on the ticket, in the live repo: ${JSON.stringify(onA)}`);
+  assert.strictEqual(onA[0][1], 'result', `the all-met ticket must be handed in, not commented: ${JSON.stringify(onA[0])}`);
+  assert.strictEqual(onA[0][3], 'done');
+  const text = String(onA[0][4] ?? ''); // argv: [fleet, task, result, <id>, done, <text>]
+  assert.ok(text.includes(`Pinned: test-host ${aSha.slice(0, 16)}`),
+    `the pin must carry the live repo's sha16: ${text}`);
+  assert.ok(!text.includes(bMergeSha.slice(0, 16)),
+    `the pin must not carry the non-live repo's sha16: ${text}`);
+});
+
+// --no-readback is a real mode: with the rail off, --apply still writes the pin on each candidate
+// and counts the row as applied (exit 0). The pre-fix applyRow() returned at `rb.skipped` with
+// applied=false, so every candidate landed in summary.apply_failed and --apply always exited 1 —
+// --no-readback had no working mode at all.
+test('(8) --no-readback --apply writes the pin, counts applied, exits 0', (t) => {
+  const fx = setup([TASK_LIVE_A, TASK_LIVE_B]);
+  t.after(() => fs.rmSync(fx.dir, { recursive: true, force: true }));
+  const args = [...BASE_ARGS, '--repo', fx.repo, '--no-readback', '--task', TASK_LIVE_A,
+    '--task', TASK_LIVE_B];
+
+  const dry = runScript([...args, '--json'], fx.env);
+  assert.strictEqual(dry.status, 0, dry.stderr);
+  assert.strictEqual(JSON.parse(dry.stdout).summary.candidates, 2);
+
+  const applied = runScript([...args, '--apply', '--json'], fx.env);
+  assert.strictEqual(applied.status, 0, `--no-readback --apply must exit 0: ${applied.stderr}`);
+  const doc = JSON.parse(applied.stdout);
+  assert.strictEqual(doc.summary.apply_failed, 0, JSON.stringify(doc.rows));
+  assert.strictEqual(doc.summary.applied, 2, JSON.stringify(doc.rows));
+  const writes = logLines(fx.tasksFile);
+  // One pin comment per candidate, leading with the pin line, naming that the readback was off.
+  for (const id of [TASK_LIVE_A, TASK_LIVE_B]) {
+    const notes = writes.filter((w) => w[1] === 'comment' && w[2] === id);
+    assert.strictEqual(notes.length, 1, `expected exactly one note on ${id}: ${JSON.stringify(writes)}`);
+    assert.match(notes[0][3], /^Pinned: test-host [0-9a-f]{16}\n/, `the note must lead with the pin: ${notes[0][3]}`);
+  }
+  // A second --apply pass skips both: the pin is already on the cards.
+  const second = runScript([...args, '--apply', '--json'], fx.env);
+  assert.strictEqual(second.status, 0, second.stderr);
+  assert.strictEqual(JSON.parse(second.stdout).summary.candidates, 0, JSON.stringify(doc.rows));
 });
 
 test('unit: the release wait grammar and the pin line shape match finish-triage.js', () => {

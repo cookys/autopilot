@@ -45,7 +45,8 @@
  *      carries `Fleet-Task: <id>` (the same commit the wait names, re-derived from git, never read
  *      out of the ticket text).
  *   2. the readback rail: `bash scripts/dispatch-readback.sh --task <id> --repo-root <repo>`
- *      (--no-readback skips the call; --readback <cmd> replaces it for a test stub — an argv array
+ *      (--no-readback skips the call and the row still counts as applied once the pin comment
+ *      below is written; --readback <cmd> replaces it for a test stub — an argv array
  *      is never built from ticket text).
  *   3. verdict all_met -> hand the ticket in: `fleet task result <id> done <readback handin text>`;
  *      anything else (no verdict, not all met, the rail could not run) -> one
@@ -262,15 +263,20 @@ function classify(tasks, opts) {
     // sha is never read as satisfied by a DIFFERENT commit that happens to carry the same Fleet-Task.
     let merge = null;
     let mergeState = 'unknown';
+    let liveMerge = null; // the merge whose repo's live ref actually contains it
     for (const repo of opts.repos) {
       const sha = findMerge(repo, taskId, opts.integrationRef);
       if (!sha) continue;
-      if (!merge) merge = { sha, repo };
       const v = ancestry(repo, sha, opts.liveRef);
       if (v === 'live') {
+        // Only a merge that is live IN ITS OWN repo may decide the ticket: a first repo holding a
+        // not_live or unknown merge for the same id must not leave readback and `Pinned:` running
+        // against the wrong repo's sha when a later --repo holds the live one.
+        liveMerge = { sha, repo };
         mergeState = 'live';
         break;
       }
+      if (!merge) merge = { sha, repo }; // non-live evidence for the skip reason
       if (v === 'not_live' && mergeState !== 'not_live') mergeState = 'not_live';
     }
     if (mergeState !== 'live') {
@@ -279,6 +285,7 @@ function classify(tasks, opts) {
       rows.push(row);
       continue;
     }
+    merge = liveMerge;
     // The release the ticket waited on. A cleared wait has no sha left anywhere in the ticket, so
     // the component alone is reported and the merge commit git re-derived is what carries the sha.
     row.release = refs[0] || (cleared ? `${String(task.ball_reason).trim()}@${merge.sha.slice(0, 10)}` : null);
@@ -410,10 +417,12 @@ function handinText(result) {
 // single note, so a card never carries a pin with no verdict next to it and a second pass has
 // exactly one thing to look for.
 //   all_met  -> `Pinned: <host> <sha16>` + the hand-in text (fleet task result <id> done …)
-//   otherwise-> `Pinned: <host> <sha16>` + one line naming what is still missing
+//   otherwise-> `Pinned: <host> <sha16>` + one line naming what is still missing (or that the
+//               readback was switched off with --no-readback)
 function handinNote(host, sha16, result, error) {
   const head = `Pinned: ${host} ${sha16}`;
   if (error) return `${head}\n[release-handin] 讀回跑不出來（${error}）。缺項：${missingItems(null).join('；')}`;
+  if (!result) return `${head}\n[release-handin] 讀回已關閉（--no-readback），未跑讀回；pin 已寫，讀回待補。`;
   const status = (result && result.status) || 'unknown';
   const missing = missingItems(result);
   return `${head}\n[release-handin] 讀回 status=${status}，未全數符合。缺項：${missing.join('；') || '無逐項讀數'}`;
@@ -432,7 +441,17 @@ function applyRow(fleetBin, row, opts) {
     return row;
   }
   if (rb.skipped) {
+    // --no-readback is a real mode, not a failure: the pin still lands on the SAME ticket (the
+    // readback verdict is what a later pass supplies), and the row counts as applied. Returning
+    // here with applied=false used to put every candidate in summary.apply_failed and exit 1, so
+    // --no-readback --apply had no working mode at all.
+    const note = comment(fleetBin, row.task_id, handinNote(host, sha16, null));
+    if (!note.ok) {
+      row.error = `missing_note_failed: ${note.error}`;
+      return row;
+    }
     row.handin = 'skipped_no_readback';
+    row.applied = true;
     return row;
   }
   const result = rb.result;

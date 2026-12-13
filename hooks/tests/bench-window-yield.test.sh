@@ -97,6 +97,14 @@ timeout 30 bash "$SCRIPT" --runner auto --model gpt-6.3-astra --no-verify-tip --
 assert_not_contains "$(cat "$LOG")" "lock list" "auto + cloud model never queries the lock"
 
 # --- acceptance: a full codex dispatch runs while the lock is ACTIVE; its fleet events still go out ---
+# Two environment pins, both host-dependent since the test was written:
+# 1. AUTOPILOT_NONCLAUDE_HOME_DENY=0 — the Claude-home deny sandbox (489214c616, probe added by
+#    3aad898199) fails closed before any worktree when bwrap cannot start (unprivileged user
+#    namespaces blocked). This suite asserts the bench window, not the deny sandbox; same
+#    override other dispatch suites use.
+# 2. A PATH stub for codex — the worker env allowlist (2ae7b161ff) spawns every runner under
+#    `env -i`, so a caller-exported --codex-bin path variable never reaches the stub. The stub
+#    records its own argv instead.
 GIT="git -c user.email=t@t -c user.name=t -c init.defaultBranch=develop -c commit.gpgsign=false"
 SBX="$TEST_TMP/repo"; mkdir -p "$SBX"; $GIT -C "$SBX" init -q; $GIT -C "$SBX" commit -q --allow-empty -m base
 mkdir -p "$TEST_TMP/codex-home"; echo '{}' >"$TEST_TMP/codex-home/auth.json"
@@ -107,16 +115,30 @@ case "$*" in
   *"exec --help"*) printf -- '--dangerously-bypass-approvals-and-sandbox\n--dangerously-bypass-hook-trust\n'; exit 0 ;;
   *"--version"*) echo "codex-cli 9.9.9 (test stub)"; exit 0 ;;
 esac
-printf '%s\n' "$@" >"${BENCH_CODEX_ARGV:?}"
+printf '%s\n' "$@" >"$CODEX_ARGV_FILE"
 echo edited > bench-edit.txt
 EOS
 chmod +x "$STUB_CODEX"
+mkdir -p "$TEST_TMP/bin"
+ln -s "$STUB_CODEX" "$TEST_TMP/bin/codex"
+# The worker runs under `unshare --user ... -- bash -c '...' _ ...` (mount isolation) and then
+# `env -i`; BASH_ENV is sourced by the inner bash before the script body, which is where the
+# re-exec argv is recorded.
+C_ENV_RUNS="$TEST_TMP/c-env-runs.sh"
+cat >"$C_ENV_RUNS" <<EOF
+if [ "\${CODEX_ARGV_FILE:-}" != "" ]; then
+  printf '%s\\n' "\$*" >>"$CODEX_ARGV"
+fi
+EOF
 echo "say ok" >"$TEST_TMP/prompt.txt"
 held_json >"$STATE"
 : >"$LOG"
 frc=0
-(cd "$SBX" && timeout 120 env -u REPO_ROOT -u CONSUMING_REPO_ROOT CODEX_HOME="$TEST_TMP/codex-home" BENCH_CODEX_ARGV="$CODEX_ARGV" \
+(cd "$SBX" && timeout 120 env -u REPO_ROOT -u CONSUMING_REPO_ROOT CODEX_HOME="$TEST_TMP/codex-home" CODEX_ARGV_FILE="$CODEX_ARGV" \
+  BASH_ENV="$C_ENV_RUNS" \
+  AUTOPILOT_NONCLAUDE_HOME_DENY=0 \
   DISPATCH_DETACH=0 AUTOPILOT_SETTLE_MS=0 AUTOPILOT_FLEET_TASK=01M9BB6PEJXW8TJTXASDCM3YF6 \
+  PATH="$TEST_TMP/bin:$PATH" \
   bash "$SCRIPT" --no-campaign --no-verify-tip --runner codex --model gpt-6.3-astra --pin-reason "bench-window test" \
   --codex-bin "$STUB_CODEX" --timeout 30s --prompt-file "$TEST_TMP/prompt.txt" --branch "feat/bench-$RANDOM" \
   >"$TEST_TMP/full.out" 2>"$TEST_TMP/full.err") || frc=$?
@@ -206,7 +228,12 @@ assert_not_contains "$(cat "$LOG")" "lock list" "(d) unreadable roster never que
 # and the copy just before the parse loop) and the runner argv loses --prompt-file/--branch.
 # Reverse of fallback-json-unrecorded: drop the AUTOPILOT_HETERO_FELL_BACK_JSON export in
 # bench_window_wait and the result line has no .fallback object.
+# The next seat comes from resolve-dispatch.sh, whose implementer default moved off grok
+# (7557a3dbe9): pin it with a one-row routing-table fixture so the assertion stays on the
+# bench-window behaviour, not on the host routing table.
 printf '%s\n' '{"bench_window_endpoints":["TESTEP"]}' >"$ROSTER"
+C_TABLE="$TEST_TMP/c-routing-table.json"
+printf '%s\n' '{"lanes":{},"roles":{"implementer":{"model":"grok-4.7","mode":"default","agent":"","runner":"grok","effort":"low"}}}' >"$C_TABLE"
 held_json >"$STATE"; : >"$LOG"
 C_PROMPT="$TEST_TMP/c-prompt.txt"
 C_BRANCH="feat/bench-fb-$RANDOM"
@@ -238,6 +265,7 @@ c_rc=0
 (cd "$SBX" && timeout 150 env \
   TMPDIR="${TMPDIR:-/tmp}" \
   BASH_ENV="$C_ENV" \
+  AUTOPILOT_ROUTING_TABLE_PATH="$C_TABLE" \
   AUTOPILOT_BENCH_WINDOW_ENDPOINTS_FILE="$ROSTER" \
   AUTOPILOT_BENCH_WINDOW_MAX_S=0 AUTOPILOT_BENCH_WINDOW_POLL_S=1 \
   AUTOPILOT_ENDPOINT_PREPROBE=off \

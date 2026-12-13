@@ -1203,6 +1203,13 @@
    "reason": "Merge-step log of one ticket-run; the path is stored in the state JSON and age-reaped."
   },
   {
+   "pattern": "ticket-run-hot-*",
+   "kind": "scratch",
+   "owner": "scripts/ticket-run.sh",
+   "retention_days": 1,
+   "reason": "Hot-path judgement log and verdict JSON of one ticket-run; the JSON is removed by the EXIT trap, the log path is stored in the state JSON and age-reaped."
+  },
+  {
    "pattern": "verify-tasks-*",
    "kind": "scratch",
    "owner": "scripts/verify-tasks.js",

@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-M1A2.md@0b893a70c226d7faaa047eb505cca9a29838ee94#conv-M1A2",
+  "plan_base_sha": "0b893a70c226d7faaa047eb505cca9a29838ee94",
+  "trio_artifact": "trio-conv-M1A2.json",
+  "pm_ruling": "01M9QNQ3X119GC7M5ZQN438VKS",
+  "note": "PM ruling 01M9QNQ3X119GC7M5ZQN438VKS: one single-seat SHIP-AS-IS review (of 51d41449c1c373920b14915f66a03766012f9319) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "conv-M1A2",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "51d41449c1c373920b14915f66a03766012f9319",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=M1A2 admission-time demotion in scripts/lib/finding-class.js and scripts/hetero-review-loop.js, mirror parity with platforms/codex/plugin/scripts/{hetero-review-loop.js,lib/finding-class.js}, end-to-end negative-control tests (i) and (j) in scripts/hetero-review-loop.test.js, and synced plugin artifacts (pm-resume.test.js, hetero-dispatch.md, engine-qualified-table.js, seat-config-set.js); evidence=demoteNoScenario demotes Critical/Major without a non-empty string failure_scenario to Minor with demoted_to_note=true and demotion_reason='no_reachable_scenario' while preserving blocking findings with attached failure_scenario, handleCollect resolves default Major before demotion so omitted and non-canonical severities cannot slip through as unattached blockers, both mirrored script blobs match identically (d1ef47d5f9 and fe567d3f07), existing class/class_sites validation gates remain intact, all measurements are computed dynamically from runtime outputs, and tests (i)/(j) assert receipt verdicts, hands-brief absence/presence, and findings.json fields that flip red if admission wiring or severity-default ordering is reverted; conclusion=all M1A2 convergence requirements, mirror consistency, negative-control coverage, and safety checks in the diff are satisfied with no MUST-FIX defect remaining",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-CJJcJ3",
+      "error": null,
+      "usage": {
+        "total_tokens": 26660,
+        "input_tokens": 12854,
+        "output_tokens": 13806,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "41883596dfa9053870d6e36eaf3af1c192562cb49517d32ecf3dd0e7c92fb834",
+      "head_sha": "51d41449c1c373920b14915f66a03766012f9319"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/hetero-review-loop.js",
+      "mode": "100755",
+      "before": "ee9067e1d1f4becc941a2af3f2c82cee2f6d4f29",
+      "after": "d1ef47d5f94731e034e3c134dc0b1f19ef6b6e52"
+    },
+    {
+      "path": "scripts/lib/finding-class.js",
+      "mode": "100644",
+      "before": "09329fefc146a48f82d6dae78481d2de0de3a256",
+      "after": "fe567d3f075a2680acb9a4f550cd2df327c22a7c"
+    }
+  ]
+}

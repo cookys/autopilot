@@ -87,14 +87,17 @@ test('NC2 failed repair', () => {
 });
 
 test('NC3 divergence', () => {
-  assert.equal(lc.computeOutcome({ generation: 3, openHistory: [2, 1, 1] }), 'diverging');
-  assert.equal(lc.computeOutcome({ generation: 3, openHistory: [3, 2, 1] }), 'continue');
+  // plan-loop ceiling (4): the divergence rule is plan-side; the code cap is 2 (M1b).
+  assert.equal(lc.computeOutcome({ generation: 3, openHistory: [2, 1, 1], cap: lc.PLAN_CAP }), 'diverging');
+  assert.equal(lc.computeOutcome({ generation: 3, openHistory: [3, 2, 1], cap: lc.PLAN_CAP }), 'continue');
 });
 
 test('NC4 cap', () => {
-  assert.equal(lc.computeOutcome({ generation: 5, openHistory: [1, 1, 1, 1, 0] }), 'converged');
-  assert.equal(lc.computeOutcome({ generation: 5, openHistory: [1, 1, 1, 1, 2] }), 'cap');
-  assert.throws(() => lc.computeOutcome({ generation: 6, openHistory: [1, 1, 1, 1, 1, 1] }), RangeError);
+  // M1b: the code cap is 2 (was 5); generation 3 is outside 1..cap and a code repair round is never dispatched.
+  assert.equal(lc.CAP, 2);
+  assert.equal(lc.computeOutcome({ generation: 2, openHistory: [1, 0] }), 'converged');
+  assert.equal(lc.computeOutcome({ generation: 2, openHistory: [1, 2] }), 'cap');
+  assert.throws(() => lc.computeOutcome({ generation: 3, openHistory: [1, 1, 1] }), RangeError);
 });
 
 test('NC5 scope', () => {
@@ -150,7 +153,7 @@ test('cross-kind status, digestUnchanged, demotion', () => {
   assert.equal(reRaise.class, 're_raised');
   assert.equal(reRaise.joins, 'a');
   assert.equal(lc.POLICY_VERSION, 2);
-  assert.equal(lc.CAP, 5);
+  assert.equal(lc.CAP, 2); // M1b: code cap lowered 5 -> 2
 });
 
 let failed = 0;

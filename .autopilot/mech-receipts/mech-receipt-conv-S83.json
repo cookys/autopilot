@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-S83.md@e32676e43a288ffadd49ae213b0b962cf3b6d8ca#conv-S83",
+  "plan_base_sha": "e32676e43a288ffadd49ae213b0b962cf3b6d8ca",
+  "trio_artifact": "trio-conv-S83.json",
+  "pm_ruling": "01M9NKF97PKXM02FDZVM0NMD4V",
+  "note": "PM ruling 01M9NKF97PKXM02FDZVM0NMD4V: one single-seat SHIP-AS-IS review (of 9b7eecae8d6b2cfc3bb851c798afcc62afbafaf8) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "conv-S83",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "9b7eecae8d6b2cfc3bb851c798afcc62afbafaf8",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/lib/stage-event.js, platforms/codex/plugin/scripts/lib/stage-event.js, and hooks/tests/stage-events-from-scripts.test.sh covering S83 merged release-wait emission, repo-name resolution (origin parsing, no-repoRoot cwd fallback, GIT_DIR/GIT_WORK_TREE stripping), dynamic UTC-tomorrow readback date, error/idempotency handling, negative controls, and mirror parity; evidence=both stage-event.js files share identical git blob hashes (0537c68513..35d058afc4), waitArgs passes literal argv arrays to spawnSync without shell interpolation, mergedRepoName strips GIT_DIR/GIT_WORK_TREE and falls back to resolved cwd basename without ever emitting release:undefined, failures on either fleet call set fleetDown and skip writing stage-events.json so retries work while preserving existing single-stderr/exit-0 gates, and tests derive expected values dynamically from live fixtures with three negative controls (MUT, MUT2, MUT3) that turn red when each fix is reverted; conclusion=all S83 requirements and review gates are met with no in-scope correctness, security, or mirror-consistency defect remaining",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-9YZWtk",
+      "error": null,
+      "usage": {
+        "total_tokens": 26143,
+        "input_tokens": 9460,
+        "output_tokens": 16683,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "549e59439b6c975eba859d791b59137005427f8a858c2af29485ec064145e544",
+      "head_sha": "9b7eecae8d6b2cfc3bb851c798afcc62afbafaf8"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/stage-event.js",
+      "mode": "100644",
+      "before": "0537c68513b605762f721ccee82302dd1d46b225",
+      "after": "35d058afc4c5c264081fb5f6e1b51fef1ee7c216"
+    }
+  ]
+}

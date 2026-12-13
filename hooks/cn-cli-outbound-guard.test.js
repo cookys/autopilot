@@ -148,3 +148,40 @@ test('a call is not lost behind a # or a substitution', () => {
 test('a single-quoted substitution is literal text', () => {
   allowed(run(`echo '$(kimi -p ${IP})'`));
 });
+
+// Fleet-Task 01M9QWZF9DYPS64AX8S8AX4BXN: /usr/local/sbin/hangar-* is a local root tool on the build hosts
+// (its name merely contains a barred family token), not a cloud Chinese CLI. Only this exact absolute
+// prefix with a hangar basename is exempt.
+test('a local hangar tool under /usr/local/sbin is not a CN cloud CLI', () => {
+  const cmd = `/usr/local/sbin/hangar-glm-switch plan --host ${IP}`;
+  allowed(run(cmd));
+  allowed(run(`bash -c '${cmd}'`));
+});
+
+test('the hangar exemption is narrow: bare name, other dirs, and other basenames judge as before', () => {
+  blocked(run(`hangar-glm-switch plan --host ${IP}`));
+  blocked(run(`/tmp/hangar-glm-switch plan --host ${IP}`));
+  blocked(run(`/usr/local/bin/hangar-glm-switch plan --host ${IP}`));
+  blocked(run(`/usr/local/sbin/glm-cli plan --host ${IP}`));
+  blocked(run(`/usr/local/sbin/../bin/hangar-glm plan --host ${IP}`));
+  blocked(run(`/usr/local/sbin/../bin/hangar-glm-switch plan --host ${IP}`));
+});
+
+test('a real cloud CLI stays blocked next to the hangar exemption', () => {
+  blocked(run(`kimi -p "host ${IP}"`));
+  blocked(run(`qwen -p "host ${IP}"`));
+  blocked(run(`bash -c 'kimi -p "host ${IP}"'`));
+});
+
+test('a NUL-embedded token that normalizes into /usr/local/sbin/hangar* is still a CN CLI', () => {
+  const { cnClis } = require('../hooks/cn-cli-outbound-guard.js');
+  const tok = '/usr/bin/kimi\0/../../../../usr/local/sbin/hangar-glm-switch';
+  assert.ok(cnClis(`${tok} -p "x"`).length > 0, 'execve stops at NUL and runs kimi');
+});
+
+test('subdirectory, dot-dot and brace forms under /usr/local/sbin do not earn the local hangar allow', () => {
+  const { cnClis } = require('../hooks/cn-cli-outbound-guard.js');
+  for (const tok of ['/usr/local/sbin/sub/hangar-glm-switch', '/usr/local/sbin/sub/../hangar-glm-switch', '/usr/local/sbin/{../../bin/kimi,a/hangar-glm}']) {
+    assert.ok(cnClis(`${tok} -p "x"`).length > 0, tok);
+  }
+});

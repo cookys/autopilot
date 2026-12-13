@@ -102,7 +102,7 @@ test('clear of the only task leaves list printing the empty line', () => {
     record(sbx, { '--task': A });
     run(sbx, ['clear', '--task', A]);
     const r = run(sbx, ['list']);
-    assert.equal(r.stdout.trim(), '無被磁碟守門擋下的派工');
+    assert.equal(r.stdout.trim(), '無未產出提交的派工');
     assert.equal(r.status, 0);
   } finally {
     fs.rmSync(sbx.dir, { recursive: true, force: true });
@@ -129,7 +129,7 @@ test('list on an empty dir prints the empty line and exits 0; --json prints []',
   const sbx = sandbox();
   try {
     const r = run(sbx, ['list']);
-    assert.equal(r.stdout.trim(), '無被磁碟守門擋下的派工');
+    assert.equal(r.stdout.trim(), '無未產出提交的派工');
     assert.equal(r.status, 0);
     const j = run(sbx, ['list', '--json']);
     assert.deepEqual(JSON.parse(j.stdout), []);
@@ -146,6 +146,46 @@ test('guard_unreadable kind is recorded and listed like a refusal', () => {
     const rows = fs.readFileSync(rowsFile(sbx), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     assert.equal(rows[0].kind, 'guard_unreadable');
     assert.ok(run(sbx, ['list']).stdout.includes(A));
+  } finally {
+    fs.rmSync(sbx.dir, { recursive: true, force: true });
+  }
+});
+
+test('any snake_case kind records and lists (precondition_failed)', () => {
+  const sbx = sandbox();
+  try {
+    record(sbx, { '--task': A, '--kind': 'precondition_failed', '--reason': 'requires --sandbox bwrap' });
+    const rows = fs.readFileSync(rowsFile(sbx), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(rows[0].kind, 'precondition_failed');
+    const out = run(sbx, ['list']).stdout;
+    assert.ok(out.includes(A), 'list shows the task id');
+    assert.ok(out.includes('precondition_failed'), 'list shows the kind');
+    assert.ok(out.includes('requires --sandbox bwrap'), 'list shows the reason');
+  } finally {
+    fs.rmSync(sbx.dir, { recursive: true, force: true });
+  }
+});
+
+test('a kind outside ^[a-z_]+$ is a usage error (exit 2, no row)', () => {
+  const sbx = sandbox();
+  try {
+    const r = spawnSync(process.execPath, [CLI, 'record', '--branch', 'feat/x', '--task', A,
+      '--reason', 'why', '--rerun', 'cmd', '--kind', 'Bad-Kind'], { encoding: 'utf8', timeout: 15000, env: sbx.env });
+    assert.notEqual(r.status, 0, `expected a non-zero exit for --kind Bad-Kind\nstdout: ${r.stdout}`);
+    assert.ok(!fs.existsSync(rowsFile(sbx)), 'no row was appended');
+  } finally {
+    fs.rmSync(sbx.dir, { recursive: true, force: true });
+  }
+});
+
+test('--prompt-file is optional: the row stores an empty prompt_file', () => {
+  const sbx = sandbox();
+  try {
+    record(sbx, { '--task': A, '--prompt-file': null });
+    const rows = fs.readFileSync(rowsFile(sbx), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(rows[0].prompt_file, '');
+    const out = run(sbx, ['list']).stdout;
+    assert.ok(out.includes(A));
   } finally {
     fs.rmSync(sbx.dir, { recursive: true, force: true });
   }

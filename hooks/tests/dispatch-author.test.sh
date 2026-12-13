@@ -1183,7 +1183,13 @@ OUT="$(env -u AUTOPILOT_FLEET_TASK FLEET_BIN="$AU_FLEET_EXIT3" AUTOPILOT_UPSTREA
 assert_eq "0" "$EXIT" "author fail-soft keeps exit 0 when FLEET_BIN exits 3"
 assert_contains "$OUT" '"status": "authored"' "author fail-soft keeps authored JSON"
 
-# --runner local maps onto cc-shim + qwen_local + bwrap, and refuses a conflicting endpoint.
+# --runner local maps onto cc-shim + bwrap, with the endpoint read from routing-table
+# roles.implementer.endpoint (01M9K9EM79K96S5PTNVZQ6WQER — qwen4_35b_local today, never hardcoded
+# here), and refuses a conflicting endpoint.
+# The local endpoint name comes from the table so this case follows the table when it moves.
+LOCAL_EP="$(node -e 'const r=require(process.argv[1]).role("implementer")||{};process.stdout.write(String(r.endpoint||""))' "$REPO_ROOT/scripts/lib/routing-table.js")"
+LOCAL_EP_VAR="AUTOPILOT_ENDPOINT_${LOCAL_EP^^}_URL"
+[ -n "$LOCAL_EP" ] || { echo "FAIL: routing-table roles.implementer.endpoint is empty" >&2; exit 1; }
 STUB_LOCAL_AUTHOR="$TEST_TMP/runner-local-author"
 cat > "$STUB_LOCAL_AUTHOR" <<'EOF'
 #!/usr/bin/env bash
@@ -1215,29 +1221,30 @@ fi
 exit 0
 EOF
 chmod +x "$STUB_LOCAL_AUTHOR"
-OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; AUTOPILOT_TEST_CN_GATE_OFF=1 \
-  AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
-  AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-test-token \
+OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; env AUTOPILOT_TEST_CN_GATE_OFF=1 \
+  "$LOCAL_EP_VAR=http://127.0.0.1:9" \
+  "AUTOPILOT_ENDPOINT_${LOCAL_EP^^}_TOKEN=fake-test-token" \
   DISPATCH_QUIET=1 "$SCRIPT" --runner local --model mini --prompt-file "$PROMPT" --bin "$STUB_LOCAL_AUTHOR" --context-window off 2>&1)"
 EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'dispatch-author diagnostic (local): %s\n' "$OUT" >&2
 assert_eq "0" "$EXIT" "author --runner local exits 0"
 assert_contains "$OUT" '"runner": "local"' "author local result runner is local"
 assert_contains "$OUT" '"resolved_runner": "cc-shim"' "author local result resolved_runner is cc-shim"
-assert_contains "$OUT" '"endpoint": "qwen_local"' "author local result endpoint is qwen_local"
+assert_contains "$OUT" "\"endpoint\": \"$LOCAL_EP\"" "author local result endpoint is the routing-table implementer endpoint"
 AU_LOCAL_LOG="$(python3 -c "import json,sys; print(json.loads(sys.stdin.read()).get('raw_log', ''))" <<<"$OUT")"
-assert_contains "$(cat "$AU_LOCAL_LOG")" "BASE:http://127.0.0.1:9" "author local reached cc-shim with qwen_local base url"
+assert_contains "$(cat "$AU_LOCAL_LOG")" "BASE:http://127.0.0.1:9" "author local reached cc-shim with the local endpoint base url"
 assert_contains "$(cat "$AU_LOCAL_LOG")" "TOOL_SEARCH:false" "author local child sets ENABLE_TOOL_SEARCH=false"
 assert_contains "$(cat "$AU_LOCAL_LOG")" "DISABLE_TRAFFIC:unset" "author local child does not set CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
 assert_contains "$(cat "$AU_LOCAL_LOG")" "bwrap" "author local child runs under bwrap"
 assert_contains "$(cat "$AU_LOCAL_LOG")" "ARGV:-p " "author local argv is the cc-shim -p form"
-OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; AUTOPILOT_TEST_CN_GATE_OFF=1 \
-  AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
-  AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-test-token \
+OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; env AUTOPILOT_TEST_CN_GATE_OFF=1 \
+  "$LOCAL_EP_VAR=http://127.0.0.1:9" \
+  "AUTOPILOT_ENDPOINT_${LOCAL_EP^^}_TOKEN=fake-test-token" \
   DISPATCH_QUIET=1 "$SCRIPT" --runner local --endpoint other --model mini --prompt-file "$PROMPT" --bin "$STUB_LOCAL_AUTHOR" --context-window off 2>&1)"
 EXIT=$?
 assert_eq "2" "$EXIT" "author --runner local --endpoint other exits 2"
 assert_contains "$OUT" "precondition_failed" "author local endpoint conflict is a precondition failure"
 assert_contains "$OUT" "conflicts with --endpoint other" "author local endpoint conflict names --endpoint other"
+assert_contains "$OUT" "hint:" "author local endpoint conflict carries a hint"
 
 finalize_test

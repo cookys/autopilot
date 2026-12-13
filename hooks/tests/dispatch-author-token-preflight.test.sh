@@ -14,17 +14,21 @@ EOF
 chmod +x "$TEST_TMP/repo/scripts/resolve-endpoint.sh"
 printf 'Write a short response.\n' > "$TEST_TMP/prompt"
 export FAKE_ENDPOINT_TOKEN=fixture
+# --runner local's endpoint is read from routing-table roles.implementer.endpoint (01M9K9EM79K96S5PTNVZQ6WQER),
+# which today is qwen4_35b_local — a no_token endpoint. So the token-requiring local case is exercised by
+# name (cc-shim + qwen_local), and --runner local keeps proving it resolves and reaches the runner.
 for present in false true; do
   OUT=$(FAKE_PRESENT="$present" DISPATCH_QUIET=1 bash "$TEST_TMP/repo/scripts/dispatch-author.sh" --runner local --model qwen-local --prompt-file "$TEST_TMP/prompt" --bin /nonexistent/fixture-runner 2>&1); RC=$?
   if [ "$present" = false ]; then
     assert_eq 2 "$RC" 'missing token exits 2'
     assert_contains "$OUT" '"status": "precondition_failed"' 'missing token fails precondition'
-    assert_contains "$OUT" '沒有權杖' 'missing token diagnostic'
   else
-    assert_not_contains "$OUT" '沒有權杖' 'present token passes token preflight'
     assert_contains "$OUT" 'fixture-runner' 'present token reaches runner check'
   fi
 done
+OUT=$(FAKE_PRESENT=false DISPATCH_QUIET=1 bash "$TEST_TMP/repo/scripts/dispatch-author.sh" --runner cc-shim --endpoint qwen_local --model qwen-local --prompt-file "$TEST_TMP/prompt" --bin /nonexistent/fixture-runner 2>&1); RC=$?
+assert_eq 2 "$RC" 'token-requiring local endpoint missing token exits 2'
+assert_contains "$OUT" '沒有權杖' 'missing token diagnostic'
 OUT=$(FAKE_PRESENT=false FAKE_RC=1 DISPATCH_QUIET=1 bash "$TEST_TMP/repo/scripts/dispatch-author.sh" --runner cc-shim --endpoint qwen_local --model qwen-local --prompt-file "$TEST_TMP/prompt" --bin /nonexistent/fixture-runner 2>&1); RC=$?
 assert_eq 2 "$RC" 'unready endpoint exits 2'
 assert_contains "$OUT" '沒有權杖' 'unready endpoint reports missing token'

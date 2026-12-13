@@ -53,12 +53,14 @@
 #
 # USAGE:
 #   scripts/dispatch-author.sh --runner codex|agy|grok|cc-shim|local|anthropic-compatible|claude-native|cursor --model <name> --prompt-file <file>
-#       # local: shorthand for cc-shim + --endpoint qwen_local + --sandbox bwrap.
-#       #   --endpoint or --sandbox with any other value is a precondition conflict
-#       #   (the same default value is allowed). Result and manifest record runner
-#       #   local, resolved_runner cc-shim, endpoint qwen_local. Child env sets
+#       # local: shorthand for cc-shim + --endpoint <routing-table roles.implementer.endpoint>
+#       #   (qwen4_35b_local today) + --sandbox bwrap. --endpoint or --sandbox with any other
+#       #   value is a precondition conflict (the same default value is allowed). Result and
+#       #   manifest record runner local, resolved_runner cc-shim, that endpoint. Child env sets
 #       #   ENABLE_TOOL_SEARCH=false and does not set
 #       #   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC.
+#       #   --model is optional here: with no --model the local default is
+#       #   routing-table roles.implementer.model + .endpoint, and one stderr line names it.
 #       # explicit mode (non-strict roster path)
 #   scripts/dispatch-author.sh --strict-roster --repo-root <consuming-repo> --prompt-file <file>
 #       # active `/l6` contract: strict roster selection only.
@@ -101,9 +103,9 @@
 # OUTPUT: one JSON object on stdout:
 #   {
 #     "runner": "codex|agy|grok|cc-shim|local|anthropic-compatible|claude-native|cursor",
-#     "resolved_runner": "cc-shim", "endpoint": "qwen_local",   # only when --runner local
+#     "resolved_runner": "cc-shim", "endpoint": "<qwen4_35b_local>",   # only when --runner local
 #     "model": "...",
-#     "status": "authored|empty_output|precondition_failed|runner_failed|containment_breach|truncated|quota_exhausted",
+#     "status": "authored|empty_output|precondition_failed|runner_failed|containment_breach|truncated|quota_exhausted|rate_limited",
 #     "raw_log": "<path>",
 #     "error": "...",
 #     "selection_source": "explicit_cli|strict_roster",
@@ -120,7 +122,14 @@
 #
 #   On strict-contract containment violations (repo-state changed), status becomes
 #   containment_breach with exit code 4.
-# EXIT: 0 = authored (non-empty raw output), 1 = empty_output, 2 = precondition_failed, 3 = runner_failed, 4 = containment_breach, 5 = truncated, 6 = quota_exhausted
+#   Local-rail rate limiting (01M9K9EM79K96S5PTNVZQ6WQER): a 429 / concurrency_limit_exceeded
+#   answer from the local gateway is retried up to AUTOPILOT_AUTHOR_RATE_LIMIT_RETRIES times
+#   (default 4 attempts) honouring Retry-After (default 5s) plus 0-30% jitter, LOCAL RUNNER ONLY
+#   (--runner local, or cc-shim/claude-native whose endpoint resolves to a local one). When the
+#   attempts run out the status is rate_limited (exit 7), never runner_failed and never an
+#   unrecognized_model reading. Every refusal and failure line carries a trailing
+#   "hint: <the parameter to change>"; the same line is appended to the result JSON's error.
+# EXIT: 0 = authored (non-empty raw output), 1 = empty_output, 2 = precondition_failed, 3 = runner_failed, 4 = containment_breach, 5 = truncated, 6 = quota_exhausted, 7 = rate_limited
 #   (non-codex: missing/incomplete AUTHOR/END frame or tool-narration inside the frame;
 #   error is one of frame_missing / frame_format / end_missing / tool_narration;
 #   frame_format = both derived markers present but not on separate lines, result adds frame_derived). Codex transport is
@@ -190,6 +199,9 @@ RUNNER=""; MODEL=""; PROMPT_FILE=""; EFFORT="xhigh"; EFFORT_EXPLICIT=0; TIMEOUT=
 SANDBOX="off"; SANDBOX_SUPPLIED=0; LOCAL_RUNNER=0; AUTHOR_PUBLIC_RUNNER=""
 HARD_TIMEOUT=""; HARD_TIMEOUT_SUPPLIED=0
 AUTHOR_BACKEND_ERROR=""; AUTHOR_TRANSPORT_STATUS=""; AUTHOR_WATCH_KIND=""; AUTHOR_WATCH_STATUS=""
+# Local-rail rate-limit state (01M9K9EM79K96S5PTNVZQ6WQER). LOCAL_RUNNER_MODEL_DEFAULT records that
+# --model was not supplied and came from the routing table, so the local-default stderr line prints once.
+LOCAL_RUNNER_MODEL_DEFAULT=""; LOCAL_RETRY_ATTEMPTS=0; LOCAL_RETRY_MAX=4
 AUTHOR_HARD_SPEC=""; AUTHOR_IDLE_S=""; AUTHOR_HARD_S=""; AUTHOR_SAMPLE_S=""
 FLEET_TASK_ARG=""; AUTHOR_FLEET_TASK_ID=""
 REPO_ROOT=""; STRICT_ROSTER=0; STRICT_CONTRACT=0; CONTRACT_FILE=""; CONTRACT_FILE_SUPPLIED=0
@@ -557,6 +569,13 @@ emit_result() {
   local extra_fields="${5-}"
   AUTHOR_FINAL_STATUS="$status"
 
+  # One hint line per non-authored outcome, appended BEFORE the JSON is built so the same text
+  # reaches both the result's error field and the stderr line below (01M9K9EM79K96S5PTNVZQ6WQER).
+  # hint_for_message is idempotent: a message that already carries "hint:" passes through.
+  if [ "$status" != "authored" ] && [ "$error_message" != "null" ]; then
+    error_message="$(hint_for_message "${error_message//$'\n'/ }")"
+  fi
+
   # Identity containment rail: compare + restore consuming-repo identity when a
   # pre-run snapshot was taken. Drift FLAGS only (additive JSON field + warning);
   # does NOT change the exit code (containment_breach is a separate rail).
@@ -651,7 +670,8 @@ emit_result() {
   local _au_json
   local _pub_runner="${AUTHOR_PUBLIC_RUNNER:-$RUNNER}"
   if [[ "${LOCAL_RUNNER:-0}" -eq 1 ]]; then
-    extra_fields="${extra_fields}, \"resolved_runner\": \"cc-shim\", \"endpoint\": \"qwen_local\""
+    # The endpoint is whatever the routing table's implementer row resolved to, not a literal.
+    extra_fields="${extra_fields}, \"resolved_runner\": \"cc-shim\", \"endpoint\": \"$(json_escape "${ENDPOINT:-}")\""
   fi
   _au_json="$(printf '{ "runner": "%s", "model": "%s", "status": "%s", "raw_log": %s, "error": %s, "selection_source": "%s", "selection_path": %s, "verification_author": %s%s }' \
     "$(json_escape "$_pub_runner")" "$(json_escape "$MODEL")" "$(json_escape "$status")" \
@@ -677,7 +697,7 @@ emit_result() {
   # the exit code or stderr never mistakes a refused or failed run for a finished one.
   # DISPATCH_QUIET (callers that parse stdout+stderr together as JSON) mutes the line, never the exit code.
   if [ "$status" != "authored" ]; then
-    [ -n "${DISPATCH_QUIET:-}" ] || printf 'dispatch-author: %s: %s\n' "$status" "${error_message//$'\n'/ }" >&2
+    [ -n "${DISPATCH_QUIET:-}" ] || printf 'dispatch-author: %s: %s\n' "$status" "$error_message" >&2
     [ "$exit_code" -ne 0 ] || exit_code=1
   fi
   exit "$exit_code"
@@ -704,24 +724,161 @@ try { fs.appendFileSync(process.argv[7], JSON.stringify(row) + "\n"); } catch {}
   emit_result "precondition_failed" "null" "$1" "2"
 }
 
-# --runner local maps onto the cc-shim path with qwen_local + bwrap. A supplied
+# ── hints, local defaults, and local rate-limit retry (01M9K9EM79K96S5PTNVZQ6WQER) ──────────
+# Every refusal/failure line carries a trailing "hint: <parameter that would get past it>" so a
+# caller reading only stderr knows what to change. die_precondition and emit_result are the two
+# exits every failure path funnels through, so both append the hint once (a message that already
+# carries one is left alone) and print it on stderr.
+
+hint_for_message() {
+  local msg="$1" hint=""
+  case "$msg" in *hint:*) printf '%s' "$msg"; return ;; esac
+  case "$msg" in
+    "--runner local conflicts with --endpoint"*)
+      hint="omit --endpoint, or pass the endpoint --runner local defaults to" ;;
+    "--runner local conflicts with --sandbox"*)
+      hint="omit --sandbox, or pass bwrap" ;;
+    "--sandbox applies only to"*)
+      hint="drop --sandbox; it belongs to --runner local only" ;;
+    "--model is required"*)
+      hint="pass --model <qualified model id>, or use --runner local for the routing-table implementer default" ;;
+    "--model for --runner cursor must be a full cursor-agent model id"*)
+      hint="run cursor-agent --list-models and pass one of those full ids" ;;
+    "--prompt-file is required"*)
+      hint="pass --prompt-file <readable path>" ;;
+    "not a git repository at --repo-root"*)
+      hint="pass --repo-root <path to a git checkout>" ;;
+    "--endpoint applies only to"*)
+      hint="give --endpoint only with --runner cc-shim, --runner anthropic-compatible or --runner local" ;;
+    *"base_url ends with /v1"*)
+      hint="drop the trailing /v1 from that endpoint URL" ;;
+    *"not ready"*|*"[--endpoint"*|*"token_present"*|*"_URL"*)
+      hint="export AUTOPILOT_ENDPOINT_<NAME>_URL for that endpoint (and _TOKEN when it needs one)" ;;
+    *"bwrap is not on PATH"*)
+      hint="install bwrap, or dispatch with --runner cc-shim and no --sandbox" ;;
+    *"rate limit"*|*"429"*|*"concurrency"*)
+      hint="retry later, or lower the parallel dispatch count against that endpoint" ;;
+  esac
+  [ -n "$hint" ] || { printf '%s' "$msg"; return; }
+  printf '%s hint: %s' "$msg" "$hint"
+}
+
+# local_default_route — prints "<model> <endpoint>" from the routing table's implementer row.
+# Never hardcoded: the qualified local model name and its endpoint both come from
+# roles.implementer (lib/routing-table.js). Empty output = the table has no usable local row,
+# which the caller reports as a precondition failure rather than guessing a model.
+local_default_route() {
+  node -e '
+const rt = require(process.argv[1]);
+const row = rt.role("implementer") || {};
+const model = typeof row.model === "string" ? row.model.trim() : "";
+const endpoint = typeof row.endpoint === "string" ? row.endpoint.trim() : "";
+if (!model || !endpoint) process.exit(1);
+process.stdout.write(model + " " + endpoint);
+' "$_AUTHOR_SELF_DIR/lib/routing-table.js" 2>/dev/null || true
+}
+
+# local_retry_allowed — 0 unless this is the local rail: --runner local, or cc-shim/claude-native
+# whose endpoint is a local one (lib/local-sandbox-endpoints.json's local_sandbox_endpoints list,
+# the same list dispatch-hetero.sh reads). A cloud gateway 429 is NOT retried here.
+local_retry_allowed() {
+  [[ "${LOCAL_RUNNER:-0}" -eq 1 ]] && return 0
+  case "$RUNNER" in cc-shim|claude-native) ;; *) return 1 ;; esac
+  [[ -n "${ENDPOINT:-}" ]] || return 1
+  node -e '
+const fs = require("fs");
+let list = [];
+try { list = JSON.parse(fs.readFileSync(process.argv[1], "utf8")).local_sandbox_endpoints || []; } catch (_) {}
+const name = String(process.argv[2] || "").toLowerCase();
+process.exit(Array.isArray(list) && list.some((x) => String(x).toLowerCase() === name) ? 0 : 1);
+' "$_AUTHOR_SELF_DIR/lib/local-sandbox-endpoints.json" "$ENDPOINT"
+}
+
+# local_rate_limit_signal — prints "<retry_after_secs> <kind>" when the captured runner output is a
+# gateway throttling answer, else nothing. Reads the RAW LOG (the runner's stdout+stderr) and the
+# stderr file. Recognition covers the HTTP status and the gateway's error.type, because the gate
+# answers `concurrency_limit_exceeded` with a Retry-After and the claude CLI renders that as a
+# bare `API Error: 429 ...` line the old `^API Error: [0-9]{3}` probe never classified.
+# A usage/quota 429 ("usage limit", "quota") is NOT a throttle: it stays quota_exhausted.
+local_rate_limit_signal() {
+  local scan
+  scan="$(mktemp -t dispatch-author-ratelimit-XXXXXX)"
+  { [[ -s "${RUNNER_ERR_FILE:-}" ]] && cat "$RUNNER_ERR_FILE"; cat "$RAW_LOG" 2>/dev/null; } > "$scan" 2>/dev/null || true
+  node -e '
+const fs = require("fs");
+let txt = "";
+try { txt = fs.readFileSync(process.argv[1], "utf8"); } catch (_) {}
+if (!txt) process.exit(0);
+const THROTTLE_TYPE = /concurrency_limit_exceeded|rate_limit(?:_exceeded|_error)?|overloaded_error|too_many_requests/i;
+const USAGE = /usage limit|quota|credits|balance|insufficient_quota|weekly limit/i;
+let kind = "";
+// 1. A structured error.type anywhere in the captured output.
+const typeHits = txt.match(/"?error"?[^{}\n]{0,120}?"type"\s*:\s*"([^"]+)"/gi) || [];
+for (const h of typeHits) { if (THROTTLE_TYPE.test(h)) { kind = "concurrency_limit_exceeded"; break; } }
+// 2. An HTTP 429 / "status 429" / "HTTP 429" reading.
+if (!kind && /(?:\bHTTP\b|\bstatus(?:_code)?\b|api error|\berror\b)[: =(]{0,4}429\b/i.test(txt)) kind = "rate_limited";
+// 3. The gateway prose forms, when no usage word is present.
+if (!kind && THROTTLE_TYPE.test(txt) && /too many requests|temporarily limiting|server is overloaded|retry.?after/i.test(txt)) kind = "rate_limited";
+// A usage/quota answer is never a throttle.
+if (kind && USAGE.test(txt)) process.exit(0);
+if (!kind) process.exit(0);
+// Retry-After: seconds (Retry-After: 12 / retry_after=12) wins over an HTTP-date we cannot bound,
+// so a date form falls back to the default. Bounded to a sane ceiling: a gateway asking for an
+// hour is a stall, not a retry.
+let secs = 0;
+const m = txt.match(/retry[-_ ]after[^0-9]{0,8}([0-9]{1,4})/i);
+if (m) secs = Math.min(parseInt(m[1], 10), 300);
+process.stdout.write(secs + " " + kind);
+' "$scan" 2>/dev/null || true
+  rm -f "$scan" 2>/dev/null || true
+}
+
+# local_rate_limit_wait <retry_after_secs> — sleep Retry-After plus 0-30% jitter (a thundering herd
+# off one shared gateway is the failure mode this retry exists to avoid, so the jitter is the point).
+local_rate_limit_wait() {
+  local base="${1:-5}" jitter pct sleep_s
+  [[ "$base" =~ ^[0-9]+$ ]] || base=5
+  (( base > 0 )) || base=5
+  pct=$((RANDOM % 31))                                   # 0..30
+  jitter=$(( (base * pct + 50) / 100 ))                  # 0..30% of base, rounded
+  sleep_s=$(( base + jitter ))
+  printf '%s' "$sleep_s"
+}
+
+# --runner local maps onto the cc-shim path with the routing table's local implementer endpoint +
+# bwrap. Both the default endpoint and the default model are READ from routing-table.json's
+# roles.implementer row (never hardcoded here): 01M9K9EM79K96S5PTNVZQ6WQER. A supplied
 # endpoint or sandbox equal to that default is allowed; any other value conflicts.
 if [[ "$RUNNER" == "local" ]]; then
-  if [[ "$ENDPOINT_SUPPLIED" -eq 1 && "$ENDPOINT" != "qwen_local" ]]; then
-    die_precondition "--runner local conflicts with --endpoint ${ENDPOINT} (local sets --endpoint qwen_local; omit --endpoint or pass qwen_local)"
+  _local_route="$(local_default_route)"
+  _local_def_model="${_local_route%% *}"; _local_def_endpoint="${_local_route##* }"
+  if [[ -z "$_local_def_endpoint" || -z "$_local_def_model" ]]; then
+    die_precondition "--runner local has no default route: routing-table roles.implementer is missing model/endpoint"
+  fi
+  if [[ "$ENDPOINT_SUPPLIED" -eq 1 && "$ENDPOINT" != "$_local_def_endpoint" ]]; then
+    die_precondition "--runner local conflicts with --endpoint ${ENDPOINT} (local sets --endpoint ${_local_def_endpoint}; omit --endpoint or pass ${_local_def_endpoint})"
   fi
   if [[ "$SANDBOX_SUPPLIED" -eq 1 && "$SANDBOX" != "bwrap" ]]; then
     die_precondition "--runner local conflicts with --sandbox ${SANDBOX} (local sets --sandbox bwrap; omit --sandbox or pass bwrap)"
   fi
-  ENDPOINT="qwen_local"
+  ENDPOINT="$_local_def_endpoint"
   SANDBOX="bwrap"
   LOCAL_RUNNER=1
+  # No --model on the local rail: the routing table's implementer model IS the default, and one
+  # stderr line says so. The caller who pinned --model keeps their pin (MODEL_SUPPLIED gate).
+  if [[ "$MODEL_SUPPLIED" -eq 0 ]]; then
+    MODEL="$_local_def_model"
+    LOCAL_RUNNER_MODEL_DEFAULT=1
+  fi
   RUNNER="cc-shim"
 elif [[ "$SANDBOX_SUPPLIED" -eq 1 ]]; then
   die_precondition "--sandbox applies only to --runner local (got runner: ${AUTHOR_PUBLIC_RUNNER:-$RUNNER})"
 fi
 AUTHOR_PUBLIC_RUNNER="$RUNNER"
 [[ "$LOCAL_RUNNER" -eq 1 ]] && AUTHOR_PUBLIC_RUNNER="local"
+if [[ "${LOCAL_RUNNER_MODEL_DEFAULT:-}" == "1" ]]; then
+  echo "dispatch-author: --runner local with no --model; using routing-table implementer default ${MODEL} @ ${ENDPOINT}" >&2
+fi
 
 # Bounded, secret-redacted tail of the runner's captured stderr (BL-0136). Prints
 # nothing when there is no stderr file. Redaction reuses hooks/_shared/secret-patterns.
@@ -763,6 +920,17 @@ runner_stderr_excerpt() {
     }
     process.stdout.write(o.toString("utf8"));
   ' "$err_file" "$_AUTHOR_SELF_DIR" "$only_errors" 2>/dev/null || true
+}
+
+
+# author_ccshim_launch — one cc-shim child launch, backgrounded. The caller waits on $_ACCT_CHILD.
+# Split out of the cc-shim branch so the local rate-limit retry can re-launch the same child with
+# the same argv and scratch cwd (01M9K9EM79K96S5PTNVZQ6WQER). Every variable it reads is already
+# resolved by the time the branch calls it; nothing here re-resolves an endpoint or a token.
+author_ccshim_launch() {
+  "${AUTHOR_WATCH_CMD[@]}" env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} ${_CCSHIM_TOKENLESS_ENV[@]+"${_CCSHIM_TOKENLESS_ENV[@]}"} ${_LOCAL_ENV[@]+"${_LOCAL_ENV[@]}"} HOME="$CCSHIM_CWD" ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
+    ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${_LOCAL_WRAP[@]+"${_LOCAL_WRAP[@]}"} bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "" ${6:+--effort "$6"} ${7:+--settings "$7"} < "$4"' \
+    _ "$CCSHIM_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}" > "$RAW_LOG" 2>"$RUNNER_ERR_FILE" &
 }
 
 # transport_status: quota | idle_timeout | hard_timeout | exit_failure.
@@ -834,6 +1002,13 @@ die_runner_failed() {
   if [[ "$is_quota" -eq 1 ]]; then
     final_status="quota_exhausted"
     final_exit=6
+  elif [ -n "${_DA_RATE_LIMITED:-}" ]; then
+    # The local gateway throttled us and the retry budget is spent (the retry loop sets
+    # _DA_RATE_LIMITED before it calls in). This is a throttle, not a bad model name and not a
+    # usage exhaustion, so it reports rate_limited — never unrecognized_model.
+    final_status="rate_limited"
+    final_exit=7
+    msg="local gateway rate limited after ${LOCAL_RETRY_ATTEMPTS} attempt(s): ${_DA_RATE_LIMITED}; $msg"
   else
     final_status="runner_failed"
     final_exit=3
@@ -1978,9 +2153,7 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
   fi
   # Bearer goes via owner-only environ, never env argv (/proc/PID/cmdline is world-readable).
   [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] && export ANTHROPIC_AUTH_TOKEN
-  "${AUTHOR_WATCH_CMD[@]}" env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} ${_CCSHIM_TOKENLESS_ENV[@]+"${_CCSHIM_TOKENLESS_ENV[@]}"} ${_LOCAL_ENV[@]+"${_LOCAL_ENV[@]}"} HOME="$CCSHIM_CWD" ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
-    ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${_LOCAL_WRAP[@]+"${_LOCAL_WRAP[@]}"} bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "" ${6:+--effort "$6"} ${7:+--settings "$7"} < "$4"' \
-    _ "$CCSHIM_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}" > "$RAW_LOG" 2>"$RUNNER_ERR_FILE" &
+  author_ccshim_launch
   # Backgrounded + forwarded so a TERM/INT/HUP aimed at this script reaches timeout and the claude child (BL-0420); see _acct_forward.
   _ACCT_CHILD=$!
   export -n ANTHROPIC_AUTH_TOKEN 2>/dev/null || true
@@ -2200,6 +2373,49 @@ else
 fi
 
 author_note_watch
+
+# ── local rate-limit retry (01M9K9EM79K96S5PTNVZQ6WQER) ──────────────────────────────────────
+# A local gateway that answers 429 / concurrency_limit_exceeded is telling us to come back, not
+# that the model name is wrong. Before classifying a nonzero exit, give the local rail its retry
+# budget: honour Retry-After (default 5s) plus 0-30% jitter, up to LOCAL_RETRY_MAX attempts. The
+# retry re-launches the same cc-shim child (the local rail's transport) and nothing else — a cloud
+# runner, an agy/grok/codex run, a watcher kill and a timeout are all left exactly as they were.
+if [[ "${RUNNER_EXIT:-0}" -ne 0 ]] && [[ -z "${AUTHOR_WATCH_KIND:-}" ]] \
+   && [[ "$CODEX_TRANSPORT" -eq 0 ]] && [[ "$RUNNER" = "cc-shim" ]] && local_retry_allowed; then
+  LOCAL_RETRY_MAX="${AUTOPILOT_AUTHOR_RATE_LIMIT_RETRIES:-4}"
+  [[ "$LOCAL_RETRY_MAX" =~ ^[1-9][0-9]*$ ]] || LOCAL_RETRY_MAX=4
+  _DA_RATE_LIMITED=""
+  while [[ "$LOCAL_RETRY_ATTEMPTS" -lt "$LOCAL_RETRY_MAX" ]]; do
+    _rl_sig="$(local_rate_limit_signal)"
+    [[ -n "$_rl_sig" ]] || break
+    read -r _rl_secs _rl_kind <<<"$_rl_sig"
+    LOCAL_RETRY_ATTEMPTS=$((LOCAL_RETRY_ATTEMPTS + 1))
+    _DA_RATE_LIMITED="$_rl_kind"
+    _rl_wait=5
+    [[ "$_rl_secs" =~ ^[0-9]+$ ]] && (( _rl_secs > 0 )) && _rl_wait="$_rl_secs"
+    _rl_sleep="$(local_rate_limit_wait "$_rl_wait")"
+    printf 'dispatch-author: local gateway %s (attempt %d/%s); retrying in %ss\n' \
+      "$_rl_kind" "$LOCAL_RETRY_ATTEMPTS" "$LOCAL_RETRY_MAX" "$_rl_sleep" >&2
+    [ -n "${DISPATCH_QUIET:-}" ] || sleep "$_rl_sleep"
+    # Fresh capture files per attempt: a stale 429 in the previous attempt's log would otherwise
+    # re-trigger the classifier on an attempt that never ran.
+    : > "$RAW_LOG" 2>/dev/null || true
+    [[ -n "${RUNNER_ERR_FILE:-}" ]] && : > "$RUNNER_ERR_FILE" 2>/dev/null || true
+    author_watch_prepare "$RUNNER_ERR_FILE"
+    set +e
+    author_ccshim_launch
+    _ACCT_CHILD=$!
+    wait "$_ACCT_CHILD"; RUNNER_EXIT=$?
+    set -e
+  done
+  # Budget spent and still throttled: remember the kind so die_runner_failed reports rate_limited
+  # (exit 7) instead of runner_failed, and never let it read as a model-name problem.
+  _rl_final="$(local_rate_limit_signal)"
+  if [[ -n "$_rl_final" ]] && [[ "$LOCAL_RETRY_ATTEMPTS" -ge "$LOCAL_RETRY_MAX" ]]; then
+    _DA_RATE_LIMITED="${_rl_final#* }"
+  fi
+  [[ "$LOCAL_RETRY_ATTEMPTS" -gt 0 ]] || _DA_RATE_LIMITED=""
+fi
 
 # Exit-first classification: deadline / incomplete tree / any nonzero precede
 # ALL content reads (witness, session, empty check). Bytes written during

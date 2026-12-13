@@ -1,0 +1,63 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-G8R2.md@d7618d3257fcd67d12077dc836816ecef6e6d160#conv-G8R2",
+  "plan_base_sha": "d7618d3257fcd67d12077dc836816ecef6e6d160",
+  "trio_artifact": "trio-conv-G8R2.json",
+  "pm_ruling": "01M9G8VWFXS9HMZE51VMNN6F2W",
+  "note": "PM ruling 01M9G8VWFXS9HMZE51VMNN6F2W: one single-seat SHIP-AS-IS review (of e5b8ce5f907d05f9b9b2ebc560aee19284a76880) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-G8R2",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "e5b8ce5f907d05f9b9b2ebc560aee19284a76880",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=lease-reclaim-guard mode/check/logWouldReclaim/liveBgOf, canonicalRunnerId in both lease-lib copies, reclaim-stats readRecords/reopenCounts/report in both script copies, config-keys and settings/hook-gate docs, negative-control tests; evidence=mode() stays deny unless the value is exactly warn or off, and the new test asserts unset, empty, on, DENY, deny, and garbage deny while warn/off do not; logging is caught and cannot change the verdict; claude: and claude- collapse to one hyphen id before the jsonl row and before reopen grouping, with fixtures expecting 3 runners and 2 reopens; non-finite at_ms is dropped so it cannot count as a later runner; stats only read, and the mtime test locks that; both lease-lib, config-keys, and reclaim-stats mirrors carry the same change; the catalog default moves from on to deny while unknown values still deny; conclusion=counts are derived from state, reverting the guard or canonical id fails the new assertions, mirrors match, and the action-guard is not relaxed, so no MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-ydstFR",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "3117f5711b372fb2d2461117e05022ab6de996c11b2834f1df6f3e4c8d26ffb8",
+      "head_sha": "e5b8ce5f907d05f9b9b2ebc560aee19284a76880"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/README.md",
+      "mode": "100644",
+      "before": "933fca00ca1d8d3d28aad4743fceb6b06fffb2fe",
+      "after": "ec758ec7f39be4fb4581507fa206824e0d950b97"
+    },
+    {
+      "path": "hooks/lease-reclaim-guard.js",
+      "mode": "100644",
+      "before": "8096f84b19fe1d355bd729d9f2bf3804a2cc1224",
+      "after": "6bbe335f0f52b1ddad125b8d6f82ee5a41306fe9"
+    },
+    {
+      "path": "hooks/lib/lease-lib.js",
+      "mode": "100644",
+      "before": "fa1aea7b86832bf5f23ec23e68a7644bb923523e",
+      "after": "11b145beb085b4bcedbdd46ebffe1f5e0d6356bb"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "461c06100118733010ccc157b228df0c61acae39",
+      "after": "796a9f758908536649c9d52f5cea5a707b7afc47"
+    },
+    {
+      "path": "scripts/reclaim-stats.js",
+      "mode": "100644",
+      "before": null,
+      "after": "8d7c4d1609875ef22ad9de8d82270a28ab7aace3"
+    }
+  ]
+}

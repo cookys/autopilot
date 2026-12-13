@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-Q2C2.md@0858df5968574f64bc47f1f0eb2c3dad8078f053#conv-Q2C2",
+  "plan_base_sha": "0858df5968574f64bc47f1f0eb2c3dad8078f053",
+  "trio_artifact": "trio-conv-Q2C2.json",
+  "pm_ruling": "01M9QPJQM1JGF05B7GGF2VV2PF",
+  "note": "PM ruling 01M9QPJQM1JGF05B7GGF2VV2PF: one single-seat SHIP-AS-IS review (of 4e81cb86df270ca934dfb9b8b89086166f6edb2a) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "conv-Q2C2",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "4e81cb86df270ca934dfb9b8b89086166f6edb2a",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/intake-stats.js, its codex mirror platforms/codex/plugin/scripts/intake-stats.js, scripts/intake-stats.test.js, docs/dev/scripts-index.md, docs/scripts-inventory.md, and the synced codex mirror files (pm-resume.test.js, hetero-dispatch.md, engine-qualified-table.js, seat-config-set.js); evidence=scripts/intake-stats.js and platforms/codex/plugin/scripts/intake-stats.js share identical blob hash be04e9887b, compute all ratios and hot_auto_merged dynamically from fleet tasks --json --envelope without shell invocation, fail closed (exit 3) when envelope is missing or complete !== true, slice each [intake] line only to its own newline, exclude untimed lines and all-untimed tickets from bounded --since windows while reporting no_timestamp, and all five negative controls in scripts/intake-stats.test.js (cases 5, 6, 7, 8, 9) would fail red if their corresponding guards were reverted; conclusion=all Q2C2 convergence, live-computation, negative-control, mirror-parity, and gate-preservation requirements are satisfied with no in-scope MUST-FIX defect remaining",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-q47LTL",
+      "error": null,
+      "usage": {
+        "total_tokens": 44366,
+        "input_tokens": 24834,
+        "output_tokens": 19532,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "89d488d0a19883f21e659a1d504c66406a8c56b32149a69f0c3d48713febe129",
+      "head_sha": "4e81cb86df270ca934dfb9b8b89086166f6edb2a"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/intake-stats.js",
+      "mode": "100644",
+      "before": null,
+      "after": "be04e9887b9e40a7e1bddaefea2cabc47da453e2"
+    }
+  ]
+}

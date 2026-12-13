@@ -81,12 +81,51 @@ test('dropResumeNoise removes empty zero-count sections and repeated headers wit
     'AWAITING_MY_ACCEPT 0 張',
     'WAITING_ON_ME 0 張',
   ];
-  const raw = [...empty, ...Array.from({ length: 17 }, () => 'COUNTS 0 張'), ...populated].join('\n');
+  // The dropped shapes cover the ZERO_COUNT_RE separators: tab, U+3000, and trailing fields after 張.
+  const zeros = [
+    'HANDOFF 0 張',
+    'COUNTS 0 張',
+    'COUNTS\t0\t張',
+    'COUNTS　0　張',
+    'COUNTS 0 張\textra',
+    'COUNTS 0 張 field',
+    'BALL 0 張',
+    'ACCEPT_BACKLOG 0 張',
+    'AWAITING_MY_ACCEPT 0 張',
+    'WAITING_ON_ME 0 張　note',
+  ];
+  const raw = [...zeros, ...empty, ...Array.from({ length: 17 }, () => 'COUNTS 0 張'), ...populated].join('\n');
   const out = dropResumeNoise(raw);
   console.log(`resume empty-section fixture before ${Buffer.byteLength(raw)} bytes after ${Buffer.byteLength(out)} bytes`);
+  for (const z of zeros) assert.ok(!out.includes(z), out);
   for (const header of empty) assert.ok(!out.includes(header), out);
-  assert.ok(!/^COUNTS 0 張$/m.test(out), out);
+  assert.ok(!/^COUNTS 0 張/m.test(out), out);
+  // The zero-count header ODDITY 0 張 is kept only because dropResumeNoise promotes a pending zero row when
+  // the section that follows it is non-empty; the strictEqual below pins that retention contract.
   assert.strictEqual(out, populated.join('\n'));
+});
+
+test('dropResumeNoise drops zero-count rows with tabs, ideographic spaces, or trailing fields', () => {
+  const { dropResumeNoise } = require('./pm-resume.js');
+  const keep = ['COUNTS 1 張', 'waiting=334 as_of=2026-01-01T00:00:00Z', 'RESOURCES 1 張', 'BALL 1 張'];
+  const zeros = [
+    'HANDOFF 0 張',
+    'COUNTS 0 張',
+    'COUNTS\t0\t張',
+    'COUNTS\u30000\u3000張',
+    'COUNTS 0 張\textra',
+    'BALL 0 張',
+    'ACCEPT_BACKLOG 0 張',
+    'AWAITING_MY_ACCEPT 0 張',
+    'WAITING_ON_ME 0 張\u3000note',
+  ];
+  const out = dropResumeNoise([...zeros, ...keep, ...Array.from({ length: 20 }, () => 'COUNTS 0 張')].join('\n'));
+  for (const z of zeros) assert.ok(!out.includes(z.replace(/\s+/g, ' ').slice(0, 8)), JSON.stringify(z) + ' in output: ' + out);
+  for (const z of ['HANDOFF 0', 'BALL 0', 'ACCEPT_BACKLOG 0', 'AWAITING_MY_ACCEPT 0', 'WAITING_ON_ME 0']) {
+    assert.ok(!out.includes(z), out);
+  }
+  assert.ok(!/^COUNTS\b.*\b0\s*張/m.test(out), out);
+  for (const k of keep) assert.ok(out.includes(k), out);
 });
 
 test('a read of 500 failing cards injects one reason line', () => {

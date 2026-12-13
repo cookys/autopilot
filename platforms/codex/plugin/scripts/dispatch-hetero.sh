@@ -6776,7 +6776,7 @@ env.AUTOPILOT_TIP_VERIFY_BASE = baseSha;
 env.AUTOPILOT_TIP_VERIFY_HEAD = commit;
 let changedFiles = [];
 if (baseSha) {
-  const names = cp.spawnSync("git", ["-C", worktree, "diff", "--name-only", baseSha + ".." + commit], {
+  const names = cp.spawnSync("git", ["-C", worktree, "diff", "--ignore-submodules=none", "--name-only", baseSha + ".." + commit], {
     encoding: "utf8",
     timeout: 30000,
     maxBuffer: 64 * 1024 * 1024,

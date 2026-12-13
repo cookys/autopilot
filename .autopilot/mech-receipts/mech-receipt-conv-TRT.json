@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-TRT.md@e10ad03492b4ed7244c5da53d74fea61a5d41d0d#conv-TRT",
+  "plan_base_sha": "e10ad03492b4ed7244c5da53d74fea61a5d41d0d",
+  "trio_artifact": "trio-conv-TRT.json",
+  "pm_ruling": "01M9K9EM79K96S5PTNVZQ6WQER",
+  "note": "PM ruling 01M9K9EM79K96S5PTNVZQ6WQER: one single-seat SHIP-AS-IS review (of ae44f1cd26f415bb89b05d748ae06e34315d08f1) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-TRT",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "ae44f1cd26f415bb89b05d748ae06e34315d08f1",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/ticket-run.sh and platforms/codex/plugin/scripts/ticket-run.sh (set_tokens_field, impl/review usage extract, write_state) and hooks/tests/ticket-run.test.sh (terminal tokens.main assert, 2b verbatim/mid-run/--out, 2c absent usage); evidence=both shell hunks match: usage is JSON.parsed, only a non-array object is stored, missing or non-object usage becomes null, tokens.main stays null, and tokens is attached on every write_state while verdict and exit gates are unchanged; committed_usage/ship_usage fixtures supply input_tokens 5, output_tokens 2, and input_tokens 7, and the asserts read those keys back from stdout, the --out file, and the mid-run snapshot (local set, review and main still null); the absent-usage run expects JSON null for local and review, so a removed copy fails the 5/2/7 asserts; conclusion=counts come from the rail result, mirrors match, existing gates stay intact, and no in-scope correctness, security, or completeness failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-aAuh6U",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "9d439427a3882f024150b7714d898a92b90eaa2c0581346cc80d4f603a9e6809",
+      "head_sha": "ae44f1cd26f415bb89b05d748ae06e34315d08f1"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/ticket-run.sh",
+      "mode": "100644",
+      "before": "ba4b9feb8ccb1b53bf82c98985a9f66783acb6e0",
+      "after": "59e8e58ef9f2f28a6450bdf2a80047b306c1a4c0"
+    }
+  ]
+}

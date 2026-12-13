@@ -81,11 +81,21 @@ test('dropResumeNoise removes empty zero-count sections and repeated headers wit
     'AWAITING_MY_ACCEPT 0 張',
     'WAITING_ON_ME 0 張',
   ];
-  const raw = [...empty, ...Array.from({ length: 17 }, () => 'COUNTS 0 張'), ...populated].join('\n');
+  const raw = [
+    ...empty,
+    ...Array.from({ length: 17 }, () => 'COUNTS 0 張'),
+    'HANDOFF\t0\t張',
+    'BALL 0 張\tfield',
+    'ACCEPT_BACKLOG　0　張',
+    ...populated,
+  ].join('\n');
   const out = dropResumeNoise(raw);
   console.log(`resume empty-section fixture before ${Buffer.byteLength(raw)} bytes after ${Buffer.byteLength(out)} bytes`);
   for (const header of empty) assert.ok(!out.includes(header), out);
   assert.ok(!/^COUNTS 0 張$/m.test(out), out);
+  assert.ok(!/^HANDOFF\t0\t張$/m.test(out), out);
+  assert.ok(!/^BALL 0 張\tfield$/m.test(out), out);
+  assert.ok(!/^ACCEPT_BACKLOG　0　張$/m.test(out), out);
   assert.strictEqual(out, populated.join('\n'));
 });
 

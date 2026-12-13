@@ -87,7 +87,7 @@ function readKeys(file) {
 function mergedRepoName(repoRoot) {
   const fallback = (() => {
     try {
-      return path.basename(path.resolve(String(repoRoot)));
+      return path.basename(path.resolve(repoRoot || process.cwd()));
     } catch {
       return '';
     }

@@ -144,27 +144,78 @@ assert_not_contains "$(cat "$FLEET_LOG")" "--next-step" "build carries no next s
 assert_not_contains "$(cat "$FLEET_LOG")" "release:" "build names no release wait"
 reset_log
 rm -f "$MODE/stage-events.json"
-# No repoRoot: the wait falls back to the directory name of the resolved root.
-node -e 'require(process.argv[1]).emitStage({taskId:process.argv[2], stage:"merged", sha:process.argv[3], detail:process.argv[3]})' \
-  "$REPO_ROOT/scripts/lib/stage-event.js" "$TASK" "$MERGE_SHA" 2>/dev/null || true
-assert_contains "$(cat "$FLEET_LOG")" "release:" "merged without repoRoot still writes the wait"
+# No repoRoot: the wait falls back to the directory name of the resolved root (cwd), never "undefined".
+NOREPO_DIR="$TEST_TMP/norepo-root"
+mkdir -p "$NOREPO_DIR"
+NOREPO_SHA="$(git -C "$WORK" rev-parse HEAD~1)"
+NOREPO_KEY="release:$(basename "$NOREPO_DIR")@${NOREPO_SHA:0:10}"
+(
+  cd "$NOREPO_DIR"
+  node -e 'require(process.argv[1]).emitStage({taskId:process.argv[2], stage:"merged", sha:process.argv[3], detail:process.argv[3]})' \
+    "$REPO_ROOT/scripts/lib/stage-event.js" "$TASK" "$NOREPO_SHA" 2>/dev/null || true
+)
+assert_contains "$(cat "$FLEET_LOG")" "$NOREPO_KEY" "merged without repoRoot names the cwd directory in the release wait"
+assert_not_contains "$(cat "$FLEET_LOG")" "release:undefined" "merged without repoRoot never writes release:undefined"
 reset_log
 rm -f "$MODE/stage-events.json"
 # Negative control: with the --next-step argument removed from the merged branch, the merged case is red.
-# The mutant loads the real session-mode (the id comes from the argument), so only stage-event.js is replaced.
+# The mutant sits in a fake scripts/lib whose siblings are symlinks to the real repo, so its
+# ../session-mode and ./fleet-task requires resolve; only stage-event.js itself is replaced.
 # The anchor strips the argument from the code line only; the header comment keeps the flag name.
 MUT="$TEST_TMP/mut-stage-event"
-mkdir -p "$MUT"
-sed_mutant "$REPO_ROOT/scripts/lib/stage-event.js" "$MUT/stage-event.js" "s/'--next-step', //"
-if [ -f "$MUT/stage-event.js" ]; then
+mkdir -p "$MUT/scripts"
+ln -s "$REPO_ROOT/scripts/session-mode.js" "$MUT/scripts/session-mode.js"
+mkdir -p "$MUT/scripts/lib"
+for f in "$REPO_ROOT"/scripts/lib/*.js; do
+  [ "$(basename "$f")" = stage-event.js ] || ln -s "$f" "$MUT/scripts/lib/$(basename "$f")"
+done
+sed_mutant "$REPO_ROOT/scripts/lib/stage-event.js" "$MUT/scripts/lib/stage-event.js" "s/'--next-step', //"
+if [ ! -f "$MUT/scripts/lib/stage-event.js" ]; then
+  fail "negative control: mutant file missing ($MUT/scripts/lib/stage-event.js) — control cannot run"
+else
   reset_log
   rm -f "$MODE/stage-events.json"
-  node -e 'require(process.argv[1]).emitStage({taskId:process.argv[2], stage:"merged", sha:process.argv[3], detail:process.argv[3]})' \
-    "$MUT/stage-event.js" "$TASK" "$MERGE_SHA" 2>/dev/null || true
-  if grep -q -- "--next-step '" "$FLEET_LOG"; then
+  (
+    cd "$NOREPO_DIR"
+    node -e 'require(process.argv[1]).emitStage({taskId:process.argv[2], stage:"merged", sha:process.argv[3], detail:process.argv[3]})' \
+      "$MUT/scripts/lib/stage-event.js" "$TASK" "$MERGE_SHA"
+  ) >"$TEST_TMP/mut.out" 2>"$TEST_TMP/mut.err"
+  MUT_RC=$?
+  if [ "$MUT_RC" -ne 0 ]; then
+    fail "negative control: mutant exited $MUT_RC — it never reached the merged wait: $(head -c 200 "$TEST_TMP/mut.err" | tr '\n' ' ')"
+  elif grep -q -- "--next-step " "$FLEET_LOG"; then
     fail "negative control: mutant still carries --next-step (sed did not remove the branch)"
   else
     __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  fi
+fi
+# Negative control for the no-repoRoot fallback: with the cwd fallback reverted to String(repoRoot),
+# the merged-without-repoRoot case above must go red (release:undefined@<sha10> instead of the dir name).
+MUT2="$TEST_TMP/mut-stage-event-norepo"
+mkdir -p "$MUT2/scripts"
+ln -s "$REPO_ROOT/scripts/session-mode.js" "$MUT2/scripts/session-mode.js"
+mkdir -p "$MUT2/scripts/lib"
+for f in "$REPO_ROOT"/scripts/lib/*.js; do
+  [ "$(basename "$f")" = stage-event.js ] || ln -s "$f" "$MUT2/scripts/lib/$(basename "$f")"
+done
+sed_mutant "$REPO_ROOT/scripts/lib/stage-event.js" "$MUT2/scripts/lib/stage-event.js" "s/repoRoot || process.cwd()/String(repoRoot)/"
+if [ ! -f "$MUT2/scripts/lib/stage-event.js" ]; then
+  fail "negative control: no-repoRoot mutant file missing ($MUT2/scripts/lib/stage-event.js) — control cannot run"
+else
+  reset_log
+  rm -f "$MODE/stage-events.json"
+  (
+    cd "$NOREPO_DIR"
+    node -e 'require(process.argv[1]).emitStage({taskId:process.argv[2], stage:"merged", sha:process.argv[3], detail:process.argv[3]})' \
+      "$MUT2/scripts/lib/stage-event.js" "$TASK" "$NOREPO_SHA"
+  ) >"$TEST_TMP/mut2.out" 2>"$TEST_TMP/mut2.err"
+  MUT2_RC=$?
+  if [ "$MUT2_RC" -ne 0 ]; then
+    fail "negative control: no-repoRoot mutant exited $MUT2_RC — it never reached the merged wait: $(head -c 200 "$TEST_TMP/mut2.err" | tr '\n' ' ')"
+  elif grep -q -- "--next-step " "$FLEET_LOG" && grep -q -- "release:undefined@" "$FLEET_LOG"; then
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  else
+    fail "negative control: reverted fallback did not produce release:undefined (anchor drifted or wait missing)"
   fi
 fi
 reset_log

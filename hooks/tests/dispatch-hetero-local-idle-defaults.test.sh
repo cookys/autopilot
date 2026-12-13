@@ -162,4 +162,33 @@ assert_contains "$OUT" "idle=300s (default_local)" \
 assert_contains "$OUT" "hard=1800s (flag)" \
   "e: the hard flag arm (untouched by the mutation) still wins"
 
+# --- f. busy re-dispatch: the re-exec is not the local seat, so the standard defaults return ----
+# LOCAL_BUSY_REDISPATCH=1 is what the busy path sets on the re-exec; the run must not carry the
+# local progress defaults (300/2400/2400 default_local) into it.
+_run_busy() {
+  local tag="$1" sdir="$2"; shift 2
+  local runs="$TEST_TMP/runs-$tag"
+  mkdir -p "$runs"
+  OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$runs" LOCAL_BUSY_REDISPATCH=1 \
+    "$sdir/dispatch-hetero.sh" --no-verify-tip --pin-reason "test fixture" --grok-bin "$STUB_GROK" \
+    --branch "feat/lid-$tag" --prompt-file "$PROMPT" "$@" 2>&1 </dev/null)"; EXIT=$?
+}
+_run_busy busylocal "$REPO_ROOT/scripts" --runner local
+BUSY_LIMITS="$(printf '%s\n' "$OUT" | grep 'watch limits:' | tail -1)"
+assert_contains "$BUSY_LIMITS" "hard=14400s (default)" \
+  "f: a busy re-dispatch keeps the standard hard 4h (default), not the local cap"
+assert_not_contains "$BUSY_LIMITS" "default_local" \
+  "f: a busy re-dispatch carries no default_local limit"
+
+# --- negative control g: deleting the busy reset makes f go red ------------------------------
+MUT3="$TEST_TMP/mut-busy"
+mkdir -p "$MUT3"
+cp -r "$REPO_ROOT/scripts" "$MUT3/scripts"
+sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$MUT3/scripts/dispatch-hetero.sh" \
+  's/^if \[ "\${LOCAL_BUSY_REDISPATCH:-}" = "1" \]; then$/if false; then/'
+_run_busy mutbusy "$MUT3/scripts" --runner local
+BUSY_LIMITS="$(printf '%s\n' "$OUT" | grep 'watch limits:' | tail -1)"
+assert_contains "$BUSY_LIMITS" "default_local" \
+  "g: negative control red: without the reset the busy re-dispatch keeps default_local limits"
+
 finalize_test

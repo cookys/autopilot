@@ -104,6 +104,9 @@ assert_contains "$DG_ROW" '"kind":"refused"' "the row is a refusal"
 assert_contains "$(cat "$DG_ERR")" "disk-guard: rerun after freeing space" "stderr carries the rerun line"
 assert_contains "$(cat "$DG_ERR")" "--branch feat/dg-low" "the rerun line carries the original argv"
 
+# The read-only list command (PM 01M9PJ17S9 done_when) shows the refused dispatch.
+DG_LIST="$(AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS_DIR" node "$REPO_ROOT/scripts/lib/disk-refused-dispatches.js" list)"
+assert_contains "$DG_LIST" "$AUTOPILOT_FLEET_TASK" "the list command prints the refused dispatch"
 # The healthy dispatch below clears the row for its own task: the record must not outlive the fix.
 printf '{"free_pct":80}\n' > "$TEST_TMP/dg-statfs.json"
 OUT="$(AUTOPILOT_DISK_GUARD_FAKE_STATFS="$TEST_TMP/dg-statfs.json" run_dispatch --branch feat/dg-ok --no-campaign)"; RC=$?
@@ -113,5 +116,6 @@ assert_file_exists "$RAN" "runner ran"
 DG_REMAIN="$(grep -cF "$AUTOPILOT_FLEET_TASK" "$RUNS_DIR/disk-refused.jsonl" 2>/dev/null || true)"
 DG_REMAIN="${DG_REMAIN:-0}"
 assert_eq "0" "$DG_REMAIN" "the successful dispatch cleared the disk-refused row"
+assert_contains "$(AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS_DIR" node "$REPO_ROOT/scripts/lib/disk-refused-dispatches.js" list)" "無被磁碟守門擋下的派工" "after the same task dispatched, the list is empty"
 
 finalize_test

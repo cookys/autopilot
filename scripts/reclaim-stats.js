@@ -12,6 +12,9 @@
  *   - how many subagents were reclaimed (or would be reclaimed, warn mode),
  *   - how many of those tasks show a NEW runner afterwards = a reopen,
  *   - the top-5 tasks by reopen count.
+ * Runner ids are canonicalized to the hyphen form (`claude-<agent_id>`) before grouping or counting: a reclaim file
+ * named `claude:<id>` and one named `claude-<id>` are the same runner. A record with a missing or non-finite
+ * at_ms is outside every window and never counts as a later runner.
  * Never writes anything and never calls fleet. Contract: script header; tests: scripts/reclaim-stats.test.js.
  *
  * Usage: node scripts/reclaim-stats.js [--days N] [--json] [--state-dir DIR]
@@ -56,9 +59,19 @@ function stateDir(env) {
   return path.join(home, '.local', 'state', 'fleet');
 }
 
+// One runner id per agent: `claude:<id>` (the fleet-side session id form) and `claude-<id>` (the local file-name
+// form) name the same runner, so every runner string is canonicalized to the hyphen form before it is grouped or
+// counted. Mirrors hooks/lib/lease-lib.js canonicalRunnerId; kept local so this script stays dependency-free.
+function canonicalRunnerId(id) {
+  const s = typeof id === 'string' ? id.trim() : '';
+  return s.startsWith('claude:') ? `claude-${s.slice('claude:'.length)}` : s;
+}
+
 // One row per reclaim record: {runner, task_id, at_ms, source}. Reads reclaim/ files and the jsonl; anything
 // unreadable is skipped, never fatal. A reclaim/<name>.json name is a runner id (`claude-<agent_id>` for older
 // rows, `claude:<agent_id>` for the fleet-side session id form); the jsonl runner_id is the matched file name.
+// Both forms collapse to one canonical id, and a record with a missing or non-finite at_ms is skipped: it is inside
+// no window, and letting it in would store Infinity and let it outrank the task's first record as a later runner.
 function readRecords(dir, now, sinceMs) {
   const rows = [];
   let reclaimDir;
@@ -73,8 +86,8 @@ function readRecords(dir, now, sinceMs) {
       const rec = JSON.parse(fs.readFileSync(path.join(dir, 'reclaim', name), 'utf8'));
       if (!rec || rec.reason !== 'no_progress' || typeof rec.task_id !== 'string' || !rec.task_id) continue;
       const at = Number.isFinite(rec.at_ms) ? rec.at_ms : null;
-      if (at !== null && at < sinceMs) continue;
-      rows.push({ runner: name.slice(0, -'.json'.length), task_id: rec.task_id, at_ms: at, source: 'reclaim-file' });
+      if (at === null || at < sinceMs) continue; // no usable timestamp: this record is outside every window
+      rows.push({ runner: canonicalRunnerId(name.slice(0, -'.json'.length)), task_id: rec.task_id, at_ms: at, source: 'reclaim-file' });
     } catch { /* unreadable or malformed record: skip */ }
   }
   try {
@@ -86,7 +99,7 @@ function readRecords(dir, now, sinceMs) {
       if (!row || typeof row !== 'object') continue;
       const at = typeof row.at === 'string' ? Date.parse(row.at) : NaN;
       if (!Number.isFinite(at) || at < sinceMs) continue;
-      const runner = typeof row.runner_id === 'string' && row.runner_id ? row.runner_id : null;
+      const runner = typeof row.runner_id === 'string' && row.runner_id ? canonicalRunnerId(row.runner_id) : null;
       const task = typeof row.task_id === 'string' && row.task_id ? row.task_id : null;
       if (!runner || !task) continue;
       rows.push({ runner, task_id: task, at_ms: at, source: 'guard-log', has_live_bg: row.has_live_bg === true ? true : row.has_live_bg === false ? false : null, mode: typeof row.mode === 'string' ? row.mode : null });
@@ -100,22 +113,23 @@ function readRecords(dir, now, sinceMs) {
 function reopenCounts(rows) {
   const byTask = new Map();
   for (const r of rows) {
+    const runner = canonicalRunnerId(r.runner);
     if (!byTask.has(r.task_id)) byTask.set(r.task_id, []);
-    byTask.get(r.task_id).push(r);
+    byTask.get(r.task_id).push({ ...r, runner });
   }
   const reopened = new Map(); // task_id -> set of later runner ids
   for (const [task, list] of byTask) {
     // A later runner = a runner whose earliest record for this task is newer than the task's earliest record.
-    // Records without a usable timestamp (Infinity) never count as later.
+    // A runner without a finite earliest time never counts as later: Infinity would outrank every real record.
     const earliest = new Map();
     for (const r of list) {
-      const at = Number.isFinite(r.at_ms) ? r.at_ms : Infinity;
-      earliest.set(r.runner, Math.min(earliest.has(r.runner) ? earliest.get(r.runner) : Infinity, at));
+      if (!Number.isFinite(r.at_ms)) continue; // no usable timestamp: not evidence of a later runner
+      earliest.set(r.runner, Math.min(earliest.has(r.runner) ? earliest.get(r.runner) : Infinity, r.at_ms));
     }
     const atValues = [...earliest.values()].filter((n) => Number.isFinite(n));
     if (earliest.size > 1 && atValues.length) {
       const firstAt = Math.min(...atValues);
-      const later = new Set([...earliest.keys()].filter((k) => earliest.get(k) > firstAt));
+      const later = new Set([...earliest.keys()].filter((k) => Number.isFinite(earliest.get(k)) && earliest.get(k) > firstAt));
       if (later.size) reopened.set(task, later);
     }
   }
@@ -123,7 +137,7 @@ function reopenCounts(rows) {
 }
 
 function report(rows, days) {
-  const runners = new Set(rows.map((r) => r.runner));
+  const runners = new Set(rows.map((r) => canonicalRunnerId(r.runner)));
   const tasks = new Set(rows.map((r) => r.task_id));
   const reopened = reopenCounts(rows);
   const reopenTotal = [...reopened.values()].reduce((n, s) => n + s.size, 0);
@@ -166,4 +180,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { readRecords, reopenCounts, report, stateDir };
+module.exports = { readRecords, reopenCounts, report, stateDir, canonicalRunnerId };

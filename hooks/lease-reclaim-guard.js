@@ -16,12 +16,11 @@
  * Everything else allows: not a subagent, no file, unreadable dir or file, bad JSON, wrong shape, another task_id,
  * a subagent bound to no task. A reclaim file for another runner never matches (the file name is this agent's own id).
  *
- * Mode: AUTOPILOT_LEASE_RECLAIM_GUARD=warn (default) | deny | off. warn records the would-be reclaim and adds the
- * message as context, never blocking. Default warn since Fleet-Task 01M9G8VWFXS9HMZE51VMNN6F2W: courier patrol once
- * reclaimed a subagent that was waiting on a background test (a live shell or fleet watch) without a ticket comment —
- * the takeover paid ~95k tokens of fixed load and one line was reopened 7 times. Restore the deny default
- * (AUTOPILOT_LEASE_RECLAIM_GUARD=deny) only after the courier no-progress judgment excludes "has a live background
- * shell or fleet watch" (read reclaim-guard.jsonl: has_live_bg=true).
+ * Mode: AUTOPILOT_LEASE_RECLAIM_GUARD=deny (default) | warn | off. deny blocks the call with the reclaim message.
+ * warn records the would-be reclaim and adds the message as context, never blocking; off disables the guard.
+ * Only `warn` and `off` relax the guard: any other value, unset included, keeps `deny`, the enforcing default this
+ * hook shipped as an action-guard. A downgrade to `warn` needs an explicit env/config setting and is a gate-default
+ * change, not a silent fallback.
  *
  * Every would-be reclaim — file path and heartbeat path alike — appends one JSONL row to
  * <fleet state dir>/reclaim-guard.jsonl: {at, runner_id, task_id, mode, last_progress_ms, has_live_bg}.
@@ -45,7 +44,7 @@ let lastRunnerId = null;
 
 function mode(env) {
   const v = String(env.AUTOPILOT_LEASE_RECLAIM_GUARD || '').toLowerCase();
-  return v === 'off' || v === 'deny' ? v : 'warn'; // default warn: see header (Fleet-Task 01M9G8VWFXS9HMZE51VMNN6F2W)
+  return v === 'warn' || v === 'off' ? v : 'deny'; // default deny: only an explicit warn/off relaxes this action-guard
 }
 
 // Returns 'p0' | 'parked' when fleet task show succeeds and the ticket is exempt, else ''.
@@ -125,7 +124,7 @@ function check(payload, env = process.env) {
       return '';
     }
     lastProgressMs = typeof rec.last_progress_ms === 'number' ? rec.last_progress_ms : null;
-    lastRunnerId = matchedName;
+    lastRunnerId = L.canonicalRunnerId(matchedName); // one canonical id: the colon and hyphen forms are one runner
     return MESSAGE;
   } catch {
     return '';
@@ -163,17 +162,20 @@ function bgQuietLive(sid, env) {
 }
 
 function liveBgOf(payload, env) {
-  const sid = String((payload && payload.session_id) || '').trim();
-  if (!sid || !/^[A-Za-z0-9._:-]{1,128}$/.test(sid)) return null;
+  // background_tasks is read first and independently of the session id: a payload that names a live background task
+  // is evidence even when the session id is unusable, and must not short-circuit to null.
   const fromTasks = Array.isArray(payload && payload.background_tasks)
-    ? payload.background_tasks.some((row) => row && typeof row.id === 'string' && row.id
-      && !BG_DONE.has(String(row.status || '').toLowerCase()))
+    ? (payload.background_tasks.some((row) => row && typeof row.id === 'string' && row.id
+      && !BG_DONE.has(String(row.status || '').toLowerCase())) ? true : false)
     : null;
-  const fromReceipts = bgQuietLive(sid, env);
-  if (fromTasks === true || fromReceipts === true) return true;
-  // A missing receipts dir is not evidence of absence: answer false only when the payload itself was checkable.
+  if (fromTasks === true) return true;
+  const sid = String((payload && payload.session_id) || '').trim();
+  const sidUsable = Boolean(sid) && /^[A-Za-z0-9._:-]{1,128}$/.test(sid);
+  const fromReceipts = sidUsable ? bgQuietLive(sid, env) : null;
+  if (fromReceipts === true) return true;
+  // A missing receipts dir is not evidence of absence: answer false only when a source was checkable.
   if (fromTasks !== null) return false;
-  return fromReceipts;
+  return fromReceipts; // null: no source was checkable (no background_tasks field, receipts dir not locatable)
 }
 
 function logWouldReclaim(payload, runnerId, env) {
@@ -182,7 +184,7 @@ function logWouldReclaim(payload, runnerId, env) {
     if (m === 'off') return;
     const row = {
       at: new Date().toISOString(),
-      runner_id: runnerId || L.runnerId(L.subagentId(payload) || ''),
+      runner_id: L.canonicalRunnerId(runnerId) || L.canonicalRunnerId(L.runnerId(L.subagentId(payload) || '')),
       task_id: L.boundTaskId(payload) || null,
       mode: m,
       last_progress_ms: lastProgressMs,

@@ -31,7 +31,7 @@
 ### Settings changes
 - `AUTOPILOT_CLOSE_DANGLING_GUARD` removed with the retired `close-dangling-guard`; `AUTOPILOT_CLASS_CLOSE_GUARD` (default on) switches the class-escalation close check off.
 - `AUTOPILOT_DECISION_UNBOUND_STOP`, `decision_unbound_stop`, `decision_unbound_script`, `decision_unbound_notice_file`: Stop hook `decision-unbound-stop` stays off until the config key or the env is on.
-- `AUTOPILOT_LEASE_PROGRESS`, `AUTOPILOT_LEASE_DUE_MIN`, `AUTOPILOT_LEASE_RECLAIM_GUARD`: lease progress and reclaim knobs. `AUTOPILOT_LEASE_RECLAIM_GUARD` default changed on → warn: the guard now records the reclaim message as context and logs one `reclaim-guard.jsonl` row per would-be reclaim instead of denying; `deny` restores the hard stop (Fleet-Task 01M9G8VWFXS9HMZE51VMNN6F2W). Read the counts with `scripts/reclaim-stats.js`.
+- `AUTOPILOT_LEASE_PROGRESS`, `AUTOPILOT_LEASE_DUE_MIN`, `AUTOPILOT_LEASE_RECLAIM_GUARD`: lease progress and reclaim knobs. `AUTOPILOT_LEASE_RECLAIM_GUARD` default is `deny` (the enforcing action-guard): a reclaimed subagent's next tool call is blocked, and only an explicit `warn` (record as context, never a block) or `off` relaxes it — unset and any unknown value keep `deny` (Fleet-Task 01M9G8VWFXS9HMZE51VMNN6F2W). Read the counts with `scripts/reclaim-stats.js`.
 - `pm_terminal_guard` default changed.
 - `subagent_budget.lane_dispatch_max`, `subagent_budget.concurrent_advise_max` defaults are 8.
 - `m6.plan_repo`: plan repo path for M6.

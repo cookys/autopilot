@@ -124,7 +124,7 @@ function implementerEngine(name, opts = {}) {
     return null;
   }
   const foremanEntry = role('foreman');
-  const foreman = matched.foreman || (foremanEntry && foremanEntry.model) || 'grok-4.7';
+  const foreman = matched.foreman || (foremanEntry && foremanEntry.model) || 'gpt-6.1-terra';
   const maxRunning = matched.endpoint ? endpointMaxRunning(matched.endpoint, opts.endpointsPath) : 1;
   return {
     engine: matched.key || matched.model,

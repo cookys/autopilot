@@ -1257,7 +1257,10 @@ assert_contains "$OUT" "hint:" "author local endpoint conflict carries a hint"
 # Every non-authored failure carries a "hint: <parameter to change>" line in stderr AND the JSON.
 # Fake gateway per the technique above (a --bin stub counts its invocations); negative controls
 # remove the fix via sed_mutant and must turn the case red.
-RL_EP="qwen4_35b_local"   # no_token local endpoint in lib/local-sandbox-endpoints.json (the retry gate reads that list)
+# The endpoint name AND its URL env var name come from the routing table (LOCAL_EP / LOCAL_EP_VAR,
+# computed above), never a literal: a table move must not point this case at an old name/URL
+# (01M9K9EM79K96S5PTNVZQ6WQER, hardcoded-local-endpoint).
+RL_EP="$LOCAL_EP"
 # --runner local wraps the child in bwrap; a host where the kernel blocks unprivileged user
 # namespaces cannot run that child (the sibling local case above fails the same way there).
 # Skip case (d) then instead of asserting a wrong expectation. Probe with a real command:
@@ -1282,13 +1285,50 @@ chmod +x "$STUB_RL"
 
 # (a) local gateway 429 once, then a well-formed answer: retried, reaches authored (rc 0).
 rm -f "$RL_COUNT"
-OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; env AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_URL=http://127.0.0.1:9 \
+OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; env "$LOCAL_EP_VAR=http://127.0.0.1:9" \
   "AUTOPILOT_ENDPOINT_${RL_EP^^}_TOKEN=" AUTOPILOT_AUTHOR_RATE_LIMIT_RETRIES=3 DISPATCH_QUIET=1 \
   "$SCRIPT" --runner cc-shim --endpoint "$RL_EP" --model qwen4-a3b --prompt-file "$PROMPT" --bin "$STUB_RL" --context-window off 2>&1)"
 EXIT=$?
 assert_eq "$EXIT" "0" "author local 429-then-success exits 0"
 assert_contains "$OUT" '"status": "authored"' "author local 429-then-success is authored"
 assert_eq "$(cat "$RL_COUNT" 2>/dev/null)" "2" "author local 429 retry re-runs the gateway (2 invocations)"
+
+# (a-quiet) negative control for the unconditional backoff: DISPATCH_QUIET=1 must NOT skip the
+# retry sleep. STUB_RL_Q answers every attempt with retry_after:2, so the FIXED script really
+# sleeps >=2s per retry (RETRIES=3 => >=6s total, plus jitter) while the mutant that restores the
+# quiet-skipped sleep re-hits the gateway at once (~0s). The <20s mutant bound leaves headroom.
+RL_COUNT_Q="$TEST_TMP/rl-gateway-count-quiet"
+STUB_RL_Q="$TEST_TMP/runner-rl-gateway-quiet"
+cat > "$STUB_RL_Q" <<EOF
+#!/usr/bin/env bash
+n=\$(cat "$RL_COUNT_Q" 2>/dev/null || echo 0); n=\$((n+1)); echo "\$n" > "$RL_COUNT_Q"
+cat >/dev/null || true
+printf 'API Error: 429 {"type":"error","error":{"type":"concurrency_limit_exceeded","message":"too many concurrent requests"},"retry_after":2}\\n'
+exit 1
+EOF
+chmod +x "$STUB_RL_Q"
+MUTDIR_QUIET="$TEST_TMP/mut-rl-quiet-repo"
+mkdir -p "$MUTDIR_QUIET/scripts"
+cp -a "$REPO_ROOT/scripts/." "$MUTDIR_QUIET/scripts/"
+sed_mutant "$REPO_ROOT/scripts/dispatch-author.sh" "$MUTDIR_QUIET/scripts/dispatch-author.sh" 's/^\( *\)sleep "\$_rl_sleep"/\1[ -n "${DISPATCH_QUIET:-}" ] || sleep "$_rl_sleep"/'
+rm -f "$RL_COUNT_Q"
+RL_QUIET_T0=$SECONDS
+OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; env "$LOCAL_EP_VAR=http://127.0.0.1:9" \
+  "AUTOPILOT_ENDPOINT_${RL_EP^^}_TOKEN=" AUTOPILOT_AUTHOR_RATE_LIMIT_RETRIES=3 DISPATCH_QUIET=1 \
+  "$SCRIPT" --runner cc-shim --endpoint "$RL_EP" --model qwen4-a3b --prompt-file "$PROMPT" --bin "$STUB_RL_Q" --context-window off 2>&1)"
+EXIT=$?
+RL_QUIET_REAL=$((SECONDS - RL_QUIET_T0))
+assert_eq "$EXIT" "7" "author quiet 429-always exits 7 (fix: the backoff really sleeps)"
+[ "$RL_QUIET_REAL" -ge 6 ] || fail "author quiet retry did not sleep the computed backoff despite DISPATCH_QUIET=1 (negative control): elapsed=${RL_QUIET_REAL}s, want >=6 (3 retries x retry_after 2)"
+rm -f "$RL_COUNT_Q"
+RL_QUIET_T0=$SECONDS
+OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; env "$LOCAL_EP_VAR=http://127.0.0.1:9" \
+  "AUTOPILOT_ENDPOINT_${RL_EP^^}_TOKEN=" AUTOPILOT_AUTHOR_RATE_LIMIT_RETRIES=3 DISPATCH_QUIET=1 \
+  bash "$MUTDIR_QUIET/scripts/dispatch-author.sh" --runner cc-shim --endpoint "$RL_EP" --model qwen4-a3b --prompt-file "$PROMPT" --bin "$STUB_RL_Q" --context-window off 2>&1)"
+EXIT=$?
+RL_QUIET_MUT=$((SECONDS - RL_QUIET_T0))
+assert_eq "$EXIT" "7" "author quiet 429-always mutant also exits 7 (the fix is the sleep, not the status)"
+[ "$RL_QUIET_MUT" -lt 20 ] || fail "author quiet retry mutant still slept (negative control broken): elapsed=${RL_QUIET_MUT}s, want <20"
 
 # (a-neg) negative control: without the retry loop the same run stays runner_failed/3 and the
 # gateway is invoked exactly once. Mutant = the retry gate short-circuits to false.
@@ -1299,7 +1339,7 @@ mkdir -p "$MUTDIR/scripts"
 cp -a "$REPO_ROOT/scripts/." "$MUTDIR/scripts/"
 sed_mutant "$REPO_ROOT/scripts/dispatch-author.sh" "$MUTDIR/scripts/dispatch-author.sh" 's/local_retry_allowed; then/false; then/'
 rm -f "$RL_COUNT"
-OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; env AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_URL=http://127.0.0.1:9 \
+OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; env "$LOCAL_EP_VAR=http://127.0.0.1:9" \
   "AUTOPILOT_ENDPOINT_${RL_EP^^}_TOKEN=" AUTOPILOT_AUTHOR_RATE_LIMIT_RETRIES=3 DISPATCH_QUIET=1 \
   bash "$MUTDIR/scripts/dispatch-author.sh" --runner cc-shim --endpoint "$RL_EP" --model qwen4-a3b --prompt-file "$PROMPT" --bin "$STUB_RL" --context-window off 2>&1)"
 EXIT=$?
@@ -1309,7 +1349,7 @@ assert_eq "$(cat "$RL_COUNT" 2>/dev/null)" "1" "author local 429 without the ret
 
 # (b) budget spent, still throttled: rate_limited exit 7 with a hint, never unrecognized_model.
 rm -f "$RL_COUNT"
-OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; env AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_URL=http://127.0.0.1:9 \
+OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; env "$LOCAL_EP_VAR=http://127.0.0.1:9" \
   "AUTOPILOT_ENDPOINT_${RL_EP^^}_TOKEN=" AUTOPILOT_AUTHOR_RATE_LIMIT_RETRIES=2 RL_TIMES=9 DISPATCH_QUIET=1 \
   "$SCRIPT" --runner cc-shim --endpoint "$RL_EP" --model qwen4-a3b --prompt-file "$PROMPT" --bin "$STUB_RL" --context-window off 2>&1)"
 EXIT=$?
@@ -1319,6 +1359,53 @@ assert_contains "$OUT" '"status": "rate_limited"' "author local 429-always is ra
 assert_contains "$OUT" "hint:" "author local 429-always carries a hint"
 assert_not_contains "$OUT" "unrecognized_model" "author local 429-always never reads as unrecognized_model"
 assert_eq "$RL_STUB" "3" "author local 429-always spends the budget (1 run + 2 retries)"
+
+# (b-bearer) retry-drops-bearer: the first launch ends with `export -n ANTHROPIC_AUTH_TOKEN`, so a
+# retry that forked without re-exporting ran with no bearer at all — a token-requiring local
+# endpoint could never authenticate its 429 recovery. The stub records SET/UNSET per attempt to an
+# observation file (never the value) and 429s once; a NON-EMPTY fake token is required here so the
+# negative control can go red: with an empty token even the pre-fix script forks unset. The endpoint
+# needs no live gateway: the URL is loopback:9 and the stub never dials it.
+RL_COUNT_B="$TEST_TMP/rl-bearer-count"
+RL_TOKENS_B="$TEST_TMP/rl-bearer-tokens"
+STUB_RL_B="$TEST_TMP/runner-rl-gateway-bearer"
+cat > "$STUB_RL_B" <<EOF
+#!/usr/bin/env bash
+n=\$(cat "$RL_COUNT_B" 2>/dev/null || echo 0); n=\$((n+1)); echo "\$n" > "$RL_COUNT_B"
+if [ -n "\${ANTHROPIC_AUTH_TOKEN:-}" ]; then tok=SET; else tok=UNSET; fi
+echo "CALL\$n TOKEN:\$tok" >> "$RL_TOKENS_B"
+prompt=\$(cat || true)
+begin=\$(printf '%s\n' "\$prompt" | sed -n 's/^\\(<<<AUTOPILOT-AUTHOR-[0-9a-f]\\{32\\}>>>\\)\$/\\1/p' | sed -n '1p')
+end=\$(printf '%s\n' "\$prompt" | sed -n 's/^\\(<<<AUTOPILOT-END-[0-9a-f]\\{32\\}>>>\\)\$/\\1/p' | sed -n '1p')
+if [ "\$n" -le 1 ]; then
+  printf 'API Error: 429 {"type":"error","error":{"type":"concurrency_limit_exceeded"},"retry_after":1}\\n'
+  exit 1
+fi
+printf '%s\\nOK authored\\n%s\\n' "\$begin" "\$end"
+EOF
+chmod +x "$STUB_RL_B"
+rm -f "$RL_COUNT_B" "$RL_TOKENS_B"
+OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; env "$LOCAL_EP_VAR=http://127.0.0.1:9" \
+  "AUTOPILOT_ENDPOINT_${RL_EP^^}_TOKEN=fake-test-token" AUTOPILOT_AUTHOR_RATE_LIMIT_RETRIES=2 DISPATCH_QUIET=1 \
+  "$SCRIPT" --runner cc-shim --endpoint "$RL_EP" --model qwen4-a3b --prompt-file "$PROMPT" --bin "$STUB_RL_B" --context-window off 2>&1)"
+EXIT=$?
+RL_TOKENS_B_OBS="$(tr '\n' '|' < "$RL_TOKENS_B" 2>/dev/null)"
+assert_eq "$EXIT" "0" "author local 429-then-success with a bearer reaches authored"
+assert_contains "$RL_TOKENS_B_OBS" "CALL1 TOKEN:SET|" "author local first launch forks with the bearer exported"
+assert_contains "$RL_TOKENS_B_OBS" "CALL2 TOKEN:SET|" "author local retry forks with the bearer re-exported (retry-drops-bearer fix)"
+# Negative control: delete the per-launch re-export line. Then the retry (and every fork after the
+# first `export -n`) runs with no bearer; the mutant must show the retry attempt UNSET.
+MUTDIR_B="$TEST_TMP/mut-rl-bearer-repo"
+mkdir -p "$MUTDIR_B/scripts"
+cp -a "$REPO_ROOT/scripts/." "$MUTDIR_B/scripts/"
+sed_mutant "$REPO_ROOT/scripts/dispatch-author.sh" "$MUTDIR_B/scripts/dispatch-author.sh" '/^  \[ -n "${ANTHROPIC_AUTH_TOKEN:-}" \] && export ANTHROPIC_AUTH_TOKEN$/d'
+rm -f "$RL_COUNT_B" "$RL_TOKENS_B"
+OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; env "$LOCAL_EP_VAR=http://127.0.0.1:9" \
+  "AUTOPILOT_ENDPOINT_${RL_EP^^}_TOKEN=fake-test-token" AUTOPILOT_AUTHOR_RATE_LIMIT_RETRIES=2 DISPATCH_QUIET=1 \
+  bash "$MUTDIR_B/scripts/dispatch-author.sh" --runner cc-shim --endpoint "$RL_EP" --model qwen4-a3b --prompt-file "$PROMPT" --bin "$STUB_RL_B" --context-window off 2>&1)"
+EXIT=$?
+RL_TOKENS_B_MUT="$(tr '\n' '|' < "$RL_TOKENS_B" 2>/dev/null)"
+assert_contains "$RL_TOKENS_B_MUT" "CALL2 TOKEN:UNSET|" "author local retry loses the bearer without the re-export (negative control)"
 
 # (c) a cloud gateway 429 is NOT retried: the retry is local-only.
 rm -f "$RL_COUNT"
@@ -1352,7 +1439,7 @@ done
 printf '%s\\nMODEL:%s\\n%s\\n' "\$begin" "\$model" "\$end"
 EOF
 chmod +x "$STUB_RL_ARGV"
-OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; env AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_URL=http://127.0.0.1:9 \
+OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; env "$LOCAL_EP_VAR=http://127.0.0.1:9" \
   "AUTOPILOT_ENDPOINT_${RL_EP^^}_TOKEN=" AUTOPILOT_TEST_CN_GATE_OFF=1 DISPATCH_QUIET=1 \
   "$SCRIPT" --runner local --prompt-file "$PROMPT" --bin "$STUB_RL_ARGV" --context-window off 2>&1)"
 EXIT=$?
@@ -1378,10 +1465,43 @@ MUTDIR2="$TEST_TMP/mut-rl-model-repo"
 mkdir -p "$MUTDIR2/scripts"
 cp -a "$REPO_ROOT/scripts/." "$MUTDIR2/scripts/"
 sed_mutant "$REPO_ROOT/scripts/dispatch-author.sh" "$MUTDIR2/scripts/dispatch-author.sh" 's/LOCAL_RUNNER_MODEL_DEFAULT=1/LOCAL_RUNNER_MODEL_DEFAULT=0/'
-OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; env AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_URL=http://127.0.0.1:9 \
+OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; env "$LOCAL_EP_VAR=http://127.0.0.1:9" \
   "AUTOPILOT_ENDPOINT_${RL_EP^^}_TOKEN=" AUTOPILOT_TEST_CN_GATE_OFF=1 DISPATCH_QUIET=1 \
   bash "$MUTDIR2/scripts/dispatch-author.sh" --runner local --prompt-file "$PROMPT" --bin "$STUB_RL_ARGV" --context-window off 2>&1)"
 assert_not_contains "$OUT" "using routing-table implementer default" "author local default-model line is gone without the fix (negative control)"
+fi
+
+# (e) retry-scratch-stale under --runner local: the retry used to mktemp a fresh CCSHIM_CWD while
+# _LOCAL_WRAP still bound the first attempt's already-removed directory, so the second attempt built
+# bwrap around a deleted path. The FIXED script rebuilds scratch + wrap per attempt (ccshim_scratch_setup),
+# so a 429-then-success run reaches authored. Needs a working bwrap (same RL_BWRAP_OK probe as above).
+if [ "$RL_BWRAP_OK" -eq 0 ]; then
+  echo "SKIP author local retry scratch rebuild: bwrap cannot create a user namespace on this host"
+else
+RL_COUNT_L="$TEST_TMP/rl-local-retry-count"
+STUB_RL_L="$TEST_TMP/runner-rl-local-retry"
+cat > "$STUB_RL_L" <<EOF
+#!/usr/bin/env bash
+n=\$(cat "$RL_COUNT_L" 2>/dev/null || echo 0); n=\$((n+1)); echo "\$n" > "$RL_COUNT_L"
+prompt=\$(cat || true)
+begin=\$(printf '%s\n' "\$prompt" | sed -n 's/^\\(<<<AUTOPILOT-AUTHOR-[0-9a-f]\\{32\\}>>>\\)\$/\\1/p' | sed -n '1p')
+end=\$(printf '%s\n' "\$prompt" | sed -n 's/^\\(<<<AUTOPILOT-END-[0-9a-f]\\{32\\}>>>\\)\$/\\1/p' | sed -n '1p')
+if [ "\$n" -le 1 ]; then
+  printf 'API Error: 429 {"type":"error","error":{"type":"concurrency_limit_exceeded"},"retry_after":1}\\n'
+  exit 1
+fi
+printf '%s\\nOK authored\\n%s\\n' "\$begin" "\$end"
+EOF
+chmod +x "$STUB_RL_L"
+rm -f "$RL_COUNT_L"
+OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; env "$LOCAL_EP_VAR=http://127.0.0.1:9" \
+  "AUTOPILOT_ENDPOINT_${RL_EP^^}_TOKEN=" AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_AUTHOR_RATE_LIMIT_RETRIES=3 DISPATCH_QUIET=1 \
+  "$SCRIPT" --runner local --prompt-file "$PROMPT" --bin "$STUB_RL_L" --context-window off 2>&1)"
+EXIT=$?
+if [ "$EXIT" -ne 0 ]; then printf 'author local retry diagnostic: rc=%s\n%s\n' "$EXIT" "$OUT" >&2; fi
+assert_eq "$EXIT" "0" "author --runner local 429-then-success exits 0 (scratch rebuilt per attempt)"
+assert_eq "$(cat "$RL_COUNT_L" 2>/dev/null)" "2" "author --runner local 429 retry re-runs the gateway (2 invocations)"
+assert_contains "$OUT" '"status": "authored"' "author --runner local 429-then-success is authored"
 fi
 
 finalize_test

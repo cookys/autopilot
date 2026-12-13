@@ -923,14 +923,39 @@ runner_stderr_excerpt() {
 }
 
 
+# ccshim_scratch_setup — fresh scratch cwd + the local bwrap wrap bound to it, for ONE launch.
+# The cc-shim branch calls it before the first launch; the local rate-limit retry calls it before
+# every re-launch (01M9K9EM79K96S5PTNVZQ6WQER retry-scratch-stale): the retry used to mktemp a new
+# CCSHIM_CWD while _LOCAL_WRAP still bound the first attempt's already-removed directory, so
+# --runner local built bwrap around a deleted path. The previous scratch is removed here — the
+# caller runs transcript/.claude collection against it before the retry starts.
+ccshim_scratch_setup() {
+  if [ -n "${CCSHIM_CWD:-}" ] && [ -d "$CCSHIM_CWD" ]; then
+    rm -rf "$CCSHIM_CWD"
+  fi
+  CCSHIM_CWD="$(mktemp -d -t dispatch-author-ccshimcwd-XXXXXX)"
+  if [[ "${LOCAL_RUNNER:-0}" -eq 1 ]]; then
+    _LOCAL_WRAP=(bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /dev/shm --tmpfs /run/user --bind "$CCSHIM_CWD" "$CCSHIM_CWD" --die-with-parent)
+  else
+    _LOCAL_WRAP=()
+  fi
+}
+
 # author_ccshim_launch — one cc-shim child launch, backgrounded. The caller waits on $_ACCT_CHILD.
 # Split out of the cc-shim branch so the local rate-limit retry can re-launch the same child with
 # the same argv and scratch cwd (01M9K9EM79K96S5PTNVZQ6WQER). Every variable it reads is already
 # resolved by the time the branch calls it; nothing here re-resolves an endpoint or a token.
+# The bearer is (re-)exported here on EVERY launch and the export attribute is cleared again right
+# after the child is forked: the first launch's `export -n` used to leave the token unexported, so
+# every retry forked without ANTHROPIC_AUTH_TOKEN and a token-requiring local endpoint could not
+# authenticate the 429 recovery (retry-drops-bearer). The bearer still never rides env argv
+# (/proc/PID/cmdline is world-readable): it travels in the owner-only process environ.
 author_ccshim_launch() {
+  [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] && export ANTHROPIC_AUTH_TOKEN
   "${AUTHOR_WATCH_CMD[@]}" env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} ${_CCSHIM_TOKENLESS_ENV[@]+"${_CCSHIM_TOKENLESS_ENV[@]}"} ${_LOCAL_ENV[@]+"${_LOCAL_ENV[@]}"} HOME="$CCSHIM_CWD" ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
     ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${_LOCAL_WRAP[@]+"${_LOCAL_WRAP[@]}"} bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "" ${6:+--effort "$6"} ${7:+--settings "$7"} < "$4"' \
     _ "$CCSHIM_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}" > "$RAW_LOG" 2>"$RUNNER_ERR_FILE" &
+  export -n ANTHROPIC_AUTH_TOKEN 2>/dev/null || true
 }
 
 # transport_status: quota | idle_timeout | hard_timeout | exit_failure.
@@ -2124,7 +2149,6 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
   [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] || [ "${CCSHIM_TOKENLESS:-0}" -eq 1 ] || die_precondition "cc-shim requires ANTHROPIC_AUTH_TOKEN in env (base64-like token required)"
   # BEST-EFFORT surface reduction; no local file edits. This mirrors dispatch-review.sh's
   # blast-radius controls and keeps request context constrained to prompt + auth + model.
-  CCSHIM_CWD="$(mktemp -d -t dispatch-author-ccshimcwd-XXXXXX)"
   set +e
   child_marker_hook_setup || { CHILD_MARKER_SETTINGS=""; CHILD_MARKER_DIR="${AUTOPILOT_SESSION_MODE_DIR:-}"; }
   author_kill_grace
@@ -2136,12 +2160,16 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
   _FT_HEADER="$(node "$_AUTHOR_SELF_DIR/lib/fleet-task-header.js" --rail dispatch-author --endpoint "${ENDPOINT:-$RUNNER}")"
   # Prompt is fed with < "$4" inside the exec'd child. Do not redirect this timeout's stdin.
   _LOCAL_ENV=()
-  _LOCAL_WRAP=()
   if [[ "${LOCAL_RUNNER:-0}" -eq 1 ]]; then
     command -v bwrap >/dev/null 2>&1 || die_precondition "--runner local sets --sandbox bwrap but bwrap is not on PATH; refusing to run without the sandbox"
     _LOCAL_ENV=(ENABLE_TOOL_SEARCH=false)
-    _LOCAL_WRAP=(bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /dev/shm --tmpfs /run/user --bind "$CCSHIM_CWD" "$CCSHIM_CWD" --die-with-parent)
   fi
+  # Scratch cwd + the bwrap wrap that binds it are rebuilt BEFORE EVERY launch (first attempt and
+  # every local rate-limit retry alike; 01M9K9EM79K96S5PTNVZQ6WQER retry-scratch-stale): the retry
+  # used to mktemp a fresh CCSHIM_CWD while _LOCAL_WRAP still bound the first attempt's already
+  # removed directory, so --runner local built its sandbox around a deleted path. The previous
+  # scratch is rm -rf'd here, after the caller's transcript/.claude collection has run.
+  ccshim_scratch_setup
   author_watch_prepare "$RUNNER_ERR_FILE"
   # Tokenless local endpoint (CCSHIM_TOKENLESS=1): the child gets the resolved loopback/private
   # ANTHROPIC_BASE_URL with a placeholder bearer (local-no-auth) and every host-login fallback
@@ -2151,12 +2179,11 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
   if [ "${CCSHIM_TOKENLESS:-0}" -eq 1 ]; then
     _CCSHIM_TOKENLESS_ENV=(-u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR ANTHROPIC_AUTH_TOKEN=local-no-auth)
   fi
-  # Bearer goes via owner-only environ, never env argv (/proc/PID/cmdline is world-readable).
-  [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] && export ANTHROPIC_AUTH_TOKEN
+  # Bearer export/restore lives inside author_ccshim_launch (every launch re-exports it and clears
+  # the attribute after the fork; 01M9K9EM79K96S5PTNVZQ6WQER retry-drops-bearer).
   author_ccshim_launch
   # Backgrounded + forwarded so a TERM/INT/HUP aimed at this script reaches timeout and the claude child (BL-0420); see _acct_forward.
   _ACCT_CHILD=$!
-  export -n ANTHROPIC_AUTH_TOKEN 2>/dev/null || true
   trap _acct_forward TERM INT HUP
   wait "$_ACCT_CHILD"; RUNNER_EXIT=$?
   trap - TERM INT HUP
@@ -2164,9 +2191,9 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
   set -e
   declare -F ccshim_keep_transcript >/dev/null 2>&1 && { ccshim_keep_transcript "$CCSHIM_CWD" "$AUTHOR_RUN_ID" || true; }
   declare -F codeforge_collect_claude_dir >/dev/null 2>&1 && codeforge_collect_claude_dir "$CCSHIM_CWD/.claude" || true
-  # Keep CCSHIM_CWD set (the dir itself is already gone): the local rate-limit retry
-  # re-creates a fresh scratch cwd per attempt, and cleanup() only removes what this
-  # variable still points at.
+  # Remove the scratch after collection (01M9K9EM79K96S5PTNVZQ6WQER retry-scratch-stale). CCSHIM_CWD
+  # keeps pointing at the removed dir: cleanup() only removes what the variable still names, and the
+  # local rate-limit retry rebuilds the scratch + _LOCAL_WRAP through ccshim_scratch_setup.
   rm -rf "$CCSHIM_CWD"
 elif [[ "$RUNNER" = "claude-native" ]]; then
   _ts_msg="$(token_seat_guard)" || die_precondition "$_ts_msg"
@@ -2399,12 +2426,14 @@ if [[ "${RUNNER_EXIT:-0}" -ne 0 ]] && [[ -z "${AUTHOR_WATCH_KIND:-}" ]] \
     _rl_sleep="$(local_rate_limit_wait "$_rl_wait")"
     printf 'dispatch-author: local gateway %s (attempt %d/%s); retrying in %ss\n' \
       "$_rl_kind" "$LOCAL_RETRY_ATTEMPTS" "$LOCAL_RETRY_MAX" "$_rl_sleep" >&2
-    [ -n "${DISPATCH_QUIET:-}" ] || sleep "$_rl_sleep"
-    # Fresh scratch cwd per attempt: the cc-shim branch already removed the first one (its
-    # transcript/.claude collection ran against it). author_ccshim_launch cds into $CCSHIM_CWD
-    # and uses it as the child HOME, so a retry without a fresh dir fails with
-    # "cd: null directory". cleanup() removes whatever CCSHIM_CWD points at when the run ends.
-    CCSHIM_CWD="$(mktemp -d -t dispatch-author-ccshimcwd-XXXXXX)"
+    # Unconditional: DISPATCH_QUIET mutes progress notes, never the throttle backoff (01M9K9EM79K96S5PTNVZQ6WQER).
+    sleep "$_rl_sleep"
+    # Fresh scratch cwd AND the local bwrap wrap per attempt (retry-scratch-stale): the cc-shim
+    # branch already collected against and removed the first scratch, so the retry rebuilds both
+    # through the same helper the first launch used — a retry that only mktemp'd CCSHIM_CWD left
+    # _LOCAL_WRAP binding the deleted directory. cleanup() removes whatever CCSHIM_CWD points at
+    # when the run ends.
+    ccshim_scratch_setup
     # Fresh capture files per attempt: a stale 429 in the previous attempt's log would otherwise
     # re-trigger the classifier on an attempt that never ran.
     : > "$RAW_LOG" 2>/dev/null || true

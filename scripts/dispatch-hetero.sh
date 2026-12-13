@@ -1314,6 +1314,15 @@ dispatch_residue_closeout() {
   [ "${IN_DETACHED_CHILD:-0}" = 1 ] && extra+=(--detach-keep 1)
   [ -n "${REUSE_WORKTREE:-}" ] && extra+=(--reuse 1)
   [ -n "${RESUME_SESSION_ID:-}" ] && extra+=(--resume 1)
+  # A busy-at-run redispatch reuses this attempt's worktree (--reuse-worktree, redispatch_cloud_default_busy).
+  # Closeout runs BEFORE the re-exec, so without this the no-commit engine_unavailable outcome would
+  # drop the empty worktree here and the retry could never reuse it (suite case j).
+  if [ "${IMPLICIT_LOCAL_DEFAULT:-0}" = 1 ] && [ "${LOCAL_BUSY_REDISPATCH:-}" != "1" ] \
+     && [ "${RUNNER_SUPPLIED:-0}" = "0" ] && [ "${ALLOW_CLOUD_FALLBACK:-0}" = "1" ] \
+     && [ "${OUTCOME_STATUS:-}" = "engine_unavailable" ] && [ "${CLASSIFIED_ERROR:-}" = "endpoint_busy" ] \
+     && [ -d "${WT:-}" ]; then
+    extra+=(--reuse 1)
+  fi
   if [ "${KEEP:-0}" = 1 ]; then
     extra+=(--keep 1)
     [ -n "${RETENTION_EXPIRES_AT:-}" ] && extra+=(--lease-until "$RETENTION_EXPIRES_AT")
@@ -5264,6 +5273,14 @@ if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_S
     else
       LOCAL_PROGRESS_DEFAULTS=0   # the run leaves the local seat (or was never there): standard watchdog defaults
       if [ "$SHED_ROUTE_TARGET" = "local" ]; then pace_cloud_fallback || true; fi
+      if [ "$_slot_fb_reason" = "context_too_large" ] && [ "${ALLOW_CLOUD_FALLBACK:-0}" != "1" ]; then
+        # The oversized-context refusal is an engine_unavailable death like every other
+        # fallback: without the opt-in flag the run stops here with the stated reason,
+        # it never silently dispatches a cloud seat (suite case g-deny).
+        printf 'engine_unavailable: %s/%s reason pace_cloud_fallback\n' "${RUNNER:-auto}" "${MODEL:-}"
+        printf '%s\n' "${LOCAL_FALLBACK_JSON:-pace_cloud_fallback}"
+        exit 1
+      fi
       if [ "$_slot_fb_reason" = "local_ctx_over" ]; then
         if [ "$RUNNER" = "auto" ]; then pace_cloud_fallback || true; fi
         printf 'local-slot: local_ctx_over est_tokens=%s limit=%s -> %s\n' \

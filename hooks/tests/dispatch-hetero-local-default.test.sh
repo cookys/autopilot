@@ -92,7 +92,7 @@ cat > "$TEST_TMP/bin/bwrap" <<'BWRAP_SHIM'
 # bwrap itself gives that flag; a wrong count desynchronises the loop and the shim ends up
 # exec'ing a mount PATH (e.g. `--dev /dev --proc /proc true` -> `exec /proc true`, exit 126),
 # which sandbox_preflight reads as "bwrap cannot start here" and fails the case closed.
-#   2 tokens: --ro-bind|--bind|--dev-bind|--rbind SRC DEST, --chdir DIR, --setenv K V, --unsetenv K
+#   2 tokens: --ro-bind|--bind|--dev-bind|--rbind SRC DEST, --chdir DIR, --setenv K V, --unsetenv K, --perms MODE
 #   1 token:  --dev DIR, --proc DIR, --tmpfs DIR, --die-with-parent, --new-session
 workdir=""
 while [ "$#" -gt 0 ]; do
@@ -105,6 +105,7 @@ while [ "$#" -gt 0 ]; do
     --dev|--proc|--tmpfs) shift 2 ;;
     --chdir) workdir="$2"; shift 2 ;;
     --unsetenv) unset "$2"; shift 2 ;;
+    --perms) shift 2 ;;
     --die-with-parent|--new-session) shift 1 ;;
     --) shift 1; break ;;
     -*) shift 1 ;;
@@ -326,15 +327,20 @@ MUT_LOCAL_DEFAULT="$TEST_TMP/dispatch-hetero.familydefault.sh"
 node -e '
 const fs = require("fs");
 const src = fs.readFileSync(process.argv[1], "utf8");
-const needle = "  MODEL=\"$_local_default_model\"\n  unset _local_default_model\n";
+const needle = "    MODEL=\"$_local_default_model\"\n    unset _local_default_model\n";
 if (!src.includes(needle)) process.exit(3);
-fs.writeFileSync(process.argv[2], src.replace(needle, "  MODEL=\"${_slot_family:-qwen}\"\n  unset _local_default_model\n"));
+fs.writeFileSync(process.argv[2], src.replace(needle, "    MODEL=\"${_slot_family:-qwen}\"\n    unset _local_default_model\n"));
 ' "$SCRIPT" "$MUT_LOCAL_DEFAULT" || fail "negative control: runner-local default anchor not found"
 chmod +x "$MUT_LOCAL_DEFAULT"
+# Run the mutant from inside scripts/: the dispatcher hard-sources $SELF_DIR/lib/* relative to
+# its own location, so a copy in $TEST_TMP dies precondition_failed before any model default applies.
+MUT_LOCAL_DEFAULT_RUN="$REPO_ROOT/scripts/dispatch-hetero.familydefault-a7.sh"
+cp "$MUT_LOCAL_DEFAULT" "$MUT_LOCAL_DEFAULT_RUN"
 RUNS="$TEST_TMP/runs-a7"; mkdir -p "$RUNS"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  "$MUT_LOCAL_DEFAULT" --no-verify-tip --context-window off --runner local --pin-reason "test fixture" \
+  "$MUT_LOCAL_DEFAULT_RUN" --no-verify-tip --context-window off --runner local --pin-reason "test fixture" \
   --branch feat/local-a7 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/a7.err")"; EXIT=$?
+rm -f "$MUT_LOCAL_DEFAULT_RUN"
 assert_neq "$TABLE_IMPL_MODEL" "$(json_get "$OUT" model)" "negative control: the family-name default is not the served model"
 assert_contains "$(json_get "$OUT" model)" "qwen" "negative control: the reverted default is the bare family name"
 
@@ -608,7 +614,7 @@ dd if=/dev/zero of="$SBX/big.bin" bs=1000 count=500 status=none
 CFG="$TEST_TMP/ctx-config.json"
 printf '%s\n' '{"local_context_bytes":100}' > "$CFG"
 : > "$GROK_ARGV"; : > "$LEASE_LOG"; RUNS="$TEST_TMP/runs-g"; mkdir -p "$RUNS"
-OUT="$(cd "$SBX" && env AUTOPILOT_CONFIG_FILE="$CFG" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_CONFIG_FILE="$CFG" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
   "$SCRIPT" --allow-cloud-fallback --no-verify-tip --context-window off --grok-bin "$STUB_GROK" \
   --branch feat/local-g --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/g.err")"
 EXIT=$?
@@ -621,7 +627,7 @@ assert_not_contains "$(cat "$LEASE_LOG")" '"method":"DELETE"' "g: oversized cont
 
 # (g-deny) pace_cloud_fallback without the flag exits non-zero; first line is engine_unavailable.
 RUNS="$TEST_TMP/runs-g-deny"; mkdir -p "$RUNS"
-OUT="$(cd "$SBX" && env -u AUTOPILOT_ALLOW_CLOUD_FALLBACK AUTOPILOT_CONFIG_FILE="$CFG" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
+OUT="$(cd "$SBX" && env -u AUTOPILOT_ALLOW_CLOUD_FALLBACK PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_CONFIG_FILE="$CFG" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
   "$SCRIPT" --no-verify-tip --context-window off --grok-bin "$STUB_GROK" \
   --branch feat/local-g-deny --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/g-deny.err")"
 EXIT=$?
@@ -689,7 +695,12 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="
   --branch feat/local-j --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/j.err")"
 EXIT=$?
 assert_eq "0" "$EXIT" "j: busy-at-run cloud retry exits 0"
-case "$OUT" in actual_engine:*) ;; *) fail "j: opt-in redispatch first line is actual_engine: $(printf '%s' "$OUT" | head -n 1)" ;; esac
+# The busy-at-run death happens AFTER emit (maybe_redispatch_cloud_busy runs post-emit by design,
+# so identity restoration and the result row finish first): stdout carries the engine_unavailable
+# row first, then the actual_engine line, then the cloud result. Only the pre-probe path (h)
+# retreats before any emit and leads with actual_engine.
+case "$OUT" in *'"status": "engine_unavailable"'*) ;; *) fail "j: run-time busy death keeps its engine_unavailable row: $(printf '%s' "$OUT" | head -n 1)" ;; esac
+case "$OUT" in *'actual_engine: grok/grok-4.7'*) ;; *) fail "j: opt-in redispatch prints the actual_engine line" ;; esac
 assert_eq "grok" "$(json_get "$OUT" runner)" "j: busy-at-run retry uses grok"
 FB_J="$(node -e 'const o=JSON.parse(String(process.argv[1]).split(/\n/).reverse().find(l=>l.trim().startsWith("{")));process.stdout.write(JSON.stringify(o.local_fallback))' "$OUT")"
 assert_eq '{"reason":"no_free_slot","detail":"busy_at_run"}' "$FB_J" "j: busy-at-run fallback detail"

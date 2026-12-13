@@ -121,6 +121,7 @@ source "$SELF_DIR/lib/worktree-intent.sh"
 source "$SELF_DIR/lib/dispatch-detach.sh"
 # shellcheck source=lib/worker-containment.sh
 source "$SELF_DIR/lib/worker-containment.sh"
+source "$SELF_DIR/lib/foreman-backend.sh"
 # shellcheck source=lib/agent-event-emit.sh
 [ -r "$SELF_DIR/lib/agent-event-emit.sh" ] && . "$SELF_DIR/lib/agent-event-emit.sh" && {
   agent_event_emit_init "foreman" "kimi" "${RUN_ID:-}"
@@ -131,6 +132,7 @@ source "$SELF_DIR/lib/worker-containment.sh"
 BRIEF_FILE=""; PLAN_FILE=""; MODEL=""; BASE_REF=""; RUN_ID=""; RUN_DIR=""
 LEDGER=""; TOOL_CAP=""; TIMEOUT_SECS=3600; HANDOFF_TIMEOUT=300; POLL=1
 KIMI_BIN="kimi"; KEEP=0; RESUME=0; ANSWER_FILE=""
+FOREMAN_BACKEND=""; GROK_BIN="grok"; MAX_TURNS=12
 VERIFY_CMDS=(); NO_VERIFY_TIP=0
 ENV_PASSTHROUGH=()
 # --sibling-ref-prefix / --sibling-path-prefix (308 BACKLOG #46, gap 2): declared here, raw and
@@ -145,6 +147,9 @@ while [ $# -gt 0 ]; do
     --brief-file) BRIEF_FILE="${2:-}"; shift 2 ;;
     --plan-file) PLAN_FILE="${2:-}"; shift 2 ;;
     --model) MODEL="${2:-}"; shift 2 ;;
+    --foreman-backend) FOREMAN_BACKEND="${2:-}"; shift 2 ;;
+    --grok-bin) GROK_BIN="${2:-}"; shift 2 ;;
+    --max-turns) MAX_TURNS="${2:-}"; shift 2 ;;
     --base) BASE_REF="${2:-}"; shift 2 ;;
     --run-id) RUN_ID="${2:-}"; shift 2 ;;
     --run-dir) RUN_DIR="${2:-}"; shift 2 ;;
@@ -210,14 +215,10 @@ _foreman_model_refuse() { printf '%s\n' "$1" >&2; die_precondition "${1#dispatch
 if [ -z "$MODEL" ]; then
   _foreman_model_refuse "$FOREMAN_MODEL_REQUIRED_MSG"
 fi
-case "$MODEL" in
-  kimi*)
-    if [ "${AUTOPILOT_FOREMAN_ALLOW_KIMI:-}" != 1 ]; then
-      _foreman_model_refuse "$FOREMAN_MODEL_REQUIRED_MSG"
-    fi ;;
-  *)
-    _foreman_model_refuse "$FOREMAN_KIMI_ONLY_MSG" ;;
-esac
+foreman_backend_select || _foreman_model_refuse "dispatch-foreman: --foreman-backend must be kimi or grok"
+if [ "$FOREMAN_BACKEND" = kimi ] && [ "${AUTOPILOT_FOREMAN_ALLOW_KIMI:-}" != 1 ]; then
+  _foreman_model_refuse "$FOREMAN_MODEL_REQUIRED_MSG"
+fi
 
 if [ "$NO_VERIFY_TIP" -eq 1 ] && [ "${#VERIFY_CMDS[@]}" -gt 0 ]; then
   die_precondition "--no-verify-tip and --verify-cmd are mutually exclusive"
@@ -244,12 +245,21 @@ fi
 case "$TIMEOUT_SECS" in ''|*[!0-9]*) die_precondition "--timeout must be a non-negative integer" ;; esac
 case "$HANDOFF_TIMEOUT" in ''|*[!0-9]*) die_precondition "--handoff-timeout must be a non-negative integer" ;; esac
 case "$POLL" in ''|*[!0-9.]*) die_precondition "--poll must be a number" ;; esac
-_kimi_stop="$(node "$SELF_DIR/lib/kimi-local-stop.js" check 2>&1)" || die_precondition "$_kimi_stop"
-# d-1dfcf757: this rail is always Kimi; restricted cloud work requires a clean brief in a fresh sandbox.
-_tfg_msg="$(node "$SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner kimi --model "$MODEL" --endpoint kimi --cwd "$(pwd)" ${BRIEF_FILE:+--prompt-file "$BRIEF_FILE"} ${PLAN_FILE:+--prompt-file "$PLAN_FILE"} 2>&1 >/dev/null)" \
+case "$MAX_TURNS" in ''|*[!0-9]*|0) die_precondition "--max-turns must be a positive integer" ;; esac
+if [ "$FOREMAN_BACKEND" = kimi ]; then
+  _kimi_stop="$(node "$SELF_DIR/lib/kimi-local-stop.js" check 2>&1)" || die_precondition "$_kimi_stop"
+  FOREMAN_BIN="$KIMI_BIN"
+else
+  source "$SELF_DIR/lib/runner-fallback-bin.sh"
+  source "$SELF_DIR/lib/grok-effort.sh"
+  GROK_BIN="$(runner_bin_fallback "$GROK_BIN")"
+  FOREMAN_BIN="$GROK_BIN"
+  GROK_EFFORT="$(AUTOPILOT_GROK_EFFORT_PROBE=0 grok_effort_clamp low "$MODEL" "$GROK_BIN")"
+fi
+_tfg_msg="$(node "$SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$FOREMAN_BACKEND" --model "$MODEL" --endpoint "$FOREMAN_BACKEND" --cwd "$(pwd)" ${BRIEF_FILE:+--prompt-file "$BRIEF_FILE"} ${PLAN_FILE:+--prompt-file "$PLAN_FILE"} 2>&1 >/dev/null)" \
   || die_precondition "${_tfg_msg:-cn_model_dispatch_barred moonshot restricted_operator_unknown_endpoint (01M7E2A1, d-1dfcf757)}"
 unset _tfg_msg
-command -v "$KIMI_BIN" >/dev/null 2>&1 || die_precondition "kimi binary not found: $KIMI_BIN (install Kimi Code CLI or pass --kimi-bin)"
+command -v "$FOREMAN_BIN" >/dev/null 2>&1 || die_precondition "$FOREMAN_BACKEND binary not found: $FOREMAN_BIN"
 command -v setsid >/dev/null 2>&1 || die_precondition "setsid is required for process-group containment"
 worker_containment_detect
 # Mount isolation (01M7E4JC): unshare goes inside the scope/session, in front of the kimi argv; refuse exits before any spawn.
@@ -508,6 +518,12 @@ fi
 # inherits FOREMAN_ENV.
 FOREMAN_ENV+=("AUTOPILOT_DISPATCH_SIBLING_REF_PREFIX=$FOREMAN_SIBLING_REF_PREFIX")
 FOREMAN_ENV+=("${HANDS_GIT_ENV[@]}")
+FOREMAN_CHILD_ENV=("${FOREMAN_ENV[@]}")
+if [ "$FOREMAN_BACKEND" = grok ]; then
+  for _name in XAI_API_KEY GROK_API_KEY XAI_BASE_URL GROK_BASE_URL; do
+    [ "${!_name+x}" ] && FOREMAN_CHILD_ENV+=("$_name=${!_name}")
+  done
+fi
 
 # ---------------------------------------------------------------- stream counting
 # Counts assistant tool_calls named Bash; non-JSON lines are skipped, never grepped. Also
@@ -562,9 +578,9 @@ _foreman_launch_setsid() {
   if [ "${1:-}" = "--keep-stderr" ]; then keep_stderr=1; shift; fi
   FOREMAN_TURN_SCOPE=""; SCOPE_UNIT=""
   if [ "$keep_stderr" -eq 1 ]; then
-    ( cd "$WT" && exec setsid env -i "${FOREMAN_ENV[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} "$KIMI_BIN" "$@" ) >"$stream" 2>>"$stream.stderr" &
+    ( cd "$WT" && exec setsid env -i "${FOREMAN_CHILD_ENV[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} "$FOREMAN_BIN" "$@" ) >"$stream" 2>>"$stream.stderr" &
   else
-    ( cd "$WT" && exec setsid env -i "${FOREMAN_ENV[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} "$KIMI_BIN" "$@" ) >"$stream" 2>"$stream.stderr" &
+    ( cd "$WT" && exec setsid env -i "${FOREMAN_CHILD_ENV[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} "$FOREMAN_BIN" "$@" ) >"$stream" 2>"$stream.stderr" &
   fi
   FOREMAN_TURN_PID=$!
   WORKER_SID="$FOREMAN_TURN_PID"
@@ -600,7 +616,7 @@ run_turn() {
     FOREMAN_TURN_N=$(( ${FOREMAN_TURN_N:-0} + 1 ))
     candidate="foreman-${RUN_ID//[^A-Za-z0-9]/_}-${FOREMAN_TURN_N}-$$.scope"
     FOREMAN_TURN_SCOPE="$candidate"
-    ( cd "$WT" && exec setsid systemd-run --user --scope --quiet --unit="$candidate" -- env -i "${FOREMAN_ENV[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} "$KIMI_BIN" "$@" ) >"$stream" 2>"$stream.stderr" &
+    ( cd "$WT" && exec setsid systemd-run --user --scope --quiet --unit="$candidate" -- env -i "${FOREMAN_CHILD_ENV[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} "$FOREMAN_BIN" "$@" ) >"$stream" 2>"$stream.stderr" &
     pid=$!
     FOREMAN_TURN_PID=$pid
     WORKER_SID=$pid
@@ -668,7 +684,37 @@ run_turn() {
 }
 
 # ---------------------------------------------------------------- the foreman turn
-if [ "$RESUME" -eq 1 ]; then
+if [ "$FOREMAN_BACKEND" = grok ]; then
+  SESSION_ID="$(node -e 'process.stdout.write(require("crypto").randomUUID())')"
+  _grok_total=0; FIRST_STOP=""; FIRST_EXIT=0; _grok_next=continue
+  if [ "$RESUME" -eq 1 ]; then cp -- "$ANSWER_FILE" "$RUN_DIR/ANSWER.md"; fi
+  for ((_turn=1; _turn<=MAX_TURNS; _turn++)); do
+    _remaining=$(( TIMEOUT_SECS - ( $(date +%s) - START_TS ) ))
+    if [ "$_remaining" -le 0 ]; then FIRST_STOP=deadline; break; fi
+    _prompt="$RUN_DIR/turn-${_turn}-prompt.md"
+    {
+      printf '%s\n' 'You are a decision-only foreman. Do not call tools. Return only a foreman-decision/1 JSON object as the final message: schema, turn, actions (run argv array or write path/text), next (continue, finish, escalate), question, handoff. Run argv[0] must be scripts/dispatch-hetero.sh, scripts/dispatch-review.sh, node (only scripts/wait-dispatch-results.js or scripts/qc-panel.js), or git (status, log, diff, show, rev-parse, branch --list). Write only within the run directory. Finish requires REPORT.md; escalate requires ESCALATION.md.'
+      printf '\nTurn: %s\nRun directory: %s\nHEAD: %s\nHands:\n' "$_turn" "$RUN_DIR" "$(git -C "$WT" rev-parse HEAD)"
+      git for-each-ref --format='%(refname:short) %(objectname)' "refs/heads/hands/$RUN_ID/"
+      for _input in protocol.md brief.md plan.md ANSWER.md; do
+        if [ -f "$RUN_DIR/$_input" ]; then printf '\n--- %s ---\n' "$_input"; cat "$RUN_DIR/$_input"; fi
+      done
+      if [ "$_turn" -gt 1 ]; then cat "$RUN_DIR/turn-$((_turn-1))-result.json"; fi
+    } > "$_prompt"
+    STREAM_LOG="$RUN_DIR/foreman.stream.${_turn}.json"
+    _session_args=(--resume "$SESSION_ID"); [ "$_turn" -eq 1 ] && _session_args=(--session-id "$SESSION_ID")
+    run_turn "$STREAM_LOG" "$TOOL_CAP" "$_remaining" "${_session_args[@]}" --prompt-file "$_prompt" --cwd "$WT" --model "$MODEL" --reasoning-effort "$GROK_EFFORT" --no-alt-screen --output-format json
+    if [ -n "$TURN_STOP" ]; then FIRST_STOP="$TURN_STOP"; break; fi
+    if [ "$TURN_EXIT" != 0 ]; then FIRST_EXIT="$TURN_EXIT"; break; fi
+    _out="$(foreman_backend_decision "$STREAM_LOG" "$_turn" "$((TOOL_CAP-_grok_total))")"
+    _grok_next="${_out%% *}"; _count="${_out##* }"; _grok_total=$((_grok_total+_count))
+    if [ "$_grok_next" = cap ]; then FIRST_STOP=cap; break; fi
+    if [ "$_grok_next" = finish ] && [ -s "$RUN_DIR/REPORT.md" ]; then break; fi
+    if [ "$_grok_next" = escalate ] && [ -s "$RUN_DIR/ESCALATION.md" ]; then break; fi
+  done
+  if [ "$_turn" -gt "$MAX_TURNS" ]; then FIRST_STOP=cap; fi
+  FIRST_CALLS="$_grok_total"
+elif [ "$RESUME" -eq 1 ]; then
   cp -- "$ANSWER_FILE" "$RUN_DIR/ANSWER.md"
   rm -f "$RUN_DIR/ESCALATION.md"
   _n=1; while [ -e "$RUN_DIR/foreman.stream.resume$_n.jsonl" ]; do _n=$((_n+1)); done
@@ -678,13 +724,21 @@ else
   STREAM_LOG="$RUN_DIR/foreman.stream.jsonl"
   run_turn "$STREAM_LOG" "$TOOL_CAP" "$TIMEOUT_SECS" -m "$MODEL" -p "You are the foreman for run $RUN_ID. Read $RUN_DIR/protocol.md first, then $RUN_DIR/brief.md and $RUN_DIR/plan.md, and carry the plan out under the protocol." --output-format stream-json
 fi
-FIRST_STOP="$TURN_STOP"; FIRST_EXIT="$TURN_EXIT"; FIRST_CALLS="$TOOL_CALLS"
+if [ "$FOREMAN_BACKEND" = kimi ]; then FIRST_STOP="$TURN_STOP"; FIRST_EXIT="$TURN_EXIT"; FIRST_CALLS="$TOOL_CALLS"; fi
 
 # Forced handoff turn: ONE resume in the same cwd, its own small cap and deadline. The rail
 # never writes HANDOFF.md itself — a fabricated handoff is worse than handoff_written=false.
 if [ -n "$FIRST_STOP" ] && [ ! -s "$RUN_DIR/HANDOFF.md" ]; then
   _why="the Bash tool-call cap ($TOOL_CAP) was reached"; [ "$FIRST_STOP" = deadline ] && _why="the deadline (${TIMEOUT_SECS}s) expired"
-  run_turn "$RUN_DIR/foreman.stream.handoff.jsonl" 5 "$HANDOFF_TIMEOUT" -c -p "You were stopped because $_why. Write $RUN_DIR/HANDOFF.md now: what is done, what is NOT done (by name), which hands branches exist, and the next concrete step. Do nothing else." --output-format stream-json
+  if [ "$FOREMAN_BACKEND" = grok ]; then
+    _turn=$((_turn+1)); _prompt="$RUN_DIR/turn-${_turn}-prompt.md"
+    { cat "$RUN_DIR/protocol.md" "$RUN_DIR/brief.md" "$RUN_DIR/plan.md"; printf '\n%s\n' "You were stopped because $_why. Return a foreman-decision/1 JSON decision for turn $_turn. Use handoff or a write action to write $RUN_DIR/HANDOFF.md, with what is done, not done, hands and next step. At most five actions."; [ -f "$RUN_DIR/turn-$((_turn-1))-result.json" ] && cat "$RUN_DIR/turn-$((_turn-1))-result.json"; } > "$_prompt"
+    _handoff_stream="$RUN_DIR/foreman.stream.handoff.json"
+    run_turn "$_handoff_stream" 5 "$HANDOFF_TIMEOUT" --resume "$SESSION_ID" --prompt-file "$_prompt" --cwd "$WT" --model "$MODEL" --reasoning-effort "$GROK_EFFORT" --no-alt-screen --output-format json
+    if [ -z "$TURN_STOP" ] && [ "$TURN_EXIT" = 0 ]; then foreman_backend_decision "$_handoff_stream" "$_turn" 5 >/dev/null; fi
+  else
+    run_turn "$RUN_DIR/foreman.stream.handoff.jsonl" 5 "$HANDOFF_TIMEOUT" -c -p "You were stopped because $_why. Write $RUN_DIR/HANDOFF.md now: what is done, what is NOT done (by name), which hands branches exist, and the next concrete step. Do nothing else." --output-format stream-json
+  fi
 fi
 
 TOOL_CALLS="$FIRST_CALLS"   # the reported count is the foreman turn's; the handoff turn has its own cap
@@ -726,11 +780,11 @@ elif [ "$FIRST_STOP" = cap ]; then
   STATUS="tool_cap_reached"; ERROR="Bash tool call $TOOL_CALLS exceeded the foreman cap of $TOOL_CAP (ironlaw #6, 一刀一命); handoff turn ran"
 elif [ "$FIRST_STOP" = deadline ]; then
   STATUS="deadline_expired"; ERROR="foreman turn exceeded ${TIMEOUT_SECS}s; handoff turn ran"
-elif [ -s "$RUN_DIR/ESCALATION.md" ]; then
+elif [ -s "$RUN_DIR/ESCALATION.md" ] && { [ "$FOREMAN_BACKEND" = kimi ] || [ "${_grok_next:-}" = escalate ]; }; then
   STATUS="escalated"
 elif [ "$FIRST_EXIT" != "0" ]; then
   STATUS="foreman_failed"; ERROR="kimi exited $FIRST_EXIT (see $STREAM_LOG.stderr)"
-elif [ ! -s "$RUN_DIR/REPORT.md" ]; then
+elif [ ! -s "$RUN_DIR/REPORT.md" ] || { [ "$FOREMAN_BACKEND" = grok ] && [ "${_grok_next:-}" != finish ]; }; then
   STATUS="foreman_failed"; ERROR="kimi exited 0 but wrote no $RUN_DIR/REPORT.md — an empty run is not a completed one"
 else
   STATUS="completed"

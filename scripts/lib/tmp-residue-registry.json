@@ -1210,6 +1210,13 @@
    "reason": "Hot-path judgement log and verdict JSON of one ticket-run; the JSON is removed by the EXIT trap, the log path is stored in the state JSON and age-reaped."
   },
   {
+   "pattern": "dispatch-ticket-wrap-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-ticket.sh",
+   "retention_days": 1,
+   "reason": "Wrapper script the one-line dispatch entry detaches ticket-run through; kept while the detached child runs it (a parent-side rm races the setsid/nohup fork), age-reaped after."
+  },
+  {
    "pattern": "verify-tasks-*",
    "kind": "scratch",
    "owner": "scripts/verify-tasks.js",

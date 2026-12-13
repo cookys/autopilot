@@ -1,0 +1,360 @@
+#!/usr/bin/env bash
+# dispatch-ticket.sh — one-line dispatch entry: give it a fleet ticket id and it reads the
+# ticket, writes the brief, and starts ticket-run.sh in the background. The main line never
+# hand-writes a brief for a ticket that already carries one: `fleet task show` supplies the
+# goal, the done_when items and the repo; this script turns them into the brief ticket-run
+# consumes and reports the job.
+#
+# USAGE:
+#   bash scripts/dispatch-ticket.sh <26-char ULID> [--goal "<one line>"] [--repo-root DIR]
+#       [--dry-run]
+#
+#   <26-char ULID>  the fleet ticket to dispatch (same grammar ticket-run.sh accepts).
+#   --goal          one extra line appended after the ticket's own goal text (the ticket body
+#                   stays the source of truth; --goal only adds).
+#   --repo-root     the checkout ticket-run merges into. Resolution order: this flag, else the
+#                   ticket's project/repo field mapped to $HOME/projects/<name>, else a
+#                   `repo：<name>` line in the ticket body mapped the same way, else this
+#                   script's own repo. A ticket-derived candidate that is not a directory
+#                   falls through to the next; an explicit --repo-root that is not a directory
+#                   is refused.
+#   --dry-run       print the brief in full and the ticket-run command that WOULD run, start
+#                   nothing, exit 0.
+#
+# BEHAVIOUR:
+#   1. read  `fleet task show <id> --json` (warning lines on stderr tolerated; stdout parsed
+#            from the first `{` to the last `}`). Fields used: title + body (the goal),
+#            done_when_items (each item's text, verbatim), project/repo (the repo name).
+#   2. brief written to ${AUTOPILOT_HOME:-$HOME/.autopilot}/state/dispatch-ticket/<id>.md:
+#            line 1 `Fleet-Task: <id>`; the goal; each done_when item verbatim; where to
+#            report (a `fleet task comment <id>` line on the ticket); the commit contract
+#            (trailer `Fleet-Task: <id>`, last line `SCOPE: <改動檔>`). --goal text is
+#            appended after the goal.
+#   3. branch `feat/<last 8 of the id, lowercased>`; base `origin/develop`.
+#   4. engine: `scripts/resolve-dispatch.sh --role implementer` picks the default seat (for
+#            the implementer role that is the local model). Only the model id is passed
+#            through as --impl-model — never hardcoded here; the runner stays ticket-run's
+#            own call. A resolution failure falls back to ticket-run's default with one
+#            stderr line.
+#   5. a ticket missing done_when or a goal is NOT bounced: the brief gains a leading
+#            「先補齊驗收條件再實作」 section sent to the same implementer path, and the
+#            output line carries needs_spec=true.
+#   6. --dry-run prints the brief and the command, starts nothing, exit 0.
+#   7. real run: ticket-run.sh starts detached in the background; on success ONE JSON line on
+#            stdout {job, ticket, branch, brief, needs_spec}; job is the --out state-file
+#            path (ticket-run's terminal-state document).
+#   8. a gate refusal (ticket-run / dispatch-hetero exits non-zero with a guard message on
+#            stderr): the guard's own text is printed verbatim on stderr, plus one command
+#            that would pass (copied from the guard message when it gives one), exit 5. The
+#            reading runs on a LATER invocation of this script for the same id (the run is
+#            detached, so this script never waits on it): when the job file already carries a
+#            terminal state that is not "merged" and the dispatch log carries a guard line.
+#
+# TEST SEAMS (env):
+#   AUTOPILOT_FLEET_BIN / FLEET_BIN       the fleet binary (default fleet; tests point it at a stub)
+#   DISPATCH_TICKET_TICKET_RUN            the ticket-run script (default <repo>/scripts/ticket-run.sh)
+#   DISPATCH_TICKET_RESOLVE_DISPATCH      the resolver (default <repo>/scripts/resolve-dispatch.sh)
+#   AUTOPILOT_HOME                        state root for the brief (default $HOME/.autopilot)
+#   AUTOPILOT_DISPATCH_RUNS_DIR           the runs dir for --out (same knob dispatch-refill.sh uses)
+#
+# EXIT: 0 dispatched or dry-run; 1 the background start failed, or a previous run of this id
+#       already finished without merging; 2 usage; 3 ticket unreadable (fleet error / no JSON /
+#       no goal text); 4 repo root, brief dir or runs dir unusable; 5 the dispatched run was
+#       refused by a gate (guard text printed verbatim).
+#
+# RULES: never calls a model itself; never reads credentials; every external command carries
+# a timeout. Mirrored to platforms/codex/plugin/scripts/dispatch-ticket.sh.
+
+set -uo pipefail
+
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+TICKET_RUN_SCRIPT="${DISPATCH_TICKET_TICKET_RUN:-$SELF_DIR/ticket-run.sh}"
+RESOLVE_SCRIPT="${DISPATCH_TICKET_RESOLVE_DISPATCH:-$SELF_DIR/resolve-dispatch.sh}"
+FLEET="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
+HOME_DIR="${HOME:-/root}"
+STATE_ROOT="${AUTOPILOT_HOME:-$HOME_DIR/.autopilot}"
+TASK_ID_RE='^[0-9A-HJKMNP-TV-Z]{26}$'
+TIMEOUT_FLEET=20
+TIMEOUT_RESOLVE=60
+
+usage() {
+  cat >&2 <<'EOF'
+usage: bash scripts/dispatch-ticket.sh <26-char ULID> [--goal "<one line>"] [--repo-root DIR] [--dry-run]
+EOF
+  exit 2
+}
+
+# ---- args -------------------------------------------------------------------------------------------
+TICKET="" ; GOAL="" ; REPO_ROOT_FLAG="" ; DRY_RUN=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --goal)      [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; GOAL="$2"; shift 2 ;;
+    --repo-root) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REPO_ROOT_FLAG="$2"; shift 2 ;;
+    --dry-run)   DRY_RUN=1; shift ;;
+    -h|--help)   usage ;;
+    --*)         echo "dispatch-ticket: unknown flag: $1" >&2; usage ;;
+    *)
+      if [ -n "$TICKET" ]; then echo "dispatch-ticket: unexpected argument: $1" >&2; usage; fi
+      TICKET="$1"; shift ;;
+  esac
+done
+[ -n "$TICKET" ] || usage
+[[ "$TICKET" =~ $TASK_ID_RE ]] || { echo "dispatch-ticket: not a 26-char ULID: $TICKET" >&2; exit 2; }
+
+# ---- derived paths ----------------------------------------------------------------------------------
+id8="$(printf '%s' "$TICKET" | tr 'A-Z' 'a-z' | tail -c 9)"; id8="${id8: -8}"
+branch="feat/${id8}"
+base="origin/develop"
+brief_file="$STATE_ROOT/state/dispatch-ticket/$TICKET.md"
+
+runs_dir() {
+  if [ -n "${AUTOPILOT_DISPATCH_RUNS_DIR:-}" ]; then
+    printf '%s' "$AUTOPILOT_DISPATCH_RUNS_DIR"
+  elif command -v node >/dev/null 2>&1 && [ -r "$SELF_DIR/lib/runtime-paths.js" ]; then
+    node "$SELF_DIR/lib/runtime-paths.js" rail-runs-dir 2>/dev/null || printf '%s' "${TMPDIR:-/tmp}"
+  else
+    printf '%s' "${TMPDIR:-/tmp}"
+  fi
+}
+out_dir="$(runs_dir)"
+out_file="$out_dir/dispatch-ticket-$TICKET.json"
+dispatch_log="$out_dir/dispatch-ticket-$TICKET.dispatch.log"
+
+# ---- 8 (earlier reading). a previous run of this id already finished: report its terminal state -------
+# The job file is ticket-run's --out document. When it exists and carries a terminal state that
+# is not "running", the run is over. A terminal that is not "merged" with a guard line on the
+# dispatch log is a gate refusal: the guard's own text is printed verbatim (原樣), plus one
+# command that would pass — copied from the guard message when it gives one.
+if [ -r "$out_file" ] && [ -r "$dispatch_log" ]; then
+  terminal_state="$(node -e '
+    try { const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+          process.stdout.write(String(j.terminal || "")); } catch { process.stdout.write(""); }
+  ' "$out_file" 2>/dev/null)" || terminal_state=""
+  if [ -n "$terminal_state" ] && [ "$terminal_state" != "running" ]; then
+    guard_text="$(grep -iE 'refus|guard|boundary|precondition|denied|violat|挡|擋|守門' "$dispatch_log" 2>/dev/null | head -5)"
+    if [ "$terminal_state" != "merged" ] && [ -n "$guard_text" ]; then
+      echo "dispatch-ticket: run for $TICKET ended terminal=$terminal_state; guard text from $dispatch_log:" >&2
+      printf '%s\n' "$guard_text" >&2
+      pass_cmd="$(printf '%s' "$guard_text" | grep -oE 'bash [^ ]*ticket-run\.sh.*' | head -1)"
+      if [ -n "$pass_cmd" ]; then
+        echo "dispatch-ticket: a command that would pass: $pass_cmd" >&2
+      else
+        echo "dispatch-ticket: a command that would pass (once the guard condition is cleared): bash $0 $TICKET" >&2
+      fi
+      exit 5
+    fi
+    echo "dispatch-ticket: run for $TICKET already finished (terminal=$terminal_state); job=$out_file" >&2
+    exit 1
+  fi
+fi
+
+# ---- 1. read the ticket ------------------------------------------------------------------------------
+show_json="$(timeout "$TIMEOUT_FLEET" "$FLEET" task show "$TICKET" --json 2>/dev/null)" || {
+  echo "dispatch-ticket: fleet task show $TICKET failed; is the ticket open and the courier reachable?" >&2
+  exit 3
+}
+# fleet may print warning lines before the JSON: cut from the first `{` to the last `}`.
+ticket_fields="$(printf '%s' "$show_json" | node -e '
+  let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
+    const i = s.indexOf("{"); const j = s.lastIndexOf("}");
+    if (i < 0 || j <= i) process.exit(1);
+    let o; try { o = JSON.parse(s.slice(i, j + 1)); } catch { process.exit(1); }
+    if (!o || typeof o !== "object") process.exit(1);
+    const title = String(o.title || "").trim();
+    const body = String(o.body || "").trim();
+    const items = Array.isArray(o.done_when_items)
+      ? o.done_when_items.map((it) => (it && typeof it === "object" ? String(it.text || "").trim() : String(it || "").trim())).filter(Boolean)
+      : [];
+    // repo: the project/repo field of the ticket when present; else a "repo: <name>" line in the body.
+    let repo = String(o.project || o.repo || "").trim();
+    if (!repo && body) {
+      const m = body.match(/repo[：:\s]+([A-Za-z0-9._-]+)/);
+      if (m) repo = m[1];
+    }
+    process.stdout.write(JSON.stringify({ title, body, done_when: items, repo }));
+  });')" || {
+  echo "dispatch-ticket: fleet task show $TICKET printed no parseable JSON object" >&2
+  exit 3
+}
+
+title="$(printf '%s' "$ticket_fields" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{process.stdout.write(String(JSON.parse(s).title||""))})')"
+body="$(printf '%s' "$ticket_fields" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{process.stdout.write(String(JSON.parse(s).body||""))})')"
+ticket_repo="$(printf '%s' "$ticket_fields" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{process.stdout.write(String(JSON.parse(s).repo||""))})')"
+done_when_json="$(printf '%s' "$ticket_fields" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{process.stdout.write(JSON.stringify(JSON.parse(s).done_when||[]))})')"
+
+[ -n "$title" ] || [ -n "$body" ] || {
+  echo "dispatch-ticket: ticket $TICKET has no title and no body; nothing to dispatch" >&2
+  exit 3
+}
+
+# The goal: the ticket's own text (title, then the body when it adds something).
+if [ -n "$title" ] && [ -n "$body" ] && [ "$body" != "$title" ]; then
+  goal="$title
+
+$body"
+else
+  goal="$title$body"
+fi
+
+# ---- 2. repo root ------------------------------------------------------------------------------------
+self_repo="$(cd "$SELF_DIR/.." && pwd)"
+repo_root=""
+if [ -n "$REPO_ROOT_FLAG" ]; then
+  [ -d "$REPO_ROOT_FLAG" ] || { echo "dispatch-ticket: --repo-root is not a directory: $REPO_ROOT_FLAG" >&2; exit 4; }
+  repo_root="$REPO_ROOT_FLAG"
+elif [ -n "$ticket_repo" ] && [ -d "$HOME_DIR/projects/$ticket_repo" ]; then
+  repo_root="$HOME_DIR/projects/$ticket_repo"
+else
+  repo_root="$self_repo"
+fi
+
+# ---- 3. brief ----------------------------------------------------------------------------------------
+n_done="$(printf '%s' "$done_when_json" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{process.stdout.write(String((JSON.parse(s)||[]).length))})')"
+needs_spec=0
+{ [ -n "$goal" ] || [ -n "$GOAL" ]; } || needs_spec=1
+[ "$n_done" -gt 0 ] || needs_spec=1
+
+write_brief() { # <file>
+  local f="$1"
+  {
+    printf 'Fleet-Task: %s\n\n' "$TICKET"
+    if [ "$needs_spec" -eq 1 ]; then
+      printf '## 先補齊驗收條件再實作\n\n'
+      printf '這張單缺少可驗收的條件（目標或 done_when 未齊）。先把下面缺的補齊、寫回單上\n'
+      printf '（`fleet task comment %s` 或 `fleet task extend %s scope-add`），再開始實作：\n\n' "$TICKET" "$TICKET"
+      [ -n "$goal" ] || printf -- '- 目標：單上沒有 title/body，需要一句可執行、可驗收目標。\n'
+      if [ "$n_done" -eq 0 ]; then
+        printf -- '- 驗收條件：單上沒有 done_when 項目，需要補上至少一條「怎麼算完成」。\n'
+      fi
+      printf '\n'
+    fi
+    printf '## 目標\n\n'
+    if [ -n "$goal" ]; then
+      printf '%s\n' "$goal"
+    else
+      printf '(單上無目標文字；見上文補齊段落。)\n'
+    fi
+    if [ -n "$GOAL" ]; then
+      printf '\n補充目標（派出時給定）：%s\n' "$GOAL"
+    fi
+    printf '\n## 驗收條件（done_when，原文逐條）\n\n'
+    if [ "$n_done" -gt 0 ]; then
+      printf '%s' "$done_when_json" | node -e '
+        let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
+          for (const it of JSON.parse(s)) process.stdout.write("- "+it+"\n");
+        });'
+    else
+      printf '(單上無 done_when；見上文補齊段落。)\n'
+    fi
+    printf '\n## 回報位置\n\n'
+    printf '進度與交件回報寫回原單：`fleet task comment %s "<一行進度>"`。\n' "$TICKET"
+    printf '\n## 交付 contract\n\n'
+    printf -- '- 改完 git commit，commit message 帶 trailer `Fleet-Task: %s`。\n' "$TICKET"
+    printf -- '- commit message 最後一行：`SCOPE: <改動檔>`。\n'
+    printf -- '- 分支 `%s`，base `%s`；測試不碰正式環境。\n' "$branch" "$base"
+  } > "$f"
+}
+
+# ---- 4. the engine seat (never hardcoded: resolve-dispatch's implementer row) -------------------------
+# Only the model id is passed through (--impl-model); the runner stays ticket-run's own call.
+impl_model=""
+if resolved="$(timeout "$TIMEOUT_RESOLVE" bash "$RESOLVE_SCRIPT" --role implementer 2>/dev/null)" && [ -n "$resolved" ]; then
+  impl_model="$(printf '%s' "$resolved" | node -e '
+    let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
+      try{const j=JSON.parse(s);process.stdout.write(String(j.model||""))}catch{process.stdout.write("")}
+    });' 2>/dev/null)" || impl_model=""
+fi
+
+ticket_run_cmd() { # prints the ticket-run command this script starts (engine args included)
+  printf 'bash %s --brief %s --fleet-task %s --branch %s --base %s --repo-root %s --out %s' \
+    "$TICKET_RUN_SCRIPT" "$brief_file" "$TICKET" "$branch" "$base" "$repo_root" "$out_file"
+  [ -n "$impl_model" ] && printf ' --impl-model %s' "$impl_model"
+}
+
+# ---- 5. --dry-run -------------------------------------------------------------------------------------
+if [ "$DRY_RUN" -eq 1 ]; then
+  write_brief /dev/stdout
+  printf '\nwould run:\n  '
+  ticket_run_cmd
+  printf '\nneeds_spec=%s\n' "$([ "$needs_spec" -eq 1 ] && echo true || echo false)"
+  exit 0
+fi
+
+# ---- 6. real run: write the brief, then start ticket-run detached -------------------------------------
+if [ -z "$impl_model" ]; then
+  echo "dispatch-ticket: warning: resolve-dispatch could not resolve the implementer seat; using ticket-run's default" >&2
+fi
+mkdir -p "$(dirname "$brief_file")" 2>/dev/null || { echo "dispatch-ticket: cannot create brief dir: $(dirname "$brief_file")" >&2; exit 4; }
+write_brief "$brief_file" || { echo "dispatch-ticket: cannot write brief: $brief_file" >&2; exit 4; }
+mkdir -p "$out_dir" 2>/dev/null || { echo "dispatch-ticket: cannot create runs dir: $out_dir" >&2; exit 4; }
+
+wrapper_file="$(mktemp -t dispatch-ticket-wrap-XXXXXX.sh)" || { echo "dispatch-ticket: mktemp failed" >&2; exit 4; }
+# Single-quote each argument for the wrapper's shell: the values are paths and ids this script
+# derived (no newlines), and single quoting is the one form that survives every shell metachar.
+# (%q is NOT usable here: this bash escapes `/` as `\/`, which fuses the command into one word.)
+sq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+{
+  printf '#!/usr/bin/env bash\nset -u\n'
+  # NOT exec: the wrapper must outlive ticket-run so the dispatch log stays complete for the
+  # gate reading above.
+  printf 'bash '
+  sq "$TICKET_RUN_SCRIPT"
+  printf ' --brief '
+  sq "$brief_file"
+  printf ' --fleet-task '
+  sq "$TICKET"
+  printf ' --branch '
+  sq "$branch"
+  printf ' --base '
+  sq "$base"
+  printf ' --repo-root '
+  sq "$repo_root"
+  printf ' --out '
+  sq "$out_file"
+  [ -n "$impl_model" ] && { printf ' --impl-model '; sq "$impl_model"; }
+  printf '\n'
+} > "$wrapper_file"
+chmod +x "$wrapper_file"
+
+if command -v setsid >/dev/null 2>&1 && command -v nohup >/dev/null 2>&1; then
+  setsid nohup bash "$wrapper_file" >"$dispatch_log" 2>&1 &
+else
+  nohup bash "$wrapper_file" >"$dispatch_log" 2>&1 &
+fi
+dispatch_pid=$!
+
+# Same settle-poll as dispatch-refill.sh: a failed detach (the log could not be opened) lands
+# within milliseconds; a healthy wrapper is still running ticket-run seconds later. A zombie or
+# a gone pid inside the window is the early verdict: reap it and report the failure.
+detach_exited=0
+detach_poll=0
+while [ "$detach_poll" -lt 5 ] && [ "$detach_exited" -eq 0 ]; do
+  if ! kill -0 "$dispatch_pid" 2>/dev/null; then
+    detach_exited=1
+    break
+  fi
+  proc_state="$(awk '$1 == "State:" { print $2 }' "/proc/$dispatch_pid/status" 2>/dev/null)"
+  if [ "$proc_state" = "Z" ]; then
+    detach_exited=1
+    break
+  fi
+  detach_poll=$((detach_poll + 1))
+  sleep 0.1
+done
+if [ "$detach_exited" -eq 1 ]; then
+  if ! wait "$dispatch_pid"; then
+    echo "dispatch-ticket: detach failed (dispatch log not started: $dispatch_log)" >&2
+    rm -f "$wrapper_file"
+    exit 1
+  fi
+fi
+disown 2>/dev/null || true
+
+# ---- 7. report ----------------------------------------------------------------------------------------
+# One JSON line on stdout. job = the --out state file (ticket-run's terminal-state document);
+# the dispatch log carries ticket-run's stderr for the gate-refusal reading (step 8).
+node -e '
+  const [job, ticket, branch, brief, needsSpec] = process.argv.slice(1);
+  process.stdout.write(JSON.stringify({ job, ticket, branch, brief, needs_spec: needsSpec === "1" }) + "\n");
+' "$out_file" "$TICKET" "$branch" "$brief_file" "$needs_spec"
+exit 0

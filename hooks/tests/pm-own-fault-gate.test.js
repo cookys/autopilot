@@ -12,6 +12,15 @@ const user = () => ({ type: 'user', message: { role: 'user', content: 'synthetic
 const assistant = (...content) => ({ type: 'assistant', message: { role: 'assistant', content } });
 const text = (s) => ({ type: 'text', text: s });
 const tool = (name, input = {}) => ({ type: 'tool_use', name, input });
+test('bounded tail retains the last complete turn and its excerpt', () => {
+  const last = [user(), assistant(text('前文 我漏了 這一步 後文'))];
+  const f = setup([user(), assistant(text('x'.repeat(4096))), ...last]);
+  const turns = judge.splitTurns(judge.parse(judge.readTail(f.file, 512)));
+  const result = judge.judge(turns[turns.length - 1]);
+  assert.equal(result.phrase, '我漏了');
+  assert.equal(result.excerpt, '前文 我漏了 這一步 後文');
+  assert.deepEqual(result.tool_calls, { dispatch: false, write: false, commit: false });
+});
 function setup(rows) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'own-fault-test-'));
   const file = path.join(dir, 'fixture.jsonl'); fs.writeFileSync(file, rows.map(JSON.stringify).join('\n') + '\n');

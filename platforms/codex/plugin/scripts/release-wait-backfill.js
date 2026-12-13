@@ -56,8 +56,8 @@
 
 const path = require('path');
 const { spawnSync } = require('child_process');
+const fleetRead = require('./lib/fleet-read.js');
 
-const FLEET_TIMEOUT_MS = 15000;
 const APPLY_TIMEOUT_MS = 8000;
 const GIT_TIMEOUT_MS = 15000;
 const APPLIED_NOTE = 'release-wait-backfill: merged earlier, awaiting rollout readback';
@@ -102,31 +102,15 @@ function parseArgs(argv) {
 }
 
 // Slice the JSON document out of a possibly warning-decorated stdout:
-// first `{` through the last `}`.
+// first `{` through the last `}` (shared with ticket-reconcile.js via lib/fleet-read.js).
 function sliceJson(stdout) {
-  const s = String(stdout == null ? '' : stdout);
-  const start = s.indexOf('{');
-  const end = s.lastIndexOf('}');
-  if (start < 0 || end <= start) return null;
-  try {
-    return JSON.parse(s.slice(start, end + 1));
-  } catch {
-    return null;
-  }
+  return fleetRead.sliceJson(stdout);
 }
 
 function readTasks(fleetBin, seat) {
-  const result = spawnSync(fleetBin, ['tasks', '--assignee', seat, '--json', '--envelope'], {
-    encoding: 'utf8', timeout: FLEET_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024, // busy seats list hundreds of tickets (> 1 MiB default)
-  });
-  if (result.error) fail(`fleet tasks failed: ${result.error.message}`, 3);
-  if (result.status !== 0) fail(`fleet tasks exited ${result.status}`, 3);
-  const doc = sliceJson(result.stdout);
-  if (!doc) fail('fleet tasks output is not readable JSON', 3);
-  if (doc.envelope && doc.envelope.complete !== true) {
-    fail('fleet envelope incomplete: ticket list is not complete', 3);
-  }
-  return Array.isArray(doc.tasks) ? doc.tasks : [];
+  const r = fleetRead.readTasks(fleetBin, seat);
+  if (!r.ok) fail(r.error, r.code);
+  return r.tasks;
 }
 
 // Repo name from the remote URL: strip every trailing slash, then one trailing

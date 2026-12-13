@@ -283,6 +283,11 @@ scan_file() {
   case "$file" in
     *.proto)
       grep -nE "$PAT_PROTO_EMPTY" -- "$file" 2>/dev/null | while IFS=: read -r ln rest; do
+        # A no-argument request message is empty by design. It is exempt only when the line right
+        # above is a comment saying so: "No fields" or the marker "completeness: no-args".
+        if [ "$ln" -gt 1 ] && sed -n "$((ln - 1))p" -- "$file" | grep -qE '^[[:space:]]*//.*(No fields|completeness: no-args)'; then
+          continue
+        fi
         emit_finding "$file" "$ln" "proto_empty" "${rest#"${rest%%[![:space:]]*}"}"
       done
       ;;

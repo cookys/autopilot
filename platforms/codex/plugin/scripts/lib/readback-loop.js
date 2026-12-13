@@ -11,6 +11,12 @@
 //   FLEET_READ_SHAPES — the two fixed fleet reads.
 //   checkFamily    — same/unknown-family refusal (consumed by the bash rail).
 //   validateVerdict — readback-verdict/1 schema (consumed by the bash rail).
+//
+// M3a (01M9QNQ3X119GC7M5ZQN438VKS) adds the per-item handin derivation on top of that: the prompt
+// asks for criteria[].items[] ({n,text,reading,verdict:met|unmet|unreadable,evidence} per
+// done-when item), and the result JSON carries items[], all_met (a complete card — no dropped,
+// duplicate or absent row — where every row is "met" over a cited reading) and, on all_met only,
+// handin_text. Exported for the tests: parseItems, allMet, buildHandinText, deriveHandin.
 // NEGATIVE CONTROL for the test, never a mode: the allowlist is the rail's only protection, so
 // removing it must turn the "out-of-allowlist argv is not executed" case red.
 //
@@ -241,11 +247,23 @@ function buildPrompt({ state, task, turn, maxTurns, converge, fixedReads }) {
       '   "criteria":[{"n":1,"text":"<done-when item text, VERBATIM>",',
       '               "reading":"<a reading you cite, VERBATIM, or the single word unparsed>",',
       '               "matches":true,"missing_step":null,',
+      '               "items":[{"n":<done-when item number>,"text":"<the item text, VERBATIM>",',
+      '                          "reading":"<a reading you cite for this item, VERBATIM, or the word',
+      '                          unreadable when no reading covers it>","verdict":"met|unmet|unreadable",',
+      '                          "evidence":"<the evidence ref for this item, or empty>"}],',
       '               "recommend":{"action":"deliverable|send_back|keep_waiting","waiting_on":null}}],',
       '   "summary":{"deliverable":0,"send_back":0,"keep_waiting":0,"named_waits":["task:01M9…@merged"]}}',
     );
   }
   lines.push(
+    '',
+    'PER-ITEM CHECK LIST — every done-when item from the fixed reading gets EXACTLY ONE entry in',
+    'criteria[].items, in card order, n = the item number on the card:',
+    '- text is the item VERBATIM; reading is a reading you cite for that item, or the single word',
+    '  "unreadable" when nothing you were given covers it (do not guess a reading);',
+    '- verdict is "met" | "unmet" | "unreadable" — the per-item call, independent of the top-level',
+    '  matches flag; evidence is the evidence ref for that item, or "".',
+    '- an item you cannot read is "unreadable", never "met".',
     '',
     'HOW TO JUDGE EACH DONE-WHEN CRITERION — apply all four to EVERY criterion:',
     '1. reading is a VERBATIM quote of a reading you were given, or the single word "unparsed".',
@@ -336,6 +354,133 @@ function decide({ state, task, repoRoot, replyText, argvFile, verdictFile }) {
   }
   return { kind: 'unparseable', why: `unknown_schema:${String(obj.schema || 'none')}` };
 }
+
+// ---- per-item handin derivation (M3a: 01M9QNQ3X119GC7M5ZQN438VKS) ------------------------------------
+//
+// The prompt asks the model for criteria[].items[], one row per done-when item. The result JSON
+// derives from those rows: `items` (the rows as given) and `all_met` — true ONLY when EVERY card
+// row is present exactly once, contiguous from 1, says "met" over a reading the model actually
+// cites (never "", never "unreadable"), AND parseItems dropped no raw row. Fail-closed, never
+// "met": an absent item, a gap in the numbering, a duplicate n, a malformed row, an unreadable
+// verdict, a missing array and an empty array are all false. On all_met only, `handin_text`
+// renders the per-item readings plus one `Used:` template line with seat and timestamp left as
+// placeholders.
+
+const VERDICTS = new Set(['met', 'unmet', 'unreadable']);
+
+function parseItems(criteria) {
+  const rows = [];
+  const seen = new Set();
+  for (const c of Array.isArray(criteria) ? criteria : []) {
+    for (const it of Array.isArray(c && c.items) ? c.items : []) {
+      if (!it || typeof it !== 'object') continue;
+      const n = Number(it.n);
+      // The rail's own record, not the model's: only the five contract fields survive, malformed
+      // rows (no positive integer n, bad verdict) are dropped, and duplicate n keeps the first.
+      // Fail-closed lives in deriveHandin, which counts the raw rows (countRawItems) and refuses
+      // all_met whenever any row did not survive this filter.
+      if (!Number.isInteger(n) || n < 1 || !VERDICTS.has(it.verdict)) continue;
+      if (seen.has(n)) continue;
+      seen.add(n);
+      rows.push({
+        n,
+        text: typeof it.text === 'string' ? it.text : '',
+        reading: typeof it.reading === 'string' ? it.reading : '',
+        verdict: it.verdict,
+        evidence: typeof it.evidence === 'string' ? it.evidence : '',
+      });
+    }
+  }
+  rows.sort((a, b) => a.n - b.n);
+  return rows;
+}
+
+// How many raw item rows the criteria carried in total — the denominator parseItems' output is
+// checked against. Every entry under every criteria[].items counts, including rows parseItems
+// cannot carry: a criterion without an items array contributes nothing (there are no rows to drop).
+// M3A2: the silent skip of a non-array items is harmless because deriveHandin refuses the whole
+// card before this count can certify — a defined non-array items fails incompleteCriteria.
+function countRawItems(criteria) {
+  let n = 0;
+  for (const c of Array.isArray(criteria) ? criteria : []) {
+    if (Array.isArray(c && c.items)) n += c.items.length;
+  }
+  return n;
+}
+
+// all_met is true only over a COMPLETE card: n contiguous from 1 (no absent item, no renumbering),
+// every row "met", and every "met" backed by a reading the model actually cites — an empty reading
+// or the word "unreadable" is not a met (prompt contract: "an item you cannot read is
+// \"unreadable\", never \"met\"").
+//
+// M3A2 fail-closed guard (01M9QNQ3X119GC7M5ZQN438VKS): the card is whole only when EVERY
+// criterion contributed its rows — criteria is an array, every entry is an object, no entry
+// carries a DEFINED non-array items (null, a single item object instead of a list), and the
+// parsed row count reaches the criteria count (a trailing criterion that omits items leaves
+// the card short). A surviving subset never certifies all_met or emits handin_text: on an
+// incomplete card deriveHandin keeps the base shape — all_met false, handin_text null, items[]
+// left as the rows that did parse so a caller can read the gap.
+function incompleteCriteria(criteria, items) {
+  if (!Array.isArray(criteria)) return true;
+  // Every criterion carries its own non-empty items list: a total count can hide one
+  // criterion with two rows next to another with none.
+  if (criteria.some((c) => !c || typeof c !== 'object' || !Array.isArray(c.items) || c.items.length === 0)) {
+    return true;
+  }
+  return items.length < criteria.length;
+}
+function allMet(items) {
+  return (
+    Array.isArray(items) &&
+    items.length > 0 &&
+    items.every(
+      (x, i) =>
+        x &&
+        x.n === i + 1 &&
+        x.verdict === 'met' &&
+        typeof x.reading === 'string' &&
+        x.reading.trim() !== '' &&
+        x.reading.trim() !== 'unreadable',
+    )
+  );
+}
+
+// The handin template. Seat and time stay placeholders: the rail has neither, and inventing either
+// would put an unverifiable claim into the hand-in.
+function buildHandinText(items) {
+  const lines = items.map((x) => `${x.n}. [${x.verdict}] ${x.text} — reading: ${x.reading || 'unreadable'}`);
+  lines.push('Used: user <seat> <evidence> <UTC>');
+  return lines.join('\n');
+}
+
+// The result-JSON derivation used by the `result` command (and exported for the tests): fold the
+// verdict's criteria[].items into the M3a fields. Returns the base shape on EVERY path so a caller
+// never reads an absent field: items [], all_met false, handin_text null unless all_met.
+// Fail-closed over an incomplete card: any raw row parseItems did not carry (non-object entry, no
+// positive integer n, unknown verdict, duplicate n) keeps all_met false — a surviving subset is
+// never certified as the whole card; a missing item shows up as a non-contiguous n run that
+// allMet refuses. M3A2 adds the criterion-level guard: a non-array criteria, a non-object criteria
+// entry, or a defined non-array items (null, a single object) on ANY criterion also keeps all_met
+// false — the card never arrived whole, so no subset of it certifies.
+function deriveHandin(state, status) {
+  const base = { items: [], all_met: false, handin_text: null };
+  if (status !== 'verdict' || !state || !state.verdict) return base;
+  const criteria = state.verdict.criteria;
+  const items = parseItems(criteria);
+  const out = { ...base, items };
+  if (!incompleteCriteria(criteria, items) && countRawItems(criteria) === items.length && allMet(items)) {
+    out.all_met = true;
+    out.handin_text = buildHandinText(items);
+  }
+  return out;
+}
+
+module.exports = {
+  parseItems,
+  allMet,
+  buildHandinText,
+  deriveHandin,
+};
 
 // ---- commands ---------------------------------------------------------------------------------------
 
@@ -440,19 +585,23 @@ function main(argv) {
       engine: arg(argv, 'engine') || null,
       turns: Number(arg(argv, 'turns') || 0),
       criteria: [],
+      items: [],
+      all_met: false,
+      handin_text: null,
       summary: emptySummary(),
       commands_run: state.commands_run,
       rejected_requests: state.rejected_requests,
       error: arg(argv, 'error') || null,
     };
-    // criteria[] and summary are carried ONLY from a verdict the library accepted. The bash rail ran
-    // validateVerdict before calling this with status "verdict"; this re-check keeps a malformed
-    // document from ever reaching a caller as if it were a judgement.
+    // criteria[], summary and the M3a handin fields are carried ONLY from a verdict the library
+    // accepted. The bash rail ran validateVerdict before calling this with status "verdict"; this
+    // re-check keeps a malformed document from ever reaching a caller as if it were a judgement.
     if (status === 'verdict' && state.verdict) {
       const gate = require('./readback-gate');
       if (gate.validateVerdict(state.verdict).ok) {
         out.criteria = state.verdict.criteria || [];
         out.summary = state.verdict.summary;
+        Object.assign(out, deriveHandin(state, status));
       } else {
         out.status = 'no_verdict';
       }
@@ -464,9 +613,11 @@ function main(argv) {
   throw new Error(`unknown command: ${cmd || '(none)'}`);
 }
 
-try {
-  main(process.argv.slice(2));
-} catch (err) {
-  process.stderr.write(`readback-loop: ${err && err.message ? err.message : String(err)}\n`);
-  process.exit(1);
+if (require.main === module) {
+  try {
+    main(process.argv.slice(2));
+  } catch (err) {
+    process.stderr.write(`readback-loop: ${err && err.message ? err.message : String(err)}\n`);
+    process.exit(1);
+  }
 }

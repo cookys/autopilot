@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-PMRZ2.md@616a1e2dab90ed0409f6d2d146bd1179e6fc5c3c#conv-PMRZ2",
+  "plan_base_sha": "616a1e2dab90ed0409f6d2d146bd1179e6fc5c3c",
+  "trio_artifact": "trio-conv-PMRZ2.json",
+  "pm_ruling": "01M9R24K580Y2N3TV5D4F39P9Z",
+  "note": "PM ruling 01M9R24K580Y2N3TV5D4F39P9Z: one single-seat SHIP-AS-IS review (of f0f613b7059041d9973e3d706b16cecf32d8795d) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "conv-PMRZ2",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "f0f613b7059041d9973e3d706b16cecf32d8795d",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=hooks/lib/pm-resume.js digestResume filter and summarize Map merge, platforms/codex/plugin/hooks/lib/pm-resume.js mirror parity, and hooks/tests/pm-resume-digest-empty.test.js negative controls; evidence=empty sections are filtered before render/summarize while header-only IN_FLIGHT/UNANSWERED/UNSEEN/未回 lines are retained with collision-free \\0-prefixed Map keys, merged counts are computed dynamically from rows.length, both pm-resume.js copies share identical index hashes (744844535c..3a530ff096), maxChars capping is untouched, and reverting the fix fails the test assertions on 0 張 sections, duplicate COUNTS/RESOURCES headers, and dropped IN_FLIGHT IDs; conclusion=all PMRZ2 review criteria are satisfied with no correctness, security, or completeness defect remaining",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-5EI7wa",
+      "error": null,
+      "usage": {
+        "total_tokens": 11740,
+        "input_tokens": 4668,
+        "output_tokens": 7072,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "4ba68c7c71120c604db8eee1e08976484bbe2c70542d1059c34ab45f2abf6e8c",
+      "head_sha": "f0f613b7059041d9973e3d706b16cecf32d8795d"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/lib/pm-resume.js",
+      "mode": "100644",
+      "before": "744844535cf1e8d84de1d064c5e1c6b0e3ea55c9",
+      "after": "3a530ff09677f7608a4437e97a3e8b2221bd8aac"
+    }
+  ]
+}

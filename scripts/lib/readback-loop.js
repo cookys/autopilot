@@ -43,6 +43,12 @@ const path = require('path');
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_TAIL_BYTES = 16 * 1024; // the fed-back reading is bounded; 40 lines is the plan's shape
 const TAIL_LINES = 40;
+// The output budget covers thinking PLUS the verdict JSON (same sizing as dispatch-anthropic-review.js's
+// DEFAULT_MAX_TOKENS, 16384; was 4096 until 01M9QYW4XSG9YYVZ8RDM9Q79Y0: a thinking model (qwen 27b)
+// spent a 4096 cap entirely on thinking and answered stop_reason=max_tokens with no text block).
+// Override with AUTOPILOT_READBACK_MAX_TOKENS; a non-positive-safe-integer value falls back to the
+// default (the agy-stream-json.js positiveSafeInt posture: a garbage override never disables the cap).
+const DEFAULT_MAX_TOKENS = 16384;
 
 function arg(argv, name) {
   const i = argv.indexOf(`--${name}`);
@@ -131,6 +137,16 @@ function extractText(body) {
   return '';
 }
 
+// The max_tokens the request carries: AUTOPILOT_READBACK_MAX_TOKENS when it is a safe positive
+// integer, else the default. Resolved per call so a test (or an operator) can pin the value without
+// editing this file.
+function resolveMaxTokens(env = process.env) {
+  const raw = String(env.AUTOPILOT_READBACK_MAX_TOKENS == null ? '' : env.AUTOPILOT_READBACK_MAX_TOKENS).trim();
+  if (!/^[1-9][0-9]*$/.test(raw)) return DEFAULT_MAX_TOKENS;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n > 0 ? n : DEFAULT_MAX_TOKENS;
+}
+
 function postMessages({ baseUrl, tokenEnv, tokenFile, model, lane, prompt, timeoutMs }) {
   const url = new URL(resolveEndpointUrl(baseUrl));
   // The local path is the one that carries x-lane through the fleet gateway (references/
@@ -157,7 +173,7 @@ function postMessages({ baseUrl, tokenEnv, tokenFile, model, lane, prompt, timeo
   if (token) headers.authorization = `Bearer ${token}`;
   const payload = JSON.stringify({
     model,
-    max_tokens: 4096,
+    max_tokens: resolveMaxTokens(),
     // No tools: the rail is the model's only pair of hands, so the reply must be text.
     messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
   });
@@ -485,6 +501,7 @@ module.exports = {
   allMet,
   buildHandinText,
   deriveHandin,
+  resolveMaxTokens,
 };
 
 // ---- commands ---------------------------------------------------------------------------------------
@@ -549,7 +566,22 @@ function main(argv) {
       prompt,
       timeoutMs: 120000,
     }).then((body) => {
-      fs.writeFileSync(argFile(argv, 'out'), extractText(body));
+      const text = extractText(body);
+      // A thinking model that spends the whole output budget on thinking blocks answers
+      // stop_reason=max_tokens with a thinking-only content and NO text: extractText is '' and the
+      // reply was truncated, not unparseable. Fail this call non-zero with the named reason on
+      // stderr (the rail reads it into the terminal error); never write an empty reply file that
+      // the decide step would mislabel unparseable_reply. Same failure shape as
+      // dispatch-anthropic-review.js's output_budget_exhausted.
+      if (!text && body && typeof body === 'object' && body.stop_reason === 'max_tokens') {
+        const outTok =
+          body.usage && Number.isInteger(body.usage.output_tokens) ? body.usage.output_tokens : 'unknown';
+        throw new Error(
+          `reply_truncated_in_thinking: stop_reason=max_tokens with no text block ` +
+            `(output_tokens=${outTok}, budget=${resolveMaxTokens()}); raise AUTOPILOT_READBACK_MAX_TOKENS`,
+        );
+      }
+      fs.writeFileSync(argFile(argv, 'out'), text);
     });
   }
 

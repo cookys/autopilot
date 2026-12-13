@@ -70,7 +70,14 @@ function main(args) {
   let backup;
   while (true) {
     backup = config + '.bak.' + epoch++;
-    try { fs.copyFileSync(config, backup, fs.constants.COPYFILE_EXCL); break; }
+    try {
+      fs.copyFileSync(config, backup, fs.constants.COPYFILE_EXCL);
+      // copyFileSync leaves the pre-image at 0666 & ~umask on runtimes that do
+      // not preserve source mode; pin the bits so a 0600 config never backs up
+      // world-readable under a traversable parent.
+      fs.chmodSync(backup, fs.statSync(config).mode & 0o777);
+      break;
+    }
     catch (err) { if (err.code !== 'EEXIST') throw err; }
   }
   // The backup holds the seat tokens. copyFileSync only preserves the source mode on its reflink
@@ -85,6 +92,6 @@ function main(args) {
   console.log('before_sha16=' + hash(before));
   console.log('after_sha16=' + hash(after));
   console.log('backup=' + backup);
-  console.log('rollback: cp ' + shellQuote(backup) + ' ' + shellQuote(config));
+  console.log('rollback: cp -p ' + shellQuote(backup) + ' ' + shellQuote(config));
 }
 try { main(process.argv.slice(2)); } catch (err) { console.error(err.message); process.exitCode = 1; }

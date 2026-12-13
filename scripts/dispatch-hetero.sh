@@ -7472,11 +7472,42 @@ if [ "$IS_CURSOR" -eq 1 ] || { [ "$IS_KIMI" -eq 1 ] && [ "$BIN_FLAG_KIMI" -eq 0 
     || die_precondition "$_cursor_prompt_check"
 fi
 
+# Disk-refused record (fleet 01M9PJ17S9AGZKT9KGARFA7MSH): a disk-guard refusal leaves a row in
+# disk-refused.jsonl (lib/disk-refused-dispatches.js) so a redispatch after freeing space is findable;
+# a refusal must not die silently. Best-effort: a record/clear failure NEVER changes the dispatch
+# result. _dr_task is resolved here (not inside the guard block) so the post-worktree clear runs on
+# the reused-worktree path too, where the guard never ran.
+_dr_js="$SELF_DIR/lib/disk-refused-dispatches.js"
+_dr_task="${FLEET_TASK_ARG:-${HETERO_FLEET_TASK_ID:-${AUTOPILOT_FLEET_TASK:-}}}"
+_dr_label="${RC_ALARM_LABEL:-}"
+
 if [ "$WORKTREE_REUSED" -eq 0 ]; then
   # Disk guard (build-artifact-reap): sweeps idle declared build output, then refuses on a nearly full
   # disk, before any record, branch or worktree exists. Only exit 3 refuses; a guard crash degrades.
   _dg_out="$(node "$SELF_DIR/lib/disk-guard.js" check --path "$WT" --repo "$(git rev-parse --show-toplevel 2>/dev/null)" 2>&1 >/dev/null)" && _dg_rc=0 || _dg_rc=$?
-  [ "$_dg_rc" -ne 3 ] || die_precondition "$_dg_out"
+  # The original argv, verbatim, for the rerun line (ORIG_ARGS was captured before any shift).
+  _dr_rerun=""
+  if [ "${#ORIG_ARGS[@]}" -gt 0 ]; then
+    _dr_rerun="$(printf '%q ' "$0" "${ORIG_ARGS[@]}")"
+    _dr_rerun="${_dr_rerun% }"
+  fi
+  _dr_reason="${_dg_out:-disk-guard exited $_dg_rc without a reason}"
+  # The row's reason is ONE line (the spec): the guard's first stderr line; the occupant detail
+  # lines stay on the terminal via die_precondition, not in the ledger row.
+  _dr_reason="${_dr_reason%%$'\n'*}"
+  if [ "$_dg_rc" -eq 3 ]; then
+    node "$_dr_js" record --task "$_dr_task" --branch "$BRANCH" --label "$_dr_label" \
+      --prompt-file "${PROMPT_FILE:-}" --reason "$_dr_reason" --rerun "$_dr_rerun" --kind refused \
+      >/dev/null 2>&1 || true
+    printf '%s\n' "disk-guard: rerun after freeing space: ${_dr_rerun}" >&2
+    die_precondition "$_dg_out"
+  elif [ "$_dg_rc" -ne 0 ]; then
+    # Guard unreadable (crash / bad statfs): degrade as before — no refusal — but leave the row so the
+    # degraded check is visible. The clear-on-success below removes it when the dispatch proceeds.
+    node "$_dr_js" record --task "$_dr_task" --branch "$BRANCH" --label "$_dr_label" \
+      --prompt-file "${PROMPT_FILE:-}" --reason "$_dr_reason" --rerun "$_dr_rerun" --kind guard_unreadable \
+      >/dev/null 2>&1 || true
+  fi
 fi
 
 if [ "$WORKTREE_REUSED" -eq 0 ] && [ "$WORKTREE_MANAGED" -eq 1 ]; then
@@ -7577,6 +7608,12 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] \
   # `git worktree add -b` creates the branch ref BEFORE the dir, so the ref leaks
   # even when dir creation fails (verified 2026-06-22). Reap it before bailing.
   _wt_lock_fail "git worktree add failed"
+fi
+# A disk-refused row for this task is stale once the dispatch got past the guard and created the
+# worktree (also removes an earlier guard_unreadable row for the same task). Best-effort: never
+# fails the dispatch. Only a named task can be cleared; an empty id clears nothing.
+if [ -n "${_dr_task:-}" ]; then
+  node "$SELF_DIR/lib/disk-refused-dispatches.js" clear --task "$_dr_task" >/dev/null 2>&1 || true
 fi
 # Arm residue closeout as soon as the worktree exists (created or attached).
 # A later SIGINT/SIGTERM must still write an interrupted record from cleanup().

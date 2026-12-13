@@ -890,6 +890,9 @@ LOCAL_HEALTH_LEASE_JSON="" LOCAL_LEASE_ID="" LOCAL_LEASE_URL="" LOCAL_LEASE_TOKE
 LOCAL_LEASE_STATUS="null" LOCAL_LEASE_GRANTED=0 LOCAL_LEASE_RELEASED=0 LOCAL_LEASE_RELEASE_ATTEMPTED=0 LOCAL_LEASE_DETAIL=""
 LOCAL_LEASE_HEARTBEATS=0 LOCAL_LEASE_HEARTBEAT_PID="" LOCAL_LEASE_HEARTBEAT_FILE="" LOCAL_LEASE_HEARTBEAT_SLEEP_FILE=""
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+# The dispatcher's OWN path (never the state file a detached child sources: there $0 is that file).
+# Used for the no-commit ledger row's rerun command, which must be re-runnable by the caller.
+_DISPATCH_HETERO_SELF="${BASH_SOURCE[0]:-$0}"
 # shellcheck source=lib/repo-identity.sh
 # Fail-open: a missing helper only degrades the manifest to repo_identity null (telemetry sidecar).
 [ -r "$SELF_DIR/lib/repo-identity.sh" ] && . "$SELF_DIR/lib/repo-identity.sh" || true
@@ -1747,6 +1750,14 @@ record_task_fail_line() { # $1 kind (status/reason as already emitted)  $2 detai
   local mode
   mode="$(task_fail_line_mode "$1" "${3:-}")" || return 0
   [ "$mode" = "skip" ] && return 0
+  # The fail line always carries a reason (fleet 01M9PJ17S9AGZKT9KGARFA7MSH): when no detail was
+  # passed, fall back to the error text's first line (truncated); only both empty writes no --detail.
+  local detail="${2:-}"
+  if [ -z "$detail" ]; then
+    detail="${3:-}"
+    detail="${detail%%$'\n'*}"
+    detail="${detail:0:200}"
+  fi
   local js="${AUTOPILOT_STAGE_EVENT_JS:-$SELF_DIR/lib/stage-event.js}"
   if [ ! -f "$js" ]; then
     _task_fail_note "dispatch-hetero: task fail line not written (stage-event missing)"
@@ -1758,8 +1769,8 @@ record_task_fail_line() { # $1 kind (status/reason as already emitted)  $2 detai
   flag="--counted"
   [ "$mode" = "uncounted" ] && flag="--uncounted"
   rc=0
-  if [ -n "${2:-}" ]; then
-    timeout 10 node "$js" fail --task "$task" --phase "實作" --kind "$1" --engine "$engine" --event "$event" "$flag" --detail "$2" >/dev/null 2>/dev/null || rc=$?
+  if [ -n "$detail" ]; then
+    timeout 10 node "$js" fail --task "$task" --phase "實作" --kind "$1" --engine "$engine" --event "$event" "$flag" --detail "$detail" >/dev/null 2>/dev/null || rc=$?
   else
     timeout 10 node "$js" fail --task "$task" --phase "實作" --kind "$1" --engine "$engine" --event "$event" "$flag" >/dev/null 2>/dev/null || rc=$?
   fi
@@ -2239,6 +2250,44 @@ NODE
     "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}")"
   printf '%s\n' "$_emit_json"
   record_task_fail_line "$1" "${6:-}" "${7:-}"
+  # No-commit ledger row (fleet 01M9PJ17S9AGZKT9KGARFA7MSH, lib/disk-refused-dispatches.js): every
+  # emitted outcome that produced no commit leaves ONE listable row (task, branch, one-line reason,
+  # rerun command) so `list` shows what still awaits a dispatch. Success statuses clear the row (a
+  # disk-guard row for the same task is stale the moment the worktree exists); a read-only readback's
+  # no_op is the normal result, so it records nothing; a row the disk guard already wrote is never
+  # written twice. Everything here is best-effort: a failure NEVER changes the result or exit code.
+  local _dr_js="$SELF_DIR/lib/disk-refused-dispatches.js"
+  local _dr_task="${FLEET_TASK_ARG:-${HETERO_FLEET_TASK_ID:-${AUTOPILOT_FLEET_TASK:-}}}"
+  local _dr_branch="${BRANCH:--}"
+  case "$1" in
+    committed|attached|consumed|verify_timeout)
+      node "$_dr_js" clear --task "$_dr_task" >/dev/null 2>&1 || true ;;
+  esac
+  if [ "${FLEET_READONLY:-0}" -eq 1 ] && [ "$1" = "no_op" ]; then
+    : # a read-only readback that produced no commit is the normal result: no row
+  elif [ "${_DR_RECORDED:-0}" -ne 1 ]; then
+    case "$1" in
+      committed|attached|consumed|verify_timeout) ;; # cleared above; nothing further to record
+      *)
+        # One line (the spec): the error text's first line, else the worktree/detail arg, else the status.
+        local _dr_reason="${7:-}"
+        _dr_reason="${_dr_reason%%$'\n'*}"
+        [ -n "$_dr_reason" ] || _dr_reason="${6:-}"
+        [ -n "$_dr_reason" ] || _dr_reason="$1"
+        _dr_reason="${_dr_reason:0:300}"
+        local _dr_rerun=""
+        # ${ORIG_ARGS[@]+set} guards set -u: a re-exec'd or detached invocation may not carry the array.
+        # _DISPATCH_HETERO_SELF (never $0) is the dispatcher's own path: a detached child sources the
+        # state file, so $0 there is the state file, not a re-runnable command.
+        if [ "${ORIG_ARGS[@]+set}" = set ] && [ "${#ORIG_ARGS[@]}" -gt 0 ]; then
+          _dr_rerun="$(printf '%q ' "${_DISPATCH_HETERO_SELF:-$0}" "${ORIG_ARGS[@]}")"
+          _dr_rerun="${_dr_rerun% }"
+        fi
+        node "$_dr_js" record --task "$_dr_task" --branch "$_dr_branch" --label "${RC_ALARM_LABEL:-}" \
+          --prompt-file "${PROMPT_FILE:-}" --kind "$1" --reason "$_dr_reason" --rerun "$_dr_rerun" \
+          >/dev/null 2>&1 || true ;;
+    esac
+  fi
   # dispatch_usage/1 ledger row (never affects the result or the exit code; see lib/dispatch-usage.js).
   printf '%s' "$_emit_json" | node "$SELF_DIR/lib/dispatch-usage.js" append --from-result - --role "${AUTOPILOT_DISPATCH_ROLE:-implementer}" \
     --size "${DISPATCH_SIZE_VALUE:-}" --run-id "${DISPATCH_RUN_ID:-}" --parent-run-id "${LINEAGE_PARENT:-}" --root-run-id "${LINEAGE_ROOT:-}" \
@@ -3059,6 +3108,28 @@ const row = { ts: new Date().toISOString(), script: process.argv[4], reason: msg
 try { fs.appendFileSync(process.argv[7], JSON.stringify(row) + "\n"); } catch {}
 ' "$SELF_DIR/lib/dispatch-gate-names.js" "$1" "$_dp_ft" "dispatch-hetero" "$runner" "${MODEL:-}" "$_dp_dir/dispatch-refusals.jsonl" >/dev/null 2>&1 || true
   hetero_log_fallback "precondition_failed"
+  # No-commit ledger row (fleet 01M9PJ17S9AGZKT9KGARFA7MSH, lib/disk-refused-dispatches.js): a
+  # precondition failure produces no commit and never reaches emit(), so it records its own row —
+  # one lineable reason (the refusal's first line, truncated) and the verbatim rerun command.
+  # The disk-guard refusal path has already recorded (and set _DR_RECORDED=1) before it dies here.
+  # _DR_RECORDED is set only when the record call actually succeeded, so a failed write is retried here.
+  if [ "${_DR_RECORDED:-0}" -ne 1 ] && [ -f "$SELF_DIR/lib/disk-refused-dispatches.js" ]; then
+    local _drp_task="${FLEET_TASK_ARG:-${HETERO_FLEET_TASK_ID:-${AUTOPILOT_FLEET_TASK:-}}}"
+    local _drp_branch="${BRANCH:--}"
+    [ -n "$_drp_branch" ] || _drp_branch="-"
+    local _drp_reason="${1:-}"
+    _drp_reason="${_drp_reason%%$'\n'*}"
+    [ -n "$_drp_reason" ] || _drp_reason="precondition_failed"
+    _drp_reason="${_drp_reason:0:300}"
+    local _drp_rerun=""
+    if [ "${ORIG_ARGS[@]+set}" = set ] && [ "${#ORIG_ARGS[@]}" -gt 0 ]; then
+      _drp_rerun="$(printf '%q ' "${_DISPATCH_HETERO_SELF:-$0}" "${ORIG_ARGS[@]}")"
+      _drp_rerun="${_drp_rerun% }"
+    fi
+    if node "$SELF_DIR/lib/disk-refused-dispatches.js" record --task "$_drp_task" --branch "$_drp_branch" \
+      --label "${RC_ALARM_LABEL:-}" --prompt-file "${PROMPT_FILE:-}" --kind precondition_failed \
+      --reason "$_drp_reason" --rerun "$_drp_rerun" >/dev/null 2>&1; then _DR_RECORDED=1; fi
+  fi
   printf '{ "status": "precondition_failed", "fleet_task": %s, "runner": "%s", "model": "%s", "branch": "%s", "base": "%s", "commit": null, "files_changed": 0, "insertions": 0, "deletions": 0, "worktree": null, "agent_log": null, "error": "%s", "dispatcher_called": false, "model_calls": 0, "mutation_attempts": 0, "gate_attempts": 0, "resources_created": 0, "zero_diff_receipt_digest": null, "skill_mode_effective": "%s", "skills_injected": %s, "run_id": %s, "duplex": %s, "retention_lease": null, "usage": null, "num_turns": null%s }\n' \
     "$_dp_ft" "$runner" "$(_flat_json_escape "$MODEL")" "$(_flat_json_escape "$BRANCH")" "$(_flat_json_escape "$BASE")" "$(_flat_json_escape "$1")" \
     "$EFFECTIVE_SKILL_MODE" "$SKILLS_INJECTED_JSON" "$run_id_json" "$duplex_json" "$(fell_back_json_suffix)"
@@ -7480,6 +7551,7 @@ fi
 _dr_js="$SELF_DIR/lib/disk-refused-dispatches.js"
 _dr_task="${FLEET_TASK_ARG:-${HETERO_FLEET_TASK_ID:-${AUTOPILOT_FLEET_TASK:-}}}"
 _dr_label="${RC_ALARM_LABEL:-}"
+_DR_RECORDED="${_DR_RECORDED:-0}"
 
 if [ "$WORKTREE_REUSED" -eq 0 ]; then
   # Disk guard (build-artifact-reap): sweeps idle declared build output, then refuses on a nearly full
@@ -7496,17 +7568,19 @@ if [ "$WORKTREE_REUSED" -eq 0 ]; then
   # lines stay on the terminal via die_precondition, not in the ledger row.
   _dr_reason="${_dr_reason%%$'\n'*}"
   if [ "$_dg_rc" -eq 3 ]; then
-    node "$_dr_js" record --task "$_dr_task" --branch "$BRANCH" --label "$_dr_label" \
+    # The guard's own row is the record for this refusal: emit/die_precondition must not add a second.
+    # _DR_RECORDED is set only when the record call actually succeeded (best-effort never fails the dispatch).
+    if node "$_dr_js" record --task "$_dr_task" --branch "$BRANCH" --label "$_dr_label" \
       --prompt-file "${PROMPT_FILE:-}" --reason "$_dr_reason" --rerun "$_dr_rerun" --kind refused \
-      >/dev/null 2>&1 || true
+      >/dev/null 2>&1; then _DR_RECORDED=1; fi
     printf '%s\n' "disk-guard: rerun after freeing space: ${_dr_rerun}" >&2
     die_precondition "$_dg_out"
   elif [ "$_dg_rc" -ne 0 ]; then
     # Guard unreadable (crash / bad statfs): degrade as before — no refusal — but leave the row so the
     # degraded check is visible. The clear-on-success below removes it when the dispatch proceeds.
-    node "$_dr_js" record --task "$_dr_task" --branch "$BRANCH" --label "$_dr_label" \
+    if node "$_dr_js" record --task "$_dr_task" --branch "$BRANCH" --label "$_dr_label" \
       --prompt-file "${PROMPT_FILE:-}" --reason "$_dr_reason" --rerun "$_dr_rerun" --kind guard_unreadable \
-      >/dev/null 2>&1 || true
+      >/dev/null 2>&1; then _DR_RECORDED=1; fi
   fi
 fi
 
@@ -11376,6 +11450,7 @@ dispatch_detached_run() {
       OUTCOME_DISPATCHER_CALLED OUTCOME_MODEL_CALLS OUTCOME_MUTATION_ATTEMPTS OUTCOME_GATE_ATTEMPTS OUTCOME_RESOURCES_CREATED OUTCOME_ZERO_DIFF_RECEIPT_DIGEST \
       CLASSIFIED_ERROR \
       ORPHAN_LOG OUTCOME_ORPHAN WT_LOCK_FD LINEAGE_PARENT LINEAGE_ROOT LINEAGE_JOB_ROOT WORKTREE_ROOT_RUN_ID LINEAGE_DEPTH HETERO_FLEET_TASK_ID FLEET_TASK_ARG \
+      _DR_RECORDED RC_ALARM_LABEL _DISPATCH_HETERO_SELF \
       STRICT_SCOPE_ALLOW_PATHS STRICT_SCOPE_DENY_PATHS STRICT_SCOPE_GENERATED_MIRROR_ALLOW_PATHS STRICT_SCOPE_MAX_FILES STRICT_SCOPE_MAX_DIFF_LINES STRICT_OUTPUT_PATHS STRICT_REQUIRED_CHANGE_PATHS STRICT_POSTCHECK_OK STRICT_POSTCHECK_STATUS STRICT_POSTCHECK_ERROR \
       DISPATCH_RUN_ID DISPATCH_STARTED_EPOCH MANIFEST_DIR_PATH MANIFEST_FILE MANIFEST_CONTAINMENT DISPATCH_LANE_JSON DISPATCH_BRIEF_HEADER_JSON DISPATCH_SIZE_VALUE DISPATCH_POOL_JSON_CACHE \
       LOCAL_HEALTH_LEASE_JSON LOCAL_LEASE_ID LOCAL_LEASE_URL LOCAL_LEASE_TOKEN_ENV LOCAL_LEASE_STATUS LOCAL_LEASE_GRANTED LOCAL_LEASE_RELEASED LOCAL_LEASE_RELEASE_ATTEMPTED LOCAL_LEASE_DETAIL LOCAL_LEASE_HEARTBEATS LOCAL_LEASE_HEARTBEAT_PID LOCAL_LEASE_HEARTBEAT_FILE \

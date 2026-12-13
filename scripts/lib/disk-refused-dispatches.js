@@ -1,18 +1,18 @@
 #!/usr/bin/env node
 'use strict';
 
-// disk-refused-dispatches.js — the record of dispatches the disk guard refused.
+// disk-refused-dispatches.js — the record of dispatches that produced no commit (the disk guard is one kind).
 //
 //   node scripts/lib/disk-refused-dispatches.js record --task <26-id or empty> --branch <branch> \
-//     [--label <label or empty>] --prompt-file <brief path> --reason <one line> --rerun <one line> \
-//     [--kind refused|guard_unreadable]
+//     [--label <label or empty>] [--prompt-file <brief path>] --reason <one line> --rerun <one line> \
+//     [--kind <^[a-z_]+$, default refused>]
 //   node scripts/lib/disk-refused-dispatches.js clear --task <26-id>
 //   node scripts/lib/disk-refused-dispatches.js list [--json]
 //
 // record: append one JSON line to disk-refused.jsonl in the dispatch-runs directory.
 // clear:  remove every row with the same task id (rewrite + atomic rename). Empty task: no-op.
 // list:   read-only; print the rows still awaiting a redispatch (task, branch, brief, reason, rerun
-//         command, one row each). No rows: one line 「無被磁碟守門擋下的派工」 and exit 0.
+//         command, one row each). No rows: one line 「無未產出提交的派工」 and exit 0.
 // Directory: same order the dispatch rails resolve their runs directory — $AUTOPILOT_DISPATCH_RUNS_DIR,
 // else $MANIFEST_DIR_PATH (the ensured runs dir the rail already holds), else ${TMPDIR:-/tmp}/
 // autopilot-dispatch-runs. No requires beyond Node built-ins: this module stays dependency-free.
@@ -25,7 +25,7 @@ const path = require('path');
 
 const FILE_NAME = 'disk-refused.jsonl';
 const RUNS_DIR_NAME = 'autopilot-dispatch-runs';
-const EMPTY_LINE = '無被磁碟守門擋下的派工';
+const EMPTY_LINE = '無未產出提交的派工';
 
 function resolveRunsDir(env = process.env) {
   if (env.AUTOPILOT_DISPATCH_RUNS_DIR) return env.AUTOPILOT_DISPATCH_RUNS_DIR;
@@ -73,16 +73,16 @@ function parseFlags(argv, required) {
 }
 
 function cmdRecord(argv, env) {
-  const f = parseFlags(argv, ['branch', 'prompt-file', 'reason', 'rerun']);
+  const f = parseFlags(argv, ['branch', 'reason', 'rerun']);
   const kind = f.kind === undefined ? 'refused' : f.kind;
-  if (kind !== 'refused' && kind !== 'guard_unreadable') usage(`--kind must be refused or guard_unreadable (got: ${kind})`);
+  if (!/^[a-z_]+$/.test(kind)) usage(`--kind must match ^[a-z_]+$ (got: ${kind})`);
   const row = {
     at: new Date().toISOString(),
     kind,
     task: f.task || '',
     branch: f.branch,
     label: f.label || '',
-    prompt_file: f['prompt-file'],
+    prompt_file: f['prompt-file'] || '',
     reason: f.reason,
     rerun: f.rerun,
   };
@@ -126,11 +126,12 @@ function cmdList(argv, env) {
   }
   for (const r of rows) {
     const task = (r && r.task) || '(no task)';
+    const kind = (r && r.kind) || '';
     const branch = (r && r.branch) || '';
     const prompt = (r && r.prompt_file) || '';
     const reason = (r && r.reason) || '';
     const rerun = (r && r.rerun) || '';
-    process.stdout.write(`task=${task}\tbranch=${branch}\tbrief=${prompt}\treason=${reason}\trerun=${rerun}\n`);
+    process.stdout.write(`task=${task}\tkind=${kind}\tbranch=${branch}\tbrief=${prompt}\treason=${reason}\trerun=${rerun}\n`);
   }
 }
 

@@ -116,6 +116,22 @@ assert_file_exists "$RAN" "runner ran"
 DG_REMAIN="$(grep -cF "$AUTOPILOT_FLEET_TASK" "$RUNS_DIR/disk-refused.jsonl" 2>/dev/null || true)"
 DG_REMAIN="${DG_REMAIN:-0}"
 assert_eq "0" "$DG_REMAIN" "the successful dispatch cleared the disk-refused row"
-assert_contains "$(AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS_DIR" node "$REPO_ROOT/scripts/lib/disk-refused-dispatches.js" list)" "無被磁碟守門擋下的派工" "after the same task dispatched, the list is empty"
+assert_contains "$(AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS_DIR" node "$REPO_ROOT/scripts/lib/disk-refused-dispatches.js" list)" "無未產出提交的派工" "after the same task dispatched, the list is empty"
+
+# A precondition failure (fleet-readonly without its sandbox) ALSO leaves a listable no-commit row:
+# the die_precondition path records kind precondition_failed with the refusal's first line as reason.
+FR_OUT="$(AUTOPILOT_DISK_GUARD_FAKE_STATFS="$TEST_TMP/dg-statfs.json" run_dispatch --branch feat/dg-ro --fleet-readonly --no-campaign)"; FR_RC=$?
+assert_eq "2" "$FR_RC" "fleet-readonly without bwrap exits 2"
+assert_contains "$(status_line "$FR_OUT")" '"status": "precondition_failed"' "fleet-readonly refusal is precondition_failed"
+FR_ROW="$(grep -F "$AUTOPILOT_FLEET_TASK" "$RUNS_DIR/disk-refused.jsonl" | tail -1)"
+assert_neq "" "$FR_ROW" "the precondition failure left a no-commit row"
+assert_contains "$FR_ROW" '"kind":"precondition_failed"' "the row kind is precondition_failed"
+assert_contains "$FR_ROW" "requires --sandbox bwrap" "the row reason names the refusal"
+FR_LIST="$(AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS_DIR" node "$REPO_ROOT/scripts/lib/disk-refused-dispatches.js" list)"
+assert_contains "$FR_LIST" "$AUTOPILOT_FLEET_TASK" "list prints the precondition-failed dispatch"
+assert_contains "$FR_LIST" "requires --sandbox bwrap" "list prints the reason"
+assert_contains "$FR_LIST" "precondition_failed" "list prints the kind"
+# Clear the row so a later healthy run of this suite stays green on the empty-list assertion.
+AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS_DIR" node "$REPO_ROOT/scripts/lib/disk-refused-dispatches.js" clear --task "$AUTOPILOT_FLEET_TASK" >/dev/null 2>&1 || true
 
 finalize_test

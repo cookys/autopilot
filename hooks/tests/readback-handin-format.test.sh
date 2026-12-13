@@ -166,7 +166,7 @@ cat > "$OBJ_ITEMS" <<'EOF'
   {"n":1,"text":"rail ships","reading":"rc 0","verdict":"met","evidence":""}]},
   {"n":2,"items":{"n":2,"verdict":"unmet"}}]}}
 EOF
-for F in "$OMIT_ITEMS" "$EMPTY_ITEMS" "$NULL_ITEMS" "$OBJ_ITEMS"; do
+for F in "$OMIT_ITEMS" "$EMPTY_ITEMS" "$NULL_ITEMS" "$OBJ_ITEMS" "$SPLIT_ITEMS"; do
   OUTC="$(run_case "$LIB_SRC" "$F" verdict)"
   node -e '
 const out = JSON.parse(process.argv[1]);
@@ -222,7 +222,7 @@ assert_eq 0 $? "negative control: pristine module says all_met false where the m
 # fails. Red-before-green in one run, then the PRISTINE module answers all_met false, handin_text
 # null over the same fixtures.
 sed_mutant "$LIB_SRC" "$LIB_MUT_N2" 's/^function incompleteCriteria(criteria, items) {$/function incompleteCriteria(criteria, items) { return false;/'
-for F in "$OMIT_ITEMS" "$EMPTY_ITEMS" "$NULL_ITEMS" "$OBJ_ITEMS"; do
+for F in "$OMIT_ITEMS" "$EMPTY_ITEMS" "$NULL_ITEMS" "$OBJ_ITEMS" "$SPLIT_ITEMS"; do
   OUT_N2="$(run_case "$LIB_MUT_N2" "$F" verdict)"
   if node -e '
 const out = JSON.parse(process.argv[1]);

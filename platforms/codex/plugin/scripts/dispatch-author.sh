@@ -1357,7 +1357,10 @@ if [[ -n "$ENDPOINT" ]]; then
   # shellcheck source=/dev/null
   . "$_AUTHOR_SELF_DIR/lib/endpoint-resolve.sh" || true
   _ep_json=""; _ep_rc=1
-  if endpoint_resolve_named "$ENDPOINT" --with-file-token; then
+  # Only the cc-shim child is handed the file token; anthropic-compatible resolves on the
+  # endpoint's own _TOKEN alone (a _TOKEN_FILE must not mark that runner ready).
+  _ep_args=("$ENDPOINT"); [[ "$RUNNER" = cc-shim ]] && _ep_args+=(--with-file-token)
+  if endpoint_resolve_named "${_ep_args[@]}"; then
     _ep_json="$endpoint_resolve_json"; _ep_rc="$endpoint_resolve_rc"
     _cc_file_token="$endpoint_resolve_file_token"
   else

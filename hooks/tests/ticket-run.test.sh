@@ -671,4 +671,183 @@ assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "--allow-merged run merges
 FAKE_ARGS="$(cat "$TEST_TMP/fake-args.txt" 2>/dev/null)"
 assert_contains "$FAKE_ARGS" "--allow-merged" "impl rail received --allow-merged"
 
+# ---- 15. --from-branch: intake entry skips impl, starts at review ----
+# The branch was already delivered (a local implementer's dispatch-hetero run returned
+# status committed). The run must NOT dispatch the impl rail, must still review and
+# merge, and the state must carry no impl step at all.
+make_repo from_branch
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+STATE="$TEST_TMP/state-from-branch.json"
+# The branch tip must exist WITHOUT the impl fake committing: pre-commit it by hand.
+git -C "$WORK" checkout -q feat/ticket
+printf 'pre-committed\n' > "$WORK/pre.txt"
+git -C "$WORK" add pre.txt
+git -C "$WORK" commit -qm "pre: $FLEET_ID"
+git -C "$WORK" checkout -q develop
+run_ticket "$WORK" "$STATE" --from-branch feat/ticket
+assert_eq "$TICKET_RC" "0" "--from-branch run exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "--from-branch run merges"
+FAKE_ARGS="$(cat "$TEST_TMP/fake-args.txt" 2>/dev/null)"
+assert_not_contains "$FAKE_ARGS" "--prompt-file" "--from-branch never dispatches the impl rail"
+assert_not_contains "$FAKE_ARGS" "--no-campaign" "--from-branch never dispatches the impl rail (no-campaign)"
+assert_eq "" "$(step_field "$TICKET_OUT" impl status)" "--from-branch records no impl step"
+assert_eq "ok" "$(step_field "$TICKET_OUT" review status)" "--from-branch still reviews"
+assert_eq "ok" "$(step_field "$TICKET_OUT" tests status)" "--from-branch still runs the gates"
+assert_eq "ok" "$(step_field "$TICKET_OUT" merge status)" "--from-branch still merges"
+# the merge happened: develop moved, and the merge commit exists
+assert_contains "$(git -C "$WORK" log --format=%s develop | head -1)" "Merge feat/ticket" "--from-branch merged into develop"
+# --from-branch with an impl runner/model is a usage error, not a silent drop
+bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+  --repo-root "$WORK" --from-branch feat/ticket --impl-runner local >/dev/null 2>&1
+assert_eq "2" "$?" "--from-branch with --impl-runner exits 2"
+bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+  --repo-root "$WORK" --from-branch feat/ticket --impl-model some-model >/dev/null 2>&1
+assert_eq "2" "$?" "--from-branch with --impl-model exits 2"
+# negative control: --from-branch on a branch that does not exist ends needs_fix, not merged
+make_repo from_branch_missing
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+STATE="$TEST_TMP/state-from-branch-missing.json"
+# run_ticket hardcodes --branch feat/ticket, so invoke the script directly for this case.
+(
+  cd "$WORK" || exit 99
+  TICKET_RUN_HETERO="$FAKE_HETERO" \
+  TICKET_RUN_REVIEW="$FAKE_REVIEW" \
+  TICKET_RUN_SUITES="$FAKE_SUITES" \
+  TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+  TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" \
+  TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+  TICKET_RUN_REPO="$WORK" \
+  TICKET_RUN_BRANCH="feat/no-such-branch" \
+  TICKET_RUN_FLEET="$FLEET_ID" \
+  bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/no-such-branch \
+    --repo-root "$WORK" --out "$STATE" --no-push --from-branch feat/no-such-branch
+) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
+TICKET_RC=$?
+TICKET_OUT="$(cat "$TEST_TMP/ticket-run.out")"
+assert_eq "$TICKET_RC" "1" "--from-branch on a missing branch exits 1"
+assert_eq "needs_fix" "$(jfield "$TICKET_OUT" terminal)" "--from-branch on a missing branch is needs_fix"
+assert_eq "failed" "$(step_field "$TICKET_OUT" review status)" "missing branch surfaces as a failed review step"
+
+# ---- 16. hot path: a branch touching a hot path is never auto-merged ----
+# The repo's .autopilot/hot-paths.json lists hub/**; the branch changes hub/x.txt. Review
+# and gates pass, but the merge path is refused: exit 5, terminal hot_path, develop unmoved.
+make_repo hot_branch
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+mkdir -p "$WORK/.autopilot"
+printf '{"globs":["hub/**"]}\n' > "$WORK/.autopilot/hot-paths.json"
+git -C "$WORK" checkout -q feat/ticket
+mkdir -p "$WORK/hub"
+printf 'hot change\n' > "$WORK/hub/x.txt"
+git -C "$WORK" add .autopilot/hot-paths.json hub/x.txt
+git -C "$WORK" commit -qm "hot: $FLEET_ID"
+git -C "$WORK" checkout -q develop
+BEFORE_DEVELOP="$(git -C "$WORK" rev-parse develop)"
+STATE="$TEST_TMP/state-hot.json"
+run_ticket "$WORK" "$STATE"
+assert_eq "$TICKET_RC" "5" "hot branch exits 5"
+assert_eq "hot_path" "$(jfield "$TICKET_OUT" terminal)" "terminal hot_path"
+assert_eq "$BEFORE_DEVELOP" "$(git -C "$WORK" rev-parse develop)" "hot branch did not move develop"
+assert_eq "ok" "$(step_field "$TICKET_OUT" review status)" "hot branch still reviewed ok"
+assert_eq "ok" "$(step_field "$TICKET_OUT" tests status)" "hot branch still gated ok"
+assert_eq "skipped" "$(step_field "$TICKET_OUT" merge status)" "merge skipped for a hot branch"
+assert_eq "true" "$(jfield "$TICKET_OUT" hot | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>process.stdout.write(JSON.parse(s).hot?"true":"false"))')" "state records hot=true"
+HOT_MATCHED="$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.write((j.hot&&j.hot.matched||[]).join(","))' "$TICKET_OUT")"
+assert_eq "hub/x.txt" "$HOT_MATCHED" "state names the matched hot file"
+HOT_LOG_FIELD="$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.write((j.detail&&j.detail.hot_log)||"")' "$TICKET_OUT")"
+assert_file_exists "$HOT_LOG_FIELD" "hot_path attaches the judgement log"
+# the same terminal lands in the --out file, not only on stdout
+assert_eq "hot_path" "$(jfield "$(cat "$STATE")" terminal)" "--out file carries terminal hot_path"
+# negative control (reverse probe): REMOVE the judgement — the same branch would merge.
+# With the hot-path lib replaced by a fake that always says hot=false, the run must merge
+# (exit 0, develop moved). This proves the exit-5 refusal comes from the judgement, not
+# from something else about the fixture.
+TICKET_RUN_HOT_PATH_FAKE="$TEST_TMP/fake-hot-path-false.js"
+cat > "$TICKET_RUN_HOT_PATH_FAKE" <<'EOF'
+#!/usr/bin/env node
+process.stdout.write('{"hot":false,"matched":[],"files":[],"config":null,"reason":"fake: judgement disabled"}\n');
+EOF
+make_repo hot_branch_negctl
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+mkdir -p "$WORK/.autopilot"
+printf '{"globs":["hub/**"]}\n' > "$WORK/.autopilot/hot-paths.json"
+git -C "$WORK" checkout -q feat/ticket
+mkdir -p "$WORK/hub"
+printf 'hot change\n' > "$WORK/hub/x.txt"
+git -C "$WORK" add .autopilot/hot-paths.json hub/x.txt
+git -C "$WORK" commit -qm "hot negctl: $FLEET_ID"
+git -C "$WORK" checkout -q develop
+BEFORE_DEVELOP_NEG="$(git -C "$WORK" rev-parse develop)"
+(
+  cd "$WORK" || exit 99
+  TICKET_RUN_HETERO="$FAKE_HETERO" \
+  TICKET_RUN_REVIEW="$FAKE_REVIEW" \
+  TICKET_RUN_SUITES="$FAKE_SUITES" \
+  TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+  TICKET_RUN_HOT_PATH="$TICKET_RUN_HOT_PATH_FAKE" \
+  TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" \
+  TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+  TICKET_RUN_REPO="$WORK" \
+  TICKET_RUN_BRANCH="feat/ticket" \
+  TICKET_RUN_FLEET="$FLEET_ID" \
+  bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+    --repo-root "$WORK" --out "$TEST_TMP/state-hot-negctl.json" --no-push
+) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
+TICKET_RC=$?
+TICKET_OUT="$(cat "$TEST_TMP/ticket-run.out")"
+assert_eq "$TICKET_RC" "0" "negative control: with the judgement disabled the hot-looking branch merges (exit 0)"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "negative control: terminal merged without the judgement"
+assert_neq "$BEFORE_DEVELOP_NEG" "$(git -C "$WORK" rev-parse develop)" "negative control: develop moved without the judgement"
+
+# ---- 17. hot-path judge failure is terminal hot_judge_failed, exit 3 (fail closed) ----
+# An invalid config (globs not a list) makes the judgement exit 3; the run must refuse
+# to merge on an unreadable judgement instead of defaulting to "not hot".
+make_repo hot_judge_fail
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+mkdir -p "$WORK/.autopilot"
+printf '{"globs":3}\n' > "$WORK/.autopilot/hot-paths.json"
+git -C "$WORK" checkout -q feat/ticket
+printf 'x\n' > "$WORK/x.txt"
+git -C "$WORK" add .autopilot/hot-paths.json x.txt
+git -C "$WORK" commit -qm "bad config: $FLEET_ID"
+git -C "$WORK" checkout -q develop
+BEFORE_DEVELOP_JF="$(git -C "$WORK" rev-parse develop)"
+STATE="$TEST_TMP/state-hot-judge-fail.json"
+run_ticket "$WORK" "$STATE"
+assert_eq "$TICKET_RC" "3" "invalid hot config exits 3"
+assert_eq "hot_judge_failed" "$(jfield "$TICKET_OUT" terminal)" "terminal hot_judge_failed"
+assert_eq "$BEFORE_DEVELOP_JF" "$(git -C "$WORK" rev-parse develop)" "judge failure did not move develop"
+assert_eq "skipped" "$(step_field "$TICKET_OUT" merge status)" "merge skipped when the judgement failed"
+HOT_LOG_JF="$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.write((j.detail&&j.detail.hot_log)||"")' "$TICKET_OUT")"
+assert_file_exists "$HOT_LOG_JF" "hot_judge_failed attaches the judgement log"
+assert_eq "3" "$(detail_field "$TICKET_OUT" hot_rc)" "detail keeps the judge rc"
+
+# ---- 18. no hot-paths config at all: every branch is non-hot and merges (default) ----
+make_repo hot_absent
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+STATE="$TEST_TMP/state-hot-absent.json"
+run_ticket "$WORK" "$STATE"
+assert_eq "$TICKET_RC" "0" "absent hot config exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "absent hot config merges (all paths non-hot)"
+assert_eq "false" "$(jfield "$TICKET_OUT" hot | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>process.stdout.write(JSON.parse(s).hot?"true":"false"))')" "state records hot=false without a config"
+assert_eq "null" "$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.write(j.hot&&j.hot.config===null?"null":"set")' "$TICKET_OUT")" "state records config=null without a config file"
+
+# ---- 19. --from-branch --dry-run: impl line says skipped, nothing executes ----
+make_repo from_dry
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+STATE="$TEST_TMP/state-from-dry.json"
+run_ticket "$WORK" "$STATE" --from-branch feat/ticket --dry-run
+assert_eq "$TICKET_RC" "0" "--from-branch dry-run exits 0"
+assert_eq "dry_run" "$(jfield "$TICKET_OUT" terminal)" "--from-branch dry-run stays terminal dry_run"
+assert_contains "$TICKET_ERR" "impl:    skipped" "--from-branch dry-run prints the impl skip line"
+assert_not_contains "$TEST_TMP/fake-args.txt" "--prompt-file" "--from-branch dry-run dispatched no impl rail"
+
 finalize_test

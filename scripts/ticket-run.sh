@@ -9,6 +9,7 @@
 #       --repo-root <clone> [--impl-runner local|grok|...] [--impl-model <id>]
 #       [--review-runner agy] [--review-model gemini-4-neon-high] [--base origin/develop]
 #       [--out <state.json>] [--no-push] [--allow-merged] [--dry-run]
+#       [--from-branch <br>]   (intake entry: skip impl, start at review)
 #       [--live <name>=<sha>]   (repeatable; readback after merge via pins-json)
 #
 # STEPS (each writes one entry into the --out JSON array):
@@ -21,6 +22,10 @@
 #              and the run continues to review.
 #              The commit sha is taken from the JSON; a "usage" object on it is copied
 #              verbatim into tokens.local.
+#              --from-branch <br> SKIPS this step entirely: the branch was already
+#              delivered by a local implementer (dispatch-hetero status committed);
+#              the run starts at review. --brief is still required (the brief names
+#              the ticket's work); --impl-runner/--impl-model are refused with it.
 #   2. review  dispatch-review.sh on the branch tip (--head-sha = git rev-parse of the
 #              branch at repo-root, 40 hex). Diff file = base...tip (three-dot). Verdict must be
 #              SHIP-AS-IS, else terminal needs_fix (review record path attached). No
@@ -29,9 +34,16 @@
 #   3. tests   git checkout <branch> in repo-root (output appended to the tests log;
 #              checkout failure → terminal red), then node scripts/affected-suites.js
 #              --base <base> --fast --run; non-zero exit → terminal red.
-#   4. merge   checkout develop, pull --ff-only, git merge --no-ff <branch>; the message
-#              goes to a temp file exported as AUTOPILOT_MERGE_MESSAGE_FILE (title line,
-#              QC-Verdict: PASS (<review model> SHIP-AS-IS, <date>), Fleet-Task: <id>).
+#   4. merge   BEFORE merging, the hot-path judgement runs: node scripts/lib/hot-path.js
+#              --repo-root <clone> --base <base> --head <tip> reads <clone>/.autopilot/hot-paths.json
+#              (glob list; absent file = every path non-hot). A judge failure (rc != 0) is
+#              terminal hot_judge_failed — fail closed, never merge on an unreadable judgement.
+#              hot=true: review and gates already ran and passed, but the merge path is
+#              refused — exit 5, terminal hot_path, nothing merged, no push; the ticket is
+#              left for the train batch (typed wait train:<repo>, written by the lane, not
+#              here). hot=false: checkout develop, pull --ff-only, git merge --no-ff <branch>;
+#              the message goes to a temp file exported as AUTOPILOT_MERGE_MESSAGE_FILE
+#              (title line, QC-Verdict: PASS (<review model> SHIP-AS-IS, <date>), Fleet-Task: <id>).
 #              --no-push skips the push; otherwise git push origin develop, failure →
 #              terminal push_failed. --allow-merged is passed through to
 #              dispatch-hetero so a ticket that already has a merge commit can still be
@@ -68,15 +80,19 @@
 #   TICKET_RUN_HETERO   default <repo>/scripts/dispatch-hetero.sh
 #   TICKET_RUN_REVIEW   default <repo>/scripts/dispatch-review.sh
 #   TICKET_RUN_SUITES   default <repo>/scripts/affected-suites.js
+#   TICKET_RUN_HOT_PATH default <repo>/scripts/lib/hot-path.js
 #   TICKET_RUN_PINS_JSON_BIN  default $HOME/projects/hangar/bin/pins-json
 #
 # OUT JSON: {"task": "<26-char>", "branch": "...", "base": "...", "repo_root": "...",
 #            "steps": [{"step","status","sha","log","started_at","ended_at"}, ...],
 #            "tokens": {"local": <usage object>|null, "review": <usage object>|null, "main": null},
+#            "hot": <bool> (only when the judgement ran),
 #            "live": [{"name","sha","status","reason"}, ...]   (only with --live),
-#            "terminal": "merged"|"live_not_met"|"impl_failed"|"needs_fix"|"red"|"push_failed"|"merge_failed"|"dry_run"}
+#            "terminal": "merged"|"live_not_met"|"impl_failed"|"needs_fix"|"red"|"push_failed"|"merge_failed"|"hot_path"|"hot_judge_failed"|"dry_run"}
 # EXIT: 0 = merged or dry_run; 1 = impl_failed / needs_fix / red / push_failed / merge_failed;
-#       4 = live_not_met (a --live readback name did not verify); 2 = usage.
+#       4 = live_not_met (a --live readback name did not verify); 5 = hot_path (the branch
+#       touches a hot path: reviewed and gated, but never auto-merged — waits for the next
+#       train batch); 2 = usage; 3 = the hot-path judgement itself failed (fail closed).
 
 set -uo pipefail
 
@@ -84,6 +100,7 @@ SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 HETERO_SCRIPT="${TICKET_RUN_HETERO:-$SELF_DIR/dispatch-hetero.sh}"
 REVIEW_SCRIPT="${TICKET_RUN_REVIEW:-$SELF_DIR/dispatch-review.sh}"
 SUITES_SCRIPT="${TICKET_RUN_SUITES:-$SELF_DIR/affected-suites.js}"
+HOT_PATH_SCRIPT="${TICKET_RUN_HOT_PATH:-$SELF_DIR/lib/hot-path.js}"
 PINS_JSON_BIN="${TICKET_RUN_PINS_JSON_BIN:-$HOME/projects/hangar/bin/pins-json}"
 
 TIMEOUT_IMPL=3600
@@ -97,10 +114,14 @@ usage() {
 usage: bash scripts/ticket-run.sh --brief <file> --fleet-task <26-char ULID> --branch <feat/x>
        --repo-root <clone> [--impl-runner <runner>] [--impl-model <id>]
        [--review-runner <runner>] [--review-model <id>] [--base <ref>]
-       [--out <state.json>] [--no-push] [--allow-merged] [--live <name>=<sha>] [--dry-run]
+       [--out <state.json>] [--no-push] [--allow-merged] [--from-branch <br>]
+       [--live <name>=<sha>] [--dry-run]
 
   --allow-merged   pass --allow-merged through to dispatch-hetero (a ticket that already
                    has a merge commit may still be dispatched for follow-up fixes).
+  --from-branch    intake entry: the branch was already delivered (a local implementer's
+                   dispatch-hetero run returned status committed); skip the impl step and
+                   start at review. --impl-runner/--impl-model are refused with it.
   --live           repeatable; after the merge step, read live state back via pins-json
                    --check and require <name>'s live rows to match <sha> (prefix either
                    direction). Any name unverified exits 4 (terminal live_not_met).
@@ -112,6 +133,8 @@ EOF
 BRIEF="" ; FLEET_TASK="" ; BRANCH="" ; REPO_ROOT="" ; BASE="origin/develop"
 IMPL_RUNNER="" ; IMPL_MODEL="" ; REVIEW_RUNNER="" ; REVIEW_MODEL=""
 OUT="" ; NO_PUSH=0 ; ALLOW_MERGED=0 ; DRY_RUN=0
+FROM_BRANCH=0            # 1 when --from-branch was given: skip impl, start at review
+FROM_BRANCH_ARG=""       # the branch the intake entry names (informational; --branch is the run's branch)
 LIVE_SPECS=()   # each "<name>=<sha>", in the order given
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -125,6 +148,7 @@ while [ $# -gt 0 ]; do
     --review-model)  [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REVIEW_MODEL="$2"; shift 2 ;;
     --base)          [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; BASE="$2"; shift 2 ;;
     --out)           [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; OUT="$2"; shift 2 ;;
+    --from-branch)   [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; FROM_BRANCH=1; FROM_BRANCH_ARG="$2"; shift 2 ;;
     --no-push)       NO_PUSH=1; shift ;;
     --allow-merged)  ALLOW_MERGED=1; shift ;;
     --live)
@@ -155,6 +179,14 @@ done
 [ -n "$BRANCH" ] || usage
 [ -n "$REPO_ROOT" ] || usage
 [[ "$FLEET_TASK" =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]] || usage
+# --from-branch names an ALREADY-DELIVERED branch: the impl step is skipped, so an impl
+# runner/model would be silently dropped. Refuse the combination instead.
+if [ "$FROM_BRANCH" -eq 1 ]; then
+  if [ -n "$IMPL_RUNNER" ] || [ -n "$IMPL_MODEL" ]; then
+    echo "ticket-run: --from-branch skips the impl step; --impl-runner/--impl-model are not accepted with it" >&2
+    exit 2
+  fi
+fi
 [ -f "$BRIEF" ] && [ -r "$BRIEF" ] || { echo "ticket-run: brief not readable: $BRIEF" >&2; exit 2; }
 [ -d "$REPO_ROOT" ] || { echo "ticket-run: repo-root not a directory: $REPO_ROOT" >&2; exit 2; }
 command -v timeout >/dev/null 2>&1 || { echo "ticket-run: timeout binary not found" >&2; exit 2; }
@@ -167,7 +199,7 @@ fi
 STATE_TMP="$(mktemp -t ticket-run-state-XXXXXX)"
 DIFF_FILE=""
 MSG_FILE=""
-trap 'rm -f "$STATE_TMP" ${DIFF_FILE:+"$DIFF_FILE"} ${MSG_FILE:+"$MSG_FILE"} ${IMPL_STDOUT:+"$IMPL_STDOUT"} ${REVIEW_STDOUT:+"$REVIEW_STDOUT"}' EXIT
+trap 'rm -f "$STATE_TMP" ${DIFF_FILE:+"$DIFF_FILE"} ${MSG_FILE:+"$MSG_FILE"} ${IMPL_STDOUT:+"$IMPL_STDOUT"} ${REVIEW_STDOUT:+"$REVIEW_STDOUT"} ${HOT_JSON:+"$HOT_JSON"}' EXIT
 
 json_escape() {
   node -e 'const s=process.argv[1]||"";process.stdout.write(JSON.stringify(s))' "$1"
@@ -207,6 +239,12 @@ if [ "${#LIVE_SPECS[@]}" -gt 0 ]; then
 fi
 LIVE_JSON=""
 LIVE_CHECKED=0
+# Hot-path judgement (step 4): HAS_HOT_FLAG is "1" once the judgement has run, so the
+# top-level "hot" key appears on every write from that point on (including the terminal
+# writes of the hot_path / hot_judge_failed / merged paths). HOT_STATE carries the
+# {hot,matched,config} object; it stays empty (key absent) before the judgement runs.
+HAS_HOT_FLAG=""
+HOT_STATE=""
 # Overwritten by finish(); intermediate snapshots say the run is still in progress.
 TERMINAL_NOW="running"
 
@@ -214,7 +252,7 @@ write_state() { # terminal [extra_json_object]
   local terminal="$1" extra="${2:-}"
   local out_dir out_tmp cp_rc mv_rc
   node -e '
-    const [task,branch,base,repoRoot,stepsJson,terminal,extraJson,hasLive,liveJson,tokensJson] = process.argv.slice(1);
+    const [task,branch,base,repoRoot,stepsJson,terminal,extraJson,hasLive,liveJson,tokensJson,hasHot,hotJson] = process.argv.slice(1);
     const doc = {
       task, branch, base, repo_root: repoRoot,
       steps: JSON.parse(stepsJson),
@@ -222,9 +260,10 @@ write_state() { # terminal [extra_json_object]
       terminal,
     };
     if (hasLive) doc.live = JSON.parse(liveJson || "[]");
+    if (hasHot) doc.hot = JSON.parse(hotJson || "{}");
     if (extraJson) Object.assign(doc, JSON.parse(extraJson));
     process.stdout.write(JSON.stringify(doc, null, 2) + "\n");
-  ' "$FLEET_TASK" "$BRANCH" "$BASE" "$REPO_ROOT" "$STEPS_JSON" "$terminal" "$extra" "$HAS_LIVE_FLAG" "$LIVE_JSON" "$TOKENS_JSON" > "$STATE_TMP" \
+  ' "$FLEET_TASK" "$BRANCH" "$BASE" "$REPO_ROOT" "$STEPS_JSON" "$terminal" "$extra" "$HAS_LIVE_FLAG" "$LIVE_JSON" "$TOKENS_JSON" "${HAS_HOT_FLAG:-}" "${HOT_STATE:-}" > "$STATE_TMP" \
     || { echo "ticket-run: cannot write state" >&2; exit 1; }
   # Write a sibling temp, then mv onto --out so readers never see a partial file.
   out_dir="$(dirname "$OUT")"
@@ -414,10 +453,15 @@ dry_finish() {
 # (stdout stays reserved for the terminal-state JSON, so the caller can pipe it.)
 if [ "$DRY_RUN" -eq 1 ]; then
   {
-    echo "[dry-run] impl:    timeout $TIMEOUT_IMPL bash $HETERO_SCRIPT ${IMPL_RUNNER:+--runner $IMPL_RUNNER} ${IMPL_MODEL:+--model $IMPL_MODEL} --fleet-task $FLEET_TASK --branch $BRANCH --base $BASE --prompt-file $BRIEF --repo-root $REPO_ROOT --no-campaign${ALLOW_MERGED:+ --allow-merged}"
+    if [ "$FROM_BRANCH" -eq 1 ]; then
+      echo "[dry-run] impl:    skipped (--from-branch: branch already delivered)"
+    else
+      echo "[dry-run] impl:    timeout $TIMEOUT_IMPL bash $HETERO_SCRIPT ${IMPL_RUNNER:+--runner $IMPL_RUNNER} ${IMPL_MODEL:+--model $IMPL_MODEL} --fleet-task $FLEET_TASK --branch $BRANCH --base $BASE --prompt-file $BRIEF --repo-root $REPO_ROOT --no-campaign${ALLOW_MERGED:+ --allow-merged}"
+    fi
     echo "[dry-run] review:  timeout $TIMEOUT_REVIEW bash $REVIEW_SCRIPT ${REVIEW_RUNNER:+--runner $REVIEW_RUNNER} ${REVIEW_MODEL:+--model $REVIEW_MODEL} --diff-file <base...tip diff> --head-sha <40-hex tip sha>"
     echo "[dry-run] tests:   timeout $TIMEOUT_TESTS node $SUITES_SCRIPT --root $REPO_ROOT --base $BASE --fast --run   (cwd: $REPO_ROOT on $BRANCH)"
-    echo "[dry-run] merge:   git -C $REPO_ROOT checkout develop && git -C $REPO_ROOT pull --ff-only && git -C $REPO_ROOT merge --no-ff $BRANCH   (message via AUTOPILOT_MERGE_MESSAGE_FILE)"
+    echo "[dry-run] hot:     node $HOT_PATH_SCRIPT --repo-root $REPO_ROOT --base $BASE --head <tip>   (config $REPO_ROOT/.autopilot/hot-paths.json; hot=true refuses the merge, exit 5)"
+    echo "[dry-run] merge:   git -C $REPO_ROOT checkout develop && git -C $REPO_ROOT pull --ff-only && git -C $REPO_ROOT merge --no-ff $BRANCH   (message via AUTOPILOT_MERGE_MESSAGE_FILE; hot=false only)"
     if [ "$NO_PUSH" -eq 0 ]; then
       echo "[dry-run] push:    git -C $REPO_ROOT push origin develop"
     else
@@ -438,76 +482,84 @@ if ! git_t rev-parse --git-dir >/dev/null 2>&1; then
   exit 2
 fi
 
-# ---- step 1: implement ----
-IMPL_LOG="$(mktemp -t ticket-run-impl-XXXXXX.log)"
-IMPL_STARTED="$(now_iso)"
-impl_args=(--fleet-task "$FLEET_TASK" --branch "$BRANCH" --base "$BASE"
-           --prompt-file "$BRIEF" --repo-root "$REPO_ROOT" --no-campaign)
-[ -n "$IMPL_RUNNER" ] && impl_args+=(--runner "$IMPL_RUNNER")
-[ -n "$IMPL_MODEL" ] && impl_args+=(--model "$IMPL_MODEL")
-# A ticket that already has a merge commit must still be dispatchable for follow-up
-# fixes; without this the rail refuses with already_merged.
-[ "$ALLOW_MERGED" -eq 1 ] && impl_args+=(--allow-merged)
-IMPL_STDOUT="$(mktemp -t ticket-run-impl-XXXXXX.out)"
-# stdout is the result document; stderr is the log. Never parse stderr.
-timeout "$TIMEOUT_IMPL" bash "$HETERO_SCRIPT" "${impl_args[@]}" >"$IMPL_STDOUT" 2>"$IMPL_LOG"
-IMPL_RC=$?
-IMPL_ENDED="$(now_iso)"
-# The rail prints one result JSON object on stdout (possibly multi-line); take the LAST that parses.
-IMPL_JSON="$(node -e '
-  const fs = require("fs");
-  const lines = fs.readFileSync(process.argv[1], "utf8").split("\n");
-  // The object may be pretty-printed over several lines: grow each "{" line until it parses.
-  for (let i = lines.length - 1; i >= 0; i--) {
-    if (!lines[i].trim().startsWith("{")) continue;
-    for (let k = i; k < lines.length; k++) {
-      try { const j = JSON.parse(lines.slice(i, k + 1).join("\n")); if (j && typeof j === "object" && "status" in j) { process.stdout.write(JSON.stringify(j)); process.exit(0); } break; } catch {}
-    }
-  }
-  process.exit(1);
-' "$IMPL_STDOUT" 2>/dev/null)" || IMPL_JSON=""
-{ printf '\n--- stdout ---\n'; cat "$IMPL_STDOUT"; } >>"$IMPL_LOG" 2>/dev/null || true
-
-IMPL_STATUS="" ; TIP_VERIFY="" ; COMMIT="" ; WORKTREE=""
-if [ -n "$IMPL_JSON" ]; then
-  IMPL_STATUS="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(String(j.status??""))}catch{process.stdout.write("")}' "$IMPL_JSON")"
-  TIP_VERIFY="$(node -e 'try{const j=JSON.parse(process.argv[1]);const t=j.tip_verify;process.stdout.write(typeof t==="object"&&t?String(t.status??""):"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
-  COMMIT="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.commit==="string"?j.commit:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
-  WORKTREE="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.worktree==="string"?j.worktree:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
-  # Copy the rail's usage object verbatim into tokens.local: set_tokens_field maps a
-  # missing or non-object "usage" to null (never 0), so "usage":null on the rail side
-  # and an absent field both land as null here.
-  IMPL_USAGE="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(j.usage===undefined?"null":JSON.stringify(j.usage))}catch{process.stdout.write("null")}' "$IMPL_JSON")" || IMPL_USAGE="null"
-  set_tokens_field local "$IMPL_USAGE"
-fi
-
-# ok only when the semantic gate passes. rc=0 with a failed gate is impl_failed, never ok.
-# verify_timeout is the one non-"committed" status that still moves to review: the
-# rail already delivered a clean commit and only the verification ran out of time,
-# so the record says "verify_timeout" (neither ok nor impl_failed) and review reads
-# the tip itself. A real verify failure stays terminal.
-IMPL_PROCEEDS=0
-if [ "$IMPL_RC" -eq 0 ] && [ "$IMPL_STATUS" = "committed" ] && [ "$TIP_VERIFY" = "pass" ] && [ -n "$COMMIT" ]; then
-  IMPL_STEP_STATUS="ok"
-  IMPL_PROCEEDS=1
-elif [ "$IMPL_RC" -eq 0 ] && [ "$IMPL_STATUS" = "verify_timeout" ] && [ -n "$COMMIT" ]; then
-  IMPL_STEP_STATUS="verify_timeout"
-  IMPL_PROCEEDS=1
-elif [ "$IMPL_RC" -ne 0 ]; then
-  IMPL_STEP_STATUS="rc=$IMPL_RC"
+# ---- step 1: implement (or skip it: --from-branch) ----
+if [ "$FROM_BRANCH" -eq 1 ]; then
+  # Intake entry: the branch was already delivered by a local implementer (dispatch-hetero
+  # status committed). No impl dispatch, no impl record — the run starts at review. The
+  # branch tip is resolved in step 2 like any other run, so a branch that does not exist
+  # at repo-root still ends needs_fix with a recorded reason.
+  IMPL_STDOUT=""
 else
-  IMPL_STEP_STATUS="impl_failed"
-fi
-record_step "impl" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
+  IMPL_LOG="$(mktemp -t ticket-run-impl-XXXXXX.log)"
+  IMPL_STARTED="$(now_iso)"
+  impl_args=(--fleet-task "$FLEET_TASK" --branch "$BRANCH" --base "$BASE"
+             --prompt-file "$BRIEF" --repo-root "$REPO_ROOT" --no-campaign)
+  [ -n "$IMPL_RUNNER" ] && impl_args+=(--runner "$IMPL_RUNNER")
+  [ -n "$IMPL_MODEL" ] && impl_args+=(--model "$IMPL_MODEL")
+  # A ticket that already has a merge commit must still be dispatchable for follow-up
+  # fixes; without this the rail refuses with already_merged.
+  [ "$ALLOW_MERGED" -eq 1 ] && impl_args+=(--allow-merged)
+  IMPL_STDOUT="$(mktemp -t ticket-run-impl-XXXXXX.out)"
+  # stdout is the result document; stderr is the log. Never parse stderr.
+  timeout "$TIMEOUT_IMPL" bash "$HETERO_SCRIPT" "${impl_args[@]}" >"$IMPL_STDOUT" 2>"$IMPL_LOG"
+  IMPL_RC=$?
+  IMPL_ENDED="$(now_iso)"
+  # The rail prints one result JSON object on stdout (possibly multi-line); take the LAST that parses.
+  IMPL_JSON="$(node -e '
+    const fs = require("fs");
+    const lines = fs.readFileSync(process.argv[1], "utf8").split("\n");
+    // The object may be pretty-printed over several lines: grow each "{" line until it parses.
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (!lines[i].trim().startsWith("{")) continue;
+      for (let k = i; k < lines.length; k++) {
+        try { const j = JSON.parse(lines.slice(i, k + 1).join("\n")); if (j && typeof j === "object" && "status" in j) { process.stdout.write(JSON.stringify(j)); process.exit(0); } break; } catch {}
+      }
+    }
+    process.exit(1);
+  ' "$IMPL_STDOUT" 2>/dev/null)" || IMPL_JSON=""
+  { printf '\n--- stdout ---\n'; cat "$IMPL_STDOUT"; } >>"$IMPL_LOG" 2>/dev/null || true
 
-if [ "$IMPL_PROCEEDS" -ne 1 ]; then
-  record_step "review" "skipped" "" "" "$(now_iso)" "$(now_iso)"
-  record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"
-  record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
-  finish "impl_failed" 1 "$(node -e '
-    const [rc,status,tipVerify,commit,worktree] = process.argv.slice(1);
-    process.stdout.write(JSON.stringify({detail:{impl_rc:Number(rc),impl_status:status||null,tip_verify:tipVerify||null,commit:commit||null,worktree:worktree||null}}));
-  ' "$IMPL_RC" "$IMPL_STATUS" "$TIP_VERIFY" "$COMMIT" "$WORKTREE")"
+  IMPL_STATUS="" ; TIP_VERIFY="" ; COMMIT="" ; WORKTREE=""
+  if [ -n "$IMPL_JSON" ]; then
+    IMPL_STATUS="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(String(j.status??""))}catch{process.stdout.write("")}' "$IMPL_JSON")"
+    TIP_VERIFY="$(node -e 'try{const j=JSON.parse(process.argv[1]);const t=j.tip_verify;process.stdout.write(typeof t==="object"&&t?String(t.status??""):"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
+    COMMIT="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.commit==="string"?j.commit:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
+    WORKTREE="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.worktree==="string"?j.worktree:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
+    # Copy the rail's usage object verbatim into tokens.local: set_tokens_field maps a
+    # missing or non-object "usage" to null (never 0), so "usage":null on the rail side
+    # and an absent field both land as null here.
+    IMPL_USAGE="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(j.usage===undefined?"null":JSON.stringify(j.usage))}catch{process.stdout.write("null")}' "$IMPL_JSON")" || IMPL_USAGE="null"
+    set_tokens_field local "$IMPL_USAGE"
+  fi
+
+  # ok only when the semantic gate passes. rc=0 with a failed gate is impl_failed, never ok.
+  # verify_timeout is the one non-"committed" status that still moves to review: the
+  # rail already delivered a clean commit and only the verification ran out of time,
+  # so the record says "verify_timeout" (neither ok nor impl_failed) and review reads
+  # the tip itself. A real verify failure stays terminal.
+  IMPL_PROCEEDS=0
+  if [ "$IMPL_RC" -eq 0 ] && [ "$IMPL_STATUS" = "committed" ] && [ "$TIP_VERIFY" = "pass" ] && [ -n "$COMMIT" ]; then
+    IMPL_STEP_STATUS="ok"
+    IMPL_PROCEEDS=1
+  elif [ "$IMPL_RC" -eq 0 ] && [ "$IMPL_STATUS" = "verify_timeout" ] && [ -n "$COMMIT" ]; then
+    IMPL_STEP_STATUS="verify_timeout"
+    IMPL_PROCEEDS=1
+  elif [ "$IMPL_RC" -ne 0 ]; then
+    IMPL_STEP_STATUS="rc=$IMPL_RC"
+  else
+    IMPL_STEP_STATUS="impl_failed"
+  fi
+  record_step "impl" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
+
+  if [ "$IMPL_PROCEEDS" -ne 1 ]; then
+    record_step "review" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+    record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+    record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+    finish "impl_failed" 1 "$(node -e '
+      const [rc,status,tipVerify,commit,worktree] = process.argv.slice(1);
+      process.stdout.write(JSON.stringify({detail:{impl_rc:Number(rc),impl_status:status||null,tip_verify:tipVerify||null,commit:commit||null,worktree:worktree||null}}));
+    ' "$IMPL_RC" "$IMPL_STATUS" "$TIP_VERIFY" "$COMMIT" "$WORKTREE")"
+  fi
 fi
 
 # ---- step 2: review the branch tip ----
@@ -619,7 +671,60 @@ if [ "$TESTS_RC" -ne 0 ]; then
   ' "$TESTS_RC" "$TESTS_LOG")"
 fi
 
-# ---- step 4: merge ----
+# ---- step 4: hot-path judgement, then merge ----
+# The judgement runs BEFORE any merge git command: a hot branch is reviewed and gated
+# like any other, but the merge path is refused (exit 5, terminal hot_path) — it waits
+# for the next train batch. A judge failure is terminal too (fail closed: never merge on
+# an unreadable judgement, exit 3).
+HOT_LOG="$(mktemp -t ticket-run-hot-XXXXXX.log)"
+HOT_STARTED="$(now_iso)"
+HOT_JSON="$(mktemp -t ticket-run-hot-XXXXXX.json)"
+timeout "$TIMEOUT_GIT" node "$HOT_PATH_SCRIPT" --repo-root "$REPO_ROOT" --base "$BASE_SHA" --head "$HEAD_SHA" >"$HOT_JSON" 2>>"$HOT_LOG"
+HOT_RC=$?
+HOT_ENDED="$(now_iso)"
+if [ "$HOT_RC" -ne 0 ]; then
+  { printf '\n--- hot-path stdout ---\n'; cat "$HOT_JSON"; } >>"$HOT_LOG" 2>/dev/null || true
+  record_step "merge" "skipped" "" "$HOT_LOG" "$(now_iso)" "$(now_iso)"
+  finish "hot_judge_failed" 3 "$(node -e '
+    const [rc,log] = process.argv.slice(1);
+    process.stdout.write(JSON.stringify({detail:{hot_rc:Number(rc),hot_log:log,reason:"hot-path judgement failed; refusing to merge"}}));
+  ' "$HOT_RC" "$HOT_LOG")"
+fi
+HOT_VERDICT="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(j.hot===true?"1":"0")}catch{process.stdout.write("")}' "$HOT_JSON" 2>/dev/null)" || HOT_VERDICT=""
+HOT_MATCHED="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(Array.isArray(j.matched)?j.matched.join(","):"")}catch{process.stdout.write("")}' "$HOT_JSON" 2>/dev/null)" || HOT_MATCHED=""
+HOT_CONFIG="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(typeof j.config==="string"?j.config:"")}catch{process.stdout.write("")}' "$HOT_JSON" 2>/dev/null)" || HOT_CONFIG=""
+# An unparseable verdict JSON is a judge failure, not a silent "not hot".
+if [ "$HOT_VERDICT" != "0" ] && [ "$HOT_VERDICT" != "1" ]; then
+  { printf '\n--- hot-path stdout (unparseable) ---\n'; cat "$HOT_JSON"; } >>"$HOT_LOG" 2>/dev/null || true
+  record_step "merge" "skipped" "" "$HOT_LOG" "$(now_iso)" "$(now_iso)"
+  finish "hot_judge_failed" 3 "$(node -e '
+    const [log] = process.argv.slice(1);
+    process.stdout.write(JSON.stringify({detail:{hot_log:log,reason:"hot-path verdict unparseable; refusing to merge"}}));
+  ' "$HOT_LOG")"
+fi
+HOT_STATE="$(node -e '
+  const [hot,matched,config] = process.argv.slice(1);
+  process.stdout.write(JSON.stringify({hot:hot==="1",matched:matched?matched.split(","):[],config:config||null}));
+' "$HOT_VERDICT" "$HOT_MATCHED" "$HOT_CONFIG")" || HOT_STATE='{"hot":false,"matched":[],"config":null}'
+# The top-level "hot" key carries the judgement on EVERY terminal write from here on.
+# The judgement is NOT a step record: the step vocabulary stays impl/review/tests/merge
+# (the [intake] comment vocabulary is review|gate|merge|live|readback|handin), and the
+# hot log is attached to the merge record / hot_path detail instead.
+HAS_HOT_FLAG="1"
+
+if [ "$HOT_VERDICT" = "1" ]; then
+  # Hot branch: reviewed and gated, but never auto-merged. The lane owns the typed wait
+  # (train:<repo>) on the ticket; this run only refuses the merge and says why. The extra
+  # JSON must NOT carry a top-level "hot" key: Object.assign would overwrite the
+  # {hot,matched,config} object write_state already placed there.
+  record_step "merge" "skipped" "" "$HOT_LOG" "$(now_iso)" "$(now_iso)"
+  finish "hot_path" 5 "$(node -e '
+    const [head,matched,config,log] = process.argv.slice(1);
+    process.stdout.write(JSON.stringify({head:head,matched:matched?matched.split(","):[],config:config||null,
+      detail:{reason:"branch touches a hot path; waits for the next train batch (typed wait train:<repo> on the ticket)",hot_log:log}}));
+  ' "$HEAD_SHA" "$HOT_MATCHED" "$HOT_CONFIG" "$HOT_LOG")"
+fi
+
 MERGE_LOG="$(mktemp -t ticket-run-merge-XXXXXX.log)"
 MERGE_STARTED="$(now_iso)"
 MERGE_MODEL="${REVIEW_MODEL_ECHO:-${REVIEW_MODEL:-unknown}}"

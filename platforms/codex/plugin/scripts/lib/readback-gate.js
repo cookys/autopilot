@@ -197,6 +197,22 @@ function projectTask(taskJson) {
   return out;
 }
 
+// Classify only release references in the task's waiting_on and the done-when reading.
+// git is injected so this function has no process or filesystem side effects.
+function liveFacts(taskReading, doneWhen, git) {
+  let task = {};
+  try { task = JSON.parse(taskReading); } catch {}
+  const waiting = JSON.stringify(task.waiting_on || '');
+  const refs = [...new Set((waiting + '\n' + doneWhen).match(/release:autopilot@[0-9a-f]{7,40}\b/g) || [])];
+  const head = git(['rev-parse', 'HEAD']);
+  const releases = refs.map((ref) => {
+    const sha = ref.split('@')[1];
+    const result = git(['merge-base', '--is-ancestor', sha, 'HEAD']);
+    return { ref, status: result.rc === 0 ? 'LIVE' : result.rc === 1 ? 'NOT LIVE' : 'UNKNOWN' };
+  });
+  return { head: head.rc === 0 ? head.stdout.trim().slice(0, 12) : 'UNKNOWN', releases };
+}
+
 // ---- validateVerdict (§4: readback-verdict/1) -----------------------------------------------------
 
 const ACTIONS = new Set(['deliverable', 'send_back', 'keep_waiting']);
@@ -210,7 +226,11 @@ function isTypedWaiting(v) {
   return typeof v === 'string' && TYPED_WAIT_RE.test(v.trim());
 }
 
-function validateVerdict(obj) {
+function waitsOnLiveRelease(wait, facts) {
+  return typeof wait === 'string' && (facts.releases || []).some((r) => r.status === 'LIVE' && r.ref === wait.trim());
+}
+
+function validateVerdict(obj, facts = {}) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { ok: false, why: 'not_an_object' };
   if (obj.schema !== 'readback-verdict/1') return { ok: false, why: 'bad_schema' };
   if (typeof obj.task !== 'string' || !ID26_RE.test(obj.task)) return { ok: false, why: 'bad_task' };
@@ -248,6 +268,7 @@ function validateVerdict(obj) {
       // Any other action may carry a waiting_on only when it is typed.
       return { ok: false, why: 'bad_waiting_on' };
     }
+    if (waitsOnLiveRelease(rec.waiting_on, facts)) return { ok: false, why: 'waits_on_live_release' };
   }
   const s = obj.summary;
   if (!s || typeof s !== 'object') return { ok: false, why: 'bad_summary' };
@@ -257,6 +278,7 @@ function validateVerdict(obj) {
   if (!Array.isArray(s.named_waits)) return { ok: false, why: 'bad_summary_named_waits' };
   for (const w of s.named_waits) {
     if (!isTypedWaiting(w)) return { ok: false, why: 'bad_summary_named_wait' };
+    if (waitsOnLiveRelease(w, facts)) return { ok: false, why: 'waits_on_live_release' };
   }
   return { ok: true };
 }
@@ -268,4 +290,5 @@ module.exports = {
   checkFamily,
   projectTask,
   validateVerdict,
+  liveFacts,
 };

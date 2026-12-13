@@ -731,9 +731,12 @@ if [ "$FOREMAN_BACKEND" = kimi ]; then FIRST_STOP="$TURN_STOP"; FIRST_EXIT="$TUR
 if [ -n "$FIRST_STOP" ] && [ ! -s "$RUN_DIR/HANDOFF.md" ]; then
   _why="the Bash tool-call cap ($TOOL_CAP) was reached"; [ "$FIRST_STOP" = deadline ] && _why="the deadline (${TIMEOUT_SECS}s) expired"
   if [ "$FOREMAN_BACKEND" = grok ]; then
-    # An exhausted loop already left _turn at MAX_TURNS+1; only a break leaves it on the last turn run.
-    [ "$_turn" -le "$MAX_TURNS" ] && _turn=$((_turn+1)); _prompt="$RUN_DIR/turn-${_turn}-prompt.md"
-    { cat "$RUN_DIR/protocol.md" "$RUN_DIR/brief.md" "$RUN_DIR/plan.md"; printf '\n%s\n' "You were stopped because $_why. Return a foreman-decision/1 JSON decision for turn $_turn. Use handoff or a write action to write $RUN_DIR/HANDOFF.md, with what is done, not done, hands and next step. At most five actions."; [ -f "$RUN_DIR/turn-$((_turn-1))-result.json" ] && cat "$RUN_DIR/turn-$((_turn-1))-result.json"; } > "$_prompt"
+    # Number the handoff one past the last turn that wrote a prompt, and feed it the last turn that
+    # wrote a result: a deadline or turn-stop break can leave the current turn without either.
+    _last_prompt=0; while [ -f "$RUN_DIR/turn-$((_last_prompt+1))-prompt.md" ]; do _last_prompt=$((_last_prompt+1)); done
+    _last_result=0; _n=1; while [ "$_n" -le "$_last_prompt" ]; do [ -f "$RUN_DIR/turn-${_n}-result.json" ] && _last_result=$_n; _n=$((_n+1)); done
+    _turn=$((_last_prompt+1)); _prompt="$RUN_DIR/turn-${_turn}-prompt.md"
+    { cat "$RUN_DIR/protocol.md" "$RUN_DIR/brief.md" "$RUN_DIR/plan.md"; printf '\n%s\n' "You were stopped because $_why. Return a foreman-decision/1 JSON decision for turn $_turn. Use handoff or a write action to write $RUN_DIR/HANDOFF.md, with what is done, not done, hands and next step. At most five actions."; [ "$_last_result" -gt 0 ] && cat "$RUN_DIR/turn-${_last_result}-result.json"; } > "$_prompt"
     _handoff_stream="$RUN_DIR/foreman.stream.handoff.json"
     run_turn "$_handoff_stream" 5 "$HANDOFF_TIMEOUT" --resume "$SESSION_ID" --prompt-file "$_prompt" --cwd "$WT" --model "$MODEL" --reasoning-effort "$GROK_EFFORT" --no-alt-screen --output-format json
     if [ -z "$TURN_STOP" ] && [ "$TURN_EXIT" = 0 ]; then foreman_backend_decision "$_handoff_stream" "$_turn" 5 >/dev/null; fi

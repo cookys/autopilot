@@ -509,6 +509,8 @@ case "$mode" in
     if [ "$turn" -eq 1 ]; then emit foreman-decision/1 "$turn" "$RUNACT" finish "" ""
     else emit foreman-decision/1 "$turn" '[]' finish "" ""; fi ;;
   decision_bad)  emit foreman-decision/2 "$turn" '[]' finish "" "" ;;
+  stall2)        if [ "$turn" -eq 2 ]; then sleep 30; fi
+                 emit foreman-decision/1 "$turn" '[{"type":"run","id":"a1","argv":["rm","-rf","/tmp/x"]}]' continue "" "" ;;
   branchdel)     emit foreman-decision/1 "$turn" '[{"type":"run","id":"a1","argv":["git","branch","--list","-D","main"]}]' continue "" "" ;;
   offlist)       emit foreman-decision/1 "$turn" '[{"type":"run","id":"a1","argv":["rm","-rf","/tmp/x"]}]' continue "" "" ;;
   escalate)      emit foreman-decision/1 "$turn" '[{"type":"write","id":"e1","path":"ESCALATION.md","text":"which unit first?"}]' escalate "which unit first?" "" ;;
@@ -626,6 +628,13 @@ assert_contains "$(cat "$RD/turn-2-prompt.md")" "decision_rejected" "16/5: ... t
 assert_file_exists "$RD/turn-3-prompt.md" "16/5: the forced handoff turn is turn MAX+1"
 assert_file_absent "$RD/turn-4-prompt.md" "16/5: ... not MAX+2"
 assert_contains "$(cat "$RD/turn-3-prompt.md")" "foreman-turn-result/1" "16/5: the handoff prompt carries the last turn's result"
+# A deadline that stops turn 2 mid-run leaves no turn-2 result: the handoff is turn 3 and carries
+# turn 1's result, the last one written (grok g3).
+run_grok_foreman stall2 g5c --max-turns 3 --timeout 4
+assert_file_exists "$RD/turn-2-prompt.md" "16/5: turn 2 started"
+assert_file_absent "$RD/turn-2-result.json" "16/5: ... and was stopped before writing a result"
+assert_file_exists "$RD/turn-3-prompt.md" "16/5: the handoff after a mid-turn stop is turn 3"
+assert_contains "$(cat "$RD/turn-3-prompt.md")" "decision_rejected" "16/5: ... and carries turn 1's result"
 HW="$(field "$OUT" handoff_written)"
 case "$HW" in true|false) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) ;; *) fail "16/5: handoff_written is a boolean (got $HW)" ;; esac
 # The decision that writes HANDOFF.md is honoured: the rail never fabricates one, and a run that ends

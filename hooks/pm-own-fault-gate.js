@@ -25,7 +25,7 @@ function main(raw, env = process.env) {
     return null;
   }
   if (result.has_mechanism) return null;
-  return { decision: 'block', reason: '認錯後請補一張機制單、規則提交或計畫步驟。' + gateHint('建立機制單、提交規則或寫入計畫步驟', 'hooks/README.md') };
+  return { decision: 'block', reason: '認錯後請補一張機制單、規則提交或計畫步驟。可通過的做法（任一）：用 fleet MCP 的 dispatch 工具開機制單（例：dispatch to=<負責席> size=S parent=<原單> task="<要加的腳本、hook 或規則>"）；或 git commit 一份規則檔改動；或寫入 knowledge/plans/ 的計畫步驟。' + gateHint('建立機制單、提交規則或寫入計畫步驟', 'hooks/README.md') };
 }
 if (require.main === module) {
   try { const out = main(fs.readFileSync(0, 'utf8')); if (out) process.stdout.write(JSON.stringify(out) + '\n'); } catch { /* fail open */ }

@@ -31,7 +31,9 @@ test('default log and block for admission without mechanism', () => {
   assert.equal(gate.main(f.raw, f.env), null);
   const rows = fs.readFileSync(path.join(f.dir, 'state/pm-own-fault-gate.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
   assert.equal(rows.length, 1); assert.equal(rows[0].phrase, '我漏了'); assert.equal(rows[0].has_mechanism, false);
-  assert.equal(gate.main(f.raw, { ...f.env, AUTOPILOT_PM_OWN_FAULT_GATE: 'block' }).decision, 'block');
+  const blocked = gate.main(f.raw, { ...f.env, AUTOPILOT_PM_OWN_FAULT_GATE: 'block' });
+  assert.equal(blocked.decision, 'block');
+  assert.match(blocked.reason, /dispatch to=<負責席> size=S parent=<原單>/, 'block message names a passing command');
 });
 test('dispatch and commit of rules release the stop', () => {
   for (const tools of [[tool('mcp__fleet__dispatch')], [tool('Edit', {file_path:'CLAUDE.md'}), tool('Bash', {command:'git commit -m fix'})], [tool('Bash', {command:'echo fix > knowledge/foo.md'}), tool('Bash', {command:'git commit -m fix'})], [tool('Write', {file_path:'knowledge/plans/fix.md'})]]) {

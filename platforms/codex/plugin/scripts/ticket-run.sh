@@ -19,11 +19,13 @@
 #              delivered a clean commit and only the tip verification ran out of time,
 #              so the impl step is recorded "verify_timeout" (not ok, not impl_failed)
 #              and the run continues to review.
-#              The commit sha is taken from the JSON.
+#              The commit sha is taken from the JSON; a "usage" object on it is copied
+#              verbatim into tokens.local.
 #   2. review  dispatch-review.sh on the branch tip (--head-sha = git rev-parse of the
 #              branch at repo-root, 40 hex). Diff file = base...tip (three-dot). Verdict must be
 #              SHIP-AS-IS, else terminal needs_fix (review record path attached). No
-#              automatic re-dispatch.
+#              automatic re-dispatch. A "usage" object on the verdict JSON is copied
+#              verbatim into tokens.review.
 #   3. tests   git checkout <branch> in repo-root (output appended to the tests log;
 #              checkout failure → terminal red), then node scripts/affected-suites.js
 #              --base <base> --fast --run; non-zero exit → terminal red.
@@ -70,6 +72,7 @@
 #
 # OUT JSON: {"task": "<26-char>", "branch": "...", "base": "...", "repo_root": "...",
 #            "steps": [{"step","status","sha","log","started_at","ended_at"}, ...],
+#            "tokens": {"local": <usage object>|null, "review": <usage object>|null, "main": null},
 #            "live": [{"name","sha","status","reason"}, ...]   (only with --live),
 #            "terminal": "merged"|"live_not_met"|"impl_failed"|"needs_fix"|"red"|"push_failed"|"merge_failed"|"dry_run"}
 # EXIT: 0 = merged or dry_run; 1 = impl_failed / needs_fix / red / push_failed / merge_failed;
@@ -172,6 +175,25 @@ json_escape() {
 now_iso() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
 STEPS_JSON="[]"
+# Token usage snapshot, always carried in --out as the top-level "tokens" object:
+# {"local": <usage object>|null, "review": <usage object>|null, "main": null}.
+# local/review are copied verbatim from each rail's result-JSON "usage" field when
+# that field is an object; a missing or non-object "usage" stays null (never 0).
+# main is null here — the main line makes no model call in this run; a later batch
+# summary backfills it. Each parsed rail result updates this via set_tokens_field.
+TOKENS_JSON='{"main":null,"review":null,"local":null}'
+
+set_tokens_field() { # <field: local|review> <json-object|null>
+  TOKENS_JSON="$(node -e '
+    const [field, raw] = process.argv.slice(1);
+    let usage = null;
+    try { usage = JSON.parse(raw); } catch {}
+    if (usage === null || typeof usage !== "object" || Array.isArray(usage)) usage = null;
+    const doc = JSON.parse(process.argv[3]);
+    doc[field] = usage;
+    process.stdout.write(JSON.stringify(doc));
+  ' "$1" "${2:-null}" "$TOKENS_JSON")" || exit 1
+}
 # --live readback: LIVE_SPECS holds the "<name>=<sha>" args in order (set at parse
 # time). LIVE_ENABLED (1 when any --live was given) decides whether the top-level "live"
 # key appears at all; LIVE_JSON carries the computed [{name,sha,status,reason}] rows.
@@ -192,16 +214,17 @@ write_state() { # terminal [extra_json_object]
   local terminal="$1" extra="${2:-}"
   local out_dir out_tmp cp_rc mv_rc
   node -e '
-    const [task,branch,base,repoRoot,stepsJson,terminal,extraJson,hasLive,liveJson] = process.argv.slice(1);
+    const [task,branch,base,repoRoot,stepsJson,terminal,extraJson,hasLive,liveJson,tokensJson] = process.argv.slice(1);
     const doc = {
       task, branch, base, repo_root: repoRoot,
       steps: JSON.parse(stepsJson),
+      tokens: JSON.parse(tokensJson),
       terminal,
     };
     if (hasLive) doc.live = JSON.parse(liveJson || "[]");
     if (extraJson) Object.assign(doc, JSON.parse(extraJson));
     process.stdout.write(JSON.stringify(doc, null, 2) + "\n");
-  ' "$FLEET_TASK" "$BRANCH" "$BASE" "$REPO_ROOT" "$STEPS_JSON" "$terminal" "$extra" "$HAS_LIVE_FLAG" "$LIVE_JSON" > "$STATE_TMP" \
+  ' "$FLEET_TASK" "$BRANCH" "$BASE" "$REPO_ROOT" "$STEPS_JSON" "$terminal" "$extra" "$HAS_LIVE_FLAG" "$LIVE_JSON" "$TOKENS_JSON" > "$STATE_TMP" \
     || { echo "ticket-run: cannot write state" >&2; exit 1; }
   # Write a sibling temp, then mv onto --out so readers never see a partial file.
   out_dir="$(dirname "$OUT")"
@@ -451,6 +474,11 @@ if [ -n "$IMPL_JSON" ]; then
   TIP_VERIFY="$(node -e 'try{const j=JSON.parse(process.argv[1]);const t=j.tip_verify;process.stdout.write(typeof t==="object"&&t?String(t.status??""):"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
   COMMIT="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.commit==="string"?j.commit:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
   WORKTREE="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.worktree==="string"?j.worktree:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
+  # Copy the rail's usage object verbatim into tokens.local: set_tokens_field maps a
+  # missing or non-object "usage" to null (never 0), so "usage":null on the rail side
+  # and an absent field both land as null here.
+  IMPL_USAGE="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(j.usage===undefined?"null":JSON.stringify(j.usage))}catch{process.stdout.write("null")}' "$IMPL_JSON")" || IMPL_USAGE="null"
+  set_tokens_field local "$IMPL_USAGE"
 fi
 
 # ok only when the semantic gate passes. rc=0 with a failed gate is impl_failed, never ok.
@@ -539,6 +567,12 @@ REVIEW_JSON="$(node -e '
 { printf '\n--- stdout ---\n'; cat "$REVIEW_STDOUT"; } >>"$REVIEW_LOG" 2>/dev/null || true
 VERDICT="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(String(j.verdict??""))}catch{process.stdout.write("")}' "$REVIEW_JSON")"
 REVIEW_MODEL_ECHO="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.model==="string"?j.model:"")}catch{process.stdout.write("")}' "$REVIEW_JSON")"
+# Copy the review's usage object verbatim into tokens.review (same rule as local:
+# missing or non-object → null).
+if [ -n "$REVIEW_JSON" ]; then
+  REVIEW_USAGE="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(j.usage===undefined?"null":JSON.stringify(j.usage))}catch{process.stdout.write("null")}' "$REVIEW_JSON")" || REVIEW_USAGE="null"
+  set_tokens_field review "$REVIEW_USAGE"
+fi
 # ok only for SHIP-AS-IS. rc=0 with any other verdict is needs_fix, never ok.
 if [ "$REVIEW_RC" -eq 0 ] && [ "$VERDICT" = "SHIP-AS-IS" ]; then
   REVIEW_STEP_STATUS="ok"

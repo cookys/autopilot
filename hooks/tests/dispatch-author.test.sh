@@ -1218,7 +1218,7 @@ chmod +x "$STUB_LOCAL_AUTHOR"
 OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; AUTOPILOT_TEST_CN_GATE_OFF=1 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-test-token \
-  DISPATCH_QUIET=1 "$SCRIPT" --runner local --model mini --prompt-file "$PROMPT" --bin "$STUB_LOCAL_AUTHOR" --context-window off 2>&1)"
+  DISPATCH_QUIET=1 "$SCRIPT" --runner local --model qwen-local --prompt-file "$PROMPT" --bin "$STUB_LOCAL_AUTHOR" --context-window off 2>&1)"
 EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'dispatch-author diagnostic (local): %s\n' "$OUT" >&2
 assert_eq "0" "$EXIT" "author --runner local exits 0"
@@ -1234,7 +1234,7 @@ assert_contains "$(cat "$AU_LOCAL_LOG")" "ARGV:-p " "author local argv is the cc
 OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; AUTOPILOT_TEST_CN_GATE_OFF=1 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-test-token \
-  DISPATCH_QUIET=1 "$SCRIPT" --runner local --endpoint other --model mini --prompt-file "$PROMPT" --bin "$STUB_LOCAL_AUTHOR" --context-window off 2>&1)"
+  DISPATCH_QUIET=1 "$SCRIPT" --runner local --endpoint other --model qwen-local --prompt-file "$PROMPT" --bin "$STUB_LOCAL_AUTHOR" --context-window off 2>&1)"
 EXIT=$?
 assert_eq "2" "$EXIT" "author --runner local --endpoint other exits 2"
 assert_contains "$OUT" "precondition_failed" "author local endpoint conflict is a precondition failure"

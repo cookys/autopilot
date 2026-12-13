@@ -9991,6 +9991,11 @@ try {
 } catch { /* no envelope */ }
 try {
   const log = fs.readFileSync(process.argv[2], 'utf8').slice(-20000);
+  // The claude CLI's generate_session_title chrome line (`[claude-code:unrecognized_model] …`)
+  // can never reach this collection: it does not start with "API Error". The shared
+  // cause-reporting extractor (lib/upstream-error.sh, used by dispatch-author.sh) is NOT
+  // routed through here either — this is endpoint BUSY/UNREACHABLE classification over
+  // structured text, not a masked cause line (Fleet-Task 01M9QWHG73DD1H2GZ3TJCX2PV9).
   for (const line of log.split('\n')) if (/^API Error/.test(line)) out.push(line);
 } catch { /* no log */ }
 process.stdout.write(out.join('\n'));

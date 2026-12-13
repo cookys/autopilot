@@ -3,14 +3,8 @@
 ## Goal
 
 - End goal: 打造給機隊的好用快速的底層環境，讓 agent 高效率、省 token、省時間、有智慧的系統化持續推進需要的事項。
-- Current milestone（暫行，PM 裁定）：12-15 08:00Z 前五個槓桿上線並各有讀數。本席名下：
-  - 常駐補位 P1 01M9K9EM79（加 P10、S10）：有可開工列與容量卻連續十分鐘 0 路的席數 0。
-  - context 滿自動換 session 01M97DSFKP：因 context 滿而 0 路的席數 0。
-  - PM 強制通過 01M9REQBEP（加 P3）：PM 合法操作被拒且無可通過命令 0。
-  - 交件自動驗收 S8 01M9NKF97P：帶檢查命令的交件十分鐘內無處置 0。
-  - 合併自動排車與預先放行 C1、C2 01M9QQ0BJC，Q2 01M9QPJQM1：符合條件卻未自動排車的提交 0。
-  - 槓桿單上線前，其他單只用剩餘本機路數，不佔主線回合與合併佇列。
-- 原 milestone（暫停至 12-15）：一張 S 級單從派出到合併、上線讀回，中間不靠模型記得叫流程、不靠人催。判準：(a) 走 ticket-run／land-branch 的單，主線從審查 SHIP 到收尾完成的呼叫數與 token 中位數低於基準（本席 12-09～12-11 共 71 段：14 次、465 萬含快取讀取，量法見單 01M9JRP5TH85W6NATP2DBSAT2N）；(b) 每週已合併的單讀回自動結掉 ≥80%，repo-residue-sweep 的 needs_human 為 0。
+- Current milestone: 一張 S 級單從派出到合併、上線讀回，中間不靠模型記得叫流程、不靠人催。判準：(a) 走 ticket-run／land-branch 的單，主線從審查 SHIP 到收尾完成的呼叫數與 token 中位數低於基準（本席 12-09～12-11 共 71 段：14 次、465 萬含快取讀取，量法見單 01M9JRP5TH85W6NATP2DBSAT2N）；(b) 每週已合併的單讀回自動結掉 ≥80%，repo-residue-sweep 的 needs_human 為 0。
+- 槓桿優先（PM 裁定）：UTC 12-15 08:00 前五個槓桿優先，清單與期限見 PM repo projects/convergence/levers.tsv；槓桿單未上線前，其他單只用剩餘本機路數，不與槓桿搶同一班核心車與同一審查席。例外照常合併：直接擋住槓桿上車的修正、P11、控制主機 courier 寫入量修正、不進 live binary 的免車合併。UTC 12-15 08:00 後本段失效，回原 milestone。
 - Not goals now: 重排 P2–P5、白名單匯出與 public repo、角色套件往後排（不動派工與收尾路徑，理由見同單）；升 3.1、hosted CI 不做。
 - Source: 操作員在 PM 席親口說（ask a-1d6fdadb），PM 核於單 01M9JRP5TH85W6NATP2DBSAT2N（2026-12-11）。
 
@@ -20,7 +14,7 @@ This repo is yours, and you maintain it long-term. Fix what is broken, stale, du
 
 ## Within your grant, stop only at acceptance
 
-Work stops only at acceptance (global "Done = used"; when to stop midway: global "Decide reversible"). Acceptance also requires the change to be merged, live pinned to that SHA, and evidence of real use. For a gate-type change, perform one reverse probe on live: deliberately violate the gate and confirm it blocks the violation.
+Stop only at acceptance (global "Done = used"): merged, live pinned to that SHA, evidence of real use. A gate-type change also needs one reverse probe on live (violate it, confirm it blocks).
 
 ## How we work
 - 工作狀態只記在 fleet task：開工、卡住、改期、交件都寫回單上。
@@ -74,11 +68,11 @@ Bump with `scripts/sync-version.js` only. 3.0.0 final is the operator's "3.0.0.0
 
 ## Process rules
 
-- 設計或改良任何閘門、檢查、hook、審查輪、流程規定之前，先讀並回答 pm repo `knowledge/harness-structure-earns-its-place.md` 第 3 節的九條；審查到「新增一道檢查」的改動，要求作者附第 1、5、6 條的答案。
-- Mission graphs: [detail](docs/dev/_archive/entry-docs/claude-md-detail.md#mission-graphs).
+- 閘門、檢查、hook、審查輪、流程規定：先答 pm repo `knowledge/harness-structure-earns-its-place.md` 第 3 節九條；審查新增檢查時要作者附第 1、5、6 條答案。
+- Mission graphs: node `verification_commands` stay fast and fixed, never `bash hooks/tests/run.sh`; the whole suite runs once, alone, before a campaign merges into `develop`; red means no merge. Editing a sealed graph breaks its pinned digest.
 - Pre-merge: `affected-suites.js --base develop --fast --run` (5 min cap; over it exits 5, split); if `develop` moved, a clean `git merge-tree` skips the rerun. Full run: `scripts/post-merge-suite.sh` in the background after the merge; revert your own merge on a NEW red. A slow gate opens a fleet task itself: cut the tests it names that round.
 - The merge gate runs `check-phase-review-receipt.js` against the branch tip being merged, never the last reviewed head; any product-code delta after the reviewed head needs its own review, and at the generation cap only a PM ruling plus a post-head ledger passes ([`skills/dev-flow/references/hetero-loops.md`](skills/dev-flow/references/hetero-loops.md)).
-- No hosted CI (operator): suites and the merge gate run locally; never add a hosted workflow.
+- No hosted CI (operator); suites and the merge gate run locally.
 - Never read, print or copy credentials, and give dispatch children a throwaway config dir seeded with only `.credentials.json`, never the real `~/.claude` ([`references/hetero-dispatch.md`](references/hetero-dispatch.md)); destructive ops follow the global Red lines tiers.
 - A SHIP-AS-IS reviewed branch merges to `develop` once suites are green, never batched; `check-unmerged-ship.js` flags it after 1 h.
 - CN gate follows the endpoint operator: restricted cloud needs a clean brief in a fresh non-repo sandbox; private-repo work is refused, and local names must resolve locally.
@@ -89,5 +83,8 @@ Bump with `scripts/sync-version.js` only. 3.0.0 final is the operator's "3.0.0.0
 - Don't hardcode dispatch model/mode in skills; use `scripts/resolve-dispatch.sh`.
 - Don't write "manually check for TODO/FIXME" in docs; call `scripts/completeness-scan.sh`.
 - Don't list forbidden phrases inline in review logic; call `scripts/check-redispatch-prompt.sh`.
+- Don't introduce new severity vocabulary — use the unified 4-tier above.
 - Don't add trust machinery (hash chains, ledgers, attestation) — verify by independent re-derivation ([ADR-0001](docs/dev/adr/0001-verification-over-attestation.md)).
-- More don'ts (severity vocabulary, reviewer canon, inventory rows, portability claims): [detail](docs/dev/_archive/entry-docs/claude-md-detail.md#more-donts).
+- Don't add a second canonical statement of "what the reviewer reads" — code-review.md Invocation § is canonical; reviewer.md Workflow §1 references it.
+- Don't put release notes in a Scripts-inventory row; `CHANGELOG.md` owns history (`scripts/CLAUDE.md`).
+- Don't claim cross-platform env vars or CLI subcommands unverified ([`references/multi-agent-portability.md`](references/multi-agent-portability.md) § "Corrected — previously mislabelled").

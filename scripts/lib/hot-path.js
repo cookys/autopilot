@@ -163,11 +163,22 @@ function listChangedFiles(root, base, head, timeoutMs) {
 function loadConfigAtRef(root, ref, timeoutMs) {
   const configPath = path.join(root, CONFIG_REL);
   let raw;
+  // Existence by exit code, not by git's (locale- and worktree-dependent) stderr wording:
+  // the ref must resolve; a config absent from that tree is "no hot paths", like ENOENT.
+  try {
+    git(root, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], timeoutMs);
+  } catch (e) {
+    return { globs: [], configPath, error: 'config unreadable from ref: base ref does not resolve: ' + ref };
+  }
+  try {
+    git(root, ['cat-file', '-e', `${ref}:${CONFIG_REL}`], timeoutMs);
+  } catch (e) {
+    return { globs: [], configPath: null, error: null };
+  }
   try {
     raw = git(root, ['show', `${ref}:${CONFIG_REL}`], timeoutMs);
   } catch (e) {
     const msg = String(e.stderr || e.message || '');
-    if (/does not exist in /.test(msg)) return { globs: [], configPath: null, error: null };
     return { globs: [], configPath, error: 'config unreadable from ref: ' + msg.trim().slice(0, 200) };
   }
   return parseConfig(raw, configPath);

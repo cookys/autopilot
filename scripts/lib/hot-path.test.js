@@ -313,3 +313,17 @@ test('CLI: a rename out of a hot path and a non-ASCII hot file are both hot', ()
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('CLI: base lacks the config while the worktree has a copy -> no hot paths, not a judge failure', () => {
+  const { dir, base, head } = tmpRepo();
+  writeConfig(dir, JSON.stringify({ globs: ['hub/**'] }));  // untracked worktree copy only
+  const r = runCli(dir, base, head);
+  assert.equal(r.rc, 0, 'absent-at-base config is not an error');
+  assert.equal(r.json.hot, false);
+});
+
+test('CLI: an unresolvable base ref is a judge failure (exit 3)', () => {
+  const { dir, head } = tmpRepo();
+  const r = runCli(dir, 'no-such-ref-xyz', head);
+  assert.equal(r.rc, 3);
+});

@@ -704,10 +704,12 @@ if [ "$HOT_VERDICT" != "0" ] && [ "$HOT_VERDICT" != "1" ]; then
     process.stdout.write(JSON.stringify({detail:{hot_log:log,reason:"hot-path verdict unparseable; refusing to merge"}}));
   ' "$HOT_LOG")"
 fi
+# Built from the verdict file itself: matched paths keep their own text (a comma in a path
+# is not a separator), and a failed rebuild still carries the verdict, never a silent false.
 HOT_STATE="$(node -e '
-  const [hot,matched,config] = process.argv.slice(1);
-  process.stdout.write(JSON.stringify({hot:hot==="1",matched:matched?matched.split(","):[],config:config||null}));
-' "$HOT_VERDICT" "$HOT_MATCHED" "$HOT_CONFIG")" || HOT_STATE='{"hot":false,"matched":[],"config":null}'
+  const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));
+  process.stdout.write(JSON.stringify({hot:j.hot===true,matched:Array.isArray(j.matched)?j.matched:[],config:typeof j.config==="string"?j.config:null}));
+' "$HOT_JSON")" || HOT_STATE="{\"hot\":$([ "$HOT_VERDICT" = "1" ] && echo true || echo false),\"matched\":[],\"config\":null}"
 # The top-level "hot" key carries the judgement on EVERY terminal write from here on.
 # The judgement is NOT a step record: the step vocabulary stays impl/review/tests/merge
 # (the [intake] comment vocabulary is review|gate|merge|live|readback|handin), and the
@@ -721,10 +723,11 @@ if [ "$HOT_VERDICT" = "1" ]; then
   # {hot,matched,config} object write_state already placed there.
   record_step "merge" "skipped" "" "$HOT_LOG" "$(now_iso)" "$(now_iso)"
   finish "hot_path" 5 "$(node -e '
-    const [head,matched,config,log] = process.argv.slice(1);
-    process.stdout.write(JSON.stringify({head:head,matched:matched?matched.split(","):[],config:config||null,
+    const [head,state,log] = process.argv.slice(1);
+    const s = JSON.parse(state);
+    process.stdout.write(JSON.stringify({head:head,matched:s.matched,config:s.config,
       detail:{reason:"branch touches a hot path; waits for the next train batch (typed wait train:<repo> on the ticket)",hot_log:log}}));
-  ' "$HEAD_SHA" "$HOT_MATCHED" "$HOT_CONFIG" "$HOT_LOG")"
+  ' "$HEAD_SHA" "$HOT_STATE" "$HOT_LOG")"
 fi
 
 MERGE_LOG="$(mktemp -t ticket-run-merge-XXXXXX.log)"

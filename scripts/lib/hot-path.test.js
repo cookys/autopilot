@@ -338,3 +338,16 @@ test('loadConfigAtRef: a git failure while listing the config is an error, not "
   const r = loadConfigAtRef(dir, base, 1);  // 1 ms: git cannot finish, the call throws
   assert.ok(r.error, 'timeout must surface as an error');
 });
+
+test('loadConfigAtRef: git failing on the tree lookup (ref resolves) is an error, not "no hot paths"', () => {
+  const { dir, base } = tmpRepo();
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'fakegit-'));
+  const real = require('child_process').execFileSync('sh', ['-c', 'command -v git']).toString().trim();
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\nfor a in "$@"; do case "$a" in ls-tree|cat-file) echo "fatal: simulated" >&2; exit 128;; esac; done\nexec ${real} "$@"\n`, { mode: 0o755 });
+  const old = process.env.PATH;
+  process.env.PATH = bin + path.delimiter + old;
+  try {
+    const r = loadConfigAtRef(dir, base, 30000);
+    assert.ok(r.error, 'a failed tree lookup must fail closed');
+  } finally { process.env.PATH = old; fs.rmSync(bin, { recursive: true, force: true }); }
+});

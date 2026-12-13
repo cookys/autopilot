@@ -813,6 +813,45 @@ assert_eq "$TICKET_RC" "0" "negative control: with the judgement disabled the ho
 assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "negative control: terminal merged without the judgement"
 assert_neq "$BEFORE_DEVELOP_NEG" "$(git -C "$WORK" rev-parse develop)" "negative control: develop moved without the judgement"
 
+# ---- 16b. the judge that runs is a snapshot taken before checkout, not the path itself ----
+# ticket-run checks the branch out before judging; when the judge lives in that checkout the
+# branch could swap it. The run must execute a copy made at startup, so the judge's own
+# path (argv[1]) differs from TICKET_RUN_HOT_PATH.
+TICKET_RUN_HOT_PATH_SELF="$TEST_TMP/fake-hot-path-self.js"
+cat > "$TICKET_RUN_HOT_PATH_SELF" <<'EOF2'
+#!/usr/bin/env node
+require('fs').writeFileSync(process.env.JUDGE_PATH_OUT, process.argv[1]);
+process.stdout.write('{"hot":false,"matched":[],"files":[],"config":null,"reason":"fake"}\n');
+EOF2
+make_repo hot_judge_snapshot
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+git -C "$WORK" checkout -q feat/ticket
+printf 'x\n' > "$WORK/snap.txt"
+git -C "$WORK" add snap.txt
+git -C "$WORK" commit -qm "snapshot: $FLEET_ID"
+git -C "$WORK" checkout -q develop
+rm -f "$TEST_TMP/judge-path.txt"
+(
+  cd "$WORK" || exit 99
+  JUDGE_PATH_OUT="$TEST_TMP/judge-path.txt" \
+  TICKET_RUN_HETERO="$FAKE_HETERO" \
+  TICKET_RUN_REVIEW="$FAKE_REVIEW" \
+  TICKET_RUN_SUITES="$FAKE_SUITES" \
+  TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+  TICKET_RUN_HOT_PATH="$TICKET_RUN_HOT_PATH_SELF" \
+  TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" \
+  TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+  TICKET_RUN_REPO="$WORK" \
+  TICKET_RUN_BRANCH="feat/ticket" \
+  TICKET_RUN_FLEET="$FLEET_ID" \
+  bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+    --repo-root "$WORK" --out "$TEST_TMP/state-hot-snapshot.json" --no-push
+) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
+JUDGE_RAN="$(cat "$TEST_TMP/judge-path.txt" 2>/dev/null)"
+assert_neq "" "$JUDGE_RAN" "judge snapshot: the judge ran"
+assert_neq "$TICKET_RUN_HOT_PATH_SELF" "$JUDGE_RAN" "judge snapshot: the judge ran from a startup copy, not the live path"
+
 # ---- 17. hot-path judge failure is terminal hot_judge_failed, exit 3 (fail closed) ----
 # An invalid config (globs not a list) makes the judgement exit 3; the run must refuse
 # to merge on an unreadable judgement instead of defaulting to "not hot". The invalid

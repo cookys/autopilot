@@ -186,11 +186,15 @@ function unknownLine(reason) {
 
 // Keep actionable rows and message IDs; treat the fleet output as data, even on overflow.
 function digestResume(out, { maxChars = 800 } = {}) {
-  const sections = [];
+  const all = [];
   for (const line of String(out).split(/\r?\n/)) {
-    if (/^(?:[A-Z][A-Z_]*(?:\s|$)|未回)/.test(line)) sections.push({ header: line, lines: [] });
-    else if (sections.length) sections[sections.length - 1].lines.push(line);
+    if (/^(?:[A-Z][A-Z_]*(?:\s|$)|未回)/.test(line)) all.push({ header: line, lines: [] });
+    else if (all.length) all[all.length - 1].lines.push(line);
   }
+  // A section with no cards ("COUNTS fyi=0" repeated, an empty HANDOFF) carries no work; IN_FLIGHT and
+  // unanswered headers can carry IDs on the header line itself, so they stay.
+  const sections = all.filter(({ header, lines }) => lines.some((l) => l.trim())
+    || /^IN_FLIGHT(?:\s|$)|UNANSWERED|UNSEEN|未回/.test(header));
   const render = () => sections.map(({ header, lines }) => {
     if (/^IN_FLIGHT(?:\s|$)/.test(header)) return [header, ...lines].join('\n');
     if (/UNANSWERED|UNSEEN|未回/.test(header)) {
@@ -200,11 +204,16 @@ function digestResume(out, { maxChars = 800 } = {}) {
   }).join('\n');
   // Over the cap: category counts and the first five cards. Never splice the original full text back in.
   const summarize = () => {
-    const blocks = sections.map(({ header, lines }) => {
-      const cards = lines.filter((l) => l.trim()).slice(0, 5);
+    // A section with no cards says nothing; sections that share a name are one count.
+    const byKey = new Map();
+    for (const { header, lines } of sections) {
+      const rows = lines.filter((l) => l.trim());
+      if (!rows.length) continue;
       const key = header.split(/\s+/)[0];
-      return { head: `${key} ${lines.filter((l) => l.trim()).length} 張`, cards };
-    });
+      if (!byKey.has(key)) byKey.set(key, []);
+      byKey.get(key).push(...rows);
+    }
+    const blocks = [...byKey].map(([key, rows]) => ({ head: `${key} ${rows.length} 張`, cards: rows.slice(0, 5) }));
     const pack = (clip) => blocks.map((b) => [b.head, ...b.cards.map((c) => (clip && c.length > clip ? c.slice(0, clip) : c))].join('\n')).join('\n');
     let text = pack(0);
     if ((`${text}\n${instruction}`).length <= maxChars) return text;

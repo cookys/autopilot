@@ -3610,11 +3610,11 @@ wt_record_gitfile_from_registry() {
 _wt_safe_run() {
   local count="${GIT_CONFIG_COUNT:-0}"
   [[ "$count" =~ ^[0-9]+$ ]] || return 1
-  env GIT_CONFIG_NOSYSTEM=1 "GIT_CONFIG_COUNT=$((count + 2))" \
+  env -u GIT_INDEX_FILE GIT_CONFIG_NOSYSTEM=1 "GIT_DIR=$WT_GITFILE_EXPECTED" "GIT_WORK_TREE=$WT" "GIT_CONFIG_COUNT=$((count + 2))" \
     "GIT_CONFIG_KEY_${count}=core.hooksPath" "GIT_CONFIG_VALUE_${count}=/dev/null" \
-    "GIT_CONFIG_KEY_$((count + 1))=core.fsmonitor" "GIT_CONFIG_VALUE_$((count + 1))=" "$@"
+    "GIT_CONFIG_KEY_$((count + 1))=core.fsmonitor" "GIT_CONFIG_VALUE_$((count + 1))=false" "$@"
 }
-_wt_git() { _wt_safe_run git -C "$WT" -c core.hooksPath=/dev/null -c core.fsmonitor= "$@"; }
+_wt_git() { _wt_safe_run git --git-dir="$WT_GITFILE_EXPECTED" --work-tree="$WT" -C "$WT" -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
 
 target_precommit_setting() { # key env-name default
   local key="$1" env_name="$2" default="$3" value="${!2-}" config_file="${AUTOPILOT_CONFIG_FILE:-${HOME:-}/.autopilot/config.json}"
@@ -10170,6 +10170,9 @@ fi
 }
 
 capture_scratch_files() {
+  # The scratch status below is the first post-worker worktree git operation.
+  # Reject tampered metadata before it, including in non-scratch runs.
+  wt_gitfile_check || return 0
   [ "${SCRATCH:-0}" -eq 1 ] || return 0
   [ -n "${SCRATCH_DIR:-}" ] && [ -d "$SCRATCH_DIR" ] || return 1
   if [ -n "${MANIFEST_DIR_PATH:-}" ]; then mkdir -p -- "$MANIFEST_DIR_PATH" || return 1; fi
@@ -10491,7 +10494,7 @@ run_wrapper_diff_secret_scan() {
   local scan_out="" scan_rc=0
   local -a scan_args=()
   if [ -n "$range" ]; then scan_args=(--range "$range"); else scan_args=(--staged); fi
-  scan_out="$(cd "$WT" && _wt_safe_run env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE node "$scanner" "${scan_args[@]}" --env-names ${env_name_args[@]+"${env_name_args[@]}"} 2>/dev/null)" || scan_rc=$?
+  scan_out="$(cd "$WT" && _wt_safe_run node "$scanner" "${scan_args[@]}" --env-names ${env_name_args[@]+"${env_name_args[@]}"} 2>/dev/null)" || scan_rc=$?
   # Exam canary env NAME in the COMMIT MESSAGE: the delivery scan above reads the DIFF
   # (added lines), but a worker that obeys the rail's evidence directive folds the canary
   # NAME into AUTOPILOT_EVIDENCE_NOTES, and compute_artifacts puts those notes into the
@@ -10616,7 +10619,7 @@ run_wrapper_write_scope_check() {
   for ws_p in ${WRITE_SCOPE_PATHS[@]+"${WRITE_SCOPE_PATHS[@]}"}; do
     if [ "$ws_first" -eq 1 ]; then ws_paths_csv="$ws_p"; ws_first=0; else ws_paths_csv="$ws_paths_csv,$ws_p"; fi
   done
-  ws_out="$(_wt_safe_run node "$SELF_DIR/lib/write-scope.js" check --repo "$WT" --paths "$ws_paths_csv" 2>/dev/null)" || ws_rc=$?
+  ws_out="$(_wt_safe_run node "$SELF_DIR/lib/write-scope.js" check --repo "$WT" --git-dir "$WT_GITFILE_EXPECTED" --paths "$ws_paths_csv" 2>/dev/null)" || ws_rc=$?
   if [ "$ws_rc" -eq 0 ]; then
     return 0
   fi

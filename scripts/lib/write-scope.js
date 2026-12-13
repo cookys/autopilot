@@ -52,8 +52,9 @@ function gitEnv() {
   return env;
 }
 
-function stagedPaths(repoDir) {
-  const r = spawnSync('git', ['-C', repoDir, 'diff', '--cached', '--name-only', '-z', '--no-renames'], {
+function stagedPaths(repoDir, gitDir = null) {
+  const pinned = gitDir ? [`--git-dir=${gitDir}`, `--work-tree=${repoDir}`, '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'] : [];
+  const r = spawnSync('git', [...pinned, '-C', repoDir, 'diff', '--cached', '--name-only', '-z', '--no-renames'], {
     encoding: 'buffer',
     env: gitEnv(),
     timeout: 30000,
@@ -88,15 +89,17 @@ function parseArgs(argv, { needRepo }) {
   let repo = null;
   let brief = null;
   let pathsCsv = null;
+  let gitDir = null;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--repo' && i + 1 < argv.length) { repo = argv[++i]; }
     else if (argv[i] === '--brief' && i + 1 < argv.length) { brief = argv[++i]; }
     else if (argv[i] === '--paths' && i + 1 < argv.length) { pathsCsv = argv[++i]; }
+    else if (argv[i] === '--git-dir' && i + 1 < argv.length) { gitDir = argv[++i]; }
     else { usageExit(); }
   }
   if (needRepo && !repo) usageExit();
   if ((brief != null) === (pathsCsv != null)) usageExit(); // exactly one source
-  return { repo, brief, pathsCsv };
+  return { repo, brief, pathsCsv, gitDir };
 }
 
 // check's scope source: a brief file parsed with parseScopeFromBrief, or a raw comma list
@@ -108,12 +111,12 @@ function scopeFromCheck({ brief, pathsCsv }) {
 }
 
 function check() {
-  const { repo, brief, pathsCsv } = parseArgs(process.argv.slice(3), { needRepo: true });
+  const { repo, brief, pathsCsv, gitDir } = parseArgs(process.argv.slice(3), { needRepo: true });
   let scope;
   let paths;
   try {
     scope = scopeFromCheck({ brief, pathsCsv });
-    paths = stagedPaths(repo);
+    paths = stagedPaths(repo, gitDir);
   } catch (err) {
     process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
     process.exit(2);

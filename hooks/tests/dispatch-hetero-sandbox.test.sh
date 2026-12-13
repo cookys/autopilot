@@ -621,7 +621,7 @@ run_case off 0 --worktree-parent "$WTPARENT"
 eq "no" "$([ -e "$PWN_FILE" ] && echo yes || echo no)" "gitfile(off): the rail ran no git against the repointed worktree (file written outside: $([ -e "$PWN_FILE" ] && echo YES || echo no))"
 eq '"boundary_rejected"' "$(status_of)" "gitfile(off): the round is not committed, status boundary_rejected (rc=$RC)"
 case "$(printf '%s' "$OUT" | result_json | jfield error)" in
-  *worktree_gitfile_tampered*) eq 0 0 "gitfile(off): the result JSON error names worktree_gitfile_tampered" ;;
+  *gitfile_repointed*) eq 0 0 "gitfile(off): the result JSON error names gitfile_repointed" ;;
   *) fail "gitfile(off): error text: $(printf '%s' "$OUT" | result_json | jfield error)" ;;
 esac
 unset STUB_GITFILE_ATTACK STUB_PWN_HOOK

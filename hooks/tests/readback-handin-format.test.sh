@@ -139,6 +139,13 @@ OMIT_ITEMS="$TEST_TMP/omit-items.json"
 EMPTY_ITEMS="$TEST_TMP/empty-items.json"
 NULL_ITEMS="$TEST_TMP/null-items.json"
 OBJ_ITEMS="$TEST_TMP/obj-items.json"
+SPLIT_ITEMS="$TEST_TMP/split-items.json"
+cat > "$SPLIT_ITEMS" <<'EOF'
+{"verdict":{"criteria":[{"n":1,"items":[
+  {"n":1,"text":"rail ships","reading":"rc 0","verdict":"met","evidence":""},
+  {"n":2,"text":"suites green","reading":"rc 0","verdict":"met","evidence":""}]},
+  {"n":2,"items":[]}]}}
+EOF
 cat > "$OMIT_ITEMS" <<'EOF'
 {"verdict":{"criteria":[{"n":1,"items":[
   {"n":1,"text":"rail ships","reading":"rc 0","verdict":"met","evidence":""}]},
@@ -227,7 +234,7 @@ if (out.all_met !== true || out.handin_text === null) { console.error("mutant di
   fi
 done
 # green in the same run: the pristine module over the same fixtures.
-for F in "$OMIT_ITEMS" "$EMPTY_ITEMS" "$NULL_ITEMS" "$OBJ_ITEMS"; do
+for F in "$OMIT_ITEMS" "$EMPTY_ITEMS" "$NULL_ITEMS" "$OBJ_ITEMS" "$SPLIT_ITEMS"; do
   OUT_N2_RESTORE="$(run_case "$LIB_SRC" "$F" verdict)"
   node -e '
 const out = JSON.parse(process.argv[1]);

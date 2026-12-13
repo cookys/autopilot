@@ -422,11 +422,9 @@ function countRawItems(criteria) {
 // left as the rows that did parse so a caller can read the gap.
 function incompleteCriteria(criteria, items) {
   if (!Array.isArray(criteria)) return true;
-  if (
-    criteria.some(
-      (c) => !c || typeof c !== 'object' || (c.items !== undefined && !Array.isArray(c.items)),
-    )
-  ) {
+  // Every criterion carries its own non-empty items list: a total count can hide one
+  // criterion with two rows next to another with none.
+  if (criteria.some((c) => !c || typeof c !== 'object' || !Array.isArray(c.items) || c.items.length === 0)) {
     return true;
   }
   return items.length < criteria.length;

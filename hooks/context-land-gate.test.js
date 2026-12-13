@@ -389,6 +389,8 @@ test('auto restart: repeated failures are bounded and diagnosed', () => {
       fs.utimesSync(fail, old, old);
       stop(t.sb, 's1', t.env);
     }
+    const old = (Date.now() - 31 * 60 * 1000) / 1000;
+    fs.utimesSync(fail, old, old);
     stop(t.sb, 's1', t.env);
     const log = fs.readFileSync(path.join(t.sb.stateDir, 'auto-restart.log'), 'utf8');
     assert.strictEqual(t.argv().length, 3);
@@ -460,6 +462,40 @@ function deferSandbox({ maxS = 600, idleS = 120, promptAgeMs = 0 } = {}) {
   const stopAt = (sid, extraEnv, payload) => stop(sb, sid, { ...env, ...extraEnv }, payload);
   return { sb, env, state, read, argv, stopAt, seat };
 }
+
+test('deferred clear logs disabled when auto restart is turned off', () => {
+  const t = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
+  try {
+    const sid = 'defer-disabled';
+    t.state(sid, { clearDefer: { since: Date.now() - 5000, tier: 't2' } });
+    const stateFile = path.join(t.sb.stateDir, `${sid}.json`);
+    const r = spawnSync(process.execPath, [path.join(__dirname, 'lib/deferred-clear.js'), stateFile, sid, 't2', t.sb.stateDir],
+      { env: { ...t.sb.env, ...t.env, AUTOPILOT_AUTO_RESTART: '0' }, timeout: 8000 });
+    assert.strictEqual(r.status, 0);
+    assert.match(fs.readFileSync(path.join(t.sb.stateDir, 'auto-restart.log'), 'utf8'), /defer-disabled skipped: disabled/);
+  } finally { rm(t.sb); }
+});
+
+test('deferred clear retries a gave-up session after a newer handoff', () => {
+  const t = deferSandbox();
+  try {
+    const sid = 'defer-new-handoff';
+    t.state(sid);
+    fs.writeFileSync(path.join(t.sb.stateDir, `autorestart-failure-${sid}.json`), JSON.stringify({ sid, count: 3, gaveUp: Date.now() - 60000 }));
+    assert.strictEqual(t.stopAt(sid).status, 0);
+    const st = t.read(sid);
+    assert.ok(st.clearDefer.handoffAt > Date.now() - 60000, 'deferral saves the newer handoff timestamp');
+    process.kill(st.clearDefer.pid);
+    st.clearDefer.pid = null;
+    st.clearDefer.since = Date.now() - 700000;
+    fs.writeFileSync(path.join(t.sb.stateDir, `${sid}.json`), JSON.stringify(st));
+    const r = spawnSync(process.execPath, [path.join(__dirname, 'lib/deferred-clear.js'), path.join(t.sb.stateDir, `${sid}.json`), sid, 't2', t.sb.stateDir],
+      { env: { ...t.sb.env, ...t.env }, timeout: 8000 });
+    assert.strictEqual(r.status, 0);
+    assert.strictEqual(t.argv().length, 1);
+    assert.strictEqual(t.read(sid).autoRestart.outcome, 'requested');
+  } finally { rm(t.sb); }
+});
 
 test('fail-open after the restart decision spools exactly one line', () => {
   if (typeof process.getuid === 'function' && process.getuid() === 0) return; // chmod is not a barrier for root

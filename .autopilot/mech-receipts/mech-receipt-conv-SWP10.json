@@ -1,0 +1,63 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-SWP10.md@b479afb9e4a2a253e2d2162afd5e697efe04effd#conv-SWP10",
+  "plan_base_sha": "b479afb9e4a2a253e2d2162afd5e697efe04effd",
+  "trio_artifact": "trio-conv-SWP10.json",
+  "pm_ruling": "01M9K9EM79K96S5PTNVZQ6WQER",
+  "note": "PM ruling 01M9K9EM79K96S5PTNVZQ6WQER: one single-seat SHIP-AS-IS review (of 72caa2e6129ed6b2a5bd4c04dd75fb98314c5c1f) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "conv-SWP10",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "72caa2e6129ed6b2a5bd4c04dd75fb98314c5c1f",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=local-engine dispatch gate and failure-history skipping/recording in scripts/dispatch-refill.sh, seat-to-repo fail-closed mapping, run_cap/exclude deduplication, and fleet discovery in scripts/refill-sweep.sh, --impl-endpoint propagation and round-2 isolation in scripts/ticket-run.sh, systemd PATH configuration, mirror parity across platforms/codex/plugin/scripts/, and negative-control test coverage in scripts/tests/dispatch-refill.test.sh, scripts/tests/refill-sweep.test.sh, and hooks/tests/dispatch-refill.test.sh; evidence=all four mirrored runtime files have identical post-image blob hashes (e8092b4166, 7c8f6fa13e, 72f8105b97, 4b0d0d6ad3), every fail-closed gate (no_local_engine for cloud runner and cloud endpoint, stuck_repeat_failure, no_seat_map, no_repo_mapping, repo_not_git, --exclude deduplication, home fleet fallback, structured failure recording, and run_impl --endpoint forwarding) is computed dynamically from current state and covered by assertions that fail if the corresponding fix is reverted, and no existing safety gate is relaxed; conclusion=SWP10 requirements are met with mirror consistency and no in-scope MUST-FIX defect remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-24lSNZ",
+      "error": null,
+      "usage": {
+        "total_tokens": 66959,
+        "input_tokens": 18388,
+        "output_tokens": 48571,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "c72e25bac6c1bcbcaa32fbe3e91e2b7fb478470d9514c6e2e59da16b70c8f28b",
+      "head_sha": "72caa2e6129ed6b2a5bd4c04dd75fb98314c5c1f"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-refill.sh",
+      "mode": "100644",
+      "before": "3d8d0910afb0c40b907d520b5702e8293c0210a9",
+      "after": "e8092b41661f1265e0716aa2141b8514acc795be"
+    },
+    {
+      "path": "scripts/refill-sweep.sh",
+      "mode": "100755",
+      "before": "3e388d2263caed79ef6730a592136f95020d4289",
+      "after": "7c8f6fa13e7eaa3ba100b10f8fe371750c0e1f3c"
+    },
+    {
+      "path": "scripts/systemd/autopilot-refill-sweep.service",
+      "mode": "100644",
+      "before": "a9425da7455ebab52de9a71577a599c6bc5fe667",
+      "after": "72f8105b978e651526004fe86f6f191ee01e1c9a"
+    },
+    {
+      "path": "scripts/ticket-run.sh",
+      "mode": "100644",
+      "before": "5b1f2e80e8b94ef121987fa391560ef7ed33b467",
+      "after": "4b0d0d6ad37644e6b0271bffb0e021308e7f1ac7"
+    }
+  ]
+}

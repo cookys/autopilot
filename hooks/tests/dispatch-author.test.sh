@@ -1478,11 +1478,18 @@ fi
 if [ "$RL_BWRAP_OK" -eq 0 ]; then
   echo "SKIP author local retry scratch rebuild: bwrap cannot create a user namespace on this host"
 else
+# The stub runs inside bwrap with / read-only and only its per-attempt scratch writable, so it cannot
+# keep a counter file. A FIFO still opens on a read-only mount: a background feeder outside the
+# sandbox hands one verdict per open ("1" then "2"), and the feeder's own count is the invocation count.
 RL_COUNT_L="$TEST_TMP/rl-local-retry-count"
+RL_FIFO_L="$TEST_TMP/rl-local-retry-fifo"
+mkfifo "$RL_FIFO_L"
+( for v in 1 2; do echo "$v" > "$RL_FIFO_L" && echo "$v" > "$RL_COUNT_L"; done ) &
+RL_FEEDER_L=$!
 STUB_RL_L="$TEST_TMP/runner-rl-local-retry"
 cat > "$STUB_RL_L" <<EOF
 #!/usr/bin/env bash
-n=\$(cat "$RL_COUNT_L" 2>/dev/null || echo 0); n=\$((n+1)); echo "\$n" > "$RL_COUNT_L"
+read -r n < "$RL_FIFO_L"
 prompt=\$(cat || true)
 begin=\$(printf '%s\n' "\$prompt" | sed -n 's/^\\(<<<AUTOPILOT-AUTHOR-[0-9a-f]\\{32\\}>>>\\)\$/\\1/p' | sed -n '1p')
 end=\$(printf '%s\n' "\$prompt" | sed -n 's/^\\(<<<AUTOPILOT-END-[0-9a-f]\\{32\\}>>>\\)\$/\\1/p' | sed -n '1p')
@@ -1498,6 +1505,7 @@ OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; env "$LOCAL_EP_VAR=http://
   "AUTOPILOT_ENDPOINT_${RL_EP^^}_TOKEN=" AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_AUTHOR_RATE_LIMIT_RETRIES=3 DISPATCH_QUIET=1 \
   "$SCRIPT" --runner local --prompt-file "$PROMPT" --bin "$STUB_RL_L" --context-window off 2>&1)"
 EXIT=$?
+kill "$RL_FEEDER_L" 2>/dev/null; wait "$RL_FEEDER_L" 2>/dev/null
 if [ "$EXIT" -ne 0 ]; then printf 'author local retry diagnostic: rc=%s\n%s\n' "$EXIT" "$OUT" >&2; fi
 assert_eq "$EXIT" "0" "author --runner local 429-then-success exits 0 (scratch rebuilt per attempt)"
 assert_eq "$(cat "$RL_COUNT_L" 2>/dev/null)" "2" "author --runner local 429 retry re-runs the gateway (2 invocations)"

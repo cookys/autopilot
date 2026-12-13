@@ -27,13 +27,20 @@
 #   fail closed). Order: priority P0 first (unknown priorities after), then created_at oldest.
 #   Nothing startable → exit 0 printing `refill: none`.
 #
-# CLAIMS (fleet claim; the shipped CLI's closest equivalents — `fleet claim` is not a shipped
-#   subcommand, `fleet lock acquire|release` is the lock family):
-#   - global cap 2: `fleet claim digest-slot:1`, else `digest-slot:2`; both held →
+# CLAIMS (fleet lock; the shipped CLI's lock family — `fleet claim` is NOT a shipped subcommand,
+#   `fleet lock acquire <name> [--ttl <secs|30m|2h|1d>] | release <name>` is):
+#   - global cap 2: `fleet lock acquire digest-slot:N --ttl 6000`, else `digest-slot:2`; both held →
 #     exit 0 printing `refill: slots full`.
-#   - per ticket: `fleet claim digest:<id> --ttl 6000`; a failed claim moves to the next
-#     candidate; all exhausted → release the slot, exit 0 `refill: none`.
-#   The detached child's trap releases both claims when the run ends.
+#   - per ticket: `fleet lock acquire digest:<id> --ttl 6000`; a failed claim moves to the next
+#     candidate ONLY IF that candidate passes the same merged-check the pick passed; all
+#     exhausted → exit 0 `refill: none`.
+#   - a lock failure that is NOT "already held" (missing lock command, unreadable hub, CLI error)
+#     is a non-zero error: exit 1, nothing dispatched — never read a failed acquire as "busy".
+#   - the slot TTL and the EXIT trap below bound the leak: one abandoned slot expires on its own
+#     instead of permanently cutting the cap of 2.
+#   The parent's EXIT trap releases both holds on every exit path taken after they are acquired
+#   (and disarms itself once the child is detached, so it never releases what the running child
+#   holds); the detached child's own trap releases them when the run ends (see DISPATCH).
 #
 # BRIEF: `fleet task show <id> --json` title + body into a temp file, header line
 #   `Fleet-Task: <id>` first.
@@ -54,7 +61,8 @@
 #   AUTOPILOT_FLEET_BIN / FLEET_BIN   the fleet binary (default fleet)
 #   AUTOPILOT_DISPATCH_RUNS_DIR  the runs dir for --out (else rail-runs-dir / TMPDIR)
 #
-# EXIT: 0 dispatched, or `refill: none` / `refill: slots full`; 2 usage; 3 queue unreadable.
+# EXIT: 0 dispatched, or `refill: none` / `refill: slots full`; 1 fleet lock unusable or a temp
+# file could not be made; 2 usage; 3 queue unreadable.
 #
 # RULES: never reads credentials or transcripts; never fetches; every external command
 # carries a timeout. Mirrored to platforms/codex/plugin/scripts/dispatch-refill.sh.
@@ -67,6 +75,9 @@ FLEET="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
 CHECK_MERGED_JS="$SELF_DIR/check-fleet-task-merged.js"
 RUNTIME_PATHS_JS="$SELF_DIR/lib/runtime-paths.js"
 TASK_ID_RE='^[0-9A-HJKMNP-TV-Z]{26}$'
+# Both holds carry this TTL: a run is bounded well inside it, and an abandoned one expires on
+# its own instead of cutting the slot cap of 2 forever.
+LOCK_TTL_SECS=6000
 
 usage() {
   cat >&2 <<'EOF'
@@ -146,18 +157,23 @@ candidates="$(printf '%s' "$queue_json" | node -e '
     for (const c of out) process.stdout.write(c.id + "\t" + c.title + "\n");
   });')" || { echo "dispatch-refill: queue rows unparseable; nothing dispatched" >&2; exit 3; }
 
+# One merged-check for one candidate: rc 0 = clear (startable), anything else = skip. A checker
+# failure (rc 1: git failed / target ref missing) skips the candidate — fail closed, never
+# re-dispatch work that may already be merged. rc 3 = merged. Both the pick and the claim walk
+# go through this, so the two halves agree on what "startable" means.
+candidate_is_startable() { # <id>
+  node "$CHECK_MERGED_JS" "$1" --repo-root "$REPO_ROOT" --target origin/develop --json >/dev/null 2>&1
+}
+
 # ---- 3. pick ----------------------------------------------------------------------------------------
 # First candidate whose Fleet-Task trailer is NOT yet on origin/develop. A checker failure
 # (rc 1: git failed / ref missing) skips the candidate — fail closed, never re-dispatch work
-# that may already be merged. rc 3 = merged, rc 0 = clear.
+# that may already be merged. rc 3 = merged, rc 0 = clear. The claim walk below reuses this
+# same helper, so both halves of the script agree on what "startable" means.
 pick_id="" ; pick_title=""
 while IFS=$'\t' read -r cid ctitle; do
   [ -n "$cid" ] || continue
-  node "$CHECK_MERGED_JS" "$cid" --repo-root "$REPO_ROOT" --target origin/develop --json >/dev/null 2>&1
-  case $? in
-    0) pick_id="$cid"; pick_title="$ctitle"; break ;;   # clear: startable
-    *) continue ;;                                       # merged (3) or undecidable (1): skip
-  esac
+  candidate_is_startable "$cid" && { pick_id="$cid"; pick_title="$ctitle"; break; }
 done <<< "$candidates"
 
 if [ -z "$pick_id" ]; then
@@ -166,36 +182,114 @@ if [ -z "$pick_id" ]; then
 fi
 
 # ---- 4. claims --------------------------------------------------------------------------------------
+# The shipped lock family: `fleet lock acquire <name> [--ttl ...]` / `fleet lock release <name>`.
+# `fleet claim` is not a shipped subcommand; calling it would fail every acquire.
+#
+# A failed acquire has two very different meanings and they must not be conflated:
+#   - the name is already held (the CLI answered and refused) → busy, move on;
+#   - the CLI could not answer at all (no `lock` subcommand, unreadable hub, crash) → a real
+#     error, exit non-zero. Reading that as "busy" would print `refill: slots full` on every
+#     later refill and silently stop auto-refill, which is exactly what the old `fleet claim`
+#     calls did.
+#
+# Held vs. broken is decided on the CLI's OWN answer, never on its exit code: the shipped CLI
+# exits 1 for a busy name, for a bad --ttl AND for an unknown subcommand alike, so rc alone would
+# read a missing `lock` family as "both slots full" — the silent no-op this whole section removes.
+# The lock family's own verdict is a line on stdout (`acquired: <name> ...`); a usage dump is on
+# stderr and carries no `acquired:`. So: acquired → 0; a refusal that names the lock family → 1
+# (busy); anything else (no `lock` subcommand, unusable answer) → 2, a hard error.
+#
+# The stderr capture file is made ONCE, before any hold is taken: a helper that called mktemp per
+# acquire would itself fail on the mktemp-exhausted path this section must survive, and would
+# leave a file behind on every exit.
+LOCK_ERR_FILE="$(mktemp -t dispatch-refill-lockerr-XXXXXX)" 2>/dev/null || LOCK_ERR_FILE=""
+
+lock_acquire() { # <name> <ttl> — rc 0 acquired, 1 already held, 2 CLI unusable
+  local out rc
+  if [ -n "$LOCK_ERR_FILE" ]; then
+    out="$(timeout 10 "$FLEET" lock acquire "$1" --ttl "$2" 2>"$LOCK_ERR_FILE")"; rc=$?
+  else
+    # No scratch file: fall back to merging stderr into what we read. A usage dump still carries
+    # no `acquired:`, so the acquired case is unaffected; the busy/unknown split degrades to
+    # "not acquired", which the caller already treats as a hard error.
+    out="$(timeout 10 "$FLEET" lock acquire "$1" --ttl "$2" 2>&1)"; rc=$?
+  fi
+  case "$out" in
+    "acquired:"*) return 0 ;;
+  esac
+  if [ -n "$LOCK_ERR_FILE" ] && grep -q 'fleet lock' "$LOCK_ERR_FILE" 2>/dev/null; then
+    return 1                                      # the lock family answered and refused: busy
+  fi
+  return 2                                        # unknown subcommand / unusable answer: hard error
+}
+
+lock_release() { # <name> — best effort; a failure here is reported, never fatal
+  local out
+  # Read stdout only: the real CLI puts `released: <name>` there and its courier/hub notes on
+  # stderr, so merging the two would make a successful release look like a failure.
+  out="$(timeout 10 "$FLEET" lock release "$1" 2>/dev/null)"
+  case "$out" in
+    "released:"*) return 0 ;;
+  esac
+  echo "dispatch-refill: warning: could not release lock $1; the --ttl expires it" >&2
+  return 1
+}
+
 # Global cap 2 first: digest-slot:1, else digest-slot:2; both held → slots full.
 claim_slot=""
-if timeout 10 "$FLEET" claim digest-slot:1 >/dev/null 2>&1; then
-  claim_slot="digest-slot:1"
-elif timeout 10 "$FLEET" claim digest-slot:2 >/dev/null 2>&1; then
-  claim_slot="digest-slot:2"
-else
+for slot_name in digest-slot:1 digest-slot:2; do
+  lock_acquire "$slot_name" "$LOCK_TTL_SECS"; slot_rc=$?
+  case "$slot_rc" in
+    0) claim_slot="$slot_name"; break ;;
+    1) continue ;;                              # already held: try the next slot
+    *) echo "dispatch-refill: fleet lock unusable (\`lock acquire $slot_name\` rc $slot_rc); nothing dispatched" >&2; exit 1 ;;
+  esac
+done
+if [ -z "$claim_slot" ]; then
   echo "refill: slots full"
   exit 0
 fi
 
-# Per-ticket hold: the pick first; a failed claim walks the remaining candidates.
+# Every hold this process takes is released on every exit path from here on. Without the trap
+# the mktemp failures below would exit 1 while the slot and the ticket are still held, and one
+# leaked slot permanently cuts the cap of 2. The child's own trap takes over after dispatch.
+release_all_claims() {
+  [ -n "${claim_slot:-}" ] && lock_release "$claim_slot"
+  [ -n "${claim_ticket:-}" ] && lock_release "digest:$claim_ticket"
+  [ -n "${LOCK_ERR_FILE:-}" ] && rm -f "$LOCK_ERR_FILE"
+  return 0
+}
 claim_ticket=""
-if timeout 10 "$FLEET" claim "digest:$pick_id" --ttl 6000 >/dev/null 2>&1; then
-  claim_ticket="$pick_id"
-else
+trap release_all_claims EXIT
+
+# Per-ticket hold: the pick first; a failed claim walks the remaining candidates.
+# The walk re-runs the merged-check on every candidate it considers: the pick was already
+# verified, but the OTHER candidates were not, so claiming the first one that happens to be
+# free would re-dispatch merged work and drop the fail-closed rule.
+# A CLI that cannot answer (rc 2) is a hard error here too: walking on would end in a quiet
+# `refill: none`, the same silent no-op the slot path rejects.
+ticket_rc=0
+lock_acquire "digest:$pick_id" "$LOCK_TTL_SECS"; ticket_rc=$?
+case "$ticket_rc" in
+  0) claim_ticket="$pick_id" ;;
+  2) echo "dispatch-refill: fleet lock unusable (\`lock acquire digest:$pick_id\`); nothing dispatched" >&2; exit 1 ;;
+esac
+if [ -z "$claim_ticket" ]; then
   while IFS=$'\t' read -r cid _ctitle; do
     [ -n "$cid" ] || continue
     [ "$cid" = "$pick_id" ] && continue
-    if timeout 10 "$FLEET" claim "digest:$cid" --ttl 6000 >/dev/null 2>&1; then
-      claim_ticket="$cid"
-      break
-    fi
+    candidate_is_startable "$cid" || continue          # merged (3) or undecidable (1): skip
+    lock_acquire "digest:$cid" "$LOCK_TTL_SECS"; ticket_rc=$?
+    case "$ticket_rc" in
+      0) claim_ticket="$cid"; break ;;
+      2) echo "dispatch-refill: fleet lock unusable (\`lock acquire digest:$cid\`); nothing dispatched" >&2; exit 1 ;;
+    esac
   done <<< "$candidates"
 fi
 
 if [ -z "$claim_ticket" ]; then
-  timeout 10 "$FLEET" claim release "$claim_slot" >/dev/null 2>&1 || true
   echo "refill: none"
-  exit 0
+  exit 0                                                # the EXIT trap releases the slot
 fi
 
 # The claim walked past the merged-check pick: recompute the derived fields for the new id.
@@ -211,9 +305,7 @@ run_id="refill-$id8-$$"
 if [ "$DRY_RUN" -eq 1 ]; then
   echo "refill: dry-run seat=$SEAT task=$pick_id branch=$branch slot=$claim_slot"
   echo "refill: dry-run would dispatch: bash $TICKET_RUN_SCRIPT --brief <brief-file> --fleet-task $pick_id --branch $branch --repo-root $REPO_ROOT --out $(runs_dir)/refill-$pick_id.json"
-  # Nothing is dispatched: release both claims this dry run took.
-  timeout 10 "$FLEET" claim release "$claim_slot" >/dev/null 2>&1 || true
-  timeout 10 "$FLEET" claim release "digest:$pick_id" >/dev/null 2>&1 || true
+  # Nothing is dispatched: the EXIT trap releases both claims this dry run took.
   exit 0
 fi
 
@@ -247,8 +339,8 @@ wrapper_file="$(mktemp -t dispatch-refill-wrap-XXXXXX.sh)" || { rm -f "$brief_fi
   printf '#!/usr/bin/env bash\nset -u\n'
   printf 'cleanup() {\n'
   printf '  fleet_bin="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"\n'
-  printf '  timeout 10 "$fleet_bin" claim release %q >/dev/null 2>&1 || true\n' "$claim_slot"
-  printf '  timeout 10 "$fleet_bin" claim release %q >/dev/null 2>&1 || true\n' "digest:$pick_id"
+  printf '  timeout 10 "$fleet_bin" lock release %q >/dev/null 2>&1 || true\n' "$claim_slot"
+  printf '  timeout 10 "$fleet_bin" lock release %q >/dev/null 2>&1 || true\n' "digest:$pick_id"
   printf '  rm -f %q %q\n' "$brief_file" "$wrapper_file"
   printf '}\ntrap cleanup EXIT\n'
   # NOT exec: exec replaces this shell and drops the EXIT trap, so the claim release would never
@@ -267,6 +359,10 @@ else
   nohup bash "$wrapper_file" >"$dispatch_log" 2>&1 &
 fi
 disown 2>/dev/null || true
+# The child is detached and owns the two holds now: its own cleanup trap releases them when the
+# run ends. Disarm the parent trap here — if it fired after this point it would release the
+# claims out from under the running child.
+trap - EXIT
 # The wrapper is NOT removed here: the detached child runs it, and a parent-side rm races the
 # setsid/nohup fork (the child can try to read a file the parent already unlinked). The child's
 # cleanup trap removes the wrapper together with the brief when the run ends.

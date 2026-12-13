@@ -11,6 +11,13 @@
 #   4. --dry-run → nothing dispatched, claims released
 #   5. negative control: with the waiting_on filter removed (mutant), case 2's ticket would be
 #      picked first — the mutant run must differ from the real run (shown red before green).
+#   6. negative control (merged-fallback): a claim failure must NOT walk past the merged check —
+#      the merged ticket is never claimed, so the pick stays `refill: none` (red on the mutant).
+#   7. negative control (claim-leak): a failed mktemp exits 1 but releases BOTH holds, and the
+#      slot acquire carries --ttl so an abandoned slot expires instead of cutting the cap.
+#   8. negative control (unshipped-claim): the fake fleet answers the SHIPPED `lock` family only
+#      (no `claim` subcommand, as the real CLI is) — a `claim` call must be a loud error, never
+#      a silent `refill: none` / `refill: slots full`.
 . "$(dirname "$0")/lib.sh"
 
 SCRIPT="$REPO_ROOT/scripts/dispatch-refill.sh"
@@ -41,10 +48,14 @@ ID_C="01HYCFNP66789ABCDEFGHJKMNP"
 # ---- fake fleet ------------------------------------------------------------------------------------
 # Modes file: $FLEET_MODE_DIR/<name> controls behaviour per invocation group.
 #   queue      the JSON array `tasks --assignee` prints (one row per line)
-#   slots      "full" makes both digest-slot claims fail; otherwise they succeed
-#   claim_fail  space-separated task ids whose digest claim fails
+#   slots      "full" makes both digest-slot acquires fail; otherwise they succeed
+#   claim_fail  space-separated task ids whose digest acquire fails (already held)
 #   show_body  the JSON `task show --json` prints (title/body for the brief)
 # Every invocation appends one line to $FLEET_ARGS_FILE.
+#
+# The fake answers ONLY the SHIPPED CLI surface: `fleet lock acquire <name> [--ttl <secs>]` and
+# `fleet lock release <name>`. `fleet claim` does not exist on the shipped CLI, so this fake
+# rejects it like the real one does — that rejection is what case 8 asserts against.
 FLEET_STUB_DIR="$TEST_TMP/fakebin"; mkdir -p "$FLEET_STUB_DIR"
 export FLEET_MODE_DIR="$TEST_TMP/fleet-mode"
 mkdir -p "$FLEET_MODE_DIR"
@@ -53,10 +64,17 @@ export FLEET_ARGS_FILE="$TEST_TMP/fleet-args.txt"
 
 cat > "$FLEET_STUB_DIR/fleet" <<'EOF'
 #!/usr/bin/env bash
+# Answers the SHIPPED CLI's lock surface. Two details are load-bearing and match the real CLI:
+#   - the verdict line goes to STDOUT (`acquired: <name> ...`); usage/refusal text goes to STDERR;
+#   - the exit code is NOT a signal: the real `fleet` exits 1 for a busy name, for a bad --ttl
+#     AND for an unknown subcommand alike. So this stub exits 1 on all three too — the script
+#     must tell them apart on the output, not the rc.
 printf '%s\n' "$*" >> "$FLEET_ARGS_FILE"
 mode() { cat "$FLEET_MODE_DIR/$1" 2>/dev/null; }
-cmd="$1 ${2:-}"
-case "$cmd" in
+# The real CLI prints `fleet lock: ...` on stderr whenever the lock family is reached, including
+# on a refusal. That line is what lets the script tell "busy" from "no lock subcommand at all",
+# so every lock-family answer here carries it.
+case "$1 ${2:-}" in
   "task list")
     # The contract flag: the shipped CLI does not have it — answer like the real one.
     printf 'unknown flag\n' >&2; exit 2 ;;
@@ -66,20 +84,41 @@ case "$cmd" in
     mode show_body; exit 0 ;;
   "task comment")
     exit 0 ;;
-  "claim digest-slot:1")
-    [ "$(mode slots)" = "full" ] && exit 1
+  "lock acquire")   # $1=lock $2=acquire $3=<name>  $4=--ttl  $5=<secs>
+    name="${3:-}"
+    printf 'fleet lock: (courier fallback note)\n' >&2
+    if [ "${4:-}" != "--ttl" ]; then
+      printf 'usage: fleet lock acquire <name> [--ttl <secs|30m|2h|1d>]\n' >&2; exit 1
+    fi
+    case "$name" in
+      digest-slot:1|digest-slot:2)
+        # Both slots held → the lock family refuses (busy), not a usage error.
+        [ "$(mode slots)" = "full" ] && { printf 'lock %s: held by other\n' "$name" >&2; exit 1; }
+        printf 'acquired: %s holder=other ttl=%ss\n' "$name" "${5:-}"
+        exit 0 ;;
+      digest:*)
+        id="${name#digest:}"
+        case " $(mode claim_fail) " in
+          *" $id "*) printf 'lock %s: held by other\n' "$name" >&2; exit 1 ;;
+        esac
+        printf 'acquired: %s holder=other ttl=%ss\n' "$name" "${5:-}"
+        exit 0 ;;
+      *)
+        printf 'usage: fleet lock acquire <name> [--ttl <secs|30m|2h|1d>]\n' >&2; exit 1 ;;
+    esac ;;
+  "lock release")   # $1=lock $2=release $3=<name>
+    printf 'fleet lock: (courier fallback note)\n' >&2
+    printf 'released: %s\n' "${3:-}"
     exit 0 ;;
-  "claim digest-slot:2")
-    [ "$(mode slots)" = "full" ] && exit 1
-    exit 0 ;;
-  "claim digest:"*)   # e.g. `claim digest:<id> --ttl 6000` — $2 is the whole digest: token
-    id="${2#digest:}"
-    case " $(mode claim_fail) " in *" $id "*) exit 1;; esac
-    exit 0 ;;
-  "claim release"*)   # e.g. `claim release digest-slot:1` / `claim release digest:<id>`
-    exit 0 ;;
+  "lock"*)
+    printf 'usage: fleet lock acquire <name> | release <name> | list\n' >&2; exit 1 ;;
+  "claim"*)
+    # The shipped CLI has no `claim` subcommand: it dumps the top-level usage to stderr and
+    # exits 1, exactly like any other unknown command. NOTE: no `fleet lock` line — the lock
+    # family was never reached, which is the distinction the script must not blur.
+    printf 'fleet — courier CLI\n\nUSAGE:\n' >&2; exit 1 ;;
   *)
-    exit 1 ;;
+    printf 'fleet — courier CLI\n\nUSAGE:\n' >&2; exit 1 ;;
 esac
 EOF
 chmod +x "$FLEET_STUB_DIR/fleet"
@@ -194,9 +233,9 @@ assert_eq "$(head -n 1 "$TICKET_RUN_BRIEF_SNAPSHOT" 2>/dev/null)" "Fleet-Task: $
 # The source ticket got one comment.
 settle 'grep -q "task comment $ID_B" "$FLEET_ARGS_FILE"' || true
 assert_contains "$(cat "$FLEET_ARGS_FILE")" "task comment $ID_B" "case1: commented on the source ticket"
-# Both claims were taken.
-assert_contains "$(cat "$FLEET_ARGS_FILE")" "claim digest-slot:1" "case1: took slot 1"
-assert_contains "$(cat "$FLEET_ARGS_FILE")" "claim digest:$ID_B --ttl 6000" "case1: claimed the ticket"
+# Both holds were taken.
+assert_contains "$(cat "$FLEET_ARGS_FILE")" "lock acquire digest-slot:1 --ttl 6000" "case1: took slot 1 with a ttl"
+assert_contains "$(cat "$FLEET_ARGS_FILE")" "lock acquire digest:$ID_B --ttl 6000" "case1: claimed the ticket"
 
 # ---- case 2: waiting_on ticket is not picked -----------------------------------------------------------
 # (Same queue as case 1: ID_C is P0 and oldest, but waiting_on must exclude it; the pick is ID_B.)
@@ -222,8 +261,8 @@ out="$(run_refill --dry-run)"; rc=$?
 assert_eq "$rc" "0" "case4: exit 0"
 assert_contains "$out" "dry-run" "case4: says dry-run"
 assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "case4: ticket-run not called"
-assert_contains "$(cat "$FLEET_ARGS_FILE")" "claim release digest-slot:1" "case4: slot released"
-assert_contains "$(cat "$FLEET_ARGS_FILE")" "claim release digest:$ID_B" "case4: ticket claim released"
+assert_contains "$(cat "$FLEET_ARGS_FILE")" "lock release digest-slot:1" "case4: slot released"
+assert_contains "$(cat "$FLEET_ARGS_FILE")" "lock release digest:$ID_B" "case4: ticket claim released"
 
 # ---- case 5 (negative control): the waiting_on filter is load-bearing ------------------------------------
 # Mutant: replace the waiting_on exclusion's test with `false` (sed on a copy). With the mutant, the
@@ -251,6 +290,142 @@ else
   args_g="$(cat "$TICKET_RUN_ARGS_FILE")"
   assert_contains "$args_g" "--fleet-task $ID_B" "case5: real script picked ID_B"
   assert_not_contains "$args_g" "$ID_C" "case5: real script never picks the waiting_on ticket"
+fi
+
+# ---- case 6 (negative control): the claim walk re-runs the merged check -------------------------------
+# The pick (ID_B) is unavailable, so the walk considers the other candidates. ID_A is already
+# merged on origin/develop and ID_C is P0-but-waiting. The walk must NOT claim ID_A: a mutant
+# that drops the merged-check from the walk re-dispatches merged work. Shown RED before GREEN.
+setup_fleet
+printf '01P9YAFG76789ABCDEFGHJKMNP\n' > "$FLEET_MODE_DIR/claim_fail"   # the pick's hold is taken
+out="$(run_refill)"; rc=$?
+assert_eq "$rc" "0" "case6: exit 0"
+# ID_C is excluded by waiting_on at the CANDIDATE stage, so nothing is startable but ID_B, whose
+# hold failed → refill: none. The merged ID_A is never claimed.
+assert_eq "$out" "refill: none" "case6: no other startable candidate, so none (the merged one is not claimed)"
+args6="$(cat "$FLEET_ARGS_FILE")"
+assert_not_contains "$args6" "lock acquire digest:$ID_A" "case6: the merged ticket is never claimed"
+
+# RED: a mutant whose claim walk skips the merged-check claims the merged ID_A and dispatches it.
+MUTANT6_DIR="$TEST_TMP/mutant6-scripts"; mkdir -p "$MUTANT6_DIR"
+sed 's/^    candidate_is_startable "\$cid" || continue.*$/    :/' "$SCRIPT" > "$MUTANT6_DIR/dispatch-refill.sh"
+if cmp -s "$SCRIPT" "$MUTANT6_DIR/dispatch-refill.sh"; then
+  fail "case6: mutant identical to the real script (mutation anchor missed)"
+else
+  ln -s "$REPO_ROOT/scripts/check-fleet-task-merged.js" "$MUTANT6_DIR/check-fleet-task-merged.js"
+  ln -s "$REPO_ROOT/scripts/lib" "$MUTANT6_DIR/lib"
+  setup_fleet
+  printf '01P9YAFG76789ABCDEFGHJKMNP\n' > "$FLEET_MODE_DIR/claim_fail"
+  out6m="$(bash "$MUTANT6_DIR/dispatch-refill.sh" --seat "ns/courier/test--claude" --repo-root "$WORK" 2>&1)"
+  assert_contains "$out6m" "refill: dispatched" "case6: mutant dispatches (proof the check is load-bearing)"
+  assert_contains "$(cat "$FLEET_ARGS_FILE")" "lock acquire digest:$ID_A" "case6: RED — the mutant claimed the MERGED ticket"
+  # GREEN again: the real script, same fleet state, never claims it.
+  setup_fleet
+  printf '01P9YAFG76789ABCDEFGHJKMNP\n' > "$FLEET_MODE_DIR/claim_fail"
+  out6g="$(run_refill)"; assert_eq "$?" "0" "case6: real script exit 0"
+  assert_not_contains "$(cat "$FLEET_ARGS_FILE")" "lock acquire digest:$ID_A" "case6: GREEN — the real script never claims the merged ticket"
+fi
+
+# ---- case 7 (negative control): a failed mktemp releases both holds -----------------------------------
+# The slot and the ticket are held BEFORE the brief's mktemp runs. If that exit leaks them, one
+# abandoned slot permanently cuts the cap of 2 (two leaks and every later refill says slots full).
+# Shown RED before GREEN.
+setup_fleet
+NOMKTEMP_DIR="$TEST_TMP/nomktemp-bin"; mkdir -p "$NOMKTEMP_DIR"
+# Fail ONLY the brief's mktemp (the one that must not leak a hold), not the script's earlier
+# lock-error scratch file: a shim that broke every mktemp would stop the script before it ever
+# takes a hold, and the leak this case pins would never be exercised.
+printf '#!/bin/sh\ncase "$*" in *dispatch-refill-brief-*) exit 1 ;; esac\nexec /bin/mktemp "$@"\n' > "$NOMKTEMP_DIR/mktemp"
+chmod +x "$NOMKTEMP_DIR/mktemp"
+out="$(PATH="$NOMKTEMP_DIR:$PATH" bash -c 'bash "'"$SCRIPT"'" --seat "ns/courier/test--claude" --repo-root "'"$WORK"'"' 2>&1)"; rc=$?
+assert_eq "$rc" "1" "case7: mktemp failure exits 1"
+assert_contains "$out" "mktemp failed" "case7: says mktemp failed"
+args7="$(cat "$FLEET_ARGS_FILE")"
+# The holds were already taken when the brief's mktemp failed: both must be released.
+assert_contains "$args7" "lock acquire digest-slot:1 --ttl" "case7: the slot acquire carries --ttl"
+assert_contains "$args7" "lock release digest-slot:1" "case7: GREEN — the slot is released on that exit"
+assert_contains "$args7" "lock release digest:$ID_B" "case7: GREEN — the ticket hold is released too"
+
+# RED: a mutant without the EXIT trap exits 1 with both holds still taken.
+MUTANT7_DIR="$TEST_TMP/mutant7-scripts"; mkdir -p "$MUTANT7_DIR"
+sed 's|^trap release_all_claims EXIT$|:                              # MUTANT: no EXIT trap|' "$SCRIPT" > "$MUTANT7_DIR/dispatch-refill.sh"
+if cmp -s "$SCRIPT" "$MUTANT7_DIR/dispatch-refill.sh"; then
+  fail "case7: mutant identical to the real script (mutation anchor missed)"
+else
+  ln -s "$REPO_ROOT/scripts/check-fleet-task-merged.js" "$MUTANT7_DIR/check-fleet-task-merged.js"
+  ln -s "$REPO_ROOT/scripts/lib" "$MUTANT7_DIR/lib"
+  setup_fleet
+  out7m="$(PATH="$NOMKTEMP_DIR:$PATH" bash -c 'bash "'"$MUTANT7_DIR/dispatch-refill.sh"'" --seat "ns/courier/test--claude" --repo-root "'"$WORK"'"' 2>&1)"; rc7m=$?
+  assert_eq "$rc7m" "1" "case7: RED — the mutant also exits 1"
+  args7m="$(cat "$FLEET_ARGS_FILE")"
+  assert_contains "$args7m" "lock acquire digest-slot:1" "case7: RED — the mutant took the slot"
+  assert_not_contains "$args7m" "lock release digest-slot:1" "case7: RED — the mutant LEAKED the slot"
+  assert_not_contains "$args7m" "lock release digest:$ID_B" "case7: RED — the mutant LEAKED the ticket hold"
+  # GREEN: the real script, same failing mktemp, releases both.
+  setup_fleet
+  bash -c 'PATH="'"$NOMKTEMP_DIR"':$PATH" bash "'"$SCRIPT"'" --seat "ns/courier/test--claude" --repo-root "'"$WORK"'"' >/dev/null 2>&1
+  assert_contains "$(cat "$FLEET_ARGS_FILE")" "lock release digest-slot:1" "case7: GREEN — the real script released the slot"
+fi
+
+# ---- case 8 (negative control): a `fleet claim` call is a loud error, never a quiet no-op --------------
+# The rule this pins: the script must call the SHIPPED `lock` family. Two halves.
+#
+# 8a. A CLI that ships `lock` → the real script succeeds through the lock family, and never
+#     calls the unshipped `claim`. (The stub above has no `claim` subcommand, so a stray call
+#     would be an unknown-command error.)
+setup_fleet
+out8="$(run_refill)"; rc8=$?
+assert_eq "$rc8" "0" "case8a: exit 0 through the shipped lock family"
+assert_contains "$out8" "refill: dispatched" "case8a: dispatched"
+assert_not_contains "$(cat "$FLEET_ARGS_FILE")" " claim " "case8a: no unshipped \`fleet claim\` call"
+
+# 8b. A CLI whose `lock` family is missing (older CLI: no `lock` subcommand at all) must be a
+#     non-zero error, never `refill: slots full` / `refill: none` — reading a broken lock as
+#     "busy" is what made auto-refill a silent no-op the finish hook kept re-spawning.
+NO_LOCK_BIN="$TEST_TMP/nolock-bin"; mkdir -p "$NO_LOCK_BIN"
+# Everything the script reads works (queue, show, comment); only the `lock` family is missing.
+printf '%s\n' '#!/usr/bin/env bash' \
+  'printf "%s\\n" "$*" >> "$FLEET_ARGS_FILE"' \
+  'mode() { cat "$FLEET_MODE_DIR/$1" 2>/dev/null; }' \
+  'case "$1 ${2:-}" in' \
+  '  "task list") printf "unknown flag\\n" >&2; exit 2 ;;' \
+  '  "tasks --assignee") mode queue; exit 0 ;;' \
+  '  "task show") mode show_body; exit 0 ;;' \
+  '  "task comment") exit 0 ;;' \
+  '  "lock"*) printf "fleet — courier CLI\\n\\nUSAGE:\\n" >&2; exit 1 ;;' \
+  '  "claim"*) printf "fleet — courier CLI\\n\\nUSAGE:\\n" >&2; exit 1 ;;' \
+  '  *) exit 1 ;;' \
+  'esac' > "$NO_LOCK_BIN/fleet"
+chmod +x "$NO_LOCK_BIN/fleet"
+setup_fleet
+AUTOPILOT_FLEET_BIN="$NO_LOCK_BIN/fleet" out_nolock="$(run_refill)"; rc_nolock=$?
+assert_neq "$rc_nolock" "0" "case8b: GREEN — a CLI without \`lock\` is a non-zero error"
+assert_not_contains "$out_nolock" "refill: slots full" "case8b: never prints slots full on a broken lock"
+assert_not_contains "$out_nolock" "refill: none" "case8b: never prints none on a broken lock"
+assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "case8b: nothing dispatched on a broken lock"
+unset AUTOPILOT_FLEET_BIN
+export AUTOPILOT_FLEET_BIN="$FLEET_STUB_DIR/fleet"
+
+# 8c. The rule this pins, stated as the mutation it defends: reverting to `fleet claim` must
+#     NOT be able to reach a dispatch or a quiet success. On the stub (which ships `lock` but
+#     not `claim`) the reverted script fails loudly; on the no-`lock` CLI it also fails loudly.
+#     Either way it never prints `refill: dispatched` and never exits 0 quietly.
+MUTANT8_DIR="$TEST_TMP/mutant8-scripts"; mkdir -p "$MUTANT8_DIR"
+sed 's|timeout 10 "\$FLEET" lock acquire "\$1" --ttl "\$2"|timeout 10 "$FLEET" claim "$1" --ttl "$2"|' "$SCRIPT" > "$MUTANT8_DIR/dispatch-refill.sh"
+if cmp -s "$SCRIPT" "$MUTANT8_DIR/dispatch-refill.sh"; then
+  fail "case8: mutant identical to the real script (mutation anchor missed)"
+else
+  ln -s "$REPO_ROOT/scripts/check-fleet-task-merged.js" "$MUTANT8_DIR/check-fleet-task-merged.js"
+  ln -s "$REPO_ROOT/scripts/lib" "$MUTANT8_DIR/lib"
+  # On the CLI that ships `lock` but not `claim`:
+  setup_fleet
+  out8m="$(AUTOPILOT_FLEET_BIN="$FLEET_STUB_DIR/fleet" bash "$MUTANT8_DIR/dispatch-refill.sh" --seat "ns/courier/test--claude" --repo-root "$WORK" 2>&1)"; rc8m=$?
+  assert_not_contains "$out8m" "refill: dispatched" "case8c: the claim-mutant never dispatches"
+  assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "case8c: nothing dispatched by the claim-mutant"
+  assert_neq "$rc8m" "0" "case8c: GREEN — reverting to \`fleet claim\` fails non-zero, not quietly"
+  # And the real script on that same CLI does dispatch: the lock family is what works.
+  setup_fleet
+  out8g="$(run_refill)"; assert_contains "$out8g" "refill: dispatched" "case8c: GREEN — the real script dispatches via \`lock\`"
 fi
 
 finalize_test

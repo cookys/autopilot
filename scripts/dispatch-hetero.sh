@@ -10992,6 +10992,8 @@ classify_outcome() {
         passive_capture "no_op"
         OUTCOME_STATUS="no_op"; OUTCOME_COMMIT=""; OUTCOME_FILES=0; OUTCOME_INS=0; OUTCOME_DEL=0; OUTCOME_WT="$WT"
         OUTCOME_ERR="agent exited cleanly with no commit — judged nothing was needed (agent exit 0); worktree kept"; OUTCOME_EXIT=1
+        # A read-only dispatch has no commit to make: no_op is its normal success (PM 01M9PG7V95).
+        [ "${FLEET_READONLY:-0}" -ne 1 ] || OUTCOME_EXIT=0
       fi
     else
       # timeout or non-zero exit, nothing committed → likely paused on a clarifying

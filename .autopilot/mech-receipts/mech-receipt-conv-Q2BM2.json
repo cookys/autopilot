@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-Q2BM2.md@b93d417fe566c82502ec519aa56bb7dfc404ef14#conv-Q2BM2",
+  "plan_base_sha": "b93d417fe566c82502ec519aa56bb7dfc404ef14",
+  "trio_artifact": "trio-conv-Q2BM2.json",
+  "pm_ruling": "01M9QPJQM1JGF05B7GGF2VV2PF",
+  "note": "PM ruling 01M9QPJQM1JGF05B7GGF2VV2PF: one single-seat SHIP-AS-IS review (of 1fcb401360ff43e44e8287a8efcd46c309075a14) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "conv-Q2BM2",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "1fcb401360ff43e44e8287a8efcd46c309075a14",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/ticket-run.sh and its mirror platforms/codex/plugin/scripts/ticket-run.sh, scripts/lib/fleet-task.js and its mirror platforms/codex/plugin/scripts/lib/fleet-task.js, scripts/lib/fleet-task.test.js, hooks/tests/ticket-run.test.sh, and docs/scripts-inventory.md across Q2b ladder cap, dynamic [intake] readings, negative controls, mirror parity, security, and gate preservation; evidence=both mirrors have identical git blob hashes (5b1f2e80e8 and ef23b69ceb), MAX_ROUNDS=2 caps implementer dispatches at two with a verified sed mutant negative control in case 4d (plus no_verdict, fix_nofindings, no_next_engine, round-2 failure, comment-failure, and hot=1 readback tests), all [intake] fields (head/hot/review/readback/next) and JSON rounds are derived from live execution state with unknown gate_run/load/train kept as \"-\", argv arrays and process.argv prevent command/JS injection, and merge still requires REVIEW_RC=0 + SHIP-AS-IS, green suites, and non-hot judgement; conclusion=the Q2b convergence specification is satisfied with no in-scope correctness, security, or completeness defect remaining",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-RXfxRx",
+      "error": null,
+      "usage": {
+        "total_tokens": 62275,
+        "input_tokens": 39643,
+        "output_tokens": 22632,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "29391a2cffeda9bbf4ae028c789e878437961e5f84e3242003d2e23757558e51",
+      "head_sha": "1fcb401360ff43e44e8287a8efcd46c309075a14"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/fleet-task.js",
+      "mode": "100644",
+      "before": "540e2d2963e7c5335f0d0f56d7caf39bec6129c9",
+      "after": "ef23b69ceb0302766db1d0ea51669c5018b5ab55"
+    },
+    {
+      "path": "scripts/ticket-run.sh",
+      "mode": "100644",
+      "before": "8512afbba837a88aeb2f0d4fea77c679a433e162",
+      "after": "5b1f2e80e8b94ef121987fa391560ef7ed33b467"
+    }
+  ]
+}

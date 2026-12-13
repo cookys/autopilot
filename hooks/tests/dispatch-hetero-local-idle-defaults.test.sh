@@ -94,6 +94,18 @@ run_case nolocal "$REPO_ROOT/scripts" --runner local
 assert_contains "$OUT" "watch limits: idle=300s (default_local), hard=2400s (default_local), wall=2400s (default_local)" \
   "a: local no-flag run adopts idle 300 / hard 2400 / wall 2400, all default_local"
 
+# --- a2. local runner with a Size: S brief: the size precheck must not re-apply its wall ----
+# The LAST watch-limits line is what the run adopts (the size precheck prints a second one when
+# it re-resolves), so this reads the last line, not any line.
+SIZED_PROMPT="$TEST_TMP/sized-prompt.md"
+{ cat "$PROMPT"; printf '\nSize: S\n'; } > "$SIZED_PROMPT"
+_saved_prompt="$PROMPT"; PROMPT="$SIZED_PROMPT"
+run_case sizedlocal "$REPO_ROOT/scripts" --runner local
+PROMPT="$_saved_prompt"
+LAST_LIMITS="$(printf '%s\n' "$OUT" | grep 'watch limits:' | tail -1)"
+assert_contains "$LAST_LIMITS" "wall=2400s (default_local)" \
+  "a2: a sized local no-flag brief keeps wall 2400 (default_local) on the last limits line"
+
 # --- b. local runner WITH flags: the flags win, source is flag -------------------------------
 # --timeout is NOT supplied here, so the wall keeps the script default (source "default");
 # the two limit flags are what this case is about.

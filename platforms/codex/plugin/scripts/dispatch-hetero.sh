@@ -5667,7 +5667,12 @@ if (o.effort_applied && o.effort) process.stdout.write("effort " + o.effort + "\
   _pc_timeout_applied=0
   while IFS= read -r _pc_line; do
     case "$_pc_line" in
-      "timeout "*) TIMEOUT="${_pc_line#timeout }"; TIMEOUT_SOURCE="size"; _pc_timeout_applied=1 ;;
+      "timeout "*)
+        # A local no-flag run keeps the local hard cap as its wall: the size budget would
+        # put back the short wall the progress defaults exist to replace.
+        if [ "${LOCAL_PROGRESS_DEFAULTS:-0}" -eq 1 ] && [ "${TIMEOUT_SUPPLIED:-0}" -eq 0 ]; then :; else
+          TIMEOUT="${_pc_line#timeout }"; TIMEOUT_SOURCE="size"; _pc_timeout_applied=1
+        fi ;;
       "effort "*) [ "${EFFORT_EXPLICIT:-0}" -eq 0 ] && EFFORT="${_pc_line#effort }" ;;
     esac
   done <<< "$_pc_apply"

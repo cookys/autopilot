@@ -1675,6 +1675,9 @@ task_fail_line_mode() {
   case "$status" in
     committed|attached|consumed) printf '%s' skip; return 0 ;;
     verify_timeout) printf '%s' skip; return 0 ;;
+    # Preflight refusals (_pf_refuse) stop before any engine runs: not an implementation
+    # failure, so no [fail:實作] line and no strike (PM 01M9PG7V95).
+    umbrella_task|already_merged) printf '%s' skip; return 0 ;;
   esac
   if [ "$status" = "no_op" ] && [ "${OUTCOME_EXIT:-1}" = "0" ]; then
     printf '%s' skip
@@ -5927,7 +5930,9 @@ fleet_task_preflight() {
   ' "$FLEET_TASK_ARG")"
   case "$umb" in
     umbrella)
-      if [ "$ALLOW_UMBRELLA" -ne 1 ]; then
+      # A --fleet-readonly dispatch opens no branch, and umbrella tasks are the ones most
+      # often parked waiting on a readback (PM 01M9PG7V95): it is never refused as umbrella.
+      if [ "$ALLOW_UMBRELLA" -ne 1 ] && [ "$FLEET_READONLY" -ne 1 ]; then
         _pf_refuse "umbrella_task" "傘形單不開新分支，請派到子單：fleet dispatch <自己席位> --parent ${FLEET_TASK_ARG:-<傘形單號>} --size S -- '<子項內容>'，再用子單號重跑；確定要在傘形單上做加 --allow-umbrella" ""
       fi
       ;;

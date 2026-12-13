@@ -59,6 +59,9 @@ PF_AN="$(git -C "$SBX" log -1 --format='%an')"
 git -C "$SBX" -c user.email="$PF_AE" -c user.name="$PF_AN" commit -q --allow-empty -m "$(printf 'landed\n\nFleet-Task: %s\n' "$PF_MERGED")"
 git -C "$SBX" update-ref refs/remotes/origin/develop HEAD
 PF_MERGED_SHA="$(git -C "$SBX" rev-parse --short HEAD)"
+PF_SE_LOG="$TEST_TMP/pf-stage-events.log"
+PF_SE_STUB="$TEST_TMP/pf-stage-event-stub.js"
+printf '%s\n' "require('fs').appendFileSync(${PF_SE_LOG@Q}, JSON.stringify(process.argv.slice(2)) + '\\n');" > "$PF_SE_STUB"
 pf_branches() { git -C "$SBX" branch --list "$1" | wc -l | tr -d ' '; }
 pf_json() { printf '%s\n' "$1" | grep '^{' | tail -n 1; }
 pf_drop_wt() {
@@ -89,8 +92,13 @@ assert_eq "$(pf_branches feat/pf-allow-merged)" "1" "--allow-merged creates the 
 pf_drop_wt "$OUT" feat/pf-allow-merged
 
 OUT="$(cd "$SBX" && PATH="$PF_BIN:$PATH" AUTOPILOT_FLEET_BIN="$PF_BIN/fleet" FLEET_STUB_MODE=umbrella FLEET_STUB_PARENT="$PF_UMBRELLA" FLEET_STUB_CHILD="$PF_CHILD" \
-  "$SCRIPT" --no-verify-tip --fleet-task "$PF_UMBRELLA" --branch feat/pf-umbrella --prompt-file "$PROMPT" --agy-bin "$PF_STUB" 2>&1)"; EXIT=$?
+  AUTOPILOT_STAGE_EVENT_JS="$PF_SE_STUB" "$SCRIPT" --no-verify-tip --fleet-task "$PF_UMBRELLA" --branch feat/pf-umbrella --prompt-file "$PROMPT" --agy-bin "$PF_STUB" 2>&1)"; EXIT=$?
 assert_eq "$EXIT" "3" "umbrella fleet task is refused"
+assert_eq "$(cat "$PF_SE_LOG" 2>/dev/null | grep -c '"fail"')" "0" "umbrella refusal writes no [fail:實作] line (PM 01M9PG7V95)"
+OUT2="$(cd "$SBX" && PATH="$PF_BIN:$PATH" AUTOPILOT_FLEET_BIN="$PF_BIN/fleet" FLEET_STUB_MODE=umbrella FLEET_STUB_PARENT="$PF_UMBRELLA" FLEET_STUB_CHILD="$PF_CHILD" \
+  AUTOPILOT_STAGE_EVENT_JS="$PF_SE_STUB" "$SCRIPT" --no-verify-tip --fleet-readonly --sandbox bwrap --fleet-task "$PF_UMBRELLA" --branch feat/pf-ro-umbrella --prompt-file "$PROMPT" --agy-bin "$PF_STUB" 2>&1)"
+assert_not_contains "$OUT2" 'umbrella_task' "--fleet-readonly is never refused as umbrella (PM 01M9PG7V95)"
+pf_drop_wt "$OUT2" feat/pf-ro-umbrella
 assert_contains "$(pf_json "$OUT")" '"reason":"umbrella_task"' "umbrella refusal reason"
 assert_contains "$(pf_json "$OUT")" "傘形單不開新分支，請派到子單" "umbrella refusal hint"
 assert_eq "$(pf_branches feat/pf-umbrella)" "0" "umbrella refusal creates no branch"

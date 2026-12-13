@@ -806,6 +806,7 @@ assert_eq "hangar" "$(node -e 'const j=JSON.parse(process.argv[1]);process.stdou
 assert_eq "abcdef12" "$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.write((j.live||[])[0]?.sha||"")' "$TICKET_OUT")" "live entry keeps the expected sha"
 # the readback ran after merge: the live step is the LAST step record
 assert_eq "live" "$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.write(j.steps[j.steps.length-1].step)' "$TICKET_OUT")" "live step runs after merge"
+assert_contains "$(fleet_log | grep -- 'step=handin ')" "readback=0 next=finish-triage" "verified handin routes to finish-triage"
 
 # ---- 13. --live readback: one unreadable row fails closed (negative control) ----
 make_repo live_unreadable
@@ -820,6 +821,9 @@ assert_eq "$TICKET_RC" "4" "live not_met exits 4"
 assert_eq "live_not_met" "$(jfield "$TICKET_OUT" terminal)" "terminal live_not_met"
 assert_eq "not_met" "$(step_field "$TICKET_OUT" live status)" "step live not_met"
 assert_eq "unreadable host=hangar-a" "$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.write((j.live||[])[0]?.reason||"")' "$TICKET_OUT")" "live reason names the unreadable host"
+LIVE_COMMENTS="$(fleet_log)"
+assert_contains "$(printf '%s\n' "$LIVE_COMMENTS" | grep -- 'step=handin ')" "readback=4 next=ticket" "failed live handin routes to ticket"
+assert_eq "readback handin" "$(printf '%s\n' "$LIVE_COMMENTS" | sed -n 's/.*step=\(readback\|handin\) .*/\1/p' | paste -sd ' ' -)" "handin follows failed live readback"
 
 # ---- 13b. repeatable --live: two specs, one verified one not (argv parsing + per-name judge) ----
 make_repo live_two
@@ -985,7 +989,8 @@ git -C "$WORK" commit -qm "hot: $FLEET_ID"
 git -C "$WORK" checkout -q develop
 BEFORE_DEVELOP="$(git -C "$WORK" rev-parse develop)"
 STATE="$TEST_TMP/state-hot.json"
-run_ticket "$WORK" "$STATE"
+run_ticket "$WORK" "$STATE" --live hangar=abcdef12
+assert_contains "$(fleet_log | grep -- 'step=readback ')" "hot=1" "hot branch live readback reports hot=1"
 assert_eq "$TICKET_RC" "5" "hot branch exits 5"
 assert_eq "hot_path" "$(jfield "$TICKET_OUT" terminal)" "terminal hot_path"
 assert_eq "$BEFORE_DEVELOP" "$(git -C "$WORK" rev-parse develop)" "hot branch did not move develop"

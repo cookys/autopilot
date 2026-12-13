@@ -88,8 +88,8 @@
 #   [intake] step=<review|gate|merge|live|readback|handin> task=<id> branch=<b> head=<sha12>
 #            hot=<0|1> review=<receipt 路徑>:<verdict> gate_run=<id> load=<affected 套件數/秒>
 #            train=<名|-> readback=<rc> next=<責任人>
-#   Fields the step does not know are "-"; hot/train are Q2a's (written as their fixed
-#   defaults hot=0 train=- until that lane lands). head is the 12-char tip the step acted
+#   Fields the step does not know are "-"; hot reflects the current judgement and train
+#   defaults to "-". head is the 12-char tip the step acted
 #   on. A failed comment never fails the run: one stderr line, run continues.
 #
 # SECOND-ROUND LADDER (Q2b, two rounds max): round 1 needs_fix -> the review findings are
@@ -313,12 +313,13 @@ intake_comment() { # step head_sha review gate_run load readback next [--detail 
   if [ "${8:-}" = "--detail" ]; then detail="${9:-}"; fi
   local line
   line="$(node -e '
-    const [step, task, branch, head, review, gateRun, load, readback, next, detail] = process.argv.slice(1);
-    // hot/train are Q2a fields: fixed defaults until that lane lands (plan §4 grammar).
-    let line = `[intake] step=${step} task=${task} branch=${branch} head=${head} hot=0 review=${review} gate_run=${gateRun} load=${load} train=- readback=${readback} next=${next}`;
+    const [step, task, branch, head, review, gateRun, load, readback, next, detail, hotJson] = process.argv.slice(1);
+    let hot = 0;
+    try { if (JSON.parse(hotJson).hot === true) hot = 1; } catch {}
+    let line = `[intake] step=${step} task=${task} branch=${branch} head=${head} hot=${hot} review=${review} gate_run=${gateRun} load=${load} train=- readback=${readback} next=${next}`;
     if (detail) line += ` ${detail}`;
     process.stdout.write(line);
-  ' "$1" "$FLEET_TASK" "$BRANCH" "${2:--}" "${3:--:-}" "${4:--}" "${5:--/-}" "${6:--}" "${7:--}" "$detail" 2>/dev/null)" || return 0
+  ' "$1" "$FLEET_TASK" "$BRANCH" "${2:--}" "${3:--:-}" "${4:--}" "${5:--/-}" "${6:--}" "${7:--}" "$detail" "${HOT_STATE:-}" 2>/dev/null)" || return 0
   [ -n "$line" ] || return 0
   # node -e cannot require by relative path; hand the lib an absolute one. bin() inside
   # reads FLEET_BIN (test seam), else ~/.local/bin/fleet, else `fleet` on PATH. The
@@ -528,6 +529,14 @@ finish() { # terminal exit_code [extra_json_object]
       rc=4
     fi
   fi
+  if [ "$1" = "merged" ]; then
+    local handin_next="ticket"
+    [ "$terminal" = "merged" ] && handin_next="finish-triage"
+    intake_comment "handin" "${MERGE_SHA:0:12}" "$LAST_REVIEW" "-" "-" "$LAST_READBACK" "$handin_next"
+  elif [ "$1" = "escalated" ] || [ "${HANDIN_REWRITE:-0}" = "1" ]; then
+    intake_comment "handin" "${HEAD_SHA12:--}" "${LAST_REVIEW:--:-}" "-" "-" "$LAST_READBACK" "ticket" \
+      --detail "退回重寫 brief 或換引擎"
+  fi
   write_state "$terminal" "$extra"
   cat "$STATE_TMP"
   exit "$rc"
@@ -694,8 +703,6 @@ resolve_next_engine() { # <from-runner> <from-model> <from-endpoint>
 # escalate_finish <detail-json> — terminal escalated: record the handin line on the task
 # (退回重寫 brief 或換引擎), skipped steps, then finish. No further automatic dispatch.
 escalate_finish() { # detail-json
-  intake_comment "handin" "${HEAD_SHA12:--}" "${LAST_REVIEW:--:-}" "-" "-" "-" "ticket" \
-    --detail "退回重寫 brief 或換引擎"
   record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"
   record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
   finish "escalated" 3 "$1"
@@ -841,8 +848,7 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
     # Without findings there is nothing to hand back to an implementer.
     record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"
     record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
-    intake_comment "handin" "$HEAD_SHA12" "$LAST_REVIEW" "-" "-" "-" "ticket" \
-      --detail "退回重寫 brief 或換引擎"
+    HANDIN_REWRITE=1
     finish "needs_fix" 1 "$(node -e '
       const [rc,verdict,log,reason] = process.argv.slice(1);
       process.stdout.write(JSON.stringify({detail:{review_rc:Number(rc),verdict:verdict||null,review_log:log,reason}}));
@@ -1075,11 +1081,7 @@ if [ "$merge_ok" -ne 1 ] || [ -z "$MERGE_SHA" ]; then
   ' "$MERGE_LOG")"
 fi
 
-# ---- step 5: handin line, then terminal merged ----
-# finish-triage --handoff owns the done_when readback and the task_result write (plan §5);
-# this run's last [intake] line says the ticket is ready for it. readback=<rc> stays "-"
-# here: the readback runs after this process exits, on the live pin.
-intake_comment "handin" "${MERGE_SHA:0:12}" "$LAST_REVIEW" "-" "-" "-" "finish-triage"
+# ---- step 5: finish the merged run and hand in after live readback ----
 finish "merged" 0 "$(node -e '
   const [sha] = process.argv.slice(1);
   process.stdout.write(JSON.stringify({merge_sha:sha}));

@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-CPE2.md@d34438b65b665f84795fdbd16615b2a3f8823240#conv-CPE2",
+  "plan_base_sha": "d34438b65b665f84795fdbd16615b2a3f8823240",
+  "trio_artifact": "trio-conv-CPE2.json",
+  "pm_ruling": "01M9BNQHBBWGVVQTGEH5FB6GP7",
+  "note": "PM ruling 01M9BNQHBBWGVVQTGEH5FB6GP7: one single-seat SHIP-AS-IS review (of e8a0e6f35d68e4cdd79d2a84bf3bc375f02a6693) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-CPE2",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "e8a0e6f35d68e4cdd79d2a84bf3bc375f02a6693",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=CPE2 proto_empty previous-line exemption in scripts/completeness-scan.sh and platforms/codex/plugin/scripts/completeness-scan.sh, plus bare/noargs/marked/gap fixtures in hooks/tests/completeness-scan.test.sh; evidence=both scripts insert the same guard (index 70815d2eaf..9cdf5d1035) that continues past emit_finding only when ln>1 and sed of line ln-1 matches ^[[:space:]]*//.*(No fields|completeness: no-args), and otherwise still emits proto_empty; the tests run bash \"$SCAN\" --files on one-message fixtures and assert live count output of 1, 0, 0, and 1, so removing the guard turns the noargs and marked asserts red while bare.proto and gap.proto (comment not on the immediately previous line) still require a finding; conclusion=the exemption is computed from the scanned file, the two mirrors match, and undocumented empty messages still hit the existing proto_empty gate, so no in-scope correctness, security, or completeness failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-nX4z5S",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "f79e55602b3ff05547ac487e549e11fcf5a85d116ad762b9f1ff1e4aa518d04d",
+      "head_sha": "e8a0e6f35d68e4cdd79d2a84bf3bc375f02a6693"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/completeness-scan.sh",
+      "mode": "100755",
+      "before": "70815d2eafb02e3a8179a050c36bd89773755439",
+      "after": "9cdf5d1035f08077a983b38f21b10be789aaecbb"
+    }
+  ]
+}

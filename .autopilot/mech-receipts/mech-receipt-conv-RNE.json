@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-RNE.md@5867a19d086cbab42181d91bd4d9aacaa20d7e3a#conv-RNE",
+  "plan_base_sha": "5867a19d086cbab42181d91bd4d9aacaa20d7e3a",
+  "trio_artifact": "trio-conv-RNE.json",
+  "pm_ruling": "01M9P828VZBR934MBYR05SVS6K",
+  "note": "PM ruling 01M9P828VZBR934MBYR05SVS6K: one single-seat SHIP-AS-IS review (of fe9c928ccc4f3d59ac0d3b7486c0b686e86080a7) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-RNE",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "fe9c928ccc4f3d59ac0d3b7486c0b686e86080a7",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=classify_outcome clean no_op branch at scripts/dispatch-hetero.sh:10992-10998 and the identical mirror platforms/codex/plugin/scripts/dispatch-hetero.sh:10992-10998, including the following else (timeout/nonzero, nothing committed); evidence=both hunks match (same preimage 7ba7260097); OUTCOME_EXIT is set to 1 then the quoted test [ \"${FLEET_READONLY:-0}\" -ne 1 ] || OUTCOME_EXIT=0 sets 0 only when the value is numerically 1 (unset/empty defaults to 0 and leaves 1); the override sits inside the agent-exit-0 no_op fi and does not touch the else; deleting that line restores readonly no_op to exit 1; conclusion=readonly no_op is success, the existing non-readonly and failure gates stay exit 1, the mirrors match, and no in-scope correctness, security, or completeness failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-Ybi29a",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "db373616d78a3515f7f78cb7799a4412dba1654977b2322437bd4a13f40ad888",
+      "head_sha": "fe9c928ccc4f3d59ac0d3b7486c0b686e86080a7"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "7ba72600971a6ff9a4b75e0e796652468057a3b1",
+      "after": "501d9ba9e98db9f2e9357d41a8a6fc4cfc005e75"
+    }
+  ]
+}

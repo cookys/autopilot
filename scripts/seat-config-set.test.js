@@ -45,3 +45,31 @@ test('seat config edits use temporary HOME and reject .claude', () => {
     assert.match(result.stderr, /Refusing .claude/);
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
+
+test('the config backup keeps the source mode, never the umask-masked default', () => {
+  const home = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'seat-config-mode-'));
+  const scratch = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'seat-config-shim-'));
+  try {
+    const dir = path.join(home, '.autopilot');
+    fs.mkdirSync(dir);
+    const config = path.join(dir, 'config.json');
+    fs.writeFileSync(config, '{"seat":{"token":"secret"}}\n');
+    fs.chmodSync(config, 0o600);
+    // copyFileSync's reflink path happens to preserve the source mode on this filesystem, so
+    // asserting the mode alone would pass with no fix at all. This shim is the filesystem where
+    // reflink is unavailable: the copy degrades to read+write and lands on 0666 & ~umask = 0644.
+    const shim = path.join(scratch, 'shim.cjs');
+    fs.writeFileSync(shim, 'const fs=require("node:fs");\n'
+      + 'fs.copyFileSync=(s,d)=>{fs.writeFileSync(d,fs.readFileSync(s));};\n');
+    const result = spawnSync(process.execPath, ['--require', shim, script, '--set', 'seat.model="new"', '--apply'],
+      { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    assert.equal(result.status, 0, result.stderr);
+    const backup = result.stdout.match(/^backup=(.+)$/m)[1];
+    // A 0600 seat-token config must not become a group/world-readable config.json.bak.
+    assert.equal(fs.statSync(backup).mode & 0o777, 0o600,
+      'backup leaked to ' + (fs.statSync(backup).mode & 0o777).toString(8));
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+});

@@ -529,25 +529,31 @@ ENGINE_CAPABILITY_DIR="$CAPS" node "$REPO_ROOT/scripts/engine-capability-state.j
 assert_exit_code "$?" "0" "projection capability seed succeeds"
 
 STUB="$TEST_TMP/codex"
-cat > "$STUB" <<'STUB'
+# The action reaches the stub through an absolute path baked into the stub itself, not through
+# an inherited variable: run_worker spawns every worker via `env -i` plus the centralised
+# allowlist (2ae7b161ff), so PROJECTION_ACTION exported by run_strict_case never reaches the
+# stub and each case silently ran the default arm.
+PROJECTION_ACTION_FILE="$TEST_TMP/projection-action"
+cat > "$STUB" <<STUB
 #!/usr/bin/env bash
-case "$*" in
+case "\$*" in
   *"exec --help"*) printf -- '--dangerously-bypass-approvals-and-sandbox\n--dangerously-bypass-hook-trust\n'; exit 0 ;;
   *"--version"*) echo "codex-cli projection-test"; exit 0 ;;
 esac
 mkdir -p src
-case "${PROJECTION_ACTION:-ok}" in
+ACTION="\$(cat '$PROJECTION_ACTION_FILE' 2>/dev/null || printf ok)"
+case "\$ACTION" in
   outside)
     printf 'ok\n' > src/out.txt
     printf 'outside\n' > outside.txt
     ;;
   churn)
-    for i in $(seq 1 30); do printf 'line %s\n' "$i"; done > src/out.txt
+    for i in \$(seq 1 30); do printf 'line %s\n' "\$i"; done > src/out.txt
     ;;
   *) printf 'ok\n' > src/out.txt ;;
 esac
 git add -A
-git -c user.email=t@t -c user.name=Projection \
+git -c user.email=t@t -c user.name=Projection \\
   commit -qm projection
 STUB
 chmod +x "$STUB"
@@ -584,6 +590,25 @@ fs.writeFileSync(target, `${JSON.stringify(contract, null, 2)}\n`);
 NODE
 }
 
+# Claude-home deny stays at its fail-closed default: the knob must not be exported
+# here. With it off, a dispatch that dies at the bwrap precondition (exit 2) continues,
+# and a green projection would not prove the gate fired. The deny gate has its own
+# suites (nonclaude-home-deny*.test.sh), which probe a working bwrap or skip.
+# Negative control (red on the revert, on any host): re-adding the export below trips
+# the source-level anchor, even on a bwrap-blocked host where the strict cases never run.
+if grep -Eq '^export[[:space:]]+AUTOPILOT_NONCLAUDE_HOME_DENY=0[[:space:]]*$' "$0"; then
+  fail "AUTOPILOT_NONCLAUDE_HOME_DENY=0 export is back in this suite: it forces the bwrap Claude-home deny off for every strict case, so a dispatch that fail-closes with exit 2 would continue instead of dying at the precondition"
+  finalize_test
+fi
+# On a host where bwrap cannot start, every strict dispatch below fail-closes before the
+# projected unit runs (exit 2 at the deny precondition): the suite SKIPs instead of
+# passing vacuously or going red on a host restriction, matching nonclaude-home-deny.test.sh.
+if ! command -v bwrap >/dev/null 2>&1 || ! bwrap --bind / / --dev-bind /dev /dev --proc /proc true >/dev/null 2>&1; then
+  echo "SKIP [campaign-dispatch-projection] bwrap cannot create a namespace on this host"
+  finalize_test
+  exit 0
+fi
+
 run_strict_case() {
   local name="$1"
   local action="$2"
@@ -591,11 +616,12 @@ run_strict_case() {
   local unit="$TEST_TMP/$name.unit.json"
   local branch="feat/$name"
   write_unit "$campaign" "$unit" "$branch"
+  printf '%s\n' "$action" > "$PROJECTION_ACTION_FILE"
   (
     cd "$REPO" || exit 9
     ENGINE_SCORECARD_DIR="$SCORES" ENGINE_CAPABILITY_DIR="$CAPS" \
     AUTOPILOT_SESSION_MODE_DIR="$SESSION_DIR" AUTOPILOT_DISPATCH_MANIFEST=0 \
-    DISPATCH_QUIET=1 PROJECTION_ACTION="$action" TMPDIR="$TEST_TMP/$name" \
+    DISPATCH_QUIET=1 TMPDIR="$TEST_TMP/$name" \
     "$REPO_ROOT/scripts/dispatch-hetero.sh" \
       --branch "$branch" --base "$BASE" --prompt-file "$PROMPT" \
       --runner codex --model gpt-5.3-codex-spark --codex-bin "$STUB" \

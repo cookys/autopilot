@@ -73,8 +73,66 @@ LEASE_PORT="$(cat "$LEASE_PORT_FILE")"
 export AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL="http://127.0.0.1:${LEASE_PORT}"
 export AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:${LEASE_PORT}"
 export AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN=fake-test-token
-mkdir -p "$AUTOPILOT_SESSION_MODE_DIR" "$TEST_TMP/bin"
+# The routing table's implementer endpoint resolves through the same lease server: a run that
+# defaults to the table seat must find its URL here, not in the operator's endpoints.env.
+TABLE_IMPL_ROW_EARLY="$(node "$REPO_ROOT/scripts/lib/routing-table.js" role implementer)"
+TABLE_IMPL_ENDPOINT_EARLY="$(node -e 'process.stdout.write(String(JSON.parse(process.argv[1]).endpoint||""))' "$TABLE_IMPL_ROW_EARLY")"
+if [ -n "$TABLE_IMPL_ENDPOINT_EARLY" ]; then
+  export "AUTOPILOT_ENDPOINT_${TABLE_IMPL_ENDPOINT_EARLY^^}_URL=http://127.0.0.1:${LEASE_PORT}"
+fi
+# This host blocks user namespaces (NoNewPrivs), so real bwrap cannot start and every local case
+# would die in sandbox_preflight. A pass-through shim (runner-smoke pattern) stands in: it consumes
+# the mount args, honours --chdir and exports the --setenv pairs, then execs the worker argv. The
+# rail's own sandbox checks (preflight probe, deny probe, argv shape) still run; only the kernel
+# namespace is substituted.
+mkdir -p "$TEST_TMP/bin"
+cat > "$TEST_TMP/bin/bwrap" <<'BWRAP_SHIM'
+#!/usr/bin/env bash
+# Consume every option, then exec the worker argv. Each arm below shifts exactly the arity
+# bwrap itself gives that flag; a wrong count desynchronises the loop and the shim ends up
+# exec'ing a mount PATH (e.g. `--dev /dev --proc /proc true` -> `exec /proc true`, exit 126),
+# which sandbox_preflight reads as "bwrap cannot start here" and fails the case closed.
+#   2 tokens: --ro-bind|--bind|--dev-bind|--rbind SRC DEST, --chdir DIR, --setenv K V, --unsetenv K, --perms MODE
+#   1 token:  --dev DIR, --proc DIR, --tmpfs DIR, --die-with-parent, --new-session
+workdir=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --ro-bind|--bind|--dev-bind|--rbind|--setenv)
+      case "$1" in
+        --setenv) export "$2=$3" ;;
+      esac
+      shift 3 ;;
+    --dev|--proc|--tmpfs) shift 2 ;;
+    --chdir) workdir="$2"; shift 2 ;;
+    --unsetenv) unset "$2"; shift 2 ;;
+    --perms) shift 2 ;;
+    --die-with-parent|--new-session) shift 1 ;;
+    --) shift 1; break ;;
+    -*) shift 1 ;;
+    *) break ;;
+  esac
+done
+if [ -n "$workdir" ]; then cd "$workdir" || exit 9; fi
+exec "$@"
+BWRAP_SHIM
+chmod +x "$TEST_TMP/bin/bwrap"
+# The mount-isolation probe (worker-containment.sh) unshares a private mount namespace per worker;
+# this host's user namespaces are blocked, so the probe would fail closed. Force the no_root mode
+# the sibling dispatch suites use: the bwrap shim above is still the worker container.
+export WORKER_MOUNT_FORCE_MODE=no_root
+mkdir -p "$AUTOPILOT_SESSION_MODE_DIR"
 unset AUTOPILOT_QUALIFICATION_OVERRIDE AUTOPILOT_DISPATCH_ROLE AUTOPILOT_TASK_CLASS 2>/dev/null || true
+
+# The qualified implementer seat the rail defaults to. Read from the table (the same source the
+# script reads) so a rename re-points the suite instead of silently failing it. (The URL for the
+# table endpoint is already exported above, next to the other endpoint URLs.)
+TABLE_IMPL_ROW="$(node "$REPO_ROOT/scripts/lib/routing-table.js" role implementer)"
+TABLE_IMPL_MODEL="$(node -e 'process.stdout.write(String(JSON.parse(process.argv[1]).model||""))' "$TABLE_IMPL_ROW")"
+TABLE_IMPL_ENDPOINT="$(node -e 'process.stdout.write(String(JSON.parse(process.argv[1]).endpoint||""))' "$TABLE_IMPL_ROW")"
+if [ -z "$TABLE_IMPL_MODEL" ] || [ -z "$TABLE_IMPL_ENDPOINT" ]; then
+  echo "FAIL [$TEST_NAME] fixture: routing-table roles.implementer names no model/endpoint" >&2
+  exit 1
+fi
 
 GIT="git -c user.email=t@t -c user.name=t -c init.defaultBranch=develop -c commit.gpgsign=false"
 SBX="$TEST_TMP/repo"
@@ -170,19 +228,23 @@ run_local() {
   MF="$(manifest_in "$runs")"
 }
 
-# (a2) A free GLM slot wins before a fixture that otherwise selects codex; gate and manifest carry GLM.
+# (a2) A free GLM slot wins before a fixture that otherwise selects codex; the slot flow's CN gate
+# call carries GLM, and the run itself carries the routing table's qualified implementer seat.
 export AUTOPILOT_LOCAL_SLOTS_CMD='printf %s '\''{"endpoints":[{"id":"qwen-a","state":"up","free":0},{"id":"glm-a","models":["GLM-4"],"state":"up","free":1}]}'\'''
 PROMPT="$TEST_TMP/prompt-a2.txt"
 printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nSize: S\nRole: implementer\nTask-Class: simple-script\nedit ok.txt\n' > "$PROMPT"
 run_local a2
 [ "$EXIT" -eq 0 ] || printf 'local-default diagnostic (a2): %s\n%s\n' "$OUT" "$ERR" >&2
 assert_eq "0" "$EXIT" "a2: GLM fallback exits 0"
-assert_eq "glm" "$(json_get "$OUT" model)" "a2: result model is glm"
+assert_eq "$TABLE_IMPL_MODEL" "$(json_get "$OUT" model)" "a2: result model is the routing table's implementer model"
 assert_file_exists "$MF" "a2: GLM manifest written"
-assert_eq "$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).endpoint||"")' "$MF")" "glm_local" "a2: manifest endpoint is glm_local"
-assert_eq "$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).model||"")' "$MF")" "glm" "a2: manifest model is glm"
+assert_eq "$TABLE_IMPL_ENDPOINT" "$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).endpoint||"")' "$MF")" "a2: manifest endpoint is the routing table's implementer endpoint"
+assert_eq "$TABLE_IMPL_MODEL" "$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).model||"")' "$MF")" "a2: manifest model is the routing table's implementer model"
 assert_contains "$(cat "$LEASE_LOG")" '"url":"/v1/local/lease"' "a2: GLM slot goes through lease"
+# The slot flow's own gate call still carries the slot-selected family; the final gate carries the
+# qualified seat the run actually sends (both land in GATE_LOG).
 assert_contains "$(cat "$GATE_LOG")" '--model glm --endpoint glm_local' "a2: CN gate receives selected GLM model and endpoint"
+assert_contains "$(cat "$GATE_LOG")" "--model $TABLE_IMPL_MODEL --endpoint $TABLE_IMPL_ENDPOINT" "a2: CN gate receives the qualified model and its endpoint"
 
 # (a2rr) Equal local capacity rotates away from the previously selected Qwen backend.
 export AUTOPILOT_LOCAL_SLOTS_CMD='printf %s '\''{"endpoints":[{"id":"qwen-a","state":"up","free":2},{"id":"glm-a","models":["GLM-4"],"state":"up","free":2}]}'\'''
@@ -193,8 +255,9 @@ printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nSize: S\nRole: implementer\nTask
 run_local a2rr
 [ "$EXIT" -eq 0 ] || printf 'local-default diagnostic (a2rr): %s\n%s\n' "$OUT" "$ERR" >&2
 assert_eq "0" "$EXIT" "a2rr: tied local slots dispatch successfully"
-assert_eq "glm" "$(json_get "$OUT" model)" "a2rr: prior Qwen choice rotates unpinned run to GLM"
+assert_eq "$TABLE_IMPL_MODEL" "$(json_get "$OUT" model)" "a2rr: prior Qwen choice rotates unpinned run to GLM; the run carries the routing table's qualified implementer model"
 assert_contains "$(cat "$GATE_LOG")" '--model glm --endpoint glm_local' "a2rr: CN gate receives tie-selected GLM"
+assert_contains "$(cat "$GATE_LOG")" "--model $TABLE_IMPL_MODEL --endpoint $TABLE_IMPL_ENDPOINT" "a2rr: CN gate receives the qualified model and its endpoint"
 TIE_CHECK_RR="$TEST_TMP/tie-check-rr.json"
 printf '{"family":"qwen"}\n' > "$TIE_CHECK_RR"
 TIE_DECISION="$(node - "$TIE_CHECK_RR" <<'NODE'
@@ -214,7 +277,7 @@ assert_contains "$TIE_DECISION" '"pick_reason":"tie_round_robin"' "a2rr: tie sel
 
 export AUTOPILOT_LOCAL_SLOTS_CMD='printf %s '\''{"free":1,"draining":false}'\'''
 
-# (a) implementer, no --runner -> manifest runner local, model qwen.
+# (a) implementer, no --runner -> manifest runner local, the routing table's qualified model.
 PROMPT="$TEST_TMP/prompt-a.txt"
 printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nSize: S\nRole: implementer\nScope: ok.txt\nTask-Class: simple-script\nedit ok.txt\n' > "$PROMPT"
 run_local a
@@ -223,17 +286,63 @@ assert_eq "0" "$EXIT" "a: implementer with no --runner exits 0"
 assert_eq "2" "$(git -C "$SBX" rev-list --parents -n1 feat/local-a | wc -w | tr -d ' ')" "a: non-scratch commit retains its base parent"
 assert_not_contains "$(cat "$TEST_TMP/a.err")" 'engine-preflight:' "a: a free local slot bypasses cloud preflight"
 assert_eq "local" "$(json_get "$OUT" runner)" "a: result runner is local"
-assert_eq "qwen" "$(json_get "$OUT" model)" "a: result model is qwen"
+# The id the gateway serves, read from the table (never hardcoded here): a bare family name is
+# not a model it lists. RED before the fix: MODEL stayed the family name "qwen".
+assert_eq "$TABLE_IMPL_MODEL" "$(json_get "$OUT" model)" "a: result model is the routing table's implementer model"
 assert_file_exists "$MF" "a: manifest written"
 assert_eq "local" "$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).runner)' "$MF")" "a: manifest runner is local"
-assert_eq "qwen" "$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).model)' "$MF")" "a: manifest model is qwen"
+assert_eq "$TABLE_IMPL_MODEL" "$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).model)' "$MF")" "a: manifest model is the routing table's implementer model"
+assert_eq "$TABLE_IMPL_ENDPOINT" "$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).endpoint||"")' "$MF")" "a: manifest endpoint is the routing table's implementer endpoint"
 assert_eq "$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).effort||"")' "$MF")" "medium" "a: implicit local manifest sends medium effort"
 LOCAL_ARGV_A="$(git -C "$SBX" show "feat/local-a:local-argv.txt")"
 assert_contains "$LOCAL_ARGV_A" "--effort" "a: local stub receives an explicit effort argument"
 assert_contains "$LOCAL_ARGV_A" "medium" "a: local stub receives medium effort"
+assert_contains "$LOCAL_ARGV_A" "$(printf -- '--model\n%s' "$TABLE_IMPL_MODEL")" "a: the local worker is launched with the qualified model"
 assert_eq "<null>" "$(json_get "$OUT" local_fallback)" "a: local choice records local_fallback null"
 assert_eq "null" "$(node -e 'const v=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).local_fallback; process.stdout.write(v===null?"null":JSON.stringify(v))' "$MF")" "a: manifest local_fallback is null"
-assert_contains "$(cat "$GATE_LOG")" '--model qwen --endpoint qwen_local' "a: CN gate receives selected Qwen model and endpoint"
+assert_contains "$(cat "$GATE_LOG")" "--model $TABLE_IMPL_MODEL --endpoint $TABLE_IMPL_ENDPOINT" "a: CN gate receives the qualified model and its endpoint"
+
+# (a6) --runner local with no --model: the same qualified seat, and an explicit --model still wins.
+RUNS="$TEST_TMP/runs-a6"; mkdir -p "$RUNS"
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
+  "$SCRIPT" --no-verify-tip --context-window off --runner local --pin-reason "test fixture" \
+  --branch feat/local-a6 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/a6.err")"; EXIT=$?
+[ "$EXIT" -eq 0 ] || printf 'local-default diagnostic (a6): %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/a6.err")" >&2
+assert_eq "0" "$EXIT" "a6: --runner local with no --model exits 0"
+assert_eq "$TABLE_IMPL_MODEL" "$(json_get "$OUT" model)" "a6: result model is the routing table's implementer model"
+assert_eq "$TABLE_IMPL_ENDPOINT" "$(node -e 'const o=JSON.parse(String(process.argv[1]).split(/\r?\n/).reverse().find(l=>l.trim().startsWith("{")));process.stdout.write(String(o.endpoint||""))' "$OUT")" "a6: result endpoint is the routing table's implementer endpoint"
+assert_contains "$(git -C "$SBX" show "feat/local-a6:local-argv.txt" 2>/dev/null)" "$(printf -- '--model\n%s' "$TABLE_IMPL_MODEL")" "a6: the worker is launched with the qualified model"
+# An explicit --model is a pin: the default never overwrites it, and the endpoint follows that model.
+RUNS="$TEST_TMP/runs-a6b"; mkdir -p "$RUNS"
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
+  AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL="http://127.0.0.1:${LEASE_PORT}" \
+  "$SCRIPT" --no-verify-tip --context-window off --runner local --pin-reason "test fixture" --model qwen-local \
+  --branch feat/local-a6b --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/a6b.err")"; EXIT=$?
+[ "$EXIT" -eq 0 ] || printf 'local-default diagnostic (a6b): %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/a6b.err")" >&2
+assert_eq "0" "$EXIT" "a6b: explicit --model exits 0"
+assert_eq "qwen-local" "$(json_get "$OUT" model)" "a6b: explicit --model is never rewritten by the default"
+
+# (a7) Negative control: the routing-table default taken back out turns (a6) red.
+MUT_LOCAL_DEFAULT="$TEST_TMP/dispatch-hetero.familydefault.sh"
+node -e '
+const fs = require("fs");
+const src = fs.readFileSync(process.argv[1], "utf8");
+const needle = "    MODEL=\"$_local_default_model\"\n    unset _local_default_model\n";
+if (!src.includes(needle)) process.exit(3);
+fs.writeFileSync(process.argv[2], src.replace(needle, "    MODEL=\"${_slot_family:-qwen}\"\n    unset _local_default_model\n"));
+' "$SCRIPT" "$MUT_LOCAL_DEFAULT" || fail "negative control: runner-local default anchor not found"
+chmod +x "$MUT_LOCAL_DEFAULT"
+# Run the mutant from inside scripts/: the dispatcher hard-sources $SELF_DIR/lib/* relative to
+# its own location, so a copy in $TEST_TMP dies precondition_failed before any model default applies.
+MUT_LOCAL_DEFAULT_RUN="$REPO_ROOT/scripts/dispatch-hetero.familydefault-a7.sh"
+cp "$MUT_LOCAL_DEFAULT" "$MUT_LOCAL_DEFAULT_RUN"
+RUNS="$TEST_TMP/runs-a7"; mkdir -p "$RUNS"
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
+  "$MUT_LOCAL_DEFAULT_RUN" --no-verify-tip --context-window off --runner local --pin-reason "test fixture" \
+  --branch feat/local-a7 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/a7.err")"; EXIT=$?
+rm -f "$MUT_LOCAL_DEFAULT_RUN"
+assert_neq "$TABLE_IMPL_MODEL" "$(json_get "$OUT" model)" "negative control: the family-name default is not the served model"
+assert_contains "$(json_get "$OUT" model)" "qwen" "negative control: the reverted default is the bare family name"
 
 # (a3) Local runner explicitly rejects effort values unsupported by the gateway.
 RUNS="$TEST_TMP/runs-a3"; mkdir -p "$RUNS"
@@ -373,6 +482,7 @@ RUNS="$TEST_TMP/runs-e"
 mkdir -p "$RUNS"
 OUT="$(cd "$SBX" && env -u AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL -u AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN \
   -u AUTOPILOT_ENDPOINT_GLM_LOCAL_URL -u AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN \
+  -u "AUTOPILOT_ENDPOINT_${TABLE_IMPL_ENDPOINT_EARLY^^}_URL" \
   AUTOPILOT_ENDPOINTS_ENV=/nonexistent AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
   "$SCRIPT" --no-verify-tip --context-window off --grok-bin "$STUB_GROK" \
   --branch feat/local-e --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/e.err")"
@@ -504,7 +614,7 @@ dd if=/dev/zero of="$SBX/big.bin" bs=1000 count=500 status=none
 CFG="$TEST_TMP/ctx-config.json"
 printf '%s\n' '{"local_context_bytes":100}' > "$CFG"
 : > "$GROK_ARGV"; : > "$LEASE_LOG"; RUNS="$TEST_TMP/runs-g"; mkdir -p "$RUNS"
-OUT="$(cd "$SBX" && env AUTOPILOT_CONFIG_FILE="$CFG" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_CONFIG_FILE="$CFG" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
   "$SCRIPT" --allow-cloud-fallback --no-verify-tip --context-window off --grok-bin "$STUB_GROK" \
   --branch feat/local-g --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/g.err")"
 EXIT=$?
@@ -517,7 +627,7 @@ assert_not_contains "$(cat "$LEASE_LOG")" '"method":"DELETE"' "g: oversized cont
 
 # (g-deny) pace_cloud_fallback without the flag exits non-zero; first line is engine_unavailable.
 RUNS="$TEST_TMP/runs-g-deny"; mkdir -p "$RUNS"
-OUT="$(cd "$SBX" && env -u AUTOPILOT_ALLOW_CLOUD_FALLBACK AUTOPILOT_CONFIG_FILE="$CFG" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
+OUT="$(cd "$SBX" && env -u AUTOPILOT_ALLOW_CLOUD_FALLBACK PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_CONFIG_FILE="$CFG" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
   "$SCRIPT" --no-verify-tip --context-window off --grok-bin "$STUB_GROK" \
   --branch feat/local-g-deny --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/g-deny.err")"
 EXIT=$?
@@ -585,7 +695,12 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="
   --branch feat/local-j --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/j.err")"
 EXIT=$?
 assert_eq "0" "$EXIT" "j: busy-at-run cloud retry exits 0"
-case "$OUT" in actual_engine:*) ;; *) fail "j: opt-in redispatch first line is actual_engine: $(printf '%s' "$OUT" | head -n 1)" ;; esac
+# The busy-at-run death happens AFTER emit (maybe_redispatch_cloud_busy runs post-emit by design,
+# so identity restoration and the result row finish first): stdout carries the engine_unavailable
+# row first, then the actual_engine line, then the cloud result. Only the pre-probe path (h)
+# retreats before any emit and leads with actual_engine.
+case "$OUT" in *'"status": "engine_unavailable"'*) ;; *) fail "j: run-time busy death keeps its engine_unavailable row: $(printf '%s' "$OUT" | head -n 1)" ;; esac
+case "$OUT" in *'actual_engine: grok/grok-4.7'*) ;; *) fail "j: opt-in redispatch prints the actual_engine line" ;; esac
 assert_eq "grok" "$(json_get "$OUT" runner)" "j: busy-at-run retry uses grok"
 FB_J="$(node -e 'const o=JSON.parse(String(process.argv[1]).split(/\n/).reverse().find(l=>l.trim().startsWith("{")));process.stdout.write(JSON.stringify(o.local_fallback))' "$OUT")"
 assert_eq '{"reason":"no_free_slot","detail":"busy_at_run"}' "$FB_J" "j: busy-at-run fallback detail"

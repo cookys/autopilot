@@ -1,0 +1,52 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-M3A6.md@1797859766a462415fd4e170e7ce11f3fa94b18f#conv-M3A6",
+  "plan_base_sha": "1797859766a462415fd4e170e7ce11f3fa94b18f",
+  "trio_artifact": "trio-conv-M3A6.json",
+  "pm_ruling": "01M9R0SPZYNMZX3F5Q8WWMXM01",
+  "note": "PM ruling 01M9R0SPZYNMZX3F5Q8WWMXM01: generation 5 of cap 2 adjudicated (follows 01M9QNQ3X119GC7M5ZQN438VKS); review verdict FIX-THEN-SHIP kept as given.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "FIX-THEN-SHIP",
+    "mechanism_id": "conv-M3A6",
+    "source_verdict": "FIX-THEN-SHIP",
+    "source_head_sha": "f30fd47eea68b2e5fdd361fc4cb570dc4daa66a7",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "FIX-THEN-SHIP",
+      "findings": "🟠 [n2-split-items-omitted] MUST-FIX hooks/tests/readback-handin-format.test.sh defines SPLIT_ITEMS and includes it in the N2 pristine restore loop (line 237, which asserts \"where the guard-stripped mutant said true (split-items.json)\"), but omits \"$SPLIT_ITEMS\" from the N2 mutant loop (line 225) and the (3c) fixture loop (line 169), so the red-before-green negative control never runs on split-items.json while claiming the mutant flipped it; add \"$SPLIT_ITEMS\" to the for-loop fixture lists at lines 169 and 225\nclass: incomplete-negative-control\nclass_sites: [\"hooks/tests/readback-handin-format.test.sh:169\", \"hooks/tests/readback-handin-format.test.sh:225\"]",
+      "findings_list": [
+        "🟠 [n2-split-items-omitted] MUST-FIX hooks/tests/readback-handin-format.test.sh defines SPLIT_ITEMS and includes it in the N2 pristine restore loop (line 237, which asserts \"where the guard-stripped mutant said true (split-items.json)\"), but omits \"$SPLIT_ITEMS\" from the N2 mutant loop (line 225) and the (3c) fixture loop (line 169), so the red-before-green negative control never runs on split-items.json while claiming the mutant flipped it; add \"$SPLIT_ITEMS\" to the for-loop fixture lists at lines 169 and 225\nclass: incomplete-negative-control\nclass_sites: [\"hooks/tests/readback-handin-format.test.sh:169\", \"hooks/tests/readback-handin-format.test.sh:225\"]"
+      ],
+      "no_finding_proof": null,
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-PU8LR1",
+      "error": null,
+      "usage": {
+        "total_tokens": 37219,
+        "input_tokens": 13827,
+        "output_tokens": 23392,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "74c970dfb88b10ea1c66cc9b4dcd789eef031e0633e2e85eddfa0fdc0539a001",
+      "head_sha": "f30fd47eea68b2e5fdd361fc4cb570dc4daa66a7"
+    },
+    "policy_version": 2,
+    "basis": "pm_adjudicated",
+    "generation": 5,
+    "generation_cap": 2,
+    "pm_msg": "01M9R0SPZYNMZX3F5Q8WWMXM01",
+    "follows_task": "01M9QNQ3X119GC7M5ZQN438VKS"
+  },
+  "files": [
+    {
+      "path": "scripts/lib/readback-loop.js",
+      "mode": "100644",
+      "before": "5a5879e3ad91a0857bd3c433beaf7467cd8290f7",
+      "after": "b9d49dc2acb0689d016e489f6b3f86aaaef7e085"
+    }
+  ]
+}

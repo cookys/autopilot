@@ -1619,13 +1619,29 @@ async function handleCollect(flags) {
             ? f.title.trim()
             : `${f.class} ${(f.class_sites || []).join(' ')}`);
         const id = deriveStructuredFindingId(res.seat.id, f, seenFindingIds);
+        // Rule 1 (review convergence guards): a blocking severity (Critical/Major) without an
+        // attachable failure_scenario (the input or state that leads to the wrong result) is
+        // demoted to a note AT ADMISSION (scripts/lib/finding-class.js demoteNoScenario — idempotent:
+        // validateReviewText may already have demoted it), and the note is recorded in findings.json
+        // so every consumer of the ledger (finalize verdict, fix-round, recheck) reads a note back,
+        // never an unattached blocker.
+        // The default severity is resolved FIRST: a missing or non-canonical severity defaults to
+        // the conservative Major, so a finding that omits it or misspells it is judged by the same
+        // gate as an explicit Major and demoted here — not coerced to Major after demotion already
+        // ran and skipped it, which would file an unattached blocker and trigger a fix round.
+        const effectiveSeverity = SEVERITY_WORDS.has(f.severity) ? f.severity : 'Major';
+        const { finding: admitted } = findingClass.demoteNoScenario({ ...f, severity: effectiveSeverity });
         return {
           id,
-          severity: SEVERITY_WORDS.has(f.severity) ? f.severity : 'Major',
+          severity: SEVERITY_WORDS.has(admitted.severity) ? admitted.severity : 'Major',
           seat: res.seat.id,
           text,
-          class: f.class,
-          class_sites: f.class_sites,
+          class: admitted.class,
+          class_sites: admitted.class_sites,
+          ...(admitted.demoted_to_note ? {
+            demoted_to_note: true,
+            demotion_reason: admitted.demotion_reason,
+          } : {}),
         };
       })
       : extractFindings(res.seat.id, findingsStr, seenFindingIds);

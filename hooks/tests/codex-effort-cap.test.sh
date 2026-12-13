@@ -1,5 +1,18 @@
 #!/usr/bin/env bash
 # dispatch-hetero Codex effort regression; no live runner or network.
+# TMPDIR hygiene: lib.sh creates TEST_TMP under $TMPDIR (mktemp -d -t). On a host whose
+# /tmp is a read-only mount — or when the caller cleared TMPDIR (`env -u TMPDIR`, as the
+# task's verify command does) — that fails before the first assertion. Fall back to a
+# writable per-user runtime dir (XDG_RUNTIME_DIR → /run/user/<uid> → /dev/shm) only in
+# that case; a normal writable /tmp or explicit TMPDIR is untouched.
+if ! { [ -n "${TMPDIR:-}" ] && [ -d "$TMPDIR" ] && [ -w "$TMPDIR" ]; } \
+   && ! { [ -z "${TMPDIR:-}" ] && [ -d /tmp ] && [ -w /tmp ]; }; then
+  __tt_tmp_base="${XDG_RUNTIME_DIR:-}"
+  { [ -n "$__tt_tmp_base" ] && [ -d "$__tt_tmp_base" ] && [ -w "$__tt_tmp_base" ]; } || __tt_tmp_base="/run/user/$(id -u)"
+  { [ -d "$__tt_tmp_base" ] && [ -w "$__tt_tmp_base" ]; } || __tt_tmp_base="/dev/shm"
+  mkdir -p "$__tt_tmp_base/autopilot-test-tmp" && export TMPDIR="$__tt_tmp_base/autopilot-test-tmp"
+  unset __tt_tmp_base
+fi
 . "$(dirname "$0")/lib.sh"
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
   AUTOPILOT_PARENT_RUN_ID AUTOPILOT_RECONCILE_RECEIPT AUTOPILOT_WORKTREE_ROOT_RUN_ID \
@@ -13,6 +26,15 @@ mkdir -p "$TEST_TMP/codex-home"; echo '{}' > "$TEST_TMP/codex-home/auth.json"; e
 export DISPATCH_DETACH=0 AUTOPILOT_SETTLE_MS=0
 mkdir -p "$AUTOPILOT_SESSION_MODE_DIR"
 
+# 489214c616 made every non-Claude worker (codex included) refuse unless a bwrap home-deny
+# sandbox can start. A host whose kernel forbids unprivileged user namespaces fails that probe,
+# and the suite would then go red for a reason unrelated to effort. Probe once and disable the
+# deny sandbox ONLY when bwrap cannot start — the same isolation dispatch-hetero-grok-identity
+# uses. Never a skip: the effort assertions below still run either way.
+if ! bwrap --ro-bind / / --dev /dev --proc /proc true >/dev/null 2>&1; then
+  export AUTOPILOT_NONCLAUDE_HOME_DENY=0
+fi
+
 SCRIPT="$REPO_ROOT/scripts/dispatch-hetero.sh"
 SBX="$TEST_TMP/repo"
 mkdir -p "$SBX"
@@ -23,15 +45,20 @@ printf 'Create codex-argv.txt.\n' > "$PROMPT"
 
 # Same probe responses and argv capture as dispatch-hetero.test.sh.
 STUB_CODEX="$TEST_TMP/codex"
-export CODEX_ARGV="$TEST_TMP/codex.argv"
-cat > "$STUB_CODEX" <<'EOF'
+CODEX_ARGV="$TEST_TMP/codex.argv"
+# 2ae7b161ff spawns every worker under `env -i` plus a fixed allowlist, so an arbitrary
+# variable the suite exports no longer reaches the stub. The capture path is therefore baked
+# into the stub body as a literal (unquoted heredoc expands $CODEX_ARGV here, in the suite,
+# while the stub's own runtime variables stay escaped), not read back from its environment.
+cat > "$STUB_CODEX" <<EOF
 #!/usr/bin/env bash
-case "$*" in
+case "\$*" in
   *"exec --help"*) printf -- '--dangerously-bypass-approvals-and-sandbox\n--dangerously-bypass-hook-trust\n'; exit 0 ;;
   *"--version"*) echo "codex-cli 9.9.9 (test stub)"; exit 0 ;;
 esac
-printf '%s\n' "$@" > "$CODEX_ARGV"
-printf 'codex argv\n' > codex-argv.txt
+# The dispatch runs codex contained (private /tmp), so the argv goes into the worktree,
+# where the dispatch commits it; the test reads it back from the dispatched branch.
+printf '%s\n' "\$@" > codex-argv.txt
 EOF
 chmod +x "$STUB_CODEX"
 
@@ -45,6 +72,7 @@ run_codex() {
     --timeout 30s "$@" 2>&1)"
   local code=$?
   assert_eq 0 "$code" "$label dispatch exit ($OUT)"
+  git -C "$SBX" show "feat/$label:codex-argv.txt" > "$CODEX_ARGV" 2>/dev/null || true
 }
 
 # 1. An unpinned Codex call defaults to low, never xhigh.

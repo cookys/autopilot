@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-RAILNG2.md@c6b92098a79b03a78783ec672860bfdf27e73ec9#conv-RAILNG2",
+  "plan_base_sha": "c6b92098a79b03a78783ec672860bfdf27e73ec9",
+  "trio_artifact": "trio-conv-RAILNG2.json",
+  "pm_ruling": "01M9QWZF9DYPS64AX8S8AX4BXN",
+  "note": "PM ruling 01M9QWZF9DYPS64AX8S8AX4BXN: one single-seat SHIP-AS-IS review (of 686f3e84719eafc1deb0a73f6a0672c44b25bb7c) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "conv-RAILNG2",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "686f3e84719eafc1deb0a73f6a0672c44b25bb7c",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=wt_gitfile_check, _wt_safe_run, _wt_git, inline Node railGitArgs/railGitEnv git calls, all 11 gate/helper _wt_safe_run call sites, classify_outcome boundary handling, dispatch_detached_run declare -f export, scripts/platforms mirror parity, hooks/tests/dispatch-hetero-nested-git.test.sh, and scripts/dispatch-hetero-nested-git.test.js; evidence=scripts/dispatch-hetero.sh and platforms/codex/plugin/scripts/dispatch-hetero.sh have identical git blob hashes (251de43a51..24f6890389), wt_gitfile_check uses BSD-compatible case-insensitive find with -mindepth 2 -iname .git -prune -print and fails closed on traversal error, _wt_safe_run preserves existing GIT_CONFIG_COUNT dynamically and disables system config, core.hooksPath, and core.fsmonitor across _wt_git and child gate scripts and is exported in dispatch_detached_run, and both tests fail if the nested_git guard is reverted or uses GNU-only -quit; conclusion=all in-scope correctness, security, mirror-parity, and negative-control requirements are satisfied with no MUST-FIX defect remaining",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-odschu",
+      "error": null,
+      "usage": {
+        "total_tokens": 32476,
+        "input_tokens": 14005,
+        "output_tokens": 18471,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "dd71f8130ffb8d1aa0bd60b08562cf00beaf85a85364904811b336c20950da8f",
+      "head_sha": "686f3e84719eafc1deb0a73f6a0672c44b25bb7c"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "251de43a51b60a6208ed414fc4343a3c63b3373a",
+      "after": "24f68903895f1877736b0117d1eb9b3394b82472"
+    }
+  ]
+}

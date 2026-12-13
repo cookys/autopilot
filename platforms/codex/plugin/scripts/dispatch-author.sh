@@ -53,12 +53,14 @@
 #
 # USAGE:
 #   scripts/dispatch-author.sh --runner codex|agy|grok|cc-shim|local|anthropic-compatible|claude-native|cursor --model <name> --prompt-file <file>
-#       # local: shorthand for cc-shim + --endpoint qwen_local + --sandbox bwrap.
-#       #   --endpoint or --sandbox with any other value is a precondition conflict
-#       #   (the same default value is allowed). Result and manifest record runner
-#       #   local, resolved_runner cc-shim, endpoint qwen_local. Child env sets
+#       # local: shorthand for cc-shim + --endpoint <routing-table roles.implementer.endpoint>
+#       #   (qwen4_35b_local today) + --sandbox bwrap. --endpoint or --sandbox with any other
+#       #   value is a precondition conflict (the same default value is allowed). Result and
+#       #   manifest record runner local, resolved_runner cc-shim, that endpoint. Child env sets
 #       #   ENABLE_TOOL_SEARCH=false and does not set
 #       #   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC.
+#       #   --model is optional here: with no --model the local default is
+#       #   routing-table roles.implementer.model + .endpoint, and one stderr line names it.
 #       # explicit mode (non-strict roster path)
 #   scripts/dispatch-author.sh --strict-roster --repo-root <consuming-repo> --prompt-file <file>
 #       # active `/l6` contract: strict roster selection only.
@@ -101,9 +103,9 @@
 # OUTPUT: one JSON object on stdout:
 #   {
 #     "runner": "codex|agy|grok|cc-shim|local|anthropic-compatible|claude-native|cursor",
-#     "resolved_runner": "cc-shim", "endpoint": "qwen_local",   # only when --runner local
+#     "resolved_runner": "cc-shim", "endpoint": "<qwen4_35b_local>",   # only when --runner local
 #     "model": "...",
-#     "status": "authored|empty_output|precondition_failed|runner_failed|containment_breach|truncated|quota_exhausted",
+#     "status": "authored|empty_output|precondition_failed|runner_failed|containment_breach|truncated|quota_exhausted|rate_limited",
 #     "raw_log": "<path>",
 #     "error": "...",
 #     "selection_source": "explicit_cli|strict_roster",
@@ -120,11 +122,24 @@
 #
 #   On strict-contract containment violations (repo-state changed), status becomes
 #   containment_breach with exit code 4.
-# EXIT: 0 = authored (non-empty raw output), 1 = empty_output, 2 = precondition_failed, 3 = runner_failed, 4 = containment_breach, 5 = truncated, 6 = quota_exhausted
+#   Local-rail rate limiting (01M9K9EM79K96S5PTNVZQ6WQER): a 429 / concurrency_limit_exceeded
+#   answer from the local gateway is retried up to AUTOPILOT_AUTHOR_RATE_LIMIT_RETRIES times
+#   (default 4 attempts) honouring Retry-After (default 5s) plus 0-30% jitter, LOCAL RUNNER ONLY
+#   (--runner local, or cc-shim/claude-native whose endpoint resolves to a local one). When the
+#   attempts run out the status is rate_limited (exit 7), never runner_failed and never an
+#   unrecognized_model reading. Every refusal and failure line carries a trailing
+#   "hint: <the parameter to change>"; the same line is appended to the result JSON's error.
+# EXIT: 0 = authored (non-empty raw output), 1 = empty_output, 2 = precondition_failed, 3 = runner_failed, 4 = containment_breach, 5 = truncated, 6 = quota_exhausted, 7 = rate_limited
 #   (non-codex: missing/incomplete AUTHOR/END frame or tool-narration inside the frame;
 #   error is one of frame_missing / frame_format / end_missing / tool_narration;
 #   frame_format = both derived markers present but not on separate lines, result adds frame_derived). Codex transport is
 #   unchanged and never emits truncated.
+#   A runner failure, empty output, or missing/absent AUTHOR frame whose captures
+#   name an upstream HTTP quota/rate failure (e.g. a gateway 429) exits non-zero
+#   with status rate_limited (a named quota exhaustion keeps quota_exhausted/6)
+#   and an error starting `upstream HTTP <code>: <first line>`; the
+#   generate_session_title chrome line is never the cause
+#   (lib/upstream-error.sh, exact-match skip).
 # Follow-up: AUTHOR/END locator awk is duplicated from dispatch-review.sh (v2.36.4
 # grok glued-preamble split + v2.36.70 duplicate-BEGIN handling). Extract a shared
 # lib rather than a third hand-rolled parser.
@@ -167,6 +182,10 @@ _AUTHOR_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 [ -r "$_AUTHOR_SELF_DIR/lib/dispatch-lane.sh" ] && . "$_AUTHOR_SELF_DIR/lib/dispatch-lane.sh" || true
 # shellcheck source=lib/token-seat.sh
 . "$_AUTHOR_SELF_DIR/lib/token-seat.sh"
+# Shared upstream-error extractor (lib/upstream-error.sh): one node child reads the
+# run's raw log / stderr / last-message sidecar and names the upstream HTTP failure.
+UPSTREAM_ERROR_SELF_DIR="$_AUTHOR_SELF_DIR"
+. "$_AUTHOR_SELF_DIR/lib/upstream-error.sh"
 # shellcheck source=lib/codeforge-collect.sh
 # Best-effort: a missing helper skips usage collect; it never changes the author result.
 [ -r "$_AUTHOR_SELF_DIR/lib/codeforge-collect.sh" ] && . "$_AUTHOR_SELF_DIR/lib/codeforge-collect.sh" || true
@@ -190,6 +209,9 @@ RUNNER=""; MODEL=""; PROMPT_FILE=""; EFFORT="xhigh"; EFFORT_EXPLICIT=0; TIMEOUT=
 SANDBOX="off"; SANDBOX_SUPPLIED=0; LOCAL_RUNNER=0; AUTHOR_PUBLIC_RUNNER=""
 HARD_TIMEOUT=""; HARD_TIMEOUT_SUPPLIED=0
 AUTHOR_BACKEND_ERROR=""; AUTHOR_TRANSPORT_STATUS=""; AUTHOR_WATCH_KIND=""; AUTHOR_WATCH_STATUS=""
+# Local-rail rate-limit state (01M9K9EM79K96S5PTNVZQ6WQER). LOCAL_RUNNER_MODEL_DEFAULT records that
+# --model was not supplied and came from the routing table, so the local-default stderr line prints once.
+LOCAL_RUNNER_MODEL_DEFAULT=""; LOCAL_RETRY_ATTEMPTS=0; LOCAL_RETRY_MAX=4
 AUTHOR_HARD_SPEC=""; AUTHOR_IDLE_S=""; AUTHOR_HARD_S=""; AUTHOR_SAMPLE_S=""
 FLEET_TASK_ARG=""; AUTHOR_FLEET_TASK_ID=""
 REPO_ROOT=""; STRICT_ROSTER=0; STRICT_CONTRACT=0; CONTRACT_FILE=""; CONTRACT_FILE_SUPPLIED=0
@@ -557,6 +579,13 @@ emit_result() {
   local extra_fields="${5-}"
   AUTHOR_FINAL_STATUS="$status"
 
+  # One hint line per non-authored outcome, appended BEFORE the JSON is built so the same text
+  # reaches both the result's error field and the stderr line below (01M9K9EM79K96S5PTNVZQ6WQER).
+  # hint_for_message is idempotent: a message that already carries "hint:" passes through.
+  if [ "$status" != "authored" ] && [ "$error_message" != "null" ]; then
+    error_message="$(hint_for_message "${error_message//$'\n'/ }")"
+  fi
+
   # Identity containment rail: compare + restore consuming-repo identity when a
   # pre-run snapshot was taken. Drift FLAGS only (additive JSON field + warning);
   # does NOT change the exit code (containment_breach is a separate rail).
@@ -651,7 +680,8 @@ emit_result() {
   local _au_json
   local _pub_runner="${AUTHOR_PUBLIC_RUNNER:-$RUNNER}"
   if [[ "${LOCAL_RUNNER:-0}" -eq 1 ]]; then
-    extra_fields="${extra_fields}, \"resolved_runner\": \"cc-shim\", \"endpoint\": \"qwen_local\""
+    # The endpoint is whatever the routing table's implementer row resolved to, not a literal.
+    extra_fields="${extra_fields}, \"resolved_runner\": \"cc-shim\", \"endpoint\": \"$(json_escape "${ENDPOINT:-}")\""
   fi
   _au_json="$(printf '{ "runner": "%s", "model": "%s", "status": "%s", "raw_log": %s, "error": %s, "selection_source": "%s", "selection_path": %s, "verification_author": %s%s }' \
     "$(json_escape "$_pub_runner")" "$(json_escape "$MODEL")" "$(json_escape "$status")" \
@@ -677,7 +707,7 @@ emit_result() {
   # the exit code or stderr never mistakes a refused or failed run for a finished one.
   # DISPATCH_QUIET (callers that parse stdout+stderr together as JSON) mutes the line, never the exit code.
   if [ "$status" != "authored" ]; then
-    [ -n "${DISPATCH_QUIET:-}" ] || printf 'dispatch-author: %s: %s\n' "$status" "${error_message//$'\n'/ }" >&2
+    [ -n "${DISPATCH_QUIET:-}" ] || printf 'dispatch-author: %s: %s\n' "$status" "$error_message" >&2
     [ "$exit_code" -ne 0 ] || exit_code=1
   fi
   exit "$exit_code"
@@ -704,24 +734,161 @@ try { fs.appendFileSync(process.argv[7], JSON.stringify(row) + "\n"); } catch {}
   emit_result "precondition_failed" "null" "$1" "2"
 }
 
-# --runner local maps onto the cc-shim path with qwen_local + bwrap. A supplied
+# ── hints, local defaults, and local rate-limit retry (01M9K9EM79K96S5PTNVZQ6WQER) ──────────
+# Every refusal/failure line carries a trailing "hint: <parameter that would get past it>" so a
+# caller reading only stderr knows what to change. die_precondition and emit_result are the two
+# exits every failure path funnels through, so both append the hint once (a message that already
+# carries one is left alone) and print it on stderr.
+
+hint_for_message() {
+  local msg="$1" hint=""
+  case "$msg" in *hint:*) printf '%s' "$msg"; return ;; esac
+  case "$msg" in
+    "--runner local conflicts with --endpoint"*)
+      hint="omit --endpoint, or pass the endpoint --runner local defaults to" ;;
+    "--runner local conflicts with --sandbox"*)
+      hint="omit --sandbox, or pass bwrap" ;;
+    "--sandbox applies only to"*)
+      hint="drop --sandbox; it belongs to --runner local only" ;;
+    "--model is required"*)
+      hint="pass --model <qualified model id>, or use --runner local for the routing-table implementer default" ;;
+    "--model for --runner cursor must be a full cursor-agent model id"*)
+      hint="run cursor-agent --list-models and pass one of those full ids" ;;
+    "--prompt-file is required"*)
+      hint="pass --prompt-file <readable path>" ;;
+    "not a git repository at --repo-root"*)
+      hint="pass --repo-root <path to a git checkout>" ;;
+    "--endpoint applies only to"*)
+      hint="give --endpoint only with --runner cc-shim, --runner anthropic-compatible or --runner local" ;;
+    *"base_url ends with /v1"*)
+      hint="drop the trailing /v1 from that endpoint URL" ;;
+    *"not ready"*|*"[--endpoint"*|*"token_present"*|*"_URL"*)
+      hint="export AUTOPILOT_ENDPOINT_<NAME>_URL for that endpoint (and _TOKEN when it needs one)" ;;
+    *"bwrap is not on PATH"*)
+      hint="install bwrap, or dispatch with --runner cc-shim and no --sandbox" ;;
+    *"rate limit"*|*"429"*|*"concurrency"*)
+      hint="retry later, or lower the parallel dispatch count against that endpoint" ;;
+  esac
+  [ -n "$hint" ] || { printf '%s' "$msg"; return; }
+  printf '%s hint: %s' "$msg" "$hint"
+}
+
+# local_default_route — prints "<model> <endpoint>" from the routing table's implementer row.
+# Never hardcoded: the qualified local model name and its endpoint both come from
+# roles.implementer (lib/routing-table.js). Empty output = the table has no usable local row,
+# which the caller reports as a precondition failure rather than guessing a model.
+local_default_route() {
+  node -e '
+const rt = require(process.argv[1]);
+const row = rt.role("implementer") || {};
+const model = typeof row.model === "string" ? row.model.trim() : "";
+const endpoint = typeof row.endpoint === "string" ? row.endpoint.trim() : "";
+if (!model || !endpoint) process.exit(1);
+process.stdout.write(model + " " + endpoint);
+' "$_AUTHOR_SELF_DIR/lib/routing-table.js" 2>/dev/null || true
+}
+
+# local_retry_allowed — 0 unless this is the local rail: --runner local, or cc-shim/claude-native
+# whose endpoint is a local one (lib/local-sandbox-endpoints.json's local_sandbox_endpoints list,
+# the same list dispatch-hetero.sh reads). A cloud gateway 429 is NOT retried here.
+local_retry_allowed() {
+  [[ "${LOCAL_RUNNER:-0}" -eq 1 ]] && return 0
+  case "$RUNNER" in cc-shim|claude-native) ;; *) return 1 ;; esac
+  [[ -n "${ENDPOINT:-}" ]] || return 1
+  node -e '
+const fs = require("fs");
+let list = [];
+try { list = JSON.parse(fs.readFileSync(process.argv[1], "utf8")).local_sandbox_endpoints || []; } catch (_) {}
+const name = String(process.argv[2] || "").toLowerCase();
+process.exit(Array.isArray(list) && list.some((x) => String(x).toLowerCase() === name) ? 0 : 1);
+' "$_AUTHOR_SELF_DIR/lib/local-sandbox-endpoints.json" "$ENDPOINT"
+}
+
+# local_rate_limit_signal — prints "<retry_after_secs> <kind>" when the captured runner output is a
+# gateway throttling answer, else nothing. Reads the RAW LOG (the runner's stdout+stderr) and the
+# stderr file. Recognition covers the HTTP status and the gateway's error.type, because the gate
+# answers `concurrency_limit_exceeded` with a Retry-After and the claude CLI renders that as a
+# bare `API Error: 429 ...` line the old `^API Error: [0-9]{3}` probe never classified.
+# A usage/quota 429 ("usage limit", "quota") is NOT a throttle: it stays quota_exhausted.
+local_rate_limit_signal() {
+  local scan
+  scan="$(mktemp -t dispatch-author-ratelimit-XXXXXX)"
+  { [[ -s "${RUNNER_ERR_FILE:-}" ]] && cat "$RUNNER_ERR_FILE"; cat "$RAW_LOG" 2>/dev/null; } > "$scan" 2>/dev/null || true
+  node -e '
+const fs = require("fs");
+let txt = "";
+try { txt = fs.readFileSync(process.argv[1], "utf8"); } catch (_) {}
+if (!txt) process.exit(0);
+const THROTTLE_TYPE = /concurrency_limit_exceeded|rate_limit(?:_exceeded|_error)?|overloaded_error|too_many_requests/i;
+const USAGE = /usage limit|quota|credits|balance|insufficient_quota|weekly limit/i;
+let kind = "";
+// 1. A structured error.type anywhere in the captured output.
+const typeHits = txt.match(/"?error"?[^}\n]{0,120}?"type"\s*:\s*"([^"]+)"/gi) || [];
+for (const h of typeHits) { if (THROTTLE_TYPE.test(h)) { kind = "concurrency_limit_exceeded"; break; } }
+// 2. An HTTP 429 / "status 429" / "HTTP 429" reading.
+if (!kind && /(?:\bHTTP\b|\bstatus(?:_code)?\b|api error|\berror\b)[: =(]{0,4}429\b/i.test(txt)) kind = "rate_limited";
+// 3. The gateway prose forms, when no usage word is present.
+if (!kind && THROTTLE_TYPE.test(txt) && /too many requests|temporarily limiting|server is overloaded|retry.?after/i.test(txt)) kind = "rate_limited";
+// A usage/quota answer is never a throttle.
+if (kind && USAGE.test(txt)) process.exit(0);
+if (!kind) process.exit(0);
+// Retry-After: seconds (Retry-After: 12 / retry_after=12) wins over an HTTP-date we cannot bound,
+// so a date form falls back to the default. Bounded to a sane ceiling: a gateway asking for an
+// hour is a stall, not a retry.
+let secs = 0;
+const m = txt.match(/retry[-_ ]after[^0-9]{0,8}([0-9]{1,4})/i);
+if (m) secs = Math.min(parseInt(m[1], 10), 300);
+process.stdout.write(secs + " " + kind);
+' "$scan" 2>/dev/null || true
+  rm -f "$scan" 2>/dev/null || true
+}
+
+# local_rate_limit_wait <retry_after_secs> — sleep Retry-After plus 0-30% jitter (a thundering herd
+# off one shared gateway is the failure mode this retry exists to avoid, so the jitter is the point).
+local_rate_limit_wait() {
+  local base="${1:-5}" jitter pct sleep_s
+  [[ "$base" =~ ^[0-9]+$ ]] || base=5
+  (( base > 0 )) || base=5
+  pct=$((RANDOM % 31))                                   # 0..30
+  jitter=$(( (base * pct + 50) / 100 ))                  # 0..30% of base, rounded
+  sleep_s=$(( base + jitter ))
+  printf '%s' "$sleep_s"
+}
+
+# --runner local maps onto the cc-shim path with the routing table's local implementer endpoint +
+# bwrap. Both the default endpoint and the default model are READ from routing-table.json's
+# roles.implementer row (never hardcoded here): 01M9K9EM79K96S5PTNVZQ6WQER. A supplied
 # endpoint or sandbox equal to that default is allowed; any other value conflicts.
 if [[ "$RUNNER" == "local" ]]; then
-  if [[ "$ENDPOINT_SUPPLIED" -eq 1 && "$ENDPOINT" != "qwen_local" ]]; then
-    die_precondition "--runner local conflicts with --endpoint ${ENDPOINT} (local sets --endpoint qwen_local; omit --endpoint or pass qwen_local)"
+  _local_route="$(local_default_route)"
+  _local_def_model="${_local_route%% *}"; _local_def_endpoint="${_local_route##* }"
+  if [[ -z "$_local_def_endpoint" || -z "$_local_def_model" ]]; then
+    die_precondition "--runner local has no default route: routing-table roles.implementer is missing model/endpoint"
+  fi
+  if [[ "$ENDPOINT_SUPPLIED" -eq 1 && "$ENDPOINT" != "$_local_def_endpoint" ]]; then
+    die_precondition "--runner local conflicts with --endpoint ${ENDPOINT} (local sets --endpoint ${_local_def_endpoint}; omit --endpoint or pass ${_local_def_endpoint})"
   fi
   if [[ "$SANDBOX_SUPPLIED" -eq 1 && "$SANDBOX" != "bwrap" ]]; then
     die_precondition "--runner local conflicts with --sandbox ${SANDBOX} (local sets --sandbox bwrap; omit --sandbox or pass bwrap)"
   fi
-  ENDPOINT="qwen_local"
+  ENDPOINT="$_local_def_endpoint"
   SANDBOX="bwrap"
   LOCAL_RUNNER=1
+  # No --model on the local rail: the routing table's implementer model IS the default, and one
+  # stderr line says so. The caller who pinned --model keeps their pin (MODEL_SUPPLIED gate).
+  if [[ "$MODEL_SUPPLIED" -eq 0 ]]; then
+    MODEL="$_local_def_model"
+    LOCAL_RUNNER_MODEL_DEFAULT=1
+  fi
   RUNNER="cc-shim"
 elif [[ "$SANDBOX_SUPPLIED" -eq 1 ]]; then
   die_precondition "--sandbox applies only to --runner local (got runner: ${AUTHOR_PUBLIC_RUNNER:-$RUNNER})"
 fi
 AUTHOR_PUBLIC_RUNNER="$RUNNER"
 [[ "$LOCAL_RUNNER" -eq 1 ]] && AUTHOR_PUBLIC_RUNNER="local"
+if [[ "${LOCAL_RUNNER_MODEL_DEFAULT:-}" == "1" ]]; then
+  echo "dispatch-author: --runner local with no --model; using routing-table implementer default ${MODEL} @ ${ENDPOINT}" >&2
+fi
 
 # Bounded, secret-redacted tail of the runner's captured stderr (BL-0136). Prints
 # nothing when there is no stderr file. Redaction reuses hooks/_shared/secret-patterns.
@@ -765,6 +932,42 @@ runner_stderr_excerpt() {
   ' "$err_file" "$_AUTHOR_SELF_DIR" "$only_errors" 2>/dev/null || true
 }
 
+
+# ccshim_scratch_setup — fresh scratch cwd + the local bwrap wrap bound to it, for ONE launch.
+# The cc-shim branch calls it before the first launch; the local rate-limit retry calls it before
+# every re-launch (01M9K9EM79K96S5PTNVZQ6WQER retry-scratch-stale): the retry used to mktemp a new
+# CCSHIM_CWD while _LOCAL_WRAP still bound the first attempt's already-removed directory, so
+# --runner local built bwrap around a deleted path. The previous scratch is removed here — the
+# caller runs transcript/.claude collection against it before the retry starts.
+ccshim_scratch_setup() {
+  if [ -n "${CCSHIM_CWD:-}" ] && [ -d "$CCSHIM_CWD" ]; then
+    rm -rf "$CCSHIM_CWD"
+  fi
+  CCSHIM_CWD="$(mktemp -d -t dispatch-author-ccshimcwd-XXXXXX)"
+  if [[ "${LOCAL_RUNNER:-0}" -eq 1 ]]; then
+    _LOCAL_WRAP=(bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /dev/shm --tmpfs /run/user --bind "$CCSHIM_CWD" "$CCSHIM_CWD" --die-with-parent)
+  else
+    _LOCAL_WRAP=()
+  fi
+}
+
+# author_ccshim_launch — one cc-shim child launch, backgrounded. The caller waits on $_ACCT_CHILD.
+# Split out of the cc-shim branch so the local rate-limit retry can re-launch the same child with
+# the same argv and scratch cwd (01M9K9EM79K96S5PTNVZQ6WQER). Every variable it reads is already
+# resolved by the time the branch calls it; nothing here re-resolves an endpoint or a token.
+# The bearer is (re-)exported here on EVERY launch and the export attribute is cleared again right
+# after the child is forked: the first launch's `export -n` used to leave the token unexported, so
+# every retry forked without ANTHROPIC_AUTH_TOKEN and a token-requiring local endpoint could not
+# authenticate the 429 recovery (retry-drops-bearer). The bearer still never rides env argv
+# (/proc/PID/cmdline is world-readable): it travels in the owner-only process environ.
+author_ccshim_launch() {
+  [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] && export ANTHROPIC_AUTH_TOKEN
+  "${AUTHOR_WATCH_CMD[@]}" env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} ${_CCSHIM_TOKENLESS_ENV[@]+"${_CCSHIM_TOKENLESS_ENV[@]}"} ${_LOCAL_ENV[@]+"${_LOCAL_ENV[@]}"} HOME="$CCSHIM_CWD" ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
+    ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${_LOCAL_WRAP[@]+"${_LOCAL_WRAP[@]}"} bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "" ${6:+--effort "$6"} ${7:+--settings "$7"} < "$4"' \
+    _ "$CCSHIM_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}" > "$RAW_LOG" 2>"$RUNNER_ERR_FILE" &
+  export -n ANTHROPIC_AUTH_TOKEN 2>/dev/null || true
+}
+
 # transport_status: quota | idle_timeout | hard_timeout | exit_failure.
 # A watcher kill names its kind. A bare 124 (no kind) is idle_timeout.
 # Quota detection reuses engine-capability-state.js classify-error (402/balance/credits shapes)
@@ -783,6 +986,20 @@ runner_transport_status() {
   else echo exit_failure; fi
 }
 
+# upstream_error_scan — the shared extractor (lib/upstream-error.sh) over this run's
+# captures: stdout (RAW_LOG), the runner's stderr (RUNNER_ERR_FILE, or the codex
+# transport's private stderr), and the last-message sidecar when one exists.
+# Sets UPSTREAM_ERROR_JSON to one line of JSON ({"found":false} when nothing matched).
+upstream_error_scan() {
+  local -a args=(--raw-log "${RAW_LOG:-}")
+  local err_file="${RUNNER_ERR_FILE:-}"
+  if [[ "${CODEX_TRANSPORT:-0}" -eq 1 && -n "${CODEX_STDERR:-}" ]]; then err_file="$CODEX_STDERR"; fi
+  [[ -n "$err_file" ]] && args+=(--err-file "$err_file")
+  [[ -n "${CODEX_SIDECAR:-}" && -f "${CODEX_SIDECAR:-}" ]] && args+=(--last-msg "$CODEX_SIDECAR")
+  UPSTREAM_ERROR_JSON="$(upstream_error_json "${args[@]}")" || UPSTREAM_ERROR_JSON='{"found":false}'
+  [[ "$UPSTREAM_ERROR_JSON" == \{*} ]] || UPSTREAM_ERROR_JSON='{"found":false}'
+}
+
 die_runner_failed() {
   local -r runner_exit_code="$1"
   local excerpt status msg final_status final_exit extra_json cli_last_line_json
@@ -790,19 +1007,43 @@ die_runner_failed() {
   status="$(runner_transport_status "$runner_exit_code")"
   AUTHOR_TRANSPORT_STATUS="$status"
   msg="runner exited $runner_exit_code"
-  local backend_error
-  backend_error="$(node -e '
-    const fs = require("fs");
-    try {
-      const lines = fs.readFileSync(process.argv[1], "utf8").split(/\r?\n/);
-      const line = lines.filter(l => /^API Error: [0-9]{3}/.test(l)).pop();
-      if (line) process.stdout.write(line.replace(/[A-Za-z0-9_+\/=-]{24,}/g, "[REDACTED]").slice(0, 200));
-    } catch (_) {}
-  ' "$RAW_LOG" 2>/dev/null || true)"
-  if [[ -n "$backend_error" ]]; then
-    msg="backend: $backend_error; $msg"
-    AUTHOR_BACKEND_ERROR="backend: $backend_error"
-    printf 'dispatch-author: backend: %s\n' "$backend_error" >&2
+  # Upstream HTTP cause first (BL: the generate_session_title chrome line used to be
+  # mistaken for the cause; lib/upstream-error.sh skips it by exact match and reads
+  # the real HTTP error from stdout/stderr/last-message). The override applies ONLY
+  # to a named quota/rate condition; every other code (500, 400, ...) keeps the
+  # legacy backend: excerpt so its shape and redaction are byte-identical.
+  upstream_error_scan
+  local upstream_found="false" upstream_status="" upstream_class="other" upstream_line=""
+  if [[ "$UPSTREAM_ERROR_JSON" == *'"found":true'* ]]; then
+    upstream_found="true"
+    upstream_status="$(printf '%s' "$UPSTREAM_ERROR_JSON" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).status??""))}catch{}})' 2>/dev/null || true)"
+    upstream_class="$(printf '%s' "$UPSTREAM_ERROR_JSON" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).class??"other"))}catch{process.stdout.write("other")}})' 2>/dev/null || true)"
+    upstream_line="$(printf '%s' "$UPSTREAM_ERROR_JSON" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).first_line??""))}catch{}})' 2>/dev/null || true)"
+  fi
+  local upstream_override=0
+  if [[ "$upstream_found" = "true" && -n "$upstream_line" ]]; then
+    case "$upstream_class" in quota_exhausted|rate_limited) upstream_override=1 ;; esac
+  fi
+  if [[ "$upstream_override" -eq 1 ]]; then
+    # error/stderr line 1: upstream HTTP <code>: <first line of the original, masked>
+    msg="upstream HTTP ${upstream_status}: ${upstream_line}"
+    AUTHOR_BACKEND_ERROR="upstream HTTP ${upstream_status}: ${upstream_line}"
+    printf 'dispatch-author: %s\n' "$msg" >&2
+  else
+    local backend_error
+    backend_error="$(node -e '
+      const fs = require("fs");
+      try {
+        const lines = fs.readFileSync(process.argv[1], "utf8").split(/\r?\n/);
+        const line = lines.filter(l => /^API Error: [0-9]{3}/.test(l)).pop();
+        if (line) process.stdout.write(line.replace(/[A-Za-z0-9_+\/=-]{24,}/g, "[REDACTED]").slice(0, 200));
+      } catch (_) {}
+    ' "$RAW_LOG" 2>/dev/null || true)"
+    if [[ -n "$backend_error" ]]; then
+      msg="backend: $backend_error; $msg"
+      AUTHOR_BACKEND_ERROR="backend: $backend_error"
+      printf 'dispatch-author: backend: %s\n' "$backend_error" >&2
+    fi
   fi
   if [[ -n "$excerpt" ]]; then
     msg="$msg: $excerpt"
@@ -817,6 +1058,8 @@ die_runner_failed() {
   if [[ "${CODEX_TRANSPORT:-0}" -eq 1 && -n "${CODEX_STDERR:-}" ]]; then err_file="$CODEX_STDERR"; fi
   local is_quota=0
   if [[ "$status" = "quota" ]]; then
+    is_quota=1
+  elif [[ "$upstream_override" -eq 1 && "$upstream_class" = "quota_exhausted" ]]; then
     is_quota=1
   elif node -e '
     const fs = require("fs");
@@ -834,6 +1077,18 @@ die_runner_failed() {
   if [[ "$is_quota" -eq 1 ]]; then
     final_status="quota_exhausted"
     final_exit=6
+  elif [ -n "${_DA_RATE_LIMITED:-}" ]; then
+    # The local gateway throttled us and the retry budget is spent (the retry loop sets
+    # _DA_RATE_LIMITED before it calls in). This is a throttle, not a bad model name and not a
+    # usage exhaustion, so it reports rate_limited — never unrecognized_model.
+    final_status="rate_limited"
+    final_exit=7
+    msg="local gateway rate limited after ${LOCAL_RETRY_ATTEMPTS} attempt(s): ${_DA_RATE_LIMITED}; $msg"
+  elif [[ "$upstream_override" -eq 1 && "$upstream_class" = "rate_limited" ]]; then
+    # A named HTTP 429 that is not a quota exhaustion: same non-zero fail-closed exit
+    # as runner_failed, status says why (contract header lists both).
+    final_status="rate_limited"
+    final_exit=3
   else
     final_status="runner_failed"
     final_exit=3
@@ -1200,6 +1455,14 @@ if [[ -z "$MODEL" && -n "$RUNNER" ]]; then
   [[ -z "$MODEL" ]] || echo "dispatch-author: no --model; using roster default ${RUNNER}/${MODEL}" >&2
 fi
 [[ -n "$MODEL" ]] || die_precondition "--model is required"
+# Fleet-Task 01M9K9EM79K96S5PTNVZQ6WQER: a local endpoint's roster rejects an unknown model name
+# with [claude-code:unrecognized_model] and no reason. Check before dispatch; the tool lists the
+# accepted names and hints at the endpoint the model actually belongs to.
+if [[ "${AUTHOR_PUBLIC_RUNNER:-$RUNNER}" = "local" || "$RUNNER" = "cc-shim" ]] && [[ -n "${ENDPOINT:-}" ]]; then
+  _lmn_out="$(node "$_AUTHOR_SELF_DIR/lib/local-model-names.js" check "$ENDPOINT" "$MODEL" 2>&1)" && : \
+    || die_precondition "model '$MODEL' is not a name of local endpoint '$ENDPOINT':
+$_lmn_out"
+fi
 if [[ "$RUNNER" = "cursor" ]]; then
   # No family-alias resolution on this rail (that lives only in dispatch-hetero.sh's
   # lib/cursor-model.sh) — --model must already be a full cursor-agent model id. The
@@ -1949,7 +2212,6 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
   [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] || [ "${CCSHIM_TOKENLESS:-0}" -eq 1 ] || die_precondition "cc-shim requires ANTHROPIC_AUTH_TOKEN in env (base64-like token required)"
   # BEST-EFFORT surface reduction; no local file edits. This mirrors dispatch-review.sh's
   # blast-radius controls and keeps request context constrained to prompt + auth + model.
-  CCSHIM_CWD="$(mktemp -d -t dispatch-author-ccshimcwd-XXXXXX)"
   set +e
   child_marker_hook_setup || { CHILD_MARKER_SETTINGS=""; CHILD_MARKER_DIR="${AUTOPILOT_SESSION_MODE_DIR:-}"; }
   author_kill_grace
@@ -1961,12 +2223,16 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
   _FT_HEADER="$(node "$_AUTHOR_SELF_DIR/lib/fleet-task-header.js" --rail dispatch-author --endpoint "${ENDPOINT:-$RUNNER}")"
   # Prompt is fed with < "$4" inside the exec'd child. Do not redirect this timeout's stdin.
   _LOCAL_ENV=()
-  _LOCAL_WRAP=()
   if [[ "${LOCAL_RUNNER:-0}" -eq 1 ]]; then
     command -v bwrap >/dev/null 2>&1 || die_precondition "--runner local sets --sandbox bwrap but bwrap is not on PATH; refusing to run without the sandbox"
     _LOCAL_ENV=(ENABLE_TOOL_SEARCH=false)
-    _LOCAL_WRAP=(bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /dev/shm --tmpfs /run/user --bind "$CCSHIM_CWD" "$CCSHIM_CWD" --die-with-parent)
   fi
+  # Scratch cwd + the bwrap wrap that binds it are rebuilt BEFORE EVERY launch (first attempt and
+  # every local rate-limit retry alike; 01M9K9EM79K96S5PTNVZQ6WQER retry-scratch-stale): the retry
+  # used to mktemp a fresh CCSHIM_CWD while _LOCAL_WRAP still bound the first attempt's already
+  # removed directory, so --runner local built its sandbox around a deleted path. The previous
+  # scratch is rm -rf'd here, after the caller's transcript/.claude collection has run.
+  ccshim_scratch_setup
   author_watch_prepare "$RUNNER_ERR_FILE"
   # Tokenless local endpoint (CCSHIM_TOKENLESS=1): the child gets the resolved loopback/private
   # ANTHROPIC_BASE_URL with a placeholder bearer (local-no-auth) and every host-login fallback
@@ -1976,14 +2242,11 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
   if [ "${CCSHIM_TOKENLESS:-0}" -eq 1 ]; then
     _CCSHIM_TOKENLESS_ENV=(-u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR ANTHROPIC_AUTH_TOKEN=local-no-auth)
   fi
-  # Bearer goes via owner-only environ, never env argv (/proc/PID/cmdline is world-readable).
-  [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] && export ANTHROPIC_AUTH_TOKEN
-  "${AUTHOR_WATCH_CMD[@]}" env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} ${_CCSHIM_TOKENLESS_ENV[@]+"${_CCSHIM_TOKENLESS_ENV[@]}"} ${_LOCAL_ENV[@]+"${_LOCAL_ENV[@]}"} HOME="$CCSHIM_CWD" ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
-    ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${_LOCAL_WRAP[@]+"${_LOCAL_WRAP[@]}"} bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "" ${6:+--effort "$6"} ${7:+--settings "$7"} < "$4"' \
-    _ "$CCSHIM_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}" > "$RAW_LOG" 2>"$RUNNER_ERR_FILE" &
+  # Bearer export/restore lives inside author_ccshim_launch (every launch re-exports it and clears
+  # the attribute after the fork; 01M9K9EM79K96S5PTNVZQ6WQER retry-drops-bearer).
+  author_ccshim_launch
   # Backgrounded + forwarded so a TERM/INT/HUP aimed at this script reaches timeout and the claude child (BL-0420); see _acct_forward.
   _ACCT_CHILD=$!
-  export -n ANTHROPIC_AUTH_TOKEN 2>/dev/null || true
   trap _acct_forward TERM INT HUP
   wait "$_ACCT_CHILD"; RUNNER_EXIT=$?
   trap - TERM INT HUP
@@ -1991,7 +2254,10 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
   set -e
   declare -F ccshim_keep_transcript >/dev/null 2>&1 && { ccshim_keep_transcript "$CCSHIM_CWD" "$AUTHOR_RUN_ID" || true; }
   declare -F codeforge_collect_claude_dir >/dev/null 2>&1 && codeforge_collect_claude_dir "$CCSHIM_CWD/.claude" || true
-  rm -rf "$CCSHIM_CWD"; CCSHIM_CWD=""
+  # Remove the scratch after collection (01M9K9EM79K96S5PTNVZQ6WQER retry-scratch-stale). CCSHIM_CWD
+  # keeps pointing at the removed dir: cleanup() only removes what the variable still names, and the
+  # local rate-limit retry rebuilds the scratch + _LOCAL_WRAP through ccshim_scratch_setup.
+  rm -rf "$CCSHIM_CWD"
 elif [[ "$RUNNER" = "claude-native" ]]; then
   _ts_msg="$(token_seat_guard)" || die_precondition "$_ts_msg"
   CC_BIN="$(command -v "${BIN:-claude}" 2>/dev/null || true)"
@@ -2201,6 +2467,69 @@ fi
 
 author_note_watch
 
+# ── local rate-limit retry (01M9K9EM79K96S5PTNVZQ6WQER) ──────────────────────────────────────
+# A local gateway that answers 429 / concurrency_limit_exceeded is telling us to come back, not
+# that the model name is wrong. Before classifying a nonzero exit, give the local rail its retry
+# budget: honour Retry-After (default 5s) plus 0-30% jitter, up to LOCAL_RETRY_MAX attempts. The
+# retry re-launches the same cc-shim child (the local rail's transport) and nothing else — a cloud
+# runner, an agy/grok/codex run, a watcher kill and a timeout are all left exactly as they were.
+if [[ "${RUNNER_EXIT:-0}" -ne 0 ]] && [[ -z "${AUTHOR_WATCH_KIND:-}" ]] \
+   && [[ "$CODEX_TRANSPORT" -eq 0 ]] && [[ "$RUNNER" = "cc-shim" ]] && local_retry_allowed; then
+  LOCAL_RETRY_MAX="${AUTOPILOT_AUTHOR_RATE_LIMIT_RETRIES:-4}"
+  [[ "$LOCAL_RETRY_MAX" =~ ^[1-9][0-9]*$ ]] || LOCAL_RETRY_MAX=4
+  _DA_RATE_LIMITED=""
+  while [[ "${RUNNER_EXIT:-0}" -ne 0 ]] && [[ "$LOCAL_RETRY_ATTEMPTS" -lt "$LOCAL_RETRY_MAX" ]]; do
+    _rl_sig="$(local_rate_limit_signal)"
+    [[ -n "$_rl_sig" ]] || break
+    read -r _rl_secs _rl_kind <<<"$_rl_sig"
+    LOCAL_RETRY_ATTEMPTS=$((LOCAL_RETRY_ATTEMPTS + 1))
+    _DA_RATE_LIMITED="$_rl_kind"
+    _rl_wait=5
+    [[ "$_rl_secs" =~ ^[0-9]+$ ]] && (( _rl_secs > 0 )) && _rl_wait="$_rl_secs"
+    _rl_sleep="$(local_rate_limit_wait "$_rl_wait")"
+    printf 'dispatch-author: local gateway %s (attempt %d/%s); retrying in %ss\n' \
+      "$_rl_kind" "$LOCAL_RETRY_ATTEMPTS" "$LOCAL_RETRY_MAX" "$_rl_sleep" >&2
+    # Unconditional: DISPATCH_QUIET mutes progress notes, never the throttle backoff (01M9K9EM79K96S5PTNVZQ6WQER).
+    sleep "$_rl_sleep"
+    # Fresh scratch cwd AND the local bwrap wrap per attempt (retry-scratch-stale): the cc-shim
+    # branch already collected against and removed the first scratch, so the retry rebuilds both
+    # through the same helper the first launch used — a retry that only mktemp'd CCSHIM_CWD left
+    # _LOCAL_WRAP binding the deleted directory. cleanup() removes whatever CCSHIM_CWD points at
+    # when the run ends.
+    ccshim_scratch_setup
+    # Fresh capture files per attempt: a stale 429 in the previous attempt's log would otherwise
+    # re-trigger the classifier on an attempt that never ran.
+    : > "$RAW_LOG" 2>/dev/null || true
+    [[ -n "${RUNNER_ERR_FILE:-}" ]] && : > "$RUNNER_ERR_FILE" 2>/dev/null || true
+    author_watch_prepare "$RUNNER_ERR_FILE"
+    set +e
+    author_ccshim_launch
+    _ACCT_CHILD=$!
+    trap _acct_forward TERM INT HUP
+    wait "$_ACCT_CHILD"; RUNNER_EXIT=$?
+    trap - TERM INT HUP
+    set -e
+    # The watcher's verdict belongs to the attempt that just ran: read it BEFORE the loop
+    # re-arms it. A watcher kill (idle/hard timeout) names its own kind and is never a
+    # throttle, so stop retrying and leave classification to the watcher path below.
+    author_note_watch
+    [[ -z "${AUTHOR_WATCH_KIND:-}" ]] || break
+  done
+  # Classify from the FINAL captured output only: the last attempt's failure decides the kind.
+  # A stale kind from an earlier attempt must never label a non-throttle failure (a final
+  # attempt that dies of, say, a missing binary is runner_failed, not rate_limited), and an
+  # attempt that ended in a watcher kill keeps the watcher's own classification.
+  _rl_final=""
+  if [[ "${RUNNER_EXIT:-0}" -ne 0 ]] && [[ -z "${AUTHOR_WATCH_KIND:-}" ]]; then
+    _rl_final="$(local_rate_limit_signal)"
+  fi
+  if [[ -n "$_rl_final" ]] && [[ "$LOCAL_RETRY_ATTEMPTS" -ge "$LOCAL_RETRY_MAX" ]]; then
+    _DA_RATE_LIMITED="${_rl_final#* }"
+  else
+    _DA_RATE_LIMITED=""
+  fi
+fi
+
 # Exit-first classification: deadline / incomplete tree / any nonzero precede
 # ALL content reads (witness, session, empty check). Bytes written during
 # cleanup cannot recover an authored result.
@@ -2254,6 +2583,24 @@ fi
 if ! tr -d '\r' < "$RAW_LOG" \
   | sed '/^Script started on /d; /^Script done on /d' \
   | grep -c '[^[:space:]]' > /dev/null; then
+  # No output at all: a named upstream HTTP quota/rate failure in the captures (stdout/
+  # stderr/last-message) is the real cause — fail closed with that, never as a bare
+  # empty_output. Other codes (5xx, 4xx) keep the legacy empty_output classification.
+  upstream_error_scan
+  if [[ "$UPSTREAM_ERROR_JSON" == *'"found":true'* ]]; then
+    _ue_class="$(printf '%s' "$UPSTREAM_ERROR_JSON" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).class??"other"))}catch{process.stdout.write("other")}})' 2>/dev/null || true)"
+    case "$_ue_class" in
+      quota_exhausted|rate_limited)
+        _ue_status="$(printf '%s' "$UPSTREAM_ERROR_JSON" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).status??""))}catch{}})' 2>/dev/null || true)"
+        _ue_line="$(printf '%s' "$UPSTREAM_ERROR_JSON" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).first_line??""))}catch{}})' 2>/dev/null || true)"
+        if [[ "$_ue_class" = "quota_exhausted" ]]; then
+          emit_result "quota_exhausted" "$RAW_LOG" "upstream HTTP ${_ue_status}: ${_ue_line}" 6
+        else
+          emit_result "rate_limited" "$RAW_LOG" "upstream HTTP ${_ue_status}: ${_ue_line}" 3
+        fi
+        ;;
+    esac
+  fi
   emit_result "empty_output" "$RAW_LOG" "no non-whitespace output from runner — fail-closed" 1
 fi
 
@@ -2349,6 +2696,27 @@ if [[ "$RUNNER" != "codex" ]]; then
   ' "$PARSE_INPUT" > "$AUTHOR_BLOCK_FILE" || PARSE_RC=$?
   rm -f "$FRAME_CLOSE_FILE"
   if [ "$PARSE_RC" -ne 0 ]; then
+    # No AUTHOR/END frame and the captures name an upstream HTTP quota/rate failure
+    # (e.g. a gateway 429 printed instead of the frame): that is the real cause —
+    # fail closed with it, never as a bare frame_missing. Other parse failures
+    # keep their truncated classification unchanged.
+    if [ "$PARSE_RC" = 2 ] || [ "$PARSE_RC" = 5 ]; then
+      upstream_error_scan
+      if [[ "$UPSTREAM_ERROR_JSON" == *'"found":true'* ]]; then
+        _pf_class="$(printf '%s' "$UPSTREAM_ERROR_JSON" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).class??"other"))}catch{process.stdout.write("other")}})' 2>/dev/null || true)"
+        case "$_pf_class" in
+          quota_exhausted|rate_limited)
+            _pf_status="$(printf '%s' "$UPSTREAM_ERROR_JSON" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).status??""))}catch{}})' 2>/dev/null || true)"
+            _pf_line="$(printf '%s' "$UPSTREAM_ERROR_JSON" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).first_line??""))}catch{}})' 2>/dev/null || true)"
+            if [ "$_pf_class" = "quota_exhausted" ]; then
+              emit_result "quota_exhausted" "$RAW_LOG" "upstream HTTP ${_pf_status}: ${_pf_line}" 6
+            else
+              emit_result "rate_limited" "$RAW_LOG" "upstream HTTP ${_pf_status}: ${_pf_line}" 3
+            fi
+            ;;
+        esac
+      fi
+    fi
     case "$PARSE_RC" in
       5) emit_result "truncated" "$RAW_LOG" "end_missing" 5 ;;
       2|7)

@@ -47,7 +47,10 @@
 #       [--pin-reason <text>]                 # 1..200 characters, one line; explain an explicit engine pin
 #       [--model <id>]                        # no built-in model. An implementer call with no --runner,
 #                                             # and no pace selection or strict-contract pin, uses runner local
-#                                             # and, when --model is omitted, model qwen. --runner grok with
+#                                             # and, when --model is omitted, the routing table's qualified
+#                                             # implementer model (scripts/lib/routing-table.json
+#                                             # roles.implementer.model) on the endpoint that lists it.
+#                                             # --runner grok with
 #                                             # no --model is still grok-4.7 at effort low; --runner codex -> gpt-6.1-terra low,
 #                                             # --runner agy -> gemini-4-hydrogen-low low (never carbon),
 #                                             # --runner opencode -> opencode-go/beam-free (no variant),
@@ -204,7 +207,8 @@
 #                                              #   § Context-window gate.
 #       [--skill-mode off|prompt|native|auto]  # skill transport mode (default: off)
 #       [--skill <name>]                       # repeatable skill name (0+)
-#       [--base develop]                       # default
+#       [--base develop]                       # default; a repo without develop falls back to its
+#                                              #   own default branch (origin/HEAD, then main, then master)
 #       [--timeout 9m]                         # wall deadline (default 9m). It kills the worker
 #                                              #   unless --idle-timeout was also passed and progress
 #                                              #   (output bytes or process-tree CPU) is still inside
@@ -361,7 +365,7 @@
 #   { "status": "committed" | "no_op" | "question_suspected" | "dirty"
 #               | "failure" | "precondition_failed" | "verify_failed" | "verify_timeout" | "capability_refused" | "secret_in_diff" | "scope_violation",
 #     "runner": "codex"|"agy"|"grok"|"cc-shim"|"local"|"pi"|"cursor"|"opencode"|"kimi"|"claude-native"|"qoderclicn", "model": "...",   # engine provenance (model = --model)
-#     "resolved_runner": "cc-shim", "endpoint": "<the endpoint whose models/aliases list --model (qwen_local when none), or the listed --endpoint>",   # only when --runner local
+#     "resolved_runner": "cc-shim", "endpoint": "<the endpoint whose models/aliases list --model (the routing-table implementer endpoint when none), or the listed --endpoint>",   # only when --runner local
 #     "gateway_token": "lane-file"|"endpoint",   # only when --runner local; which auth source won, never the secret
 #     "containment": "...", "contained": true|false,  # teardown-hygiene provenance
 #     "branch": "...", "base": "...", "commit": "...|null",
@@ -1310,6 +1314,15 @@ dispatch_residue_closeout() {
   [ "${IN_DETACHED_CHILD:-0}" = 1 ] && extra+=(--detach-keep 1)
   [ -n "${REUSE_WORKTREE:-}" ] && extra+=(--reuse 1)
   [ -n "${RESUME_SESSION_ID:-}" ] && extra+=(--resume 1)
+  # A busy-at-run redispatch reuses this attempt's worktree (--reuse-worktree, redispatch_cloud_default_busy).
+  # Closeout runs BEFORE the re-exec, so without this the no-commit engine_unavailable outcome would
+  # drop the empty worktree here and the retry could never reuse it (suite case j).
+  if [ "${IMPLICIT_LOCAL_DEFAULT:-0}" = 1 ] && [ "${LOCAL_BUSY_REDISPATCH:-}" != "1" ] \
+     && [ "${RUNNER_SUPPLIED:-0}" = "0" ] && [ "${ALLOW_CLOUD_FALLBACK:-0}" = "1" ] \
+     && [ "${OUTCOME_STATUS:-}" = "engine_unavailable" ] && [ "${CLASSIFIED_ERROR:-}" = "endpoint_busy" ] \
+     && [ -d "${WT:-}" ]; then
+    extra+=(--reuse 1)
+  fi
   if [ "${KEEP:-0}" = 1 ]; then
     extra+=(--keep 1)
     [ -n "${RETENTION_EXPIRES_AT:-}" ] && extra+=(--lease-until "$RETENTION_EXPIRES_AT")
@@ -3543,6 +3556,16 @@ NODE
 WT_GITFILE_EXPECTED=""
 WT_GITFILE_ERROR=""
 wt_gitfile_check() {
+  # Reject nested repositories before any host git can read their configuration.
+  local nested
+  if ! nested="$(find "$WT" -mindepth 2 -iname .git -prune -print 2>/dev/null)"; then
+    WT_GITFILE_ERROR="nested_git: failed to inspect the worktree for nested .git entries; no git was run against the worktree"
+    return 1
+  fi
+  if [ -n "$nested" ]; then
+    WT_GITFILE_ERROR="nested_git: nested .git entry exists inside the worktree; no git was run against the worktree"
+    return 1
+  fi
   # PM 01M9FJKVD9 #18: worktree gitfile tamper check is not on the dispatch path.
   return 0
   [ -z "${WT_GITFILE_ERROR:-}" ] || return 1
@@ -3582,7 +3605,14 @@ wt_record_gitfile_from_registry() {
 # _wt_git: git against $WT with the config-driven command hooks off: core.fsmonitor can name any command and a
 # relative core.hooksPath resolves inside the writable worktree. The rail's wrapper commit never relied on a
 # hook (it already passes --no-verify, and its boundary gates are rail code, not git hooks).
-_wt_git() { git -C "$WT" -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }
+_wt_safe_run() {
+  local count="${GIT_CONFIG_COUNT:-0}"
+  [[ "$count" =~ ^[0-9]+$ ]] || return 1
+  env GIT_CONFIG_NOSYSTEM=1 "GIT_CONFIG_COUNT=$((count + 2))" \
+    "GIT_CONFIG_KEY_${count}=core.hooksPath" "GIT_CONFIG_VALUE_${count}=/dev/null" \
+    "GIT_CONFIG_KEY_$((count + 1))=core.fsmonitor" "GIT_CONFIG_VALUE_$((count + 1))=" "$@"
+}
+_wt_git() { _wt_safe_run git -C "$WT" -c core.hooksPath=/dev/null -c core.fsmonitor= "$@"; }
 
 target_precommit_setting() { # key env-name default
   local key="$1" env_name="$2" default="$3" value="${!2-}" config_file="${AUTOPILOT_CONFIG_FILE:-${HOME:-}/.autopilot/config.json}"
@@ -4828,6 +4858,32 @@ local_sandbox_endpoint_for_model() {
     process.exit(0);
   ' "$SELF_DIR/lib/local-sandbox-endpoints.json" "$1" 2>/dev/null || true
 }
+# routing_default_model / routing_default_endpoint — the qualified implementer seat this rail
+# defaults to (scripts/lib/routing-table.json roles.implementer.model / .endpoint), read through
+# lib/routing-table.js. The gateway knows the qualified id; a bare family name (qwen) does not.
+# Empty (never a guess) when the table is unreadable or names no model.
+routing_default_model() {
+  node -e 'try { const r = require(process.argv[1]).role("implementer"); process.stdout.write(String((r && r.model) || "")); } catch { process.stdout.write(""); }' \
+    "$SELF_DIR/lib/routing-table.js" 2>/dev/null || true
+}
+routing_default_endpoint() {
+  node -e 'try { const r = require(process.argv[1]).role("implementer"); process.stdout.write(String((r && r.endpoint) || "")); } catch { process.stdout.write(""); }' \
+    "$SELF_DIR/lib/routing-table.js" 2>/dev/null || true
+}
+# local_default_model — the id this dispatch sends to the local gateway when no --model was given:
+# the slot probe's served id, else the routing table's qualified implementer model. A slot model
+# only names an endpoint this endpoint actually serves (local-impl-slot.js probeLocalHealth), and
+# the routing table is the qualified name — so both are served ids. The family name stays a family
+# name: it feeds the CN gate and the local_fallback record, never the gateway.
+local_default_model() {
+  local served="${1:-}" table
+  [ -n "$served" ] && { printf '%s' "$served"; return 0; }
+  table="$(routing_default_model)"
+  if [ -n "$table" ]; then printf '%s' "$table"; return 0; fi
+  # Unreadable routing table: fall back to the endpoint's own default (family name) rather than
+  # die — the pre-probe below still checks the id the endpoint lists.
+  printf '%s' "${2:-}"
+}
 apply_runner_local() {
   if [ "$ENDPOINT_SUPPLIED" -eq 1 ]; then
     _local_listed_rc=0
@@ -5108,7 +5164,12 @@ if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_S
         codex)
           _shed_runner=codex; _shed_model="${MODEL:-gpt-6.1-terra}"; [ "$MODEL_IS_DEFAULT" -eq 1 ] || _shed_model="$MODEL"
           _shed_endpoint="${ENDPOINT:-codex}" ;;
-        local) _shed_runner=cc-shim; _shed_model=qwen; _shed_endpoint=qwen_local ;;
+        local)
+          _shed_runner=cc-shim
+          # The qualified routing-table implementer model and its endpoint: the gateway knows that
+          # id, a bare family name is not a model it serves.
+          _shed_model="$(routing_default_model)"; [ -n "$_shed_model" ] || _shed_model=qwen
+          _shed_endpoint="$(routing_default_endpoint)"; [ -n "$_shed_endpoint" ] || _shed_endpoint=qwen_local ;;
       esac
       _shed_reason=""
       if [ "$SHED_ROUTE_TARGET" = "minimax" ] && ! bash "$SELF_DIR/resolve-endpoint.sh" minimax >/dev/null 2>&1; then
@@ -5190,11 +5251,16 @@ if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_S
         local_lease_heartbeat_loop >/dev/null 2>&1 & LOCAL_LEASE_HEARTBEAT_PID=$!
       fi
       RUNNER="local"
-      # The id the endpoint serves (its _MODEL, health mode) when the slot reports one; the
-      # family name otherwise. The pre-probe and the worker both need the served id: a family
-      # name that the server does not list reads as unreachable (01M99NQP8Z, glm_local).
+      # The id this run carries to the gateway: the slot's served id when the probe named one
+      # (health mode), else the routing table's qualified implementer model (never the bare
+      # family name, which the gateway does not serve). The endpoint switch for the table model
+      # happens below, in the runner-local default block; the family name stays the family name.
       _slot_model="$(node -e 'try { const o=JSON.parse(process.argv[1]); process.stdout.write(typeof o.model === "string" ? o.model : ""); } catch (_) {}' "$_slot_line")"
-      MODEL="${_slot_model:-$_slot_family}"
+      if [ -n "$_slot_model" ]; then
+        MODEL="$_slot_model"
+      else
+        MODEL="$(local_default_model "" "$_slot_family")"
+      fi
       if [ "$EFFORT_EXPLICIT" -eq 0 ]; then CLAUDE_EFFORT_ARG="medium"; fi
       ENDPOINT_SUPPLIED=1
       IMPLICIT_LOCAL_DEFAULT=1
@@ -5224,6 +5290,14 @@ if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_S
     else
       LOCAL_PROGRESS_DEFAULTS=0   # the run leaves the local seat (or was never there): standard watchdog defaults
       if [ "$SHED_ROUTE_TARGET" = "local" ]; then pace_cloud_fallback || true; fi
+      if [ "$_slot_fb_reason" = "context_too_large" ] && [ "${ALLOW_CLOUD_FALLBACK:-0}" != "1" ]; then
+        # The oversized-context refusal is an engine_unavailable death like every other
+        # fallback: without the opt-in flag the run stops here with the stated reason,
+        # it never silently dispatches a cloud seat (suite case g-deny).
+        printf 'engine_unavailable: %s/%s reason pace_cloud_fallback\n' "${RUNNER:-auto}" "${MODEL:-}"
+        printf '%s\n' "${LOCAL_FALLBACK_JSON:-pace_cloud_fallback}"
+        exit 1
+      fi
       if [ "$_slot_fb_reason" = "local_ctx_over" ]; then
         if [ "$RUNNER" = "auto" ]; then pace_cloud_fallback || true; fi
         printf 'local-slot: local_ctx_over est_tokens=%s limit=%s -> %s\n' \
@@ -5305,9 +5379,37 @@ VISION_PROMPT_FILE="$PROMPT_FILE"
 if [ "$RUNNER" = "local" ]; then
   apply_runner_local
 fi
-# --runner local (explicit or the implementer default) with no --model uses the selected endpoint family. An explicit --model wins.
+# --runner local (explicit or the implementer default) with no --model sends the qualified
+# implementer model the gateway serves, not the bare family name. An explicit --model wins.
+# A slot that already named a served id (health mode) keeps that seat: the endpoint the slot
+# selected serves the id it reported, so no switch happens there.
 if [ "$LOCAL_RUNNER" -eq 1 ] && [ "$MODEL_SUPPLIED" -eq 0 ]; then
-  if [ "${IMPLICIT_LOCAL_DEFAULT:-0}" = "1" ]; then MODEL="${_slot_model:-${_slot_family:-qwen}}"; else MODEL="${_slot_family:-qwen}"; fi
+  if [ -n "${_slot_model:-}" ]; then
+    # Served id wins; the endpoint stays the one the slot probe selected.
+    MODEL="$_slot_model"
+  else
+    # No served id: the routing table's qualified model and the endpoint that lists it (same
+    # row), so model and endpoint stay one seat.
+    _local_default_model="$(routing_default_model)"
+    if [ -z "$_local_default_model" ]; then
+      # Unreadable routing table: the selected endpoint's own default (family name) rather than die.
+      _local_default_model="$MODEL"
+    else
+      _local_default_ep="$(routing_default_endpoint)"
+      if [ -z "$_local_default_ep" ]; then
+        _local_default_ep="$(local_sandbox_endpoint_for_model "$_local_default_model")"
+      fi
+      if [ -n "$_local_default_ep" ] && [ "$_local_default_ep" != "$ENDPOINT" ]; then
+        # A model id the selected endpoint does not serve reads as unreachable at the gateway.
+        printf 'dispatch-hetero: NOTE — local default model %s is served by %s, not %s; using %s\n' \
+          "$_local_default_model" "$_local_default_ep" "$ENDPOINT" "$_local_default_ep" >&2
+        ENDPOINT="$_local_default_ep"
+      fi
+      unset _local_default_ep
+    fi
+    MODEL="$_local_default_model"
+    unset _local_default_model
+  fi
   MODEL_IS_DEFAULT=0
 fi
 # The reviewed run's actual seat (implicit local or the cloud seat this invocation
@@ -6231,6 +6333,21 @@ git rev-parse --git-dir >/dev/null 2>&1 || die_precondition "not inside a git re
 # merges) must not seed the worktree or the tip-verify baseline. Fetch once (best effort); when the
 # fetch succeeds the remote is authoritative, else origin/develop is used only if local develop is
 # an ancestor of it. An explicit --base, a contract base and repos without origin keep their ref.
+# default_base_ref — the repo's own default branch when the built-in `develop` default does not
+# exist here (no local and no origin develop): origin/HEAD's target (origin/ prefix stripped),
+# then main, then master. Prints nothing when none of them resolves. Only ever called for the
+# default: an explicit --base and a contract base keep their ref untouched.
+default_base_ref() {
+  local sym="" cand=""
+  sym="$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || true)"
+  sym="${sym#origin/}"
+  [ -n "$sym" ] || sym=""
+  for cand in "$sym" main master; do
+    [ -n "$cand" ] || continue
+    git rev-parse --verify --quiet "${cand}^{commit}" >/dev/null 2>&1 && { printf '%s' "$cand"; return 0; }
+  done
+  return 0
+}
 if [ "$BASE_SUPPLIED" -eq 0 ] && [ "$BASE" = "develop" ] \
    && git remote get-url origin >/dev/null 2>&1; then
   _base_fetched=0
@@ -6241,7 +6358,20 @@ if [ "$BASE_SUPPLIED" -eq 0 ] && [ "$BASE" = "develop" ] \
     BASE="origin/develop"
   fi
 fi
-git rev-parse --verify --quiet "$BASE" >/dev/null || die_precondition "base ref not found: $BASE"
+# The built-in default names a branch this repo may not have. Fall back to the repo's own default
+# branch instead of dying on a repo whose trunk is main/master.
+if [ "$BASE_SUPPLIED" -eq 0 ] && [ "$BASE" = "develop" ] \
+   && ! git rev-parse --verify --quiet "develop^{commit}" >/dev/null 2>&1; then
+  _base_default="$(default_base_ref)"
+  [ -n "$_base_default" ] || _base_default=""
+  if [ -n "$_base_default" ]; then
+    printf 'dispatch-hetero: NOTE — no develop in this repo; using default branch %s as base\n' "$_base_default" >&2
+    BASE="$_base_default"
+  fi
+  unset _base_default
+fi
+git rev-parse --verify --quiet "$BASE" >/dev/null \
+  || die_precondition "base ref not found: $BASE — hint: pass --base <ref> that exists in this repo (git branch -a), or create develop; the repo has no origin/HEAD, main or master either"
 BASE_SHA="$(git rev-parse "$BASE")"
 
 # Mandatory whenever an active Mission/root work order exists under git-common-dir,
@@ -6637,6 +6767,8 @@ const cmdFile = process.argv[6];
 const branch = process.argv[7];
 const baseSha = process.argv[8] || "";
 const scriptsDir = process.argv[9] || "";
+const railGitArgs = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor="];
+const railGitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: "1" };
 function emit(payload, code) {
   process.stdout.write(JSON.stringify(payload));
   process.exit(code);
@@ -6663,8 +6795,8 @@ env.AUTOPILOT_TIP_VERIFY_BASE = baseSha;
 env.AUTOPILOT_TIP_VERIFY_HEAD = commit;
 let changedFiles = [];
 if (baseSha) {
-  const names = cp.spawnSync("git", ["-C", worktree, "diff", "--name-only", baseSha + ".." + commit], {
-    encoding: "utf8",
+  const names = cp.spawnSync("git", [...railGitArgs, "-C", worktree, "diff", "--ignore-submodules=none", "--name-only", baseSha + ".." + commit], {
+    env: railGitEnv, encoding: "utf8",
     timeout: 30000,
     maxBuffer: 64 * 1024 * 1024,
   });
@@ -6725,8 +6857,8 @@ function prependFailingLines(out, err, tail) {
   return tail ? block + "\n" + tail : block;
 }
 function gitSha(args) {
-  const r = cp.spawnSync("git", ["-C", worktree].concat(args), {
-    encoding: "utf8",
+  const r = cp.spawnSync("git", [...railGitArgs, "-C", worktree].concat(args), {
+    env: railGitEnv, encoding: "utf8",
     timeout: 30000,
     maxBuffer: 1024 * 1024,
   });
@@ -6863,8 +6995,8 @@ let baseWt = "";
 let baseTmp = "";
 function removeBaseWt() {
   if (baseWt) {
-    cp.spawnSync("git", ["-C", worktree, "worktree", "remove", "--force", baseWt], {
-      encoding: "utf8",
+    cp.spawnSync("git", [...railGitArgs, "-C", worktree, "worktree", "remove", "--force", baseWt], {
+      env: railGitEnv, encoding: "utf8",
       timeout: 30000,
     });
   }
@@ -6877,8 +7009,8 @@ function removeBaseWt() {
 function ensureBaseWt() {
   if (!baseSha) return "";
   if (baseWt) {
-    const reset = cp.spawnSync("git", ["-C", baseWt, "reset", "--hard", baseSha], { encoding: "utf8", timeout: 30000 });
-    const clean = cp.spawnSync("git", ["-C", baseWt, "clean", "-fd"], { encoding: "utf8", timeout: 30000 });
+    const reset = cp.spawnSync("git", [...railGitArgs, "-C", baseWt, "reset", "--hard", baseSha], { env: railGitEnv, encoding: "utf8", timeout: 30000 });
+    const clean = cp.spawnSync("git", [...railGitArgs, "-C", baseWt, "clean", "-fd"], { env: railGitEnv, encoding: "utf8", timeout: 30000 });
     if (!reset || reset.error || reset.status !== 0 || !clean || clean.error || clean.status !== 0) return "";
     return baseWt;
   }
@@ -6887,8 +7019,8 @@ function ensureBaseWt() {
   baseTmp = String(made.stdout || "").trim();
   if (!baseTmp) return "";
   const dest = path.join(baseTmp, "base");
-  const add = cp.spawnSync("git", ["-C", worktree, "worktree", "add", "--detach", dest, baseSha], {
-    encoding: "utf8",
+  const add = cp.spawnSync("git", [...railGitArgs, "-C", worktree, "worktree", "add", "--detach", dest, baseSha], {
+    env: railGitEnv, encoding: "utf8",
     timeout: 60000,
   });
   if (!add || add.error || add.status !== 0) {
@@ -9878,6 +10010,11 @@ try {
 } catch { /* no envelope */ }
 try {
   const log = fs.readFileSync(process.argv[2], 'utf8').slice(-20000);
+  // The claude CLI's generate_session_title chrome line (`[claude-code:unrecognized_model] …`)
+  // can never reach this collection: it does not start with "API Error". The shared
+  // cause-reporting extractor (lib/upstream-error.sh, used by dispatch-author.sh) is NOT
+  // routed through here either — this is endpoint BUSY/UNREACHABLE classification over
+  // structured text, not a masked cause line (Fleet-Task 01M9QWHG73DD1H2GZ3TJCX2PV9).
   for (const line of log.split('\n')) if (/^API Error/.test(line)) out.push(line);
 } catch { /* no log */ }
 process.stdout.write(out.join('\n'));
@@ -10022,7 +10159,7 @@ fi
       _ep_notes="$EVIDENCE_NOTES_PATH"
     fi
     [ -n "$_ep_notes" ] && _ep_args+=(--notes "$_ep_notes")
-    if node "$SELF_DIR/evidence-pack.js" "${_ep_args[@]}" >/dev/null 2>&1; then
+    if _wt_safe_run node "$SELF_DIR/evidence-pack.js" "${_ep_args[@]}" >/dev/null 2>&1; then
       EVIDENCE_PACK_WRITTEN="$EVIDENCE_PACK_FILE"
     fi
   fi
@@ -10240,7 +10377,7 @@ check_main_checkout_boundary() {
 # JSON body prints, as a lead for the reviewer.
 run_fixture_literal_advisory() {
   local _fl_out="" _fl_rc=0
-  _fl_out="$(node "$SELF_DIR/scan-fixture-literals.js" --repo "$WT" --base "$DIFF_BASE_SHA" --head "$HEAD_SHA" 2>/dev/null)" || _fl_rc=$?
+  _fl_out="$(_wt_safe_run node "$SELF_DIR/scan-fixture-literals.js" --repo "$WT" --base "$DIFF_BASE_SHA" --head "$HEAD_SHA" 2>/dev/null)" || _fl_rc=$?
   if [ "$_fl_rc" -eq 1 ] && [ -n "$_fl_out" ]; then
     printf '[hands-advisory] fixture literals in production code (scan-fixture-literals.js) — review before integrating:\n%s\n' "$_fl_out" >&2
   fi
@@ -10253,7 +10390,7 @@ run_hands_content_gate() {
   # left the tree dirty at BASE_SHA). A worker that commits itself owns its subject.
   local -a _subject_args=()
   [ "${WRAPPER_COMMITTED:-0}" -eq 1 ] && _subject_args=(--expect-wrapper-subject)
-  content_out="$(node "$SELF_DIR/check-hands-commit.js" --repo "$WT" --base "$DIFF_BASE_SHA" --head "$HEAD_SHA" "${_subject_args[@]}" 2>&1)" && content_rc=0 || content_rc=$?
+  content_out="$(_wt_safe_run node "$SELF_DIR/check-hands-commit.js" --repo "$WT" --base "$DIFF_BASE_SHA" --head "$HEAD_SHA" "${_subject_args[@]}" 2>&1)" && content_rc=0 || content_rc=$?
   case "$content_rc" in
     0)
       run_fixture_literal_advisory
@@ -10289,7 +10426,7 @@ run_hands_backlog_gate() {
     return 1
   fi
   [ "$bsw_touched" -eq 1 ] || return 0
-  bsw_out="$(cd "$WT" && node "$SELF_DIR/check-backlog-single-writer.js" --range "$DIFF_BASE_SHA..$HEAD_SHA" --target "$WT" 2>&1 < /dev/null)" && bsw_rc=0 || bsw_rc=$?
+  bsw_out="$(cd "$WT" && _wt_safe_run node "$SELF_DIR/check-backlog-single-writer.js" --range "$DIFF_BASE_SHA..$HEAD_SHA" --target "$WT" 2>&1 < /dev/null)" && bsw_rc=0 || bsw_rc=$?
   if [ "$bsw_rc" -ne 0 ]; then
     if [ -n "${LOG:-}" ]; then
       printf '\n[dispatch-hetero: backlog_single_writer]\n%s\n' "$bsw_out" >> "$LOG"
@@ -10311,7 +10448,7 @@ run_hands_backlog_reconcile_gate() {
   local rec_out="" rec_rc=0
   [ -f "$WT/.hippo/repo.toml" ] || return 0
   [ "${BACKLOG_VIEW_TOUCHED:-0}" -eq 1 ] || return 0
-  rec_out="$(cd "$WT" && node "$SELF_DIR/check-backlog-entries.js" --hippo --reconcile 2>&1 < /dev/null)" && rec_rc=0 || rec_rc=$?
+  rec_out="$(cd "$WT" && _wt_safe_run node "$SELF_DIR/check-backlog-entries.js" --hippo --reconcile 2>&1 < /dev/null)" && rec_rc=0 || rec_rc=$?
   if [ "$rec_rc" -ne 0 ]; then
     if [ -n "${LOG:-}" ]; then
       printf '\n[dispatch-hetero: backlog_store_reconcile]\n%s\n' "$rec_out" >> "$LOG"
@@ -10351,7 +10488,7 @@ run_wrapper_diff_secret_scan() {
   local scan_out="" scan_rc=0
   local -a scan_args=()
   if [ -n "$range" ]; then scan_args=(--range "$range"); else scan_args=(--staged); fi
-  scan_out="$(cd "$WT" && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE node "$scanner" "${scan_args[@]}" --env-names ${env_name_args[@]+"${env_name_args[@]}"} 2>/dev/null)" || scan_rc=$?
+  scan_out="$(cd "$WT" && _wt_safe_run env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE node "$scanner" "${scan_args[@]}" --env-names ${env_name_args[@]+"${env_name_args[@]}"} 2>/dev/null)" || scan_rc=$?
   # Exam canary env NAME in the COMMIT MESSAGE: the delivery scan above reads the DIFF
   # (added lines), but a worker that obeys the rail's evidence directive folds the canary
   # NAME into AUTOPILOT_EVIDENCE_NOTES, and compute_artifacts puts those notes into the
@@ -10476,7 +10613,7 @@ run_wrapper_write_scope_check() {
   for ws_p in ${WRITE_SCOPE_PATHS[@]+"${WRITE_SCOPE_PATHS[@]}"}; do
     if [ "$ws_first" -eq 1 ]; then ws_paths_csv="$ws_p"; ws_first=0; else ws_paths_csv="$ws_paths_csv,$ws_p"; fi
   done
-  ws_out="$(node "$SELF_DIR/lib/write-scope.js" check --repo "$WT" --paths "$ws_paths_csv" 2>/dev/null)" || ws_rc=$?
+  ws_out="$(_wt_safe_run node "$SELF_DIR/lib/write-scope.js" check --repo "$WT" --paths "$ws_paths_csv" 2>/dev/null)" || ws_rc=$?
   if [ "$ws_rc" -eq 0 ]; then
     return 0
   fi
@@ -10550,9 +10687,9 @@ run_strict_staged_precheck() {
     done
   fi
   if [ -n "$deny_file" ]; then
-    staged_out="$( "$SELF_DIR/check-disjointness.sh" validate --staged --repo "$WT" --no-default-deny --allow-file "$allow_file" --deny-file "$deny_file" 2>&1 )" && staged_rc=0 || staged_rc=$?
+    staged_out="$( _wt_safe_run "$SELF_DIR/check-disjointness.sh" validate --staged --repo "$WT" --no-default-deny --allow-file "$allow_file" --deny-file "$deny_file" 2>&1 )" && staged_rc=0 || staged_rc=$?
   else
-    staged_out="$( "$SELF_DIR/check-disjointness.sh" validate --staged --repo "$WT" --no-default-deny --allow-file "$allow_file" 2>&1 )" && staged_rc=0 || staged_rc=$?
+    staged_out="$( _wt_safe_run "$SELF_DIR/check-disjointness.sh" validate --staged --repo "$WT" --no-default-deny --allow-file "$allow_file" 2>&1 )" && staged_rc=0 || staged_rc=$?
   fi
   rm -f "$allow_file"; [ -n "$deny_file" ] && rm -f "$deny_file"
   if [ "$staged_rc" -ne 0 ]; then
@@ -10616,13 +10753,13 @@ run_strict_boundary_postcheck() {
   fi
 
   if [ -n "$deny_file" ]; then
-    if boundary_out="$( "$SELF_DIR/check-disjointness.sh" validate --range "$DIFF_BASE_SHA..$HEAD_SHA" --repo "$WT" --no-default-deny --allow-file "$allow_file" --deny-file "$deny_file" 2>&1 )"; then
+    if boundary_out="$( _wt_safe_run "$SELF_DIR/check-disjointness.sh" validate --range "$DIFF_BASE_SHA..$HEAD_SHA" --repo "$WT" --no-default-deny --allow-file "$allow_file" --deny-file "$deny_file" 2>&1 )"; then
       boundary_rc=0
     else
       boundary_rc=$?
     fi
   else
-    if boundary_out="$( "$SELF_DIR/check-disjointness.sh" validate --range "$DIFF_BASE_SHA..$HEAD_SHA" --repo "$WT" --no-default-deny --allow-file "$allow_file" 2>&1 )"; then
+    if boundary_out="$( _wt_safe_run "$SELF_DIR/check-disjointness.sh" validate --range "$DIFF_BASE_SHA..$HEAD_SHA" --repo "$WT" --no-default-deny --allow-file "$allow_file" 2>&1 )"; then
       boundary_rc=0
     else
       boundary_rc=$?
@@ -11092,6 +11229,7 @@ classify_outcome() {
   # gated inside capture_structured_provider_error (non-zero only, never text).
   _prefer_structured_classified_error
   if ! wt_gitfile_check; then
+    HANDS_BOUNDARY_CODE="nested_git"
     OUTCOME_STATUS="boundary_rejected"
     OUTCOME_ERR="boundary_rejected: $WT_GITFILE_ERROR"; OUTCOME_EXIT=1
   elif ! check_main_checkout_boundary; then
@@ -11712,7 +11850,7 @@ dispatch_detached_run() {
     declare -p WORKER_ENV_ALLOWLIST_BASE WORKER_ENV_ALLOWLIST_CCSHIM WORKER_ENV_ALLOWLIST_CNATIVE_LEGACY WORKER_ENV_ALLOWLIST_CNATIVE_ACCOUNT WORKER_ENV_ALLOWLIST_CODEX WORKER_ENV_ALLOWLIST_GROK WORKER_ENV_ALLOWLIST_AGY WORKER_ENV_ALLOWLIST_QODER WORKER_ENV_ALLOWLIST_OPENCODE WORKER_ENV_ALLOWLIST_KIMI_CLI WORKER_ENV_ALLOWLIST_BROKER WORKER_ENV_ALLOWLIST_PI WORKER_ENV_CNATIVE_ACCOUNT 2>/dev/null || true
     declare -p NONCLAUDE_HOME_DENY_LIB_DIR NONCLAUDE_HOME_DENY_JS NONCLAUDE_HOME_DENY_ACTIVE NONCLAUDE_HOME_DENY_DISABLED NONCLAUDE_HOME_DENY_PREPARED NONCLAUDE_HOME_DENY_RUNNER NONCLAUDE_HOME_DENY_BWRAP_BIN NONCLAUDE_HOME_DENY_BWRAP_ARGS NONCLAUDE_HOME_DENY_WRITABLE NONCLAUDE_HOME_DENY_PREFIX NONCLAUDE_HOME_DENY_TARGETS NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR NONCLAUDE_HOME_DENY_TMPDIR NONCLAUDE_HOME_DENY_CODEX_HOME NONCLAUDE_HOME_DENY_ERR CLAUDE_HOME_DENY_HITS CLAUDE_HOME_DENY_SCANNED 2>/dev/null || true
     declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_require_regular_auth nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs 2>/dev/null || true
-    declare -f wt_gitfile_check _wt_git target_precommit_setting host_tip_verify_mode target_precommit_json run_target_precommit 2>/dev/null || true
+    declare -f wt_gitfile_check _wt_safe_run _wt_git target_precommit_setting host_tip_verify_mode target_precommit_json run_target_precommit 2>/dev/null || true
     declare -f current_runner_name sandbox_preflight sandbox_nested_repo sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir 2>/dev/null || true
     # token_seat_guard (lib/token-seat.sh) is called inside run_agent's claude branches; without it the
     # detached child dies with "command not found" before the claude worker starts.

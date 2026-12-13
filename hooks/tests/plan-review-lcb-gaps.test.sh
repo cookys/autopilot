@@ -9,6 +9,13 @@ export AUTOPILOT_TEST_CN_GATE_OFF=1
 export AUTOPILOT_DISPATCH_USAGE=off
 export AUTOPILOT_SETTLE_MS=0
 export AUTOPILOT_FLEET_TASK=01M9CVE5BKX40Q0WTAW1CY99R1
+# The Claude-home deny sandbox (bwrap) has its own suites (nonclaude-home-deny*.test.sh); this
+# suite asserts the lc-b plan-review gaps, not the deny gate, and every codex seat here is a PATH
+# stub under the sandbox HOME (lib.sh), so no worker ever touches real Claude-home material. On a
+# host where bwrap cannot create a namespace (unprivileged userns blocked) the deny precondition
+# kills every seat before the stub runs, so the suite pins the documented override — same pin and
+# reasoning as bench-window-yield / dispatch-hetero-codex-readonly.
+export AUTOPILOT_NONCLAUDE_HOME_DENY=0
 . "$(dirname "$0")/lib.sh"
 
 export HOME="$TEST_TMP/home"; mkdir -p "$HOME"
@@ -70,6 +77,7 @@ const derived = lc.deriveGeneration({
   openHistoryPrev: [2, 1],
   handoffReason: null,
   pendingIds: [],
+  loopKind: 'plan',
 });
 const base = {
   schema_version: 1,
@@ -126,7 +134,7 @@ assert_schema_ok "$GEN3_FIXTURE" "gen3 artifact fixture passes schema"
 GEN3_CHECK="$(node -e '
 const fs = require("fs"); const lc = require(process.argv[1]);
 const doc = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
-const r = lc.verifyConvergenceBlock(doc.convergence);
+const r = lc.verifyConvergenceBlock(doc.convergence, { loopKind: "plan" });
 process.stdout.write(JSON.stringify([doc.generation, doc.next_generation, r.ok]));
 ' "$LC_LIB" "$GEN3_FIXTURE")"
 assert_eq "$GEN3_CHECK" '[3,4,true]' "gen3 artifact fixture parses and convergence block re-derives"

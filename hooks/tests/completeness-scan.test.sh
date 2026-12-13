@@ -223,4 +223,14 @@ for f in tt4.sh tt5.sh; do
   assert_eq "$(count "$out")" "1" "comment TEMP in $f is a marker"
 done
 
+# (proto) an empty message is a finding unless the line above documents it as a no-argument request
+printf 'syntax = "proto3";\nmessage Bare {}\n' > bare.proto
+printf 'syntax = "proto3";\n// No fields: the read takes no arguments.\nmessage NoArgs {}\n' > noargs.proto
+printf 'syntax = "proto3";\n// completeness: no-args\nmessage Marked {}\n' > marked.proto
+printf 'syntax = "proto3";\n// No fields\n\nmessage Gap {}\n' > gap.proto
+out="$(bash "$SCAN" --files bare.proto 2>/dev/null)"; assert_eq "$(count "$out")" "1" "bare empty message is proto_empty"
+out="$(bash "$SCAN" --files noargs.proto 2>/dev/null)"; assert_eq "$(count "$out")" "0" "'No fields' comment directly above exempts"
+out="$(bash "$SCAN" --files marked.proto 2>/dev/null)"; assert_eq "$(count "$out")" "0" "completeness: no-args marker exempts"
+out="$(bash "$SCAN" --files gap.proto 2>/dev/null)"; assert_eq "$(count "$out")" "1" "comment not on the line directly above does not exempt"
+
 finalize_test

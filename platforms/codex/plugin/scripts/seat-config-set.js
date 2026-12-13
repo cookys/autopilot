@@ -65,6 +65,7 @@ function main(args) {
     return;
   }
   const hash = b => crypto.createHash('sha256').update(b).digest('hex').slice(0, 16);
+  const srcMode = fs.statSync(config).mode & 0o777;
   let epoch = Date.now();
   let backup;
   while (true) {
@@ -79,6 +80,10 @@ function main(args) {
     }
     catch (err) { if (err.code !== 'EEXIST') throw err; }
   }
+  // The backup holds the seat tokens. copyFileSync only preserves the source mode on its reflink
+  // path; where that is unavailable the copy lands on 0666 & ~umask, so a 0600 config would be
+  // stored group/world-readable. Pin the backup to the mode the config already had.
+  try { fs.chmodSync(backup, srcMode); } catch (err) { if (err.code !== 'ENOENT') throw err; }
   const tmp = config + '.tmp.' + process.pid + '.' + crypto.randomBytes(6).toString('hex');
   try {
     fs.writeFileSync(tmp, after, { flag: 'wx', mode: fs.statSync(config).mode & 0o777 });

@@ -75,10 +75,18 @@ run_dispatch() {
   (cd "$SBX" && "$SCRIPT" --no-verify-tip --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason "test fixture" "$@")
 }
 
+# The disk-guard refusal stderr line lands on the caller's stderr, which $( ) does not capture;
+# append it to a file (the redirect closes with the subshell, so no race) for the rerun assertion.
+DG_ERR="$TEST_TMP/dg-refusal.stderr"
+run_dispatch_refusal() {
+  rm -f "$RAN" "$DG_ERR"
+  AUTOPILOT_DISK_GUARD_FAKE_STATFS="$TEST_TMP/dg-statfs.json" run_dispatch "$@" 2>>"$DG_ERR"
+}
+
 set_mode shadow
 printf '{"free_pct":1}\n' > "$TEST_TMP/dg-statfs.json"
 WT_BEFORE="$(git -C "$SBX" worktree list --porcelain | grep -c '^worktree ')"
-OUT="$(AUTOPILOT_DISK_GUARD_FAKE_STATFS="$TEST_TMP/dg-statfs.json" run_dispatch --branch feat/dg-low --no-campaign)"; RC=$?
+OUT="$(run_dispatch_refusal --branch feat/dg-low --no-campaign)"; RC=$?
 assert_eq "2" "$RC" "low free space exits 2"
 assert_contains "$(status_line "$OUT")" '"status": "precondition_failed"' "precondition_failed"
 assert_contains "$OUT" "disk-guard: refused" "reason names the guard"
@@ -86,9 +94,28 @@ assert_file_absent "$RAN" "runner was not started"
 assert_eq "$(git -C "$SBX" worktree list --porcelain | grep -c '^worktree ')" "$WT_BEFORE" "no worktree created"
 assert_eq "$(git -C "$SBX" branch --list 'feat/dg-low' | wc -l | tr -d ' ')" "0" "no branch created"
 
+# Disk-refused record (fleet 01M9PJ17S9AGZKT9KGARFA7MSH): the refusal left a row for the inherited
+# task id, and stderr carries the verbatim rerun command.
+assert_file_exists "$RUNS_DIR/disk-refused.jsonl" "disk-refused.jsonl written on refusal"
+DG_ROW="$(grep -F "$AUTOPILOT_FLEET_TASK" "$RUNS_DIR/disk-refused.jsonl" | tail -1)"
+assert_neq "" "$DG_ROW" "a disk-refused row carries the task id"
+assert_contains "$DG_ROW" "feat/dg-low" "the row names the branch"
+assert_contains "$DG_ROW" '"kind":"refused"' "the row is a refusal"
+assert_contains "$(cat "$DG_ERR")" "disk-guard: rerun after freeing space" "stderr carries the rerun line"
+assert_contains "$(cat "$DG_ERR")" "--branch feat/dg-low" "the rerun line carries the original argv"
+
+# The read-only list command (PM 01M9PJ17S9 done_when) shows the refused dispatch.
+DG_LIST="$(AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS_DIR" node "$REPO_ROOT/scripts/lib/disk-refused-dispatches.js" list)"
+assert_contains "$DG_LIST" "$AUTOPILOT_FLEET_TASK" "the list command prints the refused dispatch"
+# The healthy dispatch below clears the row for its own task: the record must not outlive the fix.
 printf '{"free_pct":80}\n' > "$TEST_TMP/dg-statfs.json"
 OUT="$(AUTOPILOT_DISK_GUARD_FAKE_STATFS="$TEST_TMP/dg-statfs.json" run_dispatch --branch feat/dg-ok --no-campaign)"; RC=$?
 assert_eq "0" "$RC" "healthy disk dispatches: $OUT"
 assert_file_exists "$RAN" "runner ran"
+# grep -c prints 0 and exits 1 on no match; keep the count, never double it with `|| echo`.
+DG_REMAIN="$(grep -cF "$AUTOPILOT_FLEET_TASK" "$RUNS_DIR/disk-refused.jsonl" 2>/dev/null || true)"
+DG_REMAIN="${DG_REMAIN:-0}"
+assert_eq "0" "$DG_REMAIN" "the successful dispatch cleared the disk-refused row"
+assert_contains "$(AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS_DIR" node "$REPO_ROOT/scripts/lib/disk-refused-dispatches.js" list)" "無被磁碟守門擋下的派工" "after the same task dispatched, the list is empty"
 
 finalize_test

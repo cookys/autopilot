@@ -731,7 +731,8 @@ if [ "$FOREMAN_BACKEND" = kimi ]; then FIRST_STOP="$TURN_STOP"; FIRST_EXIT="$TUR
 if [ -n "$FIRST_STOP" ] && [ ! -s "$RUN_DIR/HANDOFF.md" ]; then
   _why="the Bash tool-call cap ($TOOL_CAP) was reached"; [ "$FIRST_STOP" = deadline ] && _why="the deadline (${TIMEOUT_SECS}s) expired"
   if [ "$FOREMAN_BACKEND" = grok ]; then
-    _turn=$((_turn+1)); _prompt="$RUN_DIR/turn-${_turn}-prompt.md"
+    # An exhausted loop already left _turn at MAX_TURNS+1; only a break leaves it on the last turn run.
+    [ "$_turn" -le "$MAX_TURNS" ] && _turn=$((_turn+1)); _prompt="$RUN_DIR/turn-${_turn}-prompt.md"
     { cat "$RUN_DIR/protocol.md" "$RUN_DIR/brief.md" "$RUN_DIR/plan.md"; printf '\n%s\n' "You were stopped because $_why. Return a foreman-decision/1 JSON decision for turn $_turn. Use handoff or a write action to write $RUN_DIR/HANDOFF.md, with what is done, not done, hands and next step. At most five actions."; [ -f "$RUN_DIR/turn-$((_turn-1))-result.json" ] && cat "$RUN_DIR/turn-$((_turn-1))-result.json"; } > "$_prompt"
     _handoff_stream="$RUN_DIR/foreman.stream.handoff.json"
     run_turn "$_handoff_stream" 5 "$HANDOFF_TIMEOUT" --resume "$SESSION_ID" --prompt-file "$_prompt" --cwd "$WT" --model "$MODEL" --reasoning-effort "$GROK_EFFORT" --no-alt-screen --output-format json

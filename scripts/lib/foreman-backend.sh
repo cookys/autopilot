@@ -45,7 +45,8 @@ function allowed(argv) {
   if (argv[0] !== 'git') return false;
   const sub = argv[1];
   if (!['status','log','diff','show','rev-parse','branch'].includes(sub)) return false;
-  if (sub === 'branch' && argv[2] !== '--list') return false;
+  // `git branch --list -D x` deletes before listing: after --list, no option may follow.
+  if (sub === 'branch' && (argv[2] !== '--list' || argv.slice(3).some(x => x.startsWith('-')))) return false;
   // Disallow options which can invoke helpers or write files.
   return !argv.slice(2).some(x => /^(--(output|exec|ext-diff|textconv|open-files-in-pager|config-env)(=|$)|-c$)/.test(x));
 }

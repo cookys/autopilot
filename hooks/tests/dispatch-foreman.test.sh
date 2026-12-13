@@ -509,6 +509,7 @@ case "$mode" in
     if [ "$turn" -eq 1 ]; then emit foreman-decision/1 "$turn" "$RUNACT" finish "" ""
     else emit foreman-decision/1 "$turn" '[]' finish "" ""; fi ;;
   decision_bad)  emit foreman-decision/2 "$turn" '[]' finish "" "" ;;
+  branchdel)     emit foreman-decision/1 "$turn" '[{"type":"run","id":"a1","argv":["git","branch","--list","-D","main"]}]' continue "" "" ;;
   offlist)       emit foreman-decision/1 "$turn" '[{"type":"run","id":"a1","argv":["rm","-rf","/tmp/x"]}]' continue "" "" ;;
   escalate)      emit foreman-decision/1 "$turn" '[{"type":"write","id":"e1","path":"ESCALATION.md","text":"which unit first?"}]' escalate "which unit first?" "" ;;
   handoff)       emit foreman-decision/1 "$turn" '[{"type":"write","id":"h1","path":"HANDOFF.md","text":"done: part"}]' continue "" "done: part\nnot done: unit-2" ;;
@@ -562,9 +563,13 @@ assert_file_exists "$RD/turn-1-result.json" "16/2: the rail wrote the turn resul
 assert_eq "$(node -e 'const j=require(process.argv[1]);process.stdout.write(j.status+"|"+j.actions.map(a=>a.id+":"+a.rc).join(","))' "$RD/turn-1-result.json")" \
   "executed|a1:0,a2:0" "16/2: both actions ran and the result carries their rc"
 assert_contains "$(cat "$RD/decision-1.json")" '"type": "run"' "16/2: the run action is in the recorded decision"
-# The grok argv is 13 lines: the rail passes --reasoning-effort AND its value as two entries.
-assert_eq "$(wc -l < "$GL/argv.0" | tr -d ' ')" "13" "16/2: the turn-1 argv is the 13-line grok invocation"
 GWT2="$(field "$OUT" worktree)"
+# Each required flag is followed by its value, and nothing else is in the argv (13 entries).
+assert_eq "$(node -e '
+const a=require("fs").readFileSync(process.argv[1],"utf8").split("\n").filter(Boolean);
+const want=[["--session-id",null],["--prompt-file",process.argv[2]],["--cwd",process.argv[3]],["--model","grok-4.7"],["--reasoning-effort",null],["--no-alt-screen",undefined],["--output-format","json"]];
+let n=0;const bad=[];for(const [f,v] of want){const i=a.indexOf(f);if(i<0){bad.push(f);continue}n++;if(v===undefined)continue;n++;if(v!==null&&a[i+1]!==v)bad.push(f+"="+a[i+1]);if(v===null&&(!a[i+1]||a[i+1].startsWith("--")))bad.push(f+" no value")}
+process.stdout.write(bad.length?bad.join(","):(a.length===n?"ok":"extra:"+a.length+"/"+n))' "$GL/argv.0" "$RD/turn-1-prompt.md" "$GWT2")" "ok" "16/2: the turn-1 argv carries each flag with its value and nothing else"
 assert_eq "$(cat "$GL/cwd.0")" "$GWT2" "16/2: grok ran with cwd = the foreman worktree"
 
 # --- case 3: an argv outside the whitelist is rejected and never executed --------------------
@@ -574,6 +579,10 @@ assert_eq "$(node -e 'const j=require(process.argv[1]);process.stdout.write(j.st
 assert_file_absent "$RD/decision-1.json" "16/3: a rejected decision is not recorded as a decision"
 assert_eq "$(grep -rl 'rm -rf' "$RD" 2>/dev/null | wc -l | tr -d ' ')" "0" "16/3: the rejected argv left no trace in the run dir"
 assert_eq "$(git -C "$SBX" status --porcelain | wc -l | tr -d ' ')" "0" "16/3: the sandbox checkout is untouched"
+# `git branch --list -D x` would delete before listing: an option after --list is rejected (grok g2).
+run_grok_foreman branchdel g3b --max-turns 1
+assert_eq "$(node -e 'const j=require(process.argv[1]);process.stdout.write(j.status+"|"+j.reason)' "$RD/turn-1-result.json")" \
+  "decision_rejected|argv outside whitelist" "16/3: git branch --list followed by -D is rejected"
 
 # --- case 4: kimi needs the exception variable; grok does not -------------------------------
 GWT4="$(git -C "$SBX" worktree list --porcelain | grep -c '^worktree ')"
@@ -612,6 +621,11 @@ assert_file_exists "$GL/argv.1" "16/5: a second grok invocation happened (the lo
 assert_file_exists "$RD/turn-2-prompt.md" "16/5: turn 2's prompt was written"
 assert_contains "$(cat "$RD/turn-2-prompt.md")" "foreman-turn-result/1" "16/5: turn 2's prompt carries the previous turn's result"
 assert_contains "$(cat "$RD/turn-2-prompt.md")" "decision_rejected" "16/5: ... the rejection of turn 1's off-whitelist argv"
+# The loop exhausted --max-turns 2, so the handoff is turn 3 and reads turn 2's result (grok g2:
+# it used to be numbered 4 and read a turn-3 result that was never written).
+assert_file_exists "$RD/turn-3-prompt.md" "16/5: the forced handoff turn is turn MAX+1"
+assert_file_absent "$RD/turn-4-prompt.md" "16/5: ... not MAX+2"
+assert_contains "$(cat "$RD/turn-3-prompt.md")" "foreman-turn-result/1" "16/5: the handoff prompt carries the last turn's result"
 HW="$(field "$OUT" handoff_written)"
 case "$HW" in true|false) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) ;; *) fail "16/5: handoff_written is a boolean (got $HW)" ;; esac
 # The decision that writes HANDOFF.md is honoured: the rail never fabricates one, and a run that ends

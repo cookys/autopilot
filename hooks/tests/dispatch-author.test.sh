@@ -1328,7 +1328,7 @@ assert_eq "$(cat "$RL_COUNT" 2>/dev/null)" "2" "author local 429 retry re-runs t
 # (a-quiet) negative control for the unconditional backoff: DISPATCH_QUIET=1 must NOT skip the
 # retry sleep. STUB_RL_Q answers every attempt with retry_after:2, so the FIXED script really
 # sleeps >=2s per retry (RETRIES=3 => >=6s total, plus jitter) while the mutant that restores the
-# quiet-skipped sleep re-hits the gateway at once (~0s). The <20s mutant bound leaves headroom.
+# quiet-skipped sleep re-hits the gateway at once (~0s). The <6s mutant bound excludes the minimum full backoff.
 RL_COUNT_Q="$TEST_TMP/rl-gateway-count-quiet"
 STUB_RL_Q="$TEST_TMP/runner-rl-gateway-quiet"
 cat > "$STUB_RL_Q" <<EOF
@@ -1360,7 +1360,7 @@ OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; env "$LOCAL_EP_VAR=http://
 EXIT=$?
 RL_QUIET_MUT=$((SECONDS - RL_QUIET_T0))
 assert_eq "$EXIT" "7" "author quiet 429-always mutant also exits 7 (the fix is the sleep, not the status)"
-[ "$RL_QUIET_MUT" -lt 20 ] || fail "author quiet retry mutant still slept (negative control broken): elapsed=${RL_QUIET_MUT}s, want <20"
+[ "$RL_QUIET_MUT" -lt 6 ] || fail "author quiet retry mutant still slept (negative control broken): elapsed=${RL_QUIET_MUT}s, want <6"
 
 # (a-neg) negative control: without the retry loop the same run stays runner_failed/3 and the
 # gateway is invoked exactly once. Mutant = the retry gate short-circuits to false.

@@ -813,7 +813,7 @@ const THROTTLE_TYPE = /concurrency_limit_exceeded|rate_limit(?:_exceeded|_error)
 const USAGE = /usage limit|quota|credits|balance|insufficient_quota|weekly limit/i;
 let kind = "";
 // 1. A structured error.type anywhere in the captured output.
-const typeHits = txt.match(/"?error"?[^{}\n]{0,120}?"type"\s*:\s*"([^"]+)"/gi) || [];
+const typeHits = txt.match(/"?error"?[^}\n]{0,120}?"type"\s*:\s*"([^"]+)"/gi) || [];
 for (const h of typeHits) { if (THROTTLE_TYPE.test(h)) { kind = "concurrency_limit_exceeded"; break; } }
 // 2. An HTTP 429 / "status 429" / "HTTP 429" reading.
 if (!kind && /(?:\bHTTP\b|\bstatus(?:_code)?\b|api error|\berror\b)[: =(]{0,4}429\b/i.test(txt)) kind = "rate_limited";
@@ -2415,7 +2415,7 @@ if [[ "${RUNNER_EXIT:-0}" -ne 0 ]] && [[ -z "${AUTHOR_WATCH_KIND:-}" ]] \
   LOCAL_RETRY_MAX="${AUTOPILOT_AUTHOR_RATE_LIMIT_RETRIES:-4}"
   [[ "$LOCAL_RETRY_MAX" =~ ^[1-9][0-9]*$ ]] || LOCAL_RETRY_MAX=4
   _DA_RATE_LIMITED=""
-  while [[ "$LOCAL_RETRY_ATTEMPTS" -lt "$LOCAL_RETRY_MAX" ]]; do
+  while [[ "${RUNNER_EXIT:-0}" -ne 0 ]] && [[ "$LOCAL_RETRY_ATTEMPTS" -lt "$LOCAL_RETRY_MAX" ]]; do
     _rl_sig="$(local_rate_limit_signal)"
     [[ -n "$_rl_sig" ]] || break
     read -r _rl_secs _rl_kind <<<"$_rl_sig"
@@ -2442,7 +2442,9 @@ if [[ "${RUNNER_EXIT:-0}" -ne 0 ]] && [[ -z "${AUTHOR_WATCH_KIND:-}" ]] \
     set +e
     author_ccshim_launch
     _ACCT_CHILD=$!
+    trap _acct_forward TERM INT HUP
     wait "$_ACCT_CHILD"; RUNNER_EXIT=$?
+    trap - TERM INT HUP
     set -e
     # The watcher's verdict belongs to the attempt that just ran: read it BEFORE the loop
     # re-arms it. A watcher kill (idle/hard timeout) names its own kind and is never a
@@ -2455,7 +2457,7 @@ if [[ "${RUNNER_EXIT:-0}" -ne 0 ]] && [[ -z "${AUTHOR_WATCH_KIND:-}" ]] \
   # attempt that dies of, say, a missing binary is runner_failed, not rate_limited), and an
   # attempt that ended in a watcher kill keeps the watcher's own classification.
   _rl_final=""
-  if [[ -z "${AUTHOR_WATCH_KIND:-}" ]]; then
+  if [[ "${RUNNER_EXIT:-0}" -ne 0 ]] && [[ -z "${AUTHOR_WATCH_KIND:-}" ]]; then
     _rl_final="$(local_rate_limit_signal)"
   fi
   if [[ -n "$_rl_final" ]] && [[ "$LOCAL_RETRY_ATTEMPTS" -ge "$LOCAL_RETRY_MAX" ]]; then

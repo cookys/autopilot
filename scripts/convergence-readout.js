@@ -84,6 +84,15 @@ function hasMarker(v) {
     .some((line) => line.startsWith('Plan: ') && line.includes(' Phase: '));
 }
 
+// PM 01M9PH1796: a row with a dispatch record in its comments has started even when no
+// progress stamp was written (first_progress_at empty).
+const DISPATCH_RECORD = /hetero-\d+-\d+-[0-9a-f]+|\[已派\]/;
+
+function dispatched(t) {
+  const comments = Array.isArray(t.comments) ? t.comments : [];
+  return comments.some((c) => c && typeof c === 'object' && DISPATCH_RECORD.test(String(c.text || '')));
+}
+
 function rowTexts(t) {
   const texts = [];
   if (t && typeof t === 'object') {
@@ -96,7 +105,7 @@ function rowTexts(t) {
   return texts;
 }
 
-const S4_RULE = 'S4 口徑：未結、first_progress_at 空，且（母單 parent_task_id 為未結且標題含「計畫」或 plan 的單，或標題／留言有一行以「Plan: 」開頭且含「 Phase: 」）';
+const S4_RULE = 'S4 口徑：未結、first_progress_at 空、留言無派工紀錄（hetero 派工編號或［已派］），且（母單 parent_task_id 為未結且標題含「計畫」或 plan 的單，或標題／留言有一行以「Plan: 」開頭且含「 Phase: 」）';
 const S8_RULE = 'S8 口徑：stage 為物件且 stage.stage 為 "merged"，而 next_step 空或缺（已合併、沒寫下一步）';
 const PLAN_TITLE = /計畫|plan/i;
 
@@ -112,7 +121,7 @@ function s4Ids(tasks) {
   const ids = [];
   for (const t of tasks) {
     if (!t || typeof t !== 'object') continue;
-    if (!isBlank(t.first_progress_at)) continue;
+    if (!isBlank(t.first_progress_at) || dispatched(t)) continue;
     const parent = byId.get(String(parentOf(t)));
     const underPlan = parent && PLAN_TITLE.test(String(parent.title || ''));
     if (underPlan || rowTexts(t).some(hasMarker)) ids.push(String(t.task_id || ''));

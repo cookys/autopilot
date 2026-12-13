@@ -210,6 +210,9 @@ test('S4 counts not-started children of an open plan umbrella; writes ids and a 
     { task_id: 'K1', title: '子單一', parent_task_id: 'U' },
     { task_id: 'K2', title: '子單二', parent_id: 'U' },
     { task_id: 'K3', title: '已開工', parent_task_id: 'U', first_progress_at: '2026-12-11T09:00:00Z' },
+    // Dispatched without a progress stamp counts as started (PM 01M9PH1796).
+    { task_id: 'K4', title: '派過工', parent_task_id: 'U', comments: [{ text: '[已派] codex 一路，派工編號 hetero-1797095341-665875-0697' }] },
+    { task_id: 'K5', title: '只標已派', parent_task_id: 'U', comments: [{ text: '[已派] 本機一路' }] },
     // Negative controls: a parent whose title is not a plan, and a parent that is not open (absent).
     { task_id: 'V', title: '一般母單' },
     { task_id: 'N1', title: '一般子單', parent_task_id: 'V' },

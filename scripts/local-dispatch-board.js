@@ -38,7 +38,9 @@
 // (each courier publishes only its own seat's row; see scripts/dispatch-board-publish.js) with the local rows by
 // seat name — a seat present in both keeps its local counts, remote-only seats join. Per-seat lines print
 // running / done_today / refills_today; the LAST line is `本機路數 已用 X / 92`, X the sum of every seat's running
-// (the fleet-wide local-engine lanes in use). When the read fails because metrics are not configured on this host,
+// (the fleet-wide local-engine lanes in use). The TOTAL row and the JSON total are re-summed over the MERGED
+// seats, so they never disagree with the rows on screen (grok g2 fleet-total-stale). When the read fails because
+// metrics are not configured on this host,
 // the CLI's own `metrics not configured` line is relayed verbatim on stderr and the exit code is 3 — never a
 // silently empty board. Any other fleet failure is one warn line and the local board prints as if --fleet were
 // absent (exit stays 0). --json merges into seats[] with source "local"|"remote" and adds fleet_local_used.
@@ -306,7 +308,8 @@ function readFleet(env) {
 }
 
 // Local rows win on a seat present in both (this host just counted them); remote-only seats join, sorted after.
-// Returns { seats, fleetUsed }: seats carry source "local"|"remote", fleetUsed is the sum of every seat's running.
+// Returns { seats, total, fleetUsed }: seats carry source "local"|"remote", total re-sums the MERGED rows (the
+// pre-merge total would disagree with the table — grok g2 fleet-total-stale), fleetUsed is the running sum.
 function mergeFleet(localSeats, fleetRows) {
   const bySeat = new Map();
   for (const s of localSeats) bySeat.set(s.seat, { ...s, source: 'local' });
@@ -323,7 +326,13 @@ function mergeFleet(localSeats, fleetRows) {
     bySeat.set(row.seat, merged);
   }
   const seats = [...bySeat.values()].sort((a, b) => (a.seat < b.seat ? -1 : a.seat > b.seat ? 1 : 0));
-  return { seats, fleetUsed: seats.reduce((n, s) => n + (s.running_local || 0), 0) };
+  const total = {
+    seat: 'TOTAL',
+    running_local: seats.reduce((n, s) => n + s.running_local, 0),
+    handed_in_today: seats.reduce((n, s) => n + s.handed_in_today, 0),
+    refills_today: seats.reduce((n, s) => n + s.refills_today, 0),
+  };
+  return { seats, total, fleetUsed: seats.reduce((n, s) => n + (s.running_local || 0), 0) };
 }
 
 const usedLine = (used) => `本機路數 已用 ${used} / ${FLEET_LANES_MAX}`;
@@ -373,15 +382,18 @@ function main(argv, env) {
   }
   if (o.json) {
     const outSeats = merged ? merged.seats : seats;
+    // --fleet prints the merged rows, so the TOTAL row and the JSON total must be the merged sums too
+    // (grok g2 fleet-total-stale: the pre-merge total disagreed with the rows on screen).
+    const outTotal = merged ? merged.total : total;
     process.stdout.write(`${JSON.stringify({
       schema: SCHEMA, date, generated_at: new Date(now * 1000).toISOString(), now,
-      stale_mins: o.staleMins, refill_secs: o.refillSecs, sources: rows.length, seats: outSeats, total,
+      stale_mins: o.staleMins, refill_secs: o.refillSecs, sources: rows.length, seats: outSeats, total: outTotal,
       skipped_lines: skippedLines, skipped_files: skippedFiles,
       ...(merged ? { fleet_local_used: merged.fleetUsed, fleet_lanes_max: FLEET_LANES_MAX } : {}),
     })}\n`);
     return 0;
   }
-  process.stdout.write(renderTable({ seats: merged ? merged.seats : seats, total },
+  process.stdout.write(renderTable({ seats: merged ? merged.seats : seats, total: merged ? merged.total : total },
     `# ${seats.length} seat(s); ${rows.length} row(s) read; ${skippedLines} line(s) skipped`,
     merged ? merged.fleetUsed : undefined));
   return 0;

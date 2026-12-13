@@ -6,7 +6,9 @@
 #     seat, so another seat's row must never go out); with no seat identity, nothing is sent (unknown, not 0).
 # (a3) the ledger writer spawns publish in the background after every written row, at most one per seat per 5 s.
 # (b) scripts/local-dispatch-board.js --fleet merges the published rows with the local board and prints the last
-#     line 本機路數 已用 X / 92, X = sum of every seat's running; a non-JSON answer degrades to the local board.
+#     line 本機路數 已用 X / 92, X = sum of every seat's running; the TOTAL row and the JSON total are the MERGED
+#     sums (a pre-merge total disagrees with the rows on screen — grok g2 fleet-total-stale); a non-JSON answer
+#     degrades to the local board.
 # (c) when `fleet metrics current` says metrics are not configured, --fleet exits 3 and relays that line verbatim.
 # Each case carries a negative control. A fake `fleet` on PATH records every argv; sandbox state dirs only.
 . "$(dirname "$0")/lib.sh"
@@ -184,6 +186,30 @@ eq "本機路數 已用 8 / 92" "$LAST_LINE" "(b) last line: 1 + 3 local + 4 rem
 assert_contains "$OUT" "ns/cour/remote" "(b) the remote-only seat joined the board"
 assert_contains "$OUT" "ns/cour/me" "(b) the local seat kept its row"
 assert_contains "$OUT" "running_local" "(b) the per-seat header still prints"
+# The TOTAL row and the JSON total are the MERGED sums, not the pre-merge local board (grok g2 fleet-total-stale):
+# remote rows join running 8 / done 9 / refills 3, so a total of 4 / 2 / 1 would disagree with the rows on screen.
+# The table is fixed-width, so the numbers are read out of the padded row rather than matched as one string.
+row_nums() { printf '%s\n' "$1" | grep '^TOTAL' | tr -s ' ' ' ' | sed 's/^TOTAL //; s/ $//'; }
+TOTAL_ROW="$(row_nums "$OUT")"
+eq "8 9 3" "$TOTAL_ROW" "(b) the TOTAL row sums the merged seats (running / done / refills), not the local board"
+OUTJ="$(node "$BOARD" --state-dir "$STATE" --date 2026-12-12 --fleet --json 2>/dev/null)"
+TOTAL_J="$(printf '%s\n' "$OUTJ" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const o=JSON.parse(s);process.stdout.write(`${o.total.running_local} ${o.total.handed_in_today} ${o.total.refills_today}`)})')"
+eq "8 9 3" "$TOTAL_J" "(b) the JSON total is the merged sum too"
+# Negative controls, mutants of the fix: each swaps one output back to the pre-merge total, which must redden the
+# two assertions above — the sums only pass because the merged total is re-computed. The mutant boards need
+# scripts/lib/state-dir.js beside them (the board requires ./lib/state-dir) and must still exit 0 with a TOTAL
+# row, so each control goes red for the wrong-sum reason, not a crash.
+MUT_DIR="$TEST_TMP/mut-total"; mkdir -p "$MUT_DIR/lib"
+cp "$REPO_ROOT/scripts/lib/state-dir.js" "$MUT_DIR/lib/state-dir.js"
+sed_mutant "$BOARD" "$MUT_DIR/mut-table.js" 's/total: merged ? merged.total : total/total/'
+OUTMT="$(node "$MUT_DIR/mut-table.js" --state-dir "$STATE" --date 2026-12-12 --fleet 2>/dev/null)"; RCT=$?
+eq "0" "$RCT" "(b) negative control ran: the table mutant board exits 0"
+assert_neq "8 9 3" "$(row_nums "$OUTMT")" "(b) negative: the table's pre-merge TOTAL disagrees with the merged rows"
+sed_mutant "$BOARD" "$MUT_DIR/mut-json.js" 's/const outTotal = merged ? merged.total : total;/const outTotal = total;/'
+OUTMJ="$(node "$MUT_DIR/mut-json.js" --state-dir "$STATE" --date 2026-12-12 --fleet --json 2>/dev/null)"; RCJ=$?
+eq "0" "$RCJ" "(b) negative control ran: the JSON mutant board exits 0"
+TOTAL_JM="$(printf '%s\n' "$OUTMJ" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const o=JSON.parse(s);process.stdout.write(`${o.total.running_local} ${o.total.handed_in_today} ${o.total.refills_today}`)})')"
+assert_neq "8 9 3" "$TOTAL_JM" "(b) negative: the JSON pre-merge total disagrees with the merged rows"
 # Negative control: a non-JSON answer degrades to the local board — exit 0, but NO fleet line as if it succeeded.
 printf 'not json\n' > "$ROWS_JSON"
 OUT2="$(node "$BOARD" --state-dir "$STATE" --date 2026-12-12 --fleet 2>"$TEST_TMP/fleet2.err")"; RC2=$?

@@ -80,8 +80,11 @@ function main() {
         if (run.error || run.status !== 0) throw run.error || new Error(`dispatch exited ${run.status}: ${run.stderr || ''}`);
         result = parseJson(run.stdout || '');
       } catch (_) { result = { status: 'failure', commit: null }; }
-      attempts.push({ model, status: result.status, commit: result.commit || null });
-      if (!['failure', 'verify_failed'].includes(result.status)) break;
+      // Only a committed attempt ends the chain: any other outcome, or a status that is not a
+      // string, falls back to the next engine.
+      const status = typeof result.status === 'string' ? result.status : 'failure';
+      attempts.push({ model, status, commit: result.commit || null });
+      if (status === 'committed') break;
     }
     console.log(JSON.stringify({ task: o.task, attempts, branch, started_at_ms: start, ended_at_ms: Date.now() }));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }

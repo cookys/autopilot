@@ -11,7 +11,7 @@ function setup() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'redo-test-'));
   const fleet = path.join(dir, 'fleet'), dispatch = path.join(dir, 'dispatch');
   fs.writeFileSync(fleet, `#!/usr/bin/env node\nif(process.env.BRANCH_TEXT){console.log(JSON.stringify({comments:[{text:process.env.BRANCH_TEXT}]}));process.exit(0)} console.log('warning'); console.log(JSON.stringify({body:'task body',result:'Subject: repo@abcdef1234567890\\nfailed output: test broke',comments:[{tag:'ruling',text:'fix the regression',created_at:'2026-01-01T00:00:00Z'}]}));\n`, {mode:0o755});
-  fs.writeFileSync(dispatch, `#!/usr/bin/env node\nconst fs=require('fs'); const a=process.argv.slice(2), d=process.env.TEST_DIR; fs.appendFileSync(d+'/calls',JSON.stringify(a)+'\\n'); fs.copyFileSync(a[a.indexOf('--prompt-file')+1],d+'/brief'); const n=fs.readFileSync(d+'/calls','utf8').trim().split('\\n').length; if(n===1&&process.env.CRASH){console.error('dispatch crashed');process.exit(2)} console.log(JSON.stringify({status:n===1&&process.env.VERIFY_COMMIT?'verify_failed':n===1||process.env.BOTH_FAIL?'failure':'committed',commit:n===1&&process.env.VERIFY_COMMIT?'deadbeef':n===1||process.env.BOTH_FAIL?null:'abc123'}));\n`, {mode:0o755});
+  fs.writeFileSync(dispatch, `#!/usr/bin/env node\nconst fs=require('fs'); const a=process.argv.slice(2), d=process.env.TEST_DIR; fs.appendFileSync(d+'/calls',JSON.stringify(a)+'\\n'); fs.copyFileSync(a[a.indexOf('--prompt-file')+1],d+'/brief'); const n=fs.readFileSync(d+'/calls','utf8').trim().split('\\n').length; if(n===1&&process.env.CRASH){console.error('dispatch crashed');process.exit(2)} if(n===1&&process.env.FIRST_RAW){console.log(process.env.FIRST_RAW);process.exit(0)} console.log(JSON.stringify({status:n===1&&process.env.VERIFY_COMMIT?'verify_failed':n===1||process.env.BOTH_FAIL?'failure':'committed',commit:n===1&&process.env.VERIFY_COMMIT?'deadbeef':n===1||process.env.BOTH_FAIL?null:'abc123'}));\n`, {mode:0o755});
   return {dir, env:{...process.env, FLEET_BIN:fleet, DISPATCH_HETERO:dispatch, AUTOPILOT_STATE_DIR:dir, TEST_DIR:dir}};
 }
 function run(env, extra=[]) { return spawnSync(process.execPath,[script,'--task',id,'--repo-root','/tmp/clone',...extra],{env,encoding:'utf8',timeout:5000}); }
@@ -42,6 +42,13 @@ test('verification failure with a commit still falls back', t => {
   const attempts=JSON.parse(r.stdout).attempts; assert.equal(attempts[0].commit,'deadbeef'); assert.equal(attempts[0].status,'verify_failed'); assert.equal(attempts[1].model,'qwen-local');
 });
 
+test('any non-committed or non-string status falls back', t => {
+  for (const raw of ['{"status":"precondition_failed","commit":null}', '{"status":7,"commit":null}', '{"commit":null}']) {
+    const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+    const r=run({...env,FIRST_RAW:raw}); assert.equal(r.status,0,r.stderr);
+    const attempts=JSON.parse(r.stdout).attempts; assert.equal(attempts.length,2,raw); assert.equal(attempts[1].status,'committed',raw);
+  }
+});
 test('non-JSON subprocess failure falls back', t => {
   const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const r=run({...env,CRASH:'1'}); assert.equal(r.status,0,r.stderr);

@@ -1,0 +1,51 @@
+✔ 1. learn ran, path@sha only on disk, not in git: block (100.118003ms)
+✔ 2. corrupt state, git missing, validator throw: allow plus one spool line; second Stop allows (393.22652ms)
+✔ 3. plain Q&A, no skill and no T2: no block and no spool (98.322202ms)
+✔ 4. blocked once, still bad, second Stop allows and spools stable fields (159.315617ms)
+✔ PostToolUse Skill records learn/distill/handoff/dev-flow on the session state (81.544804ms)
+✔ landing none allows; drop without reason blocks once (205.024814ms)
+✔ git cat-file child has lazy fetch disabled (96.282022ms)
+✔ seat-store note wins over an older session handoff of none (109.564732ms)
+✔ git checks share one budget under the hook limit and spool when it runs out (4566.893963ms)
+✔ bad payload and non-ENOENT state access spool; a missing state file does not (312.717485ms)
+✔ auto restart: landed + enabled sends exactly one fresh restart, a second landing within 10 min sends none (754.092861ms)
+✔ auto restart: disabled and excluded member send nothing (972.179804ms)
+✔ auto restart: a rejected courier leaves the fire open, writes the result, and the next Stop retries (763.38146ms)
+✔ soft trigger: Stop asks for a handoff only when nothing is in flight (241.911021ms)
+✔ auto restart negative control: note missing (give-up path) sends nothing (421.641057ms)
+✔ fail-open after the restart decision spools exactly one line (424.514707ms)
+✔ deferClear retries a timed-out background clear instead of restarting the max window (469.830843ms)
+✔ deferClear drops a stale background snapshot when it defers for human input (581.101885ms)
+✔ background work after an idle clear failure starts a new window and eventually forces a retry (1082.832505ms)
+✖ a closed fire timeout cannot force background work when deferral fails open (597.221813ms)
+ℹ tests 20
+ℹ suites 0
+ℹ pass 19
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 12522.87798
+
+✖ failing tests:
+
+test at hooks/context-land-gate.test.js:520:1
+✖ a closed fire timeout cannot force background work when deferral fails open (597.221813ms)
+  AssertionError [ERR_ASSERTION]: closed fire timeout must not force the courier
+  
+  1 !== 0
+  
+      at TestContext.<anonymous> (/run/user/1002/hetero-wt-lanes/hetero-fix-auto-restart-store-note5-ziFSyW/hooks/context-land-gate.test.js:531:12)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 1,
+    expected: 0,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

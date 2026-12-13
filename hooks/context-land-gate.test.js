@@ -488,3 +488,49 @@ test('deferClear drops a stale background snapshot when it defers for human inpu
     assert.strictEqual(Object.hasOwn(st.clearDefer, 'backgroundSince'), false, 'the stale backgroundSince is gone');
   } finally { rm(t.sb); }
 });
+
+
+test('background work after an idle clear failure starts a new window and eventually forces a retry', () => {
+  const t = deferSandbox({ maxS: 1, idleS: 1, promptAgeMs: 5000 });
+  try {
+    const sid = 'bg-idle-retry';
+    const old = Date.now() - 5000;
+    const bg = { background_tasks: [{ id: 'bg-new', status: 'running' }] };
+    fs.writeFileSync(path.join(t.sb.work, 'fleet'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    t.state(sid, { clearDefer: { since: Date.now(), fireAt: 1000, tier: 't2', backgroundSince: old, backgroundPayload: bg } });
+    t.stopAt(sid);
+    let st = t.read(sid);
+    assert.strictEqual(st.autoRestart.outcome, 'failed');
+    assert.strictEqual(st.clearDeferLast.forcedBy, 'idle');
+    assert.strictEqual(Object.hasOwn(st.clearDeferLast, 'backgroundSince'), false);
+    t.stopAt(sid, undefined, bg);
+    st = t.read(sid);
+    assert.ok(st.clearDefer, 'new background work gets a new window');
+    // Simulate a missing active deferral while the prior open-fire record carries an expired clock.
+    delete st.clearDefer;
+    st.clearDeferLast.backgroundSince = Date.now() - 5000;
+    fs.writeFileSync(path.join(t.sb.stateDir, `${sid}.json`), JSON.stringify(st));
+    t.stopAt(sid, undefined, bg);
+    st = t.read(sid);
+    assert.strictEqual(st.clearDeferLast.forcedBy, 'background-timeout');
+    assert.notStrictEqual(st.autoRestart.outcome, 'deferred');
+    t.stopAt(sid, undefined, bg);
+    assert.notStrictEqual(t.read(sid).autoRestart.outcome, 'deferred');
+  } finally { rm(t.sb); }
+});
+
+test('a closed fire timeout cannot force background work when deferral fails open', () => {
+  const t = deferSandbox();
+  try {
+    const sid = 'bg-closed-fire';
+    t.state(sid, {
+      landFire: { t1: { at: 1000, done: true }, t2: { at: 1000, blocks: 0 } },
+      clearDeferLast: { since: 1000, fireAt: 1000, tier: 't1', forcedBy: 'background-timeout', forcedAt: Date.now() },
+    });
+    fs.mkdirSync(path.join(t.sb.stateDir, `${sid}.json.defer-hb`));
+    const r = t.stopAt(sid, undefined, { background_tasks: [{ id: 'bg', status: 'running' }] });
+    assert.strictEqual(r.status, 0);
+    assert.strictEqual(t.argv().length, 0, 'closed fire timeout must not force the courier');
+    assert.strictEqual(t.read(sid).autoRestart.outcome, 'deferred');
+  } finally { rm(t.sb); }
+});

@@ -1,0 +1,50 @@
+✔ 1. learn ran, path@sha only on disk, not in git: block (96.993572ms)
+✔ 2. corrupt state, git missing, validator throw: allow plus one spool line; second Stop allows (404.381278ms)
+✔ 3. plain Q&A, no skill and no T2: no block and no spool (98.897523ms)
+✔ 4. blocked once, still bad, second Stop allows and spools stable fields (185.659365ms)
+✔ PostToolUse Skill records learn/distill/handoff/dev-flow on the session state (86.038333ms)
+✔ landing none allows; drop without reason blocks once (222.371333ms)
+✔ git cat-file child has lazy fetch disabled (83.340513ms)
+✔ seat-store note wins over an older session handoff of none (118.554021ms)
+✔ git checks share one budget under the hook limit and spool when it runs out (4567.384603ms)
+✔ bad payload and non-ENOENT state access spool; a missing state file does not (185.492785ms)
+✔ auto restart: landed + enabled sends exactly one fresh restart, a second landing within 10 min sends none (486.540062ms)
+✔ auto restart: disabled and excluded member send nothing (739.265902ms)
+✔ auto restart: a rejected courier leaves the fire open, writes the result, and the next Stop retries (584.024154ms)
+✔ soft trigger: Stop asks for a handoff only when nothing is in flight (203.113905ms)
+✔ auto restart negative control: note missing (give-up path) sends nothing (379.36781ms)
+✔ fail-open after the restart decision spools exactly one line (387.20831ms)
+✔ deferClear retries a timed-out background clear instead of restarting the max window (376.02689ms)
+✔ deferClear drops a stale background snapshot when it defers for human input (359.219742ms)
+✖ background work after an idle clear failure starts a new window and eventually forces a retry (378.94581ms)
+ℹ tests 19
+ℹ suites 0
+ℹ pass 18
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 10015.870037
+
+✖ failing tests:
+
+test at hooks/context-land-gate.test.js:493:1
+✖ background work after an idle clear failure starts a new window and eventually forces a retry (378.94581ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  true !== false
+  
+      at TestContext.<anonymous> (/run/user/1002/hetero-wt-lanes/hetero-fix-auto-restart-store-note5-ziFSyW/hooks/context-land-gate.test.js:505:12)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: true,
+    expected: false,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

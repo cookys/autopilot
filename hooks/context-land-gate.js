@@ -211,8 +211,12 @@ function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg, backgroundP
       : backgroundPayload ? { defer: false, reason: 'background-timeout' }
         : R.deferDecision({ now: Date.now(), lastPromptMs: lp, since: cd ? cd.since : (last ? last.since : null), idleS: rc.idleS, maxS: rc.maxS, ctx: st.lastContext, hard: cfg.hardTrigger });
     if (!d.defer) {
-      if (st.clearDefer) {
-        st.clearDeferLast = { ...st.clearDefer, forcedBy: d.reason, forcedAt: Date.now() };
+      if (st.clearDefer || d.reason === 'background-timeout') {
+        st.clearDeferLast = { ...(cd || last || { since: bgSince, fireAt, tier, backgroundSince: bgSince }), forcedBy: d.reason, forcedAt: Date.now() };
+        if (!backgroundPayload) {
+          delete st.clearDeferLast.backgroundSince;
+          delete st.clearDeferLast.backgroundPayload;
+        }
         delete st.clearDefer;
         fs.writeFileSync(stateFile, JSON.stringify(st));
       }
@@ -385,7 +389,9 @@ function main() {
           restartLog('deferred: background work');
           return;
         }
-        backgroundTimedOut = !!(st.clearDeferLast && st.clearDeferLast.forcedBy === 'background-timeout');
+        const last = st.clearDeferLast;
+        backgroundTimedOut = !!(last && last.forcedBy === 'background-timeout' && pending.includes(last.tier)
+          && Number.isFinite(last.forcedAt) && fires[last.tier].at <= last.forcedAt);
       }
       if (!backgroundTimedOut && cfg.autoRestart === true && deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(live.base), cfg)) { restartLog('deferred: recent human input'); return; }
       const ar = requestAfterHandoff({ tier: pending[0], sid, state: st, stateDir: stateDirOf(live.base), config: cfg, payload, forceBackground: backgroundTimedOut });

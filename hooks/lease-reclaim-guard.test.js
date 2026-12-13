@@ -59,13 +59,23 @@ let lastRun;
 function run(ctx, { sub = true, env = {}, timeout = 5000 } = {}) {
   const payload = { hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: {}, session_id: SID, transcript_path: ctx.tp, cwd: ctx.dir };
   if (sub) payload.agent_id = ctx.agentId;
+  // The deny cases get an explicit 'deny'. An ambient AUTOPILOT_LEASE_RECLAIM_GUARD in the caller's environment must
+  // never drive these: force 'deny' AFTER the env copy, then let the per-test env object override it. A test that
+  // wants the hook's real unset-default passes AUTOPILOT_LEASE_RECLAIM_GUARD: '' (the empty string is the hook's
+  // unset reading; spawnSync drops undefined env values, which would silently inherit the caller's environment).
+  const e = { ...process.env, AUTOPILOT_FLEET_STATE_DIR: ctx.state, FLEET_BIN: FAKE_BIN, FAKE_MODE: 'p1', AUTOPILOT_LEASE_RECLAIM_GUARD: 'deny', ...env };
   const r = spawnSync(process.execPath, [HOOK], {
-    input: JSON.stringify(payload), encoding: 'utf8', timeout,
-    env: { ...process.env, AUTOPILOT_FLEET_STATE_DIR: ctx.state, AUTOPILOT_LEASE_RECLAIM_GUARD: 'deny', FLEET_BIN: FAKE_BIN, FAKE_MODE: 'p1', ...env },
+    input: JSON.stringify(payload), encoding: 'utf8', timeout, env: e,
   });
   assert.equal(r.status, 0);
   lastRun = r;
   return r.stdout.trim();
+}
+
+function guardLog(ctx) {
+  const f = path.join(ctx.state, 'reclaim-guard.jsonl');
+  if (!fs.existsSync(f)) return [];
+  return fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
 }
 
 function denied(out) {
@@ -172,9 +182,144 @@ test('garbage stdin does not block', () => {
   assert.equal(r.stdout, '');
 });
 
-test('default mode (env unset) denies a no-progress subagent', () => {
+// Negative control for the enforcing default: the guard is an action-guard, so anything that is not an explicit
+// `warn` or `off` — unset, empty, the legacy `on`, a typo — must still block. Reverting mode() to
+// `v === 'off' || v === 'deny' ? v : 'warn'` turns this red.
+test('unset, empty and legacy values all enforce deny; only explicit warn/off relax', () => {
+  for (const v of ['', 'on', 'warn', 'off', 'DENY', 'deny', 'garbage']) {
+    const ctx = setup({ reclaimAs: 'claude-agent-a1' });
+    const out = run(ctx, { env: { AUTOPILOT_LEASE_RECLAIM_GUARD: v } });
+    const relaxed = v === 'warn' || v === 'off';
+    if (relaxed) {
+      assert.notEqual(out && JSON.parse(out).hookSpecificOutput.permissionDecision, 'deny', `${v} should not deny`);
+    } else {
+      assert.equal(denied(out), true, `${JSON.stringify(v)} should deny`);
+    }
+  }
+});
+
+test('default mode (env unset) denies and logs one jsonl row', () => {
   const ctx = setup({ reclaimAs: 'claude-agent-a1' });
-  assert.equal(denied(run(ctx, { env: { AUTOPILOT_LEASE_RECLAIM_GUARD: '' } })), true);
+  const out = run(ctx, { env: { AUTOPILOT_LEASE_RECLAIM_GUARD: '' } });
+  assert.equal(denied(out), true);
+  const rows = guardLog(ctx);
+  assert.equal(rows.length, 1);
+  const row = rows[0];
+  assert.equal(row.runner_id, 'claude-agent-a1');
+  assert.equal(row.task_id, TASK);
+  assert.equal(row.mode, 'deny');
+  assert.equal(row.last_progress_ms, 1); // the reclaim file's stamp
+  // No bg-quiet receipts dir for this session under the default runtime dir and no background_tasks in the
+  // payload: neither source is checkable -> null, never a guess.
+  assert.equal(row.has_live_bg, null);
+  assert.ok(Number.isFinite(Date.parse(row.at)));
+});
+
+test('warn logs has_live_bg null when the session id is unusable, never a guess', () => {
+  const ctx = setup({ reclaimAs: 'claude-agent-a1' });
+  // Empty session_id -> neither bg source can be located -> null (the reclaim itself still fires).
+  // The brief must stay findable: transcript_path points at the subagent file itself (the own-transcript form
+  // `agent-<agent_id>.jsonl`), which resolveDir reads without the session dir name.
+  const ownTp = path.join(ctx.dir, `agent-${ctx.agentId}.jsonl`);
+  fs.copyFileSync(path.join(ctx.dir, SID, 'subagents', `agent-${ctx.agentId}.jsonl`), ownTp);
+  const r = spawnSync(process.execPath, [HOOK], {
+    input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: {}, session_id: '', transcript_path: ownTp, cwd: ctx.dir, agent_id: ctx.agentId }),
+    encoding: 'utf8', timeout: 5000,
+    env: { ...process.env, AUTOPILOT_FLEET_STATE_DIR: ctx.state, AUTOPILOT_LEASE_RECLAIM_GUARD: 'warn', FLEET_BIN: FAKE_BIN, FAKE_MODE: 'p1' },
+  });
+  assert.equal(r.status, 0);
+  assert.ok(r.stdout.trim(), `expected a warn answer, got ${JSON.stringify(r.stdout)} stderr ${JSON.stringify(r.stderr)}`);
+  const j = JSON.parse(r.stdout.trim());
+  assert.match(j.hookSpecificOutput.additionalContext, /回收：無進度/);
+  const rows = guardLog(ctx);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].has_live_bg, null);
+});
+
+test('the jsonl runner_id is one canonical id whether the reclaim file used the colon or the hyphen form', () => {
+  // The two spellings name the same agent: `claude:agent-a1` (fleet-side session id) and `claude-agent-a1` (local
+  // file-name key). Reclaim grouping counts runners, so both must log `claude-agent-a1` — otherwise reclaim-stats
+  // reads one agent as two and inflates the reopen total. Negative control: dropping canonicalRunnerId() from the
+  // file path makes the colon case log `claude:agent-a1` and this goes red.
+  const colon = setup({ reclaimAs: 'claude:agent-a1' });
+  assert.equal(denied(run(colon)), true);
+  assert.equal(guardLog(colon)[0].runner_id, 'claude-agent-a1');
+
+  const hyphen = setup({ reclaimAs: 'claude-agent-a1' });
+  assert.equal(denied(run(hyphen)), true);
+  assert.equal(guardLog(hyphen)[0].runner_id, 'claude-agent-a1');
+});
+
+test('warn mode logs has_live_bg true for a live background_tasks row even when the session id is unusable', () => {
+  // The payload carries the evidence, so a bad session id must not short-circuit the read: has_live_bg is true,
+  // not null. Negative control: restoring the early `return null` on an unusable sid makes this red.
+  const ctx = setup({ reclaimAs: 'claude-agent-a1' });
+  const ownTp = path.join(ctx.dir, `agent-${ctx.agentId}.jsonl`);
+  fs.copyFileSync(path.join(ctx.dir, SID, 'subagents', `agent-${ctx.agentId}.jsonl`), ownTp);
+  const r = spawnSync(process.execPath, [HOOK], {
+    input: JSON.stringify({
+      hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: {}, session_id: 'has space',
+      transcript_path: ownTp, cwd: ctx.dir, agent_id: ctx.agentId,
+      background_tasks: [{ id: 'bg-1', status: 'running' }],
+    }),
+    encoding: 'utf8', timeout: 5000,
+    env: { ...process.env, AUTOPILOT_FLEET_STATE_DIR: ctx.state, AUTOPILOT_LEASE_RECLAIM_GUARD: 'warn', FLEET_BIN: FAKE_BIN, FAKE_MODE: 'p1' },
+  });
+  assert.equal(r.status, 0);
+  assert.ok(r.stdout.trim(), `expected a warn answer, got ${JSON.stringify(r.stdout)}`);
+  const rows = guardLog(ctx);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].has_live_bg, true);
+});
+
+test('an ambient AUTOPILOT_LEASE_RECLAIM_GUARD in the caller environment cannot drive a deny case', () => {
+  // Negative control for the harness: run() forces 'deny' after copying process.env. Reverting to the old
+  // "only when absent" guard lets an ambient warn win and every deny assertion here goes red.
+  const prev = process.env.AUTOPILOT_LEASE_RECLAIM_GUARD;
+  process.env.AUTOPILOT_LEASE_RECLAIM_GUARD = 'warn';
+  try {
+    const ctx = setup({ reclaimAs: 'claude-agent-a1' });
+    assert.equal(denied(run(ctx)), true);
+  } finally {
+    if (prev === undefined) delete process.env.AUTOPILOT_LEASE_RECLAIM_GUARD;
+    else process.env.AUTOPILOT_LEASE_RECLAIM_GUARD = prev;
+  }
+});
+
+test('deny mode still denies (explicit opt-in)', () => {
+  const ctx = setup({ reclaimAs: 'claude-agent-a1' });
+  assert.equal(denied(run(ctx, { env: { AUTOPILOT_LEASE_RECLAIM_GUARD: 'deny' } })), true);
+  const rows = guardLog(ctx);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].mode, 'deny'); // a deny also logs: the would-be reclaim is recorded either way
+});
+
+test('warn logs has_live_bg true for a live bg-quiet receipt of the session, false for a finished one', () => {
+  // (a) a live bg-quiet receipt of this session: meta present, no .ok/.fail/.swept yet
+  const ctxA = setup({ reclaimAs: 'claude-agent-a1' });
+  const rtA = path.join(ctxA.dir, 'runtime');
+  const qA = path.join(rtA, 'autopilot', 'bg-quiet', SID);
+  fs.mkdirSync(qA, { recursive: true });
+  fs.writeFileSync(path.join(qA, 'bg-1.json'), JSON.stringify({ id: 'bg-1', label: 'tests', started: new Date().toISOString() }));
+  const outA = run(ctxA, { env: { AUTOPILOT_LEASE_RECLAIM_GUARD: 'warn', XDG_RUNTIME_DIR: rtA } });
+  assert.ok(outA);
+  const rowsA = guardLog(ctxA);
+  assert.equal(rowsA.length, 1);
+  assert.equal(rowsA[0].has_live_bg, true);
+
+  // (b) the same receipt finished (.fail present): no live background work
+  fs.writeFileSync(path.join(qA, 'bg-1.fail'), '{}\n');
+  const ctxB = setup({ reclaimAs: 'claude-agent-a1' });
+  const rtB = path.join(ctxB.dir, 'runtime');
+  const qB = path.join(rtB, 'autopilot', 'bg-quiet', SID);
+  fs.mkdirSync(qB, { recursive: true });
+  fs.writeFileSync(path.join(qB, 'bg-1.json'), JSON.stringify({ id: 'bg-1', label: 'tests', started: new Date().toISOString() }));
+  fs.writeFileSync(path.join(qB, 'bg-1.fail'), '{}\n');
+  const outB = run(ctxB, { env: { AUTOPILOT_LEASE_RECLAIM_GUARD: 'warn', XDG_RUNTIME_DIR: rtB } });
+  assert.ok(outB);
+  const rowsB = guardLog(ctxB);
+  assert.equal(rowsB.length, 1);
+  assert.equal(rowsB[0].has_live_bg, false);
 });
 
 test('warn mode only warns with context and never denies', () => {

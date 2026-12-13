@@ -13,11 +13,14 @@ function check(script, setup, findBody) {
     const wt = path.join(dir, 'wt');
     const bin = path.join(dir, 'bin');
     fs.mkdirSync(wt); fs.mkdirSync(bin);
+    fs.mkdirSync(path.join(dir, "gitdir"));
+    fs.writeFileSync(path.join(wt, ".git"), `gitdir: ${path.join(dir, "gitdir")}\n`);
     setup(wt);
     fs.writeFileSync(path.join(bin, 'find'), `#!/bin/bash\n${findBody}\n`, { mode: 0o755 });
     const source = fs.readFileSync(path.join(__dirname, '..', script), 'utf8');
+    const resolve = source.match(/wt_gitfile_resolve\(\) \{[\s\S]*?\nNODE\n\}/)?.[0] || '';
     const fn = source.match(/wt_gitfile_check\(\) \{[\s\S]*?\n\}/)[0];
-    const run = cp.spawnSync('bash', ['-c', `set -euo pipefail\n${fn}\nWT="$1"\nWT_GITFILE_ERROR=""\nif wt_gitfile_check; then printf 'ok'; else printf '%s' "$WT_GITFILE_ERROR"; fi`, 'bash', wt], {
+    const run = cp.spawnSync('bash', ['-c', `set -euo pipefail\n${resolve}\n${fn}\nWT="$1"\nWT_GITFILE_ERROR=""\nWT_GITFILE_EXPECTED="$(dirname "$WT")/gitdir"\nif wt_gitfile_check; then printf 'ok'; else printf '%s' "$WT_GITFILE_ERROR"; fi`, 'bash', wt], {
       encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
     });
     assert.equal(run.status, 0, run.stderr);
@@ -42,3 +45,9 @@ for (const script of scripts) {
     }
   });
 }
+
+test('repointed root gitfile is rejected', () => {
+  assert.match(check(scripts[0], wt => {
+    fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${path.join(wt, 'evil')}\n`);
+  }, 'exec /usr/bin/find "$@"'), /gitfile_repointed/);
+});

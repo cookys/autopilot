@@ -3555,6 +3555,21 @@ NODE
 # against $WT. Independent of --sandbox: it is the rail-side half of the gitfile guard.
 WT_GITFILE_EXPECTED=""
 WT_GITFILE_ERROR=""
+wt_gitfile_resolve() {
+  node - "$WT" <<'NODE'
+const fs = require('fs'), path = require('path');
+try {
+  const wt = process.argv[2], file = path.join(wt, '.git');
+  if (!fs.lstatSync(file).isFile()) process.exit(1);
+  const raw = fs.readFileSync(file, 'utf8');
+  const match = /^gitdir: ([^\r\n]+)\r?\n?$/.exec(raw);
+  if (!match) process.exit(1);
+  const dir = fs.realpathSync(path.resolve(wt, match[1]));
+  if (!fs.statSync(dir).isDirectory()) process.exit(1);
+  process.stdout.write(dir);
+} catch { process.exit(1); }
+NODE
+}
 wt_gitfile_check() {
   # Reject nested repositories before any host git can read their configuration.
   local nested
@@ -3566,23 +3581,10 @@ wt_gitfile_check() {
     WT_GITFILE_ERROR="nested_git: nested .git entry exists inside the worktree; no git was run against the worktree"
     return 1
   fi
-  # PM 01M9FJKVD9 #18: worktree gitfile tamper check is not on the dispatch path.
-  return 0
-  [ -z "${WT_GITFILE_ERROR:-}" ] || return 1
-  [ -n "${WT_GITFILE_EXPECTED:-}" ] || return 0
-  if [ -L "$WT/.git" ] || [ ! -f "$WT/.git" ]; then
-    WT_GITFILE_ERROR="worktree_gitfile_tampered: $WT/.git is no longer a regular file (symlink, directory or removed); no git was run against the worktree, round discarded, worktree retained"
-    return 1
-  fi
-  if [ "$(cat "$WT/.git" 2>/dev/null)" != "$WT_GITFILE_EXPECTED" ]; then
-    WT_GITFILE_ERROR="worktree_gitfile_tampered: $WT/.git content changed since the worktree was created (it pointed elsewhere); no git was run against the worktree, round discarded, worktree retained"
-    return 1
-  fi
-  # A nested repo (any `.git` entry below the worktree root) carries its own config, hooks and attributes;
-  # `git add -A` would record it as a gitlink and a later status would recurse into it and run them.
-  _wt_nested="$(find "$WT" -mindepth 2 -name .git -print -quit 2>/dev/null)"
-  if [ -n "$_wt_nested" ]; then
-    WT_GITFILE_ERROR="worktree_nested_repo: a nested repository ($_wt_nested) exists inside the worktree; no git was run against the worktree, round discarded, worktree retained"
+  local actual
+  actual="$(wt_gitfile_resolve)" || actual=""
+  if [ -z "${WT_GITFILE_EXPECTED:-}" ] || [ -z "$actual" ] || [ "$actual" != "$WT_GITFILE_EXPECTED" ]; then
+    WT_GITFILE_ERROR="gitfile_repointed: root .git is invalid or points to a different gitdir; no git was run against the worktree"
     return 1
   fi
   return 0
@@ -3596,7 +3598,7 @@ wt_record_gitfile_from_registry() {
     d="${d%/}"
     [ -f "$d/gitdir" ] || continue
     if [ "$(cat "$d/gitdir" 2>/dev/null)" = "$1/.git" ]; then
-      WT_GITFILE_EXPECTED="gitdir: $d"
+      WT_GITFILE_EXPECTED="$(realpath "$d")"
       return 0
     fi
   done
@@ -8110,7 +8112,8 @@ _wt_creation_test_checkpoint after-verification
 # The gitfile `$WT/.git` is a pointer the rail's own git calls follow. Record it now; wt_gitfile_check
 # (below) refuses to run any git against $WT once it differs (a worker that repointed it at a dir with
 # a hostile config would otherwise get its core.fsmonitor / hooks run by the rail, outside the sandbox).
-[ -n "$WT_GITFILE_EXPECTED" ] || WT_GITFILE_EXPECTED="$(cat "$WT/.git" 2>/dev/null)"
+[ -n "$WT_GITFILE_EXPECTED" ] || WT_GITFILE_EXPECTED="$(wt_gitfile_resolve)" || die_precondition "invalid worktree gitfile"
+wt_gitfile_check || die_precondition "invalid worktree boundary: $WT_GITFILE_ERROR"
 [ -n "$WT_PENDING_RECORD" ] && rm -f -- "$WT_PENDING_RECORD"
 WT_PENDING_RECORD=""
 [ -n "$WT_BUDGET_LOCK_FD" ] && exec {WT_BUDGET_LOCK_FD}>&-
@@ -11229,7 +11232,7 @@ classify_outcome() {
   # gated inside capture_structured_provider_error (non-zero only, never text).
   _prefer_structured_classified_error
   if ! wt_gitfile_check; then
-    HANDS_BOUNDARY_CODE="nested_git"
+    HANDS_BOUNDARY_CODE="${WT_GITFILE_ERROR%%:*}"
     OUTCOME_STATUS="boundary_rejected"
     OUTCOME_ERR="boundary_rejected: $WT_GITFILE_ERROR"; OUTCOME_EXIT=1
   elif ! check_main_checkout_boundary; then
@@ -11850,7 +11853,7 @@ dispatch_detached_run() {
     declare -p WORKER_ENV_ALLOWLIST_BASE WORKER_ENV_ALLOWLIST_CCSHIM WORKER_ENV_ALLOWLIST_CNATIVE_LEGACY WORKER_ENV_ALLOWLIST_CNATIVE_ACCOUNT WORKER_ENV_ALLOWLIST_CODEX WORKER_ENV_ALLOWLIST_GROK WORKER_ENV_ALLOWLIST_AGY WORKER_ENV_ALLOWLIST_QODER WORKER_ENV_ALLOWLIST_OPENCODE WORKER_ENV_ALLOWLIST_KIMI_CLI WORKER_ENV_ALLOWLIST_BROKER WORKER_ENV_ALLOWLIST_PI WORKER_ENV_CNATIVE_ACCOUNT 2>/dev/null || true
     declare -p NONCLAUDE_HOME_DENY_LIB_DIR NONCLAUDE_HOME_DENY_JS NONCLAUDE_HOME_DENY_ACTIVE NONCLAUDE_HOME_DENY_DISABLED NONCLAUDE_HOME_DENY_PREPARED NONCLAUDE_HOME_DENY_RUNNER NONCLAUDE_HOME_DENY_BWRAP_BIN NONCLAUDE_HOME_DENY_BWRAP_ARGS NONCLAUDE_HOME_DENY_WRITABLE NONCLAUDE_HOME_DENY_PREFIX NONCLAUDE_HOME_DENY_TARGETS NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR NONCLAUDE_HOME_DENY_TMPDIR NONCLAUDE_HOME_DENY_CODEX_HOME NONCLAUDE_HOME_DENY_ERR CLAUDE_HOME_DENY_HITS CLAUDE_HOME_DENY_SCANNED 2>/dev/null || true
     declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_require_regular_auth nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs 2>/dev/null || true
-    declare -f wt_gitfile_check _wt_safe_run _wt_git target_precommit_setting host_tip_verify_mode target_precommit_json run_target_precommit 2>/dev/null || true
+    declare -f wt_gitfile_resolve wt_gitfile_check _wt_safe_run _wt_git target_precommit_setting host_tip_verify_mode target_precommit_json run_target_precommit 2>/dev/null || true
     declare -f current_runner_name sandbox_preflight sandbox_nested_repo sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir 2>/dev/null || true
     # token_seat_guard (lib/token-seat.sh) is called inside run_agent's claude branches; without it the
     # detached child dies with "command not found" before the claude worker starts.

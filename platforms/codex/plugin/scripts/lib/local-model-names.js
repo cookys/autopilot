@@ -141,11 +141,6 @@ function check(doc, endpoint, model) {
   }
   const lines = [];
   const own = namesOf(doc, endpoint);
-  // A bare family name is a legacy shorthand, not a specific roster ID. A
-  // fixture or a different gateway may accept it, so its absence proves nothing.
-  if (!own.length || lower(model) === familyToken(endpoint)) {
-    return { ok: true, lines: ['warning: local model roster cannot establish this model name; continuing'], hint: null, applicable: false };
-  }
   lines.push(`${endpoint} accepts: ${own.join(', ') || '(none listed)'}`);
   for (const name of rosterEndpointNames(doc)) {
     if (lower(name) === lower(endpoint)) continue;

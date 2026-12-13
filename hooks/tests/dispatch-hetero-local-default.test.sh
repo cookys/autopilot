@@ -162,8 +162,20 @@ EOF
 write_stub_claude
 
 REAL_NODE="$(command -v node)"
+cat > "$TEST_TMP/local-model-names-fixture.js" <<'NODE'
+const names = require(process.argv[2]);
+const doc = names.load();
+doc.endpoints.qwen_local.aliases.push('qwen');
+const result = names.check(doc, process.argv[4], process.argv[5]);
+for (const line of result.lines) process.stderr.write(line + '\n');
+if (result.hint) process.stderr.write(result.hint + '\n');
+process.exit(result.ok ? 0 : 2);
+NODE
 cat > "$TEST_TMP/bin/node" <<EOF
 #!/usr/bin/env bash
+if [[ "\${1:-}" == */local-model-names.js && "\${2:-}" == check ]]; then
+  exec "$REAL_NODE" "$TEST_TMP/local-model-names-fixture.js" "\$@"
+fi
 if [[ " \$* " == *"cn-model-dispatch-gate.js check"* ]]; then
   printf '%s\n' "\$*" >> "$GATE_LOG"
   if { [[ " \$* " == *"--runner cc-shim"*"--model qwen"*"prompt-l2.txt"* ]] \
@@ -319,7 +331,8 @@ run_local unknown-model --runner local --pin-reason "test fixture" --model glm
 assert_eq "2" "$EXIT" "unknown model: rejected before launch"
 assert_eq "precondition_failed" "$(json_get "$OUT" status)" "unknown model: precondition failure"
 assert_contains "$OUT $ERR" "model 'glm' is not a name of local endpoint" "unknown model: explains rejection"
-assert_contains "$OUT $ERR" "qwen-local" "unknown model: lists available names"
+assert_contains "$OUT $ERR" "${TABLE_IMPL_ENDPOINT} accepts:" "unknown model: lists implementer endpoint"
+assert_contains "$OUT $ERR" "$TABLE_IMPL_MODEL" "unknown model: lists implementer model"
 if [ -s "$TEST_TMP/claude-calls" ]; then
   fail "unknown model: worker must not be called"
 fi

@@ -5,12 +5,20 @@ const path = require('path');
 const { spawn } = require('child_process');
 const [socketPath, fleet] = process.argv.slice(2);
 if (!socketPath || !fleet) process.exit(2);
+// Enumeration, not pattern matching: every tasks argument must equal one of these
+// flags verbatim; `=value` forms are never accepted. Value-carrying flags
+// (--assignee, --held-by, --root, --origin) are deliberately absent.
+const TASKS_FLAGS = new Set([
+  '--all', '--archive', '--envelope', '--events', '--include-runs', '--include-terminal',
+  '--json', '--lead', '--mine', '--no-origin', '--open-only', '--owned', '--requester',
+  '--runs', '--stuck', '--tree',
+]);
 function allowed(a) {
   return Array.isArray(a) && a.every(x => typeof x === 'string' && !x.includes('\0')) && (
     (a.length === 3 && a[0] === 'task' && a[1] === 'show' && a[2] && !a[2].startsWith('-')) ||
     (a.length === 4 && a[0] === 'task' && a[1] === 'done-when' && a[2] && !a[2].startsWith('-') && a[3] === 'show') ||
     (a.length === 1 && a[0] === 'recent') ||
-    (a[0] === 'tasks' && a.slice(1).every(x => /^--?[a-zA-Z][a-zA-Z0-9-]*(?:=[^\s]*)?$/.test(x)))
+    (a[0] === 'tasks' && a.slice(1).every(x => TASKS_FLAGS.has(x)))
   );
 }
 const server = net.createServer(conn => {

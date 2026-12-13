@@ -11,7 +11,9 @@ try {
   const bin = path.join(temp, 'bin'); fs.mkdirSync(bin);
   const calls = path.join(temp, 'calls');
   const fleet = path.join(bin, 'fleet');
-  fs.writeFileSync(fleet, `#!/usr/bin/env node\nrequire('fs').appendFileSync(${JSON.stringify(calls)}, JSON.stringify(process.argv.slice(2))+'\\n'); console.log('stub output');\n`, { mode: 0o755 });
+  // Real node interpreter, argv recorded by this stub: a literal #!/usr/bin/env node
+  // would silently stub nothing on a host without node on PATH.
+  fs.writeFileSync(fleet, `#!${process.execPath}\nrequire('fs').appendFileSync(${JSON.stringify(calls)}, JSON.stringify(process.argv.slice(2))+'\\n'); console.log('stub output');\n`, { mode: 0o755 });
   let scriptRoot = root;
   if (process.env.FLEET_TEST_MUTANT === '1') {
     scriptRoot = path.join(temp, 'mutant');
@@ -26,7 +28,7 @@ try {
   const source = fs.readFileSync(path.join(root, 'scripts/dispatch-hetero.sh'), 'utf8');
   const setup = source.slice(source.indexOf('sandbox_setup() {'), source.indexOf('sandbox_teardown() {'));
   assert(setup.includes('SANDBOX_ARGV='));
-  const shell = `set -e\n${setup}\ncurrent_runner_name() { echo cc-shim; }\nreap_sandbox_config_dir() { [ -z "\${SANDBOX_TMP:-}" ] || rm -rf "$SANDBOX_TMP"; }\nWT="$TEST_WT"\nSELF_DIR="$TEST_ROOT/scripts"\nHOME="$TEST_HOME"\nFLEET_READONLY="$TEST_ON"\nSANDBOX_ARGV=()\nNONCLAUDE_HOME_DENY_ACTIVE=0\ntrap '[ -z "\${FLEET_BROKER_PID:-}" ] || kill "$FLEET_BROKER_PID" 2>/dev/null || :' EXIT\nsandbox_setup\nprintf '%s\\0' "\${SANDBOX_ARGV[@]}" > "$TEST_ARGV"\nif [ "$TEST_ON" = 1 ]; then\n  EXPECT_RC=0 node "$TEST_PROBE" task show direct\n  EXPECT_RC=2 node "$TEST_PROBE" task accept direct\n  [ "$("$FLEET_BROKER_DIR/bin/fleet" task show abc)" = "stub output" ]\n  for args in 'task done-when abc show' 'tasks --all --json' 'recent'; do "$FLEET_BROKER_DIR/bin/fleet" $args > /dev/null; done\n  for args in 'task accept abc' 'task result abc' 'send x' 'reply x' 'task cancel abc' 'approve x'; do\n    rc=0; "$FLEET_BROKER_DIR/bin/fleet" $args > /dev/null 2>&1 || rc=$?\n    [ "$rc" = 2 ] || exit 42\n  done\n  kill "$FLEET_BROKER_PID"; wait "$FLEET_BROKER_PID" || :\n  rm -rf "$FLEET_BROKER_DIR"\nfi\nreap_sandbox_config_dir\n`;
+  const shell = `set -e\n${setup}\ncurrent_runner_name() { echo cc-shim; }\nreap_sandbox_config_dir() { [ -z "\${SANDBOX_TMP:-}" ] || rm -rf "$SANDBOX_TMP"; }\nWT="$TEST_WT"\nSELF_DIR="$TEST_ROOT/scripts"\nHOME="$TEST_HOME"\nFLEET_READONLY="$TEST_ON"\nSANDBOX_ARGV=()\nNONCLAUDE_HOME_DENY_ACTIVE=0\ntrap '[ -z "\${FLEET_BROKER_PID:-}" ] || kill "$FLEET_BROKER_PID" 2>/dev/null || :' EXIT\nsandbox_setup\nprintf '%s\\0' "\${SANDBOX_ARGV[@]}" > "$TEST_ARGV"\nif [ "$TEST_ON" = 1 ]; then\n  EXPECT_RC=0 node "$TEST_PROBE" task show direct\n  EXPECT_RC=2 node "$TEST_PROBE" task accept direct\n  [ "$("$FLEET_BROKER_DIR/bin/fleet" task show abc)" = "stub output" ]\n  for args in 'task done-when abc show' 'tasks --all --json' 'recent'; do "$FLEET_BROKER_DIR/bin/fleet" $args > /dev/null; done\n  for args in 'task accept abc' 'task result abc' 'send x' 'reply x' 'task cancel abc' 'approve x' 'tasks --hub-raw' 'tasks --all=x' 'tasks --assignee bob'; do\n    rc=0; "$FLEET_BROKER_DIR/bin/fleet" $args > /dev/null 2>&1 || rc=$?\n    [ "$rc" = 2 ] || exit 42\n  done\n  kill "$FLEET_BROKER_PID"; wait "$FLEET_BROKER_PID" || :\n  rm -rf "$FLEET_BROKER_DIR"\nfi\nreap_sandbox_config_dir\n`;
   const wt = path.join(temp, 'wt'); const home = path.join(temp, 'home'); fs.mkdirSync(wt); fs.mkdirSync(home);
   const git = (...args) => { const result = cp.spawnSync('git', args, { encoding: 'utf8' }); assert.strictEqual(result.status, 0, result.stderr); return result.stdout.trim(); };
   const repo = path.join(temp, 'repo'); fs.mkdirSync(repo);

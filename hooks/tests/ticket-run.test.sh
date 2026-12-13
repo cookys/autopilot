@@ -1023,8 +1023,11 @@ git -C "$WORK" add hub/x.txt
 git -C "$WORK" commit -qm "hot negctl: $FLEET_ID"
 git -C "$WORK" checkout -q develop
 BEFORE_DEVELOP_NEG="$(git -C "$WORK" rev-parse develop)"
+rm -f "$MODE_DIR/review-calls"
 (
   cd "$WORK" || exit 99
+  FLEET_BIN="$FAKE_FLEET" \
+  TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
   TICKET_RUN_HETERO="$FAKE_HETERO" \
   TICKET_RUN_REVIEW="$FAKE_REVIEW" \
   TICKET_RUN_SUITES="$FAKE_SUITES" \
@@ -1063,9 +1066,12 @@ git -C "$WORK" add snap.txt
 git -C "$WORK" commit -qm "snapshot: $FLEET_ID"
 git -C "$WORK" checkout -q develop
 rm -f "$TEST_TMP/judge-path.txt"
+rm -f "$MODE_DIR/review-calls"
 (
   cd "$WORK" || exit 99
   JUDGE_PATH_OUT="$TEST_TMP/judge-path.txt" \
+  FLEET_BIN="$FAKE_FLEET" \
+  TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
   TICKET_RUN_HETERO="$FAKE_HETERO" \
   TICKET_RUN_REVIEW="$FAKE_REVIEW" \
   TICKET_RUN_SUITES="$FAKE_SUITES" \

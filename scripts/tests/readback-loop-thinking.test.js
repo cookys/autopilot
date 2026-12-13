@@ -64,8 +64,9 @@ const srv = http.createServer((req, res) => {
       url: req.url, lane: req.headers['x-lane'] || null, model: parsed && parsed.model,
       max_tokens: parsed && parsed.max_tokens, output_config: parsed && parsed.output_config,
     }) + '\\n');
+    if (mode === 'boundary') { res.writeHead(400); return res.end(reply.error); }
     if (mode === 'error' || (mode === 'limits' &&
-        (parsed.max_tokens > 8192 || parsed.output_config?.effort === 'high'))) {
+        (parsed.max_tokens > 8192 || parsed.output_config?.effort !== 'medium'))) {
       res.writeHead(400, { 'content-type': 'text/plain' });
       return res.end('backend rejected request: sk-secret123\\nsecond line');
     }
@@ -190,6 +191,31 @@ test('qwen-local uses gateway-compatible effort and token budget', () => {
   } finally { stub.stop(); fs.rmSync(fx.root, { recursive: true, force: true }); }
 });
 
+test('negative control: old qwen-local parameters are rejected by the gateway', () => {
+  const fx = makeFixture();
+  const src = fs.readFileSync(LOOP, 'utf8');
+  const oldFallback = "const fallback = model === 'qwen-local' ? 8192 : DEFAULT_MAX_TOKENS;";
+  const oldConfig = "    ...(model === 'qwen-local' ? { output_config: { effort: 'medium' } } : {}),\n";
+  assert.ok(src.includes(oldFallback) && src.includes(oldConfig), 'N2 injection points missing');
+  const mutant = src.replace(oldFallback, 'const fallback = DEFAULT_MAX_TOKENS;').replace(oldConfig, '');
+  const mutLoop = path.join(fx.root, 'mutant.js');
+  fs.writeFileSync(mutLoop, mutant);
+  const promptFile = path.join(fx.root, 'prompt.txt');
+  fs.writeFileSync(promptFile, 'check');
+  const stub = startStub(fx, {}, 'limits');
+  try {
+    const r = cp.spawnSync(process.execPath, [mutLoop, 'call-model', '--state-file', path.join(fx.root, 'state'),
+      '--base-url', `http://127.0.0.1:${stub.port}`, '--model', 'qwen-local',
+      '--prompt-file', promptFile, '--out', path.join(fx.root, 'reply')],
+    { encoding: 'utf8', env: railEnv(fx, stub.port), timeout: 30000 });
+    const request = stubRequests(fx, stub)[0];
+    assert.strictEqual(request.max_tokens, DEFAULT_MAX_TOKENS);
+    assert.strictEqual(request.output_config, undefined);
+    assert.notStrictEqual(r.status, 0);
+    assert.match(r.stderr, /HTTP 400/);
+  } finally { stub.stop(); fs.rmSync(fx.root, { recursive: true, force: true }); }
+});
+
 test('gateway errors include status and redacted first response line', () => {
   const fx = makeFixture();
   const promptFile = path.join(fx.root, 'prompt.txt');
@@ -203,6 +229,23 @@ test('gateway errors include status and redacted first response line', () => {
     assert.notStrictEqual(r.status, 0);
     assert.match(r.stderr, /HTTP 400: backend rejected request: \[REDACTED\]/);
     assert.doesNotMatch(r.stderr, /sk-secret123|second line/);
+  } finally { stub.stop(); fs.rmSync(fx.root, { recursive: true, force: true }); }
+});
+
+test('gateway error redacts a token crossing the 1024 character boundary', () => {
+  const fx = makeFixture();
+  const token = 'boundary-sensitive-token';
+  const promptFile = path.join(fx.root, 'prompt.txt');
+  fs.writeFileSync(promptFile, 'check');
+  const stub = startStub(fx, { error: 'x'.repeat(1018) + token + ' suffix' }, 'boundary');
+  try {
+    const r = cp.spawnSync(process.execPath, [LOOP, 'call-model', '--state-file', path.join(fx.root, 'state'),
+      '--base-url', `http://127.0.0.1:${stub.port}`, '--model', 'qwen-local', '--token-env', 'TEST_BOUNDARY_TOKEN',
+      '--prompt-file', promptFile, '--out', path.join(fx.root, 'reply')],
+    { encoding: 'utf8', env: railEnv(fx, stub.port, { TEST_BOUNDARY_TOKEN: token }), timeout: 30000 });
+    assert.notStrictEqual(r.status, 0);
+    assert.match(r.stderr, /HTTP 400/);
+    assert.ok(!r.stderr.includes(token.slice(0, 6)), 'partial token leaked');
   } finally { stub.stop(); fs.rmSync(fx.root, { recursive: true, force: true }); }
 });
 

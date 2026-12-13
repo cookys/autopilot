@@ -211,11 +211,12 @@ function postMessages({ baseUrl, tokenEnv, tokenFile, model, lane, prompt, timeo
           closed = true;
           const raw = Buffer.concat(chunks).toString('utf8');
           if (res.statusCode < 200 || res.statusCode >= 300) {
-            let detail = raw.split(/\r?\n/, 1)[0].slice(0, 1024);
+            let detail = raw.split(/\r?\n/, 1)[0];
             if (token) detail = detail.split(token).join('[REDACTED]');
             detail = detail.replace(/\bBearer\s+[^\s"',}]+/gi, 'Bearer [REDACTED]')
               .replace(/\b(?:sk|api[_-]?key)[-_][A-Za-z0-9_-]+/gi, '[REDACTED]')
               .replace(/((?:api[_-]?key|token|authorization|password|secret)["']?\s*[:=]\s*["']?)[^\s"',}]+/gi, '$1[REDACTED]');
+            detail = detail.slice(0, 1024);
             return reject(new Error(`HTTP ${res.statusCode}${detail ? `: ${detail}` : ''}`));
           }
           let parsed;

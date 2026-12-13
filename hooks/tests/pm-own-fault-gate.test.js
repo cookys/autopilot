@@ -30,6 +30,12 @@ test('dispatch and commit of rules release the stop', () => {
     assert.equal(gate.main(f.raw, { ...f.env, AUTOPILOT_PM_OWN_FAULT_GATE:'block' }), null);
   }
 });
+test('stdout-only commands mentioning rules do not count as writes', () => {
+  for (const command of ['cat CLAUDE.md', 'echo "check CLAUDE.md"', 'printf "%s" CLAUDE.md']) {
+    const f = setup([user(), assistant(tool('Bash', {command}), tool('Bash', {command:'git commit -m unrelated'})), assistant(text('my fault'))]);
+    assert.equal(gate.main(f.raw, {...f.env, AUTOPILOT_PM_OWN_FAULT_GATE:'block'}).decision, 'block', command);
+  }
+});
 test('quotes, code, prior turn and non-PM do not block', () => {
   for (const s of ['```js\n我漏了\n```', '`my fault`', '「我漏了」', '> 我漏了']) {
     const f = setup([user(), assistant(text(s))]); assert.equal(gate.main(f.raw, {...f.env, AUTOPILOT_PM_OWN_FAULT_GATE:'block'}), null);
@@ -38,6 +44,11 @@ test('quotes, code, prior turn and non-PM do not block', () => {
   assert.equal(gate.main(f.raw, {...f.env, AUTOPILOT_PM_OWN_FAULT_GATE:'block'}), null);
   const n = setup([user(), assistant(text('我漏了'))]); assert.equal(gate.main(n.raw, {...n.env, AUTOPILOT_FLEET_ADDRESS:'team/engine'}), null);
   assert.equal(fs.existsSync(path.join(n.dir,'state')), false);
+});
+test('contractions preserve admissions while quoted admissions remain ignored', () => {
+  const f = setup([user(), assistant(text("It's my fault, I didn't check."))]);
+  assert.equal(gate.main(f.raw, {...f.env, AUTOPILOT_PM_OWN_FAULT_GATE:'block'}).decision, 'block');
+  assert.equal(judge.judge([assistant(text("They said 'my fault'."))]).phrase, null);
 });
 test('replay counts admissions and mechanisms without transcript contents', () => {
   const f = setup([user(), assistant(text('my fault')), user(), assistant(tool('mcp__fleet__dispatch')), assistant(text('我漏了')), user(), assistant(text('done'))]);

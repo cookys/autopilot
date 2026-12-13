@@ -5,7 +5,7 @@ function plainText(text) {
   return String(text).replace(/^\s*(`{3,}|~{3,})[^\n]*\n[\s\S]*?^\s*\1\s*$/gm, '')
     .replace(/^\s*(`{3,}|~{3,})[^\n]*\n[\s\S]*$/gm, '')
     .replace(/`+[^`\n]*`+/g, '').replace(/^\s*>.*$/gm, '')
-    .replace(/「[^」]*」|『[^』]*』|“[^”]*”|‘[^’]*’|"[^"\n]*"|'[^'\n]*'/g, '');
+    .replace(/「[^」]*」|『[^』]*』|“[^”]*”|‘[^’]*’|"[^"\n]*"|(?<!\w)'[^'\n]*'(?!\w)/g, '');
 }
 function role(row) { return row && (row.type || (row.message && row.message.role)); }
 function content(row) { return row && row.message ? row.message.content : null; }
@@ -40,7 +40,7 @@ function judge(turn) {
     if (/^(Bash|bash)$/i.test(name)) {
       const command = String(input.command || '');
       if (/\bgit\s+(?:-C\s+\S+\s+)?commit\b/.test(command)) commit = true;
-      if (/(?:\b(?:cat|echo|printf|tee|sed|perl|python\w*|touch|mkdir|cp|mv)\b|>|\bapply_patch\b)[\s\S]*(?:CLAUDE\.md|(?:^|[\s\/])knowledge\/|(?:^|[\s\/])rules(?:\/|\b)|(?:^|[\s\/])\.rules(?:\/|\b))/m.test(command)) rulesWrite = true;
+      if (/(?:\b(?:tee|sed|perl|python\w*|touch|mkdir|cp|mv)\b|>|\bapply_patch\b)[\s\S]*(?:CLAUDE\.md|(?:^|[\s\/])knowledge\/|(?:^|[\s\/])rules(?:\/|\b)|(?:^|[\s\/])\.rules(?:\/|\b))/m.test(command)) rulesWrite = true;
     }
   }
   return { phrase: match ? match[0] : null, has_mechanism: dispatch || planWrite || (commit && rulesWrite) };

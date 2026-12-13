@@ -4,7 +4,7 @@ require('./_shared/hook-log.js').armStats('pm-own-fault-gate', module);
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { parse, splitTurns, judge } = require('./lib/pm-own-fault-judge.js');
+const { parse, splitTurns, judge, readTail } = require('./lib/pm-own-fault-judge.js');
 const { gateHint } = require('./lib/gate-hint.js');
 function main(raw, env = process.env) {
   const mode = String(env.AUTOPILOT_PM_OWN_FAULT_GATE || 'log').trim().toLowerCase();
@@ -12,7 +12,7 @@ function main(raw, env = process.env) {
   const addr = String(env.AUTOPILOT_FLEET_ADDRESS || env.FLEET_ADDRESS || '').trim().replace(/@.*$/, '').split('/').pop();
   if (addr !== 'pm--claude') return null;
   let payload; try { payload = JSON.parse(raw || '{}'); } catch { return null; }
-  let turns; try { turns = splitTurns(parse(fs.readFileSync(payload.transcript_path, 'utf8'))); } catch { return null; }
+  let turns; try { turns = splitTurns(parse(readTail(payload.transcript_path))); } catch { return null; }
   if (!turns.length) return null;
   const result = judge(turns[turns.length - 1]);
   if (!result.phrase) return null;

@@ -133,7 +133,7 @@ test('PM Fleet-Task exemptions and work dispatches', () => {
       ['general-purpose', 'sonnet', false],
       ['autopilot:reviewer', 'sonnet', false],
     ]) {
-      const payload = { tool_name: 'Agent', cwd: fx.pmRepo, tool_input: { subagent_type: type, model, prompt: `Engine: ${model}\nDo work.` } };
+      const payload = { tool_name: 'Agent', cwd: fx.pmRepo, tool_input: { subagent_type: type, model, prompt: `Engine: ${model}\nRole: reviewer\nDo work.` } };
       const res = runGuard(path.join(__dirname, 'dispatch-model-guard.js'), payload, { ...fx, envExtra: { AUTOPILOT_MECHANICAL_REROUTE: 'off' } });
       assert.equal(res.status, 0, type);
       if (allowed) assert.ok(!res.stdout.includes('Fleet-Task:'), `${type}: expected no Fleet-Task denial`);
@@ -380,7 +380,7 @@ test('pm-console fleet address identifies the PM and gates Agent briefs', () => 
     assert.equal(missing.stdout, 'false');
     assert.equal(missing.stderr, '');
     assert.equal(probe('', fx.pmRepo).stdout, 'true');
-    const payload = { tool_name: 'Agent', cwd: fx.nonProgramRepo, tool_input: { model: 'sonnet', prompt: 'Engine: sonnet\nDo work.' } };
+    const payload = { tool_name: 'Agent', cwd: fx.nonProgramRepo, tool_input: { model: 'sonnet', prompt: 'Engine: sonnet\nRole: reviewer\nDo work.' } };
     // Since ptt-p4b (8ae92c425) the Fleet-Task gate applies to every seat, not only the PM console.
     for (const [address, denied] of [['x/y/pm--claude', true], ['x/y/autopilot--claude', true]]) {
       const res = runGuard(path.join(__dirname, 'dispatch-model-guard.js'), payload, { ...fx, envExtra: { FLEET_ADDRESS: address, AUTOPILOT_FLEET_ADDRESS: '', CLAUDE_CODE_SESSION_ID: '', AUTOPILOT_MECHANICAL_REROUTE: 'off' } });
@@ -391,7 +391,7 @@ test('pm-console fleet address identifies the PM and gates Agent briefs', () => 
     const seatWarn = 'pm-console: cannot determine PM seat (no console.json mode, no fleet address)';
     const warned = runGuard(
       path.join(__dirname, 'dispatch-model-guard.js'),
-      { tool_name: 'Agent', cwd: fx.childRepoDir, tool_input: { model: 'sonnet', prompt: 'Engine: sonnet\nDo work.' } },
+      { tool_name: 'Agent', cwd: fx.childRepoDir, tool_input: { model: 'sonnet', prompt: 'Engine: sonnet\nRole: reviewer\nDo work.' } },
       { ...fx, envExtra: { FLEET_ADDRESS: '', AUTOPILOT_FLEET_ADDRESS: '', CLAUDE_CODE_SESSION_ID: '' } },
     );
     assert.equal(warned.status, 0, `guard exit 0 (${warned.stderr})`);

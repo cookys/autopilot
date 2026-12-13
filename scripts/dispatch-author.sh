@@ -103,7 +103,7 @@
 #     "runner": "codex|agy|grok|cc-shim|local|anthropic-compatible|claude-native|cursor",
 #     "resolved_runner": "cc-shim", "endpoint": "qwen_local",   # only when --runner local
 #     "model": "...",
-#     "status": "authored|empty_output|precondition_failed|runner_failed|containment_breach|truncated|quota_exhausted",
+#     "status": "authored|empty_output|precondition_failed|runner_failed|containment_breach|truncated|quota_exhausted|rate_limited",
 #     "raw_log": "<path>",
 #     "error": "...",
 #     "selection_source": "explicit_cli|strict_roster",
@@ -125,6 +125,12 @@
 #   error is one of frame_missing / frame_format / end_missing / tool_narration;
 #   frame_format = both derived markers present but not on separate lines, result adds frame_derived). Codex transport is
 #   unchanged and never emits truncated.
+#   A runner failure, empty output, or missing/absent AUTHOR frame whose captures
+#   name an upstream HTTP quota/rate failure (e.g. a gateway 429) exits non-zero
+#   with status rate_limited (a named quota exhaustion keeps quota_exhausted/6)
+#   and an error starting `upstream HTTP <code>: <first line>`; the
+#   generate_session_title chrome line is never the cause
+#   (lib/upstream-error.sh, exact-match skip).
 # Follow-up: AUTHOR/END locator awk is duplicated from dispatch-review.sh (v2.36.4
 # grok glued-preamble split + v2.36.70 duplicate-BEGIN handling). Extract a shared
 # lib rather than a third hand-rolled parser.
@@ -167,6 +173,10 @@ _AUTHOR_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 [ -r "$_AUTHOR_SELF_DIR/lib/dispatch-lane.sh" ] && . "$_AUTHOR_SELF_DIR/lib/dispatch-lane.sh" || true
 # shellcheck source=lib/token-seat.sh
 . "$_AUTHOR_SELF_DIR/lib/token-seat.sh"
+# Shared upstream-error extractor (lib/upstream-error.sh): one node child reads the
+# run's raw log / stderr / last-message sidecar and names the upstream HTTP failure.
+UPSTREAM_ERROR_SELF_DIR="$_AUTHOR_SELF_DIR"
+. "$_AUTHOR_SELF_DIR/lib/upstream-error.sh"
 # shellcheck source=lib/codeforge-collect.sh
 # Best-effort: a missing helper skips usage collect; it never changes the author result.
 [ -r "$_AUTHOR_SELF_DIR/lib/codeforge-collect.sh" ] && . "$_AUTHOR_SELF_DIR/lib/codeforge-collect.sh" || true
@@ -783,6 +793,20 @@ runner_transport_status() {
   else echo exit_failure; fi
 }
 
+# upstream_error_scan — the shared extractor (lib/upstream-error.sh) over this run's
+# captures: stdout (RAW_LOG), the runner's stderr (RUNNER_ERR_FILE, or the codex
+# transport's private stderr), and the last-message sidecar when one exists.
+# Sets UPSTREAM_ERROR_JSON to one line of JSON ({"found":false} when nothing matched).
+upstream_error_scan() {
+  local -a args=(--raw-log "${RAW_LOG:-}")
+  local err_file="${RUNNER_ERR_FILE:-}"
+  if [[ "${CODEX_TRANSPORT:-0}" -eq 1 && -n "${CODEX_STDERR:-}" ]]; then err_file="$CODEX_STDERR"; fi
+  [[ -n "$err_file" ]] && args+=(--err-file "$err_file")
+  [[ -n "${CODEX_SIDECAR:-}" && -f "${CODEX_SIDECAR:-}" ]] && args+=(--last-msg "$CODEX_SIDECAR")
+  UPSTREAM_ERROR_JSON="$(upstream_error_json "${args[@]}")" || UPSTREAM_ERROR_JSON='{"found":false}'
+  [[ "$UPSTREAM_ERROR_JSON" == \{*} ]] || UPSTREAM_ERROR_JSON='{"found":false}'
+}
+
 die_runner_failed() {
   local -r runner_exit_code="$1"
   local excerpt status msg final_status final_exit extra_json cli_last_line_json
@@ -790,19 +814,43 @@ die_runner_failed() {
   status="$(runner_transport_status "$runner_exit_code")"
   AUTHOR_TRANSPORT_STATUS="$status"
   msg="runner exited $runner_exit_code"
-  local backend_error
-  backend_error="$(node -e '
-    const fs = require("fs");
-    try {
-      const lines = fs.readFileSync(process.argv[1], "utf8").split(/\r?\n/);
-      const line = lines.filter(l => /^API Error: [0-9]{3}/.test(l)).pop();
-      if (line) process.stdout.write(line.replace(/[A-Za-z0-9_+\/=-]{24,}/g, "[REDACTED]").slice(0, 200));
-    } catch (_) {}
-  ' "$RAW_LOG" 2>/dev/null || true)"
-  if [[ -n "$backend_error" ]]; then
-    msg="backend: $backend_error; $msg"
-    AUTHOR_BACKEND_ERROR="backend: $backend_error"
-    printf 'dispatch-author: backend: %s\n' "$backend_error" >&2
+  # Upstream HTTP cause first (BL: the generate_session_title chrome line used to be
+  # mistaken for the cause; lib/upstream-error.sh skips it by exact match and reads
+  # the real HTTP error from stdout/stderr/last-message). The override applies ONLY
+  # to a named quota/rate condition; every other code (500, 400, ...) keeps the
+  # legacy backend: excerpt so its shape and redaction are byte-identical.
+  upstream_error_scan
+  local upstream_found="false" upstream_status="" upstream_class="other" upstream_line=""
+  if [[ "$UPSTREAM_ERROR_JSON" == *'"found":true'* ]]; then
+    upstream_found="true"
+    upstream_status="$(printf '%s' "$UPSTREAM_ERROR_JSON" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).status??""))}catch{}})' 2>/dev/null || true)"
+    upstream_class="$(printf '%s' "$UPSTREAM_ERROR_JSON" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).class??"other"))}catch{process.stdout.write("other")}})' 2>/dev/null || true)"
+    upstream_line="$(printf '%s' "$UPSTREAM_ERROR_JSON" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).first_line??""))}catch{}})' 2>/dev/null || true)"
+  fi
+  local upstream_override=0
+  if [[ "$upstream_found" = "true" && -n "$upstream_line" ]]; then
+    case "$upstream_class" in quota_exhausted|rate_limited) upstream_override=1 ;; esac
+  fi
+  if [[ "$upstream_override" -eq 1 ]]; then
+    # error/stderr line 1: upstream HTTP <code>: <first line of the original, masked>
+    msg="upstream HTTP ${upstream_status}: ${upstream_line}"
+    AUTHOR_BACKEND_ERROR="upstream HTTP ${upstream_status}: ${upstream_line}"
+    printf 'dispatch-author: %s\n' "$msg" >&2
+  else
+    local backend_error
+    backend_error="$(node -e '
+      const fs = require("fs");
+      try {
+        const lines = fs.readFileSync(process.argv[1], "utf8").split(/\r?\n/);
+        const line = lines.filter(l => /^API Error: [0-9]{3}/.test(l)).pop();
+        if (line) process.stdout.write(line.replace(/[A-Za-z0-9_+\/=-]{24,}/g, "[REDACTED]").slice(0, 200));
+      } catch (_) {}
+    ' "$RAW_LOG" 2>/dev/null || true)"
+    if [[ -n "$backend_error" ]]; then
+      msg="backend: $backend_error; $msg"
+      AUTHOR_BACKEND_ERROR="backend: $backend_error"
+      printf 'dispatch-author: backend: %s\n' "$backend_error" >&2
+    fi
   fi
   if [[ -n "$excerpt" ]]; then
     msg="$msg: $excerpt"
@@ -817,6 +865,8 @@ die_runner_failed() {
   if [[ "${CODEX_TRANSPORT:-0}" -eq 1 && -n "${CODEX_STDERR:-}" ]]; then err_file="$CODEX_STDERR"; fi
   local is_quota=0
   if [[ "$status" = "quota" ]]; then
+    is_quota=1
+  elif [[ "$upstream_override" -eq 1 && "$upstream_class" = "quota_exhausted" ]]; then
     is_quota=1
   elif node -e '
     const fs = require("fs");
@@ -834,6 +884,11 @@ die_runner_failed() {
   if [[ "$is_quota" -eq 1 ]]; then
     final_status="quota_exhausted"
     final_exit=6
+  elif [[ "$upstream_override" -eq 1 && "$upstream_class" = "rate_limited" ]]; then
+    # A named HTTP 429 that is not a quota exhaustion: same non-zero fail-closed exit
+    # as runner_failed, status says why (contract header lists both).
+    final_status="rate_limited"
+    final_exit=3
   else
     final_status="runner_failed"
     final_exit=3
@@ -2262,6 +2317,24 @@ fi
 if ! tr -d '\r' < "$RAW_LOG" \
   | sed '/^Script started on /d; /^Script done on /d' \
   | grep -c '[^[:space:]]' > /dev/null; then
+  # No output at all: a named upstream HTTP quota/rate failure in the captures (stdout/
+  # stderr/last-message) is the real cause — fail closed with that, never as a bare
+  # empty_output. Other codes (5xx, 4xx) keep the legacy empty_output classification.
+  upstream_error_scan
+  if [[ "$UPSTREAM_ERROR_JSON" == *'"found":true'* ]]; then
+    _ue_class="$(printf '%s' "$UPSTREAM_ERROR_JSON" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).class??"other"))}catch{process.stdout.write("other")}})' 2>/dev/null || true)"
+    case "$_ue_class" in
+      quota_exhausted|rate_limited)
+        _ue_status="$(printf '%s' "$UPSTREAM_ERROR_JSON" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).status??""))}catch{}})' 2>/dev/null || true)"
+        _ue_line="$(printf '%s' "$UPSTREAM_ERROR_JSON" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).first_line??""))}catch{}})' 2>/dev/null || true)"
+        if [[ "$_ue_class" = "quota_exhausted" ]]; then
+          emit_result "quota_exhausted" "$RAW_LOG" "upstream HTTP ${_ue_status}: ${_ue_line}" 6
+        else
+          emit_result "rate_limited" "$RAW_LOG" "upstream HTTP ${_ue_status}: ${_ue_line}" 3
+        fi
+        ;;
+    esac
+  fi
   emit_result "empty_output" "$RAW_LOG" "no non-whitespace output from runner — fail-closed" 1
 fi
 
@@ -2357,6 +2430,27 @@ if [[ "$RUNNER" != "codex" ]]; then
   ' "$PARSE_INPUT" > "$AUTHOR_BLOCK_FILE" || PARSE_RC=$?
   rm -f "$FRAME_CLOSE_FILE"
   if [ "$PARSE_RC" -ne 0 ]; then
+    # No AUTHOR/END frame and the captures name an upstream HTTP quota/rate failure
+    # (e.g. a gateway 429 printed instead of the frame): that is the real cause —
+    # fail closed with it, never as a bare frame_missing. Other parse failures
+    # keep their truncated classification unchanged.
+    if [ "$PARSE_RC" = 2 ] || [ "$PARSE_RC" = 5 ]; then
+      upstream_error_scan
+      if [[ "$UPSTREAM_ERROR_JSON" == *'"found":true'* ]]; then
+        _pf_class="$(printf '%s' "$UPSTREAM_ERROR_JSON" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).class??"other"))}catch{process.stdout.write("other")}})' 2>/dev/null || true)"
+        case "$_pf_class" in
+          quota_exhausted|rate_limited)
+            _pf_status="$(printf '%s' "$UPSTREAM_ERROR_JSON" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).status??""))}catch{}})' 2>/dev/null || true)"
+            _pf_line="$(printf '%s' "$UPSTREAM_ERROR_JSON" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).first_line??""))}catch{}})' 2>/dev/null || true)"
+            if [ "$_pf_class" = "quota_exhausted" ]; then
+              emit_result "quota_exhausted" "$RAW_LOG" "upstream HTTP ${_pf_status}: ${_pf_line}" 6
+            else
+              emit_result "rate_limited" "$RAW_LOG" "upstream HTTP ${_pf_status}: ${_pf_line}" 3
+            fi
+            ;;
+        esac
+      fi
+    fi
     case "$PARSE_RC" in
       5) emit_result "truncated" "$RAW_LOG" "end_missing" 5 ;;
       2|7)

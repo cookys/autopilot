@@ -81,11 +81,27 @@ test('dropResumeNoise removes empty zero-count sections and repeated headers wit
     'AWAITING_MY_ACCEPT 0 張',
     'WAITING_ON_ME 0 張',
   ];
-  const raw = [...empty, ...Array.from({ length: 17 }, () => 'COUNTS 0 張'), ...populated].join('\n');
+  // The dropped shapes cover the ZERO_COUNT_RE separators: tab, U+3000, and trailing fields after 張.
+  const zeros = [
+    'HANDOFF 0 張',
+    'COUNTS 0 張',
+    'COUNTS\t0\t張',
+    'COUNTS　0　張',
+    'COUNTS 0 張\textra',
+    'COUNTS 0 張 field',
+    'BALL 0 張',
+    'ACCEPT_BACKLOG 0 張',
+    'AWAITING_MY_ACCEPT 0 張',
+    'WAITING_ON_ME 0 張　note',
+  ];
+  const raw = [...zeros, ...empty, ...Array.from({ length: 17 }, () => 'COUNTS 0 張'), ...populated].join('\n');
   const out = dropResumeNoise(raw);
   console.log(`resume empty-section fixture before ${Buffer.byteLength(raw)} bytes after ${Buffer.byteLength(out)} bytes`);
+  for (const z of zeros) assert.ok(!out.includes(z), out);
   for (const header of empty) assert.ok(!out.includes(header), out);
-  assert.ok(!/^COUNTS 0 張$/m.test(out), out);
+  assert.ok(!/^COUNTS 0 張/m.test(out), out);
+  // The zero-count header ODDITY 0 張 is kept only because dropResumeNoise promotes a pending zero row when
+  // the section that follows it is non-empty; the strictEqual below pins that retention contract.
   assert.strictEqual(out, populated.join('\n'));
 });
 

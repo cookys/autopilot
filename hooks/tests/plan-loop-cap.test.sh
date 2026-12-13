@@ -200,12 +200,13 @@ assert_contains "$(cat "$WORK/check5.err")" "exceeds the plan cap" "the rejectio
 KIND="$(node -e '
 const lc = require(process.argv[1]);
 const L = lc.planLocusKey("R1", "scope");
-const mk = (loopKind, cap, handoffReason, mutate) => {
-  const input = { generation: 4, findings: [], priorBlockers: [{ id: "b1", locus_key: L, kind: "accepted", status: "open" }],
+const mk = (loopKind, cap, handoffReason, mutate, generation) => {
+  const gen = generation == null ? 4 : generation;
+  const input = { generation: gen, findings: [], priorBlockers: [{ id: "b1", locus_key: L, kind: "accepted", status: "open" }],
     changedLocusKeys: [L], priorCheckResults: [{ id: "b1", status: "not_fixed" }], digestUnchanged: false,
-    newRejectedIds: [], openHistoryPrev: [1, 1, 1], handoffReason, loopKind, cap };
+    newRejectedIds: [], openHistoryPrev: Array.from({ length: gen - 1 }, () => 1), handoffReason, loopKind, cap };
   const d = lc.deriveGeneration(input);
-  const block = { policy_version: 2, generation: 4, prior_blockers: input.priorBlockers, findings: [], changed_loci: [L],
+  const block = { policy_version: 2, generation: gen, prior_blockers: input.priorBlockers, findings: [], changed_loci: [L],
     prior_checks: input.priorCheckResults, digest_unchanged: false, new_rejected_ids: [], open_history: d.open_history,
     open: d.open, handoff_reason: d.handoff_reason, outcome: d.outcome,
     ...(handoffReason ? { handoff_threshold: { max_generations: 4 } } : {}) };
@@ -220,15 +221,18 @@ const forgedCode = mk("code", 5, "caller_generation_cap", (b) => { b.loop_kind =
 // A legitimate plan block at its own cap, written without loop_kind.
 const legit = mk("plan", 4, null);
 const codePlanClaim = mk("code", 5, null, (b) => { b.loop_kind = "plan"; });
+// A legitimate code-loop block at the live code cap (lc.CAP = 2), with no loop_kind recorded.
+// Generation must equal the cap: a code block at generation 4 is outside 1..2 and deriveGeneration refuses it.
+const legitCode = mk("code", lc.CAP, null, null, 2);
 process.stdout.write(JSON.stringify({
   forgedNoKind: lc.verifyConvergenceBlock(forgedNoKind, { loopKind: "plan" }).ok,
   forgedCode: lc.verifyConvergenceBlock(forgedCode, { loopKind: "plan" }).ok,
   legitPlan: lc.verifyConvergenceBlock(legit, { loopKind: "plan" }).ok,
   codeClaimsPlan: lc.verifyConvergenceBlock(codePlanClaim, { loopKind: "code" }).ok,
-  codeStillCode: lc.verifyConvergenceBlock(mk("plan", lc.PLAN_CAP, null), { loopKind: "plan" }).ok,
+  codeStillCode: lc.verifyConvergenceBlock(legitCode, { loopKind: "code" }).ok,
 }));
 ' "$REPO/scripts/lib/loop-convergence.js")"
-assert_eq "$KIND" '{"forgedNoKind":false,"forgedCode":false,"legitPlan":true,"codeClaimsPlan":false,"codeStillCode":true}' "the caller's loop kind picks the cap; a forged or missing loop_kind cannot"
+assert_eq "$KIND" '{"forgedNoKind":false,"forgedCode":false,"legitPlan":true,"codeClaimsPlan":false,"codeStillCode":true}' "the caller's loop kind picks the cap; a forged or missing loop_kind cannot; a legitimate code block at the live code cap still verifies"
 
 # --- review fixes: seat_selection inputs come from the checker ---
 SEL="$(node -e '

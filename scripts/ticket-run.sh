@@ -22,7 +22,6 @@
 #              and the run continues to review.
 #              The commit sha is taken from the JSON; a "usage" object on it is copied
 #              verbatim into tokens.local.
-<<<<<<< HEAD
 #              A first-round needs_fix is NOT terminal: the findings are appended to the
 #              brief and the implementer runs ONE more time on the next engine (the
 #              resolve-dispatch table minus the first round's runner/endpoint, capped
@@ -32,12 +31,10 @@
 #              the rail's already-exists precondition is lifted for it via
 #              AUTOPILOT_HETERO_REUSE_BRANCH=1 (the rail refuses a pre-created branch
 #              otherwise; ticket-run created it in round 1).
-=======
 #              --from-branch <br> SKIPS this step entirely: the branch was already
 #              delivered by a local implementer (dispatch-hetero status committed);
 #              the run starts at review. --brief is still required (the brief names
 #              the ticket's work); --impl-runner/--impl-model are refused with it.
->>>>>>> origin/develop
 #   2. review  dispatch-review.sh on the branch tip (--head-sha = git rev-parse of the
 #              branch at repo-root, 40 hex). Diff file = base...tip (three-dot). Verdict must be
 #              SHIP-AS-IS; a non-ship verdict starts the second-round ladder above (round 2
@@ -126,19 +123,10 @@
 #            "tokens": {"local": <usage object>|null, "review": <usage object>|null, "main": null},
 #            "hot": <bool> (only when the judgement ran),
 #            "live": [{"name","sha","status","reason"}, ...]   (only with --live),
-<<<<<<< HEAD
-#            "rounds": <1|2>   (impl dispatches this run; 2 only via the second-round ladder),
-#            "terminal": "merged"|"live_not_met"|"impl_failed"|"needs_fix"|"escalated"|"red"|"push_failed"|"merge_failed"|"dry_run"}
+#            "rounds": <1|2>   (review rounds; at most one retry),
+#            "terminal": "merged"|"live_not_met"|"impl_failed"|"needs_fix"|"escalated"|"red"|"push_failed"|"merge_failed"|"hot_path"|"hot_judge_failed"|"dry_run"}
 # EXIT: 0 = merged or dry_run; 1 = impl_failed / needs_fix / red / push_failed / merge_failed;
-#       3 = escalated (two rounds, second still short of SHIP-AS-IS);
-#       4 = live_not_met (a --live readback name did not verify); 2 = usage.
-=======
-#            "terminal": "merged"|"live_not_met"|"impl_failed"|"needs_fix"|"red"|"push_failed"|"merge_failed"|"hot_path"|"hot_judge_failed"|"dry_run"}
-# EXIT: 0 = merged or dry_run; 1 = impl_failed / needs_fix / red / push_failed / merge_failed;
-#       4 = live_not_met (a --live readback name did not verify); 5 = hot_path (the branch
-#       touches a hot path: reviewed and gated, but never auto-merged — waits for the next
-#       train batch); 2 = usage; 3 = the hot-path judgement itself failed (fail closed).
->>>>>>> origin/develop
+#       3 = escalated or hot_judge_failed; 4 = live_not_met; 5 = hot_path; 2 = usage.
 
 set -uo pipefail
 
@@ -349,11 +337,7 @@ write_state() { # terminal [extra_json_object]
   local terminal="$1" extra="${2:-}"
   local out_dir out_tmp cp_rc mv_rc
   node -e '
-<<<<<<< HEAD
-    const [task,branch,base,repoRoot,stepsJson,terminal,extraJson,hasLive,liveJson,tokensJson,rounds] = process.argv.slice(1);
-=======
-    const [task,branch,base,repoRoot,stepsJson,terminal,extraJson,hasLive,liveJson,tokensJson,hasHot,hotJson] = process.argv.slice(1);
->>>>>>> origin/develop
+    const [task,branch,base,repoRoot,stepsJson,terminal,extraJson,hasLive,liveJson,tokensJson,rounds,hasHot,hotJson] = process.argv.slice(1);
     const doc = {
       task, branch, base, repo_root: repoRoot,
       steps: JSON.parse(stepsJson),
@@ -365,11 +349,7 @@ write_state() { # terminal [extra_json_object]
     if (hasHot) doc.hot = JSON.parse(hotJson || "{}");
     if (extraJson) Object.assign(doc, JSON.parse(extraJson));
     process.stdout.write(JSON.stringify(doc, null, 2) + "\n");
-<<<<<<< HEAD
-  ' "$FLEET_TASK" "$BRANCH" "$BASE" "$REPO_ROOT" "$STEPS_JSON" "$terminal" "$extra" "$HAS_LIVE_FLAG" "$LIVE_JSON" "$TOKENS_JSON" "$ROUNDS" > "$STATE_TMP" \
-=======
-  ' "$FLEET_TASK" "$BRANCH" "$BASE" "$REPO_ROOT" "$STEPS_JSON" "$terminal" "$extra" "$HAS_LIVE_FLAG" "$LIVE_JSON" "$TOKENS_JSON" "${HAS_HOT_FLAG:-}" "${HOT_STATE:-}" > "$STATE_TMP" \
->>>>>>> origin/develop
+  ' "$FLEET_TASK" "$BRANCH" "$BASE" "$REPO_ROOT" "$STEPS_JSON" "$terminal" "$extra" "$HAS_LIVE_FLAG" "$LIVE_JSON" "$TOKENS_JSON" "$ROUNDS" "${HAS_HOT_FLAG:-}" "${HOT_STATE:-}" > "$STATE_TMP" \
     || { echo "ticket-run: cannot write state" >&2; exit 1; }
   # Write a sibling temp, then mv onto --out so readers never see a partial file.
   out_dir="$(dirname "$OUT")"
@@ -592,7 +572,6 @@ if ! git_t rev-parse --git-dir >/dev/null 2>&1; then
   exit 2
 fi
 
-<<<<<<< HEAD
 # ---- step 1/2 ladder: implement -> review, two rounds max (Q2b) ----
 # Round 1: implement on $BRIEF, review the tip. A first-round needs_fix is NOT terminal:
 # the review findings are appended to a copy of the brief and the implementer runs ONE more
@@ -605,20 +584,6 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
   IMPL_STARTED="$(now_iso)"
   local impl_args=(--fleet-task "$FLEET_TASK" --branch "$BRANCH" --base "$BASE"
                    --prompt-file "$prompt_file" --repo-root "$REPO_ROOT" --no-campaign "$@")
-=======
-# ---- step 1: implement (or skip it: --from-branch) ----
-if [ "$FROM_BRANCH" -eq 1 ]; then
-  # Intake entry: the branch was already delivered by a local implementer (dispatch-hetero
-  # status committed). No impl dispatch, no impl record — the run starts at review. The
-  # branch tip is resolved in step 2 like any other run, so a branch that does not exist
-  # at repo-root still ends needs_fix with a recorded reason.
-  IMPL_STDOUT=""
-else
-  IMPL_LOG="$(mktemp -t ticket-run-impl-XXXXXX.log)"
-  IMPL_STARTED="$(now_iso)"
-  impl_args=(--fleet-task "$FLEET_TASK" --branch "$BRANCH" --base "$BASE"
-             --prompt-file "$BRIEF" --repo-root "$REPO_ROOT" --no-campaign)
->>>>>>> origin/develop
   [ -n "$IMPL_RUNNER" ] && impl_args+=(--runner "$IMPL_RUNNER")
   [ -n "$IMPL_MODEL" ] && impl_args+=(--model "$IMPL_MODEL")
   # A ticket that already has a merge commit must still be dispatchable for follow-up
@@ -643,7 +608,6 @@ else
     process.exit(1);
   ' "$IMPL_STDOUT" 2>/dev/null)" || IMPL_JSON=""
   { printf '\n--- stdout ---\n'; cat "$IMPL_STDOUT"; } >>"$IMPL_LOG" 2>/dev/null || true
-<<<<<<< HEAD
 
   IMPL_STATUS="" ; TIP_VERIFY="" ; COMMIT="" ; WORKTREE=""
   if [ -n "$IMPL_JSON" ]; then
@@ -739,41 +703,10 @@ escalate_finish() { # detail-json
 
 # round 1: implement on the original brief
 ROUNDS=1
-run_impl "$BRIEF"
-record_step "impl" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
-=======
->>>>>>> origin/develop
-
-  IMPL_STATUS="" ; TIP_VERIFY="" ; COMMIT="" ; WORKTREE=""
-  if [ -n "$IMPL_JSON" ]; then
-    IMPL_STATUS="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(String(j.status??""))}catch{process.stdout.write("")}' "$IMPL_JSON")"
-    TIP_VERIFY="$(node -e 'try{const j=JSON.parse(process.argv[1]);const t=j.tip_verify;process.stdout.write(typeof t==="object"&&t?String(t.status??""):"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
-    COMMIT="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.commit==="string"?j.commit:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
-    WORKTREE="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.worktree==="string"?j.worktree:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
-    # Copy the rail's usage object verbatim into tokens.local: set_tokens_field maps a
-    # missing or non-object "usage" to null (never 0), so "usage":null on the rail side
-    # and an absent field both land as null here.
-    IMPL_USAGE="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(j.usage===undefined?"null":JSON.stringify(j.usage))}catch{process.stdout.write("null")}' "$IMPL_JSON")" || IMPL_USAGE="null"
-    set_tokens_field local "$IMPL_USAGE"
-  fi
-
-  # ok only when the semantic gate passes. rc=0 with a failed gate is impl_failed, never ok.
-  # verify_timeout is the one non-"committed" status that still moves to review: the
-  # rail already delivered a clean commit and only the verification ran out of time,
-  # so the record says "verify_timeout" (neither ok nor impl_failed) and review reads
-  # the tip itself. A real verify failure stays terminal.
-  IMPL_PROCEEDS=0
-  if [ "$IMPL_RC" -eq 0 ] && [ "$IMPL_STATUS" = "committed" ] && [ "$TIP_VERIFY" = "pass" ] && [ -n "$COMMIT" ]; then
-    IMPL_STEP_STATUS="ok"
-    IMPL_PROCEEDS=1
-  elif [ "$IMPL_RC" -eq 0 ] && [ "$IMPL_STATUS" = "verify_timeout" ] && [ -n "$COMMIT" ]; then
-    IMPL_STEP_STATUS="verify_timeout"
-    IMPL_PROCEEDS=1
-  elif [ "$IMPL_RC" -ne 0 ]; then
-    IMPL_STEP_STATUS="rc=$IMPL_RC"
-  else
-    IMPL_STEP_STATUS="impl_failed"
-  fi
+if [ "$FROM_BRANCH" -eq 1 ]; then
+  IMPL_STDOUT=""
+else
+  run_impl "$BRIEF"
   record_step "impl" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
 
   if [ "$IMPL_PROCEEDS" -ne 1 ]; then

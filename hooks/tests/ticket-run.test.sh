@@ -902,9 +902,6 @@ assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "--allow-merged run merges
 FAKE_ARGS="$(cat "$TEST_TMP/fake-args.txt" 2>/dev/null)"
 assert_contains "$FAKE_ARGS" "--allow-merged" "impl rail received --allow-merged"
 
-<<<<<<< HEAD
-finalize_test
-=======
 # ---- 15. --from-branch: intake entry skips impl, starts at review ----
 # The branch was already delivered (a local implementer's dispatch-hetero run returned
 # status committed). The run must NOT dispatch the impl rail, must still review and
@@ -1140,4 +1137,3 @@ assert_contains "$TICKET_ERR" "impl:    skipped" "--from-branch dry-run prints t
 assert_not_contains "$TEST_TMP/fake-args.txt" "--prompt-file" "--from-branch dry-run dispatched no impl rail"
 
 finalize_test
->>>>>>> origin/develop

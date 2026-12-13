@@ -370,7 +370,10 @@ function applyCloseout(repo, input) {
 
     if (decision.removeWt && worktree && fs.existsSync(worktree)) {
       const onBranch = tampered ? null : worktreeBranch(repo, worktree);
-      if (onBranch && branch && onBranch !== branch) {
+      if (!gitdir) {
+        worktreeKept = true;
+        reasons.push('unregistered_worktree');
+      } else if (onBranch && branch && onBranch !== branch) {
         worktreeKept = true;
         reasons.push('path_reused');
       } else {
@@ -378,7 +381,7 @@ function applyCloseout(repo, input) {
         if (pids.length) {
           worktreeKept = true;
           reasons.push('live_pid');
-        } else if (tampered) {
+        } else if (tampered && gitdir) {
           fs.rmSync(worktree, { recursive: true, force: true });
           spawnSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', `--git-dir=${path.dirname(path.dirname(dir))}`, 'worktree', 'prune'], { env: gitEnv(), encoding: 'utf8' });
           worktreeKept = fs.existsSync(worktree);

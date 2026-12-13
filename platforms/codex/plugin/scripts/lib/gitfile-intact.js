@@ -19,12 +19,13 @@ function gitfileIntact(wtPath, expectedGitdir) {
 function expectedGitdir(common, wtPath) {
   try {
     const root = path.join(common, 'worktrees');
-    const file = fs.realpathSync(path.join(wtPath, '.git'));
+    const file = path.join(fs.realpathSync(wtPath), '.git');
     for (const name of fs.readdirSync(root)) {
       const dir = path.join(root, name);
       try {
         const backlink = fs.readFileSync(path.join(dir, 'gitdir'), 'utf8').trim();
-        if (fs.realpathSync(path.resolve(dir, backlink)) === file) return dir;
+        const backlinkPath = path.resolve(dir, backlink);
+        if (path.join(fs.realpathSync(path.dirname(backlinkPath)), path.basename(backlinkPath)) === file) return dir;
       } catch { /* unrelated or broken registration */ }
     }
   } catch { /* absent registration */ }

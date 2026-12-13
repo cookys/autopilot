@@ -47,7 +47,10 @@
 #       [--pin-reason <text>]                 # 1..200 characters, one line; explain an explicit engine pin
 #       [--model <id>]                        # no built-in model. An implementer call with no --runner,
 #                                             # and no pace selection or strict-contract pin, uses runner local
-#                                             # and, when --model is omitted, model qwen. --runner grok with
+#                                             # and, when --model is omitted, the routing table's qualified
+#                                             # implementer model (scripts/lib/routing-table.json
+#                                             # roles.implementer.model) on the endpoint that lists it.
+#                                             # --runner grok with
 #                                             # no --model is still grok-4.7 at effort low; --runner codex -> gpt-6.1-terra low,
 #                                             # --runner agy -> gemini-4-hydrogen-low low (never carbon),
 #                                             # --runner opencode -> opencode-go/beam-free (no variant),
@@ -204,7 +207,8 @@
 #                                              #   § Context-window gate.
 #       [--skill-mode off|prompt|native|auto]  # skill transport mode (default: off)
 #       [--skill <name>]                       # repeatable skill name (0+)
-#       [--base develop]                       # default
+#       [--base develop]                       # default; a repo without develop falls back to its
+#                                              #   own default branch (origin/HEAD, then main, then master)
 #       [--timeout 9m]                         # wall deadline (default 9m). It kills the worker
 #                                              #   unless --idle-timeout was also passed and progress
 #                                              #   (output bytes or process-tree CPU) is still inside
@@ -361,7 +365,7 @@
 #   { "status": "committed" | "no_op" | "question_suspected" | "dirty"
 #               | "failure" | "precondition_failed" | "verify_failed" | "verify_timeout" | "capability_refused" | "secret_in_diff" | "scope_violation",
 #     "runner": "codex"|"agy"|"grok"|"cc-shim"|"local"|"pi"|"cursor"|"opencode"|"kimi"|"claude-native"|"qoderclicn", "model": "...",   # engine provenance (model = --model)
-#     "resolved_runner": "cc-shim", "endpoint": "<the endpoint whose models/aliases list --model (qwen_local when none), or the listed --endpoint>",   # only when --runner local
+#     "resolved_runner": "cc-shim", "endpoint": "<the endpoint whose models/aliases list --model (the routing-table implementer endpoint when none), or the listed --endpoint>",   # only when --runner local
 #     "gateway_token": "lane-file"|"endpoint",   # only when --runner local; which auth source won, never the secret
 #     "containment": "...", "contained": true|false,  # teardown-hygiene provenance
 #     "branch": "...", "base": "...", "commit": "...|null",
@@ -4828,6 +4832,32 @@ local_sandbox_endpoint_for_model() {
     process.exit(0);
   ' "$SELF_DIR/lib/local-sandbox-endpoints.json" "$1" 2>/dev/null || true
 }
+# routing_default_model / routing_default_endpoint — the qualified implementer seat this rail
+# defaults to (scripts/lib/routing-table.json roles.implementer.model / .endpoint), read through
+# lib/routing-table.js. The gateway knows the qualified id; a bare family name (qwen) does not.
+# Empty (never a guess) when the table is unreadable or names no model.
+routing_default_model() {
+  node -e 'try { const r = require(process.argv[1]).role("implementer"); process.stdout.write(String((r && r.model) || "")); } catch { process.stdout.write(""); }' \
+    "$SELF_DIR/lib/routing-table.js" 2>/dev/null || true
+}
+routing_default_endpoint() {
+  node -e 'try { const r = require(process.argv[1]).role("implementer"); process.stdout.write(String((r && r.endpoint) || "")); } catch { process.stdout.write(""); }' \
+    "$SELF_DIR/lib/routing-table.js" 2>/dev/null || true
+}
+# local_default_model — the id this dispatch sends to the local gateway when no --model was given:
+# the slot probe's served id, else the routing table's qualified implementer model. A slot model
+# only names an endpoint this endpoint actually serves (local-impl-slot.js probeLocalHealth), and
+# the routing table is the qualified name — so both are served ids. The family name stays a family
+# name: it feeds the CN gate and the local_fallback record, never the gateway.
+local_default_model() {
+  local served="${1:-}" table
+  [ -n "$served" ] && { printf '%s' "$served"; return 0; }
+  table="$(routing_default_model)"
+  if [ -n "$table" ]; then printf '%s' "$table"; return 0; fi
+  # Unreadable routing table: fall back to the endpoint's own default (family name) rather than
+  # die — the pre-probe below still checks the id the endpoint lists.
+  printf '%s' "${2:-}"
+}
 apply_runner_local() {
   if [ "$ENDPOINT_SUPPLIED" -eq 1 ]; then
     _local_listed_rc=0
@@ -5108,7 +5138,12 @@ if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_S
         codex)
           _shed_runner=codex; _shed_model="${MODEL:-gpt-6.1-terra}"; [ "$MODEL_IS_DEFAULT" -eq 1 ] || _shed_model="$MODEL"
           _shed_endpoint="${ENDPOINT:-codex}" ;;
-        local) _shed_runner=cc-shim; _shed_model=qwen; _shed_endpoint=qwen_local ;;
+        local)
+          _shed_runner=cc-shim
+          # The qualified routing-table implementer model and its endpoint: the gateway knows that
+          # id, a bare family name is not a model it serves.
+          _shed_model="$(routing_default_model)"; [ -n "$_shed_model" ] || _shed_model=qwen
+          _shed_endpoint="$(routing_default_endpoint)"; [ -n "$_shed_endpoint" ] || _shed_endpoint=qwen_local ;;
       esac
       _shed_reason=""
       if [ "$SHED_ROUTE_TARGET" = "minimax" ] && ! bash "$SELF_DIR/resolve-endpoint.sh" minimax >/dev/null 2>&1; then
@@ -5194,7 +5229,7 @@ if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_S
       # family name otherwise. The pre-probe and the worker both need the served id: a family
       # name that the server does not list reads as unreachable (01M99NQP8Z, glm_local).
       _slot_model="$(node -e 'try { const o=JSON.parse(process.argv[1]); process.stdout.write(typeof o.model === "string" ? o.model : ""); } catch (_) {}' "$_slot_line")"
-      MODEL="${_slot_model:-$_slot_family}"
+      MODEL="$(local_default_model "$_slot_model" "$_slot_family")"
       if [ "$EFFORT_EXPLICIT" -eq 0 ]; then CLAUDE_EFFORT_ARG="medium"; fi
       ENDPOINT_SUPPLIED=1
       IMPLICIT_LOCAL_DEFAULT=1
@@ -5305,10 +5340,31 @@ VISION_PROMPT_FILE="$PROMPT_FILE"
 if [ "$RUNNER" = "local" ]; then
   apply_runner_local
 fi
-# --runner local (explicit or the implementer default) with no --model uses the selected endpoint family. An explicit --model wins.
+# --runner local (explicit or the implementer default) with no --model sends the qualified
+# implementer model the gateway serves, not the bare family name. An explicit --model wins.
 if [ "$LOCAL_RUNNER" -eq 1 ] && [ "$MODEL_SUPPLIED" -eq 0 ]; then
-  if [ "${IMPLICIT_LOCAL_DEFAULT:-0}" = "1" ]; then MODEL="${_slot_model:-${_slot_family:-qwen}}"; else MODEL="${_slot_family:-qwen}"; fi
+  # The slot's served id when the probe named one; otherwise the routing table's qualified model
+  # and the endpoint that lists it (same row), so model and endpoint stay one seat.
+  _local_default_model="$(local_default_model "${_slot_model:-}" "")"
+  if [ -z "$_local_default_model" ]; then
+    # Unreadable routing table and no slot model: the selected endpoint's own default.
+    _local_default_model="$MODEL"
+  else
+    _local_default_ep="$(routing_default_endpoint)"
+    if [ -z "$_local_default_ep" ]; then
+      _local_default_ep="$(local_sandbox_endpoint_for_model "$_local_default_model")"
+    fi
+    if [ -n "$_local_default_ep" ] && [ "$_local_default_ep" != "$ENDPOINT" ]; then
+      # A model id the selected endpoint does not serve reads as unreachable at the gateway.
+      printf 'dispatch-hetero: NOTE — local default model %s is served by %s, not %s; using %s\n' \
+        "$_local_default_model" "$_local_default_ep" "$ENDPOINT" "$_local_default_ep" >&2
+      ENDPOINT="$_local_default_ep"
+    fi
+    unset _local_default_ep
+  fi
+  MODEL="$_local_default_model"
   MODEL_IS_DEFAULT=0
+  unset _local_default_model
 fi
 # The reviewed run's actual seat (implicit local or the cloud seat this invocation
 # kept). Review entry points read these; a config default is not the run.
@@ -6231,6 +6287,21 @@ git rev-parse --git-dir >/dev/null 2>&1 || die_precondition "not inside a git re
 # merges) must not seed the worktree or the tip-verify baseline. Fetch once (best effort); when the
 # fetch succeeds the remote is authoritative, else origin/develop is used only if local develop is
 # an ancestor of it. An explicit --base, a contract base and repos without origin keep their ref.
+# default_base_ref — the repo's own default branch when the built-in `develop` default does not
+# exist here (no local and no origin develop): origin/HEAD's target (origin/ prefix stripped),
+# then main, then master. Prints nothing when none of them resolves. Only ever called for the
+# default: an explicit --base and a contract base keep their ref untouched.
+default_base_ref() {
+  local sym="" cand=""
+  sym="$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || true)"
+  sym="${sym#origin/}"
+  [ -n "$sym" ] || sym=""
+  for cand in "$sym" main master; do
+    [ -n "$cand" ] || continue
+    git rev-parse --verify --quiet "${cand}^{commit}" >/dev/null 2>&1 && { printf '%s' "$cand"; return 0; }
+  done
+  return 0
+}
 if [ "$BASE_SUPPLIED" -eq 0 ] && [ "$BASE" = "develop" ] \
    && git remote get-url origin >/dev/null 2>&1; then
   _base_fetched=0
@@ -6241,7 +6312,20 @@ if [ "$BASE_SUPPLIED" -eq 0 ] && [ "$BASE" = "develop" ] \
     BASE="origin/develop"
   fi
 fi
-git rev-parse --verify --quiet "$BASE" >/dev/null || die_precondition "base ref not found: $BASE"
+# The built-in default names a branch this repo may not have. Fall back to the repo's own default
+# branch instead of dying on a repo whose trunk is main/master.
+if [ "$BASE_SUPPLIED" -eq 0 ] && [ "$BASE" = "develop" ] \
+   && ! git rev-parse --verify --quiet "develop^{commit}" >/dev/null 2>&1; then
+  _base_default="$(default_base_ref)"
+  [ -n "$_base_default" ] || _base_default=""
+  if [ -n "$_base_default" ]; then
+    printf 'dispatch-hetero: NOTE — no develop in this repo; using default branch %s as base\n' "$_base_default" >&2
+    BASE="$_base_default"
+  fi
+  unset _base_default
+fi
+git rev-parse --verify --quiet "$BASE" >/dev/null \
+  || die_precondition "base ref not found: $BASE — hint: pass --base <ref> that exists in this repo (git branch -a), or create develop; the repo has no origin/HEAD, main or master either"
 BASE_SHA="$(git rev-parse "$BASE")"
 
 # Mandatory whenever an active Mission/root work order exists under git-common-dir,

@@ -14,8 +14,9 @@
 //
 // M3a (01M9QNQ3X119GC7M5ZQN438VKS) adds the per-item handin derivation on top of that: the prompt
 // asks for criteria[].items[] ({n,text,reading,verdict:met|unmet|unreadable,evidence} per
-// done-when item), and the result JSON carries items[], all_met (every row met) and, on all_met
-// only, handin_text. Exported for the tests: parseItems, allMet, buildHandinText, deriveHandin.
+// done-when item), and the result JSON carries items[], all_met (a complete card — no dropped,
+// duplicate or absent row — where every row is "met" over a cited reading) and, on all_met only,
+// handin_text. Exported for the tests: parseItems, allMet, buildHandinText, deriveHandin.
 // NEGATIVE CONTROL for the test, never a mode: the allowlist is the rail's only protection, so
 // removing it must turn the "out-of-allowlist argv is not executed" case red.
 //
@@ -357,10 +358,13 @@ function decide({ state, task, repoRoot, replyText, argvFile, verdictFile }) {
 // ---- per-item handin derivation (M3a: 01M9QNQ3X119GC7M5ZQN438VKS) ------------------------------------
 //
 // The prompt asks the model for criteria[].items[], one row per done-when item. The result JSON
-// derives from those rows: `items` (the rows as given) and `all_met` (true only when there is at
-// least one row and EVERY row says "met" — absent items, an unreadable verdict, a missing array and
-// an empty array are all false; fail-closed, never "met"). On all_met only, `handin_text` renders
-// the per-item readings plus one `Used:` template line with seat and timestamp left as placeholders.
+// derives from those rows: `items` (the rows as given) and `all_met` — true ONLY when EVERY card
+// row is present exactly once, contiguous from 1, says "met" over a reading the model actually
+// cites (never "", never "unreadable"), AND parseItems dropped no raw row. Fail-closed, never
+// "met": an absent item, a gap in the numbering, a duplicate n, a malformed row, an unreadable
+// verdict, a missing array and an empty array are all false. On all_met only, `handin_text`
+// renders the per-item readings plus one `Used:` template line with seat and timestamp left as
+// placeholders.
 
 const VERDICTS = new Set(['met', 'unmet', 'unreadable']);
 
@@ -373,6 +377,8 @@ function parseItems(criteria) {
       const n = Number(it.n);
       // The rail's own record, not the model's: only the five contract fields survive, malformed
       // rows (no positive integer n, bad verdict) are dropped, and duplicate n keeps the first.
+      // Fail-closed lives in deriveHandin, which counts the raw rows (countRawItems) and refuses
+      // all_met whenever any row did not survive this filter.
       if (!Number.isInteger(n) || n < 1 || !VERDICTS.has(it.verdict)) continue;
       if (seen.has(n)) continue;
       seen.add(n);
@@ -389,8 +395,35 @@ function parseItems(criteria) {
   return rows;
 }
 
+// How many raw item rows the criteria carried in total — the denominator parseItems' output is
+// checked against. Every entry under every criteria[].items counts, including rows parseItems
+// cannot carry: a criterion without an items array contributes nothing (there are no rows to drop).
+function countRawItems(criteria) {
+  let n = 0;
+  for (const c of Array.isArray(criteria) ? criteria : []) {
+    if (Array.isArray(c && c.items)) n += c.items.length;
+  }
+  return n;
+}
+
+// all_met is true only over a COMPLETE card: n contiguous from 1 (no absent item, no renumbering),
+// every row "met", and every "met" backed by a reading the model actually cites — an empty reading
+// or the word "unreadable" is not a met (prompt contract: "an item you cannot read is
+// \"unreadable\", never \"met\"").
 function allMet(items) {
-  return Array.isArray(items) && items.length > 0 && items.every((x) => x && x.verdict === 'met');
+  return (
+    Array.isArray(items) &&
+    items.length > 0 &&
+    items.every(
+      (x, i) =>
+        x &&
+        x.n === i + 1 &&
+        x.verdict === 'met' &&
+        typeof x.reading === 'string' &&
+        x.reading.trim() !== '' &&
+        x.reading.trim() !== 'unreadable',
+    )
+  );
 }
 
 // The handin template. Seat and time stay placeholders: the rail has neither, and inventing either
@@ -404,12 +437,17 @@ function buildHandinText(items) {
 // The result-JSON derivation used by the `result` command (and exported for the tests): fold the
 // verdict's criteria[].items into the M3a fields. Returns the base shape on EVERY path so a caller
 // never reads an absent field: items [], all_met false, handin_text null unless all_met.
+// Fail-closed over an incomplete card: any raw row parseItems did not carry (non-object entry, no
+// positive integer n, unknown verdict, duplicate n) keeps all_met false — a surviving subset is
+// never certified as the whole card; a missing item shows up as a non-contiguous n run that
+// allMet refuses.
 function deriveHandin(state, status) {
   const base = { items: [], all_met: false, handin_text: null };
   if (status !== 'verdict' || !state || !state.verdict) return base;
-  const items = parseItems(state.verdict.criteria);
+  const criteria = state.verdict.criteria;
+  const items = parseItems(criteria);
   const out = { ...base, items };
-  if (allMet(items)) {
+  if (countRawItems(criteria) === items.length && allMet(items)) {
     out.all_met = true;
     out.handin_text = buildHandinText(items);
   }

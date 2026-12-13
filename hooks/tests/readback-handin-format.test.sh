@@ -9,10 +9,12 @@
 #   (2) one unmet    — all_met false, no handin_text (fail-closed, never a handin over a miss);
 #   (3) missing item — the card has 3 items, the model returned 2: the gap stays visible in items
 #                     (n runs 1,3) and all_met over what WAS returned is not a pass over the card;
+# (3b) malformed / duplicate row — all_met false, handin_text null (the fail-closed fix: a row
+#                    parseItems cannot carry is never silently skipped over a certified subset);
 #   (4) prompt       — the non-converge prompt asks for the per-item row shape.
 #
-# Negative control (N1): mutate allMet() to return true always — case (2) must go red. Shown red
-# BEFORE the pristine module is restored (red-before-green, evidence-discipline §58).
+# Negative control (N1): mutate allMet() to ignore the per-item verdict — case (2) must go red.
+# Shown red BEFORE the pristine module is restored (red-before-green, evidence-discipline §58).
 . "$(dirname "$0")/lib.sh"
 
 LIB_SRC="$REPO_ROOT/scripts/lib/readback-loop.js"
@@ -73,19 +75,49 @@ assert_eq 0 $? "one-unmet: all_met false, no handin_text, items kept"
 
 # ---- (3) missing item ---------------------------------------------------------------------------------
 # The card has 3 items; the model returned only n=1 and n=3. The gap must stay visible (n runs 1,3 —
-# the derivation never renumbers), and a no_verdict status must never fabricate a handin.
+# the derivation never renumbers), all_met must be FALSE over the incomplete card (a surviving
+# subset is not a pass), and a no_verdict status must never fabricate a handin.
 OUT3="$(run_case "$LIB_SRC" "$MISSING_ITEM" verdict)"
 node -e '
 const out = JSON.parse(process.argv[1]);
 if (out.items.length !== 2 || out.items[0].n !== 1 || out.items[1].n !== 3) { console.error("missing item must stay visible (n 1,3), got " + JSON.stringify(out.items.map((x) => x.n))); process.exit(1); }
+if (out.all_met !== false) { console.error("all_met must be false when a card item is absent"); process.exit(1); }
+if (out.handin_text !== null) { console.error("handin_text must be null when a card item is absent"); process.exit(1); }
 ' "$OUT3"
-assert_eq 0 $? "missing-item: the n gap stays visible, no silent renumbering"
+assert_eq 0 $? "missing-item: the n gap stays visible, all_met false, no handin over the gap"
 OUT3B="$(run_case "$LIB_SRC" "$MISSING_ITEM" no_verdict)"
 node -e '
 const out = JSON.parse(process.argv[1]);
 if (out.all_met !== false || out.handin_text !== null || out.items.length !== 0) { console.error("no_verdict must not fabricate a handin"); process.exit(1); }
 ' "$OUT3B"
 assert_eq 0 $? "missing-item: no_verdict fabricates nothing"
+
+# ---- (3b) malformed and duplicate rows fail closed ------------------------------------------------------
+# Two cards, both of which parseItems cannot carry whole:
+#   dup          — n=1 appears twice (met then unmet): a duplicate row is a dropped row, and
+#                  certifying the surviving subset would say all_met over a contradicted item;
+#   bad-verdict  — one item with verdict "fail" (not in the vocabulary): the row is dropped, so
+#                  the card has zero surviving rows and must not certify.
+DUP_ITEM="$TEST_TMP/dup-item.json"
+BAD_VERDICT="$TEST_TMP/bad-verdict.json"
+cat > "$DUP_ITEM" <<'EOF'
+{"verdict":{"criteria":[{"n":1,"items":[
+  {"n":1,"text":"rail ships","reading":"rc 0","verdict":"met","evidence":""},
+  {"n":1,"text":"rail ships","reading":"rc 0","verdict":"unmet","evidence":""}]}]}}
+EOF
+cat > "$BAD_VERDICT" <<'EOF'
+{"verdict":{"criteria":[{"n":1,"items":[
+  {"n":1,"text":"rail ships","reading":"rc 0","verdict":"fail","evidence":""}]}]}}
+EOF
+for F in "$DUP_ITEM" "$BAD_VERDICT"; do
+  OUTD="$(run_case "$LIB_SRC" "$F" verdict)"
+  node -e '
+const out = JSON.parse(process.argv[1]);
+if (out.all_met !== false) { console.error("all_met must be false over a dropped/malformed/duplicate row, got " + out.all_met); process.exit(1); }
+if (out.handin_text !== null) { console.error("handin_text must be null over a dropped/malformed/duplicate row"); process.exit(1); }
+' "$OUTD"
+  assert_eq 0 $? "malformed/duplicate rows: all_met false, no handin_text ($(basename "$F"))"
+done
 
 # ---- (4) the prompt asks for the per-item row ----------------------------------------------------------
 # prompt writes to --out; seed a state file first so the command never touches the real HOME.
@@ -98,16 +130,17 @@ assert_contains "$PROMPT" '"items"' "prompt asks for the items array"
 assert_contains "$PROMPT" 'met|unmet|unreadable' "prompt pins the verdict vocabulary"
 assert_contains "$PROMPT" 'evidence' "prompt asks for the evidence field"
 
-# ---- (N1) negative control: allMet() always true must turn case (2) red --------------------------------
-# Mutant: replace the body of allMet with `return true`. Built from the PRISTINE source; the mutant
-# case-2 output must contradict the fixture (all_met true over an unmet item).
+# ---- (N1) negative control: allMet() ignoring the verdict must turn case (2) red ------------------------
+# Mutant: the per-item verdict check inside allMet() replaced by `true` — an "unmet" row then reads
+# as met. Built from the PRISTINE source; the mutant case-2 output must contradict the fixture
+# (all_met true over an unmet item).
 #
 # Red-before-green, one run, two readings:
 #   - the MUTANT module is run against case (2) and must answer all_met true — that is the red
 #     case shown; if the mutant still says false the control is vacuous and this test fails;
 #   - the PRISTINE module is then run against the SAME case and must answer all_met false — the
 #     green the red is compared against, in this same run.
-sed_mutant "$LIB_SRC" "$LIB_MUT" 's/items.every((x) => x \&\& x.verdict === .met.)/true/'
+sed_mutant "$LIB_SRC" "$LIB_MUT" 's/x\.verdict === .met. \&\&/true \&\&/'
 OUT_N1="$(run_case "$LIB_MUT" "$ONE_UNMET" verdict)"
 if node -e '
 const out = JSON.parse(process.argv[1]);

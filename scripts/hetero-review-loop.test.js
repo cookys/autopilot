@@ -514,3 +514,62 @@ test('(i) Major without failure_scenario is a note (no fix round); Major with on
     assert.equal(withScenario.collected[0].demoted_to_note, undefined, 'an attached finding is not marked demoted');
   });
 });
+
+// The severity default is resolved BEFORE the admission demotion: a structured finding with no
+// failure_scenario and an omitted or non-canonical severity defaults to the conservative Major and
+// must still be demoted to a note. Negative control: with the default resolved after demotion (the
+// pre-fix order) demoteNoScenario sees the non-canonical severity, isBlockingSeverity is false, the
+// finding stays undemoted, and the later fallback records severity 'Major' WITHOUT demoted_to_note —
+// the verdict assertions below flip to FIX-THEN-SHIP (red).
+test('(j) Major-default without failure_scenario (omitted or non-canonical severity) is a note, not an unattached blocker', () => {
+  withTempRepo((ctx) => {
+    const runCase = (name, findings) => {
+      const dispatchStub = writeFindingsDispatchStub(ctx.dir, name, findings);
+      const res = runCollect({
+        ...ctx,
+        dispatchStub,
+        phase: `p-${name}`,
+        extraArgs: ['--seats', 'gpt-m1/low@codex', '--ledger', ctx.ledgerDir],
+      });
+      assert.equal(res.status, 0, `expected collect exit 0, got ${res.status}: ${res.stderr}`);
+      const collected = JSON.parse(fs.readFileSync(path.join(ctx.ledgerDir, `review-p-${name}`, 'g1', 'findings.json'), 'utf8')).findings;
+      const dispositionsPath = path.join(ctx.dir, `dispositions-${name}.json`);
+      fs.writeFileSync(dispositionsPath, JSON.stringify({
+        schema_version: 1,
+        phase: `p-${name}`,
+        generation: 1,
+        findings: collected.map((f) => ({ id: f.id, disposition: 'verified', rationale: 'verified in sandbox test' })),
+      }));
+      const fin = runFinalize({ dir: ctx.dir, ledgerDir: ctx.ledgerDir, phase: `p-${name}`, dispositionsPath });
+      assert.equal(fin.status, 0, `expected finalize exit 0, got ${fin.status}: ${fin.stderr}`);
+      const receipt = JSON.parse(fs.readFileSync(path.join(ctx.ledgerDir, `receipt-p-${name}.json`), 'utf8'));
+      return { collected, receipt };
+    };
+
+    // Severity omitted (undefined in the seat JSON): the fallback default Major is blocking, so the
+    // no-scenario rule must demote it at admission.
+    const omitted = runCase('j-omitted', [
+      { class: 'logic-drift', class_sites: ['a.js:1'], text: 'Claim with no severity and no failure scenario' },
+    ]);
+    // The behavioural contract first (negative control: with the pre-fix order the verdict below
+    // flips to FIX-THEN-SHIP and these assertions are the red ones).
+    assert.equal(omitted.receipt.verdict, 'SHIP-AS-IS', `a default-severity Major without failure_scenario must not trigger a fix round, got ${omitted.receipt.verdict}`);
+    assert.equal(fs.existsSync(path.join(ctx.ledgerDir, 'review-p-j-omitted', 'g1', 'hands-brief.md')), false, 'no hands-brief on a converged verdict');
+    assert.equal(omitted.collected.length, 1);
+    assert.equal(omitted.collected[0].severity, 'Minor', `the demoted default-major must be recorded as Minor, got ${omitted.collected[0].severity}`);
+    assert.equal(omitted.collected[0].demoted_to_note, true, 'the demoted default-major must carry demoted_to_note');
+    assert.equal(omitted.collected[0].demotion_reason, 'no_reachable_scenario', 'the demoted default-major must carry the no_reachable_scenario reason');
+
+    // Non-canonical severity ('major', wrong case): same gate — it defaults to Major, so a finding
+    // without a failure_scenario is demoted, never filed as an unattached Major.
+    const nonCanonical = runCase('j-noncanonical', [
+      { class: 'logic-drift', class_sites: ['a.js:1'], severity: 'major', text: 'Claim with a misspelled severity and no failure scenario' },
+    ]);
+    assert.equal(nonCanonical.receipt.verdict, 'SHIP-AS-IS', `a non-canonical-severity Major without failure_scenario must not trigger a fix round, got ${nonCanonical.receipt.verdict}`);
+    assert.equal(fs.existsSync(path.join(ctx.ledgerDir, 'review-p-j-noncanonical', 'g1', 'hands-brief.md')), false, 'no hands-brief on a converged verdict');
+    assert.equal(nonCanonical.collected.length, 1);
+    assert.equal(nonCanonical.collected[0].severity, 'Minor', `the demoted non-canonical-severity finding must be recorded as Minor, got ${nonCanonical.collected[0].severity}`);
+    assert.equal(nonCanonical.collected[0].demoted_to_note, true, 'the demoted non-canonical-severity finding must carry demoted_to_note');
+    assert.equal(nonCanonical.collected[0].demotion_reason, 'no_reachable_scenario', 'the demoted non-canonical-severity finding must carry the no_reachable_scenario reason');
+  });
+});

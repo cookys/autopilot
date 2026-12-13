@@ -245,7 +245,11 @@ test('(2) R2: no live run/child/watch is R2; an alive run manifest is R5; unread
   // An open child ticket keeps its parent out of R2.
   const s2 = setup({ children: [{ task_id: '01M9QPJX0BMPDV05C4341NRAB1', state: 'running', parent_task_id: T_R2, title: '子單' }] });
   const d2 = doc(runScript(['--seat', SEAT, '--json'], s2.baseEnv));
-  assert.strictEqual(byId(d2, T_R2).rule, 'R5');
+  const row2 = byId(d2, T_R2);
+  assert.strictEqual(row2.rule, 'R5');
+  // The detail must say the child leg fired — a parse failure (判不出) also yields R5, so
+  // asserting the rule alone would mask a broken child read.
+  assert.ok(/有未結子單/.test(row2.detail || ''), `child leg must be named, not 判不出: ${row2.detail}`);
 
   // --all unreadable (fixture is not JSON) with no run hit: 判不出, not R2.
   const s3 = setup();
@@ -295,10 +299,14 @@ exit 0
   assert.strictEqual(byId(dn, T_R3).rule, 'R5');
 
   // merge commit not an ancestor of --live-ref HEAD~2 (HEAD~1 is the merge commit itself, an
-  // ancestor of itself): R5.
+  // ancestor of itself): R5. The detail must name the non-ancestor branch, not the generic
+  // residual: if findMerge missed the merge, the row would read 無規則命中 and this assertion
+  // would go red.
   const s3 = setup();
   const d3 = doc(runScript(['--seat', SEAT, '--repo', s3.repo.work, '--live-ref', 'HEAD~2', '--json'], s3.baseEnv));
-  assert.strictEqual(byId(d3, T_R3).rule, 'R5');
+  const row3 = byId(d3, T_R3);
+  assert.strictEqual(row3.rule, 'R5');
+  assert.ok(/不是 HEAD~2 的祖先/.test(row3.detail || ''), `detail must name the non-ancestor live ref: ${row3.detail}`);
 });
 
 test('(4) R4: near-duplicate titles are merge candidates and never acted on', () => {
@@ -413,33 +421,62 @@ test('(9) R2: a dead-pid manifest with no systemd scope (probe n/a) reads dead, 
 // (10) r2-child-tickets-array-slice: `fleet tasks --all --json` may return a BARE JSON array
 // (with or without warning noise). fleetRead.sliceJson only slices '{...}', so before the fix
 // every such payload read as "判不出" (kids === null -> R5) and the Array.isArray(doc) branch
-// was unreachable: R2 was blocked for every orphaned running ticket.
+// was unreachable: R2 was blocked for every orphaned running ticket. A decorated single-element
+// array is the trap: sliceJson "succeeds" by unwrapping the one element (no .tasks), so the rule
+// stays R5 while the detail says 判不出 — only a detail assertion turns that red.
 test('(10) R2: a bare JSON array from fleet tasks --all is parsed (empty, with children, decorated)', () => {
   // Empty bare array: no children, so the running ticket reaches R2.
   const s1 = setup({ allRaw: '[]' });
   const d1 = doc(runScript(['--seat', SEAT, '--json'], s1.baseEnv));
-  assert.strictEqual(byId(d1, T_R2).rule, 'R2',
-    `bare [] must parse as no children (R2), got: ${JSON.stringify(byId(d1, T_R2))}`);
+  const row1 = byId(d1, T_R2);
+  assert.strictEqual(row1.rule, 'R2',
+    `bare [] must parse as no children (R2), got: ${JSON.stringify(row1)}`);
 
-  // Bare array WITH an open child of T_R2: the child leg must fire (R5), proving the array was
-  // parsed rather than misread as unreadable.
+  // Warning-decorated EMPTY array: the noise must not defeat the parse — R2, not 判不出 R5.
+  const s1b = setup({ allRaw: 'warning: noise\n[]\n' });
+  const d1b = doc(runScript(['--seat', SEAT, '--json'], s1b.baseEnv));
+  const row1b = byId(d1b, T_R2);
+  assert.strictEqual(row1b.rule, 'R2',
+    `decorated [] must parse as no children (R2), got: ${JSON.stringify(row1b)}`);
+
+  // Bare array WITH an open child of T_R2: the child leg must fire (R5 有未結子單), proving the
+  // array was parsed rather than misread as unreadable.
   const child = { task_id: '01M9QPJX0BMPDV05C4341NRAB2', state: 'running', parent_task_id: T_R2, title: '子單' };
   const s2 = setup({ allRaw: JSON.stringify([child]) });
   const d2 = doc(runScript(['--seat', SEAT, '--json'], s2.baseEnv));
-  assert.strictEqual(byId(d2, T_R2).rule, 'R5',
-    `bare array child must keep the parent out of R2, got: ${JSON.stringify(byId(d2, T_R2))}`);
+  const row2 = byId(d2, T_R2);
+  assert.strictEqual(row2.rule, 'R5',
+    `bare array child must keep the parent out of R2, got: ${JSON.stringify(row2)}`);
+  assert.ok(/有未結子單/.test(row2.detail || ''), `bare-array child leg must be named, not 判不出: ${row2.detail}`);
 
   // Warning-decorated bare array: the noise must not defeat the parse.
   const s3 = setup({ allRaw: `warning: noise\n${JSON.stringify([child])}\n` });
   const d3 = doc(runScript(['--seat', SEAT, '--json'], s3.baseEnv));
-  assert.strictEqual(byId(d3, T_R2).rule, 'R5',
-    `decorated bare array child must be parsed, got: ${JSON.stringify(byId(d3, T_R2))}`);
+  const row3 = byId(d3, T_R2);
+  assert.strictEqual(row3.rule, 'R5',
+    `decorated bare array child must be parsed, got: ${JSON.stringify(row3)}`);
+  assert.ok(/有未結子單/.test(row3.detail || ''), `decorated-array child leg must be named, not 判不出: ${row3.detail}`);
+
+  // Warning-decorated MULTI-element bare array: sliceJson would slice `{`..`}` only, which never
+  // matches an array payload — the row must still classify on the parsed children.
+  const other = { task_id: '01M9QPJX0BMPDV05C4341NRAB3', state: 'done', parent_task_id: '01M9QPJX0BMPDV05C4341NRA99' };
+  const s4 = setup({ allRaw: `warning: noise\n${JSON.stringify([child, other])}\n` });
+  const d4 = doc(runScript(['--seat', SEAT, '--json'], s4.baseEnv));
+  const row4 = byId(d4, T_R2);
+  assert.strictEqual(row4.rule, 'R5',
+    `decorated multi-element array child must be parsed, got: ${JSON.stringify(row4)}`);
+  assert.ok(/有未結子單/.test(row4.detail || ''), `multi-element child leg must be named, not 判不出: ${row4.detail}`);
 });
 
 // (11) r3-find-merge-head-only: findMerge ran `git log --merges` with no ref, walking local HEAD
 // only. A merge commit reachable from --live-ref (origin/develop ahead of or diverged from the
 // checked-out branch) but not from HEAD was missed, so the merged-and-live ticket fell through
 // to R4/R5 instead of R3.
+// (11b) r3-find-merge-skips-non-ancestor: with a --live-ref that RESOLVES, findMerge queried only
+// `git log <liveRef> --merges` and never fell back to --all, so a merge on another branch that is
+// not yet an ancestor of --live-ref returned null — the !isAncestor residual branch was dead code
+// for valid refs, its detail was dropped, and a merged-but-not-live ticket with a near-duplicate
+// title fell through to R4.
 test('(11) R3: a merge reachable only from --live-ref (not from HEAD) is found and classified R3', () => {
   const s = setup({ tasks: [
     { task_id: T_R3_SIDE, state: 'result_reported', title: 'R3 只在 live ref 上的合併' },
@@ -474,6 +511,38 @@ test('(11) R3: a merge reachable only from --live-ref (not from HEAD) is found a
   const rowAll = byId(dAll, T_R3_SIDE);
   assert.strictEqual(rowAll.rule, 'R5', `--all fallback must still find the merge, got ${rowAll.rule}: ${rowAll.detail}`);
   assert.ok((rowAll.detail || '').includes('已合併'), `detail should say merged, got: ${rowAll.detail}`);
+});
+
+// (11b) r3-find-merge-skips-non-ancestor: a ticket merged on a branch that is NOT an ancestor of
+// a valid --live-ref, with a near-duplicate title of another open ticket. Before the fix, the
+// live-ref-only walk missed the merge, findMerge returned null, and R4 swallowed the row; the
+// 已合併但合并提交不是 <liveRef> 的祖先 detail was unreachable. After the fix the --all fallback
+// finds the merge and the residual branch names it.
+test('(11b) R3: a merged ticket not yet an ancestor of a valid --live-ref stays R5 (non-ancestor detail), never R4', () => {
+  const T_DUP_A = '01M9QPJX0BMPDV05C4341NRA21';
+  const T_DUP_B = '01M9QPJX0BMPDV05C4341NRA22';
+  const s = setup({ tasks: [
+    { task_id: T_DUP_A, state: 'result_reported', title: 'refactor parser error handling path' },
+    { task_id: T_DUP_B, state: 'result_reported', title: 'refactor parser error handling' }, // Jaccard >= 0.6 with A
+  ] });
+  const { repo, env, baseEnv } = s;
+  const w = repo.work;
+  // Merge T_DUP_A on develop, but park a valid live-ref on the commit BEFORE the merge: the
+  // merge exists (findable via --all) yet is not an ancestor of --live-ref.
+  git(['checkout', '-q', '-b', 'feat/dup'], w, env);
+  fs.writeFileSync(path.join(w, 'dup.txt'), 'dup\n');
+  git(['add', 'dup.txt'], w, env);
+  git(['commit', '-qm', `dup feature\n\nFleet-Task: ${T_DUP_A}\n`], w, env);
+  git(['checkout', '-q', '-b', 'live-old', 'HEAD~1'], w, env); // valid ref, predates the merge
+  git(['checkout', '-q', 'develop'], w, env);
+  git(['merge', '--no-ff', '-m', `Merge feat/dup\n\nFleet-Task: ${T_DUP_A}\n`, 'feat/dup'], w, env);
+
+  const d = doc(runScript(['--seat', SEAT, '--repo', w, '--live-ref', 'live-old', '--json'], baseEnv));
+  const row = byId(d, T_DUP_A);
+  assert.strictEqual(row.rule, 'R5',
+    `merged-but-not-ancestor must stay R5 residual, not fall through to R4: ${JSON.stringify(row)}`);
+  assert.ok(/已合併/.test(row.detail || '') && /不是 live-old 的祖先/.test(row.detail || ''),
+    `detail must name the non-ancestor live ref: ${row.detail}`);
 });
 
 // (12) r3-readback-not-met-undefined: a readback rail that exits 0 with a not_all_met verdict is

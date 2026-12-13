@@ -205,15 +205,31 @@ function runVerdict(row) {
 
 // Parse a fleet --json payload that may be a bare JSON array (`[]`, `[{...}]`), a
 // warning-decorated array, or an object (`{tasks:[...]}` / envelope): fleetRead.sliceJson only
-// slices `{...}`, so a payload that starts as an array/object is parsed directly first and the
-// slicer is the fallback for warning-decorated output.
+// slices `{...}`, so a payload that starts as an array/object is parsed directly first; a
+// warning-decorated bare ARRAY is sliced as the outermost `[`..`]` span before the slicer
+// fallback, and the slicer is the last resort for everything else.
 function parseTasksDoc(stdout) {
   const trimmed = String(stdout == null ? '' : stdout).trim();
   if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
     try {
       const direct = JSON.parse(trimmed);
       if (direct && typeof direct === 'object') return direct;
-    } catch { /* fall through to the slicer */ }
+    } catch { /* fall through to the array slice, then the slicer */ }
+  }
+  // Warning-decorated bare array: `warning: ...\n[...]\n`. fleetRead.sliceJson slices only
+  // `{...}` — it would return null (no `{`) or the first element unwrapped (no `.tasks`), which
+  // childTickets reads as 判不出. Slice the outermost `[`..`]` span when `[` precedes `{` (or no
+  // `{` exists) and try that first.
+  const lb = trimmed.indexOf('[');
+  const brace = trimmed.indexOf('{');
+  if (lb >= 0 && (brace < 0 || lb < brace)) {
+    const rb = trimmed.lastIndexOf(']');
+    if (rb > lb) {
+      try {
+        const sliced = JSON.parse(trimmed.slice(lb, rb + 1));
+        if (Array.isArray(sliced)) return sliced;
+      } catch { /* fall through to the slicer */ }
+    }
   }
   return fleetRead.sliceJson(stdout);
 }
@@ -252,30 +268,43 @@ function watchBinding(_env, _taskId) {
 // The merge commit(s) carrying `Fleet-Task: <id>` in any --repo (first repo wins), via the exact
 // trailer line rule (a --grep hit alone is not evidence; see check-fleet-task-merged.js). Only
 // merge commits count: a plain feature commit that carries the trailer but was never merged must
-// not read as R3 evidence. The walk starts at --live-ref when given (a merge reachable only from
-// the live ref — origin/develop ahead of or diverged from local HEAD — must still be found);
-// without a usable live-ref it falls back to --all, so a merged-but-not-live commit still lands
-// in R5 instead of being missed. `git log <ref>` needs the ref to resolve locally (no fetch here).
+// not read as R3 evidence. The walk starts at --live-ref when it resolves to a commit (a merge
+// reachable only from the live ref — origin/develop ahead of or diverged from local HEAD — must
+// still be found); when that walk finds nothing, it falls back to --all, so a merge that is not
+// yet an ancestor of --live-ref is still discovered and lands in the non-ancestor residual branch
+// instead of being missed; without a usable live-ref the walk is --all from the start, so a
+// merged-but-not-live commit still lands in R5. `git log <ref>` needs the ref to resolve locally
+// (no fetch here).
 function findMerge(repo, taskId, liveRef) {
-  let refs;
+  let refs = ['--all'];
   if (liveRef) {
     const probe = spawnSync('git', ['-C', repo, 'rev-parse', '--verify', '--quiet', `${liveRef}^{commit}`],
       { encoding: 'utf8', timeout: GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
-    refs = !probe.error && probe.status === 0 ? [liveRef] : ['--all'];
-  } else {
-    refs = ['--all'];
+    if (!probe.error && probe.status === 0) refs = [liveRef];
   }
-  const result = spawnSync(
-    'git', ['-C', repo, 'log', ...refs, '--merges', '--format=%H%x00%B%x00', '--grep', `Fleet-Task: ${taskId}`, '-n', '50'],
-    { encoding: 'utf8', timeout: GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] },
-  );
-  if (result.error || result.status !== 0) return null;
-  const chunks = String(result.stdout).split('\0');
-  for (let i = 0; i + 1 < chunks.length; i += 2) {
-    const sha = chunks[i].trim();
-    const body = chunks[i + 1] || '';
-    if (!sha) continue;
-    if (body.split('\n').some((l) => l.trim() === `Fleet-Task: ${taskId}`)) return { sha, repo };
+  const grep = (walk) => {
+    const result = spawnSync(
+      'git', ['-C', repo, 'log', ...walk, '--merges', '--format=%H%x00%B%x00', '--grep', `Fleet-Task: ${taskId}`, '-n', '50'],
+      { encoding: 'utf8', timeout: GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    if (result.error || result.status !== 0) return null;
+    const chunks = String(result.stdout).split('\0');
+    for (let i = 0; i + 1 < chunks.length; i += 2) {
+      const sha = chunks[i].trim();
+      const body = chunks[i + 1] || '';
+      if (!sha) continue;
+      if (body.split('\n').some((l) => l.trim() === `Fleet-Task: ${taskId}`)) return { sha, repo };
+    }
+    return undefined; // walk ran clean, no match
+  };
+  const first = grep(refs);
+  if (first) return first;
+  // The live-ref walk ran clean but found nothing (or failed): the merge may live on another
+  // branch that is not yet an ancestor of --live-ref. Fall back to --all so it is still found
+  // (-> the non-ancestor R5 detail, never a silent R4 / 無規則命中).
+  if (refs[0] !== '--all') {
+    const second = grep(['--all']);
+    if (second) return second;
   }
   return null;
 }

@@ -705,3 +705,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-13 | [conv-ARB](../plans/2026-12-13-conv-ARB.md) | active | — | [plan](../plans/2026-12-13-conv-ARB.md) |
 | 2026-12-13 | [conv-ROF](../plans/2026-12-13-conv-ROF.md) | active | — | [plan](../plans/2026-12-13-conv-ROF.md) |
 | 2026-12-13 | [conv-RRNF](../plans/2026-12-13-conv-RRNF.md) | active | — | [plan](../plans/2026-12-13-conv-RRNF.md) |
+| 2026-12-13 | [conv-RRBG2](../plans/2026-12-13-conv-RRBG2.md) | active | — | [plan](../plans/2026-12-13-conv-RRBG2.md) |

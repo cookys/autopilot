@@ -1357,8 +1357,12 @@ OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; env AUTOPILOT_ENDPOINT_QWE
   "$SCRIPT" --runner local --prompt-file "$PROMPT" --bin "$STUB_RL_ARGV" --context-window off 2>&1)"
 EXIT=$?
 if [ "$EXIT" -eq 0 ]; then
-  # bwrap available: the child ran and echoed the model it received.
-  RL_LOG="$(python3 -c "import json,sys; print(json.loads(sys.stdin.read()).get('raw_log', ''))" <<<"$OUT")"
+  # bwrap available: the child ran and echoed the model it received. OUT merges stderr into
+  # stdout (the `2>&1` above), and this case is not silent — the default-model stderr line and
+  # any dispatch warning precede the result JSON. json.loads over the whole stream then dies and
+  # RL_LOG comes back empty even though the run succeeded, so pull the raw_log path out of the
+  # result line directly (the same extraction the agy effort helper above uses).
+  RL_LOG="$(printf '%s\n' "$OUT" | grep -o '"raw_log": *"[^"]*"' | tail -1 | sed 's/.*"raw_log": *"//; s/"$//')"
   assert_contains "$(cat "$RL_LOG" 2>/dev/null)" "MODEL:$LOCAL_MODEL" "author local without --model reaches the runner with the routing-table model"
 else
   printf 'author local default-model diagnostic: rc=%s\n%s\n' "$EXIT" "$OUT" >&2

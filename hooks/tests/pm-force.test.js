@@ -211,7 +211,9 @@ test('pm-intake-b: a force from an earlier turn does not disarm a later turn', (
     const tp = staleForceTranscript(home);
     // Baseline: with no force anywhere in the tail, the same reply blocks (the hook is armed).
     const plain = path.join(home, 'plain.jsonl');
-    fs.copyFileSync(tp, plain);
+    // Negative control: reverting pm-intake-b's userIdx boundary fix fails only the stale-force
+    // assertion below; this force-free baseline still blocks.
+    fs.writeFileSync(plain, fs.readFileSync(tp, 'utf8').replace(' --pm-force \\"old reason\\"', ''));
     const base = runIntakeB({ transcriptPath: plain, seat: PM, home });
     assert.equal(JSON.parse(base.stdout).decision, 'block', `baseline must block, got ${base.stdout}`);
     // With the stale earlier-turn force present, the current turn must STILL block: no bypass.

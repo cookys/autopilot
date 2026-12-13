@@ -37,6 +37,8 @@ make_locks() {
   node -e 'for(let i=0;i<Number(process.argv[1]);i++) console.log(JSON.stringify({name:"digest:"+String(i).padStart(26,"0"),state:"ACTIVE",holder:"other-courier"}));' "$1" > "$FAKE_DIR/locks"
   : > "$FAKE_CALLS"
 }
+mkdir -p "$AUTOPILOT_STATE_DIR"
+printf "alpha\t%s\nbeta\t%s\n" "$REPO_ROOT" "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
 make_locks 8
 out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --json)"
 assert_contains "$out" '"running":8' 'case1: eight digest locks counted'
@@ -88,4 +90,35 @@ bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --json >/dev/null
 out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --json)"
 assert_not_contains "$out" 'already running' 'case7: detached refill child does not retain sweep lock'
 while read -r pid; do kill "$pid" 2>/dev/null || true; done < "$FAKE_DIR/sleepers"
+cat > "$FAKE_DIR/refill" <<'REFILL'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_CALLS"
+echo 'refill: none'
+REFILL
+# Each mapped seat uses its own repository; absent and invalid mappings fail closed.
+make_locks 0
+printf 'alpha\t%s\n' "$TEST_TMP" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
+out="$(bash "$SCRIPT" --seat alpha --json)"
+assert_contains "$out" '"reason":"repo_not_git"' 'invalid mapped repository is rejected'
+assert_eq "$(wc -l < "$FAKE_CALLS" | tr -d ' ')" '0' 'invalid repository never dispatches'
+out="$(bash "$SCRIPT" --seat beta --json)"
+assert_contains "$out" '"reason":"no_repo_mapping"' 'unmapped seat is rejected'
+make_locks 0
+printf 'alpha\t%s\n' "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
+bash "$SCRIPT" --seat alpha --json >/dev/null
+assert_contains "$(cat "$FAKE_CALLS")" "--repo-root $REPO_ROOT" 'mapped repository is passed to refill'
+cat > "$FAKE_DIR/refill" <<'REFILL'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_CALLS"
+case "$*" in *--exclude*01AAAAAAAAAAAAAAAAAAAAAAAA*) echo 'refill: none';; *) echo 'refill: dispatched task=01AAAAAAAAAAAAAAAAAAAAAAAA';; esac
+REFILL
+make_locks 0
+out="$(bash "$SCRIPT" --seat alpha --json)"
+assert_contains "$out" '"started":1' 'same ticket dispatched only once in one sweep'
+# A missing seat map must fail closed before invoking refill.
+rm -f "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
+make_locks 0
+out="$(bash "$SCRIPT" --seat alpha --json)"
+assert_contains "$out" '"reason":"no_seat_map"' 'missing seat map is reported'
+assert_eq "$(wc -l < "$FAKE_CALLS" | tr -d ' ')" '0' 'missing seat map never dispatches'
 finalize_test

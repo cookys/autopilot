@@ -100,9 +100,11 @@ EOF
   exit 2
 }
 
+EXCLUDE=""
 SEAT="" ; REPO_ROOT="$(cd "$SELF_DIR/.." && pwd)" ; DRY_RUN=0
 while [ $# -gt 0 ]; do
   case "$1" in
+    --exclude)   [ $# -ge 2 ] || usage; EXCLUDE="$2"; shift 2 ;;
     --seat)      [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; SEAT="$2"; shift 2 ;;
     --repo-root) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REPO_ROOT="$2"; shift 2 ;;
     --slots)     [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; SLOTS="$2"; shift 2 ;;
@@ -160,11 +162,12 @@ candidates="$(printf '%s' "$queue_json" | node -e '
     try { rows = JSON.parse(s); } catch { process.exit(1); }
     if (!Array.isArray(rows)) process.exit(1);
     const PRIO = { P0: 0, P1: 1, P2: 2, P3: 3, P4: 4 };
+    const excluded = new Set(process.argv[1].split(","));
     const out = [];
     for (const r of rows) {
       if (!r || typeof r !== "object") continue;
       const id = typeof r.task_id === "string" ? r.task_id : (typeof r.id === "string" ? r.id : "");
-      if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) continue;
+      if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id) || excluded.has(id)) continue;
       const state = String(r.state || "");
       if (state !== "open" && state !== "task_accepted" && state !== "accepted") continue;
       const waiting = r.waiting_on;
@@ -175,7 +178,7 @@ candidates="$(printf '%s' "$queue_json" | node -e '
     }
     out.sort((a, b) => (a.prio - b.prio) || (a.created - b.created) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     for (const c of out) process.stdout.write(c.id + "\t" + c.title + "\n");
-  });')" || { echo "dispatch-refill: queue rows unparseable; nothing dispatched" >&2; exit 3; }
+  });' "$EXCLUDE")" || { echo "dispatch-refill: queue rows unparseable; nothing dispatched" >&2; exit 3; }
 
 # One merged-check for one candidate: rc 0 = clear (startable), anything else = skip. A checker
 # failure (rc 1: git failed / target ref missing) skips the candidate — fail closed, never

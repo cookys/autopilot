@@ -250,8 +250,9 @@ function implReviewAccepted(ir) {
   if (version !== 1 && version !== 2) throw new Block('pm_adjudication_policy_version', `policy_version must be 1 or 2, got ${JSON.stringify(version)}`);
   const kind = ir.review_kind === 'plan' ? 'plan' : 'code';
   const cap = generationCapFor(version, kind);
-  let atCap = Number.isInteger(ir.generation) && ir.generation_cap === cap && ir.generation === cap;
-  if (version === 2 && Number.isInteger(ir.generation) && ir.generation > cap) throw new Block('pm_adjudication_generation_not_at_cap', `generation ${ir.generation} is past the cap ${cap}`);
+  // A loop that ran past the cap (rounds before M1b lowered the code cap to 2) is adjudicated with its
+  // real generation: at or past the cap stands, below it does not (PM ruling 01M9R13PXH).
+  let atCap = Number.isInteger(ir.generation) && ir.generation_cap === cap && ir.generation >= cap;
   // A version-2 receipt that carries a convergence block always has it re-derived, at the cap or not.
   let derived = null;
   if (version === 2 && ir.convergence) {

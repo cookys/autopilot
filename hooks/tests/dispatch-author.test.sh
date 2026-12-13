@@ -1189,6 +1189,7 @@ assert_contains "$OUT" '"status": "authored"' "author fail-soft keeps authored J
 # The local endpoint name comes from the table so this case follows the table when it moves.
 LOCAL_EP="$(node -e 'const r=require(process.argv[1]).role("implementer")||{};process.stdout.write(String(r.endpoint||""))' "$REPO_ROOT/scripts/lib/routing-table.js")"
 LOCAL_EP_VAR="AUTOPILOT_ENDPOINT_${LOCAL_EP^^}_URL"
+LOCAL_MODEL="$(node -e 'const r=require(process.argv[1]).role("implementer")||{};process.stdout.write(String(r.model||""))' "$REPO_ROOT/scripts/lib/routing-table.js")"
 [ -n "$LOCAL_EP" ] || { echo "FAIL: routing-table roles.implementer.endpoint is empty" >&2; exit 1; }
 STUB_LOCAL_AUTHOR="$TEST_TMP/runner-local-author"
 cat > "$STUB_LOCAL_AUTHOR" <<'EOF'
@@ -1224,7 +1225,7 @@ chmod +x "$STUB_LOCAL_AUTHOR"
 OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; env AUTOPILOT_TEST_CN_GATE_OFF=1 \
   "$LOCAL_EP_VAR=http://127.0.0.1:9" \
   "AUTOPILOT_ENDPOINT_${LOCAL_EP^^}_TOKEN=fake-test-token" \
-  DISPATCH_QUIET=1 "$SCRIPT" --runner local --model mini --prompt-file "$PROMPT" --bin "$STUB_LOCAL_AUTHOR" --context-window off 2>&1)"
+  DISPATCH_QUIET=1 "$SCRIPT" --runner local --model "$LOCAL_MODEL" --prompt-file "$PROMPT" --bin "$STUB_LOCAL_AUTHOR" --context-window off 2>&1)"
 EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'dispatch-author diagnostic (local): %s\n' "$OUT" >&2
 assert_eq "0" "$EXIT" "author --runner local exits 0"
@@ -1240,7 +1241,7 @@ assert_contains "$(cat "$AU_LOCAL_LOG")" "ARGV:-p " "author local argv is the cc
 OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; env AUTOPILOT_TEST_CN_GATE_OFF=1 \
   "$LOCAL_EP_VAR=http://127.0.0.1:9" \
   "AUTOPILOT_ENDPOINT_${LOCAL_EP^^}_TOKEN=fake-test-token" \
-  DISPATCH_QUIET=1 "$SCRIPT" --runner local --endpoint other --model mini --prompt-file "$PROMPT" --bin "$STUB_LOCAL_AUTHOR" --context-window off 2>&1)"
+  DISPATCH_QUIET=1 "$SCRIPT" --runner local --endpoint other --model "$LOCAL_MODEL" --prompt-file "$PROMPT" --bin "$STUB_LOCAL_AUTHOR" --context-window off 2>&1)"
 EXIT=$?
 assert_eq "2" "$EXIT" "author --runner local --endpoint other exits 2"
 assert_contains "$OUT" "precondition_failed" "author local endpoint conflict is a precondition failure"

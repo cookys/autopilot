@@ -70,6 +70,17 @@ case "$MODE" in
     printf 'dispatch-hetero: done {not json}\n'
     printf '{\n  "status": "committed",\n  "tip_verify": { "status": "pass", "commit": "%s" },\n  "commit": "%s"\n}\n' "$SHA" "$SHA"
     exit 0 ;;
+  committed_usage)
+    # Same commit, but the result JSON carries a usage object: the state file must
+    # copy it verbatim into tokens.local.
+    cd "$TICKET_RUN_REPO" || exit 1
+    git checkout -q "$TICKET_RUN_BRANCH" 2>/dev/null
+    printf 'impl\n' > impl.txt
+    git add impl.txt
+    git commit -qm "impl: $TICKET_RUN_FLEET"
+    SHA="$(git rev-parse HEAD)"
+    printf '{"status":"committed","tip_verify":{"status":"pass","commit":"%s"},"commit":"%s","usage":{"input_tokens":5,"output_tokens":2}}\n' "$SHA" "$SHA"
+    exit 0 ;;
   dirty)
     printf '{"status":"dirty","tip_verify":{"status":"pass"},"commit":null}\n'
     exit 1 ;;
@@ -110,6 +121,11 @@ MODE="$(cat "$TICKET_RUN_FAKE_MODE_DIR/review" 2>/dev/null || echo ship)"
 case "$MODE" in
   ship)
     printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"SHIP-AS-IS"}\n'
+    exit 0 ;;
+  ship_usage)
+    # Same SHIP-AS-IS verdict, but the result JSON carries a usage object: the state
+    # file must copy it verbatim into tokens.review.
+    printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"SHIP-AS-IS","usage":{"input_tokens":7}}\n'
     exit 0 ;;
   fix)
     printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"FIX-THEN-SHIP"}\n'
@@ -220,6 +236,33 @@ detail_field() { # <state-json> <field> — JSON null renders as "null", an abse
     process.stdout.write(v === null ? "null" : (typeof v === "string" ? v : JSON.stringify(v)));
   ' "$1" "$2"
 }
+tfield() { # <state-json> <field: main|local|review> — tokens.<field>; a JSON null renders as "null",
+  # an absent tokens object or field as "<missing>" (the two must never be confused).
+  node -e '
+    const j = JSON.parse(process.argv[1]);
+    const t = (j && typeof j.tokens === "object" && j.tokens) ? j.tokens : null;
+    if (!t || !(process.argv[2] in t)) { process.stdout.write("<missing>"); process.exit(0); }
+    const v = t[process.argv[2]];
+    process.stdout.write(v === null ? "null" : (typeof v === "string" ? v : JSON.stringify(v)));
+  ' "$1" "$2"
+}
+# tfkey <key> — reads a tokens.<field> JSON OBJECT from stdin, prints one of its keys as a
+# string ("null"/"<missing>" pass through, so a usage-object assertion can never pass by
+# accident on a scalar). Piped input: node -e reads program text from argv, not stdin.
+tfkey() { # <key: input_tokens|output_tokens>
+  node -e '
+    let s = ""; process.stdin.on("data", (d) => s += d);
+    process.stdin.on("end", () => {
+      const t = s.trim();
+      if (t === "null") { process.stdout.write("null"); return; }
+      if (t === "<missing>") { process.stdout.write("<missing>"); return; }
+      let j; try { j = JSON.parse(t); } catch { process.stdout.write("not-object"); return; }
+      if (!j || typeof j !== "object") { process.stdout.write("not-object"); return; }
+      const v = j[process.argv[1]];
+      process.stdout.write(v === undefined ? "<missing>" : String(v));
+    });
+  ' "$1"
+}
 
 # ---- 1. usage errors ----
 bash "$SCRIPT" >/dev/null 2>&1
@@ -278,6 +321,54 @@ FIELDS_OK="$(node -e '
   process.stdout.write(ok ? "yes" : "no");
 ' "$TICKET_OUT")"
 assert_eq "yes" "$FIELDS_OK" "every step record has step/status/sha/log/started_at/ended_at"
+# the tokens object is on every write_state, not only the terminal one
+assert_eq "null" "$(tfield "$(cat "$STATE")" main)" "tokens.main is null on the terminal write"
+
+# ---- 2b. tokens: rail usage objects are copied verbatim into the state file ----
+# The fake hetero result carries "usage":{"input_tokens":5,"output_tokens":2}; the fake
+# review carries "usage":{"input_tokens":7}. tokens.local / tokens.review must hold the
+# objects as-is; tokens.main stays null (the main line makes no model call here).
+make_repo tokens_usage
+printf 'committed_usage\n' > "$MODE_DIR/hetero"
+printf 'ship_usage\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+STATE="$TEST_TMP/state-tokens-usage.json"
+SNAP="$TEST_TMP/out-during-review-tokens.json"
+export TICKET_RUN_OUT_SNAPSHOT="$SNAP"
+run_ticket "$WORK" "$STATE"
+unset TICKET_RUN_OUT_SNAPSHOT
+assert_eq "$TICKET_RC" "0" "tokens-usage run exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "tokens-usage run merges"
+assert_eq "5" "$(tfield "$TICKET_OUT" local | tfkey input_tokens)" "tokens.local copies the impl usage object (input_tokens 5)"
+assert_eq "2" "$(tfield "$TICKET_OUT" local | tfkey output_tokens)" "tokens.local keeps output_tokens 2"
+assert_eq "7" "$(tfield "$TICKET_OUT" review | tfkey input_tokens)" "tokens.review copies the review usage object (input_tokens 7)"
+assert_eq "null" "$(tfield "$TICKET_OUT" main)" "tokens.main is null on the terminal write"
+# --out on disk carries the same tokens as stdout
+assert_eq "5" "$(tfield "$(cat "$STATE")" local | tfkey input_tokens)" "--out file tokens.local carries the impl usage"
+assert_eq "7" "$(tfield "$(cat "$STATE")" review | tfkey input_tokens)" "--out file tokens.review carries the review usage"
+# mid-run write (record_step "impl" flushes while review is still running): tokens.local
+# is already filled, tokens.review and tokens.main are still null.
+assert_file_exists "$SNAP" "review stub copied --out while review was running (tokens case)"
+assert_eq "5" "$(tfield "$(cat "$SNAP")" local | tfkey input_tokens)" "mid-run --out already carries tokens.local"
+assert_eq "null" "$(tfield "$(cat "$SNAP")" review)" "mid-run --out tokens.review is still null"
+assert_eq "null" "$(tfield "$(cat "$SNAP")" main)" "mid-run --out tokens.main is null"
+
+# ---- 2c. tokens: usage absent from both rails leaves both fields null (negative control) ----
+# The default fakes emit no "usage" key at all: tokens.local and tokens.review must be
+# JSON null (not 0, not absent), tokens.main null.
+make_repo tokens_absent
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+STATE="$TEST_TMP/state-tokens-absent.json"
+run_ticket "$WORK" "$STATE"
+assert_eq "$TICKET_RC" "0" "tokens-absent run exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "tokens-absent run merges"
+assert_eq "null" "$(tfield "$TICKET_OUT" local)" "missing usage leaves tokens.local null (not 0)"
+assert_eq "null" "$(tfield "$TICKET_OUT" review)" "missing usage leaves tokens.review null (not 0)"
+assert_eq "null" "$(tfield "$TICKET_OUT" main)" "tokens.main is null on the terminal write"
+assert_eq "null" "$(tfield "$(cat "$STATE")" local)" "--out file tokens.local null without usage"
+assert_eq "null" "$(tfield "$(cat "$STATE")" review)" "--out file tokens.review null without usage"
 
 # ---- 3. impl_failed (dirty tree: status not committed) ----
 make_repo impl_failed

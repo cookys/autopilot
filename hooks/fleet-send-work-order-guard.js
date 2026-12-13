@@ -107,6 +107,15 @@ function hasTaskContext(toolInput) {
   return typeof toolInput.content === 'string' && ULID_IN_TEXT_RE.test(toolInput.content);
 }
 
+// Unified binding rule (Fleet-Task 01M9REQBEPA0D22J8S571AVPSF): a send is bound when a 26-char task
+// id is present (hasTaskContext already covers an id anywhere, first line included) OR the FIRST line
+// opens with a `[no-task: <reason>]` marker. `[no-task: ...]` binds only as a first-line label — the
+// same marker elsewhere in the body is still not an exemption (unchanged).
+function firstLineNoTaskMarker(content) {
+  if (typeof content !== 'string' || !content) return false;
+  return /^\s*\[no-task:[ \t]*\S/i.test(content.split('\n')[0]);
+}
+
 function preToolDeny(reason) {
   return {
     hookSpecificOutput: {
@@ -392,7 +401,7 @@ function decide(input, env = envBag()) {
     return finishDeny(reasons);
   }
   const hasNoTask = typeof toolInput.content === 'string' && /\[no-task/i.test(toolInput.content);
-  if (hasTaskContext(toolInput)) return finishDeny(reasons);
+  if (hasTaskContext(toolInput) || firstLineNoTaskMarker(toolInput.content)) return finishDeny(reasons);
   if (toolInput.fyi === true && !(hasNoTask && isWorkOrder(toolInput.content)) && !isFyiWorkOrder(toolInput.content)) return finishDeny(reasons);
   if (typeof toolInput.to === 'string' && toolInput.to.startsWith('@')) return finishDeny(reasons);
   if (!isWorkOrder(toolInput.content)) return finishDeny(reasons);

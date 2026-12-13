@@ -55,6 +55,7 @@ const readback = require('../scripts/lib/pm-readback.js');
 const { classifyFleetRead } = readback;
 const F = require('../scripts/lib/g6-fleet-fields.js');
 const { lex, normalize, stripHeredocs, commandText, stdoutDiverted, shellScriptBody, matchParen, SHELLS } = require('./lib/bash-lexer.js');
+const pmForce = require('./lib/pm-force.js');
 
 const VERBS = new Set(['cancel', 'accept', 'reject']);
 const ID26 = /^[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -887,8 +888,21 @@ function main() {
   try { input = JSON.parse(fs.readFileSync(0, 'utf8')); } catch { return; }
   const problems = decide(input, env);
   if (!problems) return;
+  const pf = pmForce.decision(input.tool_name, input.tool_input, env);
+  if (pf.bypass) {
+    const ti = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
+    pmForce.audit({
+      op: input.tool_name || '',
+      task: typeof ti.task_id === 'string' ? ti.task_id : '',
+      bypassed: ['pm-terminal-call-guard'],
+      reason: pf.reason,
+    }, env);
+    process.stderr.write(`pm-terminal-call-guard: pm-force 放行（${pf.reason}），已寫稽核。\n`);
+    return;
+  }
+  const shown = pf.notPm ? [...problems, pmForce.NOT_PM_TAG] : problems;
   process.stderr.write(
-    `BLOCKED: fleet 終態呼叫（cancel／accept／reject）被擋，整批零筆寫入：${problems.join('；')}。`
+    `BLOCKED: fleet 終態呼叫（cancel／accept／reject）被擋，整批零筆寫入：${shown.join('；')}。`
     + '改成一次一筆的 CLI 或 MCP 呼叫，單號寫字面值（完整單號或唯一前綴）。'
     + '可先跑 node scripts/pm-task-readback.js <ids...>。\n'
   );

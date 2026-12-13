@@ -49,6 +49,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const { resolveFleetSeat } = require('./_shared/fleet-seat.js');
 const { lex, normalize, stripHeredocs, shellScriptBody } = require('./lib/bash-lexer.js');
+const pmForce = require('./lib/pm-force.js');
 
 const GATE_TIMEOUT_MS = 5000;
 const RECENT_TIMEOUT_MS = 3000;
@@ -915,7 +916,21 @@ function auditFill(input, ids) {
 function main() {
   try {
     const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-    const out = evaluate(input && typeof input === 'object' ? input : {});
+    const obj = input && typeof input === 'object' ? input : {};
+    const out = evaluate(obj);
+    if (out && out.hookSpecificOutput && out.hookSpecificOutput.permissionDecision === 'deny') {
+      const pf = pmForce.decision(obj.tool_name, obj.tool_input, process.env);
+      if (pf.bypass) {
+        pmForce.audit({
+          op: obj.tool_name || '',
+          bypassed: ['pm-intake-c'],
+          reason: pf.reason,
+        }, process.env);
+        process.stderr.write(`pm-intake-c: pm-force 放行（${pf.reason}），已寫稽核。\n`);
+        return;
+      }
+      if (pf.notPm) out.hookSpecificOutput.permissionDecisionReason = `${out.hookSpecificOutput.permissionDecisionReason} ${pf.notPmTag}`;
+    }
     if (out) process.stdout.write(`${JSON.stringify(out)}\n`);
   } catch (err) {
     process.stderr.write(`pm-intake-c: fail-open: ${err && err.message}\n`);

@@ -84,6 +84,7 @@ const { executableText, isAffirmative, SLEEP_RE, WHILE_WAIT_RE } = require('../s
 const { headLines } = require('./lib/brief-head.js');
 const { enforceFromReached } = require('./lib/enforce-from.js');
 const { gateHint } = require('./lib/gate-hint.js');
+const pmForce = require('./lib/pm-force.js');
 const { execFileSync } = require('child_process');
 
 const DEFAULT_BASH_CAP = 40;
@@ -1053,7 +1054,23 @@ function withLock(file, fn) {
   }
 }
 
+// Set at the top of main() from the parsed payload; emit() consults it so EVERY deny path
+// (bash-poll-loop, poll rules, cap/reserve/ceiling) honours a PM-seat force without the state lock.
+let pmForceState = null;
+
 function emit(decision, reason) {
+  if (decision === 'deny' && pmForceState) {
+    if (pmForceState.bypass) {
+      pmForce.audit({
+        op: pmForceState.op,
+        bypassed: ['foreman-guard'],
+        reason: pmForceState.reason,
+      }, process.env);
+      process.stderr.write(`foreman-guard: pm-force 放行（${pmForceState.reason}），已寫稽核。\n`);
+      process.exit(0); // allow: the PM seat forced this call through the guard
+    }
+    if (pmForceState.notPm) reason = `${reason} ${pmForceState.notPmTag}`;
+  }
   process.stdout.write(`${JSON.stringify({
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
@@ -1156,6 +1173,7 @@ function decide(payload, cfg, st, ceiling = {}, role = 'foreman', briefCap = nul
     try { raw = fs.readFileSync(0, 'utf8'); } catch { raw = ''; }
     let payload = {};
     try { payload = raw.trim() ? JSON.parse(raw) : {}; } catch { process.exit(0); }
+    pmForceState = pmForce.decision((payload && payload.tool_name) || '', (payload && payload.tool_input) || {}, process.env);
     const marker = readMarker();
     const pollLoopReason = bashPollLoopVerdict(payload || {});
     if (pollLoopReason) {

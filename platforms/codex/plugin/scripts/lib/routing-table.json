@@ -310,9 +310,10 @@
     "PACE_CEILING_PCT": 85
   },
   "local_first": {
-    "_why": "PM 01M9AHW4FQ 裁 A：讀檔整理類子代理本地 ready 走本地，否則照表",
+    "_why": "PM 01M9AHW4FQ 裁 A：讀檔整理類子代理本地 ready 走本地，否則照表。PM 01M9K9EM79 追加：implementer 依 12-10 實作交本機裁定加入，限 qwen_local。",
     "enabled": true,
-    "roles": ["hands"],
+    "roles": ["hands", "implementer"],
+    "role_endpoints": { "implementer": ["qwen_local"] },
     "endpoints": ["glm_local", "qwen_local"]
   },
   "pool_mech_route": {

@@ -631,11 +631,29 @@ async function main() {
   if (process.argv.includes('--probe-only')) {
     const config = require('./routing-table').load().local_first;
     const roleArg = process.argv.indexOf('--role');
-    if (roleArg >= 0 && (!config?.enabled || !config.roles.includes(process.argv[roleArg + 1]))) {
-      process.exitCode = 1;
-      return;
+    const role = roleArg >= 0 ? process.argv[roleArg + 1] : undefined;
+    if (roleArg >= 0) {
+      // Refusal reasons go to stderr only: resolve-dispatch.sh treats non-empty probe
+      // stdout as a local route, so stdout must stay empty (Fleet 01M9K9EM79).
+      if (!config?.enabled) {
+        process.stderr.write('local-impl-slot: local_first disabled\n');
+        process.exitCode = 1;
+        return;
+      }
+      const roles = Array.isArray(config?.roles) ? config.roles : [];
+      if (!roles.includes(role)) {
+        process.stderr.write(`local-impl-slot: role '${role}' not in local_first.roles (${roles.join(', ')})\n`);
+        process.exitCode = 1;
+        return;
+      }
     }
-    const result = await chooseEndpoint(process.env, config?.endpoints || DEFAULT_HEALTH_ENDPOINTS);
+    // A role with role_endpoints considers only the intersection of its list with
+    // config.endpoints, in endpoints order; without an entry every endpoint stays a candidate.
+    const allEndpoints = Array.isArray(config?.endpoints) && config.endpoints.length ? config.endpoints : DEFAULT_HEALTH_ENDPOINTS;
+    const roleEndpoints = roleArg >= 0 && config?.role_endpoints && Array.isArray(config.role_endpoints[role]) ? config.role_endpoints[role] : null;
+    const candidates = roleEndpoints ? allEndpoints.filter((ep) => roleEndpoints.includes(ep)) : allEndpoints;
+    // An empty intersection falls back to every endpoint rather than probing nothing.
+    const result = await chooseEndpoint(process.env, candidates.length ? candidates : allEndpoints);
     console.log(JSON.stringify(result));
     // Not chosen exits 1, so resolve-dispatch keeps pool and load routing for this role.
     if (!result.choose) process.exitCode = 1;

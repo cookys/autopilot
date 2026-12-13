@@ -9,6 +9,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { gitfileIntact, expectedGitdir } = require('./gitfile-intact');
 
 const KEEP_OUTCOMES = new Set([
   'verify_failed',
@@ -56,7 +57,7 @@ function gitEnv(base) {
 
 function git(repo, args, opts = {}) {
   const timeout = opts.timeout || 20000;
-  const result = spawnSync('git', ['-C', repo, ...args], {
+  const result = spawnSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-C', repo, ...args], {
     env: gitEnv(opts.env),
     encoding: 'utf8',
     timeout,
@@ -355,17 +356,20 @@ function applyCloseout(repo, input) {
     const branch = branchShort(input.branch || existing.branch || '');
     const tip = (input.tip || existing.recorded_tip || '').trim();
     const worktree = input.worktree || existing.worktree || '';
+    const gitdir = worktree && fs.existsSync(worktree) ? expectedGitdir(path.dirname(path.dirname(dir)), worktree) : null;
+    const tampered = Boolean(worktree && fs.existsSync(worktree) && (!gitdir || !gitfileIntact(worktree, gitdir)));
     const integrationRef = branchShort(input.integrationRef || existing.integration_ref || 'develop');
     const baseSha = String(input.baseSha || '').trim();
     input.baseSha = baseSha;
-    input.noNewCommits = noNewCommits(repo, tip, baseSha, worktree);
+    input.noNewCommits = tampered ? false : noNewCommits(repo, tip, baseSha, worktree);
     const decision = decide(input, existing);
     const reasons = [...decision.reasons];
+    if (tampered) reasons.push('tampered');
     let worktreeKept = true;
     let branchState = existing.branch_state || 'kept';
 
     if (decision.removeWt && worktree && fs.existsSync(worktree)) {
-      const onBranch = worktreeBranch(repo, worktree);
+      const onBranch = tampered ? null : worktreeBranch(repo, worktree);
       if (onBranch && branch && onBranch !== branch) {
         worktreeKept = true;
         reasons.push('path_reused');
@@ -374,6 +378,10 @@ function applyCloseout(repo, input) {
         if (pids.length) {
           worktreeKept = true;
           reasons.push('live_pid');
+        } else if (tampered) {
+          fs.rmSync(worktree, { recursive: true, force: true });
+          spawnSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', `--git-dir=${path.dirname(path.dirname(dir))}`, 'worktree', 'prune'], { env: gitEnv(), encoding: 'utf8' });
+          worktreeKept = fs.existsSync(worktree);
         } else if (dirtyTree(worktree)) {
           worktreeKept = true;
           reasons.push('dirty');

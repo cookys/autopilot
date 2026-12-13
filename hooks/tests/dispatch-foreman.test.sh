@@ -500,7 +500,7 @@ mode="$(cat "GROK_MODE_FILE" 2>/dev/null || echo decision_ok)"
 # node builds the envelope so the decision JSON needs no shell-level quoting.
 emit() {
   node -e 'const [schema,turn,actions,next,question,handoff]=process.argv.slice(1);
-    process.stdout.write(JSON.stringify({result:JSON.stringify({schema,turn:Number(turn),actions:JSON.parse(actions),next,question,handoff})}));' \
+    const body=JSON.stringify({schema,turn:Number(turn),actions:JSON.parse(actions),next,question,handoff}); process.stdout.write(JSON.stringify({text:Number(turn)%2?body:"```json\n"+body+"\n```"}));' \
     "$1" "$2" "$3" "$4" "$5" "$6"
 }
 RUNACT='[{"type":"run","id":"a1","argv":["git","status","--porcelain"]},{"type":"write","id":"a2","path":"REPORT.md","text":"done: unit-1\nnot done: (none)"}]'

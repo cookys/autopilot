@@ -23,7 +23,10 @@ function reject(reason) { result.status='decision_rejected'; result.reason=reaso
 let decision;
 try {
   const envelope = JSON.parse(fs.readFileSync(stream, 'utf8'));
-  decision = JSON.parse(envelope.result);
+  // The grok CLI puts the final message in `text` (kimi in `result`), sometimes inside a ```json fence.
+  const msg = String(typeof envelope.result === 'string' ? envelope.result : envelope.text).trim();
+  const fenced = /^```(?:json)?\s*\n([\s\S]*?)\n```$/.exec(msg);
+  decision = JSON.parse(fenced ? fenced[1] : msg);
 } catch { reject('invalid JSON envelope or final message'); }
 if (!decision || decision.schema !== 'foreman-decision/1' || decision.turn !== turn ||
     !Array.isArray(decision.actions) || !['continue','finish','escalate'].includes(decision.next) ||

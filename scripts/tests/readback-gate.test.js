@@ -328,3 +328,10 @@ test('live-release matcher ignores malformed LIVE refs', () => {
   const v = (w) => baseVerdict({ summary: { deliverable: 0, send_back: 0, keep_waiting: 1, named_waits: [w] } });
   assert.strictEqual(gate.validateVerdict(v('release:autopilot@abcdef1234'), { releases: [{ ref: 'release:autopilot@', status: 'LIVE' }, { status: 'LIVE' }] }).ok, true);
 });
+
+test('liveFacts reads a task JSON preceded by courier warning lines', () => {
+  const reading = 'ts=x fleet-courierd: warning: unknown config key ignored\n'
+    + JSON.stringify({ waiting_on: { raw: 'release:autopilot@abcdef123456' } });
+  const git = (args) => (args[0] === 'rev-parse' ? { rc: 0, stdout: 'f00ba4f00ba4\n' } : { rc: 0, stdout: '' });
+  assert.deepStrictEqual(gate.liveFacts(reading, '', git).releases, [{ ref: 'release:autopilot@abcdef123456', status: 'LIVE' }]);
+});

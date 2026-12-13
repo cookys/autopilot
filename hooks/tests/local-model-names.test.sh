@@ -78,16 +78,20 @@ MUT="$TEST_TMP/mut"; mkdir -p "$MUT/scripts"
 cp -r "$REPO_ROOT/scripts/." "$MUT/scripts/" 2>/dev/null || cp -as "$REPO_ROOT/scripts/." "$MUT/scripts/"
 node -e '
   const fs = require("fs"); const f = process.argv[1];
-  const o = "lib/local-model-names.js\" check \"$ENDPOINT\" \"$MODEL\"";
+  const o = "node \"$_AUTHOR_SELF_DIR/lib/local-model-names.js\" check \"$ENDPOINT\" \"$MODEL\" 2>&1";
   const s = fs.readFileSync(f, "utf8");
   if (s.split(o).length !== 2) { console.error("MUTATION TARGET NOT UNIQUE"); process.exit(3); }
   fs.writeFileSync(f, s.replace(o, () => "true"));' "$MUT/scripts/dispatch-author.sh" \
   || fail "mutation setup failed"
 rm -f "$STUB_RAN"
 OUT="$(AUTOPILOT_TEST_LIB="$TEST_TMP/lib.sh" bash "$MUT/scripts/dispatch-author.sh" --runner local --model glm --prompt-file "$PROMPT" --bin "$STUB" --context-window off 2>&1)"; RC=$?
+# Past the gate = the rail emits its result JSON for model glm (the engine was launched; inside the
+# bwrap sandbox the stub's marker file is not visible here, so the JSON is the signal). A shell
+# syntax error or the refusal text means the mutation did not withdraw the gate cleanly.
 case "$OUT" in
-  *"not a name of local endpoint"*) fail "negative control: the mutated rail still refuses the wrong name" ;;
-  *) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
+  *"syntax error"*|*"not a name of local endpoint"*) fail "negative control: mutated rail did not get past the gate cleanly (rc $RC)" ;;
+  *'"model": "glm"'*'"status"'*) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
+  *) fail "negative control: no result JSON for glm from the mutated rail (rc $RC)" ;;
 esac
 
 finalize_test

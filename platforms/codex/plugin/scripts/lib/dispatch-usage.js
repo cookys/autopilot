@@ -293,6 +293,50 @@ function ledgerDir(env) {
   return stateDir(env);
 }
 
+// ---- board publish trigger ------------------------------------------------------------------------------------
+// After every written row, scripts/dispatch-board-publish.js runs in the BACKGROUND: detached, stdio ignored,
+// never waited on, so a slow or dead fleet can never delay or fail the ledger write. Throttle: at most one
+// publish per 5 s per seat, keyed by the seat on a timestamp file in the state dir (dispatch-board-publish-
+// <seat>.ts); a seat is a filesystem-unsafe string until proven otherwise, so it is hashed into the file name.
+// AUTOPILOT_DISPATCH_BOARD_PUBLISH=off disables the trigger entirely (tests and probes).
+const PUBLISH_THROTTLE_MS = 5000;
+
+function publishThrottleFile(dir, seat) {
+  const key = String(seat || 'none').replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 64);
+  const digest = require('crypto').createHash('sha1').update(String(seat || 'none')).digest('hex').slice(0, 16);
+  return path.join(dir, `dispatch-board-publish-${key}-${digest}.ts`);
+}
+
+// True when a publish may run now (and stamps the file); false when the last stamp is younger than 5 s.
+// Never throws: an unreadable or unwritable stamp file means "publish now" (the writer's own row is the trigger).
+function publishDue(dir, seat) {
+  const file = publishThrottleFile(dir, seat);
+  try {
+    const st = fs.statSync(file);
+    if (Date.now() - st.mtimeMs < PUBLISH_THROTTLE_MS) return false;
+  } catch (_) { /* absent: due */ }
+  try { fs.writeFileSync(file, `${Date.now()}\n`); } catch (_) { /* stamping failed: still publish */ }
+  return true;
+}
+
+// dir is the directory the row was just written to (path.dirname of the ledger file), never a re-derivation
+// from env: an explicit appendRow dir (opts.dir) is not inherited by the child, so stamping the throttle and
+// pointing the child at ledgerDir(env) would read seat numbers from a different ledger than the write.
+function spawnBoardPublish(env, seat, dir) {
+  try {
+    if (env.AUTOPILOT_DISPATCH_BOARD_PUBLISH === 'off') return;
+    if (!publishDue(dir, seat)) return;
+    // The publisher defaults to the same state dir, but the writer may write a dir the CHILD does not inherit
+    // (an explicit --state-dir flag belongs to the writer only): point the child at the dir just written.
+    const script = path.join(__dirname, '..', 'dispatch-board-publish.js');
+    if (!fs.existsSync(script)) return;
+    const child = require('child_process').spawn(process.execPath, [script], {
+      detached: true, stdio: 'ignore', env: { ...env, AUTOPILOT_STATE_DIR: dir },
+    });
+    child.unref();
+  } catch (_) { /* silent by contract: the ledger write is never affected */ }
+}
+
 function appendRow(row, opts) {
   try {
     const bad = validateRow(row);
@@ -310,6 +354,9 @@ function appendRow(row, opts) {
     } finally {
       fs.closeSync(fd);
     }
+    // The board publish trigger lives here (every written row), NOT in the CLI: the hooks that require this
+    // module and call appendRow directly (agent-usage-close, dispatch-model-guard) write rows the same way.
+    spawnBoardPublish(o.env || process.env, row.seat, path.dirname(file));
     return { ok: true, file };
   } catch (e) {
     return { ok: false, error: `write_failed (${String(e && e.code || e && e.message).slice(0, 80)})` };
@@ -510,7 +557,7 @@ function main(argv, env) {
 module.exports = {
   SCHEMA, ROLES, USAGE_KEYS, CLAUDE_FAMILY, SEAT_SOURCES,
   accountFor, normalizeUsage, normalizeRow, validateRow, rowFromResult, ledgerFileName, appendRow, courierFromFleet, main,
-  taskFromText, taskFromBrief, seatFromEnv, agentEntry, seatOfTaskAssignee,
+  taskFromText, taskFromBrief, seatFromEnv, agentEntry, seatOfTaskAssignee, publishDue, publishThrottleFile,
 };
 
 if (require.main === module) {

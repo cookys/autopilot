@@ -148,3 +148,27 @@ test('a call is not lost behind a # or a substitution', () => {
 test('a single-quoted substitution is literal text', () => {
   allowed(run(`echo '$(kimi -p ${IP})'`));
 });
+
+// Fleet-Task 01M9QWZF9DYPS64AX8S8AX4BXN: /usr/local/sbin/hangar-* is a local root tool on the build hosts
+// (its name merely contains a barred family token), not a cloud Chinese CLI. Only this exact absolute
+// prefix with a hangar basename is exempt.
+test('a local hangar tool under /usr/local/sbin is not a CN cloud CLI', () => {
+  const cmd = `/usr/local/sbin/hangar-glm-switch plan --host ${IP}`;
+  allowed(run(cmd));
+  allowed(run(`bash -c '${cmd}'`));
+});
+
+test('the hangar exemption is narrow: bare name, other dirs, and other basenames judge as before', () => {
+  blocked(run(`hangar-glm-switch plan --host ${IP}`));
+  blocked(run(`/tmp/hangar-glm-switch plan --host ${IP}`));
+  blocked(run(`/usr/local/bin/hangar-glm-switch plan --host ${IP}`));
+  blocked(run(`/usr/local/sbin/glm-cli plan --host ${IP}`));
+  blocked(run(`/usr/local/sbin/../bin/hangar-glm plan --host ${IP}`));
+  blocked(run(`/usr/local/sbin/../bin/hangar-glm-switch plan --host ${IP}`));
+});
+
+test('a real cloud CLI stays blocked next to the hangar exemption', () => {
+  blocked(run(`kimi -p "host ${IP}"`));
+  blocked(run(`qwen -p "host ${IP}"`));
+  blocked(run(`bash -c 'kimi -p "host ${IP}"'`));
+});

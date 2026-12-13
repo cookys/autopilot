@@ -147,6 +147,15 @@ function programOf(ws) {
   return null;
 }
 
+// Fleet-Task 01M9QWZF9DYPS64AX8S8AX4BXN: on the build hosts /usr/local/sbin/ holds local root tools whose name merely
+// contains a family token (`hangar-glm-switch`); only this exact absolute prefix with a hangar basename is a local
+// tool. A bare name, a relative path, another directory, or another basename judges as before.
+function isLocalHangarTool(token) {
+  if (!token.startsWith('/')) return false;
+  const norm = path.normalize(token);
+  return norm.startsWith('/usr/local/sbin/') && path.basename(norm).startsWith('hangar');
+}
+
 /** Barred-family CLI names found in the command, looking inside `bash -c '...'` too. */
 function cnClis(command, depth = 0) {
   const { familyOf, BARRED_FAMILIES } = require('../scripts/lib/cn-model-dispatch-gate.js');
@@ -155,6 +164,7 @@ function cnClis(command, depth = 0) {
     const ws = words(seg);
     const p = programOf(ws);
     if (!p || isNonExecutableName(p.program)) continue;
+    if (isLocalHangarTool(ws[p.index])) continue;
     const family = familyOf(p.program);
     if (BARRED_FAMILIES.includes(family)) found.push({ program: p.program, family });
     else if (SHELLS.has(p.program) && depth < 3) {

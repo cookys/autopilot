@@ -187,9 +187,10 @@ function probeScope(unit) {
 
 // Is a manifest row's run dead, live, or unknowable? `--list` rows carry no liveness verdict, so
 // this re-probes the two signals the row does carry (pid, scope_unit) with the same semantics
-// dispatch-status.js gives them: a positive signal is live; pid dead AND scope inactive (or the
-// scope probe itself unavailable while the pid is gone) is dead; no pid and no scope at all is
-// "unknowable" — never read as dead, because a dead read is what requeues a possibly-live run.
+// dispatch-status.js gives them: a positive signal is live; pid dead AND the scope probe not
+// positive (inactive, or the probe itself unavailable — null scope_unit or no systemctl) is dead;
+// no pid and no scope at all is "unknowable" — never read as dead, because a dead read is what
+// requeues a possibly-live run.
 // (The worktree-lock leg of dispatch-status needs lock_path, which --list rows do not carry.)
 function runVerdict(row) {
   if (!row) return 'unknowable';
@@ -198,8 +199,23 @@ function runVerdict(row) {
   if (pid === 'alive') return 'live';
   const scope = probeScope(row.scope_unit);
   if (scope === 'active') return 'live';
-  if (pid === 'dead' && scope === 'inactive') return 'dead';
+  if (pid === 'dead' && (scope === 'inactive' || scope === 'n/a')) return 'dead';
   return 'unknowable';
+}
+
+// Parse a fleet --json payload that may be a bare JSON array (`[]`, `[{...}]`), a
+// warning-decorated array, or an object (`{tasks:[...]}` / envelope): fleetRead.sliceJson only
+// slices `{...}`, so a payload that starts as an array/object is parsed directly first and the
+// slicer is the fallback for warning-decorated output.
+function parseTasksDoc(stdout) {
+  const trimmed = String(stdout == null ? '' : stdout).trim();
+  if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+    try {
+      const direct = JSON.parse(trimmed);
+      if (direct && typeof direct === 'object') return direct;
+    } catch { /* fall through to the slicer */ }
+  }
+  return fleetRead.sliceJson(stdout);
 }
 
 // Children: `fleet tasks --all --json` rows whose parent is this ticket and are not terminal.
@@ -212,7 +228,7 @@ function childTickets(fleetBin, env, taskId) {
   if (r.error || r.status !== 0) return null;
   let doc;
   try {
-    doc = fleetRead.sliceJson(r.stdout);
+    doc = parseTasksDoc(r.stdout);
   } catch {
     return null;
   }
@@ -236,10 +252,21 @@ function watchBinding(_env, _taskId) {
 // The merge commit(s) carrying `Fleet-Task: <id>` in any --repo (first repo wins), via the exact
 // trailer line rule (a --grep hit alone is not evidence; see check-fleet-task-merged.js). Only
 // merge commits count: a plain feature commit that carries the trailer but was never merged must
-// not read as R3 evidence.
-function findMerge(repo, taskId) {
+// not read as R3 evidence. The walk starts at --live-ref when given (a merge reachable only from
+// the live ref — origin/develop ahead of or diverged from local HEAD — must still be found);
+// without a usable live-ref it falls back to --all, so a merged-but-not-live commit still lands
+// in R5 instead of being missed. `git log <ref>` needs the ref to resolve locally (no fetch here).
+function findMerge(repo, taskId, liveRef) {
+  let refs;
+  if (liveRef) {
+    const probe = spawnSync('git', ['-C', repo, 'rev-parse', '--verify', '--quiet', `${liveRef}^{commit}`],
+      { encoding: 'utf8', timeout: GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
+    refs = !probe.error && probe.status === 0 ? [liveRef] : ['--all'];
+  } else {
+    refs = ['--all'];
+  }
   const result = spawnSync(
-    'git', ['-C', repo, 'log', '--merges', '--format=%H%x00%B%x00', '--grep', `Fleet-Task: ${taskId}`, '-n', '50'],
+    'git', ['-C', repo, 'log', ...refs, '--merges', '--format=%H%x00%B%x00', '--grep', `Fleet-Task: ${taskId}`, '-n', '50'],
     { encoding: 'utf8', timeout: GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] },
   );
   if (result.error || result.status !== 0) return null;
@@ -334,7 +361,10 @@ function runReadback(taskId, repoRoot) {
   });
   if (r.error) return { ok: false, error: r.error.message };
   if (r.status !== 0) return { ok: false, error: `readback exit ${r.status}` };
-  return { ok: readbackAllMet(r.stdout) };
+  // Exit 0 with a verdict that is not all_met is a RULING (criteria unmet), not an execution
+  // failure: carry a distinct error token so applyPass reports it as such instead of
+  // "讀回跑不出來（undefined）".
+  return readbackAllMet(r.stdout) ? { ok: true } : { ok: false, error: 'not_all_met' };
 }
 
 // ---- classification ---------------------------------------------------------------------
@@ -394,7 +424,7 @@ function classify(openList, opts, ctx) {
     // is decided HERE or is residual — never falls through to R4 on missing live-ref/ancestry.
     let merge = null;
     for (const repo of opts.repos) {
-      merge = findMerge(repo, taskId);
+      merge = findMerge(repo, taskId, opts.liveRef);
       if (merge) break;
     }
     if (merge) {
@@ -455,7 +485,9 @@ function applyPass(fleetBin, rows, opts, env) {
       const rb = runReadback(row.task_id, repoRoot);
       if (!rb.ok) {
         row.rule = 'R5';
-        row.detail = `讀回跑不出來（${rb.error}），歸殘餘`;
+        row.detail = rb.error === 'not_all_met'
+          ? '讀回未全數符合（not_all_met），歸殘餘'
+          : `讀回跑不出來（${rb.error}），歸殘餘`;
         continue;
       }
       const result = handIn(fleetBin, row.task_id);

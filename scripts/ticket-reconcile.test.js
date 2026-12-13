@@ -136,6 +136,31 @@ function liveManifest(dir, taskId) {
   return runsDir;
 }
 
+// A crashed dispatch manifest: a pid that is dead by the time the script probes it (a spawned
+// node child that has already been reaped — spawnSync waits, so the pid is gone), scope_unit
+// null (no systemd scope: the probe returns 'n/a'). This is the r2-dead-pid-no-scope-unknowable
+// case: pid dead + scope probe unavailable must read as dead (R2), never 'unknowable' (R5).
+function deadRunManifest(dir, taskId) {
+  const runsDir = path.join(dir, 'runs');
+  fs.mkdirSync(runsDir, { recursive: true });
+  const child = spawnSync(process.execPath, ['-e', ''], { stdio: 'ignore' });
+  assert.ok(Number.isInteger(child.pid) && child.pid > 0, 'fixture could not obtain a pid');
+  let alive = true;
+  try {
+    process.kill(child.pid, 0); // the reaped child must already be gone
+  } catch (err) {
+    alive = err && err.code === 'ESRCH' ? false : true;
+  }
+  assert.strictEqual(alive, false, `fixture pid ${child.pid} unexpectedly alive`);
+  const id = `test-${Date.now()}-r2dead`;
+  fs.writeFileSync(path.join(runsDir, `${id}.manifest.json`), JSON.stringify({
+    schema: 1, run_id: id, role: 'implementer', runner: 'codex', model: 'm',
+    started_at: new Date().toISOString(), ended_at: null, pid: child.pid,
+    fleet_task: taskId, scope_unit: null,
+  }));
+  return runsDir;
+}
+
 function fixture(dir, tasks, children = []) {
   const p = path.join(dir, 'tasks-fixture.json');
   fs.writeFileSync(p, JSON.stringify({ envelope: { complete: true }, tasks }, null, 2));
@@ -165,8 +190,12 @@ function setup(opts = {}) {
   const children = opts.children || [];
   const fx = fixture(dir, tasks, children);
   const fleet = fakeFleet(dir, fx.fixture, fx.allFixture);
-  const runsDir = opts.liveRun ? liveManifest(dir, opts.liveRun) : path.join(dir, 'runs-empty');
+  let runsDir = opts.liveRun ? liveManifest(dir, opts.liveRun) : path.join(dir, 'runs-empty');
+  if (opts.deadRun) runsDir = deadRunManifest(dir, opts.deadRun);
   fs.mkdirSync(runsDir, { recursive: true });
+  // A raw --all payload (bare JSON array, warning-decorated array, ...) replaces the default
+  // object fixture when the test needs a shape sliceJson alone cannot parse.
+  if (opts.allRaw != null) fs.writeFileSync(fx.allFixture, opts.allRaw);
   const baseEnv = {
     ...env,
     FLEET_BIN: fleet.bin,
@@ -357,4 +386,113 @@ test('(8) negative control: an untyped bare seat address is NOT a typed wait (R1
     tasks: [{ task_id: T_R1_TYPED, state: 'waiting', waiting_on: { raw: 'task:01M9QPJX0BMPDV05C4341NRA11@merged' }, title: 'typed task wait' }],
   }).baseEnv));
   assert.strictEqual(byId(d2, T_R1_TYPED).rule, 'R5');
+});
+
+
+// ---- Q3 fix-round regressions (01M9QPJX0BMPDV05C4341NRERF) -------------------------------
+// Each of (9)-(12) pins one MUST-FIX: reverting that fix turns the test red.
+
+const T_R2_DEAD = '01M9QPJX0BMPDV05C4341NRA19';
+const T_R3_SIDE = '01M9QPJX0BMPDV05C4341NRA20';
+
+// (9) r2-dead-pid-no-scope-unknowable: a crashed dispatch manifest — pid dead, scope_unit null
+// so the scope probe answers 'n/a' — is a DEAD run, so a running ticket whose only manifest is
+// that one is R2. Before the fix runVerdict required scope === 'inactive' and fell through to
+// 'unknowable' (R5 判不了), misclassifying crashed dispatches.
+test('(9) R2: a dead-pid manifest with no systemd scope (probe n/a) reads dead, so the ticket is R2', () => {
+  const { baseEnv } = setup({
+    deadRun: T_R2_DEAD,
+    tasks: [{ task_id: T_R2_DEAD, state: 'running', title: 'R2 崩掉的行程' }],
+  });
+  const d = doc(runScript(['--seat', SEAT, '--json'], baseEnv));
+  const row = byId(d, T_R2_DEAD);
+  assert.strictEqual(row.rule, 'R2', `dead-pid/no-scope manifest must read dead (R2), got ${row.rule}: ${row.detail}`);
+  assert.ok(!/判不了/.test(row.detail || ''), `detail must not claim 判不了: ${row.detail}`);
+});
+
+// (10) r2-child-tickets-array-slice: `fleet tasks --all --json` may return a BARE JSON array
+// (with or without warning noise). fleetRead.sliceJson only slices '{...}', so before the fix
+// every such payload read as "判不出" (kids === null -> R5) and the Array.isArray(doc) branch
+// was unreachable: R2 was blocked for every orphaned running ticket.
+test('(10) R2: a bare JSON array from fleet tasks --all is parsed (empty, with children, decorated)', () => {
+  // Empty bare array: no children, so the running ticket reaches R2.
+  const s1 = setup({ allRaw: '[]' });
+  const d1 = doc(runScript(['--seat', SEAT, '--json'], s1.baseEnv));
+  assert.strictEqual(byId(d1, T_R2).rule, 'R2',
+    `bare [] must parse as no children (R2), got: ${JSON.stringify(byId(d1, T_R2))}`);
+
+  // Bare array WITH an open child of T_R2: the child leg must fire (R5), proving the array was
+  // parsed rather than misread as unreadable.
+  const child = { task_id: '01M9QPJX0BMPDV05C4341NRAB2', state: 'running', parent_task_id: T_R2, title: '子單' };
+  const s2 = setup({ allRaw: JSON.stringify([child]) });
+  const d2 = doc(runScript(['--seat', SEAT, '--json'], s2.baseEnv));
+  assert.strictEqual(byId(d2, T_R2).rule, 'R5',
+    `bare array child must keep the parent out of R2, got: ${JSON.stringify(byId(d2, T_R2))}`);
+
+  // Warning-decorated bare array: the noise must not defeat the parse.
+  const s3 = setup({ allRaw: `warning: noise\n${JSON.stringify([child])}\n` });
+  const d3 = doc(runScript(['--seat', SEAT, '--json'], s3.baseEnv));
+  assert.strictEqual(byId(d3, T_R2).rule, 'R5',
+    `decorated bare array child must be parsed, got: ${JSON.stringify(byId(d3, T_R2))}`);
+});
+
+// (11) r3-find-merge-head-only: findMerge ran `git log --merges` with no ref, walking local HEAD
+// only. A merge commit reachable from --live-ref (origin/develop ahead of or diverged from the
+// checked-out branch) but not from HEAD was missed, so the merged-and-live ticket fell through
+// to R4/R5 instead of R3.
+test('(11) R3: a merge reachable only from --live-ref (not from HEAD) is found and classified R3', () => {
+  const s = setup({ tasks: [
+    { task_id: T_R3_SIDE, state: 'result_reported', title: 'R3 只在 live ref 上的合併' },
+  ] });
+  const { repo, env, baseEnv } = s;
+  const w = repo.work;
+  // A feature branch carrying T_R3_SIDE, merged into a side branch OFF develop (so develop has
+  // moved and the merge is a real --no-ff merge), then HEAD parked on develop. The merge is
+  // reachable from live-side but NOT from HEAD's walk.
+  git(['checkout', '-q', '-b', 'feat/r3side'], w, env);
+  fs.writeFileSync(path.join(w, 'r3side.txt'), 'side\n');
+  git(['add', 'r3side.txt'], w, env);
+  git(['commit', '-qm', `side feature\n\nFleet-Task: ${T_R3_SIDE}\n`], w, env);
+  git(['checkout', '-q', 'develop'], w, env);
+  fs.writeFileSync(path.join(w, 'dev-move.txt'), 'dev\n');
+  git(['add', 'dev-move.txt'], w, env);
+  git(['commit', '-qm', 'develop moves on'], w, env);
+  git(['checkout', '-q', '-b', 'live-side'], w, env);
+  git(['merge', '--no-ff', '-m', `Merge feat/r3side\n\nFleet-Task: ${T_R3_SIDE}\n`, 'feat/r3side'], w, env);
+  git(['checkout', '-q', 'develop'], w, env); // HEAD: develop, no r3side merge
+
+  // HEAD-only walk would miss it -> before the fix: R5 (無規則命中). With the fix, --live-ref
+  // live-side is searched first, the merge is found, and it is an ancestor of live-side -> R3.
+  const d = doc(runScript(['--seat', SEAT, '--repo', w, '--live-ref', 'live-side', '--json'], baseEnv));
+  const row = byId(d, T_R3_SIDE);
+  assert.strictEqual(row.rule, 'R3', `merge reachable only from --live-ref must be R3, got ${row.rule}: ${row.detail}`);
+  assert.ok((row.detail || '').includes('live-side'), `detail should name the live ref: ${row.detail}`);
+
+  // The --all fallback leg: with no --live-ref, a merged-but-not-HEAD commit must still be
+  // found (-> R5 已合併但未給 --live-ref), never missed as "無規則命中".
+  const dAll = doc(runScript(['--seat', SEAT, '--repo', w, '--json'], baseEnv));
+  const rowAll = byId(dAll, T_R3_SIDE);
+  assert.strictEqual(rowAll.rule, 'R5', `--all fallback must still find the merge, got ${rowAll.rule}: ${rowAll.detail}`);
+  assert.ok((rowAll.detail || '').includes('已合併'), `detail should say merged, got: ${rowAll.detail}`);
+});
+
+// (12) r3-readback-not-met-undefined: a readback rail that exits 0 with a not_all_met verdict is
+// a RULING (criteria unmet), not an execution failure. Before the fix runReadback returned
+// { ok: false } with no error property, so applyPass printed "讀回跑不出來（undefined）".
+test('(12) R3 apply: a not_all_met readback (exit 0) is residual with a not_all_met detail, not "跑不出來（undefined）"', () => {
+  const s = setup();
+  const stubDir = path.join(s.dir, 'stub-bin12');
+  fs.mkdirSync(stubDir, { recursive: true });
+  const stub = path.join(stubDir, 'bash');
+  fs.writeFileSync(stub, `#!/bin/bash
+echo '{"schema":"readback-verdict/1","task":"x","status":"verdict","engine":"e","turns":1,"criteria":[{"n":1,"text":"t","reading":"r","matches":false,"missing_step":null,"recommend":{"action":"send_back","waiting_on":null}}],"commands_run":[],"rejected_requests":[],"error":null}'
+exit 0
+`, { mode: 0o755 });
+  const env = { ...s.baseEnv, PATH: `${stubDir}:${s.baseEnv.PATH}` };
+  const d = doc(runScript(['--seat', SEAT, '--repo', s.repo.work, '--live-ref', 'HEAD', '--apply', '--json'], env));
+  const row = byId(d, T_R3);
+  assert.strictEqual(row.rule, 'R5', `not_all_met must downgrade to residual R5, got ${row.rule}`);
+  assert.ok((row.detail || '').includes('not_all_met'), `detail must name not_all_met, got: ${row.detail}`);
+  assert.ok(!/undefined/.test(row.detail || ''), `detail must not contain undefined: ${row.detail}`);
+  assert.ok(!/跑不出來/.test(row.detail || ''), `detail must not claim the rail could not run: ${row.detail}`);
 });

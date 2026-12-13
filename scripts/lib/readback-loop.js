@@ -1,0 +1,463 @@
+'use strict';
+
+// scripts/lib/readback-loop.js — the execution half of the read-only readback rail
+// (plan project/plans/2026-12-13-readonly-readback-rail.md §3–§5). It is the rail's own machinery:
+// state under a scratch dir, the one model call, the prompt, and the result JSON.
+//
+// It deliberately does NOT restate any rule. Every judgement comes from scripts/lib/readback-gate.js:
+//   checkArgv      — the per-slot allowlist over a model-requested argv (the only defence: the rail
+//                    runs model-supplied argv outside any sandbox, so "the model has no tools" buys
+//                    nothing here).
+//   FLEET_READ_SHAPES — the two fixed fleet reads.
+//   checkFamily    — same/unknown-family refusal (consumed by the bash rail).
+//   validateVerdict — readback-verdict/1 schema (consumed by the bash rail).
+// NEGATIVE CONTROL for the test, never a mode: the allowlist is the rail's only protection, so
+// removing it must turn the "out-of-allowlist argv is not executed" case red.
+//
+// Commands:
+//   init       --state-file <f>
+//   record-run --state-file <f> --argv-file <f> | --argv-json <j> --rc <n> --tail-file <f>
+//   record-reject --state-file <f> --argv-file <f> --why <s>
+//   prompt     --state-file <f> --task <id> --turn <n> --max-turns <n> --converge <0|1>
+//              --fixed-reads-file <f> --out <f>
+//   call-model --state-file <f> --base-url <u> --model <m> --lane <l> --task <id> --turn <n>
+//              [--token-env <name>] --prompt-file <f> --out <f>
+//   decide     --state-file <f> --task <id> --repo-root <d> --reply-file <f> --argv-file <f> --verdict-file <f>
+//              prints "<kind>\t<why>"
+//   take-verdict --state-file <f> --out <f>
+//   result     --state-file <f> --task <id> --engine <m> --status <s> --turns <n> [--error <s>]
+//
+// Fleet-Task: 01M9P828VZBR934MBYR05SVS6K — Node >= 20.10, built-ins only.
+
+const fs = require('fs');
+const http = require('http');
+const https = require('https');
+const path = require('path');
+
+const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+const MAX_TAIL_BYTES = 16 * 1024; // the fed-back reading is bounded; 40 lines is the plan's shape
+const TAIL_LINES = 40;
+
+function arg(argv, name) {
+  const i = argv.indexOf(`--${name}`);
+  if (i === -1) return '';
+  const v = argv[i + 1];
+  return v === undefined || v.startsWith('--') ? '' : v;
+}
+function argFile(argv, name) {
+  const i = argv.indexOf(`--${name}`);
+  if (i === -1) return '';
+  const v = argv[i + 1];
+  return v === undefined || v.startsWith('--') ? '' : v;
+}
+
+// ---- state --------------------------------------------------------------------------------------------
+
+function readState(file) {
+  try {
+    const s = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return {
+      commands_run: Array.isArray(s.commands_run) ? s.commands_run : [],
+      rejected_requests: Array.isArray(s.rejected_requests) ? s.rejected_requests : [],
+      verdict: s.verdict && typeof s.verdict === 'object' ? s.verdict : null,
+    };
+  } catch {
+    return { commands_run: [], rejected_requests: [], verdict: null };
+  }
+}
+function writeState(file, state) {
+  const tmp = `${file}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify(state));
+  fs.renameSync(tmp, file);
+}
+
+// ---- argv helpers ------------------------------------------------------------------------------------
+
+function argvFromFile(file) {
+  if (!file) return [];
+  try {
+    const a = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return Array.isArray(a) ? a : [];
+  } catch {
+    return [];
+  }
+}
+
+// An argv the rail may hand to a child: a non-empty array of strings with no newline (a newline
+// would let one slot look like two when it is echoed) and no NUL. The allowlist has already said
+// yes; this only guards the exec boundary.
+function execArgv(a) {
+  if (!Array.isArray(a) || a.length === 0) return null;
+  if (!a.every((x) => typeof x === 'string' && x !== '' && !x.includes('\0') && !/[\n\r]/.test(x))) return null;
+  return a;
+}
+
+// Last N lines of the captured output, byte-bounded: the reading fed back to the model.
+function tailOf(text) {
+  const s = String(text == null ? '' : text);
+  const cut = s.length > MAX_TAIL_BYTES ? s.slice(s.length - MAX_TAIL_BYTES) : s;
+  const lines = cut.split('\n');
+  const keep = lines.length > TAIL_LINES ? lines.slice(lines.length - TAIL_LINES) : lines;
+  return keep.join('\n');
+}
+
+// ---- the one model call ------------------------------------------------------------------------------
+
+// resolveEndpointUrl mirrors dispatch-anthropic-review.js: accept a full /v1/messages URL, a /v1
+// base, or a bare base.
+function resolveEndpointUrl(baseUrl) {
+  const clean = String(baseUrl || '').replace(/\/+$/, '');
+  if (clean.endsWith('/v1/messages')) return clean;
+  if (clean.endsWith('/v1')) return `${clean}/messages`;
+  return `${clean}/v1/messages`;
+}
+
+function extractText(body) {
+  if (typeof body === 'string') return body;
+  if (!body || typeof body !== 'object') return '';
+  if (Array.isArray(body.content)) {
+    return body.content
+      .map((b) => (b && b.type === 'text' && typeof b.text === 'string' ? b.text : ''))
+      .filter(Boolean)
+      .join('\n');
+  }
+  if (typeof body.text === 'string') return body.text;
+  return '';
+}
+
+function postMessages({ baseUrl, tokenEnv, model, lane, prompt, timeoutMs }) {
+  const url = new URL(resolveEndpointUrl(baseUrl));
+  // The local path is the one that carries x-lane through the fleet gateway (references/
+  // hetero-dispatch.md): a hand-written local call without it is answered 401.
+  const headers = {
+    'content-type': 'application/json',
+    'anthropic-version': '2023-06-01',
+    // One request per call, connection closed after: a keep-alive socket left open by the rail would
+    // hold the stub server (and any test harness) open past the run.
+    connection: 'close',
+  };
+  if (lane) headers['x-lane'] = lane;
+  // The token is read from the env NAME resolve-endpoint.sh emitted, never from an argument, and
+  // never printed: a valueless local seat (registry no_token) simply sends no authorization.
+  const token = tokenEnv ? process.env[tokenEnv] || '' : '';
+  if (token) headers.authorization = `Bearer ${token}`;
+  const payload = JSON.stringify({
+    model,
+    max_tokens: 4096,
+    // No tools: the rail is the model's only pair of hands, so the reply must be text.
+    messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+  });
+  const transport = url.protocol === 'https:' ? https : http;
+  return new Promise((resolve, reject) => {
+    const req = transport.request(
+      {
+        protocol: url.protocol,
+        hostname: url.hostname,
+        port: url.port || (url.protocol === 'https:' ? 443 : 80),
+        path: `${url.pathname}${url.search}`,
+        method: 'POST',
+        headers: { ...headers, 'content-length': Buffer.byteLength(payload) },
+      },
+      (res) => {
+        const chunks = [];
+        let bytes = 0;
+        let closed = false;
+        const fail = (err) => {
+          if (closed) return;
+          closed = true;
+          reject(err);
+          req.destroy(err);
+        };
+        res.on('data', (c) => {
+          bytes += c.length;
+          if (bytes > MAX_RESPONSE_BYTES) return fail(new Error('response too large'));
+          chunks.push(c);
+        });
+        res.on('error', fail);
+        res.on('end', () => {
+          if (closed) return;
+          closed = true;
+          const raw = Buffer.concat(chunks).toString('utf8');
+          if (res.statusCode < 200 || res.statusCode >= 300) {
+            return reject(new Error(`HTTP ${res.statusCode}`));
+          }
+          let parsed;
+          try {
+            parsed = JSON.parse(raw);
+          } catch (err) {
+            return reject(new Error(`unparseable JSON response: ${err.message}`));
+          }
+          resolve(parsed);
+        });
+      },
+    );
+    const timer = setTimeout(() => req.destroy(new Error('timeout')), timeoutMs);
+    req.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    req.on('close', () => clearTimeout(timer));
+    req.write(payload);
+    req.end();
+  });
+}
+
+// ---- the prompt -------------------------------------------------------------------------------------
+
+// The judging rules live HERE (in the prompt the model reads), not only in the schema: a card that
+// already names a wait whose target has not fired is keep_waiting with the target's current state,
+// never send_back; and a non-matching criterion names the seat plus one runnable line.
+function buildPrompt({ state, task, turn, maxTurns, converge, fixedReads }) {
+  const lines = [
+    'You are a READ-ONLY readback checker for ONE fleet task. You have no tools and no file access.',
+    'The rail is your only pair of hands: it runs the read-only commands you ask for and feeds the',
+    'results back. Reply with EXACTLY ONE JSON object and nothing else — no prose, no code fence.',
+    '',
+    `Turn ${turn} of ${maxTurns}. Task: ${task}.`,
+  ];
+  if (converge) {
+    lines.push(
+      'CONVERGENCE TURN — this is the LAST turn. Requests are NOT executed on this turn, so asking',
+      'for more commands now yields no_verdict. Reply now with a readback-verdict/1 object: if the',
+      'readings you have are not enough, say what is missing inside criteria[] instead.',
+    );
+  } else {
+    lines.push(
+      'Either ask for more read-only commands:',
+      '  {"schema":"readback-decision/1","requests":[{"argv":["git","rev-parse","develop"]}]}',
+      'or give the final verdict:',
+      '  {"schema":"readback-verdict/1","task":"<the 26-char task id>","status":"verdict",',
+      '   "turns":<this turn number>,',
+      '   "commands_run":[{"argv":["…"],"rc":0,"tail":"<the reading you saw>"}],',
+      '   "rejected_requests":[{"argv":["…"],"why":"<the refusal reason you were given>"}],',
+      '   "criteria":[{"n":1,"text":"<done-when item text, VERBATIM>",',
+      '               "reading":"<a reading you cite, VERBATIM, or the single word unparsed>",',
+      '               "matches":true,"missing_step":null,',
+      '               "recommend":{"action":"deliverable|send_back|keep_waiting","waiting_on":null}}],',
+      '   "summary":{"deliverable":0,"send_back":0,"keep_waiting":0,"named_waits":["task:01M9…@merged"]}}',
+    );
+  }
+  lines.push(
+    '',
+    'HOW TO JUDGE EACH DONE-WHEN CRITERION — apply all four to EVERY criterion:',
+    '1. reading is a VERBATIM quote of a reading you were given, or the single word "unparsed".',
+    '   Paraphrasing or improving a reading is a schema violation.',
+    '2. If the card already names a wait (waiting_on / wait_kind) and that target is not finished and',
+    '   its event has not arrived, set recommend.action = "keep_waiting" and put the target\'s CURRENT',
+    '   STATE in waiting_on. Do NOT judge it send_back: a named wait that has not fired yet is not a',
+    '   defect of the work.',
+    '3. When a criterion does not match, missing_step names the seat that must act plus ONE runnable',
+    '   line, e.g. "PM: fleet task accept 01M9… --check".',
+    '4. waiting_on is typed: task:<26 id>[@merged] | card:d-xxxxxxxx | person:<addr> msg:<id> |',
+    '   resource:… | external:… . keep_waiting with an empty or untyped waiting_on is refused.',
+    '',
+    'COMMANDS YOU MAY ASK FOR (any other argv is refused and NOT executed; a refusal is not a failure,',
+    'just feed the reason back):',
+    `  fleet task show ${task} --json`,
+    `  fleet task done-when ${task} show`,
+    '  git merge-base --is-ancestor <ref> <ref>',
+    '  git log --oneline -n <1..50> <ref>|<ref>..<ref>',
+    '  git rev-parse <ref>',
+    '  sha256sum <repo-relative path>',
+    '  readfile <repo-relative path>',
+    '',
+    '--- fixed readings (rail-run, verbatim) ---',
+    fixedReads,
+  );
+  const runs = state.commands_run || [];
+  if (runs.length) {
+    lines.push('--- rail-run results so far (verbatim) ---');
+    for (const r of runs) {
+      lines.push(`$ ${JSON.stringify(r.argv)} -> rc ${r.rc}`, r.tail || '');
+    }
+  }
+  const rejects = state.rejected_requests || [];
+  if (rejects.length) {
+    lines.push('--- refused requests so far (NOT executed; reason) ---');
+    for (const r of rejects) lines.push(`${JSON.stringify(r.argv)} -> ${r.why}`);
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+// ---- the decision judge ------------------------------------------------------------------------------
+
+// decide(): what the reply asks for. Returns the kind as the single line "<kind>\t<why>" the bash
+// rail reads. A request is judged by checkArgv (or, under the mutant, approved wholesale).
+function decide({ state, task, repoRoot, replyText, argvFile, verdictFile }) {
+  const text = String(replyText == null ? '' : replyText).trim();
+  // A model may wrap its object in a fence or lead with a sentence; take the first {...} block that
+  // parses. Anything else is unparseable — fail-closed, never "matches".
+  let obj = null;
+  const start = text.indexOf('{');
+  if (start !== -1) {
+    for (let end = text.length; end > start; end = text.lastIndexOf('}', end - 1)) {
+      try {
+        obj = JSON.parse(text.slice(start, end + 1));
+        break;
+      } catch {
+        // widen the search backwards
+      }
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { kind: 'unparseable', why: 'no_json_object' };
+
+  if (obj.schema === 'readback-decision/1' || Array.isArray(obj.requests)) {
+    const requests = Array.isArray(obj.requests) ? obj.requests : [];
+    const first = requests.find((r) => r && Array.isArray(r.argv));
+    if (!first) return { kind: 'unparseable', why: 'decision_without_argv' };
+    const argv = first.argv;
+    const gate = require('./readback-gate');
+    const r = gate.checkArgv(argv, { taskId: task, repoRoot });
+    if (!r.ok) {
+      // Write the REFUSED argv too: rejected_requests[] has to show the caller what was asked for
+      // and not run, and the rail reads this file. It never reaches exec — the rail's `rejected`
+      // branch records and continues without running anything.
+      if (Array.isArray(argv)) fs.writeFileSync(argvFile, JSON.stringify(argv));
+      return { kind: 'rejected', why: r.why || 'not_in_allowlist' };
+    }
+    fs.writeFileSync(argvFile, JSON.stringify(r.argv));
+    return { kind: 'request', why: '' };
+  }
+
+  if (obj.schema === 'readback-verdict/1') {
+    // The rail does not trust the model's own tally of what ran: commands_run[] in the emitted
+    // result is the rail's record, so the model's copy is dropped here rather than double-counted.
+    fs.writeFileSync(verdictFile, JSON.stringify(obj));
+    state.verdict = obj;
+    return { kind: 'verdict', why: '' };
+  }
+  return { kind: 'unparseable', why: `unknown_schema:${String(obj.schema || 'none')}` };
+}
+
+// ---- commands ---------------------------------------------------------------------------------------
+
+function main(argv) {
+  const cmd = argv[0];
+  const stateFile = argFile(argv, 'state-file');
+  if (!stateFile) throw new Error('--state-file is required');
+
+  if (cmd === 'init') {
+    writeState(stateFile, { commands_run: [], rejected_requests: [], verdict: null });
+    return;
+  }
+
+  const state = readState(stateFile);
+
+  if (cmd === 'record-run') {
+    const argvJson = arg(argv, 'argv-json');
+    const a = argvJson ? JSON.parse(argvJson) : argvFromFile(argFile(argv, 'argv-file'));
+    const tailFile = argFile(argv, 'tail-file');
+    state.commands_run.push({
+      argv: Array.isArray(a) ? a : [],
+      rc: Number(arg(argv, 'rc') || 0),
+      tail: tailFile ? tailOf(fs.readFileSync(tailFile, 'utf8')) : '',
+    });
+    writeState(stateFile, state);
+    return;
+  }
+
+  if (cmd === 'record-reject') {
+    const a = argvFromFile(argFile(argv, 'argv-file'));
+    state.rejected_requests.push({ argv: Array.isArray(a) ? a : [], why: arg(argv, 'why') || 'not_in_allowlist' });
+    writeState(stateFile, state);
+    return;
+  }
+
+  if (cmd === 'prompt') {
+    const fixedFile = argFile(argv, 'fixed-reads-file');
+    const fixed = fixedFile && fs.existsSync(fixedFile) ? fs.readFileSync(fixedFile, 'utf8') : '';
+    const prompt = buildPrompt({
+      state,
+      task: arg(argv, 'task'),
+      turn: Number(arg(argv, 'turn') || 1),
+      maxTurns: Number(arg(argv, 'max-turns') || 6),
+      converge: arg(argv, 'converge') === '1',
+      fixedReads: fixed,
+    });
+    fs.writeFileSync(argFile(argv, 'out'), prompt);
+    return;
+  }
+
+  if (cmd === 'call-model') {
+    const promptFile = argFile(argv, 'prompt-file');
+    const prompt = fs.readFileSync(promptFile, 'utf8');
+    return postMessages({
+      baseUrl: arg(argv, 'base-url'),
+      tokenEnv: arg(argv, 'token-env'),
+      model: arg(argv, 'model'),
+      lane: arg(argv, 'lane'),
+      prompt,
+      timeoutMs: 120000,
+    }).then((body) => {
+      fs.writeFileSync(argFile(argv, 'out'), extractText(body));
+    });
+  }
+
+  if (cmd === 'decide') {
+    const replyFile = argFile(argv, 'reply-file');
+    const text = fs.existsSync(replyFile) ? fs.readFileSync(replyFile, 'utf8') : '';
+    const r = decide({
+      state,
+      task: arg(argv, 'task'),
+      repoRoot: arg(argv, 'repo-root'),
+      replyText: text,
+      argvFile: argFile(argv, 'argv-file'),
+      verdictFile: argFile(argv, 'verdict-file'),
+    });
+    if (r.kind === 'verdict') writeState(stateFile, state);
+    process.stdout.write(`${r.kind}\t${r.why}\n`);
+    return;
+  }
+
+  if (cmd === 'take-verdict') {
+    fs.writeFileSync(argFile(argv, 'out'), state.verdict ? JSON.stringify(state.verdict) : '');
+    return;
+  }
+
+  if (cmd === 'result') {
+    const status = arg(argv, 'status') || 'no_verdict';
+    // A refusal can happen before the scratch exists (bad arguments, a cloud seat, an unlisted
+    // engine): the state file is then absent, and an absent state means an empty run, not a
+    // failure to emit. Only the verdict path needs a state file.
+    //
+    // summary{} is part of the §4 shape on EVERY path, including no_verdict: a caller reads the
+    // tallies to decide what to do, and an absent field is not a zero. On a non-verdict path the
+    // tallies are derived from the criteria actually carried (empty), never invented.
+    const emptySummary = () => ({ deliverable: 0, send_back: 0, keep_waiting: 0, named_waits: [] });
+    const out = {
+      schema: 'readback-verdict/1',
+      task: arg(argv, 'task'),
+      status,
+      engine: arg(argv, 'engine') || null,
+      turns: Number(arg(argv, 'turns') || 0),
+      criteria: [],
+      summary: emptySummary(),
+      commands_run: state.commands_run,
+      rejected_requests: state.rejected_requests,
+      error: arg(argv, 'error') || null,
+    };
+    // criteria[] and summary are carried ONLY from a verdict the library accepted. The bash rail ran
+    // validateVerdict before calling this with status "verdict"; this re-check keeps a malformed
+    // document from ever reaching a caller as if it were a judgement.
+    if (status === 'verdict' && state.verdict) {
+      const gate = require('./readback-gate');
+      if (gate.validateVerdict(state.verdict).ok) {
+        out.criteria = state.verdict.criteria || [];
+        out.summary = state.verdict.summary;
+      } else {
+        out.status = 'no_verdict';
+      }
+    }
+    process.stdout.write(`${JSON.stringify(out)}\n`);
+    return;
+  }
+
+  throw new Error(`unknown command: ${cmd || '(none)'}`);
+}
+
+try {
+  main(process.argv.slice(2));
+} catch (err) {
+  process.stderr.write(`readback-loop: ${err && err.message ? err.message : String(err)}\n`);
+  process.exit(1);
+}

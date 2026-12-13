@@ -86,3 +86,16 @@ Inherit from `~/.claude/CLAUDE.md` (Traditional Chinese, terse decisions like `g
 
 - With `superpowers` installed, orchestrators consult `.claude/dispatch-config.md` (defaults: [`project-config-template/dispatch-config.md`](project-config-template/dispatch-config.md)).
 - A dispatch brief that relies on rules in a subdirectory must say "read <subdir>/AGENTS.md first".
+
+## More don'ts
+
+Moved from the root CLAUDE.md (size cap) when the temporary lever milestone was added (Fleet-Task 01M9K9EM79).
+
+- Don't introduce new severity vocabulary — use the unified 4-tier above.
+- Don't add a second canonical statement of "what the reviewer reads" — code-review.md Invocation § is canonical; reviewer.md Workflow §1 references it.
+- Don't put release notes in a Scripts-inventory row; `CHANGELOG.md` owns history (`scripts/CLAUDE.md`).
+- Don't claim cross-platform env vars or CLI subcommands unverified ([`references/multi-agent-portability.md`](references/multi-agent-portability.md) § "Corrected — previously mislabelled").
+
+## Mission graphs
+
+- Mission graphs: node `verification_commands` stay fast and fixed, never `bash hooks/tests/run.sh`; the whole suite runs once, alone, before a campaign merges into `develop`; red means no merge. Editing a sealed graph breaks its pinned digest.

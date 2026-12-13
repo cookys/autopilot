@@ -104,38 +104,30 @@ assert_not_contains "$(cat "$LOG")" "lock list" "auto + cloud model never querie
 #    override other dispatch suites use.
 # 2. A PATH stub for codex — the worker env allowlist (2ae7b161ff) spawns every runner under
 #    `env -i`, so a caller-exported --codex-bin path variable never reaches the stub. The stub
-#    records its own argv instead.
+#    records its own argv instead. The record path is baked into the stub (unquoted heredoc):
+#    CODEX_ARGV_FILE is NOT allowlisted, so env -i strips it and the worker cannot see an
+#    exported evidence path.
 GIT="git -c user.email=t@t -c user.name=t -c init.defaultBranch=develop -c commit.gpgsign=false"
 SBX="$TEST_TMP/repo"; mkdir -p "$SBX"; $GIT -C "$SBX" init -q; $GIT -C "$SBX" commit -q --allow-empty -m base
 mkdir -p "$TEST_TMP/codex-home"; echo '{}' >"$TEST_TMP/codex-home/auth.json"
 STUB_CODEX="$TEST_TMP/codex"; CODEX_ARGV="$TEST_TMP/codex.argv"; : >"$CODEX_ARGV"
-cat >"$STUB_CODEX" <<'EOS'
+cat >"$STUB_CODEX" <<EOF
 #!/usr/bin/env bash
-case "$*" in
+case "\$*" in
   *"exec --help"*) printf -- '--dangerously-bypass-approvals-and-sandbox\n--dangerously-bypass-hook-trust\n'; exit 0 ;;
   *"--version"*) echo "codex-cli 9.9.9 (test stub)"; exit 0 ;;
 esac
-printf '%s\n' "$@" >"$CODEX_ARGV_FILE"
+printf '%s\\n' "\$@" >>"$CODEX_ARGV"
 echo edited > bench-edit.txt
-EOS
+EOF
 chmod +x "$STUB_CODEX"
 mkdir -p "$TEST_TMP/bin"
 ln -s "$STUB_CODEX" "$TEST_TMP/bin/codex"
-# The worker runs under `unshare --user ... -- bash -c '...' _ ...` (mount isolation) and then
-# `env -i`; BASH_ENV is sourced by the inner bash before the script body, which is where the
-# re-exec argv is recorded.
-C_ENV_RUNS="$TEST_TMP/c-env-runs.sh"
-cat >"$C_ENV_RUNS" <<EOF
-if [ "\${CODEX_ARGV_FILE:-}" != "" ]; then
-  printf '%s\\n' "\$*" >>"$CODEX_ARGV"
-fi
-EOF
 echo "say ok" >"$TEST_TMP/prompt.txt"
 held_json >"$STATE"
 : >"$LOG"
 frc=0
-(cd "$SBX" && timeout 120 env -u REPO_ROOT -u CONSUMING_REPO_ROOT CODEX_HOME="$TEST_TMP/codex-home" CODEX_ARGV_FILE="$CODEX_ARGV" \
-  BASH_ENV="$C_ENV_RUNS" \
+(cd "$SBX" && timeout 120 env -u REPO_ROOT -u CONSUMING_REPO_ROOT CODEX_HOME="$TEST_TMP/codex-home" \
   AUTOPILOT_NONCLAUDE_HOME_DENY=0 \
   DISPATCH_DETACH=0 AUTOPILOT_SETTLE_MS=0 AUTOPILOT_FLEET_TASK=01M9BB6PEJXW8TJTXASDCM3YF6 \
   PATH="$TEST_TMP/bin:$PATH" \
@@ -144,6 +136,16 @@ frc=0
   >"$TEST_TMP/full.out" 2>"$TEST_TMP/full.err") || frc=$?
 assert_eq "$frc" 0 "codex dispatch completes while the claim is ACTIVE ($(tail -c 300 "$TEST_TMP/full.out"))"
 [ -s "$CODEX_ARGV" ]; assert_eq "$?" 0 "the codex runner was invoked"
+# Negative control on the evidence itself (01M9K9EM79K96S5PTNVZQ6WQER): the record is the stub's
+# own argv, one argv word per line. An outer BASH_ENV hook appending a flattened `$*` of the
+# dispatch CLI puts the parent-only flags on one line — that must fail here.
+assert_not_contains "$(tr '\n' ' ' <"$CODEX_ARGV")" "--codex-bin" "record carries no dispatch-CLI flag (the old flattened hook wrote those)"
+assert_not_contains "$(cat "$CODEX_ARGV")" "$SCRIPT" "record carries no outer script path (the old flattened hook wrote those)"
+# The codex arm passes exactly these 12 words to the stub: the exec argv after the bash -c
+# wrapper (CODEX_RO_SANDBOX_ARG's default is one word, so ${8+"$8"} is that word and ${9+"$9"}
+# expands to one empty word, which the word-per-line record keeps as an empty line).
+# An exact set pins the record.
+assert_eq "$(tr '\n' '|' <"$CODEX_ARGV")" 'exec|--ignore-user-config|--model|gpt-6.3-astra|--dangerously-bypass-approvals-and-sandbox|--dangerously-bypass-hook-trust|-c|model_reasoning_effort="low"|--disable|fast_mode|--disable|ultrafast_mode|' "the record is exactly the stub's 12-word exec argv ($(tr '\n' ' ' <"$CODEX_ARGV"))"
 assert_not_contains "$(cat "$TEST_TMP/full.err")" "strix-bench-window" "full codex dispatch prints no bench-window line"
 assert_not_contains "$(cat "$LOG")" "lock list" "full codex dispatch never queries the lock"
 assert_contains "$(cat "$LOG")" "event emit" "the run emitted its lane event through the working stub"

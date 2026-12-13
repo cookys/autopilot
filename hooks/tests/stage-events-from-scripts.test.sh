@@ -122,11 +122,53 @@ BEFORE="$(updates)"
 node -e 'require(process.argv[1]).emitStage({taskId:process.argv[2], stage:"merged", sha:process.argv[3], detail:process.argv[3]})' \
   "$REPO_ROOT/scripts/lib/stage-event.js" "$TASK" "$MERGE_SHA"
 assert_eq "$(updates)" "$BEFORE" "merged rerun same key writes no second call"
+# S8: the merged write parks the task on the typed release wait and carries the next step.
+assert_contains "$(cat "$FLEET_LOG")" "task progress $TASK waiting --waiting-on release:" "merged writes the release wait"
+assert_contains "$(cat "$FLEET_LOG")" "@${MERGE_SHA:0:10}" "release wait names repo at the first 10 sha chars"
+assert_contains "$(cat "$FLEET_LOG")" "換版上線後在原單讀回交件 by $(node -e 'process.stdout.write(new Date(Date.now()+24*60*60*1000).toISOString().slice(0,10))')" "merged next step carries the readback date (UTC tomorrow)"
+assert_contains "$(cat "$FLEET_LOG")" "--next-step " "merged wait carries --next-step"
 reset_log
 rm -f "$MODE/stage-events.json"
-# no --fleet-task is usage for land (the flag is required). Marker-less emit is the no-id case.
+# No task id: no fleet call at all, including the wait.
 node -e 'require(process.argv[1]).emitStage({stage:"merged", sha:"abc", detail:"abc"})' "$REPO_ROOT/scripts/lib/stage-event.js"
 assert_eq "$(updates)" "0" "merged with no task id writes no fleet call"
+assert_not_contains "$(cat "$FLEET_LOG")" "task progress " "merged with no task id writes no wait"
+reset_log
+rm -f "$MODE/stage-events.json"
+# A non-merged stage keeps the single progress call: no wait, no next step.
+node -e 'require(process.argv[1]).emitStage({taskId:process.argv[2], stage:"build", sha:process.argv[3], detail:process.argv[3]})' \
+  "$REPO_ROOT/scripts/lib/stage-event.js" "$TASK" "$MERGE_SHA"
+assert_eq "$(updates)" "1" "build writes one progress line"
+assert_not_contains "$(cat "$FLEET_LOG")" "task progress " "build writes no wait"
+assert_not_contains "$(cat "$FLEET_LOG")" "--next-step" "build carries no next step"
+assert_not_contains "$(cat "$FLEET_LOG")" "release:" "build names no release wait"
+reset_log
+rm -f "$MODE/stage-events.json"
+# No repoRoot: the wait falls back to the directory name of the resolved root.
+node -e 'require(process.argv[1]).emitStage({taskId:process.argv[2], stage:"merged", sha:process.argv[3], detail:process.argv[3]})' \
+  "$REPO_ROOT/scripts/lib/stage-event.js" "$TASK" "$MERGE_SHA" 2>/dev/null || true
+assert_contains "$(cat "$FLEET_LOG")" "release:" "merged without repoRoot still writes the wait"
+reset_log
+rm -f "$MODE/stage-events.json"
+# Negative control: with the --next-step argument removed from the merged branch, the merged case is red.
+# The mutant loads the real session-mode (the id comes from the argument), so only stage-event.js is replaced.
+# The anchor strips the argument from the code line only; the header comment keeps the flag name.
+MUT="$TEST_TMP/mut-stage-event"
+mkdir -p "$MUT"
+sed_mutant "$REPO_ROOT/scripts/lib/stage-event.js" "$MUT/stage-event.js" "s/'--next-step', //"
+if [ -f "$MUT/stage-event.js" ]; then
+  reset_log
+  rm -f "$MODE/stage-events.json"
+  node -e 'require(process.argv[1]).emitStage({taskId:process.argv[2], stage:"merged", sha:process.argv[3], detail:process.argv[3]})' \
+    "$MUT/stage-event.js" "$TASK" "$MERGE_SHA" 2>/dev/null || true
+  if grep -q -- "--next-step '" "$FLEET_LOG"; then
+    fail "negative control: mutant still carries --next-step (sed did not remove the branch)"
+  else
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  fi
+fi
+reset_log
+rm -f "$MODE/stage-events.json"
 
 export FLEET_RC=1
 rm -f "$MODE/stage-events.json"
@@ -135,6 +177,7 @@ node -e 'require(process.argv[1]).emitStage({taskId:process.argv[2], stage:"merg
 LAND_FAIL_RC=$?
 assert_exit_code "$LAND_FAIL_RC" "0" "land fleet failure does not change the helper exit"
 assert_eq "$(grep -c '^stage-event: ' "$TEST_TMP/land-fleet.err")" "1" "land fleet failure is one stderr line"
+assert_not_contains "$(cat "$FLEET_LOG")" "task progress " "fleet failure stops before the wait call"
 export FLEET_RC=0
 
 # --- dispatch-plan-review (one generation) ---

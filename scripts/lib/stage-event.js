@@ -14,6 +14,16 @@
 // when AUTOPILOT_SESSION_MODE_DIR is unset and XDG_RUNTIME_DIR is set. A repeat key writes nothing.
 // A fleet failure prints exactly one stderr line `stage-event: <reason>` per process and does not throw.
 //
+// stage === 'merged' additionally parks the task on the typed release wait and carries the next step,
+// under the same idempotent key (the pair runs after the progress line; one process emits them once):
+//   fleet task progress <id> waiting --waiting-on release:<repo>@<sha10> \
+//     stage-event: merged, awaiting rollout readback --next-step "換版上線後在原單讀回交件 by <UTC today+1 YYYY-MM-DD>"
+// <repo> is repoRoot's `git remote get-url origin` last segment (trailing slashes and one `.git` stripped;
+// the directory name when there is no origin), <sha10> the first 10 characters of the sha, the date UTC
+// tomorrow. The flag text must be "<what> by <YYYY-MM-DD>" (fleet's own rule). A failure of either call
+// prints the same single stderr line and writes no keys, so the next process retries the pair.
+// Other stages keep the single progress call.
+//
 // Failure line (fleet task comment, never task progress / task update):
 //   [fail:<實作|合併>/<n|->] <kind> engine=<engine> run=<eventId>[ <detail>]
 // Review line (fleet task comment, no fail semantics):
@@ -71,6 +81,37 @@ function readKeys(file) {
   }
 }
 
+// Repo name for the merged release wait: repoRoot's `git remote get-url origin` last segment
+// (trailing slashes and one `.git` stripped), the directory name when there is no origin.
+// Same shape as land-branch's release wait; every git failure falls back to the dir name.
+function mergedRepoName(repoRoot) {
+  const fallback = (() => {
+    try {
+      return path.basename(path.resolve(String(repoRoot)));
+    } catch {
+      return '';
+    }
+  })();
+  if (!repoRoot) return fallback;
+  try {
+    const git = spawnSync('git', ['-C', String(repoRoot), 'remote', 'get-url', 'origin'], {
+      encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    if (git.error || git.status !== 0) return fallback;
+    const s = String(git.stdout || '').trim().replace(/[\\/]+$/, '').replace(/\.git$/, '');
+    const cut = Math.max(s.lastIndexOf('/'), s.lastIndexOf(':'));
+    const name = cut >= 0 ? s.slice(cut + 1) : s;
+    return name || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+// UTC tomorrow, YYYY-MM-DD.
+function utcTomorrow() {
+  return new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
 function writeKeys(file, keys) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
@@ -79,7 +120,6 @@ function writeKeys(file, keys) {
 }
 
 function emitStage({ taskId, stage, sha, detail, repoRoot } = {}) {
-  void repoRoot;
   const id = resolveTaskId(taskId);
   if (!id) return { ok: true, skipped: 'no-task' };
   const stageName = String(stage || '');
@@ -91,17 +131,44 @@ function emitStage({ taskId, stage, sha, detail, repoRoot } = {}) {
   const keys = readKeys(file);
   if (keys[key]) return { ok: true, skipped: 'duplicate' };
   if (fleetDown) return { ok: false, skipped: 'fleet-down' };
-  let result;
-  try {
-    result = fleetTask.progress(id, text);
-  } catch (error) {
-    result = { ok: false, error: error.message };
+  const merged = stageName === 'merged';
+  const waitArgs = merged
+    ? [
+      'task', 'progress', id, 'waiting',
+      '--waiting-on', `release:${mergedRepoName(repoRoot)}@${shaText.slice(0, 10)}`,
+      'stage-event: merged, awaiting rollout readback',
+      '--next-step', `換版上線後在原單讀回交件 by ${utcTomorrow()}`,
+    ]
+    : null;
+  const calls = [() => fleetTask.progress(id, text)];
+  if (waitArgs) {
+    calls.push(() => {
+      const run = spawnSync(fleetTask.bin(), waitArgs, {
+        encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      if (run.error) {
+        return { ok: false, error: run.error.code === 'ETIMEDOUT' ? 'timed out after 15000ms' : run.error.message };
+      }
+      if (run.status !== 0) {
+        const why = (run.stderr || '').trim().split('\n')[0];
+        return { ok: false, error: why || `exit ${run.status}` };
+      }
+      return { ok: true };
+    });
   }
-  if (!result.ok) {
-    fleetDown = true;
-    const why = String(result.error || 'fleet progress failed').split('\n')[0];
-    process.stderr.write(`stage-event: ${why}\n`);
-    return { ok: false, error: why };
+  for (const call of calls) {
+    let result;
+    try {
+      result = call();
+    } catch (error) {
+      result = { ok: false, error: error.message };
+    }
+    if (!result.ok) {
+      fleetDown = true;
+      const why = String(result.error || 'fleet progress failed').split('\n')[0];
+      process.stderr.write(`stage-event: ${why}\n`);
+      return { ok: false, error: why };
+    }
   }
   keys[key] = true;
   try {

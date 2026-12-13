@@ -133,15 +133,19 @@ function suggestEndpoint(doc, currentEndpoint, model) {
 }
 
 // -> { ok, lines, hint, applicable } — lines are the stderr report; hint is null or a string.
-// applicable is false for an endpoint that is not in the roster at all: the name
-// check does not judge it (rc 0, no lines), so a cloud or fixture endpoint's model
-// passes through untouched.
+// applicable is false when the roster cannot establish the model name; the
+// check warns and lets the model pass through untouched.
 function check(doc, endpoint, model) {
   if (!isRosterEndpoint(doc, endpoint)) {
-    return { ok: true, lines: [], hint: null, applicable: false };
+    return { ok: true, lines: ['warning: local model roster has no entry for this endpoint; continuing'], hint: null, applicable: false };
   }
   const lines = [];
   const own = namesOf(doc, endpoint);
+  // A bare family name is a legacy shorthand, not a specific roster ID. A
+  // fixture or a different gateway may accept it, so its absence proves nothing.
+  if (!own.length || lower(model) === familyToken(endpoint)) {
+    return { ok: true, lines: ['warning: local model roster cannot establish this model name; continuing'], hint: null, applicable: false };
+  }
   lines.push(`${endpoint} accepts: ${own.join(', ') || '(none listed)'}`);
   for (const name of rosterEndpointNames(doc)) {
     if (lower(name) === lower(endpoint)) continue;

@@ -19,6 +19,7 @@ function options(args) {
     else throw new Error(`invalid argument: ${key}`);
   }
   if (!/^[0-9A-HJKMNP-TV-Z]{26}$/i.test(o.task || '') || !o['repo-root']) throw new Error('usage: --task <26-character ULID> --repo-root <clone> [--base <ref>] [--detach]');
+  if (o.base && (!/^[A-Za-z0-9_]/.test(o.base) || o.base.includes('..'))) throw new Error('invalid base ref');
   return o;
 }
 function textOf(x) {
@@ -58,8 +59,9 @@ function main() {
   }
   if (!base) {
     for (const s of events.map(textOf).reverse()) {
-      const match = s.match(/(?:branch|分支)\s*[:：]\s*[`"']?([\w./-]+)/i);
-      if (match) { base = match[1]; break; }
+      const match = s.match(/(?:branch|分支)\s*[:：]\s*[`"']?([A-Za-z0-9_][\w./-]*)/i);
+      const candidate = match?.[1].replace(/\.+$/, '');
+      if (candidate && !candidate.includes('..')) { base = candidate; break; }
     }
   }
   base ||= 'origin/develop';
@@ -73,10 +75,13 @@ function main() {
       const args = ['--fleet-task', o.task, '--branch', branch, '--base', base, '--prompt-file', brief, '--repo-root', o['repo-root'], '--runner', 'local', '--model', model, '--timeout', '1800', '--no-campaign'];
       if (model === 'qwen-local') args.push('--effort', 'medium');
       const run = spawnSync(process.env.DISPATCH_HETERO || path.join(__dirname, 'dispatch-hetero.sh'), args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
-      if (run.error) throw run.error;
-      const result = parseJson(run.stdout || '');
+      let result;
+      try {
+        if (run.error || run.status !== 0) throw run.error || new Error(`dispatch exited ${run.status}: ${run.stderr || ''}`);
+        result = parseJson(run.stdout || '');
+      } catch (_) { result = { status: 'failure', commit: null }; }
       attempts.push({ model, status: result.status, commit: result.commit || null });
-      if (!['failure', 'verify_failed'].includes(result.status) || result.commit) break;
+      if (!['failure', 'verify_failed'].includes(result.status)) break;
     }
     console.log(JSON.stringify({ task: o.task, attempts, branch, started_at_ms: start, ended_at_ms: Date.now() }));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }

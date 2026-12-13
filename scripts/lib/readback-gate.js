@@ -230,13 +230,15 @@ function isTypedWaiting(v) {
 // external:/resource: prefix) whose sha agrees, on the shorter length, with a LIVE fact.
 function waitsOnLiveRelease(wait, facts) {
   if (typeof wait !== 'string') return false;
+  const live = (facts.releases || []).filter((r) => r.status === 'LIVE' && typeof r.ref === 'string');
+  if (live.some((r) => r.ref === wait.trim())) return true;
+  const REF = /^release:([a-z][a-z0-9_-]*)@([0-9a-f]{7,40})$/;
   const named = wait.match(/release:[a-z][a-z0-9_-]*@[0-9a-f]{7,40}/g) || [];
   return named.some((w) => {
-    const [wc, ws] = w.slice('release:'.length).split('@');
-    return (facts.releases || []).some((r) => {
-      if (r.status !== 'LIVE') return false;
-      const [rc, rs] = String(r.ref).slice('release:'.length).split('@');
-      return rc === wc && (rs.startsWith(ws) || ws.startsWith(rs));
+    const [, wc, ws] = REF.exec(w);
+    return live.some((r) => {
+      const m = REF.exec(r.ref);
+      return Boolean(m) && m[1] === wc && (m[2].startsWith(ws) || ws.startsWith(m[2]));
     });
   });
 }

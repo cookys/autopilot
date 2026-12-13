@@ -5,6 +5,7 @@
  *
  *   show(taskId, { timeoutMs })       ->  { ok: true, task, stdout } | { ok: false, status, timedOut, error }
  *   progress(taskId, text)            ->  { ok: true } | { ok: false, status, error }   (`task update <id> <text>`, used by stage-advance)
+ *   comment(taskId, text)             ->  { ok: true } | { ok: false, status, error }   (`task comment <id> <text>`; fleet accepts at most 4,000 bytes)
  *   blocked(taskId, blockedOn, note)  ->  { ok: true } | { ok: false, status, error }
  *   dispatchEnding(taskId, {role, runId, status, sha, log}, {timeoutMs})
  *                                     ->  progress line `[dispatch:<role>] <run_id> <status> sha=<sha|-> log=<path|->`; used by the
@@ -91,6 +92,12 @@ function progress(taskId, text) {
   return run(['task', 'update', String(taskId), String(text)]);
 }
 
+// One comment line on the task. Never `task update`: the comment family is what readers
+// (intake-stats and friends) scan. A failure is returned, never thrown — the caller swallows it.
+function comment(taskId, text) {
+  return run(['task', 'comment', String(taskId), String(text)]);
+}
+
 function oneToken(v) {
   const t = String(v == null ? '' : v).trim().replace(/\s+/g, '_');
   return t || '-';
@@ -166,4 +173,4 @@ function invalidateIdentity(sid, { binPath = bin(), env = process.env } = {}) {
   if (s) identityCache.invalidate(env, s, binPath);
 }
 
-module.exports = { invalidateIdentity, show, progress, dispatchEnding, dispatchEndingText, blocked, ownerAddress, whoamiSession, bin };
+module.exports = { invalidateIdentity, show, progress, comment, dispatchEnding, dispatchEndingText, blocked, ownerAddress, whoamiSession, bin };

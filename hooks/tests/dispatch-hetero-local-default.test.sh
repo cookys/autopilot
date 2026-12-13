@@ -88,17 +88,23 @@ fi
 mkdir -p "$TEST_TMP/bin"
 cat > "$TEST_TMP/bin/bwrap" <<'BWRAP_SHIM'
 #!/usr/bin/env bash
+# Consume every option, then exec the worker argv. Each arm below shifts exactly the arity
+# bwrap itself gives that flag; a wrong count desynchronises the loop and the shim ends up
+# exec'ing a mount PATH (e.g. `--dev /dev --proc /proc true` -> `exec /proc true`, exit 126),
+# which sandbox_preflight reads as "bwrap cannot start here" and fails the case closed.
+#   2 tokens: --ro-bind|--bind|--dev-bind|--rbind SRC DEST, --chdir DIR, --setenv K V, --unsetenv K
+#   1 token:  --dev DIR, --proc DIR, --tmpfs DIR, --die-with-parent, --new-session
 workdir=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --ro-bind|--bind|--dev-bind|--rbind) shift 3 ;;
-    --dev|--proc|--tmpfs|--chdir|--setenv|--unsetenv)
+    --ro-bind|--bind|--dev-bind|--rbind|--setenv)
       case "$1" in
-        --chdir) workdir="$2" ;;
         --setenv) export "$2=$3" ;;
-        --unsetenv) unset "$2" ;;
       esac
       shift 3 ;;
+    --dev|--proc|--tmpfs) shift 2 ;;
+    --chdir) workdir="$2"; shift 2 ;;
+    --unsetenv) unset "$2"; shift 2 ;;
     --die-with-parent|--new-session) shift 1 ;;
     --) shift 1; break ;;
     -*) shift 1 ;;

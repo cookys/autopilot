@@ -11,6 +11,9 @@
 //   readTasks(fleetBin, seat, opts) -> { ok: true, tasks } | { ok: false, error, code }
 //                                   `fleet tasks --assignee <seat> --json --envelope`; the envelope
 //                                   must carry complete:true (incomplete = the list is cut).
+//   readTask(fleetBin, taskId, opts) -> { ok: true, task } | { ok: false, error, code }
+//                                   ONE ticket: `fleet task show <id> --json`, sliced the same way
+//                                   (courier warning lines may precede the document). Never guesses.
 // Node >= 20.10, built-ins only. Never writes.
 
 const { spawnSync } = require('child_process');
@@ -55,4 +58,18 @@ function readTasks(binary, seat, opts = {}) {
   return { ok: true, tasks: Array.isArray(doc.tasks) ? doc.tasks : [] };
 }
 
-module.exports = { fleetBin, sliceJson, readTasks };
+// One ticket, read the same way as the list: warning-decorated stdout is sliced, an unreadable
+// document is an error (never an empty task). The caller decides what to do with the row.
+function readTask(binary, taskId, opts = {}) {
+  const timeoutMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : FLEET_TIMEOUT_MS;
+  const result = spawnSync(binary, ['task', 'show', String(taskId), '--json'], {
+    encoding: 'utf8', timeout: timeoutMs, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (result.error) return { ok: false, error: `fleet task show failed: ${result.error.message}`, code: 3 };
+  if (result.status !== 0) return { ok: false, error: `fleet task show exited ${result.status}`, code: 3 };
+  const doc = sliceJson(result.stdout);
+  if (!doc || Array.isArray(doc)) return { ok: false, error: 'fleet task show output is not readable JSON', code: 3 };
+  return { ok: true, task: doc };
+}
+
+module.exports = { fleetBin, sliceJson, readTasks, readTask };

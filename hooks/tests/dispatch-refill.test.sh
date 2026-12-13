@@ -112,6 +112,10 @@ case "$1 ${2:-}" in
   "lock acquire")   # $1=lock $2=acquire $3=<name>  $4=--ttl  $5=<secs>
     name="${3:-}"
     printf 'fleet lock: (courier fallback note)\n' >&2
+    # lock_err: the lock family is reached (banner) but the hub errors without a held refusal.
+    if [ "$(mode lock_err)" != "" ]; then
+      printf 'fleet lock: hub unreachable\n' >&2; exit 1
+    fi
     if [ "${4:-}" != "--ttl" ]; then
       printf 'usage: fleet lock acquire <name> [--ttl <secs|30m|2h|1d>]\n' >&2; exit 1
     fi
@@ -627,20 +631,21 @@ assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "case11
 args11="$(cat "$FLEET_ARGS_FILE")"
 assert_contains "$args11" "lock acquire digest-slot:1" "case11: the slot acquire was attempted"
 
-# RED: a mutant that drops the rc-124 check greps the banner first — the killed acquire (banner
-# on stderr, rc 124) reads as "busy", both slots "full", and the script exits 0 with
-# `refill: slots full` instead of failing.
+# RED: a mutant that reads any `fleet lock` banner as busy (the pre-g4 rule) turns a hub error
+# that is not a held refusal (lock_err: banner + error, rc 1) into "busy": both slots "full", exit
+# 0 with `refill: slots full` instead of failing. The real script treats only `held` as busy.
 MUTANT11_DIR="$TEST_TMP/mutant11-scripts"; mkdir -p "$MUTANT11_DIR"
-sed 's|^  if \[ "\$rc" -eq 124 \]; then return 2; fi$|  :|' "$SCRIPT" > "$MUTANT11_DIR/dispatch-refill.sh"
+sed "s|grep -q 'held' \"\$LOCK_ERR_FILE\"|grep -q 'fleet lock' \"\$LOCK_ERR_FILE\"|" "$SCRIPT" > "$MUTANT11_DIR/dispatch-refill.sh"
 if cmp -s "$SCRIPT" "$MUTANT11_DIR/dispatch-refill.sh"; then
   fail "case11: mutant identical to the real script (mutation anchor missed)"
 else
   ln -s "$REPO_ROOT/scripts/check-fleet-task-merged.js" "$MUTANT11_DIR/check-fleet-task-merged.js"
   ln -s "$REPO_ROOT/scripts/lib" "$MUTANT11_DIR/lib"
   setup_fleet
-  printf '15\n' > "$FLEET_MODE_DIR/lock_hang"
+  printf '1\n' > "$FLEET_MODE_DIR/lock_err"
   out11m="$(bash "$MUTANT11_DIR/dispatch-refill.sh" --seat "ns/courier/test--claude" --repo-root "$WORK" 2>&1)"; rc11m=$?
-  assert_eq "$rc11m" "0" "case11: RED — the mutant reads the timeout as busy and exits 0"
+  rm -f "$FLEET_MODE_DIR/lock_err"
+  assert_eq "$rc11m" "0" "case11: RED — the banner-as-busy mutant reads a hub error as busy and exits 0"
   assert_contains "$out11m" "refill: slots full" "case11: RED — the mutant prints slots full (the silent no-op)"
   # GREEN again: the real script, same hung acquire, fails loudly.
   setup_fleet
@@ -648,5 +653,14 @@ else
   out11g="$(run_refill)"; assert_eq "$?" "1" "case11: GREEN — the real script exits 1 on the same hung acquire"
   assert_not_contains "$out11g" "refill: slots full" "case11: GREEN — never slots full"
 fi
+
+# ---- case 12: a non-held lock error is a hard error, never `slots full` ---------------------------------
+setup_fleet
+printf '1\n' > "$FLEET_MODE_DIR/lock_err"
+out="$(run_refill 2>/dev/null)"; rc=$?
+rm -f "$FLEET_MODE_DIR/lock_err"
+assert_eq "$rc" "1" "case12: a hub error on acquire exits 1"
+assert_not_contains "$out" "slots full" "case12: a hub error is not reported as slots full"
+assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "case12: ticket-run not called"
 
 finalize_test

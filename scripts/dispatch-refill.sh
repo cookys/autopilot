@@ -229,8 +229,10 @@ lock_acquire() { # <name> <ttl> — rc 0 acquired, 1 already held, 2 CLI unusabl
   case "$out" in
     "acquired:"*) return 0 ;;
   esac
-  if [ -n "$LOCK_ERR_FILE" ] && grep -q 'fleet lock' "$LOCK_ERR_FILE" 2>/dev/null; then
-    return 1                                      # the lock family answered and refused: busy
+  # Busy only on a held refusal: any other lock-family error (usage, auth, unreachable hub)
+  # is a hard error, or the refill would print `slots full` and stop silently.
+  if [ -n "$LOCK_ERR_FILE" ] && grep -q 'held' "$LOCK_ERR_FILE" 2>/dev/null; then
+    return 1                                      # the lock family refused: already held (busy)
   fi
   return 2                                        # unknown subcommand / unusable answer: hard error
 }

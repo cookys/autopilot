@@ -577,6 +577,20 @@ emit_result() {
   local error_message="$3"
   local exit_code="$4"
   local extra_fields="${5-}"
+  local category="${6-}"
+  if [ "$status" != "authored" ]; then
+    if [ -z "$category" ]; then
+      case "$status" in
+        precondition_failed) category=precondition ;;
+        runner_failed)
+          category="$(node "$_AUTHOR_SELF_DIR/engine-capability-state.js" classify-error --file "$raw_log" --exit-code "$exit_code" 2>/dev/null || true)"
+          [ -n "$category" ] && [ "$category" != unknown ] || category=unclassified ;;
+        runner_unsupported) category=unclassified ;;
+        *) category="$status" ;;
+      esac
+    fi
+    extra_fields="${extra_fields}, \"error_category\": \"$(json_escape "$category")\""
+  fi
   AUTHOR_FINAL_STATUS="$status"
 
   # One hint line per non-authored outcome, appended BEFORE the JSON is built so the same text
@@ -1109,7 +1123,12 @@ die_runner_failed() {
   ' "$_AUTHOR_SELF_DIR" "$RAW_LOG" "$err_file" 2>/dev/null || echo '""')"
   rm -f "${RUNNER_ERR_FILE:-}" 2>/dev/null || true
   extra_json=", \"transport_status\": \"$status\", \"cli_last_line\": $cli_last_line_json"
-  emit_result "$final_status" "$RAW_LOG" "$msg" "$final_exit" "$extra_json"
+  local category=""
+  if [ "$final_status" = runner_failed ]; then
+    if [ "$runner_exit_code" -eq 124 ]; then category=timeout
+    else category=engine_exit; extra_json="$extra_json, \"engine_exit\": $runner_exit_code"; fi
+  fi
+  emit_result "$final_status" "$RAW_LOG" "$msg" "$final_exit" "$extra_json" "$category"
 }
 
 check_session_mode_gate() {
@@ -1977,7 +1996,7 @@ RUNNER_ERR_FILE="$(mktemp -t dispatch-author-runner-err-XXXXXX)"
 # Output is categories only, never matched text; a hit is runner_failed and nothing is sent.
 _os_cats="$(node "$_AUTHOR_SELF_DIR/lib/outbound-secret-scan.js" --categories "$PROMPT_FILE")"; _os_rc=$?
 if [ "$_os_rc" -ne 0 ]; then
-  emit_result "runner_failed" "$RAW_LOG" "outbound_secret: ${_os_cats:-unreadable}" 3 ", \"transport_status\": \"outbound_secret\""
+  emit_result "runner_failed" "$RAW_LOG" "outbound_secret: ${_os_cats:-unreadable}" 3 ", \"transport_status\": \"outbound_secret\"" outbound_secret
 fi
 unset _os_cats _os_rc
 declare -F child_session_apply_env >/dev/null 2>&1 && child_session_apply_env "$_AUTHOR_SELF_DIR" 2>/dev/null || true   # 3b rule 3 for the in-process runner branches
@@ -2553,7 +2572,7 @@ rm -f "$RUNNER_ERR_FILE" 2>/dev/null || true
 # stdout, while any non-empty result must still clear chrome+witness+session.
 if [[ "$CODEX_TRANSPORT" -eq 1 ]]; then
   if ! codex_transport_check_all_artifacts "$CODEX_RUN_DIR"; then
-    emit_result "runner_failed" "$RAW_LOG" "codex transport artifact integrity failed" 3 ", \"transport_status\": \"exit_failure\""
+    emit_result "runner_failed" "$RAW_LOG" "codex transport artifact integrity failed" 3 ", \"transport_status\": \"exit_failure\"" transport_integrity
   fi
 fi
 
@@ -2753,10 +2772,10 @@ fi
 # witness or session-id failure. No normalization / fallback / recovery path.
 if [[ "$CODEX_TRANSPORT" -eq 1 ]]; then
   if ! codex_transport_has_chrome_frame "$CODEX_STDERR"; then
-    emit_result "runner_failed" "$RAW_LOG" "codex transport chrome frame missing" 3 ", \"transport_status\": \"exit_failure\""
+    emit_result "runner_failed" "$RAW_LOG" "codex transport chrome frame missing" 3 ", \"transport_status\": \"exit_failure\"" transport_chrome
   fi
   if ! codex_transport_verify_witness "$CODEX_STDOUT" "$CODEX_SIDECAR"; then
-    emit_result "runner_failed" "$RAW_LOG" "codex transport witness verification failed" 3 ", \"transport_status\": \"exit_failure\""
+    emit_result "runner_failed" "$RAW_LOG" "codex transport witness verification failed" 3 ", \"transport_status\": \"exit_failure\"" transport_witness
   fi
   if ! CODEX_SESSION_ID="$(codex_transport_extract_session_id "$CODEX_STDERR")"; then
     CODEX_SESSION_ID=""

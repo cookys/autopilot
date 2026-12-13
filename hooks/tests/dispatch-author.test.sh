@@ -143,6 +143,34 @@ RUNNER_RAW_LOG_PATH="$(python3 -c "import json,sys; print(json.loads(sys.stdin.r
 assert_file_exists "$RUNNER_RAW_LOG_PATH" "runner_failed raw_log exists"
 assert_contains "$(cat "$RUNNER_RAW_LOG_PATH")" "partial-output" "runner_failed raw_log retains partial output"
 
+# Result categories must also reach the finished usage row.
+AU_CATEGORY_STATE="$TEST_TMP/category-state"
+mkdir -p "$AU_CATEGORY_STATE"
+STUB_TIMEOUT="$TEST_TMP/runner-timeout"
+printf '#!/usr/bin/env bash\nexit 124\n' > "$STUB_TIMEOUT"
+chmod +x "$STUB_TIMEOUT"
+for AU_CASE in engine_exit timeout authored; do
+  case "$AU_CASE" in
+    engine_exit) AU_BIN="$STUB_PARTIAL_FAIL"; AU_EXPECT_EXIT=3 ;;
+    timeout) AU_BIN="$STUB_TIMEOUT"; AU_EXPECT_EXIT=3 ;;
+    authored) AU_BIN="$STUB_COD"; AU_EXPECT_EXIT=0 ;;
+  esac
+  OUT="$(AUTOPILOT_STATE_DIR="$AU_CATEGORY_STATE" AUTOPILOT_DISPATCH_USAGE=on DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --prompt-file "$PROMPT" --bin "$AU_BIN" --run-id "category-$AU_CASE" 2>&1)"; EXIT=$?
+  assert_eq "$AU_EXPECT_EXIT" "$EXIT" "$AU_CASE exit remains unchanged"
+  node -e '
+    const fs = require("fs"), path = require("path");
+    const [dir, kind, result] = process.argv.slice(1);
+    const json = JSON.parse(result);
+    const rows = fs.readdirSync(dir).filter(x => /^dispatch-usage-.*\.jsonl$/.test(x)).flatMap(x => fs.readFileSync(path.join(dir,x), "utf8").trim().split("\n").map(JSON.parse));
+    const row = rows.filter(x => x.run_id === `category-${kind}`).pop();
+    if (!row || row.status !== json.status) process.exit(1);
+    if (kind === "authored") {
+      if (Object.hasOwn(json, "error_category") || row.error_category !== null) process.exit(1);
+    } else if (json.error_category !== kind || row.error_category !== kind || (kind === "engine_exit" && json.engine_exit !== 42)) process.exit(1);
+  ' "$AU_CATEGORY_STATE" "$AU_CASE" "$OUT"
+  assert_eq "0" "$?" "$AU_CASE result and finished usage category"
+done
+
 # --- 3. normal output JSON parseable + raw_log path exists ---
 STUB_OK="$TEST_TMP/runner-ok"
 cat > "$STUB_OK" <<'EOF'

@@ -2294,6 +2294,22 @@ NODE
     --started-at "${DISPATCH_STARTED_EPOCH:-}" --endpoint "${ENDPOINT:-}" --brief-file "${PROMPT_FILE:-}" \
     --provider-session-id "${PROVIDER_SESSION_ID:-${CHILD_SESSION_ID:-}}" \
     ${ledger_usage_json:+--usage-json "$ledger_usage_json"} || true
+  # Auto-refill trigger (fleet 01M9K9EM79K96S5PTNVZQ6WQER): after the finished ledger row, a
+  # background dispatch-refill.sh picks the seat's next startable ticket when
+  # AUTOPILOT_AUTO_REFILL=1. Never waits, never changes the result or the exit code.
+  # AUTOPILOT_REFILL_CHILD=1 marks a run the refill itself dispatched: its finish triggers the
+  # NEXT refill too (one layer at a time); the slot cap of 2 inside dispatch-refill.sh is what
+  # bounds the chain, so the marker does not stop recursion.
+  if [ "${AUTOPILOT_AUTO_REFILL:-0}" = "1" ] && [ -r "$SELF_DIR/dispatch-refill.sh" ]; then
+    (
+      _rf_seat="${FLEET_ADDRESS:-${AUTOPILOT_FLEET_ADDRESS:-${FLEET_MEMBER:-${FLEET_SEAT:-}}}}"
+      [ -n "$_rf_seat" ] || exit 0
+      _rf_repo="${IDENTITY_REPO_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || true)}"
+      [ -n "$_rf_repo" ] || _rf_repo="$SELF_DIR/.."
+      bash "$SELF_DIR/dispatch-refill.sh" --seat "$_rf_seat" --repo-root "$_rf_repo" >/dev/null 2>&1
+    ) >/dev/null 2>&1 &
+    disown 2>/dev/null || true
+  fi
   if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
     local _ft_sha="${2:-}" _ft_log="${LOG:-}"
     [ -n "$_ft_sha" ] && [ "$_ft_sha" != "null" ] || _ft_sha="-"

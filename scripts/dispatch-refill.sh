@@ -1,0 +1,278 @@
+#!/usr/bin/env bash
+# dispatch-refill.sh — auto-refill: when one seat's local dispatch lane ends, the machine picks
+# the next startable ticket from that seat's own queue and dispatches it through ticket-run.sh,
+# inside the window local-dispatch-board.js counts as a refill (a run started within
+# --refill-secs, default 180, of the END of that seat's previous local run). Called in the
+# background by dispatch-hetero.sh's finished-row hook when AUTOPILOT_AUTO_REFILL=1.
+#
+# USAGE:
+#   bash scripts/dispatch-refill.sh --seat <seat> [--repo-root DIR] [--dry-run]
+#
+#   --seat       the seat whose queue is refilled. Address-shaped (ns/courier/member) is used
+#                directly; a bare member name is resolved through the member form of the list.
+#   --repo-root  the checkout whose origin/develop answers "already dispatched" (default: this
+#                script's repo). Never fetched.
+#   --dry-run    pick and claim, print the ticket-run command, dispatch nothing, release.
+#
+# QUEUE READ (flag confirmed against the shipped fleet CLI; the task contract names
+# `fleet task list --assignee-self --json`, which the shipped CLI does not have):
+#   1. try `fleet task list --assignee-self --json` (the contract flag);
+#   2. else `fleet tasks --assignee <seat> --json` (the shipped form; `fleet tasks --help`:
+#      "--assignee  the tasks whose assignee is this seat ... the CLI follows every page");
+#   no JSON array on stdout at all → exit 3, dispatch nothing (never dispatch on a guess).
+#
+# PICK: state open / task_accepted ("accepted"), waiting_on empty, and no commit carrying
+#   `Fleet-Task: <id>` already on origin/develop (check-fleet-task-merged.js --json, the same
+#   checker dispatch-hetero.sh's pre-flight runs; a checker failure skips the candidate —
+#   fail closed). Order: priority P0 first (unknown priorities after), then created_at oldest.
+#   Nothing startable → exit 0 printing `refill: none`.
+#
+# CLAIMS (fleet claim; the shipped CLI's closest equivalents — `fleet claim` is not a shipped
+#   subcommand, `fleet lock acquire|release` is the lock family):
+#   - global cap 2: `fleet claim digest-slot:1`, else `digest-slot:2`; both held →
+#     exit 0 printing `refill: slots full`.
+#   - per ticket: `fleet claim digest:<id> --ttl 6000`; a failed claim moves to the next
+#     candidate; all exhausted → release the slot, exit 0 `refill: none`.
+#   The detached child's trap releases both claims when the run ends.
+#
+# BRIEF: `fleet task show <id> --json` title + body into a temp file, header line
+#   `Fleet-Task: <id>` first.
+#
+# DISPATCH (detached, setsid+nohup when available):
+#   bash scripts/ticket-run.sh --brief <file> --fleet-task <id>
+#     --branch feat/auto-<last-8-of-id-lowercased> --repo-root <repo-root>
+#     --out <runs dir>/refill-<id>.json
+#   The runs dir is the rail's own (AUTOPILOT_DISPATCH_RUNS_DIR, else runtime-paths.js
+#   rail-runs-dir, else TMPDIR). The child env carries AUTOPILOT_REFILL_CHILD=1 so the
+#   ticket-run's dispatch-hetero finished-row hook may trigger the NEXT refill: one layer at
+#   a time is allowed, the slot cap of 2 is what bounds the chain.
+#   Then one comment on the source ticket (best effort):
+#     fleet task comment <id> "[refill] run <run id> 自動補位派出（ticket-run）"
+#
+# TEST SEAMS (env):
+#   DISPATCH_REFILL_TICKET_RUN   the ticket-run script (default <repo>/scripts/ticket-run.sh)
+#   AUTOPILOT_FLEET_BIN / FLEET_BIN   the fleet binary (default fleet)
+#   AUTOPILOT_DISPATCH_RUNS_DIR  the runs dir for --out (else rail-runs-dir / TMPDIR)
+#
+# EXIT: 0 dispatched, or `refill: none` / `refill: slots full`; 2 usage; 3 queue unreadable.
+#
+# RULES: never reads credentials or transcripts; never fetches; every external command
+# carries a timeout. Mirrored to platforms/codex/plugin/scripts/dispatch-refill.sh.
+
+set -uo pipefail
+
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+TICKET_RUN_SCRIPT="${DISPATCH_REFILL_TICKET_RUN:-$SELF_DIR/ticket-run.sh}"
+FLEET="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
+CHECK_MERGED_JS="$SELF_DIR/check-fleet-task-merged.js"
+RUNTIME_PATHS_JS="$SELF_DIR/lib/runtime-paths.js"
+TASK_ID_RE='^[0-9A-HJKMNP-TV-Z]{26}$'
+
+usage() {
+  cat >&2 <<'EOF'
+usage: bash scripts/dispatch-refill.sh --seat <ns/courier/member> [--repo-root DIR] [--dry-run]
+EOF
+  exit 2
+}
+
+SEAT="" ; REPO_ROOT="$(cd "$SELF_DIR/.." && pwd)" ; DRY_RUN=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --seat)      [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; SEAT="$2"; shift 2 ;;
+    --repo-root) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REPO_ROOT="$2"; shift 2 ;;
+    --dry-run)   DRY_RUN=1; shift ;;
+    -h|--help)   usage ;;
+    *) echo "dispatch-refill: unknown argument: $1" >&2; usage ;;
+  esac
+done
+[ -n "$SEAT" ] || usage
+[ -d "$REPO_ROOT" ] || { echo "dispatch-refill: repo-root not a directory: $REPO_ROOT" >&2; exit 2; }
+
+# The runs dir the dispatch rail writes to: env override, else the rail's own resolver, else TMPDIR.
+runs_dir() {
+  if [ -n "${AUTOPILOT_DISPATCH_RUNS_DIR:-}" ]; then
+    printf '%s' "$AUTOPILOT_DISPATCH_RUNS_DIR"
+  elif command -v node >/dev/null 2>&1 && [ -r "$RUNTIME_PATHS_JS" ]; then
+    node "$RUNTIME_PATHS_JS" rail-runs-dir 2>/dev/null || printf '%s' "${TMPDIR:-/tmp}"
+  else
+    printf '%s' "${TMPDIR:-/tmp}"
+  fi
+}
+
+# ---- 1. the seat's queue -------------------------------------------------------------------------
+# The contract flag first; the shipped form when the CLI does not know it. Both must print one
+# JSON array on stdout; anything else is NOT a queue: exit 3.
+json_is_array() {
+  printf '%s' "$1" | node -e '
+    let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
+      try { const j = JSON.parse(s); process.exit(Array.isArray(j) ? 0 : 1); } catch { process.exit(1); }
+    });'
+}
+
+queue_json=""
+if list_out="$(timeout 20 "$FLEET" task list --assignee-self --json 2>/dev/null)" && json_is_array "$list_out"; then
+  queue_json="$list_out"
+elif list_out="$(timeout 20 "$FLEET" tasks --assignee "$SEAT" --json 2>/dev/null)" && json_is_array "$list_out"; then
+  queue_json="$list_out"
+else
+  echo "dispatch-refill: fleet queue unreadable (no JSON array); nothing dispatched" >&2
+  exit 3
+fi
+
+# ---- 2. candidates -----------------------------------------------------------------------------------
+# One node pass: filter, sort, print "<id>\t<title>" per line. The merged-check runs per
+# candidate in bash (check-fleet-task-merged.js has its own exit vocabulary), so node stays
+# out of that loop.
+candidates="$(printf '%s' "$queue_json" | node -e '
+  let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
+    let rows;
+    try { rows = JSON.parse(s); } catch { process.exit(1); }
+    if (!Array.isArray(rows)) process.exit(1);
+    const PRIO = { P0: 0, P1: 1, P2: 2, P3: 3, P4: 4 };
+    const out = [];
+    for (const r of rows) {
+      if (!r || typeof r !== "object") continue;
+      const id = typeof r.task_id === "string" ? r.task_id : (typeof r.id === "string" ? r.id : "");
+      if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) continue;
+      const state = String(r.state || "");
+      if (state !== "open" && state !== "task_accepted" && state !== "accepted") continue;
+      const waiting = r.waiting_on;
+      if (waiting !== null && waiting !== undefined && String(waiting).trim() !== "") continue;
+      const prio = PRIO[String(r.priority)] !== undefined ? PRIO[String(r.priority)] : 99;
+      const created = Date.parse(String(r.created_at || ""));
+      out.push({ id, prio, created: Number.isFinite(created) ? created : Number.MAX_SAFE_INTEGER, title: String(r.title || "").split("\n")[0].slice(0, 120) });
+    }
+    out.sort((a, b) => (a.prio - b.prio) || (a.created - b.created) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    for (const c of out) process.stdout.write(c.id + "\t" + c.title + "\n");
+  });')" || { echo "dispatch-refill: queue rows unparseable; nothing dispatched" >&2; exit 3; }
+
+# ---- 3. pick ----------------------------------------------------------------------------------------
+# First candidate whose Fleet-Task trailer is NOT yet on origin/develop. A checker failure
+# (rc 1: git failed / ref missing) skips the candidate — fail closed, never re-dispatch work
+# that may already be merged. rc 3 = merged, rc 0 = clear.
+pick_id="" ; pick_title=""
+while IFS=$'\t' read -r cid ctitle; do
+  [ -n "$cid" ] || continue
+  node "$CHECK_MERGED_JS" "$cid" --repo-root "$REPO_ROOT" --target origin/develop --json >/dev/null 2>&1
+  case $? in
+    0) pick_id="$cid"; pick_title="$ctitle"; break ;;   # clear: startable
+    *) continue ;;                                       # merged (3) or undecidable (1): skip
+  esac
+done <<< "$candidates"
+
+if [ -z "$pick_id" ]; then
+  echo "refill: none"
+  exit 0
+fi
+
+# ---- 4. claims --------------------------------------------------------------------------------------
+# Global cap 2 first: digest-slot:1, else digest-slot:2; both held → slots full.
+claim_slot=""
+if timeout 10 "$FLEET" claim digest-slot:1 >/dev/null 2>&1; then
+  claim_slot="digest-slot:1"
+elif timeout 10 "$FLEET" claim digest-slot:2 >/dev/null 2>&1; then
+  claim_slot="digest-slot:2"
+else
+  echo "refill: slots full"
+  exit 0
+fi
+
+# Per-ticket hold: the pick first; a failed claim walks the remaining candidates.
+claim_ticket=""
+if timeout 10 "$FLEET" claim "digest:$pick_id" --ttl 6000 >/dev/null 2>&1; then
+  claim_ticket="$pick_id"
+else
+  while IFS=$'\t' read -r cid _ctitle; do
+    [ -n "$cid" ] || continue
+    [ "$cid" = "$pick_id" ] && continue
+    if timeout 10 "$FLEET" claim "digest:$cid" --ttl 6000 >/dev/null 2>&1; then
+      claim_ticket="$cid"
+      break
+    fi
+  done <<< "$candidates"
+fi
+
+if [ -z "$claim_ticket" ]; then
+  timeout 10 "$FLEET" claim release "$claim_slot" >/dev/null 2>&1 || true
+  echo "refill: none"
+  exit 0
+fi
+
+# The claim walked past the merged-check pick: recompute the derived fields for the new id.
+if [ "$claim_ticket" != "$pick_id" ]; then
+  pick_id="$claim_ticket"
+  pick_title=""
+fi
+
+id8="$(printf '%s' "$pick_id" | tr 'A-Z' 'a-z' | tail -c 9)"; id8="${id8: -8}"
+branch="feat/auto-${id8}"
+run_id="refill-$id8-$$"
+
+if [ "$DRY_RUN" -eq 1 ]; then
+  echo "refill: dry-run seat=$SEAT task=$pick_id branch=$branch slot=$claim_slot"
+  echo "refill: dry-run would dispatch: bash $TICKET_RUN_SCRIPT --brief <brief-file> --fleet-task $pick_id --branch $branch --repo-root $REPO_ROOT --out $(runs_dir)/refill-$pick_id.json"
+  # Nothing is dispatched: release both claims this dry run took.
+  timeout 10 "$FLEET" claim release "$claim_slot" >/dev/null 2>&1 || true
+  timeout 10 "$FLEET" claim release "digest:$pick_id" >/dev/null 2>&1 || true
+  exit 0
+fi
+
+# ---- 5. brief -----------------------------------------------------------------------------------------
+brief_file="$(mktemp -t dispatch-refill-brief-XXXXXX)" || { echo "dispatch-refill: mktemp failed" >&2; exit 1; }
+show_json="$(timeout 20 "$FLEET" task show "$pick_id" --json 2>/dev/null || true)"
+{
+  printf 'Fleet-Task: %s\n\n' "$pick_id"
+  if [ -n "$show_json" ]; then
+    printf '%s' "$show_json" | node -e '
+      let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
+        let j; try { j = JSON.parse(s); } catch { process.exit(0); }
+        if (!j || typeof j !== "object") process.exit(0);
+        const title = String(j.title || "").trim();
+        const body = String(j.body || "").trim();
+        if (title) process.stdout.write(title + "\n\n");
+        if (body) process.stdout.write(body + "\n");
+      });'
+  fi
+  # A ticket whose body could not be read still gets its header line: the trailer stays
+  # traceable and ticket-run gets a non-empty brief.
+} > "$brief_file"
+
+# ---- 6. dispatch (detached; the child releases both claims on exit) ------------------------------------
+out_dir="$(runs_dir)"
+mkdir -p "$out_dir" 2>/dev/null || true
+out_file="$out_dir/refill-$pick_id.json"
+
+wrapper_file="$(mktemp -t dispatch-refill-wrap-XXXXXX.sh)" || { rm -f "$brief_file"; echo "dispatch-refill: mktemp failed" >&2; exit 1; }
+{
+  printf '#!/usr/bin/env bash\nset -u\n'
+  printf 'cleanup() {\n'
+  printf '  fleet_bin="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"\n'
+  printf '  timeout 10 "$fleet_bin" claim release %q >/dev/null 2>&1 || true\n' "$claim_slot"
+  printf '  timeout 10 "$fleet_bin" claim release %q >/dev/null 2>&1 || true\n' "digest:$pick_id"
+  printf '  rm -f %q %q\n' "$brief_file" "$wrapper_file"
+  printf '}\ntrap cleanup EXIT\n'
+  # NOT exec: exec replaces this shell and drops the EXIT trap, so the claim release would never
+  # fire. Run ticket-run as a child; cleanup runs when the wrapper exits after it.
+  printf 'AUTOPILOT_REFILL_CHILD=1'
+  printf ' %q' bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
+    --branch "$branch" --repo-root "$REPO_ROOT" --out "$out_file"
+  printf '\n'
+} > "$wrapper_file"
+chmod +x "$wrapper_file"
+
+dispatch_log="$out_dir/refill-$pick_id.dispatch.log"
+if command -v setsid >/dev/null 2>&1 && command -v nohup >/dev/null 2>&1; then
+  setsid nohup bash "$wrapper_file" >"$dispatch_log" 2>&1 &
+else
+  nohup bash "$wrapper_file" >"$dispatch_log" 2>&1 &
+fi
+disown 2>/dev/null || true
+# The wrapper is NOT removed here: the detached child runs it, and a parent-side rm races the
+# setsid/nohup fork (the child can try to read a file the parent already unlinked). The child's
+# cleanup trap removes the wrapper together with the brief when the run ends.
+
+# ---- 7. comment back on the source ticket (best effort; never changes the exit) -------------------------
+timeout 10 "$FLEET" task comment "$pick_id" "[refill] run $run_id 自動補位派出（ticket-run）" >/dev/null 2>&1 || true
+
+echo "refill: dispatched task=$pick_id branch=$branch slot=$claim_slot out=$out_file"
+exit 0

@@ -148,6 +148,7 @@ write_stub_claude() {
   # duration travels via a baked file path rather than an ambient env var.
   cat > "$STUB_CLAUDE" <<EOF
 #!/usr/bin/env bash
+printf 'called\n' >> "$TEST_TMP/claude-calls"
 cat > got-prompt.txt
 pwd > worktree-pwd.txt
 printf '%s\n' "\$@" > local-argv.txt
@@ -313,6 +314,15 @@ assert_eq "$TABLE_IMPL_MODEL" "$(json_get "$OUT" model)" "a6: result model is th
 assert_eq "$TABLE_IMPL_ENDPOINT" "$(node -e 'const o=JSON.parse(String(process.argv[1]).split(/\r?\n/).reverse().find(l=>l.trim().startsWith("{")));process.stdout.write(String(o.endpoint||""))' "$OUT")" "a6: result endpoint is the routing table's implementer endpoint"
 assert_contains "$(git -C "$SBX" show "feat/local-a6:local-argv.txt" 2>/dev/null)" "$(printf -- '--model\n%s' "$TABLE_IMPL_MODEL")" "a6: the worker is launched with the qualified model"
 # An explicit --model is a pin: the default never overwrites it, and the endpoint follows that model.
+: > "$TEST_TMP/claude-calls"
+run_local unknown-model --runner local --pin-reason "test fixture" --model glm
+assert_eq "2" "$EXIT" "unknown model: rejected before launch"
+assert_eq "precondition_failed" "$(json_get "$OUT" status)" "unknown model: precondition failure"
+assert_contains "$OUT $ERR" "model 'glm' is not a name of local endpoint" "unknown model: explains rejection"
+assert_contains "$OUT $ERR" "qwen-local" "unknown model: lists available names"
+if [ -s "$TEST_TMP/claude-calls" ]; then
+  fail "unknown model: worker must not be called"
+fi
 RUNS="$TEST_TMP/runs-a6b"; mkdir -p "$RUNS"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL="http://127.0.0.1:${LEASE_PORT}" \
@@ -321,6 +331,8 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="
 [ "$EXIT" -eq 0 ] || printf 'local-default diagnostic (a6b): %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/a6b.err")" >&2
 assert_eq "0" "$EXIT" "a6b: explicit --model exits 0"
 assert_eq "qwen-local" "$(json_get "$OUT" model)" "a6b: explicit --model is never rewritten by the default"
+assert_contains "$(cat "$TEST_TMP/claude-calls")" "called" "a6b: worker was called"
+assert_contains "$(git -C "$SBX" show feat/local-a6b:local-argv.txt 2>/dev/null)" "$(printf -- '--model\n%s' qwen-local)" "a6b: worker receives the accepted model"
 
 # (a7) Negative control: the routing-table default taken back out turns (a6) red.
 MUT_LOCAL_DEFAULT="$TEST_TMP/dispatch-hetero.familydefault.sh"

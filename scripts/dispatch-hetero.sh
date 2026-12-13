@@ -4934,6 +4934,12 @@ if [ "$RUNNER" = "local" ]; then
   apply_runner_local
 fi
 
+if [ "$RUNNER" = "cc-shim" ] && [ -n "${ENDPOINT:-}" ] && [ "$MODEL_SUPPLIED" -eq 1 ]; then
+  _lmn_out="$(node "$SELF_DIR/lib/local-model-names.js" check "$ENDPOINT" "$MODEL" 2>&1)" && : \
+    || die_precondition "model '$MODEL' is not a name of local endpoint '$ENDPOINT':
+$_lmn_out"
+fi
+
 if [ "$LOCAL_RUNNER" -eq 1 ] && [ "$EFFORT_EXPLICIT" -eq 1 ] && { [ "$EFFORT" = "high" ] || [ "$EFFORT" = "max" ]; }; then
   die_precondition "--runner local supports --effort low|medium|xhigh (got: $EFFORT)"
 fi

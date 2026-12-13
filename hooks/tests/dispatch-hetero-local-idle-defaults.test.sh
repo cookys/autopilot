@@ -150,10 +150,12 @@ assert_contains "$OUT" "watch limits: idle=360s (default_local)" \
 MUT2="$TEST_TMP/mut-flag"
 mkdir -p "$MUT2"
 cp -r "$REPO_ROOT/scripts" "$MUT2/scripts"
-sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$MUT2/scripts/dispatch-hetero.sh" \
+# Two edits, each through sed_mutant (one sed command per call): pristine -> step1 -> mutant.
+sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$TEST_TMP/mut-flag-step1.sh" \
   's/^    IDLE_TIMEOUT_SOURCE="flag"$/    IDLE_TIMEOUT_SOURCE="default_local"/'
-sed_mutate "$MUT2/scripts/dispatch-hetero.sh" \
+sed_mutant "$TEST_TMP/mut-flag-step1.sh" "$MUT2/scripts/dispatch-hetero.sh" \
   's/^    idle_spec="\$IDLE_TIMEOUT"$/    idle_spec="$LOCAL_IDLE_TIMEOUT"/'
+chmod +x "$MUT2/scripts/dispatch-hetero.sh"
 run_case mutflag "$MUT2/scripts" --runner local --idle-timeout 7m --hard-timeout 30m
 assert_not_contains "$OUT" "idle=420s (flag)" \
   "e: negative control red: with the flag arm inert the 7m flag never reaches idle"

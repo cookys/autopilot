@@ -1,0 +1,57 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-Q33.md@5670fb3c77046106e43e2efa7ccd470b38e0993c#conv-Q33",
+  "plan_base_sha": "5670fb3c77046106e43e2efa7ccd470b38e0993c",
+  "trio_artifact": "trio-conv-Q33.json",
+  "pm_ruling": "01M9QPJX0BMPDV05C4341NRERF",
+  "note": "PM ruling 01M9QPJX0BMPDV05C4341NRERF: one single-seat SHIP-AS-IS review (of 5791751751e5f78df232cbf91c21ef284516aea3) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "conv-Q33",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "5791751751e5f78df232cbf91c21ef284516aea3",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/lib/fleet-read.js, scripts/release-wait-backfill.js, scripts/ticket-reconcile.js, their platforms/codex/plugin/scripts/ mirrors, scripts/ticket-reconcile.test.js, docs/dev/scripts-index.md, and docs/scripts-inventory.md; evidence=all three mirrored script files match byte-for-byte by git blob hash (0934bbb6f4, e5193d283f, 1387277e8a), release-wait-backfill.js preserves its envelope-completeness and exit-3 gates via lib/fleet-read.js, ticket-reconcile.js computes summary/balance_ok dynamically from post-apply rows without shelling out or executing ticket body text, and regression tests (8)-(12) pin R1 typed-wait discrimination, dead-pid/n/a-scope R2 verdict, bare/warning-decorated array parsing in childTickets, --live-ref plus --all fallback in findMerge, and not_all_met readback reporting so reverting any fix turns the assertions red; conclusion=all acceptance criteria and convergence constraints are met with no in-scope MUST-FIX remaining",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-V4VcsJ",
+      "error": null,
+      "usage": {
+        "total_tokens": 47430,
+        "input_tokens": 37667,
+        "output_tokens": 9763,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "7220ec2d64f0c77147237b86456305d74eded10218af5d1576188707a6c88828",
+      "head_sha": "5791751751e5f78df232cbf91c21ef284516aea3"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/fleet-read.js",
+      "mode": "100644",
+      "before": null,
+      "after": "0934bbb6f41f7c3f369b885f06dbb8890bf16d6e"
+    },
+    {
+      "path": "scripts/release-wait-backfill.js",
+      "mode": "100644",
+      "before": "03ea91bce60355e99bb04fc4c07595446a2077b0",
+      "after": "e5193d283f0afb9fca4526264ff0189dae5b2dac"
+    },
+    {
+      "path": "scripts/ticket-reconcile.js",
+      "mode": "100644",
+      "before": null,
+      "after": "1387277e8a9237a5ce47cd391f7ba300a2720090"
+    }
+  ]
+}

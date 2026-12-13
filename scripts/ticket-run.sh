@@ -287,7 +287,7 @@ intake_comment() { # step head_sha review gate_run load readback next [--detail 
     const ft = require(process.argv[1]);
     const res = ft.comment(process.argv[2], process.argv[3]);
     if (!res.ok) process.stderr.write(`ticket-run: [intake] comment failed (${res.error || res.status})\n`);
-  ' "$FLEET_TASK_JS" "$FLEET_TASK" "$line" >/dev/null 2>&1 || \
+  ' "$FLEET_TASK_JS" "$FLEET_TASK" "$line" >/dev/null || \
     echo "ticket-run: [intake] comment call failed for step=$1" >&2
   return 0
 }
@@ -786,11 +786,8 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
     } catch { process.stdout.write(""); }
   ' "${REVIEW_JSON:-\{\}}" 2>/dev/null)" || FINDINGS_TEXT=""
   NEXT_ENGINE="$(resolve_next_engine "${IMPL_ACTUAL_RUNNER:-${IMPL_RUNNER:-}}" "${IMPL_ACTUAL_MODEL:-${IMPL_MODEL:-}}" "${IMPL_ACTUAL_ENDPOINT:-}")" || NEXT_ENGINE=""
-  if [ -z "$NEXT_ENGINE" ] || [ -z "$FINDINGS_TEXT" ]; then
-    # The ladder cannot run: nothing to hand back (no findings in the verdict), or the
-    # resolve-dispatch table offers no seat different from round 1's. A third dispatch is
-    # exactly what the two-round cap forbids, so this is terminal — with the same terminal
-    # the pre-ladder run used (needs_fix), and the [intake] handin line says why.
+  if [ -z "$FINDINGS_TEXT" ]; then
+    # Without findings there is nothing to hand back to an implementer.
     record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"
     record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
     intake_comment "handin" "$HEAD_SHA12" "$LAST_REVIEW" "-" "-" "-" "ticket" \
@@ -798,7 +795,13 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
     finish "needs_fix" 1 "$(node -e '
       const [rc,verdict,log,reason] = process.argv.slice(1);
       process.stdout.write(JSON.stringify({detail:{review_rc:Number(rc),verdict:verdict||null,review_log:log,reason}}));
-    ' "$REVIEW_RC" "$VERDICT" "$REVIEW_LOG" "$([ -z "$FINDINGS_TEXT" ] && echo 'no findings to hand back' || echo 'no next implementer engine from resolve-dispatch')")"
+    ' "$REVIEW_RC" "$VERDICT" "$REVIEW_LOG" 'no findings to hand back')"
+  fi
+  if [ -z "$NEXT_ENGINE" ]; then
+    escalate_finish "$(node -e '
+      const [rc,verdict,log] = process.argv.slice(1);
+      process.stdout.write(JSON.stringify({detail:{review_rc:Number(rc),verdict:verdict||null,review_log:log,reason:"no next implementer engine from resolve-dispatch"}}));
+    ' "$REVIEW_RC" "$VERDICT" "$REVIEW_LOG")"
   fi
   IFS=$'\t' read -r NEXT_RUNNER NEXT_MODEL NEXT_ENDPOINT <<< "$NEXT_ENGINE"
   BRIEF2="$(mktemp -t ticket-run-brief-r2-XXXXXX.txt)"
@@ -809,9 +812,7 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
     printf '%s\n' "$FINDINGS_TEXT"
   } > "$BRIEF2"
   # Round 2 goes to the SAME branch, which round 1 already created: the rail's
-  # already-exists precondition is lifted via AUTOPILOT_HETERO_REUSE_BRANCH=1 (a flag the
-  # shipped rail does not have yet — until it lands, the re-dispatch is refused by that
-  # precondition and the run escalates instead of dispatching a third time).
+  # already-exists precondition is lifted via AUTOPILOT_HETERO_REUSE_BRANCH=1.
   IMPL_RUNNER_KEEP="$IMPL_RUNNER" ; IMPL_MODEL_KEEP="$IMPL_MODEL"
   IMPL_RUNNER="$NEXT_RUNNER" ; IMPL_MODEL="$NEXT_MODEL"
   IMPL_ARGS_R2=()
@@ -820,7 +821,7 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   # round-1 seat so the record says where the second round actually started from.
   ROUNDS="$((ROUNDS + 1))"
   findings_round="$ROUNDS"
-  run_impl "$BRIEF2" "${IMPL_ARGS_R2[@]}"
+  AUTOPILOT_HETERO_REUSE_BRANCH=1 run_impl "$BRIEF2" "${IMPL_ARGS_R2[@]}"
   record_step "impl_r$ROUNDS" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
   IMPL_RUNNER="$IMPL_RUNNER_KEEP" ; IMPL_MODEL="$IMPL_MODEL_KEEP"
   if [ "$IMPL_PROCEEDS" -ne 1 ]; then

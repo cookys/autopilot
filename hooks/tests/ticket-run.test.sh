@@ -35,6 +35,7 @@ FAKE_SUITES="$TEST_TMP/fake-suites.js"
 cat > "$FAKE_HETERO" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$TICKET_RUN_FAKE_ARGS_FILE"
+printf '%s\n' "${AUTOPILOT_HETERO_REUSE_BRANCH:-unset}" >> "$TICKET_RUN_FAKE_ARGS_FILE.reuse"
 MODE_FILE="$TICKET_RUN_FAKE_MODE_DIR/hetero"
 MODE="$(cat "$MODE_FILE" 2>/dev/null || echo committed)"
 case "$MODE" in
@@ -218,6 +219,7 @@ FAKE_FLEET="$TEST_TMP/fake-fleet.sh"
 cat > "$FAKE_FLEET" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_FLEET_LOG"
+if [ "${FAKE_FLEET_FAIL:-0}" = 1 ]; then exit 1; fi
 exit 0
 EOF
 chmod +x "$FAKE_FLEET"
@@ -227,6 +229,7 @@ chmod +x "$FAKE_FLEET"
 FAKE_RESOLVE="$TEST_TMP/fake-resolve.sh"
 cat > "$FAKE_RESOLVE" <<'EOF'
 #!/usr/bin/env bash
+if [ "${FAKE_RESOLVE_EMPTY:-0}" = 1 ]; then exit 1; fi
 printf '{"runner":"grok","model":"grok-4.7"}\n'
 exit 0
 EOF
@@ -420,6 +423,17 @@ assert_eq "null" "$(tfield "$(cat "$STATE")" local)" "--out file tokens.local nu
 assert_eq "null" "$(tfield "$(cat "$STATE")" review)" "--out file tokens.review null without usage"
 
 # ---- 3. impl_failed (dirty tree: status not committed) ----
+make_repo comment_failure
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+export FAKE_FLEET_FAIL=1
+run_ticket "$WORK" "$TEST_TMP/state-comment-failure.json"
+unset FAKE_FLEET_FAIL
+assert_eq "$TICKET_RC" "0" "failed comments do not stop the run"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "failed comments still merge"
+assert_contains "$TICKET_ERR" "ticket-run: [intake] comment failed (" "failed comment emits stderr diagnostic"
+
 make_repo impl_failed
 printf 'dirty\n' > "$MODE_DIR/hetero"
 printf 'ship\n' > "$MODE_DIR/review"
@@ -502,6 +516,19 @@ HETERO_CALLS="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null
 assert_eq "1" "${HETERO_CALLS:-0}" "fix without findings dispatches the implementer exactly once"
 rm -f "$TEST_TMP/fake-args.txt"
 
+# Findings exist, but no different implementer seat is available: escalate immediately.
+make_repo no_next_engine
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'fix\n' > "$MODE_DIR/review"
+export FAKE_RESOLVE_EMPTY=1
+run_ticket "$WORK" "$TEST_TMP/state-no-next-engine.json"
+unset FAKE_RESOLVE_EMPTY
+assert_eq "$TICKET_RC" "3" "missing next engine exits 3"
+assert_eq "escalated" "$(jfield "$TICKET_OUT" terminal)" "findings without next engine escalate"
+assert_eq "no next implementer engine from resolve-dispatch" "$(detail_field "$TICKET_OUT" reason)" "escalation records the missing engine"
+assert_eq "1" "$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt")" "missing next engine dispatches only once"
+assert_contains "$(fleet_log)" "step=handin" "missing next engine reports handin"
+
 # ---- 4b. Q2b second-round ladder: round 1 needs_fix -> re-dispatch on the next engine ----
 make_repo ladder
 printf 'committed\n' > "$MODE_DIR/hetero"
@@ -511,6 +538,7 @@ printf 'pass\n' > "$MODE_DIR/suites"
 # $FAKE_RESOLVE (fixtures section) answers with the next implementer seat after round 1's
 # (cc-shim/qwen4-a3b); run_ticket already passes it as TICKET_RUN_RESOLVE_DISPATCH.
 : > "$TEST_TMP/fake-args.txt"
+: > "$TEST_TMP/fake-args.txt.reuse"
 rm -f "$MODE_DIR/review-calls"
 : > "$FAKE_FLEET_LOG"
 STATE="$TEST_TMP/state-ladder.json"
@@ -539,12 +567,12 @@ IMPL_CALLS="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null |
 assert_eq "2" "${IMPL_CALLS:-0}" "implementer dispatched exactly twice (two-round cap)"
 FAKE_ARGS_LADDER="$(cat "$TEST_TMP/fake-args.txt" 2>/dev/null)"
 assert_contains "$FAKE_ARGS_LADDER" "--runner grok --model grok-4.7" "round 2 runs on the resolved next engine"
+assert_eq "1" "$(sed -n '2p' "$TEST_TMP/fake-args.txt.reuse")" "round 2 enables branch reuse"
 # the round-2 brief carries the round-1 findings
-BRIEF_R2="$(ls -t "${TMPDIR:-/tmp}"/ticket-run-brief-r2-* 2>/dev/null | head -1)"
-if [ -n "$BRIEF_R2" ]; then
-  assert_contains "$(cat "$BRIEF_R2")" "## findings (round 1) — fix these" "round-2 brief carries the findings header"
-  assert_contains "$(cat "$BRIEF_R2")" "missing edge case in the parser" "round-2 brief carries the round-1 findings text"
-fi
+BRIEF_R2="$(awk '/--prompt-file/ { n++; if (n == 2) { for (i = 1; i < NF; i++) if ($i == "--prompt-file") { print $(i+1); exit } } }' "$TEST_TMP/fake-args.txt")"
+assert_file_exists "$BRIEF_R2" "the second dispatch received an existing brief"
+assert_contains "$(cat "$BRIEF_R2" 2>/dev/null)" "## findings (round 1) — fix these" "round-2 brief carries the findings header"
+assert_contains "$(cat "$BRIEF_R2" 2>/dev/null)" "missing edge case in the parser" "round-2 brief carries the round-1 findings text"
 # [intake] lines: review (twice), gate, merge, handin — every step of the ladder
 FLEET_LOG="$(fleet_log)"
 assert_contains "$FLEET_LOG" "task comment $FLEET_ID [intake] step=review" "ladder writes a review comment"

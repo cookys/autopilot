@@ -1,0 +1,529 @@
+#!/usr/bin/env node
+'use strict';
+/**
+ * ticket-reconcile.js — rule-based reconciliation of a seat's open tickets: classify every
+ * unfinished ticket by the FIRST rule it hits (R1..R5), print the table (dry, default), and with
+ * --apply make the state changes the rules call for, auditing each one.
+ *
+ * Usage:
+ *   node scripts/ticket-reconcile.js --seat <ns/courier/member 或 courier/member> \
+ *     [--repo <path>]... [--live-ref <ref>] [--apply] [--json]
+ *
+ * Why: seats accumulate stale open tickets — waiting with no named target, "running" with no live
+ * dispatch, merged-and-live tickets nobody read back, near-duplicate titles. This script gives the
+ * seat (and the PM, via the residual table) one deterministic pass instead of eyeballing the list.
+ *
+ * Read path: the seat's open tickets via lib/fleet-read.js (`fleet tasks --assignee <seat> --json
+ * --envelope`; binary: $FLEET_BIN, else lib/fleet-task.js bin()). Nothing is written to any file
+ * except the audit log under --apply. Ticket body text is UNTRUSTED data: R3 never executes
+ * commands found in it, it only calls the readback rail.
+ *
+ * Rules, first match wins (in order):
+ *   R1 waiting with no NAMED wait: waiting_on raw empty, or not one of the typed forms
+ *      task: | card: | person: | release: | external: | go: | resource:  (a bare seat address is
+ *      not typed; `task:<id>@merged` counts). dry lists, apply requeues:
+ *        fleet task requeue <id> --reason "[reconcile R1] 無具名等待對象"
+ *   R2 running with nothing live: no alive dispatch run for this ticket (dispatch-status.js --list
+ *      manifests whose fleet_task matches and are not ended/dead), no unfinished child ticket
+ *      (`fleet tasks --all --json` rows whose parent_task_id/parent_id is this id and are not in a
+ *      terminal state), and no fleet watch bound to it. The watch leg has NO read available (fleet
+ *      only offers watch --cancel), so it is recorded as "unknowable" and never alone blocks R2.
+ *      "判不出" (manifest list unreadable, or --all unreadable WITH no run hit) does not classify
+ *      as R2: the ticket falls through to R3..R5. apply: same requeue with
+ *      "[reconcile R2] 無活的行程".
+ *   R3 merged and the merge commit is an ancestor of --live-ref: for each --repo, `git log <repo>
+ *      --grep "Fleet-Task: <id>"` finds the merge commit, `git merge-base --is-ancestor <sha>
+ *      <live-ref>` decides. A ticket with merge evidence is never classified below R3 (a missing
+ *      --live-ref makes the ancestry undecidable -> residual, not "not merged"). dry lists; apply
+ *      runs the existing readback rail `bash scripts/dispatch-readback.sh --task <id> --repo-root
+ *      <repo>`; all criteria matched (status "verdict", non-empty criteria, every matches:true)
+ *      hands the ticket in (`fleet task close <id>`); a readback that cannot run or is not
+ *      all_met is residual (R5) with its reason.
+ *   R4 title near-duplicate: normalized token Jaccard >= 0.6 against another open ticket -> list
+ *      as a merge candidate (both ids), never act.
+ *   R5 everything else, plus anything the rules could not decide -> residual table
+ *      (id, state, title[:60], why), for the PM.
+ *
+ * Output (dry): one line per ticket `R<n>\t<id>\t<detail>`, then per-rule counts and the final
+ *   `TOTAL=<n> R1=<a> R2=<b> R3=<c> R4=<d> R5=<e>`; a+b+c+d+e must equal n or exit 1.
+ * --json prints exactly one object with the same content:
+ *   { seat, apply, rows:[{task_id,rule,state,title?,detail?}], summary:{total,R1,R2,R3,R4,R5},
+ *     balance_ok, audit? }
+ * --apply: every action prints one audit line and appends to
+ *   $XDG_RUNTIME_DIR/autopilot/ticket-reconcile.audit.jsonl (no XDG_RUNTIME_DIR: the
+ *   lib/runtime-paths.js user runtime base): {at, task, rule, before, after, ok}.
+ *
+ * Exit: 0 = dry listing, or --apply with every action ok; 1 = rule balance broken (dry), any
+ *   apply action failed, or any apply-time audit append failed; 2 = usage; 3 = fleet unreadable.
+ * Node >= 20.10, built-ins only.
+ */
+
+const fs = require('fs');
+const path = require('path');
+const { spawnSync } = require('child_process');
+const fleetRead = require('./lib/fleet-read.js');
+const runtimePaths = require('./lib/runtime-paths.js');
+
+const APPLY_TIMEOUT_MS = 15000;
+const GIT_TIMEOUT_MS = 15000;
+const ALL_TASKS_TIMEOUT_MS = 20000;
+const READBACK_TIMEOUT_MS = 6 * 60 * 1000; // the rail's own default wall cap is 5m
+const READBACK_SCRIPT = path.join(__dirname, 'dispatch-readback.sh');
+
+// Terminal states a ticket is not "open" in (fleet vocabulary: done/cancelled/failed are terminal,
+// result_reported means the work is handed in awaiting the requester's accept — never R1/R2, but
+// still reconcilable: an un-read-back merged ticket is exactly what R3 is for).
+const TERMINAL_STATES = new Set(['done', 'cancelled', 'failed']);
+const HANDOFF_STATES = new Set([...TERMINAL_STATES, 'result_reported']);
+// A waiting_on counts as NAMED only in these typed forms (R1).
+const TYPED_WAIT_RE = /^(task|card|person|release|external|go|resource):/;
+
+function fail(msg, code) {
+  process.stderr.write(`${msg}\n`);
+  process.exit(code);
+}
+
+function parseArgs(argv) {
+  const opts = { seat: null, repos: [], liveRef: null, apply: false, json: false };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--seat') {
+      opts.seat = argv[++i] || null;
+    } else if (arg === '--repo') {
+      const repo = argv[++i] || null;
+      if (repo) opts.repos.push(repo);
+    } else if (arg === '--live-ref') {
+      opts.liveRef = argv[++i] || null;
+    } else if (arg === '--apply') {
+      opts.apply = true;
+    } else if (arg === '--json') {
+      opts.json = true;
+    } else {
+      fail(`unknown argument: ${arg}`, 2);
+    }
+  }
+  if (!opts.seat) fail('--seat is required', 2);
+  return opts;
+}
+
+// ---- ticket field readers ---------------------------------------------------------------
+
+function waitingRaw(task) {
+  const w = task.waiting_on;
+  if (w && typeof w === 'object') return String(w.raw == null ? '' : w.raw).trim();
+  if (typeof w === 'string') return w.trim();
+  return '';
+}
+
+function taskTitle(task) {
+  return String(task.title == null ? '' : task.title);
+}
+
+// The reconcile listing: everything the seat still owes — open tickets plus handed-in ones
+// (result_reported), because an un-read-back merged ticket is exactly what R3 is for. R1/R2 only
+// ever fire on waiting/running (the classify branches test the state directly).
+function openTasks(tasks) {
+  return tasks.filter((t) => t && typeof t === 'object'
+    && t.task_id != null && String(t.task_id) !== ''
+    && !TERMINAL_STATES.has(String(t.state == null ? '' : t.state)));
+}
+
+// ---- R2 liveness: dispatch runs, child tickets, watches ----------------------------------
+
+// Manifest rows for this ticket: the dispatch rails write one `<run-id>.manifest.json` per run
+// under the runs dir (lib/runtime-paths.js runsDir — $AUTOPILOT_DISPATCH_RUNS_DIR wins), and each
+// carries the ticket id in its `fleet_task` field (dispatch_attr_fields). This reads that same
+// directory directly (the same resolution dispatch-status.js --list uses) instead of spawning it:
+// --list runs the BL-0336 private-dir ensure, which refuses a runs dir under a foreign-owned
+// ancestor (e.g. /fast), and a refusal here would read as "判不出" for every ticket on such a
+// host. Unreadable directory -> null ("判不出"), never an empty list; a directory that does not
+// exist means no dispatches ever ran here: an empty list.
+function dispatchRunsFor(env, taskId) {
+  let dir;
+  try {
+    dir = runtimePaths.runsDir(env);
+  } catch {
+    return []; // an unresolvable runs dir cannot hold manifests: no run can be this ticket's
+  }
+  let entries;
+  try {
+    entries = fs.readdirSync(dir).filter((f) => f.endsWith('.manifest.json'));
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return [];
+    return null;
+  }
+  const out = [];
+  for (const f of entries) {
+    let man;
+    try {
+      man = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+    } catch {
+      continue; // unreadable manifest: that run cannot vouch for this ticket
+    }
+    if (man && String(man.fleet_task == null ? '' : man.fleet_task) === String(taskId)) {
+      out.push({ pid: man.pid, scope_unit: man.scope_unit, ended_at: man.ended_at });
+    }
+  }
+  return out;
+}
+
+function probePid(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return 'n/a';
+  try {
+    process.kill(pid, 0);
+    return 'alive';
+  } catch (err) {
+    if (err && err.code === 'EPERM') return 'alive';
+    return 'dead';
+  }
+}
+
+function probeScope(unit) {
+  if (!unit) return 'n/a';
+  const r = spawnSync('systemctl', ['--user', 'is-active', String(unit)], { stdio: 'ignore', timeout: 5000 });
+  if (r.error || typeof r.status !== 'number') return 'n/a';
+  return r.status === 0 ? 'active' : 'inactive';
+}
+
+// Is a manifest row's run dead, live, or unknowable? `--list` rows carry no liveness verdict, so
+// this re-probes the two signals the row does carry (pid, scope_unit) with the same semantics
+// dispatch-status.js gives them: a positive signal is live; pid dead AND scope inactive (or the
+// scope probe itself unavailable while the pid is gone) is dead; no pid and no scope at all is
+// "unknowable" — never read as dead, because a dead read is what requeues a possibly-live run.
+// (The worktree-lock leg of dispatch-status needs lock_path, which --list rows do not carry.)
+function runVerdict(row) {
+  if (!row) return 'unknowable';
+  if (row.ended_at) return 'dead';
+  const pid = probePid(row.pid);
+  if (pid === 'alive') return 'live';
+  const scope = probeScope(row.scope_unit);
+  if (scope === 'active') return 'live';
+  if (pid === 'dead' && scope === 'inactive') return 'dead';
+  return 'unknowable';
+}
+
+// Children: `fleet tasks --all --json` rows whose parent is this ticket and are not terminal.
+// null when the read fails ("判不出").
+function childTickets(fleetBin, env, taskId) {
+  const r = spawnSync(fleetBin, ['tasks', '--all', '--json'], {
+    encoding: 'utf8', env, timeout: ALL_TASKS_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'],
+    maxBuffer: 256 * 1024 * 1024,
+  });
+  if (r.error || r.status !== 0) return null;
+  let doc;
+  try {
+    doc = fleetRead.sliceJson(r.stdout);
+  } catch {
+    return null;
+  }
+  const rows = Array.isArray(doc) ? doc : (doc && Array.isArray(doc.tasks) ? doc.tasks : null);
+  if (!rows) return null;
+  return rows.filter((t) => t && typeof t === 'object'
+    && (String(t.parent_task_id == null ? '' : t.parent_task_id) === String(taskId)
+      || String(t.parent_id == null ? '' : t.parent_id) === String(taskId))
+    && !HANDOFF_STATES.has(String(t.state == null ? '' : t.state)));
+}
+
+// A fleet watch bound to this ticket. fleet offers no listing verb (only watch --cancel), so this
+// leg is permanently "unknowable": it is recorded, and it never alone keeps a running ticket out
+// of R2. Kept as a function so a future read (a watch registry file) plugs in here.
+function watchBinding(_env, _taskId) {
+  return { state: 'unknowable' };
+}
+
+// ---- R3: merge evidence and live ancestry -------------------------------------------------
+
+// The merge commit(s) carrying `Fleet-Task: <id>` in any --repo (first repo wins), via the exact
+// trailer line rule (a --grep hit alone is not evidence; see check-fleet-task-merged.js). Only
+// merge commits count: a plain feature commit that carries the trailer but was never merged must
+// not read as R3 evidence.
+function findMerge(repo, taskId) {
+  const result = spawnSync(
+    'git', ['-C', repo, 'log', '--merges', '--format=%H%x00%B%x00', '--grep', `Fleet-Task: ${taskId}`, '-n', '50'],
+    { encoding: 'utf8', timeout: GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  if (result.error || result.status !== 0) return null;
+  const chunks = String(result.stdout).split('\0');
+  for (let i = 0; i + 1 < chunks.length; i += 2) {
+    const sha = chunks[i].trim();
+    const body = chunks[i + 1] || '';
+    if (!sha) continue;
+    if (body.split('\n').some((l) => l.trim() === `Fleet-Task: ${taskId}`)) return { sha, repo };
+  }
+  return null;
+}
+
+function isAncestor(repo, liveRef, sha) {
+  const r = spawnSync('git', ['-C', repo, 'merge-base', '--is-ancestor', sha, liveRef], { stdio: 'ignore', timeout: GIT_TIMEOUT_MS });
+  return r.status === 0;
+}
+
+// The readback rail's all_met verdict: status "verdict", criteria non-empty, every matches:true.
+function readbackAllMet(stdout) {
+  let doc;
+  try {
+    doc = JSON.parse(String(stdout));
+  } catch {
+    return false;
+  }
+  if (!doc || doc.status !== 'verdict') return false;
+  const criteria = Array.isArray(doc.criteria) ? doc.criteria : [];
+  return criteria.length > 0 && criteria.every((c) => c && c.matches === true);
+}
+
+// ---- R4: title similarity ---------------------------------------------------------------
+
+function normTokens(title) {
+  return new Set(String(title).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean));
+}
+
+function jaccard(a, b) {
+  if (a.size === 0 || b.size === 0) return 0;
+  let inter = 0;
+  for (const t of a) if (b.has(t)) inter += 1;
+  return inter / (a.size + b.size - inter);
+}
+
+const R4_THRESHOLD = 0.6;
+
+// ---- audit ------------------------------------------------------------------------------
+
+function auditFilePath(env) {
+  const xdg = env.XDG_RUNTIME_DIR;
+  if (xdg && path.isAbsolute(xdg)) return path.join(xdg, 'autopilot', 'ticket-reconcile.audit.jsonl');
+  return path.join(runtimePaths.userRuntimeBase(env), 'ticket-reconcile.audit.jsonl');
+}
+
+function appendAudit(env, entry) {
+  const file = auditFilePath(env);
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.appendFileSync(file, `${JSON.stringify(entry)}\n`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// ---- apply ------------------------------------------------------------------------------
+
+function requeue(fleetBin, taskId, reason) {
+  const r = spawnSync(fleetBin, ['task', 'requeue', taskId, '--reason', reason], {
+    encoding: 'utf8', timeout: APPLY_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (!r.error && r.status === 0) return { ok: true };
+  const detail = r.error ? r.error.message
+    : String(r.stderr || '').split('\n').map((l) => l.trim()).filter(Boolean)[0] || `exit ${r.status}`;
+  return { ok: false, error: detail };
+}
+
+function handIn(fleetBin, taskId) {
+  const r = spawnSync(fleetBin, ['task', 'close', taskId], {
+    encoding: 'utf8', timeout: APPLY_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (!r.error && r.status === 0) return { ok: true };
+  const detail = r.error ? r.error.message
+    : String(r.stderr || '').split('\n').map((l) => l.trim()).filter(Boolean)[0] || `exit ${r.status}`;
+  return { ok: false, error: detail };
+}
+
+function runReadback(taskId, repoRoot) {
+  const r = spawnSync('bash', [READBACK_SCRIPT, '--task', taskId, '--repo-root', repoRoot], {
+    encoding: 'utf8', timeout: READBACK_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'],
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (r.error) return { ok: false, error: r.error.message };
+  if (r.status !== 0) return { ok: false, error: `readback exit ${r.status}` };
+  return { ok: readbackAllMet(r.stdout) };
+}
+
+// ---- classification ---------------------------------------------------------------------
+
+function classify(openList, opts, ctx) {
+  const rows = [];
+  const tokens = openList.map((t) => ({ task: t, tokens: normTokens(taskTitle(t)) }));
+  for (const task of openList) {
+    const taskId = String(task.task_id);
+    const state = String(task.state == null ? '' : task.state);
+    const title = taskTitle(task);
+    const row = { task_id: taskId, state, title: title.slice(0, 60) };
+    const raw = waitingRaw(task);
+
+    // R1: waiting with no named (typed) wait target.
+    if (state === 'waiting' && !TYPED_WAIT_RE.test(raw)) {
+      row.rule = 'R1';
+      row.detail = raw === '' ? 'waiting_on 空' : `waiting_on 非 typed: ${raw.slice(0, 40)}`;
+      rows.push(row);
+      continue;
+    }
+
+    // R2: running with nothing live. Undecidable legs fall through (never R2 on a guess).
+    if (state === 'running') {
+      const runs = dispatchRunsFor(ctx.env, taskId); // null = unreadable
+      const kids = childTickets(ctx.fleetBin, ctx.env, taskId); // null = unreadable
+      const watch = watchBinding(ctx.env, taskId);
+      const verdicts = Array.isArray(runs) ? runs.map((m) => runVerdict(m)) : [];
+      const hasRun = verdicts.includes('live');
+      const anyUndecided = verdicts.includes('unknowable');
+      const hasKid = Array.isArray(kids) && kids.length > 0;
+      if (hasRun || hasKid) {
+        row.rule = 'R5';
+        row.detail = hasRun ? 'running：有活的派工行程' : 'running：有未結子單';
+        rows.push(row);
+        continue;
+      }
+      // 判不出: the manifest directory could not be read, a matched run's liveness cannot be
+      // probed, or the child read failed. None of these is R2.
+      if (runs === null || anyUndecided || kids === null) {
+        row.rule = 'R5';
+        row.detail = runs === null
+          ? 'running：派工 manifest 目錄讀不出來，判不了有無活行程'
+          : anyUndecided
+            ? 'running：有行程的活性探測不出結果，判不了'
+            : 'running：fleet tasks --all 讀不出來，判不了有無子單';
+        rows.push(row);
+        continue;
+      }
+      row.rule = 'R2';
+      row.detail = `無活的行程（watch: ${watch.state}）`;
+      rows.push(row);
+      continue;
+    }
+
+    // R3: merged and the merge commit is an ancestor of --live-ref. A ticket with merge evidence
+    // is decided HERE or is residual — never falls through to R4 on missing live-ref/ancestry.
+    let merge = null;
+    for (const repo of opts.repos) {
+      merge = findMerge(repo, taskId);
+      if (merge) break;
+    }
+    if (merge) {
+      if (!opts.liveRef) {
+        row.rule = 'R5';
+        row.detail = '已合併但未給 --live-ref，無法判斷是否已上線';
+        rows.push(row);
+        continue;
+      }
+      if (!isAncestor(merge.repo, opts.liveRef, merge.sha)) {
+        row.rule = 'R5';
+        row.detail = `已合併但合并提交不是 ${opts.liveRef} 的祖先`;
+        rows.push(row);
+        continue;
+      }
+      row.rule = 'R3';
+      row.detail = `已合併且為 ${opts.liveRef} 祖先（merge ${merge.sha.slice(0, 12)}）`;
+      row.merge_repo = merge.repo;
+      row.merge_sha = merge.sha;
+      rows.push(row);
+      continue;
+    }
+
+    // R4: title near-duplicate of another open ticket (list only, never act).
+    const mine = tokens.find((o) => o.task.task_id === task.task_id).tokens;
+    const dup = tokens.find((o) => o.task.task_id !== task.task_id && jaccard(o.tokens, mine) >= R4_THRESHOLD);
+    if (dup) {
+      row.rule = 'R4';
+      row.detail = `標題重疊（Jaccard>=${R4_THRESHOLD}）：${dup.task.task_id}`;
+      rows.push(row);
+      continue;
+    }
+
+    row.rule = 'R5';
+    row.detail = state === 'waiting' ? 'waiting：具名等待對象仍在' : '無規則命中';
+    rows.push(row);
+  }
+  return rows;
+}
+
+// ---- apply pass -------------------------------------------------------------------------
+
+function applyPass(fleetBin, rows, opts, env) {
+  const audits = [];
+  for (const row of rows) {
+    if (row.rule === 'R1' || row.rule === 'R2') {
+      const reason = row.rule === 'R1' ? '[reconcile R1] 無具名等待對象' : '[reconcile R2] 無活的行程';
+      const after = 'queued';
+      const result = requeue(fleetBin, row.task_id, reason);
+      const entry = { at: new Date().toISOString(), task: row.task_id, rule: row.rule, before: row.state, after, ok: result.ok };
+      if (!result.ok) entry.error = result.error;
+      audits.push(entry);
+      row.applied = result.ok;
+      if (!result.ok) row.apply_error = result.error;
+    } else if (row.rule === 'R3') {
+      // Readback first; hand in only on all_met. Anything else is residual.
+      const repoRoot = row.merge_repo || opts.repos[0] || process.cwd();
+      const rb = runReadback(row.task_id, repoRoot);
+      if (!rb.ok) {
+        row.rule = 'R5';
+        row.detail = `讀回跑不出來（${rb.error}），歸殘餘`;
+        continue;
+      }
+      const result = handIn(fleetBin, row.task_id);
+      const entry = { at: new Date().toISOString(), task: row.task_id, rule: 'R3', before: row.state, after: 'result_reported', ok: result.ok };
+      if (!result.ok) entry.error = result.error;
+      audits.push(entry);
+      row.applied = result.ok;
+      if (!result.ok) row.apply_error = result.error;
+    }
+  }
+  return audits;
+}
+
+// ---- output -----------------------------------------------------------------------------
+
+function printText(rows, summary, balanceOk) {
+  const lines = [];
+  for (const row of rows) {
+    const parts = [row.rule, row.task_id, row.state, row.detail || ''];
+    if (row.applied !== undefined) parts.push(row.applied ? 'applied' : `apply_failed:${row.apply_error || ''}`);
+    lines.push(parts.join('\t'));
+  }
+  lines.push(`TOTAL=${summary.total} R1=${summary.R1} R2=${summary.R2} R3=${summary.R3} R4=${summary.R4} R5=${summary.R5}`);
+  if (!balanceOk) lines.push('BALANCE_ERROR: a+b+c+d+e != TOTAL');
+  process.stdout.write(`${lines.join('\n')}\n`);
+}
+
+function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  const env = process.env;
+  const fleetBin = fleetRead.fleetBin(env);
+  const read = fleetRead.readTasks(fleetBin, opts.seat);
+  if (!read.ok) fail(read.error, read.code);
+  const openList = openTasks(read.tasks);
+  const ctx = { fleetBin, env };
+  let rows = classify(openList, opts, ctx);
+
+  let audits = [];
+  if (opts.apply) {
+    audits = applyPass(fleetBin, rows, opts, env);
+  }
+
+  const summary = { total: rows.length, R1: 0, R2: 0, R3: 0, R4: 0, R5: 0 };
+  for (const row of rows) summary[row.rule] += 1;
+  const sum5 = summary.R1 + summary.R2 + summary.R3 + summary.R4 + summary.R5;
+  const balanceOk = sum5 === summary.total;
+
+  if (opts.apply) {
+    let auditOk = true;
+    for (const entry of audits) {
+      if (!appendAudit(env, entry)) auditOk = false;
+      if (!opts.json) process.stdout.write(`audit ${JSON.stringify(entry)}\n`);
+    }
+    if (opts.json) {
+      process.stdout.write(`${JSON.stringify({ seat: opts.seat, apply: true, rows, summary, balance_ok: balanceOk, audit_file: auditFilePath(env), audit_ok: auditOk })}\n`);
+    } else {
+      printText(rows, summary, balanceOk);
+    }
+    const anyFailed = rows.some((r) => r.applied === false);
+    process.exit(!balanceOk || anyFailed || !auditOk ? 1 : 0);
+  }
+
+  if (opts.json) {
+    process.stdout.write(`${JSON.stringify({ seat: opts.seat, apply: false, rows, summary, balance_ok: balanceOk })}\n`);
+  } else {
+    printText(rows, summary, balanceOk);
+  }
+  process.exit(balanceOk ? 0 : 1);
+}
+
+main();

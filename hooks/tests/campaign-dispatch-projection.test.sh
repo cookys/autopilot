@@ -529,25 +529,31 @@ ENGINE_CAPABILITY_DIR="$CAPS" node "$REPO_ROOT/scripts/engine-capability-state.j
 assert_exit_code "$?" "0" "projection capability seed succeeds"
 
 STUB="$TEST_TMP/codex"
-cat > "$STUB" <<'STUB'
+# The action reaches the stub through an absolute path baked into the stub itself, not through
+# an inherited variable: run_worker spawns every worker via `env -i` plus the centralised
+# allowlist (2ae7b161ff), so PROJECTION_ACTION exported by run_strict_case never reaches the
+# stub and each case silently ran the default arm.
+PROJECTION_ACTION_FILE="$TEST_TMP/projection-action"
+cat > "$STUB" <<STUB
 #!/usr/bin/env bash
-case "$*" in
+case "\$*" in
   *"exec --help"*) printf -- '--dangerously-bypass-approvals-and-sandbox\n--dangerously-bypass-hook-trust\n'; exit 0 ;;
   *"--version"*) echo "codex-cli projection-test"; exit 0 ;;
 esac
 mkdir -p src
-case "${PROJECTION_ACTION:-ok}" in
+ACTION="\$(cat '$PROJECTION_ACTION_FILE' 2>/dev/null || printf ok)"
+case "\$ACTION" in
   outside)
     printf 'ok\n' > src/out.txt
     printf 'outside\n' > outside.txt
     ;;
   churn)
-    for i in $(seq 1 30); do printf 'line %s\n' "$i"; done > src/out.txt
+    for i in \$(seq 1 30); do printf 'line %s\n' "\$i"; done > src/out.txt
     ;;
   *) printf 'ok\n' > src/out.txt ;;
 esac
 git add -A
-git -c user.email=t@t -c user.name=Projection \
+git -c user.email=t@t -c user.name=Projection \\
   commit -qm projection
 STUB
 chmod +x "$STUB"
@@ -584,6 +590,14 @@ fs.writeFileSync(target, `${JSON.stringify(contract, null, 2)}\n`);
 NODE
 }
 
+# The bwrap Claude-home deny probe fails closed where unprivileged user namespaces are
+# blocked, and this suite's codex worker is a non-Claude runner: without the documented
+# override every strict case below dies at a precondition (exit 2) before the projected
+# unit runs, so the boundary/acceptance assertions never see a dispatch. The deny gate has
+# its own suites (nonclaude-home-deny*.test.sh); this one is about the projection.
+# Same knob tip-verify-timeout-class.test.sh and dispatch-hetero-manifest-usage.test.sh use.
+export AUTOPILOT_NONCLAUDE_HOME_DENY=0
+
 run_strict_case() {
   local name="$1"
   local action="$2"
@@ -591,11 +605,12 @@ run_strict_case() {
   local unit="$TEST_TMP/$name.unit.json"
   local branch="feat/$name"
   write_unit "$campaign" "$unit" "$branch"
+  printf '%s\n' "$action" > "$PROJECTION_ACTION_FILE"
   (
     cd "$REPO" || exit 9
     ENGINE_SCORECARD_DIR="$SCORES" ENGINE_CAPABILITY_DIR="$CAPS" \
     AUTOPILOT_SESSION_MODE_DIR="$SESSION_DIR" AUTOPILOT_DISPATCH_MANIFEST=0 \
-    DISPATCH_QUIET=1 PROJECTION_ACTION="$action" TMPDIR="$TEST_TMP/$name" \
+    DISPATCH_QUIET=1 TMPDIR="$TEST_TMP/$name" \
     "$REPO_ROOT/scripts/dispatch-hetero.sh" \
       --branch "$branch" --base "$BASE" --prompt-file "$PROMPT" \
       --runner codex --model gpt-5.3-codex-spark --codex-bin "$STUB" \

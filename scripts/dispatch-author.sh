@@ -1200,6 +1200,14 @@ if [[ -z "$MODEL" && -n "$RUNNER" ]]; then
   [[ -z "$MODEL" ]] || echo "dispatch-author: no --model; using roster default ${RUNNER}/${MODEL}" >&2
 fi
 [[ -n "$MODEL" ]] || die_precondition "--model is required"
+# Fleet-Task 01M9K9EM79K96S5PTNVZQ6WQER: a local endpoint's roster rejects an unknown model name
+# with [claude-code:unrecognized_model] and no reason. Check before dispatch; the tool lists the
+# accepted names and hints at the endpoint the model actually belongs to.
+if [[ "${AUTHOR_PUBLIC_RUNNER:-$RUNNER}" = "local" || "$RUNNER" = "cc-shim" ]] && [[ -n "${ENDPOINT:-}" ]]; then
+  _lmn_out="$(node "$_AUTHOR_SELF_DIR/lib/local-model-names.js" check "$ENDPOINT" "$MODEL" 2>&1)" && : \
+    || die_precondition "model '$MODEL' is not a name of local endpoint '$ENDPOINT':
+$_lmn_out"
+fi
 if [[ "$RUNNER" = "cursor" ]]; then
   # No family-alias resolution on this rail (that lives only in dispatch-hetero.sh's
   # lib/cursor-model.sh) — --model must already be a full cursor-agent model id. The

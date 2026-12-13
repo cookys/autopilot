@@ -708,7 +708,11 @@ function liveTotalOf(cw, window) {
     if (cfg.liveWrite) {
       try { maybeWriteLive(live.base, sid, tpath, st, liveRaw); } catch { /* the writer never breaks the hook */ }
     }
-    try { saveState(stateFile, st); } finally { releaseLock(); }
+    try {
+      saveState(stateFile, st);
+      // Keep a separate recovery record of actual fires, never infer one from a handoff.
+      saveState(`${stateFile}.fires`, { landFire: st.landFire || {}, lastContext: st.lastContext });
+    } finally { releaseLock(); }
   } catch (e) {
     releaseLock();
     try { process.stderr.write(`context-budget error (fail-open): ${e.message}\n`); } catch { /* ignore */ }

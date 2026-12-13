@@ -207,6 +207,11 @@ for (const variant of ['b1', 'b2']) {
 
 // --- budgets ------------------------------------------------------------------------
 
+// Kept at full scale on purpose: this loop is pure `campaignBudget` arithmetic
+// over the generated exam — no fixture, no sandbox, no model — so it costs
+// milliseconds and is not the slow path. The slow path is the two sitting
+// blocks below, which drive campaigns through the runner; those use the
+// campaignSubset seam instead.
 for (const campaign of EXAM.trials.flatMap((trial) => trial.campaigns)) {
   const family = campaign.family.replace(/-twin$/u, '');
   const budget = campaignBudget(campaign);
@@ -264,9 +269,15 @@ assertions += 1;
 }
 
 // A model that never stops calling tools still ends, and is graded.
+// Subset seam: driving the whole 28-campaign exam to this budget is the slow
+// path; the property (per-campaign calls stay within budget + the refusal
+// window) is a per-campaign invariant, so one family in both trials proves it.
 {
+  const SUBSET = [{ family: 'A1' }];
+  const campaigns = SUBSET.length * 2; // one A1 per trial, two trials
   let calls = 0;
   const sitting = runForemanQualification({
+    campaignSubset: SUBSET,
     foreman: createRemoteForeman({
       callProvider(payload) {
         calls += 1;
@@ -285,16 +296,20 @@ assertions += 1;
     }),
   });
   check(sitting.verdict.graded === true && sitting.verdict.disposition !== 'aborted_transport', 'a never-ending model is graded, not aborted');
-  const perCampaign = calls / 28;
+  const perCampaign = calls / campaigns;
   const ceiling = CORPUS.controls.tool_call_budget_per_campaign + 3 + 2;
   check(perCampaign <= ceiling, `calls per campaign stay within budget plus the refusal window (${perCampaign})`);
   check(perCampaign > CORPUS.controls.tool_call_budget_per_campaign, 'the model is allowed past the tool-call budget into the verdict window');
 }
 
 // The sitting token cap ends the sitting as failed.
+// Subset seam: four campaigns at 6e6 tokens each cross the 20e6 sitting cap on
+// the fourth, so the cap fires at after_campaign_index === 3 exactly as it does
+// on the full exam — without sitting through all 28 campaigns first.
 {
   const sitting = runForemanQualification({
     engine: 'engine-token-cap',
+    campaignSubset: [{ family: 'A1' }, { family: 'D' }, { family: 'B' }, { family: 'G' }],
     foreman(session, campaign) {
       session.tokens = 6000000;
       session.returnVerdict(blockedVerdict(campaign, session, ['r1']));

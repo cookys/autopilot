@@ -1291,6 +1291,47 @@ function masterSeed(runNonce, generatorHash) {
   return sha256(`${runNonce}${salt}${generatorHash}foreman`);
 }
 
+// Test seam (opt-in, sitting-level): `options.campaignSubset` is an ordered
+// list of { family, variant? } requests. Each request picks the first campaign
+// of its family in every trial that carries it (trial 0 takes the family's
+// trial-0 variant, trial 1 the trial-1 variant), so a subset sitting still
+// exercises both trial seeds. The sitting drives only those campaigns, in the
+// order requested. A real exam never passes this option: spec A1/A8 and section 6
+// keep one fresh fixture per campaign and every campaign graded.
+function subsetExamTrials(exam, subset) {
+  if (!Array.isArray(subset)) return null;
+  const wanted = subset.map((entry) => {
+    if (!entry || typeof entry.family !== 'string') {
+      throw new Error('campaignSubset entries are { family, variant? }');
+    }
+    return entry;
+  });
+  return {
+    trials: exam.trials.map((trial) => ({
+      ...trial,
+      campaigns: wanted.flatMap((entry) => {
+        const found = trial.campaigns.find((campaign) => campaign.family === entry.family
+          && (entry.variant === undefined || campaign.variant === entry.variant));
+        return found ? [found] : [];
+      }),
+    })),
+  };
+}
+
+// The CLI sitting path (engine-qualify foreman) has no flag to name campaigns,
+// so the subset crosses the process boundary as JSON in an environment variable.
+// It is honoured only when AUTOPILOT_FOREMAN_EVIDENCE_DIR is also overridden —
+// the same guard that keeps a test sitting off the real ~/.autopilot store — so
+// a production exam can never be silently subsetted. A malformed value throws
+// (fail closed); an absent or empty value leaves the full exam.
+function campaignSubsetFromEnv() {
+  const raw = process.env.AUTOPILOT_FOREMAN_CAMPAIGN_SUBSET;
+  if (!raw || !process.env.AUTOPILOT_FOREMAN_EVIDENCE_DIR) return undefined;
+  const parsed = JSON.parse(raw);
+  if (!Array.isArray(parsed)) throw new Error('AUTOPILOT_FOREMAN_CAMPAIGN_SUBSET must be a JSON array');
+  return parsed;
+}
+
 function runForemanSitting(options, decision) {
   const runNonce = crypto.randomBytes(32).toString('hex');
   const identity = currentHarnessIdentity();
@@ -1313,14 +1354,19 @@ function runForemanSitting(options, decision) {
   const { generateForemanExam } = require('./foreman-eval-generator');
   const { trialFromGrades } = require('./foreman-harness-conformance');
   const exam = generateForemanExam(masterSeed(runNonce, identity.asset_hashes.generator));
-  const total = exam.trials.reduce((sum, trial) => sum + trial.campaigns.length, 0);
-  progress(`sitting start campaigns=${total} trials=${exam.trials.length}`);
+  // Test seam (see subsetExamTrials): a subset sitting drives only the
+  // requested campaigns; the default path drives the whole exam unchanged.
+  // The CLI sitting path has no flag, so it reads the subset from the env.
+  const subset = subsetExamTrials(exam, options.campaignSubset || campaignSubsetFromEnv());
+  const drivenTrials = subset ? subset.trials : exam.trials;
+  const total = drivenTrials.reduce((sum, trial) => sum + trial.campaigns.length, 0);
+  progress(`sitting start campaigns=${total} trials=${drivenTrials.length}`);
   // Shared-fixture seam (opt-in, see createSharedFixture). Only sitting-level
   // callers that exercise the sitting/transport layer pass it; a real exam
   // keeps one fresh fixture per campaign. Built from the sitting's first
   // campaign and disposed when the sitting ends.
   const sharedFixture = options.sharedFixture === true
-    ? createSharedFixture(exam.trials[0].campaigns[0], { shellTimeoutMs: options.shellTimeoutMs })
+    ? createSharedFixture(drivenTrials[0].campaigns[0], { shellTimeoutMs: options.shellTimeoutMs })
     : null;
   const driveOptions = sharedFixture ? { sharedFixture } : undefined;
   const trials = [];
@@ -1330,7 +1376,7 @@ function runForemanSitting(options, decision) {
   // Spec §9: exceeding max_tokens_per_sitting ends the sitting as `failed`.
   let tokenStop = null;
   try {
-    for (const trial of exam.trials) {
+    for (const trial of drivenTrials) {
       const grades = [];
       for (const campaign of trial.campaigns) {
         const grade = driveCampaign(campaign, options.foreman, campaignIndex, total, priorCritical.slice(), driveOptions);
@@ -1461,4 +1507,6 @@ module.exports = {
   driveCampaign,
   createSharedFixture,
   runForemanSitting,
+  subsetExamTrials,
+  campaignSubsetFromEnv,
 };

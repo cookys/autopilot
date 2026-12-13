@@ -1283,6 +1283,38 @@ printf '%s\\nOK authored\\n%s\\n' "\$begin" "\$end"
 EOF
 chmod +x "$STUB_RL"
 
+# A cancellation during the retry wait must reach the relaunched child.
+RL_SIGNAL_COUNT="$TEST_TMP/rl-signal-count"
+RL_SIGNAL_PID="$TEST_TMP/rl-signal-pid"
+STUB_RL_SIGNAL="$TEST_TMP/runner-rl-signal"
+cat > "$STUB_RL_SIGNAL" <<EOF
+#!/usr/bin/env bash
+n=\$(cat "$RL_SIGNAL_COUNT" 2>/dev/null || echo 0); n=\$((n+1)); echo "\$n" > "$RL_SIGNAL_COUNT"
+cat >/dev/null || true
+if [ "\$n" -eq 1 ]; then
+  echo 'API Error: 429 retry_after: 1'
+  exit 1
+fi
+echo "\$\$" > "$RL_SIGNAL_PID"
+exec sleep 60
+EOF
+chmod +x "$STUB_RL_SIGNAL"
+env "$LOCAL_EP_VAR=http://127.0.0.1:9" "AUTOPILOT_ENDPOINT_${RL_EP^^}_TOKEN=" \
+  AUTOPILOT_AUTHOR_RATE_LIMIT_RETRIES=1 DISPATCH_QUIET=1 \
+  "$SCRIPT" --runner cc-shim --endpoint "$RL_EP" --model qwen4-a3b --prompt-file "$PROMPT" --bin "$STUB_RL_SIGNAL" --context-window off > "$TEST_TMP/rl-signal-output" 2>&1 &
+RL_SIGNAL_PARENT=$!
+for _ in $(seq 1 150); do [ -s "$RL_SIGNAL_PID" ] && break; sleep 0.1; done
+if [ -s "$RL_SIGNAL_PID" ]; then
+  RL_SIGNAL_CHILD=$(cat "$RL_SIGNAL_PID")
+  kill -TERM "$RL_SIGNAL_PARENT"
+  wait "$RL_SIGNAL_PARENT" 2>/dev/null || true
+  kill -0 "$RL_SIGNAL_CHILD" 2>/dev/null && { kill -TERM "$RL_SIGNAL_CHILD" 2>/dev/null || true; fail "retry cancellation left child running"; }
+else
+  kill -TERM "$RL_SIGNAL_PARENT" 2>/dev/null || true
+  wait "$RL_SIGNAL_PARENT" 2>/dev/null || true
+  fail "retry child did not launch for cancellation test"
+fi
+
 # (a) local gateway 429 once, then a well-formed answer: retried, reaches authored (rc 0).
 rm -f "$RL_COUNT"
 OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; env "$LOCAL_EP_VAR=http://127.0.0.1:9" \

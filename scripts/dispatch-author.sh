@@ -2442,7 +2442,9 @@ if [[ "${RUNNER_EXIT:-0}" -ne 0 ]] && [[ -z "${AUTHOR_WATCH_KIND:-}" ]] \
     set +e
     author_ccshim_launch
     _ACCT_CHILD=$!
+    trap _acct_forward TERM INT HUP
     wait "$_ACCT_CHILD"; RUNNER_EXIT=$?
+    trap - TERM INT HUP
     set -e
     # The watcher's verdict belongs to the attempt that just ran: read it BEFORE the loop
     # re-arms it. A watcher kill (idle/hard timeout) names its own kind and is never a

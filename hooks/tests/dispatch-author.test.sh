@@ -1247,4 +1247,137 @@ assert_contains "$OUT" "precondition_failed" "author local endpoint conflict is 
 assert_contains "$OUT" "conflicts with --endpoint other" "author local endpoint conflict names --endpoint other"
 assert_contains "$OUT" "hint:" "author local endpoint conflict carries a hint"
 
+# --- 01M9K9EM79K96S5PTNVZQ6WQER: local rate-limit retry + --runner local default model ---
+# Pitfall 1: a gateway 429 / concurrency_limit_exceeded is a throttle, not a bad model name. The
+# local rail (cc-shim on a local endpoint) retries per Retry-After (default 5s) plus 0-30% jitter,
+# up to AUTOPILOT_AUTHOR_RATE_LIMIT_RETRIES (4); spent budget => rate_limited/7, never
+# runner_failed-as-unrecognized_model. A cloud gateway 429 is NOT retried here.
+# Pitfall 2: --runner local without --model defaults to the routing table's implementer
+# model/endpoint (never hardcoded) and prints one stderr line naming the default used.
+# Every non-authored failure carries a "hint: <parameter to change>" line in stderr AND the JSON.
+# Fake gateway per the technique above (a --bin stub counts its invocations); negative controls
+# remove the fix via sed_mutant and must turn the case red.
+RL_EP="qwen4_35b_local"   # no_token local endpoint in lib/local-sandbox-endpoints.json (the retry gate reads that list)
+# --runner local wraps the child in bwrap; a host where the kernel blocks unprivileged user
+# namespaces cannot run that child (the sibling local case above fails the same way there).
+# Skip case (d) then instead of asserting a wrong expectation. Probe with a real command:
+# `bwrap --ro-bind / / /bin/true` exits non-zero exactly when the namespace cannot be created.
+RL_BWRAP_OK=1
+command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / /bin/true >/dev/null 2>&1 || RL_BWRAP_OK=0
+RL_COUNT="$TEST_TMP/rl-gateway-count"
+STUB_RL="$TEST_TMP/runner-rl-gateway"
+cat > "$STUB_RL" <<EOF
+#!/usr/bin/env bash
+n=\$(cat "$RL_COUNT" 2>/dev/null || echo 0); n=\$((n+1)); echo "\$n" > "$RL_COUNT"
+prompt=\$(cat || true)
+begin=\$(printf '%s\n' "\$prompt" | sed -n 's/^\\(<<<AUTOPILOT-AUTHOR-[0-9a-f]\\{32\\}>>>\\)\$/\\1/p' | sed -n '1p')
+end=\$(printf '%s\n' "\$prompt" | sed -n 's/^\\(<<<AUTOPILOT-END-[0-9a-f]\\{32\\}>>>\\)\$/\\1/p' | sed -n '1p')
+if [ "\$n" -le "\${RL_TIMES:-1}" ]; then
+  printf 'API Error: 429 {"type":"error","error":{"type":"concurrency_limit_exceeded","message":"too many concurrent requests"},"retry_after":1}\\n'
+  exit 1
+fi
+printf '%s\\nOK authored\\n%s\\n' "\$begin" "\$end"
+EOF
+chmod +x "$STUB_RL"
+
+# (a) local gateway 429 once, then a well-formed answer: retried, reaches authored (rc 0).
+rm -f "$RL_COUNT"
+OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; env AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_URL=http://127.0.0.1:9 \
+  "AUTOPILOT_ENDPOINT_${RL_EP^^}_TOKEN=" AUTOPILOT_AUTHOR_RATE_LIMIT_RETRIES=3 DISPATCH_QUIET=1 \
+  "$SCRIPT" --runner cc-shim --endpoint "$RL_EP" --model qwen4-a3b --prompt-file "$PROMPT" --bin "$STUB_RL" --context-window off 2>&1)"
+EXIT=$?
+assert_eq "$EXIT" "0" "author local 429-then-success exits 0"
+assert_contains "$OUT" '"status": "authored"' "author local 429-then-success is authored"
+assert_eq "$(cat "$RL_COUNT" 2>/dev/null)" "2" "author local 429 retry re-runs the gateway (2 invocations)"
+
+# (a-neg) negative control: without the retry loop the same run stays runner_failed/3 and the
+# gateway is invoked exactly once. Mutant = the retry gate short-circuits to false.
+# The mutant is a full scripts/-relative copy (cp -a + one real file swapped), so its sibling
+# lib/ helpers still resolve; the pristine tree is never touched.
+MUTDIR="$TEST_TMP/mut-rl-repo"
+mkdir -p "$MUTDIR/scripts"
+cp -a "$REPO_ROOT/scripts/." "$MUTDIR/scripts/"
+sed_mutant "$REPO_ROOT/scripts/dispatch-author.sh" "$MUTDIR/scripts/dispatch-author.sh" 's/local_retry_allowed; then/false; then/'
+rm -f "$RL_COUNT"
+OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; env AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_URL=http://127.0.0.1:9 \
+  "AUTOPILOT_ENDPOINT_${RL_EP^^}_TOKEN=" AUTOPILOT_AUTHOR_RATE_LIMIT_RETRIES=3 DISPATCH_QUIET=1 \
+  bash "$MUTDIR/scripts/dispatch-author.sh" --runner cc-shim --endpoint "$RL_EP" --model qwen4-a3b --prompt-file "$PROMPT" --bin "$STUB_RL" --context-window off 2>&1)"
+EXIT=$?
+[ "$EXIT" -eq 3 ] || printf 'author local 429-neg diagnostic: rc=%s\n%s\n' "$EXIT" "$OUT" >&2
+assert_eq "$EXIT" "3" "author local 429 without the retry fix stays runner_failed (negative control)"
+assert_eq "$(cat "$RL_COUNT" 2>/dev/null)" "1" "author local 429 without the retry fix invokes the gateway once (negative control)"
+
+# (b) budget spent, still throttled: rate_limited exit 7 with a hint, never unrecognized_model.
+rm -f "$RL_COUNT"
+OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; env AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_URL=http://127.0.0.1:9 \
+  "AUTOPILOT_ENDPOINT_${RL_EP^^}_TOKEN=" AUTOPILOT_AUTHOR_RATE_LIMIT_RETRIES=2 RL_TIMES=9 DISPATCH_QUIET=1 \
+  "$SCRIPT" --runner cc-shim --endpoint "$RL_EP" --model qwen4-a3b --prompt-file "$PROMPT" --bin "$STUB_RL" --context-window off 2>&1)"
+EXIT=$?
+RL_STUB="$(cat "$RL_COUNT" 2>/dev/null)"
+assert_eq "$EXIT" "7" "author local 429-always exits 7"
+assert_contains "$OUT" '"status": "rate_limited"' "author local 429-always is rate_limited"
+assert_contains "$OUT" "hint:" "author local 429-always carries a hint"
+assert_not_contains "$OUT" "unrecognized_model" "author local 429-always never reads as unrecognized_model"
+assert_eq "$RL_STUB" "3" "author local 429-always spends the budget (1 run + 2 retries)"
+
+# (c) a cloud gateway 429 is NOT retried: the retry is local-only.
+rm -f "$RL_COUNT"
+OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; env AUTOPILOT_ENDPOINT_TESTEP_URL=http://127.0.0.1:9999 \
+  AUTOPILOT_ENDPOINT_TESTEP_TOKEN=fake-token-value-12345 AUTOPILOT_AUTHOR_RATE_LIMIT_RETRIES=2 DISPATCH_QUIET=1 \
+  "$SCRIPT" --runner cc-shim --endpoint TESTEP --model mini --prompt-file "$PROMPT" --bin "$STUB_RL" --context-window off 2>&1)"
+EXIT=$?
+assert_eq "$EXIT" "3" "author cloud 429 is not retried (runner_failed)"
+assert_eq "$(cat "$RL_COUNT" 2>/dev/null)" "1" "author cloud 429 invokes the gateway once"
+
+# (d) --runner local without --model: the routing table's implementer model becomes the default,
+# named on stderr once. The stub echoes the --model argv back; the expected model is read from
+# the same table the script reads (never hardcoded here). Needs a working bwrap (see RL_BWRAP_OK).
+LOCAL_MODEL="$(node -e 'const r=require(process.argv[1]).role("implementer")||{};process.stdout.write(String(r.model||""))' "$REPO_ROOT/scripts/lib/routing-table.js")"
+[ -n "$LOCAL_MODEL" ] || { echo "FAIL: routing-table roles.implementer.model is empty" >&2; exit 1; }
+if [ "$RL_BWRAP_OK" -eq 0 ]; then
+  echo "SKIP author local default-model cases: bwrap cannot create a user namespace on this host"
+else
+STUB_RL_ARGV="$TEST_TMP/runner-rl-argv"
+cat > "$STUB_RL_ARGV" <<EOF
+#!/usr/bin/env bash
+prompt=\$(cat || true)
+begin=\$(printf '%s\n' "\$prompt" | sed -n 's/^\\(<<<AUTOPILOT-AUTHOR-[0-9a-f]\\{32\\}>>>\\)\$/\\1/p' | sed -n '1p')
+end=\$(printf '%s\n' "\$prompt" | sed -n 's/^\\(<<<AUTOPILOT-END-[0-9a-f]\\{32\\}>>>\\)\$/\\1/p' | sed -n '1p')
+model="<none>"
+i=0; args=("\$@")
+while [ "\$i" -lt "\${#args[@]}" ]; do
+  if [ "\${args[\$i]}" = "--model" ]; then i=\$((i+1)); model="\${args[\$i]}"; fi
+  i=\$((i+1))
+done
+printf '%s\\nMODEL:%s\\n%s\\n' "\$begin" "\$model" "\$end"
+EOF
+chmod +x "$STUB_RL_ARGV"
+OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; env AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_URL=http://127.0.0.1:9 \
+  "AUTOPILOT_ENDPOINT_${RL_EP^^}_TOKEN=" AUTOPILOT_TEST_CN_GATE_OFF=1 DISPATCH_QUIET=1 \
+  "$SCRIPT" --runner local --prompt-file "$PROMPT" --bin "$STUB_RL_ARGV" --context-window off 2>&1)"
+EXIT=$?
+if [ "$EXIT" -eq 0 ]; then
+  # bwrap available: the child ran and echoed the model it received.
+  RL_LOG="$(python3 -c "import json,sys; print(json.loads(sys.stdin.read()).get('raw_log', ''))" <<<"$OUT")"
+  assert_contains "$(cat "$RL_LOG" 2>/dev/null)" "MODEL:$LOCAL_MODEL" "author local without --model reaches the runner with the routing-table model"
+else
+  printf 'author local default-model diagnostic: rc=%s\n%s\n' "$EXIT" "$OUT" >&2
+fi
+assert_contains "$OUT" "--runner local with no --model; using routing-table implementer default $LOCAL_MODEL @ $RL_EP" "author local without --model prints the default-model stderr line"
+# The local run must end authored: a bwrap-blocked host makes this case fail loudly here (with
+# the diagnostic above) instead of silently degrading to a weaker assertion.
+assert_eq "$EXIT" "0" "author local without --model exits 0"
+
+# (d-neg) negative control: remove the default-model fallback and the stderr line disappears.
+# Same scripts/-relative copy technique as (a-neg) so lib/ helpers resolve.
+MUTDIR2="$TEST_TMP/mut-rl-model-repo"
+mkdir -p "$MUTDIR2/scripts"
+cp -a "$REPO_ROOT/scripts/." "$MUTDIR2/scripts/"
+sed_mutant "$REPO_ROOT/scripts/dispatch-author.sh" "$MUTDIR2/scripts/dispatch-author.sh" 's/LOCAL_RUNNER_MODEL_DEFAULT=1/LOCAL_RUNNER_MODEL_DEFAULT=0/'
+OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; env AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_URL=http://127.0.0.1:9 \
+  "AUTOPILOT_ENDPOINT_${RL_EP^^}_TOKEN=" AUTOPILOT_TEST_CN_GATE_OFF=1 DISPATCH_QUIET=1 \
+  bash "$MUTDIR2/scripts/dispatch-author.sh" --runner local --prompt-file "$PROMPT" --bin "$STUB_RL_ARGV" --context-window off 2>&1)"
+assert_not_contains "$OUT" "using routing-table implementer default" "author local default-model line is gone without the fix (negative control)"
+fi
+
 finalize_test

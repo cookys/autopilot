@@ -6,6 +6,12 @@ const fs = require('fs');
 const path = require('path');
 const { runsDir } = require('./runtime-paths');
 
+// A --fleet-readonly dispatch is a read-only readback: no_op (nothing to commit) is the
+// normal result, so its manifests never count and never break the consecutive run.
+function isFleetReadonly(manifest) {
+  return manifest != null && typeof manifest === 'object' && manifest.fleet_readonly === true;
+}
+
 function strikes(manifestsDir, { since, fleetTask }) {
   const dir = manifestsDir || runsDir();
   let names;
@@ -17,6 +23,7 @@ function strikes(manifestsDir, { since, fleetTask }) {
     let m;
     try { m = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')); } catch (e) { if (e instanceof SyntaxError || e.code === 'ENOENT') continue; throw e; }
     if (m.fleet_task !== fleetTask || !m.final_status) continue;
+    if (isFleetReadonly(m)) continue;
     const time = Date.parse(m.started_at);
     if (!Number.isFinite(time) || time < cutoff) continue;
     records.push({ time, name, run_id: m.run_id, runner: m.runner, status: m.final_status, commit: m.commit ?? null });

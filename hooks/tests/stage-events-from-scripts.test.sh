@@ -158,6 +158,86 @@ assert_contains "$(cat "$FLEET_LOG")" "$NOREPO_KEY" "merged without repoRoot nam
 assert_not_contains "$(cat "$FLEET_LOG")" "release:undefined" "merged without repoRoot never writes release:undefined"
 reset_log
 rm -f "$MODE/stage-events.json"
+# GIT_DIR/GIT_WORK_TREE override (a land hook or any wrapping git process leaks these): with a repoRoot,
+# the release wait is keyed on repoRoot's own origin, never on the repo the leaked env selects.
+GR_BARE="$TEST_TMP/gr-remote-origin.git"
+GR_REPO="$TEST_TMP/gr-real-repo"
+git init -q --bare "$GR_BARE"
+mkdir -p "$GR_REPO"
+git -C "$GR_REPO" init -q -b develop
+git -C "$GR_REPO" config user.email t@local
+git -C "$GR_REPO" config user.name t
+printf 'gr\n' > "$GR_REPO/a.txt"
+git -C "$GR_REPO" add a.txt
+git -C "$GR_REPO" commit -qm base
+git -C "$GR_REPO" remote add origin "$GR_BARE"
+git -C "$GR_REPO" push -q -u origin develop
+GR_ORIGIN_NAME="$(basename "$(git -C "$GR_REPO" remote get-url origin)")"
+GR_ORIGIN_NAME="${GR_ORIGIN_NAME%.git}"
+GITDIR_LEAK_SHA="$(git -C "$GR_REPO" rev-parse develop)"
+# Decoy worktree: a plain repo WITH an origin, so under a leaked GIT_DIR the mutant resolves the
+# decoy's own remote (a repo that is not repoRoot) instead of failing to the fallback.
+DECOY_BARE="$TEST_TMP/decoy-origin.git"
+DECOY_WT="$TEST_TMP/decoy-wt"
+git init -q --bare "$DECOY_BARE"
+mkdir -p "$DECOY_WT"
+git -C "$DECOY_WT" init -q -b develop
+git -C "$DECOY_WT" remote add origin "$DECOY_BARE"
+assert_eq "${GR_ORIGIN_NAME:-}" "gr-remote-origin" "GIT_DIR fixture: origin name resolves"
+assert_eq "${#GITDIR_LEAK_SHA}" "40" "GIT_DIR fixture: repoRoot develop sha resolves"
+GITDIR_KEY="release:${GR_ORIGIN_NAME}@${GITDIR_LEAK_SHA:0:10}"
+(
+  cd "$NOREPO_DIR"
+  GIT_DIR="$DECOY_WT/.git" GIT_WORK_TREE="$DECOY_WT" \
+    node -e 'require(process.argv[1]).emitStage({taskId:process.argv[2], stage:"merged", sha:process.argv[3], detail:process.argv[3], repoRoot:process.argv[4]})' \
+      "$REPO_ROOT/scripts/lib/stage-event.js" "$TASK" "$GITDIR_LEAK_SHA" "$GR_REPO" 2>/dev/null || true
+)
+assert_contains "$(cat "$FLEET_LOG")" "$GITDIR_KEY" "merged with repoRoot ignores leaked GIT_DIR and keys the wait on repoRoot's origin"
+assert_not_contains "$(cat "$FLEET_LOG")" "decoy-origin@" "leaked GIT_DIR does not select the decoy repo in the release wait"
+reset_log
+rm -f "$MODE/stage-events.json"
+# Negative control for the GIT_DIR override: revert mergedRepoName to the inherited process env
+# (mutant = the pre-fix spawnSync), so the leaked GIT_DIR selects the decoy repo and the two
+# assertions above must go red.
+MUT3="$TEST_TMP/mut-stage-event-gitenv"
+mkdir -p "$MUT3/scripts"
+ln -s "$REPO_ROOT/scripts/session-mode.js" "$MUT3/scripts/session-mode.js"
+mkdir -p "$MUT3/scripts/lib"
+for f in "$REPO_ROOT"/scripts/lib/*.js; do
+  [ "$(basename "$f")" = stage-event.js ] || ln -s "$f" "$MUT3/scripts/lib/$(basename "$f")"
+done
+node -e '
+  const fs = require("fs");
+  const [src, dest] = process.argv.slice(1);
+  let s = fs.readFileSync(src, "utf8");
+  const drop = "    const { GIT_DIR, GIT_WORK_TREE, ...gitEnv } = process.env;\n";
+  const strip = " env: gitEnv,";
+  if (!s.includes(drop) || !s.includes(strip)) { console.error("git-env anchor missing"); process.exit(1); }
+  s = s.replace(drop, "").replace(strip, "");
+  fs.writeFileSync(dest, s);
+' "$REPO_ROOT/scripts/lib/stage-event.js" "$MUT3/scripts/lib/stage-event.js"
+if [ ! -f "$MUT3/scripts/lib/stage-event.js" ]; then
+  fail "negative control: git-env mutant file missing ($MUT3/scripts/lib/stage-event.js) — control cannot run"
+else
+  reset_log
+  rm -f "$MODE/stage-events.json"
+  (
+    cd "$NOREPO_DIR"
+    GIT_DIR="$DECOY_WT/.git" GIT_WORK_TREE="$DECOY_WT" \
+      node -e 'require(process.argv[1]).emitStage({taskId:process.argv[2], stage:"merged", sha:process.argv[3], detail:process.argv[3], repoRoot:process.argv[4]})' \
+        "$MUT3/scripts/lib/stage-event.js" "$TASK" "$GITDIR_LEAK_SHA" "$GR_REPO" 2>/dev/null || true
+  ) >"$TEST_TMP/mut3.out" 2>"$TEST_TMP/mut3.err"
+  MUT3_RC=$?
+  if [ "$MUT3_RC" -ne 0 ]; then
+    fail "negative control: git-env mutant exited $MUT3_RC — it never reached the merged wait: $(head -c 200 "$TEST_TMP/mut3.err" | tr '\n' ' ')"
+  elif grep -q -- "decoy-origin@" "$FLEET_LOG" && grep -q -- "--next-step " "$FLEET_LOG"; then
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  else
+    fail "negative control: reverted env did not select the decoy repo (anchor drifted or wait missing)"
+  fi
+fi
+reset_log
+rm -f "$MODE/stage-events.json"
 # Negative control: with the --next-step argument removed from the merged branch, the merged case is red.
 # The mutant sits in a fake scripts/lib whose siblings are symlinks to the real repo, so its
 # ../session-mode and ./fleet-task requires resolve; only stage-event.js itself is replaced.

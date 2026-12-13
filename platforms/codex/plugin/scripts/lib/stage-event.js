@@ -94,8 +94,11 @@ function mergedRepoName(repoRoot) {
   })();
   if (!repoRoot) return fallback;
   try {
+    // Strip GIT_DIR/GIT_WORK_TREE: a land hook or any wrapping git process leaks them, and they
+    // would make `git -C repoRoot` resolve THAT repo instead of repoRoot's own origin.
+    const { GIT_DIR, GIT_WORK_TREE, ...gitEnv } = process.env;
     const git = spawnSync('git', ['-C', String(repoRoot), 'remote', 'get-url', 'origin'], {
-      encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf8', env: gitEnv, timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'],
     });
     if (git.error || git.status !== 0) return fallback;
     const s = String(git.stdout || '').trim().replace(/[\\/]+$/, '').replace(/\.git$/, '');

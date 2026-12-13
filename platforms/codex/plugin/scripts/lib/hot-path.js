@@ -7,13 +7,20 @@
  * `.autopilot/hot-paths.json`. A hot branch still gets review and gates, but is NEVER auto-merged
  * by ticket-run.sh: it waits for the next train batch (typed wait `train:<repo>` on the ticket).
  *
- * Config file (read from the --repo-root clone, one level below the repo root):
+ * Config source (read from the --base ref of the --repo-root clone, NOT the working tree):
+ *   git show <base>:.autopilot/hot-paths.json
  *   {"globs": ["hub/**", "courier/**", "cli/**"]}
- * - A missing file, or a `globs` that is missing/empty/not a list, means NOT hot: every changed
- *   file is compared against nothing. Fail-open on config presence is deliberate — the config
- *   lists which paths are hot, an absent list is the absence of hot paths, not an error.
+ * The judgement runs after ticket-run checked the branch out, so a working-tree read would
+ * let the branch edit or delete its own policy. Reading from <base> keeps the policy the
+ * branch was cut against: a branch that empties `globs` or deletes the file still judges
+ * against the base's list.
+ * - The path missing on <base> (git says "does not exist"), or a `globs` that is
+ *   missing/empty/not a list, means NOT hot: every changed file is compared against nothing.
+ *   Fail-open on config presence is deliberate — the config lists which paths are hot, an
+ *   absent list is the absence of hot paths, not an error.
  * - Invalid JSON, or a `globs` that is not an array of strings, is a hard error (exit 3): a
- *   malformed list must not silently downgrade a hot branch to mergeable.
+ *   malformed list must not silently downgrade a hot branch to mergeable. Any other git
+ *   failure reading the config (bad ref, unreadable object) is also exit 3 — fail closed.
  *
  * Glob semantics (same shape as scripts/evidence-pack.js globToRegex and check-repair-scope.js
  * globMatch): `*` matches any run within one path segment, `**` matches across segments, `?` is
@@ -22,8 +29,8 @@
  *
  * CLI (consumed by ticket-run.sh; stdout is one JSON object, everything else goes to stderr):
  *   node scripts/lib/hot-path.js --repo-root <clone> --base <sha|ref> --head <sha|ref>
- *     reads .autopilot/hot-paths.json under --repo-root, lists the base...head changed files
- *     (git diff --name-only <base>...<head>), and prints
+ *     reads .autopilot/hot-paths.json from <base> (git show), lists the base...head changed
+ *     files (git diff --name-only <base>...<head>), and prints
  *     {"hot":bool,"matched":[...],"files":[...],"config":<path>|null,"reason":<string>}.
  *   Exit 0 = judged (hot true or false); 2 = usage; 3 = config invalid / git failed.
  *
@@ -81,16 +88,10 @@ function matchFiles(files, globs) {
 }
 
 // ---- config ----
-// Returns {globs, error}. error is null when the file is absent (globs []) or valid.
-function loadConfig(repoRoot) {
-  const configPath = path.join(repoRoot, CONFIG_REL);
-  let raw;
-  try {
-    raw = fs.readFileSync(configPath, 'utf8');
-  } catch (e) {
-    if (e.code === 'ENOENT') return { globs: [], configPath: null, error: null };
-    return { globs: [], configPath, error: 'config unreadable: ' + (e.code || e.message) };
-  }
+// Parse and validate one config document. Shared by the working-tree loader (unit tests)
+// and the base-ref loader (the CLI). Returns {globs, error}; error is null when valid or when
+// `globs` is missing/empty (absence of hot paths is not an error).
+function parseConfig(raw, configPath) {
   let doc;
   try {
     doc = JSON.parse(raw);
@@ -111,6 +112,20 @@ function loadConfig(repoRoot) {
     }
   }
   return { globs: globs.map((g) => g.trim()), configPath, error: null };
+}
+
+// Reads the config from the working tree (unit-test helper; the CLI uses loadConfigAtRef).
+// Returns {globs, configPath, error}. error is null when the file is absent (globs []) or valid.
+function loadConfig(repoRoot) {
+  const configPath = path.join(repoRoot, CONFIG_REL);
+  let raw;
+  try {
+    raw = fs.readFileSync(configPath, 'utf8');
+  } catch (e) {
+    if (e.code === 'ENOENT') return { globs: [], configPath: null, error: null };
+    return { globs: [], configPath, error: 'config unreadable: ' + (e.code || e.message) };
+  }
+  return parseConfig(raw, configPath);
 }
 
 // ---- git ----
@@ -136,6 +151,26 @@ function listChangedFiles(root, base, head, timeoutMs) {
   const out = git(root, ['-c', 'core.quotePath=false', 'diff', '--no-renames', '--name-only', '-z',
     `${base}...${head}`], timeoutMs);
   return out.split('\0').filter(Boolean);
+}
+
+// Reads the config from a git ref instead of the working tree: `git show <ref>:<CONFIG_REL>`.
+// The judgement must not read the branch's own checkout — the branch could edit or delete the
+// config to downgrade itself to non-hot. Path absent on <ref> (git reports "does not exist")
+// is treated as ENOENT: globs [], no error. Any other git failure (bad ref, unreadable object)
+// propagates as an error — fail closed, the caller turns it into exit 3.
+// Returns {globs, configPath, error}; configPath is the working-tree path of the config file
+// for reporting, regardless of where the content came from.
+function loadConfigAtRef(root, ref, timeoutMs) {
+  const configPath = path.join(root, CONFIG_REL);
+  let raw;
+  try {
+    raw = git(root, ['show', `${ref}:${CONFIG_REL}`], timeoutMs);
+  } catch (e) {
+    const msg = String(e.stderr || e.message || '');
+    if (/does not exist in /.test(msg)) return { globs: [], configPath: null, error: null };
+    return { globs: [], configPath, error: 'config unreadable from ref: ' + msg.trim().slice(0, 200) };
+  }
+  return parseConfig(raw, configPath);
 }
 
 // ---- judgement ----
@@ -167,7 +202,9 @@ function main(argv) {
     return 2;
   }
 
-  const cfg = loadConfig(repoRoot);
+  // Config is read from <base>, never the working tree: ticket-run checks the branch out
+  // before this runs, and the branch must not be able to edit or delete its own policy.
+  const cfg = loadConfigAtRef(repoRoot, base, 120000);
   if (cfg.error) {
     process.stderr.write(`hot-path: ${cfg.configPath}: ${cfg.error}\n`);
     return 3;
@@ -200,4 +237,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { globToRegex, fileMatchesGlob, matchFiles, loadConfig, listChangedFiles, judge, main, CONFIG_REL };
+module.exports = { globToRegex, fileMatchesGlob, matchFiles, parseConfig, loadConfig, loadConfigAtRef, listChangedFiles, judge, main, CONFIG_REL };

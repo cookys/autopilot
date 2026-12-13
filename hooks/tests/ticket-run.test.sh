@@ -734,15 +734,22 @@ assert_eq "failed" "$(step_field "$TICKET_OUT" review status)" "missing branch s
 # ---- 16. hot path: a branch touching a hot path is never auto-merged ----
 # The repo's .autopilot/hot-paths.json lists hub/**; the branch changes hub/x.txt. Review
 # and gates pass, but the merge path is refused: exit 5, terminal hot_path, develop unmoved.
+# The config is committed on develop AND pushed before the branch is cut: the judgement
+# judges against --base, whose default is origin/develop (the remote ref, not the local
+# branch), and reads the config from that base ref via git show — never the checked-out
+# working tree, so a branch-local or uncommitted config file is not the policy.
 make_repo hot_branch
 printf 'ship\n' > "$MODE_DIR/review"
 printf 'pass\n' > "$MODE_DIR/suites"
 mkdir -p "$WORK/.autopilot"
 printf '{"globs":["hub/**"]}\n' > "$WORK/.autopilot/hot-paths.json"
+git -C "$WORK" add .autopilot/hot-paths.json
+git -C "$WORK" commit -qm "hot config on base: $FLEET_ID"
+git -C "$WORK" push -q origin develop
 git -C "$WORK" checkout -q feat/ticket
 mkdir -p "$WORK/hub"
 printf 'hot change\n' > "$WORK/hub/x.txt"
-git -C "$WORK" add .autopilot/hot-paths.json hub/x.txt
+git -C "$WORK" add hub/x.txt
 git -C "$WORK" commit -qm "hot: $FLEET_ID"
 git -C "$WORK" checkout -q develop
 BEFORE_DEVELOP="$(git -C "$WORK" rev-parse develop)"
@@ -775,10 +782,13 @@ printf 'ship\n' > "$MODE_DIR/review"
 printf 'pass\n' > "$MODE_DIR/suites"
 mkdir -p "$WORK/.autopilot"
 printf '{"globs":["hub/**"]}\n' > "$WORK/.autopilot/hot-paths.json"
+git -C "$WORK" add .autopilot/hot-paths.json
+git -C "$WORK" commit -qm "hot config on base: $FLEET_ID"
+git -C "$WORK" push -q origin develop
 git -C "$WORK" checkout -q feat/ticket
 mkdir -p "$WORK/hub"
 printf 'hot change\n' > "$WORK/hub/x.txt"
-git -C "$WORK" add .autopilot/hot-paths.json hub/x.txt
+git -C "$WORK" add hub/x.txt
 git -C "$WORK" commit -qm "hot negctl: $FLEET_ID"
 git -C "$WORK" checkout -q develop
 BEFORE_DEVELOP_NEG="$(git -C "$WORK" rev-parse develop)"
@@ -805,15 +815,21 @@ assert_neq "$BEFORE_DEVELOP_NEG" "$(git -C "$WORK" rev-parse develop)" "negative
 
 # ---- 17. hot-path judge failure is terminal hot_judge_failed, exit 3 (fail closed) ----
 # An invalid config (globs not a list) makes the judgement exit 3; the run must refuse
-# to merge on an unreadable judgement instead of defaulting to "not hot".
+# to merge on an unreadable judgement instead of defaulting to "not hot". The invalid
+# config is committed on develop and pushed (the base is origin/develop by default): the
+# judgement reads the config from the base ref, so a branch-local bad file is not the
+# policy — the base's is.
 make_repo hot_judge_fail
 printf 'ship\n' > "$MODE_DIR/review"
 printf 'pass\n' > "$MODE_DIR/suites"
 mkdir -p "$WORK/.autopilot"
 printf '{"globs":3}\n' > "$WORK/.autopilot/hot-paths.json"
+git -C "$WORK" add .autopilot/hot-paths.json
+git -C "$WORK" commit -qm "bad config on base: $FLEET_ID"
+git -C "$WORK" push -q origin develop
 git -C "$WORK" checkout -q feat/ticket
 printf 'x\n' > "$WORK/x.txt"
-git -C "$WORK" add .autopilot/hot-paths.json x.txt
+git -C "$WORK" add x.txt
 git -C "$WORK" commit -qm "bad config: $FLEET_ID"
 git -C "$WORK" checkout -q develop
 BEFORE_DEVELOP_JF="$(git -C "$WORK" rev-parse develop)"

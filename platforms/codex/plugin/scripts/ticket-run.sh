@@ -35,8 +35,10 @@
 #              checkout failure → terminal red), then node scripts/affected-suites.js
 #              --base <base> --fast --run; non-zero exit → terminal red.
 #   4. merge   BEFORE merging, the hot-path judgement runs: node scripts/lib/hot-path.js
-#              --repo-root <clone> --base <base> --head <tip> reads <clone>/.autopilot/hot-paths.json
-#              (glob list; absent file = every path non-hot). A judge failure (rc != 0) is
+#              --repo-root <clone> --base <base> --head <tip> reads .autopilot/hot-paths.json
+#              from the BASE ref (git show <base>:...), never the checked-out working tree —
+#              the branch cannot edit or delete its own policy (glob list; file absent on base
+#              = every path non-hot). A judge failure (rc != 0) is
 #              terminal hot_judge_failed — fail closed, never merge on an unreadable judgement.
 #              hot=true: review and gates already ran and passed, but the merge path is
 #              refused — exit 5, terminal hot_path, nothing merged, no push; the ticket is
@@ -460,7 +462,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
     fi
     echo "[dry-run] review:  timeout $TIMEOUT_REVIEW bash $REVIEW_SCRIPT ${REVIEW_RUNNER:+--runner $REVIEW_RUNNER} ${REVIEW_MODEL:+--model $REVIEW_MODEL} --diff-file <base...tip diff> --head-sha <40-hex tip sha>"
     echo "[dry-run] tests:   timeout $TIMEOUT_TESTS node $SUITES_SCRIPT --root $REPO_ROOT --base $BASE --fast --run   (cwd: $REPO_ROOT on $BRANCH)"
-    echo "[dry-run] hot:     node $HOT_PATH_SCRIPT --repo-root $REPO_ROOT --base $BASE --head <tip>   (config $REPO_ROOT/.autopilot/hot-paths.json; hot=true refuses the merge, exit 5)"
+    echo "[dry-run] hot:     node $HOT_PATH_SCRIPT --repo-root $REPO_ROOT --base $BASE --head <tip>   (config read from the $BASE ref via git show: .autopilot/hot-paths.json; hot=true refuses the merge, exit 5)"
     echo "[dry-run] merge:   git -C $REPO_ROOT checkout develop && git -C $REPO_ROOT pull --ff-only && git -C $REPO_ROOT merge --no-ff $BRANCH   (message via AUTOPILOT_MERGE_MESSAGE_FILE; hot=false only)"
     if [ "$NO_PUSH" -eq 0 ]; then
       echo "[dry-run] push:    git -C $REPO_ROOT push origin develop"

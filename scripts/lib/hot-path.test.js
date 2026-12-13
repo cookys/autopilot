@@ -1,8 +1,9 @@
 'use strict';
 // hot-path.test.js — unit tests for scripts/lib/hot-path.js (Q2a, Fleet-Task
 // 01M9QPJQM1JGF05B7GGF2VV2PF). Covers the pure glob/judge core, the config loader
-// (absent file = all non-hot, invalid = hard error), and the CLI end-to-end against a
-// throwaway git repo. No real fleet, no real config dir is touched.
+// (absent file = all non-hot, invalid = hard error), the base-ref config loader (the CLI
+// reads the policy from <base>, so a branch cannot edit or delete it), and the CLI
+// end-to-end against a throwaway git repo. No real fleet, no real config dir is touched.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -10,19 +11,19 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
-const { globToRegex, fileMatchesGlob, matchFiles, loadConfig, judge } = require('./hot-path.js');
-const CLI = path.join(__dirname, 'hot-path.js');
+const { globToRegex, fileMatchesGlob, matchFiles, loadConfig, loadConfigAtRef, judge } = require('./hot-path.js');
+// The CLI path is overridable for the negative control (old-code run of the new tests).
+const CLI = process.env.HOT_PATH_CLI || path.join(__dirname, 'hot-path.js');
 
 function tmpRepo() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hot-path-test-'));
   const git = (args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' });
-  git(['init', '-q', '.']);
+  git(['init', '-q', '-b', 'main', '.']);
   git(['config', 'user.email', 't@example.com']);
   git(['config', 'user.name', 't']);
   fs.writeFileSync(path.join(dir, 'a.txt'), 'base\n');
   git(['add', '.']);
   git(['commit', '-qm', 'base']);
-  const base = git(['rev-parse', 'HEAD']).trim();
   git(['checkout', '-q', '-b', 'feat']);
   fs.mkdirSync(path.join(dir, 'hub'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'hub', 'x.js'), 'x\n');
@@ -30,7 +31,9 @@ function tmpRepo() {
   fs.writeFileSync(path.join(dir, 'docs', 'y.md'), 'y\n');
   git(['add', '.']);
   git(['commit', '-qm', 'feat']);
-  const head = git(['rev-parse', 'HEAD']).trim();
+  const head = git(['rev-parse', 'feat']).trim();
+  git(['checkout', '-q', 'main']);
+  const base = git(['rev-parse', 'main']).trim();
   return { dir, base, head, git };
 }
 
@@ -80,7 +83,7 @@ test('judge: matched files make the branch hot; an empty glob list is never hot'
   assert.deepEqual(matchFiles(['a', 'hub/b', 'hub/c/d'], ['hub']), ['hub/b', 'hub/c/d']);
 });
 
-// ---- config loader ----
+// ---- config loader (working-tree form; the CLI itself reads from <base> via loadConfigAtRef) ----
 test('loadConfig: absent file means all non-hot (globs [], no error)', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hot-path-cfg-'));
   try {
@@ -126,11 +129,78 @@ test('loadConfig: invalid JSON or a non-string globs entry is a hard error (fail
   }
 });
 
-// ---- CLI end-to-end on a throwaway repo ----
-test('CLI: a hub-touching branch is hot with the matched files named', () => {
-  const { dir, base, head } = tmpRepo();
+// ---- base-ref config loader (what the CLI uses) ----
+test('loadConfigAtRef: reads the config from the ref, not the working tree', () => {
+  const { dir, git } = tmpRepo();
   try {
     writeConfig(dir, '{"globs":["hub/**"]}');
+    git(['add', '.autopilot/hot-paths.json']);
+    git(['commit', '-qm', 'cfg']);
+    const base = git(['rev-parse', 'HEAD']).trim();
+    // Working tree now differs from the ref: the loader must return the ref's content.
+    writeConfig(dir, '{"globs":[]}');
+    const cfg = loadConfigAtRef(dir, base, 30000);
+    assert.deepEqual(cfg.globs, ['hub/**']);
+    assert.equal(cfg.error, null);
+    assert.equal(cfg.configPath, path.join(dir, '.autopilot', 'hot-paths.json'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadConfigAtRef: path absent on the ref is ENOENT-equivalent (globs [], no error)', () => {
+  const { dir } = tmpRepo();
+  try {
+    const cfg = loadConfigAtRef(dir, 'HEAD', 30000);
+    assert.deepEqual(cfg.globs, []);
+    assert.equal(cfg.error, null);
+    assert.equal(cfg.configPath, null);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadConfigAtRef: invalid JSON on the ref is a hard error; a bad ref is a fail-closed error', () => {
+  const { dir, git } = tmpRepo();
+  try {
+    writeConfig(dir, '{"globs":');
+    git(['add', '.autopilot/hot-paths.json']);
+    git(['commit', '-qm', 'cfg']);
+    const base = git(['rev-parse', 'HEAD']).trim();
+    const bad = loadConfigAtRef(dir, base, 30000);
+    assert.match(bad.error, /invalid JSON/);
+    // A ref that does not exist is NOT "path absent": fail closed with an error, never globs [].
+    const badRef = loadConfigAtRef(dir, 'no-such-ref-xyz', 30000);
+    assert.match(badRef.error, /unreadable from ref/);
+    assert.deepEqual(badRef.globs, []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---- CLI end-to-end on a throwaway repo ----
+// The CLI reads the config from <base> (git show), so every CLI fixture commits the config
+// into the base — an uncommitted working-tree file is not the policy any more. The fixture
+// starts on main (the base branch), writes and commits the config there, then switches to
+// feat; base = main's tip after the config commit, head = feat's tip (which descends from it,
+// so base...head sees only the branch-side changes).
+function cliRepo(json) {
+  const { dir, git } = tmpRepo();
+  git(['checkout', '-q', 'main']);
+  writeConfig(dir, json);
+  git(['add', '.autopilot/hot-paths.json']);
+  git(['commit', '-qm', 'cfg']);
+  const base = git(['rev-parse', 'main']).trim();
+  git(['checkout', '-q', 'feat']);
+  // feat must descend from the config commit: merge it in (no file conflicts expected).
+  git(['merge', '-q', '--no-edit', 'main']);
+  const head = git(['rev-parse', 'HEAD']).trim();
+  return { dir, git, base, head };
+}
+
+test('CLI: a hub-touching branch is hot with the matched files named', () => {
+  const { dir, base, head } = cliRepo('{"globs":["hub/**"]}');
+  try {
     const r = runCli(dir, base, head);
     assert.equal(r.rc, 0);
     assert.equal(r.json.hot, true);
@@ -142,7 +212,7 @@ test('CLI: a hub-touching branch is hot with the matched files named', () => {
   }
 });
 
-test('CLI: no config file means every branch is non-hot (rc 0, hot false)', () => {
+test('CLI: no config file on the base means every branch is non-hot (rc 0, hot false)', () => {
   const { dir, base, head } = tmpRepo();
   try {
     const r = runCli(dir, base, head);
@@ -155,13 +225,59 @@ test('CLI: no config file means every branch is non-hot (rc 0, hot false)', () =
   }
 });
 
-test('CLI: invalid config exits 3 with the reason on stderr (fail closed, never hot=false)', () => {
-  const { dir, base, head } = tmpRepo();
+test('CLI: invalid config on the base exits 3 with the reason on stderr (fail closed, never hot=false)', () => {
+  const { dir, base, head } = cliRepo('{"globs":3}');
   try {
-    writeConfig(dir, '{"globs":3}');
     const r = runCli(dir, base, head);
     assert.equal(r.rc, 3);
     assert.match(r.stderr, /array of strings/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CLI: a branch that empties the base globs is still hot (config read from base, not the branch)', () => {
+  const { dir, git, base } = cliRepo('{"globs":["hub/**"]}');
+  try {
+    // The branch tamper: replace the policy with an empty glob list, in a commit.
+    writeConfig(dir, '{"globs":[]}');
+    fs.writeFileSync(path.join(dir, 'hub', 'x.js'), 'tampered\n');
+    git(['add', '.autopilot/hot-paths.json', 'hub/x.js']);
+    git(['commit', '-qm', 'tamper: empty globs']);
+    const head = git(['rev-parse', 'HEAD']).trim();
+    const r = runCli(dir, base, head);
+    assert.equal(r.rc, 0);
+    assert.equal(r.json.hot, true, 'branch-emptying the globs does not downgrade the judgement');
+    assert.deepEqual(r.json.matched, ['hub/x.js']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CLI: a branch that deletes the base config is still hot (config read from base, not the branch)', () => {
+  const { dir, git, base } = cliRepo('{"globs":["hub/**"]}');
+  try {
+    // The branch tamper: delete the config file entirely, in a commit.
+    fs.rmSync(path.join(dir, '.autopilot', 'hot-paths.json'));
+    fs.writeFileSync(path.join(dir, 'hub', 'x.js'), 'tampered\n');
+    git(['add', '-A']);
+    git(['commit', '-qm', 'tamper: delete config']);
+    const head = git(['rev-parse', 'HEAD']).trim();
+    const r = runCli(dir, base, head);
+    assert.equal(r.rc, 0);
+    assert.equal(r.json.hot, true, 'branch-deleting the config does not downgrade the judgement');
+    assert.deepEqual(r.json.matched, ['hub/x.js']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CLI: an unreadable base ref fails closed with rc 3 (no silent non-hot)', () => {
+  const { dir } = tmpRepo();
+  try {
+    const r = runCli(dir, 'no-such-ref-xyz', 'feat');
+    assert.equal(r.rc, 3);
+    assert.match(r.stderr, /hot-path:/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -177,21 +293,23 @@ test('CLI: usage errors exit 2 (missing flags, unknown flags)', () => {
   assert.equal(rc, 2);
 });
 test('CLI: a rename out of a hot path and a non-ASCII hot file are both hot', () => {
-  const { dir, git } = tmpRepo();
-  writeConfig(dir, JSON.stringify({ globs: ['hub/**'] }));
-  git(['add', '.']); git(['commit', '-qm', 'cfg']);
-  const base2 = git(['rev-parse', 'HEAD']).trim();
-  fs.mkdirSync(path.join(dir, 'safe'), { recursive: true });
-  git(['mv', 'hub/x.js', 'safe/x.js']);
-  git(['commit', '-qm', 'move']);
-  const mv = runCli(dir, base2, git(['rev-parse', 'HEAD']).trim());
-  assert.equal(mv.rc, 0);
-  assert.equal(mv.json.hot, true, 'rename out of hub/ is hot');
-  const base3 = git(['rev-parse', 'HEAD']).trim();
-  fs.mkdirSync(path.join(dir, 'hub'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'hub', 'café.js'), 'c\n');
-  git(['add', '.']); git(['commit', '-qm', 'nonascii']);
-  const na = runCli(dir, base3, git(['rev-parse', 'HEAD']).trim());
-  assert.equal(na.rc, 0);
-  assert.equal(na.json.hot, true, 'non-ASCII file under hub/ is hot');
+  const { dir, git } = cliRepo(JSON.stringify({ globs: ['hub/**'] }));
+  try {
+    const base2 = git(['rev-parse', 'HEAD']).trim();
+    fs.mkdirSync(path.join(dir, 'safe'), { recursive: true });
+    git(['mv', 'hub/x.js', 'safe/x.js']);
+    git(['commit', '-qm', 'move']);
+    const mv = runCli(dir, base2, git(['rev-parse', 'HEAD']).trim());
+    assert.equal(mv.rc, 0);
+    assert.equal(mv.json.hot, true, 'rename out of hub/ is hot');
+    const base3 = git(['rev-parse', 'HEAD']).trim();
+    fs.mkdirSync(path.join(dir, 'hub'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'hub', 'café.js'), 'c\n');
+    git(['add', '.']); git(['commit', '-qm', 'nonascii']);
+    const na = runCli(dir, base3, git(['rev-parse', 'HEAD']).trim());
+    assert.equal(na.rc, 0);
+    assert.equal(na.json.hot, true, 'non-ASCII file under hub/ is hot');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

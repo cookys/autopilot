@@ -740,3 +740,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-13 | [conv-Q2A8](../plans/2026-12-13-conv-Q2A8.md) | active | — | [plan](../plans/2026-12-13-conv-Q2A8.md) |
 | 2026-12-13 | [conv-A429R](../plans/2026-12-13-conv-A429R.md) | active | — | [plan](../plans/2026-12-13-conv-A429R.md) |
 | 2026-12-14 | [conv-P11TR](../plans/2026-12-14-conv-P11TR.md) | active | — | [plan](../plans/2026-12-14-conv-P11TR.md) |
+| 2026-12-14 | [conv-M3A6](../plans/2026-12-14-conv-M3A6.md) | active | — | [plan](../plans/2026-12-14-conv-M3A6.md) |

@@ -56,4 +56,19 @@ assert_contains "$out" '"title":"second"' 'case3: second candidate'
 assert_contains "$out" '"title":"third"' 'case3: third candidate'
 assert_contains "$out" '"reason":"waiting_on"' 'case3: rejected ticket reason'
 assert_contains "$out" '"running_source":"digest_locks"' 'case3: source'
+# Negative control: clamp --slots to remaining headroom; the free higher slot disappears.
+make_locks 2
+AUTOPILOT_REFILL_MACHINE_CAP=3 AUTOPILOT_REFILL_SLOTS=3 bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --json >/dev/null
+assert_contains "$(cat "$FAKE_CALLS")" '--slots 3' 'case4: slot pool retains higher free slots near machine cap'
+# Negative control: remove OnActiveSec or restore OnUnitActiveSec; the timer assertions fail.
+timer="$(cat "$REPO_ROOT/scripts/systemd/autopilot-refill-sweep.timer")"
+assert_contains "$timer" 'OnActiveSec=1min' 'case5: timer arms on activation'
+assert_contains "$timer" 'OnUnitInactiveSec=3min' 'case5: timer retries after service deactivation'
+assert_not_contains "$timer" 'OnUnitActiveSec=3min' 'case5: timer does not depend on successful activation'
+# Negative control: report an undecidable merged check as claim_held; this assertion fails.
+printf 'process.exit(1);\n' > "$FAKE_DIR/check.js"
+make_locks 0
+out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run)"
+assert_contains "$out" '"reason":"undecidable"' 'case6: failed merged check reports undecidable'
+assert_not_contains "$out" '"reason":"claim_held"' 'case6: failed merged check is not a held claim'
 finalize_test

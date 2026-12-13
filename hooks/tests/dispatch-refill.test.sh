@@ -687,9 +687,10 @@ assert_contains "$args13" "lock release digest-slot:1" "case13: the taken slot i
 # cap being a cap, not a bug. What --slots changes is how far the walk is ALLOWED to go.
 assert_not_contains "$args13" "lock acquire digest-slot:2" "case13: the walk stops at the first free slot"
 
+# Negative control: replace both slot-name lists below with '2'; these assertions must fail.
 # So the 3rd slot is shown reachable by making the first two busy, which only a cap of 3+ walks past.
 setup_fleet
-printf '2\n' > "$FLEET_MODE_DIR/slots_busy"     # slots 1 and 2 held, slot 3 free
+printf 'digest-slot:1 digest-slot:2\n' > "$FLEET_MODE_DIR/slots_busy"     # slots 1 and 2 held, slot 3 free
 out13n="$(run_refill --slots 4)"; rc13n=$?
 rm -f "$FLEET_MODE_DIR/slots_busy"
 assert_eq "$rc13n" "0" "case13: with slots 1-2 busy, --slots 4 still exits 0"
@@ -700,7 +701,7 @@ assert_contains "$args13n" "lock acquire digest-slot:3" "case13: the 3rd slot wa
 # The negative half: same two busy slots, but the cap is 2 — the walk ends at `slots full` and
 # never asks for a slot the cap does not include.
 setup_fleet
-printf '2\n' > "$FLEET_MODE_DIR/slots_busy"
+printf 'digest-slot:1 digest-slot:2\n' > "$FLEET_MODE_DIR/slots_busy"
 out13b="$(run_refill --slots 2)"; rc13b=$?
 rm -f "$FLEET_MODE_DIR/slots_busy"
 assert_eq "$rc13b" "0" "case13: a cap of 2 with both slots busy exits 0"

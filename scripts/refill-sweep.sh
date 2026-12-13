@@ -6,7 +6,7 @@
 # that seat's lanes ENDS. A seat that never dispatched has no finished row, so the hook never
 # fires and its queue sits untouched until someone notices. This sweep drops the dependency on
 # "a lane just ended": a systemd user timer (scripts/systemd/autopilot-refill-sweep.{service,
-# timer}, OnUnitActiveSec=3min) calls it every 3 minutes for every seat, whatever their state.
+# timer}, OnUnitInactiveSec=3min) calls it every 3 minutes for every seat, whatever their state.
 #
 # Usage: bash scripts/refill-sweep.sh [--repo-root DIR] [--seat MEMBER] [--dry-run] [--json] [--max-per-seat N]
 # Count active digest:<task-id> fleet locks by task assignee member. Fail closed if the
@@ -220,7 +220,7 @@ sweep_seat() { # <member>
   local member="$1"
   local seat="$member"
   local running=0 started=0 startable=0 reason="" notes="" reason_json="" queue_json="" queue_ok=0
-  local m="" cid="" out="" rc=0 remaining=0 slots=0 candidates="[]" refill_args=()
+  local m="" cid="" out="" rc=0 slots=0 candidates="[]" refill_args=()
 
   # whoami names this member's own address, so use it; otherwise the bare member, which
   # dispatch-refill.sh resolves through the member form of the list.
@@ -253,10 +253,8 @@ sweep_seat() { # <member>
     fi
 
     refill_args=(--seat "$seat" --repo-root "$REPO_ROOT")
-    # Bound the configured slot count by remaining machine capacity.
-    remaining=$((MACHINE_CAP - digest_total - started))
-    [ "$remaining" -gt 0 ] || { notes="machine_cap"; break; }
-    slots="$SLOTS"; [ "$slots" -le "$remaining" ] || slots="$remaining"
+    # Bound the slot pool ceiling by machine capacity, not remaining headroom.
+    slots="$SLOTS"; [ "$slots" -le "$MACHINE_CAP" ] || slots="$MACHINE_CAP"
     [ "$slots" -gt 0 ] || { notes="slots_full"; break; }
     refill_args+=(--slots "$slots")
 
@@ -302,7 +300,7 @@ sweep_seat() { # <member>
         fi
         continue
       fi
-      [ "$m" = "merged" ] && reason="merged" || reason="claim_held"
+      [ "$m" = "merged" ] && reason="merged" || reason="undecidable"
       reason_json="$(printf '%s' "$reason_json" | node -e '
         let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
           let arr; try { arr = JSON.parse(s); } catch { arr = []; }

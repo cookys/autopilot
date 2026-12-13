@@ -108,7 +108,7 @@ function statusCode(line) {
 }
 
 function classify(code, line) {
-  if (/quota|daily|额度|額度|limit exceeded|exceeded|usage limit|out of credits|credits|billing|insufficient/i.test(line)) return 'quota_exhausted';
+  if (/quota|daily\s+(?:limit|quota)|weekly\s+limit|usage\s+limit|out\s+of\s+(?:usage|credits)|insufficient[_\s]+(?:quota|credits|balance|funds)|billing|额度|額度/i.test(line)) return 'quota_exhausted';
   if (code === '429' || /rate.?limit|too many requests|throttl/i.test(line)) return 'rate_limited';
   return 'other';
 }

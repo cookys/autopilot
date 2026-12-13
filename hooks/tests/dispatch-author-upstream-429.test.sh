@@ -22,15 +22,15 @@ CHROME='[claude-code:unrecognized_model] {"query_source":"generate_session_title
 
 # Key-like fixture: s + k + - + 24 hex characters, assembled from printf pieces so no
 # contiguous literal ever appears in this file (task requirement).
-KEYLIKE="$TEST_TMP/keylike.txt"
+KEYLIKE_PATH="$TEST_TMP/keylike.txt"
 {
   printf 's'
   printf 'k'
   printf '-'
   printf '1a2b3c4d5e6f7a8b9c0d1e2f'
   printf '\n'
-} > "$KEYLIKE"
-KEYLIKE="$(cat "$KEYLIKE")"
+} > "$KEYLIKE_PATH"
+KEYLIKE="$(cat "$KEYLIKE_PATH")"
 
 # Stub runner: chrome line to stderr FIRST (the mis-attributed cause), then the real
 # upstream error per $FAKE_MODE. rc=1 and rc=0 variants per $FAKE_RC.
@@ -65,7 +65,7 @@ jget() {
 run_case() { # <out-file> <err-file> <rc> <mode> <key:0|1>
   local out="$1" err="$2" rc="$3" mode="$4" key="$5" json rc_out
   FAKE_RC="$rc" FAKE_MODE="$mode" FAKE_KEY="$key" \
-  DISPATCH_QUIET=1 CHROME="$CHROME" KEYLIKE_FILE="$KEYLIKE" \
+  DISPATCH_QUIET=1 CHROME="$CHROME" KEYLIKE_FILE="$KEYLIKE_PATH" \
     "$REPO_ROOT/scripts/dispatch-author.sh" \
     --runner cc-shim --model claude-fable-5-1 \
     --prompt-file "$TEST_TMP/prompt" --bin "$TEST_TMP/claude" --timeout 10s \
@@ -113,7 +113,7 @@ c4_all="$(cat "$TEST_TMP/c4.out")$(cat "$TEST_TMP/c4.err")$(cat "$TEST_TMP/c4.ou
 assert_not_contains "$c4_all" "$KEYLIKE" "case4: key-like string is masked out of every surface"
 # secret-patterns' redact maps the sk- shape to <REDACTED>; accept either mask form.
 case "$(cat "$TEST_TMP/c4.err")" in
-  *"<REDACTED>"*|*"***"*) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
+  *"token <REDACTED>"*|*"token ***"*) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
   *) fail "case4: masked marker (<REDACTED> or ***) present in stderr" ;;
 esac
 
@@ -135,5 +135,26 @@ c5_rc=$?
 assert_neq "0" "$c5_rc" "case5: chrome-only failure still exits non-zero"
 c5_json="$(grep '^{' "$TEST_TMP/c5.out" | tail -n 1)"
 assert_neq "upstream HTTP" "$(jget "$c5_json" error | cut -c1-13)" "case5: chrome line alone is not reported as an upstream HTTP cause"
+
+# Both shipped classifier copies must distinguish rate limits and unrelated failures
+# from explicit quota and billing exhaustion.
+for classifier in "$REPO_ROOT/scripts/lib/upstream-error.sh" "$REPO_ROOT/platforms/codex/plugin/scripts/lib/upstream-error.sh"; do
+  . "$classifier"
+  while IFS='|' read -r expected message; do
+    printf 'API Error: %s\n' "$message" > "$TEST_TMP/classify.log"
+    actual="$(upstream_error_json --raw-log "$TEST_TMP/classify.log")"
+    assert_eq "$(jget "$actual" class)" "$expected" "$classifier: $message"
+  done <<'CASES'
+rate_limited|429 Rate limit exceeded
+other|400 context length exceeded
+other|413 request size limit exceeded
+other|504 deadline exceeded
+other|400 daily report unavailable
+quota_exhausted|429 daily quota exceeded
+quota_exhausted|429 weekly limit reached
+quota_exhausted|400 insufficient_credits
+quota_exhausted|400 billing problem
+CASES
+done
 
 finalize_test

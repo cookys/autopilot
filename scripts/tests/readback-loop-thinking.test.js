@@ -43,6 +43,7 @@ function startStub(fx, reply) {
   const portFile = path.join(fx.rec, 'stub.port');
   const reqFile = path.join(fx.rec, 'stub-requests.jsonl');
   const replyFile = path.join(fx.rec, 'stub-reply.json');
+  fs.rmSync(portFile, { force: true }); // a second stub on one fixture must not read the first one's port
   fs.writeFileSync(replyFile, JSON.stringify(reply));
   const server = path.join(fx.rec, 'stub-server.js');
   fs.writeFileSync(
@@ -206,13 +207,14 @@ test('call-model sends max_tokens 16384 by default and honours AUTOPILOT_READBAC
     const stub2 = startStub(fx, okReply);
     try {
       const out2 = path.join(fx.root, 'reply-override.txt');
-      cp.spawnSync(
+      const r2 = cp.spawnSync(
         process.execPath,
         [LOOP, 'call-model', '--state-file', stateFile, '--base-url', `http://127.0.0.1:${stub2.port}`,
          '--model', 'qwen4-a3b', '--lane', 'readback-thinking-test', '--task', TASK, '--turn', '1',
          '--token-env', '', '--prompt-file', promptFile, '--out', out2],
         { encoding: 'utf8', env: railEnv(fx, stub2.port, { AUTOPILOT_READBACK_MAX_TOKENS: '32000' }), timeout: 30000 },
       );
+      assert.strictEqual(r2.status, 0, `override rc=${r2.status}\nstderr=${r2.stderr}`);
       const reqs = stubRequests(fx, stub2);
       assert.strictEqual(reqs[reqs.length - 1].max_tokens, 32000, 'the env override must reach the request');
     } finally {

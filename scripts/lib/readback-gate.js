@@ -201,7 +201,9 @@ function projectTask(taskJson) {
 // git is injected so this function has no process or filesystem side effects.
 function liveFacts(taskReading, doneWhen, git) {
   let task = {};
-  try { task = JSON.parse(taskReading); } catch {}
+  // The rail captures `fleet task show --json` with 2>&1, so courier warning lines can precede the JSON.
+  const start = taskReading.indexOf('{'), end = taskReading.lastIndexOf('}');
+  try { task = JSON.parse(taskReading.slice(start, end + 1)); } catch {}
   const waiting = JSON.stringify(task.waiting_on || '');
   const refs = [...new Set((waiting + '\n' + doneWhen).match(/release:autopilot@[0-9a-f]{7,40}\b/g) || [])];
   const head = git(['rev-parse', 'HEAD']);

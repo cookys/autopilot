@@ -151,7 +151,7 @@ function programOf(ws) {
 // contains a family token (`hangar-glm-switch`); only this exact absolute prefix with a hangar basename is a local
 // tool. A bare name, a relative path, another directory, or another basename judges as before.
 function isLocalHangarTool(token) {
-  if (!token.startsWith('/')) return false;
+  if (!token.startsWith('/') || token.includes('\0')) return false;  // execve stops at NUL
   const norm = path.normalize(token);
   return norm.startsWith('/usr/local/sbin/') && path.basename(norm).startsWith('hangar');
 }

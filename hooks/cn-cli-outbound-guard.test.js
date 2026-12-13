@@ -172,3 +172,9 @@ test('a real cloud CLI stays blocked next to the hangar exemption', () => {
   blocked(run(`qwen -p "host ${IP}"`));
   blocked(run(`bash -c 'kimi -p "host ${IP}"'`));
 });
+
+test('a NUL-embedded token that normalizes into /usr/local/sbin/hangar* is still a CN CLI', () => {
+  const { cnClis } = require('../hooks/cn-cli-outbound-guard.js');
+  const tok = '/usr/bin/kimi\0/../../../../usr/local/sbin/hangar-glm-switch';
+  assert.ok(cnClis(`${tok} -p "x"`).length > 0, 'execve stops at NUL and runs kimi');
+});

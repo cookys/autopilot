@@ -174,6 +174,101 @@ eq "0" "$(grep -c '^metrics put ' "$ARGV_LOG" || true)" "(a3) negative: the 5 s 
 sleep 0.5
 rm -f "$TSTATE"/dispatch-board-publish-*.ts
 
+# (a4) grok g2 publish-dir-mismatch negative control: the trigger's throttle stamp and the detached child's
+# AUTOPILOT_STATE_DIR must be the dir the row was JUST WRITTEN to — the dir the publisher will read — not a
+# directory re-derived from the env. The writer's CLI has no --state-dir flag, so the mismatched-dir shape is
+# built at the module level: appendRow with an explicit dir the env does not name. The writer copy resolves
+# its __dirname-relative requires (./lib/..., ../dispatch-board-publish.js) through a symlink tree back to
+# REPO_ROOT (the make_pre_tree pattern); AUTOPILOT_STATE_DIR points at a decoy dir holding a DIFFERENT row
+# for the same seat, so a wrong-dir trigger publishes the decoy's numbers instead of the written row's.
+#
+# Timing: the detached child reads Date.now() ITSELF (no --now), so the fixture rows are stamped from the real
+# clock — a row at real-now - 30 s counts as running (the stale window is 30 min; a future start is excluded).
+# The writer's CLI has no --started-at, so the fixture rows carry one and the appended row carries the same
+# instant (the append helper takes it as an argument). The decoy dir holds TWO countable running rows (the
+# fixture row plus the writer's own row from the first append), so a wrong-dir trigger publishes running=2
+# while the correct trigger publishes the written dir's running=1. The pinned NOW above stays the
+# publisher's --now for the fixture-driven cases (a)/(a3); it is 2026-12-12, one day back.
+WSTATE="$TEST_TMP/state-wdir"; mkdir -p "$WSTATE"
+DSTATE="$TEST_TMP/state-decoy"; mkdir -p "$DSTATE"
+WRUN_NOW="$(date +%s)"
+WRUN_START="$((WRUN_NOW - 30))"
+WFILE="$WSTATE/dispatch-usage-$(date -u -d "@$WRUN_NOW" +%Y%m).jsonl"
+DFILE="$DSTATE/dispatch-usage-$(date -u -d "@$WRUN_NOW" +%Y%m).jsonl"
+printf '{"schema":"dispatch_usage/1","run_id":"decoy-1","seat":"ns/cour/me","host":"h","requester":{"member":null},"role":"implementer","runner":"cc-shim","model":"qwen-local","status":"running","started_at":%s,"ended_at":null}\n' "$((WRUN_START - 60))" > "$DFILE"
+printf '{"schema":"dispatch_usage/1","run_id":"decoy-2","seat":"ns/cour/me","host":"h","requester":{"member":null},"role":"implementer","runner":"cc-shim","model":"qwen-local","status":"running","started_at":%s,"ended_at":null}\n' "$WRUN_START" >> "$DFILE"
+WTREE="$TEST_TMP/wtree"; mkdir -p "$WTREE/scripts"
+# scripts/lib is a REAL dir of per-file symlinks, never one symlink to the repo's lib: the mutant below is
+# written into it, and a directory symlink would send that write into the repo's scripts/lib/ itself.
+mkdir -p "$WTREE/scripts/lib"
+for e in "$REPO_ROOT"/scripts/lib/*.js; do ln -s "$e" "$WTREE/scripts/lib/$(basename "$e")"; done
+ln -s "$REPO_ROOT/scripts/dispatch-board-publish.js" "$WTREE/scripts/dispatch-board-publish.js"
+ln -s "$REPO_ROOT/scripts/local-dispatch-board.js" "$WTREE/scripts/local-dispatch-board.js"
+cat > "$TEST_TMP/wdir-append.js" <<'EOS'
+const { normalizeRow, appendRow } = require(process.argv[2]);
+const startedAt = Number(process.argv[4]);
+const seat = process.argv[5];
+const dir = process.argv[6];
+const row = normalizeRow(JSON.parse(process.argv[3]));
+row.started_at = startedAt;
+row.seat = seat; // the module-level shape: the CLI fills the seat from env, a direct appendRow caller may not
+const r = appendRow(row, { dir, env: process.env });
+process.stdout.write(`${r.ok ? 'ok' : 'fail'}\n`);
+EOS
+# wait_for_stamp <dir> <seat>: bounded wait for this seat's throttle stamp in <dir> (no sleep loop beyond this)
+wait_for_stamp() {
+  local _ f
+  f="$1"/dispatch-board-publish-"${2//\//_}"-*.ts
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    # shellcheck disable=SC2086
+    ls $f >/dev/null 2>&1 && return 0
+    sleep 0.2
+  done
+  return 1
+}
+: > "$ARGV_LOG"; rm -f "$WSTATE"/dispatch-board-publish-*.ts "$DSTATE"/dispatch-board-publish-*.ts
+# A row the child would COUNT: the writer CLI has no --started-at, so the fixture row in the written dir
+# carries one (the CLI path cannot produce a row at real-now - 30 s; the module-level appendRow can).
+printf '{"schema":"dispatch_usage/1","run_id":"wdir-1","seat":"ns/cour/me","host":"h","requester":{"member":null},"role":"implementer","runner":"cc-shim","model":"qwen-local","status":"running","started_at":%s,"ended_at":null}\n' "$WRUN_START" > "$WFILE"
+AUTOPILOT_DISPATCH_BOARD_PUBLISH=on AUTOPILOT_STATE_DIR="$DSTATE" FLEET_ADDRESS="ns/cour/me" \
+  node "$TEST_TMP/wdir-append.js" "$WTREE/scripts/lib/dispatch-usage.js" \
+  '{"runner":"cc-shim","model":"qwen-local","status":"running","run_id":"wdir-1"}' "$WRUN_START" "ns/cour/me" "$WSTATE" >/dev/null 2>&1
+eq "ok" "$(node "$TEST_TMP/wdir-append.js" "$WTREE/scripts/lib/dispatch-usage.js" \
+  '{"runner":"cc-shim","model":"qwen-local","status":"running","run_id":"wdir-1"}' "$WRUN_START" "ns/cour/me" "$WSTATE" 2>/dev/null)" \
+  "(a4) the writer appended the row under the explicit dir"
+wait_for_stamp "$WSTATE" "ns/cour/me"
+eq "1" "$(ls "$WSTATE"/dispatch-board-publish-*.ts 2>/dev/null | wc -l | tr -d ' ')" \
+  "(a4) the throttle stamp landed in the dir the row was just written to"
+eq "0" "$(ls "$DSTATE"/dispatch-board-publish-*.ts 2>/dev/null | wc -l | tr -d ' ')" \
+  "(a4) negative: the env-derived dir got no stamp (the trigger does not re-derive the dir from env)"
+# The detached child must read the just-written dir, not the env's: with the trigger pointing at the env dir,
+# the put would carry the decoy's running=2 instead of the written row's running=1 (done_today/refills 0).
+wait_for_put
+eq "metrics put seat.local_dispatch running=1 done_today=0 refills_today=0 --window-s 600" \
+  "$(grep '^metrics put ' "$ARGV_LOG" | head -1)" \
+  "(a4) the spawned publisher read the just-written dir, not the env-derived one"
+# Negative control (mutant of the fix): the trigger re-derives the dir from the env — the pre-fix behaviour.
+# The mutant copy sits beside the real one in the symlinked tree, so its __dirname-relative requires still
+# resolve. Its spawn line is sed-reverted; the stamp assertion must go red for THIS mutant (a green suite
+# would mean the control proves nothing).
+sed_mutant "$REPO_ROOT/scripts/lib/dispatch-usage.js" "$WTREE/scripts/lib/mut-wdir.js" 's/spawnBoardPublish(o.env || process.env, row.seat, path.dirname(file));/spawnBoardPublish(o.env || process.env, row.seat, ledgerDir(o.env || process.env));/'
+eq "0" "$?" "(a4) negative control ran: the wrong-dir mutant was built"
+: > "$ARGV_LOG"; rm -f "$WSTATE"/dispatch-board-publish-*.ts "$DSTATE"/dispatch-board-publish-*.ts
+AUTOPILOT_DISPATCH_BOARD_PUBLISH=on AUTOPILOT_STATE_DIR="$DSTATE" FLEET_ADDRESS="ns/cour/me" \
+  node "$TEST_TMP/wdir-append.js" "$WTREE/scripts/lib/mut-wdir.js" \
+  '{"runner":"cc-shim","model":"qwen-local","status":"running","run_id":"wdir-1"}' "$WRUN_START" "ns/cour/me" "$WSTATE" >/dev/null 2>&1
+wait_for_stamp "$DSTATE" "ns/cour/me"
+assert_neq "1" "$(ls "$WSTATE"/dispatch-board-publish-*.ts 2>/dev/null | wc -l | tr -d ' ')" \
+  "(a4) negative: the wrong-dir mutant stamped the env-derived dir, leaving the written dir unstamped"
+wait_for_put || true
+sleep 1   # a late mutant put (unthrottled decoy read) would land here too; the assertion below sees it
+assert_contains "$(cat "$ARGV_LOG")" "running=2" \
+  "(a4) negative: the wrong-dir mutant's publisher read the decoy ledger (running=2) instead of the written row's (running=1)"
+: > "$ARGV_LOG"
+# Clean up this seat's possible late put before switching the trigger off (same contract as (a3)).
+sleep 0.5
+rm -f "$WSTATE"/dispatch-board-publish-*.ts "$DSTATE"/dispatch-board-publish-*.ts
+
 # ---- (b) --fleet merges the published rows with the local board ------------------------------------------------
 # Rows shaped like `fleet metrics current seat.local_dispatch --json` seat rows: the publisher's own shape plus
 # a remote-only seat. Local rows win on a shared seat; the remote seat joins; 已用 = 1 (me) + 3 (other) + 4 (remote).

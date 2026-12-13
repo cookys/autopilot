@@ -319,10 +319,12 @@ function publishDue(dir, seat) {
   return true;
 }
 
-function spawnBoardPublish(env, seat) {
+// dir is the directory the row was just written to (path.dirname of the ledger file), never a re-derivation
+// from env: an explicit appendRow dir (opts.dir) is not inherited by the child, so stamping the throttle and
+// pointing the child at ledgerDir(env) would read seat numbers from a different ledger than the write.
+function spawnBoardPublish(env, seat, dir) {
   try {
     if (env.AUTOPILOT_DISPATCH_BOARD_PUBLISH === 'off') return;
-    const dir = ledgerDir(env);
     if (!publishDue(dir, seat)) return;
     // The publisher defaults to the same state dir, but the writer may write a dir the CHILD does not inherit
     // (an explicit --state-dir flag belongs to the writer only): point the child at the dir just written.
@@ -354,7 +356,7 @@ function appendRow(row, opts) {
     }
     // The board publish trigger lives here (every written row), NOT in the CLI: the hooks that require this
     // module and call appendRow directly (agent-usage-close, dispatch-model-guard) write rows the same way.
-    spawnBoardPublish(o.env || process.env, row.seat);
+    spawnBoardPublish(o.env || process.env, row.seat, path.dirname(file));
     return { ok: true, file };
   } catch (e) {
     return { ok: false, error: `write_failed (${String(e && e.code || e && e.message).slice(0, 80)})` };

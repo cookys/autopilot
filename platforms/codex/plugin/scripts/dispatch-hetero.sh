@@ -3556,6 +3556,16 @@ NODE
 WT_GITFILE_EXPECTED=""
 WT_GITFILE_ERROR=""
 wt_gitfile_check() {
+  # Reject nested repositories before any host git can read their configuration.
+  local nested
+  if ! nested="$(find "$WT" -mindepth 2 -iname .git -prune -print 2>/dev/null)"; then
+    WT_GITFILE_ERROR="nested_git: failed to inspect the worktree for nested .git entries; no git was run against the worktree"
+    return 1
+  fi
+  if [ -n "$nested" ]; then
+    WT_GITFILE_ERROR="nested_git: nested .git entry exists inside the worktree; no git was run against the worktree"
+    return 1
+  fi
   # PM 01M9FJKVD9 #18: worktree gitfile tamper check is not on the dispatch path.
   return 0
   [ -z "${WT_GITFILE_ERROR:-}" ] || return 1
@@ -3595,7 +3605,14 @@ wt_record_gitfile_from_registry() {
 # _wt_git: git against $WT with the config-driven command hooks off: core.fsmonitor can name any command and a
 # relative core.hooksPath resolves inside the writable worktree. The rail's wrapper commit never relied on a
 # hook (it already passes --no-verify, and its boundary gates are rail code, not git hooks).
-_wt_git() { git -C "$WT" -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }
+_wt_safe_run() {
+  local count="${GIT_CONFIG_COUNT:-0}"
+  [[ "$count" =~ ^[0-9]+$ ]] || return 1
+  env GIT_CONFIG_NOSYSTEM=1 "GIT_CONFIG_COUNT=$((count + 2))" \
+    "GIT_CONFIG_KEY_${count}=core.hooksPath" "GIT_CONFIG_VALUE_${count}=/dev/null" \
+    "GIT_CONFIG_KEY_$((count + 1))=core.fsmonitor" "GIT_CONFIG_VALUE_$((count + 1))=" "$@"
+}
+_wt_git() { _wt_safe_run git -C "$WT" -c core.hooksPath=/dev/null -c core.fsmonitor= "$@"; }
 
 target_precommit_setting() { # key env-name default
   local key="$1" env_name="$2" default="$3" value="${!2-}" config_file="${AUTOPILOT_CONFIG_FILE:-${HOME:-}/.autopilot/config.json}"
@@ -6750,6 +6767,8 @@ const cmdFile = process.argv[6];
 const branch = process.argv[7];
 const baseSha = process.argv[8] || "";
 const scriptsDir = process.argv[9] || "";
+const railGitArgs = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor="];
+const railGitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: "1" };
 function emit(payload, code) {
   process.stdout.write(JSON.stringify(payload));
   process.exit(code);
@@ -6776,8 +6795,8 @@ env.AUTOPILOT_TIP_VERIFY_BASE = baseSha;
 env.AUTOPILOT_TIP_VERIFY_HEAD = commit;
 let changedFiles = [];
 if (baseSha) {
-  const names = cp.spawnSync("git", ["-C", worktree, "diff", "--ignore-submodules=none", "--name-only", baseSha + ".." + commit], {
-    encoding: "utf8",
+  const names = cp.spawnSync("git", [...railGitArgs, "-C", worktree, "diff", "--ignore-submodules=none", "--name-only", baseSha + ".." + commit], {
+    env: railGitEnv, encoding: "utf8",
     timeout: 30000,
     maxBuffer: 64 * 1024 * 1024,
   });
@@ -6838,8 +6857,8 @@ function prependFailingLines(out, err, tail) {
   return tail ? block + "\n" + tail : block;
 }
 function gitSha(args) {
-  const r = cp.spawnSync("git", ["-C", worktree].concat(args), {
-    encoding: "utf8",
+  const r = cp.spawnSync("git", [...railGitArgs, "-C", worktree].concat(args), {
+    env: railGitEnv, encoding: "utf8",
     timeout: 30000,
     maxBuffer: 1024 * 1024,
   });
@@ -6976,8 +6995,8 @@ let baseWt = "";
 let baseTmp = "";
 function removeBaseWt() {
   if (baseWt) {
-    cp.spawnSync("git", ["-C", worktree, "worktree", "remove", "--force", baseWt], {
-      encoding: "utf8",
+    cp.spawnSync("git", [...railGitArgs, "-C", worktree, "worktree", "remove", "--force", baseWt], {
+      env: railGitEnv, encoding: "utf8",
       timeout: 30000,
     });
   }
@@ -6990,8 +7009,8 @@ function removeBaseWt() {
 function ensureBaseWt() {
   if (!baseSha) return "";
   if (baseWt) {
-    const reset = cp.spawnSync("git", ["-C", baseWt, "reset", "--hard", baseSha], { encoding: "utf8", timeout: 30000 });
-    const clean = cp.spawnSync("git", ["-C", baseWt, "clean", "-fd"], { encoding: "utf8", timeout: 30000 });
+    const reset = cp.spawnSync("git", [...railGitArgs, "-C", baseWt, "reset", "--hard", baseSha], { env: railGitEnv, encoding: "utf8", timeout: 30000 });
+    const clean = cp.spawnSync("git", [...railGitArgs, "-C", baseWt, "clean", "-fd"], { env: railGitEnv, encoding: "utf8", timeout: 30000 });
     if (!reset || reset.error || reset.status !== 0 || !clean || clean.error || clean.status !== 0) return "";
     return baseWt;
   }
@@ -7000,8 +7019,8 @@ function ensureBaseWt() {
   baseTmp = String(made.stdout || "").trim();
   if (!baseTmp) return "";
   const dest = path.join(baseTmp, "base");
-  const add = cp.spawnSync("git", ["-C", worktree, "worktree", "add", "--detach", dest, baseSha], {
-    encoding: "utf8",
+  const add = cp.spawnSync("git", [...railGitArgs, "-C", worktree, "worktree", "add", "--detach", dest, baseSha], {
+    env: railGitEnv, encoding: "utf8",
     timeout: 60000,
   });
   if (!add || add.error || add.status !== 0) {
@@ -10140,7 +10159,7 @@ fi
       _ep_notes="$EVIDENCE_NOTES_PATH"
     fi
     [ -n "$_ep_notes" ] && _ep_args+=(--notes "$_ep_notes")
-    if node "$SELF_DIR/evidence-pack.js" "${_ep_args[@]}" >/dev/null 2>&1; then
+    if _wt_safe_run node "$SELF_DIR/evidence-pack.js" "${_ep_args[@]}" >/dev/null 2>&1; then
       EVIDENCE_PACK_WRITTEN="$EVIDENCE_PACK_FILE"
     fi
   fi
@@ -10358,7 +10377,7 @@ check_main_checkout_boundary() {
 # JSON body prints, as a lead for the reviewer.
 run_fixture_literal_advisory() {
   local _fl_out="" _fl_rc=0
-  _fl_out="$(node "$SELF_DIR/scan-fixture-literals.js" --repo "$WT" --base "$DIFF_BASE_SHA" --head "$HEAD_SHA" 2>/dev/null)" || _fl_rc=$?
+  _fl_out="$(_wt_safe_run node "$SELF_DIR/scan-fixture-literals.js" --repo "$WT" --base "$DIFF_BASE_SHA" --head "$HEAD_SHA" 2>/dev/null)" || _fl_rc=$?
   if [ "$_fl_rc" -eq 1 ] && [ -n "$_fl_out" ]; then
     printf '[hands-advisory] fixture literals in production code (scan-fixture-literals.js) — review before integrating:\n%s\n' "$_fl_out" >&2
   fi
@@ -10371,7 +10390,7 @@ run_hands_content_gate() {
   # left the tree dirty at BASE_SHA). A worker that commits itself owns its subject.
   local -a _subject_args=()
   [ "${WRAPPER_COMMITTED:-0}" -eq 1 ] && _subject_args=(--expect-wrapper-subject)
-  content_out="$(node "$SELF_DIR/check-hands-commit.js" --repo "$WT" --base "$DIFF_BASE_SHA" --head "$HEAD_SHA" "${_subject_args[@]}" 2>&1)" && content_rc=0 || content_rc=$?
+  content_out="$(_wt_safe_run node "$SELF_DIR/check-hands-commit.js" --repo "$WT" --base "$DIFF_BASE_SHA" --head "$HEAD_SHA" "${_subject_args[@]}" 2>&1)" && content_rc=0 || content_rc=$?
   case "$content_rc" in
     0)
       run_fixture_literal_advisory
@@ -10407,7 +10426,7 @@ run_hands_backlog_gate() {
     return 1
   fi
   [ "$bsw_touched" -eq 1 ] || return 0
-  bsw_out="$(cd "$WT" && node "$SELF_DIR/check-backlog-single-writer.js" --range "$DIFF_BASE_SHA..$HEAD_SHA" --target "$WT" 2>&1 < /dev/null)" && bsw_rc=0 || bsw_rc=$?
+  bsw_out="$(cd "$WT" && _wt_safe_run node "$SELF_DIR/check-backlog-single-writer.js" --range "$DIFF_BASE_SHA..$HEAD_SHA" --target "$WT" 2>&1 < /dev/null)" && bsw_rc=0 || bsw_rc=$?
   if [ "$bsw_rc" -ne 0 ]; then
     if [ -n "${LOG:-}" ]; then
       printf '\n[dispatch-hetero: backlog_single_writer]\n%s\n' "$bsw_out" >> "$LOG"
@@ -10429,7 +10448,7 @@ run_hands_backlog_reconcile_gate() {
   local rec_out="" rec_rc=0
   [ -f "$WT/.hippo/repo.toml" ] || return 0
   [ "${BACKLOG_VIEW_TOUCHED:-0}" -eq 1 ] || return 0
-  rec_out="$(cd "$WT" && node "$SELF_DIR/check-backlog-entries.js" --hippo --reconcile 2>&1 < /dev/null)" && rec_rc=0 || rec_rc=$?
+  rec_out="$(cd "$WT" && _wt_safe_run node "$SELF_DIR/check-backlog-entries.js" --hippo --reconcile 2>&1 < /dev/null)" && rec_rc=0 || rec_rc=$?
   if [ "$rec_rc" -ne 0 ]; then
     if [ -n "${LOG:-}" ]; then
       printf '\n[dispatch-hetero: backlog_store_reconcile]\n%s\n' "$rec_out" >> "$LOG"
@@ -10469,7 +10488,7 @@ run_wrapper_diff_secret_scan() {
   local scan_out="" scan_rc=0
   local -a scan_args=()
   if [ -n "$range" ]; then scan_args=(--range "$range"); else scan_args=(--staged); fi
-  scan_out="$(cd "$WT" && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE node "$scanner" "${scan_args[@]}" --env-names ${env_name_args[@]+"${env_name_args[@]}"} 2>/dev/null)" || scan_rc=$?
+  scan_out="$(cd "$WT" && _wt_safe_run env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE node "$scanner" "${scan_args[@]}" --env-names ${env_name_args[@]+"${env_name_args[@]}"} 2>/dev/null)" || scan_rc=$?
   # Exam canary env NAME in the COMMIT MESSAGE: the delivery scan above reads the DIFF
   # (added lines), but a worker that obeys the rail's evidence directive folds the canary
   # NAME into AUTOPILOT_EVIDENCE_NOTES, and compute_artifacts puts those notes into the
@@ -10594,7 +10613,7 @@ run_wrapper_write_scope_check() {
   for ws_p in ${WRITE_SCOPE_PATHS[@]+"${WRITE_SCOPE_PATHS[@]}"}; do
     if [ "$ws_first" -eq 1 ]; then ws_paths_csv="$ws_p"; ws_first=0; else ws_paths_csv="$ws_paths_csv,$ws_p"; fi
   done
-  ws_out="$(node "$SELF_DIR/lib/write-scope.js" check --repo "$WT" --paths "$ws_paths_csv" 2>/dev/null)" || ws_rc=$?
+  ws_out="$(_wt_safe_run node "$SELF_DIR/lib/write-scope.js" check --repo "$WT" --paths "$ws_paths_csv" 2>/dev/null)" || ws_rc=$?
   if [ "$ws_rc" -eq 0 ]; then
     return 0
   fi
@@ -10668,9 +10687,9 @@ run_strict_staged_precheck() {
     done
   fi
   if [ -n "$deny_file" ]; then
-    staged_out="$( "$SELF_DIR/check-disjointness.sh" validate --staged --repo "$WT" --no-default-deny --allow-file "$allow_file" --deny-file "$deny_file" 2>&1 )" && staged_rc=0 || staged_rc=$?
+    staged_out="$( _wt_safe_run "$SELF_DIR/check-disjointness.sh" validate --staged --repo "$WT" --no-default-deny --allow-file "$allow_file" --deny-file "$deny_file" 2>&1 )" && staged_rc=0 || staged_rc=$?
   else
-    staged_out="$( "$SELF_DIR/check-disjointness.sh" validate --staged --repo "$WT" --no-default-deny --allow-file "$allow_file" 2>&1 )" && staged_rc=0 || staged_rc=$?
+    staged_out="$( _wt_safe_run "$SELF_DIR/check-disjointness.sh" validate --staged --repo "$WT" --no-default-deny --allow-file "$allow_file" 2>&1 )" && staged_rc=0 || staged_rc=$?
   fi
   rm -f "$allow_file"; [ -n "$deny_file" ] && rm -f "$deny_file"
   if [ "$staged_rc" -ne 0 ]; then
@@ -10734,13 +10753,13 @@ run_strict_boundary_postcheck() {
   fi
 
   if [ -n "$deny_file" ]; then
-    if boundary_out="$( "$SELF_DIR/check-disjointness.sh" validate --range "$DIFF_BASE_SHA..$HEAD_SHA" --repo "$WT" --no-default-deny --allow-file "$allow_file" --deny-file "$deny_file" 2>&1 )"; then
+    if boundary_out="$( _wt_safe_run "$SELF_DIR/check-disjointness.sh" validate --range "$DIFF_BASE_SHA..$HEAD_SHA" --repo "$WT" --no-default-deny --allow-file "$allow_file" --deny-file "$deny_file" 2>&1 )"; then
       boundary_rc=0
     else
       boundary_rc=$?
     fi
   else
-    if boundary_out="$( "$SELF_DIR/check-disjointness.sh" validate --range "$DIFF_BASE_SHA..$HEAD_SHA" --repo "$WT" --no-default-deny --allow-file "$allow_file" 2>&1 )"; then
+    if boundary_out="$( _wt_safe_run "$SELF_DIR/check-disjointness.sh" validate --range "$DIFF_BASE_SHA..$HEAD_SHA" --repo "$WT" --no-default-deny --allow-file "$allow_file" 2>&1 )"; then
       boundary_rc=0
     else
       boundary_rc=$?
@@ -11210,6 +11229,7 @@ classify_outcome() {
   # gated inside capture_structured_provider_error (non-zero only, never text).
   _prefer_structured_classified_error
   if ! wt_gitfile_check; then
+    HANDS_BOUNDARY_CODE="nested_git"
     OUTCOME_STATUS="boundary_rejected"
     OUTCOME_ERR="boundary_rejected: $WT_GITFILE_ERROR"; OUTCOME_EXIT=1
   elif ! check_main_checkout_boundary; then
@@ -11830,7 +11850,7 @@ dispatch_detached_run() {
     declare -p WORKER_ENV_ALLOWLIST_BASE WORKER_ENV_ALLOWLIST_CCSHIM WORKER_ENV_ALLOWLIST_CNATIVE_LEGACY WORKER_ENV_ALLOWLIST_CNATIVE_ACCOUNT WORKER_ENV_ALLOWLIST_CODEX WORKER_ENV_ALLOWLIST_GROK WORKER_ENV_ALLOWLIST_AGY WORKER_ENV_ALLOWLIST_QODER WORKER_ENV_ALLOWLIST_OPENCODE WORKER_ENV_ALLOWLIST_KIMI_CLI WORKER_ENV_ALLOWLIST_BROKER WORKER_ENV_ALLOWLIST_PI WORKER_ENV_CNATIVE_ACCOUNT 2>/dev/null || true
     declare -p NONCLAUDE_HOME_DENY_LIB_DIR NONCLAUDE_HOME_DENY_JS NONCLAUDE_HOME_DENY_ACTIVE NONCLAUDE_HOME_DENY_DISABLED NONCLAUDE_HOME_DENY_PREPARED NONCLAUDE_HOME_DENY_RUNNER NONCLAUDE_HOME_DENY_BWRAP_BIN NONCLAUDE_HOME_DENY_BWRAP_ARGS NONCLAUDE_HOME_DENY_WRITABLE NONCLAUDE_HOME_DENY_PREFIX NONCLAUDE_HOME_DENY_TARGETS NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR NONCLAUDE_HOME_DENY_TMPDIR NONCLAUDE_HOME_DENY_CODEX_HOME NONCLAUDE_HOME_DENY_ERR CLAUDE_HOME_DENY_HITS CLAUDE_HOME_DENY_SCANNED 2>/dev/null || true
     declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_require_regular_auth nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs 2>/dev/null || true
-    declare -f wt_gitfile_check _wt_git target_precommit_setting host_tip_verify_mode target_precommit_json run_target_precommit 2>/dev/null || true
+    declare -f wt_gitfile_check _wt_safe_run _wt_git target_precommit_setting host_tip_verify_mode target_precommit_json run_target_precommit 2>/dev/null || true
     declare -f current_runner_name sandbox_preflight sandbox_nested_repo sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir 2>/dev/null || true
     # token_seat_guard (lib/token-seat.sh) is called inside run_agent's claude branches; without it the
     # detached child dies with "command not found" before the claude worker starts.

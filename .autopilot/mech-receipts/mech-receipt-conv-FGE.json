@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-FGE.md@c20e145224c8788a118a1a21ea007eafabce983f#conv-FGE",
+  "plan_base_sha": "c20e145224c8788a118a1a21ea007eafabce983f",
+  "trio_artifact": "trio-conv-FGE.json",
+  "pm_ruling": "01M9P56FG0XV72KH8MPW7R43WS",
+  "note": "PM ruling 01M9P56FG0XV72KH8MPW7R43WS: one single-seat SHIP-AS-IS review (of 77576a8fc95c5f62de8578030bb3080a1a028cac) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-FGE",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "77576a8fc95c5f62de8578030bb3080a1a028cac",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=emit() in hooks/tests/dispatch-foreman.test.sh; envelope parse in scripts/lib/foreman-backend.sh and platforms/codex/plugin/scripts/lib/foreman-backend.sh; grok prompt in scripts/dispatch-foreman.sh and platforms/codex/plugin/scripts/dispatch-foreman.sh; decision gate immediately after the parse; evidence=emit builds the decision from argv and chooses raw text vs a ```json fence with Number(turn)%2, and the shell node -e script stays single-quoted so backticks are literal; parser uses a string result or else text, trims, unwraps one anchored fence, then JSON.parse; a raw newline+``` cannot occur inside valid JSON so the non-greedy fence does not split a real decision; schema/turn/actions/next checks are unchanged context; both script trees carry the same prompt and parser hunks; restoring JSON.parse(envelope.result) cannot read text, so the updated emit fails; conclusion=readings come from the live turn, the negative control goes red if the parse fix is removed, mirrors match, and existing decision gates are not relaxed, so no in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-mSyiH2",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "1141c22d2159c5651db09ca82d2a49427dc9e93fa99ba470568ba3b7edf4d57e",
+      "head_sha": "77576a8fc95c5f62de8578030bb3080a1a028cac"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-foreman.sh",
+      "mode": "100755",
+      "before": "df7377143204d63d6d552a1bef64479549738dba",
+      "after": "eef2d055e590e978bfeda310db56ef10d34583eb"
+    },
+    {
+      "path": "scripts/lib/foreman-backend.sh",
+      "mode": "100644",
+      "before": "70081a3eb21f3579794c463b1928877cfe45b0d3",
+      "after": "3bf5de0d990db632e4dc06ea92c9dba430270d26"
+    }
+  ]
+}

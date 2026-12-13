@@ -452,6 +452,11 @@ assert_contains "$(cat "$TEST_TMP/gate2.err")" 'dispatch-foreman: --model requir
 # grok-* now selects the grok backend (section 16); an unknown --foreman-backend is still refused.
 OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model grok-4.7 --foreman-backend bogus 2>"$TEST_TMP/gate3.err")"; RC=$?
 assert_eq "$RC" "2" "15: unknown --foreman-backend → 2"
+# A model outside both families is refused even under the kimi exception (grok FGB g1).
+OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" AUTOPILOT_FOREMAN_ALLOW_KIMI=1 bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model qwen4-a3b 2>"$TEST_TMP/gate4.err")"; RC=$?
+assert_eq "$RC" "2" "15: --model qwen4-a3b under AUTOPILOT_FOREMAN_ALLOW_KIMI=1 → 2"
+OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" AUTOPILOT_FOREMAN_ALLOW_KIMI=1 bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model qwen4-a3b --foreman-backend kimi 2>"$TEST_TMP/gate5.err")"; RC=$?
+assert_eq "$RC" "2" "15: --model qwen4-a3b --foreman-backend kimi → 2"
 # the gate refuses before any worktree or git action
 assert_eq "$(git -C "$SBX" worktree list --porcelain | grep -c '^worktree ')" "$GATE_WT_BEFORE" "15: the gate created no worktree"
 

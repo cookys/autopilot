@@ -2,10 +2,13 @@
 # Resolve the foreman backend after argument parsing.
 foreman_backend_select() {
   [ -n "$MODEL" ] || return 1
-  if [ -z "$FOREMAN_BACKEND" ]; then
-    case "$MODEL" in grok*|composer*) FOREMAN_BACKEND=grok ;; *) FOREMAN_BACKEND=kimi ;; esac
-  fi
-  case "$FOREMAN_BACKEND" in kimi|grok) return 0 ;; *) return 1 ;; esac
+  # The model family must match the backend; anything else (qwen4-a3b, glm, ...) is refused
+  # before any worktree, as the old kimi-only gate did (grok FGB g1).
+  local family=
+  case "$MODEL" in grok*|composer*) family=grok ;; kimi*) family=kimi ;; esac
+  [ -n "$FOREMAN_BACKEND" ] || FOREMAN_BACKEND="$family"
+  case "$FOREMAN_BACKEND" in kimi|grok) ;; *) return 1 ;; esac
+  [ "$FOREMAN_BACKEND" = "$family" ]
 }
 
 # A decision is rejected as a whole before any action runs.

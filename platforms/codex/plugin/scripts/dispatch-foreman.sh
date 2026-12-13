@@ -215,7 +215,7 @@ _foreman_model_refuse() { printf '%s\n' "$1" >&2; die_precondition "${1#dispatch
 if [ -z "$MODEL" ]; then
   _foreman_model_refuse "$FOREMAN_MODEL_REQUIRED_MSG"
 fi
-foreman_backend_select || _foreman_model_refuse "dispatch-foreman: --foreman-backend must be kimi or grok"
+foreman_backend_select || _foreman_model_refuse "dispatch-foreman: --model must be grok*/composer* (grok backend) or kimi* (kimi backend, needs AUTOPILOT_FOREMAN_ALLOW_KIMI=1)"
 if [ "$FOREMAN_BACKEND" = kimi ] && [ "${AUTOPILOT_FOREMAN_ALLOW_KIMI:-}" != 1 ]; then
   _foreman_model_refuse "$FOREMAN_MODEL_REQUIRED_MSG"
 fi

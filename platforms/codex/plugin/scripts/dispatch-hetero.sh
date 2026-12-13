@@ -152,14 +152,18 @@
 #                                              #   --dangerously-bypass-approvals-and-sandbox (every other
 #                                              #   SANDBOX keeps that flag). The ticket read captures STDOUT
 #                                              #   ONLY, so a fleet stderr warning can never become ticket
-#                                              #   text; a non-zero exit stays precondition_failed. Because a codex
-#                                              #   seat has no broker socket, the rail also PREFETCHES the ticket
-#                                              #   outside the worker (fleet task show <id>, plus
+#                                              #   text; a non-zero exit stays precondition_failed. The rail also
+#                                              #   PREFETCHES the ticket outside the worker for BOTH read-only
+#                                              #   seats — a codex seat has no broker socket, and a cc-shim hand
+#                                              #   (explicit --runner cc-shim or --runner local, under --sandbox
+#                                              #   bwrap) gets the same head-of-prompt copy so the worker never
+#                                              #   spends a turn calling fleet — (fleet task show <id>, plus
 #                                              #   fleet task done-when <id> show when that subcommand exists)
 #                                              #   and puts it at the head of the prompt under
 #                                              #   `## 原單內容（派工端預先取得，唯讀）`; a ticket that cannot be
-#                                              #   read is precondition_failed (exit 2), never a dispatch. No
-#                                              #   config, credential or transcript file is read for it.
+#                                              #   read is precondition_failed (exit 2) with a "; hint:" line,
+#                                              #   never a dispatch. No config, credential or transcript file is
+#                                              #   read for it.
 #                                              #   bwrap: the worker runs inside bubblewrap with `/` read-only, so a write outside
 #                                              #   the worker's own directories fails BEFORE it lands (EROFS) instead of
 #                                              #   being found afterwards by the main-checkout fingerprint (which still
@@ -6060,32 +6064,41 @@ fleet_task_preflight() {
 
 fleet_task_preflight
 
-# --- ticket prefetch for a sandboxed read-only dispatch (--runner codex --fleet-readonly --sandbox read-only)
-# The worker's own sandbox blocks its writes, and a codex seat has no broker to reach the
-# courier through. So the rail reads the ticket OUTSIDE the worker's sandbox, before the
-# worker starts, and puts the text at the head of the prompt. Fail closed: a ticket that
-# cannot be read is a refusal, never a dispatch of a worker with nothing to check. The
-# bytes are `fleet task show` / `fleet task done-when ... show` stdout verbatim — no
-# config, credential or transcript file is read for them.
+# --- ticket prefetch for a sandboxed read-only dispatch, shared by codex and cc-shim.
+# Covers both read-only shapes the rail can hand a worker:
+#   codex   (--fleet-readonly --sandbox read-only): codex's OWN CLI policy blocks writes and the
+#           seat has no broker to reach the courier through.
+#   cc-shim (--fleet-readonly --sandbox bwrap, incl. the --runner local shorthand): the worker
+#           reads the ticket through the read-only broker at runtime, but the rail still puts the
+#           ticket at the head of the prompt so the worker never spends a turn calling fleet.
+# Either way the rail reads the ticket OUTSIDE the worker's sandbox, before the worker starts, and
+# puts the text at the head of the prompt. Fail closed: a ticket that cannot be read is a refusal,
+# never a dispatch of a worker with nothing to check. Every refusal carries a "; hint:" line. The
+# bytes are `fleet task show` / `fleet task done-when ... show` stdout verbatim — no config,
+# credential or transcript file is read for them.
 CODEX_TICKET_PREFETCH_FILE=""   # the prefetched ticket text; init early above, reaped by abort_dispatch
-codex_ro_ticket_prefetch() {
-  [ "$SANDBOX" = "read-only" ] || return 0
+prefetch_ticket_into_prompt() {
   [ "$FLEET_READONLY" -eq 1 ] || return 0
+  # The gate is the pair (--fleet-readonly + a sandboxed read-only seat): codex read-only, or a
+  # cc-shim hand (explicit --runner cc-shim or --runner local, which resolves to cc-shim + bwrap
+  # before this point). Every live cc-shim + --fleet-readonly combination is SANDBOX=bwrap: off is
+  # refused earlier and read-only is codex-only, so no sandbox value is re-checked here.
+  { [ "$SANDBOX" = "read-only" ] || [ "${IS_CCSHIM:-0}" -eq 1 ]; } || return 0
   local task="${FLEET_TASK_ARG:-${HETERO_FLEET_TASK_ID:-${AUTOPILOT_FLEET_TASK:-}}}"
-  [ -n "$task" ] || die_precondition "cannot prefetch ticket for sandboxed readonly dispatch (no --fleet-task / AUTOPILOT_FLEET_TASK)"
+  [ -n "$task" ] || die_precondition "cannot prefetch ticket for sandboxed readonly dispatch (no --fleet-task / AUTOPILOT_FLEET_TASK); hint: pass --fleet-task <id> or export AUTOPILOT_FLEET_TASK so the rail knows which ticket to read"
   local fleet_bin
   fleet_bin="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
-  command -v "$fleet_bin" >/dev/null 2>&1 || die_precondition "cannot prefetch ticket for sandboxed readonly dispatch (${fleet_bin} is not on PATH)"
+  command -v "$fleet_bin" >/dev/null 2>&1 || die_precondition "cannot prefetch ticket for sandboxed readonly dispatch (${fleet_bin} is not on PATH); hint: put the fleet CLI on PATH (or point AUTOPILOT_FLEET_BIN at it) — the rail reads the ticket outside the worker sandbox before dispatch"
   local out rc done_out done_rc
   out="$(timeout 20 "$fleet_bin" task show "$task")"
   rc=$?
-  [ "$rc" -eq 0 ] || die_precondition "cannot prefetch ticket for sandboxed readonly dispatch (fleet task show ${task} exited ${rc})"
+  [ "$rc" -eq 0 ] || die_precondition "cannot prefetch ticket for sandboxed readonly dispatch (fleet task show ${task} exited ${rc}); hint: check the ticket is open and the courier is reachable (fleet task show ${task}), then rerun"
   # done_when is an optional second read: a fleet without the subcommand must not block the
   # dispatch (the task text alone is the ticket), so only a success is appended.
   done_out="$(timeout 20 "$fleet_bin" task done-when "$task" show 2>/dev/null)"
   done_rc=$?
   CODEX_TICKET_PREFETCH_FILE="$(mktemp -t 'dispatch-hetero-codex-ticket-XX''XX''XX')" \
-    || die_precondition "cannot prefetch ticket for sandboxed readonly dispatch (could not create the prompt temp)"
+    || die_precondition "cannot prefetch ticket for sandboxed readonly dispatch (could not create the prompt temp); hint: free space in TMPDIR and rerun"
   {
     printf '## 原單內容（派工端預先取得，唯讀）\n\n'
     printf '%s\n' "$out"
@@ -6094,12 +6107,12 @@ codex_ro_ticket_prefetch() {
       printf '%s\n' "$done_out"
     fi
   } >> "$CODEX_TICKET_PREFETCH_FILE" \
-    || die_precondition "cannot prefetch ticket for sandboxed readonly dispatch (could not write the prompt temp)"
+    || die_precondition "cannot prefetch ticket for sandboxed readonly dispatch (could not write the prompt temp); hint: free space in TMPDIR and rerun"
   chmod 600 "$CODEX_TICKET_PREFETCH_FILE" 2>/dev/null || true
   return 0
 }
 
-codex_ro_ticket_prefetch
+prefetch_ticket_into_prompt
 
 # Non-Claude worker Claude-home deny sandbox (Fleet-Task: 01M99NQP8Z2JJ1959P3G58A98J):
 # fail closed before creating any worktree when bwrap is unavailable on PATH.

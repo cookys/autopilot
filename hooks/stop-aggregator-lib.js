@@ -50,7 +50,7 @@ const CLASS_ORDER = ['safety', 'consistency', 'backlog'];
 // (state of the work and the reply), then backlog (M1: pm-backlog-stop-gate; it must stay last).
 const MEMBERS = [
   'native-msg-record', 'operator-quote-source-guard', // safety
-  'owner-question-guard', 'fleet-stop', 'pm-intake-b', 'askpm-remind', 'context-land-gate', 'inbox-drain-gate', 'per-turn-gate', 'pm-p0-stop-gate', // consistency
+  'owner-question-guard', 'fleet-stop', 'pm-intake-b', 'askpm-remind', 'context-land-gate', 'inbox-drain-gate', 'per-turn-gate', 'pm-p0-stop-gate', 'pm-own-fault-gate', // consistency
   'pm-backlog-stop-gate', // backlog (M1): must stay last
 ];
 // timeoutMs mirrors the member's former hooks.json timeout (owner-question-guard had none; R8 caps the fleet-reading members at 3 s: their own fleet budget is 1 s).
@@ -67,6 +67,7 @@ const META = {
   // requireEvidence: these two judge hub state only. They are hint-only on Stop; should one ever block again, the
   // block must cite a read of the last 60 s or it is allowed as unknown.
   'pm-p0-stop-gate': { cls: 'consistency', timeoutMs: 3000, requireEvidence: true },
+  'pm-own-fault-gate': { cls: 'consistency', timeoutMs: 3000 },
   'pm-backlog-stop-gate': { cls: 'backlog', timeoutMs: 3000, requireEvidence: true },
 };
 const MEMBER_TABLE = MEMBERS.map((stem) => ({ stem, ...META[stem] }));

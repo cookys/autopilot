@@ -14,23 +14,25 @@
 // list:   read-only; print the rows still awaiting a redispatch (task, branch, brief, reason, rerun
 //         command, one row each). No rows: one line 「無未產出提交的派工」 and exit 0.
 // Directory: same order the dispatch rails resolve their runs directory — $AUTOPILOT_DISPATCH_RUNS_DIR,
-// else $MANIFEST_DIR_PATH (the ensured runs dir the rail already holds), else ${TMPDIR:-/tmp}/
-// autopilot-dispatch-runs. No requires beyond Node built-ins: this module stays dependency-free.
+// else $MANIFEST_DIR_PATH (the ensured runs dir the rail already holds), else runtime-paths.js railRunsDir
+// (the fast-tmp default applied first, then the RAM-backed chain — 01M9PJ17: a bare ${TMPDIR:-/tmp} here
+// read a DIFFERENT directory than the rail wrote). One require beyond Node built-ins: the sibling
+// runtime-paths module (no new dependency class; the rails already run it).
 //
 // The rails call record/clear best-effort (|| true): a failure here NEVER changes a dispatch result.
 // Exit 0 ok, 2 usage error. Node >= 20.10, built-ins only. Test: scripts/lib/disk-refused-dispatches.test.js.
 
 const fs = require('fs');
 const path = require('path');
+const { railRunsDir } = require('./runtime-paths');
 
 const FILE_NAME = 'disk-refused.jsonl';
-const RUNS_DIR_NAME = 'autopilot-dispatch-runs';
 const EMPTY_LINE = '無未產出提交的派工';
 
 function resolveRunsDir(env = process.env) {
   if (env.AUTOPILOT_DISPATCH_RUNS_DIR) return env.AUTOPILOT_DISPATCH_RUNS_DIR;
   if (env.MANIFEST_DIR_PATH) return env.MANIFEST_DIR_PATH;
-  return path.join(env.TMPDIR || '/tmp', RUNS_DIR_NAME);
+  return railRunsDir(env);
 }
 
 function filePath(env = process.env) {

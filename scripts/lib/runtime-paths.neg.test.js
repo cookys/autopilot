@@ -40,6 +40,10 @@ const CASES = [
     from: 'const v = evaluatePrivateDir(dir, deps);\n  if (v.decision === \'refuse\') return', to: 'const v = { decision: \'ok\', path: dir, reason: null, would_create: [], would_tighten: false };\n  if (v.decision === \'refuse\') return' },
   { name: 'shared root chmod-ed too', red: 'a shared system root is never chmod-ed; only the private subdirectory is made',
     from: '    cur = next;\n  }\n  return { decision: \'ok\'', to: "    try { f.chmodSync(next, 0o700); } catch (_e) { /* mutation */ }\n    cur = next;\n  }\n  return { decision: 'ok'" },
+  { name: 'railRunsDir skips the fast root', red: 'railRunsDir: with TMPDIR unset the fast root becomes <root>/tmp; AUTOPILOT_DISPATCH_RUNS_DIR wins; off degrades to runsDir',
+    from: '  const root = fastRoot(env);\n  if (root === null) return runsDir(env, deps);', to: '  const root = null; // mutation: no fast root\n  if (root === null) return runsDir(env, deps);' },
+  { name: 'railRunsDir honours an explicit TMPDIR anyway', red: 'railRunsDir: with TMPDIR unset the fast root becomes <root>/tmp; AUTOPILOT_DISPATCH_RUNS_DIR wins; off degrades to runsDir',
+    from: '  if (!bare) return runsDir(env, deps); // an explicit TMPDIR (set and not /tmp) is never touched', to: '  if (false) return runsDir(env, deps); // mutation: explicit TMPDIR ignored' },
 ];
 
 function run(modulePath) {

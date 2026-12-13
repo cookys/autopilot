@@ -206,3 +206,38 @@ test('empty task and label are allowed; corrupt lines never block list', () => {
     fs.rmSync(sbx.dir, { recursive: true, force: true });
   }
 });
+
+// 01M9PJ17: resolveRunsDir must land on the directory the RAILS write to (fast-tmp default applied),
+// not on a bare ${TMPDIR:-/tmp}. Fake env only: HOME and AUTOPILOT_FAST_ROOT point at mktemp
+// directories, TMPDIR unset. The module resolves through runtime-paths.js railRunsDir.
+test('resolveRunsDir follows the rail: fast root with TMPDIR unset; env overrides win; off degrades to the plain chain', () => {
+  const { resolveRunsDir } = require('./disk-refused-dispatches');
+  const { railRunsDir, RUNS_DIR_NAME } = require('./runtime-paths');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'disk-refused-rail-'));
+  const home = path.join(dir, 'home');
+  const fast = path.join(dir, 'fast');
+  fs.mkdirSync(home, { mode: 0o700 });
+  fs.mkdirSync(fast, { mode: 0o700 });
+  try {
+    const env = { HOME: home, AUTOPILOT_FAST_ROOT: fast }; // TMPDIR deliberately unset
+    const expected = path.join(fast, 'tmp', RUNS_DIR_NAME);
+    assert.equal(resolveRunsDir(env), expected, 'fast root with TMPDIR unset lands on <fast>/tmp/<runs dir>');
+    assert.equal(resolveRunsDir(env), railRunsDir(env), 'same answer as the rail resolver');
+    // The two env overrides still win over the fast-tmp default.
+    assert.equal(resolveRunsDir({ ...env, AUTOPILOT_DISPATCH_RUNS_DIR: '/x/y' }), '/x/y');
+    assert.equal(resolveRunsDir({ ...env, MANIFEST_DIR_PATH: '/m/r' }), '/m/r');
+    // "off" disables the fast default: the plain runsDir chain answers.
+    const off = { ...env, AUTOPILOT_FAST_ROOT: 'off' };
+    assert.equal(resolveRunsDir(off), railRunsDir(off));
+    // End to end: record writes the row where the (fake) rail wrote, and list reads it back.
+    const r = spawnSync(process.execPath, [CLI, 'record', '--branch', 'feat/x', '--task', A,
+      '--reason', 'why', '--rerun', 'cmd'], { encoding: 'utf8', timeout: 15000, env: { PATH: process.env.PATH, HOME: home, AUTOPILOT_FAST_ROOT: fast } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(fs.existsSync(path.join(expected, 'disk-refused.jsonl')), 'the row landed in <fast>/tmp/<runs dir>');
+    const l = spawnSync(process.execPath, [CLI, 'list'], { encoding: 'utf8', timeout: 15000, env: { PATH: process.env.PATH, HOME: home, AUTOPILOT_FAST_ROOT: fast } });
+    assert.equal(l.status, 0, l.stderr);
+    assert.ok(l.stdout.includes(A), 'list reads the row back from the rail directory');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -27,8 +27,10 @@
 //                         Source by key: ends ".foreman" → foreman; contains ".seat-"
 //                         → panel; otherwise hetero (dispatch-hetero / foreman hands).
 //   --runs-dir <dir>      dispatch-manifest dir for the 重複派工 count (--readout only).
-//                         Default $AUTOPILOT_DISPATCH_RUNS_DIR, else
-//                         ${TMPDIR:-/tmp}/autopilot-dispatch-runs; a missing dir counts 0.
+//                         Default: the rails' own answer — $AUTOPILOT_DISPATCH_RUNS_DIR, else
+//                         lib/runtime-paths.js railRunsDir (fast-tmp default applied first, then
+//                         the RAM-backed chain; 01M9PJ17: a bare ${TMPDIR:-/tmp} here counted a
+//                         DIFFERENT directory than the rail wrote); a missing dir counts 0.
 //                         Reads every *.manifest.json: two runs with the same non-empty
 //                         fleet_task AND prompt_file whose time windows overlap (empty
 //                         ended_epoch = now) form one duplicate group; 重複派工 is the
@@ -50,6 +52,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { railRunsDir } = require('./lib/runtime-paths');
 
 function usage(msg) {
   process.stderr.write(`wait-dispatch-results: ${msg}\n`);
@@ -192,7 +195,7 @@ async function main() {
         bySource[sourceOf(key)] += 1;
       }
     }
-    const runsDir = opts.runsDir || process.env.AUTOPILOT_DISPATCH_RUNS_DIR || path.join(process.env.TMPDIR || '/tmp', 'autopilot-dispatch-runs');
+    const runsDir = opts.runsDir || railRunsDir(process.env);
     const dupes = countDuplicates(runsDir);
     process.stdout.write(`G2 overdue_unacknowledged=${overdue} 總數=${total} panel=${bySource.panel} hetero=${bySource.hetero} foreman=${bySource.foreman} 重複派工=${dupes}\n`);
     return;

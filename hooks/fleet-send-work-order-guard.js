@@ -110,10 +110,12 @@ function hasTaskContext(toolInput) {
 // Unified binding rule (Fleet-Task 01M9REQBEPA0D22J8S571AVPSF): a send is bound when a 26-char task
 // id is present (hasTaskContext already covers an id anywhere, first line included) OR the FIRST line
 // opens with a `[no-task: <reason>]` marker. `[no-task: ...]` binds only as a first-line label — the
-// same marker elsewhere in the body is still not an exemption (unchanged).
+// same marker elsewhere in the body is still not an exemption (unchanged). The marker needs a
+// non-empty reason AND a closing `]`: `[no-task:]`, `[no-task:   ]` and an unclosed `[no-task: x`
+// do not bind (a `\S`-style check would match the `]` itself and let an empty marker through).
 function firstLineNoTaskMarker(content) {
   if (typeof content !== 'string' || !content) return false;
-  return /^\s*\[no-task:[ \t]*\S/i.test(content.split('\n')[0]);
+  return /^\s*\[no-task:[ \t]*[^\s\]][^\]]*\]/i.test(content.split('\n')[0]);
 }
 
 function preToolDeny(reason) {

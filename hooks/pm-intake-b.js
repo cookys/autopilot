@@ -271,19 +271,27 @@ function hostHit(line, names) {
 
 // pm-force on a Stop hook (no tool_input of its own): the force reason rides on the model's most
 // recent tool call in the just-ended turn. Scan the transcript tail newest-first for the first
-// tool_use carrying a non-empty reason. Fail-open: any read/parse problem returns null (no force).
+// tool_use carrying a non-empty reason, but stop at the current turn's real user entry: a force
+// carried in an EARLIER turn must not silently disarm this hook on later turns. Within one
+// assistant message the content blocks are scanned newest-first too. Fail-open: any read/parse
+// problem returns null (no force).
 function forceCallFromTranscript(input) {
   const tp = input && input.transcript_path;
   if (typeof tp !== 'string' || !tp) return null;
   let tail;
   try { tail = readTranscriptTail(tp, undefined, tailHasRealUser).text; } catch { return null; }
   const entries = parseEntries(tail);
+  const userIdx = lastUserIndex(entries);
   for (let i = entries.length - 1; i >= 0; i -= 1) {
+    // Reached the current turn's real user boundary (or the start of the window): older entries
+    // belong to earlier turns and must not contribute a force reason.
+    if (i === userIdx) break;
     const e = entries[i];
     if (roleOf(e) !== 'assistant') continue;
     const content = e.message && e.message.content;
     if (!Array.isArray(content)) continue;
-    for (const b of content) {
+    for (let j = content.length - 1; j >= 0; j -= 1) {
+      const b = content[j];
       if (!b || b.type !== 'tool_use' || !b.name) continue;
       if (pmForce.forceReason(b.name, b.input) !== '') return { toolName: b.name, toolInput: b.input };
     }

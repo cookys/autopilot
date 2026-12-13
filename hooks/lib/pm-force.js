@@ -59,10 +59,17 @@ function bashForce(command) {
   while ((m = flagRe.exec(s)) !== null) {
     present = true;
     let i = m.index + m[0].length;
-    if (i < s.length && s[i] === '=') i += 1; // `--pm-force=value`
-    while (i < s.length && (s[i] === ' ' || s[i] === '\t')) i += 1; // `--pm-force value`
+    const glued = i < s.length && s[i] === '=';
+    if (glued) i += 1; // `--pm-force=value`
+    // The whitespace skip belongs to the SPACE-separated form only (`--pm-force value`). After an
+    // `=`, a following space or end-of-string is an EMPTY value: skipping it would let
+    // `--pm-force= <next-arg>` steal the next CLI token as a non-empty reason and bypass a guard.
+    if (!glued) {
+      while (i < s.length && (s[i] === ' ' || s[i] === '\t')) i += 1;
+    }
     if (i >= s.length) continue;
     const c = s[i];
+    if (glued && (c === ' ' || c === '\t')) continue; // `--pm-force= ` — empty glued value
     if (c === '"' || c === "'") {
       const q = c;
       let j = i + 1;

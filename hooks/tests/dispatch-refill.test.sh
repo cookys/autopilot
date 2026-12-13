@@ -190,6 +190,11 @@ chmod +x "$FAKE_TICKET_RUN"
 export TICKET_RUN_ARGS_FILE="$TEST_TMP/ticket-run-args.txt"
 export TICKET_RUN_BRIEF_SNAPSHOT="$TEST_TMP/brief-snapshot.txt"
 export DISPATCH_REFILL_TICKET_RUN="$FAKE_TICKET_RUN"
+export DISPATCH_REFILL_RESOLVE_DISPATCH="$TEST_TMP/resolve-dispatch.sh"
+cat > "$DISPATCH_REFILL_RESOLVE_DISPATCH" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' '{"runner":"local","model":"qwen-local","mode":"default","agent":"","source":"test"}'
+EOF
 
 # ---- throwaway repo with a bare remote --------------------------------------------------------------
 WORK="$TEST_TMP/repo"; mkdir -p "$WORK"

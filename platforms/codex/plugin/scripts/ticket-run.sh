@@ -155,7 +155,7 @@ TIMEOUT_LIVE=300
 usage() {
   cat >&2 <<'EOF'
 usage: bash scripts/ticket-run.sh --brief <file> --fleet-task <26-char ULID> --branch <feat/x>
-       --repo-root <clone> [--impl-runner <runner>] [--impl-model <id>]
+       --repo-root <clone> [--impl-runner <runner>] [--impl-model <id>] [--impl-endpoint <name>]
        [--review-runner <runner>] [--review-model <id>] [--base <ref>]
        [--out <state.json>] [--no-push] [--allow-merged] [--from-branch <br>]
        [--live <name>=<sha>] [--dry-run]
@@ -174,7 +174,7 @@ EOF
 
 # ---- args ----
 BRIEF="" ; FLEET_TASK="" ; BRANCH="" ; REPO_ROOT="" ; BASE="origin/develop"
-IMPL_RUNNER="" ; IMPL_MODEL="" ; REVIEW_RUNNER="" ; REVIEW_MODEL=""
+IMPL_RUNNER="" ; IMPL_MODEL="" ; IMPL_ENDPOINT="" ; REVIEW_RUNNER="" ; REVIEW_MODEL=""
 OUT="" ; NO_PUSH=0 ; ALLOW_MERGED=0 ; DRY_RUN=0
 FROM_BRANCH=0            # 1 when --from-branch was given: skip impl, start at review
 FROM_BRANCH_ARG=""       # the branch the intake entry names (informational; --branch is the run's branch)
@@ -186,6 +186,7 @@ while [ $# -gt 0 ]; do
     --branch)        [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; BRANCH="$2"; shift 2 ;;
     --repo-root)     [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REPO_ROOT="$2"; shift 2 ;;
     --impl-runner)   [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; IMPL_RUNNER="$2"; shift 2 ;;
+    --impl-endpoint) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; IMPL_ENDPOINT="$2"; shift 2 ;;
     --impl-model)    [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; IMPL_MODEL="$2"; shift 2 ;;
     --review-runner) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REVIEW_RUNNER="$2"; shift 2 ;;
     --review-model)  [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REVIEW_MODEL="$2"; shift 2 ;;
@@ -225,7 +226,7 @@ done
 # --from-branch names an ALREADY-DELIVERED branch: the impl step is skipped, so an impl
 # runner/model would be silently dropped. Refuse the combination instead.
 if [ "$FROM_BRANCH" -eq 1 ]; then
-  if [ -n "$IMPL_RUNNER" ] || [ -n "$IMPL_MODEL" ]; then
+  if [ -n "$IMPL_RUNNER" ] || [ -n "$IMPL_MODEL" ] || [ -n "$IMPL_ENDPOINT" ]; then
     echo "ticket-run: --from-branch skips the impl step; --impl-runner/--impl-model are not accepted with it" >&2
     exit 2
   fi
@@ -595,6 +596,7 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
                    --prompt-file "$prompt_file" --repo-root "$REPO_ROOT" --no-campaign "$@")
   [ -n "$IMPL_RUNNER" ] && impl_args+=(--runner "$IMPL_RUNNER")
   [ -n "$IMPL_MODEL" ] && impl_args+=(--model "$IMPL_MODEL")
+  [ -n "$IMPL_ENDPOINT" ] && impl_args+=(--endpoint "$IMPL_ENDPOINT")
   # A ticket that already has a merge commit must still be dispatchable for follow-up
   # fixes; without this the rail refuses with already_merged.
   [ "$ALLOW_MERGED" -eq 1 ] && impl_args+=(--allow-merged)
@@ -870,8 +872,8 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   } > "$BRIEF2"
   # Round 2 goes to the SAME branch, which round 1 already created: the rail's
   # already-exists precondition is lifted via AUTOPILOT_HETERO_REUSE_BRANCH=1.
-  IMPL_RUNNER_KEEP="$IMPL_RUNNER" ; IMPL_MODEL_KEEP="$IMPL_MODEL"
-  IMPL_RUNNER="$NEXT_RUNNER" ; IMPL_MODEL="$NEXT_MODEL"
+  IMPL_RUNNER_KEEP="$IMPL_RUNNER" ; IMPL_MODEL_KEEP="$IMPL_MODEL" ; IMPL_ENDPOINT_KEEP="$IMPL_ENDPOINT"
+  IMPL_RUNNER="$NEXT_RUNNER" ; IMPL_MODEL="$NEXT_MODEL" ; IMPL_ENDPOINT=""
   IMPL_ARGS_R2=()
   [ -n "$NEXT_ENDPOINT" ] && IMPL_ARGS_R2+=(--endpoint "$NEXT_ENDPOINT")
   # The rail's own pre-probe/retreat machinery may re-exec onto another rung; carry the
@@ -880,7 +882,7 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   findings_round="$ROUNDS"
   AUTOPILOT_HETERO_REUSE_BRANCH=1 run_impl "$BRIEF2" "${IMPL_ARGS_R2[@]}"
   record_step "impl_r$ROUNDS" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
-  IMPL_RUNNER="$IMPL_RUNNER_KEEP" ; IMPL_MODEL="$IMPL_MODEL_KEEP"
+  IMPL_RUNNER="$IMPL_RUNNER_KEEP" ; IMPL_MODEL="$IMPL_MODEL_KEEP" ; IMPL_ENDPOINT="$IMPL_ENDPOINT_KEEP"
   if [ "$IMPL_PROCEEDS" -ne 1 ]; then
     LAST_REVIEW="$(review_receipt_path "$VERDICT")"
     escalate_finish "$(node -e '

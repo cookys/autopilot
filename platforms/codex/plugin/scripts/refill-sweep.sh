@@ -19,6 +19,11 @@ set -uo pipefail
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 FLEET="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
+if [ "$FLEET" = fleet ] && [ -z "${AUTOPILOT_FLEET_BIN:-}${FLEET_BIN:-}" ] && ! command -v fleet >/dev/null 2>&1; then
+  for fleet_candidate in "$HOME/.local/bin/fleet" /usr/local/bin/fleet; do
+    if [ -x "$fleet_candidate" ]; then FLEET="$fleet_candidate"; break; fi
+  done
+fi
 REFILL_SH="${REFILL_SWEEP_REFILL_SH:-$SELF_DIR/dispatch-refill.sh}"
 CHECK_MERGED_JS="${REFILL_SWEEP_CHECK_MERGED_JS:-$SELF_DIR/check-fleet-task-merged.js}"
 PER_SEAT_DEFAULT=8
@@ -88,9 +93,12 @@ fi
 # ---- 1. the seats of this courier ----------------------------------------------------------------------------------
 # `fleet directory --local` reads the LOCAL registry, so a courier outage does not empty the sweep.
 dir_rc=0
-dir_text="$(timeout 20 "$FLEET" directory --local 2>/dev/null)" || dir_rc=$?
+dir_err="$(mktemp -t refill-directory-XXXXXX)" || exit 3
+dir_text="$(timeout 20 "$FLEET" directory --local 2>"$dir_err")" || dir_rc=$?
+dir_error="$(head -n 1 "$dir_err")"
+rm -f "$dir_err"
 if [ "$dir_rc" -ne 0 ]; then
-  echo "refill-sweep: fleet directory --local unreadable; nothing swept" >&2
+  echo "refill-sweep: fleet directory --local unreadable rc=$dir_rc stderr=$dir_error; nothing swept" >&2
   exit 3
 fi
 
@@ -152,7 +160,7 @@ lock_ids="$(printf '%s\n' "$lock_output" | node -e '
   try { const v = JSON.parse(s); rows = Array.isArray(v) ? v : [v]; }
   catch { rows = []; for (const line of s.split(/\n/)) { if (!line.trim()) continue; try { rows.push(JSON.parse(line)); } catch { process.exit(1); } } }
   for (const row of rows) if (row && /^digest:[0-9A-HJKMNP-TV-Z]{26}$/.test(row.name || "") && (!row.state || row.state === "ACTIVE")) console.log(row.name.slice(7));
-')" || { echo "refill-sweep: invalid lock list" >&2; exit 3; }
+')" || { echo "refill-sweep: invalid lock list: ${lock_output:0:200}" >&2; exit 3; }
 digest_total=0
 running_counts=""
 while IFS= read -r id; do
@@ -243,7 +251,21 @@ sweep_seat() { # <member>
   case "$running" in ''|*[!0-9]*) running=0 ;; esac
 
   # ---- the fill ------------------------------------------------------------------------------------------
-  while :; do
+  local mapped_repo=""
+  if [ ! -f "$state_dir/refill-sweep-seats.tsv" ]; then
+    notes="no_seat_map"
+  else
+    mapped_repo="$(awk -F '\t' -v member="$member" '$1 == member {print $2; exit}' "$state_dir/refill-sweep-seats.tsv")"
+    if [ -z "$mapped_repo" ]; then
+      notes="no_repo_mapping"
+    elif [[ "$mapped_repo" != /* ]] || ! git -C "$mapped_repo" rev-parse --git-dir >/dev/null 2>&1; then
+      notes="repo_not_git"
+    else
+      REPO_ROOT="$mapped_repo"
+    fi
+  fi
+  while [ -z "$notes" ]; do
+    [ "$(wc -l < "$REFILL_SWEEP_PICKED_FILE")" -lt 8 ] || { notes="run_cap"; break; }
     [ "$((digest_total + started))" -lt "$MACHINE_CAP" ] || { notes="machine_cap"; break; }
     [ "$running" -lt "$PER_SEAT" ] || { notes="per_seat_cap"; break; }
     [ "$started" -lt "$MAX_PER_SEAT" ] || break
@@ -256,9 +278,9 @@ sweep_seat() { # <member>
     # Bound the slot pool ceiling by machine capacity, not remaining headroom.
     slots="$SLOTS"; [ "$slots" -le "$MACHINE_CAP" ] || slots="$MACHINE_CAP"
     [ "$slots" -gt 0 ] || { notes="slots_full"; break; }
-    refill_args+=(--slots "$slots")
+    refill_args+=(--slots "$slots" --exclude "$(paste -sd, "$REFILL_SWEEP_PICKED_FILE")")
 
-    out="$(timeout 300 bash "$REFILL_SH" "${refill_args[@]}" 9>&- 2>&1)"
+    out="$(cd "$REPO_ROOT" && timeout 300 bash "$REFILL_SH" "${refill_args[@]}" 9>&- 2>&1)"
     rc=$?
     if [ "$rc" -ne 0 ]; then
       # A hard error: one line and stop this seat. Retrying the same broken lock 8 times is
@@ -269,7 +291,11 @@ sweep_seat() { # <member>
     case "$out" in
       *"refill: slots full"*) notes="slots_full"; break ;;
       *"refill: none"*)       notes="none";        break ;;
-      *"refill: dispatched"*) started=$((started + 1)) ;;
+      *"refill: dispatched"*)
+        cid="$(printf '%s\n' "$out" | sed -n 's/.*refill: dispatched task=\([0-9A-HJKMNP-TV-Z]\{26\}\).*/\1/p' | head -n 1)"
+        [ -n "$cid" ] || { notes="unexpected_answer"; break; }
+        printf '%s\n' "$cid" >> "$REFILL_SWEEP_PICKED_FILE"
+        started=$((started + 1)) ;;
       # An answer the contract does not describe is not a success: record it and stop, so a
       # dispatch-refill.sh that starts printing something else cannot be looped 8 times.
       *) notes="unexpected_answer"; break ;;
@@ -330,7 +356,8 @@ sweep_seat() { # <member>
 # row is written on every real run; a dry run prints it and writes nothing.
 REFILL_SWEEP_REASONS_FILE="$(mktemp -t refill-sweep-reasons-XXXXXX)" || {
   echo "refill-sweep: mktemp failed" >&2; exit 1; }
-trap 'rm -f "$REFILL_SWEEP_REASONS_FILE"' EXIT
+REFILL_SWEEP_PICKED_FILE="$(mktemp -t refill-sweep-picked-XXXXXX)" || exit 1
+trap 'rm -f "$REFILL_SWEEP_REASONS_FILE" "$REFILL_SWEEP_PICKED_FILE"' EXIT
 
 while IFS= read -r member; do
   [ -n "$member" ] || continue

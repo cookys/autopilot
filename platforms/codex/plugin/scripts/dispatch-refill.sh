@@ -6,12 +6,13 @@
 # background by dispatch-hetero.sh's finished-row hook when AUTOPILOT_AUTO_REFILL=1.
 #
 # USAGE:
-#   bash scripts/dispatch-refill.sh --seat <seat> [--repo-root DIR] [--dry-run]
+#   bash scripts/dispatch-refill.sh --seat <seat> [--repo-root DIR] [--slots N] [--dry-run]
 #
 #   --seat       the seat whose queue is refilled. Address-shaped (ns/courier/member) is used
 #                directly; a bare member name is resolved through the member form of the list.
 #   --repo-root  the checkout whose origin/develop answers "already dispatched" (default: this
 #                script's repo). Never fetched.
+#   --slots N    the GLOBAL cap, digest-slot:1..N (default: $AUTOPILOT_REFILL_SLOTS, else 8).
 #   --dry-run    pick and claim, print the ticket-run command, dispatch nothing, release.
 #
 # QUEUE READ (flag confirmed against the shipped fleet CLI; the task contract names
@@ -29,15 +30,19 @@
 #
 # CLAIMS (fleet lock; the shipped CLI's lock family — `fleet claim` is NOT a shipped subcommand,
 #   `fleet lock acquire <name> [--ttl <secs|30m|2h|1d>] | release <name>` is):
-#   - global cap 2: `fleet lock acquire digest-slot:N --ttl 6000`, else `digest-slot:2`; both held →
-#     exit 0 printing `refill: slots full`.
+#   - global cap N (N = --slots, else $AUTOPILOT_REFILL_SLOTS, else 8): `fleet lock acquire
+#     digest-slot:K --ttl 6000` for K = 1..N in order, else nothing left; all N held →
+#     exit 0 printing `refill: slots full`. The cap is configurable because scripts/refill-sweep.sh
+#     fills every seat of this courier every 3 min, and a cap of 2 (the pre-sweep value) left
+#     the sweep's 3rd refill of any seat saying `slots full` while its own queue still had
+#     startable tickets.
 #   - per ticket: `fleet lock acquire digest:<id> --ttl 6000`; a failed claim moves to the next
 #     candidate ONLY IF that candidate passes the same merged-check the pick passed; all
 #     exhausted → exit 0 `refill: none`.
 #   - a lock failure that is NOT "already held" (missing lock command, unreadable hub, CLI error)
 #     is a non-zero error: exit 1, nothing dispatched — never read a failed acquire as "busy".
 #   - the slot TTL and the EXIT trap below bound the leak: one abandoned slot expires on its own
-#     instead of permanently cutting the cap of 2.
+#     instead of permanently cutting the cap of N by one.
 #   The parent's EXIT trap releases both holds on every exit path taken after they are acquired
 #   (and disarms itself once the detached child is seen ALIVE after a brief post-spawn poll —
 #   its later ticket-run status belongs to the child, not the detach, so it is never reaped
@@ -55,7 +60,7 @@
 #   The runs dir is the rail's own (AUTOPILOT_DISPATCH_RUNS_DIR, else runtime-paths.js
 #   rail-runs-dir, else TMPDIR). The child env carries AUTOPILOT_REFILL_CHILD=1 so the
 #   ticket-run's dispatch-hetero finished-row hook may trigger the NEXT refill: one layer at
-#   a time is allowed, the slot cap of 2 is what bounds the chain.
+#   a time is allowed, the slot cap of N is what bounds the chain.
 #   Then one comment on the source ticket (best effort):
 #     fleet task comment <id> "[refill] run <run id> 自動補位派出（ticket-run）"
 #
@@ -63,6 +68,7 @@
 #   DISPATCH_REFILL_TICKET_RUN   the ticket-run script (default <repo>/scripts/ticket-run.sh)
 #   AUTOPILOT_FLEET_BIN / FLEET_BIN   the fleet binary (default fleet)
 #   AUTOPILOT_DISPATCH_RUNS_DIR  the runs dir for --out (else rail-runs-dir / TMPDIR)
+#   AUTOPILOT_REFILL_SLOTS       the global cap N (default 8); --slots N overrides it
 #
 # EXIT: 0 dispatched, or `refill: none` / `refill: slots full`; 1 fleet lock unusable, a temp
 # file could not be made, the runs dir could not be made, or the dispatch could not be started
@@ -80,12 +86,16 @@ CHECK_MERGED_JS="$SELF_DIR/check-fleet-task-merged.js"
 RUNTIME_PATHS_JS="$SELF_DIR/lib/runtime-paths.js"
 TASK_ID_RE='^[0-9A-HJKMNP-TV-Z]{26}$'
 # Both holds carry this TTL: a run is bounded well inside it, and an abandoned one expires on
-# its own instead of cutting the slot cap of 2 forever.
+# its own instead of cutting the slot cap by one forever.
 LOCK_TTL_SECS=6000
+# The global cap: --slots N wins, else $AUTOPILOT_REFILL_SLOTS, else 8. Validated after argument
+# parsing (a bad value must be a usage error, not a cap of 0).
+SLOTS_DEFAULT=8
+SLOTS="${AUTOPILOT_REFILL_SLOTS:-$SLOTS_DEFAULT}"
 
 usage() {
   cat >&2 <<'EOF'
-usage: bash scripts/dispatch-refill.sh --seat <ns/courier/member> [--repo-root DIR] [--dry-run]
+usage: bash scripts/dispatch-refill.sh --seat <ns/courier/member> [--repo-root DIR] [--slots N] [--dry-run]
 EOF
   exit 2
 }
@@ -95,6 +105,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --seat)      [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; SEAT="$2"; shift 2 ;;
     --repo-root) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REPO_ROOT="$2"; shift 2 ;;
+    --slots)     [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; SLOTS="$2"; shift 2 ;;
     --dry-run)   DRY_RUN=1; shift ;;
     -h|--help)   usage ;;
     *) echo "dispatch-refill: unknown argument: $1" >&2; usage ;;
@@ -102,6 +113,11 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$SEAT" ] || usage
 [ -d "$REPO_ROOT" ] || { echo "dispatch-refill: repo-root not a directory: $REPO_ROOT" >&2; exit 2; }
+# A cap of 0 or a non-integer would print `refill: slots full` on every call and silently stop
+# auto-refill — the same silent no-op the lock section below exists to remove.
+case "$SLOTS" in
+  ''|*[!0-9]*|0*) echo "dispatch-refill: --slots must be a positive integer, got: $SLOTS" >&2; exit 2 ;;
+esac
 
 # The runs dir the dispatch rail writes to: env override, else the rail's own resolver, else TMPDIR.
 runs_dir() {
@@ -167,7 +183,7 @@ candidates="$(printf '%s' "$queue_json" | node -e '
 # go through this, so the two halves agree on what "startable" means. The timeout is load-
 # bearing: the checker runs git against a possibly wedged index (or filesystem), and a stuck
 # git would otherwise hang refill forever — with a slot already held on the claim walk, cutting
-# the global cap of 2 until the process dies. Any non-zero (including the timeout's 124) skips.
+# the global cap of N until the process dies. Any non-zero (including the timeout's 124) skips.
 candidate_is_startable() { # <id>
   timeout 20 node "$CHECK_MERGED_JS" "$1" --repo-root "$REPO_ROOT" --target origin/develop --json >/dev/null 2>&1
 }
@@ -249,9 +265,12 @@ lock_release() { # <name> — best effort; a failure here is reported, never fat
   return 1
 }
 
-# Global cap 2 first: digest-slot:1, else digest-slot:2; both held → slots full.
+# Global cap N first: digest-slot:1, else digest-slot:2, ... digest-slot:N; all held → slots full.
 claim_slot=""
-for slot_name in digest-slot:1 digest-slot:2; do
+slot_k=0
+while [ "$slot_k" -lt "$SLOTS" ]; do
+  slot_k=$((slot_k + 1))
+  slot_name="digest-slot:$slot_k"
   lock_acquire "$slot_name" "$LOCK_TTL_SECS"; slot_rc=$?
   case "$slot_rc" in
     0) claim_slot="$slot_name"; break ;;
@@ -266,7 +285,7 @@ fi
 
 # Every hold this process takes is released on every exit path from here on. Without the trap
 # the mktemp failures below would exit 1 while the slot and the ticket are still held, and one
-# leaked slot permanently cuts the cap of 2. The child's own trap takes over after dispatch.
+# leaked slot permanently cuts the cap of N. The child's own trap takes over after dispatch.
 release_all_claims() {
   [ -n "${claim_slot:-}" ] && lock_release "$claim_slot"
   [ -n "${claim_ticket:-}" ] && lock_release "digest:$claim_ticket"

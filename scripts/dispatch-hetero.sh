@@ -3558,7 +3558,10 @@ WT_GITFILE_ERROR=""
 wt_gitfile_check() {
   # Reject nested repositories before any host git can read their configuration.
   local nested
-  nested="$(find "$WT" -mindepth 2 -name .git -print -quit 2>/dev/null)"
+  if ! nested="$(find "$WT" -mindepth 2 -iname .git -prune -print 2>/dev/null)"; then
+    WT_GITFILE_ERROR="nested_git: failed to inspect the worktree for nested .git entries; no git was run against the worktree"
+    return 1
+  fi
   if [ -n "$nested" ]; then
     WT_GITFILE_ERROR="nested_git: nested .git entry exists inside the worktree; no git was run against the worktree"
     return 1

@@ -58,8 +58,7 @@
 #   AUTOPILOT_DISPATCH_RUNS_DIR           the runs dir for --out (same knob dispatch-refill.sh uses)
 #
 # EXIT: 0 dispatched or dry-run; 1 the background start failed, or a previous run of this id
-#       already finished without merging; 2 usage; 3 ticket unreadable (fleet error / no JSON /
-#       no goal text); 4 repo root, brief dir or runs dir unusable; 5 the dispatched run was
+#       already finished without merging; 2 usage; 3 ticket unreadable (fleet error / no JSON); 4 repo root, brief dir or runs dir unusable; 5 the dispatched run was
 #       refused by a gate (guard text printed verbatim).
 #
 # RULES: never calls a model itself; never reads credentials; every external command carries
@@ -168,9 +167,10 @@ ticket_fields="$(printf '%s' "$show_json" | node -e '
     // repo: the project/repo field of the ticket when present; else a "repo: <name>" line in the body.
     let repo = String(o.project || o.repo || "").trim();
     if (!repo && body) {
-      const m = body.match(/repo[：:\s]+([A-Za-z0-9._-]+)/);
+      const m = body.match(/^[ \t]*repo[ \t]*[：:][ \t]*([A-Za-z0-9._-]+)[ \t]*$/m);
       if (m) repo = m[1];
     }
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(repo)) repo = "";
     process.stdout.write(JSON.stringify({ title, body, done_when: items, repo }));
   });')" || {
   echo "dispatch-ticket: fleet task show $TICKET printed no parseable JSON object" >&2
@@ -182,10 +182,6 @@ body="$(printf '%s' "$ticket_fields" | node -e 'let s="";process.stdin.on("data"
 ticket_repo="$(printf '%s' "$ticket_fields" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{process.stdout.write(String(JSON.parse(s).repo||""))})')"
 done_when_json="$(printf '%s' "$ticket_fields" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{process.stdout.write(JSON.stringify(JSON.parse(s).done_when||[]))})')"
 
-[ -n "$title" ] || [ -n "$body" ] || {
-  echo "dispatch-ticket: ticket $TICKET has no title and no body; nothing to dispatch" >&2
-  exit 3
-}
 
 # The goal: the ticket's own text (title, then the body when it adds something).
 if [ -n "$title" ] && [ -n "$body" ] && [ "$body" != "$title" ]; then

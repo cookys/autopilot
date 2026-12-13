@@ -178,6 +178,37 @@ assert_contains "case 2 prints needs_spec=true" "$out2" "needs_spec=true"
 assert_contains "case 2 brief carries the 補齊 section" "$out2" "先補齊驗收條件再實作"
 assert_not_contains "case 2 brief does not claim a done_when list" "$out2" "- $DW1"
 
+# Negative control: restore the unanchored repo regex or remove name validation;
+# traversal and prose cases below must fail. A valid explicit repo line must resolve.
+mkdir -p "$HOME/projects/good-repo" "$HOME/projects/is" "$HOME/outside"
+for spec in traversal dot slash prose valid; do
+  case "$spec" in
+    traversal) printf '%s' '{"title":"goal","project":"../outside"}' > "$TMP_ROOT/repo.json" ;;
+    dot) printf '%s' '{"title":"goal","repo":".."}' > "$TMP_ROOT/repo.json" ;;
+    slash) printf '%s' '{"title":"goal","project":"good-repo/.."}' > "$TMP_ROOT/repo.json" ;;
+    prose) printf '%s' '{"title":"goal","body":"repo is mentioned in prose"}' > "$TMP_ROOT/repo.json" ;;
+    valid) printf '%s' '{"title":"goal","body":"repo: good-repo"}' > "$TMP_ROOT/repo.json" ;;
+  esac
+  export FAKE_TICKET_JSON="$TMP_ROOT/repo.json"
+  repo_out="$(bash "$SCRIPT" "$ID_NODW" --dry-run 2>"$TMP_ROOT/repo.err")"
+  assert_eq "repo $spec exits 0" "0" "$?"
+  expected_repo="$REPO_ROOT"
+  [ "$spec" = valid ] && expected_repo="$HOME/projects/good-repo"
+  assert_contains "repo $spec resolves safely" "$repo_out" "--repo-root $expected_repo --out "
+done
+
+# Negative control: restore the empty title/body exit-3 guard; both blank-ticket
+# invocations must fail instead of reaching the specification/goal handling.
+printf '%s' '{"title":"","body":"","done_when_items":[]}' > "$TMP_ROOT/blank.json"
+export FAKE_TICKET_JSON="$TMP_ROOT/blank.json"
+blank_out="$(bash "$SCRIPT" "$ID_NODW" --dry-run 2>"$TMP_ROOT/blank.err")"
+assert_eq "blank ticket exits 0" "0" "$?"
+assert_contains "blank ticket needs spec" "$blank_out" "needs_spec=true"
+assert_contains "blank ticket requests specification" "$blank_out" "先補齊驗收條件再實作"
+blank_goal_out="$(bash "$SCRIPT" "$ID_NODW" --goal "補充目標" --dry-run 2>"$TMP_ROOT/blank-goal.err")"
+assert_eq "blank ticket with goal exits 0" "0" "$?"
+assert_contains "blank ticket carries supplied goal" "$blank_goal_out" "補充目標（派出時給定）：補充目標"
+
 # ---- case 3: a real start ----------------------------------------------------------------------------------
 export FAKE_TICKET_JSON="$TMP_ROOT/ticket-full.json"
 : > "$FAKE_TR_LOG"

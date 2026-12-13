@@ -176,3 +176,22 @@ test('CLI: usage errors exit 2 (missing flags, unknown flags)', () => {
   } catch (e) { rc = e.status; }
   assert.equal(rc, 2);
 });
+test('CLI: a rename out of a hot path and a non-ASCII hot file are both hot', () => {
+  const { dir, git } = tmpRepo();
+  writeConfig(dir, JSON.stringify({ globs: ['hub/**'] }));
+  git(['add', '.']); git(['commit', '-qm', 'cfg']);
+  const base2 = git(['rev-parse', 'HEAD']).trim();
+  fs.mkdirSync(path.join(dir, 'safe'), { recursive: true });
+  git(['mv', 'hub/x.js', 'safe/x.js']);
+  git(['commit', '-qm', 'move']);
+  const mv = runCli(dir, base2, git(['rev-parse', 'HEAD']).trim());
+  assert.equal(mv.rc, 0);
+  assert.equal(mv.json.hot, true, 'rename out of hub/ is hot');
+  const base3 = git(['rev-parse', 'HEAD']).trim();
+  fs.mkdirSync(path.join(dir, 'hub'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'hub', 'café.js'), 'c\n');
+  git(['add', '.']); git(['commit', '-qm', 'nonascii']);
+  const na = runCli(dir, base3, git(['rev-parse', 'HEAD']).trim());
+  assert.equal(na.rc, 0);
+  assert.equal(na.json.hot, true, 'non-ASCII file under hub/ is hot');
+});

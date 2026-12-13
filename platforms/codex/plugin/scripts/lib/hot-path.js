@@ -130,8 +130,12 @@ function git(root, args, timeoutMs) {
 
 function listChangedFiles(root, base, head, timeoutMs) {
   // Three-dot: only what the branch side changed, never the reverse of base-only commits.
-  const out = git(root, ['diff', '--name-only', `${base}...${head}`], timeoutMs);
-  return out.split('\n').map((l) => l.trim()).filter(Boolean);
+  // --no-renames: a rename lists both its old and its new path, so moving a file out of a hot
+  // path still counts as touching it. -z with quotePath off: non-ASCII or special names come back
+  // raw, not C-quoted, so globs see the real path.
+  const out = git(root, ['-c', 'core.quotePath=false', 'diff', '--no-renames', '--name-only', '-z',
+    `${base}...${head}`], timeoutMs);
+  return out.split('\0').filter(Boolean);
 }
 
 // ---- judgement ----

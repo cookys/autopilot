@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-FTD.md@baee579ac581f5077572403f072adcaf67461186#conv-FTD",
+  "plan_base_sha": "baee579ac581f5077572403f072adcaf67461186",
+  "trio_artifact": "trio-conv-FTD.json",
+  "pm_ruling": "01M9RGEMT45SDZMXAA0STQQ20C",
+  "note": "PM ruling 01M9RGEMT45SDZMXAA0STQQ20C: one single-seat SHIP-AS-IS review (of 45c64dda424e3303cfe627303c1f8f13bacda383) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "conv-FTD",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "45c64dda424e3303cfe627303c1f8f13bacda383",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=all four diffed files (scripts/lib/routing-table.js, scripts/lib/routing-table.json, platforms/codex/plugin/scripts/lib/routing-table.js, platforms/codex/plugin/scripts/lib/routing-table.json) for JSON/JS syntax, foreman model/runner/effort consistency across roles/implementer_engines/task matrix/fallback, mirror parity, and gate preservation; evidence=pre/post git blob hashes match identically between primary and codex-plugin mirrors (d4eac2c6f4..3140c2f204 for routing-table.js and 0cf9b41179..8d8154b1d1 for routing-table.json), all foreman references consistently switch from grok-4.7/grok/low to gpt-6.1-terra/codex/medium (line 127 fallback in routing-table.js and lines 7, 17, 351 in routing-table.json), JSON/JS syntax is valid, and no sandbox/provenance/safety gates are weakened; conclusion=all changed routing entries and mirror files are internally consistent and valid with no in-scope MUST-FIX defect remaining",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-i3njBs",
+      "error": null,
+      "usage": {
+        "total_tokens": 9976,
+        "input_tokens": 5666,
+        "output_tokens": 4310,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "b033524ab51f5fdf6a9ccba106b926e8f5ed04f965a008cf5188a691ee45fb43",
+      "head_sha": "45c64dda424e3303cfe627303c1f8f13bacda383"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/routing-table.js",
+      "mode": "100644",
+      "before": "d4eac2c6f4003e78b90d8bfc9643b1b7b7c1e4ea",
+      "after": "3140c2f204055995576cc38a5f5db18093db7c8a"
+    },
+    {
+      "path": "scripts/lib/routing-table.json",
+      "mode": "100644",
+      "before": "0cf9b4117938ac73b28aed0fa3409a4f0f8e7d4b",
+      "after": "8d8154b1d1210b515142b25d0c68fa9cd306aa2a"
+    }
+  ]
+}

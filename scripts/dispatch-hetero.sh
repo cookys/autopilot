@@ -4936,6 +4936,19 @@ if [ "$RUNNER" = "local" ]; then
   apply_runner_local
 fi
 
+if [ "$RUNNER" = "cc-shim" ] && [ -n "${ENDPOINT:-}" ] && [ "$MODEL_SUPPLIED" -eq 1 ]; then
+  _lmn_rc=0
+  _lmn_out="$(node "$SELF_DIR/lib/local-model-names.js" check "$ENDPOINT" "$MODEL" 2>&1)" || _lmn_rc=$?
+  if [ "$_lmn_rc" -eq 2 ]; then
+    die_precondition "model '$MODEL' is not a name of local endpoint '$ENDPOINT':
+$_lmn_out"
+  elif [ "$_lmn_rc" -ne 0 ]; then
+    echo "dispatch-hetero: warning: local model roster unavailable; continuing" >&2
+  elif [[ "$_lmn_out" == warning:* ]]; then
+    echo "dispatch-hetero: $_lmn_out" >&2
+  fi
+fi
+
 if [ "$LOCAL_RUNNER" -eq 1 ] && [ "$EFFORT_EXPLICIT" -eq 1 ] && { [ "$EFFORT" = "high" ] || [ "$EFFORT" = "max" ]; }; then
   die_precondition "--runner local supports --effort low|medium|xhigh (got: $EFFORT)"
 fi

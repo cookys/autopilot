@@ -39,8 +39,10 @@
 #   - the slot TTL and the EXIT trap below bound the leak: one abandoned slot expires on its own
 #     instead of permanently cutting the cap of 2.
 #   The parent's EXIT trap releases both holds on every exit path taken after they are acquired
-#   (and disarms itself once the child is detached, so it never releases what the running child
-#   holds); the detached child's own trap releases them when the run ends (see DISPATCH).
+#   (and disarms itself only once the detached child is VERIFIED started — its exit is reaped
+#   with wait, so a failed detach exits 1 with the holds released instead of leaking them until
+#   the TTL), so it never releases what the running child holds; the detached child's own trap
+#   releases them when the run ends (see DISPATCH).
 #
 # BRIEF: `fleet task show <id> --json` title + body into a temp file, header line
 #   `Fleet-Task: <id>` first.
@@ -61,8 +63,9 @@
 #   AUTOPILOT_FLEET_BIN / FLEET_BIN   the fleet binary (default fleet)
 #   AUTOPILOT_DISPATCH_RUNS_DIR  the runs dir for --out (else rail-runs-dir / TMPDIR)
 #
-# EXIT: 0 dispatched, or `refill: none` / `refill: slots full`; 1 fleet lock unusable or a temp
-# file could not be made; 2 usage; 3 queue unreadable.
+# EXIT: 0 dispatched, or `refill: none` / `refill: slots full`; 1 fleet lock unusable, a temp
+# file could not be made, the runs dir could not be made, or the dispatch could not be started
+# (every such exit still releases the holds the EXIT trap guards); 2 usage; 3 queue unreadable.
 #
 # RULES: never reads credentials or transcripts; never fetches; every external command
 # carries a timeout. Mirrored to platforms/codex/plugin/scripts/dispatch-refill.sh.
@@ -160,9 +163,12 @@ candidates="$(printf '%s' "$queue_json" | node -e '
 # One merged-check for one candidate: rc 0 = clear (startable), anything else = skip. A checker
 # failure (rc 1: git failed / target ref missing) skips the candidate — fail closed, never
 # re-dispatch work that may already be merged. rc 3 = merged. Both the pick and the claim walk
-# go through this, so the two halves agree on what "startable" means.
+# go through this, so the two halves agree on what "startable" means. The timeout is load-
+# bearing: the checker runs git against a possibly wedged index (or filesystem), and a stuck
+# git would otherwise hang refill forever — with a slot already held on the claim walk, cutting
+# the global cap of 2 until the process dies. Any non-zero (including the timeout's 124) skips.
 candidate_is_startable() { # <id>
-  node "$CHECK_MERGED_JS" "$1" --repo-root "$REPO_ROOT" --target origin/develop --json >/dev/null 2>&1
+  timeout 20 node "$CHECK_MERGED_JS" "$1" --repo-root "$REPO_ROOT" --target origin/develop --json >/dev/null 2>&1
 }
 
 # ---- 3. pick ----------------------------------------------------------------------------------------
@@ -330,8 +336,11 @@ show_json="$(timeout 20 "$FLEET" task show "$pick_id" --json 2>/dev/null || true
 } > "$brief_file"
 
 # ---- 6. dispatch (detached; the child releases both claims on exit) ------------------------------------
+# Every failure below exits 1 WHILE the EXIT trap is still armed, so the slot and ticket holds are
+# released. The trap is disarmed only after the child is VERIFIED detached: a failed detach would
+# otherwise leak both holds until the 6000s TTL.
 out_dir="$(runs_dir)"
-mkdir -p "$out_dir" 2>/dev/null || true
+mkdir -p "$out_dir" 2>/dev/null || { echo "dispatch-refill: cannot create runs dir: $out_dir" >&2; exit 1; }
 out_file="$out_dir/refill-$pick_id.json"
 
 wrapper_file="$(mktemp -t dispatch-refill-wrap-XXXXXX.sh)" || { rm -f "$brief_file"; echo "dispatch-refill: mktemp failed" >&2; exit 1; }
@@ -358,11 +367,28 @@ if command -v setsid >/dev/null 2>&1 && command -v nohup >/dev/null 2>&1; then
 else
   nohup bash "$wrapper_file" >"$dispatch_log" 2>&1 &
 fi
+dispatch_pid=$!
+# The detach FAILED if bash could not open the log: the failed redirection kills the background
+# job before setsid/nohup runs, so the wrapper releaser never starts. A failed redirection can
+# land AFTER the fork, so the doomed child answers kill -0 for a beat — the verdict cannot be
+# one immediate poll. It REAPS the job (wait — the parent knows the exit status, unlike a blind
+# sleep): a child that exits NONZERO in this window IS the failed detach. A healthy wrapper runs
+# ticket-run (seconds at least), so it is still alive when the reaped exit shows up; a fast
+# failure is exactly the failure mode this guards. (wait -t is not portable — this bash build
+# lacks it — so the reap is unbounded; a failed detach's exit lands within milliseconds.)
+# On a failed detach the EXIT trap is still armed, so both holds are released instead of
+# leaking until the TTL.
+if ! wait "$dispatch_pid"; then
+  echo "dispatch-refill: detach failed (dispatch log not started: $dispatch_log)" >&2
+  exit 1
+fi
 disown 2>/dev/null || true
 # The child is detached and owns the two holds now: its own cleanup trap releases them when the
 # run ends. Disarm the parent trap here — if it fired after this point it would release the
-# claims out from under the running child.
+# claims out from under the running child. The lock-err scratch file goes only after the child
+# is alive: the wrapper releases the holds, and the EXIT trap owns the rm until then.
 trap - EXIT
+rm -f "$LOCK_ERR_FILE" 2>/dev/null || true
 # The wrapper is NOT removed here: the detached child runs it, and a parent-side rm races the
 # setsid/nohup fork (the child can try to read a file the parent already unlinked). The child's
 # cleanup trap removes the wrapper together with the brief when the run ends.

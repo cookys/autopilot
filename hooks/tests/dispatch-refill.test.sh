@@ -18,6 +18,12 @@
 #   8. negative control (unshipped-claim): the fake fleet answers the SHIPPED `lock` family only
 #      (no `claim` subcommand, as the real CLI is) — a `claim` call must be a loud error, never
 #      a silent `refill: none` / `refill: slots full`.
+#   9. negative control (merged-check-timeout): the merged-check carries `timeout 20`, so a wedged
+#      check cannot hang refill (a stuck git on the claim walk would pin a digest-slot until the
+#      process dies); a mutant without the timeout is RED — refill never finishes.
+#  10. negative control (detach-disarm-leaks): a failed detach (runs dir not creatable, or the
+#      dispatch log not openable) exits 1 WITH both holds released — never `refill: dispatched`
+#      with the holds leaked to the TTL. A mutant that disarms the trap unconditionally is RED.
 . "$(dirname "$0")/lib.sh"
 
 SCRIPT="$REPO_ROOT/scripts/dispatch-refill.sh"
@@ -61,6 +67,20 @@ export FLEET_MODE_DIR="$TEST_TMP/fleet-mode"
 mkdir -p "$FLEET_MODE_DIR"
 export FLEET_ARGS_FILE="$TEST_TMP/fleet-args.txt"
 : > "$FLEET_ARGS_FILE"
+
+GIT_STUB_DIR="$TEST_TMP/gitbin"; mkdir -p "$GIT_STUB_DIR"
+cat > "$GIT_STUB_DIR/git" <<'EOF'
+#!/usr/bin/env bash
+# Answers `git -C <repo> log ...` — the argv check-fleet-task-merged.js runs — when $FLEET_MODE_DIR/git_mode
+# is "hang": the wedged-index / wedged-filesystem git model, sleeping forever so the script's own
+# timeout (not the test's patience) is what bounds the refill. Everything else passes through.
+if [ "$(cat "$FLEET_MODE_DIR/git_mode" 2>/dev/null)" = "hang" ] && [ "${1:-}" = "-C" ] && [ "${3:-}" = "log" ]; then
+  sleep 3600; exit 0
+fi
+exec /usr/bin/git "$@"
+EOF
+chmod +x "$GIT_STUB_DIR/git"
+printf 'ok\n' > "$FLEET_MODE_DIR/git_mode"
 
 cat > "$FLEET_STUB_DIR/fleet" <<'EOF'
 #!/usr/bin/env bash
@@ -187,6 +207,7 @@ setup_fleet() {
   write_queue "$FLEET_MODE_DIR/queue"
   printf 'ok\n' > "$FLEET_MODE_DIR/slots"
   : > "$FLEET_MODE_DIR/claim_fail"
+  printf 'ok\n' > "$FLEET_MODE_DIR/git_mode"
   show_body > "$FLEET_MODE_DIR/show_body"
   : > "$FLEET_ARGS_FILE"
   : > "$TICKET_RUN_ARGS_FILE"
@@ -426,6 +447,136 @@ else
   # And the real script on that same CLI does dispatch: the lock family is what works.
   setup_fleet
   out8g="$(run_refill)"; assert_contains "$out8g" "refill: dispatched" "case8c: GREEN — the real script dispatches via \`lock\`"
+fi
+
+# ---- case 9 (negative control): the merged-check carries a timeout -------------------------------------
+# A wedged git (index lock, wedged fs) inside check-fleet-task-merged.js must NOT hang refill: on
+# the claim walk a hang would pin a held digest-slot until the process dies. The timeout bounds
+# every candidate check; a candidate that does not answer in time is skipped, exactly like a
+# checker failure (fail closed). The hang stub sleeps forever, so WITHOUT the timeout the pick
+# loop never finishes — the mutant run below can never print `refill: none`. Shown RED before GREEN.
+# The GREEN queue is ONE unmerged ticket on purpose: the timeout is proven by the mutant's death
+# (124 at the 12s outer kill) and by the green run finishing bounded; counting checker calls in
+# the fixture queue would make the timing assertion depend on the candidate count.
+# RED: a mutant with the timeout stripped from candidate_is_startable never finishes.
+MUTANT9_DIR="$TEST_TMP/mutant9-scripts"; mkdir -p "$MUTANT9_DIR"
+sed 's|timeout 20 node "\$CHECK_MERGED_JS"|node "$CHECK_MERGED_JS"|' "$SCRIPT" > "$MUTANT9_DIR/dispatch-refill.sh"
+if cmp -s "$SCRIPT" "$MUTANT9_DIR/dispatch-refill.sh"; then
+  fail "case9: mutant identical to the real script (mutation anchor missed)"
+else
+  ln -s "$REPO_ROOT/scripts/check-fleet-task-merged.js" "$MUTANT9_DIR/check-fleet-task-merged.js"
+  ln -s "$REPO_ROOT/scripts/lib" "$MUTANT9_DIR/lib"
+  # The mutant would hang here forever; bound it from the outside at 12s (the fix's own timeout
+  # is 20s, so a killed-at-12s run proves the mutant was still stuck inside the check).
+  # The queue is ONE unmerged ticket on purpose: the mutant dies on the FIRST checker call either
+  # way, but the GREEN run must stay bounded by exactly ONE timeout (20s) — with the fixture
+  # queue the pick phase hangs the checker twice (ID_A, then ID_B) and the wall time would
+  # depend on the candidate count, a fixture detail rather than the fix.
+  setup_fleet
+  printf '[\n{"task_id":"%s","state":"open","waiting_on":null,"priority":"P1","created_at":"2026-12-12T01:00:00Z","title":"second priority"}\n]\n' "$ID_B" > "$FLEET_MODE_DIR/queue"
+  printf 'hang\n' > "$FLEET_MODE_DIR/git_mode"
+  out9m="$(PATH="$GIT_STUB_DIR:$PATH" timeout 12 bash "$MUTANT9_DIR/dispatch-refill.sh" --seat "ns/courier/test--claude" --repo-root "$WORK" 2>&1)"; rc9m=$?
+  assert_eq "$rc9m" "124" "case9: RED — without the timeout the merged-check hangs (outer kill at 12s)"
+  # pkill by exact command line, not by fragment: `pkill -f dispatch-refill.sh` would also
+  # match the green run's OWN command line (bash <path>/dispatch-refill.sh --seat ...) and kill
+  # it mid-flight. The mutant copy lives under mutant9-scripts/, so that suffix is unique to it.
+  pkill -f "mutant9-scripts/dispatch-refill.sh" >/dev/null 2>&1 || true
+  pkill -f "$GIT_STUB_DIR/git" >/dev/null 2>&1 || true
+  # GREEN: the real script, same wedged git and same one-ticket queue, is bounded by its own
+  # timeout 20 and answers: the one candidate is skipped after ~20s, nothing is startable, exit 0.
+  setup_fleet
+  printf '[\n{"task_id":"%s","state":"open","waiting_on":null,"priority":"P1","created_at":"2026-12-12T01:00:00Z","title":"second priority"}\n]\n' "$ID_B" > "$FLEET_MODE_DIR/queue"
+  printf 'hang\n' > "$FLEET_MODE_DIR/git_mode"
+  t9s=$SECONDS
+  out9g="$(PATH="$GIT_STUB_DIR:$PATH" timeout 40 bash "$SCRIPT" --seat "ns/courier/test--claude" --repo-root "$WORK" 2>&1)"; rc9g=$?
+  t9=$((SECONDS - t9s))
+  assert_eq "$rc9g" "0" "case9: GREEN — the real script finishes despite the wedged check"
+  assert_eq "$out9g" "refill: none" "case9: GREEN — a wedged candidate is skipped, so none is startable"
+  assert_eq "$t9" "20" "case9: GREEN — bounded by the script's own timeout 20 (~20s, not the 12s kill)"
+  # And with git healthy again the queue dispatches normally (the timeout did not break the path).
+  setup_fleet
+  out9h="$(run_refill)"; rc9h=$?
+  assert_eq "$rc9h" "0" "case9: healthy git still exits 0"
+  assert_contains "$out9h" "refill: dispatched" "case9: healthy git still dispatches"
+  settle '[ -s "$TICKET_RUN_ARGS_FILE" ]' || true
+fi
+
+# ---- case 10 (negative control): a failed detach leaks no hold -------------------------------------------
+# After both holds are taken, two failure points used to leak them until the 6000s TTL while the
+# script still printed `refill: dispatched`: (a) the runs dir could not be created and
+# `mkdir -p ... || true` swallowed it, (b) the dispatch log could not be opened (the background
+# job dies on the failed redirection, so the wrapper releaser never starts) and `trap - EXIT`
+# ran anyway. Both must now exit 1 with the trap STILL armed — both holds released, nothing
+# dispatched. Shown RED before GREEN.
+# 10a. the runs dir path is a regular file (not a directory): mkdir -p fails on it.
+setup_fleet
+rm -rf "$AUTOPILOT_DISPATCH_RUNS_DIR"
+printf 'not a dir\n' > "$AUTOPILOT_DISPATCH_RUNS_DIR"
+out10a="$(run_refill)"; rc10a=$?
+assert_eq "$rc10a" "1" "case10a: mkdir failure exits 1"
+assert_not_contains "$out10a" "refill: dispatched" "case10a: never claims dispatched when the runs dir failed"
+args10a="$(cat "$FLEET_ARGS_FILE")"
+assert_contains "$args10a" "lock acquire digest-slot:1" "case10a: the slot was taken first"
+assert_contains "$args10a" "lock release digest-slot:1" "case10a: GREEN — the slot is released on that exit"
+assert_contains "$args10a" "lock release digest:$ID_B" "case10a: GREEN — the ticket hold is released too"
+assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "case10a: nothing dispatched"
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR"; mkdir -p "$AUTOPILOT_DISPATCH_RUNS_DIR"
+
+# 10b. the runs dir exists but the dispatch LOG path is a directory: the background job dies on
+# the failed redirection before the wrapper runs — the detach FAILED (no child, no releaser).
+setup_fleet
+mkdir -p "$AUTOPILOT_DISPATCH_RUNS_DIR/refill-$ID_B.dispatch.log"
+out10b="$(run_refill)"; rc10b=$?
+assert_eq "$rc10b" "1" "case10b: detach failure exits 1"
+assert_not_contains "$out10b" "refill: dispatched" "case10b: never claims dispatched when the detach failed"
+assert_contains "$out10b" "detach failed" "case10b: says why"
+args10b="$(cat "$FLEET_ARGS_FILE")"
+assert_contains "$args10b" "lock release digest-slot:1" "case10b: GREEN — the slot is released, not leaked to the TTL"
+assert_contains "$args10b" "lock release digest:$ID_B" "case10b: GREEN — the ticket hold is released too"
+assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "case10b: nothing dispatched"
+rm -rf "$AUTOPILOT_DISPATCH_RUNS_DIR/refill-$ID_B.dispatch.log"
+
+# RED (10a): a mutant that keeps the old `mkdir ... || true` prints dispatched and releases
+# nothing on the runs-dir-failure path. (Plain sed with the file's own cmp guard: sed_mutant
+# refuses expressions containing `||`.)
+MUTANT10A_DIR="$TEST_TMP/mutant10a-scripts"; mkdir -p "$MUTANT10A_DIR"
+sed -e 's|^mkdir -p "\$out_dir" 2>/dev/null .*$|mkdir -p "$out_dir" 2>/dev/null \|\| true|' -e 's|^if ! wait "\$dispatch_pid"; then$|if false; then|' "$SCRIPT" > "$MUTANT10A_DIR/dispatch-refill.sh"
+if cmp -s "$SCRIPT" "$MUTANT10A_DIR/dispatch-refill.sh"; then
+  fail "case10a: mutant identical to the real script (mutation anchor missed)"
+else
+  ln -s "$REPO_ROOT/scripts/check-fleet-task-merged.js" "$MUTANT10A_DIR/check-fleet-task-merged.js"
+  ln -s "$REPO_ROOT/scripts/lib" "$MUTANT10A_DIR/lib"
+  setup_fleet
+  rm -rf "$AUTOPILOT_DISPATCH_RUNS_DIR"
+  printf 'not a dir\n' > "$AUTOPILOT_DISPATCH_RUNS_DIR"
+  out10am="$(bash "$MUTANT10A_DIR/dispatch-refill.sh" --seat "ns/courier/test--claude" --repo-root "$WORK" 2>&1)"; rc10am=$?
+  assert_eq "$rc10am" "0" "case10a: RED — the mutant prints dispatched (0) instead of failing"
+  assert_contains "$out10am" "refill: dispatched" "case10a: RED — the mutant claims a dispatch that never started"
+  args10am="$(cat "$FLEET_ARGS_FILE")"
+  assert_not_contains "$args10am" "lock release digest-slot:1" "case10a: RED — the mutant LEAKED the slot until the TTL"
+  assert_not_contains "$args10am" "lock release digest:$ID_B" "case10a: RED — the mutant LEAKED the ticket hold"
+  rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR"; mkdir -p "$AUTOPILOT_DISPATCH_RUNS_DIR"
+fi
+
+# RED (10b): a mutant that disarms the trap without verifying the child started leaks both holds
+# on the detach-failure path: the wrapper never ran, so nothing releases them until the TTL.
+# The wait is replaced by `:` — the trap disarms immediately, exactly like the pre-fix script.
+MUTANT10B_DIR="$TEST_TMP/mutant10b-scripts"; mkdir -p "$MUTANT10B_DIR"
+sed 's|^if ! wait "\$dispatch_pid"; then$|if false; then|' "$SCRIPT" > "$MUTANT10B_DIR/dispatch-refill.sh"
+if cmp -s "$SCRIPT" "$MUTANT10B_DIR/dispatch-refill.sh"; then
+  fail "case10b: mutant identical to the real script (mutation anchor missed)"
+else
+  ln -s "$REPO_ROOT/scripts/check-fleet-task-merged.js" "$MUTANT10B_DIR/check-fleet-task-merged.js"
+  ln -s "$REPO_ROOT/scripts/lib" "$MUTANT10B_DIR/lib"
+  setup_fleet
+  mkdir -p "$AUTOPILOT_DISPATCH_RUNS_DIR/refill-$ID_B.dispatch.log"
+  out10bm="$(bash "$MUTANT10B_DIR/dispatch-refill.sh" --seat "ns/courier/test--claude" --repo-root "$WORK" 2>&1)"; rc10bm=$?
+  assert_eq "$rc10bm" "0" "case10b: RED — the mutant prints dispatched (0) instead of failing"
+  assert_contains "$out10bm" "refill: dispatched" "case10b: RED — the mutant claims a dispatch that never started"
+  args10bm="$(cat "$FLEET_ARGS_FILE")"
+  assert_not_contains "$args10bm" "lock release digest-slot:1" "case10b: RED — the mutant LEAKED the slot until the TTL"
+  assert_not_contains "$args10bm" "lock release digest:$ID_B" "case10b: RED — the mutant LEAKED the ticket hold"
+  rm -rf "$AUTOPILOT_DISPATCH_RUNS_DIR/refill-$ID_B.dispatch.log"
 fi
 
 finalize_test

@@ -125,8 +125,15 @@ case "$1 ${2:-}" in
       sleep "$(mode lock_hang)"; exit 0
     fi
     case "$name" in
-      digest-slot:1|digest-slot:2)
-        # Both slots held → the lock family refuses (busy), not a usage error.
+      digest-slot:*)
+        # The cap is configurable (--slots / AUTOPILOT_REFILL_SLOTS), so the fake accepts ANY
+        # digest-slot:N and refuses only when the `slots` mode says full. A fake that knew only
+        # slots 1 and 2 could not show that a wider cap reaches a 3rd slot at all.
+        # `slots_busy` names the individual slots that are held, so a case can hold 1 and 2 while
+        # leaving 3 free — which is the only way to show the 3rd slot is reachable.
+        case " $(mode slots_busy) " in
+          *" $name "*) printf 'lock %s: held by other\n' "$name" >&2; exit 1 ;;
+        esac
         [ "$(mode slots)" = "full" ] && { printf 'lock %s: held by other\n' "$name" >&2; exit 1; }
         printf 'acquired: %s holder=other ttl=%ss\n' "$name" "${5:-}"
         exit 0 ;;
@@ -221,6 +228,7 @@ setup_fleet() {
   write_queue "$FLEET_MODE_DIR/queue"
   printf 'ok\n' > "$FLEET_MODE_DIR/slots"
   : > "$FLEET_MODE_DIR/claim_fail"
+  : > "$FLEET_MODE_DIR/slots_busy"
   printf 'ok\n' > "$FLEET_MODE_DIR/git_mode"
   : > "$FLEET_MODE_DIR/lock_hang"
   show_body > "$FLEET_MODE_DIR/show_body"
@@ -662,5 +670,56 @@ rm -f "$FLEET_MODE_DIR/lock_err"
 assert_eq "$rc" "1" "case12: a hub error on acquire exits 1"
 assert_not_contains "$out" "slots full" "case12: a hub error is not reported as slots full"
 assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "case12: ticket-run not called"
+
+# ---- case 13: --slots widens the cap, so a 3rd digest-slot can be taken ------------------------------------
+# The cap used to be hard-coded at 2 (`digest-slot:1..2`), which is why a sweep filling every seat
+# of a courier every 3 min kept hearing `slots full` while the seat's own queue still had work.
+# With --slots 4 the walk reaches digest-slot:3; with the default 2 it does not. Both halves are
+# asserted: the wider cap takes slot 3, the narrower one never even asks for it.
+setup_fleet
+out13="$(run_refill --slots 4)"; rc13=$?
+assert_eq "$rc13" "0" "case13: --slots 4 exits 0"
+assert_contains "$out13" "refill: dispatched" "case13: dispatched under the wider cap"
+args13="$(cat "$FLEET_ARGS_FILE")"
+assert_contains "$args13" "lock acquire digest-slot:1" "case13: slot 1 tried first"
+assert_contains "$args13" "lock release digest-slot:1" "case13: the taken slot is released, not leaked"
+# The walk stops at the first free slot, so slot 2 is NOT asked when slot 1 answers: that is the
+# cap being a cap, not a bug. What --slots changes is how far the walk is ALLOWED to go.
+assert_not_contains "$args13" "lock acquire digest-slot:2" "case13: the walk stops at the first free slot"
+
+# So the 3rd slot is shown reachable by making the first two busy, which only a cap of 3+ walks past.
+setup_fleet
+printf '2\n' > "$FLEET_MODE_DIR/slots_busy"     # slots 1 and 2 held, slot 3 free
+out13n="$(run_refill --slots 4)"; rc13n=$?
+rm -f "$FLEET_MODE_DIR/slots_busy"
+assert_eq "$rc13n" "0" "case13: with slots 1-2 busy, --slots 4 still exits 0"
+assert_contains "$out13n" "refill: dispatched" "case13: ...and dispatches, from the 3rd slot"
+args13n="$(cat "$FLEET_ARGS_FILE")"
+assert_contains "$args13n" "lock acquire digest-slot:3" "case13: the 3rd slot was reached"
+
+# The negative half: same two busy slots, but the cap is 2 — the walk ends at `slots full` and
+# never asks for a slot the cap does not include.
+setup_fleet
+printf '2\n' > "$FLEET_MODE_DIR/slots_busy"
+out13b="$(run_refill --slots 2)"; rc13b=$?
+rm -f "$FLEET_MODE_DIR/slots_busy"
+assert_eq "$rc13b" "0" "case13: a cap of 2 with both slots busy exits 0"
+assert_eq "$out13b" "refill: slots full" "case13: ...and says slots full"
+assert_not_contains "$(cat "$FLEET_ARGS_FILE")" "lock acquire digest-slot:3" "case13: a cap of 2 never asks for slot 3"
+
+# And the env form of the same cap, since the sweep passes it through that way.
+setup_fleet
+out13c="$(AUTOPILOT_REFILL_SLOTS=4 bash "$SCRIPT" --seat "ns/courier/test--claude" --repo-root "$WORK" 2>&1)"; rc13c=$?
+assert_eq "$rc13c" "0" "case13: AUTOPILOT_REFILL_SLOTS exits 0"
+assert_contains "$out13c" "refill: dispatched" "case13: ...and dispatches like --slots"
+
+# A cap that is not a positive integer fails closed rather than dispatching on a broken comparison.
+setup_fleet
+out13d="$(run_refill --slots 0 2>&1)"; rc13d=$?
+assert_eq "$rc13d" "2" "case13: --slots 0 is a usage error"
+assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "case13: nothing dispatched on a bad cap"
+out13e="$(run_refill --slots abc 2>&1)"; rc13e=$?
+assert_eq "$rc13e" "2" "case13: --slots abc is a usage error"
+assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "case13: ...and dispatches nothing"
 
 finalize_test

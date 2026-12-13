@@ -210,12 +210,17 @@
 #                                              #   (output bytes or process-tree CPU) is still inside
 #                                              #   that idle window — then one "extend:" line per idle
 #                                              #   window and the run continues until idle or --hard-timeout.
+#                                              #   Local runner with NO limit flags: the wall becomes
+#                                              #   the local hard cap and progress extends past it
+#                                              #   (see --idle-timeout / --hard-timeout below).
 #       [--idle-timeout 5m]                    # no output-byte or process-tree CPU growth for
-#                                              #   this long kills the worker group (default 5m).
+#                                              #   this long kills the worker group (default 5m;
+#                                              #   local runner with no limit flags: 5m).
 #                                              #   AUTOPILOT_HETERO_SAMPLE_S is the sample period
 #                                              #   (default 15; tests set it lower).
 #       [--hard-timeout 4h]                    # wall cap even while progress continues
-#                                              #   (default 4h, or AUTOPILOT_HETERO_HARD_TIMEOUT).
+#                                              #   (default 4h, or AUTOPILOT_HETERO_HARD_TIMEOUT;
+#                                              #   local runner with no limit flags: 40m).
 #       [--gate-rules <file>]                  # claude-native / cc-shim only (any other runner is refused):
 #                                              #   per-turn gate for THIS hand. Mints a fresh session id, arms
 #                                              #   scripts/per-turn-gate-arm.js (gate-verify --check first; nothing
@@ -370,6 +375,10 @@
 #       (when present; caller = no-contract --timeout, caller_within_wall = within
 #        a Mission contract wall, contract_wall = contract-supplied). The run
 #        manifest additionally uses default for an unenforced run.
+#     "idle_timeout_seconds": N, "idle_timeout_source": "flag"|"default_local"|"env"|"default",
+#     "hard_timeout_seconds": N, "hard_timeout_source": "flag"|"default_local"|"env"|"default"
+#       (the limits actually adopted; default_local = the local runner's progress-based
+#        defaults. One stderr line records the same three: "watch limits: idle=… hard=… wall=…".)
 #     "skill_mode_effective": "...", "skills_injected": [...],
 #     "orphan_worktree": "...|null",           # non-null iff remove failed and dir remains
 #     "repo_root_branch": "<branch>|null",     # on status=committed: branch fetched back to --repo-root, else null
@@ -789,10 +798,19 @@ MODEL=""
 MODEL_IS_DEFAULT=1
 BASE="develop"
 TIMEOUT="9m"
+# Local runner, no limit flags at all: progress-based limits instead of the 9m wall
+# (01M9K9EM79K96S5PTNVZQ6WQER) — output bytes or process-tree CPU growth resets the
+# idle clock, so implement rounds are cut by silence, not by the wall. Any supplied
+# flag (or a fallback off the local seat) restores the standard defaults above.
+LOCAL_PROGRESS_DEFAULTS=0
+LOCAL_IDLE_TIMEOUT="5m"
+LOCAL_HARD_TIMEOUT="40m"
 IDLE_TIMEOUT="5m"
 IDLE_TIMEOUT_SUPPLIED=0
+IDLE_TIMEOUT_SOURCE=""
 HARD_TIMEOUT=""
 HARD_TIMEOUT_SUPPLIED=0
+HARD_TIMEOUT_SOURCE=""
 WATCHDOG_IDLE_S=""
 WATCHDOG_HARD_S=""
 WATCHDOG_SAMPLE_S=""
@@ -2178,6 +2196,15 @@ NODE
   [ "${WATCHDOG_DISARMED:-0}" -eq 1 ] && timeout_enforced_json="false"
   emit_timeout_secs="$(normalize_timeout_seconds "${TIMEOUT:-}" 2>/dev/null || true)"
   timeout_fields=", \"timed_out\": $timed_out_json, \"timeout_enforced\": $timeout_enforced_json"
+  # The limits actually adopted for this run and where each came from (flag / default_local /
+  # env / default). The watchdog re-resolves (size precheck, detach), so read the resolved
+  # seconds when present; the source is fixed at resolution time.
+  local _emit_idle_secs="${WATCHDOG_IDLE_S:-$(normalize_timeout_seconds "${IDLE_TIMEOUT:-5m}" 2>/dev/null || true)}"
+  local _emit_hard_secs="${WATCHDOG_HARD_S:-$(normalize_timeout_seconds "${HARD_TIMEOUT:-4h}" 2>/dev/null || true)}"
+  local _emit_idle_src="${IDLE_TIMEOUT_SOURCE:-default}" _emit_hard_src="${HARD_TIMEOUT_SOURCE:-default}"
+  [[ "$_emit_idle_secs" =~ ^[0-9]+$ ]] || _emit_idle_secs="null"
+  [[ "$_emit_hard_secs" =~ ^[0-9]+$ ]] || _emit_hard_secs="null"
+  timeout_fields="$timeout_fields, \"idle_timeout_seconds\": $_emit_idle_secs, \"idle_timeout_source\": \"$(_flat_json_escape "$_emit_idle_src")\", \"hard_timeout_seconds\": $_emit_hard_secs, \"hard_timeout_source\": \"$(_flat_json_escape "$_emit_hard_src")\""
   if [ "$timed_out_json" = "true" ]; then
     local _tk="${WORKER_TIMEOUT_KIND:-idle}"
     case "$_tk" in hard|idle) ;; *) _tk="idle" ;; esac
@@ -3749,6 +3776,10 @@ process.stdout.write([rung.model, rung.effort, rung.runner, rung.endpoint || "",
     *) return 1 ;;
   esac
   to_rung="${engine}/${effort}@${runner}${target_endpoint:+#${target_endpoint}}"
+  # The retreat re-execs onto a non-local rung; the new process resolves its own
+  # runner (LOCAL_RUNNER stays 0 there), so the local progress defaults must not
+  # travel with the argv.
+  LOCAL_PROGRESS_DEFAULTS=0
   FELL_BACK_JSON="$(node -e '
 const sf = require(process.argv[7]);
 let probe = null;
@@ -4284,8 +4315,8 @@ while [ $# -gt 0 ]; do
     --repo-root=*) REPO_ROOT="${1#--repo-root=}"; [ -n "$REPO_ROOT" ] || die_precondition "--repo-root requires a non-empty directory path"; shift ;;
     --base) BASE="${2:-}"; BASE_SUPPLIED=1; shift 2 ;;
     --timeout) TIMEOUT="${2:-}"; TIMEOUT_SUPPLIED=1; shift 2 ;;
-    --idle-timeout) { [ $# -ge 2 ] && [ -n "$2" ]; } || die_precondition "--idle-timeout requires a duration"; IDLE_TIMEOUT="$2"; IDLE_TIMEOUT_SUPPLIED=1; shift 2 ;;
-    --hard-timeout) { [ $# -ge 2 ] && [ -n "$2" ]; } || die_precondition "--hard-timeout requires a duration"; HARD_TIMEOUT="$2"; HARD_TIMEOUT_SUPPLIED=1; shift 2 ;;
+    --idle-timeout) { [ $# -ge 2 ] && [ -n "$2" ]; } || die_precondition "--idle-timeout requires a duration"; IDLE_TIMEOUT="$2"; IDLE_TIMEOUT_SUPPLIED=1; IDLE_TIMEOUT_SOURCE="flag"; shift 2 ;;
+    --hard-timeout) { [ $# -ge 2 ] && [ -n "$2" ]; } || die_precondition "--hard-timeout requires a duration"; HARD_TIMEOUT="$2"; HARD_TIMEOUT_SUPPLIED=1; HARD_TIMEOUT_SOURCE="flag"; shift 2 ;;
     --gate-rules) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--gate-rules requires a non-empty file path"; GATE_RULES_FILE="$2"; shift 2 ;;
     --role-kit) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--role-kit requires a non-empty directory path"; ROLE_KIT_DIR="$2"; shift 2 ;;
     --commit-quiet-secs) COMMIT_QUIET_SECS="${2:-}"; shift 2 ;;
@@ -4801,6 +4832,15 @@ apply_runner_local() {
   SANDBOX="bwrap"
   LOCAL_RUNNER=1
   RUNNER="cc-shim"
+  # Local implementer, no limit flags at all: the progress-based watchdog defaults
+  # (idle 5m / hard 40m / wall = hard) replace the 9m wall (01M9K9EM79K96S5PTNVZQ6WQER).
+  # An explicit --timeout/--idle-timeout/--hard-timeout keeps the caller's values, and
+  # any retreat off the local seat (pace/minimax/cloud-fallback) resets this.
+  if [ "${TIMEOUT_SUPPLIED:-0}" -eq 0 ] && [ "${IDLE_TIMEOUT_SUPPLIED:-0}" -eq 0 ] && [ "${HARD_TIMEOUT_SUPPLIED:-0}" -eq 0 ]; then
+    LOCAL_PROGRESS_DEFAULTS=1
+  else
+    LOCAL_PROGRESS_DEFAULTS=0
+  fi
   # One lane check, before the token-file lookup and the x-lane header.
   # Unset stays "autopilot". A set-but-empty value is refused, as are ".",
   # "..", "/", and any character outside [A-Za-z0-9._-] (CR/LF included).
@@ -4923,6 +4963,7 @@ pace_cloud_fallback() {
     ENDPOINT="$_pcf_ep"
     MODEL_IS_DEFAULT=0
     LOCAL_CTX_CODEX_FALLBACK=1
+    LOCAL_PROGRESS_DEFAULTS=0   # off the local seat: the standard watchdog defaults return
     if [ "$MODEL_SUPPLIED" -eq 0 ] && printf '%s' "$MODEL" | grep -qiE 'carbon|argon|astra|fable|opus'; then
       RUNNER="codex"; MODEL=""; ENDPOINT=""; PACE_CHOICE_JSON=""; ENGINE_CHOICE_JSON=""
       printf 'actual_engine: codex/ (requested %s/%s; reason pace_cloud_fallback)\n' "$_req_runner" "$_req_model"
@@ -4933,6 +4974,7 @@ pace_cloud_fallback() {
   fi
   RUNNER="codex"; MODEL=""; ENDPOINT=""; PACE_CHOICE_JSON=""; ENGINE_CHOICE_JSON=""
   LOCAL_CTX_CODEX_FALLBACK=1
+  LOCAL_PROGRESS_DEFAULTS=0   # off the local seat: the standard watchdog defaults return
   printf 'actual_engine: codex/ (requested %s/%s; reason pace_cloud_fallback)\n' "$_req_runner" "$_req_model"
   return 1
 }
@@ -5003,6 +5045,7 @@ process.stdout.write(JSON.stringify({
   fi
   RUNNER="$_fb_runner"; ENDPOINT="$_fb_endpoint"; MODEL="$_fb_model"; MODEL_IS_DEFAULT=0
   MINIMAX_BUSY_FALLBACK=1
+  LOCAL_PROGRESS_DEFAULTS=0   # off the local seat: the standard watchdog defaults return
   printf 'actual_engine: %s/%s (requested local/%s; reason %s)\n' "$_fb_runner" "$_fb_model" "$_fb_from_model" "$_reason"
   return 0
 }
@@ -5163,6 +5206,7 @@ if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_S
     if local_busy_minimax_fallback "$_slot_fb_reason" "$_slot_fb_detail"; then
       : # switched in-process to the cloud minimax seat; the result carries fell_back
     else
+      LOCAL_PROGRESS_DEFAULTS=0   # the run leaves the local seat (or was never there): standard watchdog defaults
       if [ "$SHED_ROUTE_TARGET" = "local" ]; then pace_cloud_fallback || true; fi
       if [ "$_slot_fb_reason" = "local_ctx_over" ]; then
         if [ "$RUNNER" = "auto" ]; then pace_cloud_fallback || true; fi
@@ -5420,6 +5464,14 @@ fi
 if [ "$TIMEOUT_SUPPLIED" -eq 1 ] && [ -z "${TIMEOUT_SOURCE:-}" ]; then
   TIMEOUT_SOURCE="caller"
 fi
+# One line: the limits actually adopted and where each came from (flag / default_local / env / default).
+# Called after every resolution (initial, size precheck, local-progress wall) so each prints once.
+_hetero_watch_limits_line() {
+  printf 'dispatch-hetero: watch limits: idle=%ss (%s), hard=%ss (%s), wall=%ss (%s)\n' \
+    "${WATCHDOG_IDLE_S:-}" "${IDLE_TIMEOUT_SOURCE:-default}" \
+    "${WATCHDOG_HARD_S:-}" "${HARD_TIMEOUT_SOURCE:-default}" \
+    "${WATCHDOG_SOFT_S:-}" "${TIMEOUT_SOURCE:-default}"
+}
 # Idle / hard / sample limits. --timeout stays a soft deadline (WATCHDOG_SOFT_S);
 # an unenforced default still parses so a later arm uses the same numbers.
 _hetero_resolve_watch_limits() {
@@ -5427,12 +5479,28 @@ _hetero_resolve_watch_limits() {
   local hard_spec idle_spec parsed
   if [ "${HARD_TIMEOUT_SUPPLIED:-0}" -eq 1 ]; then
     hard_spec="$HARD_TIMEOUT"
+    HARD_TIMEOUT_SOURCE="flag"
   elif [ -n "${AUTOPILOT_HETERO_HARD_TIMEOUT:-}" ]; then
     hard_spec="$AUTOPILOT_HETERO_HARD_TIMEOUT"
+    HARD_TIMEOUT_SOURCE="env"
+  elif [ "${LOCAL_PROGRESS_DEFAULTS:-0}" -eq 1 ]; then
+    # Local runner, no limit flags: progress-based limits (01M9K9EM79K96S5PTNVZQ6WQER).
+    hard_spec="$LOCAL_HARD_TIMEOUT"
+    HARD_TIMEOUT_SOURCE="default_local"
   else
     hard_spec="4h"
+    HARD_TIMEOUT_SOURCE="default"
   fi
-  idle_spec="${IDLE_TIMEOUT:-5m}"
+  if [ "${IDLE_TIMEOUT_SUPPLIED:-0}" -eq 1 ]; then
+    idle_spec="$IDLE_TIMEOUT"
+    IDLE_TIMEOUT_SOURCE="flag"
+  elif [ "${LOCAL_PROGRESS_DEFAULTS:-0}" -eq 1 ]; then
+    idle_spec="$LOCAL_IDLE_TIMEOUT"
+    IDLE_TIMEOUT_SOURCE="default_local"
+  else
+    idle_spec="${IDLE_TIMEOUT:-5m}"
+    IDLE_TIMEOUT_SOURCE="default"
+  fi
   parsed="$(node "$SELF_DIR/lib/idle-watch.js" parse --idle "$idle_spec" --hard "$hard_spec" --sample "$sample" 2>&1)" || return 1
   read -r WATCHDOG_IDLE_S WATCHDOG_HARD_S WATCHDOG_SAMPLE_S <<<"$parsed"
   [[ "$WATCHDOG_IDLE_S" =~ ^[1-9][0-9]*$ ]] || return 1
@@ -5441,7 +5509,20 @@ _hetero_resolve_watch_limits() {
   [[ "${WATCHDOG_SOFT_S:-}" =~ ^[1-9][0-9]*$ ]] || return 1
   return 0
 }
+# A busy re-dispatch re-execs with --runner grok --model grok-4.7 pinned: the new process is
+# not the local seat, so the progress defaults must not travel into it (01M9K9EM79K96S5PTNVZQ6WQER).
+if [ "${LOCAL_BUSY_REDISPATCH:-}" = "1" ]; then
+  LOCAL_PROGRESS_DEFAULTS=0
+fi
+# The local progress default replaces the wall too: --timeout was not supplied, so the
+# soft deadline becomes the local hard cap — the run keeps going while output bytes or
+# process-tree CPU move and dies at the cap when they stop (an explicit --timeout still wins).
+if [ "${LOCAL_PROGRESS_DEFAULTS:-0}" -eq 1 ] && [ "${TIMEOUT_SUPPLIED:-0}" -eq 0 ]; then
+  TIMEOUT="${LOCAL_HARD_TIMEOUT}"
+  [ -n "${TIMEOUT_SOURCE:-}" ] || TIMEOUT_SOURCE="default_local"
+fi
 _hetero_resolve_watch_limits || die_precondition "invalid --timeout/--idle-timeout/--hard-timeout (or AUTOPILOT_HETERO_HARD_TIMEOUT / AUTOPILOT_HETERO_SAMPLE_S)"
+_hetero_watch_limits_line >&2
 if [ -n "$CAMPAIGN_CONTRACT_FILE" ]; then
   run_campaign_projection_preflight
 fi
@@ -5586,12 +5667,18 @@ if (o.effort_applied && o.effort) process.stdout.write("effort " + o.effort + "\
   _pc_timeout_applied=0
   while IFS= read -r _pc_line; do
     case "$_pc_line" in
-      "timeout "*) TIMEOUT="${_pc_line#timeout }"; TIMEOUT_SOURCE="size"; _pc_timeout_applied=1 ;;
+      "timeout "*)
+        # A local no-flag run keeps the local hard cap as its wall: the size budget would
+        # put back the short wall the progress defaults exist to replace.
+        if [ "${LOCAL_PROGRESS_DEFAULTS:-0}" -eq 1 ] && [ "${TIMEOUT_SUPPLIED:-0}" -eq 0 ]; then :; else
+          TIMEOUT="${_pc_line#timeout }"; TIMEOUT_SOURCE="size"; _pc_timeout_applied=1
+        fi ;;
       "effort "*) [ "${EFFORT_EXPLICIT:-0}" -eq 0 ] && EFFORT="${_pc_line#effort }" ;;
     esac
   done <<< "$_pc_apply"
   if [ "$_pc_timeout_applied" -eq 1 ]; then
     _hetero_resolve_watch_limits || die_precondition "invalid size timeout from dispatch-precheck ($TIMEOUT)"
+    _hetero_watch_limits_line >&2
     if [ "${RUNNER_RESOLVED:-0}" -eq 1 ] \
       && [ "${IS_CODEX:-0}${IS_GROK:-0}${IS_CCSHIM:-0}${IS_PI:-0}${IS_CURSOR:-0}${IS_OPENCODE:-0}${IS_KIMI:-0}${IS_QODER:-0}${IS_CNATIVE:-0}" = "000000000" ]; then
       _AGY_TIMEOUT_CHECK="$(agy_print_timeout "$TIMEOUT")" || die_precondition "$_AGY_TIMEOUT_CHECK"
@@ -8432,10 +8519,10 @@ _arm_worker_watchdog() {
         _watchdog_fire "$tok" idle "$elapsed" "$ago"
         exit 0
       fi
-      # --timeout is a wall kill. --idle-timeout opts into extending past it
-      # while output bytes or process-tree CPU are still moving.
+      # --timeout is a wall kill. --idle-timeout (or the local progress default) opts
+      # into extending past it while output bytes or process-tree CPU are still moving.
       if [ "$elapsed" -ge "$soft" ]; then
-        if [ "${IDLE_TIMEOUT_SUPPLIED:-0}" -eq 1 ] && [ -n "$last_sig" ] && [ "$ago" -lt "$idle" ]; then
+        if { [ "${IDLE_TIMEOUT_SUPPLIED:-0}" -eq 1 ] || [ "${LOCAL_PROGRESS_DEFAULTS:-0}" -eq 1 ]; } && [ -n "$last_sig" ] && [ "$ago" -lt "$idle" ]; then
           if [ $((now - last_extend)) -ge "$idle" ]; then
             printf 'dispatch-hetero: extend: progress seen (%s), past --timeout\n' "$last_sig" >> "$log" 2>/dev/null || true
             prev_b="$(stat -c %s "$log" 2>/dev/null || echo "$prev_b")"
@@ -11214,13 +11301,13 @@ classify_outcome() {
     OUTCOME_STATUS="failure"
     OUTCOME_EXIT=1
     if [ "${WORKER_TIMEOUT_KIND:-}" = "hard" ]; then
-      OUTCOME_ERR="hard timeout (${WATCHDOG_HARD_S:-0}s) exceeded — worker terminated"
+      OUTCOME_ERR="hard timeout (${WATCHDOG_HARD_S:-0}s) exceeded — worker terminated; hint: --hard-timeout <dur> (e.g. 4h) raises or removes the wall cap"
     elif [ "${WORKER_TIMEOUT_KIND:-}" = "reclaim" ]; then
       OUTCOME_ERR="reclaimed: no_progress (fleet took the task back) — worker terminated"
     elif [ "${WORKER_TIMEOUT_KIND:-}" = "idle" ]; then
-      OUTCOME_ERR="idle timeout (${WATCHDOG_IDLE_S:-0}s with no output or CPU) — worker terminated"
+      OUTCOME_ERR="idle timeout (${WATCHDOG_IDLE_S:-0}s with no output or CPU) — worker terminated; hint: --idle-timeout <dur> (e.g. 10m) widens the idle window"
     else
-      OUTCOME_ERR="wall timeout (${WATCHDOG_SOFT_S:-0}s) exceeded — worker terminated"
+      OUTCOME_ERR="wall timeout (${WATCHDOG_SOFT_S:-0}s) exceeded — worker terminated; hint: --timeout <dur> raises the wall, --idle-timeout <dur> + --hard-timeout <dur> switch to progress-based limits"
     fi
     CLASSIFIED_ERROR="timeout"
   fi
@@ -11572,7 +11659,7 @@ dispatch_detached_run() {
       DISPATCH_RUN_ID DISPATCH_STARTED_EPOCH MANIFEST_DIR_PATH MANIFEST_FILE MANIFEST_CONTAINMENT DISPATCH_LANE_JSON DISPATCH_BRIEF_HEADER_JSON DISPATCH_SIZE_VALUE DISPATCH_POOL_JSON_CACHE \
       LOCAL_HEALTH_LEASE_JSON LOCAL_LEASE_ID LOCAL_LEASE_URL LOCAL_LEASE_TOKEN_ENV LOCAL_LEASE_STATUS LOCAL_LEASE_GRANTED LOCAL_LEASE_RELEASED LOCAL_LEASE_RELEASE_ATTEMPTED LOCAL_LEASE_DETAIL LOCAL_LEASE_HEARTBEATS LOCAL_LEASE_HEARTBEAT_PID LOCAL_LEASE_HEARTBEAT_FILE \
       MANIFEST_SCOPE_UNIT MANIFEST_MOUNT_CONTAINMENT WORKER_MOUNT_MODE WORKER_MOUNT_PREFIX MANIFEST_PID_RECORDED MANIFEST_ENDED_AT MANIFEST_ENDED_EPOCH MANIFEST_FINAL_STATUS \
-      TIMEOUT_SOURCE TIMEOUT_SUPPLIED WORKER_TIMED_OUT IDLE_TIMEOUT IDLE_TIMEOUT_SUPPLIED HARD_TIMEOUT HARD_TIMEOUT_SUPPLIED WATCHDOG_IDLE_S WATCHDOG_HARD_S WATCHDOG_SAMPLE_S WATCHDOG_SOFT_S WORKER_TIMEOUT_KIND KILLED_ELAPSED_S KILLED_LAST_PROGRESS_S COMMIT_QUIET_SECS COMMIT_QUIET_ENDED REPO_IDENTITY_FIELDS _REPO_IDENTITY_FIELDS_KEY CHILD_SESSION_ID 2>/dev/null
+      TIMEOUT_SOURCE TIMEOUT_SUPPLIED WORKER_TIMED_OUT IDLE_TIMEOUT IDLE_TIMEOUT_SUPPLIED IDLE_TIMEOUT_SOURCE HARD_TIMEOUT HARD_TIMEOUT_SUPPLIED HARD_TIMEOUT_SOURCE LOCAL_PROGRESS_DEFAULTS WATCHDOG_IDLE_S WATCHDOG_HARD_S WATCHDOG_SAMPLE_S WATCHDOG_SOFT_S WORKER_TIMEOUT_KIND KILLED_ELAPSED_S KILLED_LAST_PROGRESS_S COMMIT_QUIET_SECS COMMIT_QUIET_ENDED REPO_IDENTITY_FIELDS _REPO_IDENTITY_FIELDS_KEY CHILD_SESSION_ID 2>/dev/null
     declare -p NO_VERIFY_TIP VERIFY_TIMEOUT TIP_VERIFY_SKIP TIP_VERIFY_SOURCE TIP_VERIFY_CMDS_JSON TIP_VERIFY_RESULT_JSON VERIFY_CMDS WRITE_SCOPE_ARG WRITERESOLVE_DONE 2>/dev/null || true
     # Hands boundary gates (item (E)): the pre-hands main-checkout fingerprint MUST cross the
     # detach boundary as the parent measured it, and the push-blocking env with it.
@@ -11621,7 +11708,7 @@ dispatch_detached_run() {
     # detached_main releases the local lease and runs the fixture-literal advisory; both must cross the setsid boundary.
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f dispatch_lane_json dispatch_fleet_task_json dispatch_pool_json dispatch_brief_header_json dispatch_size_value dispatch_size_json dispatch_attr_fields 2>/dev/null || true
-    declare -f agy_print_timeout agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds run_worker run_agent compute_artifacts capture_structured_provider_error _prefer_structured_classified_error passive_capture \
+    declare -f agy_print_timeout agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds run_worker run_agent compute_artifacts capture_structured_provider_error _prefer_structured_classified_error passive_capture \
       _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture classify_outcome _emit_question_waiting_event _repo_root_common_git_dir sync_branch_to_repo_root heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks grok_boundary_foreign_ignored check_main_checkout_boundary grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage \
       capture_scratch_files _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \

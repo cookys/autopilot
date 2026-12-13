@@ -88,6 +88,44 @@ test('readout counts duplicate dispatches from overlapping manifests with the sa
   } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });
 
+// 01M9PJ17: the --runs-dir DEFAULT must be the directory the rails write to (fast-tmp default applied),
+// not a bare ${TMPDIR:-/tmp}. Fake env only: HOME and AUTOPILOT_FAST_ROOT point at mktemp directories,
+// TMPDIR unset.
+test('readout default --runs-dir follows the rail: fast root with TMPDIR unset, AUTOPILOT_DISPATCH_RUNS_DIR wins, off degrades', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatch-readout-rail-'));
+  try {
+    const results = path.join(base, 'results');
+    fs.mkdirSync(results);
+    fs.writeFileSync(path.join(results, 'h1.impl.result.json'), '{}');
+    const home = path.join(base, 'home');
+    const fast = path.join(base, 'fast');
+    fs.mkdirSync(home);
+    fs.mkdirSync(fast);
+    const env = { PATH: process.env.PATH, HOME: home, AUTOPILOT_FAST_ROOT: fast }; // TMPDIR deliberately unset
+    // Manifests planted where the RAIL writes: <fast>/tmp/autopilot-dispatch-runs.
+    const railRuns = path.join(fast, 'tmp', 'autopilot-dispatch-runs');
+    fs.mkdirSync(railRuns, { recursive: true });
+    const manifest = (name, task, prompt, start, end) => {
+      fs.writeFileSync(path.join(railRuns, name), JSON.stringify({ fleet_task: task, prompt_file: prompt, started_epoch: start, ended_epoch: end }));
+    };
+    manifest('a.manifest.json', 'T01M9PJ17S9AGZKT9KGARFA7MSH', '/tmp/p.txt', 100, 200);
+    manifest('b.manifest.json', 'T01M9PJ17S9AGZKT9KGARFA7MSH', '/tmp/p.txt', 150, 250);
+    const readout = (extraEnv = {}) => {
+      const r = spawnSync(process.execPath, [path.join(__dirname, 'wait-dispatch-results.js'), '--readout', '--results-dir', results], { encoding: 'utf8', env: { ...env, ...extraEnv } });
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout.trim();
+    };
+    // No --runs-dir: the default reads the rail directory => the two overlapping manifests are one dupe group.
+    assert.equal(readout(), 'G2 overdue_unacknowledged=0 總數=1 panel=0 hetero=1 foreman=0 重複派工=1');
+    // AUTOPILOT_DISPATCH_RUNS_DIR still wins over the fast-tmp default (empty manifests there => 0).
+    const other = path.join(base, 'other-runs');
+    fs.mkdirSync(other);
+    assert.equal(readout({ AUTOPILOT_DISPATCH_RUNS_DIR: other }), 'G2 overdue_unacknowledged=0 總數=1 panel=0 hetero=1 foreman=0 重複派工=0');
+    // "off": the plain chain answers (no fast tmp; XDG pinned to an empty dir so the host's real runs dir is not read); the rail manifests are not read => 0.
+    assert.equal(readout({ AUTOPILOT_FAST_ROOT: 'off', XDG_RUNTIME_DIR: path.join(base, 'xdg') }), 'G2 overdue_unacknowledged=0 總數=1 panel=0 hetero=1 foreman=0 重複派工=0');
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
 test('readout counts overdue missing and stale acknowledgements', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatch-readout-'));
   try {

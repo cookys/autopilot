@@ -81,6 +81,64 @@ test('runsDir default is RAM-backed: XDG, else existing /run/user/<uid>, else /d
   assert.strictEqual(rp.runsDir({ TMPDIR: '/tmp' }, bare), path.join('/tmp', 'autopilot-4242', name));
 });
 
+// ---- railRunsDir: the directory the DISPATCH RAILS write to (01M9PJ17: fast-tmp default applied) ----
+// Fake env only: HOME and AUTOPILOT_FAST_ROOT point at mktemp directories, TMPDIR unset (the live bug).
+// os.homedir() reads $HOME on POSIX, so a fake HOME redirects the ~/.config/autopilot/fast-root lookup too.
+function railFixture() {
+  const root = fixture();
+  const home = path.join(root, 'home');
+  const fast = path.join(root, 'fast');
+  fs.mkdirSync(home, { mode: 0o700 });
+  fs.mkdirSync(fast, { mode: 0o700 });
+  return { root, home, fast };
+}
+
+test('railRunsDir: with TMPDIR unset the fast root becomes <root>/tmp; AUTOPILOT_DISPATCH_RUNS_DIR wins; off degrades to runsDir', () => {
+  const { home, fast } = railFixture();
+  const env = { HOME: home, AUTOPILOT_FAST_ROOT: fast }; // TMPDIR deliberately unset
+  const rail = rp.railRunsDir(env);
+  assert.strictEqual(rail, path.join(fast, 'tmp', rp.RUNS_DIR_NAME));
+  assert.strictEqual(fs.existsSync(path.join(fast, 'tmp')), true, '<root>/tmp is made, like autopilot_fast_tmp_default');
+  // An explicit runs dir wins over everything.
+  assert.strictEqual(rp.railRunsDir({ ...env, AUTOPILOT_DISPATCH_RUNS_DIR: '/x/y' }), '/x/y');
+  // "off" disables the default: the plain runsDir chain answers (same env => same result as runsDir).
+  const off = { ...env, AUTOPILOT_FAST_ROOT: 'off' };
+  assert.strictEqual(rp.railRunsDir(off), rp.runsDir(off));
+  // An explicit private TMPDIR is never touched, fast root or not.
+  assert.strictEqual(rp.railRunsDir({ ...env, TMPDIR: '/t' }), path.join('/t', rp.RUNS_DIR_NAME));
+});
+
+test('railRunsDir: the host config file ~/.config/autopilot/fast-root is the second source', () => {
+  const { home, fast } = railFixture();
+  fs.mkdirSync(path.join(home, '.config', 'autopilot'), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(home, '.config', 'autopilot', 'fast-root'), `${fast}\nsecond line ignored\n`);
+  assert.strictEqual(rp.railRunsDir({ HOME: home }), path.join(fast, 'tmp', rp.RUNS_DIR_NAME));
+});
+
+test('railRunsDir agrees with disk-refused-dispatches and wait-dispatch-results on the same fake env', () => {
+  const { home, fast } = railFixture();
+  const dr = require('./disk-refused-dispatches');
+  const env = { HOME: home, AUTOPILOT_FAST_ROOT: fast }; // TMPDIR unset, no runs-dir override, no MANIFEST_DIR_PATH
+  const expected = path.join(fast, 'tmp', rp.RUNS_DIR_NAME);
+  assert.strictEqual(rp.railRunsDir(env), expected);
+  assert.strictEqual(dr.resolveRunsDir(env), expected);
+  // wait-dispatch-results.js has no exported resolver; pin its default through the CLI instead.
+  const results = path.join(fast, 'results');
+  fs.mkdirSync(results, { mode: 0o700 });
+  fs.writeFileSync(path.join(results, 'h1.impl.result.json'), '{}');
+  const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'wait-dispatch-results.js'), '--readout', '--results-dir', results], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: home, AUTOPILOT_FAST_ROOT: fast } });
+  assert.strictEqual(r.status, 0, r.stderr);
+  // The count reads the rail dir: no manifests there => 0. (The duplicate-count path is pinned in
+  // scripts/wait-dispatch-results.test.js; here the point is that the default dir IS <fast>/tmp/…:
+  // a manifest planted there is seen.)
+  fs.mkdirSync(expected, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(expected, 'a.manifest.json'), JSON.stringify({ fleet_task: 'T1', prompt_file: '/p', started_epoch: 100, ended_epoch: 200 }));
+  fs.writeFileSync(path.join(expected, 'b.manifest.json'), JSON.stringify({ fleet_task: 'T1', prompt_file: '/p', started_epoch: 150, ended_epoch: 250 }));
+  const r2 = spawnSync(process.execPath, [path.join(__dirname, '..', 'wait-dispatch-results.js'), '--readout', '--results-dir', results], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: home, AUTOPILOT_FAST_ROOT: fast } });
+  assert.strictEqual(r2.status, 0, r2.stderr);
+  assert.ok(r2.stdout.includes('重複派工=1'), `the default dir is <fast>/tmp/${rp.RUNS_DIR_NAME}: ${r2.stdout.trim()}`);
+});
+
 // ---- per-user runtime dir: never the shared /tmp root (PM task 01M7J92W) ----
 test('per-user runs dir: a writable XDG_RUNTIME_DIR wins', () => {
   const xdg = fixture();

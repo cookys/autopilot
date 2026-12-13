@@ -123,7 +123,7 @@ function readTasks(fleetBin) {
   if (result.status !== 0) fail(`fleet tasks exited ${result.status}`, 3);
   const doc = sliceJson(result.stdout);
   if (!doc) fail('fleet tasks output is not readable JSON', 3);
-  if (doc.envelope && doc.envelope.complete !== true) {
+  if (!doc.envelope || doc.envelope.complete !== true) {
     fail('fleet envelope incomplete: ticket list is not complete', 3);
   }
   return Array.isArray(doc.tasks) ? doc.tasks : [];
@@ -171,7 +171,13 @@ function collectLines(task) {
     while (pos >= 0) {
       const lineStart = text.lastIndexOf('\n', pos) + 1;
       if (text.slice(lineStart, pos) === '') {
-        const fields = parseIntakeFields(text.slice(pos + INTAKE_PREFIX.length).trim());
+        // Slice to the END OF THIS LINE: a comment may carry several [intake] lines,
+        // and slicing to the end of the comment would let every later line's
+        // key=value tokens overwrite this line's fields (step, hot, task), skewing
+        // the rates or hiding a hot_auto_merged violation.
+        const nl = text.indexOf('\n', pos);
+        const lineEnd = nl < 0 ? text.length : nl;
+        const fields = parseIntakeFields(text.slice(pos + INTAKE_PREFIX.length, lineEnd).trim());
         if (fields.task === taskId) out.push({ fields, ms: commentMs(c) });
       }
       pos = text.indexOf(INTAKE_PREFIX, pos + 1);
@@ -188,12 +194,15 @@ function pct(pass, n) {
 // bounds: {start, end} from windowBounds; includeUntimed: when true (--since all),
 // lines without a parsable timestamp count too.
 function compute(tasks, bounds, includeUntimed) {
-  const records = []; // { taskId, lines: [{fields, ms}], noTimestamp }
+  const records = []; // { taskId, lines: [{fields, ms}] }
+  // no_timestamp counts every untimed [intake] line seen, including the lines a
+  // bounded window excluded, so it accumulates here rather than with the records:
+  // a ticket whose lines were all excluded still reports them.
+  let noTimestamp = 0;
   for (const task of tasks) {
     const all = collectLines(task);
     if (all.length === 0) continue;
     const lines = [];
-    let noTimestamp = 0;
     for (const line of all) {
       if (line.ms === null) {
         noTimestamp += 1;
@@ -202,8 +211,11 @@ function compute(tasks, bounds, includeUntimed) {
       }
       if (line.ms >= bounds.start && line.ms < bounds.end) lines.push(line);
     }
-    if (lines.length > 0 || noTimestamp > 0) {
-      records.push({ taskId: String(task.task_id), lines, noTimestamp });
+    // A ticket counts only when at least one line landed in the window. A ticket
+    // whose every line the window excluded contributed nothing to the window, so
+    // counting it here would inflate `tickets` for every bounded --since.
+    if (lines.length > 0) {
+      records.push({ taskId: String(task.task_id), lines });
     }
   }
 
@@ -215,7 +227,6 @@ function compute(tasks, bounds, includeUntimed) {
   let hotAutoMerged = 0;
   const hotAutoMergedTasks = [];
   const handinTasks = [];
-  let noTimestamp = 0;
 
   for (const rec of records) {
     const reviewLines = rec.lines
@@ -255,7 +266,6 @@ function compute(tasks, bounds, includeUntimed) {
       hotAutoMerged += 1;
       hotAutoMergedTasks.push(rec.taskId);
     }
-    noTimestamp += rec.noTimestamp;
   }
 
   return {

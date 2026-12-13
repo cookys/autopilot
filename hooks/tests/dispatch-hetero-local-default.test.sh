@@ -73,11 +73,52 @@ LEASE_PORT="$(cat "$LEASE_PORT_FILE")"
 export AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL="http://127.0.0.1:${LEASE_PORT}"
 export AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:${LEASE_PORT}"
 export AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN=fake-test-token
-mkdir -p "$AUTOPILOT_SESSION_MODE_DIR" "$TEST_TMP/bin"
+# The routing table's implementer endpoint resolves through the same lease server: a run that
+# defaults to the table seat must find its URL here, not in the operator's endpoints.env.
+TABLE_IMPL_ROW_EARLY="$(node "$REPO_ROOT/scripts/lib/routing-table.js" role implementer)"
+TABLE_IMPL_ENDPOINT_EARLY="$(node -e 'process.stdout.write(String(JSON.parse(process.argv[1]).endpoint||""))' "$TABLE_IMPL_ROW_EARLY")"
+if [ -n "$TABLE_IMPL_ENDPOINT_EARLY" ]; then
+  export "AUTOPILOT_ENDPOINT_${TABLE_IMPL_ENDPOINT_EARLY^^}_URL=http://127.0.0.1:${LEASE_PORT}"
+fi
+# This host blocks user namespaces (NoNewPrivs), so real bwrap cannot start and every local case
+# would die in sandbox_preflight. A pass-through shim (runner-smoke pattern) stands in: it consumes
+# the mount args, honours --chdir and exports the --setenv pairs, then execs the worker argv. The
+# rail's own sandbox checks (preflight probe, deny probe, argv shape) still run; only the kernel
+# namespace is substituted.
+mkdir -p "$TEST_TMP/bin"
+cat > "$TEST_TMP/bin/bwrap" <<'BWRAP_SHIM'
+#!/usr/bin/env bash
+workdir=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --ro-bind|--bind|--dev-bind|--rbind) shift 3 ;;
+    --dev|--proc|--tmpfs|--chdir|--setenv|--unsetenv)
+      case "$1" in
+        --chdir) workdir="$2" ;;
+        --setenv) export "$2=$3" ;;
+        --unsetenv) unset "$2" ;;
+      esac
+      shift 3 ;;
+    --die-with-parent|--new-session) shift 1 ;;
+    --) shift 1; break ;;
+    -*) shift 1 ;;
+    *) break ;;
+  esac
+done
+if [ -n "$workdir" ]; then cd "$workdir" || exit 9; fi
+exec "$@"
+BWRAP_SHIM
+chmod +x "$TEST_TMP/bin/bwrap"
+# The mount-isolation probe (worker-containment.sh) unshares a private mount namespace per worker;
+# this host's user namespaces are blocked, so the probe would fail closed. Force the no_root mode
+# the sibling dispatch suites use: the bwrap shim above is still the worker container.
+export WORKER_MOUNT_FORCE_MODE=no_root
+mkdir -p "$AUTOPILOT_SESSION_MODE_DIR"
 unset AUTOPILOT_QUALIFICATION_OVERRIDE AUTOPILOT_DISPATCH_ROLE AUTOPILOT_TASK_CLASS 2>/dev/null || true
 
 # The qualified implementer seat the rail defaults to. Read from the table (the same source the
-# script reads) so a rename re-points the suite instead of silently failing it.
+# script reads) so a rename re-points the suite instead of silently failing it. (The URL for the
+# table endpoint is already exported above, next to the other endpoint URLs.)
 TABLE_IMPL_ROW="$(node "$REPO_ROOT/scripts/lib/routing-table.js" role implementer)"
 TABLE_IMPL_MODEL="$(node -e 'process.stdout.write(String(JSON.parse(process.argv[1]).model||""))' "$TABLE_IMPL_ROW")"
 TABLE_IMPL_ENDPOINT="$(node -e 'process.stdout.write(String(JSON.parse(process.argv[1]).endpoint||""))' "$TABLE_IMPL_ROW")"
@@ -180,19 +221,23 @@ run_local() {
   MF="$(manifest_in "$runs")"
 }
 
-# (a2) A free GLM slot wins before a fixture that otherwise selects codex; gate and manifest carry GLM.
+# (a2) A free GLM slot wins before a fixture that otherwise selects codex; the slot flow's CN gate
+# call carries GLM, and the run itself carries the routing table's qualified implementer seat.
 export AUTOPILOT_LOCAL_SLOTS_CMD='printf %s '\''{"endpoints":[{"id":"qwen-a","state":"up","free":0},{"id":"glm-a","models":["GLM-4"],"state":"up","free":1}]}'\'''
 PROMPT="$TEST_TMP/prompt-a2.txt"
 printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nSize: S\nRole: implementer\nTask-Class: simple-script\nedit ok.txt\n' > "$PROMPT"
 run_local a2
 [ "$EXIT" -eq 0 ] || printf 'local-default diagnostic (a2): %s\n%s\n' "$OUT" "$ERR" >&2
 assert_eq "0" "$EXIT" "a2: GLM fallback exits 0"
-assert_eq "glm" "$(json_get "$OUT" model)" "a2: result model is glm"
+assert_eq "$TABLE_IMPL_MODEL" "$(json_get "$OUT" model)" "a2: result model is the routing table's implementer model"
 assert_file_exists "$MF" "a2: GLM manifest written"
-assert_eq "$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).endpoint||"")' "$MF")" "glm_local" "a2: manifest endpoint is glm_local"
-assert_eq "$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).model||"")' "$MF")" "glm" "a2: manifest model is glm"
+assert_eq "$TABLE_IMPL_ENDPOINT" "$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).endpoint||"")' "$MF")" "a2: manifest endpoint is the routing table's implementer endpoint"
+assert_eq "$TABLE_IMPL_MODEL" "$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).model||"")' "$MF")" "a2: manifest model is the routing table's implementer model"
 assert_contains "$(cat "$LEASE_LOG")" '"url":"/v1/local/lease"' "a2: GLM slot goes through lease"
+# The slot flow's own gate call still carries the slot-selected family; the final gate carries the
+# qualified seat the run actually sends (both land in GATE_LOG).
 assert_contains "$(cat "$GATE_LOG")" '--model glm --endpoint glm_local' "a2: CN gate receives selected GLM model and endpoint"
+assert_contains "$(cat "$GATE_LOG")" "--model $TABLE_IMPL_MODEL --endpoint $TABLE_IMPL_ENDPOINT" "a2: CN gate receives the qualified model and its endpoint"
 
 # (a2rr) Equal local capacity rotates away from the previously selected Qwen backend.
 export AUTOPILOT_LOCAL_SLOTS_CMD='printf %s '\''{"endpoints":[{"id":"qwen-a","state":"up","free":2},{"id":"glm-a","models":["GLM-4"],"state":"up","free":2}]}'\'''
@@ -203,8 +248,9 @@ printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nSize: S\nRole: implementer\nTask
 run_local a2rr
 [ "$EXIT" -eq 0 ] || printf 'local-default diagnostic (a2rr): %s\n%s\n' "$OUT" "$ERR" >&2
 assert_eq "0" "$EXIT" "a2rr: tied local slots dispatch successfully"
-assert_eq "glm" "$(json_get "$OUT" model)" "a2rr: prior Qwen choice rotates unpinned run to GLM"
+assert_eq "$TABLE_IMPL_MODEL" "$(json_get "$OUT" model)" "a2rr: prior Qwen choice rotates unpinned run to GLM; the run carries the routing table's qualified implementer model"
 assert_contains "$(cat "$GATE_LOG")" '--model glm --endpoint glm_local' "a2rr: CN gate receives tie-selected GLM"
+assert_contains "$(cat "$GATE_LOG")" "--model $TABLE_IMPL_MODEL --endpoint $TABLE_IMPL_ENDPOINT" "a2rr: CN gate receives the qualified model and its endpoint"
 TIE_CHECK_RR="$TEST_TMP/tie-check-rr.json"
 printf '{"family":"qwen"}\n' > "$TIE_CHECK_RR"
 TIE_DECISION="$(node - "$TIE_CHECK_RR" <<'NODE'
@@ -269,14 +315,14 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="
 assert_eq "0" "$EXIT" "a6b: explicit --model exits 0"
 assert_eq "qwen-local" "$(json_get "$OUT" model)" "a6b: explicit --model is never rewritten by the default"
 
-# (a7) Negative control: the routing-table default taken back out turns (a) red.
+# (a7) Negative control: the routing-table default taken back out turns (a6) red.
 MUT_LOCAL_DEFAULT="$TEST_TMP/dispatch-hetero.familydefault.sh"
 node -e '
 const fs = require("fs");
 const src = fs.readFileSync(process.argv[1], "utf8");
-const needle = "  MODEL=\"$_local_default_model\"\n  MODEL_IS_DEFAULT=0\n";
+const needle = "  MODEL=\"$_local_default_model\"\n  unset _local_default_model\n";
 if (!src.includes(needle)) process.exit(3);
-fs.writeFileSync(process.argv[2], src.replace(needle, "  MODEL=\"${_slot_family:-qwen}\"\n  MODEL_IS_DEFAULT=0\n"));
+fs.writeFileSync(process.argv[2], src.replace(needle, "  MODEL=\"${_slot_family:-qwen}\"\n  unset _local_default_model\n"));
 ' "$SCRIPT" "$MUT_LOCAL_DEFAULT" || fail "negative control: runner-local default anchor not found"
 chmod +x "$MUT_LOCAL_DEFAULT"
 RUNS="$TEST_TMP/runs-a7"; mkdir -p "$RUNS"
@@ -424,6 +470,7 @@ RUNS="$TEST_TMP/runs-e"
 mkdir -p "$RUNS"
 OUT="$(cd "$SBX" && env -u AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL -u AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN \
   -u AUTOPILOT_ENDPOINT_GLM_LOCAL_URL -u AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN \
+  -u "AUTOPILOT_ENDPOINT_${TABLE_IMPL_ENDPOINT_EARLY^^}_URL" \
   AUTOPILOT_ENDPOINTS_ENV=/nonexistent AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
   "$SCRIPT" --no-verify-tip --context-window off --grok-bin "$STUB_GROK" \
   --branch feat/local-e --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/e.err")"

@@ -5225,11 +5225,16 @@ if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_S
         local_lease_heartbeat_loop >/dev/null 2>&1 & LOCAL_LEASE_HEARTBEAT_PID=$!
       fi
       RUNNER="local"
-      # The id the endpoint serves (its _MODEL, health mode) when the slot reports one; the
-      # family name otherwise. The pre-probe and the worker both need the served id: a family
-      # name that the server does not list reads as unreachable (01M99NQP8Z, glm_local).
+      # The id this run carries to the gateway: the slot's served id when the probe named one
+      # (health mode), else the routing table's qualified implementer model (never the bare
+      # family name, which the gateway does not serve). The endpoint switch for the table model
+      # happens below, in the runner-local default block; the family name stays the family name.
       _slot_model="$(node -e 'try { const o=JSON.parse(process.argv[1]); process.stdout.write(typeof o.model === "string" ? o.model : ""); } catch (_) {}' "$_slot_line")"
-      MODEL="$(local_default_model "$_slot_model" "$_slot_family")"
+      if [ -n "$_slot_model" ]; then
+        MODEL="$_slot_model"
+      else
+        MODEL="$(local_default_model "" "$_slot_family")"
+      fi
       if [ "$EFFORT_EXPLICIT" -eq 0 ]; then CLAUDE_EFFORT_ARG="medium"; fi
       ENDPOINT_SUPPLIED=1
       IMPLICIT_LOCAL_DEFAULT=1
@@ -5342,29 +5347,36 @@ if [ "$RUNNER" = "local" ]; then
 fi
 # --runner local (explicit or the implementer default) with no --model sends the qualified
 # implementer model the gateway serves, not the bare family name. An explicit --model wins.
+# A slot that already named a served id (health mode) keeps that seat: the endpoint the slot
+# selected serves the id it reported, so no switch happens there.
 if [ "$LOCAL_RUNNER" -eq 1 ] && [ "$MODEL_SUPPLIED" -eq 0 ]; then
-  # The slot's served id when the probe named one; otherwise the routing table's qualified model
-  # and the endpoint that lists it (same row), so model and endpoint stay one seat.
-  _local_default_model="$(local_default_model "${_slot_model:-}" "")"
-  if [ -z "$_local_default_model" ]; then
-    # Unreadable routing table and no slot model: the selected endpoint's own default.
-    _local_default_model="$MODEL"
+  if [ -n "${_slot_model:-}" ]; then
+    # Served id wins; the endpoint stays the one the slot probe selected.
+    MODEL="$_slot_model"
   else
-    _local_default_ep="$(routing_default_endpoint)"
-    if [ -z "$_local_default_ep" ]; then
-      _local_default_ep="$(local_sandbox_endpoint_for_model "$_local_default_model")"
+    # No served id: the routing table's qualified model and the endpoint that lists it (same
+    # row), so model and endpoint stay one seat.
+    _local_default_model="$(routing_default_model)"
+    if [ -z "$_local_default_model" ]; then
+      # Unreadable routing table: the selected endpoint's own default (family name) rather than die.
+      _local_default_model="$MODEL"
+    else
+      _local_default_ep="$(routing_default_endpoint)"
+      if [ -z "$_local_default_ep" ]; then
+        _local_default_ep="$(local_sandbox_endpoint_for_model "$_local_default_model")"
+      fi
+      if [ -n "$_local_default_ep" ] && [ "$_local_default_ep" != "$ENDPOINT" ]; then
+        # A model id the selected endpoint does not serve reads as unreachable at the gateway.
+        printf 'dispatch-hetero: NOTE — local default model %s is served by %s, not %s; using %s\n' \
+          "$_local_default_model" "$_local_default_ep" "$ENDPOINT" "$_local_default_ep" >&2
+        ENDPOINT="$_local_default_ep"
+      fi
+      unset _local_default_ep
     fi
-    if [ -n "$_local_default_ep" ] && [ "$_local_default_ep" != "$ENDPOINT" ]; then
-      # A model id the selected endpoint does not serve reads as unreachable at the gateway.
-      printf 'dispatch-hetero: NOTE — local default model %s is served by %s, not %s; using %s\n' \
-        "$_local_default_model" "$_local_default_ep" "$ENDPOINT" "$_local_default_ep" >&2
-      ENDPOINT="$_local_default_ep"
-    fi
-    unset _local_default_ep
+    MODEL="$_local_default_model"
+    unset _local_default_model
   fi
-  MODEL="$_local_default_model"
   MODEL_IS_DEFAULT=0
-  unset _local_default_model
 fi
 # The reviewed run's actual seat (implicit local or the cloud seat this invocation
 # kept). Review entry points read these; a config default is not the run.

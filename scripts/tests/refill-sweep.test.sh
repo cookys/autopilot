@@ -65,6 +65,10 @@ timer="$(cat "$REPO_ROOT/scripts/systemd/autopilot-refill-sweep.timer")"
 assert_contains "$timer" 'OnActiveSec=1min' 'case5: timer arms on activation'
 assert_contains "$timer" 'OnUnitInactiveSec=3min' 'case5: timer retries after service deactivation'
 assert_not_contains "$timer" 'OnUnitActiveSec=3min' 'case5: timer does not depend on successful activation'
+# Negative control: remove KillMode=process from either unit; the corresponding assertion fails.
+for unit in "$REPO_ROOT/scripts/systemd/autopilot-refill-sweep.service" "$REPO_ROOT/platforms/codex/plugin/scripts/systemd/autopilot-refill-sweep.service"; do
+  assert_eq "$(grep -xc 'KillMode=process' "$unit" || true)" '1' "case5: $unit preserves dispatched children"
+done
 # Negative control: report an undecidable merged check as claim_held; this assertion fails.
 printf 'process.exit(1);\n' > "$FAKE_DIR/check.js"
 make_locks 0

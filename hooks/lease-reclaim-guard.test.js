@@ -59,13 +59,23 @@ let lastRun;
 function run(ctx, { sub = true, env = {}, timeout = 5000 } = {}) {
   const payload = { hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: {}, session_id: SID, transcript_path: ctx.tp, cwd: ctx.dir };
   if (sub) payload.agent_id = ctx.agentId;
+  // The deny cases get an explicit 'deny'; a test that wants the hook's real unset-default passes
+  // AUTOPILOT_LEASE_RECLAIM_GUARD: '' (the empty string is the hook's unset reading; spawnSync drops undefined
+  // env values, which would silently inherit the caller's environment instead).
+  const e = { ...process.env, AUTOPILOT_FLEET_STATE_DIR: ctx.state, FLEET_BIN: FAKE_BIN, FAKE_MODE: 'p1', ...env };
+  if (e.AUTOPILOT_LEASE_RECLAIM_GUARD === undefined) e.AUTOPILOT_LEASE_RECLAIM_GUARD = 'deny';
   const r = spawnSync(process.execPath, [HOOK], {
-    input: JSON.stringify(payload), encoding: 'utf8', timeout,
-    env: { ...process.env, AUTOPILOT_FLEET_STATE_DIR: ctx.state, AUTOPILOT_LEASE_RECLAIM_GUARD: 'deny', FLEET_BIN: FAKE_BIN, FAKE_MODE: 'p1', ...env },
+    input: JSON.stringify(payload), encoding: 'utf8', timeout, env: e,
   });
   assert.equal(r.status, 0);
   lastRun = r;
   return r.stdout.trim();
+}
+
+function guardLog(ctx) {
+  const f = path.join(ctx.state, 'reclaim-guard.jsonl');
+  if (!fs.existsSync(f)) return [];
+  return fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
 }
 
 function denied(out) {
@@ -172,9 +182,80 @@ test('garbage stdin does not block', () => {
   assert.equal(r.stdout, '');
 });
 
-test('default mode (env unset) denies a no-progress subagent', () => {
+test('default mode (env unset) warns instead of denying, and logs one jsonl row', () => {
   const ctx = setup({ reclaimAs: 'claude-agent-a1' });
-  assert.equal(denied(run(ctx, { env: { AUTOPILOT_LEASE_RECLAIM_GUARD: '' } })), true);
+  const out = run(ctx, { env: { AUTOPILOT_LEASE_RECLAIM_GUARD: '' } });
+  const j = JSON.parse(out);
+  assert.equal(j.hookSpecificOutput.permissionDecision, undefined);
+  assert.match(j.hookSpecificOutput.additionalContext, /回收：無進度/);
+  const rows = guardLog(ctx);
+  assert.equal(rows.length, 1);
+  const row = rows[0];
+  assert.equal(row.runner_id, 'claude-agent-a1');
+  assert.equal(row.task_id, TASK);
+  assert.equal(row.mode, 'warn');
+  assert.equal(row.last_progress_ms, 1); // the reclaim file's stamp
+  // No bg-quiet receipts dir for this session under the default runtime dir and no background_tasks in the
+  // payload: neither source is checkable -> null, never a guess.
+  assert.equal(row.has_live_bg, null);
+  assert.ok(Number.isFinite(Date.parse(row.at)));
+});
+
+test('warn logs has_live_bg null when the session id is unusable, never a guess', () => {
+  const ctx = setup({ reclaimAs: 'claude-agent-a1' });
+  // Empty session_id -> neither bg source can be located -> null (the reclaim itself still fires).
+  // The brief must stay findable: transcript_path points at the subagent file itself (the own-transcript form
+  // `agent-<agent_id>.jsonl`), which resolveDir reads without the session dir name.
+  const ownTp = path.join(ctx.dir, `agent-${ctx.agentId}.jsonl`);
+  fs.copyFileSync(path.join(ctx.dir, SID, 'subagents', `agent-${ctx.agentId}.jsonl`), ownTp);
+  const r = spawnSync(process.execPath, [HOOK], {
+    input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: {}, session_id: '', transcript_path: ownTp, cwd: ctx.dir, agent_id: ctx.agentId }),
+    encoding: 'utf8', timeout: 5000,
+    env: { ...process.env, AUTOPILOT_FLEET_STATE_DIR: ctx.state, AUTOPILOT_LEASE_RECLAIM_GUARD: 'warn', FLEET_BIN: FAKE_BIN, FAKE_MODE: 'p1' },
+  });
+  assert.equal(r.status, 0);
+  assert.ok(r.stdout.trim(), `expected a warn answer, got ${JSON.stringify(r.stdout)} stderr ${JSON.stringify(r.stderr)}`);
+  const j = JSON.parse(r.stdout.trim());
+  assert.match(j.hookSpecificOutput.additionalContext, /回收：無進度/);
+  const rows = guardLog(ctx);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].has_live_bg, null);
+});
+
+test('deny mode still denies (explicit opt-in)', () => {
+  const ctx = setup({ reclaimAs: 'claude-agent-a1' });
+  assert.equal(denied(run(ctx, { env: { AUTOPILOT_LEASE_RECLAIM_GUARD: 'deny' } })), true);
+  const rows = guardLog(ctx);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].mode, 'deny'); // a deny also logs: the would-be reclaim is recorded either way
+});
+
+test('warn logs has_live_bg true for a live bg-quiet receipt of the session, false for a finished one', () => {
+  // (a) a live bg-quiet receipt of this session: meta present, no .ok/.fail/.swept yet
+  const ctxA = setup({ reclaimAs: 'claude-agent-a1' });
+  const rtA = path.join(ctxA.dir, 'runtime');
+  const qA = path.join(rtA, 'autopilot', 'bg-quiet', SID);
+  fs.mkdirSync(qA, { recursive: true });
+  fs.writeFileSync(path.join(qA, 'bg-1.json'), JSON.stringify({ id: 'bg-1', label: 'tests', started: new Date().toISOString() }));
+  const outA = run(ctxA, { env: { AUTOPILOT_LEASE_RECLAIM_GUARD: 'warn', XDG_RUNTIME_DIR: rtA } });
+  assert.ok(outA);
+  const rowsA = guardLog(ctxA);
+  assert.equal(rowsA.length, 1);
+  assert.equal(rowsA[0].has_live_bg, true);
+
+  // (b) the same receipt finished (.fail present): no live background work
+  fs.writeFileSync(path.join(qA, 'bg-1.fail'), '{}\n');
+  const ctxB = setup({ reclaimAs: 'claude-agent-a1' });
+  const rtB = path.join(ctxB.dir, 'runtime');
+  const qB = path.join(rtB, 'autopilot', 'bg-quiet', SID);
+  fs.mkdirSync(qB, { recursive: true });
+  fs.writeFileSync(path.join(qB, 'bg-1.json'), JSON.stringify({ id: 'bg-1', label: 'tests', started: new Date().toISOString() }));
+  fs.writeFileSync(path.join(qB, 'bg-1.fail'), '{}\n');
+  const outB = run(ctxB, { env: { AUTOPILOT_LEASE_RECLAIM_GUARD: 'warn', XDG_RUNTIME_DIR: rtB } });
+  assert.ok(outB);
+  const rowsB = guardLog(ctxB);
+  assert.equal(rowsB.length, 1);
+  assert.equal(rowsB[0].has_live_bg, false);
 });
 
 test('warn mode only warns with context and never denies', () => {

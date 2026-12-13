@@ -184,7 +184,7 @@
       "kind": "env",
       "audience": "user",
       "group": "hooks",
-      "default": "on",
+      "default": "warn",
       "readers": [
         "hooks/lease-reclaim-guard.js"
       ],
@@ -192,7 +192,7 @@
       "relates": [
         "AUTOPILOT_FLEET_STATE_DIR"
       ],
-      "summary": "Set to \"off\" to stop denying a subagent's tool calls after the fleet reclaimed it for no progress."
+      "summary": "Lease reclaim guard mode: \"warn\" (default, record and add context, never block), \"deny\" (the old hard stop) or \"off\". Every would-be reclaim logs one row to <fleet state dir>/reclaim-guard.jsonl; read the numbers with scripts/reclaim-stats.js."
     },
     {
       "name": "AUTOPILOT_LIVE_V5",

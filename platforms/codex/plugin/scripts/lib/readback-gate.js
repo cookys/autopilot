@@ -45,9 +45,10 @@ function isRef(s) {
 function safeRepoPath(p, repoRootReal) {
   if (typeof p !== 'string' || p === '') return false;
   if (path.isAbsolute(p)) return false;
-  const norm = path.normalize(p);
-  if (norm === '..' || norm.startsWith(`..${path.sep}`)) return false;
-  const target = path.resolve(repoRootReal, norm);
+  // No `.`/`..` segments at all: lexical collapsing before realpath would approve
+  // `link/../file` while the kernel walks the symlink (grok RRBG g1).
+  if (p.split('/').some((seg) => seg === '..' || seg === '.')) return false;
+  const target = path.join(repoRootReal, p);
   if (!fs.existsSync(target)) return false; // a missing file is refused too
   let real;
   try {

@@ -133,7 +133,22 @@ test('checkArgv refuses log counts outside 1..50 and bad refs', () => {
 test('checkArgv refuses missing and absolute paths', () => {
   assert.strictEqual(gate.checkArgv(['sha256sum', 'nope.txt'], opts).why, 'path_not_in_repo');
   assert.strictEqual(gate.checkArgv(['readfile', '/etc/hosts'], opts).why, 'path_not_in_repo');
-  assert.strictEqual(gate.checkArgv(['sha256sum', 'sub/../readme.txt'], opts).ok, true);
+  assert.strictEqual(gate.checkArgv(['sha256sum', 'sub/../readme.txt'], opts).why, 'path_not_in_repo');
+  assert.strictEqual(gate.checkArgv(['sha256sum', './readme.txt'], opts).why, 'path_not_in_repo');
+});
+
+test('checkArgv refuses link/../file where the symlink walks outside the repo (grok RRBG g1)', () => {
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'rbg-out-'));
+  fs.mkdirSync(path.join(outside, 'deep'));
+  fs.writeFileSync(path.join(outside, 'readme.txt'), 'secret\n');
+  fs.symlinkSync(path.join(outside, 'deep'), path.join(repo, 'link'));
+  try {
+    // Lexically `link/../readme.txt` is the in-repo decoy; the kernel reads outside/readme.txt.
+    assert.strictEqual(gate.checkArgv(['readfile', 'link/../readme.txt'], opts).why, 'path_not_in_repo');
+  } finally {
+    fs.unlinkSync(path.join(repo, 'link'));
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
 });
 
 // ---- checkFamily ------------------------------------------------------------------------------------

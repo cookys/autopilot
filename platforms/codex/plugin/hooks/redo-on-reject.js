@@ -29,6 +29,7 @@ function run() {
   const scan = scanTranscriptLines(payload.transcript_path, firstScan ? 0 : readScanOffset(offset), line => {
     if (!line.includes('channel')) return;
     let row; try { row = JSON.parse(line); } catch { return; }
+    // 已知限制（PM 裁定 01M9SAGMRT）：首次掃描略過沒有 timestamp 的列；真實 transcript 的 user／queued_command 列都帶 timestamp。
     if (firstScan && (typeof row.timestamp !== 'string' || !Number.isFinite(Date.parse(row.timestamp)) || Date.parse(row.timestamp) < cutoff)) return;
     const content = row.type === 'user' ? row.message && row.message.content
       : row.type === 'attachment' && row.attachment && row.attachment.type === 'queued_command' && typeof row.attachment.prompt === 'string' ? row.attachment.prompt : null;

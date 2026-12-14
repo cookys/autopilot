@@ -443,20 +443,52 @@ function makeDeadlineRepo(root) {
   const repo = path.join(root, 'repo');
   fs.mkdirSync(repo);
   const g = (...a) => git(repo, a);
-  const sha = (a) => spawnSync('git', ['-C', repo, 'rev-list', '-1', '--pretty=%H', a], { encoding: 'utf8' }).stdout.trim();
   g('init', '-q', '-b', 'side');
   fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
   g('add', 'a.txt');
   g('-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'base');
   for (const b of ['slow-one', 'slow-two', 'slow-three']) addWorktree(repo, root, b);
-  // an unintegrated dispatch branch with a 30-day-old tip: past archive_branch_days (14), so an
-  // unbounded scan would partition it (and read its reflog) in the needs-human phase
-  const oldTip = spawnSync('git', ['-C', repo, 'commit-tree', sha('HEAD'), '-m', 'old'], { encoding: 'utf8' }).stdout.trim();
-  spawnSync('git', ['-C', repo, 'update-ref', 'refs/heads/hands/old-branch', oldTip], { encoding: 'utf8' });
+  // a dispatch branch with a 30-day-old tip: past archive_branch_days (14) and past the integrated
+  // idle floor (1 h), so an unbounded scan reaches the partition phase's per-branch reflog read
+  // (branchLastActivity) for it — the negative control below asserts no reflog call happens after
+  // the crossing, which only binds if the unbounded run WOULD make one.
+  spawnSync('git', ['-C', repo, 'update-ref', 'refs/heads/hands/old-branch', 'HEAD'], { encoding: 'utf8' });
   const ts = Math.floor(Date.now() / 1000) - 30 * 86400;
   spawnSync('sh', ['-c', `export GIT_COMMITTER_DATE="@${ts} +0000" GIT_AUTHOR_DATE="@${ts} +0000"; git -C ${repo} commit --amend -q --no-edit --allow-empty`], { encoding: 'utf8' });
-  spawnSync('git', ['-C', repo, 'update-ref', `refs/heads/side`, oldTip], { encoding: 'utf8' });
+  spawnSync('git', ['-C', repo, 'update-ref', `refs/heads/side`, 'HEAD'], { encoding: 'utf8' });
   return { repo, bin: path.join(root, 'bin') };
+}
+
+// A git stub that BLOCKS on its first call matching `pattern` until `signal` (a file path) exists,
+// then runs the real git. A background `sh -c 'sleep <ms>; touch <signal>'` releases it, so the
+// sweep's own clock is guaranteed to pass while the call is in flight: the crossing lands exactly
+// where the test aims it, on a fast machine and a loaded one alike. Without the release the call
+// would just sleep a fixed time and the phase it lands in would depend on machine speed.
+function makeBlockingGitStub(root, { pattern, releaseAfterMs }) {
+  const bin = path.join(root, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+  assert.ok(realGit, 'the test needs a real git on PATH to build the stub');
+  const log = path.join(root, 'git-calls.log');
+  const signal = path.join(root, 'release');
+  const lines = [
+    '#!/bin/sh',
+    `for a in "$@"; do printf '%s\\n' "$a" >> ${log}; done`,
+    'out=""',
+    'for a in "$@"; do out="$out$a "; done',
+    `case "$out" in`,
+    `  *${pattern}*)`,
+    `    while [ ! -e "${signal}" ]; do sleep 0.05; done ;;`,
+    'esac',
+    `exec ${realGit} "$@"`,
+    '',
+  ];
+  fs.writeFileSync(path.join(bin, 'git'), lines.join('\n'));
+  fs.chmodSync(path.join(bin, 'git'), 0o755);
+  // The releaser must run IN PARALLEL with the sweep, or the signal would already exist before the
+  // stub ever blocks and the block would never happen.
+  spawnSync('sh', ['-c', `(sleep ${releaseAfterMs / 1000}; touch "${signal}") &`], { stdio: 'ignore' });
+  return { bin, log };
 }
 
 test('scan --deadline-ms: the clock starts before the first repository lookup (negative control: a slow setup call is bounded)', () => {
@@ -546,36 +578,15 @@ test('scan --deadline-ms: expiry during annotation skips the remaining expensive
   const configFile = writeConfig(root, {});
   try {
     // The FIRST `git rev-parse --verify --quiet refs/heads/<branch>` inside annotateWorktrees — a row's
-    // branch-tip check — sleeps 2 s under a 1500 ms deadline: the crossing lands in annotation. The
-    // post-expiry phases (final-panel seats, campaign and cache reads, dispatch partitioning with its
-    // per-branch reflog calls) must NOT start: the report carries the completed rows, empty defaults
-    // for the skipped phases, and publishes. Without the expiry checks the partition phase runs its
-    // partitionDispatchBranches and ownerBranchEntry reflog git calls after the crossing.
-    // The branch-tip check is the only call carrying `rev-parse --verify --quiet refs/heads/<b>`; the
-    // stub joins its args and matches the pattern (a `case "$*"` on " worktree list" never matches —
-    // the sweep passes two -c pairs plus -C before the subcommand). One sleep only: the crossing
-    // lands inside annotation, and every later phase must be skipped.
-    const { repo, bin } = makeDeadlineRepo(root);
-    fs.mkdirSync(bin, { recursive: true });
-    const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
-    const log = path.join(root, 'git-calls.log');
-    const Q = String.fromCharCode(34);
-    const D = String.fromCharCode(36);
-    const lines = [
-      '#!/bin/sh',
-      `for a in ${Q}${D}@${Q}; do printf '%s\\n' "$a" >> ${log}; done`,
-      `done_marker=${Q}${root}/annot-done${Q}`,
-      `out=""`,
-      `for a in ${Q}${D}@${Q}; do out="${D}out${D}a "; done`,
-      `case ${Q}${D}out${Q} in`,
-      `  *rev-parse*--verify*--quiet*refs/heads/*)`,
-      `    if [ ! -e ${Q}${D}done_marker${Q} ]; then touch ${Q}${D}done_marker${Q}; sleep 2; fi ;;`,
-      `esac`,
-      `exec ${realGit} ${Q}${D}@${Q}`,
-      '',
-    ];
-    fs.writeFileSync(path.join(bin, 'git'), lines.join('\n'));
-    fs.chmodSync(path.join(bin, 'git'), 0o755);
+    // branch-tip check — blocks until released, and the release fires 2.2 s in under a 1500 ms
+    // deadline: the crossing lands DURING the blocked call, so annotation cannot finish before the
+    // deadline and the remaining expensive phases (campaign and cache reads, dispatch partitioning
+    // with its per-branch reflog calls) must NOT start: the report carries the completed rows, empty
+    // defaults for the skipped phases, and publishes. Without the partition guard inside needs-human,
+    // the expired-deadline run would still partition and reflog every dispatch branch (the unbounded
+    // scan does — verified with the same fixture and no deadline).
+    const { repo } = makeDeadlineRepo(root);
+    const { bin, log } = makeBlockingGitStub(root, { pattern: 'rev-parse*--verify*--quiet*refs/heads/*', releaseAfterMs: 2200 });
     const env = { PATH: `${bin}:${process.env.PATH}`, AUTOPILOT_RESIDUE_RECENT_HOURS: '0', AUTOPILOT_CONFIG_FILE: configFile };
     const run = spawnSync(process.execPath, [SWEEP, 'scan', '--repo', repo, '--json', '--deadline-ms', '1500'], { encoding: 'utf8', env, timeout: 30000 });
     assert.equal(run.status, 0, run.stderr);
@@ -583,7 +594,35 @@ test('scan --deadline-ms: expiry during annotation skips the remaining expensive
     assert.equal(report.partial, true, 'the deadline crossed during annotation: partial');
     assert.equal(report.worktrees.length, 3, 'the completed classification rows are kept');
     assert.equal(report.branches.length >= 1, true, 'the completed branch rows are kept');
-    assert.equal(report.final_panel_seats.length, 0, 'the seat phase did not run on the expired deadline');
+    assert.equal(report.needs_human.length, 0, 'the needs-human phases did not run on the expired deadline');
+    assert.equal(report.needs_human_count, 0, 'empty default count');
+    const argv = argvOf(callsOf(log));
+    assert.equal(argv.filter((a) => a.includes('reflog')).length, 0, `no reflog git call after the crossing (the partition phase never started): ${JSON.stringify(callText(argv))}`);
+    assert.match(run.stderr, /scan deadline 1500 ms reached after/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('scan --deadline-ms: expiry inside the branch phase skips annotation and partition (negative control)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'scan-deadline-postexpiry2-'));
+  const configFile = writeConfig(root, {});
+  try {
+    // The FIRST `for-each-ref ... refs/heads` — the branch phase's opening mandatory lookup — blocks
+    // until released, and the release fires 1.2 s in under a 1500 ms deadline: the crossing lands
+    // INSIDE classifyBranches, on any machine speed. The post-expiry phases (the rest of the branch
+    // rows, annotation's per-row branch-tip checks, campaign and cache reads, dispatch partitioning
+    // with its per-branch reflog calls) must NOT start: the report carries the completed rows and
+    // empty defaults for the skipped phases. Without the expiry checks the branch loop keeps
+    // classifying rows and annotation runs its branch-tip git calls after the crossing.
+    const { repo } = makeDeadlineRepo(root);
+    const { bin, log } = makeBlockingGitStub(root, { pattern: 'for-each-ref*refs/heads*', releaseAfterMs: 1200 });
+    const env = { PATH: `${bin}:${process.env.PATH}`, AUTOPILOT_RESIDUE_RECENT_HOURS: '0', AUTOPILOT_CONFIG_FILE: configFile };
+    const run = spawnSync(process.execPath, [SWEEP, 'scan', '--repo', repo, '--json', '--deadline-ms', '1500'], { encoding: 'utf8', env, timeout: 30000 });
+    assert.equal(run.status, 0, run.stderr);
+    const report = JSON.parse(run.stdout);
+    assert.equal(report.partial, true, 'the deadline crossed inside the branch phase: partial');
+    assert.equal(report.worktrees.length, 3, 'the completed classification rows are kept');
     assert.equal(report.needs_human.length, 0, 'the needs-human phases did not run on the expired deadline');
     assert.equal(report.needs_human_count, 0, 'empty default count');
     const argv = argvOf(callsOf(log));

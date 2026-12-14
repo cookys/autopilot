@@ -51,9 +51,14 @@ Exit codes:
   1  a criterion was unmet, or an --expect key did not match
   2  missing, incomplete or ambiguous evidence, pending sample, or a usage error.
      Fail-closed: a manifest that cannot be parsed is ambiguous evidence (exit 2), never
-     skipped silently; an empty sample stays pending; and a fixture-shaped runs dir
-     (--runs-dir pointing at a directory that is not the resolved live dir) prints its
-     readings but is refused as live proof when a criterion --expect is requested.
+     skipped silently; an empty sample stays pending; a measured-sample manifest missing
+     a field the measurement needs -- or carrying an unusable timestamp -- is incomplete
+     evidence (exit 2), and an absent commit is NOT the explicit null that fails a run;
+     a criterion run (--expect) requires at least one observed task even when
+     --min-tasks is 0, so an empty directory can never satisfy 0/0 vacuously; and a
+     fixture-shaped runs dir (--runs-dir pointing at a directory that is not the
+     resolved live dir) prints its readings but is refused as live proof when a
+     criterion --expect is requested.
 """
 
 from __future__ import annotations
@@ -62,6 +67,7 @@ import argparse
 import datetime as _dt
 import json
 import os
+import re
 import sys
 
 EXIT_OK = 0
@@ -71,6 +77,23 @@ EXIT_EVIDENCE = 2
 RUNS_DIR_NAME = 'autopilot-dispatch-runs'
 FAILURE_STATUSES = ('no_op', 'failure', 'boundary_rejected')
 THRESHOLD = 2
+
+# Fields every measured-sample manifest must carry, because a measurement is computed
+# FROM them: runner+model form the seat, final_status+commit feed the failure reading,
+# branch feeds the replacement reading, started_at orders the streak. A missing one
+# fabricates a reading (a '?|?' seat, a fabricated failure) and is incomplete
+# evidence, exit 2 -- never skipped silently. fleet_task is deliberately NOT here:
+# the writer emits an explicit null for unattributed dispatches (they are out of the
+# streak sample by the dispatch-strike scope), so an absent/null fleet_task is a
+# scope exclusion, not incomplete evidence.
+REQUIRED_SAMPLE_FIELDS = ('role', 'runner', 'model', 'final_status',
+                          'commit', 'branch', 'started_at')
+
+# ISO-8601 as the fleet writes it: 'YYYY-MM-DDThh:mm:ss[.fff...]Z' (the writer's
+# date -u +%FT%TZ shape). Parsed into a chronological value, not compared as text:
+# lexicographically '11:00:00.100Z' sorts BEFORE '11:00:00Z', which would hide a
+# threshold crossing behind a mis-ordered streak.
+_TS_RE = re.compile(r'^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(\.\d+)?[Zz]$')
 
 
 class EvidenceError(Exception):
@@ -84,7 +107,9 @@ def _is_fleet_readonly(manifest) -> bool:
 
 
 def _is_failure(manifest) -> bool:
-    """dispatch-strike.js failure definition, verbatim (commit === null semantics)."""
+    """dispatch-strike.js failure definition, verbatim (commit === null semantics).
+    Only ever called on validated sample manifests, where 'commit' in the manifest
+    means the key is present: an explicit null, the JS `commit ?? null` reading."""
     status = manifest.get('final_status')
     commit = manifest.get('commit')
     return status in FAILURE_STATUSES or (commit is None and status != 'committed')
@@ -94,11 +119,46 @@ def _seat(manifest) -> str:
     return '%s|%s' % (manifest.get('runner') or '?', manifest.get('model') or '?')
 
 
+def _validate_sample_manifest(manifest):
+    """Every field a measurement is computed from must be PRESENT. Absence is
+    incomplete evidence (the caller turns this into exit 2): a missing runner/model
+    would fabricate a '?|?' seat, a missing commit must not be read as the explicit
+    null that fails a run, and a missing branch cannot carry a replacement reading.
+    fleet_task is NOT in this list: the writer emits an explicit null for
+    unattributed dispatches, which are out of the streak sample by scope (the
+    dispatch-strike definition) -- see the sample filter in measure()."""
+    missing = [k for k in REQUIRED_SAMPLE_FIELDS if k not in manifest]
+    if missing:
+        raise EvidenceError(
+            'incomplete evidence: %s is missing required field(s) %s'
+            % (manifest.get('_name', '?'), ', '.join(missing)))
+
+
 def _time_key(manifest):
-    """dispatch-strike orders by started_at then manifest name; unparsable times are skipped."""
-    raw = manifest.get('started_at') or ''
-    # ISO-8601 'Z' suffices for lexicographic ordering of the fleet's own timestamps.
-    return raw
+    """dispatch-strike orders by started_at then manifest name -- but into a
+    CHRONOLOGICAL value (Date.parse in strike.js), never raw text. Returns
+    (epoch-microseconds, filename); an unusable timestamp raises EvidenceError so
+    the caller can exit 2 instead of ordering the streak on garbage."""
+    raw = manifest.get('started_at')
+    if not isinstance(raw, str):
+        raise EvidenceError('incomplete evidence: %s has an unusable started_at %r'
+                            % (manifest.get('_name', '?'), raw))
+    mt = _TS_RE.match(raw)
+    if not mt:
+        raise EvidenceError('incomplete evidence: %s has an unusable started_at %r'
+                            % (manifest.get('_name', '?'), raw))
+    year, month, day, hour, minute, second, frac = mt.groups()
+    try:
+        base = _dt.datetime(int(year), int(month), int(day), int(hour), int(minute),
+                            int(second), tzinfo=_dt.timezone.utc)
+    except ValueError as exc:
+        raise EvidenceError('incomplete evidence: %s has an unusable started_at %r (%s)'
+                            % (manifest.get('_name', '?'), raw, exc))
+    micros = 0
+    if frac:
+        micros = int(round(float(frac) * 1_000_000))
+    epoch_us = int(base.timestamp()) * 1_000_000 + micros
+    return epoch_us, manifest.get('_name') or ''
 
 
 def runs_dir_default() -> str:
@@ -154,17 +214,46 @@ def read_manifests(dirpath: str):
 def measure(args, dirpath: str, live_default: bool):
     manifests, unreadable = read_manifests(dirpath)
 
+    # Every implementer-role manifest (readonly ones excepted -- dispatch-strike skips
+    # them) is a measurement candidate, so the fields a reading is computed from are
+    # validated: a candidate missing one is incomplete evidence, exit 2 -- never
+    # silently dropped while the reading still claims completeness (that would let a
+    # manifest fabricate or hide a violation).
+    candidates = [m for m in manifests
+                  if m.get('role') == 'implementer' and not _is_fleet_readonly(m)]
+    incomplete = []
+    for m in candidates:
+        try:
+            _validate_sample_manifest(m)
+        except EvidenceError as exc:
+            incomplete.append(exc)
+
     # The measured sample: implementer-role dispatches carrying a fleet task. Reviewer
-    # dispatches and readonly readbacks are out of scope by the dispatch-strike definition.
-    sample = [m for m in manifests
-              if m.get('role') == 'implementer' and m.get('fleet_task') and not _is_fleet_readonly(m)]
+    # dispatches and readonly readbacks are out of scope by the dispatch-strike
+    # definition. An unattributable run (fleet_task absent or explicitly null) is out
+    # of the streak sample by that same scope -- but a run that WOULD be measured and
+    # carries an unusable started_at is incomplete evidence, exit 2: the streak order
+    # would be a guess, and silently dropping it would shrink the sample under the
+    # reading's claim of completeness.
+    sample = []
+    for m in candidates:
+        if not m.get('fleet_task'):
+            continue
+        try:
+            _time_key(m)
+        except EvidenceError as exc:
+            incomplete.append(exc)
+            continue
+        sample.append(m)
 
     by_task = {}
     for m in sample:
         by_task.setdefault(m['fleet_task'], []).append(m)
     for lst in by_task.values():
-        # dispatch-strike order: started_at then manifest name; empty timestamps sort first.
-        lst.sort(key=lambda m: (_time_key(m), m['_name']))
+        # dispatch-strike order: started_at then manifest name -- parsed into
+        # chronological values, never compared as text. Unmeasured candidates were
+        # already excluded; a parsable timestamp is guaranteed here.
+        lst.sort(key=_time_key)
 
     violations = []
 
@@ -198,13 +287,19 @@ def measure(args, dirpath: str, live_default: bool):
         if count >= THRESHOLD:
             crossed += 1
 
-    # replacement_ids: a branch carried by more than one fleet-task id (any role with a
-    # fleet_task and a branch -- the ladder reuses the id, so a second id is a replacement).
+    # replacement_ids: a branch carried by more than one fleet-task id. The map is
+    # built from implementer-role manifests only -- the ladder reuses the task id on
+    # the implementer branch, so a second IMPLEMENTER id is a replacement, while a
+    # reviewer task sharing the branch (review seat handoff) is not implementer work
+    # and never counts. Unattributed runs (fleet_task null) carry no id, so they
+    # contribute nothing to the map but do not break it either.
     by_branch = {}
     for m in manifests:
+        if m.get('role') != 'implementer' or _is_fleet_readonly(m):
+            continue
         branch = m.get('branch')
         task = m.get('fleet_task')
-        if branch and task and not _is_fleet_readonly(m):
+        if branch and task:
             by_branch.setdefault(branch, set()).add(task)
     replaced = sorted(b for b, ids in by_branch.items() if len(ids) > 1)
     for branch in replaced:
@@ -216,6 +311,7 @@ def measure(args, dirpath: str, live_default: bool):
         'provenance': 'live' if live_default else 'fixture-dir',
         'inputs': len(manifests),
         'unreadable': unreadable,
+        'incomplete': incomplete,
         'sample_size': len(sample),
         'tasks': len(by_task),
         'thresholds_crossed': crossed,
@@ -284,6 +380,8 @@ def main(argv=None) -> int:
         print('unreadable=%d' % len(report['unreadable']))
         for name in report['unreadable']:
             print('id=%s reason=ambiguous-evidence-manifest' % name)
+    for exc in report['incomplete']:
+        print('id=%s reason=incomplete-evidence-manifest' % exc)
     print('sample_size=%d' % report['sample_size'])
     print('tasks=%d' % report['tasks'])
     print('thresholds_crossed=%d' % report['thresholds_crossed'])
@@ -294,11 +392,29 @@ def main(argv=None) -> int:
     for ident, why in report['violations']:
         print('id=%s reason=%s' % (ident, why))
 
+    # Incomplete evidence: a measured-sample manifest missing a field the reading is
+    # computed from (or carrying an unusable timestamp). The readings print, but no
+    # criterion may be satisfied from a sample with an incomplete member.
+    if report['incomplete']:
+        for exc in report['incomplete']:
+            sys.stderr.write('D22: %s\n' % exc)
+        sys.stderr.write('D22: incomplete evidence: %d manifest(s) lack a field the '
+                         'measurement needs\n' % len(report['incomplete']))
+        return EXIT_EVIDENCE
+
     # Pending: no observations yet. A bare run that read nothing must never be a green 0.
     if report['tasks'] < args.min_tasks:
         sys.stderr.write('D22: pending — tasks_observed=%d < min=%d; no implementer '
                          'dispatches with a fleet task in %s\n'
                          % (report['tasks'], args.min_tasks, dirpath))
+        return EXIT_EVIDENCE
+
+    # A criterion run (--expect, the acceptance gate) needs at least one observed
+    # task even when --min-tasks 0 disables the pending floor: an empty sample must
+    # never satisfy 'replacement_ids=0 missed_switches=0' vacuously.
+    if args.expect and report['tasks'] == 0:
+        sys.stderr.write('D22: pending — a criterion run needs at least one observed '
+                         'task; sample is empty in %s\n' % dirpath)
         return EXIT_EVIDENCE
 
     # A fixture-shaped runs dir is not a measurement of the live board: it prints its

@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-REM.md@a6a21a656f3173a9255f63aac758956e6bcbd7a1#conv-REM",
+  "plan_base_sha": "a6a21a656f3173a9255f63aac758956e6bcbd7a1",
+  "trio_artifact": "trio-conv-REM.json",
+  "pm_ruling": "01M9SDW7JCZAK7E0V6F8Z9M8VX",
+  "note": "PM ruling 01M9SDW7JCZAK7E0V6F8Z9M8VX: one single-seat SHIP-AS-IS review (of 0456a403c1029235a18823dfad84bce1431ce053) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.1-terra",
+    "verdict": "implements",
+    "mechanism_id": "conv-REM",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "0456a403c1029235a18823dfad84bce1431ce053",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.1-terra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=both changed seed-commit commands and the surrounding setup shown in the diff; evidence=the mirrored changes are identical, retain the local Git identity and hook override, and do not alter a visible gate; conclusion=no concrete in-scope failure is apparent in the supplied diff, though negative-control test results were not supplied",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-SAR5hA",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "e5c1cc1d4a838c85c10ff0b5f9c4942dfc7bd8e04e1bee45dbad381c1afe10f0",
+      "head_sha": "0456a403c1029235a18823dfad84bce1431ce053"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/refill-replay.sh",
+      "mode": "100644",
+      "before": "8f823c6758c68c680141f8042e0d948930ff9efb",
+      "after": "602239a6b3da3eee41e6bd4982579547dc3aa9d8"
+    }
+  ]
+}

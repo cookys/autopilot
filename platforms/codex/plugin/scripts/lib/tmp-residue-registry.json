@@ -1217,6 +1217,118 @@
    "reason": "Wrapper script the one-line dispatch entry detaches ticket-run through; kept while the detached child runs it (a parent-side rm races the setsid/nohup fork), age-reaped after."
   },
   {
+   "pattern": "convergence-readout-*",
+   "kind": "scratch",
+   "owner": "scripts/convergence-readout.js",
+   "retention_days": 1,
+   "reason": "Private dir for the read-only fleet tasks capture (stdout/err files); the try/finally removes it on every return path, age-reaped after a hard kill."
+  },
+  {
+   "pattern": "redo-dispatch-*",
+   "kind": "scratch",
+   "owner": "scripts/redo-dispatch.js",
+   "retention_days": 1,
+   "reason": "Brief scratch of one redo dispatch; the finally block removes it after the attempt chain, age-reaped after a hard kill."
+  },
+  {
+   "pattern": "dispatch-readback-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-readback.sh",
+   "retention_days": 1,
+   "reason": "Scratch dir of one readback loop; the cleanup EXIT trap removes it, age-reaped after a hard kill."
+  },
+  {
+   "pattern": "dispatch-refill-lockerr-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-refill.sh",
+   "retention_days": 1,
+   "reason": "Stderr capture of the fleet lock acquires; the release_all_claims EXIT trap removes it, age-reaped after a hard kill."
+  },
+  {
+   "pattern": "dispatch-refill-brief-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-refill.sh",
+   "retention_days": 1,
+   "reason": "Ticket brief handed to the detached wrapper; the wrapper cleanup trap removes it, age-reaped after a hard kill."
+  },
+  {
+   "pattern": "dispatch-refill-wrap-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-refill.sh",
+   "retention_days": 1,
+   "reason": "Detached wrapper of one refill dispatch; the wrapper cleanup trap removes it, age-reaped after a hard kill."
+  },
+  {
+   "pattern": "refill-replay-*",
+   "kind": "scratch",
+   "owner": "scripts/refill-replay.sh",
+   "retention_days": 1,
+   "reason": "Sandbox dir of one refill-replay run; the cleanup EXIT trap removes it, age-reaped after a hard kill."
+  },
+  {
+   "pattern": "dispatch-stderr-*",
+   "kind": "scratch",
+   "owner": "scripts/refill-replay.sh",
+   "retention_days": 1,
+   "reason": "Stderr capture the dispatch-proxy stub removes after reading it; age-reaped when a replay is killed mid-run."
+  },
+  {
+   "pattern": "refill-directory-*",
+   "kind": "scratch",
+   "owner": "scripts/refill-sweep.sh",
+   "retention_days": 1,
+   "reason": "Stderr capture of one fleet directory --local read; removed right after the read."
+  },
+  {
+   "pattern": "refill-sweep-live-*",
+   "kind": "scratch",
+   "owner": "scripts/refill-sweep.sh",
+   "retention_days": 1,
+   "reason": "Seat liveness file of one sweep; the EXIT trap installed right after the last allocation removes it."
+  },
+  {
+   "pattern": "refill-sweep-progress-seen-*",
+   "kind": "scratch",
+   "owner": "scripts/refill-sweep.sh",
+   "retention_days": 1,
+   "reason": "Per-ticket progress probe cache of one sweep; the EXIT trap installed right after the last allocation removes it."
+  },
+  {
+   "pattern": "refill-sweep-reasons-*",
+   "kind": "scratch",
+   "owner": "scripts/refill-sweep.sh",
+   "retention_days": 1,
+   "reason": "Skip-reason rows of one sweep; the EXIT trap installed right after the last allocation removes it."
+  },
+  {
+   "pattern": "refill-sweep-picked-*",
+   "kind": "scratch",
+   "owner": "scripts/refill-sweep.sh",
+   "retention_days": 1,
+   "reason": "Picked-seat rows of one sweep; the EXIT trap installed right after the last allocation removes it."
+  },
+  {
+   "pattern": "ticket-run-live-*",
+   "kind": "scratch",
+   "owner": "scripts/ticket-run.sh",
+   "retention_days": 1,
+   "reason": "Live readback TSV and log of one ticket-run; the TSV is removed right after judging, the log path is stored in the state JSON and age-reaped."
+  },
+  {
+   "pattern": "ticket-run-brief-r2-*",
+   "kind": "scratch",
+   "owner": "scripts/ticket-run.sh",
+   "retention_days": 1,
+   "reason": "Round-2 brief handed to the rail by one ticket-run; the path is handed off and the file is age-reaped."
+  },
+  {
+   "pattern": "autopilot-tip-verify-changed-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-hetero.sh",
+   "retention_days": 1,
+   "reason": "Changed-file list dir of one tip-verify probe; kept for reading after the probe and age-reaped."
+  },
+  {
    "pattern": "verify-tasks-*",
    "kind": "scratch",
    "owner": "scripts/verify-tasks.js",

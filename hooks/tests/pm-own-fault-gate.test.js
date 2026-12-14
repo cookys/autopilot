@@ -34,9 +34,11 @@ function setup(rows) {
   const file = path.join(dir, 'fixture.jsonl'); fs.writeFileSync(file, rows.map(JSON.stringify).join('\n') + '\n');
   return { dir, file, raw: JSON.stringify({ transcript_path: file }), env: { HOME: dir, AUTOPILOT_STATE_DIR: dir, AUTOPILOT_FLEET_ADDRESS: 'team/pm--claude@host' } };
 }
-test('default log and block for admission without mechanism', () => {
+test('default blocks and explicit log records admission without mechanism', () => {
   const f = setup([user(), assistant(text('我漏了這一步'))]);
-  assert.equal(gate.main(f.raw, f.env), null);
+  assert.equal(gate.main(f.raw, f.env).decision, 'block');
+  assert.equal(gate.main(f.raw, { ...f.env, AUTOPILOT_PM_OWN_FAULT_GATE: 'off' }), null);
+  assert.equal(gate.main(f.raw, { ...f.env, AUTOPILOT_PM_OWN_FAULT_GATE: 'log' }), null);
   const rows = fs.readFileSync(path.join(f.dir, 'state/pm-own-fault-gate.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
   assert.equal(rows.length, 1); assert.equal(rows[0].phrase, '我漏了'); assert.equal(rows[0].has_mechanism, false);
   const blocked = gate.main(f.raw, { ...f.env, AUTOPILOT_PM_OWN_FAULT_GATE: 'block' });

@@ -133,7 +133,11 @@ case "$MODE" in
     # commit the branch change the fake "implementer" would make, then emit the rail JSON
     cd "$TICKET_RUN_REPO" || exit 1
     git checkout -q "$TICKET_RUN_BRANCH" 2>/dev/null
-    if [ "$MODE" = changing ]; then echo impl >> impl.txt; else echo impl > impl.txt; fi
+    # Round 2 must ADD content, never rewrite identical content: an overwrite makes
+    # "nothing to commit", so round 2 records no new commit and the round-2 delta (Gap 4)
+    # is empty. Count this fake's own dispatches; from the second on, append.
+    _het_n="$(grep -c -- '--prompt-file' "$TICKET_RUN_FAKE_ARGS_FILE" 2>/dev/null || echo 0)"
+    if [ "$MODE" = changing ] || [ "$_het_n" -ge 2 ]; then echo impl >> impl.txt; else echo impl > impl.txt; fi
     git add impl.txt
     git commit -qm "impl: $TICKET_RUN_FLEET"
     SHA="$(git rev-parse HEAD)"
@@ -319,6 +323,12 @@ case "$MODE" in
   no_verdict)
     printf '{"runner":"agy","status":"no_verdict","verdict":null}\n'
     exit 1 ;;
+  precondition_rc2)
+    # dispatch-review precondition failure (rc=2): the rail refuses BEFORE any reviewer
+    # runs — status precondition_failed, no verdict, no findings. The ticket must still
+    # carry one [intake] step=review line with review_rc=2 (never a silent needs_fix).
+    printf '{"runner":"agy","model":"gemini-4-neon-high","status":"precondition_failed","verdict":null,"findings":""}\n'
+    exit 2 ;;
   no_verdict_then_ship)
     # depth0-E (2): the FIRST call answers no_verdict, the re-send ships. Keyed on the call
     # counter, not on ROUND: the resend override above has already replaced ROUND.
@@ -956,6 +966,29 @@ REVIEW_CALLS_NV2="$(cat "$MODE_DIR/review-calls" 2>/dev/null || echo 0)"
 assert_eq "2" "$REVIEW_CALLS_NV2" "the re-send cap is one: the review ran exactly twice"
 IMPL_CALLS_NV2="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
 assert_eq "1" "${IMPL_CALLS_NV2:-0}" "a no_verdict never reaches the implementer ladder"
+
+# ---- 4i2. review rc=2 (precondition_failed): the failure exit leaves ONE step=review line
+#      on the ticket carrying review_rc=2 — never a silent terminal with no [intake] line ----
+# dispatch-review exits 2 when a precondition refuses before any reviewer runs. The task
+# must still carry the review line (step=review, next=ticket, review_rc=2), or the ticket
+# shows nothing about a run that ended needs_fix on the review itself.
+make_repo review_rc2
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'precondition_rc2\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+: > "$FAKE_FLEET_LOG"
+rm -f "$MODE_DIR/review-calls"
+run_ticket "$WORK" "$TEST_TMP/state-review-rc2.json"
+assert_eq "1" "$TICKET_RC" "review rc=2 exits 1"
+assert_eq "needs_fix" "$(jfield "$TICKET_OUT" terminal)" "review rc=2 stays terminal needs_fix"
+REVIEW_LINES_R2="$(fleet_log | grep -c -- 'step=review ' || true)"
+assert_eq "1" "${REVIEW_LINES_R2:-0}" "review rc=2 leaves exactly one step=review line on the ticket"
+REVIEW_R2_LINE="$(fleet_log | grep -- 'step=review ' || true)"
+assert_contains "$REVIEW_R2_LINE" "next=ticket" "the review-failure line routes next=ticket"
+assert_contains "$REVIEW_R2_LINE" "review_rc=2" "the review-failure line carries review_rc=2"
+IMPL_CALLS_R2="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_eq "1" "${IMPL_CALLS_R2:-0}" "review rc=2 never reaches the implementer ladder"
 
 # ---- 4j. timeout re-dispatch: a watchdog-killed attempt re-dispatches ONCE on the SAME branch ----
 # 逾時前保留候選提交並自動續派同分支 (Fleet-Task 01M9SR04N8KPJG6QNF0NPXWRNR): the rail

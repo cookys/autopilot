@@ -86,15 +86,16 @@ _hce_send() {
 }
 
 # rc -> the courier's status enum. A signal death is `killed`; a GNU `timeout` death is `timeout`;
-# any other non-zero is `error`. The 128+n shape is how bash reports a killed process (143 = the
-# watcher's own no-trap fallback), and 124 is what `timeout` exits with when it kills the runner.
+# any other non-zero is `error`. Bash reports a process killed by signal N as 128+N, and N never
+# exceeds 64 on Linux, so only 129..192 are `killed`; an ordinary exit such as 128 or 255 is
+# `error`. 124 is what `timeout` exits with when it kills the runner.
 _hce_status_of() {
   local rc="${1:-1}"
   case "$rc" in
     0) printf 'ok' ;;
     124) printf 'timeout' ;;
     *[!0-9]*) printf 'error' ;;
-    *) [ "$rc" -ge 128 ] && printf 'killed' || printf 'error' ;;
+    *) [ "$rc" -ge 129 ] && [ "$rc" -le 192 ] && printf 'killed' || printf 'error' ;;
   esac
 }
 

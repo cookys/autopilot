@@ -13,8 +13,11 @@ STUB="$TEST_TMP/stub-fleet"
 cat > "$STUB" <<'EOF'
 #!/usr/bin/env bash
 [ "${STUB_FLEET_SLEEP:-0}" -gt 0 ] && sleep "$STUB_FLEET_SLEEP"
-# The courier's own verdict on the retired verb (fleet task 01M9QYP4YX1N9TV05QVC7MJ7E2).
+# The courier's own verdict on the retired verb (fleet task 01M9QYP4YX1N9TV05QVC7MJ7E2). The refusal
+# is logged to its own file: case 0 asserts that rejection happened, so the zero-events assertion
+# cannot pass merely because the courier was never invoked.
 if [ "${1:-}" = "event" ] && [ "${2:-}" = "child" ]; then
+  printf '%s\n' "$*" >> "${STUB_REJECT_LOG:-/dev/null}"
   printf '{"error":"upgrade_required","detail":"fleet event child: retired"}\n' >&2
   exit 64
 fi
@@ -54,13 +57,30 @@ id_of() { sed -n "${2}p" "$1" | sed -n 's/.*--child \([^ ]*\).*/\1/p'; }
 # drives a deliberately-retired copy of the lib through the same enforcing stub and asserts the
 # courier accepts zero events. If case 0 stops failing, the stub stopped enforcing and every case
 # below is vacuous.
-RETIRED_LIB="$TEST_TMP/hetero-child-event-retired.sh"
-sed -e 's|timeout 5 "$fleet_bin" child "$@"|timeout 5 "$fleet_bin" event child "$@"|' "$LIB" > "$RETIRED_LIB"
-assert_contains "$(<"$RETIRED_LIB")" 'event child' "negative control: the retired copy really uses the retired verb"
+# The retired copy must live in a lib dir that also holds its sibling resolver: the watcher sources
+# "$_HCE_LIB_DIR/agent-event-emit.sh" for seat resolution, and a lone TEST_TMP copy fails that step
+# and exits before invoking the courier — the zero-events assertion then passes for the wrong
+# reason (astra review, fleet task 01M9QYP4YX1N9TV05QVC7MJ7E2). sed_mutant refuses an anchor that
+# drifted, so the mutation is proven against the real send line, not a comment.
+RETIRED_DIR="$TEST_TMP/retired-lib"
+mkdir -p "$RETIRED_DIR"
+cp "$REPO_ROOT/scripts/lib/agent-event-emit.sh" "$RETIRED_DIR/"
+sed_mutant "$LIB" "$RETIRED_DIR/hetero-child-event.sh" \
+  's|timeout 5 "$fleet_bin" child "$@"|timeout 5 "$fleet_bin" event child "$@"|'
+RETIRED_LIB="$RETIRED_DIR/hetero-child-event.sh"
+# The mutation hit the executable send line, not a comment or a string elsewhere in the file.
+assert_contains "$(grep 'timeout 5 "$fleet_bin"' "$RETIRED_LIB")" 'event child' \
+  "negative control: the retired copy's send line really uses the retired verb"
 export STUB_FLEET_LOG="$TEST_TMP/c0.log"
+export STUB_REJECT_LOG="$TEST_TMP/c0-reject.log"
 bash -c '. "$1"; hce_register_exit_trap; hce_start grok "feat/x"; sleep 0.5; exit 0' _ "$RETIRED_LIB"
 sleep 1
+# The courier refused the retired verb: the rejection is logged separately, so the zero-events
+# assertion below cannot pass just because the stub was never invoked.
+assert_contains "$(<"$STUB_REJECT_LOG")" 'event child' \
+  "negative control: the courier logged a retired-verb rejection"
 assert_eq "0" "$(count "$STUB_FLEET_LOG" '^')" "negative control: retired verb reaches no event (patrol sees 0)"
+unset STUB_REJECT_LOG
 
 
 # Case 1: success (rc 0): start once, end once, same id, correct fields
@@ -160,8 +180,10 @@ for why in unreachable refused missing_bin; do
 done
 
 # Case 10: the rc -> status enum the courier expects. 124 is what GNU `timeout` exits with, 128+n a
-# signal death; both have their own status, so a timeout is never reported as a plain error.
-for pair in "0:ok" "3:error" "7:error" "124:timeout" "137:killed" "143:killed"; do
+# signal death; both have their own status, so a timeout is never reported as a plain error. 128 and
+# 255 are ordinary failures (astra review, fleet task 01M9QYP4YX1N9TV05QVC7MJ7E2): the 128+n shape
+# starts at 129, so they are `error`, never `killed`.
+for pair in "0:ok" "3:error" "7:error" "124:timeout" "128:error" "137:killed" "143:killed" "255:error"; do
   rc="${pair%%:*}"; want="${pair##*:}"
   got="$(bash -c '. "$1"; _hce_status_of "$2"' _ "$LIB" "$rc")"
   assert_eq "$want" "$got" "status enum: rc $rc maps to $want"

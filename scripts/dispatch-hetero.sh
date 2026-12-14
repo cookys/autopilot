@@ -104,7 +104,9 @@
 #                                              #   (duplex supervisor scripts/lib/pi-rpc-run.js;
 #                                              #   provider default minimax via PI_RPC_PROVIDER).
 #                                              #   cursor: broker when present, otherwise local cursor-agent.
-#                                              #   Default composer-2.5; composer models only.
+#                                              #   Default composer-2.5. The broker arm takes composer
+#                                              #   models only; the local cursor-agent arm also accepts
+#                                              #   the full ids from scripts/lib/cursor-model.sh.
 #                                              #   Pace may select it; the model-name guard remains.
 #       [--pace-role <role>]                   # override the default implementer quota-selection role.
 #                                              #   No named runner/model: pace-select chooses by quota
@@ -5832,6 +5834,23 @@ if [ "$IS_CURSOR" -eq 1 ] && [ ! -e "${AUTOPILOT_CURSOR_BROKER_SOCK:-/srv/cursor
    command -v "${CURSOR_AGENT_BIN:-$CURSOR_BIN}" >/dev/null 2>&1; then
   CURSOR_LOCAL=1
   CURSOR_BIN="${CURSOR_AGENT_BIN:-$CURSOR_BIN}"
+  # The `command -v` above resolves in the CALLER cwd; the local arm below execs "$CURSOR_BIN"
+  # AFTER `cd "$WT"`. A path-form value containing "/" that is RELATIVE would therefore resolve
+  # to a different executable (or fail) inside the worktree. Absolutize it here — the SAME
+  # cd/pwd shape as --codex-bin below (POSIX cd/pwd, not realpath) — so detection and exec see
+  # one binary. A bare command name (no /) PATH-resolves identically in both cwds, so it is
+  # left alone (the worker inherits the same PATH).
+  case "$CURSOR_BIN" in
+    */*)
+      # Resolve the dir into a var and validate it: inlining `$(cd .. && pwd)/$(basename)` would
+      # let a FAILED cd (empty pwd) silently yield `/<basename>`, because the `||` sees
+      # basename's successful exit rather than cd's, and could then exec an unintended /cursor-agent.
+      _cl_dir="$(cd "$(dirname "$CURSOR_BIN")" 2>/dev/null && pwd)" || true
+      [ -n "$_cl_dir" ] || die_precondition "cursor binary path not resolvable: $CURSOR_BIN"
+      CURSOR_BIN="$_cl_dir/$(basename "$CURSOR_BIN")"
+      ;;
+  esac
+  command -v "$CURSOR_BIN" >/dev/null 2>&1 || die_precondition "cursor binary not found: $CURSOR_BIN (install Cursor CLI, ensure it is in PATH, or pass --cursor-bin)"
   [ "$MODEL_IS_DEFAULT" -eq 0 ] || MODEL="$(cursor_broker_default_model)"
   MODEL_IS_DEFAULT=0
   cursor_is_enabled_id "$MODEL" || cursor_is_broker_model "$MODEL" || die_precondition "unsupported local cursor model '$MODEL'"
@@ -7904,7 +7923,15 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
 fi
 
 # Count the final packed prompt plus the exact directive before creating a worktree.
-if { [ "$IS_CURSOR" -eq 1 ] && [ "$CURSOR_LOCAL" -eq 0 ]; } || { [ "$IS_KIMI" -eq 1 ] && [ "$BIN_FLAG_KIMI" -eq 0 ]; }; then
+#
+# The bound is the SAME 64 KiB the broker enforces (lib/cursor-broker-client.js
+# MAX_PROMPT_BYTES), measured on the SAME bytes: EDIT_ONLY + the packed prompt file.
+# It applies to EVERY cursor dispatch, broker or local — the local arm carries the
+# prompt on STDIN (`< "$4"`), not argv, so Linux MAX_ARG_STRLEN does not bind there
+# and the earlier `CURSOR_LOCAL -eq 0` condition let an oversized local prompt past
+# this pre-worktree gate entirely. A refuse-before-spawn bound is about the payload
+# the seat will actually have to read and bill for, not about one transport's limit.
+if [ "$IS_CURSOR" -eq 1 ] || { [ "$IS_KIMI" -eq 1 ] && [ "$BIN_FLAG_KIMI" -eq 0 ]; }; then
   _broker_runner=cursor; [ "$IS_KIMI" -eq 0 ] || _broker_runner=kimi
   _cursor_prompt_check="$(node -e 'require(process.argv[1]).readPrompt(process.argv[2], process.argv[3])' "$SELF_DIR/lib/cursor-broker-client.js" "$PROMPT_FILE" "$_broker_runner" 2>&1)" \
     || die_precondition "$_cursor_prompt_check"

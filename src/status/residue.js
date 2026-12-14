@@ -19,7 +19,9 @@
 // ASYNCHRONOUSLY, never on the tick's critical path, at most once per THROTTLE_S per publisher (= per project), and never
 // two at once. Every spawn also carries `--deadline-ms SCAN_DEADLINE_MS`: the sweep classifies rows under a soft deadline
 // and prints a partial report (`partial: true`, one stderr line) when the repo's git blocks, so a wedged repo bounds the
-// run instead of burning a core for ever (Fleet-Task 01M9SEWDGX2VX7PZHN0W8Q1HAW). On any failure (spawn error, non-zero
+// run instead of burning a core for ever (Fleet-Task 01M9SEWDGX2VX7PZHN0W8Q1HAW). A partial report is still published
+// (fresher than the stale file) but never counts as a successful scan for the fingerprint/max-age gate below: the next
+// publish scans again instead of being suppressed by MAX_AGE_S. On any failure (spawn error, non-zero
 // exit, unparseable output, timeout) the previous file is left in place
 // and one line is logged; the next attempt waits the throttle again. If the main worktree cannot be resolved the publish is skipped the same way
 // (scanning the supplied checkout instead would silently change what is counted).
@@ -216,6 +218,17 @@ function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {
     try { writeAtomic(file, `${JSON.stringify(buildResidueFact({ key, report, atMs: now(), auto }), null, 2)}\n`); lastScanWhy = null; return true; } catch (e) { return scanFailed(`residue write failed: ${e.message}`); }
   }
 
+  // A partial report (the sweep's soft deadline passed mid-scan: `partial: true`) is publishable — the
+  // file it writes is better than the stale one — but it is NOT a complete scan: the caller must not
+  // record it as a success, or the fingerprint+max-age gate below would suppress the retry that is
+  // supposed to produce the full report. Returns { published, complete }.
+  function finishPartial(r, auto) {
+    const ok = finish(r, auto);
+    let partial = false;
+    if (ok) { try { partial = JSON.parse(r.out).partial === true; } catch (_e) { partial = false; } }
+    return { published: ok, complete: ok && !partial };
+  }
+
   // Returns the in-flight Promise when a scan was started (tests await it), else null. Never throws, never blocks.
   function publish({ nowMs }) {
     if (inflight) return null; // never two at once
@@ -236,9 +249,9 @@ function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {
         const common = await commonDirOf(main);
         const printBefore = common ? repoFingerprint(common) : null;
         const scanned = await capture(nodeBin, [sweep, 'scan', '--repo', main, '--json', '--deadline-ms', String(scanDeadlineMs)], SCAN_TIMEOUT_MS);
-        const ok = finish(scanned, readAutoRecord(common));
-        if (ok) { lastScanOkMs = nowMs; lastMain = main; lastCommon = common; lastPrint = printBefore; }
-        return ok;
+        const res = finishPartial(scanned, readAutoRecord(common));
+        if (res.complete) { lastScanOkMs = nowMs; lastMain = main; lastCommon = common; lastPrint = printBefore; } // a partial report published but does not arm the max-age/fingerprint gate: the retry still scans
+        return res.published;
       } catch (e) { log(`residue publish failed: ${e.message}`); return false; } finally { inflight = null; }
     })();
     return inflight;

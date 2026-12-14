@@ -1738,7 +1738,16 @@ function main() {
   // by the classification and annotation loops, by measureSizes and by attachNeedsHuman.
   const deadline = o.cmd === 'scan' ? processDeadline(o.deadlineMs) : null;
   const worktrees = classifyWorktrees(mainPath, mainPath, integrationSha.out, deadline);
-  const branches = classifyBranches(mainPath, listWorktrees(mainPath).map((w) => ({ branch: w.branch, path: path.resolve(w.path) })), integrationSha.out, integrationBranch, deadline);
+  // Once the deadline has passed during classification, do not start the branch phase at all: the
+  // listWorktrees call and classifyBranches' opening for-each-ref are whole git calls that would
+  // run past the deadline before their per-row check ever gets a turn. The row loop's own check
+  // covers the deadline crossing mid-classification; this covers the crossing on the last row.
+  let branches = [];
+  if (!(deadline && deadline.over())) {
+    branches = classifyBranches(mainPath, listWorktrees(mainPath).map((w) => ({ branch: w.branch, path: path.resolve(w.path) })), integrationSha.out, integrationBranch, deadline);
+  } else {
+    deadline.hit('classifyWorktrees');
+  }
   const count = (rows, key) => rows.reduce((acc, r) => { acc[r[key]] = (acc[r[key]] || 0) + 1; return acc; }, {});
   const seats = classifyFinalPanelSeats(mainPath, worktrees, o.olderThanDays);
   const partial = Boolean(deadline && deadline.over());
@@ -1751,7 +1760,7 @@ function main() {
     annotateWorktrees(worktrees, cfg, nowMs, readProcUse(), mainPath, deadline);
     const ctx = { mainPath, cfg, nowMs, sig: loadCampaignSignal(common), failedWorktrees: new Set(), failedBranches: new Set(), deleteBranches: cfg.delete_branches, deadline };
     attachNeedsHuman(report, worktrees, branches, ctx, o.sizes ? 'measure' : 'cached', readCachedSizes(common), deadline);
-    if (deadline && deadline.over()) report.partial = true; // a deadline crossed in annotate/needs_human also marks the report
+    if (deadline && deadline.over()) { deadline.hit('annotateWorktrees'); report.partial = true; } // a deadline crossed in annotate/needs_human also marks the report; hit() prints the one line even when the crossing landed after the last row check
     writeStdout(`${JSON.stringify(report)}\n`);
     return 0;
   }

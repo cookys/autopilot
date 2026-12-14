@@ -38,11 +38,18 @@
  *      --tasks-json. The file may be a JSON array of task rows or an object with a `tasks`
  *      array; a row's reopen count is the MAX-evidence pick: `reopen_count` when a positive
  *      integer, else `reopen_events` length when non-empty, else `reopened === true` as 1
- *      (a row carrying both reopened=true and reopen_count=3 counts 3, not 1). Without
- *      --tasks-json only the git leg is counted (reopen: undefined, not 0); when --tasks-json
- *      IS supplied but unreadable/malformed — or a nonempty rows array containing no valid
- *      task object at all — the combined metric is null (unknown, not 0) and
- *      skipped.tasks_json is set. A genuinely empty rows array keeps counting 0.
+ *      (a row carrying both reopened=true and reopen_count=3 counts 3, not 1). The reopen leg
+ *      obeys --since/--until like every other leg: a `reopen_events` entry whose timestamp
+ *      (at / at_epoch / opened_at / created_at / timestamp, ms or ISO) falls OUTSIDE the
+ *      window is excluded from the length; an entry with no usable timestamp counts
+ *      (untimed evidence is still evidence). Without --tasks-json only the git leg is
+ *      counted (reopen: undefined, not 0); when --tasks-json IS supplied but unreadable/malformed
+ *      — or a nonempty rows array containing no valid task object at all — the combined metric
+ *      is null (unknown, not 0) and skipped.tasks_json is set. A genuinely empty rows array
+ *      keeps counting 0. Git date bounds round to whole seconds (git resolves dates to the
+ *      second): --since up (a commit at 00:00:00Z never counts for a window beginning
+ *      00:00:00.500Z), --until down (a commit at 00:00:01Z never counts for a window ending
+ *      00:00:01.500Z; a commit inside the truncated second is still in-window either way).
  *   4. handin_ready — `node scripts/ticket-reconcile.js --seat <seat> --json [--repo <repo>]
  *      [--live-ref <ref>]`: rows whose rule is not R5 and whose state is `result_reported`
  *      (merged and handed in = ready to hand in). The reconcile script has no explicit
@@ -80,7 +87,7 @@ const DEFAULT_RUNS_DIR_FALLBACK = '/fast/seats-twgame/tmp/autopilot-dispatch-run
 const DEFINITIONS = {
   review_rounds_p90: 'per-ticket review rounds = max(distinct review-manifest head shas with a parsed verdict (SHIP-AS-IS / FIX-THEN-SHIP; no_verdict runs did not reach a verdict and never consumed a round), in-window review-family steps (step started_at within the window; step without started_at falls back to its own file mtime) in the dispatch-ticket-<id>.json job file, git merge commits carrying Fleet-Task: <id>); p90 = nearest-rank ceil(0.9*n)',
   no_output_rate: 'share of non-fleet_readonly hetero run manifests in the window with a usable status (first nonempty string among status / final_status) whose status is no_op or (status != committed AND commit is null); statusless manifests are skipped, not counted',
-  revert_reopen: 'commits in --repo whose subject starts with Revert (git revert writes single-parent commits, including Revert "Merge ..."), plus reopen records in --tasks-json (reopen_count>0, else non-empty reopen_events length, else reopened===true as 1; without --tasks-json only the git leg counts; unreadable --tasks-json or a nonempty rows array with no valid task object makes the combined metric null; a genuinely empty rows array counts 0)',
+  revert_reopen: 'commits in --repo whose subject starts with Revert (git revert writes single-parent commits, including Revert "Merge ..."), plus reopen records in --tasks-json (reopen_count>0, else non-empty reopen_events length, else reopened===true as 1; reopen_events entries with a timestamp outside the --since/--until window are excluded, untimed entries count; git date bounds round to whole seconds, --since up / --until down; without --tasks-json only the git leg counts; unreadable --tasks-json or a nonempty rows array with no valid task object makes the combined metric null; a genuinely empty rows array counts 0)',
   handin_ready: 'ticket-reconcile rows with rule != R5 and state == result_reported (merged and handed in = ready to hand in; reconcile has no explicit ready field, so merged-and-live-class rows are counted and the definition is printed)',
 };
 
@@ -317,7 +324,7 @@ function gitCommitsForTickets(repo, cutoffMs, skipped, untilMs = Infinity) {
     // (a --grep hit alone is not evidence, same rule as ticket-reconcile.js findMerge).
     result = spawnSync('git', [
       '-C', repo, 'log', '--all', '--format=%H%x00%P%x00%ct%x00%B%x1e',
-      `--since=${new Date(cutoffMs).toISOString()}`,
+      gitSinceArg(cutoffMs),
     ], {
       encoding: 'utf8', timeout: GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'],
       // A week of full commit bodies exceeds spawnSync's 1 MiB default (ENOBUFS on a busy repo).
@@ -422,6 +429,20 @@ function noOutputRate(runsDir, cutoffMs, skipped, untilMs = Infinity) {
 
 // ---- metric 3: revert + reopen --------------------------------------------------------------
 
+// Git resolves --since/--until dates to whole seconds: a fractional --since (00:00:00.500Z)
+// is truncated DOWN by git and would still match a commit at 00:00:00Z the window excludes;
+// a fractional --until (00:00:01.500Z) is truncated and would match a commit at 00:00:01Z
+// just outside it. Round the lower bound UP and the upper bound DOWN to whole seconds so the
+// git filter can never admit a commit the window excludes (a commit inside the truncated
+// second stays in-window either way).
+function gitSinceArg(ms) {
+  return `--since=${new Date(Math.ceil(ms / 1000) * 1000).toISOString()}`;
+}
+
+function gitUntilArg(ms) {
+  return `--until=${new Date(Math.floor(ms / 1000) * 1000).toISOString()}`;
+}
+
 function revertCount(repo, cutoffMs, skipped, untilMs = Infinity) {
   if (!repo) return null;
   let result;
@@ -430,8 +451,8 @@ function revertCount(repo, cutoffMs, skipped, untilMs = Infinity) {
     // merge is itself one commit), so --merges would find zero. Subject-prefix match on all
     // commits in the window.
     result = spawnSync('git', [
-      '-C', repo, 'log', '--all', '--format=%s', `--since=${new Date(cutoffMs).toISOString()}`,
-      ...(Number.isFinite(untilMs) ? [`--until=${new Date(untilMs).toISOString()}`] : []),
+      '-C', repo, 'log', '--all', '--format=%s', gitSinceArg(cutoffMs),
+      ...(Number.isFinite(untilMs) ? [gitUntilArg(untilMs)] : []),
     ], { encoding: 'utf8', timeout: GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
   } catch {
     skipped.git_log += 1;
@@ -450,9 +471,42 @@ function revertCount(repo, cutoffMs, skipped, untilMs = Infinity) {
 
 // Reopen legs per row: the explicit numeric/event evidence wins — a row carrying BOTH
 // reopened=true and reopen_count=3 was reopened three times, and the boolean must not cap it.
-function rowReopenCount(t) {
+// The reopen leg obeys --since/--until like every other leg: reopen_events entries carrying a
+// timestamp OUTSIDE the window do not count (an out-of-window reopen must not inflate
+// revert_reopen); an entry with no usable timestamp still counts (untimed evidence is evidence).
+const REOPEN_EVENT_TIME_KEYS = ['at', 'at_epoch', 'opened_at', 'created_at', 'timestamp'];
+
+function reopenEventTimeMs(ev) {
+  if (!ev || typeof ev !== 'object' || Array.isArray(ev)) return null;
+  for (const k of REOPEN_EVENT_TIME_KEYS) {
+    const v = ev[k];
+    if (v === undefined || v === null) continue;
+    let ms = null;
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      // >= 1e11 reads as epoch ms; smaller values read as epoch seconds (the fleet convention
+      // everywhere else in this script, e.g. started_epoch).
+      ms = v >= 1e11 ? v : v * 1000;
+    } else if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(v)) {
+      const parsed = Date.parse(v);
+      if (Number.isFinite(parsed)) ms = parsed;
+    }
+    if (ms !== null) return ms;
+  }
+  return null;
+}
+
+function inWindow(ms, cutoffMs, untilMs) {
+  return ms >= cutoffMs && ms <= untilMs;
+}
+
+function rowReopenCount(t, cutoffMs = -Infinity, untilMs = Infinity) {
   if (Number.isInteger(t.reopen_count) && t.reopen_count > 0) return t.reopen_count;
-  if (Array.isArray(t.reopen_events) && t.reopen_events.length > 0) return t.reopen_events.length;
+  if (Array.isArray(t.reopen_events) && t.reopen_events.length > 0) {
+    return t.reopen_events.filter((ev) => {
+      const ms = reopenEventTimeMs(ev);
+      return ms === null || inWindow(ms, cutoffMs, untilMs);
+    }).length;
+  }
   if (t.reopened === true) return 1;
   return 0;
 }
@@ -463,7 +517,7 @@ function rowReopenCount(t) {
 // metric must be null, never a numeric 0 that reads as "no reopens"): the combined metric must
 // be null in that case. An EMPTY rows array keeps returning 0: it is complete evidence of no
 // reopens.
-function reopenCount(tasksJsonPath, skipped) {
+function reopenCount(tasksJsonPath, skipped, cutoffMs = -Infinity, untilMs = Infinity) {
   if (!tasksJsonPath) return undefined;
   const r = readJsonFile(tasksJsonPath);
   if (!r.ok) {
@@ -481,7 +535,7 @@ function reopenCount(tasksJsonPath, skipped) {
   for (const t of rows) {
     if (!t || typeof t !== 'object' || Array.isArray(t)) { skipped.tasks_json += 1; continue; }
     validRows += 1;
-    count += rowReopenCount(t);
+    count += rowReopenCount(t, cutoffMs, untilMs);
   }
   if (rows.length > 0 && validRows === 0) {
     // Nonempty rows array, zero usable task objects: unknown, not 0.
@@ -562,7 +616,7 @@ function compute(opts, env) {
   if (!runsDir) skipped.hetero_manifests += 1;
 
   const rev = revertCount(repo, cutoffMs, skipped, untilMs);
-  const reopen = reopenCount(opts.tasksJson, skipped);
+  const reopen = reopenCount(opts.tasksJson, skipped, cutoffMs, untilMs);
   // An unreadable --tasks-json file makes the reopen leg unknown: the combined metric is null
   // (never a silent 0). Omitted input still counts the git leg alone.
   let revertReopen = null;
@@ -612,4 +666,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { compute, parseArgs, p90NearestRank, noOutputRate, revertCount, reopenCount, handinReady, collectReviewRounds, resolveRunsDir };
+module.exports = { compute, parseArgs, p90NearestRank, noOutputRate, revertCount, reopenCount, handinReady, collectReviewRounds, resolveRunsDir, gitSinceArg, gitUntilArg };

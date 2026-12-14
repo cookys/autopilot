@@ -19,6 +19,11 @@ const { spawnSync } = require('node:child_process');
 const SCRIPT = path.join(__dirname, '..', 'attach-receipt.js');
 const RECEIPT_LIB = path.join(__dirname, '..', 'lib', 'delivery-receipt.js');
 const MUTANT = process.env.ATTACH_MUTANT || '';
+// Second seam: a MUTANT_SKIP_EARLY=<mutation> run adds an early-skip emission to that
+// mutation's injection (before the attach loop, after task show). It exists to prove the
+// no-attach control cannot go green on an early-skip run — that is the shape this control
+// must never accept, so the case is only ever run manually, never as a positive control.
+const MUTANT_SKIP_EARLY = process.env.ATTACH_MUTANT_SKIP_EARLY || '';
 
 const TASK = '01M9SR02W3XQEVVMX4FYV5PS7E';
 const COMMIT = 'a'.repeat(40);
@@ -86,6 +91,17 @@ function mutantRun(dir, manifest, mutation, extraArgs = [], showFixture = null) 
       'const r = run([\'task\', \'done-when\', task, \'attach\', String(n), commit]);',
       'const r = { ok: true, status: 0 }; // MUTANT: no attach call'
     );
+    if (MUTANT_SKIP_EARLY === 'no-attach') {
+      // The astra finding's false-positive shape: the mutant ALSO skips early — an
+      // ok:true, empty attached/skipped success line with no attach call. The control must
+      // stay RED: that run never exercised the intended fake-success mutation (the
+      // acceptance's JSON assertions and the task-show call both fail on it), so it
+      // cannot be accepted as evidence the guard was removed.
+      mutated = mutated.replace(
+        '  const attached = [];\n  const skipped = [];',
+        '  emit({ ok: true, task, commit, attached: [], skipped: [], error: null }, 0); // MUTANT: early skip\n  const attached = [];\n  const skipped = [];'
+      );
+    }
   } else if (mutation === 'no-unsuccessful-skip') {
     // The unsuccessful-delivery skip is removed: a boundary_rejected manifest with a commit
     // attaches its refs like any successful delivery.
@@ -408,6 +424,46 @@ function assertMutantRanCleanly(res, mutation) {
     `mutant ${mutation} must emit its JSON line (got ${JSON.stringify(res.stdout)})`);
 }
 
+// The astra finding's reach: the no-attach control may only accept a run that exercised the
+// INTENDED fake-success mutation. An early-skip mutant (exit 0, valid JSON with empty
+// attached and skipped arrays, no Fleet writes) satisfies both the failed positive
+// acceptance and the absent-done-when check without ever running the attach call the
+// control exists to detect — the guard would be green while the mutation never fired. The
+// run must therefore show BOTH halves of the unchanged positive acceptance's JSON shape
+// before the absent-done-when assertion is allowed to pass:
+//   - ok:true and the task-show call present (the delivery resolved and the items were
+//     read: the early-skip emission never fired);
+//   - attached === [{n:1, text:'bare item'}] and skipped === [{n:2, text:'has ref',
+//     reason:'already_has_ref'}] (the has-ref item was recognized and skipped, the bare
+//     item was SEEN — only the attach call is missing).
+// Both halves come from assertPositiveAttach, the same unchanged acceptance the positive
+// cases run: an early skip fails the attached/skipped deepEqualStrict, so the control
+// cannot go green on it.
+function assertMutantExercisedAttachPoint(res, mutation) {
+  assert.strictEqual(res.rc, 0,
+    `mutant ${mutation} must run to a successful completion (rc=${res.rc}, stderr=${res.stderr})`);
+  assert.ok(res.json && typeof res.json === 'object',
+    `mutant ${mutation} must emit its JSON line (got ${JSON.stringify(res.stdout)})`);
+  // The task-show call IS present: the run resolved the task and read the items before the
+  // attach point — an early skip that exits before the loop cannot pass this.
+  assert.ok(res.fleetLog.includes(`task show ${TASK}`),
+    `mutant ${mutation} never ran the task-show call (fleet log: ${res.fleetLog.trim()}); `
+    + 'an early skip cannot satisfy a control');
+  // The unchanged positive JSON assertions: the has-ref item is recognized and skipped,
+  // the bare item is SEEN. assertPositiveAttach's attach-line check still fails on the
+  // mutant (no attach call) — that failure is the control's expected red, asserted below.
+  const jsonBroke = mutantBreaksAcceptance((r) => {
+    assert.strictEqual(r.json && r.json.ok, true);
+    assert.deepStrictEqual(r.json.attached, [{ n: 1, text: 'bare item' }]);
+    assert.deepStrictEqual(r.json.skipped, [{ n: 2, text: 'has ref', reason: 'already_has_ref' }]);
+  }, res);
+  assert.strictEqual(jsonBroke, null,
+    `mutant ${mutation} did not exercise the intended fake-success mutation: `
+    + `the unchanged positive JSON assertions failed (${jsonBroke}). `
+    + 'An early skip (empty attached/skipped) or any run that does not reach the attach '
+    + 'point cannot satisfy this control.');
+}
+
 if (MUTANT === 'no-skip') {
   test('NEGATIVE no-skip: without the has-ref guard the positive attach acceptance goes RED', () => {
     const dir = sandbox();
@@ -433,7 +489,7 @@ if (MUTANT === 'no-skip') {
     const m = path.join(dir, 'm.json');
     fs.writeFileSync(m, JSON.stringify({ fleet_task: TASK, commit: COMMIT }));
     const res = mutantRun(dir, m, 'no-attach');
-    assertMutantRanCleanly(res, 'no-attach');
+    assertMutantExercisedAttachPoint(res, 'no-attach');
     // The mutation fired only if the unchanged acceptance FAILS. The mutant's fake success
     // keeps every JSON assertion green (the old control's blind spot): what must break is
     // the fleet log — the attach call the acceptance requires is absent.

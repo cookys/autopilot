@@ -43,6 +43,28 @@ run_dispatch() {
   local branch="$1"; shift
   (cd "$TEST_TMP/repo" && AUTOPILOT_FLEET_TASK="$TASK" timeout 45 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch "$branch" --prompt-file "$TEST_TMP/prompt" --timeout 40s "$@")
 }
+# A detached end sweep must not retain the completed dispatch's ticket lock.
+sweep_tmp="$(mktemp -d "$T_ROOT/sweep-XXXXXX")"
+real_node="$(command -v node)"
+mkdir "$sweep_tmp/bin"
+cat > "$sweep_tmp/bin/node" <<EOF
+#!/usr/bin/env bash
+if [[ "\$1" == */repo-residue-sweep.js && "\$2" == reap ]]; then
+  echo \$\$ > "$sweep_tmp/pid"
+  exec sleep 30
+fi
+exec "$real_node" "\$@"
+EOF
+chmod +x "$sweep_tmp/bin/node"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$sweep_tmp/runner"
+chmod +x "$sweep_tmp/runner"
+(cd "$TEST_TMP/repo" && PATH="$sweep_tmp/bin:$PATH" AUTOPILOT_DISPATCH_END_SWEEP=1 AUTOPILOT_FLEET_TASK="$TASK" timeout 45 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$sweep_tmp/runner" --branch feat/sweep --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$sweep_tmp/out" 2> "$sweep_tmp/err" || true
+for i in {1..100}; do [ -s "$sweep_tmp/pid" ] && break; sleep .1; done
+[ -s "$sweep_tmp/pid" ] || { echo 'FAIL fake reap did not start' >&2; cat "$sweep_tmp/err" >&2; exit 1; }
+sweep_pid="$(cat "$sweep_tmp/pid")"
+kill -0 "$sweep_pid" 2>/dev/null || { echo 'FAIL fake reap already exited' >&2; exit 1; }
+flock -n "$AUTOPILOT_TICKET_LOCK_DIR/autopilot-ticket-$TASK.lock" true || { kill "$sweep_pid" 2>/dev/null || true; echo 'FAIL completed dispatch retained ticket lock' >&2; exit 1; }
+kill "$sweep_pid" 2>/dev/null || true
 run_dispatch feat/first > "$TEST_TMP/first.out" 2> "$TEST_TMP/first.err" &
 first=$!
 for i in {1..200}; do [ -f "$TEST_TMP/started" ] && break; kill -0 "$first" 2>/dev/null || break; sleep .1; done

@@ -16,3 +16,17 @@ for (const rel of ['scripts/dispatch-hetero.sh', 'platforms/codex/plugin/scripts
   assert.deepStrictEqual(bad, [], `unbraced multi-digit positional parameter:\n${bad.join('\n')}`);
 }
 console.log('PASS [dispatch-hetero-positional-lint]');
+
+// Exercise the actual guarded close commands in a subshell with both FDs open.
+const { spawnSync } = require('child_process');
+for (const rel of ['scripts/dispatch-hetero.sh', 'scripts/lib/agent-event-emit.sh']) {
+  const lines = fs.readFileSync(path.join(__dirname, '..', rel), 'utf8').split('\n');
+  const closes = lines.filter(line => /\[ -z "\$\{_ticket_(?:lock|meta)_fd:-\}" \] \|\|/.test(line));
+  assert.ok(closes.length >= 2, `${rel}: guarded closes missing`);
+  for (const close of closes) {
+    const probe = `set -eu\nd=$(mktemp -d)\ntrap 'rm -rf "$d"' EXIT\nexec {_ticket_lock_fd}>"$d/lock"\nexec {_ticket_meta_fd}>"$d/meta"\n( ${close.trim()}\n printf 'stderr survives\\n' >&2 )\n`;
+    const result = spawnSync('bash', ['-c', probe], { encoding: 'utf8', timeout: 5000 });
+    assert.strictEqual(result.status, 0, `${rel}: ${close}`);
+    assert.strictEqual(result.stderr, 'stderr survives\n', `${rel}: ${close}`);
+  }
+}

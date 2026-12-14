@@ -910,9 +910,7 @@ RETENTION_REASON=""
 RETENTION_REASON_SHA256=""
 RETENTION_EXPIRES_AT=""
 REUSE_WORKTREE=""
-<<<<<<< HEAD
 REUSE_BRANCH=0           # --reuse-branch / AUTOPILOT_HETERO_REUSE_BRANCH=1: the branch already exists; attach, do not re-create
-=======
 # Branch continuation (intake pipelines re-dispatching onto a branch an earlier round already
 # created — ticket-run's second round and no_op re-dispatch): the parent rail exports
 # AUTOPILOT_HETERO_REUSE_BRANCH=1 for exactly that redispatch. It lifts the branch-exists
@@ -925,7 +923,6 @@ case "$BRANCH_REUSE" in
   ""|0|false|FALSE|no|NO) BRANCH_REUSE=0 ;;
   *) BRANCH_REUSE=-1 ;;   # die_precondition (defined further down) reports it at first use
 esac
->>>>>>> origin/develop
 EXPECTED_WORKTREE_INSTANCE=""
 RESUME_SESSION_ID=""
 PROVIDER_SESSION_ID=""
@@ -7507,18 +7504,14 @@ NODE
   return 0
 }
 
-<<<<<<< HEAD
-REUSE_BRANCH="${REUSE_BRANCH:-0}"
-if [ "$REUSE_BRANCH" -ne 1 ]; then
-  case "${AUTOPILOT_HETERO_REUSE_BRANCH:-}" in
-    1|true|TRUE|yes|YES|on|ON) REUSE_BRANCH=1 ;;
-  esac
+if [ "$BRANCH_REUSE" -eq -1 ]; then
+  die_precondition "AUTOPILOT_HETERO_REUSE_BRANCH must be 1 or 0 (got: ${AUTOPILOT_HETERO_REUSE_BRANCH})"
 fi
 REUSE_BRANCH_TIP_RESOLVED=0
 REUSE_BRANCH_PRE_TIP=""
 if [ -z "$REUSE_WORKTREE" ] \
   && git rev-parse --verify --quiet "refs/heads/$BRANCH" >/dev/null; then
-  if [ "$REUSE_BRANCH" -ne 1 ]; then
+  if [ "$REUSE_BRANCH" -ne 1 ] && [ "$BRANCH_REUSE" -ne 1 ]; then
     die_precondition "branch already exists: $BRANCH (the dispatcher creates its own branch and worktree: do not pre-create it, or pass a new name; scripts/resolve-dispatch.sh --emit-command picks a free one)"
   fi
   # --reuse-branch: the branch owner (ticket-run's round-2 ladder / timeout re-dispatch)
@@ -7535,14 +7528,6 @@ if [ -z "$REUSE_WORKTREE" ] \
   # bwrap sandbox re-places it below), and the authoritative re-read happens under the
   # branch-existence lock in the attach block.
   REUSE_BRANCH_TIP_RESOLVED=1
-=======
-if [ "$BRANCH_REUSE" -eq -1 ]; then
-  die_precondition "AUTOPILOT_HETERO_REUSE_BRANCH must be 1 or 0 (got: ${AUTOPILOT_HETERO_REUSE_BRANCH})"
-fi
-if [ -z "$REUSE_WORKTREE" ] && [ "$BRANCH_REUSE" -eq 0 ] \
-  && git rev-parse --verify --quiet "refs/heads/$BRANCH" >/dev/null; then
-  die_precondition "branch already exists: $BRANCH (the dispatcher creates its own branch and worktree: do not pre-create it, or pass a new name; scripts/resolve-dispatch.sh --emit-command picks a free one; a parent rail redispatching onto a branch it created itself sets AUTOPILOT_HETERO_REUSE_BRANCH=1)"
->>>>>>> origin/develop
 fi
 resolve_tip_verify_commands
 # Claim the durable implementation tuple before branch/worktree/manifest
@@ -8335,7 +8320,6 @@ if [ "$WORKTREE_REUSED" -eq 0 ] && [ "$SCRATCH" -eq 1 ]; then
   if ! git worktree add --quiet --orphan -b "$BRANCH" "$WT"; then
     _wt_lock_fail "git worktree add failed"
   fi
-<<<<<<< HEAD
 elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; then
   # --reuse-branch attach: one branch-existence flock around tip re-read + worktree add,
   # so two re-dispatches onto the same branch cannot interleave. The lock file lives in
@@ -8397,18 +8381,6 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
   fi
   exec {REUSE_BRANCH_LOCK_FD}>&- || true
   REUSE_BRANCH_LOCK_FD=""
-=======
-elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$BRANCH_REUSE" -eq 1 ] \
-  && git rev-parse --verify --quiet "refs/heads/$BRANCH" >/dev/null; then
-  # Branch continuation (AUTOPILOT_HETERO_REUSE_BRANCH=1): the branch exists (the parent
-  # rail's own earlier round created it). Attach a NEW worktree at its current tip WITHOUT
-  # -b — `git worktree add` checks the existing branch out into the new directory. The
-  # delivered delta is still measured from --base (DIFF_BASE_SHA below), never from this
-  # tip, so the wrapper commit and every content gate keep judging the whole ticket's work.
-  if ! git worktree add --quiet "$WT" "$BRANCH"; then
-    _wt_lock_fail "git worktree add failed (branch continuation)"
-  fi
->>>>>>> origin/develop
 elif [ "$WORKTREE_REUSED" -eq 0 ] \
   && ! git worktree add --quiet "$WT" -b "$BRANCH" "$BASE_SHA"; then
   # `git worktree add -b` creates the branch ref BEFORE the dir, so the ref leaks
@@ -8436,7 +8408,7 @@ DIFF_BASE_SHA="$BASE_SHA"
 # shortstat and tip_verify must judge only THIS attempt's delta. The worktree HEAD is
 # that tip, so the wrapper commit (HEAD == diff base && dirty) and the dirty/secret
 # scans over $DIFF_BASE_SHA..$HEAD_SHA all measure the round's own work.
-if [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ] && [ -n "${REUSE_BRANCH_PRE_TIP:-}" ]; then
+if [ "$REUSE_BRANCH" -eq 1 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ] && [ -n "${REUSE_BRANCH_PRE_TIP:-}" ]; then
   DIFF_BASE_SHA="$REUSE_BRANCH_PRE_TIP"
 fi
 # The target pre-commit is the ONE gate that must NOT use the per-attempt base: an

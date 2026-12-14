@@ -38,12 +38,16 @@ test('default blocks and explicit log records admission without mechanism', () =
   const f = setup([user(), assistant(text('我漏了這一步'))]);
   assert.equal(gate.main(f.raw, f.env).decision, 'block');
   assert.equal(gate.main(f.raw, { ...f.env, AUTOPILOT_PM_OWN_FAULT_GATE: 'off' }), null);
+  const blockedRows = fs.readFileSync(path.join(f.dir, 'state/pm-own-fault-gate.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(blockedRows.length, 1); assert.equal(blockedRows[0].phrase, '我漏了'); assert.equal(blockedRows[0].has_mechanism, false); assert.equal(blockedRows[0].blocked, true);
   assert.equal(gate.main(f.raw, { ...f.env, AUTOPILOT_PM_OWN_FAULT_GATE: 'log' }), null);
   const rows = fs.readFileSync(path.join(f.dir, 'state/pm-own-fault-gate.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
-  assert.equal(rows.length, 1); assert.equal(rows[0].phrase, '我漏了'); assert.equal(rows[0].has_mechanism, false);
+  assert.equal(rows.length, 2); assert.equal(rows[1].phrase, '我漏了'); assert.equal(rows[1].has_mechanism, false); assert.equal('blocked' in rows[1], false);
   const blocked = gate.main(f.raw, { ...f.env, AUTOPILOT_PM_OWN_FAULT_GATE: 'block' });
   assert.equal(blocked.decision, 'block');
   assert.match(blocked.reason, /dispatch to=<負責席> size=S parent=<原單>/, 'block message names a passing command');
+  const afterSecondBlock = fs.readFileSync(path.join(f.dir, 'state/pm-own-fault-gate.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(afterSecondBlock.length, 3); assert.equal(afterSecondBlock[2].blocked, true);
 });
 test('dispatch and commit of rules release the stop', () => {
   for (const tools of [[tool('mcp__fleet__dispatch')], [tool('Edit', {file_path:'CLAUDE.md'}), tool('Bash', {command:'git commit -m fix'})], [tool('Bash', {command:'echo fix > knowledge/foo.md'}), tool('Bash', {command:'git commit -m fix'})], [tool('Write', {file_path:'knowledge/plans/fix.md'})]]) {

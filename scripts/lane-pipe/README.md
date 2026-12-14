@@ -48,7 +48,10 @@ supplies the `codex` runner; launch.sh always takes the runner as its first
 argument). Use a unique short name per attempt. Without OWNER_MODE the
 launcher handles review synchronously. launch.sh admits one live dispatch per
 ticket: an overlapping launch for the same ticket exits with `lane_busy`
-while a dispatcher for that ticket is still running. after-run.sh closes
+while a dispatcher for that ticket is still running. The liveness check
+verifies the dispatcher PID and its recorded process start time together, so
+a recycled PID worn by an unrelated process never blocks a fresh launch.
+after-run.sh closes
 the child and hands only committed work to the pipe; a boundary_rejected
 receipt rides the retry chain and never reaches the pipe, whether or not it
 carried a commit.

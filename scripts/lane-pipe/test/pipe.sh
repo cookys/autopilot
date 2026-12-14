@@ -141,11 +141,25 @@ grep -Fx 'test review=SHIP-AS-IS' "$STATE/pipe.result" || { echo "FAIL mixed rev
 # dispatcher is still live must be refused with lane_busy, while a finished
 # run must not block a fresh launch. Remove the lock/live-PID check in
 # launch.sh and the first case goes green (a real dispatch attempt).
+# starttime <pid> — mirrors launch.sh: field 22 of /proc/<pid>/stat.
+starttime() {
+  local stat rest
+  stat=$(</proc/"$1"/stat) 2>/dev/null || return 0
+  rest=${stat##*) }
+  # shellcheck disable=SC2086
+  set -- $rest
+  printf '%s\n' "${20:-}"
+}
 admit=$STATE/runs
 printf 'brief for TT\n' > "$D/brief.md"
 mkdir -p "$D/clone"
+# The dispatch stub must exist before the first real (admitted) launch below.
+cat > "$D/dispatch-hetero.sh" <<'DISPATCH'
+exit 0
+DISPATCH
+chmod +x "$D/dispatch-hetero.sh"
 cat > "$admit/TT.live.qwen4.log" <<EOF
-{"task":"TT","dispatch_pid":$$,"started_epoch":$(date +%s)}
+{"task":"TT","dispatch_pid":$$,"dispatch_start":$(starttime $$),"started_epoch":$(date +%s)}
 EOF
 out=$(PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TT second "$D/brief.md" develop 2>&1) || true
 [[ $out == *"lane_busy TT"* ]] || { echo "FAIL overlapping launch not refused: $out"; exit 7; }
@@ -154,13 +168,26 @@ out=$(PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TT secon
 # Use a fresh ticket: the live TT log above is still present and correctly
 # blocks, so the finished probe needs its own ticket to be unblocked.
 cat > "$admit/TF.finished.qwen4.log" <<EOF
-{"task":"TF","dispatch_pid":$$,"started_epoch":$(date +%s)}
+{"task":"TF","dispatch_pid":$$,"dispatch_start":$(starttime $$),"started_epoch":$(date +%s)}
 rc=0
 EOF
-cat > "$D/dispatch-hetero.sh" <<'DISPATCH'
-exit 0
-DISPATCH
-chmod +x "$D/dispatch-hetero.sh"
+# Negative control (PID reuse): a dispatcher that died before appending rc=
+# leaves a log without a closing line; if an unrelated process reuses the pid
+# its recorded starttime mismatches, so a fresh launch must NOT return
+# lane_busy. Keep the pid-only kill -0 check in launch.sh and this case goes
+# red (lane_busy). The pid belongs to a live holder started before the log is
+# written; the recorded starttime is bumped so it cannot match.
+( sleep 30 ) &
+holder_pid=$!
+holder_start=$(starttime "$holder_pid")
+kill -0 "$holder_pid" || { echo "FAIL pid-reuse holder died before use"; exit 7; }
+cat > "$admit/TR.reused.qwen4.log" <<EOF
+{"task":"TR","dispatch_pid":$holder_pid,"dispatch_start":$(( holder_start + 1 )),"started_epoch":$(date +%s)}
+EOF
+out=$(PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TR next "$D/brief.md" develop 2>&1) || true
+kill "$holder_pid" 2>/dev/null || true; wait "$holder_pid" 2>/dev/null || true
+[[ $out != *"lane_busy"* ]] || { echo "FAIL recycled pid blocked a fresh launch: $out"; exit 7; }
+[[ -e "$admit/TR.next.qwen4.log" ]] || { echo "FAIL fresh launch never published a dispatcher log"; exit 7; }
 out=$(PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TF next "$D/brief.md" develop 2>&1) || true
 [[ $out != *"lane_busy"* ]] || { echo "FAIL finished run blocked a fresh launch: $out"; exit 7; }
 [[ -e "$admit/TF.next.qwen4.log" ]] || { echo "FAIL fresh launch never published a dispatcher log"; exit 7; }

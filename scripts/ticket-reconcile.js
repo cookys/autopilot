@@ -270,8 +270,15 @@ function liveChildren(fleetBin, env) {
   });
   if (r.error || r.status !== 0) return null;
   const doc = parseTasksDoc(r.stdout);
-  if (!doc || !Array.isArray(doc.seats) || doc.seats.some((seat) => !seat || !Array.isArray(seat.children))) return null;
-  return doc.seats.flatMap((seat) => seat.children);
+  if (!doc || !Array.isArray(doc.seats)) return null;
+  // astra child-positive-evidence-loss: skip seats without a valid children array instead of
+  // dropping the entire response — one malformed seat must not lose evidence from others.
+  // But a seats list where NO seat carries a children array is unreadable, not empty: the
+  // all-or-nothing null (unknowable) is kept, so a running ticket is never judged R2 ("no
+  // children") on a response that could not be read at all.
+  const valid = doc.seats.filter((seat) => seat && Array.isArray(seat.children));
+  if (valid.length === 0 && doc.seats.length > 0) return null;
+  return valid.flatMap((seat) => seat.children);
 }
 
 // ---- R3: merge evidence and live ancestry -------------------------------------------------

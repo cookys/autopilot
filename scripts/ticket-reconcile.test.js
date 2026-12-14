@@ -66,6 +66,46 @@ test('local child liveness and unavailable source', () => {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+// astra child-positive-evidence-loss negative control: one seat without a children array
+// used to drop the WHOLE response (null -> unknowable), losing a live child of another
+// seat and sending the ticket to R2. The fix must (a) keep the valid seats' evidence and
+// (b) still refuse to read a response where NO seat is valid as "no children".
+test('child seats: one malformed seat keeps the others; all-malformed stays unknowable', () => {
+  const dir = tempDir();
+  try {
+    const fixtures = fixture(dir, [{ task_id: T_R2, state: 'running', title: 'local child' }]);
+    const fleet = fakeFleet(dir, fixtures.fixture, fixtures.allFixture);
+    const childBin = path.join(dir, 'child-source');
+    const payload = path.join(dir, 'children.json');
+    fs.writeFileSync(childBin, '#!/bin/sh\ncat "$CHILD_FIXTURE"\n', { mode: 0o755 });
+    const env = { ...testEnv(dir), FLEET_BIN: fleet.bin, TICKET_RECONCILE_CHILD_BIN: childBin,
+      CHILD_FIXTURE: payload, AUTOPILOT_DISPATCH_RUNS_DIR: path.join(dir, 'runs') };
+    const read = () => byId(doc(runScript(['--seat', SEAT, '--json'], env)), T_R2);
+    // (a) a malformed seat sits FIRST, the seat carrying the live child second: the old
+    // all-or-nothing code returned null here; the fix must read the child and stay R5.
+    // Negative control: revert liveChildren to the all-or-nothing shape (some invalid ->
+    // null) and this case goes unknowable/R2 — red.
+    fs.writeFileSync(payload, JSON.stringify({
+      seats: [
+        { seat: 'broken' },
+        { seat: 'ok', children: [{ task_id: T_R2 }] },
+      ],
+    }));
+    const mixed = read();
+    assert.strictEqual(mixed.rule, 'R5',
+      `a valid seat next to a malformed one must keep its evidence (R5), got ${JSON.stringify(mixed)}`);
+    assert.ok(/有活的本機 child/.test(mixed.detail || ''),
+      `the local-child leg must be named, got: ${mixed.detail}`);
+    // (b) every seat malformed: unreadable, never "no children" — the R2 detail must say
+    // unknowable. Negative control: drop the all-invalid null guard and this flips to a
+    // bare R2 (child: none) — red.
+    fs.writeFileSync(payload, JSON.stringify({ seats: [{ seat: 'broken' }, null] }));
+    const allBad = read();
+    assert.match(allBad.detail || '', /child: unknowable/,
+      `an all-malformed seats response is unknowable, got: ${allBad.detail}`);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 function tempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'tr-test-'));
 }

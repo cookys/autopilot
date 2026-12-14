@@ -78,8 +78,11 @@
 #                                              #   Child env sets ENABLE_TOOL_SEARCH=false, does not set
 #                                              #   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, and sets
 #                                              #   ANTHROPIC_CUSTOM_HEADERS to the caller's existing headers
-#                                              #   plus an x-lane line after them (AUTOPILOT_LANE, or autopilot
-#                                              #   when that variable is unset). A lane that is empty, "." or
+#                                              #   plus an x-lane line after them (AUTOPILOT_LANE first; when it
+#                                              #   is unset, a `Lane: <slug>` line in the --prompt-file brief's
+#                                              #   header block — the lines before the first blank one; then the
+#                                              #   seat name; then autopilot when none of those is set). A lane
+#                                              #   that is empty, "." or
 #                                              #   "..", or that contains "/" or any character outside
 #                                              #   [A-Za-z0-9._-] (including CR or LF) is refused (exit 2).
 #                                              #   The check runs once and is reused for the token path and
@@ -4925,13 +4928,26 @@ apply_runner_local() {
     LOCAL_PROGRESS_DEFAULTS=0
   fi
   # One lane check, before the token-file lookup and the x-lane header.
-  # Unset stays "autopilot". A set-but-empty value is refused, as are ".",
-  # "..", "/", and any character outside [A-Za-z0-9._-] (CR/LF included).
+  # Order: AUTOPILOT_LANE, then a `Lane: <slug>` line in the brief's header block
+  # (the lines before the first blank one of --prompt-file), then the seat, then
+  # "autopilot". A set-but-empty value is refused, as are ".", "..", "/", and any
+  # character outside [A-Za-z0-9._-] (CR/LF included).
   # The message does not repeat the lane or any file bytes.
   if [ -n "${AUTOPILOT_LANE+x}" ]; then
     LOCAL_LANE="$AUTOPILOT_LANE"
   else
-    LOCAL_LANE="$(_local_lane_from_seat)"
+    LOCAL_LANE=""
+    _brief_pf="${PROMPT_FILE:-}"
+    if [ -n "$_brief_pf" ] && [ -f "$_brief_pf" ] && [ -r "$_brief_pf" ]; then
+      # First `Lane:` line of the header block only (up to the first blank line).
+      # The raw value goes through the same validation as every other source.
+      _brief_lane="$(awk 'BEGIN{FS=":"} f{exit} /^[[:space:]]*$/{f=1;next} /^Lane:/{v=$0; sub(/^[^:]*:[[:space:]]*/,"",v); sub(/[[:space:]]+$/,"",v); print v; exit}' "$_brief_pf" 2>/dev/null || true)"
+      [ -n "$_brief_lane" ] && LOCAL_LANE="$_brief_lane"
+    fi
+    unset _brief_pf _brief_lane
+    if [ -z "$LOCAL_LANE" ]; then
+      LOCAL_LANE="$(_local_lane_from_seat)"
+    fi
     [ -n "$LOCAL_LANE" ] || LOCAL_LANE="autopilot"
   fi
   case "$LOCAL_LANE" in

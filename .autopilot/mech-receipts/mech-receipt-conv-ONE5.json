@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-ONE5.md@11d23b68e3eb35418f605fd3f08a794a5131bb86#conv-ONE5",
+  "plan_base_sha": "11d23b68e3eb35418f605fd3f08a794a5131bb86",
+  "trio_artifact": "trio-conv-ONE5.json",
+  "pm_ruling": "01M9RGEMT45SDZMXAA0STQQ20C",
+  "note": "PM ruling 01M9RGEMT45SDZMXAA0STQQ20C: one single-seat SHIP-AS-IS review (of a0cbb5b2c3d9e0549b51f4a12ff0fab52fd15a2b) counts as implements.",
+  "impl_review": {
+    "reviewer": "claude-native/claude-sonnet-5-5",
+    "verdict": "implements",
+    "mechanism_id": "conv-ONE5",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "a0cbb5b2c3d9e0549b51f4a12ff0fab52fd15a2b",
+    "review_verbatim": {
+      "runner": "claude-native",
+      "model": "claude-sonnet-5-5",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/dispatch-ticket.sh and its platforms/codex mirror, the needs_spec role/branch routing, the pre-launch precheck block and guard_try_cmd, scripts/tests/dispatch-ticket.test.sh cases 1-4, hooks/tests/dispatch-ticket.test.sh, and the docs/scripts-inventory.md row; evidence=both script copies carry the identical blob hash (0fa693b2b0..41007ecabf) so the mirror is consistent; the role, branch and resolver --role are derived from needs_spec at runtime and the model id comes from resolve-dispatch rather than being hardcoded; case 2 asserts role=foreman, Role: foreman, the leading header, the resolver log containing --role foreman and a branch computed as BRANCH_NODW from the ID, and the negative-control comment names the foreman-routing block and the precheck block, so removing either turns those assertions red; the precheck refuses with exit 5, blocked: and try: before any detach and case 4 asserts a single fake call for three guard shapes; the existing launch arguments and earlier-run reading are unchanged and the precheck only adds a gate; conclusion=the spec is met, the only oddities are cosmetic (a duplicated `timeout 60 timeout 60` in test case 4 and the lost trailing newline in the two test files), so no MUST-FIX remains.",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-wP2S4C",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "1d7058396ce2124b1cf42cadc08a3aaba37b42f317e64a0ef37afb02c63a96d6",
+      "head_sha": "a0cbb5b2c3d9e0549b51f4a12ff0fab52fd15a2b"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-ticket.sh",
+      "mode": "100755",
+      "before": "0fa693b2b0dbd4c129ba2d3bdeb36105752615ee",
+      "after": "41007ecabf69c648264c148723e5482440f473f6"
+    }
+  ]
+}

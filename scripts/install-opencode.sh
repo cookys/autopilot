@@ -47,6 +47,8 @@ if ! opencode_semver_ge "$ACTUAL" "$EXPECTED" && [[ "${AUTOPILOT_OPENCODE_ALLOW_
   exit 1
 fi
 
+[[ "${AUTOPILOT_OPENCODE_CHECK_ONLY:-0}" == "1" ]] && exit 0
+
 "$ROOT/scripts/setup-symlinks.sh"
 (cd "$PACKAGE" && npm install)
 "$ROOT/scripts/sync-opencode-plugin.sh"

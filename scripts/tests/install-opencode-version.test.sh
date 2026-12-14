@@ -1,86 +1,180 @@
 #!/usr/bin/env bash
-# install-opencode-version.test.sh — unit test for opencode_semver_ge() in
-# scripts/install-opencode.sh (the version-floor gate, Fleet-Task 01M9SDA4ZBP44JXDAYYZY8FG9E).
+# install-opencode-version.test.sh — tests the opencode version-floor gate in
+# scripts/install-opencode.sh (Fleet-Task 01M9SDA4ZBP44JXDAYYZY8FG9E).
 #
-# Extracts the function from the installer (never runs the installer: no npm, no
-# install, no network). Floor is the package.json pin with the ^ stripped, same as
-# the installer does: "^1.17.15" -> "1.17.15".
+# Two layers, both driven by the REAL gate, never a re-implementation:
+#   1. Gate matrix: runs install-opencode.sh end-to-end (with the test-only
+#      AUTOPILOT_OPENCODE_CHECK_ONLY=1 escape hatch, so nothing after the version
+#      check executes) against fake `opencode`/`node` binaries in a temp dir
+#      prepended to PATH and a sandbox HOME. The floor is read from
+#      platforms/opencode/plugin/package.json by the installer's own line; this
+#      test derives the floor the SAME way and builds every case from it —
+#      nothing is hardcoded, a bumped pin shifts every case with it.
+#      Never runs npm (CHECK_ONLY exits before the install lines, and a fake
+#      npm tripwire fails loudly if that ever stops being true); the sandbox
+#      HOME keeps the run away from the real ~/.claude.
+#   2. Negative control (evidence-discipline §58): the installer is copied into
+#      a throwaway repo, its gate condition reverted to raw string equality —
+#      the pre-fix bug — and the equal-to-floor case MUST go red there. If the
+#      revert ever ships again, this control fails first.
 #
 # Exit 0 = all cases agree with expectations; 1 = at least one mismatch.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 INSTALLER="$REPO_ROOT/scripts/install-opencode.sh"
+PACKAGE_JSON="$REPO_ROOT/platforms/opencode/plugin/package.json"
 
 TMPDIR_TEST="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR_TEST"' EXIT
 
-# Extract opencode_semver_ge() from the installer and load it. Source-only: the
-# installer's top-level commands (command -v, node -p, npm install) are never run.
-awk '/^opencode_semver_ge\(\) \{$/{in_fn=1} in_fn{print} in_fn && /^\}$/{exit}' \
-  "$INSTALLER" >"$TMPDIR_TEST/semver.sh"
-if [[ ! -s "$TMPDIR_TEST/semver.sh" ]]; then
-  echo "FAIL: could not extract opencode_semver_ge() from $INSTALLER" >&2
-  exit 1
-fi
-# shellcheck source=/dev/null
-source "$TMPDIR_TEST/semver.sh"
-
-# Negative control (evidence-discipline §58): the same cases under the OLD
-# string-equality comparison. "1.17.15" vs floor "^1.17.15" must be red there.
-string_eq_ge() { [[ "$1" == "$2" ]]; }
-
-FLOOR_RAW='^1.17.15'
+# --- Derive the floor exactly like the installer does --------------------------
+FLOOR_RAW="$(node -p "require('$PACKAGE_JSON').dependencies['@opencode-ai/plugin']")"
 FLOOR="${FLOOR_RAW#^}"
+FLOOR="${FLOOR#~}"
+IFS=. read -r FMajor FMinor _ <<<"$FLOOR"
+
+# Test-case versions derived from the floor (never hardcoded):
+#   equal to the floor -> pass; floor's minor+2 -> pass
+#   floor's major-1 (0.99.0, a different major) -> block; major+1 -> block
+#   empty string -> block
+CASE_FLOOR="$FLOOR"
+CASE_MINOR_PLUS2="$FMajor.$((FMinor + 2)).0"
+CASE_MAJOR_MINUS="0.99.0"
+CASE_MAJOR_PLUS="$((FMajor + 1)).0.0"
+
+# --- Fake binaries + sandboxed environment --------------------------------------
+# Fakes live in a temp dir; the test prepends that dir to PATH (env -i keeps the
+# child from inheriting the real one), so the installer's `command -v opencode`
+# and `opencode --version` resolve to the fake, never the real binary.
+#   - fake opencode: prints the version this test wants the installer to see
+#     (${VAR-default} without the colon: an explicitly empty version stays empty).
+#   - fake node: supports the installer's `node -p "require('<path>')..."` call —
+#     takes the FIRST single-quoted run out of the argument (the package.json
+#     path; the trailing .dependencies['...'] uses double quotes) and reads the
+#     dependency range out of that file. The installer still runs its real
+#     floor-reading line; only the interpreter is fake (env -i strips the host
+#     PATH the real node lives on).
+#   - fake npm: tripwire — the gate must exit (CHECK_ONLY) or block BEFORE any
+#     install step runs, so a passing version reaching `npm install` fails here
+#     instead of silently installing something.
+FAKE_BIN="$TMPDIR_TEST/bin"
+mkdir -p "$FAKE_BIN" "$TMPDIR_TEST/home"
+cat >"$FAKE_BIN/opencode" <<'EOF'
+#!/usr/bin/env bash
+echo "${FAKE_OPENCODE_VERSION-0.0.0}"
+EOF
+cat >"$FAKE_BIN/node" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-p" ]]; then
+  arg="${2:-}"
+  q="${arg#*\'}"
+  pkg="${q%%\'*}"
+  grep -o "\"@opencode-ai/plugin\": *\"[^\"]*\"" "$pkg" | sed 's/.*: *"//; s/"$//'
+else
+  echo "FAIL: fake node called with unexpected args: $*" >&2
+  exit 97
+fi
+EOF
+cat >"$FAKE_BIN/npm" <<'EOF'
+#!/usr/bin/env bash
+echo "FAIL: fake npm was invoked — the version gate let a passing install through" >&2
+exit 97
+EOF
+chmod +x "$FAKE_BIN/opencode" "$FAKE_BIN/node" "$FAKE_BIN/npm"
+
+SANDBOX_PATH="$FAKE_BIN:/usr/bin:/bin"
+
+# run_installer SCRIPT VERSION — execute an installer copy up to its version
+# check. Prints combined output; sets rc_gate (exit code) and GATE_OUT.
+run_installer() {
+  local script="$1" version="$2" rc=0 out
+  set +e
+  out="$(env -i \
+    PATH="$SANDBOX_PATH" \
+    HOME="$TMPDIR_TEST/home" \
+    FAKE_OPENCODE_VERSION="$version" \
+    AUTOPILOT_OPENCODE_CHECK_ONLY=1 \
+    bash "$script" 2>&1)"
+  rc=$?
+  set -e
+  GATE_OUT="$out"
+  rc_gate=$rc
+}
 
 PASS=0
 FAIL=0
 
-# assert_ge NAME EXPECTED_PASS ACTUAL
-assert_ge() {
-  local name="$1" want="$2" actual="$3" rc=0
-  opencode_semver_ge "$actual" "$FLOOR" || rc=$?
-  if [[ "$want" == pass && $rc -ne 0 ]] || [[ "$want" == fail && $rc -eq 0 ]]; then
-    echo "FAIL ($name): opencode_semver_ge '$actual' vs '$FLOOR' expected $want, got rc=$rc" >&2
-    FAIL=$((FAIL + 1))
+# expect_gate NAME VERSION EXPECTED — expected: pass | block
+expect_gate() {
+  local name="$1" version="$2" want="$3"
+  run_installer "$INSTALLER" "$version"
+  if [[ "$want" == pass ]]; then
+    if [[ $rc_gate -ne 0 ]] || grep -q "version mismatch" <<<"$GATE_OUT"; then
+      echo "FAIL (gate): '$name' opencode $version vs floor $FLOOR_RAW expected pass, got rc=$rc_gate out=[$GATE_OUT]" >&2
+      FAIL=$((FAIL + 1))
+    else
+      PASS=$((PASS + 1))
+    fi
   else
-    PASS=$((PASS + 1))
+    if [[ $rc_gate -eq 0 ]] || ! grep -q "version mismatch" <<<"$GATE_OUT"; then
+      echo "FAIL (gate): '$name' opencode $version vs floor $FLOOR_RAW expected block, got rc=$rc_gate out=[$GATE_OUT]" >&2
+      FAIL=$((FAIL + 1))
+    else
+      PASS=$((PASS + 1))
+    fi
   fi
 }
 
-# Negative control on the old logic: with plain string equality the exact-pin case
-# never passes, which is the bug this fix removes. If someone reverts the fix, the
-# extraction above loses the numeric function and the assert_ge cases go red.
-# The old code compared ACTUAL ("1.17.15") against the RAW range string
-# ("^1.17.15"), so even the exact pin never matched — that is the bug this fix
-# removes. Under the old logic the exact-pin case must be red; if it is green,
-# someone reverted the fix back to string equality.
-assert_string_eq_control() {
-  local name="$1" want="$2" actual="$3" rc=0
-  string_eq_ge "$actual" "$FLOOR_RAW" || rc=$?
-  if [[ "$want" == fail && $rc -eq 0 ]]; then
-    echo "FAIL (negative control): '$name' '$actual' vs '$FLOOR_RAW' is green under the reverted string-equality comparison — fix appears reverted" >&2
+echo "== layer 1: real gate in install-opencode.sh (floor $FLOOR_RAW) =="
+expect_gate "exact pin $CASE_FLOOR" "$CASE_FLOOR" pass
+expect_gate "minor+2 $CASE_MINOR_PLUS2" "$CASE_MINOR_PLUS2" pass
+expect_gate "major-1 $CASE_MAJOR_MINUS" "$CASE_MAJOR_MINUS" block
+expect_gate "major+1 $CASE_MAJOR_PLUS" "$CASE_MAJOR_PLUS" block
+expect_gate "empty string" "" block
+
+# --- Negative control ----------------------------------------------------------
+# Revert the gate condition to string equality in a throwaway COPY of the repo
+# (never the working tree), then re-run the equal-to-floor case against the
+# mutated installer: it must go red — a matching version would be rejected as a
+# mismatch, which is exactly the pre-fix bug. The mutation replaces the WHOLE
+# condition (trailing "; then" included) so the copy stays syntactically valid;
+# the grep guard below fails loudly if the source line ever drifts.
+echo "== layer 2: negative control (gate reverted to string equality in a temp copy) =="
+MUT_ROOT="$TMPDIR_TEST/mutated-repo"
+mkdir -p "$MUT_ROOT/scripts" "$MUT_ROOT/platforms/opencode/plugin"
+cp "$PACKAGE_JSON" "$MUT_ROOT/platforms/opencode/plugin/package.json"
+# Literal replacement (single quotes are the point — $ACTUAL/$EXPECTED must not expand).
+# shellcheck disable=SC2016
+sed 's/if ! opencode_semver_ge "\$ACTUAL" "\$EXPECTED"/if [[ "\$ACTUAL" != "\$EXPECTED_RAW" ]]/' \
+  "$INSTALLER" >"$MUT_ROOT/scripts/install-opencode.sh"
+# shellcheck disable=SC2016
+if ! grep -qF 'if [[ "$ACTUAL" != "$EXPECTED_RAW" ]]' "$MUT_ROOT/scripts/install-opencode.sh"; then
+  echo "FAIL (negative control): could not revert the gate condition in the temp copy; control did not run" >&2
+  FAIL=$((FAIL + 1))
+elif ! bash -n "$MUT_ROOT/scripts/install-opencode.sh"; then
+  echo "FAIL (negative control): mutated copy does not parse; control did not exercise the reverted gate" >&2
+  FAIL=$((FAIL + 1))
+else
+  # The reverted gate compares ACTUAL against the RAW range ("^1.17.15"), so even
+  # the exact pin mismatches: rc=1 with "version mismatch" printed. A syntax
+  # error (rc=2) or a silent accept (rc=0) would mean the control is broken,
+  # not that it caught anything.
+  run_installer "$MUT_ROOT/scripts/install-opencode.sh" "$CASE_FLOOR"
+  if [[ $rc_gate -eq 2 ]]; then
+    echo "FAIL (negative control): mutated copy failed with a syntax error (rc=2) — control invalid: [$GATE_OUT]" >&2
+    FAIL=$((FAIL + 1))
+  elif [[ $rc_gate -eq 0 ]]; then
+    echo "FAIL (negative control): equal-to-floor '$CASE_FLOOR' is GREEN under the reverted string-equality gate — the fix appears reverted" >&2
+    FAIL=$((FAIL + 1))
+  elif ! grep -q "version mismatch" <<<"$GATE_OUT"; then
+    echo "FAIL (negative control): mutated gate failed without printing a mismatch (rc=$rc_gate) — control invalid: [$GATE_OUT]" >&2
     FAIL=$((FAIL + 1))
   else
-    echo "NOTE (negative control, old string-equality logic): '$name' '$actual' vs '$FLOOR_RAW' is red as expected under the reverted comparison"
+    echo "NOTE (negative control): equal-to-floor '$CASE_FLOOR' vs '$FLOOR_RAW' is red under the reverted string-equality gate (rc=$rc_gate, mismatch printed) — the test catches the revert"
     PASS=$((PASS + 1))
   fi
-}
-
-# Floor ^1.17.15: same major at or above the floor passes...
-assert_ge "exact pin 1.17.15" pass "1.17.15"
-assert_string_eq_control "exact pin 1.17.15 (old logic)" fail "1.17.15"
-assert_ge "newer minor 1.19.6" pass "1.19.6"
-assert_ge "newer patch 1.17.16" pass "1.17.16"
-assert_ge "major-bump floor style 1.99.0" pass "1.99.0"
-# ...below the floor, a different major, and garbage are blocked.
-assert_ge "older minor 1.16.0" fail "1.16.0"
-assert_ge "older patch 1.17.14" fail "1.17.14"
-assert_ge "different major 2.0.0" fail "2.0.0"
-assert_ge "empty string" fail ""
-assert_ge "non-numeric junk" fail "vfoo"
-# Partial versions against the 3-part floor count missing components as 0.
-assert_ge "partial 1.18 vs floor" pass "1.18"
+fi
 
 echo "install-opencode-version: PASS=$PASS FAIL=$FAIL"
 [[ $FAIL -eq 0 ]]

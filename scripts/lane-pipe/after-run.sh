@@ -41,7 +41,7 @@ case "$status" in
     # A boundary_rejected implementation with a commit has not proven the
     # boundary check passed; it must never reach pipe4 (the ready path).
     # Re-dispatch until a fresh receipt clears the rejection.
-    if [[ $status == boundary_rejected ]] && [[ $(node "$BIN/runs.js" boundary "$log") == uncleared ]]; then
+    if [[ $status == boundary_rejected ]]; then
       if [[ ${LANE_READBACK_RETRY:-0} == 1 ]]; then
         echo "boundary_rejected unresolved for $task $log" >&2; exit 1
       fi
@@ -49,7 +49,7 @@ case "$status" in
       {
         echo "Fleet-Task: $task"
         echo "The previous attempt on $short ended boundary_rejected (boundary check failed)"
-        echo "despite carrying a commit. Re-implement so the boundary check passes, then verify."
+        echo "Re-implement so the boundary check passes, then verify."
         echo "Do not force, rewrite history, or touch the main checkout. Dispatcher commits."
         if [[ -n $brief ]]; then cat "$brief"; else fleet task show "$task" --json; fi
       } > "$retry"

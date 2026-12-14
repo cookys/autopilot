@@ -1,9 +1,18 @@
 #!/usr/bin/env bash
 set -eu
 source "$(dirname "$0")/common.sh"
-cd "$STATE"
 # The hub owns fresh dispatch. This owner handles review and repairs only.
 # Keep the lock on the owner only, never on its workers.
+# Lock identity: the owner must hold the lock on the SAME directory it
+# processes the queue in. If $STATE is renamed and recreated between the lock
+# acquisition and the directory change, opening the lock before cd leaves the
+# owner holding the OLD directory's lock while working in the NEW one: another
+# owner can acquire the replacement directory's lock and process the same queue
+# concurrently. cd "$STATE" first, then open queue.lock relative to the entered
+# directory: lock identity and working-directory identity can no longer diverge.
+# queue.lock still lands inside STATE, never in the invocation cwd (repo root
+# when the owner is invoked from a checkout).
+cd "$STATE" || exit 1
 if [[ " $* " != *" --dry-run "* ]]; then
   exec 9>queue.lock
   flock -n 9 || exit 75
@@ -105,9 +114,36 @@ function lane(r,status,sourceCloud=r.cloud) {
 function poolConflict(name,line) {
   return /rc=4$/.test(line) && lines('runs/regate-'+name+'.log').includes('CODE CONFLICT: deploy/deploy-unit.sh')
 }
+// Classify a red gate from the authoritative records only: a gate-select END
+// line with a red rc, or a recognized runner failure summary carrying a
+// positive count. Arbitrary FAILED / failing diagnostic lines are data: an
+// interrupted gate (rc=137/143) whose output happens to contain an expected
+// negative-control failure must be retried as interrupted, never turned into
+// a code repair.
+function gateSummary(name) {
+  const log=lines('runs/regate-'+name+'.log')
+  const endRed=log.some(line=>/^gate-select: END\s+\S+ rc=(?!0\b|124\b|137\b|143\b)\d+/.test(line))
+  // Recognized runner summary shapes only, each a COMPLETE record with a
+  // positive count: `0 failing`, arbitrary line-initial FAILED diagnostics
+  // (including the bare word `FAILED`), mid-line `test another: 3 failing: 2`,
+  // and runner records carrying trailing diagnostics such as
+  // `FAILED (negative control, expected)` are all data, not a verdict. A
+  // pytest summary is a complete record whether or not it carries the
+  // duration suffix (`1 failed, 2 passed in 0.12s`); a diagnostic after it
+  // is still data, not a verdict.
+  const failedLine=log.some(line=>
+    /^test\s+\S.*\.\.\.\s+FAILED\s*$/.test(line) ||                   // cargo: `test name ... FAILED`
+    /^\s*[1-9]\d*\s+failing\s*$/.test(line) ||                        // jest: `1 failing`
+    /^\s*[1-9]\d*\s+failed\s*$/.test(line) ||                         // pytest/bun: `3 failed`
+    /^\s*[1-9]\d*\s+passed,\s*[1-9]\d*\s+failed\s*$/.test(line) ||    // `2 passed, 1 failed`
+    /^\s*[1-9]\d*\s+(failed,\s*[1-9]\d*\s+passed|passed,\s*[1-9]\d*\s+failed)(\s+in\s+[\d.]+(?:m(?:\d+)?)?s(?:\s+\(\d+:\d+(?::\d+)?\))?)?\s*$/.test(line) || // pytest: `1 failed, 2 passed in 0.12s` / `2 passed, 1 failed in 3.21s` / `1 failed, 2 passed in 61.23s (0:01:01)`
+    /^FAILED\s*\(failures=[1-9]\d*\)\s*$/.test(line) ||               // unittest: `FAILED (failures=1)`
+    /^\s*❌\s*[1-9]\d*\s*\/\s*\d+\s+test files? FAILED:/.test(line))  // `❌ 1 / 3 test files FAILED:`
+  return {endRed,failedLine}
+}
 function failedTest(name) {
-  return lines('runs/regate-'+name+'.log').some(line=>
-    /^(gate-select: END\s+\S+ rc=(?!0\b|124\b|137\b|143\b)\d+|test .+ FAILED|.*\bfailing: \S+)/.test(line))
+  const {endRed,failedLine}=gateSummary(name)
+  return endRed||failedLine
 }
 function timeoutOnly(name) {
   const gates=lines('runs/regate-'+name+'.log').filter(line=>/^gate-select: END\s/.test(line))
@@ -486,7 +522,11 @@ else {
   function startWatch() {
     // Mask the owner lock fd (9) from the watcher so it is never inherited
     // (launch.sh closes it the same way with exec 9>&-).
-    watch=spawn('/bin/bash',['-c','exec 9>&-; exec "$@"','watch','inotifywait',
+    // LANE_PIPE_WATCH_CMD is a test fixture hook: a deterministic watcher
+    // command stands in for inotifywait so descriptor inspection does not
+    // depend on the host configuration. Production leaves it unset.
+    const watchCmd=process.env.LANE_PIPE_WATCH_CMD || 'inotifywait'
+    watch=spawn('/bin/bash',['-c','exec 9>&-; exec "$@"','watch',watchCmd,
       '-m','-e','close_write,moved_to,create',
       '--include','^(runs/lane[.]log|[.]/pipe[.]result)$',...Object.keys(targets)],
       {env:{...process.env,LC_ALL:'C'}})

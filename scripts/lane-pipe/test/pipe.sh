@@ -292,7 +292,228 @@ fi
 CANDIDATE_SANDBOX=0 bash "$P/cand-sandbox.sh" --run-dir "$D/run" -- echo ok > "$D/run.out" 2>&1
 grep -Fx ok "$D/run.out"
 grep -F 'CANDIDATE_SANDBOX=0' "$D/run/sandbox.log"
+# Negative control (fix cap): when the synchronous review reaches the repair
+# cap (a name already carrying gf-/fx- repair markers), the pipeline must exit
+# non-zero, never 0 over the outstanding FIX-THEN-SHIP rejection. The owner-
+# managed handoff is a separate path (OWNER_MODE returns 0 in fix_round) and is
+# not exercised here. Revert the fix-cap `return 1` in pipe4.sh and this case
+# goes green (rc=0).
+cat >"$D/scripts/dispatch-review.sh" <<'REVIEW'
+echo "{\"status\":\"reviewed\",\"head_sha\":\"${!#}\",\"verdict\":\"FIX-THEN-SHIP\"}"
+REVIEW
+echo "$wt" > "$STATE/runs/gf-x-fx-x.wt"
+rc=0
+CANDIDATE_SANDBOX=0 bash "$P/pipe4.sh" gf-x-fx-x "$wt" T 2>/dev/null || rc=$?
+if (( rc == 0 )); then
+  echo "FAIL fix-cap FIX-THEN-SHIP exited 0"
+  exit 6
+fi
+grep -Fx 'gf-x-fx-x fix-cap reached' "$STATE/pipe.result" || { echo "FAIL fix-cap not recorded"; exit 6; }
+grep -Fx 'gf-x-fx-x review=FIX-THEN-SHIP' "$STATE/pipe.result" || { echo "FAIL cap review receipt missing"; exit 6; }
+# Negative control (fix_round errexit): fix_round must run with errexit ON, so a
+# failed brief write aborts the pipeline instead of falling through to the
+# repair dispatch. Put a DIRECTORY at the intended brief path so the redirect
+# fails with EISDIR regardless of privileges — removing write permissions on
+# the briefs dir does not stop a root test run. The standalone `fix_round fx`
+# invocation (not an `|| exit 1` list, which would disable errexit for the whole
+# function) must stop the pipeline. The discriminators: a non-zero exit AND no
+# rs/fx-* ref in the dispatch clone — under the `|| exit 1` bug the suppressed
+# write lets the fetch run and create the ref before launch-terra execs. The
+# FIX-THEN-SHIP review stub above is still active; a fresh single-marker name
+# stays below the repair cap.
+briefdir="$STATE/briefs/fx-fx-er.md"
+if [[ -e $briefdir ]]; then echo "FAIL fx-er brief path already exists"; exit 6; fi
+mkdir -p "$briefdir"
+rc=0
+env -u GIT_ALLOW_PROTOCOL -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 GIT_ALLOW_PROTOCOL=file CANDIDATE_SANDBOX=0 bash "$P/pipe4.sh" fx-er "$wt" T 2>/dev/null || rc=$?
+rm -rf "$briefdir"
+if (( rc == 0 )); then
+  echo "FAIL fix_round errexit: failed brief write did not stop the pipeline"
+  exit 6
+fi
+if git -C "$D/clone" show-ref --verify --quiet refs/heads/rs/fx-fx-er 2>/dev/null; then
+  echo "FAIL fix_round errexit: failed brief write still reached the repair fetch"
+  exit 6
+fi
+# Restore the SHIP-AS-IS stub the final case expects.
+cat >"$D/scripts/dispatch-review.sh" <<'REVIEW'
+echo "{\"status\":\"reviewed\",\"head_sha\":\"${!#}\",\"verdict\":\"SHIP-AS-IS\"}"
+REVIEW
 # With the documented opt-out the synchronous pipeline completes: a SHIP-AS-IS
 # review is the whole clearance now (the hotpath QC/AB stage is deferred).
+# Require a NEWLY APPENDED review receipt for this invocation: the earlier
+# mixed-receipt case (and this name's own earlier runs) already left identical
+# `test review=SHIP-AS-IS` lines, so a line-presence grep would pass on stale
+# receipts. Drop `record "review=$verdict"` from pipe4.sh and this goes red.
+before_reviews=$(grep -c '^test review=' "$STATE/pipe.result" 2>/dev/null || true)
 CANDIDATE_SANDBOX=0 bash "$P/pipe4.sh" test "$wt" T
-grep -Fx 'test review=SHIP-AS-IS' "$STATE/pipe.result"
+after_reviews=$(grep -c '^test review=' "$STATE/pipe.result" 2>/dev/null || true)
+if (( after_reviews <= before_reviews )); then
+  echo "FAIL restored SHIP-AS-IS run appended no new review receipt (before=$before_reviews after=$after_reviews)"
+  exit 6
+fi
+if ! tail -n +$((before_reviews + 1)) "$STATE/pipe.result" | grep -Fxq 'test review=SHIP-AS-IS'; then
+  echo "FAIL restored SHIP-AS-IS run did not append a SHIP-AS-IS receipt"
+  exit 6
+fi
+# Negative control (buf install scope): only each install's exit status and
+# the ROOT buf executable decide NPM-RED. Four cases, in execution order:
+# (1) the scope discriminator: the fake npm provides buf only on the root
+# install, so the hub subproject never gets one and the pipeline still
+# completes; (2) a successful install with no root buf anywhere is still
+# NPM-RED; (3) a successful root install followed by a failing hub install
+# propagates the hub's status; (4) a failing install propagates its real exit
+# status. Restore the per-subproject `[[ ! -x buf ]]` check in pipe4.sh and
+# case (1) goes red — the hub iteration records NPM-RED rc=0 and the pipeline
+# never reaches the gate. Each NPM-RED case also asserts the pipeline stopped
+# before the gate (no regate log, no review receipt).
+bufwt=$WORKTREE_ROOT/rewt-buf
+git -C "$wt" branch -q buf-scope-base
+git worktree add -q --detach "$bufwt" buf-scope-base
+echo '{}' > "$bufwt/package-lock.json"
+mkdir -p "$bufwt/hub"
+echo '{}' > "$bufwt/hub/package-lock.json"
+cat > "$D/fakebin/npm" <<'FAKE'
+#!/usr/bin/env bash
+prev=""
+prefix=""
+for a in "$@"; do
+  [[ $prev == --prefix ]] && prefix="$a"
+  prev="$a"
+done
+# Case (1), the scope discriminator: only the root install provides buf; hub
+# and plugins installs succeed without it. pipe4 passes the prefix as <wt>/.
+# for the root subproject, so compare the canonicalized paths.
+if [[ $(realpath -m -- "${prefix:-/nonexistent}") == "$BUFTARGET" ]]; then
+  mkdir -p "$prefix/node_modules/.bin"
+  printf '#!/bin/sh\nexit 0\n' > "$prefix/node_modules/.bin/buf"
+  chmod +x "$prefix/node_modules/.bin/buf"
+fi
+exit 0
+FAKE
+chmod +x "$D/fakebin/npm"
+rc=0
+PATH="$D/fakebin:$PATH" CANDIDATE_SANDBOX=0 BUFTARGET="$bufwt" \
+  bash "$P/pipe4.sh" buf-scope "$bufwt" T >"$D/bufscope.out" 2>&1 || rc=$?
+if (( rc != 0 )) || ! grep -Fx 'buf-scope review=SHIP-AS-IS' "$STATE/pipe.result"; then
+  echo "FAIL buf-scope hub-without-buf pipeline did not complete (rc=$rc)"
+  tail -5 "$D/bufscope.out"
+  exit 9
+fi
+# Case (2): a successful install that never provides the root buf must still
+# be NPM-RED (rc=0), before any regate: the final root-buf check is the gate.
+# Delete the root buf check in pipe4.sh and this case goes green — the
+# pipeline reaches the gate and records a buf-scope review receipt. The
+# regate log from case (1) is stale state for this name; remove it so the
+# gate-arrival check is a clean signal.
+git worktree remove --force "$bufwt"
+rm -f "$STATE/runs/regate-buf-scope.log"
+git worktree add -q --detach "$bufwt" buf-scope-base
+echo '{}' > "$bufwt/package-lock.json"
+mkdir -p "$bufwt/hub"
+echo '{}' > "$bufwt/hub/package-lock.json"
+before_reviews=$(grep -c '^buf-scope review=' "$STATE/pipe.result" 2>/dev/null || true)
+cat > "$D/fakebin/npm" <<'FAKE'
+#!/usr/bin/env bash
+# Every install succeeds; no buf is provided anywhere.
+exit 0
+FAKE
+chmod +x "$D/fakebin/npm"
+rc=0
+PATH="$D/fakebin:$PATH" CANDIDATE_SANDBOX=0 \
+  bash "$P/pipe4.sh" buf-scope "$bufwt" T >"$D/bufscope0.out" 2>&1 || rc=$?
+if (( rc == 0 )) || ! grep -Fx 'buf-scope NPM-RED rc=0' "$STATE/pipe.result"; then
+  echo "FAIL buf-scope missing-root-buf not NPM-RED (rc=$rc)"
+  tail -5 "$D/bufscope0.out"
+  exit 9
+fi
+after_reviews=$(grep -c '^buf-scope review=' "$STATE/pipe.result" 2>/dev/null || true)
+if [[ -e "$STATE/runs/regate-buf-scope.log" ]] || (( after_reviews > before_reviews )); then
+  echo "FAIL buf-scope missing-root-buf reached the gate"
+  exit 9
+fi
+# Case (3): a successful root install followed by a failing hub install must
+# propagate the hub's real exit status (rc=3), again before any regate. The
+# root buf present must NOT mask the hub failure.
+git worktree remove --force "$bufwt"
+rm -f "$STATE/runs/regate-buf-scope.log"
+git worktree add -q --detach "$bufwt" buf-scope-base
+echo '{}' > "$bufwt/package-lock.json"
+mkdir -p "$bufwt/hub"
+echo '{}' > "$bufwt/hub/package-lock.json"
+before_reviews=$(grep -c '^buf-scope review=' "$STATE/pipe.result" 2>/dev/null || true)
+before_lines=$(wc -l < "$STATE/pipe.result")
+cat > "$D/fakebin/npm" <<'FAKE'
+#!/usr/bin/env bash
+prev=""
+prefix=""
+for a in "$@"; do
+  [[ $prev == --prefix ]] && prefix="$a"
+  prev="$a"
+done
+# The root install succeeds and provides buf; the hub install fails.
+if [[ $(realpath -m -- "${prefix:-/nonexistent}") == "$BUFTARGET" ]]; then
+  mkdir -p "$prefix/node_modules/.bin"
+  printf '#!/bin/sh\nexit 0\n' > "$prefix/node_modules/.bin/buf"
+  chmod +x "$prefix/node_modules/.bin/buf"
+  exit 0
+fi
+exit 3
+FAKE
+chmod +x "$D/fakebin/npm"
+rc=0
+PATH="$D/fakebin:$PATH" CANDIDATE_SANDBOX=0 BUFTARGET="$bufwt" \
+  bash "$P/pipe4.sh" buf-scope "$bufwt" T >"$D/bufscope1.out" 2>&1 || rc=$?
+# Require a NEWLY APPENDED `buf-scope NPM-RED rc=3`: case (2) left an identical
+# rc=0 receipt, and case (4) leaves an identical rc=3 one, so a line-presence
+# grep passes on stale receipts. A dropped root-failure receipt (case 4) would
+# leave case (3)'s assertion green here.
+after_lines=$(wc -l < "$STATE/pipe.result")
+if ! tail -n +$((before_lines + 1)) "$STATE/pipe.result" | grep -Fxq 'buf-scope NPM-RED rc=3'; then
+  echo "FAIL buf-scope hub failure receipt was not newly appended (rc=$rc, lines $before_lines->$after_lines)"
+  tail -5 "$D/bufscope1.out"
+  exit 9
+fi
+if (( rc == 0 )); then
+  echo "FAIL buf-scope hub failure did not exit non-zero (rc=$rc)"
+  tail -5 "$D/bufscope1.out"
+  exit 9
+fi
+after_reviews=$(grep -c '^buf-scope review=' "$STATE/pipe.result" 2>/dev/null || true)
+if [[ -e "$STATE/runs/regate-buf-scope.log" ]] || (( after_reviews > before_reviews )); then
+  echo "FAIL buf-scope hub failure reached the gate"
+  exit 9
+fi
+# Case (4): a failing install must fail with its real exit status, rc=3. A
+# fresh worktree: the previous cases left a root buf, and with one present the
+# install block never runs.
+git worktree remove --force "$bufwt"
+git worktree add -q --detach "$bufwt" buf-scope-base
+echo '{}' > "$bufwt/package-lock.json"
+mkdir -p "$bufwt/hub"
+echo '{}' > "$bufwt/hub/package-lock.json"
+before_lines=$(wc -l < "$STATE/pipe.result")
+cat > "$D/fakebin/npm" <<'FAKE'
+#!/usr/bin/env bash
+exit 3
+FAKE
+chmod +x "$D/fakebin/npm"
+rc=0
+PATH="$D/fakebin:$PATH" CANDIDATE_SANDBOX=0 \
+  bash "$P/pipe4.sh" buf-scope "$bufwt" T >"$D/bufscope2.out" 2>&1 || rc=$?
+# Same freshness rule: the case-(3) hub failure left an identical rc=3 line, so
+# this must be a NEW append — otherwise dropping the root-failure record in
+# pipe4.sh leaves the regression green on the stale receipt. The pipeline must
+# also never reach regate or review.
+after_lines=$(wc -l < "$STATE/pipe.result")
+if ! tail -n +$((before_lines + 1)) "$STATE/pipe.result" | grep -Fxq 'buf-scope NPM-RED rc=3'; then
+  echo "FAIL buf-scope install-failure receipt was not newly appended (rc=$rc, lines $before_lines->$after_lines)"
+  tail -5 "$D/bufscope2.out"
+  exit 9
+fi
+if (( rc == 0 )) || [[ -e "$STATE/runs/regate-buf-scope.log" ]]; then
+  echo "FAIL buf-scope install failure reached the gate (rc=$rc)"
+  tail -5 "$D/bufscope2.out"
+  exit 9
+fi
+git worktree remove --force "$bufwt"

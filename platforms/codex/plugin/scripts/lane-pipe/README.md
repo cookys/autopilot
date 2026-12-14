@@ -1,0 +1,88 @@
+# Fleet lane pipeline
+
+From an autopilot checkout on Linux, point the installer at two existing
+checkouts of the same target repository. Configure a named local gateway
+from `scripts/lib/local-sandbox-endpoints.json` in the dispatch environment.
+Keep credentials outside the lane config.
+
+```bash
+cd scripts/lane-pipe
+./install.sh --seat host/seat --session "$FLEET_SESSION" \
+  --repo "$HOME/src/target" --hetero-clone "$HOME/src/target-dispatch" \
+  --worktree-root "$HOME/worktrees" --state-dir "$HOME/.local/state/lanes" \
+  --endpoint qwen4_35b_local --model qwen4-a3b --quota 4
+./queue-owner.sh --dry-run
+./queue-owner-sup.sh
+```
+
+The installer checks dispatch, Fleet, Node, Git and gateway reachability.
+Repeat the same flags to check for drift. Use Bash, Node 20.10+, flock and
+GNU coreutils. The review pipeline needs the target's Fleet deploy scripts
+for regating. Missing gates block the lane. Ready and blocked results go to
+`queue-{ready,blocked}.txt` in the state directory. The owner does not merge
+or deploy.
+
+## Configuration
+
+The trusted Bash file defaults to
+`${XDG_CONFIG_HOME:-$HOME/.config}/autopilot/lane-pipe.env`.
+Export `LANE_PIPE_CONFIG` for another path. Installer flags use lowercase
+and hyphens, with `--state-dir` for STATE and `--quota` for LANE_TARGET.
+
+* SEAT accepts a qualified address. SESSION is required at launch and can
+  come from FLEET_SESSION or AUTOPILOT_SESSION.
+* REPO, HETERO_CLONE, WORKTREE_ROOT and STATE are absolute paths.
+  BASE defaults to origin/develop. AP defaults to this autopilot checkout.
+* ENDPOINT, MODEL and LOCAL_FAMILY select the local implementation route.
+  TERRA_MODEL and GROK_MODEL select the Codex and Grok models.
+  REVIEWERS lists ordered runner:model pairs separated by commas.
+* LIVE_PIN points to a symlink whose target basename is the deployed SHA.
+  LIVE_SHA overrides it. Unknown deployment needs separate evidence.
+* LANE_TARGET is the quota for owner repairs. Set the hub's ticket-run quota
+  accordingly. Only the hub supplies new tickets.
+
+For each hub ticket-run event, invoke
+`OWNER_MODE=1 ./launch.sh local TASK SHORT BRIEF [BASE]` or
+`OWNER_MODE=1 ./launch-terra.sh TASK SHORT BRIEF [BASE]` (launch-terra.sh
+supplies the `codex` runner; launch.sh always takes the runner as its first
+argument). Use a unique short name per attempt. Without OWNER_MODE the
+launcher handles review synchronously. launch.sh admits one live dispatch per
+ticket: an overlapping launch for the same ticket exits with `lane_busy`
+while a dispatcher for that ticket is still running. The liveness check
+verifies the dispatcher PID and its recorded process start time together, so
+a recycled PID worn by an unrelated process never blocks a fresh launch.
+When no start identity is recorded — a dispatcher published by an older
+version, or one whose start time could not be read — the PID alone decides
+and a live PID stays busy: an unknown start identity is never treated as a
+mismatch, so only a verified mismatch frees the ticket.
+after-run.sh closes
+the child and hands only committed work to the pipe; a boundary_rejected
+receipt rides the retry chain and never reaches the pipe, whether or not it
+carried a commit.
+
+## Offline tests
+
+```bash
+for test in test/*.sh; do bash "$test" || exit 1; done
+```
+
+The tests are self-contained: offline owner replay, the pipe end-to-end
+fixture, the installer regression and the portability scan. Set TMPDIR
+outside the worktree (it defaults to /tmp); HOME is a scratch `.t` dir the
+test creates itself.
+
+## Deferred tooling (follow-up ticket)
+
+The minimal core drops the qc/A-B and readout tooling. Their files are
+removed and the core paths that referenced them degrade instead of calling:
+
+* readout.sh / runs.js / refill.sh — utilization reporting and lane refill.
+  launch.sh keeps its own per-ticket admission (lock + live-dispatcher
+  check) inline; the runs.js-based reporting and refill stay deferred.
+* rb-terra.sh — the no_op readback chain. A `no_op` receipt parks the row
+  in an inert `readback` stage; the owner never schedules it.
+* hp-run.sh — hotpath QC/AB measurement. pipe4.sh stops after a
+  SHIP-AS-IS review receipt; the owner treats that receipt as the tip.
+* conflict-fix.sh / launch2b.sh — superseded by rewt.sh and launch.sh.
+
+Restoring any of them is follow-up work, not a core fix.

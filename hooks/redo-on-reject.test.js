@@ -74,3 +74,42 @@ test('failed task lookup does not block a later assigned task', () => {
     assert.equal(audit[0].reason, 'fleet-task-show-failed');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('FLEET_SEAT alone identifies the assigned seat', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'redo-seat-'));
+  try {
+    const transcript = path.join(dir, 'transcript');
+    const calls = path.join(dir, 'calls');
+    const fleet = path.join(dir, 'fleet');
+    const redo = path.join(dir, 'redo.js');
+    fs.writeFileSync(fleet, '#!/bin/sh\nprintf \'{"task":{"assignee":"team/host/seat"}}\\n\'\n', { mode: 0o755 });
+    fs.writeFileSync(redo, "require('fs').appendFileSync(process.env.CALLS, 'dispatch\\n'); console.log(JSON.stringify({pid:123}));\n");
+    fs.writeFileSync(transcript, JSON.stringify({ type: 'user', message: { content: `<channel source="fleet">result_rejected ${task}</channel>` } }) + '\n');
+    const env = { ...process.env, AUTOPILOT_STATE_DIR: dir, FLEET_SEAT: 'team/host/seat', FLEET_BIN: fleet, REDO_DISPATCH: redo, CALLS: calls };
+    delete env.AUTOPILOT_FLEET_ADDRESS; delete env.FLEET_ADDRESS; delete env.FLEET_MEMBER;
+    const result = spawnSync(process.execPath, [hook], { input: JSON.stringify({ transcript_path: transcript, cwd: dir }), env, encoding: 'utf8' });
+    assert.equal(result.status, 0);
+    assert.equal(fs.readFileSync(calls, 'utf8'), 'dispatch\n');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('queued fleet attachment dispatches once and ignores queue removal', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'redo-attachment-'));
+  try {
+    const transcript = path.join(dir, 'transcript');
+    const calls = path.join(dir, 'calls');
+    const fleet = path.join(dir, 'fleet');
+    const redo = path.join(dir, 'redo.js');
+    fs.writeFileSync(fleet, '#!/bin/sh\nprintf \'{"task":{"assignee":"seat"}}\\n\'\n', { mode: 0o755 });
+    fs.writeFileSync(redo, "require('fs').appendFileSync(process.env.CALLS, 'dispatch\\n'); console.log(JSON.stringify({pid:123}));\n");
+    const prompt = `<channel source="fleet">result_rejected ${task}</channel>`;
+    fs.writeFileSync(transcript, [JSON.stringify({ type: 'attachment', attachment: { type: 'queued_command', prompt } }), JSON.stringify({ type: 'queue-operation', operation: 'remove', content: prompt })].join('\n') + '\n');
+    const env = { ...process.env, AUTOPILOT_STATE_DIR: dir, AUTOPILOT_FLEET_ADDRESS: 'seat', FLEET_BIN: fleet, REDO_DISPATCH: redo, CALLS: calls };
+    const result = spawnSync(process.execPath, [hook], { input: JSON.stringify({ transcript_path: transcript, cwd: dir }), env, encoding: 'utf8' });
+    assert.equal(result.status, 0);
+    assert.equal(fs.readFileSync(calls, 'utf8'), 'dispatch\n');
+    const hash = crypto.createHash('sha256').update(transcript).digest('hex');
+    const seatHash = crypto.createHash('sha256').update('seat').digest('hex').slice(0, 12);
+    assert.equal(Number(fs.readFileSync(path.join(dir, `redo-on-reject-${hash}-${seatHash}.offset`), 'utf8')), fs.statSync(transcript).size);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

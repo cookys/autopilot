@@ -7,13 +7,15 @@ const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { scanTranscriptLines, readScanOffset, writeScanOffset } = require('./lib/read-transcript-tail.js');
 const markers = require('./lib/redo-on-reject-markers.json');
+const { seatFromAddress } = require('./lib/pm-resume.js');
 const pluginRoot = path.resolve(__dirname, '..');
 const state = process.env.AUTOPILOT_STATE_DIR || path.join(os.homedir(), '.autopilot', 'state');
 const member = value => String(value || '').split('/').pop().replace(/@.*$/, '').trim();
 
 function run() {
   const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
-  const seat = member(process.env.AUTOPILOT_FLEET_ADDRESS || process.env.FLEET_ADDRESS || process.env.FLEET_MEMBER);
+  const resolved = seatFromAddress(process.env.AUTOPILOT_FLEET_ADDRESS || process.env.FLEET_ADDRESS || process.env.FLEET_MEMBER || process.env.FLEET_SEAT);
+  const seat = resolved && resolved.member.trim();
   if (payload.agent_id || !seat || !payload.transcript_path) return;
   const hash = crypto.createHash('sha256').update(payload.transcript_path).digest('hex');
   const seatHash = crypto.createHash('sha256').update(seat).digest('hex').slice(0, 12);
@@ -25,8 +27,8 @@ function run() {
   const scan = scanTranscriptLines(payload.transcript_path, readScanOffset(offset), line => {
     if (!line.includes('channel')) return;
     let row; try { row = JSON.parse(line); } catch { return; }
-    if (row.type !== 'user') return;
-    const content = row.message && row.message.content;
+    const content = row.type === 'user' ? row.message && row.message.content
+      : row.type === 'attachment' && row.attachment && row.attachment.type === 'queued_command' && typeof row.attachment.prompt === 'string' ? row.attachment.prompt : null;
     const texts = typeof content === 'string' ? [content] : Array.isArray(content) ? content.filter(x => x && x.type === 'text').map(x => x.text) : [];
     for (const text of texts) {
       if (typeof text !== 'string') continue;

@@ -669,6 +669,36 @@
    "reason": "Sibling temp in the --out file's own directory; mv-consumed onto --out immediately (rm -f'd on failure); its parent comes from the caller's --out, not the temp root."
   },
   {
+   "file": "scripts/convergence-readout.js",
+   "match": "const base = (env && env.TMPDIR) || os.tmpdir();",
+   "reason": "Selects the temp-root parent only; the mkdtemp on the next line allocates the registered convergence-readout-* prefix."
+  },
+  {
+   "file": "scripts/dispatch-hetero.sh",
+   "match": "mktemp -d \"$SANDBOX_TMP/fleet-readonly-XXXXXX\"",
+   "reason": "Allocates fleet-readonly-* inside this dispatch own bwrap scratch dir (registered dispatch-hetero-sandbox-* root); the SANDBOX_TMP rm -rf in the EXIT cleanup path removes it."
+  },
+  {
+   "file": "scripts/dispatch-hetero.sh",
+   "match": "${WT}.autopilot-nonclaude-deny-tmp-XXXXXX",
+   "reason": "Allocates the registered autopilot-nonclaude-deny-tmp-* prefix under the worktree path (the gate cannot extract a prefix from a variable-root path); removed by nonclaude_home_deny_cleanup."
+  },
+  {
+   "file": "scripts/dispatch-refill.sh",
+   "match": "rail-runs-dir 2>/dev/null || printf",
+   "reason": "Runs-dir resolver fallback (same shape as the dispatch-ticket.sh runs entry): prints the temp root path when the resolver is unavailable; allocates nothing."
+  },
+  {
+   "file": "scripts/dispatch-refill.sh",
+   "match": "printf '%s' \"${TMPDIR:-/tmp}\"",
+   "reason": "The else-branch of the same runs-dir resolver: prints the temp root path; allocates nothing."
+  },
+  {
+   "file": "scripts/refill-sweep.sh",
+   "match": "echo \"refill-sweep: mktemp failed\"",
+   "reason": "Continuation lines of the registered refill-sweep-live-* and refill-sweep-reasons-* mktemp failure handlers above; they allocate nothing."
+  },
+  {
    "file": "scripts/dispatch-ticket.sh",
    "match": "rail-runs-dir 2>/dev/null || printf '%s' \"${TMPDIR:-/tmp}\"",
    "reason": "Runs-dir resolver fallback (same shape as dispatch-refill.sh's): prints the temp root path when the resolver is unavailable; allocates nothing itself — the mktemp'd wrapper prefix is registered in tmp-residue-registry.json."

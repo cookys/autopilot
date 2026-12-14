@@ -7,7 +7,7 @@ const path = require('path');
 const { parse, splitTurns, judge, readTail } = require('./lib/pm-own-fault-judge.js');
 const { gateHint } = require('./lib/gate-hint.js');
 function main(raw, env = process.env) {
-  const mode = String(env.AUTOPILOT_PM_OWN_FAULT_GATE || 'log').trim().toLowerCase();
+  const mode = String(env.AUTOPILOT_PM_OWN_FAULT_GATE || 'block').trim().toLowerCase();
   if (mode === 'off') return null;
   const addr = String(env.AUTOPILOT_FLEET_ADDRESS || env.FLEET_ADDRESS || '').trim().replace(/@.*$/, '').split('/').pop();
   if (addr !== 'pm--claude') return null;

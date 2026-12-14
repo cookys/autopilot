@@ -137,14 +137,15 @@ function compareTree(rel) {
   // Mirror sync-codex-plugin-skills.sh SCRIPT_EXCLUDES: the Codex payload
   // deliberately omits the OpenCode installer scripts.
   // BL-0383: the directory entry docs (CLAUDE.md, AGENTS.md) are left out of scripts/ and references/.
-  const scriptExcludes = new Set(['install-opencode.sh', 'sync-opencode-plugin.sh', 'CLAUDE.md', 'AGENTS.md',
+  // tests/ is a SCRIPT_EXCLUDES directory entry: the whole dir stays out of the package.
+  const scriptExcludes = new Set(['install-opencode.sh', 'sync-opencode-plugin.sh', 'CLAUDE.md', 'AGENTS.md', 'tests',
     // Claude-only tools the sync leaves out (SCRIPT_EXCLUDES in sync-codex-plugin-skills.sh, 1c86d4f10); matched by basename.
     'ansi-to-html-grid.js', 'pm-auto-handoff.js', 'ticket-claude-usage.js', 'wasted-turns-report.js', 'wasted-turns-classify.js',
     'hook-member-stats.js', 'seat-closeout-counts.js', 'gate-block-stats.js', 'usage-week-collect.js', 'usage-week-export.sh', 'usage-week-report.js']);
   // tests are not shipped in the package; PM 01M7XRRV
   const shippedTest = (file) => /\.test\.(js|sh|mjs)$/.test(file);
   const excluded = (file) => (
-    (rel === 'scripts' && (scriptExcludes.has(path.basename(file)) || shippedTest(file)))
+    (rel === 'scripts' && (scriptExcludes.has(file.split('/')[0]) || scriptExcludes.has(path.basename(file)) || shippedTest(file)))
     || (rel === 'references' && (file === 'CLAUDE.md' || file === 'AGENTS.md'))
     || (rel === 'profiles' && file.startsWith('baselines/'))
   );
@@ -227,6 +228,8 @@ for (const [sourceRel, destinationRel] of [
   ['hooks/askpm-log.js', 'hooks/askpm-log.js'],
   ['hooks/native-msg-record.js', 'hooks/native-msg-record.js'],
   ['hooks/native-msg-flush.js', 'hooks/native-msg-flush.js'],
+  ['hooks/pm-own-fault-gate.js', 'hooks/pm-own-fault-gate.js'],
+  ['hooks/redo-on-reject.js', 'hooks/redo-on-reject.js'],
   ['hooks/stop-aggregator-lib.js', 'hooks/stop-aggregator-lib.js'],
   ['hooks/lane-rule-landing-guard.js', 'hooks/lane-rule-landing-guard.js'],
   ['hooks/transcript-reader-lib.js', 'hooks/transcript-reader-lib.js'],
@@ -260,7 +263,7 @@ const hookEntries = fs.existsSync(path.join(pluginDir, 'hooks'))
   ? fs.readdirSync(path.join(pluginDir, 'hooks')).sort() : [];
 if (JSON.stringify(hookEntries) !== JSON.stringify([
   '_shared', 'ask-decision.js', 'askpm-log.js', 'dirty-protected-paths.js', 'hooks.json', 'lane-rule-landing-guard.js', 'lib', 'live-session-lib.js', 'native-msg-flush.js', 'native-msg-record.js', 'orchestrator-edit-gate-lib.js',
-  'owner-question-guard.js', 'permission-block-lib.js', 'post-compact.js', 'pre-effect.js',
+  'owner-question-guard.js', 'permission-block-lib.js', 'pm-own-fault-gate.js', 'post-compact.js', 'pre-effect.js', 'redo-on-reject.js',
   'state-checkpoint-lib.js', 'stop-aggregator-lib.js', 'transcript-reader-lib.js',
 ])) {
   failures.push(`hooks entries ${hookEntries.join(',')}`);
@@ -474,7 +477,7 @@ printf "'use strict';\n" > "$SYNC_SANDBOX/platforms/codex/hooks/pre-effect.js"
 printf "'use strict';\n" > "$SYNC_SANDBOX/platforms/codex/hooks/post-compact.js"
 printf "'use strict';\n" > "$SYNC_SANDBOX/hooks/orchestrator-edit-gate-lib.js"
 printf "'use strict';\n" > "$SYNC_SANDBOX/hooks/dirty-protected-paths.js"
-for hook_lib in transcript-reader-lib.js state-checkpoint-lib.js live-session-lib.js permission-block-lib.js ask-decision.js owner-question-guard.js askpm-log.js native-msg-record.js native-msg-flush.js stop-aggregator-lib.js lane-rule-landing-guard.js; do
+for hook_lib in transcript-reader-lib.js state-checkpoint-lib.js live-session-lib.js permission-block-lib.js ask-decision.js owner-question-guard.js askpm-log.js native-msg-record.js native-msg-flush.js pm-own-fault-gate.js stop-aggregator-lib.js lane-rule-landing-guard.js redo-on-reject.js; do
   printf "'use strict';\n" > "$SYNC_SANDBOX/hooks/$hook_lib"
   cp "$SYNC_SANDBOX/hooks/$hook_lib" "$SYNC_SANDBOX/platforms/codex/plugin/hooks/$hook_lib"
 done

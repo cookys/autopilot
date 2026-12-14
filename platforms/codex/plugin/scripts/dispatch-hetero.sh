@@ -10027,7 +10027,8 @@ if (isCc && envelopePath) {
     const obj = JSON.parse(fs.readFileSync(envelopePath, 'utf8'));
     if (obj && typeof obj === 'object' && !Array.isArray(obj)
         && obj.type === 'result' && obj.is_error === true) {
-      if (obj.api_error_status === 404) modelUnsupported = true;
+      if (obj.api_error_status === 404 && typeof obj.result === 'string'
+          && /issue with the selected model/i.test(obj.result)) modelUnsupported = true;
       else accept('cc-shim', obj.api_error_status, 'api_error_status');
     }
   } catch { /* missing or unparseable envelope: no structured evidence */ }

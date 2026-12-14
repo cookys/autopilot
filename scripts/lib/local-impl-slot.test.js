@@ -528,11 +528,21 @@ for (const [label, glmStatus, qwenStatus, family] of [
 //   roles check entirely would make these tests fail on non-empty stdout.
 // - disabled: the same table with enabled true reaches the probe; only enabled false
 //   prints "local_first disabled".
-// - role_endpoints: without the intersection the probe would also try glm_local and
-//   choose it (more free slots in the fixture), so the assertion endpoint==qwen_local
-//   fails without the role_endpoints filter.
-function fakeLocalFirstTable(extra) {
+// - preferred-seat order (Fleet 01M9TH43500T3NVNW7517GKB3V): the implementer probe reads
+//   the routing table's implementer row first (roles.implementer.endpoint/model). Without
+//   that lookup the candidate list stays role_endpoints-only and qwen_local wins even when
+//   qwen4_35b_local is reachable — reverting the table-row lookup makes the both-reachable
+//   test red (it picks qwen_local). Without the roster gate the unrecognized-fallback test
+//   is red: cc-shim answers [claude-code:unrecognized_model] for a fallback model id its
+//   roster does not name, so the probe must not choose it.
+function fakeLocalFirstTable(extra, extraTop) {
+  // Live shape: the roles section carries the implementer row (endpoint/model) the probe
+  // reads for its preferred seat; the fixture table mirrors routing-table.json's role row.
   const table = {
+    roles: {
+      implementer: { model: 'qwen4-a3b', endpoint: 'qwen4_35b_local', runner: 'cc-shim' },
+      ...(extraTop && extraTop.roles),
+    },
     local_first: {
       enabled: true,
       roles: ["hands", "implementer"],
@@ -600,8 +610,84 @@ test("--probe-only refuses when local_first is disabled on stderr with empty std
   assert.match(got.err, /local_first disabled/);
 });
 
-test("--probe-only implementer considers only role_endpoints qwen_local", async (t) => {
-  const { env, servers } = await fakeHealthEndpoints(t);
+// Fleet 01M9TH43500T3NVNW7517GKB3V: the probe-only implementer order. The routing table's
+// implementer row (roles.implementer.endpoint/model) is the preferred seat and is probed
+// FIRST; role_endpoints stays the fallback pool. qwen_local (the fallback seat) is only
+// chosen when cc-shim recognizes the model id the endpoint serves (local-sandbox-endpoints.json
+// roster via local-model-names.js) — an unrecognized id is exactly what produced
+// [claude-code:unrecognized_model] and the 40-minute hard timeout.
+function endpointEnv(name, url, servedId, extra = {}) {
+  const prefix = "AUTOPILOT_ENDPOINT_" + name.toUpperCase() + "_LOCAL_";
+  return {
+    [prefix + "URL"]: url,
+    [prefix + "MODEL"]: servedId,
+    [prefix + "TOKEN"]: "",
+    [prefix + "TRANSPORT"]: "plaintext-private",
+    ...extra,
+  };
+}
+
+function startServing(t, name, servedId, status = 200) {
+  const server = http.createServer((req, res) => {
+    res.writeHead(status).end(status === 200 ? JSON.stringify({ data: [{ id: servedId }] }) : "{}");
+  });
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      t.after(() => server.close());
+      resolve({ env: endpointEnv(name, `http://127.0.0.1:${server.address().port}/v1`, servedId), server });
+    });
+  });
+}
+
+test("--probe-only implementer prefers the routing-table seat when both endpoints are reachable", async (t) => {
+  const qwen4 = await startServing(t, "qwen4_35b", "qwen4-a3b");
+  const qwen = await startServing(t, "qwen", "qwen-local");
+  const env = readyEnv({ ...qwen4.env, ...qwen.env });
+  const { file, dir } = fakeLocalFirstTable({ endpoints: ["qwen4_35b_local", "qwen_local"] });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const got = await spawnProbe(file, env, "implementer");
+  assert.equal(got.code, 0, got.err);
+  const parsed = JSON.parse(got.out);
+  assert.equal(parsed.choose, true);
+  assert.equal(parsed.endpoint, "qwen4_35b_local");
+  assert.equal(parsed.model, "qwen4-a3b");
+});
+
+test("--probe-only implementer falls back to qwen_local when the table seat is unreachable", async (t) => {
+  const dead = await startServing(t, "qwen4_35b", "qwen4-a3b", 503);
+  const qwen = await startServing(t, "qwen", "qwen-local");
+  const env = readyEnv({ ...dead.env, ...qwen.env });
+  const { file, dir } = fakeLocalFirstTable({ endpoints: ["qwen4_35b_local", "qwen_local"] });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const got = await spawnProbe(file, env, "implementer");
+  assert.equal(got.code, 0, got.err);
+  const parsed = JSON.parse(got.out);
+  assert.equal(parsed.choose, true);
+  assert.equal(parsed.endpoint, "qwen_local");
+  assert.equal(parsed.model, "qwen-local");
+});
+
+test("--probe-only implementer refuses an unrecognized fallback model (cc-shim roster gate)", async (t) => {
+  // The fallback endpoint serves an id outside the roster's accepted names for it:
+  // cc-shim would answer [claude-code:unrecognized_model], so the seat is not chosen.
+  const dead = await startServing(t, "qwen4_35b", "qwen4-a3b", 503);
+  const qwen = await startServing(t, "qwen", "totally-unknown-model");
+  const env = readyEnv({ ...dead.env, ...qwen.env });
+  const { file, dir } = fakeLocalFirstTable({ endpoints: ["qwen4_35b_local", "qwen_local"] });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const got = await spawnProbe(file, env, "implementer");
+  assert.equal(got.code, 1);
+  const parsed = JSON.parse(got.out);
+  assert.equal(parsed.choose, false);
+  assert.match(got.err, /unrecognized|not a name|roster/i);
+});
+
+test("--probe-only implementer falls back to the role_endpoints seat when the table seat is not ready", async (t) => {
+  // The role_endpoints intersection (qwen_local) stays the fallback pool: the table seat
+  // (qwen4_35b_local) has no URL in this env, so it reads endpoint_not_ready and the
+  // role_endpoints candidate wins — the pre-fix single-candidate behavior, now as a fallback.
+  const qwen = await startServing(t, "qwen", "qwen-local");
+  const env = readyEnv(qwen.env);
   const { file, dir } = fakeLocalFirstTable();
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const got = await spawnProbe(file, env, "implementer");
@@ -609,8 +695,27 @@ test("--probe-only implementer considers only role_endpoints qwen_local", async 
   const parsed = JSON.parse(got.out);
   assert.equal(parsed.choose, true);
   assert.equal(parsed.endpoint, "qwen_local");
-  assert.equal(servers.glm, undefined);
-  assert.deepEqual(servers.qwen, ["/v1/models"]);
+});
+
+test("--probe-only implementer prefers the table seat even when the fallback seat was the last round-robin pick", async (t) => {
+  // The rr state file records the previous family. With qwen_local last chosen, a naive
+  // merged candidate list would rotate qwen_local to the front; the preferred seat must
+  // still win when it is reachable (Fleet 01M9TH43500T3NVNW7517GKB3V).
+  const qwen4 = await startServing(t, "qwen4_35b", "qwen4-a3b");
+  const qwen = await startServing(t, "qwen", "qwen-local");
+  const rrDir = fs.mkdtempSync(path.join(os.tmpdir(), "lis-rr-pref-"));
+  t.after(() => fs.rmSync(rrDir, { recursive: true, force: true }));
+  const rrFile = path.join(rrDir, "rr.json");
+  fs.writeFileSync(rrFile, JSON.stringify({ family: "qwen" }));
+  const env = readyEnv({ ...qwen4.env, ...qwen.env, AUTOPILOT_LOCAL_SLOT_RR_FILE: rrFile });
+  const { file, dir } = fakeLocalFirstTable({ endpoints: ["qwen4_35b_local", "qwen_local"] });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const got = await spawnProbe(file, env, "implementer");
+  assert.equal(got.code, 0, got.err);
+  const parsed = JSON.parse(got.out);
+  assert.equal(parsed.choose, true);
+  assert.equal(parsed.endpoint, "qwen4_35b_local");
+  assert.equal(parsed.model, "qwen4-a3b");
 });
 
 test("--probe-only hands without role_endpoints still probes every endpoint", async (t) => {
@@ -632,12 +737,13 @@ test("--probe-only hands without role_endpoints still probes every endpoint", as
 // context never loaded the endpoints file, env[tokenEnv] stayed undefined, and the endpoint
 // read endpoint_not_ready (the "補位 started 永遠 0" symptom). Negative control: revert the
 // --probe-only env load and the token reachability probe in local-impl-slot.js and this goes
-// red (choose=false, endpoint_not_ready).
+// red (choose=false, endpoint_not_ready). The served id is a roster name for qwen_local
+// (Fleet 01M9TH43500T3NVNW7517GKB3V's recognition gate), so the token-backed seat is chosen.
 test('--probe-only picks a token-backed endpoint and authenticates the health probe', async (t) => {
   const requests = [];
   const server = http.createServer((req, res) => {
     requests.push({ auth: req.headers.authorization, api: req.headers['x-api-key'], url: req.url });
-    res.writeHead(200).end(JSON.stringify({ data: [{ id: 'fake-qwen' }] }));
+    res.writeHead(200).end(JSON.stringify({ data: [{ id: 'qwen-local' }] }));
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(() => server.close());
@@ -649,7 +755,7 @@ test('--probe-only picks a token-backed endpoint and authenticates the health pr
   const env = readyEnv({
     AUTOPILOT_ENDPOINTS_ENV: file,
     AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: 'http://127.0.0.1:' + server.address().port + '/v1',
-    AUTOPILOT_ENDPOINT_QWEN_LOCAL_MODEL: 'fake-qwen',
+    AUTOPILOT_ENDPOINT_QWEN_LOCAL_MODEL: 'qwen-local',
   });
   delete env.AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN; // token must come from the file, not the env
   const { file: tableFile, dir: tableDir } = fakeLocalFirstTable();
@@ -659,7 +765,7 @@ test('--probe-only picks a token-backed endpoint and authenticates the health pr
   const parsed = JSON.parse(got.out);
   assert.equal(parsed.choose, true);
   assert.equal(parsed.endpoint, 'qwen_local');
-  assert.equal(parsed.model, 'fake-qwen');
+  assert.equal(parsed.model, 'qwen-local');
   assert.equal(parsed.local_lease.mode, 'token_reachability');
   // The probe carried the token as Bearer + x-api-key (endpoint-probe.js shape), and the
   // token VALUE never appears in the result JSON.

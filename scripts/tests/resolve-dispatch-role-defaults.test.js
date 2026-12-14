@@ -127,6 +127,13 @@ test('hands uses healthy local model and falls back to haiku', async (t) => {
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => server.close());
+  // The routing-table implementer seat (qwen4_35b_local/qwen4-a3b) reachable, so the
+  // implementer probe has a preferred endpoint to choose (Fleet 01M9TH43500T3NVNW7517GKB3V).
+  const qwen4Server = require('node:http').createServer((req, res) => {
+    res.writeHead(200).end(JSON.stringify({ data: [{ id: 'qwen4-a3b' }] }));
+  });
+  await new Promise(resolve => qwen4Server.listen(0, '127.0.0.1', resolve));
+  t.after(() => qwen4Server.close());
   const exec = require('node:util').promisify(require('node:child_process').execFile);
   const env = { ...process.env, AUTOPILOT_POOL_MECH_ROUTE: '0', AUTOPILOT_LOCAL_FIRST: '1',
     MODEL_ROUTING_CONFIG_OVERRIDE: '/dev/null',
@@ -134,7 +141,10 @@ test('hands uses healthy local model and falls back to haiku', async (t) => {
     AUTOPILOT_CLAUDE_LOAD_THRESHOLD: '100', AUTOPILOT_CLAUDE_LOAD_THRESHOLD_7D: '100', AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: 'http://127.0.0.1:9',
     AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN: '', AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN: '',
     AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT: 'plaintext-private', AUTOPILOT_ENDPOINT_GLM_LOCAL_MODEL: 'glm-fixture',
-    AUTOPILOT_ENDPOINT_GLM_LOCAL_URL: 'http://127.0.0.1:'+server.address().port };
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_URL: 'http://127.0.0.1:'+server.address().port,
+    AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_TOKEN: '', AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_TRANSPORT: 'plaintext-private',
+    AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_MODEL: 'qwen4-a3b',
+    AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_URL: 'http://127.0.0.1:'+qwen4Server.address().port };
   async function role(name) {
     const { stdout } = await exec('bash', [RESOLVE, '--role', name], { env, cwd: ROOT });
     const line = stdout.trim().split(/\n/).reverse().find((l) => l.trim().startsWith('{'));
@@ -143,7 +153,14 @@ test('hands uses healthy local model and falls back to haiku', async (t) => {
   const got = await role('hands');
   assert.equal(got.runner, 'local');
   assert.equal(got.model, 'glm-fixture');
-  assert.equal((await role('implementer')).model, 'qwen4-a3b');
+  // Fleet 01M9TH43500T3NVNW7517GKB3V: the implementer probe now prefers the routing-table
+  // implementer endpoint (qwen4_35b_local/qwen4-a3b) over the role_endpoints fallback
+  // (qwen_local/qwen-local), so the probe chooses it directly (source local-first) instead
+  // of falling through to the table default.
+  const impl = await role('implementer');
+  assert.equal(impl.model, 'qwen4-a3b');
+  assert.equal(impl.source, 'local-first');
+  assert.equal(impl.endpoint, 'qwen4_35b_local');
   env.AUTOPILOT_LOCAL_FIRST = '0';
   assert.equal((await role('hands')).model, 'haiku');
   env.AUTOPILOT_LOCAL_FIRST = '1';

@@ -307,7 +307,7 @@ function readResultTip(file) {
   if (tip === 'no_source' || tip === 'skipped_by_flag') return { ok: true, tip };
   if (tip && typeof tip === 'object' && !Array.isArray(tip) && tip.status === 'pass') {
     const commit = typeof tip.commit === 'string' ? tip.commit.trim() : '';
-    if (!/^[0-9a-f]{7,40}$/i.test(commit)) {
+    if (!/^[0-9a-f]{40}$/i.test(commit)) {
       return { ok: false, reason: `tip_verify pass carries no usable commit (got ${JSON.stringify(tip.commit ?? null)})` };
     }
     return { ok: true, tip, commit };
@@ -723,7 +723,7 @@ function main() {
       finish({ status: 'verify_not_green', detail: adopted.reason }, 1);
     }
     const resolved = adopted.commit ? git(['rev-parse', '--verify', `${adopted.commit}^{commit}`]) : null;
-    if (adopted.commit && (resolved.status !== 0 || resolved.stdout.trim().toLowerCase() !== tipSha.toLowerCase())) {
+    if (adopted.commit && (adopted.commit.toLowerCase() !== tipSha.toLowerCase() || resolved.status !== 0 || resolved.stdout.trim().toLowerCase() !== tipSha.toLowerCase())) {
       finish({
         status: 'verify_not_green',
         detail: `tip_verify passed at ${adopted.commit}, not the branch tip ${tipSha} (stale result: the branch moved after the verify)`,
@@ -835,7 +835,10 @@ function main() {
     const moved = mergeMovedBase(git, opts, log.logPath);
     if (moved.status === 'conflict') finish({ status: 'conflict', conflicted: moved.conflicted, checks }, 1);
     if (moved.status === 'merge_failed') finish({ status: 'merge_failed', detail: moved.detail, checks }, 1);
-    if (!opts.suitesResult && !opts.resultFile && opts.suiteCmd) {
+    if (!opts.suiteCmd && (opts.suitesResult || opts.resultFile) && opts.suites !== 'none') {
+      finish({ status: 'base_moved', detail: 'fresh suite evidence unavailable after absorbing the base', checks }, 1);
+    }
+    if (opts.suiteCmd) {
       const suites = run(opts.suiteCmd);
       const failed = failingSuites(suites.stdout);
       let fresh = failed.filter((name) => !opts.known.has(name));

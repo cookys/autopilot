@@ -303,7 +303,7 @@ function restartSandbox({ enabled = true, exclude, valid = true } = {}) {
   return { sb, env, state, argv, seat };
 }
 
-test('auto restart: landed + enabled sends exactly one fresh restart, a second landing within 10 min sends none', () => {
+test('auto restart: landed + enabled sends exactly one clear, a second landing within 10 min sends none', () => {
   const t = restartSandbox();
   try {
     t.state('s1');
@@ -311,13 +311,13 @@ test('auto restart: landed + enabled sends exactly one fresh restart, a second l
     assert.strictEqual(r.status, 0);
     assert.strictEqual(decision(r), null, r.stdout);
     const fp = path.join(t.sb.stateDir, 'fingerprint-s1.json');
-    assert.deepStrictEqual(t.argv(), [`seat clear cookys/testhost/${t.seat} --reason autopilot handoff-landed t2 fp=${fp}`]);
-    assert.ok(!t.argv()[0].includes('--wait'));
+    assert.deepStrictEqual(t.argv(), ['seat pause --reason handoff-clear --max-min 10', `seat clear cookys/testhost/${t.seat} --reason autopilot handoff-landed t2 fp=${fp}`]);
+    assert.ok(!t.argv()[1].includes('--wait'));
     const st = JSON.parse(fs.readFileSync(path.join(t.sb.stateDir, 's1.json'), 'utf8'));
     assert.strictEqual(st.autoRestart.outcome, 'requested');
     t.state('s2');
     stop(t.sb, 's2', t.env);
-    assert.strictEqual(t.argv().length, 1);
+    assert.strictEqual(t.argv().length, 2);
   } finally { rm(t.sb); }
 });
 
@@ -362,7 +362,7 @@ test('auto restart: a rejected courier leaves the fire open, writes the result, 
     assert.strictEqual(fs.existsSync(path.join(t.sb.stateDir, 'autorestart-worker--claude.stamp')), false);
     // Within the 60 s backoff the next Stop does not spawn the courier again, and the fire stays open.
     stop(t.sb, 's1', t.env);
-    assert.strictEqual(t.argv().length, 1);
+    assert.deepStrictEqual(t.argv().map(a => a.split(' ')[1]), ['pause', 'clear', 'resume']);
     const st2 = JSON.parse(fs.readFileSync(path.join(t.sb.stateDir, 's1.json'), 'utf8'));
     assert.strictEqual(st2.autoRestart.outcome, 'skip-backoff');
     assert.notStrictEqual(st2.landFire.t2.done, true);
@@ -370,7 +370,7 @@ test('auto restart: a rejected courier leaves the fire open, writes the result, 
     const old = (Date.now() - 2 * 60 * 1000) / 1000;
     fs.utimesSync(fail, old, old);
     stop(t.sb, 's1', t.env);
-    assert.strictEqual(t.argv().length, 2);
+    assert.strictEqual(t.argv().length, 6);
   } finally { rm(t.sb); }
 });
 
@@ -393,7 +393,7 @@ test('auto restart: repeated failures are bounded and diagnosed', () => {
     fs.utimesSync(fail, old, old);
     stop(t.sb, 's1', t.env);
     const log = fs.readFileSync(path.join(t.sb.stateDir, 'auto-restart.log'), 'utf8');
-    assert.strictEqual(t.argv().length, 3);
+    assert.strictEqual(t.argv().length, 9);
     assert.strictEqual((log.match(/s1 skip-backoff:/g) || []).length, 1);
     assert.match(log, /s1 gave-up:/);
     assert.match(log, /s1 failed:.*(?:rc[=: ]+7).*broken/);
@@ -492,7 +492,7 @@ test('deferred clear retries a gave-up session after a newer handoff', () => {
     const r = spawnSync(process.execPath, [path.join(__dirname, 'lib/deferred-clear.js'), path.join(t.sb.stateDir, `${sid}.json`), sid, 't2', t.sb.stateDir],
       { env: { ...t.sb.env, ...t.env }, timeout: 8000 });
     assert.strictEqual(r.status, 0);
-    assert.strictEqual(t.argv().length, 1);
+    assert.strictEqual(t.argv().length, 2);
     assert.strictEqual(t.read(sid).autoRestart.outcome, 'requested');
   } finally { rm(t.sb); }
 });

@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const { requestAfterHandoff } = require('./seat-auto-restart.js');
+const pause = ['seat', 'pause', '--reason', 'handoff-clear', '--max-min', '10'];
 
 function fakeFleet() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-fleet-'));
@@ -15,6 +16,7 @@ function fakeFleet() {
   fs.writeFileSync(bin, `#!/usr/bin/env node
 const fs = require('fs');
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+if (process.env.FAIL_ACTION === process.argv[3]) process.exit(7);
 `, { mode: 0o755 });
   return {
     dir,
@@ -54,7 +56,7 @@ test('requestAfterHandoff default argv is seat clear', () => {
   const fleet = fakeFleet();
   try {
     const r = call(fleet, { autoRestart: true });
-    assert.deepEqual(r.out && fleet.argv(), [[
+    assert.deepEqual(r.out && fleet.argv(), [pause, [
       'seat', 'clear', r.addr, '--reason', `autopilot handoff-landed t2 fp=${r.fp}`,
     ]]);
     assert.equal(r.state.autoRestart.action, 'clear');
@@ -67,7 +69,7 @@ test('requestAfterHandoff auto_action restart sends the original restart command
   const fleet = fakeFleet();
   try {
     const r = call(fleet, { autoRestart: true, autoAction: 'restart' });
-    assert.deepEqual(fleet.argv(), [[
+    assert.deepEqual(fleet.argv(), [pause, [
       'seat', 'restart', '--member', r.addr, '--mode', 'fresh', '--source', 'hook',
       '--reason', 'autopilot context-land-gate t2',
     ]]);
@@ -97,7 +99,7 @@ test('auto_restart_include does NOT gate the T2/T3 full-context clear (negative 
   try {
     const r = call(fleet, { autoRestart: true, autoRestartInclude: ['someone-else--claude'] }, { tier: 't3' });
     assert.equal(r.state.autoRestart.outcome, 'requested');
-    assert.equal(fleet.argv().length, 1);
+    assert.equal(fleet.argv().length, 2);
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });
 
@@ -111,7 +113,8 @@ test('seatIncluded normalises both sides: bare name, full address and @suffix al
   assert.equal(seatIncluded({ autoRestartInclude: ['other--claude'] }, 'worker--claude'), false);
 });
 
-test('requestAtBoundary: empty whitelist clears no seat (fail closed)', () => {
+test('requestAtBoundary: empty whitelist clears no seat (fail closed)', (t) => {
+  t.mock.method(require('../../scripts/lib/fleet-task.js'), 'ownerAddress', () => addr);
   const { requestAtBoundary } = require('./seat-auto-restart.js');
   const fleet = fakeFleet();
   const addr = 'cookys/testhost/worker--claude';
@@ -207,7 +210,7 @@ test('an in-session subagent defers the request without cooldown and retries aft
     assert.equal(fs.existsSync(path.join(fleet.dir, 'state', 'autorestart-worker--claude.stamp')), false);
     const done = call(fleet, { autoRestart: true }, { payload: { background_tasks: [{ id: 'agent1', type: 'subagent', status: 'completed' }] } });
     assert.equal(done.out.outcome, 'requested');
-    assert.equal(fleet.argv().length, 1);
+    assert.equal(fleet.argv().length, 2);
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });
 
@@ -269,6 +272,7 @@ if (member && member.includes('@')) { process.stderr.write('member_not_full_addr
     const out = require('./seat-auto-restart.js').requestAfterHandoff({ tier: 't2', sid: 's', state, stateDir, config: { autoRestart: true }, env: { ...process.env, FLEET_BIN: strict, FLEET_ADDRESS: addr } });
     assert.equal(out.outcome, 'requested', `strict courier must accept the argv, got ${JSON.stringify(out)}`);
     const argv = fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    assert.deepEqual(argv.shift(), pause);
     assert.equal(argv.length, 1);
     assert.ok(!argv[0].some((x) => String(x).includes('@')), `no argv element may carry @: ${JSON.stringify(argv[0])}`);
     assert.deepEqual(argv[0], ['seat', 'clear', 'cookys/testhost/worker--claude', '--reason', `autopilot handoff-landed t2 fp=${path.join(stateDir, 'fingerprint-s.json')}`]);
@@ -302,3 +306,60 @@ test('session agent stamps defer boundary clear until ended, ignoring other sess
     fs.rmSync(fleet.dir, { recursive: true, force: true });
   }
 });
+
+test('pause failure still sends clear', (t) => {
+  const fleet = fakeFleet();
+  t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+  const result = call(fleet, { autoRestart: true }, { env: { ...process.env, FLEET_BIN: fleet.bin, FAIL_ACTION: 'pause' } });
+  assert.equal(result.out.outcome, 'requested');
+  assert.deepEqual(fleet.argv().map(a => a[1]), ['pause', 'clear']);
+});
+
+for (const action of ['clear', 'restart']) {
+  test(action + ' rejection resumes immediately', (t) => {
+    const fleet = fakeFleet();
+    t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+    const env = { ...process.env, FLEET_BIN: fleet.bin, FAIL_ACTION: action };
+    const result = call(fleet, { autoRestart: true, autoAction: action }, { env });
+    assert.equal(result.out.outcome, 'failed');
+    assert.deepEqual(fleet.argv().map(a => a[1]), ['pause', action, 'resume']);
+    assert.deepEqual(fleet.argv()[2], ['seat', 'resume']);
+  });
+}
+
+function start(fleet, extra = {}) {
+  const env = { ...process.env, FLEET_BIN: fleet.bin, FLEET_ADDRESS: 'cookys/testhost/worker--claude',
+    AUTOPILOT_CONTEXT_BUDGET_DIR: path.join(fleet.dir, 'state'), ...extra };
+  require('./pm-resume.js').buildResumeBlock({ source: 'clear', session_id: 'sid2' }, { env });
+}
+
+test('SessionStart resumes without prior clear and continues on failure', (t) => {
+  const fleet = fakeFleet();
+  t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+  start(fleet, { FAIL_ACTION: 'resume' });
+  assert.deepEqual(fleet.argv()[0], ['seat', 'resume']);
+  assert.deepEqual(fleet.argv()[1].slice(0, 2), ['pm', 'resume']);
+});
+
+for (const action of ['clear', 'restart']) {
+  test(action + ' appends both events without changing earlier data', (t) => {
+    const fleet = fakeFleet();
+    t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+    const dir = path.join(fleet.dir, 'state');
+    fs.mkdirSync(dir);
+    const file = path.join(dir, 'handoff-clear.jsonl');
+    fs.writeFileSync(file, '{}\n');
+    call(fleet, { autoRestart: true, autoAction: action });
+    start(fleet);
+    assert.deepEqual(fleet.argv().slice(0, 3).map(a => a[1]), ['pause', action, 'resume']);
+    const rows = fs.readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse);
+    assert.deepEqual(rows.shift(), {});
+    assert.deepEqual(rows.map(({ ts, ...row }) => {
+      assert.ok(Number.isFinite(Date.parse(ts)));
+      return row;
+    }), [
+      { seat: 'worker--claude', event: 'clear_sent', session: 'sid1' },
+      { seat: 'worker--claude', event: 'session_read', session: 'sid2' },
+    ]);
+  });
+}

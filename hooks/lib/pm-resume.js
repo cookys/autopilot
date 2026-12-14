@@ -313,7 +313,14 @@ function buildResumeBlock(payload, { env = process.env, runner, fromCache = fals
   const source = String(payload.source || '');
   if (!SOURCES.has(source)) return '';
   const sid = String(payload.session_id || env.CLAUDE_CODE_SESSION_ID || '');
+  const { seatControl, appendHandoffEvent } = require('./seat-auto-restart.js');
+  seatControl('resume', env);
   const seat = resolveSeat(payload, env);
+  try {
+    const dir = env.AUTOPILOT_CONTEXT_BUDGET_DIR || path.join(
+      require('../../scripts/lib/live-state-dir.js').resolveLiveDir({ env, warn: () => {} }).base, 'context-budget');
+    appendHandoffEvent(dir, seat?.member || '', 'session_read', sid);
+  } catch { /* live directory unavailable */ }
   const storeMode = handoffRead.readerMode(env) === 'store' && !skipHandoff && seat && handoffRead.seatOfAddress(seat.member);
   if (!seat) {
     writeMarker(sid, { at: Date.now(), source, ok: false, ids: [] }, env);

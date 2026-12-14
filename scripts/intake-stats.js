@@ -10,7 +10,7 @@
  * Read path: `fleet tasks --json --envelope` (fleet binary: $FLEET_BIN, else `fleet`;
  * timeout 15 s, maxBuffer 256 MiB — busy seats list hundreds of tickets). stdout may
  * carry warning lines, so the JSON document is sliced from the first `{` to the last
- * `}`; envelope.complete !== true is refused (exit 3). Read-only: this script never
+ * `}`; top-level complete !== true (fleet tasks --envelope shape) is refused (exit 3). Read-only: this script never
  * writes to fleet and never reads anything but the task rows.
  *
  * [intake] line format (one per ticket comment, written by the intake pipeline):
@@ -123,7 +123,7 @@ function readTasks(fleetBin) {
   if (result.status !== 0) fail(`fleet tasks exited ${result.status}`, 3);
   const doc = sliceJson(result.stdout);
   if (!doc) fail('fleet tasks output is not readable JSON', 3);
-  if (!doc.envelope || doc.envelope.complete !== true) {
+  if (doc.complete !== true) {
     fail('fleet envelope incomplete: ticket list is not complete', 3);
   }
   return Array.isArray(doc.tasks) ? doc.tasks : [];

@@ -211,7 +211,7 @@ test('an in-session subagent defers the request without cooldown and retries aft
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });
 
-test('a background shell or monitor does NOT defer the handoff (the dispatch rail is its own process)', () => {
+test('a background shell or monitor still defers the handoff until the survival readback (PM 01M9SM119P)', () => {
   const fleet = fakeFleet();
   try {
     const shells = { background_tasks: [
@@ -220,15 +220,15 @@ test('a background shell or monitor does NOT defer the handoff (the dispatch rai
       { id: 'bash1', type: 'bash', status: 'running' },
     ] };
     const r = call(fleet, { autoRestart: true }, { payload: shells });
-    assert.equal(r.out.outcome, 'requested');
-    assert.equal(fleet.argv().length, 1);
+    assert.equal(r.out.outcome, 'deferred');
+    assert.equal(fleet.argv().length, 0);
     // negative control: an agent-kind row in the same payload still defers (revert the classification and this goes green-by-accident)
     const fleet2 = fakeFleet();
     try {
       const mixed = { background_tasks: [...shells.background_tasks, { id: 'agent2', type: 'subagent', status: 'running' }] };
       const d = call(fleet2, { autoRestart: true }, { payload: mixed });
       assert.equal(d.out.outcome, 'deferred');
-      assert.equal(d.state.autoRestart.count, 1);
+      assert.equal(d.state.autoRestart.count, 4);
     } finally { fs.rmSync(fleet2.dir, { recursive: true, force: true }); }
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });

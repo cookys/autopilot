@@ -614,7 +614,7 @@ test('a closed fire timeout cannot force background work when deferral fails ope
   } finally { rm(t.sb); }
 });
 
-test('a background shell alone does not defer the landed clear; the courier is asked at once', () => {
+test('a background shell still defers the landed clear until the survival readback (PM 01M9SM119P)', () => {
   const t = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
   try {
     const sid = 'bg-shell-only';
@@ -623,9 +623,8 @@ test('a background shell alone does not defer the landed clear; the courier is a
     // A running shell must NOT count as bound work: the clear goes to the courier now.
     const r = t.stopAt(sid, undefined, { background_tasks: [{ id: 'sh1', type: 'shell', status: 'running', command: 'sleep 40' }] });
     assert.strictEqual(r.status, 0);
-    assert.strictEqual(t.argv().length, 1, 'a background shell must not hold the handoff');
-    assert.match(t.argv()[0], /^seat clear /);
-    assert.notStrictEqual(t.read(sid).autoRestart.outcome, 'deferred');
+    assert.strictEqual(t.argv().length, 0, 'a background shell holds the handoff until the readback');
+    assert.strictEqual(t.read(sid).autoRestart.outcome, 'deferred');
     // negative control: an agent-kind row in the same payload does defer (revert the classification and this fails)
     const t2 = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
     try {

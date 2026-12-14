@@ -72,7 +72,9 @@ function boundaryDecision(config, contextTokens) {
 // (background_tasks row of an agent kind, or a session agent stamp without ended_at). A background shell
 // or monitor is NOT bound — the dispatch rail is its own process and the result lands on the ticket and
 // in the work dir — so it never defers the handoff. An unrecognised row type counts as bound (conservative).
-const BG_DETACHED_TYPES = new Set(['shell', 'bash', 'local_bash', 'monitor', 'command']);
+// PM 01M9SM119P: empty until a clear/restart readback shows background shells survive a handoff;
+// until then every running row stays bound.
+const BG_DETACHED_TYPES = new Set([]);
 function isBoundBackgroundRow(row) {
   if (!row || !row.id) return false;
   const type = String(row.type || '').trim().toLowerCase();

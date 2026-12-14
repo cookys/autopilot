@@ -11154,13 +11154,24 @@ run_strict_boundary_postcheck() {
   local out_dir
   local temp_path
   local undeclared deny_hits
-  # CONTENT range for the disjointness validate and the changed-path collection: the
-  # complete UNVERIFIED range ($CONTENT_BASE_SHA == the caller's base on every
-  # non-scratch path), NOT the per-attempt $DIFF_BASE_SHA. On a --reuse-branch attach a
-  # previous attempt's commits sit between the two and the eventual merge carries them,
-  # so an inherited commit must not escape the scope/disjointness scan. The per-attempt
-  # budget (INS/DEL/FILES shortstat) stays on $DIFF_BASE_SHA..$HEAD_SHA below.
+  # BOTH ranges are validated, and BOTH path sets count for the scope determination:
+  #   - CONTENT range ($CONTENT_BASE_SHA == the caller's base on every non-scratch path)
+  #     up to the tip: the complete UNVERIFIED range. On a --reuse-branch attach a
+  #     previous attempt's commits sit between the two and the eventual merge carries
+  #     them, so an inherited commit must not escape the scope/disjointness scan.
+  #   - per-attempt range ($DIFF_BASE_SHA..$HEAD_SHA): kept so a retry that REVERTS an
+  #     inherited change back to the caller-base value still shows that path. The
+  #     cumulative range alone hides it (the revert restores the base content, so the
+  #     path vanishes from the cumulative diff) — the old per-attempt gate checked it.
+  # The per-attempt budget (INS/DEL/FILES shortstat) stays on $DIFF_BASE_SHA..$HEAD_SHA.
   local content_base="${CONTENT_BASE_SHA:-$DIFF_BASE_SHA}"
+  local attempt_base="$DIFF_BASE_SHA"
+  local -a validate_ranges=()
+  if [ "$attempt_base" != "$content_base" ]; then
+    validate_ranges=("$attempt_base..$HEAD_SHA" "$content_base..$HEAD_SHA")
+  else
+    validate_ranges=("$content_base..$HEAD_SHA")
+  fi
 
   if [ "${#STRICT_SCOPE_ALLOW_PATHS[@]}" -eq 0 ] && [ "${#STRICT_SCOPE_GENERATED_MIRROR_ALLOW_PATHS[@]}" -eq 0 ]; then
     STRICT_POSTCHECK_STATUS="boundary_rejected"
@@ -11191,19 +11202,17 @@ run_strict_boundary_postcheck() {
     deny_file=""
   fi
 
-  if [ -n "$deny_file" ]; then
-    if boundary_out="$( _wt_safe_run "$SELF_DIR/check-disjointness.sh" validate --range "$content_base..$HEAD_SHA" --repo "$WT" --no-default-deny --allow-file "$allow_file" --deny-file "$deny_file" 2>&1 )"; then
-      boundary_rc=0
+  # Validate EVERY range (see validate_ranges above): any non-zero verdict fails the
+  # round; the failing range's JSON is what the error text below parses.
+  local _vr
+  for _vr in "${validate_ranges[@]}"; do
+    if [ -n "$deny_file" ]; then
+      boundary_out="$( _wt_safe_run "$SELF_DIR/check-disjointness.sh" validate --range "$_vr" --repo "$WT" --no-default-deny --allow-file "$allow_file" --deny-file "$deny_file" 2>&1 )" && boundary_rc=0 || boundary_rc=$?
     else
-      boundary_rc=$?
+      boundary_out="$( _wt_safe_run "$SELF_DIR/check-disjointness.sh" validate --range "$_vr" --repo "$WT" --no-default-deny --allow-file "$allow_file" 2>&1 )" && boundary_rc=0 || boundary_rc=$?
     fi
-  else
-    if boundary_out="$( _wt_safe_run "$SELF_DIR/check-disjointness.sh" validate --range "$content_base..$HEAD_SHA" --repo "$WT" --no-default-deny --allow-file "$allow_file" 2>&1 )"; then
-      boundary_rc=0
-    else
-      boundary_rc=$?
-    fi
-  fi
+    [ "$boundary_rc" -eq 0 ] || break
+  done
   rm -f "$allow_file"
   [ -n "$deny_file" ] && rm -f "$deny_file"
 
@@ -11235,11 +11244,16 @@ run_strict_boundary_postcheck() {
     return 1
   fi
 
-  # Collect exact changed paths once for output-path role checks (CONTENT range — see
-  # the content_base note above).
-  while IFS= read -r temp_path; do
-    [ -n "$temp_path" ] && changed_paths+=("$temp_path")
-  done < <(_wt_git diff --ignore-submodules=none --name-only "$content_base..$HEAD_SHA")
+  # Collect exact changed paths from BOTH ranges for the output-path role checks (see
+  # validate_ranges above): the cumulative range sees inherited commits, the per-attempt
+  # range sees a retry's revert back to the caller-base value. A path touched in either
+  # counts (set membership makes the union order-independent).
+  local _cp_range
+  for _cp_range in "${validate_ranges[@]}"; do
+    while IFS= read -r temp_path; do
+      [ -n "$temp_path" ] && changed_paths+=("$temp_path")
+    done < <(_wt_git diff --ignore-submodules=none --name-only "$_cp_range")
+  done
 
   for temp_path in "${changed_paths[@]}"; do
     changed_set["$temp_path"]=1
@@ -11697,14 +11711,18 @@ classify_outcome() {
       fi
       HANDS_BOUNDARY_CODE="$_main_code"
     fi
-  elif [ "$HEAD_SHA" != "$DIFF_BASE_SHA" ] && [ "${WRAPPER_COMMITTED:-0}" -ne 1 ] \
+  elif [ "$HEAD_SHA" != "${CONTENT_BASE_SHA:-$DIFF_BASE_SHA}" ] \
        && ! run_wrapper_diff_secret_scan "${CONTENT_BASE_SHA:-$DIFF_BASE_SHA}..$HEAD_SHA"; then
-    # The agent committed by itself: its commits never passed the staged scan above,
-    # so scan the committed range here (canary exam cfb3f88d9a2d, 01M9K9EM79). The
-    # range is the complete UNVERIFIED one ($CONTENT_BASE_SHA == the caller's base on
-    # every non-scratch path), not the per-attempt $DIFF_BASE_SHA: on a --reuse-branch
-    # attach the previous attempt's commits sit between the two and the eventual merge
-    # carries them, so a retry must not exclude them from the secret scan.
+    # The delivery secret scan covers the complete UNVERIFIED range ($CONTENT_BASE_SHA ==
+    # the caller's base on every non-scratch path), not the per-attempt $DIFF_BASE_SHA: on
+    # a --reuse-branch attach the previous attempt's commits sit between the two and the
+    # eventual merge carries them, so a retry must not exclude them from the secret scan.
+    # The gate keys on HEAD != content base, NOT on HEAD moved / WRAPPER_COMMITTED: both
+    # retry shapes skip the staged scan above (the wrapper-commit path already scanned the
+    # round's own staged delta there, and a retry whose worker left HEAD unmoved never
+    # reaches compute_artifacts' wrapper commit at all), so this content-range scan is the
+    # only one that ever sees inherited content. The own-commit check stays: HEAD == content
+    # base (nothing new to scan) → the wrapper's staged-scan verdict above stands.
     passive_capture "secret_in_diff"
     OUTCOME_STATUS="secret_in_diff"
     OUTCOME_COMMIT="$HEAD_SHA"; OUTCOME_FILES="$FILES"; OUTCOME_INS="$INS"; OUTCOME_DEL="$DEL"; OUTCOME_WT="$WT"

@@ -51,6 +51,10 @@ ticket: an overlapping launch for the same ticket exits with `lane_busy`
 while a dispatcher for that ticket is still running. The liveness check
 verifies the dispatcher PID and its recorded process start time together, so
 a recycled PID worn by an unrelated process never blocks a fresh launch.
+When no start identity is recorded — a dispatcher published by an older
+version, or one whose start time could not be read — the PID alone decides
+and a live PID stays busy: an unknown start identity is never treated as a
+mismatch, so only a verified mismatch frees the ticket.
 after-run.sh closes
 the child and hands only committed work to the pipe; a boundary_rejected
 receipt rides the retry chain and never reaches the pipe, whether or not it

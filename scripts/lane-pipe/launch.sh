@@ -14,18 +14,6 @@ for key in "$task" "$short"; do [[ $key =~ ^[[:alnum:]][[:alnum:]_.-]*$ ]] || ex
 exec 9>"$STATE/runs/.admit-$task.lock"
 flock 9
 busy=no
-alive() { # pid starttime — the pid is live only when it still answers kill -0
-  # AND its start identity matches (field 22 of /proc/<pid>/stat, the same
-  # value recorded at publish). A recycled pid wearing a dead dispatcher's
-  # number has a different start time: not our dispatcher, never lane_busy.
-  local want=$1 expect=$2 stat rest
-  kill -0 "$want" 2>/dev/null || return 1
-  stat=$(</proc/"$want"/stat) || return 1
-  rest=${stat##*) }
-  # shellcheck disable=SC2086 # the remaining stat fields are space-separated numbers
-  set -- $rest
-  [[ ${20:-} == "$expect" ]]
-}
 # starttime <pid> — field 22 of /proc/<pid>/stat, the process start identity.
 # Empty when the proc entry is gone or unreadable.
 starttime() {
@@ -36,17 +24,42 @@ starttime() {
   set -- $rest
   printf '%s\n' "${20:-}"
 }
+# live <pid> <recorded-start|''> — is this pid still OUR dispatcher?
+#
+# A recorded start that is present and readable is authoritative: the pid is
+# live only when it still answers kill -0 AND its current start identity
+# matches. A recycled pid wearing a dead dispatcher's number has a different
+# start time: not our dispatcher, never lane_busy.
+#
+# With no recorded start — an unfinished dispatcher published by an older
+# version, or a start identity we could not read at publish time — start
+# identity is simply unknown, and unknown never clears the guard: a live pid
+# stays busy. Only a VERIFIED mismatch frees the ticket, so deploying this
+# check over a running old-format dispatcher cannot admit a second launch.
+live() {
+  local want=$1 expect=$2 stat rest
+  kill -0 "$want" 2>/dev/null || return 1
+  [[ $expect =~ ^[0-9]+$ ]] || return 0
+  stat=$(</proc/"$want"/stat) || return 1
+  rest=${stat##*) }
+  # shellcheck disable=SC2086 # the remaining stat fields are space-separated numbers
+  set -- $rest
+  [[ ${20:-} == "$expect" ]]
+}
 for log in "$STATE/runs/$task".*.{qwen4,q4l}.log; do
   [[ -e $log ]] || continue
   # A dispatcher publishes dispatch_pid and dispatch_start before it execs; a
   # finished run ends with an rc= line and the pid may already be recycled.
   # Only a log without a closing rc= line can still be live. A dispatcher that
   # died before appending rc= leaves the pid free for reuse, so the recorded
-  # start time is verified alongside the pid.
+  # start time is verified alongside the pid — but only when it is readable.
+  # An old-format record (no dispatch_start key) or one published as null
+  # carries no start identity, so the pid alone decides and a live pid stays
+  # busy.
   grep -q '^rc=' "$log" && continue
   read -r pid start < <(node -e 'const fs=require("fs");let p="",s="";for(const l of fs.readFileSync(process.argv[1],"utf8").split("\n")){try{const r=JSON.parse(l);if(Number.isSafeInteger(r.dispatch_pid)&&r.dispatch_pid>0){p=String(r.dispatch_pid);s=String(r.dispatch_start??"")}}catch{}}console.log(p,s)' "$log") || true
   [[ $pid =~ ^[0-9]+$ ]] || continue
-  if [[ $start =~ ^[0-9]+$ ]] && alive "$pid" "$start"; then busy=yes; break; fi
+  if live "$pid" "$start"; then busy=yes; break; fi
 done
 [[ $busy == no ]] || { echo "lane_busy $task"; exit 0; }
 brief=$(realpath -e "$brief")
@@ -68,10 +81,20 @@ export AUTOPILOT_FLEET_TASK=$task FLEET_GATE_BUDGET_S=900
 # The subshell becomes the dispatcher. Publish its actual PID and start
 # identity before releasing admission; the admission check verifies both, so
 # a recycled pid can never masquerade as a live dispatcher.
+#
+# Capture the dispatcher's own pid and start identity into plain scalars
+# FIRST, before any command substitution. A $BASHPID expanded inside a
+# command substitution names that substitution's child, not the dispatcher, so
+# a pid and a start time taken from two such expansions would describe two
+# different processes and the published identity would match nothing. Both
+# scalars are read from the same $BASHPID and reused for the record and the
+# admission check.
 (
-  start=$(starttime "$BASHPID") || start=""
+  dispatch_pid=$BASHPID
+  dispatch_start=$(starttime "$dispatch_pid") || dispatch_start=""
+  dispatch_epoch=$(date +%s)
   printf '{"task":"%s","dispatch_pid":%s,"dispatch_start":%s,"started_epoch":%s}\n' \
-    "$task" "$BASHPID" "${start:-null}" "$(date +%s)" > "$log"
+    "$task" "$dispatch_pid" "${dispatch_start:-null}" "$dispatch_epoch" > "$log"
   if [[ ${OWNER_MODE:-0} == 1 ]]; then echo "$(date -u +%FT%TZ) start $task $short" >> "$STATE/runs/lane.log"; fi
   exec 9>&-
   exec "$AP/scripts/dispatch-hetero.sh" --fleet-task "$task" --runner "$runner" --model "$selected_model" "${opts[@]}" \

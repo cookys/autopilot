@@ -191,6 +191,77 @@ kill "$holder_pid" 2>/dev/null || true; wait "$holder_pid" 2>/dev/null || true
 out=$(PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TF next "$D/brief.md" develop 2>&1) || true
 [[ $out != *"lane_busy"* ]] || { echo "FAIL finished run blocked a fresh launch: $out"; exit 7; }
 [[ -e "$admit/TF.next.qwen4.log" ]] || { echo "FAIL fresh launch never published a dispatcher log"; exit 7; }
+# Negative control (start identity unavailable): the two records below cannot
+# prove the pid is anyone's dispatcher — one is an unfinished dispatcher
+# published by an older version, which carries no dispatch_start key at all,
+# the other is a current one whose starttime could not be read and so published
+# null. Neither may clear the guard: an unknown start identity is not a
+# mismatch, so a live pid stays busy. Drop the pid-only fallback in launch.sh's
+# live check (require a numeric start before trusting the pid) and both go red,
+# admitting a second dispatch for a ticket whose first is still running.
+cat > "$admit/TO.old.qwen4.log" <<EOF
+{"task":"TO","dispatch_pid":$$,"started_epoch":$(date +%s)}
+EOF
+out=$(PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TO next "$D/brief.md" develop 2>&1) || true
+[[ $out == *"lane_busy TO"* ]] || { echo "FAIL old-format record without dispatch_start did not stay busy: $out"; exit 8; }
+[[ ! -e "$admit/TO.next.qwen4.log" ]] || { echo "FAIL old-format admission still published a dispatcher log"; exit 8; }
+cat > "$admit/TU.null.qwen4.log" <<EOF
+{"task":"TU","dispatch_pid":$$,"dispatch_start":null,"started_epoch":$(date +%s)}
+EOF
+out=$(PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TU next "$D/brief.md" develop 2>&1) || true
+[[ $out == *"lane_busy TU"* ]] || { echo "FAIL null dispatch_start did not stay busy: $out"; exit 8; }
+[[ ! -e "$admit/TU.next.qwen4.log" ]] || { echo "FAIL null-start admission still published a dispatcher log"; exit 8; }
+# Negative control (published start identity): the dispatcher must publish its
+# OWN pid together with THAT pid's start time. $BASHPID expanded inside a
+# command substitution names the substitution child, so a pid and a start time
+# taken from two such expansions describe two different processes: the record
+# then matches no process, and the pid half of the admission check fails to see
+# the dispatcher that is actually running. Run one real launch through a stub
+# that reports its own pid, and require the published record to name exactly
+# that process, with a start time that process really has. Reverting the
+# subshell to read its identity through command substitutions makes the
+# published start time belong to a child, and this case goes red.
+pub=$STATE/runs/TP.run.qwen4.log
+rm -f "$pub"
+stubpid=$D/stub.pid
+rm -f "$stubpid"
+# launch.sh execs "$AP/scripts/dispatch-hetero.sh"; with AP=$D that is
+# $D/scripts/, not $D/.
+cat > "$D/scripts/dispatch-hetero.sh" <<'DISPATCH'
+#!/usr/bin/env bash
+# Report the process the dispatcher really execed into, then hold admission.
+echo "$BASHPID" > "$STUB_PID_FILE"
+sleep 20
+DISPATCH
+chmod +x "$D/scripts/dispatch-hetero.sh"
+STUB_PID_FILE="$stubpid" PATH="$D:$PATH" HETERO_CLONE="$D/clone" \
+  bash "$P/launch.sh" local TP run "$D/brief.md" develop >/dev/null 2>&1 &
+launch_pid=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -s $stubpid ]] && break; sleep 0.3; done
+real_pid=$(cat "$stubpid" 2>/dev/null || true)
+[[ -n $real_pid ]] || { echo "FAIL dispatch stub never reported its pid"; cat "$pub" 2>/dev/null; kill "$launch_pid" 2>/dev/null || true; wait "$launch_pid" 2>/dev/null || true; exit 8; }
+pub_pid=$(node -e 'const fs=require("fs");const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));console.log(r.dispatch_pid)' "$pub" 2>/dev/null || true)
+pub_start=$(node -e 'const fs=require("fs");const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));console.log(r.dispatch_start)' "$pub" 2>/dev/null || true)
+[[ $pub_pid == "$real_pid" ]] || {
+  echo "FAIL published dispatch_pid $pub_pid is not the running dispatcher $real_pid"
+  kill "$launch_pid" 2>/dev/null || true; wait "$launch_pid" 2>/dev/null || true; exit 8; }
+[[ $pub_start == "$(starttime "$real_pid")" ]] || {
+  echo "FAIL published dispatch_start $pub_start is not the dispatcher's own start identity"
+  kill "$launch_pid" 2>/dev/null || true; wait "$launch_pid" 2>/dev/null || true; exit 8; }
+# The published pair must also admit-check as live: this is what makes the
+# record usable, and it is the property a substitution-child identity loses.
+kill -0 "$real_pid" 2>/dev/null || {
+  echo "FAIL dispatcher pid died before the admission check"; kill "$launch_pid" 2>/dev/null || true; wait "$launch_pid" 2>/dev/null || true; exit 8; }
+out=$(PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TP again "$D/brief.md" develop 2>&1) || true
+[[ $out == *"lane_busy TP"* ]] || {
+  echo "FAIL a published dispatcher does not hold its own ticket: $out"
+  kill "$launch_pid" 2>/dev/null || true; wait "$launch_pid" 2>/dev/null || true; exit 8; }
+kill "$launch_pid" 2>/dev/null || true; wait "$launch_pid" 2>/dev/null || true
+# Restore the plain stub the later admission cases expect.
+cat > "$D/scripts/dispatch-hetero.sh" <<'DISPATCH'
+exit 0
+DISPATCH
+chmod +x "$D/scripts/dispatch-hetero.sh"
 # Negative control (sandbox refusal): with bwrap unable to run and no operator
 # opt-out, the sandbox must refuse candidate code fail-closed (rc 97). The
 # fixture bwrap fails unconditionally, so the case is host-independent; remove

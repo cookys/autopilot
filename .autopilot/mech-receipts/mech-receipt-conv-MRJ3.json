@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-MRJ3.md@3770c146553a174e0a605a44c7e505488395b95a#conv-MRJ3",
+  "plan_base_sha": "3770c146553a174e0a605a44c7e505488395b95a",
+  "trio_artifact": "trio-conv-MRJ3.json",
+  "pm_ruling": "01M9T5V7Y26KQ58XBZB420P333",
+  "note": "PM ruling 01M9T5V7Y26KQ58XBZB420P333: one single-seat SHIP-AS-IS review (of c66cda5319ef584880c73240c5df56118a2b0f18) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-MRJ3",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "c66cda5319ef584880c73240c5df56118a2b0f18",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=CC-shim 404 classification, passive capture regression assertions, existing endpoint classifications and Codex mirror; evidence=both scripts contain identical status, string-type and model-message guards, generic 404 falls through to accept(), and the new generic-route assertion rejects the previous unconditional classification; conclusion=the diff distinguishes the supplied model-specific and generic 404 cases without weakening existing assertions or introducing a demonstrable product failure",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-Etj5OR",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "95a515a69027443166a8f2f71f1417db8a0ea70e044175378224e2fc3b44ed0c",
+      "head_sha": "c66cda5319ef584880c73240c5df56118a2b0f18"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "5a7ee816396d44df983669a06d6ab32ec922ac88",
+      "after": "fb782147393b10e3aeaf42b2509b03ccae242dc3"
+    }
+  ]
+}

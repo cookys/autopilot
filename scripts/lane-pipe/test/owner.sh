@@ -89,4 +89,95 @@ if [[ -n "$lock_fd" ]]; then
   exit 1
 fi
 
+# Negative control (boundary gate): a boundary_rejected implementation with a
+# commit must never be admitted to the pipe (the ready path) without evidence
+# the boundary check passed again. Remove the boundary branch in queue-owner
+# lane() and this case goes green (the row reaches stage pipe).
+: > "$tmp/state/queue.jsonl"
+printf '%s\n' "$stamp end bound five boundary_rejected" > "$tmp/state/runs/lane.log"
+echo '{"status":"boundary_rejected","commit":"0123456789abcdef0123456789abcdef01234567","branch":"impl/q-five"}' \
+  > "$tmp/state/runs/bound.five.qwen4.log"
+out=$("$bin/queue-owner.sh" --dry-run)
+if grep -Eq '^bound five [0-9]+ pipe ' <<<"$out"; then
+  echo "FAIL boundary_rejected reached the pipe without clearance"
+  exit 2
+fi
+if ! grep -Eq '^bound five [0-9]+ retry ' <<<"$out"; then
+  echo "FAIL boundary row not held for retry"
+  exit 2
+fi
+# A rejection with no commit rides the retry chain, never the pipe.
+printf '%s\n' "$stamp end bound six boundary_rejected" >> "$tmp/state/runs/lane.log"
+echo '{"status":"boundary_rejected","commit":null,"branch":"impl/q-six"}' \
+  > "$tmp/state/runs/bound.six.qwen4.log"
+out=$("$bin/queue-owner.sh" --dry-run)
+if grep -Eq '^bound six [0-9]+ pipe ' <<<"$out"; then
+  echo "FAIL uncommitted boundary_rejected reached the pipe"
+  exit 3
+fi
+
+# Negative control (pool union): a multiline POOL_SCRIPTS merge conflict must
+# resolve to the complete deduplicated union. Restore the old prefix/keep
+# slicing in repairPool and this case goes red (c.sh duplicated, d.sh lost).
+pool=$(mktemp -d)
+trap 'rm -rf "$tmp" "$pool"' EXIT
+export LANE_PIPE_CONFIG=$pool/config
+mkdir -p "$pool/state/runs" "$pool/work" "$pool/bin" "$pool/clone"
+cat > "$LANE_PIPE_CONFIG" <<ENV
+STATE=$pool/state
+REPO=$pool/repo
+HETERO_CLONE=$pool/clone
+WORKTREE_ROOT=$pool/work
+LANE_TARGET=2
+BASE=origin/develop
+SEAT=fixture
+SESSION=fixture
+ENDPOINT=fixture
+MODEL=fixture
+CANDIDATE_SANDBOX=0
+ENV
+cat > "$pool/bin/fleet" <<'FLEET'
+#!/bin/bash
+if [ "$1" = task ] && [ "$2" = show ]; then
+  printf '%s' '{"task_id":"POOL","title":"pool repair fixture","body":"fix the pool","state":"active"}'
+  exit 0
+fi
+exit 1
+FLEET
+chmod +x "$pool/bin/fleet"
+export GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=f@example.org GIT_COMMITTER_NAME=Fixture GIT_COMMITTER_EMAIL=f@example.org
+git init -q -b develop "$pool/repo"
+cd "$pool/repo"
+mkdir deploy
+echo 'echo deploy-unit-list' > deploy/deploy-unit.sh
+echo 'echo test-gate-full-only: 0 failed' > deploy/test-gate-full-only.sh
+echo 'exit 0' > deploy/wt-regate.sh
+touch deploy/a.sh
+git add . && git commit -qm base
+git update-ref refs/remotes/origin/develop HEAD
+git checkout -qb impl/test
+printf 'POOL_SCRIPTS=(\n  a.sh\n  c.sh\n)\n' > deploy/deploy-unit.sh
+touch deploy/c.sh
+git add . && git commit -qm cand
+git checkout -q develop
+printf 'POOL_SCRIPTS=(\n  a.sh\n  d.sh\n)\n' > deploy/deploy-unit.sh
+touch deploy/d.sh
+git add . && git commit -qm base2
+git update-ref refs/remotes/origin/develop HEAD
+git checkout -q develop
+git worktree add -q "$pool/work/rewt-pooltest" impl/test
+cd "$pool/state"
+printf '{"rows":[{"task":"POOL","short":"pooltest","gen":0,"history":[],"job":null,"name":"qo-p1-POOL","cloud":false,"stage":"regate","poolConflict":true,"wt":"%s","branch":"impl/test","base":"origin/develop","reason":"pool conflict","at":%s}],"offset":{},"limit":2,"alerts":{},"serial":1}' \
+  "$pool/work/rewt-pooltest" "$(date +%s)000" > queue.jsonl
+: > runs/lane.log
+printf 'rc=4\nCODE CONFLICT: deploy/deploy-unit.sh\n' > runs/regate-qo-p1-POOL.log
+echo '{}' > pipe.result
+PATH="$pool/bin:$PATH" timeout 120 "$bin/queue-owner.sh" --once >/dev/null 2>&1 || true
+merged=$(cat "$pool/work/rewt-pooltest/deploy/deploy-unit.sh")
+# The union must contain every side entry exactly once; the old prefix/keep
+# slicing duplicates c.sh and drops d.sh.
+if ! grep -Eq '^POOL_SCRIPTS=\(a\.sh c\.sh d\.sh\)$' <<<"$merged"; then
+  echo "FAIL pool union not rendered as the complete deduplicated set: $merged"
+  exit 4
+fi
 echo 'PASS owner'

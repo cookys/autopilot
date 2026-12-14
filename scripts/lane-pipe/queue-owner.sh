@@ -91,8 +91,12 @@ function lane(r,status,sourceCloud=r.cloud) {
   if (status==='no_op') r.stage='readback'
   else if (/precondition_failed|missing_base/.test(status) || /base ref not found/.test(a.error))
     failure(r,'missing base','repair')
-  else if (status==='committed' || a.commit && /verify_failed|verify_timeout|boundary_rejected/.test(status))
+  else if (status==='committed' || a.commit && /verify_failed|verify_timeout/.test(status))
     r.stage='pipe'
+  // A boundary rejection is never admitted to the pipe without evidence the
+  // boundary check passed again; it rides the retry chain until cleared.
+  else if (/boundary_rejected/.test(status))
+    failure(r,'boundary_rejected','retry')
   else failure(r,timed?'timeout':refused?'refusal':status,'retry')
 }
 function poolConflict(name,line) {
@@ -107,8 +111,10 @@ function timeoutOnly(name) {
   const red=gates.filter(line=>!/\brc=0\b/.test(line))
   return red.length>0 && red.every(line=>/\brc=124\b/.test(line) && /\bTIMEOUT\b/.test(line))
 }
+// DONE needs an affirmative no-worse measurement receipt. A missing or adverse
+// receipt (WORSE) is not green even when the command exited zero.
 function greenResult(result) {
-  return /^DONE qc rc=0(?: hotpath-ab: no worse(?: .*)?)?$/.test(result.trim()) && !result.includes('WORSE')
+  return /^DONE qc rc=0 hotpath-ab: no worse(?: .*)?$/.test(result.trim()) && !result.includes('WORSE')
 }
 function ingest() {
   const cutoff=Date.now()-hours*3600000
@@ -281,19 +287,28 @@ function repairPool(wt,task) {
     if (arrays.some(a=>!a) || sides[0].replace(pool,'')!==sides[1].replace(pool,'') ||
         sides.some(side=>/^(<<<<<<<|=======|>>>>>>>)/m.test(side)))
       throw Error('conflict outside pool')
-    const names=new Set(arrays.flatMap(a=>a[1].trim().split(/\s+/)))
-    const last=arrays[0][1].trim().split(/\s+/).at(-1)
-    names.delete(last)
-    names.add(last)
-    const prefix=arrays[0][1].slice(0,arrays[0][1].lastIndexOf('\n')+1)
-    const keep=prefix.trim() ? prefix.trim().split(/\s+/).length : 0
-    const resolved=sides[0].replace(pool,'POOL_SCRIPTS=('+prefix+(keep?'  ':'')+[...names].slice(keep).join(' ')+')')
+    // Render the complete deduplicated union once. Slicing by a prefix count
+    // can duplicate a prefix entry and drop the other side's addition when the
+    // closing parenthesis sits on its own line. Then verify membership before
+    // committing.
+    const names=[...new Set(arrays.flatMap(a=>a[1].trim().split(/\s+/)))]
+    const resolved=sides[0].replace(pool,'POOL_SCRIPTS=('+names.join(' ')+')')
     for (const name of names)
       if (!['','.sh'].some(ext=>fs.statSync(wt+'/deploy/'+name+ext,{throwIfNoEntry:false})?.isFile()))
         throw Error('missing pool script '+name)
     fs.writeFileSync(path,resolved)
-    command('bash','-c','cd "$1" && bash deploy/deploy-unit.sh --list','pool',wt)
-    const output=command('bash','-c','cd "$1" && bash deploy/test-gate-full-only.sh','pool',wt)
+    const written=fs.readFileSync(path,'utf8').match(pool)
+    if (!written) throw Error('pool union did not render')
+    const rendered=written[1].trim().split(/\s+/)
+    if (rendered.length!==names.length || names.some(name=>!rendered.includes(name)))
+      throw Error('pool union membership mismatch')
+    // Validation runs candidate code from the worktree: sandbox it (tree
+    // read-only, disposable HOME) through the trusted entry points. The run
+    // dir lives outside the tree so a read-only worktree is never dirtied.
+    command('bash',BIN+'/cand-sandbox.sh','--run-dir',Q+'/runs/pool-'+task,'--ro',wt,'--',
+      'bash','-c','cd "$1" && bash deploy/deploy-unit.sh --list','pool',wt)
+    const output=command('bash',BIN+'/cand-sandbox.sh','--run-dir',Q+'/runs/pool-'+task,'--ro',wt,'--',
+      'bash','-c','cd "$1" && bash deploy/test-gate-full-only.sh','pool',wt)
     if (!/^test-gate-full-only: 0 failed$/m.test(output)) throw Error('pool gate failed')
     g('add','--',file)
     g('commit','-m','Merge '+BASE+' and union deploy pool','-m','Fleet-Task: '+task)

@@ -71,7 +71,23 @@ function readout() {
   console.log('median_seconds='+(gaps.length ? (gaps[i]+gaps[(gaps.length-1)>>1])/2 : 'n/a'))
   if (sample) fs.appendFileSync(samples,JSON.stringify({at:new Date().toISOString(),quota,running:live.length})+'\n')
 }
+// Boundary clearance: an implementation with a commit whose latest receipt is a
+// boundary_rejected must be re-dispatched until a fresh receipt proves the
+// boundary check passed. A rejection with no commit is never cleared by a clean
+// re-dispatch (nothing to clear); it rides the normal retry chain instead.
+function boundary() {
+  const log = args[0]
+  if (!log) throw Error('expected receipt log')
+  let last = null
+  for (const line of fs.readFileSync(log,'utf8').split('\n')) {
+    const row = parse(line)
+    if (row && typeof row.status === 'string') last = row
+  }
+  if (!last || last.status !== 'boundary_rejected') { console.log('none'); return }
+  console.log(last.commit ? 'uncleared' : 'uncommitted')
+}
 if (mode === 'readout') readout()
+else if (mode === 'boundary') boundary()
 else if (mode === 'busy') console.log(runs().some(r => r.live && r.task === args[0]) ? 'yes':'no')
 else if (mode === 'field') console.log(run(args[0]).last?.[args[1]] ?? '')
 else throw Error('unknown mode')

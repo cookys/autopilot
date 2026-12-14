@@ -24,10 +24,19 @@ fix_round() {
 }
 cd "$REPO"
 [[ -f deploy/wt-regate.sh ]] || { record "REGATE-RED rc=127"; exit 1; }
+# Candidate lifecycle scripts must never execute with owner privileges: buf is
+# built with --ignore-scripts, and the install itself runs inside the sandbox
+# with the candidate tree read-only and a disposable HOME.
 if [[ -f $wt/package-lock.json && ! -x $wt/node_modules/.bin/buf ]]; then
   for sub in . hub plugins; do
     [[ -f $wt/$sub/package-lock.json ]] || continue
-    npm ci --prefix "$wt/$sub" --no-audit --no-fund
+    rc=0
+    bash "$BIN/cand-sandbox.sh" --run-dir "$STATE/runs/npm-$n-$sub" --ro "$wt/$sub" \
+      -- npm ci --prefix "$wt/$sub" --ignore-scripts --no-audit --no-fund || rc=$?
+    if (( rc != 0 )) || [[ ! -x $wt/$sub/node_modules/.bin/buf ]]; then
+      record "NPM-RED rc=$rc"
+      exit 1
+    fi
   done
 fi
 gate=$STATE/runs/regate-$n.log

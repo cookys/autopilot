@@ -16,5 +16,12 @@ REVIEWERS=${REVIEWERS:-codex:$TERRA_MODEL,agy:gemini-4-neon-high}
 LIVE_PIN=${LIVE_PIN:-$HOME/.local/share/fleet/current}
 LOCAL_FAMILY=${LOCAL_FAMILY:-qwen}
 GROK_MODEL=${GROK_MODEL:-grok-4.7}
+# Candidate isolation. Candidate-controlled code (npm lifecycle scripts, hotpath
+# and pool validation scripts) runs inside the sandbox with the candidate tree
+# read-only; trusted gate entry points stay on the host. CANDIDATE_SANDBOX=0 is
+# an explicit operator opt-out for hosts where the sandbox cannot run; the
+# sandbox runner refuses candidate code without it.
+CANDIDATE_SANDBOX=${CANDIDATE_SANDBOX:-1}
+export CANDIDATE_SANDBOX
 export BIN LANE_PIPE_CONFIG AP STATE REPO HETERO_CLONE WORKTREE_ROOT SEAT SESSION BASE
 export LANE_TARGET ENDPOINT MODEL TERRA_MODEL REVIEWERS LIVE_PIN LOCAL_FAMILY LIVE_SHA

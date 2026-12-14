@@ -168,3 +168,38 @@ test('done task is skipped and audited', () => {
     assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'redo-on-reject-audit.jsonl'), 'utf8')).reason, 'not-open:done');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('first stop dispatches a recent rejection', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'redo-recent-'));
+  try {
+    const transcript = path.join(dir, 'transcript');
+    const calls = path.join(dir, 'calls');
+    const fleet = path.join(dir, 'fleet');
+    const redo = path.join(dir, 'redo.js');
+    fs.writeFileSync(transcript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'user', message: { content: `<channel source="fleet">result_rejected ${task}</channel>` } }) + '\n');
+    fs.writeFileSync(fleet, '#!/bin/sh\nprintf \'{"task":{"assignee":"seat","state":"running"}}\\n\'\n', { mode: 0o755 });
+    fs.writeFileSync(redo, "require('fs').writeFileSync(process.env.CALLS, 'dispatch');\n");
+    const env = { ...process.env, AUTOPILOT_STATE_DIR: dir, AUTOPILOT_FLEET_ADDRESS: 'seat', FLEET_BIN: fleet, REDO_DISPATCH: redo, CALLS: calls };
+    const result = spawnSync(process.execPath, [hook], { input: JSON.stringify({ transcript_path: transcript, cwd: dir }), env, encoding: 'utf8' });
+    assert.equal(result.status, 0);
+    assert.equal(fs.readFileSync(calls, 'utf8'), 'dispatch');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('first stop ignores a rejection from two hours ago', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'redo-old-'));
+  try {
+    const transcript = path.join(dir, 'transcript');
+    const calls = path.join(dir, 'calls');
+    const fleet = path.join(dir, 'fleet');
+    const redo = path.join(dir, 'redo.js');
+    fs.writeFileSync(transcript, JSON.stringify({ timestamp: new Date(Date.now() - 7200000).toISOString(), type: 'user', message: { content: `<channel source="fleet">result_rejected ${task}</channel>` } }) + '\n');
+    fs.writeFileSync(fleet, '#!/bin/sh\nprintf \'{"task":{"assignee":"seat","state":"running"}}\\n\'\n', { mode: 0o755 });
+    fs.writeFileSync(redo, "require('fs').writeFileSync(process.env.CALLS, 'dispatch');\n");
+    const env = { ...process.env, AUTOPILOT_STATE_DIR: dir, AUTOPILOT_FLEET_ADDRESS: 'seat', FLEET_BIN: fleet, REDO_DISPATCH: redo, CALLS: calls };
+    delete env.REDO_ON_REJECT_FIRST_WINDOW_S;
+    const result = spawnSync(process.execPath, [hook], { input: JSON.stringify({ transcript_path: transcript, cwd: dir }), env, encoding: 'utf8' });
+    assert.equal(result.status, 0);
+    assert.equal(fs.existsSync(calls), false);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

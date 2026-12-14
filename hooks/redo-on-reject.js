@@ -20,18 +20,16 @@ function run() {
   const hash = crypto.createHash('sha256').update(payload.transcript_path).digest('hex');
   const seatHash = crypto.createHash('sha256').update(seat).digest('hex').slice(0, 12);
   const offset = path.join(state, `redo-on-reject-${hash}-${seatHash}.offset`);
-  if (!fs.existsSync(offset)) {
-    fs.mkdirSync(state, { recursive: true, mode: 0o700 });
-    writeScanOffset(offset, fs.statSync(payload.transcript_path).size);
-    return;
-  }
+  const firstScan = !fs.existsSync(offset);
+  const cutoff = Date.now() - Number(process.env.REDO_ON_REJECT_FIRST_WINDOW_S ?? 900) * 1000;
   const skippedPath = `${offset}.skipped`;
   let skipped; try { skipped = new Set(JSON.parse(fs.readFileSync(skippedPath, 'utf8'))); } catch { skipped = new Set(); }
   const pending = [];
   const seen = new Set();
-  const scan = scanTranscriptLines(payload.transcript_path, readScanOffset(offset), line => {
+  const scan = scanTranscriptLines(payload.transcript_path, firstScan ? 0 : readScanOffset(offset), line => {
     if (!line.includes('channel')) return;
     let row; try { row = JSON.parse(line); } catch { return; }
+    if (firstScan && (typeof row.timestamp !== 'string' || !Number.isFinite(Date.parse(row.timestamp)) || Date.parse(row.timestamp) < cutoff)) return;
     const content = row.type === 'user' ? row.message && row.message.content
       : row.type === 'attachment' && row.attachment && row.attachment.type === 'queued_command' && typeof row.attachment.prompt === 'string' ? row.attachment.prompt : null;
     const texts = typeof content === 'string' ? [content] : Array.isArray(content) ? content.filter(x => x && x.type === 'text').map(x => x.text) : [];

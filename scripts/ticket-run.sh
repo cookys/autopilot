@@ -535,8 +535,8 @@ emit_merged_stage_event() { # $1 merge sha
   AUTOPILOT_HUB_BREAKER=0 timeout 15 node -e '
     const [js, task, sha, repoRoot] = process.argv.slice(1);
     const res = require(js).emitStage({ taskId: task, stage: "merged", sha, detail: sha, repoRoot });
-    if (!res.ok && !res.skipped) process.stderr.write(`ticket-run: stage event failed (${res.error || "unknown"})\n`);
-  ' "$STAGE_EVENT_JS" "$FLEET_TASK" "$sha" "$REPO_ROOT" >/dev/null 2>&1 || rc=$?
+    if (!res.ok && !res.skipped) { process.stderr.write(`ticket-run: stage event failed (${res.error || "unknown"})\n`); process.exitCode = 3; }
+  ' "$STAGE_EVENT_JS" "$FLEET_TASK" "$sha" "$REPO_ROOT" >/dev/null || rc=$?
   [ "$rc" -ne 0 ] && echo "ticket-run: stage event not written (rc $rc)" >&2
   return 0
 }

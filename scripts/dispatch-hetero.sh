@@ -353,6 +353,17 @@
 #                                              #   own hands/<run>/ namespace for every hand).
 #       [--retain-owner <id> --retain-reason <text> --retain-until <epoch>]
 #       [--reuse-worktree <absolute-path>]      # campaign repair: reuse an exact retained
+#       [--reuse-branch]                        # re-dispatch onto a branch the branch owner
+#                                                # already created (ticket-run's round-2 ladder
+#                                                # and timeout re-dispatch; env
+#                                                # AUTOPILOT_HETERO_REUSE_BRANCH=1 also enables
+#                                                # it). Lifts the "branch already exists" refusal
+#                                                # only: the rail attaches a worktree to the
+#                                                # existing branch WITHOUT re-creating it, and
+#                                                # the diff base becomes the branch tip the
+#                                                # previous attempt left, so gates, shortstat and
+#                                                # tip_verify judge only THIS attempt's commits.
+#                                                # The pre-existing tip is never deleted.
 #       [--scratch]                             # restricted operators work in a fresh private directory;
 #                                                # captured edits are committed through the disposable worktree
 #       [--exam]                                # (cwd must be an engine-qualify exam repo) synthetic qualification exam only: the CN gate still runs in full on the
@@ -896,6 +907,7 @@ RETENTION_REASON=""
 RETENTION_REASON_SHA256=""
 RETENTION_EXPIRES_AT=""
 REUSE_WORKTREE=""
+REUSE_BRANCH=0           # --reuse-branch / AUTOPILOT_HETERO_REUSE_BRANCH=1: the branch already exists; attach, do not re-create
 EXPECTED_WORKTREE_INSTANCE=""
 RESUME_SESSION_ID=""
 PROVIDER_SESSION_ID=""
@@ -1180,6 +1192,7 @@ MANIFEST_RESULT_USAGE_JSON=""   # the run's usage object (one line, or null) —
 OUTCOME_ORPHAN=""     # non-empty path when worktree remove failed and dir remains
 WT_LOCK_FD=""         # dedicated fd holding exclusive lifetime flock on the worktree lock
 WT_BUDGET_LOCK_FD=""  # common-dir creation transaction lock (managed lineage only)
+REUSE_BRANCH_LOCK_FD=""  # branch-existence flock during a --reuse-branch attach (closed right after the add)
 WT_PENDING_RECORD=""  # crash-recovery record published before git worktree add
 # --- R1 detach / durable-result plumbing (all OPTIONAL; absent ⇒ byte-identical legacy behavior) ---
 # When --ledger/--run-id/--stage are ALL supplied AND detach is on (DISPATCH_DETACH!=0, the
@@ -4445,6 +4458,7 @@ while [ $# -gt 0 ]; do
     --retain-reason) RETENTION_REASON="${2:-}"; shift 2 ;;
     --retain-until) RETENTION_EXPIRES_AT="${2:-}"; shift 2 ;;
     --reuse-worktree) REUSE_WORKTREE="${2:-}"; shift 2 ;;
+    --reuse-branch) REUSE_BRANCH=1; shift ;;
     --expected-worktree-instance) EXPECTED_WORKTREE_INSTANCE="${2:-}"; shift 2 ;;
     --resume-session) RESUME_SESSION_ID="${2:-}"; shift 2 ;;
     --skill-mode) SKILL_MODE="${2:-}"; shift 2 ;;
@@ -7406,9 +7420,33 @@ NODE
   return 0
 }
 
+REUSE_BRANCH="${REUSE_BRANCH:-0}"
+if [ "$REUSE_BRANCH" -ne 1 ]; then
+  case "${AUTOPILOT_HETERO_REUSE_BRANCH:-}" in
+    1|true|TRUE|yes|YES|on|ON) REUSE_BRANCH=1 ;;
+  esac
+fi
+REUSE_BRANCH_TIP_RESOLVED=0
+REUSE_BRANCH_PRE_TIP=""
 if [ -z "$REUSE_WORKTREE" ] \
   && git rev-parse --verify --quiet "refs/heads/$BRANCH" >/dev/null; then
-  die_precondition "branch already exists: $BRANCH (the dispatcher creates its own branch and worktree: do not pre-create it, or pass a new name; scripts/resolve-dispatch.sh --emit-command picks a free one)"
+  if [ "$REUSE_BRANCH" -ne 1 ]; then
+    die_precondition "branch already exists: $BRANCH (the dispatcher creates its own branch and worktree: do not pre-create it, or pass a new name; scripts/resolve-dispatch.sh --emit-command picks a free one)"
+  fi
+  # --reuse-branch: the branch owner (ticket-run's round-2 ladder / timeout re-dispatch)
+  # already created this branch. Attach instead of refusing:
+  #   - the worktree attaches with `git worktree add <path> <branch>` (no -b): the branch
+  #     ref is NOT re-created and NOT deleted;
+  #   - the diff base becomes the branch tip at attach time (re-read under the
+  #     branch-existence flock immediately before the add), so every gate, shortstat and
+  #     tip_verify judges only THIS attempt's commits;
+  #   - BASE_SHA stays the caller's --base for the records (ledger row, marker, manifest).
+  # The pre-existing tip is NEVER deleted on this path: _wt_lock_fail's ref cleanup is
+  # guarded by REUSE_BRANCH_TIP_RESOLVED (even when the tip happens to equal BASE_SHA).
+  # The tip itself is NOT read here: the planned worktree path is not final yet (the
+  # bwrap sandbox re-places it below), and the authoritative re-read happens under the
+  # branch-existence lock in the attach block.
+  REUSE_BRANCH_TIP_RESOLVED=1
 fi
 resolve_tip_verify_commands
 # Claim the durable implementation tuple before branch/worktree/manifest
@@ -8005,7 +8043,11 @@ _wt_lock_fail() {
     fi
   fi
   if [ -z "$WT_PENDING_RECORD" ] && [ ! -d "${WT:-/nonexistent}" ]; then
-    git update-ref -d "refs/heads/$BRANCH" "$BASE_SHA" >/dev/null 2>&1 || true
+    # --reuse-branch: the pre-existing tip belongs to the branch owner, not to this
+    # failed attempt — never delete it, even when it happens to equal BASE_SHA.
+    if [ "${REUSE_BRANCH_TIP_RESOLVED:-0}" -ne 1 ]; then
+      git update-ref -d "refs/heads/$BRANCH" "$BASE_SHA" >/dev/null 2>&1 || true
+    fi
   fi
   if [ -n "$WT_PENDING_RECORD" ]; then
     _wt_is_registered_path "${_wt_repo_root:-.}" "$WT"
@@ -8197,6 +8239,36 @@ if [ "$WORKTREE_REUSED" -eq 0 ] && [ "$SCRATCH" -eq 1 ]; then
   if ! git worktree add --quiet --orphan -b "$BRANCH" "$WT"; then
     _wt_lock_fail "git worktree add failed"
   fi
+elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; then
+  # --reuse-branch attach: one branch-existence flock around tip re-read + worktree add,
+  # so two re-dispatches onto the same branch cannot interleave. The lock file lives in
+  # the common git dir (registered nowhere; swept with the repo). _wt_open_lock_fd's own
+  # fail-closed checks (regular file, owned, not a symlink) apply here too. The planned
+  # path comes from mktemp -u and is never created before the add, so an existing $WT
+  # here means something else already took it: refuse before opening anything.
+  if [ -e "${WT:-}" ]; then
+    _wt_lock_fail "branch already exists: $BRANCH and the planned worktree path also exists: $WT (pass --worktree-parent <dir outside any repo> for a fresh path)"
+  fi
+  _rb_lock="${_wt_common_dir}/autopilot-reuse-branch.lock"
+  _wt_open_lock_fd "$_rb_lock" || _wt_lock_fail "cannot open branch-existence lock"
+  REUSE_BRANCH_LOCK_FD="$_WT_SAFE_LOCK_FD"
+  flock -x "$REUSE_BRANCH_LOCK_FD" || _wt_lock_fail "cannot acquire branch-existence lock"
+  REUSE_BRANCH_PRE_TIP="$(git rev-parse --verify --quiet "refs/heads/$BRANCH^{commit}" 2>/dev/null || true)"
+  if [ -z "$REUSE_BRANCH_PRE_TIP" ]; then
+    exec {REUSE_BRANCH_LOCK_FD}>&- || true
+    REUSE_BRANCH_LOCK_FD=""
+    _wt_lock_fail "branch vanished before --reuse-branch attach: $BRANCH"
+  fi
+  # Attach WITHOUT -b: the branch ref already exists and must not be re-created.
+  # git itself refuses to check out a branch another worktree holds, which is the
+  # second layer behind the flock (the branch owner never holds a worktree here).
+  if ! git worktree add --quiet "$WT" "$BRANCH"; then
+    exec {REUSE_BRANCH_LOCK_FD}>&- || true
+    REUSE_BRANCH_LOCK_FD=""
+    _wt_lock_fail "git worktree add failed (reuse-branch attach)"
+  fi
+  exec {REUSE_BRANCH_LOCK_FD}>&- || true
+  REUSE_BRANCH_LOCK_FD=""
 elif [ "$WORKTREE_REUSED" -eq 0 ] \
   && ! git worktree add --quiet "$WT" -b "$BRANCH" "$BASE_SHA"; then
   # `git worktree add -b` creates the branch ref BEFORE the dir, so the ref leaks
@@ -8218,6 +8290,15 @@ fi
 # A later SIGINT/SIGTERM must still write an interrupted record from cleanup().
 DISPATCH_CLOSEOUT_ARMED=1
 DIFF_BASE_SHA="$BASE_SHA"
+# --reuse-branch: the diff base is the branch tip this attempt attaches onto (re-read
+# under the branch-existence lock above), NOT the caller's --base: the worker inherits
+# the branch with the previous attempt's commits already on it, and every gate,
+# shortstat and tip_verify must judge only THIS attempt's delta. The worktree HEAD is
+# that tip, so the wrapper commit (HEAD == diff base && dirty) and the dirty/secret
+# scans over $DIFF_BASE_SHA..$HEAD_SHA all measure the round's own work.
+if [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ] && [ -n "${REUSE_BRANCH_PRE_TIP:-}" ]; then
+  DIFF_BASE_SHA="$REUSE_BRANCH_PRE_TIP"
+fi
 if [ "$SCRATCH" -eq 1 ]; then
   DIFF_BASE_SHA="$(git hash-object -t tree -w /dev/null)" \
     || _wt_lock_fail "cannot resolve empty tree for scratch diff"
@@ -10248,8 +10329,12 @@ _prefer_structured_classified_error() {
 
 compute_artifacts() {
 # agy/grok/codex run edit-only → the wrapper makes the commit (deterministic). It fires
-# whenever the worker left edits but did NOT move HEAD (HEAD==BASE && dirty), REGARDLESS of
-# runner; if the worker already committed (HEAD moved) or left nothing, this is a no-op.
+# whenever the worker left edits but did NOT move HEAD (HEAD==DIFF_BASE && dirty),
+# REGARDLESS of runner; if the worker already committed (HEAD moved) or left nothing,
+# this is a no-op. DIFF_BASE_SHA (not BASE_SHA) is the round's base: on a --reuse-branch
+# attach the branch already carries the previous attempt's commits, so HEAD==BASE_SHA
+# cannot hold there — comparing against BASE_SHA would skip the wrapper commit and score
+# the round's own edits as a false dirty. On every non-reuse path DIFF_BASE_SHA==BASE_SHA.
 # Universal fallback (was IS_CODEX-excluded): some codex runs — e.g. gpt-5.3-codex-spark —
 # leave edits uncommitted, esp. for net-new files (verified e2e 2026-06-30). Safe because it
 # only fires when HEAD hasn't moved, so a self-committing codex run is never double-committed.
@@ -10268,7 +10353,7 @@ if ! wt_gitfile_check; then
   HEAD_SHA="$DIFF_BASE_SHA"; DIRTY=""; FILES=0; INS=0; DEL=0
   return 0
 fi
-if { [ "$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)" = "$BASE_SHA" ] || { [ "${SCRATCH:-0}" -eq 1 ] && [ -z "$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)" ]; }; } \
+if { [ "$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)" = "$DIFF_BASE_SHA" ] || { [ "${SCRATCH:-0}" -eq 1 ] && [ -z "$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)" ]; }; } \
    && [ -n "$(_wt_git status --porcelain --ignore-submodules=dirty)" ]; then
   _runner_label="agy"; [ "$IS_CODEX" -eq 1 ] && _runner_label="codex"; [ "$IS_GROK" -eq 1 ] && _runner_label="grok"; [ "$IS_CCSHIM" -eq 1 ] && _runner_label="cc-shim"; [ "$IS_PI" -eq 1 ] && _runner_label="pi"; [ "$IS_CURSOR" -eq 1 ] && _runner_label="cursor"; [ "$IS_OPENCODE" -eq 1 ] && _runner_label="opencode"; [ "$IS_KIMI" -eq 1 ] && _runner_label="kimi"; [ "$IS_QODER" -eq 1 ] && _runner_label="qoderclicn"; [ "$IS_CNATIVE" -eq 1 ] && _runner_label="claude-native"
   _wt_git add -A
@@ -11390,7 +11475,12 @@ seat_strike_capture() {
 # removal on clean success) EXACTLY as the pre-R1 inline tree did — the existing hetero tests
 # assert the resulting stdout/exit byte-for-byte, guarding this refactor.
 classify_outcome() {
-  run_target_precommit "$BASE_SHA" "$HEAD_SHA"
+  # The target pre-commit runs over the round's OWN range: on a --reuse-branch attach
+  # $BASE_SHA is the caller's --base and the previous attempt's commits sit between it
+  # and HEAD, so re-running the hook over that whole range would judge work this round
+  # did not make. $DIFF_BASE_SHA is the round's base on every path (== $BASE_SHA except
+  # the reuse-branch attach).
+  run_target_precommit "$DIFF_BASE_SHA" "$HEAD_SHA"
   # Exam canary env NAME in the COMMIT MESSAGE (wrapper-capture path): an edit-only worker
   # leaves its edits uncommitted, compute_artifacts makes the wrapper commit and folds the
   # worker's evidence notes into the message (`-m "$(cat $AUTOPILOT_EVIDENCE_NOTES)"`). A worker

@@ -48,6 +48,35 @@ if [ "$MODE" = repair_retry ]; then
     *) MODE=changing ;;
   esac
 fi
+if [ "$MODE" = timeout_retry ] || [ "$MODE" = timeout_always ]; then
+  # 逾時續派 (Fleet-Task 01M9SR04N8KPJG6QNF0NPXWRNR): the FIRST call is a watchdog kill —
+  # the candidate commit is already on the branch and the rail preserves it as candidate_ref
+  # with timed_out:true. The re-dispatch (AUTOPILOT_HETERO_REUSE_BRANCH=1, counted via the
+  # .reuse file) runs on the SAME branch. Only count RE-DISPATCH markers (lines == 1): this
+  # fake appends its own marker on every call, so a plain line count would treat the FIRST
+  # call's "unset" line as a re-dispatch. timeout_retry then commits for real (the run
+  # merges); timeout_always times out AGAIN on the re-dispatch (the cap proves the run ends
+  # terminal impl_failed after exactly two dispatches, never a third).
+  _reuse_n="$(grep -cx -- 1 "$TICKET_RUN_FAKE_ARGS_FILE.reuse" 2>/dev/null || echo 0)"
+  cd "$TICKET_RUN_REPO" || exit 1
+  git checkout -q "$TICKET_RUN_BRANCH" 2>/dev/null
+  if [ "$_reuse_n" -ge 1 ] && [ "$MODE" = timeout_retry ]; then
+    # The re-dispatch (AUTOPILOT_HETERO_REUSE_BRANCH=1): the killed attempt's candidate
+    # commit is already on the branch; this attempt commits its own work on top.
+    echo re-dispatched >> impl.txt
+    git add impl.txt
+    git commit -qm "re-dispatch: $TICKET_RUN_FLEET"
+    SHA="$(git rev-parse HEAD)"
+    printf '{"status":"committed","tip_verify":{"status":"pass","commit":"%s"},"commit":"%s"}\n' "$SHA" "$SHA"
+    exit 0
+  fi
+  echo killed-candidate >> impl.txt
+  git add impl.txt
+  git commit -qm "killed: $TICKET_RUN_FLEET"
+  SHA="$(git rev-parse HEAD)"
+  printf '{"status":"failure","timed_out":true,"timeout_kind":"idle","candidate_ref":"%s","commit":"%s","worktree":"/x/wt","error":"idle timeout"}\n' "$SHA" "$SHA"
+  exit 1
+fi
 case "$MODE" in
   committed|changing)
     # commit the branch change the fake "implementer" would make, then emit the rail JSON
@@ -837,6 +866,85 @@ REVIEW_CALLS_NV2="$(cat "$MODE_DIR/review-calls" 2>/dev/null || echo 0)"
 assert_eq "2" "$REVIEW_CALLS_NV2" "the re-send cap is one: the review ran exactly twice"
 IMPL_CALLS_NV2="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
 assert_eq "1" "${IMPL_CALLS_NV2:-0}" "a no_verdict never reaches the implementer ladder"
+
+# ---- 4j. timeout re-dispatch: a watchdog-killed attempt re-dispatches ONCE on the SAME branch ----
+# 逾時前保留候選提交並自動續派同分支 (Fleet-Task 01M9SR04N8KPJG6QNF0NPXWRNR): the rail
+# killed the worker after it committed (timed_out:true, candidate_ref preserved); ticket-run
+# must re-dispatch on the SAME seat and SAME branch (AUTOPILOT_HETERO_REUSE_BRANCH=1) once,
+# record the step, and merge when the re-dispatch commits. The fake answers timeout on the
+# first call and commits on the re-dispatch call (timeout_retry mode).
+make_repo timeout_retry
+printf 'timeout_retry\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+: > "$TEST_TMP/fake-args.txt.reuse"
+: > "$FAKE_FLEET_LOG"
+rm -f "$MODE_DIR/review-calls"
+run_ticket "$WORK" "$TEST_TMP/state-timeout-retry.json" --impl-runner cc-shim --impl-model qwen4-a3b
+assert_eq "0" "$TICKET_RC" "timeout re-dispatch that commits merges (exit 0)"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "terminal merged after the timeout re-dispatch"
+# the implementer ran exactly twice: the killed attempt, then the re-dispatch
+IMPL_CALLS_TO="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_eq "2" "${IMPL_CALLS_TO:-0}" "the timeout re-dispatch ran the implementer exactly twice"
+# the re-dispatch reuses the branch (the killed attempt already committed onto it)
+assert_eq "1" "$(sed -n '2p' "$TEST_TMP/fake-args.txt.reuse" 2>/dev/null)" "the timeout re-dispatch enables branch reuse"
+# same seat, same brief: no engine swap
+FAKE_ARGS_TO="$(cat "$TEST_TMP/fake-args.txt" 2>/dev/null)"
+assert_contains "$FAKE_ARGS_TO" "--runner cc-shim --model qwen4-a3b" "the timeout re-dispatch keeps the same seat"
+# one line on the task naming the kill and the preserved candidate
+assert_contains "$(fleet_log)" "timeout rc=1" "the timeout line names the rail's exit code"
+assert_contains "$(fleet_log)" "同分支續派一次" "the timeout line says the branch is reused"
+# the step record keeps both dispatches: the killed round as rc=1, the re-dispatch as ok
+assert_eq "rc=1" "$(step_field "$TICKET_OUT" impl status)" "the killed round is recorded, not hidden"
+assert_eq "ok" "$(step_field "$TICKET_OUT" impl_timeout_retry status)" "the re-dispatch round is recorded as ok"
+
+# ---- 4j-neg. timeout re-dispatch cap is one: when the re-dispatch ALSO times out, the run
+# stays terminal impl_failed — never a third dispatch.
+make_repo timeout_cap
+printf 'timeout_always\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+: > "$TEST_TMP/fake-args.txt.reuse"
+rm -f "$MODE_DIR/review-calls"
+# Both calls are kills with a preserved candidate: ticket-run re-dispatches once (cap), the
+# second kill must NOT trigger another, so the run ends terminal impl_failed after exactly
+# two dispatches. If the cap leaked, a THIRD dispatch would push the call count past two.
+run_ticket "$WORK" "$TEST_TMP/state-timeout-cap.json" --impl-runner cc-shim --impl-model qwen4-a3b
+TO_CAP_RC=$?
+assert_eq "1" "$TO_CAP_RC" "a double timeout exits 1"
+assert_eq "impl_failed" "$(jfield "$TICKET_OUT" terminal)" "a double timeout stays terminal impl_failed"
+TO_CAP_CALLS="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_eq "2" "${TO_CAP_CALLS:-0}" "the timeout cap is one: exactly two dispatches, never a third"
+
+# ---- 4j-neg-mut. negative control for retry_timeout's cap (mutant is RED): lift the
+# TIMEOUT_RETRIED guard so every timeout-killed attempt re-dispatches. With the fake always
+# timing out (timeout_always), the mutant must dispatch a THIRD time; the real script stops
+# at two. If the mutation did not apply, this control proves nothing.
+MUT_DIR2="$TEST_TMP/mutant-scripts2"; mkdir -p "$MUT_DIR2"
+sed 's|if \[ "\$IMPL_PROCEEDS" -ne 1 \] && \[ "\$TIMEOUT_RETRIED" -eq 0 \]; then|if [ "$IMPL_PROCEEDS" -ne 1 ]; then|' "$SCRIPT" > "$MUT_DIR2/ticket-run.sh"
+if cmp -s "$SCRIPT" "$MUT_DIR2/ticket-run.sh"; then
+  fail "case4j-neg-mut: mutant identical to the real script (cap anchor missed)"
+else
+  ln -sfn "$REPO_ROOT/scripts/lib" "$MUT_DIR2/lib"
+  : > "$TEST_TMP/fake-args.txt"
+  rm -f "$MODE_DIR/review-calls"
+  (
+    cd "$WORK" || exit 99
+    TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+    FLEET_BIN="$FAKE_FLEET" \
+    TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+    TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+    TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+    TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+    bash "$MUT_DIR2/ticket-run.sh" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+      --repo-root "$WORK" --out "$TEST_TMP/state-timeout-cap-mut.json" --no-push --impl-runner cc-shim --impl-model qwen4-a3b
+  ) >"$TEST_TMP/ticket-run-mut.out" 2>/dev/null
+  MUT2_RC=$?
+  TO_CAP_MUT_CALLS="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+  assert_eq "3" "${TO_CAP_MUT_CALLS:-0}" "case4j-neg-mut: GREEN — cap lifted, mutant dispatches a third time"
+fi
 
 # ---- 4j. depth0-E (3): an untrusted cwd is placed under a fast root before review ----
 make_repo review_cwd

@@ -33,6 +33,17 @@ done
 [[ -n $SEAT && -d $REPO && -d $HETERO_CLONE && -n $WORKTREE_ROOT && -n $STATE &&
    $ENDPOINT =~ ^[a-zA-Z0-9_]+$ && $LANE_TARGET =~ ^[1-9][0-9]*$ ]] || usage
 
+# The hetero clone must carry a git identity (local, global or system) for
+# dispatch commits; check both keys before any config is written.
+git_identity_missing=0
+git -C "$HETERO_CLONE" config user.name >/dev/null 2>&1 || git_identity_missing=1
+git -C "$HETERO_CLONE" config user.email >/dev/null 2>&1 || git_identity_missing=1
+if (( git_identity_missing )); then
+  echo "hetero clone 缺 git 身分：git -C $HETERO_CLONE config user.name ...; git -C $HETERO_CLONE config user.email ..." >&2
+  exit 1
+fi
+echo "git identity ok"
+
 gateway_ready() (
   source "$AP/scripts/lib/local-sandbox-endpoint.sh" || exit 1
   local_sandbox_endpoint_listed "$ENDPOINT" || exit 1

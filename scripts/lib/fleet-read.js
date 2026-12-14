@@ -55,10 +55,19 @@ function readTasks(binary, seat, opts = {}) {
   if (!doc) return { ok: false, error: 'fleet tasks output is not readable JSON', code: 3 };
   // The frozen status-envelope contract (fleet repo docs/status-envelope.md) puts `complete` at
   // the TOP LEVEL of the `tasks --json --envelope` document, and exit 3/4 means "unknown, never
-  // empty". A cut list (complete:false, or the nested legacy envelope with complete !== true) is
-  // refused here — returning its partial rows would hand a reconciler a disposition table built
-  // over a partial ticket list.
-  if (doc.complete === false || (doc.envelope && doc.envelope.complete !== true)) {
+  // empty". A cut list is refused here — returning its partial rows would hand a reconciler a
+  // disposition table built over a partial ticket list. Fail-closed: a flat document must carry
+  // complete === true (a missing or non-boolean value is NOT a complete list; {"truncated":true}
+  // alone is not completeness); the legacy nested envelope.complete === true is a fallback ONLY
+  // when the top-level field is absent, and a present-but-not-true nested envelope stays refused
+  // exactly as before.
+  if (doc.envelope && doc.envelope.complete !== true) {
+    return { ok: false, error: 'fleet envelope incomplete: ticket list is not complete', code: 3 };
+  }
+  const topLevelComplete = Object.prototype.hasOwnProperty.call(doc, 'complete')
+    ? doc.complete === true
+    : Boolean(doc.envelope && doc.envelope.complete === true);
+  if (!topLevelComplete) {
     return { ok: false, error: 'fleet envelope incomplete: ticket list is not complete', code: 3 };
   }
   return { ok: true, tasks: Array.isArray(doc.tasks) ? doc.tasks : [] };

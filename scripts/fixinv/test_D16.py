@@ -282,6 +282,14 @@ def require_complete(fx, r, stub, expected_show=1, expected_done=0, label='run')
 
 def main():
     from D16 import duplicate_count, fixed_count, consistent_fixed_count, AmbiguousEvidence
+    reader = subprocess.run(
+        [sys.executable, '-B', '-c',
+         "import D16; counts = iter([2, 2, 1, 2]); "
+         "D16.fixed_count = lambda out: next(counts); D16.main()"],
+        cwd=os.path.dirname(__file__), capture_output=True, text=True, timeout=120)
+    assert reader.returncode == 2, (reader.returncode, reader.stderr)
+    assert 'ambiguous evidence: inconsistent fixed read counts across runs' in reader.stderr
+    assert 'Traceback' not in reader.stderr
     assert duplicate_count(2, 2) == 1, "two recorded executions contain a duplicate"
     assert duplicate_count(3, 1) == 1, "raw spawns beyond the probe allowance are duplicates"
     rows = [{'argv': show_argv(), 'rc': 0}, {'argv': fixed_done_argv(), 'rc': 0},

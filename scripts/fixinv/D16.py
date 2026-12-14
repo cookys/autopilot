@@ -211,6 +211,8 @@ sys.exit(1)
                          'observations': len(shows4)})
         finally:
             stub.stop()
+        per_run_counts = [r['fixed_reads_per_run'] for r in runs]
+        sample_size_fixed_reads_per_run = consistent_fixed_count(per_run_counts)
     except AmbiguousEvidence as exc:
         print(f'ambiguous evidence: {exc}', file=sys.stderr)
         exit_code = 2
@@ -223,8 +225,6 @@ sys.exit(1)
         # from the recorded fixed-read executions — reported per-run, never summed across runs (the old
         # shape summed four hardcoded 2s and reported 8).
         sample_size_runs = sum(r['runs'] for r in runs)
-        per_run_counts = [r['fixed_reads_per_run'] for r in runs]
-        sample_size_fixed_reads_per_run = consistent_fixed_count(per_run_counts)
         sample_size_observations = sum(r['observations'] for r in runs)
 
         # ---- output: scope, time, inputs, sample sizes, measured values ------------------------------

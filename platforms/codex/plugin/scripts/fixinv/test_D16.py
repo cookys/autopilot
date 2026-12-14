@@ -252,6 +252,11 @@ def require_complete(fx, r, stub, expected_show=1, expected_done=0, label='run')
 
     The stub fleet records argv AFTER the program name is stripped, so a recorded argv starts at
     the subcommand: a task-show call is ['task','show',...], a done-when call ['task','done-when',...].
+
+    The raw stub log is SPAWN evidence, not execution evidence (d16-duplicate-spawn): the rail's
+    revision check probes a HELD fixed read once more (side-effect-free: never recorded, never fed
+    to the model). The gates therefore count the probe separately — at most ONE extra probe per
+    fixed read shape — and a raw spawn beyond fixed+probe fails the run as a duplicate.
     """
     failures = []
     if r.returncode != 0:
@@ -266,14 +271,36 @@ def require_complete(fx, r, stub, expected_show=1, expected_done=0, label='run')
                         f'stderr={r.stderr[:300]}')
     shows = [a for a in fleet_calls(fx) if a[:2] == ['task', 'show']]
     dones = [a for a in fleet_calls(fx) if a[:2] == ['task', 'done-when']]
-    if len(shows) != expected_show:
-        failures.append(f'{label}: task show ran {len(shows)} times (want {expected_show}): {shows}')
-    if expected_done and len(dones) != expected_done:
-        failures.append(f'{label}: done-when ran {len(dones)} times (want {expected_done}): {dones}')
+    if len(shows) > expected_show + 1:
+        failures.append(f'{label}: task show spawned {len(shows)} times (want {expected_show} '
+                        f'fixed + at most 1 probe): {shows}')
+    if expected_done and len(dones) > expected_done + 1:
+        failures.append(f'{label}: done-when spawned {len(dones)} times (want {expected_done} '
+                        f'fixed + at most 1 probe): {dones}')
     return failures, out, shows
 
 
 def main():
+    from D16 import duplicate_count, fixed_count, consistent_fixed_count, AmbiguousEvidence
+    reader = subprocess.run(
+        [sys.executable, '-B', '-c',
+         "import D16; counts = iter([2, 2, 1, 2]); "
+         "D16.fixed_count = lambda out: next(counts); D16.main()"],
+        cwd=os.path.dirname(__file__), capture_output=True, text=True, timeout=120)
+    assert reader.returncode == 2, (reader.returncode, reader.stderr)
+    assert 'ambiguous evidence: inconsistent fixed read counts across runs' in reader.stderr
+    assert 'Traceback' not in reader.stderr
+    assert duplicate_count(2, 2) == 1, "two recorded executions contain a duplicate"
+    assert duplicate_count(3, 1) == 1, "raw spawns beyond the probe allowance are duplicates"
+    rows = [{'argv': show_argv(), 'rc': 0}, {'argv': fixed_done_argv(), 'rc': 0},
+            {'argv': show_argv(), 'rc': 0}]
+    assert fixed_count({'commands_run': rows}) == 2, "fresh revisions do not add fixed read shapes"
+    try:
+        consistent_fixed_count([2, 3])
+    except AmbiguousEvidence:
+        pass
+    else:
+        raise AssertionError('inconsistent fixed counts must fail closed')
     failures = []
     root = tempfile.mkdtemp(prefix='d16-')
     try:
@@ -283,10 +310,13 @@ def main():
         # Turn 1 repeats the fixed task-show argv, turn 2 repeats the fixed done-when argv; the
         # stub's revision marker does NOT move between turns, so the rail must serve both repeats
         # from its own record: a second EXECUTION of either read is a redundant read
-        # (duplicate_reads). The rail's revision probe runs each argv once more with its output
-        # discarded (a probe is not an execution: never recorded, never fed to the model), so the
-        # stub sees exactly 2 shows and 2 done-whens: the fixed read + the probe. Both readings
-        # must also reach the model's SUBSEQUENT turns (the record feeds every later prompt).
+        # (duplicate_reads). The revision check is DISTINCT from the full read (d16-duplicate-
+        # spawn): the record-only lookup answers "does the run hold this argv?" with NO spawn, and
+        # only a held argv gets one side-effect-free revision probe — never recorded, never fed to
+        # the model, rc kept (d16-probe-status). So each fixed read spawns exactly twice in the raw
+        # log — the fixed execution + its probe — and the gate counts the probe separately instead
+        # of inflating the permitted execution count. Both readings must also reach the model's
+        # SUBSEQUENT turns (the record feeds every later prompt).
         fx = make_fixture(root, rev_file)
         reset_calls(fx)
         with open(rev_file, 'w') as f:
@@ -294,7 +324,7 @@ def main():
         stub, port, req_file = start_stub(fx, [decision(show_argv()), decision(fixed_done_argv()), json.dumps(verdict())])
         try:
             r = run_rail(fx, ['--task', TASK, '--repo-root', fx['repo'], '--engine', 'qwen4-a3b', '--max-turns', '4'], port)
-            f1, out, shows = require_complete(fx, r, stub, expected_show=2, expected_done=2, label='case1')
+            f1, out, shows = require_complete(fx, r, stub, expected_show=1, expected_done=1, label='case1')
             failures.extend(f1)
             if out is not None and out.get('status') != 'verdict':
                 failures.append(f'case1: rail did not reach a verdict: rc={r.returncode} stderr={r.stderr[:300]}')
@@ -333,9 +363,11 @@ def main():
         # ---- case 3: a revision change BETWEEN TURNS of one run re-reads and delivers rev2 -------
         # The stub fleet flips the revision marker on the SECOND task-show call, so the revision
         # changes between turns of one run under an identical argv: the fixed read (call 1) is
-        # rev1, the model's repeat request (call 2, the rail's live re-probe) sees rev2. The
-        # record's rev1 must NOT be served: a fresh exec runs (call 3) and rev2 reaches the model.
-        # Identical argv + identical rc never establish revision identity (stale_reuse).
+        # rev1, the record-only lookup finds the argv held, and the model's repeat request gets the
+        # rail's side-effect-free revision probe (call 2), which sees rev2 and flips the marker.
+        # The record's rev1 must NOT be served: the probe's rev2 reading IS the fresh execution
+        # (recorded once — the miss executes exactly once, d16-duplicate-spawn) and rev2 reaches
+        # the model. Identical argv + identical rc never establish revision identity (stale_reuse).
         fx3 = make_fixture(os.path.join(root, 'case3'), os.path.join(root, 'case3', 'rev-marker'))
         reset_calls(fx3)
         with open(fx3['rev_file'], 'w') as f:
@@ -368,8 +400,10 @@ sys.exit(1)
             os.replace(flipper, os.path.join(fx3['bin'], 'fleet'))
             os.chmod(os.path.join(fx3['bin'], 'fleet'), 0o755)
             r = run_rail(fx3, ['--task', TASK, '--repo-root', fx3['repo'], '--engine', 'qwen4-a3b', '--max-turns', '4'], port)
-            # 1 fixed read (rev1) + 1 probe (sees rev2, the marker flipped) + 1 fresh exec = 3 shows.
-            f3, out, shows = require_complete(fx3, r, stub, expected_show=3, label='case3')
+            # 1 fixed read (rev1) + 1 probe (sees rev2, the marker flipped; its reading is the
+            # recorded fresh execution) = 2 raw shows; the gate counts 1 fixed execution plus the
+            # at-most-one probe — the miss never double-spawns.
+            f3, out, shows = require_complete(fx3, r, stub, expected_show=1, label='case3')
             failures.extend(f3)
             reqs = stub_requests(fx3, req_file)
             if len(reqs) < 2 or 'rev2' not in reqs[-1]['body']:
@@ -411,14 +445,14 @@ sys.exit(1)
         # The fixed task show succeeds with empty output (rc 0, no payload). The model asks for the
         # same argv again: the record hit is signalled independently of the payload (found=true,
         # empty tail), so the read is NOT re-spawned as an ambiguous miss (empty_hit). The rail's
-        # revision probe (call 2) also comes back empty, so the hit is verified: 2 shows total —
-        # the fixed read + the probe — never a third execution.
+        # revision probe (call 2) also comes back empty, so the hit is verified: 2 raw shows —
+        # the fixed execution + the probe — never a third execution.
         fx5 = make_fixture(os.path.join(root, 'case5'), os.path.join(root, 'case5', 'rev-marker'))
         reset_calls(fx5)
         stub, port, req_file = start_stub(fx5, [decision(show_argv()), json.dumps(verdict())])
         try:
             r = run_rail(fx5, ['--task', TASK, '--repo-root', fx5['repo'], '--engine', 'qwen4-a3b', '--max-turns', '4'], port, show_mode='empty')
-            f5, out, shows = require_complete(fx5, r, stub, expected_show=2, label='case5')
+            f5, out, shows = require_complete(fx5, r, stub, expected_show=1, label='case5')
             failures.extend(f5)
         finally:
             stub.stop()

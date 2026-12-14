@@ -208,9 +208,9 @@ node -e 'const x=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));
 if git -C "$TEST_TMP/repo" show-ref --verify --quiet refs/heads/feat/symchain; then echo 'FAIL symlink-chain dispatcher created branch' >&2; kill "$first" 2>/dev/null || true; exit 1; fi
 # Case 2, mutation mirror: an owned-but-FOREIGN directory (uid != effective uid) that is still
 # writable. This sandbox forbids chown (no sudo, no user namespaces), so the foreign-owner arm
-# is exercised through a mutation mirror that rewrites ONLY the stat line the check reads to
-# report a foreign uid — same technique as the neg-70 control above. The mirrored copy must
-# die_precondition; the old `[ -w ]` fallback would have accepted this directory.
+# is exercised through a mutation mirror that rewrites ONLY the owner read inside the shared
+# validation helper to report a foreign uid — same technique as the neg-70 control above. The
+# mirrored copy must die_precondition; the old `[ -w ]` fallback would have accepted this directory.
 foreign_copy="$REPO_ROOT/scripts/.dispatch-hetero-ticket-lock-foreign.$$.sh"
 node -e '
 const fs = require("fs");
@@ -219,8 +219,8 @@ const text = fs.readFileSync(src, "utf8");
 if (!text.includes(from)) { console.error("foreign-owner control: pattern missing: " + from); process.exit(1); }
 fs.writeFileSync(dst, text.replace(from, to));
 ' "$REPO_ROOT/scripts/dispatch-hetero.sh" "$foreign_copy" \
-  '_tl_dir_owner="$(stat -c '"'"'%u'"'"' -- "$_ticket_lock_dir" 2>/dev/null || printf x)"' \
-  '_tl_dir_owner=65534' \
+  '_ticket_lock_dir_stat_owner "$dir"' \
+  'printf 65534' \
   || { rm -f "$foreign_copy"; echo 'FAIL foreign-owner control: pattern missing' >&2; kill "$first" 2>/dev/null || true; exit 1; }
 (cd "$TEST_TMP/repo" && AUTOPILOT_FLEET_TASK="$TASK" timeout 45 bash "$foreign_copy" --no-verify-tip --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/foreign --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/foreign.out" 2> "$TEST_TMP/foreign.err"
 foreign_rc=$?
@@ -229,6 +229,107 @@ rm -f "$foreign_copy"
 node -e 'const x=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(x.status!=="precondition_failed")process.exit(1)' "$TEST_TMP/foreign.out" \
   || { echo 'FAIL foreign-owner control: expected precondition_failed' >&2; cat "$TEST_TMP/foreign.out" >&2; kill "$first" 2>/dev/null || true; exit 1; }
 if git -C "$TEST_TMP/repo" show-ref --verify --quiet refs/heads/feat/foreign; then echo 'FAIL foreign-owner dispatcher created branch' >&2; kill "$first" 2>/dev/null || true; exit 1; fi
+# Negative control: the owner read must keep BOTH stat dialects. stat -c is GNU; BSD stat
+# rejects it but takes -f '%u'. Mutate the helper so ONLY the GNU form exists (the pre-fix
+# owner read had no -f fallback): on a -f-only host every later dispatch against the suite's
+# existing valid dir would read owner=x and die exit 2. The mutated copy must therefore fail
+# against the pre-created dir while the SHIPPED helper keeps the fallback.
+owner_nof_copy="$REPO_ROOT/scripts/.dispatch-hetero-ticket-lock-ownernof.$$.sh"
+node -e '
+const fs = require("fs");
+const [src, dst, from, to] = process.argv.slice(1);
+const text = fs.readFileSync(src, "utf8");
+if (!text.includes(from)) { console.error("owner-fallback control: pattern missing: " + from); process.exit(1); }
+fs.writeFileSync(dst, text.replace(from, to));
+' "$REPO_ROOT/scripts/dispatch-hetero.sh" "$owner_nof_copy" \
+  'owner="$(stat -c '"'"'%u'"'"' -- "$1" 2>/dev/null)" || owner="$(stat -f '"'"'%u'"'"' -- "$1" 2>/dev/null)" || owner=x' \
+  'owner="$(stat -c '"'"'%u'"'"' -- "$1" 2>/dev/null)" || owner=x' \
+  || { rm -f "$owner_nof_copy"; echo 'FAIL owner-fallback control: pattern missing' >&2; kill "$first" 2>/dev/null || true; exit 1; }
+# Same suite lock dir (pre-existing, valid 0700) — the owner read must succeed on this host.
+(cd "$TEST_TMP/repo" && AUTOPILOT_FLEET_TASK="$TASK" timeout 45 bash "$owner_nof_copy" --no-verify-tip --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/ownernof --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/ownernof.out" 2> "$TEST_TMP/ownernof.err" &
+ownernof=$!
+for i in {1..100}; do kill -0 "$ownernof" 2>/dev/null || break; sleep .1; done
+if kill -0 "$ownernof" 2>/dev/null; then echo 'FAIL owner-fallback control: copy hung' >&2; kill "$ownernof" "$first" 2>/dev/null || true; rm -f "$owner_nof_copy"; exit 1; fi
+wait "$ownernof" || { echo 'FAIL owner-fallback control: GNU-only owner read died on a valid dir (owner=x would mean the -f fallback is gone)' >&2; cat "$TEST_TMP/ownernof.out" "$TEST_TMP/ownernof.err" >&2; kill "$first" 2>/dev/null || true; rm -f "$owner_nof_copy"; exit 1; }
+node -e 'const fs=require("fs");const rows=fs.readFileSync(process.argv[1],"utf8").trim().split("\n");const x=JSON.parse(rows[0]);if(rows.length!==1||x.status!=="lane_busy")process.exit(1)' "$TEST_TMP/ownernof.out" \
+  || { echo 'FAIL owner-fallback control: expected lane_busy' >&2; kill "$first" 2>/dev/null || true; rm -f "$owner_nof_copy"; exit 1; }
+rm -f "$owner_nof_copy"
+if git -C "$TEST_TMP/repo" show-ref --verify --quiet refs/heads/feat/ownernof; then echo 'FAIL owner-fallback dispatcher created branch' >&2; kill "$first" 2>/dev/null || true; exit 1; fi
+# Negative control: the shared validation must run on BOTH paths — a successful mkdir AND a
+# pre-existing dir. Mutate the copy so the validation never runs at all (the pre-fix shape: the
+# mkdir path accepted anything and the existing-dir arm was the only check). Fixture: a
+# PRE-CREATED dir with a group/other bit set (2700-style setgid shape is the real-world case;
+# here chmod 2750 stands in — chown/setgid parent are not available in this sandbox). The
+# SHIPPED script must refuse it (exit 2, precondition_failed) on the mkdir path — the create
+# path is validated by the SAME function, never accepted blind. The mutated copy below must
+# pass the (disabled) lock-dir check: proof is its OWN lock file appearing inside the 2750 dir
+# (the dispatcher creates it right after validation, before any dispatch). The killed copy's
+# stdout is never parsed — it dies mid-run with an empty file.
+tlmode_copy="$REPO_ROOT/scripts/.dispatch-hetero-ticket-lock-mode.$$.sh"
+node -e '
+const fs = require("fs");
+const [src, dst, from, to] = process.argv.slice(1);
+const text = fs.readFileSync(src, "utf8");
+if (!text.includes(from)) { console.error("mode-path control: pattern missing: " + from); process.exit(1); }
+fs.writeFileSync(dst, text.replace(from, to));
+' "$REPO_ROOT/scripts/dispatch-hetero.sh" "$tlmode_copy" \
+  '  if ! _ticket_lock_dir_safe "$_ticket_lock_dir"; then' \
+  '  if false; then' \
+  || { rm -f "$tlmode_copy"; echo 'FAIL mode-path control: pattern missing' >&2; kill "$first" 2>/dev/null || true; exit 1; }
+mkdir -p "$T_ROOT/mode-lock"; chmod 2750 "$T_ROOT/mode-lock"
+# The mutated copy must pass the (disabled) lock-dir check: deterministic proof is its OWN lock
+# file appearing inside the 2750 dir — the dispatcher writes it right after validation, before
+# any dispatch work. No stdout is parsed: the copy is killed mid-run, so its final JSON never
+# exists (an empty mode1.out is the normal state, not a failure signal).
+rm -f "$TEST_TMP/mode1.out" "$TEST_TMP/mode1.err"
+(cd "$TEST_TMP/repo" && AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/mode-lock" AUTOPILOT_FLEET_TASK="$TASK" timeout 45 bash "$tlmode_copy" --no-verify-tip --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/modedisp1 --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/mode1.out" 2> "$TEST_TMP/mode1.err" &
+mode1=$!
+for i in {1..400}; do [ -e "$T_ROOT/mode-lock/autopilot-ticket-$TASK.lock" ] && break; kill -0 "$mode1" 2>/dev/null || break; sleep .1; done
+lock_created=0
+[ -e "$T_ROOT/mode-lock/autopilot-ticket-$TASK.lock" ] && lock_created=1
+kill "$mode1" 2>/dev/null || true
+wait "$mode1" 2>/dev/null || true
+if [ "$lock_created" -ne 1 ]; then echo 'FAIL mode-path control: mutated copy never created its lock file (lock-dir check still fired)' >&2; cat "$TEST_TMP/mode1.out" "$TEST_TMP/mode1.err" >&2; kill "$first" 2>/dev/null || true; rm -f "$tlmode_copy"; exit 1; fi
+# SHIPPED script on the SAME pre-existing 2750 dir: refuse with precondition_failed (exit 2),
+# no branch, and the dir is never chmod, rm or written beyond a refused lock attempt. The
+# mutated copy's lock file (proof above) is removed first so it cannot collide with this check.
+rm -f "$T_ROOT/mode-lock/autopilot-ticket-$TASK.lock" "$T_ROOT/mode-lock/autopilot-ticket-$TASK.lock.meta"
+rm -f "$TEST_TMP/repo/.git/refs/heads/feat/modedisp1" 2>/dev/null \
+  || git -C "$TEST_TMP/repo" branch -D feat/modedisp1 >/dev/null 2>&1 || true
+(cd "$TEST_TMP/repo" && AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/mode-lock" AUTOPILOT_FLEET_TASK="$TASK" timeout 45 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/shippedmode --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/shippedmode.out" 2> "$TEST_TMP/shippedmode.err"
+shippedmode_rc=$?
+rm -f "$tlmode_copy"
+[ "$shippedmode_rc" = 2 ] || { echo "FAIL shipped mode check: exit $shippedmode_rc, expected 2" >&2; cat "$TEST_TMP/shippedmode.out" "$TEST_TMP/shippedmode.err" >&2; kill "$first" 2>/dev/null || true; exit 1; }
+node -e 'const x=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(x.status!=="precondition_failed")process.exit(1)' "$TEST_TMP/shippedmode.out" \
+  || { echo 'FAIL shipped mode check: expected precondition_failed' >&2; cat "$TEST_TMP/shippedmode.out" >&2; kill "$first" 2>/dev/null || true; exit 1; }
+if git -C "$TEST_TMP/repo" show-ref --verify --quiet refs/heads/feat/shippedmode; then echo 'FAIL shipped mode dispatcher created branch' >&2; kill "$first" 2>/dev/null || true; exit 1; fi
+if [ -e "$T_ROOT/mode-lock/autopilot-ticket-$TASK.lock" ]; then echo 'FAIL shipped mode check: lock file written into refused dir' >&2; kill "$first" 2>/dev/null || true; exit 1; fi
+# Setgid tolerance: a dir whose mode carries the setgid bit (2700 — what mkdir -m 700 inherits
+# under a setgid parent) must be ACCEPTED, not refused: the create path accepted it once, so the
+# next dispatcher must too. Run two dispatchers against the same 2700 dir; the first takes the
+# lock, the second must report lane_busy (proof the dir passed validation and the lock works).
+mkdir -p "$T_ROOT/setgid-lock"; chmod 2700 "$T_ROOT/setgid-lock"
+(cd "$TEST_TMP/repo" && AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/setgid-lock" AUTOPILOT_FLEET_TASK="$TASK" timeout 45 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/setgid --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/setgid1.out" 2> "$TEST_TMP/setgid1.err" &
+setgid1=$!
+for i in {1..200}; do [ "$(wc -l < "$TEST_TMP/started" 2>/dev/null || printf 0)" -ge 5 ] && break; kill -0 "$setgid1" 2>/dev/null || break; sleep .1; done
+if kill -0 "$setgid1" 2>/dev/null; then
+  (cd "$TEST_TMP/repo" && AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/setgid-lock" AUTOPILOT_FLEET_TASK="$TASK" timeout 45 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/setgid2 --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/setgid2.out" 2> "$TEST_TMP/setgid2.err" &
+  setgid2=$!
+  for i in {1..100}; do kill -0 "$setgid2" 2>/dev/null || break; sleep .1; done
+  if kill -0 "$setgid2" 2>/dev/null; then echo 'FAIL setgid case: second dispatcher hung' >&2; kill "$setgid2" "$setgid1" "$first" 2>/dev/null || true; exit 1; fi
+  wait "$setgid2" || { echo 'FAIL setgid case: second dispatcher did not exit 0' >&2; cat "$TEST_TMP/setgid2.out" "$TEST_TMP/setgid2.err" >&2; kill "$setgid1" "$first" 2>/dev/null || true; exit 1; }
+  node -e 'const fs=require("fs");const rows=fs.readFileSync(process.argv[1],"utf8").trim().split("\n");const x=JSON.parse(rows[0]);if(rows.length!==1||x.status!=="lane_busy")process.exit(1)' "$TEST_TMP/setgid2.out" \
+    || { echo 'FAIL setgid case: expected lane_busy on a 2700 dir' >&2; cat "$TEST_TMP/setgid2.out" >&2; kill "$setgid1" "$first" 2>/dev/null || true; exit 1; }
+  kill "$setgid1" 2>/dev/null || true
+  wait "$setgid1" 2>/dev/null || true
+else
+  # The first dispatcher exited before the second could start (lock released): assert it did NOT
+  # die with precondition_failed — that is the setgid-tolerance proof.
+  node -e 'const x=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(x.status==="precondition_failed")process.exit(1)' "$TEST_TMP/setgid1.out" 2>/dev/null \
+    || { echo 'FAIL setgid case: shipped script refused a 2700 dir' >&2; cat "$TEST_TMP/setgid1.out" "$TEST_TMP/setgid1.err" >&2; kill "$first" 2>/dev/null || true; exit 1; }
+fi
+rm -f "$TEST_TMP/repo/.git/refs/heads/feat/setgid" "$TEST_TMP/repo/.git/refs/heads/feat/setgid2" 2>/dev/null \
+  || git -C "$TEST_TMP/repo" branch -D feat/setgid feat/setgid2 >/dev/null 2>&1 || true
 kill "$first" 2>/dev/null || true
 wait "$first" 2>/dev/null || true
 printf 'PASS ticket lock\n'

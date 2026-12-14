@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-D0H1.md@4fb37e70b1ba8d1bdcf599df0744e5a43d12234e#conv-D0H1",
+  "plan_base_sha": "4fb37e70b1ba8d1bdcf599df0744e5a43d12234e",
+  "trio_artifact": "trio-conv-D0H1.json",
+  "pm_ruling": "01M9SR04N8KPJG6QNF0NPXWRNR",
+  "note": "PM ruling 01M9SR04N8KPJG6QNF0NPXWRNR: one single-seat SHIP-AS-IS review (of 3561548fef05a1dd7b2d981299eadbaf73ddd53d) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-D0H1",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "3561548fef05a1dd7b2d981299eadbaf73ddd53d",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=CLI and environment reuse activation, resolved-tip guards, delta accounting, negative control, existing gates and Codex mirror; evidence=both activation paths retain the resolved and nonempty tip checks, the regression fixture verifies actual branch contents and per-attempt counts, the mutant requires dirty status with an uncommitted edit, and both script diffs are identical; conclusion=the change restores consistent per-attempt accounting while preserving the existing gate conditions, with no concrete MUST-FIX identified in the supplied diff",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-h1WPMw",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "100ae0871e88edb9dcd002db6b2dffc3ef4af5f1f366b543f8cec3c375b263eb",
+      "head_sha": "3561548fef05a1dd7b2d981299eadbaf73ddd53d"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "247a43ef44bcf9960eb7e7eaae6399d2ca03b371",
+      "after": "8c3470595d2de99bd336f679b29e28dc1be5b676"
+    },
+    {
+      "path": "scripts/ticket-run.sh",
+      "mode": "100644",
+      "before": "a9ea6f908710b1664d7b723ec5542e11be819893",
+      "after": "c1e67ba07dc8e1d5644cdbca1faad489047a44d5"
+    }
+  ]
+}

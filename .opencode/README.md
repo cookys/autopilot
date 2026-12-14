@@ -11,7 +11,7 @@ under `platforms/opencode/`; host-neutral logic lives under `src/hooks/`.
 
 ```bash
 ./scripts/install-opencode.sh
-opencode2
+opencode
 ```
 
 Verify after installation or every OpenCode2 upgrade:

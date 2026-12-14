@@ -20,7 +20,10 @@
 #   3. a real start: the fake ticket-run is called exactly twice — the FIRST call is the
 #      synchronous precheck's --dry-run, the SECOND the detached launch WITHOUT --dry-run,
 #      its arguments exactly the precheck's minus --dry-run (one argument array feeds both);
-#      the stdout JSON line carries job/ticket/branch/brief/role/needs_spec.
+#      the launch's arguments are compared LOSSLESSLY — one NUL-terminated record per
+#      argument (the flattened `$*` line cannot tell a split space-bearing argument apart),
+#      exercised both on the plain path and on a space-bearing --repo-root; the stdout JSON
+#      line carries job/ticket/branch/brief/role/needs_spec.
 #   4. a refused pre-launch precheck (the fake ticket-run exits non-zero on its --dry-run
 #      call): NOTHING is dispatched (the fake is called exactly once and that call is dry),
 #      stderr carries `blocked:` with the guard's own first STDERR line verbatim plus one
@@ -142,12 +145,20 @@ EOF
 # (default 0) after printing $FAKE_TR_PRECHECK_ERR to stderr, so a test can make the
 # synchronous pre-launch precheck refuse. On a real call it writes a terminal-state JSON to
 # --out so the job file exists; exits $FAKE_TR_RC (default 0).
+#
+# Lossless argv records: EVERY call appends one NUL-terminated entry per argument to a
+# SEPARATE file — the --dry-run (precheck) call to $FAKE_TR_ARGS_PRE, the real launch to
+# $FAKE_TR_ARGS_LAUNCH. A flattened `$*` log reads identically when one space-bearing
+# argument is split into several; NUL records do not. The records are the detached runner's
+# OWN arguments — never the wrapper script read back through /proc (unavailable on hosts
+# without readable procfs, which made the old snapshot silently skip).
 cat > "$TMP_ROOT/bin/ticket-run-fake.sh" <<'FAKE_TR'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_TR_LOG"
 _dry=0
 for _a in "$@"; do [ "$_a" = "--dry-run" ] && _dry=1; done
 if [ "$_dry" = 1 ]; then
+  [ -n "${FAKE_TR_ARGS_PRE:-}" ] && printf '%s\0' "$@" >> "$FAKE_TR_ARGS_PRE"
   # Optional stdout noise BEFORE any stderr text: dispatch-ticket must read the guard's
   # blocked text from stderr, not from a combined stream where a stdout progress line
   # would replace the guard's first stderr line.
@@ -155,6 +166,7 @@ if [ "$_dry" = 1 ]; then
   [ -n "${FAKE_TR_PRECHECK_ERR:-}" ] && printf '%s\n' "$FAKE_TR_PRECHECK_ERR" >&2
   exit "${FAKE_TR_PRECHECK_RC:-0}"
 fi
+[ -n "${FAKE_TR_ARGS_LAUNCH:-}" ] && printf '%s\0' "$@" >> "$FAKE_TR_ARGS_LAUNCH"
 _out=""
 _prev=""
 for _a in "$@"; do
@@ -162,24 +174,16 @@ for _a in "$@"; do
   _prev="$_a"
 done
 unset _prev _a _dry
-# The real launch runs under the wrapper script: its parent process is `bash <wrapper>`.
-# Copy the wrapper into the sandbox so the wrapper-content assertions can read it even
-# after dispatch-ticket cleans the mktemp file up (the fake's own $0 is the fake, not the
-# wrapper; the wrapper is the parent).
-if [ -n "${FAKE_TR_WRAP_SNAPSHOT:-}" ]; then
-  _ppid="$(ps -o ppid= -p $$ 2>/dev/null | tr -d ' ')"
-  if [ -n "$_ppid" ] && [ -r "/proc/$_ppid/cmdline" ]; then
-    _w="$(tr '\0' '\n' < "/proc/$_ppid/cmdline" 2>/dev/null | sed -n 2p)"
-    [ -n "$_w" ] && [ -f "$_w" ] && cp "$_w" "$FAKE_TR_WRAP_SNAPSHOT" 2>/dev/null || true
-  fi
-  unset _ppid _w
-fi
 [ -n "$_out" ] && printf '{"terminal":"dry_run"}\n' > "$_out"
 exit "${FAKE_TR_RC:-0}"
 FAKE_TR
 chmod +x "$TMP_ROOT/bin/ticket-run-fake.sh"
 export FAKE_TR_LOG="$TMP_ROOT/tr-log.txt"
 : > "$FAKE_TR_LOG"
+export FAKE_TR_ARGS_PRE="$TMP_ROOT/tr-args-pre.nul"
+export FAKE_TR_ARGS_LAUNCH="$TMP_ROOT/tr-args-launch.nul"
+: > "$FAKE_TR_ARGS_PRE"
+: > "$FAKE_TR_ARGS_LAUNCH"
 
 # ---- fake resolve-dispatch ----------------------------------------------------------------------------
 # Answers whichever --role it is asked with a distinct model, and records the role so case 2
@@ -298,11 +302,8 @@ assert_contains "blank ticket carries supplied goal" "$(cat "$AUTOPILOT_HOME/sta
 # ---- case 3: a real start ----------------------------------------------------------------------------------
 export FAKE_TICKET_JSON="$TMP_ROOT/ticket-full.json"
 : > "$FAKE_TR_LOG"
-# The wrapper file is an mktemp file the script may clean up before the assertions run;
-# the fake ticket-run copies the WRAPPER that launched it (its parent process, read from
-# /proc/<ppid>/cmdline) into the sandbox the moment it starts — deterministic, no race.
-export FAKE_TR_WRAP_SNAPSHOT="$TMP_ROOT/wrap-snapshot.txt"
-: > "$FAKE_TR_WRAP_SNAPSHOT"
+: > "$FAKE_TR_ARGS_PRE"
+: > "$FAKE_TR_ARGS_LAUNCH"
 out3="$(timeout 60 bash "$SCRIPT" "$ID_FULL" 2>"$TMP_ROOT/case3.err")"
 rc3=$?
 assert_eq "case 3 exits 0" "0" "$rc3"
@@ -321,13 +322,27 @@ assert_contains "case 3 first call is the dry precheck" "$call1" "--dry-run"
 assert_not_contains "case 3 second call is the real launch (no --dry-run)" "$call2" "--dry-run"
 assert_eq "case 3 second call equals first call minus --dry-run" \
   "$(printf '%s' "$call1" | sed 's/ --dry-run$//')" "$call2"
-# The detached wrapper carries the same argument array (one argument array feeds the
-# precheck, the wrapper and the printed command). A wrapper that lost its arguments would
-# still log a bare call above — this pins the wrapper's own content; the fake ticket-run
-# snapshots the wrapper (its parent process) into $FAKE_TR_WRAP_SNAPSHOT at launch time.
-wrapper="$(cat "$TMP_ROOT/wrap-snapshot.txt" 2>/dev/null)"
-assert_contains "case 3 detached wrapper carries --fleet-task" "$wrapper" "'--fleet-task' '$ID_FULL'"
-assert_contains "case 3 detached wrapper carries the brief" "$wrapper" "'--brief' '$AUTOPILOT_HOME/state/dispatch-ticket/$ID_FULL.md'"
+# Lossless argv comparison: the launch's NUL-delimited records must equal the PRECHECK's
+# records minus --dry-run, element by element. The flattened `$*` lines above read
+# identically when one space-bearing argument is split into several; per-argument NUL
+# records do not. Compared with mapfile -d '' so the NUL records reach the comparison
+# intact (command substitution would strip them). The records are the detached runner's
+# OWN arguments (no /proc, no wrapper snapshot — hosts without readable procfs keep the
+# same assertions).
+mapfile -d '' pre_records < "$FAKE_TR_ARGS_PRE"
+mapfile -d '' launch_records < "$FAKE_TR_ARGS_LAUNCH"
+drift=0
+# The precheck records are the launch records plus exactly one --dry-run entry.
+[ "${#pre_records[@]}" -eq $(( ${#launch_records[@]} + 1 )) ] || drift=1
+i=0
+while [ "$drift" -eq 0 ] && [ "$i" -lt "${#launch_records[@]}" ]; do
+  [ "${pre_records[$i]}" = "${launch_records[$i]}" ] || drift=1
+  i=$((i + 1))
+done
+[ "$drift" -eq 0 ] && [ "${pre_records[$i]}" = "--dry-run" ] || drift=1
+assert_eq "case 3 launch records equal the precheck records minus --dry-run (NUL-delimited)" "0" "$drift"
+assert_not_contains "case 3 launch argv records carry no --dry-run entry" \
+  "$(tr '\0' '\n' < "$FAKE_TR_ARGS_LAUNCH")" "--dry-run"
 tr_args="$(cat "$FAKE_TR_LOG")"
 assert_contains "case 3 ticket-run called with --fleet-task" "$tr_args" "--fleet-task $ID_FULL"
 assert_contains "case 3 ticket-run called with --branch" "$tr_args" "--branch $BRANCH_FULL"
@@ -394,14 +409,104 @@ assert_contains "case 4 dirty refusal try line reruns ticket-run" "$CASE4_OUT" "
 # The dirty-worktree shape's try line is the FULL ticket-run command, which carries
 # --repo-root — that is the dynamic argument this shape exercises. With unquoted %s a
 # space-bearing path breaks the pasted command into wrong words; with %q it stays one.
+# CASE4_RC is reset immediately before this invocation: it is only ever SET on failure, so a
+# stale 5 from the preceding dirty-worktree refusal would let an unexpected successful exit
+# pass the exit-code assertion below.
 SPACES_REPO="$TMP_ROOT/space repo"
 mkdir -p "$SPACES_REPO"
+CASE4_RC=0
 AUTOPILOT_HOME="$TMP_ROOT/home/.autopilot" AUTOPILOT_DISPATCH_RUNS_DIR="$TMP_ROOT/runs" \
   FAKE_TR_PRECHECK_ERR="dispatch-hetero: retained worktree is dirty" \
   FAKE_TR_PRECHECK_RC=2 \
   timeout 60 bash "$SCRIPT" "$ID_FULL" --repo-root "$SPACES_REPO" \
   >"$TMP_ROOT/case4-spaces.out" 2>"$TMP_ROOT/case4-spaces.err" || CASE4_RC=$?
 assert_eq "case 4 spaces-in-path refusal exits 5" "5" "$CASE4_RC"
+
+# The same space-bearing repo-root on a SUCCESSFUL launch: the precheck approves one array
+# and the detached runner receives the SAME array. A repo-root whose name carries a space
+# must arrive as ONE argument record — the wrapper-argv-drift finding's class — and the
+# flattened `$*` log cannot tell that apart from a split. (The fake records each argument
+# NUL-terminated on the launch; the records are the runner's own, procfs-independent.)
+: > "$FAKE_TR_LOG"
+: > "$FAKE_TR_ARGS_PRE"
+: > "$FAKE_TR_ARGS_LAUNCH"
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_FULL.json" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_FULL.dispatch.log"
+timeout 60 bash "$SCRIPT" "$ID_FULL" --repo-root "$SPACES_REPO" \
+  >"$TMP_ROOT/case3-spaces.out" 2>"$TMP_ROOT/case3-spaces.err"
+rc_spaces=$?
+assert_eq "case 3 spaces-in-path launch exits 0" "0" "$rc_spaces"
+sleep 1
+assert_eq "case 3 spaces-in-path fake ticket-run called exactly twice" "2" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
+# The space-bearing --repo-root arrived as ONE argv record: element-by-element NUL compare
+# against the expected array (same lossless method as case 3's main run; the repo-root is
+# the dynamic argument this shape exercises).
+mapfile -d '' spaces_records < "$FAKE_TR_ARGS_LAUNCH"
+spaces_expected=(
+  --brief "$AUTOPILOT_HOME/state/dispatch-ticket/$ID_FULL.md"
+  --fleet-task "$ID_FULL"
+  --branch "$BRANCH_FULL"
+  --base origin/develop
+  --repo-root "$SPACES_REPO"
+  --out "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_FULL.json"
+  --impl-model qwen4-a3b
+)
+spaces_drift=0
+[ "${#spaces_records[@]}" -eq "${#spaces_expected[@]}" ] || spaces_drift=1
+i=0
+while [ "$spaces_drift" -eq 0 ] && [ "$i" -lt "${#spaces_expected[@]}" ]; do
+  [ "${spaces_records[$i]}" = "${spaces_expected[$i]}" ] || spaces_drift=1
+  i=$((i + 1))
+done
+assert_eq "case 3 spaces-in-path launch records match the expected array, repo-root one record" "0" "$spaces_drift"
+assert_eq "case 3 spaces-in-path repo-root arrived as one argv record" "1" \
+  "$(tr '\0' '\n' < "$FAKE_TR_ARGS_LAUNCH" | grep -cxF "$SPACES_REPO")"
+# Wait for THIS shape's detached fake to finish before the next shape truncates the logs:
+# poll until the launch record file holds exactly one complete argument array.
+nl_wait=0
+while [ "$nl_wait" -lt 50 ]; do
+  [ "$(tr '\0' '\n' < "$FAKE_TR_ARGS_LAUNCH" | grep -cxF 'qwen4-a3b')" -ge 1 ] && break
+  nl_wait=$((nl_wait + 1))
+  sleep 0.1
+done
+
+# The wrapper-argv-drift negative control: a repo-root whose name ends in a NEWLINE. The
+# precheck passes the exact bytes to ticket-run, but the detached wrapper must SERIALIZE them
+# without loss — the old hand-rolled sq() went through command substitution, which strips
+# trailing newlines, so the launched argument resolved to a DIFFERENT (shorter) directory.
+# With printf '%q' the record round-trips intact. This is the case a flattened `$*` log and
+# a spaces-only path both miss. Built with printf -v (NOT $( )): command substitution would
+# strip the very trailing newline this control exists to carry.
+printf -v NL_REPO '%s/newline repo\n' "$TMP_ROOT"
+mkdir -p "$NL_REPO"
+# This shape reads its OWN launch records (env override, private files): the SHARED
+# $FAKE_TR_ARGS_LAUNCH still carries records from earlier shapes' detached fakes (a detached
+# fake may append after the truncation above).
+# The call count comes from the NUL records, NOT from `wc -l` on the flat log: this shape's
+# repo-root ends in a newline, so the flat `$*` line BREAKS into two physical lines per call
+# (4 lines for 2 calls) — the flat log's line count is exactly the lossy reading this whole
+# block exists to reject.
+: > "$TMP_ROOT/tr-args-launch-nl.nul"
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_FULL.json" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_FULL.dispatch.log"
+FAKE_TR_ARGS_LAUNCH="$TMP_ROOT/tr-args-launch-nl.nul" \
+timeout 60 bash "$SCRIPT" "$ID_FULL" --repo-root "$NL_REPO" \
+  >"$TMP_ROOT/case3-nl.out" 2>"$TMP_ROOT/case3-nl.err"
+rc_nl=$?
+assert_eq "case 3 newline-suffixed repo-root launch exits 0" "0" "$rc_nl"
+sleep 1
+mapfile -d '' nl_records < "$TMP_ROOT/tr-args-launch-nl.nul"
+# The detached launch wrote ONE complete argument array (14 NUL records) — exactly twice the
+# precheck's would be 28; a stripped repo-root would still be 14 records but with the wrong
+# bytes (checked below), and a wrapper that lost the argument entirely would be fewer.
+assert_eq "case 3 newline-suffixed launch wrote one argument array (NUL records)" "14" "${#nl_records[@]}"
+assert_eq "case 3 newline-suffixed launch carries no --dry-run record" "0" \
+  "$(printf '%s\n' "${nl_records[@]}" | grep -cxF -- '--dry-run')"
+nl_drift=0
+# The --repo-root VALUE is record 9 (record 8 is the flag itself): it must be the EXACT
+# bytes, newline and all — not the stripped form.
+[ "${nl_records[9]}" = "$NL_REPO" ] || nl_drift=1
+assert_eq "case 3 newline-suffixed repo-root survives the wrapper verbatim (one record, trailing newline kept)" "0" "$nl_drift"
 # %q escapes the space in the path as `\ ` — that is the one-word form the finding asks for.
 assert_contains "case 4 spaces-in-path try line quotes the repo-root path" \
   "$(cat "$TMP_ROOT/case4-spaces.err")" "--repo-root ${SPACES_REPO/ /\\ } "

@@ -410,21 +410,22 @@ fi
 rm -f "$precheck_out" "$precheck_err"
 
 wrapper_file="$(mktemp -t dispatch-ticket-wrap-XXXXXX.sh)" || { echo "dispatch-ticket: mktemp failed" >&2; exit 4; }
-# Single-quote each argument for the wrapper's shell: the values are paths and ids this script
-# derived (no newlines), and single quoting is the one form that survives every shell metachar.
-# (%q is NOT usable here: this bash escapes `/` as `\/`, which fuses the command into one word.)
-sq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+# Serialize the runner and arguments directly with Bash printf '%q' — the lossless form for
+# paths and ids. The old hand-rolled sq() went through command substitution, which strips
+# trailing newlines: a value ending in `\n` could resolve to a DIFFERENT file or directory
+# after the precheck approved it. (%q escapes `/` as `\/`, harmless inside the wrapper's own
+# quoting: the runner path round-trips as one word.)
 {
   printf '#!/usr/bin/env bash\nset -u\n'
   # NOT exec: the wrapper must outlive ticket-run so the dispatch log stays complete for the
   # gate reading above. Same argument array as the precheck: bash <runner> <args...>.
   printf 'bash '
-  sq "$TICKET_RUN_SCRIPT"
+  printf '%q' "$TICKET_RUN_SCRIPT"
   # NOT named local_*: inside this function `local foo=""` DECLARES foo, shadowing the
   # assignment, and the loop below would iterate zero times.
   build_launch_args
   wrap_a=""
-  for wrap_a in "${LAUNCH_ARGS[@]}"; do printf ' '; sq "$wrap_a"; done
+  for wrap_a in "${LAUNCH_ARGS[@]}"; do printf ' %q' "$wrap_a"; done
   printf '\n'
 } > "$wrapper_file"
 chmod +x "$wrapper_file"

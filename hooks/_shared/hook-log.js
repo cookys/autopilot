@@ -2,10 +2,13 @@
 /**
  * hook-log.js — one shared decision log for guard hooks (M7d).
  *
- * One JSONL line per decision: {hook, rule, decision: allow|warn|block|would_block, intercepted, session?, tool?, recipient?, digest?, at}.
+ * One JSONL line per decision: {hook, rule, decision: allow|warn|block|would_block, intercepted, session?, tool?, recipient?, digest?, outcome?, at}.
  *   intercepted = true when the hook really changed what happens (deny, or an input rewrite);
  *   a warn that only adds text is intercepted=false.
  *   session, tool and recipient are optional: a non-empty string is written (cut to 200 chars); anything else is omitted.
+ *   outcome is optional and classifies WHY the row exists for the 14-day tally (scripts/hook-log-tally.js):
+ *   hit|warn|block|override|appeal. A non-empty string outside that set is a loud error (same as decision);
+ *   absent/empty is omitted, so rows predating the field keep their exact key shape.
  *   digest is content-free: {sha16, len} where sha16 is the first 16 hex chars of sha256(stableJson(tool_input)) and len is UTF-8 byte length.
  * callFields(payload) reads session_id, tool_name, tool_input.to and inputDigest(tool_input).
  * armStats() taps stdin (fd 0 / '/dev/stdin') so both guard-stats.jsonl and hook-log.jsonl automatically inherit session, tool, digest.
@@ -22,6 +25,7 @@ const os = require('os');
 const path = require('path');
 
 const DECISIONS = new Set(['allow', 'warn', 'block', 'would_block']);
+const OUTCOMES = new Set(['hit', 'warn', 'block', 'override', 'appeal']);
 const GATES_TSV = path.join(__dirname, '..', 'gates.tsv');
 const SHA16_RE = /^[0-9a-f]{16}$/;
 
@@ -121,6 +125,12 @@ function logDecision(entry, opts = {}) {
   if (!DECISIONS.has(e.decision)) throw new Error(`hook-log: decision must be allow|warn|block|would_block, got "${e.decision}"`);
   if (typeof e.intercepted !== 'boolean') throw new Error('hook-log: intercepted must be boolean');
   const hasOwn = (k) => Object.prototype.hasOwnProperty.call(e, k);
+  // outcome: optional. A non-empty string outside the vocabulary is a loud error (a bad
+  // value must not silently vanish — that would understate the tally); absent/empty is omitted.
+  if (typeof e.outcome === 'string' && e.outcome && !OUTCOMES.has(e.outcome)) {
+    throw new Error(`hook-log: outcome must be hit|warn|block|override|appeal, got "${e.outcome}"`);
+  }
+  const outcome = typeof e.outcome === 'string' && e.outcome ? e.outcome : undefined;
   const session = clip(hasOwn('session') ? e.session : capturedFields && capturedFields.session);
   const tool = clip(hasOwn('tool') ? e.tool : capturedFields && capturedFields.tool);
   const recipient = clip(e.recipient);
@@ -135,6 +145,7 @@ function logDecision(entry, opts = {}) {
     ...(tool !== undefined ? { tool } : {}),
     ...(recipient !== undefined ? { recipient } : {}),
     ...(digest !== undefined ? { digest } : {}),
+    ...(outcome !== undefined ? { outcome } : {}),
     ...extra,
     at: e.at || new Date().toISOString(),
   });
@@ -334,6 +345,6 @@ function cli(argv) {
   else { process.stderr.write('usage: hook-log.js report | stat <name> <rc> <ms>\n'); process.exitCode = 64; }
 }
 
-module.exports = { logDecision, record, logPath, logTarget, registeredHooks, DECISIONS, callFields, stableJson, inputDigest, statsPath, recordStat, armStats, readStats, buildReport, reportIfDue };
+module.exports = { logDecision, record, logPath, logTarget, registeredHooks, DECISIONS, OUTCOMES, callFields, stableJson, inputDigest, statsPath, recordStat, armStats, readStats, buildReport, reportIfDue };
 
 if (require.main === module) cli(process.argv.slice(2));

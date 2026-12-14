@@ -615,3 +615,18 @@ test('CLI: --json prints the full object; table mode prints metric lines', () =>
   assert.match(tableRun.stdout, /handin_ready=/);
   fs.rmSync(home, { recursive: true, force: true });
 });
+test('CLI: explicit ISO window filters both sides and rejects invalid windows', () => {
+  const home = tmpHome();
+  const runs = path.join(home, 'runs');
+  fs.mkdirSync(runs);
+  for (const [name, date] of [['before', '2020-01-01T00:00:00Z'], ['inside', '2020-01-02T00:00:00Z'], ['after', '2020-01-04T00:00:00Z']]) {
+    writeRuns(runs, `hetero-${name}.manifest.json`, { status: 'no_op', started_epoch: Date.parse(date) / 1000 });
+  }
+  const args = [SCRIPT, '--json', '--runs-dir', runs, '--repo', home, '--since', '2020-01-02T00:00:00Z', '--until', '2020-01-03T00:00:00Z'];
+  const run = spawnSync(process.execPath, args, { encoding: 'utf8' });
+  assert.strictEqual(run.status, 0, run.stderr);
+  assert.strictEqual(JSON.parse(run.stdout).n.no_output_runs, 1);
+  const bad = spawnSync(process.execPath, [SCRIPT, '--since', 'bad'], { encoding: 'utf8' });
+  assert.strictEqual(bad.status, 2);
+  fs.rmSync(home, { recursive: true, force: true });
+});

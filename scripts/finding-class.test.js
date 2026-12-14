@@ -326,3 +326,148 @@ test('fix-round CLI rejects a missing class_scan and escalates a repeated class'
   assert.equal(quiet.status, 'accepted');
   assert.equal(quiet.reason, undefined);
 });
+
+// depth0-R (PM ruling 01M9SS39Q6 item 3) + review astra D0R: the coverage-class demotion is gated
+// on the generation cap — a coverage finding with a written scenario demotes ONLY at the cap
+// (generationAtCap), below the cap it stays blocking; a blocking finding with no scenario keeps
+// no_reachable_scenario at every admission. A product defect with a written scenario is untouched.
+// Negative controls: (1) remove the cap gate (coverage demotes at any generation) and the
+// below-cap assertion turns red; (2) restore the unanchored substring match and the
+// latest-version case demotes (red).
+test('demoteNoScenario: coverage class demotes at the cap only; defect with scenario stays', () => {
+  // Below the cap (no generationAtCap): a coverage class with a scenario written stays blocking.
+  const earlyCoverage = findingClass.demoteNoScenario({
+    severity: 'Major', class: 'test-coverage', class_sites: ['a.js:1'], failure_scenario: 'input -> wrong', text: 'coverage gap',
+  });
+  assert.equal(earlyCoverage.demoted, false, 'a coverage class below the cap is not demoted (review astra D0R premature-coverage-demotion)');
+  assert.equal(earlyCoverage.finding.severity, 'Major');
+  // At the cap: a coverage class demotes even with a scenario written, with coverage_class.
+  const covWithScenario = findingClass.demoteNoScenario({
+    severity: 'Major', class: 'test_coverage', class_sites: ['a.js:1'], failure_scenario: 'input -> wrong', text: 'coverage gap',
+  }, { generationAtCap: true });
+  assert.equal(covWithScenario.demoted, true, 'at the cap a coverage class demotes even with a scenario written');
+  assert.equal(covWithScenario.finding.demotion_reason, 'coverage_class');
+  const covNoScenario = findingClass.demoteNoScenario({
+    severity: 'Major', class: 'test-coverage', class_sites: ['a.js:1'], text: 'coverage gap',
+  }, { generationAtCap: true });
+  assert.equal(covNoScenario.demoted, true);
+  assert.equal(covNoScenario.finding.severity, 'Minor');
+  assert.equal(covNoScenario.finding.demotion_reason, 'coverage_class');
+  const negControl = findingClass.demoteNoScenario({
+    severity: 'Major', class: 'negative-control', class_sites: ['a.js:1'], failure_scenario: 'input -> wrong', text: 'x',
+  }, { generationAtCap: true });
+  assert.equal(negControl.demoted, true);
+  assert.equal(negControl.finding.demotion_reason, 'coverage_class');
+  // The no-reachable-scenario rule is unchanged: it demotes at EVERY admission, cap or not.
+  const noScenario = findingClass.demoteNoScenario({
+    severity: 'Major', class: 'logic-drift', class_sites: ['a.js:1'], text: 'no scenario',
+  });
+  assert.equal(noScenario.demoted, true);
+  assert.equal(noScenario.finding.demotion_reason, 'no_reachable_scenario');
+  const noScenarioAtCap = findingClass.demoteNoScenario({
+    severity: 'Major', class: 'logic-drift', class_sites: ['a.js:1'], text: 'no scenario',
+  }, { generationAtCap: true });
+  assert.equal(noScenarioAtCap.demoted, true, 'no-scenario demotion fires at the cap too');
+  assert.equal(noScenarioAtCap.finding.demotion_reason, 'no_reachable_scenario');
+  const defect = findingClass.demoteNoScenario({
+    severity: 'Major', class: 'logic-drift', class_sites: ['a.js:1'], failure_scenario: 'empty input -> uncaught TypeError', text: 'defect',
+  });
+  assert.equal(defect.demoted, false, 'a product defect with a reachable scenario is not demoted');
+  assert.equal(defect.finding.severity, 'Major');
+  const minor = findingClass.demoteNoScenario({
+    severity: 'Minor', class: 'test-coverage', class_sites: ['a.js:1'], text: 'note',
+  }, { generationAtCap: true });
+  assert.equal(minor.demoted, false, 'a non-blocking severity is never demoted');
+});
+
+// review astra D0R cap-stamp-precedence: a finding ADMITTED (stamped demoted_to_note) before the
+// cap keeps its stamp, but at the cap the shared precedence rule applies to stamped findings too —
+// coverage outranks the stale no_reachable_scenario stamp. demoteNoScenario on a stamped finding
+// at the cap re-decides the reason through the SAME precedence (coverage class FIRST): a stamped
+// coverage-class finding gets coverage_class, a stamped non-coverage finding keeps its recorded
+// reason. The stamp itself is never undone (the finding stays a note); only the recorded reason
+// follows the precedence. Negative control: make demotionDecision ignore the coverage branch for
+// findings that already carry demoted_to_note and the coverage assertion below turns red
+// (no_reachable_scenario) while convergence still assigns coverage_class — the drift.
+test('demoteNoScenario: stamped coverage finding at the cap re-decides to coverage_class', () => {
+  // A coverage-class finding stamped no_reachable_scenario at admission (the no-scenario rule ran,
+  // coverage was NOT demoted early), re-judged at the cap: coverage precedence outranks the stamp.
+  const stampedCoverage = findingClass.demoteNoScenario({
+    severity: 'Major', class: 'test-coverage', class_sites: ['a.js:1'], text: 'coverage gap',
+    demoted_to_note: true, demotion_reason: 'no_reachable_scenario',
+  }, { generationAtCap: true });
+  assert.equal(stampedCoverage.demoted, true, 'a stamped blocking coverage finding is re-demoted at the cap');
+  assert.equal(stampedCoverage.finding.demotion_reason, 'coverage_class',
+    'coverage precedence outranks the stale admission stamp at the cap (review astra D0R cap-stamp-precedence)');
+  // A stamped NON-coverage finding keeps its recorded reason: the no-scenario stamp is correct.
+  const stampedPlain = findingClass.demoteNoScenario({
+    severity: 'Major', class: 'logic-drift', class_sites: ['a.js:1'], text: 'no scenario',
+    demoted_to_note: true, demotion_reason: 'no_reachable_scenario',
+  }, { generationAtCap: true });
+  assert.equal(stampedPlain.demoted, true);
+  assert.equal(stampedPlain.finding.demotion_reason, 'no_reachable_scenario',
+    'a non-coverage stamp keeps its reason — coverage precedence only applies to coverage classes');
+  // The stamp is never undone: the finding stays a note at Minor either way.
+  assert.equal(stampedCoverage.finding.severity, 'Minor');
+  assert.equal(stampedPlain.finding.severity, 'Minor');
+  // review astra D0R3 cap-stamp-negative-control: the precedence rule is verified through the
+  // STAMPED finding itself — a coverage-class finding already carrying demoted_to_note with
+  // no_reachable_scenario. At the cap the shared precedence outranks the stale stamp (coverage
+  // class FIRST), so the recorded reason flips to coverage_class; the stamp is never undone.
+  // Negative control: make demotionDecision ignore the coverage branch for findings that already
+  // carry demoted_to_note (the precedence reverted) and the assertion below turns red
+  // (no_reachable_scenario) while the cap path in hetero-review-loop.test.js still assigns
+  // coverage_class — the drift astra D0R3 names.
+  const minorStampedCoverage = findingClass.demoteNoScenario({
+    severity: 'Minor', class: 'test-coverage', class_sites: ['a.js:1'], text: 'coverage note stamped at admission',
+    demoted_to_note: true, demotion_reason: 'no_reachable_scenario',
+  }, { generationAtCap: true });
+  // demoteNoScenario does NOT re-decide a non-blocking finding: it keeps the stamp verbatim.
+  // (The cap's re-decision of a stamped Minor is capDemoteDecision's job — the collect-to-finalize
+  // regression in hetero-review-loop.test.js covers that path end to end.)
+  assert.equal(minorStampedCoverage.demoted, false,
+    'demoteNoScenario leaves a stamped Minor coverage finding undemoted (non-blocking severity is not re-decided here)');
+  assert.equal(minorStampedCoverage.finding.demotion_reason, 'no_reachable_scenario',
+    'the admission stamp survives demoteNoScenario untouched');
+  assert.equal(minorStampedCoverage.finding.severity, 'Minor');
+  // The shared precedence rule on the SAME stamped input at BLOCKING severity: coverage wins at
+  // the cap, the stamp is kept below the cap (the blocking path the admission/cap rules share).
+  const blockingStampedDecision = findingClass.demotionDecision({
+    severity: 'Major', class: 'test-coverage', class_sites: ['a.js:1'],
+    demoted_to_note: true, demotion_reason: 'no_reachable_scenario',
+  }, { generationAtCap: true });
+  assert.equal(blockingStampedDecision.demoted, true);
+  assert.equal(blockingStampedDecision.reason, 'coverage_class',
+    'the shared precedence rule decides coverage_class for the stamped coverage input at the cap');
+  const blockingStampedEarly = findingClass.demotionDecision({
+    severity: 'Major', class: 'test-coverage', class_sites: ['a.js:1'],
+    demoted_to_note: true, demotion_reason: 'no_reachable_scenario',
+  }, { generationAtCap: false });
+  assert.equal(blockingStampedEarly.demoted, true, 'the no-scenario rule still demotes below the cap');
+  assert.equal(blockingStampedEarly.reason, 'no_reachable_scenario',
+    'below the cap the coverage branch is gated: the stamped reason is kept');
+});
+
+// review astra D0R coverage-substring-match: the coverage-class match is on COMPLETE normalized
+// terms, never an unanchored substring. "latest-version" contains the substring "test" (in
+// "latest") but is not a coverage class — it must NOT be demoted, at the cap or below.
+// Negative control: restore the old /test|coverage|negative[- ]?control/ substring match and the
+// latest-version assertions below turn red (the finding demotes with coverage_class).
+test('isCoverageClass matches whole terms only: latest-version is not a coverage class', () => {
+  assert.equal(findingClass.isCoverageClass('latest-version'), false, 'latest-version must not match the test substring inside latest');
+  assert.equal(findingClass.isCoverageClass('latest'), false);
+  assert.equal(findingClass.isCoverageClass('contest'), false, 'contest contains test but is not a coverage class');
+  assert.equal(findingClass.isCoverageClass('coverage-matrix'), true, 'coverage as a whole term matches');
+  assert.equal(findingClass.isCoverageClass('test-coverage'), true);
+  assert.equal(findingClass.isCoverageClass('test_coverage'), true);
+  assert.equal(findingClass.isCoverageClass('Test Coverage'), true);
+  assert.equal(findingClass.isCoverageClass('negative-control'), true);
+  assert.equal(findingClass.isCoverageClass('negative control'), true);
+  assert.equal(findingClass.isCoverageClass('latest-test'), true, 'test as a whole term matches');
+  // End to end: a reachable Major defect in latest-version stays blocking at the cap.
+  const latestVersion = findingClass.demoteNoScenario({
+    severity: 'Major', class: 'latest-version', class_sites: ['a.js:1'], failure_scenario: 'stale cache -> wrong version served', text: 'reachable defect',
+  }, { generationAtCap: true });
+  assert.equal(latestVersion.demoted, false, 'a reachable latest-version defect is not demoted at the cap');
+  assert.equal(latestVersion.finding.severity, 'Major');
+});

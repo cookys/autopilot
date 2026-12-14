@@ -103,8 +103,10 @@
 #                                              #   pi (EXPLICIT only): pi coding agent over RPC
 #                                              #   (duplex supervisor scripts/lib/pi-rpc-run.js;
 #                                              #   provider default minimax via PI_RPC_PROVIDER).
-#                                              #   cursor: shared Unix-socket broker implementer.
-#                                              #   Default composer-2.5; composer models only.
+#                                              #   cursor: broker when present, otherwise local cursor-agent.
+#                                              #   Default composer-2.5. The broker arm takes composer
+#                                              #   models only; the local cursor-agent arm also accepts
+#                                              #   the full ids from scripts/lib/cursor-model.sh.
 #                                              #   Pace may select it; the model-name guard remains.
 #       [--pace-role <role>]                   # override the default implementer quota-selection role.
 #                                              #   No named runner/model: pace-select chooses by quota
@@ -5827,9 +5829,36 @@ if [ "$CURSOR_FAST" -eq 1 ]; then
   [ "$IS_CURSOR" -eq 1 ] || die_precondition "--cursor-fast applies only to --runner cursor (got runner: $RUNNER)"
 fi
 
-# Broker implementers accept composer ids only. Legacy CLI options still have
-# repository consumers, so retain parsing but refuse them rather than ignoring.
-if [ "$IS_CURSOR" -eq 1 ]; then
+CURSOR_LOCAL=0
+if [ "$IS_CURSOR" -eq 1 ] && [ ! -e "${AUTOPILOT_CURSOR_BROKER_SOCK:-/srv/cursor-broker/sock}" ] &&
+   command -v "${CURSOR_AGENT_BIN:-$CURSOR_BIN}" >/dev/null 2>&1; then
+  CURSOR_LOCAL=1
+  CURSOR_BIN="${CURSOR_AGENT_BIN:-$CURSOR_BIN}"
+  # The `command -v` above resolves in the CALLER cwd; the local arm below execs "$CURSOR_BIN"
+  # AFTER `cd "$WT"`. A path-form value containing "/" that is RELATIVE would therefore resolve
+  # to a different executable (or fail) inside the worktree. Absolutize it here — the SAME
+  # cd/pwd shape as --codex-bin below (POSIX cd/pwd, not realpath) — so detection and exec see
+  # one binary. A bare command name (no /) PATH-resolves identically in both cwds, so it is
+  # left alone (the worker inherits the same PATH).
+  case "$CURSOR_BIN" in
+    */*)
+      # Resolve the dir into a var and validate it: inlining `$(cd .. && pwd)/$(basename)` would
+      # let a FAILED cd (empty pwd) silently yield `/<basename>`, because the `||` sees
+      # basename's successful exit rather than cd's, and could then exec an unintended /cursor-agent.
+      # CDPATH= stops cd's search-path echoing (a CDPATH hit would otherwise capture extra
+      # directory lines into _cl_dir); cd -P + pwd -P keep the PHYSICAL path, matching what the
+      # initial `command -v` / exec actually resolve, so `symlink/..` cannot pick another binary.
+      _cl_dir="$(CDPATH= cd -P -- "$(dirname "$CURSOR_BIN")" 2>/dev/null && pwd -P)" || true
+      [ -n "$_cl_dir" ] || die_precondition "cursor binary path not resolvable: $CURSOR_BIN"
+      CURSOR_BIN="$_cl_dir/$(basename "$CURSOR_BIN")"
+      ;;
+  esac
+  command -v "$CURSOR_BIN" >/dev/null 2>&1 || die_precondition "cursor binary not found: $CURSOR_BIN (install Cursor CLI, ensure it is in PATH, or pass --cursor-bin)"
+  [ "$MODEL_IS_DEFAULT" -eq 0 ] || MODEL="$(cursor_broker_default_model)"
+  MODEL_IS_DEFAULT=0
+  cursor_is_enabled_id "$MODEL" || cursor_is_broker_model "$MODEL" || die_precondition "unsupported local cursor model '$MODEL'"
+  [ "$CURSOR_FAST" -eq 0 ] || die_precondition "--cursor-fast is unavailable with a full model id"
+elif [ "$IS_CURSOR" -eq 1 ]; then
   [ "$MODEL_IS_DEFAULT" -eq 0 ] || MODEL="$(cursor_broker_default_model)"
   MODEL_IS_DEFAULT=0
   cursor_is_broker_model "$MODEL" || die_precondition "cursor broker requires a composer model (default $(cursor_broker_default_model)); got '$MODEL'"
@@ -6117,7 +6146,7 @@ elif [ "$IS_GROK" -eq 1 ]; then
   GROK_BIN="$(runner_bin_fallback "$GROK_BIN")"
   command -v "$GROK_BIN" >/dev/null 2>&1 || die_precondition "grok binary not found: $GROK_BIN (install xAI Grok Build CLI or pass --grok-bin)"
 elif [ "$IS_CURSOR" -eq 1 ]; then
-  command -v "${AUTOPILOT_CURSOR_GROUP_WRAPPER:-sg}" >/dev/null 2>&1 || die_precondition "cursor broker group wrapper not found"
+  [ "$CURSOR_LOCAL" -eq 1 ] || command -v "${AUTOPILOT_CURSOR_GROUP_WRAPPER:-sg}" >/dev/null 2>&1 || die_precondition "cursor broker group wrapper not found"
 elif [ "$IS_OPENCODE" -eq 1 ]; then
   command -v "$OPENCODE_BIN" >/dev/null 2>&1 || die_precondition "opencode binary not found: $OPENCODE_BIN (install OpenCode CLI or pass --opencode-bin)"
   # The ONE `--version` run of this call (lib/opencode-containment.js picks the v1 or v2 adaptor from
@@ -7897,6 +7926,14 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
 fi
 
 # Count the final packed prompt plus the exact directive before creating a worktree.
+#
+# The bound is the SAME 64 KiB the broker enforces (lib/cursor-broker-client.js
+# MAX_PROMPT_BYTES), measured on the SAME bytes: EDIT_ONLY + the packed prompt file.
+# It applies to EVERY cursor dispatch, broker or local — the local arm carries the
+# prompt on STDIN (`< "$4"`), not argv, so Linux MAX_ARG_STRLEN does not bind there
+# and the earlier `CURSOR_LOCAL -eq 0` condition let an oversized local prompt past
+# this pre-worktree gate entirely. A refuse-before-spawn bound is about the payload
+# the seat will actually have to read and bill for, not about one transport's limit.
 if [ "$IS_CURSOR" -eq 1 ] || { [ "$IS_KIMI" -eq 1 ] && [ "$BIN_FLAG_KIMI" -eq 0 ]; }; then
   _broker_runner=cursor; [ "$IS_KIMI" -eq 0 ] || _broker_runner=kimi
   _cursor_prompt_check="$(node -e 'require(process.argv[1]).readPrompt(process.argv[2], process.argv[3])' "$SELF_DIR/lib/cursor-broker-client.js" "$PROMPT_FILE" "$_broker_runner" 2>&1)" \
@@ -8042,6 +8079,11 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] \
   # `git worktree add -b` creates the branch ref BEFORE the dir, so the ref leaks
   # even when dir creation fails (verified 2026-06-22). Reap it before bailing.
   _wt_lock_fail "git worktree add failed"
+fi
+# Release the refill selector as soon as the new branch is visible.
+if [[ ${AUTOPILOT_REFILL_ROTATION_FD:-} =~ ^[0-9]+$ ]]; then
+  flock -u "$AUTOPILOT_REFILL_ROTATION_FD" || _wt_lock_fail "cannot release refill rotation lock"
+  unset AUTOPILOT_REFILL_ROTATION_FD
 fi
 # A disk-refused row for this task is stale once the dispatch got past the guard and created the
 # worktree (also removes an earlier guard_unreadable row for the same task). Best-effort: never
@@ -9734,6 +9776,11 @@ elif [ "$IS_KIMI" -eq 1 ] && [ "$BIN_FLAG_KIMI" -eq 1 ]; then
   KIMI_PARTS_DIR=""
   # Part 3: kimi has no usage command; its result is the quota signal (429 -> exhausted + reset, clean -> available).
   node "$SELF_DIR/lib/kimi-quota-observe.js" observe --rc "${AGENT_EXIT:-0}" --log-file "$LOG" >/dev/null 2>&1 || true
+elif [ "$CURSOR_LOCAL" -eq 1 ]; then
+  EFFORT_SENT="default"
+  seal_runner_prompt_bytes "$PROMPT_FILE"
+  run_worker bash -c 'cd "$1" && exec "$2" -p --trust --force --workspace "$1" \
+    --model "$3" --output-format stream-json < "$4"' _ "$WT" "$CURSOR_BIN" "$MODEL" "$PROMPT_FILE"
 elif [ "$IS_CURSOR" -eq 1 ] || [ "$IS_KIMI" -eq 1 ]; then
   if [ "$IS_KIMI" -eq 1 ]; then EFFORT_SENT="${KIMI_EFFORT_SEND:-default}"; else EFFORT_SENT="default"; fi
   # Both seats use the same clone, protocol, diff-import and quota-observer rail.
@@ -11822,7 +11869,7 @@ dispatch_detached_run() {
   local state_file; state_file="$(mktemp -t hetero-detach-state-XXXXXX)"
   {
   declare -p MODEL BASE TIMEOUT AGY_BIN GROK_BIN CODEX_BIN CURSOR_BIN OPENCODE_BIN OPENCODE_VER KIMI_BIN QODER_BIN QODER_CONFIG_DIR KEEP RETENTION_OWNER RETENTION_REASON RETENTION_REASON_SHA256 RETENTION_EXPIRES_AT REUSE_WORKTREE RESUME_SESSION_ID PROVIDER_SESSION_ID PROVIDER_SESSION_REUSED WORKTREE_REUSED BRANCH PROMPT_FILE RUNNER ENDPOINT PACE_ROLE ENGINE_CHOICE_JSON PACE_CHOICE_JSON ENGINE_PREFLIGHT_JSON SHED_ROUTE_JSON SHED_ROUTE_MANIFEST_JSON SHED_ROUTE_TARGET EFFORT CLAUDE_EFFORT_ARG \
-      SELF_DIR IS_CODEX IS_GROK IS_CCSHIM IS_PI IS_CURSOR IS_OPENCODE IS_KIMI IS_QODER IS_CNATIVE CNATIVE_CONFIG_DIR RUNNER_RESOLVED CURSOR_FAST PI_BIN MANAGED_CODEX_HOME CONTAINMENT CONTAINED IDENTITY_DRIFT IDENTITY_PRE_NAME IDENTITY_PRE_EMAIL IDENTITY_SNAP_NAME IDENTITY_SNAP_EMAIL IDENTITY_REPO_ROOT GITCONFIG_SNAPSHOT_FILE GITCONFIG_DRIFT_KEYS EFFECTIVE_SKILL_MODE SKILLS_INJECTED_JSON \
+      SELF_DIR IS_CODEX IS_GROK IS_CCSHIM IS_PI IS_CURSOR IS_OPENCODE IS_KIMI IS_QODER IS_CNATIVE CNATIVE_CONFIG_DIR RUNNER_RESOLVED CURSOR_FAST CURSOR_LOCAL PI_BIN MANAGED_CODEX_HOME CONTAINMENT CONTAINED IDENTITY_DRIFT IDENTITY_PRE_NAME IDENTITY_PRE_EMAIL IDENTITY_SNAP_NAME IDENTITY_SNAP_EMAIL IDENTITY_REPO_ROOT GITCONFIG_SNAPSHOT_FILE GITCONFIG_DRIFT_KEYS EFFECTIVE_SKILL_MODE SKILLS_INJECTED_JSON \
       BROKER_TIMEOUT_S BROKER_RESULT BROKER_VERDICT BROKER_REASON BROKER_VERDICT_KIND BROKER_VERDICT_UNKNOWN BROKER_VERDICT_UNKNOWN_SET BROKER_RUNNER BIN_FLAG_KIMI \
       WT LOG BASE_SHA DIFF_BASE_SHA HAVE_CGROUP HAVE_SETSID SCOPE_UNIT WORKER_SID WORKER_FALLBACK_PGID GROK_PROMPT_FILE EFFORT_SENT CCSHIM_PROMPT_FILE OPENCODE_PROMPT_FILE KIMI_PROMPT_FILE QODER_PROMPT_FILE KIMI_EDIT_ONLY \
       AGY_ENVELOPE AGY_STDERR AGY_PRINT_TIMED_OUT AGY_PARSED AGY_USAGE_JSON CCSHIM_ENVELOPE \

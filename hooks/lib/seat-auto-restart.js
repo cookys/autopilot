@@ -109,6 +109,29 @@ function hasRunningBackgroundWork(payload, sid, env = process.env) {
   return ids.size;
 }
 
+function courier(args, env, timeout = TIMEOUT_MS) {
+  const ft = require('../../scripts/lib/fleet-task.js');
+  try {
+    return spawnSync(ft.bin(env), args, { encoding: 'utf8', timeout, env });
+  } catch (error) { return { error }; }
+}
+
+function seatControl(action, env) {
+  const args = action === 'pause'
+    ? ['seat', 'pause', '--reason', 'handoff-clear', '--max-min', '10']
+    : ['seat', 'resume'];
+  const r = courier(args, env, 1000);
+  if (r.error || r.status !== 0) console.error(`handoff-clear ${action} failed (${r.error?.code || r.signal || r.status})`);
+}
+
+function appendHandoffEvent(stateDir, seat, event, session) {
+  try {
+    fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+    const row = { seat, event, ts: new Date().toISOString(), session };
+    fs.appendFileSync(path.join(stateDir, 'handoff-clear.jsonl'), JSON.stringify(row) + '\n', { mode: 0o600 });
+  } catch { /* telemetry must never interrupt delivery */ }
+}
+
 function dispatch({ tier, state, stateDir, config, env = process.env, sid, action, memberGate, payload, forceBackground = false, handoffAt = 0 } = {}) {
   try {
     if (!config || config.autoRestart !== true) return remember(state, tier, action, { outcome: 'disabled' });
@@ -146,7 +169,11 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
     const args = action === 'restart'
       ? ['seat', 'restart', '--member', target, '--mode', 'fresh', '--source', 'hook', '--reason', `autopilot context-land-gate ${tier}`]
       : ['seat', 'clear', target, '--reason', `autopilot handoff-landed ${tier} fp=${fp}`];
-    const r = spawnSync(ft.bin(env), args, { encoding: 'utf8', timeout: TIMEOUT_MS, env });
+    const handoff = tier !== 'boundary';
+    if (handoff) {
+      seatControl('pause', env);
+    }
+    const r = courier(args, env);
     const rc = r.error ? `error:${r.error.code || r.error.message}` : r.status;
     const out = {
       outcome: !r.error && r.status === 0 ? 'requested' : 'failed', rc,
@@ -155,10 +182,12 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
     // Cooldown starts only after the courier accepted the request. A failure is retried on the next Stop.
     // A failure writes a short backoff stamp so a down courier costs one spawn a minute, not one per Stop.
     if (out.outcome === 'requested') {
+      if (handoff) appendHandoffEvent(stateDir, member, 'clear_sent', sid);
       try { fs.writeFileSync(stamp, String(Date.now())); } catch { /* best effort */ }
       try { fs.rmSync(failStamp, { force: true }); } catch { /* best effort */ }
       try { fs.rmSync(sessionFail, { force: true }); } catch { /* best effort */ }
     } else {
+      if (handoff) seatControl('resume', env);
       failures = { sid, count: (failures.count || 0) + 1 };
       if (failures.count >= 3) failures.gaveUp = Date.now();
       try { fs.writeFileSync(failStamp, JSON.stringify(failures)); } catch { /* best effort */ }
@@ -187,4 +216,4 @@ function requestAtBoundary(opts = {}) {
   return dispatch({ ...opts, tier: 'boundary', action: 'clear', memberGate: (m) => (seatIncluded(opts.config, m) ? null : 'skip-not-included') });
 }
 
-module.exports = { hasRunningBackgroundWork, requestFreshRestart, requestAfterHandoff, requestAtBoundary, boundaryDecision, seatIncluded, memberOf, logDecision, COOLDOWN_MS };
+module.exports = { appendHandoffEvent, seatControl, hasRunningBackgroundWork, requestFreshRestart, requestAfterHandoff, requestAtBoundary, boundaryDecision, seatIncluded, memberOf, logDecision, COOLDOWN_MS };

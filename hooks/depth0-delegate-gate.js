@@ -304,7 +304,7 @@ function ruleOfText(text) {
 }
 
 function emitDeny(reason) {
-  record({ hook: 'depth0-delegate-gate', rule: ruleOfText(reason), decision: 'block', intercepted: true, ...callFields(hookLogPayload) });
+  record({ hook: 'depth0-delegate-gate', rule: ruleOfText(reason), decision: 'block', intercepted: true, outcome: 'block', ...callFields(hookLogPayload) });
   process.stdout.write(`${JSON.stringify({
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
@@ -471,8 +471,11 @@ function classify(tool, input) {
       }
     }
     const emitAdvisory = (lines) => {
-      for (const l of lines) record({ hook: 'depth0-delegate-gate', rule: ruleOfText(l), decision: 'warn', intercepted: Boolean(rewrittenInput), ...callFields(payload) });
-      if (!lines.length && rewrittenInput) record({ hook: 'depth0-delegate-gate', rule: 'bash-rewrite', decision: 'allow', intercepted: true, ...callFields(payload) });
+      for (const l of lines) record({ hook: 'depth0-delegate-gate', rule: ruleOfText(l), decision: 'warn', intercepted: Boolean(rewrittenInput), outcome: 'warn', ...callFields(payload) });
+      // outcome 'override': the hook rewrote the command itself (decision stays allow); a false-block
+      // ruling reads override+rewrite against warn. 'appeal' is a vocabulary slot no runtime emits yet.
+      // Recorded whenever a rewrite exists — advisory lines do not hide it (rewrite-outcome-loss).
+      if (rewrittenInput) record({ hook: 'depth0-delegate-gate', rule: 'bash-rewrite', decision: 'allow', intercepted: true, outcome: 'override', ...callFields(payload) });
       const advisory = lines.join('\n');
       if (advisory) process.stderr.write(`${advisory}\n`);
       const kept = [];

@@ -1,0 +1,47 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-FXD15C.md@30948078f85c9bfa1183f9d530726957a55c67c7#conv-FXD15C",
+  "plan_base_sha": "30948078f85c9bfa1183f9d530726957a55c67c7",
+  "trio_artifact": "trio-conv-FXD15C.json",
+  "pm_ruling": "01M9SX2R5YMT7FYCQQ1T9T03NR",
+  "note": "PM ruling 01M9SX2R5YMT7FYCQQ1T9T03NR: one single-seat SHIP-AS-IS review (of fe5bd6692d331a6abd6cad58ec0b32254e6bd0f7) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-FXD15C",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "fe5bd6692d331a6abd6cad58ec0b32254e6bd0f7",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "🔵 [criterion-coverage] CUT/FOLLOW-UP The fixture runs and advice baseline use --no-criterion, so they verify provenance without exercising criterion enforcement. Add criterion-enabled assertions separately. This is test coverage only, with no demonstrated product failure.\nclass: criterion-coverage\nclass_sites: [\"scripts/fixinv/test_D15.py:412\",\"scripts/fixinv/test_D15.py:434\",\"scripts/fixinv/test_D15.py:440\",\"platforms/codex/plugin/scripts/fixinv/test_D15.py:412\",\"platforms/codex/plugin/scripts/fixinv/test_D15.py:434\",\"platforms/codex/plugin/scripts/fixinv/test_D15.py:440\"]",
+      "findings_list": [
+        "🔵 [criterion-coverage] CUT/FOLLOW-UP The fixture runs and advice baseline use --no-criterion, so they verify provenance without exercising criterion enforcement. Add criterion-enabled assertions separately. This is test coverage only, with no demonstrated product failure.\nclass: criterion-coverage\nclass_sites: [\"scripts/fixinv/test_D15.py:412\",\"scripts/fixinv/test_D15.py:434\",\"scripts/fixinv/test_D15.py:440\",\"platforms/codex/plugin/scripts/fixinv/test_D15.py:412\",\"platforms/codex/plugin/scripts/fixinv/test_D15.py:434\",\"platforms/codex/plugin/scripts/fixinv/test_D15.py:440\"]"
+      ],
+      "no_finding_proof": "checked=per-seat advice formatting, provenance isolation, reading freshness, existing product gates and Codex mirror parity; evidence=both production copies apply _one_line to report-derived advice, the regression asserts contiguous normalized output, fixture tests isolate their respective provenance inputs, and both diff pairs match; conclusion=no reachable product failure or production gate relaxation is evident in the supplied diff",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-GFwOgg",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "4d549282a41e69076b51d2239ddeb9aaced2b6b996e959f557452d2737898002",
+      "head_sha": "fe5bd6692d331a6abd6cad58ec0b32254e6bd0f7"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/fixinv/D15.py",
+      "mode": "100644",
+      "before": null,
+      "after": "10fad47f47efc4e5ad137a0dd55226995dfd8c26"
+    },
+    {
+      "path": "scripts/fixinv/test_D15.py",
+      "mode": "100644",
+      "before": null,
+      "after": "64f579713c6941010ca9f07b5949b10cfb677c1b"
+    }
+  ]
+}

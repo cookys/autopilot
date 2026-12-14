@@ -1097,6 +1097,9 @@ function globReachesConfig(pattern, root, homes, payload = null, targetOpts = un
       maxVisited: bounded ? GLOB_EXPAND_MAX_ENTRIES * 2 : GLOB_DISJOINT_MAX_VISITED,
       deadline: targetOpts?.deadline ?? (Date.now() + GLOB_EXPAND_TIMEOUT_MS),
       seen: new Set(),
+      // depth0-D (01M9SR0FB3BSVNRP8ZT2NPXARR): an unreadable dir the walk cannot prove misses a
+      // config dir still fails closed; a dir provably unrelated may be treated as empty.
+      unrelatedDir: makeUnrelatedDir(cfgDirs),
     };
     if (globWildReaches(cur, rest, 0, budget, inProtected, matchLeaf)) return true;
   }
@@ -1113,12 +1116,50 @@ const GLOB_DISJOINT_MAX_DIRS = 256;
 const GLOB_DISJOINT_MAX_VISITED = 8192;
 const GLOB_DISJOINT_MAX_SCANNED = 65536;
 const GLOB_EXPAND_TIMEOUT_MS = 1500;
+// depth0-D (01M9SR0FB3BSVNRP8ZT2NPXARR): a readdir that fails with EACCES/EPERM used to fail the whole
+// glob walk closed, so `cat /tmp/autopilot-dispatch-runs/*.manifest.json` (or a sibling run's private dir)
+// was denied as "真正的 Claude 預設設定目錄" even though the path never touches a config dir. The hook and
+// the judged bash command run as the same uid: a dir the hook cannot readdir also yields no expandable glob
+// and no reachable symlink for the command, so an empty listing is protection-preserving — but only for a
+// dir provably unrelated to every protected config dir. Ancestors of a config dir (/, /home, /root, any
+// <cfg> prefix), config dirs themselves, and unresolved paths keep the fail-closed `null`.
+function makeUnrelatedDir(cfgDirs) {
+  return (dir) => {
+    if (typeof dir !== 'string' || !dir || isUnresolvedPath(dir)) return false;
+    if (dir === '/' || dir === '/home' || dir === '/root') return false;
+    const prefix = dir.endsWith('/') ? dir : `${dir}/`;
+    // astra g1 (01M9SR0FB3BSVNRP8ZT2NPXARR): dir === cfg with no trailing slash is missed by both
+    // prefix comparisons (cfg.startsWith(prefix) needs cfg strictly under dir; dir.startsWith(cfg + '/')
+    // needs dir strictly under cfg), so an unreadable config dir itself looked "unrelated" and its
+    // EACCES became an empty listing instead of the fail-closed null. Compare equality explicitly.
+    for (const cfg of cfgDirs) if (dir === cfg || cfg.startsWith(prefix) || dir.startsWith(cfg.endsWith('/') ? cfg : `${cfg}/`)) return false;
+    return true;
+  };
+}
+// astra g2 (01M9SR0FB3BSVNRP8ZT2NPXARR): readdirSync with withFileTypes can throw EACCES/EPERM from
+// an entry's fallback lstat after enumeration succeeds. Such an entry failure must NOT become an
+// empty listing (that discards the whole listing); only a scandir failure on the requested dir
+// itself may. Node reports the failing path on the error: scandir failure carries e.path === dir,
+// an entry failure carries a child path (or none at all, which stays fail closed).
+function scandirFailureOn(dir, e) {
+  return Boolean(e) && e.path === dir;
+}
 function readGlobEntries(dir, budget, matchSeg) {
   if (Date.now() >= budget.deadline) return null;
   if (budget.dirs >= budget.maxDirs) return null;
   let ents;
   try { ents = fs.readdirSync(dir, { withFileTypes: true }); }
-  catch (e) { return e && (e.code === 'ENOENT' || e.code === 'ENOTDIR') ? [] : null; }
+  catch (e) {
+    if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) return [];
+    // EACCES/EPERM below: empty only when the failure is a scandir failure on the requested dir
+    // itself (e.path === dir) AND the dir provably cannot reach a config dir. An entry-level
+    // metadata failure keeps the fail-closed null: the listing exists, only one entry is unreadable.
+    // The empty listing still owes the post-read deadline check and the directory counter below
+    // (astra g3): repeated unreadable dirs must not escape maxDirs, and a permission failure
+    // completing after the deadline must not be accepted as empty.
+    if (e && (e.code === 'EACCES' || e.code === 'EPERM') && scandirFailureOn(dir, e) && budget.unrelatedDir && budget.unrelatedDir(dir)) ents = [];
+    else return null;
+  }
   if (Date.now() >= budget.deadline) return null;
   if (ents.length > GLOB_READDIR_HARD_CAP) return null;
   budget.dirs += 1;

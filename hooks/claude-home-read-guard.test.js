@@ -1647,13 +1647,17 @@ test('permission failure completing after the deadline fails closed, not empty (
   fs.writeFileSync(path.join(leaf, 'leaf.txt'), 'x');
   const readdir = fs.readdirSync;
   const realNow = Date.now;
-  // Advance the clock ONLY once the fixture leaf is actually being read: no permanently flipped
-  // flag can then deny a sibling that happens to be visited before the failing read.
-  t.mock.method(Date, 'now', () => realNow());
+  // Advance the clock ONLY when the fixture leaf is actually being read, and never stack a second
+  // Date.now mock: Node restores same-name mocks in registration order, so a second mock whose
+  // restore target is the first passthrough leaves that passthrough installed after the test
+  // (astra D0D6 stacked-mock-restoration). One flag flips the offset inside the single leaf's
+  // readdir, so no sibling visited earlier can see a spent deadline.
+  let spent = false;
+  t.mock.method(Date, 'now', () => realNow() + (spent ? 2000 : 0));
   t.mock.method(fs, 'readdirSync', function (dir, options) {
     if (dir === leaf && options?.withFileTypes) {
       // the readdir took long enough that the budget deadline passed
-      t.mock.method(Date, 'now', () => realNow() + 2000);
+      spent = true;
       const e = new Error('EACCES: permission denied'); e.code = 'EACCES'; e.path = dir; throw e;
     }
     return readdir.apply(this, arguments);

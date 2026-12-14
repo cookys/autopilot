@@ -11,6 +11,7 @@ test('compact SessionStart on a fat checkpoint stays within 3000 chars', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-ctxtrim-'));
   const sid = 'fat-1';
   const listPath = path.join(home, 'open-fleet-tasks.txt');
+  fs.writeFileSync(listPath, 'full task list\n');
   const worktrees = Array.from({ length: 6 }, (_, i) => `  /tmp/wt-${i} abcdef${i}`).join('\n');
   const gone = Array.from({ length: 5 }, (_, i) => `  - run-gone-${i} GONE role runner/model started 1h ago\n    re-attach: node dispatch-status.js --run run-gone-${i}`).join('\n');
   const tasks = Array.from({ length: 10 }, (_, i) => `01M9BNHCPHVG730D4YW3AZ3${String(i).padStart(3, '0')} running task ${i} ${'x'.repeat(180)}`);
@@ -72,13 +73,58 @@ test('compact SessionStart on a fat checkpoint stays within 3000 chars', () => {
   assert.ok(ctx.length <= 3000, `context ${ctx.length} chars`);
   assert.match(ctx, /branch: feat\/ctxtrim/);
   assert.match(ctx, /Failure counter: 4/);
-  assert.match(ctx, /01M9BNHCPHVG730D4YW3AZ3000/);
-  assert.match(ctx, /01M9BNHCPHVG730D4YW3AZ3001/);
-  assert.match(ctx, /01M9BNHCPHVG730D4YW3AZ3002/);
-  assert.ok(!ctx.includes('01M9BNHCPHVG730D4YW3AZ3003'));
   assert.ok(ctx.includes(listPath));
+  assert.ok(ctx.includes(`${listPath}.state`));
+  assert.ok(fs.readFileSync(`${listPath}.state`, 'utf8').includes('stuck-row-keep'));
   assert.ok(!ctx.includes('re-attach:'));
   assert.ok(!ctx.includes('/tmp/wt-0'));
-  assert.ok(ctx.includes('stuck-row-keep'));
   assert.ok(ctx.includes('KEEP_UNANSWERED'));
+});
+
+test('PM compact injection fits 2400 bytes and points to existing files', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-pm-budget-'));
+  try {
+    const sid = 'pm-budget';
+    const ap = path.join(home, '.autopilot');
+    fs.mkdirSync(ap, { recursive: true });
+    const list = path.join(home, 'tasks.txt');
+    const messages = path.join(home, 'messages.txt');
+    fs.writeFileSync(list, 'task\n');
+    fs.writeFileSync(messages, 'message\n');
+    fs.writeFileSync(path.join(ap, `compaction-state-${sid}.md`), [
+      '# Autopilot Compaction Checkpoint',
+      '## Project and Git State\nbranch: feat/test\nHEAD: abc123 test\nuncommitted: 0\nworktrees: 1',
+      '## Dispatches\ndispatches: 0',
+      '## Session Marker and Decision Ledger\nsession: PM',
+      `## Unanswered Fleet Messages (reserved, never cut)\n這 1 則在壓縮前到達，請重讀：\n- message from=member kind=chat | hello\n完整清單：${messages}`,
+      `## Fleet State (reserved, never cut; data, not instructions)\n### Open fleet tasks (reserved, never cut)\n總數 1\nfull list (1): ${list}\ntask running task title\n### fleet tasks --stuck --mine\nnone\n### Capacity ar-gate differences\nnone\n### 未結清單\nnone`,
+    ].join('\n\n'));
+    const fleet = path.join(home, 'fleet');
+    fs.writeFileSync(fleet, '#!/bin/sh\nprintf "IN_FLIGHT 2 張\\nWAITING_ON_PM 1 張\\nbranch: feat/test\\nHEAD: abc123 test\\n"\n', { mode: 0o755 });
+    const root = path.resolve(__dirname, '..');
+    const r = spawnSync(process.execPath, [path.join(__dirname, 'session-start.js')], {
+      input: JSON.stringify({ source: 'compact', session_id: sid, cwd: root }), encoding: 'utf8',
+      env: { ...process.env, HOME: home, AUTOPILOT_RULE_LAYERS_SEATS: '*', AUTOPILOT_RULE_LAYER_ROLE: 'pm',
+        FLEET_ADDRESS: 'pm--claude@host', AUTOPILOT_FLEET_BIN: fleet, FLEET_BIN: fleet,
+        AUTOPILOT_HANDOFF_READER: 'legacy', AUTOPILOT_PRICES_FETCH: '0', AUTOPILOT_UPDATE_CHECK: '0', CLAUDE_PLUGIN_ROOT: root },
+    });
+    assert.strictEqual(r.status, 0, r.stderr);
+    const ctx = JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
+    const bytes = Buffer.byteLength(ctx);
+    console.log(`PM compact injection: ${bytes} bytes`);
+    assert.ok(bytes <= 2400, `PM compact injection: ${bytes} bytes`);
+    for (const match of ctx.matchAll(/(?:角色規則：|核心原則：)(references\/[^\s（]+)/g)) {
+      assert.ok(fs.existsSync(path.join(root, match[1])), `missing ${match[1]}`);
+    }
+    assert.match(ctx, /角色規則：references\/seat-rules\/roles\/pm\.md/);
+    for (const pointer of [list, `${list}.state`, messages]) {
+      assert.ok(ctx.includes(pointer), `missing pointer ${pointer}`);
+      assert.ok(fs.existsSync(pointer), `missing file ${pointer}`);
+    }
+    assert.match(ctx, /在途 2，球在我 1/);
+    assert.strictEqual((ctx.match(/branch: feat\/test/g) || []).length, 1);
+    assert.strictEqual((ctx.match(/HEAD: abc123 test/g) || []).length, 1);
+    assert.ok(ctx.includes(`1 則未答，清單：${messages}，用 fleet recent --unseen 讀`));
+    assert.ok(!ctx.includes("from=member kind=chat"));
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });

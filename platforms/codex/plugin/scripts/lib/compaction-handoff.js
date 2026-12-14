@@ -942,6 +942,11 @@ function slimFleetChunk(sec, resumeText) {
   const nl = sec.indexOf('\n');
   const header = nl < 0 ? sec : sec.slice(0, nl);
   const body = nl < 0 ? '' : sec.slice(nl + 1);
+  if (/^在途 .*球在我 /m.test(body)) {
+    const count = (String(resumeText).match(/^IN_FLIGHT\s+(\d+)\s*張/m) || [])[1] || '未知';
+    const mine = (String(resumeText).match(/^WAITING_ON_PM\s+(\d+)\s*張/m) || [])[1] || '未知';
+    return sec.replace(/^在途 [^，]+，球在我 [^，]+/m, `在途 ${count}，球在我 ${mine}`);
+  }
   if (fleetBufferWarning(sec)) {
     return `${header}\n讀取失敗：ENOBUFS\n\n`;
   }
@@ -999,6 +1004,11 @@ function slimSection(header, body) {
   if (header.startsWith('## Session Marker')) return slimMarkerBody(body);
   if (header.startsWith('## Machine State')) return slimMachineBody(body);
   if (header.startsWith('## Model Handoff Note')) return shrinkNoModelNote(body);
+  if (header.startsWith('## Unanswered Fleet Messages')) {
+    const count = (body.match(/(?:這 |^)(\d+) 則/m) || [])[1];
+    const file = (body.match(/^完整清單：(.+)$/m) || [])[1];
+    return count && file ? `${count} 則未答，清單：${file}，用 fleet recent --unseen 讀\n\n` : body;
+  }
   if (header.startsWith('## Fleet State')) return slimFleetBody(body);
   return body;
 }
@@ -1037,14 +1047,15 @@ function slimMachineBody(body) {
 }
 
 function slimFleetBody(body) {
-  const parts = String(body).split(/^(?=### )/m);
-  return parts.map((part) => {
-    if (!part.startsWith('### Open fleet tasks')) return part;
-    const lines = part.replace(/\s+$/, '').split('\n');
-    const pathLine = lines.find((l) => l.startsWith('full list')) || '';
-    const tasks = lines.filter((l) => l && l !== lines[0] && l !== pathLine && !l.startsWith('...') && l !== 'none');
-    return [lines[0], pathLine, ...tasks.slice(0, 3)].filter(Boolean).join('\n') + '\n';
-  }).join('');
+  const text = String(body);
+  const file = (text.match(/^full list \((\d+)\): (.+)$/m) || []);
+  if (!file[2] || !fs.existsSync(file[2])) return text;
+  const details = `${file[2]}.state`;
+  try { fs.writeFileSync(details, text, { mode: 0o600 }); } catch { return text; }
+  const total = (text.match(/^在途[：: ]+(\d+)/m) || [])[1] || '未知';
+  const mine = (text.match(/球在我[：: ]+(\d+)/) || [])[1] || '未知';
+  const title = (text.match(/^### [^\n]*\(reserved, never cut[^\n]*/gm) || []).join('\n');
+  return `${title}\n在途 ${total}，球在我 ${mine}，清單：${file[2]}，狀態：${details}\n\n`;
 }
 
 // --- assemble -------------------------------------------------------------------------------

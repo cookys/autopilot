@@ -335,7 +335,12 @@ function watchBinding(_env, _taskId) {
   return { state: 'unknowable' };
 }
 
-// The binary may be overridden for fixtures; its stdout uses the fleet seats/children shape.
+// Children of one ticket from the local `fleet child live` payload. Returns:
+//   - null when the whole read failed (unreadable, 判不出);
+//   - {children, partial:true} when SOME seats were malformed — evidence kept, but the
+//     absence of a match on this ticket is NOT definitive (astra child-partial-absence);
+//   - a bare array when every seat was readable — absence of a match is definitive.
+// `childTickets` (fleet tasks) is the separate per-ticket read; null there stays unreadable.
 function liveChildren(fleetBin, env) {
   const r = spawnSync(env.TICKET_RECONCILE_CHILD_BIN || fleetBin, ['child', 'live', '--json'], {
     encoding: 'utf8', env, timeout: ALL_TASKS_TIMEOUT_MS, maxBuffer: 256 * 1024 * 1024,
@@ -350,6 +355,14 @@ function liveChildren(fleetBin, env) {
   // children") on a response that could not be read at all.
   const valid = doc.seats.filter((seat) => seat && Array.isArray(seat.children));
   if (valid.length === 0 && doc.seats.length > 0) return null;
+  // astra child-partial-absence: when ANY seat was unreadable, the response is only PARTIAL —
+  // the flatMap alone would turn "this ticket has no children" from unknowable into a
+  // definitive absence. Return the evidence-bearing payload {children, partial:true} so the
+  // unmatched ticket can still report 判不出; the flatMap-only shape (a bare array) means the
+  // response was fully readable.
+  if (valid.length < doc.seats.length) {
+    return { children: valid.flatMap((seat) => seat.children), partial: true };
+  }
   return valid.flatMap((seat) => seat.children);
 }
 
@@ -490,7 +503,12 @@ function runReadback(taskId, repoRoot) {
 
 function classify(openList, opts, ctx) {
   const rows = [];
-  const children = openList.some((task) => task.state === 'running') ? liveChildren(ctx.fleetBin, ctx.env) : null;
+  const childrenRaw = openList.some((task) => task.state === 'running') ? liveChildren(ctx.fleetBin, ctx.env) : null;
+  // astra child-partial-absence: liveChildren may return {children, partial:true} when SOME
+  // seats were unreadable. Positive evidence is kept, but an unmatched ticket under a partial
+  // read is 判不出, never a definitive "no children" (R2).
+  const childrenPartial = !!(childrenRaw && !Array.isArray(childrenRaw) && childrenRaw.partial);
+  const children = Array.isArray(childrenRaw) ? childrenRaw : (childrenRaw ? childrenRaw.children : null);
   const tokens = openList.map((t) => ({ task: t, tokens: normTokens(taskTitle(t)) }));
   for (const task of openList) {
     const taskId = String(task.task_id);
@@ -533,14 +551,17 @@ function classify(openList, opts, ctx) {
         continue;
       }
       // 判不出: the manifest directory could not be read, a matched run's liveness cannot be
-      // probed, or the child read failed. None of these is R2.
-      if (runs === null || anyUndecided || kids === null) {
+      // probed, the child read failed, or the local-child response was only partially
+      // readable (astra child-partial-absence). None of these is R2.
+      if (runs === null || anyUndecided || kids === null || childrenPartial) {
         row.rule = 'R5';
         row.detail = runs === null
           ? 'running：派工 manifest 目錄讀不出來，判不了有無活行程'
           : anyUndecided
             ? 'running：有行程的活性探測不出結果，判不了'
-            : 'running：fleet tasks --all 讀不出來，判不了有無子單';
+            : kids === null
+              ? 'running：fleet tasks --all 讀不出來，判不了有無子單'
+              : 'running：本機 child 清單讀不完整，判不了有無子單';
         rows.push(row);
         continue;
       }

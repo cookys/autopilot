@@ -812,6 +812,13 @@ function run() {
     // The compaction checkpoint already carries the handoff block (modelNoteSection): the resume block adds none then.
     const skipHandoff = !!handoffInjected || !!(compactionRecovery && String(compactionRecovery.body).includes(`<${require('../scripts/lib/handoff-read.js').BLOCK_TAG} `));
     try { resumeBlock = require('./lib/pm-resume.js').buildResumeBlock(payload, { skipHandoff }); } catch (e) { resumeBlock = `\n\n[fleet pm resume] resume 讀不到：${String(e && e.message || e).slice(0, 120)}`; }
+    if (source === 'compact' && compactionRecovery && compactionRecovery.body) {
+      const git = compactionRecovery.body;
+      resumeBlock = resumeBlock.split('\n').filter((line) => {
+        const m = /^(branch|HEAD):\s*(.+)$/i.exec(line.trim());
+        return !m || !git.split('\n').some((g) => g.trim().toLowerCase() === line.trim().toLowerCase());
+      }).join('\n');
+    }
     if (compactionRecovery && compactionRecovery.body) {
       try {
         compactionRecovery.body = require('../scripts/lib/compaction-handoff.js').deferFleetToResume(compactionRecovery.body, resumeBlock);

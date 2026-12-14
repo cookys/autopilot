@@ -1,0 +1,63 @@
+{
+  "plan": "autopilot:project/plans/2026-12-12-write-scope.md@a37381922b90cc0acf6ea32a0bce0d8bb56dd0f7#write-scope",
+  "plan_base_sha": "a37381922b90cc0acf6ea32a0bce0d8bb56dd0f7",
+  "trio_artifact": "trio-write-scope.json",
+  "pm_ruling": "01M9K435HZJFY0NAG0H0QSFM9C",
+  "note": "PM ruling 01M9K435HZJFY0NAG0H0QSFM9C: one single-seat SHIP-AS-IS review (of 9f2e6813c95632bd4b351ae41949f9b5f25fd422) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "write-scope",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "9f2e6813c95632bd4b351ae41949f9b5f25fd422",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/lib/write-scope.js (parseScopeFromBrief, stagedPaths, outsideScope, check and scope CLI), scripts/dispatch-hetero.sh (CLI --write-scope, run_wrapper_write_scope_check, fail-closed handling for unreadable brief and checker errors, emit, write_manifest, classify_outcome, task_fail_line_mode, dispatch_detached_run serialization), scripts/lib/dispatch-residue.js, evals/impl-eval-grader.js, scripts/engine-qualify.js, src/runners/implementer.js, platforms/codex/plugin/ mirror parity across all six mirrored files, docs/scripts-inventory.md, docs/dev/scripts-index.md, scripts/lib/write-scope.test.js, and scripts/dispatch-hetero-diff-secret-scan.test.js; evidence=write-scope.js uses spawnSync with env-stripped git diff --cached --name-only -z --no-renames and exits 1 on violations and 2 on IO/git/usage failures, dispatch-hetero.sh invokes run_wrapper_write_scope_check adjacent to run_wrapper_diff_secret_scan and fails closed on both non-zero brief scope resolution (including unreadable PROMPT_FILE) and non-zero check exits while propagating scope_violation across JSON output, manifest, residue retention, detached serialization, implementer/grader status sets, and byte-identical codex plugin mirrors (matching git blob hashes), with unit, integration, fail-closed, and negative-control tests covering each path; conclusion=all specification requirements and prior g1/g2 findings are satisfied and no concrete in-scope MUST-FIX defect remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-H1OaLB",
+      "error": null,
+      "usage": {
+        "total_tokens": 46163,
+        "input_tokens": 33970,
+        "output_tokens": 12193,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "f2fdf04b8c429819e115ca6674574dce173d194aa0769d2db7793e993707e746",
+      "head_sha": "9f2e6813c95632bd4b351ae41949f9b5f25fd422"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "17a847f5a009dfd4c5455c1088798aa153db5c4a",
+      "after": "9549682515a918746d0f9a9803700e2bc00cd429"
+    },
+    {
+      "path": "scripts/engine-qualify.js",
+      "mode": "100755",
+      "before": "8113ed7c649e99b7100a5d62641cca8ef7e742b0",
+      "after": "a03ef254cf8e86ac7bcda7ab54329fb5a4745c24"
+    },
+    {
+      "path": "scripts/lib/dispatch-residue.js",
+      "mode": "100644",
+      "before": "2912003b0f8d0aa339d3006fb44ba899c4968b5e",
+      "after": "d2ea226b8dd5eec26bd164a7edfdf5a103d996e2"
+    },
+    {
+      "path": "scripts/lib/write-scope.js",
+      "mode": "100644",
+      "before": null,
+      "after": "2c346ae1f3a41547d0238e0634a8d2aa4e87c9a4"
+    }
+  ]
+}

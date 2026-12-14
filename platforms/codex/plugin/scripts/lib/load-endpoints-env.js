@@ -31,7 +31,7 @@ function keyAllowed(key) {
   }
   // _TRANSPORT: the non-secret plaintext-private opt-in read by resolve-endpoint.sh.
   // _MODEL: the non-secret served model id read by lib/local-impl-slot.js.
-  return /^AUTOPILOT_ENDPOINT_([A-Za-z0-9_]+)_(URL|TOKEN|TRANSPORT|MODEL)$/.test(key);
+  return /^AUTOPILOT_ENDPOINT_([A-Za-z0-9_]+)_(URL|TOKEN|TOKEN_FILE|TRANSPORT|MODEL)$/.test(key);
 }
 
 function stripOneQuoteLayer(val) {
@@ -171,4 +171,23 @@ function loadEndpointsEnv(opts) {
   return { loaded, rejected: false };
 }
 
-module.exports = { loadEndpointsEnv, keyAllowed, parseEndpointsFile, repoKey };
+// Return the file token only to the caller; never print the value here.
+function resolveTokenFromFile(name, env = process.env) {
+  const key = `AUTOPILOT_ENDPOINT_${name.toUpperCase()}_TOKEN`;
+  if (env[key] || !env[`${key}_FILE`]) return { error: 'missing' };
+  let fd;
+  try {
+    fd = fs.openSync(env[`${key}_FILE`], fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) return { error: 'unreadable' };
+    if (stat.mode & 0o7177) return { error: 'perm' };
+    const token = fs.readFileSync(fd, 'utf8').replace(/[\r\n]+$/, '');
+    return token || { error: 'missing' };
+  } catch (_err) {
+    return { error: 'unreadable' };
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+module.exports = { loadEndpointsEnv, keyAllowed, parseEndpointsFile, repoKey, resolveTokenFromFile };

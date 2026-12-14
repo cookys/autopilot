@@ -244,17 +244,26 @@ else fail "live test-git-env.sh source not exempt"; fi
 # RED at dcb44c46a: the scanner did not exist; the planted fixture node test that
 # runs a git commit via argv with no identity was not flagged (assert_contains on
 # empty output failed) and no rule covered node tests at all.
+# The repo walk skips this suite's own sandbox (TEST_TMP). The repo-wide scan at the
+# end of section 6 walks from REPO_ROOT, so a suite whose TMPDIR lives INSIDE the repo
+# (the worktree-convention TMPDIR) would otherwise judge its own planted fixtures as
+# repo files. lib.sh's fixture dirs are not shipped code.
 node_commit_without_identity() {
   node - "$@" <<'NODE'
 const fs = require('fs');
 const path = require('path');
 const args = process.argv.slice(2);
 const files = [];
+const skipRoots = (process.env.NODE_IDENTITY_SKIP_ROOTS || '')
+  .split(':').filter(Boolean).map((p) => path.resolve(p));
 function walk(dir) {
   for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
     if (ent.name === 'node_modules' || ent.name === '.git') continue;
     const p = path.join(dir, ent.name);
-    if (ent.isDirectory()) walk(p);
+    if (ent.isDirectory()) {
+      if (skipRoots.includes(path.resolve(p))) continue;
+      walk(p);
+    }
     else if (/\.test\.(js|cjs|mjs)$/.test(ent.name)) files.push(p);
   }
 }
@@ -301,7 +310,7 @@ esac
 # Planted bad root: old wiring printed nothing and passed; fixed wiring reports failure.
 node_identity_guard_check() {
   local root="$1" out f
-  out="$(node_commit_without_identity "$root" 2>/dev/null)" || { echo "node identity scanner failed"; return 1; }
+  out="$(NODE_IDENTITY_SKIP_ROOTS="$TEST_TMP" node_commit_without_identity "$root" 2>/dev/null)" || { echo "node identity scanner failed"; return 1; }
   while IFS= read -r f; do
     [ -z "$f" ] && continue
     echo "node test commits via git without its own identity: ${f#$REPO_ROOT/}"

@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-CRO.md@c4194be5bf9b5a860ae461903a244c8b503dd612#conv-CRO",
+  "plan_base_sha": "c4194be5bf9b5a860ae461903a244c8b503dd612",
+  "trio_artifact": "trio-conv-CRO.json",
+  "pm_ruling": "01M9K9EM79K96S5PTNVZQ6WQER",
+  "note": "PM ruling 01M9K9EM79K96S5PTNVZQ6WQER: one single-seat SHIP-AS-IS review (of 944ab259a8320ef331765fe72a3bd20cbdfca77e) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-CRO",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "944ab259a8320ef331765fe72a3bd20cbdfca77e",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=sandbox×fleet-readonly×runner gate matrix, both codex argv sites plus detached declare -p, stdout-only ticket prefetch and prompt prepend before the outbound scan, temp reap, mirror blobs, and the new green/red/keep controls; evidence=off+fleet-readonly still dies with the old bwrap message while read-only refuses non-codex and a missing pair flag before any worktree, and the bwrap runner check is unchanged; CODEX_RO_SANDBOX_ARG is (--sandbox read-only) only on that branch and the write bypass otherwise, expanded at both run_worker sites via ${8+\"$8\"} ${9+\"$9\"} and forwarded with declare -p; task show is $(timeout …) with no 2>&1, done-when discards stderr and a non-zero exit does not fail the dispatch, and the ticket file is prepended to PROMPT_FILE before outbound-secret-scan.js; both temps are removed in cleanup and abort_dispatch; both script copies land on blob f59d8c007a; the test computes worktree counts from git porcelain and goes red if the bypass remains, if stderr is merged into the ticket, or if the three refusals stop exiting 2; conclusion=the frozen CRO contract (pair flag, CLI read-only argv, stdout-only prefetch, fail-closed refusals, preserved bwrap and write-bypass gates, identical mirrors, negative controls that fail if the fix is reverted) is met and no in-scope correctness, security, or completeness failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-ZalUeg",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "0a71f34ecf3adbadf307a672632c5282886415610e77164d37789b3ca287793f",
+      "head_sha": "944ab259a8320ef331765fe72a3bd20cbdfca77e"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "95d5b812013498a79fe76b61929ca7b92b10fe60",
+      "after": "f59d8c007ae0bcd6042ad6e6e6a21ddccc57882e"
+    }
+  ]
+}

@@ -40,6 +40,23 @@ assert_file_exists "$CLAUDE_LOG" "claude (cc-shim) launched for endpoint kimi"
 assert_contains "$(cat "$CLAUDE_LOG" 2>/dev/null)" 'kimi-for-coding' "default kimi coding model applied"
 assert_not_contains "$(cat "$TEST_TMP/err")" 'not in the endpoint roster' "no roster refusal when the endpoint resolves"
 
+# File-only bearer is delivered via the private child environment file.
+printf 'fixture-file-bearer' > "$TEST_TMP/token"
+chmod 600 "$TEST_TMP/token"
+export AUTOPILOT_ENDPOINT_KIMI_TOKEN_FILE="$TEST_TMP/token"
+unset AUTOPILOT_ENDPOINT_KIMI_TOKEN ANTHROPIC_AUTH_TOKEN
+printf '#!/bin/sh\n[ "$ANTHROPIC_AUTH_TOKEN" = fixture-file-bearer ] && touch "%s"\nexit 97\n' "$TEST_TMP/token-received" > "$TEST_TMP/bin/claude"
+run_d --endpoint kimi
+assert_file_exists "$TEST_TMP/token-received" "hetero file-only token reaches child"
+chmod 644 "$TEST_TMP/token"
+run_d --endpoint kimi; rc=$?
+assert_eq "$rc" 2 "hetero rejects insecure token file"
+assert_contains "$(cat "$TEST_TMP/out" "$TEST_TMP/err")" 'precondition_failed' "hetero emits precondition failure"
+assert_not_contains "$(cat "$TEST_TMP/out" "$TEST_TMP/err")" 'fixture-file-bearer' "hetero does not disclose token"
+unset AUTOPILOT_ENDPOINT_KIMI_TOKEN_FILE
+export AUTOPILOT_ENDPOINT_KIMI_TOKEN="[REDACTED]"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\nexit 97\n' "$CLAUDE_LOG" > "$TEST_TMP/bin/claude"
+
 # 3. override: AUTOPILOT_KIMI_CCSHIM_MODEL, then explicit --model wins.
 : > "$CLAUDE_LOG"; AUTOPILOT_KIMI_CCSHIM_MODEL=kimi-alt-x run_d --endpoint kimi
 assert_contains "$(cat "$CLAUDE_LOG" 2>/dev/null)" 'kimi-alt-x' "env override of the model"

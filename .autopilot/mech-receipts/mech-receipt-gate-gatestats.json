@@ -1,0 +1,63 @@
+{
+  "plan": "autopilot:project/plans/2026-12-11-gate-gatestats.md@1aaf17691f1f4c23bc40f8d6d1d1602e50a1b6b4#gate-gatestats",
+  "plan_base_sha": "1aaf17691f1f4c23bc40f8d6d1d1602e50a1b6b4",
+  "trio_artifact": "trio-gate-gatestats.json",
+  "pm_ruling": "01M9HW4CVYXVW9J92H9K5CW2KT",
+  "note": "PM ruling 01M9HW4CVYXVW9J92H9K5CW2KT: one single-seat SHIP-AS-IS review (of 20f5ed4ff1220a05ad36dfe74c5ff846edc5438b) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "gate-gatestats",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "20f5ed4ff1220a05ad36dfe74c5ff846edc5438b",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=die_precondition in scripts/dispatch-hetero.sh, scripts/dispatch-review.sh and their platforms/codex/plugin/scripts/ mirrors, scripts/lib/dispatch-gate-names.js and its mirror, scripts/dispatch-gate-stats.js, scripts/dispatch-gate-stats.test.js, hooks/tests/dispatch-gate-refusal.test.sh, docs/scripts-inventory.md, and docs/dev/scripts-index.md; evidence=both dispatch rails and their byte-identical codex plugin mirrors guard dispatch_fleet_task_json with declare -F and JSON-shape validation before emitting fleet_task in precondition_failed JSON, create ${XDG_RUNTIME_DIR:-/tmp}/autopilot with mode 0700, append 200-char-capped refusal rows with gate classification while swallowing write errors so exit 2 is preserved, dispatch-gate-names.js covers all 11 named rules plus other, dispatch-gate-stats.js implements --since/--refusals/--runs-dir/--json with default XDG refusals path and dispatch-status.manifestDir() counting blocks/false_blocks (later final_status=committed manifest for same fleet_task)/無法判斷, both test suites use isolated mktemp/TEST_TMP HOME and XDG_RUNTIME_DIR sandboxes covering refusals/manifest fleet_task/counting windows, and docs/scripts-inventory.md documents dispatch-gate-stats.js; conclusion=all five specification items are satisfied with no correctness, security, or completeness defect remaining",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-PfNuTH",
+      "error": null,
+      "usage": {
+        "total_tokens": 31068,
+        "input_tokens": 15909,
+        "output_tokens": 15159,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "7787f3072fc4af2d440cfc61c0671ca0ba7261aa0a6cd5dde9ccac3927ad1f04",
+      "head_sha": "20f5ed4ff1220a05ad36dfe74c5ff846edc5438b"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-gate-stats.js",
+      "mode": "100644",
+      "before": null,
+      "after": "2868682644e22952138f5a3e1e5f368ffd30bc82"
+    },
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "ce1a58699439b5667548acb4b1e3ccd447d72c3c",
+      "after": "c31a9b004b7f98e27510a98f60ef2db61c82e244"
+    },
+    {
+      "path": "scripts/dispatch-review.sh",
+      "mode": "100755",
+      "before": "da7cbb4272d0cb9d4c4d46c9101ee42e51d16536",
+      "after": "0edbbe4ba1c4176401bcdf2d29a2b61475558418"
+    },
+    {
+      "path": "scripts/lib/dispatch-gate-names.js",
+      "mode": "100644",
+      "before": null,
+      "after": "7fe4057f50e2f0ea584932fb080d82ce5276a48b"
+    }
+  ]
+}

@@ -190,7 +190,9 @@ function selfProjectRoot(opts) {
 }
 
 function selfTranscriptDir(opts) {
-  return path.join(os.homedir(), '.claude', 'projects', projectSlug(selfProjectRoot(opts)));
+  // A seat whose config dir is a profile dir keeps its transcripts there, not under the default dir.
+  const configDir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+  return path.join(configDir, 'projects', projectSlug(selfProjectRoot(opts)));
 }
 
 // --self default scan: this seat's project directory only. A session id is

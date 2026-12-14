@@ -1,0 +1,57 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-RBLIVE3.md@126dce5391c99f3b5b75cd228587129abe671886#conv-RBLIVE3",
+  "plan_base_sha": "126dce5391c99f3b5b75cd228587129abe671886",
+  "trio_artifact": "trio-conv-RBLIVE3.json",
+  "pm_ruling": "01M9QYW4XSG9YYVZ8RDM9Q79Y0",
+  "note": "PM ruling 01M9QYW4XSG9YYVZ8RDM9Q79Y0: one single-seat SHIP-AS-IS review (of b0f20ee389e26b62f1ff6567eb382123cdb31cad) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "conv-RBLIVE3",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "b0f20ee389e26b62f1ff6567eb382123cdb31cad",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/dispatch-readback.sh, scripts/lib/readback-gate.js, scripts/lib/readback-loop.js, their platforms/codex/plugin/scripts mirrors, and scripts/tests/{dispatch-readback,readback-gate}.test.js; evidence=git index blob hashes match identically across all three mirror pairs, liveFacts computes HEAD and merge-base --is-ancestor live from git via spawnSync without shell interpolation or hardcoded values, validateVerdict adds waits_on_live_release checks for both criteria.recommend.waiting_on and summary.named_waits without relaxing existing gates (defaulting facts={}), buildPrompt injects rail-computed LIVE FACTS and the live-release judging rule, and the added real-git unit tests and end-to-end rail test assert LIVE/UNKNOWN classification, first-prompt delivery, and waits_on_live_release rejection (while dispatch-readback.test.js accounts for the single extra rev-parse call from liveFacts); conclusion=all RBLIVE3 convergence requirements, mirror parity, negative-control coverage, and gate invariants are satisfied with no in-scope MUST-FIX defect remaining",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-opL2CA",
+      "error": null,
+      "usage": {
+        "total_tokens": 27059,
+        "input_tokens": 9358,
+        "output_tokens": 17701,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "97a5460c1d6577bb0af504616ad5ebf044185eb0ebaad8057b2847723147af97",
+      "head_sha": "b0f20ee389e26b62f1ff6567eb382123cdb31cad"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-readback.sh",
+      "mode": "100644",
+      "before": "a4d8a17bfe1e481bf69d89fd05814d675f6efe72",
+      "after": "26b9edc8b4fd51e8b4acfd73b8ec59cf89097f59"
+    },
+    {
+      "path": "scripts/lib/readback-gate.js",
+      "mode": "100644",
+      "before": "e5ce6760c89a25443d0a914a5dc07e5312007f73",
+      "after": "53026792574ab718046cb1224cb784684fed36fc"
+    },
+    {
+      "path": "scripts/lib/readback-loop.js",
+      "mode": "100644",
+      "before": "b9d49dc2acb0689d016e489f6b3f86aaaef7e085",
+      "after": "06e649efa819d90da208482f5ef66dd0315d6e8c"
+    }
+  ]
+}

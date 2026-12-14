@@ -66,6 +66,19 @@ evals/skill-onoff/results/qs*.cells/
 # A contributor-global ignore of *.jsonl (core.excludesFile) must not hide committed fixtures.
 # Repo .gitignore outranks core.excludesFile (gitignore(5), order of precedence).
 !hooks/tests/fixtures/**/*.jsonl
+!scripts/tests/fixtures/**/*.jsonl
 .hippo/.cache/
 # evidence/ left the public tree (leak forward-fix); a local copy stays untracked.
 /evidence/
+# affected-suites tests' worktree-internal scratch dirs (left behind when a read-only tmpdir
+# forces the fallback and the run dies mid-test on timeout).
+.affected-suites-scratch-*/
+.affected-fast-scratch-*/
+.release-handin-scratch-*/
+
+# Test/runtime sandbox residue: never commit (astra D0L2 [tracked-runtime-artifacts]).
+# .t/ is the suite's HOME/TMPDIR sandbox (dmg-* HOMEs, suite-oracle lock/owner, fleet
+# read caches); .tmp-guard-sandbox/ is the dispatch-model-guard sandbox HOME. A
+# read-only TMPDIR can force these into the worktree — they are runtime state, not code.
+/.t/
+/.tmp-guard-sandbox/

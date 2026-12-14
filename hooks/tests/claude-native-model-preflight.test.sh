@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# claude-native-model-preflight.test.sh — BL-0364 (round 2): every claude-native dispatch point refuses a
-# model the claude CLI would reject (bare `claude-opus` -> unrecognized_model) BEFORE claude is started.
+# claude-native-model-preflight.test.sh — BL-0364 names that the claude CLI rejects a bare family
+# (`claude-opus` -> unrecognized_model). The dispatch rails note that and continue.
 # Covers dispatch-review.sh, dispatch-author.sh (also the path of dispatch-consult / dispatch-plan-review),
 # dispatch-hetero.sh, and the resolver reviewer_engine path from a template copy.
-# Negative control: dispatch-review.sh with its check removed starts claude with `--model claude-opus`.
+# Negative control: dispatch-review.sh with its check forced to `opus` starts claude and prints no NOTE.
 . "$(dirname "$0")/lib.sh"
 
 export HOME="$TEST_TMP/home"; mkdir -p "$HOME/.claude"
@@ -26,20 +26,20 @@ printf 'Return a small JSON object.\n' > "$TEST_TMP/p.txt"
 
 review() { # <scripts-dir> <model>
   rm -f "$STUB_REC"
-  "$1/dispatch-review.sh" --runner claude-native --model "$2" --diff-file "$TEST_TMP/d.diff" --bin "$STUB" --timeout 20s 2>/dev/null < /dev/null
+  "$1/dispatch-review.sh" --runner claude-native --model "$2" --diff-file "$TEST_TMP/d.diff" --bin "$STUB" --timeout 20s 2>"$TEST_TMP/rail.err" < /dev/null
 }
 author() { # <model>
   rm -f "$STUB_REC"
-  "$REPO_ROOT/scripts/dispatch-author.sh" --runner claude-native --model "$1" --prompt-file "$TEST_TMP/p.txt" --bin "$STUB" --timeout 20s 2>/dev/null < /dev/null
+  "$REPO_ROOT/scripts/dispatch-author.sh" --runner claude-native --model "$1" --prompt-file "$TEST_TMP/p.txt" --bin "$STUB" --timeout 20s 2>"$TEST_TMP/rail.err" < /dev/null
 }
 called() { [ -f "$STUB_REC" ] && echo called || echo not-called; }
 
 # ─── dispatch-review.sh ───
 OUT=$(review "$REPO_ROOT/scripts" claude-opus); RC=$?
-assert_eq "$RC" "2" "review: bare claude-opus is a precondition failure (rc 2)"
-assert_contains "$OUT" '"status": "precondition_failed"' "review: result is precondition_failed, not a seat verdict"
-assert_contains "$OUT" "claude-opus-5-5" "review: error names a valid spelling"
-assert_eq "$(called)" "not-called" "review: claude was never started"
+assert_not_contains "$OUT" "precondition_failed" "review: bare claude-opus is not a precondition failure (rc $RC)"
+assert_contains "$(cat "$TEST_TMP/rail.err")" "NOTE — claude-native model check" "review: bare claude-opus prints a NOTE"
+assert_eq "$(called)" "called" "review: claude is still started"
+assert_contains "$(cat "$STUB_REC")" "--model claude-opus" "review: the bare name reaches the CLI"
 OUT=$(review "$REPO_ROOT/scripts" claude-opus-5-5); RC=$?
 assert_not_contains "$OUT" "precondition_failed" "review: full id is not refused"
 assert_contains "$(cat "$STUB_REC")" "--model claude-opus-5-5" "review: full id reaches the CLI"
@@ -49,8 +49,9 @@ assert_contains "$(cat "$STUB_REC")" "--model opus" "review: alias reaches the C
 
 # ─── dispatch-author.sh (consult and plan-review both go through it) ───
 OUT=$(author claude-opus); RC=$?
-assert_eq "$RC" "2" "author: bare claude-opus is a precondition failure (rc 2)"
-assert_eq "$(called)" "not-called" "author: claude was never started"
+assert_not_contains "$OUT" "precondition_failed" "author: bare claude-opus is not a precondition failure (rc $RC)"
+assert_contains "$(cat "$TEST_TMP/rail.err")" "NOTE — claude-native model check" "author: bare claude-opus prints a NOTE"
+assert_eq "$(called)" "called" "author: claude is still started"
 OUT=$(author claude-opus-5-5); RC=$?
 assert_not_contains "$OUT" "precondition_failed" "author: full id is not refused"
 assert_eq "$(called)" "called" "author: full id starts claude"
@@ -58,10 +59,11 @@ assert_eq "$(called)" "called" "author: full id starts claude"
 # ─── dispatch-hetero.sh ───
 SBX="$TEST_TMP/hsbx"; mkdir -p "$SBX"
 (cd "$SBX" && git init -q && git config user.email t@example.com && git config user.name T && git commit -q --allow-empty -m x)
-OUT=$(cd "$SBX" && "$REPO_ROOT/scripts/dispatch-hetero.sh" --runner claude-native --model claude-opus --branch b1 --prompt-file "$TEST_TMP/p.txt" 2>&1 < /dev/null); RC=$?
-assert_eq "$RC" "2" "hetero: bare claude-opus is a precondition failure (rc 2)"
-assert_contains "$OUT" '"status": "precondition_failed"' "hetero: result is precondition_failed"
-assert_contains "$OUT" '"dispatcher_called": false' "hetero: nothing was dispatched"
+mkdir -p "$TEST_TMP/bin"
+ln -sf "$STUB" "$TEST_TMP/bin/claude"
+OUT=$(cd "$SBX" && PATH="$TEST_TMP/bin:$PATH" "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --context-window off --runner claude-native --pin-reason "test fixture" --model claude-opus --branch b1 --prompt-file "$TEST_TMP/p.txt" 2>&1 < /dev/null); RC=$?
+assert_contains "$OUT" "NOTE — claude-native model check" "hetero: bare claude-opus prints a NOTE"
+assert_not_contains "$OUT" "claude-native refused: model" "hetero: bare claude-opus is not refused"
 
 # ─── resolver reviewer_engine path: template copy with reviewer_engine: claude-opus ───
 export AUTOPILOT_CONFIG_FILE="$TEST_TMP/no-config.json" AUTOPILOT_TOPOLOGY_FILE="$TEST_TMP/no-topology.json"
@@ -81,9 +83,11 @@ PIN
 R_ENGINE=$(cd "$TEST_TMP" && REVIEW_LOOP_CONFIG_OVERRIDE="$TEST_TMP/tpl.md" "$REPO_ROOT/scripts/resolve-review-loop.sh" --field reviewer_engine 2>/dev/null)
 R_RUNNER=$(cd "$TEST_TMP" && REVIEW_LOOP_CONFIG_OVERRIDE="$TEST_TMP/tpl.md" "$REPO_ROOT/scripts/resolve-review-loop.sh" --field reviewer_runner 2>/dev/null)
 assert_eq "$R_ENGINE/$R_RUNNER" "claude-opus/claude-native" "resolver passes the configured reviewer_engine through unchanged"
+# The missing config files are only for the resolver lookup. Left set, they fail supplier-preflight before the model check.
+unset AUTOPILOT_CONFIG_FILE AUTOPILOT_TOPOLOGY_FILE
 OUT=$(review "$REPO_ROOT/scripts" "$R_ENGINE"); RC=$?
-assert_eq "$RC" "2" "resolver -> dispatch-review: the resolved reviewer_engine is refused before dispatch"
-assert_eq "$(called)" "not-called" "resolver -> dispatch-review: claude was never started"
+assert_contains "$(cat "$TEST_TMP/rail.err")" "NOTE — claude-native model check" "resolver -> dispatch-review: the resolved bare name is noted"
+assert_eq "$(called)" "called" "resolver -> dispatch-review: claude is still started"
 
 # ─── negative control: dispatch-review.sh without its check starts claude with the bad model ───
 MUT="$TEST_TMP/mut"; mkdir -p "$MUT"; cp -r "$REPO_ROOT/scripts" "$MUT/scripts"; ln -s "$REPO_ROOT/src" "$MUT/src"
@@ -93,7 +97,8 @@ node -e '
   const s = fs.readFileSync(f, "utf8"); if (s.split(o).length !== 2) { console.error("MUTATION TARGET NOT UNIQUE"); process.exit(3); }
   fs.writeFileSync(f, s.replace(o, () => "seat-model-id.js\" check opus 2>&1)\""));' "$MUT/scripts/dispatch-review.sh" || fail "mutation setup failed"
 OUT=$(review "$MUT/scripts" claude-opus); RC=$?
-assert_eq "$(called)" "called" "negative control: without the check claude is started"
+assert_eq "$(called)" "called" "negative control: a forced-passing check still starts claude"
+assert_not_contains "$(cat "$TEST_TMP/rail.err")" "NOTE — claude-native model check" "negative control: a passing check prints no NOTE"
 assert_contains "$(cat "$STUB_REC" 2>/dev/null)" "--model claude-opus" "negative control: the bad model reaches the CLI argv"
 
 finalize_test

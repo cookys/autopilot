@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
+const { expectedGitdir } = require('./gitfile-intact');
 
 const script = path.join(__dirname, 'dispatch-residue.js');
 
@@ -39,12 +40,12 @@ function commitFile(wt, name) {
   return git(wt, ['rev-parse', 'HEAD']);
 }
 
-function closeout(repo, fields) {
+function closeout(repo, fields, env = process.env) {
   const args = ['closeout', '--repo', repo];
   for (const [key, value] of Object.entries(fields)) {
     args.push(`--${key}`, String(value));
   }
-  const result = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+  const result = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env });
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout);
 }
@@ -206,6 +207,46 @@ test('a reused worktree path is not removed', () => {
   assert.equal(fs.existsSync(path.join(wt, 'a.txt')) || fs.existsSync(wt), true);
 });
 
+test('an unregistered directory is kept without running git inside it', () => {
+  const repo = initRepo();
+  const tip = git(repo, ['rev-parse', 'HEAD']);
+  const wt = fs.mkdtempSync(path.join(os.tmpdir(), 'residue-unregistered-'));
+  const marker = path.join(wt, 'keep.txt');
+  fs.writeFileSync(marker, 'keep\n');
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'residue-bin-'));
+  const log = path.join(bin, 'git-args');
+  const realGit = spawnSync('which', ['git'], { encoding: 'utf8' }).stdout.trim();
+  fs.writeFileSync(path.join(bin, 'git'), '#!/bin/sh\nprintf "%s\\n" "$@" >> "$RESIDUE_GIT_LOG"\nexec "$RESIDUE_REAL_GIT" "$@"\n', { mode: 0o755 });
+  const summary = closeout(repo, {
+    run: 'run-unregistered', branch: 'fix/unregistered', tip, worktree: wt,
+    outcome: 'committed', 'integration-ref': 'develop',
+  }, { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, RESIDUE_GIT_LOG: log, RESIDUE_REAL_GIT: realGit });
+  assert.equal(summary.worktree.kept, true);
+  assert.ok(summary.reasons.includes('unregistered_worktree'));
+  assert.equal(fs.readFileSync(marker, 'utf8'), 'keep\n');
+  assert.ok(!fs.readFileSync(log, 'utf8').split('\n').includes(wt));
+});
+
+for (const damage of ['missing', 'dangling symlink']) {
+  test(`registered worktree with ${damage} .git remains identifiable and is removed as tampered`, () => {
+    const repo = initRepo();
+    const wt = addWorktree(repo, `fix/${damage.replace(' ', '-')}`);
+    const tip = git(wt, ['rev-parse', 'HEAD']);
+    const gitfile = path.join(wt, '.git');
+    const gitdir = path.resolve(wt, fs.readFileSync(gitfile, 'utf8').trim().slice('gitdir: '.length));
+    fs.unlinkSync(gitfile);
+    if (damage === 'dangling symlink') fs.symlinkSync('missing-target', gitfile);
+    assert.equal(expectedGitdir(path.join(repo, '.git'), wt), gitdir);
+    const summary = closeout(repo, {
+      run: `run-${damage.replace(' ', '-')}`, branch: `fix/${damage.replace(' ', '-')}`, tip, worktree: wt,
+      outcome: 'committed', 'integration-ref': 'develop',
+    });
+    assert.ok(summary.reasons.includes('tampered'));
+    assert.equal(summary.worktree.kept, false);
+    assert.equal(fs.existsSync(wt), false);
+  });
+}
+
 test('protected branch names are not deleted', () => {
   const repo = initRepo();
   const tip = git(repo, ['rev-parse', 'HEAD']);
@@ -336,6 +377,103 @@ test('invalid run id fail-opens and stays inside the residue directory', () => {
     const leaked = fs.readdirSync(residue).filter((name) => name !== '.lock');
     assert.deepEqual(leaked, []);
   }
+});
+
+test('verify_failed with no new commits and a clean tree is removed as no_commits', () => {
+  const repo = initRepo();
+  const base = git(repo, ['rev-parse', 'HEAD']);
+  const wt = addWorktree(repo, 'fix/vf-clean');
+  const summary = closeout(repo, {
+    run: 'run-vf-clean', branch: 'fix/vf-clean', tip: base, worktree: wt,
+    outcome: 'verify_failed', 'integration-ref': 'develop', 'base-sha': base,
+  });
+  assert.equal(summary.worktree.kept, false);
+  assert.equal(fs.existsSync(wt), false);
+  assert.ok(summary.reasons.includes('no_commits'));
+});
+
+test('verify_failed with new commits keeps the worktree', () => {
+  const repo = initRepo();
+  const base = git(repo, ['rev-parse', 'HEAD']);
+  const wt = addWorktree(repo, 'fix/vf-commit');
+  const tip = commitFile(wt, 'keep.txt');
+  const summary = closeout(repo, {
+    run: 'run-vf-commit', branch: 'fix/vf-commit', tip, worktree: wt,
+    outcome: 'verify_failed', 'integration-ref': 'develop', 'base-sha': base,
+  });
+  assert.equal(summary.worktree.kept, true);
+  assert.equal(fs.existsSync(path.join(wt, 'keep.txt')), true);
+  assert.ok(summary.reasons.includes('verify_failed'));
+});
+
+test('verify_failed with no new commits but a dirty tree keeps the worktree', () => {
+  const repo = initRepo();
+  const base = git(repo, ['rev-parse', 'HEAD']);
+  const wt = addWorktree(repo, 'fix/vf-dirty');
+  const summary = closeout(repo, {
+    run: 'run-vf-dirty', branch: 'fix/vf-dirty', tip: base, worktree: wt,
+    outcome: 'verify_failed', 'integration-ref': 'develop', 'base-sha': base, dirty: 1,
+  });
+  assert.equal(summary.worktree.kept, true);
+  assert.equal(fs.existsSync(wt), true);
+  assert.ok(summary.reasons.includes('verify_failed'));
+});
+
+test('verify_failed with no new commits and no --base-sha keeps the worktree', () => {
+  const repo = initRepo();
+  const base = git(repo, ['rev-parse', 'HEAD']);
+  const wt = addWorktree(repo, 'fix/vf-nobase');
+  const summary = closeout(repo, {
+    run: 'run-vf-nobase', branch: 'fix/vf-nobase', tip: base, worktree: wt,
+    outcome: 'verify_failed', 'integration-ref': 'develop',
+  });
+  assert.equal(summary.worktree.kept, true);
+  assert.equal(fs.existsSync(wt), true);
+  assert.ok(summary.reasons.includes('verify_failed'));
+});
+
+test('verify_failed with an empty tip keeps a worktree whose HEAD has new commits', () => {
+  const repo = initRepo();
+  const base = git(repo, ['rev-parse', 'HEAD']);
+  const wt = addWorktree(repo, 'fix/vf-empty-tip');
+  commitFile(wt, 'keep.txt');
+  const summary = closeout(repo, {
+    run: 'run-vf-empty-tip', branch: 'fix/vf-empty-tip', tip: '', worktree: wt,
+    outcome: 'verify_failed', 'integration-ref': 'develop', 'base-sha': base,
+  });
+  assert.equal(summary.worktree.kept, true);
+  assert.equal(fs.existsSync(path.join(wt, 'keep.txt')), true);
+  assert.ok(summary.reasons.includes('verify_failed'));
+});
+
+test('verify_failed with a stale recorded_tip equal to base keeps a worktree whose HEAD has new commits', () => {
+  const repo = initRepo();
+  const base = git(repo, ['rev-parse', 'HEAD']);
+  const wt = addWorktree(repo, 'fix/vf-stale-tip');
+  closeout(repo, {
+    run: 'run-vf-stale-tip', branch: 'fix/vf-stale-tip', tip: base, worktree: wt,
+    outcome: 'verify_failed', 'integration-ref': 'develop',
+  });
+  commitFile(wt, 'keep.txt');
+  const summary = closeout(repo, {
+    run: 'run-vf-stale-tip', branch: 'fix/vf-stale-tip', tip: '', worktree: wt,
+    outcome: 'verify_failed', 'integration-ref': 'develop', 'base-sha': base,
+  });
+  assert.equal(summary.worktree.kept, true);
+  assert.equal(fs.existsSync(path.join(wt, 'keep.txt')), true);
+  assert.ok(summary.reasons.includes('verify_failed'));
+});
+
+test('verify_failed with an invalid base-sha does not remove the worktree', () => {
+  const repo = initRepo();
+  const wt = addWorktree(repo, 'fix/vf-badbase');
+  const summary = closeout(repo, {
+    run: 'run-vf-badbase', branch: 'fix/vf-badbase', tip: '', worktree: wt,
+    outcome: 'verify_failed', 'integration-ref': 'develop', 'base-sha': 'not-a-sha',
+  });
+  assert.equal(summary.worktree.kept, true);
+  assert.equal(fs.existsSync(wt), true);
+  assert.ok(summary.reasons.includes('verify_failed'));
 });
 
 test('dirty tree is kept', () => {

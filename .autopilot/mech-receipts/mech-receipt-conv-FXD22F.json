@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-FXD22F.md@ec95e827dd9c6800003339dd5416b937606a4011#conv-FXD22F",
+  "plan_base_sha": "ec95e827dd9c6800003339dd5416b937606a4011",
+  "trio_artifact": "trio-conv-FXD22F.json",
+  "pm_ruling": "01M9SX2R5YMT7FYCQQ1T9T03NR",
+  "note": "PM ruling 01M9SX2R5YMT7FYCQQ1T9T03NR: one single-seat SHIP-AS-IS review (of 65169e8e310b39cadb5c3d69f773f7ceba29f654) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-FXD22F",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "65169e8e310b39cadb5c3d69f773f7ceba29f654",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=both documentation indexes and conflict resolution; evidence=both files remove merge markers and retain all four D15 and D22 reader and test entries with consistent paths, while preserving the inventory descriptions and existing gates; conclusion=the documentation is reconciled without introducing a reachable product failure or weakening acceptance criteria",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-8wAOYQ",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "db5ae4f98493b89a79c26f84379e8e720d924be2da9f4f75954bb8408c66aaf4",
+      "head_sha": "65169e8e310b39cadb5c3d69f773f7ceba29f654"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/fixinv/D22.py",
+      "mode": "100644",
+      "before": null,
+      "after": "9b0c247a58ec3ed704cadac9157fa406b4a78835"
+    },
+    {
+      "path": "scripts/fixinv/test_D22.py",
+      "mode": "100644",
+      "before": null,
+      "after": "1460a1d5249f1d06a6945c74f03175a7a68a3803"
+    }
+  ]
+}

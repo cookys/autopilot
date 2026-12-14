@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-S8L4.md@9d1d8673131c776e7fc1563a49807ac21b526c5f#conv-S8L4",
+  "plan_base_sha": "9d1d8673131c776e7fc1563a49807ac21b526c5f",
+  "trio_artifact": "trio-conv-S8L4.json",
+  "pm_ruling": "01M9NKF97PKXM02FDZVM0NMD4V",
+  "note": "PM ruling 01M9NKF97PKXM02FDZVM0NMD4V: one single-seat SHIP-AS-IS review (of 16a39dfec0c4e0d35a6ce195f9c3fc8ea8f1853e) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "conv-S8L4",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "16a39dfec0c4e0d35a6ce195f9c3fc8ea8f1853e",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/release-handin.js, scripts/lib/fleet-read.js, platforms/codex/plugin/scripts/{release-handin.js,lib/fleet-read.js}, scripts/tests/release-handin.test.js, docs/scripts-inventory.md, docs/dev/scripts-index.md, and .gitignore; evidence=mirror blob hashes match identically (229bcbf68e for fleet-read.js and f0dcea6a87 for release-handin.js), classify() resolves live merges per-repo via liveMerge and aligns non-live skip reasons with matching merge evidence, pinnedLineFor() enforces single-line host+16-hex+EOL matching, applyRow() handles all_met/not-met/--no-readback/readback-failure with single-write idempotency and no shell interpolation of ticket text, and test (5) runs a non-vacuous negative control proving ancestry removal causes not_live writes; conclusion=all in-scope correctness, security, mirror-parity, and negative-control requirements are satisfied with no MUST-FIX remaining",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-1IVgrB",
+      "error": null,
+      "usage": {
+        "total_tokens": 46793,
+        "input_tokens": 35085,
+        "output_tokens": 11708,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "3384fa0090ab8667378bcaf71f79782c184f4750876037e82d3cde07f6a7b3df",
+      "head_sha": "16a39dfec0c4e0d35a6ce195f9c3fc8ea8f1853e"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/fleet-read.js",
+      "mode": "100644",
+      "before": "0934bbb6f41f7c3f369b885f06dbb8890bf16d6e",
+      "after": "229bcbf68e43764e6d1dc929ce7df3654ce5cbfd"
+    },
+    {
+      "path": "scripts/release-handin.js",
+      "mode": "100644",
+      "before": null,
+      "after": "f0dcea6a87096fb3ac576f4adbde5fb1c7392ef6"
+    }
+  ]
+}

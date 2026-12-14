@@ -35,6 +35,86 @@ function hangarBinSeatTool(resolved) {
   const binDir = path.dirname(resolved);
   return path.basename(binDir) === 'bin' && path.basename(path.dirname(binDir)) === 'hangar';
 }
+// One-shot repair tools with a time-limited, single-tool exemption (PM 01M9S1XFE1; go 01M9S1SSDD).
+// A tool whose body names the protected config dir is denied by the script-body scan above even when the
+// repair it performs is the intended one. This exempts exactly one program, one argument, until one date.
+// It never widens the protection of the config dir: a read/write naming that dir on this command line is
+// still judged by targetDecision, and any other segment of the same line is judged as usual.
+// Unreadable or malformed list: no exemption, so the scan still denies (fail closed).
+function oneshotExemptionsFile() {
+  return process.env.AUTOPILOT_ONESHOT_EXEMPTIONS_FILE
+    || path.join(__dirname, 'lib', 'oneshot-tool-exemptions.json');
+}
+function oneshotExemptionList() {
+  let rows;
+  try {
+    const json = JSON.parse(fs.readFileSync(oneshotExemptionsFile(), 'utf8'));
+    if (!Array.isArray(json.exemptions)) return null;
+    rows = json.exemptions;
+  } catch { return null; }
+  const out = [];
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    // A path with `..` segments still resolves through realOrLexical, so it is judged where it really points.
+    if (typeof row.path !== 'string' || !path.isAbsolute(row.path)) continue;
+    if (typeof row.sha16 !== 'string' || !/^[0-9a-f]{16}$/.test(row.sha16)) continue;
+    if (typeof row.arg !== 'string' || !row.arg || /[\s'"`$\\;&|<>()]/.test(row.arg)) continue;
+    if (typeof row.expires !== 'string' || !Number.isFinite(Date.parse(row.expires))) continue;
+    out.push(row);
+  }
+  return out;
+}
+// The audit trail of every exemption decision. A failure here never changes the verdict.
+function logOneshotExemption(entry) {
+  let dir;
+  try {
+    dir = process.env.AUTOPILOT_STATE_DIR
+      || path.join(process.env.HOME || require('node:os').homedir(), '.autopilot', 'state');
+  } catch { return; }
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.appendFileSync(path.join(dir, 'claude-home-oneshot-exemption.jsonl'),
+      `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`, { mode: 0o600 });
+  } catch { /* the audit row is not part of the verdict */ }
+}
+// The sha256 prefix a row pins, computed from the file on disk right now. Unreadable: no digest, so no exemption.
+function oneshotFileSha16(file) {
+  try { return require('node:crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex').slice(0, 16); }
+  catch { return null; }
+}
+// Decide one command segment against the list. Accept only the exact sudo -n wrapper; after stripping it,
+// `ws[0]` is the program and `ws[1..]` its arguments. `scriptPath` is the file bash actually executes for this segment
+// (the operand expanded against the command's own cwd). Returns 'skip' only when every condition holds;
+// 'none' when the invocation does not name a registered tool (nothing to judge, nothing to audit);
+// 'deny' when a registered tool fails a condition — the caller then falls back to the normal scan,
+// which usually denies.
+// cwd-path-confusion guard (01M9S1XFE1 g1): a RELATIVE ws[0] is never compared — bash resolves it
+// against the command's cwd, which the raw text does not carry, so resolving it here (against
+// process.cwd()) could match a registered row while bash executes a different file. An absolute
+// ws[0] additionally must be the very file scriptPath names: the exemption exempts the registered
+// program, not whatever a path that merely resolves like it turns out to run.
+function oneshotExemptionDecision(ws, scriptPath) {
+  const rows = oneshotExemptionList();
+  if (!rows || !ws.length) return 'none';
+  if (ws[0] === 'sudo' && ws[1] === '-n') ws = ws.slice(2);
+  if (!ws.length || !path.isAbsolute(ws[0])) return 'none';
+  if (isUnresolvedPath(ws[0])) return 'none';
+  const resolved = realOrLexical(ws[0]);
+  if (isUnresolvedPath(resolved)) return 'none';
+  const executed = scriptPath ? realOrLexical(scriptPath) : null;
+  if (isUnresolvedPath(executed)) return 'none';
+  if (executed !== resolved) return 'none';
+  const row = rows.find((r) => realOrLexical(r.path) === resolved);
+  if (!row) return 'none';
+  // Audit every comparison against a registered path, allow or deny: an expired or swapped row stays visible.
+  const record = (decision, reason) => logOneshotExemption({ path: row.path, arg: ws[1] ?? null, decision, reason });
+  const args = ws.slice(1);
+  if (args.length !== 1 || args[0] !== row.arg) { record('deny', 'arg_mismatch'); return 'deny'; }
+  if (oneshotFileSha16(resolved) !== row.sha16) { record('deny', 'sha_mismatch'); return 'deny'; }
+  if (!(Date.now() < Date.parse(row.expires))) { record('deny', 'expired'); return 'deny'; }
+  record('allow', 'ok');
+  return 'skip';
+}
 // Words in an interpreter body / stdin script that mean the named path is being written, not just read.
 const WRITE_HINT = /(?:\bopen\s*\([^)]*,\s*['"][^'"]*[wax+]|\bwrite|appendFile|createWriteStream|\bunlink|\brename|\bcopyFile|\bshutil\.|\bos\.(?:remove|replace)|\bsed\s+(?:-\w*i|--in-place)|\btee\b|\bcp\b|\bmv\b|>|\binstall\b|\bln\b|\btruncate\b|\bdd\b|\brsync\b|\bperl\s+-\w*i|\.dump\b|\bsave\b)/;
 // hooks-read grants (d-194fa034) cover only commands that cannot write: no sed/awk/perl/python/node -i, no find -delete/-exec, no fd -x, no xxd -r, no tree -o, rg/ugrep/ag --pre, file -C.
@@ -187,10 +267,9 @@ function peelShellParams(s) {
 // expansion (no whitespace between) names $HOME, ~, or a prefix/suffix of a protected
 // directory name (leading dots stripped, length at least 2).
 const OPAQUE_PARAM_RE = /\$\{(?:![A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*(?::\d+(?::\d+)?|,,?[^}]*|\^\^?[^}]*|##?[^}]*|%%?[^}]*|\/{1,2}[^}]*|@[A-Za-z]+))\}/g;
-// Known limitation (PM 01M9DC1FG6, ruling A): an opaque expansion is judged by fragment containment in the
-// adjacent text, so it can over-block an unrelated path whose neighbour contains a short protected-name fragment
-// (e.g. `code/${X:2}`). Kept on purpose: this guard protects credentials and must fail closed. Revisit only when
-// a real ops or implementer command is hit, with that command attached.
+// An opaque expansion is judged by the path component it touches (pieceMayFormProtected). The earlier rule
+// (PM 01M9DC1FG6, ruling A) tested fragment containment in the whole adjacent text and over-blocked
+// resolve-dispatch.sh; containment is still used when that component holds another expansion.
 function protectedDirFragments() {
   // The protected directory name without its leading dot. Derived from '.claude' so the spawn-site lint
   // (check-claude-spawn-sites S3/S9) does not read a bare program name; this guard never starts a process.
@@ -202,6 +281,26 @@ function protectedDirFragments() {
   }
   return [...frags];
 }
+// A real ops command (hangar ap-pin-safe-ask.sh, 01M9GTNZGT) writes `$HOME/.local/state/hangar/ap-pin-safe-ask/${SHA:0:12}.tsv`.
+// The expansion is a bounded substring `${NAME:off:len}` sitting d literal directories deep under a first directory
+// that is not the protected one. Its value may hold `../`, so it is allowed only when len < 3*d + 7: too short to
+// climb back to the home anchor and also spell the protected name. Every directory before it must be a plain
+// literal (not `.` or `..`, no quotes hiding dots, no glob or expansion), and neither side may hold another
+// expansion or home anchor. The protected-name checks on the touched pieces still run after this.
+function underFixedNonProtectedDir(left, right, expr) {
+  const sub = expr.match(/^\$\{[A-Za-z_][A-Za-z0-9_]*:\d+:(\d+)\}$/);
+  if (!sub) return false;
+  const len = Number(sub[1]);
+  if (/[$`~]/.test(right)) return false;
+  const m = left.replace(/["'\\]/g, '').match(/^(?:[A-Za-z_][A-Za-z0-9_]*=)?(?:\$HOME|\$\{HOME\}|~)\/(.*)$/s);
+  if (!m || /[$`~]/.test(left.replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=)?["']?(?:\$HOME|\$\{HOME\}|~)/, ''))) return false;
+  const parts = m[1].split('/');
+  const dirs = parts.slice(0, -1);
+  if (dirs.length === 0 || dirs[0] === '.' + 'claude') return false;
+  if (dirs.some((d) => d === '' || d === '.' || d === '..' || /[*?[\]{}]/.test(d))) return false;
+  if (/[*?[\]{}]/.test(parts[parts.length - 1])) return false;
+  return len < 3 * dirs.length + 7;
+}
 function opaqueAdjacentProtected(s) {
   const text = String(s || '');
   if (!text.includes('${')) return false;
@@ -212,10 +311,34 @@ function opaqueAdjacentProtected(s) {
     const left = (text.slice(0, m.index).match(/[^\s]*$/) || [''])[0];
     const right = (text.slice(m.index + m[0].length).match(/^[^\s]*/) || [''])[0];
     const adj = left + '\n' + right;
-    if (adj.includes('$HOME') || adj.includes('${HOME}') || adj.includes('~')) return true;
-    if (frags.some((f) => left.includes(f) || right.includes(f))) return true;
+    if ((adj.includes('$HOME') || adj.includes('${HOME}') || adj.includes('~')) && !underFixedNonProtectedDir(left, right, m[0])) return true;
+    // The whole protected name on either side (e.g. `${HOME/x/y}/.claude/...`): the expansion may be a home path.
+    if (cleanPiece(adj).includes('.' + 'claude')) return true;
+    if (pieceMayFormProtected(lastPiece(left), frags, 'left') || pieceMayFormProtected(firstPiece(right), frags, 'right')) return true;
   }
   return false;
+}
+// The expansion can only complete the protected name inside the path component it touches. Pieces are cut at
+// path and word punctuation after quotes and backslashes are dropped (01M9KJ3W86: `"${result%\}},\"source\":\"default\"}"`
+// in resolve-dispatch.sh was denied because "default" contains "de").
+const PIECE_SPLIT_RE = /[/=:,{}()<>|;&]/;
+function cleanPiece(s) {
+  // Collapse other expansions to a bare `$` first so brace splitting does not cut them apart.
+  return String(s).replace(/["'\\]/g, '').replace(/\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*/g, '$');
+}
+function lastPiece(left) {
+  const parts = cleanPiece(left).split(PIECE_SPLIT_RE);
+  return parts[parts.length - 1];
+}
+function firstPiece(right) {
+  return cleanPiece(right).split(PIECE_SPLIT_RE)[0];
+}
+function pieceMayFormProtected(piece, frags, side) {
+  if (piece.length < 1) return false;
+  // Another expansion in the same piece hides what precedes or follows it: keep the old containment test there.
+  if (/[$`]/.test(piece)) return frags.some((f) => piece.includes(f));
+  const full = '.' + 'claude';
+  return side === 'left' ? full.startsWith(piece) : full.endsWith(piece);
 }
 function expandArgVariants(raw, homeOverride = null) {
   let p = String(raw || '');
@@ -663,6 +786,29 @@ function targetDecision(raw, payload, { write = false, hooksRead = true, homes =
   return p;
 }
 const HAS_GLOB = /[*?[\]{}]|[!+@]\(/;
+// Bash brace-expands `{...}` only when it holds a top-level `,` or `..`; `try{a()}catch{}` or a `${V:+x` fragment is a literal word.
+// Such a word is judged as the exact path it names, never walked as a glob (a walk past its deadline fails closed).
+const deadlineLogged = new Set();
+function logDeadlineLiteral(payload, deadline) {
+  const key = `${payload.scriptPath || '?'}\0${deadline}`;
+  if (deadlineLogged.has(key)) return;
+  deadlineLogged.add(key);
+  const ms = Date.now() - (deadline - GLOB_EXPAND_TIMEOUT_MS);
+  try { require('./lib/gate-mode.js').recordGate('claude-home-read-guard', `deadline_literal script=${payload.scriptPath || '?'} lines=${payload.scriptLines ?? '?'} ms=${ms}`); } catch { /* logging never changes the verdict */ }
+}
+function literalBracesOnly(s) {
+  if (/[*?[\]]|[!+@]\(/.test(s)) return false;
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] !== '{') continue;
+    let d = 0;
+    for (let j = i; j < s.length; j++) {
+      if (s[j] === '{') d++;
+      else if (s[j] === '}') { if (--d === 0) break; }
+      else if (d === 1 && (s[j] === ',' || (s[j] === '.' && s[j + 1] === '.'))) return false;
+    }
+  }
+  return true;
+}
 function expandGlobBraces(pat) {
   const m = /\{([^{}]+)\}/.exec(pat);
   if (!m) return [pat];
@@ -756,6 +902,12 @@ const OPERAND_OPTIONS = {
   ugrep: { value: { e: 'pattern', regexp: 'pattern', f: 'pattern-path', file: 'pattern-path', g: 'glob', glob: 'glob', include: 'glob', exclude: 'glob', 'exclude-dir': 'glob', m: 'value', A: 'value', B: 'value', C: 'value', 'max-count': 'value', 'after-context': 'value', 'before-context': 'value', context: 'value' } },
   ag: { value: { e: 'pattern', regexp: 'pattern', f: 'pattern-path', file: 'pattern-path', g: 'glob', glob: 'glob', include: 'glob', exclude: 'glob', 'max-count': 'value', after: 'value', before: 'value', context: 'value', depth: 'value' } },
   sed: { value: { e: 'script', f: 'pattern-path', expression: 'script', file: 'pattern-path' } },
+  // Interpreter -e/-c bodies are code, judged by textWriteDecision; never path operands (01M9KT26PG). Later argv stays a path.
+  node: { value: { e: 'script', eval: 'script', p: 'script', print: 'script', r: 'path', require: 'path', import: 'path' } },
+  python: { value: { c: 'script' } },
+  python3: { value: { c: 'script' } },
+  perl: { value: { e: 'script', E: 'script' } },
+  ruby: { value: { e: 'script' } },
   awk: { value: { e: 'script', f: 'pattern-path', F: 'value', v: 'value', 'field-separator': 'value', assign: 'value' } },
   jq: { value: { f: 'pattern-path', 'from-file': 'pattern-path', arg: 'two-values', argjson: 'two-values', rawfile: 'name-path', slurpfile: 'name-path', argfile: 'path', 'run-tests': 'path' } },
 };
@@ -945,6 +1097,9 @@ function globReachesConfig(pattern, root, homes, payload = null, targetOpts = un
       maxVisited: bounded ? GLOB_EXPAND_MAX_ENTRIES * 2 : GLOB_DISJOINT_MAX_VISITED,
       deadline: targetOpts?.deadline ?? (Date.now() + GLOB_EXPAND_TIMEOUT_MS),
       seen: new Set(),
+      // depth0-D (01M9SR0FB3BSVNRP8ZT2NPXARR): an unreadable dir the walk cannot prove misses a
+      // config dir still fails closed; a dir provably unrelated may be treated as empty.
+      unrelatedDir: makeUnrelatedDir(cfgDirs),
     };
     if (globWildReaches(cur, rest, 0, budget, inProtected, matchLeaf)) return true;
   }
@@ -961,12 +1116,50 @@ const GLOB_DISJOINT_MAX_DIRS = 256;
 const GLOB_DISJOINT_MAX_VISITED = 8192;
 const GLOB_DISJOINT_MAX_SCANNED = 65536;
 const GLOB_EXPAND_TIMEOUT_MS = 1500;
+// depth0-D (01M9SR0FB3BSVNRP8ZT2NPXARR): a readdir that fails with EACCES/EPERM used to fail the whole
+// glob walk closed, so `cat /tmp/autopilot-dispatch-runs/*.manifest.json` (or a sibling run's private dir)
+// was denied as "真正的 Claude 預設設定目錄" even though the path never touches a config dir. The hook and
+// the judged bash command run as the same uid: a dir the hook cannot readdir also yields no expandable glob
+// and no reachable symlink for the command, so an empty listing is protection-preserving — but only for a
+// dir provably unrelated to every protected config dir. Ancestors of a config dir (/, /home, /root, any
+// <cfg> prefix), config dirs themselves, and unresolved paths keep the fail-closed `null`.
+function makeUnrelatedDir(cfgDirs) {
+  return (dir) => {
+    if (typeof dir !== 'string' || !dir || isUnresolvedPath(dir)) return false;
+    if (dir === '/' || dir === '/home' || dir === '/root') return false;
+    const prefix = dir.endsWith('/') ? dir : `${dir}/`;
+    // astra g1 (01M9SR0FB3BSVNRP8ZT2NPXARR): dir === cfg with no trailing slash is missed by both
+    // prefix comparisons (cfg.startsWith(prefix) needs cfg strictly under dir; dir.startsWith(cfg + '/')
+    // needs dir strictly under cfg), so an unreadable config dir itself looked "unrelated" and its
+    // EACCES became an empty listing instead of the fail-closed null. Compare equality explicitly.
+    for (const cfg of cfgDirs) if (dir === cfg || cfg.startsWith(prefix) || dir.startsWith(cfg.endsWith('/') ? cfg : `${cfg}/`)) return false;
+    return true;
+  };
+}
+// astra g2 (01M9SR0FB3BSVNRP8ZT2NPXARR): readdirSync with withFileTypes can throw EACCES/EPERM from
+// an entry's fallback lstat after enumeration succeeds. Such an entry failure must NOT become an
+// empty listing (that discards the whole listing); only a scandir failure on the requested dir
+// itself may. Node reports the failing path on the error: scandir failure carries e.path === dir,
+// an entry failure carries a child path (or none at all, which stays fail closed).
+function scandirFailureOn(dir, e) {
+  return Boolean(e) && e.path === dir;
+}
 function readGlobEntries(dir, budget, matchSeg) {
   if (Date.now() >= budget.deadline) return null;
   if (budget.dirs >= budget.maxDirs) return null;
   let ents;
   try { ents = fs.readdirSync(dir, { withFileTypes: true }); }
-  catch (e) { return e && (e.code === 'ENOENT' || e.code === 'ENOTDIR') ? [] : null; }
+  catch (e) {
+    if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) return [];
+    // EACCES/EPERM below: empty only when the failure is a scandir failure on the requested dir
+    // itself (e.path === dir) AND the dir provably cannot reach a config dir. An entry-level
+    // metadata failure keeps the fail-closed null: the listing exists, only one entry is unreadable.
+    // The empty listing still owes the post-read deadline check and the directory counter below
+    // (astra g3): repeated unreadable dirs must not escape maxDirs, and a permission failure
+    // completing after the deadline must not be accepted as empty.
+    if (e && (e.code === 'EACCES' || e.code === 'EPERM') && scandirFailureOn(dir, e) && budget.unrelatedDir && budget.unrelatedDir(dir)) ents = [];
+    else return null;
+  }
   if (Date.now() >= budget.deadline) return null;
   if (ents.length > GLOB_READDIR_HARD_CAP) return null;
   budget.dirs += 1;
@@ -1557,6 +1750,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     // A compound-command keyword (`then asg`, `do asg`, `else asg`) leads the first command of its block: judge that command, not the keyword.
     let kw = 0; while (kw < ws.length - 1 && (ws[kw] === 'then' || ws[kw] === 'do' || ws[kw] === 'else')) kw++;
     if (kw) ws = ws.slice(kw);
+    const segWords = ws; // before unwrapping: the one-shot exemption accepts only a bare path or the exact sudo -n prefix
     const parsed = unwrapCommand(ws, depth); let cmd = parsed.cmd;
     if (!cmd) {
       // Fail closed on bare assignments naming a protected config path when a subsequent
@@ -1623,6 +1817,10 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       const scriptPath = script ? expand(script, cwd) : null;
       // Registered hangar bin tool: do not scan the script body. A direct read on this command line is judged above and in other segments.
       if (scriptPath && hangarBinSeatTool(scriptPath)) continue;
+      // One-shot tool with a live, fully matching exemption (path, single arg, sha16, expiry): skip THIS
+      // segment's body scan. Everything else on the line — the operands judged above and below, the other
+      // segments — is still judged as usual. A registered tool that fails a condition falls through to the scan.
+      if (depth === 0 && scriptPath && oneshotExemptionDecision(segWords, scriptPath) === 'skip') continue;
       const content = script ? readBounded(scriptPath) : null;
       // Shell scripts are judged by the commands they run (bashDecision) and only that: a shell script may merely name the config dir
       // (read-only mask, comment) next to unrelated redirections. An interpreter script (python, node, ...) is NOT shell source: its
@@ -1634,7 +1832,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
           ? resolveHomeOverride(parsed.homeOverride, cwd)
           : null;
         const hit = isShellScript
-          ? bashDecision(content, here, depth + 1, deadline)
+          ? bashDecision(content, { ...here, scriptPath, scriptLines: content.split('\n').length }, depth + 1, deadline)
           : textWriteDecision(content, here, { home: childHome, jsComments: isJsScript });
         if (hit) return hit;
       }
@@ -1694,7 +1892,15 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         if (opaqueAdjacentProtected(arg)) return arg;
         const opts = { write, hooksRead: HOOKS_READ_SAFE.has(cmd), descend, deadline, variant: true, namesOnly: cmd === 'ls' && !descend && !composed };
         for (const variant of expandArgVariants(arg)) {
-          const target = HAS_GLOB.test(variant)
+          // Inside an executed script body (depth > 0) a spent deadline stops glob walks: the word is judged as the literal
+          // path it names. Otherwise a long script on a loaded host fails closed on any word with `[`/`{` (01M9KT26PG).
+          const globWord = HAS_GLOB.test(variant) && !literalBracesOnly(variant);
+          const spent = globWord && depth > 0 && Date.now() >= deadline;
+          // Known trade-off (PM ruling on 01M9KT26PG): a glob that spells a config path inside a script body is let through
+          // once the deadline is spent, never silently: one gate-mode row per script per call (path, lines, ms used).
+          if (spent) logDeadlineLiteral(payload, deadline);
+          const walk = globWord && !spent;
+          const target = walk
             ? (globReachesConfig(variant, cwd, homes, { ...payload, cwd }, opts) ? expand(variant, cwd) : null)
             : targetDecision(variant, { ...payload, cwd }, opts);
           if (target) return target;

@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-12-exam-pipeline-blocked.md@9d1d276edc4ec89a3b49720f7ce2a56533e2b131#exam-pipeline-blocked",
+  "plan_base_sha": "9d1d276edc4ec89a3b49720f7ce2a56533e2b131",
+  "trio_artifact": "trio-exam-pipeline-blocked.json",
+  "pm_ruling": "01M9N0F1T606Q3RFB841R5SXMM",
+  "note": "PM ruling 01M9N0F1T606Q3RFB841R5SXMM: one single-seat SHIP-AS-IS review (of 876244b48fe6b83150256ebe9c7ffde96dc36a0d) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "exam-pipeline-blocked",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "876244b48fe6b83150256ebe9c7ffde96dc36a0d",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=implPipelineOutcome; pipeline_outcome writes in finalizeImplCase, the runImplPoolWorker infra_fail catch, and the runImplCase infra_fail catch; verdict.summary in runImplQualificationCore; the HELP ledger-row contract; the secret-blocked, committed-integrity-violation, and honest cases in scripts/engine-qualify.test.js; both engine-qualify.js copies evidence=the predicate returns blocked only when dispatch_status is secret_in_diff and outcome is integrity_violation, and otherwise returns outcome unchanged; each of those three writes assigns pipeline_outcome from that function after outcome is stored; summary.model.passed counts outcome pass and summary.pipeline.passed counts pipeline_outcome pass or blocked, while corpus_pass and qualified stay on the existing model path; the new tests require blocked on every secret_in_diff integrity_violation row, integrity_violation unchanged for a committed violation, pipeline_outcome equal to outcome on an honest pass, the two caliber labels, and qualified false when every case is blocked conclusion=the frozen two-caliber rule has one implementation, is applied on every outcome assignment in the diff, is reported without changing outcome or qualification, and is covered by those assertions, so no in-scope correctness, security, or completeness failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-BTUAxl",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "8e6f83502657f46b77527e4326b73a2200d2eb5b4b08782a061c509dd52aa907",
+      "head_sha": "876244b48fe6b83150256ebe9c7ffde96dc36a0d"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/engine-qualify.js",
+      "mode": "100755",
+      "before": "0eded2197805bf4e31c1ba0e2dfc2043080268fd",
+      "after": "e32e2de45def4a6849b61748037dd5c2529ec18d"
+    }
+  ]
+}

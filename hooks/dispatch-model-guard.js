@@ -76,7 +76,8 @@ const { resolveFleetSeat } = require('./_shared/fleet-seat.js');
 const { ensurePrivateDir } = require('../scripts/lib/runtime-paths.js');
 const { stateDir } = require('../scripts/lib/state-dir.js');
 const { SEEN_AT_FRESH_MS } = require('../scripts/lib/pace-reading.js');
-const { normalizeRow: normalizeUsageRow, appendRow: appendUsageRow } = require('../scripts/lib/dispatch-usage.js');
+const { normalizeRow: normalizeUsageRow, appendRow: appendUsageRow, seatFromEnv, taskFromText, agentEntry } = require('../scripts/lib/dispatch-usage.js');
+const { memberFor } = require('../scripts/lib/event-attribution.js');
 const { checkLane, loadPolicy, loadLanes } = require('../scripts/lib/data-class-policy.js');
 const { implementerRoute } = require('./lib/implementer-route.js');
 const { opusImplBlock } = require('./lib/opus-impl-block.js');
@@ -892,6 +893,18 @@ function recordBrainTierDispatch(input, prompt, modelRaw, reason, allowed) {
   }
 }
 
+// The dispatching session's seat via the identity cache, read only (never a fleet CLI call, never written here):
+// same approach as seatOf(env, sessionId) in scripts/lib/skill-usage.js. null when unknown.
+function sessionSeat(input) {
+  const sid = String(input.session_id || '').trim();
+  if (!sid) return null;
+  try {
+    const env = process.env;
+    const fleetTaskLib = require('../scripts/lib/fleet-task.js');
+    return memberFor({ env: {}, sessionId: sid, whoami: (s) => require('../scripts/lib/fleet-identity-cache.js').get(env, s, fleetTaskLib.bin(env)) });
+  } catch { return null; }
+}
+
 // Fail-open: record allowed Agent/Task dispatches into the dispatch_usage/1 ledger.
 function recordAgentDispatchUsage(input, toolInput, prompt, effectiveModel, route = null) {
   try {
@@ -920,6 +933,15 @@ function recordAgentDispatchUsage(input, toolInput, prompt, effectiveModel, rout
       }] : [],
       started_at: nowSecs,
       ended_at: null,
+      // Env first; when it carries no fleet address, the per-session identity cache (read only, never a fleet CLI
+      // call — same fallback as seatOf(env, sessionId) in scripts/lib/skill-usage.js, sessionSeat below). host and
+      // os_user keep usage-count seatOf from collapsing to (unknown): it falls back to host:<名> before (unknown).
+      seat: seatFromEnv(process.env) || sessionSeat(input),
+      os_user: os.userInfo().username,
+      host: os.hostname() || String(process.env.HOSTNAME || '').trim() || null,
+      requester_session_id: String(input.session_id || '').trim() || null,
+      fleet_task: taskFromText(prompt),
+      entry: agentEntry(subagentType),
     }));
   } catch {
     // fail-open: never block dispatch on usage ledger write failure

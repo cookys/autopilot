@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-BFL.md@9ec38a61d5302396ece69965dd46794c166c9a9a#conv-BFL",
+  "plan_base_sha": "9ec38a61d5302396ece69965dd46794c166c9a9a",
+  "trio_artifact": "trio-conv-BFL.json",
+  "pm_ruling": "01M9K9EM79K96S5PTNVZQ6WQER",
+  "note": "PM ruling 01M9K9EM79K96S5PTNVZQ6WQER: one single-seat SHIP-AS-IS review (of e827b3d2a07b51700e5079ebaed89e47c872d291) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-BFL",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "e827b3d2a07b51700e5079ebaed89e47c872d291",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=own-seat publish and fleet-bin order; writer throttle plus written-dir spawn; --fleet merge, merged TOTAL/JSON, exit 3, non-JSON degrade; (a4)/(b) revert mutants; codex mirrors; refused-row and trigger-off gates; evidence=putArgs emits only running/done_today/refills_today and --window-s 600, ownRow skips non-matching seats, spawnBoardPublish passes path.dirname(file) and the (a4) sed back to ledgerDir(env) expects running=2, the (b) seds restore the pre-merge total for both the table and JSON, blobs c809cdc1c9 / 40e1394270 / 6e237b7251 match across scripts and platforms/codex, a refused append still leaves the state dir empty and the trigger stays off unless AUTOPILOT_DISPATCH_BOARD_PUBLISH=on; conclusion=lane counts are computed from the ledger and merged fleet rows, the negative controls target the real fix lines, the mirrors match, and no existing gate is weakened, so no MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-JETaJm",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "f442493df65b8a0ad0ee8d688da82e299dbb13c65a6405cbf744eb5517c74b85",
+      "head_sha": "e827b3d2a07b51700e5079ebaed89e47c872d291"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-board-publish.js",
+      "mode": "100644",
+      "before": null,
+      "after": "c809cdc1c9d1f579d3a2780305f49212b9d10fa2"
+    },
+    {
+      "path": "scripts/lib/dispatch-usage.js",
+      "mode": "100644",
+      "before": "a442d57c64b0843728a2e3018f9a8119ba146cdb",
+      "after": "40e13942700cf504f344f1bb2a9ac9dbb8d31732"
+    },
+    {
+      "path": "scripts/local-dispatch-board.js",
+      "mode": "100644",
+      "before": "41f47fd436d38b5bb85f64e87f9128affbccbab9",
+      "after": "6e237b725102b32adfd259aa4d3c97d482043f12"
+    }
+  ]
+}

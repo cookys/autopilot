@@ -190,6 +190,22 @@ test('three real-format non-placeholder emails still block Read', () => {
   assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
 });
 
+test('ssh account@host on internal-only suffixes is not an email; a real domain beside them still counts', () => {
+  const at = '@';
+  const sufs = ['lan', 'local', 'internal', 'localdomain', 'home.arpa'];
+  const lines = sufs.flatMap((s, i) => [`  run ssh ops${at}h${i}.${s} true`, `  ssh seat${i}${at}box-${i}.${s}`]);
+  const file = path.join(tmp, 'bootstrap.bats');
+  fs.writeFileSync(file, `#!/usr/bin/env bats\n${lines.join('\n')}\n`);
+  assert.deepEqual(scanPii(fs.readFileSync(file, 'utf8')), {});
+  assert.equal(hook('pii-read-guard.js', { hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { file_path: file } }), null);
+  // Reverse: the same file plus three real-format addresses is still denied, and a look-alike suffix is not exempt.
+  fs.appendFileSync(file, [1, 2, 3].map((i) => realEmail(`q${i}`)).join('\n'));
+  const out = hook('pii-read-guard.js', { hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { file_path: file } });
+  assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
+  assert.equal(scanPii(`a${at}mail.lantern.com`).email, 1);
+  assert.equal(scanPii(`a${at}corp.localnews.io`).email, 1);
+});
+
 test('this test file holds no literal PII (the guard must not block reading it)', () => {
   assert.deepEqual(scanPii(fs.readFileSync(__filename, 'utf8')), {});
 });

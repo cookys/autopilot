@@ -201,7 +201,8 @@ test('25 consecutive stops of one session never block; the same list is hinted o
   assert.equal(queued(dir, 'sess-same').length, 1);
   const verdicts = auditRows(dir).map((row) => row.hint);
   assert.equal(verdicts.filter((v) => v === 'queued').length, 1);
-  assert.equal(verdicts.filter((v) => v === 'deduped').length, 24);
+  // Same-state-once: the 24 repeats never reach the advisory queue; each writes one repeat_suppressed row.
+  assert.equal(auditRows(dir).filter((row) => row.verdict === 'repeat_suppressed').length, 24);
 });
 
 test('negative control: a gate that blocks again (decision on stdout) is caught by the stdout assert', () => {

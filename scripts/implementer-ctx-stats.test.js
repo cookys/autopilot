@@ -34,8 +34,8 @@ function fixture() {
   w(path.join(runs, 'a.manifest.json'), { run_id: 'r-glm1', role: 'implementer', runner: 'local', model: 'GLM-5.3-Flash-NVFP4', started_epoch: NOW - 1000, ended_epoch: NOW - 500, prompt_file: SENT, effort: 'SENTINEL free text' });
   w(path.join(runs, 'b.manifest.json'), { run_id: 'r-glm2', role: 'implementer', runner: 'local', model: 'GLM-5.3-Flash-NVFP4', started_epoch: NOW - 800, ended_epoch: NOW - 300, final_status: 'truncated', effort: 'high' });
   w(path.join(runs, 'c.manifest.json'), { run_id: 'r-grok1', role: 'implementer', runner: 'grok', model: 'grok-4.7', started_epoch: NOW - 900, ended_epoch: NOW - 100 });
-  w(path.join(runs, 'd.manifest.json'), { run_id: 'r-rev1', role: 'reviewer', runner: 'codex', model: 'gpt-6.2-astra', started_epoch: NOW - 900, ended_epoch: NOW - 100 });
-  w(path.join(runs, 'e.manifest.json'), { run_id: 'r-old', role: 'implementer', runner: 'codex', model: 'gpt-6.2-astra', started_epoch: NOW - 30 * 86400, ended_epoch: NOW - 30 * 86400 + 10 });
+  w(path.join(runs, 'd.manifest.json'), { run_id: 'r-rev1', role: 'reviewer', runner: 'codex', model: 'gpt-6.3-astra', started_epoch: NOW - 900, ended_epoch: NOW - 100 });
+  w(path.join(runs, 'e.manifest.json'), { run_id: 'r-old', role: 'implementer', runner: 'codex', model: 'gpt-6.3-astra', started_epoch: NOW - 30 * 86400, ended_epoch: NOW - 30 * 86400 + 10 });
   const row = (o) => JSON.stringify(Object.assign({ role: 'implementer' }, o)) + '\n';
   fs.writeFileSync(path.join(state, 'dispatch-usage-202612.jsonl'),
     row({ run_id: 'r-glm1', runner: 'local', model: 'GLM-5.3-Flash-NVFP4', status: 'running', started_at: NOW - 1000, usage: {} }) +
@@ -76,7 +76,7 @@ test('2 engine classification', () => {
   assert.strictEqual(M.classifyEngine('grok', 'grok-4.7'), 'grok');
   assert.strictEqual(M.classifyEngine('agy', 'gemini-4-neon-high'), 'neon');
   assert.strictEqual(M.classifyEngine('agy', 'gemini-4-carbon-high'), 'other:agy');
-  assert.strictEqual(M.classifyEngine('codex', 'gpt-6.2-astra'), 'astra');
+  assert.strictEqual(M.classifyEngine('codex', 'gpt-6.3-astra'), 'astra');
   assert.strictEqual(M.classifyEngine('claude-native', 'sonnet'), 'sonnet-subagent');
   assert.strictEqual(M.classifyEngine('claude-native', 'claude-fable-5-2'), 'other:claude-native');
 });

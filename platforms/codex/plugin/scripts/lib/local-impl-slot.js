@@ -427,7 +427,7 @@ function slotsFromCmd(cmd, env, families = LOCAL_FAMILIES) {
 
 // Keep the query on this event loop so in-process gateway stubs and callers can
 // continue servicing sockets while the decision waits for its response.
-function httpGet(urlStr, timeoutMs) {
+function httpGet(urlStr, timeoutMs, token) {
   return new Promise((resolve) => {
     let u;
     try { u = new URL(urlStr); } catch { resolve({ error: 'unreachable' }); return; }
@@ -443,13 +443,18 @@ function httpGet(urlStr, timeoutMs) {
       clearTimeout(timer);
       resolve(result);
     };
+    const headers = { accept: 'application/json' };
+    // Token-backed reachability probe (Fleet 01M9K9EM79): a named token travels as Bearer
+    // + x-api-key exactly like scripts/lib/endpoint-probe.js; the VALUE never leaves this
+    // process (never printed, never returned).
+    if (token) { headers.authorization = `Bearer ${token}`; headers['x-api-key'] = token; }
     const req = lib.request({
       protocol: u.protocol,
       hostname: u.hostname,
       port: u.port || (u.protocol === 'https:' ? 443 : 80),
       path: (u.pathname || '/') + u.search,
       method: 'GET',
-      headers: { accept: 'application/json' },
+      headers,
     }, (res) => {
       const chunks = [];
       res.on('data', (chunk) => chunks.push(chunk));
@@ -472,8 +477,11 @@ function httpGet(urlStr, timeoutMs) {
   });
 }
 
-async function probeLocalHealth(info, timeoutMs = HTTP_TIMEOUT_MS) {
-  const result = await httpGet(new URL('/v1/models', info.baseUrl).href, timeoutMs);
+async function probeLocalHealth(info, token = '', timeoutMs = HTTP_TIMEOUT_MS) {
+  // Token-backed endpoints need the token on the health probe too: an unauthenticated
+  // GET /v1/models against an auth-gated gateway answers 401 and the endpoint reads dead
+  // (Fleet 01M9K9EM79). The value stays in-process; only the header carries it.
+  const result = await httpGet(new URL('/v1/models', info.baseUrl).href, timeoutMs, token);
   if (result.error) return { error: result.error };
   if (result.status < 200 || result.status >= 300) return { error: `http_${result.status}` };
   let models;
@@ -508,6 +516,13 @@ async function chooseEndpoint(env, endpoints, knownEndpoints = {}, leaseConfig) 
   for (const endpoint of ordered) {
     const info = knownEndpoints[endpoint] || endpointInfo(env, endpoint);
     const family = endpointFamily(endpoint);
+    // A ready token-backed endpoint has health=false by definition (token_present forces
+    // the health flag off). With a leaseConfig it takes the lease branch; without one —
+    // the --probe-only probe context has no fleet-task ULID — the token-backed endpoint
+    // used to fall straight to endpoint_not_ready and the local seat never started
+    // (Fleet 01M9K9EM79). Fix: probe it for reachability with the token, same auth
+    // headers as endpoint-probe.js. The lease branch stays first.
+    const token = info.ready && info.tokenEnv ? String(env[info.tokenEnv] || '') : '';
     if (info.ready && !info.health && leaseConfig) {
       const lease = await acquireLocalLease({ env, cfg: leaseConfig, endpoint: info, family });
       if (lease.choose) {
@@ -518,11 +533,12 @@ async function chooseEndpoint(env, endpoints, knownEndpoints = {}, leaseConfig) 
       failures.push(`${family}=${lease.detail}`);
       continue;
     }
-    const result = info.ready && info.health ? await probeLocalHealth(info) : { error: 'endpoint_not_ready' };
+    const probeable = info.ready && (info.health || token);
+    const result = probeable ? await probeLocalHealth(info, token) : { error: 'endpoint_not_ready' };
     if (!result.error) {
       if (rrFile) recordFamily(rrFile, family);
       return { choose: true, family, endpoint, model: result.model,
-        local_lease: { id: null, granted: false, mode: 'health', status: result.status,
+        local_lease: { id: null, granted: false, mode: token ? 'token_reachability' : 'health', status: result.status,
           heartbeats: 0, released: false, detail: null } };
     }
     failures.push(`${family}=${result.error}`);
@@ -629,13 +645,38 @@ async function decide(opts = {}) {
 
 async function main() {
   if (process.argv.includes('--probe-only')) {
+    // Load the endpoints env into process.env BEFORE probing, the same way dispatch-hetero.sh
+    // does (autopilot_load_endpoints_env). resolve-endpoint.sh loads the file in its OWN child
+    // and reports only token_present, never the value; without this load env[tokenEnv] is
+    // undefined in the parent and a token-backed endpoint reads endpoint_not_ready (Fleet
+    // 01M9K9EM79). Best-effort: a rejected/absent file is a no-op, the probe falls back to
+    // the endpoint_not_ready contract. The value never leaves this process.
+    try { require('./load-endpoints-env').loadEndpointsEnv({ env: process.env, warn: () => {} }); } catch { /* unreadable file: env only */ }
     const config = require('./routing-table').load().local_first;
     const roleArg = process.argv.indexOf('--role');
-    if (roleArg >= 0 && (!config?.enabled || !config.roles.includes(process.argv[roleArg + 1]))) {
-      process.exitCode = 1;
-      return;
+    const role = roleArg >= 0 ? process.argv[roleArg + 1] : undefined;
+    if (roleArg >= 0) {
+      // Refusal reasons go to stderr only: resolve-dispatch.sh treats non-empty probe
+      // stdout as a local route, so stdout must stay empty (Fleet 01M9K9EM79).
+      if (!config?.enabled) {
+        process.stderr.write('local-impl-slot: local_first disabled\n');
+        process.exitCode = 1;
+        return;
+      }
+      const roles = Array.isArray(config?.roles) ? config.roles : [];
+      if (!roles.includes(role)) {
+        process.stderr.write(`local-impl-slot: role '${role}' not in local_first.roles (${roles.join(', ')})\n`);
+        process.exitCode = 1;
+        return;
+      }
     }
-    const result = await chooseEndpoint(process.env, config?.endpoints || DEFAULT_HEALTH_ENDPOINTS);
+    // A role with role_endpoints considers only the intersection of its list with
+    // config.endpoints, in endpoints order; without an entry every endpoint stays a candidate.
+    const allEndpoints = Array.isArray(config?.endpoints) && config.endpoints.length ? config.endpoints : DEFAULT_HEALTH_ENDPOINTS;
+    const roleEndpoints = roleArg >= 0 && config?.role_endpoints && Array.isArray(config.role_endpoints[role]) ? config.role_endpoints[role] : null;
+    const candidates = roleEndpoints ? allEndpoints.filter((ep) => roleEndpoints.includes(ep)) : allEndpoints;
+    // An empty intersection falls back to every endpoint rather than probing nothing.
+    const result = await chooseEndpoint(process.env, candidates.length ? candidates : allEndpoints);
     console.log(JSON.stringify(result));
     // Not chosen exits 1, so resolve-dispatch keeps pool and load routing for this role.
     if (!result.choose) process.exitCode = 1;

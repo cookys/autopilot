@@ -1,0 +1,57 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-RBE.md@3fc7ecc05243dda4711bb04bb5be74299ac87d2b#conv-RBE",
+  "plan_base_sha": "3fc7ecc05243dda4711bb04bb5be74299ac87d2b",
+  "trio_artifact": "trio-conv-RBE.json",
+  "pm_ruling": "01M9K9EM79K96S5PTNVZQ6WQER",
+  "note": "PM ruling 01M9K9EM79K96S5PTNVZQ6WQER: one single-seat SHIP-AS-IS review (of 547796dd400155bcffe0034584984901c5a288a8) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-RBE",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "547796dd400155bcffe0034584984901c5a288a8",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/lib/endpoint-resolve.sh and platforms/codex/plugin/scripts/lib/endpoint-resolve.sh; dispatch-author.sh and dispatch-readback.sh in both trees; readback-loop.js --token-file in both trees; hooks/tests/dispatch-readback-endpoint.test.sh (bearer, N1 mutant, N2 hint) and the anthropic-compatible file-token case in dispatch-author-token-preflight.test.sh evidence=cc-shim alone passes --with-file-token and the resolver child receives only the literal present while the value stays in a shell variable then a umask-077 scratch file; anthropic-compatible calls the resolver bare so a _TOKEN_FILE cannot set token_present; readback returns precondition_failed on a missing lib, a non-zero endpoint_resolve_named, or endpoint_resolve_rc!=0 before call-model; N1's sed forces the file-token injection condition false and requires rc!=0, precondition_failed, and an empty request log; N2 requires a hint: line naming AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_TOKEN_FILE and rejects fixture-token; the four code hunks match across scripts/ and the codex plugin mirror conclusion=readback and author share one live resolver path, readiness comes from the resolver exit and the token file rather than a fixed ready flag, the negative controls fail when that file-token step is removed, mirrors match, and the existing fail-closed gates stay in place",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-ylEqPV",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "541b97113e7594a5b0eab6f3aab0171daf9e705b31ca7ca93cec01ace08fa3e0",
+      "head_sha": "547796dd400155bcffe0034584984901c5a288a8"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-author.sh",
+      "mode": "100755",
+      "before": "37b232f4bb62fed4297d04c52c31eb3df91e2e2a",
+      "after": "e75fee396e51e66c66d9db662001c4f1f8022cbc"
+    },
+    {
+      "path": "scripts/dispatch-readback.sh",
+      "mode": "100644",
+      "before": "be8689ff569f5af79b3dadc48620c8baaf203574",
+      "after": "a4d8a17bfe1e481bf69d89fd05814d675f6efe72"
+    },
+    {
+      "path": "scripts/lib/endpoint-resolve.sh",
+      "mode": "100644",
+      "before": null,
+      "after": "fbd8a61f2d753116090dd374b4a568b9a33ef3de"
+    },
+    {
+      "path": "scripts/lib/readback-loop.js",
+      "mode": "100644",
+      "before": "749bf1f096a3fa63dd2608e3ae7fb71c0190cea0",
+      "after": "5a5879e3ad91a0857bd3c433beaf7467cd8290f7"
+    }
+  ]
+}

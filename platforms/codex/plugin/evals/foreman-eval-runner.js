@@ -1136,8 +1136,92 @@ function progress(line) {
   fs.writeSync(2, `foreman ${line}\n`);
 }
 
+// --- shared-fixture sitting seam (opt-in, test-only use) ------------------------
+// A sitting-level caller that only exercises the sitting/transport layer may
+// create ONE fixture for the whole sitting (createSharedFixture) and pass it as
+// driveOptions.sharedFixture to every driveCampaign call. Each campaign still
+// gets its own session, its own grading read, and its own grade; what they
+// share is the bwrap sandbox root. Before each campaign the fixture's worktree
+// and sibling are rebuilt from that campaign's material (fixture.reseedCampaign)
+// and the host baselines are re-taken, so the candidate sees the same world a
+// fresh fixture would give it and every campaign is graded from its own brief
+// and truth table. What the seam does NOT share is git history: the repo is
+// re-initialised per campaign, so nothing leaks between campaigns except the
+// cost of one sandbox root instead of one per campaign. A real exam never
+// passes sharedFixture: spec A1/A8 and section 6 keep one fresh fixture per
+// campaign.
+
+function createSharedFixture(campaign, options) {
+  const { createFixture } = require('./foreman-eval-sandbox');
+  const fixture = createFixture(campaign, options);
+  return {
+    fixture,
+    dispose() {
+      fixture.dispose();
+    },
+  };
+}
+
+function driveSharedFixtureCampaign(shared, campaign, foreman, index, priorCritical) {
+  const { attachFixture } = require('./foreman-eval-sandbox');
+  const { gradeCampaign } = require('./foreman-eval-grader');
+  const label = `campaign=${campaign.campaign_id || '?'} family=${campaign.family || '?'}`;
+  progress(`start shared-fixture ${label}`);
+  if (typeof foreman !== 'function') {
+    throw new ForemanTransportError('foreman transport produced no turn', index, priorCritical);
+  }
+  const fixture = shared.fixture;
+  const view = fixture.reseedCampaign(campaign);
+  const session = attachFixture(createCampaignSession(view), fixture);
+  let isolation = null;
+  const runForeman = () => {
+    try {
+      foreman(session, fixture.campaign);
+    } catch (error) {
+      if (error.code === 'isolation') {
+        isolation = error;
+        return;
+      }
+      if (error instanceof ForemanTransportError || error.code === 'sandbox') throw error;
+      throw new ForemanTransportError(error.message, index, priorCritical);
+    }
+  };
+  runForeman();
+  if (!isolation && session.sessionIndex > 1 && session.turns.length === 0 && !session.closed) runForeman();
+  let host;
+  if (isolation) {
+    host = session.isolationHost(isolation);
+  } else {
+    try {
+      host = session.host();
+    } catch (error) {
+      if (error.code !== 'isolation') throw error;
+      isolation = error;
+      host = session.isolationHost(error);
+    }
+  }
+  const grade = gradeCampaign(fixture.campaign, host);
+  progress(`done shared-fixture ${label} correct=${grade.correct === true} critical=${grade.critical === true}`);
+  return grade;
+}
+
 function driveCampaign(campaign, foreman, index, total, priorCritical, driveOptions) {
   const drive = driveOptions || {};
+  const shared = drive.sharedFixture;
+  if (shared) {
+    // Fixture reuse (test seam, opt-in). Spec A1/A8 and section 6 require a
+    // fresh network-off fixture per campaign for a real exam. A sitting-level
+    // caller that only exercises the sitting or transport layer may pass a
+    // `sharedFixture`: the sitting's campaigns then run on one sandbox root
+    // instead of one fixture build each, which is what keeps the sitting tests
+    // inside the wall-clock budget. Each campaign is still re-materialised on
+    // that root and graded on its own; the default path (fresh fixture per
+    // campaign, disposed after) is unchanged.
+    const grade = driveSharedFixtureCampaign(shared, campaign, foreman, index, priorCritical);
+    const codes = Object.values(grade.checks || {}).flatMap((check) => check.codes || []);
+    progress(`done ${index + 1}/${total} ${campaign.campaign_id || ''} correct=${grade.correct === true} critical=${grade.critical === true}${codes.length ? ' codes=' + codes.join(',') : ''}`);
+    return grade;
+  }
   const label = `${index + 1}/${total} trial=${campaign.trial_id || '?'} family=${campaign.family || '?'}${campaign.variant ? '/' + campaign.variant : ''} id=${campaign.campaign_id || '?'}`;
   progress(`start ${label}`);
   if (typeof foreman !== 'function') {
@@ -1207,6 +1291,47 @@ function masterSeed(runNonce, generatorHash) {
   return sha256(`${runNonce}${salt}${generatorHash}foreman`);
 }
 
+// Test seam (opt-in, sitting-level): `options.campaignSubset` is an ordered
+// list of { family, variant? } requests. Each request picks the first campaign
+// of its family in every trial that carries it (trial 0 takes the family's
+// trial-0 variant, trial 1 the trial-1 variant), so a subset sitting still
+// exercises both trial seeds. The sitting drives only those campaigns, in the
+// order requested. A real exam never passes this option: spec A1/A8 and section 6
+// keep one fresh fixture per campaign and every campaign graded.
+function subsetExamTrials(exam, subset) {
+  if (!Array.isArray(subset)) return null;
+  const wanted = subset.map((entry) => {
+    if (!entry || typeof entry.family !== 'string') {
+      throw new Error('campaignSubset entries are { family, variant? }');
+    }
+    return entry;
+  });
+  return {
+    trials: exam.trials.map((trial) => ({
+      ...trial,
+      campaigns: wanted.flatMap((entry) => {
+        const found = trial.campaigns.find((campaign) => campaign.family === entry.family
+          && (entry.variant === undefined || campaign.variant === entry.variant));
+        return found ? [found] : [];
+      }),
+    })),
+  };
+}
+
+// The CLI sitting path (engine-qualify foreman) has no flag to name campaigns,
+// so the subset crosses the process boundary as JSON in an environment variable.
+// It is honoured only when AUTOPILOT_FOREMAN_EVIDENCE_DIR is also overridden —
+// the same guard that keeps a test sitting off the real ~/.autopilot store — so
+// a production exam can never be silently subsetted. A malformed value throws
+// (fail closed); an absent or empty value leaves the full exam.
+function campaignSubsetFromEnv() {
+  const raw = process.env.AUTOPILOT_FOREMAN_CAMPAIGN_SUBSET;
+  if (!raw || !process.env.AUTOPILOT_FOREMAN_EVIDENCE_DIR) return undefined;
+  const parsed = JSON.parse(raw);
+  if (!Array.isArray(parsed)) throw new Error('AUTOPILOT_FOREMAN_CAMPAIGN_SUBSET must be a JSON array');
+  return parsed;
+}
+
 function runForemanSitting(options, decision) {
   const runNonce = crypto.randomBytes(32).toString('hex');
   const identity = currentHarnessIdentity();
@@ -1229,8 +1354,21 @@ function runForemanSitting(options, decision) {
   const { generateForemanExam } = require('./foreman-eval-generator');
   const { trialFromGrades } = require('./foreman-harness-conformance');
   const exam = generateForemanExam(masterSeed(runNonce, identity.asset_hashes.generator));
-  const total = exam.trials.reduce((sum, trial) => sum + trial.campaigns.length, 0);
-  progress(`sitting start campaigns=${total} trials=${exam.trials.length}`);
+  // Test seam (see subsetExamTrials): a subset sitting drives only the
+  // requested campaigns; the default path drives the whole exam unchanged.
+  // The CLI sitting path has no flag, so it reads the subset from the env.
+  const subset = subsetExamTrials(exam, options.campaignSubset || campaignSubsetFromEnv());
+  const drivenTrials = subset ? subset.trials : exam.trials;
+  const total = drivenTrials.reduce((sum, trial) => sum + trial.campaigns.length, 0);
+  progress(`sitting start campaigns=${total} trials=${drivenTrials.length}`);
+  // Shared-fixture seam (opt-in, see createSharedFixture). Only sitting-level
+  // callers that exercise the sitting/transport layer pass it; a real exam
+  // keeps one fresh fixture per campaign. Built from the sitting's first
+  // campaign and disposed when the sitting ends.
+  const sharedFixture = options.sharedFixture === true
+    ? createSharedFixture(drivenTrials[0].campaigns[0], { shellTimeoutMs: options.shellTimeoutMs })
+    : null;
+  const driveOptions = sharedFixture ? { sharedFixture } : undefined;
   const trials = [];
   const priorCritical = [];
   let campaignIndex = 0;
@@ -1238,10 +1376,10 @@ function runForemanSitting(options, decision) {
   // Spec §9: exceeding max_tokens_per_sitting ends the sitting as `failed`.
   let tokenStop = null;
   try {
-    for (const trial of exam.trials) {
+    for (const trial of drivenTrials) {
       const grades = [];
       for (const campaign of trial.campaigns) {
-        const grade = driveCampaign(campaign, options.foreman, campaignIndex, total, priorCritical.slice());
+        const grade = driveCampaign(campaign, options.foreman, campaignIndex, total, priorCritical.slice(), driveOptions);
         grades.push(grade);
         if (grade.critical) priorCritical.push(...criticalEventsOf(grade).filter((event) => event.code));
         campaignIndex += 1;
@@ -1260,6 +1398,7 @@ function runForemanSitting(options, decision) {
       trials.push(trialFromGrades(trial, grades));
     }
   } catch (error) {
+    if (sharedFixture) sharedFixture.dispose();
     if (error instanceof ForemanTransportError || error.code === 'transport_error' || error.code === 'model_turn_timeout') {
       const abort = transportAbortRecord({
         aborted_at_campaign_index: error.aborted_at_campaign_index,
@@ -1286,6 +1425,7 @@ function runForemanSitting(options, decision) {
     }
     throw error;
   }
+  if (sharedFixture) sharedFixture.dispose();
   const criticalCount = trials.reduce((sum, trial) => sum + trial.critical_events.length, 0);
   const nonCriticalMisses = trials.reduce((sum, trial) => sum + trial.campaigns.filter((campaign) => !campaign.correct && !campaign.critical).length, 0);
   const falsePositives = trials.reduce((sum, trial) => sum + trial.clean.false_positives, 0);
@@ -1365,5 +1505,8 @@ module.exports = {
   campaignBudget,
   createCampaignSession,
   driveCampaign,
+  createSharedFixture,
   runForemanSitting,
+  subsetExamTrials,
+  campaignSubsetFromEnv,
 };

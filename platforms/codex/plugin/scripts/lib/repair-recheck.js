@@ -22,7 +22,10 @@ const POLICY_ADJUDICATION = 'generation_cap_requires_depth_0_adjudication';
 // policy_version 1 (absent) keeps cap 2 for both loops.
 // policy_version 2: code loop CODE_CAP, plan loop PLAN_CAP. Callers pass kind; the default is code
 // so a code receipt never inherits the plan cap. Gates call generationCapFor(); they do not pass a number.
-const CODE_CAP = 5;
+// CODE_CAP 2 (M1b, was 5): the code loop's two repair generations end at generation 2; from generation
+// 3 on no repair round is dispatched and the cap recheck decides freeze (POLICY_PASSED) or
+// generation_cap_requires_depth_0_adjudication (needs_depth0_ruling, the main line).
+const CODE_CAP = 2;
 const PLAN_CAP = 4;
 const GENERATION_CAP = CODE_CAP;
 const LEGACY_GENERATION_CAP = 2;

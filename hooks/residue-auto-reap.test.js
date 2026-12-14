@@ -83,6 +83,37 @@ function advisories(fx, sid) {
 
 const SID = 'sess-1';
 
+test('reap and closeout classify a repointed gitfile without running its fsmonitor', () => {
+  const fx = fixture();
+  const marker = path.join(fx.root, 'fsmonitor-ran');
+  const monitor = path.join(fx.root, 'monitor.sh');
+  fs.writeFileSync(monitor, `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 });
+  const fake = path.join(fx.root, 'fake');
+  fs.mkdirSync(fake);
+  sh('git', ['init', '-q'], fake);
+  sh('git', ['config', 'core.fsmonitor', monitor], fake);
+  const makeTampered = (name) => {
+    const wt = path.join(fx.root, name);
+    sh('git', ['worktree', 'add', '-q', '-b', name, wt], fx.repo);
+    fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${path.join(fake, '.git')}\n`);
+    return wt;
+  };
+  try {
+    const wt = makeTampered('reap-wt');
+    const cfg = path.join(fx.root, 'config.json');
+    fs.writeFileSync(cfg, '{}');
+    const sweep = spawnSync(process.execPath, [path.join(__dirname, '../scripts/repo-residue-sweep.js'), 'reap', '--repo', fx.repo, '--yes', '--worktree', wt], { encoding: 'utf8', env: { ...fx.env, AUTOPILOT_CONFIG_FILE: cfg, AUTOPILOT_RESIDUE_RECENT_HOURS: '0' } });
+    assert.strictEqual(sweep.status, 0, sweep.stderr);
+    assert.strictEqual(JSON.parse(sweep.stdout).worktrees.find((w) => w.path === wt).class, 'tampered');
+    assert.strictEqual(fs.existsSync(marker), false);
+    const wt2 = makeTampered('closeout-wt');
+    const closeout = spawnSync(process.execPath, [path.join(__dirname, '../scripts/lib/dispatch-residue.js'), 'closeout', '--repo', fx.repo, '--run', 'tampered-test', '--branch', 'closeout-wt', '--worktree', wt2, '--outcome', 'boundary_rejected', '--base-sha', sh('git', ['rev-parse', 'HEAD'], fx.repo)], { encoding: 'utf8', env: fx.env });
+    assert.strictEqual(closeout.status, 0, closeout.stderr);
+    assert.ok(JSON.parse(closeout.stdout).reasons.includes('tampered'));
+    assert.strictEqual(fs.existsSync(marker), false);
+  } finally { fs.rmSync(fx.root, { recursive: true, force: true }); }
+});
+
 test('disabled(): default on; env and config knobs switch it off', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'rar-home-'));
   assert.strictEqual(LIB.disabled({}, {}, home), false);

@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-TF.md@82295fbbf9806b24ce67d0c4c9afaebb6685505f#conv-TF",
+  "plan_base_sha": "82295fbbf9806b24ce67d0c4c9afaebb6685505f",
+  "trio_artifact": "trio-conv-TF.json",
+  "pm_ruling": "01M9K9EM79K96S5PTNVZQ6WQER",
+  "note": "PM ruling 01M9K9EM79K96S5PTNVZQ6WQER: one single-seat SHIP-AS-IS review (of a6b5b7e3ad44ad13d1fded98e91512e12b92fcb6) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-TF",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "a6b5b7e3ad44ad13d1fded98e91512e12b92fcb6",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=TOKEN_FILE allowlists and suffix stripping in scripts/ and platforms/codex loaders (shell and JS), both resolve-endpoint.sh mirrors (trigger, mode gate, env-over-file, JSON emit), the transport negative mutant, and scripts/tests/resolve-endpoint-token-file.test.js; evidence=both mirrors keep the same preimage hashes and the same hunks; JS TOKEN|TOKEN_FILE still matches AUTOPILOT_ENDPOINT_TEST_TOKEN_FILE at $ via backtracking and the shell *_TOKEN arm does not match *_TOKEN_FILE, while %_TOKEN_FILE runs before %_TOKEN; mode 8#7177 rejects group/other/exec/setuid/setgid/sticky and the owner-read test requires 8#400, and GNU stat without -L reports symlink mode 0777 so the link is mode_too_open and its target is not read; an in-env TOKEN is accepted before any file read; the printf has 12 conversions and 12 arguments, with the new strings limited to env/file and missing/unreadable/mode_too_open; mutant s/|TRANSPORT)$'/)$'/ still deletes TRANSPORT so the existing ready:false control stays red; the new test covers mode 0600 present, missing, 0644, env override, mode 000, keyAllowed, and the fixture secret absent from stdout/stderr; conclusion=step TF matches the frozen bar (live mutant, negative control still fails closed, mirrors agree, prior transport and file-mode gates stay intact) and no in-scope correctness or security failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-kwicg4",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "4d03d9e1cc4122d1bf21ead1c1091b1b512eea714c812e067782d57b15f53bf0",
+      "head_sha": "a6b5b7e3ad44ad13d1fded98e91512e12b92fcb6"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/load-endpoints-env.js",
+      "mode": "100644",
+      "before": "fd960eebc08dfa5efeb91d436bb33965eda2bd45",
+      "after": "d6fec287c9713ec6ad7fd99a9f0505b625a74f65"
+    },
+    {
+      "path": "scripts/load-endpoints-env.sh",
+      "mode": "100755",
+      "before": "b28909cbc93f29ec1a1139f386f26d25a7624372",
+      "after": "2179309125e50e56c33223db32735eb39958f3da"
+    },
+    {
+      "path": "scripts/resolve-endpoint.sh",
+      "mode": "100755",
+      "before": "377bc642dbc38bab7fc93007348a694b364a6534",
+      "after": "7b6f90810a2b4da9322ba6b82785c2085cbbff18"
+    }
+  ]
+}

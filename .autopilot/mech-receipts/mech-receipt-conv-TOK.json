@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-TOK.md@7cc12787061154828d7fbaf2ebb64d4e2848482f#conv-TOK",
+  "plan_base_sha": "7cc12787061154828d7fbaf2ebb64d4e2848482f",
+  "trio_artifact": "trio-conv-TOK.json",
+  "pm_ruling": "01M9K9EM79K96S5PTNVZQ6WQER",
+  "note": "PM ruling 01M9K9EM79K96S5PTNVZQ6WQER: one single-seat SHIP-AS-IS review (of 4fbe95ddb8f66d6901226f1879694493dcd94cdf) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-TOK",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "4fbe95ddb8f66d6901226f1879694493dcd94cdf",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=the cc-shim token_present branch added in scripts/dispatch-author.sh and platforms/codex/plugin/scripts/dispatch-author.sh, the resolver exit-code readiness die on the next line, and every assertion in hooks/tests/dispatch-author-token-preflight.test.sh; evidence=both files move from blob 92d45b8098 to 67f1379830 with the same four-line insert, die_precondition runs only for RUNNER=cc-shim when resolver JSON contains the literal \"token_present\":false, comma form the stub prints, and only when local_sandbox_endpoint_no_token fails, the [ _ep_rc -eq 0 ] die stays unconditional after that if so a non-zero resolver status still fail-closes after an allowlisted no-token endpoint, the stub's true value does not match that literal, and deleting the insert leaves the qwen_local FAKE_RC=1 path on the old not-ready message which has no 沒有權杖 so that assertion goes red; conclusion=the TOK gate is fail-closed, the no-token exception does not bypass readiness, the mirrors match, and the negative control goes red, so no MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-iKKTaV",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "a296096c4af422b334f57ff4dcda8ff9983734a5aa101ae1f98341667f2c6b13",
+      "head_sha": "4fbe95ddb8f66d6901226f1879694493dcd94cdf"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-author.sh",
+      "mode": "100755",
+      "before": "92d45b80981533dcc535353d74800b6a44cbe7c3",
+      "after": "67f1379830df9c15e2e165689f8d77033583544b"
+    }
+  ]
+}

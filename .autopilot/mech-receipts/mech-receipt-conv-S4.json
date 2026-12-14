@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-S4.md@61ccb9d0a829d2f13101fbdab5589c29c2dd7e0e#conv-S4",
+  "plan_base_sha": "61ccb9d0a829d2f13101fbdab5589c29c2dd7e0e",
+  "trio_artifact": "trio-conv-S4.json",
+  "pm_ruling": "01M9NKF728S7PJ4QWNHZ1BF0JQ",
+  "note": "PM ruling 01M9NKF728S7PJ4QWNHZ1BF0JQ: one single-seat SHIP-AS-IS review (of 24b6a9cfa766b058f281a3ac8ede80023e583e88) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-S4",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "24b6a9cfa766b058f281a3ac8ede80023e583e88",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=open-on-start dry-run actions, apply dispatch with cancelled replacement and acceptance-less fold, coverage unstarted_with_tasks, default missing-phase and lock gates, both script mirrors; evidence=the count is a live filter over the pre-seeded phase map after cancelled tasks are skipped, tests require P1 open and P2/P3 skip with unstarted_with_tasks 1, one dispatch that replaces only the started cancelled task and folds P1 into started P2, and the no-flag path still dies on lock acquire, while both copies stay index 0fa6d1f0c7..457fc1f791; conclusion=S4 acceptance holds and existing gates stay fail-closed, so no MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-2m4igT",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "bcad55b4d2f40c2677bf4d60cae29563153fe36eb5ab222484b54e04870f6213",
+      "head_sha": "24b6a9cfa766b058f281a3ac8ede80023e583e88"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/plan-to-tasks.js",
+      "mode": "100644",
+      "before": "0fa6d1f0c789c09defea52cd4863a3067f98695c",
+      "after": "457fc1f791d5fe87b20f3d8ef7444036f353bb4d"
+    }
+  ]
+}

@@ -124,15 +124,16 @@ process.exit(0);
   return stub;
 }
 
-function dispatch(dir, env, branch, railPath = HETERO) {
+function dispatch(dir, env, branch, railPath = HETERO, runner = 'grok') {
   const prompt = path.join(dir, 'prompt.txt');
   fs.writeFileSync(prompt, 'Make a small update. No secrets in this prompt.\n');
   const res = cp.spawnSync('bash', [
     railPath,
-    '--runner', 'grok', '--pin-reason', 'test fixture',
-    '--model', 'grok-4.5',
+    '--runner', runner, '--pin-reason', 'test fixture',
+    '--model', runner === 'codex' ? 'gpt-6.1-terra' : 'grok-4.5',
     '--prompt-file', prompt,
     '--branch', branch,
+    '--base', 'HEAD',
     '--effort', 'low',
     '--timeout', '15s',
     '--context-window', 'off',
@@ -161,9 +162,26 @@ function makeFarm(replacements) {
   }
   const sdir = path.join(root, 'scripts');
   fs.mkdirSync(sdir);
+  // A replacement key may name a subdirectory (e.g. 'lib/write-scope.js'): that directory
+  // must be a real dir in the farm, NOT a symlink to the product tree — writing through a
+  // symlinked lib/ would clobber the product file the test suite itself loads.
+  const subDirs = new Set();
+  for (const name of Object.keys(replacements)) {
+    const head = name.split('/')[0];
+    if (name.includes('/')) subDirs.add(head);
+  }
   for (const name of fs.readdirSync(SCRIPTS)) {
     if (Object.prototype.hasOwnProperty.call(replacements, name)) continue;
+    if (subDirs.has(name)) continue; // built below from the replacement keys
     fs.symlinkSync(path.join(SCRIPTS, name), path.join(sdir, name));
+  }
+  for (const sub of subDirs) {
+    fs.mkdirSync(path.join(sdir, sub));
+    for (const name of fs.readdirSync(path.join(SCRIPTS, sub))) {
+      const rel = `${sub}/${name}`;
+      if (Object.prototype.hasOwnProperty.call(replacements, rel)) continue;
+      fs.symlinkSync(path.join(SCRIPTS, sub, name), path.join(sdir, sub, name));
+    }
   }
   for (const [name, contentOrFn] of Object.entries(replacements)) {
     const srcPath = path.join(SCRIPTS, name);
@@ -311,8 +329,250 @@ test('fail closed: scanner exit 2 refuses the commit as secret_in_diff', { timeo
   assert.strictEqual(git(dir, ['rev-parse', 'refs/heads/dss-failclosed'], env), baseSha);
 });
 
+// ------------------------------------------------------------ write scope (scope_violation)
+
+function dispatchWithScope(dir, env, branch, railPath, scopeArg) {
+  const prompt = path.join(dir, 'prompt.txt');
+  fs.writeFileSync(prompt, 'Make a small update. No secrets in this prompt.\n');
+  const args = [
+    railPath,
+    '--runner', 'grok', '--pin-reason', 'test fixture',
+    '--model', 'grok-4.5',
+    '--prompt-file', prompt,
+    '--branch', branch,
+    '--effort', 'low',
+    '--timeout', '15s',
+    '--context-window', 'off',
+    '--scaffold-tier', 'off',
+    '--skill-mode', 'off',
+  ];
+  if (scopeArg !== undefined) args.push('--write-scope', scopeArg);
+  const res = cp.spawnSync('bash', args, {
+    encoding: 'utf8',
+    cwd: dir,
+    timeout: 90000,
+    env,
+  });
+  let parsed = null;
+  const stdoutLines = (res.stdout || '').trim().split('\n').filter(Boolean);
+  for (let i = stdoutLines.length - 1; i >= 0; i--) {
+    try { parsed = JSON.parse(stdoutLines[i]); break; } catch { /* scan upward */ }
+  }
+  return { res, parsed };
+}
+
+test('write scope: a stub edit outside --write-scope is rejected as scope_violation without committing', { timeout: 90000 }, () => {
+  const dir = mk('ws-out-');
+  const { env, bin } = railEnv(dir);
+  const baseSha = initRepo(dir, env);
+  writeStub(bin, {
+    'in/ok.txt': 'allowed edit\n',
+    'out/bad.txt': 'forbidden edit\n',
+  });
+
+  const { res, parsed } = dispatchWithScope(dir, env, 'ws-out', HETERO, 'in/ok.txt');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 1, `expected exit 1\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'scope_violation', `expected scope_violation\n${combined}`);
+  assert.strictEqual(parsed.commit, null, `expected commit=null\n${combined}`);
+  assert.ok(typeof parsed.error === 'string' && parsed.error.includes('scope_violation'), `error missing scope_violation: ${parsed.error}`);
+  assert.ok(parsed.error.includes('changes outside write scope'), `error missing reason: ${parsed.error}`);
+  assert.ok(parsed.error.includes('out/bad.txt'), `error missing offending path: ${parsed.error}`);
+  assert.ok(!parsed.error.includes('in/ok.txt'), `error should not blame the in-scope path: ${parsed.error}`);
+  // Branch tip must NOT have moved: the commit was refused before it happened.
+  assert.strictEqual(git(dir, ['rev-parse', 'refs/heads/ws-out'], env), baseSha, 'branch tip moved even though scope_violation rejected the round');
+});
+
+test('write scope: edits inside the scope commit normally as status=committed', { timeout: 90000 }, () => {
+  const dir = mk('ws-in-');
+  const { env, bin } = railEnv(dir);
+  const baseSha = initRepo(dir, env);
+  writeStub(bin, {
+    'in/ok.txt': 'allowed edit\n',
+    'nested/deep/also-ok.txt': 'also allowed\n',
+  });
+
+  const { res, parsed } = dispatchWithScope(dir, env, 'ws-in', HETERO, 'in/ok.txt,nested/deep/also-ok.txt');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.match(String(parsed.commit || ''), /^[0-9a-f]{40}$/, combined);
+  assert.notStrictEqual(parsed.commit, baseSha);
+  assert.strictEqual(git(dir, ['rev-parse', 'refs/heads/ws-in'], env), parsed.commit);
+  assert.strictEqual(git(dir, ['show', `${parsed.commit}:in/ok.txt`], env), 'allowed edit');
+});
+
+test('write scope: the scope is derived from the brief SCOPE line when --write-scope is absent', { timeout: 90000 }, () => {
+  const dir = mk('ws-brief-');
+  const { env, bin } = railEnv(dir);
+  const baseSha = initRepo(dir, env);
+  writeStub(bin, {
+    'src/app.js': 'allowed edit\n',
+    'src/other.js': 'forbidden edit\n',
+  });
+  const prompt = path.join(dir, 'prompt.txt');
+  fs.writeFileSync(prompt, [
+    '# Implementation task',
+    '',
+    'GOAL: small update',
+    '',
+    'SCOPE: You may create or modify ONLY these paths: src/app.js.',
+    'Never modify test files.',
+    '',
+  ].join('\n'));
+  const res = cp.spawnSync('bash', [
+    HETERO,
+    '--runner', 'grok', '--pin-reason', 'test fixture',
+    '--model', 'grok-4.5',
+    '--prompt-file', prompt,
+    '--branch', 'ws-brief',
+    '--effort', 'low',
+    '--timeout', '15s',
+    '--context-window', 'off',
+    '--scaffold-tier', 'off',
+    '--skill-mode', 'off',
+  ], { encoding: 'utf8', cwd: dir, timeout: 90000, env });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  let parsed = null;
+  for (const line of (res.stdout || '').trim().split('\n').filter(Boolean).reverse()) {
+    try { parsed = JSON.parse(line); break; } catch { /* scan upward */ }
+  }
+  assert.strictEqual(res.status, 1, `expected exit 1\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'scope_violation', combined);
+  assert.strictEqual(parsed.commit, null, combined);
+  assert.ok(parsed.error.includes('src/other.js'), `error missing offending path: ${parsed.error}`);
+  assert.strictEqual(git(dir, ['rev-parse', 'refs/heads/ws-brief'], env), baseSha);
+});
+
+test('write scope: a brief without a SCOPE line keeps the existing commit behavior', { timeout: 90000 }, () => {
+  const dir = mk('ws-noscope-');
+  const { env, bin } = railEnv(dir);
+  const baseSha = initRepo(dir, env);
+  writeStub(bin, {
+    'whatever.txt': 'any edit\n',
+  });
+
+  const { res, parsed } = dispatch(dir, env, 'ws-noscope');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0 (no scope = no check)\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.notStrictEqual(parsed.commit, baseSha);
+});
+
+test('write scope: negative control — with the check removed, the same out-of-scope edit commits', { timeout: 90000 }, () => {
+  const dir = mk('ws-neg-');
+  const { env, bin } = railEnv(dir);
+  const baseSha = initRepo(dir, env);
+  writeStub(bin, {
+    'out/bad.txt': 'forbidden edit\n',
+  });
+
+  // Mutated rail copy: the write-scope check is disabled (the elif never runs). The farm
+  // mutation asserts it matched — if the product code ever renames the call site, this
+  // test goes red instead of silently passing without a negative control.
+  const unguardedRail = makeFarm({
+    'dispatch-hetero.sh': (src) => src.replace(
+      'elif ! run_wrapper_write_scope_check; then',
+      'elif false; then',
+    ),
+  });
+
+  const { res, parsed } = dispatchWithScope(dir, env, 'ws-neg', unguardedRail, 'in/ok.txt');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected unguarded rail to commit\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', `unguarded rail should commit\n${combined}`);
+  assert.notStrictEqual(parsed.commit, baseSha);
+  assert.strictEqual(git(dir, ['show', `${parsed.commit}:out/bad.txt`], env), 'forbidden edit');
+});
+
+test('write scope: fail closed — a broken checker (exit 2) refuses the commit even for in-scope edits', { timeout: 90000 }, () => {
+  const dir = mk('ws-failclosed-');
+  const { env, bin } = railEnv(dir);
+  const baseSha = initRepo(dir, env);
+  writeStub(bin, {
+    'in/ok.txt': 'allowed edit\n',
+  });
+
+  // Mutated farm: write-scope.js always exits 2 (cannot verify). The rail must refuse the
+  // commit as scope_violation (fail closed), never let an unverifiable check pass.
+  const brokenCheckerRail = makeFarm({
+    'lib/write-scope.js': '#!/usr/bin/env node\nprocess.stderr.write("boom\\n");\nprocess.exit(2);\n',
+  });
+
+  const { res, parsed } = dispatchWithScope(dir, env, 'ws-fc', brokenCheckerRail, 'in/ok.txt');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 1, `expected fail-closed exit 1\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'scope_violation', combined);
+  assert.strictEqual(parsed.commit, null, combined);
+  assert.ok(parsed.error.includes('could not verify'), `error missing fail-closed reason: ${parsed.error}`);
+  assert.strictEqual(git(dir, ['rev-parse', 'refs/heads/ws-fc'], env), baseSha, 'branch tip moved even though the check failed closed');
+});
+
 test('this test file itself has no outbound-secret-scan hits', () => {
   const self = path.join(SCRIPTS, 'dispatch-hetero-diff-secret-scan.test.js');
   const res = cp.spawnSync(process.execPath, [OUTBOUND_SCAN, '--categories', self], { encoding: 'utf8' });
   assert.strictEqual(res.status, 0, `${res.stdout || ''}\n${res.stderr || ''}`);
+});
+
+
+test('codex scratch is outside the worktree and wrapper excludes .tmp-run (with negative control)', () => {
+  for (const broken of [false, true]) {
+    const dir = mk('codex-scratch-');
+    const { env, bin } = railEnv(dir);
+    env.CODEX_HOME = path.join(dir, 'empty-codex-home');
+    env.HOME = path.join(dir, 'home');
+    env.AUTOPILOT_FLEET_TASK = '01M9NK9PHCWBHRG5M50PKFYYE2';
+    fs.mkdirSync(env.CODEX_HOME); fs.mkdirSync(env.HOME);
+    initRepo(dir, env);
+    fs.writeFileSync(path.join(bin, 'codex'), `#!/bin/bash
+if [ "$1" = "exec" ] && [ "\${2:-}" = "--help" ]; then echo --dangerously-bypass-hook-trust; exit 0; fi
+if [ "$1" = "--version" ]; then echo fake; exit 0; fi
+printf '%s\n' "$TMPDIR" > tmpdir-observed
+[ "$TMPDIR" = "$TMP" ] && [ "$TMPDIR" = "$TEMP" ] && [ -w "$TMPDIR" ] || exit 9
+case "$TMPDIR/" in "$PWD/"*) exit 10;; esac
+mkdir -p .tmp-run/g/.git
+printf scratch > .tmp-run/x
+printf changed > README.md
+`, { mode: 0o755 });
+    const rail = broken ? makeFarm({ 'dispatch-hetero.sh': src => src.replace('    _wt_git rm -r --cached --ignore-unmatch -- .tmp-run >/dev/null', '    :') }) : HETERO;
+    const { res, parsed } = dispatch(dir, env, 'fix/codex-scratch', rail, 'codex');
+    assert.ok(parsed, `${res.status} ${res.stdout} ${res.stderr}`);
+    if (broken) {
+      const files = git(dir, ['diff-tree', '--no-commit-id', '--name-only', '-r', 'fix/codex-scratch'], env);
+      assert.ok(files.includes('.tmp-run') || parsed.status === 'boundary_rejected', JSON.stringify(parsed));
+    } else {
+      assert.ok(parsed.commit, JSON.stringify(parsed));
+      const files = git(dir, ['diff-tree', '--no-commit-id', '--name-only', '-r', parsed.commit], env);
+      assert.match(files, /README\.md/);
+      assert.doesNotMatch(files, /\.tmp-run/);
+      const tmp = git(dir, ['show', `${parsed.commit}:tmpdir-observed`], env);
+      assert.ok(path.basename(tmp).includes('.autopilot-nonclaude-deny-tmp-'), tmp);
+      assert.ok(!fs.existsSync(tmp), 'scratch should be cleaned');
+    }
+  }
+});
+
+test('codex scratch-only run converges to no_op, not boundary_rejected', () => {
+  const dir = mk('codex-scratch-only-');
+  const { env, bin } = railEnv(dir);
+  env.CODEX_HOME = path.join(dir, 'empty-codex-home');
+  env.HOME = path.join(dir, 'home');
+  env.AUTOPILOT_FLEET_TASK = '01M9NK9PHCWBHRG5M50PKFYYE2';
+  fs.mkdirSync(env.CODEX_HOME); fs.mkdirSync(env.HOME);
+  initRepo(dir, env);
+  fs.writeFileSync(path.join(bin, 'codex'), `#!/bin/bash
+if [ "$1" = "exec" ] && [ "\${2:-}" = "--help" ]; then echo --dangerously-bypass-hook-trust; exit 0; fi
+if [ "$1" = "--version" ]; then echo fake; exit 0; fi
+mkdir -p .tmp-run/g/.git
+printf scratch > .tmp-run/x
+`, { mode: 0o755 });
+  const { res, parsed } = dispatch(dir, env, 'fix/codex-scratch-only', HETERO, 'codex');
+  assert.ok(parsed, `${res.status} ${res.stdout} ${res.stderr}`);
+  assert.strictEqual(parsed.status, 'no_op', JSON.stringify(parsed));
 });

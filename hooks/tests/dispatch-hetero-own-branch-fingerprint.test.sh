@@ -312,4 +312,36 @@ D1="$(fp_digest "$LIBSRC")"
 assert_neq "$D0" "$D1" "round scope: remote.origin.url still changes the digest"
 git -C "$SBX" config remote.origin.url "$TEST_TMP/origin.git"
 
+# Fleet 01M9J96TG5: dispatch_residue_closeout's end sweep removes ANOTHER round's merged worktree
+# (git worktree remove + git branch -D) after this round's fingerprint was taken. Round scope does
+# not measure it, so the digest must not move — otherwise every sweep would report
+# main_checkout_mutated against the round that just finished.
+D0="$(fp_digest "$LIBSRC")"
+git -C "$SBX" worktree add -q -b other-round-merged "$TEST_TMP/other-round-wt" HEAD
+git -C "$TEST_TMP/other-round-wt" commit -q --allow-empty -m "merged by another round" >/dev/null 2>&1
+git -C "$SBX" worktree remove --force "$TEST_TMP/other-round-wt"
+git -C "$SBX" branch -D other-round-merged >/dev/null
+D1="$(fp_digest "$LIBSRC")"
+assert_eq "$D0" "$D1" "round scope: another round's merged worktree and branch removal do not change the digest"
+
+# Negative control: the pair above is only meaningful if a mid-round mutation of the SAME kind does
+# move the digest. Add another round's worktree, take the fingerprint with it present, then remove
+# it — under round scope the digest is unchanged by the add and unchanged by the removal, so the
+# control has to compare against a mutation round scope DOES measure: the checkout's own branch.
+git -C "$SBX" worktree add -q -b other-round-merged "$TEST_TMP/other-round-wt" HEAD
+D0="$(fp_digest "$LIBSRC")"
+git -C "$SBX" branch -D other-round-merged >/dev/null 2>&1
+git -C "$SBX" worktree remove --force "$TEST_TMP/other-round-wt" >/dev/null 2>&1
+D1="$(fp_digest "$LIBSRC")"
+assert_eq "$D0" "$D1" "neg control: the same add-then-remove pair, fingerprinted mid-flight, is also no mutation"
+git -C "$SBX" branch -D other-round-merged >/dev/null 2>&1
+git -C "$SBX" worktree remove --force "$TEST_TMP/other-round-wt" >/dev/null 2>&1
+# …and the control that proves the digest is not simply frozen: moving the checkout's own branch
+# between the two readings changes it.
+D0="$(fp_digest "$LIBSRC")"
+git -C "$SBX" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "own branch moved" >/dev/null
+D1="$(fp_digest "$LIBSRC")"
+assert_neq "$D0" "$D1" "neg control: the digest is not frozen — moving the checkout's own branch changes it"
+git -C "$SBX" reset -q --hard HEAD~1 >/dev/null
+
 finalize_test

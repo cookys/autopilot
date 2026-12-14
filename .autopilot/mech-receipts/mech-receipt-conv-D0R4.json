@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-D0R4.md@8add59f0c21f726c222f4bd8211f5bd136a051e1#conv-D0R4",
+  "plan_base_sha": "8add59f0c21f726c222f4bd8211f5bd136a051e1",
+  "trio_artifact": "trio-conv-D0R4.json",
+  "pm_ruling": "01M9SS60WJA21C7C9598GNV6NE",
+  "note": "PM ruling 01M9SS60WJA21C7C9598GNV6NE: one single-seat SHIP-AS-IS review (of 206ea4b9faf08867e2eea196bae0b0b8dc486923) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-D0R4",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "206ea4b9faf08867e2eea196bae0b0b8dc486923",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=stamped Minor preservation, blocking coverage precedence at and below the cap, and the collected admission reason; evidence=the added assertions inspect actual decision results, require coverage_class at the cap and no_reachable_scenario below it, and verify the incoming stamp before checking finalization outputs; conclusion=the new assertions distinguish admission from cap precedence and strengthen regression coverage without relaxing existing gates. Static review identified no blocking defect",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-iGiDxk",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "8bf9e73fa1ac60e1813c5fb2b4421585885f7c1c04fa3baf9d867560d1b68cce",
+      "head_sha": "206ea4b9faf08867e2eea196bae0b0b8dc486923"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/hetero-review-loop.js",
+      "mode": "100755",
+      "before": "d1ef47d5f94731e034e3c134dc0b1f19ef6b6e52",
+      "after": "fe4c1496f314082cf2fa0ca66e37673cf7dd3e1c"
+    },
+    {
+      "path": "scripts/lib/finding-class.js",
+      "mode": "100644",
+      "before": "fe567d3f075a2680acb9a4f550cd2df327c22a7c",
+      "after": "63e6df06e7e0d0c39b4f39d358181e106e0792b1"
+    },
+    {
+      "path": "scripts/lib/loop-convergence.js",
+      "mode": "100644",
+      "before": "8baf820a2613c4f8f27469c64397a3cf0c01f05f",
+      "after": "ec5036740192eff55bb53e1773608269b5fcdfef"
+    }
+  ]
+}

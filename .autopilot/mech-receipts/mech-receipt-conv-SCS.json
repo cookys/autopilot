@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-SCS.md@4d2dd7302e254f2a60fb020d47a2b1bc7c33e5aa#conv-SCS",
+  "plan_base_sha": "4d2dd7302e254f2a60fb020d47a2b1bc7c33e5aa",
+  "trio_artifact": "trio-conv-SCS.json",
+  "pm_ruling": "01M97DSFKPQ7W0YRQ3JW7QJXF3",
+  "note": "PM ruling 01M97DSFKPQ7W0YRQ3JW7QJXF3: one single-seat SHIP-AS-IS review (of f1a3378579efce54c8cac228254351d03e8d40f8) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-SCS",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "f1a3378579efce54c8cac228254351d03e8d40f8",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/seat-config-set.js (dotted --set/--remove-from parse, __proto__/prototype/constructor rejection, lexical plus realpath .claude refusal, preview-before-write, COPYFILE_EXCL backup, wx temp plus rename, sha16 of actual buffers, shell-quoted rollback) and scripts/seat-config-set.test.js plus both doc mirrors; evidence=preview returns before backup and the test keeps the original bytes with only config.json in the directory; before_sha16/after_sha16 hash the read buffer and the written buffer while the test recomputes sha256 from those bytes rather than literals; a second identical --apply prints unchanged and does not add a backup; --remove-from drops every strict match to [\"two\"]; removing the Refusing .claude gate makes the blocked path fail /Refusing .claude/ (ENOENT or a write); no existing gate file is edited; conclusion=the frozen acceptance surfaces hold and no in-scope correctness, security, or completeness failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-3ifPxg",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "265e2b7e363db655876a8e6ba9e336d604e746b5efd75aa009196000b7cd8921",
+      "head_sha": "f1a3378579efce54c8cac228254351d03e8d40f8"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/seat-config-set.js",
+      "mode": "100644",
+      "before": null,
+      "after": "38c715d03a1e373e71e56bfd47543ddbb79e06f4"
+    }
+  ]
+}

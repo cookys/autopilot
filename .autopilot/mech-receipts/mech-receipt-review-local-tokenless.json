@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-12-review-local-tokenless.md@9db58b0369e63513d7eaddff1c27c5ea60d74a83#review-local-tokenless",
+  "plan_base_sha": "9db58b0369e63513d7eaddff1c27c5ea60d74a83",
+  "trio_artifact": "trio-review-local-tokenless.json",
+  "pm_ruling": "01M9NBKBFQPCYMZ3SB6AHEEN7R",
+  "note": "PM ruling 01M9NBKBFQPCYMZ3SB6AHEEN7R: one single-seat SHIP-AS-IS review (of 4053b137965dd755edd2f307365982e22b5319e5) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "review-local-tokenless",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "4053b137965dd755edd2f307365982e22b5319e5",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=cc-shim tokenless gating, guard skip, auth precondition, and child env in scripts/dispatch-author.sh, scripts/dispatch-review.sh, and the matching platforms/codex copies, plus the review endpoint-retreat reset and hooks/tests/dispatch-local-tokenless.test.sh; evidence=CCSHIM_TOKENLESS is set only for runner cc-shim when the resolved bearer is empty, JSON token_present is false, and transport is loopback or plaintext_private, the seat guard runs unless that flag is 1 with both ENDPOINT and ANTHROPIC_BASE_URL set, launch unsets CLAUDE_CODE_OAUTH_TOKEN, CLAUDE_CODE_OAUTH_REFRESH_TOKEN, and CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR and sets ANTHROPIC_AUTH_TOKEN=local-no-auth, review retreat clears the flag before re-checking, and the test requires review --runner local and author --endpoint qwen_local to see BASE_URL=http://127.0.0.1:9 with OAUTH=unset and AUTH=local-no-auth while public https and endpoint-less cc-shim stay refused with the stub absent; conclusion=the exemption matches the token-seat contract and no in-scope correctness, security, or completeness failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-3RGHVR",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "dcc29b299e14a15b0b4453a835473c308b670b8255e7c2dec816dcab3481fa85",
+      "head_sha": "4053b137965dd755edd2f307365982e22b5319e5"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-author.sh",
+      "mode": "100755",
+      "before": "f43aa28c52816003d359f67cf5a85a9a870b23eb",
+      "after": "92d45b80981533dcc535353d74800b6a44cbe7c3"
+    },
+    {
+      "path": "scripts/dispatch-review.sh",
+      "mode": "100755",
+      "before": "2e9823695c6f6603baf77896b92a25766c536740",
+      "after": "47caea0a6573f0f7e0337cf225d333fa3aa58c5d"
+    }
+  ]
+}

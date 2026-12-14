@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-LRO.md@79093ea16e12c2f5e0fd4c3ff26e4ab505721d3c#conv-LRO",
+  "plan_base_sha": "79093ea16e12c2f5e0fd4c3ff26e4ab505721d3c",
+  "trio_artifact": "trio-conv-LRO.json",
+  "pm_ruling": "01M9K9EM79K96S5PTNVZQ6WQER",
+  "note": "PM ruling 01M9K9EM79K96S5PTNVZQ6WQER: one single-seat SHIP-AS-IS review (of 277be51ef1dcac09d35982122bb3c389f7a5ad3c) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-LRO",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "277be51ef1dcac09d35982122bb3c389f7a5ad3c",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=prefetch gate and all five die_precondition paths in both mirrored dispatch-hetero.sh copies; stdout-only `fleet task show` capture; cc-shim test green, `--runner local`, red 1, red 2, red 3, keep, and noisy-stderr cases; worktree count and prompt order assertions; evidence=both files share index f59d8c007a..8a1ccb5ee9 and the same gate (FLEET_READONLY and SANDBOX=read-only or IS_CCSHIM), leaving the codex seat equivalent and the earlier `--sandbox bwrap` refusal untouched; every prefetch refusal string includes `; hint:`; task show stays command-substitution stdout with done-when optional; the test derives the worktree count before/after, pins the ticket header, body, done_when line, banner-before-brief order, and `task show`/`done-when` log lines, and the red/keep cases go red if prefetch is swallowed, `task show` leaks, the hint is missing, or fleet stderr enters the prompt; conclusion=the LRO seat extension meets the frozen spec and no in-scope correctness, security, or completeness failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-bqwt21",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "7e3f27a61a6dd0d7dd9f393f318ace392972f5d9470e2b9c3e2f4e06a921de1d",
+      "head_sha": "277be51ef1dcac09d35982122bb3c389f7a5ad3c"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "f59d8c007ae0bcd6042ad6e6e6a21ddccc57882e",
+      "after": "8a1ccb5ee9d7f211d303f7a00dd1d7f64f82b644"
+    }
+  ]
+}

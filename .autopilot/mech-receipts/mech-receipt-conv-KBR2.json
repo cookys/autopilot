@@ -1,0 +1,57 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-KBR2.md@3c37571929d37024b042b05b006cbcaceb1bf92b#conv-KBR2",
+  "plan_base_sha": "3c37571929d37024b042b05b006cbcaceb1bf92b",
+  "trio_artifact": "trio-conv-KBR2.json",
+  "pm_ruling": "01M9S0XR35C9MMFJKXGK7ZWKVP",
+  "note": "PM ruling 01M9S0XR35C9MMFJKXGK7ZWKVP: one single-seat SHIP-AS-IS review (of 6767c862828d6f64aa9d1a26a8a6316e735b4893) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "conv-KBR2",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "6767c862828d6f64aa9d1a26a8a6316e735b4893",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=dynamic broker group resolution and probe path in scripts/lib/cursor-broker-client.js, direct-vs-wrapper worker dispatch in scripts/dispatch-hetero.sh, git failure diagnostics in scripts/lib/cursor-broker-run.js, mirror parity under platforms/codex/plugin/scripts/, and negative-control unit/process tests in scripts/lib/cursor-broker-run.test.js; evidence=brokerGroup resolves the group from env override then stat -c %G -- <socket> with lanegit fallback, dispatch-hetero.sh fails closed via die_precondition on resolution failure and preserves explicit wrapper overrides while bypassing sg only when id -Gn already matches the resolved group via grep -Fxq --, all three mirrored scripts have identical git blob hashes across scripts/ and platforms/codex/plugin/scripts/ (862e74f313, 40a91f55bf, 15e6ada37b), and cursor-broker-run.test.js directly exercises resolveBrokerGroup precedence and single-line git failure rc/stderr formatting; conclusion=the KBR2 changes compute group state dynamically without relaxing existing gates or breaking mirror parity, and no concrete in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-P0NUiZ",
+      "error": null,
+      "usage": {
+        "total_tokens": 29347,
+        "input_tokens": 7216,
+        "output_tokens": 22131,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "2aa525c68e4cacf2ec10c0fee3403a7cdb568e3b5930d936bec4012dbc57ced5",
+      "head_sha": "6767c862828d6f64aa9d1a26a8a6316e735b4893"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "35e0727599d89e55f1feb060d1d3fe3af347cbd0",
+      "after": "862e74f3132d12760e8df1ebc8de50c47be3683a"
+    },
+    {
+      "path": "scripts/lib/cursor-broker-client.js",
+      "mode": "100644",
+      "before": "d92a3db6cca8e11a20f82bdac54915ed1c23fe85",
+      "after": "40a91f55bf4108bc1d94222f2ca8442f28a0d989"
+    },
+    {
+      "path": "scripts/lib/cursor-broker-run.js",
+      "mode": "100644",
+      "before": "2e302c8c96d5389cf57876350f01519be23fa724",
+      "after": "15e6ada37b0f36f1f6b13a3718869484c3a59545"
+    }
+  ]
+}

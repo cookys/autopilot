@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-ROF.md@6b018b962a02752c508548ef2d8c0b829de0cb3d#conv-ROF",
+  "plan_base_sha": "6b018b962a02752c508548ef2d8c0b829de0cb3d",
+  "trio_artifact": "trio-conv-ROF.json",
+  "pm_ruling": "01M9P828VZBR934MBYR05SVS6K",
+  "note": "PM ruling 01M9P828VZBR934MBYR05SVS6K: one single-seat SHIP-AS-IS review (of eb1d68969954832ccadddf9afa9b14d667930f71) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-ROF",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "eb1d68969954832ccadddf9afa9b14d667930f71",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=allowlist and spawn in scripts/lib/fleet-readonly-broker.js and platforms/codex/plugin/scripts/lib/fleet-readonly-broker.js; shim protocol in both fleet-readonly-shim.js copies; --fleet-readonly parse, bwrap precondition, sandbox_setup argv, reap_sandbox_config_dir, abort_dispatch, and detached declare -p in both dispatch-hetero.sh copies; scripts/tests/fleet-readonly.test.js; docs/dev/scripts-index.md and docs/scripts-inventory.md; evidence=allowed() accepts only task show <non-flag id>, task done-when <non-flag id> show, recent, and tasks args matching one flag regex, then spawn(fleet, args) with no shell and a null-byte reject; the test requires the stub call log to equal exactly [task show direct, task show abc, task done-when abc show, tasks --all --json, recent] while task accept/result/send/reply/cancel/approve and the accept probe stay off that log with rc 2; FLEET_TEST_MUTANT=1 rewrites the guard to if(false) so those rc checks exit 42; sandbox argv keeps --ro-bind / / and the gitfile --ro-bind, binds only the fresh fleet-readonly dir, and the test rejects a --bind of /run/user; the broker pid is killed and its dir removed in reap, and sandbox_teardown runs after a failed setup and on bwrap abort; both trees share blobs broker 333a2e6d5c, shim 5ecefb982a, dispatch-hetero 68cf6da676; conclusion=the read-only command contract holds, existing bwrap gates are intact, and removing the allowlist check fails closed, so no in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-Q6tMiW",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "451c9f8fcf418a38a9c15fcd2c6172db14307635d1e9438b5e90a5a537ad5bc3",
+      "head_sha": "eb1d68969954832ccadddf9afa9b14d667930f71"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "161e3cf035c52c08eff4b573c7015eb700f82d2f",
+      "after": "68cf6da67603cbc6516aae60953ee9518e1e883a"
+    },
+    {
+      "path": "scripts/lib/fleet-readonly-broker.js",
+      "mode": "100644",
+      "before": null,
+      "after": "333a2e6d5cde2ba3929270c1724bdb81068ec857"
+    },
+    {
+      "path": "scripts/lib/fleet-readonly-shim.js",
+      "mode": "100644",
+      "before": null,
+      "after": "5ecefb982ae842f05b749ded036f13522233d9b1"
+    }
+  ]
+}

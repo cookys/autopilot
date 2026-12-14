@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-TR.md@5bda653d536bd53a075fe81fef2cdbe4c935df43#conv-TR",
+  "plan_base_sha": "5bda653d536bd53a075fe81fef2cdbe4c935df43",
+  "trio_artifact": "trio-conv-TR.json",
+  "pm_ruling": "01M9NK9PHCWBHRG5M50PKFYYE2",
+  "note": "PM ruling 01M9NK9PHCWBHRG5M50PKFYYE2: one single-seat SHIP-AS-IS review (of 0b7527637db785509f8e06833a4733ab60dc0218) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-TR",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "0b7527637db785509f8e06833a4733ab60dc0218",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=codex sibling TMPDIR mktemp plus cleanup case; both run_worker exec sites (first and same-tier retry) and the sandbox bind; codex-only git rm before run_strict_staged_precheck; codex-only DIRTY pathspec versus the unchanged non-codex status; mirrored dispatch-hetero.sh and nonclaude-home-deny.sh; secret-scan dispatch() defaults and the two new tests; evidence=both mirrors stay identical (index a5255b7313..8d1619038d and 52913ad522..77e5c33781); TMPDIR/TMP/TEMP are quoted \"$7\" at both execs; mktemp \"${WT}.autopilot-nonclaude-deny-tmp-XXXXXX\" matches the added *.autopilot-nonclaude-deny-tmp-* arm; non-codex DIRTY and staged precheck are untouched; runner default grok keeps model grok-4.5; the negative control deletes only the rm line and requires .tmp-run in the live diff-tree or boundary_rejected; the positive path reads TMPDIR from the tmpdir-observed blob and scratch-only requires status no_op; conclusion=TR convergence, live readings, negative control, mirror identity, and the existing non-codex/precheck gates hold, so no in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-F9lIRH",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "48185dbfd0417f2e4cde847d36af5426729a90848874fadc92b7012c1bf01d46",
+      "head_sha": "0b7527637db785509f8e06833a4733ab60dc0218"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "a5255b7313766556d212b70a498d9d9fe7636f42",
+      "after": "8d1619038d6eb4f95c4e8ab7c1e511e5704c0791"
+    },
+    {
+      "path": "scripts/lib/nonclaude-home-deny.sh",
+      "mode": "100644",
+      "before": "52913ad5226e1ddb2e18b549727d348b03312a95",
+      "after": "77e5c33781482d80a5ae4cfc4fc8268430107619"
+    }
+  ]
+}

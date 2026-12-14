@@ -234,10 +234,10 @@ agent_event_reclaim_file() {
 _aee_progress_loop() {
   local owner="$1" wt="$2" log="$3"
   local last head off=0 size line
-  last="$(git -C "$wt" rev-parse HEAD 2>/dev/null || true)"
+  last="$(_aee_progress_head "$wt")"
   while kill -0 "$owner" 2>/dev/null; do
     sleep "${AUTOPILOT_LEASE_POLL_S:-10}"
-    head="$(git -C "$wt" rev-parse HEAD 2>/dev/null || true)"
+    head="$(_aee_progress_head "$wt")"
     if [ -n "$head" ] && [ "$head" != "$last" ]; then
       last="$head"
       agent_event_emit_progress "progress:commit ${head:0:16}"
@@ -250,6 +250,14 @@ _aee_progress_loop() {
       off="$size"
     fi
   done
+}
+
+_aee_progress_head() {
+  if declare -F wt_gitfile_check >/dev/null && declare -F _wt_git >/dev/null; then
+    wt_gitfile_check && _wt_git rev-parse HEAD 2>/dev/null || true
+  else
+    git -C "$1" rev-parse HEAD 2>/dev/null || true
+  fi
 }
 
 # Start one background watcher for the run: new commit in <worktree> and `progress:test <cmd> rc=<n>` lines

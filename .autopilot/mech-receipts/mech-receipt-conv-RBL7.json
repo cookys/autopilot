@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-RBL7.md@286474d8688a5b04df614323f068666e1bdb73c7#conv-RBL7",
+  "plan_base_sha": "286474d8688a5b04df614323f068666e1bdb73c7",
+  "trio_artifact": "trio-conv-RBL7.json",
+  "pm_ruling": "01M9QYW4XSG9YYVZ8RDM9Q79Y0",
+  "note": "PM ruling 01M9QYW4XSG9YYVZ8RDM9Q79Y0: one single-seat SHIP-AS-IS review (of 64a6e3b0a446ef1a26a5f7ef1c9605c66cb12d4c) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "conv-RBL7",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "64a6e3b0a446ef1a26a5f7ef1c9605c66cb12d4c",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=liveFacts JSON slicing and edge cases in both scripts/lib/readback-gate.js and platforms/codex/plugin/scripts/lib/readback-gate.js, mirror parity, gate preservation, and negative control in scripts/tests/readback-gate.test.js; evidence=both mirrors transition identically from ca34facbed to 13fdbe5d86, indexOf('{') to lastIndexOf('}') + 1 parses warning-prefixed task JSON while missing or reversed braces produce empty or single-brace slices caught by try/catch without altering validateVerdict or relaxing any gate, and the new test passes with the slice and fails with releases=[] when reverted because doneWhen is empty; conclusion=all four review criteria are satisfied and no concrete in-scope MUST-FIX defect remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-CBgg7l",
+      "error": null,
+      "usage": {
+        "total_tokens": 12237,
+        "input_tokens": 2830,
+        "output_tokens": 9407,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "06db33a5e8339fb31c94280c99d08a2aaa45f5938f3ad4db4fe80a17cff742fb",
+      "head_sha": "64a6e3b0a446ef1a26a5f7ef1c9605c66cb12d4c"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/readback-gate.js",
+      "mode": "100644",
+      "before": "ca34facbed8fd02aafa8a5b323492f6ebefedd8e",
+      "after": "13fdbe5d8654831f05aaacf990944375aa0e4f94"
+    }
+  ]
+}

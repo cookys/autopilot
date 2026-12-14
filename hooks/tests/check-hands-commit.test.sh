@@ -170,5 +170,15 @@ eq "CHANGE-PINNING: feat(x) tip with flag exits 1" "1" "$WBAD_RC"
 OUT="$(node "$G" --repo "$R" --base "$WOK" --head "$WBAD")"; FEAT_RC=$?
 eq "PRESERVATION GUARD: feat(x) tip without flag still exits 0" "0" "$FEAT_RC"
 
+# 12. A range whose diff-tree output exceeds spawnSync's 1 MiB default still runs.
+# RED before the maxBuffer fix: exit 3, error "git diff-tree failed (null): ".
+BIGB="$(git -C "$R" rev-parse HEAD)"
+mkdir -p "$R/big"
+node -e 'const fs=require("fs");const d=process.argv[1];const pad="p".repeat(180);for(let i=0;i<6000;i++)fs.writeFileSync(`${d}/${pad}${i}.txt`,"x"+i)' "$R/big"
+git -C "$R" add big && git -C "$R" commit -qm "big range"
+BIGH="$(git -C "$R" rev-parse HEAD)"
+OUT="$(node "$G" --repo "$R" --base "$BIGB" --head "$BIGH" 2>/dev/null)"; BIG_RC=$?
+eq "diff-tree output over 1 MiB: exit 0, not 3" "0" "$BIG_RC"
+
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

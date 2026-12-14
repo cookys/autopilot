@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-G2W.md@4b4225a76e7997eaadecf166e837bf2c81bde081#conv-G2W",
+  "plan_base_sha": "4b4225a76e7997eaadecf166e837bf2c81bde081",
+  "trio_artifact": "trio-conv-G2W.json",
+  "pm_ruling": "01M9NKFDRQMBQ0MX6C0AKX3P97",
+  "note": "PM ruling 01M9NKFDRQMBQ0MX6C0AKX3P97: one single-seat SHIP-AS-IS review (of 4d9b28c7ef0fb11bd00cff416d6aa11c39fc122e) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-G2W",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "4d9b28c7ef0fb11bd00cff416d6aa11c39fc122e",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=G2W `--readout` tally, result-mtime overdue gate and `digest` guard, `--expect`/`--ack` CLI gates, panel ack-after-read plus 0700 results retention, `scripts/` and `platforms/codex/plugin/scripts/` mirrors, readout negative-control test; evidence=overdue and 總數 are computed by hashing every `*.result.json`, accepting an ack only when key, sha256, and acknowledged_at all match, and applying the existing 600000ms result mtime threshold; the new test expects 3/3, then 1/3 after two real `--ack`s, then 2/3 after the acked body changes with mtime held old, so dropping sha binding, ack recognition, or the live count fails that test; non-readout still requires `--expect`, `--readout` is rejected together with `--ack` or `--expect`, and the key regex is unchanged; both mirrored hunks match and the panel acks only non-barred keys absent from missingSet before leaving the 0700 dir in place; conclusion=G2W counts come from current files, the negative control goes red if that fix is removed, mirrors match, and existing wait/ack gates stay intact, so no MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-cgRzul",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "78e4979f3853a1a212ee6abd9040e8ba08f5bffbbcd9606dc15bf45f450e35fe",
+      "head_sha": "4d9b28c7ef0fb11bd00cff416d6aa11c39fc122e"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-panel.js",
+      "mode": "100644",
+      "before": "e6e7bc7ee5138c4b7d18526a46dd6a13d5a05d90",
+      "after": "691c4cd9674e650dc6b94a2d881fdbf4c8a4f4f8"
+    },
+    {
+      "path": "scripts/wait-dispatch-results.js",
+      "mode": "100755",
+      "before": "bc84c9d2e818a9f40f83218f55692d3148e37999",
+      "after": "e9a7b9fc0a834d8b116ac725b61921fa6c9f912c"
+    }
+  ]
+}

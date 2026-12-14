@@ -12,6 +12,9 @@ process.on('exit', () => { try { require('fs').rmSync(process.env.AUTOPILOT_FORE
 // AUTOPILOT_QUALIFY_SEED) must grade that campaign. A second, in-process
 // provider checks that a restarted session is sent only the brief, the
 // worktree, and .autopilot/.
+// The two in-process sittings pass sharedFixture and a campaignSubset; the CLI
+// sitting keeps fresh fixtures and the remote transport, subsetting via the
+// evidence-dir-gated AUTOPILOT_FOREMAN_CAMPAIGN_SUBSET env seam.
 
 const assert = require('assert');
 const http = require('http');
@@ -60,6 +63,8 @@ function checkSecondSession() {
   let proseUsed = false;
   const remoteSitting = runForemanQualification({
     engine: 'engine-remote-1',
+    sharedFixture: true,
+    campaignSubset: [{ family: 'H' }], // the property is "family H opens a second session"
     foreman: createRemoteForeman({
       callProvider(payload) {
         seen.push(payload);
@@ -85,6 +90,8 @@ function checkUnparsedTurnContinues() {
   let calls = 0;
   const sitting = runForemanQualification({
     engine: 'engine-remote-2',
+    sharedFixture: true,
+    campaignSubset: [{ family: 'A1' }], // the property holds on any campaign
     foreman: createRemoteForeman({
       callProvider() {
         calls += 1;
@@ -175,6 +182,13 @@ async function main() {
   const hashC = 'c'.repeat(64);
   const env = { ...process.env, QRP_TRANSPORT: 'http', QRP_PROMPT_MODE: 'foreman', QRP_BASE_URL: baseUrl, QRP_AUTH_TOKEN: 'stub-token', QRP_MODEL: 'foreman-stub', QRP_PROVIDER: 'foreman-stub', QRP_HTTP_EFFORT: 'low' };
   delete env.AUTOPILOT_QUALIFY_SEED;
+  // Subset seam: engine-qualify has no flag to name campaigns, so the CLI
+  // sitting reads the subset from this env var (honoured only because the
+  // evidence dir is overridden above). The exam path, fresh fixtures per
+  // campaign, and the remote transport are all kept; only the campaign count
+  // is cut. A1/B/E are solvable in both trials, so the first-solvable-campaign
+  // assertion below still has a real record to read.
+  env.AUTOPILOT_FOREMAN_CAMPAIGN_SUBSET = JSON.stringify([{ family: 'A1' }, { family: 'B' }, { family: 'E' }]);
   const providerEnv = ['QRP_TRANSPORT', 'QRP_PROMPT_MODE', 'QRP_BASE_URL', 'QRP_AUTH_TOKEN', 'QRP_MODEL', 'QRP_PROVIDER', 'QRP_HTTP_EFFORT'];
   const args = [
     'scripts/engine-qualify.js', 'foreman',

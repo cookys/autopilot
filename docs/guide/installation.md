@@ -38,7 +38,7 @@ git clone https://github.com/cookys/autopilot.git
 cd autopilot
 ./scripts/install-opencode.sh
 bash hooks/tests/opencode-v2-plugin.test.sh
-opencode2
+opencode
 ```
 
 The installer configures shared skills, installs the pinned V2 extension dependency,

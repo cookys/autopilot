@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-11-fail-lines-dispatch.md@0c4f518b448e105949f958bb5ce7f3d6856cd60d#fail-lines-dispatch",
+  "plan_base_sha": "0c4f518b448e105949f958bb5ce7f3d6856cd60d",
+  "trio_artifact": "trio-fail-lines-dispatch.json",
+  "pm_ruling": "01M9JGH3AJTF6TW3VPVYWRJVNK",
+  "note": "PM ruling 01M9JGH3AJTF6TW3VPVYWRJVNK: one single-seat SHIP-AS-IS review (of 01123f5fe66f1c77b59d46eff80a99bdb56184cb) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "fail-lines-dispatch",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "01123f5fe66f1c77b59d46eff80a99bdb56184cb",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=both detached setsid branches in scripts/dispatch-hetero.sh and its mirror platforms/codex/plugin/scripts/dispatch-hetero.sh, the added grep-count assertions and executable bit in hooks/tests/dispatch-hetero-stderr-fd.test.sh, and the removal of the stray fd-listing artifact file; evidence=both script files have identical pre/post blob hashes (fa1889c035..8518e3a8a7) and unset HETERO_ORIG_STDERR immediately after closing the fd in both WT_LOCK_FD and non-WT_LOCK_FD branches before source/detached_main, both BRE grep patterns in the test match the two setsid lines in $SCRIPT and $MIRROR without unintended expansion, and the deleted file was an accidental /proc/fd dump; conclusion=the diff cleanly closes and unsets HETERO_ORIG_STDERR across both mirrored launchers with matching test verification and no in-scope correctness, security, or completeness defect remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-rlcJQY",
+      "error": null,
+      "usage": {
+        "total_tokens": 10701,
+        "input_tokens": 3815,
+        "output_tokens": 6886,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "5fd1b7f826442cd1f98195060966062d79fe836b174b106ee9da85bf348a82d5",
+      "head_sha": "01123f5fe66f1c77b59d46eff80a99bdb56184cb"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "e150f0967766f2a4151490d17c2f51d150714bf3",
+      "after": "8518e3a8a75bf9258627e466a0cc4143635dcc43"
+    }
+  ]
+}

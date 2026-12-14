@@ -7,6 +7,9 @@
  * Usage:
  *   node scripts/plan-to-tasks.js --receipt <freeze-receipt.json> [--repo <dir>]
  *   --repo: read the receipt commit from that git repo instead of cwd.
+ *   --open-on-start: preview missing deliverables whose title contains [started].
+ *   --open-on-start --apply: dispatch those deliverables; dependencies need existing tasks.
+ *   --coverage reports unstarted_with_tasks (non-cancelled, distinct phases).
  *   PLAN_TO_TASKS_ASSIGNEE_MAP="P1=addr,P2=addr": per-phase executor override.
  *
  * Pre-checks (exit 1 on failure, zero fleet mutations):
@@ -14,9 +17,19 @@
  *   2. `git show <commit>:<path>` bytes sha256 === receipt.sha256
  *   3. `check-plan-phases.js` lint passes
  *
+ * Deliverables-only: a phase row whose acceptance_cmd is "-" or empty is not an independently
+ * verifiable deliverable and gets no task of its own. It is folded into its host: the first
+ * phase in topological order that depends on it (directly or transitively) and has its own
+ * acceptance_cmd. The host task's body lists the folded ids on an `Includes: ` line, and its
+ * Title line joins the folded titles with " + "; the host also queues after the folded phases'
+ * dependencies (deduplicated, minus the host's own id and the folded ids). A phase without
+ * acceptance and without a dependent deliverable gets no task and prints
+ * "plan-to-tasks: phase <id> has no acceptance and no dependent deliverable; folded into nothing"
+ * to stderr (exit codes unchanged).
+ *
  * Exit codes:
- *   0 — all frozen phases exist 1-to-1 as fleet child tasks
- *   1 — verification failed, fleet error, or phase/task 1-to-1 mismatch
+ *   0 — every acceptance-holding phase has a fleet child task; folded phases are covered by their host's Includes line
+ *   1 — verification failed, fleet error, or an acceptance-holding phase/task mismatch
  *   2 — missing --receipt or invalid CLI arguments
  *
  * Node >= 20.10, built-ins only.
@@ -35,7 +48,7 @@ const SYNC_COMMENT_MAX_BYTES = 3500;
 
 function usage() {
   process.stderr.write(
-    'Usage: node scripts/plan-to-tasks.js --receipt <freeze-receipt.json> [--repo <dir>] [--parent <id>] [--sync | --coverage] [--bind <phase>=<task id>]...\n'
+    'Usage: node scripts/plan-to-tasks.js --receipt <freeze-receipt.json> [--repo <dir>] [--parent <id>] [--sync | --coverage | --open-on-start [--apply]] [--bind <phase>=<task id>]...\n'
   );
 }
 
@@ -45,6 +58,8 @@ function parseArgs(argv) {
   let parentId = null;
   let sync = false;
   let coverage = false;
+  let openOnStart = false;
+  let apply = false;
   const binds = new Map();
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -52,7 +67,11 @@ function parseArgs(argv) {
       usage();
       process.exit(0);
     }
-    if (arg === '--sync') {
+    if (arg === '--apply') {
+      apply = true;
+    } else if (arg === '--open-on-start') {
+      openOnStart = true;
+    } else if (arg === '--sync') {
       sync = true;
     } else if (arg === '--coverage') {
       coverage = true;
@@ -100,12 +119,16 @@ function parseArgs(argv) {
     usage();
     process.exit(2);
   }
-  if (sync && coverage) {
+  if (apply && !openOnStart) {
+    process.stderr.write('plan-to-tasks: --apply requires --open-on-start\n');
+    process.exit(2);
+  }
+  if ((sync && coverage) || (openOnStart && (sync || coverage))) {
     process.stderr.write('plan-to-tasks: --sync and --coverage are mutually exclusive\n');
     usage();
     process.exit(2);
   }
-  return { receiptPath, repoDir, parentId, sync, coverage, binds };
+  return { receiptPath, repoDir, parentId, sync, coverage, openOnStart, apply, binds };
 }
 
 function parsePhasesTable(markdown) {
@@ -179,6 +202,58 @@ function topoSort(phases) {
   return sorted;
 }
 
+// A frozen phase is started only when explicitly marked in its title.
+function isStarted(phase) {
+  return /\[started\]/i.test(phase.title);
+}
+
+function hasAcceptance(phase) {
+  const cmd = String(phase.acceptanceCmd || '').trim();
+  return cmd !== '-' && cmd !== '';
+}
+
+/**
+ * Fold acceptance-less phases into hosts (deliverables-only policy).
+ * A host is the first phase in topological order that transitively depends on the folded phase
+ * and has its own acceptance_cmd. Returns { hostFor, foldedInto, orphans }.
+ *   hostFor: host id -> [folded phase ids]
+ *   foldedInto: folded phase id -> host id
+ *   orphans: [phase ids] with no acceptance and no dependent deliverable
+ */
+function computeFolding(phases) {
+  const byId = new Map(phases.map((p) => [p.id, p]));
+  const transitiveDeps = new Map(phases.map((p) => [p.id, new Set()]));
+  for (const p of phases) {
+    const acc = transitiveDeps.get(p.id);
+    for (const dep of p.deps) {
+      acc.add(dep);
+      for (const up of transitiveDeps.get(dep) || []) acc.add(up);
+    }
+  }
+  const hostFor = new Map();
+  const foldedInto = new Map();
+  const orphans = [];
+  for (const p of phases) {
+    if (hasAcceptance(p)) continue;
+    let host = null;
+    for (const cand of phases) {
+      if (cand.id === p.id || !hasAcceptance(cand)) continue;
+      if ((transitiveDeps.get(cand.id) || new Set()).has(p.id)) {
+        host = cand;
+        break;
+      }
+    }
+    if (!host) {
+      orphans.push(p.id);
+      continue;
+    }
+    foldedInto.set(p.id, host.id);
+    if (!hostFor.has(host.id)) hostFor.set(host.id, []);
+    hostFor.get(host.id).push(p.id);
+  }
+  return { hostFor, foldedInto, orphans };
+}
+
 function runFleet(fleetBin, args) {
   const res = spawnSync(fleetBin, args, {
     encoding: 'utf8',
@@ -197,15 +272,26 @@ function runFleet(fleetBin, args) {
 }
 
 function extractPhaseMarkers(task, planPath) {
+  // An `Includes: ` line only reads as a phase marker on a task that already carries the Plan: line;
+  // a bare Includes line in unrelated prose must not claim a phase.
   // The marker may sit in the title/body or in any task comment (a phase task filed without one gets it as a comment).
-  const text = [String(task.title || task.body || ''), ...(Array.isArray(task.comments) ? task.comments.map((c) => String((c && c.text) || '')) : [])].join('\n');
+  const text = [String(task.title || ''), String(task.body || ''), ...(Array.isArray(task.comments) ? task.comments.map((c) => String((c && c.text) || '')) : [])].join('\n');
   // Identity is the plan path; any @<sha> (or none) matches, so tasks filed before a plan commit still count.
   const prefix = new RegExp(`^(?:--tag\\s+\\S+\\s+)?Plan: ${planPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:@[0-9a-f]{7,40})? Phase: `);
+  const includesRe = /^Includes:\s*/;
   const ids = [];
+  let sawPlanLine = false;
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim();
+    let rest = null;
     const match = line.match(prefix);
-    const rest = match ? line.slice(match[0].length) : null;
+    if (match) {
+      sawPlanLine = true;
+      rest = line.slice(match[0].length);
+    } else {
+      const inc = line.match(includesRe);
+      if (inc && sawPlanLine) rest = line.slice(inc[0].length);
+    }
     if (rest !== null) {
       for (const token of rest.split(',')) {
         const id = token.trim().split(/\s+/)[0];
@@ -244,7 +330,7 @@ function parseCreatedTaskId(raw) {
 }
 
 function main() {
-  const { receiptPath, repoDir, parentId: cliParentId, sync, coverage, binds } = parseArgs(process.argv.slice(2));
+  const { receiptPath, repoDir, parentId: cliParentId, sync, coverage, openOnStart, apply, binds } = parseArgs(process.argv.slice(2));
 
   let receipt;
   try {
@@ -298,7 +384,7 @@ function main() {
   const fleetBin = process.env.PLAN_TO_TASKS_FLEET_BIN || 'fleet';
   const parentId = cliParentId || process.env.PLAN_TO_TASKS_PARENT || '';
 
-  if (sync || coverage) {
+  if (sync || coverage || (openOnStart && !apply)) {
     if (sync && !parentId) {
       process.stderr.write('plan-to-tasks: --sync requires --parent <id> or PLAN_TO_TASKS_PARENT\n');
       process.exit(2);
@@ -326,6 +412,14 @@ function main() {
         }
       }
 
+      if (openOnStart) {
+        const rows = phases.map((p) => ({ id: p.id, title: p.title,
+          action: !hasAcceptance(p) || !isStarted(p) ? 'skip' :
+            phaseToTasks.get(p.id).length ? 'already_open' : 'open' }));
+        process.stdout.write(JSON.stringify({ ok: true, mode: 'open-on-start', dry_run: true, phases: rows }) + '\n');
+        return;
+      }
+
       if (coverage) {
         const phaseRows = phases.map((p) => {
           const matched = phaseToTasks.get(p.id) || [];
@@ -346,6 +440,7 @@ function main() {
             total: phaseRows.length,
             covered,
             gaps,
+            unstarted_with_tasks: phases.filter((p) => !isStarted(p) && phaseToTasks.get(p.id).length > 0).length,
             phases: phaseRows,
           }) + '\n'
         );
@@ -353,16 +448,21 @@ function main() {
       }
 
       // --sync mode: build plan-sync:v1 snapshot, write to parent task, list dispatchable only (no auto-dispatch, no --queue)
+      // A folded phase (no acceptance) has no task of its own: it inherits its host's task_ids.
+      const { foldedInto: syncFoldedInto } = computeFolding(phases);
+      const hostTaskIds = (hostId) => (phaseToTasks.get(hostId) || []).map((t) => String(t.task_id || t.id));
       const phaseEntries = phases.map((p) => {
         const matched = phaseToTasks.get(p.id) || [];
+        const foldedHost = hasAcceptance(p) ? null : syncFoldedInto.get(p.id);
+        const taskIds = foldedHost ? hostTaskIds(foldedHost) : matched.map((t) => String(t.task_id || t.id));
         return {
           id: p.id,
           size: p.size,
           depends_on: p.deps,
           needs_look: String(p.needsLook).toLowerCase() === 'yes',
           title: p.title,
-          task_ids: matched.map((t) => String(t.task_id || t.id)),
-          status: classifyTaskStatus(matched),
+          task_ids: taskIds,
+          status: classifyTaskStatus(foldedHost ? (phaseToTasks.get(foldedHost) || []) : matched),
         };
       });
       const statusById = new Map(phaseEntries.map((e) => [e.id, e.status]));
@@ -429,6 +529,7 @@ function main() {
     const unknownPhases = [];
 
     for (const task of existingTasks) {
+      if (openOnStart && ['cancelled', 'canceled'].includes(String(task.status || task.state || '').toLowerCase())) continue;
       if (parentId && String(task.parent_task_id || task.parent_id || '') !== parentId) continue;
       const phaseIds = extractPhaseMarkers(task, receipt.path);
       for (const phaseId of phaseIds) {
@@ -447,45 +548,70 @@ function main() {
       process.exit(1);
     }
 
+    const { hostFor, foldedInto, orphans } = computeFolding(phases);
+    const byIdMap = new Map(phases.map((p) => [p.id, p]));
+    for (const orphanId of orphans) {
+      process.stderr.write(`plan-to-tasks: phase ${orphanId} has no acceptance and no dependent deliverable; folded into nothing\n`);
+    }
+
     for (const phase of phases) {
+      if (openOnStart && !isStarted(phase)) continue;
+      if (!hasAcceptance(phase)) continue; // folded into its host (or into nothing); never gets its own task
       if (phaseToTaskId.has(phase.id)) continue;
 
-      const body = [
+      const folded = hostFor.get(phase.id) || [];
+      const foldedIds = folded.map((id) => byIdMap.get(id).id);
+      const title = [phase.title, ...folded.map((id) => byIdMap.get(id).title)].join(' + ');
+
+      const bodyLines = [
         `Plan: ${receipt.path}@${receipt.commit.slice(0, 12)} Phase: ${phase.id}`,
         `Role: implementer | Size: ${phase.size} | Needs-Look: ${phase.needsLook}`,
-        `Title: ${phase.title}`,
+        `Title: ${title}`,
         `Acceptance: ${phase.acceptanceCmd}`,
-        // No line may start with a receipt key: finish-triage reads the first line-start match.
-        'Report (each on its own line, or the receipt is incomplete): "Target: host or env" ; "Tests: count" ; "Pinned: host sha16" or "Pin: not-needed reason of 20+ chars"',
-      ].join('\n');
+      ];
+      if (foldedIds.length > 0) {
+        bodyLines.splice(3, 0, `Includes: ${foldedIds.join(', ')}`);
+      }
+      // No line may start with a receipt key: finish-triage reads the first line-start match.
+      bodyLines.push('Report (each on its own line, or the receipt is incomplete): "Target: host or env" ; "Tests: count" ; "Pinned: host sha16" or "Pin: not-needed reason of 20+ chars"');
+
+      // A folded phase's dependencies are taken over by its host: dedup, minus the host's own id and the folded ids.
+      const excluded = new Set([phase.id, ...foldedIds]);
+      const queueDeps = [];
+      for (const dep of [...phase.deps, ...folded.flatMap((id) => byIdMap.get(id).deps)]) {
+        if (!excluded.has(dep) && !queueDeps.includes(dep)) queueDeps.push(dep);
+      }
 
       const args = ['dispatch', assigneeFor(phase.id), '--size', phase.size];
       if (parentId) args.push('--parent', parentId);
-      if (phase.deps.length > 0) {
+      if (queueDeps.length > 0) {
         args.push('--queue');
-        for (const dep of phase.deps) {
-          const depTaskId = phaseToTaskId.get(dep);
+        for (const dep of queueDeps) {
+          // A dependency on a folded phase resolves to its host's task (the host may predate this run).
+          const depTaskId = phaseToTaskId.get(dep) || phaseToTaskId.get(foldedInto.get(dep));
           if (!depTaskId) {
             throw new Error(`missing task id for dependency ${dep} of ${phase.id}`);
           }
           args.push('--after', depTaskId);
         }
       }
-      args.push(body);
+      args.push(bodyLines.join('\n'));
 
       const createdOut = runFleet(fleetBin, args);
       const createdId = parseCreatedTaskId(createdOut);
       phaseToTaskId.set(phase.id, createdId);
+      // Folded phases ride on the host's task ids (same for --sync status later).
+      for (const foldedId of foldedIds) phaseToTaskId.set(foldedId, createdId);
     }
 
-    const missing = phases.filter((p) => !phaseToTaskId.has(p.id)).map((p) => p.id);
+    const missing = phases.filter((p) => hasAcceptance(p) && (!openOnStart || isStarted(p)) && !phaseToTaskId.has(p.id)).map((p) => p.id);
     if (missing.length > 0) {
       process.stderr.write(`plan-to-tasks: missing Phase(s) after creation: ${missing.join(', ')}\n`);
       process.exit(1);
     }
 
     process.stdout.write(
-      JSON.stringify({ ok: true, count: phases.length, tasks: Object.fromEntries(phaseToTaskId) }) + '\n'
+      JSON.stringify({ ok: true, count: phaseToTaskId.size, tasks: Object.fromEntries(phaseToTaskId) }) + '\n'
     );
   } catch (err) {
     process.stderr.write(`plan-to-tasks: ${err.message}\n`);
@@ -501,4 +627,6 @@ module.exports = {
   parsePhasesTable,
   parseTaskList,
   extractPhaseMarkers,
+  hasAcceptance,
+  computeFolding,
 };

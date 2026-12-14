@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-g2.md@670dff66b35f6fc16e42d43d652521864dab5e97#conv-g2",
+  "plan_base_sha": "670dff66b35f6fc16e42d43d652521864dab5e97",
+  "trio_artifact": "trio-conv-g2.json",
+  "pm_ruling": "01M9NKFDRQMBQ0MX6C0AKX3P97",
+  "note": "PM ruling 01M9NKFDRQMBQ0MX6C0AKX3P97: one single-seat SHIP-AS-IS review (of 90b01a2cdbf7d4a42dc473994a07796cb8398efc) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-g2",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "90b01a2cdbf7d4a42dc473994a07796cb8398efc",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=both wait-dispatch-results.js mirrors (--ack receipt write, sha256 match, overdue loop), the no-ack path, and scripts/wait-dispatch-results.test.js; evidence=the receipt stores the sha256 of the result bytes and is accepted only when key, sha256, and acknowledged_at all match; overdue walks snap.done from snapshot(resultsDir, expect) and increments only when unacknowledged and the exit-file mtime is older than 600000ms; writeFileSync runs only under opts.ack; the test expects overdue 1 at an 11-minute exit mtime and 0 after --ack, so dropping the field or the ack write fails it; both script hunks are the same f4425be2f1..bc84c9d2e8 change; conclusion=the frozen ack binding, requested-key scope, exit-mtime threshold, no-ack behavior, red-on-revert test, and mirror match all hold, so no MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-zTWGjZ",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "3c0fe833cb7c7a7d50f374574cabb6102a75cb4f8a7d28b82cf744dc2f78a229",
+      "head_sha": "90b01a2cdbf7d4a42dc473994a07796cb8398efc"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/wait-dispatch-results.js",
+      "mode": "100755",
+      "before": "f4425be2f11d64a632f3175b310a675355d0fe25",
+      "after": "bc84c9d2e818a9f40f83218f55692d3148e37999"
+    }
+  ]
+}

@@ -40,6 +40,8 @@
  */
 
 const fs = require('fs');
+// Paths treated as tests (kept at base when the fix is reverted).
+const TEST_PATH_RE = /(^|\/)(tests?|__tests__)\/|\.(test|spec)\.[cm]?[jt]sx?$|_test\.(go|py|rs|sh)$|(^|\/)test_[^/]*\.py$/;
 const os = require('os');
 const path = require('path');
 const cp = require('child_process');
@@ -69,7 +71,7 @@ const NESTED_RUNNER_VARS = [
 function usage() {
   process.stdout.write(
     'Usage:\n' +
-    '  node scripts/red-test-receipt.js --repo <dir> --fix-commit <sha> --test-cmd "<cmd>" --test-name <name> --out <receipt.json> [--timeout <sec>]\n' +
+    '  node scripts/red-test-receipt.js --repo <dir> --fix-commit <sha> --test-cmd "<cmd>" --test-name <name> --out <receipt.json> [--revert-tests] [--timeout <sec>]\n' +
     '  node scripts/red-test-receipt.js --check <receipt.json> --fix-commit <sha> [--repo <dir>]\n' +
     '\n' +
     'Exit codes:\n' +
@@ -356,6 +358,20 @@ function generateReceipt(opts) {
           generated_at: new Date().toISOString(),
         };
       } else {
+        // A fix commit normally carries its own tests: reverting them too would run the OLD tests
+        // against the old code and read green. Keep the fix commit's test files at base (the new
+        // tests) unless --revert-tests asks for the whole commit.
+        if (!opts.revertTests) {
+          const diffArgs = isMergeCommit
+            ? ['diff', '--name-only', `${fixCommit}^1`, fixCommit]
+            : ['diff', '--name-only', `${fixCommit}^`, fixCommit];
+          const names = (runGit(wtDir, diffArgs, gitEnv).stdout || '').split(/\r?\n/).filter(Boolean);
+          const tests = names.filter((f) => TEST_PATH_RE.test(f));
+          for (const f of tests) {
+            const exists = runGit(wtDir, ['cat-file', '-e', `${baseSha}:${f}`], gitEnv).status === 0;
+            if (exists) runGit(wtDir, ['checkout', baseSha, '--', f], gitEnv);
+          }
+        }
         const testRes = cp.spawnSync('bash', ['-c', opts.testCmd], {
           cwd: wtDir,
           encoding: 'utf8',
@@ -540,6 +556,9 @@ function parseArgs(argv) {
       case '--test-cmd':
         opts.testCmd = takeValue(arg, i);
         i++;
+        break;
+      case '--revert-tests':
+        opts.revertTests = true;
         break;
       case '--test-name':
         opts.testName = takeValue(arg, i);

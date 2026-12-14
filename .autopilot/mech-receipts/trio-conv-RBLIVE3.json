@@ -1,0 +1,4 @@
+{
+  "plan_sha256": "23f90b76292cb0083621d18284317095f9fa00226a5c16d8479601cb114ba711",
+  "note": "Plan base 126dce5391c99f3b5b75cd228587129abe671886 (A == B, no later plan edit); no trio plan review. PM ruling 01M9QYW4XSG9YYVZ8RDM9Q79Y0: one single-seat SHIP-AS-IS review (of b0f20ee389e26b62f1ff6567eb382123cdb31cad) counts as implements."
+}

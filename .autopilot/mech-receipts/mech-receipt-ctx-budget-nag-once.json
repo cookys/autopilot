@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-11-ctx-budget-nag-once.md@6f98acf2682ce417e43c5f66d1e1929a3dec3a16#ctx-budget-nag-once",
+  "plan_base_sha": "6f98acf2682ce417e43c5f66d1e1929a3dec3a16",
+  "trio_artifact": "trio-ctx-budget-nag-once.json",
+  "pm_ruling": "01M9JE4D3HH3G7XSRGPMBKBTCD",
+  "note": "PM ruling 01M9JE4D3HH3G7XSRGPMBKBTCD: one single-seat SHIP-AS-IS review (of caefef3e2c78f2135d95db139a3457c2fa4bc155) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "ctx-budget-nag-once",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "caefef3e2c78f2135d95db139a3457c2fa4bc155",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=hooks/context-budget.js (resetBelowTiers, remindTierKey, consumeRemind, applyRemind) and hooks/tests/context-budget-nag-once.test.sh (cases a and e); evidence=remindTierKey keys T2 decisions below finite landTiers.t2 under soft to align with landFire.soft while keeping T2 in the one-liner text and falling back safely when landTiers is absent, resetBelowTiers clears nag.soft alongside landFire.soft below cfg.softTrigger, case a checks write_note and advances context by +25000 per iteration to exercise handoff silencing, and case e verifies soft-band full checklist, flat silence, +25000 T2 one-liner, post-handoff silence across 5x +25000 steps, and soft-keyed log entries; conclusion=the change is correct, safe, and complete with no in-scope MUST-FIX defects remaining",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-096HDE",
+      "error": null,
+      "usage": {
+        "total_tokens": 13256,
+        "input_tokens": 4010,
+        "output_tokens": 9246,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "e2cf03aa4f558831244ebf4da27e50fb9cdeb3d6b51f8298c0841460d9edd0e0",
+      "head_sha": "caefef3e2c78f2135d95db139a3457c2fa4bc155"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/context-budget.js",
+      "mode": "100644",
+      "before": "ea6def8f3f22861c80753d530129f04446b531ad",
+      "after": "75b62f017f7b0b8ebdb99917da736875c2b050a1"
+    }
+  ]
+}

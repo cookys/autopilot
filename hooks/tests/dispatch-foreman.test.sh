@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 export AUTOPILOT_KIMI_LOCAL_ALLOW=1  # Test-only: this suite uses fake Kimi binaries.
 export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests carry no Size/Role/Scope
+export AUTOPILOT_FOREMAN_ALLOW_KIMI=1  # 01M9K9EM79: kimi foreman gate — this suite tests the kimi rail under the fleet/autopilot exception
 # dispatch-foreman.test.sh — the non-Claude foreman rail (Shape B), every rail-owned
 # enforcement from docs/plans/_archive/2026/09/2026-09-13-foreman-rail-b-build.md pinned against a PATH-stubbed
 # `kimi` (no network, no live LLM). The stub is driven ONLY through KIMI_* variables, which
@@ -92,25 +93,25 @@ run_foreman() {
   OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" SECRET_TOKEN=leak-me \
     KIMI_STUB_MODE="$mode" KIMI_STUB_DIR="$SD" KIMI_STUB_REPORT_DIR="$RD" KIMI_STUB_SCRIPT="${STUB_SCRIPT:-}" \
     KIMI_STUB_CONTINUE_MODE="${CONTINUE_MODE:-}" \
-    bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --run-id "$rid" --run-dir "$RD" --poll 0.2 "$@" 2>"$TEST_TMP/stderr.$N")"
+    bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model kimi-code/k3 --run-id "$rid" --run-dir "$RD" --poll 0.2 "$@" 2>"$TEST_TMP/stderr.$N")"
   RC=$?
 }
 field() { printf '%s' "$1" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);const v=j[process.argv[1]];process.stdout.write(v===undefined?"<undef>":(typeof v==="object"?JSON.stringify(v):String(v)));})' "$2"; }
 
 # ======================================================================= 1 preconditions
-OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --plan-file "$PLAN" 2>/dev/null)"; RC=$?
+OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --plan-file "$PLAN" --model kimi-code/k3 2>/dev/null)"; RC=$?
 assert_eq "$RC" "2" "1: missing brief → 2"
 assert_contains "$OUT" '"status":"precondition_failed"' "1: precondition status"
-OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --bogus 2>/dev/null)"; RC=$?
+OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model kimi-code/k3 --bogus 2>/dev/null)"; RC=$?
 assert_eq "$RC" "2" "1: unknown arg → 2"
-OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --tool-cap 0 --run-dir "$RUNS/pc1" 2>/dev/null)"; RC=$?
+OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model kimi-code/k3 --tool-cap 0 --run-dir "$RUNS/pc1" 2>/dev/null)"; RC=$?
 assert_eq "$RC" "2" "1: --tool-cap 0 → 2"
-OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --env-passthrough 'BAD-NAME' --run-dir "$RUNS/pc2" 2>/dev/null)"; RC=$?
+OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model kimi-code/k3 --env-passthrough 'BAD-NAME' --run-dir "$RUNS/pc2" 2>/dev/null)"; RC=$?
 assert_eq "$RC" "2" "1: bad passthrough name → 2"
-OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --kimi-bin /nonexistent/kimi --run-dir "$RUNS/pc3" 2>/dev/null)"; RC=$?
+OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model kimi-code/k3 --kimi-bin /nonexistent/kimi --run-dir "$RUNS/pc3" 2>/dev/null)"; RC=$?
 assert_eq "$RC" "2" "1: missing kimi → 2"
 assert_contains "$OUT" 'kimi binary not found' "1: missing kimi named"
-OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --resume --run-dir "$RUNS/nope" --answer-file "$PLAN" 2>/dev/null)"; RC=$?
+OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --resume --run-dir "$RUNS/nope" --answer-file "$PLAN" --model kimi-code/k3 2>/dev/null)"; RC=$?
 assert_eq "$RC" "2" "1: resume of a non-run-dir → 2"
 assert_eq "$(git -C "$SBX" worktree list --porcelain | grep -c '^worktree .*/foreman-')" "0" "1: preconditions created no worktree"
 
@@ -167,7 +168,7 @@ run_foreman complete r2nl --verify-cmd "$NL_CMD"
 assert_eq "$RC" "0" "2f: --verify-cmd with a newline still completes"
 assert_contains "$(cat "$RD/protocol.md")" "--verify-cmd ${NL_QUOTED}" "2f: newline verify-cmd lands in protocol.md verbatim"
 assert_not_contains "$(cat "$RD/protocol.md")" "__VERIFY_FORWARD_SLOT__" "2f: newline verify-cmd still replaces the slot"
-OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --verify-cmd true --no-verify-tip --run-dir "$RUNS/pcv" 2>/dev/null)"; RC=$?
+OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model kimi-code/k3 --verify-cmd true --no-verify-tip --run-dir "$RUNS/pcv" 2>/dev/null)"; RC=$?
 assert_eq "$RC" "2" "2d: --verify-cmd with --no-verify-tip is a precondition"
 assert_contains "$OUT" "mutually exclusive" "2d: names the mutual exclusion"
 # argv: -m model, -p under 1 KB, stream-json
@@ -193,7 +194,7 @@ assert_eq "$(git -C "$SBX" rev-parse foreman/r2)" "$BASE" "2: foreman branch exi
 # passthrough value actually arrives when set
 N=$((N+1)); SD="$TEST_TMP/stub.$N"; mkdir -p "$SD"; RD="$RUNS/r2b"
 OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" PASS_ME=yes KIMI_STUB_MODE=complete KIMI_STUB_DIR="$SD" KIMI_STUB_REPORT_DIR="$RD" \
-  bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --run-id r2b --run-dir "$RD" --poll 0.2 --env-passthrough PASS_ME 2>/dev/null)"
+  bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model kimi-code/k3 --run-id r2b --run-dir "$RD" --poll 0.2 --env-passthrough PASS_ME 2>/dev/null)"
 assert_contains "$(cat "$SD/env.0")" "PASS_ME=yes" "2: passthrough value delivered"
 
 # ======================================================================= 3 tool cap
@@ -244,7 +245,7 @@ assert_contains "$(cat "$WT5/.autopilot-worktree")" 'retention=inspect' "5: R1 k
 echo "unit-1 first" > "$TEST_TMP/answer.md"
 SD5="$SD"
 OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" KIMI_STUB_MODE=escalate KIMI_STUB_CONTINUE_MODE=complete KIMI_STUB_DIR="$SD5" KIMI_STUB_REPORT_DIR="$RD" \
-  bash "$SCRIPT" --resume --run-dir "$RD" --answer-file "$TEST_TMP/answer.md" --poll 0.2 2>"$TEST_TMP/stderr.resume")"; RC=$?
+  bash "$SCRIPT" --resume --run-dir "$RD" --answer-file "$TEST_TMP/answer.md" --poll 0.2 --model kimi-code/k3 2>"$TEST_TMP/stderr.resume")"; RC=$?
 assert_eq "$RC" "0" "5: resume → exit 0"
 assert_eq "$(field "$OUT" status)" "completed" "5: resumed run completed"
 assert_contains "$(cat "$SD5/argv.1")" "-c" "5: resume continues the session"
@@ -382,10 +383,10 @@ ENV13B="$(cat "$SD/env.0")"
 assert_contains "$ENV13B" "AUTOPILOT_DISPATCH_SIBLING_REF_PREFIX=refs/heads/foreman/:refs/heads/hands/r13b/" "13: FOREMAN_ENV joins the operator's --sibling-ref-prefix WITH this run's own hands namespace (':' join)"
 
 # argument validation mirrors dispatch-hetero.sh's own (shared validators in the lib).
-OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --run-id r13d --run-dir "$RUNS/r13d" --sibling-ref-prefix refs/heads/ 2>/dev/null)"; RC=$?
+OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model kimi-code/k3 --run-id r13d --run-dir "$RUNS/r13d" --sibling-ref-prefix refs/heads/ 2>/dev/null)"; RC=$?
 assert_eq "$RC" "2" "13: --sibling-ref-prefix refs/heads/ is refused"
 assert_contains "$OUT" 'sibling-ref-prefix' "13: …naming the flag"
-OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --run-id r13e --run-dir "$RUNS/r13e" --sibling-path-prefix /abs 2>/dev/null)"; RC=$?
+OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model kimi-code/k3 --run-id r13e --run-dir "$RUNS/r13e" --sibling-path-prefix /abs 2>/dev/null)"; RC=$?
 assert_eq "$RC" "2" "13: --sibling-path-prefix /abs (not checkout-relative) is refused"
 assert_contains "$OUT" 'sibling-path-prefix' "13: …naming the flag"
 
@@ -394,7 +395,7 @@ assert_contains "$OUT" 'sibling-path-prefix' "13: …naming the flag"
 # The intent record written BEFORE the add makes it discoverable, to the JS inventory too.
 INTENT_DIR="$SBX/.git/autopilot-worktree-creation"
 OUT="$(cd "$SBX" && FOREMAN_TEST_CRASH_AFTER_ADD=1 AUTOPILOT_WORKTREE_ROOT_RUN_ID=root14 PATH="$STUBDIR:$PATH" \
-  bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --run-id r14 --run-dir "$RUNS/r14" 2>/dev/null)"; RC=$?
+  bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model kimi-code/k3 --run-id r14 --run-dir "$RUNS/r14" 2>/dev/null)"; RC=$?
 assert_eq "$(ls "$INTENT_DIR"/r14.*.json 2>/dev/null | wc -l | tr -d ' ')" "1" "14: a crash after the add leaves its creation-intent record"
 REC="$(ls "$INTENT_DIR"/r14.*.json | head -1)"
 assert_eq "$(node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write([j.schema,j.root_run_id,j.run_id,j.loop_id,/^foreman\//.test(j.branch)||j.branch,j.base_sha,require("fs").existsSync(j.planned_path)].join("|"))' "$REC")" \
@@ -430,11 +431,255 @@ git -C "$SBX" worktree prune >/dev/null 2>&1 || true
 # A nearly full disk refuses BEFORE any worktree, branch or creation record (precondition, exit 2).
 printf '{"free_pct":1}\n' > "$TEST_TMP/dg-statfs.json"
 WT_BEFORE="$(git -C "$SBX" worktree list --porcelain | grep -c '^worktree ')"
-AUTOPILOT_DISK_GUARD_FAKE_STATFS="$TEST_TMP/dg-statfs.json" run_foreman complete rdisk --model kimi-code/k3
+AUTOPILOT_DISK_GUARD_FAKE_STATFS="$TEST_TMP/dg-statfs.json" run_foreman complete rdisk
 assert_eq "$RC" "2" "disk guard: low free space → precondition exit 2"
 assert_eq "$(field "$OUT" status)" "precondition_failed" "disk guard: status precondition_failed"
 assert_contains "$OUT" "disk-guard: refused" "disk guard: reason names the guard"
 assert_eq "$(git -C "$SBX" worktree list --porcelain | grep -c '^worktree ')" "$WT_BEFORE" "disk guard: no worktree created"
 assert_eq "$(git -C "$SBX" branch --list '*rdisk*' | wc -l | tr -d ' ')" "0" "disk guard: no branch created"
+
+# ======================================================================= 15 --model gate (01M9K9EM79)
+# The foreman is grok 4.7 low by rule (grok backend: section 16); kimi is
+# selectable only under the fleet/autopilot exception (AUTOPILOT_FOREMAN_ALLOW_KIMI=1).
+# Negative control: each violation exits 2 with the exact contract line on stderr.
+GATE_WT_BEFORE="$(git -C "$SBX" worktree list --porcelain | grep -c '^worktree ')"
+OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" 2>"$TEST_TMP/gate1.err")"; RC=$?
+assert_eq "$RC" "2" "15: missing --model → 2"
+assert_contains "$(cat "$TEST_TMP/gate1.err")" 'dispatch-foreman: --model required; foreman is grok 4.7 low by rule (kimi only under the fleet/autopilot exception: AUTOPILOT_FOREMAN_ALLOW_KIMI=1)' "15: missing --model names the rule and the exception"
+OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" env -u AUTOPILOT_FOREMAN_ALLOW_KIMI bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model kimi-code/k3 2>"$TEST_TMP/gate2.err")"; RC=$?
+assert_eq "$RC" "2" "15: --model kimi-* without AUTOPILOT_FOREMAN_ALLOW_KIMI=1 → 2"
+assert_contains "$(cat "$TEST_TMP/gate2.err")" 'dispatch-foreman: --model required; foreman is grok 4.7 low by rule (kimi only under the fleet/autopilot exception: AUTOPILOT_FOREMAN_ALLOW_KIMI=1)' "15: kimi without the exception names the same rule line"
+# grok-* now selects the grok backend (section 16); an unknown --foreman-backend is still refused.
+OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model grok-4.7 --foreman-backend bogus 2>"$TEST_TMP/gate3.err")"; RC=$?
+assert_eq "$RC" "2" "15: unknown --foreman-backend → 2"
+# A model outside both families is refused even under the kimi exception (grok FGB g1).
+OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" AUTOPILOT_FOREMAN_ALLOW_KIMI=1 bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model qwen4-a3b 2>"$TEST_TMP/gate4.err")"; RC=$?
+assert_eq "$RC" "2" "15: --model qwen4-a3b under AUTOPILOT_FOREMAN_ALLOW_KIMI=1 → 2"
+OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" AUTOPILOT_FOREMAN_ALLOW_KIMI=1 bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model qwen4-a3b --foreman-backend kimi 2>"$TEST_TMP/gate5.err")"; RC=$?
+assert_eq "$RC" "2" "15: --model qwen4-a3b --foreman-backend kimi → 2"
+# the gate refuses before any worktree or git action
+assert_eq "$(git -C "$SBX" worktree list --porcelain | grep -c '^worktree ')" "$GATE_WT_BEFORE" "15: the gate created no worktree"
+
+# ======================================================================= 16 grok foreman backend
+# project/plans/2026-12-13-foreman-grok-backend.md §3/§4: the grok foreman is decision-only. The rail
+# writes one prompt file per turn, runs grok with --output-format json and NO --always-approve (the
+# foreman holds no tools), takes the decision out of envelope.result, validates it against the argv
+# whitelist, then executes the whitelisted actions itself from the worktree. Cases 1-6.
+#
+# Why the stub is baked with absolute paths: the foreman's env is an allowlist (PATH HOME TERM LANG
+# TMPDIR XDG_* LC_* KIMI_* AUTOPILOT_* plus the four xai vars), so a GROK_* knob never reaches the
+# child — the same reason the kimi stub above is driven by KIMI_*. The mode therefore comes from a
+# side file the stub reads, and the log dir is baked into the stub at write time. The rail names the
+# turn it is on through --prompt-file turn-<n>-prompt.md, which is how the stub knows which decision
+# to answer with.
+GROK_MODE_FILE="$TEST_TMP/grok-mode"; printf 'decision_ok\n' > "$GROK_MODE_FILE"
+# The stub BODY is written once to a template; each case copies it into its own bin dir and points
+# the log-dir placeholder at its own log dir. Copying beats sed -i on a shared file: the first
+# substitution consumes the placeholder, so every later case would keep logging into case 1's dir.
+GROK_STUB_TEMPLATE="$TEST_TMP/grok-stub.template"
+# The stub body is a QUOTED heredoc (no suite-side expansion): it runs in the foreman's env -i child,
+# where only the allowlist reaches it, so its mode file is baked in as an absolute path and its log
+# dir stays the literal $GROK_LOG_DIR placeholder that grok_stub_install rewrites per case.
+cat > "$GROK_STUB_TEMPLATE" <<'GROKSTUB'
+#!/usr/bin/env bash
+# One log file per invocation, in call order. The log dir is a LITERAL because this heredoc is quoted
+# (the suite must not expand it); the rail runs the child under env -i with an allowlist that excludes
+# GROK_*, so a knob could never reach it anyway — grok_stub_install rewrites this literal per case.
+n=0; while [ -e "GROK_LOG_DIR/argv.$n" ]; do n=$((n+1)); done
+printf '%s\n' "$@" > "GROK_LOG_DIR/argv.$n"
+env | LC_ALL=C sort > "GROK_LOG_DIR/env.$n"
+pwd > "GROK_LOG_DIR/cwd.$n"
+# The turn this invocation is, read off the prompt file the rail passed.
+turn=1; prev=""
+for a in "$@"; do
+  if [ "$prev" = "--prompt-file" ]; then t="${a##*turn-}"; turn="${t%%-prompt.md}"; fi
+  prev="$a"
+done
+case "$turn" in ''|*[!0-9]*) turn=1 ;; esac
+mode="$(cat "GROK_MODE_FILE" 2>/dev/null || echo decision_ok)"
+# node builds the envelope so the decision JSON needs no shell-level quoting.
+emit() {
+  node -e 'const [schema,turn,actions,next,question,handoff]=process.argv.slice(1);
+    const body=JSON.stringify({schema,turn:Number(turn),actions:JSON.parse(actions),next,question,handoff}); process.stdout.write(JSON.stringify({text:Number(turn)%2?body:"```json\n"+body+"\n```"}));' \
+    "$1" "$2" "$3" "$4" "$5" "$6"
+}
+RUNACT='[{"type":"run","id":"a1","argv":["git","status","--porcelain"]},{"type":"write","id":"a2","path":"REPORT.md","text":"done: unit-1\nnot done: (none)"}]'
+case "$mode" in
+  decision_ok)
+    if [ "$turn" -eq 1 ]; then emit foreman-decision/1 "$turn" "$RUNACT" finish "" ""
+    else emit foreman-decision/1 "$turn" '[]' finish "" ""; fi ;;
+  decision_bad)  emit foreman-decision/2 "$turn" '[]' finish "" "" ;;
+  stall2)        if [ "$turn" -eq 2 ]; then sleep 30; fi
+                 emit foreman-decision/1 "$turn" '[{"type":"run","id":"a1","argv":["rm","-rf","/tmp/x"]}]' continue "" "" ;;
+  branchdel)     emit foreman-decision/1 "$turn" '[{"type":"run","id":"a1","argv":["git","branch","--list","-D","main"]}]' continue "" "" ;;
+  offlist)       emit foreman-decision/1 "$turn" '[{"type":"run","id":"a1","argv":["rm","-rf","/tmp/x"]}]' continue "" "" ;;
+  escalate)      emit foreman-decision/1 "$turn" '[{"type":"write","id":"e1","path":"ESCALATION.md","text":"which unit first?"}]' escalate "which unit first?" "" ;;
+  handoff)       emit foreman-decision/1 "$turn" '[{"type":"write","id":"h1","path":"HANDOFF.md","text":"done: part"}]' continue "" "done: part\nnot done: unit-2" ;;
+  fail)          exit 3 ;;
+  *) printf 'grok stub: unknown mode %s\n' "$mode" >&2; exit 9 ;;
+esac
+GROKSTUB
+# grok_stub_install <log dir> → GROK_STUBDIR/GROK_BIN: a fresh stub for one case, logging there.
+# The log dir must EXIST before the stub is written: a missing dir makes every log write fail with
+# ENOENT, and the stub's stderr lands in the rail's stream file, so the case would read as "the stub
+# never ran" instead of "the fixture was not installed".
+grok_stub_install() {
+  GROK_STUBDIR="$TEST_TMP/grok-bin.$1"; rm -rf "$GROK_STUBDIR" "$1"; mkdir -p "$GROK_STUBDIR" "$1"
+  sed "s|GROK_LOG_DIR|$1|g; s|GROK_MODE_FILE|$GROK_MODE_FILE|g" "$GROK_STUB_TEMPLATE" > "$GROK_STUBDIR/grok"
+  GROK_BIN="$GROK_STUBDIR/grok"
+  grep -q "$1/argv" "$GROK_BIN" || fail "16: the grok stub log dir was not installed for $1"
+  chmod +x "$GROK_BIN"
+}
+# run_grok_foreman <mode> <run_id> [extra rail args...] → OUT, RC, RD (run dir), GL (stub log dir)
+run_grok_foreman() {
+  local mode="$1" rid="$2"; shift 2
+  N=$((N+1)); printf '%s\n' "$mode" > "$GROK_MODE_FILE"
+  GL="$TEST_TMP/groklog.$N"; rm -rf "$GL"; mkdir -p "$GL"; RD="$RUNS/$rid"
+  grok_stub_install "$GL"
+  OUT="$(cd "$SBX" && PATH="$GROK_STUBDIR:$PATH" SECRET_TOKEN=leak-me \
+    bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model grok-4.7 \
+    --grok-bin "$GROK_BIN" --run-id "$rid" --run-dir "$RD" --poll 0.1 "$@" 2>"$TEST_TMP/grok-stderr.$N")"
+  RC=$?
+}
+
+# --- case 1: argv hygiene — fixed effort, no tools, json envelope, cwd and prompt file --------
+run_grok_foreman decision_ok g1 --max-turns 1
+GARGV="$(cat "$GL/argv.0")"
+assert_contains "$GARGV" "--reasoning-effort" "16/1: argv carries --reasoning-effort"
+assert_eq "$(awk 'prev=="--reasoning-effort"{print $0; exit} {prev=$0}' "$GL/argv.0")" "low" "16/1: effort is the fixed low the rail sends, not the operator's scale"
+assert_not_contains "$GARGV" "--always-approve" "16/1: the foreman holds no tools (no --always-approve)"
+assert_eq "$(awk 'prev=="--output-format"{print $0; exit} {prev=$0}' "$GL/argv.0")" "json" "16/1: --output-format json (grok headless has no stream-json)"
+assert_contains "$GARGV" "--cwd" "16/1: --cwd is passed explicitly"
+assert_contains "$GARGV" "--prompt-file" "16/1: the prompt arrives as a file, not -p"
+GWT1="$(field "$OUT" worktree)"
+assert_eq "$(awk 'prev=="--cwd"{print $0; exit} {prev=$0}' "$GL/argv.0")" "$GWT1" "16/1: --cwd is this run's foreman worktree"
+assert_eq "$(awk 'prev=="--model"{print $0; exit} {prev=$0}' "$GL/argv.0")" "grok-4.7" "16/1: --model is the operator's model, forwarded as given"
+
+# --- case 2: a valid decision is executed by the rail, fed back, and finishes ----------------
+run_grok_foreman decision_ok g2 --max-turns 3
+assert_eq "$RC" "0" "16/2: completed → exit 0"
+assert_eq "$(field "$OUT" status)" "completed" "16/2: status completed"
+assert_eq "$(field "$OUT" report_written)" "true" "16/2: the write action produced REPORT.md"
+assert_file_exists "$RD/decision-1.json" "16/2: the rail wrote the decision out for audit"
+assert_file_exists "$RD/turn-1-result.json" "16/2: the rail wrote the turn result the next turn reads"
+assert_eq "$(node -e 'const j=require(process.argv[1]);process.stdout.write(j.status+"|"+j.actions.map(a=>a.id+":"+a.rc).join(","))' "$RD/turn-1-result.json")" \
+  "executed|a1:0,a2:0" "16/2: both actions ran and the result carries their rc"
+assert_contains "$(cat "$RD/decision-1.json")" '"type": "run"' "16/2: the run action is in the recorded decision"
+GWT2="$(field "$OUT" worktree)"
+# Each required flag is followed by its value, and nothing else is in the argv (13 entries).
+assert_eq "$(node -e '
+const a=require("fs").readFileSync(process.argv[1],"utf8").split("\n").filter(Boolean);
+const want=[["--session-id",null],["--prompt-file",process.argv[2]],["--cwd",process.argv[3]],["--model","grok-4.7"],["--reasoning-effort",null],["--no-alt-screen",undefined],["--output-format","json"]];
+let n=0;const bad=[];for(const [f,v] of want){const i=a.indexOf(f);if(i<0){bad.push(f);continue}n++;if(v===undefined)continue;n++;if(v!==null&&a[i+1]!==v)bad.push(f+"="+a[i+1]);if(v===null&&(!a[i+1]||a[i+1].startsWith("--")))bad.push(f+" no value")}
+process.stdout.write(bad.length?bad.join(","):(a.length===n?"ok":"extra:"+a.length+"/"+n))' "$GL/argv.0" "$RD/turn-1-prompt.md" "$GWT2")" "ok" "16/2: the turn-1 argv carries each flag with its value and nothing else"
+assert_eq "$(cat "$GL/cwd.0")" "$GWT2" "16/2: grok ran with cwd = the foreman worktree"
+
+# --- case 3: an argv outside the whitelist is rejected and never executed --------------------
+run_grok_foreman offlist g3 --max-turns 1
+assert_eq "$(node -e 'const j=require(process.argv[1]);process.stdout.write(j.status+"|"+j.reason)' "$RD/turn-1-result.json")" \
+  "decision_rejected|argv outside whitelist" "16/3: the off-whitelist decision is rejected with its reason"
+assert_file_absent "$RD/decision-1.json" "16/3: a rejected decision is not recorded as a decision"
+assert_eq "$(grep -rl 'rm -rf' "$RD" 2>/dev/null | wc -l | tr -d ' ')" "0" "16/3: the rejected argv left no trace in the run dir"
+assert_eq "$(git -C "$SBX" status --porcelain | wc -l | tr -d ' ')" "0" "16/3: the sandbox checkout is untouched"
+# `git branch --list -D x` would delete before listing: an option after --list is rejected (grok g2).
+run_grok_foreman branchdel g3b --max-turns 1
+assert_eq "$(node -e 'const j=require(process.argv[1]);process.stdout.write(j.status+"|"+j.reason)' "$RD/turn-1-result.json")" \
+  "decision_rejected|argv outside whitelist" "16/3: git branch --list followed by -D is rejected"
+
+# --- case 4: kimi needs the exception variable; grok does not -------------------------------
+GWT4="$(git -C "$SBX" worktree list --porcelain | grep -c '^worktree ')"
+OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" env -u AUTOPILOT_FOREMAN_ALLOW_KIMI bash "$SCRIPT" \
+  --brief-file "$BRIEF" --plan-file "$PLAN" --model kimi-code/k3 2>"$TEST_TMP/grok-gate1.err")"; RC=$?
+assert_eq "$RC" "2" "16/4: --model kimi-code/k3 without the exception → 2"
+assert_contains "$(cat "$TEST_TMP/grok-gate1.err")" "AUTOPILOT_FOREMAN_ALLOW_KIMI=1" "16/4: ... and the refusal names the variable"
+OUT="$(cd "$SBX" && PATH="$STUBDIR:$PATH" env -u AUTOPILOT_FOREMAN_ALLOW_KIMI bash "$SCRIPT" \
+  --brief-file "$BRIEF" --plan-file "$PLAN" --model qwen4-a3b --foreman-backend kimi 2>"$TEST_TMP/grok-gate2.err")"; RC=$?
+assert_eq "$RC" "2" "16/4: --foreman-backend kimi without the exception → 2"
+assert_contains "$(cat "$TEST_TMP/grok-gate2.err")" "AUTOPILOT_FOREMAN_ALLOW_KIMI=1" "16/4: ... an explicit kimi backend is judged the same way"
+# The grok control runs LAST: it gets past the gate and therefore DOES create a worktree, so the
+# count is read BEFORE it. What the two refusals must not have done is create one of their own.
+WT4_AFTER="$(git -C "$SBX" worktree list --porcelain | grep -c '^worktree ')"
+assert_eq "$WT4_AFTER" "$GWT4" "16/4: neither kimi refusal created a worktree"
+# --run-dir is explicit so a refused run cannot leave a run dir behind either.
+# The mode is set per invocation: the stub reads it from a SHARED side file, so a case that installs
+# its own stub without setting the mode would inherit the previous case's (case 3 leaves `offlist`,
+# whose decision the rail rejects — the run then ends on the cap, not on completed).
+printf 'decision_ok\n' > "$GROK_MODE_FILE"
+grok_stub_install "$TEST_TMP/groklog.g4k"
+OUT="$(cd "$SBX" && PATH="$GROK_STUBDIR:$PATH" env -u AUTOPILOT_FOREMAN_ALLOW_KIMI bash "$SCRIPT" \
+  --brief-file "$BRIEF" --plan-file "$PLAN" --model grok-4.7 --grok-bin "$GROK_BIN" \
+  --run-id g4k --run-dir "$RUNS/g4k" --max-turns 1 2>"$TEST_TMP/grok-gate3.err")"; RC=$?
+assert_neq "$RC" "2" "16/4: a grok model needs no exception variable (it ran past the gate)"
+assert_eq "$(field "$OUT" status)" "completed" "16/4: ... and completed the grok run"
+
+# --- case 5: the turn limit is reached → the forced handoff turn runs; handoff_written may be false
+# decision_ok answers finish, so the loop ends at turn 1. A decision that answers `continue` keeps the
+# loop going until --max-turns is exhausted, which is the only way to reach the forced handoff turn on
+# this backend: the grok stream carries no tool_calls lines, so count_bash_calls always reads 0 and the
+# tool cap can never fire here. Turn 2's prompt is where the rail feeds turn 1's result back — the
+# feedback path case 2 cannot reach.
+run_grok_foreman offlist g5 --max-turns 2
+assert_file_exists "$GL/argv.1" "16/5: a second grok invocation happened (the loop ran to the turn limit)"
+assert_file_exists "$RD/turn-2-prompt.md" "16/5: turn 2's prompt was written"
+assert_contains "$(cat "$RD/turn-2-prompt.md")" "foreman-turn-result/1" "16/5: turn 2's prompt carries the previous turn's result"
+assert_contains "$(cat "$RD/turn-2-prompt.md")" "decision_rejected" "16/5: ... the rejection of turn 1's off-whitelist argv"
+# The loop exhausted --max-turns 2, so the handoff is turn 3 and reads turn 2's result (grok g2:
+# it used to be numbered 4 and read a turn-3 result that was never written).
+assert_file_exists "$RD/turn-3-prompt.md" "16/5: the forced handoff turn is turn MAX+1"
+assert_file_absent "$RD/turn-4-prompt.md" "16/5: ... not MAX+2"
+assert_contains "$(cat "$RD/turn-3-prompt.md")" "foreman-turn-result/1" "16/5: the handoff prompt carries the last turn's result"
+# A deadline that stops turn 2 mid-run leaves no turn-2 result: the handoff is turn 3 and carries
+# turn 1's result, the last one written (grok g3).
+run_grok_foreman stall2 g5c --max-turns 3 --timeout 4
+assert_file_exists "$RD/turn-2-prompt.md" "16/5: turn 2 started"
+assert_file_absent "$RD/turn-2-result.json" "16/5: ... and was stopped before writing a result"
+assert_file_exists "$RD/turn-3-prompt.md" "16/5: the handoff after a mid-turn stop is turn 3"
+assert_contains "$(cat "$RD/turn-3-prompt.md")" "decision_rejected" "16/5: ... and carries turn 1's result"
+HW="$(field "$OUT" handoff_written)"
+case "$HW" in true|false) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) ;; *) fail "16/5: handoff_written is a boolean (got $HW)" ;; esac
+# The decision that writes HANDOFF.md is honoured: the rail never fabricates one, and a run that ends
+# on a handoff is not reported as completed.
+run_grok_foreman handoff g5b --max-turns 1
+assert_file_exists "$RD/HANDOFF.md" "16/5: a decision that writes HANDOFF.md produces it"
+assert_eq "$(field "$OUT" handoff_written)" "true" "16/5: ... and handoff_written says so"
+
+# --- case 6: the CN gate is called with the grok runner/endpoint, and its answer is honoured --
+# The suite exports AUTOPILOT_TEST_CN_GATE_OFF=1 for the kimi cases, and the rail invokes the gate by
+# absolute path ($SELF_DIR/lib/...), so a PATH entry named after the script cannot intercept it. The
+# seam that does work (same shape as dispatch-pi-gate-endpoint.test.sh) is a `node` shim ahead on
+# PATH: it records the gate call and delegates to the real node for everything else.
+CN_LOG="$TEST_TMP/cn-gate-log"; : > "$CN_LOG"
+CN_BIN="$TEST_TMP/cn-bin"; mkdir -p "$CN_BIN"
+CN_REAL_NODE="$(command -v node)"
+cat > "$CN_BIN/node" <<CNSHIM
+#!/usr/bin/env bash
+case " \$* " in *"cn-model-dispatch-gate.js check"*)
+  printf '%s\n' "\$*" >> "$CN_LOG"
+  [ "\${CN_STUB_ANSWER:-0}" = 0 ] && exit 0
+  printf 'cn_model_dispatch_barred stub_bar restricted_operator_private_workdir\n' >&2
+  exit 2 ;;
+esac
+exec "$CN_REAL_NODE" "\$@"
+CNSHIM
+chmod +x "$CN_BIN/node"
+# Same shared-mode rule as case 4: each of the two invocations below sets the mode itself.
+printf 'decision_ok\n' > "$GROK_MODE_FILE"
+grok_stub_install "$TEST_TMP/groklog.g6"
+: > "$CN_LOG"
+OUT="$(cd "$SBX" && PATH="$CN_BIN:$GROK_STUBDIR:$PATH" CN_STUB_ANSWER=0 bash "$SCRIPT" \
+  --brief-file "$BRIEF" --plan-file "$PLAN" --model grok-4.7 --grok-bin "$GROK_BIN" \
+  --run-id g6 --run-dir "$RUNS/g6" --max-turns 1 2>"$TEST_TMP/grok-cn.err")"; RC=$?
+assert_eq "$(grep -c . "$CN_LOG")" "1" "16/6: the CN gate ran exactly once on the grok path"
+assert_contains "$(cat "$CN_LOG")" "--runner grok" "16/6: ... with --runner grok (not the kimi runner)"
+assert_contains "$(cat "$CN_LOG")" "--endpoint grok" "16/6: ... and --endpoint grok (not the kimi endpoint)"
+assert_eq "$RC" "0" "16/6: an allowed grok dispatch completes"
+grok_stub_install "$TEST_TMP/groklog.g6b"
+: > "$CN_LOG"
+OUT="$(cd "$SBX" && PATH="$CN_BIN:$GROK_STUBDIR:$PATH" CN_STUB_ANSWER=2 bash "$SCRIPT" \
+  --brief-file "$BRIEF" --plan-file "$PLAN" --model grok-4.7 --grok-bin "$GROK_BIN" \
+  --run-id g6b --run-dir "$RUNS/g6b" --max-turns 1 2>"$TEST_TMP/grok-cn2.err")"; RC=$?
+assert_eq "$RC" "2" "16/6: a barred grok dispatch is a precondition failure (the gate's answer is honoured)"
+assert_eq "$(field "$OUT" status)" "precondition_failed" "16/6: ... reported as precondition_failed"
+assert_contains "$(cat "$CN_LOG")" "--runner grok" "16/6: ... and the gate was still asked about grok"
 
 finalize_test

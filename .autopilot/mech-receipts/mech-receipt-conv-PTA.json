@@ -1,0 +1,57 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-PTA.md@b7bb95173f32bc0224d7c774eac072f601080986#conv-PTA",
+  "plan_base_sha": "b7bb95173f32bc0224d7c774eac072f601080986",
+  "trio_artifact": "trio-conv-PTA.json",
+  "pm_ruling": "01M9R5QJRD8N3MHYRHVP0EDJ2E",
+  "note": "PM ruling 01M9R5QJRD8N3MHYRHVP0EDJ2E: generation 5 of cap 2 adjudicated (follows 01M9K9EM79K96S5PTNVZQ6WQER); review verdict FIX-THEN-SHIP kept as given.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "FIX-THEN-SHIP",
+    "mechanism_id": "conv-PTA",
+    "source_verdict": "FIX-THEN-SHIP",
+    "source_head_sha": "8e3d53ecd79f566652676cfeb5e0c873473841d1",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "FIX-THEN-SHIP",
+      "findings": "🟠 [codex-mirror-trap-drift] MUST-FIX `platforms/codex/plugin/scripts/dispatch-author.sh` omits `trap _acct_forward TERM INT HUP` and `trap - TERM INT HUP` around `wait \"$_ACCT_CHILD\"` in the retry loop, breaking mirror parity with `scripts/dispatch-author.sh` and leaving relaunched children unforwarded/orphaned on cancellation in the Codex plugin copy; add the two trap lines (or re-sync from `scripts/dispatch-author.sh`) so both copies are identical\nclass: mirror-drift\nclass_sites: [\"platforms/codex/plugin/scripts/dispatch-author.sh:2445\", \"scripts/dispatch-author.sh:2445\"]\n🟠 [retry-loop-ignores-zero-exit] MUST-FIX the local rate-limit `while` loop never checks `RUNNER_EXIT -ne 0` after a retry finishes, so if a retried attempt succeeds (`RUNNER_EXIT=0`) and its authored output mentions `429` or a throttle error pattern, `local_rate_limit_signal` matches the succeeded `$RAW_LOG`, truncates it, sleeps, and discards a valid authored run; guard both the `while` condition (`while [[ \"${RUNNER_EXIT:-0}\" -ne 0 ]] && [[ \"$LOCAL_RETRY_ATTEMPTS\" -lt \"$LOCAL_RETRY_MAX\" ]]; do`) and the post-loop `_rl_final` check on `[[ \"${RUNNER_EXIT:-0}\" -ne 0 ]]` in both copies\nclass: retry-ignores-success\nclass_sites: [\"scripts/dispatch-author.sh:2418\", \"platforms/codex/plugin/scripts/dispatch-author.sh:2418\"]\n🟠 [quiet-sleep-neg-control-too-loose] MUST-FIX in test `(a-quiet)`, 3 retries with `retry_after:2` and 0–30% jitter sleep only 6–9s in the fixed script, so the negative-control assertion `[ \"$RL_QUIET_MUT\" -lt 20 ]` passes even when the mutant still sleeps the full backoff and fails to prove the fix; tighten the mutant bound to strictly below the 6s minimum sleep (e.g. `-lt 6`)\nclass: ineffective-negative-control\nclass_sites: [\"hooks/tests/dispatch-author.test.sh:1364\"]\n🟠 [ratelimit-json-regex-blocks-brace] MUST-FIX branch 1 of `local_rate_limit_signal` uses `[^{}\\n]{0,120}?`, which rejects `{` and therefore never matches nested JSON error payloads such as `{\"type\":\"error\",\"error\":{\"type\":\"concurrency_limit_exceeded\",...}}`, causing structured throttle responses without a `429` prefix (such as SSE `overloaded_error`/`concurrency_limit_exceeded` frames) to miss retry and `concurrency_limit_exceeded` classification; replace `[^{}\\n]` with `[^}\\n]` in both copies\nclass: regex-excludes-nested-json\nclass_sites: [\"scripts/dispatch-author.sh:816\", \"platforms/codex/plugin/scripts/dispatch-author.sh:816\"]\n🔵 [quiet-retry-progress-note] CUT/FOLLOW-UP the retry progress `printf` on stderr is not gated by `[ -n \"${DISPATCH_QUIET:-}\" ] ||` even though the adjacent comment states `DISPATCH_QUIET` mutes progress notes; optional follow-up because current tests pass and only `DISPATCH_QUIET=1` callers parsing merged `2>&1` JSON on a retried run are affected\nclass: unmuted-quiet-progress\nclass_sites: [\"scripts/dispatch-author.sh:2427\", \"platforms/codex/plugin/scripts/dispatch-author.sh:2427\"]\n🔵 [retry-artifact-collection] CUT/FOLLOW-UP `ccshim_keep_transcript` and `codeforge_collect_claude_dir` only run after the initial cc-shim launch and not after a successful retry scratch run; optional follow-up because core authored output and `cleanup()` scratch removal still work\nclass: retry-skips-artifact-collection\nclass_sites: [\"scripts/dispatch-author.sh:2446\", \"platforms/codex/plugin/scripts/dispatch-author.sh:2445\"]",
+      "findings_list": [
+        "🟠 [codex-mirror-trap-drift] MUST-FIX `platforms/codex/plugin/scripts/dispatch-author.sh` omits `trap _acct_forward TERM INT HUP` and `trap - TERM INT HUP` around `wait \"$_ACCT_CHILD\"` in the retry loop, breaking mirror parity with `scripts/dispatch-author.sh` and leaving relaunched children unforwarded/orphaned on cancellation in the Codex plugin copy; add the two trap lines (or re-sync from `scripts/dispatch-author.sh`) so both copies are identical\nclass: mirror-drift\nclass_sites: [\"platforms/codex/plugin/scripts/dispatch-author.sh:2445\", \"scripts/dispatch-author.sh:2445\"]",
+        "🟠 [retry-loop-ignores-zero-exit] MUST-FIX the local rate-limit `while` loop never checks `RUNNER_EXIT -ne 0` after a retry finishes, so if a retried attempt succeeds (`RUNNER_EXIT=0`) and its authored output mentions `429` or a throttle error pattern, `local_rate_limit_signal` matches the succeeded `$RAW_LOG`, truncates it, sleeps, and discards a valid authored run; guard both the `while` condition (`while [[ \"${RUNNER_EXIT:-0}\" -ne 0 ]] && [[ \"$LOCAL_RETRY_ATTEMPTS\" -lt \"$LOCAL_RETRY_MAX\" ]]; do`) and the post-loop `_rl_final` check on `[[ \"${RUNNER_EXIT:-0}\" -ne 0 ]]` in both copies\nclass: retry-ignores-success\nclass_sites: [\"scripts/dispatch-author.sh:2418\", \"platforms/codex/plugin/scripts/dispatch-author.sh:2418\"]",
+        "🟠 [quiet-sleep-neg-control-too-loose] MUST-FIX in test `(a-quiet)`, 3 retries with `retry_after:2` and 0–30% jitter sleep only 6–9s in the fixed script, so the negative-control assertion `[ \"$RL_QUIET_MUT\" -lt 20 ]` passes even when the mutant still sleeps the full backoff and fails to prove the fix; tighten the mutant bound to strictly below the 6s minimum sleep (e.g. `-lt 6`)\nclass: ineffective-negative-control\nclass_sites: [\"hooks/tests/dispatch-author.test.sh:1364\"]",
+        "🟠 [ratelimit-json-regex-blocks-brace] MUST-FIX branch 1 of `local_rate_limit_signal` uses `[^{}\\n]{0,120}?`, which rejects `{` and therefore never matches nested JSON error payloads such as `{\"type\":\"error\",\"error\":{\"type\":\"concurrency_limit_exceeded\",...}}`, causing structured throttle responses without a `429` prefix (such as SSE `overloaded_error`/`concurrency_limit_exceeded` frames) to miss retry and `concurrency_limit_exceeded` classification; replace `[^{}\\n]` with `[^}\\n]` in both copies\nclass: regex-excludes-nested-json\nclass_sites: [\"scripts/dispatch-author.sh:816\", \"platforms/codex/plugin/scripts/dispatch-author.sh:816\"]",
+        "🔵 [quiet-retry-progress-note] CUT/FOLLOW-UP the retry progress `printf` on stderr is not gated by `[ -n \"${DISPATCH_QUIET:-}\" ] ||` even though the adjacent comment states `DISPATCH_QUIET` mutes progress notes; optional follow-up because current tests pass and only `DISPATCH_QUIET=1` callers parsing merged `2>&1` JSON on a retried run are affected\nclass: unmuted-quiet-progress\nclass_sites: [\"scripts/dispatch-author.sh:2427\", \"platforms/codex/plugin/scripts/dispatch-author.sh:2427\"]",
+        "🔵 [retry-artifact-collection] CUT/FOLLOW-UP `ccshim_keep_transcript` and `codeforge_collect_claude_dir` only run after the initial cc-shim launch and not after a successful retry scratch run; optional follow-up because core authored output and `cleanup()` scratch removal still work\nclass: retry-skips-artifact-collection\nclass_sites: [\"scripts/dispatch-author.sh:2446\", \"platforms/codex/plugin/scripts/dispatch-author.sh:2445\"]"
+      ],
+      "no_finding_proof": null,
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-QnwlUS",
+      "error": null,
+      "usage": {
+        "total_tokens": 67384,
+        "input_tokens": 38101,
+        "output_tokens": 29283,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "309aced40ede8af6342d23fcd5d16d5568248fc50e1100a53865cdf4d1d0d20b",
+      "head_sha": "8e3d53ecd79f566652676cfeb5e0c873473841d1"
+    },
+    "policy_version": 2,
+    "basis": "pm_adjudicated",
+    "generation": 5,
+    "generation_cap": 2,
+    "pm_msg": "01M9R5QJRD8N3MHYRHVP0EDJ2E",
+    "follows_task": "01M9K9EM79K96S5PTNVZQ6WQER"
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-author.sh",
+      "mode": "100755",
+      "before": "ee781dabc654e3083a8b189e0c5c0ea55ddd3d8a",
+      "after": "85b14b59afe2ccd82899a054962113c9abc38c88"
+    }
+  ]
+}

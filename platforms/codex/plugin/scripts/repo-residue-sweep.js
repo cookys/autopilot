@@ -10,7 +10,7 @@
 // peer exported patches by hand and said nothing guaranteed it. This tool is that guarantee.
 //
 // USAGE:
-//   repo-residue-sweep.js scan     --repo <dir> [--integration-ref <ref>] [--sizes] [--json]
+//   repo-residue-sweep.js scan     --repo <dir> [--integration-ref <ref>] [--sizes] [--json] [--deadline-ms <ms>]
 //   repo-residue-sweep.js preserve --repo <dir> --out <dir> [--worktree <path>]... [--json]
 //   repo-residue-sweep.js reap     --repo <dir> --yes [--delete-branches] [--preserve-dir <dir>] [--older-than-days N]
 //                                  [--integration-ref <ref>] [--json]
@@ -22,15 +22,17 @@
 //   worktree: live | busy | missing-dir | dirty | clean-integrated | clean-unintegrated   (busy = a process uses it: cwd, exe or a mapped file inside, or /proc unreadable; never removable)
 //     live      — `.autopilot-worktree.lock` is held (a rail is running in it): never touched
 //     dirty     — any `git status --porcelain` line (staged, unstaged, untracked)
-//     integrated— the worktree's HEAD is an ancestor of --integration-ref (default: the main
-//                 checkout's HEAD), or every non-merge commit in integration..HEAD has the
-//                 same stable patch-id as a distinct commit on that ref. git cherry is only a
-//                 set check (all '-' is not enough); each target sha is used once. A partial
-//                 match, a merge in the range, or an empty non-ancestor range is not integrated.
+//     integrated— the worktree's HEAD is integrated into --integration-ref (default: the main
+//                 checkout's HEAD), by scripts/lib/merged-status.js's isMerged: an ancestor, or every
+//                 commit patch-equivalent on that ref (a cherry-pick re-land or a squash re-land), and
+//                 for a patch-equal answer the commit is named by some ref. Then this script's own
+//                 addition: a change the target later REVERTED is not integrated (the reverse-apply tip
+//                 check), because reap deletes on integrated === true.
 //                 Rows with integrated true carry integrated_by "ancestor"|"patch_id"; patch_id
-//                 rows also carry patch_id_matches [{branch, target}] one per branch commit.
+//                 rows also carry patch_id_matches [{branch, target}] one per branch commit — a report
+//                 field, empty when the pairing cannot be drawn (a squash re-land has nothing to pair).
 //   branch:   checked-out | integrated | unintegrated  (+ ahead count, last commit date;
-//             integrated uses the same ancestor-or-patch-id rule, with integrated_by)
+//             integrated uses the same rule, with integrated_by)
 //
 // PRESERVE: for a dirty worktree, write <out>/<name>/{staged.patch,unstaged.patch,
 // untracked.tar,manifest.json}. A patch is VERIFIED by `git apply --check` against the
@@ -91,6 +93,15 @@
 // before every branch deletion, archived or not, and only when deletion is opted in
 // (the archive ref would keep the tip reachable, but anchors may point at commits that are
 // not the tip's ancestors, so the integrated path's guard is reused unchanged).
+// SCAN DEADLINE (`--deadline-ms <ms>`, scan only; Fleet-Task 01M9SEWDGX2VX7PZHN0W8Q1HAW): the runs
+// watcher spawns one scan per project on a 60 s throttle, and a repo whose git blocks (a wedged
+// NFS mount, a hung index lock) would otherwise burn a core for ever. A deadline bounds the run:
+// the classification loops check it between rows AND before every git call they start (the git
+// helper itself refuses to start a call once the deadline has passed, and the integration library
+// gets the same guard); once it passes, further worktrees/branches are not classified, one line
+// `repo-residue-sweep: scan deadline <ms> ms reached after <phase>; the report is partial` goes to
+// stderr, `du` sizes are skipped (bytes null) and the report carries `partial: true`. The process
+// ends within the deadline plus the one git call in flight. Without the flag nothing changes.
 // CAMPAIGN SIGNAL (authoritative): a root_run_id is "unresolved" when the campaign journal
 // <git-common-dir>/autopilot/implementation-campaign.jsonl has a non-terminal last event for it
 // (src/engine/final-panel-seat-store.js campaignLastEvents / TERMINAL_EVENT_TYPES — the same
@@ -158,6 +169,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
+const { gitfileIntact, expectedGitdir } = require('./lib/gitfile-intact');
 const seatStore = require('../src/engine/final-panel-seat-store');
 const { TERMINAL_STATES: MISSION_TERMINAL_STATES } = require('../src/engine/mission-convergence');
 const { loadResidueConfig } = require('./lib/residue-config');
@@ -166,6 +178,10 @@ const {
   findLivePids,
   logWorktreeRemoval,
 } = require('./lib/worktree-removal-log');
+// The merged judgement is shared: scripts/lib/merged-status.js's isMerged. This script keeps only the
+// reporting on top of it (which branch commit matched which target) and the one check the module
+// documents it does not own: the reverse-apply revert check at the tip.
+const mergedStatus = require('./lib/merged-status.js');
 
 // An `unknown` seat subtree (campaign not found in the readable journal generations) may still
 // belong to a parked, resumable campaign whose rows rotated out; no lock proves nothing about it.
@@ -186,7 +202,7 @@ function usage(msg) {
 }
 
 function parseArgs(argv) {
-  const out = { cmd: null, repo: null, integrationRef: null, out: null, worktrees: [], yes: false, preserveDir: null, olderThanDays: null, auto: false, sizes: false, session: null, tmpdir: null, deleteBranches: false };
+  const out = { cmd: null, repo: null, integrationRef: null, out: null, worktrees: [], yes: false, preserveDir: null, olderThanDays: null, auto: false, sizes: false, session: null, tmpdir: null, deleteBranches: false, deadlineMs: null };
   const cmd = argv[0];
   if (!['scan', 'preserve', 'reap', 'close-session'].includes(cmd)) usage(`command must be scan|preserve|reap|close-session (got: ${cmd || ''})`);
   out.cmd = cmd;
@@ -206,6 +222,7 @@ function parseArgs(argv) {
     else if (k === '--preserve-dir') out.preserveDir = need();
     else if (k === '--older-than-days') { out.olderThanDays = Number(need()); if (!Number.isFinite(out.olderThanDays) || out.olderThanDays < 0) usage('--older-than-days must be a non-negative number'); }
     else if (k === '--json') { /* default */ }
+    else if (k === '--deadline-ms') { out.deadlineMs = Number(need()); if (!Number.isFinite(out.deadlineMs) || out.deadlineMs <= 0) usage('--deadline-ms must be a positive number'); }
     else if (k === '-h' || k === '--help') { process.stdout.write(fs.readFileSync(__filename, 'utf8').split('\n').filter((l) => l.startsWith('//')).join('\n') + '\n'); process.exit(0); }
     else usage(`unknown argument: ${k}`);
   }
@@ -224,15 +241,29 @@ function parseArgs(argv) {
   if (out.tmpdir !== null && !out.auto) usage('--tmpdir belongs to reap --auto');
   if (out.auto && (out.preserveDir !== null || out.olderThanDays !== null)) usage('--auto does not combine with --preserve-dir or --older-than-days');
   if (out.sizes && cmd !== 'scan') usage('--sizes belongs to scan');
+  if (out.deadlineMs !== null && cmd !== 'scan') usage('--deadline-ms belongs to scan');
   return out;
 }
 
 function git(repo, args, opts = {}) {
-  const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0' }, ...opts });
+  // Process-level deadline guard: once the scan deadline has passed, no NEW git call is started —
+  // the bound is one call in flight, and a call begun after expiry would break it even when the
+  // caller checked the clock before its previous call. Callers treat a refused call as a failure
+  // (ok:false) and stop: the loops break on their own deadline checks, and the report stays partial.
+  // The refusal carries `deadline: true` so a caller that must answer (mustGit) can tell a deadline
+  // from a git failure instead of aborting the run on what is a stop, not an error.
+  if (activeDeadline && activeDeadline.over()) { activeDeadline.hit(activeDeadline.phase() || 'git'); return { ok: false, out: '', err: 'scan deadline passed: git call refused', status: null, deadline: true }; }
+  const r = spawnSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-C', repo, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0' }, ...opts });
   return { ok: r.status === 0, out: (r.stdout || '').replace(/\n$/, ''), err: (r.stdout === undefined ? String(r.error) : r.stderr || ''), status: r.status };
+}
+// Thrown when a mandatory (mustGit) lookup runs on an expired deadline. Not a git failure: the run
+// stops on the deadline, keeps the rows completed so far and publishes the partial report.
+class DeadlineExpiredError extends Error {
+  constructor(message) { super(message); this.name = 'DeadlineExpiredError'; }
 }
 function mustGit(repo, args) {
   const r = git(repo, args);
+  if (r.deadline) throw new DeadlineExpiredError(`git ${args.join(' ')} refused: ${r.err.trim()}`);
   if (!r.ok) throw new Error(`git ${args.join(' ')} failed: ${r.err.trim()}`);
   return r.out;
 }
@@ -314,56 +345,76 @@ function stablePatchId(repo, sha) {
   return pid.stdout.split(/\s+/)[0] || null;
 }
 
-// One judge for worktrees, branches and close-session.
+// One judge for worktrees, branches and close-session, on top of the shared verdict.
 // { integrated:true, basis:'ancestor' }
 // { integrated:true, basis:'patch_id', matches:[{branch, target}] }
 // { integrated:false } when the ref is known not to qualify
-// null when git could not run (same unverifiable outcome as a failed merge-base)
+// null when the answer is unverifiable (the shared verdict's 'unknown')
+//
+// The verdict is scripts/lib/merged-status.js's isMerged: ancestry, or every commit patch-equivalent on
+// the target (cherry-pick re-land or squash re-land), and for a patch-equal verdict the commit is named
+// by some ref, so an unreachable twin of the target's tree is not "landed". This script keeps only the
+// one thing that module documents it deliberately does NOT decide (its header, "What this module
+// deliberately does NOT decide") and that this caller needs: whether the change was later REVERTED. A
+// cherry-pick the target then reverted still patch-matches, so the library answers merged, while the
+// branch's net diff no longer applies in reverse onto the target's tip — how changePresentAtTip sees it.
+// That check is the only thing here allowed to turn the shared merged into unintegrated, and it is a
+// guard because reap deletes on merged === true.
+// The per-commit accounting is NOT such a guard: a squash re-land has N branch commits against one
+// target commit, so there is nothing to pair, and an empty report must not read as "not landed".
 function isIntegrated(repo, ref, integrationSha) {
-  const anc = isAncestor(repo, ref, integrationSha);
-  if (anc === null) return null;
-  if (anc === true) return { integrated: true, basis: 'ancestor' };
-  const merges = git(repo, ['rev-list', '--merges', `${integrationSha}..${ref}`]);
-  if (!merges.ok) return null;
-  if (merges.out.trim()) return { integrated: false };
-  // git cherry is only a set check and is not sufficient on its own: a later branch
-  // commit can share a patch-id with an earlier one, and cherry still prints '-' for both.
-  // Binary content differences are blocked by git cherry (a text patch-id only sees
-  // "Binary files differ"), so nobody should remove the cherry check later.
+  const verdict = mergedStatus.isMerged(repo, ref, integrationSha);
+  if (verdict.how === 'unknown') return null; // git could not answer: the unverifiable outcome
+  if (!verdict.merged) return { integrated: false };
+  if (verdict.how === 'ancestor') return { integrated: true, basis: 'ancestor' };
+  const mb = git(repo, ['merge-base', integrationSha, ref]);
+  // This verdict feeds a reap/delete path, so any git failure is unverifiable (null), never integrated.
+  if (mb.status !== 0 && mb.status !== 1) return null;
+  if (mb.status === 1 || !mb.out.trim()) return { integrated: false }; // no common ancestor
+  const present = changePresentAtTip(repo, mb.out.trim(), ref, integrationSha);
+  if (present === null) return null;
+  if (present === false) return { integrated: false }; // reverted at the tip
+  return { integrated: true, basis: 'patch_id', matches: patchMatches(repo, ref, integrationSha) };
+}
+
+// The per-commit accounting for a patch-equivalent verdict: [{branch, target}], one entry per branch
+// commit whose patch-id pairs with a target commit, each target commit spent at most once.
+// [] when the pairing cannot be drawn — a squash re-land (N branch commits, one target commit), an
+// empty cherry range, or an unreadable range. Reporting only: the verdict is already decided.
+function patchMatches(repo, ref, integrationSha) {
+  const mb = git(repo, ['merge-base', integrationSha, ref]);
+  // Exit 1 is "no common ancestor"; any other failure is unverifiable. Either way the verdict stands.
+  if (mb.status !== 0 || !mb.out.trim()) return [];
+  // git cherry is only a set check and is not sufficient on its own: a later branch commit can share a
+  // patch-id with an earlier one, and cherry still prints '-' for both. Binary content differences are
+  // blocked by git cherry (a text patch-id only sees "Binary files differ"), so nobody should remove the
+  // cherry check later.
   const cherry = git(repo, ['cherry', integrationSha, ref]);
-  if (!cherry.ok) return null;
+  if (!cherry.ok) return [];
   const lines = cherry.out ? cherry.out.split('\n').filter(Boolean) : [];
-  // Empty range that is not an ancestor: nothing to equate, so not integrated.
-  if (lines.length === 0) return { integrated: false };
+  if (lines.length === 0) return []; // nothing to account for
   const branchShas = [];
   for (const line of lines) {
     const m = /^([+-]) ([0-9a-f]{7,64})\b/.exec(line);
-    if (!m) return null;
-    if (m[1] !== '-') return { integrated: false };
+    if (!m) return [];
+    if (m[1] !== '-') return []; // a commit the target does not carry: no pairing to report
     branchShas.push(m[2]);
   }
-  const mb = git(repo, ['merge-base', integrationSha, ref]);
-  // Exit 1 is "no common ancestor" and is a known miss. Any other failure is unverifiable.
-  if (mb.status !== 0) return mb.status === 1 ? { integrated: false } : null;
-  if (!mb.out.trim()) return { integrated: false };
   const upstream = patchIdMap(repo, `${mb.out.trim()}..${integrationSha}`);
-  if (upstream === null) return null;
+  if (upstream === null) return [];
   // Per-call copies. The cache is shared across refs and must not be mutated.
   const remaining = new Map();
   for (const [id, shas] of upstream) remaining.set(id, shas.slice());
   const matches = [];
   for (const sha of branchShas) {
     const full = git(repo, ['rev-parse', '--verify', `${sha}^{commit}`]);
-    if (!full.ok) return null;
+    if (!full.ok) return [];
     const id = stablePatchId(repo, full.out.trim());
     const pool = id ? remaining.get(id) : null;
-    if (!pool || pool.length === 0) return { integrated: false };
+    if (!pool || pool.length === 0) return [];
     matches.push({ branch: full.out.trim(), target: pool.shift() });
   }
-  const present = changePresentAtTip(repo, mb.out.trim(), ref, integrationSha);
-  if (present === null) return null;
-  if (!present) return { integrated: false };
-  return { integrated: true, basis: 'patch_id', matches };
+  return matches;
 }
 
 // True when the branch's net change (base..ref) is still in the integration tip, i.e. a
@@ -402,6 +453,27 @@ function recentActivityHours() {
   const v = process.env.AUTOPILOT_RESIDUE_RECENT_HOURS;
   return v !== undefined && /^\d+(\.\d+)?$/.test(v) ? Number(v) : RECENT_ACTIVITY_HOURS;
 }
+// logs/HEAD mtime counts as activity, except when its newest entries are no-ops
+// (old sha == new sha, e.g. `git reset` at HEAD run by a sweep tool): those rewrite
+// the file without using the worktree and kept idle worktrees "recent" forever. Then
+// the newest entry that moved HEAD stands in for the mtime.
+function headLogStamp(file, stamps) {
+  let text;
+  let mtimeMs;
+  try { text = fs.readFileSync(file, 'utf8'); mtimeMs = fs.statSync(file).mtimeMs; } catch { return; }
+  const lines = text.split('\n').filter(Boolean);
+  const parse = (l) => /^([0-9a-f]+) ([0-9a-f]+) .*> (\d+) [+-]\d{4}\t/.exec(l);
+  const last = lines.length ? parse(lines[lines.length - 1]) : null;
+  if (!last) { stamps.push(mtimeMs); return; }
+  // The newest entry's own time bounds the mtime: a tool that rewrites the file without
+  // adding an entry (reflog expire, a copy) left idle worktrees "recent" (fleet repo, 2026-12-12).
+  if (last[1] !== last[2]) { stamps.push(Math.min(mtimeMs, Number(last[3]) * 1000)); return; }
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const m = parse(lines[i]);
+    if (m && m[1] !== m[2]) { stamps.push(Number(m[3]) * 1000); return; }
+  }
+}
+
 function recentActivityMs(repo, p, branch) {
   const stamps = [];
   const mt = (f) => { try { stamps.push(fs.statSync(f).mtimeMs); } catch { /* absent */ } };
@@ -409,7 +481,8 @@ function recentActivityMs(repo, p, branch) {
   const gd = git(p, ['rev-parse', '--absolute-git-dir']);
   if (gd.ok) {
     const dir = gd.out.trim();
-    for (const f of ['HEAD', 'index', 'logs/HEAD']) mt(path.join(dir, f));
+    for (const f of ['HEAD', 'index']) mt(path.join(dir, f));
+    headLogStamp(path.join(dir, 'logs', 'HEAD'), stamps);
   }
   if (branch) {
     const cd = git(p, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
@@ -424,14 +497,74 @@ function recentActivityMs(repo, p, branch) {
   return stamps.length ? Math.max(...stamps) : null;
 }
 
-function classifyWorktrees(repo, mainPath, integrationSha) {
+// Merges here are `git merge --no-ff`, sometimes two-level (fleet: worktree branch ->
+// impl/<x> -> develop). Skip the 24h window only when HEAD is already integrated, some
+// merge reachable from the integration ref has HEAD as a second-or-later parent, and HEAD
+// is not on the integration ref's first-parent chain. The last test keeps a fresh
+// worktree at a develop commit live even when a side branch synced that commit in with
+// `git merge develop`. An ff, rebase, or reset records no such parent, so the window
+// stays. Any git failure keeps the protection (skip false). The caller does not call
+// this when the window is 0.
+function mergedBranchSkipsRecent(repo, wt, integrationSha) {
+  if (!wt.head || !integrationSha) return { skip: false, verdict: undefined };
+  const verdict = isIntegrated(repo, wt.head, integrationSha);
+  if (!verdict || verdict.integrated !== true) return { skip: false, verdict: verdict || undefined };
+  const mainline = git(repo, ['rev-list', '--first-parent', integrationSha]);
+  if (!mainline.ok) return { skip: false, verdict };
+  if (mainline.out.split('\n').includes(wt.head)) return { skip: false, verdict };
+  const merges = git(repo, ['rev-list', '--merges', '--parents', integrationSha]);
+  if (!merges.ok) return { skip: false, verdict };
+  for (const line of merges.out ? merges.out.split('\n') : []) {
+    if (!line) continue;
+    const parts = line.split(' ');
+    for (let i = 2; i < parts.length; i++) {
+      if (parts[i] === wt.head) return { skip: true, verdict };
+    }
+  }
+  return { skip: false, verdict };
+}
+
+// `processDeadline`: the scan's soft deadline (Fleet-Task 01M9SEWDGX2VX7PZHN0W8Q1HAW). A monotonic
+// clock; `over()` says the deadline has passed. `hit(phase)` logs the one stderr line on the first
+// pass only, so a long run says once which phase swallowed the budget. The guard is installed in
+// `activeDeadline` so `git()` refuses to START any call on an expired deadline: the bound is one
+// call in flight, and a call that begins after the deadline would break it even when the loop that
+// started it checked the clock before the previous call.
+function processDeadline(ms) {
+  if (!(Number.isFinite(ms) && ms > 0)) return null;
+  const t0 = process.hrtime.bigint();
+  let logged = false;
+  let currentPhase = null;
+  return {
+    phase: () => currentPhase,
+    setPhase: (phase) => { currentPhase = phase; },
+    over: () => Number(process.hrtime.bigint() - t0) / 1e6 > ms,
+    // Floored: spawnSync rejects a fractional `timeout` outright, and measureSizes feeds this value
+    // straight to it as the per-du budget.
+    remainingMs: () => Math.floor(Math.max(0, ms - Number(process.hrtime.bigint() - t0) / 1e6)),
+    hit: (phase) => { if (!logged) { logged = true; process.stderr.write(`repo-residue-sweep: scan deadline ${ms} ms reached after ${phase}; the report is partial\n`); } },
+  };
+}
+
+// The scan's deadline while one is active, else null. Set in main() before the scan phases; read by
+// git() as the process-level "do not start another call" guard.
+let activeDeadline = null;
+
+function classifyWorktrees(repo, mainPath, integrationSha, deadline = null) {
   const now = Date.now();
+  const common = mustGit(mainPath, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
   const rows = [];
   for (const wt of listWorktrees(repo)) {
+    // Check BEFORE the row's git calls (status, the recent-activity family): the deadline may have
+    // expired during the rev-parse above or during the previous row, and a new git call started on
+    // an expired deadline would break the one-in-flight bound.
+    if (deadline && deadline.over()) { deadline.hit('classifyWorktrees'); break; }
     const p = path.resolve(wt.path);
     if (p === mainPath) continue;
     const row = { path: p, branch: wt.branch, head: wt.head, class: null, dirty_lines: null, lock_held: null, marker: null, age_days: null, integrated: null, reason: '' };
     if (!fs.existsSync(p)) { row.class = 'missing-dir'; row.reason = wt.prunable || 'directory absent'; rows.push(row); continue; }
+    row.expected_gitdir = expectedGitdir(common, p);
+    if (!row.expected_gitdir || !gitfileIntact(p, row.expected_gitdir)) { row.class = 'tampered'; row.reason = 'gitfile_repointed'; rows.push(row); continue; }
     row.marker = readMarker(p);
     row.marker_strict = parseSchema2Marker(path.join(p, '.autopilot-worktree'));
     row.lock_held = lockHeld(path.join(p, '.autopilot-worktree.lock'));
@@ -449,27 +582,36 @@ function classifyWorktrees(repo, mainPath, integrationSha) {
     row.dirty_lines = lines.length;
     if (lines.length > 0) { row.class = 'dirty'; row.reason += `${lines.length} uncommitted path(s)`; rows.push(row); continue; }
     const rh = recentActivityHours();
-    if (rh > 0) {
+    // Window already off: do not look for a no-ff merge parent or claim the recent-activity skip.
+    const merged = rh > 0 ? mergedBranchSkipsRecent(repo, wt, integrationSha) : { skip: false, verdict: undefined };
+    if (!merged.skip && rh > 0) {
       const last = recentActivityMs(repo, p, wt.branch);
       if (last !== null && now - last < rh * 3600 * 1000) { row.class = 'live'; row.reason += `${row.reason ? '; ' : ''}recent activity (under ${rh}h): in use, not a leftover`; rows.push(row); continue; }
     }
     if (!wt.head) row.integrated = null;
-    else assignIntegrated(row, isIntegrated(repo, wt.head, integrationSha));
+    else assignIntegrated(row, merged.verdict !== undefined ? merged.verdict : isIntegrated(repo, wt.head, integrationSha));
     if (row.integrated === null) { row.class = 'unverifiable'; row.reason += 'merge-base could not run'; }
-    else if (row.integrated) { row.class = 'clean-integrated'; row.reason += row.integrated_by === 'patch_id' ? 'every commit matches the integration ref by patch-id' : 'HEAD is an ancestor of the integration ref'; }
+    else if (row.integrated) {
+      row.class = 'clean-integrated';
+      row.reason += row.integrated_by === 'patch_id' ? 'every commit matches the integration ref by patch-id' : 'HEAD is an ancestor of the integration ref';
+      if (merged.skip) row.reason += `${row.reason ? '; ' : ''}merged branch: recent-activity protection not applied`;
+    }
     else { row.class = 'clean-unintegrated'; row.reason += 'clean, but HEAD is not integrated'; }
     rows.push(row);
   }
   return rows;
 }
 
-function classifyBranches(repo, worktrees, integrationSha, integrationBranch) {
+function classifyBranches(repo, worktrees, integrationSha, integrationBranch, deadline = null) {
   const raw = mustGit(repo, ['for-each-ref', '--format=%(refname:short)%00%(objectname)%00%(committerdate:unix)', 'refs/heads']);
   const checkedOut = new Map();
   for (const w of worktrees) if (w.branch) checkedOut.set(w.branch, w.path);
   const mainBranch = integrationBranch;
   const rows = [];
   for (const line of raw ? raw.split('\n') : []) {
+    // Check BEFORE the row's git calls (isIntegrated, rev-list): the deadline may have expired
+    // during the opening for-each-ref or the previous row.
+    if (deadline && deadline.over()) { deadline.hit('classifyBranches'); break; }
     const [name, tip, date] = line.split('\0');
     if (!name) continue;
     const row = { branch: name, tip, last_commit_unix: Number(date) || null, class: null, ahead: null, checked_out_in: checkedOut.get(name) || null, integrated: null };
@@ -540,9 +682,9 @@ function patchAppliesToHead(wt, head, patchPath, cached) {
   if (fs.statSync(patchPath).size === 0) return true;
   const tmpIndex = path.join(os.tmpdir(), `residue-sweep-index-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
   try {
-    const rt = spawnSync('git', ['-C', wt, 'read-tree', head], { encoding: 'utf8', env: { ...process.env, GIT_INDEX_FILE: tmpIndex } });
+    const rt = spawnSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-C', wt, 'read-tree', head], { encoding: 'utf8', env: { ...process.env, GIT_INDEX_FILE: tmpIndex } });
     if (rt.status !== 0) return false;
-    const args = ['-C', wt, 'apply', '--check', '--cached', patchPath];
+    const args = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-C', wt, 'apply', '--check', '--cached', patchPath];
     const r = spawnSync('git', args, { encoding: 'utf8', env: { ...process.env, GIT_INDEX_FILE: tmpIndex } });
     // an unstaged patch is relative to the INDEX (staged) state; checking it against HEAD can
     // legitimately fail when staged hunks overlap. Fall back: staged+unstaged combined = HEAD..worktree.
@@ -848,11 +990,13 @@ function branchLastActivity(repo, b) {
   return t || null;
 }
 
-function annotateWorktrees(rows, cfg, nowMs, procs, repo) {
+function annotateWorktrees(rows, cfg, nowMs, procs, repo, deadline = null) {
+  let phase = 'annotateWorktrees'; // the loop-top check names the phase it stopped in (the loop never runs on an expired deadline)
   for (const w of rows) {
     w.marker_valid = null; w.retention_reason = null; w.retention_expires_at = null; w.lease = null; w.lease_expired = null;
     w.detached = false; w.head_is_branch_tip = null; w.cwd_busy = null; w.in_use = null;
     if (w.class === 'missing-dir') continue;
+    if (deadline && deadline.over()) { deadline.hit(phase); w.cwd_busy = null; break; }
     // cwd_busy keeps its old meaning for the callers: true = in use (any of cwd/exe/maps), null = unknowable, false = free
     const use = worktreeInUse(procs, w.path);
     w.in_use = use;
@@ -880,13 +1024,16 @@ function readCachedSizes(common) {
     return m;
   } catch { return new Map(); }
 }
-// du -sk per path under one shared budget; null once it is spent.
-function measureSizes(paths) {
+// du -sk per path under one shared budget; null once it is spent. A deadline (scan only) bounds each du
+// and stops the loop once it passes: bytes stay null instead of burning budget on sizes.
+function measureSizes(paths, deadline = null) {
   const start = Date.now(); const out = new Map();
   for (const p of paths) {
+    if (deadline && deadline.over()) { deadline.hit('measureSizes'); out.set(p, null); continue; }
     const left = SIZE_BUDGET_MS - (Date.now() - start);
-    if (left <= 0) { out.set(p, null); continue; }
-    const r = spawnSync('du', ['-sk', '--', p], { encoding: 'utf8', timeout: left });
+    const budget = deadline ? Math.min(left, deadline.remainingMs()) : left;
+    if (budget <= 0) { out.set(p, null); continue; }
+    const r = spawnSync('du', ['-sk', '--', p], { encoding: 'utf8', timeout: budget });
     const kb = r.status === 0 ? Number(String(r.stdout).split(/\s/)[0]) : NaN;
     out.set(p, Number.isFinite(kb) ? kb * 1024 : null);
   }
@@ -1017,6 +1164,9 @@ function ownerBranchEntry(b, ctx, archive) {
 
 // ctx: { mainPath, cfg, nowMs, sig, scriptPath, failedWorktrees:Set, failedBranches:Set, deleteBranches }
 function computeNeedsHuman(rows, branches, ctx) {
+  // The phase actually consuming the budget when the deadline lands: the reminder loop and the
+  // dispatch partition name themselves, so the one stderr line does not always say `needs_human`.
+  let phase = 'needs_human';
   const list = [];
   const wtRoot = `${ctx.mainPath}/.claude/worktrees/`;
   const cmdRemove = (p) => `git -C ${shq(ctx.mainPath)} worktree remove ${shq(p)}`;
@@ -1041,6 +1191,7 @@ function computeNeedsHuman(rows, branches, ctx) {
   const markerBranches = new Map();
   for (const w of rows) if (w.marker_strict && w.marker_strict.valid && fs.existsSync(w.path)) markerBranches.set(w.marker_strict.branch, w);
   for (const w of rows) {
+    if (ctx.deadline && ctx.deadline.over()) { ctx.deadline.hit(phase); break; }
     if (w.class === 'live' || w.class === 'missing-dir' || w.class === 'busy') continue; // busy: a process uses it, never offered for removal
     // A session worktree with a process in it is in use; a marked rail worktree is judged by its marker and lock.
     if (w.cwd_busy === true && w.path.startsWith(wtRoot) && w.marker_valid !== true) continue;
@@ -1062,11 +1213,14 @@ function computeNeedsHuman(rows, branches, ctx) {
     else if (w.class === 'clean-unintegrated' || w.class === 'clean-integrated') list.push(entry(cmdRemoveSafe(w)));
   }
   for (const b of branches) {
+    if (ctx.deadline && ctx.deadline.over()) { ctx.deadline.hit(phase); break; }
     if (b.class !== 'unintegrated') continue;
     const dispatch = isDispatchBranch(b.branch, ctx.cfg);
     if (dispatch && !ctx.failedBranches.has(b.branch)) {
       // the archive path owns these — unless a campaign (or an unreadable signal) is what keeps them
       if (!ctx.sig) continue;
+      // The activity git call below (reflog) is not started on an expired deadline.
+      if (ctx.deadline && ctx.deadline.over()) { ctx.deadline.hit('needs_human'); continue; }
       const act0 = b.activity_unix !== undefined ? b.activity_unix : branchLastActivity(ctx.mainPath, b);
       const age0 = daysSince(act0 || b.last_commit_unix, ctx.nowMs);
       if (age0 === null || age0 < ctx.cfg.archive_branch_days) continue;
@@ -1081,6 +1235,8 @@ function computeNeedsHuman(rows, branches, ctx) {
       }
       continue;
     }
+    // The activity git call below is not started on an expired deadline.
+    if (ctx.deadline && ctx.deadline.over()) { ctx.deadline.hit('needs_human'); continue; }
     if (!dispatch && b.activity_unix === undefined) b.activity_unix = branchLastActivity(ctx.mainPath, b);
     const act = dispatch ? (b.activity_unix || b.last_commit_unix) : b.activity_unix;
     const age = daysSince(act, ctx.nowMs);
@@ -1090,9 +1246,13 @@ function computeNeedsHuman(rows, branches, ctx) {
   }
   // refs/archive/<YYYY-MM-DD>/... older than residue.archive_remind_days: remind only, never delete (the
   // archive is the only copy of that work). Age comes from the date in the ref path.
+  // A reminder git call is never started on an expired deadline: the bound is one call in flight.
   const remind = ctx.cfg.archive_remind_days;
-  if (Number.isFinite(remind) && remind > 0) {
+  if (Number.isFinite(remind) && remind > 0 && !(ctx.deadline && ctx.deadline.over())) {
+    phase = 'archiveReminders'; // the reminder loop names itself: a crossing inside it is not `needs_human`
+    if (ctx.deadline) ctx.deadline.setPhase(phase);
     const fe = git(ctx.mainPath, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/archive/']);
+    if (ctx.deadline && ctx.deadline.over()) ctx.deadline.hit(phase);
     if (fe.ok) {
       for (const line of fe.out.split('\n')) {
         const m = /^(refs\/archive\/(\d{4}-\d{2}-\d{2})\/\S+) ([0-9a-f]{40,64})$/.exec(line.trim());
@@ -1108,21 +1268,26 @@ function computeNeedsHuman(rows, branches, ctx) {
     }
   }
   // Same set the auto sweep would have deleted. Listed, never deleted, unless deletion was opted in
-  // (those branches are already gone, or failed and listed above).
-  if (ctx.deleteBranches !== true && ctx.sig) {
+  // (those branches are already gone, or failed and listed above). On an expired deadline the
+  // partition does not start: it spawns a reflog git call per branch (ownerBranchEntry's activity
+  // lookup), work the deadline exists to bound.
+  if (ctx.deleteBranches !== true && ctx.sig && !(ctx.deadline && ctx.deadline.over())) {
+    phase = 'partitionDispatch';
+    if (ctx.deadline) ctx.deadline.setPhase(phase);
     const listed = new Set(list.filter((e) => e.branch).map((e) => e.branch));
     const part = partitionDispatchBranches(branches, {
       mainPath: ctx.mainPath, cfg: ctx.cfg, nowMs: ctx.nowMs, checkedOut: new Set(), markerBranches, sig: ctx.sig,
     });
-    for (const b of part.doomedIntegrated) if (!listed.has(b.branch)) list.push(ownerBranchEntry(b, ctx, false));
-    for (const b of part.doomedArchive) if (!listed.has(b.branch)) list.push(ownerBranchEntry(b, ctx, true));
+    if (ctx.deadline && ctx.deadline.over()) ctx.deadline.hit(phase);
+    for (const b of part.doomedIntegrated) if (!listed.has(b.branch) && !(ctx.deadline && ctx.deadline.over())) list.push(ownerBranchEntry(b, ctx, false));
+    for (const b of part.doomedArchive) if (!listed.has(b.branch) && !(ctx.deadline && ctx.deadline.over())) list.push(ownerBranchEntry(b, ctx, true));
   }
   return list;
 }
 
-function attachNeedsHuman(report, rows, branches, ctx, sizeMode, cachedSizes) {
+function attachNeedsHuman(report, rows, branches, ctx, sizeMode, cachedSizes, deadline = null) {
   const list = computeNeedsHuman(rows, branches, ctx);
-  const sizes = sizeMode === 'measure' ? measureSizes(list.filter((e) => e.kind === 'worktree').map((e) => e.path)) : cachedSizes;
+  const sizes = sizeMode === 'measure' ? measureSizes(list.filter((e) => e.kind === 'worktree').map((e) => e.path), deadline) : cachedSizes;
   for (const e of list) if (e.kind === 'worktree') e.bytes = sizes.has(e.path) ? sizes.get(e.path) : null;
   report.needs_human = list;
   report.needs_human_count = list.length;
@@ -1132,11 +1297,12 @@ function attachNeedsHuman(report, rows, branches, ctx, sizeMode, cachedSizes) {
 
 // ------------------------------------------------------------------ auto reap
 function removeMarkerWorktree(mainPath, w) {
+  if (!gitfileIntact(w.path, w.expected_gitdir)) return { ok: false, outcome: 'skipped', why: 'tampered' };
   // Under the worktree's own lifetime lock: re-check cleanliness (ignoring the two marker files),
   // then remove. A rail that took the lock in the meantime makes flock -n fail: nothing removed.
-  const script = 'st=$(git -C "$1" status --porcelain --untracked-files=all) || exit 3; '
+  const script = 'st=$(git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$1" status --porcelain --untracked-files=all) || exit 3; '
     + 'st=$(printf "%s\\n" "$st" | grep -v -E "^\\?\\? \\.autopilot-worktree(\\.lock)?$" || true); '
-    + '[ -z "$st" ] || exit 4; exec git -C "$2" worktree remove --force "$1"';
+    + '[ -z "$st" ] || exit 4; exec git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$2" worktree remove --force "$1"';
   const r = spawnSync('flock', ['-n', '-E', '75', path.join(w.path, '.autopilot-worktree.lock'), 'bash', '-c', script, '_', w.path, mainPath], { encoding: 'utf8' });
   if (r.error) return { ok: false, lock: 'unavailable', outcome: 'failed', why: `flock unavailable: ${r.error.message}` };
   if (r.status === 0) return { ok: true, lock: 'held_by_us', outcome: 'removed' };
@@ -1207,7 +1373,7 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
   for (const w of rows) {
     if (w.class === 'missing-dir') continue;
     const keep = (why, extra) => kept.push(Object.assign({ kind: 'worktree', path: w.path, class: w.class, why }, extra || {}));
-    if (w.class === 'live' || w.class === 'dirty' || w.class === 'unverifiable') { keep(w.class); continue; }
+    if (w.class === 'live' || w.class === 'dirty' || w.class === 'unverifiable' || w.class === 'tampered') { keep(w.class); continue; }
     if (w.marker_valid !== true) { keep(w.marker_valid === false ? 'marker_invalid' : 'no_marker'); continue; }
     const m = w.marker_strict;
     const livePids = findLivePids(w.path, { procRoot: procRootDir() });
@@ -1570,37 +1736,70 @@ function main() {
     writeStdout(`${n}\n`); return 0;
   }
   const o = parseArgs(process.argv.slice(2));
+  // The scan deadline (scan only) bounds the WHOLE run: the clock and both guards are installed
+  // BEFORE the first repository lookup below. Slow setup git calls (show-toplevel, the worktree
+  // listing, the integration-ref family) must not burn the budget before the clock starts — calls
+  // begun on an expired deadline would break the one-in-flight bound even when a later loop checks
+  // the clock before its own call. A setup call refused by the guard publishes the partial report
+  // with empty defaults instead of dying: see the DeadlineExpiredError catch below.
+  const deadline = o.cmd === 'scan' ? processDeadline(o.deadlineMs) : null;
+  activeDeadline = deadline;
+  // The integration library (merged-status) spawns git directly: install the same guard so its
+  // calls are refused on an expired deadline too. The sweep's own git() reads activeDeadline; the
+  // library guard closes the bypass.
+  mergedStatus.setGitGuard(deadline ? () => deadline.over() : null);
   const repo = path.resolve(o.repo);
-  const top = git(repo, ['rev-parse', '--show-toplevel']);
-  if (!top.ok) usage(`--repo is not a git checkout: ${repo}`);
-  // The primary worktree is the first entry of `git worktree list`: when --repo is itself a linked
-  // worktree, "the main checkout" (default integration ref, never-a-candidate) is still that one.
-  const primary = listWorktrees(path.resolve(top.out)).find((w) => !w.bare);
-  const mainPath = path.resolve(primary ? primary.path : top.out);
-  const integrationRef = o.integrationRef || 'HEAD';
-  const integrationSha = git(mainPath, ['rev-parse', '--verify', `${integrationRef}^{commit}`]);
-  if (!integrationSha.ok) usage(`--integration-ref does not resolve: ${integrationRef}`);
-  // Default target only: the main checkout's local branch can sit behind its upstream (a HEAD merged and
-  // pushed from another worktree is already on origin/<branch> while local develop has not moved). When the
-  // local tip is an ancestor of its already-fetched upstream, measure against the upstream: a strict
-  // superset, so every HEAD that was integrated stays integrated and the only new "integrated" ones are
-  // real ancestors of a ref. No fetch. An explicit --integration-ref is taken literally.
-  let reportedRef = integrationRef; // the ref integration_sha was actually resolved from (BL-0127)
-  if (!o.integrationRef) {
-    // Only a remote-tracking upstream widens: a LOCAL branch as upstream (set-upstream-to=hands/x) would
-    // make that branch "integrated" against itself and let reap drop its only ref.
-    const upName = git(mainPath, ['rev-parse', '--symbolic-full-name', '@{upstream}']);
-    const isRemote = upName.ok && upName.out.startsWith('refs/remotes/');
-    const up = isRemote ? git(mainPath, ['rev-parse', '--verify', '--quiet', `${upName.out}^{commit}`]) : { ok: false };
-    if (up.ok && up.out && up.out !== integrationSha.out && isAncestor(mainPath, integrationSha.out, up.out) === true) {
-      integrationSha.out = up.out;
-      reportedRef = upName.out.replace(/^refs\/remotes\//, '');
+  // Setup under a deadline: every lookup here is mandatory, so a refusal (a deadline crossing
+  // inside one) stops the setup and publishes what is known — the partial report, empty rows.
+  // mainPath is undefined only when the crossing landed before it resolved, and then every phase
+  // below is guarded the same way. A `usage()` abort (a non-repo, an unresolvable integration
+  // ref) throws its own Error, which re-throws unchanged.
+  let mainPath; let integrationSha; let reportedRef = o.integrationRef || 'HEAD'; let common; let integrationBranch;
+  try {
+    const top = git(repo, ['rev-parse', '--show-toplevel']);
+    if (top.deadline) throw new DeadlineExpiredError('setup repository lookup refused');
+    if (!top.ok) usage(`--repo is not a git checkout: ${repo}`);
+    // The primary worktree is the first entry of `git worktree list`: when --repo is itself a linked
+    // worktree, "the main checkout" (default integration ref, never-a-candidate) is still that one.
+    const primary = listWorktrees(path.resolve(top.out)).find((w) => !w.bare);
+    mainPath = path.resolve(primary ? primary.path : top.out);
+    const integrationRef = o.integrationRef || 'HEAD';
+    integrationSha = git(mainPath, ['rev-parse', '--verify', `${integrationRef}^{commit}`]);
+    if (integrationSha.deadline) throw new DeadlineExpiredError('setup integration lookup refused');
+    if (!integrationSha.ok) usage(`--integration-ref does not resolve: ${integrationRef}`);
+    // Default target only: the main checkout's local branch can sit behind its upstream (a HEAD merged and
+    // pushed from another worktree is already on origin/<branch> while local develop has not moved). When the
+    // local tip is an ancestor of its already-fetched upstream, measure against the upstream: a strict
+    // superset, so every HEAD that was integrated stays integrated and the only new "integrated" ones are
+    // real ancestors of a ref. No fetch. An explicit --integration-ref is taken literally.
+    // NOT scripts/lib/merged-status.js's integrationTarget, which is deliberately not used here: that one
+    // answers "which BRANCH does this repo integrate into" (origin/HEAD, else develop, else main) and returns
+    // a NAME. This one answers "which COMMIT is the baseline for this run", starting at the main checkout's
+    // HEAD and widening to its remote-tracking tip when the local branch is stale. The library cannot answer
+    // it — it has no notion of HEAD or of an upstream ahead of the local branch, and substituting it would
+    // measure a stale develop and report `develop` instead of the upstream (BL-0127).
+    reportedRef = integrationRef; // the ref integration_sha was actually resolved from (BL-0127)
+    if (!o.integrationRef) {
+      // Only a remote-tracking upstream widens: a LOCAL branch as upstream (set-upstream-to=hands/x) would
+      // make that branch "integrated" against itself and let reap drop its only ref.
+      const upName = git(mainPath, ['rev-parse', '--symbolic-full-name', '@{upstream}']);
+      const isRemote = upName.ok && upName.out.startsWith('refs/remotes/');
+      const up = isRemote ? git(mainPath, ['rev-parse', '--verify', '--quiet', `${upName.out}^{commit}`]) : { ok: false };
+      if (up.ok && up.out && up.out !== integrationSha.out && isAncestor(mainPath, integrationSha.out, up.out) === true) {
+        integrationSha.out = up.out;
+        reportedRef = upName.out.replace(/^refs\/remotes\//, '');
+      }
     }
-  }
-  const integrationBranch = git(mainPath, ['rev-parse', '--abbrev-ref', integrationRef]).out;
+    integrationBranch = git(mainPath, ['rev-parse', '--abbrev-ref', integrationRef]).out;
 
-  const commonRaw = git(mainPath, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
-  const common = commonRaw.ok ? commonRaw.out : path.join(mainPath, '.git');
+    const commonRaw = git(mainPath, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+    common = commonRaw.ok ? commonRaw.out : path.join(mainPath, '.git');
+  } catch (e) {
+    if (!(deadline && e instanceof DeadlineExpiredError)) throw e; // a genuine setup failure stays fatal
+    deadline.hit('setup');
+    writeStdout(`${JSON.stringify({ command: o.cmd, repo, integration_ref: reportedRef, integration_sha: null, worktrees: [], branches: [], final_panel_seats: [], needs_human: [], needs_human_count: 0, summary: { worktrees: {}, branches: {}, final_panel_seats: {} }, partial: true })}\n`);
+    return 0;
+  }
   if (o.cmd === 'close-session') {
     const rc = runCloseSession(o, mainPath, integrationSha.out, integrationBranch, common);
     if (o.yes) { // BL-0006: tell the owner when the main checkout lags after the push; silent when current
@@ -1610,18 +1809,68 @@ function main() {
   }
   if (o.cmd === 'reap' && o.auto) return runAuto(o, mainPath, integrationSha.out, integrationBranch, common);
 
-  const worktrees = classifyWorktrees(mainPath, mainPath, integrationSha.out);
-  const branches = classifyBranches(mainPath, listWorktrees(mainPath).map((w) => ({ branch: w.branch, path: path.resolve(w.path) })), integrationSha.out, integrationBranch);
+  // The scan deadline (scan only) bounds the whole run: one clock from parse time (installed above,
+  // before the first repository lookup), checked between rows by the classification and annotation
+  // loops, by measureSizes and by attachNeedsHuman. It is also installed as the process-level guard
+  // in git(): no git call STARTS on an expired deadline, so the bound is one call in flight even
+  // when a row's continuation calls would otherwise run past it.
+  const worktrees = [];
+  try {
+    classifyWorktrees(mainPath, mainPath, integrationSha.out, deadline).forEach((r) => worktrees.push(r));
+  } catch (e) {
+    if (!(deadline && e instanceof DeadlineExpiredError)) throw e; // a genuine classification failure stays fatal
+  }
+  // Once the deadline has passed during classification, do not start the branch phase at all: the
+  // listWorktrees call and classifyBranches' opening for-each-ref are whole git calls that would
+  // run past the deadline before their per-row check ever gets a turn. The row loop's own check
+  // covers the deadline crossing mid-classification; this covers the crossing on the last row.
+  // The mandatory lookups inside the branch phase (the worktree listing, the for-each-ref) treat a
+  // refusal as a deadline stop, not a git failure: the completed rows are kept, not aborted.
+  let branches = [];
+  if (!(deadline && deadline.over())) {
+    try {
+      branches = classifyBranches(mainPath, listWorktrees(mainPath).map((w) => ({ branch: w.branch, path: path.resolve(w.path) })), integrationSha.out, integrationBranch, deadline);
+    } catch (e) {
+      if (!(deadline && e instanceof DeadlineExpiredError)) throw e; // a genuine git failure stays fatal
+    }
+  } else {
+    deadline.hit('classifyWorktrees');
+  }
   const count = (rows, key) => rows.reduce((acc, r) => { acc[r[key]] = (acc[r[key]] || 0) + 1; return acc; }, {});
-  const seats = classifyFinalPanelSeats(mainPath, worktrees, o.olderThanDays);
+  // After expiry the remaining expensive phases do not start: seat classification, the campaign
+  // journal and cache reads, dispatch partitioning. They can only delay the partial report past the
+  // bound, so the run finalizes with the completed data and empty defaults for what did not run.
+  const seats = !(deadline && deadline.over()) ? classifyFinalPanelSeats(mainPath, worktrees, o.olderThanDays) : { rows: [] };
+  const partial = Boolean(deadline && deadline.over());
   const report = { command: o.cmd, repo: mainPath, integration_ref: reportedRef, integration_sha: integrationSha.out, worktrees, branches, final_panel_seats: seats.rows, summary: { worktrees: count(worktrees, 'class'), branches: count(branches, 'class'), final_panel_seats: count(seats.rows, 'class') } };
+  if (partial) report.partial = true;
 
   if (o.cmd === 'scan') {
-    const cfg = loadResidueConfig();
-    const nowMs = Date.now();
-    annotateWorktrees(worktrees, cfg, nowMs, readProcUse(), mainPath);
-    const ctx = { mainPath, cfg, nowMs, sig: loadCampaignSignal(common), failedWorktrees: new Set(), failedBranches: new Set(), deleteBranches: cfg.delete_branches };
-    attachNeedsHuman(report, worktrees, branches, ctx, o.sizes ? 'measure' : 'cached', readCachedSizes(common));
+    report.needs_human = [];
+    report.needs_human_count = 0;
+    // On an expired deadline the remaining expensive phases do not start: annotation's /proc pass
+    // and per-row branch-tip calls, the campaign journal and cached-size reads, and the dispatch
+    // partitioning inside needs-human. The report finalizes with the completed rows and empty
+    // defaults for what did not run, within the bound.
+    if (!(deadline && deadline.over())) {
+      const cfg = loadResidueConfig();
+      const nowMs = Date.now();
+      annotateWorktrees(worktrees, cfg, nowMs, readProcUse(), mainPath, deadline);
+      if (!(deadline && deadline.over())) {
+        const sig = loadCampaignSignal(common);
+        if (!(deadline && deadline.over())) {
+          const cached = readCachedSizes(common);
+          if (!(deadline && deadline.over())) {
+            const ctx = { mainPath, cfg, nowMs, sig, failedWorktrees: new Set(), failedBranches: new Set(), deleteBranches: cfg.delete_branches, deadline };
+            attachNeedsHuman(report, worktrees, branches, ctx, o.sizes ? 'measure' : 'cached', cached, deadline);
+          }
+        }
+      }
+      if (deadline && deadline.over()) { deadline.hit('annotateWorktrees'); report.partial = true; } // a deadline crossed in annotate/needs_human also marks the report; hit() prints the one line even when the crossing landed after the last row check
+    } else {
+      deadline.hit('annotateWorktrees'); // the crossing landed before the scan phases could start
+      report.partial = true;
+    }
     writeStdout(`${JSON.stringify(report)}\n`);
     return 0;
   }
@@ -1641,9 +1890,17 @@ function main() {
   // `reap --worktree <path>` (repeatable) narrows the run to those worktrees and skips the branch and seat phases; it never widens the candidate set
   const onlyWt = o.worktrees.map((p) => path.resolve(p));
   const removeManualWorktree = (w, force) => {
+    if (w.class === 'tampered' || (w.class !== 'missing-dir' && !gitfileIntact(w.path, w.expected_gitdir))) {
+      try {
+        fs.rmSync(w.path, { recursive: true, force: true });
+        const common = mustGit(mainPath, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+        const pruned = spawnSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', `--git-dir=${common}`, 'worktree', 'prune'], { encoding: 'utf8' });
+        return { ok: pruned.status === 0, lock: 'free', outcome: pruned.status === 0 ? 'removed' : 'failed', err: pruned.stderr || '' };
+      } catch (e) { return { ok: false, lock: 'unavailable', outcome: 'failed', err: e.message }; }
+    }
     const lp = path.join(w.path, '.autopilot-worktree.lock');
     if (w.class !== 'missing-dir' && fs.existsSync(lp)) {
-      const args = ['-n', '-E', '75', lp, 'git', '-C', mainPath, 'worktree', 'remove', ...(force ? ['--force'] : []), w.path];
+      const args = ['-n', '-E', '75', lp, 'git', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-C', mainPath, 'worktree', 'remove', ...(force ? ['--force'] : []), w.path];
       const fr = spawnSync('flock', args, { encoding: 'utf8', env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0' } });
       if (fr.error) return { ok: false, lock: 'unavailable', outcome: 'failed', err: String(fr.error.message || fr.error) };
       if (fr.status === 75) return { ok: false, lock: 'unavailable', outcome: 'skipped', err: 'lock held (live) at removal time' };
@@ -1654,6 +1911,10 @@ function main() {
   };
   for (const w of worktrees) {
     if (onlyWt.length > 0 && !onlyWt.includes(w.path)) continue;
+    if (w.class === 'tampered' && (onlyWt.length === 0 || lockHeld(path.join(w.path, '.autopilot-worktree.lock')) !== false)) {
+      actions.worktrees_kept.push({ path: w.path, class: w.class, why: 'tampered' });
+      continue;
+    }
     if (w.class !== 'missing-dir') {
       const livePids = findLivePids(w.path, { procRoot: procRootDir() });
       if (livePids.length > 0) {

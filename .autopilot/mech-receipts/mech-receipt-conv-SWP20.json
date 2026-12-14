@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-SWP20.md@8b36a1ac20b79acf493fa93e3984d33d3b60efbb#conv-SWP20",
+  "plan_base_sha": "8b36a1ac20b79acf493fa93e3984d33d3b60efbb",
+  "trio_artifact": "trio-conv-SWP20.json",
+  "pm_ruling": "01M9K9EM79K96S5PTNVZQ6WQER",
+  "note": "PM ruling 01M9K9EM79K96S5PTNVZQ6WQER: one single-seat SHIP-AS-IS review (of 0e2263888944f9fc7e16c248ca0f27c1f006d30d) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "conv-SWP20",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "0e2263888944f9fc7e16c248ca0f27c1f006d30d",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/refill-replay.sh, platforms/codex/plugin/scripts/refill-replay.sh, scripts/tests/refill-replay.test.sh, scripts/tests/fixtures/refill-flood-20261213/sweep.jsonl, .gitignore, docs/dev/scripts-index.md, and docs/scripts-inventory.md against SWP20 convergence criteria (live-computed metrics, negative control isolation, mirror parity, sandbox isolation, and gate preservation); evidence=all verdict fields are derived at runtime from dispatch.log, skips.log, state/refill-sweep-failures.jsonl, seat-map.tsv, and executed_rounds rather than hardcoded; REFILL_REPLAY_NO_PICKED=1 strips --exclude in dispatch-proxy, drains each dispatch cleanly, and closes completed tasks between sweeps so refill-replay.test.sh verifies duplicate_dispatches>0 and FAIL on the negative control while PASS with 0 duplicates and stuck_repeat_failure:replay_precondition_failed on the positive replay; scripts/refill-replay.sh and platforms/codex/plugin/scripts/refill-replay.sh share identical blob hash 8f823c6758; sandbox env overrides and core.hooksPath=/dev/null keep execution hermetic; no existing gate or production script was relaxed; conclusion=all SWP20 acceptance criteria are satisfied and no concrete in-scope MUST-FIX defect remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-y2d0sE",
+      "error": null,
+      "usage": {
+        "total_tokens": 46750,
+        "input_tokens": 23542,
+        "output_tokens": 23208,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "b32a36251906e1616cc1593b46cbdcb2e1c8bb1f85c44c5912ff1657ccc44568",
+      "head_sha": "0e2263888944f9fc7e16c248ca0f27c1f006d30d"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/refill-replay.sh",
+      "mode": "100644",
+      "before": null,
+      "after": "8f823c6758c68c680141f8042e0d948930ff9efb"
+    }
+  ]
+}

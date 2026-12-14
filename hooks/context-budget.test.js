@@ -576,14 +576,16 @@ test('step from config file applies; env AUTOPILOT_CONTEXT_BUDGET_STEP overrides
   fs.writeFileSync(path.join(home, '.autopilot', 'config.json'), JSON.stringify({ context_budget: { step: 10_000 } }));
   const viaCfg = stepSession({ HOME: home, AUTOPILOT_CONFIG_FILE: path.join(home, '.autopilot', 'config.json') });
   assert.strictEqual(viaCfg(160_000).status, 2);
-  assert.strictEqual(viaCfg(171_000).status, 2, 'config step=10000 honoured');
+  assert.strictEqual(viaCfg(171_000).status, 0, 'a +11k step is held by the 20000-token nag interval');
+  assert.strictEqual(viaCfg(180_000).status, 2, 'nag interval reached');
   const viaEnv = stepSession({ HOME: home, AUTOPILOT_CONFIG_FILE: path.join(home, '.autopilot', 'config.json'), AUTOPILOT_CONTEXT_BUDGET_STEP: '100000' });
   assert.strictEqual(viaEnv(160_000).status, 2);
   assert.strictEqual(viaEnv(171_000).status, 0, 'env step=100000 overrides config step=10000');
   assert.strictEqual(viaEnv(261_000).status, 2);
   const every = stepSession({ AUTOPILOT_CONTEXT_BUDGET_STEP: '0' });
   assert.strictEqual(every(160_000).status, 2);
-  assert.strictEqual(every(160_000).status, 2);
+  assert.strictEqual(every(160_000).status, 0, 'same usage does not paste the checklist again');
+  assert.strictEqual(every(180_000).status, 2, '+20000 tokens pastes one line');
 });
 
 test('200K live file at 150k (env t2 pinned 150k) ⇒ T2 still fires (no regression for small windows)', () => {

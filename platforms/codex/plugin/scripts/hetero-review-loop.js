@@ -571,6 +571,91 @@ const EMOJI_TO_WORD = {
   '🔵': 'Suggestion',
 };
 
+// depth0-R (PM ruling 01M9SS39Q6 item 3): at the generation cap the remaining blockers that are
+// only test-coverage shaped, or that name no reachable scenario, are auto-demoted to notes and a
+// follow-up ticket draft is written — the merge is not held for them. Only a blocking finding with
+// a written reachable scenario (a product defect) still blocks. Shared with the convergence
+// arithmetic (scripts/lib/loop-convergence.js) through finding-class.js.
+const CAP_DEMOTE_REASONS = new Set(['no_reachable_scenario', 'coverage_class']);
+const CAP_FOLLOWUP_DRAFT = 'cap-followup-draft.json';
+
+// One finding of the finalized generation at the cap, already admitted: the demotion decision plus
+// the fields the follow-up draft needs. A finding demoted AT ADMISSION (demoted_to_note, severity
+// already Minor — M1a) is demoted again here with the same reason, so the cap judgment records every
+// note the ruling covers; anything still blocking (a product defect with a written reachable
+// scenario) returns { demoted: false } and keeps blocking. Returns { demoted: false } for anything
+// that is not a demotion candidate, so the verdict logic never sees a demoted blocker as blocking.
+//
+// review astra D0R legacy-scenario-loss: a generation collected BEFORE the failure_scenario field
+// was persisted (pre-depth0-R) can lack the field even though admission verified a reachable
+// defect. A missing failure_scenario is therefore NOT evidence for demotion here — only the
+// admission stamp (demoted_to_note) or a recognized coverage class demotes. Such a legacy finding
+// keeps blocking; the fix is to recollect the generation so the scenario is persisted.
+function capDemoteDecision(finding) {
+  if (finding && finding.demoted_to_note === true) {
+    // review astra D0R cap-stamp-precedence: the admission stamp can predate the cap — admission
+    // records no_reachable_scenario for a scenario-less finding WITHOUT demoting coverage early
+    // (premature-coverage-demotion), so a coverage-class blocker carries that stamp into the cap
+    // judgment. At the cap the shared precedence rule applies to stamped findings too: coverage
+    // precedence outranks the stamped reason, so the reason is coverage_class for a coverage class
+    // and the cap draft agrees with the convergence arithmetic (loop-convergence classifyFindings,
+    // which assigns coverage_class to the same input). A non-coverage stamp keeps its recorded
+    // reason (legacy-scenario-loss stamps are never rewritten).
+    const reason = findingClass.isCoverageClass(finding.class)
+      ? 'coverage_class'
+      : (CAP_DEMOTE_REASONS.has(finding.demotion_reason) ? finding.demotion_reason : 'no_reachable_scenario');
+    return {
+      demoted: true,
+      id: finding.id,
+      severity: finding.severity,
+      klass: finding.class,
+      text: finding.text,
+      seat: finding.seat,
+      reason,
+      failure_scenario: typeof finding.failure_scenario === 'string' ? finding.failure_scenario.trim() : '',
+    };
+  }
+  // Coverage class at the cap: demote even with a scenario written (the ruling's OR). A blocking
+  // severity with a missing failure_scenario is NOT demoted — a legacy generation cannot tell an
+  // unattached blocker from one whose scenario was never persisted (legacy-scenario-loss).
+  const coverage = findingClass.isCoverageClass(finding && finding.class)
+    && findingClass.isBlockingSeverity(finding && finding.severity);
+  if (!coverage) return { demoted: false };
+  return {
+    demoted: true,
+    id: finding.id,
+    severity: finding.severity,
+    klass: finding.class,
+    text: finding.text,
+    seat: finding.seat,
+    reason: 'coverage_class',
+    failure_scenario: typeof finding.failure_scenario === 'string' ? finding.failure_scenario.trim() : '',
+  };
+}
+
+// The follow-up ticket draft JSON: one entry per auto-demoted blocker. It is a draft for the caller
+// to open a fleet ticket from — never a fleet call, never the main line (PM ruling: 自動開一張跟進單，
+// 不回主線、不回 PM). Written under the review phase dir; the receipt pins its path + sha256.
+function capFollowupDraftDocument(phase, generation, decisions) {
+  return {
+    schema_version: 1,
+    artifact_type: 'cap_followup_ticket_draft',
+    phase,
+    generation,
+    policy_reason: 'generation_cap_auto_demoted',
+    demotions: decisions.map((d) => ({
+      id: d.id,
+      severity: d.severity,
+      class: d.klass,
+      text: d.text,
+      seat: d.seat,
+      reason: d.reason,
+      failure_scenario: d.failure_scenario || null,
+    })),
+    written_at: new Date().toISOString(),
+  };
+}
+
 // A seat may head a finding with a coloured-marker glyph outside the four-level vocabulary (a GLM seat
 // used the green circle on 2026-11-03, which aborted the whole round). That finding is kept, never
 // dropped: it is filed at the conservative level (Major, so depth-0 has to judge it, never silently
@@ -1600,7 +1685,13 @@ async function handleCollect(flags) {
     const trimmedFindings = findingsStr.trim();
     const lowerFindings = trimmedFindings.toLowerCase();
     const isPlaceholder = lowerFindings === 'none' || lowerFindings === 'n/a' || lowerFindings === 'no findings';
-    const classCheck = findingClass.validateReviewText(findingsStr);
+    // review astra D0R premature-coverage-demotion: admission never demotes a coverage class —
+    // even at the cap generation the collected snapshot keeps the finding as the seat wrote it
+    // (Major), and the cap judgment (finalize, generation >= CODE_CAP) is the only place a
+    // coverage blocker becomes a note. The no-reachable-scenario demotion is unchanged at every
+    // admission. generationAtCap stays false here so the shared helper's coverage branch cannot
+    // fire at admission on any generation.
+    const classCheck = findingClass.validateReviewText(findingsStr, { generationAtCap: false });
     if (classCheck.json && !classCheck.ok) {
       saveChainEntry({
         generation,
@@ -1619,13 +1710,37 @@ async function handleCollect(flags) {
             ? f.title.trim()
             : `${f.class} ${(f.class_sites || []).join(' ')}`);
         const id = deriveStructuredFindingId(res.seat.id, f, seenFindingIds);
+        // Rule 1 (review convergence guards): a blocking severity (Critical/Major) without an
+        // attachable failure_scenario (the input or state that leads to the wrong result) is
+        // demoted to a note AT ADMISSION (scripts/lib/finding-class.js demoteNoScenario — idempotent:
+        // validateReviewText may already have demoted it), and the note is recorded in findings.json
+        // so every consumer of the ledger (finalize verdict, fix-round, recheck) reads a note back,
+        // never an unattached blocker.
+        // The default severity is resolved FIRST: a missing or non-canonical severity defaults to
+        // the conservative Major, so a finding that omits it or misspells it is judged by the same
+        // gate as an explicit Major and demoted here — not coerced to Major after demotion already
+        // ran and skipped it, which would file an unattached blocker and trigger a fix round.
+        const effectiveSeverity = SEVERITY_WORDS.has(f.severity) ? f.severity : 'Major';
+        // Admission demotes only the no-reachable-scenario case (generationAtCap stays false: a
+        // coverage class is never demoted at admission, review astra D0R).
+        const { finding: admitted } = findingClass.demoteNoScenario({ ...f, severity: effectiveSeverity }, { generationAtCap: false });
         return {
           id,
-          severity: SEVERITY_WORDS.has(f.severity) ? f.severity : 'Major',
+          severity: SEVERITY_WORDS.has(admitted.severity) ? admitted.severity : 'Major',
           seat: res.seat.id,
           text,
-          class: f.class,
-          class_sites: f.class_sites,
+          class: admitted.class,
+          class_sites: admitted.class_sites,
+          // depth0-R: the scenario travels with the finding into the ledger. The cap judgment
+          // (finalize, generation >= CODE_CAP) reads it back to tell a demotion candidate from a
+          // product defect that still blocks; without it every persisted blocker looks unattached.
+          ...(typeof admitted.failure_scenario === 'string' && admitted.failure_scenario.trim()
+            ? { failure_scenario: admitted.failure_scenario.trim() }
+            : {}),
+          ...(admitted.demoted_to_note ? {
+            demoted_to_note: true,
+            demotion_reason: admitted.demotion_reason,
+          } : {}),
         };
       })
       : extractFindings(res.seat.id, findingsStr, seenFindingIds);
@@ -2241,6 +2356,49 @@ async function handleFinalize(flags) {
     }
   }
 
+  // depth0-R (PM ruling 01M9SS39Q6 item 3): at the generation cap the remaining blockers that are
+  // only test-coverage shaped, or that name no reachable scenario, are auto-demoted to notes and a
+  // follow-up ticket draft is written — the merge is not held for them. Only a blocking finding with
+  // a written reachable scenario (a product defect) still blocks. Runs before the verdict derive so
+  // the demoted findings leave the blocking set; the on-disk findings snapshot is rewritten with the
+  // demoted severities and the chain entry's findings_sha256 recomputed, so the checker's
+  // re-derivation (which reads the same file and sha) sees notes, never blockers.
+  let capDemotions = [];
+  if (generation >= repairRecheck.CODE_CAP) {
+    const genFindings = findingsByGeneration.get(generation) || [];
+    for (const f of genFindings) {
+      if (!f || typeof f !== 'object') continue;
+      const decision = capDemoteDecision(f);
+      if (decision.demoted) capDemotions.push(decision);
+    }
+    if (capDemotions.length > 0) {
+      const demotedIds = new Set(capDemotions.map((d) => d.id));
+      const rewritten = genFindings.map((f) => {
+        if (!f || typeof f !== 'object') return f;
+        // Rewrite only the findings capDemoteDecision demoted: the admission-stamped notes and the
+        // coverage-class blockers. A legacy blocker whose failure_scenario was never persisted is
+        // NOT rewritten (legacy-scenario-loss: a missing field is not evidence for demotion).
+        if (!demotedIds.has(f.id)) return f;
+        const decision = capDemoteDecision(f);
+        return {
+          ...f,
+          severity: 'Minor',
+          demoted_to_note: true,
+          demotion_reason: decision.reason,
+        };
+      });
+      findingsByGeneration.set(generation, rewritten);
+      const rewrittenJson = `${JSON.stringify({ findings: rewritten }, null, 2)}\n`;
+      writeFileSyncAtomic(findingsPath, rewrittenJson);
+      targetChainEntry.findings_sha256 = crypto.createHash('sha256').update(rewrittenJson).digest('hex');
+      const draftPath = path.join(reviewPhaseDir, CAP_FOLLOWUP_DRAFT);
+      const draft = capFollowupDraftDocument(phase, generation, capDemotions);
+      writeFileSyncAtomic(draftPath, `${JSON.stringify(draft, null, 2)}\n`);
+      targetChainEntry.cap_demoted = capDemotions.map((d) => ({ id: d.id, reason: d.reason }));
+      console.error(`WARN: generation ${generation} is at the cap (${repairRecheck.CODE_CAP}): ${capDemotions.length} blocker(s) auto-demoted to notes (coverage-class or no reachable scenario); follow-up ticket draft at ${draftPath}. Only a blocker with a written reachable scenario still blocks the merge.`);
+    }
+  }
+
   // Derive final verdict, open findings, and closed findings using shared routine
   const derived = deriveReceiptState(chain, findingsByGeneration, dispositionsByGeneration);
   if (derived.unmatched_resolutions.length > 0) {
@@ -2496,6 +2654,10 @@ async function handleFinalize(flags) {
     chain,
     verdict,
     open_findings: openFindings,
+    ...(capDemotions.length ? {
+      cap_demotions: capDemotions.map((d) => ({ id: d.id, severity: d.severity, class: d.klass, reason: d.reason })),
+      cap_followup_draft: { path: `review-${phase}/${CAP_FOLLOWUP_DRAFT}`, sha256: crypto.createHash('sha256').update(fs.readFileSync(path.join(reviewPhaseDir, CAP_FOLLOWUP_DRAFT))).digest('hex') },
+    } : {}),
     ...(targetChainEntry.same_class_escalation ? { same_class_escalation: targetChainEntry.same_class_escalation } : {}),
     ...(unresolvedAllowed ? { unresolved_allowed: unresolvedAllowed } : {}),
     ...(genSubstitutedSeats.length ? {

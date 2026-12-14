@@ -1,0 +1,63 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-SWP5.md@bc529533509eac8399d3bf2458b71b5393eb8588#conv-SWP5",
+  "plan_base_sha": "bc529533509eac8399d3bf2458b71b5393eb8588",
+  "trio_artifact": "trio-conv-SWP5.json",
+  "pm_ruling": "01M9K9EM79K96S5PTNVZQ6WQER",
+  "note": "PM ruling 01M9K9EM79K96S5PTNVZQ6WQER: one single-seat SHIP-AS-IS review (of 3dc67f58f4a768b7a4ae16c4a492af0c9fc57d10) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "conv-SWP5",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "3dc67f58f4a768b7a4ae16c4a492af0c9fc57d10",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/dispatch-refill.sh, scripts/refill-sweep.sh, scripts/systemd/autopilot-refill-sweep.{service,timer}, all four platforms/codex/plugin/scripts mirrors, hooks/tests/dispatch-refill.test.sh, and scripts/tests/refill-sweep.test.sh; evidence=all four primary/codex mirror pairs share identical git blob hashes (3d8d0910af, 3e388d2263, a9425da745, 2c59481957); refill-sweep.sh computes live seat running counts from fleet lock list and fleet task show assignee members rather than hardcoded values or lock holders, fails closed on unreadable directory/lock/task inputs and invalid integer caps, closes FD 9 (9>&-) before invoking dispatch-refill.sh so detached children cannot retain the sweep flock, keeps --slots bounded by MACHINE_CAP rather than remaining headroom, reports undecidable merged checks without mislabeling them as claim_held, and systemd units enforce KillMode=process, OnActiveSec=1min, and OnUnitInactiveSec=3min; dispatch-refill.sh validates positive integer --slots/AUTOPILOT_REFILL_SLOTS and preserves existing lock/merged gates; negative-control assertions in refill-sweep.test.sh (cases 1-7) and dispatch-refill.test.sh (case 13) directly exercise each fix and turn red if reverted; conclusion=all SWP5 convergence requirements, mirror parity, fail-closed gates, and negative controls are satisfied with no MUST-FIX defects remaining",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-kFnd8L",
+      "error": null,
+      "usage": {
+        "total_tokens": 42982,
+        "input_tokens": 24473,
+        "output_tokens": 18509,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "963b7f8fa88da64378d0588f962fce32f29a4d1413ccbf7bb71cad1bfa70ff88",
+      "head_sha": "3dc67f58f4a768b7a4ae16c4a492af0c9fc57d10"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-refill.sh",
+      "mode": "100644",
+      "before": "41b28fac451a3014a2eed9fd809ee84e692b05d1",
+      "after": "3d8d0910afb0c40b907d520b5702e8293c0210a9"
+    },
+    {
+      "path": "scripts/refill-sweep.sh",
+      "mode": "100755",
+      "before": null,
+      "after": "3e388d2263caed79ef6730a592136f95020d4289"
+    },
+    {
+      "path": "scripts/systemd/autopilot-refill-sweep.service",
+      "mode": "100644",
+      "before": null,
+      "after": "a9425da7455ebab52de9a71577a599c6bc5fe667"
+    },
+    {
+      "path": "scripts/systemd/autopilot-refill-sweep.timer",
+      "mode": "100644",
+      "before": null,
+      "after": "2c594819572492e5544cd296f5115f08da9b08b6"
+    }
+  ]
+}

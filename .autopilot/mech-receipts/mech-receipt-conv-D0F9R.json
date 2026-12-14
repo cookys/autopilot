@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-D0F9R.md@6024e25d8ad63fdffa8929cb78eea0cc12982c90#conv-D0F9R",
+  "plan_base_sha": "6024e25d8ad63fdffa8929cb78eea0cc12982c90",
+  "trio_artifact": "trio-conv-D0F9R.json",
+  "pm_ruling": "01M9SR02W3XQEVVMX4FYV5PS7E",
+  "note": "PM ruling 01M9SR02W3XQEVVMX4FYV5PS7E: one single-seat SHIP-AS-IS review (of b2913b46535435ad798218c87978d767d0521ee1) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-D0F9R",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "b2913b46535435ad798218c87978d767d0521ee1",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=.gitignore and docs/scripts-inventory.md conflict resolutions; evidence=both sandbox exclusions remain, conflict markers are removed, and the consolidated ticket-run entry retains retry limits, fail-closed review behavior, merge gates and receipt attachment; conclusion=no executable behavior or existing gate changed, and no reachable product failure remains in the reviewed diff",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-AhDIzx",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "bd7b361ebd7dca34cd073e778bfd04df13c7273751301a8ddac065683820d812",
+      "head_sha": "b2913b46535435ad798218c87978d767d0521ee1"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/attach-receipt.js",
+      "mode": "100644",
+      "before": null,
+      "after": "b34a48a3035db584a1df03c9298a0179149e89c7"
+    },
+    {
+      "path": "scripts/lib/delivery-receipt.js",
+      "mode": "100644",
+      "before": null,
+      "after": "e787af44568b1b40e1e7864c34fd589c751388c5"
+    },
+    {
+      "path": "scripts/ticket-run.sh",
+      "mode": "100644",
+      "before": "57f27097bc8c06d264d628320005ea2502313625",
+      "after": "12925947553090a4ac547cf9d38523a91186e88c"
+    }
+  ]
+}

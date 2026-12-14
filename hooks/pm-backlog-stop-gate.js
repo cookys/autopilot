@@ -31,8 +31,10 @@
  *
  * Class: reminder (docs/dev/hook-gate-classes.md). It never blocks a Stop. Only the PM seat is checked. An operator-typed
  * turn gets a systemMessage; a fleet wake-up turn gets the list as a hint in the session's advisory queue
- * (hooks/lib/tri-state.js hint: handed over by advisory-relay on the next UserPromptSubmit, the same list at most once
- * per 10 minutes per session), ending with the evidence line (which read, at what time).
+ * (hooks/lib/tri-state.js hint: handed over by advisory-relay on the next UserPromptSubmit), ending with the
+ * evidence line (which read, at what time). Same-state-once (PM ruling 01M9K9EM79K96S5PTNVZQ6WQER): the hit
+ * signature (sorted `id:reason` parts, sha256[:16]) is compared with the last one sent for this session (seat
+ * state file, 0600); a repeat writes one audit row `verdict: repeat_suppressed` and sends nothing.
  * Unknown state (exit 3 incomplete / exit 4 unreadable, timeout, bad JSON, missing projects[], an unread task show):
  * the Stop is allowed and one audit row `verdict: unknown_allow` is written. Open asks come from the local ask log,
  * not the hub, so they are still hinted when the hub is unreadable.
@@ -41,6 +43,7 @@
  */
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { appendRow, auditPath, notifyPatrol, auditOverride, deriveTaskId } = require('./stop-aggregator-lib.js');
 
 const GATE = 'pm-backlog-stop-gate';
@@ -208,6 +211,30 @@ function stateFile(env, seat) {
   return path.join(liveBase(), 'pm-backlog-gate', `${String(seat).replace(/[^A-Za-z0-9._-]/g, '_')}.json`);
 }
 
+/** Same-state-once signature: sorted hit parts (`id:reason`, `ask:<id>`, `unseen:<n>`), sha256, first 16 hex. */
+function hitsSignature(parts) {
+  return crypto.createHash('sha256').update([...parts].sort().join(',')).digest('hex').slice(0, 16);
+}
+
+/**
+ * Same-state-once: the signature of this run's hits (sorted `id:reason` parts, sha256, first 16 hex) and the
+ * per-session last-sent signature, kept in the seat state file (the directory stateFile() already uses, 0600).
+ * Returns true when the reminder is suppressed (same signature as the last one sent). Fail-open: any error
+ * counts as "changed", so the reminder is still sent.
+ */
+function repeatSuppressed(env, payload, seat, sig) {
+  try {
+    const lib = require('./live-session-lib.js');
+    const file = stateFile(env, seat);
+    const saved = lib.readJsonFile(file) || {};
+    const last = saved.last_remind_sig;
+    const sid = typeof payload.session_id === 'string' && payload.session_id ? payload.session_id : null;
+    if (last && sid && last.session_id === sid && last.sig === sig) return true;
+    lib.atomicWriteJson(file, { ...saved, last_remind_sig: { sig, session_id: sid, at: new Date().toISOString() } });
+    return false;
+  } catch { return false; }
+}
+
 function auditRow(env, payload, verdict, reason, extra = {}) {
   try {
     appendRow(auditPath(env), { at: new Date().toISOString(), session: typeof payload.session_id === 'string' ? payload.session_id : null, task: deriveTaskId(env, payload), gate: GATE, verdict, reason, ...extra });
@@ -267,7 +294,9 @@ async function main(stdinText, env) {
   if (incompleteShow) return unknownAllow(env, payload, incompleteShow, staleAsks);
 
   const ev = evaluate({ tasks: red, shows, prev, me, nowMs });
-  try { lib.atomicWriteJson(file, { tasks: ev.next, shows: nextCache, at: new Date().toISOString() }); } catch (e) { notifyPatrol(env, GATE, `state_write_failed: ${e && e.message}`); }
+  // Preserve last_remind_sig (same-state-once): this write replaces the whole seat file, and repeatSuppressed()
+  // reads it right after — dropping the field here would suppress nothing.
+  try { lib.atomicWriteJson(file, { tasks: ev.next, shows: nextCache, at: new Date().toISOString(), ...(saved.last_remind_sig ? { last_remind_sig: saved.last_remind_sig } : {}) }); } catch (e) { notifyPatrol(env, GATE, `state_write_failed: ${e && e.message}`); }
   if (ev.open.length === 0 && staleAsks.length === 0 && unseen === 0) return null;
 
   const taskList = ev.open.map(({ task: t, why }) => `- ${t.short_id || t.id} [${why}] ${String(t.title || '').slice(0, 80)} (owner ${memberOf(t.owner)})`);
@@ -276,6 +305,15 @@ async function main(stdinText, env) {
   const list = [...taskList, ...askList, ...(unseenNote ? [unseenNote] : [])].join('\n');
   const nOpen = ev.open.length + staleAsks.length;
   const how = `處置方式（催促和留言不算）：fleet task accept|reject <id>、extend / evidence --due / deadline 改期、cancel、reassign 並給新 due，或寫帶型別的 waiting_on（fleet task waiting-on <id> <typed>）。${ev.open.some((o) => o.why === 'wait_untyped') ? 'wait_untyped：waiting 要帶 task:/card:/msg: 型別的 waiting_on，或 external:/resource: 等型別加未來的 next_evidence_due；改期或換手不放行。' : ''}${staleAsks.length ? ASK_HOW : ''}`;
+  // Same-state-once (PM ruling 01M9K9EM79K96S5PTNVZQ6WQER): signature = sorted `id:reason` hit parts (asks and
+  // the uninspected count included), sha256, first 16 hex. Same signature as this session's last sent reminder:
+  // audit-only row `repeat_suppressed`, no hint, no stdout. The signature is compared on both turn shapes; the
+  // seat state file (same directory and writer as red_since / shows) carries it, 0600.
+  const sig = hitsSignature([...ev.open.map((o) => `${o.task.id}:${o.why}`), ...staleAsks.map((e) => `ask:${e.row.ask_id}`), `unseen:${unseen}`]);
+  if (repeatSuppressed(env, payload, me, sig)) {
+    auditRow(env, payload, 'repeat_suppressed', `repeat_suppressed: ${sig}`, { sig, tasks: ev.open.map((o) => o.task.id), asks: staleAsks.map((e) => e.row.ask_id) });
+    return null;
+  }
   const wake = isFleetWake(payload.transcript_path);
   if (wake !== true) {
     auditRow(env, payload, 'remind', `operator turn: ${nOpen} RED items`, { tasks: ev.open.map((o) => o.task.id), asks: staleAsks.map((e) => e.row.ask_id) });
@@ -321,4 +359,4 @@ if (require.main === module) {
     notifyPatrol(process.env, GATE, `gate_failed: ${e && e.message}`); process.exitCode = 0;
   });
 }
-module.exports = { evaluate, isRed, isWaitUntyped, openAsks, isFleetWake, redSinceGuess, main };
+module.exports = { evaluate, isRed, isWaitUntyped, openAsks, isFleetWake, redSinceGuess, main, hitsSignature };

@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-FMK.md@aab138f2169e250dfa336985ffe43b0ca628da61#conv-FMK",
+  "plan_base_sha": "aab138f2169e250dfa336985ffe43b0ca628da61",
+  "trio_artifact": "trio-conv-FMK.json",
+  "pm_ruling": "01M9K9EM79K96S5PTNVZQ6WQER",
+  "note": "PM ruling 01M9K9EM79K96S5PTNVZQ6WQER: one single-seat SHIP-AS-IS review (of 24747449b517487f83efb7a484afeb40e3e63d8b) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-FMK",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "24747449b517487f83efb7a484afeb40e3e63d8b",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=FMK gate in scripts/dispatch-foreman.sh and platforms/codex/plugin/scripts/dispatch-foreman.sh (empty MODEL, empty/kimi*/other refusal, placement before the NO_VERIFY_TIP precondition); caller updates in dispatch-foreman.test.sh (run_foreman plus direct invocations and section 15), dispatch-foreman-cgroup.test.sh (4 rails), child-parent-record.test.sh, dispatch-runner-session-id-scrub.test.sh; evidence=both scripts move e07cabca7d→d3249fd5c7 with the same gate (die_precondition exit 2; kimi* only when AUTOPILOT_FOREMAN_ALLOW_KIMI is exactly 1; non-kimi gets the hetero/ticket line); section 15 snapshots GATE_WT_BEFORE from git worktree list and compares live counts, and the three stderr contracts cover missing --model, env -u on a kimi model, and grok-4.7 even while the suite exports the exception; disk-guard dropped the extra --model because run_foreman now passes kimi-code/k3; brief/arg/tool-cap/passthrough/kimi-bin/resume/sibling/verify checks still run with an explicit model and no old predicate was widened; conclusion=FMK, live worktree reading, revert-red negatives, mirror equality, and the existing gates all hold, so no in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-PufDiR",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "d694afe2720a9df579446cc034d40ec60ff4cc02a7c51c967b9554120a362cd2",
+      "head_sha": "24747449b517487f83efb7a484afeb40e3e63d8b"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-foreman.sh",
+      "mode": "100755",
+      "before": "e07cabca7da50ee8bcca4f113d842eb80b991f11",
+      "after": "d3249fd5c7e4c5429fd5150d47d309bfd3302fde"
+    }
+  ]
+}

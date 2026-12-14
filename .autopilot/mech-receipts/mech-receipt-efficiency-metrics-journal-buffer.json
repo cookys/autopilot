@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-12-efficiency-metrics-journal-buffer.md@9db33b70573e403966f7168ce79c0fe3060ea263#efficiency-metrics-journal-buffer",
+  "plan_base_sha": "9db33b70573e403966f7168ce79c0fe3060ea263",
+  "trio_artifact": "trio-efficiency-metrics-journal-buffer.json",
+  "pm_ruling": "01M9N42F6NG04QTV2FRCRGX3DY",
+  "note": "PM ruling 01M9N42F6NG04QTV2FRCRGX3DY: one single-seat SHIP-AS-IS review (of cfb9a9122a601b4fd017d1215e888733c96e0af6) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "efficiency-metrics-journal-buffer",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "cfb9a9122a601b4fd017d1215e888733c96e0af6",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=runReadonly maxBuffer and r.error handling in scripts/efficiency-metrics.js and platforms/codex/plugin/scripts/efficiency-metrics.js, readCtlCourierRestartsPerDay's readable flag, and both new tests in scripts/efficiency-metrics.test.js; evidence=MAX_BUFFER is 1 GiB and is only a cap (not a preallocation), the new test writes ~5.00 MB (74899 lines) so status 0 plus full restart count fails if the 1 MB default remains, r.error now returns status 1 with empty stdout so ENOBUFS/ENOENT/timeout cannot be parsed as a partial journal, and courier readability requires both the probe and the full read to exit 0; conclusion=oversized or failed journal reads fail closed instead of silently undercounting, and no in-scope correctness, security, or completeness failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-aPMvi8",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "37f2b65e0a4f23c5763703dcc9af6135e2375609e330540dd9965215ec386c19",
+      "head_sha": "cfb9a9122a601b4fd017d1215e888733c96e0af6"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/efficiency-metrics.js",
+      "mode": "100644",
+      "before": "887198c14f76824e61135d8e0c65aa7b96c0da07",
+      "after": "f33ee422b475f95fd37b84b9fe5a65099563e8f0"
+    }
+  ]
+}

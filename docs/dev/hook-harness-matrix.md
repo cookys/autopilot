@@ -9,6 +9,7 @@ In `hooks/harness-support-evidence.json`, a `fired` row (a probe run saw the eve
 |---|---|---|---|---|
 | `advisory-relay` | UserPromptSubmit<br>未驗證 | — | — | — |
 | `agent-dispatch-shed` | PreToolUse<br>未驗證 | — | — | — |
+| `agent-usage-close` | PostToolUse, PostToolUseFailure<br>未驗證 | — | — | — |
 | `ask-decision` | PreToolUse<br>未驗證 | — | — | — |
 | `askpm-remind` | Stop<br>未驗證 | — | — | — |
 | `audit-log` | PostToolUse<br>未驗證 | — | — | — |

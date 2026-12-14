@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-DRIFT3.md@bef5b37c0ce3455fe20bc3f64b96839a75b9e7fb#conv-DRIFT3",
+  "plan_base_sha": "bef5b37c0ce3455fe20bc3f64b96839a75b9e7fb",
+  "trio_artifact": "trio-conv-DRIFT3.json",
+  "pm_ruling": "01M9RGEMT45SDZMXAA0STQQ20C",
+  "note": "PM ruling 01M9RGEMT45SDZMXAA0STQQ20C: one single-seat SHIP-AS-IS review (of 3a2c73d35453aeeaad52514bab19c9152a785568) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.1-terra",
+    "verdict": "implements",
+    "mechanism_id": "conv-DRIFT3",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "3a2c73d35453aeeaad52514bab19c9152a785568",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.1-terra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=role-table generation, bidirectional drift checks, negative controls, and supplied mirror diffs; evidence=role rows are generated from JSON, missing roles and incorrect modes produce errors, the tests exercise both cases, and the mirrored changes match; conclusion=static review found no in-scope MUST-FIX; tests were not run",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-it33Vj",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "088f20b12bddf42f6d74bac7e49b370cc120b27435f88b1bc2608b83b5e2e5b0",
+      "head_sha": "3a2c73d35453aeeaad52514bab19c9152a785568"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/check-routing-table-drift.js",
+      "mode": "100644",
+      "before": "fb34cfa03daf6f3950d71faa0d47fd0d2673ac37",
+      "after": "73e1fcb48c6eb7f1e01adf2dadec98564eec4803"
+    },
+    {
+      "path": "scripts/sync-model-routing.sh",
+      "mode": "100755",
+      "before": "72aa943c2555e25d3b7a0e8738ff4836b44d5fde",
+      "after": "cf7580f0fd74e7e562d7f7064d639dc14339ef9c"
+    }
+  ]
+}

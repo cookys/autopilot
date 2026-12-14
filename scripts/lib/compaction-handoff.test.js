@@ -151,3 +151,17 @@ test('inboundSection prefers non-patrol messages when patrol wakes arrive after 
   assert.match(onlyWakes, /wake-4/);
   assert.ok(!/wake-0/.test(onlyWakes));
 });
+
+test('openTasksPart: tasks --mine --json over 1 MB still renders (PM seat, ENOBUFS, 01M9JHFRVH)', () => {
+  const { openTasksPart } = require('./compaction-handoff.js');
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-bigfleet-'));
+  const rows = path.join(d, 'rows.json');
+  const list = [];
+  for (let i = 0; i < 600; i++) list.push({ id: `01M9AAAAAAAAAAAAAAAAAA${String(i).padStart(4, '0')}`, state: 'running', title: 'x'.repeat(2000) });
+  fs.writeFileSync(rows, JSON.stringify(list));
+  withSeatEnv(d, `#!/bin/sh\ncat '${rows}'\n`, () => {
+    const part = openTasksPart({ deadlineAt: Date.now() + 10000 });
+    assert.ok(!part.err, JSON.stringify(part.err));
+    assert.notStrictEqual(part.rendered, false);
+  });
+});

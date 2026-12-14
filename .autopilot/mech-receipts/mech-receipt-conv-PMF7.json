@@ -1,0 +1,75 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-PMF7.md@7a270a3e2a31fbd1d111c8943fdc32c81cabe3b4#conv-PMF7",
+  "plan_base_sha": "7a270a3e2a31fbd1d111c8943fdc32c81cabe3b4",
+  "trio_artifact": "trio-conv-PMF7.json",
+  "pm_ruling": "01M9REQBEPA0D22J8S571AVPSF",
+  "note": "PM ruling 01M9REQBEPA0D22J8S571AVPSF: one single-seat SHIP-AS-IS review (of 1442762be5fe98c5a14af0a4113ee0a10567a0b0) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "conv-PMF7",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "1442762be5fe98c5a14af0a4113ee0a10567a0b0",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=hooks/lib/pm-force.js and mirror platforms/codex/plugin/hooks/lib/pm-force.js, guard integrations in hooks/pm-terminal-call-guard.js, hooks/foreman-guard.js, hooks/pm-intake-b.js, hooks/pm-intake-c.js, first-line binding in hooks/fleet-send-work-order-guard.js, and tests in hooks/tests/pm-force.test.js, hooks/b1-preflight.test.js, hooks/pm-dispatch-plan-guard.test.js; evidence=pm-force.js and its codex mirror share identical blob 1a8925af97; bashForce rejects glued empty values (--pm-force= nextarg) via the !glued whitespace-skip guard; pm-intake-b forceCallFromTranscript stops at lastUserIndex(entries) so prior-turn forces cannot disarm later turns and preserves unknown blocks; fleet-send-work-order-guard firstLineNoTaskMarker anchors on line 0 and requires [^\\s\\]] plus closing ]; pm-force.test.js covers unit, subprocess, and negative-control cases for all three fixes without loosening existing gates; conclusion=all in-scope requirements, negative controls, mirror parity, and gate invariants are satisfied with no MUST-FIX remaining",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-nQM4Mq",
+      "error": null,
+      "usage": {
+        "total_tokens": 33604,
+        "input_tokens": 17625,
+        "output_tokens": 15979,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "3c6e4d942d0751f49171f1a85b4099e094e187747ad7ed4ece5b0f0b4d44e47a",
+      "head_sha": "1442762be5fe98c5a14af0a4113ee0a10567a0b0"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/fleet-send-work-order-guard.js",
+      "mode": "100644",
+      "before": "e6c24d22cef9fd277f33625da218293c7b791692",
+      "after": "4d048a17588a899932bc6b4670da1ef8c252b859"
+    },
+    {
+      "path": "hooks/foreman-guard.js",
+      "mode": "100755",
+      "before": "8dfc4015d2441f5164571369d7f2fd3018b09ae3",
+      "after": "2d0734045d787ff3943b775ee2ac6bb421f1225e"
+    },
+    {
+      "path": "hooks/lib/pm-force.js",
+      "mode": "100644",
+      "before": null,
+      "after": "1a8925af97200ece13b9b58f374f834f15e1f2a6"
+    },
+    {
+      "path": "hooks/pm-intake-b.js",
+      "mode": "100644",
+      "before": "a3264fa2317d1dd0208e0a8762e49247386c3dda",
+      "after": "0e6deed6eb25e4d056aaa50e63f286138ae4ca63"
+    },
+    {
+      "path": "hooks/pm-intake-c.js",
+      "mode": "100644",
+      "before": "2f4fcdb4c6df93942069ee096dcdea7265ee0672",
+      "after": "68cad57e636c96de91a67434fd8b116dec15de67"
+    },
+    {
+      "path": "hooks/pm-terminal-call-guard.js",
+      "mode": "100644",
+      "before": "2db25c78bafe5721cf3208b790147e6bed6cb483",
+      "after": "2616698427c740341d8129fd0062eaa486bd0eac"
+    }
+  ]
+}

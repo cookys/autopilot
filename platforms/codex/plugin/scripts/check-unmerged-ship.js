@@ -8,7 +8,8 @@
 // usage: check-unmerged-ship.js [--repo <dir>] [--target <ref>] [--max-age <minutes>] [--window-days <n>]
 //          [--review-ledger <dir>]... [--runs-dir <dir>] [--notify] [--json] [--now <iso>]
 //   --repo          repository to check (default cwd); any worktree of it works
-//   --target        branch a reviewed head must reach (default origin/develop)
+//   --target        branch a reviewed head must reach (default: derived — origin/<integration target> when
+//                   that remote ref exists, else the integration target itself; see defaultTarget below)
 //   --max-age       minutes after the verdict before an unmerged head is an alert
 //                   (default config `unmerged_ship.max_age_minutes`, else 60)
 //   --window-days   verdicts newer than this are looked at (default 7)
@@ -25,8 +26,9 @@
 //   dispatch   single-seat scripts/dispatch-review.sh runs: the run manifest carries verdict, head (repo HEAD when the run
 //              started, with a --diff-file), repo_root, fleet_task and ended_at.
 //
-// Merged = head is an ancestor of the target, OR every commit of head has a patch-equal commit in the target (`git cherry`),
-// OR the net patch of head against its merge-base equals a single commit's patch in the target (a squash re-land).
+// Merged = scripts/lib/merged-status.js's isMerged: head is an ancestor of the target, OR every commit of head
+// has a patch-equal commit in the target (`git cherry`), OR the net patch of head against its merge-base equals
+// a single commit's patch in the target (a squash re-land). This file no longer spells the rule out.
 // A head object missing from the repository is state `unknown`, never an alert.
 //
 // markBlocked runs `fleet task progress <id> blocked --blocked-on <owner address> "unmerged <branch> <sha12>"` through
@@ -40,6 +42,7 @@ const os = require('os');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 const fleetTask = require('./lib/fleet-task.js');
+const mergedStatus = require('./lib/merged-status.js');
 
 const SCHEMA = 'autopilot.unmerged-ship/1';
 const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -52,8 +55,19 @@ function usage(msg) {
   process.exit(2);
 }
 
+// The default target is DERIVED, not spelled: scripts/lib/merged-status.js's integrationTarget (origin/HEAD's
+// name, else local develop, else main, else develop). This script measures a reviewed head against the
+// REMOTE-tracking branch when there is one, because a local develop can sit behind what was already pushed;
+// that spelling is kept by prefixing the derived name with `origin/` only when the remote ref exists, and
+// falling back to the derived name itself otherwise. An explicit --target is always taken literally.
+function defaultTarget(repo) {
+  const name = mergedStatus.integrationTarget(repo);
+  if (!name) return 'origin/develop'; // not a git work tree: the old literal, which then reads as unknown
+  return git(repo, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${name}`]).ok ? `origin/${name}` : name;
+}
+
 function parseArgs(argv) {
-  const o = { repo: process.cwd(), target: 'origin/develop', maxAge: null, windowDays: DEFAULT_WINDOW_DAYS, ledgers: [], runsDir: null, notify: false, json: false, now: null };
+  const o = { repo: null, target: null, maxAge: null, windowDays: DEFAULT_WINDOW_DAYS, ledgers: [], runsDir: null, notify: false, json: false, now: null };
   const val = (i) => { if (i + 1 >= argv.length || argv[i + 1].startsWith('--')) usage(`${argv[i]} needs a value`); return argv[i + 1]; };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
@@ -68,6 +82,8 @@ function parseArgs(argv) {
     else if (a === '--json') o.json = true;
     else usage(`unknown argument ${a}`);
   }
+  o.repo = o.repo || process.cwd();
+  o.target = o.target || defaultTarget(o.repo);
   return o;
 }
 
@@ -131,36 +147,21 @@ function realOrSelf(p) { try { return fs.realpathSync(p); } catch (_e) { return 
 
 // ---- merged? -----------------------------------------------------------------------------------------------------------
 
-// -> 'merged' | 'unmerged' | 'unknown'
 function branchOf(repo, head) {
   const r = git(repo, ['for-each-ref', '--points-at', head, '--format=%(refname:short)', 'refs/heads', 'refs/remotes']);
   const first = r.ok ? r.out.split('\n').find(Boolean) : '';
   return first || '(detached)';
 }
 
+// The merged/unmerged judgement is scripts/lib/merged-status.js's isMerged; this only maps its answer
+// onto the three states this script reports. The old private spelling here differed from the library in
+// one direction that mattered: a git failure inside its patch-id step read as 'unmerged' (an alert on
+// something merely unverifiable). The library returns 'unknown' for that, which is the honest reading.
+// -> 'merged' | 'unmerged' | 'unknown'
 function mergeState(repo, head, target) {
-  if (!git(repo, ['cat-file', '-e', `${head}^{commit}`]).ok) return 'unknown';
-  if (!git(repo, ['rev-parse', '--verify', '--quiet', `${target}^{commit}`]).ok) return 'unknown';
-  if (git(repo, ['merge-base', '--is-ancestor', head, target]).ok) return 'merged';
-  const cherry = git(repo, ['cherry', target, head]);
-  if (cherry.ok) {
-    const lines = cherry.out.split('\n').filter(Boolean);
-    if (lines.length > 0 && lines.every((l) => l.startsWith('-'))) return 'merged';
-  }
-  const mb = git(repo, ['merge-base', head, target]);
-  if (!mb.ok) return 'unmerged';
-  const base = mb.out.trim();
-  const net = git(repo, ['diff', base, head]);
-  if (!net.ok) return 'unknown';
-  if (net.out === '') return 'merged'; // nothing left to land
-  const pid = git(repo, ['patch-id', '--stable'], { input: net.out });
-  const want = pid.ok ? pid.out.split(' ')[0] : '';
-  if (!want) return 'unmerged';
-  const log = git(repo, ['log', '-p', '--no-merges', '-n', '500', '--format=commit %H', `${base}..${target}`]);
-  if (!log.ok) return 'unmerged';
-  const ids = git(repo, ['patch-id', '--stable'], { input: log.out });
-  if (ids.ok && ids.out.split('\n').some((l) => l.split(' ')[0] === want)) return 'merged';
-  return 'unmerged';
+  const r = mergedStatus.isMerged(repo, head, target);
+  if (r.how === 'unknown') return 'unknown';
+  return r.merged ? 'merged' : 'unmerged';
 }
 
 // ---- notify ------------------------------------------------------------------------------------------------------------

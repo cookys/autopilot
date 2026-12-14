@@ -1,0 +1,81 @@
+{
+  "plan": "autopilot:project/plans/2026-12-11-agent-usage-seat-close.md@e010e0e774f47a9de8925f95f707746e217a256a#agent-usage-seat-close",
+  "plan_base_sha": "e010e0e774f47a9de8925f95f707746e217a256a",
+  "trio_artifact": "trio-agent-usage-seat-close.json",
+  "pm_ruling": "01M9J9KS47RAD4G82BK8BR590B",
+  "note": "PM ruling 01M9J9KS47RAD4G82BK8BR590B: one single-seat SHIP-AS-IS review (of c5f5e725abf762a64ccefcc4aef085a56b12ccbc) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "agent-usage-seat-close",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "c5f5e725abf762a64ccefcc4aef085a56b12ccbc",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=hooks/agent-usage-close.js failure detection, hooks/hooks.json and platforms/codex/plugin/profiles/baselines/claude-hooks.json PostToolUseFailure registrations, scripts/usage-count.js and platforms/codex/plugin/scripts/usage-count.js mergeDispatch deduplication/backfill, unit tests in hooks/agent-usage-close.test.js and scripts/usage-count.test.js, and docs in hooks/README.md and docs/dev/hook-harness-matrix.md; evidence=failed() handles PostToolUseFailure and top-level input.error while preserving existing is_error and tool_response checks, both hook manifests register Agent|Task with timeout 5 and fail-open onFailure continue, both copies of usage-count.js have identical mergeDispatch logic that keeps finished rows over later running rows without mutating inputs and backfills blank started_at/model/fallbacks in both read orders, tests cover both failure triggers, both manifests, both read orders across both usage-count copies, and fix the temp-dir leak in agent-usage-close.test.js, and documentation tables match the wired behavior; conclusion=all changed code, manifests, tests, and docs are consistent and correct with no in-scope MUST-FIX defect remaining",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-cqduEd",
+      "error": null,
+      "usage": {
+        "total_tokens": 22952,
+        "input_tokens": 10438,
+        "output_tokens": 12514,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "8c565e3c3f141e2fa6cc54cc819f22730245683d6730782c7871ee98fe04b933",
+      "head_sha": "c5f5e725abf762a64ccefcc4aef085a56b12ccbc"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/README.md",
+      "mode": "100644",
+      "before": "8be0e8d573bf8c010efddc7be6ec101cec28b219",
+      "after": "431d0f855b3a094f9ff3b0b326ee23083650ba41"
+    },
+    {
+      "path": "hooks/agent-usage-close.js",
+      "mode": "100644",
+      "before": null,
+      "after": "a56e6693924a2ea2fc05b6722e1276e1440407cb"
+    },
+    {
+      "path": "hooks/dispatch-model-guard.js",
+      "mode": "100644",
+      "before": "c86e6aa05d0c8f4cd9d8ae30adcef45f6ea8fa22",
+      "after": "cbbd3a4ba72235d48d4d3228beaf92c1d7e9d2e7"
+    },
+    {
+      "path": "hooks/hooks.json",
+      "mode": "100644",
+      "before": "eb42890a008ad459256f03379025d0da3bb22613",
+      "after": "07e6eb51508aba8b6b59c8622e5d39d95a57090b"
+    },
+    {
+      "path": "scripts/lib/dispatch-usage.js",
+      "mode": "100644",
+      "before": "d5fd3d62f6156cbca3757f656e693fdef5f9328f",
+      "after": "6245e44cb6da48162de48bb19294c2436c96ddfd"
+    },
+    {
+      "path": "scripts/usage-count.js",
+      "mode": "100644",
+      "before": "0f18ca9830dd3e203dc450edc9fff6a66a2628c1",
+      "after": "7d9a69e043f846ac0c0bfdd9b953f2a47c34834d"
+    },
+    {
+      "path": "scripts/usage-daily-report.js",
+      "mode": "100644",
+      "before": "2d63fe6aaf2e0129df09cdbfe67122c0631b7ba0",
+      "after": "101cd314cf0d2cb6db2d3889e2b107ed508fe707"
+    }
+  ]
+}

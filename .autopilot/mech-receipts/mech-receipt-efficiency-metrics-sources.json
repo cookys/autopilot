@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-12-efficiency-metrics-sources.md@f7a7b1196591cf2a5b9f9a9ef2a59fe92f419e01#efficiency-metrics-sources",
+  "plan_base_sha": "f7a7b1196591cf2a5b9f9a9ef2a59fe92f419e01",
+  "trio_artifact": "trio-efficiency-metrics-sources.json",
+  "pm_ruling": "01M9N39BE7GYA1P9BA8RGCNAMN",
+  "note": "PM ruling 01M9N39BE7GYA1P9BA8RGCNAMN: one single-seat SHIP-AS-IS review (of 9b2d8008e5f267b5758f1f98dedcd5e8901d867d) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "efficiency-metrics-sources",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "9b2d8008e5f267b5758f1f98dedcd5e8901d867d",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=trainFailFromJournal and readTrainSwitchFailRate; courierRestartsFromJournal and readCtlCourierRestartsPerDay; unknownStopsFromJsonl and readUnknownStateBlocks; --pm-root parse/main wiring; verified_defects; new unit and spawn tests in scripts/efficiency-metrics.test.js; identical plugin copy; evidence=train rate is rollback_(ok|failed)/(shipped+rollback), rollback_skipped excluded, empty or no-match text stays unknown (test locks 2/5 and both unknown cases) and a non-zero journalctl status is passed as empty; courier is Started-line count/7 and unknown when the -n1 probe fails (test locks 2/7); unknown_stop counts only event=unknown_stop with ts >= now-7d, skips bad JSON, and the boundary fixture expects 2; missing jsonl stays unknown and a live row asserts column value 1; --pm-root without a value exits 2; verified_defects remains unknown; journalctl argv is a fixed vector and --pm-root only joins log/unknown-stop.jsonl; conclusion=the rolling-window readers match the stated efficiency-status.sh rules and the new tests, absent or failed sources stay unknown, and no in-scope correctness, security, or completeness failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-JSzgu7",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "48c5e1031906721a383fdd6a5187449120f1cd6d08f256991d264078f0c7f2a4",
+      "head_sha": "9b2d8008e5f267b5758f1f98dedcd5e8901d867d"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/efficiency-metrics.js",
+      "mode": "100644",
+      "before": "748d75db4e7c68644422624f3155469e0e098c20",
+      "after": "887198c14f76824e61135d8e0c65aa7b96c0da07"
+    }
+  ]
+}

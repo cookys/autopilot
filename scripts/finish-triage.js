@@ -40,6 +40,9 @@ function parseArgs(argv) {
     repo: process.cwd(),
     json: false,
     accept: false,
+    handoff: false,
+    contentFile: '',
+    mergedRef: '',
     target: '',
     testCount: null,
     planSnapshotPath: '',
@@ -61,6 +64,12 @@ function parseArgs(argv) {
       args.planSnapshotPath = argv[++i];
     } else if (a === '--accept') {
       args.accept = true;
+    } else if (a === '--handoff') {
+      args.handoff = true;
+    } else if (a === '--content-file' && i + 1 < argv.length) {
+      args.contentFile = argv[++i];
+    } else if (a === '--merged-ref' && i + 1 < argv.length) {
+      args.mergedRef = argv[++i];
     } else if (a === '--json') {
       args.json = true;
     } else if (a === '--help' || a === '-h') {
@@ -73,6 +82,10 @@ function parseArgs(argv) {
   }
   if (!args.task || !args.sha || args.sha.length < 16) {
     console.error('Error: --task <id> and --sha <merged_sha> (>=16 chars) are required.');
+    process.exit(2);
+  }
+  if ((args.handoff && (args.accept || !args.contentFile || !args.mergedRef)) || (!args.handoff && (args.contentFile || args.mergedRef))) {
+    console.error('Error: --handoff requires --content-file and --merged-ref and is incompatible with --accept.');
     process.exit(2);
   }
   return args;
@@ -547,9 +560,54 @@ function evaluateAccept(opts = {}) {
   };
 }
 
+function handoff(opts, deps = {}) {
+  const taskObj = (deps.fetch || fetchFleetTask)(opts.task);
+  if (!taskObj || taskObj._error) return { status: 'read_failed' };
+  if (taskObj.task_id !== opts.task) return { status: 'task_mismatch' };
+  if (taskObj.state === 'result_reported') return { status: 'already_reported' };
+  if (taskObj.state !== 'running') return { status: 'unknown_state' };
+  if (!opts.content || !opts.content.trim()) return { status: 'empty_content' };
+  const merged = deps.merged || ((o) => {
+    if (!o.mergedRef || o.mergedRef.startsWith('-')) return false;
+    const r = spawnSync('git', ['-C', o.repo, 'merge-base', '--is-ancestor', o.sha, o.mergedRef], { timeout: 5000, stdio: 'ignore' });
+    return !r.error && r.status === 0;
+  });
+  if (!merged(opts)) return { status: 'not_merged' };
+  const augmented = { ...taskObj, comments: [...(Array.isArray(taskObj.comments) ? taskObj.comments : []), { text: opts.content }] };
+  const triage = (deps.evaluate || evaluateAccept)({ ...opts, taskObj: augmented });
+  if (!triage.ok) return { status: 'repair_original', triage };
+  if (triage.cells?.live_pin?.kind !== 'readback') return { status: 'readback_required' };
+  const reserve = deps.reserve || ((id) => {
+    try {
+      const root = process.env.FINISH_TRIAGE_STATE_DIR || path.join(require('node:os').homedir(), '.local', 'state', 'autopilot', 'finish-handoff');
+      fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+      const file = path.join(root, `${sha256Hex(id)}.pending`);
+      const fd = fs.openSync(file, 'wx', 0o600);
+      try { fs.writeFileSync(fd, `${id}\n`); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+      return true;
+    } catch { return false; }
+  });
+  if (!reserve(opts.task)) return { status: 'write_uncertain' };
+  const write = deps.result || ((id, content) => {
+    const r = spawnSync(process.env.FINISH_TRIAGE_FLEET_BIN || 'fleet', ['task', 'result', id, 'done', content], { encoding: 'utf8', timeout: 15000 });
+    return { ok: !r.error && r.status === 0 };
+  });
+  const sent = write(opts.task, opts.content);
+  return { status: sent && sent.ok ? 'submitted' : 'write_uncertain' };
+}
+
 function main() {
   const args = parseArgs(process.argv);
   const sha16 = args.sha.slice(0, 16);
+
+  if (args.handoff) {
+    let content;
+    try { content = fs.readFileSync(args.contentFile, 'utf8'); }
+    catch (error) { console.error(`Error reading content: ${error.message}`); process.exit(2); }
+    const result = handoff({ ...args, content });
+    console.log(JSON.stringify(result));
+    process.exit(result.status === 'submitted' || result.status === 'already_reported' ? 0 : 1);
+  }
 
   if (args.accept) {
     const result = evaluateAccept({
@@ -625,5 +683,6 @@ module.exports = {
   resolvePlanSnapshot,
   extractReceipt,
   evaluateAccept,
+  handoff,
   main,
 };

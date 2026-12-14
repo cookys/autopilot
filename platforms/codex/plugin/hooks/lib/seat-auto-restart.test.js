@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const { requestAfterHandoff } = require('./seat-auto-restart.js');
+const pause = ['seat', 'pause', '--reason', 'handoff-clear', '--max-min', '10'];
 
 function fakeFleet() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-fleet-'));
@@ -15,6 +16,8 @@ function fakeFleet() {
   fs.writeFileSync(bin, `#!/usr/bin/env node
 const fs = require('fs');
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+if (process.env.FAIL_ACTION === process.argv[3]) process.exit(7);
+if (process.argv[2] === 'pm' && process.argv[3] === 'resume') process.stdout.write('no tasks\\n');
 `, { mode: 0o755 });
   return {
     dir,
@@ -54,7 +57,7 @@ test('requestAfterHandoff default argv is seat clear', () => {
   const fleet = fakeFleet();
   try {
     const r = call(fleet, { autoRestart: true });
-    assert.deepEqual(r.out && fleet.argv(), [[
+    assert.deepEqual(r.out && fleet.argv(), [pause, [
       'seat', 'clear', r.addr, '--reason', `autopilot handoff-landed t2 fp=${r.fp}`,
     ]]);
     assert.equal(r.state.autoRestart.action, 'clear');
@@ -67,7 +70,7 @@ test('requestAfterHandoff auto_action restart sends the original restart command
   const fleet = fakeFleet();
   try {
     const r = call(fleet, { autoRestart: true, autoAction: 'restart' });
-    assert.deepEqual(fleet.argv(), [[
+    assert.deepEqual(fleet.argv(), [pause, [
       'seat', 'restart', '--member', r.addr, '--mode', 'fresh', '--source', 'hook',
       '--reason', 'autopilot context-land-gate t2',
     ]]);
@@ -97,7 +100,7 @@ test('auto_restart_include does NOT gate the T2/T3 full-context clear (negative 
   try {
     const r = call(fleet, { autoRestart: true, autoRestartInclude: ['someone-else--claude'] }, { tier: 't3' });
     assert.equal(r.state.autoRestart.outcome, 'requested');
-    assert.equal(fleet.argv().length, 1);
+    assert.equal(fleet.argv().length, 2);
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });
 
@@ -111,7 +114,8 @@ test('seatIncluded normalises both sides: bare name, full address and @suffix al
   assert.equal(seatIncluded({ autoRestartInclude: ['other--claude'] }, 'worker--claude'), false);
 });
 
-test('requestAtBoundary: empty whitelist clears no seat (fail closed)', () => {
+test('requestAtBoundary: empty whitelist clears no seat (fail closed)', (t) => {
+  t.mock.method(require('../../scripts/lib/fleet-task.js'), 'ownerAddress', () => addr);
   const { requestAtBoundary } = require('./seat-auto-restart.js');
   const fleet = fakeFleet();
   const addr = 'cookys/testhost/worker--claude';
@@ -171,6 +175,25 @@ test('boundaryDecision / requestAtBoundary: >= 120k clears, < 120k does not, 0 d
 });
 
 const SFX = '@' + 'gen2';
+// A resolved seat writes markers/cache under userRuntimeBase(env): XDG_RUNTIME_DIR/autopilot when
+// that dir is absolute and writable, else /tmp/autopilot-<uid> — HOME never. Tests redirect XDG to a
+// private (0700) dir so markers/cache land there, not in the real runtime dir. mkdtempSync already
+// creates the dir 0700.
+function fakeHome() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'seat-home-'));
+}
+
+// pm-resume's clear branch resolves the handoff dir through modelNotePath('x', { env }), which reads
+// process.env.AUTOPILOT_MODEL_HANDOFF_DIR and ignores the env argument — so a controlled empty dir
+// needs a temporary process.env override, restored in finally.
+function withModelHandoffDir(dir, fn) {
+  const prev = process.env.AUTOPILOT_MODEL_HANDOFF_DIR;
+  process.env.AUTOPILOT_MODEL_HANDOFF_DIR = dir;
+  try { return fn(); } finally {
+    if (prev === undefined) delete process.env.AUTOPILOT_MODEL_HANDOFF_DIR;
+    else process.env.AUTOPILOT_MODEL_HANDOFF_DIR = prev;
+  }
+}
 test('N5: a pre-upgrade stamp keyed with the @suffix still holds the cooldown; new stamp is written under the normalised key only', () => {
   const fleet = fakeFleet();
   const addr = 'cookys/testhost/worker--claude' + SFX;
@@ -193,3 +216,248 @@ test('N5: a pre-upgrade stamp keyed with the @suffix still holds the cooldown; n
     fs.rmSync(fleet.dir, { recursive: true, force: true });
   }
 });
+
+test('an in-session subagent defers the request without cooldown and retries after completion', () => {
+  const fleet = fakeFleet();
+  try {
+    const running = { background_tasks: [{ id: 'agent1', type: 'subagent', status: 'running' }] };
+    const first = call(fleet, { autoRestart: true }, { payload: running });
+    assert.equal(first.out.outcome, 'deferred');
+    assert.equal(first.state.autoRestart.reason, 'background-work');
+    assert.equal(first.state.autoRestart.count, 1);
+    assert.equal(first.state.autoRestart.deferred, true);
+    assert.deepEqual(fleet.argv(), []);
+    assert.equal(fs.existsSync(path.join(fleet.dir, 'state', 'autorestart-worker--claude.stamp')), false);
+    const done = call(fleet, { autoRestart: true }, { payload: { background_tasks: [{ id: 'agent1', type: 'subagent', status: 'completed' }] } });
+    assert.equal(done.out.outcome, 'requested');
+    assert.equal(fleet.argv().length, 2);
+  } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
+});
+
+test('a background shell or monitor still defers the handoff until the survival readback (PM 01M9SM119P)', () => {
+  const fleet = fakeFleet();
+  try {
+    const shells = { background_tasks: [
+      { id: 'sh1', type: 'shell', status: 'running', command: 'sleep 40' },
+      { id: 'mon1', type: 'monitor', status: 'pending', description: 'watch' },
+      { id: 'bash1', type: 'bash', status: 'running' },
+    ] };
+    const r = call(fleet, { autoRestart: true }, { payload: shells });
+    assert.equal(r.out.outcome, 'deferred');
+    assert.equal(fleet.argv().length, 0);
+    // negative control: an agent-kind row in the same payload still defers (revert the classification and this goes green-by-accident)
+    const fleet2 = fakeFleet();
+    try {
+      const mixed = { background_tasks: [...shells.background_tasks, { id: 'agent2', type: 'subagent', status: 'running' }] };
+      const d = call(fleet2, { autoRestart: true }, { payload: mixed });
+      assert.equal(d.out.outcome, 'deferred');
+      assert.equal(d.state.autoRestart.count, 4);
+    } finally { fs.rmSync(fleet2.dir, { recursive: true, force: true }); }
+  } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
+});
+
+test('an unrecognised background task type counts as bound (conservative)', () => {
+  const fleet = fakeFleet();
+  try {
+    const weird = { background_tasks: [{ id: 'w1', type: 'future_kind', status: 'running' }] };
+    const r = call(fleet, { autoRestart: true }, { payload: weird });
+    assert.equal(r.out.outcome, 'deferred');
+    assert.equal(r.state.autoRestart.count, 1);
+    // a row with no type at all is also bound (cannot tell what it is)
+    const bare = call(fleet, { autoRestart: true }, { payload: { background_tasks: [{ id: 'b1', status: 'running' }] } });
+    assert.equal(bare.out.outcome, 'deferred');
+  } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
+});
+
+test('the courier argv carries the full address without any @session suffix (negative control: a suffixed address is refused by fleet with rc=2)', () => {
+  const fleet = fakeFleet();
+  // A stub that mimics the real courier: a member argument holding `@` is refused with rc=2.
+  const stubDir = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-fleet-strict-'));
+  const log = path.join(stubDir, 'argv.log');
+  const strict = path.join(stubDir, 'fleet');
+  fs.writeFileSync(strict, `#!/usr/bin/env node
+const fs = require('fs');
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+const a = process.argv.slice(2);
+const member = a[1] === 'restart' ? a[3] : a[1];
+if (member && member.includes('@')) { process.stderr.write('member_not_full_address ... (the full namespace/courier/member address is required)\\n'); process.exit(2); }
+`, { mode: 0o755 });
+  const addr = 'cookys/testhost/worker--claude@gen2';
+  const previous = process.env.FLEET_ADDRESS; process.env.FLEET_ADDRESS = addr;
+  try {
+    const stateDir = path.join(stubDir, 'state'); fs.mkdirSync(stateDir, { recursive: true });
+    const state = {};
+    // ownerAddress() strips the suffix in production; force a suffixed address to model a raw one reaching the argv.
+    const ft = require('../../scripts/lib/fleet-task.js'); const realOwner = ft.ownerAddress; ft.ownerAddress = () => addr;
+    const out = require('./seat-auto-restart.js').requestAfterHandoff({ tier: 't2', sid: 's', state, stateDir, config: { autoRestart: true }, env: { ...process.env, FLEET_BIN: strict, FLEET_ADDRESS: addr } });
+    assert.equal(out.outcome, 'requested', `strict courier must accept the argv, got ${JSON.stringify(out)}`);
+    const argv = fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    assert.deepEqual(argv.shift(), pause);
+    assert.equal(argv.length, 1);
+    assert.ok(!argv[0].some((x) => String(x).includes('@')), `no argv element may carry @: ${JSON.stringify(argv[0])}`);
+    assert.deepEqual(argv[0], ['seat', 'clear', 'cookys/testhost/worker--claude', '--reason', `autopilot handoff-landed t2 fp=${path.join(stateDir, 'fingerprint-s.json')}`]);
+    ft.ownerAddress = realOwner;
+  } finally {
+    if (previous === undefined) delete process.env.FLEET_ADDRESS; else process.env.FLEET_ADDRESS = previous;
+    fs.rmSync(stubDir, { recursive: true, force: true });
+  }
+});
+
+test('session agent stamps defer boundary clear until ended, ignoring other sessions', () => {
+  const { requestAtBoundary } = require('./seat-auto-restart.js');
+  const fleet = fakeFleet();
+  const addr = 'cookys/testhost/worker--claude';
+  const previous = process.env.FLEET_ADDRESS;
+  process.env.FLEET_ADDRESS = addr;
+  try {
+    const live = path.join(fleet.dir, 'live');
+    const agents = path.join(live, 'agents', 'sid1');
+    fs.mkdirSync(agents, { recursive: true });
+    const stamp = path.join(agents, 'agent1.json');
+    fs.writeFileSync(stamp, JSON.stringify({ session_id: 'sid1', agent_id: 'agent1' }));
+    const stateDir = path.join(fleet.dir, 'state'); fs.mkdirSync(stateDir);
+    const run = () => requestAtBoundary({ sid: 'sid1', state: {}, stateDir, contextTokens: 150000, config: { autoRestart: true, autoRestartInclude: ['worker--claude'] }, env: { ...process.env, AUTOPILOT_LIVE_DIR: live, FLEET_BIN: fleet.bin } });
+    assert.equal(run().outcome, 'deferred');
+    assert.equal(fleet.argv().length, 0);
+    fs.writeFileSync(stamp, JSON.stringify({ session_id: 'sid1', agent_id: 'agent1', ended_at: '2026-01-01T00:00:00Z' }));
+    assert.equal(run().outcome, 'requested');
+  } finally {
+    if (previous === undefined) delete process.env.FLEET_ADDRESS; else process.env.FLEET_ADDRESS = previous;
+    fs.rmSync(fleet.dir, { recursive: true, force: true });
+  }
+});
+
+test('pause failure still sends clear', (t) => {
+  const fleet = fakeFleet();
+  t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+  const result = call(fleet, { autoRestart: true }, { env: { ...process.env, FLEET_BIN: fleet.bin, FAIL_ACTION: 'pause' } });
+  assert.equal(result.out.outcome, 'requested');
+  assert.deepEqual(fleet.argv().map(a => a[1]), ['pause', 'clear']);
+});
+
+test('unavailable courier does not record clear_sent', (t) => {
+  const fleet = fakeFleet();
+  t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+  const result = call(fleet, { autoRestart: true }, { env: { ...process.env, FLEET_BIN: path.join(fleet.dir, 'missing') } });
+  assert.equal(result.out.outcome, 'failed');
+  assert.equal(fs.existsSync(path.join(fleet.dir, 'state', 'handoff-clear.jsonl')), false);
+});
+
+for (const action of ['clear', 'restart']) {
+  test(action + ' rejection resumes immediately', (t) => {
+    const fleet = fakeFleet();
+    t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+    const env = { ...process.env, FLEET_BIN: fleet.bin, FAIL_ACTION: action };
+    const result = call(fleet, { autoRestart: true, autoAction: action }, { env });
+    assert.equal(result.out.outcome, 'failed');
+    assert.deepEqual(fleet.argv().map(a => a[1]), ['pause', action, 'resume']);
+    assert.deepEqual(fleet.argv()[2], ['seat', 'resume']);
+  });
+}
+
+function start(fleet, extra = {}) {
+  // userRuntimeBase(env) ignores HOME: markers/cache go to XDG_RUNTIME_DIR/autopilot, else
+  // /tmp/autopilot-<uid>. Redirect XDG to a private 0700 dir so nothing lands in the real one.
+  const home = fakeHome();
+  const env = { ...process.env, HOME: home, XDG_RUNTIME_DIR: home, FLEET_BIN: fleet.bin, FLEET_ADDRESS: 'cookys/testhost/worker--claude',
+    AUTOPILOT_CONTEXT_BUDGET_DIR: path.join(fleet.dir, 'state'), ...extra };
+  // No injected runner: the PM resume goes through the real fakeFleet courier and lands in argv.log.
+  // A stub here would hide whether `fleet pm resume` was actually invoked (astra MUTE7: weakened gate).
+  require('./pm-resume.js').buildResumeBlock({ source: 'clear', session_id: 'sid2' }, { env });
+  return home;
+}
+
+test('SessionStart resumes without prior clear and continues on failure', (t) => {
+  const fleet = fakeFleet();
+  t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+  start(fleet, { FAIL_ACTION: 'resume' });
+  assert.deepEqual(fleet.argv()[0], ['seat', 'resume']);
+  assert.deepEqual(fleet.argv()[1].slice(0, 2), ['pm', 'resume']);
+});
+
+test('unresolved seat does not record session_read', (t) => {
+  const fleet = fakeFleet();
+  t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+  const dir = path.join(fleet.dir, 'state');
+  fs.mkdirSync(dir);
+  require('./pm-resume.js').buildResumeBlock({ source: 'clear', session_id: 'sid2' }, {
+    env: { ...process.env, FLEET_ADDRESS: '', FLEET_BIN: path.join(fleet.dir, 'missing'), AUTOPILOT_CONTEXT_BUDGET_DIR: dir },
+  });
+  assert.equal(fs.existsSync(path.join(dir, 'handoff-clear.jsonl')), false);
+});
+
+// Resolved-seat negatives (astra MUTE7 read-negative-control): the unresolved case above exits at
+// `if (!seat)` before either recordRead() guard, so it cannot catch a removed guard. These put a
+// resolved seat through the file-presence guard (`if (file) recordRead()` in the clear branch) and
+// the store kind guard (`if (handoff.kind !== 'none') recordRead()`), asserting no session_read when
+// the handoff read yields nothing. Removing either guard in pm-resume.js reddens one of these two.
+// The positive control (`appends both events`) proves the same sites DO record when a handoff file
+// / store entry exists.
+function startNoStoreRead(fleet, extra = {}) {
+  const env = { ...process.env, HOME: fakeHome(), FLEET_BIN: fleet.bin, FLEET_ADDRESS: 'cookys/testhost/worker--claude',
+    AUTOPILOT_CONTEXT_BUDGET_DIR: path.join(fleet.dir, 'state'), ...extra };
+  require('./pm-resume.js').buildResumeBlock({ source: 'clear', session_id: 'sid2' }, { env,
+    runner: () => ({ status: 0, stdout: 'no tasks', stderr: '' }) });
+}
+
+test('resolved seat with an empty handoff directory does not record session_read', (t) => {
+  const fleet = fakeFleet();
+  const home = fakeHome();
+  t.after(() => { fs.rmSync(fleet.dir, { recursive: true, force: true }); fs.rmSync(home, { recursive: true, force: true }); });
+  const dir = path.join(fleet.dir, 'state');
+  fs.mkdirSync(dir);
+  // Store mode (readerMode default): an empty store root and an empty legacy dir make readHandoff
+  // return kind 'none', so the store-branch kind guard must suppress the event.
+  const legacyDir = path.join(fleet.dir, 'handoff-empty');
+  fs.mkdirSync(legacyDir);
+  startNoStoreRead(fleet, {
+    AUTOPILOT_MODEL_HANDOFF_DIR: legacyDir,
+    AUTOPILOT_HANDOFF_ROOT: path.join(fleet.dir, 'store-missing'),
+  });
+  assert.deepEqual(fleet.argv(), [['seat', 'resume']]); // seatControl ran; the guard suppressed session_read
+  assert.equal(fs.existsSync(path.join(dir, 'handoff-clear.jsonl')), false);
+});
+
+test('resolved pm seat whose clear-branch handoff directory is empty does not record session_read', (t) => {
+  const fleet = fakeFleet();
+  const home = fakeHome();
+  t.after(() => { fs.rmSync(fleet.dir, { recursive: true, force: true }); fs.rmSync(home, { recursive: true, force: true }); });
+  const dir = path.join(fleet.dir, 'state');
+  fs.mkdirSync(dir);
+  const handoffDir = path.join(fleet.dir, 'handoff-empty-pm');
+  fs.mkdirSync(handoffDir); // exists, but holds no .md: the file-presence guard must suppress the event
+  // Legacy reader mode (store default would take the store branch instead) + an empty store root:
+  // readHandoff returns kind 'none', so only the clear-branch file-presence guard is under test.
+  // The clear branch resolves the dir via modelNotePath('x', { env }), which ignores the env argument
+  // and reads process.env.AUTOPILOT_MODEL_HANDOFF_DIR — hence withModelHandoffDir().
+  withModelHandoffDir(handoffDir, () => startNoStoreRead(fleet, {
+    AUTOPILOT_HANDOFF_READER: 'legacy',
+    AUTOPILOT_HANDOFF_ROOT: path.join(fleet.dir, 'store-missing'),
+  }));
+  assert.deepEqual(fleet.argv(), [['seat', 'resume']]);
+  assert.equal(fs.existsSync(path.join(dir, 'handoff-clear.jsonl')), false);
+});
+
+for (const action of ['clear', 'restart']) {
+  test(action + ' appends both events without changing earlier data', (t) => {
+    const fleet = fakeFleet();
+    t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+    const dir = path.join(fleet.dir, 'state');
+    fs.mkdirSync(dir);
+    const file = path.join(dir, 'handoff-clear.jsonl');
+    fs.writeFileSync(file, '{}\n');
+    fs.writeFileSync(path.join(fleet.dir, 'handoff.md'), 'handoff contents');
+    call(fleet, { autoRestart: true, autoAction: action });
+    start(fleet, { AUTOPILOT_MODEL_HANDOFF_DIR: fleet.dir });
+    assert.deepEqual(fleet.argv().slice(0, 3).map(a => a[1]), ['pause', action, 'resume']);
+    const rows = fs.readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse);
+    assert.deepEqual(rows.shift(), {});
+    assert.deepEqual(rows.map(({ ts, ...row }) => {
+      assert.ok(Number.isFinite(Date.parse(ts)));
+      return row;
+    }), [
+      { seat: 'worker--claude', event: 'clear_sent', session: 'sid1' },
+      { seat: 'worker--claude', event: 'session_read', session: 'sid2' },
+    ]);
+  });
+}

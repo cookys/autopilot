@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-11-residue-merged-skip-recent.md@574f3ae01a79c6f5104ff5fcc0dce722d2ea9229#residue-merged-skip-recent",
+  "plan_base_sha": "574f3ae01a79c6f5104ff5fcc0dce722d2ea9229",
+  "trio_artifact": "trio-residue-merged-skip-recent.json",
+  "pm_ruling": "01M9JACD62XRPWJR1TM6PM9QNN",
+  "note": "PM ruling 01M9JACD62XRPWJR1TM6PM9QNN: one single-seat SHIP-AS-IS review (of 26983a8aa2463798bf2ee7123277d1365ae066d6) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "residue-merged-skip-recent",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "26983a8aa2463798bf2ee7123277d1365ae066d6",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=mergedBranchSkipsRecent in scripts/repo-residue-sweep.js and platforms/codex/plugin/scripts/repo-residue-sweep.js plus the added regression case in hooks/tests/residue-recent-activity.test.sh; evidence=both script copies carry identical blob hashes (c0bdf5511d..46a208f993) adding --first-parent to git rev-list --merges --parents so traversal follows only the integration branch mainline while still printing all parents of each mainline merge commit, and the test constructs a side-branch sync merge of a develop commit merged --no-ff back to integration and asserts a fresh worktree at that develop commit stays live without disrupting subsequent test fixtures; conclusion=the change cleanly prevents side-branch sync commits from misclassifying integration-branch worktrees as merged tips and no in-scope defect remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-ZHWvUT",
+      "error": null,
+      "usage": {
+        "total_tokens": 6972,
+        "input_tokens": 2882,
+        "output_tokens": 4090,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "260eac532c34bb0c91f7ff5ce5b820477a43d5e88c1c9fc882805588b18b3782",
+      "head_sha": "26983a8aa2463798bf2ee7123277d1365ae066d6"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/repo-residue-sweep.js",
+      "mode": "100755",
+      "before": "3187d5c2a8345808ec4fb4e5042d4504d804a1ee",
+      "after": "46a208f9935413601ef1d437e2488c97d26d80c5"
+    }
+  ]
+}

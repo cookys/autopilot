@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-P11P.md@38a85802ef32c0e5669910aab397aadd8dd6cef9#conv-P11P",
+  "plan_base_sha": "38a85802ef32c0e5669910aab397aadd8dd6cef9",
+  "trio_artifact": "trio-conv-P11P.json",
+  "pm_ruling": "01M9QYW4XSG9YYVZ8RDM9Q79Y0",
+  "note": "PM ruling 01M9QYW4XSG9YYVZ8RDM9Q79Y0: one single-seat SHIP-AS-IS review (of 37fb13aae40b1eb7c1b4a4f6286b6fa2b51bebb2) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "conv-P11P",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "37fb13aae40b1eb7c1b4a4f6286b6fa2b51bebb2",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=hooks/lib/own-fault-phrases.{js,json}, platforms/codex/plugin/hooks/lib/own-fault-phrases.{js,json}, and hooks/tests/pm-own-fault-gate.test.js against regex preservation, JSON/RegExp validity, mirror parity, dynamic assertions, and negative-control failure; evidence=all 16 original patterns and case-insensitive flags are preserved in identical order before the 9 new literal patterns, both JS (f6d6db2922) and JSON (5c889545d1) mirror blobs are byte-identical across hooks/lib and platforms/codex/plugin/hooks/lib, all 9 new phrases are mutually substring-disjoint from earlier entries and asserted dynamically via phrases.length and exact judge.judge(turn).phrase equality so reverting the JSON additions fails the test; conclusion=all review criteria are satisfied with no existing gate relaxed and no in-scope MUST-FIX defect remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-nLXxrM",
+      "error": null,
+      "usage": {
+        "total_tokens": 8754,
+        "input_tokens": 3978,
+        "output_tokens": 4776,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "d7a055b0060100ec81cc93d251801cc6ae328945854d5214ab84735e7333e7d8",
+      "head_sha": "37fb13aae40b1eb7c1b4a4f6286b6fa2b51bebb2"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/lib/own-fault-phrases.js",
+      "mode": "100644",
+      "before": "1fd15ce4b433f7a5d66ac79af9070309d160df58",
+      "after": "f6d6db2922974e47fbeb0bdfd034fbd0659fe392"
+    },
+    {
+      "path": "hooks/lib/own-fault-phrases.json",
+      "mode": "100644",
+      "before": null,
+      "after": "5c889545d1a3b185de441b090b3b1049b7718c69"
+    }
+  ]
+}

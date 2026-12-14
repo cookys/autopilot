@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # hooks/tests/hetero-child-event.test.sh — scripts/lib/hetero-child-event.sh against a stub fleet.
 # Never touches the real fleet: AUTOPILOT_FLEET_BIN points at a stub that appends its argv to a log.
+# The stub enforces the LIVE courier contract, including the refusal of the retired `fleet event
+# child` verb: a lib that regresses to that verb is counted by nothing, exactly as patrol sees it,
+# and case 0 below goes red.
 . "$(dirname "$0")/lib.sh"
 
 unset AUTOPILOT_SESSION_ID AUTOPILOT_UPSTREAM_TASK_ID CLAUDE_CODE_SESSION_ID
@@ -10,9 +13,22 @@ STUB="$TEST_TMP/stub-fleet"
 cat > "$STUB" <<'EOF'
 #!/usr/bin/env bash
 [ "${STUB_FLEET_SLEEP:-0}" -gt 0 ] && sleep "$STUB_FLEET_SLEEP"
+# The courier's own verdict on the retired verb (fleet task 01M9QYP4YX1N9TV05QVC7MJ7E2). The refusal
+# is logged to its own file: case 0 asserts that rejection happened, so the zero-events assertion
+# cannot pass merely because the courier was never invoked.
 if [ "${1:-}" = "event" ] && [ "${2:-}" = "child" ]; then
-  shift 2
-  printf '%s\n' "$*" >> "${STUB_FLEET_LOG:?}"
+  printf '%s\n' "$*" >> "${STUB_REJECT_LOG:-/dev/null}"
+  printf '{"error":"upgrade_required","detail":"fleet event child: retired"}\n' >&2
+  exit 64
+fi
+if [ "${1:-}" = "child" ] && { [ "${2:-}" = "start" ] || [ "${2:-}" = "end" ]; }; then
+  # Shift only `child`, so the logged line keeps its `start`/`end` verb — the assertions below pin
+  # `^start ` / `^end `, and dropping it made every case look like "no event" for the wrong reason.
+  shift
+  # NOT ${STUB_FLEET_LOG:?}: a `:?` failure kills the stub before it can log, and the watcher runs
+  # with stderr discarded, so the case would look like "no event" for the wrong reason.
+  printf '%s\n' "$*" >> "${STUB_FLEET_LOG:-/dev/null}"
+  [ "${STUB_EXIT:-0}" -gt 0 ] && exit "$STUB_EXIT"   # case 9: a courier that cannot be read
 fi
 exit 0
 EOF
@@ -32,8 +48,40 @@ wait_for() { # <file> <pattern> : up to ~10s
   done
   return 1
 }
-count() { grep -c -- "$2" "$1" 2>/dev/null || true; }
-id_of() { sed -n "${2}p" "$1" | sed -n 's/.*--id \([^ ]*\).*/\1/p'; }
+# count prints 0 for an absent or empty log, so an assertion compares against a number, never ''.
+count() { local n; n="$(grep -c -- "$2" "$1" 2>/dev/null || true)"; printf '%s' "${n:-0}"; }
+id_of() { sed -n "${2}p" "$1" | sed -n 's/.*--child \([^ ]*\).*/\1/p'; }
+
+# Case 0 (NEGATIVE CONTROL): the retired verb is refused, so a lib that still sends it is counted by
+# nothing. This is the case that was green before the migration and is red after reverting it: it
+# drives a deliberately-retired copy of the lib through the same enforcing stub and asserts the
+# courier accepts zero events. If case 0 stops failing, the stub stopped enforcing and every case
+# below is vacuous.
+# The retired copy must live in a lib dir that also holds its sibling resolver: the watcher sources
+# "$_HCE_LIB_DIR/agent-event-emit.sh" for seat resolution, and a lone TEST_TMP copy fails that step
+# and exits before invoking the courier — the zero-events assertion then passes for the wrong
+# reason (astra review, fleet task 01M9QYP4YX1N9TV05QVC7MJ7E2). sed_mutant refuses an anchor that
+# drifted, so the mutation is proven against the real send line, not a comment.
+RETIRED_DIR="$TEST_TMP/retired-lib"
+mkdir -p "$RETIRED_DIR"
+cp "$REPO_ROOT/scripts/lib/agent-event-emit.sh" "$RETIRED_DIR/"
+sed_mutant "$LIB" "$RETIRED_DIR/hetero-child-event.sh" \
+  's|timeout 5 "$fleet_bin" child "$@"|timeout 5 "$fleet_bin" event child "$@"|'
+RETIRED_LIB="$RETIRED_DIR/hetero-child-event.sh"
+# The mutation hit the executable send line, not a comment or a string elsewhere in the file.
+assert_contains "$(grep 'timeout 5 "$fleet_bin"' "$RETIRED_LIB")" 'event child' \
+  "negative control: the retired copy's send line really uses the retired verb"
+export STUB_FLEET_LOG="$TEST_TMP/c0.log"
+export STUB_REJECT_LOG="$TEST_TMP/c0-reject.log"
+bash -c '. "$1"; hce_register_exit_trap; hce_start grok "feat/x"; sleep 0.5; exit 0' _ "$RETIRED_LIB"
+sleep 1
+# The courier refused the retired verb: the rejection is logged separately, so the zero-events
+# assertion below cannot pass just because the stub was never invoked.
+assert_contains "$(<"$STUB_REJECT_LOG")" 'event child' \
+  "negative control: the courier logged a retired-verb rejection"
+assert_eq "0" "$(count "$STUB_FLEET_LOG" '^')" "negative control: retired verb reaches no event (patrol sees 0)"
+unset STUB_REJECT_LOG
+
 
 # Case 1: success (rc 0): start once, end once, same id, correct fields
 export STUB_FLEET_LOG="$TEST_TMP/c1.log"
@@ -43,10 +91,15 @@ wait_for "$STUB_FLEET_LOG" "^end " || fail "success: no end event"
 assert_eq "1" "$(count "$STUB_FLEET_LOG" '^start ')" "success: one start"
 assert_eq "1" "$(count "$STUB_FLEET_LOG" '^end ')" "success: one end"
 assert_eq "$(id_of "$STUB_FLEET_LOG" 1)" "$(id_of "$STUB_FLEET_LOG" 2)" "success: same id on start and end"
-assert_contains "$(sed -n 1p "$STUB_FLEET_LOG")" "--seat seat-a --runner grok" "start carries member seat and runner"
+assert_contains "$(sed -n 1p "$STUB_FLEET_LOG")" "--seat seat-a" "start carries the member seat"
+assert_contains "$(sed -n 1p "$STUB_FLEET_LOG")" "--engine grok" "start carries the engine"
+assert_contains "$(sed -n 1p "$STUB_FLEET_LOG")" "--source external" "start is source external"
 assert_contains "$(sed -n 1p "$STUB_FLEET_LOG")" "--task 01M8YBCGKXCDNGZV5ZHHNPTC9E" "start carries task"
-assert_contains "$(sed -n 1p "$STUB_FLEET_LOG")" "--detail feat/x; pid=" "start carries branch and pid"
-assert_contains "$(sed -n 2p "$STUB_FLEET_LOG")" "--rc 0" "end carries rc 0"
+assert_contains "$(sed -n 1p "$STUB_FLEET_LOG")" "--pid $(sed -n 's/.*--child \([0-9]*\)-.*/\1/p' <<<"$(sed -n 1p "$STUB_FLEET_LOG")")" "start carries the runner pid"
+assert_contains "$(sed -n 1p "$STUB_FLEET_LOG")" "--desc feat/x; pid=" "start carries branch and pid"
+assert_contains "$(sed -n 1p "$STUB_FLEET_LOG")" "--session grok:" "start session is runner:child-id"
+assert_contains "$(sed -n 2p "$STUB_FLEET_LOG")" "--status ok" "end carries status ok"
+assert_not_contains "$(sed -n 2p "$STUB_FLEET_LOG")" "--status killed" "end is not killed on a clean exit"
 
 # Case 2: failure (rc 3)
 export STUB_FLEET_LOG="$TEST_TMP/c2.log"
@@ -56,7 +109,8 @@ wait_for "$STUB_FLEET_LOG" "^end " || fail "failure: no end event"
 assert_eq "1" "$(count "$STUB_FLEET_LOG" '^start ')" "failure: one start"
 assert_eq "1" "$(count "$STUB_FLEET_LOG" '^end ')" "failure: one end"
 assert_eq "$(id_of "$STUB_FLEET_LOG" 1)" "$(id_of "$STUB_FLEET_LOG" 2)" "failure: same id"
-assert_contains "$(sed -n 2p "$STUB_FLEET_LOG")" "--rc 3" "end carries rc 3"
+assert_contains "$(sed -n 2p "$STUB_FLEET_LOG")" "--status error" "end carries status error on a non-zero exit"
+assert_contains "$(sed -n 2p "$STUB_FLEET_LOG")" "--engine codex" "end carries the engine"
 
 # Case 3: SIGTERM with no trap in the runner: end still sent once, same id
 export STUB_FLEET_LOG="$TEST_TMP/c3.log"
@@ -70,7 +124,7 @@ sleep 0.5
 assert_eq "1" "$(count "$STUB_FLEET_LOG" '^start ')" "sigterm: one start"
 assert_eq "1" "$(count "$STUB_FLEET_LOG" '^end ')" "sigterm: one end"
 assert_eq "$(id_of "$STUB_FLEET_LOG" 1)" "$(id_of "$STUB_FLEET_LOG" 2)" "sigterm: same id"
-assert_contains "$(grep '^end ' "$STUB_FLEET_LOG")" "--rc 143" "sigterm: end rc 143"
+assert_contains "$(grep '^end ' "$STUB_FLEET_LOG")" "--status killed" "sigterm: end status killed"
 
 # Case 4: a long run re-sends start with the same id, end still once
 export STUB_FLEET_LOG="$TEST_TMP/c4.log"
@@ -79,7 +133,7 @@ wait_for "$STUB_FLEET_LOG" "^end " || fail "resend: no end event"
 starts="$(count "$STUB_FLEET_LOG" '^start ')"
 [ "$starts" -ge 3 ] || fail "resend: expected >=3 start lines, got $starts"
 assert_eq "1" "$(count "$STUB_FLEET_LOG" '^end ')" "resend: one end"
-assert_eq "1" "$(grep -o -- '--id [^ ]*' "$STUB_FLEET_LOG" | sort -u | wc -l | tr -d ' ')" "resend: every line uses one id"
+assert_eq "1" "$(grep -o -- '--child [^ ]*' "$STUB_FLEET_LOG" | sort -u | wc -l | tr -d ' ')" "resend: every line uses one child id"
 
 # Case 5: a hung fleet never blocks the runner
 export STUB_FLEET_LOG="$TEST_TMP/c5.log"
@@ -102,10 +156,39 @@ assert_file_absent "$STUB_FLEET_LOG" "no seat: no event sent"
 # Case 8: two runs in one shell within one second get distinct ids; each end matches its own start
 export STUB_FLEET_LOG="$TEST_TMP/c8.log"
 bash -c '. "$1"; hce_start grok "a"; hce_end 1; . "$1"; hce_start codex "b"; hce_end 0; sleep 0.5' _ "$LIB"
-wait_for "$STUB_FLEET_LOG" "^end .*--runner codex" || fail "two runs: no codex end"
+wait_for "$STUB_FLEET_LOG" "^end .*--engine codex" || fail "two runs: no codex end"
 sleep 0.5
-assert_eq "2" "$(grep -o -- '--id [^ ]*' "$STUB_FLEET_LOG" | sort -u | wc -l | tr -d ' ')" "two runs: two distinct ids"
-g_id="$(grep '^start .*--runner grok' "$STUB_FLEET_LOG" | sed -n 's/.*--id \([^ ]*\).*/\1/p')"
-assert_contains "$(grep '^end .*--runner grok' "$STUB_FLEET_LOG")" "--id $g_id" "two runs: grok end matches grok start"
+assert_eq "2" "$(grep -o -- '--child [^ ]*' "$STUB_FLEET_LOG" | sort -u | wc -l | tr -d ' ')" "two runs: two distinct child ids"
+g_id="$(grep '^start .*--engine grok' "$STUB_FLEET_LOG" | sed -n 's/.*--child \([^ ]*\).*/\1/p')"
+assert_contains "$(grep '^end .*--engine grok' "$STUB_FLEET_LOG")" "--child $g_id" "two runs: grok end matches grok start"
+
+# Case 9: a courier that cannot be read never blocks and never fails the runner.
+# Unreachable socket (exit 3), a courier that refuses (exit 2), and a missing binary are all
+# swallowed: the runner keeps its own exit code and is not held.
+for why in unreachable refused missing_bin; do
+  case "$why" in
+    unreachable) STUB_EXIT=3 ;;
+    refused)     STUB_EXIT=2 ;;
+    missing_bin) AUTOPILOT_FLEET_BIN="$TEST_TMP/definitely-not-fleet" ;;
+  esac
+  STUB_FLEET_LOG="$TEST_TMP/c9-$why.log"
+  t0=$SECONDS
+  ( export STUB_EXIT; bash -c '. "$1"; hce_register_exit_trap; hce_start grok "feat/u"; sleep 0.3; exit 7' _ "$LIB" )
+  assert_eq "7" "$?" "$why: runner exit code untouched"
+  [ $((SECONDS - t0)) -le 8 ] || fail "$why: runner was held for $((SECONDS - t0))s"
+  unset STUB_EXIT
+done
+
+# Case 10: the rc -> status enum the courier expects. 124 is what GNU `timeout` exits with, 128+n a
+# signal death; both have their own status, so a timeout is never reported as a plain error. 128 and
+# 255 are ordinary failures (astra review, fleet task 01M9QYP4YX1N9TV05QVC7MJ7E2): the 128+n shape
+# starts at 129, so they are `error`, never `killed`.
+for pair in "0:ok" "3:error" "7:error" "124:timeout" "128:error" "137:killed" "143:killed" "255:error"; do
+  rc="${pair%%:*}"; want="${pair##*:}"
+  got="$(bash -c '. "$1"; _hce_status_of "$2"' _ "$LIB" "$rc")"
+  assert_eq "$want" "$got" "status enum: rc $rc maps to $want"
+done
+# A non-numeric rc is never sent as a malformed status.
+assert_eq "error" "$(bash -c '. "$1"; _hce_status_of abc' _ "$LIB")" "status enum: a non-numeric rc is error"
 
 finalize_test

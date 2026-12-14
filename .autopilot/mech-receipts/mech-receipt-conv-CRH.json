@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-CRH.md@025d016ad2d0ce548fee20b3c6a5d8689bdc03c3#conv-CRH",
+  "plan_base_sha": "025d016ad2d0ce548fee20b3c6a5d8689bdc03c3",
+  "trio_artifact": "trio-conv-CRH.json",
+  "pm_ruling": "01M9K9EM79K96S5PTNVZQ6WQER",
+  "note": "PM ruling 01M9K9EM79K96S5PTNVZQ6WQER: one single-seat SHIP-AS-IS review (of 54d508b8887143718b3dcb7b311a5c4903927633) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-CRH",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "54d508b8887143718b3dcb7b311a5c4903927633",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=file-only bearer delivery in dispatch-hetero.sh and dispatch-review.sh (both scripts/ and platforms/codex/plugin mirrors), insecure TOKEN_FILE rejection and non-disclosure tests, cc-shim export bracket, tokenless retreat gate; evidence=file token is read only when AUTOPILOT_ENDPOINT_${ENDPOINT^^}_TOKEN is empty and _FILE is set, ENDPOINT is limited to [A-Za-z0-9_], node gets the endpoint as argv and writes a string token to stdout or exits into die_precondition without printing it, ANTHROPIC_AUTH_TOKEN is then export -n, and review re-exports it only around the backgrounded cc-shim exec before export -n again; chmod 644 cases require precondition_failed and forbid fixture-file-bearer, success cases require the child to see fixture-file-bearer (token-received touch / stub exit 98), so dropping the read or the mode failure fails those asserts; hetero indexes 8d1619038d..161e3cf035 match and review indexes 47caea0a65..56019277c1 match; the retreat tokenless check still requires -z ANTHROPIC_AUTH_TOKEN and a non-empty env token still wins over the file; conclusion=delivery, fail-closed permissions, non-disclosure, mirror parity, and the existing tokenless/export gates hold, so no in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-sEWl67",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "999264a07d8e3fa5053a1b38c6df8cd9fd6fddc855fbb97a22f2debd02b4c2f7",
+      "head_sha": "54d508b8887143718b3dcb7b311a5c4903927633"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "8d1619038d6eb4f95c4e8ab7c1e511e5704c0791",
+      "after": "161e3cf035c52c08eff4b573c7015eb700f82d2f"
+    },
+    {
+      "path": "scripts/dispatch-review.sh",
+      "mode": "100755",
+      "before": "47caea0a6573f0f7e0337cf225d333fa3aa58c5d",
+      "after": "56019277c1604ad0c5cf4e655ad81a93b6cba06d"
+    }
+  ]
+}

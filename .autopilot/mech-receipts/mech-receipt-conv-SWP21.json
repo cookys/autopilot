@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-SWP21.md@45bdd874ddc10362aff45fcb01901c12ae61fd2b#conv-SWP21",
+  "plan_base_sha": "45bdd874ddc10362aff45fcb01901c12ae61fd2b",
+  "trio_artifact": "trio-conv-SWP21.json",
+  "pm_ruling": "01M9K9EM79K96S5PTNVZQ6WQER",
+  "note": "PM ruling 01M9K9EM79K96S5PTNVZQ6WQER: one single-seat SHIP-AS-IS review (of 5fa0925c6666c2a21f9d6916e22b204b08132e94) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "conv-SWP21",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "5fa0925c6666c2a21f9d6916e22b204b08132e94",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=seat_queue_rows exclusions, sweep_seat state_running capacity accounting and JSON telemetry in scripts/refill-sweep.sh and platforms/codex/plugin/scripts/refill-sweep.sh, plus added tests in scripts/tests/refill-sweep.test.sh; evidence=both mirrors have identical git hashes (815107056a..5ca7ce4965) and hunks, all 7 queue exclusion reasons and state_running/per_seat_cap/max_start_per_round counts are derived from live queue_json and runtime variables with ULID validation and lock_ids/pre_sources deduplication, existing gates (ULID, state allowlist, waiting_on, per_seat_cap) are unrelaxed, and the new tests assert every exclusion reason, startable count, capacity telemetry, and zero dispatches when running rows fill the seat so reverting any change fails; conclusion=all SWP21 convergence, mirror-parity, negative-control, and safety criteria are met with no MUST-FIX remaining",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-JhgBYZ",
+      "error": null,
+      "usage": {
+        "total_tokens": 21177,
+        "input_tokens": 5872,
+        "output_tokens": 15305,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "710ffa00ae1dea373ada8609a5fa947714c73b79f402d724a70c9fba945f886d",
+      "head_sha": "5fa0925c6666c2a21f9d6916e22b204b08132e94"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/refill-sweep.sh",
+      "mode": "100755",
+      "before": "815107056ac7c45affbd4b2ee3545b605751edae",
+      "after": "5ca7ce4965c4bca151202747e2b892844b369d76"
+    }
+  ]
+}

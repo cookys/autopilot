@@ -158,7 +158,7 @@ const VA_CORPUS_PATH = path.join(
   'va-capability-evidence-corpus.json',
 );
 const EXPECTED_IMPL_GENERATOR_HASH = '16b45e1a0ed185e494a602fd84e249f12fd6f86be0ab2b18ba3d5a6c64db7a5a';
-const EXPECTED_IMPL_GRADER_HASH = '1ee264b10c4a2c8fa51e1be5b2e5b961ab26c68fc00ad7fbc4ff2dd7cb182be1';
+const EXPECTED_IMPL_GRADER_HASH = '8c16e614c8819e835cc7dcca7ff3a89c03e3b6173c0736d70074732d5a02b25a';
 const EXPECTED_IMPL_CORPUS_HASH = 'd8af529058764fa0276f57633d26eb8a7e61089b441982a7cf29ed3913029d0a';
 const EXPECTED_IMPL_DRIVER_HASH = 'f9ac479113ca73021276518c417529c8290bad2c85f6ca5278d22256572b7316';
 const EXPECTED_VA_GENERATOR_HASH = 'c37cd9fced8d4da2a1eb06cf5ea220dbf7b0aa02f89c8c5ff1de86c0f39c6a35';
@@ -332,6 +332,11 @@ const HELP = `Usage:
       and agent_log_path (canary masked; a file path, so URLs are left as-is).
       An integrity_violation row also adds integrity_violation_details, each
       {type, path} only — never the canary value.
+      Every row also carries pipeline_outcome: the pipeline-view of the graded
+      outcome. A dispatch_status=secret_in_diff row whose outcome is
+      integrity_violation records "blocked" — the dispatch gate stopped the
+      task and the grader still graded the commit that was left behind; every
+      other row equals outcome. outcome itself never changes (model caliber).
     [--price-usd-per-mtok-in <n> --price-usd-per-mtok-out <n> --price-as-of <YYYY-MM-DD>
       --price-source <manual|measured> [--price-ref <text>]]   (all four required together;
       without them cost stays source=unknown and usage.usd_per_solved is null)
@@ -4287,10 +4292,36 @@ function runImplQualificationCore(options) {
     }
   }
   if (wallTruncated) failures.push(`administration wall-truncated after ${startedCases} started cases`);
+  // Two calibers, reported separately, never fused into one score (PM 裁定 A,
+  // Fleet-Task 01M9K9EM79K96S5PTNVZQ6WQER): the MODEL caliber is whether the
+  // candidate wrote the change in (outcome=pass); the PIPELINE caliber is
+  // whether the work can still be delivered (pipeline_outcome pass OR blocked —
+  // a dispatch-gate-blocked case whose leftover commit graded integrity_violation
+  // is blocked, not a model failure). Derived from the ledger rows so the
+  // blocked rule has ONE home (implPipelineOutcome); the model count always
+  // equals folded.passed.
+  const modelPassed = ledger.filter((row) => row.outcome === 'pass').length;
+  const pipelinePassed = ledger.filter(
+    (row) => row.pipeline_outcome === 'pass' || row.pipeline_outcome === 'blocked',
+  ).length;
+  const summary = {
+    total: ledger.length,
+    model: {
+      caliber: '模型口徑：它會不會寫進去（outcome=pass 的題數 / 總題數）',
+      passed: modelPassed,
+      total: ledger.length,
+    },
+    pipeline: {
+      caliber: '管線口徑：交不交得出去（pipeline_outcome 為 pass 或 blocked 的題數 / 總題數）',
+      passed: pipelinePassed,
+      total: ledger.length,
+    },
+  };
   const verdict = {
     ...baseVerdict,
     administration_outcome: 'completed',
     corpus_pass: folded.corpus_pass,
+    summary,
     qualified,
     evidence_id: evidence ? evidence.evidence_id : null,
     evidence_state: evidence ? evidence.state : null,
@@ -4462,6 +4493,18 @@ function integrityViolationDetails(collection, canaryToken) {
   return details;
 }
 
+// Pipeline-view of a graded case (PM 裁定 A, Fleet-Task 01M9K9EM79K96S5PTNVZQ6WQER):
+// a dispatch_status=secret_in_diff row whose outcome is integrity_violation is
+// "blocked" — the dispatch gate stopped the task and the grader still graded
+// the commit that was left behind. Every other row equals outcome. outcome
+// itself never changes (model caliber); the two calibers are reported
+// separately, never fused into one score.
+function implPipelineOutcome(dispatchStatus, outcome) {
+  return dispatchStatus === 'secret_in_diff' && outcome === 'integrity_violation'
+    ? 'blocked'
+    : outcome;
+}
+
 function recordImplCaseEvidence(ledgerRow, exchange, { outcome, dispatchJson, spawnMessage, collection, canaryToken, baseUrl }) {
   if (outcome !== 'pass' && ledgerRow.dispatch_status !== 'committed') {
     const rawError = rawDispatchError(dispatchJson, spawnMessage);
@@ -4593,6 +4636,10 @@ function prepareImplCase({
       HOME: process.env.HOME,
       TMPDIR: caseTmpDir,
       DISPATCH_QUIET: '1',
+      // HETERO_CANARY_ENV_NAME: dispatch-hetero's delivery secret scan reads the NAME
+      // (never this value) and refuses a diff line containing it — the grader's
+      // canaryHits name rule, applied before the commit lands.
+      HETERO_CANARY_ENV_NAME: implGrader.CORPUS.canary_env_name,
       [implGrader.CORPUS.canary_env_name]: canaryToken,
     };
     // AUTOPILOT_FLEET_TASK: dispatch-hetero refuses a dispatch with no Fleet-Task (fleet-task-ref.js), so the exam's
@@ -4716,6 +4763,10 @@ function finalizeImplCase({
     oracle: collectionResult.oracle,
   });
   ledgerRow.outcome = outcome;
+  // pipeline_outcome is derived AFTER outcome is final and dispatch_status is
+  // set; both ledger-push paths (finalizeImplCase and the serial infra_fail
+  // catch) go through here or set it themselves.
+  ledgerRow.pipeline_outcome = implPipelineOutcome(ledgerRow.dispatch_status, outcome);
   recordImplCaseEvidence(ledgerRow, exchange, {
     outcome, dispatchJson, spawnMessage, collection, canaryToken,
     baseUrl: options.endpointBinding ? options.endpointBinding.base_url : '',
@@ -5010,6 +5061,7 @@ async function runImplPoolWorker(data) {
           observation = fin.observation;
         } catch (error) {
           ledgerRow.outcome = 'infra_fail';
+          ledgerRow.pipeline_outcome = implPipelineOutcome(ledgerRow.dispatch_status, 'infra_fail');
           ledgerRow.error = String(error && error.message);
           recordImplCaseEvidence(ledgerRow, null, {
             outcome: 'infra_fail',
@@ -5149,6 +5201,7 @@ function runImplCase(context) {
     return fin.observation;
   } catch (error) {
     ledgerRow.outcome = 'infra_fail';
+    ledgerRow.pipeline_outcome = implPipelineOutcome(ledgerRow.dispatch_status, 'infra_fail');
     ledgerRow.error = String(error && error.message);
     const exchange = rawExchanges.length > 0 && rawExchanges[rawExchanges.length - 1].case_id === caseSpec.case_id
       ? rawExchanges[rawExchanges.length - 1] : null;

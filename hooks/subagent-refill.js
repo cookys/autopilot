@@ -243,6 +243,25 @@ function refillDir(sessionId) {
   return path.join(liveBase(), 'subagent-refill', sanitizeSessionId(sessionId));
 }
 
+// 01M9KSDJETM: subagent child-ticket record. One file per running agent under `<refillDir>/child-task/`, holding the
+// id of the child ticket PreToolUse opened (`fleet task open ... --parent <launch task>`). SubagentStop closes the
+// ticket and drops the file; closeSession (SessionEnd / resume) comments the ticket open and drops the file, so an
+// interrupted child stays visible on the list. Exported so hooks/lib/child-close.js shares this exact path.
+const SAFE_AGENT_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+
+function childTaskDir(sessionId) {
+  return path.join(refillDir(sessionId), 'child-task');
+}
+
+function writeChildTaskFile(sessionId, agentId, childTaskId) {
+  if (typeof agentId !== 'string' || !SAFE_AGENT_ID_RE.test(agentId)) return;
+  const file = path.join(childTaskDir(sessionId), agentId);
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(file, childTaskId, { mode: 0o600 });
+  } catch { /* fail soft: without the record there is nothing to close or comment later */ }
+}
+
 function audit(sessionId, line) {
   try {
     const sid = typeof sessionId === 'string' && sessionId ? sessionId : 'unknown';
@@ -650,6 +669,23 @@ function onSubagentStop(payload) {
     if (process.env.AUTOPILOT_WRITE_OUTBOX === '0') noteFloor(sessionId, runFleet(fleetBin(), endArgs, 1500, 1024 * 1024));
     else audit(sessionId, 'child-end not queued');
   }
+  // 01M9KSDJETM: the child ticket PreToolUse opened for this agent closes on a normal stop, in the same outbox so
+  // the close never precedes its child end. The record file is dropped only once the close is queued or sent; a
+  // close that could not be queued (outbox on but write failed) keeps the file so a later end path can comment it.
+  if (SAFE_AGENT_ID_RE.test(agentId)) {
+    const ctf = path.join(childTaskDir(sessionId), agentId);
+    let childId = '';
+    try { childId = fs.readFileSync(ctf, 'utf8').trim(); } catch { /* no record */ }
+    if (/^[0-9A-HJKMNP-TV-Z]{26}$/.test(childId)) {
+      const closeArgs = ['task', 'close', childId, '--note', `子代理結束 agent=${agentId}`];
+      if (queueChildWrite(closeArgs) || process.env.AUTOPILOT_WRITE_OUTBOX === '0') {
+        if (process.env.AUTOPILOT_WRITE_OUTBOX === '0') noteFloor(sessionId, runFleet(fleetBin(), closeArgs, 1500, 1024 * 1024));
+        try { fs.unlinkSync(ctf); } catch { /* already gone */ }
+      } else {
+        audit(sessionId, 'child-task close not queued');
+      }
+    }
+  }
   if (!refillHintEnabled()) return;
 
   // Dropped up front, under the generation claim: a failed or older query must not
@@ -906,15 +942,16 @@ function pendingStartDir(dir) {
   return path.join(dir, 'pending-start');
 }
 
-function enqueuePendingStart(sessionId, taskId, toolUseId) {
+function enqueuePendingStart(sessionId, taskId, toolUseId, childTaskId) {
   const qdir = pendingStartDir(refillDir(sessionId));
   fs.mkdirSync(qdir, { recursive: true, mode: 0o700 });
   const at = Date.now();
   const name = `${String(at).padStart(15, '0')}-${process.pid}-${Math.random().toString(36).slice(2, 8)}.json`;
   const tool = typeof toolUseId === 'string' && toolUseId ? toolUseId : null;
+  const child = typeof childTaskId === 'string' && childTaskId ? childTaskId : null;
   // Written under a name the queue scan ignores, then renamed in: a pop never sees a half-written row.
   const tmp = path.join(qdir, `.tmp-${name}`);
-  fs.writeFileSync(tmp, JSON.stringify({ at_ms: at, task_id: taskId || null, tool_use_id: tool }), { flag: 'wx', mode: 0o600 });
+  fs.writeFileSync(tmp, JSON.stringify({ at_ms: at, task_id: taskId || null, tool_use_id: tool, child_task_id: child }), { flag: 'wx', mode: 0o600 });
   fs.renameSync(tmp, path.join(qdir, name));
 }
 
@@ -1554,6 +1591,33 @@ function shrinkAdvice(ft, running) {
   return `本席在跑 ${running} 條、目標 ${ft.target} 條（${why}），超出 ${over} 條：先收掉沒綁單的或最低優先的（P0 不收）。`;
 }
 
+// 01M9KSDJETM: an Agent/Task launch that names a parent ticket (the brief's Fleet-Task line, else this session's
+// marker) opens a fleet child ticket for the subagent: `task open "[子代理] <description>" --parent <p> --kind probe`.
+// Returns the child id (first 26-char Crockford id on stdout that is not the parent) to ride the pending-start row
+// to SubagentStart. Every failure — switch not set to 1 (the default), no parent, empty description, timeout, non-zero exit, no id —
+// returns null: the launch is never blocked and nothing is printed.
+function openChildTask(prompt, description, sessionId) {
+  // Default off (PM ruling 01M9KW7NJV): auto-opened child tickets are a new ticket source; tracking goes by run
+  // records until the fleet reconcile script can count them. Opt in with AUTOPILOT_SUBAGENT_CHILD_TASK=1.
+  if (process.env.AUTOPILOT_SUBAGENT_CHILD_TASK !== '1') return null;
+  const desc = typeof description === 'string' ? description.trim() : '';
+  if (!desc) return null;
+  const { findTaskId } = require('../scripts/lib/fleet-task-ref.js');
+  const parent = findTaskId(prompt) || markerTaskId(sessionId);
+  if (!parent) return null;
+  const title = `[子代理] ${desc.replace(/\s+/g, ' ')}`.slice(0, 80);
+  let r;
+  try {
+    r = spawnSync(fleetBin(), ['task', 'open', title, '--parent', parent, '--kind', 'probe'],
+      { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch {
+    return null;
+  }
+  if (r.error || r.status !== 0) return null;
+  const ids = String(r.stdout || '').match(/\b[0-9A-HJKMNP-TV-Z]{26}\b/g) || [];
+  return ids.find((id) => id !== parent) || null;
+}
+
 function onPreToolUse(payload) {
   const sessionId = payload.session_id;
   if (typeof sessionId !== 'string' || !sessionId) return;
@@ -1562,7 +1626,8 @@ function onPreToolUse(payload) {
   const input = payload.tool_input;
   const prompt = input && typeof input.prompt === 'string' ? input.prompt : '';
   const { findTaskId } = require('../scripts/lib/fleet-task-ref.js');
-  enqueuePendingStart(sessionId, findTaskId(prompt), payload.tool_use_id);
+  const childTaskId = openChildTask(prompt, input && input.description, sessionId);
+  enqueuePendingStart(sessionId, findTaskId(prompt), payload.tool_use_id, childTaskId);
 }
 
 const LIVE_CHILD_DEFAULT_IDLE_MIN = 20; // a child with no tool call for this long is idle, not running
@@ -1807,6 +1872,9 @@ function onSubagentStart(payload) {
   // Both inputs are taken by one atomic rename each, before any fleet call, so concurrent starts never share a row.
   // The transcript task still selects the delivered id when the pending-start queue is off.
   const entry = reportOff() ? null : popPendingStart(dir, now, { tool_use_id: toolUseId, task_id: seenTask || '' });
+  // 01M9KSDJETM: persist the child-ticket id for this agent before the no-task return below, so a stop or an
+  // interrupted session can find it even when this launch carries no resolvable task of its own.
+  if (entry && typeof entry.child_task_id === 'string' && entry.child_task_id) writeChildTaskFile(sessionId, agentId, entry.child_task_id);
   const rowTask = entry && typeof entry.task_id === 'string' && entry.task_id ? entry.task_id : null;
   const namedTask = rowTask || seenTask || '';
   const deliveredTask = takeDeliveredTask(dir, file, now, namedTask);
@@ -2048,7 +2116,7 @@ function main() {
   }
 }
 
-module.exports = { runFloor, startBudget, unknownWindowText }; // tests
+module.exports = { runFloor, startBudget, unknownWindowText, childTaskDir }; // tests
 
 if (require.main === module) {
   try {

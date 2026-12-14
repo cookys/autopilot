@@ -1,0 +1,57 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-ODT5.md@fc53d59d1ccffb63d06f61a033be8f7739b26fa4#conv-ODT5",
+  "plan_base_sha": "fc53d59d1ccffb63d06f61a033be8f7739b26fa4",
+  "trio_artifact": "trio-conv-ODT5.json",
+  "pm_ruling": "01M9RGEMT45SDZMXAA0STQQ20C",
+  "note": "PM ruling 01M9RGEMT45SDZMXAA0STQQ20C: one single-seat SHIP-AS-IS review (of 79014a9776b95f6af6388fa693f84eb1942ca7cc) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "conv-ODT5",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "79014a9776b95f6af6388fa693f84eb1942ca7cc",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/dispatch-ticket.sh, platforms/codex/plugin/scripts/dispatch-ticket.sh, scripts/tests/dispatch-ticket.test.sh, tmp-residue-registry.json, tmp-residue-allowlist.json (both root and codex mirrors), docs/scripts-inventory.md, docs/dev/scripts-index.md; evidence=scripts/dispatch-ticket.sh and its codex mirror share identical blob 4eaa87891e (and registry/allowlist mirrors share blobs 7e83f5eb89 and 66df105de4), ULID validation and anchored repo-name regex ^[A-Za-z0-9][A-Za-z0-9._-]*$ block path traversal and prose false-positives, single-quoting in sq() and argv/stdin passing to node avoid shell/JS injection, engine model/needs_spec/terminal state are derived dynamically rather than hardcoded, tmp-residue-allowlist only narrows the runs_dir fallback while dispatch-ticket-wrap-* is registered in tmp-residue-registry.json without relaxing gates, and dispatch-ticket.test.sh exercises dry-run, missing done_when, blank ticket with/without --goal, title/body deduplication, real detached dispatch, and negative controls that fail if repo validation, deduplication, done_when rendering, or blank-ticket handling are reverted; conclusion=all in-scope correctness, security, mirror-parity, gate-integrity, and negative-control requirements are satisfied with no MUST-FIX remaining",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-ZQ0ryB",
+      "error": null,
+      "usage": {
+        "total_tokens": 35056,
+        "input_tokens": 22609,
+        "output_tokens": 12447,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "944f9a35f127759d1ebc19d4c956a1d278ba73a150491f3d8721309505ce0920",
+      "head_sha": "79014a9776b95f6af6388fa693f84eb1942ca7cc"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-ticket.sh",
+      "mode": "100755",
+      "before": null,
+      "after": "4eaa87891e1df20ea3c4d1a151e61f1c9d2ed304"
+    },
+    {
+      "path": "scripts/lib/tmp-residue-registry.json",
+      "mode": "100644",
+      "before": "5578bf2298c07b1c7b16d5010d01b921f1629aef",
+      "after": "7e83f5eb891445f8ac6094d1b663adff041dddd2"
+    },
+    {
+      "path": "scripts/tmp-residue-allowlist.json",
+      "mode": "100644",
+      "before": "d6784281ba50f6710325b4ebaf6300ab33ce1572",
+      "after": "66df105de4f3b97ac6b4dcbab08e8f20ffb9349a"
+    }
+  ]
+}

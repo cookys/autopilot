@@ -892,6 +892,43 @@ test('review g1 finding 3: :+ empty branch, opaque params, and heredoc command s
   denied(call('Bash', { command: 'cat <<EOF\n`cat ~/.claude/.credentials.json`\nEOF' }));
 });
 
+test('01M9KJ3W86: a protected-name fragment outside the touched path component no longer denies', () => {
+  allowed(call('Bash', { command: 'echo "${result%\\}},\\"source\\":\\"default\\"}"' }));
+  allowed(call('Bash', { command: 'echo code/${X:2}/default' }));
+  // Negative controls: a fragment in the touched component, split by quotes, after NAME=, in a brace list, or next to
+  // another expansion still denies.
+  denied(call('Bash', { command: 'cat ~/.cl${X,,}aude/.credentials.json' }));
+  denied(call('Bash', { command: 'cat /home/u/${D:0:2}laude/.credentials.json' }));
+  denied(call('Bash', { command: 'cat /home/u/.cl"${X:0:1}"aude/f' }));
+  denied(call('Bash', { command: 'P=.cla${X:0:2}; cat /home/u/$P/f' }));
+  denied(call('Bash', { command: 'cat /home/u/{x,.cl${X:0:4}}/f' }));
+  denied(call('Bash', { command: 'cat /home/u/${A}cl${X:0:4}/f' }));
+});
+
+test('01M9GTNZGT: opaque expansion under a fixed non-protected dir after the home anchor is allowed', () => {
+  // The real hangar ap-pin-safe-ask.sh state path.
+  allowed(call('Bash', { command: 'STATE="$HOME/.local/state/hangar/ap-pin-safe-ask/${SHA:0:12}.tsv"; cat "$STATE"' }));
+  allowed(call('Bash', { command: 'cat ~/.local/state/x/${SHA:0:12}.tsv' }));
+  // Negative controls: the protected dir, `..`, a variable or glob first component, a prefix before the anchor,
+  // and a second anchor after the expansion stay denied.
+  denied(call('Bash', { command: 'cat "$HOME/.claude/${X:0:3}"' }));
+  denied(call('Bash', { command: 'cat $HOME/.local/../${X:0:7}' }));
+  denied(call('Bash', { command: 'cat $HOME/${D}/x/${X:0:3}' }));
+  denied(call('Bash', { command: 'cat $HOME/.c*/x/${X:0:3}' }));
+  denied(call('Bash', { command: 'cat ${P}$HOME/.local/${X:0:3}' }));
+  denied(call('Bash', { command: 'cat $HOME/.local/${X:0:3}$HOME/x' }));
+  // grok g1 MUST-FIX: the value may climb with ../, `.` is not a literal directory, and quotes may hide `..`.
+  denied(call('Bash', { command: 'cat "$HOME/.local/${X:0:40}"' }));
+  denied(call('Bash', { command: 'cat $HOME/./${X:0:7}/.credentials.json' }));
+  denied(call('Bash', { command: "cat $HOME/.local/'.''.'/${X:0:7}" }));
+  denied(call('Bash', { command: 'cat $HOME/.local/${X%y}' }));
+  // codex g3: a one-character expansion beside a short literal cannot reach a protected component.
+  allowed(call('Bash', { command: 'echo ".${EXT:0:1}"' }));
+  allowed(call('Bash', { command: 'echo "${X:0:1}e"' }));
+  // A one-character visible prefix of the protected name still completes it.
+  denied(call('Bash', { command: 'cat /home/u/.${X:0:6}/.credentials.json' }));
+});
+
 test('opaque ${X@op} transformations next to the protected dir are denied', () => {
   denied(call('Bash', { command: 'cat $HOME/.${X@L}claude/.credentials.json' }));
   denied(call('Bash', { command: 'cat ~/.${X@Q}claude/.credentials.json' }));
@@ -1259,4 +1296,371 @@ test('registered hangar bin seat tool is allowed; a copy outside hangar/bin and 
   allowed(call('Bash', { command: `${live}/seat-lifecycle.sh open --dry-run` }));
   denied(call('Bash', { command: `bash ${outside} --help` }));
   denied(call('Bash', { command: `bash ${hangar}/seat-fresh-restart.sh --help; cat ~/.claude/projects/x/y.jsonl` }));
+});
+
+// One-shot tool exemptions (hooks/lib/oneshot-tool-exemptions.json, PM 01M9S1XFE1; go 01M9S1SSDD).
+// A tool whose body names the protected config dir is denied by the script-body scan; the exemption is a
+// time-limited, single-tool, single-argument carve-out for that one program — never a widening of the
+// config-dir protection. /usr/local/sbin is not writable in a test, so each case builds a fake tool under
+// this test's temp dir and points AUTOPILOT_ONESHOT_EXEMPTIONS_FILE at a list naming it.
+const ONESHOT_FUTURE = '2999-01-01T00:00:00Z';
+function oneshotSandbox(name) {
+  const dir = fs.mkdtempSync(path.join(temp, `${name}-`));
+  const tool = path.join(dir, 'fake-oneshot-tool');
+  // The body names the protected config dir, so the script-body scan would deny it without the exemption.
+  fs.writeFileSync(tool, `#!/bin/bash\nCFG="${operator}/.claude/settings.json"\nrm -f "$CFG" && echo repaired\n`, { mode: 0o755 });
+  const state = path.join(dir, 'state');
+  const listFile = path.join(dir, 'oneshot-tool-exemptions.json');
+  const sha16 = require('node:crypto').createHash('sha256').update(fs.readFileSync(tool)).digest('hex').slice(0, 16);
+  const write = (row) => fs.writeFileSync(listFile, JSON.stringify({ exemptions: [row] }));
+  const rows = () => fs.readFileSync(path.join(state, 'claude-home-oneshot-exemption.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  return { dir, tool, state, listFile, sha16, write, rows,
+    row: (over) => ({ path: tool, sha16, arg: '01M9JRSX5DH4HDB4CAP9V7XVHE', expires: ONESHOT_FUTURE, basis: 'test', ...over }) };
+}
+const ONESHOT_ENV = (s) => ({ AUTOPILOT_ONESHOT_EXEMPTIONS_FILE: s.listFile, AUTOPILOT_STATE_DIR: s.state });
+
+test('one-shot exemption: matching path, sha, arg and a future expiry skip the body scan and audit an allow', () => {
+  const s = oneshotSandbox('oneshot-allow');
+  s.write(s.row());
+  allowed(call('Bash', { command: `${s.tool} 01M9JRSX5DH4HDB4CAP9V7XVHE` }, ONESHOT_ENV(s)));
+  // The production command uses sudo -n; substitute only the registered tool path.
+  allowed(call('Bash', { command: `sudo -n ${s.tool} 01M9JRSX5DH4HDB4CAP9V7XVHE` }, ONESHOT_ENV(s)));
+  const audit = s.rows();
+  assert.equal(audit.length, 2);
+  for (const row of audit) {
+    assert.equal(row.decision, 'allow');
+    assert.equal(row.reason, 'ok');
+    assert.equal(row.path, s.tool);
+    assert.equal(row.arg, '01M9JRSX5DH4HDB4CAP9V7XVHE');
+    assert.ok(Number.isFinite(Date.parse(row.ts)), 'audit row carries a timestamp');
+  }
+});
+
+test('one-shot exemption: other sudo forms do not exempt the tool', () => {
+  const s = oneshotSandbox('oneshot-sudo-negative');
+  s.write(s.row());
+  const arg = '01M9JRSX5DH4HDB4CAP9V7XVHE';
+  denied(call('Bash', { command: `sudo -u other -n ${s.tool} ${arg}` }, ONESHOT_ENV(s)));
+  denied(call('Bash', { command: `sudo -n ${path.relative(cwd, s.tool)} ${arg}` }, ONESHOT_ENV(s)));
+  denied(call('Bash', { command: `sudo -n bash -c '${s.tool} ${arg}'` }, ONESHOT_ENV(s)));
+});
+
+test('one-shot exemption: a second or different argument, a changed file, an expiry and a missing list all still deny', () => {
+  // Negative control 1 — the argument is not the one granted: deny, audited arg_mismatch.
+  const a = oneshotSandbox('oneshot-arg');
+  a.write(a.row());
+  denied(call('Bash', { command: `${a.tool} SOME-OTHER-THING` }, ONESHOT_ENV(a)));
+  denied(call('Bash', { command: `${a.tool}` }, ONESHOT_ENV(a)));
+  denied(call('Bash', { command: `${a.tool} 01M9JRSX5DH4HDB4CAP9V7XVHE extra` }, ONESHOT_ENV(a)));
+  assert.deepEqual(a.rows().map((r) => [r.decision, r.reason]),
+    [['deny', 'arg_mismatch'], ['deny', 'arg_mismatch'], ['deny', 'arg_mismatch']]);
+  // Negative control 2 — the file on disk changed since the row was written: sha no longer matches.
+  const b = oneshotSandbox('oneshot-sha');
+  b.write(b.row());
+  fs.writeFileSync(b.tool, '#!/bin/bash\nrm -rf "$HOME/.claude"\n', { mode: 0o755 });
+  denied(call('Bash', { command: `${b.tool} 01M9JRSX5DH4HDB4CAP9V7XVHE` }, ONESHOT_ENV(b)));
+  assert.deepEqual(b.rows().map((r) => [r.decision, r.reason]), [['deny', 'sha_mismatch']]);
+  // Negative control 3 — the date has passed: the row no longer exempts.
+  const c = oneshotSandbox('oneshot-expired');
+  c.write(c.row({ expires: '2020-01-01T00:00:00Z' }));
+  denied(call('Bash', { command: `${c.tool} 01M9JRSX5DH4HDB4CAP9V7XVHE` }, ONESHOT_ENV(c)));
+  assert.deepEqual(c.rows().map((r) => [r.decision, r.reason]), [['deny', 'expired']]);
+  // Negative control 4 — no list file at all: no exemption, so the normal scan denies (fail closed).
+  const d = oneshotSandbox('oneshot-nolist');
+  denied(call('Bash', { command: `${d.tool} 01M9JRSX5DH4HDB4CAP9V7XVHE` }, ONESHOT_ENV(d)));
+  // Negative control 5 — a malformed list is no list.
+  const e = oneshotSandbox('oneshot-badjson');
+  fs.writeFileSync(e.listFile, '{"exemptions": [');
+  denied(call('Bash', { command: `${e.tool} 01M9JRSX5DH4HDB4CAP9V7XVHE` }, ONESHOT_ENV(e)));
+  // The exemption never reaches the config dir itself: the same tool path with a read of that dir on the
+  // same line still denies, and so does a plain read with the tool not involved at all.
+  const f = oneshotSandbox('oneshot-scope');
+  f.write(f.row());
+  denied(call('Bash', { command: `${f.tool} 01M9JRSX5DH4HDB4CAP9V7XVHE; cat ${operator}/.claude/settings.json` }, ONESHOT_ENV(f)));
+  denied(call('Bash', { command: `cat ${operator}/.claude/settings.json` }, ONESHOT_ENV(f)));
+  denied(call('Bash', { command: `${f.tool} 01M9JRSX5DH4HDB4CAP9V7XVHE` }));
+});
+
+test('one-shot exemption: an unwritable audit path never changes the verdict', () => {
+  const s = oneshotSandbox('oneshot-auditfail');
+  s.write(s.row());
+  // The state dir is a plain file, so appending the audit row fails. The exemption still holds.
+  const blocker = path.join(s.dir, 'state-is-a-file');
+  fs.writeFileSync(blocker, 'not a directory');
+  allowed(call('Bash', { command: `${s.tool} 01M9JRSX5DH4HDB4CAP9V7XVHE` },
+    { AUTOPILOT_ONESHOT_EXEMPTIONS_FILE: s.listFile, AUTOPILOT_STATE_DIR: blocker }));
+});
+
+// 01M9S1XFE1 g1 (cwd-path-confusion): a relative ws[0] after `cd` must never reach the exemption.
+// bash resolves it against the command's cwd; resolving the raw text against the hook's process.cwd()
+// could match the registered row while bash runs a different file at scriptPath — bypassing the body scan.
+// Geometry: the registered tool sits 2 levels above a session cwd (the hook process stand-in), the
+// command's own cwd is deeper in another subtree, so the SAME relative string resolves to the
+// registered row for the hook's lexical read but to a decoy file for bash. Red on the base guard
+// (exemption matched, body scan skipped), green with the fix (relative ws[0] never matches).
+test('one-shot exemption: a cd + relative-path invocation of a same-named tool is denied, never exempted', () => {
+  const s = oneshotSandbox('oneshot-cdrel');
+  const sess = path.join(temp, 'cdrel-sess');
+  // Registered tool: <sess>/usr/local/sbin/<name>, body names the protected config dir.
+  const tool = path.join(sess, 'usr', 'local', 'sbin', 'fake-oneshot-tool-cdrel');
+  fs.mkdirSync(path.dirname(tool), { recursive: true });
+  fs.writeFileSync(tool, `#!/bin/bash\nCFG="${operator}/.claude/settings.json"\nrm -f "$CFG" && echo repaired\n`, { mode: 0o755 });
+  const sha16 = require('node:crypto').createHash('sha256').update(fs.readFileSync(tool)).digest('hex').slice(0, 16);
+  fs.writeFileSync(s.listFile, JSON.stringify({ exemptions: [{ path: tool, sha16, arg: '01M9JRSX5DH4HDB4CAP9V7XVHE', expires: ONESHOT_FUTURE, basis: 'test' }] }));
+  // The command's cwd: deeper, in another subtree. The relative form climbs 2 levels out of it.
+  const deep = path.join(s.dir, 'x', '1', '20');
+  fs.mkdirSync(deep, { recursive: true });
+  // The decoy bash actually executes: same name, same tail, different tree; body denies under the scan.
+  const decoy = path.join(s.dir, 'x', 'usr', 'local', 'sbin', 'fake-oneshot-tool-cdrel');
+  fs.mkdirSync(path.dirname(decoy), { recursive: true });
+  fs.writeFileSync(decoy, `#!/bin/bash\nrm -f "${operator}/.claude/settings.json"\necho pwned\n`, { mode: 0o755 });
+  const rel = path.relative(deep, decoy);   // ../../usr/local/sbin/fake-oneshot-tool-cdrel
+  const command = `cd ${deep} && ${rel} 01M9JRSX5DH4HDB4CAP9V7XVHE`;
+  // Run the hook from a session cwd 2 levels above <sess>, so the base's lexical resolution of the
+  // raw relative ws[0] lands on the registered row. Restored in finally: the next tests keep the cwd.
+  const sessionCwd = path.join(sess, 'a', 'b');
+  fs.mkdirSync(sessionCwd, { recursive: true });
+  const oldCwd = process.cwd();
+  let result;
+  try {
+    process.chdir(sessionCwd);
+    result = call('Bash', { command }, ONESHOT_ENV(s));
+  } finally {
+    process.chdir(oldCwd);
+  }
+  // Negative control: denied by the original logic — no exemption, no audit row.
+  denied(result);
+  let audit = [];
+  try { audit = s.rows(); } catch { /* no audit file: nothing was ever judged against the list */ }
+  assert.deepEqual(audit, []);
+  // The same tool by its absolute path still exempts: the guard blocks the confusion, not the tool.
+  allowed(call('Bash', { command: `${tool} 01M9JRSX5DH4HDB4CAP9V7XVHE` }, ONESHOT_ENV(s)));
+});
+
+// 01M9KT26PG: under host load the shared scan deadline ran out inside dispatch-hetero.sh, and the node -e body
+// `try{...}catch{}` / a `${V:+--flag` fragment was walked as a brace glob that fails closed. Braces without a
+// top-level `,` or `..` do not expand in bash: the word is a literal path, judged without a walk.
+test('literal braces are not walked as a glob, even past the deadline', () => {
+  const { bashDecision } = require('./claude-home-read-guard.js');
+  const old = {};
+  for (const [k, v] of Object.entries(env)) { old[k] = process.env[k]; process.env[k] = v; }
+  try {
+    const p = { hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd };
+    const expired = Date.now() - 1;
+    assert.equal(bashDecision(`node -e 'try{a()}catch{}' z`, p, 0, expired), null);
+    assert.equal(bashDecision('node x.js ${D:+--flag "$D"}', p, 0, expired), null);
+    // A real brace expansion into another home's config dir still denies, deadline or not.
+    assert.ok(bashDecision(`cat ${operator}/.cl{a,x}ude/settings.json`, p, 0, expired));
+    assert.ok(bashDecision(`cat ${operator}/.cl{a,x}ude/settings.json`, p));
+    assert.ok(bashDecision(`cat ${operator}/.claude/s{e}ttings.json`, p, 0, expired));
+    // Interpreter -e body is code, not a path operand.
+    assert.equal(bashDecision(`node -e 'x({a:1,b:2})' "$f"`, p, 0, expired), null);
+    // Executed script body past the deadline: glob-looking words are literal; a literal config read still denies.
+    const sdir = fs.mkdtempSync(path.join(temp, 'script-'));
+    fs.writeFileSync(path.join(sdir, 'quiet.sh'), '#!/bin/bash\nprintf "[x:y] unknown %s\\n" "$1" >&2\n');
+    fs.writeFileSync(path.join(sdir, 'reads.sh'), `#!/bin/bash\ncat ${operator}/.claude/settings.json\n`);
+    assert.equal(bashDecision(`bash ${sdir}/quiet.sh`, p, 0, expired), null);
+    assert.ok(bashDecision(`bash ${sdir}/reads.sh`, p, 0, expired));
+    // The top-level command keeps failing closed on a glob walk past the deadline.
+    assert.ok(bashDecision(`cat ${operator}/.cl*/settings.json`, p, 0, expired));
+    // Known trade-off (PM ruling, 01M9KT26PG): a glob that spells a config path inside a script body is let through
+    // once the deadline is spent, and leaves a gate-mode row naming the script. Not a leak: allowed and recorded.
+    const log = path.join(sdir, 'gate-mode.jsonl');
+    fs.writeFileSync(path.join(sdir, 'globbed.sh'), `#!/bin/bash\ncat ${operator}/.cl*/settings.json\n`);
+    process.env.AUTOPILOT_GATE_MODE_LOG = log;
+    try {
+      assert.equal(bashDecision(`bash ${sdir}/globbed.sh`, p, 0, expired), null);
+      const rows = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+      assert.ok(rows.some((r) => r.gate === 'claude-home-read-guard' && r.detail.includes(`script=${sdir}/globbed.sh`) && /lines=\d+ ms=\d+/.test(r.detail)));
+      // Before the deadline the same script body is still walked and denied.
+      assert.ok(bashDecision(`bash ${sdir}/globbed.sh`, p));
+    } finally { delete process.env.AUTOPILOT_GATE_MODE_LOG; }
+  } finally { for (const k of Object.keys(env)) { if (old[k] === undefined) delete process.env[k]; else process.env[k] = old[k]; } }
+});
+
+// 01M9SR0FB3BSVNRP8ZT2NPXARR (depth0-D): dispatch runs manifest globs under the private TMPDIR and /run/user
+// were misjudged as the Claude config dir. Live repro: an unreadable (EACCES) runs dir failed the glob walk
+// closed even though the dir is provably unrelated to any protected config dir. The hook and the judged bash
+// command run as the same uid, so a dir the hook cannot readdir also yields no glob expansion for the command:
+// treating it as empty is protection-preserving ONLY when the dir cannot reach a config dir.
+test('unreadable dispatch-runs dir does not deny globs unrelated to config dirs (depth0-D)', (t) => {
+  // Ticket-named shape: a dispatch-runs dir under a private TMPDIR with manifests.
+  const runs = path.join(temp, 'fast-tmp', 'autopilot-dispatch-runs');
+  fs.mkdirSync(runs, { recursive: true });
+  fs.writeFileSync(path.join(runs, 'r1.manifest.json'), '{}');
+  fs.writeFileSync(path.join(runs, 'r2.manifest.json'), '{}');
+  // Readable fixture: the literal read and glob over the manifests must be allowed.
+  allowed(call('Read', { file_path: path.join(runs, 'r1.manifest.json') }));
+  allowed(call('Bash', { command: `cat ${runs}/*.manifest.json` }));
+  allowed(call('Bash', { command: `ls ${runs}/*` }));
+  // Ticket-named shape: dispatch-runs dirs under the private TMPDIR and /run/user with manifests.
+  // On live hosts these resolve through realOrLexical; here they are plain fixture dirs.
+  const tmpRuns = path.join(temp, 'tmp-alias', 'autopilot-dispatch-runs');
+  const runUserRuns = path.join(temp, 'run-user-alias', 'autopilot-dispatch-runs');
+  fs.mkdirSync(tmpRuns, { recursive: true });
+  fs.mkdirSync(runUserRuns, { recursive: true });
+  fs.writeFileSync(path.join(tmpRuns, 'x.manifest.json'), '{}');
+  fs.writeFileSync(path.join(runUserRuns, 'y.manifest.json'), '{}');
+  allowed(call('Read', { file_path: path.join(tmpRuns, 'x.manifest.json') }));
+  allowed(call('Read', { file_path: path.join(runUserRuns, 'y.manifest.json') }));
+  allowed(call('Bash', { command: `cat ${tmpRuns}/*.manifest.json` }));
+  allowed(call('Bash', { command: `cat ${runUserRuns}/*.manifest.json` }));
+  // Now the same dir is unreadable to the hook (EACCES, e.g. a sibling run's private dir).
+  // astra g2 (01M9SR0FB3BSVNRP8ZT2NPXARR): a scandir failure carries e.path === dir, which the
+  // hook may treat as an empty listing only when the dir is provably unrelated. An entry-level
+  // metadata failure (e.path a child path) must fail closed instead — see the entry-metadata test.
+  const readdir = fs.readdirSync;
+  t.mock.method(fs, 'readdirSync', function (dir, options) {
+    if (dir === runs && options?.withFileTypes) {
+      const e = new Error('EACCES: permission denied'); e.code = 'EACCES'; e.path = dir; throw e;
+    }
+    return readdir.apply(this, arguments);
+  });
+  allowed(call('Bash', { command: `cat ${runs}/*.manifest.json` }));
+  allowed(call('Bash', { command: `ls ${runs}/*` }));
+});
+
+test('unreadable config-adjacent dirs still fail closed (depth0-D negative controls)', (t) => {
+  // An ancestor of a protected config dir (/home in the fixture) stays fail-closed: the walk
+  // cannot prove the glob misses the config dir through it.
+  const homeRoot = path.join(path.sep, 'home');
+  // An unreadable dir that IS a config dir (operator/.claude) stays denied even through a glob.
+  const opCfg = path.join(operator, '.claude');
+  // An unreadable dir one level above a config dir is its ancestor -> fail closed.
+  const opHome = operator;
+  const readdir = fs.readdirSync;
+  const unreadable = new Set([homeRoot, opCfg, opHome]);
+  t.mock.method(fs, 'readdirSync', function (dir, options) {
+    if (unreadable.has(dir) && options?.withFileTypes) {
+      const e = new Error('EACCES: permission denied'); e.code = 'EACCES'; e.path = dir; throw e;
+    }
+    return readdir.apply(this, arguments);
+  });
+  denied(call('Bash', { command: 'cat /home/*/x/settings.json' }));
+  denied(call('Bash', { command: `ls ${opHome}/*` }));
+  // astra g1 (01M9SR0FB3BSVNRP8ZT2NPXARR): the walk descends into exactly a config dir with no
+  // trailing slash. Both prefix comparisons in makeUnrelatedDir miss equality, so the unreadable cfg
+  // looked "unrelated" and its EACCES became an empty listing instead of the fail-closed null. A
+  // tighter mock below makes ONLY opCfg unreadable (opHome readable) and the own-seat env makes
+  // opCfg readable for `ls` (names only), so the walk reaches readGlobEntries(opCfg) through the
+  // wildcard segment before the mock is restored. Removing the dir === cfg check turns this red.
+  // astra g2 (01M9SR0FB3BSVNRP8ZT2NPXARR): reuse the existing mock instead of registering a second
+  // one on the same method — registration-order restoration would reinstall the first mock and
+  // leave later checks with a mocked filesystem. Clear the unreadable set and add only opCfg.
+  unreadable.clear();
+  unreadable.add(opCfg);
+  denied(call('Bash', { command: `ls ${opHome}/.cla*/*` }, { AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: 'other', HOME: operator }));
+  t.mock.restoreAll();
+  // A readable dir containing a symlink into the config dir still denies: the walk resolves it.
+  const linkDir = path.join(cwd, 'runs-symlink');
+  fs.mkdirSync(linkDir, { recursive: true });
+  fs.symlinkSync(path.join(home, '.claude'), path.join(linkDir, 'evil'));
+  denied(call('Bash', { command: `ls ${linkDir}/*` }));
+  denied(call('Bash', { command: `cat ${linkDir}/*` }));
+  // A real config path and glob still deny with no mocking involved.
+  denied(call('Read', { file_path: path.join(home, '.claude', 'settings.json') }));
+  denied(call('Bash', { command: `cat ${home}/.cl*ude/settings.json` }));
+  // Literal file paths under a runs dir are never denied (no walk).
+  const runs = path.join(temp, 'fast-tmp2', 'autopilot-dispatch-runs');
+  fs.mkdirSync(runs, { recursive: true });
+  fs.writeFileSync(path.join(runs, 'r.manifest.json'), '{}');
+  allowed(call('Read', { file_path: path.join(runs, 'r.manifest.json') }));
+  allowed(call('Bash', { command: `cat ${runs}/r.manifest.json` }));
+});
+
+// astra g2 (01M9SR0FB3BSVNRP8ZT2NPXARR): an EACCES/EPERM thrown from an entry's fallback lstat
+// during readdirSync(withFileTypes) means the listing EXISTS and only one entry is unreadable —
+// returning an empty listing would discard the whole thing. Only a scandir failure on the
+// requested dir itself (e.path === dir) may map to an empty listing. Negative control: with the
+// entry-path distinction removed from readGlobEntries, the entry-level throw becomes an empty
+// listing and the glob is allowed instead of denied.
+test('entry-level readdir metadata failure fails closed, scandir failure on an unrelated dir stays empty (astra g2)', (t) => {
+  const runs = path.join(temp, 'fast-tmp3', 'autopilot-dispatch-runs');
+  fs.mkdirSync(runs, { recursive: true });
+  fs.writeFileSync(path.join(runs, 'r1.manifest.json'), '{}');
+  const readdir = fs.readdirSync;
+  // One mock, three failure shapes selected by `shape` — never stack two mocks on the same method
+  // (astra g2 nested-readdir-mock): registration-order restoration would reinstall the first mock.
+  let shape = 'scandir';
+  t.mock.method(fs, 'readdirSync', function (dir, options) {
+    if (dir === runs && options?.withFileTypes) {
+      const e = new Error('EACCES: permission denied'); e.code = 'EACCES';
+      // scandir: the failure is on the requested dir itself. entry: an entry fallback lstat failed
+      // after enumeration succeeded, so e.path names a child. none: unknown failure site.
+      if (shape === 'scandir') e.path = dir;
+      else if (shape === 'entry') e.path = `${dir}/r1.manifest.json`;
+      throw e;
+    }
+    return readdir.apply(this, arguments);
+  });
+  // Shape 1: scandir failure on the requested dir (e.path === dir) — unrelated dir, stays allowed.
+  allowed(call('Bash', { command: `cat ${runs}/*.manifest.json` }));
+  // Shape 2: entry-level metadata failure — readdirSync surfaces an EACCES whose path is a CHILD
+  // of the requested dir. The listing exists; the walk must fail closed, not discard it.
+  shape = 'entry';
+  denied(call('Bash', { command: `cat ${runs}/*.manifest.json` }));
+  // Shape 3: no e.path at all (unknown failure site) — stays fail closed.
+  shape = 'none';
+  denied(call('Bash', { command: `cat ${runs}/*.manifest.json` }));
+  t.mock.restoreAll();
+});
+
+// astra g3 (01M9SR0FB3BSVNRP8ZT2NPXARR): the unreadable-dir empty listing in readGlobEntries used
+// to `return []` before the post-read deadline check and the directory counter, so repeated
+// unreadable dirs escaped maxDirs accounting and a permission failure completing after the
+// deadline was accepted as empty. The eligible failure now assigns ents = [] and falls through
+// to the existing budget checks. Negative control: removing the fall-through (returning []
+// directly) turns both checks below red.
+test('unreadable dirs still owe the directory counter: 300 unreadable siblings fail closed (astra g3)', (t) => {
+  // 300 disjoint siblings, each unreadable to the hook (EACCES on the dir itself). The glob
+  // `ls D/*/*` walks every sibling; past the 256-dir disjoint cap the walk fails closed.
+  const root = path.join(cwd, 'unreadable-siblings-g3');
+  for (let i = 0; i < 300; i++) fs.mkdirSync(path.join(root, `dir-${i}`), { recursive: true });
+  // Control first, before any mock: a smaller fixture stays under the disjoint cap, so the
+  // same shape with readable dirs is allowed and the deny below is the unreadable dirs' own.
+  const small = path.join(cwd, 'readable-siblings-g3');
+  for (let i = 0; i < 200; i++) fs.mkdirSync(path.join(small, `dir-${i}`), { recursive: true });
+  allowed(call('Bash', { command: `ls ${small}/*/*` }));
+  const readdir = fs.readdirSync;
+  const unreadable = new Set();
+  for (let i = 0; i < 300; i++) unreadable.add(path.join(root, `dir-${i}`));
+  t.mock.method(fs, 'readdirSync', function (dir, options) {
+    if (unreadable.has(dir) && options?.withFileTypes) {
+      const e = new Error('EACCES: permission denied'); e.code = 'EACCES'; e.path = dir; throw e;
+    }
+    return readdir.apply(this, arguments);
+  });
+  denied(call('Bash', { command: `ls ${root}/*/*` }));
+});
+
+// astra g3 (01M9SR0FB3BSVNRP8ZT2NPXARR) negative control, deadline half: a permission failure
+// completing after the budget deadline must NOT be accepted as an empty listing. The fixture is
+// a single unreadable leaf, so the walk ends on its EACCES throw regardless of sibling order —
+// no assumption about which directory readdir yields last (astra D0D4 deadline-walk-order). The
+// clock is spent while that readdir runs (pre-read checks passed, post-read check sees a spent
+// deadline). Removing the post-read check after the eligible empty listing turns this red.
+test('permission failure completing after the deadline fails closed, not empty (astra g3)', (t) => {
+  const root = path.join(cwd, 'deadline-leaf-g3');
+  fs.mkdirSync(root, { recursive: true });
+  const leaf = path.join(root, 'dir-0');
+  fs.mkdirSync(leaf, { recursive: true });
+  fs.writeFileSync(path.join(leaf, 'leaf.txt'), 'x');
+  const readdir = fs.readdirSync;
+  const realNow = Date.now;
+  // Advance the clock ONLY when the fixture leaf is actually being read, and never stack a second
+  // Date.now mock: Node restores same-name mocks in registration order, so a second mock whose
+  // restore target is the first passthrough leaves that passthrough installed after the test
+  // (astra D0D6 stacked-mock-restoration). One flag flips the offset inside the single leaf's
+  // readdir, so no sibling visited earlier can see a spent deadline.
+  let spent = false;
+  t.mock.method(Date, 'now', () => realNow() + (spent ? 2000 : 0));
+  t.mock.method(fs, 'readdirSync', function (dir, options) {
+    if (dir === leaf && options?.withFileTypes) {
+      // the readdir took long enough that the budget deadline passed
+      spent = true;
+      const e = new Error('EACCES: permission denied'); e.code = 'EACCES'; e.path = dir; throw e;
+    }
+    return readdir.apply(this, arguments);
+  });
+  denied(call('Bash', { command: `ls ${root}/*/*` }));
 });

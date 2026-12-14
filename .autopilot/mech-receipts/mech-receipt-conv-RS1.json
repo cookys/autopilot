@@ -1,0 +1,52 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-RS1.md@cb015fb228ff30a3004dd0a510dcdd6fcb5035e5#conv-RS1",
+  "plan_base_sha": "cb015fb228ff30a3004dd0a510dcdd6fcb5035e5",
+  "trio_artifact": "trio-conv-RS1.json",
+  "pm_ruling": "01M9SDMBMRQJ65AB1TGWJKMN9P",
+  "note": "PM ruling 01M9SDMBMRQJ65AB1TGWJKMN9P: generation 2 of cap 2 adjudicated (follows 01M9K9EM79K96S5PTNVZQ6WQER); review verdict FIX-THEN-SHIP kept as given.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.1-terra",
+    "verdict": "FIX-THEN-SHIP",
+    "mechanism_id": "conv-RS1",
+    "source_verdict": "FIX-THEN-SHIP",
+    "source_head_sha": "693506a2ab5f834e1d9728e0a3236e547cf38873",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.1-terra",
+      "status": "reviewed",
+      "verdict": "FIX-THEN-SHIP",
+      "findings": "{\"claim\":\"🟠 [running-state-cap] MUST-FIX the new capacity calculation excludes running-state rows that previously counted toward the per-seat cap. With eight running rows and a zero or unreadable gateway, the sweep can dispatch another task, weakening an existing gate. Include the existing running count when calculating capacity.\",\"class\":\"weakened-per-seat-cap\",\"class_sites\":[\"scripts/refill-sweep.sh:492\",\"platforms/codex/plugin/scripts/refill-sweep.sh:492\"]}",
+      "findings_list": [
+        "{\"claim\":\"🟠 [running-state-cap] MUST-FIX the new capacity calculation excludes running-state rows that previously counted toward the per-seat cap. With eight running rows and a zero or unreadable gateway, the sweep can dispatch another task, weakening an existing gate. Include the existing running count when calculating capacity.\",\"class\":\"weakened-per-seat-cap\",\"class_sites\":[\"scripts/refill-sweep.sh:492\",\"platforms/codex/plugin/scripts/refill-sweep.sh:492\"]}"
+      ],
+      "no_finding_proof": null,
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-i9JFzP",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "49f46f3b5ddea28ef02aea4d56206093e81e3e9b9241711d76cfd3ef66c86b40",
+      "head_sha": "693506a2ab5f834e1d9728e0a3236e547cf38873"
+    },
+    "policy_version": 2,
+    "basis": "pm_adjudicated",
+    "generation": 2,
+    "generation_cap": 2,
+    "pm_msg": "01M9SDMBMRQJ65AB1TGWJKMN9P",
+    "follows_task": "01M9K9EM79K96S5PTNVZQ6WQER"
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-refill.sh",
+      "mode": "100644",
+      "before": "e8092b41661f1265e0716aa2141b8514acc795be",
+      "after": "8a9723a2342792acab547b8f3521366bdff0777b"
+    },
+    {
+      "path": "scripts/refill-sweep.sh",
+      "mode": "100755",
+      "before": "7e095f33e72a3a49f26aa677f45f437826753c88",
+      "after": "4b9990759ebe7118f98d039860b04820d0c0e25d"
+    }
+  ]
+}

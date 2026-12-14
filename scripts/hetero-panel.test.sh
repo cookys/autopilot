@@ -116,7 +116,7 @@ printf '| reviewer | some-other-model | plan |\n' > "$CFG_OVR"
 NAMES_EMPTY="$(trio_seat_names "$HOME_EMPTY" "$CFG_EMPTY")"
 NAMES_OVR="$(trio_seat_names "$HOME_OVR" "$CFG_OVR")"
 assert_eq "$NAMES_EMPTY" "$NAMES_OVR" "trio seat names byte-identical across HOME and reviewer override"
-assert_eq "$NAMES_EMPTY" "$(printf '%s\n' claude-native:claude-fable-5-2 codex:gpt-6.2-astra agy:gemini-4-neon-high)" "trio seat names are fable, astra, neon"
+assert_eq "$NAMES_EMPTY" "$(printf '%s\n' claude-native:claude-fable-5-2 codex:gpt-6.3-astra agy:gemini-4-neon-high)" "trio seat names are fable, astra, neon"
 
 # Negative control: drop one seat in a temp table; the same assert_eq goes red.
 BROKEN_TABLE="$TEST_TMP/routing-table-broken.json"
@@ -195,7 +195,7 @@ ERR_FAIL_LAST="$(tail -n 1 "$ERR_FAIL")"
 assert_eq "$ERR_FAIL_LAST" "hetero-panel: all engines failed; stderr kept in $OUT_FAIL" "all-failed stderr last line reports kept OUT_DIR"
 
 CLAUDE_ENG="claude-native_claude-fable-5-2"
-CODEX_ENG="codex_gpt-6.2-astra"
+CODEX_ENG="codex_gpt-6.3-astra"
 AGY_ENG="agy_gemini-4-neon-high"
 
 assert_file_exists "$OUT_FAIL/${CLAUDE_ENG}.rc" "claude rc file kept in OUT_DIR"
@@ -342,7 +342,7 @@ cat > "$PANEL_NONNUMERIC" <<EOF
   "complete": false,
   "seats": [
     { "seat": "claude-native:claude-fable-5-2", "status": "timeout", "rc": null, "out_path": null, "bytes": 0 },
-    { "seat": "codex:gpt-6.2-astra", "status": "launch_failed", "out_path": null, "bytes": 0 },
+    { "seat": "codex:gpt-6.3-astra", "status": "launch_failed", "out_path": null, "bytes": 0 },
     { "seat": "agy:gemini-4-neon-high", "status": "failed", "rc": 0, "out_path": null, "bytes": 0 }
   ]
 }
@@ -366,7 +366,7 @@ cat > "$PANEL_EMPTY_STDERR" <<EOF
   "complete": true,
   "seats": [
     { "seat": "claude-native:claude-fable-5-2", "status": "failed", "rc": 11, "error": "panel-summary-must-not-become-stderr", "out_path": null, "bytes": 0 },
-    { "seat": "codex:gpt-6.2-astra", "status": "failed", "rc": 23, "stderr_path": null, "error": "another-panel-summary", "out_path": null, "bytes": 0 }
+    { "seat": "codex:gpt-6.3-astra", "status": "failed", "rc": 23, "stderr_path": null, "error": "another-panel-summary", "out_path": null, "bytes": 0 }
   ]
 }
 EOF
@@ -394,7 +394,7 @@ cat > "$PANEL_UNREADABLE" <<EOF
   "complete": true,
   "seats": [
     { "seat": "claude-native:claude-fable-5-2", "status": "failed", "rc": 11, "stderr_path": "$UNREADABLE_STDERR", "out_path": null, "bytes": 0 },
-    { "seat": "codex:gpt-6.2-astra", "status": "failed", "rc": 23, "stderr_path": "$MISSING_STDERR", "out_path": null, "bytes": 0 },
+    { "seat": "codex:gpt-6.3-astra", "status": "failed", "rc": 23, "stderr_path": "$MISSING_STDERR", "out_path": null, "bytes": 0 },
     { "seat": "agy:gemini-4-neon-high", "status": "failed", "rc": 37, "stderr_path": "$READABLE_STDERR", "out_path": null, "bytes": 0 }
   ]
 }

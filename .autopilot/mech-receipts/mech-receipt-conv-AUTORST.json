@@ -1,0 +1,58 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-AUTORST.md@ef021276a50a70515d8382c7c60765a717e01486#conv-AUTORST",
+  "plan_base_sha": "ef021276a50a70515d8382c7c60765a717e01486",
+  "trio_artifact": "trio-conv-AUTORST.json",
+  "pm_ruling": "01M9SM119P3RT8XCMP45NAF8KD",
+  "note": "PM ruling 01M9SM119P3RT8XCMP45NAF8KD: generation 2 of cap 2 adjudicated (follows 01M97DSFKPQ7W0YRQ3JW7QJXF3); review verdict FIX-THEN-SHIP kept as given.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.1-terra",
+    "verdict": "FIX-THEN-SHIP",
+    "mechanism_id": "conv-AUTORST",
+    "source_verdict": "FIX-THEN-SHIP",
+    "source_head_sha": "cdcfa648722cc0919bf79615804766b5aba29807",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.1-terra",
+      "status": "reviewed",
+      "verdict": "FIX-THEN-SHIP",
+      "findings": "{\"claim\":\"🟠 [background-gate-relaxed] MUST-FIX running shell, command, and monitor tasks no longer defer a handoff solely because of their type. This relaxes the existing background-work gate and can clear a session while its work is still running, contrary to the supplied constraint. Continue treating these tasks as bound unless there is evidence that the particular task is detached and safe to leave running.\",\"class\":\"background-gate-relaxation\",\"class_sites\":[\"hooks/lib/seat-auto-restart.js:73\",\"hooks/lib/seat-auto-restart.js:78\",\"platforms/codex/plugin/hooks/lib/seat-auto-restart.js:73\",\"platforms/codex/plugin/hooks/lib/seat-auto-restart.js:78\"]}",
+      "findings_list": [
+        "{\"claim\":\"🟠 [background-gate-relaxed] MUST-FIX running shell, command, and monitor tasks no longer defer a handoff solely because of their type. This relaxes the existing background-work gate and can clear a session while its work is still running, contrary to the supplied constraint. Continue treating these tasks as bound unless there is evidence that the particular task is detached and safe to leave running.\",\"class\":\"background-gate-relaxation\",\"class_sites\":[\"hooks/lib/seat-auto-restart.js:73\",\"hooks/lib/seat-auto-restart.js:78\",\"platforms/codex/plugin/hooks/lib/seat-auto-restart.js:73\",\"platforms/codex/plugin/hooks/lib/seat-auto-restart.js:78\"]}"
+      ],
+      "no_finding_proof": null,
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-oYDytn",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "99a86960c80c90ec3d783c7174bbd5a3d37b29ee466eefd75636ebf3f225bed1",
+      "head_sha": "cdcfa648722cc0919bf79615804766b5aba29807"
+    },
+    "policy_version": 2,
+    "basis": "pm_adjudicated",
+    "generation": 2,
+    "generation_cap": 2,
+    "pm_msg": "01M9SM119P3RT8XCMP45NAF8KD",
+    "follows_task": "01M97DSFKPQ7W0YRQ3JW7QJXF3"
+  },
+  "files": [
+    {
+      "path": "hooks/context-land-gate.js",
+      "mode": "100644",
+      "before": "5dbcf829e8506b4cb28044171e4e7b8001b722a1",
+      "after": "d854a262f6a80a596ed211b010c6797f52b406cd"
+    },
+    {
+      "path": "hooks/lib/deferred-clear.js",
+      "mode": "100644",
+      "before": "f8a896c06ac93a424a2865a3ccdd980174b2a9ee",
+      "after": "5f12db62e927ac380069e8670e69f0f8e147c6af"
+    },
+    {
+      "path": "hooks/lib/seat-auto-restart.js",
+      "mode": "100644",
+      "before": "4fe1edbbe4906b7036177f956ef0f33f7db23b45",
+      "after": "d28b75a5e362f31703997808a82ae7d2902366d8"
+    }
+  ]
+}

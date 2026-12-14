@@ -39,11 +39,12 @@ const BWRAP_PATH = '/usr/bin/bwrap';
 const IMPLEMENT_STATUSES = Object.freeze([
   'committed', 'no_op', 'question_suspected', 'dirty', 'failure',
   'acceptance_failed', 'precondition_failed', 'engine_unavailable',
-  'boundary_rejected',
+  'boundary_rejected', 'scope_violation',
 ]);
 
 const CONTRACT_VIOLATION_STATUSES = new Set([
   'question_suspected', 'dirty', 'failure', 'acceptance_failed', 'boundary_rejected',
+  'scope_violation',
 ]);
 
 class GraderError extends Error {}

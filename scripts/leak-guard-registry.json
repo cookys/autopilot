@@ -755,6 +755,11 @@
    "path": "scripts/engine-qualify-impl-hardening.test.js",
    "category": "private_ip",
    "reason": "test fixture: a LAN endpoint URL must be private-range for the supplier preflight local/LAN path; the address is a placeholder"
+  },
+  {
+   "path": "hooks/claude-home-read-guard.test.js",
+   "category": "home_path",
+   "reason": "guard fixtures need a non-own absolute home prefix; the user name in them is a placeholder, not personal data"
   }
  ]
 }

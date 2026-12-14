@@ -87,7 +87,8 @@ test('plain text: three fixed top lines, 無資料 stated for the outcome sectio
   assert.match(lines[0], /^1\. 最常被擋.*gate-a x2/);
   assert.match(lines[1], /^2\. 零使用 skill.*2\/5 idle-skill, lonely/);
   assert.match(lines[2], /^3\. 最貴的三個.*dev-flow ~/);
-  assert.match(r.stdout, /呼叫後該回合有無產出[\s\S]*無資料/);
+  assert.match(r.stdout, /Agent 子代理/);
+  assert.match(r.stdout, /entry\t\(none\)\tdone 0\tfailed 0\trunning 0\tfleet_task 0/);
   assert.match(r.stdout, /估計/);
 });
 
@@ -101,6 +102,20 @@ test('missing fields: empty state gives 無資料 everywhere and exits 0; hook r
   write(d, 'hook-log.jsonl', [{ hook: 'g', decision: 'block', at: iso(1) }]);
   const r2 = runOn(CLI, ['--dir', d, '--skills-dir', skills]);
   assert.match(r2.stdout, /重試 無資料/);
+});
+
+test('same run_id: the last row supplies status and ended_at', () => {
+  const dir = mk(); const skills = mk();
+  const start = dispRow('same', 'ns/c/a', 'claude-native', 'haiku', 1, 'running', { ended_at: null, subagent_type: 'Explore', entry: 'bare-subagent:Explore', fleet_task: null });
+  const end = dispRow('same', 'ns/c/a', 'claude-native', 'haiku', 1, 'done', { subagent_type: 'Explore', entry: 'bare-subagent:Explore', fleet_task: '01M9J9DD2JRV2SR6NNF9FNSJ6N', ended_at: sec(1) + 9 });
+  write(dir, 'dispatch-usage-202612.jsonl', [start, end]);
+  const r = runOn(CLI, ['--dir', dir, '--skills-dir', skills, '--json']);
+  assert.strictEqual(r.status, 0, r.stderr);
+  const w = JSON.parse(r.stdout).windows['24h'];
+  assert.strictEqual(w.dispatch_running, 0);
+  assert.deepStrictEqual(w.agent.status, { done: 1, failed: 0, running: 0 });
+  assert.strictEqual(w.agent.fleet_task, 1);
+  assert.strictEqual(w.agent.by_entry[0].entry, 'bare-subagent:Explore');
 });
 
 test('bad argument exits 2', () => {

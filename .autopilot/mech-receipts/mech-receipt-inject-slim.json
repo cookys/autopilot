@@ -1,0 +1,57 @@
+{
+  "plan": "autopilot:project/plans/2026-12-11-inject-slim.md@a2c216c44c545743c82a48bf5383ff73085ae5ca#inject-slim",
+  "plan_base_sha": "a2c216c44c545743c82a48bf5383ff73085ae5ca",
+  "trio_artifact": "trio-inject-slim.json",
+  "pm_ruling": "01M9JGH3AJTF6TW3VPVYWRJVNK",
+  "note": "PM ruling 01M9JGH3AJTF6TW3VPVYWRJVNK: one single-seat SHIP-AS-IS review (of e68afc575174dff04582b1d9d6abb977ac6c7850) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "inject-slim",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "e68afc575174dff04582b1d9d6abb977ac6c7850",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/lib/compaction-handoff.js, platforms/codex/plugin/scripts/lib/compaction-handoff.js, hooks/state-checkpoint-budget.test.js, and hooks/tests/compaction-handoff.test.sh for resumeListsWork filtering, fleetBufferWarning preamble scoping, ReDoS/quoting safety, and copy parity; evidence=RESUME_FAIL_LINE_RE filters failure lines per-line without blocking valid work lines, fleetBufferWarning restricts buffer-failure detection to !! lines before the first ### subsection so task titles mentioning ENOBUFS/maxBuffer/ERR_CHILD_PROCESS_STDIO_MAXBUFFER stay intact, both library copies have identical hashes (6cafff6a8f), and both unit and shell tests cover the false-positive and fallback cases; conclusion=all changes match the intended contract with no correctness, security, or completeness defects remaining",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-CO2kJ4",
+      "error": null,
+      "usage": {
+        "total_tokens": 9099,
+        "input_tokens": 4757,
+        "output_tokens": 4342,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "f01e1cd2108e6e3552400ccc755286aa9590ff7539a76de07177f1c0beb3bb7a",
+      "head_sha": "e68afc575174dff04582b1d9d6abb977ac6c7850"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/lib/pm-resume.js",
+      "mode": "100644",
+      "before": "a01453122f02a649bc859ed1583d571e7e96a119",
+      "after": "4e6aaec6eeb2b51e4cbb2d6fbb8b957716f030e9"
+    },
+    {
+      "path": "hooks/session-start.js",
+      "mode": "100644",
+      "before": "31e6e2fb3536c57ee650f4a088f5749ab8b8ec0c",
+      "after": "93e07aaa1d8e79b3b08f7a9ed4ddc07436a4b75f"
+    },
+    {
+      "path": "scripts/lib/compaction-handoff.js",
+      "mode": "100644",
+      "before": "f011da55ab1ad5eb4bd74dfcf3de42dc6c2ba8e4",
+      "after": "6cafff6a8f2292a45ed0258ec4819ebf126a3563"
+    }
+  ]
+}

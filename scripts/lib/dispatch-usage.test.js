@@ -123,10 +123,46 @@ test('append refuses an invalid row and writes nothing; never throws on an unwri
   const bad = rowOf({ runner: 'grok', model: 'm' }, { role: 'implementer', run_id: null });
   const r = U.appendRow(bad, { dir });
   assert.deepStrictEqual(r, { ok: false, error: 'run_id_missing' });
-  assert.deepStrictEqual(fs.readdirSync(dir), []);
+  // A refused row writes no ledger row AND triggers no board publish (the trigger only follows a written row).
+  // Assert the raw readdirSync result, unfiltered: a filter that dropped `dispatch-board-publish-*` names would
+  // let a throttle stamp left by a rejected row pass unnoticed.
+  assert.deepStrictEqual(fs.readdirSync(dir), [], 'a refused row leaves the state dir completely empty');
   const w = U.appendRow(rowOf({ runner: 'grok', model: 'm' }), { dir: path.join(dir, 'no', 'such') });
   assert.strictEqual(w.ok, false);
   assert.match(w.error, /^write_failed/);
+});
+
+test('board publish trigger: one stamp file per seat, throttled to 5 s, off-able', () => {
+  const dir = mk();
+  const env = { AUTOPILOT_STATE_DIR: dir };
+  const row1 = rowOf({ runner: 'grok', model: 'm', status: 'committed' }, { seat: 'ns/cour/seat-a' });
+  const a = U.appendRow(row1, { dir, env });
+  assert.ok(a.ok, JSON.stringify(a));
+  const stamps = () => fs.readdirSync(dir).filter((f) => f.startsWith('dispatch-board-publish-'));
+  assert.strictEqual(stamps().length, 1, 'one written row stamped once');
+  // A second row for the SAME seat within 5 s: due() says no, so no second stamp and no spawn.
+  const row2 = rowOf({ runner: 'grok', model: 'm', status: 'committed', run_id: 'run-2' }, { seat: 'ns/cour/seat-a' });
+  const b = U.appendRow(row2, { dir, env });
+  assert.ok(b.ok, JSON.stringify(b));
+  assert.strictEqual(stamps().length, 1, 'the 5 s throttle held: no second stamp for the same seat');
+  assert.strictEqual(U.publishDue(dir, 'ns/cour/seat-a'), false, 'due() is false inside the window');
+  // A DIFFERENT seat is a different key: due even inside the first seat's window.
+  assert.strictEqual(U.publishDue(dir, 'ns/cour/seat-b'), true, 'another seat is due');
+  assert.strictEqual(stamps().length, 2, 'the other seat stamped its own file');
+  // The stamp file name is filesystem-safe for any seat string (negative control on path escape).
+  const evil = U.publishThrottleFile(dir, '../../etc/passwd');
+  assert.ok(evil.startsWith(dir + path.sep), 'the stamp file stays inside the state dir');
+  assert.strictEqual(path.basename(evil), evil.slice(dir.length + 1), 'the seat contributes no path separator');
+  assert.ok(!evil.includes('/etc/'), 'the escaped path never appears in the stamp file name');
+  // AUTOPILOT_DISPATCH_BOARD_PUBLISH=off: the row still writes, no stamp appears. Assert the raw readdirSync
+  // result, unfiltered: exactly the ledger file, so a stray `dispatch-board-publish-*` stamp would fail here
+  // instead of being filtered out of the comparison.
+  const dir2 = mk();
+  const off = { AUTOPILOT_STATE_DIR: dir2, AUTOPILOT_DISPATCH_BOARD_PUBLISH: 'off' };
+  const c = U.appendRow(rowOf({ runner: 'grok', model: 'm', status: 'committed', run_id: 'run-3' }), { dir: dir2, env: off });
+  assert.ok(c.ok, JSON.stringify(c));
+  assert.deepStrictEqual(fs.readdirSync(dir2), ['dispatch-usage-202610.jsonl'],
+    'off writes the row (2026-10 by started_at) and nothing else');
 });
 
 test('no token in the file: a result carrying a fake token in error/log fields is not copied', () => {
@@ -262,6 +298,9 @@ function startEnv(dir) {
   delete env.AUTOPILOT_DISPATCH_USAGE;
   delete env.AUTOPILOT_ACCOUNT;
   delete env.DISPATCH_QUIET;
+  // The board publish trigger is spawned by every written row; these tests pin the ledger contents only,
+  // so the trigger is off here (the trigger itself has its own test below).
+  env.AUTOPILOT_DISPATCH_BOARD_PUBLISH = 'off';
   return { live, cfg, env };
 }
 
@@ -360,8 +399,8 @@ test('month split: a run starting in December and ending in January keeps every 
   const start = U.normalizeRow({ run_id: 'run-split', role: 'implementer', runner: 'grok', status: 'running', started_at: startedAt, ended_at: null });
   const fin = rowOf({ runner: 'grok', model: 'm', status: 'committed', run_id: 'run-split' }, { run_id: 'run-split', ended_at: 1798761630, wall_secs: 61 });
   assert.strictEqual(fin.started_at, startedAt);
-  const a = U.appendRow(start, { dir });
-  const b = U.appendRow(fin, { dir });
+  const a = U.appendRow(start, { dir, env: { AUTOPILOT_DISPATCH_BOARD_PUBLISH: 'off' } });
+  const b = U.appendRow(fin, { dir, env: { AUTOPILOT_DISPATCH_BOARD_PUBLISH: 'off' } });
   assert.ok(a.ok && b.ok, JSON.stringify([a, b]));
   assert.strictEqual(path.basename(a.file), 'dispatch-usage-202612.jsonl');
   assert.strictEqual(path.basename(b.file), 'dispatch-usage-202612.jsonl');

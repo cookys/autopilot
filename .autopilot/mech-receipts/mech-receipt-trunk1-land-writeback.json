@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-11-trunk1-land-writeback.md@65d655b82167ffaa02be67a59776cd0aab3937a1#trunk1-land-writeback",
+  "plan_base_sha": "65d655b82167ffaa02be67a59776cd0aab3937a1",
+  "trio_artifact": "trio-trunk1-land-writeback.json",
+  "pm_ruling": "01M9JXBZATSK3B6A7MS8Z1YFCP",
+  "note": "PM ruling 01M9JXBZATSK3B6A7MS8Z1YFCP: one single-seat SHIP-AS-IS review (of c7537032dee2e4cd440e315603035dd971ea03e8) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "trunk1-land-writeback",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "c7537032dee2e4cd440e315603035dd971ea03e8",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/land-branch.js (extractFleetTask, writeTaskComment, appendLandRecord, writebackMergeResult, reapAfterLand, emit, main push/no-push paths), scripts/land-branch.test.js (all 7 tests and temp-HOME/PATH isolation), skills/finish-flow/SKILL.md, skills/dev-flow/references/hetero-loops.md, docs/scripts-inventory.md, docs/dev/scripts-index.md, and file-mode headers; evidence=extractFleetTask scopes git log strictly to HEAD^1..HEAD^2, both writebackMergeResult call sites derive target via mergeTargetBranch(opts.baseRef, opts.remote) and pass space-free cleanup statuses (partial:not-pushed, partial:skipped-keep-branch, partial:skipped-protected, partial:reap-failed, ok), writebackMergeResult checks both fleetResult.ok and recordResult.ok, land-branch.test.js runs under a temp HOME with fake fleet prepended to PATH (including a no-FLEET_BIN PATH-resolution test, a non-ID --fleet-task trailer-extraction test, a HEAD^1 targetTask negative control, fleet-failure and local-record-failure negative controls, and a no-push cleanup test), SKILL.md replaces manual merge steps with land-branch.js JSON output reading, and no existing file permissions changed; conclusion=all five round-1 MUST-FIX items and all original spec requirements are satisfied with no concrete in-scope failure remaining",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-xr66DS",
+      "error": null,
+      "usage": {
+        "total_tokens": 32918,
+        "input_tokens": 18905,
+        "output_tokens": 14013,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "1a7d3b4712bcb0fc887d0ab377a83762316bb4ef908c12675f17597d818892f3",
+      "head_sha": "c7537032dee2e4cd440e315603035dd971ea03e8"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/land-branch.js",
+      "mode": "100644",
+      "before": "5284101e5135b45de76f1d6cff30d02ed6a1b2d8",
+      "after": "d40de9c0c61723a2ce97d671e0f8298f7010fa01"
+    }
+  ]
+}

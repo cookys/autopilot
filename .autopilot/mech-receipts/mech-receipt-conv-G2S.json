@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-G2S.md@ec8fdae059e87410c217b0004a2b50ac9db81c53#conv-G2S",
+  "plan_base_sha": "ec8fdae059e87410c217b0004a2b50ac9db81c53",
+  "trio_artifact": "trio-conv-G2S.json",
+  "pm_ruling": "01M9NKFDRQMBQ0MX6C0AKX3P97",
+  "note": "PM ruling 01M9NKFDRQMBQ0MX6C0AKX3P97: one single-seat SHIP-AS-IS review (of 622a4389beb9f2225c7d4076fe1f94610eae8ea2) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-G2S",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "622a4389beb9f2225c7d4076fe1f94610eae8ea2",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=parseArgs gates and repeatable --results-dir/--no-ack/--ack/--runs-dir; multi-dir snapshot and default ack write; readout sourceOf plus live totals; countDuplicates overlap clusters; overdue 3/1/2 gate; both script copies; evidence=sourceOf maps r1.foreman, p.seat-0, h1.impl to foreman=1 panel=1 hetero=1 with 總數=3, intervals [100,200]∩[150,250] plus disjoint [300,400] and skipped broken JSON yield 重複派工=1, overdue expectations stay 3 then 1 then 2, ack write is `ackEnabled && digest` so a missing result gets no receipt and --no-ack leaves overdue 1, expect/timeout/poll checks stay and readout now also rejects --no-ack, both files share index e9a7b9fc0a..470b7629b8; conclusion=G2S counts come from the result dirs and manifest windows, the mirror matches, existing overdue gates are intact, and the diff has no in-scope correctness, security, or completeness failure",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-I97xC2",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "d006c89433ce6532d1eec8585e2c7c2b5a00e27fd3fcf55dc1e2f077c758f7e0",
+      "head_sha": "622a4389beb9f2225c7d4076fe1f94610eae8ea2"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/wait-dispatch-results.js",
+      "mode": "100755",
+      "before": "e9a7b9fc0a834d8b116ac725b61921fa6c9f912c",
+      "after": "470b7629b87c103286ebc75509fc79887e5c3d3b"
+    }
+  ]
+}

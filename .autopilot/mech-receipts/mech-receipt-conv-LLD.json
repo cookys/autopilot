@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-LLD.md@85bcaf5470c3dcc605d990d54c24a44d148fa38d#conv-LLD",
+  "plan_base_sha": "85bcaf5470c3dcc605d990d54c24a44d148fa38d",
+  "trio_artifact": "trio-conv-LLD.json",
+  "pm_ruling": "01M9P56FG0XV72KH8MPW7R43WS",
+  "note": "PM ruling 01M9P56FG0XV72KH8MPW7R43WS: one single-seat SHIP-AS-IS review (of f0e4beac9a77498951b9d41172391e0006c0f5ba) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-LLD",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "f0e4beac9a77498951b9d41172391e0006c0f5ba",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=dispatch_detached_run setsid snapshot in scripts/dispatch-hetero.sh and platforms/codex/plugin/scripts/dispatch-hetero.sh (LOCAL_LANE/LOCAL_LANE_GATEWAY declare -p, the six declare -f names, mirror equality, existing gates); evidence=both files share index bafd844b2b..95d5b81201 and the same two additive hunks; declare -p and declare -f serialize the live parent values and function bodies beside the existing snapshot lines, with the same 2>/dev/null || true idiom as token_seat_guard and the neighboring declare -p batches; no predicate, sandbox flag, or failure gate is widened; dropping either added line leaves the cited local cc-shim child on unset LOCAL_LANE under set -u or on command-not-found for those six names; conclusion=the LLD convergence step is met on both mirrors from current state, existing gates stay intact, and no in-scope correctness or security failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-HkTtLV",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "1a143d769606703ebd0368508df0c039280c52ca83cf19c999bff1db0bda0390",
+      "head_sha": "f0e4beac9a77498951b9d41172391e0006c0f5ba"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "bafd844b2b8a3a1912e22d62e4f681676dd5f494",
+      "after": "95d5b812013498a79fe76b61929ca7b92b10fe60"
+    }
+  ]
+}

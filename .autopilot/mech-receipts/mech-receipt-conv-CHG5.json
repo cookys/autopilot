@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-CHG5.md@705c1afe1483c95ba208593faa64f056d537e3f1#conv-CHG5",
+  "plan_base_sha": "705c1afe1483c95ba208593faa64f056d537e3f1",
+  "trio_artifact": "trio-conv-CHG5.json",
+  "pm_ruling": "01M9S1XFE1NCPZAR25DJ0J6DSJ",
+  "note": "PM ruling 01M9S1XFE1NCPZAR25DJ0J6DSJ: one single-seat SHIP-AS-IS review (of 46f9f809696b6b9ee510cfe65fa1008acab391a2) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "conv-CHG5",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "46f9f809696b6b9ee510cfe65fa1008acab391a2",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=oneshotExemptionDecision prefix stripping, pre-unwrap segWords capture and depth===0 guard in bashDecision, and positive/negative test cases in hooks/claude-home-read-guard.test.js; evidence=oneshotExemptionDecision only strips a single exact leading ['sudo','-n'] pair with an empty-array guard before path.isAbsolute, bashDecision captures segWords prior to unwrapCommand and restricts exemption evaluation to depth===0 so all changes strictly tighten the existing gate, and the new negative controls (sudo -u other -n, sudo -n relative path, sudo -n bash -c) directly fail if the pre-unwrap or depth===0 restrictions are reverted while oneshot-allow updates audit count from 3 to 2 to match the two remaining allowed invocations; conclusion=the change is correct, secure, strictly tighter than baseline, and has no remaining MUST-FIX defects",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-QBzd7W",
+      "error": null,
+      "usage": {
+        "total_tokens": 9484,
+        "input_tokens": 3464,
+        "output_tokens": 6020,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "1775f7b0cb566307acc65369fb3f31605de81fce5226989e9cce6addb64cec67",
+      "head_sha": "46f9f809696b6b9ee510cfe65fa1008acab391a2"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/claude-home-read-guard.js",
+      "mode": "100644",
+      "before": "c9185ce61b54c7df599b672fef44ae7aaff557c3",
+      "after": "54c9ea06883d954cf6bb3cc130d3efa523d97c62"
+    }
+  ]
+}

@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-RFL.md@ed84a3165edbf6090966ec11410294c754727190#conv-RFL",
+  "plan_base_sha": "ed84a3165edbf6090966ec11410294c754727190",
+  "trio_artifact": "trio-conv-RFL.json",
+  "pm_ruling": "01M9K9EM79K96S5PTNVZQ6WQER",
+  "note": "PM ruling 01M9K9EM79K96S5PTNVZQ6WQER: one single-seat SHIP-AS-IS review (of e1332e48e034de884d1cbd554ae30780dc29c1b6) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-RFL",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "e1332e48e034de884d1cbd554ae30780dc29c1b6",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=queue fallback and exit 3, waiting_on/merged pick, slot cap and ttl, held-vs-unusable lock rc including 124, claim-walk recheck, EXIT-trap release on mktemp/mkdir/detach failure, detach poll before disarm, ticket-run argv and brief header, hetero finish hook, negative controls 5–11, and the scripts vs plugin mirror; evidence=both dispatch-refill.sh blobs are 41b28fac45 and both hetero hunks are 02f9721e3a; case 9 reads timeout N from candidate_is_startable and requires green wall time in [N, N+2] while the stripped-timeout mutant is killed at N-8; cases 5–8 and 10–11 each sed one gate (waiting_on, merged recheck, EXIT trap, fleet claim, mkdir/detach, held grep) and assert the reverted outcome; lock_acquire returns 2 on rc 124 before the held grep, and a non-held hub error exits 1 with nothing dispatched; the hetero hook is backgrounded, disowned, and gated on AUTOPILOT_AUTO_REFILL=1 so the finished-row exit path stays unchanged; conclusion=the frozen refill contract holds on the inspected paths and no in-scope correctness, security, or completeness failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-AFOVVE",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "cd8185e243f23b6c642649a65656cc3239aa9825dc756932ace6460161bb5331",
+      "head_sha": "e1332e48e034de884d1cbd554ae30780dc29c1b6"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "20c71064acb2ede192016f91072d9c1703fafccd",
+      "after": "adf69042994cb672769b64e29d018fc64e7681a9"
+    },
+    {
+      "path": "scripts/dispatch-refill.sh",
+      "mode": "100644",
+      "before": null,
+      "after": "41b28fac451a3014a2eed9fd809ee84e692b05d1"
+    }
+  ]
+}

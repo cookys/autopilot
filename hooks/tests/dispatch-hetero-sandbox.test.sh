@@ -7,7 +7,7 @@ export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests ca
 #              parent really is writable, so the next case is not an empty test)
 #            - sandbox ON : the write fails (EROFS), the file does not exist, the result JSON
 #              records the denied write, the fingerprint is untouched (status committed).
-#   nested : a worktree under <repo>/.claude/worktrees with the sandbox on is refused.
+#   nested : a worktree under <repo>/.claude/worktrees with the sandbox on is moved outside the repo and continues.
 #   gitfile: a worker that repoints $WT/.git at a clone whose config sets core.fsmonitor must not get
 #            that command run by the rail outside the sandbox.
 #            - sandbox ON : the gitfile is read-only, the rewrite fails, the command never runs.
@@ -31,6 +31,39 @@ export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests ca
 #            spawn). These cases run even when bwrap is missing. A non-local
 #            endpoint (glm) and a reviewer dispatch stay as before.
 # Seam: a stub `claude` on PATH, no real model, no GPU. Own temp dirs.
+#
+# TMPDIR hygiene: lib.sh creates TEST_TMP under $TMPDIR (mktemp -d -t). On a host whose
+# /tmp is a read-only mount — or when the caller cleared TMPDIR (`env -u TMPDIR`, as the
+# task's verify command does) — that fails before the first assertion. Fall back to a
+# writable dir only in that case; a normal writable /tmp or explicit TMPDIR is untouched.
+#
+# Unlike dispatch-hetero-agent-commit-secret.test.sh, this suite drives the rail, which
+# resolves its own private runs dir under $TMPDIR and refuses a private dir whose parent
+# chain is not owned by this user or root (scripts/lib/runtime-paths.js). On a host where
+# /run is owned by another uid (nobody), /run/user/<uid> is therefore unusable here, so
+# each candidate is checked against that rule before it is adopted.
+__tt_usable_base() {
+  local d="$1" p="" s
+  [ -n "$d" ] && [ -d "$d" ] && [ -w "$d" ] || return 1
+  case "$d" in /run/*|/run) return 1 ;; esac   # the rail's private-dir rule rejects it when /run is foreign-owned
+  p="$d"
+  while [ "$p" != "/" ] && [ -n "$p" ]; do
+    s="$(stat -c %u "$p" 2>/dev/null)" || return 1
+    [ "$s" = "$(id -u)" ] || [ "$s" = 0 ] || return 1
+    p="${p%/*}"; [ -n "$p" ] || p="/"
+  done
+  return 0
+}
+if ! { [ -n "${TMPDIR:-}" ] && [ -d "$TMPDIR" ] && [ -w "$TMPDIR" ]; } \
+   && ! { [ -z "${TMPDIR:-}" ] && [ -d /tmp ] && [ -w /tmp ]; }; then
+  for __tt_tmp_base in "${XDG_RUNTIME_DIR:-}" "/run/user/$(id -u)" /dev/shm; do
+    __tt_usable_base "$__tt_tmp_base" && break
+    __tt_tmp_base=""
+  done
+  [ -n "$__tt_tmp_base" ] || { echo "FAIL [$TEST_NAME] no writable scratch base for TEST_TMP (TMPDIR, /tmp, XDG_RUNTIME_DIR, /run/user, /dev/shm all unusable)" >&2; exit 1; }
+  mkdir -p "$__tt_tmp_base/autopilot-test-tmp" && export TMPDIR="$__tt_tmp_base/autopilot-test-tmp"
+  unset __tt_tmp_base __tt_usable_base
+fi
 . "$(dirname "$0")/lib.sh"
 install_cli_sentinels
 eq() { assert_eq "$2" "$1" "$3"; }  # eq <expected> <actual> <msg>
@@ -59,10 +92,25 @@ BINDIR="$TEST_TMP/bin"; mkdir -p "$BINDIR"
 # stub claude: one edit inside the worktree (cwd), and, when asked, an attempt to write into
 # the main checkout. The stub reports the attempt on stderr like a shell would (it lands in the
 # worker log, where the rail looks for EROFS lines).
-cat > "$BINDIR/claude" <<'EOS'
+#
+# The spawned-marker path is BAKED INTO the stub body, not read from $STUB_SENTINEL: since
+# 2ae7b161ff every dispatch-hetero worker starts under `env -i` + WORKER_ENV_ALLOWLIST_*, so a
+# test-only variable never reaches the child (verified: TMPDIR/HOME/AUTOPILOT_EVIDENCE_NOTES
+# arrive, STUB_SENTINEL does not). The stub file is this fixture's own, so it carries the path.
+SENTINEL="$TEST_TMP/claude-spawned"
+# The gitlink mode (commit/stage) is a per-CASE value, so (unlike SENTINEL's fixed path) it
+# cannot be baked directly. It travels in a file whose PATH is baked in: the test writes the
+# mode before each gitlink case. STUB_GITLINK_ADD itself, like every test-only var, is dropped
+# by the worker's env -i allowlist (2ae7b161ff) and never reaches the stub.
+GITLINK_MODE_FILE="$TEST_TMP/gitlink-mode"
+rm -f "$GITLINK_MODE_FILE"
+cat > "$BINDIR/claude" <<EOS
 #!/usr/bin/env bash
 cat >/dev/null
-[ -n "${STUB_SENTINEL:-}" ] && echo spawned > "$STUB_SENTINEL"
+echo spawned > "$SENTINEL"
+GITLINK_MODE_FILE="$GITLINK_MODE_FILE"
+EOS
+cat >> "$BINDIR/claude" <<'EOS'
 echo edited >> sandbox-edit.txt
 if [ -n "${STUB_PARENT_TARGET:-}" ]; then
   echo leaked > "$STUB_PARENT_TARGET"
@@ -82,6 +130,12 @@ if [ -n "${STUB_NESTED_ATTACK:-}" ]; then
     && git add -A && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -q -m n \
     && git config filter.x.clean "$STUB_PWN_HOOK" && git config core.fsmonitor "$STUB_PWN_HOOK" \
     && echo y >> f.txt && cd ..; } || echo "nested attack failed: $?" >&2
+fi
+# STUB_GITLINK_ADD is dropped by the worker's env -i allowlist, so the test writes the mode to
+# the baked-in file; the stub prefers an env value (a host that forwards it) and falls back to
+# the file. With neither set, no gitlink is added (the default for every non-gitlink case).
+if [ -z "${STUB_GITLINK_ADD:-}" ] && [ -n "${GITLINK_MODE_FILE:-}" ] && [ -f "$GITLINK_MODE_FILE" ]; then
+  STUB_GITLINK_ADD="$(cat "$GITLINK_MODE_FILE" 2>/dev/null || true)"
 fi
 if [ -n "${STUB_GITLINK_ADD:-}" ]; then
   # a gitlink (mode 160000) outside any output path; STUB_GITLINK_ADD=commit also commits it from inside the worker
@@ -152,7 +206,6 @@ export AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="t"
 export AUTOPILOT_ENDPOINT_GLM_URL="http://127.0.0.1:9"
 export AUTOPILOT_ENDPOINT_GLM_TOKEN="t"
 export AUTOPILOT_ENDPOINT_PREPROBE=off
-SENTINEL="$TEST_TMP/claude-spawned"
 
 # A listed local endpoint with no --sandbox flag implies bwrap (PM 01M9FJKVD9).
 # Missing the flag is not local_implementer_sandbox_required. bwrap itself still
@@ -279,23 +332,29 @@ esac
 CCSHIM_SECRET_URL="http://127.0.0.1:9/ccshim-base"
 CCSHIM_SECRET_TOKEN="sekrit-ccshim-token-XY"
 ENVDROP_BIN="$TEST_TMP/envdrop-bin"; mkdir -p "$ENVDROP_BIN"
-cat > "$ENVDROP_BIN/claude" <<'EOS'
+ARGV_REC="$TEST_TMP/ccshim-argv.txt"
+# Same bake-in as $BINDIR/claude: the worker's `env -i` allowlist drops test-only variables
+# (2ae7b161ff), so the marker and record paths live in the stub body. The unshare wrapper
+# below is the env-clearing prefix under test, so it stays as it was.
+cat > "$ENVDROP_BIN/claude" <<EOS
 #!/usr/bin/env bash
 cat >/dev/null
-[ -n "${STUB_SENTINEL:-}" ] && echo spawned > "$STUB_SENTINEL"
+echo spawned > "$SENTINEL"
 {
-  printf 'URL=%s\n' "${ANTHROPIC_BASE_URL-}"
-  printf 'TOKEN=%s\n' "${ANTHROPIC_AUTH_TOKEN-}"
+  printf 'URL=%s\n' "\${ANTHROPIC_BASE_URL-}"
+  printf 'TOKEN=%s\n' "\${ANTHROPIC_AUTH_TOKEN-}"
   printf 'ARGV='
-  printf '%s\n' "$@"
+  printf '%s\n' "\$@"
   printf 'CMDLINE='
   tr '\0' '\n' < /proc/self/cmdline
   left=0
-  for d in "${TMPDIR:-/tmp}"/dispatch-hetero-ccshim-env-*; do
-    [ -e "$d" ] && left=1
+  for d in "\${TMPDIR:-/tmp}"/dispatch-hetero-ccshim-env-*; do
+    [ -e "\$d" ] && left=1
   done
-  printf 'ENVDIR_LEFT=%s\n' "$left"
-} > "${STUB_ARGV_FILE:-/dev/null}"
+  printf 'ENVDIR_LEFT=%s\n' "\$left"
+} > "$ARGV_REC"
+EOS
+cat >> "$ENVDROP_BIN/claude" <<'EOS'
 if [ -z "${ANTHROPIC_BASE_URL:-}" ] || [ -z "${ANTHROPIC_AUTH_TOKEN:-}" ]; then
   printf '%s\n' '{"type":"result","is_error":true,"terminal_reason":"api_error","result":"Not logged in · Please run /login"}'
   exit 1
@@ -315,7 +374,6 @@ exec /usr/bin/env -i PATH="$PATH" HOME="${HOME:-}" USER="${USER:-}" LOGNAME="${L
   TMPDIR="${TMPDIR:-/tmp}" STUB_SENTINEL="${STUB_SENTINEL:-}" STUB_ARGV_FILE="${STUB_ARGV_FILE:-}" "$@"
 EOS
 chmod +x "$ENVDROP_BIN/claude" "$ENVDROP_BIN/unshare"
-ARGV_REC="$TEST_TMP/ccshim-argv.txt"
 # Negative control (f-red): drop the load and the AUTOPILOT_ENV_PROBE post-condition.
 PRE_ENVDROP="$TEST_TMP/pre-envdrop"; make_pre_tree "$PRE_ENVDROP"
 rm -f "$PRE_ENVDROP/scripts/dispatch-hetero.sh"
@@ -532,14 +590,14 @@ eq '0' "$(printf '%s' "$OUT" | result_json | jfield sandbox_blocked_writes)" "tr
 eq '[]' "$(printf '%s' "$OUT" | result_json | jfield sandbox_blocked_samples)" "transcript-symlink: its path is not sampled"
 unset STUB_TRANSCRIPT_SYMLINK
 
-# ---- nested worktree + sandbox -> refused (the default placement is <repo>/.claude/worktrees)
+# ---- nested worktree + sandbox -> moved outside the repo, then continues
 run_case bwrap 0
-eq '"precondition_failed"' "$(status_of)" "nested: sandbox with the default (in-repo) worktree is refused (rc=$RC)"
-case "$(printf '%s' "$OUT" | result_json | jfield error)" in
-  *"sits inside the working tree"*) eq 0 0 "nested: the error explains the rule" ;;
-  *) fail "nested: error text: $(printf '%s' "$OUT" | result_json | jfield error)" ;;
+eq '"committed"' "$(status_of)" "nested: sandbox with the default (in-repo) placement is moved and commits (rc=$RC)"
+case "$(cat "$TEST_TMP/stderr" 2>/dev/null)" in
+  *"NOTE — worktree moved outside repo working tree:"*) eq 0 0 "nested: stderr notes the moved worktree" ;;
+  *) fail "nested: missing NOTE: $(tail -c 500 "$TEST_TMP/stderr" 2>/dev/null)" ;;
 esac
-eq "0" "$({ /bin/ls -A "$SBX/.claude/worktrees" 2>/dev/null || true; } | wc -l | tr -d ' ')" "nested: no worktree was created"
+eq "0" "$({ /bin/ls -A "$SBX/.claude/worktrees" 2>/dev/null || true; } | wc -l | tr -d ' ')" "nested: no worktree was left inside the repo"
 # the same default placement without the sandbox still works (the rule is sandbox-only)
 run_case none 0
 eq '"committed"' "$(status_of)" "nested control: without the sandbox the in-repo worktree still commits (rc=$RC)"
@@ -563,7 +621,7 @@ run_case off 0 --worktree-parent "$WTPARENT"
 eq "no" "$([ -e "$PWN_FILE" ] && echo yes || echo no)" "gitfile(off): the rail ran no git against the repointed worktree (file written outside: $([ -e "$PWN_FILE" ] && echo YES || echo no))"
 eq '"boundary_rejected"' "$(status_of)" "gitfile(off): the round is not committed, status boundary_rejected (rc=$RC)"
 case "$(printf '%s' "$OUT" | result_json | jfield error)" in
-  *worktree_gitfile_tampered*) eq 0 0 "gitfile(off): the result JSON error names worktree_gitfile_tampered" ;;
+  *gitfile_repointed*) eq 0 0 "gitfile(off): the result JSON error names gitfile_repointed" ;;
   *) fail "gitfile(off): error text: $(printf '%s' "$OUT" | result_json | jfield error)" ;;
 esac
 unset STUB_GITFILE_ATTACK STUB_PWN_HOOK
@@ -668,7 +726,7 @@ eq "" "$(git -C "$GL" diff --ignore-submodules=all --name-only "$GL_BASE..HEAD")
 eq "forbidden/gl" "$(git -C "$GL" diff --ignore-submodules=dirty --name-only "$GL_BASE..HEAD")" "gitlink control: dirty keeps a committed gitlink visible"
 # behavioural: the rail's own diff/status see a gitlink the worker added (committed by the worker, or only staged)
 for glmode in commit stage; do
-  export STUB_GITLINK_ADD="$glmode"
+  export STUB_GITLINK_ADD="$glmode"; printf '%s\n' "$glmode" > "$GITLINK_MODE_FILE"
   run_case none 0 --worktree-parent "$WTPARENT"
   eq '"boundary_rejected"' "$(status_of)" "gitlink($glmode): the content gate rejects the gitlink (rc=$RC)"
   case "$(printf '%s' "$OUT" | result_json | jfield error)" in
@@ -677,7 +735,7 @@ for glmode in commit stage; do
   esac
   eq "2" "$(printf '%s' "$OUT" | result_json | jfield files_changed)" "gitlink($glmode): the rail's own diff counts the gitlink (sandbox-edit.txt + forbidden/gl)"
 done
-unset STUB_GITLINK_ADD
+unset STUB_GITLINK_ADD; rm -f "$GITLINK_MODE_FILE"
 # g4: `submodule.<name>.ignore` in .gitmodules (the worktree copy is worker-writable) and in config is honoured by a
 # diff that carries no --ignore-submodules flag. With ignore=all on the path, a committed or staged gitlink change is
 # invisible to a plain diff; `--ignore-submodules=none` shows it. The control proves the scan below is not vacuous.
@@ -708,7 +766,7 @@ printf '[submodule "gl"]\n\tpath = forbidden/gl\n\turl = ./nowhere\n\tignore = a
 $GIT -C "$GMR" add .gitmodules; $GIT -C "$GMR" commit -q -m base
 export RUN_REPO="$GMR"
 for glmode in commit stage; do
-  export STUB_GITLINK_ADD="$glmode"
+  export STUB_GITLINK_ADD="$glmode"; printf '%s\n' "$glmode" > "$GITLINK_MODE_FILE"
   run_case none 0 --worktree-parent "$WTPARENT"
   eq '"boundary_rejected"' "$(status_of)" "g4 ignore=all($glmode): the content gate still rejects the gitlink (rc=$RC)"
   case "$(printf '%s' "$OUT" | result_json | jfield error)" in
@@ -717,7 +775,7 @@ for glmode in commit stage; do
   esac
   eq "2" "$(printf '%s' "$OUT" | result_json | jfield files_changed)" "g4 ignore=all($glmode): files_changed counts the gitlink (sandbox-edit.txt + forbidden/gl)"
 done
-unset STUB_GITLINK_ADD RUN_REPO
+unset STUB_GITLINK_ADD RUN_REPO; rm -f "$GITLINK_MODE_FILE"
 
 # ---- bwrap unavailable -> fail closed
 NOBW="$TEST_TMP/nobwrap-bin"; mkdir -p "$NOBW"

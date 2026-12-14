@@ -1,0 +1,57 @@
+{
+  "plan": "autopilot:project/plans/2026-12-11-followup-a.md@b840f0d6e108fd747bac4fb6a10470c653da5161#followup-a",
+  "plan_base_sha": "b840f0d6e108fd747bac4fb6a10470c653da5161",
+  "trio_artifact": "trio-followup-a.json",
+  "pm_ruling": "01M9JHKYQFVKTJ8RBVAHS04RNJ",
+  "note": "PM ruling 01M9JHKYQFVKTJ8RBVAHS04RNJ: one single-seat SHIP-AS-IS review (of 2aaf004bdacb8e5856e1591b15bd03b1bad0006e) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "followup-a",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "2aaf004bdacb8e5856e1591b15bd03b1bad0006e",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=hooks/askpm-remind.js Stop 1 handle() path and header comment, hooks/askpm-remind.test.js Stop 1/Stop 2 assertions, and all three updated askpm-remind entries in hooks/README.md; evidence=Stop 1 now guards and calls writeReply(env, pendingReply, { ask_id: askId, session_id: gate.ask.session_id }) right after appending the reminded row so non-blocking systemMessage turns do not lose the reply while relying on writeReply deduplication if Stop 2 still runs, hooks/askpm-remind.test.js asserts the single reply row's text, lines, and ask_id immediately after Stop 1 prior to the Stop 2 block, and hooks/README.md lines 133, 289, and 533 accurately match the implementation; conclusion=the change is complete, safe, and consistent across code, tests, and docs with no in-scope MUST-FIX defect remaining",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-RL7Ngi",
+      "error": null,
+      "usage": {
+        "total_tokens": 10138,
+        "input_tokens": 6570,
+        "output_tokens": 3568,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "3ce1de27cefb139b1ec175a96535c674bc7fb6e304f66f263c7764fd47c6e295",
+      "head_sha": "2aaf004bdacb8e5856e1591b15bd03b1bad0006e"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/README.md",
+      "mode": "100644",
+      "before": "431d0f855b3a094f9ff3b0b326ee23083650ba41",
+      "after": "933fca00ca1d8d3d28aad4743fceb6b06fffb2fe"
+    },
+    {
+      "path": "hooks/askpm-remind.js",
+      "mode": "100644",
+      "before": "bfac439dc526735b1b8d755d4cf217620b9e4b26",
+      "after": "79dcb03a712707d80712b283985ab5159f93665d"
+    },
+    {
+      "path": "scripts/pm-ask.js",
+      "mode": "100644",
+      "before": "f31417dad09205e19a14d76543f7142b61c6bbc0",
+      "after": "30eea2d5b11146e163657bd25ad8ccec1041ace2"
+    }
+  ]
+}

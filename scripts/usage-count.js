@@ -8,7 +8,8 @@
 // Reads every .jsonl file in the local state dir (lib/state-dir.js) plus each --dir (--export instead treats --dir as an override), so it reads the local ledger
 // (skill-usage-YYYY-MM.jsonl, dispatch-usage-YYYYMM.jsonl) and the bundles received from other hosts alike; rows are told
 // apart by their `schema` (skill_usage/1, dispatch_usage/1), other lines are skipped. A skill row counts when its ts is inside
-// the window; a dispatch run counts once per run_id (last row wins, so a start row and its finished row are one run; the same
+// the window; a dispatch run counts once per run_id (a finished row, ended_at set, beats a later running start row; a closing
+// row that omits started_at, model, or fallbacks keeps those fields from the other row of the same run_id; the same
 // row seen in two dirs is one run) when its started_at (else ended_at) is inside the window.
 // Seat of a row: seat, else requester.member, else courier, else host:<host>, else (unknown). Engine: served runner/model.
 // Output (plain): `skill<TAB>seat<TAB>skill<TAB>count` and `dispatch<TAB>seat<TAB>runner/model<TAB>count`, one line per group,
@@ -56,8 +57,23 @@ function* rowsOf(dir) {
 }
 
 const strOr = (v) => (typeof v === 'string' && v ? v : null);
+const finishedRow = (r) => r.ended_at != null;
+const blankFallbacks = (v) => !Array.isArray(v) || v.length === 0;
 
-// Collect rows inside the window. Returns { skills: [row], runs: [row] } with dispatch rows already last-wins per run_id.
+// Keep a finished row over a running start row. Fill started_at, model, and fallbacks from the other row when the
+// closing row left them blank (agent-usage-close writes null / []). A start row that arrives after the close backfills
+// the same fields without turning a finished run back into running.
+function mergeDispatch(prev, next) {
+  const keepPrev = finishedRow(prev) && !finishedRow(next);
+  const base = { ...(keepPrev ? prev : next) };
+  const fill = keepPrev ? next : prev;
+  if (!Number.isInteger(base.started_at) && Number.isInteger(fill.started_at)) base.started_at = fill.started_at;
+  if (!strOr(base.model) && strOr(fill.model)) base.model = fill.model;
+  if (blankFallbacks(base.fallbacks) && !blankFallbacks(fill.fallbacks)) base.fallbacks = fill.fallbacks;
+  return base;
+}
+
+// Collect rows inside the window. Returns { skills: [row], runs: [row] } with one dispatch row per run_id.
 function collect(dirs, days, now) {
   const cutoff = now - days * DAY;
   const skills = new Map();
@@ -70,8 +86,7 @@ function collect(dirs, days, now) {
         skills.set(`${r.ts}\u0001${r.seat}\u0001${r.session_id}\u0001${r.skill}\u0001${r.host}`, r);
       } else if (r.schema === 'dispatch_usage/1' && strOr(r.run_id)) {
         const prev = runs.get(r.run_id);
-        // last row wins: a finished row (has ended_at) replaces a running start row
-        if (!prev || (r.ended_at !== null && r.ended_at !== undefined) || (prev.ended_at === null || prev.ended_at === undefined)) runs.set(r.run_id, r);
+        runs.set(r.run_id, prev ? mergeDispatch(prev, r) : r);
       }
     }
   }

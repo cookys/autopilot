@@ -44,6 +44,7 @@ const os = require('os');
 const path = require('path');
 const { resolveFleetSeat } = require('./_shared/fleet-seat.js');
 const { readTranscriptTail } = require('./lib/read-transcript-tail.js');
+const pmForce = require('./lib/pm-force.js');
 
 const VERDICT_RE = /判定：(已經有|部分有|沒有|衝突)/;
 const REF_RE = /[\w./-]+@[0-9a-f]{7,40}/gi;
@@ -268,6 +269,36 @@ function hostHit(line, names) {
   return names.find((name) => line.includes(name)) || null;
 }
 
+// pm-force on a Stop hook (no tool_input of its own): the force reason rides on the model's most
+// recent tool call in the just-ended turn. Scan the transcript tail newest-first for the first
+// tool_use carrying a non-empty reason, but stop at the current turn's real user entry: a force
+// carried in an EARLIER turn must not silently disarm this hook on later turns. Within one
+// assistant message the content blocks are scanned newest-first too. Fail-open: any read/parse
+// problem returns null (no force).
+function forceCallFromTranscript(input) {
+  const tp = input && input.transcript_path;
+  if (typeof tp !== 'string' || !tp) return null;
+  let tail;
+  try { tail = readTranscriptTail(tp, undefined, tailHasRealUser).text; } catch { return null; }
+  const entries = parseEntries(tail);
+  const userIdx = lastUserIndex(entries);
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    // Reached the current turn's real user boundary (or the start of the window): older entries
+    // belong to earlier turns and must not contribute a force reason.
+    if (i === userIdx) break;
+    const e = entries[i];
+    if (roleOf(e) !== 'assistant') continue;
+    const content = e.message && e.message.content;
+    if (!Array.isArray(content)) continue;
+    for (let j = content.length - 1; j >= 0; j -= 1) {
+      const b = content[j];
+      if (!b || b.type !== 'tool_use' || !b.name) continue;
+      if (pmForce.forceReason(b.name, b.input) !== '') return { toolName: b.name, toolInput: b.input };
+    }
+  }
+  return null;
+}
+
 function decide(input) {
   if (resolveFleetSeat(input) !== 'pm') return { action: 'silent' };
   if (input && input.stop_hook_active === true) return { action: 'pass' };
@@ -337,15 +368,27 @@ function decide(input) {
 function main() {
   try {
     const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-    const result = decide(input && typeof input === 'object' ? input : {});
+    const obj = input && typeof input === 'object' ? input : {};
+    const result = decide(obj);
     if (result.log) {
       const file = logPath();
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.appendFileSync(file, `${result.log}\n`);
     }
     if (result.action === 'block' || result.action === 'unknown') {
-      if (result.action === 'unknown') process.stderr.write(`pm-intake-b: unknown: ${result.reason}\n`);
-      process.stdout.write(`${JSON.stringify(result.action === 'unknown' ? { decision: 'block', stop_unknown: true, reason: result.reason } : { decision: 'block', reason: result.reason })}\n`);
+      let blockResult = result;
+      if (result.action === 'block') {
+        const fc = forceCallFromTranscript(obj);
+        const pf = pmForce.decision(fc ? fc.toolName : '', fc ? fc.toolInput : {}, process.env);
+        if (pf.bypass) {
+          pmForce.audit({ op: pf.op, bypassed: ['pm-intake-b'], reason: pf.reason }, process.env);
+          process.stderr.write(`pm-intake-b: pm-force 放行（${pf.reason}），已寫稽核。\n`);
+          return;
+        }
+        if (pf.notPm) blockResult = { ...result, reason: `${result.reason} ${pf.notPmTag}` };
+      }
+      if (blockResult.action === 'unknown') process.stderr.write(`pm-intake-b: unknown: ${blockResult.reason}\n`);
+      process.stdout.write(`${JSON.stringify(blockResult.action === 'unknown' ? { decision: 'block', stop_unknown: true, reason: blockResult.reason } : { decision: 'block', reason: blockResult.reason })}\n`);
     }
   } catch (err) {
     process.stderr.write(`pm-intake-b: fail-open: ${err && err.message}\n`);

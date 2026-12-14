@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-WTC.md@865523f29d6e4aa25d0aec16bce09e8a34a95999#conv-WTC",
+  "plan_base_sha": "865523f29d6e4aa25d0aec16bce09e8a34a95999",
+  "trio_artifact": "trio-conv-WTC.json",
+  "pm_ruling": "01M9K9EM79K96S5PTNVZQ6WQER",
+  "note": "PM ruling 01M9K9EM79K96S5PTNVZQ6WQER: one single-seat SHIP-AS-IS review (of 38786d9e55c49ac0b76b4f823c0c5ef62bdf6c20) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-WTC",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "38786d9e55c49ac0b76b4f823c0c5ef62bdf6c20",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=selfTranscriptDir CLAUDE_CONFIG_DIR branch and ~/.claude fallback; new --self fixture path, slug, child env, and turns_total assertion; production gate/redline code left untouched evidence=configDir is process.env.CLAUDE_CONFIG_DIR or homedir/.claude, then projects/projectSlug; the only jsonl is one assistant record at profile/projects/<path.resolve slug>/own.jsonl while HOME is tmpDir, so the pre-change homedir/.claude path has no file and turns_total===1 goes red if the branch is removed; expected 1 matches that single record; the diff does not edit redline, seat, or other gate logic conclusion=the WTC path is taken from the live config dir, the new test is a revert-red control, the slug and default layout stay aligned with the old resolver, and no existing gate is widened",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-BoEiP6",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 1,
+      "diff_sha256": "431fdf32acbde4e021a190ee4851a921a8970237726be9f2790f3409287f7115",
+      "head_sha": "38786d9e55c49ac0b76b4f823c0c5ef62bdf6c20"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/wasted-turns-report.js",
+      "mode": "100755",
+      "before": "d1aeaf60091c6db49e532bbd849f075f3d7303fc",
+      "after": "534fa8b223a9c7d08d652097bf2335dd7781a7ee"
+    }
+  ]
+}

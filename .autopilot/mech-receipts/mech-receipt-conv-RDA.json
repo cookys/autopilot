@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-RDA.md@e139d3f39502da9e23ff8131fee76dd6aa8b152c#conv-RDA",
+  "plan_base_sha": "e139d3f39502da9e23ff8131fee76dd6aa8b152c",
+  "trio_artifact": "trio-conv-RDA.json",
+  "pm_ruling": "01M9PJ17S9AGZKT9KGARFA7MSH",
+  "note": "PM ruling 01M9PJ17S9AGZKT9KGARFA7MSH: one single-seat SHIP-AS-IS review (of 26b52ad966b484288b0f207770b93be4b0d7e39b) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-RDA",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "26b52ad966b484288b0f207770b93be4b0d7e39b",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=railRunsDir/fastRoot in both runtime-paths.js copies, disk-refused resolveRunsDir precedence, wait-dispatch-results default runs dir, rail-runs-dir CLI, neg mutations, and the three new acceptance tests; evidence=AUTOPILOT_DISPATCH_RUNS_DIR returns runsDir before any fast-tmp rewrite, only \"\"|/tmp|/tmp/ consult fastRoot, explicit TMPDIR returns unchanged, off/unwritable/mkdir failure degrade to runsDir, resolveRunsDir still prefers the runs-dir env then MANIFEST_DIR_PATH, both codex mirrors share preimage hashes 9d4f85355c/8bd5e493d5/470b7629b8 and the same patch, rail-runs-dir --ensure exits 2 before ensureTmpdir, and the neg cases (fastRoot replaced by null; explicit-TMPDIR guard replaced by if(false)) each break the named railRunsDir test while ensure/evaluate trust logic is untouched; conclusion=RDA alignment, a computed readout, red-on-revert coverage, mirror parity, and the existing gates all hold, so no in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-aVlBQN",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "8a6658a1a9adbaae0a2831937a26c38104673942d71b14f0f75469b7938b4701",
+      "head_sha": "26b52ad966b484288b0f207770b93be4b0d7e39b"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/disk-refused-dispatches.js",
+      "mode": "100644",
+      "before": "8bd5e493d541c662b8cfc3e55c8cf050236271a1",
+      "after": "0447bb0fb3b4ebd831a8aba6060cfe73ef4a5736"
+    },
+    {
+      "path": "scripts/lib/runtime-paths.js",
+      "mode": "100644",
+      "before": "9d4f85355c1f4227de4ab3390c256bf603e1c5fb",
+      "after": "6c1ae0fd97da8c007ee21e302aa4544368ecc9ad"
+    },
+    {
+      "path": "scripts/wait-dispatch-results.js",
+      "mode": "100755",
+      "before": "470b7629b87c103286ebc75509fc79887e5c3d3b",
+      "after": "6216018953e3dd1967e37422759fc2db35d27035"
+    }
+  ]
+}

@@ -4,11 +4,11 @@
 #      -> ready:true, url_safe:true, transport_security:plaintext_private
 #   2. SAME http private-range endpoint WITHOUT the opt-in
 #      -> ready:false, missing[] contains url_unsafe + transport_optin_required,
-#         and dispatch-hetero.sh has the die_precondition gate at apply_runner_local
+#         and dispatch-hetero.sh notes an unlisted --endpoint instead of refusing it
 #   3. http HOSTNAME endpoint (DNS name, not IP literal) even WITH the opt-in
 #      -> ready:false, missing[] contains url_unsafe
 #   4. Unlisted endpoint name with --runner local
-#      -> dispatch-hetero.sh refuses with the L3517 die_precondition message
+#      -> dispatch-hetero.sh prints a NOTE and does not refuse the name
 
 . "$(dirname "$0")/lib.sh"
 
@@ -42,8 +42,11 @@ assert_eq "1" "$rc" "private-range http without opt-in exits 1"
 assert_contains "$out" '"ready":false' "private-range http without opt-in is ready:false"
 assert_contains "$out" '"url_unsafe"' "private-range http without opt-in missing[] has url_unsafe"
 assert_contains "$out" '"transport_optin_required"' "private-range http without opt-in missing[] has transport_optin_required"
-if ! grep -q 'die_precondition "--runner local refuses unlisted --endpoint' "$DISPATCH_SH"; then
-  fail "dispatch-hetero.sh missing L3517 die_precondition path"
+if ! grep -q 'NOTE — --endpoint' "$DISPATCH_SH"; then
+  fail "dispatch-hetero.sh missing unlisted-endpoint NOTE"
+fi
+if grep -q 'refuses unlisted --endpoint' "$DISPATCH_SH"; then
+  fail "dispatch-hetero.sh still refuses an unlisted --endpoint"
 fi
 
 # 3. http HOSTNAME endpoint (DNS name, not IP literal) even WITH the opt-in
@@ -59,14 +62,23 @@ assert_eq "1" "$rc" "http hostname with plaintext-private opt-in exits 1"
 assert_contains "$out" '"ready":false' "http hostname with opt-in is ready:false"
 assert_contains "$out" '"url_unsafe"' "http hostname with opt-in missing[] has url_unsafe"
 
-# 4. Unlisted endpoint name with --runner local -> dispatch-hetero refuses with L3517 precondition
+# 4. Unlisted endpoint name with --runner local -> NOTE, not a refusal of the name.
+# apply_runner_local runs only after the caller is inside a git checkout.
+UNLISTED_REPO="$TEST_TMP/unlisted-repo"
+mkdir -p "$UNLISTED_REPO" "$TEST_TMP/unlisted-tmp"
+git -C "$UNLISTED_REPO" init -q
+git -C "$UNLISTED_REPO" config user.email t@example.com
+git -C "$UNLISTED_REPO" config user.name T
+git -C "$UNLISTED_REPO" commit -q --allow-empty -m base
+printf 'x\n' > "$TEST_TMP/unlisted-prompt.txt"
 rc=0
 err="$(
-  AUTOPILOT_ENDPOINTS_ENV="$EMPTY_ENV" \
-  bash "$DISPATCH_SH" --runner local --endpoint unlisted_test_ep --prompt "x" 2>&1 >/dev/null
+  cd "$UNLISTED_REPO" && AUTOPILOT_ENDPOINTS_ENV="$EMPTY_ENV" TMPDIR="$TEST_TMP/unlisted-tmp" \
+  bash "$DISPATCH_SH" --no-verify-tip --context-window off --runner local --pin-reason "test fixture" \
+    --endpoint unlisted_test_ep --prompt-file "$TEST_TMP/unlisted-prompt.txt" --branch feat/unlisted 2>&1 >/dev/null
 )" || rc=$?
-assert_neq "0" "$rc" "dispatch-hetero --runner local refuses unlisted endpoint"
-assert_contains "$(cat "$DISPATCH_SH")" "refuses unlisted --endpoint" "unlisted endpoint precondition exists"
+assert_contains "$err" "NOTE — --endpoint unlisted_test_ep is not listed" "unlisted endpoint prints a NOTE"
+assert_not_contains "$err" "refuses unlisted --endpoint" "unlisted endpoint is not refused"
 
 # 5. No token: loopback and opted-in private-range endpoints are ready; public ones are not.
 res() { # <name> <url> [transport] -> out, rc (no token variable is set at all)

@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-ARB.md@02fc69b9023a349bf3ccdde8e2866b6b4e7e6a6a#conv-ARB",
+  "plan_base_sha": "02fc69b9023a349bf3ccdde8e2866b6b4e7e6a6a",
+  "trio_artifact": "trio-conv-ARB.json",
+  "pm_ruling": "01M9CZ29HP16FZ7TRPPPE5KFGH",
+  "note": "PM ruling 01M9CZ29HP16FZ7TRPPPE5KFGH: one single-seat SHIP-AS-IS review (of d3277016540a4f465e7be2ccfde9ac82c74dc73b) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-ARB",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "d3277016540a4f465e7be2ccfde9ac82c74dc73b",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=eachJsonlRow 1 MiB reassembly, broken-line skip, EOF partial line, byte count in readJsonl/loadFile, additive export, scripts vs platforms/codex/plugin mirror; evidence=tail is held until byte 0x0A before utf8/JSON.parse, fd closed in finally, bytes is the sum of readSync counts; the new test uses a 1536 KiB field so the record crosses a chunk, expects rows [1, 2], compares big.length to the fixture and bytes to stat size, and dropping the carry would yield [2]; both js hunks match and no existing assertion or export was removed; conclusion=span handling, live counts, mirror parity, and prior skip/export gates hold, so no in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-8Imvg0",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "27f16284b66820ccbd4e9ce9c4a797b1af0086bd7514a0995ab4c0c5c6c33c41",
+      "head_sha": "d3277016540a4f465e7be2ccfde9ac82c74dc73b"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/ar-friction.js",
+      "mode": "100755",
+      "before": "dd8f70adb78e63162fb4d7afb4e5b2672c607fc5",
+      "after": "a92b0d8365765ef63b992cf3cd51461bdddf33ee"
+    }
+  ]
+}

@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-10-pm-go-send.md@c89a688b917b238bdffa96e85811386350ae3c3a#pm-go-send",
+  "plan_base_sha": "c89a688b917b238bdffa96e85811386350ae3c3a",
+  "trio_artifact": "trio-pm-go-send.json",
+  "pm_ruling": "01M9FEDA45XGCGBR3862R7VSJM",
+  "note": "PM ruling 01M9FEDA45XGCGBR3862R7VSJM: one single-seat SHIP-AS-IS review (of 4f856af4b7ecfe210ea9301807989c172de269c2) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "pm-go-send",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "4f856af4b7ecfe210ea9301807989c172de269c2",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=give/reply in scripts/pm-go.js and the identical platforms/codex/plugin/scripts/pm-go.js (argv git/fleet, ancestor direction, 40-hex body rule, ledger, dry-run, usage exits), scripts/pm-go.test.js, both leak-guard-registry.json hunks, scripts-index and scripts-inventory entries; evidence=prefix/ancestor/ahead-of-remote failures return 1 before any fleet call or ledger create, and the only merge-base is --is-ancestor <full> <origin tip>; step-2 failure skips send and append while printing the completed step; success puts the full sha only on fleet task go --scope and a 12-char sha in each send body; 40-hex, C0 controls, newlines, leading-dash addresses, and rev metacharacters return 2 with zero subprocess calls; --ledger appends one line and never commits, and omitting it writes nothing (PM_LOG_DIR ignored); dry-run still does read-only rev-parse/merge-base only; reply sends task id on line 1, refuses 40-hex text, and dry-run does not call fleet; registry inserts stay valid JSON and both script blobs match e3b87eff7d; conclusion=the header plus these acceptance cases hold, subprocess args are not shelled, and no in-scope correctness, security, or completeness failure remains",
+      "raw_log": "/tmp/dispatch-review-log-k5Iv57",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "c5b27ecba9748292e3323fa837301741feaf34a6b0a6b3d98c84da5a1f40f0b2",
+      "head_sha": "4f856af4b7ecfe210ea9301807989c172de269c2"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/leak-guard-registry.json",
+      "mode": "100644",
+      "before": "73ef6a9ac2e3a3a6e225da612edb8a51093f7f3b",
+      "after": "5a209179de0077adfea2bd68f764b9acd4956ea9"
+    },
+    {
+      "path": "scripts/pm-go.js",
+      "mode": "100755",
+      "before": null,
+      "after": "e3b87eff7dd0943ca39e335f6e9d830563bf6fa2"
+    }
+  ]
+}

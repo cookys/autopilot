@@ -521,6 +521,155 @@ for (const [label, glmStatus, qwenStatus, family] of [
   });
 }
 
+// --- Fleet 01M9K9EM79: local_first implementer + refusal reasons on stderr ---
+// Negative controls for each case below:
+// - role gate: with the same fake table but roles ["hands","implementer"], the probe
+//   proceeds and prints JSON on stdout (covered by the next three tests); removing the
+//   roles check entirely would make these tests fail on non-empty stdout.
+// - disabled: the same table with enabled true reaches the probe; only enabled false
+//   prints "local_first disabled".
+// - role_endpoints: without the intersection the probe would also try glm_local and
+//   choose it (more free slots in the fixture), so the assertion endpoint==qwen_local
+//   fails without the role_endpoints filter.
+function fakeLocalFirstTable(extra) {
+  const table = {
+    local_first: {
+      enabled: true,
+      roles: ["hands", "implementer"],
+      role_endpoints: { implementer: ["qwen_local"] },
+      endpoints: ["glm_local", "qwen_local"],
+      ...extra,
+    },
+  };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lis-table-"));
+  const file = path.join(dir, "routing-table.json");
+  fs.writeFileSync(file, JSON.stringify(table));
+  return { file, dir };
+}
+
+function spawnProbe(tableFile, env, role) {
+  const { spawn } = require("child_process");
+  const args = [path.join(__dirname, "local-impl-slot.js"), "--probe-only"];
+  if (role) args.push("--role", role);
+  const child = spawn(process.execPath, args, { env: { ...env, AUTOPILOT_ROUTING_TABLE_PATH: tableFile } });
+  let out = "";
+  let err = "";
+  child.stdout.on("data", (d) => { out += d; });
+  child.stderr.on("data", (d) => { err += d; });
+  return new Promise((resolve) => child.on("close", (code) => resolve({ code, out, err })));
+}
+
+async function fakeHealthEndpoints(t) {
+  const env = readyEnv();
+  const servers = {};
+  for (const name of ["glm", "qwen"]) {
+    const server = http.createServer((req, res) => {
+      (servers[name] = servers[name] || []).push(req.url);
+      res.writeHead(200).end(JSON.stringify({ data: [{ id: name }] }));
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => server.close());
+    const prefix = "AUTOPILOT_ENDPOINT_" + name.toUpperCase() + "_LOCAL_";
+    Object.assign(env, {
+      [prefix + "URL"]: "http://127.0.0.1:" + server.address().port + "/v1",
+      [prefix + "MODEL"]: name,
+      [prefix + "TOKEN"]: "",
+      [prefix + "TRANSPORT"]: "plaintext-private",
+    });
+  }
+  return { env, servers };
+}
+
+test("--probe-only refuses a role outside local_first.roles on stderr with empty stdout", async (t) => {
+  const { file, dir } = fakeLocalFirstTable({ roles: ["hands"] });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const env = readyEnv();
+  const got = await spawnProbe(file, env, "implementer");
+  assert.equal(got.code, 1);
+  assert.equal(got.out, "");
+  assert.match(got.err, /not in local_first.roles/);
+  assert.match(got.err, /role .implementer. not in local_first.roles \(hands\)/);
+});
+
+test("--probe-only refuses when local_first is disabled on stderr with empty stdout", async (t) => {
+  const { file, dir } = fakeLocalFirstTable({ enabled: false });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const got = await spawnProbe(file, readyEnv(), "hands");
+  assert.equal(got.code, 1);
+  assert.equal(got.out, "");
+  assert.match(got.err, /local_first disabled/);
+});
+
+test("--probe-only implementer considers only role_endpoints qwen_local", async (t) => {
+  const { env, servers } = await fakeHealthEndpoints(t);
+  const { file, dir } = fakeLocalFirstTable();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const got = await spawnProbe(file, env, "implementer");
+  assert.equal(got.code, 0, got.err);
+  const parsed = JSON.parse(got.out);
+  assert.equal(parsed.choose, true);
+  assert.equal(parsed.endpoint, "qwen_local");
+  assert.equal(servers.glm, undefined);
+  assert.deepEqual(servers.qwen, ["/v1/models"]);
+});
+
+test("--probe-only hands without role_endpoints still probes every endpoint", async (t) => {
+  const { env, servers } = await fakeHealthEndpoints(t);
+  const { file, dir } = fakeLocalFirstTable();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const got = await spawnProbe(file, env, "hands");
+  assert.equal(got.code, 0, got.err);
+  const parsed = JSON.parse(got.out);
+  assert.equal(parsed.choose, true);
+  // endpoints order is [glm_local, qwen_local]; glm comes first and wins the health probe.
+  assert.equal(parsed.endpoint, "glm_local");
+  assert.ok(servers.glm && servers.glm.length >= 1, "glm_local was probed");
+});
+
+// Fleet 01M9K9EM79: a token-backed loopback endpoint (the live shape: URL/MODEL in the env,
+// TOKEN only in the endpoints file) must be probed WITH its token and chosen, so
+// resolve-dispatch --role implementer reaches the local seat. RED before the fix: the probe
+// context never loaded the endpoints file, env[tokenEnv] stayed undefined, and the endpoint
+// read endpoint_not_ready (the "補位 started 永遠 0" symptom). Negative control: revert the
+// --probe-only env load and the token reachability probe in local-impl-slot.js and this goes
+// red (choose=false, endpoint_not_ready).
+test('--probe-only picks a token-backed endpoint and authenticates the health probe', async (t) => {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    requests.push({ auth: req.headers.authorization, api: req.headers['x-api-key'], url: req.url });
+    res.writeHead(200).end(JSON.stringify({ data: [{ id: 'fake-qwen' }] }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lis-tokenprobe-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // The token lives ONLY in the endpoints file, mirroring live; URL/MODEL in the env.
+  const file = path.join(dir, 'endpoints.env');
+  fs.writeFileSync(file, 'AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-file-token\n', { mode: 0o600 });
+  const env = readyEnv({
+    AUTOPILOT_ENDPOINTS_ENV: file,
+    AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: 'http://127.0.0.1:' + server.address().port + '/v1',
+    AUTOPILOT_ENDPOINT_QWEN_LOCAL_MODEL: 'fake-qwen',
+  });
+  delete env.AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN; // token must come from the file, not the env
+  const { file: tableFile, dir: tableDir } = fakeLocalFirstTable();
+  t.after(() => fs.rmSync(tableDir, { recursive: true, force: true }));
+  const got = await spawnProbe(tableFile, env, 'implementer');
+  assert.equal(got.code, 0, got.err);
+  const parsed = JSON.parse(got.out);
+  assert.equal(parsed.choose, true);
+  assert.equal(parsed.endpoint, 'qwen_local');
+  assert.equal(parsed.model, 'fake-qwen');
+  assert.equal(parsed.local_lease.mode, 'token_reachability');
+  // The probe carried the token as Bearer + x-api-key (endpoint-probe.js shape), and the
+  // token VALUE never appears in the result JSON.
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, '/v1/models');
+  assert.equal(requests[0].auth, 'Bearer fake-file-token');
+  assert.equal(requests[0].api, 'fake-file-token');
+  assert.equal(got.out.includes('fake-file-token'), false);
+});
+
 test('--probe-only exits 1 when no local endpoint is healthy', async (t) => {
   const env = readyEnv();
   const server = http.createServer((req, res) => res.writeHead(503).end('{}'));

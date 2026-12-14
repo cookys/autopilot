@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-FXD12C.md@71d0fbaacd2d7ea4cdd6f734024fdbf20136977e#conv-FXD12C",
+  "plan_base_sha": "71d0fbaacd2d7ea4cdd6f734024fdbf20136977e",
+  "trio_artifact": "trio-conv-FXD12C.json",
+  "pm_ruling": "01M9SX2R5YMT7FYCQQ1T9T03NR",
+  "note": "PM ruling 01M9SX2R5YMT7FYCQQ1T9T03NR: one single-seat SHIP-AS-IS review (of 285f1eea5fa715d0bd8f61c075ac84cd334a629c) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-FXD12C",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "285f1eea5fa715d0bd8f61c075ac84cd334a629c",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=D12 scratch repository setup, Codex mirror consistency, and existing gate preservation; evidence=both files identically change only the repository-local Git email to t@t, with assertions, negative controls, and subprocess error checking unchanged; conclusion=the fixture identity change preserves Git setup and introduces no reachable product failure or gate relaxation",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-k30oYF",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "49630d05c4f311d191c899657ffb950dd4a5a80ee1a85b00cc096e71cbc40d66",
+      "head_sha": "285f1eea5fa715d0bd8f61c075ac84cd334a629c"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/fixinv/D12.py",
+      "mode": "100644",
+      "before": null,
+      "after": "1851b792824d61ad30ca9edd66bf81ae4abf21bb"
+    },
+    {
+      "path": "scripts/fixinv/test_D12.py",
+      "mode": "100644",
+      "before": null,
+      "after": "87571e77e639c060582e23f8c7620e9439a6d51a"
+    }
+  ]
+}

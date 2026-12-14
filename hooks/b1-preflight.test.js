@@ -118,7 +118,7 @@ test('dispatch-model-guard flushes every denial in one payload', () => {
   const many = runNode(script, JSON.stringify({
     tool_name: 'Agent',
     cwd: HOME,
-    tool_input: { model: 'opus', prompt: 'do x' },
+    tool_input: { model: 'opus', prompt: 'do x\nRole: reviewer' },
   }), env);
   assert.equal(many.status, 0);
   const reason = denyReason(many.stdout);
@@ -130,7 +130,7 @@ test('dispatch-model-guard flushes every denial in one payload', () => {
   const one = runNode(script, JSON.stringify({
     tool_name: 'Agent',
     cwd: HOME,
-    tool_input: { model: 'sonnet', prompt: 'do x' },
+    tool_input: { model: 'sonnet', prompt: 'do x\nRole: reviewer' },
   }), env);
   assert.equal(one.status, 0);
   const oneReason = denyReason(one.stdout);

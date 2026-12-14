@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-12-local-dispatch-board.md@ed54af649c48fecf1e346ee95c2063cea380cad0#local-dispatch-board",
+  "plan_base_sha": "ed54af649c48fecf1e346ee95c2063cea380cad0",
+  "trio_artifact": "trio-local-dispatch-board.json",
+  "pm_ruling": "01M9MMD8DGVJW396KD96EDM2FB",
+  "note": "PM ruling 01M9MMD8DGVJW396KD96EDM2FB: one single-seat SHIP-AS-IS review (of f74f2ff4039e28eae19ac7f52684c5e441d5456d) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "local-dispatch-board",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "f74f2ff4039e28eae19ac7f52684c5e441d5456d",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=buildBoard refill gap, stillRunning continue, handed-in, and prevEnd update in scripts/local-dispatch-board.js and platforms/codex/plugin/scripts/local-dispatch-board.js, plus the new in-flight refill test; evidence=the start/onDate/gap>=0/gap<=refillSecs check now runs before the stillRunning continue, so an open run with a prior end counts, while continue still skips handed-in and prevEnd so a live run is not a later predecessor; completed rows still refill against the previous prevEnd and then update handed-in and prevEnd; both JS copies match; the new test seeds a committed end at T(500) and a running start at T(470) and expects running_local 1 and refills_today 1, matching a 30s gap inside the existing refill predicate; conclusion=the open-run refill fix meets the stated behavior, completed-run accounting stays intact, and no in-scope correctness, security, or completeness failure remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-SvffQY",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "54f77d7e5ae7a4cbf58ada12573c9cbb1d87bb4e710ca405a0894c7d35f516d9",
+      "head_sha": "f74f2ff4039e28eae19ac7f52684c5e441d5456d"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/local-dispatch-board.js",
+      "mode": "100644",
+      "before": null,
+      "after": "41f47fd436d38b5bb85f64e87f9128affbccbab9"
+    }
+  ]
+}

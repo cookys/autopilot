@@ -1,0 +1,47 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-S8.md@add17f4e1339fd9def8492706d9ce8756b28b777#conv-S8",
+  "plan_base_sha": "add17f4e1339fd9def8492706d9ce8756b28b777",
+  "trio_artifact": "trio-conv-S8.json",
+  "pm_ruling": "01M9SHKKBVB7XYZS34C3SB7FHJ",
+  "note": "PM ruling 01M9SHKKBVB7XYZS34C3SB7FHJ: generation 2 of cap 2 adjudicated (follows 01M9NKF97PKXM02FDZVM0NMD4V); review verdict FIX-THEN-SHIP kept as given.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.1-terra",
+    "verdict": "FIX-THEN-SHIP",
+    "mechanism_id": "conv-S8",
+    "source_verdict": "FIX-THEN-SHIP",
+    "source_head_sha": "17f78b022698ec059f46e19b64e94a2065e90e18",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.1-terra",
+      "status": "reviewed",
+      "verdict": "FIX-THEN-SHIP",
+      "findings": "🟠 [push-failed-release-wait] MUST-FIX the merged-stage event is called for the shared handin branch without checking the terminal. A push failure can therefore park the ticket on a release wait for a merge commit that was never pushed. Call the event only when `terminal` is `merged`.\nclass: incorrect-terminal-stage\nclass_sites: [\"scripts/ticket-run.sh:566\", \"platforms/codex/plugin/scripts/ticket-run.sh:566\"]\n🟠 [no-comment-suppresses-wait] MUST-FIX `AUTOPILOT_TICKET_RUN_NO_COMMENT=1` also suppresses the release wait, leaving a successfully merged ticket without the state needed for rollout readback. Suppress the comment separately while retaining the progress update.\nclass: suppressed-release-wait\nclass_sites: [\"scripts/ticket-run.sh:529\", \"platforms/codex/plugin/scripts/ticket-run.sh:529\"]",
+      "findings_list": [
+        "🟠 [push-failed-release-wait] MUST-FIX the merged-stage event is called for the shared handin branch without checking the terminal. A push failure can therefore park the ticket on a release wait for a merge commit that was never pushed. Call the event only when `terminal` is `merged`.\nclass: incorrect-terminal-stage\nclass_sites: [\"scripts/ticket-run.sh:566\", \"platforms/codex/plugin/scripts/ticket-run.sh:566\"]",
+        "🟠 [no-comment-suppresses-wait] MUST-FIX `AUTOPILOT_TICKET_RUN_NO_COMMENT=1` also suppresses the release wait, leaving a successfully merged ticket without the state needed for rollout readback. Suppress the comment separately while retaining the progress update.\nclass: suppressed-release-wait\nclass_sites: [\"scripts/ticket-run.sh:529\", \"platforms/codex/plugin/scripts/ticket-run.sh:529\"]"
+      ],
+      "no_finding_proof": null,
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-Rvihb8",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "a5f7c5b7fe2580938905d9633927d7c2549796d878814c4a3b8df758467dd384",
+      "head_sha": "17f78b022698ec059f46e19b64e94a2065e90e18"
+    },
+    "policy_version": 2,
+    "basis": "pm_adjudicated",
+    "generation": 2,
+    "generation_cap": 2,
+    "pm_msg": "01M9SHKKBVB7XYZS34C3SB7FHJ",
+    "follows_task": "01M9NKF97PKXM02FDZVM0NMD4V"
+  },
+  "files": [
+    {
+      "path": "scripts/ticket-run.sh",
+      "mode": "100644",
+      "before": "4b0d0d6ad37644e6b0271bffb0e021308e7f1ac7",
+      "after": "9bb21eeab65302badecb41c0421355f3efb7117f"
+    }
+  ]
+}

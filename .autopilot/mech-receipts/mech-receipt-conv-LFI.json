@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-LFI.md@0fe62c33112d71bb5ec53e96a3f723de5e3d9393#conv-LFI",
+  "plan_base_sha": "0fe62c33112d71bb5ec53e96a3f723de5e3d9393",
+  "trio_artifact": "trio-conv-LFI.json",
+  "pm_ruling": "01M9K9EM79K96S5PTNVZQ6WQER",
+  "note": "PM ruling 01M9K9EM79K96S5PTNVZQ6WQER: one single-seat SHIP-AS-IS review (of da50dac3bb53b8d2a4bcf70f0ef8e1206531a246) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-LFI",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "da50dac3bb53b8d2a4bcf70f0ef8e1206531a246",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=--probe-only enabled gate, role allowlist, stderr-only refusal with empty stdout, role_endpoints intersection, hands path with no role_endpoints entry, not-chosen exitCode, and the scripts/ plus platforms/codex/plugin/ mirrors of local-impl-slot.js and routing-table.json; evidence=both JS hunks and both JSON hunks match; shipped local_first is enabled with roles hands+implementer, role_endpoints.implementer=[qwen_local], endpoints [glm_local, qwen_local]; refusal joins the live roles array, writes stderr, and returns before console.log with exitCode 1; the filter walks endpoints order and the shipped intersection is only qwen_local, while hands has no role_endpoints entry and still receives every configured endpoint; not-chosen still sets exitCode 1; the new tests require empty stdout plus the stderr reason, glm uncontacted and endpoint qwen_local for implementer, and glm_local for hands, so dropping the enabled check, the roles check, or the intersection filter breaks those assertions; conclusion=the LFI limit is taken from the live table, the existing deny/stdout/exit gates hold on that table, and no in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-SdmpaV",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "da605b187991437de10b6d5d498e1885f581dd3e9613edea5412b8784aa412fa",
+      "head_sha": "da50dac3bb53b8d2a4bcf70f0ef8e1206531a246"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/local-impl-slot.js",
+      "mode": "100644",
+      "before": "f0621b01ce78fc2e36b08c635cd83faed79a6848",
+      "after": "2e32cfb1ca39dbb73b152fc03615297fe9d2d87a"
+    },
+    {
+      "path": "scripts/lib/routing-table.json",
+      "mode": "100644",
+      "before": "326b28bc8a0f22b116e4166902ea4d387d7e7b2f",
+      "after": "0cf9b4117938ac73b28aed0fa3409a4f0f8e7d4b"
+    }
+  ]
+}

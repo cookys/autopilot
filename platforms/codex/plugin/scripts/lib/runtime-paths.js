@@ -10,6 +10,12 @@
 //                           → /dev/shm/autopilot-<uid>/<name> → /tmp/autopilot-<uid>/<name>
 //                           (same order as the live dir in hooks/README.md; userRuntimeBase is unchanged).
 //                           lstat only, to see whether /run/user/<uid> and /dev/shm already exist.
+//   railRunsDir(env,deps)   the runs dir the DISPATCH RAILS actually write to (dispatch-hetero.sh sources
+//                           lib/fast-tmp.sh before resolving): $AUTOPILOT_DISPATCH_RUNS_DIR wins; else when
+//                           TMPDIR is unset or /tmp, the fast-disk root (AUTOPILOT_FAST_ROOT, else the first
+//                           line of ~/.config/autopilot/fast-root, else /fast/<user>; "off" disables) becomes
+//                           <root>/tmp — mkdir -p'd exactly like autopilot_fast_tmp_default — and is used as
+//                           TMPDIR; then runsDir of the (possibly rewritten) env.
 //   evaluateRunsDir(env)    PURE verdict for that directory (never mkdir, never chmod): { decision, path,
 //   evaluateTmpdir(env)     reason, would_create, would_tighten }. decision is 'ok' | 'create' | 'tighten' | 'refuse'.
 //   evaluatePrivateDir(p)   the same verdict for any private directory (live dir, ~/.autopilot/**).
@@ -19,7 +25,8 @@
 //
 // Shell callers use the CLI:  node scripts/lib/runtime-paths.js runs-dir --ensure
 //   success: the path on stdout, exit 0.  failure: the reason on stderr, exit 1.
-//   Also `tmpdir --ensure`, and `runs-dir` / `tmpdir` without --ensure (print the path only).
+//   Also `tmpdir --ensure`, `rail-runs-dir` (print only; see railRunsDir above), and `runs-dir` / `tmpdir`
+//   without --ensure (print the path only).
 //
 // Trust rules for a PRIVATE directory (a runs dir, a TMPDIR the user chose but did not create yet, anything
 // under ~/.autopilot):
@@ -120,6 +127,47 @@ function runsDir(env = process.env, deps) {
 
 function tmpdirOf(env = process.env) {
   return env.TMPDIR || '/tmp';
+}
+
+// The fast-disk root, in the same order as autopilot_fast_root() in lib/fast-tmp.sh:
+//   1. AUTOPILOT_FAST_ROOT (env; the value "off" disables the default);
+//   2. the first line of ~/.config/autopilot/fast-root (host config);
+//   3. /fast/<user> when it is a writable directory.
+// Same JS precedent as fastWorktreeRoot() in scripts/resolve-repo-placement.js: real fs, os.homedir().
+// Returns null when there is no root: the caller degrades, never blocks.
+function fastRoot(env = process.env) {
+  let root = env.AUTOPILOT_FAST_ROOT || '';
+  if (!root) {
+    // ${HOME:-} in the shell version: the env being examined, else the real home directory.
+    try { root = realFs.readFileSync(path.join(env.HOME || os.homedir(), '.config', 'autopilot', 'fast-root'), 'utf8').split('\n')[0]; } catch (_e) { root = ''; }
+  }
+  if (root === 'off') return null;
+  if (!root) root = path.join('/fast', String(defaults().username || ''));
+  try {
+    realFs.accessSync(root, realFs.constants.W_OK);
+    if (!realFs.statSync(root).isDirectory()) return null;
+  } catch (_e) { return null; }
+  return root.replace(/\/+$/, '');
+}
+
+// The runs dir the dispatch rails resolve. dispatch-hetero.sh sources lib/fast-tmp.sh first: with TMPDIR unset
+// or plain /tmp it points TMPDIR at <fast root>/tmp (mkdir -p, then export), and only THEN asks runs-dir.
+// This function does the same in JS so a reader (disk-refused-dispatches.js, wait-dispatch-results.js) lands
+// on the directory the rails actually wrote to.
+function railRunsDir(env = process.env, deps) {
+  if (env.AUTOPILOT_DISPATCH_RUNS_DIR) return runsDir(env, deps);
+  const t = env.TMPDIR || '';
+  const bare = t === '' || t.replace(/\/+$/, '') === '/tmp'; // unset, /tmp or /tmp/ : the shell case pattern ""|/tmp|/tmp/
+  if (!bare) return runsDir(env, deps); // an explicit TMPDIR (set and not /tmp) is never touched
+  const root = fastRoot(env);
+  if (root === null) return runsDir(env, deps);
+  const P = (deps && deps.path) || path;
+  const fastTmp = P.join(root, 'tmp');
+  try {
+    realFs.mkdirSync(fastTmp, { recursive: true }); // same mkdir -p as autopilot_fast_tmp_default
+    realFs.accessSync(fastTmp, realFs.constants.W_OK);
+  } catch (_e) { return runsDir(env, deps); } // no fast tmp: degrade to the plain chain, never block
+  return runsDir({ ...env, TMPDIR: fastTmp }, deps);
 }
 
 const refuse = (p, reason) => ({ decision: 'refuse', path: p, reason, would_create: [], would_tighten: false });
@@ -306,18 +354,24 @@ function ensureTmpdir(env = process.env, deps) {
 }
 
 module.exports = {
-  RUNS_DIR_NAME, runsDir, userRuntimeBase, tmpdirOf, evaluatePrivateDir, ensurePrivateDir, evaluateRunsDir, ensureRunsDir, evaluateTmpdir, ensureTmpdir,
+  RUNS_DIR_NAME, runsDir, railRunsDir, userRuntimeBase, tmpdirOf, evaluatePrivateDir, ensurePrivateDir, evaluateRunsDir, ensureRunsDir, evaluateTmpdir, ensureTmpdir,
 };
 
 if (require.main === module) {
   const [what, ...flags] = process.argv.slice(2);
   const ensure = flags.includes('--ensure');
-  if (what !== 'runs-dir' && what !== 'tmpdir') {
-    process.stderr.write('usage: runtime-paths.js runs-dir|tmpdir [--ensure]\n');
+  if (what !== 'runs-dir' && what !== 'tmpdir' && what !== 'rail-runs-dir') {
+    process.stderr.write('usage: runtime-paths.js runs-dir|tmpdir [--ensure] | rail-runs-dir\n');
+    process.exit(2);
+  }
+  if (what === 'rail-runs-dir' && ensure) {
+    // Print-only: the rail ensures its own runs dir; an --ensure here would fall into the tmpdir branch below.
+    process.stderr.write('runtime-paths.js: rail-runs-dir takes no --ensure\n');
     process.exit(2);
   }
   if (!ensure) {
-    process.stdout.write(`${what === 'runs-dir' ? runsDir(process.env) : tmpdirOf(process.env)}\n`);
+    const printed = what === 'runs-dir' ? runsDir(process.env) : what === 'rail-runs-dir' ? railRunsDir(process.env) : tmpdirOf(process.env);
+    process.stdout.write(`${printed}\n`);
     process.exit(0);
   }
   let r;

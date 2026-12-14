@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-NCR.md@25103395abb71bbe0c45bc78293b45ff82b37374#conv-NCR",
+  "plan_base_sha": "25103395abb71bbe0c45bc78293b45ff82b37374",
+  "trio_artifact": "trio-conv-NCR.json",
+  "pm_ruling": "01M9PJ17S9AGZKT9KGARFA7MSH",
+  "note": "PM ruling 01M9PJ17S9AGZKT9KGARFA7MSH: one single-seat SHIP-AS-IS review (of 45132c7175925782e7a75e15fae3854def27dd78) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-NCR",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "45132c7175925782e7a75e15fae3854def27dd78",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=emit, die_precondition, and disk-guard refused/guard_unreadable ledger paths in both dispatch-hetero.sh copies; kind, optional prompt-file, empty-line, and list columns in both disk-refused-dispatches.js copies; fail-line detail fallback; detached env (_DR_RECORDED, RC_ALARM_LABEL, _DISPATCH_HETERO_SELF); shell and unit acceptance tests; evidence=mirror hunks match; rc 3 still records kind refused and calls die_precondition; die_precondition writes kind precondition_failed with the refusal first line only when _DR_RECORDED is unset and sets the flag only after a successful write; emit clears committed|attached|consumed|verify_timeout, skips a fleet-readonly no_op, and otherwise appends one best-effort row whose kind must match ^[a-z_]+$; the shell test reads the live jsonl and list output (exit 2, precondition_failed, reason text) and the unit tests cover snake_case kind, rejected kind with no row, optional prompt-file, and the new empty line; conclusion=NCR recording, dedup, success clear, mirror parity, and the existing disk-guard refusal gate all hold, so no in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-kw7DWA",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "4d670682658e51f03732c5901076d050614c364dd9bd7d7b70eb56ff719f3fc6",
+      "head_sha": "45132c7175925782e7a75e15fae3854def27dd78"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "501d9ba9e98db9f2e9357d41a8a6fc4cfc005e75",
+      "after": "bafd844b2b8a3a1912e22d62e4f681676dd5f494"
+    },
+    {
+      "path": "scripts/lib/disk-refused-dispatches.js",
+      "mode": "100644",
+      "before": "3b0f4ca9c344bddb8c23dc47b78e2973653deb30",
+      "after": "8bd5e493d541c662b8cfc3e55c8cf050236271a1"
+    }
+  ]
+}

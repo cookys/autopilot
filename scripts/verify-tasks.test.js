@@ -16,18 +16,64 @@ const {
   planActions, artifactsFromTask, buildReadonlyRunner, runWorker,
 } = require(script);
 
+test('not_met reopens on the original task and never dispatches a correction child', () => {
+  const row = { task_id: 'T1', seat: 'seat--claude' };
+  const notMet = planActions(row, {
+    verdict: 'not_met',
+    evidence: [{ cmd: 'git status' }],
+    missing: 'missing-marker-xyz',
+    measured: 'measured-abc',
+  });
+  // No dispatch of any kind: a not_met row is fixed on the original task.
+  assert.equal(
+    notMet.actions.filter((a) => a.argv[0] === 'dispatch').length,
+    0,
+    JSON.stringify(notMet.actions),
+  );
+  assert.equal(
+    notMet.actions.some((a) => /correction/i.test(a.note || '')),
+    false,
+  );
+  // One comment on the original, carrying what is still missing.
+  const comments = notMet.actions.filter((a) => a.argv[0] === 'task' && a.argv[1] === 'comment');
+  assert.equal(comments.length, 1);
+  assert.deepEqual(comments[0].argv.slice(0, 3), ['task', 'comment', 'T1']);
+  assert.match(comments[0].argv[3], /^\[verify-tasks not_met\] 沿用本單與既有提交修正，缺：/);
+  assert.match(comments[0].argv[3], /missing-marker-xyz/);
+  // The comment body must fit the fleet CLI's 4,000-byte cap even when the
+  // missing list is long and multibyte (clipping happens on character bounds).
+  const long = planActions(row, {
+    verdict: 'not_met',
+    evidence: [],
+    missing: '缺'.repeat(3000),
+  });
+  assert.ok(Buffer.byteLength(long.actions[0].argv[3], 'utf8') <= 4000);
+  // The wait is still cleared so the original goes back to running.
+  const clearWait = notMet.actions.filter((a) => a.argv[0] === 'task' && a.argv.includes('clear-wait'));
+  assert.equal(clearWait.length, 1);
+  assert.equal(notMet.needs_pm_accept, false);
+});
+
+test('verified does not comment on the task', () => {
+  const row = { task_id: 'T1', seat: 'seat--claude', requester: 'pm--claude' };
+  const verified = planActions(row, { verdict: 'verified', measured: 'm' });
+  // Negative control: the comment path is only for not_met.
+  assert.equal(verified.actions.filter((a) => a.argv[0] === 'task' && a.argv[1] === 'comment').length, 0);
+  assert.equal(verified.actions.filter((a) => a.argv[0] === 'dispatch').length, 0);
+});
+
 test('unvalidated-json-shape: planActions and artifactsFromTask fail closed', () => {
   const nullEv = planActions(
     { task_id: 'T1', seat: 'seat--claude' },
     { verdict: 'not_met', evidence: [null], missing: 'x', measured: 'y' },
   );
   assert.equal(nullEv.actions.length, 2);
-  assert.equal(nullEv.actions[0].stdin.includes('verify: '), true);
+  assert.match(nullEv.actions[0].argv[3], /缺：x$/);
   const strEv = planActions(
     { task_id: 'T1', seat: 'seat--claude' },
     { verdict: 'not_met', evidence: 'not-an-array' },
   );
-  assert.match(strEv.actions[0].stdin, /verify: $/);
+  assert.match(strEv.actions[0].argv[3], /缺：$/);
   const arts = artifactsFromTask({ comments: [null, { body: 'commit abcdef1' }] });
   assert.deepEqual(arts.shas, ['abcdef1']);
 });

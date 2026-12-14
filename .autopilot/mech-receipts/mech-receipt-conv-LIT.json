@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-LIT.md@d910a2c5cf306a01ca4c39154de1a06189ab910d#conv-LIT",
+  "plan_base_sha": "d910a2c5cf306a01ca4c39154de1a06189ab910d",
+  "trio_artifact": "trio-conv-LIT.json",
+  "pm_ruling": "01M9K9EM79K96S5PTNVZQ6WQER",
+  "note": "PM ruling 01M9K9EM79K96S5PTNVZQ6WQER: one single-seat SHIP-AS-IS review (of 3085afed31bc362212a9b5e6a1566f8044cbf6b5) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-LIT",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "3085afed31bc362212a9b5e6a1566f8044cbf6b5",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=local no-flag limits line, sized-local last wall line, flag override, non-local JSON defaults, busy-redispatch reset, idle/flag/busy negative controls, scripts and codex-plugin mirror, watchdog extend predicate, size-wall skip, detach declare -p/-f, emit JSON escaping; evidence=LOCAL_PROGRESS_DEFAULTS is set only when --timeout/--idle-timeout/--hard-timeout are all absent and is cleared on busy redispatch and off-seat fallbacks before resolve, TIMEOUT is set from LOCAL_HARD_TIMEOUT before _hetero_resolve_watch_limits so wall and hard both derive from 40m, the size arm does not put back a short wall, extend treats that flag like an explicit idle opt-in, mutants d/e/g target those sites and require the green needle to disappear, both script hunks match, and CN/home-deny overrides stay test-only; conclusion=live 300/2400/2400 default_local readings, flag precedence, non-local defaults, negative controls, mirror parity, and existing gates hold, so no MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-Dx6Dea",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "8519924c0d5d3cbf4d31822184e8e2a4ef7175c54f5368fe4ce0bfb0c3a276ff",
+      "head_sha": "3085afed31bc362212a9b5e6a1566f8044cbf6b5"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "8a1ccb5ee9d7f211d303f7a00dd1d7f64f82b644",
+      "after": "20c71064acb2ede192016f91072d9c1703fafccd"
+    }
+  ]
+}

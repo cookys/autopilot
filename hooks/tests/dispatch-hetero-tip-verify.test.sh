@@ -54,7 +54,7 @@ echo ran > "$MARKER"
 echo ok > ok.txt
 git add ok.txt
 git -c user.email=t@t -c user.name=t commit -q -m "test: tip"
-"\$AGY_FIXTURE_HELPER" "self-report: all green"
+"$AGY_FIXTURE_HELPER" "self-report: all green"
 exit 0
 EOF
 chmod +x "$STUB"
@@ -339,8 +339,8 @@ assert_manifest_tip skipped_by_flag null "skip"
 START="$(date +%s)"
 run_case tv-timeout --verify-cmd 'sleep 5' --verify-timeout 1
 ELAPSED=$(( $(date +%s) - START ))
-assert_neq "$EXIT" "0" "timeout exits non-zero"
-assert_eq "$(jget "$J" status)" "verify_failed" "timeout dispatch status verify_failed"
+assert_eq "$EXIT" "0" "timeout exits 0 (verify_timeout is environment, 01M9K9EM79)"
+assert_eq "$(jget "$J" status)" "verify_timeout" "timeout dispatch status verify_timeout"
 assert_eq "$(jget "$J" tip_verify.status)" "timeout" "timeout tip_verify.status timeout"
 assert_manifest_tip timeout flag "timeout"
 [ "$ELAPSED" -lt 30 ] || fail "timeout case took ${ELAPSED}s (timeout did not fire)"

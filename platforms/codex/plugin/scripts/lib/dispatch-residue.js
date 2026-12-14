@@ -9,9 +9,11 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { gitfileIntact, expectedGitdir } = require('./gitfile-intact');
 
 const KEEP_OUTCOMES = new Set([
   'verify_failed',
+  'verify_timeout',
   'question_suspected',
   'engine_unavailable',
   'failure',
@@ -20,6 +22,7 @@ const KEEP_OUTCOMES = new Set([
   'target_precommit_failed',
   'dirty',
   'secret_in_diff',
+  'scope_violation',
   'detach_keep',
   'lease',
   'reuse',
@@ -28,6 +31,21 @@ const KEEP_OUTCOMES = new Set([
 ]);
 
 const REMOVE_OUTCOMES = new Set(['committed', 'no_op', 'sealed_no_op']);
+
+// Keep-class outcomes with no commits of their own are removed at closeout.
+// lease / reuse / resume / detach_keep / dirty / secret_in_diff / scope_violation stay kept.
+// verify_timeout is deliberately absent: it is only ever set on a path that
+// already has a commit, so it always keeps the worktree.
+const NO_COMMIT_REMOVE_OUTCOMES = new Set([
+  'verify_failed',
+  'boundary_rejected',
+  'failure',
+  'failed',
+  'question_suspected',
+  'engine_unavailable',
+  'interrupted',
+  'target_precommit_failed',
+]);
 
 function gitEnv(base) {
   const env = { ...(base || process.env) };
@@ -39,7 +57,7 @@ function gitEnv(base) {
 
 function git(repo, args, opts = {}) {
   const timeout = opts.timeout || 20000;
-  const result = spawnSync('git', ['-C', repo, ...args], {
+  const result = spawnSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-C', repo, ...args], {
     env: gitEnv(opts.env),
     encoding: 'utf8',
     timeout,
@@ -215,6 +233,37 @@ function truthy(value) {
   return value === true || value === 1 || value === '1' || value === 'true';
 }
 
+// A rev has no commits of its own when it is base, or merge-base(rev, base) is rev.
+// Any git resolution error fails closed (treat as new commits / do not remove).
+function revHasNoNewCommits(repo, rev, resolvedBase) {
+  const resolved = git(repo, ['rev-parse', '--verify', `${rev}^{commit}`]);
+  if (resolved.status !== 0 || !resolved.stdout) return false;
+  if (resolved.stdout === resolvedBase) return true;
+  const mb = git(repo, ['merge-base', resolved.stdout, resolvedBase]);
+  return mb.status === 0 && mb.stdout === resolved.stdout;
+}
+
+// Empty tip is "no new commits" only when baseSha resolves and no worktree is on disk.
+// When a worktree exists, its HEAD^{commit} (and any non-empty tip) must match base.
+// Missing or invalid base means the caller did not opt in; callers keep the worktree.
+function noNewCommits(repo, tip, baseSha, worktree) {
+  const base = String(baseSha || '').trim();
+  if (!base) return false;
+  const resolvedBase = git(repo, ['rev-parse', '--verify', `${base}^{commit}`]);
+  if (resolvedBase.status !== 0 || !resolvedBase.stdout) return false;
+  const t = String(tip || '').trim();
+  const wt = String(worktree || '').trim();
+  if (wt && fs.existsSync(wt)) {
+    const head = git(wt, ['rev-parse', '--verify', 'HEAD^{commit}']);
+    if (head.status !== 0 || !head.stdout) return false;
+    if (!revHasNoNewCommits(wt, head.stdout, resolvedBase.stdout)) return false;
+    if (!t) return true;
+    return revHasNoNewCommits(repo, t, resolvedBase.stdout);
+  }
+  if (!t) return true;
+  return revHasNoNewCommits(repo, t, resolvedBase.stdout);
+}
+
 function decide(input, existing) {
   const reasons = [];
   const outcome = input.outcome || existing?.outcome || 'interrupted';
@@ -259,8 +308,23 @@ function decide(input, existing) {
     if (!reasons.includes('dirty')) reasons.push('dirty');
   }
   if (KEEP_OUTCOMES.has(outcome) && outcome !== 'lease' && outcome !== 'reuse' && outcome !== 'resume' && outcome !== 'detach_keep') {
-    removeWt = false;
-    if (!reasons.includes(outcome)) reasons.push(outcome);
+    const leaseActive = leaseUntil > Math.floor(Date.now() / 1000);
+    const dropEmpty = Boolean(input.baseSha)
+      && NO_COMMIT_REMOVE_OUTCOMES.has(outcome)
+      && input.noNewCommits
+      && !input.dirty
+      && !keep
+      && !reuse
+      && !resume
+      && !detachKeep
+      && !leaseActive;
+    if (dropEmpty) {
+      removeWt = true;
+      if (!reasons.includes('no_commits')) reasons.push('no_commits');
+    } else {
+      removeWt = false;
+      if (!reasons.includes(outcome)) reasons.push(outcome);
+    }
   }
   return {
     removeWt,
@@ -292,15 +356,24 @@ function applyCloseout(repo, input) {
     const branch = branchShort(input.branch || existing.branch || '');
     const tip = (input.tip || existing.recorded_tip || '').trim();
     const worktree = input.worktree || existing.worktree || '';
+    const gitdir = worktree && fs.existsSync(worktree) ? expectedGitdir(path.dirname(path.dirname(dir)), worktree) : null;
+    const tampered = Boolean(worktree && fs.existsSync(worktree) && (!gitdir || !gitfileIntact(worktree, gitdir)));
     const integrationRef = branchShort(input.integrationRef || existing.integration_ref || 'develop');
+    const baseSha = String(input.baseSha || '').trim();
+    input.baseSha = baseSha;
+    input.noNewCommits = tampered ? false : noNewCommits(repo, tip, baseSha, worktree);
     const decision = decide(input, existing);
     const reasons = [...decision.reasons];
+    if (tampered) reasons.push('tampered');
     let worktreeKept = true;
     let branchState = existing.branch_state || 'kept';
 
     if (decision.removeWt && worktree && fs.existsSync(worktree)) {
-      const onBranch = worktreeBranch(repo, worktree);
-      if (onBranch && branch && onBranch !== branch) {
+      const onBranch = tampered ? null : worktreeBranch(repo, worktree);
+      if (!gitdir) {
+        worktreeKept = true;
+        reasons.push('unregistered_worktree');
+      } else if (onBranch && branch && onBranch !== branch) {
         worktreeKept = true;
         reasons.push('path_reused');
       } else {
@@ -308,6 +381,10 @@ function applyCloseout(repo, input) {
         if (pids.length) {
           worktreeKept = true;
           reasons.push('live_pid');
+        } else if (tampered && gitdir) {
+          fs.rmSync(worktree, { recursive: true, force: true });
+          spawnSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', `--git-dir=${path.dirname(path.dirname(dir))}`, 'worktree', 'prune'], { env: gitEnv(), encoding: 'utf8' });
+          worktreeKept = fs.existsSync(worktree);
         } else if (dirtyTree(worktree)) {
           worktreeKept = true;
           reasons.push('dirty');
@@ -507,6 +584,7 @@ function main(argv) {
         detachKeep: flag(argv, '--detach-keep'),
         parentTransferred: flag(argv, '--parent-transferred'),
         dirty: flag(argv, '--dirty'),
+        baseSha: arg(argv, '--base-sha'),
       });
       process.stdout.write(`${JSON.stringify(summary)}\n`);
       return 0;

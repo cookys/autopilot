@@ -1,0 +1,57 @@
+{
+  "plan": "autopilot:project/plans/2026-12-13-conv-ARD.md@3f6bbb5413369272e615b7037ea55eaaede6dba9#conv-ARD",
+  "plan_base_sha": "3f6bbb5413369272e615b7037ea55eaaede6dba9",
+  "trio_artifact": "trio-conv-ARD.json",
+  "pm_ruling": "01M97DSFKPQ7W0YRQ3JW7QJXF3",
+  "note": "PM ruling 01M97DSFKPQ7W0YRQ3JW7QJXF3: one single-seat SHIP-AS-IS review (of 7ac49c4b17284f38c6524191e42b9ba41a325cdc) counts as implements.",
+  "impl_review": {
+    "reviewer": "grok/grok-4.7",
+    "verdict": "implements",
+    "mechanism_id": "conv-ARD",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "7ac49c4b17284f38c6524191e42b9ba41a325cdc",
+    "review_verbatim": {
+      "runner": "grok",
+      "model": "grok-4.7",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=hasRunningBackgroundWork live count and fail-closed terminal statuses; dispatch order versus the skip-backoff return, fingerprint, and spawn; context-land-gate retry and clearDefer handoff; task-boundary KEEP; deferred-clear stand-down; codex mirrors of the lib and tests; new negative tests; security of task ids and stamp paths; evidence=count is ids.size over payload.background_tasks whose status is not completed/failed/killed/stopped/cancelled/error plus same-session agent stamps with no ended_at, and the defer return is after the existing skip-backoff return and before fingerprintPath/spawn so no cooldown stamp or argv is produced; tests require deferred, count 1, deferred true, empty argv, and no autorestart stamp while running, then requested after status completed or ended_at, so reverting the defer return goes red and a hardcoded defer also goes red; deferred is on the land-gate retry list and the boundary KEEP list, both deferred-clear copies delete clearDefer only for outcome deferred, and the codex hunks for deferred-clear.js, seat-auto-restart.js, and seat-auto-restart.test.js match hooks/lib; ids are not copied into restart args and stamp paths go through sanitizeSessionId; conclusion=live readings, red-on-revert coverage, mirror parity, and the earlier backoff/include/cooldown returns still gate the actual restart, so no in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-dwaCY9",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "992489078ac2cf5b13a2eecf721a0c47adbc8acccf701430c42094c3a0c71c69",
+      "head_sha": "7ac49c4b17284f38c6524191e42b9ba41a325cdc"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/context-land-gate.js",
+      "mode": "100644",
+      "before": "8d85c0e328746e8b2c22b02a60a306d8e591e52d",
+      "after": "df185c2c12b549944ee8a34eebd9cced4b3d1476"
+    },
+    {
+      "path": "hooks/lib/deferred-clear.js",
+      "mode": "100644",
+      "before": "005c22c5eace9af64d52c61609540b03684ed97d",
+      "after": "27bedb212189a2199b25b401957d841cf02b1754"
+    },
+    {
+      "path": "hooks/lib/seat-auto-restart.js",
+      "mode": "100644",
+      "before": "f98556afb808c52f3a89f816800bc22abc894743",
+      "after": "5db42849cb2db1038bc7777c076f0f6dff2a8955"
+    },
+    {
+      "path": "hooks/task-boundary-clear.js",
+      "mode": "100644",
+      "before": "f66c525bd4cbb3714220cd16ae5270a67d203c11",
+      "after": "6a04a7fb7afe881bdb4bd6747d3ee44152ad853f"
+    }
+  ]
+}

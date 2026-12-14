@@ -89,8 +89,8 @@ function onStop(payload) {
     if (cur.boundaryPending && cur.boundaryPending.at === readAt && cur.boundaryPending.sentAt !== readAt) { cur.boundaryPending.sentAt = readAt; claimed = true; }
   });
   if (!claimed) return;
-  const out = requestAtBoundary({ sid: p.sid, state: st, stateDir: p.stDir, config: cfg, contextTokens: tokens });
-  const KEEP = ['failed', 'error', 'skip-cooldown', 'skip-backoff'];
+  const out = requestAtBoundary({ sid: p.sid, state: st, stateDir: p.stDir, config: cfg, contextTokens: tokens, payload });
+  const KEEP = ['failed', 'error', 'skip-cooldown', 'skip-backoff', 'deferred'];
   const keep = !out || KEEP.includes(out.outcome);
   const beforeObj = JSON.parse(before);
   updateState(p.lib, p.file, (cur) => {

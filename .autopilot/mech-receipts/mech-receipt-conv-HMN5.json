@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-HMN5.md@01f93a2c4a571c5ac98d0351e48da218d8fec687#conv-HMN5",
+  "plan_base_sha": "01f93a2c4a571c5ac98d0351e48da218d8fec687",
+  "trio_artifact": "trio-conv-HMN5.json",
+  "pm_ruling": "01M9R4ZATFV7TSNG0RNXT5TX0E",
+  "note": "PM ruling 01M9R4ZATFV7TSNG0RNXT5TX0E: one single-seat SHIP-AS-IS review (of ab6b343afa8a729b0753260c25f335288f5afc18) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "conv-HMN5",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "ab6b343afa8a729b0753260c25f335288f5afc18",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=HMN5 pre-launch local-model-names check in scripts/dispatch-hetero.sh and platforms/codex/plugin/scripts/dispatch-hetero.sh, unrostered-endpoint warning in scripts/lib/local-model-names.js and platforms/codex/plugin/scripts/lib/local-model-names.js, mirror parity, gate preservation, and regression/negative-control coverage in hooks/tests/dispatch-hetero-local-default.test.sh; evidence=both script/lib mirror pairs have identical git blob hashes (24f6890389..0f198b84be and 16e28f9d09..877ea994e6), dispatch-hetero.sh quotes all arguments, safely captures exit status under set -e (|| _lmn_rc=$?), aborts via die_precondition on rc 2 before worker launch, emits stderr warnings on rc != 0 or warning:* output without relaxing existing gates, and dispatch-hetero-local-default.test.sh verifies both unknown-model rejection against dynamically derived TABLE_IMPL_ENDPOINT/TABLE_IMPL_MODEL (plus empty claude-calls, which turns red if the check is reverted) and accepted-model worker invocation in a6b; conclusion=all HMN5 review criteria and correctness/security checks are satisfied with no in-scope MUST-FIX remaining",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-84g2uj",
+      "error": null,
+      "usage": {
+        "total_tokens": 23119,
+        "input_tokens": 4833,
+        "output_tokens": 18286,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "cf206a4bc5e51341345e18e6d07c308850b7f58e7268c907c8f10b189011da66",
+      "head_sha": "ab6b343afa8a729b0753260c25f335288f5afc18"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "960c852068d6baca24b922833668641550fee936",
+      "after": "35e0727599d89e55f1feb060d1d3fe3af347cbd0"
+    },
+    {
+      "path": "scripts/lib/local-model-names.js",
+      "mode": "100644",
+      "before": "16e28f9d09a60d81875cad4e26c571f280168a69",
+      "after": "877ea994e645f56a5fc24f1498ae3e5f354df0eb"
+    }
+  ]
+}

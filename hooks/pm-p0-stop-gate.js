@@ -14,8 +14,11 @@
  *
  * Class: reminder (docs/dev/hook-gate-classes.md). It never blocks a Stop and writes nothing to stdout.
  * On a hit: the reason, ending with the evidence line (which read, at what time), goes to the session's advisory
- * queue (hooks/lib/tri-state.js hint; advisory-relay hands it over on the next UserPromptSubmit; the same list is
- * queued at most once per 10 minutes per session) and one audit row `verdict: hint` is written.
+ * queue (hooks/lib/tri-state.js hint; advisory-relay hands it over on the next UserPromptSubmit) and one audit row
+ * `verdict: hint` is written. Same-state-once (PM ruling 01M9K9EM79K96S5PTNVZQ6WQER): the hit signature (sorted
+ * `id:reason` parts, sha256[:16]) is compared with the last one sent for this session (fleet state dir, 0600);
+ * a repeat writes one audit row `verdict: repeat_suppressed` and sends nothing. The 10-minute advisory-queue
+ * dedupe below stays as a second layer.
  * Query failure (exit 3 incomplete, exit 4 unreadable, timeout, other non-zero, bad JSON, non-array) is unknown
  * state: the Stop is allowed and one audit row `verdict: unknown_allow` is written. The read is the shared
  * read cache (scripts/lib/fleet-read-cache.js); a warm entry is used directly and a cold read shares the
@@ -26,6 +29,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
 const { appendRow, auditPath, notifyPatrol, auditOverride, deriveTaskId } = require('./stop-aggregator-lib.js');
 
 const EVENT_TAIL = 512 * 1024;
@@ -157,13 +161,43 @@ function selectStalled(tasks, nowMs = Date.now(), leaseProgress = null) {
     const noTs = !stamp && !Number.isFinite(dueMs);
     const stale = Boolean(stamp) && (nowMs - stamp.ms > STALE_MS);
     if (!(duePast || stale || noTs)) continue;
-    out.push({ task: t, lastIso: stamp ? stamp.iso : null, summary: summaryOf(t) });
+    out.push({ task: t, lastIso: stamp ? stamp.iso : null, summary: summaryOf(t), reason: duePast ? 'due_past' : (stale ? 'stale' : 'no_ts') });
   }
   return out;
 }
 
 function taskIdOf(t) {
   return t.id || t.task_id || '?';
+}
+
+/**
+ * Same-state-once (PM ruling 01M9K9EM79K96S5PTNVZQ6WQER): the signature of this run's hits — sorted
+ * `id:reason` parts, sha256, first 16 hex — and the per-session last-sent signature, stored in a file under the
+ * same fleet state directory fleetStateDir() uses (0600). Returns true when the reminder is suppressed because
+ * the signature equals the last one sent for this session. Fail-open: any error counts as "changed".
+ * reasonOf(row): how the row stalled, e.g. 'stale' | 'due_past' | 'no_ts'.
+ */
+function hitsSignature(rows, reasonOf) {
+  const parts = rows.map((row) => `${taskIdOf(row.task)}:${reasonOf(row)}`).sort();
+  return crypto.createHash('sha256').update(parts.join(',')).digest('hex').slice(0, 16);
+}
+
+function repeatSuppressed(env, payload, sig) {
+  try {
+    const { sanitizeSessionId } = require('../scripts/lib/live-state-dir.js');
+    const sid = sanitizeSessionId(typeof payload.session_id === 'string' ? payload.session_id : '');
+    if (!sid) return false;
+    const file = path.join(fleetStateDir(env), 'pm-p0-stop-gate', `${sid}.json`);
+    // A missing / unreadable signature file is "never sent", not a failure: only a real write error is fail-open.
+    let saved = null;
+    try { saved = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { saved = null; }
+    if (saved && saved.sig === sig) return true;
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const tmp = `${file}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, `${JSON.stringify({ sig, at: new Date().toISOString() }, null, 2)}\n`, { mode: 0o600 });
+    fs.renameSync(tmp, file);
+    return false;
+  } catch { return false; }
 }
 
 function blockReason(rows) {
@@ -214,8 +248,14 @@ async function main(stdinText, env) {
   if (!tri.fresh(st.readAtMs, nowMs)) { auditRow(env, payload, 'unknown_allow', 'unknown_allow: read older than 60 s', { age_ms: nowMs - st.readAtMs }); return null; }
   const rows = selectStalled(st.json, nowMs, readLeaseProgress(env));
   if (rows.length === 0) return null;
+  // Same-state-once (PM ruling): signature compared FIRST; the 10-minute advisory-queue dedupe stays as-is.
+  const sig = hitsSignature(rows, (r) => r.reason);
+  if (repeatSuppressed(env, payload, sig)) {
+    auditRow(env, payload, 'repeat_suppressed', `repeat_suppressed: ${sig}`, { sig });
+    return null;
+  }
   const reason = `${blockReason(rows)}\n${tri.evidenceLine(EVIDENCE_SOURCE, st.readAtMs, nowMs)}`;
-  const queued = tri.hint(env, { session: payload.session_id, gate: GATE, text: `[P0 提醒，不擋停] ${reason}`, key: rows.map((r) => taskIdOf(r.task)).sort().join(',') });
+  const queued = tri.hint(env, { session: payload.session_id, gate: GATE, text: `[P0 提醒，不擋停] ${reason}`, key: sig });
   auditRow(env, payload, 'hint', reason, { hint: queued, evidence_at_ms: st.readAtMs });
   return null;
 }
@@ -233,4 +273,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { main, selectStalled, memberOf, fleetTimeoutMs, GATE };
+module.exports = { main, selectStalled, memberOf, fleetTimeoutMs, GATE, hitsSignature, repeatSuppressed };

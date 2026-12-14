@@ -154,7 +154,7 @@ else
   OUTF="$TEST_TMP/cg.out"
   ( cd "$SBX" && PATH="$STUBDIR:$PATH" \
     KIMI_STUB_SPAWN_GC=1 KIMI_STUB_GC_MODE=setsid KIMI_STUB_GC_PID="$GC_FILE" \
-    bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" \
+    AUTOPILOT_FOREMAN_ALLOW_KIMI=1 bash "$SCRIPT" --model kimi-code/k3 --brief-file "$BRIEF" --plan-file "$PLAN" \
       --run-id cg1 --run-dir "$RD" --tool-cap 1 --timeout 30 --handoff-timeout 5 --poll 0.2 \
       --kimi-bin "$STUBDIR/kimi" >"$OUTF" 2>"$TEST_TMP/cg.err" ) &
   RAIL_PID=$!
@@ -171,7 +171,7 @@ fi
 # --- case 2: seam forces the setsid fallback ---
 RD2="$TEST_TMP/runs/fb"
 OUT2="$(cd "$SBX" && PATH="$STUBDIR:$PATH" WORKER_CONTAINMENT_FORCE_NO_CGROUP=1 \
-  bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" \
+  AUTOPILOT_FOREMAN_ALLOW_KIMI=1 bash "$SCRIPT" --model kimi-code/k3 --brief-file "$BRIEF" --plan-file "$PLAN" \
     --run-id cg2 --run-dir "$RD2" --tool-cap 1 --timeout 20 --handoff-timeout 5 --poll 0.2 \
     --kimi-bin "$STUBDIR/kimi" 2>"$TEST_TMP/fb.err")" || true
 assert_eq "$(field "$OUT2" containment)" "setsid" "2: seam forces containment setsid"
@@ -200,7 +200,7 @@ FAKE
   OUTF3="$TEST_TMP/fail.out"
   ( cd "$SBX" && PATH="$FAKEBIN:$STUBDIR:$PATH" \
     KIMI_STUB_SPAWN_GC=1 KIMI_STUB_GC_MODE=group KIMI_STUB_GC_PID="$GC_FILE3" \
-    bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" \
+    AUTOPILOT_FOREMAN_ALLOW_KIMI=1 bash "$SCRIPT" --model kimi-code/k3 --brief-file "$BRIEF" --plan-file "$PLAN" \
       --run-id cg3 --run-dir "$RD3" --tool-cap 1 --timeout 30 --handoff-timeout 5 --poll 0.2 \
       --kimi-bin "$STUBDIR/kimi" >"$OUTF3" 2>"$TEST_TMP/fail.err" ) &
   RAIL3=$!
@@ -271,7 +271,7 @@ FAKE
     SLOW_REAL_SYSTEMD_RUN="$SLOW_REAL_SYSTEMD_RUN" \
     SLOW_LAUNCHER_PIDFILE="$SLOW_LAUNCHER_PID" \
     KIMI_STUB_START_LOG="$SLOW_STARTS" KIMI_STUB_PIDFILE="$SLOW_WORKER_PID" \
-    bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" \
+    AUTOPILOT_FOREMAN_ALLOW_KIMI=1 bash "$SCRIPT" --model kimi-code/k3 --brief-file "$BRIEF" --plan-file "$PLAN" \
       --run-id cg4 --run-dir "$RD4" --tool-cap 1 --timeout 30 --handoff-timeout 5 --poll 0.2 \
       --kimi-bin "$STUBDIR/kimi" >"$OUTF4" 2>"$TEST_TMP/slow.err" ) &
   RAIL4=$!

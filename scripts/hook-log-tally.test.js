@@ -361,6 +361,10 @@ test('non-iso-window: a trailing timezone name is refused, real ISO zones still 
   // as local time, shifting the window by hours while the contract is exit 2. The grammar is
   // anchored end to end; only Z / ±HH:MM offsets are zones.
   assert.strictEqual(run(['--file', logFile, '--now', '2026-12-14 00:00:00 PST', '--json']).status, 2, 'space-separated zone name is refused');
+  // The separator is the literal [Tt ] set and nothing else: a tab (or any other \s) between date
+  // and time is a usage error even though Node parses it as local time. Negative control (mutated
+  // copy with a \s separator): the tab-separated input exits 0 (red); the real script exits 2.
+  assert.strictEqual(run(['--file', logFile, '--now', '2026-12-14\t00:00:00', '--json']).status, 2, 'tab-separated --now is refused');
   assert.strictEqual(run(['--file', logFile, '--now', '2026-12-14T00:00:00Z junk', '--json']).status, 2, 'trailing junk after a valid timestamp is refused');
   assert.strictEqual(run(['--file', logFile, '--now', '2026-12-14T00:00:00.1234567890Z', '--json']).status, 2, 'over-long fraction is refused');
   // Negative control (mutated copy with the unanchored prefix regex): these exit 0 (red).
@@ -375,6 +379,18 @@ test('non-iso-window: a trailing timezone name is refused, real ISO zones still 
   fs.writeFileSync(bad, mutated);
   assert.strictEqual(run(['--file', logFile, '--now', '2026-12-14 00:00:00 PST', '--json'], bad).status, 0,
     'mutated copy silently accepts the non-ISO window');
+  // Negative control for the separator set (mutated copy back to \s): the tab-separated input
+  // exits 0 (red) because Node parses it as local time; the real script exits 2 (green).
+  const mutSep = src
+    .replace(/const NOW_RE = \/[^\n]*\//, String.raw`const NOW_RE = /^\d{4}-\d{2}-\d{2}(?:(?:[Tt]|\s)\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:[Zz]|[+-]\d{2}:\d{2})?)?$/`)
+    .replace("require('../hooks/_shared/hook-log')", `require(${JSON.stringify(path.join(__dirname, '..', 'hooks', '_shared', 'hook-log'))})`);
+  assert.notStrictEqual(mutSep, src, 'separator mutation pattern must exist in the script');
+  const sepDir = fs.mkdtempSync(path.join(tmpRoot(), 'hook-log-tally-sep-mut-'));
+  test.after(() => { fs.rmSync(sepDir, { recursive: true, force: true }); });
+  const badSep = path.join(sepDir, 'hook-log-tally-sep-mutated.js');
+  fs.writeFileSync(badSep, mutSep);
+  assert.strictEqual(run(['--file', logFile, '--now', '2026-12-14\t00:00:00', '--json'], badSep).status, 0,
+    'mutated \\s copy silently accepts a tab-separated --now');
   // Valid zones and forms keep working: Z, ±HH:MM offset, date-only, no seconds, fraction.
   assert.strictEqual(run(['--file', logFile, '--now', '2026-12-14T00:00:00Z', '--json']).status, 0);
   assert.strictEqual(run(['--file', logFile, '--now', '2026-12-14T00:00:00-08:00', '--json']).status, 0);

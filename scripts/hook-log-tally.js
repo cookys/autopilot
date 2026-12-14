@@ -47,13 +47,14 @@ const DEFAULT_DAYS = 14;
 const LABEL_RE = /^[A-Za-z0-9._:-]{1,64}$/;
 const UNKNOWN = 'unknown';
 // Complete ISO 8601 grammar for --now: date, then EITHER no time at all OR [Tt ]HH:MM[:SS[.fraction]]
-// with an optional zone nested inside that time group. The zone is NOT a top-level alternative: a
-// bare date followed by a zone ("2026-12-14Z") is a usage error (exit 2), and the separator demands
-// HH:MM after it, never a lone [Tt]. Anchored end to end so nothing can trail the timestamp — Node
-// parses free-form input like "2026-12-14 00:00:00 PST" and would silently shift the window, while
-// the documented contract is exit 2 on an invalid timestamp. A fraction is accepted only with
-// seconds (Node's "HH:MM:SS.fff" needs them).
-const NOW_RE = /^\d{4}-\d{2}-\d{2}(?:(?:[Tt]|\s)\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:[Zz]|[+-]\d{2}:\d{2})?)?$/;
+// with an optional zone nested inside that time group. The separator is the literal [Tt ] character
+// set only — a tab or newline is NOT a separator even though Node parses them (exit 2 instead). The
+// zone is NOT a top-level alternative: a bare date followed by a zone ("2026-12-14Z") is a usage
+// error (exit 2), and the separator demands HH:MM after it, never a lone [Tt]. Anchored end to end
+// so nothing can trail the timestamp — Node parses free-form input like "2026-12-14 00:00:00 PST"
+// and would silently shift the window, while the documented contract is exit 2 on an invalid
+// timestamp. A fraction is accepted only with seconds (Node's "HH:MM:SS.fff" needs them).
+const NOW_RE = /^\d{4}-\d{2}-\d{2}(?:[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:[Zz]|[+-]\d{2}:\d{2})?)?$/;
 // Single vocabulary (hooks/_shared/hook-log.js OUTCOMES) decides what is a known outcome; "none"
 // (absent value) sorts last, "unknown" (foreign value) after it.
 const OUTCOME_ORDER = [...OUTCOMES, 'none', UNKNOWN];

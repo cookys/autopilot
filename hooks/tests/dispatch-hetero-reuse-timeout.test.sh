@@ -66,6 +66,19 @@ printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
 STUB
 chmod +x "$BINDIR/grok"
 
+# No-op worker for case (g): exits cleanly having written nothing, so HEAD stays at the
+# reuse tip and compute_artifacts' wrapper commit never fires.
+cat > "$BINDIR/grok-noop" <<'STUB'
+#!/usr/bin/env bash
+if [ "${1:-}" = "--list-models" ]; then
+  printf 'Available models\n\ncursor-grok-4.6-high - Grok 4.6 (high)\n'
+  exit 0
+fi
+if [ "${1:-}" = "--version" ]; then echo stub; exit 0; fi
+cat >/dev/null
+printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
+STUB
+chmod +x "$BINDIR/grok-noop"
 json_field() {
   node -e 'const o=JSON.parse(require("fs").readFileSync(0,"utf8")); let v=o; for(const k of process.argv[1].split("."))v=v==null?undefined:v[k]; process.stdout.write(v===undefined?"<absent>":JSON.stringify(v));' "$1"
 }
@@ -95,7 +108,7 @@ run_case() { # <case-name> <pre-created-branch> [extra dispatch flags...]
   out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     PATH="$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-$name" \
     AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-$name" STUB_CONTENT="${CONTENT:-clean edit}" \
-    timeout 30 "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
+    timeout 30 "${CASE_SCRIPT:-$SCRIPT}" --no-verify-tip --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
     --branch "$branch" --prompt-file "$PROMPT" --timeout 15s "$@" 2>"$TEST_TMP/$name.err")" || rc=$?
   OUT="$out"; RC="$rc"; JSON="$(last_json "$OUT")"
   [ -n "$JSON" ] || fail "$name: missing result JSON (rc=$RC) stderr=$(cat "$TEST_TMP/$name.err")"
@@ -334,6 +347,313 @@ if [ -n "$MUT_WT" ] && [ -d "$MUT_WT" ]; then
 else
   fail "env-activate-mutant: result JSON has no worktree path"
 fi
+rm -rf "$MUT_ROOT"
+
+# (e) inherited-content-gates: a --reuse-branch retry must not let an INHERITED commit escape
+# the content gates. The killed attempt committed a symlink named for an ignored directory
+# (the 308-db shape) before any content validation ran; the retry attaches at that tip
+# (--reuse-branch moves the per-attempt DIFF_BASE past the inherited commit) and changes only
+# an unrelated clean file. The complete UNVERIFIED range (caller's base up to the tip) must
+# still see the inherited symlink: status boundary_rejected, boundary_code
+# unsafe_commit_content. Without the fix the content gates read the per-attempt base, the
+# symlink sits below it, and the unsafe content ships.
+new_target inherited-symlink
+BRANCH_holder="$(case_branch inherited-symlink)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+printf '.venv/\n' > "$TARGET/.gitignore"
+git -C "$TARGET" add .gitignore
+git -C "$TARGET" -c core.hooksPath=/dev/null -c user.email=t@t -c user.name=t commit -qm "ignore .venv/"
+ln -s /tmp/elsewhere "$TARGET/.venv"
+git -C "$TARGET" add -A
+git -C "$TARGET" -c core.hooksPath=/dev/null -c user.email=t@t -c user.name=t commit -qm "killed attempt: symlink named for an ignored dir"
+git -C "$TARGET" checkout -q develop
+BRANCH="$BRANCH_holder" run_case inherited-symlink "$BRANCH_holder" --reuse-branch
+assert_eq "$RC" '1' "inherited-symlink exit code is 1"
+assert_eq "$(printf '%s' "$JSON" | json_field status)" '"boundary_rejected"' "inherited-symlink status"
+assert_eq "$(printf '%s' "$JSON" | json_field boundary_code)" '"unsafe_commit_content"' "inherited-symlink boundary_code"
+assert_contains "$OUT" '.venv' "inherited-symlink names the offending path"
+assert_eq '120000' "$(git -C "$TARGET" ls-tree "$BRANCH_holder" .venv | awk '{print $1}')" "fixture: the inherited commit really carries the symlink"
+# The wrapper commit lands on top of the inherited tip; the killed attempt's two commits
+# (.gitignore + symlink) stay in the branch history beneath it. The retry's own delta is
+# measured from the tip, but the branch carries all three over develop.
+assert_eq "$(git -C "$TARGET" rev-list --count develop.."$BRANCH_holder" 2>/dev/null)" '3' "fixture: branch carries the killed attempt's two commits plus the wrapper commit"
+
+# Negative control: revert the fix in a copy (the content gates read the per-attempt
+# DIFF_BASE_SHA again) and re-run the SAME fixture. The retry attaches at the symlink tip,
+# its round delta is clean, and the inherited symlink escapes the content scan: status
+# committed, no boundary_code — the red that proves case (e) above is red without the fix.
+MUT_ROOT="$(mktemp -d "$TEST_TMP/inherited-symlink-mutant-XXXXXX")"
+for _mut_top in src hooks references docs; do ln -s "$REPO_ROOT/$_mut_top" "$MUT_ROOT/$_mut_top"; done
+mkdir -p "$MUT_ROOT/scripts"
+for _mut_f in "$REPO_ROOT"/scripts/*; do ln -s "$_mut_f" "$MUT_ROOT/scripts/$(basename "$_mut_f")"; done
+rm -f "$MUT_ROOT/scripts/dispatch-hetero.sh"
+sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$MUT_ROOT/scripts/dispatch-hetero.sh" \
+  's/--base "${CONTENT_BASE_SHA:-$DIFF_BASE_SHA}"/--base "$DIFF_BASE_SHA"/' || exit 1
+bash -n "$MUT_ROOT/scripts/dispatch-hetero.sh" || fail "inherited-symlink-mutant: mutated script is not valid bash (sed anchor drifted)"
+new_target inherited-symlink-mutant
+BRANCH_holder="$(case_branch inherited-symlink-mutant)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+printf '.venv/\n' > "$TARGET/.gitignore"
+git -C "$TARGET" add .gitignore
+git -C "$TARGET" -c core.hooksPath=/dev/null -c user.email=t@t -c user.name=t commit -qm "ignore .venv/"
+ln -s /tmp/elsewhere "$TARGET/.venv"
+git -C "$TARGET" add -A
+git -C "$TARGET" -c core.hooksPath=/dev/null -c user.email=t@t -c user.name=t commit -qm "killed attempt: symlink named for an ignored dir"
+git -C "$TARGET" checkout -q develop
+BRANCH="$BRANCH_holder" CASE_SCRIPT="$MUT_ROOT/scripts/dispatch-hetero.sh" run_case inherited-symlink-mutant "$BRANCH_holder" --reuse-branch
+unset CASE_SCRIPT
+# The per-attempt base is the symlink tip: the content gate's range is empty, the retry's own
+# clean delta passes, and the inherited symlink ships with the branch.
+assert_eq "$(printf '%s' "$JSON" | json_field status)" '"committed"' "inherited-symlink-mutant status committed (fix reverted: content escaped the scan)"
+assert_eq '<absent>' "$(printf '%s' "$JSON" | json_field boundary_code)" "inherited-symlink-mutant has no boundary_code (nothing rejected)"
+assert_eq '120000' "$(git -C "$TARGET" ls-tree "$BRANCH_holder" .venv | awk '{print $1}')" "inherited-symlink-mutant: the symlink is still on the branch (never scanned)"
+rm -rf "$MUT_ROOT"
+
+# (f) wrapper-committed retry: a --reuse-branch attach whose killed attempt committed a secret
+# BEFORE any content validation ran, and whose own retry is captured by the wrapper commit
+# (edit-only runner). Pre-fix the delivery secret scan fired only when HEAD moved AND
+# WRAPPER_COMMITTED was false, so this shape skipped it entirely and the inherited secret
+# shipped. The gate now keys on HEAD != the CONTENT base: the full unverified range is
+# scanned even though the wrapper committed. status secret_in_diff, rc 1, secret_files names
+# the inherited file (only filenames, never values).
+# The token is assembled at RUNTIME (concatenation): the fixture must not contain the literal
+# pattern or the repo's own scanners flag this test file. The worker env is a strict
+# env -i allowlist (STUB_CONTENT never reaches the worker), so the stub hardcodes the fixture.
+new_target wrapper-committed-secret
+BRANCH_holder="$(case_branch wrapper-committed-secret)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+CANARY="sk-ant-""1234567890123456789012345"
+printf 'inherited key %s\n' "$CANARY" > "$TARGET/leak.txt"
+git -C "$TARGET" add leak.txt
+git -C "$TARGET" -c core.hooksPath=/dev/null -c user.email=t@t -c user.name=t commit -qm "killed attempt: unverified secret"
+git -C "$TARGET" checkout -q develop
+cat > "$BINDIR/grok-secret-clean" <<STUB
+#!/usr/bin/env bash
+if [ "\${1:-}" = "--list-models" ]; then
+  printf 'Available models\\n\\ncursor-grok-4.6-high - Grok 4.6 (high)\\n'
+  exit 0
+fi
+if [ "\${1:-}" = "--version" ]; then echo stub; exit 0; fi
+cat >/dev/null
+printf '%s\\n' 'clean edit' > result.txt
+printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
+STUB
+chmod +x "$BINDIR/grok-secret-clean"
+RC=0
+out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
+  PATH="$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-wrapper-committed-secret" \
+  AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-wrapper-committed-secret" \
+  AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks-wrapper-committed-secret" \
+  timeout 30 "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok-secret-clean" \
+  --branch "$BRANCH_holder" --prompt-file "$PROMPT" --timeout 15s --reuse-branch 2>"$TEST_TMP/wrapper-committed-secret.err")" || RC=$?
+OUT="$out"; JSON="$(last_json "$OUT")"
+[ -n "$JSON" ] || fail "wrapper-committed-secret: missing result JSON (rc=$RC) stderr=$(cat "$TEST_TMP/wrapper-committed-secret.err")"
+assert_eq "$RC" '1' "wrapper-committed-secret exit code is 1"
+assert_eq "$(printf '%s' "$JSON" | json_field status)" '"secret_in_diff"' "wrapper-committed-secret status (inherited secret caught despite the wrapper commit)"
+assert_eq '1' "$(printf '%s' "$JSON" | json_field secret_files | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{const a=JSON.parse(d);process.stdout.write(String(a.length))})')" "secret_files names exactly one file"
+assert_contains "$OUT" 'leak.txt' "secret_files names the inherited file"
+# The wrapper commit DID fire (that is the premise: WRAPPER_COMMITTED=1, HEAD moved past
+# DIFF_BASE): the branch carries the killed attempt's commit plus the wrapper commit, and
+# the worktree is clean. The inherited secret is still caught because the delivery scan
+# covers the CONTENT range, not the per-attempt delta.
+assert_eq '2' "$(git -C "$TARGET" rev-list --count develop.."$BRANCH_holder" 2>/dev/null)" "wrapper-committed-secret branch carries the inherited commit plus the wrapper commit"
+WT_path="$(printf '%s' "$JSON" | json_field worktree | tr -d '"')"
+if [ -n "$WT_path" ] && [ -d "$WT_path" ]; then
+  assert_eq "$(git -C "$WT_path" status --porcelain)" '' "wrapper-committed-secret worktree clean (the wrapper commit captured the edit)"
+else
+  fail "wrapper-committed-secret: result JSON has no worktree path"
+fi
+
+# (g) HEAD-never-moved retry: same inherited secret, but the retry's worker leaves HEAD at the
+# tip and writes nothing (the timeout shape that never reaches compute_artifacts' wrapper
+# commit). Pre-fix BOTH old conditions failed (HEAD == DIFF_BASE_SHA; the staged scan never
+# ran because there was nothing staged), so nothing ever scanned the inherited content. The
+# content-range gate is the only scan that ever sees it: status secret_in_diff, rc 1.
+new_target head-unmoved-secret
+BRANCH_holder="$(case_branch head-unmoved-secret)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+printf 'inherited key %s\n' "$CANARY" > "$TARGET/leak.txt"
+git -C "$TARGET" add leak.txt
+git -C "$TARGET" -c core.hooksPath=/dev/null -c user.email=t@t -c user.name=t commit -qm "killed attempt: unverified secret"
+git -C "$TARGET" checkout -q develop
+RC=0
+out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
+  PATH="$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-head-unmoved-secret" \
+  AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-head-unmoved-secret" \
+  AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks-head-unmoved-secret" \
+  timeout 30 "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok-noop" \
+  --branch "$BRANCH_holder" --prompt-file "$PROMPT" --timeout 15s --reuse-branch 2>"$TEST_TMP/head-unmoved-secret.err")" || RC=$?
+OUT="$out"; JSON="$(last_json "$OUT")"
+[ -n "$JSON" ] || fail "head-unmoved-secret: missing result JSON (rc=$RC) stderr=$(cat "$TEST_TMP/head-unmoved-secret.err")"
+assert_eq "$RC" '1' "head-unmoved-secret exit code is 1"
+assert_eq "$(printf '%s' "$JSON" | json_field status)" '"secret_in_diff"' "head-unmoved-secret status (HEAD unmoved, inherited secret still scanned)"
+assert_eq "$(printf '%s' "$JSON" | json_field secret_files | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{const a=JSON.parse(d);process.stdout.write(String(a.length))})')" '1' "secret_files names exactly one file"
+assert_contains "$OUT" 'leak.txt' "head-unmoved-secret names the inherited file"
+assert_eq '1' "$(git -C "$TARGET" rev-list --count develop.."$BRANCH_holder" 2>/dev/null)" "head-unmoved-secret branch carries only the inherited commit (nothing new was made)"
+
+# (h) strict dual-range scope: a --reuse-branch retry under a strict contract whose killed
+# attempt committed an out-of-scope change (app.txt), and whose retry REVERTS app.txt back to
+# the caller-base value. The cumulative diff (caller base..tip) no longer names app.txt (the
+# revert restored the base content), so a cumulative-only check would miss it — the old
+# per-attempt gate checked it. Both ranges must be validated and both path sets must count:
+# boundary_rejected / scope_violation naming app.txt.
+new_target strict-revert
+BRANCH_holder="$(case_branch strict-revert)"
+# Strict fixture FIRST on develop: contract spec + review-loop config (the checker resolves
+# the implementer seat from the config). The branch forks AFTER these land, so they are NOT
+# deletions in the cumulative diff — otherwise the disjointness check trips on the fixture's
+# own spec file and the case proves nothing.
+mkdir -p "$TARGET/docs/plans" "$TARGET/.claude"
+printf '## Unit spec\nStable body\n' > "$TARGET/docs/plans/spec.md"
+printf '# Review Loop Config\n- override: implementer | until 2099-01-01 | test fixture seat\n- implementer_engine: gpt-5.3-codex-spark\n- implementer_runner: codex\n- implementer_effort: high\n' > "$TARGET/.claude/review-loop-config.md"
+git -C "$TARGET" add docs/plans/spec.md .claude/review-loop-config.md
+git -C "$TARGET" -c core.hooksPath=/dev/null -c user.email=t@t -c user.name=t commit -qm "strict fixture: spec + review-loop config"
+# app.txt at the CALLER-BASE value ('original'), also on develop before the fork.
+printf 'original\n' > "$TARGET/app.txt"
+git -C "$TARGET" add app.txt
+git -C "$TARGET" -c core.hooksPath=/dev/null -c user.email=t@t -c user.name=t commit -qm "app base"
+STRICT_BASE="$(git -C "$TARGET" rev-parse develop)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+printf 'killed change\n' > "$TARGET/app.txt"
+git -C "$TARGET" add app.txt
+git -C "$TARGET" -c core.hooksPath=/dev/null -c user.email=t@t -c user.name=t commit -qm "killed attempt: out-of-scope edit"
+STRICT_KILLED_TIP="$(git -C "$TARGET" rev-parse "$BRANCH_holder")"   # per-attempt DIFF_BASE: tip the killed attempt left
+git -C "$TARGET" checkout -q develop
+# A codex stub that self-commits result.txt AND reverts app.txt to the caller-base value, and
+# a contract whose allow/output paths exclude app.txt.
+STRICT_CONTRACT_FILE="$TEST_TMP/contract-strict-revert.json"
+# Stub worker: reverts app.txt to the CALLER-BASE value ('original'), writes result.txt,
+# self-commits everything. The revert restores the base content, so app.txt vanishes from the
+# cumulative diff — a cumulative-only gate would miss it.
+cat > "$BINDIR/codex-revert" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *"exec --help"*) printf -- '--dangerously-bypass-approvals-and-sandbox\n--dangerously-bypass-hook-trust\n'; exit 0 ;;
+  *"--version"*)   echo "codex-cli 9.9.9 (test stub)"; exit 0 ;;
+esac
+printf 'original\n' > app.txt
+printf 'result\n' > result.txt
+git add -A
+git -c user.email=t@t -c user.name=t commit -q -m "stub: revert app.txt to base + result.txt"
+echo "RAN_MARKER"
+exit 0
+STUB
+chmod +x "$BINDIR/codex-revert"
+cat > "$STRICT_CONTRACT_FILE" <<EOF_CONTRACT
+{
+  "schema": 1,
+  "unit_id": "reuse-strict-revert-fixture",
+  "role": "implementer",
+  "goal": "fixture",
+  "spec": {"path": "docs/plans/spec.md", "section": "Unit spec"},
+  "base_sha": "$STRICT_BASE",
+  "depends_on": [],
+  "scope": {"allow_paths": ["result.txt"], "deny_paths": [], "max_files": 5, "max_diff_lines": 50},
+  "go": {"required_paths": ["docs/plans/spec.md"], "required_engine_role": "implementer", "required_red_command": ["bash", "-n", "docs/plans/spec.md"]},
+  "no_go": {"on_missing_spec": "stop", "on_dirty_base": "stop", "on_unknown_engine": "stop", "on_quota_unavailable": "stop", "on_scope_violation": "stop", "on_budget_exceeded": "stop", "on_clarification_needed": "stop", "forbidden_actions": ["push", "merge", "network", "dependency-change"]},
+  "output": {"kind": "commit", "paths": ["result.txt"]},
+  "acceptance": [{"argv": ["true"], "exit": 0}],
+  "budget": {"wall_seconds": 120, "max_attempts": 1, "max_context_files": 4}
+}
+EOF_CONTRACT
+# Qualification rows for the checker: a qualified scorecard row + a fresh capability event.
+STRICT_SCORES="$TEST_TMP/strict-scores"; STRICT_CAPS="$TEST_TMP/strict-caps"
+mkdir -p "$STRICT_SCORES" "$STRICT_CAPS"
+printf '%s\n' '{"engine":"gpt-5.3-codex-spark","runner":"codex","family":"openai","role":"implementer","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30"}' > "$TEST_TMP/strict-engine-row.json"
+STRICT_NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+printf '%s\n' "{\"schema_version\":1,\"observed_at\":\"$STRICT_NOW\",\"runner\":\"codex\",\"model\":\"gpt-5.3-codex-spark\",\"role\":\"implementer\",\"effort\":\"high\",\"endpoint\":null,\"runner_version\":\"v1.0.0\",\"capability\":{\"quota\":{\"status\":\"available\",\"confidence\":\"high\",\"ttl_seconds\":3600,\"reset_at\":null,\"evidence\":\"test\"}}}" > "$TEST_TMP/strict-engine-event.json"
+ENGINE_SCORECARD_DIR="$STRICT_SCORES" node "$REPO_ROOT/scripts/engine-scorecard.js" record --file "$TEST_TMP/strict-engine-row.json" >/dev/null || fail "Infrastructure error: strict scorecard seeding failed"
+ENGINE_CAPABILITY_DIR="$STRICT_CAPS" node "$REPO_ROOT/scripts/engine-capability-state.js" record --file "$TEST_TMP/strict-engine-event.json" >/dev/null || fail "Infrastructure error: strict capability seeding failed"
+# Checker pre-check: the fixture must be a real GO, else the case proves nothing.
+CHECKER_OUT="$(ENGINE_SCORECARD_DIR="$STRICT_SCORES" ENGINE_CAPABILITY_DIR="$STRICT_CAPS" node "$REPO_ROOT/scripts/dispatch-contract.js" check --contract "$STRICT_CONTRACT_FILE" --repo "$TARGET" --json 2>&1)"
+assert_contains "$CHECKER_OUT" '"verdict":"GO"' "strict-revert fixture checker verdict is GO (got: $CHECKER_OUT)"
+strict_run_case() { # <case-name> <script> <branch>
+  local name="$1"; shift
+  local script="$1"; shift
+  local branch="$1"; shift
+  local out rc=0
+  export AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks-$name"
+  mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"; chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
+  out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
+    PATH="$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-$name" \
+    AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-$name" \
+    ENGINE_SCORECARD_DIR="$STRICT_SCORES" ENGINE_CAPABILITY_DIR="$STRICT_CAPS" \
+    AUTOPILOT_DISPATCH_MANIFEST=0 DISPATCH_QUIET=1 AUTOPILOT_TEST_CN_GATE_OFF=1 \
+    timeout 60 "$script" --no-verify-tip --strict-contract --contract-file "$STRICT_CONTRACT_FILE" \
+    --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark --codex-bin "$BINDIR/codex-revert" \
+    --branch "$branch" --prompt-file "$PROMPT" --timeout 30s --reuse-branch 2>"$TEST_TMP/$name.err")" || rc=$?
+  OUT="$out"; RC="$rc"; JSON="$(last_json "$OUT")"
+  [ -n "$JSON" ] || fail "$name: missing result JSON (rc=$RC) stderr=$(cat "$TEST_TMP/$name.err")"
+  BRANCH="$branch"
+}
+BRANCH="$BRANCH_holder" strict_run_case strict-revert "$SCRIPT" "$BRANCH_holder"
+STRICT_REPO="$TARGET"   # new_target repoints $TARGET for the mutant block; pin this case's repo now
+assert_eq "$RC" '1' "strict-revert exit code is 1"
+assert_eq "$(printf '%s' "$JSON" | json_field status)" '"boundary_rejected"' "strict-revert status (per-attempt range sees the revert)"
+assert_eq "$(printf '%s' "$JSON" | json_field boundary_code)" '"scope_violation"' "strict-revert boundary_code"
+assert_contains "$OUT" 'app.txt' "strict-revert names the reverted path"
+# Fixture truth: the cumulative diff really hides app.txt (the revert restored the base
+# content), so only the per-attempt range can catch it.
+assert_eq "$(git -C "$STRICT_REPO" diff --name-only develop.."$BRANCH_holder" | grep -c '^app.txt$' || true)" '0' "strict-revert fixture: app.txt absent from the cumulative diff"
+assert_eq "$(git -C "$STRICT_REPO" diff --name-only "$STRICT_KILLED_TIP".."$BRANCH_holder" | grep -c '^app.txt$' || true)" '1' "strict-revert fixture: app.txt present in the per-attempt diff"
+
+# Negative control: revert the dual-range fix in a copy (attempt_base := content_base, so the
+# per-attempt range collapses to the cumulative one in both the disjointness loop and the
+# changed-path collection) and re-run the SAME fixture. The cumulative diff hides app.txt,
+# nothing rejects the out-of-scope revert: status committed, no boundary_code — the red that
+# proves case (h) above is red without the fix.
+MUT_ROOT="$(mktemp -d "$TEST_TMP/strict-revert-mutant-XXXXXX")"
+for _mut_top in src hooks references docs; do ln -s "$REPO_ROOT/$_mut_top" "$MUT_ROOT/$_mut_top"; done
+mkdir -p "$MUT_ROOT/scripts"
+for _mut_f in "$REPO_ROOT"/scripts/*; do ln -s "$_mut_f" "$MUT_ROOT/scripts/$(basename "$_mut_f")"; done
+rm -f "$MUT_ROOT/scripts/dispatch-hetero.sh"
+sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$MUT_ROOT/scripts/dispatch-hetero.sh" \
+  's/local attempt_base="\$DIFF_BASE_SHA"/local attempt_base="\$content_base"/' || exit 1
+bash -n "$MUT_ROOT/scripts/dispatch-hetero.sh" || fail "strict-revert-mutant: mutated script is not valid bash (sed anchor drifted)"
+new_target strict-revert-mutant
+BRANCH_holder="$(case_branch strict-revert-mutant)"
+# Same fixture as case (h): strict files on develop FIRST, then app.txt, then the fork — so
+# the cumulative diff carries no fixture-file deletions and the only out-of-scope path is
+# app.txt, seen ONLY by the per-attempt range (the revert restores the base content).
+mkdir -p "$TARGET/docs/plans" "$TARGET/.claude"
+printf '## Unit spec\nStable body\n' > "$TARGET/docs/plans/spec.md"
+printf '# Review Loop Config\n- override: implementer | until 2099-01-01 | test fixture seat\n- implementer_engine: gpt-5.3-codex-spark\n- implementer_runner: codex\n- implementer_effort: high\n' > "$TARGET/.claude/review-loop-config.md"
+git -C "$TARGET" add docs/plans/spec.md .claude/review-loop-config.md
+git -C "$TARGET" -c core.hooksPath=/dev/null -c user.email=t@t -c user.name=t commit -qm "strict fixture: spec + review-loop config"
+printf 'original\n' > "$TARGET/app.txt"
+git -C "$TARGET" add app.txt
+git -C "$TARGET" -c core.hooksPath=/dev/null -c user.email=t@t -c user.name=t commit -qm "app base"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+printf 'killed change\n' > "$TARGET/app.txt"
+git -C "$TARGET" add app.txt
+git -C "$TARGET" -c core.hooksPath=/dev/null -c user.email=t@t -c user.name=t commit -qm "killed attempt: out-of-scope edit"
+git -C "$TARGET" checkout -q develop
+STRICT_BASE="$(git -C "$TARGET" rev-parse develop)"
+# The mutant repo is a DIFFERENT repo with a different base sha: the contract must be
+# regenerated against THIS repo's base, or the checker preflight dies on base agreement.
+STRICT_CONTRACT_FILE="$TEST_TMP/contract-strict-revert-mutant.json"
+cat > "$STRICT_CONTRACT_FILE" <<EOF_CONTRACT_MUT
+{
+  "schema": 1,
+  "unit_id": "reuse-strict-revert-fixture",
+  "role": "implementer",
+  "goal": "fixture",
+  "spec": {"path": "docs/plans/spec.md", "section": "Unit spec"},
+  "base_sha": "$STRICT_BASE",
+  "depends_on": [],
+  "scope": {"allow_paths": ["result.txt"], "deny_paths": [], "max_files": 5, "max_diff_lines": 50},
+  "go": {"required_paths": ["docs/plans/spec.md"], "required_engine_role": "implementer", "required_red_command": ["bash", "-n", "docs/plans/spec.md"]},
+  "no_go": {"on_missing_spec": "stop", "on_dirty_base": "stop", "on_unknown_engine": "stop", "on_quota_unavailable": "stop", "on_scope_violation": "stop", "on_budget_exceeded": "stop", "on_clarification_needed": "stop", "forbidden_actions": ["push", "merge", "network", "dependency-change"]},
+  "output": {"kind": "commit", "paths": ["result.txt"]},
+  "acceptance": [{"argv": ["true"], "exit": 0}],
+  "budget": {"wall_seconds": 120, "max_attempts": 1, "max_context_files": 4}
+}
+EOF_CONTRACT_MUT
+BRANCH="$BRANCH_holder" strict_run_case strict-revert-mutant "$MUT_ROOT/scripts/dispatch-hetero.sh" "$BRANCH_holder"
+STRICT_REPO="$TARGET"
+assert_eq "$(printf '%s' "$JSON" | json_field status)" '"committed"' "strict-revert-mutant status committed (fix reverted: cumulative-only range missed the revert)"
+assert_eq '<absent>' "$(printf '%s' "$JSON" | json_field boundary_code)" "strict-revert-mutant has no boundary_code (nothing rejected)"
+assert_eq 'original' "$(git -C "$STRICT_REPO" show "$BRANCH_holder:app.txt" 2>/dev/null)" "strict-revert-mutant: app.txt shipped reverted with no gate seeing it"
 rm -rf "$MUT_ROOT"
 
 finalize_test

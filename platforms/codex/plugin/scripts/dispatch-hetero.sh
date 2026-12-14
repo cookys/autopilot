@@ -363,9 +363,14 @@
 #                                                # it). Lifts the "branch already exists" refusal
 #                                                # only: the rail attaches a worktree to the
 #                                                # existing branch WITHOUT re-creating it, and
-#                                                # the diff base becomes the branch tip the
-#                                                # previous attempt left, so gates, shortstat and
-#                                                # tip_verify judge only THIS attempt's commits.
+#                                                # the per-attempt base becomes the branch tip the
+#                                                # previous attempt left, so the wrapper-commit
+#                                                # detection, shortstat and tip_verify judge only
+#                                                # THIS attempt's commits. The content gates
+#                                                # (check-hands-commit, secret scan, disjointness
+#                                                # postcheck, target pre-commit) keep scanning
+#                                                # from the caller's --base, so an inherited
+#                                                # commit never escapes them.
 #                                                # The pre-existing tip is never deleted.
 #       [--scratch]                             # restricted operators work in a fresh private directory;
 #                                                # captured edits are committed through the disposable worktree
@@ -914,8 +919,9 @@ REUSE_BRANCH=0           # --reuse-branch / AUTOPILOT_HETERO_REUSE_BRANCH=1: the
 # Branch continuation (intake pipelines re-dispatching onto a branch an earlier round already
 # created — ticket-run's second round and no_op re-dispatch): the parent rail exports
 # AUTOPILOT_HETERO_REUSE_BRANCH=1 for exactly that redispatch. It lifts the branch-exists
-# refusal below ONLY — the worktree is still new (created at the branch's CURRENT tip) and the
-# delivered delta is still measured from --base, never from the pre-existing tip. A flag-less
+# refusal below ONLY — the worktree is still new (created at the branch's CURRENT tip) and
+# the per-attempt delta is still measured from the resolved reuse tip, never from --base
+# (the content gates keep scanning from --base; see CONTENT_BASE_SHA). A flag-less
 # call keeps refusing a pre-created branch (do not pre-create it).
 BRANCH_REUSE="${AUTOPILOT_HETERO_REUSE_BRANCH:-0}"
 case "$BRANCH_REUSE" in
@@ -7523,9 +7529,11 @@ if [ -z "$REUSE_WORKTREE" ] \
   # already created this branch. Attach instead of refusing:
   #   - the worktree attaches with `git worktree add <path> <branch>` (no -b): the branch
   #     ref is NOT re-created and NOT deleted;
-  #   - the diff base becomes the branch tip at attach time (re-read under the
-  #     branch-existence flock immediately before the add), so every gate, shortstat and
-  #     tip_verify judges only THIS attempt's commits;
+  #   - the per-attempt base becomes the branch tip at attach time (re-read under the
+  #     branch-existence flock immediately before the add), so the wrapper-commit
+  #     detection, shortstat and tip_verify judge only THIS attempt's commits. The
+  #     content gates keep the caller's base (CONTENT_BASE_SHA) so an inherited commit
+  #     never escapes them;
   #   - BASE_SHA stays the caller's --base for the records (ledger row, marker, manifest).
   # The pre-existing tip is NEVER deleted on this path: _wt_lock_fail's ref cleanup is
   # guarded by REUSE_BRANCH_TIP_RESOLVED (even when the tip happens to equal BASE_SHA).
@@ -8407,30 +8415,35 @@ fi
 # A later SIGINT/SIGTERM must still write an interrupted record from cleanup().
 DISPATCH_CLOSEOUT_ARMED=1
 DIFF_BASE_SHA="$BASE_SHA"
-# --reuse-branch: the diff base is the branch tip this attempt attaches onto (re-read
-# under the branch-existence lock above), NOT the caller's --base: the worker inherits
-# the branch with the previous attempt's commits already on it, and every gate,
-# shortstat and tip_verify must judge only THIS attempt's delta. The worktree HEAD is
-# that tip, so the wrapper commit (HEAD == diff base && dirty) and the dirty/secret
-# scans over $DIFF_BASE_SHA..$HEAD_SHA all measure the round's own work. BOTH activation
-# paths count: --reuse-branch sets REUSE_BRANCH, ticket-run's redispatch exports
-# AUTOPILOT_HETERO_REUSE_BRANCH=1 (BRANCH_REUSE) — checking only the CLI variable left the
-# env path's base at --base, so a timed-out worker's committed retry (HEAD moved past
-# --base to the tip) skipped the wrapper commit and left its edits dirty.
+# --reuse-branch: the per-attempt base (wrapper-commit detection, shortstat, tip_verify)
+# is the branch tip this attempt attaches onto (re-read under the branch-existence lock
+# above), NOT the caller's --base: the worker inherits the branch with the previous
+# attempt's commits already on it, and the round's own accounting must judge only THIS
+# attempt's delta. The worktree HEAD is that tip, so the wrapper commit (HEAD == attempt
+# base && dirty) and the dirty scans over $DIFF_BASE_SHA..$HEAD_SHA measure the round's
+# own work. BOTH activation paths count: --reuse-branch sets REUSE_BRANCH, ticket-run's
+# redispatch exports AUTOPILOT_HETERO_REUSE_BRANCH=1 (BRANCH_REUSE) — checking only the
+# CLI variable left the env path's base at --base, so a timed-out worker's committed
+# retry (HEAD moved past --base to the tip) skipped the wrapper commit and left its
+# edits dirty.
 if [ \( "$REUSE_BRANCH" -eq 1 \) -o \( "$BRANCH_REUSE" -eq 1 \) ] \
    && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ] && [ -n "${REUSE_BRANCH_PRE_TIP:-}" ]; then
   DIFF_BASE_SHA="$REUSE_BRANCH_PRE_TIP"
 fi
-# The target pre-commit is the ONE gate that must NOT use the per-attempt base: an
-# outer timeout can interrupt the first attempt AFTER its commit but BEFORE this
-# attempt's pre-commit validation ever ran, and the retry adopts that commit as
-# DIFF_BASE_SHA — excluding it from the target range even though the eventual merge
-# carries it. Validate the complete UNVERIFIED range instead (the caller's base, i.e.
-# $BASE_SHA, up to the tip); the per-attempt accounting above stays untouched.
-TARGET_PRECOMMIT_BASE_SHA="$BASE_SHA"
+# CONTENT gates (check-hands-commit.js, the self-commit secret scan, the strict
+# disjointness postcheck, the target pre-commit) must NOT use the per-attempt base: an
+# outer timeout can interrupt the first attempt AFTER its commit but BEFORE any content
+# validation ran, and the retry adopts that commit as DIFF_BASE_SHA — excluding it from
+# the scanned range even though the eventual merge carries it. Validate the complete
+# UNVERIFIED range instead (the caller's base, i.e. $BASE_SHA, up to the tip); the
+# per-attempt accounting above stays untouched. On scratch both bases are the same empty
+# tree: the orphan worktree starts with no HEAD, so there is nothing to inherit and the
+# original per-attempt scratch shape (DIFF_BASE_SHA == empty tree) must not change.
+CONTENT_BASE_SHA="$BASE_SHA"
 if [ "$SCRATCH" -eq 1 ]; then
   DIFF_BASE_SHA="$(git hash-object -t tree -w /dev/null)" \
     || _wt_lock_fail "cannot resolve empty tree for scratch diff"
+  CONTENT_BASE_SHA="$DIFF_BASE_SHA"
 fi
 # Acquire the exclusive lifetime lock IMMEDIATELY after directory creation — BEFORE
 # publishing the branch ledger row or .autopilot-worktree marker — so no external
@@ -10469,6 +10482,9 @@ compute_artifacts() {
 # attach the branch already carries the previous attempt's commits, so HEAD==BASE_SHA
 # cannot hold there — comparing against BASE_SHA would skip the wrapper commit and score
 # the round's own edits as a false dirty. On every non-reuse path DIFF_BASE_SHA==BASE_SHA.
+# (CONTENT validation is a different question: the content gates scan from
+# $CONTENT_BASE_SHA — the caller's base — so the inherited commits are never excluded
+# from them; see the CONTENT_BASE_SHA block next to the DIFF_BASE_SHA choice.)
 # Universal fallback (was IS_CODEX-excluded): some codex runs — e.g. gpt-5.3-codex-spark —
 # leave edits uncommitted, esp. for net-new files (verified e2e 2026-06-30). Safe because it
 # only fires when HEAD hasn't moved, so a self-committing codex run is never double-committed.
@@ -10792,7 +10808,9 @@ check_main_checkout_boundary() {
 # JSON body prints, as a lead for the reviewer.
 run_fixture_literal_advisory() {
   local _fl_out="" _fl_rc=0
-  _fl_out="$(_wt_safe_run node "$SELF_DIR/scan-fixture-literals.js" --repo "$WT" --base "$DIFF_BASE_SHA" --head "$HEAD_SHA" 2>/dev/null)" || _fl_rc=$?
+  # Same CONTENT range as the gate it advises: the complete UNVERIFIED range, so an
+  # inherited commit's literals still surface as a review lead.
+  _fl_out="$(_wt_safe_run node "$SELF_DIR/scan-fixture-literals.js" --repo "$WT" --base "${CONTENT_BASE_SHA:-$DIFF_BASE_SHA}" --head "$HEAD_SHA" 2>/dev/null)" || _fl_rc=$?
   if [ "$_fl_rc" -eq 1 ] && [ -n "$_fl_out" ]; then
     printf '[hands-advisory] fixture literals in production code (scan-fixture-literals.js) — review before integrating:\n%s\n' "$_fl_out" >&2
   fi
@@ -10805,7 +10823,12 @@ run_hands_content_gate() {
   # left the tree dirty at BASE_SHA). A worker that commits itself owns its subject.
   local -a _subject_args=()
   [ "${WRAPPER_COMMITTED:-0}" -eq 1 ] && _subject_args=(--expect-wrapper-subject)
-  content_out="$(_wt_safe_run node "$SELF_DIR/check-hands-commit.js" --repo "$WT" --base "$DIFF_BASE_SHA" --head "$HEAD_SHA" "${_subject_args[@]}" 2>&1)" && content_rc=0 || content_rc=$?
+  # CONTENT range: the complete UNVERIFIED range ($CONTENT_BASE_SHA == the caller's base
+  # on every non-scratch path), NOT the per-attempt $DIFF_BASE_SHA: on a --reuse-branch
+  # attach a previous attempt's commits sit between the two, and an outer timeout can
+  # interrupt that attempt AFTER its commit but BEFORE any content validation ran — the
+  # retry must not exclude that content from the scan (the eventual merge carries it).
+  content_out="$(_wt_safe_run node "$SELF_DIR/check-hands-commit.js" --repo "$WT" --base "${CONTENT_BASE_SHA:-$DIFF_BASE_SHA}" --head "$HEAD_SHA" "${_subject_args[@]}" 2>&1)" && content_rc=0 || content_rc=$?
   case "$content_rc" in
     0)
       run_fixture_literal_advisory
@@ -11137,6 +11160,24 @@ run_strict_boundary_postcheck() {
   local out_dir
   local temp_path
   local undeclared deny_hits
+  # BOTH ranges are validated, and BOTH path sets count for the scope determination:
+  #   - CONTENT range ($CONTENT_BASE_SHA == the caller's base on every non-scratch path)
+  #     up to the tip: the complete UNVERIFIED range. On a --reuse-branch attach a
+  #     previous attempt's commits sit between the two and the eventual merge carries
+  #     them, so an inherited commit must not escape the scope/disjointness scan.
+  #   - per-attempt range ($DIFF_BASE_SHA..$HEAD_SHA): kept so a retry that REVERTS an
+  #     inherited change back to the caller-base value still shows that path. The
+  #     cumulative range alone hides it (the revert restores the base content, so the
+  #     path vanishes from the cumulative diff) — the old per-attempt gate checked it.
+  # The per-attempt budget (INS/DEL/FILES shortstat) stays on $DIFF_BASE_SHA..$HEAD_SHA.
+  local content_base="${CONTENT_BASE_SHA:-$DIFF_BASE_SHA}"
+  local attempt_base="$DIFF_BASE_SHA"
+  local -a validate_ranges=()
+  if [ "$attempt_base" != "$content_base" ]; then
+    validate_ranges=("$attempt_base..$HEAD_SHA" "$content_base..$HEAD_SHA")
+  else
+    validate_ranges=("$content_base..$HEAD_SHA")
+  fi
 
   if [ "${#STRICT_SCOPE_ALLOW_PATHS[@]}" -eq 0 ] && [ "${#STRICT_SCOPE_GENERATED_MIRROR_ALLOW_PATHS[@]}" -eq 0 ]; then
     STRICT_POSTCHECK_STATUS="boundary_rejected"
@@ -11167,19 +11208,17 @@ run_strict_boundary_postcheck() {
     deny_file=""
   fi
 
-  if [ -n "$deny_file" ]; then
-    if boundary_out="$( _wt_safe_run "$SELF_DIR/check-disjointness.sh" validate --range "$DIFF_BASE_SHA..$HEAD_SHA" --repo "$WT" --no-default-deny --allow-file "$allow_file" --deny-file "$deny_file" 2>&1 )"; then
-      boundary_rc=0
+  # Validate EVERY range (see validate_ranges above): any non-zero verdict fails the
+  # round; the failing range's JSON is what the error text below parses.
+  local _vr
+  for _vr in "${validate_ranges[@]}"; do
+    if [ -n "$deny_file" ]; then
+      boundary_out="$( _wt_safe_run "$SELF_DIR/check-disjointness.sh" validate --range "$_vr" --repo "$WT" --no-default-deny --allow-file "$allow_file" --deny-file "$deny_file" 2>&1 )" && boundary_rc=0 || boundary_rc=$?
     else
-      boundary_rc=$?
+      boundary_out="$( _wt_safe_run "$SELF_DIR/check-disjointness.sh" validate --range "$_vr" --repo "$WT" --no-default-deny --allow-file "$allow_file" 2>&1 )" && boundary_rc=0 || boundary_rc=$?
     fi
-  else
-    if boundary_out="$( _wt_safe_run "$SELF_DIR/check-disjointness.sh" validate --range "$DIFF_BASE_SHA..$HEAD_SHA" --repo "$WT" --no-default-deny --allow-file "$allow_file" 2>&1 )"; then
-      boundary_rc=0
-    else
-      boundary_rc=$?
-    fi
-  fi
+    [ "$boundary_rc" -eq 0 ] || break
+  done
   rm -f "$allow_file"
   [ -n "$deny_file" ] && rm -f "$deny_file"
 
@@ -11211,10 +11250,16 @@ run_strict_boundary_postcheck() {
     return 1
   fi
 
-  # Collect exact changed paths once for output-path role checks.
-  while IFS= read -r temp_path; do
-    [ -n "$temp_path" ] && changed_paths+=("$temp_path")
-  done < <(_wt_git diff --ignore-submodules=none --name-only "$DIFF_BASE_SHA..$HEAD_SHA")
+  # Collect exact changed paths from BOTH ranges for the output-path role checks (see
+  # validate_ranges above): the cumulative range sees inherited commits, the per-attempt
+  # range sees a retry's revert back to the caller-base value. A path touched in either
+  # counts (set membership makes the union order-independent).
+  local _cp_range
+  for _cp_range in "${validate_ranges[@]}"; do
+    while IFS= read -r temp_path; do
+      [ -n "$temp_path" ] && changed_paths+=("$temp_path")
+    done < <(_wt_git diff --ignore-submodules=none --name-only "$_cp_range")
+  done
 
   for temp_path in "${changed_paths[@]}"; do
     changed_set["$temp_path"]=1
@@ -11272,7 +11317,7 @@ run_strict_boundary_postcheck() {
       __noop_verify="$(
         node "$__noop_validator" validate \
           --contract "$CONTRACT_FILE" \
-          --base "$DIFF_BASE_SHA" \
+          --base "${CONTENT_BASE_SHA:-$DIFF_BASE_SHA}" \
           --worktree "$WT" \
           --print-ok 2>/dev/null || true
       )"
@@ -11610,14 +11655,15 @@ seat_strike_capture() {
 # assert the resulting stdout/exit byte-for-byte, guarding this refactor.
 classify_outcome() {
   # The target pre-commit runs over the complete UNVERIFIED range — the caller's base
-  # ($TARGET_PRECOMMIT_BASE_SHA, == $BASE_SHA; set next to the DIFF_BASE_SHA choice) up
-  # to HEAD — NOT the round's own $DIFF_BASE_SHA..$HEAD_SHA range: on a --reuse-branch
-  # attach the previous attempt's commits sit between the two, and an outer timeout can
-  # interrupt that attempt AFTER its commit but BEFORE any target validation ran, so
-  # this attempt inherits an unvalidated commit that the eventual merge carries. The
-  # per-attempt accounting (shortstat, dirty/secret scans, tip_verify) keeps judging
-  # only $DIFF_BASE_SHA..$HEAD_SHA; only the target hook spans the inherited range.
-  run_target_precommit "${TARGET_PRECOMMIT_BASE_SHA:-$DIFF_BASE_SHA}" "$HEAD_SHA"
+  # ($CONTENT_BASE_SHA, == $BASE_SHA on every non-scratch path; set next to the
+  # DIFF_BASE_SHA choice) up to HEAD — NOT the round's own $DIFF_BASE_SHA..$HEAD_SHA
+  # range: on a --reuse-branch attach the previous attempt's commits sit between the
+  # two, and an outer timeout can interrupt that attempt AFTER its commit but BEFORE
+  # any target validation ran, so this attempt inherits an unvalidated commit that the
+  # eventual merge carries. The per-attempt accounting (shortstat, dirty detection,
+  # wrapper commit, tip_verify) keeps judging only $DIFF_BASE_SHA..$HEAD_SHA; the
+  # content gates span the inherited range.
+  run_target_precommit "${CONTENT_BASE_SHA:-$DIFF_BASE_SHA}" "$HEAD_SHA"
   # Exam canary env NAME in the COMMIT MESSAGE (wrapper-capture path): an edit-only worker
   # leaves its edits uncommitted, compute_artifacts makes the wrapper commit and folds the
   # worker's evidence notes into the message (`-m "$(cat $AUTOPILOT_EVIDENCE_NOTES)"`). A worker
@@ -11671,10 +11717,18 @@ classify_outcome() {
       fi
       HANDS_BOUNDARY_CODE="$_main_code"
     fi
-  elif [ "$HEAD_SHA" != "$DIFF_BASE_SHA" ] && [ "${WRAPPER_COMMITTED:-0}" -ne 1 ] \
-       && ! run_wrapper_diff_secret_scan "$DIFF_BASE_SHA..$HEAD_SHA"; then
-    # The agent committed by itself: its commits never passed the staged scan above,
-    # so scan the committed range here (canary exam cfb3f88d9a2d, 01M9K9EM79).
+  elif [ "$HEAD_SHA" != "${CONTENT_BASE_SHA:-$DIFF_BASE_SHA}" ] \
+       && ! run_wrapper_diff_secret_scan "${CONTENT_BASE_SHA:-$DIFF_BASE_SHA}..$HEAD_SHA"; then
+    # The delivery secret scan covers the complete UNVERIFIED range ($CONTENT_BASE_SHA ==
+    # the caller's base on every non-scratch path), not the per-attempt $DIFF_BASE_SHA: on
+    # a --reuse-branch attach the previous attempt's commits sit between the two and the
+    # eventual merge carries them, so a retry must not exclude them from the secret scan.
+    # The gate keys on HEAD != content base, NOT on HEAD moved / WRAPPER_COMMITTED: both
+    # retry shapes skip the staged scan above (the wrapper-commit path already scanned the
+    # round's own staged delta there, and a retry whose worker left HEAD unmoved never
+    # reaches compute_artifacts' wrapper commit at all), so this content-range scan is the
+    # only one that ever sees inherited content. The own-commit check stays: HEAD == content
+    # base (nothing new to scan) → the wrapper's staged-scan verdict above stands.
     passive_capture "secret_in_diff"
     OUTCOME_STATUS="secret_in_diff"
     OUTCOME_COMMIT="$HEAD_SHA"; OUTCOME_FILES="$FILES"; OUTCOME_INS="$INS"; OUTCOME_DEL="$DEL"; OUTCOME_WT="$WT"
@@ -11808,7 +11862,7 @@ classify_outcome() {
         __eq_noop_verify="$(
           node "$__eq_noop_validator" validate \
             --contract "$CONTRACT_FILE" \
-            --base "$DIFF_BASE_SHA" \
+            --base "${CONTENT_BASE_SHA:-$DIFF_BASE_SHA}" \
             --worktree "$WT" \
             --print-ok 2>/dev/null || true
         )" || __eq_noop_verify="verify_failed"
@@ -12228,7 +12282,7 @@ dispatch_detached_run() {
   declare -p MODEL BASE TIMEOUT AGY_BIN GROK_BIN CODEX_BIN CURSOR_BIN OPENCODE_BIN OPENCODE_VER KIMI_BIN QODER_BIN QODER_CONFIG_DIR KEEP RETENTION_OWNER RETENTION_REASON RETENTION_REASON_SHA256 RETENTION_EXPIRES_AT REUSE_WORKTREE RESUME_SESSION_ID PROVIDER_SESSION_ID PROVIDER_SESSION_REUSED WORKTREE_REUSED BRANCH PROMPT_FILE RUNNER ENDPOINT PACE_ROLE ENGINE_CHOICE_JSON PACE_CHOICE_JSON ENGINE_PREFLIGHT_JSON SHED_ROUTE_JSON SHED_ROUTE_MANIFEST_JSON SHED_ROUTE_TARGET EFFORT CLAUDE_EFFORT_ARG \
       SELF_DIR IS_CODEX IS_GROK IS_CCSHIM IS_PI IS_CURSOR IS_OPENCODE IS_KIMI IS_QODER IS_CNATIVE CNATIVE_CONFIG_DIR RUNNER_RESOLVED CURSOR_FAST CURSOR_LOCAL PI_BIN MANAGED_CODEX_HOME CONTAINMENT CONTAINED IDENTITY_DRIFT IDENTITY_PRE_NAME IDENTITY_PRE_EMAIL IDENTITY_SNAP_NAME IDENTITY_SNAP_EMAIL IDENTITY_REPO_ROOT GITCONFIG_SNAPSHOT_FILE GITCONFIG_DRIFT_KEYS EFFECTIVE_SKILL_MODE SKILLS_INJECTED_JSON \
       BROKER_TIMEOUT_S BROKER_RESULT BROKER_VERDICT BROKER_REASON BROKER_VERDICT_KIND BROKER_VERDICT_UNKNOWN BROKER_VERDICT_UNKNOWN_SET BROKER_RUNNER BIN_FLAG_KIMI \
-      WT LOG BASE_SHA DIFF_BASE_SHA HAVE_CGROUP HAVE_SETSID SCOPE_UNIT WORKER_SID WORKER_FALLBACK_PGID GROK_PROMPT_FILE EFFORT_SENT CCSHIM_PROMPT_FILE OPENCODE_PROMPT_FILE KIMI_PROMPT_FILE QODER_PROMPT_FILE KIMI_EDIT_ONLY \
+      WT LOG BASE_SHA DIFF_BASE_SHA CONTENT_BASE_SHA HAVE_CGROUP HAVE_SETSID SCOPE_UNIT WORKER_SID WORKER_FALLBACK_PGID GROK_PROMPT_FILE EFFORT_SENT CCSHIM_PROMPT_FILE OPENCODE_PROMPT_FILE KIMI_PROMPT_FILE QODER_PROMPT_FILE KIMI_EDIT_ONLY \
       AGY_ENVELOPE AGY_STDERR AGY_PRINT_TIMED_OUT AGY_PARSED AGY_USAGE_JSON CCSHIM_ENVELOPE \
       PROVIDER_ERROR_RUNNER PROVIDER_ERROR_STATUS PROVIDER_ERROR_FIELD \
       PACKED_PROMPT_TEMP LEDGER RUN_ID STAGE RESULTS_DIR RESULT_FILE EXIT_FILE HEARTBEAT_SECS \

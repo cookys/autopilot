@@ -8,11 +8,13 @@ const { spawnSync } = require('node:child_process');
 const script = path.resolve(__dirname, '../../scripts/redo-dispatch.js');
 const id = '01M9QYW4XSG9YYVZ8RDM9Q79Y0';
 function setup() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'redo-test-'));
-  const fleet = path.join(dir, 'fleet'), dispatch = path.join(dir, 'dispatch');
+  const dir = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'redo-test-'));
+  const fleet = path.join(dir, 'fleet'), dispatch = path.join(dir, 'dispatch'), resolve = path.join(dir, 'resolve');
   fs.writeFileSync(fleet, `#!/usr/bin/env node\nif(process.env.BRANCH_TEXT){console.log(JSON.stringify({comments:[{text:process.env.BRANCH_TEXT}]}));process.exit(0)} console.log('warning'); console.log(JSON.stringify({body:'task body',result:'Subject: repo@abcdef1234567890\\nfailed output: test broke',comments:[{tag:'ruling',text:'fix the regression',created_at:'2026-01-01T00:00:00Z'}]}));\n`, {mode:0o755});
-  fs.writeFileSync(dispatch, `#!/usr/bin/env node\nconst fs=require('fs'); const a=process.argv.slice(2), d=process.env.TEST_DIR; fs.appendFileSync(d+'/calls',JSON.stringify(a)+'\\n'); fs.copyFileSync(a[a.indexOf('--prompt-file')+1],d+'/brief'); const n=fs.readFileSync(d+'/calls','utf8').trim().split('\\n').length; if(n===1&&process.env.CRASH){console.error('dispatch crashed');process.exit(2)} if(n===1&&process.env.FIRST_RAW){console.log(process.env.FIRST_RAW);process.exit(0)} console.log(JSON.stringify({status:n===1&&process.env.VERIFY_COMMIT?'verify_failed':n===1||process.env.BOTH_FAIL?'failure':'committed',commit:n===1&&process.env.VERIFY_COMMIT?'deadbeef':n===1||process.env.BOTH_FAIL?null:'abc123'}));\n`, {mode:0o755});
-  return {dir, env:{...process.env, FLEET_BIN:fleet, DISPATCH_HETERO:dispatch, AUTOPILOT_STATE_DIR:dir, TEST_DIR:dir}};
+  // Fake resolve-dispatch: exit 1 when UNAVAILABLE is set, so redo-dispatch's local-first pre-check fails.
+  fs.writeFileSync(resolve, `#!/usr/bin/env node\nprocess.exit(process.env.UNAVAILABLE?1:0);\n`, {mode:0o755});
+  fs.writeFileSync(dispatch, `#!/usr/bin/env node\nconst fs=require('fs'); const a=process.argv.slice(2), d=process.env.TEST_DIR; fs.appendFileSync(d+'/calls',JSON.stringify(a)+'\\n'); fs.copyFileSync(a[a.indexOf('--prompt-file')+1],d+'/brief'); const n=fs.readFileSync(d+'/calls','utf8').trim().split('\\n').length; if(n===1&&process.env.CRASH){console.error('dispatch crashed');process.exit(2)} if(n===1&&process.env.FIRST_RAW){console.log(process.env.FIRST_RAW);process.exit(0)} if(n===1&&process.env.UNAVAIL_REASON){console.error('engine unavailable: pre-probe');console.log(JSON.stringify({status:'engine_unavailable',reason:process.env.UNAVAIL_REASON,commit:null}));process.exit(1)} console.log(JSON.stringify({status:n===1&&process.env.VERIFY_COMMIT?'verify_failed':n===1||process.env.BOTH_FAIL?'failure':'committed',commit:n===1&&process.env.VERIFY_COMMIT?'deadbeef':n===1||process.env.BOTH_FAIL?null:'abc123'}));\n`, {mode:0o755});
+  return {dir, env:{...process.env, FLEET_BIN:fleet, DISPATCH_HETERO:dispatch, AUTOPILOT_LOCAL_SLOT_BIN:resolve, AUTOPILOT_STATE_DIR:dir, TEST_DIR:dir}};
 }
 function run(env, extra=[]) { return spawnSync(process.execPath,[script,'--task',id,'--repo-root','/tmp/clone',...extra],{env,encoding:'utf8',timeout:5000}); }
 test('brief, base and fallback model', t => {
@@ -52,7 +54,40 @@ test('any non-committed or non-string status falls back', t => {
 test('non-JSON subprocess failure falls back', t => {
   const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const r=run({...env,CRASH:'1'}); assert.equal(r.status,0,r.stderr);
-  const attempts=JSON.parse(r.stdout).attempts; assert.deepEqual(attempts[0],{model:'qwen4-a3b',status:'failure',commit:null}); assert.equal(attempts[1].model,'qwen-local');
+  const attempts=JSON.parse(r.stdout).attempts;
+  assert.equal(attempts[0].model,'qwen4-a3b'); assert.equal(attempts[0].status,'failure'); assert.equal(attempts[0].commit,null);
+  assert.equal(attempts[0].exit_code,2); assert.equal(attempts[0].reason,'dispatch'); assert.match(attempts[0].stderr,/dispatch crashed/);
+  assert.equal(attempts[1].model,'qwen-local');
+});
+
+// Negative control: a failure with no reason recorded is caught by this test (red before green).
+test('failed attempt records exit code, stderr head and parsed reason', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const r=run({...env,UNAVAIL_REASON:'engine_unavailable'}); assert.equal(r.status,0,r.stderr);
+  const attempts=JSON.parse(r.stdout).attempts;
+  assert.equal(attempts[0].status,'engine_unavailable'); assert.equal(attempts[0].exit_code,1);
+  assert.equal(attempts[0].reason,'engine_unavailable');
+  assert.ok(attempts[0].stderr.length<=300); assert.match(attempts[0].stderr,/engine unavailable: pre-probe/);
+  assert.equal(attempts[1].status,'committed');
+});
+
+test('stderr is truncated to 300 characters', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  fs.writeFileSync(path.join(dir,'dispatch'), `#!/usr/bin/env node\nconst fs=require('fs'); const d=process.env.TEST_DIR; fs.appendFileSync(d+'/calls','x\\n'); const n=fs.readFileSync(d+'/calls','utf8').trim().split('\\n').length; if(n===1){console.error('E'.repeat(500));process.exit(3)} console.log(JSON.stringify({status:'committed',commit:'abc123'}));\n`, {mode:0o755});
+  const r=run(env); assert.equal(r.status,0,r.stderr);
+  const attempts=JSON.parse(r.stdout).attempts;
+  assert.equal(attempts[0].exit_code,3); assert.equal(attempts[0].reason,'dispatch_failed');
+  assert.equal(attempts[0].stderr.length,300); assert.ok(attempts[0].stderr.startsWith('E'));
+});
+
+// Negative control: no double-run when the local engine is unavailable (red before green: the
+// old script ignored AUTOPILOT_LOCAL_SLOT_BIN and dispatched twice).
+test('unavailable local engine records no_local_engine once and never dispatches', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const r=run({...env,UNAVAILABLE:'1'}); assert.equal(r.status,0,r.stderr);
+  const out=JSON.parse(r.stdout); assert.equal(out.attempts.length,1);
+  assert.equal(out.attempts[0].status,'no_local_engine'); assert.equal(out.attempts[0].model,null); assert.equal(out.attempts[0].exit_code,1);
+  assert.ok(!fs.existsSync(path.join(dir,'calls')),'dispatch must not run when the engine is unavailable');
 });
 
 test('unsafe branch references cannot override the default or become options', t => {
@@ -71,4 +106,30 @@ test('both entry points are directly executable', () => {
     const r=spawnSync(entry, [], {encoding:'utf8',timeout:5000});
     assert.equal(r.error,undefined); assert.equal(r.status,1); assert.match(r.stderr,/usage:/);
   }
+});
+
+// Review g1: a nonzero exit never counts as committed, even if stdout says so (red before the fix:
+// the first attempt ended the chain).
+test('nonzero exit with committed JSON falls back', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  fs.writeFileSync(path.join(dir,'dispatch'), `#!/usr/bin/env node\nconst fs=require('fs'); const d=process.env.TEST_DIR; fs.appendFileSync(d+'/calls','x\\n'); const n=fs.readFileSync(d+'/calls','utf8').trim().split('\\n').length; console.log(JSON.stringify({status:'committed',commit:'abc123'})); process.exit(n===1?1:0);\n`, {mode:0o755});
+  const r=run(env); assert.equal(r.status,0,r.stderr);
+  const attempts=JSON.parse(r.stdout).attempts;
+  assert.equal(attempts.length,2); assert.equal(attempts[0].status,'failure'); assert.equal(attempts[0].exit_code,1); assert.notEqual(attempts[0].reason,'committed'); assert.equal(attempts[1].status,'committed');
+});
+
+// Review g1: a key/value reason in stderr yields its value, not the key (red before the fix: 'reason').
+test('reason=X in stderr records X', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  fs.writeFileSync(path.join(dir,'dispatch'), `#!/usr/bin/env node\nconst fs=require('fs'); const d=process.env.TEST_DIR; fs.appendFileSync(d+'/calls','x\\n'); const n=fs.readFileSync(d+'/calls','utf8').trim().split('\\n').length; if(n===1){console.error('reason=engine_unavailable detail=pre-probe');process.exit(2)} console.log(JSON.stringify({status:'committed',commit:'abc123'}));\n`, {mode:0o755});
+  const r=run(env); assert.equal(r.status,0,r.stderr);
+  assert.equal(JSON.parse(r.stdout).attempts[0].reason,'engine_unavailable');
+});
+
+// Review g2: a failed probe records its own diagnostics (red before the fix: null/empty/null).
+test('failed probe records its reason', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  fs.writeFileSync(path.join(dir,'resolve'), `#!/usr/bin/env node\nconsole.log(JSON.stringify({choose:false,reason:'no_free_slot',detail:'endpoint_not_ready'}));process.exit(3);\n`, {mode:0o755});
+  const r=run(env); assert.equal(r.status,0,r.stderr);
+  const a=JSON.parse(r.stdout).attempts[0]; assert.equal(a.exit_code,3); assert.equal(a.reason,'endpoint_not_ready');
 });

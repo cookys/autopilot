@@ -1205,7 +1205,11 @@ assert_not_contains "$(fleet_log)" "done-when" "dry-run attaches nothing"
 
 # ---- 22. negative control: the merged attach is decided by the wiring (mutant is RED) ----
 # Mutate the script: finish()'s merged branch no longer calls attach_delivery_receipt. The
-# mutant merges fine but writes no done-when attach; case 21's assertions go red without it.
+# mutant merges fine, and its fleet log must go red on case 21's UNCHANGED acceptance lines
+# — the attach call absent for the intended reason. The control asserts the mutant's outcome
+# (a normal assertion): with the wiring restored, the acceptance PASSES and these reds
+# disappear — the same genuine-red contract as every other case here, without the old shape's
+# blind spot (asserting the defective behavior directly stayed green under the mutation).
 # If the mutation did not apply, this control proves nothing.
 make_repo receipt_mutant
 printf 'committed\n' > "$MODE_DIR/hetero"
@@ -1234,9 +1238,15 @@ else
       --repo-root "$WORK" --out "$TEST_TMP/state-mutant-r.json" --no-push
   ) >"$TEST_TMP/ticket-run-r.out" 2>/dev/null
   MUT_R_RC=$?
+  MUT_R_OUT="$(cat "$TEST_TMP/ticket-run-r.out" 2>/dev/null)"
   assert_eq "0" "$MUT_R_RC" "case22: the mutant still merges (exit 0) — the wiring never changed the terminal"
-  assert_eq "merged" "$(jfield "$(cat "$TEST_TMP/ticket-run-r.out" 2>/dev/null)" terminal)" "case22: the mutant terminal stays merged"
-  assert_not_contains "$(fleet_log)" "task done-when $FLEET_ID attach" "case22: RED — mutant writes no done-when attach"
+  assert_eq "merged" "$(jfield "$MUT_R_OUT" terminal)" "case22: the mutant terminal stays merged"
+  # Case 21's UNCHANGED acceptance, verbatim, against the mutant's own merge sha and fleet log.
+  MUT_R_MERGE_SHA="$(jfield "$MUT_R_OUT" merge_sha)"
+  assert_not_contains "$(fleet_log)" "task done-when $FLEET_ID attach 1 $MUT_R_MERGE_SHA" \
+    "case22: RED (intended) — without the wiring the acceptance's attach line is absent from the fleet log"
+  assert_not_contains "$(fleet_log)" "attach 2" \
+    "case22: the has-ref guard is untouched — the break is exactly where the wiring was removed"
 fi
 rm -f "$TEST_TMP/fake-args.txt"
 

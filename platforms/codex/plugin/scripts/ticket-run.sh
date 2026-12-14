@@ -549,15 +549,23 @@ emit_merged_stage_event() { # $1 merge sha
 # run state this script just wrote (write_state --out: task, merge_sha/tip commit, steps) and
 # attaches the commit to every done_when item that carries no evidence ref yet, so acceptance and
 # the merge read the same record. Best-effort by construction: a missing file, an unreadable task
-# or a failed attach prints one stderr line and NEVER changes the terminal or the exit code —
-# the state file stays the record, the attach is the readback convenience.
+# or a failed attach NEVER changes the terminal or the exit code — the state file stays the
+# record, the attach is the readback convenience. Exactly ONE failure line is printed and this
+# wrapper owns it: the CLI stays silent on stderr for a failed attach (its JSON line carries the
+# reason), so a failure is never reported twice.
 attach_delivery_receipt() { # $1 state file, $2 commit, $3 terminal
   local state="$1" commit="${2:-}" terminal="${3:-}"
   [ -n "$FLEET_TASK" ] || return 0
   [ -f "$ATTACH_RECEIPT_JS" ] || { echo "ticket-run: delivery receipt not attached (attach-receipt missing)" >&2; return 0; }
-  AUTOPILOT_HUB_BREAKER=0 timeout 30 node "$ATTACH_RECEIPT_JS" "$state" \
-    --task "$FLEET_TASK" --commit "$commit" >/dev/null || \
-    echo "ticket-run: delivery receipt attach failed for $FLEET_TASK (terminal ${terminal:--})" >&2
+  local out rc=0
+  out="$(AUTOPILOT_HUB_BREAKER=0 timeout 30 node "$ATTACH_RECEIPT_JS" "$state" \
+    --task "$FLEET_TASK" --commit "$commit" 2>&1)" || rc=$?
+  # rc 3 = a done-when attach failed (the CLI's JSON line is the detail); any other non-zero
+  # (2 = usage/invalid override, 124 = timeout, ...) also gets this one line. Nothing is
+  # printed when the CLI succeeded — a silent success is the contract.
+  if [ "$rc" -ne 0 ]; then
+    echo "ticket-run: delivery receipt attach failed for $FLEET_TASK (terminal ${terminal:--}, rc $rc)" >&2
+  fi
   return 0
 }
 

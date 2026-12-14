@@ -36,13 +36,15 @@
 // Tests: scripts/hook-log-tally.test.js
 const fs = require('fs');
 const path = require('path');
-const { logPath } = require('../hooks/_shared/hook-log');
+const { logPath, OUTCOMES } = require('../hooks/_shared/hook-log');
 
 const DAY_MS = 86400000;
 const DEFAULT_DAYS = 14;
 const LABEL_RE = /^[A-Za-z0-9._:-]{1,64}$/;
-const OUTCOME_ORDER = ['hit', 'warn', 'block', 'override', 'appeal', 'none'];
 const UNKNOWN = 'unknown';
+// Single vocabulary (hooks/_shared/hook-log.js OUTCOMES) decides what is a known outcome; "none"
+// (absent value) sorts last, "unknown" (foreign value) after it.
+const OUTCOME_ORDER = [...OUTCOMES, 'none', UNKNOWN];
 
 function usage() {
   process.stderr.write('usage: node scripts/hook-log-tally.js [--file <path>] [--days N] [--now <ISO>] [--json] [--hook <name>]\n');
@@ -52,22 +54,36 @@ function parseArgs(argv) {
   const opts = { file: null, days: DEFAULT_DAYS, now: null, json: false, hooks: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
-    if (a === '--file') { opts.file = argv[++i]; if (!opts.file) throw new Error('--file needs a path'); }
-    else if (a === '--days') { opts.days = Number(argv[++i]); }
-    else if (a === '--now') { opts.now = argv[++i]; }
+    // value() advances the shared index; it must be called exactly once per flag.
+    const value = () => {
+      const v = argv[i + 1];
+      if (v === undefined || v.startsWith('-')) throw new Error(`${a} needs a value`);
+      i += 1;
+      return v;
+    };
+    if (a === '--file') { opts.file = value(); }
+    else if (a === '--days') { opts.days = Number(value()); }
+    else if (a === '--now') { opts.now = value(); }
     else if (a === '--json') { opts.json = true; }
-    else if (a === '--hook') { opts.hooks.push(argv[++i]); }
+    else if (a === '--hook') { opts.hooks.push(value()); }
     else if (a === '-h' || a === '--help') { usage(); process.exit(0); }
     else throw new Error(`unknown argument: ${a}`);
   }
   if (!Number.isSafeInteger(opts.days) || opts.days < 1) throw new Error('--days must be a positive integer');
   let now = Date.now();
   if (opts.now !== null) {
+    if (!/^\d{4}-\d{2}-\d{2}(?:[Tt ].*)?$/.test(opts.now)) throw new Error('--now must be an ISO timestamp');
     now = Date.parse(opts.now);
     if (!Number.isFinite(now)) throw new Error('--now must be an ISO timestamp');
   }
   for (const h of opts.hooks) {
     if (!LABEL_RE.test(h)) throw new Error(`invalid --hook value: ${h}`);
+  }
+  // Validate the computed window: --days 200000000 passes the integer check but the start date
+  // falls outside the Date range (toISOString throws "Invalid time value" downstream) — refuse an
+  // unrepresentable window here, with the rest of the argument errors (exit 2).
+  if (!Number.isFinite(now - opts.days * DAY_MS) || !Number.isFinite(new Date(now - opts.days * DAY_MS).getTime())) {
+    throw new Error('--days is too large for the window');
   }
   return { ...opts, now };
 }
@@ -76,13 +92,13 @@ function label(v) {
   return typeof v === 'string' && LABEL_RE.test(v) ? v : UNKNOWN;
 }
 
-// outcome: vocabulary first (even out of order), then "none" for rows predating the field,
-// then anything unrecognised as "unknown" (a label, so a foreign value stays visible but never
-// launders free text).
+// outcome: "none" only for absent values (undefined/null/''), the shared OUTCOMES set decides
+// vocabulary, anything else becomes "unknown" — a foreign value that happens to be label-safe
+// (e.g. "maybe") must not pass through verbatim, contradicting the documented unknown bucket.
 function outcomeOf(v) {
   if (v === undefined || v === null || v === '') return 'none';
-  if (OUTCOME_ORDER.includes(v)) return v;
-  return label(v);
+  if (OUTCOMES.has(v)) return v;
+  return UNKNOWN;
 }
 
 function tally(rows, { days, now }) {

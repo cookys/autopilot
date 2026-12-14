@@ -9,6 +9,8 @@
 //   5 --json shape and --hook filter; usage errors exit 2
 //   6 negative control: a mutated copy with the window filter removed counts every fixture row
 //     (the out-of-window row leaks in) — red before green
+//   7 foreign outcome ("maybe") buckets as "unknown" and sorts last; missing/option-like
+//     --hook values exit 2; non-ISO --now and an unrepresentable --days window exit 2
 // The sandbox root walks up from the script location to the first writable ancestor because the
 // verify command may run with a read-only /tmp (dispatch sandbox). TMPDIR is set inside it.
 const test = require('node:test');
@@ -50,9 +52,11 @@ const fixture = [
   row('depth0-delegate-gate', 'bash-launch-guard:bare-ls', 'warn', 2),
   row('depth0-delegate-gate', 'read-counter', 'block', 3),
   row('depth0-delegate-gate', 'read-counter', null, 4), // no outcome field -> none
+  row('depth0-delegate-gate', 'read-counter', 'block', 5), // duplicate tuple -> count 2 (constant-control)
   row('fleet-send-work-order-guard', 'send-work-order', 'block', 20), // outside the window
   row('no-op-rerun-guard', 'noop', 'hit', 1),
   JSON.stringify({ hook: 'depth0-delegate-gate', rule: `secret note ${FAKE_PATH}`, decision: 'block', intercepted: true, outcome: 'appeal', at: iso(NOW - DAY_MS) }),
+  JSON.stringify({ hook: 'foreign-outcome-guard', rule: 'foreign', decision: 'warn', intercepted: false, outcome: 'maybe', at: iso(NOW - DAY_MS) }), // foreign outcome -> unknown
   '{torn line',
   '',
 ].join('\n') + '\n';
@@ -72,18 +76,20 @@ test('counts by hook x rule x outcome inside the window; out-of-window rows are 
   const r = run(['--file', logFile, '--now', iso(NOW), '--json']);
   assert.strictEqual(r.status, 0, r.stderr);
   const { rows, skipped, counts } = json(r);
-  assert.strictEqual(rows, 6, 'the 20-day-old fleet row is outside the window');
+  assert.strictEqual(rows, 8, 'the 20-day-old fleet row is outside the window');
   assert.strictEqual(skipped, 2, 'torn line + out-of-window row');
   const find = (hook, rule, outcome) => counts.find((c) => c.hook === hook && c.rule === rule && c.outcome === outcome);
   assert.strictEqual(find('depth0-delegate-gate', 'bash-rewrite', 'override').n, 1);
   assert.strictEqual(find('depth0-delegate-gate', 'bash-launch-guard:bare-ls', 'warn').n, 1);
-  assert.strictEqual(find('depth0-delegate-gate', 'read-counter', 'block').n, 1);
+  // Constant-count control: the duplicate read-counter/block tuple must count 2 while
+  // bash-rewrite/override stays a singleton — an accumulator hardwired to 1 goes red here.
+  assert.strictEqual(find('depth0-delegate-gate', 'read-counter', 'block').n, 2, 'duplicate tuple counts 2');
   assert.strictEqual(find('no-op-rerun-guard', 'noop', 'hit').n, 1);
   assert.strictEqual(counts.some((c) => c.hook === 'fleet-send-work-order-guard'), false);
   // The text table renders the same window header.
   const t = run(['--file', logFile, '--now', iso(NOW)]);
   assert.strictEqual(t.status, 0, t.stderr);
-  assert.match(t.stdout, /^# hook-log tally 2026-11-30T00:00:00\.000Z \.\. 2026-12-14T00:00:00\.000Z \(14d, 6 rows, 2 skipped\)$/m);
+  assert.match(t.stdout, /^# hook-log tally 2026-11-30T00:00:00\.000Z \.\. 2026-12-14T00:00:00\.000Z \(14d, 8 rows, 2 skipped\)$/m);
 });
 
 test('a row without outcome counts under "none", vocabulary order is stable', () => {
@@ -114,6 +120,40 @@ test('leak control: a free-text rule label becomes "unknown", never output text'
   const { counts } = json(run(['--file', logFile, '--now', iso(NOW), '--json']));
   const appeal = counts.find((c) => c.outcome === 'appeal');
   assert.strictEqual(appeal.rule, 'unknown');
+});
+
+test('foreign outcome becomes "unknown" (never verbatim), sorts after none; missing/option-like --hook exits 2', () => {
+  // Green half: the foreign outcome "maybe" never appears in the tally — it is bucketed as
+  // "unknown", and unknown sorts last (after "none") within its hook×rule.
+  const r = run(['--file', logFile, '--now', iso(NOW), '--json']);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.ok(!r.stdout.includes('maybe'), 'a foreign outcome must never appear verbatim');
+  const { counts } = json(r);
+  const foreign = counts.find((c) => c.hook === 'foreign-outcome-guard');
+  assert.ok(foreign, 'the foreign row stays visible');
+  assert.strictEqual(foreign.outcome, 'unknown');
+  // Within one hook×rule with none + unknown: none precedes unknown.
+  const f = path.join(sandbox, 'ordering.jsonl');
+  fs.writeFileSync(f, [
+    row('ord-guard', 'r1', null, 1),
+    row('ord-guard', 'r1', 'maybe', 1),
+    row('ord-guard', 'r1', 'hit', 1),
+  ].join('\n') + '\n');
+  const ord = json(run(['--file', f, '--now', iso(NOW), '--json']));
+  assert.deepStrictEqual(ord.counts.map((c) => c.outcome), ['hit', 'none', 'unknown']);
+  // Negative-control cases on the real script: a trailing --hook (value undefined) and an
+  // option-like --hook value are usage errors, not a misleading successful zero tally.
+  assert.strictEqual(run(['--file', logFile, '--now', iso(NOW), '--json', '--hook']).status, 2, '--hook with no value exits 2');
+  assert.strictEqual(run(['--file', logFile, '--now', iso(NOW), '--json', '--hook', '--json']).status, 2, '--hook --json exits 2 (option-like value refused)');
+});
+
+test('invalid window inputs exit 2: non-ISO --now, overflowing --days', () => {
+  assert.strictEqual(run(['--file', logFile, '--now', 'December 14, 2026', '--json']).status, 2, 'Date.parse-friendly but non-ISO --now is refused');
+  assert.strictEqual(run(['--file', logFile, '--now', 'garbage']).status, 2);
+  // --days 200000000 passes the integer check but the computed start date overflows: toISOString
+  // would throw downstream — the argument parser refuses it with exit 2 instead.
+  assert.strictEqual(run(['--file', logFile, '--now', iso(NOW), '--days', '200000000', '--json']).status, 2, 'overflowing --days exits 2');
+  assert.strictEqual(run(['--file', logFile, '--now', iso(NOW), '--days', '10000000', '--json']).status, 0, 'a large-but-finite window still works');
 });
 
 test('torn and blank lines are skipped, never fail the tally', () => {

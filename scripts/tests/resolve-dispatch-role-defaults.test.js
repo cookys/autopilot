@@ -163,7 +163,20 @@ test('hands uses healthy local model and falls back to haiku', async (t) => {
   assert.equal(impl.endpoint, 'qwen4_35b_local');
   env.AUTOPILOT_LOCAL_FIRST = '0';
   assert.equal((await role('hands')).model, 'haiku');
+  // Model-override control (negative control for the routing-table model override): the
+  // env names a DIFFERENT implementer model id and the qwen4 server advertises BOTH ids
+  // with the table-qualified one second. Without the roles-row model override the probe
+  // emits the env id (ids[0]) and this goes red.
   env.AUTOPILOT_LOCAL_FIRST = '1';
+  env.AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_MODEL = 'qwen4-env';
+  qwen4Server.removeAllListeners('request');
+  qwen4Server.on('request', (req, res) => {
+    res.writeHead(200).end(JSON.stringify({ data: [{ id: 'qwen4-env' }, { id: 'qwen4-a3b' }] }));
+  });
+  const impl2 = await role('implementer');
+  assert.equal(impl2.model, 'qwen4-a3b');
+  assert.equal(impl2.source, 'local-first');
+  assert.equal(impl2.endpoint, 'qwen4_35b_local');
   status = 503;
   await assert.rejects(role('hands'));
   let failed = '';

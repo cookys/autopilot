@@ -627,14 +627,17 @@ function endpointEnv(name, url, servedId, extra = {}) {
   };
 }
 
-function startServing(t, name, servedId, status = 200) {
+function startServing(t, name, servedId, status = 200, opts = {}) {
+  const requests = [];
+  const servedIds = opts.servedIds || [servedId];
   const server = http.createServer((req, res) => {
-    res.writeHead(status).end(status === 200 ? JSON.stringify({ data: [{ id: servedId }] }) : "{}");
+    if (req.url === '/v1/models') requests.push(req.url);
+    res.writeHead(status).end(status === 200 ? JSON.stringify({ data: servedIds.map((id) => ({ id })) }) : "{}");
   });
   return new Promise((resolve) => {
     server.listen(0, "127.0.0.1", () => {
       t.after(() => server.close());
-      resolve({ env: endpointEnv(name, `http://127.0.0.1:${server.address().port}/v1`, servedId), server });
+      resolve({ env: endpointEnv(name, `http://127.0.0.1:${server.address().port}/v1`, servedId), server, requests });
     });
   });
 }
@@ -686,8 +689,12 @@ test("--probe-only implementer falls back to the role_endpoints seat when the ta
   // The role_endpoints intersection (qwen_local) stays the fallback pool: the table seat
   // (qwen4_35b_local) has no URL in this env, so it reads endpoint_not_ready and the
   // role_endpoints candidate wins — the pre-fix single-candidate behavior, now as a fallback.
+  // The reachable glm_local is outside role_endpoints.implementer: negative control —
+  // removing the role filter makes the probe choose glm_local (endpoints order) and the
+  // request assertions below go red.
   const qwen = await startServing(t, "qwen", "qwen-local");
-  const env = readyEnv(qwen.env);
+  const glm = await startServing(t, "glm", "glm");
+  const env = readyEnv({ ...qwen.env, ...glm.env });
   const { file, dir } = fakeLocalFirstTable();
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const got = await spawnProbe(file, env, "implementer");
@@ -695,6 +702,9 @@ test("--probe-only implementer falls back to the role_endpoints seat when the ta
   const parsed = JSON.parse(got.out);
   assert.equal(parsed.choose, true);
   assert.equal(parsed.endpoint, "qwen_local");
+  assert.equal(parsed.model, "qwen-local");
+  assert.deepEqual(glm.requests, []);
+  assert.deepEqual(qwen.requests, ["/v1/models"]);
 });
 
 test("--probe-only implementer prefers the table seat even when the fallback seat was the last round-robin pick", async (t) => {
@@ -716,6 +726,28 @@ test("--probe-only implementer prefers the table seat even when the fallback sea
   assert.equal(parsed.choose, true);
   assert.equal(parsed.endpoint, "qwen4_35b_local");
   assert.equal(parsed.model, "qwen4-a3b");
+});
+
+test("--probe-only implementer keeps the routing-table model override against a different env model", async (t) => {
+  // Negative control for the roles-row model override (local-impl-slot.js --probe-only):
+  // the env names a DIFFERENT model id and the server advertises BOTH ids with the
+  // table-qualified one second, so ids[0] (the env model) wins whenever the probe lets
+  // the env-derived id stand. Removing the override line must flip parsed.model to the
+  // env id and go red.
+  const envModel = "qwen4-env";
+  const tableModel = "qwen4-a3b";
+  const qwen4 = await startServing(t, "qwen4_35b", envModel, 200, { servedIds: [envModel, tableModel] });
+  const qwen = await startServing(t, "qwen", "qwen-local");
+  const env = readyEnv({ ...qwen4.env, ...qwen.env });
+  const { file, dir } = fakeLocalFirstTable({ endpoints: ["qwen4_35b_local", "qwen_local"] });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const got = await spawnProbe(file, env, "implementer");
+  assert.equal(got.code, 0, got.err);
+  const parsed = JSON.parse(got.out);
+  assert.equal(parsed.choose, true);
+  assert.equal(parsed.endpoint, "qwen4_35b_local");
+  assert.notEqual(parsed.model, envModel);
+  assert.equal(parsed.model, tableModel);
 });
 
 test("--probe-only hands without role_endpoints still probes every endpoint", async (t) => {

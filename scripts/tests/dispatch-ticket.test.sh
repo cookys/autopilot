@@ -53,10 +53,21 @@
 #   8. the fixed rule over every non-preview terminal: a RUNNING job, an unparseable job
 #      file, a missing terminal field, an unknown terminal value, and an unreadable
 #      dispatch log all exit 1 with the reason on stderr, dispatch nothing, and preserve the
-#      job's files. A guard-refused job (guard line on the log) stays exit 5 — the guard
-#      condition must be cleared first. Negative control: restore the old fall-through where
-#      an unparseable/unreadable-state job launches anyway — those shapes launch and the
+#      job's files. A RUNNING job is STATE-AWARE: the RUNNING line alone (no mv line, no
+#      replacement instruction — defer until the live run ends). A guard-refused job (guard
+#      line on the log) stays exit 5 — the guard condition must be cleared first — and
+#      prints the mv line beside the guard text (the guard text is historical: the fallback
+#      invocation repeats the refusal, so the replacement command must be in the same
+#      breath). Negative control: restore the old fall-through where an
+#      unparseable/unreadable-state job launches anyway — those shapes launch and the
 #      exit-1 assertions go RED.
+#   9. the per-ticket serialization lock (dispatch-serialization): a real invocation holds
+#      a non-blocking flock on <runs dir>/dispatch-ticket-<id>.lock from the existing-job
+#      check through the publication of the launch marker. An external holder makes the
+#      invocation bounce (exit 1, nothing dispatched, job file untouched); once released,
+#      a fresh invocation launches; an in-flight invocation (the fake runner sleeps) makes
+#      a competing invocation bounce. Negative control: remove the dispatch_lock call — the
+#      competing invocation launches and the exit-1 / dispatches-nothing assertions go RED.
 #
 # Negative control (NOT run by this file — the pipeline runs it):
 #   case 2 — delete the foreman routing in dispatch-ticket.sh (the `role="foreman"` branch
@@ -86,6 +97,9 @@
 #   a fixed `sleep 1`: on a loaded host the second (launch) record is not there yet, so the
 #   assertions read only the precheck's call and go RED (the wait ends on the OBSERVED record,
 #   never on a guessed duration).
+#   case 9 — remove the dispatch_lock call before the existing-job check (or make it
+#   blocking): the competing invocation in 9a/9c launches instead of bouncing, and the
+#   exit-1 / dispatches-nothing / job-file-untouched assertions go RED.
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -239,6 +253,9 @@ for _a in "$@"; do
 done
 unset _prev _a _dry
 [ -n "$_out" ] && printf '{"terminal":"dry_run"}\n' > "$_out"
+# Optional sleep on the real (non-dry) call: case 9c holds the serialization lock across a
+# live run (FAKE_TR_SLEEP), so the competing invocation can be observed mid-flight.
+[ -n "${FAKE_TR_SLEEP:-}" ] && sleep "$FAKE_TR_SLEEP"
 exit "${FAKE_TR_RC:-0}"
 FAKE_TR
 chmod +x "$TMP_ROOT/bin/ticket-run-fake.sh"
@@ -786,6 +803,10 @@ rr_out="$(timeout 60 bash "$SCRIPT" "$ID_FULL" 2>"$TMP_ROOT/case5d.err")"; rr_rc
 assert_eq "case 5d guard-refused stays exit 5" "5" "$rr_rc"
 assert_contains "case 5d guard-refused prints the guard text" "$(cat "$TMP_ROOT/case5d.err")" "branch already exists"
 assert_contains "case 5d guard-refused says clear the guard first" "$(cat "$TMP_ROOT/case5d.err")" "clear the guard condition"
+# guard-missing-move: the guard text is HISTORICAL — clearing the condition leaves it in
+# place, so the fallback invocation repeats the refusal. The refusal must PRINT the mv line
+# itself (the old text pointed at an absent line), not just mention it.
+assert_contains "case 5d guard-refused prints the mv line" "$(cat "$TMP_ROOT/case5d.err")" "mv -- '$JOB_FILE' '$JOB_FILE.prev."
 assert_eq "case 5d guard-refused dispatches nothing" "0" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
 rm -f "$JOB_FILE" "$DISPATCH_LOG"
 
@@ -838,13 +859,20 @@ assert_eq "case 7 merged terminal without log job preserved" "1" "$([ -f "$JOB_F
 # exit 5 — the guard condition must be cleared first.
 # Negative control (the pipeline runs it): restore the old fall-through (drop the
 # terminal_class/refusal branches) — every shape below launches and the assertions go RED.
-# (a) a running job: refuse.
+# (a) a running job: refuse — STATE-AWARE (live-job-replacement): the RUNNING line alone.
+# NO mv line, NO replacement instruction: the run is still live, so an mv line would tell
+# the operator to move a LIVE job marker and invite a second launch over a running job.
+# The refusal defers the replacement until the run has ended.
 : > "$FAKE_TR_LOG"
 printf '{"terminal":"running"}\n' > "$JOB_FILE"
 : > "$DISPATCH_LOG"
 run8_out="$(timeout 60 bash "$SCRIPT" "$ID_FULL" 2>"$TMP_ROOT/case8a.err")"; run8_rc=$?
 assert_eq "case 8a running terminal exits 1" "1" "$run8_rc"
 assert_contains "case 8a running terminal reason printed" "$(cat "$TMP_ROOT/case8a.err")" "is RUNNING"
+assert_contains "case 8a running terminal defers the replacement" "$(cat "$TMP_ROOT/case8a.err")" "defer the replacement until the live run has ended"
+assert_not_contains "case 8a running terminal prints no mv line" "$(cat "$TMP_ROOT/case8a.err")" "mv -- "
+assert_not_contains "case 8a running terminal prints no already-finished line" "$(cat "$TMP_ROOT/case8a.err")" "already finished"
+assert_not_contains "case 8a running terminal prints no replacement instruction" "$(cat "$TMP_ROOT/case8a.err")" "to replace it"
 assert_eq "case 8a running terminal dispatches nothing" "0" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
 assert_eq "case 8a running job preserved" "1" "$([ -f "$JOB_FILE" ] && echo 1 || echo 0)"
 # (b) an unparseable job file (truncated JSON): refuse.
@@ -896,9 +924,62 @@ run8_out="$(timeout 60 bash "$SCRIPT" "$ID_FULL" 2>"$TMP_ROOT/case8f.err")"; run
 assert_eq "case 8f guard-refused stays exit 5" "5" "$run8_rc"
 assert_contains "case 8f guard-refused prints the guard text" "$(cat "$TMP_ROOT/case8f.err")" "branch already exists"
 assert_contains "case 8f guard-refused says clear the guard first" "$(cat "$TMP_ROOT/case8f.err")" "clear the guard condition"
+assert_contains "case 8f guard-refused prints the mv line" "$(cat "$TMP_ROOT/case8f.err")" "mv -- '$JOB_FILE' '$JOB_FILE.prev."
 assert_eq "case 8f guard-refused dispatches nothing" "0" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
 assert_eq "case 8f guard-refused job preserved" "1" "$([ -f "$JOB_FILE" ] && echo 1 || echo 0)"
 rm -f "$JOB_FILE" "$DISPATCH_LOG"
+
+# ---- case 9: the per-ticket serialization lock (dispatch-serialization) ----------------------------------
+# A real invocation holds a non-blocking flock on <runs dir>/dispatch-ticket-<id>.lock from
+# the existing-job check through the publication of the launch marker. A second invocation
+# that finds the lock held exits 1 and dispatches nothing — two invocations racing on the
+# same id can no longer both observe an absent job (or a logless preview) and launch against
+# the same job file and dispatch log. Negative control (the pipeline runs it): remove the
+# dispatch_lock call before the existing-job check (or make it blocking): the competing
+# invocation below launches instead of bouncing, and the exit-1 / dispatches-nothing /
+# job-file assertions go RED.
+LOCK_FILE="$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_FULL.lock"
+: > "$FAKE_TR_LOG"
+rm -f "$JOB_FILE" "$DISPATCH_LOG"
+# (a) an external holder occupies the lock: the invocation bounces (exit 1, nothing
+#     dispatched, the job file untouched, the lock named on the refusal line).
+if command -v flock >/dev/null 2>&1; then
+  flock -n "$LOCK_FILE" -c 'sleep 3' &
+  holder_pid=$!
+  sleep 0.3
+  lock_out="$(timeout 60 bash "$SCRIPT" "$ID_FULL" 2>"$TMP_ROOT/case9a.err")"; lock_rc=$?
+  assert_eq "case 9a held lock exits 1" "1" "$lock_rc"
+  assert_contains "case 9a held lock names the lock file" "$(cat "$TMP_ROOT/case9a.err")" "$LOCK_FILE"
+  assert_not_contains "case 9a held lock prints no mv line" "$(cat "$TMP_ROOT/case9a.err")" "mv -- "
+  assert_eq "case 9a held lock dispatches nothing" "0" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
+  assert_eq "case 9a held lock job file untouched" "0" "$([ -f "$JOB_FILE" ] && echo 1 || echo 0)"
+  wait "$holder_pid" 2>/dev/null || true
+  # (b) the lock is released with the invocation: after the holder exits, a fresh
+  #     invocation launches (exit 0) — the lock does not leak past the run.
+  : > "$FAKE_TR_LOG"
+  lock_out2="$(timeout 60 bash "$SCRIPT" "$ID_FULL" 2>"$TMP_ROOT/case9b.err")"; lock2_rc=$?
+  assert_eq "case 9b released lock launches (exit 0)" "0" "$lock2_rc"
+  if ! wait_for_log_lines 100 "$FAKE_TR_LOG" 2; then
+    echo "FAIL (case 9b): the launch record never landed within 10s" >&2
+    FAIL=$((FAIL + 1))
+  fi
+  assert_eq "case 9b released lock fake ticket-run called twice" "2" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
+  # (c) an in-flight invocation holds the lock through the detached launch: while the
+  #     first run is still going (the fake runner sleeps), a second invocation bounces.
+  #     The fake's sleep is set by FAKE_TR_SLEEP so this case does not disturb the others.
+  : > "$FAKE_TR_LOG"
+  rm -f "$JOB_FILE" "$DISPATCH_LOG"
+  FAKE_TR_SLEEP=2 timeout 60 bash "$SCRIPT" "$ID_FULL" >"$TMP_ROOT/case9c.out" 2>"$TMP_ROOT/case9c.err" &
+  first_pid=$!
+  sleep 0.5
+  lock_out3="$(timeout 60 bash "$SCRIPT" "$ID_FULL" 2>"$TMP_ROOT/case9c2.err")"; lock3_rc=$?
+  assert_eq "case 9c in-flight competing invocation exits 1" "1" "$lock3_rc"
+  assert_contains "case 9c in-flight competing names the lock file" "$(cat "$TMP_ROOT/case9c2.err")" "$LOCK_FILE"
+  wait "$first_pid" 2>/dev/null || true
+  rm -f "$JOB_FILE" "$DISPATCH_LOG"
+else
+  echo "case 9 skipped: no flock on this host (the script runs unlocked with one warning line)" >&2
+fi
 
 echo "dispatch-ticket.test.sh: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

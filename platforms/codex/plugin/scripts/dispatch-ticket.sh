@@ -25,13 +25,24 @@
 # job file for the ticket already exists, a real invocation is REFUSED (exit 1) with two
 # lines: the old job's terminal state, and one copy-pasteable `mv` command moving the old
 # job file and its dispatch log to <name>.prev.<epoch> — the operator runs it by hand and
-# re-invokes. The ONE exception: a dry_run preview artifact WITH NO dispatch log behind it
+# re-invokes. A RUNNING job is the one shape that prints NO mv line: the run is still
+# live, so the refusal only says so (RUNNING, nothing launched, defer the replacement
+# until it ends) — following an mv line then would remove the live job marker. The ONE
+# exception: a dry_run preview artifact WITH NO dispatch log behind it
 # (a --dry-run invocation leaves the brief but never starts a run, so such a job file is a
 # stale preview, not a finished run) falls through to the normal launch. "merged" is never
 # rerun either — its terminal is read from the job file ALONE, so a merged job whose
 # dispatch log was removed is still rejected before any log is consulted — and a
 # guard-refused run stays exit 5: the guard condition must be cleared first (the hint
-# line says so).
+# line says so; the refusal ALSO prints the mv line, so the fallback invocation after the
+# guard is cleared has the replacement command in front of it).
+# A real invocation holds a non-blocking flock on <runs dir>/dispatch-ticket-<id>.lock from
+# the existing-job check through publication of the launch marker: two invocations racing
+# on the same id cannot both observe an absent job (or a logless preview) and launch
+# against the same job and log. A second invocation that finds the lock held by a live
+# launch exits 1 (it never launches). The lock file itself is a scratch artifact; a runs
+# dir that cannot be created falls back to $TMPDIR, and a host without flock(1) runs
+# unlocked with one warning line.
 #
 # BEHAVIOUR:
 #   1. read  `fleet task show <id> --json` (warning lines on stderr tolerated; stdout parsed
@@ -81,16 +92,23 @@
 #              missing Fleet-Task (the rail's Fleet-Task gate): the full ticket-run
 #              command above, rerun once that condition is cleared;
 #            - anything else: `try: （無已知可過命令，依上面原文處理）`.
+#            A guard refusal from a LATER invocation's log reading (step 9) stays exit 5
+#            and prints the mv line too: clearing the guard condition leaves the historical
+#            guard text in place, so the fallback invocation repeats the refusal — the
+#            operator needs the replacement command in the same breath (see the fixed rule).
 #   9. a gate refusal AFTER the detach (a failure inside the background run) is out of
 #            this step's scope; it is read on a LATER invocation of this script for the
 #            same id (the run is detached, so this script never waits on it): when the
 #            job file already carries a FAILED terminal (a known ticket-run terminal that
 #            is not "running"/"merged"/"dry_run") and the dispatch log carries a guard
 #            line, the guard text is printed verbatim (exit 5) — the guard condition is
-#            cleared first. An existing job is never archived or rerun automatically: the
-#            fixed rule refuses (exit 1), printing the old terminal state and one
-#            copy-pasteable `mv` command to <name>.prev.<epoch> (merged-without-log
-#            included: "merged" is read from the job file alone, before any log).
+#            cleared first, and the mv line is printed beside it (the fallback invocation
+#            after clearing has the replacement command in hand). An existing job is
+#            never archived or rerun automatically: the fixed rule refuses (exit 1),
+#            printing the old terminal state and one copy-pasteable `mv` command to
+#            <name>.prev.<epoch> (merged-without-log included: "merged" is read from the
+#            job file alone, before any log). A RUNNING job refuses with the state line
+#            alone — no mv line (defer until the live run ends).
 #
 # TEST SEAMS (env):
 #   AUTOPILOT_FLEET_BIN / FLEET_BIN       the fleet binary (default fleet; tests point it at a stub)
@@ -102,14 +120,17 @@
 #                                         points it at a read-only dir to force a SYNCHRONOUS
 #                                         launch failure (the log redirection fails)
 #
-# EXIT: 0 dispatched or dry-run; 1 the background start failed, or the job file for this id
+# EXIT: 0 dispatched or dry-run; 1 the background start failed, another invocation holds
+#       the per-ticket serialization lock (nothing launched), or the job file for this id
 #       already exists and is not a dry_run preview without a dispatch log (the fixed rule:
 #       the old job's terminal state plus one copy-pasteable `mv` line to <name>.prev.<epoch>
-#       are printed; nothing is moved and nothing is launched);
+#       are printed — except a RUNNING job, which prints the state line alone and defers the
+#       replacement until the live run ends; nothing is moved and nothing is launched);
 #       2 usage; 3 ticket unreadable (fleet error / no JSON); 4 repo root, brief dir or runs dir
 #       unusable (incl. the launch wrapper); 5 the launch was refused —
 #       by the synchronous pre-launch precheck (blocked:/try: printed), or by a gate a
-#       LATER invocation reads off a finished run (step 9).
+#       LATER invocation reads off a finished run (step 9; the mv line is printed beside
+#       the guard text).
 #
 # RULES: never calls a model itself; never reads credentials; every external command carries
 # a timeout. Mirrored to platforms/codex/plugin/scripts/dispatch-ticket.sh.
@@ -136,6 +157,7 @@ EOF
 
 # ---- args -------------------------------------------------------------------------------------------
 TICKET="" ; GOAL="" ; REPO_ROOT_FLAG="" ; DRY_RUN=0
+DISPATCH_LOCK_FD=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --goal)      [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; GOAL="$2"; shift 2 ;;
@@ -186,16 +208,66 @@ dispatch_log="$dispatch_log_dir/dispatch-ticket-$TICKET.dispatch.log"
 # "merged" is rejected the same way — its terminal is read from the job file ALONE, so a
 # merged job whose dispatch log was removed is still rejected before any log is consulted
 # (merged-without-log).
-refuse_existing_job() { # <terminal text or ""> — prints the two lines, exits 1
-  local terminal="${1:-unreadable}" prev_epoch
+# Serialization (dispatch-serialization): one real invocation per ticket at a time. A
+# NON-BLOCKING flock on <runs dir>/dispatch-ticket-<id>.lock is taken BEFORE the
+# existing-job check below and covers the whole window through the publication of the
+# launch marker (the detached start further down): two invocations racing on the same id
+# can no longer both observe an absent job (or a logless dry_run preview) and launch
+# against the same job file and dispatch log. The descriptor is closed in the detached
+# child (${DISPATCH_LOCK_FD}>&- on both launch branches): the lock is released when this
+# process exits — right after the launch marker is published — not held open for the
+# whole run by an inherited copy in the wrapper. A second invocation that finds the lock
+# held exits 1 without launching — the first one is still running. A --dry-run invocation
+# never takes the lock (it starts nothing). A runs dir that cannot be created falls back
+# to $TMPDIR; a host without flock(1) runs unlocked with one warning line (the absence of
+# the binary is probed, never inferred).
+lock_file=""
+dispatch_lock() {
+  [ "$DRY_RUN" -eq 1 ] && return 0   # a dry-run invocation starts nothing: never takes the lock
+  lock_file="$out_dir/dispatch-ticket-$TICKET.lock"
+  if ! mkdir -p "$out_dir" 2>/dev/null; then
+    lock_file="${TMPDIR:-/tmp}/dispatch-ticket-$TICKET.lock"
+    mkdir -p "$(dirname "$lock_file")" 2>/dev/null || lock_file=""
+  fi
+  [ -n "$lock_file" ] || return 0
+  if ! command -v flock >/dev/null 2>&1; then
+    echo "dispatch-ticket: warning: no flock on the host; running without the per-ticket serialization lock" >&2
+    return 0
+  fi
+  # Braces group the redirect: WITHOUT them `exec {FD}>file 2>/dev/null` sends the SHELL's
+  # own stderr to /dev/null for the rest of the run (bash applies the trailing redirect to
+  # the exec builtin itself), silencing every error line below.
+  { exec {DISPATCH_LOCK_FD}>"$lock_file"; } 2>/dev/null || { DISPATCH_LOCK_FD=""; return 0; }
+  if ! flock -n "$DISPATCH_LOCK_FD" 2>/dev/null; then
+    echo "dispatch-ticket: another dispatch-ticket invocation for $TICKET holds the serialization lock ($lock_file); nothing launched" >&2
+    exit 1
+  fi
+  return 0
+}
+
+# The mv hint, extracted so BOTH refusal shapes print it: the fixed-rule refusal (refuse
+# below) and the guard-refusal branch — clearing the guard condition leaves the historical
+# guard text in place, so the fallback invocation repeats the refusal; the operator needs
+# the replacement command in the same breath, not a pointer at an absent line. Non-exiting
+# (callers keep their own exit code: 1 for the fixed rule, 5 for the guard refusal).
+print_move_hint() {
+  local prev_epoch
   prev_epoch="$(date +%s)"
-  echo "dispatch-ticket: run for $TICKET already finished (terminal=$terminal); job=$out_file" >&2
   echo "dispatch-ticket: the old job is kept as-is; to replace it, run: mv -- '$out_file' '$out_file.prev.$prev_epoch'$( [ -e "$dispatch_log" ] && printf ' && mv -- %s %s' "$(printf '%q' "$dispatch_log")" "$(printf '%q' "$dispatch_log.prev.$prev_epoch")" )" >&2
+}
+
+refuse_existing_job() { # <terminal text or ""> — prints the two lines, exits 1
+  local terminal="${1:-unreadable}"
+  echo "dispatch-ticket: run for $TICKET already finished (terminal=$terminal); job=$out_file" >&2
+  print_move_hint
   exit 1
 }
 
 previous_terminal=""
 terminal_class=""   # "" = no job file; running|merged|dry_run|failed|unknown once read
+# The serialization lock is taken BEFORE the existing-job check: check-through-launch is
+# one serialized section (a second invocation exits 1 on the held lock, never launches).
+dispatch_lock
 if [ -e "$out_file" ]; then
   previous_terminal="$(node -e '
     try { const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
@@ -217,9 +289,13 @@ if [ -e "$out_file" ]; then
     *)                terminal_class="unknown" ;;
   esac
   if [ "$terminal_class" = "running" ]; then
-    # A RUNNING job is a live run: never launch over it.
-    echo "dispatch-ticket: the existing job for $TICKET is RUNNING (terminal=running); nothing launched" >&2
-    refuse_existing_job "running"
+    # A RUNNING job is a live run (live-job-replacement): the state line alone is the
+    # answer — NO mv line, no replacement instruction. The run is still going: printing
+    # the mv hint would tell the operator to move a LIVE job marker and invite a second
+    # launch over a running job. Replacement is deferred until the run has ended (a later
+    # invocation reads the finished terminal and prints the fixed-rule lines then).
+    echo "dispatch-ticket: the existing job for $TICKET is RUNNING (terminal=running); nothing launched; defer the replacement until the live run has ended" >&2
+    exit 1
   fi
   if [ "$terminal_class" = "dry_run" ] && [ ! -e "$dispatch_log" ]; then
     # dry-run-dead-end: a dry_run preview artifact with NO dispatch log behind it is a
@@ -257,7 +333,12 @@ if [ -e "$out_file" ]; then
         else
           echo "dispatch-ticket: a command that would pass (once the guard condition is cleared): bash $0 $TICKET" >&2
         fi
-        echo "dispatch-ticket: guard-refused run — clear the guard condition above first, then replace the old job by hand (see the mv line)" >&2
+        echo "dispatch-ticket: guard-refused run — clear the guard condition above first, then replace the old job by hand" >&2
+        # guard-missing-move: the guard text is HISTORICAL — clearing the condition leaves
+        # it in place, so the fallback invocation repeats this refusal. Print the mv line
+        # HERE (the old text pointed at an absent line): the operator has the replacement
+        # command in the same breath. Exit stays 5.
+        print_move_hint
         exit 5
       fi
     fi
@@ -551,10 +632,22 @@ if [ "$wrapper_rc" -ne 0 ]; then
 fi
 chmod +x "$wrapper_file" || { echo "dispatch-ticket: cannot chmod +x $wrapper_file" >&2; rm -f "$wrapper_file"; exit 4; }
 
-if command -v setsid >/dev/null 2>&1 && command -v nohup >/dev/null 2>&1; then
-  setsid nohup bash "$wrapper_file" >"$dispatch_log" 2>&1 &
+# The lock fd is closed in the detached child (${DISPATCH_LOCK_FD}>&- on both branches):
+# the serialization lock is released when this process exits — right after the launch
+# marker (the dispatch log redirection above) is published — not held open for the whole
+# run by an inherited copy in the wrapper.
+if [ -n "$DISPATCH_LOCK_FD" ]; then
+  if command -v setsid >/dev/null 2>&1 && command -v nohup >/dev/null 2>&1; then
+    setsid nohup bash "$wrapper_file" >"$dispatch_log" 2>&1 ${DISPATCH_LOCK_FD}>&- &
+  else
+    nohup bash "$wrapper_file" >"$dispatch_log" 2>&1 ${DISPATCH_LOCK_FD}>&- &
+  fi
 else
-  nohup bash "$wrapper_file" >"$dispatch_log" 2>&1 &
+  if command -v setsid >/dev/null 2>&1 && command -v nohup >/dev/null 2>&1; then
+    setsid nohup bash "$wrapper_file" >"$dispatch_log" 2>&1 &
+  else
+    nohup bash "$wrapper_file" >"$dispatch_log" 2>&1 &
+  fi
 fi
 dispatch_pid=$!
 # Same settle-poll as dispatch-refill.sh: a failed detach (the log could not be opened) lands

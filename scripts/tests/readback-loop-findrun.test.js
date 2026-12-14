@@ -88,6 +88,67 @@ test('findRun reuses only when the stored reading carries the live revision', ()
     'an empty live reading against a non-empty record must not be served from the record');
 });
 
+test('a nested parent revision cannot mask a changed own revision (d16-revision-source)', () => {
+  // The authoritative payload is the task JSON's top-level revision. A nested parent revision that
+  // stays constant while the task's OWN revision changes must not read as the same record — the
+  // pre-fix regex took the first match ANYWHERE in the payload (the nested parent) and served the
+  // stale record. Negative control: the regex mutant below answers the stale row.
+  const parentRow = {
+    argv: SHOW,
+    rc: 0,
+    tail: JSON.stringify({ task_id: 'stub', parent: { revision: 'PARENT' }, revision: 'rev1' }),
+  };
+  const state = stateWith([parentRow]);
+  const liveChanged = JSON.stringify({ task_id: 'stub', parent: { revision: 'PARENT' }, revision: 'rev2' });
+  assert.strictEqual(lib.findRun(state, SHOW, 0, liveChanged), null,
+    'a changed own revision under a constant parent revision must never reuse (stale serve)');
+  assert.strictEqual(lib.findRun(state, SHOW, 0, parentRow.tail), parentRow,
+    'an identical authoritative payload is still a hit');
+  // Negative control: the pre-fix regex — first "revision" match anywhere — answers the stale row.
+  const regexRevision = (text) => {
+    const m = /"revision"\s*:\s*"([^"]+)"/.exec(String(text == null ? '' : text));
+    return m ? m[1] : null;
+  };
+  assert.strictEqual(regexRevision(parentRow.tail), 'PARENT',
+    'the control proves the regex reads the nested parent, not the own revision');
+  assert.strictEqual(regexRevision(liveChanged), 'PARENT',
+    'the control proves the regex cannot see the own-revision change');
+  // The shipped parse is the authoritative one: top-level revision, never the nested parent.
+  assert.strictEqual(lib.taskRevisionOf(parentRow.tail), 'rev1');
+  assert.strictEqual(lib.taskRevisionOf(liveChanged), 'rev2');
+});
+
+test('A→B→A under identical argv never serves the historical A row (d16-revision-reversion)', () => {
+  // Successive revisions A, B, A: the record's LATEST matching execution is B's row. A re-probe
+  // returning A means the revision moved — the historical A row must never be served, or B stays
+  // the latest execution in the prompt history while the shell silently continues on stale A.
+  const revA = (argv) => readBodyReading(argv).replace('"revision":"rev1"', '"revision":"A"');
+  const revB = (argv) => readBodyReading(argv).replace('"revision":"rev1"', '"revision":"B"');
+  const state = stateWith([
+    { argv: SHOW, rc: 0, tail: revA(SHOW) },
+    { argv: SHOW, rc: 0, tail: revB(SHOW) },
+  ]);
+  // A re-probe returning A against latest B: the revision moved — never reuse.
+  assert.strictEqual(lib.findRun(state, SHOW, 0, revA(SHOW)), null,
+    'a re-probe returning A against latest B must not be served from the historical A row');
+  // A re-probe returning B: the LATEST row is served, never the historical A.
+  const latest = lib.findRun(state, SHOW, 0, revB(SHOW));
+  assert.ok(latest, 'a live reading equal to the latest execution is a hit');
+  assert.strictEqual(latest.tail, revB(SHOW), 'the served row is the LATEST execution, never the historical A');
+  // Negative control: a FIRST-match lookup answers the historical A row for the A re-probe — the
+  // mutant the shipped findRun must never be.
+  const firstMatch = (s, argv, rc) => {
+    for (const r of (s && s.commands_run) || []) {
+      if (r && Array.isArray(r.argv) && r.argv.length === argv.length
+          && r.argv.every((x, i) => x === argv[i])
+          && Number(r.rc) === Number(rc)) return r;
+    }
+    return null;
+  };
+  assert.strictEqual(firstMatch(state, SHOW, 0).tail, revA(SHOW),
+    'the control proves the first-match lookup serves the historical A row');
+});
+
 function readBodyReadingChanged() {
   return readBodyReading(SHOW).replace('"revision":"rev1"', '"revision":"rev2"');
 }

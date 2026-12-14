@@ -8269,10 +8269,24 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
   # the holder is the registered worktree on this branch, resolved from the
   # registry — a foreign worktree that merely names the branch is never touched.
   if ! git worktree add --quiet "$WT" "$BRANCH"; then
-    _rb_holder="$(git worktree list --porcelain 2>/dev/null | awk -v b="refs/heads/$BRANCH" '
-      $1 == "worktree" { p = $2; next }
-      $1 == "branch" && $2 == b { print p; exit }
-    ' || true)"
+    _rb_holder=""
+    _rb_path=""
+    while IFS= read -r -d '' _rb_record; do
+      case "$_rb_record" in
+        'worktree '*) _rb_path="${_rb_record#worktree }" ;;
+        "branch refs/heads/$BRANCH") _rb_holder="$_rb_path"; break ;;
+      esac
+    done < <(git worktree list --porcelain -z 2>/dev/null)
+    # A Git registration alone does not establish ownership. Only a marker from
+    # this dispatch loop authorizes releasing a retained checkout.
+    if [ -z "${AUTOPILOT_LOOP_ID:-}" ] || [ -z "${_rb_holder:-}" ] \
+       || ! _wt_read_schema2_marker "$_rb_holder/.autopilot-worktree" \
+       || [ "$_WT_MARKER_BRANCH" != "$BRANCH" ] \
+       || [ "$_WT_MARKER_LOOP_ID" != "$WT_LOOP_ID" ]; then
+      exec {REUSE_BRANCH_LOCK_FD}>&- || true
+      REUSE_BRANCH_LOCK_FD=""
+      _wt_lock_fail "reuse-branch holder is not owned by this dispatch: ${_rb_holder:-unknown}"
+    fi
     # Detach, never delete: the dir keeps the candidate; only the checkout moves.
     if [ -n "${_rb_holder:-}" ] && [ -d "$_rb_holder" ] \
        && git -C "$_rb_holder" checkout -q --detach 2>/dev/null \

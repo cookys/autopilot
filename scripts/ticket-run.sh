@@ -872,6 +872,7 @@ retry_noop() { # active brief
     if [ -n "$NOOP_NEXT" ]; then
       IFS=$'\t' read -r NOOP_RUNNER NOOP_MODEL NOOP_ENDPOINT <<< "$NOOP_NEXT"
       NOOP_RETRIED=1
+      TIMEOUT_RETRIED=0
       local IMPL_RUNNER="$NOOP_RUNNER" IMPL_MODEL="$NOOP_MODEL" IMPL_ENDPOINT="$NOOP_ENDPOINT"
       AUTOPILOT_HETERO_REUSE_BRANCH=1 run_impl "$1"
       record_step "impl_noop_retry" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
@@ -887,8 +888,8 @@ retry_timeout() { # active brief — ONE same-branch re-dispatch after a timeout
   # AUTOPILOT_HETERO_REUSE_BRANCH=1: the rail attaches without re-creating the branch and
   # judges only this attempt's delta. Same seat, same brief, no engine swap — the seat did
   # not fail, it ran out of time. The cap is one (TIMEOUT_RETRIED), enforced here: the flag
-  # is armed before the re-dispatch and never re-armed, so the bound counts CONSECUTIVE
-  # timeouts from ONE attempt — a timed-out re-dispatch is terminal, and TIMEOUT_IMPL is
+  # is armed before the re-dispatch and stays armed for that retry, so the bound counts
+  # CONSECUTIVE timeouts from ONE attempt — a timed-out re-dispatch is terminal, and TIMEOUT_IMPL is
   # the outer cut. Every eligible dispatch (round 1, the no_op partner round, round 2)
   # gets its own timeout retry before the run reads the failure.
   # rc=124 (the OUTER timeout "$TIMEOUT_IMPL" killed the rail itself) has no result JSON,
@@ -904,6 +905,10 @@ retry_timeout() { # active brief — ONE same-branch re-dispatch after a timeout
     fi
   fi
 }
+
+# One unpredictable identity ties retained worktrees to this ticket-run invocation.
+AUTOPILOT_LOOP_ID="ticket-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+export AUTOPILOT_LOOP_ID
 
 # round 1: implement on the original brief
 ROUNDS=1
@@ -1169,6 +1174,7 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   # round-1 seat so the record says where the second round actually started from.
   ROUNDS="$((ROUNDS + 1))"
   findings_round="$ROUNDS"
+  TIMEOUT_RETRIED=0
   AUTOPILOT_HETERO_REUSE_BRANCH=1 run_impl "$BRIEF2" "${IMPL_ARGS_R2[@]}"
   record_step "impl_r$ROUNDS" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
   # Round 2 is an eligible dispatch of its own: a timeout-killed round 2 (or the noop

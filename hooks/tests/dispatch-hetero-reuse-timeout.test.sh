@@ -161,14 +161,56 @@ printf 'retained base\n' > "$TARGET/retained.txt"
 git -C "$TARGET" add retained.txt
 git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "retained base"
 git -C "$TARGET" checkout -q develop
-git -C "$TARGET" worktree add -q "$TEST_TMP/holder-retained" "$BRANCH_holder"
+git -C "$TARGET" worktree add -q "$TEST_TMP/holder retained" "$BRANCH_holder"
+# Give this fixture the identity a retained dispatch would have published.
+export AUTOPILOT_LOOP_ID=retained-test-loop
+cat > "$TEST_TMP/holder retained/.autopilot-worktree" <<MARKER
+created_at=1
+branch=$BRANCH_holder
+base_sha=$(git -C "$TARGET" rev-parse HEAD)
+run_id=retained-test-run
+root_run_id=retained-test-root
+loop_id=$AUTOPILOT_LOOP_ID
+schema=2
+MARKER
+retained_tip="$(git -C "$TEST_TMP/holder retained" rev-parse HEAD)"
 BRANCH="$BRANCH_holder" run_case retained "$BRANCH_holder" --reuse-branch
-check_result committed pass retained
+assert_eq "$(printf '%s' "$JSON" | json_field status)" '"committed"' "retained status"
+git -C "$TARGET" worktree list --porcelain -z > "$TEST_TMP/worktrees-z"
+assert_eq "$(node -e 'const f=require("fs").readFileSync(process.argv[1]).toString().split("\0");process.stdout.write(String(f.includes("worktree "+process.argv[2])))' "$TEST_TMP/worktrees-z" "$TEST_TMP/holder retained")" 'true' "NUL porcelain preserves full holder path"
 # The retained holder was detached, not deleted: the dir still holds the preserved candidate.
-assert_eq "$(git -C "$TARGET" worktree list --porcelain | grep -c "worktree $TEST_TMP/holder-retained" || true)" '1' "retained holder dir still registered"
-assert_eq "$(git -C "$TEST_TMP/holder-retained" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)" '' "retained holder is detached, branch released"
-assert_eq "$(git -C "$TEST_TMP/holder-retained" rev-parse HEAD 2>/dev/null)" "$(git -C "$TARGET" rev-parse "$BRANCH_holder" 2>/dev/null)" "retained holder still holds the branch tip commit"
+assert_eq "$(git -C "$TARGET" worktree list --porcelain | grep -c "worktree $TEST_TMP/holder retained" || true)" '1' "retained holder dir still registered"
+assert_eq "$(git -C "$TEST_TMP/holder retained" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)" 'detached' "retained holder is detached, branch released"
+assert_eq "$(git -C "$TEST_TMP/holder retained" rev-parse HEAD 2>/dev/null)" "$retained_tip" "retained holder still holds the branch tip commit"
 assert_eq "$(git -C "$TARGET" status --porcelain)" '' "retained main checkout clean"
+
+# Foreign main and linked checkouts must never be detached by branch reuse.
+for kind in main linked; do
+  new_target "foreign-$kind"
+  BRANCH_holder="$(case_branch foreign)"
+  if [ "$kind" = main ]; then
+    git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+    holder="$TARGET"
+  else
+    git -C "$TARGET" branch "$BRANCH_holder"
+    holder="$TEST_TMP/foreign-holder"
+    git -C "$TARGET" worktree add -q "$holder" "$BRANCH_holder"
+    cat > "$holder/.autopilot-worktree" <<MARKER
+created_at=1
+branch=$BRANCH_holder
+base_sha=$(git -C "$holder" rev-parse HEAD)
+run_id=other-run
+root_run_id=other-root
+loop_id=other-loop
+schema=2
+MARKER
+  fi
+  run_case "foreign-$kind" "$BRANCH_holder" --reuse-branch
+  assert_eq '"precondition_failed"' "$(printf '%s' "$JSON" | json_field status)" "$kind foreign holder refused"
+  assert_contains "$OUT" 'holder is not owned by this dispatch' "$kind foreign holder error"
+  assert_eq "$BRANCH_holder" "$(git -C "$holder" symbolic-ref --short HEAD)" "$kind foreign holder stays attached"
+done
+unset AUTOPILOT_LOOP_ID
 
 # (c) a clean inherited commit passes: the complete-range gate does not break the happy path.
 new_target clean-inherit

@@ -49,7 +49,7 @@ if [ "$MODE" = repair_retry ]; then
   esac
 fi
 if [ "$MODE" = timeout_retry ] || [ "$MODE" = timeout_always ] \
-   || [ "$MODE" = timeout_noop_then_commit ] || [ "$MODE" = timeout_r2_then_commit ]; then
+   || [ "$MODE" = timeout_noop_then_commit ] || [ "$MODE" = timeout_r2_then_commit ] || [ "$MODE" = timeout_both_rounds ]; then
   # 逾時續派 (Fleet-Task 01M9SR04N8KPJG6QNF0NPXWRNR): the FIRST call is a watchdog kill —
   # the candidate commit is already on the branch and the rail preserves it as candidate_ref
   # with timed_out:true. The re-dispatch (AUTOPILOT_HETERO_REUSE_BRANCH=1, counted via the
@@ -79,6 +79,9 @@ if [ "$MODE" = timeout_retry ] || [ "$MODE" = timeout_always ] \
       # The terra partner round: watchdog kill (timed_out:true) — the timeout retry
       # must fire HERE, not only after round 1.
       [ "$_seat" = terra ] && _kill_this=1
+      ;;
+    timeout_both_rounds)
+      [ "$_n_impl" -eq 1 ] || [ "$_n_impl" -eq 3 ] && _kill_this=1
       ;;
     timeout_r2_then_commit)
       # Call 1 (local seat): commits; review answers fix, so round 2 (grok seat)
@@ -1040,6 +1043,20 @@ FAKE_ARGS_TNOC="$(cat "$TEST_TMP/fake-args.txt" 2>/dev/null)"
 assert_contains "$FAKE_ARGS_TNOC" "--runner cc-shim --model qwen4-a3b" "the noop-round timeout retry keeps the same seat"
 assert_contains "$(fleet_log)" "timeout rc=1" "the noop-round timeout line names the rail's exit code"
 assert_eq "ok" "$(step_field "$TICKET_OUT" impl_timeout_retry status)" "the noop-round timeout retry round is recorded as ok"
+
+make_repo timeout_both_rounds
+printf 'timeout_both_rounds\n' > "$MODE_DIR/hetero"
+printf 'fix\n' > "$MODE_DIR/review"
+printf 'ship\n' > "$MODE_DIR/review_r2"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+: > "$TEST_TMP/fake-args.txt.reuse"
+: > "$FAKE_FLEET_LOG"
+rm -f "$MODE_DIR/review-calls"
+run_ticket "$WORK" "$TEST_TMP/state-timeout-both.json" --impl-runner cc-shim --impl-model qwen4-a3b
+assert_eq "0" "$TICKET_RC" "both rounds recover from their own timeout"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "both timeout retries merge"
+assert_eq "4" "$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)" "each round retries exactly once"
 
 make_repo timeout_r2_cover
 printf 'timeout_r2_then_commit\n' > "$MODE_DIR/hetero"

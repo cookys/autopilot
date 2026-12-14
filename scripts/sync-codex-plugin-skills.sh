@@ -123,7 +123,6 @@ SCRIPT_EXCLUDES=(
 dir_excludes() {
   case "$1" in
     scripts) printf '%s\n' "${SCRIPT_EXCLUDES[@]}" ;;
-    hooks/_shared|hooks/lib) printf '%s\n' '*.test.js' ;;
     references) printf '%s\n' "CLAUDE.md" "AGENTS.md" ;;
   esac
 }
@@ -394,7 +393,7 @@ check_dir() {
     return 1
   fi
 
-  if [ "$rel" = "scripts" ] || [ "$rel" = "references" ] || [ "$rel" = "hooks/_shared" ] || [ "$rel" = "hooks/lib" ]; then
+  if [ "$rel" = "scripts" ] || [ "$rel" = "references" ]; then
     local args=(-qr)
     local excluded
     local diff_status=0
@@ -649,7 +648,7 @@ check_mirrored_file_list() {
     echo "drift: missing file platforms/codex/plugin/$rel/$path"
     status=1
   done < <(LC_ALL=C comm -23 \
-    <(cd "$src" && find . -type f ! -name '*.test.js' -print | sed 's|^\./||' | LC_ALL=C sort) \
+    <(cd "$src" && find . -type f -print | sed 's|^\./||' | LC_ALL=C sort) \
     <(cd "$dst" && find . -type f -print | sed 's|^\./||' | LC_ALL=C sort))
   while IFS= read -r path; do
     [ -n "$path" ] || continue

@@ -464,6 +464,63 @@ assert_eq "$DUP_WORKTREES_BEFORE" "$(
     | awk '/^worktree / { count += 1 } END { print count + 0 }'
 )" "duplicate branch creates zero worktrees"
 
+# 5a. branch continuation (AUTOPILOT_HETERO_REUSE_BRANCH=1, gap 1): a parent rail
+#     re-dispatching onto a branch an EARLIER round already created lifts ONLY the
+#     branch-exists refusal (case 5 above is the flag-less negative control). The worktree
+#     is still NEW, attached at the branch's CURRENT tip (no -b); the delivered delta is
+#     still measured from --base, never from the pre-existing tip.
+CONT_BASE="$TEST_TMP/repo-cont-base"
+mkdir -p "$CONT_BASE"
+git -C "$CONT_BASE" init -q -b develop
+git -C "$CONT_BASE" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
+CONT_BASE_SHA="$(git -C "$CONT_BASE" rev-parse develop)"
+# Round 1 creates the branch and lands a first commit on it (a normal dispatch, no flag).
+STUB_ROUND1="$TEST_TMP/agy-cont-round1"
+cat > "$STUB_ROUND1" <<'EOF'
+#!/usr/bin/env bash
+echo round1 > round1.txt
+git add round1.txt
+git -c user.email=t@t -c user.name=t commit -q -m "round1"
+"$AGY_FIXTURE_HELPER" "round1"
+EOF
+chmod +x "$STUB_ROUND1"; make_agy_stub_versioned "$STUB_ROUND1"
+OUT="$(cd "$CONT_BASE" && "$SCRIPT" --no-verify-tip --branch feat/cont --prompt-file "$PROMPT" --agy-bin "$STUB_ROUND1" 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "5a: round 1 (creates feat/cont) exits 0"
+assert_contains "$OUT" '"status": "committed"' "5a: round 1 committed"
+CONT_TIP1="$(git -C "$CONT_BASE" rev-parse feat/cont)"
+assert_neq "$CONT_BASE_SHA" "$CONT_TIP1" "5a: round 1 moved the branch off base"
+# Round 2: the SAME branch, now pre-existing, re-dispatched with the reuse flag. The rail
+# must attach a NEW worktree at the current tip and commit the round-2 edit on top.
+STUB_ROUND2="$TEST_TMP/agy-cont-round2"
+cat > "$STUB_ROUND2" <<'EOF'
+#!/usr/bin/env bash
+echo round2 > round2.txt
+git add round2.txt
+git -c user.email=t@t -c user.name=t commit -q -m "round2"
+"$AGY_FIXTURE_HELPER" "round2"
+EOF
+chmod +x "$STUB_ROUND2"; make_agy_stub_versioned "$STUB_ROUND2"
+CONT_WT_COUNT_BEFORE="$(git -C "$CONT_BASE" worktree list --porcelain | awk '/^worktree / { c += 1 } END { print c + 0 }')"
+OUT="$(cd "$CONT_BASE" && env AUTOPILOT_HETERO_REUSE_BRANCH=1 "$SCRIPT" --no-verify-tip --branch feat/cont --prompt-file "$PROMPT" --agy-bin "$STUB_ROUND2" 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "5a: continuation onto an existing branch exits 0 (refusal lifted)"
+assert_contains "$OUT" '"status": "committed"' "5a: continuation committed"
+assert_not_contains "$OUT" "branch already exists" "5a: continuation does NOT hit the branch-exists refusal"
+CONT_TIP2="$(git -C "$CONT_BASE" rev-parse feat/cont)"
+assert_neq "$CONT_TIP1" "$CONT_TIP2" "5a: round 2 advanced the branch tip (attached at current tip, not reset)"
+assert_eq "round2" "$(git -C "$CONT_BASE" show "feat/cont:round2.txt" 2>/dev/null)" "5a: round-2 edit is on the branch"
+assert_eq "round1" "$(git -C "$CONT_BASE" show "feat/cont:round1.txt" 2>/dev/null)" "5a: round-1 edit survived (attached, not recreated)"
+# The delivered delta is measured from --base, never from the pre-existing tip: the result's
+# files_changed counts BOTH rounds' files (round1.txt + round2.txt), not just round 2's.
+CONT_FILES="$(printf '%s' "$OUT" | grep -o '"files_changed": [0-9]*' | grep -o '[0-9]*')"
+assert_eq "2" "$CONT_FILES" "5a: delta measured from --base (both rounds' files), not from the pre-existing tip"
+CONT_WT_COUNT_AFTER="$(git -C "$CONT_BASE" worktree list --porcelain | awk '/^worktree / { c += 1 } END { print c + 0 }')"
+assert_eq "$CONT_WT_COUNT_BEFORE" "$CONT_WT_COUNT_AFTER" "5a: continuation left no stray worktree (auto-removed on success)"
+# Negative control: the SAME pre-existing branch WITHOUT the flag still refuses (case 5's
+# rule is unchanged — the lift is flag-only). Re-run case 5's exact refusal on feat/cont.
+OUT="$(cd "$CONT_BASE" && "$SCRIPT" --no-verify-tip --branch feat/cont --prompt-file "$PROMPT" --agy-bin "$STUB_ROUND2" 2>&1)"; EXIT=$?
+assert_eq "2" "$EXIT" "5a negative control: flag-less call on the existing branch still refuses"
+assert_contains "$OUT" "branch already exists" "5a negative control: refusal names the branch-exists rule"
+
 # 5b. dirty path: stub commits then leaves an unstaged file → exit 1, status dirty, worktree kept
 STUB_DIRTY="$TEST_TMP/agy-dirty"
 cat > "$STUB_DIRTY" <<'EOF'

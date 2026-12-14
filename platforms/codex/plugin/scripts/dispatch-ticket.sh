@@ -156,20 +156,42 @@ TIMEOUT_FLEET=20
 TIMEOUT_RESOLVE=60
 TIMEOUT_PRECHECK=120
 
+# Gap 3 (TMPDIR on the fast disk): same resolution as lib/fast-tmp.sh (env, else
+# ~/.config/autopilot/fast-root, else /fast/<user>; "off" disables). Applied before the
+# first mktemp so this script's own scratch (brief, precheck captures, launch wrapper)
+# lands on the fast data disk when the host has one. Degrade, never block.
+[ -r "$SELF_DIR/lib/fast-tmp.sh" ] && . "$SELF_DIR/lib/fast-tmp.sh" && autopilot_fast_tmp_default || true
+
 usage() {
   cat >&2 <<'EOF'
-usage: bash scripts/dispatch-ticket.sh <26-char ULID> [--goal "<one line>"] [--repo-root DIR] [--dry-run]
+usage: bash scripts/dispatch-ticket.sh <26-char ULID> [--goal "<one line>"] [--repo-root DIR]
+       [--impl-runner <runner>] [--impl-model <id>] [--impl-endpoint <name>] [--worktree-parent <abs dir>] [--allow-merged] [--dry-run]
+
+  --impl-runner / --impl-model / --impl-endpoint
+                   override the resolved implementer seat (gap 2: name the engine this
+                   ticket runs on — e.g. codex terra or the local a3b — instead of taking
+                   resolve-dispatch's row). Each field you give replaces the resolver's;
+                   fields you do not give still come from the table. Never hardcoded here.
+  --worktree-parent
+                   absolute directory the implementer worktree is created under (gap 3,
+                   e.g. a /run/user per-uid dir); passed through to ticket-run.
 EOF
   exit 2
 }
 
 # ---- args -------------------------------------------------------------------------------------------
-TICKET="" ; GOAL="" ; REPO_ROOT_FLAG="" ; DRY_RUN=0
+TICKET="" ; GOAL="" ; REPO_ROOT_FLAG="" ; DRY_RUN=0 ; ALLOW_MERGED=0
+IMPL_RUNNER_OVERRIDE="" ; IMPL_MODEL_OVERRIDE="" ; IMPL_ENDPOINT_OVERRIDE="" ; WORKTREE_PARENT=""
 DISPATCH_LOCK_FD=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --goal)      [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; GOAL="$2"; shift 2 ;;
     --repo-root) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REPO_ROOT_FLAG="$2"; shift 2 ;;
+    --impl-runner)   [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; IMPL_RUNNER_OVERRIDE="$2"; shift 2 ;;
+    --impl-model)    [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; IMPL_MODEL_OVERRIDE="$2"; shift 2 ;;
+    --impl-endpoint) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; IMPL_ENDPOINT_OVERRIDE="$2"; shift 2 ;;
+    --worktree-parent) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; WORKTREE_PARENT="$2"; shift 2 ;;
+    --allow-merged) ALLOW_MERGED=1; shift ;;
     --dry-run)   DRY_RUN=1; shift ;;
     -h|--help)   usage ;;
     --*)         echo "dispatch-ticket: unknown flag: $1" >&2; usage ;;
@@ -550,6 +572,13 @@ if [ -n "$resolved" ]; then
   impl_model="${seat_fields[1]:-}"
   impl_endpoint="${seat_fields[2]:-}"
 fi
+# Gap 2 (指定引擎): an explicit --impl-* on THIS invocation replaces the resolved field, one
+# field at a time — a field you do not override still comes from the table. The override is
+# never a hardcoded default (the table still owns every field you leave alone); it only
+# overrides when the operator names it on the command line.
+[ -n "$IMPL_RUNNER_OVERRIDE" ] && impl_runner="$IMPL_RUNNER_OVERRIDE"
+[ -n "$IMPL_MODEL_OVERRIDE" ] && impl_model="$IMPL_MODEL_OVERRIDE"
+[ -n "$IMPL_ENDPOINT_OVERRIDE" ] && impl_endpoint="$IMPL_ENDPOINT_OVERRIDE"
 
 # The launch arguments as ONE array: the pre-launch precheck, the detached wrapper and the
 # printed command all derive from it, so the arguments the precheck approves are exactly the
@@ -569,6 +598,11 @@ build_launch_args() {
   [ -n "$impl_runner" ] && LAUNCH_ARGS+=(--impl-runner "$impl_runner")
   [ -n "$impl_model" ] && LAUNCH_ARGS+=(--impl-model "$impl_model")
   [ -n "$impl_endpoint" ] && LAUNCH_ARGS+=(--impl-endpoint "$impl_endpoint")
+  # Gap 3 (worktree placement): passed through only when the operator names it, so the
+  # default (omit) keeps ticket-run's/rail's own placement and the launch array stays the
+  # same length for a plain ticket (the 18-NUL-record parity in the test is unaffected).
+  [ -n "$WORKTREE_PARENT" ] && LAUNCH_ARGS+=(--worktree-parent "$WORKTREE_PARENT")
+  [ "$ALLOW_MERGED" -eq 1 ] && LAUNCH_ARGS+=(--allow-merged)
 }
 
 ticket_run_cmd() { # prints the ticket-run command this script starts (engine args included)

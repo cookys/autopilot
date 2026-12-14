@@ -4950,18 +4950,30 @@ apply_runner_local() {
       # The raw value goes through the same validation as every other source.
       # One pass keeps the two states apart: a blank line ends the block,
       # `Lane:` at column 0 marks presence even when the value is empty.
-      while IFS= read -r _brief_line || [ -n "$_brief_line" ]; do
-        case "$_brief_line" in
+      # _brief_read_lf tracks whether read consumed the line's LF terminator.
+      # A CRLF brief's line ends with CR: only an LF-consumed line may have
+      # that CR stripped — a line that ran into EOF keeps it (the documented
+      # CR/LF rule then refuses the value). Normalization runs before the
+      # boundary test so a CRLF blank line still ends the header block.
+      # The loop is an explicit two-step read: in `read || [ -n ]`, $? is the
+      # test's status, not read's, so the read status must be captured
+      # before the boundary test can use it.
+      while true; do
+        if IFS= read -r _brief_line; then
+          _brief_read_lf=1
+        else
+          _brief_read_lf=0
+          [ -n "$_brief_line" ] || break
+        fi
+        _brief_line_norm="$_brief_line"
+        if [ "$_brief_read_lf" -eq 1 ] && [ "${_brief_line_norm: -1}" = $'\r' ]; then
+          _brief_line_norm="${_brief_line_norm%$'\r'}"
+        fi
+        case "$_brief_line_norm" in
           '') break ;;                              # first blank line ends the header block
           'Lane:'*)
             _brief_lane_present=1
-            _brief_lane="${_brief_line#Lane:}"
-            # CRLF briefs: the read leaves the line-ending CR on the line.
-            # Strip exactly one, before any space/tab trimming, so a
-            # space/tab/CR mix around the slug cannot re-expose the CR.
-            case "$_brief_lane" in
-              *$'\r') _brief_lane="${_brief_lane%"$'\r'"}" ;;
-            esac
+            _brief_lane="${_brief_line_norm#Lane:}"
             # Trim spaces and tabs only — never [[:space:]]: a CR anywhere
             # else survives to the validation below (documented CR rule).
             while [ -n "$_brief_lane" ]; do
@@ -4992,7 +5004,7 @@ apply_runner_local() {
       fi
       [ -n "$LOCAL_LANE" ] || LOCAL_LANE="autopilot"
     fi
-    unset _brief_pf _brief_lane _brief_lane_present _brief_line
+    unset _brief_pf _brief_lane _brief_lane_present _brief_line _brief_read_lf _brief_line_norm
   fi
   case "$LOCAL_LANE" in
     *$'\n'*|*$'\r'*) die_precondition "--runner local refuses AUTOPILOT_LANE that contains a newline" ;;

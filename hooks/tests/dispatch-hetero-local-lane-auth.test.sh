@@ -324,6 +324,46 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" \
 assert_eq "$EXIT" "2" "CR next to the brief Lane slug is refused with exit 2"
 assert_contains "$OUT" "precondition_failed" "CR-adjacent Lane refusal is precondition_failed"
 
+# 6. A CRLF blank line ends the header block: the Lane line after it is a BODY
+# line and must NOT override the header's Lane. Negative control: reverting the
+# LF-consumed-CR normalization makes this red — the lone CR on the blank line
+# reads as a non-blank line, the header block never ends, and the body
+# Lane line wins (x-lane:body-lane instead of x-lane:gpu-lead).
+printf 'Lane: gpu-lead\r\n\r\nLane: body-lane\r\n' > "$TEST_TMP/prompt-crlf-blank-lane.txt"
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" \
+  AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
+  AUTOPILOT_DISPATCH_RUNS_DIR="$LANE_RUNS" \
+  AUTOPILOT_GATEWAY_TOKEN_DIR="$TEST_TMP/no-gw-tokens" \
+  AUTOPILOT_LOCAL_GATEWAY_HOSTS=127.0.0.1 \
+  AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
+  AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="$FIXTURE_TOKEN" \
+  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
+  --model mini --worktree-parent "$LANE_WTS" \
+  --branch feat/lane-crlf-blank --prompt-file "$TEST_TMP/prompt-crlf-blank-lane.txt" 2>"$TEST_TMP/lane-crlf-blank.err")"; EXIT=$?
+[ "$EXIT" -eq 0 ] || printf 'crlf-blank diagnostic: %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/lane-crlf-blank.err")" >&2
+assert_eq "$EXIT" "0" "CRLF blank line brief dispatch exits 0"
+CRLFB_SHA="$(git -C "$SBX" rev-parse feat/lane-crlf-blank)"
+assert_contains "$(git -C "$SBX" show "${CRLFB_SHA}:local-lane-auth.txt")" "x-lane:gpu-lead" "CRLF blank line ends the header block (body Lane does not override)"
+
+# 7. An unterminated final Lane line keeps its trailing CR (read never consumed
+# LF), so the documented CR rule refuses it (exit 2). Negative control:
+# stripping the trailing CR unconditionally makes this red — the lane is
+# accepted instead of refused.
+printf 'x\r\nLane: gpu-lead\r' > "$TEST_TMP/prompt-unterminated-cr-lane.txt"
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" \
+  AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
+  AUTOPILOT_DISPATCH_RUNS_DIR="$LANE_RUNS" \
+  AUTOPILOT_GATEWAY_TOKEN_DIR="$TEST_TMP/no-gw-tokens" \
+  AUTOPILOT_LOCAL_GATEWAY_HOSTS=127.0.0.1 \
+  AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
+  AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="$FIXTURE_TOKEN" \
+  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
+  --model mini --worktree-parent "$LANE_WTS" \
+  --branch feat/lane-unterminated-cr --prompt-file "$TEST_TMP/prompt-unterminated-cr-lane.txt" 2>"$TEST_TMP/lane-unterminated-cr.err")"; EXIT=$?
+[ "$EXIT" -eq 2 ] || printf 'unterminated-cr diagnostic: %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/lane-unterminated-cr.err")" >&2
+assert_eq "$EXIT" "2" "unterminated final Lane line with trailing CR is refused with exit 2"
+assert_contains "$OUT" "precondition_failed" "unterminated-CR Lane refusal is precondition_failed"
+
 set_mode quota
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" \
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \

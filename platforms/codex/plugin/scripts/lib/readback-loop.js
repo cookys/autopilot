@@ -510,7 +510,23 @@ module.exports = {
   buildHandinText,
   deriveHandin,
   resolveMaxTokens,
+  findRun,
 };
+
+// An identical read asked for twice inside ONE run is served from the run's own record: same argv
+// array (exact slots, after checkArgv's rewrite) and same rc. The argv is the read identity; the
+// stored record carries the reading, so the caller compares nothing — a repeat of an argv the run
+// already holds IS the same deliverable revision by construction (the argv pins the task and the
+// read shape; a changed revision arrives as a different argv or a different record). Returns the
+// stored record when the run already holds this read, else null.
+function findRun(state, argv, rc) {
+  for (const r of (state && state.commands_run) || []) {
+    if (r && Array.isArray(r.argv) && r.argv.length === argv.length
+        && r.argv.every((x, i) => x === argv[i])
+        && Number(r.rc) === Number(rc)) return r;
+  }
+  return null;
+}
 
 // ---- commands ---------------------------------------------------------------------------------------
 
@@ -530,12 +546,29 @@ function main(argv) {
     const argvJson = arg(argv, 'argv-json');
     const a = argvJson ? JSON.parse(argvJson) : argvFromFile(argFile(argv, 'argv-file'));
     const tailFile = argFile(argv, 'tail-file');
+    const tail = tailFile ? tailOf(fs.readFileSync(tailFile, 'utf8')) : '';
+    // D16: record-run is also the write side of the run's read record. An identical read (same
+    // argv slots, same rc) is never stored twice: the run's own record is the reuse key, so a
+    // repeated identical request adds nothing. A changed revision arrives as a different argv and
+    // always lands as its own row.
+    const rcN = Number(arg(argv, 'rc') || 0);
+    if (findRun(state, Array.isArray(a) ? a : [], rcN)) return;
     state.commands_run.push({
       argv: Array.isArray(a) ? a : [],
-      rc: Number(arg(argv, 'rc') || 0),
-      tail: tailFile ? tailOf(fs.readFileSync(tailFile, 'utf8')) : '',
+      rc: rcN,
+      tail,
     });
     writeState(stateFile, state);
+    return;
+  }
+
+  // D16: find-run answers whether the run already holds this exact read (same argv, same rc).
+  // Prints the stored reading (verbatim) when found, nothing otherwise. The rail serves the record
+  // instead of re-spawning; a miss falls through to a real exec.
+  if (cmd === 'find-run') {
+    const a = argvFromFile(argFile(argv, 'argv-file')) || (arg(argv, 'argv-json') ? JSON.parse(arg(argv, 'argv-json')) : []);
+    const hit = findRun(state, Array.isArray(a) ? a : [], Number(arg(argv, 'rc') || 0));
+    if (hit && String(hit.tail || '') !== '') process.stdout.write(`${hit.tail}\n`);
     return;
   }
 

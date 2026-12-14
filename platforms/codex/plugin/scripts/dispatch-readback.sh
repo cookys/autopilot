@@ -344,6 +344,15 @@ while :; do
         emit_result no_verdict 1 "argv_unreadable: turn ${TURN} decision carried no executable argv"
       fi
       # Exec form, no shell (plan §3.3): `timeout 30 -- <argv...>`.
+      # D16: an identical read the run already holds (fixed reads, or an earlier turn's answer) is
+      # served from the record — same argv slots, same rc — never re-spawned. The recorded argv is
+      # the read identity, so a changed revision (a different argv) is a different read and spawns.
+      dup="$(node "$LOOP_JS" find-run --state-file "$STATE_FILE" --argv-file "$argv_file" --rc 0 2>/dev/null)" || dup=""
+      if [ -n "$dup" ]; then
+        out="$dup"
+        rc=0
+        continue
+      fi
       out="$(timeout 30 -- "${argv[@]}" 2>&1)"; rc=$?
       node "$LOOP_JS" record-run --state-file "$STATE_FILE" --argv-file "$argv_file" --rc "$rc" \
         --tail-file <(printf '%s\n' "$out") >/dev/null 2>&1 || true

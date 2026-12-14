@@ -231,18 +231,24 @@ function freshResultFile(env, taskId) {
 // file means nothing holds it — and a dry reconcile must never create one; util-linux
 // `flock -n <path> -c true` would create the file as a side effect), hand that fd to a
 // non-blocking util-linux flock via stdio slot 3 (`flock -n 3`: exit 0 = acquired = free, exit 1
-// = conflict = held), then close the fd in a finally block. Anything else (no flock binary, an
-// unusable path, no existing file) = false — a probe that cannot answer must never block R2.
+// = conflict = held), then close the fd in a finally block. O_NONBLOCK keeps the open itself from
+// blocking when the path is a FIFO with no writer (a blocking open would hang past the 5 s flock
+// timeout); the descriptor must be REGULAR (fstatSync), anything else = not held. Anything else
+// (no flock binary, an unusable path, no existing file) = false — a probe that cannot answer
+// must never block R2.
 function ticketLockHeld(env, taskId) {
   const dir = env.AUTOPILOT_TICKET_LOCK_DIR || `/tmp/autopilot-ticket-locks-${typeof process.getuid === 'function' ? process.getuid() : 0}`;
   const lockPath = path.join(dir, `autopilot-ticket-${taskId}.lock`);
   let fd;
   try {
-    fd = fs.openSync(lockPath, fs.constants.O_RDONLY); // no O_CREAT: ENOENT = not held, never a new file
+    // no O_CREAT: ENOENT = not held, never a new file; O_NONBLOCK: never block on a writerless FIFO
+    fd = fs.openSync(lockPath, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
   } catch {
     return false;
   }
   try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) return false; // FIFO/device/socket: not a lane lock, never blocks
     const r = spawnSync('flock', ['-n', '3'], { stdio: ['ignore', 'ignore', 'ignore', fd], timeout: 5000 });
     if (r.error || typeof r.status !== 'number') return false;
     return r.status === 1;

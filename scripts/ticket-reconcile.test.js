@@ -563,6 +563,30 @@ test('(13) R2 lock probe: an initially empty lock dir stays empty after a dry re
   }
 });
 
+// (14) r2-lock-open-blocks: an EXISTING FIFO at the lock path with NO writer — openSync(O_RDONLY)
+// on a writerless FIFO blocks in the kernel forever, before the 5 s flock timeout could apply and
+// hanging reconciliation. The probe must open with O_NONBLOCK (the open returns immediately) and
+// reject non-regular descriptors via fstatSync (not held -> R2). runScript's spawnSync timeout is
+// the anti-hang backstop: before the fix the child never finishes and status is null.
+test('(14) R2: a writerless FIFO at the lock path is not held and reconcile finishes inside 5 s', () => {
+  const s = setup({ tasks: [{ task_id: T_R2, state: 'running', title: 'R2 FIFO 鎖' }] });
+  const lockDir = path.join(s.dir, 'ticket-locks-fifo');
+  fs.mkdirSync(lockDir, { recursive: true });
+  const lockPath = path.join(lockDir, `autopilot-ticket-${T_R2}.lock`);
+  const mk = spawnSync('mkfifo', [lockPath], { encoding: 'utf8' });
+  assert.strictEqual(mk.error, undefined, `mkfifo unavailable: ${mk.error || ''}`);
+  assert.strictEqual(mk.status, 0, `mkfifo failed: ${mk.stderr}`);
+  const t0 = Date.now();
+  const r = runScript(['--seat', SEAT, '--json'], { ...s.baseEnv, AUTOPILOT_TICKET_LOCK_DIR: lockDir });
+  const elapsed = Date.now() - t0;
+  assert.notStrictEqual(r.status, null,
+    `reconcile hung on the writerless FIFO (spawnSync timeout hit) — elapsed ${elapsed} ms`);
+  assert.ok(elapsed < 5000, `reconcile must finish inside 5 s, took ${elapsed} ms`);
+  const d = doc(r);
+  const row = byId(d, T_R2);
+  assert.strictEqual(row.rule, 'R2', `a writerless FIFO is not held, got ${row.rule}: ${row.detail}`);
+});
+
 test('(8) negative control: an untyped bare seat address is NOT a typed wait (R1 fires); forcing the typed check true would misclassify it', () => {
   // The control the task asks for: R1's typed judgement. Here the fixture proves the check is
   // real — `person:...` (typed) stays R5 while an empty/bare wait is R1. If the typed check were

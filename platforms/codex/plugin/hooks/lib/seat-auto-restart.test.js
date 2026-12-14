@@ -17,6 +17,7 @@ function fakeFleet() {
 const fs = require('fs');
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + '\\n');
 if (process.env.FAIL_ACTION === process.argv[3]) process.exit(7);
+if (process.argv[2] === 'pm' && process.argv[3] === 'resume') process.stdout.write('no tasks\\n');
 `, { mode: 0o755 });
   return {
     dir,
@@ -174,6 +175,25 @@ test('boundaryDecision / requestAtBoundary: >= 120k clears, < 120k does not, 0 d
 });
 
 const SFX = '@' + 'gen2';
+// A resolved seat writes markers/cache under userRuntimeBase(env): XDG_RUNTIME_DIR/autopilot when
+// that dir is absolute and writable, else /tmp/autopilot-<uid> — HOME never. Tests redirect XDG to a
+// private (0700) dir so markers/cache land there, not in the real runtime dir. mkdtempSync already
+// creates the dir 0700.
+function fakeHome() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'seat-home-'));
+}
+
+// pm-resume's clear branch resolves the handoff dir through modelNotePath('x', { env }), which reads
+// process.env.AUTOPILOT_MODEL_HANDOFF_DIR and ignores the env argument — so a controlled empty dir
+// needs a temporary process.env override, restored in finally.
+function withModelHandoffDir(dir, fn) {
+  const prev = process.env.AUTOPILOT_MODEL_HANDOFF_DIR;
+  process.env.AUTOPILOT_MODEL_HANDOFF_DIR = dir;
+  try { return fn(); } finally {
+    if (prev === undefined) delete process.env.AUTOPILOT_MODEL_HANDOFF_DIR;
+    else process.env.AUTOPILOT_MODEL_HANDOFF_DIR = prev;
+  }
+}
 test('N5: a pre-upgrade stamp keyed with the @suffix still holds the cooldown; new stamp is written under the normalised key only', () => {
   const fleet = fakeFleet();
   const addr = 'cookys/testhost/worker--claude' + SFX;
@@ -336,10 +356,15 @@ for (const action of ['clear', 'restart']) {
 }
 
 function start(fleet, extra = {}) {
-  const env = { ...process.env, FLEET_BIN: fleet.bin, FLEET_ADDRESS: 'cookys/testhost/worker--claude',
+  // userRuntimeBase(env) ignores HOME: markers/cache go to XDG_RUNTIME_DIR/autopilot, else
+  // /tmp/autopilot-<uid>. Redirect XDG to a private 0700 dir so nothing lands in the real one.
+  const home = fakeHome();
+  const env = { ...process.env, HOME: home, XDG_RUNTIME_DIR: home, FLEET_BIN: fleet.bin, FLEET_ADDRESS: 'cookys/testhost/worker--claude',
     AUTOPILOT_CONTEXT_BUDGET_DIR: path.join(fleet.dir, 'state'), ...extra };
-  require('./pm-resume.js').buildResumeBlock({ source: 'clear', session_id: 'sid2' }, { env,
-    runner: () => ({ status: 0, stdout: 'no tasks', stderr: '' }) });
+  // No injected runner: the PM resume goes through the real fakeFleet courier and lands in argv.log.
+  // A stub here would hide whether `fleet pm resume` was actually invoked (astra MUTE7: weakened gate).
+  require('./pm-resume.js').buildResumeBlock({ source: 'clear', session_id: 'sid2' }, { env });
+  return home;
 }
 
 test('SessionStart resumes without prior clear and continues on failure', (t) => {
@@ -347,6 +372,7 @@ test('SessionStart resumes without prior clear and continues on failure', (t) =>
   t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
   start(fleet, { FAIL_ACTION: 'resume' });
   assert.deepEqual(fleet.argv()[0], ['seat', 'resume']);
+  assert.deepEqual(fleet.argv()[1].slice(0, 2), ['pm', 'resume']);
 });
 
 test('unresolved seat does not record session_read', (t) => {
@@ -357,6 +383,58 @@ test('unresolved seat does not record session_read', (t) => {
   require('./pm-resume.js').buildResumeBlock({ source: 'clear', session_id: 'sid2' }, {
     env: { ...process.env, FLEET_ADDRESS: '', FLEET_BIN: path.join(fleet.dir, 'missing'), AUTOPILOT_CONTEXT_BUDGET_DIR: dir },
   });
+  assert.equal(fs.existsSync(path.join(dir, 'handoff-clear.jsonl')), false);
+});
+
+// Resolved-seat negatives (astra MUTE7 read-negative-control): the unresolved case above exits at
+// `if (!seat)` before either recordRead() guard, so it cannot catch a removed guard. These put a
+// resolved seat through the file-presence guard (`if (file) recordRead()` in the clear branch) and
+// the store kind guard (`if (handoff.kind !== 'none') recordRead()`), asserting no session_read when
+// the handoff read yields nothing. Removing either guard in pm-resume.js reddens one of these two.
+// The positive control (`appends both events`) proves the same sites DO record when a handoff file
+// / store entry exists.
+function startNoStoreRead(fleet, extra = {}) {
+  const env = { ...process.env, HOME: fakeHome(), FLEET_BIN: fleet.bin, FLEET_ADDRESS: 'cookys/testhost/worker--claude',
+    AUTOPILOT_CONTEXT_BUDGET_DIR: path.join(fleet.dir, 'state'), ...extra };
+  require('./pm-resume.js').buildResumeBlock({ source: 'clear', session_id: 'sid2' }, { env,
+    runner: () => ({ status: 0, stdout: 'no tasks', stderr: '' }) });
+}
+
+test('resolved seat with an empty handoff directory does not record session_read', (t) => {
+  const fleet = fakeFleet();
+  const home = fakeHome();
+  t.after(() => { fs.rmSync(fleet.dir, { recursive: true, force: true }); fs.rmSync(home, { recursive: true, force: true }); });
+  const dir = path.join(fleet.dir, 'state');
+  fs.mkdirSync(dir);
+  // Store mode (readerMode default): an empty store root and an empty legacy dir make readHandoff
+  // return kind 'none', so the store-branch kind guard must suppress the event.
+  const legacyDir = path.join(fleet.dir, 'handoff-empty');
+  fs.mkdirSync(legacyDir);
+  startNoStoreRead(fleet, {
+    AUTOPILOT_MODEL_HANDOFF_DIR: legacyDir,
+    AUTOPILOT_HANDOFF_ROOT: path.join(fleet.dir, 'store-missing'),
+  });
+  assert.deepEqual(fleet.argv(), [['seat', 'resume']]); // seatControl ran; the guard suppressed session_read
+  assert.equal(fs.existsSync(path.join(dir, 'handoff-clear.jsonl')), false);
+});
+
+test('resolved pm seat whose clear-branch handoff directory is empty does not record session_read', (t) => {
+  const fleet = fakeFleet();
+  const home = fakeHome();
+  t.after(() => { fs.rmSync(fleet.dir, { recursive: true, force: true }); fs.rmSync(home, { recursive: true, force: true }); });
+  const dir = path.join(fleet.dir, 'state');
+  fs.mkdirSync(dir);
+  const handoffDir = path.join(fleet.dir, 'handoff-empty-pm');
+  fs.mkdirSync(handoffDir); // exists, but holds no .md: the file-presence guard must suppress the event
+  // Legacy reader mode (store default would take the store branch instead) + an empty store root:
+  // readHandoff returns kind 'none', so only the clear-branch file-presence guard is under test.
+  // The clear branch resolves the dir via modelNotePath('x', { env }), which ignores the env argument
+  // and reads process.env.AUTOPILOT_MODEL_HANDOFF_DIR — hence withModelHandoffDir().
+  withModelHandoffDir(handoffDir, () => startNoStoreRead(fleet, {
+    AUTOPILOT_HANDOFF_READER: 'legacy',
+    AUTOPILOT_HANDOFF_ROOT: path.join(fleet.dir, 'store-missing'),
+  }));
+  assert.deepEqual(fleet.argv(), [['seat', 'resume']]);
   assert.equal(fs.existsSync(path.join(dir, 'handoff-clear.jsonl')), false);
 });
 

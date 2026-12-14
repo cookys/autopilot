@@ -186,13 +186,16 @@ fi
 # carry the qo-p1- prefix: pipe receipts are only consumed for owner-generated
 # rows. Restore the old failedTest regex (any FAILED / failing diagnostic line,
 # mid-line included) and this case goes green (the row reaches stage fix).
+# The fixture carries the finding's exact shape `test example ... FAILED
+# (negative control, expected)`: a complete recognized runner record ends at
+# FAILED, trailing diagnostics are data, so only the complete record counts.
 : > "$tmp/state/queue.jsonl"
 printf '%s\n' "$stamp end qo-p1-ign qo-p1-ign committed" > "$tmp/state/runs/lane.log"
 echo '{"status":"committed","branch":"impl/q-ign","commit":"0123456789abcdef0123456789abcdef01234567"}' \
   > "$tmp/state/runs/qo-p1-ign.qwen4.log"
 echo "qo-p1-ign REGATE-RED rc=137" > "$tmp/state/pipe.result"
-printf '%s\n' 'test expected-failure-case FAILED (negative control, expected)' 'test another: 3 failing: 2' \
-  '0 failing' 'FAILED arbitrary diagnostic line' \
+printf '%s\n' 'test example expected-failure-case ... FAILED (negative control, expected)' \
+  'test another: 3 failing: 2' '0 failing' 'FAILED arbitrary diagnostic line' \
   > "$tmp/state/runs/regate-qo-p1-ign.log"
 out=$("$bin/queue-owner.sh" --dry-run)
 if grep -Eq '^qo-p1-ign qo-p1-ign [0-9]+ fix ' <<<"$out"; then
@@ -201,6 +204,22 @@ if grep -Eq '^qo-p1-ign qo-p1-ign [0-9]+ fix ' <<<"$out"; then
 fi
 if ! grep -Eq '^qo-p1-ign qo-p1-ign [0-9]+ regate ' <<<"$out"; then
   echo "FAIL interrupted gate not classified as regate retry"
+  exit 5
+fi
+# Same interrupted classification for the other trailing-diagnostic shapes:
+# the complete unittest record ends at `FAILED (failures=N)`, any trailing
+# diagnostics (or an unanchored prefix match) would turn it into a repair.
+# Drop the `$` anchor on the unittest matcher and this case goes green (fix).
+printf '%s\n' 'FAILED (failures=1) (negative control, expected)' \
+  '1 failing (negative control, expected)' '3 failed (negative control, expected)' \
+  > "$tmp/state/runs/regate-qo-p1-ign.log"
+out=$("$bin/queue-owner.sh" --dry-run)
+if grep -Eq '^qo-p1-ign qo-p1-ign [0-9]+ fix ' <<<"$out"; then
+  echo "FAIL trailing-diagnostic runner summary classified as code repair"
+  exit 5
+fi
+if ! grep -Eq '^qo-p1-ign qo-p1-ign [0-9]+ regate ' <<<"$out"; then
+  echo "FAIL trailing-diagnostic runner summary not classified as regate retry"
   exit 5
 fi
 # The same interrupted classification holds when the log carries only the two

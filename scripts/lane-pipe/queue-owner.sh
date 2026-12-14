@@ -114,15 +114,17 @@ function poolConflict(name,line) {
 function gateSummary(name) {
   const log=lines('runs/regate-'+name+'.log')
   const endRed=log.some(line=>/^gate-select: END\s+\S+ rc=(?!0\b|124\b|137\b|143\b)\d+/.test(line))
-  // Recognized runner summary shapes only, each with a positive count:
-  // `0 failing` and arbitrary line-initial FAILED diagnostics (including the
-  // bare word `FAILED`, and mid-line `test another: 3 failing: 2`) are data.
+  // Recognized runner summary shapes only, each a COMPLETE record with a
+  // positive count: `0 failing`, arbitrary line-initial FAILED diagnostics
+  // (including the bare word `FAILED`), mid-line `test another: 3 failing: 2`,
+  // and runner records carrying trailing diagnostics such as
+  // `FAILED (negative control, expected)` are all data, not a verdict.
   const failedLine=log.some(line=>
-    /^test\s+\S.*\.\.\.\s+FAILED\b/.test(line) ||                     // cargo: `test name ... FAILED`
-    /^\s*[1-9]\d*\s+failing\b/.test(line) ||                          // jest: `1 failing`
-    /^\s*[1-9]\d*\s+failed\b/.test(line) ||                           // pytest/bun: `3 failed`
-    /^\s*[1-9]\d*\s+passed,\s*[1-9]\d*\s+failed\b/.test(line) ||      // `2 passed, 1 failed`
-    /^FAILED\s*\(failures=[1-9]\d*\)/.test(line) ||                   // unittest: `FAILED (failures=1)`
+    /^test\s+\S.*\.\.\.\s+FAILED\s*$/.test(line) ||                   // cargo: `test name ... FAILED`
+    /^\s*[1-9]\d*\s+failing\s*$/.test(line) ||                        // jest: `1 failing`
+    /^\s*[1-9]\d*\s+failed\s*$/.test(line) ||                         // pytest/bun: `3 failed`
+    /^\s*[1-9]\d*\s+passed,\s*[1-9]\d*\s+failed\s*$/.test(line) ||    // `2 passed, 1 failed`
+    /^FAILED\s*\(failures=[1-9]\d*\)\s*$/.test(line) ||               // unittest: `FAILED (failures=1)`
     /^\s*❌\s*[1-9]\d*\s*\/\s*\d+\s+test files? FAILED:/.test(line))  // `❌ 1 / 3 test files FAILED:`
   return {endRed,failedLine}
 }

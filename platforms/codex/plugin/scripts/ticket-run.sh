@@ -48,6 +48,10 @@
 #              SHIP-AS-IS; a non-ship verdict starts the second-round ladder above (round 2
 #              of this step, then terminal escalated). A "usage" object on the verdict JSON is
 #              copied verbatim into tokens.review (the latest round wins).
+#              The reviewer seat: --review-runner/--review-model when given, else the
+#              resolve-dispatch table's reviewer row (--role reviewer); when the table gives
+#              no seat the run stops BEFORE the review, terminal needs_fix with reason
+#              "review seat unresolved" — never an empty --runner (b1319149b6).
 #              depth0-E (2): status=no_verdict is NOT a judgement — no verdict was produced
 #              at all — so the SAME review (same seat, diff, tip) is re-sent ONCE before the
 #              ladder reads the result. A second no_verdict stays fail-closed (needs_fix).
@@ -129,7 +133,8 @@
 #   TICKET_RUN_HOT_PATH default <repo>/scripts/lib/hot-path.js
 #   TICKET_RUN_PINS_JSON_BIN  default $HOME/projects/hangar/bin/pins-json
 #   TICKET_RUN_RESOLVE_DISPATCH  default <repo>/scripts/resolve-dispatch.sh (second-round
-#                     engine resolution; AUTOPILOT_RESOLVE_DISPATCH wins when set)
+#                     engine resolution AND the reviewer seat when --review-runner is absent
+#                     (--role reviewer); AUTOPILOT_RESOLVE_DISPATCH wins when set)
 #   FLEET_BIN           the fleet binary for [intake] task comments (same resolution as
 #                     scripts/lib/fleet-task.js bin()); tests point it at a stub
 #   AUTOPILOT_FAST_ROOT  the fast data disk root for the depth0-E review placement (same
@@ -161,8 +166,9 @@ HOT_PATH_SCRIPT="${TICKET_RUN_HOT_PATH:-$SELF_DIR/lib/hot-path.js}"
 HOT_JUDGE_COPY="$(mktemp -t ticket-run-hot-judge-XXXXXX.js)"
 cp "$HOT_PATH_SCRIPT" "$HOT_JUDGE_COPY"
 PINS_JSON_BIN="${TICKET_RUN_PINS_JSON_BIN:-$HOME/projects/hangar/bin/pins-json}"
-# Second-round engine resolution (Q2b). AUTOPILOT_RESOLVE_DISPATCH wins when set, the same
-# precedence dispatch-hetero.sh's bench-window fallback uses for the same job.
+# Second-round engine resolution (Q2b) AND the reviewer seat (--review-runner absent).
+# AUTOPILOT_RESOLVE_DISPATCH wins when set, the same precedence dispatch-hetero.sh's
+# bench-window fallback uses for the same job.
 RESOLVE_SCRIPT="${TICKET_RUN_RESOLVE_DISPATCH:-$SELF_DIR/resolve-dispatch.sh}"
 [ -n "${AUTOPILOT_RESOLVE_DISPATCH:-}" ] && RESOLVE_SCRIPT="$AUTOPILOT_RESOLVE_DISPATCH"
 FLEET_TASK_JS="$SELF_DIR/lib/fleet-task.js"
@@ -652,16 +658,64 @@ dry_finish() {
   exit 0
 }
 
+# resolve_review_seat <role> — print "<runner>\t<model>[\t<endpoint>]" resolved from the
+# resolve-dispatch table for <role>, or nothing when the table gives no seat. Used when a
+# run reaches review with no --review-runner/--review-model of its own: dispatch-review
+# requires --runner, so an empty seat must never reach the rail (it answers
+# precondition_failed). The posture matches resolve_next_engine below: the local-first probe
+# is off (a local seat is the implementer lane's), and pool/load routing is off so the
+# TABLE's seat answers, not a re-roll of this host's conditions.
+resolve_review_seat() {
+  local role="$1" resolved parsed
+  resolved="$(AUTOPILOT_LOCAL_FIRST=0 AUTOPILOT_POOL_MECH_ROUTE=0 \
+    timeout 60 bash "$RESOLVE_SCRIPT" --role "$role" 2>/dev/null)" || resolved=""
+  [ -n "$resolved" ] || return 1
+  parsed="$(printf '%s' "$resolved" | node -e '
+    let raw = "";
+    process.stdin.on("data", (d) => { raw += d; });
+    process.stdin.on("end", () => {
+      let j;
+      try { j = JSON.parse(raw); } catch { process.exit(1); }
+      const model = String(j.model || "");
+      let runner = String(j.runner || "");
+      if (!runner) {
+        if (/^grok/i.test(model)) runner = "grok";
+        else if (/^gemini/i.test(model)) runner = "agy";
+        else if (/^gpt/i.test(model)) runner = "codex";
+        else if (/^claude/i.test(model)) runner = "claude-native";
+      }
+      if (!model || !runner) process.exit(1);
+      // The endpoint rides only the two runners dispatch-review accepts it on (any other
+      // runner would answer precondition_failed on --endpoint).
+      const endpoint = /^anthropic-compatible$|^cc-shim$/.test(runner) ? String(j.endpoint || "") : "";
+      const clean = (v) => String(v).replace(/[\t\n\r]/g, " ");
+      process.stdout.write([clean(runner), clean(model), clean(endpoint)].join("\t"));
+    });
+  ' 2>/dev/null)" || parsed=""
+  [ -n "$parsed" ] || return 1
+  printf '%s' "$parsed"
+}
+
 # ---- dry-run: print the commands to stderr, execute nothing ----
 # (stdout stays reserved for the terminal-state JSON, so the caller can pipe it.)
 if [ "$DRY_RUN" -eq 1 ]; then
+  # The seat the review would ride: the flag when given, else the resolve-dispatch table's
+  # reviewer seat (the real run resolves it the same way — the dry-run line must show what
+  # the launch would actually carry, not an empty --runner).
+  DRY_REVIEW_RUNNER="$REVIEW_RUNNER" ; DRY_REVIEW_MODEL="$REVIEW_MODEL" ; DRY_REVIEW_ENDPOINT=""
+  if [ -z "$DRY_REVIEW_RUNNER" ]; then
+    DRY_REVIEW_SEAT="$(resolve_review_seat reviewer)" || DRY_REVIEW_SEAT=""
+    if [ -n "$DRY_REVIEW_SEAT" ]; then
+      IFS=$'\t' read -r DRY_REVIEW_RUNNER DRY_REVIEW_MODEL DRY_REVIEW_ENDPOINT <<< "$DRY_REVIEW_SEAT"
+    fi
+  fi
   {
     if [ "$FROM_BRANCH" -eq 1 ]; then
       echo "[dry-run] impl:    skipped (--from-branch: branch already delivered)"
     else
       echo "[dry-run] impl:    timeout $TIMEOUT_IMPL bash $HETERO_SCRIPT ${IMPL_RUNNER:+--runner $IMPL_RUNNER} ${IMPL_MODEL:+--model $IMPL_MODEL} --fleet-task $FLEET_TASK --branch $BRANCH --base $BASE --prompt-file $BRIEF --repo-root $REPO_ROOT --no-campaign${ALLOW_MERGED:+ --allow-merged}"
     fi
-    echo "[dry-run] review:  timeout $TIMEOUT_REVIEW bash $REVIEW_SCRIPT ${REVIEW_RUNNER:+--runner $REVIEW_RUNNER} ${REVIEW_MODEL:+--model $REVIEW_MODEL} --diff-file <base...tip diff> --head-sha <40-hex tip sha>"
+    echo "[dry-run] review:  timeout $TIMEOUT_REVIEW bash $REVIEW_SCRIPT ${DRY_REVIEW_RUNNER:+--runner $DRY_REVIEW_RUNNER} ${DRY_REVIEW_MODEL:+--model $DRY_REVIEW_MODEL} ${DRY_REVIEW_ENDPOINT:+--endpoint $DRY_REVIEW_ENDPOINT} --diff-file <base...tip diff> --head-sha <40-hex tip sha>"
     echo "[dry-run] tests:   timeout $TIMEOUT_TESTS node $SUITES_SCRIPT --root $REPO_ROOT --base $BASE --fast --run   (cwd: $REPO_ROOT on $BRANCH)"
     echo "[dry-run] hot:     node $HOT_PATH_SCRIPT --repo-root $REPO_ROOT --base $BASE --head <tip>   (config read from the $BASE ref via git show: .autopilot/hot-paths.json; hot=true refuses the merge, exit 5)"
     echo "[dry-run] merge:   git -C $REPO_ROOT checkout develop && git -C $REPO_ROOT pull --ff-only && git -C $REPO_ROOT merge --no-ff $BRANCH   (message via AUTOPILOT_MERGE_MESSAGE_FILE; hot=false only)"
@@ -772,7 +826,7 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
   return 0
 }
 
-# resolve_next_engine <from-runner> <from-endpoint> — print "<runner>\t<model>[\t<endpoint>]"
+# resolve_next_engine <from-runner> <from-model> <from-endpoint> — print "<runner>\t<model>[\t<endpoint>]"
 # for the next implementer seat from the resolve-dispatch table, or nothing when the table
 # gives no different seat (then the ladder stops: escalated, no third dispatch). The local-first
 # probe and pool/load routing are off (AUTOPILOT_LOCAL_FIRST=0 AUTOPILOT_POOL_MECH_ROUTE=0),
@@ -954,9 +1008,23 @@ review_pack_write() { # <cap> <round> — writes the convention pack to $REVIEW_
 # dispatch-review caps each runner at 5m by default; grok-4.7 at xhigh routinely needs longer and came back
 # rc=124 with no verdict (01M9KHSTJX, 2026-12-12). Stay under the outer TIMEOUT_REVIEW so the verdict is parsed.
 # The per-round --diff-file/--head-sha are appended inside run_review, once the tip is known.
+# No --review-runner of its own (the one-line `dispatch-ticket.sh <id>` path, b1319149b6): the
+# reviewer seat comes from the resolve-dispatch table (--role reviewer), the same way the
+# second-round ladder takes the implementer's next seat. An unresolvable seat leaves
+# REVIEW_RUNNER empty; the review entry below stops the run there with an explicit terminal
+# reason — never an empty --runner, which dispatch-review answers precondition_failed
+# ("--runner is required") and the run dies needs_fix "no findings to hand back" after the
+# implementer already delivered.
+if [ -z "$REVIEW_RUNNER" ]; then
+  REVIEW_SEAT="$(resolve_review_seat reviewer)" || REVIEW_SEAT=""
+  if [ -n "$REVIEW_SEAT" ]; then
+    IFS=$'\t' read -r REVIEW_RUNNER REVIEW_MODEL REVIEW_ENDPOINT <<< "$REVIEW_SEAT"
+  fi
+fi
 review_args=()
 [ -n "$REVIEW_RUNNER" ] && review_args+=(--runner "$REVIEW_RUNNER")
 [ -n "$REVIEW_MODEL" ] && review_args+=(--model "$REVIEW_MODEL")
+[ -n "${REVIEW_ENDPOINT:-}" ] && review_args+=(--endpoint "$REVIEW_ENDPOINT")
 review_args+=(--timeout "$(( TIMEOUT_REVIEW / 60 - 5 ))m")
 
 # review_cwd_is_fast — is the process cwd under /fast? codex refuses a workspace it does
@@ -1111,6 +1179,18 @@ review_with_retry() {
 }
 
 # round-1 review
+# The seat must resolve before any review step runs (dispatch-ticket's one-line path carries
+# no --review-runner): an empty REVIEW_RUNNER here means the table gave no reviewer seat.
+# Stop with an explicit terminal reason — never dispatch review with an empty --runner.
+# Same shape as the git failures: review step failed, tests/merge skipped, needs_fix.
+if [ -z "$REVIEW_RUNNER" ]; then
+  record_step "review" "failed" "" "" "$(now_iso)" "$(now_iso)"
+  record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+  record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+  finish "needs_fix" 1 "$(node -e '
+    process.stdout.write(JSON.stringify({detail:{reason:"review seat unresolved: resolve-dispatch gave no reviewer runner/model"}}));
+  ')"
+fi
 if ! resolve_tip; then
   REVIEW_LOG="$(mktemp -t ticket-run-review-XXXXXX.log)"
   fail_review_git '{"detail":"branch tip not resolvable at repo-root"}'

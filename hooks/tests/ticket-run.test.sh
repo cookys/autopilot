@@ -321,11 +321,20 @@ EOF
 chmod +x "$FAKE_FLEET"
 # Fake resolve-dispatch for the Q2b second-round ladder: answers with the next implementer
 # seat after round 1's. Defined once here so EVERY case runs hermetic: ticket-run never
-# touches the real resolve-dispatch table in tests.
+# touches the real resolve-dispatch table in tests. The fake reads --role: the reviewer row
+# (reviewer seat, b1319149b6) always answers; FAKE_RESOLVE_EMPTY/FAKE_RESOLVE_IMPL_EMPTY fail
+# ONLY the role they name, so a case can starve one lookup without starving the other.
 FAKE_RESOLVE="$TEST_TMP/fake-resolve.sh"
 cat > "$FAKE_RESOLVE" <<'EOF'
 #!/usr/bin/env bash
-if [ "${FAKE_RESOLVE_EMPTY:-0}" = 1 ]; then exit 1; fi
+_role=""
+_prev=""
+for _a in "$@"; do
+  if [ "$_prev" = "--role" ]; then _role="$_a"; fi
+  _prev="$_a"
+done
+if [ "$_role" = implementer ] && [ "${FAKE_RESOLVE_IMPL_EMPTY:-0}" = 1 ]; then exit 1; fi
+if [ "$_role" != reviewer ] && [ "${FAKE_RESOLVE_EMPTY:-0}" = 1 ]; then exit 1; fi
 printf '{"runner":"grok","model":"grok-4.7"}\n'
 exit 0
 EOF
@@ -619,12 +628,14 @@ assert_eq "1" "${HETERO_CALLS:-0}" "fix without findings dispatches the implemen
 rm -f "$TEST_TMP/fake-args.txt"
 
 # Findings exist, but no different implementer seat is available: escalate immediately.
+# The reviewer seat must STILL resolve for this case to reach the ladder: FAKE_RESOLVE answers
+# --role reviewer normally and only the implementer lookup fails (FAKE_RESOLVE_IMPL_EMPTY).
 make_repo no_next_engine
 printf 'committed\n' > "$MODE_DIR/hetero"
 printf 'fix\n' > "$MODE_DIR/review"
-export FAKE_RESOLVE_EMPTY=1
+export FAKE_RESOLVE_IMPL_EMPTY=1
 run_ticket "$WORK" "$TEST_TMP/state-no-next-engine.json"
-unset FAKE_RESOLVE_EMPTY
+unset FAKE_RESOLVE_IMPL_EMPTY
 assert_eq "$TICKET_RC" "3" "missing next engine exits 3"
 assert_eq "escalated" "$(jfield "$TICKET_OUT" terminal)" "findings without next engine escalate"
 assert_eq "no next implementer engine from resolve-dispatch" "$(detail_field "$TICKET_OUT" reason)" "escalation records the missing engine"
@@ -1724,5 +1735,59 @@ assert_contains "$(cat "$R2_PACK_SNAP" 2>/dev/null)" "ONLY the delta" "gap4: pac
 PACK_CALLS="$(grep -c -- '--pack-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
 assert_eq "1" "${PACK_CALLS:-0}" "gap4 negative control: only the round-2 review carries a pack"
 rm -f "$TEST_TMP/fake-args.txt" "$R2_DIFF_SNAP" "$R2_PACK_SNAP"
+
+# ---- 25. b1319149b6: without --review-runner the review call carries the seat resolve-dispatch
+# resolved. dispatch-ticket.sh never passes --review-runner, so the empty case IS the live case:
+# the ladder resolves the reviewer seat (the same pattern as the round-2 implementer seat) and
+# dispatch-review receives --runner/--model — no precondition_failed, no empty runner.
+make_repo review_seat
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+STATE="$TEST_TMP/state-review-seat.json"
+run_ticket "$WORK" "$STATE"
+assert_eq "$TICKET_RC" "0" "review-seat: run without --review-runner exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "review-seat: run merges"
+REVIEW_ARG_LINE="$(grep -m1 -- '--runner' "$TEST_TMP/fake-args.txt" 2>/dev/null)"
+assert_contains "$REVIEW_ARG_LINE" "grok" "review-seat: review call carries the resolved --runner grok"
+assert_contains "$REVIEW_ARG_LINE" "grok-4.7" "review-seat: review call carries the resolved --model grok-4.7"
+# Negative control (red when the fix is reverted): mutate the script back to the pre-fix form —
+# the seat-resolution block removed — and run the same no-flags case against the mutant. With
+# the fix gone REVIEW_RUNNER stays empty and the review args carry no --runner, so the two
+# green assertions above go red: that is dispatch-review's precondition_failed ("--runner is
+# required") path, the defect's terminal. If the mutation does not apply, this control proves
+# nothing (cmp guard, same as cases 20/22).
+make_repo review_seat_mut
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+MUT_SEAT_DIR="$TEST_TMP/mutant-scripts-seat"; mkdir -p "$MUT_SEAT_DIR"
+sed '/^if \[ -z "\$REVIEW_RUNNER" \]; then$/,/^fi$/ { /^if \[ -z "\$REVIEW_RUNNER" \]; then$/,/^fi$/ d; }' \
+  "$SCRIPT" > "$MUT_SEAT_DIR/ticket-run.sh"
+if cmp -s "$SCRIPT" "$MUT_SEAT_DIR/ticket-run.sh"; then
+  fail "review-seat negative control: mutant identical to the real script (seat-resolution anchor missed)"
+else
+  ln -sfn "$REPO_ROOT/scripts/lib" "$MUT_SEAT_DIR/lib"
+  : > "$FAKE_FLEET_LOG"
+  rm -f "$MODE_DIR/review-calls"
+  : > "$TEST_TMP/fake-args.txt"
+  (
+    cd "$WORK" || exit 99
+    FLEET_BIN="$FAKE_FLEET" \
+    TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+    TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+    TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+    TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+    TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+    bash "$MUT_SEAT_DIR/ticket-run.sh" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+      --repo-root "$WORK" --out "$TEST_TMP/state-review-seat-mut.json" --no-push
+  ) >"$TEST_TMP/ticket-run-seatmut.out" 2>/dev/null
+  MUT_SEAT_RC=$?
+  assert_eq "$MUT_SEAT_RC" "1" \
+    "review-seat negative control: without the fix the run stops at the seat guard (rc 1), never reaching review"
+  assert_not_contains "$(cat "$TEST_TMP/fake-args.txt" 2>/dev/null)" "--runner" \
+    "review-seat negative control: RED (intended) — the reverted script sends no --runner to review (precondition_failed)"
+fi
+rm -f "$TEST_TMP/fake-args.txt"
 
 finalize_test

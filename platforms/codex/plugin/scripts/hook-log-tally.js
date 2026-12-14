@@ -23,7 +23,8 @@
 //           disables ⇒ the default is absent and an explicit --file is required, exit 2 otherwise).
 //   --days  window length in days (positive integer; default 14 — the ticket's window).
 //   --now   end of the window, ISO timestamp (default now; test hook). Anchored ISO 8601: date,
-//           optional [Tt ]HH:MM[:SS[.fraction]], optional Z or ±HH:MM zone. A zone NAME or any
+//           or date + time ([Tt ]HH:MM[:SS[.fraction]]) with an optional Z or ±HH:MM zone nested
+//           inside the time. A bare date with a zone ("2026-12-14Z"), a zone NAME or any
 //           other trailing text ("2026-12-14 00:00:00 PST") is a usage error (exit 2), never a
 //           silently reinterpreted local-time window.
 //   --json  machine output {window_days, from, to, file, rows, skipped, counts:[{hook, rule, outcome, n}]}
@@ -45,11 +46,14 @@ const DAY_MS = 86400000;
 const DEFAULT_DAYS = 14;
 const LABEL_RE = /^[A-Za-z0-9._:-]{1,64}$/;
 const UNKNOWN = 'unknown';
-// Complete ISO 8601 grammar for --now: date [+ time [seconds [.fraction]] [zone]]. Anchored end to
-// end so nothing can trail the timestamp — Node parses free-form input like "2026-12-14 00:00:00 PST"
-// and would silently shift the window, while the documented contract is exit 2 on an invalid
-// timestamp. A fraction is accepted only with seconds (Node's "HH:MM:SS.fff" needs them).
-const NOW_RE = /^\d{4}-\d{2}-\d{2}(?:[Tt](?:\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?|[Tt])|(?: \d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?))?(?:[Zz]|[+-]\d{2}:\d{2})?$/;
+// Complete ISO 8601 grammar for --now: date, then EITHER no time at all OR [Tt ]HH:MM[:SS[.fraction]]
+// with an optional zone nested inside that time group. The zone is NOT a top-level alternative: a
+// bare date followed by a zone ("2026-12-14Z") is a usage error (exit 2), and the separator demands
+// HH:MM after it, never a lone [Tt]. Anchored end to end so nothing can trail the timestamp — Node
+// parses free-form input like "2026-12-14 00:00:00 PST" and would silently shift the window, while
+// the documented contract is exit 2 on an invalid timestamp. A fraction is accepted only with
+// seconds (Node's "HH:MM:SS.fff" needs them).
+const NOW_RE = /^\d{4}-\d{2}-\d{2}(?:(?:[Tt]|\s)\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:[Zz]|[+-]\d{2}:\d{2})?)?$/;
 // Single vocabulary (hooks/_shared/hook-log.js OUTCOMES) decides what is a known outcome; "none"
 // (absent value) sorts last, "unknown" (foreign value) after it.
 const OUTCOME_ORDER = [...OUTCOMES, 'none', UNKNOWN];

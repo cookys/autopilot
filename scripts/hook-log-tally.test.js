@@ -14,6 +14,8 @@
 //   8 an object without a string hook is counted as skipped even under --hook (negative control
 //     below drops the count and goes red); a non-ISO --now such as "2026-12-14 00:00:00 PST"
 //     exits 2 with real ISO zones still accepted
+//   9 a date followed directly by a zone ("2026-12-14Z") exits 2 — the zone only rides inside
+//     the time group (negative control below puts it back outside and goes red)
 // The sandbox root walks up from the script location to the first writable ancestor because the
 // verify command may run with a read-only /tmp (dispatch sandbox). TMPDIR is set inside it.
 const test = require('node:test');
@@ -175,6 +177,26 @@ test('invalid-window-date: a non-calendar date exits 2, valid calendar variants 
   // Valid variants must keep working: tz offset, date-only, no-zone.
   assert.strictEqual(run(['--file', logFile, '--now', '2026-12-14T00:00:00+08:00', '--json']).status, 0);
   assert.strictEqual(run(['--file', logFile, '--now', '2026-12-14', '--json']).status, 0);
+  // A zone is only valid after a time: a date followed directly by a zone is a usage error, not a
+  // silently accepted window. Negative control (old grammar, zone as a top-level alternative):
+  // "2026-12-14Z" parses as midnight UTC and exits 0 (red); the real script exits 2 (green). The
+  // control is asserted inside this test, so selecting it alone stays red without any sibling test
+  // (the lone-T / lone-space refusals are covered by the calendar block upstream of NOW_RE).
+  assert.strictEqual(run(['--file', logFile, '--now', '2026-12-14Z', '--json']).status, 2, 'date + Z is refused');
+  assert.strictEqual(run(['--file', logFile, '--now', '2026-12-14z', '--json']).status, 2, 'date + z is refused');
+  {
+    const src = fs.readFileSync(SCRIPT, 'utf8');
+    const mutated = src
+      .replace(/const NOW_RE = \/[^\n]*\//, String.raw`const NOW_RE = /^\d{4}-\d{2}-\d{2}(?:[Tt](?:\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?|[Tt])|(?: \d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?))?(?:[Zz]|[+-]\d{2}:\d{2})?$/;`)
+      .replace("require('../hooks/_shared/hook-log')", `require(${JSON.stringify(path.join(__dirname, '..', 'hooks', '_shared', 'hook-log'))})`);
+    assert.notStrictEqual(mutated, src, 'mutation pattern must exist in the script');
+    const mutDir = fs.mkdtempSync(path.join(tmpRoot(), 'hook-log-tally-zone-mut-'));
+    test.after(() => { fs.rmSync(mutDir, { recursive: true, force: true }); });
+    const bad = path.join(mutDir, 'hook-log-tally-zone-mutated.js');
+    fs.writeFileSync(bad, mutated);
+    assert.strictEqual(run(['--file', logFile, '--now', '2026-12-14Z', '--json'], bad).status, 0,
+      'mutated copy silently accepts a date followed by a zone');
+  }
 });
 
 test('torn and blank lines are skipped, never fail the tally', () => {

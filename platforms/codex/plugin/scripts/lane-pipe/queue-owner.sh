@@ -127,7 +127,7 @@ function gateSummary(name) {
     /^\s*[1-9]\d*\s+failing\s*$/.test(line) ||                        // jest: `1 failing`
     /^\s*[1-9]\d*\s+failed\s*$/.test(line) ||                         // pytest/bun: `3 failed`
     /^\s*[1-9]\d*\s+passed,\s*[1-9]\d*\s+failed\s*$/.test(line) ||    // `2 passed, 1 failed`
-    /^\s*[1-9]\d*\s+(failed,\s*[1-9]\d*\s+passed|passed,\s*[1-9]\d*\s+failed)(\s+in\s+[\d.]+(?:m(?:\d+)?)?s)?\s*$/.test(line) || // pytest: `1 failed, 2 passed in 0.12s` / `2 passed, 1 failed in 3.21s`
+    /^\s*[1-9]\d*\s+(failed,\s*[1-9]\d*\s+passed|passed,\s*[1-9]\d*\s+failed)(\s+in\s+[\d.]+(?:m(?:\d+)?)?s(?:\s+\(\d+:\d+(?::\d+)?\))?)?\s*$/.test(line) || // pytest: `1 failed, 2 passed in 0.12s` / `2 passed, 1 failed in 3.21s` / `1 failed, 2 passed in 61.23s (0:01:01)`
     /^FAILED\s*\(failures=[1-9]\d*\)\s*$/.test(line) ||               // unittest: `FAILED (failures=1)`
     /^\s*❌\s*[1-9]\d*\s*\/\s*\d+\s+test files? FAILED:/.test(line))  // `❌ 1 / 3 test files FAILED:`
   return {endRed,failedLine}

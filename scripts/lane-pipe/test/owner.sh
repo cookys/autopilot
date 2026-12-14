@@ -260,6 +260,16 @@ if ! grep -Eq '^qo-p1-ign qo-p1-ign [0-9]+ fix ' <<<"$out"; then
   echo "FAIL pytest summary with duration suffix not classified as code repair"
   exit 5
 fi
+# pytest appends the elapsed clock time in parentheses once a run lasts at
+# least a minute (`... in 61.23s (0:01:01)`). Without the parenthesized-elapsed
+# arm in the duration suffix this genuine summary is rejected at rc=137 and
+# misclassified as an interrupted gate (regate) instead of a repair (fix).
+printf '%s\n' '1 failed, 2 passed in 61.23s (0:01:01)' > "$tmp/state/runs/regate-qo-p1-ign.log"
+out=$("$bin/queue-owner.sh" --dry-run)
+if ! grep -Eq '^qo-p1-ign qo-p1-ign [0-9]+ fix ' <<<"$out"; then
+  echo "FAIL pytest summary with parenthesized elapsed time not classified as code repair"
+  exit 5
+fi
 printf '%s\n' '1 failed, 2 passed in 0.12s (negative control, expected)' \
   '2 passed, 1 failed (negative control, expected)' \
   > "$tmp/state/runs/regate-qo-p1-ign.log"

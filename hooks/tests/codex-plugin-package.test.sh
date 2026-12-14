@@ -343,13 +343,13 @@ assert_contains "$STANDALONE_CORPUS_OUT" '"expected_mutated_verdict":"pass"' \
 # engine-qualify.js hardcodes /usr/bin/bwrap for its reviewer sandbox; on a host where bwrap
 # cannot start a namespace (kernel.apparmor_restrict_unprivileged_userns=1) the isolation probe
 # fails closed and the qualifier exits 2 at the precondition before any case runs. That is a host
-# restriction, not a wrong package state, so these two assertions SKIP instead of going red —
+# restriction, not a wrong package state, so these two assertions SKIP on that sysctl only —
 # same guard shape as nonclaude-home-deny.test.sh / campaign-dispatch-projection.test.sh. On a
 # bwrap-capable host the assertions run unchanged.
-if ! bwrap --die-with-parent --unshare-pid --unshare-net --ro-bind /usr /usr \
-  --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
-  --proc /proc --dev /dev --tmpfs /tmp --dir /work --chdir /work --clearenv \
-  /bin/true >/dev/null 2>&1; then
+# Skip only on the named host restriction (sysctl reads 1); any other bwrap failure stays red.
+if [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" == "1" ]] \
+  && ! bwrap --die-with-parent --unshare-pid --ro-bind /usr /usr --symlink usr/bin /bin \
+    --symlink usr/lib /lib --symlink usr/lib64 /lib64 --proc /proc --dev /dev /bin/true >/dev/null 2>&1; then
   echo "SKIP [codex-plugin-package] bwrap cannot create a namespace on this host (standalone qualifier precondition)"
 else
   STANDALONE_QUALIFY_OUT="$(AUTOPILOT_QUALIFY_NOW="2026-07-26T00:00:00.000Z" \

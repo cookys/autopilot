@@ -1477,3 +1477,190 @@ test('literal braces are not walked as a glob, even past the deadline', () => {
     } finally { delete process.env.AUTOPILOT_GATE_MODE_LOG; }
   } finally { for (const k of Object.keys(env)) { if (old[k] === undefined) delete process.env[k]; else process.env[k] = old[k]; } }
 });
+
+// 01M9SR0FB3BSVNRP8ZT2NPXARR (depth0-D): dispatch runs manifest globs under the private TMPDIR and /run/user
+// were misjudged as the Claude config dir. Live repro: an unreadable (EACCES) runs dir failed the glob walk
+// closed even though the dir is provably unrelated to any protected config dir. The hook and the judged bash
+// command run as the same uid, so a dir the hook cannot readdir also yields no glob expansion for the command:
+// treating it as empty is protection-preserving ONLY when the dir cannot reach a config dir.
+test('unreadable dispatch-runs dir does not deny globs unrelated to config dirs (depth0-D)', (t) => {
+  // Ticket-named shape: a dispatch-runs dir under a private TMPDIR with manifests.
+  const runs = path.join(temp, 'fast-tmp', 'autopilot-dispatch-runs');
+  fs.mkdirSync(runs, { recursive: true });
+  fs.writeFileSync(path.join(runs, 'r1.manifest.json'), '{}');
+  fs.writeFileSync(path.join(runs, 'r2.manifest.json'), '{}');
+  // Readable fixture: the literal read and glob over the manifests must be allowed.
+  allowed(call('Read', { file_path: path.join(runs, 'r1.manifest.json') }));
+  allowed(call('Bash', { command: `cat ${runs}/*.manifest.json` }));
+  allowed(call('Bash', { command: `ls ${runs}/*` }));
+  // Ticket-named shape: dispatch-runs dirs under the private TMPDIR and /run/user with manifests.
+  // On live hosts these resolve through realOrLexical; here they are plain fixture dirs.
+  const tmpRuns = path.join(temp, 'tmp-alias', 'autopilot-dispatch-runs');
+  const runUserRuns = path.join(temp, 'run-user-alias', 'autopilot-dispatch-runs');
+  fs.mkdirSync(tmpRuns, { recursive: true });
+  fs.mkdirSync(runUserRuns, { recursive: true });
+  fs.writeFileSync(path.join(tmpRuns, 'x.manifest.json'), '{}');
+  fs.writeFileSync(path.join(runUserRuns, 'y.manifest.json'), '{}');
+  allowed(call('Read', { file_path: path.join(tmpRuns, 'x.manifest.json') }));
+  allowed(call('Read', { file_path: path.join(runUserRuns, 'y.manifest.json') }));
+  allowed(call('Bash', { command: `cat ${tmpRuns}/*.manifest.json` }));
+  allowed(call('Bash', { command: `cat ${runUserRuns}/*.manifest.json` }));
+  // Now the same dir is unreadable to the hook (EACCES, e.g. a sibling run's private dir).
+  // astra g2 (01M9SR0FB3BSVNRP8ZT2NPXARR): a scandir failure carries e.path === dir, which the
+  // hook may treat as an empty listing only when the dir is provably unrelated. An entry-level
+  // metadata failure (e.path a child path) must fail closed instead — see the entry-metadata test.
+  const readdir = fs.readdirSync;
+  t.mock.method(fs, 'readdirSync', function (dir, options) {
+    if (dir === runs && options?.withFileTypes) {
+      const e = new Error('EACCES: permission denied'); e.code = 'EACCES'; e.path = dir; throw e;
+    }
+    return readdir.apply(this, arguments);
+  });
+  allowed(call('Bash', { command: `cat ${runs}/*.manifest.json` }));
+  allowed(call('Bash', { command: `ls ${runs}/*` }));
+});
+
+test('unreadable config-adjacent dirs still fail closed (depth0-D negative controls)', (t) => {
+  // An ancestor of a protected config dir (/home in the fixture) stays fail-closed: the walk
+  // cannot prove the glob misses the config dir through it.
+  const homeRoot = path.join(path.sep, 'home');
+  // An unreadable dir that IS a config dir (operator/.claude) stays denied even through a glob.
+  const opCfg = path.join(operator, '.claude');
+  // An unreadable dir one level above a config dir is its ancestor -> fail closed.
+  const opHome = operator;
+  const readdir = fs.readdirSync;
+  const unreadable = new Set([homeRoot, opCfg, opHome]);
+  t.mock.method(fs, 'readdirSync', function (dir, options) {
+    if (unreadable.has(dir) && options?.withFileTypes) {
+      const e = new Error('EACCES: permission denied'); e.code = 'EACCES'; e.path = dir; throw e;
+    }
+    return readdir.apply(this, arguments);
+  });
+  denied(call('Bash', { command: 'cat /home/*/x/settings.json' }));
+  denied(call('Bash', { command: `ls ${opHome}/*` }));
+  // astra g1 (01M9SR0FB3BSVNRP8ZT2NPXARR): the walk descends into exactly a config dir with no
+  // trailing slash. Both prefix comparisons in makeUnrelatedDir miss equality, so the unreadable cfg
+  // looked "unrelated" and its EACCES became an empty listing instead of the fail-closed null. A
+  // tighter mock below makes ONLY opCfg unreadable (opHome readable) and the own-seat env makes
+  // opCfg readable for `ls` (names only), so the walk reaches readGlobEntries(opCfg) through the
+  // wildcard segment before the mock is restored. Removing the dir === cfg check turns this red.
+  // astra g2 (01M9SR0FB3BSVNRP8ZT2NPXARR): reuse the existing mock instead of registering a second
+  // one on the same method — registration-order restoration would reinstall the first mock and
+  // leave later checks with a mocked filesystem. Clear the unreadable set and add only opCfg.
+  unreadable.clear();
+  unreadable.add(opCfg);
+  denied(call('Bash', { command: `ls ${opHome}/.cla*/*` }, { AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: 'other', HOME: operator }));
+  t.mock.restoreAll();
+  // A readable dir containing a symlink into the config dir still denies: the walk resolves it.
+  const linkDir = path.join(cwd, 'runs-symlink');
+  fs.mkdirSync(linkDir, { recursive: true });
+  fs.symlinkSync(path.join(home, '.claude'), path.join(linkDir, 'evil'));
+  denied(call('Bash', { command: `ls ${linkDir}/*` }));
+  denied(call('Bash', { command: `cat ${linkDir}/*` }));
+  // A real config path and glob still deny with no mocking involved.
+  denied(call('Read', { file_path: path.join(home, '.claude', 'settings.json') }));
+  denied(call('Bash', { command: `cat ${home}/.cl*ude/settings.json` }));
+  // Literal file paths under a runs dir are never denied (no walk).
+  const runs = path.join(temp, 'fast-tmp2', 'autopilot-dispatch-runs');
+  fs.mkdirSync(runs, { recursive: true });
+  fs.writeFileSync(path.join(runs, 'r.manifest.json'), '{}');
+  allowed(call('Read', { file_path: path.join(runs, 'r.manifest.json') }));
+  allowed(call('Bash', { command: `cat ${runs}/r.manifest.json` }));
+});
+
+// astra g2 (01M9SR0FB3BSVNRP8ZT2NPXARR): an EACCES/EPERM thrown from an entry's fallback lstat
+// during readdirSync(withFileTypes) means the listing EXISTS and only one entry is unreadable —
+// returning an empty listing would discard the whole thing. Only a scandir failure on the
+// requested dir itself (e.path === dir) may map to an empty listing. Negative control: with the
+// entry-path distinction removed from readGlobEntries, the entry-level throw becomes an empty
+// listing and the glob is allowed instead of denied.
+test('entry-level readdir metadata failure fails closed, scandir failure on an unrelated dir stays empty (astra g2)', (t) => {
+  const runs = path.join(temp, 'fast-tmp3', 'autopilot-dispatch-runs');
+  fs.mkdirSync(runs, { recursive: true });
+  fs.writeFileSync(path.join(runs, 'r1.manifest.json'), '{}');
+  const readdir = fs.readdirSync;
+  // One mock, three failure shapes selected by `shape` — never stack two mocks on the same method
+  // (astra g2 nested-readdir-mock): registration-order restoration would reinstall the first mock.
+  let shape = 'scandir';
+  t.mock.method(fs, 'readdirSync', function (dir, options) {
+    if (dir === runs && options?.withFileTypes) {
+      const e = new Error('EACCES: permission denied'); e.code = 'EACCES';
+      // scandir: the failure is on the requested dir itself. entry: an entry fallback lstat failed
+      // after enumeration succeeded, so e.path names a child. none: unknown failure site.
+      if (shape === 'scandir') e.path = dir;
+      else if (shape === 'entry') e.path = `${dir}/r1.manifest.json`;
+      throw e;
+    }
+    return readdir.apply(this, arguments);
+  });
+  // Shape 1: scandir failure on the requested dir (e.path === dir) — unrelated dir, stays allowed.
+  allowed(call('Bash', { command: `cat ${runs}/*.manifest.json` }));
+  // Shape 2: entry-level metadata failure — readdirSync surfaces an EACCES whose path is a CHILD
+  // of the requested dir. The listing exists; the walk must fail closed, not discard it.
+  shape = 'entry';
+  denied(call('Bash', { command: `cat ${runs}/*.manifest.json` }));
+  // Shape 3: no e.path at all (unknown failure site) — stays fail closed.
+  shape = 'none';
+  denied(call('Bash', { command: `cat ${runs}/*.manifest.json` }));
+  t.mock.restoreAll();
+});
+
+// astra g3 (01M9SR0FB3BSVNRP8ZT2NPXARR): the unreadable-dir empty listing in readGlobEntries used
+// to `return []` before the post-read deadline check and the directory counter, so repeated
+// unreadable dirs escaped maxDirs accounting and a permission failure completing after the
+// deadline was accepted as empty. The eligible failure now assigns ents = [] and falls through
+// to the existing budget checks. Negative control: removing the fall-through (returning []
+// directly) turns both checks below red.
+test('unreadable dirs still owe the directory counter: 300 unreadable siblings fail closed (astra g3)', (t) => {
+  // 300 disjoint siblings, each unreadable to the hook (EACCES on the dir itself). The glob
+  // `ls D/*/*` walks every sibling; past the 256-dir disjoint cap the walk fails closed.
+  const root = path.join(cwd, 'unreadable-siblings-g3');
+  for (let i = 0; i < 300; i++) fs.mkdirSync(path.join(root, `dir-${i}`), { recursive: true });
+  // Control first, before any mock: a smaller fixture stays under the disjoint cap, so the
+  // same shape with readable dirs is allowed and the deny below is the unreadable dirs' own.
+  const small = path.join(cwd, 'readable-siblings-g3');
+  for (let i = 0; i < 200; i++) fs.mkdirSync(path.join(small, `dir-${i}`), { recursive: true });
+  allowed(call('Bash', { command: `ls ${small}/*/*` }));
+  const readdir = fs.readdirSync;
+  const unreadable = new Set();
+  for (let i = 0; i < 300; i++) unreadable.add(path.join(root, `dir-${i}`));
+  t.mock.method(fs, 'readdirSync', function (dir, options) {
+    if (unreadable.has(dir) && options?.withFileTypes) {
+      const e = new Error('EACCES: permission denied'); e.code = 'EACCES'; e.path = dir; throw e;
+    }
+    return readdir.apply(this, arguments);
+  });
+  denied(call('Bash', { command: `ls ${root}/*/*` }));
+});
+
+// astra g3 (01M9SR0FB3BSVNRP8ZT2NPXARR) negative control, deadline half: a permission failure
+// completing after the budget deadline must NOT be accepted as an empty listing. The fixture is
+// a single unreadable leaf, so the walk ends on its EACCES throw regardless of sibling order —
+// no assumption about which directory readdir yields last (astra D0D4 deadline-walk-order). The
+// clock is spent while that readdir runs (pre-read checks passed, post-read check sees a spent
+// deadline). Removing the post-read check after the eligible empty listing turns this red.
+test('permission failure completing after the deadline fails closed, not empty (astra g3)', (t) => {
+  const root = path.join(cwd, 'deadline-leaf-g3');
+  fs.mkdirSync(root, { recursive: true });
+  const leaf = path.join(root, 'dir-0');
+  fs.mkdirSync(leaf, { recursive: true });
+  fs.writeFileSync(path.join(leaf, 'leaf.txt'), 'x');
+  const readdir = fs.readdirSync;
+  const realNow = Date.now;
+  // Advance the clock ONLY when the fixture leaf is actually being read, and never stack a second
+  // Date.now mock: Node restores same-name mocks in registration order, so a second mock whose
+  // restore target is the first passthrough leaves that passthrough installed after the test
+  // (astra D0D6 stacked-mock-restoration). One flag flips the offset inside the single leaf's
+  // readdir, so no sibling visited earlier can see a spent deadline.
+  let spent = false;
+  t.mock.method(Date, 'now', () => realNow() + (spent ? 2000 : 0));
+  t.mock.method(fs, 'readdirSync', function (dir, options) {
+    if (dir === leaf && options?.withFileTypes) {
+      // the readdir took long enough that the budget deadline passed
+      spent = true;
+      const e = new Error('EACCES: permission denied'); e.code = 'EACCES'; e.path = dir; throw e;
+    }
+    return readdir.apply(this, arguments);
+  });
+  denied(call('Bash', { command: `ls ${root}/*/*` }));
+});

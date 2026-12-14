@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-D0H2.md@21a2d45d7c1ce86837c520226083ef0c40cc49b1#conv-D0H2",
+  "plan_base_sha": "21a2d45d7c1ce86837c520226083ef0c40cc49b1",
+  "trio_artifact": "trio-conv-D0H2.json",
+  "pm_ruling": "01M9SR04N8KPJG6QNF0NPXWRNR",
+  "note": "PM ruling 01M9SR04N8KPJG6QNF0NPXWRNR: one single-seat SHIP-AS-IS review (of 31cbf579de9c57f7963adfcfd79ef8bf4e2a6be7) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-D0H2",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "31cbf579de9c57f7963adfcfd79ef8bf4e2a6be7",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=all three child environments, threshold isolation, fixture calculations and existing gates; evidence=GUARD_ENV removes the ambient percentage override from a copy of process.env, all three spawn sites use it, and computed disk readings, explicit CLI threshold and assertions remain unchanged; conclusion=the change isolates default-threshold tests without weakening existing checks or altering production behavior",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-GJWmuW",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 2,
+      "diff_sha256": "b38915781e0d8f8b2138459504c5b931924fe1dd9b8f1b4bdf3b7129581a8039",
+      "head_sha": "31cbf579de9c57f7963adfcfd79ef8bf4e2a6be7"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/disk-guard.js",
+      "mode": "100644",
+      "before": "1e6aa6dea46e0947894df7e36348d86972efb53a",
+      "after": "2ddcb572c3cb68898f42fca7b89c52e86e8a9506"
+    }
+  ]
+}

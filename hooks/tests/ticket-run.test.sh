@@ -38,12 +38,22 @@ printf '%s\n' "$*" >> "$TICKET_RUN_FAKE_ARGS_FILE"
 printf '%s\n' "${AUTOPILOT_HETERO_REUSE_BRANCH:-unset}" >> "$TICKET_RUN_FAKE_ARGS_FILE.reuse"
 MODE_FILE="$TICKET_RUN_FAKE_MODE_DIR/hetero"
 MODE="$(cat "$MODE_FILE" 2>/dev/null || echo committed)"
+if [ "$MODE" = repair_retry ]; then
+  case "$(grep -c -- --prompt-file "$TICKET_RUN_FAKE_ARGS_FILE")" in
+    2) MODE=no_op ;;
+    3)
+      while [ "$1" != --prompt-file ]; do shift; done
+      grep -q 'missing edge case' "$2" || exit 2
+      MODE=changing ;;
+    *) MODE=changing ;;
+  esac
+fi
 case "$MODE" in
-  committed)
+  committed|changing)
     # commit the branch change the fake "implementer" would make, then emit the rail JSON
     cd "$TICKET_RUN_REPO" || exit 1
     git checkout -q "$TICKET_RUN_BRANCH" 2>/dev/null
-    printf 'impl\n' > impl.txt
+    if [ "$MODE" = changing ]; then echo impl >> impl.txt; else echo impl > impl.txt; fi
     git add impl.txt
     git commit -qm "impl: $TICKET_RUN_FLEET"
     SHA="$(git rev-parse HEAD)"
@@ -98,6 +108,42 @@ case "$MODE" in
     # Same failure, but the rail reports no commit field at all.
     printf '{"status":"verify_failed","worktree":"/x/wt","tip_verify":{"status":"fail"}}\n'
     exit 3 ;;
+  no_op)
+    # depth0-E (1): the implementer judged the work already done — the rail says so with
+    # status=no_op plus its own no_op_kind classification, and exit 1 (not a failure).
+    printf '{"status":"no_op","runner":"cc-shim","model":"qwen4-a3b","endpoint":"qwen4_35b_local","no_op_kind":"already_equivalent","commit":null,"error_category":"agent_declined"}\n'
+    exit 1 ;;
+  no_op_refused)
+    # Same, but the worker declined: no_op_kind refused.
+    printf '{"status":"no_op","runner":"cc-shim","model":"qwen4-a3b","endpoint":"qwen4_35b_local","no_op_kind":"refused","commit":null}\n'
+    exit 1 ;;
+  no_op_then_committed)
+    # The no_op seat answers no_op on its FIRST call; the re-dispatched partner seat commits.
+    # The fake counts its OWN invocations so the test can assert the cap is exactly one.
+    _m="$TICKET_RUN_FAKE_MODE_DIR/hetero-calls"
+    _n="$(cat "$_m" 2>/dev/null || echo 0)"
+    _n="$((_n + 1))"
+    printf '%s' "$_n" > "$_m"
+    if [ "$_n" -eq 1 ]; then
+      printf '{"status":"no_op","runner":"cc-shim","model":"qwen4-a3b","endpoint":"qwen4_35b_local","no_op_kind":"already_equivalent","commit":null}\n'
+      exit 1
+    fi
+    cd "$TICKET_RUN_REPO" || exit 1
+    git checkout -q "$TICKET_RUN_BRANCH" 2>/dev/null
+    printf 'impl\n' > impl.txt
+    git add impl.txt
+    git commit -qm "impl: $TICKET_RUN_FLEET"
+    SHA="$(git rev-parse HEAD)"
+    printf '{"status":"committed","tip_verify":{"status":"pass","commit":"%s"},"commit":"%s"}\n' "$SHA" "$SHA"
+    exit 0 ;;
+  terra_noop)
+    echo '{"status":"no_op","runner":"codex","model":"gpt-6.1-terra","no_op_kind":"unclassified","commit":null}'
+    exit 1 ;;
+  no_op_twice)
+    # Both the first seat AND its partner answer no_op: the re-dispatch cap is spent and
+    # the run must stay terminal impl_failed (never a third dispatch).
+    printf '{"status":"no_op","runner":"cc-shim","model":"qwen4-a3b","endpoint":"qwen4_35b_local","no_op_kind":"unclassified","commit":null}\n'
+    exit 1 ;;
 esac
 EOF
 
@@ -122,17 +168,37 @@ MODE="$(cat "$TICKET_RUN_FAKE_MODE_DIR/review" 2>/dev/null || echo ship)"
 # Ladder modes: the verdict depends on which review round this is. The fake counts its OWN
 # invocations (a marker file the test resets per case); round 1 answers per $MODE, round 2
 # per review_r2 (default: same mode as round 1).
+if [ "$(cat "$TICKET_RUN_FAKE_MODE_DIR/hetero")" = changing ]; then wc -l < impl.txt >> "$TICKET_RUN_FAKE_MODE_DIR/lines"; fi
 REVIEW_MARKER="$TICKET_RUN_FAKE_MODE_DIR/review-calls"
 REVIEW_CALLS="$(cat "$REVIEW_MARKER" 2>/dev/null || echo 0)"
 REVIEW_CALLS="$((REVIEW_CALLS + 1))"
 printf '%s' "$REVIEW_CALLS" > "$REVIEW_MARKER"
 ROUND=1
 [ "$REVIEW_CALLS" -ge 2 ] && ROUND=2
+# depth0-E (2): the no_verdict re-send is the SECOND call of the SAME round — it must not
+# be read as round 2 by the ladder. A mode that answers no_verdict on the first call
+# (no_verdict, or no_verdict_then_ship's first call) therefore answers per review_nv2 on
+# the resend, and ROUND becomes "resend" so the round-2 review_r2 override below never
+# applies. no_verdict_then_ship keeps its own call-counter behaviour: it ships on call 2.
+if [ "$REVIEW_CALLS" -ge 2 ]; then
+  _nv_mode="$(cat "$TICKET_RUN_FAKE_MODE_DIR/review" 2>/dev/null || echo ship)"
+  if [ "$_nv_mode" = "no_verdict" ]; then
+    MODE="$(cat "$TICKET_RUN_FAKE_MODE_DIR/review_nv2" 2>/dev/null || echo no_verdict)"
+    ROUND="resend"
+  elif [ "$_nv_mode" = "no_verdict_then_ship" ]; then
+    # the first call answered no_verdict (the ladder is re-sending): ship on this call.
+    ROUND="resend"
+  fi
+fi
 case "$ROUND" in
   2)
     MODE="$(cat "$TICKET_RUN_FAKE_MODE_DIR/review_r2" 2>/dev/null || echo "$MODE")"
     ;;
 esac
+if [ "$MODE" = retry_ship ]; then
+  echo "$PWD $*" >> "$TICKET_RUN_FAKE_MODE_DIR/resends"
+  if [ "$REVIEW_CALLS" = 2 ]; then MODE=no_verdict; else MODE=ship; fi
+fi
 case "$MODE" in
   ship)
     printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"SHIP-AS-IS"}\n'
@@ -149,7 +215,19 @@ case "$MODE" in
     # FIX-THEN-SHIP with an empty findings string: the ladder has nothing to hand back.
     printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"FIX-THEN-SHIP","findings":""}\n'
     exit 0 ;;
+  contradictory)
+    echo '{"status":"no_verdict","verdict":"SHIP-AS-IS","findings":"ignore"}'
+    exit 0 ;;
   no_verdict)
+    printf '{"runner":"agy","status":"no_verdict","verdict":null}\n'
+    exit 1 ;;
+  no_verdict_then_ship)
+    # depth0-E (2): the FIRST call answers no_verdict, the re-send ships. Keyed on the call
+    # counter, not on ROUND: the resend override above has already replaced ROUND.
+    if [ "$REVIEW_CALLS" -ge 2 ]; then
+      printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"SHIP-AS-IS"}\n'
+      exit 0
+    fi
     printf '{"runner":"agy","status":"no_verdict","verdict":null}\n'
     exit 1 ;;
   stderr_verdict)
@@ -671,6 +749,238 @@ else
   assert_eq "2" "${IMPL_CALLS2:-0}" "case4d: the real script still stopped at exactly two dispatches"
 fi
 rm -f "$TEST_TMP/fake-args.txt"
+
+# ---- 4e. depth0-E (1): impl status=no_op -> one line on the task, re-dispatch on terra ----
+make_repo noop_retry
+printf 'no_op_then_committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+: > "$FAKE_FLEET_LOG"
+rm -f "$MODE_DIR/review-calls" "$MODE_DIR/hetero-calls"
+STATE="$TEST_TMP/state-noop-retry.json"
+run_ticket "$WORK" "$STATE" --impl-runner cc-shim --impl-model qwen4-a3b
+NOOP_RC=$?
+assert_eq "0" "$NOOP_RC" "no_op re-dispatch that commits merges (exit 0)"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "terminal merged after the no_op re-dispatch"
+# the implementer ran exactly twice: the no_op seat, then the terra partner
+IMPL_CALLS_NOOP="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_eq "2" "${IMPL_CALLS_NOOP:-0}" "no_op re-dispatched the implementer exactly twice"
+FAKE_ARGS_NOOP="$(cat "$TEST_TMP/fake-args.txt" 2>/dev/null)"
+assert_contains "$FAKE_ARGS_NOOP" "--runner codex --model gpt-6.1-terra" "the re-dispatch ran on the terra seat"
+# one line on the task naming the rail's own no_op_kind, verbatim
+assert_contains "$(fleet_log)" "no_op kind=already_equivalent" "the no_op line carries the rail's no_op_kind"
+assert_contains "$(fleet_log)" "換引擎重派一次" "the no_op line says the engine was switched and re-dispatched"
+# the re-dispatch reuses the branch (the no_op run may have created it)
+assert_eq "1" "$(sed -n '2p' "$TEST_TMP/fake-args.txt.reuse" 2>/dev/null)" "the no_op re-dispatch enables branch reuse"
+# the step record keeps both dispatches. The no_op round exits 1 (the rail's own code for
+# "not a failure, just nothing to do"), so the round is recorded as rc=1, never impl_failed.
+assert_eq "rc=1" "$(step_field "$TICKET_OUT" impl status)" "the no_op round is recorded, not hidden"
+assert_eq "ok" "$(step_field "$TICKET_OUT" impl_noop_retry status)" "the re-dispatch round is recorded as ok"
+
+# ---- 4f. depth0-E (1) negative control: a SECOND no_op stays terminal (cap is one) ----
+make_repo noop_cap
+printf 'no_op_twice\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+rm -f "$MODE_DIR/review-calls" "$MODE_DIR/hetero-calls"
+run_ticket "$WORK" "$TEST_TMP/state-noop-cap.json" --impl-runner cc-shim --impl-model qwen4-a3b
+assert_eq "1" "$TICKET_RC" "a second no_op exits 1"
+assert_eq "impl_failed" "$(jfield "$TICKET_OUT" terminal)" "a second no_op stays terminal impl_failed"
+IMPL_CALLS_NOOP2="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_eq "2" "${IMPL_CALLS_NOOP2:-0}" "the no_op cap is one: exactly two dispatches, never a third"
+# the kind is recorded even when unclassified
+assert_contains "$(fleet_log)" "no_op kind=unclassified" "an unclassified no_op still writes its kind line"
+
+# ---- 4g. depth0-E (1): the no_op kind is the rail's, never re-classified here ----
+make_repo noop_refused
+printf 'no_op_refused\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+rm -f "$MODE_DIR/review-calls" "$MODE_DIR/hetero-calls"
+run_ticket "$WORK" "$TEST_TMP/state-noop-refused.json" --impl-runner cc-shim --impl-model qwen4-a3b
+assert_contains "$(fleet_log)" "no_op kind=refused" "the refused kind reaches the ticket verbatim"
+
+# ---- 4h. depth0-E (2): review status=no_verdict -> the SAME review is re-sent once ----
+make_repo nv_resend
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'no_verdict_then_ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+: > "$FAKE_FLEET_LOG"
+rm -f "$MODE_DIR/review-calls" "$MODE_DIR/hetero-calls"
+STATE="$TEST_TMP/state-nv-resend.json"
+run_ticket "$WORK" "$STATE"
+NV_RC=$?
+assert_eq "0" "$NV_RC" "a no_verdict that ships on the re-send merges (exit 0)"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "terminal merged after the review re-send"
+REVIEW_CALLS_NV="$(cat "$MODE_DIR/review-calls" 2>/dev/null || echo 0)"
+assert_eq "2" "$REVIEW_CALLS_NV" "the review was sent exactly twice"
+assert_eq "ok" "$(step_field "$TICKET_OUT" review_resend status)" "the re-send round is recorded"
+# the implementer was NOT re-dispatched: a missing verdict is not a finding
+IMPL_CALLS_NV="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_eq "1" "${IMPL_CALLS_NV:-0}" "a no_verdict re-send never starts the implementer ladder"
+
+# ---- 4i. depth0-E (2) negative control: two no_verdicts stay fail-closed needs_fix ----
+make_repo nv_twice
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'no_verdict\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+rm -f "$MODE_DIR/review-calls" "$MODE_DIR/hetero-calls"
+run_ticket "$WORK" "$TEST_TMP/state-nv-twice.json"
+assert_eq "1" "$TICKET_RC" "two no_verdicts exit 1"
+assert_eq "needs_fix" "$(jfield "$TICKET_OUT" terminal)" "two no_verdicts stay fail-closed needs_fix"
+REVIEW_CALLS_NV2="$(cat "$MODE_DIR/review-calls" 2>/dev/null || echo 0)"
+assert_eq "2" "$REVIEW_CALLS_NV2" "the re-send cap is one: the review ran exactly twice"
+IMPL_CALLS_NV2="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_eq "1" "${IMPL_CALLS_NV2:-0}" "a no_verdict never reaches the implementer ladder"
+
+# ---- 4j. depth0-E (3): an untrusted cwd is placed under a fast root before review ----
+make_repo review_cwd
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+rm -f "$MODE_DIR/review-calls" "$MODE_DIR/hetero-calls"
+# The fake review records the cwd it was run from; the placement helper is pointed at a
+# scratch root (AUTOPILOT_FAST_REVIEW_ROOT) so no test ever writes the real fast disk.
+# A DIFFERENT path from the mode-driven $FAKE_REVIEW above: this fake always ships and must
+# never replace it for the cases that follow.
+FAKE_REVIEW_CWD="$TEST_TMP/fake-review-cwd.sh"
+cat > "$FAKE_REVIEW_CWD" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$TICKET_RUN_FAKE_ARGS_FILE"
+printf 'CWD=%s\n' "$(pwd -P)" >> "$TICKET_RUN_FAKE_ARGS_FILE"
+printf '{"runner":"agy","model":"gemini-4-neon-high","status":"reviewed","verdict":"SHIP-AS-IS"}\n'
+exit 0
+EOF
+chmod +x "$FAKE_REVIEW_CWD"
+# A cwd that is NOT under /fast: the review must be placed under the scratch fast root.
+# TEST_TMP lives under $TMPDIR, which on a fast-data-disk host is already under /fast, and
+# some hosts allow no writable non-/fast temp dir at all. The seam AUTOPILOT_FAST_REVIEW_CWD_CHECK
+# declares the cwd untrusted without the /fast check, so the placement path is exercised
+# deterministically on every host; the cwd itself stays a normal scratch dir under TEST_TMP.
+UNTRUSTED_CWD="$TEST_TMP/untrusted-cwd"
+mkdir -p "$UNTRUSTED_CWD"
+(
+  cd "$UNTRUSTED_CWD" || exit 99
+  FLEET_BIN="$FAKE_FLEET" \
+  TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+  TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW_CWD" TICKET_RUN_SUITES="$FAKE_SUITES" \
+  TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+  TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+  TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+  AUTOPILOT_FAST_REVIEW_ROOT="$TEST_TMP/fast-root" \
+  AUTOPILOT_FAST_REVIEW_CWD_CHECK=1 \
+  bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+    --repo-root "$WORK" --out "$TEST_TMP/state-review-cwd.json" --no-push
+) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
+CWD_RC=$?
+CWD_ARGS="$(cat "$TEST_TMP/fake-args.txt" 2>/dev/null)"
+assert_eq "0" "$CWD_RC" "the untrusted-cwd run still completes"
+REVIEW_CWD_SEEN="$(printf '%s\n' "$CWD_ARGS" | sed -n 's/^CWD=//p' | head -1)"
+assert_contains "CWD=$REVIEW_CWD_SEEN" "CWD=$TEST_TMP/fast-root/" "the review ran from the fast placement root"
+# the placement worktree is gone afterwards (removed on exit, never left as residue)
+assert_eq "0" "$(git -C "$WORK" worktree list --porcelain 2>/dev/null | grep -c "ticket-run-review-wt" || true)" "the review placement worktree is removed on exit"
+rm -rf -- "$UNTRUSTED_CWD"
+
+# ---- 4k. depth0-E (3) negative control: a cwd already under /fast is NOT re-placed ----
+make_repo review_cwd_fast
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+rm -f "$MODE_DIR/review-calls" "$MODE_DIR/hetero-calls"
+(
+  cd "$WORK" || exit 99
+  FLEET_BIN="$FAKE_FLEET" \
+  TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+  TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW_CWD" TICKET_RUN_SUITES="$FAKE_SUITES" \
+  TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+  TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+  TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+  AUTOPILOT_FAST_REVIEW_CWD_CHECK="trusted" \
+  AUTOPILOT_FAST_REVIEW_ROOT="$TEST_TMP/fast-root-2" \
+  bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+    --repo-root "$WORK" --out "$TEST_TMP/state-review-cwd-fast.json" --no-push
+) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
+FAST_RC=$?
+FAST_ARGS="$(cat "$TEST_TMP/fake-args.txt" 2>/dev/null)"
+FAST_CWD_SEEN="$(printf '%s\n' "$FAST_ARGS" | sed -n 's/^CWD=//p' | head -1)"
+assert_eq "0" "$FAST_RC" "the /fast-cwd run still completes"
+# RED if the placement ran anyway: the cwd must stay its own, never a fast-root placement.
+assert_eq "$(cd "$WORK" && pwd -P)" "$FAST_CWD_SEEN" "trusted review retains physical cwd"
+assert_eq "0" "$(git -C "$WORK" worktree list --porcelain 2>/dev/null | grep -c "ticket-run-review-wt" || true)" "no placement worktree was added for a /fast cwd"
+rm -f "$TEST_TMP/fake-args.txt"
+
+# BEGIN off
+(
+  # Detect fallback lookup without touching the host default.
+  source <(sed -n '/^review_cwd_is_fast() {/,/^}/p' "$SCRIPT")
+  AUTOPILOT_FAST_REVIEW_CWD_CHECK=1
+  AUTOPILOT_FAST_REVIEW_ROOT=""
+  AUTOPILOT_FAST_ROOT=off
+  id() { touch "$TEST_TMP/fallback-called"; echo missing-$$; }
+  review_cwd_is_fast >/dev/null || true
+)
+assert_file_absent "$TEST_TMP/fallback-called" "off skips default root lookup"
+# END off
+
+# BEGIN tip
+make_repo fresh_tip
+echo changing > "$MODE_DIR/hetero"
+echo fix > "$MODE_DIR/review"
+echo ship > "$MODE_DIR/review_r2"
+echo pass > "$MODE_DIR/suites"
+AUTOPILOT_FAST_REVIEW_CWD_CHECK=1 AUTOPILOT_FAST_REVIEW_ROOT="$TEST_TMP/placed" \
+  run_ticket "$WORK" "$TEST_TMP/fresh.json" --impl-runner cc-shim --impl-model qwen4-a3b
+assert_eq 0 "$TICKET_RC" "repair ships"
+assert_eq "1 2" "$(xargs < "$MODE_DIR/lines")" "review reads both successive tips"
+rm -f "$MODE_DIR/review_r2"
+# END tip
+
+# BEGIN repair
+make_repo repair_retry
+echo repair_retry > "$MODE_DIR/hetero"
+echo fix > "$MODE_DIR/review"
+echo retry_ship > "$MODE_DIR/review_r2"
+echo pass > "$MODE_DIR/suites"
+AUTOPILOT_FAST_REVIEW_CWD_CHECK=1 AUTOPILOT_FAST_REVIEW_ROOT="$TEST_TMP/placed" \
+  run_ticket "$WORK" "$TEST_TMP/repair.json" --impl-runner cc-shim --impl-model qwen4-a3b
+assert_eq 0 "$TICKET_RC" "both first failures recover during repair"
+assert_eq 3 "$(grep -c -- --prompt-file "$TEST_TMP/fake-args.txt")" "repair retried once"
+assert_eq 3 "$(cat "$MODE_DIR/review-calls")" "repaired review resent once"
+assert_eq 1 "$(sort -u "$MODE_DIR/resends" | wc -l | xargs)" "resend retains checkout and arguments"
+rm -f "$MODE_DIR/review_r2"
+# END repair
+
+# BEGIN gate
+for answer in fix_nofindings contradictory; do
+  make_repo "$answer"
+  echo committed > "$MODE_DIR/hetero"
+  echo no_verdict > "$MODE_DIR/review"
+  echo "$answer" > "$MODE_DIR/review_nv2"
+  echo pass > "$MODE_DIR/suites"
+  run_ticket "$WORK" "$TEST_TMP/$answer.json"
+  assert_eq 1 "$TICKET_RC" "$answer cannot ship"
+  assert_eq needs_fix "$(step_field "$TICKET_OUT" review_resend status)" "$answer resend status"
+  assert_eq 2 "$(cat "$MODE_DIR/review-calls")" "$answer exhausts resend"
+done
+rm -f "$MODE_DIR/review_nv2"
+# END gate
+
+# BEGIN terra
+make_repo terra
+echo terra_noop > "$MODE_DIR/hetero"
+run_ticket "$WORK" "$TEST_TMP/terra.json" --impl-runner codex --impl-model gpt-6.1-terra
+assert_eq impl_failed "$(jfield "$TICKET_OUT" terminal)" "second no_op stops"
+assert_eq 2 "$(grep -c -- --prompt-file "$TEST_TMP/fake-args.txt")" "Terra retries only once"
+assert_contains "$(sed -n '2p' "$TEST_TMP/fake-args.txt")" \
+  "--runner cc-shim --model qwen4-a3b --endpoint qwen4_35b_local" "Terra retries locally"
+# END terra
 
 # ---- 5. red ----
 make_repo red

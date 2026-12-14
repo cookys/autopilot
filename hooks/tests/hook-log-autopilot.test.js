@@ -37,6 +37,20 @@ test('rejects unregistered hook and bad decision', () => {
   assert.throws(() => logDecision({ hook: 'depth0-delegate-gate', rule: 'r', decision: 'maybe', intercepted: false }, { path: f }), /decision/);
 });
 
+test('outcome is written when valid, omitted when absent, and a bad value fails loudly', () => {
+  const f = path.join(tmp, 'outcome.jsonl');
+  logDecision({ hook: 'depth0-delegate-gate', rule: 'r', decision: 'warn', intercepted: false, outcome: 'warn' }, { path: f });
+  logDecision({ hook: 'depth0-delegate-gate', rule: 'r', decision: 'allow', intercepted: false }, { path: f });
+  logDecision({ hook: 'depth0-delegate-gate', rule: 'r', decision: 'allow', intercepted: false, outcome: '' }, { path: f });
+  const rows = lines(f);
+  assert.deepStrictEqual(Object.keys(rows[0]).sort(), ['at', 'decision', 'hook', 'intercepted', 'outcome', 'rule']);
+  assert.strictEqual(rows[0].outcome, 'warn');
+  assert.ok(!('outcome' in rows[1]), 'absent outcome keeps the base key shape');
+  assert.ok(!('outcome' in rows[2]), 'empty outcome is omitted, not a row with an empty field');
+  // Negative control: a value outside the vocabulary must throw, never silently vanish.
+  assert.throws(() => logDecision({ hook: 'depth0-delegate-gate', rule: 'r', decision: 'block', intercepted: true, outcome: 'maybe' }, { path: f }), /outcome/);
+});
+
 test('negative control: unwritable path makes logDecision throw', () => {
   assert.throws(() => logDecision({ hook: 'depth0-delegate-gate', rule: 'r', decision: 'allow', intercepted: false },
     { path: path.join(tmp, 'no-such-dir', 'x.jsonl') }));
@@ -115,6 +129,9 @@ test('depth0 gate logs decisions, and fails loudly on unwritable path', () => {
   const rows = lines(f);
   assert.ok(rows.length >= 1);
   assert.ok(rows.every((x) => x.hook === 'depth0-delegate-gate' && ['warn', 'block', 'allow'].includes(x.decision)));
+  // Ticket 01M9SR08N7NMYB1CH2H962ZBD8: every depth0 row carries an outcome in the tally vocabulary.
+  const OUTCOMES = new Set(['hit', 'warn', 'block', 'override', 'appeal']);
+  assert.ok(rows.every((x) => OUTCOMES.has(x.outcome)), `rows without outcome: ${JSON.stringify(rows)}`);
   const bad = run('depth0-delegate-gate.js', payload, path.join(tmp, 'missing', 'x.jsonl'));
   assert.notStrictEqual(bad.status, 0);
 });

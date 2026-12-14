@@ -252,7 +252,7 @@ function git(repo, args, opts = {}) {
   // (ok:false) and stop: the loops break on their own deadline checks, and the report stays partial.
   // The refusal carries `deadline: true` so a caller that must answer (mustGit) can tell a deadline
   // from a git failure instead of aborting the run on what is a stop, not an error.
-  if (activeDeadline && activeDeadline.over()) { activeDeadline.hit('git'); return { ok: false, out: '', err: 'scan deadline passed: git call refused', status: null, deadline: true }; }
+  if (activeDeadline && activeDeadline.over()) { activeDeadline.hit(activeDeadline.phase() || 'git'); return { ok: false, out: '', err: 'scan deadline passed: git call refused', status: null, deadline: true }; }
   const r = spawnSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-C', repo, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0' }, ...opts });
   return { ok: r.status === 0, out: (r.stdout || '').replace(/\n$/, ''), err: (r.stdout === undefined ? String(r.error) : r.stderr || ''), status: r.status };
 }
@@ -534,7 +534,10 @@ function processDeadline(ms) {
   if (!(Number.isFinite(ms) && ms > 0)) return null;
   const t0 = process.hrtime.bigint();
   let logged = false;
+  let currentPhase = null;
   return {
+    phase: () => currentPhase,
+    setPhase: (phase) => { currentPhase = phase; },
     over: () => Number(process.hrtime.bigint() - t0) / 1e6 > ms,
     // Floored: spawnSync rejects a fractional `timeout` outright, and measureSizes feeds this value
     // straight to it as the per-du budget.
@@ -1247,7 +1250,9 @@ function computeNeedsHuman(rows, branches, ctx) {
   const remind = ctx.cfg.archive_remind_days;
   if (Number.isFinite(remind) && remind > 0 && !(ctx.deadline && ctx.deadline.over())) {
     phase = 'archiveReminders'; // the reminder loop names itself: a crossing inside it is not `needs_human`
+    if (ctx.deadline) ctx.deadline.setPhase(phase);
     const fe = git(ctx.mainPath, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/archive/']);
+    if (ctx.deadline && ctx.deadline.over()) ctx.deadline.hit(phase);
     if (fe.ok) {
       for (const line of fe.out.split('\n')) {
         const m = /^(refs\/archive\/(\d{4}-\d{2}-\d{2})\/\S+) ([0-9a-f]{40,64})$/.exec(line.trim());
@@ -1268,10 +1273,12 @@ function computeNeedsHuman(rows, branches, ctx) {
   // lookup), work the deadline exists to bound.
   if (ctx.deleteBranches !== true && ctx.sig && !(ctx.deadline && ctx.deadline.over())) {
     phase = 'partitionDispatch';
+    if (ctx.deadline) ctx.deadline.setPhase(phase);
     const listed = new Set(list.filter((e) => e.branch).map((e) => e.branch));
     const part = partitionDispatchBranches(branches, {
       mainPath: ctx.mainPath, cfg: ctx.cfg, nowMs: ctx.nowMs, checkedOut: new Set(), markerBranches, sig: ctx.sig,
     });
+    if (ctx.deadline && ctx.deadline.over()) ctx.deadline.hit(phase);
     for (const b of part.doomedIntegrated) if (!listed.has(b.branch) && !(ctx.deadline && ctx.deadline.over())) list.push(ownerBranchEntry(b, ctx, false));
     for (const b of part.doomedArchive) if (!listed.has(b.branch) && !(ctx.deadline && ctx.deadline.over())) list.push(ownerBranchEntry(b, ctx, true));
   }
@@ -1750,6 +1757,7 @@ function main() {
   let mainPath; let integrationSha; let reportedRef = o.integrationRef || 'HEAD'; let common; let integrationBranch;
   try {
     const top = git(repo, ['rev-parse', '--show-toplevel']);
+    if (top.deadline) throw new DeadlineExpiredError('setup repository lookup refused');
     if (!top.ok) usage(`--repo is not a git checkout: ${repo}`);
     // The primary worktree is the first entry of `git worktree list`: when --repo is itself a linked
     // worktree, "the main checkout" (default integration ref, never-a-candidate) is still that one.
@@ -1757,6 +1765,7 @@ function main() {
     mainPath = path.resolve(primary ? primary.path : top.out);
     const integrationRef = o.integrationRef || 'HEAD';
     integrationSha = git(mainPath, ['rev-parse', '--verify', `${integrationRef}^{commit}`]);
+    if (integrationSha.deadline) throw new DeadlineExpiredError('setup integration lookup refused');
     if (!integrationSha.ok) usage(`--integration-ref does not resolve: ${integrationRef}`);
     // Default target only: the main checkout's local branch can sit behind its upstream (a HEAD merged and
     // pushed from another worktree is already on origin/<branch> while local develop has not moved). When the
@@ -1788,7 +1797,7 @@ function main() {
   } catch (e) {
     if (!(deadline && e instanceof DeadlineExpiredError)) throw e; // a genuine setup failure stays fatal
     deadline.hit('setup');
-    writeStdout(`${JSON.stringify({ command: o.cmd, repo, integration_ref: reportedRef, integration_sha: null, worktrees: [], branches: [], final_panel_seats: [], summary: { worktrees: {}, branches: {}, final_panel_seats: {} }, partial: true })}\n`);
+    writeStdout(`${JSON.stringify({ command: o.cmd, repo, integration_ref: reportedRef, integration_sha: null, worktrees: [], branches: [], final_panel_seats: [], needs_human: [], needs_human_count: 0, summary: { worktrees: {}, branches: {}, final_panel_seats: {} }, partial: true })}\n`);
     return 0;
   }
   if (o.cmd === 'close-session') {
@@ -1837,6 +1846,8 @@ function main() {
   if (partial) report.partial = true;
 
   if (o.cmd === 'scan') {
+    report.needs_human = [];
+    report.needs_human_count = 0;
     // On an expired deadline the remaining expensive phases do not start: annotation's /proc pass
     // and per-row branch-tip calls, the campaign journal and cached-size reads, and the dispatch
     // partitioning inside needs-human. The report finalizes with the completed rows and empty
@@ -1845,8 +1856,16 @@ function main() {
       const cfg = loadResidueConfig();
       const nowMs = Date.now();
       annotateWorktrees(worktrees, cfg, nowMs, readProcUse(), mainPath, deadline);
-      const ctx = { mainPath, cfg, nowMs, sig: loadCampaignSignal(common), failedWorktrees: new Set(), failedBranches: new Set(), deleteBranches: cfg.delete_branches, deadline };
-      attachNeedsHuman(report, worktrees, branches, ctx, o.sizes ? 'measure' : 'cached', readCachedSizes(common), deadline);
+      if (!(deadline && deadline.over())) {
+        const sig = loadCampaignSignal(common);
+        if (!(deadline && deadline.over())) {
+          const cached = readCachedSizes(common);
+          if (!(deadline && deadline.over())) {
+            const ctx = { mainPath, cfg, nowMs, sig, failedWorktrees: new Set(), failedBranches: new Set(), deleteBranches: cfg.delete_branches, deadline };
+            attachNeedsHuman(report, worktrees, branches, ctx, o.sizes ? 'measure' : 'cached', cached, deadline);
+          }
+        }
+      }
       if (deadline && deadline.over()) { deadline.hit('annotateWorktrees'); report.partial = true; } // a deadline crossed in annotate/needs_human also marks the report; hit() prints the one line even when the crossing landed after the last row check
     } else {
       deadline.hit('annotateWorktrees'); // the crossing landed before the scan phases could start

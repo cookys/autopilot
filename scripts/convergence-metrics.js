@@ -320,11 +320,10 @@ function gitCommitsForTickets(repo, cutoffMs, skipped, untilMs = Infinity) {
   if (!repo) return [];
   let result;
   try {
-    // One walk of every commit since the cutoff; the exact trailer line must carry the id
+    // Walk every commit: timestamps need not be monotonic along the history. The exact trailer must carry the id
     // (a --grep hit alone is not evidence, same rule as ticket-reconcile.js findMerge).
     result = spawnSync('git', [
       '-C', repo, 'log', '--all', '--format=%H%x00%P%x00%ct%x00%B%x1e',
-      gitSinceArg(cutoffMs),
     ], {
       encoding: 'utf8', timeout: GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'],
       // A week of full commit bodies exceeds spawnSync's 1 MiB default (ENOBUFS on a busy repo).
@@ -344,7 +343,7 @@ function gitCommitsForTickets(repo, cutoffMs, skipped, untilMs = Infinity) {
     const trimmed = rec.replace(/^\n+/, '');
     if (!trimmed) continue;
     const [sha, parents, ct, body] = trimmed.split('\x00');
-    if (!sha || !body || Number(ct) * 1000 > untilMs) continue;
+    if (!sha || !body || Number(ct) * 1000 < cutoffMs || Number(ct) * 1000 >= untilMs) continue;
     const idLine = body.split('\n').map((l) => l.trim()).find((l) => /^Fleet-Task: [0-9A-HJKMNP-TV-Z]{26}$/.test(l));
     if (!idLine) continue;
     rows.push({
@@ -451,8 +450,7 @@ function revertCount(repo, cutoffMs, skipped, untilMs = Infinity) {
     // merge is itself one commit), so --merges would find zero. Subject-prefix match on all
     // commits in the window.
     result = spawnSync('git', [
-      '-C', repo, 'log', '--all', '--format=%s', gitSinceArg(cutoffMs),
-      ...(Number.isFinite(untilMs) ? [gitUntilArg(untilMs)] : []),
+      '-C', repo, 'log', '--all', '--format=%ct%x00%s',
     ], { encoding: 'utf8', timeout: GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
   } catch {
     skipped.git_log += 1;
@@ -464,7 +462,9 @@ function revertCount(repo, cutoffMs, skipped, untilMs = Infinity) {
   }
   let count = 0;
   for (const line of String(result.stdout).split('\n')) {
-    if (/^Revert\b/.test(line.trim())) count += 1;
+    const [ct, subject] = line.split('\x00');
+    const time = Number(ct) * 1000;
+    if (subject && time >= cutoffMs && time < untilMs && /^Revert\b/.test(subject.trim())) count += 1;
   }
   return count;
 }

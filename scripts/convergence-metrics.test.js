@@ -48,7 +48,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const SCRIPT = path.join(__dirname, 'convergence-metrics.js');
-const { compute, p90NearestRank, noOutputRate, collectReviewRounds, reopenCount, gitSinceArg, gitUntilArg } = require('./convergence-metrics.js');
+const { compute, p90NearestRank, noOutputRate, collectReviewRounds, reopenCount, revertCount, gitSinceArg, gitUntilArg } = require('./convergence-metrics.js');
 
 const T1 = '01M9QPJX0BMPDV05C4341NRA11';
 const T2 = '01M9QPJX0BMPDV05C4341NRA12';
@@ -601,6 +601,21 @@ test('metric 3: reopenCount filters reopen_events by both bounds (unit)', () => 
   fs.rmSync(home, { recursive: true, force: true });
 });
 
+test('metric 3: a newer parent is counted behind an older branch tip', () => {
+  const temp = spawnSync('mktemp', ['-d'], { encoding: 'utf8' });
+  assert.strictEqual(temp.status, 0, temp.stderr);
+  const work = temp.stdout.trim();
+  try {
+    git(['init', '-q', '-b', 'develop', work], work, process.env);
+    for (const [subject, date] of [['Revert "change"', '2020-01-01T00:00:02Z'], ['tip', '2020-01-01T00:00:00Z']]) {
+      git(['commit', '--allow-empty', '-qm', subject], work, { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date });
+    }
+    assert.strictEqual(revertCount(work, Date.parse('2020-01-01T00:00:00.500Z'), { git_log: 0 }, Date.parse('2020-01-01T00:00:03Z')), 1);
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
 test('metric 3: git window bounds round to whole seconds (fractional --since / --until)', () => {
   // Git resolves --since/--until to whole seconds: a fractional bound must never widen the
   // window. --since rounds UP (a commit at 00:00:00Z must NOT count for a window beginning
@@ -629,6 +644,10 @@ test('metric 3: git window bounds round to whole seconds (fractional --since / -
   const leaked = walkSubjects(work, window);
   assert.ok(!leaked.includes('boundary.txt'), 'commit at the exact lower-second boundary is excluded by a fractional --since');
   assert.ok(leaked.includes('inside.txt'), 'the clearly-in-window commit still counts');
+  git(['commit', '--allow-empty', '-qm', 'Revert boundary'], work, { ...process.env, GIT_AUTHOR_DATE: '2020-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2020-01-01T00:00:00Z' });
+  git(['commit', '--allow-empty', '-qm', 'Revert inside'], work, { ...process.env, GIT_AUTHOR_DATE: '2020-01-01T00:00:02Z', GIT_COMMITTER_DATE: '2020-01-01T00:00:02Z' });
+  assert.strictEqual(revertCount(work, window[0], { git_log: 0 }, window[1]), 1, 'fractional lower bound excludes the earlier revert');
+  assert.strictEqual(revertCount(work, window[0], { git_log: 0 }, Date.parse('2020-01-01T00:00:02Z')), 0, 'upper bound is exclusive');
   // Negative control: the pre-fix invocation (fractional bound passed through verbatim) admits
   // the boundary commit — that is the leak this fix closes.
   const { spawnSync } = require('child_process');

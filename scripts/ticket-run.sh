@@ -940,6 +940,10 @@ retry_noop() { # active brief
   # line on the task naming the rail's own no_op_kind. The main line never interprets the
   # no_op: the kind goes on the ticket verbatim and the dispatch decision is this branch.
   # A second no_op (on the partner seat) stays terminal impl_failed — the re-dispatch cap.
+  # The partner attempt is an eligible dispatch of its own: if IT timed out, the timeout
+  # retry fires HERE, while the partner's seat bindings below are still in scope — after
+  # this function returns the locals are gone and a retry would land on the original seat
+  # (timeout-partner-seat). TIMEOUT_RETRIED is re-armed so the partner gets its own one-shot.
   if [ "$IMPL_PROCEEDS" -ne 1 ] && [ "$IMPL_STATUS" = "no_op" ] && [ "$NOOP_RETRIED" -eq 0 ]; then
     NOOP_KIND="${NOOP_KIND:-unclassified}"
     intake_comment "handin" "${HEAD_SHA12:--}" "-" "-" "-" "-" "ticket" \
@@ -952,25 +956,25 @@ retry_noop() { # active brief
       local IMPL_RUNNER="$NOOP_RUNNER" IMPL_MODEL="$NOOP_MODEL" IMPL_ENDPOINT="$NOOP_ENDPOINT"
       AUTOPILOT_HETERO_REUSE_BRANCH=1 run_impl "$1"
       record_step "impl_noop_retry" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
+      retry_timeout_once "$1"
     fi
   fi
 }
 
-retry_timeout() { # active brief — ONE same-branch re-dispatch after a timeout-killed attempt
+retry_timeout_once() { # active brief — ONE same-branch re-dispatch after a timeout-killed attempt
   # 逾時前保留候選提交並自動續派同分支 (Fleet-Task 01M9SR04N8KPJG6QNF0NPXWRNR). The rail
   # preserves the candidate when the watchdog kills the worker (timed_out:true, candidate_ref
   # = the worktree HEAD it moved past the round's base). The killed attempt's commits are
   # already ON the branch, so the re-dispatch goes to the SAME branch with
   # AUTOPILOT_HETERO_REUSE_BRANCH=1: the rail attaches without re-creating the branch and
   # judges only this attempt's delta. Same seat, same brief, no engine swap — the seat did
-  # not fail, it ran out of time. The cap is one (TIMEOUT_RETRIED), enforced here: the flag
-  # is armed before the re-dispatch and stays armed for that retry, so the bound counts
-  # CONSECUTIVE timeouts from ONE attempt — a timed-out re-dispatch is terminal, and TIMEOUT_IMPL is
-  # the outer cut. Every eligible dispatch (round 1, the no_op partner round, round 2)
-  # gets its own timeout retry before the run reads the failure.
-  # rc=124 (the OUTER timeout "$TIMEOUT_IMPL" killed the rail itself) has no result JSON,
-  # but the branch is the branch: a killed attempt may still have committed onto it, so
-  # the re-dispatch reuses it there too.
+  # not fail, it ran out of time. The cap (TIMEOUT_RETRIED) is the CALLER's: retry_noop
+  # re-arms it and calls this core for the partner attempt while the partner's seat bindings
+  # are still in scope, so a timed-out partner dispatch retries on the PARTNER seat, never
+  # on the original seat after the local bindings expire (timeout-partner-seat). rc=124 (the
+  # OUTER timeout "$TIMEOUT_IMPL" killed the rail itself) has no result JSON, but the branch
+  # is the branch: a killed attempt may still have committed onto it, so the re-dispatch
+  # reuses it there too.
   if [ "$IMPL_PROCEEDS" -ne 1 ] && [ "$TIMEOUT_RETRIED" -eq 0 ]; then
     if [ "$IMPL_RC" -eq 124 ] || { [ "$IMPL_RC" -ne 0 ] && [ "${TIMED_OUT:-0}" = "true" ]; }; then
       TIMEOUT_RETRIED=1
@@ -980,6 +984,10 @@ retry_timeout() { # active brief — ONE same-branch re-dispatch after a timeout
       record_step "impl_timeout_retry" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
     fi
   fi
+}
+
+retry_timeout() { # active brief — ONE timeout retry for the just-finished dispatch
+  retry_timeout_once "$1"
 }
 
 # One unpredictable identity ties retained worktrees to this ticket-run invocation.
@@ -998,9 +1006,9 @@ else
 
   retry_timeout "$BRIEF"
   retry_noop "$BRIEF"
-  # The no_op re-dispatch is an eligible dispatch of its own: if IT timed out, it gets its
-  # timeout retry before the run reads the failure (timeout-retry-coverage).
-  retry_timeout "$BRIEF"
+  # A timed-out no_op partner dispatch is retried INSIDE retry_noop, while the partner's
+  # seat bindings are still in scope; an outer retry here would run after those locals
+  # expire and re-dispatch the ORIGINAL seat (timeout-partner-seat).
 
   if [ "$IMPL_PROCEEDS" -ne 1 ]; then
     record_step "review" "skipped" "" "" "$(now_iso)" "$(now_iso)"
@@ -1356,12 +1364,12 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   TIMEOUT_RETRIED=0
   AUTOPILOT_HETERO_REUSE_BRANCH=1 run_impl "$BRIEF2" "${IMPL_ARGS_R2[@]}"
   record_step "impl_r$ROUNDS" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
-  # Round 2 is an eligible dispatch of its own: a timeout-killed round 2 (or the noop
-  # partner round below) gets the same one-shot timeout retry, same brief, same seat
-  # (timeout-retry-coverage).
+  # Round 2 is an eligible dispatch of its own: a timeout-killed round 2 gets its timeout
+  # retry here, before the run reads the failure (timeout-retry-coverage). A timed-out no_op
+  # partner dispatch is retried INSIDE retry_noop while the partner seat bindings are in
+  # scope — an outer retry would land on the wrong seat (timeout-partner-seat).
   retry_timeout "$BRIEF2"
   retry_noop "$BRIEF2"
-  retry_timeout "$BRIEF2"
   IMPL_RUNNER="$IMPL_RUNNER_KEEP" ; IMPL_MODEL="$IMPL_MODEL_KEEP" ; IMPL_ENDPOINT="$IMPL_ENDPOINT_KEEP"
   if [ "$IMPL_PROCEEDS" -ne 1 ]; then
     LAST_REVIEW="$(review_receipt_path "$VERDICT")"

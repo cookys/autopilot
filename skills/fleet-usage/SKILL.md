@@ -13,6 +13,8 @@ tool when the fleet MCP server is loaded); the shell commands are the equivalent
 when it is not. Receipts and decision answers are shell commands. Never
 sleep-poll and never paste big content into a message.
 
+For hub ticket-run events, see the [lane pipeline](../../scripts/lane-pipe/README.md) for seat installation, dispatch, review and utilization reports.
+
 ## Waiting: `watch` (not sleep, not reply)
 
 Start the long thing in the background, then hand the wait to the courier. MCP:

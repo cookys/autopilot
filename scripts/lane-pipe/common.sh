@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Sourced by lane-pipe entry points. The config is a trusted Bash assignment file.
+BIN=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P) || exit 1
+LANE_PIPE_CONFIG=$(realpath -m -- "${LANE_PIPE_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/autopilot/lane-pipe.env}") || exit 1
+if [[ ${BASH_SOURCE[1]:-} != */install.sh && ${BASH_SOURCE[1]:-} != install.sh ]]; then
+  source "$LANE_PIPE_CONFIG" || exit 1
+  : "${STATE:?missing STATE in lane-pipe config}"
+fi
+AP=${AP:-$(cd "$BIN/../.." && pwd -P)}
+SESSION=${SESSION:-${FLEET_SESSION:-${AUTOPILOT_SESSION:-}}}
+BASE=${BASE:-origin/develop}
+LANE_TARGET=${LANE_TARGET:-16}
+MODEL=${MODEL:-qwen4-a3b}
+TERRA_MODEL=${TERRA_MODEL:-gpt-6.1-terra}
+REVIEWERS=${REVIEWERS:-codex:$TERRA_MODEL,agy:gemini-4-neon-high}
+LIVE_PIN=${LIVE_PIN:-$HOME/.local/share/fleet/current}
+LOCAL_FAMILY=${LOCAL_FAMILY:-qwen}
+GROK_MODEL=${GROK_MODEL:-grok-4.7}
+export BIN LANE_PIPE_CONFIG AP STATE REPO HETERO_CLONE WORKTREE_ROOT SEAT SESSION BASE
+export LANE_TARGET ENDPOINT MODEL TERRA_MODEL REVIEWERS LIVE_PIN LOCAL_FAMILY LIVE_SHA

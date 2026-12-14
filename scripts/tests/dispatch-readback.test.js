@@ -135,7 +135,7 @@ function mutantRail(fx) {
   return path.join(dir, 'dispatch-readback.sh');
 }
 
-function runRail(fx, args, { mutant = false, stubPort = 1 } = {}) {
+function runRail(fx, args, { mutant = false, stubPort = 1, rail = null } = {}) {
   const env = {
     PATH: `${fx.bin}:${process.env.PATH}`,
     HOME: fx.home,
@@ -148,8 +148,8 @@ function runRail(fx, args, { mutant = false, stubPort = 1 } = {}) {
   };
   // Negative control without a seam in shipped code: run a copy of scripts/ whose checkArgv
   // approves every argv, so the allowlist is gone and case (2) must go red.
-  const rail = mutant ? mutantRail(fx) : RAIL;
-  return cp.spawnSync('bash', [rail, ...args], { encoding: 'utf8', env, timeout: 60000 });
+  const script = rail || (mutant ? mutantRail(fx) : RAIL);
+  return cp.spawnSync('bash', [script, ...args], { encoding: 'utf8', env, timeout: 60000 });
 }
 
 function parseOut(r) {
@@ -294,10 +294,15 @@ test('a convergence-turn request is recorded but not executed', () => {
     assert.strictEqual(out.status, 'no_verdict');
     assert.strictEqual(out.turns, 2);
     assert.match(String(out.error), /convergence_turn_request_not_executed/);
-    // Turn 1's command ran; the convergence turn's did not.
+    // Turn 1's command ran; the convergence turn's did not. The rail's D16 revision check runs
+    // ONLY for the two fleet read shapes (a record-only lookup decides whether a side-effect-free
+    // probe is needed at all — d16-duplicate-spawn); `git rev-parse` is not a fixed read, so turn
+    // 1 executes once with no probe and the spawn gate stays at the original count (liveFacts' own
+    // rev-parse + turn 1's exec); the convergence turn adds neither.
     const revParses = fleetCalls(fx).filter((a) => a.includes('rev-parse'));
     assert.strictEqual(revParses.length, 2, JSON.stringify(fleetCalls(fx)));
     assert.deepStrictEqual(revParses[0].slice(-1), ['HEAD']);
+    assert.deepStrictEqual(revParses[1].slice(-1), ['HEAD']);
   } finally {
     stub.stop();
     fs.rmSync(fx.root, { recursive: true, force: true });
@@ -520,4 +525,112 @@ test('live facts reach the first prompt and reject the same named wait', () => {
     assert.match(prompt, /LIVE FACTS/);
     assert.ok(prompt.includes(`${ref} LIVE`), prompt);
   } finally { stub.stop(); fs.rmSync(fx.root, { recursive: true, force: true }); }
+});
+
+// ---- D16 negative controls (rail level) ----------------------------------------------------------------
+//
+// (a) d16-duplicate-spawn: the revision check must not repeat the full read. A MUTANT rail that
+//     probes EVERY request turn (the pre-fix shape) must spawn the requested argv twice per
+//     request turn — the shipped rail spawns a held fixed read once (the side-effect-free probe)
+//     and never double-spawns. The control proves the mutant is red: the mutant rail's fleet
+//     record shows the duplicate spawn the shipped rail does not.
+//
+// (b) d16-probe-status: a FAILED probe must never be read as a successful empty reading. The
+//     mutant discards the probe's rc (`|| true`); the shipped rail keeps it. With a stub whose
+//     second task show FAILS with empty output, the shipped rail records the real exec's failure
+//     (rc != 0); the mutant would record a successful empty reading and serve the record — the
+//     control proves the mutant's history loses the failure.
+
+function mutantProbeRail(fx, patch) {
+  // A copied scripts/ tree with the request branch patched: the negative-control seam lives in the
+  // COPY, never in shipped code (same discipline as the checkArgv mutant above).
+  const dir = path.join(fx.root, 'mutant-scripts');
+  fs.cpSync(path.join(ROOT, 'scripts'), dir, { recursive: true });
+  const railPath = path.join(dir, 'dispatch-readback.sh');
+  const before = fs.readFileSync(railPath, 'utf8');
+  const after = patch(before);
+  assert.notStrictEqual(after, before, 'the mutant patch did not change the rail — the control is void');
+  fs.writeFileSync(railPath, after);
+  return railPath;
+}
+
+test('negative control: a probe-every-request rail double-spawns a held fixed read', () => {
+  const fx = makeFixture();
+  // Turn 1 asks for the fixed task-show argv (held by the fixed read), turn 2 delivers.
+  const stub = startStub(fx, [decision(['fleet', 'task', 'show', TASK, '--json']), JSON.stringify(verdict())]);
+  try {
+    // The shipped rail: the record-only lookup holds the argv, so exactly ONE probe runs — the
+    // raw log shows the fixed read + the probe, never a second execution of the request.
+    const r = runRail(fx, ['--task', TASK, '--repo-root', fx.repo, '--engine', 'qwen4-a3b', '--max-turns', '3'], { stubPort: stub.port });
+    assert.strictEqual(r.status, 0, `rc=${r.status}\n${r.stdout}\n${r.stderr}`);
+    const shippedShows = fleetCalls(fx).filter((a) => a[0] === 'task' && a[1] === 'show').length;
+    assert.strictEqual(shippedShows, 2, `shipped rail must probe a held read exactly once: ${JSON.stringify(fleetCalls(fx))}`);
+    // The mutant: probe EVERY request turn unconditionally (the pre-fix shape). The same run must
+    // now show the duplicate spawn the shipped rail avoids.
+    const mutant = mutantProbeRail(fx, (src) => src.replace(
+      '      if [ "$is_fixed_read" -eq 0 ]; then\n        dup_found=""\n      else',
+      '      if [ "$is_fixed_read" -eq 0 ]; then\n        dup_found=""\n      else\n        : # MUTANT: probe every request, never skip the probe',
+    ));
+    const rm = runRail(fx, ['--task', TASK, '--repo-root', fx.repo, '--engine', 'qwen4-a3b', '--max-turns', '3'], { stubPort: stub.port, rail: mutant });
+    assert.strictEqual(rm.status, 0, `mutant rc=${rm.status}\n${rm.stdout}\n${rm.stderr}`);
+    const mutantShows = fleetCalls(fx).filter((a) => a[0] === 'task' && a[1] === 'show').length;
+    assert.ok(mutantShows > shippedShows,
+      `the probe-every-request mutant must spawn more shows than the shipped rail: ${mutantShows} vs ${shippedShows}`);
+  } finally {
+    stub.stop();
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('negative control: a failed probe is never a successful empty reading', () => {
+  const fx = makeFixture();
+  // The stub's task show FAILS with empty output from the third call on (the probe): a failed
+  // reading with no stdout. The fixed read (call 1) succeeds; the model's repeat (call 2) is the
+  // probe, which fails.
+  fs.writeFileSync(path.join(fx.bin, 'fleet'), `#!${process.execPath}
+const fs = require('fs');
+const argv = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(fx.calls)}, JSON.stringify(argv) + '\\n');
+let n = 0;
+try { n = fs.readFileSync(${JSON.stringify(fx.calls)}, 'utf8').split('\\n').filter(Boolean)
+  .map((l) => JSON.parse(l)).filter((a) => a[0] === 'task' && a[1] === 'show').length; } catch {}
+if (argv[0] === 'task' && argv[1] === 'show') {
+  if (n >= 2) { process.stderr.write('stub show failure\\n'); process.exit(7); }
+  process.stdout.write('{"task_id":"' + (argv[2] || '') + '","title":"stub card","state":"waiting"}');
+  process.exit(0);
+}
+if (argv[0] === 'task' && argv[1] === 'done-when') { process.stdout.write('1. [x] rail ships  check=judgment  evidence=-\\n'); process.exit(0); }
+process.stdout.write('stub fleet: unsupported\\n');
+process.exit(1);
+`, { mode: 0o755 });
+  const stub = startStub(fx, [decision(['fleet', 'task', 'show', TASK, '--json']), JSON.stringify(verdict())]);
+  try {
+    // The shipped rail keeps the probe's rc: the failed probe prohibits reuse, so the real exec
+    // runs once and its OWN failure is recorded (rc 7, not a successful empty reading).
+    const r = runRail(fx, ['--task', TASK, '--repo-root', fx.repo, '--engine', 'qwen4-a3b', '--max-turns', '3'], { stubPort: stub.port });
+    assert.strictEqual(r.status, 0, `rc=${r.status}\n${r.stdout}\n${r.stderr}`);
+    const out = parseOut(r);
+    const execRows = (out.commands_run || []).filter((c) => c.argv[0] === 'fleet' && c.argv[1] === 'task' && c.argv[2] === 'show');
+    assert.ok(execRows.length >= 2, `the failed probe must fall through to a real exec: ${JSON.stringify(execRows)}`);
+    assert.strictEqual(execRows[execRows.length - 1].rc, 7,
+      `the real exec's failure must be recorded with its own rc, never as a successful empty reading: ${JSON.stringify(execRows)}`);
+    // Negative control: the mutant discards the probe's rc (`|| true`) — the failed probe reads as
+    // a successful empty reading and the failure disappears from execution history.
+    const mutant = mutantProbeRail(fx, (src) => src.replace(
+      '        timeout 30 -- "${argv[@]}" > "$live_file" 2>/dev/null || probe_rc=$?',
+      '        timeout 30 -- "${argv[@]}" > "$live_file" 2>/dev/null || true # MUTANT: discard the probe rc',
+    ));
+    fs.writeFileSync(fx.calls, '');
+    const mutantStub = startStub(fx, [decision(['fleet', 'task', 'show', TASK, '--json']), JSON.stringify(verdict())]);
+    const rm = runRail(fx, ['--task', TASK, '--repo-root', fx.repo, '--engine', 'qwen4-a3b', '--max-turns', '3'], { stubPort: mutantStub.port, rail: mutant });
+    mutantStub.stop();
+    const mout = parseOut(rm);
+    const mRows = ((mout && mout.commands_run) || []).filter((c) => c.argv[0] === 'fleet' && c.argv[1] === 'task' && c.argv[2] === 'show');
+    const mLast = mRows[mRows.length - 1];
+    assert.ok(!mLast || mLast.rc === 0,
+      `the rc-discarding mutant must lose the failure from history: ${JSON.stringify(mRows)}`);
+  } finally {
+    stub.stop();
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
 });

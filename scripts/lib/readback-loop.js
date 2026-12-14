@@ -23,6 +23,12 @@
 // Commands:
 //   init       --state-file <f>
 //   record-run --state-file <f> --argv-file <f> | --argv-json <j> --rc <n> --tail-file <f>
+//   find-run   --state-file <f> --argv-file <f> | --argv-json <j> --rc <n>
+//              [--live-reading <s> | --live-reading-file <f>]
+//              record-only (no live reading): prints {"holds":true|false} — the run already holds
+//              an execution of this argv (the rail skips the probe on a repeat).
+//              live (with a live reading): prints {"found":true|false,"tail":"…"} — reuse only at
+//              a verified identical revision
 //   record-reject --state-file <f> --argv-file <f> --why <s>
 //   prompt     --state-file <f> --task <id> --turn <n> --max-turns <n> --converge <0|1>
 //              --fixed-reads-file <f> --out <f>
@@ -510,7 +516,87 @@ module.exports = {
   buildHandinText,
   deriveHandin,
   resolveMaxTokens,
+  taskRevisionOf,
+  findRun,
 };
+
+// An identical read asked for twice inside ONE run is served from the run's own record. The key is
+// argv slots + rc + VERIFIED REVISION IDENTITY: identical argv and rc alone do not establish that
+// the reading is the same — a task can change revision between turns while the argv stays fixed,
+// and serving that stale record is a missed delivery. So the caller hands over the CURRENT reading
+// (--live-reading / --live-reading-file, from a live re-probe of the read shape) and reuse is
+// allowed only when the stored record's reading and the live reading carry the same verified
+// revision. A revision readable on both sides must match; an unreadable one falls through to a
+// real exec (a fresh read is always safe, a stale serve never is). The exception is a successful
+// EMPTY record with an empty live reading: rc 0 pins success on both sides, so the hit is signalled
+// (found, tail '') instead of being re-spawned as an ambiguous miss.
+//
+// REVISION IDENTITY (d16-revision-source / d16-revision-reversion):
+//   - The revision is parsed from the AUTHORITATIVE task payload (JSON top-level "revision" field),
+//     never by regex over raw text. A nested parent revision staying constant while the task's own
+//     revision changes must not read as the same record.
+//   - Only the LATEST execution matching argv+rc is considered for reuse. Under successive
+//     revisions A→B→A the historical A row must not be served: the latest execution (B) is the
+//     current reading, and a re-probe returning A means the revision changed, so a fresh exec runs.
+//   - Readings WITHOUT a trustworthy revision field (e.g. done-when text) require exact payload
+//     equality for reuse — the payload itself is the identity.
+//
+// PHASES (the rail calls find-run twice per request turn, d16-duplicate-spawn):
+//   1. record-only (no --live-reading): answers whether the record holds an execution of this
+//      argv at all. The rail uses this to skip the probe — a repeat of an argv the run already
+//      holds must not spawn twice, and the check runs against the stored reading alone.
+//   2. live (with --live-reading): the revision gate against the live reading the probe produced.
+function taskRevisionOf(text) {
+  const s = String(text == null ? '' : text);
+  // The rail captures `fleet task show --json` with 2>&1, so courier warning lines can precede the
+  // JSON. Find the authoritative task payload (first {...} block) and parse its top-level revision.
+  const start = s.indexOf('{'), end = s.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  try {
+    const obj = JSON.parse(s.slice(start, end + 1));
+    if (obj && typeof obj.revision === 'string') return obj.revision;
+  } catch {}
+  return null;
+}
+// The LATEST execution matching argv+rc, or null. Under successive revisions A→B→A the historical
+// A row is never the answer: only the most recent execution is the current reading (d16-revision-reversion).
+function latestRun(state, argv, rc) {
+  let latest = null;
+  for (const r of (state && state.commands_run) || []) {
+    if (!r || !Array.isArray(r.argv) || r.argv.length !== argv.length) continue;
+    if (!r.argv.every((x, i) => x === argv[i])) continue;
+    if (Number(r.rc) !== Number(rc)) continue;
+    latest = r; // keep walking: the LAST match is the latest execution
+  }
+  return latest;
+}
+function findRun(state, argv, rc, liveReading) {
+  const isTaskShowJson = argv.length === 5 && argv[0] === 'fleet' && argv[1] === 'task' && argv[2] === 'show' && argv[4] === '--json';
+  const liveRev = isTaskShowJson ? taskRevisionOf(liveReading) : null;
+  const liveEmpty = String(liveReading == null ? '' : liveReading).trim() === '';
+  const r = latestRun(state, argv, rc);
+  if (!r) return null;
+  const storedRev = isTaskShowJson ? taskRevisionOf(r.tail) : null;
+  const storedEmpty = String(r.tail == null ? '' : r.tail).trim() === '';
+  // The empty-hit case first: rc 0 pins success on both sides, so a successful EMPTY reading is
+  // a verified hit (found, tail '') — cache presence is signalled independently of the payload,
+  // never re-spawned as an ambiguous miss.
+  if (liveEmpty && storedEmpty && Number(rc) === 0) return r;
+  if (liveRev != null && storedRev != null) {
+    if (liveRev === storedRev) return r;
+    return null; // both readable and different: a changed revision never reuses
+  }
+  // A read shape that carries no revision field on either side (e.g. done-when) has no revision
+  // identity to verify: the payload itself is the identity, so reuse requires an EXACT match of
+  // the full readings. A payload that changed is a changed reading and never reuses.
+  if (liveRev == null && storedRev == null) {
+    if (String(r.tail == null ? '' : r.tail) === String(liveReading == null ? '' : liveReading)) return r;
+    return null;
+  }
+  // One side carries a readable revision and the other does not: the readings are not the same
+  // shape of evidence, so never reuse.
+  return null;
+}
 
 // ---- commands ---------------------------------------------------------------------------------------
 
@@ -530,12 +616,51 @@ function main(argv) {
     const argvJson = arg(argv, 'argv-json');
     const a = argvJson ? JSON.parse(argvJson) : argvFromFile(argFile(argv, 'argv-file'));
     const tailFile = argFile(argv, 'tail-file');
+    const tail = tailFile ? tailOf(fs.readFileSync(tailFile, 'utf8')) : '';
+    // D16 (execution-record-loss): commands_run is the EXECUTION HISTORY — every actual execution
+    // is stored, including a repeat whose argv+rc match an earlier row (two failed attempts with
+    // different diagnostics are two rows; dedupe here would lose the evidence). The dedupe lives
+    // BEFORE the spawn, in the rail's find-run lookup, never in the recorder.
     state.commands_run.push({
       argv: Array.isArray(a) ? a : [],
       rc: Number(arg(argv, 'rc') || 0),
-      tail: tailFile ? tailOf(fs.readFileSync(tailFile, 'utf8')) : '',
+      tail,
     });
     writeState(stateFile, state);
+    return;
+  }
+
+  // D16: find-run answers whether the run already holds this exact read at the SAME revision
+  // (argv slots, rc, and a revision identity verified against the live reading the caller hands
+  // over with --live-reading / --live-reading-file). Two phases (d16-duplicate-spawn):
+  //   - record-only (no live reading): the rail asks whether the record holds an execution of this
+  //     argv AT ALL, to decide whether a probe is needed at all. Prints {"holds":true|false}.
+  //   - live (with --live-reading): the revision gate against the probe's reading. Prints one JSON:
+  //       {"found":true,"tail":"…"}  — reuse the stored reading; do NOT re-spawn (an empty tail with
+  //                                    found=true is a successful EMPTY read, still a hit)
+  //       {"found":false}            — no verified hit; the caller spawns for real
+  // A non-zero rc argument never reuses: the caller re-spawns and records the fresh attempt.
+  if (cmd === 'find-run') {
+    const a = argvFromFile(argFile(argv, 'argv-file')) || (arg(argv, 'argv-json') ? JSON.parse(arg(argv, 'argv-json')) : []);
+    const rcN = Number(arg(argv, 'rc') || 0);
+    const liveFile = argFile(argv, 'live-reading-file');
+    // A provided-but-EMPTY live reading (an empty successful probe) is still the live phase: the
+    // flag's PRESENCE decides, not its value (arg() cannot tell '' from absent).
+    const hasLive = !!(liveFile || argv.includes('--live-reading'));
+    if (!hasLive) {
+      // Record-only phase: answers whether the run holds an execution of this argv (no probe needed).
+      // The key is "found" so the rail reads one key from both phases: found=true here means the
+      // record HOLDS the argv (a hit is decided by the revision gate in the live phase, or by the
+      // record alone when the caller passes no live reading — see the rail).
+      const holds = rcN === 0 && !!latestRun(state, Array.isArray(a) ? a : [], rcN);
+      process.stdout.write(JSON.stringify({ found: holds }));
+      process.stdout.write('\n');
+      return;
+    }
+    const liveReading = liveFile ? fs.readFileSync(liveFile, 'utf8') : arg(argv, 'live-reading');
+    const hit = rcN === 0 ? findRun(state, Array.isArray(a) ? a : [], rcN, liveReading) : null;
+    process.stdout.write(JSON.stringify(hit ? { found: true, tail: String(hit.tail == null ? '' : hit.tail) } : { found: false }));
+    process.stdout.write('\n');
     return;
   }
 

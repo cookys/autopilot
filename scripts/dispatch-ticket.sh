@@ -533,6 +533,9 @@ write_brief() { # <file>
 # shift the endpoint into its place (the launch then carried --impl-endpoint even though the
 # resolver left it empty). NUL records preserve the field boundaries verbatim; the catch-all
 # still emits exactly three empty records so the fields stay empty on an unparseable row.
+# A decoded NUL inside ANY field is invalid output: it collides with the record separator,
+# so mapfile -d '' would split there (a model "m\u0000ep" arrives as "m" plus a spurious
+# endpoint "ep"). Any field containing a NUL therefore takes the same empty-record fallback.
 impl_runner=""
 impl_model=""
 impl_endpoint=""
@@ -541,7 +544,7 @@ if [ -n "$resolved" ]; then
   seat_fields=()
   mapfile -d '' -t seat_fields < <(printf '%s' "$resolved" | node -e '
     let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
-      try{const j=JSON.parse(s);process.stdout.write([j.runner||"",j.model||"",j.endpoint||""].join("\0"))}catch{process.stdout.write("\0\0\0")}
+      try{const j=JSON.parse(s);const f=[j.runner||"",j.model||"",j.endpoint||""].map(String);process.stdout.write(f.some((v)=>v.includes("\0"))?"\0\0\0":f.join("\0"))}catch{process.stdout.write("\0\0\0")}
     });' 2>/dev/null)
   impl_runner="${seat_fields[0]:-}"
   impl_model="${seat_fields[1]:-}"

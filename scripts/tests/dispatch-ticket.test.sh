@@ -100,6 +100,14 @@
 #      still not passed. Negative control: restore the newline join + sed -n 1p/2p/3p re-split
 #      — the model record splits at the newline and the endpoint shifts into place, so the
 #      "no --impl-endpoint" and verbatim-model assertions go RED.
+#   11e. nul-in-field: a resolver row whose model carries a decoded \u0000 (JSON escape) is
+#      INVALID output — the decoded NUL would collide with the record separator, splitting
+#      the model at the NUL and shifting "ep" into the endpoint slot (the launch received
+#      model "m" and a spurious --impl-endpoint ep). The decoder rejects any field containing
+#      a NUL and emits the three-empty-record fallback, so the launch carries NO seat flag.
+#      Negative control: drop the NUL check in the decoder (restore the bare join) — this
+#      case's three "no --impl-* record" assertions go RED (this file demonstrates it: the
+#      case is RED before the fix, GREEN after).
 #
 # Negative control (NOT run by this file — the pipeline runs it):
 #   case 2 — delete the foreman routing in dispatch-ticket.sh (the `role="foreman"` branch
@@ -1383,6 +1391,53 @@ my_ep" "$nl_c_model_record"
 assert_not_contains "case 11c launch carries no --impl-endpoint record" "$(tr '\0' '\n' < "$FAKE_TR_ARGS_LAUNCH")" "--impl-endpoint"
 rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_NL.json" \
       "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_NL.dispatch.log"
+# (e) The decoded-NUL shape (nul-in-field): the resolver row carries a model whose JSON text
+# holds the \u0000 escape (the fake's single-quoted printf emits the literal backslash-u text;
+# the JSON decode turns it into a raw NUL). The NUL collides with the seat record separator:
+# WITHOUT the fix, mapfile -d '' splits the joined records at the decoded NUL — the launch
+# receives model "m" and a spurious --impl-endpoint ep (the endpoint shifts into place). The
+# fixed decoder rejects ANY field carrying a NUL and emits the three-empty-record fallback,
+# so the launch carries no --impl-runner/--impl-model/--impl-endpoint record at all.
+# Negative control: drop the NUL check in the decoder (restore the bare join) — the three
+# "no --impl-* record" assertions go RED. THIS FILE demonstrates it: the case is RED before
+# the fix, GREEN after.
+cat > "$TMP_ROOT/bin/resolve-seat-nul-fake.sh" <<'FAKE_RD_SEAT_NUL'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_RD_LOG"
+printf '{"runner":"local","model":"m\\u0000ep","mode":"default","endpoint":"","source":"default"}\n'
+FAKE_RD_SEAT_NUL
+chmod +x "$TMP_ROOT/bin/resolve-seat-nul-fake.sh"
+ID_SEAT_NUL="01JQQSWN45SDZMXAA0STQQ20CC"
+: > "$FAKE_TR_LOG"
+: > "$FAKE_RD_LOG"
+: > "$FAKE_TR_ARGS_LAUNCH"
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_NUL.json" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_NUL.dispatch.log" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_NUL.lock"
+DISPATCH_TICKET_RESOLVE_DISPATCH="$TMP_ROOT/bin/resolve-seat-nul-fake.sh" \
+  timeout 60 bash "$SCRIPT" "$ID_SEAT_NUL" >"$TMP_ROOT/case11e.out" 2>"$TMP_ROOT/case11e.err"; rc11e=$?
+assert_eq "case 11e nul-bearing model launch exits 0" "0" "$rc11e"
+if ! wait_for_log_lines 100 "$FAKE_TR_LOG" 2; then
+  echo "FAIL (case 11e): the detached launch record never landed within 10s" >&2
+  FAIL=$((FAIL + 1))
+fi
+# Wait for THIS shape's detached launch record before reading the NUL records: poll until
+# the launch record file holds at least one complete argument array (a leftover record from
+# earlier shapes' detached launches may still be in the file — the same wait case 11's
+# newline shape uses). The three assertions below then read the whole file; they never go
+# falsely green and the negative control still reads RED on the missing seat flags.
+nul_e_wait=0
+while [ "$nul_e_wait" -lt 100 ]; do
+  [ "$(tr '\0' '\n' < "$FAKE_TR_ARGS_LAUNCH" | wc -l)" -ge 7 ] && break
+  nul_e_wait=$((nul_e_wait + 1))
+  sleep 0.1
+done
+nul_e_records="$(tr '\0' '\n' < "$FAKE_TR_ARGS_LAUNCH")"
+assert_not_contains "case 11e nul-bearing model: no --impl-runner record (empty-record fallback)" "$nul_e_records" "--impl-runner"
+assert_not_contains "case 11e nul-bearing model: no --impl-model record (empty-record fallback)" "$nul_e_records" "--impl-model"
+assert_not_contains "case 11e nul-bearing model: no --impl-endpoint record (the ep never shifts into the endpoint slot)" "$nul_e_records" "--impl-endpoint"
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_NUL.json" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_NUL.dispatch.log"
 
 echo "dispatch-ticket.test.sh: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

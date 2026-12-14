@@ -82,8 +82,8 @@ function oneshotFileSha16(file) {
   try { return require('node:crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex').slice(0, 16); }
   catch { return null; }
 }
-// Decide one command segment against the list. `ws[0]` is the program (wrappers such as sudo already
-// unwrapped), `ws[1..]` its arguments. `scriptPath` is the file bash actually executes for this segment
+// Decide one command segment against the list. Accept only the exact sudo -n wrapper; after stripping it,
+// `ws[0]` is the program and `ws[1..]` its arguments. `scriptPath` is the file bash actually executes for this segment
 // (the operand expanded against the command's own cwd). Returns 'skip' only when every condition holds;
 // 'none' when the invocation does not name a registered tool (nothing to judge, nothing to audit);
 // 'deny' when a registered tool fails a condition — the caller then falls back to the normal scan,
@@ -96,7 +96,8 @@ function oneshotFileSha16(file) {
 function oneshotExemptionDecision(ws, scriptPath) {
   const rows = oneshotExemptionList();
   if (!rows || !ws.length) return 'none';
-  if (!path.isAbsolute(ws[0])) return 'none';
+  if (ws[0] === 'sudo' && ws[1] === '-n') ws = ws.slice(2);
+  if (!ws.length || !path.isAbsolute(ws[0])) return 'none';
   if (isUnresolvedPath(ws[0])) return 'none';
   const resolved = realOrLexical(ws[0]);
   if (isUnresolvedPath(resolved)) return 'none';
@@ -1708,6 +1709,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     // A compound-command keyword (`then asg`, `do asg`, `else asg`) leads the first command of its block: judge that command, not the keyword.
     let kw = 0; while (kw < ws.length - 1 && (ws[kw] === 'then' || ws[kw] === 'do' || ws[kw] === 'else')) kw++;
     if (kw) ws = ws.slice(kw);
+    const segWords = ws; // before unwrapping: the one-shot exemption accepts only a bare path or the exact sudo -n prefix
     const parsed = unwrapCommand(ws, depth); let cmd = parsed.cmd;
     if (!cmd) {
       // Fail closed on bare assignments naming a protected config path when a subsequent
@@ -1777,7 +1779,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       // One-shot tool with a live, fully matching exemption (path, single arg, sha16, expiry): skip THIS
       // segment's body scan. Everything else on the line — the operands judged above and below, the other
       // segments — is still judged as usual. A registered tool that fails a condition falls through to the scan.
-      if (scriptPath && oneshotExemptionDecision(ws, scriptPath) === 'skip') continue;
+      if (depth === 0 && scriptPath && oneshotExemptionDecision(segWords, scriptPath) === 'skip') continue;
       const content = script ? readBounded(scriptPath) : null;
       // Shell scripts are judged by the commands they run (bashDecision) and only that: a shell script may merely name the config dir
       // (read-only mask, comment) next to unrelated redirections. An interpreter script (python, node, ...) is NOT shell source: its

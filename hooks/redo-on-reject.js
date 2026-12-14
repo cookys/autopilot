@@ -45,6 +45,11 @@ function run() {
   fs.mkdirSync(state, { recursive: true, mode: 0o700 });
   let processed = 0;
   let remaining = false;
+  const skip = (item, reason) => {
+    skipped.add(item.task);
+    fs.writeFileSync(skippedPath, JSON.stringify([...skipped]), { mode: 0o600 });
+    if (reason) fs.appendFileSync(path.join(state, 'redo-on-reject-audit.jsonl'), JSON.stringify({ time: new Date().toISOString(), task: item.task, marker: item.marker, reason }) + '\n', { mode: 0o600 });
+  };
   for (const item of pending) {
     if (skipped.has(item.task)) continue;
     const stamp = path.join(state, `redo-on-reject-${seatHash}-${item.task}.stamp`);
@@ -52,15 +57,15 @@ function run() {
     if (processed >= 1) { remaining = true; break; }
     processed++;
     const result = spawnSync(process.env.FLEET_BIN || 'fleet', ['task', 'show', item.task, '--json'], { encoding: 'utf8', timeout: 2000 });
-    if (result.status !== 0) { remaining = true; continue; }
-    let task; try { const out = result.stdout; const data = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)); task = data.task || data; } catch { remaining = true; continue; }
+    if (result.status !== 0) { skip(item, 'fleet-task-show-failed'); continue; }
+    let task; try { const out = result.stdout; const data = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)); task = data.task || data; } catch { skip(item, 'fleet-task-show-invalid-json'); continue; }
     if (member(task.assignee) !== seat) {
-      skipped.add(item.task);
-      fs.writeFileSync(skippedPath, JSON.stringify([...skipped]), { mode: 0o600 });
+      skip(item);
       continue;
     }
     const dispatch = spawnSync(process.execPath, [process.env.REDO_DISPATCH || path.join(pluginRoot, 'scripts/redo-dispatch.js'), '--task', item.task, '--repo-root', payload.cwd || process.cwd(), '--detach'], { encoding: 'utf8', timeout: 2000 });
-    if (dispatch.status !== 0) { remaining = true; continue; }
+    if (dispatch.status !== 0) { skip(item, 'redo-dispatch-failed'); continue; }
+    skip(item);
     fs.writeFileSync(stamp, `${Date.now()}\n`, { mode: 0o600 });
     let pid = null; try { const out = dispatch.stdout; pid = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)).pid ?? null; } catch {}
     fs.appendFileSync(path.join(state, 'redo-on-reject-audit.jsonl'), JSON.stringify({ time: new Date().toISOString(), task: item.task, pid, marker: item.marker }) + '\n', { mode: 0o600 });

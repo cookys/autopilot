@@ -24,7 +24,8 @@
  *      The 90th percentile uses nearest-rank: ceil(0.9 * n).
  *   2. no_output_rate — over hetero-*.manifest.json files in the runs dir whose
  *      `fleet_readonly !== true` and `started_epoch` falls in the window and whose status
- *      (`status` or `final_status`) is non-empty: the share that are
+ *      (the first nonempty string among `status` / `final_status`, trimmed) is non-empty:
+ *      the share that are
  *      `final_status=no_op` or (a status other than `committed` AND `commit` null). The manifest
  *      field is `final_status` (the rail's result JSON calls it `status`; both are read).
  *      Manifests without `started_epoch` fall back to file mtime. `fleet_readonly` runs are
@@ -39,8 +40,9 @@
  *      integer, else `reopen_events` length when non-empty, else `reopened === true` as 1
  *      (a row carrying both reopened=true and reopen_count=3 counts 3, not 1). Without
  *      --tasks-json only the git leg is counted (reopen: undefined, not 0); when --tasks-json
- *      IS supplied but unreadable/malformed the combined metric is null (unknown, not 0) and
- *      skipped.tasks_json is set.
+ *      IS supplied but unreadable/malformed — or a nonempty rows array containing no valid
+ *      task object at all — the combined metric is null (unknown, not 0) and
+ *      skipped.tasks_json is set. A genuinely empty rows array keeps counting 0.
  *   4. handin_ready — `node scripts/ticket-reconcile.js --seat <seat> --json [--repo <repo>]
  *      [--live-ref <ref>]`: rows whose rule is not R5 and whose state is `result_reported`
  *      (merged and handed in = ready to hand in). The reconcile script has no explicit
@@ -77,8 +79,8 @@ const DEFAULT_RUNS_DIR_FALLBACK = '/fast/seats-twgame/tmp/autopilot-dispatch-run
 
 const DEFINITIONS = {
   review_rounds_p90: 'per-ticket review rounds = max(distinct review-manifest head shas with a parsed verdict (SHIP-AS-IS / FIX-THEN-SHIP; no_verdict runs did not reach a verdict and never consumed a round), in-window review-family steps (step started_at within the window; step without started_at falls back to its own file mtime) in the dispatch-ticket-<id>.json job file, git merge commits carrying Fleet-Task: <id>); p90 = nearest-rank ceil(0.9*n)',
-  no_output_rate: 'share of non-fleet_readonly hetero run manifests in the window with a usable status whose status is no_op or (status != committed AND commit is null); statusless manifests are skipped, not counted',
-  revert_reopen: 'commits in --repo whose subject starts with Revert (git revert writes single-parent commits, including Revert "Merge ..."), plus reopen records in --tasks-json (reopen_count>0, else non-empty reopen_events length, else reopened===true as 1; without --tasks-json only the git leg counts; unreadable --tasks-json makes the combined metric null)',
+  no_output_rate: 'share of non-fleet_readonly hetero run manifests in the window with a usable status (first nonempty string among status / final_status) whose status is no_op or (status != committed AND commit is null); statusless manifests are skipped, not counted',
+  revert_reopen: 'commits in --repo whose subject starts with Revert (git revert writes single-parent commits, including Revert "Merge ..."), plus reopen records in --tasks-json (reopen_count>0, else non-empty reopen_events length, else reopened===true as 1; without --tasks-json only the git leg counts; unreadable --tasks-json or a nonempty rows array with no valid task object makes the combined metric null; a genuinely empty rows array counts 0)',
   handin_ready: 'ticket-reconcile rows with rule != R5 and state == result_reported (merged and handed in = ready to hand in; reconcile has no explicit ready field, so merged-and-live-class rows are counted and the definition is printed)',
 };
 
@@ -348,6 +350,18 @@ function p90NearestRank(sorted) {
   return sorted[Math.min(rank, sorted.length) - 1];
 }
 
+// Select the first nonempty string from `status` / `final_status`: a truthy non-string (e.g. `[]`
+// or `0`) must not mask a valid string on the other field, and a non-string must never be
+// String()-coerced into a bogus status (`String({})` = "[object Object]" reads as a usable vote).
+// Values are trimmed before the emptiness check so whitespace-only statuses never win over a real
+// one.
+function usableStatus(m) {
+  for (const v of [m.status, m.final_status]) {
+    if (typeof v === 'string' && v.trim() !== '') return v.trim();
+  }
+  return null;
+}
+
 // ---- metric 2: no-output rate --------------------------------------------------------------
 
 function noOutputRate(runsDir, cutoffMs, skipped) {
@@ -384,10 +398,10 @@ function noOutputRate(runsDir, cutoffMs, skipped) {
       }
     }
     if (when < cutoffMs) continue;
-    // Only manifests with a usable status enter the denominator: a record without `status` /
-    // `final_status` (e.g. `{}`) is an invalid sample — skipping it before `total` keeps a
-    // statusless run from contributing a bogus no-output vote.
-    const status = String(m.status || m.final_status || '');
+    // Only manifests with a usable status enter the denominator: a record without a nonempty
+    // `status` / `final_status` string (e.g. `{}`) is an invalid sample — skipping it before
+    // `total` keeps a statusless run from contributing a bogus no-output vote.
+    const status = usableStatus(m);
     if (!status) {
       skipped.hetero_manifests += 1;
       continue;
@@ -437,8 +451,11 @@ function rowReopenCount(t) {
 }
 
 // Returns undefined when no --tasks-json was supplied (reopen unknown, git leg only) and null
-// when the file WAS supplied but unreadable/malformed: the combined metric must be null in that
-// case, never a silent 0 that reads as "no reopens".
+// when the file WAS supplied but unreadable/malformed (including a nonempty rows array whose
+// entries contain no valid task object at all — there is no evidence to count, so the combined
+// metric must be null, never a numeric 0 that reads as "no reopens"): the combined metric must
+// be null in that case. An EMPTY rows array keeps returning 0: it is complete evidence of no
+// reopens.
 function reopenCount(tasksJsonPath, skipped) {
   if (!tasksJsonPath) return undefined;
   const r = readJsonFile(tasksJsonPath);
@@ -453,9 +470,15 @@ function reopenCount(tasksJsonPath, skipped) {
     return null;
   }
   let count = 0;
+  let validRows = 0;
   for (const t of rows) {
     if (!t || typeof t !== 'object' || Array.isArray(t)) { skipped.tasks_json += 1; continue; }
+    validRows += 1;
     count += rowReopenCount(t);
+  }
+  if (rows.length > 0 && validRows === 0) {
+    // Nonempty rows array, zero usable task objects: unknown, not 0.
+    return null;
   }
   return count;
 }

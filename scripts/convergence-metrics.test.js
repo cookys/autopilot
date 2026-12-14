@@ -24,10 +24,13 @@
 //   (robust)  JSON-null / non-object review or dispatch-ticket documents and a review file
 //             disappearing between read and stat are skipped + counted, never fatal; a statusless
 //             hetero manifest `{}` is skipped before the denominator; a missing-head review
-//             manifest never creates a ticket.
+//             manifest never creates a ticket; a truthy non-string `status` (e.g. `[]`, `{}`)
+//             never masks a valid string on `final_status` and is never String()-coerced into a
+//             bogus sample.
 //   (reopen)  a row carrying BOTH reopened=true and reopen_count=3 counts 3 (explicit count wins
 //             over the boolean); an unreadable --tasks-json makes revert_reopen null (unknown),
-//             distinct from an omitted file (git leg only).
+//             distinct from an omitted file (git leg only); a nonempty rows array whose entries
+//             are all invalid makes it null too, while a genuinely empty array keeps 0.
 // Sandbox: temp HOME, temp runs dir, temp git repo; GIT_CONFIG_GLOBAL via lib/test-git-env; the
 // fake fleet binary is never called (reconcile is stubbed via --reconcile-bin).
 const test = require('node:test');
@@ -418,6 +421,37 @@ test('metric 2: invalid samples are skipped before the denominator, never counte
   fs.rmSync(home, { recursive: true, force: true });
 });
 
+test('metric 2: truthy non-string status never masks a valid final_status; non-string is never coerced into a sample', () => {
+  const home = tmpHome();
+  const runs = path.join(home, 'runs');
+  fs.mkdirSync(runs);
+  // The review case: {"status":[],"final_status":"committed","commit":"abc"} — `[]` is truthy, so
+  // `String(m.status || m.final_status)` reads the ARRAY, String()s it to "" and the manifest is
+  // discarded as statusless even though final_status is a valid committed verdict. Post-fix the
+  // first NONEMPTY STRING among status / final_status wins and the run counts as output.
+  writeRuns(runs, 'hetero-masked.manifest.json', {
+    schema: 1, run_id: 'hetero-masked', started_epoch: Math.floor(Date.now() / 1000),
+    status: [], final_status: 'committed', commit: 'abc',
+  });
+  // {"status":{}}: `String({})` = "[object Object]" is truthy — pre-fix it entered the
+  // denominator as a bogus no-output sample (status !== 'committed' AND commit null). Post-fix
+  // it is not a string at all and the manifest is skipped.
+  writeRuns(runs, 'hetero-object-status.manifest.json', {
+    schema: 1, run_id: 'hetero-object-status', started_epoch: Math.floor(Date.now() / 1000),
+    status: {},
+  });
+  // Sanity: a valid no_op manifest still counts, so the fixture proves the rate, not a
+  // denominator-zero null.
+  writeRuns(runs, 'hetero-ok.manifest.json', heteroManifest('hetero-ok', 'no_op', null));
+  const skipped = { hetero_manifests: 0 };
+  const r = noOutputRate(runs, Date.now() - 7 * 86400e3, skipped);
+  assert.strictEqual(r.n, 2, 'the masked manifest is admitted (final_status committed); the object-status manifest is skipped');
+  assert.strictEqual(r.noOutput, 1, 'no_op counts; the committed-with-commit run is output');
+  assert.strictEqual(r.rate, 0.5);
+  assert.strictEqual(skipped.hetero_manifests, 1, 'only the {} status is skipped+counted');
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
 test('metric 1: a missing-head review manifest does not create a ticket (no p90 zero)', () => {
   const home = tmpHome();
   const runs = path.join(home, 'runs');
@@ -503,6 +537,25 @@ test('metric 3: reopenCount distinguishes omitted input from failed input', () =
   fs.writeFileSync(schema, JSON.stringify({ tasks: 'not-an-array' }));
   assert.strictEqual(reopenCount(schema, skippedSchema), null, 'malformed schema -> null');
   assert.strictEqual(skippedSchema.tasks_json, 1);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('metric 3: a nonempty rows array with no valid task object makes revert_reopen null (not a numeric 0)', () => {
+  const home = tmpHome();
+  const repo = fakeRepo(home, process.env); // contains one Revert "Merge ..." commit
+  const tasks = path.join(home, 'tasks.json');
+  // [null]: the only row is skipped as invalid — pre-fix the reopen leg stayed 0 and the
+  // combined metric returned the NUMBER 1 (git leg) reading as "no reopens" while the supplied
+  // rows carried zero usable task objects. Post-fix: null (unknown).
+  fs.writeFileSync(tasks, JSON.stringify([null]));
+  const out = compute(baseOpts({ runsDir: path.join(home, 'nonexistent'), repo: repo.work, tasksJson: tasks }), { HOME: home });
+  assert.strictEqual(out.revert_reopen, null, 'no usable task row -> combined metric unknown');
+  assert.strictEqual(out.skipped.tasks_json, 1);
+  // The distinction the fix must preserve: a GENUINELY EMPTY array is complete evidence of no
+  // reopens and keeps the numeric git-leg-only count.
+  fs.writeFileSync(tasks, JSON.stringify([]));
+  const outEmpty = compute(baseOpts({ runsDir: path.join(home, 'nonexistent'), repo: repo.work, tasksJson: tasks }), { HOME: home });
+  assert.strictEqual(outEmpty.revert_reopen, 1, 'empty rows array -> git leg only, numeric');
   fs.rmSync(home, { recursive: true, force: true });
 });
 

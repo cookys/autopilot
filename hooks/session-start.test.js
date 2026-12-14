@@ -5,7 +5,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { spawnSync, execFileSync } = require('child_process');
 
 test('compact SessionStart on a fat checkpoint stays within 3000 chars', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-ctxtrim-'));
@@ -167,5 +167,21 @@ test('fleet buffer warning survives externalization and count refresh', () => {
     assert.match(h.deferFleetToResume(slim, 'IN_FLIGHT 2 張\nWAITING_ON_PM 1 張'), /讀取失敗：ENOBUFS/);
     const summary = '## Fleet State\n!! 工作狀態未知 ENOBUFS\n在途 0，球在我 0，清單：x\n';
     assert.match(h.deferFleetToResume(summary, 'IN_FLIGHT 2 張\nWAITING_ON_PM 1 張'), /讀取失敗：ENOBUFS/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('unanswered list path on a FIFO never blocks the read', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-fifo-'));
+  try {
+    const fifo = path.join(dir, 'list');
+    execFileSync('mkfifo', [fifo]);
+    const h = require('../scripts/lib/compaction-handoff');
+    const body = `## Unanswered Fleet Messages (reserved, never cut)\n這 1 則在壓縮前到達，請重讀：\n- message from=member | keep me\n完整清單：${fifo}\n`;
+    const slim = h.slimForInjection(body);
+    assert.ok(slim.includes('keep me'), 'inline body must survive a FIFO list path');
+    assert.ok(!slim.includes(`${fifo}，用 fleet recent`), 'must not point at an unreadable FIFO list');
+    fs.writeFileSync(path.join(dir, 'real.txt'), 'full list');
+    const fileBody = body.replace(fifo, path.join(dir, 'real.txt'));
+    assert.ok(h.slimForInjection(fileBody).includes(`${path.join(dir, 'real.txt')}，用 fleet recent`));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

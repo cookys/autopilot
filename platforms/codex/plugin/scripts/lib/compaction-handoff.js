@@ -1008,7 +1008,10 @@ function slimSection(header, body) {
     const count = (body.match(/(?:這 |^)(\d+) 則/m) || [])[1];
     const file = (body.match(/^完整清單：(.+)$/m) || [])[1];
     if (count && file) {
-      try { fs.readFileSync(file); return `${count} 則未答，清單：${file}，用 fleet recent --unseen 讀\n\n`; } catch {}
+      // statSync first: a FIFO or device would block readFileSync forever with no writer.
+      try {
+        if (fs.statSync(file).isFile()) { fs.readFileSync(file); return `${count} 則未答，清單：${file}，用 fleet recent --unseen 讀\n\n`; }
+      } catch {}
     }
     return body;
   }

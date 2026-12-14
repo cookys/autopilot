@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-HKCHAIN.md@8ec9e186b32520fce75e5e0192ef4b3da46f7414#conv-HKCHAIN",
+  "plan_base_sha": "8ec9e186b32520fce75e5e0192ef4b3da46f7414",
+  "trio_artifact": "trio-conv-HKCHAIN.json",
+  "pm_ruling": "01M9V94HT5PSXH5PH9X1P428SF",
+  "note": "PM ruling 01M9V94HT5PSXH5PH9X1P428SF: one single-seat SHIP-AS-IS review (of 1e483e751cc23c03d8df44f38fda6d1e3a402b7d) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-HKCHAIN",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "1e483e751cc23c03d8df44f38fda6d1e3a402b7d",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=PreToolUse routing, guard preservation, fallback assertions, inventory parsing and Codex mirrors; evidence=both manifests preserve --pre and all 14 ordered members, both inventory parsers unwrap before parsing, and the test reads the live manifest and checks four routing outcomes including denial and fallback payload preservation. Reverting the routing change fails the hookq invocation assertion; conclusion=static inspection found no concrete in-scope regression or weakened existing gate. Tests were not executed per instruction.",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-bF6VTW",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "943beb4ccca5826983c1df51b659d3bcdb11cd99c788604d8606b8a32edf4f93",
+      "head_sha": "1e483e751cc23c03d8df44f38fda6d1e3a402b7d"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/hooks.json",
+      "mode": "100644",
+      "before": "a3da902a15cd07417460ed5b7a684cb3c10d26b9",
+      "after": "4b6e5687ed263dde59410fd0ba6fb1c2923990a9"
+    },
+    {
+      "path": "scripts/check-hook-inventory.js",
+      "mode": "100755",
+      "before": "0e33970ce71c9027ba401cc69333cf06ae116b4b",
+      "after": "aab2e750d2bfa1f20f6f0df7b66c80b47f0e319f"
+    }
+  ]
+}

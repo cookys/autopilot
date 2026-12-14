@@ -50,13 +50,14 @@ const CLASS_ORDER = ['safety', 'consistency', 'backlog'];
 // (state of the work and the reply), then backlog (M1: pm-backlog-stop-gate; it must stay last).
 const MEMBERS = [
   'native-msg-record', 'operator-quote-source-guard', // safety
-  'owner-question-guard', 'fleet-stop', 'pm-intake-b', 'askpm-remind', 'context-land-gate', 'inbox-drain-gate', 'per-turn-gate', 'pm-p0-stop-gate', 'pm-own-fault-gate', // consistency
+  'redo-on-reject', 'owner-question-guard', 'fleet-stop', 'pm-intake-b', 'askpm-remind', 'context-land-gate', 'inbox-drain-gate', 'per-turn-gate', 'pm-p0-stop-gate', 'pm-own-fault-gate', // consistency
   'pm-backlog-stop-gate', // backlog (M1): must stay last
 ];
 // timeoutMs mirrors the member's former hooks.json timeout (owner-question-guard had none; R8 caps the fleet-reading members at 3 s: their own fleet budget is 1 s).
 const META = {
   'native-msg-record': { cls: 'safety', timeoutMs: 5000 },
   'operator-quote-source-guard': { cls: 'safety', timeoutMs: 5000 },
+  'redo-on-reject': { cls: 'consistency', timeoutMs: 5000 },
   'owner-question-guard': { cls: 'consistency', timeoutMs: 3000 },
   'fleet-stop': { cls: 'consistency', timeoutMs: 3000 },
   'pm-intake-b': { cls: 'consistency', timeoutMs: 8000 },

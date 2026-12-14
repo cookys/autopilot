@@ -155,6 +155,11 @@
     "reason": "Stop: resume seat resolution via pm-resume whoami (identity cache)"
   },
   {
+    "file": "redo-on-reject.js",
+    "sites": 1,
+    "reason": "Stop: `fleet task show` reads the assignee for a rejected task"
+  },
+  {
     "file": "session-start.js",
     "sites": 1,
     "reason": "SessionStart: ownerAddress/resolveFleetSeat helpers (identity cache); not a tool call"

@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-D0P6.md@1d18c4bb9129de9c310d6022f617084a0aeee093#conv-D0P6",
+  "plan_base_sha": "1d18c4bb9129de9c310d6022f617084a0aeee093",
+  "trio_artifact": "trio-conv-D0P6.json",
+  "pm_ruling": "01M9SR08N7NMYB1CH2H962ZBD8",
+  "note": "PM ruling 01M9SR08N7NMYB1CH2H962ZBD8: one single-seat SHIP-AS-IS review (of 710b4c06f106d2ea5ac6dc48c637de2819be2b72) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-D0P6",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "710b4c06f106d2ea5ac6dc48c637de2819be2b72",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=timestamp separator validation, negative control, mirror consistency and existing gates; evidence=both implementations use identical [Tt ] separators, the regression test checks actual CLI exit 2, the reverted separator mutation checks exit 0, and existing timestamp assertions remain intact; conclusion=the diff closes the whitespace acceptance gap without weakening existing validation or introducing an in-scope defect",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-bG8rLr",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "4de41f70a4f81103f589da7e7d6443727ed7468bbf11ce03236574b7438956f8",
+      "head_sha": "710b4c06f106d2ea5ac6dc48c637de2819be2b72"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/_shared/hook-log.js",
+      "mode": "100644",
+      "before": "940424b3c567b1d2ff562561106fba4706753cfe",
+      "after": "3e4093ff52168d474b025de93700b75eb8601498"
+    },
+    {
+      "path": "hooks/depth0-delegate-gate.js",
+      "mode": "100644",
+      "before": "a1f583eb4eb9a1f0385b2a49221c60b0a84dbfed",
+      "after": "e13da1888431c0b66f6c31c768022b01509b9dbc"
+    },
+    {
+      "path": "scripts/hook-log-tally.js",
+      "mode": "100644",
+      "before": null,
+      "after": "92350b9ccd6c6366ec4907851ae24a0485567bf0"
+    }
+  ]
+}

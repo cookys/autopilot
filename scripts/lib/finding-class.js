@@ -293,11 +293,12 @@ function escalateTarget(currentEngine, ladder) {
   return next || 'lane-seat';
 }
 
-// Rule 1 (review convergence guards): a blocking severity (Critical/Major) finding counts as a
-// blocker only when it carries an attachable failure scenario — the input or state that leads to
-// the wrong result. One that cannot attach one is demoted to a note: severity "Minor", with the
-// existing no_reachable_scenario vocabulary recorded, so it never enters a fix round. The same
-// rule already governs the plan loop (scripts/lib/plan-review-findings.js demoteNoReachableScenario).
+// Rule 1 (review convergence guards) + depth0-R (PM ruling 01M9SS39Q6 item 3): a blocking severity
+// (Critical/Major) finding counts as a blocker only when it carries an attachable failure scenario
+// AND is not a test/coverage-shaped class. One that fails either test is demoted to a note:
+// severity "Minor", with the existing demotion vocabulary recorded (no_reachable_scenario /
+// coverage_class), so it never enters a fix round. The same no-scenario rule already governs the
+// plan loop (scripts/lib/plan-review-findings.js demoteNoReachableScenario).
 function isBlockingSeverity(severity) {
   return severity === 'Critical' || severity === 'Major';
 }
@@ -310,18 +311,37 @@ function failureScenarioAttached(finding) {
   return typeof finding.failure_scenario === 'string' && finding.failure_scenario.trim() !== '';
 }
 
+// depth0-R (PM ruling 01M9SS39Q6 item 3): a finding whose class is test/coverage-shaped is a
+// coverage note, never a product defect — at the generation cap it is auto-demoted like a finding
+// with no reachable scenario. The class vocabulary is normalised (case, space/underscore, dashes)
+// so "test_coverage", "Test Coverage" and "negative control" all match.
+const COVERAGE_CLASS_RE = /test|coverage|negative[- ]?control/;
+
+function isCoverageClass(klass) {
+  return COVERAGE_CLASS_RE.test(normalizeClass(klass));
+}
+
 // Returns { finding, demoted }: the input object, or the same finding at severity "Minor" with
-// demoted_to_note / demotion_reason fields when a blocking severity carried no attachable scenario.
+// demoted_to_note / demotion_reason fields when a blocking severity carried no attachable scenario
+// (no_reachable_scenario) or a test/coverage-shaped class (coverage_class). A coverage class
+// demotes even when a scenario is written (the ruling's OR), and a defect with a written scenario
+// is never demoted.
 function demoteNoScenario(finding) {
-  if (!finding || !isBlockingSeverity(finding.severity) || failureScenarioAttached(finding)) {
+  if (!finding || !isBlockingSeverity(finding.severity)) {
     return { finding, demoted: false };
   }
+  const coverage = isCoverageClass(finding.class);
+  const noScenario = !failureScenarioAttached(finding);
+  if (!coverage && !noScenario) {
+    return { finding, demoted: false };
+  }
+  const reason = coverage ? 'coverage_class' : 'no_reachable_scenario';
   return {
     finding: {
       ...finding,
       severity: 'Minor',
       demoted_to_note: true,
-      demotion_reason: 'no_reachable_scenario',
+      demotion_reason: reason,
     },
     demoted: true,
   };
@@ -482,6 +502,7 @@ module.exports = {
   escalateTarget,
   isBlockingSeverity,
   failureScenarioAttached,
+  isCoverageClass,
   demoteNoScenario,
 };
 

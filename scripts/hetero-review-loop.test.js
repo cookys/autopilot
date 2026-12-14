@@ -148,9 +148,16 @@ test('(d) --allow-same-family lets same-family --seats through with stderr warni
 // string carrying the given findings (class/class_sites/text), so collect exercises the
 // structured-review id generation path.
 function writeFindingsDispatchStub(dir, name, findings) {
+  return writeReviewStub(dir, name, findings);
+}
+
+// Same as writeFindingsDispatchStub but the seat verdict is passed through: a SHIP-AS-IS seat
+// response with blocking findings exercises the cap demotion at finalize (test (k)), where the
+// verdict must come from the re-derived state, not the seat's opinion.
+function writeReviewStub(dir, name, findings, verdict = 'FIX-THEN-SHIP') {
   const review = {
     status: 'reviewed',
-    verdict: 'FIX-THEN-SHIP',
+    verdict,
     findings: JSON.stringify({ findings }),
   };
   const stub = path.join(dir, `dispatch-stub-${name}.sh`);
@@ -571,5 +578,163 @@ test('(j) Major-default without failure_scenario (omitted or non-canonical sever
     assert.equal(nonCanonical.collected[0].severity, 'Minor', `the demoted non-canonical-severity finding must be recorded as Minor, got ${nonCanonical.collected[0].severity}`);
     assert.equal(nonCanonical.collected[0].demoted_to_note, true, 'the demoted non-canonical-severity finding must carry demoted_to_note');
     assert.equal(nonCanonical.collected[0].demotion_reason, 'no_reachable_scenario', 'the demoted non-canonical-severity finding must carry the no_reachable_scenario reason');
+  });
+});
+
+// depth0-R (PM ruling 01M9SS39Q6 item 3), end to end through finalize: at the generation cap the
+// remaining blockers that are test-coverage shaped or name no reachable scenario are auto-demoted
+// to notes (verdict SHIP-AS-IS, no hands-brief) and a follow-up ticket draft JSON is written; a
+// blocker WITH a written reachable scenario (product defect) still blocks (FIX-THEN-SHIP, draft
+// absent). Negative control: remove the cap-demote block in handleFinalize and the demoted case's
+// verdict flips to FIX-THEN-SHIP (red) and its draft file is missing.
+test('(k) cap demotion: coverage/no-scenario blockers become notes with a draft; reachable defect still blocks', () => {
+  withTempRepo((ctx) => {
+    // One full cap case per phase: g1 (Minor note, class gate fed by a class_scan report) -> g2
+    // (the cap judgment). Phases are independent chains; generation numbers are never reused.
+    // The coverage case writes a blocking Major with a scenario (validateReviewText passes it, the
+    // cap block demotes it at finalize), so the cap judgment is what flips the verdict — not the
+    // admission demotion. Negative control: remove the cap-demote block in handleFinalize and the
+    // coverage case's verdict stays FIX-THEN-SHIP (red) with no draft file.
+    const runCapCase = (phase, g2Findings, stubVerdict = 'FIX-THEN-SHIP') => {
+      const g1Findings = [{ class: 'logic-drift', class_sites: ['file.txt:1'], severity: 'Minor', text: 'style note in file.txt' }];
+      fs.mkdirSync(path.join(ctx.ledgerDir, `review-${phase}`), { recursive: true });
+      fs.writeFileSync(path.join(ctx.ledgerDir, `review-${phase}`, 'class-scan.json'), JSON.stringify({
+        class_scan: [{ class: 'logic-drift', sites: [{ site: 'file.txt:1', test: 'file.test.js' }] }],
+      }));
+      const g1Stub = writeFindingsDispatchStub(ctx.dir, `k-${phase}-g1`, g1Findings);
+      const g1Collect = spawnSync(
+        process.execPath,
+        [
+          LOOP_SCRIPT,
+          'collect',
+          '--phase', phase,
+          '--generation', '1',
+          '--branch', 'HEAD',
+          '--phase-base', ctx.baseSha,
+          '--repo-root', ctx.dir,
+          '--ledger', ctx.ledgerDir,
+          '--implementer-engine', 'claude-sonnet-4-6',
+          '--fleet-task', '01M80G8NR1KYG7ZVK5KJA80YX3',
+          '--seats', 'gpt-m1/low@codex',
+        ],
+        {
+          cwd: ctx.dir,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            AUTOPILOT_DISPATCH_REVIEW_SCRIPT: g1Stub,
+            FLEET_BIN: ctx.fleetStub,
+            AUTOPILOT_STATE_DIR: path.join(ctx.dir, '.state'),
+          },
+        },
+      );
+      assert.equal(g1Collect.status, 0, `expected g1 collect exit 0, got ${g1Collect.status}: ${g1Collect.stderr}`);
+      const g1Dispositions = path.join(ctx.dir, `dispositions-${phase}-g1.json`);
+      const g1Collected = JSON.parse(fs.readFileSync(path.join(ctx.ledgerDir, `review-${phase}`, 'g1', 'findings.json'), 'utf8')).findings;
+      fs.writeFileSync(g1Dispositions, JSON.stringify({
+        schema_version: 1,
+        phase,
+        generation: 1,
+        findings: g1Collected.map((f) => ({ id: f.id, disposition: 'deferred', rationale: 'deferred in sandbox test' })),
+      }));
+      const g1Finalize = spawnSync(
+        process.execPath,
+        [
+          LOOP_SCRIPT,
+          'finalize',
+          '--phase', phase,
+          '--generation', '1',
+          '--dispositions', g1Dispositions,
+          '--repo-root', ctx.dir,
+          '--ledger', ctx.ledgerDir,
+        ],
+        { cwd: ctx.dir, encoding: 'utf8' },
+      );
+      assert.equal(g1Finalize.status, 0, `expected g1 finalize exit 0, got ${g1Finalize.status}: ${g1Finalize.stderr}`);
+
+      // Generation 2 (the code-loop cap, repair-recheck CODE_CAP): a new commit so the delta is
+      // non-empty, then collect + finalize — the cap judgment.
+      fs.writeFileSync(path.join(ctx.dir, `g2-${phase}.js`), 'const g2 = 1;\n');
+      const gitArgs = ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false'];
+      const add = spawnSync('git', [...gitArgs, 'add', `g2-${phase}.js`], { cwd: ctx.dir, encoding: 'utf8' });
+      assert.equal(add.status, 0, `git add failed: ${add.stderr}`);
+      const commit = spawnSync('git', [...gitArgs, 'commit', '-m', `g2 work ${phase}`], { cwd: ctx.dir, encoding: 'utf8' });
+      assert.equal(commit.status, 0, `git commit failed: ${commit.stderr}`);
+
+      const g2Stub = writeReviewStub(ctx.dir, `k-${phase}-g2`, g2Findings, stubVerdict);
+      const g2Collect = spawnSync(
+        process.execPath,
+        [
+          LOOP_SCRIPT,
+          'collect',
+          '--phase', phase,
+          '--generation', '2',
+          '--branch', 'HEAD',
+          '--repo-root', ctx.dir,
+          '--ledger', ctx.ledgerDir,
+          '--implementer-engine', 'claude-sonnet-4-6',
+          '--fleet-task', '01M80G8NR1KYG7ZVK5KJA80YX3',
+          '--seats', 'gpt-m1/low@codex',
+        ],
+        {
+          cwd: ctx.dir,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            AUTOPILOT_DISPATCH_REVIEW_SCRIPT: g2Stub,
+            FLEET_BIN: ctx.fleetStub,
+            AUTOPILOT_STATE_DIR: path.join(ctx.dir, '.state'),
+          },
+        },
+      );
+      assert.equal(g2Collect.status, 0, `expected g2 collect exit 0, got ${g2Collect.status}: ${g2Collect.stderr}`);
+      const g2Collected = JSON.parse(fs.readFileSync(path.join(ctx.ledgerDir, `review-${phase}`, 'g2', 'findings.json'), 'utf8')).findings;
+      const g2Dispositions = path.join(ctx.dir, `dispositions-${phase}-g2.json`);
+      fs.writeFileSync(g2Dispositions, JSON.stringify({
+        schema_version: 1,
+        phase,
+        generation: 2,
+        findings: g2Collected.map((f) => ({ id: f.id, disposition: 'verified', rationale: 'verified in sandbox test' })),
+      }));
+      const fin2 = spawnSync(
+        process.execPath,
+        [
+          LOOP_SCRIPT,
+          'finalize',
+          '--phase', phase,
+          '--generation', '2',
+          '--dispositions', g2Dispositions,
+          '--repo-root', ctx.dir,
+          '--ledger', ctx.ledgerDir,
+        ],
+        { cwd: ctx.dir, encoding: 'utf8' },
+      );
+      assert.equal(fin2.status, 0, `expected g2 finalize exit 0, got ${fin2.status}: ${fin2.stderr}`);
+      const receipt = JSON.parse(fs.readFileSync(path.join(ctx.ledgerDir, `receipt-${phase}.json`), 'utf8'));
+      return receipt;
+    };
+
+    // Coverage class WITH a written scenario: still demoted at the cap (the ruling's OR) ->
+    // SHIP-AS-IS + draft. The finding enters g2 blocking (a scenario is attached), so the cap
+    // block — not the admission demotion — is what makes it a note.
+    const covNoScenario = runCapCase('k-cov', [
+      { class: 'test-coverage', class_sites: ['c.js:1'], severity: 'Major', failure_scenario: 'input X -> wrong result', text: 'coverage gap in c.js' },
+    ]);
+    assert.equal(covNoScenario.verdict, 'SHIP-AS-IS', `a coverage-class blocker must not block at the cap, got ${covNoScenario.verdict}`);
+    const draftPath = path.join(ctx.ledgerDir, 'review-k-cov', 'cap-followup-draft.json');
+    assert.equal(fs.existsSync(draftPath), true, 'the follow-up ticket draft must be written');
+    const draft = JSON.parse(fs.readFileSync(draftPath, 'utf8'));
+    assert.equal(draft.artifact_type, 'cap_followup_ticket_draft');
+    assert.equal(draft.demotions.length, 1);
+    assert.equal(draft.demotions[0].reason, 'coverage_class');
+    assert.equal(covNoScenario.cap_demotions.length, 1, 'the receipt records the cap demotion');
+
+    // Reachable-scenario product defect: still blocks at the cap -> FIX-THEN-SHIP, no draft.
+    const defect = runCapCase('k-defect', [
+      { class: 'logic-drift', class_sites: ['c.js:1'], severity: 'Major', failure_scenario: 'empty input list -> uncaught TypeError', text: 'real defect in c.js' },
+    ]);
+    assert.equal(defect.verdict, 'FIX-THEN-SHIP', `a reachable-scenario defect must still block at the cap, got ${defect.verdict}`);
+    assert.equal(fs.existsSync(path.join(ctx.ledgerDir, 'review-k-defect', 'cap-followup-draft.json')), false, 'no follow-up draft when nothing was demoted');
+    assert.equal(defect.open_findings.length, 1, 'the blocking defect rides in open_findings');
   });
 });

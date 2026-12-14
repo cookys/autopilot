@@ -326,3 +326,42 @@ test('fix-round CLI rejects a missing class_scan and escalates a repeated class'
   assert.equal(quiet.status, 'accepted');
   assert.equal(quiet.reason, undefined);
 });
+
+// depth0-R (PM ruling 01M9SS39Q6 item 3): demoteNoScenario now demotes a blocking finding whose
+// class is test-coverage shaped (even with a scenario written) with reason coverage_class, and a
+// blocking finding with no scenario keeps no_reachable_scenario. A product defect with a written
+// scenario is untouched.
+// Negative control: restore the pre-depth0-R condition (demote only on a missing scenario) and the
+// coverage_case assertions below turn red.
+test('demoteNoScenario: coverage class demotes with coverage_class, defect with scenario stays', () => {
+  const covNoScenario = findingClass.demoteNoScenario({
+    severity: 'Major', class: 'test-coverage', class_sites: ['a.js:1'], text: 'coverage gap',
+  });
+  assert.equal(covNoScenario.demoted, true);
+  assert.equal(covNoScenario.finding.severity, 'Minor');
+  assert.equal(covNoScenario.finding.demotion_reason, 'coverage_class');
+  const covWithScenario = findingClass.demoteNoScenario({
+    severity: 'Major', class: 'test_coverage', class_sites: ['a.js:1'], failure_scenario: 'input -> wrong', text: 'coverage gap',
+  });
+  assert.equal(covWithScenario.demoted, true, 'a coverage class demotes even with a scenario written');
+  assert.equal(covWithScenario.finding.demotion_reason, 'coverage_class');
+  const negControl = findingClass.demoteNoScenario({
+    severity: 'Major', class: 'negative-control', class_sites: ['a.js:1'], failure_scenario: 'input -> wrong', text: 'x',
+  });
+  assert.equal(negControl.demoted, true);
+  assert.equal(negControl.finding.demotion_reason, 'coverage_class');
+  const noScenario = findingClass.demoteNoScenario({
+    severity: 'Major', class: 'logic-drift', class_sites: ['a.js:1'], text: 'no scenario',
+  });
+  assert.equal(noScenario.demoted, true);
+  assert.equal(noScenario.finding.demotion_reason, 'no_reachable_scenario');
+  const defect = findingClass.demoteNoScenario({
+    severity: 'Major', class: 'logic-drift', class_sites: ['a.js:1'], failure_scenario: 'empty input -> uncaught TypeError', text: 'defect',
+  });
+  assert.equal(defect.demoted, false, 'a product defect with a reachable scenario is not demoted');
+  assert.equal(defect.finding.severity, 'Major');
+  const minor = findingClass.demoteNoScenario({
+    severity: 'Minor', class: 'test-coverage', class_sites: ['a.js:1'], text: 'note',
+  });
+  assert.equal(minor.demoted, false, 'a non-blocking severity is never demoted');
+});

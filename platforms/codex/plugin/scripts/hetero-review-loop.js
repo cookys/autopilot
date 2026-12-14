@@ -571,6 +571,71 @@ const EMOJI_TO_WORD = {
   '🔵': 'Suggestion',
 };
 
+// depth0-R (PM ruling 01M9SS39Q6 item 3): at the generation cap the remaining blockers that are
+// only test-coverage shaped, or that name no reachable scenario, are auto-demoted to notes and a
+// follow-up ticket draft is written — the merge is not held for them. Only a blocking finding with
+// a written reachable scenario (a product defect) still blocks. Shared with the convergence
+// arithmetic (scripts/lib/loop-convergence.js) through finding-class.js.
+const CAP_DEMOTE_REASONS = new Set(['no_reachable_scenario', 'coverage_class']);
+const CAP_FOLLOWUP_DRAFT = 'cap-followup-draft.json';
+
+// One finding of the finalized generation at the cap, already admitted: the demotion decision plus
+// the fields the follow-up draft needs. A finding demoted AT ADMISSION (demoted_to_note, severity
+// already Minor — M1a) is demoted again here with the same reason, so the cap judgment records every
+// note the ruling covers; anything still blocking (a product defect with a written reachable
+// scenario) returns { demoted: false } and keeps blocking. Returns { demoted: false } for anything
+// that is not a demotion candidate, so the verdict logic never sees a demoted blocker as blocking.
+function capDemoteDecision(finding) {
+  if (finding && finding.demoted_to_note === true) {
+    const reason = CAP_DEMOTE_REASONS.has(finding.demotion_reason) ? finding.demotion_reason : 'no_reachable_scenario';
+    return {
+      demoted: true,
+      id: finding.id,
+      severity: finding.severity,
+      klass: finding.class,
+      text: finding.text,
+      seat: finding.seat,
+      reason,
+      failure_scenario: typeof finding.failure_scenario === 'string' ? finding.failure_scenario.trim() : '',
+    };
+  }
+  const { finding: demotedFinding, demoted } = findingClass.demoteNoScenario(finding);
+  if (!demoted) return { demoted: false };
+  return {
+    demoted: true,
+    id: finding.id,
+    severity: finding.severity,
+    klass: finding.class,
+    text: finding.text,
+    seat: finding.seat,
+    reason: demotedFinding.demotion_reason,
+    failure_scenario: typeof finding.failure_scenario === 'string' ? finding.failure_scenario.trim() : '',
+  };
+}
+
+// The follow-up ticket draft JSON: one entry per auto-demoted blocker. It is a draft for the caller
+// to open a fleet ticket from — never a fleet call, never the main line (PM ruling: 自動開一張跟進單，
+// 不回主線、不回 PM). Written under the review phase dir; the receipt pins its path + sha256.
+function capFollowupDraftDocument(phase, generation, decisions) {
+  return {
+    schema_version: 1,
+    artifact_type: 'cap_followup_ticket_draft',
+    phase,
+    generation,
+    policy_reason: 'generation_cap_auto_demoted',
+    demotions: decisions.map((d) => ({
+      id: d.id,
+      severity: d.severity,
+      class: d.klass,
+      text: d.text,
+      seat: d.seat,
+      reason: d.reason,
+      failure_scenario: d.failure_scenario || null,
+    })),
+    written_at: new Date().toISOString(),
+  };
+}
+
 // A seat may head a finding with a coloured-marker glyph outside the four-level vocabulary (a GLM seat
 // used the green circle on 2026-11-03, which aborted the whole round). That finding is kept, never
 // dropped: it is filed at the conservative level (Major, so depth-0 has to judge it, never silently
@@ -1638,6 +1703,12 @@ async function handleCollect(flags) {
           text,
           class: admitted.class,
           class_sites: admitted.class_sites,
+          // depth0-R: the scenario travels with the finding into the ledger. The cap judgment
+          // (finalize, generation >= CODE_CAP) reads it back to tell a demotion candidate from a
+          // product defect that still blocks; without it every persisted blocker looks unattached.
+          ...(typeof admitted.failure_scenario === 'string' && admitted.failure_scenario.trim()
+            ? { failure_scenario: admitted.failure_scenario.trim() }
+            : {}),
           ...(admitted.demoted_to_note ? {
             demoted_to_note: true,
             demotion_reason: admitted.demotion_reason,
@@ -2257,6 +2328,39 @@ async function handleFinalize(flags) {
     }
   }
 
+  // depth0-R (PM ruling 01M9SS39Q6 item 3): at the generation cap the remaining blockers that are
+  // only test-coverage shaped, or that name no reachable scenario, are auto-demoted to notes and a
+  // follow-up ticket draft is written — the merge is not held for them. Only a blocking finding with
+  // a written reachable scenario (a product defect) still blocks. Runs before the verdict derive so
+  // the demoted findings leave the blocking set; the on-disk findings snapshot is rewritten with the
+  // demoted severities and the chain entry's findings_sha256 recomputed, so the checker's
+  // re-derivation (which reads the same file and sha) sees notes, never blockers.
+  let capDemotions = [];
+  if (generation >= repairRecheck.CODE_CAP) {
+    const genFindings = findingsByGeneration.get(generation) || [];
+    for (const f of genFindings) {
+      if (!f || typeof f !== 'object') continue;
+      const decision = capDemoteDecision(f);
+      if (decision.demoted) capDemotions.push(decision);
+    }
+    if (capDemotions.length > 0) {
+      const rewritten = genFindings.map((f) => {
+        if (!f || typeof f !== 'object') return f;
+        const { finding: demotedFinding } = findingClass.demoteNoScenario(f);
+        return demotedFinding;
+      });
+      findingsByGeneration.set(generation, rewritten);
+      const rewrittenJson = `${JSON.stringify({ findings: rewritten }, null, 2)}\n`;
+      writeFileSyncAtomic(findingsPath, rewrittenJson);
+      targetChainEntry.findings_sha256 = crypto.createHash('sha256').update(rewrittenJson).digest('hex');
+      const draftPath = path.join(reviewPhaseDir, CAP_FOLLOWUP_DRAFT);
+      const draft = capFollowupDraftDocument(phase, generation, capDemotions);
+      writeFileSyncAtomic(draftPath, `${JSON.stringify(draft, null, 2)}\n`);
+      targetChainEntry.cap_demoted = capDemotions.map((d) => ({ id: d.id, reason: d.reason }));
+      console.error(`WARN: generation ${generation} is at the cap (${repairRecheck.CODE_CAP}): ${capDemotions.length} blocker(s) auto-demoted to notes (coverage-class or no reachable scenario); follow-up ticket draft at ${draftPath}. Only a blocker with a written reachable scenario still blocks the merge.`);
+    }
+  }
+
   // Derive final verdict, open findings, and closed findings using shared routine
   const derived = deriveReceiptState(chain, findingsByGeneration, dispositionsByGeneration);
   if (derived.unmatched_resolutions.length > 0) {
@@ -2512,6 +2616,10 @@ async function handleFinalize(flags) {
     chain,
     verdict,
     open_findings: openFindings,
+    ...(capDemotions.length ? {
+      cap_demotions: capDemotions.map((d) => ({ id: d.id, severity: d.severity, class: d.klass, reason: d.reason })),
+      cap_followup_draft: { path: `review-${phase}/${CAP_FOLLOWUP_DRAFT}`, sha256: crypto.createHash('sha256').update(fs.readFileSync(path.join(reviewPhaseDir, CAP_FOLLOWUP_DRAFT))).digest('hex') },
+    } : {}),
     ...(targetChainEntry.same_class_escalation ? { same_class_escalation: targetChainEntry.same_class_escalation } : {}),
     ...(unresolvedAllowed ? { unresolved_allowed: unresolvedAllowed } : {}),
     ...(genSubstitutedSeats.length ? {

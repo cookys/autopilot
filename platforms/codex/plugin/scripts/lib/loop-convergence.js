@@ -5,6 +5,7 @@
 
 const crypto = require('crypto');
 const repairRecheck = require('./repair-recheck');
+const { isCoverageClass } = require('./finding-class');
 
 const POLICY_VERSION = 2;
 // CAP is the code-loop ceiling. Plan receipts pass kind 'plan' (PLAN_CAP). Do not hardcode either number.
@@ -159,7 +160,13 @@ function classifyFindings({ generation, findings, priorBlockers, locusChanged })
       return { ...finding, class: 're_raised', reason: 'accepted_blocker_re_raised', joins: acceptedId };
     }
     if (generation >= 2 && finding.severity === 'blocking' && scenario.trim() === '') {
+      // depth0-R (PM ruling 01M9SS39Q6 item 3): a blocking finding with no written reachable
+      // scenario is auto-demoted; a finding with a reachable scenario stays blocking.
       return { ...finding, class: 'demoted', reason: 'no_reachable_scenario' };
+    }
+    if (generation >= 2 && finding.severity === 'blocking' && isCoverageClass(finding.class)) {
+      // depth0-R: a test/coverage-shaped class is a coverage note even with a scenario written.
+      return { ...finding, class: 'demoted', reason: 'coverage_class' };
     }
     if (refutedAt.has(finding.locus_key)) {
       if (!locusChanged(finding.locus_key)) {

@@ -7,7 +7,7 @@
 #
 # USAGE:
 #   bash scripts/dispatch-ticket.sh <26-char ULID> [--goal "<one line>"] [--repo-root DIR]
-#       [--dry-run] [--rerun]
+#       [--dry-run]
 #
 #   <26-char ULID>  the fleet ticket to dispatch (same grammar ticket-run.sh accepts).
 #   --goal          one extra line appended after the ticket's own goal text (the ticket body
@@ -20,26 +20,18 @@
 #                   is refused.
 #   --dry-run       write the brief and print its path and the ticket-run command that WOULD run, start
 #                   nothing, exit 0.
-#   --rerun         rerun a ticket whose previous job ended in a FAILED terminal state (anything
-#                   terminal but "merged"): the finished job's files are archived ONLY once a
-#                   real launch has passed its precheck (<job file>.<terminal>.<epoch>{,.log},
-#                   collision-free; the wrapper is built BEFORE the archival, a failed move
-#                   restores the first file, and a failed synchronous launch restores both
-#                   archived files) and the launch proceeds. A preview (--dry-run) or a refusal
-#                   never archives. Without --rerun a finished job is never rerun: a finished run
-#                   is reported (exit 1) and a gate-refused run is printed with its guard text
-#                   (exit 5). "merged" is never rerun even with the flag — the terminal state is
-#                   read from the job file ALONE, so a merged job whose dispatch log was removed
-#                   is still rejected before any log is consulted — and a guard-refused
-#                   run stays exit 5 even with the flag: clear the guard condition first.
-#                   --rerun is verified BEFORE the precheck and refuses (exit 1) unless the
-#                   existing job's terminal is explicitly FAILED (a known ticket-run terminal
-#                   that is not "running"/"merged"/"dry_run"): a running job, a job whose
-#                   terminal cannot be read or parsed, or a dispatch log that exists but cannot
-#                   be checked for guard text are all refused, never launched. Concurrent
-#                   invocations for the same ticket are serialized by a per-ticket flock
-#                   (<runs dir>/<id>.lock); once the lock is held the original FAILED job is
-#                   revalidated (same rule) before anything is archived.
+#
+# FIXED RULE (no --rerun): the script NEVER archives or reruns a finished job. When the
+# job file for the ticket already exists, a real invocation is REFUSED (exit 1) with two
+# lines: the old job's terminal state, and one copy-pasteable `mv` command moving the old
+# job file and its dispatch log to <name>.prev.<epoch> — the operator runs it by hand and
+# re-invokes. The ONE exception: a dry_run preview artifact WITH NO dispatch log behind it
+# (a --dry-run invocation leaves the brief but never starts a run, so such a job file is a
+# stale preview, not a finished run) falls through to the normal launch. "merged" is never
+# rerun either — its terminal is read from the job file ALONE, so a merged job whose
+# dispatch log was removed is still rejected before any log is consulted — and a
+# guard-refused run stays exit 5: the guard condition must be cleared first (the hint
+# line says so).
 #
 # BEHAVIOUR:
 #   1. read  `fleet task show <id> --json` (warning lines on stderr tolerated; stdout parsed
@@ -94,14 +86,11 @@
 #            same id (the run is detached, so this script never waits on it): when the
 #            job file already carries a FAILED terminal (a known ticket-run terminal that
 #            is not "running"/"merged"/"dry_run") and the dispatch log carries a guard
-#            line. `--rerun` overrides the finished-run reading for FAILED terminals
-#            ("merged" is never rerun): the finished job's files are archived, not
-#            deleted, and the launch proceeds. A guard-refused run stays exit 5 even
-#            with --rerun — the guard condition must be cleared first (the hint line
-#            says so). An existing job whose state is NOT verifiably FAILED (running,
-#            unreadable, unparseable, or a terminal outside the known list) or whose
-#            dispatch log exists but cannot be checked for guard text refuses a rerun
-#            (exit 1): a rerun is never launched on an unverified state.
+#            line, the guard text is printed verbatim (exit 5) — the guard condition is
+#            cleared first. An existing job is never archived or rerun automatically: the
+#            fixed rule refuses (exit 1), printing the old terminal state and one
+#            copy-pasteable `mv` command to <name>.prev.<epoch> (merged-without-log
+#            included: "merged" is read from the job file alone, before any log).
 #
 # TEST SEAMS (env):
 #   AUTOPILOT_FLEET_BIN / FLEET_BIN       the fleet binary (default fleet; tests point it at a stub)
@@ -111,15 +100,14 @@
 #   AUTOPILOT_DISPATCH_RUNS_DIR           the runs dir for --out (same knob dispatch-refill.sh uses)
 #   AUTOPILOT_DISPATCH_LOG_DIR            the dispatch log's dir (default = the runs dir); a test
 #                                         points it at a read-only dir to force a SYNCHRONOUS
-#                                         launch failure (the log redirection fails) — the
-#                                         rerun-launch-rollback path
+#                                         launch failure (the log redirection fails)
 #
-# EXIT: 0 dispatched or dry-run; 1 the background start failed, a previous run of this id
-#       already finished without merging (use --rerun to rerun a verifiably FAILED terminal), or
-#       a --rerun whose existing job state could NOT be verified (running, unreadable, unparseable,
-#       an unknown terminal, an unreadable dispatch log, or a job replaced under the ticket lock);
+# EXIT: 0 dispatched or dry-run; 1 the background start failed, or the job file for this id
+#       already exists and is not a dry_run preview without a dispatch log (the fixed rule:
+#       the old job's terminal state plus one copy-pasteable `mv` line to <name>.prev.<epoch>
+#       are printed; nothing is moved and nothing is launched);
 #       2 usage; 3 ticket unreadable (fleet error / no JSON); 4 repo root, brief dir or runs dir
-#       unusable (incl. the launch wrapper or the ticket lock file); 5 the launch was refused —
+#       unusable (incl. the launch wrapper); 5 the launch was refused —
 #       by the synchronous pre-launch precheck (blocked:/try: printed), or by a gate a
 #       LATER invocation reads off a finished run (step 9).
 #
@@ -138,23 +126,21 @@ TASK_ID_RE='^[0-9A-HJKMNP-TV-Z]{26}$'
 TIMEOUT_FLEET=20
 TIMEOUT_RESOLVE=60
 TIMEOUT_PRECHECK=120
-TIMEOUT_LOCK=120
 
 usage() {
   cat >&2 <<'EOF'
-usage: bash scripts/dispatch-ticket.sh <26-char ULID> [--goal "<one line>"] [--repo-root DIR] [--dry-run] [--rerun]
+usage: bash scripts/dispatch-ticket.sh <26-char ULID> [--goal "<one line>"] [--repo-root DIR] [--dry-run]
 EOF
   exit 2
 }
 
 # ---- args -------------------------------------------------------------------------------------------
-TICKET="" ; GOAL="" ; REPO_ROOT_FLAG="" ; DRY_RUN=0 ; RERUN=0
+TICKET="" ; GOAL="" ; REPO_ROOT_FLAG="" ; DRY_RUN=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --goal)      [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; GOAL="$2"; shift 2 ;;
     --repo-root) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REPO_ROOT_FLAG="$2"; shift 2 ;;
     --dry-run)   DRY_RUN=1; shift ;;
-    --rerun)     RERUN=1; shift ;;
     -h|--help)   usage ;;
     --*)         echo "dispatch-ticket: unknown flag: $1" >&2; usage ;;
     *)
@@ -183,171 +169,33 @@ out_dir="$(runs_dir)"
 out_file="$out_dir/dispatch-ticket-$TICKET.json"
 # Test seam (AUTOPILOT_DISPATCH_LOG_DIR): the dispatch log's directory, defaulting to the runs
 # dir. A test can point it at a read-only directory so the detached launch's log redirection
-# fails SYNCHRONOUSLY (the wrapper cannot start) — the rerun-launch-rollback path — without
-# touching the job file or the precheck (both stay in the runs dir).
+# fails SYNCHRONOUSLY (the wrapper cannot start) without touching the job file or the
+# precheck (both stay in the runs dir).
 dispatch_log_dir="${AUTOPILOT_DISPATCH_LOG_DIR:-$out_dir}"
 dispatch_log="$dispatch_log_dir/dispatch-ticket-$TICKET.dispatch.log"
 
-# ---- rerun archival: move a finished job's files to collision-free destinations ------------------------
-# Called ONLY on the real-launch path, after the wrapper has been built (wrapper-first: a
-# failed mktemp/wrapper write must not leave a finished job already archived — that would let
-# the next plain invocation dispatch without --rerun). Every move's rc is checked; a same-second
-# collision never overwrites an existing archive (the epoch suffix gets a .N counter); if a move
-# fails the earlier move is undone (no partial move, no lost evidence) and 1 is returned so the
-# caller refuses the launch BEFORE anything starts.
-archive_finished_job() { # <terminal state> — sets ARCHIVED_JOB / ARCHIVED_LOG ("" = not moved)
-  local terminal="$1"
-  local epoch job_dest log_dest n
-  epoch="$(date +%s)"
-  job_dest="$out_file.$terminal.$epoch"
-  log_dest="$dispatch_log.$terminal.$epoch"
-  n=1
-  while [ -e "$job_dest" ] || [ -e "$log_dest" ]; do
-    job_dest="$out_file.$terminal.$epoch.$n"
-    log_dest="$dispatch_log.$terminal.$epoch.$n"
-    n=$((n + 1))
-  done
-  ARCHIVED_JOB=""
-  ARCHIVED_LOG=""
-  if ! mv "$out_file" "$job_dest"; then
-    echo "dispatch-ticket: cannot archive $out_file to $job_dest; aborting before launch" >&2
-    return 1
-  fi
-  ARCHIVED_JOB="$job_dest"
-  if [ -e "$dispatch_log" ] && ! mv "$dispatch_log" "$log_dest"; then
-    # The log move failed: restore the job move (no partial archival) and refuse before launch.
-    if ! mv "$job_dest" "$out_file"; then
-      echo "dispatch-ticket: archive rollback FAILED: $out_file is at $job_dest — restore it by hand before rerunning" >&2
-    else
-      ARCHIVED_JOB=""
-    fi
-    echo "dispatch-ticket: cannot archive $dispatch_log to $log_dest; aborting before launch" >&2
-    return 1
-  fi
-  ARCHIVED_LOG="$log_dest"
-  echo "dispatch-ticket: rerun requested: archived finished terminal=$terminal job ($job_dest)" >&2
-  return 0
+# ---- the fixed rule: an existing job file is refused, never archived or rerun ---------------------------
+# This script never moves a finished job's files. When the job file already exists, a real
+# invocation is refused (exit 1) and prints TWO lines the operator can act on: the old
+# job's terminal state, and one copy-pasteable `mv` command moving the old job file and its
+# dispatch log to <name>.prev.<epoch> (collision-free; the epoch suffix gets a .N counter
+# when the destination already exists). The operator runs the mv by hand and re-invokes.
+# The ONE fall-through: a dry_run preview artifact WITH NO dispatch log behind it — a
+# --dry-run invocation writes the brief but never starts a run, so such a job file is a
+# stale preview, not a finished run (dry-run-dead-end): the normal launch proceeds.
+# "merged" is rejected the same way — its terminal is read from the job file ALONE, so a
+# merged job whose dispatch log was removed is still rejected before any log is consulted
+# (merged-without-log).
+refuse_existing_job() { # <terminal text or ""> — prints the two lines, exits 1
+  local terminal="${1:-unreadable}" prev_epoch
+  prev_epoch="$(date +%s)"
+  echo "dispatch-ticket: run for $TICKET already finished (terminal=$terminal); job=$out_file" >&2
+  echo "dispatch-ticket: the old job is kept as-is; to replace it, run: mv -- '$out_file' '$out_file.prev.$prev_epoch'$( [ -e "$dispatch_log" ] && printf ' && mv -- %s %s' "$(printf '%q' "$dispatch_log")" "$(printf '%q' "$dispatch_log.prev.$prev_epoch")" )" >&2
+  exit 1
 }
-
-# Undo a completed archival after a synchronous launch failure: put both archived files back
-# (job first, then the log when one was archived). A restore that itself fails names the
-# archived path so the evidence is never silently lost.
-restore_archived_job() { # <archived job> [archived log]
-  local restore_job="${1:-}" restore_log="${2:-}"
-  [ -n "$restore_job" ] || return 0
-  if [ -e "$out_file" ]; then
-    echo "dispatch-ticket: restore skipped: $out_file already exists; the archived job stays at $restore_job" >&2
-    return 1
-  fi
-  if ! mv "$restore_job" "$out_file"; then
-    echo "dispatch-ticket: restore FAILED: the archived job stays at $restore_job — restore it by hand" >&2
-    return 1
-  fi
-  echo "dispatch-ticket: launch failed; restored the archived job to $out_file" >&2
-  if [ -n "$restore_log" ] && [ ! -e "$dispatch_log" ]; then
-    if ! mv "$restore_log" "$dispatch_log"; then
-      echo "dispatch-ticket: restore FAILED for the archived log: it stays at $restore_log — restore it by hand" >&2
-      return 1
-    fi
-  fi
-  return 0
-}
-# ---- 8 (earlier reading). a previous run of this id already finished: report its terminal state -------
-# The job file is ticket-run's --out document. When it exists and carries a terminal state that
-# is not "running", the run is over. A terminal that is not "merged" with a guard line on the
-# dispatch log is a gate refusal: the guard's own text is printed verbatim (原樣), plus one
-# command that would pass — copied from the guard message when it gives one.
-# --rerun overrides this reading ONLY for a VERIFIABLY FAILED terminal (rerun-unverified-state):
-#   - the job file parses AND carries a terminal; a job file that cannot be read or parsed
-#     refuses the rerun (exit 1) — an unverified state is never launched over;
-#   - the terminal is a known ticket-run terminal (the OUT JSON vocabulary in ticket-run.sh's
-#     header) and is FAILED: anything except "merged", "running" and "dry_run". A terminal
-#     outside the vocabulary refuses the rerun (exit 1) — an unrecognised value is unverified;
-#   - an existing dispatch log has been successfully checked for guard text: a log that exists
-#     but cannot be read refuses the rerun (exit 1) — an unreadable log is not a cleared log.
-# "merged" is a done ticket: never rerun, even with the flag (exit 1, merged-without-log).
-# "running" is a live run: --rerun refuses (exit 1) — a rerun needs a FAILED terminal, not a
-# running job; a plain invocation keeps the old fall-through (it reports/launches per the
-# earlier reading, unchanged).
-# "dry_run" is a preview artifact, not a finished run: a plain invocation falls through to the
-# launch path (the old behavior); --rerun refuses it as not-verified-failed.
-# The terminal state is read from the JOB FILE ALONE — a merged job whose dispatch log was
-# removed is still rejected before any log is consulted (merged-without-log).
-# Archival is DEFERRED to the real-launch path: a preview (--dry-run), a finished-run bounce or
-# a guard refusal never move a finished job's files — the rerun archive only happens once a
-# real launch has passed its precheck.
-# Concurrency (rerun-stale-terminal): two invocations for the same ticket can both observe the
-# same failed job and both pass this reading; the second then archives the FIRST launch's
-# replacement job (running or merged) and launches again. The lock block before this one holds a
-# per-ticket flock (<runs dir>/<id>.lock) across the reading through the archival, and the
-# archival revalidates the original failed job under that lock before moving anything.
-
-# ---- per-ticket lock helpers (defined before the reading; the reading itself runs UNDER the lock) ----
-# Every real launch — plain or --rerun — takes an exclusive flock on <runs dir>/$TICKET.lock
-# BEFORE the earlier reading and holds it through the archival, then releases it right before
-# the detach: the second invocation reads the state the first left behind (running / merged / a
-# new failed job) and acts on THAT. A bounded wait (TIMEOUT_LOCK) turns a stuck holder into a
-# refusal, never a hang. Without a flock binary on the host the lock is skipped with one
-# warning line (never silently) and the verification rules below still apply.
-# The fd MUST be closed before the detached launch (release_ticket_lock): the wrapper inherits
-# every open fd, and an inherited lock would block the next invocation for the whole run.
-ticket_lock_fd=""
-acquire_ticket_lock() {
-  if ! command -v flock >/dev/null 2>&1; then
-    echo "dispatch-ticket: warning: no flock binary on the host; concurrent dispatches for this ticket are NOT serialized" >&2
-    return 0
-  fi
-  mkdir -p "$out_dir" 2>/dev/null || { echo "dispatch-ticket: cannot create runs dir: $out_dir" >&2; exit 4; }
-  local lock_file="$out_dir/$TICKET.lock"
-  eval "exec {ticket_lock_fd}>\"\$lock_file\"" || {
-    echo "dispatch-ticket: cannot open the ticket lock file $lock_file" >&2
-    exit 4
-  }
-  if ! flock -w "$TIMEOUT_LOCK" "$ticket_lock_fd"; then
-    echo "dispatch-ticket: another dispatch for $TICKET holds the ticket lock ($lock_file) for over ${TIMEOUT_LOCK}s; nothing done — retry after it finishes" >&2
-    exit 1
-  fi
-}
-# Under the lock, the FAILED job that justified the deferred archive must STILL be the one the
-# reading saw: another invocation's launch may have replaced it (running, merged, or a different
-# failed job) between the reading and the archive. The check runs at the READING point (under
-# the lock, before the precheck): the script's own precheck runs ticket-run --dry-run with the
-# SAME --out, so by archive time the job file may already carry the precheck's dry_run state —
-# a mismatch there would be the script's own doing, not a replaced job. What matters is that
-# the state the reading VERIFIED is the state still on disk when the launch decision is made.
-# Archive nothing over a state that is no longer the verified FAILED one.
-revalidate_failed_job() { # <terminal seen under the lock>
-  local expected="$1" now
-  if [ ! -e "$out_file" ]; then
-    echo "dispatch-ticket: the finished job for $TICKET disappeared before the archive ($out_file); nothing archived, not launching" >&2
-    exit 1
-  fi
-  now="$(node -e '
-    try { const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-          const t = (j && typeof j.terminal === "string") ? j.terminal.trim() : "";
-          process.stdout.write(t); } catch { process.stdout.write(""); }
-  ' "$out_file" 2>/dev/null)" || now=""
-  if [ "$now" != "$expected" ]; then
-    echo "dispatch-ticket: the job for $TICKET changed before the archive (terminal was $expected, now '$now'); refusing to archive a replaced job" >&2
-    exit 1
-  fi
-}
-release_ticket_lock() {
-  [ -n "$ticket_lock_fd" ] || return 0
-  eval "exec ${ticket_lock_fd}>&-"
-  ticket_lock_fd=""
-}
-
-# The reading runs UNDER the lock on every path that can reach a launch (a plain real run, a
-# --rerun real run, a preview that reads a finished job). The lock is released before the
-# detach on every such path — see the release right before the launch below.
-if [ "$DRY_RUN" -eq 0 ] || [ "$RERUN" -eq 1 ]; then
-  acquire_ticket_lock
-fi
 
 previous_terminal=""
 terminal_class=""   # "" = no job file; running|merged|dry_run|failed|unknown once read
-archive_deferred=0
 if [ -e "$out_file" ]; then
   previous_terminal="$(node -e '
     try { const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
@@ -355,15 +203,10 @@ if [ -e "$out_file" ]; then
           process.stdout.write(t); } catch { process.stdout.write(""); }
   ' "$out_file" 2>/dev/null)" || previous_terminal=""
   if [ -z "$previous_terminal" ]; then
-    # The job file exists but its terminal cannot be read or parsed: unverified state.
-    # --rerun refuses; a plain invocation reports the finished-run shape (old behavior).
-    if [ "$RERUN" -eq 1 ]; then
-      echo "dispatch-ticket: the existing job for $TICKET has no readable terminal state ($out_file); --rerun refused — only a verifiably FAILED job is rerunnable" >&2
-      exit 1
-    fi
-    echo "dispatch-ticket: run for $TICKET already finished (terminal unreadable); job=$out_file" >&2
-    echo "dispatch-ticket: rerun a failed terminal with --rerun (only a verifiably FAILED job is rerunnable)" >&2
-    exit 1
+    # The job file exists but its terminal cannot be read or parsed: refuse — an unreadable
+    # state is never launched over. The terminal line names the file instead of a state.
+    echo "dispatch-ticket: the existing job for $TICKET has no readable terminal state ($out_file)" >&2
+    refuse_existing_job ""
   fi
   case "$previous_terminal" in
     running)          terminal_class="running" ;;
@@ -373,25 +216,25 @@ if [ -e "$out_file" ]; then
                       terminal_class="failed" ;;
     *)                terminal_class="unknown" ;;
   esac
-  if [ "$terminal_class" = "running" ] && [ "$RERUN" -eq 1 ]; then
-    # A rerun over a RUNNING job is unverified: the run may still finish, merge, or be
-    # replaced. Refuse (exit 1, reason) — only a verifiably FAILED job is rerunnable.
-    echo "dispatch-ticket: the existing job for $TICKET is RUNNING (terminal=running); --rerun refused — a rerun needs a verifiably FAILED terminal" >&2
-    exit 1
+  if [ "$terminal_class" = "running" ]; then
+    # A RUNNING job is a live run: never launch over it.
+    echo "dispatch-ticket: the existing job for $TICKET is RUNNING (terminal=running); nothing launched" >&2
+    refuse_existing_job "running"
   fi
-  if [ "$terminal_class" != "running" ]; then
-    if [ "$terminal_class" = "merged" ]; then
-      echo "dispatch-ticket: run for $TICKET already finished (terminal=merged); job=$out_file" >&2
-      echo "dispatch-ticket: terminal=merged is a done ticket; --rerun never reruns it" >&2
-      exit 1
-    fi
-    # A failed/unknown/dry_run terminal: the guard reading applies to failed and unknown
-    # (dry_run is a preview artifact — its log is the preview's own, never a guard reading).
-    # The CHECK succeeded iff grep ran: no matching line (grep rc 1) is a CLEARED log, not a
-    # failed check (rc >= 2 is a real read error — unreadable file, I/O error).
-    guard_check_ok=1
-    guard_text=""
+  if [ "$terminal_class" = "dry_run" ] && [ ! -e "$dispatch_log" ]; then
+    # dry-run-dead-end: a dry_run preview artifact with NO dispatch log behind it is a
+    # stale preview (the --dry-run invocation started nothing), not a finished run — the
+    # normal launch proceeds. With a log behind it the preview DID run: refuse like the
+    # rest.
+    :
+  else
     if [ "$terminal_class" = "failed" ] || [ "$terminal_class" = "unknown" ]; then
+      # A failed/unknown terminal: the guard reading applies. The CHECK succeeded iff grep
+      # ran: no matching line (grep rc 1) is a CLEARED log, not a failed check (rc >= 2 is
+      # a real read error — unreadable file, I/O error). A log that exists but cannot be
+      # read refuses the launch: an unreadable log is not a cleared log.
+      guard_check_ok=1
+      guard_text=""
       if [ -e "$dispatch_log" ]; then
         if [ -r "$dispatch_log" ]; then
           guard_text="$(grep -iE 'refus|guard|boundary|precondition|denied|violat|挡|擋|守門' "$dispatch_log" 2>/dev/null | head -5)"
@@ -402,53 +245,26 @@ if [ -e "$out_file" ]; then
           guard_check_ok=0
         fi
       fi
+      if [ "$guard_check_ok" -eq 0 ]; then
+        echo "dispatch-ticket: the dispatch log for $TICKET exists but cannot be checked for guard text ($dispatch_log); nothing launched" >&2
+        refuse_existing_job "$previous_terminal"
+      elif [ -n "$guard_text" ]; then
+        echo "dispatch-ticket: run for $TICKET ended terminal=$previous_terminal; guard text from $dispatch_log:" >&2
+        printf '%s\n' "$guard_text" >&2
+        pass_cmd="$(printf '%s' "$guard_text" | grep -oE 'bash [^ ]*ticket-run\.sh.*' | head -1)"
+        if [ -n "$pass_cmd" ]; then
+          echo "dispatch-ticket: a command that would pass: $pass_cmd" >&2
+        else
+          echo "dispatch-ticket: a command that would pass (once the guard condition is cleared): bash $0 $TICKET" >&2
+        fi
+        echo "dispatch-ticket: guard-refused run — clear the guard condition above first, then replace the old job by hand (see the mv line)" >&2
+        exit 5
+      fi
     fi
-    if [ "$guard_check_ok" -eq 0 ]; then
-      if [ "$RERUN" -eq 1 ]; then
-        echo "dispatch-ticket: the dispatch log for $TICKET exists but cannot be checked for guard text ($dispatch_log); --rerun refused" >&2
-        exit 1
-      fi
-    elif [ -n "$guard_text" ]; then
-      echo "dispatch-ticket: run for $TICKET ended terminal=$previous_terminal; guard text from $dispatch_log:" >&2
-      printf '%s\n' "$guard_text" >&2
-      pass_cmd="$(printf '%s' "$guard_text" | grep -oE 'bash [^ ]*ticket-run\.sh.*' | head -1)"
-      if [ -n "$pass_cmd" ]; then
-        echo "dispatch-ticket: a command that would pass: $pass_cmd" >&2
-      else
-        echo "dispatch-ticket: a command that would pass (once the guard condition is cleared): bash $0 $TICKET" >&2
-      fi
-      if [ "$RERUN" -eq 1 ]; then
-        echo "dispatch-ticket: guard-refused run — rerun with --rerun only after clearing the guard condition above" >&2
-      fi
-      exit 5
-    fi
-    if [ "$RERUN" -eq 1 ]; then
-      if [ "$terminal_class" != "failed" ]; then
-        echo "dispatch-ticket: terminal=$previous_terminal on the existing job for $TICKET is not a verifiably FAILED terminal; --rerun refused (rerunnable terminals: impl_failed, needs_fix, escalated, red, push_failed, merge_failed, live_not_met, hot_path, hot_judge_failed)" >&2
-        exit 1
-      fi
-      # A preview (--dry-run) archives nothing: the finished run stays on disk for the next
-      # real invocation to read. The real launch archives only AFTER its precheck has passed
-      # (the call sits in step 6b) — a refused launch must not lose the finished-run marker.
-      if [ "$DRY_RUN" -eq 1 ]; then
-        echo "dispatch-ticket: rerun requested but this is a preview (--dry-run); nothing archived, nothing launched" >&2
-      else
-        archive_deferred=1
-      fi
-    else
-      echo "dispatch-ticket: run for $TICKET already finished (terminal=$previous_terminal); job=$out_file" >&2
-      echo "dispatch-ticket: rerun a failed terminal with --rerun" >&2
-      exit 1
-    fi
+    # merged / dry_run-with-log / failed-without-guard-text: refuse with the fixed rule.
+    # Nothing is moved and nothing is launched; the operator decides.
+    refuse_existing_job "$previous_terminal"
   fi
-fi
-
-# The reading is done: for a deferred rerun archive, revalidate under the lock that the job
-# file STILL carries the verified FAILED terminal — the reading and the launch decision see
-# ONE state. This runs BEFORE the precheck (which runs ticket-run --dry-run with the same
-# --out and would otherwise overwrite the job file), still under the lock.
-if [ "$archive_deferred" -eq 1 ]; then
-  revalidate_failed_job "$previous_terminal"
 fi
 
 # ---- 1. read the ticket ------------------------------------------------------------------------------
@@ -706,10 +522,8 @@ if [ "$precheck_rc" -ne 0 ]; then
 fi
 rm -f "$precheck_out" "$precheck_err"
 
-# Wrapper FIRST, archival second (rerun-launch-rollback): the old order archived the finished
-# job and THEN built the wrapper, so a failed mktemp/wrapper write exited 4 with the finished
-# marker already moved — the next plain invocation would dispatch without --rerun. The wrapper is
-# now complete before anything is archived; a failed wrapper write leaves the finished job alone.
+# The wrapper is built BEFORE anything else on the launch path: a failed mktemp/write exits 4
+# leaving nothing behind but the wrapper file (which is removed) — no job file is ever touched.
 wrapper_file="$(mktemp -t dispatch-ticket-wrap-XXXXXX.sh)" || { echo "dispatch-ticket: mktemp failed" >&2; exit 4; }
 # Serialize the runner and arguments directly with Bash printf '%q' — the lossless form for
 # paths and ids. The old hand-rolled sq() went through command substitution, which strips
@@ -736,25 +550,6 @@ if [ "$wrapper_rc" -ne 0 ]; then
   exit 4
 fi
 chmod +x "$wrapper_file" || { echo "dispatch-ticket: cannot chmod +x $wrapper_file" >&2; rm -f "$wrapper_file"; exit 4; }
-
-# The --rerun archive of a finished job: deferred until here — after the precheck passed AND the
-# wrapper exists, so nothing can fail between the archival and the launch that would leave the
-# finished marker moved (a failed wrapper write above exits BEFORE this block). A refused launch
-# (exit 5 above) never reaches this line, so the finished-run marker survives a refusal.
-archived_job=""
-archived_log=""
-if [ "$archive_deferred" -eq 1 ]; then
-  if ! archive_finished_job "$previous_terminal"; then
-    rm -f "$wrapper_file"
-    exit 4
-  fi
-  archived_job="$ARCHIVED_JOB"
-  archived_log="$ARCHIVED_LOG"
-fi
-# The lock has done its job (the reading and the archive both happened under it): release it
-# BEFORE the detach so the detached wrapper never inherits the fd — an inherited lock would
-# block the next invocation for the whole run.
-release_ticket_lock
 
 if command -v setsid >/dev/null 2>&1 && command -v nohup >/dev/null 2>&1; then
   setsid nohup bash "$wrapper_file" >"$dispatch_log" 2>&1 &
@@ -783,13 +578,6 @@ done
 if [ "$detach_exited" -eq 1 ]; then
   if ! wait "$dispatch_pid"; then
     echo "dispatch-ticket: detach failed (dispatch log not started: $dispatch_log)" >&2
-    # Synchronous launch failure after a rerun archival: put BOTH archived files back so the
-    # finished-run marker is not lost (rerun-launch-rollback). The failed log is a leftover of
-    # the launch that just failed — remove it so the restored log is not clobbered.
-    if [ -n "$archived_job" ]; then
-      [ -e "$dispatch_log" ] && rm -f "$dispatch_log"
-      restore_archived_job "$archived_job" "$archived_log" || true
-    fi
     rm -f "$wrapper_file"
     exit 1
   fi

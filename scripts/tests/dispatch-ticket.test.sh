@@ -87,6 +87,27 @@
 #      serialization. Negative control: restore the silent success (`DISPATCH_LOCK_FD="";
 #      return 0` on open failure) — the invocation launches and the exit-4 /
 #      nothing-dispatched assertions go RED.
+#   11. seat-pass-through (engine-seat-args): the resolver's runner AND endpoint pass
+#      through to ticket-run beside the model — the printed command (and the launch's argv
+#      records) carry --impl-runner local and --impl-endpoint my_ep beside --impl-model
+#      my_model; an empty runner/endpoint in the resolver's row is simply not passed.
+#      Negative control: revert build_launch_args to the model-only `LAUNCH_ARGS+=(--impl-
+#      model ...)` line (drop the --impl-runner/--impl-endpoint appends) — this case's
+#      runner/endpoint assertions go RED.
+#   11d. lossy-field-serialization: the seat fields are NUL-delimited records read straight
+#      into an array — a model carrying an embedded newline stays ONE record (the launch's
+#      NUL argv record carries the newline verbatim), and the resolver's empty endpoint is
+#      still not passed. Negative control: restore the newline join + sed -n 1p/2p/3p re-split
+#      — the model record splits at the newline and the endpoint shifts into place, so the
+#      "no --impl-endpoint" and verbatim-model assertions go RED.
+#   11e. nul-in-field: a resolver row whose model carries a decoded \u0000 (JSON escape) is
+#      INVALID output — the decoded NUL would collide with the record separator, splitting
+#      the model at the NUL and shifting "ep" into the endpoint slot (the launch received
+#      model "m" and a spurious --impl-endpoint ep). The decoder rejects any field containing
+#      a NUL and emits the three-empty-record fallback, so the launch carries NO seat flag.
+#      Negative control: drop the NUL check in the decoder (restore the bare join) — this
+#      case's three "no --impl-* record" assertions go RED (this file demonstrates it: the
+#      case is RED before the fix, GREEN after).
 #
 # Negative control (NOT run by this file — the pipeline runs it):
 #   case 2 — delete the foreman routing in dispatch-ticket.sh (the `role="foreman"` branch
@@ -676,7 +697,9 @@ spaces_expected=(
   --base origin/develop
   --repo-root "$SPACES_REPO"
   --out "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_FULL.json"
+  --impl-runner cc-shim
   --impl-model qwen4-a3b
+  --impl-endpoint qwen4_35b_local
 )
 spaces_drift=0
 [ "${#spaces_records[@]}" -eq "${#spaces_expected[@]}" ] || spaces_drift=1
@@ -733,7 +756,9 @@ rc_nl=$?
 assert_eq "case 3 newline-suffixed repo-root launch exits 0" "0" "$rc_nl"
 # Bounded wait for the detached launch's NUL records (detached-launch-race): the flat log
 # cannot be counted here (this shape's repo-root ends in a newline, so one call breaks into
-# two physical lines); wait on the NUL record file instead — 14 records = one complete array.
+# two physical lines); wait on the NUL record file instead — 18 records = one complete array
+# (the array carries the seat pass-through flags: --impl-runner/--impl-model/--impl-endpoint
+# add six records over the nine base arguments).
 nl_wait2=0
 while [ "$nl_wait2" -lt 100 ]; do
   [ "$(tr '\0' '\n' < "$TMP_ROOT/tr-args-launch-nl.nul" | grep -cxF -- '--out')" -ge 1 ] && break
@@ -741,10 +766,10 @@ while [ "$nl_wait2" -lt 100 ]; do
   sleep 0.1
 done
 mapfile -d '' nl_records < "$TMP_ROOT/tr-args-launch-nl.nul"
-# The detached launch wrote ONE complete argument array (14 NUL records) — exactly twice the
-# precheck's would be 28; a stripped repo-root would still be 14 records but with the wrong
+# The detached launch wrote ONE complete argument array (18 NUL records) — exactly twice the
+# precheck's would be 36; a stripped repo-root would still be 18 records but with the wrong
 # bytes (checked below), and a wrapper that lost the argument entirely would be fewer.
-assert_eq "case 3 newline-suffixed launch wrote one argument array (NUL records)" "14" "${#nl_records[@]}"
+assert_eq "case 3 newline-suffixed launch wrote one argument array (NUL records)" "18" "${#nl_records[@]}"
 assert_eq "case 3 newline-suffixed launch carries no --dry-run record" "0" \
   "$(printf '%s\n' "${nl_records[@]}" | grep -cxF -- '--dry-run')"
 nl_drift=0
@@ -1247,6 +1272,172 @@ if command -v flock >/dev/null 2>&1; then
 else
   echo "case 10 skipped: no flock on this host" >&2
 fi
+
+# ---- case 11: seat-pass-through — the resolver's runner and endpoint ride along with the model --------
+# The launch array carried ONLY --impl-model: the resolver's runner and endpoint were dropped,
+# so ticket-run resolved the runner itself ("unresolved") and the CN guard barred the endpoint
+# (cn_model_dispatch_barred). The fake resolver's row below carries runner/model/endpoint; the
+# printed ticket-run command AND the launch's argv records must carry all three. An empty
+# runner/endpoint in the resolver's row is simply not passed (the second shape).
+ID_SEAT="01JQQSPT45SDZMXAA0STQQ20CC"
+cat > "$TMP_ROOT/bin/resolve-seat-fake.sh" <<'FAKE_RD_SEAT'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_RD_LOG"
+printf '{"runner":"local","model":"my_model","mode":"default","endpoint":"my_ep","source":"default"}\n'
+FAKE_RD_SEAT
+cat > "$TMP_ROOT/bin/resolve-seat-partial-fake.sh" <<'FAKE_RD_SEAT_PARTIAL'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_RD_LOG"
+printf '{"runner":"","model":"my_model","mode":"default","endpoint":"","source":"default"}\n'
+FAKE_RD_SEAT_PARTIAL
+chmod +x "$TMP_ROOT/bin/resolve-seat-fake.sh" "$TMP_ROOT/bin/resolve-seat-partial-fake.sh"
+export FAKE_TICKET_JSON="$TMP_ROOT/ticket-full.json"
+# (a) the printed ticket-run command: only a --dry-run invocation prints it ("would run:").
+: > "$FAKE_TR_LOG"
+: > "$FAKE_RD_LOG"
+out11="$(DISPATCH_TICKET_RESOLVE_DISPATCH="$TMP_ROOT/bin/resolve-seat-fake.sh" \
+  timeout 60 bash "$SCRIPT" "$ID_SEAT" --dry-run 2>"$TMP_ROOT/case11.err")"; rc11=$?
+assert_eq "case 11 dry-run exits 0" "0" "$rc11"
+assert_contains "case 11 printed command carries --impl-runner local" "$out11" "--impl-runner local"
+assert_contains "case 11 printed command carries --impl-endpoint my_ep" "$out11" "--impl-endpoint my_ep"
+assert_contains "case 11 printed command still carries --impl-model my_model" "$out11" "--impl-model my_model"
+# (b) the real launch: the fake ticket-run's recorded argv carries the three seat flags.
+: > "$FAKE_TR_LOG"
+: > "$FAKE_RD_LOG"
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT.json" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT.dispatch.log" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT.lock"
+DISPATCH_TICKET_RESOLVE_DISPATCH="$TMP_ROOT/bin/resolve-seat-fake.sh" \
+  timeout 60 bash "$SCRIPT" "$ID_SEAT" >"$TMP_ROOT/case11-real.out" 2>"$TMP_ROOT/case11-real.err"; rc11r=$?
+assert_eq "case 11 seat pass-through launch exits 0" "0" "$rc11r"
+if ! wait_for_log_lines 100 "$FAKE_TR_LOG" 2; then
+  echo "FAIL (case 11): the detached launch record never landed within 10s" >&2
+  FAIL=$((FAIL + 1))
+fi
+assert_eq "case 11 fake ticket-run called exactly twice" "2" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
+launch11="$(sed -n 2p "$FAKE_TR_LOG")"
+assert_not_contains "case 11 launch call carries no --dry-run" "$launch11" "--dry-run"
+assert_contains "case 11 launch carries --impl-runner local" "$launch11" "--impl-runner local"
+assert_contains "case 11 launch carries --impl-endpoint my_ep" "$launch11" "--impl-endpoint my_ep"
+assert_contains "case 11 launch carries --impl-model my_model" "$launch11" "--impl-model my_model"
+# Wait for THIS shape's detached fake to finish before the next shape truncates the logs:
+# poll until the launch record file holds at least one complete argument array (a leftover
+# record from THIS shape's earlier launch may still be in the file when it is truncated).
+nl_wait=0
+while [ "$nl_wait" -lt 50 ]; do
+  [ "$(tr '\0' '\n' < "$FAKE_TR_ARGS_LAUNCH" | grep -cxF 'my_ep')" -ge 2 ] && break
+  nl_wait=$((nl_wait + 1))
+  sleep 0.1
+done
+# (c) The empty runner/endpoint shape: neither flag is passed (the resolver's row omits
+# them). Its OWN id: the id above left a terminal-state job file, and a real invocation over
+# a finished job refuses (the step-8/9 reading) before the launch array is ever built.
+ID_SEAT_PARTIAL="01JQQSPM45SDZMXAA0STQQ20CC"
+: > "$FAKE_TR_LOG"
+: > "$FAKE_RD_LOG"
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_PARTIAL.json" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_PARTIAL.dispatch.log" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_PARTIAL.lock"
+partial_out="$(DISPATCH_TICKET_RESOLVE_DISPATCH="$TMP_ROOT/bin/resolve-seat-partial-fake.sh" \
+  timeout 60 bash "$SCRIPT" "$ID_SEAT_PARTIAL" --dry-run 2>"$TMP_ROOT/case11b.err")"; rc11b=$?
+assert_eq "case 11b empty runner/endpoint dry-run exits 0" "0" "$rc11b"
+assert_contains "case 11b empty runner/endpoint still passes the model" "$partial_out" "--impl-model my_model"
+assert_not_contains "case 11b empty runner is not passed" "$partial_out" "--impl-runner"
+assert_not_contains "case 11b empty endpoint is not passed" "$partial_out" "--impl-endpoint"
+# (d) The embedded-newline shape (lossy-field-serialization): a model carrying an embedded
+# newline followed by a word that looks like the resolver's endpoint. The OLD shape
+# newline-joined the seat fields and re-split them with sed -n 1p/2p/3p: the model was cut
+# at its newline and the endpoint shifted into place — this launch carried --impl-endpoint
+# my_ep even though the resolver left it empty. The fixed shape NUL-delimits the records and
+# reads them straight into an array (mapfile -d ''), so the boundary survives verbatim: the
+# endpoint stays empty (not passed) and the model rides as ONE NUL record carrying the
+# newline inside it. Negative control: restore the newline join + sed re-split — the
+# "--impl-endpoint my_ep not passed" and model-record assertions go RED.
+cat > "$TMP_ROOT/bin/resolve-seat-newline-fake.sh" <<'FAKE_RD_SEAT_NL'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_RD_LOG"
+printf '{"runner":"local","model":"my_model\\nmy_ep","mode":"default","endpoint":"","source":"default"}\n'
+FAKE_RD_SEAT_NL
+chmod +x "$TMP_ROOT/bin/resolve-seat-newline-fake.sh"
+ID_SEAT_NL="01JQQSPV45SDZMXAA0STQQ20CC"
+: > "$FAKE_TR_LOG"
+: > "$FAKE_RD_LOG"
+: > "$FAKE_TR_ARGS_LAUNCH"
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_NL.json" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_NL.dispatch.log" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_NL.lock"
+DISPATCH_TICKET_RESOLVE_DISPATCH="$TMP_ROOT/bin/resolve-seat-newline-fake.sh" \
+  timeout 60 bash "$SCRIPT" "$ID_SEAT_NL" >"$TMP_ROOT/case11c.out" 2>"$TMP_ROOT/case11c.err"; rc11c=$?
+assert_eq "case 11c embedded-newline model launch exits 0" "0" "$rc11c"
+if ! wait_for_log_lines 100 "$FAKE_TR_LOG" 2; then
+  echo "FAIL (case 11c): the detached launch record never landed within 10s" >&2
+  FAIL=$((FAIL + 1))
+fi
+# Wait for THIS shape's detached launch record before reading the NUL records.
+nl_c_wait=0
+while [ "$nl_c_wait" -lt 100 ]; do
+  [ "$(tr '\0' '\n' < "$FAKE_TR_ARGS_LAUNCH" | grep -cxF -- '--impl-model')" -ge 1 ] && break
+  nl_c_wait=$((nl_c_wait + 1))
+  sleep 0.1
+done
+assert_not_contains "case 11c empty endpoint is not passed even with a newline-bearing model" "$FAKE_TR_LOG" "--impl-endpoint"
+mapfile -d '' -t nl_c_records < "$FAKE_TR_ARGS_LAUNCH"
+nl_c_model_record=""
+for ((i = 0; i < ${#nl_c_records[@]} - 1; i++)); do
+  if [ "${nl_c_records[i]}" = "--impl-model" ]; then nl_c_model_record="${nl_c_records[i+1]}"; break; fi
+done
+assert_eq "case 11c model record keeps the newline verbatim" "my_model
+my_ep" "$nl_c_model_record"
+assert_not_contains "case 11c launch carries no --impl-endpoint record" "$(tr '\0' '\n' < "$FAKE_TR_ARGS_LAUNCH")" "--impl-endpoint"
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_NL.json" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_NL.dispatch.log"
+# (e) The decoded-NUL shape (nul-in-field): the resolver row carries a model whose JSON text
+# holds the \u0000 escape (the fake's single-quoted printf emits the literal backslash-u text;
+# the JSON decode turns it into a raw NUL). The NUL collides with the seat record separator:
+# WITHOUT the fix, mapfile -d '' splits the joined records at the decoded NUL — the launch
+# receives model "m" and a spurious --impl-endpoint ep (the endpoint shifts into place). The
+# fixed decoder rejects ANY field carrying a NUL and emits the three-empty-record fallback,
+# so the launch carries no --impl-runner/--impl-model/--impl-endpoint record at all.
+# Negative control: drop the NUL check in the decoder (restore the bare join) — the three
+# "no --impl-* record" assertions go RED. THIS FILE demonstrates it: the case is RED before
+# the fix, GREEN after.
+cat > "$TMP_ROOT/bin/resolve-seat-nul-fake.sh" <<'FAKE_RD_SEAT_NUL'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_RD_LOG"
+printf '{"runner":"local","model":"m\\u0000ep","mode":"default","endpoint":"","source":"default"}\n'
+FAKE_RD_SEAT_NUL
+chmod +x "$TMP_ROOT/bin/resolve-seat-nul-fake.sh"
+ID_SEAT_NUL="01JQQSWN45SDZMXAA0STQQ20CC"
+: > "$FAKE_TR_LOG"
+: > "$FAKE_RD_LOG"
+: > "$FAKE_TR_ARGS_LAUNCH"
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_NUL.json" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_NUL.dispatch.log" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_NUL.lock"
+DISPATCH_TICKET_RESOLVE_DISPATCH="$TMP_ROOT/bin/resolve-seat-nul-fake.sh" \
+  timeout 60 bash "$SCRIPT" "$ID_SEAT_NUL" >"$TMP_ROOT/case11e.out" 2>"$TMP_ROOT/case11e.err"; rc11e=$?
+assert_eq "case 11e nul-bearing model launch exits 0" "0" "$rc11e"
+if ! wait_for_log_lines 100 "$FAKE_TR_LOG" 2; then
+  echo "FAIL (case 11e): the detached launch record never landed within 10s" >&2
+  FAIL=$((FAIL + 1))
+fi
+# Wait for THIS shape's detached launch record before reading the NUL records: poll until
+# the launch record file holds at least one complete argument array (a leftover record from
+# earlier shapes' detached launches may still be in the file — the same wait case 11's
+# newline shape uses). The three assertions below then read the whole file; they never go
+# falsely green and the negative control still reads RED on the missing seat flags.
+nul_e_wait=0
+while [ "$nul_e_wait" -lt 100 ]; do
+  [ "$(tr '\0' '\n' < "$FAKE_TR_ARGS_LAUNCH" | wc -l)" -ge 7 ] && break
+  nul_e_wait=$((nul_e_wait + 1))
+  sleep 0.1
+done
+nul_e_records="$(tr '\0' '\n' < "$FAKE_TR_ARGS_LAUNCH")"
+assert_not_contains "case 11e nul-bearing model: no --impl-runner record (empty-record fallback)" "$nul_e_records" "--impl-runner"
+assert_not_contains "case 11e nul-bearing model: no --impl-model record (empty-record fallback)" "$nul_e_records" "--impl-model"
+assert_not_contains "case 11e nul-bearing model: no --impl-endpoint record (the ep never shifts into the endpoint slot)" "$nul_e_records" "--impl-endpoint"
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_NUL.json" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_NUL.dispatch.log"
 
 echo "dispatch-ticket.test.sh: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

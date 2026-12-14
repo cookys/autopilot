@@ -12,7 +12,9 @@ cat "$HOME/ticket.json"
 STUB
 cat > "$DISPATCH_TICKET_RESOLVE_DISPATCH" <<'STUB'
 #!/usr/bin/env bash
-printf '%s\n' '{"model":"test-seat"}'
+# The seat row carries runner/model/endpoint: dispatch-ticket passes all three through
+# (--impl-runner/--impl-model/--impl-endpoint); the engine-seat-args case below asserts it.
+printf '%s\n' '{"runner":"local","model":"test-seat","endpoint":"test_ep"}'
 STUB
 cat > "$DISPATCH_TICKET_TICKET_RUN" <<'STUB'
 #!/usr/bin/env bash
@@ -109,4 +111,10 @@ fi
 [[ "$launch_line" != *"--dry-run"* ]]
 [[ "$launch_line" == *"--branch feat/"* ]]
 [ -e "$HOME/started" ]
+# engine-seat-args: the resolver's runner and endpoint ride along with the model — the
+# recorded launch argv carries all three. (Before the fix only --impl-model was passed; the
+# runner stayed ticket-run's own call and the endpoint was dropped.)
+[[ "$launch_line" == *"--impl-runner local"* ]]
+[[ "$launch_line" == *"--impl-model test-seat"* ]]
+[[ "$launch_line" == *"--impl-endpoint test_ep"* ]]
 printf 'PASS dispatch-ticket dry-run and done_when\n'

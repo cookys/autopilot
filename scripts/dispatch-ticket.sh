@@ -58,10 +58,10 @@
 #   4. engine: a complete ticket resolves `scripts/resolve-dispatch.sh --role implementer`
 #            (the local model seat); a ticket missing done_when or a goal (needs_spec)
 #            resolves `--role foreman` instead — the spec-completion work goes to the
-#            foreman seat, never hardcoded here (the table owns it). Only the resolved
-#            model id passes through as --impl-model; the runner stays ticket-run's own
-#            call. A resolution failure falls back to ticket-run's default with one
-#            stderr line.
+#            foreman seat, never hardcoded here (the table owns it). The resolved runner,
+#            model AND endpoint pass through as --impl-runner/--impl-model/--impl-endpoint
+#            (a field the resolver leaves empty is simply not passed). A resolution failure
+#            falls back to ticket-run's default with one stderr line.
 #   5. a ticket missing done_when or a goal is NOT bounced: the foreman brief's first
 #            content header is 「先補齊驗收條件寫回單上，再交本機實作」 (the foreman completes
 #            the spec and hands implementation to the local implementer seat — it never
@@ -524,14 +524,31 @@ write_brief() { # <file>
 # ---- 4. the engine seat (never hardcoded: resolve-dispatch's row for $role) --------------------------
 # A complete ticket resolves the implementer seat; a needs_spec ticket resolves the foreman
 # seat (the table owns the model — nothing is hardcoded here, and the grok boundary stays
-# resolve-dispatch's call). Only the model id is passed through (--impl-model); the runner
-# stays ticket-run's own call.
+# resolve-dispatch's call). The resolved runner, model AND endpoint pass through as
+# --impl-runner/--impl-model/--impl-endpoint (ticket-run accepts all three); a field the
+# resolver leaves empty is simply not passed.
+# The seat fields are NUL-delimited records read straight into an array — never through a
+# command substitution, which strips NUL bytes. A newline-delimited serialization cannot hold
+# a model that carries an embedded newline: sed -n 2p would cut the model at the newline and
+# shift the endpoint into its place (the launch then carried --impl-endpoint even though the
+# resolver left it empty). NUL records preserve the field boundaries verbatim; the catch-all
+# still emits exactly three empty records so the fields stay empty on an unparseable row.
+# A decoded NUL inside ANY field is invalid output: it collides with the record separator,
+# so mapfile -d '' would split there (a model "m\u0000ep" arrives as "m" plus a spurious
+# endpoint "ep"). Any field containing a NUL therefore takes the same empty-record fallback.
+impl_runner=""
 impl_model=""
-if resolved="$(timeout "$TIMEOUT_RESOLVE" bash "$RESOLVE_SCRIPT" --role "$role" 2>/dev/null)" && [ -n "$resolved" ]; then
-  impl_model="$(printf '%s' "$resolved" | node -e '
+impl_endpoint=""
+resolved="$(timeout "$TIMEOUT_RESOLVE" bash "$RESOLVE_SCRIPT" --role "$role" 2>/dev/null)" || resolved=""
+if [ -n "$resolved" ]; then
+  seat_fields=()
+  mapfile -d '' -t seat_fields < <(printf '%s' "$resolved" | node -e '
     let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
-      try{const j=JSON.parse(s);process.stdout.write(String(j.model||""))}catch{process.stdout.write("")}
-    });' 2>/dev/null)" || impl_model=""
+      try{const j=JSON.parse(s);const f=[j.runner||"",j.model||"",j.endpoint||""].map(String);process.stdout.write(f.some((v)=>v.includes("\0"))?"\0\0\0":f.join("\0"))}catch{process.stdout.write("\0\0\0")}
+    });' 2>/dev/null)
+  impl_runner="${seat_fields[0]:-}"
+  impl_model="${seat_fields[1]:-}"
+  impl_endpoint="${seat_fields[2]:-}"
 fi
 
 # The launch arguments as ONE array: the pre-launch precheck, the detached wrapper and the
@@ -549,7 +566,9 @@ build_launch_args() {
     --repo-root "$repo_root"
     --out "$out_file"
   )
+  [ -n "$impl_runner" ] && LAUNCH_ARGS+=(--impl-runner "$impl_runner")
   [ -n "$impl_model" ] && LAUNCH_ARGS+=(--impl-model "$impl_model")
+  [ -n "$impl_endpoint" ] && LAUNCH_ARGS+=(--impl-endpoint "$impl_endpoint")
 }
 
 ticket_run_cmd() { # prints the ticket-run command this script starts (engine args included)

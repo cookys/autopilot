@@ -46,14 +46,18 @@ Output -- every field is derived from those observations, nothing is assumed:
   time=<iso8601>                when this reading was taken
   inputs=<n>                    task rows the tasks read returned
   sample_size=<n>               dispatchable task rows (the demand sample)
-  seats_fresh=<n>               lanes with a fresh, complete capacity reading
-  excluded=<n>                  lanes excluded (stale or incomplete reading)
+  seats_fresh=<n>               lanes with a fresh, complete capacity reading; a run
+                                where every lane is excluded is incomplete evidence
+                                (exit 2), never an empty sample
+  excluded=<n>                  lanes excluded (stale, unknown or future-dated reading)
   over_capacity=<n>             sum over fresh seats of max(0, S - A_eff)
   spare=<n>                     sum over fresh seats of max(0, A_eff - S)
   missed_transfers=<n>          max(0, over_capacity - spare)
   measured=<n>                  fresh seats actually measured
   provenance=<live|fixture-file>  whether the readings came from the live state dir
-  seat=<name> s=<n> a_eff=<n> f_net=<n> advice=<a|->   one line per fresh seat
+  seat=<name> s=<n> a_eff=<n> f_net=<n> advice=<a|->   one line per fresh seat; advice
+                                is the report's verdict for that seat, or `none` when
+                                the report carries no entry (documented fallback)
 
 Exit codes:
   0  every --expect key matched AND over_capacity == 0 AND missed_transfers == 0
@@ -104,10 +108,21 @@ def _is_num(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def _no_dup_keys(pairs):
+    """Reject repeated JSON keys: a document that names the same key twice is ambiguous
+    evidence (default decoding would silently keep the last occurrence), never a sample."""
+    seen = set()
+    for key, _ in pairs:
+        if key in seen:
+            raise ValueError('duplicate key %r' % key)
+        seen.add(key)
+    return dict(pairs)
+
+
 def read_json_file(path: str, what: str):
     try:
         with open(path, encoding='utf-8') as fh:
-            return json.load(fh)
+            return json.load(fh, object_pairs_hook=_no_dup_keys)
     except OSError as exc:
         raise EvidenceError('missing evidence: %s unreadable (%s): %s'
                             % (what, path, _one_line(exc)))
@@ -186,7 +201,8 @@ def read_capacity_lanes(args, now_ms: int):
             if value is not None:
                 age_ms = now_ms - value
                 break
-        if age_ms is None or age_ms > fresh_ms:
+        if age_ms is None or not 0 <= age_ms <= fresh_ms:
+            # age < 0 means a future-dated reading: invalid window, excluded, never fresh.
             excluded += 1
             continue
         if s is None and a_eff is None:
@@ -199,7 +215,37 @@ def read_capacity_lanes(args, now_ms: int):
                                 % (name, s, a_eff))
         fresh.append({'seat': name, 's': s, 'a_eff': a_eff,
                       'f_net': _int_or_none(lane.get('f_net'))})
+    if not fresh:
+        # Every lane stale/unknown/future-dated: an empty sample measures no capacity.
+        # Reporting it as a pass would wave the fleet through on zero evidence.
+        raise EvidenceError('incomplete evidence: no fresh complete lane to measure '
+                            '(all %d excluded)' % excluded)
     return fresh, excluded, provenance
+
+
+def _task_doc(doc, what: str):
+    """One validator for every task read (fixture file or live courier).
+
+    A bare array is the row list. A document must affirm completeness (complete=true):
+    an absent or false flag is incomplete evidence, never a sample. Non-object rows are
+    rejected, never silently dropped from the demand sample.
+    """
+    if isinstance(doc, list):
+        rows = doc
+    elif isinstance(doc, dict):
+        if doc.get('complete') is not True:
+            raise EvidenceError('incomplete evidence: %s envelope does not affirm '
+                                'complete=true' % what)
+        rows = doc.get('tasks', doc.get('rows'))
+        if not isinstance(rows, list):
+            raise EvidenceError('incomplete evidence: %s carries no task rows list' % what)
+    else:
+        raise EvidenceError('incomplete evidence: %s is neither an array nor an object'
+                            % what)
+    for row in rows:
+        if not isinstance(row, dict):
+            raise EvidenceError('incomplete evidence: a %s row is not an object' % what)
+    return rows
 
 
 def read_task_rows(args, timeout: int):
@@ -210,6 +256,7 @@ def read_task_rows(args, timeout: int):
     """
     if args.tasks_json:
         doc = read_json_file(args.tasks_json, '--tasks-json')
+        doc = _task_doc(doc, 'tasks fixture')
         provenance = 'fixture-file'
     else:
         bin_path = args.fleet_bin or os.environ.get('AUTOPILOT_FLEET_BIN') or 'fleet'
@@ -228,22 +275,15 @@ def read_task_rows(args, timeout: int):
                                 % (proc.returncode, _one_line(proc.stderr)))
         # A fleet tasks document is complete only when its envelope says so (or it is a
         # bare array). An incomplete envelope is incomplete evidence, never a sample.
+        # Same validator as the fixture path: one rule for every task read.
         text = proc.stdout
         try:
-            doc = json.loads(text)
+            doc = json.loads(text, object_pairs_hook=_no_dup_keys)
         except ValueError as exc:
             raise EvidenceError('incomplete evidence: fleet tasks output is not JSON: %s'
                                 % _one_line(exc))
-        if isinstance(doc, dict):
-            if doc.get('complete') is False:
-                raise EvidenceError('incomplete evidence: fleet tasks envelope reports '
-                                    'complete=false (exit %d)' % proc.returncode)
-            doc = doc.get('tasks', doc.get('rows'))
+        doc = _task_doc(doc, 'fleet tasks envelope')
         provenance = 'live'
-    if isinstance(doc, dict):
-        doc = doc.get('tasks', doc.get('rows'))
-    if not isinstance(doc, list):
-        raise EvidenceError('incomplete evidence: task rows are not a list')
     return doc, provenance
 
 
@@ -273,9 +313,15 @@ def measure(args, now_ms: int):
     tasks, tasks_prov = read_task_rows(args, args.timeout)
     advice = read_advice_crosscheck(args, now_ms)
     # Any fixture input makes the whole run fixture-provenanced: a mixed run (fixture
-    # readings + live tasks, or the reverse) is not a live measurement either.
-    provenance = ('fixture-file'
-                  if 'fixture-file' in (readings_prov, tasks_prov) else readings_prov)
+    # readings + live tasks, or the reverse) is not a live measurement either. A live
+    # --advice-json fixture is likewise not live proof, and a supplied --now-ms is a test
+    # clock, not a measurement of the host: neither can establish a live run alone.
+    inputs = [readings_prov, tasks_prov]
+    if args.advice_json:
+        inputs.append('fixture-file')
+    if args.now_ms is not None:
+        inputs.append('fixture-file')
+    provenance = 'fixture-file' if 'fixture-file' in inputs else readings_prov
 
     dispatchable = [row for row in tasks
                     if isinstance(row, dict) and row.get('dispatchable') is True]
@@ -376,10 +422,19 @@ def main(argv=None) -> int:
     print('missed_transfers=%d' % report['missed_transfers'])
     print('measured=%d' % report['measured'])
     print('provenance=%s' % report['provenance'])
+    # Per-seat advice: the advice report's own verdict for a measured seat, matched by
+    # name; the documented fallback when the report carries no entry for that seat.
+    advice_by_seat = {}
+    advice_seats = report['advice'].get('seats')
+    if isinstance(advice_seats, list):
+        for entry in advice_seats:
+            if isinstance(entry, dict) and isinstance(entry.get('seat'), str):
+                advice_by_seat[entry['seat']] = entry.get('advice')
     for lane in report['fresh']:
-        print('seat=%s s=%d a_eff=%d f_net=%s' % (
+        advice_value = advice_by_seat.get(lane['seat'], 'none')
+        print('seat=%s s=%d a_eff=%d f_net=%s advice=%s' % (
             lane['seat'], lane['s'], lane['a_eff'],
-            '-' if lane['f_net'] is None else lane['f_net']))
+            '-' if lane['f_net'] is None else lane['f_net'], advice_value))
     advice = report['advice']
     if not advice['present']:
         print('advice_report=absent (%s)' % advice['path'])
@@ -387,7 +442,9 @@ def main(argv=None) -> int:
         print('advice_report=unreadable (%s)' % advice['path'])
     elif advice['age_ms'] is None:
         print('advice_report=stale no_observed_at (%s)' % advice['path'])
-    elif advice['age_ms'] > int(float(args.fresh_h) * 3600 * 1000):
+    elif not 0 <= advice['age_ms'] <= int(float(args.fresh_h) * 3600 * 1000):
+        # Outside the freshness window in either direction: a future-dated report is not
+        # evidence of the current round either.
         print('advice_report=stale age_ms=%d (%s)' % (advice['age_ms'], advice['path']))
     else:
         print('advice_report=fresh seats=%s (%s)' % (

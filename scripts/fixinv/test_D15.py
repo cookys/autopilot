@@ -25,12 +25,16 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 D15 = os.path.join(HERE, 'D15.py')
 
-NOW_MS = 1_797_000_000_000
+# Fixture clock is host-clock-relative: D15 computes reading ages against --now-ms (or
+# the host clock when none is given), so a historical constant would date every lane
+# into the future on a live host and exclude the whole sample.
+NOW_MS = int(time.time() * 1000)
 FRESH_MS = NOW_MS - 60_000          # one minute old: fresh
 STALE_MS = NOW_MS - 3 * 3600 * 1000  # three hours old: stale (> FRESH_H=1)
 
@@ -100,8 +104,13 @@ class D15Case(unittest.TestCase):
         return path
 
     def run_d15(self, expect=('over_capacity=0', 'missed_transfers=0'), extra=(),
-                tasks='empty', readings=None):
-        cmd = [sys.executable, '-B', D15, '--now-ms', str(NOW_MS)]
+                tasks='empty', readings=None, now_ms=None):
+        cmd = [sys.executable, '-B', D15]
+        # A supplied clock is a test input, not a measurement of the host: D15 marks any
+        # run with --now-ms as fixture-provenanced. Cases that must read as live (the
+        # over-capacity counterexample) omit it and read the host clock instead.
+        if now_ms is not None:
+            cmd += ['--now-ms', str(now_ms)]
         for e in expect:
             cmd += ['--expect', e]
         # Fixture inputs are test-only reads: the reader is told where they are, and
@@ -180,16 +189,26 @@ class D15Case(unittest.TestCase):
 
     def test_spare_capacity_absorbs_the_excess(self):
         """When another fresh seat has spare (A_eff above its measured load), the excess
-        is routable there: missed_transfers stays 0 even though over_capacity is nonzero."""
+        is routable there: missed_transfers stays 0 even though over_capacity is nonzero.
+        This is also the negative control for the over_capacity criterion: with
+        expectations disabled and the criterion on, this reading must still fail on the
+        over_capacity=4 diagnostic with missed_transfers=0 -- a reader whose gate drops
+        the over_capacity term would pass here and is caught."""
         self.write_readings({
             'seat-a': lane('seat-a', s=6, a_eff=2),   # excess 4
             'seat-b': lane('seat-b', s=1, a_eff=6),   # spare 5
         })
-        r = self.run_d15()
-        self.assertNotEqual(r.returncode, 0)
+        r = self.run_d15(expect=(), extra=['--no-criterion', '--now-ms', str(NOW_MS)])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn('over_capacity=4', r.stdout)
         self.assertIn('missed_transfers=0', r.stdout)
         self.assertIn('spare=5', r.stdout)
+        # The criterion itself (expectations off): over_capacity=4 with missed_transfers=0
+        # is unmet. Removing the over_capacity term from the gate turns this red.
+        r = self.run_d15(expect=(), extra=['--now-ms', str(NOW_MS)])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('over_capacity=4', r.stderr)
+        self.assertIn('missed_transfers=0', r.stderr)
 
     def test_tasks_sample_counts_dispatchable_rows(self):
         """inputs/sample_size come from the tasks read: sample_size is the dispatchable
@@ -266,6 +285,147 @@ class D15Case(unittest.TestCase):
         r = self.run_d15(expect=('over_capacityy=0',))
         self.assertNotEqual(r.returncode, 0)
         self.assertIn('mismatch', r.stderr.lower())
+
+    # --- astra-review regressions: empty sample, future readings, envelope
+    # completeness, duplicate keys, provenance inputs, per-seat advice ---
+    def test_all_excluded_lanes_fail_nonzero(self):
+        """Every lane stale or unknown: an empty sample measures no capacity. The reader
+        must refuse (exit 2), never report zeros and pass."""
+        self.write_readings({
+            'seat-stale': lane('seat-stale', s=1, a_eff=5, s_age_ms=STALE_MS),
+            'seat-null': {'s': None, 'a_eff': None, 'f_net': None,
+                          's_at_ms': FRESH_MS, 'at_ms': FRESH_MS},
+        })
+        readings_path = os.path.join(self.state_dir, 'capacity-readings.json')
+        r = self.run_d15(readings=readings_path, expect=(), extra=['--no-criterion',
+                                                                   '--now-ms', str(NOW_MS)])
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn('incomplete', r.stderr.lower())
+        self.assertNotIn('over_capacity=0', r.stdout)
+
+    def test_future_reading_is_not_fresh(self):
+        """A future-dated lane produces a negative age: outside the freshness window in
+        either direction, excluded -- never fictitious spare capacity."""
+        self.write_readings({
+            'seat-a': lane('seat-a', s=5, a_eff=5),                    # at capacity, spare 0
+            'seat-future': lane('seat-future', s=1, a_eff=99,
+                                s_age_ms=NOW_MS + 3600 * 1000),        # future: spare 98
+        })
+        readings_path = os.path.join(self.state_dir, 'capacity-readings.json')
+        r = self.run_d15(readings=readings_path, expect=(), extra=['--no-criterion',
+                                                                   '--now-ms', str(NOW_MS)])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        # The future lane is excluded; only the within-capacity seat is measured, so no
+        # spare capacity is counted from it (spare stays 0).
+        self.assertIn('excluded=1', r.stdout)
+        self.assertIn('seats_fresh=1', r.stdout)
+        self.assertIn('spare=0', r.stdout)
+
+    def test_future_advice_is_stale(self):
+        """A future-dated advice report is not evidence of the current round either:
+        reported stale, never fresh."""
+        advice_path = self.write_advice(
+            [{'seat': 'seat-a', 'S_dispatchable': 1, 'A_eff': 5, 'advice': 'fill'}],
+            age_ms=-3600 * 1000)
+        self.write_readings({'seat-a': lane('seat-a', s=1, a_eff=5)})
+        readings_path = os.path.join(self.state_dir, 'capacity-readings.json')
+        r = self.run_d15(extra=['--advice-json', advice_path, '--no-criterion',
+                                '--now-ms', str(NOW_MS)], expect=())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('advice_report=stale', r.stdout)
+
+    def test_incomplete_task_envelope_fails_nonzero(self):
+        """One validator for both task paths: an envelope without complete=true is
+        incomplete evidence -- exit 2 on the fixture path too, never a silent sample."""
+        for doc in ({'tasks': []}, {'complete': False, 'tasks': []},
+                    {'complete': 'yes', 'tasks': []}):
+            path = os.path.join(self.scratch, 'tasks-envelope.json')
+            write(path, json.dumps(doc))
+            self.write_readings({'seat-a': lane('seat-a', s=2, a_eff=5)})
+            r = self.run_d15(tasks=path, expect=(), extra=['--no-criterion',
+                                                           '--now-ms', str(NOW_MS)])
+            self.assertEqual(r.returncode, 2, 'envelope %r: %s\n%s'
+                             % (doc, r.stdout, r.stderr))
+            self.assertIn('incomplete', r.stderr.lower())
+
+    def test_complete_task_envelope_is_accepted(self):
+        """The positive control for the envelope rule: complete=true is the affirmative
+        flag the fixture path requires."""
+        path = os.path.join(self.scratch, 'tasks-envelope.json')
+        write(path, json.dumps({'complete': True,
+                                'tasks': [task('T1', dispatchable=True)]}))
+        readings_path = self.write_readings({'seat-a': lane('seat-a', s=2, a_eff=5)})
+        r = self.run_d15(tasks=path, readings=readings_path, expect=(),
+                         extra=['--no-criterion', '--now-ms', str(NOW_MS)])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('inputs=1', r.stdout)
+        self.assertIn('sample_size=1', r.stdout)
+
+    def test_non_object_task_row_fails_nonzero(self):
+        """A row that is not an object is incomplete evidence: it is rejected, never
+        silently dropped from the demand sample."""
+        path = os.path.join(self.scratch, 'tasks-badrow.json')
+        write(path, json.dumps([task('T1', dispatchable=True), 'T2']))
+        self.write_readings({'seat-a': lane('seat-a', s=2, a_eff=5)})
+        r = self.run_d15(tasks=path, expect=(), extra=['--no-criterion',
+                                                       '--now-ms', str(NOW_MS)])
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn('incomplete', r.stderr.lower())
+
+    def test_duplicate_json_keys_fail_nonzero(self):
+        """Default JSON decoding keeps the last occurrence of a repeated key: two
+        identical lane names could replace an over-capacity reading with a healthy one.
+        Raw duplicate keys are ambiguous evidence, exit 2."""
+        path = os.path.join(self.scratch, 'readings-dup.json')
+        write(path, '{"lanes": {"seat-a": {"s": 9, "a_eff": 0, "s_at_ms": %d}},'
+                    ' "lanes": {"seat-a": {"s": 1, "a_eff": 9, "s_at_ms": %d}}}'
+              % (FRESH_MS, FRESH_MS))
+        r = self.run_d15(readings=path, expect=(), extra=['--no-criterion',
+                                                          '--now-ms', str(NOW_MS)])
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn('duplicate key', r.stderr.lower())
+
+    def test_now_ms_cannot_establish_live_provenance(self):
+        """A historical --now-ms on live inputs is a test clock, not a live measurement:
+        the run prints but is never live proof (exit 1 on the criterion)."""
+        self.write_readings({'seat-a': lane('seat-a', s=6, a_eff=2)})
+        readings_path = os.path.join(self.state_dir, 'capacity-readings.json')
+        r = self.run_d15(readings=readings_path, now_ms=NOW_MS)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('provenance=fixture-file', r.stdout + r.stderr)
+
+    def test_advice_fixture_alone_is_not_live_proof(self):
+        """An explicit --advice-json fixture is a fixture input even when the readings
+        and tasks come from the live path: it retains fixture provenance on its own."""
+        advice_path = self.write_advice(
+            [{'seat': 'seat-a', 'S_dispatchable': 1, 'A_eff': 5, 'advice': 'fill'}])
+        self.write_readings({'seat-a': lane('seat-a', s=1, a_eff=5)})
+        readings_path = os.path.join(self.state_dir, 'capacity-readings.json')
+        r = self.run_d15(readings=readings_path, tasks=None, expect=(),
+                         extra=['--advice-json', advice_path,
+                                '--no-criterion', '--now-ms', str(NOW_MS)])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('provenance=fixture-file', r.stdout)
+
+    def test_seat_advice_is_emitted(self):
+        """The documented per-seat advice field: a fresh advice entry for a measured seat
+        is printed as advice=<verdict>; a seat the report does not cover falls back to
+        the documented value. A reader that only counts advice seats is caught here."""
+        advice_path = self.write_advice([
+            {'seat': 'seat-a', 'S_dispatchable': 7, 'A_eff': 2, 'advice': 'fill'},
+            {'seat': 'seat-unmeasured', 'S_dispatchable': 1, 'A_eff': 1, 'advice': 'none'},
+        ])
+        self.write_readings({
+            'seat-a': lane('seat-a', s=7, a_eff=2),
+            'seat-b': lane('seat-b', s=1, a_eff=4),
+        })
+        readings_path = os.path.join(self.state_dir, 'capacity-readings.json')
+        r = self.run_d15(readings=readings_path, tasks=None, expect=(),
+                         extra=['--advice-json', advice_path,
+                                '--no-criterion', '--now-ms', str(NOW_MS)])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('seat=seat-a s=7 a_eff=2 f_net=0 advice=fill', r.stdout)
+        self.assertIn('seat=seat-b s=1 a_eff=4 f_net=0 advice=none', r.stdout)
 
 
 if __name__ == '__main__':

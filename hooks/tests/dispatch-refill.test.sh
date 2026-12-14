@@ -271,9 +271,10 @@ settle() { # poll_until_cmd — returns 0 as soon as the command succeeds
   return 1
 }
 
-run_refill() { # extra args
-  bash "$SCRIPT" --seat "ns/courier/test--claude" --repo-root "$WORK" "$@" 2>&1
+run_refill_stdout() { # extra args
+  bash "$SCRIPT" --seat "ns/courier/test--claude" --repo-root "$WORK" "$@"
 }
+run_refill() { run_refill_stdout "$@" 2>&1; }
 
 # ---- case 1: a startable ticket exists → dispatched once with the right flags --------------------------
 setup_fleet
@@ -342,6 +343,23 @@ case "$args" in
   *) fail "case1b: branch is not a rotated feat/auto-$id_b8-r… name: $args" ;;
 esac
 git -C "$WORK" branch -D "feat/auto-$id_b8" >/dev/null 2>&1 || true
+# Both probes must be bounded. Neither a timeout nor a Git error proves absence.
+setup_fleet
+mkdir -p "$TEST_TMP/probe"
+export REAL_TIMEOUT="$(command -v timeout)"
+cat > "$TEST_TMP/probe/timeout" <<'EOF'
+#!/usr/bin/env bash
+case "$1 $2 ${!#}" in
+  "10 git refs/heads/feat/auto-"*-r1) exit 128 ;;
+  "10 git refs/heads/feat/auto-"*-r*) exit 1 ;;
+  "10 git refs/heads/feat/auto-"*) exit 124 ;;
+esac
+exec "$REAL_TIMEOUT" "$@"
+EOF
+chmod +x "$TEST_TMP/probe/timeout"
+out="$(PATH="$TEST_TMP/probe:$PATH" run_refill --dry-run)"
+assert_contains "$out" "branch=feat/auto-$id_b8-r2 " "case1c: skip timed-out and failed probes"
+
 
 # ---- case 2: waiting_on ticket is not picked -----------------------------------------------------------
 # (Same queue as case 1: ID_C is P0 and oldest, but waiting_on must exclude it; the pick is ID_B.)
@@ -395,11 +413,9 @@ fi
 # ---- case 3: both slots held → slots full, nothing dispatched ------------------------------------------
 setup_fleet
 printf 'full\n' > "$FLEET_MODE_DIR/slots"
-out="$(run_refill)"; rc=$?
+out="$(run_refill_stdout)"; rc=$?
 assert_eq "$rc" "0" "case3: exit 0"
-# Compare the RESULT line (last line), not the whole captured output: run_refill merges stderr,
-# and the umbrella skip diagnostic (`refill: skip umbrella task=…`) lands before it.
-assert_eq "$(printf '%s\n' "$out" | tail -n 1)" "refill: slots full" "case3: prints slots full"
+assert_eq "$out" "refill: slots full" "case3: prints slots full"
 assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "case3: ticket-run not called"
 
 # ---- case 4: --dry-run dispatches nothing and releases --------------------------------------------------
@@ -445,12 +461,11 @@ fi
 # that drops the merged-check from the walk re-dispatches merged work. Shown RED before GREEN.
 setup_fleet
 printf '01P9YAFG76789ABCDEFGHJKMNP\n' > "$FLEET_MODE_DIR/claim_fail"   # the pick's hold is taken
-out="$(run_refill)"; rc=$?
+out="$(run_refill_stdout)"; rc=$?
 assert_eq "$rc" "0" "case6: exit 0"
 # ID_C is excluded by waiting_on at the CANDIDATE stage, so nothing is startable but ID_B, whose
-# hold failed → refill: none. The merged ID_A is never claimed. Compare the RESULT line (last
-# line), not the whole output: the umbrella skip diagnostic is merged into the capture.
-assert_eq "$(printf '%s\n' "$out" | tail -n 1)" "refill: none" "case6: no other startable candidate, so none (the merged one is not claimed)"
+# hold failed → refill: none. The merged ID_A is never claimed.
+assert_eq "$out" "refill: none" "case6: no other startable candidate, so none (the merged one is not claimed)"
 args6="$(cat "$FLEET_ARGS_FILE")"
 assert_not_contains "$args6" "lock acquire digest:$ID_A" "case6: the merged ticket is never claimed"
 
@@ -806,10 +821,10 @@ assert_contains "$args13n" "lock acquire digest-slot:3" "case13: the 3rd slot wa
 # never asks for a slot the cap does not include.
 setup_fleet
 printf 'digest-slot:1 digest-slot:2\n' > "$FLEET_MODE_DIR/slots_busy"
-out13b="$(run_refill --slots 2)"; rc13b=$?
+out13b="$(run_refill_stdout --slots 2)"; rc13b=$?
 rm -f "$FLEET_MODE_DIR/slots_busy"
 assert_eq "$rc13b" "0" "case13: a cap of 2 with both slots busy exits 0"
-assert_eq "$(printf '%s\n' "$out13b" | tail -n 1)" "refill: slots full" "case13: ...and says slots full"
+assert_eq "$out13b" "refill: slots full" "case13: ...and says slots full"
 assert_not_contains "$(cat "$FLEET_ARGS_FILE")" "lock acquire digest-slot:3" "case13: a cap of 2 never asks for slot 3"
 
 # And the env form of the same cap, since the sweep passes it through that way.

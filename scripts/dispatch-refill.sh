@@ -383,19 +383,27 @@ if [ "$claim_ticket" != "$pick_id" ]; then
 fi
 
 id8="$(printf '%s' "$pick_id" | tr 'A-Z' 'a-z' | tail -c 9)"; id8="${id8: -8}"
-branch="feat/auto-${id8}"
-# Re-dispatch of the same ticket: if feat/auto-<id8> already exists locally, the rail's
-# already-exists precondition would refuse the dispatch (rc 3), so rotate to a free name
-# instead. Only local refs/heads/<branch> counts — an unpushed or deleted branch is gone.
-if git -C "$REPO_ROOT" rev-parse --verify --quiet "refs/heads/$branch" >/dev/null 2>&1; then
-  rotated="${branch}-r$$"
-  n=2
-  while git -C "$REPO_ROOT" rev-parse --verify --quiet "refs/heads/$rotated" >/dev/null 2>&1; do
-    rotated="${branch}-r$$-$n"
-    n=$((n + 1))
-  done
-  branch="$rotated"
-fi
+base_branch="feat/auto-${id8}"
+branch="$base_branch"
+# Only a missing local ref is free. Skip uncertain names, but bound repeated
+# errors while holding both locks. The EXIT trap releases them on failure.
+n=0
+probe_errors=0
+while true; do
+  timeout 10 git -C "$REPO_ROOT" rev-parse --verify --quiet "refs/heads/$branch" >/dev/null 2>&1
+  case $? in
+    1) break ;;
+    0) ;;
+    *)
+      probe_errors=$((probe_errors + 1))
+      if [ "$probe_errors" -ge 3 ]; then
+        echo "dispatch-refill: repeated branch probe errors for $base_branch" >&2
+        exit 1
+      fi ;;
+  esac
+  n=$((n + 1))
+  branch="${base_branch}-r$n"
+done
 run_id="refill-$id8-$$"
 
 if [ "$DRY_RUN" -eq 1 ]; then

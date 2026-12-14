@@ -1604,3 +1604,58 @@ test('entry-level readdir metadata failure fails closed, scandir failure on an u
   denied(call('Bash', { command: `cat ${runs}/*.manifest.json` }));
   t.mock.restoreAll();
 });
+
+// astra g3 (01M9SR0FB3BSVNRP8ZT2NPXARR): the unreadable-dir empty listing in readGlobEntries used
+// to `return []` before the post-read deadline check and the directory counter, so repeated
+// unreadable dirs escaped maxDirs accounting and a permission failure completing after the
+// deadline was accepted as empty. The eligible failure now assigns ents = [] and falls through
+// to the existing budget checks. Negative control: removing the fall-through (returning []
+// directly) turns both checks below red.
+test('unreadable dirs still owe the directory counter: 300 unreadable siblings fail closed (astra g3)', (t) => {
+  // 300 disjoint siblings, each unreadable to the hook (EACCES on the dir itself). The glob
+  // `ls D/*/*` walks every sibling; past the 256-dir disjoint cap the walk fails closed.
+  const root = path.join(cwd, 'unreadable-siblings-g3');
+  for (let i = 0; i < 300; i++) fs.mkdirSync(path.join(root, `dir-${i}`), { recursive: true });
+  // Control first, before any mock: a smaller fixture stays under the disjoint cap, so the
+  // same shape with readable dirs is allowed and the deny below is the unreadable dirs' own.
+  const small = path.join(cwd, 'readable-siblings-g3');
+  for (let i = 0; i < 200; i++) fs.mkdirSync(path.join(small, `dir-${i}`), { recursive: true });
+  allowed(call('Bash', { command: `ls ${small}/*/*` }));
+  const readdir = fs.readdirSync;
+  const unreadable = new Set();
+  for (let i = 0; i < 300; i++) unreadable.add(path.join(root, `dir-${i}`));
+  t.mock.method(fs, 'readdirSync', function (dir, options) {
+    if (unreadable.has(dir) && options?.withFileTypes) {
+      const e = new Error('EACCES: permission denied'); e.code = 'EACCES'; e.path = dir; throw e;
+    }
+    return readdir.apply(this, arguments);
+  });
+  denied(call('Bash', { command: `ls ${root}/*/*` }));
+});
+
+// astra g3 (01M9SR0FB3BSVNRP8ZT2NPXARR) negative control, deadline half: a permission failure
+// completing after the budget deadline must NOT be accepted as an empty listing. One unreadable
+// leaf is the last dir the walk visits, so the walk ends right after its EACCES throw; the clock
+// is spent while that readdir runs (pre-read checks passed, post-read check sees a spent
+// deadline). Removing the post-read check after the eligible empty listing turns this red.
+test('permission failure completing after the deadline fails closed, not empty (astra g3)', (t) => {
+  const root = path.join(cwd, 'deadline-leaf-g3');
+  for (let i = 0; i < 4; i++) {
+    const d = path.join(root, `dir-${i}`);
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, 'leaf.txt'), 'x');
+  }
+  const readdir = fs.readdirSync;
+  const unreadable = new Set([path.join(root, 'dir-3')]);
+  let spent = false;
+  const realNow = Date.now;
+  t.mock.method(Date, 'now', () => realNow() + (spent ? 2000 : 0));
+  t.mock.method(fs, 'readdirSync', function (dir, options) {
+    if (unreadable.has(dir) && options?.withFileTypes) {
+      spent = true; // the readdir took long enough that the budget deadline passed
+      const e = new Error('EACCES: permission denied'); e.code = 'EACCES'; e.path = dir; throw e;
+    }
+    return readdir.apply(this, arguments);
+  });
+  denied(call('Bash', { command: `ls ${root}/*/*` }));
+});

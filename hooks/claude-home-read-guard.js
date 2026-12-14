@@ -1154,8 +1154,11 @@ function readGlobEntries(dir, budget, matchSeg) {
     // EACCES/EPERM below: empty only when the failure is a scandir failure on the requested dir
     // itself (e.path === dir) AND the dir provably cannot reach a config dir. An entry-level
     // metadata failure keeps the fail-closed null: the listing exists, only one entry is unreadable.
-    if (e && (e.code === 'EACCES' || e.code === 'EPERM') && scandirFailureOn(dir, e) && budget.unrelatedDir && budget.unrelatedDir(dir)) return [];
-    return null;
+    // The empty listing still owes the post-read deadline check and the directory counter below
+    // (astra g3): repeated unreadable dirs must not escape maxDirs, and a permission failure
+    // completing after the deadline must not be accepted as empty.
+    if (e && (e.code === 'EACCES' || e.code === 'EPERM') && scandirFailureOn(dir, e) && budget.unrelatedDir && budget.unrelatedDir(dir)) ents = [];
+    else return null;
   }
   if (Date.now() >= budget.deadline) return null;
   if (ents.length > GLOB_READDIR_HARD_CAP) return null;

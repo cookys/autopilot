@@ -177,6 +177,18 @@ test('hands uses healthy local model and falls back to haiku', async (t) => {
   assert.equal(impl2.model, 'qwen4-a3b');
   assert.equal(impl2.source, 'local-first');
   assert.equal(impl2.endpoint, 'qwen4_35b_local');
+  // Unavailable-local coverage (restored original assertion): with BOTH implementer endpoints
+  // unreachable — the preferred qwen4_35b_local serving 503 and the qwen_local fallback dead —
+  // the probe misses and resolve-dispatch falls through to the routing-table default. A
+  // regression in default selection (wrong model or a non-default source) goes red here.
+  // Negative control: pointing the default tail at a different model flips impl3.model red.
+  qwen4Server.removeAllListeners('request');
+  qwen4Server.on('request', (req, res) => res.writeHead(503).end('{}'));
+  env.AUTOPILOT_ALLOW_CLOUD_FALLBACK = '1';
+  const impl3 = await role('implementer');
+  assert.equal(impl3.model, 'qwen4-a3b');
+  assert.equal(impl3.source, 'default');
+  delete env.AUTOPILOT_ALLOW_CLOUD_FALLBACK;
   status = 503;
   await assert.rejects(role('hands'));
   let failed = '';

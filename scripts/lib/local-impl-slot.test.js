@@ -707,16 +707,21 @@ test("--probe-only implementer falls back to the role_endpoints seat when the ta
   assert.deepEqual(qwen.requests, ["/v1/models"]);
 });
 
-test("--probe-only implementer prefers the table seat even when the fallback seat was the last round-robin pick", async (t) => {
-  // The rr state file records the previous family. With qwen_local last chosen, a naive
-  // merged candidate list would rotate qwen_local to the front; the preferred seat must
-  // still win when it is reachable (Fleet 01M9TH43500T3NVNW7517GKB3V).
+test("--probe-only implementer prefers the table seat even when the preferred seat was the last round-robin pick", async (t) => {
+  // Negative control for the isolated preferred probe (local-impl-slot.js --probe-only):
+  // the rr state file seeds the PREFERRED endpoint's family (qwen4) while the fallback seat
+  // (qwen_local) keeps its own distinct family (qwen). A naive merged candidate list rotates
+  // on the recorded family: with "qwen4" recorded, rotation moves qwen_local ahead of
+  // qwen4_35b_local, so merging the candidates picks the fallback and this test goes red —
+  // removing the isolated probe must fail here. Seeding the fallback family instead would
+  // rotate the preferred seat to the front and let a merged list pass (ineffective control).
+  // Fleet 01M9TH43500T3NVNW7517GKB3V.
   const qwen4 = await startServing(t, "qwen4_35b", "qwen4-a3b");
   const qwen = await startServing(t, "qwen", "qwen-local");
   const rrDir = fs.mkdtempSync(path.join(os.tmpdir(), "lis-rr-pref-"));
   t.after(() => fs.rmSync(rrDir, { recursive: true, force: true }));
   const rrFile = path.join(rrDir, "rr.json");
-  fs.writeFileSync(rrFile, JSON.stringify({ family: "qwen" }));
+  fs.writeFileSync(rrFile, JSON.stringify({ family: "qwen4" }));
   const env = readyEnv({ ...qwen4.env, ...qwen.env, AUTOPILOT_LOCAL_SLOT_RR_FILE: rrFile });
   const { file, dir } = fakeLocalFirstTable({ endpoints: ["qwen4_35b_local", "qwen_local"] });
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

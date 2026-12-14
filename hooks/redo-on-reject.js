@@ -20,6 +20,11 @@ function run() {
   const hash = crypto.createHash('sha256').update(payload.transcript_path).digest('hex');
   const seatHash = crypto.createHash('sha256').update(seat).digest('hex').slice(0, 12);
   const offset = path.join(state, `redo-on-reject-${hash}-${seatHash}.offset`);
+  if (!fs.existsSync(offset)) {
+    fs.mkdirSync(state, { recursive: true, mode: 0o700 });
+    writeScanOffset(offset, fs.statSync(payload.transcript_path).size);
+    return;
+  }
   const skippedPath = `${offset}.skipped`;
   let skipped; try { skipped = new Set(JSON.parse(fs.readFileSync(skippedPath, 'utf8'))); } catch { skipped = new Set(); }
   const pending = [];
@@ -61,6 +66,10 @@ function run() {
     const result = spawnSync(process.env.FLEET_BIN || 'fleet', ['task', 'show', item.task, '--json'], { encoding: 'utf8', timeout: 2000 });
     if (result.status !== 0) { skip(item, 'fleet-task-show-failed'); continue; }
     let task; try { const out = result.stdout; const data = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)); task = data.task || data; } catch { skip(item, 'fleet-task-show-invalid-json'); continue; }
+    if (!['running', 'open', 'queued', 'waiting'].includes(task.state)) {
+      skip(item, `not-open:${task.state}`);
+      continue;
+    }
     if (member(task.assignee) !== seat) {
       skip(item);
       continue;

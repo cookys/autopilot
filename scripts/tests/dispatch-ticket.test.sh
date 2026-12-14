@@ -227,6 +227,7 @@ printf '%s' '{"title":"","body":"","done_when_items":[]}' > "$TMP_ROOT/blank.jso
 export FAKE_TICKET_JSON="$TMP_ROOT/blank.json"
 blank_out="$(bash "$SCRIPT" "$ID_NODW" --dry-run 2>"$TMP_ROOT/blank.err")"
 assert_eq "blank ticket exits 0" "0" "$?"
+assert_contains "blank ticket needs spec" "$blank_out" "needs_spec=true"
 assert_contains "blank ticket requests specification" "$(cat "$AUTOPILOT_HOME/state/dispatch-ticket/$ID_NODW.md.dry")" "先補齊驗收條件再實作"
 blank_goal_out="$(bash "$SCRIPT" "$ID_NODW" --goal "補充目標" --dry-run 2>"$TMP_ROOT/blank-goal.err")"
 assert_eq "blank ticket with goal exits 0" "0" "$?"

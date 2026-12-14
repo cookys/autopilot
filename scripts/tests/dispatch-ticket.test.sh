@@ -46,6 +46,19 @@
 #      header (the previous direct-array-only fallback routed these tickets to the foreman).
 #   7. merged-without-log: a merged job whose dispatch log was removed is still rejected
 #      (exit 1, never rerun) — the terminal check reads the job file alone, before any log.
+#   8. rerun-unverified-state: --rerun over an UNVERIFIED state refuses — a RUNNING job,
+#      an unparseable job file, a missing terminal field, an unknown terminal value, and an
+#      unreadable dispatch log all exit 1 with the reason on stderr, dispatch nothing, and
+#      preserve the job's files; a FAILED terminal with an EMPTY readable log still reruns
+#      (the check succeeded — no guard text is a CLEARED log, not a failed check).
+#   9. rerun-stale-terminal: a per-ticket flock on <runs dir>/$TICKET.lock serializes
+#      concurrent invocations; the merged-shape rerun over a replaced job refuses and
+#      archives nothing (the lock file exists in the runs dir).
+#   10. rerun-launch-rollback (wrapper-first): a failed wrapper write (read-only TMPDIR →
+#      mktemp fails) exits 4 with the finished job PRESERVED and nothing archived (delta).
+#   11. rerun-launch-rollback (detach restore): a failed detach (read-only
+#      AUTOPILOT_DISPATCH_LOG_DIR → the log redirection fails synchronously) exits 1 and
+#      RESTORES both archived files (job + log back, no new archive left, delta).
 #
 # Negative control (NOT run by this file — the pipeline runs it):
 #   case 2 — delete the foreman routing in dispatch-ticket.sh (the `role="foreman"` branch
@@ -68,6 +81,22 @@
 #   `[ -r "$dispatch_log" ]` gating the whole block): a merged job with no log skips the
 #   terminal check entirely, the rerun launches and case 7's exit-1 / dispatches-nothing
 #   assertions go RED.
+#   case 8 — drop the terminal_class/refusal branches (restore the old fall-through where a
+#   non-failed, unparseable or unreadable-state job launches anyway): every case-8 shape
+#   launches and the exit-1 / reason / dispatches-nothing assertions go RED.
+#   case 9 — remove the flock serialization (`acquire_ticket_lock` call) and the
+#   revalidate_failed_job call: a concurrent second rerun over a replaced job archives the
+#   replacement and case 9's no-archive assertions go RED.
+#   case 10 — restore the old order (archive BEFORE the wrapper's mktemp): a failed wrapper
+#   write exits 4 with the finished job already archived, so case 10's job-preserved /
+#   archives-nothing assertions go RED.
+#   case 11 — drop the restore_archived_job call in the detach-failure branch: the job stays
+#   archived after a failed detach and case 11's restored-job / no-new-archive assertions go
+#   RED.
+#   cases 3/5b/5b2 (detached-launch-race) — replace the bounded wait_for_log_lines poll with
+#   a fixed `sleep 1`: on a loaded host the second (launch) record is not there yet, so the
+#   assertions read only the precheck's call and go RED (the wait ends on the OBSERVED record,
+#   never on a guessed duration).
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -117,6 +146,23 @@ assert_not_contains() {
     *"$needle"*) echo "FAIL ($name): unexpected '$needle' in output" >&2; FAIL=$((FAIL + 1)) ;;
     *) PASS=$((PASS + 1)) ;;
   esac
+}
+# Bounded wait for the detached fake's SECOND recorded call (detached-launch-race): the fake
+# ticket-run runs detached, so its launch record lands asynchronously. A fixed `sleep 1` reads
+# the log whenever the machine feels like it — on a loaded host the launch record is not there
+# yet (the assertion sees only the precheck) or a LATER case's log reset races a delayed call.
+# Poll the log until it holds at least $2 lines (bounded by $1 attempts of 0.1s — at most 10s
+# by default), then the caller reads it. Never a fixed sleep: the wait ends on the OBSERVED
+# record, not on a guessed duration.
+wait_for_log_lines() { # <max attempts> <file> <min lines> — returns 0 when the file has >= min lines
+  local attempts="$1" file="$2" min="$3" i lines
+  for ((i = 0; i < attempts; i++)); do
+    lines=0
+    [ -f "$file" ] && lines="$(wc -l < "$file" | tr -d ' ')"
+    [ "${lines:-0}" -ge "$min" ] && return 0
+    sleep 0.1
+  done
+  return 1
 }
 
 # ---- sandbox ------------------------------------------------------------------------------------------
@@ -372,8 +418,13 @@ export FAKE_TICKET_JSON="$TMP_ROOT/ticket-full.json"
 out3="$(timeout 60 bash "$SCRIPT" "$ID_FULL" 2>"$TMP_ROOT/case3.err")"
 rc3=$?
 assert_eq "case 3 exits 0" "0" "$rc3"
-# The fake ticket-run runs detached; give the detach a moment to land before reading its log.
-sleep 1
+# The fake ticket-run runs detached: wait (bounded, 10s max) for its SECOND recorded call —
+# the launch — instead of a fixed sleep, so a loaded host cannot read the log before the
+# launch record lands (detached-launch-race).
+if wait_for_log_lines 100 "$FAKE_TR_LOG" 2; then :; else
+  echo "FAIL (case 3): the detached launch record never landed in $FAKE_TR_LOG within 10s" >&2
+  FAIL=$((FAIL + 1))
+fi
 # Two calls: the synchronous pre-launch precheck (--dry-run) and the detached launch.
 assert_eq "case 3 fake ticket-run called exactly twice" "2" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
 # The FIRST call is the precheck: it must carry --dry-run. The SECOND call is the real
@@ -501,7 +552,11 @@ timeout 60 bash "$SCRIPT" "$ID_FULL" --repo-root "$SPACES_REPO" \
   >"$TMP_ROOT/case3-spaces.out" 2>"$TMP_ROOT/case3-spaces.err"
 rc_spaces=$?
 assert_eq "case 3 spaces-in-path launch exits 0" "0" "$rc_spaces"
-sleep 1
+# Bounded wait for the detached launch record (detached-launch-race): no fixed sleep.
+if ! wait_for_log_lines 100 "$FAKE_TR_LOG" 2; then
+  echo "FAIL (case 3 spaces): the detached launch record never landed within 10s" >&2
+  FAIL=$((FAIL + 1))
+fi
 assert_eq "case 3 spaces-in-path fake ticket-run called exactly twice" "2" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
 # The space-bearing --repo-root arrived as ONE argv record: element-by-element NUL compare
 # against the expected array (same lossless method as case 3's main run; the repo-root is
@@ -559,7 +614,15 @@ timeout 60 bash "$SCRIPT" "$ID_FULL" --repo-root "$NL_REPO" \
   >"$TMP_ROOT/case3-nl.out" 2>"$TMP_ROOT/case3-nl.err"
 rc_nl=$?
 assert_eq "case 3 newline-suffixed repo-root launch exits 0" "0" "$rc_nl"
-sleep 1
+# Bounded wait for the detached launch's NUL records (detached-launch-race): the flat log
+# cannot be counted here (this shape's repo-root ends in a newline, so one call breaks into
+# two physical lines); wait on the NUL record file instead — 14 records = one complete array.
+nl_wait2=0
+while [ "$nl_wait2" -lt 100 ]; do
+  [ "$(tr '\0' '\n' < "$TMP_ROOT/tr-args-launch-nl.nul" | grep -cxF -- '--out')" -ge 1 ] && break
+  nl_wait2=$((nl_wait2 + 1))
+  sleep 0.1
+done
 mapfile -d '' nl_records < "$TMP_ROOT/tr-args-launch-nl.nul"
 # The detached launch wrote ONE complete argument array (14 NUL records) — exactly twice the
 # precheck's would be 28; a stripped repo-root would still be 14 records but with the wrong
@@ -644,7 +707,12 @@ assert_eq "case 5b rerun archives the finished job file" "1" "${#archived[@]}"
 archived_log=( "$AUTOPILOT_DISPATCH_RUNS_DIR"/dispatch-ticket-$ID_FULL.dispatch.log.impl_failed.* )
 assert_eq "case 5b rerun archives the finished dispatch log" "1" "${#archived_log[@]}"
 shopt -u nullglob
-sleep 1
+# Bounded wait for the rerun's detached launch record (detached-launch-race): the second call
+# must be OBSERVED before the assertions read the log — a fixed sleep reads it whenever.
+if ! wait_for_log_lines 100 "$FAKE_TR_LOG" 2; then
+  echo "FAIL (case 5b): the rerun launch record never landed within 10s" >&2
+  FAIL=$((FAIL + 1))
+fi
 # The launch went through: the fake ticket-run was called exactly twice (precheck + launch)
 # and the second call is NOT a dry run.
 assert_eq "case 5b rerun fake ticket-run called exactly twice" "2" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
@@ -686,6 +754,19 @@ shopt -u nullglob
 : > "$FAKE_TR_LOG"
 rr_out="$(timeout 60 bash "$SCRIPT" "$ID_FULL" --rerun 2>"$TMP_ROOT/case5b2-rr.err")"; rr_rc=$?
 assert_eq "case 5b2 rerun after refusal exits 0" "0" "$rr_rc"
+# Bounded wait for THIS launch's records before case 5c resets the shared fixtures
+# (detached-launch-race): a delayed call from this rerun must not contaminate case 5c's
+# "dispatches nothing" reading. Wait for the second call AND confirm it carries no --dry-run.
+if ! wait_for_log_lines 100 "$FAKE_TR_LOG" 2; then
+  echo "FAIL (case 5b2): the rerun-after-refusal launch record never landed within 10s" >&2
+  FAIL=$((FAIL + 1))
+else
+  launch5b2="$(sed -n 2p "$FAKE_TR_LOG")"
+  case "$launch5b2" in
+    *--dry-run*) echo "FAIL (case 5b2): the second call still carries --dry-run" >&2; FAIL=$((FAIL + 1)) ;;
+    *) PASS=$((PASS + 1)) ;;
+  esac
+fi
 shopt -s nullglob
 rr_archived=( "$AUTOPILOT_DISPATCH_RUNS_DIR"/dispatch-ticket-$ID_FULL.json.impl_failed.* )
 assert_eq "case 5b2 rerun after refusal archives exactly one more" "$((archived_before_n + 1))" "${#rr_archived[@]}"
@@ -750,6 +831,159 @@ out7="$(timeout 60 bash "$SCRIPT" "$ID_FULL" --rerun 2>"$TMP_ROOT/case7.err")"; 
 assert_eq "case 7 merged terminal without log exits 1" "1" "$rc7"
 assert_contains "case 7 merged terminal without log says never rerun" "$(cat "$TMP_ROOT/case7.err")" "never reruns"
 assert_eq "case 7 merged terminal without log dispatches nothing" "0" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
+
+# ---- case 8: rerun-unverified-state — a rerun needs a VERIFIABLY FAILED job ---------------------------
+# The old reading fell through to launch whenever the terminal was not readable/merged: a
+# RUNNING job, an UNREADABLE/unparseable job file, an unknown terminal value, or an UNREADABLE
+# dispatch log all launched with --rerun. Each shape must now refuse (non-zero exit, reason on
+# stderr, nothing dispatched, the finished job's files untouched).
+# Negative control (the pipeline runs it): restore the old fall-through (drop the
+# terminal_class/refusal branches) — every shape below launches and the assertions go RED.
+# (a) a running job: --rerun refuses.
+: > "$FAKE_TR_LOG"
+printf '{"terminal":"running"}\n' > "$JOB_FILE"
+: > "$DISPATCH_LOG"
+run8_out="$(timeout 60 bash "$SCRIPT" "$ID_FULL" --rerun 2>"$TMP_ROOT/case8a.err")"; run8_rc=$?
+assert_eq "case 8a running terminal with --rerun exits 1" "1" "$run8_rc"
+assert_contains "case 8a running terminal reason printed" "$(cat "$TMP_ROOT/case8a.err")" "is RUNNING"
+assert_eq "case 8a running terminal dispatches nothing" "0" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
+assert_eq "case 8a running job preserved" "1" "$([ -f "$JOB_FILE" ] && echo 1 || echo 0)"
+# (b) an unparseable job file (truncated JSON): --rerun refuses.
+: > "$FAKE_TR_LOG"
+printf '{"terminal":"impl_failed"' > "$JOB_FILE"
+rm -f "$DISPATCH_LOG"
+run8_out="$(timeout 60 bash "$SCRIPT" "$ID_FULL" --rerun 2>"$TMP_ROOT/case8b.err")"; run8_rc=$?
+assert_eq "case 8b unparseable job with --rerun exits 1" "1" "$run8_rc"
+assert_contains "case 8b unparseable job reason printed" "$(cat "$TMP_ROOT/case8b.err")" "no readable terminal state"
+assert_eq "case 8b unparseable job dispatches nothing" "0" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
+# (c) a job file with NO terminal field: --rerun refuses.
+: > "$FAKE_TR_LOG"
+printf '{"task":"x"}\n' > "$JOB_FILE"
+rm -f "$DISPATCH_LOG"
+run8_out="$(timeout 60 bash "$SCRIPT" "$ID_FULL" --rerun 2>"$TMP_ROOT/case8c.err")"; run8_rc=$?
+assert_eq "case 8c missing-terminal job with --rerun exits 1" "1" "$run8_rc"
+assert_contains "case 8c missing-terminal reason printed" "$(cat "$TMP_ROOT/case8c.err")" "no readable terminal state"
+assert_eq "case 8c missing-terminal job dispatches nothing" "0" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
+# (d) an unknown terminal value (outside ticket-run's vocabulary): --rerun refuses.
+: > "$FAKE_TR_LOG"
+printf '{"terminal":"exploded"}\n' > "$JOB_FILE"
+rm -f "$DISPATCH_LOG"
+run8_out="$(timeout 60 bash "$SCRIPT" "$ID_FULL" --rerun 2>"$TMP_ROOT/case8d.err")"; run8_rc=$?
+assert_eq "case 8d unknown terminal with --rerun exits 1" "1" "$run8_rc"
+assert_contains "case 8d unknown terminal reason printed" "$(cat "$TMP_ROOT/case8d.err")" "not a verifiably FAILED terminal"
+assert_eq "case 8d unknown terminal dispatches nothing" "0" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
+# (e) a FAILED terminal whose dispatch log EXISTS but cannot be read: --rerun refuses
+#     (an unreadable log is not a cleared log). chmod 000 — the test runs as a non-root user
+#     (the pipeline's seat), so the mode is enforced; a root run would skip this shape.
+if [ "$(id -u)" != "0" ]; then
+  : > "$FAKE_TR_LOG"
+  printf '{"terminal":"impl_failed"}\n' > "$JOB_FILE"
+  printf 'guard: refused earlier\n' > "$DISPATCH_LOG"
+  chmod 000 "$DISPATCH_LOG"
+  run8_out="$(timeout 60 bash "$SCRIPT" "$ID_FULL" --rerun 2>"$TMP_ROOT/case8e.err")"; run8_rc=$?
+  chmod 644 "$DISPATCH_LOG"
+  assert_eq "case 8e unreadable log with --rerun exits 1" "1" "$run8_rc"
+  assert_contains "case 8e unreadable log reason printed" "$(cat "$TMP_ROOT/case8e.err")" "cannot be checked for guard text"
+  assert_eq "case 8e unreadable log dispatches nothing" "0" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
+fi
+# (f) the same failed terminal WITH a readable empty log still reruns (the check succeeded —
+#     no guard text is a CLEARED log, not a failed check): exit 0, archived, launched.
+: > "$FAKE_TR_LOG"
+printf '{"terminal":"impl_failed"}\n' > "$JOB_FILE"
+: > "$DISPATCH_LOG"
+run8_out="$(timeout 60 bash "$SCRIPT" "$ID_FULL" --rerun 2>"$TMP_ROOT/case8f.err")"; run8_rc=$?
+assert_eq "case 8f failed terminal with empty readable log exits 0" "0" "$run8_rc"
+if ! wait_for_log_lines 100 "$FAKE_TR_LOG" 2; then
+  echo "FAIL (case 8f): the rerun launch record never landed within 10s" >&2
+  FAIL=$((FAIL + 1))
+fi
+assert_eq "case 8f rerun with empty log fake ticket-run called twice" "2" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
+
+# ---- case 9: rerun-stale-terminal — a second rerun over a replaced job refuses ------------------------
+# Two reruns for the same ticket: the first archives the failed job and launches; the second
+# must NOT archive the first launch's replacement (running / merged / a new job). The lock
+# serializes the two; the revalidation under the lock refuses the archive over a replaced job.
+# Negative control (the pipeline runs it): remove the flock + revalidate_failed_job call —
+# the second rerun archives the replacement and the assertions go RED.
+# Shape: a merged job (the state a completed first rerun leaves) plus --rerun refuses with
+# the merged reason and archives nothing — the replacement is never moved.
+: > "$FAKE_TR_LOG"
+printf '{"terminal":"merged"}\n' > "$JOB_FILE"
+rm -f "$DISPATCH_LOG"
+run9_out="$(timeout 60 bash "$SCRIPT" "$ID_FULL" --rerun 2>"$TMP_ROOT/case9a.err")"; run9_rc=$?
+assert_eq "case 9a merged job with --rerun exits 1" "1" "$run9_rc"
+assert_contains "case 9a merged job says never rerun" "$(cat "$TMP_ROOT/case9a.err")" "never reruns"
+shopt -s nullglob
+run9_archived=( "$AUTOPILOT_DISPATCH_RUNS_DIR"/dispatch-ticket-$ID_FULL.json.merged.* )
+assert_eq "case 9a merged replacement archives nothing" "0" "${#run9_archived[@]}"
+shopt -u nullglob
+# The lock file itself is created next to the job files (the per-ticket serialization marker).
+assert_eq "case 9a ticket lock file created in the runs dir" "1" "$([ -f "$AUTOPILOT_DISPATCH_RUNS_DIR/$ID_FULL.lock" ] && echo 1 || echo 0)"
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/$ID_FULL.lock"
+
+# ---- case 10: rerun-launch-rollback — a failed wrapper write leaves the finished job alone ------------
+# The old order archived the finished job BEFORE building the wrapper: a failed mktemp/write
+# exited 4 with the marker already moved, so the next PLAIN invocation dispatched without
+# --rerun. The wrapper is now built FIRST; a wrapper failure exits 4 with the job untouched.
+# Negative control (the pipeline runs it): restore the old order (archive before mktemp) —
+# the preservation assertions go RED. Shape: make the wrapper's mktemp fail by pointing TMPDIR
+# at a read-only directory (mktemp fails there — the same failure class the fix covers:
+# nothing archived, exit 4, the finished job still on disk). Archive counts are DELTAS:
+# earlier cases left archives behind, so the count before this shape is subtracted.
+: > "$FAKE_TR_LOG"
+printf '{"terminal":"impl_failed"}\n' > "$JOB_FILE"
+printf 'plain log\n' > "$DISPATCH_LOG"
+shopt -s nullglob
+run10_before=( "$AUTOPILOT_DISPATCH_RUNS_DIR"/dispatch-ticket-$ID_FULL.json.impl_failed.* )
+run10_before_n=${#run10_before[@]}
+shopt -u nullglob
+RO_TMP="$TMP_ROOT/ro-tmp"
+mkdir -p "$RO_TMP"
+chmod 555 "$RO_TMP"
+TMPDIR="$RO_TMP" timeout 60 bash "$SCRIPT" "$ID_FULL" --rerun >"$TMP_ROOT/case10.out" 2>"$TMP_ROOT/case10.err"
+run10_rc=$?
+chmod 755 "$RO_TMP"
+assert_eq "case 10 wrapper failure exits 4" "4" "$run10_rc"
+assert_eq "case 10 wrapper failure preserves the finished job" "1" "$([ -f "$JOB_FILE" ] && echo 1 || echo 0)"
+shopt -s nullglob
+run10_archived=( "$AUTOPILOT_DISPATCH_RUNS_DIR"/dispatch-ticket-$ID_FULL.json.impl_failed.* )
+assert_eq "case 10 wrapper failure archives nothing (delta)" "$run10_before_n" "${#run10_archived[@]}"
+shopt -u nullglob
+assert_eq "case 10 wrapper failure dispatches nothing" "0" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
+
+# ---- case 11: rerun-launch-rollback — a failed detach restores BOTH archived files ---------------------
+# A synchronous launch failure (the detached wrapper could not start because its log
+# redirection failed) after a successful archival must put BOTH archived files back: the
+# finished-run marker is not lost, and the next plain invocation still reports the finished
+# run instead of dispatching without --rerun.
+# Negative control (the pipeline runs it): drop the restore_archived_job call — the job file
+# stays archived and the plain invocation dispatches; the assertions go RED.
+# Shape: AUTOPILOT_DISPATCH_LOG_DIR points at a read-only directory, so the wrapper's
+# `>"$dispatch_log"` redirection fails SYNCHRONOUSLY (the setsid/nohup line dies before the
+# runner starts). The settle-poll sees the early exit, `wait` fails, and the rollback restores
+# both archived files. Archive counts are DELTAS (earlier cases left archives behind).
+: > "$FAKE_TR_LOG"
+printf '{"terminal":"impl_failed"}\n' > "$JOB_FILE"
+printf 'plain log\n' > "$DISPATCH_LOG"
+shopt -s nullglob
+run11_before=( "$AUTOPILOT_DISPATCH_RUNS_DIR"/dispatch-ticket-$ID_FULL.json.impl_failed.* )
+run11_before_n=${#run11_before[@]}
+shopt -u nullglob
+RO_LOG="$TMP_ROOT/ro-log"
+mkdir -p "$RO_LOG"
+chmod 555 "$RO_LOG"
+AUTOPILOT_DISPATCH_LOG_DIR="$RO_LOG" timeout 60 bash "$SCRIPT" "$ID_FULL" --rerun \
+  >"$TMP_ROOT/case11.out" 2>"$TMP_ROOT/case11.err"
+run11_rc=$?
+chmod 755 "$RO_LOG"
+assert_eq "case 11 failed detach exits 1" "1" "$run11_rc"
+assert_eq "case 11 failed detach restored the finished job" "1" "$([ -f "$JOB_FILE" ] && echo 1 || echo 0)"
+assert_eq "case 11 failed detach restored the dispatch log" "1" "$([ -f "$DISPATCH_LOG" ] && echo 1 || echo 0)"
+shopt -s nullglob
+run11_archived=( "$AUTOPILOT_DISPATCH_RUNS_DIR"/dispatch-ticket-$ID_FULL.json.impl_failed.* )
+assert_eq "case 11 failed detach left no new archive behind (delta)" "$run11_before_n" "${#run11_archived[@]}"
+shopt -u nullglob
+assert_contains "case 11 failed detach prints the restore note" "$(cat "$TMP_ROOT/case11.err")" "restored the archived job"
 
 echo "dispatch-ticket.test.sh: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

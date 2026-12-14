@@ -90,7 +90,22 @@ out_real="$(timeout 30 bash "$root/scripts/dispatch-ticket.sh" "$id")"
 # --dry-run.
 [[ "$out_real" == *'"role":"implementer"'* ]]
 grep -Fx "Engine: test-seat" "$HOME/.autopilot/state/dispatch-ticket/$id.md"
-launch_line="$(tail -1 "$HOME/runner-args.log")"
+# The runner's launch is DETACHED: reading runner-args.log immediately can see only the
+# precheck's --dry-run call (detached-launch-race). Wait — bounded, at most 10s, polling the
+# file, never a fixed sleep — for the SECOND recorded call, confirm it carries no --dry-run,
+# and only then assert on it.
+launch_line=""
+for _wait_i in $(seq 1 100); do
+  if [ "$(wc -l < "$HOME/runner-args.log" 2>/dev/null || echo 0)" -ge 2 ]; then
+    launch_line="$(tail -1 "$HOME/runner-args.log")"
+    break
+  fi
+  sleep 0.1
+done
+if [ -z "$launch_line" ]; then
+  echo "FAIL: the detached launch record never landed in $HOME/runner-args.log within 10s" >&2
+  exit 1
+fi
 [[ "$launch_line" != *"--dry-run"* ]]
 [[ "$launch_line" == *"--branch feat/"* ]]
 [ -e "$HOME/started" ]

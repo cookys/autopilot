@@ -366,6 +366,13 @@ seat_queue_rows() {
           : rows.some(child => child && child.parent_task_id === id && !["done", "failed", "cancelled", "result_reported"].includes(child.state)) ? "open_child"
           : "";
         if (reason) { reasons.push({ id, reason }); continue; }
+        // An umbrella ticket (any row carries parent_task_id === id — the same parent-only
+        // predicate dispatch-hetero.sh pre-flight uses and the dispatch-refill pick applies)
+        // never opens a branch; report it so the sweep and the picker agree.
+        if (rows.some(child => child && typeof child === "object" && child !== r && String(child.parent_task_id ?? "") === id)) {
+          reasons.push({ id, reason: "umbrella" });
+          continue;
+        }
         const waiting = r.waiting_on;
         if (waiting !== null && waiting !== undefined && String(waiting).trim() !== "") {
           reasons.push({ id, reason: "waiting_on" });

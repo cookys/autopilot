@@ -649,12 +649,16 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
   ' "$IMPL_STDOUT" 2>/dev/null)" || IMPL_JSON=""
   { printf '\n--- stdout ---\n'; cat "$IMPL_STDOUT"; } >>"$IMPL_LOG" 2>/dev/null || true
 
-  IMPL_STATUS="" ; TIP_VERIFY="" ; COMMIT="" ; WORKTREE=""
+  IMPL_STATUS="" ; TIP_VERIFY="" ; COMMIT="" ; WORKTREE="" ; IMPL_REASON=""
   if [ -n "$IMPL_JSON" ]; then
     IMPL_STATUS="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(String(j.status??""))}catch{process.stdout.write("")}' "$IMPL_JSON")"
     TIP_VERIFY="$(node -e 'try{const j=JSON.parse(process.argv[1]);const t=j.tip_verify;process.stdout.write(typeof t==="object"&&t?String(t.status??""):"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
     COMMIT="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.commit==="string"?j.commit:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
     WORKTREE="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.worktree==="string"?j.worktree:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
+    # The rail's own refusal reason (e.g. umbrella_task / already_merged from the pre-flight
+    # refusal JSON, status "refused"): carried into the terminal detail as impl_reason so the
+    # refill failure record names the real cause instead of the "skipped" step statuses.
+    IMPL_REASON="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.reason==="string"&&j.reason.trim()?j.reason.trim():"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
     # The seat this dispatch actually ran on (the rail may re-exec onto another rung): the
     # second-round resolver excludes it so round 2 never re-picks round 1's engine.
     IMPL_ACTUAL_RUNNER="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.runner==="string"?j.runner:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
@@ -752,9 +756,9 @@ else
     record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"
     record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
     finish "impl_failed" 1 "$(node -e '
-      const [rc,status,tipVerify,commit,worktree] = process.argv.slice(1);
-      process.stdout.write(JSON.stringify({detail:{impl_rc:Number(rc),impl_status:status||null,tip_verify:tipVerify||null,commit:commit||null,worktree:worktree||null}}));
-    ' "$IMPL_RC" "$IMPL_STATUS" "$TIP_VERIFY" "$COMMIT" "$WORKTREE")"
+      const [rc,status,tipVerify,commit,worktree,reason] = process.argv.slice(1);
+      process.stdout.write(JSON.stringify({detail:{impl_rc:Number(rc),impl_status:status||null,tip_verify:tipVerify||null,commit:commit||null,worktree:worktree||null,impl_reason:reason||null}}));
+    ' "$IMPL_RC" "$IMPL_STATUS" "$TIP_VERIFY" "$COMMIT" "$WORKTREE" "$IMPL_REASON")"
   fi
 fi
 
@@ -915,9 +919,9 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   if [ "$IMPL_PROCEEDS" -ne 1 ]; then
     LAST_REVIEW="$(review_receipt_path "$VERDICT")"
     escalate_finish "$(node -e '
-      const [rc,status,tipVerify,commit,log] = process.argv.slice(1);
-      process.stdout.write(JSON.stringify({detail:{impl_rc:Number(rc),impl_status:status||null,tip_verify:tipVerify||null,commit:commit||null,impl_log:log,reason:"round-2 implementer failed"}}));
-    ' "$IMPL_RC" "$IMPL_STATUS" "$TIP_VERIFY" "$COMMIT" "$IMPL_LOG")"
+      const [rc,status,tipVerify,commit,log,reason] = process.argv.slice(1);
+      process.stdout.write(JSON.stringify({detail:{impl_rc:Number(rc),impl_status:status||null,tip_verify:tipVerify||null,commit:commit||null,impl_log:log,impl_reason:reason||null,reason:"round-2 implementer failed"}}));
+    ' "$IMPL_RC" "$IMPL_STATUS" "$TIP_VERIFY" "$COMMIT" "$IMPL_LOG" "$IMPL_REASON")"
   fi
   # Review the new tip.
   if ! resolve_tip; then

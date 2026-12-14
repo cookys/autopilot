@@ -207,6 +207,13 @@ candidates="$(printf '%s' "$queue_json" | node -e '
       }
       const state = String(r.state || "");
       if (state !== "open" && state !== "task_accepted" && state !== "accepted") continue;
+      // An umbrella ticket (any row carries parent_task_id === id, the check the
+      // dispatch-hetero pre-flight makes) never opens a branch: picking it would only earn a
+      // refused umbrella_task (rc 3) whose review/tests/merge steps are all recorded "skipped".
+      if (rows.some(c => c && typeof c === "object" && c !== r && String(c.parent_task_id ?? "") === id)) {
+        process.stderr.write(`refill: skip umbrella task=${id}\n`);
+        continue;
+      }
       const waiting = r.waiting_on;
       if (waiting !== null && waiting !== undefined && String(waiting).trim() !== "") continue;
       const prio = PRIO[String(r.priority)] !== undefined ? PRIO[String(r.priority)] : 99;
@@ -430,7 +437,7 @@ wrapper_file="$(mktemp -t dispatch-refill-wrap-XXXXXX.sh)" || { rm -f "$brief_fi
   printf 'if [ "$rc" -ne 0 ]; then\n'
   printf '  mkdir -p %q && node -e %q %q %q %q "$rc" %q || echo "refill: cannot record failure" >&2\n' \
     "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}" \
-    'const fs=require("fs"); const [out,task,seat,rc,file]=process.argv.slice(1); let reason=""; try { const j=JSON.parse(fs.readFileSync(out,"utf8")); const find=x=>{if(!x||typeof x!=="object")return ""; if(Array.isArray(x)){for(const v of [...x].reverse()){const found=find(v);if(found)return found;}return ""} if(typeof x.reason==="string"&&x.reason.trim())return x.reason; for(const [k,v] of Object.entries(x)){if(k==="status"||k==="reason")continue; const found=find(v);if(found)return found;} return typeof x.status==="string"&&x.status.trim()&&!/^(ok|passed|done|clean|success)$/i.test(x.status.trim())?x.status:""};reason=find(j)}catch{} fs.appendFileSync(file,JSON.stringify({at:Math.floor(Date.now()/1000),task,seat,rc:Number(rc),reason:reason||"rc_"+rc})+"\n");' \
+    'const fs=require("fs"); const [out,task,seat,rc,file]=process.argv.slice(1); let reason=""; try { const j=JSON.parse(fs.readFileSync(out,"utf8")); const find=x=>{if(!x||typeof x!=="object")return ""; if(Array.isArray(x)){for(const v of [...x].reverse()){const found=find(v);if(found)return found;}return ""} if(typeof x.impl_reason==="string"&&x.impl_reason.trim())return x.impl_reason; if(x.detail&&typeof x.detail==="object"){const found=find(x.detail);if(found)return found;} if(typeof x.reason==="string"&&x.reason.trim())return x.reason; for(const [k,v] of Object.entries(x)){if(k==="status"||k==="reason"||k==="impl_reason")continue; const found=find(v);if(found)return found;} return typeof x.status==="string"&&x.status.trim()&&!/^(ok|passed|done|clean|success|skipped)$/i.test(x.status.trim())?x.status:""};reason=find(j)}catch{} fs.appendFileSync(file,JSON.stringify({at:Math.floor(Date.now()/1000),task,seat,rc:Number(rc),reason:reason||"rc_"+rc})+"\n");' \
     "$out_file" "$pick_id" "$SEAT" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl"
   printf 'fi\nexit "$rc"\n'
 } > "$wrapper_file"

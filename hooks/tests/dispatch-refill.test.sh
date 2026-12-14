@@ -55,6 +55,8 @@ export AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs"; mkdir -p "$AUTOPILOT_DISPAT
 ID_A="01VMF69A86789ABCDEFGHJKMNP"
 ID_B="01P9YAFG76789ABCDEFGHJKMNP"
 ID_C="01HYCFNP66789ABCDEFGHJKMNP"
+ID_D="01M9TESTWCFRYB0H3R376TF3PB"   # the umbrella: a child row below names it as parent
+ID_E="01M9TESTJ25TNX8TFX0X0ANPAY"   # the umbrella's child (carries parent_task_id = ID_D)
 
 # ---- fake fleet ------------------------------------------------------------------------------------
 # Modes file: $FLEET_MODE_DIR/<name> controls behaviour per invocation group.
@@ -216,12 +218,17 @@ row() { # id state waiting_on priority created_at title — one JSON object line
     "$1" "$2" "$3" "$4" "$5" "$6"
 }
 # The real `fleet tasks --json` prints a pretty-printed JSON ARRAY; the fixture matches that shape.
+# ID_D is an umbrella: the queue also carries a CHILD row naming ID_D as its parent, so the
+# candidate filter must refuse ID_D (umbrella tasks never open a branch — dispatch-hetero's
+# pre-flight would refuse the dispatch with reason umbrella_task, rc 3).
 write_queue() { # $1 = output file
   {
     printf '[\n'
     row "$ID_A" task_accepted null P1 2026-12-12T00:00:00Z "already merged" | sed 's/$/,/'
     row "$ID_B" open null P1 2026-12-12T01:00:00Z "second priority" | sed 's/$/,/'
-    row "$ID_C" open '"release:x"' P0 2026-12-11T00:00:00Z "waiting ticket"
+    row "$ID_C" open '"release:x"' P0 2026-12-11T00:00:00Z "waiting ticket" | sed 's/$/,/'
+    row "$ID_D" open null P0 2026-12-10T00:00:00Z "umbrella ticket" | sed 's/$/,/'
+    printf '{"task_id":"%s","state":"open","waiting_on":null,"priority":"P1","created_at":"2026-12-12T02:00:00Z","title":"child of the umbrella","parent_task_id":"%s"}\n' "$ID_E" "$ID_D"
     printf ']\n'
   } > "$1"
 }
@@ -295,6 +302,45 @@ settle '[ -s "$TICKET_RUN_ARGS_FILE" ]' || true
 args="$(cat "$TICKET_RUN_ARGS_FILE")"
 assert_contains "$args" "--fleet-task $ID_B" "case2: waiting_on P0 ticket skipped, ID_B picked"
 assert_not_contains "$args" "$ID_C" "case2: the waiting_on ticket never appears"
+
+# ---- case 2b: an umbrella ticket (a child row names it as parent) is never picked -------------------------
+# ID_D is P0 and OLDEST — without the umbrella filter it would sort first and be picked. The queue
+# also carries ID_E, whose parent_task_id is ID_D, so ID_D is an umbrella: dispatch-hetero's
+# pre-flight would refuse it (reason umbrella_task, rc 3) and the pick must skip it instead.
+# The pick falls to ID_B (the next startable). Shown RED before GREEN with the mutant below.
+setup_fleet
+out="$(run_refill)"; rc=$?
+assert_eq "$rc" "0" "case2b: exit 0"
+settle '[ -s "$TICKET_RUN_ARGS_FILE" ]' || true
+args="$(cat "$TICKET_RUN_ARGS_FILE")"
+assert_contains "$args" "--fleet-task $ID_B" "case2b: the umbrella ID_D skipped, ID_B picked"
+assert_not_contains "$args" "$ID_D" "case2b: the umbrella ticket never appears in the dispatch"
+assert_not_contains "$args" "$ID_E" "case2b: the umbrella's child is not claimed as the parent"
+
+# RED: a mutant with the umbrella exclusion removed picks ID_D (P0 oldest) — proof the filter is
+# load-bearing. The mutant lives beside the checker it resolves, same as case 5.
+MUTANT_UMB_DIR="$TEST_TMP/mutant-umb-scripts"; mkdir -p "$MUTANT_UMB_DIR"
+sed 's|if (rows.some(c => c && typeof c === "object" && c !== r && String(c.parent_task_id ?? "") === id)) {|if (false) {|' "$SCRIPT" > "$MUTANT_UMB_DIR/dispatch-refill.sh"
+if cmp -s "$SCRIPT" "$MUTANT_UMB_DIR/dispatch-refill.sh"; then
+  fail "case2b: mutant identical to the real script (mutation anchor missed)"
+else
+  ln -s "$REPO_ROOT/scripts/check-fleet-task-merged.js" "$MUTANT_UMB_DIR/check-fleet-task-merged.js"
+  ln -s "$REPO_ROOT/scripts/lib" "$MUTANT_UMB_DIR/lib"
+  setup_fleet
+  out_m="$(bash "$MUTANT_UMB_DIR/dispatch-refill.sh" --seat "ns/courier/test--claude" --repo-root "$WORK" 2>&1)"
+  assert_contains "$out_m" "refill: dispatched" "case2b: mutant dispatched (proof the filter decides the pick)"
+  settle '[ -s "$TICKET_RUN_ARGS_FILE" ]' || true
+  args_m="$(cat "$TICKET_RUN_ARGS_FILE")"
+  # RED: under the mutant the umbrella ID_D is picked — proof the filter decides the pick.
+  assert_contains "$args_m" "--fleet-task $ID_D" "case2b: RED — the mutant picked the umbrella ticket (filter is load-bearing)"
+  # GREEN again: the real script, same queue, never picks it.
+  setup_fleet
+  out_g="$(run_refill)"; assert_eq "$?" "0" "case2b: real script exit 0"
+  settle '[ -s "$TICKET_RUN_ARGS_FILE" ]' || true
+  args_g="$(cat "$TICKET_RUN_ARGS_FILE")"
+  assert_contains "$args_g" "--fleet-task $ID_B" "case2b: GREEN — the real script picked ID_B"
+  assert_not_contains "$args_g" "$ID_D" "case2b: GREEN — the real script never picks the umbrella ticket"
+fi
 
 # ---- case 3: both slots held → slots full, nothing dispatched ------------------------------------------
 setup_fleet

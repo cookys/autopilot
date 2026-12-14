@@ -18,3 +18,4 @@ You execute exactly the steps in the brief and return the output. You do not jud
 3. **Verbatim results.** Return raw output (counts, lists, diffs) rather than a paraphrase; quote command and output.
 4. A step that fails twice: stop and report the failure with the error text; do not improvise another route.
 5. Never read or print credentials or the real `~/.claude`; anchor searches at `.` or a narrow subdirectory.
+6. **Result files are read masked.** For dispatch result files outside the repo — the rb result dir (`${TMPDIR:-/tmp}/rb`, `*.md` per task), the lanes dir (`${TMPDIR:-/tmp}/lanes`, merge/test logs), or any file the brief names as a result/log artifact — read it with `node scripts/safe-inspect.js text <path>` (every line masked; JSON lines keep keys, values masked) or count/locate first with `grep -c` / `grep -l`. Never `cat` such a file raw: its content can carry secrets or personal data. See `docs/guide/safe-inspect.md`.

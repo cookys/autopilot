@@ -53,6 +53,24 @@ test('transcript-digest maps to resolver role ar-analyst and refuses non-Claude 
 });
 
 test('hands and test-runner state the role name they resolve to', () => {
-  assert.match(parse('hands').body, /resolve-dispatch\.sh --role hands/);
-  assert.match(parse('test-runner').body, /resolve-dispatch\.sh --role test-runner/);
+  for (const role of ['hands', 'test-runner']) {
+    assert.match(parse(role).body, new RegExp(`resolve-dispatch\\.sh --role ${role}`));
+  }
+});
+
+test('transcript-digest masked-read rule is accessible to its tool list (pre-masked artifact route)', () => {
+  // 01M9SR06SA6PV9V5EFM8JR9RHA review fix: transcript-digest has no Bash tool, so its
+  // masked-read rule must not demand running node/grep itself. The caller produces the masked
+  // copy (safe-inspect text mode) and names it in the brief; the agent reads only that artifact.
+  const { fm, body } = parse('transcript-digest');
+  const tools = new Set(String(fm.tools || '').split(',').map((s) => s.trim()).filter(Boolean));
+  const rule = body.split('\n').find((l) => l.startsWith('4. **Result files'));
+  assert.ok(rule, 'transcript-digest must carry the masked-read rule');
+  if (!tools.has('Bash')) {
+    // No Bash: the rule must not instruct the agent to run the masker or grep itself.
+    assert.doesNotMatch(rule, /read it with `node scripts\/safe-inspect\.js text/, 'rule demands a Bash-only route');
+    assert.doesNotMatch(rule, /`grep -c`|`grep -l`/, 'rule demands Bash-only grep');
+  }
+  assert.match(rule, /pre-masked artifact/, 'rule must name the caller-supplied masked artifact');
+  assert.match(rule, /refuse that part/, 'rule must carry the refuse-when-unmasked fallback');
 });

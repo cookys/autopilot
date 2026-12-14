@@ -358,6 +358,9 @@ function resolveAgentFrontmatterModel(subagentType, cwd) {
 }
 
 const CLAUDE_WORKER_AGENT_GATE = 'claude-worker-agent-block';
+// No-relaxation (frozen ruling): this set is NOT widened. Role-only ar-analyst stays denied
+// (claude-worker-agent-block); the only ar-analyst pass is the autopilot:probe subagent_type
+// exception below (01M9SR06SA6PV9V5EFM8JR9RHA review fix).
 const CLAUDE_WORKER_ALLOW_ROLES = new Set([
   'probe', 'reviewer', 'hands', 'consult', 'transcript-digest', 'planner', 'debugger',
 ]);
@@ -367,6 +370,9 @@ const CLAUDE_WORKER_ALLOW_TYPES = new Set([
 ]);
 const PASS_FOREMAN = 'bash scripts/dispatch-hetero.sh --runner grok --model grok-4.7 --effort low ...';
 const PASS_IMPLEMENTER = 'bash scripts/dispatch-hetero.sh --runner cc-shim --model qwen4-a3b --endpoint qwen4_35b_local --sandbox bwrap ...';
+// The read-only role the passing Agent example in the deny uses. Must stay a member of
+// CLAUDE_WORKER_ALLOW_ROLES — the suggested header is tested against this very gate.
+const PASS_AGENT_ROLE = 'probe';
 
 function briefRole(prompt) {
   const lines = String(prompt || '').split('\n').slice(0, 12);
@@ -375,6 +381,34 @@ function briefRole(prompt) {
     if (m) return m[1].toLowerCase();
   }
   return '';
+}
+
+// A complete header a re-dispatch can copy and pass on the Claude Agent tool: every line this
+// hook and its siblings (subagent-budget Lane rule, fleet-task gate, Size/Used-by/Stages
+// advisory) check for, so the printed block is paste-ready rather than a partial template.
+// The Role is an ALLOWED read-only role, never the denied worker role: copying the worker role
+// through this gate denies again (01M9SR06SA6PV9V5EFM8JR9RHA review fix). Engine/Lane/Size come
+// from the denied brief when it carries them; Fleet-Task is copied from the brief when present
+// (the PM gate needs an open task id, not a made-up one).
+function completeBriefHeaderSuggestion(prompt, model) {
+  const raw = String(prompt || '');
+  const engine = model || engineTokenFromPrompt(raw) || 'haiku';
+  const lane = laneFromBrief(raw) || 'autopilot';
+  const size = briefSizeFromHead(raw) || 'S';
+  const fleetTask = findTaskId(headLines(raw, BRIEF_HEAD_WINDOW).join('\n')) || '<26 碼單號>';
+  const lines = [
+    `Engine: ${engine}`,
+    `Role: ${PASS_AGENT_ROLE}`,
+    `Lane: ${lane}`,
+    `Size: ${size}`,
+    'Used-by: n/a generated',
+  ];
+  const cost = costLineFor(engine);
+  if (cost) lines.push(cost);
+  const stages = stagesLineForSize(size);
+  if (stages) lines.push(stages);
+  lines.push(`Fleet-Task: ${fleetTask}`);
+  return lines.join('\n');
 }
 
 // Block-mode gate (hooks/gate-modes.json, incident 01M9G8HYGK5QMZEYGHQC4Q681A):
@@ -399,8 +433,15 @@ function applyClaudeWorkerAgentBlock(toolName, toolInput) {
     return;
   }
   // After the two pass lines: read-only work has haiku roles; the main line must not absorb it.
+  // Then the complete header a re-dispatch can copy (01M9SR06SA6PV9V5EFM8JR9RHA review fix): the
+  // deny names what is missing and prints a header whose Role is an ALLOWED read-only role —
+  // never the denied worker role, which this gate would deny again. Worker headers are labelled
+  // explicitly: a worker Role on the Claude Agent tool is the denial, not a paste-ready route.
+  const model = String(toolInput.model || '').trim();
+  const header = completeBriefHeaderSuggestion(prompt, model);
   emitDeny(withPassLine(
-    `${detail}. Foreman and implementer go through hetero dispatch, not the Claude Agent tool.`,
+    `${detail}. Foreman and implementer go through hetero dispatch, not the Claude Agent tool.`
+    + `\n會過的完整 brief 標頭（Role 用會過的唯讀角色 ${PASS_AGENT_ROLE}；Worker 角色不能放在 Claude Agent 工具上，缺的補上再派）：\n${header}`,
     `${PASS_FOREMAN}\n${PASS_IMPLEMENTER}\n查資料、製表這類唯讀工作可以用 haiku 的唯讀角色（probe、hands），不要改由主線自己做。`,
   ));
   flushDenials();

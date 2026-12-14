@@ -89,13 +89,56 @@ test('Agent + Role reviewer is allowed', () => {
 });
 
 test('Agent + Role ar-analyst alone is denied; with subagent_type autopilot:probe it passes', () => {
-  // No-relaxation: the ar-analyst role-only case must stay denied (claude-worker-agent-block);
-  // only the autopilot:probe subagent_type is an allowed pass.
+  // No-relaxation (frozen ruling, restored by the 01M9SR06SA6PV9V5EFM8JR9RHA review fix): the
+  // ar-analyst role-only case must stay denied (claude-worker-agent-block); only the
+  // autopilot:probe subagent_type is an allowed pass. Re-widening the role set turns this red.
   const withType = runGuard(HOOK, agent({ role: 'ar-analyst', subagentType: 'autopilot:probe' }));
   assert.equal(withType.status, 0);
   assert.notEqual(withType.json?.hookSpecificOutput?.permissionDecision, 'deny');
   assert.doesNotMatch(withType.json?.hookSpecificOutput?.permissionDecisionReason || '', /claude-worker-agent-block/);
   assertDenied(runGuard(HOOK, agent({ role: 'ar-analyst' })), 'ar-analyst role-only');
+});
+
+test('worker deny carries a paste-ready header whose Role passes the same gate; the suggested route is tested against it', () => {
+  // 01M9SR06SA6PV9V5EFM8JR9RHA review fix: the deny's suggested header must not copy the denied
+  // worker role — that header would deny again. It labels the worker role explicitly and carries
+  // an allowed read-only role. The suggested route is exercised against the real gate here.
+  const reason = runGuard(HOOK, agent({ role: 'implementer', model: 'sonnet' })).json?.hookSpecificOutput?.permissionDecisionReason || '';
+  assert.match(reason, /會過的完整 brief 標頭/);
+  assert.match(reason, /^Engine: sonnet$/m);
+  // The suggested Role is an allowed read-only role, never the denied worker role.
+  assert.match(reason, /^Role: probe$/m);
+  assert.doesNotMatch(reason, /^Role: implementer$/m);
+  assert.match(reason, /^Lane: autopilot$/m);
+  assert.match(reason, /^Size: S$/m);
+  assert.match(reason, /^Used-by: /m);
+  assert.match(reason, /^Fleet-Task: /m);
+  // The worker label is explicit: a worker Role on the Claude Agent tool is the denial itself.
+  assert.match(reason, /Worker 角色不能放在 Claude Agent 工具上/);
+  // Test the suggested route against its actual gate: extract the printed header (the lines
+  // after the label) and re-dispatch it as an Agent payload. With the read-only Role it must
+  // pass this very gate.
+  const afterLabel = reason.slice(reason.indexOf('會過的完整 brief 標頭'));
+  const header = afterLabel.slice(afterLabel.indexOf('\n') + 1).split('\n會過的那一行指令')[0];
+  const suggestedRole = /^Role: (\S+)$/m.exec(header);
+  assert.ok(suggestedRole, `no Role line in suggested header: ${header}`);
+  const recheck = runGuard(HOOK, {
+    tool_name: 'Agent',
+    cwd: process.cwd(),
+    tool_input: { model: 'sonnet', prompt: `${header}\n` },
+  });
+  assert.notEqual(recheck.json?.hookSpecificOutput?.permissionDecision, 'deny',
+    `suggested header still denied: ${recheck.json?.hookSpecificOutput?.permissionDecisionReason}`);
+  // Negative control of the control: the same header with the denied worker role restored is
+  // denied again — proving the suggested Role is what makes the route pass, not the gate being off.
+  const workerHeader = header.replace(/^Role: \S+$/m, 'Role: implementer');
+  const workerRecheck = runGuard(HOOK, {
+    tool_name: 'Agent',
+    cwd: process.cwd(),
+    tool_input: { model: 'sonnet', prompt: `${workerHeader}\n` },
+  });
+  assert.equal(workerRecheck.json?.hookSpecificOutput?.permissionDecision, 'deny');
+  assert.match(workerRecheck.json?.hookSpecificOutput?.permissionDecisionReason || '', /claude-worker-agent-block/);
 });
 
 test('Agent + Role debugger and subagent_type autopilot:debugger are allowed', () => {

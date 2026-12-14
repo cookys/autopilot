@@ -14,9 +14,12 @@ Use the shared viewer from the plugin checkout:
 node scripts/safe-inspect.js docker web
 node scripts/safe-inspect.js env
 node scripts/safe-inspect.js file path/to/config
+node scripts/safe-inspect.js text path/to/result-file
 ```
 
 Docker mode runs `docker inspect -- <container>` directly without a shell. It masks every Env value and every other scalar, including password/passwd/secret/token/key/credential/DSN fields and URLs with userinfo. Environment mode masks every variable value. File mode supports JSON, KEY=VALUE/.env, YAML-like mappings and lists, PHP `define`/variable assignments and C `#define`. Keys and recognized structure remain; every scalar value is replaced. Unknown lines, comments and multiline bodies are masked as whole lines. File mode is a diagnostic display, not a config rewriter or a full language parser.
+
+Text mode (`text <path>`) is the masked read for generic result files — the rb result dir (`${TMPDIR:-/tmp}/rb`, `*.md` per task), the lanes dir (`${TMPDIR:-/tmp}/lanes`, merge/test logs) and any other artifact a read-only subagent is asked to read. The whole line is the mask unit: a JSON line keeps its keys and every string value is replaced with `***len=N sha8=…`; any other line is masked in full. It never guesses structure, so a value hidden in a comment, a broken JSON fragment or an unknown syntax cannot slip through. Roles with a Bash tool (`probe`, `hands`) run this mode — or `grep -c` / `grep -l` to count and locate first — instead of reading such files raw. `transcript-digest` has no Bash tool, so its caller produces the masked copy with this mode and the digest agent reads only that pre-masked artifact (01M9SR06SA6PV9V5EFM8JR9RHA review fix).
 
 Masks use `***len=N sha8=xxxxxxxx`: N is the JavaScript string length of the value, and sha8 is the first eight hex digits of its SHA-256 over UTF-8. These show presence and change; the digest is deterministic and is not encryption. Empty values have length zero. JSON numbers, booleans and null are masked from their string representations. Docker failures, parse errors and file errors produce fixed diagnostics; raw child stdout/stderr and error messages are never forwarded. Docker inspection has a 15-second timeout and a 16 MiB output limit.
 

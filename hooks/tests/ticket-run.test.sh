@@ -1141,6 +1141,105 @@ assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "absent hot config merges 
 assert_eq "false" "$(jfield "$TICKET_OUT" hot | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>process.stdout.write(JSON.parse(s).hot?"true":"false"))')" "state records hot=false without a config"
 assert_eq "null" "$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.write(j.hot&&j.hot.config===null?"null":"set")' "$TICKET_OUT")" "state records config=null without a config file"
 
+# ---- 18b. delivery receipt: the merged terminal attaches the done_when refs (21) and a
+# mutant without the wiring is RED (22). The fake fleet (FLEET_BIN seam) answers `task show`
+# from $FAKE_SHOW_JSON: two done_when items — one bare, one already carrying an evidence ref.
+# Only the bare one may be attached, with the merge sha, on the merged terminal only. ----
+FAKE_SHOW="$TEST_TMP/fake-show.json"
+cat > "$FAKE_SHOW" <<EOF
+{"task_id":"$FLEET_ID","state":"running","done_when":{"total":2,"checked":0},
+ "done_when_items":[{"text":"bare item"},{"text":"has ref","evidence":"aa","evidence_by_assignee":true}]}
+EOF
+FAKE_FLEET_SHOW="$TEST_TMP/fake-fleet-show.sh"
+cat > "$FAKE_FLEET_SHOW" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_FLEET_LOG"
+if [ "$1 $2" = "task show" ]; then cat "$FAKE_SHOW_JSON"; fi
+exit 0
+EOF
+chmod +x "$FAKE_FLEET_SHOW"
+run_ticket_show() { # <repo> <out> — like run_ticket, but FLEET_BIN answers task show
+  local repo="$1" out="$2"; shift 2
+  : > "$FAKE_FLEET_LOG"
+  : > "$TEST_TMP/fake-args.txt"
+  rm -f "$MODE_DIR/review-calls"
+  (
+    cd "$repo" || exit 99
+    FLEET_BIN="$FAKE_FLEET_SHOW" \
+    FAKE_SHOW_JSON="$FAKE_SHOW" \
+    TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+    TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+    TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+    TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+    TICKET_RUN_REPO="$repo" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+    bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+      --repo-root "$repo" --out "$out" --no-push "$@"
+  ) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
+  TICKET_RC=$?
+  TICKET_OUT="$(cat "$TEST_TMP/ticket-run.out")"
+  TICKET_ERR="$(cat "$TEST_TMP/ticket-run.err")"
+  return "$TICKET_RC"
+}
+
+make_repo receipt
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+STATE="$TEST_TMP/state-receipt.json"
+run_ticket_show "$WORK" "$STATE"
+MERGE_SHA_RECEIPT="$(jfield "$TICKET_OUT" merge_sha)"
+assert_eq "$TICKET_RC" "0" "receipt run exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "receipt run terminal merged"
+assert_contains "$(fleet_log)" "task done-when $FLEET_ID attach 1 $MERGE_SHA_RECEIPT" "merged attaches the bare done_when item with the merge sha"
+assert_not_contains "$(fleet_log)" "attach 2" "an item that already has a ref is never attached"
+assert_not_contains "$TICKET_ERR" "delivery receipt" "a successful attach prints nothing"
+
+make_repo receipt_dry
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+STATE="$TEST_TMP/state-receipt-dry.json"
+run_ticket_show "$WORK" "$STATE" --dry-run
+assert_eq "$TICKET_RC" "0" "dry-run receipt exits 0"
+assert_not_contains "$(fleet_log)" "done-when" "dry-run attaches nothing"
+
+# ---- 22. negative control: the merged attach is decided by the wiring (mutant is RED) ----
+# Mutate the script: finish()'s merged branch no longer calls attach_delivery_receipt. The
+# mutant merges fine but writes no done-when attach; case 21's assertions go red without it.
+# If the mutation did not apply, this control proves nothing.
+make_repo receipt_mutant
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+MUT_R_DIR="$TEST_TMP/mutant-scripts-r"; mkdir -p "$MUT_R_DIR"
+sed 's|^    \[ "\$terminal" = "merged" \] \&\& attach_delivery_receipt "\$STATE_TMP".*$|    : # MUTANT: delivery receipt not wired into the merged terminal|' "$SCRIPT" > "$MUT_R_DIR/ticket-run.sh"
+if cmp -s "$SCRIPT" "$MUT_R_DIR/ticket-run.sh"; then
+  fail "case22: mutant identical to the real script (merged-branch attach anchor missed)"
+else
+  ln -sfn "$REPO_ROOT/scripts/lib" "$MUT_R_DIR/lib"
+  cp "$REPO_ROOT/scripts/attach-receipt.js" "$MUT_R_DIR/attach-receipt.js"
+  : > "$FAKE_FLEET_LOG"
+  rm -f "$MODE_DIR/review-calls"
+  : > "$TEST_TMP/fake-args.txt"
+  (
+    cd "$WORK" || exit 99
+    FLEET_BIN="$FAKE_FLEET_SHOW" \
+    FAKE_SHOW_JSON="$FAKE_SHOW" \
+    TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+    TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+    TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+    TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+    TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+    bash "$MUT_R_DIR/ticket-run.sh" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+      --repo-root "$WORK" --out "$TEST_TMP/state-mutant-r.json" --no-push
+  ) >"$TEST_TMP/ticket-run-r.out" 2>/dev/null
+  MUT_R_RC=$?
+  assert_eq "0" "$MUT_R_RC" "case22: the mutant still merges (exit 0) — the wiring never changed the terminal"
+  assert_eq "merged" "$(jfield "$(cat "$TEST_TMP/ticket-run-r.out" 2>/dev/null)" terminal)" "case22: the mutant terminal stays merged"
+  assert_not_contains "$(fleet_log)" "task done-when $FLEET_ID attach" "case22: RED — mutant writes no done-when attach"
+fi
+rm -f "$TEST_TMP/fake-args.txt"
+
 # ---- 19. --from-branch --dry-run: impl line says skipped, nothing executes ----
 make_repo from_dry
 printf 'ship\n' > "$MODE_DIR/review"

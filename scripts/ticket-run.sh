@@ -149,6 +149,10 @@ FLEET_TASK_JS="$SELF_DIR/lib/fleet-task.js"
 # release wait the ticket parks on until the rollout goes live. AUTOPILOT_STAGE_EVENT_JS
 # overrides the path (test seam), same precedence as dispatch-hetero.sh / land-branch.js.
 STAGE_EVENT_JS="${AUTOPILOT_STAGE_EVENT_JS:-$SELF_DIR/lib/stage-event.js}"
+# The delivery-receipt attach (scripts/attach-receipt.js + lib/delivery-receipt.js): on the merged
+# terminal, attach the run's commit to the ticket's done_when items that carry no evidence ref yet.
+# AUTOPILOT_ATTACH_RECEIPT_JS overrides the path (test seam), same precedence as STAGE_EVENT_JS.
+ATTACH_RECEIPT_JS="${AUTOPILOT_ATTACH_RECEIPT_JS:-$SELF_DIR/attach-receipt.js}"
 
 TIMEOUT_IMPL=3600
 TIMEOUT_REVIEW=1800
@@ -540,6 +544,23 @@ emit_merged_stage_event() { # $1 merge sha
   return 0
 }
 
+# ---- delivery receipt (attach-receipt) ----
+# The merged terminal hands the run's delivery record to the ticket: attach-receipt.js reads the
+# run state this script just wrote (write_state --out: task, merge_sha/tip commit, steps) and
+# attaches the commit to every done_when item that carries no evidence ref yet, so acceptance and
+# the merge read the same record. Best-effort by construction: a missing file, an unreadable task
+# or a failed attach prints one stderr line and NEVER changes the terminal or the exit code —
+# the state file stays the record, the attach is the readback convenience.
+attach_delivery_receipt() { # $1 state file, $2 commit, $3 terminal
+  local state="$1" commit="${2:-}" terminal="${3:-}"
+  [ -n "$FLEET_TASK" ] || return 0
+  [ -f "$ATTACH_RECEIPT_JS" ] || { echo "ticket-run: delivery receipt not attached (attach-receipt missing)" >&2; return 0; }
+  AUTOPILOT_HUB_BREAKER=0 timeout 30 node "$ATTACH_RECEIPT_JS" "$state" \
+    --task "$FLEET_TASK" --commit "$commit" >/dev/null || \
+    echo "ticket-run: delivery receipt attach failed for $FLEET_TASK (terminal ${terminal:--})" >&2
+  return 0
+}
+
 finish() { # terminal exit_code [extra_json_object]
   local terminal="$1" rc="$2" extra="${3:-}"
   TERMINAL_NOW="$terminal"
@@ -563,6 +584,9 @@ finish() { # terminal exit_code [extra_json_object]
     # S8: the merged terminal also parks the ticket on the typed release wait via the
     # stage event, so the rollout readback (release-handin.js) has something to act on.
     [ "$terminal" = "merged" ] && emit_merged_stage_event "$MERGE_SHA"
+    # The merged terminal attaches the delivery receipt to the ticket's done_when items
+    # (attach-receipt.js reads this run's state: task, commit, tip_verify, evidence).
+    [ "$terminal" = "merged" ] && attach_delivery_receipt "$STATE_TMP" "${MERGE_SHA:-$HEAD_SHA}" "$terminal"
   elif [ "$1" = "escalated" ] || [ "${HANDIN_REWRITE:-0}" = "1" ]; then
     intake_comment "handin" "${HEAD_SHA12:--}" "${LAST_REVIEW:--:-}" "-" "-" "$LAST_READBACK" "ticket" \
       --detail "退回重寫 brief 或換引擎"

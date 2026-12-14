@@ -22,7 +22,7 @@
 #      "--assignee  the tasks whose assignee is this seat ... the CLI follows every page");
 #   no JSON array on stdout at all → exit 3, dispatch nothing (never dispatch on a guess).
 #
-# PICK: state open / task_accepted ("accepted"), waiting_on empty, and no commit carrying
+# PICK: state open, waiting_on empty, and no commit carrying
 #   `Fleet-Task: <id>` already on origin/develop (check-fleet-task-merged.js --json, the same
 #   checker dispatch-hetero.sh's pre-flight runs; a checker failure skips the candidate —
 #   fail closed). Order: priority P0 first (unknown priorities after), then created_at oldest.
@@ -55,7 +55,9 @@
 #
 # DISPATCH (detached, setsid+nohup when available):
 #   bash scripts/ticket-run.sh --brief <file> --fleet-task <id>
-#     --branch feat/auto-<last-8-of-id-lowercased> --repo-root <repo-root>
+#     --branch feat/auto-<last-8-of-id-lowercased> (a free -rN suffix when that branch
+#     already exists, so a re-dispatch never trips the rail's already-exists precondition)
+#     --repo-root <repo-root>
 #     --out <runs dir>/refill-<id>.json
 #   The runs dir is the rail's own (AUTOPILOT_DISPATCH_RUNS_DIR, else runtime-paths.js
 #   rail-runs-dir, else TMPDIR). The child env carries AUTOPILOT_REFILL_CHILD=1 so the
@@ -206,7 +208,16 @@ candidates="$(printf '%s' "$queue_json" | node -e '
         continue;
       }
       const state = String(r.state || "");
-      if (state !== "open" && state !== "task_accepted" && state !== "accepted") continue;
+      // Only `open` is pickable: task_accepted/accepted mean the assignee already owns it
+      // (re-picking would double-dispatch), result_reported means handed in.
+      if (state !== "open") continue;
+      // An umbrella ticket (any row carries parent_task_id === id, the check the
+      // dispatch-hetero pre-flight makes) never opens a branch: picking it would only earn a
+      // refused umbrella_task (rc 3) whose review/tests/merge steps are all recorded "skipped".
+      if (rows.some(c => c && typeof c === "object" && c !== r && String(c.parent_task_id ?? "") === id)) {
+        process.stderr.write(`refill: skip umbrella task=${id}\n`);
+        continue;
+      }
       const waiting = r.waiting_on;
       if (waiting !== null && waiting !== undefined && String(waiting).trim() !== "") continue;
       const prio = PRIO[String(r.priority)] !== undefined ? PRIO[String(r.priority)] : 99;
@@ -372,7 +383,31 @@ if [ "$claim_ticket" != "$pick_id" ]; then
 fi
 
 id8="$(printf '%s' "$pick_id" | tr 'A-Z' 'a-z' | tail -c 9)"; id8="${id8: -8}"
-branch="feat/auto-${id8}"
+base_branch="feat/auto-${id8}"
+# The detached rail inherits this open file description and unlocks it
+# after worktree add. Early exits release it when the last copy closes.
+common_dir="$(timeout 10 git -C "$REPO_ROOT" rev-parse --path-format=absolute --git-common-dir)" || exit 1
+exec {rotation_fd}>>"$common_dir/refill-rotation.lock" || exit 1
+flock -w 60 "$rotation_fd" || { echo "dispatch-refill: rotation lock unavailable" >&2; exit 1; }
+branch="$base_branch"
+# Only a missing local ref is free. Skip uncertain names, but bound repeated
+# errors while holding both locks. The EXIT trap releases them on failure.
+n=0
+probe_errors=0
+while true; do
+  # A literal for-each-ref pattern matches the exact ref and slash descendants.
+  if match="$(timeout 10 git -C "$REPO_ROOT" for-each-ref --count=1 --format='%(refname)' "refs/heads/$branch" 2>/dev/null)"; then
+    [ -z "$match" ] && break
+  else
+    probe_errors=$((probe_errors + 1))
+    if [ "$probe_errors" -ge 3 ]; then
+      echo "dispatch-refill: repeated branch probe errors for $base_branch" >&2
+      exit 1
+    fi
+  fi
+  n=$((n + 1))
+  branch="${base_branch}-r$n"
+done
 run_id="refill-$id8-$$"
 
 if [ "$DRY_RUN" -eq 1 ]; then
@@ -422,7 +457,7 @@ wrapper_file="$(mktemp -t dispatch-refill-wrap-XXXXXX.sh)" || { rm -f "$brief_fi
   printf '}\ntrap cleanup EXIT\n'
   # NOT exec: exec replaces this shell and drops the EXIT trap, so the claim release would never
   # fire. Run ticket-run as a child; cleanup runs when the wrapper exits after it.
-  printf 'AUTOPILOT_REFILL_CHILD=1'
+  printf 'AUTOPILOT_REFILL_CHILD=1 AUTOPILOT_REFILL_ROTATION_FD=%q' "$rotation_fd"
   printf ' %q' bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
     --branch "$branch" --repo-root "$REPO_ROOT" --out "$out_file" --impl-runner "$impl_runner" --impl-model "$impl_model"
   [ -n "$impl_endpoint" ] && printf ' %q' --impl-endpoint "$impl_endpoint"
@@ -430,7 +465,7 @@ wrapper_file="$(mktemp -t dispatch-refill-wrap-XXXXXX.sh)" || { rm -f "$brief_fi
   printf 'if [ "$rc" -ne 0 ]; then\n'
   printf '  mkdir -p %q && node -e %q %q %q %q "$rc" %q || echo "refill: cannot record failure" >&2\n' \
     "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}" \
-    'const fs=require("fs"); const [out,task,seat,rc,file]=process.argv.slice(1); let reason=""; try { const j=JSON.parse(fs.readFileSync(out,"utf8")); const find=x=>{if(!x||typeof x!=="object")return ""; if(Array.isArray(x)){for(const v of [...x].reverse()){const found=find(v);if(found)return found;}return ""} if(typeof x.reason==="string"&&x.reason.trim())return x.reason; for(const [k,v] of Object.entries(x)){if(k==="status"||k==="reason")continue; const found=find(v);if(found)return found;} return typeof x.status==="string"&&x.status.trim()&&!/^(ok|passed|done|clean|success)$/i.test(x.status.trim())?x.status:""};reason=find(j)}catch{} fs.appendFileSync(file,JSON.stringify({at:Math.floor(Date.now()/1000),task,seat,rc:Number(rc),reason:reason||"rc_"+rc})+"\n");' \
+    'const fs=require("fs"); const [out,task,seat,rc,file]=process.argv.slice(1); let reason=""; try { const j=JSON.parse(fs.readFileSync(out,"utf8")); const find=x=>{if(!x||typeof x!=="object")return ""; if(Array.isArray(x)){for(const v of [...x].reverse()){const found=find(v);if(found)return found;}return ""} if(typeof x.impl_reason==="string"&&x.impl_reason.trim())return x.impl_reason; if(x.detail&&typeof x.detail==="object"){const found=find(x.detail);if(found)return found;} if(typeof x.reason==="string"&&x.reason.trim())return x.reason; for(const [k,v] of Object.entries(x)){if(k==="status"||k==="reason"||k==="impl_reason")continue; const found=find(v);if(found)return found;} return typeof x.status==="string"&&x.status.trim()&&!/^(ok|passed|done|clean|success|skipped)$/i.test(x.status.trim())?x.status:""};reason=find(j)}catch{} fs.appendFileSync(file,JSON.stringify({at:Math.floor(Date.now()/1000),task,seat,rc:Number(rc),reason:reason||"rc_"+rc})+"\n");' \
     "$out_file" "$pick_id" "$SEAT" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl"
   printf 'fi\nexit "$rc"\n'
 } > "$wrapper_file"

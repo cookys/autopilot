@@ -356,7 +356,9 @@ seat_queue_rows() {
         const history = failures.get(id) || [];
         if (history.length === 2 && history[0] === history[1]) { reasons.push({id, reason: "stuck_repeat_failure"}); continue; }
         const state = String(r.state || "");
-        if (state !== "open" && state !== "task_accepted" && state !== "accepted") continue;
+        // Only `open` is pickable: task_accepted/accepted mean the assignee already owns it
+        // (re-picking would double-dispatch), result_reported means handed in.
+        if (state !== "open") continue;
         const title = String(r.title || "").trim();
         const last = Array.isArray(r.comments) ? r.comments[r.comments.length - 1] : null;
         const reason = !title || title.startsWith("--") ? "no_title"
@@ -366,6 +368,13 @@ seat_queue_rows() {
           : rows.some(child => child && child.parent_task_id === id && !["done", "failed", "cancelled", "result_reported"].includes(child.state)) ? "open_child"
           : "";
         if (reason) { reasons.push({ id, reason }); continue; }
+        // An umbrella ticket (any row carries parent_task_id === id — the same parent-only
+        // predicate dispatch-hetero.sh pre-flight uses and the dispatch-refill pick applies)
+        // never opens a branch; report it so the sweep and the picker agree.
+        if (rows.some(child => child && typeof child === "object" && child !== r && String(child.parent_task_id ?? "") === id)) {
+          reasons.push({ id, reason: "umbrella" });
+          continue;
+        }
         const waiting = r.waiting_on;
         if (waiting !== null && waiting !== undefined && String(waiting).trim() !== "") {
           reasons.push({ id, reason: "waiting_on" });

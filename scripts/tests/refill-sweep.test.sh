@@ -5,10 +5,11 @@ SCRIPT="$REPO_ROOT/scripts/refill-sweep.sh"
 export HOME="$TEST_TMP/home" AUTOPILOT_HOME="$TEST_TMP/home" AUTOPILOT_STATE_DIR="$TEST_TMP/home/state" TMPDIR="$TEST_TMP"
 assert_eq "${AUTOPILOT_STATE_DIR:-$AUTOPILOT_HOME/state}" "$TEST_TMP/home/state" 'state directory is isolated from the caller'
 # Isolation: the sweep must never read the host's real dispatch manifests or fast-disk runs dir.
-export REFILL_DISPATCH_RUN_DIRS="$TEST_TMP/runs-empty"
-mkdir -p "$REFILL_DISPATCH_RUN_DIRS"
 export AUTOPILOT_REFILL_PER_SEAT=8 AUTOPILOT_REFILL_MACHINE_CAP=92
 export FAKE_DIR="$TEST_TMP/fleet" FAKE_CALLS="$TEST_TMP/calls"
+# The documented override name; also honored through the legacy REFILL_DISPATCH_RUN_DIRS.
+export AUTOPILOT_REFILL_DISPATCH_RUN_DIRS="$TEST_TMP/runs-empty"
+mkdir -p "$AUTOPILOT_REFILL_DISPATCH_RUN_DIRS"
 mkdir -p "$FAKE_DIR" "$HOME"
 cat > "$FAKE_DIR/fleet" <<'FLEET'
 #!/usr/bin/env bash
@@ -126,7 +127,7 @@ assert_contains "$out" '"started":1' 'same ticket dispatched only once in one sw
 # worktree commit, or a recent progress comment says so; a dead/ended manifest or a stale signal
 # still dispatches. Negative control: drop the running-signal block from refill-sweep.sh and
 # cases 8-10 go red (the ticket would stay a candidate and never be skipped).
-RUNS="$TEST_TMP/runs-empty"   # same dir REFILL_DISPATCH_RUN_DIRS points at (isolation export above)
+RUNS="$TEST_TMP/runs-empty"   # same dir AUTOPILOT_REFILL_DISPATCH_RUN_DIRS points at (isolation export above)
 mkdir -p "$RUNS" "$TEST_TMP/wt"
 TICKET=01EEEEEEEEEEEEEEEEEEEEEEEE
 WTREPO="$TEST_TMP/wtrepo"
@@ -210,6 +211,79 @@ out="$(bash "$SCRIPT" --seat alpha --json)"
 assert_not_contains "$out" '"progress":4' 'case10: stale progress comment is not running'
 assert_contains "$out" "\"id\":\"$TICKET\"" 'case10: stale progress ticket stays a candidate'
 rm -f "$FAKE_DIR/show"
+# 10c. progress predicate is the documented OR: a structured progress tag whose text omits the
+# HIT keywords still counts, and empty tags with keyword text still counts. Negative control:
+# restore the pre-fix text-first-then-tag-reject order in RUNNING_PROGRESS_NODE and these fail.
+cat > "$FAKE_DIR/fleet" <<'FLEET'
+#!/usr/bin/env bash
+case "$1 $2" in
+  'directory --local') printf 'alpha state=live\nbeta state=live\n' ;;
+  'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
+  'lock list') [ -z "${WARN_LOCK:-}" ] || echo 'broker warning' >&2; cat "$FAKE_DIR/locks" ;;
+  'task show') cat "$FAKE_DIR/show" ;;
+  'tasks --assignee') cat "$FAKE_DIR/queue" ;;
+  *) exit 1 ;;
+esac
+FLEET
+chmod +x "$FAKE_DIR/fleet"
+NOW_ISO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+printf '{"assignee":{"member":"alpha"},"comments":[{"tags":["progress"],"text":"working","at":"%s"}]}\n' "$NOW_ISO" > "$FAKE_DIR/show"
+out="$(bash "$SCRIPT" --seat alpha --json)"
+assert_contains "$out" '"why":"progress"' 'case10c: structured progress tag without keyword text counts'
+printf '{"assignee":{"member":"alpha"},"comments":[{"tags":[],"text":"the lane finished its pass","at":"%s"}]}\n' "$NOW_ISO" > "$FAKE_DIR/show"
+out="$(bash "$SCRIPT" --seat alpha --json)"
+assert_contains "$out" '"why":"progress"' 'case10c: empty tags with keyword text counts'
+rm -f "$FAKE_DIR/show"
+# 11. progress-only tickets join refill's --exclude, and a repeat lookup returns the cached verdict
+# (the task-show stub counts its own reads). Negative control: drop the pre-dispatch probe loop and
+# the progress id disappears from --exclude; restore the grep-id-only seen cache and the read count
+# doubles.
+cat > "$FAKE_DIR/fleet" <<'FLEET'
+#!/usr/bin/env bash
+case "$1 $2" in
+  'directory --local') printf 'alpha state=live\nbeta state=live\n' ;;
+  'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
+  'lock list') [ -z "${WARN_LOCK:-}" ] || echo 'broker warning' >&2; cat "$FAKE_DIR/locks" ;;
+  'task show') printf 'read\n' >> "$FAKE_DIR/show-reads"; cat "$FAKE_DIR/show" ;;
+  'tasks --assignee') cat "$FAKE_DIR/queue" ;;
+  *) exit 1 ;;
+esac
+FLEET
+chmod +x "$FAKE_DIR/fleet"
+cat > "$FAKE_DIR/refill" <<'REFILL'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_CALLS"
+echo 'refill: none'
+REFILL
+NOW_ISO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+printf '{"assignee":{"member":"alpha"},"comments":[{"text":"lane progress update","at":"%s"}]}\n' "$NOW_ISO" > "$FAKE_DIR/show"
+printf '{"schema":1,"run_id":"r-mfst","role":"implementer","fleet_task":"%s","pid":%d,"ended_at":null}\n' "$TICKET" "$$" > "$RUNS/r-mfst.manifest.json"
+: > "$FAKE_DIR/show-reads"
+make_locks 0
+out="$(bash "$SCRIPT" --seat alpha --json)"
+assert_contains "$out" '"why":"progress"' 'case11: progress ticket skipped as running'
+# The seat's live-scan may also carry this repo's own worktree id, so per-id membership is asserted
+# instead of one exact --exclude string.
+exclude_line="$(grep -o -- '--exclude [^ ]*' "$FAKE_CALLS" | head -n 1)"
+assert_contains "$exclude_line" "$TICKET" 'case11: --exclude carries the manifest ticket id'
+for id in 01AAAAAAAAAAAAAAAAAAAAAAAA 01BBBBBBBBBBBBBBBBBBBBBBBB 01CCCCCCCCCCCCCCCCCCCCCCCC; do
+  assert_contains "$exclude_line" "$id" "case11: --exclude carries progress ticket id $id"
+done
+# Three progress-probed reads (the manifest ticket is never progress-probed), not six: the
+# report pass must reuse the pre-dispatch verdict cache.
+assert_eq "$(wc -l < "$FAKE_DIR/show-reads" | tr -d ' ')" '3' 'case11: verdict cache keeps one fleet read per ticket per sweep'
+rm -f "$RUNS/r-mfst.manifest.json" "$FAKE_DIR/show" "$FAKE_DIR/show-reads"
+# Negative control for the temp-file leak: the live and progress-seen files must not exist while a
+# sweep exits early on lock contention (the expected non-failure path) — a pre-flock mktemp leaks
+# them. Hold the lock here; the sweep must print "already running" and leave no temp file behind.
+exec 8>"$AUTOPILOT_STATE_DIR/refill-sweep.lock"
+flock -n 8 || { echo 'could not hold the test lock' >&2; exit 1; }
+tmp_before="$(ls "$TEST_TMP" | wc -l | tr -d ' ')"
+out="$(bash "$SCRIPT" --seat alpha --json)"
+assert_contains "$out" 'already running' 'lock contention exits as a non-failure skip'
+assert_eq "$(ls "$TEST_TMP" | wc -l | tr -d ' ')" "$tmp_before" 'contention exit leaks no temp files'
+exec 8>&-
+rm -f "$FAKE_DIR/show" "$FAKE_DIR/show-reads"
 # Restore the original stubs for the cases below.
 cat > "$FAKE_DIR/fleet" <<'FLEET'
 #!/usr/bin/env bash

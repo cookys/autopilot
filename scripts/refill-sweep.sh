@@ -89,19 +89,11 @@ lock_file="$state_dir/refill-sweep.lock"
 # tests use it). The defaults are the three places the rails write manifests (dispatch-hetero.sh
 # write_manifest via lib/runtime-paths.js rail-runs-dir):
 DEFAULT_RUN_DIRS="${TMPDIR:-/tmp}/autopilot-dispatch-runs:/run/user/$(id -u)/autopilot/autopilot-dispatch-runs:/fast/seats-twgame/tmp/autopilot-dispatch-runs"
-RUN_SCAN_DIRS="${REFILL_DISPATCH_RUN_DIRS:-$DEFAULT_RUN_DIRS}"
+RUN_SCAN_DIRS="${AUTOPILOT_REFILL_DISPATCH_RUN_DIRS:-${REFILL_DISPATCH_RUN_DIRS:-$DEFAULT_RUN_DIRS}}"
 RUNNING_WINDOW_SECS="${AUTOPILOT_REFILL_RUNNING_WINDOW_SECS:-1800}"
 case "$RUNNING_WINDOW_SECS" in
   ''|*[!0-9]*) echo "refill-sweep: AUTOPILOT_REFILL_RUNNING_WINDOW_SECS must be a non-negative integer, got: $RUNNING_WINDOW_SECS" >&2; exit 2 ;;
 esac
-REFILL_SWEEP_LIVE_FILE="$(mktemp -t refill-sweep-live-XXXXXX)" || {
-  echo "refill-sweep: mktemp failed" >&2; exit 1; }
-# The scan cache starts "not this repo" so the first seat always scans: a stale empty value would
-# silently reuse another seat's (or a failed) scan.
-RUNNING_SCAN_WORKTREE_REPO="__unset__"
-# One progress probe per ticket per sweep: a ticket already probed is never re-read (the seat map
-# can move REPO_ROOT between seats, but the probe cost is per ticket, not per repo).
-REFILL_SWEEP_PROGRESS_SEEN_FILE="$(mktemp -t refill-sweep-progress-seen-XXXXXX)" || exit 1
 
 # ---- the single-instance lock -------------------------------------------------------------------------------------
 # Non-blocking, and a held lock is NOT a failure (see header). A directory that cannot be made,
@@ -311,21 +303,32 @@ process.stdin.on("end", () => {
   const HIT = /\[tag:progress\b|"progress"|auto commit|\blane\b|dispatch/i;
   for (const r of records) {
     const text = String(r.text ?? r.content ?? r.message ?? "");
-    if (!HIT.test(text)) continue;
+    // Documented OR rule: a structured progress tag, OR keyword-mentioning text. A tag alone is
+    // enough even when the text carries no keyword, and text alone is enough even when tags is
+    // empty; a record is rejected only when it has neither.
     const tag = r.tag ?? r.tags;
-    if (tag !== undefined && tag !== null && !/progress/i.test(String(Array.isArray(tag) ? tag.join(",") : tag))) continue;
+    const hasProgressTag = tag !== undefined && tag !== null && /progress/i.test(String(Array.isArray(tag) ? tag.join(",") : tag));
+    if (!hasProgressTag && !HIT.test(text)) continue;
     const at = Date.parse(String(r.at ?? r.created_at ?? r.ts ?? ""));
     if (!Number.isFinite(at)) continue; // no timestamp: too old to prove, not recent
     if (nowMs - at <= windowSecs * 1000) { process.stdout.write("progress\n"); process.exit(0); }
   }
   process.exit(0);
 });'
-progress_running() { # <id> -> progress | "" (one fleet read per ticket per sweep)
-  grep -qxF "$1" "$REFILL_SWEEP_PROGRESS_SEEN_FILE" 2>/dev/null && return 0
-  printf '%s\n' "$1" >> "$REFILL_SWEEP_PROGRESS_SEEN_FILE" 2>/dev/null || true
-  local out=""
-  out="$(timeout 20 "$FLEET" task show "$1" --json 2>/dev/null)" || { printf ''; return 0; }
-  printf '%s' "$out" | node -e "$RUNNING_PROGRESS_NODE" "$RUNNING_WINDOW_SECS" 2>/dev/null || true
+progress_running() { # <id> -> progress | "" (one fleet read per ticket per sweep; the verdict is
+                       # cached as "<id>\t<verdict>" so a repeat lookup returns the cached verdict,
+                       # including a cached miss)
+  local verdict="" out=""
+  while IFS=$'\t' read -r seen_id seen_verdict; do
+    if [ "$seen_id" = "$1" ]; then
+      printf '%s' "$seen_verdict"
+      return 0
+    fi
+  done < "$REFILL_SWEEP_PROGRESS_SEEN_FILE" 2>/dev/null
+  out="$(timeout 20 "$FLEET" task show "$1" --json 2>/dev/null)" || out=""
+  verdict="$(printf '%s' "$out" | node -e "$RUNNING_PROGRESS_NODE" "$RUNNING_WINDOW_SECS" 2>/dev/null || true)"
+  printf '%s\t%s\n' "$1" "$verdict" >> "$REFILL_SWEEP_PROGRESS_SEEN_FILE" 2>/dev/null || true
+  printf '%s' "$verdict"
 }
 
 # ---- 3. the seat's tickets -------------------------------------------------------------------------------------------
@@ -440,8 +443,25 @@ sweep_seat() { # <member>
     # instead of redispatching the ticket already being worked. The scan is cached per repo
     # (running_scan_worktrees), so this costs one scan per seat, not one per iteration.
     running_scan_worktrees "$REPO_ROOT"
-    local fill_exclude="" rid=""
-    fill_exclude="$(cut -f1 "$REFILL_SWEEP_LIVE_FILE" 2>/dev/null | paste -sd, -)"
+    local fill_exclude="" rid="" pre_rows="" pre_probe_n=0 live_ids=""
+    # The contract above also covers progress hits: a ticket that is active solely through a recent
+    # progress comment must join --exclude too, so probe the first PROGRESS_PROBE_LIMIT candidates
+    # before dispatching (the report pass reuses the verdict cache, so each probe reads the fleet
+    # at most once).
+    if [ "$queue_ok" -eq 1 ]; then
+      pre_rows="$(seat_queue_rows "$queue_json" 2>/dev/null)"
+      while IFS=$'\t' read -r rid _pre_title; do
+        [ -n "$rid" ] || continue
+        [ -z "$(running_hit_source "$rid")" ] || continue
+        [ "$pre_probe_n" -lt "$PROGRESS_PROBE_LIMIT" ] || break
+        pre_probe_n=$((pre_probe_n + 1))
+        if [ -n "$(progress_running "$rid")" ]; then
+          fill_exclude="${fill_exclude:+$fill_exclude,}$rid"
+        fi
+      done <<< "$pre_rows"
+    fi
+    live_ids="$(cut -f1 "$REFILL_SWEEP_LIVE_FILE" 2>/dev/null)"
+    fill_exclude="$(printf '%s\n%s\n' "$live_ids" "${fill_exclude//$'\n'/}" | tr ',' '\n' | grep -v '^$' | paste -sd, -)"
     local exclude_list
     exclude_list="$(paste -sd, "$REFILL_SWEEP_PICKED_FILE")"
     [ -z "$fill_exclude" ] || exclude_list="${exclude_list:+$exclude_list,}$fill_exclude"
@@ -556,6 +576,18 @@ sweep_seat() { # <member>
 # ---- 5. the walk -----------------------------------------------------------------------------------------------
 # Every seat, one at a time: one seat's failure is that seat's row, never the sweep's exit. The
 # row is written on every real run; a dry run prints it and writes nothing.
+# All four temp files are created here, AFTER the single-instance flock was taken and immediately
+# before the EXIT trap: every earlier exit (including the expected non-failure lock-contention
+# exit) must leave no temp files behind.
+REFILL_SWEEP_LIVE_FILE="$(mktemp -t refill-sweep-live-XXXXXX)" || {
+  echo "refill-sweep: mktemp failed" >&2; exit 1; }
+# The scan cache starts "not this repo" so the first seat always scans: a stale empty value would
+# silently reuse another seat's (or a failed) scan.
+RUNNING_SCAN_WORKTREE_REPO="__unset__"
+# One progress probe per ticket per sweep: a ticket already probed is never re-read (the seat map
+# can move REPO_ROOT between seats, but the probe cost is per ticket, not per repo). The cached
+# row is "<id>\t<verdict>" so a repeat lookup returns the cached verdict, including "no hit".
+REFILL_SWEEP_PROGRESS_SEEN_FILE="$(mktemp -t refill-sweep-progress-seen-XXXXXX)" || exit 1
 REFILL_SWEEP_REASONS_FILE="$(mktemp -t refill-sweep-reasons-XXXXXX)" || {
   echo "refill-sweep: mktemp failed" >&2; exit 1; }
 REFILL_SWEEP_PICKED_FILE="$(mktemp -t refill-sweep-picked-XXXXXX)" || exit 1

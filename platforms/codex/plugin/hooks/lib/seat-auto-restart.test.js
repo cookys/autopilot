@@ -315,6 +315,14 @@ test('pause failure still sends clear', (t) => {
   assert.deepEqual(fleet.argv().map(a => a[1]), ['pause', 'clear']);
 });
 
+test('unavailable courier does not record clear_sent', (t) => {
+  const fleet = fakeFleet();
+  t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+  const result = call(fleet, { autoRestart: true }, { env: { ...process.env, FLEET_BIN: path.join(fleet.dir, 'missing') } });
+  assert.equal(result.out.outcome, 'failed');
+  assert.equal(fs.existsSync(path.join(fleet.dir, 'state', 'handoff-clear.jsonl')), false);
+});
+
 for (const action of ['clear', 'restart']) {
   test(action + ' rejection resumes immediately', (t) => {
     const fleet = fakeFleet();
@@ -330,7 +338,8 @@ for (const action of ['clear', 'restart']) {
 function start(fleet, extra = {}) {
   const env = { ...process.env, FLEET_BIN: fleet.bin, FLEET_ADDRESS: 'cookys/testhost/worker--claude',
     AUTOPILOT_CONTEXT_BUDGET_DIR: path.join(fleet.dir, 'state'), ...extra };
-  require('./pm-resume.js').buildResumeBlock({ source: 'clear', session_id: 'sid2' }, { env });
+  require('./pm-resume.js').buildResumeBlock({ source: 'clear', session_id: 'sid2' }, { env,
+    runner: () => ({ status: 0, stdout: 'no tasks', stderr: '' }) });
 }
 
 test('SessionStart resumes without prior clear and continues on failure', (t) => {
@@ -338,7 +347,17 @@ test('SessionStart resumes without prior clear and continues on failure', (t) =>
   t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
   start(fleet, { FAIL_ACTION: 'resume' });
   assert.deepEqual(fleet.argv()[0], ['seat', 'resume']);
-  assert.deepEqual(fleet.argv()[1].slice(0, 2), ['pm', 'resume']);
+});
+
+test('unresolved seat does not record session_read', (t) => {
+  const fleet = fakeFleet();
+  t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+  const dir = path.join(fleet.dir, 'state');
+  fs.mkdirSync(dir);
+  require('./pm-resume.js').buildResumeBlock({ source: 'clear', session_id: 'sid2' }, {
+    env: { ...process.env, FLEET_ADDRESS: '', FLEET_BIN: path.join(fleet.dir, 'missing'), AUTOPILOT_CONTEXT_BUDGET_DIR: dir },
+  });
+  assert.equal(fs.existsSync(path.join(dir, 'handoff-clear.jsonl')), false);
 });
 
 for (const action of ['clear', 'restart']) {
@@ -349,8 +368,9 @@ for (const action of ['clear', 'restart']) {
     fs.mkdirSync(dir);
     const file = path.join(dir, 'handoff-clear.jsonl');
     fs.writeFileSync(file, '{}\n');
+    fs.writeFileSync(path.join(fleet.dir, 'handoff.md'), 'handoff contents');
     call(fleet, { autoRestart: true, autoAction: action });
-    start(fleet);
+    start(fleet, { AUTOPILOT_MODEL_HANDOFF_DIR: fleet.dir });
     assert.deepEqual(fleet.argv().slice(0, 3).map(a => a[1]), ['pause', action, 'resume']);
     const rows = fs.readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse);
     assert.deepEqual(rows.shift(), {});

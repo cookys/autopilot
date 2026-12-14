@@ -306,7 +306,8 @@ function storeHandoff(seat, source, resumeOut, { env, run }) {
       else if (lo && typeof lo.text === 'string') operator = { text: lo.text, ts: lo.ts || lo.at };
     } catch { /* no operator words: the comparison is skipped */ }
   }
-  return `\n${handoffRead.readHandoff({ seat: handoffRead.seatOfAddress(seat.member), source, liveText: resumeOut, operator, env, verifyOpen: (ids) => hubIds.verifyOpen(ids, env) }).text}`;
+  const result = handoffRead.readHandoff({ seat: handoffRead.seatOfAddress(seat.member), source, liveText: resumeOut, operator, env, verifyOpen: (ids) => hubIds.verifyOpen(ids, env) });
+  return result;
 }
 
 function buildResumeBlock(payload, { env = process.env, runner, fromCache = false, skipHandoff = false } = {}) {
@@ -316,11 +317,11 @@ function buildResumeBlock(payload, { env = process.env, runner, fromCache = fals
   const { seatControl, appendHandoffEvent } = require('./seat-auto-restart.js');
   seatControl('resume', env);
   const seat = resolveSeat(payload, env);
-  try {
+  const recordRead = () => { try {
     const dir = env.AUTOPILOT_CONTEXT_BUDGET_DIR || path.join(
       require('../../scripts/lib/live-state-dir.js').resolveLiveDir({ env, warn: () => {} }).base, 'context-budget');
-    appendHandoffEvent(dir, seat?.member || '', 'session_read', sid);
-  } catch { /* live directory unavailable */ }
+    appendHandoffEvent(dir, seat.member, 'session_read', sid);
+  } catch { /* live directory unavailable */ } };
   const storeMode = handoffRead.readerMode(env) === 'store' && !skipHandoff && seat && handoffRead.seatOfAddress(seat.member);
   if (!seat) {
     writeMarker(sid, { at: Date.now(), source, ok: false, ids: [] }, env);
@@ -361,6 +362,7 @@ function buildResumeBlock(payload, { env = process.env, runner, fromCache = fals
         .sort((a, b) => b.mtime - a.mtime)[0]?.name;
       if (file) handoff = fs.readFileSync(path.join(dir, file), 'utf8');
     } catch { file = null; }
+    if (file) recordRead();
     const warnings = [];
     // Fleet will later provide --check --json; use the text line until then.
     const unlanded = out.split(/\r?\n/).find(line => line.startsWith('UNLANDED')) || '';
@@ -375,7 +377,10 @@ function buildResumeBlock(payload, { env = process.env, runner, fromCache = fals
   const body = source === 'compact' ? digestResume(out, { maxChars: 800 }).replace('<member>', seat.member).replace('<role>', seat.role) : capResumeSections(out, { softCapChars: 1500, maxRowChars: 400 });
   const foot = source === 'compact' ? '' : capFooter(body, source, { member: seat.member, role: seat.role, err });
   const resumeBlock = `\n\n${HEAD}\n<fleet-pm-resume seat="${seat.member}" role="${seat.role}">\n${body}${foot}${err ? `\n${err}` : ''}\n</fleet-pm-resume>`;
-  return storeMode ? resumeBlock + storeHandoff(seat, source, out, { env, run }) : resumeBlock;
+  if (!storeMode) return resumeBlock;
+  const handoff = storeHandoff(seat, source, out, { env, run });
+  if (handoff.kind !== 'none') recordRead();
+  return resumeBlock + `\n${handoff.text}`;
 }
 
 module.exports = { capHandoff, buildResumeBlock, seatFromAddress, resolveSeat, resolveSeatResult, readMarker, writeMarker, digestResume, capResumeSections, dropResumeNoise, prepareResumeText, resumeDumpReason, RESUME_CATEGORY_MAX_LINES, SOURCES, ID_RE };

@@ -172,7 +172,6 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
     const handoff = tier !== 'boundary';
     if (handoff) {
       seatControl('pause', env);
-      appendHandoffEvent(stateDir, member, 'clear_sent', sid);
     }
     const r = courier(args, env);
     const rc = r.error ? `error:${r.error.code || r.error.message}` : r.status;
@@ -183,6 +182,7 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
     // Cooldown starts only after the courier accepted the request. A failure is retried on the next Stop.
     // A failure writes a short backoff stamp so a down courier costs one spawn a minute, not one per Stop.
     if (out.outcome === 'requested') {
+      if (handoff) appendHandoffEvent(stateDir, member, 'clear_sent', sid);
       try { fs.writeFileSync(stamp, String(Date.now())); } catch { /* best effort */ }
       try { fs.rmSync(failStamp, { force: true }); } catch { /* best effort */ }
       try { fs.rmSync(sessionFail, { force: true }); } catch { /* best effort */ }

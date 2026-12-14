@@ -25,6 +25,7 @@ case "$1 $2" in
   'peers --json') cat "${FAKE_DIR}/peers" 2>/dev/null || printf '[]\n' ;;
   'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
   'lock list') [ -z "${WARN_LOCK:-}" ] || echo 'broker warning' >&2; cat "$FAKE_DIR/locks" ;;
+  'child live') cat "$FAKE_DIR/child-live" 2>/dev/null || printf '{"seats":[]}\n' ;;
   'task show') printf 'warning before json\n{"assignee":{"member":"alpha"}}\n' ;;
   'tasks --assignee') cat "$FAKE_DIR/queue" ;;
   *) exit 1 ;;
@@ -81,6 +82,8 @@ assert_contains "$out" '"digest_locks":0' 'case3: running source detail (digest 
 assert_contains "$out" '"manifest":0' 'case3: running source detail (manifest)'
 assert_contains "$out" '"worktree":0' 'case3: running source detail (worktree)'
 assert_contains "$out" '"progress":0' 'case3: running source detail (progress)'
+assert_contains "$out" '"live_child":0' 'case3: running source detail (live child)'
+assert_contains "$out" '"auto_branch_unmerged":0' 'case3: running source detail (auto branch)'
 assert_contains "$out" '"skipped_running":[]' 'case3: nothing skipped as running'
 # Negative control: clamp --slots to remaining headroom; the free higher slot disappears.
 make_locks 2
@@ -237,6 +240,7 @@ case "$1 $2" in
   'peers --json') cat "${FAKE_DIR}/peers" 2>/dev/null || printf '[]\n' ;;
   'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
   'lock list') [ -z "${WARN_LOCK:-}" ] || echo 'broker warning' >&2; cat "$FAKE_DIR/locks" ;;
+  'child live') cat "$FAKE_DIR/child-live" 2>/dev/null || printf '{"seats":[]}\n' ;;
   'task show') cat "$FAKE_DIR/show" ;;
   'tasks --assignee') cat "$FAKE_DIR/queue" ;;
   *) exit 1 ;;
@@ -265,6 +269,7 @@ case "$1 $2" in
   'peers --json') cat "${FAKE_DIR}/peers" 2>/dev/null || printf '[]\n' ;;
   'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
   'lock list') [ -z "${WARN_LOCK:-}" ] || echo 'broker warning' >&2; cat "$FAKE_DIR/locks" ;;
+  'child live') cat "$FAKE_DIR/child-live" 2>/dev/null || printf '{"seats":[]}\n' ;;
   'task show') cat "$FAKE_DIR/show" ;;
   'tasks --assignee') cat "$FAKE_DIR/queue" ;;
   *) exit 1 ;;
@@ -289,6 +294,7 @@ case "$1 $2" in
   'peers --json') cat "${FAKE_DIR}/peers" 2>/dev/null || printf '[]\n' ;;
   'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
   'lock list') [ -z "${WARN_LOCK:-}" ] || echo 'broker warning' >&2; cat "$FAKE_DIR/locks" ;;
+  'child live') cat "$FAKE_DIR/child-live" 2>/dev/null || printf '{"seats":[]}\n' ;;
   'task show') printf 'read\n' >> "$FAKE_DIR/show-reads"; cat "$FAKE_DIR/show" ;;
   'tasks --assignee') cat "$FAKE_DIR/queue" ;;
   *) exit 1 ;;
@@ -328,6 +334,81 @@ rm -f "$RUNS/r-mfst.manifest.json"
 # Restore the single-seat map the cases below (and the lock-contention case) expect.
 printf 'alpha\t%s\n' "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
 rm -f "$FAKE_DIR/show" "$FAKE_DIR/show-reads"
+# 12. live fleet child: lane.sh registered the lane with `fleet child start --task <id>` from
+# another clone, so this repo's manifests and worktrees cannot see it; the child record must keep
+# the ticket out of the candidates. Negative control: remove the live_child_hit call from the
+# pre-source loop in refill-sweep.sh and cases 12 goes red (the ticket stays a candidate).
+make_locks 0
+printf 'alpha\t%s\n' "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
+CHILD_TICKET=01AAAAAA233333333333333333
+printf '{"seats":[{"seat":"ns/box/alpha","live":1,"children":[{"child_id":"lane-x","task_id":"%s","engine":"claude","pid":%d,"started_at":1}]}]}\n' "$CHILD_TICKET" "$$" > "$FAKE_DIR/child-live"
+node -e '
+  const fs = require("fs");
+  const q = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  q.push({ task_id: process.argv[2], state: "open", priority: "P1", title: "live-child ticket" });
+  fs.writeFileSync(process.argv[1], JSON.stringify(q) + "\n");
+' "$FAKE_DIR/queue" "$CHILD_TICKET"
+out="$(bash "$SCRIPT" --seat alpha --dry-run)"
+assert_contains "$out" '"why":"live_child"' 'case12: live child record skips the ticket as running'
+assert_contains "$out" '"live_child":1' 'case12: live child counted in running_source'
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?1:0)' "$out" "$CHILD_TICKET"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'case12: live child ticket leaves the candidates'
+fi
+# A ticket whose child record is finished is not guarded by this signal.
+printf '{"seats":[{"seat":"ns/box/alpha","live":1,"children":[{"child_id":"lane-x","task_id":"%s","state":"done","engine":"claude","pid":%d,"started_at":1}]}]}\n' "$CHILD_TICKET" "$$" > "$FAKE_DIR/child-live"
+out="$(bash "$SCRIPT" --seat alpha --dry-run)"
+assert_not_contains "$out" '"why":"live_child"' 'case12: finished child record is not running'
+rm -f "$FAKE_DIR/child-live"
+node -e '
+  const fs = require("fs");
+  const q = JSON.parse(fs.readFileSync(process.argv[1], "utf8")).filter(r => r.task_id !== process.argv[2]);
+  fs.writeFileSync(process.argv[1], JSON.stringify(q) + "\n");
+' "$FAKE_DIR/queue" "$CHILD_TICKET"
+# 13. unmerged auto branch: this repo already carries feat/auto-<last 8 lowercased> with commits
+# past origin/develop, so a re-dispatch would only collide with the branch precondition. The
+# mapped repo is a scratch bare repo (git init --bare), never the real one: the branch ref exists
+# and the commit sits only on it, so origin/develop..feat/auto-<id8> has exactly one commit.
+# Negative control: remove the auto_branch_running call from the pre-source loop in
+# refill-sweep.sh and case 13 goes red.
+AUTOBRANCH_TICKET=01M9T2T0YMMERNDPJ6QCYDAZPW
+ID8_LOWER="$(printf '%s' "$AUTOBRANCH_TICKET" | tr 'A-Z' 'a-z' | tail -c 9)"; ID8_LOWER="${ID8_LOWER: -8}"
+BRANCH_REPO="$TEST_TMP/branchrepo.git"
+git init -q --bare "$BRANCH_REPO" 2>/dev/null
+BRANCH_TREE="$(printf '' | git hash-object -t tree --stdin)"
+BRANCH_BASE="$(git -C "$BRANCH_REPO" -c user.name=t -c user.email=t commit-tree -m base "$BRANCH_TREE" 2>/dev/null)"
+git -C "$BRANCH_REPO" update-ref refs/heads/master "$BRANCH_BASE" 2>/dev/null
+git -C "$BRANCH_REPO" update-ref refs/remotes/origin/develop "$BRANCH_BASE" 2>/dev/null
+BRANCH_LANE="$(git -C "$BRANCH_REPO" -c user.name=t -c user.email=t commit-tree -m lane -m "Fleet-Task: $AUTOBRANCH_TICKET" "$BRANCH_TREE" 2>/dev/null)"
+git -C "$BRANCH_REPO" update-ref "refs/heads/feat/auto-${ID8_LOWER}" "$BRANCH_LANE" 2>/dev/null
+printf 'alpha\t%s\n' "$BRANCH_REPO" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
+node -e '
+  const fs = require("fs");
+  const q = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  q.push({ task_id: process.argv[2], state: "open", priority: "P1", title: "auto-branch ticket" });
+  fs.writeFileSync(process.argv[1], JSON.stringify(q) + "\n");
+' "$FAKE_DIR/queue" "$AUTOBRANCH_TICKET"
+make_locks 0
+out="$(bash "$SCRIPT" --seat alpha --dry-run)"
+assert_contains "$out" '"why":"auto_branch_unmerged"' 'case13: unmerged auto branch skips the ticket as running'
+assert_contains "$out" '"auto_branch_unmerged":1' 'case13: auto branch counted in running_source'
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?1:0)' "$out" "$AUTOBRANCH_TICKET"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'case13: auto-branch ticket leaves the candidates'
+fi
+# A branch fully merged into origin/develop is not a claim: the ticket stays a candidate.
+git -C "$BRANCH_REPO" update-ref refs/remotes/origin/develop "$BRANCH_LANE" 2>/dev/null
+out="$(bash "$SCRIPT" --seat alpha --dry-run)"
+assert_not_contains "$out" '"why":"auto_branch_unmerged"' 'case13: merged auto branch is not running'
+assert_contains "$out" "\"id\":\"$AUTOBRANCH_TICKET\"" 'case13: merged auto branch ticket stays a candidate'
+printf 'alpha\t%s\n' "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
+node -e '
+  const fs = require("fs");
+  const q = JSON.parse(fs.readFileSync(process.argv[1], "utf8")).filter(r => r.task_id !== process.argv[2]);
+  fs.writeFileSync(process.argv[1], JSON.stringify(q) + "\n");
+' "$FAKE_DIR/queue" "$AUTOBRANCH_TICKET"
 # Negative control for the temp-file leak: the live and progress-seen files must not exist while a
 # sweep exits early on lock contention (the expected non-failure path) — a pre-flock mktemp leaks
 # them. Hold the lock here; the sweep must print "already running" and leave no temp file behind.
@@ -347,6 +428,7 @@ case "$1 $2" in
   'peers --json') cat "${FAKE_DIR}/peers" 2>/dev/null || printf '[]\n' ;;
   'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
   'lock list') [ -z "${WARN_LOCK:-}" ] || echo 'broker warning' >&2; cat "$FAKE_DIR/locks" ;;
+  'child live') cat "$FAKE_DIR/child-live" 2>/dev/null || printf '{"seats":[]}\n' ;;
   'task show') printf 'warning before json\n{"assignee":{"member":"alpha"}}\n' ;;
   'tasks --assignee') cat "$FAKE_DIR/queue" ;;
   *) exit 1 ;;

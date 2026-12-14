@@ -33,6 +33,15 @@ function brokerConfig(runner = 'cursor', env = process.env) {
   };
   throw new Error('unknown broker runner');
 }
+// Pure precedence rule; socketGroup is supplied by the caller's stat probe.
+function resolveBrokerGroup(runner, env = process.env, socketGroup = '') {
+  const key = runner === 'kimi' ? 'AUTOPILOT_KIMI_BROKER_GROUP' : 'AUTOPILOT_CURSOR_BROKER_GROUP';
+  return env[key] || socketGroup || 'lanegit';
+}
+function brokerGroup(runner, env = process.env) {
+  const result = spawnSync('stat', ['-c', '%G', '--', brokerConfig(runner, env).socket], { encoding: 'utf8' });
+  return resolveBrokerGroup(runner, env, result.status === 0 ? result.stdout.trim() : '');
+}
 function validateModel(model, runner = 'cursor') {
   const config = brokerConfig(runner);
   if (!config.modelPattern.test(model)) throw new Error(config.modelError);
@@ -118,29 +127,30 @@ function shQuote(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`;
 }
 // sg prompts for a password when the user is not a configured member. Never call it then.
-function lanegitMember() {
+function groupMember(group) {
   let username;
   try { username = os.userInfo().username; } catch { return false; }
   const listed = spawnSync('id', ['-Gn', username], {
     encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'],
   });
   if (listed.status !== 0 || typeof listed.stdout !== 'string') return false;
-  return listed.stdout.trim().split(/\s+/).includes('lanegit');
+  return listed.stdout.trim().split(/\s+/).includes(group);
 }
-function groupWrapperBin(runner, env) {
+function groupWrapperBin(runner, env, group) {
   const key = runner === 'kimi' ? 'AUTOPILOT_KIMI_GROUP_WRAPPER' : runner === 'cursor' ? 'AUTOPILOT_CURSOR_GROUP_WRAPPER' : '';
   const override = key ? env[key] : '';
   if (override) return override;
-  return lanegitMember() ? 'sg' : '';
+  return groupMember(group) ? 'sg' : '';
 }
 // One shot through the group wrapper. `available-direct` does not call this, so a still-denied inner run stays denied.
 function probeAvailable(runner, env, now) {
-  const wrapper = groupWrapperBin(runner, env);
+  const group = brokerGroup(runner, env);
+  const wrapper = groupWrapperBin(runner, env, group);
   if (!wrapper) return 4;
   const args = [process.execPath, __filename, 'available-direct', runner];
   if (now !== undefined) args.push(String(now));
   const command = args.map(shQuote).join(' ');
-  const probed = spawnSync(wrapper, ['lanegit', '-c', command], {
+  const probed = spawnSync(wrapper, [group, '-c', command], {
     env, encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'],
   });
   return probed.status === 0 || probed.status === 3 ? probed.status : 4;
@@ -194,7 +204,7 @@ async function main(argv) {
   fs.writeFileSync(args.out, JSON.stringify(response) + '\n', { mode: 0o600 });
   return success ? 0 : 1;
 }
-module.exports = { EDIT_ONLY, MAX_PROMPT_BYTES, brokerConfig, validateModel, brokerAvailable, observeQuota, readPrompt, request, projectReply, socketDenied, main };
+module.exports = { EDIT_ONLY, MAX_PROMPT_BYTES, brokerConfig, resolveBrokerGroup, brokerGroup, validateModel, brokerAvailable, observeQuota, readPrompt, request, projectReply, socketDenied, main };
 if (require.main === module) main(process.argv.slice(2)).then(rc => { process.exitCode = rc; }).catch(err => {
   process.stderr.write(`${err.message}\n`); process.exitCode = 2;
 });

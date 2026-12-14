@@ -9738,7 +9738,7 @@ elif [ "$IS_CURSOR" -eq 1 ] || [ "$IS_KIMI" -eq 1 ]; then
   if [ "$IS_KIMI" -eq 1 ]; then EFFORT_SENT="${KIMI_EFFORT_SEND:-default}"; else EFFORT_SENT="default"; fi
   # Both seats use the same clone, protocol, diff-import and quota-observer rail.
   BROKER_RUNNER=cursor
-  local broker_group_wrapper="${AUTOPILOT_CURSOR_GROUP_WRAPPER:-sg}" broker_group_cmd
+  local broker_group_wrapper="${AUTOPILOT_CURSOR_GROUP_WRAPPER:-sg}" broker_group_cmd broker_group
   if [ "$IS_KIMI" -eq 1 ]; then
     BROKER_RUNNER=kimi
     broker_group_wrapper="${AUTOPILOT_KIMI_GROUP_WRAPPER:-sg}"
@@ -9757,7 +9757,13 @@ NODE
   BROKER_PROMPT_FILE=""
   printf -v broker_group_cmd '%q ' "$(command -v node)" "$SELF_DIR/lib/cursor-broker-run.js" \
     "$WT" "$PROMPT_FILE" "$MODEL" "$BROKER_TIMEOUT_S" "$DISPATCH_RUN_ID" "$BROKER_RESULT" "$BROKER_RUNNER"
-  run_worker "$broker_group_wrapper" lanegit -c "$broker_group_cmd"
+  broker_group="$(node -e 'process.stdout.write(require(process.argv[1]).brokerGroup(process.argv[2]))' "$SELF_DIR/lib/cursor-broker-client.js" "$BROKER_RUNNER")" \
+    || die_precondition "broker group resolution failed"
+  if id -Gn | tr ' ' '\n' | grep -Fxq -- "$broker_group"; then
+    run_worker bash -c "$broker_group_cmd"
+  else
+    run_worker "$broker_group_wrapper" "$broker_group" -c "$broker_group_cmd"
+  fi
   if [ -f "$BROKER_RESULT" ]; then
     # Missing or non-string verdict must not throw the reader (that used to leave
     # both variables empty, and the receipt then said only "broker failed").

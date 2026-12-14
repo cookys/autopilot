@@ -1,0 +1,298 @@
+#!/usr/bin/env bash
+set -eu
+P=$(cd "$(dirname "$0")/.." && pwd)
+# HOME is the worktree .t dir; scratch stays outside the worktree. TMPDIR
+# defaults to /tmp when unset; wherever it lands it must not be inside the
+# worktree (a test that wrote scratch into the tree would pollute it).
+export TMPDIR=${TMPDIR:-/tmp}
+case "$(realpath -m "$TMPDIR")" in
+  "$PWD"|"$PWD"/*) echo "FAIL TMPDIR must live outside the worktree: $TMPDIR" >&2; exit 2 ;;
+esac
+mkdir -p "$TMPDIR" || { echo "FAIL TMPDIR not writable: $TMPDIR" >&2; exit 2; }
+export HOME="$PWD/.t"
+mkdir -p "$HOME"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+D="$tmp/test space"
+mkdir -p "$D"/{scripts,work,state/briefs}
+export LANE_PIPE_CONFIG=$D/config
+cat >"$LANE_PIPE_CONFIG" <<CONFIG
+AP="$D"
+REPO="$D/repo"
+STATE="$D/state"
+WORKTREE_ROOT="$D/work"
+HETERO_CLONE="$D/clone"
+REVIEWERS=agy:model
+SEAT=fixture/test
+SESSION=fixture
+ENDPOINT=fixture
+CONFIG
+source "$P/common.sh"
+git init -q -b develop "$REPO"
+cd "$REPO"
+export GIT_AUTHOR_NAME=Smoke GIT_AUTHOR_EMAIL=a@example.org GIT_COMMITTER_NAME=Smoke GIT_COMMITTER_EMAIL=a@example.org
+mkdir deploy courier
+touch courier/file
+# shellcheck disable=SC2016
+echo 'exit ${GATE_RC:-0}' > deploy/wt-regate.sh
+git add .
+git commit -qm base -m "Fleet-Task: fixture"
+git update-ref refs/remotes/origin/develop HEAD
+# rewt.sh re-sources common.sh, which re-reads the config and resets
+# HETERO_CLONE to $D/clone; the clone dir must exist and carry the impl
+# branch for the fallback worktree to be recreated from it.
+mkdir -p "$D/clone"
+git -C "$D/clone" init -q -b develop
+git -C "$D/clone" remote add origin "$REPO"
+# The sandbox denies file transports via GIT_ALLOW_PROTOCOL and
+# GIT_CONFIG_* protocol.allow=never; the fixture fetch needs them unset.
+# Fetch into remote-tracking refs only: rewt.sh fetches refs/heads/<branch>
+# explicitly, and a checked-out branch refuses a direct fetch.
+env -u GIT_ALLOW_PROTOCOL GIT_ALLOW_PROTOCOL=file \
+  git -C "$D/clone" fetch -q origin 'refs/heads/*:refs/remotes/origin/*'
+git -C "$D/clone" update-ref refs/remotes/origin/develop "$(git -C "$REPO" rev-parse develop)"
+HETERO_CLONE="$REPO"
+cd "$HETERO_CLONE"
+git checkout -qb impl/test
+echo test > feature
+git add feature
+git commit -qm feature -m "Fleet-Task: fixture"
+git checkout -q develop
+git worktree add -q "$WORKTREE_ROOT/rewt-test" impl/test
+bash "$P/rewt.sh" test impl/test
+wt=$WORKTREE_ROOT/rewt-test
+[[ $(git -C "$wt" rev-parse HEAD) == "$(git rev-parse impl/test)" ]]
+export OWNER_MODE=1
+if GATE_RC=1 bash "$P/pipe4.sh" test "$wt" T; then exit 2; fi
+grep -Fx 'test REGATE-RED rc=1' "$STATE/pipe.result"
+cat >"$D/scripts/dispatch-review.sh" <<'REVIEW'
+echo "{\"status\":\"reviewed\",\"head_sha\":\"${PIN:-${!#}}\",\"verdict\":\"SHIP-AS-IS\"}"
+REVIEW
+if PIN=stale bash "$P/pipe4.sh" test "$wt" T; then exit 3; fi
+grep -Fx 'test review=null' "$STATE/pipe.result"
+# The boundary case needs a fleet CLI (after-run.sh closes the child first).
+cat >"$D/fleet" <<'FLEET'
+#!/bin/bash
+exit 0
+FLEET
+chmod +x "$D/fleet"
+# Negative control (boundary gate): an implementation whose latest receipt is
+# boundary_rejected must never reach the pipe, committed or not. With a valid
+# worktree and LANE_READBACK_RETRY=1 the external path must stop loud (exit 1,
+# unresolved rejection) instead of re-dispatching, and no pipe receipt may
+# appear. Remove the boundary branch in after-run.sh and this case goes green
+# via pipe4 (REGATE-RED receipt) with exit 1.
+log=$STATE/runs/B.boundary.log
+before=$(wc -l < "$STATE/pipe.result")
+printf '%s\n' '{"status":"boundary_rejected","commit":"0123456789abcdef0123456789abcdef01234567","branch":"impl/test"}' > "$log"
+rc=0
+PATH="$D:$PATH" OWNER_MODE=0 LANE_READBACK_RETRY=1 bash "$P/after-run.sh" B b "$log" "" local "" "$REPO" 2>"$D/boundary.err" || rc=$?
+if (( rc == 0 )); then
+  echo "FAIL boundary_rejected did not stop the external path"
+  exit 4
+fi
+if ! grep -q 'boundary_rejected unresolved' "$D/boundary.err"; then
+  echo "FAIL unresolved boundary rejection not reported"
+  exit 4
+fi
+if [[ $(wc -l < "$STATE/pipe.result") != "$before" ]]; then
+  echo "FAIL boundary_rejected produced a pipe receipt"
+  exit 4
+fi
+grep -q 'boundary_rejected' "$STATE/runs/lane.log" || { echo "FAIL boundary event not logged"; exit 4; }
+# Negative control (owner handoff): in OWNER_MODE after-run.sh publishes the
+# end event and hands every transition to the owner. It must never dispatch
+# review or boundary retry synchronously: an owner poll between the event and
+# the resulting receipt would otherwise schedule the same work twice. Remove
+# the owner-mode exit and this case goes green via a synchronous pipe
+# dispatch (a REGATE-RED receipt for short `own`).
+mkdir -p "$STATE/runs"
+faillog=$STATE/runs/B.owner.log
+printf '%s\n' '{"status":"failed","worktree":"'"$wt"'"}' '{"status":"committed","branch":"impl/test"}' > "$faillog"
+before=$(wc -l < "$STATE/pipe.result")
+PATH="$D:$PATH" OWNER_MODE=1 bash "$P/after-run.sh" B own "$faillog" "" local "" "$REPO" 2>/dev/null || true
+if [[ $(wc -l < "$STATE/pipe.result") != "$before" ]]; then
+  echo "FAIL owner mode dispatched pipe4 synchronously"
+  exit 5
+fi
+grep -q ' end B own committed$' "$STATE/runs/lane.log" || { echo "FAIL owner end event not published"; exit 5; }
+# The remaining cases exercise the external (non-owner) path.
+unset OWNER_MODE
+# Negative control (single-record field extraction): fields must come
+# exclusively from the LAST status-bearing JSON record. A per-key scan across
+# records would carry the failed attempt's worktree into the committed
+# receipt. The stale path exists (a directory from an earlier attempt) but is
+# not a git worktree: with the per-key parser pipe4 runs on it and dies, no
+# review receipt. With the single-record parser the committed record omits
+# the worktree, so after-run recreates it from impl/test via rewt.sh and the
+# pipe completes (SHIP-AS-IS). pipe4 is keyed by branch (test), so the
+# receipt is `test review=...`.
+mkdir -p "$WORKTREE_ROOT/rewt-stale"
+mixedlog=$STATE/runs/B.mixed.log
+printf '%s\n' '{"status":"failed","worktree":"'"$WORKTREE_ROOT/rewt-stale"'"}' '{"status":"committed","branch":"impl/test"}' > "$mixedlog"
+before=$(grep -c 'test review=' "$STATE/pipe.result")
+rc=0
+PATH="$D:$PATH" bash "$P/after-run.sh" B mix "$mixedlog" "" local "" "$REPO" 2>"$D/mixed.err" || rc=$?
+[[ $rc == 0 ]] || { echo "FAIL mixed receipt did not complete the pipe (rc=$rc)"; cat "$D/mixed.err"; exit 6; }
+after=$(grep -c 'test review=' "$STATE/pipe.result")
+[[ $after == $((before + 1)) ]] || { echo "FAIL mixed receipt did not record a review (before=$before after=$after)"; cat "$D/mixed.err"; exit 6; }
+grep -Fx 'test review=SHIP-AS-IS' "$STATE/pipe.result" || { echo "FAIL mixed review was not SHIP-AS-IS"; exit 6; }
+# Negative control (per-ticket admission): a second launch for a ticket whose
+# dispatcher is still live must be refused with lane_busy, while a finished
+# run must not block a fresh launch. Remove the lock/live-PID check in
+# launch.sh and the first case goes green (a real dispatch attempt).
+# starttime <pid> — mirrors launch.sh: field 22 of /proc/<pid>/stat.
+starttime() {
+  local stat rest
+  stat=$(</proc/"$1"/stat) 2>/dev/null || return 0
+  rest=${stat##*) }
+  # shellcheck disable=SC2086
+  set -- $rest
+  printf '%s\n' "${20:-}"
+}
+admit=$STATE/runs
+printf 'brief for TT\n' > "$D/brief.md"
+mkdir -p "$D/clone"
+# The dispatch stub must exist before the first real (admitted) launch below.
+cat > "$D/dispatch-hetero.sh" <<'DISPATCH'
+exit 0
+DISPATCH
+chmod +x "$D/dispatch-hetero.sh"
+cat > "$admit/TT.live.qwen4.log" <<EOF
+{"task":"TT","dispatch_pid":$$,"dispatch_start":$(starttime $$),"started_epoch":$(date +%s)}
+EOF
+out=$(PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TT second "$D/brief.md" develop 2>&1) || true
+[[ $out == *"lane_busy TT"* ]] || { echo "FAIL overlapping launch not refused: $out"; exit 7; }
+[[ ! -e "$admit/TT.second.qwen4.log" ]] || { echo "FAIL refused launch still published a dispatcher log"; exit 7; }
+# A finished run closes with rc=; its (possibly recycled) pid must not block.
+# Use a fresh ticket: the live TT log above is still present and correctly
+# blocks, so the finished probe needs its own ticket to be unblocked.
+cat > "$admit/TF.finished.qwen4.log" <<EOF
+{"task":"TF","dispatch_pid":$$,"dispatch_start":$(starttime $$),"started_epoch":$(date +%s)}
+rc=0
+EOF
+# Negative control (PID reuse): a dispatcher that died before appending rc=
+# leaves a log without a closing line; if an unrelated process reuses the pid
+# its recorded starttime mismatches, so a fresh launch must NOT return
+# lane_busy. Keep the pid-only kill -0 check in launch.sh and this case goes
+# red (lane_busy). The pid belongs to a live holder started before the log is
+# written; the recorded starttime is bumped so it cannot match.
+( sleep 30 ) &
+holder_pid=$!
+holder_start=$(starttime "$holder_pid")
+kill -0 "$holder_pid" || { echo "FAIL pid-reuse holder died before use"; exit 7; }
+cat > "$admit/TR.reused.qwen4.log" <<EOF
+{"task":"TR","dispatch_pid":$holder_pid,"dispatch_start":$(( holder_start + 1 )),"started_epoch":$(date +%s)}
+EOF
+out=$(PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TR next "$D/brief.md" develop 2>&1) || true
+kill "$holder_pid" 2>/dev/null || true; wait "$holder_pid" 2>/dev/null || true
+[[ $out != *"lane_busy"* ]] || { echo "FAIL recycled pid blocked a fresh launch: $out"; exit 7; }
+[[ -e "$admit/TR.next.qwen4.log" ]] || { echo "FAIL fresh launch never published a dispatcher log"; exit 7; }
+out=$(PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TF next "$D/brief.md" develop 2>&1) || true
+[[ $out != *"lane_busy"* ]] || { echo "FAIL finished run blocked a fresh launch: $out"; exit 7; }
+[[ -e "$admit/TF.next.qwen4.log" ]] || { echo "FAIL fresh launch never published a dispatcher log"; exit 7; }
+# Negative control (start identity unavailable): the two records below cannot
+# prove the pid is anyone's dispatcher — one is an unfinished dispatcher
+# published by an older version, which carries no dispatch_start key at all,
+# the other is a current one whose starttime could not be read and so published
+# null. Neither may clear the guard: an unknown start identity is not a
+# mismatch, so a live pid stays busy. Drop the pid-only fallback in launch.sh's
+# live check (require a numeric start before trusting the pid) and both go red,
+# admitting a second dispatch for a ticket whose first is still running.
+cat > "$admit/TO.old.qwen4.log" <<EOF
+{"task":"TO","dispatch_pid":$$,"started_epoch":$(date +%s)}
+EOF
+out=$(PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TO next "$D/brief.md" develop 2>&1) || true
+[[ $out == *"lane_busy TO"* ]] || { echo "FAIL old-format record without dispatch_start did not stay busy: $out"; exit 8; }
+[[ ! -e "$admit/TO.next.qwen4.log" ]] || { echo "FAIL old-format admission still published a dispatcher log"; exit 8; }
+cat > "$admit/TU.null.qwen4.log" <<EOF
+{"task":"TU","dispatch_pid":$$,"dispatch_start":null,"started_epoch":$(date +%s)}
+EOF
+out=$(PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TU next "$D/brief.md" develop 2>&1) || true
+[[ $out == *"lane_busy TU"* ]] || { echo "FAIL null dispatch_start did not stay busy: $out"; exit 8; }
+[[ ! -e "$admit/TU.next.qwen4.log" ]] || { echo "FAIL null-start admission still published a dispatcher log"; exit 8; }
+# Negative control (published start identity): the dispatcher must publish its
+# OWN pid together with THAT pid's start time. $BASHPID expanded inside a
+# command substitution names the substitution child, so a pid and a start time
+# taken from two such expansions describe two different processes: the record
+# then matches no process, and the pid half of the admission check fails to see
+# the dispatcher that is actually running. Run one real launch through a stub
+# that reports its own pid, and require the published record to name exactly
+# that process, with a start time that process really has. Reverting the
+# subshell to read its identity through command substitutions makes the
+# published start time belong to a child, and this case goes red.
+pub=$STATE/runs/TP.run.qwen4.log
+rm -f "$pub"
+stubpid=$D/stub.pid
+rm -f "$stubpid"
+# launch.sh execs "$AP/scripts/dispatch-hetero.sh"; with AP=$D that is
+# $D/scripts/, not $D/.
+cat > "$D/scripts/dispatch-hetero.sh" <<'DISPATCH'
+#!/usr/bin/env bash
+# Report the process the dispatcher really execed into, then hold admission.
+echo "$BASHPID" > "$STUB_PID_FILE"
+sleep 20
+DISPATCH
+chmod +x "$D/scripts/dispatch-hetero.sh"
+STUB_PID_FILE="$stubpid" PATH="$D:$PATH" HETERO_CLONE="$D/clone" \
+  bash "$P/launch.sh" local TP run "$D/brief.md" develop >/dev/null 2>&1 &
+launch_pid=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -s $stubpid ]] && break; sleep 0.3; done
+real_pid=$(cat "$stubpid" 2>/dev/null || true)
+[[ -n $real_pid ]] || { echo "FAIL dispatch stub never reported its pid"; cat "$pub" 2>/dev/null; kill "$launch_pid" 2>/dev/null || true; wait "$launch_pid" 2>/dev/null || true; exit 8; }
+pub_pid=$(node -e 'const fs=require("fs");const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));console.log(r.dispatch_pid)' "$pub" 2>/dev/null || true)
+pub_start=$(node -e 'const fs=require("fs");const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));console.log(r.dispatch_start)' "$pub" 2>/dev/null || true)
+[[ $pub_pid == "$real_pid" ]] || {
+  echo "FAIL published dispatch_pid $pub_pid is not the running dispatcher $real_pid"
+  kill "$launch_pid" 2>/dev/null || true; wait "$launch_pid" 2>/dev/null || true; exit 8; }
+[[ $pub_start == "$(starttime "$real_pid")" ]] || {
+  echo "FAIL published dispatch_start $pub_start is not the dispatcher's own start identity"
+  kill "$launch_pid" 2>/dev/null || true; wait "$launch_pid" 2>/dev/null || true; exit 8; }
+# The published pair must also admit-check as live: this is what makes the
+# record usable, and it is the property a substitution-child identity loses.
+kill -0 "$real_pid" 2>/dev/null || {
+  echo "FAIL dispatcher pid died before the admission check"; kill "$launch_pid" 2>/dev/null || true; wait "$launch_pid" 2>/dev/null || true; exit 8; }
+out=$(PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TP again "$D/brief.md" develop 2>&1) || true
+[[ $out == *"lane_busy TP"* ]] || {
+  echo "FAIL a published dispatcher does not hold its own ticket: $out"
+  kill "$launch_pid" 2>/dev/null || true; wait "$launch_pid" 2>/dev/null || true; exit 8; }
+kill "$launch_pid" 2>/dev/null || true; wait "$launch_pid" 2>/dev/null || true
+# Restore the plain stub the later admission cases expect.
+cat > "$D/scripts/dispatch-hetero.sh" <<'DISPATCH'
+exit 0
+DISPATCH
+chmod +x "$D/scripts/dispatch-hetero.sh"
+# Negative control (sandbox refusal): with bwrap unable to run and no operator
+# opt-out, the sandbox must refuse candidate code fail-closed (rc 97). The
+# fixture bwrap fails unconditionally, so the case is host-independent; remove
+# the refusal in cand-sandbox.sh and it goes green.
+fakebin=$D/fakebin
+mkdir -p "$fakebin"
+cat >"$fakebin/bwrap" <<'FAKE'
+#!/bin/bash
+echo "fake bwrap: namespace creation not permitted" >&2
+exit 1
+FAKE
+chmod +x "$fakebin/bwrap"
+rc=0
+PATH="$fakebin:$PATH" CANDIDATE_SANDBOX=1 bash "$P/cand-sandbox.sh" --run-dir "$D/run-refuse" -- echo ok > "$D/run.out" 2>&1 || rc=$?
+if (( rc != 97 )); then
+  echo "FAIL sandbox did not refuse candidate code (rc=$rc)"
+  exit 5
+fi
+grep -q 'refusing candidate code' "$D/run.out" || { echo "FAIL refusal reason missing"; exit 5; }
+# Where the host CAN run the sandbox, successful execution is exercised too
+# (the fixture above only proves refusal; this proves the real path works).
+if timeout 20 bwrap --ro-bind / / --dev /dev --proc /proc --unshare-pid --die-with-parent -- true >/dev/null 2>&1; then
+  CANDIDATE_SANDBOX=1 bash "$P/cand-sandbox.sh" --run-dir "$D/run-ok" -- echo ok > "$D/run.out" 2>&1
+  grep -Fx ok "$D/run.out"
+fi
+# The sandbox wrapper is the only path that runs candidate code: an explicit
+# operator opt-out on a host without bwrap must be logged, not silent.
+CANDIDATE_SANDBOX=0 bash "$P/cand-sandbox.sh" --run-dir "$D/run" -- echo ok > "$D/run.out" 2>&1
+grep -Fx ok "$D/run.out"
+grep -F 'CANDIDATE_SANDBOX=0' "$D/run/sandbox.log"
+# With the documented opt-out the synchronous pipeline completes: a SHIP-AS-IS
+# review is the whole clearance now (the hotpath QC/AB stage is deferred).
+CANDIDATE_SANDBOX=0 bash "$P/pipe4.sh" test "$wt" T
+grep -Fx 'test review=SHIP-AS-IS' "$STATE/pipe.result"

@@ -1323,11 +1323,10 @@ test('one-shot exemption: matching path, sha, arg and a future expiry skip the b
   const s = oneshotSandbox('oneshot-allow');
   s.write(s.row());
   allowed(call('Bash', { command: `${s.tool} 01M9JRSX5DH4HDB4CAP9V7XVHE` }, ONESHOT_ENV(s)));
-  // The program may run under sudo: the tool needs root to repair the machine.
-  allowed(call('Bash', { command: `sudo ${s.tool} 01M9JRSX5DH4HDB4CAP9V7XVHE` }, ONESHOT_ENV(s)));
+  // The production command uses sudo -n; substitute only the registered tool path.
   allowed(call('Bash', { command: `sudo -n ${s.tool} 01M9JRSX5DH4HDB4CAP9V7XVHE` }, ONESHOT_ENV(s)));
   const audit = s.rows();
-  assert.equal(audit.length, 3);
+  assert.equal(audit.length, 2);
   for (const row of audit) {
     assert.equal(row.decision, 'allow');
     assert.equal(row.reason, 'ok');
@@ -1335,6 +1334,15 @@ test('one-shot exemption: matching path, sha, arg and a future expiry skip the b
     assert.equal(row.arg, '01M9JRSX5DH4HDB4CAP9V7XVHE');
     assert.ok(Number.isFinite(Date.parse(row.ts)), 'audit row carries a timestamp');
   }
+});
+
+test('one-shot exemption: other sudo forms do not exempt the tool', () => {
+  const s = oneshotSandbox('oneshot-sudo-negative');
+  s.write(s.row());
+  const arg = '01M9JRSX5DH4HDB4CAP9V7XVHE';
+  denied(call('Bash', { command: `sudo -u other -n ${s.tool} ${arg}` }, ONESHOT_ENV(s)));
+  denied(call('Bash', { command: `sudo -n ${path.relative(process.cwd(), s.tool)} ${arg}` }, ONESHOT_ENV(s)));
+  denied(call('Bash', { command: `sudo -n bash -c '${s.tool} ${arg}'` }, ONESHOT_ENV(s)));
 });
 
 test('one-shot exemption: a second or different argument, a changed file, an expiry and a missing list all still deny', () => {

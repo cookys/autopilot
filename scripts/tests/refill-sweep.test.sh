@@ -317,6 +317,27 @@ case "$1 $2" in
 esac
 FLEET
 chmod +x "$FAKE_DIR/fleet"
+# Queue exclusions are based on the queue rows, including an unfinished child.
+make_locks 0
+cat > "$FAKE_DIR/queue" <<'QUEUE'
+[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","task_class":"subagent","title":"subagent"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","task_class":"chat","title":"chat"},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"-- bad"},{"task_id":"01DDDDDDDDDDDDDDDDDDDDDDDD","state":"open","title":"Escalation: template"},{"task_id":"01EEEEEEEEEEEEEEEEEEEEEEEE","state":"open","title":"wait","wait_opened_at_ms":1},{"task_id":"01FFFFFFFFFFFFFFFFFFFFFFFF","state":"open","title":"failed","comments":[{"text":"[fail: engine]"}]},{"task_id":"01GGGGGGGGGGGGGGGGGGGGGGGG","state":"open","title":"parent"},{"task_id":"01HHHHHHHHHHHHHHHHHHHHHHHH","state":"running","parent_task_id":"01GGGGGGGGGGGGGGGGGGGGGGGG","title":"child"},{"task_id":"01JJJJJJJJJJJJJJJJJJJJJJJJ","state":"open","title":"normal one"},{"task_id":"01KKKKKKKKKKKKKKKKKKKKKKKK","state":"open","title":"normal two"}]
+QUEUE
+out="$(bash "$SCRIPT" --seat alpha --dry-run)"
+assert_contains "$out" '"startable":2' 'queue exclusions leave two startable'
+for reason in class_subagent class_chat no_title escalation_template wait_expired last_fail open_child; do
+  assert_contains "$out" "\"reason\":\"$reason\"" "queue exclusion $reason"
+done
+# Running state consumes all seat capacity even if a row is waiting.
+node -e 'const fs=require("fs"); const rows=[]; for(let i=0;i<8;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"running",waiting_on:"dependency",title:"running"}); for(let i=8;i<11;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"open",title:"open"}); fs.writeFileSync(process.argv[1],JSON.stringify(rows));' "$FAKE_DIR/queue"
+make_locks 0
+out="$(bash "$SCRIPT" --seat alpha --dry-run --max-per-seat 3)"
+assert_contains "$out" '"running":8' 'running state consumes capacity'
+assert_contains "$out" '"state_running":8' 'running state source counted'
+assert_contains "$out" '"per_seat_cap":8' 'dry run reports seat cap'
+assert_contains "$out" '"max_start_per_round":3' 'dry run reports round cap'
+out="$(bash "$SCRIPT" --seat alpha --json)"
+assert_contains "$out" '"reason":"per_seat_cap"' 'running state blocks dispatch'
+assert_eq "$(wc -l < "$FAKE_CALLS" | tr -d ' ')" '0' 'full running state seat never dispatches'
 # A missing seat map must fail closed before invoking refill.
 rm -f "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
 make_locks 0

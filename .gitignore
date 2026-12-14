@@ -75,3 +75,4 @@ evals/skill-onoff/results/qs*.cells/
 .affected-suites-scratch-*/
 .affected-fast-scratch-*/
 .release-handin-scratch-*/
+/.t/

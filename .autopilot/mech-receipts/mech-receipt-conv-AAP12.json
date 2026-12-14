@@ -1,0 +1,101 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-AAP12.md@8e7d6dde253e81add2f585e9e2ed061c843423b5#conv-AAP12",
+  "plan_base_sha": "8e7d6dde253e81add2f585e9e2ed061c843423b5",
+  "trio_artifact": "trio-conv-AAP12.json",
+  "pm_ruling": "01M9T7QNE7MTDQQ6MNA8MN9QT8",
+  "note": "PM ruling 01M9T7QNE7MTDQQ6MNA8MN9QT8: one single-seat SHIP-AS-IS review (of 3c80b1af16d48c9f175676a20c16b59a6e80f3cd) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-AAP12",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "3c80b1af16d48c9f175676a20c16b59a6e80f3cd",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "🔵 [starttime-same-tick] CUT/FOLLOW-UP The dispatcher and command-substitution child can start within the same kernel clock tick, so reverting the PID capture fix can still pass both identity assertions. Trace the PID supplied to starttime to make the negative control deterministic. This affects test strength only.\nclass: nondeterministic-negative-control\nclass_sites: [\"scripts/lane-pipe/test/pipe.sh:248\",\"scripts/lane-pipe/test/pipe.sh:256\"]",
+      "findings_list": [
+        "🔵 [starttime-same-tick] CUT/FOLLOW-UP The dispatcher and command-substitution child can start within the same kernel clock tick, so reverting the PID capture fix can still pass both identity assertions. Trace the PID supplied to starttime to make the negative control deterministic. This affects test strength only.\nclass: nondeterministic-negative-control\nclass_sites: [\"scripts/lane-pipe/test/pipe.sh:248\",\"scripts/lane-pipe/test/pipe.sh:256\"]"
+      ],
+      "no_finding_proof": "checked=legacy and null-start admission, dispatcher identity publication, recorded-start comparison, finished-run exclusion and regression fixtures; evidence=live retains a responding PID when the recorded start is absent, publication captures BASHPID before command substitution, and numeric identity comparison and rc exclusion remain intact; conclusion=the incremental production changes address both admission defects without weakening the existing gates, and the remaining concern is limited to negative-control determinism.",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-dYkew4",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "90966d770cc522a43c805a712f41f3267103de37b6568a7f291a9cb042c07b0a",
+      "head_sha": "3c80b1af16d48c9f175676a20c16b59a6e80f3cd"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lane-pipe/README.md",
+      "mode": "100644",
+      "before": null,
+      "after": "57dbd0d80387c95f21c673b4698deebca3690c3b"
+    },
+    {
+      "path": "scripts/lane-pipe/after-run.sh",
+      "mode": "100755",
+      "before": null,
+      "after": "28fc589f9d7da2f39f9fcc480bf17eba3f752e14"
+    },
+    {
+      "path": "scripts/lane-pipe/cand-sandbox.sh",
+      "mode": "100755",
+      "before": null,
+      "after": "364d25a42ad016f64df055daa54c0b682b6b67f5"
+    },
+    {
+      "path": "scripts/lane-pipe/common.sh",
+      "mode": "100644",
+      "before": null,
+      "after": "93c36834edfba67c940ba15282839369b5c9d5e6"
+    },
+    {
+      "path": "scripts/lane-pipe/install.sh",
+      "mode": "100755",
+      "before": null,
+      "after": "50a789a91693ec4e7fef27599f3bf1c0ba6979dc"
+    },
+    {
+      "path": "scripts/lane-pipe/launch-terra.sh",
+      "mode": "100755",
+      "before": null,
+      "after": "88f16fd1369dd86da95253c87417d5e1116c8145"
+    },
+    {
+      "path": "scripts/lane-pipe/launch.sh",
+      "mode": "100755",
+      "before": null,
+      "after": "8fb4fcea5ab2b177537c0a505c0708314a36930c"
+    },
+    {
+      "path": "scripts/lane-pipe/pipe4.sh",
+      "mode": "100755",
+      "before": null,
+      "after": "913b9e150f21778629836600917251a2394035fd"
+    },
+    {
+      "path": "scripts/lane-pipe/queue-owner-sup.sh",
+      "mode": "100755",
+      "before": null,
+      "after": "81e1000a8419fa2d72fb7d0eb03d58c5fd6361a8"
+    },
+    {
+      "path": "scripts/lane-pipe/queue-owner.sh",
+      "mode": "100755",
+      "before": null,
+      "after": "1eeb8f6f25c3418e92595eba60c30137b84f3fc5"
+    },
+    {
+      "path": "scripts/lane-pipe/rewt.sh",
+      "mode": "100755",
+      "before": null,
+      "after": "5178a023c68140b642b07515612f6db3cc36adac"
+    }
+  ]
+}

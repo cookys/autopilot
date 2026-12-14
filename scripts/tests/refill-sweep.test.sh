@@ -245,10 +245,9 @@ printf '{"assignee":{"member":"alpha"},"comments":[{"tags":[],"text":"the lane f
 out="$(bash "$SCRIPT" --seat alpha --json)"
 assert_contains "$out" '"why":"progress"' 'case10c: empty tags with keyword text counts'
 rm -f "$FAKE_DIR/show"
-# 11. progress-only tickets join refill's --exclude, and a repeat lookup returns the cached verdict
-# (the task-show stub counts its own reads). Negative control: drop the pre-dispatch probe loop and
-# the progress id disappears from --exclude; restore the grep-id-only seen cache and the read count
-# doubles.
+# 11. A manifest-active ticket short-circuits the progress probe and joins --exclude alongside
+# three progress-only tickets. Both seats share the progress verdict cache: disabling it doubles
+# the three fleet reads to six, while removing the manifest short-circuit increases them to four.
 cat > "$FAKE_DIR/fleet" <<'FLEET'
 #!/usr/bin/env bash
 case "$1 $2" in
@@ -268,24 +267,32 @@ echo 'refill: none'
 REFILL
 NOW_ISO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 printf '{"assignee":{"member":"alpha"},"comments":[{"text":"lane progress update","at":"%s"}]}\n' "$NOW_ISO" > "$FAKE_DIR/show"
+# Both seats mapped to this repo, and no --seat: the sweep walks alpha then beta over the same
+# stubbed queue, so the second seat's probe loop is served entirely from the first seat's cache.
+printf 'alpha\t%s\nbeta\t%s\n' "$REPO_ROOT" "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
 printf '{"schema":1,"run_id":"r-mfst","role":"implementer","fleet_task":"%s","pid":%d,"ended_at":null}\n' "$TICKET" "$$" > "$RUNS/r-mfst.manifest.json"
 : > "$FAKE_DIR/show-reads"
-make_locks 0
-printf "%s\n" "--exclude stale" >> "$FAKE_CALLS"
 : > "$FAKE_CALLS"
-out="$(bash "$SCRIPT" --seat alpha --json)"
+make_locks 0
+out="$(bash "$SCRIPT" --json)"
 assert_contains "$out" '"why":"progress"' 'case11: progress ticket skipped as running'
-# The seat's live-scan may also carry this repo's own worktree id, so per-id membership is asserted
-# instead of one exact --exclude string.
-exclude_line="$(grep -o -- '--exclude [^ ]*' "$FAKE_CALLS" | head -n 1)"
-assert_contains "$exclude_line" "$TICKET" 'case11: --exclude carries the manifest ticket id'
-for id in 01AAAAAAAAAAAAAAAAAAAAAAAA 01BBBBBBBBBBBBBBBBBBBBBBBB 01CCCCCCCCCCCCCCCCCCCCCCCC; do
-  assert_contains "$exclude_line" "$id" "case11: --exclude carries progress ticket id $id"
+# Count occurrences rather than lines because each seat emits one JSON row.
+assert_eq "$(printf '%s\n' "$out" | grep -o '"why":"progress"' | wc -l | tr -d ' ')" '6' 'case11: both seats skip three progress tickets'
+assert_eq "$(printf '%s\n' "$out" | grep -o '"progress":3' | wc -l | tr -d ' ')" '2' 'case11: both seats count three in running_source'
+# Each seat must exclude the manifest ticket and all three progress tickets.
+exclude_lines="$(grep -o -- '--exclude [^ ]*' "$FAKE_CALLS")"
+assert_eq "$(printf '%s\n' "$exclude_lines" | grep -c '^--exclude ')" '2' 'case11: both seats pass --exclude'
+for seat in 1 2; do
+  exclude_line="$(printf '%s\n' "$exclude_lines" | sed -n "${seat}p")"
+  for id in 01AAAAAAAAAAAAAAAAAAAAAAAA 01BBBBBBBBBBBBBBBBBBBBBBBB 01CCCCCCCCCCCCCCCCCCCCCCCC "$TICKET"; do
+    assert_contains "$exclude_line" "$id" "case11: seat $seat --exclude carries ticket id $id"
+  done
 done
-# Three progress-probed reads (the manifest ticket is never progress-probed), not six: the
-# report pass must reuse the pre-dispatch verdict cache.
-assert_eq "$(wc -l < "$FAKE_DIR/show-reads" | tr -d ' ')" '3' 'case11: verdict cache keeps one fleet read per ticket per sweep'
-rm -f "$RUNS/r-mfst.manifest.json" "$FAKE_DIR/show" "$FAKE_DIR/show-reads"
+assert_eq "$(wc -l < "$FAKE_DIR/show-reads" | tr -d ' ')" '3' 'case11: manifest short-circuit and verdict cache limit fleet reads'
+rm -f "$RUNS/r-mfst.manifest.json"
+# Restore the single-seat map the cases below (and the lock-contention case) expect.
+printf 'alpha\t%s\n' "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
+rm -f "$FAKE_DIR/show" "$FAKE_DIR/show-reads"
 # Negative control for the temp-file leak: the live and progress-seen files must not exist while a
 # sweep exits early on lock contention (the expected non-failure path) — a pre-flock mktemp leaks
 # them. Hold the lock here; the sweep must print "already running" and leave no temp file behind.

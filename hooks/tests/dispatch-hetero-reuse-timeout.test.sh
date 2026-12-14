@@ -122,7 +122,7 @@ BRANCH_holder="$(case_branch negative)"
 git -C "$TARGET" checkout -q -b "$BRANCH_holder"
 printf 'FORBIDDEN inherited\n' > "$TARGET/inherited.txt"
 git -C "$TARGET" add inherited.txt
-git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "killed attempt: FORBIDDEN"
+git -C "$TARGET" -c core.hooksPath=/dev/null -c user.email=t@t -c user.name=t commit -qm "killed attempt: FORBIDDEN"
 git -C "$TARGET" checkout -q develop
 BRANCH="$BRANCH_holder" AUTOPILOT_TARGET_PRECOMMIT_TEST_SKIP=1 run_case negative "$BRANCH_holder" --reuse-branch
 assert_eq '"skipped"' "$(printf '%s' "$JSON" | json_field target_precommit.status)" "negative control bypass is visible"
@@ -142,12 +142,12 @@ BRANCH_holder="$(case_branch inherited)"
 git -C "$TARGET" checkout -q -b "$BRANCH_holder"
 printf 'FORBIDDEN inherited\n' > "$TARGET/inherited.txt"
 git -C "$TARGET" add inherited.txt
-git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "killed attempt: FORBIDDEN"
+git -C "$TARGET" -c core.hooksPath=/dev/null -c user.email=t@t -c user.name=t commit -qm "killed attempt: FORBIDDEN"
 git -C "$TARGET" checkout -q develop
 BRANCH="$BRANCH_holder" run_case inherited "$BRANCH_holder" --reuse-branch
 check_result target_precommit_failed fail inherited
 assert_eq "$(printf '%s' "$JSON" | json_field target_precommit.rc)" '1' "inherited FORBIDDEN rc"
-assert_eq "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/$BRANCH" && echo true || echo false)" 'true' "inherited branch commit remains"
+assert_eq "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/$BRANCH_holder" && echo true || echo false)" 'true' "inherited branch commit remains"
 assert_eq "$(git -C "$TARGET" status --porcelain)" '' "inherited main checkout clean"
 
 # (b) retained-worktree: the rail-retained worktree holds the branch; a bare
@@ -220,6 +220,12 @@ printf 'clean inherited\n' > "$TARGET/inherited.txt"
 git -C "$TARGET" add inherited.txt
 git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "killed attempt: clean"
 git -C "$TARGET" checkout -q develop
+mkdir -p "$TARGET/.git/hooks"
+cat > "$TARGET/.git/hooks/pre-commit" <<'HOOK'
+#!/usr/bin/env bash
+if git diff --cached --name-only -z | xargs -0 -r grep -l FORBIDDEN >/dev/null; then exit 1; fi
+HOOK
+chmod +x "$TARGET/.git/hooks/pre-commit"
 BRANCH="$BRANCH_holder" run_case clean-inherit "$BRANCH_holder" --reuse-branch
 check_result committed pass clean-inherit
 

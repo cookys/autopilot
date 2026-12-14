@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const crypto = require('node:crypto');
 const hook = path.join(__dirname, 'redo-on-reject.js');
 const task = '01M9QYW4XSG9YYVZ8RDM9Q79Y0';
 
@@ -22,6 +23,15 @@ test('fleet rejection dispatches only assigned new messages once per ten minutes
     const append = (text, source = 'fleet', type = 'user') => fs.appendFileSync(transcript, JSON.stringify({ type, message: { content: `<channel source="${source}">${text}</channel>` } }) + '\n');
     const run = (extra = {}) => { const r = spawnSync(process.execPath, [hook], { input: JSON.stringify({ transcript_path: transcript, cwd: dir, ...extra }), env, encoding: 'utf8' }); assert.equal(r.status, 0); assert.equal(r.stdout, ''); };
     const count = () => fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n').length : 0;
+    append(`ordinary update ${task}`); run(); assert.equal(count(), 0);
+    env.ASSIGNEE = 'team/host/other';
+    append(`result_rejected ${task}`); run(); assert.equal(count(), 0);
+    env.AUTOPILOT_FLEET_ADDRESS = 'team/host/other';
+    run(); assert.equal(count(), 1);
+    env.AUTOPILOT_FLEET_ADDRESS = 'team/host/seat';
+    env.ASSIGNEE = 'team/host/seat';
+    fs.unlinkSync(calls);
+    fs.unlinkSync(path.join(dir, 'redo-on-reject-audit.jsonl'));
     append(`result_rejected ${task}`, 'other'); run(); assert.equal(count(), 0);
     append(`result_rejected ${task}`, 'fleet', 'assistant'); run(); assert.equal(count(), 0);
     append(`result_rejected ${task}`); run({ agent_id: 'child' }); assert.equal(count(), 0);
@@ -31,8 +41,10 @@ test('fleet rejection dispatches only assigned new messages once per ten minutes
     const rows = fs.readFileSync(audit, 'utf8').trim().split('\n').map(JSON.parse);
     assert.equal(rows.length, 1); assert.equal(rows[0].task, task); assert.equal(rows[0].pid, 123);
     append(`退回 ${task}`); run(); assert.equal(count(), 1);
-    const stamp = path.join(dir, `redo-on-reject-${task}.stamp`);
+    const seatHash = crypto.createHash('sha256').update('seat').digest('hex').slice(0, 12);
+    const stamp = path.join(dir, `redo-on-reject-${seatHash}-${task}.stamp`);
     const old = new Date(Date.now() - 601000); fs.utimesSync(stamp, old, old);
+    run(); assert.equal(count(), 1);
     append(`result_rejected ${task}`); run(); assert.equal(count(), 2);
 
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }

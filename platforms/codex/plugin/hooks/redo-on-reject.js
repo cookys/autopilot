@@ -16,7 +16,10 @@ function run() {
   const seat = member(process.env.AUTOPILOT_FLEET_ADDRESS || process.env.FLEET_ADDRESS || process.env.FLEET_MEMBER);
   if (payload.agent_id || !seat || !payload.transcript_path) return;
   const hash = crypto.createHash('sha256').update(payload.transcript_path).digest('hex');
-  const offset = path.join(state, `redo-on-reject-${hash}.offset`);
+  const seatHash = crypto.createHash('sha256').update(seat).digest('hex').slice(0, 12);
+  const offset = path.join(state, `redo-on-reject-${hash}-${seatHash}.offset`);
+  const skippedPath = `${offset}.skipped`;
+  let skipped; try { skipped = new Set(JSON.parse(fs.readFileSync(skippedPath, 'utf8'))); } catch { skipped = new Set(); }
   const pending = [];
   const seen = new Set();
   const scan = scanTranscriptLines(payload.transcript_path, readScanOffset(offset), line => {
@@ -43,20 +46,28 @@ function run() {
   let processed = 0;
   let remaining = false;
   for (const item of pending) {
-    const stamp = path.join(state, `redo-on-reject-${item.task}.stamp`);
+    if (skipped.has(item.task)) continue;
+    const stamp = path.join(state, `redo-on-reject-${seatHash}-${item.task}.stamp`);
     try { if (Date.now() - fs.statSync(stamp).mtimeMs < 600000) continue; } catch {}
-    if (processed >= 2) { remaining = true; break; }
+    if (processed >= 1) { remaining = true; break; }
     processed++;
-    fs.writeFileSync(stamp, `${Date.now()}\n`, { mode: 0o600 });
     const result = spawnSync(process.env.FLEET_BIN || 'fleet', ['task', 'show', item.task, '--json'], { encoding: 'utf8', timeout: 2000 });
-    if (result.status !== 0) continue;
-    let task; try { const out = result.stdout; const data = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)); task = data.task || data; } catch { continue; }
-    if (member(task.assignee) !== seat) continue;
+    if (result.status !== 0) { remaining = true; continue; }
+    let task; try { const out = result.stdout; const data = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)); task = data.task || data; } catch { remaining = true; continue; }
+    if (member(task.assignee) !== seat) {
+      skipped.add(item.task);
+      fs.writeFileSync(skippedPath, JSON.stringify([...skipped]), { mode: 0o600 });
+      continue;
+    }
     const dispatch = spawnSync(process.execPath, [process.env.REDO_DISPATCH || path.join(pluginRoot, 'scripts/redo-dispatch.js'), '--task', item.task, '--repo-root', payload.cwd || process.cwd(), '--detach'], { encoding: 'utf8', timeout: 2000 });
-    if (dispatch.status !== 0) continue;
+    if (dispatch.status !== 0) { remaining = true; continue; }
+    fs.writeFileSync(stamp, `${Date.now()}\n`, { mode: 0o600 });
     let pid = null; try { const out = dispatch.stdout; pid = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)).pid ?? null; } catch {}
     fs.appendFileSync(path.join(state, 'redo-on-reject-audit.jsonl'), JSON.stringify({ time: new Date().toISOString(), task: item.task, pid, marker: item.marker }) + '\n', { mode: 0o600 });
   }
-  if (!remaining) writeScanOffset(offset, scan.nextOffset);
+  if (!remaining) {
+    writeScanOffset(offset, scan.nextOffset);
+    try { fs.unlinkSync(skippedPath); } catch {}
+  }
 }
 try { run(); } catch { /* Stop must remain unblocked. */ }

@@ -10,7 +10,8 @@
 //   sliceJson(stdout)             -> first `{` through the last `}` parsed as JSON, else null.
 //   readTasks(fleetBin, seat, opts) -> { ok: true, tasks } | { ok: false, error, code }
 //                                   `fleet tasks --assignee <seat> --json --envelope`; the envelope
-//                                   must carry complete:true (incomplete = the list is cut).
+//                                   must carry complete:true at the top level (the frozen fleet
+//                                   status-envelope contract; incomplete = the list is cut).
 //   readTask(fleetBin, taskId, opts) -> { ok: true, task } | { ok: false, error, code }
 //                                   ONE ticket: `fleet task show <id> --json`, sliced the same way
 //                                   (courier warning lines may precede the document). Never guesses.
@@ -52,7 +53,12 @@ function readTasks(binary, seat, opts = {}) {
   if (result.status !== 0) return { ok: false, error: `fleet tasks exited ${result.status}`, code: 3 };
   const doc = sliceJson(result.stdout);
   if (!doc) return { ok: false, error: 'fleet tasks output is not readable JSON', code: 3 };
-  if (doc.envelope && doc.envelope.complete !== true) {
+  // The frozen status-envelope contract (fleet repo docs/status-envelope.md) puts `complete` at
+  // the TOP LEVEL of the `tasks --json --envelope` document, and exit 3/4 means "unknown, never
+  // empty". A cut list (complete:false, or the nested legacy envelope with complete !== true) is
+  // refused here — returning its partial rows would hand a reconciler a disposition table built
+  // over a partial ticket list.
+  if (doc.complete === false || (doc.envelope && doc.envelope.complete !== true)) {
     return { ok: false, error: 'fleet envelope incomplete: ticket list is not complete', code: 3 };
   }
   return { ok: true, tasks: Array.isArray(doc.tasks) ? doc.tasks : [] };

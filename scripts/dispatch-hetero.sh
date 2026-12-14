@@ -29,6 +29,11 @@
 #       [--fleet-task <id>]                   # 26-character ULID. Wins over AUTOPILOT_FLEET_TASK,
 #                                             #   AUTOPILOT_UPSTREAM_TASK_ID, and a Fleet-Task line in the brief.
 #                                             #   Passed to fleet-task-ref.js resolve-parent and pm-check.
+#                                             #   The per-ticket lock is taken on the FINAL resolved ticket
+#                                             #   (after the fill list), before any worktree is created.
+#       [--allow-parallel]                    # bypass the per-ticket implementation lock
+#                                             #   (a second run of the same ticket prints lane_busy and exits 0).
+#                                             #   Passed to fleet-task-ref.js resolve-parent and pm-check.
 #                                             #   Before any worktree: check-fleet-task-merged.js
 #                                             #   (--repo-root this checkout, --target origin/develop, --json).
 #                                             #   A merged task exits 3 (status refused, reason already_merged)
@@ -883,6 +888,7 @@ WRITERESOLVE_DONE=0  # 1 once run_wrapper_write_scope_check has resolved the sco
 RETENTION_OWNER=""
 FLEET_TASK_ARG=""      # --fleet-task; empty until the parser or the Fleet-Task gate fills it
 FLEET_TASK_CLI=0       # 1 only when --fleet-task was on the command line (preflight does not follow an inherited id)
+ALLOW_PARALLEL=0
 ALLOW_MERGED=0         # --allow-merged: a task already on origin/develop may still dispatch
 ALLOW_UMBRELLA=0       # --allow-umbrella: a task that already has children may still dispatch
 PREFLIGHT_WARNING=""   # fail-open note for the merged / umbrella checks; empty when both ran clean
@@ -4323,6 +4329,7 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] && [[ "${2:-}" =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]] \
         || die_precondition "--fleet-task requires a 26-character ULID"
       FLEET_TASK_ARG="$2"; FLEET_TASK_CLI=1; shift 2 ;;
+    --allow-parallel) ALLOW_PARALLEL=1; shift ;;
     --allow-merged) ALLOW_MERGED=1; shift ;;
     --allow-umbrella) ALLOW_UMBRELLA=1; shift ;;
     --prompt-file) PROMPT_FILE="${2:-}"; shift 2 ;;
@@ -5001,16 +5008,132 @@ esac
 [ -n "$PROMPT_FILE" ] || die_precondition "--prompt-file is required"
 [ -r "$PROMPT_FILE" ] || die_precondition "prompt file not readable: $PROMPT_FILE"
 [ "$SCRATCH" -eq 0 ] || [ -z "$REUSE_WORKTREE" ] || die_precondition "--scratch cannot be combined with --reuse-worktree"
-# [fill] list (backlog digestion): no explicit task anywhere -> take the next listed, unclaimed one.
-_fill_file="${FILL_FILE_ARG:-}"
-if [ -n "$_fill_file" ] && [ -r "$_fill_file" ] && [ -z "${FLEET_TASK_ARG:-}" ] && [ -z "${AUTOPILOT_FLEET_TASK:-}" ] \
-    && [ -z "${AUTOPILOT_UPSTREAM_TASK_ID:-}" ] && ! grep -Eq '^[[:space:]]*Fleet-Task:' "$PROMPT_FILE"; then
-  FLEET_TASK_ARG="$(node "$SELF_DIR/lib/fill-block.js" claim "$_fill_file" 2>/dev/null || true)"
+# --- ticket resolution: ONE implementation for every consumer (the per-ticket lock below, the
+# fill list, fleet-task-ref resolve-parent, pm-check and the manifest). Precedence: --fleet-task,
+# AUTOPILOT_FLEET_TASK, AUTOPILOT_UPSTREAM_TASK_ID, the [fill] list claim, then the brief's
+# Fleet-Task line — exactly lib/fleet-task-ref.js resolveParentTaskId plus the fill source.
+# AUTOPILOT_FLEET_TASK=none means "resolved, no task" (dispatch_export_attribution) and stops
+# the chain. A nonempty AUTOPILOT_FLEET_TASK that is neither `none` nor a 26-char ULID is a
+# caller error: die_precondition (exit 2) instead of silently resolving empty and skipping the
+# lock. An explicitly passed --fleet-task is still validated by the parser (26-char ULID).
+# The function assigns FLEET_TASK_RESOLVED in the PARENT shell (called directly, never in a
+# command substitution, so the fill-claim side effect on FLEET_TASK_ARG — which pm-check and
+# the ledger read — survives) and prints nothing.
+_ticket_resolved() {
+  FLEET_TASK_RESOLVED=""
+  local v="${FLEET_TASK_ARG:-}"
+  [ -n "$v" ] || v="${AUTOPILOT_FLEET_TASK:-}"
+  if [ -n "$v" ] && [ "$v" != none ] && ! [[ "$v" =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]]; then
+    die_precondition "AUTOPILOT_FLEET_TASK must be 'none' or a 26-character ULID (got: $v)"
+  fi
+  if [ -z "$v" ] || [ "$v" != none ]; then
+    [ -n "$v" ] || v="${AUTOPILOT_UPSTREAM_TASK_ID:-}"
+  fi
+  if [ -z "$v" ] || [ "$v" != none ]; then
+    local _tl_fill="${FILL_FILE_ARG:-}"
+    if [ -n "$_tl_fill" ] && [ -r "$_tl_fill" ] && [ -z "${FLEET_TASK_ARG:-}" ] \
+        && [ -z "${AUTOPILOT_FLEET_TASK:-}" ] && [ -z "${AUTOPILOT_UPSTREAM_TASK_ID:-}" ] \
+        && ! grep -Eq '^[[:space:]]*Fleet-Task:' "$PROMPT_FILE"; then
+      # [fill] list (backlog digestion): no explicit task anywhere -> claim the next listed,
+      # unclaimed one (mkdir <file>.claimed/<id> inside fill-block.js).
+      v="$(node "$SELF_DIR/lib/fill-block.js" claim "$_tl_fill" 2>/dev/null || true)"
+      [ -n "$v" ] && FLEET_TASK_ARG="$v"
+    fi
+    unset _tl_fill
+    [ -n "$v" ] || v="$(node "$SELF_DIR/lib/fleet-task-ref.js" resolve-parent \
+      ${FLEET_TASK_ARG:+--fleet-task "$FLEET_TASK_ARG"} \
+      --prompt-file "$PROMPT_FILE" 2>/dev/null || true)"
+  fi
+  [[ "$v" =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]] || v=""
+  FLEET_TASK_RESOLVED="$v"
+}
+_ticket_resolved
+# ONE resolution for every consumer: the per-ticket lock above, the [fill] claim (inside
+# _ticket_resolved), fleet-task-ref resolve-parent and the manifest attribution.
+HETERO_FLEET_TASK_ID="$FLEET_TASK_RESOLVED"
+# One implementation per resolved ticket across every launcher. Keep the descriptor open across
+# the detached child too; flock is released when the run exits. Taken AFTER resolution so runs
+# that name the same ticket through different sources (--fleet-task vs AUTOPILOT_UPSTREAM_TASK_ID
+# vs a Fleet-Task brief line vs the fill list) serialize too, and BEFORE any worktree is created.
+unset AUTOPILOT_TICKET_LOCK_PATH
+_ticket_lock_role="${PACE_ROLE:-${AUTOPILOT_DISPATCH_ROLE:-implementer}}"
+if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEET_READONLY:-0}" -eq 0 ] \
+    && ! dispatch_is_review_class && [[ "${_ticket_lock_role,,}" != review* ]] && [[ "${_ticket_lock_role,,}" != readback ]]; then
+  # Environment-independent namespace: the lock dir is derived from the uid alone, never from
+  # XDG_RUNTIME_DIR or TMPDIR — a launcher carrying a different XDG_RUNTIME_DIR or TMPDIR must
+  # lock in the SAME directory, or two dispatchers of one ticket would run concurrently.
+  # AUTOPILOT_TICKET_LOCK_DIR overrides it for tests only.
+  _ticket_lock_dir="${AUTOPILOT_TICKET_LOCK_DIR:-/tmp/autopilot-ticket-locks-$(id -u)}"
+  # The dir is created 0700 for our uid. EVERY use — a successful mkdir AND a pre-existing dir —
+  # goes through _ticket_lock_dir_safe, the same validation both times: a REAL (non-symlink)
+  # directory owned by the effective uid whose group/other bits carry no permission (the setgid
+  # bit alone is ignored: under a setgid parent mkdir -m 700 can inherit 2700, and refusing it
+  # on later dispatches while the creating one accepted it would split ticket consistency).
+  # A foreign-owned entry can be replaced under a running dispatcher, and a symlink can redirect
+  # the lock file elsewhere, so two dispatchers of one ticket would hold different inodes and run
+  # concurrently. Anything else dies; a pre-existing entry is never chmod, rm or written beyond
+  # our own lock file. stat -c is GNU; BSD stat takes -f, so owner/mode each fall back (%u, %Lp).
+  _ticket_lock_dir_stat_owner() {
+    local owner
+    owner="$(stat -c '%u' -- "$1" 2>/dev/null)" || owner="$(stat -f '%u' -- "$1" 2>/dev/null)" || owner=x
+    printf '%s' "$owner"
+  }
+  _ticket_lock_dir_stat_mode() {
+    local mode
+    mode="$(stat -c '%a' -- "$1" 2>/dev/null)" || mode="$(stat -f '%Lp' -- "$1" 2>/dev/null)" || mode=x
+    printf '%s' "$mode"
+  }
+  _ticket_lock_dir_safe() {
+    local dir="$1" owner mode
+    [ ! -L "$dir" ] && [ -d "$dir" ] || return 1
+    owner="$(_ticket_lock_dir_stat_owner "$dir")"
+    mode="$(_ticket_lock_dir_stat_mode "$dir")"
+    [ "$owner" = "$(id -u)" ] || return 1
+    # Strip a leading zero, then the setgid bit (leading 2 on a 4-digit mode): group/other
+    # must be 00. 0700 and 2700 pass; 750, 2750, 707 and 0070 fail.
+    mode="${mode#0}"
+    [ "${mode:0:1}" = 2 ] && mode="${mode:1}"
+    [ "$mode" = "700" ] || return 1
+    return 0
+  }
+  mkdir -m 700 -- "$_ticket_lock_dir" 2>/dev/null
+  if ! _ticket_lock_dir_safe "$_ticket_lock_dir"; then
+    die_precondition "unsafe ticket lock directory $_ticket_lock_dir: not a real 0700 directory owned by uid $(id -u)"
+  fi
+  _ticket_lock_path="${_ticket_lock_dir}/autopilot-ticket-${FLEET_TASK_RESOLVED}.lock"
+  # Serialize lock acquisition and PID publication so a contender never reads
+  # the previous owner's PID in the acquisition-to-write interval.
+  exec {_ticket_meta_fd}<>"${_ticket_lock_path}.meta" || die_precondition "cannot open ticket lock metadata"
+  # An assignment inside an `if !` condition is temporary and never reaches the taken branch
+  # (bash probes on 5.3.9), so capture via `|| rc=$?` instead — safe here because this script
+  # runs `set -uo pipefail` WITHOUT -e, so a nonzero rc does not abort the shell.
+  _tl_meta_rc=0
+  flock -x "$_ticket_meta_fd" || _tl_meta_rc=$?
+  if [ "$_tl_meta_rc" -ne 0 ]; then
+    die_precondition "cannot lock ticket metadata (flock exit ${_tl_meta_rc})"
+  fi
+  exec {_ticket_lock_fd}<>"$_ticket_lock_path" || die_precondition "cannot open ticket lock"
+  # util-linux flock: EXACTLY exit 1 is a lock conflict (lane_busy, exit 0). Every other
+  # nonzero exit is an acquisition failure (bad descriptor, ...) and must FAIL the dispatch
+  # (die_precondition, exit 2), never masquerade as a busy lane.
+  _tl_lock_rc=0
+  flock -n "$_ticket_lock_fd" || _tl_lock_rc=$?
+  if [ "$_tl_lock_rc" -ne 0 ]; then
+    if [ "$_tl_lock_rc" -eq 1 ]; then
+      _ticket_holder="$(cat "$_ticket_lock_path" 2>/dev/null || true)"
+      [[ "$_ticket_holder" =~ ^[0-9]+$ ]] || _ticket_holder=null
+      flock -u "$_ticket_meta_fd"
+      exec {_ticket_meta_fd}>&-
+      printf '{"status":"lane_busy","task":"%s","holder_pid":%s}\n' "$FLEET_TASK_RESOLVED" "$_ticket_holder"
+      exit 0
+    fi
+    die_precondition "cannot acquire ticket lock (flock exit ${_tl_lock_rc})"
+  fi
+  printf '%s\n' "$$" > "$_ticket_lock_path"
+  flock -u "$_ticket_meta_fd"
+  exec {_ticket_meta_fd}>&-
+  export AUTOPILOT_TICKET_LOCK_PATH="$_ticket_lock_path"
 fi
-unset _fill_file
-HETERO_FLEET_TASK_ID="$(node "$SELF_DIR/lib/fleet-task-ref.js" resolve-parent \
-  ${FLEET_TASK_ARG:+--fleet-task "$FLEET_TASK_ARG"} \
-  --prompt-file "$PROMPT_FILE" 2>/dev/null || true)"
 _HETERO_AEE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 # shellcheck source=lib/agent-event-emit.sh
 [ -r "$_HETERO_AEE_DIR/lib/agent-event-emit.sh" ] && . "$_HETERO_AEE_DIR/lib/agent-event-emit.sh" && {
@@ -11771,6 +11894,13 @@ heartbeat_loop() {
 # the full lifecycle so a killed caller loses nothing: acquire lease → heartbeat → run engine →
 # wrapper-commit + verify → write outcome JSON atomically to RESULT_FILE → record committed stage.
 detached_main() {
+  if [ -n "${AUTOPILOT_TICKET_LOCK_PATH:-}" ]; then
+    exec {_ticket_meta_fd}<>"${AUTOPILOT_TICKET_LOCK_PATH}.meta"
+    flock -x "$_ticket_meta_fd"
+    printf '%s\n' "$$" > "$AUTOPILOT_TICKET_LOCK_PATH"
+    flock -u "$_ticket_meta_fd"
+    exec {_ticket_meta_fd}>&-
+  fi
   set -uo pipefail
   IN_DETACHED_CHILD=1
   local run_ledger="$SELF_DIR/run-ledger.sh"

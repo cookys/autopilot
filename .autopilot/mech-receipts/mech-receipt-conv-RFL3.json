@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-RFL3.md@f37ce7f846f65c7ee677420b6a3a97c5c02db366#conv-RFL3",
+  "plan_base_sha": "f37ce7f846f65c7ee677420b6a3a97c5c02db366",
+  "trio_artifact": "trio-conv-RFL3.json",
+  "pm_ruling": "01M9T2T0YMMERNDPJ6QCYDAZPW",
+  "note": "PM ruling 01M9T2T0YMMERNDPJ6QCYDAZPW: one single-seat SHIP-AS-IS review (of 4b7c6b5af97bfc059ce9999c77586ec1342e0833) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-RFL3",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "4b7c6b5af97bfc059ce9999c77586ec1342e0833",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=empty child-list caching, Git ref disambiguation, running-ticket exclusions, regression assertions and Codex mirror parity; evidence=the read flag records empty results, both Git refs are fully qualified, both additional running signals append their ticket IDs to fill_exclude, cases 13–14b exercise these changes, and both production diffs match; conclusion=static review identified no reachable in-scope product failure or weakened existing gate",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-iCuKoc",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "931fec28f1bdf1bb4f4e46051dc893c0a4065a92a8d86d356dc148fb37d2eb74",
+      "head_sha": "4b7c6b5af97bfc059ce9999c77586ec1342e0833"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/refill-sweep.sh",
+      "mode": "100755",
+      "before": "121d47dc07877e5965d0c2e5a363cb7c59e58824",
+      "after": "d79323a68f31026fc094adf2d3c879192c9ed47e"
+    }
+  ]
+}

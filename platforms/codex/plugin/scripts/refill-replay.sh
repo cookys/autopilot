@@ -14,10 +14,8 @@
 #   bash scripts/refill-replay.sh            # replay + verdict JSON on stdout (last line)
 #
 # ENV (test seams):
-#   REFILL_REPLAY_NO_PICKED=1   negative control: after the normal rounds, call the REAL
-#                               dispatch-refill.sh three times for one seat WITHOUT the sweep's
-#                               per-round --exclude picked file, so the same ticket is dispatched
-#                               again and the verdict must be FAIL (duplicate_dispatches > 0).
+#   REFILL_REPLAY_NO_PICKED=1   isolated negative control: omit the per-round picked exclusion
+#                               and let each successful run finish before the next pick.
 #   REFILL_REPLAY_FIXTURE       the fixture jsonl (default scripts/tests/fixtures/refill-flood-20261213/sweep.jsonl)
 #   REFILL_REPLAY_KEEP=1        keep the sandbox directory for inspection (path printed on stderr)
 #
@@ -41,8 +39,7 @@
 #   {"seats":N,"rounds":3,"dispatch_total":n,"max_dispatch_per_task":m,
 #    "duplicate_dispatches":d,"fail_scenario":{"attempts":a,"stopped_after":s,"stuck_reason":"..."},
 #    "verdict":"PASS"|"FAIL"}
-#   PASS requires: duplicate_dispatches==0 AND fail_scenario.attempts<=2 AND the fail ticket was
-#   marked stuck_repeat_failure.
+#   PASS requires normal dispatches, no duplicates, 1–2 fail attempts, and an observed stuck skip.
 #
 # Rules: never reads credentials; never calls the real fleet; every external command carries a
 # timeout. The real scripts/refill-sweep.sh and scripts/dispatch-refill.sh run unmodified.
@@ -62,7 +59,28 @@ command -v flock >/dev/null 2>&1 || { echo "refill-replay: flock not on PATH" >&
 command -v git >/dev/null 2>&1 || { echo "refill-replay: git not on PATH" >&2; exit 2; }
 
 SANDBOX="$(mktemp -d -t refill-replay-XXXXXX)" || { echo "refill-replay: mktemp failed" >&2; exit 1; }
+wait_stubs() {
+  local kind="$1" file pid state tries=0 pending
+  while :; do
+    pending=0
+    for file in "$SANDBOX"/stub-*.pids; do
+      [ "$kind" = all ] || [[ "${file##*/}" = stub-"$kind"-* ]] || continue
+      [ -e "$file" ] || continue
+      while read -r pid; do
+        [ -n "$pid" ] || continue
+        state="$(awk '$1 == "State:" {print $2}' "/proc/$pid/status" 2>/dev/null)"
+        [ -z "$state" ] || [ "$state" = Z ] || pending=1
+      done < "$file"
+    done
+    [ "$pending" -eq 0 ] && return 0
+    tries=$((tries + 1))
+    [ "$tries" -lt 600 ] || { echo "refill-replay: timed out waiting for $kind wrappers" >&2; return 1; }
+    sleep 0.1
+  done
+}
 cleanup() {
+  touch "$SANDBOX/release-gate"
+  wait_stubs all || { echo "refill-replay: keeping sandbox with live wrappers: $SANDBOX" >&2; return; }
   if [ "${REFILL_REPLAY_KEEP:-0}" = 1 ]; then
     echo "refill-replay: sandbox kept at $SANDBOX" >&2
   else
@@ -261,6 +279,9 @@ while [ \$# -gt 0 ]; do
   esac
 done
 [ -n "\$task" ] || { echo "stub ticket-run: no --fleet-task" >&2; exit 2; }
+kind=ok
+[ "\$task" = "$FAIL_TASK" ] && kind=fail
+printf '%s\n%s\n' "\$\$" "\$PPID" > "$SANDBOX/stub-\$kind-\$\$.pids"
 if [ "\$task" = "$FAIL_TASK" ]; then
   # The fail ticket: logged with its outcome (fail), fails at once with a fixed reason so
   # dispatch-refill records the failure line itself.
@@ -269,6 +290,12 @@ if [ "\$task" = "$FAIL_TASK" ]; then
   exit 7
 fi
 printf '%s %s ok\n' "\${AUTOPILOT_REPLAY_SEAT:-unknown}" "\$task" >> "$SANDBOX/dispatch.log"
+# In the isolated negative control, successful runs finish before the next pick.
+if [ "\${REPLAY_NO_PICKED:-0}" = 1 ]; then
+  sleep 0.7
+  [ -n "\$out" ] && printf '%s\n' '{"steps":[{"status":"ok","summary":"replay"}]}' > "\$out"
+  exit 0
+fi
 # The release gate: closed until the replay touches it (bounded, so a forgotten release cannot hang).
 gate="$SANDBOX/release-gate"
 i=0
@@ -299,6 +326,41 @@ export AUTOPILOT_DISPATCH_RUNS_DIR="$SB_RUNS"
 # child, which inherits the env the replay set before each round).
 SWEEP_SH="$REPO_ROOT/scripts/refill-sweep.sh"
 DISPATCH_SH="$REPO_ROOT/scripts/dispatch-refill.sh"
+cat > "$SB_STUB/dispatch-proxy" <<'STUB'
+#!/usr/bin/env bash
+err="$(mktemp "$TMPDIR/dispatch-stderr-XXXXXX")" || exit 1
+args=()
+while [ "$#" -gt 0 ]; do
+  if [ "${REPLAY_NO_PICKED:-0}" = 1 ] && [ "$1" = --exclude ]; then shift 2; continue; fi
+  args+=("$1"); shift
+done
+bash "$REPLAY_DISPATCH_SH" "${args[@]}" 2>"$err"
+rc=$?
+if [ "${REPLAY_NO_PICKED:-0}" = 1 ]; then
+  for file in "$REPLAY_SANDBOX"/stub-*.pids; do
+    [ -e "$file" ] || continue
+    while read -r pid; do
+      for ((n=0; n<600; n++)); do
+        state="$(awk '$1 == "State:" {print $2}' "/proc/$pid/status" 2>/dev/null)"
+        [ -z "$state" ] || [ "$state" = Z ] || { sleep 0.1; continue; }
+        break
+      done
+      [ "$n" -lt 600 ] || exit 1
+    done < "$file"
+  done
+fi
+cat "$err" >&2
+cat "$err" >> "$REPLAY_SKIP_LOG"
+rm -f "$err"
+exit "$rc"
+STUB
+chmod +x "$SB_STUB/dispatch-proxy"
+export REPLAY_DISPATCH_SH="$DISPATCH_SH" REPLAY_SKIP_LOG="$SANDBOX/skips.log"
+export REPLAY_NO_PICKED="$NO_PICKED" REPLAY_SANDBOX="$SANDBOX"
+export REFILL_SWEEP_REFILL_SH="$SB_STUB/dispatch-proxy"
+: > "$REPLAY_SKIP_LOG"
+: > "$SANDBOX/sweep.jsonl"
+executed_rounds=0
 : > "$SANDBOX/dispatch.log"
 
 # ---- 8. three rounds, the 3-minute timer cadence -------------------------------------------------------------------
@@ -308,15 +370,16 @@ for round in $(seq 1 "$ROUNDS"); do
   for row in "${SEAT_ROWS[@]}"; do
     IFS=$'\t' read -r seat member ncand cand_ids <<< "$row"
     repo="$(awk -F '\t' -v m="$member" '$2 == m {print $3; exit}' "$SANDBOX/seat-map.tsv")"
-    AUTOPILOT_REPLAY_SEAT="$seat" bash "$SWEEP_SH" --repo-root "$repo" --seat "$member" --json >/dev/null
+    AUTOPILOT_REPLAY_SEAT="$seat" bash "$SWEEP_SH" --repo-root "$repo" --seat "$member" --json >> "$SANDBOX/sweep.jsonl"
+    wait_stubs fail || exit 1
   done
+  executed_rounds=$((executed_rounds + 1))
 done
 
 # ---- 9. the consecutive-failure scenario: four more rounds on the fail ticket's owner seat ---------------------------
 # The fail ticket's run fails identically every attempt; dispatch-refill's failure history (2
 # identical reasons -> stuck_repeat_failure skip) must cap the attempts at 2. Only the fail
-# ticket's own hold is released before the window (the rounds' other runs stay in flight, their
-# seats stay capped): the owner seat re-attempts the fail ticket each round until the history
+# ticket's failed wrapper has finished before the window (other runs stay in flight): the owner seat re-attempts the fail ticket each round until the history
 # marks it stuck — the attempt count is what the verdict checks.
 FAIL_OWNER_MEMBER=""
 for row in "${SEAT_ROWS[@]}"; do
@@ -326,36 +389,23 @@ done
 [ -n "$FAIL_OWNER_MEMBER" ] || { echo "refill-replay: no seat owns the fail ticket" >&2; exit 1; }
 FAIL_OWNER_REPO="$(awk -F '\t' -v m="$FAIL_OWNER_MEMBER" '$2 == m {print $3; exit}' "$SANDBOX/seat-map.tsv")"
 FAIL_OWNER_SEAT="$(awk -F '\t' -v m="$FAIL_OWNER_MEMBER" '$2 == m {print $1; exit}' "$SANDBOX/seat-map.tsv")"
-"$SB_STUB/fleet" lock release "digest:$FAIL_TASK" >/dev/null 2>&1 || true
 for round in $(seq 1 "$FAIL_ROUNDS"); do
-  AUTOPILOT_REPLAY_SEAT="$FAIL_OWNER_SEAT" bash "$SWEEP_SH" --repo-root "$FAIL_OWNER_REPO" --seat "$FAIL_OWNER_MEMBER" --json >/dev/null
+  AUTOPILOT_REPLAY_SEAT="$FAIL_OWNER_SEAT" bash "$SWEEP_SH" --repo-root "$FAIL_OWNER_REPO" --seat "$FAIL_OWNER_MEMBER" --json >> "$SANDBOX/sweep.jsonl"
+  wait_stubs fail || exit 1
 done
 
-# ---- 10. the negative control: three direct dispatch-refill calls, NO per-round exclude file --------------------------
-# The real dispatch-refill.sh, called three times the way a sweep without the picked-file
-# exclusion would call it. The fail window's attempts are released first (the runs are over in
-# this model); without the exclude file the three calls pick the same first startable ticket each
-# time — the flood's shape — and the verdict must catch it (duplicate_dispatches > 0, FAIL).
-if [ "$NO_PICKED" = 1 ]; then
-  for f in "$SANDBOX/locks"/*; do
-    [ -e "$f" ] && "$SB_STUB/fleet" lock release "$(basename "$f")" >/dev/null 2>&1
-  done
-  for i in 1 2 3; do
-    AUTOPILOT_REPLAY_SEAT="$FAIL_OWNER_SEAT" bash "$DISPATCH_SH" --seat "$FAIL_OWNER_SEAT" --repo-root "$FAIL_OWNER_REPO" >/dev/null 2>&1 || true
-  done
-fi
+# The negative control runs in this invocation's fresh sandbox. Its proxy removes only the
+# picked exclusion and waits for each completed run before the next pick; no prior locks are wiped.
 # Every in-flight replay run ends here: the release gate opens, the waiting stubs write their ok
 # output and exit, the wrappers release their holds.
 touch "$SANDBOX/release-gate"
-wait 2>/dev/null || true
+wait_stubs all || exit 1
 
 # ---- 11. the verdict -----------------------------------------------------------------------------------------
-# The fail window opens after the normal rounds: its first dispatch line is the marker, and the
-# attempts inside the window are the ones after it. (In NO_PICKED mode the window never opens —
-# the control's three calls dispatch the fail ticket's seat's tickets, not the fail ticket.)
+# Count all dispatches and use the actual dispatch-refill skip output.
 node -e '
   const fs = require("fs");
-  const [sandbox, failTask] = process.argv.slice(1);
+  const [sandbox, failTask, rounds] = process.argv.slice(1);
   const lines = fs.readFileSync(sandbox + "/dispatch.log", "utf8").split("\n").filter(Boolean);
   const parse = (l) => { const p = l.trim().split(/\s+/); return { seat: p[0] || "", task: p[1] || "", outcome: p[2] || "ok" }; };
   const dispatches = lines.map(parse);
@@ -373,9 +423,7 @@ node -e '
   for (const d of dispatches) perTask.set(d.task, (perTask.get(d.task) || 0) + 1);
   let maxDispatch = 0;
   for (const n of perTask.values()) if (n > maxDispatch) maxDispatch = n;
-  // The fail window: from the fail ticket FIRST dispatch line to the end of the log. Attempts
-  // inside the window are every dispatch of it after that first line; the window is bounded by
-  // the failure history: two identical reasons recorded means dispatch-refill skips it (stuck).
+  // Count the fail ticket from its first attempt; read the observed skip separately.
   const failures = [];
   try {
     for (const line of fs.readFileSync(sandbox + "/state/refill-sweep-failures.jsonl", "utf8").split("\n")) {
@@ -384,14 +432,15 @@ node -e '
     }
   } catch {}
   const failFailures = failures.filter((f) => f.task === failTask && f.reason === "replay_precondition_failed");
-  const firstFailIndex = dispatches.findIndex((d) => d.task === failTask);
-  const failAttempts = firstFailIndex < 0 ? 0 : dispatches.filter((d, i) => i > firstFailIndex && d.task === failTask).length;
-  const stuckReason = failFailures.length >= 2 ? "stuck_repeat_failure:replay_precondition_failed" : "";
+  const failAttempts = dispatches.filter((d) => d.task === failTask).length;
+  const skips = fs.readFileSync(sandbox + "/skips.log", "utf8").split("\n");
+  const prefix = "refill: skip task=" + failTask + " reason=";
+  const stuckReason = skips.filter((line) => line.startsWith(prefix)).map((line) => line.slice(prefix.length)).find((reason) => reason.startsWith("stuck_repeat_failure:")) || "";
   const stoppedAfter = stuckReason ? failFailures.length : failAttempts;
-  const verdictPass = duplicates === 0 && failAttempts <= 2 && stuckReason !== "";
+  const verdictPass = duplicates === 0 && okPerTask.size > 0 && failAttempts >= 1 && failAttempts <= 2 && stuckReason !== "";
   const out = {
     seats: fs.readFileSync(sandbox + "/seat-map.tsv", "utf8").split("\n").filter(Boolean).length,
-    rounds: 3,
+    rounds: Number(rounds),
     dispatch_total: dispatches.length,
     max_dispatch_per_task: maxDispatch,
     duplicate_dispatches: duplicates,
@@ -399,4 +448,4 @@ node -e '
     verdict: verdictPass ? "PASS" : "FAIL",
   };
   process.stdout.write(JSON.stringify(out) + "\n");
-' "$SANDBOX" "$FAIL_TASK"
+' "$SANDBOX" "$FAIL_TASK" "$executed_rounds"

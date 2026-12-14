@@ -1778,7 +1778,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       // One-shot tool with a live, fully matching exemption (path, single arg, sha16, expiry): skip THIS
       // segment's body scan. Everything else on the line — the operands judged above and below, the other
       // segments — is still judged as usual. A registered tool that fails a condition falls through to the scan.
-      if (scriptPath && oneshotExemptionDecision(ws, scriptPath) === 'skip') continue;
+      if (depth === 0 && scriptPath && oneshotExemptionDecision(ws, scriptPath) === 'skip') continue;
       const content = script ? readBounded(scriptPath) : null;
       // Shell scripts are judged by the commands they run (bashDecision) and only that: a shell script may merely name the config dir
       // (read-only mask, comment) next to unrelated redirections. An interpreter script (python, node, ...) is NOT shell source: its

@@ -36,7 +36,7 @@
 # (scripts/lib/pool-mech-route.js route --load); otherwise they stay on the table default.
 # Unset engine: implementer (legacy and --tree) is local qwen4-a3b (cc-shim, qwen4_35b_local, bwrap),
 # gateway model name; Qwen4-35B-A3B remains an accepted alias.
-# fallback qwen-local / qwen_local effort medium; foreman is grok-4.7 effort low on runner grok.
+# fallback qwen-local / qwen_local effort medium; foreman prefers grok, then cursor, then the table default.
 # Reviewer stays off the Claude family (grok-4.7).
 # ar-analyst's default seat is haiku, first of haiku, sonnet, grok, carbon, hydrogen, astra.
 #
@@ -370,6 +370,21 @@ if routed="$(node "$POOL_ROUTE_JS" route --load --role "$ROLE" 2>/dev/null)"; th
   else
     _routed_engine="$(printf '%s' "$routed" | sed -n 's/.*"model":"\([^"]*\)".*/\1/p')"
     finish_ok "$_routed_engine" "$routed"
+  fi
+fi
+
+# Foreman availability ladder; callers may skip exhausted rungs after a 402.
+if [[ "$ROLE" == "foreman" ]]; then
+  _skip=",${AUTOPILOT_FOREMAN_SKIP:-},"
+  _foreman_route=""
+  if [[ "$_skip" != *,grok,* ]] && command -v "${GROK_BIN:-grok}" >/dev/null 2>&1; then
+    _foreman_route='{"model":"grok-4.7","mode":"default","agent":"","runner":"grok","effort":"low"}'
+  elif [[ "$_skip" != *,cursor,* ]] && command -v "${CURSOR_AGENT_BIN:-cursor-agent}" >/dev/null 2>&1; then
+    _foreman_route='{"model":"grok-4.7-low","mode":"default","agent":"","runner":"cursor","effort":"low"}'
+  fi
+  if [[ -n "$_foreman_route" ]] && ! seat_excluded --json "$_foreman_route"; then
+    _foreman_model="$(node -p 'JSON.parse(process.argv[1]).model' "$_foreman_route")"
+    finish_ok "$_foreman_model" "${_foreman_route%\}},\"source\":\"default\"}"
   fi
 fi
 

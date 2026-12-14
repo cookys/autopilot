@@ -35,12 +35,28 @@ test('unset engine: implementer and --tree resolve to local Qwen4, fallback qwen
   }
 });
 
-test('unset engine: foreman resolves to grok-4.7 low', () => {
-  const got = run(['--role', 'foreman']);
-  assert.equal(got.model, 'grok-4.7');
-  assert.equal(got.runner, 'grok');
-  assert.equal(got.effort, 'low');
-  assert.equal(got.source, 'default');
+test('foreman selects available rungs and falls through when removed or skipped', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'foreman-'));
+  const grok = path.join(dir, 'grok');
+  const cursor = path.join(dir, 'cursor-agent');
+  const env = { GROK_BIN: grok, CURSOR_AGENT_BIN: cursor, MODEL_ROUTING_CONFIG_OVERRIDE: '/dev/null', AUTOPILOT_FOREMAN_SKIP: '' };
+  const expect = (runner, model, skip = '') => {
+    const got = run(['--role', 'foreman'], { ...env, AUTOPILOT_FOREMAN_SKIP: skip });
+    assert.equal(got.runner, runner);
+    assert.equal(got.model, model);
+  };
+  try {
+    fs.writeFileSync(grok, '#!/bin/sh\n', { mode: 0o755 });
+    fs.writeFileSync(cursor, '#!/bin/sh\n', { mode: 0o755 });
+    expect('grok', 'grok-4.7');
+    expect('cursor', 'grok-4.7-low', 'grok');
+    fs.unlinkSync(grok);
+    expect('cursor', 'grok-4.7-low');
+    expect('codex', 'gpt-6.1-terra', 'cursor');
+    fs.unlinkSync(cursor);
+    expect('codex', 'gpt-6.1-terra');
+    expect('codex', 'gpt-6.1-terra', 'grok,cursor');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('unset engine: reviewer is not a Claude-family model', () => {

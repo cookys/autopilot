@@ -96,11 +96,12 @@
 // SCAN DEADLINE (`--deadline-ms <ms>`, scan only; Fleet-Task 01M9SEWDGX2VX7PZHN0W8Q1HAW): the runs
 // watcher spawns one scan per project on a 60 s throttle, and a repo whose git blocks (a wedged
 // NFS mount, a hung index lock) would otherwise burn a core for ever. A deadline bounds the run:
-// the classification loops check it between rows; once it passes, further worktrees/branches are
-// not classified, one line `repo-residue-sweep: scan deadline <ms> ms reached after <phase>; the
-// report is partial` goes to stderr, `du` sizes are skipped (bytes null) and the report carries
-// `partial: true`. The process ends within the deadline plus the one git call in flight. Without
-// the flag nothing changes.
+// the classification loops check it between rows AND before every git call they start (the git
+// helper itself refuses to start a call once the deadline has passed, and the integration library
+// gets the same guard); once it passes, further worktrees/branches are not classified, one line
+// `repo-residue-sweep: scan deadline <ms> ms reached after <phase>; the report is partial` goes to
+// stderr, `du` sizes are skipped (bytes null) and the report carries `partial: true`. The process
+// ends within the deadline plus the one git call in flight. Without the flag nothing changes.
 // CAMPAIGN SIGNAL (authoritative): a root_run_id is "unresolved" when the campaign journal
 // <git-common-dir>/autopilot/implementation-campaign.jsonl has a non-terminal last event for it
 // (src/engine/final-panel-seat-store.js campaignLastEvents / TERMINAL_EVENT_TYPES — the same
@@ -245,6 +246,11 @@ function parseArgs(argv) {
 }
 
 function git(repo, args, opts = {}) {
+  // Process-level deadline guard: once the scan deadline has passed, no NEW git call is started —
+  // the bound is one call in flight, and a call begun after expiry would break it even when the
+  // caller checked the clock before its previous call. Callers treat a refused call as a failure
+  // (ok:false) and stop: the loops break on their own deadline checks, and the report stays partial.
+  if (activeDeadline && activeDeadline.over()) { activeDeadline.hit('git'); return { ok: false, out: '', err: 'scan deadline passed: git call refused', status: null }; }
   const r = spawnSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-C', repo, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0' }, ...opts });
   return { ok: r.status === 0, out: (r.stdout || '').replace(/\n$/, ''), err: (r.stdout === undefined ? String(r.error) : r.stderr || ''), status: r.status };
 }
@@ -512,26 +518,38 @@ function mergedBranchSkipsRecent(repo, wt, integrationSha) {
 
 // `processDeadline`: the scan's soft deadline (Fleet-Task 01M9SEWDGX2VX7PZHN0W8Q1HAW). A monotonic
 // clock; `over()` says the deadline has passed. `hit(phase)` logs the one stderr line on the first
-// pass only, so a long run says once which phase swallowed the budget.
+// pass only, so a long run says once which phase swallowed the budget. The guard is installed in
+// `activeDeadline` so `git()` refuses to START any call on an expired deadline: the bound is one
+// call in flight, and a call that begins after the deadline would break it even when the loop that
+// started it checked the clock before the previous call.
 function processDeadline(ms) {
   if (!(Number.isFinite(ms) && ms > 0)) return null;
   const t0 = process.hrtime.bigint();
   let logged = false;
   return {
     over: () => Number(process.hrtime.bigint() - t0) / 1e6 > ms,
-    remainingMs: () => Math.max(0, ms - Number(process.hrtime.bigint() - t0) / 1e6),
+    // Floored: spawnSync rejects a fractional `timeout` outright, and measureSizes feeds this value
+    // straight to it as the per-du budget.
+    remainingMs: () => Math.floor(Math.max(0, ms - Number(process.hrtime.bigint() - t0) / 1e6)),
     hit: (phase) => { if (!logged) { logged = true; process.stderr.write(`repo-residue-sweep: scan deadline ${ms} ms reached after ${phase}; the report is partial\n`); } },
   };
 }
+
+// The scan's deadline while one is active, else null. Set in main() before the scan phases; read by
+// git() as the process-level "do not start another call" guard.
+let activeDeadline = null;
 
 function classifyWorktrees(repo, mainPath, integrationSha, deadline = null) {
   const now = Date.now();
   const common = mustGit(mainPath, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
   const rows = [];
   for (const wt of listWorktrees(repo)) {
+    // Check BEFORE the row's git calls (status, the recent-activity family): the deadline may have
+    // expired during the rev-parse above or during the previous row, and a new git call started on
+    // an expired deadline would break the one-in-flight bound.
+    if (deadline && deadline.over()) { deadline.hit('classifyWorktrees'); break; }
     const p = path.resolve(wt.path);
     if (p === mainPath) continue;
-    if (deadline && deadline.over()) { deadline.hit('classifyWorktrees'); break; }
     const row = { path: p, branch: wt.branch, head: wt.head, class: null, dirty_lines: null, lock_held: null, marker: null, age_days: null, integrated: null, reason: '' };
     if (!fs.existsSync(p)) { row.class = 'missing-dir'; row.reason = wt.prunable || 'directory absent'; rows.push(row); continue; }
     row.expected_gitdir = expectedGitdir(common, p);
@@ -580,9 +598,11 @@ function classifyBranches(repo, worktrees, integrationSha, integrationBranch, de
   const mainBranch = integrationBranch;
   const rows = [];
   for (const line of raw ? raw.split('\n') : []) {
+    // Check BEFORE the row's git calls (isIntegrated, rev-list): the deadline may have expired
+    // during the opening for-each-ref or the previous row.
+    if (deadline && deadline.over()) { deadline.hit('classifyBranches'); break; }
     const [name, tip, date] = line.split('\0');
     if (!name) continue;
-    if (deadline && deadline.over()) { deadline.hit('classifyBranches'); break; }
     const row = { branch: name, tip, last_commit_unix: Number(date) || null, class: null, ahead: null, checked_out_in: checkedOut.get(name) || null, integrated: null };
     if (name === mainBranch) { row.class = 'integration-ref'; rows.push(row); continue; }
     assignIntegrated(row, isIntegrated(repo, tip, integrationSha));
@@ -1184,6 +1204,8 @@ function computeNeedsHuman(rows, branches, ctx) {
     if (dispatch && !ctx.failedBranches.has(b.branch)) {
       // the archive path owns these — unless a campaign (or an unreadable signal) is what keeps them
       if (!ctx.sig) continue;
+      // The activity git call below (reflog) is not started on an expired deadline.
+      if (ctx.deadline && ctx.deadline.over()) { ctx.deadline.hit('needs_human'); continue; }
       const act0 = b.activity_unix !== undefined ? b.activity_unix : branchLastActivity(ctx.mainPath, b);
       const age0 = daysSince(act0 || b.last_commit_unix, ctx.nowMs);
       if (age0 === null || age0 < ctx.cfg.archive_branch_days) continue;
@@ -1198,6 +1220,8 @@ function computeNeedsHuman(rows, branches, ctx) {
       }
       continue;
     }
+    // The activity git call below is not started on an expired deadline.
+    if (ctx.deadline && ctx.deadline.over()) { ctx.deadline.hit('needs_human'); continue; }
     if (!dispatch && b.activity_unix === undefined) b.activity_unix = branchLastActivity(ctx.mainPath, b);
     const act = dispatch ? (b.activity_unix || b.last_commit_unix) : b.activity_unix;
     const age = daysSince(act, ctx.nowMs);
@@ -1207,8 +1231,9 @@ function computeNeedsHuman(rows, branches, ctx) {
   }
   // refs/archive/<YYYY-MM-DD>/... older than residue.archive_remind_days: remind only, never delete (the
   // archive is the only copy of that work). Age comes from the date in the ref path.
+  // A reminder git call is never started on an expired deadline: the bound is one call in flight.
   const remind = ctx.cfg.archive_remind_days;
-  if (Number.isFinite(remind) && remind > 0) {
+  if (Number.isFinite(remind) && remind > 0 && !(ctx.deadline && ctx.deadline.over())) {
     const fe = git(ctx.mainPath, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/archive/']);
     if (fe.ok) {
       for (const line of fe.out.split('\n')) {
@@ -1231,8 +1256,8 @@ function computeNeedsHuman(rows, branches, ctx) {
     const part = partitionDispatchBranches(branches, {
       mainPath: ctx.mainPath, cfg: ctx.cfg, nowMs: ctx.nowMs, checkedOut: new Set(), markerBranches, sig: ctx.sig,
     });
-    for (const b of part.doomedIntegrated) if (!listed.has(b.branch)) list.push(ownerBranchEntry(b, ctx, false));
-    for (const b of part.doomedArchive) if (!listed.has(b.branch)) list.push(ownerBranchEntry(b, ctx, true));
+    for (const b of part.doomedIntegrated) if (!listed.has(b.branch) && !(ctx.deadline && ctx.deadline.over())) list.push(ownerBranchEntry(b, ctx, false));
+    for (const b of part.doomedArchive) if (!listed.has(b.branch) && !(ctx.deadline && ctx.deadline.over())) list.push(ownerBranchEntry(b, ctx, true));
   }
   return list;
 }
@@ -1735,8 +1760,15 @@ function main() {
   if (o.cmd === 'reap' && o.auto) return runAuto(o, mainPath, integrationSha.out, integrationBranch, common);
 
   // The scan deadline (scan only) bounds the whole run: one clock from here on, checked between rows
-  // by the classification and annotation loops, by measureSizes and by attachNeedsHuman.
+  // by the classification and annotation loops, by measureSizes and by attachNeedsHuman. It is also
+  // installed as the process-level guard in git(): no git call STARTS on an expired deadline, so the
+  // bound is one call in flight even when a row's continuation calls would otherwise run past it.
   const deadline = o.cmd === 'scan' ? processDeadline(o.deadlineMs) : null;
+  activeDeadline = deadline;
+  // The integration library (merged-status) spawns git directly: install the same guard so its
+  // calls are refused on an expired deadline too. The sweep's own git() reads activeDeadline; the
+  // library guard closes the bypass.
+  mergedStatus.setGitGuard(deadline ? () => deadline.over() : null);
   const worktrees = classifyWorktrees(mainPath, mainPath, integrationSha.out, deadline);
   // Once the deadline has passed during classification, do not start the branch phase at all: the
   // listWorktrees call and classifyBranches' opening for-each-ref are whole git calls that would

@@ -293,23 +293,32 @@ test('scan --deadline-ms: the branch phase skips its git calls when the deadline
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'scan-deadline-nobranches-'));
   const configFile = writeConfig(root, {});
   try {
-    // The crossing must happen INSIDE the scan (the clock starts in the scan process): the THIRD
-    // `git status` (the last of classifyWorktrees' three rows) sleeps, so the deadline (100 ms) is
-    // over when the row loop ends — no between-row check ever sees it — and the branch-phase guard
-    // is what must fire: no second `worktree list`, no `for-each-ref ... refs/heads`, empty
-    // branches, one stderr line. Without the guard the old code ran both calls unconditionally.
-    const { repo, bin, log } = makeWrapperRepo(root, { match: ' status --porcelain', nth: 3, sleepAfterS: '0.3' });
+    // The crossing must happen INSIDE the scan (the clock starts in the scan process) and land in a
+    // deterministic window: the THIRD `git status` sleeps 3 s under a 1000 ms deadline. The rows
+    // before it are fast (a few git calls each, well under 1 s), so the deadline cannot expire
+    // before the third status starts — the crossing lands deterministically IN that call. The
+    // worktree order is `git worktree list`'s (alphabetical: slow-one, slow-three, slow-two), so the
+    // third status is the LAST row: after it the loop-top check fires and the process-level git()
+    // guard refuses every further call — no isIntegrated/branch-tip/branch-phase/archive call starts
+    // on the expired deadline. Removing the loop-top check OR the git() guard lets a post-crossing
+    // call through and turns this test red.
+    const { repo, bin, log } = makeWrapperRepo(root, { match: ' status --porcelain', nth: 3, sleepAfterS: '3' });
     const env = { PATH: `${bin}:${process.env.PATH}`, AUTOPILOT_RESIDUE_RECENT_HOURS: '0', AUTOPILOT_CONFIG_FILE: configFile };
-    const run = spawnSync(process.execPath, [SWEEP, 'scan', '--repo', repo, '--json', '--deadline-ms', '100'], { encoding: 'utf8', env, timeout: 30000 });
+    const run = spawnSync(process.execPath, [SWEEP, 'scan', '--repo', repo, '--json', '--deadline-ms', '1000'], { encoding: 'utf8', env, timeout: 30000 });
     assert.equal(run.status, 0, run.stderr);
     const report = JSON.parse(run.stdout);
     assert.equal(report.partial, true, 'the deadline crossed during classification: partial');
     assert.equal(report.branches.length, 0, 'the branch phase never ran');
     const argv = argvOf(callsOf(log));
+    // All three rows ran their status call (the classification reached the last row), and NOTHING
+    // ran after the third status: the loop-top check fired before that row's git calls.
+    assert.equal(argv.filter((a) => a.includes('status') && a.includes('--porcelain')).length, 3, `all three rows ran their status call before the crossing: ${JSON.stringify(argv.map((a) => a.join(' ')))}`);
+    const lastStatus = argv.reduce((acc, a, i) => (a.includes('status') && a.includes('--porcelain') ? i : acc), -1);
+    assert.equal(lastStatus, argv.length - 1, `the third status is the last git call of the run (nothing started on the expired deadline): ${JSON.stringify(argv.slice(lastStatus).map((a) => a.join(' ')))}`);
     assert.equal(argv.filter(hasWorktreeList).length, 2, `worktree list ran twice (primary resolution + classification), not the branch phase's third: ${JSON.stringify(argv.map((a) => a.join(' ')))}`);
     assert.equal(argv.filter(hasHeadsFe).length, 0, 'classifyBranches never ran its opening for-each-ref refs/heads');
-    assert.equal(argv.filter(hasArchiveFe).length >= 1, true, 'the archive-ref reminder (not the branch phase) still runs after the deadline');
-    assert.match(run.stderr, /scan deadline 100 ms reached after/);
+    assert.equal(argv.filter(hasArchiveFe).length, 0, 'the archive reminder is a git call too: skipped after expiry, not started on the expired deadline');
+    assert.match(run.stderr, /scan deadline 1000 ms reached after/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -321,17 +330,63 @@ test('scan --deadline-ms: a deadline crossed after the last row check still prin
   try {
     // The crossing must happen INSIDE the scan, in the window between the last row-loop check and
     // the post-loop report: the `refs/archive/` reminder for-each-ref (the last git call of the
-    // scan, no deadline check around it) sleeps past the deadline. Only the post-loop
-    // deadline.hit can print then — and it must print exactly one line and mark the report partial.
-    const { repo, bin, log } = makeWrapperRepo(root, { match: ' refs/archive/', nth: 1, sleepAfterS: '0.3' });
+    // scan, no deadline check around it) sleeps 2 s under a 2000 ms deadline. The whole
+    // classification (three fast status calls) finishes in well under 2 s, so the crossing lands
+    // deterministically IN the reminder's sleep — an earlier expiry would have skipped the reminder
+    // entirely and the assertions below would fail. Only the post-loop deadline.hit can print then,
+    // and it must print exactly one line and mark the report partial.
+    const { repo, bin, log } = makeWrapperRepo(root, { match: ' refs/archive/', nth: 1, sleepAfterS: '2' });
     const env = { PATH: `${bin}:${process.env.PATH}`, AUTOPILOT_RESIDUE_RECENT_HOURS: '0', AUTOPILOT_CONFIG_FILE: configFile };
-    const run = spawnSync(process.execPath, [SWEEP, 'scan', '--repo', repo, '--json', '--deadline-ms', '100'], { encoding: 'utf8', env, timeout: 30000 });
+    const run = spawnSync(process.execPath, [SWEEP, 'scan', '--repo', repo, '--json', '--deadline-ms', '2000'], { encoding: 'utf8', env, timeout: 30000 });
     assert.equal(run.status, 0, run.stderr);
     const report = JSON.parse(run.stdout);
     assert.equal(report.partial, true, 'the late crossing marks the report partial');
     assert.equal(run.stderr.match(/scan deadline/g) ? run.stderr.match(/scan deadline/g).length : 0, 1, `exactly one deadline line: ${run.stderr}`);
-    assert.match(run.stderr, /scan deadline 100 ms reached after/);
-    assert.ok(callsOf(log).includes('refs/archive/'), 'the archive reminder ran (the crossing landed in its sleep)');
+    assert.match(run.stderr, /scan deadline 2000 ms reached after/);
+    const argv = argvOf(callsOf(log));
+    // The classification completed BEFORE the crossing: the reminder ran as the last git call and
+    // every row was classified — an earlier expiry would have skipped the reminder entirely.
+    assert.equal(argv.filter(hasArchiveFe).length, 1, `the archive reminder ran (the crossing landed in its sleep): ${JSON.stringify(argv.map((a) => a.join(' ')))}`);
+    assert.equal(argv.filter((a) => a.includes('status') && a.includes('--porcelain')).length, 3, 'all three rows ran their status call before the crossing');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// du -sk under a deadline is spawned with the remaining budget as its `timeout` option (not argv),
+// and spawnSync rejects a fractional timeout outright. This stub records every du call it receives
+// and prints a fixed size; the test asserts the scan published a report with a measured size — with
+// the fractional remainingMs (pre-floor) the spawn was rejected and the run died before its report,
+// so the report/size assertions are the negative control.
+const makeDuStub = (root) => {
+  const bin = path.join(root, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  const calls = path.join(root, 'du-calls.log');
+  fs.writeFileSync(path.join(bin, 'du'), [
+    '#!/bin/sh',
+    `printf '%s\\n' "$*" >> ${JSON.stringify(calls)}`,
+    'printf "128\\t%s\\n" "${1:-.}"',
+    '',
+  ].join('\n'));
+  fs.chmodSync(path.join(bin, 'du'), 0o755);
+  return { bin, calls };
+};
+
+test('scan --deadline-ms --sizes: du is spawned under the deadline and the report publishes with a measured size (negative control: a fractional remainingMs made spawnSync reject the du and the run died)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'scan-deadline-sizes-'));
+  const configFile = writeConfig(root, {});
+  try {
+    const repo = makeRepo(root);
+    const wt = addWorktree(repo, root, 'sizes-one'); // clean-unintegrated -> a needs_human worktree
+    const { bin, calls } = makeDuStub(root);
+    const env = { PATH: `${bin}:${process.env.PATH}`, AUTOPILOT_RESIDUE_RECENT_HOURS: '0', AUTOPILOT_CONFIG_FILE: configFile };
+    const run = spawnSync(process.execPath, [SWEEP, 'scan', '--repo', repo, '--json', '--sizes', '--deadline-ms', '60000'], { encoding: 'utf8', env, timeout: 30000 });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(fs.existsSync(calls), true, `du ran at least once (the run published a report): ${String(run.stdout).slice(0, 200)}`);
+    const report = JSON.parse(run.stdout);
+    const entry = report.needs_human.find((e) => e.kind === 'worktree' && e.path === path.resolve(wt));
+    assert.ok(entry, `the worktree was measured: ${JSON.stringify(report.needs_human)}`);
+    assert.equal(entry.bytes, 128 * 1024, 'du measured the worktree under the deadline (spawn accepted the integer timeout)');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

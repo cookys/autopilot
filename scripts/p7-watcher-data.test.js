@@ -281,8 +281,9 @@ test('D3 residue: every scan spawn carries --deadline-ms (the sweep soft deadlin
     const stubBody = 'require("fs").writeFileSync(' + JSON.stringify(argsFile) + ', JSON.stringify(process.argv.slice(2))); process.stdout.write(JSON.stringify({ worktrees: [], needs_human: [] }));';
     fs.writeFileSync(stub, stubBody);
     const { pub } = publisherOf(ctx, { sweep: stub, repo: () => ctx.repo });
-    assert.ok(pub.publish({ nowMs: ctx.now }));
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    const p1 = pub.publish({ nowMs: ctx.now });
+    assert.ok(p1);
+    await p1; // await the publish promise: a fixed delay races slow git resolution / child startup
     const args = JSON.parse(fs.readFileSync(argsFile, 'utf8'));
     const i = args.indexOf('--deadline-ms');
     assert.ok(i > 0, `the spawn carries --deadline-ms: ${args.join(' ')}`);
@@ -290,8 +291,9 @@ test('D3 residue: every scan spawn carries --deadline-ms (the sweep soft deadlin
     // an override reaches the child too
     fs.rmSync(argsFile, { force: true });
     const { pub: pub2 } = publisherOf(ctx, { sweep: stub, repo: () => ctx.repo, scanDeadlineMs: 1234 });
-    assert.ok(pub2.publish({ nowMs: ctx.now + 61000 }));
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    const p2 = pub2.publish({ nowMs: ctx.now + 61000 });
+    assert.ok(p2);
+    await p2;
     const args2 = JSON.parse(fs.readFileSync(argsFile, 'utf8'));
     const j = args2.indexOf('--deadline-ms');
     assert.equal(Number(args2[j + 1]), 1234, 'scanDeadlineMs overrides the default');
@@ -444,6 +446,36 @@ test('R4 residue: needs_human rows are capped at 20 (the count keeps the true to
 test('R4 residue: the watcher never starts du (sizes come only from the auto record)', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'status', 'residue.js'), 'utf8');
   assert.equal(/['"]du['"]/.test(src), false);
+});
+
+test('D3 residue: a partial report is published but disarms the success gate — a return to the same repo within maxAgeS still scans (negative control: without clearing lastScanOkMs the retry is suppressed while the file holds the partial report)', async () => {
+  const ctx = residueFixture();
+  try {
+    // Stub: complete report on the 1st scan, partial on the 2nd, complete again on the 3rd.
+    const counter = path.join(ctx.base, 'scan-count');
+    const stub = path.join(ctx.base, 'sweep-stub.js');
+    fs.writeFileSync(stub, `const fs = require('fs'); const n = Number(fs.readFileSync(${JSON.stringify(counter)}, 'utf8').trim() || 0) + 1; fs.writeFileSync(${JSON.stringify(counter)}, String(n)); const partial = n === 2; process.stdout.write(JSON.stringify({ worktrees: [], needs_human: [], ...(partial ? { partial: true } : {}) }));`);
+    fs.writeFileSync(counter, '0');
+    const { pub } = publisherOf(ctx, { sweep: stub, repo: () => ctx.repo, maxAgeS: 900 });
+    // A: complete scan of repo A — arms the gate (lastScanOkMs, fingerprint of A).
+    assert.equal(await pub.publish({ nowMs: ctx.now }), true);
+    assert.equal(fs.readFileSync(counter, 'utf8').trim(), '1');
+    // B: the repo changes (a new branch) so the fingerprint gate cannot suppress; the scan is
+    // partial and published (the file is fresher than the stale one) but NOT a success.
+    git(ctx.repo, 'branch', 'partial-window');
+    assert.equal(await pub.publish({ nowMs: ctx.now + 61000 }), true);
+    assert.equal(fs.readFileSync(counter, 'utf8').trim(), '2');
+    // Back to A within maxAgeS (900 s): delete the branch so the fingerprint returns to A's, and
+    // the file still holds B's partial report. The retry must still scan — without clearing
+    // lastScanOkMs on the partial publish, the gate sees the unchanged fingerprint and suppresses
+    // the retry while the file holds the partial report. (With the clear, lastScanOkMs is null and
+    // the gate cannot suppress.)
+    git(ctx.repo, 'branch', '-D', 'partial-window');
+    const p3 = pub.publish({ nowMs: ctx.now + 122000 });
+    assert.ok(p3, 'the retry is not suppressed by the stale success');
+    await p3;
+    assert.equal(fs.readFileSync(counter, 'utf8').trim(), '3', 'the retry scanned: the partial publish disarmed the gate');
+  } finally { ctx.cleanup(); }
 });
 
 test('D3 residue: a failing scan keeps the previous file and logs one line', async () => {

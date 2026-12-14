@@ -221,11 +221,15 @@ function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {
   // A partial report (the sweep's soft deadline passed mid-scan: `partial: true`) is publishable — the
   // file it writes is better than the stale one — but it is NOT a complete scan: the caller must not
   // record it as a success, or the fingerprint+max-age gate below would suppress the retry that is
-  // supposed to produce the full report. Returns { published, complete }.
+  // supposed to produce the full report. It also DISARMS the gate: the previous success's timestamp
+  // must not keep suppressing a retry while the file holds this partial report (the fingerprint is
+  // fs-only, so a dirty/clean change back to the previous repo state would not change it).
+  // Returns { published, complete }.
   function finishPartial(r, auto) {
     const ok = finish(r, auto);
     let partial = false;
     if (ok) { try { partial = JSON.parse(r.out).partial === true; } catch (_e) { partial = false; } }
+    if (ok && partial) lastScanOkMs = null;
     return { published: ok, complete: ok && !partial };
   }
 

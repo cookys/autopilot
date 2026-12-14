@@ -79,12 +79,14 @@ FAILURE_STATUSES = ('no_op', 'failure', 'boundary_rejected')
 THRESHOLD = 2
 
 # Fields every measured-sample manifest must carry, because a measurement is computed
-# FROM them: runner+model form the seat, final_status+commit feed the failure reading,
+# FROM them: role classifies the seat scope (an attributed manifest with no role cannot
+# be filtered into implementer or reviewer scope -- it is validated BEFORE any role
+# filter), runner+model form the seat, final_status+commit feed the failure reading,
 # branch feeds the replacement reading, started_at orders the streak. A missing one
-# fabricates a reading (a '?|?' seat, a fabricated failure) and is incomplete
-# evidence, exit 2 -- never skipped silently. fleet_task is deliberately NOT here:
-# the writer emits an explicit null for unattributed dispatches (they are out of the
-# streak sample by the dispatch-strike scope), so an absent/null fleet_task is a
+# fabricates a reading (a '?|?' seat, a fabricated failure, a dropped task id) and is
+# incomplete evidence, exit 2 -- never skipped silently. fleet_task is deliberately
+# NOT here: the writer emits an explicit null for unattributed dispatches (they are out
+# of the streak sample by the dispatch-strike scope), so an absent/null fleet_task is a
 # scope exclusion, not incomplete evidence.
 REQUIRED_SAMPLE_FIELDS = ('role', 'runner', 'model', 'final_status',
                           'commit', 'branch', 'started_at')
@@ -92,7 +94,9 @@ REQUIRED_SAMPLE_FIELDS = ('role', 'runner', 'model', 'final_status',
 # ISO-8601 as the fleet writes it: 'YYYY-MM-DDThh:mm:ss[.fff...]Z' (the writer's
 # date -u +%FT%TZ shape). Parsed into a chronological value, not compared as text:
 # lexicographically '11:00:00.100Z' sorts BEFORE '11:00:00Z', which would hide a
-# threshold crossing behind a mis-ordered streak.
+# threshold crossing behind a mis-ordered streak. The fraction is TRUNCATED to
+# millisecond precision (dispatch-strike's Date.parse keeps no finer digits), so
+# '…00.9999999Z' can never round up into the next second and mis-order the streak.
 _TS_RE = re.compile(r'^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(\.\d+)?[Zz]$')
 
 
@@ -120,18 +124,28 @@ def _seat(manifest) -> str:
 
 
 def _validate_sample_manifest(manifest):
-    """Every field a measurement is computed from must be PRESENT. Absence is
-    incomplete evidence (the caller turns this into exit 2): a missing runner/model
-    would fabricate a '?|?' seat, a missing commit must not be read as the explicit
-    null that fails a run, and a missing branch cannot carry a replacement reading.
-    fleet_task is NOT in this list: the writer emits an explicit null for
-    unattributed dispatches, which are out of the streak sample by scope (the
-    dispatch-strike definition) -- see the sample filter in measure()."""
+    """Every field a measurement is computed from must be PRESENT and USABLE.
+    Absence or null is incomplete evidence (the caller turns this into exit 2):
+    a missing runner/model would fabricate a '?|?' seat, a missing commit must not
+    be read as the explicit null that fails a run, and a missing branch cannot
+    carry a replacement reading. `role` is validated HERE, before any role-based
+    filtering: an attributed, non-readonly manifest whose role is absent or null
+    cannot be classified as implementer or reviewer scope, and letting the role
+    filters discard it first would silently drop a second task id from the
+    replacement reading (a missing-role bypass). fleet_task is NOT in this list:
+    the writer emits an explicit null for unattributed dispatches, which are out
+    of the streak sample by scope (the dispatch-strike definition) -- see the
+    sample filter in measure(). Raises once per manifest; the caller records the
+    error and excludes the manifest from EVERY measurement collection."""
     missing = [k for k in REQUIRED_SAMPLE_FIELDS if k not in manifest]
     if missing:
         raise EvidenceError(
             'incomplete evidence: %s is missing required field(s) %s'
             % (manifest.get('_name', '?'), ', '.join(missing)))
+    if manifest.get('role') is None:
+        raise EvidenceError(
+            'incomplete evidence: %s has a null role; an attributed manifest must '
+            'say which seat scope it belongs to' % manifest.get('_name', '?'))
 
 
 def _time_key(manifest):
@@ -156,7 +170,11 @@ def _time_key(manifest):
                             % (manifest.get('_name', '?'), raw, exc))
     micros = 0
     if frac:
-        micros = int(round(float(frac) * 1_000_000))
+        # Truncate the fraction to MILLISECOND precision -- dispatch-strike orders
+        # with Date.parse, which cannot represent digits past the third. Rounding
+        # '…00.9999999Z' up moves the run into the next second and can sort it past
+        # a run at that second, hiding (or fabricating) a threshold crossing.
+        micros = int(frac[1:4].ljust(3, '0')) * 1000
     epoch_us = int(base.timestamp()) * 1_000_000 + micros
     return epoch_us, manifest.get('_name') or ''
 
@@ -214,30 +232,47 @@ def read_manifests(dirpath: str):
 def measure(args, dirpath: str, live_default: bool):
     manifests, unreadable = read_manifests(dirpath)
 
-    # Every implementer-role manifest (readonly ones excepted -- dispatch-strike skips
-    # them) is a measurement candidate, so the fields a reading is computed from are
-    # validated: a candidate missing one is incomplete evidence, exit 2 -- never
-    # silently dropped while the reading still claims completeness (that would let a
-    # manifest fabricate or hide a violation).
-    candidates = [m for m in manifests
-                  if m.get('role') == 'implementer' and not _is_fleet_readonly(m)]
+    # Every manifest is classified BEFORE any filtering, and each candidate is
+    # validated exactly ONCE:
+    #  - a role-less manifest (absent or null) on an attributed, non-readonly run
+    #    is incomplete evidence, exit 2. The role filters must not discard it
+    #    first -- that would drop a second task id from the replacement reading
+    #    before the required-field check ever saw it (missing-role bypass).
+    #  - unattributed runs (fleet_task null) are out of scope by the dispatch-strike
+    #    definition, so their missing role is a scope exclusion, not an error.
+    #  - a manifest that fails validation is recorded once and excluded from EVERY
+    #    measurement collection (sample, streak, branch map): measuring it anyway
+    #    would fabricate a reading from evidence the reader already called unusable.
+    candidates = []
     incomplete = []
-    for m in candidates:
+    for m in manifests:
+        if _is_fleet_readonly(m):
+            continue  # dispatch-strike skips readonly readbacks entirely
+        if m.get('role') is None:
+            if m.get('fleet_task'):
+                incomplete.append(EvidenceError(
+                    'incomplete evidence: %s has no role; cannot classify scope '
+                    'for an attributed manifest' % m.get('_name', '?')))
+            continue
+        if m.get('fleet_task') is None:
+            continue  # unattributed: out of the streak sample by scope
         try:
             _validate_sample_manifest(m)
         except EvidenceError as exc:
             incomplete.append(exc)
+            continue
+        candidates.append(m)
 
-    # The measured sample: implementer-role dispatches carrying a fleet task. Reviewer
-    # dispatches and readonly readbacks are out of scope by the dispatch-strike
-    # definition. An unattributable run (fleet_task absent or explicitly null) is out
-    # of the streak sample by that same scope -- but a run that WOULD be measured and
-    # carries an unusable started_at is incomplete evidence, exit 2: the streak order
-    # would be a guess, and silently dropping it would shrink the sample under the
-    # reading's claim of completeness.
+    # The measured sample: validated implementer-role candidates carrying a fleet
+    # task. Reviewer dispatches and readonly readbacks are out of scope by the
+    # dispatch-strike definition. A measured candidate carrying an unusable
+    # started_at is incomplete evidence, exit 2: the streak order would be a guess,
+    # and silently dropping it would shrink the sample under the reading's claim of
+    # completeness -- but the failed candidate is excluded here and never
+    # re-measured, and its error is reported once (not a second time below).
     sample = []
     for m in candidates:
-        if not m.get('fleet_task'):
+        if m.get('role') != 'implementer' or not m.get('fleet_task'):
             continue
         try:
             _time_key(m)
@@ -288,14 +323,16 @@ def measure(args, dirpath: str, live_default: bool):
             crossed += 1
 
     # replacement_ids: a branch carried by more than one fleet-task id. The map is
-    # built from implementer-role manifests only -- the ladder reuses the task id on
-    # the implementer branch, so a second IMPLEMENTER id is a replacement, while a
-    # reviewer task sharing the branch (review seat handoff) is not implementer work
-    # and never counts. Unattributed runs (fleet_task null) carry no id, so they
-    # contribute nothing to the map but do not break it either.
+    # built from the validated implementer candidates only -- the ladder reuses the
+    # task id on the implementer branch, so a second IMPLEMENTER id is a replacement,
+    # while a reviewer task sharing the branch (review seat handoff) is not
+    # implementer work and never counts. An invalid manifest is already excluded
+    # (measuring it would fabricate an id); an unattributed run (fleet_task null)
+    # carries no id, so it contributes nothing to the map but does not break it
+    # either.
     by_branch = {}
-    for m in manifests:
-        if m.get('role') != 'implementer' or _is_fleet_readonly(m):
+    for m in candidates:
+        if m.get('role') != 'implementer':
             continue
         branch = m.get('branch')
         task = m.get('fleet_task')

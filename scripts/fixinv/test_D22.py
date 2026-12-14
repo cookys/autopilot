@@ -30,6 +30,12 @@ Counterexamples pinned here:
   9. 11:00:00.100Z sorts AFTER 11:00:00Z           -> chronological, not lexicographic
  10. a criterion run with zero observed tasks      -> exit 2 even with --min-tasks 0
  11. a second id carried only by a REVIEWER        -> replacement_ids=0 (implementer scope)
+ 12. attributed run with an ABSENT role             -> exit 2, never dropped by the
+     role filter before the required-field check (missing-role-bypass)
+ 13. an invalid manifest never enters the sample    -> one error per manifest, and
+     failed candidates cannot fabricate a streak (invalid-evidence-reuse)
+ 14. 11:00:00.9999999Z truncates to 11:00:00Z       -> rounding cannot move a run
+     into the next second and mis-order the streak (fraction-rounding)
 """
 
 import json
@@ -52,13 +58,15 @@ RUNS_DIR_NAME = 'autopilot-dispatch-runs'
 
 def write_manifest(dirpath, run_id, fleet_task, role, runner, model, status,
                    started_at, commit=None, branch=None, fleet_readonly=False,
-                   omit=()):
+                   omit=(), role_null=False):
     """Write one manifest. `omit` drops the listed keys entirely, so a test can
-    tell an ABSENT field from a field explicitly present as null."""
+    tell an ABSENT field from a field explicitly present as null. `role_null`
+    writes role as an explicit JSON null (present but null), distinct from
+    omitting the key."""
     m = {
         'run_id': run_id,
         'fleet_task': fleet_task,
-        'role': role,
+        'role': None if role_null else role,
         'runner': runner,
         'model': model,
         'final_status': status,
@@ -378,6 +386,130 @@ class D22Case(unittest.TestCase):
         r = self.run_d22(expect=['replacement_ids=0', 'missed_switches=0'])
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn('provenance=fixture', r.stdout)
+
+    # --- round-3 MUST-FIX controls (astra findings FXD22B) --------------------
+    def test_attributed_run_with_absent_role_is_incomplete_evidence(self):
+        """Regression (counterexample, d22-missing-role): a valid implementer task A
+        plus a second attributed task B on the SAME branch whose manifest has NO role
+        must not quietly pass 0/0. The role filters (streak candidate, branch map)
+        discard a role-less manifest BEFORE the required-field check, so B's id never
+        reaches replacement_ids. An attributed, non-readonly manifest with an absent
+        role is incomplete evidence (exit 2) -- the required-field check must run
+        before any role-based filtering. Removing the pre-filter validation makes
+        this red (exit 0 with replacement_ids=0)."""
+        write_manifest(self.runs, 'r1', TASK_A, 'implementer', 'local', 'qwen4-a3b',
+                       'committed', '2026-12-11T10:00:00Z', commit='a' * 40,
+                       branch='impl/roleless')
+        write_manifest(self.runs, 'r2', TASK_B, 'implementer', 'local', 'qwen4-a3b',
+                       'no_op', '2026-12-12T10:00:00Z', branch='impl/roleless',
+                       omit=('role',))
+        r = self.run_d22(extra=['--no-criterion'])
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn('r2', r.stderr)
+
+    def test_attributed_run_with_null_role_is_incomplete_evidence(self):
+        """Companion to the absent-role control: an EXPLICIT role null on an
+        attributed manifest is equally unattributable to the role filters -- same
+        exit 2. Distinguishes 'no role recorded' from the writer's deliberate
+        unattributed scope exclusion, which is fleet_task=null, not role."""
+        write_manifest(self.runs, 'r1', TASK_A, 'implementer', 'local', 'qwen4-a3b',
+                       'committed', '2026-12-11T10:00:00Z', commit='a' * 40,
+                       branch='impl/roleless2')
+        write_manifest(self.runs, 'r2', TASK_B, 'implementer', 'local', 'qwen4-a3b',
+                       'no_op', '2026-12-12T10:00:00Z', branch='impl/roleless2',
+                       role_null=True)
+        r = self.run_d22(extra=['--no-criterion'])
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn('r2', r.stderr)
+
+    def test_unattributed_roleless_run_stays_out_of_scope(self):
+        """Positive control for the two above: fleet_task null is the writer's
+        deliberate scope exclusion (unattributed dispatch), so its missing role is
+        NOT incomplete evidence -- the reading stays exit 0 and does not measure
+        the manifest. Turning every role-less manifest into an error would make
+        this red."""
+        write_manifest(self.runs, 'r1', TASK_A, 'implementer', 'local', 'qwen4-a3b',
+                       'committed', '2026-12-11T10:00:00Z', commit='a' * 40,
+                       branch='impl/unattributed')
+        write_manifest(self.runs, 'r2', None, 'implementer', 'local', 'qwen4-a3b',
+                       'committed', '2026-12-12T10:00:00Z', commit='b' * 40,
+                       branch='impl/unattributed', omit=('role',))
+        r = self.run_d22(extra=['--no-criterion'])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_invalid_manifest_is_excluded_and_reported_once(self):
+        """Regression (counterexample, d22-invalid-sample-reuse): two same-seat
+        engine_unavailable manifests missing commit used to be validated once
+        (error recorded) and then MEASURED anyway -- the sample loop re-admitted
+        them, fabricating missed_switches=1 alongside the exit 2. A manifest that
+        fails validation is reported once and excluded from every measurement
+        collection: exactly one error line naming it, and sample_size=0 even
+        though the streak would be a crossing without the exclusion. Removing the
+        exclusion makes this red (a second r1 error line / sample_size=2)."""
+        write_manifest(self.runs, 'r1', TASK_A, 'implementer', 'local', 'qwen4-a3b',
+                       'engine_unavailable', '2026-12-10T11:00:00Z',
+                       branch='fix/x14', omit=('commit',))
+        write_manifest(self.runs, 'r2', TASK_A, 'implementer', 'local', 'qwen4-a3b',
+                       'engine_unavailable', '2026-12-10T12:00:00Z',
+                       branch='fix/x14', omit=('commit',))
+        r = self.run_d22(extra=['--no-criterion'])
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(len([l for l in r.stderr.splitlines() if 'r1' in l]), 1)
+        self.assertEqual(len([l for l in r.stderr.splitlines() if 'r2' in l]), 1)
+        self.assertIn('sample_size=0', r.stdout)
+
+    def test_manifest_missing_started_at_reports_one_error(self):
+        """Regression (counterexample, d22-invalid-sample-reuse): a manifest
+        missing started_at used to be counted twice -- once by the required-field
+        validation and again by the sample loop's timestamp check on the same
+        manifest. Each candidate is validated once; one error line per manifest."""
+        write_manifest(self.runs, 'r1', TASK_A, 'implementer', 'local', 'qwen4-a3b',
+                       'no_op', '2026-12-10T11:00:00Z', branch='fix/x15',
+                       omit=('started_at',))
+        r = self.run_d22(extra=['--no-criterion'])
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(len([l for l in r.stderr.splitlines() if 'r1' in l]), 1)
+
+    def test_invalid_manifest_cannot_fabricate_a_streak(self):
+        """The measurement half of d22-invalid-sample-reuse: a VALID manifest
+        (committed) plus an INVALID sibling (no commit key) on the same task must
+        not produce missed_switches=1 -- the invalid sibling is excluded from the
+        sample, so the trailing streak is 0. Exit 2 still fires (incomplete
+        evidence) and the printed reading must say missed_switches=0."""
+        write_manifest(self.runs, 'r1', TASK_A, 'implementer', 'local', 'qwen4-a3b',
+                       'committed', '2026-12-10T11:00:00Z', commit='a' * 40,
+                       branch='fix/x16')
+        write_manifest(self.runs, 'r2', TASK_A, 'implementer', 'local', 'qwen4-a3b',
+                       'engine_unavailable', '2026-12-10T12:00:00Z',
+                       branch='fix/x16', omit=('commit',))
+        r = self.run_d22(extra=['--no-criterion'])
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn('missed_switches=0', r.stdout)
+
+    def test_fractional_timestamp_truncates_not_rounds(self):
+        """Regression (counterexample, d22-fraction-rounding): the ordering key
+        must carry no precision the fleet's timestamp format does not have --
+        dispatch-strike's Date.parse keeps milliseconds, so digits past the
+        third are truncated, never rounded up. Pinned shape (astra's): r1 no_op
+        at 11:00:01Z, r2 committed at 11:00:00.9999999Z, r3 no_op at 11:00:02Z.
+        Truncated, r2 (…00.999) precedes both failures: the trailing streak is
+        r2's commit-then-r1-then-r3 tail -> r1,r3 = 2 same-seat failures ->
+        missed_switches=1. Rounded, r2 jumps to 11:00:01.000, sorts AFTER r1
+        (filename tie-break cannot save it: 11:00:01.000 > 11:00:01.000 tie ->
+        r1 < r2 by name, so r1 first, then r2 commit, then r3: trailing streak 1)
+        and the crossing is hidden. Removing truncation (round instead) makes
+        this red (missed_switches=0)."""
+        write_manifest(self.runs, 'r1', TASK_A, 'implementer', 'local', 'qwen4-a3b',
+                       'no_op', '2026-12-10T11:00:01Z', branch='fix/x17')
+        write_manifest(self.runs, 'r2', TASK_A, 'implementer', 'local', 'qwen4-a3b',
+                       'committed', '2026-12-10T11:00:00.9999999Z', commit='a' * 40,
+                       branch='fix/x17')
+        write_manifest(self.runs, 'r3', TASK_A, 'implementer', 'local', 'qwen4-a3b',
+                       'no_op', '2026-12-10T11:00:02Z', branch='fix/x17')
+        r = self.run_d22(extra=['--no-criterion'])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('missed_switches=1', r.stdout)
+        self.assertIn(TASK_A, r.stdout)
 
 
 class D22LivePathCase(unittest.TestCase):

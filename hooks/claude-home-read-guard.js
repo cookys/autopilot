@@ -1136,6 +1136,14 @@ function makeUnrelatedDir(cfgDirs) {
     return true;
   };
 }
+// astra g2 (01M9SR0FB3BSVNRP8ZT2NPXARR): readdirSync with withFileTypes can throw EACCES/EPERM from
+// an entry's fallback lstat after enumeration succeeds. Such an entry failure must NOT become an
+// empty listing (that discards the whole listing); only a scandir failure on the requested dir
+// itself may. Node reports the failing path on the error: scandir failure carries e.path === dir,
+// an entry failure carries a child path (or none at all, which stays fail closed).
+function scandirFailureOn(dir, e) {
+  return Boolean(e) && e.path === dir;
+}
 function readGlobEntries(dir, budget, matchSeg) {
   if (Date.now() >= budget.deadline) return null;
   if (budget.dirs >= budget.maxDirs) return null;
@@ -1143,8 +1151,10 @@ function readGlobEntries(dir, budget, matchSeg) {
   try { ents = fs.readdirSync(dir, { withFileTypes: true }); }
   catch (e) {
     if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) return [];
-    // EACCES/EPERM below: empty only when the dir provably cannot reach a config dir.
-    if (e && (e.code === 'EACCES' || e.code === 'EPERM') && budget.unrelatedDir && budget.unrelatedDir(dir)) return [];
+    // EACCES/EPERM below: empty only when the failure is a scandir failure on the requested dir
+    // itself (e.path === dir) AND the dir provably cannot reach a config dir. An entry-level
+    // metadata failure keeps the fail-closed null: the listing exists, only one entry is unreadable.
+    if (e && (e.code === 'EACCES' || e.code === 'EPERM') && scandirFailureOn(dir, e) && budget.unrelatedDir && budget.unrelatedDir(dir)) return [];
     return null;
   }
   if (Date.now() >= budget.deadline) return null;

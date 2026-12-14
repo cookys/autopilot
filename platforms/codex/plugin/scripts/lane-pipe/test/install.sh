@@ -16,35 +16,60 @@ server.listen(0, '127.0.0.1', async () => {
   try {
     const env = {
       HOME:root, XDG_CONFIG_HOME:root, PATH:root+':'+process.env.PATH,
+      // Isolate every git config scope from the host: no system config, and
+      // no stray GIT_CONFIG_* inherited from the caller. The positive install
+      // adds GIT_CONFIG_GLOBAL=root/.gitconfig below (its fixture identity);
+      // each negative fixture overrides it with its own file or /dev/null.
+      GIT_CONFIG_NOSYSTEM:'1', GIT_CONFIG_SYSTEM:'/dev/null',
       AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL:'http://127.0.0.1:'+server.address().port
     }
     const cfg = root+'/autopilot/lane-pipe.env'
     fs.writeFileSync(root+'/fleet', '#!/bin/sh\nexit 0\n', {mode:0o700})
-    // Fixture identity: HOME is the temp root, so the installer's global-config
-    // lookup reads this file. The negative control below points HOME at an
-    // empty dir and nulls GIT_CONFIG_GLOBAL, so no identity is reachable.
+    // Fixture identity: the positive install reads this file via
+    // GIT_CONFIG_GLOBAL. The negatives below each point GIT_CONFIG_GLOBAL at
+    // their own file (or /dev/null) and set HOME to an empty dir;
+    // GIT_CONFIG_NOSYSTEM=1 in env keeps a system-provided identity from
+    // masking the expected failure.
     fs.writeFileSync(root+'/.gitconfig','[user]\n\tname = Installer Fixture\n\temail = installer@example.invalid\n')
     fs.mkdirSync(root+'/empty-home')
     const args = ['install.sh','--seat','host/seat','--repo',root,'--hetero-clone',root,
       '--worktree-root',root+'/work trees','--state-dir',root+'/state','--quota','2',
       '--endpoint','qwen_local','--model','fixture','--session','example']
-    const install = () => execFile('bash',args,{env})
-    // Negative control: with no reachable git identity the install must fail
-    // before any config is written, and the message must name the two config
-    // commands to run. Runs before the positive install so the config-absent
-    // assertion is real.
-    fs.mkdirSync(root+'/no-clone')
-    const noIdArgs = [...args]
-    noIdArgs[noIdArgs.indexOf('--hetero-clone')+1] = root+'/no-clone'
-    const noIdErr = await execFile('bash',noIdArgs,{env:{...env,HOME:root+'/empty-home',GIT_CONFIG_GLOBAL:'/dev/null'}})
-      .then(()=>{throw new Error('install succeeded despite missing git identity')},e=>{
-        assert.equal(e.code,1,'expected exit 1, got '+(e.code||'?'))
-        return e.stderr
-      })
-    assert.ok(noIdErr.includes('hetero clone 缺 git 身分'),noIdErr)
-    assert.ok(noIdErr.includes('git -C '+root+'/no-clone config user.name'),noIdErr)
-    assert.ok(noIdErr.includes('git -C '+root+'/no-clone config user.email'),noIdErr)
-    assert.ok(!fs.existsSync(cfg),'config written despite missing git identity')
+    const install = () => execFile('bash',args,{env:{...env,GIT_CONFIG_GLOBAL:root+'/.gitconfig'}})
+    // Negative control runner: the install must fail before any config is
+    // written, and the message must name the two config commands to run.
+    // Each call uses a fresh clone dir, so the config-absent assertion is real.
+    const expectIdRefusal = async (label, gitconfig) => {
+      const clone = root+'/neg-'+label
+      fs.mkdirSync(clone)
+      if (gitconfig !== null) fs.writeFileSync(root+'/neg-'+label+'.gitconfig', gitconfig)
+      const negArgs = [...args]
+      negArgs[negArgs.indexOf('--hetero-clone')+1] = clone
+      const err = await execFile('bash',negArgs,{env:{...env,
+        HOME:root+'/empty-home',
+        GIT_CONFIG_GLOBAL: gitconfig===null ? '/dev/null' : root+'/neg-'+label+'.gitconfig'}})
+        .then(()=>{throw new Error('install succeeded despite missing git identity ('+label+')')},e=>{
+          assert.equal(e.code,1,'expected exit 1 ('+label+'), got '+(e.code||'?'))
+          return e.stderr
+        })
+      assert.ok(err.includes('hetero clone 缺 git 身分'),label+': '+err)
+      assert.ok(err.includes('git -C '+clone+' config user.name'),label+': '+err)
+      assert.ok(err.includes('git -C '+clone+' config user.email'),label+': '+err)
+      assert.ok(!fs.existsSync(cfg),'config written despite missing git identity ('+label+')')
+    }
+    // (a) no identity reachable at all
+    await expectIdRefusal('both', null)
+    // (b) git config returns 0 for an explicitly empty value, and a quoted
+    // whitespace-only value (" ") passes a -n length test, yet Git rejects
+    // both during dispatch commits. The name is refused empty, with quoted
+    // whitespace, and the email is refused explicitly empty (valid name).
+    await expectIdRefusal('empty-name', '[user]\n\tname =\n\temail = installer@example.invalid\n')
+    await expectIdRefusal('whitespace-name', '[user]\n\tname = " \\t "\n\temail = installer@example.invalid\n')
+    await expectIdRefusal('empty-email', '[user]\n\tname = Installer Fixture\n\temail =\n')
+    // (c) per-key isolation: each fixture removes exactly one key, so deleting
+    // either individual lookup turns its control red.
+    await expectIdRefusal('name-only', '[user]\n\temail = installer@example.invalid\n')
+    await expectIdRefusal('email-only', '[user]\n\tname = Installer Fixture\n')
     const {stdout} = await install()
     for (const key of ['git identity','dispatch-hetero.sh','fleet','node','git','gateway'])
       assert.ok(stdout.split('\n').includes(key+' ok'),stdout)

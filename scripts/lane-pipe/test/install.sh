@@ -59,9 +59,13 @@ server.listen(0, '127.0.0.1', async () => {
     }
     // (a) no identity reachable at all
     await expectIdRefusal('both', null)
-    // (b) git config returns 0 for an explicitly empty value; an empty name
-    // must still be refused even though the email is set.
+    // (b) git config returns 0 for an explicitly empty value, and a quoted
+    // whitespace-only value (" ") passes a -n length test, yet Git rejects
+    // both during dispatch commits. The name is refused empty, with quoted
+    // whitespace, and the email is refused explicitly empty (valid name).
     await expectIdRefusal('empty-name', '[user]\n\tname =\n\temail = installer@example.invalid\n')
+    await expectIdRefusal('whitespace-name', '[user]\n\tname = " \\t "\n\temail = installer@example.invalid\n')
+    await expectIdRefusal('empty-email', '[user]\n\tname = Installer Fixture\n\temail =\n')
     // (c) per-key isolation: each fixture removes exactly one key, so deleting
     // either individual lookup turns its control red.
     await expectIdRefusal('name-only', '[user]\n\temail = installer@example.invalid\n')

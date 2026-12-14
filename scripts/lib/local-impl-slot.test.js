@@ -755,6 +755,29 @@ test("--probe-only implementer keeps the routing-table model override against a 
   assert.equal(parsed.model, tableModel);
 });
 
+test("--probe-only implementer rejects a preferred seat whose served id the roster does not recognize", async (t) => {
+  // Negative control for the preferred-seat roster guard (local-impl-slot.js --probe-only):
+  // the preferred endpoint answers 200 but serves ONLY an id the roster rejects for it —
+  // not the env model, not the table-qualified model. probeLocalHealth keeps that first
+  // served id (the rename path), so without the guard the unguarded preferred probe
+  // accepts it and skips the healthy qwen_local fallback: dispatch would hit
+  // [claude-code:unrecognized_model]. Removing the guard makes this test red — the probe
+  // exits 0 and chooses qwen4_35b_local with the rejected id.
+  const rejected = "some-unknown-preferred-id";
+  const qwen4 = await startServing(t, "qwen4_35b", rejected);
+  const qwen = await startServing(t, "qwen", "qwen-local");
+  const env = readyEnv({ ...qwen4.env, ...qwen.env });
+  const { file, dir } = fakeLocalFirstTable({ endpoints: ["qwen4_35b_local", "qwen_local"] });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const got = await spawnProbe(file, env, "implementer");
+  assert.equal(got.code, 0, got.err);
+  const parsed = JSON.parse(got.out);
+  assert.equal(parsed.choose, true);
+  assert.equal(parsed.endpoint, "qwen_local");
+  assert.equal(parsed.model, "qwen-local");
+  assert.match(got.err, /some-unknown-preferred-id/);
+});
+
 test("--probe-only hands without role_endpoints still probes every endpoint", async (t) => {
   const { env, servers } = await fakeHealthEndpoints(t);
   const { file, dir } = fakeLocalFirstTable();

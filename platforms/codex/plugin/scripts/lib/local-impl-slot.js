@@ -722,9 +722,18 @@ async function main() {
       // overrides the env-derived id so the probe emits the gateway's qualified name when
       // it serves it (probeLocalHealth keeps the first served id when the id is renamed).
       const preferredInfo = endpointInfo(process.env, preferred);
+      const configuredModel = typeof roleRow.model === 'string' && roleRow.model ? roleRow.model : preferredInfo.model;
       if (typeof roleRow.model === 'string' && roleRow.model) preferredInfo.model = roleRow.model;
+      // The qualified id passes through unguarded (the routing table's own model); any
+      // OTHER served id is a substitution — probeLocalHealth kept the first id the gateway
+      // serves — and the roster must judge it like a fallback seat's id, otherwise the
+      // preferred probe accepts it and skips a healthy fallback, exposing dispatch to
+      // [claude-code:unrecognized_model].
+      const preferredGuard = fallbackGuard
+        ? (endpoint, model) => (model === configuredModel ? null : fallbackGuard(endpoint, model))
+        : null;
       // Single-endpoint call: no rotation, no lease branch (probe context has no leaseConfig).
-      result = await chooseEndpoint(process.env, [preferred], { [preferred]: preferredInfo });
+      result = await chooseEndpoint(process.env, [preferred], { [preferred]: preferredInfo }, undefined, preferredGuard);
       if (!result.choose && pool.length) {
         const poolResult = await chooseEndpoint(process.env, pool.filter((ep) => ep !== preferred), {}, undefined, fallbackGuard);
         if (poolResult.choose) result = poolResult;

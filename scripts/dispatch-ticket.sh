@@ -160,7 +160,9 @@ ticket_fields="$(printf '%s' "$show_json" | node -e '
     let o; try { o = JSON.parse(s.slice(i, j + 1)); } catch { process.exit(1); }
     if (!o || typeof o !== "object") process.exit(1);
     const title = String(o.title || "").trim();
-    const body = String(o.goal || o.body || "").trim();
+    const body = String(o.body || "").trim();
+    const ticketGoal = String(o.goal || "").trim();
+    const context = [...new Set([ticketGoal, body].filter(Boolean))].join("\n\n");
     const rawItems = o.done_when ?? o.done_when_items;
     const list = Array.isArray(rawItems) ? rawItems : rawItems?.items;
     const items = Array.isArray(list)
@@ -173,7 +175,7 @@ ticket_fields="$(printf '%s' "$show_json" | node -e '
       if (m) repo = m[1];
     }
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(repo)) repo = "";
-    process.stdout.write(JSON.stringify({ title, body, done_when: items, repo }));
+    process.stdout.write(JSON.stringify({ title, body: context, done_when: items, repo }));
   });')" || {
   echo "dispatch-ticket: fleet task show $TICKET printed no parseable JSON object" >&2
   exit 3
@@ -271,11 +273,13 @@ ticket_run_cmd() { # prints the ticket-run command this script starts (engine ar
 
 # ---- 5. --dry-run -------------------------------------------------------------------------------------
 if [ "$DRY_RUN" -eq 1 ]; then
+  brief_file="${brief_file}.dry"
   mkdir -p "$(dirname "$brief_file")" || exit 4
   write_brief "$brief_file" || exit 4
-  printf 'brief: %s\nwould run: ' "$brief_file"
+  cat "$brief_file"
+  printf 'brief: %s\n\nwould run:\n  ' "$brief_file"
   ticket_run_cmd
-  printf '\n'
+  printf '\nneeds_spec=%s\n' "$([ "$needs_spec" -eq 1 ] && echo true || echo false)"
   exit 0
 fi
 

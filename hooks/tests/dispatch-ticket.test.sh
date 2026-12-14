@@ -20,7 +20,7 @@ touch "$HOME/started"
 STUB
 chmod +x "$AUTOPILOT_FLEET_BIN" "$DISPATCH_TICKET_TICKET_RUN"
 id=01M9RGEMT45SDZMXAA0STQQ20C
-brief="$HOME/.autopilot/state/dispatch-ticket/$id.md"
+brief="$HOME/.autopilot/state/dispatch-ticket/$id.md.dry"
 printf '%s\n' '{"title":"A goal","done_when":{"items":["first","second"]}}' > "$HOME/ticket.json"
 out="$(timeout 30 bash "$root/scripts/dispatch-ticket.sh" "$id" --dry-run)"
 [[ "$out" == *"$brief"* && "$out" == *'would run:'* ]]

@@ -246,6 +246,33 @@ class D12Case(unittest.TestCase):
         self.assertIn('backlogged_inflow=1', r.stdout)
         self.assertIn('seat=seat-b', r.stdout)
 
+    def test_pathed_lane_with_generation_suffix_resolves_to_its_seat(self):
+        """Regression (negative control for lane normalization): a manifest whose lane is a
+        courier-pathed, generation-suffixed address (`ns/courier/seat-b@gen9`) and whose fleet
+        task has NO hub row must still attribute to seat-b: the lane lookup and the recorded
+        claim run through the same path/generation normalization the floor seats and hub owners
+        get, resolving to the seat's SHORT name. Without it the raw lane misses the seat index,
+        the manifest stays pending, and alongside a measured clean assignment the reading prints
+        a FALSE ZERO inflow (exit 0 instead of the criterion failure)."""
+        seats = [
+            {'seat': 'seat-a', 'queued': 1, 'startable': 1, 'startable_tasks': [
+                {'task_id': '01M9SX2R5YMT7FYCQQ1T9T03NR', 'title': 'free'}]},
+            {'seat': 'seat-b', 'queued': 2, 'startable': 0, 'capped': 'budget',
+             'startable_tasks': []},
+        ]
+        self.manifest('hetero-01M9SX2R5YMT7FYCQQ1T9T03NS-1.manifest.json', 'r-pathed',
+                      stamp(120), lane='ns/courier/seat-b@gen9')  # no fleet_task, no hub row
+        self.manifest('hetero-01M9SX2R5YMT7FYCQQ1T9T03NR-1.manifest.json', 'r-clean',
+                      stamp(60), lane='seat-a')
+        r = self.run_d12(seats, [])
+        self.assertEqual(r.returncode, 1,
+                         'pathed lane went unattributed and the inflow read as a false zero:\n'
+                         'stdout=%s\nstderr=%s' % (r.stdout, r.stderr))
+        self.assertIn('backlogged_inflow=1', r.stdout)
+        self.assertIn('seat=seat-b', r.stdout)
+        self.assertIn('r-pathed', r.stdout)
+        self.assertIn('pending=0', r.stdout)
+
     def test_duplicate_short_names_are_ambiguous_evidence(self):
         """Two floor seats sharing one short name (different couriers, same member) cannot be
         told apart: the collision is ambiguous evidence (exit 2), never a silent overwrite."""
@@ -336,6 +363,34 @@ class D12Case(unittest.TestCase):
                                    capture_output=True, text=True, env=env)
                 self.assertEqual(r.returncode, 2, 'accepted malformed floor %s:\n%s' % (doc, r.stderr))
 
+    def test_incomplete_courier_entry_is_incomplete_evidence(self):
+        """Regression (negative control for courier completeness): a legacy {couriers:[...]}
+        entry that ITSELF carries complete:false or error:"partial" alongside a valid seats
+        array is incomplete floor evidence: the run exits 2 before consuming its seats.
+        --no-criterion keeps the fixture-provenance --expect refusal out of the picture, so
+        exit 2 can only come from the courier check (before the fix this read completes clean
+        and exits 0)."""
+        for doc in ('{"couriers": [{"complete": false, "seats": [{"seat": "seat-a", "startable": 1}]}]}',
+                    '{"couriers": [{"error": "partial", "seats": [{"seat": "seat-a", "startable": 1}]}]}'):
+            with self.subTest(doc=doc):
+                path = os.path.join(self.scratch, 'bad-courier-floor.json')
+                write(path, doc)
+                env = dict(os.environ)
+                env['HOME'] = self.home
+                env['TMPDIR'] = self.home
+                env['AUTOPILOT_FLEET_BIN'] = self.stub
+                env['AUTOPILOT_FLEET_FLOOR_JSON'] = path
+                env['AUTOPILOT_FLEET_TASKS_JSON'] = self.tasks_file([])
+                env['AUTOPILOT_DISPATCH_RUNS_DIR'] = self.runs
+                env['AUTOPILOT_STATE_DIR'] = self.state
+                r = subprocess.run([sys.executable, '-B', D12, '--repo', self.repo,
+                                    '--no-criterion'],
+                                   capture_output=True, text=True, env=env)
+                self.assertEqual(r.returncode, 2,
+                                 'accepted incomplete courier %s:\nstdout=%s\nstderr=%s'
+                                 % (doc, r.stdout, r.stderr))
+                self.assertIn('incomplete', r.stderr.lower())
+
     def test_seat_without_capacity_signal_fails_on_evidence(self):
         """A named seat carrying no capacity signal at all (no capped, stale, startable_tasks
         or startable) cannot be judged: counting it as measured and clean would fail open.
@@ -344,6 +399,21 @@ class D12Case(unittest.TestCase):
         self.manifest('hetero-01M9SX2R5YMT7FYCQQ1T9T03NS-1.manifest.json', 'r1', stamp(120), lane='seat-a')
         r = self.run_d12(seats, [])
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn('capacity evidence', r.stderr.lower())
+
+    def test_boolean_startable_is_not_capacity_evidence(self):
+        """Regression (negative control for boolean-as-count): JSON `startable:true` is a
+        BOOLEAN, not an integer capacity count -- Python booleans subclass int, so an
+        isinstance check accepts it and the seat's assignment counts as measured and clean
+        despite missing integer capacity evidence. The seat carries no capacity signal: exit 2.
+        Before the fix this read passes validation, judges the seat clean, and exits 0."""
+        seats = [{'seat': 'seat-a', 'queued': 1, 'startable': True}]
+        self.manifest('hetero-01M9SX2R5YMT7FYCQQ1T9T03NS-1.manifest.json', 'r1', stamp(120),
+                      lane='seat-a')
+        r = self.run_d12(seats, [])
+        self.assertEqual(r.returncode, 2,
+                         'boolean startable passed as capacity evidence:\n'
+                         'stdout=%s\nstderr=%s' % (r.stdout, r.stderr))
         self.assertIn('capacity evidence', r.stderr.lower())
 
     def test_ambiguous_seat_address_is_evidence_failure(self):

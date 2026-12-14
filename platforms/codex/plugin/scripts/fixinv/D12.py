@@ -20,18 +20,21 @@ Observations (all read-only; this script never writes a fleet task, never dispat
                         identity is another project's and is skipped, a reading whose own identity
                         cannot be resolved fails closed), to the --window-s hours old by
                         `started_at`. Attribution, first match wins: the manifest `lane`
-                        when it equals a floor seat's short name, else the manifest `fleet_task`
-                        resolved through the hub row's owner (assignee_addr/owner), else the
-                        task id printed in the manifest name (refill dispatches). Seat identities
-                        are compared as short names (the segment after the last `/`); two floor
-                        seats sharing one short name is ambiguous evidence and fails the run. A
-                        manifest nobody can attribute is PENDING, never dropped.
+                        when it resolves to a floor seat's short name (courier path and
+                        generation suffix stripped, like every identity shape), else the
+                        manifest `fleet_task` resolved through the hub row's owner
+                        (assignee_addr/owner), else the task id printed in the manifest name
+                        (refill dispatches). Seat identities are compared as short names (the
+                        segment after the last `/`); two floor seats sharing one short name is
+                        ambiguous evidence and fails the run. A manifest nobody can attribute is
+                        PENDING, never dropped.
   * seat capacity      `fleet patrol floor --all --json` (AUTOPILOT_FLEET_BIN, else `fleet`):
                         `{seats:[{seat, queued, startable?, startable_tasks?, stale?, capped?}]}`,
                         the older `{couriers:[{seats}]}` envelope accepted (hooks/subagent-refill.js
                         floorSeats). A document that is an error object, an explicitly incomplete
-                        envelope, or carries malformed seat/courier entries is missing evidence
-                        (exit 2), never a clean zero. A seat is backlogged when it carries `capped`,
+                        envelope, a courier entry carrying its own error / complete=false, or
+                        carries malformed seat/courier entries is missing evidence (exit 2),
+                        never a clean zero. A seat is backlogged when it carries `capped`,
                         is `stale`, or every `startable_tasks` row is budget_capped or held by
                         another seat's live task wait / ball holder (the subagent-refill
                         isStartableTask rules). A NAMED seat carrying no capacity signal at all
@@ -188,6 +191,11 @@ def read_floor_document(text: str, what: str):
             if not isinstance(courier, dict) or not isinstance(courier.get('seats'), list):
                 raise EvidenceError('%s: a courier entry carries no seats array (%r)'
                                     % (what, courier))
+            if courier.get('error'):
+                raise EvidenceError('%s: incomplete courier entry (%s)'
+                                    % (what, _one_line(courier.get('error'))))
+            if courier.get('complete') is False:
+                raise EvidenceError('%s: incomplete courier entry (complete=false)' % what)
             for seat in courier['seats']:
                 _seat_row_ok(seat, what, 'couriers')
                 seats.append(seat)
@@ -336,9 +344,11 @@ def seat_is_backlogged(seat, by_id, member: str) -> bool:
         # No list: the floor's integer `startable` is the only capacity signal (the hook's
         # legacy fallback). Absent entirely -> no capacity evidence for this seat.
         startable = seat.get('startable')
-        if isinstance(startable, int) and startable <= 0:
+        # `type(...) is int`, not isinstance: JSON booleans subclass Python int, and a
+        # startable:true/false flag is NOT an integer capacity count.
+        if type(startable) is int and startable <= 0:
             return True
-        if isinstance(startable, int):
+        if type(startable) is int:
             return False
         # No capacity signal at all: the caller has already refused the run (measure() checks
         # every named seat for one); this seat simply carries none.
@@ -515,6 +525,14 @@ def load_manifests(args, window_s, now, repo_identity):
     return inputs, manifests, runs_dir
 
 
+def _short_member(name: str) -> str:
+    """The seat SHORT name a floor seat, hub owner or manifest lane resolves to: the segment
+    after the last `/` (courier path) with the `@generation` suffix stripped. Every identity
+    shape in a reading runs through this before comparison or recording."""
+    member = name[name.rfind('/') + 1:]
+    return re.sub(r'@[^/]*$', '', member)
+
+
 def seat_index(seats):
     """Seat identities by SHORT name (the segment after the last `/`): the floor's `seat` may
     carry a courier path or a session generation suffix, while the manifest lane / hub owner
@@ -524,9 +542,7 @@ def seat_index(seats):
     evidence: a collision would silently overwrite one seat with another."""
     by_member = {}
     for seat in seats:
-        member = seat['seat'].strip()
-        member = member[member.rfind('/') + 1:]
-        member = re.sub(r'@[^/]*$', '', member)
+        member = _short_member(seat['seat'].strip())
         if not member:
             raise EvidenceError('ambiguous evidence: floor seat %r has no usable short name'
                                 % seat.get('seat'))
@@ -549,8 +565,7 @@ def _owner_member(tid, by_id, seats_by_member):
     owner = row_owner(hub)
     if not owner:
         return ''
-    member = owner[owner.rfind('/') + 1:]
-    member = re.sub(r'@[^/]*$', '', member)
+    member = _short_member(owner)
     return member if member in seats_by_member else ''
 
 
@@ -568,9 +583,13 @@ def attribute(manifest, seats_by_member, by_id, task_ids_from_name):
     claims = []
     lane = manifest['lane']
     if lane:
-        seat = seats_by_member.get(lane.strip())
-        if seat:
-            claims.append(lane.strip())
+        # The lane may carry a courier path or a session generation suffix (any identity shape);
+        # it resolves to the same SHORT name the floor seats and hub owners resolve to, and the
+        # claim records the resolved short name -- a raw lane lookup would miss the seat index,
+        # leave the manifest pending and read a false zero inflow.
+        member = _short_member(lane.strip())
+        if member in seats_by_member:
+            claims.append(member)
     for tid in (manifest['fleet_task'], task_ids_from_name):
         if not tid:
             continue
@@ -647,7 +666,7 @@ def measure(args, timeout: int):
         # "measured and clean" would fail open. Missing evidence, exit 2.
         if (seat.get('capped') is None and seat.get('stale') is None
                 and not isinstance(seat.get('startable_tasks'), list)
-                and not isinstance(seat.get('startable'), int)):
+                and type(seat.get('startable')) is not int):
             raise EvidenceError('missing evidence: floor seat %r carries no capacity evidence '
                                 '(no capped, stale, startable_tasks or startable)'
                                 % seat.get('seat'))

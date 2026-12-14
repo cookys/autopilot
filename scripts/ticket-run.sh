@@ -1018,25 +1018,48 @@ review_passed() {
   [ "$REVIEW_RC" -eq 0 ] && [ "$REVIEW_STATUS" != no_verdict ] && [ "$VERDICT" = SHIP-AS-IS ]
 }
 
+# review_step_status — classify the CURRENT attempt's review result. ok only for SHIP-AS-IS;
+# rc=0 with any other verdict is needs_fix, never ok.
+review_step_status() {
+  if review_passed; then
+    printf 'ok'
+  elif [ "$REVIEW_RC" -ne 0 ]; then
+    printf 'rc=%s' "$REVIEW_RC"
+  else
+    printf 'needs_fix'
+  fi
+}
+
 REVIEW_RESENT=0
 # astra review-resend-history: the re-send overwrites REVIEW_LOG/REVIEW_STARTED/REVIEW_ENDED
 # (run_review reassigns them), so the first attempt's record is captured here BEFORE the
 # re-send runs, and the re-send's own record separately. Each call site then records the
 # first attempt and the re-send as two steps in chronological order, each with its own
 # log path and timestamps — never one attempt's numbers copied onto the other, and never
-# the re-send recorded before the attempt it re-sends.
+# the re-send recorded before the attempt it re-sends. astra review-first-status: the
+# first attempt's STEP STATUS is captured before the re-send too — the re-send's
+# REVIEW_STEP_STATUS must never be recorded onto the first attempt's step.
 REVIEW_FIRST_LOG=""
 REVIEW_FIRST_STARTED=""
 REVIEW_FIRST_ENDED=""
+REVIEW_FIRST_STATUS=""
 REVIEW_RESEND_LOG=""
 REVIEW_RESEND_STARTED=""
 REVIEW_RESEND_ENDED=""
 review_with_retry() {
   REVIEW_FIRST_LOG="$1"
   REVIEW_RESEND_LOG=""
+  REVIEW_FIRST_STATUS=""
   run_review "$@"
   REVIEW_FIRST_STARTED="$REVIEW_STARTED"
   REVIEW_FIRST_ENDED="$REVIEW_ENDED"
+  # astra review-first-status: the FIRST attempt's own classification is captured now, before
+  # any re-send. The re-send overwrites REVIEW_RC/REVIEW_STATUS (and the verdict) with the
+  # second attempt's, so both rounds must record the first attempt with ITS status — a
+  # no_verdict followed by a SHIP-AS-IS re-send records the attempt as rc=1, never as ok.
+  # (The no_verdict attempt's own review_passed is false on both legs, so "ok" here can
+  # only be a genuine SHIP-AS-IS first attempt.)
+  REVIEW_FIRST_STATUS="$(review_step_status)"
   # depth0-E (2): status=no_verdict means the review produced NO verdict at all (transport,
   # timeout, unparseable, untrusted workspace) — it is not a judgement about the branch, so
   # the ladder must not read it as findings. Re-send the SAME review once, same seat, same
@@ -1046,21 +1069,18 @@ review_with_retry() {
     REVIEW_RESENT=1
     { printf '\n--- no_verdict: re-sending the same review once ---\n'; } >>"$REVIEW_LOG" 2>/dev/null || true
     REVIEW_STDOUT_NV="$(mktemp -t ticket-run-review-nv-XXXXXX.out)"
-    run_review "$REVIEW_LOG" "$REVIEW_STDOUT_NV"
+    # astra review-resend-log: the re-send gets its OWN log file. run_review reassigns
+    # REVIEW_LOG, so passing the original log in would point the re-send record at the same
+    # file as the first attempt (both entries referencing one log) and interleave the two
+    # attempts' stderr into a single file. A fresh mktemp keeps each attempt's evidence whole.
+    REVIEW_RESEND_LOG="$(mktemp -t ticket-run-review-resend-XXXXXX.log)"
+    run_review "$REVIEW_RESEND_LOG" "$REVIEW_STDOUT_NV"
     # astra review-resend-history: keep the re-send's own log/timestamps so the resend step
     # records the second attempt, not a copy of the first.
-    REVIEW_RESEND_LOG="$REVIEW_LOG"
     REVIEW_RESEND_STARTED="$REVIEW_STARTED"
     REVIEW_RESEND_ENDED="$REVIEW_ENDED"
   fi
-  # ok only for SHIP-AS-IS. rc=0 with any other verdict is needs_fix, never ok.
-  if review_passed; then
-    REVIEW_STEP_STATUS="ok"
-  elif [ "$REVIEW_RC" -ne 0 ]; then
-    REVIEW_STEP_STATUS="rc=$REVIEW_RC"
-  else
-    REVIEW_STEP_STATUS="needs_fix"
-  fi
+  REVIEW_STEP_STATUS="$(review_step_status)"
 }
 
 # round-1 review
@@ -1079,8 +1099,9 @@ REVIEW_STDOUT="$(mktemp -t ticket-run-review-XXXXXX.out)"
 review_with_retry "$REVIEW_LOG" "$REVIEW_STDOUT"
 LAST_REVIEW="$(review_receipt_path "$VERDICT")"
 # astra review-resend-history: record the FIRST attempt, then the re-send (if any), each
-# with its own log path and timestamps — never one attempt's numbers copied onto the other.
-record_step "review" "$REVIEW_STEP_STATUS" "$HEAD_SHA" "$REVIEW_FIRST_LOG" "$REVIEW_FIRST_STARTED" "$REVIEW_FIRST_ENDED"
+# with its own log path, timestamps AND status — the first attempt carries its OWN
+# classification (REVIEW_FIRST_STATUS), never the re-send's.
+record_step "review" "$REVIEW_FIRST_STATUS" "$HEAD_SHA" "$REVIEW_FIRST_LOG" "$REVIEW_FIRST_STARTED" "$REVIEW_FIRST_ENDED"
 if [ -n "$REVIEW_RESEND_LOG" ]; then
   record_step "review_resend" "$REVIEW_STEP_STATUS" "$HEAD_SHA" "$REVIEW_RESEND_LOG" "$REVIEW_RESEND_STARTED" "$REVIEW_RESEND_ENDED"
 fi
@@ -1177,8 +1198,14 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   fi
   LAST_REVIEW="$(review_receipt_path "$VERDICT")"
   # astra review-resend-history: round 2 keeps its own history too — the first attempt of
-  # the round, then the resend (if any), each with its own log and timestamps.
-  record_step "review_r$ROUNDS" "$REVIEW_STEP_STATUS" "$HEAD_SHA" "$REVIEW_FIRST_LOG" "$REVIEW_FIRST_STARTED" "$REVIEW_FIRST_ENDED"
+  # the round, then the resend (if any), each with its own log, timestamps AND status.
+  # astra review-first-status: the first attempt carries its OWN classification with the
+  # round-2 suffix, never the re-send's (a no_verdict followed by a SHIP-AS-IS re-send
+  # records the first attempt as rc=1, not as ok_r2).
+  FIRST_R2_STATUS="$REVIEW_FIRST_STATUS"
+  [ "$FIRST_R2_STATUS" = ok ] && FIRST_R2_STATUS=ok_r2
+  [ "$FIRST_R2_STATUS" = needs_fix ] && FIRST_R2_STATUS=needs_fix_r2
+  record_step "review_r$ROUNDS" "$FIRST_R2_STATUS" "$HEAD_SHA" "$REVIEW_FIRST_LOG" "$REVIEW_FIRST_STARTED" "$REVIEW_FIRST_ENDED"
   if [ -n "$REVIEW_RESEND_LOG" ]; then
     record_step "review_r${ROUNDS}_resend" "$REVIEW_STEP_STATUS" "$HEAD_SHA" "$REVIEW_RESEND_LOG" "$REVIEW_RESEND_STARTED" "$REVIEW_RESEND_ENDED"
   fi

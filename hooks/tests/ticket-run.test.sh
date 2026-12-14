@@ -812,13 +812,31 @@ printf 'pass\n' > "$MODE_DIR/suites"
 : > "$FAKE_FLEET_LOG"
 rm -f "$MODE_DIR/review-calls" "$MODE_DIR/hetero-calls"
 STATE="$TEST_TMP/state-nv-resend.json"
-run_ticket "$WORK" "$STATE"
+run_ticket "$WORK" "$TEST_TMP/state-nv-resend.json"
 NV_RC=$?
 assert_eq "0" "$NV_RC" "a no_verdict that ships on the re-send merges (exit 0)"
+# TICKET_OUT is the script's stdout JSON (terminal, rounds...); the STEPS live in the state file.
 assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "terminal merged after the review re-send"
 REVIEW_CALLS_NV="$(cat "$MODE_DIR/review-calls" 2>/dev/null || echo 0)"
 assert_eq "2" "$REVIEW_CALLS_NV" "the review was sent exactly twice"
-assert_eq "ok" "$(step_field "$TICKET_OUT" review_resend status)" "the re-send round is recorded"
+# astra review-first-status: the FIRST attempt answered no_verdict (rc=1) and the re-send
+# shipped. The first attempt's step must carry ITS OWN status (rc=1), never the re-send's
+# ok — one shared REVIEW_STEP_STATUS used to record the unsuccessful attempt as successful.
+assert_neq "$(step_field "$STATE" review status)" "$(step_field "$STATE" review_resend status)" "the first attempt and the re-send record DISTINCT statuses (no_verdict attempt is not recorded as ok)"
+assert_eq "rc=1" "$(step_field "$STATE" review status)" "the no_verdict first attempt records rc=1"
+assert_eq "ok" "$(step_field "$STATE" review_resend status)" "the shipping re-send records ok"
+# astra review-resend-log: the re-send must get its OWN log file, never the first attempt's
+# (run_review reassigns REVIEW_LOG, so passing the original in pointed both entries at one
+# log). Each recorded path preserves its own attempt.
+REVIEW_LOG_FIRST="$(step_field "$STATE" review log)"
+REVIEW_LOG_RESEND="$(step_field "$STATE" review_resend log)"
+assert_neq "$REVIEW_LOG_FIRST" "$REVIEW_LOG_RESEND" "the first attempt and the re-send record DISTINCT log paths"
+# the re-send's log is its own file: it holds the re-send's evidence, not the first attempt's
+assert_file_exists "$REVIEW_LOG_RESEND" "the re-send log file exists"
+if [ -n "$REVIEW_LOG_FIRST" ] && [ -n "$REVIEW_LOG_RESEND" ] && [ "$REVIEW_LOG_FIRST" != "$REVIEW_LOG_RESEND" ]; then
+  grep -q -- 'no_verdict' "$REVIEW_LOG_FIRST" && grep -q -- 'SHIP-AS-IS' "$REVIEW_LOG_FIRST" \
+    && fail "4h: the first attempt's log must not also carry the re-send's evidence"
+fi
 # the implementer was NOT re-dispatched: a missing verdict is not a finding
 IMPL_CALLS_NV="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
 assert_eq "1" "${IMPL_CALLS_NV:-0}" "a no_verdict re-send never starts the implementer ladder"

@@ -106,6 +106,56 @@ test('child seats: one malformed seat keeps the others; all-malformed stays unkn
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+// astra child-partial-absence: the astra child-positive-evidence-loss fix kept the valid
+// seats' evidence but still flat-mapped them into a bare array, so a ticket the valid
+// seats do NOT mention was classified R2 (definitive "no children") on a response that
+// one unreadable seat made partial — unknowable evidence turned into an absence. The fix
+// must report 判不出 for the unmatched ticket whenever ANY seat is unreadable, while the
+// matched ticket keeps its positive R5. Negative control (case a): drop the partial flag
+// (return valid.flatMap unconditionally) and the unmatched ticket flips to R2 — red.
+test('child seats mixed-empty: unmatched ticket is unknowable, not R2', () => {
+  const dir = tempDir();
+  try {
+    const fixtures = fixture(dir, [
+      { task_id: T_R2, state: 'running', title: 'matched by a valid seat' },
+      { task_id: T_R2_LIVE, state: 'running', title: 'matched by no seat' },
+    ]);
+    const fleet = fakeFleet(dir, fixtures.fixture, fixtures.allFixture);
+    const childBin = path.join(dir, 'child-source');
+    const payload = path.join(dir, 'children.json');
+    fs.writeFileSync(childBin, '#!/bin/sh\ncat "$CHILD_FIXTURE"\n', { mode: 0o755 });
+    const env = { ...testEnv(dir), FLEET_BIN: fleet.bin, TICKET_RECONCILE_CHILD_BIN: childBin,
+      CHILD_FIXTURE: payload, AUTOPILOT_DISPATCH_RUNS_DIR: path.join(dir, 'runs') };
+    const read = (id) => byId(doc(runScript(['--seat', SEAT, '--json'], env)), id);
+    // (a) a malformed seat FIRST, a valid seat carrying only T_R2 second: T_R2 keeps its
+    // positive evidence (R5, 有活的本機 child); T_R2_LIVE is unmatched under a PARTIAL read
+    // and must be 判不出, never a bare R2.
+    fs.writeFileSync(payload, JSON.stringify({
+      seats: [
+        { seat: 'broken' },
+        { seat: 'ok', children: [{ task_id: T_R2 }] },
+      ],
+    }));
+    const matched = read(T_R2);
+    assert.strictEqual(matched.rule, 'R5',
+      `the matched ticket keeps its positive evidence (R5), got ${JSON.stringify(matched)}`);
+    assert.ok(/有活的本機 child/.test(matched.detail || ''),
+      `the local-child leg must be named, got: ${matched.detail}`);
+    const unmatched = read(T_R2_LIVE);
+    assert.strictEqual(unmatched.rule, 'R5',
+      `an unmatched ticket under a partial read is unknowable (R5), got ${JSON.stringify(unmatched)}`);
+    assert.match(unmatched.detail || '', /判不了/,
+      `the unknowable detail must be named, got: ${unmatched.detail}`);
+    // (b) fully readable response, the ticket mentioned by no seat: R2 is still correct —
+    // the partial guard must not swallow the definitive absence.
+    fs.writeFileSync(payload, JSON.stringify({ seats: [{ seat: 'ok', children: [{ task_id: T_R2 }] }] }));
+    const full = read(T_R2_LIVE);
+    assert.strictEqual(full.rule, 'R2',
+      `a fully readable response still decides R2 for the unmatched ticket, got ${JSON.stringify(full)}`);
+    assert.match(full.detail || '', /child: none/, `the R2 detail names child: none, got: ${full.detail}`);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 function tempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'tr-test-'));
 }

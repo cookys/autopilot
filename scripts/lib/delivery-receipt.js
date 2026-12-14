@@ -24,7 +24,9 @@
  *   final_status final_status | terminal, else null
  *
  * Binary/none semantics: a field the document does not carry is null, never invented. A document
- * that is not a JSON object is an error ({ok:false}), never a receipt of nulls.
+ * that is not a JSON object is an error, never a receipt of nulls: readReceiptFile reports it as
+ * {ok:false}, and receiptFromDoc (the exported direct entry, sharing the same object gate) throws
+ * a TypeError naming the same rule.
  * Node >= 20.10, built-ins only.
  */
 
@@ -36,6 +38,15 @@ const TIP_STATUSES = new Set(['pass', 'fail', 'timeout', 'no_source', 'skipped_b
 const NOISE_STEP_STATUSES = new Set(['skipped']);
 
 const str = (v) => (typeof v === 'string' && v ? v : null);
+
+// The shared object gate: a document that is not a JSON object is an error, never a
+// receipt of nulls. readReceiptFile turns the throw into {ok:false}; receiptFromDoc
+// (the exported direct entry) propagates it — both reject the same documents.
+function assertObject(doc) {
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+    throw new TypeError('manifest is not a JSON object');
+  }
+}
 
 function taskOf(doc) {
   const t = str(doc.fleet_task) || str(doc.task);
@@ -103,6 +114,9 @@ function finalStatusOf(doc) {
 }
 
 function receiptFromDoc(doc) {
+  // The shared object gate (assertObject): a non-object document is an error, never a
+  // receipt of nulls. readReceiptFile catches the same throw into {ok:false}.
+  assertObject(doc);
   return {
     task: taskOf(doc),
     commit: commitOf(doc),
@@ -120,10 +134,11 @@ function readReceiptFile(filePath) {
   } catch (err) {
     return { ok: false, error: `cannot read manifest (${err.message})` };
   }
-  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
-    return { ok: false, error: 'manifest is not a JSON object' };
+  try {
+    return { ok: true, receipt: receiptFromDoc(doc) };
+  } catch (err) {
+    return { ok: false, error: err.message };
   }
-  return { ok: true, receipt: receiptFromDoc(doc) };
 }
 
 module.exports = { readReceiptFile, receiptFromDoc };

@@ -192,6 +192,25 @@ test('delivery-receipt: a non-object document is an error, never a null receipt'
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('delivery-receipt: receiptFromDoc rejects non-object documents with the same rule (shared gate)', () => {
+  const { receiptFromDoc } = require(RECEIPT_LIB);
+  // The exported direct entry must reject the SAME documents readReceiptFile rejects —
+  // never a receipt of nulls, never a bare TypeError inside a field reader.
+  for (const bad of [[], null, 'string', 42, true]) {
+    let threw = null;
+    try { receiptFromDoc(bad); } catch (err) { threw = err; }
+    assert.ok(threw instanceof TypeError,
+      `receiptFromDoc(${JSON.stringify(bad)}) must throw a TypeError (got ${threw === null ? 'no throw' : String(threw)})`);
+    assert.match(threw.message, /not a JSON object/,
+      `receiptFromDoc(${JSON.stringify(bad)}) names the shared rule: ${threw.message}`);
+  }
+  // A valid object still returns the receipt shape, unchanged.
+  const ok = receiptFromDoc({ task: TASK, commit: COMMIT, final_status: 'merged' });
+  assert.strictEqual(ok.task, TASK);
+  assert.strictEqual(ok.commit, COMMIT);
+  assert.strictEqual(ok.final_status, 'merged');
+});
+
 // ---- attach-receipt.js: the fleet writes ----
 
 // The unchanged positive acceptances, shared by the positive cases and every negative control
@@ -263,6 +282,36 @@ test('attach: an explicitly unsuccessful delivery attaches nothing even with a v
   const res = runAttach(dir, m);
   assertRejectedManifestSkips(res);
   assert.match(res.stderr, /boundary_rejected/, 'the skip is one stderr line, the record stays the manifest');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('attach: every ticket-run non-delivery terminal (red, needs_fix, ...) attaches nothing with a valid sha', () => {
+  const dir = sandbox();
+  // The astra finding's reach: a ticket-run --out state whose `terminal` is one of the known
+  // non-delivery terminals still carries a valid step sha (the branch tip the run acted on),
+  // so commitOf() resolves a sha and the OLD set (missing these terminals) attached it.
+  // Every known terminal must skip: zero done-when writes, exit 0, one stderr line.
+  const terminals = [
+    'impl_failed', 'needs_fix', 'escalated', 'red', 'push_failed', 'merge_failed',
+    'hot_path', 'hot_judge_failed', 'dry_run',
+  ];
+  for (const terminal of terminals) {
+    const m = path.join(dir, `m-${terminal}.json`);
+    fs.writeFileSync(m, JSON.stringify({
+      task: TASK, branch: 'feat/x',
+      steps: [{ step: 'impl', status: 'ok', sha: COMMIT }],
+      terminal,
+    }));
+    const res = runAttach(dir, m);
+    assert.strictEqual(res.rc, 0, `terminal ${terminal}: rc=${res.rc} stderr=${res.stderr}`);
+    assert.strictEqual(res.json.ok, true, `terminal ${terminal}: ${res.json && res.json.error}`);
+    assert.deepStrictEqual(res.json.attached, [], `terminal ${terminal} attached something`);
+    assert.deepStrictEqual(res.json.skipped, [], `terminal ${terminal} skipped an item instead of skipping the delivery`);
+    assert.ok(!res.fleetLog.includes('done-when'),
+      `terminal ${terminal} wrote a done-when call: ${res.fleetLog.trim()}`);
+    assert.match(res.stderr, new RegExp(terminal),
+      `terminal ${terminal}: the skip names the terminal on one stderr line`);
+  }
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -345,20 +394,37 @@ function mutantBreaksAcceptance(acceptance, res) {
   }
 }
 
+// The astra finding's guard: the control may only accept a failure of the INTENDED shape.
+// A mutant that exits non-zero before contacting fleet (a broken injection, a missing
+// injection point, a crash) must never satisfy a control — "any rc= failure" is exactly
+// how the old controls could go green on the wrong reason. The mutant must run to a
+// successful completion (exit 0, one JSON line), and each control then asserts the
+// concrete fleet-call difference the mutation is supposed to produce.
+function assertMutantRanCleanly(res, mutation) {
+  assert.strictEqual(res.rc, 0,
+    `mutant ${mutation} must run to a successful completion (rc=${res.rc}, stderr=${res.stderr}); `
+    + 'a mutant that exits before contacting fleet cannot satisfy a control');
+  assert.ok(res.json && typeof res.json === 'object',
+    `mutant ${mutation} must emit its JSON line (got ${JSON.stringify(res.stdout)})`);
+}
+
 if (MUTANT === 'no-skip') {
   test('NEGATIVE no-skip: without the has-ref guard the positive attach acceptance goes RED', () => {
     const dir = sandbox();
     const m = path.join(dir, 'm.json');
     fs.writeFileSync(m, JSON.stringify({ fleet_task: TASK, commit: COMMIT }));
     const res = mutantRun(dir, m, 'no-skip');
+    assertMutantRanCleanly(res, 'no-skip');
     // The mutation fired only if the unchanged acceptance FAILS on the mutant: item 2 (which
     // already carries a ref) is attached too, so the skipped deepStrictEqual and the
     // "attach 2" guard both break.
     const broke = mutantBreaksAcceptance(assertPositiveAttach, res);
     assert.ok(broke !== null,
       'negative control failed: the mutant still honored the has-ref skip (acceptance did not go red)');
-    assert.match(broke, /already_has_ref|attach 2|deepStrictEqual|Expected/,
-      `negative control failed for the wrong reason: ${broke}`);
+    // The concrete difference the mutation produces: the has-ref item's attach call IS
+    // written (the guard was what kept it out).
+    assert.match(res.fleetLog, new RegExp(`attach 2 ${COMMIT}`),
+      `negative control failed for the wrong reason: the mutant did not attach the has-ref item (fleet log: ${res.fleetLog.trim()})`);
     fs.rmSync(dir, { recursive: true, force: true });
   });
 } else if (MUTANT === 'no-attach') {
@@ -367,14 +433,17 @@ if (MUTANT === 'no-skip') {
     const m = path.join(dir, 'm.json');
     fs.writeFileSync(m, JSON.stringify({ fleet_task: TASK, commit: COMMIT }));
     const res = mutantRun(dir, m, 'no-attach');
+    assertMutantRanCleanly(res, 'no-attach');
     // The mutation fired only if the unchanged acceptance FAILS. The mutant's fake success
     // keeps every JSON assertion green (the old control's blind spot): what must break is
     // the fleet log — the attach call the acceptance requires is absent.
     const broke = mutantBreaksAcceptance(assertPositiveAttach, res);
     assert.ok(broke !== null,
       'negative control failed: the mutant still called done-when attach (acceptance did not go red)');
-    assert.match(broke, /attach|done-when|Expected|match/,
-      `negative control failed for the wrong reason: ${broke}`);
+    // The concrete difference the mutation produces: NO done-when call at all — the attach
+    // call the acceptance requires is exactly what is absent from the fleet log.
+    assert.ok(!res.fleetLog.includes('done-when'),
+      `negative control failed for the wrong reason: the mutant still wrote a done-when call (fleet log: ${res.fleetLog.trim()})`);
     fs.rmSync(dir, { recursive: true, force: true });
   });
 } else if (MUTANT === 'no-unsuccessful-skip') {
@@ -383,13 +452,16 @@ if (MUTANT === 'no-skip') {
     const m = path.join(dir, 'm.json');
     fs.writeFileSync(m, JSON.stringify({ fleet_task: TASK, commit: COMMIT, final_status: 'boundary_rejected' }));
     const res = mutantRun(dir, m, 'no-unsuccessful-skip');
+    assertMutantRanCleanly(res, 'no-unsuccessful-skip');
     // The mutation fired only if the unchanged rejection acceptance FAILS: the mutant
     // attaches the boundary_rejected round's commit — exactly the astra finding.
     const broke = mutantBreaksAcceptance(assertRejectedManifestSkips, res);
     assert.ok(broke !== null,
       'negative control failed: the mutant still skipped the rejected delivery (acceptance did not go red)');
-    assert.match(broke, /done-when|attached|deepStrictEqual|Expected|rc=/,
-      `negative control failed for the wrong reason: ${broke}`);
+    // The concrete difference the mutation produces: the rejected round's commit IS
+    // attached — the skip was what kept it out of the fleet log.
+    assert.match(res.fleetLog, new RegExp(`attach 1 ${COMMIT}`),
+      `negative control failed for the wrong reason: the mutant did not attach the rejected round (fleet log: ${res.fleetLog.trim()})`);
     fs.rmSync(dir, { recursive: true, force: true });
   });
 } else if (MUTANT === 'no-commit-validation') {
@@ -398,13 +470,16 @@ if (MUTANT === 'no-skip') {
     const m = path.join(dir, 'm.json');
     fs.writeFileSync(m, JSON.stringify({ fleet_task: TASK, commit: null }));
     const res = mutantRun(dir, m, 'no-commit-validation', ['--commit', 'not-a-sha; rm -rf /']);
+    assertMutantRanCleanly(res, 'no-commit-validation');
     // The mutation fired only if the unchanged refusal acceptance FAILS: the mutant lets the
     // arbitrary string ride to fleet as evidence, so rc is 0 and a done-when write happened.
     const broke = mutantBreaksAcceptance(assertInvalidOverrideRefused, res);
     assert.ok(broke !== null,
       'negative control failed: the mutant still refused the invalid override (acceptance did not go red)');
-    assert.match(broke, /rc=|hex sha|never reaches fleet|Expected/,
-      `negative control failed for the wrong reason: ${broke}`);
+    // The concrete difference the mutation produces: the arbitrary string reaches fleet as
+    // an attach call — the hex check was what kept it out.
+    assert.match(res.fleetLog, /attach 1 not-a-sha/,
+      `negative control failed for the wrong reason: the arbitrary string never reached fleet (fleet log: ${res.fleetLog.trim()})`);
     fs.rmSync(dir, { recursive: true, force: true });
   });
 } else {

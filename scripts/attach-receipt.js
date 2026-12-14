@@ -20,7 +20,9 @@
  *      any fleet write — an arbitrary string must never reach Fleet as evidence;
  *   3. an explicitly unsuccessful delivery (final_status is a known failure status:
  *      boundary_rejected, dirty, failure, failed, secret_in_diff, scope_violation,
- *      target_precommit_failed, verify_failed, verify_timeout, question_suspected, no_op)
+ *      target_precommit_failed, verify_failed, verify_timeout, question_suspected, no_op,
+ *      impl_failed, needs_fix, escalated, red, push_failed, merge_failed, hot_path,
+ *      hot_judge_failed, dry_run)
  *      attaches nothing (exit 0, `delivery_unsuccessful`): a ref attached from a rejected
  *      round would block the next successful delivery's attach (done-when is idempotent);
  *   4. `fleet task show <id> --json`, project each done_when item; every item whose
@@ -61,6 +63,10 @@ const COMMIT_RE = /^[0-9a-f]{7,64}$/i;
 const UNSUCCESSFUL_STATUSES = new Set([
   'boundary_rejected', 'dirty', 'failure', 'failed', 'secret_in_diff', 'scope_violation',
   'target_precommit_failed', 'verify_failed', 'verify_timeout', 'question_suspected', 'no_op',
+  // ticket-run.sh's known non-delivery terminals (the --out state's `terminal` maps to
+  // final_status): a run that stopped before a merged delivery never attaches its sha.
+  'impl_failed', 'needs_fix', 'escalated', 'red', 'push_failed', 'merge_failed',
+  'hot_path', 'hot_judge_failed', 'dry_run',
 ]);
 
 function bin(env = process.env) {

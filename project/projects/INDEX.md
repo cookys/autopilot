@@ -807,3 +807,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-14 | [conv-RFL3](../plans/2026-12-14-conv-RFL3.md) | active | — | [plan](../plans/2026-12-14-conv-RFL3.md) |
 | 2026-12-14 | [conv-ONE17](../plans/2026-12-14-conv-ONE17.md) | active | — | [plan](../plans/2026-12-14-conv-ONE17.md) |
 | 2026-12-14 | [conv-FXD16G](../plans/2026-12-14-conv-FXD16G.md) | active | — | [plan](../plans/2026-12-14-conv-FXD16G.md) |
+| 2026-12-14 | [conv-MRJ3](../plans/2026-12-14-conv-MRJ3.md) | active | — | [plan](../plans/2026-12-14-conv-MRJ3.md) |

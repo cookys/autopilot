@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-INJS6.md@905529cfaea861f7b94ffdf4f6da70cb7ed13590#conv-INJS6",
+  "plan_base_sha": "905529cfaea861f7b94ffdf4f6da70cb7ed13590",
+  "trio_artifact": "trio-conv-INJS6.json",
+  "pm_ruling": "01M9JGGC86QZG68P7YXQS9DZ87",
+  "note": "PM ruling 01M9JGGC86QZG68P7YXQS9DZ87: one single-seat SHIP-AS-IS review (of 8d6f5f78d8560df68b45a5a75d124f7981140444) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-INJS6",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "8d6f5f78d8560df68b45a5a75d124f7981140444",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=both resume count paths, external pointer preservation, total fallback, regression assertions and Codex mirror; evidence=complete counts replace only the numeric prefix, incomplete counts preserve the full pointer line and derive the fallback total from 在途, the added assertions distinguish both previous failures, and both implementation diffs match; conclusion=the supplied changes preserve pointers and derive counts from available data without weakening existing gates, with no reachable in-scope product failure identified",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-nvQSi3",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "d3228fa1056be232a3907e18ee8b14f6b07be445e0d0f01e31eb18e9e032bf59",
+      "head_sha": "8d6f5f78d8560df68b45a5a75d124f7981140444"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/state-checkpoint-lib.js",
+      "mode": "100644",
+      "before": "f3aeab0f8647c6ee2b355077789945b7a96a0830",
+      "after": "391108cf364f8be50a9cfc3efaff6752fb759e01"
+    },
+    {
+      "path": "scripts/lib/compaction-handoff.js",
+      "mode": "100644",
+      "before": "b1d01096f9d55b1a13c5acac65cbd4e2217d5fe3",
+      "after": "fc93ef0fe6480bebab442f8dd44bde9dd1a63750"
+    },
+    {
+      "path": "scripts/lib/handoff-read.js",
+      "mode": "100644",
+      "before": "1dc6954c044eef6a5369d9a555c32dff4581d60b",
+      "after": "8066a2fb7e2e50e297c2e81dc729be34f81adf7b"
+    }
+  ]
+}

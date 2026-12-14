@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-P11G.md@851f324d3512b38aefe60dce0d2662d4f303c671#conv-P11G",
+  "plan_base_sha": "851f324d3512b38aefe60dce0d2662d4f303c671",
+  "trio_artifact": "trio-conv-P11G.json",
+  "pm_ruling": "01M9V3H3GJ4K8FTB50AT6S0YG1",
+  "note": "PM ruling 01M9V3H3GJ4K8FTB50AT6S0YG1: one single-seat SHIP-AS-IS review (of 0d260c859d2a4635b4913405ac664e780cecf27c) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-P11G",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "0d260c859d2a4635b4913405ac664e780cecf27c",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=block, log, off, mechanism bypass, audit persistence, regression assertions, README and Codex mirror; evidence=both hook copies contain identical changes, blocked records use the live judge result and blocked:true, log records preserve their existing schema, and the new assertions read actual persisted rows and fail if block recording is removed; conclusion=the diff preserves existing gate decisions and fail-open logging behavior while covering the missing audit records, with no in-scope MUST-FIX identified by static review",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-HWVESW",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "1ce64ff0ac29074134f2a7432247574e1604e2ef3f107eb0e57cb1be9aeea591",
+      "head_sha": "0d260c859d2a4635b4913405ac664e780cecf27c"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/README.md",
+      "mode": "100644",
+      "before": "8c067a6f72c19547105d1b5f7b2da34d81465ec3",
+      "after": "eaac6593ede6c593bde9133fee2b4c7e0e2f79a1"
+    },
+    {
+      "path": "hooks/pm-own-fault-gate.js",
+      "mode": "100644",
+      "before": "6c010c4285a173f137d6e2b5caa04a13e60bbd1a",
+      "after": "fbb577b252f2660f2b517b249612361ab7c6d706"
+    }
+  ]
+}

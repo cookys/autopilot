@@ -1,0 +1,57 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-D0LN3.md@b8e405b9240ddab1004ed43268279cf65e16b39a#conv-D0LN3",
+  "plan_base_sha": "b8e405b9240ddab1004ed43268279cf65e16b39a",
+  "trio_artifact": "trio-conv-D0LN3.json",
+  "pm_ruling": "01M9SR06SA6PV9V5EFM8JR9RHA",
+  "note": "PM ruling 01M9SR06SA6PV9V5EFM8JR9RHA: one single-seat SHIP-AS-IS review (of d94e4977dd8ac206afa6319aa1c358d801eacb23) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-D0LN3",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "d94e4977dd8ac206afa6319aa1c358d801eacb23",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=whole-line masking, empty-line preservation, regression assertions, and Codex mirror consistency; evidence=both implementations preserve only the empty string and route whitespace-only lines through mask(line), while the added assertions reject the previous trim-based behavior for spaces, tabs, and mixed whitespace; conclusion=the change closes the identified disclosure gap without weakening existing checks, and no reachable in-scope failure remains.",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-dHkneJ",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "0d5fb0513b9ded3d0b5339daee1225657b8aa59c9265de98f264fad9b9ede2bc",
+      "head_sha": "d94e4977dd8ac206afa6319aa1c358d801eacb23"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/README.md",
+      "mode": "100644",
+      "before": "90f30cd0b8a1fde1c2892016bda7c89326d189f1",
+      "after": "8c067a6f72c19547105d1b5f7b2da34d81465ec3"
+    },
+    {
+      "path": "hooks/dispatch-model-guard.js",
+      "mode": "100644",
+      "before": "7adc3098a7e100ac5227bbec9abef4f60aba6790",
+      "after": "04a3ce29616cb09cf3393dcf89a0fb3d8a70681f"
+    },
+    {
+      "path": "hooks/redo-on-reject.js",
+      "mode": "100644",
+      "before": "dd9192acf45af8521163cc708854e0675d4b6001",
+      "after": "1d696dfb22152e1c3e31c0700b077a218d2a19c2"
+    },
+    {
+      "path": "scripts/safe-inspect.js",
+      "mode": "100755",
+      "before": "d51a7129440c0f34974d881141026b553c9ac08e",
+      "after": "ffd20d9f57de5d82d0b68c95d7ac928f8c2d74af"
+    }
+  ]
+}

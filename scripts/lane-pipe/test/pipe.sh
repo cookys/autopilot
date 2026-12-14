@@ -292,7 +292,90 @@ fi
 CANDIDATE_SANDBOX=0 bash "$P/cand-sandbox.sh" --run-dir "$D/run" -- echo ok > "$D/run.out" 2>&1
 grep -Fx ok "$D/run.out"
 grep -F 'CANDIDATE_SANDBOX=0' "$D/run/sandbox.log"
+# Negative control (fix cap): when the synchronous review reaches the repair
+# cap (a name already carrying gf-/fx- repair markers), the pipeline must exit
+# non-zero, never 0 over the outstanding FIX-THEN-SHIP rejection. The owner-
+# managed handoff is a separate path (OWNER_MODE returns 0 in fix_round) and is
+# not exercised here. Revert the fix-cap `return 1` in pipe4.sh or the
+# `|| exit 1` on the FIX-THEN-SHIP branch and this case goes green (rc=0).
+cat >"$D/scripts/dispatch-review.sh" <<'REVIEW'
+echo "{\"status\":\"reviewed\",\"head_sha\":\"${!#}\",\"verdict\":\"FIX-THEN-SHIP\"}"
+REVIEW
+echo "$wt" > "$STATE/runs/gf-x-fx-x.wt"
+rc=0
+CANDIDATE_SANDBOX=0 bash "$P/pipe4.sh" gf-x-fx-x "$wt" T 2>/dev/null || rc=$?
+if (( rc == 0 )); then
+  echo "FAIL fix-cap FIX-THEN-SHIP exited 0"
+  exit 6
+fi
+grep -Fx 'gf-x-fx-x fix-cap reached' "$STATE/pipe.result" || { echo "FAIL fix-cap not recorded"; exit 6; }
+grep -Fx 'gf-x-fx-x review=FIX-THEN-SHIP' "$STATE/pipe.result" || { echo "FAIL cap review receipt missing"; exit 6; }
+# Restore the SHIP-AS-IS stub the final case expects.
+cat >"$D/scripts/dispatch-review.sh" <<'REVIEW'
+echo "{\"status\":\"reviewed\",\"head_sha\":\"${!#}\",\"verdict\":\"SHIP-AS-IS\"}"
+REVIEW
 # With the documented opt-out the synchronous pipeline completes: a SHIP-AS-IS
 # review is the whole clearance now (the hotpath QC/AB stage is deferred).
 CANDIDATE_SANDBOX=0 bash "$P/pipe4.sh" test "$wt" T
 grep -Fx 'test review=SHIP-AS-IS' "$STATE/pipe.result"
+# Negative control (buf install scope): only each install's exit status and
+# the ROOT buf executable decide NPM-RED. Case (1) is the discriminator: the
+# fake npm provides buf only on the root install, so the hub subproject never
+# gets one. Restore the per-subproject `[[ ! -x buf ]]` check in pipe4.sh and
+# this case goes red — the hub iteration records NPM-RED rc=0 and the pipeline
+# never reaches the gate. Case (2) covers install-exit-status propagation.
+bufwt=$WORKTREE_ROOT/rewt-buf
+git -C "$wt" branch -q buf-scope-base
+git worktree add -q --detach "$bufwt" buf-scope-base
+echo '{}' > "$bufwt/package-lock.json"
+mkdir -p "$bufwt/hub"
+echo '{}' > "$bufwt/hub/package-lock.json"
+cat > "$D/fakebin/npm" <<'FAKE'
+#!/usr/bin/env bash
+prev=""
+prefix=""
+for a in "$@"; do
+  [[ $prev == --prefix ]] && prefix="$a"
+  prev="$a"
+done
+# Only the root install provides buf; hub and plugins installs succeed without
+# it. pipe4 passes the prefix as <wt>/. for the root subproject, so compare
+# the canonicalized paths.
+if [[ $(realpath -m -- "${prefix:-/nonexistent}") == "$BUFTARGET" ]]; then
+  mkdir -p "$prefix/node_modules/.bin"
+  printf '#!/bin/sh\nexit 0\n' > "$prefix/node_modules/.bin/buf"
+  chmod +x "$prefix/node_modules/.bin/buf"
+fi
+exit 0
+FAKE
+chmod +x "$D/fakebin/npm"
+rc=0
+PATH="$D/fakebin:$PATH" CANDIDATE_SANDBOX=0 BUFTARGET="$bufwt" \
+  bash "$P/pipe4.sh" buf-scope "$bufwt" T >"$D/bufscope.out" 2>&1 || rc=$?
+if (( rc != 0 )) || ! grep -Fx 'buf-scope review=SHIP-AS-IS' "$STATE/pipe.result"; then
+  echo "FAIL buf-scope hub-without-buf pipeline did not complete (rc=$rc)"
+  tail -5 "$D/bufscope.out"
+  exit 9
+fi
+# Case (2): a failing install must fail with its real exit status, rc=3. A
+# fresh worktree: case (1) left a root buf, and with one present the install
+# block never runs.
+git worktree remove --force "$bufwt"
+git worktree add -q --detach "$bufwt" buf-scope-base
+echo '{}' > "$bufwt/package-lock.json"
+mkdir -p "$bufwt/hub"
+echo '{}' > "$bufwt/hub/package-lock.json"
+cat > "$D/fakebin/npm" <<'FAKE'
+#!/usr/bin/env bash
+exit 3
+FAKE
+chmod +x "$D/fakebin/npm"
+rc=0
+PATH="$D/fakebin:$PATH" CANDIDATE_SANDBOX=0 \
+  bash "$P/pipe4.sh" buf-scope "$bufwt" T >"$D/bufscope2.out" 2>&1 || rc=$?
+if (( rc == 0 )) || ! grep -Fx 'buf-scope NPM-RED rc=3' "$STATE/pipe.result"; then
+  echo "FAIL buf-scope install exit status not propagated (rc=$rc)"
+  tail -5 "$D/bufscope2.out"
+  exit 9
+fi
+git worktree remove --force "$bufwt"

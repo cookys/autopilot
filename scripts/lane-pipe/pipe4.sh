@@ -12,7 +12,10 @@ fix_round() {
   # Owner-managed lanes handle their own generation budget.
   [[ ${OWNER_MODE:-0} != 1 ]] || return 0
   local input=$2 next=$1-$n brief=$STATE/briefs/$1-$n.md
-  if [[ $n =~ (gf-|fx-).*(gf-|fx-) ]]; then record "fix-cap reached"; return 0; fi
+  # Cap reached: the synchronous pipeline must fail, never exit 0 over an
+  # outstanding rejection. The owner-managed handoff (the OWNER_MODE early
+  # return above) is a separate path and keeps returning 0.
+  if [[ $n =~ (gf-|fx-).*(gf-|fx-) ]]; then record "fix-cap reached"; return 1; fi
   {
     echo "Fleet-Task: $task"
     echo "Repair the failure below, preserving the intended behavior. Run affected tests."
@@ -29,19 +32,25 @@ cd "$REPO"
 # with the candidate tree read-only and a disposable HOME.
 if [[ -f $wt/package-lock.json && ! -x $wt/node_modules/.bin/buf ]]; then
   # npm ci needs a writable node_modules; the candidate tree stays read-only
-  # apart from that bind. Each installed subproject must provide its own buf
-  # executable: a hub or plugins install without it is NPM-RED, not rc=0.
+  # apart from that bind. Only the install's exit status matters per
+  # subproject: a hub or plugins install without the buf dependency is fine.
+  # buf itself is the root's: the pipeline may only proceed once the root
+  # install provides it.
   for sub in . hub plugins; do
     [[ -f $wt/$sub/package-lock.json ]] || continue
     rc=0
     bash "$BIN/cand-sandbox.sh" --run-dir "$STATE/runs/npm-$n-$sub" \
       --bind "$wt/$sub/node_modules" --ro "$wt/$sub" \
       -- npm ci --prefix "$wt/$sub" --ignore-scripts --no-audit --no-fund || rc=$?
-    if (( rc != 0 )) || [[ ! -x $wt/$sub/node_modules/.bin/buf ]]; then
+    if (( rc != 0 )); then
       record "NPM-RED rc=$rc"
       exit 1
     fi
   done
+  if [[ ! -x $wt/node_modules/.bin/buf ]]; then
+    record "NPM-RED rc=0"
+    exit 1
+  fi
 fi
 gate=$STATE/runs/regate-$n.log
 rc=0
@@ -110,7 +119,7 @@ for seat in "${panel[@]}"; do
 done
 [[ $(git rev-parse HEAD) == "$sha" ]] || verdict=null
 record "review=$verdict"
-if [[ $verdict == FIX-THEN-SHIP ]]; then fix_round fx "$review"; exit 0; fi
+if [[ $verdict == FIX-THEN-SHIP ]]; then fix_round fx "$review" || exit 1; exit 0; fi
 [[ $verdict == SHIP-AS-IS ]] || exit 1
 # The hotpath QC/AB measurement stage (hp-run.sh) is deferred with the
 # qc/A-B tooling: a reviewed branch stops here with its review receipt.

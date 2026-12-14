@@ -105,9 +105,22 @@ function lane(r,status,sourceCloud=r.cloud) {
 function poolConflict(name,line) {
   return /rc=4$/.test(line) && lines('runs/regate-'+name+'.log').includes('CODE CONFLICT: deploy/deploy-unit.sh')
 }
+// Classify a red gate from the authoritative records only: a gate-select END
+// line with a red rc, or the runner's own failure-summary line. Arbitrary
+// FAILED / failing diagnostic lines are data: an interrupted gate (rc=137/143)
+// whose output happens to contain an expected negative-control failure must be
+// retried as interrupted, never turned into a code repair.
+function gateSummary(name) {
+  const log=lines('runs/regate-'+name+'.log')
+  const endRed=log.some(line=>/^gate-select: END\s+\S+ rc=(?!0\b|124\b|137\b|143\b)\d+/.test(line))
+  // Line-initial runner summary only: a mid-line diagnostic such as
+  // `test another: 3 failing: 2` is data, not a verdict.
+  const failedLine=log.some(line=>/^(FAIL|FAILED)\b/.test(line)||/^\s*\d+ failing\b/.test(line))
+  return {endRed,failedLine}
+}
 function failedTest(name) {
-  return lines('runs/regate-'+name+'.log').some(line=>
-    /^(gate-select: END\s+\S+ rc=(?!0\b|124\b|137\b|143\b)\d+|test .+ FAILED|.*\bfailing: \S+)/.test(line))
+  const {endRed,failedLine}=gateSummary(name)
+  return endRed||failedLine
 }
 function timeoutOnly(name) {
   const gates=lines('runs/regate-'+name+'.log').filter(line=>/^gate-select: END\s/.test(line))
@@ -486,7 +499,11 @@ else {
   function startWatch() {
     // Mask the owner lock fd (9) from the watcher so it is never inherited
     // (launch.sh closes it the same way with exec 9>&-).
-    watch=spawn('/bin/bash',['-c','exec 9>&-; exec "$@"','watch','inotifywait',
+    // LANE_PIPE_WATCH_CMD is a test fixture hook: a deterministic watcher
+    // command stands in for inotifywait so descriptor inspection does not
+    // depend on the host configuration. Production leaves it unset.
+    const watchCmd=process.env.LANE_PIPE_WATCH_CMD || 'inotifywait'
+    watch=spawn('/bin/bash',['-c','exec 9>&-; exec "$@"','watch',watchCmd,
       '-m','-e','close_write,moved_to,create',
       '--include','^(runs/lane[.]log|[.]/pipe[.]result)$',...Object.keys(targets)],
       {env:{...process.env,LC_ALL:'C'}})

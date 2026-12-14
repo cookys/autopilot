@@ -118,12 +118,16 @@ function gateSummary(name) {
   // positive count: `0 failing`, arbitrary line-initial FAILED diagnostics
   // (including the bare word `FAILED`), mid-line `test another: 3 failing: 2`,
   // and runner records carrying trailing diagnostics such as
-  // `FAILED (negative control, expected)` are all data, not a verdict.
+  // `FAILED (negative control, expected)` are all data, not a verdict. A
+  // pytest summary is a complete record whether or not it carries the
+  // duration suffix (`1 failed, 2 passed in 0.12s`); a diagnostic after it
+  // is still data, not a verdict.
   const failedLine=log.some(line=>
     /^test\s+\S.*\.\.\.\s+FAILED\s*$/.test(line) ||                   // cargo: `test name ... FAILED`
     /^\s*[1-9]\d*\s+failing\s*$/.test(line) ||                        // jest: `1 failing`
     /^\s*[1-9]\d*\s+failed\s*$/.test(line) ||                         // pytest/bun: `3 failed`
     /^\s*[1-9]\d*\s+passed,\s*[1-9]\d*\s+failed\s*$/.test(line) ||    // `2 passed, 1 failed`
+    /^\s*[1-9]\d*\s+(failed,\s*[1-9]\d*\s+passed|passed,\s*[1-9]\d*\s+failed)(\s+in\s+[\d.]+(?:m(?:\d+)?)?s)?\s*$/.test(line) || // pytest: `1 failed, 2 passed in 0.12s` / `2 passed, 1 failed in 3.21s`
     /^FAILED\s*\(failures=[1-9]\d*\)\s*$/.test(line) ||               // unittest: `FAILED (failures=1)`
     /^\s*❌\s*[1-9]\d*\s*\/\s*\d+\s+test files? FAILED:/.test(line))  // `❌ 1 / 3 test files FAILED:`
   return {endRed,failedLine}

@@ -246,6 +246,32 @@ if ! grep -Eq '^qo-p1-ign qo-p1-ign [0-9]+ regate ' <<<"$out"; then
   echo "FAIL arbitrary FAILED diagnostic not classified as regate retry"
   exit 5
 fi
+# Regression (pytest summary): a genuine pytest summary `1 failed, 2 passed
+# in 0.12s` IS a code repair when the gate is interrupted (rc=137) before the
+# END marker is recorded. Remove the pytest summary matcher (the anchored
+# `failed,...passed` / `passed,...failed` shape with its optional duration
+# suffix) from queue-owner and this case goes green (regate interrupted).
+# The same pytest summary carrying trailing diagnostics stays data: an
+# unanchored variant would turn `... (negative control, expected)` into a
+# repair.
+printf '%s\n' '1 failed, 2 passed in 0.12s' > "$tmp/state/runs/regate-qo-p1-ign.log"
+out=$("$bin/queue-owner.sh" --dry-run)
+if ! grep -Eq '^qo-p1-ign qo-p1-ign [0-9]+ fix ' <<<"$out"; then
+  echo "FAIL pytest summary with duration suffix not classified as code repair"
+  exit 5
+fi
+printf '%s\n' '1 failed, 2 passed in 0.12s (negative control, expected)' \
+  '2 passed, 1 failed (negative control, expected)' \
+  > "$tmp/state/runs/regate-qo-p1-ign.log"
+out=$("$bin/queue-owner.sh" --dry-run)
+if grep -Eq '^qo-p1-ign qo-p1-ign [0-9]+ fix ' <<<"$out"; then
+  echo "FAIL pytest summary with trailing diagnostic classified as code repair"
+  exit 5
+fi
+if ! grep -Eq '^qo-p1-ign qo-p1-ign [0-9]+ regate ' <<<"$out"; then
+  echo "FAIL pytest summary with trailing diagnostic not classified as regate retry"
+  exit 5
+fi
 # A recognized positive-count summary IS a code repair.
 printf '%s\n' 'test expected-failure-case ... FAILED' > "$tmp/state/runs/regate-qo-p1-ign.log"
 out=$("$bin/queue-owner.sh" --dry-run)

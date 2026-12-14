@@ -804,3 +804,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-14 | [conv-QYP4C](../plans/2026-12-14-conv-QYP4C.md) | active | — | [plan](../plans/2026-12-14-conv-QYP4C.md) |
 | 2026-12-14 | [conv-D0B5](../plans/2026-12-14-conv-D0B5.md) | active | — | [plan](../plans/2026-12-14-conv-D0B5.md) |
 | 2026-12-14 | [conv-Q3D](../plans/2026-12-14-conv-Q3D.md) | active | — | [plan](../plans/2026-12-14-conv-Q3D.md) |
+| 2026-12-14 | [conv-RFL3](../plans/2026-12-14-conv-RFL3.md) | active | — | [plan](../plans/2026-12-14-conv-RFL3.md) |

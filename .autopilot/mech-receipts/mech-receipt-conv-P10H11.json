@@ -1,0 +1,46 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-P10H11.md@96fd7e125edc8be9bf6abe9ef2759cad8927f5e4#conv-P10H11",
+  "plan_base_sha": "96fd7e125edc8be9bf6abe9ef2759cad8927f5e4",
+  "trio_artifact": "trio-conv-P10H11.json",
+  "pm_ruling": "01M9SAGMRT5G1Y6QDFH8BPTFRC",
+  "note": "PM ruling 01M9SAGMRT5G1Y6QDFH8BPTFRC: generation 2 of cap 2 adjudicated (follows 01M9QYW4XSG9YYVZ8RDM9Q79Y0); review verdict FIX-THEN-SHIP kept as given.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.1-terra",
+    "verdict": "FIX-THEN-SHIP",
+    "mechanism_id": "conv-P10H11",
+    "source_verdict": "FIX-THEN-SHIP",
+    "source_head_sha": "400747a4c2ec98f114087e292b3a6d64cb1453c7",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.1-terra",
+      "status": "reviewed",
+      "verdict": "FIX-THEN-SHIP",
+      "findings": "{\"claim\":\"🟠 [first-scan-timestampless] MUST-FIX the first-scan timestamp guard drops timestamp-less rejection messages and queued-command attachments, including the attachment format used by the new test. The scan then advances the offset, so a rejection already present at the first stop is never dispatched. Handle timestamp-less eligible rows on the first scan and add a test with the attachment present before that scan.\",\"class\":\"first-scan-message-loss\",\"class_sites\":[\"hooks/redo-on-reject.js:31\",\"platforms/codex/plugin/hooks/redo-on-reject.js:31\"]}",
+      "findings_list": [
+        "{\"claim\":\"🟠 [first-scan-timestampless] MUST-FIX the first-scan timestamp guard drops timestamp-less rejection messages and queued-command attachments, including the attachment format used by the new test. The scan then advances the offset, so a rejection already present at the first stop is never dispatched. Handle timestamp-less eligible rows on the first scan and add a test with the attachment present before that scan.\",\"class\":\"first-scan-message-loss\",\"class_sites\":[\"hooks/redo-on-reject.js:31\",\"platforms/codex/plugin/hooks/redo-on-reject.js:31\"]}"
+      ],
+      "no_finding_proof": null,
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-5WkSnE",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "9244da9171123a2d6f0cb0e954069cc9f689ee7add7117655e53508fd5b8670b",
+      "head_sha": "400747a4c2ec98f114087e292b3a6d64cb1453c7"
+    },
+    "policy_version": 2,
+    "basis": "pm_adjudicated",
+    "generation": 2,
+    "generation_cap": 2,
+    "pm_msg": "01M9SAGMRT5G1Y6QDFH8BPTFRC",
+    "follows_task": "01M9QYW4XSG9YYVZ8RDM9Q79Y0"
+  },
+  "files": [
+    {
+      "path": "hooks/redo-on-reject.js",
+      "mode": "100644",
+      "before": "02007aa975a425d90d0d61c0096b6777aa51c636",
+      "after": "dd9192acf45af8521163cc708854e0675d4b6001"
+    }
+  ]
+}

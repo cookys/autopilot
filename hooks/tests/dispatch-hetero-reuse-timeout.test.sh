@@ -95,7 +95,7 @@ run_case() { # <case-name> <pre-created-branch> [extra dispatch flags...]
   out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     PATH="$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-$name" \
     AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-$name" STUB_CONTENT="${CONTENT:-clean edit}" \
-    timeout 30 "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
+    timeout 30 "${CASE_SCRIPT:-$SCRIPT}" --no-verify-tip --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
     --branch "$branch" --prompt-file "$PROMPT" --timeout 15s "$@" 2>"$TEST_TMP/$name.err")" || rc=$?
   OUT="$out"; RC="$rc"; JSON="$(last_json "$OUT")"
   [ -n "$JSON" ] || fail "$name: missing result JSON (rc=$RC) stderr=$(cat "$TEST_TMP/$name.err")"
@@ -334,6 +334,66 @@ if [ -n "$MUT_WT" ] && [ -d "$MUT_WT" ]; then
 else
   fail "env-activate-mutant: result JSON has no worktree path"
 fi
+rm -rf "$MUT_ROOT"
+
+# (e) inherited-content-gates: a --reuse-branch retry must not let an INHERITED commit escape
+# the content gates. The killed attempt committed a symlink named for an ignored directory
+# (the 308-db shape) before any content validation ran; the retry attaches at that tip
+# (--reuse-branch moves the per-attempt DIFF_BASE past the inherited commit) and changes only
+# an unrelated clean file. The complete UNVERIFIED range (caller's base up to the tip) must
+# still see the inherited symlink: status boundary_rejected, boundary_code
+# unsafe_commit_content. Without the fix the content gates read the per-attempt base, the
+# symlink sits below it, and the unsafe content ships.
+new_target inherited-symlink
+BRANCH_holder="$(case_branch inherited-symlink)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+printf '.venv/\n' > "$TARGET/.gitignore"
+git -C "$TARGET" add .gitignore
+git -C "$TARGET" -c core.hooksPath=/dev/null -c user.email=t@t -c user.name=t commit -qm "ignore .venv/"
+ln -s /tmp/elsewhere "$TARGET/.venv"
+git -C "$TARGET" add -A
+git -C "$TARGET" -c core.hooksPath=/dev/null -c user.email=t@t -c user.name=t commit -qm "killed attempt: symlink named for an ignored dir"
+git -C "$TARGET" checkout -q develop
+BRANCH="$BRANCH_holder" run_case inherited-symlink "$BRANCH_holder" --reuse-branch
+assert_eq "$RC" '1' "inherited-symlink exit code is 1"
+assert_eq "$(printf '%s' "$JSON" | json_field status)" '"boundary_rejected"' "inherited-symlink status"
+assert_eq "$(printf '%s' "$JSON" | json_field boundary_code)" '"unsafe_commit_content"' "inherited-symlink boundary_code"
+assert_contains "$OUT" '.venv' "inherited-symlink names the offending path"
+assert_eq '120000' "$(git -C "$TARGET" ls-tree "$BRANCH_holder" .venv | awk '{print $1}')" "fixture: the inherited commit really carries the symlink"
+# The wrapper commit lands on top of the inherited tip; the killed attempt's two commits
+# (.gitignore + symlink) stay in the branch history beneath it. The retry's own delta is
+# measured from the tip, but the branch carries all three over develop.
+assert_eq "$(git -C "$TARGET" rev-list --count develop.."$BRANCH_holder" 2>/dev/null)" '3' "fixture: branch carries the killed attempt's two commits plus the wrapper commit"
+
+# Negative control: revert the fix in a copy (the content gates read the per-attempt
+# DIFF_BASE_SHA again) and re-run the SAME fixture. The retry attaches at the symlink tip,
+# its round delta is clean, and the inherited symlink escapes the content scan: status
+# committed, no boundary_code — the red that proves case (e) above is red without the fix.
+MUT_ROOT="$(mktemp -d "$TEST_TMP/inherited-symlink-mutant-XXXXXX")"
+for _mut_top in src hooks references docs; do ln -s "$REPO_ROOT/$_mut_top" "$MUT_ROOT/$_mut_top"; done
+mkdir -p "$MUT_ROOT/scripts"
+for _mut_f in "$REPO_ROOT"/scripts/*; do ln -s "$_mut_f" "$MUT_ROOT/scripts/$(basename "$_mut_f")"; done
+rm -f "$MUT_ROOT/scripts/dispatch-hetero.sh"
+sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$MUT_ROOT/scripts/dispatch-hetero.sh" \
+  's/--base "${CONTENT_BASE_SHA:-$DIFF_BASE_SHA}"/--base "$DIFF_BASE_SHA"/' || exit 1
+bash -n "$MUT_ROOT/scripts/dispatch-hetero.sh" || fail "inherited-symlink-mutant: mutated script is not valid bash (sed anchor drifted)"
+new_target inherited-symlink-mutant
+BRANCH_holder="$(case_branch inherited-symlink-mutant)"
+git -C "$TARGET" checkout -q -b "$BRANCH_holder"
+printf '.venv/\n' > "$TARGET/.gitignore"
+git -C "$TARGET" add .gitignore
+git -C "$TARGET" -c core.hooksPath=/dev/null -c user.email=t@t -c user.name=t commit -qm "ignore .venv/"
+ln -s /tmp/elsewhere "$TARGET/.venv"
+git -C "$TARGET" add -A
+git -C "$TARGET" -c core.hooksPath=/dev/null -c user.email=t@t -c user.name=t commit -qm "killed attempt: symlink named for an ignored dir"
+git -C "$TARGET" checkout -q develop
+BRANCH="$BRANCH_holder" CASE_SCRIPT="$MUT_ROOT/scripts/dispatch-hetero.sh" run_case inherited-symlink-mutant "$BRANCH_holder" --reuse-branch
+unset CASE_SCRIPT
+# The per-attempt base is the symlink tip: the content gate's range is empty, the retry's own
+# clean delta passes, and the inherited symlink ships with the branch.
+assert_eq "$(printf '%s' "$JSON" | json_field status)" '"committed"' "inherited-symlink-mutant status committed (fix reverted: content escaped the scan)"
+assert_eq '<absent>' "$(printf '%s' "$JSON" | json_field boundary_code)" "inherited-symlink-mutant has no boundary_code (nothing rejected)"
+assert_eq '120000' "$(git -C "$TARGET" ls-tree "$BRANCH_holder" .venv | awk '{print $1}')" "inherited-symlink-mutant: the symlink is still on the branch (never scanned)"
 rm -rf "$MUT_ROOT"
 
 finalize_test

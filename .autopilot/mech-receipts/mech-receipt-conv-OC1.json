@@ -1,0 +1,46 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-OC1.md@6a777b7e8e4d89564fec0f0a2ef297f27f572a5e#conv-OC1",
+  "plan_base_sha": "6a777b7e8e4d89564fec0f0a2ef297f27f572a5e",
+  "trio_artifact": "trio-conv-OC1.json",
+  "pm_ruling": "01M9SDTET21XTEE27W5YGNJ05J",
+  "note": "PM ruling 01M9SDTET21XTEE27W5YGNJ05J: generation 2 of cap 2 adjudicated (follows 01M9SDA4ZBP44JXDAYYZY8FG9E); review verdict FIX-THEN-SHIP kept as given.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.1-terra",
+    "verdict": "FIX-THEN-SHIP",
+    "mechanism_id": "conv-OC1",
+    "source_verdict": "FIX-THEN-SHIP",
+    "source_head_sha": "2d17cd763aad0ee173c7ea1873f0597ace1a15cb",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.1-terra",
+      "status": "reviewed",
+      "verdict": "FIX-THEN-SHIP",
+      "findings": "{\"claim\":\"🟠 [version-gate-widened] MUST-FIX the installer now accepts any higher version in the same major, such as 1.18.0 when the extension targets ^1.17.15. The previous gate required an exact match, so this widens an existing gate contrary to the review constraint and can install against an unverified version. Normalize the declared pin and require an exact version match.\",\"class\":\"version-gate-widened\",\"class_sites\":[\"scripts/install-opencode.sh:44\"]}",
+      "findings_list": [
+        "{\"claim\":\"🟠 [version-gate-widened] MUST-FIX the installer now accepts any higher version in the same major, such as 1.18.0 when the extension targets ^1.17.15. The previous gate required an exact match, so this widens an existing gate contrary to the review constraint and can install against an unverified version. Normalize the declared pin and require an exact version match.\",\"class\":\"version-gate-widened\",\"class_sites\":[\"scripts/install-opencode.sh:44\"]}"
+      ],
+      "no_finding_proof": null,
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-zUAsoO",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "5d0f1f55f2d65aed1e5f64bf2bcfac67149d5ee405d0bb6cc6f347932d8d7841",
+      "head_sha": "2d17cd763aad0ee173c7ea1873f0597ace1a15cb"
+    },
+    "policy_version": 2,
+    "basis": "pm_adjudicated",
+    "generation": 2,
+    "generation_cap": 2,
+    "pm_msg": "01M9SDTET21XTEE27W5YGNJ05J",
+    "follows_task": "01M9SDA4ZBP44JXDAYYZY8FG9E"
+  },
+  "files": [
+    {
+      "path": "scripts/install-opencode.sh",
+      "mode": "100755",
+      "before": "15dd05677fd47b0b886a87bf5262117797d89df3",
+      "after": "ca4a5440a474f1e53c66a4a361bd980161b9a97b"
+    }
+  ]
+}

@@ -3,14 +3,20 @@ set -eu
 source "$(dirname "$0")/common.sh"
 # The hub owns fresh dispatch. This owner handles review and repairs only.
 # Keep the lock on the owner only, never on its workers.
-# The lock is an absolute path under STATE: a cwd-relative write drops the
-# lock into whatever directory the caller happens to be in (the repo root
-# when the owner is invoked from a checkout), polluting the tree.
+# Lock identity: the owner must hold the lock on the SAME directory it
+# processes the queue in. If $STATE is renamed and recreated between the lock
+# acquisition and the directory change, opening the lock before cd leaves the
+# owner holding the OLD directory's lock while working in the NEW one: another
+# owner can acquire the replacement directory's lock and process the same queue
+# concurrently. cd "$STATE" first, then open queue.lock relative to the entered
+# directory: lock identity and working-directory identity can no longer diverge.
+# queue.lock still lands inside STATE, never in the invocation cwd (repo root
+# when the owner is invoked from a checkout).
+cd "$STATE" || exit 1
 if [[ " $* " != *" --dry-run "* ]]; then
-  exec 9>"$STATE/queue.lock"
+  exec 9>queue.lock
   flock -n 9 || exit 75
 fi
-cd "$STATE"
 exec node - "$@" <<'JS'
 'use strict'
 const fs = require('node:fs')

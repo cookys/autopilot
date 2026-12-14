@@ -152,7 +152,7 @@ for row in "${SEAT_ROWS[@]}"; do
   # The seed repos are scratch: an inherited core.hooksPath (the operator's global hooks dir)
   # must not run against them, and the commit must not depend on a global git identity.
   git -C "$repo" -c core.hooksPath=/dev/null init -q
-  git -C "$repo" -c core.hooksPath=/dev/null -c user.name=replay -c user.email="replay@$(printf %s example.invalid)" commit -q --allow-empty -m "replay seed $member"
+  git -C "$repo" -c core.hooksPath=/dev/null -c user.name=replay -c user.email=replay-seed commit -q --allow-empty -m "replay seed $member"
   git -C "$repo" update-ref refs/remotes/origin/develop HEAD
   printf '%s\t%s\n' "$member" "$repo" >> "$SB_STATE/refill-sweep-seats.tsv"
   printf '%s\t%s\t%s\n' "$seat" "$member" "$repo" >> "$SANDBOX/seat-map.tsv"

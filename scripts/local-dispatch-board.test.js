@@ -558,3 +558,220 @@ test('(e) --json keeps every old field with the gateway read on', () => {
   assert.strictEqual(out.schema, 'local-dispatch-board/1');
   assert.strictEqual(out.total.seat, 'TOTAL');
 });
+
+// ---- round 2: the gateway identity id formula, seat-name resolution and remote map sources ----------------
+// The gateway hashes an identity's user_id: SHA256("local-llm-gateway/status/v1" + one \0 byte + UTF8(user_id)),
+// first 8 bytes lowercase hex (src/status.rs:268,357-362). X-Lane identities carry "lane:<seat name>", Bearer
+// identities the account name. Three real vectors pin the formula.
+const LANE_HASHES = {
+  'lane:fleet--claude': '3790e9e147ab5005',
+  'lane:autopilot--claude': 'f34762a19251cbe2',
+  'lane:updater--claude': '1a66d003b1655ae1',
+};
+
+test('(f) the identity id formula: the three real vectors hash correctly', () => {
+  const { gatewayIdentityId } = require('./local-dispatch-board');
+  for (const [user, want] of Object.entries(LANE_HASHES)) {
+    assert.strictEqual(gatewayIdentityId(user), want, `${user} -> ${want}`);
+  }
+});
+
+test('(g) no map anywhere: board seat fleet--claude still matches gateway id 3790e9e147ab5005 by seat name', async () => {
+  const stub = await stubGateway(serveJson({
+    backends: [{ name: 'glm-4.6', in_use: 2, state: 'up' }],
+    identities: [
+      {
+        id: LANE_HASHES['lane:fleet--claude'], label: '', in_flight: 1, queued: 0,
+        window_1h: { requests: 4, output_tokens: 400, http_429: 0 },
+        window_24h: { requests: 9, output_tokens: 900, http_429: 0 },
+      },
+      {
+        id: LANE_HASHES['lane:updater--claude'], label: '', in_flight: 0, queued: 0,
+        window_1h: { requests: 1, output_tokens: 100, http_429: 0 },
+        window_24h: { requests: 1, output_tokens: 100, http_429: 0 },
+      },
+    ],
+  }));
+  try {
+    // A throwaway state dir holds only the ledger: no local-gateway-map.json inside, no --gateway-map, no URL env.
+    // LOCAL_GATEWAY_MAP_URL is cleared explicitly: runAsync inherits the parent env, and an ambient value would
+    // add a map source this test asserts does not exist.
+    const dir = seed([
+      row('g-1', 'fleet--claude', { status: 'running', started_at: T(300), ended_at: null }),
+      row('g-2', 'updater--claude', { status: 'committed', started_at: T(1200), ended_at: T(1100) }),
+    ]);
+    const out = await boardAsync(['--state-dir', dir], { LOCAL_GATEWAY_STATUS_URL: stub.url('/s'), LOCAL_GATEWAY_MAP_URL: '' });
+    assert.strictEqual(out.gateway.ok, true);
+    assert.deepStrictEqual(out.gateway.map_errors, [], 'no map sources at all: no error to report');
+    // fleet--claude resolved through the id formula: its row carries the identity's windows, not a hash row.
+    const f = cell(out, 'fleet--claude');
+    assert.ok(f, `fleet--claude row exists: ${out.seats.map((s) => s.seat).join(',')}`);
+    assert.strictEqual(f.gw_req_1h, 4);
+    assert.strictEqual(f.gw_out_tok_1h, 400);
+    assert.strictEqual(f.gw_in_flight, 1);
+    assert.strictEqual(f.running_local, 1, 'the board lane count stays on the resolved seat');
+    // updater--claude likewise.
+    assert.strictEqual(cell(out, 'updater--claude').gw_req_1h, 1);
+    // No hash-named ghost rows: every identity resolved to a seat.
+    assert.strictEqual(out.seats.some((s) => s.seat === LANE_HASHES['lane:fleet--claude']), false);
+    assert.strictEqual(out.seats.some((s) => s.seat === LANE_HASHES['lane:updater--claude']), false);
+  } finally {
+    await stub.close();
+  }
+});
+
+test('(h) LOCAL_GATEWAY_MAP_URL: a remote http map source is read and merged; an unreadable one lands in map_errors', async () => {
+  const stub = await stubGateway(serveJson(GW_DOC));
+  const mapStub = await stubGateway(serveJson({ [GW_DOC.identities[2].id]: 'seatRemote' }));
+  try {
+    const dir = seed();
+    // No --gateway-map, no state map file: only the URL source names aaaaaaaaabbbbbbbb.
+    const env = { LOCAL_GATEWAY_STATUS_URL: stub.url('/s'), LOCAL_GATEWAY_MAP_URL: mapStub.url('/map.json') };
+    const out = await boardAsync(['--state-dir', dir], env);
+    assert.strictEqual(out.gateway.ok, true);
+    assert.deepStrictEqual(out.gateway.map_errors, [], 'a readable URL source reports no error');
+    assert.strictEqual(cell(out, 'seatRemote').gw_req_1h, 3, 'the remote map names the identity seat');
+    assert.strictEqual(out.seats.some((s) => s.seat === GW_DOC.identities[2].id), false, 'no hash-named ghost row');
+
+    // A second URL that answers 404 is skipped with its reason in gateway.map_errors[]; the good source still merges.
+    const deadUrl = await stubGateway((_req, res) => { res.writeHead(404); res.end(); });
+    try {
+      const out2 = await boardAsync(['--state-dir', dir], {
+        LOCAL_GATEWAY_STATUS_URL: stub.url('/s'),
+        LOCAL_GATEWAY_MAP_URL: `${deadUrl.url('/nope')},${mapStub.url('/map.json')}`,
+      });
+      assert.strictEqual(out2.gateway.ok, true, 'a broken map source never fails the board');
+      assert.strictEqual(cell(out2, 'seatRemote').gw_req_1h, 3, 'the readable source still merges');
+      assert.strictEqual(out2.gateway.map_errors.length, 1, `one error for the dead URL: ${JSON.stringify(out2.gateway.map_errors)}`);
+      assert.match(out2.gateway.map_errors[0], new RegExp(deadUrl.url('/nope').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'the error names the source');
+      assert.match(out2.gateway.map_errors[0], /404/);
+    } finally {
+      await deadUrl.close();
+    }
+
+    // A map URL answering broken JSON is skipped with a reason too. (The status URL is set here as well: a
+    // read with no status URL fails before the map sources are consulted at all.)
+    const badStub = await stubGateway((_req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{oops'); });
+    try {
+      const out3 = await boardAsync(['--state-dir', dir], { LOCAL_GATEWAY_STATUS_URL: stub.url('/s'), LOCAL_GATEWAY_MAP_URL: badStub.url('/bad') });
+      assert.strictEqual(out3.gateway.ok, true);
+      assert.strictEqual(out3.gateway.map_errors.length, 1);
+      assert.match(out3.gateway.map_errors[0], /JSON|json/);
+    } finally {
+      await badStub.close();
+    }
+  } finally {
+    await stub.close();
+    await mapStub.close();
+  }
+});
+
+test('(i) multiple map sources merge: every --gateway-map FILE, the state file and every URL, first source wins', async () => {
+  const stub = await stubGateway(serveJson(GW_DOC));
+  try {
+    const dir = seed();
+    // Two --gateway-map files naming the same hash differently, plus the state-dir default file.
+    const mapA = path.join(mk(), 'map-a.json');
+    const mapB = path.join(mk(), 'map-b.json');
+    fs.writeFileSync(mapA, JSON.stringify({ [GW_DOC.identities[1].id]: 'seatFirst' }));
+    fs.writeFileSync(mapB, JSON.stringify({ [GW_DOC.identities[1].id]: 'seatSecond' }));
+    fs.writeFileSync(path.join(dir, 'local-gateway-map.json'), JSON.stringify({ [GW_DOC.identities[2].id]: 'seatState' }));
+    const out = await boardAsync(
+      ['--state-dir', dir, '--gateway-map', mapA, '--gateway-map', mapB],
+      { LOCAL_GATEWAY_STATUS_URL: stub.url('/s') },
+    );
+    assert.strictEqual(out.gateway.ok, true);
+    assert.strictEqual(cell(out, 'seatFirst').gw_req_1h, 7, 'the first --gateway-map file wins the clash');
+    assert.strictEqual(out.seats.some((s) => s.seat === 'seatSecond'), false, 'the later file loses the clash');
+    assert.strictEqual(cell(out, 'seatState').gw_req_1h, 3, 'the state-dir file merges for a key no flag file names');
+  } finally {
+    await stub.close();
+  }
+});
+
+test('(j) a broken --gateway-map FILE is reported in map_errors and the board still prints', async () => {
+  const stub = await stubGateway(serveJson(GW_DOC));
+  try {
+    const dir = seed();
+    const broken = path.join(mk(), 'broken.json');
+    fs.writeFileSync(broken, '{not json');
+    const out = await boardAsync(
+      ['--state-dir', dir, '--gateway-map', broken],
+      { LOCAL_GATEWAY_STATUS_URL: stub.url('/s') },
+    );
+    assert.strictEqual(out.gateway.ok, true, 'map errors never fail the gateway read');
+    assert.strictEqual(out.gateway.map_errors.length, 1, `the broken file is named: ${JSON.stringify(out.gateway.map_errors)}`);
+    assert.match(out.gateway.map_errors[0], /broken\.json/);
+    // An --gateway-map file that was explicitly asked for but is absent is reported too (the default state file
+    // is the only optional source: hosts without a map file are the normal case, see test (g)).
+    const missing = path.join(mk(), 'no-such-map.json');
+    const out2 = await boardAsync(
+      ['--state-dir', dir, '--gateway-map', missing],
+      { LOCAL_GATEWAY_STATUS_URL: stub.url('/s') },
+    );
+    assert.strictEqual(out2.gateway.ok, true);
+    assert.strictEqual(out2.gateway.map_errors.length, 1, `the asked-for-but-absent file errors: ${JSON.stringify(out2.gateway.map_errors)}`);
+    assert.match(out2.gateway.map_errors[0], /no-such-map\.json/);
+    // Plain output: the map problem lands as one stderr warn line, stdout keeps its layout contract.
+    const plain = await runAsync(['--state-dir', dir, '--gateway-map', missing], { LOCAL_GATEWAY_STATUS_URL: stub.url('/s') });
+    assert.strictEqual(plain.status, 0, plain.stderr);
+    assert.ok(!/^local-dispatch-board: warn:/m.test(plain.stdout), 'no warn line on stdout');
+    assert.match(plain.stderr, /^local-dispatch-board: warn: gateway map source\(s\) unreadable: .*no-such-map\.json/m, `the warn names the source on stderr: ${plain.stderr}`);
+    assert.ok(plain.stdout.includes('TOTAL'), 'the table still prints');
+  } finally {
+    await stub.close();
+  }
+});
+
+test('(k) a label still beats the id formula; a Bearer-style bare-account id matches no seat and rides on its hash', async () => {
+  const gw = require('./local-dispatch-board');
+  const bareId = gw.gatewayIdentityId('seatB'); // the Bearer account shape: user_id is the bare account name
+  const stub = await stubGateway(serveJson({
+    backends: [],
+    identities: [
+      {
+        id: bareId, label: '', in_flight: 0, queued: 0,
+        window_1h: { requests: 2, output_tokens: 200, http_429: 0 },
+        window_24h: { requests: 2, output_tokens: 200, http_429: 0 },
+      },
+      {
+        // Label wins over the formula: the id is lane:fleet--claude's hash but the label says seatA.
+        id: LANE_HASHES['lane:fleet--claude'], label: 'seatA', in_flight: 1, queued: 0,
+        window_1h: { requests: 5, output_tokens: 500, http_429: 0 },
+        window_24h: { requests: 5, output_tokens: 500, http_429: 0 },
+      },
+    ],
+  }));
+  try {
+    const dir = seed([
+      row('k-1', 'seatB', { status: 'running', started_at: T(300), ended_at: null }),
+      row('k-2', 'fleet--claude', { status: 'running', started_at: T(240), ended_at: null }),
+    ]);
+    const out = await boardAsync(['--state-dir', dir], { LOCAL_GATEWAY_STATUS_URL: stub.url('/s'), LOCAL_GATEWAY_MAP_URL: '' });
+    assert.strictEqual(out.gateway.ok, true);
+    assert.strictEqual(cell(out, 'seatA').gw_req_1h, 5, 'the label beat the id formula');
+    // The id-formula fallback is the lane form only: a Bearer id (bare account name) matches no board seat, so it
+    // rides on its hash name like any unmapped identity — seatB's own row keeps zeroes.
+    assert.strictEqual(cell(out, 'seatB').gw_req_1h, 0, 'a Bearer identity does not attach by bare account name');
+    assert.strictEqual(cell(out, bareId).gw_req_1h, 2, 'the Bearer identity rides on its hash name');
+    // fleet--claude's own row exists (board lane) but the identity went to seatA by label, so no gateway numbers.
+    assert.strictEqual(cell(out, 'fleet--claude').gw_req_1h, 0);
+    assert.strictEqual(out.seats.some((s) => s.seat === LANE_HASHES['lane:fleet--claude']), false);
+  } finally {
+    await stub.close();
+  }
+});
+
+test('(l) an unmapped hash that matches no board seat still rides on its hash name', async () => {
+  const stub = await stubGateway(serveJson(GW_DOC));
+  try {
+    const dir = seed();
+    // aaaaaaaaabbbbbbbb is in no map and no board seat hashes to it: the old behavior is preserved.
+    const out = await boardAsync(['--state-dir', dir], { LOCAL_GATEWAY_STATUS_URL: stub.url('/s') });
+    const ghost = cell(out, 'aaaaaaaabbbbbbbb');
+    assert.ok(ghost, `unmapped hash still becomes a seat row: ${out.seats.map((s) => s.seat).join(',')}`);
+    assert.strictEqual(ghost.gw_req_1h, 3);
+  } finally {
+    await stub.close();
+  }
+});

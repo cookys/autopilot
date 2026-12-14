@@ -5,7 +5,7 @@
 // going, the ones handed in today, today's refill triggers, and the local model gateway's live counts.
 //
 //   node scripts/local-dispatch-board.js [--state-dir DIR]... [--file F]... [--date YYYY-MM-DD]
-//                                        [--stale-mins N] [--refill-secs N] [--fleet] [--gateway-map FILE] [--json]
+//                                        [--stale-mins N] [--refill-secs N] [--fleet] [--gateway-map FILE]... [--json]
 //
 // Source: the `dispatch_usage/1` ledger (writer scripts/lib/dispatch-usage.js, see references/hetero-dispatch.md §
 // Dispatch usage ledger). --state-dir (repeatable) reads <DIR>/dispatch-usage-YYYYMM.jsonl — lib/state-dir.js resolves
@@ -35,8 +35,12 @@
 // LOCAL_BOARD_NOW (epoch seconds) pins "now" and the default --date for tests. Exit 0; bad arguments exit 2.
 //
 // Gateway read (§ below): the local model gateway's live status is merged by seat. URL from LOCAL_GATEWAY_STATUS_URL
-// or <state>/local-gateway.json {"status_url":...}; hash->seat from --gateway-map FILE or
-// <state>/local-gateway-map.json (identities[].label as fallback; unmapped hashes ride on their hash name).
+// or <state>/local-gateway.json {"status_url":...}. Identity -> seat, in precedence order: the map sources — every
+// --gateway-map FILE, <state>/local-gateway-map.json and every LOCAL_GATEWAY_MAP_URL (http, same 5 s timeout),
+// merged in that order (first source wins on a key clash; read failures are skipped and recorded in --json
+// gateway.map_errors[]); then identities[].label; then the gateway id formula SHA256("local-llm-gateway/status/v1"
+// + one \0 byte + UTF8(user_id)) first 8 bytes lowercase hex — a board seat matches when "lane:<member>" hashes
+// to the id, member being the seat's last `/` segment. An identity nothing maps to rides on its hash name.
 // New per-seat columns gw_req_1h / gw_out_tok_1h / gw_in_flight (+ gw_req_15m when window_15m is present); the plain
 // output prints `本機引擎在途 X / 92（glm X/14、27b X/14、Qwen4 A3B X/64）` above the table (X the sum of
 // backends[].in_use, grouped by backend name; uncategorisable names count in the total and are listed as 其他).
@@ -64,6 +68,7 @@ const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const https = require('https');
+const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 const { stateDir } = require('./lib/state-dir');
 
@@ -79,6 +84,11 @@ const FLEET_LANES_MAX = 92;
 const GATEWAY_ENV_URL = 'LOCAL_GATEWAY_STATUS_URL';
 const GATEWAY_CONFIG_NAME = 'local-gateway.json';
 const GATEWAY_MAP_NAME = 'local-gateway-map.json';
+// Extra map sources beyond --gateway-map / <state>/local-gateway-map.json: a repeatable env var naming http(s)
+// URLs, comma- or whitespace-separated. Fetched with the same 5 s timeout; an unreadable source is skipped and
+// recorded in --json gateway.map_errors[].
+const GATEWAY_MAP_URL_ENV = 'LOCAL_GATEWAY_MAP_URL';
+const GATEWAY_ID_PREFIX = 'local-llm-gateway/status/v1';
 const GATEWAY_TIMEOUT_MS = 5000;
 const GATEWAY_CAP = 92;
 // Backend name -> lane group, by substring (case-insensitive): the first group whose token matches wins, so a
@@ -98,11 +108,11 @@ const epoch = (v) => (Number.isInteger(v) ? v : null);
 function usage() {
   process.stderr.write(
     'usage: node scripts/local-dispatch-board.js [--state-dir DIR]... [--file F]... [--date YYYY-MM-DD]\n' +
-    '                                              [--stale-mins N] [--refill-secs N] [--fleet] [--gateway-map FILE] [--json]\n');
+    '                                              [--stale-mins N] [--refill-secs N] [--fleet] [--gateway-map FILE]... [--json]\n');
 }
 
 function parseArgs(argv) {
-  const o = { dirs: [], files: [], date: null, staleMins: DEFAULT_STALE_MINS, refillSecs: DEFAULT_REFILL_SECS, json: false, fleet: false, gatewayMap: null };
+  const o = { dirs: [], files: [], date: null, staleMins: DEFAULT_STALE_MINS, refillSecs: DEFAULT_REFILL_SECS, json: false, fleet: false, gatewayMapFiles: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     const next = () => {
@@ -116,7 +126,7 @@ function parseArgs(argv) {
     else if (a === '--date') o.date = next();
     else if (a === '--stale-mins') o.staleMins = next();
     else if (a === '--refill-secs') o.refillSecs = next();
-    else if (a === '--gateway-map') o.gatewayMap = next();
+    else if (a === '--gateway-map') o.gatewayMapFiles.push(next());
     else if (a === '--json') o.json = true;
     else if (a === '--fleet') o.fleet = true;
     else if (a === '--help' || a === '-h') { usage(); process.exit(0); }
@@ -375,9 +385,12 @@ const usedLine = (used) => `本機路數 已用 ${used} / ${FLEET_LANES_MAX}`;
 //   { backends: [{name, in_use, state}],
 //     identities: [{id (16-char hash), label, in_flight, queued,
 //                   window_1h: {requests, output_tokens, http_429}, window_24h: {...}, window_15m?: {...}}] }
-// Hash -> seat: --gateway-map FILE / <state>/local-gateway-map.json `{"<hash>": "<seat member>"}` wins; an
-// identity whose own label is a non-empty string is the fallback; what maps to neither rides as its own seat
-// named by the hash. An identity that maps onto an existing board seat keeps that seat; a gateway-only name joins.
+// Hash -> seat, first hit wins: the merged map sources (each --gateway-map FILE, then
+// <state>/local-gateway-map.json, then every LOCAL_GATEWAY_MAP_URL, `{"<hash>": "<seat member>"}`); then an
+// identity whose own label is a non-empty string; then the id-formula fallback — the gateway's id is
+// SHA256("local-llm-gateway/status/v1" + \0 + user_id) first 8 bytes hex, and a board seat matches when
+// "lane:<member>" hashes to the id; what maps to none of these rides as its own seat named by the
+// hash. An identity that maps onto an existing board seat keeps that seat; a gateway-only name joins.
 
 // The state dir the gateway files live in: --state-dir (first) when given, else the state-dir lib default.
 function gatewayStateDir(o, env) {
@@ -430,22 +443,80 @@ function fetchGatewayJson(url) {
   });
 }
 
-// The hash -> seat map file: --gateway-map when given, else <state>/local-gateway-map.json. Absent or broken -> {}.
-function readGatewayMap(o, env) {
-  const file = o.gatewayMap || path.join(gatewayStateDir(o, env), GATEWAY_MAP_NAME);
-  let doc;
-  try { doc = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (_) { return {}; }
+// The hash -> seat map: every source merged in precedence order — each --gateway-map FILE (repeat the flag for
+// more), then <state>/local-gateway-map.json, then every LOCAL_GATEWAY_MAP_URL. The first source to set a key
+// wins. A source that was asked for but cannot be read (absent --gateway-map file, broken JSON, dead URL) is
+// skipped and named in map_errors[]; the one exception is the default state file, which is optional: hosts
+// without a map file are the normal case, so its absence is silent while a present-but-broken file is reported.
+async function readGatewayMaps(o, env, mapErrors) {
+  const stateFile = path.join(gatewayStateDir(o, env), GATEWAY_MAP_NAME);
+  const sources = [];
+  for (const f of o.gatewayMapFiles) sources.push({ name: f, read: () => JSON.parse(fs.readFileSync(f, 'utf8')) });
+  sources.push({ name: stateFile, optional: true, read: () => JSON.parse(fs.readFileSync(stateFile, 'utf8')) });
+  for (const url of gatewayMapUrls(env)) {
+    sources.push({ name: url, read: () => fetchGatewayJson(url) });
+  }
   const map = {};
-  if (doc && typeof doc === 'object' && !Array.isArray(doc)) {
-    for (const [k, v] of Object.entries(doc)) if (str(k) && str(v)) map[k] = v;
+  for (const src of sources) {
+    let doc;
+    try {
+      doc = await src.read();
+    } catch (e) {
+      if (src.optional && e && e.code === 'ENOENT') continue; // the default file is absent: the normal case
+      mapErrors.push(`${src.name}: ${(e && e.message) || String(e)}`);
+      continue;
+    }
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+      mapErrors.push(`${src.name}: not a JSON object`);
+      continue;
+    }
+    for (const [k, v] of Object.entries(doc)) if (str(k) && str(v) && !(k in map)) map[k] = v; // first source wins
   }
   return map;
 }
 
-// One decoded identity -> { seat, gw_* fields, _15m: {present, requests} }. Seat precedence: map file, then a
-// non-empty label, then the hash itself as the seat name. A window absent entirely reads as zero requests; a
+// LOCAL_GATEWAY_MAP_URL: one or more http(s) URLs, comma- or whitespace-separated. Empty/blank -> [].
+function gatewayMapUrls(env) {
+  const raw = str(env && env[GATEWAY_MAP_URL_ENV]);
+  if (!raw) return [];
+  return raw.split(/[,\s]+/).filter(Boolean);
+}
+
+// The gateway identity id: SHA256("local-llm-gateway/status/v1" + one \0 byte + UTF8(user_id)), first 8 bytes as
+// lowercase hex (16 chars). src/status.rs:268,357-362 of the gateway; verified against three real vectors
+// (lane:fleet--claude -> 3790e9e147ab5005, lane:autopilot--claude -> f34762a19251cbe2, lane:updater--claude ->
+// 1a66d003b1655ae1).
+function gatewayIdentityId(userId) {
+  return crypto.createHash('sha256')
+    .update(Buffer.concat([Buffer.from(GATEWAY_ID_PREFIX, 'utf8'), Buffer.from([0]), Buffer.from(String(userId), 'utf8')]))
+    .digest()
+    .subarray(0, 8)
+    .toString('hex');
+}
+
+// The member part of a seat name: the last `/` segment (the fleet-address convention every seat matcher here uses:
+// dispatch-board-publish.js ownSeatNames, seat-tps.js seatNames). A seat with no `/` is its own member.
+const memberOf = (seat) => {
+  const s = String(seat);
+  return s.includes('/') ? s.split('/').pop() : s;
+};
+
+// The id candidates a board seat could carry at the gateway: "lane:<member>" — the X-Lane identity the local
+// dispatch rail sends (the gateway's user_id for an X-Lane identity is "lane:<seat name>"). Seats that are not
+// fleet members (`host:<host>`, `(unknown)`, an empty member) contribute no candidates. Bearer identities carry
+// the account name as user_id; the id-formula fallback is the lane form only, so a Bearer id matches no seat by
+// name and rides on its hash like any unmapped identity.
+function laneIdCandidates(seat) {
+  const member = memberOf(seat);
+  if (!member || seat.startsWith('host:') || seat === '(unknown)') return [];
+  return [`lane:${member}`];
+}
+
+// One decoded identity -> { seat, gw_* fields, _15m: {present, requests} }. Seat precedence: the merged map, then
+// a non-empty label, then the id-formula fallback (laneById: the hash of a board seat's "lane:<member>" -> seat),
+// then the hash itself as the seat name. A window absent entirely reads as zero requests; a
 // window present keeps whatever numbers it carries (a missing key inside it reads as 0).
-function decodeIdentity(id, map) {
+function decodeIdentity(id, map, laneById) {
   const w = (name) => {
     const x = id[name];
     return x && typeof x === 'object' ? x : null;
@@ -454,8 +525,11 @@ function decodeIdentity(id, map) {
   const w15m = w('window_15m');
   const n = (win, k) => (win && num(win[k]) !== null ? num(win[k]) : 0);
   const inflight = num(id.in_flight);
+  const idStr = str(id.id);
+  const seat = str(map[idStr]) || str(id.label) || (idStr && laneById ? laneById.get(idStr) : null)
+    || idStr || '(unknown)';
   return {
-    seat: str(map[str(id.id)]) || str(id.label) || str(id.id) || '(unknown)',
+    seat,
     gw_req_1h: n(w1h, 'requests'),
     gw_out_tok_1h: n(w1h, 'output_tokens'),
     gw_in_flight: inflight === null ? 0 : inflight,
@@ -465,16 +539,29 @@ function decodeIdentity(id, map) {
   };
 }
 
+// The candidate hash -> seat index over the board seats, in seat order (first seat wins on a clash). Built once
+// per merge; decodeIdentity then resolves a gateway id in O(1).
+function laneIndex(seatSeats) {
+  const laneById = new Map();
+  for (const seat of seatSeats) {
+    for (const cand of laneIdCandidates(seat)) {
+      const h = gatewayIdentityId(cand);
+      if (!laneById.has(h)) laneById.set(h, seat);
+    }
+  }
+  return laneById;
+}
+
 // Board seats + gateway identities -> merged rows with gw_* fields, plus the mismatch list.
 // A board seat with no gateway identity gets zeroes (the gateway saw no traffic for it); a gateway-only seat
 // joins with running_local 0. Mismatch: a seat with running_local > 0 whose gateway 15m window — or the 1h
 // window when the gateway reports no 15m — shows 0 requests.
-function mergeGateway(boardSeats, identities, map) {
+function mergeGateway(boardSeats, identities, map, laneById) {
   const bySeat = new Map();
   for (const s of boardSeats) bySeat.set(s.seat, { ...s });
   const gw = new Map();
   for (const id of identities) {
-    const d = decodeIdentity(id, map);
+    const d = decodeIdentity(id, map, laneById);
     gw.set(d.seat, d);
     if (!bySeat.has(d.seat)) {
       bySeat.set(d.seat, { seat: d.seat, running_local: 0, handed_in_today: 0, refills_today: 0 });
@@ -543,10 +630,11 @@ async function readGateway(o, env) {
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return { ok: false, url_source: source, error: 'gateway JSON is not an object' };
   const backends = (Array.isArray(doc.backends) ? doc.backends : []).filter((b) => b && typeof b === 'object');
   const identities = (Array.isArray(doc.identities) ? doc.identities : []).filter((x) => x && typeof x === 'object' && str(x.id));
-  const map = readGatewayMap(o, env);
+  const mapErrors = [];
+  const map = await readGatewayMaps(o, env, mapErrors);
   const grouped = groupBackends(backends);
   return {
-    ok: true, url_source: source, backends, identities, map, grouped,
+    ok: true, url_source: source, backends, identities, map, map_errors: mapErrors, grouped,
     total_in_use: grouped.totalInUse, cap: GATEWAY_CAP,
   };
 }
@@ -617,7 +705,7 @@ async function main(argv, env) {
   let mismatches = [];
   let gwLine = null;
   if (gw.ok) {
-    const mergedGw = mergeGateway(seats, gw.identities, gw.map);
+    const mergedGw = mergeGateway(seats, gw.identities, gw.map, laneIndex(seats.map((s) => s.seat)));
     outSeats = mergedGw.seats;
     mismatches = mergedGw.mismatches;
     gwLine = gatewayLine(gw.grouped);
@@ -650,7 +738,7 @@ async function main(argv, env) {
     // (grok g2 fleet-total-stale: the pre-merge total disagreed with the rows on screen).
     const outTotal = merged ? merged.total : total;
     const gatewayOut = gw.ok
-      ? { ok: true, url_source: gw.url_source, backends: gw.backends, total_in_use: gw.total_in_use, cap: gw.cap }
+      ? { ok: true, url_source: gw.url_source, backends: gw.backends, total_in_use: gw.total_in_use, cap: gw.cap, map_errors: gw.map_errors }
       : { ok: false, url_source: gw.url_source, error: gw.error };
     process.stdout.write(`${JSON.stringify({
       schema: SCHEMA, date, generated_at: new Date(now * 1000).toISOString(), now,
@@ -669,6 +757,9 @@ async function main(argv, env) {
   const head = [];
   if (mismatches.length) head.push(...mismatches.map(mismatchLine));
   head.push(gw.ok ? gwLine : `閘道讀不到：${gw.error}`);
+  // Map-source problems are recorded in --json gateway.map_errors[] and surface in plain output as one warn
+  // line on stderr — never a stdout line, so the layout contract (reason/gateway line first, table last) holds.
+  if (gw.ok && gw.map_errors.length) warn(`gateway map source(s) unreadable: ${gw.map_errors.join('; ')}`);
   process.stdout.write(renderTable({ seats: tableSeats, total: merged ? merged.total : total },
     [head.join('\n'), summary], merged ? merged.fleetUsed : undefined, activeCols(tableSeats)));
   return 0;
@@ -684,7 +775,8 @@ if (require.main === module) {
 module.exports = {
   SCHEMA, isLocalRow, lastWins, buildBoard, seatOf, ledgerName, main, planFiles, readRows, decodeFleetRow, mergeFleet,
   usedLine, readFleet, fleetBin, FLEET_METRIC, FLEET_LANES_MAX, DEFAULT_STALE_MINS, DEFAULT_REFILL_SECS,
-  resolveGatewayUrl, readGatewayMap, decodeIdentity, mergeGateway, groupBackends, gatewayLine, readGateway,
-  fetchGatewayJson, mismatchLine, activeCols, GATEWAY_ENV_URL, GATEWAY_CONFIG_NAME, GATEWAY_MAP_NAME,
+  resolveGatewayUrl, readGatewayMaps, gatewayMapUrls, decodeIdentity, mergeGateway, groupBackends, gatewayLine, readGateway,
+  fetchGatewayJson, mismatchLine, activeCols, gatewayIdentityId, memberOf, laneIdCandidates, laneIndex,
+  GATEWAY_ENV_URL, GATEWAY_CONFIG_NAME, GATEWAY_MAP_NAME, GATEWAY_MAP_URL_ENV, GATEWAY_ID_PREFIX,
   GATEWAY_TIMEOUT_MS, GATEWAY_CAP, BACKEND_GROUPS,
 };

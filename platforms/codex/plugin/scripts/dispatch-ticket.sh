@@ -7,7 +7,7 @@
 #
 # USAGE:
 #   bash scripts/dispatch-ticket.sh <26-char ULID> [--goal "<one line>"] [--repo-root DIR]
-#       [--dry-run]
+#       [--dry-run] [--rerun]
 #
 #   <26-char ULID>  the fleet ticket to dispatch (same grammar ticket-run.sh accepts).
 #   --goal          one extra line appended after the ticket's own goal text (the ticket body
@@ -20,6 +20,13 @@
 #                   is refused.
 #   --dry-run       write the brief and print its path and the ticket-run command that WOULD run, start
 #                   nothing, exit 0.
+#   --rerun         rerun a ticket whose previous job ended in a FAILED terminal state (anything
+#                   terminal but "merged": impl_failed, review_failed, ...): the finished job's
+#                   files are archived (<job file>.<terminal>.<epoch>{,.log}) and the launch
+#                   proceeds. Without --rerun a finished job is never rerun: a finished run is
+#                   reported (exit 1) and a gate-refused run is printed with its guard text
+#                   (exit 5). "merged" is never rerun even with the flag, and a guard-refused
+#                   run stays exit 5 even with the flag — clear the guard condition first.
 #
 # BEHAVIOUR:
 #   1. read  `fleet task show <id> --json` (warning lines on stderr tolerated; stdout parsed
@@ -73,7 +80,11 @@
 #            this step's scope; it is read on a LATER invocation of this script for the
 #            same id (the run is detached, so this script never waits on it): when the
 #            job file already carries a terminal state that is not "merged" and the
-#            dispatch log carries a guard line.
+#            dispatch log carries a guard line. `--rerun` overrides the finished-run
+#            reading for FAILED terminals (anything terminal but "merged"; "merged" is
+#            never rerun): the finished job's files are archived, not deleted, and the
+#            launch proceeds. A guard-refused run stays exit 5 even with --rerun — the
+#            guard condition must be cleared first (the hint line says so).
 #
 # TEST SEAMS (env):
 #   AUTOPILOT_FLEET_BIN / FLEET_BIN       the fleet binary (default fleet; tests point it at a stub)
@@ -83,7 +94,7 @@
 #   AUTOPILOT_DISPATCH_RUNS_DIR           the runs dir for --out (same knob dispatch-refill.sh uses)
 #
 # EXIT: 0 dispatched or dry-run; 1 the background start failed, or a previous run of this id
-#       already finished without merging; 2 usage; 3 ticket unreadable (fleet error / no JSON); 4 repo root, brief dir or runs dir unusable; 5 the launch was refused —
+#       already finished without merging (use --rerun to rerun a FAILED terminal); 2 usage; 3 ticket unreadable (fleet error / no JSON); 4 repo root, brief dir or runs dir unusable; 5 the launch was refused —
 #       by the synchronous pre-launch precheck (blocked:/try: printed), or by a gate a
 #       LATER invocation reads off a finished run (step 9).
 #
@@ -105,18 +116,19 @@ TIMEOUT_PRECHECK=120
 
 usage() {
   cat >&2 <<'EOF'
-usage: bash scripts/dispatch-ticket.sh <26-char ULID> [--goal "<one line>"] [--repo-root DIR] [--dry-run]
+usage: bash scripts/dispatch-ticket.sh <26-char ULID> [--goal "<one line>"] [--repo-root DIR] [--dry-run] [--rerun]
 EOF
   exit 2
 }
 
 # ---- args -------------------------------------------------------------------------------------------
-TICKET="" ; GOAL="" ; REPO_ROOT_FLAG="" ; DRY_RUN=0
+TICKET="" ; GOAL="" ; REPO_ROOT_FLAG="" ; DRY_RUN=0 ; RERUN=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --goal)      [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; GOAL="$2"; shift 2 ;;
     --repo-root) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REPO_ROOT_FLAG="$2"; shift 2 ;;
     --dry-run)   DRY_RUN=1; shift ;;
+    --rerun)     RERUN=1; shift ;;
     -h|--help)   usage ;;
     --*)         echo "dispatch-ticket: unknown flag: $1" >&2; usage ;;
     *)
@@ -150,6 +162,9 @@ dispatch_log="$out_dir/dispatch-ticket-$TICKET.dispatch.log"
 # is not "running", the run is over. A terminal that is not "merged" with a guard line on the
 # dispatch log is a gate refusal: the guard's own text is printed verbatim (原樣), plus one
 # command that would pass — copied from the guard message when it gives one.
+# --rerun overrides this reading for FAILED terminals (anything terminal but "merged"): the
+# finished job's files are ARCHIVED (<file>.<terminal>.<epoch>{,.log}), never deleted, and the
+# launch proceeds. "merged" is a done ticket: never rerun, even with the flag.
 if [ -r "$out_file" ] && [ -r "$dispatch_log" ]; then
   terminal_state="$(node -e '
     try { const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
@@ -166,10 +181,23 @@ if [ -r "$out_file" ] && [ -r "$dispatch_log" ]; then
       else
         echo "dispatch-ticket: a command that would pass (once the guard condition is cleared): bash $0 $TICKET" >&2
       fi
+      if [ "$RERUN" -eq 1 ]; then
+        echo "dispatch-ticket: guard-refused run — rerun with --rerun only after clearing the guard condition above" >&2
+      fi
       exit 5
     fi
-    echo "dispatch-ticket: run for $TICKET already finished (terminal=$terminal_state); job=$out_file" >&2
-    exit 1
+    if [ "$terminal_state" != "merged" ] && [ "$RERUN" -eq 1 ]; then
+      archive_epoch="$(date +%s)"
+      mv "$out_file" "$out_file.$terminal_state.$archive_epoch" 2>/dev/null || true
+      mv "$dispatch_log" "$dispatch_log.$terminal_state.$archive_epoch" 2>/dev/null || true
+      echo "dispatch-ticket: rerun requested: archived finished terminal=$terminal_state job ($out_file.$terminal_state.$archive_epoch)" >&2
+    else
+      echo "dispatch-ticket: run for $TICKET already finished (terminal=$terminal_state); job=$out_file" >&2
+      [ "$terminal_state" = "merged" ] \
+        && echo "dispatch-ticket: terminal=merged is a done ticket; --rerun never reruns it" >&2 \
+        || echo "dispatch-ticket: rerun a failed terminal with --rerun" >&2
+      exit 1
+    fi
   fi
 fi
 
@@ -189,11 +217,18 @@ ticket_fields="$(printf '%s' "$show_json" | node -e '
     const body = String(o.body || "").trim();
     const ticketGoal = String(o.goal || "").trim();
     const context = [...new Set([ticketGoal, body].filter(Boolean))].join("\n\n");
-    const rawItems = o.done_when ?? o.done_when_items;
-    const list = Array.isArray(rawItems) ? rawItems : rawItems?.items;
-    const items = Array.isArray(list)
-      ? list.map((it) => (it && typeof it === "object" ? String(it.text || "").trim() : String(it || "").trim())).filter(Boolean)
-      : [];
+    // done_when item texts. A real fleet task show carries BOTH fields: done_when is the
+    // COUNTS object {total, checked} — never item text — and the texts live in the
+    // done_when_items array (each item .text; seeded-default items count too). Older shapes:
+    // done_when as a plain text array, or as an object with an .items array. The count object
+    // alone yields nothing: a ticket with done_when {total:2} but no item texts still needs the
+    // spec completed (needs_spec), so the foreman path stays the safe default.
+    const itemText = (it) => (it && typeof it === "object" ? String(it.text || "").trim() : String(it || "").trim());
+    const fromItems = (arr) => (Array.isArray(arr) ? arr.map(itemText).filter(Boolean) : []);
+    let items = [];
+    if (Array.isArray(o.done_when)) items = fromItems(o.done_when);
+    else if (o.done_when && Array.isArray(o.done_when.items)) items = fromItems(o.done_when.items);
+    if (!items.length) items = fromItems(o.done_when_items);
     // repo: the project/repo field of the ticket when present; else a "repo: <name>" line in the body.
     let repo = String(o.project || o.repo || "").trim();
     if (!repo && body) {

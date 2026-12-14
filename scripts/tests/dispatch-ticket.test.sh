@@ -32,6 +32,12 @@
 #      worktree (the ticket-run rerun try line), a space-bearing repo-root path (the try
 #      line quotes it), stdout noise before the guard (the blocked text stays stderr),
 #      ticket-run exit 126/127 (never converted to success), and empty stderr (fallback).
+#   5. --rerun against a FINISHED job: a terminal=impl_failed job (no guard line) bounces a
+#      plain rerun (exit 1, hint line, nothing dispatched); --rerun archives the finished
+#      job's files (suffix .impl_failed.<epoch>), launches again (fake ticket-run called
+#      twice: precheck + launch) and exits 0; terminal=merged is never rerun even with the
+#      flag (exit 1, no archive, nothing dispatched); a guard-refused job stays exit 5 even
+#      with --rerun (the guard condition must be cleared first — hint line present).
 #
 # Negative control (NOT run by this file — the pipeline runs it):
 #   case 2 — delete the foreman routing in dispatch-ticket.sh (the `role="foreman"` branch
@@ -39,6 +45,11 @@
 #   case 4 — delete the precheck block (the `timeout ... --dry-run` call and its
 #   non-zero branch): case 4's "nothing dispatched" and blocked/try assertions must go
 #   RED (the fake ticket-run would be launched and exit 0).
+#   case 2 (done_when shape) — restore the old `o.done_when ?? o.done_when_items` selection:
+#   the real-shape ticket (done_when {total,checked} counts + done_when_items texts) yields
+#   zero items and the foreman path takes over, so the real-shape item assertions go RED.
+#   case 5 — delete the --rerun archive branch: the plain-rerun exit-1 bounce and the
+#   rerun-launch assertions must go RED (the finished job keeps bouncing).
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -299,6 +310,42 @@ blank_goal_out="$(timeout 60 bash "$SCRIPT" "$ID_NODW" --goal "補充目標" --d
 assert_eq "blank ticket with goal exits 0" "0" "$?"
 assert_contains "blank ticket carries supplied goal" "$(cat "$AUTOPILOT_HOME/state/dispatch-ticket/$ID_NODW.md.dry")" "補充目標（派出時給定）：補充目標"
 
+# The REAL fleet task show shape (fleet task 01M9SQ9NDECAWG0BFW51MDVKEK, 2026-12-14): the
+# done_when field is the COUNTS object {total, checked} — never item text — and the item
+# texts live in the done_when_items array (each item's .text; seeded-default items included).
+# The old `o.done_when ?? o.done_when_items` selection let the counts object win and yielded
+# zero items: a ticket that HAD done_when items was bounced to the foreman (needs_spec=true).
+cat > "$TMP_ROOT/ticket-real-dw.json" <<EOF
+{
+  "task_id": "$ID_NODW",
+  "title": "真實 fleet 形狀的單",
+  "body": "目標：done_when 為計數物件、文字在 done_when_items。",
+  "done_when": {"total": 2, "checked": 0},
+  "done_when_items": [
+    {"text": "交付與使用證據", "seeded_default": true},
+    {"text": "兩套 dispatch-ticket 測試全綠", "seeded_default": false}
+  ]
+}
+EOF
+export FAKE_TICKET_JSON="$TMP_ROOT/ticket-real-dw.json"
+real_dw_out="$(timeout 60 bash "$SCRIPT" "$ID_NODW" --dry-run 2>"$TMP_ROOT/real-dw.err")"
+assert_eq "real done_when shape dry-run exits 0" "0" "$?"
+real_dw_brief="$(cat "$AUTOPILOT_HOME/state/dispatch-ticket/$ID_NODW.md.dry")"
+assert_contains "real done_when shape is complete (needs_spec=false)" "$real_dw_out" "needs_spec=false"
+assert_contains "real done_when shape prints role implementer" "$real_dw_out" "role=implementer"
+assert_contains "real done_when shape keeps the feat branch" "$real_dw_out" "--branch feat/"
+assert_contains "real done_when shape carries seeded item verbatim" "$real_dw_brief" "交付與使用證據"
+assert_contains "real done_when shape carries the real item verbatim" "$real_dw_brief" "兩套 dispatch-ticket 測試全綠"
+assert_not_contains "real done_when shape has no foreman header" "$real_dw_brief" "先補齊驗收條件寫回單上，再交本機實作"
+# The counts object alone (no done_when_items, no texts): the safe default is STILL the
+# foreman path — a {total,checked} count is not an acceptance criterion.
+printf '%s' '{"title":"counts only","done_when":{"total":2,"checked":0}}' > "$TMP_ROOT/counts-only.json"
+export FAKE_TICKET_JSON="$TMP_ROOT/counts-only.json"
+counts_out="$(timeout 60 bash "$SCRIPT" "$ID_NODW" --dry-run 2>"$TMP_ROOT/counts.err")"
+assert_eq "counts-only done_when dry-run exits 0" "0" "$?"
+assert_contains "counts-only done_when is needs_spec (foreman)" "$counts_out" "needs_spec=true"
+assert_contains "counts-only done_when prints role foreman" "$counts_out" "role=foreman"
+
 # ---- case 3: a real start ----------------------------------------------------------------------------------
 export FAKE_TICKET_JSON="$TMP_ROOT/ticket-full.json"
 : > "$FAKE_TR_LOG"
@@ -538,6 +585,72 @@ FAKE_TR_PRECHECK_ERR="" run_case4 ""
 assert_eq "case 4 empty-stderr refusal exits 5" "5" "$CASE4_RC"
 assert_eq "case 4 empty-stderr refusal dispatches nothing" "1" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
 assert_contains "case 4 empty-stderr refusal prints a fallback blocked line" "$CASE4_OUT" "blocked: (預檢無 stderr 輸出，rc=2)"
+
+# ---- case 5: --rerun against a finished job ---------------------------------------------------------------
+# A finished job (terminal state in the --out file) used to be a dead end: a plain rerun
+# reported it and exited 1 with no way forward but a hand-archived job file. --rerun archives
+# the finished job's files (never deletes) and launches again. Shapes: a FAILED terminal
+# (impl_failed) bounces without the flag (exit 1, hint), launches with it (exit 0, archived,
+# fake ticket-run called twice: precheck + launch); terminal=merged is NEVER rerun even with
+# the flag; a guard-refused job stays exit 5 even with --rerun (clear the guard first).
+export FAKE_TICKET_JSON="$TMP_ROOT/ticket-full.json"
+JOB_FILE="$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_FULL.json"
+DISPATCH_LOG="$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_FULL.dispatch.log"
+seed_finished_job() { # <terminal> [guard text]
+  printf '{"terminal":"%s"}\n' "$1" > "$JOB_FILE"
+  if [ -n "${2:-}" ]; then printf '%s\n' "$2" > "$DISPATCH_LOG"; else : > "$DISPATCH_LOG"; fi
+}
+
+# (a) a FAILED terminal without --rerun: bounce, exit 1, nothing dispatched, hint line.
+: > "$FAKE_TR_LOG"
+seed_finished_job "impl_failed"
+rr_out="$(timeout 60 bash "$SCRIPT" "$ID_FULL" 2>"$TMP_ROOT/case5a.err")"; rr_rc=$?
+assert_eq "case 5a failed terminal without --rerun exits 1" "1" "$rr_rc"
+assert_contains "case 5a failed terminal reports the finished run" "$(cat "$TMP_ROOT/case5a.err")" "terminal=impl_failed"
+assert_contains "case 5a failed terminal hints the rerun flag" "$(cat "$TMP_ROOT/case5a.err")" "--rerun"
+assert_eq "case 5a failed terminal without --rerun dispatches nothing" "0" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
+[ -f "$JOB_FILE" ]  # the finished job is untouched without the flag
+
+# (b) the same FAILED terminal WITH --rerun: archived (not deleted), launched again, exit 0.
+: > "$FAKE_TR_LOG"
+rr_out="$(timeout 60 bash "$SCRIPT" "$ID_FULL" --rerun 2>"$TMP_ROOT/case5b.err")"; rr_rc=$?
+assert_eq "case 5b failed terminal with --rerun exits 0" "0" "$rr_rc"
+assert_contains "case 5b rerun prints the archive note" "$(cat "$TMP_ROOT/case5b.err")" "archived finished terminal=impl_failed"
+shopt -s nullglob
+archived=( "$AUTOPILOT_DISPATCH_RUNS_DIR"/dispatch-ticket-$ID_FULL.json.impl_failed.* )
+assert_eq "case 5b rerun archives the finished job file" "1" "${#archived[@]}"
+archived_log=( "$AUTOPILOT_DISPATCH_RUNS_DIR"/dispatch-ticket-$ID_FULL.dispatch.log.impl_failed.* )
+assert_eq "case 5b rerun archives the finished dispatch log" "1" "${#archived_log[@]}"
+shopt -u nullglob
+sleep 1
+# The launch went through: the fake ticket-run was called exactly twice (precheck + launch)
+# and the second call is NOT a dry run.
+assert_eq "case 5b rerun fake ticket-run called exactly twice" "2" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
+assert_not_contains "case 5b rerun launch carries no --dry-run" "$(sed -n 2p "$FAKE_TR_LOG")" "--dry-run"
+assert_contains "case 5b rerun stdout is the job JSON line" "$rr_out" '"job":'
+
+# (c) terminal=merged is never rerun, even with the flag.
+: > "$FAKE_TR_LOG"
+seed_finished_job "merged"
+rr_out="$(timeout 60 bash "$SCRIPT" "$ID_FULL" --rerun 2>"$TMP_ROOT/case5c.err")"; rr_rc=$?
+assert_eq "case 5c merged terminal with --rerun exits 1" "1" "$rr_rc"
+assert_contains "case 5c merged terminal says never rerun" "$(cat "$TMP_ROOT/case5c.err")" "never reruns"
+assert_eq "case 5c merged terminal dispatches nothing" "0" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
+shopt -s nullglob
+archived_merged=( "$AUTOPILOT_DISPATCH_RUNS_DIR"/dispatch-ticket-$ID_FULL.json.merged.* )
+assert_eq "case 5c merged terminal archives nothing" "0" "${#archived_merged[@]}"
+shopt -u nullglob
+
+# (d) a guard-refused job stays exit 5 even with --rerun: the guard condition must be
+# cleared first; the hint line says so. The guard text must carry a word the guard-line
+# grep matches (refus/guard/...), like the real dispatch-hetero guard messages do.
+: > "$FAKE_TR_LOG"
+seed_finished_job "impl_failed" "dispatch-hetero: precheck refused: branch already exists: feat/xyz (do not pre-create it)"
+rr_out="$(timeout 60 bash "$SCRIPT" "$ID_FULL" --rerun 2>"$TMP_ROOT/case5d.err")"; rr_rc=$?
+assert_eq "case 5d guard-refused with --rerun stays exit 5" "5" "$rr_rc"
+assert_contains "case 5d guard-refused prints the guard text" "$(cat "$TMP_ROOT/case5d.err")" "branch already exists"
+assert_contains "case 5d guard-refused hint says clear the guard first" "$(cat "$TMP_ROOT/case5d.err")" "--rerun"
+assert_eq "case 5d guard-refused dispatches nothing" "0" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
 
 echo "dispatch-ticket.test.sh: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

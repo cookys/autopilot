@@ -154,7 +154,7 @@ function fixture(dir, { includeF = false } = {}) {
     });
   }
   const p = path.join(dir, 'tasks-fixture.json');
-  fs.writeFileSync(p, JSON.stringify({ envelope: { complete: true }, tasks }, null, 2));
+  fs.writeFileSync(p, JSON.stringify({ complete: true, tasks }, null, 2));
   return p;
 }
 
@@ -245,7 +245,7 @@ test('(6) envelope incomplete or absent -> exit 3; unknown argument -> exit 2', 
   const dir = tempDir();
   const env = testEnv(dir);
   const p = path.join(dir, 'tasks-fixture.json');
-  fs.writeFileSync(p, JSON.stringify({ envelope: { complete: false }, tasks: [] }));
+  fs.writeFileSync(p, JSON.stringify({ complete: false, tasks: [] }));
   const bin = fakeFleet(dir, p);
   const r = runScript(['--since', 'all'], { ...env, FLEET_BIN: bin });
   assert.strictEqual(r.status, 3, r.stdout + r.stderr);
@@ -260,7 +260,7 @@ test('(6) envelope incomplete or absent -> exit 3; unknown argument -> exit 2', 
   assert.strictEqual(absent.status, 3, absent.stdout + absent.stderr);
   // An envelope that states completeness the wrong way round is refused too.
   const pStr = path.join(dir, 'tasks-envelope-string.json');
-  fs.writeFileSync(pStr, JSON.stringify({ envelope: { complete: 'true' }, tasks: [] }));
+  fs.writeFileSync(pStr, JSON.stringify({ complete: 'true', tasks: [] }));
   const binStr = fakeFleet(dir, pStr);
   const strEnv = runScript(['--since', 'all'], { ...env, FLEET_BIN: binStr });
   assert.strictEqual(strEnv.status, 3, strEnv.stdout + strEnv.stderr);
@@ -274,7 +274,7 @@ test('(7) untimed comment: excluded from --since today (no_timestamp=1), counted
   const env = testEnv(dir);
   const p = path.join(dir, 'tasks-fixture.json');
   fs.writeFileSync(p, JSON.stringify({
-    envelope: { complete: true },
+    complete: true,
     tasks: [
       {
         task_id: TASK_A,
@@ -314,7 +314,7 @@ test('(9) ticket whose only [intake] lines are untimed: not counted under a boun
   // denominator of every rate. The lines are still reported in no_timestamp.
   const p = path.join(dir, 'tasks-fixture.json');
   fs.writeFileSync(p, JSON.stringify({
-    envelope: { complete: true },
+    complete: true,
     tasks: [
       {
         task_id: TASK_G,
@@ -366,7 +366,7 @@ test('(8) one comment with several [intake] lines: each line parses only its own
   const at = ms(`${TODAY}T08:00:00Z`);
   const p = path.join(dir, 'tasks-fixture.json');
   fs.writeFileSync(p, JSON.stringify({
-    envelope: { complete: true },
+    complete: true,
     tasks: [{ task_id: TASK_A, state: 'done', comments: [{ text: multi, at }] }],
   }));
   const bin = fakeFleet(dir, p);
@@ -380,4 +380,13 @@ test('(8) one comment with several [intake] lines: each line parses only its own
   assert.strictEqual(doc.first_round_pass, 1, 'line 1 keeps review=...:SHIP-AS-IS');
   assert.strictEqual(doc.hot_auto_merged, 1, 'hot=1 from line 1 must survive line 2');
   assert.deepStrictEqual(doc.hot_auto_merged_tasks, [TASK_A]);
+});
+test('(10) real `fleet tasks --json --envelope` shape: complete is top-level, not nested', () => {
+  const dir = tempDir();
+  const env = testEnv(dir);
+  const p = path.join(dir, 'tasks-real-shape.json');
+  fs.writeFileSync(p, JSON.stringify({ schema_version: 1, complete: true, truncated: false, source: 'hub', tasks: [] }));
+  const bin = fakeFleet(dir, p);
+  const r = runScript(['--since', 'all'], { ...env, FLEET_BIN: bin });
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
 });

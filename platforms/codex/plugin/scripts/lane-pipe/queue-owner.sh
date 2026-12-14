@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 set -eu
 source "$(dirname "$0")/common.sh"
-cd "$STATE"
 # The hub owns fresh dispatch. This owner handles review and repairs only.
 # Keep the lock on the owner only, never on its workers.
+# The lock is an absolute path under STATE: a cwd-relative write drops the
+# lock into whatever directory the caller happens to be in (the repo root
+# when the owner is invoked from a checkout), polluting the tree.
 if [[ " $* " != *" --dry-run "* ]]; then
-  exec 9>queue.lock
+  exec 9>"$STATE/queue.lock"
   flock -n 9 || exit 75
 fi
+cd "$STATE"
 exec node - "$@" <<'JS'
 'use strict'
 const fs = require('node:fs')

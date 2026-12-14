@@ -4,6 +4,11 @@ set -euo pipefail
 bin=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp" 2>/dev/null || true' EXIT
+# The owner runs from a scratch cwd that is NOT its state directory. The
+# queue lock must stay inside STATE: a cwd-relative write would drop it here.
+cwd=$tmp/cwd
+mkdir -p "$cwd"
+cd "$cwd"
 export LANE_PIPE_CONFIG=$tmp/config
 mkdir -p "$tmp/state/runs"
 cat > "$LANE_PIPE_CONFIG" <<ENV
@@ -34,6 +39,14 @@ if grep -Eq '^(skip|verify) ' <<<"$out"; then exit 1; fi
 : > "$tmp/state/runs/lane.log"
 "$bin/queue-owner.sh" --once
 [[ -s $tmp/state/queue.jsonl ]]
+# Negative control (lock placement): the owner lock must land in STATE, never
+# in the cwd the owner was invoked from. Revert the lock to the cwd-relative
+# `exec 9>queue.lock` and this case goes red (the lock appears in $cwd).
+if [[ -e $cwd/queue.lock ]]; then
+  echo "FAIL owner lock leaked into the invocation cwd: $cwd/queue.lock"
+  exit 1
+fi
+[[ -e $tmp/state/queue.lock ]]
 echo "$stamp end verify two no_op" >> "$tmp/state/runs/lane.log"
 "$bin/queue-owner.sh" --once
 grep -q '"stage":"readback"' "$tmp/state/queue.jsonl"

@@ -124,3 +124,23 @@ test('safe-inspect text masks whole lines of a generic result file and keeps JSO
   assert.ok(!rb.stdout.includes(fake));
   assert.ok(rb.stdout.startsWith('***len='));
 });
+
+test('safe-inspect text masks whitespace-only lines and keeps truly empty lines', () => {
+  // Negative control for the whole-line masking guarantee: a line of spaces or tabs is not
+  // empty, so it must be masked like any other nonempty line; only the empty line stays as is.
+  const file = path.join(tmp, 'whitespace-fixture.txt');
+  const content = ['first', '   ', '\t', ' \t ', '', 'last'].join('\n') + '\n';
+  fs.writeFileSync(file, content);
+  const r = run(['text', file]);
+  assert.equal(r.status, 0);
+  const lines = r.stdout.split('\n');
+  assert.equal(lines.length, 7, 'one output line per input line');
+  assert.ok(lines[0].startsWith('***len='), 'first line masked');
+  assert.ok(lines[1].startsWith('***len='), 'spaces-only line masked, not echoed');
+  assert.ok(lines[2].startsWith('***len='), 'tab-only line masked, not echoed');
+  assert.ok(lines[3].startsWith('***len='), 'mixed whitespace line masked, not echoed');
+  assert.equal(lines[4], '', 'truly empty line is preserved');
+  assert.ok(lines[5].startsWith('***len='), 'last line masked');
+  assert.ok(!r.stdout.includes('   '), 'no run of spaces in text-mode output');
+  assert.ok(!r.stdout.includes('\t'), 'no tab in text-mode output');
+});

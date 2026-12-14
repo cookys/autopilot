@@ -96,7 +96,8 @@ function maskFile(text) {
 // string value (structure stays visible); every other line is masked in full. The mask unit is
 // the line, so a value split across lines or hidden in a comment cannot slip through.
 function maskTextLine(line) {
-  if (!line.trim()) return line;
+  // Only a truly empty line is structure; a whitespace-only line is nonempty and masked in full.
+  if (line === '') return line;
   let parsed;
   try { parsed = JSON.parse(line); } catch { return mask(line); }
   if (parsed === null || typeof parsed !== 'object') return mask(line);

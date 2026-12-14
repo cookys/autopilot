@@ -31,7 +31,7 @@ const logPath = path.join(fakeState, 'mechanical-reroute-shadow.jsonl');
 // which would silence the retry. Sibling suites disable it the same way (hooks/tests/dispatch-board-fleet.test.sh).
 function baseEnv(extra) {
   const env = { ...process.env, XDG_RUNTIME_DIR: fakeRuntime, AUTOPILOT_STATE_DIR: fakeState, AUTOPILOT_PACE_FILE: path.join(tmpRoot, 'no-pace.json'), AUTOPILOT_DISPATCH_MODEL_GUARD_MODE: 'remind', AUTOPILOT_PARENT_RUN_ID: 'test-run', FLEET_BIN: '/bin/false', AUTOPILOT_GATE_MODES_FILE: path.join(tmpRoot, 'no-gate-table.json'), AUTOPILOT_GATE_MODE_CLAUDE_WORKER_AGENT_BLOCK: 'off', AUTOPILOT_IDENTITY_CACHE: '0' };
-  for (const k of ['AUTOPILOT_SEAT_ROLE', 'AUTOPILOT_MECHANICAL_REROUTE', 'CLAUDE_CODE_SESSION_ID', 'AUTOPILOT_SESSION_ID', 'FLEET_ADDRESS']) delete env[k];
+  for (const k of ['AUTOPILOT_SEAT_ROLE', 'AUTOPILOT_MECHANICAL_REROUTE', 'CLAUDE_CODE_SESSION_ID', 'AUTOPILOT_SESSION_ID', 'FLEET_ADDRESS', 'AUTOPILOT_GATE_ASSUME_BLOCK']) delete env[k];
   return { ...env, ...extra };
 }
 function runHook(payload, extraEnv = {}) {

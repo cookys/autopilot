@@ -44,6 +44,12 @@
  * An allowed dispatch adds the last-hour line (turns, estimated USD, heaviest lane) only when
  * hour turns are at or over root_turns_per_hour_max. Under that cap the line is omitted.
  *
+ * HOOK-LOG OUTCOMES (scripts/hook-log-tally.js, 14-day window): every hook-log row this hook writes
+ * carries an outcome — warn-mode / infra-seat notes log 'warn'; every deny logs 'block' (rule = the
+ * hit id, or 'ticket-reopen' / 'ticket-budget-10x'); a Budget-Ack pass logs 'override' for the hits
+ * it passed. The 14-day tally reads warn/block/override per rule, which is what a warn→block ruling
+ * needs; 'appeal' stays a vocabulary slot no runtime emits yet.
+ *
  * TICKET CEILING (warn only, per Fleet-Task): the brief's `Fleet-Task: <26-char ULID>` line (scripts/lib/fleet-task-ref.js
  * findTaskId) names the ticket. Spend = the sum over this session's EARLIER subagent dispatches (the subagents dir this
  * hook reads) whose own first user message carries the same Fleet-Task, estimated exactly like the lane USD (costOf per
@@ -819,10 +825,13 @@ function ensureCard(payload, key, hit, c) {
   }
 }
 
-function logWarnOnly(hits, payload) {
+// Every hook-log row this hook writes carries a tally outcome (hooks/_shared/hook-log.js OUTCOMES,
+// counted by scripts/hook-log-tally.js over 14 days): warn rows -> 'warn', deny rows -> 'block',
+// a Budget-Ack pass -> 'override' (the ack is the recorded exception that let the dispatch through).
+function logRows(hits, payload, outcome) {
   try {
     const { record, callFields } = require('./_shared/hook-log');
-    for (const h of hits) record({ hook: 'subagent-budget', rule: h.id, decision: 'warn', intercepted: false, ...callFields(payload) });
+    for (const h of hits) record({ hook: 'subagent-budget', rule: h.id, decision: outcome === 'block' ? 'block' : 'warn', intercepted: outcome === 'block', outcome, ...callFields(payload) });
   } catch { /* fail-open: the log must never change a dispatch decision */ }
 }
 
@@ -838,7 +847,7 @@ function isInfraSeat(env = process.env) {
 
 function warnInfra(payload, hits, text) {
   process.stderr.write(`subagent-budget: infra seat, not blocking: ${text}\n`);
-  logWarnOnly(hits, payload);
+  logRows(hits, payload, 'warn');
   emit({ additionalContext: withAdvisory(payload, `subagent-budget (infra seat, not blocking): ${text}`) });
 }
 
@@ -922,6 +931,7 @@ function run(payload) {
 
   // Same Fleet-Task reopened 3 or more times inside 10 minutes: the only deny in warn mode.
   if (ticket && c.ticketStartsInWindow >= TICKET_REOPEN_BLOCK_AT) {
+    logRows([{ id: 'ticket-reopen' }], payload, 'block');
     emit({
       permissionDecision: 'deny',
       permissionDecisionReason: `票務 ${ticket} 在 10 分鐘內已重開 ${c.ticketStartsInWindow} 次（第 ${TICKET_REOPEN_BLOCK_AT} 次重開起擋下）。`
@@ -940,6 +950,7 @@ function run(payload) {
       const spentUsd = Math.max(c.ticketUsd, ticketLedgerSpend(ticket));
       const hardUsd = ticketBudget * 10;
       if (spentUsd > 0 && ticketBudget > 0 && spentUsd >= hardUsd) {
+        logRows([{ id: 'ticket-budget-10x' }], payload, 'block');
         emit({
           permissionDecision: 'deny',
           permissionDecisionReason: `票務 ${ticket} 的 Claude 花費已到提示額的 10 倍（已花費 $${spentUsd.toFixed(2)} / 提示額 $${ticketBudget.toFixed(2)}，硬擋 $${hardUsd.toFixed(2)}）。`
@@ -1000,7 +1011,7 @@ function run(payload) {
     if (runaway.length === 0) {
       process.stderr.write(`subagent-budget: ${summary}\n`);
       // Warn mode blocks nothing here: it is log-only, and the shared hook log says so (per 01M88SBJ98).
-      logWarnOnly(hits, payload);
+      logRows(hits, payload, 'warn');
       emitAllowContext(payload, 'subagent-budget:warn', withAdvisory(payload, `subagent-budget (warn mode, not blocking): ${summary}. ${line}`));
       return;
     }
@@ -1011,11 +1022,13 @@ function run(payload) {
     }
     if (ack && ack.reason) {
       appendAckRow(payload, lane || 'root', (lane ? c.laneDispatches : c.files) + 1, ack.reason, runaway);
+      logRows(runaway, payload, 'override');
       emitAllowContext(payload, 'subagent-budget:ack', withAdvisory(payload, `subagent-budget: runaway ceiling passed on Budget-Ack (${rtext}). ${line}`));
       return;
     }
     appendRunawayRow(payload, lane || 'root', runaway, cfg.runaway_multiple);
     // No ensureCard here, on purpose: the operator answers budget cards with "you decide", so this path only blocks and logs.
+    logRows(runaway, payload, 'block');
     emit({
       permissionDecision: 'deny',
       permissionDecisionReason: `subagent-budget: runaway ceiling, dispatch denied (warn mode, no owner card opened). ${rtext}; `
@@ -1031,6 +1044,7 @@ function run(payload) {
   }
   if (ack && ack.reason) {
     appendAckRow(payload, lane || 'root', (lane ? c.laneDispatches : c.files) + 1, ack.reason, hits);
+    logRows(hits, payload, 'override');
     emitAllowContext(payload, 'subagent-budget:ack', withAdvisory(payload, `subagent-budget: passed on Budget-Ack (${summary}). ${line}`));
     return;
   }
@@ -1049,6 +1063,7 @@ function run(payload) {
   const ackNote = ack
     ? 'Your Budget-Ack line was ignored: the reason needs at least 8 characters. '
     : '';
+  logRows(hits, payload, 'block');
   emit({
     permissionDecision: 'deny',
     permissionDecisionReason: `subagent-budget: dispatch denied. ${summary}. `

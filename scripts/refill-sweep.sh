@@ -489,13 +489,15 @@ sweep_seat() { # <member>
       running=$((running + 1))
     done <<< "$queue_rows"
   fi
-  local max_start_per_round=$((PER_SEAT - live))
+  local capacity_live=$((digest_seat_running + run_manifest + run_worktree + run_progress))
+  [ "$capacity_live" -ge "$live" ] || capacity_live="$live"
+  local max_start_per_round=$((PER_SEAT - capacity_live))
   [ "$max_start_per_round" -ge 0 ] || max_start_per_round=0
   [ "$max_start_per_round" -le "$MAX_PER_SEAT" ] || max_start_per_round="$MAX_PER_SEAT"
   while [ -z "$notes" ]; do
     [ "$(wc -l < "$REFILL_SWEEP_PICKED_FILE")" -lt 8 ] || { notes="run_cap"; break; }
     [ "$((digest_total + started))" -lt "$MACHINE_CAP" ] || { notes="machine_cap"; break; }
-    [ "$live" -lt "$PER_SEAT" ] || { notes="per_seat_cap"; break; }
+    [ "$capacity_live" -lt "$PER_SEAT" ] || { notes="per_seat_cap"; break; }
     [ "$started" -lt "$max_start_per_round" ] || break
 
     if [ "$DRY_RUN" -eq 1 ]; then

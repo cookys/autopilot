@@ -59,6 +59,11 @@ assert_contains "$out" '"started":0' 'case1: full seat starts nothing'
 assert_contains "$out" '"reason":"per_seat_cap"' 'case1: cap reason'
 assert_eq "$(wc -l < "$FAKE_CALLS" | tr -d ' ')" '0' 'case1: no dispatch'
 board_live 0
+make_locks 8
+out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --json)"
+assert_contains "$out" '"reason":"per_seat_cap"' 'live case: eight digest locks block with zero gateway'
+assert_eq "$(wc -l < "$FAKE_CALLS" | tr -d ' ')" '0' 'live case: eight digest locks never dispatch'
+board_live 0
 make_locks 92
 out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --json)"
 assert_contains "$out" '"reason":"machine_cap"' 'case2: machine cap reason'
@@ -409,6 +414,17 @@ make_locks 0
 out="$(bash "$SCRIPT" --seat alpha --json)"
 assert_contains "$out" '"live_source":"unreadable"' 'live case: unreadable source'
 assert_not_contains "$out" '"started":0' 'live case: unreadable permits dispatch'
+# Unreadable gateway still respects eight real manifest sources.
+cp "$FAKE_DIR/queue" "$FAKE_DIR/queue.saved"
+node -e 'const fs=require("fs"), dir=process.argv[1], pid=Number(process.argv[2]), rows=[]; for(let i=0;i<8;i++){const id=String(i).padStart(26,"0"); rows.push({task_id:id,state:"open",title:"active"}); fs.writeFileSync(`${dir}/live-${i}.manifest.json`,JSON.stringify({fleet_task:id,pid,ended_at:null}));} rows.push({task_id:"01AAAAAAAAAAAAAAAAAAAAAAAA",state:"open",title:"candidate"}); fs.writeFileSync(process.argv[3],JSON.stringify(rows));' "$AUTOPILOT_REFILL_DISPATCH_RUN_DIRS" "$$" "$FAKE_DIR/queue"
+make_locks 0
+out="$(bash "$SCRIPT" --seat alpha --json)"
+assert_contains "$out" '"manifest":8' 'live case: eight manifests counted when gateway unreadable'
+assert_contains "$out" '"live_source":"unreadable"' 'live case: manifest cap retains unreadable source'
+assert_contains "$out" '"reason":"per_seat_cap"' 'live case: eight manifests block when gateway unreadable'
+assert_eq "$(wc -l < "$FAKE_CALLS" | tr -d ' ')" '0' 'live case: unreadable gateway with eight manifests never dispatches'
+rm -f "$AUTOPILOT_REFILL_DISPATCH_RUN_DIRS"/live-*.manifest.json
+mv "$FAKE_DIR/queue.saved" "$FAKE_DIR/queue"
 board_live 0
 # The refill picker excludes a task after two identical failures; sweep must agree.
 printf '%s\n' '{"task":"01AAAAAAAAAAAAAAAAAAAAAAAA","reason":"precondition_failed"}' '{"task":"01AAAAAAAAAAAAAAAAAAAAAAAA","reason":"precondition_failed"}' > "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl"

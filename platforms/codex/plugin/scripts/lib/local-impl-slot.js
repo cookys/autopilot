@@ -508,7 +508,7 @@ function rotateByPrevious(items, prevFamily, getFamily) {
   return [...items.slice(idx + 1), ...items.slice(0, idx + 1)];
 }
 
-async function chooseEndpoint(env, endpoints, knownEndpoints = {}, leaseConfig) {
+async function chooseEndpoint(env, endpoints, knownEndpoints = {}, leaseConfig, guard) {
   const rrFile = endpoints.length > 1 ? roundRobinFile(env) : null;
   const ordered = rrFile ? rotateByPrevious(endpoints, previousFamily(rrFile), endpointFamily) : endpoints;
   const failures = [];
@@ -536,6 +536,14 @@ async function chooseEndpoint(env, endpoints, knownEndpoints = {}, leaseConfig) 
     const probeable = info.ready && (info.health || token);
     const result = probeable ? await probeLocalHealth(info, token) : { error: 'endpoint_not_ready' };
     if (!result.error) {
+      // An optional guard rejects a served model id the caller must not dispatch (e.g. a
+      // fallback seat whose id cc-shim does not recognize); the rejection counts as a probe
+      // failure and the next candidate is tried.
+      const rejected = guard ? guard(endpoint, result.model) : null;
+      if (rejected) {
+        failures.push(`${family}=${rejected}`);
+        continue;
+      }
       if (rrFile) recordFamily(rrFile, family);
       return { choose: true, family, endpoint, model: result.model,
         local_lease: { id: null, granted: false, mode: token ? 'token_reachability' : 'health', status: result.status,
@@ -670,13 +678,70 @@ async function main() {
         return;
       }
     }
-    // A role with role_endpoints considers only the intersection of its list with
-    // config.endpoints, in endpoints order; without an entry every endpoint stays a candidate.
+    // Candidate order (Fleet 01M9TH43500T3NVNW7517GKB3V):
+    // 1. The routing table's role row endpoint (roles[role].endpoint, e.g. implementer ->
+    //    qwen4_35b_local) is the preferred seat and is probed FIRST, alone: the fallback pool
+    //    is only consulted when the preferred seat is unreachable. Probing it as a separate
+    //    single-endpoint call keeps the round-robin state (rotateByPrevious, only active for
+    //    multi-endpoint lists) from rotating a fallback seat ahead of the preferred one.
+    // 2. The config candidates are the fallback pool, in endpoints order: a role with
+    //    role_endpoints considers only the intersection of its list with config.endpoints;
+    //    without an entry every endpoint stays a candidate. An empty intersection falls back
+    //    to every endpoint rather than probing nothing.
     const allEndpoints = Array.isArray(config?.endpoints) && config.endpoints.length ? config.endpoints : DEFAULT_HEALTH_ENDPOINTS;
     const roleEndpoints = roleArg >= 0 && config?.role_endpoints && Array.isArray(config.role_endpoints[role]) ? config.role_endpoints[role] : null;
-    const candidates = roleEndpoints ? allEndpoints.filter((ep) => roleEndpoints.includes(ep)) : allEndpoints;
-    // An empty intersection falls back to every endpoint rather than probing nothing.
-    const result = await chooseEndpoint(process.env, candidates.length ? candidates : allEndpoints);
+    const configCandidates = roleEndpoints ? allEndpoints.filter((ep) => roleEndpoints.includes(ep)) : allEndpoints;
+    const pool = configCandidates.length ? configCandidates : allEndpoints;
+    const table = require('./routing-table').load();
+    const roleRow = roleArg >= 0 && table?.roles && typeof table.roles[role] === 'object' ? table.roles[role] : null;
+    const preferred = roleRow && typeof roleRow.endpoint === 'string' && roleRow.endpoint ? roleRow.endpoint : null;
+    // A fallback seat is only chosen when cc-shim recognizes the served model id
+    // (local-model-names.js roster over local-sandbox-endpoints.json — the same check
+    // dispatch-hetero runs before it dispatches). An unrecognized id is exactly the
+    // [claude-code:unrecognized_model] failure that burned a 40-minute hard timeout. A
+    // roster that cannot judge the endpoint lets the id through (warning), mirroring
+    // dispatch-hetero's preflight contract. The preferred seat carries the routing table's
+    // qualified implementer model and is not roster-gated.
+    let fallbackGuard;
+    if (preferred) {
+      try {
+        const roster = require('./local-model-names').load();
+        fallbackGuard = (endpoint, model) => {
+          const verdict = require('./local-model-names').check(roster, endpoint, model);
+          if (verdict.applicable && !verdict.ok) {
+            process.stderr.write(`local-impl-slot: ${endpoint} serves '${model}', which cc-shim does not recognize (roster names: ${require('./local-model-names').namesOf(roster, endpoint).join(', ') || '(none listed)'}); not choosing it\n`);
+            return `unrecognized_model:${model}`;
+          }
+          return null;
+        };
+      } catch { /* unreadable roster: the guard is skipped, the id passes through */ }
+    }
+    let result;
+    if (preferred) {
+      // The table row names both the endpoint and its qualified model id; the row's model
+      // overrides the env-derived id so the probe emits the gateway's qualified name when
+      // it serves it (probeLocalHealth keeps the first served id when the id is renamed).
+      const preferredInfo = endpointInfo(process.env, preferred);
+      const configuredModel = typeof roleRow.model === 'string' && roleRow.model ? roleRow.model : preferredInfo.model;
+      if (typeof roleRow.model === 'string' && roleRow.model) preferredInfo.model = roleRow.model;
+      // The qualified id passes through unguarded (the routing table's own model); any
+      // OTHER served id is a substitution — probeLocalHealth kept the first id the gateway
+      // serves — and the roster must judge it like a fallback seat's id, otherwise the
+      // preferred probe accepts it and skips a healthy fallback, exposing dispatch to
+      // [claude-code:unrecognized_model].
+      const preferredGuard = fallbackGuard
+        ? (endpoint, model) => (model === configuredModel ? null : fallbackGuard(endpoint, model))
+        : null;
+      // Single-endpoint call: no rotation, no lease branch (probe context has no leaseConfig).
+      result = await chooseEndpoint(process.env, [preferred], { [preferred]: preferredInfo }, undefined, preferredGuard);
+      if (!result.choose && pool.length) {
+        const poolResult = await chooseEndpoint(process.env, pool.filter((ep) => ep !== preferred), {}, undefined, fallbackGuard);
+        if (poolResult.choose) result = poolResult;
+        else result = { ...result, detail: `${result.detail || 'endpoint_not_ready'};fallback:${poolResult.detail || 'no_choice'}` };
+      }
+    } else {
+      result = await chooseEndpoint(process.env, pool, {}, undefined, fallbackGuard);
+    }
     console.log(JSON.stringify(result));
     // Not chosen exits 1, so resolve-dispatch keeps pool and load routing for this role.
     if (!result.choose) process.exitCode = 1;

@@ -393,6 +393,12 @@ if [[ "$ROLE" == "foreman" ]]; then
       echo "warning: ${_rung_runner} rung for foreman is on the exclusion list; trying next" >&2
       continue
     fi
+    # astra foreman-broker-route: cursor broker socket presence means broker is active,
+    # which requires composer models. Skip cursor rung when broker socket exists.
+    if [[ "$_rung_runner" == cursor ]] && [ -e "${AUTOPILOT_CURSOR_BROKER_SOCK:-/srv/cursor-broker/sock}" ]; then
+      echo "warning: cursor rung skipped (broker socket active, requires composer model)" >&2
+      continue
+    fi
     _foreman_route="{\"model\":\"${_rung_model}\",\"mode\":\"default\",\"agent\":\"\",\"runner\":\"${_rung_runner}\",\"effort\":\"low\"}"
     break
   done

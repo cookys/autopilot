@@ -11,6 +11,11 @@ const { seatFromAddress } = require('./lib/pm-resume.js');
 const pluginRoot = path.resolve(__dirname, '..');
 const state = process.env.AUTOPILOT_STATE_DIR || path.join(os.homedir(), '.autopilot', 'state');
 const member = value => String(value || '').split('/').pop().replace(/@.*$/, '').trim();
+// The gate is the ORIGINAL exact four states, matched without normalization (no-relaxation:
+// 01M9SR06SA6PV9V5EFM8JR9RHA review fix). task_accepted/blocked_human were never admitted, and
+// trim/lowercase normalization is not added: a widened set or a normalized match lets a redo
+// dispatch through a state the frozen gate rejects.
+const REDO_STATES = ['open', 'running', 'queued', 'waiting'];
 
 function run() {
   const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
@@ -65,7 +70,8 @@ function run() {
     const result = spawnSync(process.env.FLEET_BIN || 'fleet', ['task', 'show', item.task, '--json'], { encoding: 'utf8', timeout: 2000 });
     if (result.status !== 0) { skip(item, 'fleet-task-show-failed'); continue; }
     let task; try { const out = result.stdout; const data = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)); task = data.task || data; } catch { skip(item, 'fleet-task-show-invalid-json'); continue; }
-    if (!['running', 'open', 'queued', 'waiting'].includes(task.state)) {
+    // Exact four-state match, no normalization (the frozen gate; see REDO_STATES above).
+    if (!REDO_STATES.includes(task.state)) {
       skip(item, `not-open:${task.state}`);
       continue;
     }

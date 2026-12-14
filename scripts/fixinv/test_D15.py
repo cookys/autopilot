@@ -481,6 +481,32 @@ class D15Case(unittest.TestCase):
         self.assertEqual(len(seat_lines), 1, 'multiline advice split the seat record:\n%s'
                          % r.stdout)
 
+    # --- astra d15-multiline-seat / d15-unknown-dispatchability negative controls -------
+    def test_multiline_lane_name_fails_nonzero(self):
+        """A lane name carrying a newline would split one seat record across two output
+        lines (the one-line-per-seat contract). Ambiguous evidence: exit 2. Negative
+        control: remove the newline rejection in read_capacity_lanes and the seat line
+        splits into two, or the run succeeds silently (red)."""
+        self.write_readings({'seat-a\nseat-b': lane('seat-a\nseat-b', s=1, a_eff=5)})
+        r = self.run_d15()
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn('newline', r.stderr.lower())
+
+    def test_task_row_missing_dispatchable_fails_nonzero(self):
+        """A task row without the dispatchable field is incomplete evidence: the demand
+        sample cannot be derived, exit 2 -- never silently counted. Negative control:
+        remove the presence check in _task_doc and this run exits 0 with sample_size=0
+        (red)."""
+        tasks_path = self.write_tasks([
+            {'task_id': 'T1', 'state': 'queued', 'created_at': '2026-12-14T00:00:00Z'},
+        ])
+        self.write_readings({'seat-a': lane('seat-a', s=1, a_eff=5)})
+        readings_path = os.path.join(self.state_dir, 'capacity-readings.json')
+        r = self.run_d15(tasks=tasks_path, readings=readings_path, expect=(),
+                         extra=['--no-criterion'])
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn('dispatchable', r.stderr.lower())
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

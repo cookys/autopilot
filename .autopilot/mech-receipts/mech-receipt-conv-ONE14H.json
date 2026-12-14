@@ -1,0 +1,63 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-ONE14H.md@adcc8f8e11bce899dec4227b79e850324c8703d3#conv-ONE14H",
+  "plan_base_sha": "adcc8f8e11bce899dec4227b79e850324c8703d3",
+  "trio_artifact": "trio-conv-ONE14H.json",
+  "pm_ruling": "01M9T2T5ZT4YKY42EKTEV6Y42E",
+  "note": "PM ruling 01M9T2T5ZT4YKY42EKTEV6Y42E: one single-seat SHIP-AS-IS review (of 2b125b3d3058d12611405316cc4b43ac72813168) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-ONE14H",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "2b125b3d3058d12611405316cc4b43ac72813168",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=debug fixture removal, state JSON parsing, first-attempt and resend status assertions, log-path separation; evidence=step_field now receives file contents, first-round assertions retain rc=1 and ok, and round-two assertions independently require rc=1 and ok_r2; conclusion=the diff strengthens regression checks without changing production behavior or relaxing existing gates, leaving no reachable product defect",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-as105B",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "c533cf4dc6c6abfb6cce41d08422d4982b9c94db03a2a4a4200eff3122d2887d",
+      "head_sha": "2b125b3d3058d12611405316cc4b43ac72813168"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/fixinv/D15.py",
+      "mode": "100644",
+      "before": "10fad47f47efc4e5ad137a0dd55226995dfd8c26",
+      "after": "3b80169f3da4c40e22f16e5c7134973b1dd25758"
+    },
+    {
+      "path": "scripts/fixinv/test_D15.py",
+      "mode": "100644",
+      "before": "64f579713c6941010ca9f07b5949b10cfb677c1b",
+      "after": "a88a10c9799f4fcde4d28af9aa39b3bbd0c13a41"
+    },
+    {
+      "path": "scripts/resolve-dispatch.sh",
+      "mode": "100755",
+      "before": "f6d5cf527f23615721ce0d7d575b9a1fe0e0bbc9",
+      "after": "a9cc95ee347cd89e2add4e16601bbd701274b750"
+    },
+    {
+      "path": "scripts/ticket-reconcile.js",
+      "mode": "100644",
+      "before": "a6f74ccee32bd96d9cbc56880f9d9ac0f494b55d",
+      "after": "c58aec82188580279f97adb569eedf91f20003f3"
+    },
+    {
+      "path": "scripts/ticket-run.sh",
+      "mode": "100644",
+      "before": "731e10f49da8f6a97b9a305a8beb94e488c3fa7f",
+      "after": "e5c7c6ab02982ba9dbfb72dd23671a32748a810a"
+    }
+  ]
+}

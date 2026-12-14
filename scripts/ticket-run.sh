@@ -191,19 +191,30 @@ TIMEOUT_TESTS=300
 TIMEOUT_GIT=120
 TIMEOUT_LIVE=300
 
+# Gap 3 (TMPDIR on the fast disk): an unset/plain /tmp TMPDIR is pointed at the host's fast
+# data disk before the first mktemp (same resolution as lib/fast-tmp.sh: env, else
+# ~/.config/autopilot/fast-root, else /fast/<user>; "off" disables). The rails dispatched
+# below already do this themselves; doing it here too keeps ticket-run's own scratch files
+# (briefs, diffs, logs, the state file) off a small root filesystem. Degrade, never block:
+# a missing helper or absent fast root leaves TMPDIR unchanged.
+[ -r "$SELF_DIR/lib/fast-tmp.sh" ] && . "$SELF_DIR/lib/fast-tmp.sh" && autopilot_fast_tmp_default || true
+
 usage() {
   cat >&2 <<'EOF'
 usage: bash scripts/ticket-run.sh --brief <file> --fleet-task <26-char ULID> --branch <feat/x>
        --repo-root <clone> [--impl-runner <runner>] [--impl-model <id>] [--impl-endpoint <name>]
        [--review-runner <runner>] [--review-model <id>] [--base <ref>]
        [--out <state.json>] [--no-push] [--allow-merged] [--from-branch <br>]
-       [--live <name>=<sha>] [--dry-run]
+       [--worktree-parent <abs dir>] [--live <name>=<sha>] [--dry-run]
 
   --allow-merged   pass --allow-merged through to dispatch-hetero (a ticket that already
                    has a merge commit may still be dispatched for follow-up fixes).
   --from-branch    intake entry: the branch was already delivered (a local implementer's
                    dispatch-hetero run returned status committed); skip the impl step and
                    start at review. --impl-runner/--impl-model are refused with it.
+  --worktree-parent  absolute directory the implementer's worktree is created under
+                   (passed through to dispatch-hetero --worktree-parent; e.g. a /run/user
+                   per-uid directory). Omitted => the rail's own placement default.
   --live           repeatable; after the merge step, read live state back via pins-json
                    --check and require <name>'s live rows to match <sha> (prefix either
                    direction). Any name unverified exits 4 (terminal live_not_met).
@@ -214,6 +225,7 @@ EOF
 # ---- args ----
 BRIEF="" ; FLEET_TASK="" ; BRANCH="" ; REPO_ROOT="" ; BASE="origin/develop"
 IMPL_RUNNER="" ; IMPL_MODEL="" ; IMPL_ENDPOINT="" ; REVIEW_RUNNER="" ; REVIEW_MODEL=""
+WORKTREE_PARENT=""
 OUT="" ; NO_PUSH=0 ; ALLOW_MERGED=0 ; DRY_RUN=0
 FROM_BRANCH=0            # 1 when --from-branch was given: skip impl, start at review
 FROM_BRANCH_ARG=""       # the branch the intake entry names (informational; --branch is the run's branch)
@@ -232,6 +244,7 @@ while [ $# -gt 0 ]; do
     --base)          [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; BASE="$2"; shift 2 ;;
     --out)           [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; OUT="$2"; shift 2 ;;
     --from-branch)   [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; FROM_BRANCH=1; FROM_BRANCH_ARG="$2"; shift 2 ;;
+    --worktree-parent) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; WORKTREE_PARENT="$2"; shift 2 ;;
     --no-push)       NO_PUSH=1; shift ;;
     --allow-merged)  ALLOW_MERGED=1; shift ;;
     --live)
@@ -694,6 +707,10 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
   IMPL_STARTED="$(now_iso)"
   local impl_args=(--fleet-task "$FLEET_TASK" --branch "$BRANCH" --base "$BASE"
                    --prompt-file "$prompt_file" --repo-root "$REPO_ROOT" --no-campaign "$@")
+  # Gap 3 (worktree placement): the operator can ask for the implementer worktree to live
+  # under a per-uid directory (e.g. /run/user/<uid>); passed through only when given, so
+  # the rail's own placement default is untouched otherwise.
+  [ -n "$WORKTREE_PARENT" ] && impl_args+=(--worktree-parent "$WORKTREE_PARENT")
   [ -n "$IMPL_RUNNER" ] && impl_args+=(--runner "$IMPL_RUNNER")
   [ -n "$IMPL_MODEL" ] && impl_args+=(--model "$IMPL_MODEL")
   [ -n "$IMPL_ENDPOINT" ] && impl_args+=(--endpoint "$IMPL_ENDPOINT")
@@ -958,6 +975,33 @@ make_diff_file() { # <log> — sets DIFF_FILE from base...tip; returns 1 on git 
   git_t diff "${BASE_SHA}...${HEAD_SHA:-}" >"$DIFF_FILE" 2>>"$1" || return 1
   return 0
 }
+# Gap 4 (round-2 delta review): round 2 reviews ONLY what round 2 changed — the tip moved
+# since round 1's reviewed head — instead of the whole base...tip. The findings handed back
+# in round 1 name fixes; re-judging round-1's already-reviewed code spends the reviewer on
+# code it already saw. The round-2 call site passes the round-1 reviewed head. An EMPTY
+# delta (round 2 delivered no new commit content) is a valid review input, not a failure:
+# the reviewer sees an empty diff and judges it. A real git failure returns 1.
+make_diff_file_delta() { # <diff-base-ref> <log> — sets DIFF_FILE from <diff-base>...tip
+  local diff_base="$1"
+  DIFF_BASE_SHA="$(git_t rev-parse "${diff_base:-}" 2>/dev/null)" || return 1
+  DIFF_FILE="$(mktemp -t ticket-run-diff-XXXXXX.diff)"
+  git_t diff "${DIFF_BASE_SHA}...${HEAD_SHA:-}" >"$DIFF_FILE" 2>>"$2" || return 1
+  return 0
+}
+# Gap 4, half two (the convention): the round-2 review prompt carries the ladder's own
+# bound — at most MAX_ROUNDS implementer rounds, and this round judges only the delta since
+# the previous reviewed head. Rides the existing --pack-file channel (dispatch-review
+# wraps it as DISPATCHER-AUTHORED trusted methodology); no new flag on dispatch-review.
+# Empty REVIEW_PACK_FILE = off (round 1, or a --from-branch run with no round-1 head).
+REVIEW_PACK_FILE=""
+review_pack_write() { # <cap> <round> — writes the convention pack to $REVIEW_PACK_FILE
+  REVIEW_PACK_FILE="$(mktemp -t ticket-run-review-pack-XXXXXX.txt)"
+  {
+    printf 'Review convention (this run is bounded):\n'
+    printf -- '- Review-generation cap: at most %s implementer round(s) for this ticket; this is round %s. After the cap the ticket goes back to a human (brief rewrite or engine change) — no further automatic dispatch.\n' "$1" "$2"
+    printf -- '- Diff scope: this round reviews ONLY the delta since the previously reviewed head, not the whole branch. Do not re-grade code an earlier round already reviewed.\n'
+  } > "$REVIEW_PACK_FILE"
+}
 # dispatch-review caps each runner at 5m by default; grok-4.7 at xhigh routinely needs longer and came back
 # rc=124 with no verdict (01M9KHSTJX, 2026-12-12). Stay under the outer TIMEOUT_REVIEW so the verdict is parsed.
 # The per-round --diff-file/--head-sha are appended inside run_review, once the tip is known.
@@ -1024,6 +1068,9 @@ run_review() { # <log> <stdout-file> — sets REVIEW_RC/REVIEW_JSON/VERDICT/REVI
   fi
   local review_stdout="$2"
   local full_args=("${review_args[@]}" --diff-file "$DIFF_FILE" --head-sha "$HEAD_SHA")
+  # Gap 4 (the convention): when a pack file is set (round 2), it rides the existing
+  # --pack-file channel so the reviewer sees the ladder bound and the delta-only scope.
+  [ -n "$REVIEW_PACK_FILE" ] && full_args+=(--pack-file "$REVIEW_PACK_FILE")
   # stdout is the result document; stderr is the log. A stderr line with no newline
   # must not be concatenated onto the verdict JSON. From REVIEW_CWD when the placement
   # helper put one there (an untrusted /run/user cwd would make codex answer no_verdict).
@@ -1069,10 +1116,48 @@ review_passed() {
   [ "$REVIEW_RC" -eq 0 ] && [ "$REVIEW_STATUS" != no_verdict ] && [ "$VERDICT" = SHIP-AS-IS ]
 }
 
+# review_step_status — classify the CURRENT attempt's review result. ok only for SHIP-AS-IS;
+# rc=0 with any other verdict is needs_fix, never ok.
+review_step_status() {
+  if review_passed; then
+    printf 'ok'
+  elif [ "$REVIEW_RC" -ne 0 ]; then
+    printf 'rc=%s' "$REVIEW_RC"
+  else
+    printf 'needs_fix'
+  fi
+}
+
 REVIEW_RESENT=0
+# astra review-resend-history: the re-send overwrites REVIEW_LOG/REVIEW_STARTED/REVIEW_ENDED
+# (run_review reassigns them), so the first attempt's record is captured here BEFORE the
+# re-send runs, and the re-send's own record separately. Each call site then records the
+# first attempt and the re-send as two steps in chronological order, each with its own
+# log path and timestamps — never one attempt's numbers copied onto the other, and never
+# the re-send recorded before the attempt it re-sends. astra review-first-status: the
+# first attempt's STEP STATUS is captured before the re-send too — the re-send's
+# REVIEW_STEP_STATUS must never be recorded onto the first attempt's step.
+REVIEW_FIRST_LOG=""
+REVIEW_FIRST_STARTED=""
+REVIEW_FIRST_ENDED=""
+REVIEW_FIRST_STATUS=""
+REVIEW_RESEND_LOG=""
+REVIEW_RESEND_STARTED=""
+REVIEW_RESEND_ENDED=""
 review_with_retry() {
-  local resent=0
+  REVIEW_FIRST_LOG="$1"
+  REVIEW_RESEND_LOG=""
+  REVIEW_FIRST_STATUS=""
   run_review "$@"
+  REVIEW_FIRST_STARTED="$REVIEW_STARTED"
+  REVIEW_FIRST_ENDED="$REVIEW_ENDED"
+  # astra review-first-status: the FIRST attempt's own classification is captured now, before
+  # any re-send. The re-send overwrites REVIEW_RC/REVIEW_STATUS (and the verdict) with the
+  # second attempt's, so both rounds must record the first attempt with ITS status — a
+  # no_verdict followed by a SHIP-AS-IS re-send records the attempt as rc=1, never as ok.
+  # (The no_verdict attempt's own review_passed is false on both legs, so "ok" here can
+  # only be a genuine SHIP-AS-IS first attempt.)
+  REVIEW_FIRST_STATUS="$(review_step_status)"
   # depth0-E (2): status=no_verdict means the review produced NO verdict at all (transport,
   # timeout, unparseable, untrusted workspace) — it is not a judgement about the branch, so
   # the ladder must not read it as findings. Re-send the SAME review once, same seat, same
@@ -1082,20 +1167,18 @@ review_with_retry() {
     REVIEW_RESENT=1
     { printf '\n--- no_verdict: re-sending the same review once ---\n'; } >>"$REVIEW_LOG" 2>/dev/null || true
     REVIEW_STDOUT_NV="$(mktemp -t ticket-run-review-nv-XXXXXX.out)"
-    run_review "$REVIEW_LOG" "$REVIEW_STDOUT_NV"
-    resent=1
+    # astra review-resend-log: the re-send gets its OWN log file. run_review reassigns
+    # REVIEW_LOG, so passing the original log in would point the re-send record at the same
+    # file as the first attempt (both entries referencing one log) and interleave the two
+    # attempts' stderr into a single file. A fresh mktemp keeps each attempt's evidence whole.
+    REVIEW_RESEND_LOG="$(mktemp -t ticket-run-review-resend-XXXXXX.log)"
+    run_review "$REVIEW_RESEND_LOG" "$REVIEW_STDOUT_NV"
+    # astra review-resend-history: keep the re-send's own log/timestamps so the resend step
+    # records the second attempt, not a copy of the first.
+    REVIEW_RESEND_STARTED="$REVIEW_STARTED"
+    REVIEW_RESEND_ENDED="$REVIEW_ENDED"
   fi
-  # ok only for SHIP-AS-IS. rc=0 with any other verdict is needs_fix, never ok.
-  if review_passed; then
-    REVIEW_STEP_STATUS="ok"
-  elif [ "$REVIEW_RC" -ne 0 ]; then
-    REVIEW_STEP_STATUS="rc=$REVIEW_RC"
-  else
-    REVIEW_STEP_STATUS="needs_fix"
-  fi
-  if [ "$resent" = 1 ]; then
-    record_step "review_resend" "$REVIEW_STEP_STATUS" "$HEAD_SHA" "$REVIEW_LOG" "$REVIEW_STARTED" "$REVIEW_ENDED"
-  fi
+  REVIEW_STEP_STATUS="$(review_step_status)"
 }
 
 # round-1 review
@@ -1113,7 +1196,13 @@ fi
 REVIEW_STDOUT="$(mktemp -t ticket-run-review-XXXXXX.out)"
 review_with_retry "$REVIEW_LOG" "$REVIEW_STDOUT"
 LAST_REVIEW="$(review_receipt_path "$VERDICT")"
-record_step "review" "$REVIEW_STEP_STATUS" "$HEAD_SHA" "$REVIEW_LOG" "$REVIEW_STARTED" "$REVIEW_ENDED"
+# astra review-resend-history: record the FIRST attempt, then the re-send (if any), each
+# with its own log path, timestamps AND status — the first attempt carries its OWN
+# classification (REVIEW_FIRST_STATUS), never the re-send's.
+record_step "review" "$REVIEW_FIRST_STATUS" "$HEAD_SHA" "$REVIEW_FIRST_LOG" "$REVIEW_FIRST_STARTED" "$REVIEW_FIRST_ENDED"
+if [ -n "$REVIEW_RESEND_LOG" ]; then
+  record_step "review_resend" "$REVIEW_STEP_STATUS" "$HEAD_SHA" "$REVIEW_RESEND_LOG" "$REVIEW_RESEND_STARTED" "$REVIEW_RESEND_ENDED"
+fi
 intake_comment "review" "$HEAD_SHA12" "$LAST_REVIEW" "-" "-" "-" "ticket"
 
 if review_passed; then
@@ -1198,7 +1287,44 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   fi
   HEAD_SHA12="${HEAD_SHA:0:12}"
   REVIEW_LOG_R2="$(mktemp -t ticket-run-review-r2-XXXXXX.log)"
-  if ! make_diff_file "$REVIEW_LOG_R2"; then
+  # Gap 4: round 2 reviews only the delta since round 1's reviewed head, not base...tip.
+  # Round 1's head is the sha recorded on the round-1 review step (read from the in-memory
+  # step log — the same records record_step flushes into --out); resolve it back to a
+  # commit so the diff is a real object range. No round-1 head (a --from-branch run with
+  # no recorded round-1 review) => fall back to base...tip, the pre-Gap-4 behaviour,
+  # honest but broader. An empty delta is NOT a failure (see make_diff_file_delta below).
+  ROUND1_HEAD=""
+  ROUND1_HEAD_SHA=""
+  if [ "$ROUNDS" -gt 1 ]; then
+    # Round 1's head is the sha recorded on the round-1 review step (read from the in-memory
+    # step log — the same records record_step flushes into --out); resolve it back to a
+    # commit so the diff is a real object range.
+    ROUND1_HEAD="$(node -e '
+      try {
+        const steps = JSON.parse(process.argv[1]);
+        const r1 = steps.find((s) => s.step === "review");
+        process.stdout.write(r1 && typeof r1.sha === "string" ? r1.sha : "");
+      } catch { process.stdout.write(""); }
+    ' "$STEPS_JSON" 2>/dev/null)" || ROUND1_HEAD=""
+    if [ -n "$ROUND1_HEAD" ]; then
+      ROUND1_HEAD_SHA="$(git_t rev-parse --verify --quiet "${ROUND1_HEAD}^{commit}" 2>/dev/null)" || ROUND1_HEAD_SHA=""
+    fi
+  fi
+  # Gap 4 (the convention): the round-2 review carries the ladder bound and the delta-only
+  # scope via --pack-file. Written once per round-2 review, so a no_verdict re-send reuses
+  # the same pack (the re-send is the SAME round, same scope).
+  review_pack_write "$MAX_ROUNDS" "$ROUNDS"
+  if [ -n "$ROUND1_HEAD_SHA" ]; then
+    # Delta since round 1's reviewed head. An EMPTY delta (round 2 committed nothing new —
+    # e.g. the implementer re-delivered identical content) is not a git failure: there is
+    # nothing new to re-grade, so the reviewer sees an empty diff and judges it (typically
+    # ships, since round 1's findings are addressed by the unchanged code). A REAL git
+    # failure (unresolvable sha, broken range) escalates — never a silent full re-review.
+    if ! make_diff_file_delta "$ROUND1_HEAD_SHA" "$REVIEW_LOG_R2"; then
+      LAST_REVIEW="$(review_receipt_path "$VERDICT")"
+      escalate_finish '{"detail":{"reason":"round-2 git diff failed"}}'
+    fi
+  elif ! make_diff_file "$REVIEW_LOG_R2"; then
     LAST_REVIEW="$(review_receipt_path "$VERDICT")"
     escalate_finish '{"detail":{"reason":"round-2 git diff failed"}}'
   fi
@@ -1212,7 +1338,18 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
     REVIEW_STEP_STATUS="needs_fix_r2"
   fi
   LAST_REVIEW="$(review_receipt_path "$VERDICT")"
-  record_step "review_r$ROUNDS" "$REVIEW_STEP_STATUS" "$HEAD_SHA" "$REVIEW_LOG_R2" "$REVIEW_STARTED" "$REVIEW_ENDED"
+  # astra review-resend-history: round 2 keeps its own history too — the first attempt of
+  # the round, then the resend (if any), each with its own log, timestamps AND status.
+  # astra review-first-status: the first attempt carries its OWN classification with the
+  # round-2 suffix, never the re-send's (a no_verdict followed by a SHIP-AS-IS re-send
+  # records the first attempt as rc=1, not as ok_r2).
+  FIRST_R2_STATUS="$REVIEW_FIRST_STATUS"
+  [ "$FIRST_R2_STATUS" = ok ] && FIRST_R2_STATUS=ok_r2
+  [ "$FIRST_R2_STATUS" = needs_fix ] && FIRST_R2_STATUS=needs_fix_r2
+  record_step "review_r$ROUNDS" "$FIRST_R2_STATUS" "$HEAD_SHA" "$REVIEW_FIRST_LOG" "$REVIEW_FIRST_STARTED" "$REVIEW_FIRST_ENDED"
+  if [ -n "$REVIEW_RESEND_LOG" ]; then
+    record_step "review_r${ROUNDS}_resend" "$REVIEW_STEP_STATUS" "$HEAD_SHA" "$REVIEW_RESEND_LOG" "$REVIEW_RESEND_STARTED" "$REVIEW_RESEND_ENDED"
+  fi
   intake_comment "review" "$HEAD_SHA12" "$LAST_REVIEW" "-" "-" "-" "ticket"
   if review_passed; then
     break # shipped: fall through to the suites gate

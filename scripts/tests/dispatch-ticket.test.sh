@@ -1439,5 +1439,121 @@ assert_not_contains "case 11e nul-bearing model: no --impl-endpoint record (the 
 rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_NUL.json" \
       "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_NUL.dispatch.log"
 
+# ---- case 12: gap 2 engine override — an explicit --impl-* replaces the resolver's field ----
+# The resolver's row (runner local / model my_model / endpoint my_ep) is overridden field by
+# field: --impl-runner codex replaces the runner, --impl-model gpt-6.1-terra replaces the
+# model, --impl-endpoint terra_ep replaces the endpoint. A field NOT named on the command
+# line still comes from the table (the second shape overrides model only). Negative control:
+# drop the override appends in the script — the printed command keeps the resolver's values
+# and these assertions go RED.
+ID_OVR="01JQQSPR45SDZMXAA0STQQ20CC"
+: > "$FAKE_TR_LOG"
+: > "$FAKE_RD_LOG"
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_OVR.json" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_OVR.dispatch.log" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_OVR.lock"
+out12="$(DISPATCH_TICKET_RESOLVE_DISPATCH="$TMP_ROOT/bin/resolve-seat-fake.sh" \
+  timeout 60 bash "$SCRIPT" "$ID_OVR" \
+  --impl-runner codex --impl-model gpt-6.1-terra --impl-endpoint terra_ep --dry-run 2>"$TMP_ROOT/case12.err")"; rc12=$?
+assert_eq "case 12 dry-run exits 0" "0" "$rc12"
+assert_contains "case 12 printed command carries the overridden runner" "$out12" "--impl-runner codex"
+assert_contains "case 12 printed command carries the overridden model" "$out12" "--impl-model gpt-6.1-terra"
+assert_contains "case 12 printed command carries the overridden endpoint" "$out12" "--impl-endpoint terra_ep"
+assert_not_contains "case 12 printed command drops the resolver's runner" "$out12" "--impl-runner local"
+assert_not_contains "case 12 printed command drops the resolver's model" "$out12" "--impl-model my_model"
+assert_not_contains "case 12 printed command drops the resolver's endpoint" "$out12" "--impl-endpoint my_ep"
+# The real launch carries the same overrides (the precheck and the launch share ONE array).
+: > "$FAKE_TR_LOG"
+: > "$FAKE_RD_LOG"
+DISPATCH_TICKET_RESOLVE_DISPATCH="$TMP_ROOT/bin/resolve-seat-fake.sh" \
+  timeout 60 bash "$SCRIPT" "$ID_OVR" \
+  --impl-runner codex --impl-model gpt-6.1-terra --impl-endpoint terra_ep >"$TMP_ROOT/case12-real.out" 2>"$TMP_ROOT/case12-real.err"; rc12r=$?
+assert_eq "case 12 override launch exits 0" "0" "$rc12r"
+if ! wait_for_log_lines 100 "$FAKE_TR_LOG" 2; then
+  echo "FAIL (case 12): the detached launch record never landed within 10s" >&2
+  FAIL=$((FAIL + 1))
+fi
+launch12="$(sed -n 2p "$FAKE_TR_LOG")"
+assert_contains "case 12 launch carries the overridden runner" "$launch12" "--impl-runner codex"
+assert_contains "case 12 launch carries the overridden model" "$launch12" "--impl-model gpt-6.1-terra"
+assert_contains "case 12 launch carries the overridden endpoint" "$launch12" "--impl-endpoint terra_ep"
+# Negative control shape: override ONE field (model only) — the other two still come from
+# the resolver's table row. Own id: the id above left a terminal-state job file.
+ID_OVR1="01JQQSPS45SDZMXAA0STQQ20CC"
+: > "$FAKE_TR_LOG"
+: > "$FAKE_RD_LOG"
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_OVR1.json" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_OVR1.dispatch.log" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_OVR1.lock"
+out12b="$(DISPATCH_TICKET_RESOLVE_DISPATCH="$TMP_ROOT/bin/resolve-seat-fake.sh" \
+  timeout 60 bash "$SCRIPT" "$ID_OVR1" --impl-model other-model --dry-run 2>"$TMP_ROOT/case12b.err")"; rc12b=$?
+assert_eq "case 12b single-field override exits 0" "0" "$rc12b"
+assert_contains "case 12b named field is overridden" "$out12b" "--impl-model other-model"
+assert_contains "case 12b unnamed runner still from the table" "$out12b" "--impl-runner local"
+assert_contains "case 12b unnamed endpoint still from the table" "$out12b" "--impl-endpoint my_ep"
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_OVR.json" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_OVR.dispatch.log" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_OVR1.json" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_OVR1.dispatch.log"
+
+# ---- case 13: gap 3 --worktree-parent passthrough — only when the operator names it ----
+ID_WTP="01JQQSPT45SDZMXAA0STQQ21CC"
+WT_PARENT="$TMP_ROOT/wt-parent"
+mkdir -p "$WT_PARENT"
+: > "$FAKE_TR_LOG"
+: > "$FAKE_TR_ARGS_PRE"
+: > "$FAKE_TR_ARGS_LAUNCH"
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_WTP.json" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_WTP.dispatch.log" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_WTP.lock"
+out13="$(timeout 60 bash "$SCRIPT" "$ID_WTP" --worktree-parent "$WT_PARENT" --dry-run 2>"$TMP_ROOT/case13.err")"; rc13=$?
+assert_eq "case 13 dry-run exits 0" "0" "$rc13"
+assert_contains "case 13 printed command carries --worktree-parent" "$out13" "--worktree-parent $WT_PARENT"
+# The real launch: the NUL-delimited argv records carry the flag and its value as ONE pair.
+: > "$FAKE_TR_LOG"
+: > "$FAKE_TR_ARGS_PRE"
+: > "$FAKE_TR_ARGS_LAUNCH"
+timeout 60 bash "$SCRIPT" "$ID_WTP" --worktree-parent "$WT_PARENT" >"$TMP_ROOT/case13-real.out" 2>"$TMP_ROOT/case13-real.err"; rc13r=$?
+assert_eq "case 13 worktree-parent launch exits 0" "0" "$rc13r"
+if ! wait_for_log_lines 100 "$FAKE_TR_LOG" 2; then
+  echo "FAIL (case 13): the detached launch record never landed within 10s" >&2
+  FAIL=$((FAIL + 1))
+fi
+mapfile -d '' wtp_records < "$FAKE_TR_ARGS_LAUNCH"
+wtp_pair=0
+i=0
+while [ "$i" -lt "${#wtp_records[@]}" ]; do
+  if [ "${wtp_records[$i]}" = "--worktree-parent" ]; then
+    [ "${wtp_records[$((i + 1))]}" = "$WT_PARENT" ] || wtp_pair=1
+    break
+  fi
+  i=$((i + 1))
+done
+[ "$i" -lt "${#wtp_records[@]}" ] || wtp_pair=1
+assert_eq "case 13 launch NUL records carry --worktree-parent <dir> as one pair" "0" "$wtp_pair"
+# Negative control: WITHOUT the flag the launch records carry no --worktree-parent at all.
+ID_WTP_NEG="01JQQSPV45SDZMXAA0STQQ21CC"
+: > "$FAKE_TR_LOG"
+: > "$FAKE_TR_ARGS_LAUNCH"
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_WTP_NEG.json" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_WTP_NEG.dispatch.log" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_WTP_NEG.lock"
+timeout 60 bash "$SCRIPT" "$ID_WTP_NEG" >"$TMP_ROOT/case13neg.out" 2>"$TMP_ROOT/case13neg.err"; rc13n=$?
+assert_eq "case 13 negative-control launch exits 0" "0" "$rc13n"
+if ! wait_for_log_lines 100 "$FAKE_TR_LOG" 2; then
+  echo "FAIL (case 13 neg): the detached launch record never landed within 10s" >&2
+  FAIL=$((FAIL + 1))
+fi
+assert_not_contains "case 13 negative control: no flag => no --worktree-parent record" \
+  "$(tr '\0' '\n' < "$FAKE_TR_ARGS_LAUNCH")" "--worktree-parent"
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_WTP.json" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_WTP.dispatch.log" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_WTP_NEG.json" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_WTP_NEG.dispatch.log"
+
+out14="$(timeout 60 bash "$SCRIPT" "01JQQSPW45SDZMXAA0STQQ21CC" --allow-merged --dry-run 2>"$TMP_ROOT/case14.err")"; rc14=$?
+assert_eq "case 14 allow-merged exits 0" "0" "$rc14"
+assert_contains "case 14 passes allow-merged" "$out14" "--allow-merged"
+
 echo "dispatch-ticket.test.sh: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

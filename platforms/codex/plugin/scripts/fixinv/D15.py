@@ -182,6 +182,10 @@ def read_capacity_lanes(args, now_ms: int):
     for name in lanes:
         if not isinstance(name, str) or not name.strip():
             raise EvidenceError('ambiguous evidence: a lane name is not a non-empty string')
+        # astra d15-multiline-seat: reject lane names containing newlines.
+        # A newline would split one seat record across multiple output lines.
+        if '\n' in name or '\r' in name:
+            raise EvidenceError('ambiguous evidence: a lane name contains a newline')
         key = re.sub(r'\s+', '', name).lower()
         if key in seen:
             raise EvidenceError('ambiguous evidence: lanes %r and %r name the same seat'
@@ -245,6 +249,10 @@ def _task_doc(doc, what: str):
     for row in rows:
         if not isinstance(row, dict):
             raise EvidenceError('incomplete evidence: a %s row is not an object' % what)
+        # astra d15-unknown-dispatchability: require dispatchable field to be present.
+        # A missing field is incomplete evidence, not a valid row.
+        if 'dispatchable' not in row:
+            raise EvidenceError('incomplete evidence: a %s row is missing dispatchable field' % what)
     return rows
 
 

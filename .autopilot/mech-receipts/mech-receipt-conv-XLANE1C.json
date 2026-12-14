@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-XLANE1C.md@13c7fb851423c8ee8e81c969ed52103e6214da59#conv-XLANE1C",
+  "plan_base_sha": "13c7fb851423c8ee8e81c969ed52103e6214da59",
+  "trio_artifact": "trio-conv-XLANE1C.json",
+  "pm_ruling": "01M9THDVPV01TRA9P7ESKM4Y8E",
+  "note": "PM ruling 01M9THDVPV01TRA9P7ESKM4Y8E: one single-seat SHIP-AS-IS review (of 2547976196512c79849c448e019c424668ee64fb) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-XLANE1C",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "2547976196512c79849c448e019c424668ee64fb",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=CRLF header boundaries, unterminated Lane values, existing validation, regression assertions and Codex mirror parity; evidence=both scripts identically strip exactly one trailing CR only after a successful LF-terminated read, normalize before blank-line detection and retain EOF-adjacent CR for rejection. Added tests assert header Lane precedence and exit 2 with precondition_failed; conclusion=the changed parser satisfies both edge cases without weakening existing validation, and static review identified no reachable in-scope product failure",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-320erg",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "7fc66cb90ca441b5d3074f66415ceb6e5c7d791307c2b5fc3c5876f3a5aa6c23",
+      "head_sha": "2547976196512c79849c448e019c424668ee64fb"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "e48f00034c6c3d0709eee1d57e563a2e9f4aabff",
+      "after": "4f28d3a6e2f8400d4b54dd0f074821a768df137e"
+    }
+  ]
+}

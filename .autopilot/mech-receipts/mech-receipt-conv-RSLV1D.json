@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-RSLV1D.md@3d319744140d38e781661c161f4e011cd85e846e#conv-RSLV1D",
+  "plan_base_sha": "3d319744140d38e781661c161f4e011cd85e846e",
+  "trio_artifact": "trio-conv-RSLV1D.json",
+  "pm_ruling": "01M9TH43500T3NVNW7517GKB3V",
+  "note": "PM ruling 01M9TH43500T3NVNW7517GKB3V: one single-seat SHIP-AS-IS review (of 89f3c9a245b636ef06d171c1f9e2293939f92cd6) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-RSLV1D",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "89f3c9a245b636ef06d171c1f9e2293939f92cd6",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=preferred-model selection, roster validation, fallback selection, regression assertions and Codex mirror; evidence=both implementations preserve the configured model exemption and route substituted IDs through fallbackGuard. The added regression test asserts rejection diagnostics and selection of the healthy qwen_local fallback with its expected model. Static review only; conclusion=the changed guard addresses the demonstrated substitution failure without weakening existing fallback validation, and no reachable product defect remains in the supplied diff",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-bzF09c",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "a8d3b1fdd0a57228d0b9377f78c678008c069e5cf13b395175decc63ab70267e",
+      "head_sha": "89f3c9a245b636ef06d171c1f9e2293939f92cd6"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/local-impl-slot.js",
+      "mode": "100644",
+      "before": "2449fdb54b1acbabdf609f650b764339c35e8d25",
+      "after": "e9cae624f25cd2af3a4aaa86dc926a2ac66833d4"
+    }
+  ]
+}

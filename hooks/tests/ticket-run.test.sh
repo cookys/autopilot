@@ -244,6 +244,24 @@ if [ -n "${TICKET_RUN_DIFF_SNAPSHOT:-}" ]; then
   done
   unset _prev _a
 fi
+# Gap 4 (round-2 delta): the SECOND review call snapshots its own --diff-file and
+# --pack-file so the ladder case can assert the delta scope and the convention pack.
+REVIEW_MARKER_EARLY="$TICKET_RUN_FAKE_MODE_DIR/review-calls"
+if [ "$(cat "$REVIEW_MARKER_EARLY" 2>/dev/null || echo 0)" -ge 1 ]; then
+  if [ -n "${TICKET_RUN_R2_DIFF_SNAPSHOT:-}" ] || [ -n "${TICKET_RUN_R2_PACK_SNAPSHOT:-}" ]; then
+    _prev=""
+    for _a in "$@"; do
+      if [ "$_prev" = "--diff-file" ] && [ -n "${TICKET_RUN_R2_DIFF_SNAPSHOT:-}" ]; then
+        cp "$_a" "$TICKET_RUN_R2_DIFF_SNAPSHOT"
+      fi
+      if [ "$_prev" = "--pack-file" ] && [ -n "${TICKET_RUN_R2_PACK_SNAPSHOT:-}" ]; then
+        cp "$_a" "$TICKET_RUN_R2_PACK_SNAPSHOT"
+      fi
+      _prev="$_a"
+    done
+    unset _prev _a
+  fi
+fi
 MODE="$(cat "$TICKET_RUN_FAKE_MODE_DIR/review" 2>/dev/null || echo ship)"
 # Ladder modes: the verdict depends on which review round this is. The fake counts its OWN
 # invocations (a marker file the test resets per case); round 1 answers per $MODE, round 2
@@ -892,13 +910,34 @@ printf 'pass\n' > "$MODE_DIR/suites"
 : > "$FAKE_FLEET_LOG"
 rm -f "$MODE_DIR/review-calls" "$MODE_DIR/hetero-calls"
 STATE="$TEST_TMP/state-nv-resend.json"
-run_ticket "$WORK" "$STATE"
+run_ticket "$WORK" "$TEST_TMP/state-nv-resend.json"
 NV_RC=$?
 assert_eq "0" "$NV_RC" "a no_verdict that ships on the re-send merges (exit 0)"
+# TICKET_OUT is the script's stdout JSON (terminal, rounds...); the STEPS live in the state file.
 assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "terminal merged after the review re-send"
 REVIEW_CALLS_NV="$(cat "$MODE_DIR/review-calls" 2>/dev/null || echo 0)"
 assert_eq "2" "$REVIEW_CALLS_NV" "the review was sent exactly twice"
-assert_eq "ok" "$(step_field "$TICKET_OUT" review_resend status)" "the re-send round is recorded"
+# astra review-first-status: the FIRST attempt answered no_verdict (rc=1) and the re-send
+# shipped. The first attempt's step must carry ITS OWN status (rc=1), never the re-send's
+# ok — one shared REVIEW_STEP_STATUS used to record the unsuccessful attempt as successful.
+# step_field <state-json> ... parses its first argument: pass the state FILE CONTENTS,
+# never the filename, or JSON.parse fails and every field reads as "".
+NV_STATE_JSON="$(cat "$STATE")"
+assert_neq "$(step_field "$NV_STATE_JSON" review status)" "$(step_field "$NV_STATE_JSON" review_resend status)" "the first attempt and the re-send record DISTINCT statuses (no_verdict attempt is not recorded as ok)"
+assert_eq "rc=1" "$(step_field "$NV_STATE_JSON" review status)" "the no_verdict first attempt records rc=1"
+assert_eq "ok" "$(step_field "$NV_STATE_JSON" review_resend status)" "the shipping re-send records ok"
+# astra review-resend-log: the re-send must get its OWN log file, never the first attempt's
+# (run_review reassigns REVIEW_LOG, so passing the original in pointed both entries at one
+# log). Each recorded path preserves its own attempt.
+REVIEW_LOG_FIRST="$(step_field "$NV_STATE_JSON" review log)"
+REVIEW_LOG_RESEND="$(step_field "$NV_STATE_JSON" review_resend log)"
+assert_neq "$REVIEW_LOG_FIRST" "$REVIEW_LOG_RESEND" "the first attempt and the re-send record DISTINCT log paths"
+# the re-send's log is its own file: it holds the re-send's evidence, not the first attempt's
+assert_file_exists "$REVIEW_LOG_RESEND" "the re-send log file exists"
+if [ -n "$REVIEW_LOG_FIRST" ] && [ -n "$REVIEW_LOG_RESEND" ] && [ "$REVIEW_LOG_FIRST" != "$REVIEW_LOG_RESEND" ]; then
+  grep -q -- 'no_verdict' "$REVIEW_LOG_FIRST" && grep -q -- 'SHIP-AS-IS' "$REVIEW_LOG_FIRST" \
+    && fail "4h: the first attempt's log must not also carry the re-send's evidence"
+fi
 # the implementer was NOT re-dispatched: a missing verdict is not a finding
 IMPL_CALLS_NV="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
 assert_eq "1" "${IMPL_CALLS_NV:-0}" "a no_verdict re-send never starts the implementer ladder"
@@ -1193,6 +1232,13 @@ assert_eq 0 "$TICKET_RC" "both first failures recover during repair"
 assert_eq 3 "$(grep -c -- --prompt-file "$TEST_TMP/fake-args.txt")" "repair retried once"
 assert_eq 3 "$(cat "$MODE_DIR/review-calls")" "repaired review resent once"
 assert_eq 1 "$(sort -u "$MODE_DIR/resends" | wc -l | xargs)" "resend retains checkout and arguments"
+# astra review-first-status negative control: round 2 first attempt answered no_verdict
+# (rc=1); the first attempt must record ITS OWN status with the round-2 suffix, never the
+# re-send status. Reverting the FIRST_R2_STATUS assignment in ticket-run.sh must turn
+# these two RED.
+REPAIR_STATE_JSON="$(cat "$TEST_TMP/repair.json")"
+assert_eq "rc=1" "$(step_field "$REPAIR_STATE_JSON" review_r2 status)" "round-2 first attempt records rc=1, never the re-send status"
+assert_eq "ok_r2" "$(step_field "$REPAIR_STATE_JSON" review_r2_resend status)" "round-2 re-send records ok_r2"
 rm -f "$MODE_DIR/review_r2"
 # END repair
 
@@ -1847,5 +1893,75 @@ else
   assert_not_contains "$(fleet_log)" "換版上線後在原單讀回交件 by" "case20: RED — mutant carries no readback next step"
 fi
 rm -f "$TEST_TMP/fake-args.txt"
+
+# ---- 23. Gap 3: --worktree-parent is passed through to dispatch-hetero only when given ----
+make_repo wt_parent
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+WT_PARENT="$TEST_TMP/wt-parent-dir"
+mkdir -p "$WT_PARENT"
+: > "$TEST_TMP/fake-args.txt"
+: > "$FAKE_FLEET_LOG"
+rm -f "$MODE_DIR/review-calls"
+run_ticket "$WORK" "$TEST_TMP/state-wt-parent.json" --worktree-parent "$WT_PARENT"
+assert_eq "$TICKET_RC" "0" "gap3: --worktree-parent run exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "gap3: --worktree-parent run merges"
+assert_contains "$(cat "$TEST_TMP/fake-args.txt" 2>/dev/null)" "--worktree-parent $WT_PARENT" \
+  "gap3: the implementer dispatch carries --worktree-parent"
+# negative control: WITHOUT the flag the launch args carry no --worktree-parent at all
+: > "$TEST_TMP/fake-args.txt"
+rm -f "$MODE_DIR/review-calls"
+run_ticket "$WORK" "$TEST_TMP/state-wt-parent-neg.json"
+assert_eq "$TICKET_RC" "0" "gap3 negative control: plain run exits 0"
+assert_not_contains "$(cat "$TEST_TMP/fake-args.txt" 2>/dev/null)" "--worktree-parent" \
+  "gap3 negative control: no flag => no --worktree-parent in the dispatch args"
+rm -f "$TEST_TMP/fake-args.txt"
+
+# ---- 24. Gap 4: round 2 reviews only the delta since round 1's reviewed head ----
+make_repo delta_r2
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'fix\n' > "$MODE_DIR/review"          # round 1: FIX-THEN-SHIP with findings
+printf 'ship\n' > "$MODE_DIR/review_r2"      # round 2: SHIP-AS-IS -> proceeds to merge
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+: > "$FAKE_FLEET_LOG"
+rm -f "$MODE_DIR/review-calls"
+R2_DIFF_SNAP="$TEST_TMP/review-r2-diff.snap"
+R2_PACK_SNAP="$TEST_TMP/review-r2-pack.snap"
+rm -f "$R2_DIFF_SNAP" "$R2_PACK_SNAP"
+export TICKET_RUN_R2_DIFF_SNAPSHOT="$R2_DIFF_SNAP" TICKET_RUN_R2_PACK_SNAPSHOT="$R2_PACK_SNAP"
+(
+  cd "$WORK" || exit 99
+  TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+  FLEET_BIN="$FAKE_FLEET" \
+  TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+  TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+  TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+  TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+  bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+    --repo-root "$WORK" --out "$TEST_TMP/state-delta-r2.json" --no-push --impl-runner cc-shim --impl-model qwen4-a3b
+) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
+DELTA_RC=$?
+unset TICKET_RUN_R2_DIFF_SNAPSHOT TICKET_RUN_R2_PACK_SNAPSHOT
+DELTA_OUT="$(cat "$TEST_TMP/ticket-run.out")"
+assert_eq "$DELTA_RC" "0" "gap4: delta round-2 run exits 0 (ships after the ladder)"
+assert_eq "merged" "$(jfield "$DELTA_OUT" terminal)" "gap4: delta round-2 run merges"
+assert_file_exists "$R2_DIFF_SNAP" "gap4: round-2 review received a diff file"
+# The fake implementer (committed mode) writes impl.txt in BOTH rounds; round 2's delta is
+# only what changed since round 1's reviewed head. The whole-branch diff (base...tip) would
+# also carry b.txt (the fixture's feature commit); the delta must NOT.
+assert_contains "$(cat "$R2_DIFF_SNAP" 2>/dev/null)" "impl.txt" "gap4: round-2 delta covers the round-2 change"
+assert_not_contains "$(cat "$R2_DIFF_SNAP" 2>/dev/null)" "b.txt" \
+  "gap4: round-2 delta is NOT the whole base...tip (b.txt belongs to the pre-round-1 history)"
+# The convention pack rides --pack-file: the cap and the delta-only scope.
+assert_file_exists "$R2_PACK_SNAP" "gap4: round-2 review received a convention pack"
+assert_contains "$(cat "$R2_PACK_SNAP" 2>/dev/null)" "Review-generation cap" "gap4: pack states the cap"
+assert_contains "$(cat "$R2_PACK_SNAP" 2>/dev/null)" "ONLY the delta" "gap4: pack states the delta-only scope"
+# negative control: round 1 (no pack) carries no --pack-file at all — the ladder case's
+# args carry exactly ONE review call with a pack (round 2); a round-1 pack would mean two.
+PACK_CALLS="$(grep -c -- '--pack-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_eq "1" "${PACK_CALLS:-0}" "gap4 negative control: only the round-2 review carries a pack"
+rm -f "$TEST_TMP/fake-args.txt" "$R2_DIFF_SNAP" "$R2_PACK_SNAP"
 
 finalize_test

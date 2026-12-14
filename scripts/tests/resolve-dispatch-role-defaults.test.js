@@ -69,6 +69,34 @@ test('foreman selects available rungs and falls through when removed or skipped'
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+// astra foreman-broker-route negative control: the cursor rung serves grok-4.7-low, but
+// with the broker socket present dispatch-hetero takes the broker arm, which requires a
+// composer model (cursor_is_broker_model: ^composer-) — the rung would die_precondition
+// at dispatch time. The ladder must skip the cursor rung while the socket exists.
+test('foreman: cursor rung is skipped while the broker socket exists', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'foreman-broker-'));
+  const grok = path.join(dir, 'grok');
+  const cursor = path.join(dir, 'cursor-agent');
+  const sock = path.join(dir, 'broker.sock');
+  fs.writeFileSync(grok, '#!/bin/sh\n', { mode: 0o755 });
+  fs.writeFileSync(cursor, '#!/bin/sh\n', { mode: 0o755 });
+  const env = { GROK_BIN: grok, CURSOR_AGENT_BIN: cursor, MODEL_ROUTING_CONFIG_OVERRIDE: '/dev/null',
+    AUTOPILOT_FOREMAN_SKIP: 'grok', AUTOPILOT_LOCAL_FIRST: '0' };
+  try {
+    // No socket: the cursor rung is eligible (the baseline the fix must not break).
+    const noSock = run(['--role', 'foreman'], { ...env, AUTOPILOT_CURSOR_BROKER_SOCK: path.join(dir, 'absent.sock') });
+    assert.equal(noSock.runner, 'cursor');
+    assert.equal(noSock.model, 'grok-4.7-low');
+    // Socket present: the cursor rung must be skipped — the table default takes over.
+    // Negative control: remove the broker-socket check in resolve-dispatch.sh and this
+    // case gets runner=cursor again (red).
+    fs.writeFileSync(sock, '');
+    const withSock = run(['--role', 'foreman'], { ...env, AUTOPILOT_CURSOR_BROKER_SOCK: sock });
+    assert.equal(withSock.runner, 'codex');
+    assert.equal(withSock.model, 'gpt-6.1-terra');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('foreman: excluded-but-installed grok falls to the cursor rung, not the table default', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'foreman-excl-'));
   const grok = path.join(dir, 'grok');
@@ -127,6 +155,13 @@ test('hands uses healthy local model and falls back to haiku', async (t) => {
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => server.close());
+  // The routing-table implementer seat (qwen4_35b_local/qwen4-a3b) reachable, so the
+  // implementer probe has a preferred endpoint to choose (Fleet 01M9TH43500T3NVNW7517GKB3V).
+  const qwen4Server = require('node:http').createServer((req, res) => {
+    res.writeHead(200).end(JSON.stringify({ data: [{ id: 'qwen4-a3b' }] }));
+  });
+  await new Promise(resolve => qwen4Server.listen(0, '127.0.0.1', resolve));
+  t.after(() => qwen4Server.close());
   const exec = require('node:util').promisify(require('node:child_process').execFile);
   const env = { ...process.env, AUTOPILOT_POOL_MECH_ROUTE: '0', AUTOPILOT_LOCAL_FIRST: '1',
     MODEL_ROUTING_CONFIG_OVERRIDE: '/dev/null',
@@ -134,7 +169,10 @@ test('hands uses healthy local model and falls back to haiku', async (t) => {
     AUTOPILOT_CLAUDE_LOAD_THRESHOLD: '100', AUTOPILOT_CLAUDE_LOAD_THRESHOLD_7D: '100', AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: 'http://127.0.0.1:9',
     AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN: '', AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN: '',
     AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT: 'plaintext-private', AUTOPILOT_ENDPOINT_GLM_LOCAL_MODEL: 'glm-fixture',
-    AUTOPILOT_ENDPOINT_GLM_LOCAL_URL: 'http://127.0.0.1:'+server.address().port };
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_URL: 'http://127.0.0.1:'+server.address().port,
+    AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_TOKEN: '', AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_TRANSPORT: 'plaintext-private',
+    AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_MODEL: 'qwen4-a3b',
+    AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_URL: 'http://127.0.0.1:'+qwen4Server.address().port };
   async function role(name) {
     const { stdout } = await exec('bash', [RESOLVE, '--role', name], { env, cwd: ROOT });
     const line = stdout.trim().split(/\n/).reverse().find((l) => l.trim().startsWith('{'));
@@ -143,10 +181,42 @@ test('hands uses healthy local model and falls back to haiku', async (t) => {
   const got = await role('hands');
   assert.equal(got.runner, 'local');
   assert.equal(got.model, 'glm-fixture');
-  assert.equal((await role('implementer')).model, 'qwen4-a3b');
+  // Fleet 01M9TH43500T3NVNW7517GKB3V: the implementer probe now prefers the routing-table
+  // implementer endpoint (qwen4_35b_local/qwen4-a3b) over the role_endpoints fallback
+  // (qwen_local/qwen-local), so the probe chooses it directly (source local-first) instead
+  // of falling through to the table default.
+  const impl = await role('implementer');
+  assert.equal(impl.model, 'qwen4-a3b');
+  assert.equal(impl.source, 'local-first');
+  assert.equal(impl.endpoint, 'qwen4_35b_local');
   env.AUTOPILOT_LOCAL_FIRST = '0';
   assert.equal((await role('hands')).model, 'haiku');
+  // Model-override control (negative control for the routing-table model override): the
+  // env names a DIFFERENT implementer model id and the qwen4 server advertises BOTH ids
+  // with the table-qualified one second. Without the roles-row model override the probe
+  // emits the env id (ids[0]) and this goes red.
   env.AUTOPILOT_LOCAL_FIRST = '1';
+  env.AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_MODEL = 'qwen4-env';
+  qwen4Server.removeAllListeners('request');
+  qwen4Server.on('request', (req, res) => {
+    res.writeHead(200).end(JSON.stringify({ data: [{ id: 'qwen4-env' }, { id: 'qwen4-a3b' }] }));
+  });
+  const impl2 = await role('implementer');
+  assert.equal(impl2.model, 'qwen4-a3b');
+  assert.equal(impl2.source, 'local-first');
+  assert.equal(impl2.endpoint, 'qwen4_35b_local');
+  // Unavailable-local coverage (restored original assertion): with BOTH implementer endpoints
+  // unreachable — the preferred qwen4_35b_local serving 503 and the qwen_local fallback dead —
+  // the probe misses and resolve-dispatch falls through to the routing-table default. A
+  // regression in default selection (wrong model or a non-default source) goes red here.
+  // Negative control: pointing the default tail at a different model flips impl3.model red.
+  qwen4Server.removeAllListeners('request');
+  qwen4Server.on('request', (req, res) => res.writeHead(503).end('{}'));
+  env.AUTOPILOT_ALLOW_CLOUD_FALLBACK = '1';
+  const impl3 = await role('implementer');
+  assert.equal(impl3.model, 'qwen4-a3b');
+  assert.equal(impl3.source, 'default');
+  delete env.AUTOPILOT_ALLOW_CLOUD_FALLBACK;
   status = 503;
   await assert.rejects(role('hands'));
   let failed = '';

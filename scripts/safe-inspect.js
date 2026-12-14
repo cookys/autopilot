@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 'use strict';
 // safe-inspect: keys/structure only; every scalar value is masked, even with an innocuous key.
-// Usage: node scripts/safe-inspect.js docker <container> | env | file <path>
+// Usage: node scripts/safe-inspect.js docker <container> | env | file <path> | text <path>
+// text mode: generic result files (dispatch result .md/.json/.log/.jsonl, lanes/rb dirs): every
+// line is masked in full; JSON lines keep their keys and mask each string value. No structure
+// guessing — the whole line is the mask unit, so nothing can slip through unmasked.
 // No shell, dependencies, raw child output or input-bearing error messages. See docs/guide/safe-inspect.md.
 const fs = require('node:fs');
 const { createHash } = require('node:crypto');
@@ -89,12 +92,28 @@ function maskFile(text) {
     return `${/^\s*/.exec(line)[0]}${mask(line.trim())}`;
   }).join('\n');
 }
+// text mode: whole-line masking for generic result files. JSON lines keep keys, mask every
+// string value (structure stays visible); every other line is masked in full. The mask unit is
+// the line, so a value split across lines or hidden in a comment cannot slip through.
+function maskTextLine(line) {
+  // Only a truly empty line is structure; a whitespace-only line is nonempty and masked in full.
+  if (line === '') return line;
+  let parsed;
+  try { parsed = JSON.parse(line); } catch { return mask(line); }
+  if (parsed === null || typeof parsed !== 'object') return mask(line);
+  return JSON.stringify(maskObject(parsed));
+}
+function maskText(text) {
+  return text.split('\n').map(maskTextLine).join('\n');
+}
 function main(args) {
   try {
     if (args.length === 1 && args[0] === 'env') {
       process.stdout.write(`${JSON.stringify(maskObject(process.env), null, 2)}\n`);
     } else if (args.length === 2 && args[0] === 'file') {
       process.stdout.write(maskFile(fs.readFileSync(args[1], 'utf8')));
+    } else if (args.length === 2 && args[0] === 'text') {
+      process.stdout.write(maskText(fs.readFileSync(args[1], 'utf8')));
     } else if (args.length === 2 && args[0] === 'docker') {
       const r = spawnSync('docker', ['inspect', '--', args[1]], {
         encoding: 'utf8', timeout: 15000, maxBuffer: 16 * 1024 * 1024,
@@ -104,7 +123,7 @@ function main(args) {
       const value = JSON.parse(r.stdout);
       process.stdout.write(`${JSON.stringify(maskObject(value), null, 2)}\n`);
     } else {
-      process.stderr.write('Usage: node scripts/safe-inspect.js docker <container> | env | file <path>\n');
+      process.stderr.write('Usage: node scripts/safe-inspect.js docker <container> | env | file <path> | text <path>\n');
       return 2;
     }
     return 0;

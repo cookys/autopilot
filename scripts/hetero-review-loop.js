@@ -334,6 +334,7 @@ Environment overrides:
   AUTOPILOT_DISPATCH_REVIEW_SCRIPT  Path to reviewer dispatcher script (overrides default dispatch-review.sh)
   AUTOPILOT_REVIEW_LOOP_RESOLVER    Path to review-loop resolver script (overrides default resolve-review-loop.sh)
   AUTOPILOT_CHECK_REDISPATCH_PROMPT_SCRIPT Path to check-redispatch-prompt script (overrides default check-redispatch-prompt.sh)
+  AUTOPILOT_FLEET_BIN      Fleet binary for the cap follow-up ticket dispatch (default: fleet; tests use a stub)
 `);
 }
 
@@ -633,9 +634,9 @@ function capDemoteDecision(finding) {
   };
 }
 
-// The follow-up ticket draft JSON: one entry per auto-demoted blocker. It is a draft for the caller
-// to open a fleet ticket from — never a fleet call, never the main line (PM ruling: 自動開一張跟進單，
-// 不回主線、不回 PM). Written under the review phase dir; the receipt pins its path + sha256.
+// The follow-up ticket draft JSON: one entry per auto-demoted blocker. The draft is written under the
+// review phase dir and the receipt pins its path + sha256; openCapFollowupTicket turns it into a real
+// fleet ticket (ticket 01M9SS60WJ, PM ruling: 自動開一張跟進單，不回主線、不回 PM).
 function capFollowupDraftDocument(phase, generation, decisions) {
   return {
     schema_version: 1,
@@ -654,6 +655,120 @@ function capFollowupDraftDocument(phase, generation, decisions) {
     })),
     written_at: new Date().toISOString(),
   };
+}
+
+// Fleet binary: AUTOPILOT_FLEET_BIN overrides it, else `fleet` on PATH (tests point it at a stub;
+// the real fleet is never called from a test).
+function capFollowupFleetBin() {
+  return String(process.env.AUTOPILOT_FLEET_BIN || 'fleet').trim() || 'fleet';
+}
+
+// This seat's address — the follow-up ticket is dispatched to this seat (本席): AUTOPILOT_FLEET_ADDRESS
+// first, else FLEET_ADDRESS (the @suffix dropped), else the session's owner address (the same chain
+// dispatch-hetero.sh and followup-list.js resolve it in). '' when unresolvable — the open then fails
+// with a recorded error instead of guessing a seat.
+function capFollowupSeatAddress() {
+  const from = (raw) => {
+    const v = String(raw || '').trim().replace(/@.*$/, '');
+    return v || '';
+  };
+  const viaEnv = from(process.env.AUTOPILOT_FLEET_ADDRESS) || from(process.env.FLEET_ADDRESS);
+  if (viaEnv) return viaEnv;
+  try {
+    return from(require('./lib/fleet-task.js').ownerAddress());
+  } catch (_e) {
+    return '';
+  }
+}
+
+// The 26-char fleet task id the follow-up is parented to: --fleet-task first, then AUTOPILOT_FLEET_TASK
+// (the collect side stamps it from the PM gate), else AUTOPILOT_UPSTREAM_TASK_ID. '' when unknown —
+// the open then fails with a recorded error instead of guessing a parent.
+function capFollowupParentTaskId(flags) {
+  const cli = typeof flags['fleet-task'] === 'string' ? flags['fleet-task'].trim() : '';
+  if (/^[0-9A-HJKMNP-TV-Z]{26}$/.test(cli)) return cli;
+  const envTask = String(process.env.AUTOPILOT_FLEET_TASK || '').trim();
+  if (/^[0-9A-HJKMNP-TV-Z]{26}$/.test(envTask)) return envTask;
+  const upstream = String(process.env.AUTOPILOT_UPSTREAM_TASK_ID || '').trim();
+  if (/^[0-9A-HJKMNP-TV-Z]{26}$/.test(upstream)) return upstream;
+  return '';
+}
+
+// Ticket 01M9SS60WJ: when the cap demotes blockers the draft alone is not enough — one follow-up
+// fleet ticket is opened for real (`fleet dispatch`, to=本席, size=S, parent=原單號), the demoted
+// blockers' verbatim text riding in the task. Fail-open by contract: any failure (no seat address,
+// no parent id, nonzero exit, unparseable output) returns { error } and never changes the review
+// result — only the receipt records cap_followup_error. The created-task id is read from the
+// success JSON's message_id field ONLY (the 26-char id fleet returns for the new task; any other
+// ULID in stdout — e.g. the parent echoed in a log line — is never the result). A message_id equal
+// to the parent is the parent echoed back, not a created ticket, and fails.
+function openCapFollowupTicket({ phase, generation, decisions, flags }) {
+  const seat = capFollowupSeatAddress();
+  if (!seat) {
+    return { error: 'no seat address: set AUTOPILOT_FLEET_ADDRESS or FLEET_ADDRESS for the follow-up ticket' };
+  }
+  const parent = capFollowupParentTaskId(flags);
+  if (!parent) {
+    return { error: 'no original task id to parent the follow-up to (--fleet-task / AUTOPILOT_FLEET_TASK / AUTOPILOT_UPSTREAM_TASK_ID)' };
+  }
+  const bodyLines = [
+    `Follow-up for ${phase} g${generation}: the generation cap auto-demoted ${decisions.length} blocker(s) to notes (PM ruling 01M9SS60WJ item 3 — coverage-shaped or scenario-less blockers do not hold the merge).`,
+    'Address each demoted blocker below; the demoted original text is verbatim from the review.',
+  ];
+  for (const d of decisions) {
+    bodyLines.push('');
+    bodyLines.push(`- [${d.id}] ${d.severity} ${d.klass || 'unclassified'} (seat ${d.seat || 'unknown'}, reason ${d.reason}):`);
+    bodyLines.push(`  ${String(d.text || '').trim() || '(no text recorded)'}`);
+    if (d.failure_scenario) bodyLines.push(`  scenario: ${d.failure_scenario}`);
+  }
+  const task = `cap follow-up ${phase} g${generation}: ${decisions.length} auto-demoted blocker(s) at the review generation cap\n\n${bodyLines.join('\n')}`;
+  const args = ['dispatch', seat, '--size', 'S', '--parent', parent, task];
+  let res;
+  try {
+    res = spawnSync(capFollowupFleetBin(), args, {
+      encoding: 'utf8',
+      timeout: 30000,
+      maxBuffer: 4 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (e) {
+    return { error: `fleet dispatch threw: ${e && e.message ? e.message : String(e)}` };
+  }
+  if (res.error) {
+    return { error: `fleet dispatch failed: ${res.error.message || String(res.error)}` };
+  }
+  if (res.status !== 0) {
+    const detail = String(res.stderr || res.stdout || '').trim();
+    return { error: `fleet dispatch exited ${res.status}${detail ? `: ${detail.split('\n')[0].slice(0, 300)}` : ''}` };
+  }
+  const out = String(res.stdout || '').trim();
+  // The created-task identifier, read from the success JSON (ok:true) message_id field ONLY. The
+  // success object is located by scanning stdout lines for a JSON object with ok === true AND a
+  // message_id key (the fleet may print progress lines around it, including a progress JSON line
+  // carrying a message_id — never the result); no other ULID in stdout is ever the result. A
+  // non-26-char message_id (e.g. T-42) is not a fleet task id and fails.
+  let createdId = '';
+  for (const line of out.split('\n')) {
+    const t = line.trim();
+    if (!t.startsWith('{') || !t.endsWith('}')) continue;
+    let j;
+    try { j = JSON.parse(t); } catch (_e) { continue; }
+    if (j && j.ok === true && typeof j.message_id === 'string' && j.message_id.trim()) {
+      createdId = j.message_id.trim();
+      break;
+    }
+  }
+  if (!createdId) {
+    return { error: `fleet dispatch output has no message_id: ${out.slice(0, 200)}` };
+  }
+  if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(createdId)) {
+    return { error: `fleet dispatch message_id is not a 26-char task id: ${createdId.slice(0, 60)}` };
+  }
+  // The parent echoed back as the result is not a created ticket.
+  if (createdId === parent) {
+    return { error: `fleet dispatch returned the parent task id as the result: ${createdId}` };
+  }
+  return { ticketId: createdId };
 }
 
 // A seat may head a finding with a coloured-marker glyph outside the four-level vocabulary (a GLM seat
@@ -2395,6 +2510,16 @@ async function handleFinalize(flags) {
       const draft = capFollowupDraftDocument(phase, generation, capDemotions);
       writeFileSyncAtomic(draftPath, `${JSON.stringify(draft, null, 2)}\n`);
       targetChainEntry.cap_demoted = capDemotions.map((d) => ({ id: d.id, reason: d.reason }));
+      // Ticket 01M9SS60WJ: the draft is not the end — open the follow-up ticket for real. A failed
+      // open never changes the review result; only cap_followup_error is recorded.
+      const followup = openCapFollowupTicket({ phase, generation, decisions: capDemotions, flags });
+      if (followup.ticketId) {
+        targetChainEntry.cap_followup_ticket_id = followup.ticketId;
+        console.error(`INFO: cap follow-up ticket ${followup.ticketId} opened for the ${capDemotions.length} auto-demoted blocker(s) (parent ${capFollowupParentTaskId(flags)})`);
+      } else {
+        targetChainEntry.cap_followup_error = followup.error;
+        console.error(`WARN: cap follow-up ticket not opened (${followup.error}); the draft at ${draftPath} still holds the demoted blockers`);
+      }
       console.error(`WARN: generation ${generation} is at the cap (${repairRecheck.CODE_CAP}): ${capDemotions.length} blocker(s) auto-demoted to notes (coverage-class or no reachable scenario); follow-up ticket draft at ${draftPath}. Only a blocker with a written reachable scenario still blocks the merge.`);
     }
   }
@@ -2657,6 +2782,9 @@ async function handleFinalize(flags) {
     ...(capDemotions.length ? {
       cap_demotions: capDemotions.map((d) => ({ id: d.id, severity: d.severity, class: d.klass, reason: d.reason })),
       cap_followup_draft: { path: `review-${phase}/${CAP_FOLLOWUP_DRAFT}`, sha256: crypto.createHash('sha256').update(fs.readFileSync(path.join(reviewPhaseDir, CAP_FOLLOWUP_DRAFT))).digest('hex') },
+      // Ticket 01M9SS60WJ: the follow-up ticket the cap block opened (or the recorded failure).
+      ...(targetChainEntry.cap_followup_ticket_id ? { cap_followup_ticket_id: targetChainEntry.cap_followup_ticket_id } : {}),
+      ...(targetChainEntry.cap_followup_error ? { cap_followup_error: targetChainEntry.cap_followup_error } : {}),
     } : {}),
     ...(targetChainEntry.same_class_escalation ? { same_class_escalation: targetChainEntry.same_class_escalation } : {}),
     ...(unresolvedAllowed ? { unresolved_allowed: unresolvedAllowed } : {}),

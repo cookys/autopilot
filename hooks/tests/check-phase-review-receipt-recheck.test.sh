@@ -21,10 +21,16 @@ g update-ref refs/remotes/origin/develop "$B0"
 STUB="$TEST_TMP/dispatch-stub.sh"
 printf '#!/usr/bin/env bash\necho "$STUB_SEAT_RESPONSE"\n' > "$STUB"; chmod +x "$STUB"
 export AUTOPILOT_DISPATCH_REVIEW_SCRIPT="$STUB"
-export STUB_SEAT_RESPONSE='{"status": "reviewed", "verdict": "FIX-THEN-SHIP", "findings": "🟠 Major: wrong value written to a.txt"}'
+export STUB_SEAT_RESPONSE='{"status": "reviewed", "verdict": "FIX-THEN-SHIP", "findings": "{\"findings\":[{\"class\":\"logic-drift\",\"class_sites\":[\"a.txt:1\"],\"severity\":\"Major\",\"failure_scenario\":\"wrong value written to a.txt -> reader sees the stale value\",\"text\":\"wrong value written to a.txt\"}]}"}'
 for gen in 1 2; do
   hd=$H1; [ "$gen" = 2 ] && hd=$H2
   g branch -q -f w "$hd"
+  # gen 2 collects over the g1 findings: the class gate demands a class_scan for the class g1
+  # reported (same class the stub raises each round), so the fixture provides one up front.
+  if [ "$gen" = 2 ]; then
+    mkdir -p "$L/review-P"
+    echo '{"class_scan":[{"class":"logic-drift","sites":[{"site":"a.txt:1","test":"a.test.js"}]}]}' > "$L/review-P/class-scan.json"
+  fi
   node "$HETERO" collect --implementer-engine claude-sonnet-5 --repo-root "$R" --ledger "$L" --phase P --generation "$gen" --branch w --phase-base "$B0" --seats "gpt-m1/low@codex" >/dev/null 2>&1
   fid=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).findings[0].id)' "$L/review-P/g$gen/findings.json")
   echo "{ \"schema_version\": 1, \"phase\": \"P\", \"generation\": $gen, \"findings\": [ { \"id\": \"$fid\", \"disposition\": \"verified\", \"rationale\": \"reproduced\" } ] }" > "$TEST_TMP/disp$gen.json"

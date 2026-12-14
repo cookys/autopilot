@@ -1,0 +1,53 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-INJS3.md@b838a2b6d27915748c777d5720fe2021a0affc59#conv-INJS3",
+  "plan_base_sha": "b838a2b6d27915748c777d5720fe2021a0affc59",
+  "trio_artifact": "trio-conv-INJS3.json",
+  "pm_ruling": "01M9JGGC86QZG68P7YXQS9DZ87",
+  "note": "PM ruling 01M9JGGC86QZG68P7YXQS9DZ87: one single-seat SHIP-AS-IS review (of 53d71ca70f03c5a37a2fc61bae091552a1bc88f1) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-INJS3",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "53d71ca70f03c5a37a2fc61bae091552a1bc88f1",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "🔵 [fifo-test-timeout] CUT/FOLLOW-UP Reverting the guard would hang the synchronous FIFO regression test indefinitely. Run the probe in a child process with a bounded timeout so the negative control fails deterministically. Test timing is excluded from this release gate.\nclass: unbounded-test-probe\nclass_sites: [\"hooks/session-start.test.js:180\"]",
+      "findings_list": [
+        "🔵 [fifo-test-timeout] CUT/FOLLOW-UP Reverting the guard would hang the synchronous FIFO regression test indefinitely. Run the probe in a child process with a bounded timeout so the negative control fails deterministically. Test timing is excluded from this release gate.\nclass: unbounded-test-probe\nclass_sites: [\"hooks/session-start.test.js:180\"]"
+      ],
+      "no_finding_proof": "checked=FIFO handling, inline fallback, regular-file readability, mirror consistency and regression assertions; evidence=both implementations identically guard reads with isFile(), retain the original body on non-files or exceptions, and preserve the existing readability check. The added test covers FIFO fallback and regular-file shortening; conclusion=the supplied diff addresses the demonstrated production failure without weakening existing gates, leaving only nonblocking test hardening",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-hpmG3N",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "655955ec2dcd5c9e600d37c6d5d0a047fd7a8965629ed7781ed3b1dc16b39690",
+      "head_sha": "53d71ca70f03c5a37a2fc61bae091552a1bc88f1"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/session-start.js",
+      "mode": "100644",
+      "before": "93e07aaa1d8e79b3b08f7a9ed4ddc07436a4b75f",
+      "after": "7af4250c6b0d18b83fa63ece787e035f67ca6f3c"
+    },
+    {
+      "path": "scripts/lib/compaction-handoff.js",
+      "mode": "100644",
+      "before": "a6bc7a9c8dac861fe4b2158ddff4c2fa9ea1bfb6",
+      "after": "b1d01096f9d55b1a13c5acac65cbd4e2217d5fe3"
+    },
+    {
+      "path": "scripts/lib/seat-rule-layers.js",
+      "mode": "100644",
+      "before": "f8d194fe2fd663b104766c7386b1f3c5dcb2243d",
+      "after": "ad4937d6208ca57b75055cbb9017e39e5323f3fb"
+    }
+  ]
+}

@@ -1,0 +1,39 @@
+{
+  "plan": "autopilot:project/plans/2026-12-15-conv-D0R7.md@49472fa2a502955a7a947ae0f1d82178589638f6#conv-D0R7",
+  "plan_base_sha": "49472fa2a502955a7a947ae0f1d82178589638f6",
+  "trio_artifact": "trio-conv-D0R7.json",
+  "pm_ruling": "01M9SS60WJA21C7C9598GNV6NE",
+  "note": "PM ruling 01M9SS60WJA21C7C9598GNV6NE: one single-seat SHIP-AS-IS review (of a66a79f0d8a75cd7fb50a0a4ff79b17018aeec57) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-D0R7",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "a66a79f0d8a75cd7fb50a0a4ff79b17018aeec57",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=success JSON selection, multiline fleet stub, regression assertions, negative control and Codex mirror; evidence=both parser copies identically require ok === true, the stub emits separate JSON lines, and the regression checks the created ID, excludes the progress ID and verifies one dispatch with no error. Removing the guard would select the progress ID and fail the assertion; conclusion=the supplied progress-first scenario is corrected without weakening existing gates, and no reachable in-scope product defect remains",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-zRvlmd",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "f416f831ccf7e7abcbc1f79028f856ae79108e459e05146b59abffd72200bffe",
+      "head_sha": "a66a79f0d8a75cd7fb50a0a4ff79b17018aeec57"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/hetero-review-loop.js",
+      "mode": "100755",
+      "before": "fe4c1496f314082cf2fa0ca66e37673cf7dd3e1c",
+      "after": "b3b408b9845ce929f38c717877a3568f713874c0"
+    }
+  ]
+}

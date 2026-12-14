@@ -15,6 +15,7 @@ cat > "$FAKE_DIR/fleet" <<'FLEET'
 #!/usr/bin/env bash
 case "$1 $2" in
   'directory --local') printf 'alpha state=live\nbeta state=live\n' ;;
+  'peers --json') cat "${FAKE_DIR}/peers" 2>/dev/null || printf '[]\n' ;;
   'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
   'lock list') [ -z "${WARN_LOCK:-}" ] || echo 'broker warning' >&2; cat "$FAKE_DIR/locks" ;;
   'task show') printf 'warning before json\n{"assignee":{"member":"alpha"}}\n' ;;
@@ -110,7 +111,7 @@ out="$(bash "$SCRIPT" --seat alpha --json)"
 assert_contains "$out" '"reason":"repo_not_git"' 'invalid mapped repository is rejected'
 assert_eq "$(wc -l < "$FAKE_CALLS" | tr -d ' ')" '0' 'invalid repository never dispatches'
 out="$(bash "$SCRIPT" --seat beta --json)"
-assert_contains "$out" '"reason":"no_repo_mapping"' 'unmapped seat is rejected'
+assert_contains "$out" '"reason":"no_seat_map"' 'unmapped seat is rejected'
 make_locks 0
 printf 'alpha\t%s\n' "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
 bash "$SCRIPT" --seat alpha --json >/dev/null
@@ -202,6 +203,7 @@ cat > "$FAKE_DIR/fleet" <<'FLEET'
 #!/usr/bin/env bash
 case "$1 $2" in
   'directory --local') printf 'alpha state=live\nbeta state=live\n' ;;
+  'peers --json') cat "${FAKE_DIR}/peers" 2>/dev/null || printf '[]\n' ;;
   'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
   'lock list') [ -z "${WARN_LOCK:-}" ] || echo 'broker warning' >&2; cat "$FAKE_DIR/locks" ;;
   'task show') cat "$FAKE_DIR/show" ;;
@@ -229,6 +231,7 @@ cat > "$FAKE_DIR/fleet" <<'FLEET'
 #!/usr/bin/env bash
 case "$1 $2" in
   'directory --local') printf 'alpha state=live\nbeta state=live\n' ;;
+  'peers --json') cat "${FAKE_DIR}/peers" 2>/dev/null || printf '[]\n' ;;
   'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
   'lock list') [ -z "${WARN_LOCK:-}" ] || echo 'broker warning' >&2; cat "$FAKE_DIR/locks" ;;
   'task show') cat "$FAKE_DIR/show" ;;
@@ -252,6 +255,7 @@ cat > "$FAKE_DIR/fleet" <<'FLEET'
 #!/usr/bin/env bash
 case "$1 $2" in
   'directory --local') printf 'alpha state=live\nbeta state=live\n' ;;
+  'peers --json') cat "${FAKE_DIR}/peers" 2>/dev/null || printf '[]\n' ;;
   'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
   'lock list') [ -z "${WARN_LOCK:-}" ] || echo 'broker warning' >&2; cat "$FAKE_DIR/locks" ;;
   'task show') printf 'read\n' >> "$FAKE_DIR/show-reads"; cat "$FAKE_DIR/show" ;;
@@ -309,6 +313,7 @@ cat > "$FAKE_DIR/fleet" <<'FLEET'
 #!/usr/bin/env bash
 case "$1 $2" in
   'directory --local') printf 'alpha state=live\nbeta state=live\n' ;;
+  'peers --json') cat "${FAKE_DIR}/peers" 2>/dev/null || printf '[]\n' ;;
   'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
   'lock list') [ -z "${WARN_LOCK:-}" ] || echo 'broker warning' >&2; cat "$FAKE_DIR/locks" ;;
   'task show') printf 'warning before json\n{"assignee":{"member":"alpha"}}\n' ;;
@@ -323,8 +328,9 @@ cat > "$FAKE_DIR/queue" <<'QUEUE'
 [{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","task_class":"subagent","title":"subagent"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","task_class":"chat","title":"chat"},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"-- bad"},{"task_id":"01DDDDDDDDDDDDDDDDDDDDDDDD","state":"open","title":"Escalation: template"},{"task_id":"01EEEEEEEEEEEEEEEEEEEEEEEE","state":"open","title":"wait","wait_opened_at_ms":1},{"task_id":"01FFFFFFFFFFFFFFFFFFFFFFFF","state":"open","title":"failed","comments":[{"text":"[fail: engine]"}]},{"task_id":"01GGGGGGGGGGGGGGGGGGGGGGGG","state":"open","title":"parent"},{"task_id":"01HHHHHHHHHHHHHHHHHHHHHHHH","state":"running","parent_task_id":"01GGGGGGGGGGGGGGGGGGGGGGGG","title":"child"},{"task_id":"01JJJJJJJJJJJJJJJJJJJJJJJJ","state":"open","title":"normal one"},{"task_id":"01KKKKKKKKKKKKKKKKKKKKKKKK","state":"open","title":"normal two"}]
 QUEUE
 out="$(bash "$SCRIPT" --seat alpha --dry-run)"
-assert_contains "$out" '"startable":2' 'queue exclusions leave two startable'
-for reason in class_subagent class_chat no_title escalation_template wait_expired last_fail open_child; do
+assert_contains "$out" '"startable":4' 'chat and subagent remain startable'
+assert_contains "$out" '"max_start_per_round":2' 'default round cap is two'
+for reason in no_title escalation_template wait_expired last_fail open_child; do
   assert_contains "$out" "\"reason\":\"$reason\"" "queue exclusion $reason"
 done
 # Running state consumes all seat capacity even if a row is waiting.
@@ -334,15 +340,36 @@ out="$(bash "$SCRIPT" --seat alpha --dry-run --max-per-seat 3)"
 assert_contains "$out" '"running":8' 'running state consumes capacity'
 assert_contains "$out" '"state_running":8' 'running state source counted'
 assert_contains "$out" '"per_seat_cap":8' 'dry run reports seat cap'
-assert_contains "$out" '"max_start_per_round":3' 'dry run reports round cap'
+assert_contains "$out" '"max_start_per_round":0' 'full seat reports zero round cap'
 out="$(bash "$SCRIPT" --seat alpha --json)"
 assert_contains "$out" '"reason":"per_seat_cap"' 'running state blocks dispatch'
 assert_eq "$(wc -l < "$FAKE_CALLS" | tr -d ' ')" '0' 'full running state seat never dispatches'
+# One remaining seat slot limits this round even with a higher override.
+node -e 'const fs=require("fs"); const rows=[]; for(let i=0;i<7;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"running",title:"running"}); fs.writeFileSync(process.argv[1],JSON.stringify(rows));' "$FAKE_DIR/queue"
+out="$(bash "$SCRIPT" --seat alpha --dry-run --max-per-seat 3)"
+assert_contains "$out" '"max_start_per_round":1' 'round cap follows remaining seat capacity'
+# Restore candidates for missing-map coverage.
+printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"one"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","title":"two"},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"three"}]' > "$FAKE_DIR/queue"
+# A missing map can be resolved from the peer's repository.
+cat > "$FAKE_DIR/refill" <<'REFILL'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_CALLS"
+echo 'refill: dispatched task=01AAAAAAAAAAAAAAAAAAAAAAAA'
+REFILL
+rm -f "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
+node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({members:[{member:"alpha",cwd:process.argv[2]}]}))' "$FAKE_DIR/peers" "$REPO_ROOT"
+make_locks 0
+out="$(bash "$SCRIPT" --seat alpha --json)"
+assert_not_contains "$out" 'no_seat_map' 'peer repository resolves missing map'
+assert_contains "$(cat "$FAKE_CALLS")" "--repo-root $REPO_ROOT" 'peer repository passed to refill'
+assert_eq "$(wc -l < "$FAKE_CALLS" | tr -d ' ')" '2' 'default round cap starts two candidates'
+rm -f "$FAKE_DIR/peers"
 # A missing seat map must fail closed before invoking refill.
 rm -f "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
 make_locks 0
 out="$(bash "$SCRIPT" --seat alpha --json)"
 assert_contains "$out" '"reason":"no_seat_map"' 'missing seat map is reported'
+assert_contains "$out" '"startable":3' 'missing map still counts candidates'
 assert_eq "$(wc -l < "$FAKE_CALLS" | tr -d ' ')" '0' 'missing seat map never dispatches'
 # Fleet discovery must work without a PATH entry, and lock warnings stay on stderr.
 mkdir -p "$HOME/.local/bin"

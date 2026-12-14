@@ -1,0 +1,49 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-TAPDG6.md@0f5dbf40216111f273c72aa3f855d28bad652323#conv-TAPDG6",
+  "plan_base_sha": "0f5dbf40216111f273c72aa3f855d28bad652323",
+  "trio_artifact": "trio-conv-TAPDG6.json",
+  "pm_ruling": "01M9T7QNE7MTDQQ6MNA8MN9QT8",
+  "note": "PM ruling 01M9T7QNE7MTDQQ6MNA8MN9QT8: one single-seat SHIP-AS-IS review (of e734cee41fab66697c77d488010d6cced6f18dc6) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-TAPDG6",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "e734cee41fab66697c77d488010d6cced6f18dc6",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "🔵 [owner-fallback-control] CUT/FOLLOW-UP The GNU-only mutation expects success on GNU hosts and fails on BSD-only hosts. Simulate a stat implementation accepting only -f and compare shipped and mutated outcomes. This concerns test coverage and portability only.\nclass: ineffective-fallback-control\nclass_sites: [\"hooks/tests/dispatch-hetero-ticket-lock.test.sh:249\",\"hooks/tests/dispatch-hetero-ticket-lock.test.sh:253\"]\n🔵 [mkdir-validation-control] CUT/FOLLOW-UP The pre-created 2750 fixture exercises only the existing-directory path. Add a fixture that produces an unsafe mode after successful mkdir to distinguish omission of creation-path validation. The shipped implementation already validates both paths.\nclass: incomplete-creation-coverage\nclass_sites: [\"hooks/tests/dispatch-hetero-ticket-lock.test.sh:279\",\"hooks/tests/dispatch-hetero-ticket-lock.test.sh:299\"]\n🔵 [setgid-readiness] CUT/FOLLOW-UP The fixed cumulative threshold of five starts and the early-exit assertion accepting any status except precondition_failed weaken the contention proof. Measure the initial start count and require an expected successful outcome. This is test timing and assertion strength only.\nclass: weak-contention-proof\nclass_sites: [\"hooks/tests/dispatch-hetero-ticket-lock.test.sh:314\",\"hooks/tests/dispatch-hetero-ticket-lock.test.sh:328\"]",
+      "findings_list": [
+        "🔵 [owner-fallback-control] CUT/FOLLOW-UP The GNU-only mutation expects success on GNU hosts and fails on BSD-only hosts. Simulate a stat implementation accepting only -f and compare shipped and mutated outcomes. This concerns test coverage and portability only.\nclass: ineffective-fallback-control\nclass_sites: [\"hooks/tests/dispatch-hetero-ticket-lock.test.sh:249\",\"hooks/tests/dispatch-hetero-ticket-lock.test.sh:253\"]",
+        "🔵 [mkdir-validation-control] CUT/FOLLOW-UP The pre-created 2750 fixture exercises only the existing-directory path. Add a fixture that produces an unsafe mode after successful mkdir to distinguish omission of creation-path validation. The shipped implementation already validates both paths.\nclass: incomplete-creation-coverage\nclass_sites: [\"hooks/tests/dispatch-hetero-ticket-lock.test.sh:279\",\"hooks/tests/dispatch-hetero-ticket-lock.test.sh:299\"]",
+        "🔵 [setgid-readiness] CUT/FOLLOW-UP The fixed cumulative threshold of five starts and the early-exit assertion accepting any status except precondition_failed weaken the contention proof. Measure the initial start count and require an expected successful outcome. This is test timing and assertion strength only.\nclass: weak-contention-proof\nclass_sites: [\"hooks/tests/dispatch-hetero-ticket-lock.test.sh:314\",\"hooks/tests/dispatch-hetero-ticket-lock.test.sh:328\"]"
+      ],
+      "no_finding_proof": "checked=lock-directory creation and reuse, effective ownership, symlink rejection, permission normalization, stat fallback, generated mirror and regression controls; evidence=both production copies have identical changes and invoke shared validation after mkdir, retain GNU and BSD stat forms, accept 0700 and 2700, and reject 2750 through the final exact mode comparison; conclusion=static inspection establishes no concrete reachable product failure in the supplied increment, and the remaining test issues are explicitly nonblocking under the frozen scope",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-8pbxEe",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "cdc7e56f7f890b1a9ac5a37eea8c141c4215bb99dcc4cffa67bd044487b52bb1",
+      "head_sha": "e734cee41fab66697c77d488010d6cced6f18dc6"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "fb782147393b10e3aeaf42b2509b03ccae242dc3",
+      "after": "e48f00034c6c3d0709eee1d57e563a2e9f4aabff"
+    },
+    {
+      "path": "scripts/ticket-dup-runs.sh",
+      "mode": "100755",
+      "before": null,
+      "after": "b88578931a5dae893552568241bb5f59b8d32896"
+    }
+  ]
+}

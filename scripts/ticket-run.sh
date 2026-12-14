@@ -43,6 +43,16 @@
 #              codex/gpt-6.1-terra; resolve-dispatch is NOT consulted here — its
 #              implementer row IS the seat being replaced). A second no_op stays terminal
 #              impl_failed: the cap is one.
+#              逾時續派 (Fleet-Task 01M9SR04N8KPJG6QNF0NPXWRNR): the rail preserves the
+#              candidate commit when the watchdog kills the worker (timed_out:true,
+#              candidate_ref = the worktree HEAD). A timeout-killed attempt (or the outer
+#              TIMEOUT_IMPL kill, rc=124) is re-dispatched ONCE per eligible dispatch —
+#              round 1, the no_op partner round, and round 2 — on the SAME seat and SAME
+#              brief onto the SAME branch via AUTOPILOT_HETERO_REUSE_BRANCH=1: the killed
+#              attempt's commits are already on the branch, and the rail judges only the
+#              re-dispatch's own delta. TIMEOUT_RETRIED is armed before the re-dispatch and
+#              never re-armed: the cap bounds CONSECUTIVE timeouts from ONE attempt, so a
+#              timed-out re-dispatch is terminal (TIMEOUT_IMPL is the outer cut).
 #   2. review  dispatch-review.sh on the branch tip (--head-sha = git rev-parse of the
 #              branch at repo-root, 40 hex). Diff file = base...tip (three-dot). Verdict must be
 #              SHIP-AS-IS; a non-ship verdict starts the second-round ladder above (round 2
@@ -727,7 +737,7 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
   ' "$IMPL_STDOUT" 2>/dev/null)" || IMPL_JSON=""
   { printf '\n--- stdout ---\n'; cat "$IMPL_STDOUT"; } >>"$IMPL_LOG" 2>/dev/null || true
 
-  IMPL_STATUS="" ; TIP_VERIFY="" ; COMMIT="" ; WORKTREE="" ; IMPL_REASON="" ; NOOP_KIND=""
+  IMPL_STATUS="" ; TIP_VERIFY="" ; COMMIT="" ; WORKTREE="" ; IMPL_REASON="" ; NOOP_KIND="" ; CAND_REF="" ; TIMED_OUT=""
   if [ -n "$IMPL_JSON" ]; then
     IMPL_STATUS="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(String(j.status??""))}catch{process.stdout.write("")}' "$IMPL_JSON")"
     TIP_VERIFY="$(node -e 'try{const j=JSON.parse(process.argv[1]);const t=j.tip_verify;process.stdout.write(typeof t==="object"&&t?String(t.status??""):"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
@@ -745,6 +755,11 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
     # no_op_kind rides only on status=no_op (the rail classifies the worker's own markers);
     # the no_op re-dispatch line on the task quotes it, so it is read here like the rest.
     NOOP_KIND="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.no_op_kind==="string"?j.no_op_kind:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
+    # candidate_ref rides only on a watchdog kill (timed_out:true): the worktree HEAD the
+    # rail preserved when it killed the worker. The timeout re-dispatch below reuses the
+    # branch to pick that candidate back up, so it is read here like the rest.
+    CAND_REF="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.candidate_ref==="string"?j.candidate_ref:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
+    TIMED_OUT="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(j.timed_out===true?"true":"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
     # Copy the rail's usage object verbatim into tokens.local: set_tokens_field maps a
     # missing or non-object "usage" to null (never 0), so "usage":null on the rail side
     # and an absent field both land as null here.
@@ -874,6 +889,7 @@ retry_noop() { # active brief
     if [ -n "$NOOP_NEXT" ]; then
       IFS=$'\t' read -r NOOP_RUNNER NOOP_MODEL NOOP_ENDPOINT <<< "$NOOP_NEXT"
       NOOP_RETRIED=1
+      TIMEOUT_RETRIED=0
       local IMPL_RUNNER="$NOOP_RUNNER" IMPL_MODEL="$NOOP_MODEL" IMPL_ENDPOINT="$NOOP_ENDPOINT"
       AUTOPILOT_HETERO_REUSE_BRANCH=1 run_impl "$1"
       record_step "impl_noop_retry" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
@@ -881,16 +897,51 @@ retry_noop() { # active brief
   fi
 }
 
+retry_timeout() { # active brief — ONE same-branch re-dispatch after a timeout-killed attempt
+  # 逾時前保留候選提交並自動續派同分支 (Fleet-Task 01M9SR04N8KPJG6QNF0NPXWRNR). The rail
+  # preserves the candidate when the watchdog kills the worker (timed_out:true, candidate_ref
+  # = the worktree HEAD it moved past the round's base). The killed attempt's commits are
+  # already ON the branch, so the re-dispatch goes to the SAME branch with
+  # AUTOPILOT_HETERO_REUSE_BRANCH=1: the rail attaches without re-creating the branch and
+  # judges only this attempt's delta. Same seat, same brief, no engine swap — the seat did
+  # not fail, it ran out of time. The cap is one (TIMEOUT_RETRIED), enforced here: the flag
+  # is armed before the re-dispatch and stays armed for that retry, so the bound counts
+  # CONSECUTIVE timeouts from ONE attempt — a timed-out re-dispatch is terminal, and TIMEOUT_IMPL is
+  # the outer cut. Every eligible dispatch (round 1, the no_op partner round, round 2)
+  # gets its own timeout retry before the run reads the failure.
+  # rc=124 (the OUTER timeout "$TIMEOUT_IMPL" killed the rail itself) has no result JSON,
+  # but the branch is the branch: a killed attempt may still have committed onto it, so
+  # the re-dispatch reuses it there too.
+  if [ "$IMPL_PROCEEDS" -ne 1 ] && [ "$TIMEOUT_RETRIED" -eq 0 ]; then
+    if [ "$IMPL_RC" -eq 124 ] || { [ "$IMPL_RC" -ne 0 ] && [ "${TIMED_OUT:-0}" = "true" ]; }; then
+      TIMEOUT_RETRIED=1
+      intake_comment "handin" "${HEAD_SHA12:--}" "-" "-" "-" "-" "ticket" \
+        --detail "timeout rc=$IMPL_RC candidate=${CAND_REF:--} 同分支續派一次"
+      AUTOPILOT_HETERO_REUSE_BRANCH=1 run_impl "$1"
+      record_step "impl_timeout_retry" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
+    fi
+  fi
+}
+
+# One unpredictable identity ties retained worktrees to this ticket-run invocation.
+AUTOPILOT_LOOP_ID="ticket-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+export AUTOPILOT_LOOP_ID
+
 # round 1: implement on the original brief
 ROUNDS=1
 NOOP_RETRIED=0
+TIMEOUT_RETRIED=0
 if [ "$FROM_BRANCH" -eq 1 ]; then
   IMPL_STDOUT=""
 else
   run_impl "$BRIEF"
   record_step "impl" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
 
+  retry_timeout "$BRIEF"
   retry_noop "$BRIEF"
+  # The no_op re-dispatch is an eligible dispatch of its own: if IT timed out, it gets its
+  # timeout retry before the run reads the failure (timeout-retry-coverage).
+  retry_timeout "$BRIEF"
 
   if [ "$IMPL_PROCEEDS" -ne 1 ]; then
     record_step "review" "skipped" "" "" "$(now_iso)" "$(now_iso)"
@@ -1212,9 +1263,15 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   # round-1 seat so the record says where the second round actually started from.
   ROUNDS="$((ROUNDS + 1))"
   findings_round="$ROUNDS"
+  TIMEOUT_RETRIED=0
   AUTOPILOT_HETERO_REUSE_BRANCH=1 run_impl "$BRIEF2" "${IMPL_ARGS_R2[@]}"
   record_step "impl_r$ROUNDS" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
+  # Round 2 is an eligible dispatch of its own: a timeout-killed round 2 (or the noop
+  # partner round below) gets the same one-shot timeout retry, same brief, same seat
+  # (timeout-retry-coverage).
+  retry_timeout "$BRIEF2"
   retry_noop "$BRIEF2"
+  retry_timeout "$BRIEF2"
   IMPL_RUNNER="$IMPL_RUNNER_KEEP" ; IMPL_MODEL="$IMPL_MODEL_KEEP" ; IMPL_ENDPOINT="$IMPL_ENDPOINT_KEEP"
   if [ "$IMPL_PROCEEDS" -ne 1 ]; then
     LAST_REVIEW="$(review_receipt_path "$VERDICT")"

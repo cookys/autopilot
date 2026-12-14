@@ -570,14 +570,25 @@ assert_contains "case 4 spaces-in-path try line quotes the brief path" \
 # The dirty-worktree shape above exercises ticket_run_cmd (--repo-root), NOT this line; the
 # dirty assertion would stay green when this printf's %q reverts to %s, pasting a
 # space-bearing resolver or brief path into wrong words. Run a branch refusal under a
-# HOME whose .autopilot path carries a space: the brief path (derived from HOME) and the
-# resolver path both carry spaces, and the try line must quote BOTH as one word each.
+# HOME whose .autopilot path carries a space: the brief path (derived from HOME) carries a
+# space, and the resolver is COPIED under that same spaced directory for this invocation
+# (DISPATCH_TICKET_RESOLVE_DISPATCH override): the try line must quote BOTH as one word
+# each. mk_sandbox_root's mktemp -d does NOT guarantee a space in $TMP_ROOT itself, so a
+# resolver left at $TMP_ROOT/bin would survive the printf's %q -> %s revert silently
+# (resolver-quoting-negative-control).
 # CASE4_RC is reset immediately before the invocation: it is only ever SET on failure, so a
 # stale 5 from the preceding shape cannot pass the exit-code assertion on an unexpected
 # successful exit.
 SPACES_HOME="$TMP_ROOT/space home"
 mkdir -p "$SPACES_HOME/.autopilot/state/dispatch-ticket"
 printf "active job sentinel\n" > "$SPACES_HOME/.autopilot/state/dispatch-ticket/$ID_FULL.md"
+# The fake resolver, relocated under the spaced directory: THIS shape's invocation overrides
+# DISPATCH_TICKET_RESOLVE_DISPATCH to this copy, so the resolver path the try line renders
+# carries a guaranteed space — reverting the printf's %q to %s turns the resolver assertion
+# below red on its own, independent of the brief-path assertion.
+RESOLVE_SPACED="$SPACES_HOME/resolve-fake.sh"
+cp "$TMP_ROOT/bin/resolve-fake.sh" "$RESOLVE_SPACED"
+chmod +x "$RESOLVE_SPACED"
 # Same clean slate as run_case4: the shared flat log is truncated, and the terminal-state job
 # file + dispatch log left by the EARLIER (default-HOME) run of this id are removed — under
 # the spaced HOME the step-8/9 earlier reading would otherwise report THAT finished run.
@@ -586,6 +597,7 @@ rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_FULL.json" \
       "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_FULL.dispatch.log"
 CASE4_RC=0
 AUTOPILOT_HOME="$SPACES_HOME/.autopilot" AUTOPILOT_DISPATCH_RUNS_DIR="$TMP_ROOT/runs" \
+  DISPATCH_TICKET_RESOLVE_DISPATCH="$RESOLVE_SPACED" \
   FAKE_TR_PRECHECK_ERR="dispatch-hetero: branch already exists: $BRANCH_FULL (do not pre-create it)" \
   FAKE_TR_PRECHECK_RC=2 \
   timeout 60 bash "$SCRIPT" "$ID_FULL" \
@@ -597,9 +609,11 @@ assert_contains "case 4 spaces-in-path branch refusal prints blocked verbatim" \
   "$(cat "$TMP_ROOT/case4-spaces-branch.err")" "blocked: dispatch-hetero: branch already exists: $BRANCH_FULL"
 # The try line quotes the space-bearing resolver path AND brief path as %q-escaped one-word
 # forms. With unquoted %s the pasted command splits at the spaces into wrong words; with %q
-# each stays one word (bash %q renders the space as `\ `).
+# each stays one word (bash %q renders the space as `\ `). The resolver here is the copy
+# under $SPACES_HOME (overridden above), NOT $TMP_ROOT/bin's copy — $TMP_ROOT need not
+# carry a space, so only this path fails the assertion when the printf's %q reverts to %s.
 assert_contains "case 4 spaces-in-path branch try line quotes the resolver path" \
-  "$(cat "$TMP_ROOT/case4-spaces-branch.err")" "try: bash ${TMP_ROOT/ /\\ }/bin/resolve-fake.sh "
+  "$(cat "$TMP_ROOT/case4-spaces-branch.err")" "try: bash ${RESOLVE_SPACED/ /\\ } "
 assert_contains "case 4 spaces-in-path branch try line quotes the brief path" \
   "$(cat "$TMP_ROOT/case4-spaces-branch.err")" "--prompt-file ${SPACES_HOME/ /\\ }/.autopilot/state/dispatch-ticket/$ID_FULL.md"
 

@@ -11,10 +11,11 @@ const { seatFromAddress } = require('./lib/pm-resume.js');
 const pluginRoot = path.resolve(__dirname, '..');
 const state = process.env.AUTOPILOT_STATE_DIR || path.join(os.homedir(), '.autopilot', 'state');
 const member = value => String(value || '').split('/').pop().replace(/@.*$/, '').trim();
-// The only task states a redo dispatch may act on: the task is still in flight for this assignee.
-// Everything else (done, failed, cancelled, result_reported, merged_awaiting_release, …) is
-// closed-or-handed-off and must not enter the redo queue (01M9SR06SA6PV9V5EFM8JR9RHA).
-const REDO_STATES = new Set(['open', 'task_accepted', 'running', 'queued', 'waiting', 'blocked_human']);
+// The gate is the ORIGINAL exact four states, matched without normalization (no-relaxation:
+// 01M9SR06SA6PV9V5EFM8JR9RHA review fix). task_accepted/blocked_human were never admitted, and
+// trim/lowercase normalization is not added: a widened set or a normalized match lets a redo
+// dispatch through a state the frozen gate rejects.
+const REDO_STATES = ['open', 'running', 'queued', 'waiting'];
 
 function run() {
   const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
@@ -69,14 +70,9 @@ function run() {
     const result = spawnSync(process.env.FLEET_BIN || 'fleet', ['task', 'show', item.task, '--json'], { encoding: 'utf8', timeout: 2000 });
     if (result.status !== 0) { skip(item, 'fleet-task-show-failed'); continue; }
     let task; try { const out = result.stdout; const data = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)); task = data.task || data; } catch { skip(item, 'fleet-task-show-invalid-json'); continue; }
-    // 先比對單狀態再進重派佇列（01M9SR06SA6PV9V5EFM8JR9RHA）：已結的單（done/failed/cancelled/…，
-    // 含 result_reported 與 merged_awaiting_release 之外的任何非進行中狀態）不進重派。
-    // 白名單外的狀態一律不派，audit 記 not-open:<state>，避免新狀態字串漏進佇列。
-    // 變數名避開外層的 state（AUTOPILOT_STATE_DIR）：for 塊內的 const 會遮蔽整個塊，
-    // 同名會讓塊前面用 state 組 stamp 路徑的程式碼踩到 TDZ。
-    const taskState = String(task.state || '').trim().toLowerCase();
-    if (!REDO_STATES.has(taskState)) {
-      skip(item, `not-open:${taskState || 'unknown'}`);
+    // Exact four-state match, no normalization (the frozen gate; see REDO_STATES above).
+    if (!REDO_STATES.includes(task.state)) {
+      skip(item, `not-open:${task.state}`);
       continue;
     }
     if (member(task.assignee) !== seat) {

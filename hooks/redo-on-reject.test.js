@@ -9,6 +9,23 @@ const crypto = require('node:crypto');
 const hook = path.join(__dirname, 'redo-on-reject.js');
 const task = '01M9QYW4XSG9YYVZ8RDM9Q79Y0';
 
+// The hook spawns the dispatch with --detach: the stub target runs synchronously, but a real
+// redo-dispatch.js detaches its child and returns before the child writes. Any test that
+// observes the dispatch target must wait with a bounded deadline instead of reading the file
+// the instant the hook exits (the detached child can still be starting).
+function sleepSync(ms) {
+  // A real blocking sleep; spawnSync('sleep') keeps the event loop free for the child to run.
+  spawnSync('sleep', [String(ms / 1000)]);
+}
+function waitFor(predicate, { timeoutMs = 5000, intervalMs = 50 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (predicate()) return true;
+    if (Date.now() >= deadline) return false;
+    sleepSync(intervalMs);
+  }
+}
+
 test('fleet rejection dispatches only assigned new messages once per ten minutes', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'redo-hook-'));
   try {
@@ -169,20 +186,30 @@ test('done task is skipped and audited', () => {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('negative control: closed-state whitelist blocks every non-running state, unknown states included', () => {
-  // 01M9SR06SA6PV9V5EFM8JR9RHA: the redo queue only accepts in-flight states. A task reported
-  // done, handed off (result_reported, merged_awaiting_release), cancelled, or carrying a state
-  // string no one has seen before must never dispatch. This copies the hook, deletes the whole
-  // REDO_STATES check, and shows the same payloads dispatch — the red the whitelist prevents.
+test('negative control: the exact four-state whitelist keeps task_accepted/blocked_human and case variants out of the queue', () => {
+  // 01M9SR06SA6PV9V5EFM8JR9RHA review fix: the gate is the ORIGINAL exact four states
+  // (open/running/queued/waiting, no trim/lowercase normalization). task_accepted and
+  // blocked_human were never admitted; widening them (or admitting case/whitespace variants)
+  // must stay rejected — this test is red if either happens.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'redo-neg-'));
   try {
-    const states = ['done', 'failed', 'cancelled', 'result_reported', 'merged_awaiting_release', 'brand_new_state'];
+    // Discriminating set: the two states the widening admitted, plus variants the old
+    // normalization admitted that the exact-match baseline rejects. Every one of these was
+    // already rejected before the widening; all must stay rejected after the fix.
+    const states = ['task_accepted', 'blocked_human', 'RUNNING', ' running', 'running ', 'brand_new_state'];
     const transcript = path.join(dir, 'transcript');
     const fleet = path.join(dir, 'fleet');
     fs.writeFileSync(fleet, `#!/bin/sh\nprintf '{"task":{"assignee":"seat","state":"%s"}}\\n' "$STATE"\n`, { mode: 0o755 });
     fs.writeFileSync(transcript, '');
-    const baseEnv = { ...process.env, AUTOPILOT_FLEET_ADDRESS: 'seat', FLEET_BIN: fleet, CALLS: path.join(dir, 'calls') };
+    // Both runs (real hook and reverted copy) go through the SAME stub dispatch target, set in
+    // baseEnv: a regression in the guard run can never launch the real dispatcher, and the
+    // dispatch assertions observe only this file.
+    const calls = path.join(dir, 'calls');
     fs.writeFileSync(path.join(dir, 'redo.js'), "require('fs').appendFileSync(process.env.CALLS, 'dispatch\\n');\n");
+    // An asynchronous stub (detached child writes after a delay) for the positive leg: proves
+    // the bounded wait catches a record that is not yet on disk when the hook exits.
+    fs.writeFileSync(path.join(dir, 'redo-async.js'), "require('child_process').spawn('/bin/sh', ['-c', 'sleep 0.2; printf dispatch >> ' + JSON.stringify(process.env.CALLS)], { detached: true, stdio: 'ignore' }).unref();\n");
+    const baseEnv = { ...process.env, AUTOPILOT_FLEET_ADDRESS: 'seat', FLEET_BIN: fleet, CALLS: calls, REDO_DISPATCH: path.join(dir, 'redo.js') };
     // One transcript row per state, one run per state: the hook processes one pending item per
     // run, so a fresh row is appended for each state and each run gets a fresh state dir.
     const runState = (state, hookPath) => {
@@ -196,42 +223,67 @@ test('negative control: closed-state whitelist blocks every non-running state, u
         return stateDir;
       } catch (e) { fs.rmSync(stateDir, { recursive: true, force: true }); throw e; }
     };
-    // Guard: the whitelist keeps every state out of the queue and audits it as not-open.
+    // Guard: the exact-match whitelist keeps every widened/variant state out of the queue and
+    // audits it as not-open; the shared stub dispatch target is never touched.
     for (const state of states) {
       const stateDir = runState(state, hook);
       try {
-        assert.equal(fs.existsSync(path.join(dir, 'calls')), false, `whitelist let a closed state dispatch: ${state}`);
+        assert.equal(fs.existsSync(calls), false, `whitelist let a widened state dispatch: ${state}`);
         const audit = fs.readFileSync(path.join(stateDir, 'redo-on-reject-audit.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
         assert.equal(audit.length, 1, `no audit row for state ${state}`);
         assert.equal(audit[0].reason, `not-open:${state}`);
       } finally { fs.rmSync(stateDir, { recursive: true, force: true }); }
     }
-    // Negative control: strip the REDO_STATES gate from a copy; now the same payloads dispatch.
+    // Negative control: revert the fix — restore the pre-widening gate (exact four states, no
+    // normalization) in a copy. The real hook already IS that gate, so the control cannot be
+    // "delete the check": it must show the reverted gate rejects what the widening admitted.
+    // A copy that still passes this loop proves the reverted behavior, not the test.
     const src = fs.readFileSync(hook, 'utf8');
-    const mutated = src.replace(
-      /    const taskState = String\(task\.state \|\| ''\)\.trim\(\)\.toLowerCase\(\);\n    if \(!REDO_STATES\.has\(taskState\)\) \{\n      skip\(item, `not-open:\$\{taskState \|\| 'unknown'\}`\);\n      continue;\n    \}\n/,
-      '',
-    );
-    assert.notEqual(mutated, src, 'REDO_STATES gate was not found to strip');
+    const mutated = src
+      .replace(
+        "const REDO_STATES = ['open', 'running', 'queued', 'waiting'];",
+        "const REDO_STATES = new Set(['open', 'task_accepted', 'running', 'queued', 'waiting', 'blocked_human']);",
+      )
+      .replace(
+        "    if (!REDO_STATES.includes(task.state)) {",
+        "    const taskState = String(task.state || '').trim().toLowerCase();\n    if (!REDO_STATES.has(taskState)) {",
+      )
+      .replace(
+        "      skip(item, `not-open:${task.state}`);",
+        "      skip(item, `not-open:${taskState || 'unknown'}`);",
+      );
+    assert.notEqual(mutated, src, 'REDO_STATES gate was not found to revert');
     const copy = path.join(path.dirname(hook), `.redo-on-reject-neg-${process.pid}.js`);
     fs.writeFileSync(copy, mutated);
     try {
-      // The mutated hook runs against a state dir whose transcript offset starts fresh, but the
-      // transcript keeps growing: give each state its own transcript line and run the copy once
-      // per state. The stub redo script is the REDO_DISPATCH target, so nothing real is spawned.
-      const stateTranscript = path.join(dir, 'transcript-mut');
-      fs.writeFileSync(stateTranscript, '');
-      for (const state of states) {
-        const t = `01M9QYW4XSG9YYVZ8RDM9Q79Y${states.indexOf(state)}`;
-        fs.appendFileSync(stateTranscript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'user', message: { content: `<channel source="fleet">reopen ${t}</channel>` } }) + '\n');
-        const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'redo-neg-mut-'));
-        try {
-          const env = { ...baseEnv, STATE: state, AUTOPILOT_STATE_DIR: stateDir, REDO_DISPATCH: path.join(dir, 'redo.js') };
-          const r = spawnSync(process.execPath, [copy], { input: JSON.stringify({ transcript_path: stateTranscript, cwd: dir }), env, encoding: 'utf8' });
-          assert.equal(r.status, 0);
-        } finally { fs.rmSync(stateDir, { recursive: true, force: true }); }
-      }
-      assert.equal(fs.readFileSync(path.join(dir, 'calls'), 'utf8').trim().split('\n').length, states.length, 'mutated hook did not dispatch the closed states');
+      // Discriminating leg: the widened copy admits a state the exact-match baseline rejects.
+      // A fresh transcript and state dir per run keeps every row a first scan.
+      const admitState = 'task_accepted';
+      const admitTask = '01M9QYW4XSG9YYVZ8RDM9Q79YX';
+      const admitTranscript = path.join(dir, 'transcript-admit');
+      const admitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'redo-neg-admit-'));
+      try {
+        fs.writeFileSync(admitTranscript, '');
+        fs.appendFileSync(admitTranscript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'user', message: { content: `<channel source="fleet">reopen ${admitTask}</channel>` } }) + '\n');
+        const env = { ...baseEnv, STATE: admitState, AUTOPILOT_STATE_DIR: admitDir };
+        const r = spawnSync(process.execPath, [copy], { input: JSON.stringify({ transcript_path: admitTranscript, cwd: dir }), env, encoding: 'utf8' });
+        assert.equal(r.status, 0);
+        assert.equal(fs.existsSync(calls), true, `widened gate did not dispatch the admitted state: ${admitState} (test cannot discriminate)`);
+      } finally { fs.rmSync(admitDir, { recursive: true, force: true }); }
+      // Positive leg (race proof): the SAME dispatch through the async stub (detached child
+      // writes after a delay) must be caught by the bounded wait instead of an immediate read.
+      fs.writeFileSync(calls, '');
+      const admit2Transcript = path.join(dir, 'transcript-admit2');
+      const admit2Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'redo-neg-admit2-'));
+      try {
+        fs.writeFileSync(admit2Transcript, '');
+        fs.appendFileSync(admit2Transcript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'user', message: { content: `<channel source="fleet">reopen ${admitTask}</channel>` } }) + '\n');
+        const env = { ...baseEnv, STATE: admitState, AUTOPILOT_STATE_DIR: admit2Dir, REDO_DISPATCH: path.join(dir, 'redo-async.js') };
+        const r = spawnSync(process.execPath, [copy], { input: JSON.stringify({ transcript_path: admit2Transcript, cwd: dir }), env, encoding: 'utf8' });
+        assert.equal(r.status, 0);
+        const sawDispatch = waitFor(() => fs.existsSync(calls), { timeoutMs: 3000 });
+        assert.equal(sawDispatch, true, 'bounded wait did not catch the async dispatch record');
+      } finally { fs.rmSync(admit2Dir, { recursive: true, force: true }); }
     } finally { fs.rmSync(copy, { force: true }); }
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

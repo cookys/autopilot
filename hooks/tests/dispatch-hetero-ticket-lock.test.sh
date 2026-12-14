@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# suite-timeout-secs: 300
+# suite-timeout-secs: 320
 # dispatch-hetero-ticket-lock.test.sh — per-ticket implementation lock.
 # Scratch lives under the worktree's .t/ so no fixture lands in the host TMPDIR; HOME stays the
 # lib.sh sandbox. The suite pins AUTOPILOT_TICKET_LOCK_DIR to a .t/ dir: one lock namespace per
@@ -179,6 +179,56 @@ node -e 'const fs=require("fs");const rows=fs.readFileSync(process.argv[1],"utf8
   || { echo 'FAIL old-behaviour control: expected lane_busy (normalization masquerades as contention)' >&2; cat "$TEST_TMP/oldbusy.out" >&2; kill "$first" 2>/dev/null || true; rm -f "$old_copy"; exit 1; }
 rm -f "$old_copy"
 if git -C "$TEST_TMP/repo" show-ref --verify --quiet refs/heads/feat/oldbusy; then echo 'FAIL old-behaviour dispatcher created branch' >&2; kill "$first" 2>/dev/null || true; exit 1; fi
+# Negative controls for the lock-directory ownership check (finding: the old fallback accepted
+# any writable directory, so a foreign owner could swap the directory under a running
+# dispatcher — different inode, same ticket, two concurrent implementations).
+# Case 1, real fixture: the override points at a SYMLINK to a real 0700 dir we own. The old
+# code passed it ([ -w ] follows the link); the shipped script must die_precondition (exit 2,
+# precondition_failed) without creating a branch. The lock file must stay inside the TARGET,
+# never the link path.
+sym_target="$T_ROOT/sym-target"; command mkdir -p "$sym_target"; chmod 700 "$sym_target"
+sym_link="$T_ROOT/sym-link"; ln -s "$sym_target" "$sym_link"
+(cd "$TEST_TMP/repo" && AUTOPILOT_TICKET_LOCK_DIR="$sym_link" AUTOPILOT_FLEET_TASK="$TASK" timeout 45 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/symdir --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/symdir.out" 2> "$TEST_TMP/symdir.err"
+symdir_rc=$?
+[ "$symdir_rc" = 2 ] || { echo "FAIL symlink lock dir: exit $symdir_rc, expected 2" >&2; cat "$TEST_TMP/symdir.out" "$TEST_TMP/symdir.err" >&2; kill "$first" 2>/dev/null || true; exit 1; }
+node -e 'const x=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(x.status!=="precondition_failed")process.exit(1)' "$TEST_TMP/symdir.out" \
+  || { echo 'FAIL symlink lock dir: expected precondition_failed' >&2; cat "$TEST_TMP/symdir.out" >&2; kill "$first" 2>/dev/null || true; exit 1; }
+if [ -e "$sym_target/autopilot-ticket-$TASK.lock" ]; then echo 'FAIL symlink lock dir: lock file followed the link' >&2; kill "$first" 2>/dev/null || true; exit 1; fi
+if git -C "$TEST_TMP/repo" show-ref --verify --quiet refs/heads/feat/symdir; then echo 'FAIL symlink lock dir dispatcher created branch' >&2; kill "$first" 2>/dev/null || true; exit 1; fi
+# Case 1b, REAL fixture, no mutation: a symlink chain (link2 -> link1 -> real dir). `-L` sees
+# through the whole chain (lstat of link2 is a symlink; only link1's target is a dir), so the
+# check must refuse it. This is the direct red case for the old `[ -w ]` fallback, which
+# accepted every link shape.
+ln -s "$sym_link" "$T_ROOT/sym-link2"
+(cd "$TEST_TMP/repo" && AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/sym-link2" AUTOPILOT_FLEET_TASK="$TASK" timeout 45 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/symchain --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/symchain.out" 2> "$TEST_TMP/symchain.err"
+symchain_rc=$?
+[ "$symchain_rc" = 2 ] || { echo "FAIL symlink-chain lock dir: exit $symchain_rc, expected 2" >&2; cat "$TEST_TMP/symchain.out" "$TEST_TMP/symchain.err" >&2; kill "$first" 2>/dev/null || true; exit 1; }
+node -e 'const x=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(x.status!=="precondition_failed")process.exit(1)' "$TEST_TMP/symchain.out" \
+  || { echo 'FAIL symlink-chain lock dir: expected precondition_failed' >&2; cat "$TEST_TMP/symchain.out" >&2; kill "$first" 2>/dev/null || true; exit 1; }
+if git -C "$TEST_TMP/repo" show-ref --verify --quiet refs/heads/feat/symchain; then echo 'FAIL symlink-chain dispatcher created branch' >&2; kill "$first" 2>/dev/null || true; exit 1; fi
+# Case 2, mutation mirror: an owned-but-FOREIGN directory (uid != effective uid) that is still
+# writable. This sandbox forbids chown (no sudo, no user namespaces), so the foreign-owner arm
+# is exercised through a mutation mirror that rewrites ONLY the stat line the check reads to
+# report a foreign uid — same technique as the neg-70 control above. The mirrored copy must
+# die_precondition; the old `[ -w ]` fallback would have accepted this directory.
+foreign_copy="$REPO_ROOT/scripts/.dispatch-hetero-ticket-lock-foreign.$$.sh"
+node -e '
+const fs = require("fs");
+const [src, dst, from, to] = process.argv.slice(1);
+const text = fs.readFileSync(src, "utf8");
+if (!text.includes(from)) { console.error("foreign-owner control: pattern missing: " + from); process.exit(1); }
+fs.writeFileSync(dst, text.replace(from, to));
+' "$REPO_ROOT/scripts/dispatch-hetero.sh" "$foreign_copy" \
+  '_tl_dir_owner="$(stat -c '"'"'%u'"'"' -- "$_ticket_lock_dir" 2>/dev/null || printf x)"' \
+  '_tl_dir_owner=65534' \
+  || { rm -f "$foreign_copy"; echo 'FAIL foreign-owner control: pattern missing' >&2; kill "$first" 2>/dev/null || true; exit 1; }
+(cd "$TEST_TMP/repo" && AUTOPILOT_FLEET_TASK="$TASK" timeout 45 bash "$foreign_copy" --no-verify-tip --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/foreign --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/foreign.out" 2> "$TEST_TMP/foreign.err"
+foreign_rc=$?
+rm -f "$foreign_copy"
+[ "$foreign_rc" = 2 ] || { echo "FAIL foreign-owner control: exit $foreign_rc, expected 2" >&2; cat "$TEST_TMP/foreign.out" "$TEST_TMP/foreign.err" >&2; kill "$first" 2>/dev/null || true; exit 1; }
+node -e 'const x=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(x.status!=="precondition_failed")process.exit(1)' "$TEST_TMP/foreign.out" \
+  || { echo 'FAIL foreign-owner control: expected precondition_failed' >&2; cat "$TEST_TMP/foreign.out" >&2; kill "$first" 2>/dev/null || true; exit 1; }
+if git -C "$TEST_TMP/repo" show-ref --verify --quiet refs/heads/feat/foreign; then echo 'FAIL foreign-owner dispatcher created branch' >&2; kill "$first" 2>/dev/null || true; exit 1; fi
 kill "$first" 2>/dev/null || true
 wait "$first" 2>/dev/null || true
 printf 'PASS ticket lock\n'

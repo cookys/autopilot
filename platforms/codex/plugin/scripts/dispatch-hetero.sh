@@ -5062,10 +5062,18 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
   # lock in the SAME directory, or two dispatchers of one ticket would run concurrently.
   # AUTOPILOT_TICKET_LOCK_DIR overrides it for tests only.
   _ticket_lock_dir="${AUTOPILOT_TICKET_LOCK_DIR:-/tmp/autopilot-ticket-locks-$(id -u)}"
-  # The dir is created 0700 for our uid; a pre-existing entry (foreign owner) is left
-  # untouched — never chmod, rm or write beyond our own lock file.
-  if ! mkdir -m 700 "$_ticket_lock_dir" 2>/dev/null; then
-    [ -w "$_ticket_lock_dir" ] || die_precondition "cannot create ticket lock directory $_ticket_lock_dir"
+  # The dir is created 0700 for our uid. Every use — create or pre-existing — must be a REAL
+  # (non-symlink) directory owned by the effective uid with mode 0700: a foreign-owned entry can
+  # be replaced under a running dispatcher, and a symlink can redirect the lock file elsewhere,
+  # so two dispatchers of one ticket would hold different inodes and run concurrently. Anything
+  # else dies; a pre-existing entry is never chmod, rm or written beyond our own lock file.
+  if ! mkdir -m 700 -- "$_ticket_lock_dir" 2>/dev/null; then
+    _tl_dir_owner="$(stat -c '%u' -- "$_ticket_lock_dir" 2>/dev/null || printf x)"
+    _tl_dir_mode="$(stat -c '%a' -- "$_ticket_lock_dir" 2>/dev/null || stat -f '%Lp' -- "$_ticket_lock_dir" 2>/dev/null || printf x)"
+    if [ -L "$_ticket_lock_dir" ] || [ ! -d "$_ticket_lock_dir" ] \
+      || [ "$_tl_dir_owner" != "$(id -u)" ] || [ "${_tl_dir_mode#0}" != 700 ]; then
+      die_precondition "unsafe ticket lock directory $_ticket_lock_dir: not a real 0700 directory owned by uid $(id -u)"
+    fi
   fi
   _ticket_lock_path="${_ticket_lock_dir}/autopilot-ticket-${FLEET_TASK_RESOLVED}.lock"
   # Serialize lock acquisition and PID publication so a contender never reads

@@ -65,9 +65,22 @@
 #      a non-blocking flock on <runs dir>/dispatch-ticket-<id>.lock from the existing-job
 #      check through the publication of the launch marker. An external holder makes the
 #      invocation bounce (exit 1, nothing dispatched, job file untouched); once released,
-#      a fresh invocation launches; an in-flight invocation (the fake runner sleeps) makes
-#      a competing invocation bounce. Negative control: remove the dispatch_lock call — the
-#      competing invocation launches and the exit-1 / dispatches-nothing assertions go RED.
+#      a fresh invocation launches; an in-flight invocation (the fake runner holds and
+#      announces it with a ready file — the contention is synchronized on the OBSERVED
+#      hold, never on a fixed sleep) makes a competing invocation bounce, the first
+#      invocation completes while the runner is still alive, and the lock is reacquirable
+#      after it. Negative controls: remove the dispatch_lock call — the competing
+#      invocation launches and the exit-1 / dispatches-nothing assertions go RED; let the
+#      detached child inherit the lock descriptor (drop {DISPATCH_LOCK_FD}>&- on the launch
+#      branches) — the lock stays held past the first invocation and the post-run
+#      reacquisition assertion goes RED.
+#   10. lock initialization that fails refuses the dispatch (silent-lock-bypass): a
+#      directory occupying the lock-file path in an otherwise writable runs dir makes the
+#      lock open fail — the script refuses with an explicit diagnostic (exit 4, nothing
+#      dispatched), never a silent success that lets concurrent launches bypass
+#      serialization. Negative control: restore the silent success (`DISPATCH_LOCK_FD="";
+#      return 0` on open failure) — the invocation launches and the exit-4 /
+#      nothing-dispatched assertions go RED.
 #
 # Negative control (NOT run by this file — the pipeline runs it):
 #   case 2 — delete the foreman routing in dispatch-ticket.sh (the `role="foreman"` branch
@@ -100,6 +113,12 @@
 #   case 9 — remove the dispatch_lock call before the existing-job check (or make it
 #   blocking): the competing invocation in 9a/9c launches instead of bouncing, and the
 #   exit-1 / dispatches-nothing / job-file-untouched assertions go RED.
+#   case 9c (lock-fd-close) — drop the {DISPATCH_LOCK_FD}>&- redirect on the launch
+#   branches (restore ${VAR}>&-, let the detached child inherit the lock descriptor): the
+#   wrapper keeps the lock for the whole run, so (1) the fresh post-exit invocation in 9c
+#   — attempted while the runner is STILL alive on its announced launch hold — bounces
+#   (exit 1) instead of launching, and (2) the runner's own recorded fd table names the
+#   lock file: the wrapper-holds-lock and post-run reacquisition assertions go RED.
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -163,6 +182,23 @@ wait_for_log_lines() { # <max attempts> <file> <min lines> — returns 0 when th
     lines=0
     [ -f "$file" ] && lines="$(wc -l < "$file" | tr -d ' ')"
     [ "${lines:-0}" -ge "$min" ] && return 0
+    sleep 0.1
+  done
+  return 1
+}
+# Bounded wait for ONE observable artifact (lock-window synchronization): a contention test
+# must never infer lock ownership from a fixed sleep — on a loaded host the holder may not
+# have taken the lock yet (the contention assertion passes vacuously) or may already be gone
+# (a healthy script fails). Poll until $2 exists (a directory when $3 = d), bounded by $1
+# attempts of 0.1s. Never a fixed sleep: the wait ends on the OBSERVED artifact.
+wait_for_path() { # <max attempts> <path> [""|d] — returns 0 once the path exists
+  local attempts="$1" path="$2" kind="${3:-}" i
+  for ((i = 0; i < attempts; i++)); do
+    if [ -n "$kind" ]; then
+      [ "$kind" = "d" ] && [ -d "$path" ] && return 0
+    else
+      [ -e "$path" ] && return 0
+    fi
     sleep 0.1
   done
   return 1
@@ -237,12 +273,43 @@ _dry=0
 for _a in "$@"; do [ "$_a" = "--dry-run" ] && _dry=1; done
 if [ "$_dry" = 1 ]; then
   [ -n "${FAKE_TR_ARGS_PRE:-}" ] && printf '%s\0' "$@" >> "$FAKE_TR_ARGS_PRE"
+  # Optional hold on the PRECHECK call (case 9c): the precheck runs synchronously inside
+  # the FIRST dispatch invocation, BEFORE any detach — so a hold here widens the
+  # serialization-lock window by the hold length while the invocation still holds the
+  # lock. The fake writes the ready file ($FAKE_TR_READY — the OBSERVED signal the
+  # competing invocation waits on before it takes the lock), then sleeps
+  # $FAKE_TR_PRECHECK_HOLD seconds. Never a fixed sleep guessing when the first
+  # invocation arrived: both sides synchronize on the OBSERVED ready file.
+  if [ -n "${FAKE_TR_PRECHECK_HOLD:-}" ]; then
+    [ -n "${FAKE_TR_READY:-}" ] && : > "$FAKE_TR_READY"
+    sleep "${FAKE_TR_PRECHECK_HOLD}"
+  fi
   # Optional stdout noise BEFORE any stderr text: dispatch-ticket must read the guard's
   # blocked text from stderr, not from a combined stream where a stdout progress line
   # would replace the guard's first stderr line.
   [ -n "${FAKE_TR_PRECHECK_OUT:-}" ] && printf '%s\n' "$FAKE_TR_PRECHECK_OUT"
   [ -n "${FAKE_TR_PRECHECK_ERR:-}" ] && printf '%s\n' "$FAKE_TR_PRECHECK_ERR" >&2
   exit "${FAKE_TR_PRECHECK_RC:-0}"
+fi
+# Optional hold on the LAUNCH call (case 9c): the launch runs in the DETACHED wrapper,
+# so the hold keeps the wrapper alive PAST the first invocation's exit — the observable
+# window for the fd-leak check below. The fake announces the running hold with a ready
+# file ($FAKE_TR_LAUNCH_READY — the OBSERVED liveness signal) and writes its own fd table
+# ($FAKE_TR_LAUNCH_FD_SCAN) into the wrapper's process: the wrapper's fds are the fds of
+# this bash process, so a wrapper that inherited the lock descriptor (${VAR}>&- shape)
+# shows a descriptor pointing at $FAKE_TR_LOCK_FILE here; the fixed {VAR}>&- shape closes
+# it in the child, so none does.
+if [ -n "${FAKE_TR_LAUNCH_HOLD:-}" ]; then
+  [ -n "${FAKE_TR_LAUNCH_READY:-}" ] && : > "$FAKE_TR_LAUNCH_READY"
+  if [ -n "${FAKE_TR_LAUNCH_FD_SCAN:-}" ]; then
+    {
+      for fd_link in /proc/$$/fd/*; do
+        [ -e "$fd_link" ] || continue
+        printf '%s\n' "$(readlink "$fd_link" 2>/dev/null)"
+      done
+    } > "$FAKE_TR_LAUNCH_FD_SCAN"
+  fi
+  sleep "${FAKE_TR_LAUNCH_HOLD}"
 fi
 [ -n "${FAKE_TR_ARGS_LAUNCH:-}" ] && printf '%s\0' "$@" >> "$FAKE_TR_ARGS_LAUNCH"
 _out=""
@@ -253,9 +320,6 @@ for _a in "$@"; do
 done
 unset _prev _a _dry
 [ -n "$_out" ] && printf '{"terminal":"dry_run"}\n' > "$_out"
-# Optional sleep on the real (non-dry) call: case 9c holds the serialization lock across a
-# live run (FAKE_TR_SLEEP), so the competing invocation can be observed mid-flight.
-[ -n "${FAKE_TR_SLEEP:-}" ] && sleep "$FAKE_TR_SLEEP"
 exit "${FAKE_TR_RC:-0}"
 FAKE_TR
 chmod +x "$TMP_ROOT/bin/ticket-run-fake.sh"
@@ -943,17 +1007,33 @@ LOCK_FILE="$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_FULL.lock"
 rm -f "$JOB_FILE" "$DISPATCH_LOG"
 # (a) an external holder occupies the lock: the invocation bounces (exit 1, nothing
 #     dispatched, the job file untouched, the lock named on the refusal line).
+#     Synchronization on the OBSERVED hold, never a fixed sleep: the holder is a subshell
+#     that takes the lock itself and announces it with a ready file; the invocation below
+#     launches only once that file exists. Without the ready wait the invocation could
+#     reach the script before the holder takes the lock (a vacuous green) or after it
+#     released it (a healthy script fails).
 if command -v flock >/dev/null 2>&1; then
-  flock -n "$LOCK_FILE" -c 'sleep 3' &
+  READY_9A="$TMP_ROOT/case9a.ready"
+  rm -f "$READY_9A"
+  (
+    flock -n 9 || exit 1
+    : > "$READY_9A"
+    sleep 5
+  ) 9>"$LOCK_FILE" &
   holder_pid=$!
-  sleep 0.3
+  if ! wait_for_path 100 "$READY_9A"; then
+    echo "FAIL (case 9a): the lock holder never announced its hold within 10s" >&2
+    FAIL=$((FAIL + 1))
+  fi
   lock_out="$(timeout 60 bash "$SCRIPT" "$ID_FULL" 2>"$TMP_ROOT/case9a.err")"; lock_rc=$?
   assert_eq "case 9a held lock exits 1" "1" "$lock_rc"
   assert_contains "case 9a held lock names the lock file" "$(cat "$TMP_ROOT/case9a.err")" "$LOCK_FILE"
   assert_not_contains "case 9a held lock prints no mv line" "$(cat "$TMP_ROOT/case9a.err")" "mv -- "
   assert_eq "case 9a held lock dispatches nothing" "0" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
   assert_eq "case 9a held lock job file untouched" "0" "$([ -f "$JOB_FILE" ] && echo 1 || echo 0)"
+  kill "$holder_pid" 2>/dev/null || true
   wait "$holder_pid" 2>/dev/null || true
+  rm -f "$READY_9A"
   # (b) the lock is released with the invocation: after the holder exits, a fresh
   #     invocation launches (exit 0) — the lock does not leak past the run.
   : > "$FAKE_TR_LOG"
@@ -965,20 +1045,103 @@ if command -v flock >/dev/null 2>&1; then
   fi
   assert_eq "case 9b released lock fake ticket-run called twice" "2" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
   # (c) an in-flight invocation holds the lock through the detached launch: while the
-  #     first run is still going (the fake runner sleeps), a second invocation bounces.
-  #     The fake's sleep is set by FAKE_TR_SLEEP so this case does not disturb the others.
+  #     first run's PRECHECK still goes (the fake runner holds in its SYNCHRONOUS
+  #     precheck, BEFORE any detach), a second invocation bounces; after the first
+  #     invocation exits the detached runner is STILL alive, and the lock must already be
+  #     reacquirable — it is released when the invocation exits, never held open for the
+  #     whole run by an inherited descriptor in the detached child.
+  #     Synchronization on the OBSERVED holds, never a fixed sleep: the fake's precheck
+  #     writes a ready file ($FAKE_TR_READY) when the contention hold starts and holds
+  #     $FAKE_TR_PRECHECK_HOLD seconds; the COMPETING invocation waits for that same ready
+  #     file before it takes the lock (test seam: DISPATCH_TICKET_LOCK_WAIT_FILE), so the
+  #     contention assertion is guaranteed to observe a live holder. The fake's LAUNCH
+  #     call holds $FAKE_TR_LAUNCH_HOLD seconds inside the detached wrapper, announcing
+  #     it with $FAKE_TR_LAUNCH_READY — so the wrapper is provably still alive when the
+  #     post-exit reacquisition is attempted, and the reacquisition assertion cannot pass
+  #     vacuously after the runner is gone. The fake's holds are set by FAKE_TR_*_HOLD
+  #     so this case does not disturb the others.
   : > "$FAKE_TR_LOG"
-  rm -f "$JOB_FILE" "$DISPATCH_LOG"
-  FAKE_TR_SLEEP=2 timeout 60 bash "$SCRIPT" "$ID_FULL" >"$TMP_ROOT/case9c.out" 2>"$TMP_ROOT/case9c.err" &
+  rm -f "$JOB_FILE" "$DISPATCH_LOG" "$TMP_ROOT/case9c.ready" "$TMP_ROOT/case9c.launch.ready" "$TMP_ROOT/case9c.fdscan"
+  READY_9C="$TMP_ROOT/case9c.ready"
+  LAUNCH_READY_9C="$TMP_ROOT/case9c.launch.ready"
+  FD_SCAN_9C="$TMP_ROOT/case9c.fdscan"
+  FAKE_TR_PRECHECK_HOLD=15 FAKE_TR_READY="$READY_9C" \
+    FAKE_TR_LAUNCH_HOLD=15 FAKE_TR_LAUNCH_READY="$LAUNCH_READY_9C" \
+    FAKE_TR_LAUNCH_FD_SCAN="$FD_SCAN_9C" FAKE_TR_LOCK_FILE="$LOCK_FILE" \
+    timeout 60 bash "$SCRIPT" "$ID_FULL" >"$TMP_ROOT/case9c.out" 2>"$TMP_ROOT/case9c.err" &
   first_pid=$!
-  sleep 0.5
-  lock_out3="$(timeout 60 bash "$SCRIPT" "$ID_FULL" 2>"$TMP_ROOT/case9c2.err")"; lock3_rc=$?
+  # The COMPETING invocation: it waits for the ready file BEFORE it takes the lock
+  # (bounded 10s), so the first invocation is provably mid-flight at the contention read.
+  DISPATCH_TICKET_LOCK_WAIT_FILE="$READY_9C" timeout 60 bash "$SCRIPT" "$ID_FULL" 2>"$TMP_ROOT/case9c2.err"; lock3_rc=$?
   assert_eq "case 9c in-flight competing invocation exits 1" "1" "$lock3_rc"
   assert_contains "case 9c in-flight competing names the lock file" "$(cat "$TMP_ROOT/case9c2.err")" "$LOCK_FILE"
-  wait "$first_pid" 2>/dev/null || true
+  # The first invocation completes successfully (exit 0) while its detached runner is
+  # still alive (the launch hold has not elapsed).
+  if ! wait "$first_pid"; then
+    echo "FAIL (case 9c): the first invocation did not exit 0 while the runner held the lock" >&2
+    FAIL=$((FAIL + 1))
+  fi
+  # The detached runner is STILL alive (bounded wait for its announced hold) — and the
+  # lock is ALREADY reacquirable: the lock is released when the invocation exits, NOT
+  # held open by the runner. THE fd-close fix's observable: with the ${VAR}>&- shape
+  # (bash parses `$DISPATCH_LOCK_FD` as an extra word and `>&-` as closing stdout) the
+  # wrapper inherits the lock descriptor and keeps the lock for the whole run, so this
+  # fresh invocation bounces (exit 1) — RED. With {VAR}>&- the wrapper's descriptors
+  # carry no lock, so it launches (exit 0) — GREEN. The direct descriptor reading backs
+  # it up: the fake runner writes the wrapper process's OWN fd table ($FAKE_TR_LAUNCH_FD_
+  # SCAN) into $FD_SCAN_9C while the hold runs; a leaked lock descriptor shows a line
+  # naming the lock file, the fixed shape shows none. procfs-gated: hosts without a
+  # readable procfs skip the reading (the same gate the argv snapshots use).
+  if ! wait_for_path 100 "$LAUNCH_READY_9C"; then
+    echo "FAIL (case 9c): the detached runner never announced its hold within 10s" >&2
+    FAIL=$((FAIL + 1))
+  fi
+  wrapper_fd_holds_lock=skipped
+  if [ -e "$FD_SCAN_9C" ]; then
+    wrapper_fd_holds_lock=no
+    if grep -Fxq "$LOCK_FILE" "$FD_SCAN_9C"; then
+      wrapper_fd_holds_lock=yes
+    fi
+  fi
+  assert_eq "case 9c wrapper does not hold the lock descriptor" "no" "$wrapper_fd_holds_lock"
+  : > "$FAKE_TR_LOG"
   rm -f "$JOB_FILE" "$DISPATCH_LOG"
+  lock_out4="$(timeout 60 bash "$SCRIPT" "$ID_FULL" 2>"$TMP_ROOT/case9c3.err")"; lock4_rc=$?
+  assert_eq "case 9c post-run lock reacquisition launches (exit 0)" "0" "$lock4_rc"
+  if ! wait_for_log_lines 100 "$FAKE_TR_LOG" 2; then
+    echo "FAIL (case 9c): the post-run launch record never landed within 10s" >&2
+    FAIL=$((FAIL + 1))
+  fi
+  assert_eq "case 9c post-run fake ticket-run called twice" "2" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
+  rm -f "$JOB_FILE" "$DISPATCH_LOG" "$READY_9C" "$LAUNCH_READY_9C" "$FD_SCAN_9C"
 else
   echo "case 9 skipped: no flock on this host (the script runs unlocked with one warning line)" >&2
+fi
+
+# ---- case 10: lock initialization that fails refuses the dispatch (silent-lock-bypass) --------------------
+# A directory occupying the lock-file path in an otherwise writable runs dir makes the lock
+# open fail. The old shape silently succeeded (DISPATCH_LOCK_FD="" and return 0), so two
+# concurrent launches bypassed serialization. The script now refuses with an explicit
+# diagnostic (exit 4, nothing dispatched). Negative control: restore the silent success
+# (`|| { DISPATCH_LOCK_FD=""; return 0; }`) — the invocation launches and the exit-4 /
+# nothing-dispatched assertions go RED.
+if command -v flock >/dev/null 2>&1; then
+  ID_BLOCKED="01HYCFNP66789ABCDEFGHJKMNP"   # second ULID: its own job/log/lock names
+  BLOCKED_JOB="$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_BLOCKED.json"
+  BLOCKED_LOG="$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_BLOCKED.dispatch.log"
+  BLOCKED_LOCK="$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_BLOCKED.lock"
+  rm -f "$BLOCKED_JOB" "$BLOCKED_LOG" "$BLOCKED_LOCK"
+  mkdir -p "$BLOCKED_LOCK"   # a directory at the lock path: the lock open MUST fail
+  : > "$FAKE_TR_LOG"
+  blocked_out="$(timeout 60 bash "$SCRIPT" "$ID_BLOCKED" 2>"$TMP_ROOT/case10.err")"; blocked_rc=$?
+  assert_eq "case 10 lock open failure refuses (exit 4)" "4" "$blocked_rc"
+  assert_contains "case 10 lock open failure names the lock file" "$(cat "$TMP_ROOT/case10.err")" "$BLOCKED_LOCK"
+  assert_eq "case 10 lock open failure dispatches nothing" "0" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
+  assert_eq "case 10 lock open failure job file untouched" "0" "$([ -f "$BLOCKED_JOB" ] && echo 1 || echo 0)"
+  rmdir "$BLOCKED_LOCK"
+  rm -f "$BLOCKED_JOB" "$BLOCKED_LOG"
+else
+  echo "case 10 skipped: no flock on this host" >&2
 fi
 
 echo "dispatch-ticket.test.sh: PASS=$PASS FAIL=$FAIL"

@@ -119,6 +119,11 @@
 #   AUTOPILOT_DISPATCH_LOG_DIR            the dispatch log's dir (default = the runs dir); a test
 #                                         points it at a read-only dir to force a SYNCHRONOUS
 #                                         launch failure (the log redirection fails)
+#   DISPATCH_TICKET_LOCK_WAIT_FILE        a path the invocation waits for (bounded 10s polling)
+#                                         BEFORE it takes the serialization lock; a contention
+#                                         test synchronizes the competing invocation on the
+#                                         first runner's ready file instead of a fixed sleep.
+#                                         Never set in production use.
 #
 # EXIT: 0 dispatched or dry-run; 1 the background start failed, another invocation holds
 #       the per-ticket serialization lock (nothing launched), or the job file for this id
@@ -127,7 +132,10 @@
 #       are printed — except a RUNNING job, which prints the state line alone and defers the
 #       replacement until the live run ends; nothing is moved and nothing is launched);
 #       2 usage; 3 ticket unreadable (fleet error / no JSON); 4 repo root, brief dir or runs dir
-#       unusable (incl. the launch wrapper); 5 the launch was refused —
+#       unusable (incl. the launch wrapper), or the per-ticket serialization lock cannot be
+#       initialized (no writable lock location, or the lock file cannot be opened — refused
+#       with an explicit diagnostic, never a silent success that bypasses serialization);
+#       5 the launch was refused —
 #       by the synchronous pre-launch precheck (blocked:/try: printed), or by a gate a
 #       LATER invocation reads off a finished run (step 9; the mv line is printed beside
 #       the guard text).
@@ -214,22 +222,43 @@ dispatch_log="$dispatch_log_dir/dispatch-ticket-$TICKET.dispatch.log"
 # launch marker (the detached start further down): two invocations racing on the same id
 # can no longer both observe an absent job (or a logless dry_run preview) and launch
 # against the same job file and dispatch log. The descriptor is closed in the detached
-# child (${DISPATCH_LOCK_FD}>&- on both launch branches): the lock is released when this
+# child (${DISPATCH_LOCK_FD}>&- on both launch branches — WITHOUT the braces bash parses
+# `$DISPATCH_LOCK_FD` as an extra word and `>&-` as closing the wrapper's own stdout):
+# the lock is released when this
 # process exits — right after the launch marker is published — not held open for the
 # whole run by an inherited copy in the wrapper. A second invocation that finds the lock
 # held exits 1 without launching — the first one is still running. A --dry-run invocation
 # never takes the lock (it starts nothing). A runs dir that cannot be created falls back
 # to $TMPDIR; a host without flock(1) runs unlocked with one warning line (the absence of
-# the binary is probed, never inferred).
+# the binary is probed, never inferred). Lock initialization that fails for ANY other
+# reason — the lock-file path is held by something that is not a plain file (a directory
+# occupying the path in an otherwise writable runs dir), the descriptor cannot be opened —
+# refuses the dispatch with an explicit diagnostic (exit 4): a silent success would let
+# concurrent launches bypass serialization.
 lock_file=""
 dispatch_lock() {
   [ "$DRY_RUN" -eq 1 ] && return 0   # a dry-run invocation starts nothing: never takes the lock
+  # Test seam (DISPATCH_TICKET_LOCK_WAIT_FILE): wait for this path to exist BEFORE taking
+  # the lock, bounded by 10s of polling. A contention test must not guess when the first
+  # invocation reached its hold with a fixed sleep: the first invocation's runner announces
+  # its hold by writing the file, and this invocation waits for the OBSERVED announcement.
+  # Never set in production use.
+  if [ -n "${DISPATCH_TICKET_LOCK_WAIT_FILE:-}" ]; then
+    local wait_i=0
+    while [ ! -e "${DISPATCH_TICKET_LOCK_WAIT_FILE}" ] && [ "$wait_i" -lt 100 ]; do
+      sleep 0.1
+      wait_i=$((wait_i + 1))
+    done
+  fi
   lock_file="$out_dir/dispatch-ticket-$TICKET.lock"
   if ! mkdir -p "$out_dir" 2>/dev/null; then
     lock_file="${TMPDIR:-/tmp}/dispatch-ticket-$TICKET.lock"
     mkdir -p "$(dirname "$lock_file")" 2>/dev/null || lock_file=""
   fi
-  [ -n "$lock_file" ] || return 0
+  if [ -z "$lock_file" ]; then
+    echo "dispatch-ticket: cannot initialize the serialization lock (no writable lock location): $lock_file" >&2
+    exit 4
+  fi
   if ! command -v flock >/dev/null 2>&1; then
     echo "dispatch-ticket: warning: no flock on the host; running without the per-ticket serialization lock" >&2
     return 0
@@ -237,7 +266,10 @@ dispatch_lock() {
   # Braces group the redirect: WITHOUT them `exec {FD}>file 2>/dev/null` sends the SHELL's
   # own stderr to /dev/null for the rest of the run (bash applies the trailing redirect to
   # the exec builtin itself), silencing every error line below.
-  { exec {DISPATCH_LOCK_FD}>"$lock_file"; } 2>/dev/null || { DISPATCH_LOCK_FD=""; return 0; }
+  { exec {DISPATCH_LOCK_FD}>"$lock_file"; } 2>/dev/null || {
+    echo "dispatch-ticket: cannot open the serialization lock file for writing: $lock_file" >&2
+    exit 4
+  }
   if ! flock -n "$DISPATCH_LOCK_FD" 2>/dev/null; then
     echo "dispatch-ticket: another dispatch-ticket invocation for $TICKET holds the serialization lock ($lock_file); nothing launched" >&2
     exit 1
@@ -632,15 +664,17 @@ if [ "$wrapper_rc" -ne 0 ]; then
 fi
 chmod +x "$wrapper_file" || { echo "dispatch-ticket: cannot chmod +x $wrapper_file" >&2; rm -f "$wrapper_file"; exit 4; }
 
-# The lock fd is closed in the detached child (${DISPATCH_LOCK_FD}>&- on both branches):
+# The lock fd is closed in the detached child (${DISPATCH_LOCK_FD}>&- on both branches —
+# WITHOUT the braces bash parses `$DISPATCH_LOCK_FD` as an extra argument and `>&-` as
+# closing stdout, so the wrapper inherits the lock descriptor and loses its log):
 # the serialization lock is released when this process exits — right after the launch
 # marker (the dispatch log redirection above) is published — not held open for the whole
 # run by an inherited copy in the wrapper.
 if [ -n "$DISPATCH_LOCK_FD" ]; then
   if command -v setsid >/dev/null 2>&1 && command -v nohup >/dev/null 2>&1; then
-    setsid nohup bash "$wrapper_file" >"$dispatch_log" 2>&1 ${DISPATCH_LOCK_FD}>&- &
+    setsid nohup bash "$wrapper_file" >"$dispatch_log" 2>&1 {DISPATCH_LOCK_FD}>&- &
   else
-    nohup bash "$wrapper_file" >"$dispatch_log" 2>&1 ${DISPATCH_LOCK_FD}>&- &
+    nohup bash "$wrapper_file" >"$dispatch_log" 2>&1 {DISPATCH_LOCK_FD}>&- &
   fi
 else
   if command -v setsid >/dev/null 2>&1 && command -v nohup >/dev/null 2>&1; then

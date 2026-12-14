@@ -614,7 +614,8 @@ function writeFleetDispatchStub(logPath, { taskId = '01J9SS60WJ3AHRZ6DMV29GQY5C'
     '#!/usr/bin/env bash',
     // One JSON line per call: the argv the dispatch was made with.
     `printf '%s\\n' "$(node -e 'process.stdout.write(JSON.stringify({argv: process.argv.slice(1)}))' "$@")" >> ${JSON.stringify(logPath)}`,
-    `if [ "${rc}" -eq 0 ]; then printf '%s\\n' 'created: ${taskId}'; exit 0; fi`,
+    // Success: the JSON the real fleet prints — message_id (26-char) is the created task id.
+    `if [ "${rc}" -eq 0 ]; then printf '%s\\n' '${JSON.stringify({ ok: true, message_id: taskId })}'; exit 0; fi`,
     'echo "stub fleet refused the dispatch" >&2',
     `exit ${rc}`,
     '',
@@ -623,17 +624,47 @@ function writeFleetDispatchStub(logPath, { taskId = '01J9SS60WJ3AHRZ6DMV29GQY5C'
   return { stub, logPath, taskId };
 }
 
+// Same as writeFleetDispatchStub but the canned success output is overridden verbatim (the mixed-ID
+// regression feeds the pre-fix output shape: `created: T-42` plus the parent ULID, no message_id).
+function writeFleetDispatchStubRaw(logPath, stdoutText, { rc = 0 } = {}) {
+  const dir = path.dirname(logPath);
+  fs.mkdirSync(dir, { recursive: true });
+  const stub = path.join(dir, 'fleet-dispatch-stub.sh');
+  fs.writeFileSync(stub, [
+    '#!/usr/bin/env bash',
+    // One JSON line per call: the argv the dispatch was made with.
+    `printf '%s\\n' "$(node -e 'process.stdout.write(JSON.stringify({argv: process.argv.slice(1)}))' "$@")" >> ${JSON.stringify(logPath)}`,
+    `if [ "${rc}" -eq 0 ]; then printf '%s\\n' ${JSON.stringify(stdoutText)}; exit 0; fi`,
+    'echo "stub fleet refused the dispatch" >&2',
+    `exit ${rc}`,
+    '',
+  ].join('\n'));
+  fs.chmodSync(stub, 0o755);
+  return { stub, logPath };
+}
+
 function readFleetDispatchCalls(logPath) {
   if (!fs.existsSync(logPath)) return [];
   return fs.readFileSync(logPath, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
 }
 
+// fleet dispatch success replies with JSON whose message_id (26-char) IS the new task id.
+const FLEET_DISPATCH_TASK_ID = '01J9SS60WJ3AHRZ6DMV29GQY5C';
+function fleetDispatchSuccessStdout(taskId = FLEET_DISPATCH_TASK_ID) {
+  return JSON.stringify({ ok: true, message_id: taskId });
+}
+
 // Same two-generation cap case as test (k), but with the follow-up fleet dispatch seams set so the
-// stub records every `fleet dispatch` call. Returns the receipt plus the recorded calls.
-function runCapFleetCase(phase, { rc = 0 } = {}) {
-  const logPath = path.join(os.tmpdir(), `hrl-fleet-${phase}-${Date.now()}.jsonl`);
-  const fleet = writeFleetDispatchStub(logPath, { rc });
+// stub records every `fleet dispatch` call. The stub and its call log live INSIDE the per-test temp
+// repo (os.tmpdir() paths would let concurrent test runs overwrite each other's log and exit
+// status), and the recorded calls are read before withTempRepo cleans up. Returns the receipt plus
+// the recorded calls.
+function runCapFleetCase(phase, { rc = 0, stdoutText = null } = {}) {
   return withTempRepo((ctx) => {
+    const logPath = path.join(ctx.dir, `hrl-fleet-${phase}.jsonl`);
+    const fleet = stdoutText === null
+      ? writeFleetDispatchStub(logPath, { taskId: FLEET_DISPATCH_TASK_ID, rc })
+      : writeFleetDispatchStubRaw(logPath, stdoutText, { rc });
     const g1Findings = [{ class: 'logic-drift', class_sites: ['file.txt:1'], severity: 'Minor', text: 'style note in file.txt' }];
     fs.mkdirSync(path.join(ctx.ledgerDir, `review-${phase}`), { recursive: true });
     fs.writeFileSync(path.join(ctx.ledgerDir, `review-${phase}`, 'class-scan.json'), JSON.stringify({
@@ -724,36 +755,32 @@ function runCapFleetCase(phase, { rc = 0 } = {}) {
 }
 
 test('(l) cap follow-up: at the cap with a demoted blocker the fake fleet is called once with parent and the blocker text, and the receipt records the ticket id', () => {
-  const { receipt, calls, logPath } = runCapFleetCase('l-followup');
-  try {
-    assert.equal(receipt.verdict, 'SHIP-AS-IS', `the demoted case must still converge, got ${receipt.verdict}`);
-    assert.equal(calls.length, 1, `expected exactly one fake fleet dispatch call, got ${calls.length}`);
-    const [call] = calls;
-    assert.equal(call.argv[0], 'dispatch', `the first argv must be the dispatch subcommand, got ${JSON.stringify(call.argv)}`);
-    assert.ok(call.argv.includes('--parent'), `the dispatch args must carry --parent: ${JSON.stringify(call.argv)}`);
-    const parentIdx = call.argv.indexOf('--parent');
-    assert.equal(call.argv[parentIdx + 1], '01M80G8NR1KYG7ZVK5KJA80YX3',
-      `the parent must be the original task id, got ${call.argv[parentIdx + 1]}`);
-    const taskText = call.argv.join(' ');
-    assert.ok(taskText.includes('coverage gap in c.js'), `the dispatch task text must carry the demoted blocker's original text: ${taskText}`);
-    assert.ok(taskText.includes('input X -> wrong result'), `the dispatch task text must carry the blocker's failure scenario: ${taskText}`);
-    assert.ok(call.argv.includes('--size'), 'the dispatch args must carry --size');
-    const sizeIdx = call.argv.indexOf('--size');
-    assert.equal(call.argv[sizeIdx + 1], 'S', `the follow-up ticket size must be S, got ${call.argv[sizeIdx + 1]}`);
-    assert.equal(receipt.cap_followup_ticket_id, '01J9SS60WJ3AHRZ6DMV29GQY5C',
-      `the receipt must record the created ticket id, got ${JSON.stringify(receipt.cap_followup_ticket_id)}`);
-    assert.equal(receipt.cap_followup_error, undefined, 'a successful open must not record an error');
-  } finally {
-    fs.rmSync(logPath, { force: true });
-  }
+  const { receipt, calls } = runCapFleetCase('l-followup');
+  assert.equal(receipt.verdict, 'SHIP-AS-IS', `the demoted case must still converge, got ${receipt.verdict}`);
+  assert.equal(calls.length, 1, `expected exactly one fake fleet dispatch call, got ${calls.length}`);
+  const [call] = calls;
+  assert.equal(call.argv[0], 'dispatch', `the first argv must be the dispatch subcommand, got ${JSON.stringify(call.argv)}`);
+  assert.ok(call.argv.includes('--parent'), `the dispatch args must carry --parent: ${JSON.stringify(call.argv)}`);
+  const parentIdx = call.argv.indexOf('--parent');
+  assert.equal(call.argv[parentIdx + 1], '01M80G8NR1KYG7ZVK5KJA80YX3',
+    `the parent must be the original task id, got ${call.argv[parentIdx + 1]}`);
+  const taskText = call.argv.join(' ');
+  assert.ok(taskText.includes('coverage gap in c.js'), `the dispatch task text must carry the demoted blocker's original text: ${taskText}`);
+  assert.ok(taskText.includes('input X -> wrong result'), `the dispatch task text must carry the blocker's failure scenario: ${taskText}`);
+  assert.ok(call.argv.includes('--size'), 'the dispatch args must carry --size');
+  const sizeIdx = call.argv.indexOf('--size');
+  assert.equal(call.argv[sizeIdx + 1], 'S', `the follow-up ticket size must be S, got ${call.argv[sizeIdx + 1]}`);
+  assert.equal(receipt.cap_followup_ticket_id, '01J9SS60WJ3AHRZ6DMV29GQY5C',
+    `the receipt must record the created ticket id, got ${JSON.stringify(receipt.cap_followup_ticket_id)}`);
+  assert.equal(receipt.cap_followup_error, undefined, 'a successful open must not record an error');
 });
 
 test('(m) cap follow-up: no demotion at the cap means no fleet dispatch call at all', () => {
   // A reachable-scenario product defect keeps blocking: no draft, no follow-up ticket.
   const phase = 'm-nofleet';
-  const logPath = path.join(os.tmpdir(), `hrl-fleet-${phase}-${Date.now()}.jsonl`);
-  const fleet = writeFleetDispatchStub(logPath);
   withTempRepo((ctx) => {
+    const logPath = path.join(ctx.dir, `hrl-fleet-${phase}.jsonl`);
+    const fleet = writeFleetDispatchStub(logPath);
     const g1Findings = [{ class: 'logic-drift', class_sites: ['file.txt:1'], severity: 'Minor', text: 'style note in file.txt' }];
     fs.mkdirSync(path.join(ctx.ledgerDir, `review-${phase}`), { recursive: true });
     fs.writeFileSync(path.join(ctx.ledgerDir, `review-${phase}`, 'class-scan.json'), JSON.stringify({
@@ -847,18 +874,44 @@ test('(m) cap follow-up: no demotion at the cap means no fleet dispatch call at 
 });
 
 test('(n) cap follow-up: a nonzero fake fleet does not change the review result and the receipt records cap_followup_error', () => {
-  const { receipt, calls, logPath } = runCapFleetCase('n-failopen', { rc: 7 });
-  try {
-    assert.equal(calls.length, 1, `the dispatch was attempted once, got ${calls.length}`);
-    // The verdict and every other receipt field stay exactly as they would be with no fleet at all.
-    assert.equal(receipt.verdict, 'SHIP-AS-IS', `the failed open must not change the verdict, got ${receipt.verdict}`);
-    assert.equal(receipt.cap_demotions.length, 1, 'the demotion is still recorded');
-    assert.equal(typeof receipt.cap_followup_error, 'string', `the receipt must record cap_followup_error, got ${JSON.stringify(receipt.cap_followup_error)}`);
-    assert.ok(receipt.cap_followup_error.length > 0, 'cap_followup_error must be non-empty');
-    assert.equal(receipt.cap_followup_ticket_id, undefined, 'no ticket id on a failed open');
-  } finally {
-    fs.rmSync(logPath, { force: true });
-  }
+  const { receipt, calls } = runCapFleetCase('n-failopen', { rc: 7 });
+  assert.equal(calls.length, 1, `the dispatch was attempted once, got ${calls.length}`);
+  // The verdict and every other receipt field stay exactly as they would be with no fleet at all.
+  assert.equal(receipt.verdict, 'SHIP-AS-IS', `the failed open must not change the verdict, got ${receipt.verdict}`);
+  assert.equal(receipt.cap_demotions.length, 1, 'the demotion is still recorded');
+  assert.equal(typeof receipt.cap_followup_error, 'string', `the receipt must record cap_followup_error, got ${JSON.stringify(receipt.cap_followup_error)}`);
+  assert.ok(receipt.cap_followup_error.length > 0, 'cap_followup_error must be non-empty');
+  assert.equal(receipt.cap_followup_ticket_id, undefined, 'no ticket id on a failed open');
+});
+
+// review followup-ticket-identity: the parser must read the created-task identifier out of the
+// fleet success JSON (message_id), never any ULID found anywhere in stdout. Two regression shapes,
+// each the exact output the pre-fix parser misread: (1) mixed ids — `created: T-42` plus the
+// parent ULID, no message_id; (2) a message_id equal to the parent (echoed back). Both must record
+// cap_followup_error and NO ticket id; the verdict stays SHIP-AS-IS (fail-open by contract).
+// Negative controls: (a) restore the pre-fix any-ULID-anywhere scan (`out.match(/\b[0-9A-HJKMNP-TV-Z]{26}\b/) || out.match(/\bT-\d+\b/)`)
+// and case (1) records the parent ULID as the follow-up with no error (red); (b) drop the
+// parent-equality check and case (2) records the parent as the created ticket (red).
+test('(o) cap follow-up: mixed-id output (created: T-42 + parent ULID) and a parent-equal message_id are refused, never recorded as the follow-up', () => {
+  const mixed = runCapFleetCase('o-mixed-ids', {
+    stdoutText: `created: T-42\nparent: 01M80G8NR1KYG7ZVK5KJA80YX3`,
+  });
+  assert.equal(mixed.receipt.verdict, 'SHIP-AS-IS', `the demoted case must still converge, got ${mixed.receipt.verdict}`);
+  assert.equal(mixed.calls.length, 1, `the dispatch was attempted once, got ${mixed.calls.length}`);
+  assert.equal(mixed.receipt.cap_followup_ticket_id, undefined,
+    `a T-number plus the parent ULID is not a created task id: no ticket may be recorded, got ${JSON.stringify(mixed.receipt.cap_followup_ticket_id)}`);
+  assert.equal(typeof mixed.receipt.cap_followup_error, 'string',
+    `the receipt must record cap_followup_error for the mixed-id output, got ${JSON.stringify(mixed.receipt.cap_followup_error)}`);
+
+  const echoed = runCapFleetCase('o-parent-echo', {
+    stdoutText: fleetDispatchSuccessStdout('01M80G8NR1KYG7ZVK5KJA80YX3'),
+  });
+  assert.equal(echoed.receipt.verdict, 'SHIP-AS-IS', `the demoted case must still converge, got ${echoed.receipt.verdict}`);
+  assert.equal(echoed.calls.length, 1, `the dispatch was attempted once, got ${echoed.calls.length}`);
+  assert.equal(echoed.receipt.cap_followup_ticket_id, undefined,
+    `a message_id equal to the parent is the parent echoed back: no ticket may be recorded, got ${JSON.stringify(echoed.receipt.cap_followup_ticket_id)}`);
+  assert.equal(typeof echoed.receipt.cap_followup_error, 'string',
+    `the receipt must record cap_followup_error for the parent-equal message_id, got ${JSON.stringify(echoed.receipt.cap_followup_error)}`);
 });
 
 test('(k) cap demotion: coverage/no-scenario blockers become notes with a draft; reachable defect still blocks', () => {

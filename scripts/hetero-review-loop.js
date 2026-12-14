@@ -698,8 +698,10 @@ function capFollowupParentTaskId(flags) {
 // fleet ticket is opened for real (`fleet dispatch`, to=本席, size=S, parent=原單號), the demoted
 // blockers' verbatim text riding in the task. Fail-open by contract: any failure (no seat address,
 // no parent id, nonzero exit, unparseable output) returns { error } and never changes the review
-// result — only the receipt records cap_followup_error. The task id is parsed out of the fleet output
-// the same way plan-to-tasks.js parses a created task (26-char ULID, else T-<n>).
+// result — only the receipt records cap_followup_error. The created-task id is read from the
+// success JSON's message_id field ONLY (the 26-char id fleet returns for the new task; any other
+// ULID in stdout — e.g. the parent echoed in a log line — is never the result). A message_id equal
+// to the parent is the parent echoed back, not a created ticket, and fails.
 function openCapFollowupTicket({ phase, generation, decisions, flags }) {
   const seat = capFollowupSeatAddress();
   if (!seat) {
@@ -740,11 +742,32 @@ function openCapFollowupTicket({ phase, generation, decisions, flags }) {
     return { error: `fleet dispatch exited ${res.status}${detail ? `: ${detail.split('\n')[0].slice(0, 300)}` : ''}` };
   }
   const out = String(res.stdout || '').trim();
-  const m = out.match(/\b[0-9A-HJKMNP-TV-Z]{26}\b/) || out.match(/\bT-\d+\b/);
-  if (!m) {
-    return { error: `fleet dispatch output has no task id: ${out.slice(0, 200)}` };
+  // The created-task identifier, read from the success JSON message_id field ONLY. The success
+  // object is located by scanning stdout lines for a JSON object carrying a message_id key (the
+  // fleet may print progress lines around it); no other ULID in stdout is ever the result. A
+  // non-26-char message_id (e.g. T-42) is not a fleet task id and fails.
+  let createdId = '';
+  for (const line of out.split('\n')) {
+    const t = line.trim();
+    if (!t.startsWith('{') || !t.endsWith('}')) continue;
+    let j;
+    try { j = JSON.parse(t); } catch (_e) { continue; }
+    if (j && typeof j.message_id === 'string' && j.message_id.trim()) {
+      createdId = j.message_id.trim();
+      break;
+    }
   }
-  return { ticketId: m[0] };
+  if (!createdId) {
+    return { error: `fleet dispatch output has no message_id: ${out.slice(0, 200)}` };
+  }
+  if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(createdId)) {
+    return { error: `fleet dispatch message_id is not a 26-char task id: ${createdId.slice(0, 60)}` };
+  }
+  // The parent echoed back as the result is not a created ticket.
+  if (createdId === parent) {
+    return { error: `fleet dispatch returned the parent task id as the result: ${createdId}` };
+  }
+  return { ticketId: createdId };
 }
 
 // A seat may head a finding with a coloured-marker glyph outside the four-level vocabulary (a GLM seat

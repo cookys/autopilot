@@ -262,6 +262,32 @@ cat > "$D/scripts/dispatch-hetero.sh" <<'DISPATCH'
 exit 0
 DISPATCH
 chmod +x "$D/scripts/dispatch-hetero.sh"
+# Negative control (--no-campaign): lane-pipe only runs hub ordinary tickets,
+# so every dispatch must pass --no-campaign. On a Mission enforce host the
+# flagless call dies precondition_failed (rc=2) and no backlog ticket ever
+# dispatches. The recording stub dumps argv; drop --no-campaign from the
+# launch.sh exec and this case goes red.
+argsfile=$D/dispatch.args
+cat > "$D/scripts/dispatch-hetero.sh" <<'DISPATCH'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "$DISPATCH_ARGS_FILE"
+exit 0
+DISPATCH
+chmod +x "$D/scripts/dispatch-hetero.sh"
+out=$(DISPATCH_ARGS_FILE="$argsfile" PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TC camp "$D/brief.md" develop 2>&1) || true
+[[ $out != *"lane_busy"* ]] || { echo "FAIL campaign launch refused admission: $out"; exit 8; }
+# The dispatcher subshell may still be writing $argsfile when launch.sh
+# returns, so the exact-line grep needs a bounded retry (0.1s, max 5s); a
+# launch without --no-campaign stays red because the flag never appears.
+args_matched=1
+for _ in $(seq 1 50); do
+  grep -Fxq -- '--no-campaign' "$argsfile" 2>/dev/null && { args_matched=0; break; }
+  sleep 0.1
+done
+(( args_matched == 0 )) || {
+  echo "FAIL launch did not pass --no-campaign to dispatch-hetero: $(tr '\n' ' ' < "$argsfile" 2>/dev/null)"
+  exit 8
+}
 # Negative control (sandbox refusal): with bwrap unable to run and no operator
 # opt-out, the sandbox must refuse candidate code fail-closed (rc 97). The
 # fixture bwrap fails unconditionally, so the case is host-independent; remove

@@ -9,6 +9,7 @@ git -C "$TEST_TMP/repo" update-ref refs/remotes/origin/develop HEAD
 cat > "$AUTOPILOT_FLEET_BIN" <<'STUB'
 #!/usr/bin/env bash
 case "$1 $2" in
+ 'tasks --assignee') echo '[{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","priority":"P1"}]' ;;
  'task list') echo '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","priority":"P1"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","priority":"P2"}]' ;;
  'lock acquire') echo "acquired: $3" ;;
  'lock release') echo "released: $3" ;;
@@ -43,6 +44,10 @@ out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$T
 assert_contains "$out" 'no_local_engine' 'local runner with cloud endpoint rejected'
 assert_file_absent "$HOME/args" 'cloud endpoint not dispatched'
 echo '{"runner":"local","model":"qwen-local"}' > "$HOME/route"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --dry-run 2>&1)"
+assert_contains "$out" 'task=01CCCCCCCCCCCCCCCCCCCCCCCC' 'explicit seat queue wins over assignee-self'
+# Restore the legacy fallback for the remaining cases.
+sed -i '/tasks --assignee/d' "$AUTOPILOT_FLEET_BIN"
 printf '%s\n' '{"task":"01AAAAAAAAAAAAAAAAAAAAAAAA","reason":"precondition_failed"}' '{"task":"01AAAAAAAAAAAAAAAAAAAAAAAA","reason":"precondition_failed"}' > "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl"
 out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" 2>&1)"
 assert_contains "$out" 'stuck_repeat_failure:precondition_failed' 'repeated failure skipped'

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Negative control: 把在跑數改回 0（不數鎖），第一案要紅。流水線執行負對照。
 . "$(dirname "$0")/../../hooks/tests/lib.sh"
-SCRIPT="$REPO_ROOT/scripts/refill-sweep.sh"
+SCRIPT="${REFILL_SWEEP_TEST_SCRIPT:-$REPO_ROOT/scripts/refill-sweep.sh}"
 export HOME="$TEST_TMP/home" AUTOPILOT_HOME="$TEST_TMP/home" AUTOPILOT_STATE_DIR="$TEST_TMP/home/state" TMPDIR="$TEST_TMP"
 assert_eq "${AUTOPILOT_STATE_DIR:-$AUTOPILOT_HOME/state}" "$TEST_TMP/home/state" 'state directory is isolated from the caller'
 # Isolation: the sweep must never read the host's real dispatch manifests or fast-disk runs dir.
@@ -11,6 +11,13 @@ export FAKE_DIR="$TEST_TMP/fleet" FAKE_CALLS="$TEST_TMP/calls"
 export AUTOPILOT_REFILL_DISPATCH_RUN_DIRS="$TEST_TMP/runs-empty"
 mkdir -p "$AUTOPILOT_REFILL_DISPATCH_RUN_DIRS"
 mkdir -p "$FAKE_DIR" "$HOME"
+cat > "$FAKE_DIR/board.js" <<'BOARD'
+const fs = require('fs');
+process.stdout.write(fs.readFileSync(process.env.FAKE_DIR + '/board', 'utf8'));
+BOARD
+export REFILL_SWEEP_BOARD_JS="$FAKE_DIR/board.js"
+printf '%s\n' '{"gateway":{"ok":true},"seats":[{"seat":"ns/box/alpha","gw_in_flight":0},{"seat":"ns/box/beta","gw_in_flight":0}]}' > "$FAKE_DIR/board"
+board_live() { printf '{"gateway":{"ok":true},"seats":[{"seat":"ns/box/alpha","gw_in_flight":%s},{"seat":"ns/box/beta","gw_in_flight":0}]}\n' "$1" > "$FAKE_DIR/board"; }
 cat > "$FAKE_DIR/fleet" <<'FLEET'
 #!/usr/bin/env bash
 case "$1 $2" in
@@ -44,12 +51,19 @@ make_locks() {
 }
 mkdir -p "$AUTOPILOT_STATE_DIR"
 printf "alpha\t%s\nbeta\t%s\n" "$REPO_ROOT" "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
+board_live 8
 make_locks 8
 out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --json)"
 assert_contains "$out" '"running":8' 'case1: eight digest locks counted'
 assert_contains "$out" '"started":0' 'case1: full seat starts nothing'
 assert_contains "$out" '"reason":"per_seat_cap"' 'case1: cap reason'
 assert_eq "$(wc -l < "$FAKE_CALLS" | tr -d ' ')" '0' 'case1: no dispatch'
+board_live 0
+make_locks 8
+out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --json)"
+assert_contains "$out" '"reason":"per_seat_cap"' 'live case: eight digest locks block with zero gateway'
+assert_eq "$(wc -l < "$FAKE_CALLS" | tr -d ' ')" '0' 'live case: eight digest locks never dispatch'
+board_live 0
 make_locks 92
 out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --json)"
 assert_contains "$out" '"reason":"machine_cap"' 'case2: machine cap reason'
@@ -165,10 +179,12 @@ else
   fail 'case8: live manifest ticket leaves the candidates'
 fi
 # A live manifest alone consumes the seat limit before refill is called.
+board_live 1
 : > "$FAKE_CALLS"
 out="$(AUTOPILOT_REFILL_PER_SEAT=1 bash "$SCRIPT" --seat alpha --json)"
 assert_contains "$out" '"reason":"per_seat_cap"' 'case8: manifest consumes seat cap before refill'
 assert_eq "$(wc -l < "$FAKE_CALLS" | tr -d ' ')" '0' 'case8: full manifest seat never dispatches'
+board_live 0
 # A digest lock and manifest for the same ticket are one running task.
 printf '{"name":"digest:%s","state":"ACTIVE","holder":"other-courier"}\n' "$TICKET" > "$FAKE_DIR/locks"
 out="$(bash "$SCRIPT" --seat alpha --json)"
@@ -333,7 +349,8 @@ assert_contains "$out" '"max_start_per_round":2' 'default round cap is two'
 for reason in no_title escalation_template wait_expired last_fail open_child; do
   assert_contains "$out" "\"reason\":\"$reason\"" "queue exclusion $reason"
 done
-# Running state consumes all seat capacity even if a row is waiting.
+# Gateway capacity is independent of running state.
+board_live 8
 node -e 'const fs=require("fs"); const rows=[]; for(let i=0;i<8;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"running",waiting_on:"dependency",title:"running"}); for(let i=8;i<11;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"open",title:"open"}); fs.writeFileSync(process.argv[1],JSON.stringify(rows));' "$FAKE_DIR/queue"
 make_locks 0
 out="$(bash "$SCRIPT" --seat alpha --dry-run --max-per-seat 3)"
@@ -344,10 +361,12 @@ assert_contains "$out" '"max_start_per_round":0' 'full seat reports zero round c
 out="$(bash "$SCRIPT" --seat alpha --json)"
 assert_contains "$out" '"reason":"per_seat_cap"' 'running state blocks dispatch'
 assert_eq "$(wc -l < "$FAKE_CALLS" | tr -d ' ')" '0' 'full running state seat never dispatches'
-# One remaining seat slot limits this round even with a higher override.
+# One remaining gateway slot limits this round even with a higher override.
+board_live 7
 node -e 'const fs=require("fs"); const rows=[]; for(let i=0;i<7;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"running",title:"running"}); fs.writeFileSync(process.argv[1],JSON.stringify(rows));' "$FAKE_DIR/queue"
 out="$(bash "$SCRIPT" --seat alpha --dry-run --max-per-seat 3)"
 assert_contains "$out" '"max_start_per_round":1' 'round cap follows remaining seat capacity'
+board_live 0
 # Restore candidates for missing-map coverage.
 printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"one"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","title":"two"},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"three"}]' > "$FAKE_DIR/queue"
 # A missing map can be resolved from the peer's repository.
@@ -371,6 +390,48 @@ out="$(bash "$SCRIPT" --seat alpha --json)"
 assert_contains "$out" '"reason":"no_seat_map"' 'missing seat map is reported'
 assert_contains "$out" '"startable":3' 'missing map still counts candidates'
 assert_eq "$(wc -l < "$FAKE_CALLS" | tr -d ' ')" '0' 'missing seat map never dispatches'
+# Stale running labels do not consume live capacity; unreadable board fails open.
+printf 'alpha\t%s\n' "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
+cat > "$FAKE_DIR/refill" <<'REFILL'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_CALLS"
+echo 'refill: dispatched task=01AAAAAAAAAAAAAAAAAAAAAAAA'
+REFILL
+node -e 'const fs=require("fs"); const rows=[]; for(let i=0;i<15;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"running",title:"running"}); rows.push({task_id:"01AAAAAAAAAAAAAAAAAAAAAAAA",state:"open",title:"candidate"}); fs.writeFileSync(process.argv[1],JSON.stringify(rows));' "$FAKE_DIR/queue"
+make_locks 0
+board_live 0
+out="$(bash "$SCRIPT" --seat alpha --json)"
+assert_contains "$out" '"running":15' 'live case: stale running labels retained'
+assert_not_contains "$out" '"started":0' 'live case: zero live starts despite 15 running'
+assert_contains "$out" '"live_source":"gateway"' 'live case: gateway source'
+board_live 8
+make_locks 0
+out="$(bash "$SCRIPT" --seat alpha --json)"
+assert_contains "$out" '"reason":"per_seat_cap"' 'live case: eight live blocks'
+assert_eq "$(wc -l < "$FAKE_CALLS" | tr -d ' ')" '0' 'live case: full gateway never dispatches'
+printf '%s\n' invalid > "$FAKE_DIR/board"
+make_locks 0
+out="$(bash "$SCRIPT" --seat alpha --json)"
+assert_contains "$out" '"live_source":"unreadable"' 'live case: unreadable source'
+assert_not_contains "$out" '"started":0' 'live case: unreadable permits dispatch'
+# Unreadable gateway still respects eight real manifest sources.
+cp "$FAKE_DIR/queue" "$FAKE_DIR/queue.saved"
+node -e 'const fs=require("fs"), dir=process.argv[1], pid=Number(process.argv[2]), rows=[]; for(let i=0;i<8;i++){const id=String(i).padStart(26,"0"); rows.push({task_id:id,state:"open",title:"active"}); fs.writeFileSync(`${dir}/live-${i}.manifest.json`,JSON.stringify({fleet_task:id,pid,ended_at:null}));} rows.push({task_id:"01AAAAAAAAAAAAAAAAAAAAAAAA",state:"open",title:"candidate"}); fs.writeFileSync(process.argv[3],JSON.stringify(rows));' "$AUTOPILOT_REFILL_DISPATCH_RUN_DIRS" "$$" "$FAKE_DIR/queue"
+make_locks 0
+out="$(bash "$SCRIPT" --seat alpha --json)"
+assert_contains "$out" '"manifest":8' 'live case: eight manifests counted when gateway unreadable'
+assert_contains "$out" '"live_source":"unreadable"' 'live case: manifest cap retains unreadable source'
+assert_contains "$out" '"reason":"per_seat_cap"' 'live case: eight manifests block when gateway unreadable'
+assert_eq "$(wc -l < "$FAKE_CALLS" | tr -d ' ')" '0' 'live case: unreadable gateway with eight manifests never dispatches'
+rm -f "$AUTOPILOT_REFILL_DISPATCH_RUN_DIRS"/live-*.manifest.json
+mv "$FAKE_DIR/queue.saved" "$FAKE_DIR/queue"
+board_live 0
+# The refill picker excludes a task after two identical failures; sweep must agree.
+printf '%s\n' '{"task":"01AAAAAAAAAAAAAAAAAAAAAAAA","reason":"precondition_failed"}' '{"task":"01AAAAAAAAAAAAAAAAAAAAAAAA","reason":"precondition_failed"}' > "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl"
+out="$(bash "$SCRIPT" --seat alpha --dry-run)"
+assert_contains "$out" '"startable":0' 'repeated failure is not startable'
+assert_contains "$out" '"reason":"stuck_repeat_failure"' 'repeated failure is explained'
+rm -f "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl"
 # Fleet discovery must work without a PATH entry, and lock warnings stay on stderr.
 mkdir -p "$HOME/.local/bin"
 cp "$FAKE_DIR/fleet" "$HOME/.local/bin/fleet"

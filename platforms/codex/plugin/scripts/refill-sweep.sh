@@ -25,6 +25,7 @@ if [ "$FLEET" = fleet ] && [ -z "${AUTOPILOT_FLEET_BIN:-}${FLEET_BIN:-}" ] && ! 
   done
 fi
 REFILL_SH="${REFILL_SWEEP_REFILL_SH:-$SELF_DIR/dispatch-refill.sh}"
+BOARD_JS="${REFILL_SWEEP_BOARD_JS:-$SELF_DIR/local-dispatch-board.js}"
 CHECK_MERGED_JS="${REFILL_SWEEP_CHECK_MERGED_JS:-$SELF_DIR/check-fleet-task-merged.js}"
 PER_SEAT_DEFAULT=8
 PER_SEAT="${AUTOPILOT_REFILL_PER_SEAT:-$PER_SEAT_DEFAULT}"
@@ -342,11 +343,18 @@ seat_queue_rows() {
       let rows; try { rows = JSON.parse(s); } catch { process.exit(1); }
       if (!Array.isArray(rows)) process.exit(1);
       const PRIO = { P0: 0, P1: 1, P2: 2, P3: 3, P4: 4 };
-      const cands = [], reasons = [];
+      const cands = [], reasons = [], failures = new Map();
+      try {
+        for (const line of require("fs").readFileSync(process.argv[1], "utf8").split("\n")) {
+          try { const r = JSON.parse(line); if (r.task && r.reason) { const a = failures.get(r.task) || []; a.push(r.reason); failures.set(r.task, a.slice(-2)); } } catch {}
+        }
+      } catch {}
       for (const r of rows) {
         if (!r || typeof r !== "object") continue;
         const id = typeof r.task_id === "string" ? r.task_id : (typeof r.id === "string" ? r.id : "");
         if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) continue;
+        const history = failures.get(id) || [];
+        if (history.length === 2 && history[0] === history[1]) { reasons.push({id, reason: "stuck_repeat_failure"}); continue; }
         const state = String(r.state || "");
         if (state !== "open" && state !== "task_accepted" && state !== "accepted") continue;
         const title = String(r.title || "").trim();
@@ -370,7 +378,7 @@ seat_queue_rows() {
       cands.sort((a, b) => (a.prio - b.prio) || (a.created - b.created) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
       for (const c of cands) process.stdout.write(c.id + "\t" + c.title + "\n");
       process.stderr.write(JSON.stringify(reasons));
-    });' 2>"$REFILL_SWEEP_REASONS_FILE"
+    });' "$state_dir/refill-sweep-failures.jsonl" 2>"$REFILL_SWEEP_REASONS_FILE"
 }
 
 # One merged-check for one ticket, the same call dispatch-refill's pick makes: rc 3 merged,
@@ -387,6 +395,9 @@ merged_verdict() { # <id> -> merged | undecidable | clear
   esac
 }
 
+# Read once per sweep; missing gateway data remains distinguishable from zero.
+board_json="$(timeout 20 node "$BOARD_JS" --json 2>/dev/null)" || board_json=""
+
 # ---- 4. one seat ---------------------------------------------------------------------------------------------
 # Prints that seat's row as one JSON line on stdout. Fills the seat, then reports it.
 sweep_seat() { # <member>
@@ -398,6 +409,15 @@ sweep_seat() { # <member>
   # whoami names this member's own address, so use it; otherwise the bare member, which
   # dispatch-refill.sh resolves through the member form of the list.
   seat="$(member_address "$member")"
+
+  local live=0 live_source=unreadable board_live=""
+  board_live="$(printf '%s' "$board_json" | node -e '
+    const fs=require("fs"); try {
+      const j=JSON.parse(fs.readFileSync(0,"utf8"));
+      const row=Array.isArray(j.seats) && j.seats.find(r => r && (r.seat === process.argv[1] || r.seat === process.argv[2]));
+      if (j.gateway?.ok === true && row && Number.isSafeInteger(row.gw_in_flight) && row.gw_in_flight >= 0) process.stdout.write(String(row.gw_in_flight));
+    } catch {}' "$seat" "$member")"
+  if [ -n "$board_live" ]; then live="$board_live"; live_source=gateway; fi
 
   # The queue is read once and used for both the reasons list and the startable count, so the
   # row never reports a count from a different read than the reasons beside it.
@@ -469,13 +489,15 @@ sweep_seat() { # <member>
       running=$((running + 1))
     done <<< "$queue_rows"
   fi
-  local max_start_per_round=$((PER_SEAT - running))
+  local capacity_live=$((digest_seat_running + run_manifest + run_worktree + run_progress))
+  [ "$capacity_live" -ge "$live" ] || capacity_live="$live"
+  local max_start_per_round=$((PER_SEAT - capacity_live))
   [ "$max_start_per_round" -ge 0 ] || max_start_per_round=0
   [ "$max_start_per_round" -le "$MAX_PER_SEAT" ] || max_start_per_round="$MAX_PER_SEAT"
   while [ -z "$notes" ]; do
     [ "$(wc -l < "$REFILL_SWEEP_PICKED_FILE")" -lt 8 ] || { notes="run_cap"; break; }
     [ "$((digest_total + started))" -lt "$MACHINE_CAP" ] || { notes="machine_cap"; break; }
-    [ "$running" -lt "$PER_SEAT" ] || { notes="per_seat_cap"; break; }
+    [ "$capacity_live" -lt "$PER_SEAT" ] || { notes="per_seat_cap"; break; }
     [ "$started" -lt "$max_start_per_round" ] || break
 
     if [ "$DRY_RUN" -eq 1 ]; then
@@ -515,7 +537,6 @@ sweep_seat() { # <member>
       *) notes="unexpected_answer"; break ;;
     esac
 
-    running=$((running + 1))
   done
 
   # ---- the report ------------------------------------------------------------------------------------------
@@ -574,15 +595,15 @@ sweep_seat() { # <member>
     reason_json="$(printf '%s' "$reason_json" | node -e 'const fs=require("fs"); const a=JSON.parse(fs.readFileSync(0,"utf8")); a.push({id:"-",reason:process.argv[1]}); process.stdout.write(JSON.stringify(a));' "$notes")"
   fi
   node -e '
-    const [at, seat, running, started, startable, reasons, candidates, srcDigest, srcManifest, srcWorktree, srcProgress, skipped, srcState, perSeat, maxStart] = process.argv.slice(1);
+    const [at, seat, running, started, startable, reasons, candidates, srcDigest, srcManifest, srcWorktree, srcProgress, skipped, srcState, perSeat, maxStart, live, liveSource] = process.argv.slice(1);
     process.stdout.write(JSON.stringify({
       at, seat,
       running_source: { digest_locks: Number(srcDigest), manifest: Number(srcManifest), worktree: Number(srcWorktree), progress: Number(srcProgress), state_running: Number(srcState) },
-      running: Number(running), started: Number(started), per_seat_cap: Number(perSeat), max_start_per_round: Number(maxStart),
+      running: Number(running), live: Number(live), live_source: liveSource, started: Number(started), per_seat_cap: Number(perSeat), max_start_per_round: Number(maxStart),
       startable: Number(startable), candidates: JSON.parse(candidates), reasons: JSON.parse(reasons),
       skipped_running: JSON.parse(skipped),
     }) + "\n");' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$seat" "$running" "$started" "$startable" "$reason_json" "$candidates" "$digest_seat_running" "$run_manifest" "$run_worktree" "$run_progress" "$skipped_json" "$run_state" "$PER_SEAT" "$max_start_per_round" \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$seat" "$running" "$started" "$startable" "$reason_json" "$candidates" "$digest_seat_running" "$run_manifest" "$run_worktree" "$run_progress" "$skipped_json" "$run_state" "$PER_SEAT" "$max_start_per_round" "$live" "$live_source" \
     2>/dev/null
 }
 

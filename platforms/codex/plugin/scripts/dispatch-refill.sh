@@ -168,9 +168,9 @@ json_is_array() {
 }
 
 queue_json=""
-if list_out="$(timeout 20 "$FLEET" task list --assignee-self --json 2>/dev/null)" && json_is_array "$list_out"; then
+if list_out="$(timeout 20 "$FLEET" tasks --assignee "$SEAT" --json 2>/dev/null)" && json_is_array "$list_out"; then
   queue_json="$list_out"
-elif list_out="$(timeout 20 "$FLEET" tasks --assignee "$SEAT" --json 2>/dev/null)" && json_is_array "$list_out"; then
+elif list_out="$(timeout 20 "$FLEET" task list --assignee-self --json 2>/dev/null)" && json_is_array "$list_out"; then
   queue_json="$list_out"
 else
   echo "dispatch-refill: fleet queue unreadable (no JSON array); nothing dispatched" >&2

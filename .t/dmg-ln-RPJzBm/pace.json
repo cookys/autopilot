@@ -1,0 +1,1 @@
+{"schema":"pace.v1","generated_at":"2026-12-14T09:00:47.873Z","hetero_reserve":{"pct":50},"burn_more":{"targets_in_order":["codex"]},"rows":[{"pool":"a","class":"claude","used_pct":95,"status":"WARN_ahead"}]}

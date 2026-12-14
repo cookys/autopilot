@@ -359,7 +359,7 @@ function resolveAgentFrontmatterModel(subagentType, cwd) {
 
 const CLAUDE_WORKER_AGENT_GATE = 'claude-worker-agent-block';
 const CLAUDE_WORKER_ALLOW_ROLES = new Set([
-  'ar-analyst', 'probe', 'reviewer', 'hands', 'consult', 'transcript-digest', 'planner', 'debugger',
+  'probe', 'reviewer', 'hands', 'consult', 'transcript-digest', 'planner', 'debugger',
 ]);
 const CLAUDE_WORKER_ALLOW_TYPES = new Set([
   'autopilot:probe', 'autopilot:reviewer', 'autopilot:hands', 'autopilot:planner',

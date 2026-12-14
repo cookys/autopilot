@@ -896,6 +896,18 @@ RETENTION_REASON=""
 RETENTION_REASON_SHA256=""
 RETENTION_EXPIRES_AT=""
 REUSE_WORKTREE=""
+# Branch continuation (intake pipelines re-dispatching onto a branch an earlier round already
+# created — ticket-run's second round and no_op re-dispatch): the parent rail exports
+# AUTOPILOT_HETERO_REUSE_BRANCH=1 for exactly that redispatch. It lifts the branch-exists
+# refusal below ONLY — the worktree is still new (created at the branch's CURRENT tip) and the
+# delivered delta is still measured from --base, never from the pre-existing tip. A flag-less
+# call keeps refusing a pre-created branch (do not pre-create it).
+BRANCH_REUSE="${AUTOPILOT_HETERO_REUSE_BRANCH:-0}"
+case "$BRANCH_REUSE" in
+  1|true|TRUE|yes|YES) BRANCH_REUSE=1 ;;
+  ""|0|false|FALSE|no|NO) BRANCH_REUSE=0 ;;
+  *) BRANCH_REUSE=-1 ;;   # die_precondition (defined further down) reports it at first use
+esac
 EXPECTED_WORKTREE_INSTANCE=""
 RESUME_SESSION_ID=""
 PROVIDER_SESSION_ID=""
@@ -7406,9 +7418,12 @@ NODE
   return 0
 }
 
-if [ -z "$REUSE_WORKTREE" ] \
+if [ "$BRANCH_REUSE" -eq -1 ]; then
+  die_precondition "AUTOPILOT_HETERO_REUSE_BRANCH must be 1 or 0 (got: ${AUTOPILOT_HETERO_REUSE_BRANCH})"
+fi
+if [ -z "$REUSE_WORKTREE" ] && [ "$BRANCH_REUSE" -eq 0 ] \
   && git rev-parse --verify --quiet "refs/heads/$BRANCH" >/dev/null; then
-  die_precondition "branch already exists: $BRANCH (the dispatcher creates its own branch and worktree: do not pre-create it, or pass a new name; scripts/resolve-dispatch.sh --emit-command picks a free one)"
+  die_precondition "branch already exists: $BRANCH (the dispatcher creates its own branch and worktree: do not pre-create it, or pass a new name; scripts/resolve-dispatch.sh --emit-command picks a free one; a parent rail redispatching onto a branch it created itself sets AUTOPILOT_HETERO_REUSE_BRANCH=1)"
 fi
 resolve_tip_verify_commands
 # Claim the durable implementation tuple before branch/worktree/manifest
@@ -8196,6 +8211,16 @@ build_hands_git_env
 if [ "$WORKTREE_REUSED" -eq 0 ] && [ "$SCRATCH" -eq 1 ]; then
   if ! git worktree add --quiet --orphan -b "$BRANCH" "$WT"; then
     _wt_lock_fail "git worktree add failed"
+  fi
+elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$BRANCH_REUSE" -eq 1 ] \
+  && git rev-parse --verify --quiet "refs/heads/$BRANCH" >/dev/null; then
+  # Branch continuation (AUTOPILOT_HETERO_REUSE_BRANCH=1): the branch exists (the parent
+  # rail's own earlier round created it). Attach a NEW worktree at its current tip WITHOUT
+  # -b — `git worktree add` checks the existing branch out into the new directory. The
+  # delivered delta is still measured from --base (DIFF_BASE_SHA below), never from this
+  # tip, so the wrapper commit and every content gate keep judging the whole ticket's work.
+  if ! git worktree add --quiet "$WT" "$BRANCH"; then
+    _wt_lock_fail "git worktree add failed (branch continuation)"
   fi
 elif [ "$WORKTREE_REUSED" -eq 0 ] \
   && ! git worktree add --quiet "$WT" -b "$BRANCH" "$BASE_SHA"; then
@@ -9101,8 +9126,11 @@ WORKER_ENV_ALLOWLIST_BASE=(
 #   codex         — OPENAI_API_KEY, OPENAI_BASE_URL, CODEX_API_KEY (CODEX_HOME is set
 #                   explicitly by the codex arm).
 #   grok          — XAI_API_KEY, GROK_API_KEY, XAI_BASE_URL, GROK_BASE_URL.
-#   agy           — GEMINI_API_KEY, GOOGLE_API_KEY plus the agy-stream-json.js transport bounds
-#                   listed in WORKER_ENV_ALLOWLIST_AGY.
+#   agy           — GEMINI_API_KEY, GOOGLE_API_KEY, AGY_FIXTURE_HELPER plus the agy-stream-json.js
+#                   transport bounds listed in WORKER_ENV_ALLOWLIST_AGY. AGY_FIXTURE_HELPER is the
+#                   test-fixture seam: the suite stubs (via lib.sh make_agy_stub_versioned) emit
+#                   their answer through this helper path, which the worker's `env -i` would
+#                   otherwise drop.
 #   qoderclicn    — QODER_API_KEY, QODER_BASE_URL, QODER_PERSONAL_ACCESS_TOKEN.
 #   opencode      — OPENCODE_API_KEY (opencode-containment.js passes HOME/XDG_*/OPENCODE_CONFIG_*
 #                   explicitly via OC_ENV).
@@ -9149,6 +9177,7 @@ WORKER_ENV_ALLOWLIST_GROK=(
 WORKER_ENV_ALLOWLIST_AGY=(
   GEMINI_API_KEY
   GOOGLE_API_KEY
+  AGY_FIXTURE_HELPER
   AUTOPILOT_AGY_STDIN_MAX_BYTES
   AUTOPILOT_AGY_FILE_MAX_BYTES
   AUTOPILOT_AGY_FILE_FALLBACK

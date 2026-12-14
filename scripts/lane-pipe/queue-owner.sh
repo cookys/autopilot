@@ -397,7 +397,8 @@ function start(r,isLane) {
   const fd=fs.openSync(path+'.log','a')
   // A durable exit and an append also wake a replacement daemon after --once.
   const trap="trap 'rc=$?; echo $rc > \"$EXIT_FILE\"; echo \"owner-exit $$ $rc\" >> \"$WAKE\"' EXIT\n"
-  const child=spawn('/bin/bash',['-c',trap+'bash "$@"','queue-worker',body,...argv],{
+  // Mask the owner lock fd (9) from the worker so it is never inherited.
+  const child=spawn('/bin/bash',['-c','exec 9>&-; '+trap+'bash "$@"','queue-worker',body,...argv],{
     detached:true,stdio:['ignore',fd,fd],env:{...process.env,OWNER_MODE:'1',FLEET_GATE_BUDGET_S:'0',
       EXIT_FILE:path+'.exit',WAKE:Q+'/runs/lane.log'}})
   fs.closeSync(fd)
@@ -471,7 +472,10 @@ else {
   const targets={runs:'lane.log','.':'pipe.result'}
   let watch
   function startWatch() {
-    watch=spawn('inotifywait',['-m','-e','close_write,moved_to,create',
+    // Mask the owner lock fd (9) from the watcher so it is never inherited
+    // (launch.sh closes it the same way with exec 9>&-).
+    watch=spawn('/bin/bash',['-c','exec 9>&-; exec "$@"','watch','inotifywait',
+      '-m','-e','close_write,moved_to,create',
       '--include','^(runs/lane[.]log|[.]/pipe[.]result)$',...Object.keys(targets)],
       {env:{...process.env,LC_ALL:'C'}})
     let fallback=false
@@ -488,6 +492,15 @@ else {
     watch.stdout.on('data',wake)
     watch.on('close',(code,signal)=>{
       if (fallback) return
+      // The bash wrapper exits 127 when inotifywait is absent; fall back to fs.watch.
+      if (code===127 && !error) {
+        fallback=true
+        console.error('inotifywait missing, using Node fs.watch (Linux inotify)')
+        for (const [dir,file] of Object.entries(targets))
+          fs.watch(dir,(_,name)=>{if (name===file) wake()})
+        wake()
+        return
+      }
       console.error('inotifywait stopped:',error || signal || 'exit '+code,'- restarting in 1s')
       setTimeout(startWatch,1000)
     })

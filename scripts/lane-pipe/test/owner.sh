@@ -46,4 +46,47 @@ flock 8
 rc=0
 "$bin/queue-owner.sh" --once || rc=$?
 [[ $rc == 75 ]]
+exec 8>&-
+
+# Regression: the owner lock fd (9) must not be inherited by the watcher.
+# Start the owner in daemon mode, wait for inotifywait, then check its fds.
+echo '{}' > "$tmp/state/pipe.result"
+"$bin/queue-owner.sh" >/dev/null 2>&1 &
+owner_pid=$!
+# The owner execs node, so owner_pid becomes the node pid. Find the inotifywait
+# watcher among its children (workers may also be present; pick inotifywait).
+watcher_pid=""
+for _ in $(seq 1 50); do
+  for c in $(pgrep -P "$owner_pid" 2>/dev/null); do
+    if grep -qa inotifywait /proc/"$c"/cmdline 2>/dev/null; then
+      watcher_pid=$c
+      break
+    fi
+  done
+  [[ -n "$watcher_pid" ]] && break
+  sleep 0.1
+done
+if [[ -z "$watcher_pid" ]]; then
+  echo "FAIL: watcher process never started"
+  kill "$owner_pid" 2>/dev/null
+  wait "$owner_pid" 2>/dev/null
+  exit 1
+fi
+# Check that the watcher does not hold the lock fd.
+lock_fd=""
+for fd_path in /proc/"$watcher_pid"/fd/*; do
+  [[ -e "$fd_path" ]] || continue
+  target=$(readlink "$fd_path" 2>/dev/null) || continue
+  if [[ "$target" == *queue.lock ]]; then
+    lock_fd=$(basename "$fd_path")
+    break
+  fi
+done
+kill "$owner_pid" 2>/dev/null
+wait "$owner_pid" 2>/dev/null
+if [[ -n "$lock_fd" ]]; then
+  echo "watcher fd $lock_fd was not masked"
+  exit 1
+fi
+
 echo 'PASS owner'

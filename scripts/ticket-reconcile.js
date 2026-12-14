@@ -534,7 +534,8 @@ function classify(openList, opts, ctx) {
         if (shown.ok) items = shown.task.done_when_items;
       }
       if (Array.isArray(items)) {
-        const missing = items.filter((item) => item && !(item.evidence || item.ref));
+        const missing = items.filter((item) => item && ![item.evidence, item.ref]
+          .some((ref) => typeof ref === 'string' && ref.trim()));
         if (missing.length) {
           row.rule = 'R5';
           row.subcategory = 'no_evidence';
@@ -663,7 +664,7 @@ function applyPass(fleetBin, rows, opts, env) {
       for (const args of calls) {
         const result = spawnSync(fleetBin, args, { encoding: 'utf8', timeout: APPLY_TIMEOUT_MS });
         const ok = !result.error && result.status === 0;
-        const entry = { at: new Date().toISOString(), task: row.task_id, rule: 'R5', action: args[1], before: row.state, after: args[1] === 'requeue' ? 'queued' : args[1] === 'progress' ? 'waiting' : row.state, ok };
+        const entry = { at: new Date().toISOString(), task: row.task_id, rule: 'R5', action: args[1], before: row.state, after: ok ? (args[1] === 'requeue' ? 'queued' : args[1] === 'progress' ? 'waiting' : row.state) : 'unknown', ok };
         if (!ok) entry.error = result.error ? result.error.message : String(result.stderr || `exit ${result.status}`).trim();
         audits.push(entry);
         row.applied = ok;
@@ -673,7 +674,7 @@ function applyPass(fleetBin, rows, opts, env) {
       const reason = row.rule === 'R1' ? '[reconcile R1] 無具名等待對象' : '[reconcile R2] 無活的行程';
       const after = 'queued';
       const result = requeue(fleetBin, row.task_id, reason);
-      const entry = { at: new Date().toISOString(), task: row.task_id, rule: row.rule, before: row.state, after, ok: result.ok };
+      const entry = { at: new Date().toISOString(), task: row.task_id, rule: row.rule, before: row.state, after: result.ok ? after : 'unknown', ok: result.ok };
       if (!result.ok) entry.error = result.error;
       audits.push(entry);
       row.applied = result.ok;

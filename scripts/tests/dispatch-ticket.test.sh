@@ -23,22 +23,34 @@
 #      the launch's arguments are compared LOSSLESSLY — one NUL-terminated record per
 #      argument (the flattened `$*` line cannot tell a split space-bearing argument apart),
 #      exercised both on the plain path and on a space-bearing --repo-root; the stdout JSON
-#      line carries job/ticket/branch/brief/role/needs_spec.
+#      line carries job/ticket/branch/brief/role/needs_spec. Each special-path shape (the
+#      space-bearing and the newline-suffixed --repo-root) captures its OWN private precheck
+#      AND launch NUL records and compares them element by element: launch = precheck minus
+#      exactly one final --dry-run (special-path-precheck-parity — a launch-only inspection
+#      stays green when the precheck approved a DIFFERENT array).
 #   4. a refused pre-launch precheck (the fake ticket-run exits non-zero on its --dry-run
 #      call): NOTHING is dispatched (the fake is called exactly once and that call is dry),
 #      stderr carries `blocked:` with the guard's own first STDERR line verbatim plus one
 #      `try:` line from the guard table, exit 5. Shapes: an unknown refusal (fallback try
 #      line), a pre-created branch (the resolve-dispatch --emit-command try line), a dirty
 #      worktree (the ticket-run rerun try line), a space-bearing repo-root path (the try
-#      line quotes it), stdout noise before the guard (the blocked text stays stderr),
-#      ticket-run exit 126/127 (never converted to success), and empty stderr (fallback).
+#      line quotes it), a branch refusal under a space-bearing HOME (the try line quotes
+#      the resolver AND brief paths — the resolver-quoting negative control), stdout noise
+#      before the guard (the blocked text stays stderr), ticket-run exit 126/127 (never
+#      converted to success), and empty stderr (fallback).
 #
 # Negative control (NOT run by this file — the pipeline runs it):
 #   case 2 — delete the foreman routing in dispatch-ticket.sh (the `role="foreman"` branch
 #   in the needs_spec block): case 2's Role/branch/resolver-role assertions must go RED.
+#   case 3 special paths — revert the wrapper's argument serialization from %q to %s:
+#   the spaces shape's expected-array and repo-root-record assertions AND the newline
+#   shape's verbatim-bytes assertions must go RED (the parity checks go RED with them).
 #   case 4 — delete the precheck block (the `timeout ... --dry-run` call and its
 #   non-zero branch): case 4's "nothing dispatched" and blocked/try assertions must go
 #   RED (the fake ticket-run would be launched and exit 0).
+#   case 4 branch-exists quoting — revert guard_try_cmd's branch-exists printf from
+#   %q to %s: the spaces-in-path branch refusal's resolver-path and brief-path quoting
+#   assertions must go RED (the unquoted paths paste into wrong words).
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -88,6 +100,26 @@ assert_not_contains() {
     *"$needle"*) echo "FAIL ($name): unexpected '$needle' in output" >&2; FAIL=$((FAIL + 1)) ;;
     *) PASS=$((PASS + 1)) ;;
   esac
+}
+# Precheck/launch parity: the launch's NUL-delimited argv records must be EXACTLY the
+# precheck's records with exactly one trailing --dry-run removed. A launch-only inspection
+# cannot catch a precheck that approved a DIFFERENT argument array; comparing the two
+# element by element catches it. Both files are read with mapfile -d '' (command
+# substitution would strip the NUL records). Writes PARITY_RC (0 = parity holds).
+parity_check() { # <name> <pre-file> <launch-file>
+  local name="$1" pre_file="$2" launch_file="$3"
+  local pre launch n i=0 drift=0
+  mapfile -d '' pre < "$pre_file"
+  mapfile -d '' launch < "$launch_file"
+  n=${#launch[@]}
+  [ "${#pre[@]}" -eq $(( n + 1 )) ] || drift=1
+  while [ "$drift" -eq 0 ] && [ "$i" -lt "$n" ]; do
+    [ "${pre[$i]}" = "${launch[$i]}" ] || drift=1
+    i=$((i + 1))
+  done
+  [ "$drift" -eq 0 ] && [ "${pre[$i]}" = "--dry-run" ] || drift=1
+  PARITY_RC=$drift
+  assert_eq "$name" "0" "$drift"
 }
 
 # ---- sandbox ------------------------------------------------------------------------------------------
@@ -427,11 +459,16 @@ assert_eq "case 4 spaces-in-path refusal exits 5" "5" "$CASE4_RC"
 # must arrive as ONE argument record — the wrapper-argv-drift finding's class — and the
 # flattened `$*` log cannot tell that apart from a split. (The fake records each argument
 # NUL-terminated on the launch; the records are the runner's own, procfs-independent.)
+# This shape also captures its OWN private precheck and launch records (env overrides) and
+# compares them element by element — a launch-only check would stay green when the precheck
+# approved a DIFFERENT array (special-path-precheck-parity, astra ONE7).
 : > "$FAKE_TR_LOG"
-: > "$FAKE_TR_ARGS_PRE"
-: > "$FAKE_TR_ARGS_LAUNCH"
+: > "$TMP_ROOT/tr-args-pre-spaces.nul"
+: > "$TMP_ROOT/tr-args-launch-spaces.nul"
 rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_FULL.json" \
       "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_FULL.dispatch.log"
+FAKE_TR_ARGS_PRE="$TMP_ROOT/tr-args-pre-spaces.nul" \
+FAKE_TR_ARGS_LAUNCH="$TMP_ROOT/tr-args-launch-spaces.nul" \
 timeout 60 bash "$SCRIPT" "$ID_FULL" --repo-root "$SPACES_REPO" \
   >"$TMP_ROOT/case3-spaces.out" 2>"$TMP_ROOT/case3-spaces.err"
 rc_spaces=$?
@@ -441,7 +478,7 @@ assert_eq "case 3 spaces-in-path fake ticket-run called exactly twice" "2" "$(wc
 # The space-bearing --repo-root arrived as ONE argv record: element-by-element NUL compare
 # against the expected array (same lossless method as case 3's main run; the repo-root is
 # the dynamic argument this shape exercises).
-mapfile -d '' spaces_records < "$FAKE_TR_ARGS_LAUNCH"
+mapfile -d '' spaces_records < "$TMP_ROOT/tr-args-launch-spaces.nul"
 spaces_expected=(
   --brief "$AUTOPILOT_HOME/state/dispatch-ticket/$ID_FULL.md"
   --fleet-task "$ID_FULL"
@@ -460,12 +497,18 @@ while [ "$spaces_drift" -eq 0 ] && [ "$i" -lt "${#spaces_expected[@]}" ]; do
 done
 assert_eq "case 3 spaces-in-path launch records match the expected array, repo-root one record" "0" "$spaces_drift"
 assert_eq "case 3 spaces-in-path repo-root arrived as one argv record" "1" \
-  "$(tr '\0' '\n' < "$FAKE_TR_ARGS_LAUNCH" | grep -cxF "$SPACES_REPO")"
+  "$(tr '\0' '\n' < "$TMP_ROOT/tr-args-launch-spaces.nul" | grep -cxF "$SPACES_REPO")"
+# Precheck/launch parity for THIS shape: the private precheck records minus one trailing
+# --dry-run must equal the private launch records, element by element.
+parity_check "case 3 spaces-in-path precheck records equal the launch records plus one final --dry-run" \
+  "$TMP_ROOT/tr-args-pre-spaces.nul" "$TMP_ROOT/tr-args-launch-spaces.nul"
+assert_eq "case 3 spaces-in-path precheck approved the space-bearing repo-root as one record" "1" \
+  "$(tr '\0' '\n' < "$TMP_ROOT/tr-args-pre-spaces.nul" | grep -cxF "$SPACES_REPO")"
 # Wait for THIS shape's detached fake to finish before the next shape truncates the logs:
 # poll until the launch record file holds exactly one complete argument array.
 nl_wait=0
 while [ "$nl_wait" -lt 50 ]; do
-  [ "$(tr '\0' '\n' < "$FAKE_TR_ARGS_LAUNCH" | grep -cxF 'qwen4-a3b')" -ge 1 ] && break
+  [ "$(tr '\0' '\n' < "$TMP_ROOT/tr-args-launch-spaces.nul" | grep -cxF 'qwen4-a3b')" -ge 1 ] && break
   nl_wait=$((nl_wait + 1))
   sleep 0.1
 done
@@ -479,16 +522,20 @@ done
 # strip the very trailing newline this control exists to carry.
 printf -v NL_REPO '%s/newline repo\n' "$TMP_ROOT"
 mkdir -p "$NL_REPO"
-# This shape reads its OWN launch records (env override, private files): the SHARED
-# $FAKE_TR_ARGS_LAUNCH still carries records from earlier shapes' detached fakes (a detached
-# fake may append after the truncation above).
+# This shape reads its OWN launch AND precheck records (env overrides, private files): the
+# SHARED $FAKE_TR_ARGS_LAUNCH still carries records from earlier shapes' detached fakes (a
+# detached fake may append after the truncation above), and the private PAIR is what lets
+# this shape check precheck/launch parity too (special-path-precheck-parity, astra ONE7) —
+# a launch-only reading would stay green when the precheck approved different arguments.
 # The call count comes from the NUL records, NOT from `wc -l` on the flat log: this shape's
 # repo-root ends in a newline, so the flat `$*` line BREAKS into two physical lines per call
 # (4 lines for 2 calls) — the flat log's line count is exactly the lossy reading this whole
 # block exists to reject.
+: > "$TMP_ROOT/tr-args-pre-nl.nul"
 : > "$TMP_ROOT/tr-args-launch-nl.nul"
 rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_FULL.json" \
       "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_FULL.dispatch.log"
+FAKE_TR_ARGS_PRE="$TMP_ROOT/tr-args-pre-nl.nul" \
 FAKE_TR_ARGS_LAUNCH="$TMP_ROOT/tr-args-launch-nl.nul" \
 timeout 60 bash "$SCRIPT" "$ID_FULL" --repo-root "$NL_REPO" \
   >"$TMP_ROOT/case3-nl.out" 2>"$TMP_ROOT/case3-nl.err"
@@ -507,11 +554,68 @@ nl_drift=0
 # bytes, newline and all — not the stripped form.
 [ "${nl_records[9]}" = "$NL_REPO" ] || nl_drift=1
 assert_eq "case 3 newline-suffixed repo-root survives the wrapper verbatim (one record, trailing newline kept)" "0" "$nl_drift"
+# Precheck/launch parity for THIS shape: the private precheck records (which carried the
+# EXACT newline bytes to the precheck) minus one trailing --dry-run must equal the private
+# launch records, element by element — the wrapper must not drop or alter any argument.
+parity_check "case 3 newline-suffixed precheck records equal the launch records plus one final --dry-run" \
+  "$TMP_ROOT/tr-args-pre-nl.nul" "$TMP_ROOT/tr-args-launch-nl.nul"
 # %q escapes the space in the path as `\ ` — that is the one-word form the finding asks for.
 assert_contains "case 4 spaces-in-path try line quotes the repo-root path" \
   "$(cat "$TMP_ROOT/case4-spaces.err")" "--repo-root ${SPACES_REPO/ /\\ } "
 assert_contains "case 4 spaces-in-path try line quotes the brief path" \
   "$(cat "$TMP_ROOT/case4-spaces.err")" "--brief $AUTOPILOT_HOME/state/dispatch-ticket/$ID_FULL.md "
+
+# Negative control (resolver-quoting-negative-control, astra ONE7): the branch-exists try
+# line is built by guard_try_cmd's `printf 'bash %q --role %q --emit-command --prompt-file %q'`.
+# The dirty-worktree shape above exercises ticket_run_cmd (--repo-root), NOT this line; the
+# dirty assertion would stay green when this printf's %q reverts to %s, pasting a
+# space-bearing resolver or brief path into wrong words. Run a branch refusal under a
+# HOME whose .autopilot path carries a space: the brief path (derived from HOME) carries a
+# space, and the resolver is COPIED under that same spaced directory for this invocation
+# (DISPATCH_TICKET_RESOLVE_DISPATCH override): the try line must quote BOTH as one word
+# each. mk_sandbox_root's mktemp -d does NOT guarantee a space in $TMP_ROOT itself, so a
+# resolver left at $TMP_ROOT/bin would survive the printf's %q -> %s revert silently
+# (resolver-quoting-negative-control).
+# CASE4_RC is reset immediately before the invocation: it is only ever SET on failure, so a
+# stale 5 from the preceding shape cannot pass the exit-code assertion on an unexpected
+# successful exit.
+SPACES_HOME="$TMP_ROOT/space home"
+mkdir -p "$SPACES_HOME/.autopilot/state/dispatch-ticket"
+printf "active job sentinel\n" > "$SPACES_HOME/.autopilot/state/dispatch-ticket/$ID_FULL.md"
+# The fake resolver, relocated under the spaced directory: THIS shape's invocation overrides
+# DISPATCH_TICKET_RESOLVE_DISPATCH to this copy, so the resolver path the try line renders
+# carries a guaranteed space — reverting the printf's %q to %s turns the resolver assertion
+# below red on its own, independent of the brief-path assertion.
+RESOLVE_SPACED="$SPACES_HOME/resolve-fake.sh"
+cp "$TMP_ROOT/bin/resolve-fake.sh" "$RESOLVE_SPACED"
+chmod +x "$RESOLVE_SPACED"
+# Same clean slate as run_case4: the shared flat log is truncated, and the terminal-state job
+# file + dispatch log left by the EARLIER (default-HOME) run of this id are removed — under
+# the spaced HOME the step-8/9 earlier reading would otherwise report THAT finished run.
+: > "$FAKE_TR_LOG"
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_FULL.json" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_FULL.dispatch.log"
+CASE4_RC=0
+AUTOPILOT_HOME="$SPACES_HOME/.autopilot" AUTOPILOT_DISPATCH_RUNS_DIR="$TMP_ROOT/runs" \
+  DISPATCH_TICKET_RESOLVE_DISPATCH="$RESOLVE_SPACED" \
+  FAKE_TR_PRECHECK_ERR="dispatch-hetero: branch already exists: $BRANCH_FULL (do not pre-create it)" \
+  FAKE_TR_PRECHECK_RC=2 \
+  timeout 60 bash "$SCRIPT" "$ID_FULL" \
+  >"$TMP_ROOT/case4-spaces-branch.out" 2>"$TMP_ROOT/case4-spaces-branch.err" || CASE4_RC=$?
+assert_eq "case 4 spaces-in-path branch refusal exits 5" "5" "$CASE4_RC"
+assert_eq "case 4 spaces-in-path branch refusal dispatches nothing" "1" "$(wc -l < "$FAKE_TR_LOG" | tr -d ' ')"
+assert_contains "case 4 spaces-in-path branch refusal's sole call is the dry precheck" "$(sed -n 1p "$FAKE_TR_LOG")" "--dry-run"
+assert_contains "case 4 spaces-in-path branch refusal prints blocked verbatim" \
+  "$(cat "$TMP_ROOT/case4-spaces-branch.err")" "blocked: dispatch-hetero: branch already exists: $BRANCH_FULL"
+# The try line quotes the space-bearing resolver path AND brief path as %q-escaped one-word
+# forms. With unquoted %s the pasted command splits at the spaces into wrong words; with %q
+# each stays one word (bash %q renders the space as `\ `). The resolver here is the copy
+# under $SPACES_HOME (overridden above), NOT $TMP_ROOT/bin's copy — $TMP_ROOT need not
+# carry a space, so only this path fails the assertion when the printf's %q reverts to %s.
+assert_contains "case 4 spaces-in-path branch try line quotes the resolver path" \
+  "$(cat "$TMP_ROOT/case4-spaces-branch.err")" "try: bash ${RESOLVE_SPACED/ /\\ } "
+assert_contains "case 4 spaces-in-path branch try line quotes the brief path" \
+  "$(cat "$TMP_ROOT/case4-spaces-branch.err")" "--prompt-file ${SPACES_HOME/ /\\ }/.autopilot/state/dispatch-ticket/$ID_FULL.md"
 
 # The guard's blocked text comes from stderr even when stdout carries progress lines first:
 # a combined stream would replace the guard's first stderr line with the stdout noise.

@@ -12,6 +12,12 @@ const { spawnSync } = require('node:child_process');
 
 const GUARD = process.env.DISK_GUARD_TEST_SCRIPT || path.join(__dirname, 'disk-guard.js');
 
+// This file asserts disk-guard's DEFAULT percentage threshold. A supported AUTOPILOT_DISK_GUARD_MIN_FREE_PCT
+// override inherited from the ambient shell would silently move that default (25 makes the 400 GiB disk
+// refuse at 80 GiB free), so every child env here drops it first.
+const GUARD_ENV = { ...process.env };
+delete GUARD_ENV.AUTOPILOT_DISK_GUARD_MIN_FREE_PCT;
+
 test('large disks use 100 GiB available; smaller disks retain the percentage threshold', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-capacity-'));
   const seam = path.join(home, 'statfs.json');
@@ -21,7 +27,7 @@ test('large disks use 100 GiB available; smaller disks retain the percentage thr
       fs.writeFileSync(seam, JSON.stringify({ total_bytes: total * gib, free_bytes: free * gib, free_pct: 100 * free / total }));
       return spawnSync(process.execPath, [GUARD, 'check', '--path', home], {
         encoding: 'utf8', timeout: 25000,
-        env: { ...process.env, HOME: home, AUTOPILOT_DISK_GUARD_FAKE_STATFS: seam },
+        env: { ...GUARD_ENV, HOME: home, AUTOPILOT_DISK_GUARD_FAKE_STATFS: seam },
       });
     }
     assert.equal(check(2800, 584).status, 0);
@@ -46,7 +52,7 @@ test('refusal prints occupant lines from a sandbox HOME', () => {
       encoding: 'utf8',
       timeout: 25000,
       env: {
-        ...process.env,
+        ...GUARD_ENV,
         HOME: home,
         AUTOPILOT_DISK_GUARD_FAKE_STATFS: seam,
       },
@@ -74,7 +80,7 @@ test('occupants never list anything below ~/.claude, ~/.claude-pools, ~/.grok', 
     fs.writeFileSync(seam, JSON.stringify({ free_pct: 5 }));
     const r = spawnSync(process.execPath, [GUARD, 'check', '--path', dir, '--min-free-pct', '20'], {
       encoding: 'utf8', timeout: 25000,
-      env: { ...process.env, HOME: home, AUTOPILOT_DISK_GUARD_FAKE_STATFS: seam },
+      env: { ...GUARD_ENV, HOME: home, AUTOPILOT_DISK_GUARD_FAKE_STATFS: seam },
     });
     assert.equal(r.status, 3);
     assert.doesNotMatch(r.stderr, /secretsub/);

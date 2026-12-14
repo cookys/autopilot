@@ -220,7 +220,7 @@ EOF
 
 # ---- args ----
 BRIEF="" ; FLEET_TASK="" ; BRANCH="" ; REPO_ROOT="" ; BASE="origin/develop"
-IMPL_RUNNER="" ; IMPL_MODEL="" ; IMPL_ENDPOINT="" ; REVIEW_RUNNER="" ; REVIEW_MODEL=""
+IMPL_RUNNER="" ; IMPL_MODEL="" ; IMPL_ENDPOINT="" ; REVIEW_RUNNER="" ; REVIEW_MODEL="" ; REVIEW_ENDPOINT=""
 WORKTREE_PARENT=""
 OUT="" ; NO_PUSH=0 ; ALLOW_MERGED=0 ; DRY_RUN=0
 FROM_BRANCH=0            # 1 when --from-branch was given: skip impl, start at review
@@ -706,7 +706,12 @@ if [ "$DRY_RUN" -eq 1 ]; then
   if [ -z "$DRY_REVIEW_RUNNER" ]; then
     DRY_REVIEW_SEAT="$(resolve_review_seat reviewer)" || DRY_REVIEW_SEAT=""
     if [ -n "$DRY_REVIEW_SEAT" ]; then
-      IFS=$'\t' read -r DRY_REVIEW_RUNNER DRY_REVIEW_MODEL DRY_REVIEW_ENDPOINT <<< "$DRY_REVIEW_SEAT"
+      IFS=$'\t' read -r DRY_REVIEW_SEAT_RUNNER DRY_REVIEW_SEAT_MODEL DRY_REVIEW_SEAT_ENDPOINT <<< "$DRY_REVIEW_SEAT"
+      # An explicit --review-model survives the seat resolution: the table's model is only
+      # the fallback, never an overwrite of what the caller asked for.
+      [ -n "$DRY_REVIEW_MODEL" ] || DRY_REVIEW_MODEL="$DRY_REVIEW_SEAT_MODEL"
+      DRY_REVIEW_RUNNER="$DRY_REVIEW_SEAT_RUNNER"
+      DRY_REVIEW_ENDPOINT="$DRY_REVIEW_SEAT_ENDPOINT"
     fi
   fi
   {
@@ -1018,7 +1023,12 @@ review_pack_write() { # <cap> <round> — writes the convention pack to $REVIEW_
 if [ -z "$REVIEW_RUNNER" ]; then
   REVIEW_SEAT="$(resolve_review_seat reviewer)" || REVIEW_SEAT=""
   if [ -n "$REVIEW_SEAT" ]; then
-    IFS=$'\t' read -r REVIEW_RUNNER REVIEW_MODEL REVIEW_ENDPOINT <<< "$REVIEW_SEAT"
+    IFS=$'\t' read -r REVIEW_SEAT_RUNNER REVIEW_SEAT_MODEL REVIEW_SEAT_ENDPOINT <<< "$REVIEW_SEAT"
+    # An explicit --review-model survives the seat resolution: the table's model is only
+    # the fallback, never an overwrite of what the caller asked for.
+    [ -n "$REVIEW_MODEL" ] || REVIEW_MODEL="$REVIEW_SEAT_MODEL"
+    REVIEW_RUNNER="$REVIEW_SEAT_RUNNER"
+    REVIEW_ENDPOINT="$REVIEW_SEAT_ENDPOINT"
   fi
 fi
 review_args=()

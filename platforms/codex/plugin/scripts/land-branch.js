@@ -17,6 +17,7 @@
 //   node scripts/land-branch.js --branch <ref> --review-json <file> --fleet-task <id> --body-file <file>
 //     --review-generation <n> [--base-ref origin/develop] [--known-red <file>] [--suites affected|none]
 //     [--push] [--remote origin] [--keep-branch] [--prune-remote] [--component <name>]
+//     [--result-file <file>] [--suites-result <file>] [--merge-base-move]
 //
 // After the merge commit is pushed (status landed only), the landed branch is reaped:
 // worktrees checked out on it go through `repo-residue-sweep.js reap --repo <dir> --yes
@@ -46,7 +47,7 @@
 //
 // Status: landed | merged_not_pushed | dirty_worktree | review_not_ship | conflict
 //   | new_red | check_failed | base_moved | push_failed | fetch_failed | checkout_failed
-//   | merge_failed | commit_failed | not_a_repo | usage
+//   | merge_failed | commit_failed | not_a_repo | usage | verify_not_green
 // conflict adds conflicted (paths). push_failed adds stderr_tail. new_red lists the names.
 // checks maps each check that ran to its exit code.
 // A landed or merged_not_pushed line adds writeback (ok | failed | skipped) and, when no
@@ -89,6 +90,30 @@
 // is one suite path per line; only names not listed count as new red. --suites none skips
 // that step. Every child is spawned with stdin from /dev/null.
 //
+// --result-file <file> adopts the sub-executor's dispatch result JSON (dispatch-hetero.sh
+// stdout / <ledger>.results/<run_id>.<stage>.result.json). Its tip_verify is trusted as the
+// tip green: the acceptance commands are NOT re-run in the mainline. Accepted when the
+// status is pass with a tip_verify.commit equal to the branch tip the merge takes
+// (refs/heads/<branch>), or the string no_source / skipped_by_flag. Anything else — fail,
+// timeout, a stale or missing commit, an unreadable or non-object JSON, or a missing
+// tip_verify key — is status verify_not_green (exit 1), before any git write. The result
+// JSON is a claim like any worker claim; what makes it usable is that the rail wrote it at
+// the committed tip (ADR-0001 re-derivation happens in the dispatch rail, not here).
+// --suites-result <file> is the affected-suites contract output for the reviewed diff
+// (the rc=<n> <path> lines plus summary): those lines replace the affected-suites run
+// (new_red from them, --known-red still applies). It requires --suites affected; with
+// --suites none it is usage (exit 2).
+// --result-file also skips the affected-suites run when --suites-result is absent: the
+// adopted tip green is the tip outcome; with --suites affected and a recorded suites
+// result the recorded one wins.
+//
+// --merge-base-move lets the merge absorb a base that moved after the review instead of
+// stopping. After the merge commit is made (and green), when --push finds the base ref no
+// longer an ancestor of HEAD, the remote-tracking base is merged into HEAD with
+// `git merge --no-ff <base-ref>` (a conflict there is status conflict, nothing pushed),
+// and the new tip is pushed. Without the flag the same case stays base_moved (exit 1).
+// The merge commit that absorbs the moved base carries the same trailer paragraph.
+//
 // Test-only (not for a real landing): LAND_BRANCH_SUITES_CMD is a JSON array of strings, the
 // argv that replaces the affected-suites command. LAND_BRANCH_CHECK_CMDS is a JSON array of
 // argv arrays that replaces the four landing checks.
@@ -106,6 +131,7 @@ function usage(stream) {
     'Usage: node scripts/land-branch.js --branch <ref> --review-json <file> --fleet-task <id> --body-file <file> --review-generation <n>\n' +
     '  [--base-ref origin/develop] [--known-red <file>] [--suites affected|none] [--push] [--remote origin]\n' +
     '  [--keep-branch] [--prune-remote] [--component <name>]\n' +
+    '  [--result-file <file>] [--suites-result <file>] [--merge-base-move]\n' +
     'Stdout is one JSON line: {"status","sha","new_red","checks","log"}.\n' +
     'Exit 0 only for landed or merged_not_pushed.\n',
   );
@@ -120,6 +146,9 @@ function parseArgs(argv) {
     knownRed: null,
     keepBranch: false,
     pruneRemote: false,
+    resultFile: null,
+    suitesResult: null,
+    mergeBaseMove: false,
     component: null,
   };
   const valued = {
@@ -132,6 +161,8 @@ function parseArgs(argv) {
     'known-red': 'knownRed',
     suites: 'suites',
     remote: 'remote',
+    'result-file': 'resultFile',
+    'suites-result': 'suitesResult',
     component: 'component',
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -146,6 +177,10 @@ function parseArgs(argv) {
     }
     if (flag === '--prune-remote') {
       opts.pruneRemote = true;
+      continue;
+    }
+    if (flag === '--merge-base-move') {
+      opts.mergeBaseMove = true;
       continue;
     }
     if (!flag || !flag.startsWith('--')) throw new Error(`unknown argument: ${flag || '<missing>'}`);
@@ -163,6 +198,9 @@ function parseArgs(argv) {
   if (opts.reviewGeneration === undefined) throw new Error('--review-generation is required');
   if (!/^[1-9][0-9]*$/.test(opts.reviewGeneration)) throw new Error('--review-generation must be a positive integer');
   if (opts.suites !== 'affected' && opts.suites !== 'none') throw new Error('--suites must be affected or none');
+  if (opts.suitesResult && opts.suites !== 'affected') {
+    throw new Error('--suites-result requires --suites affected');
+  }
   for (const [label, value] of [['--branch', opts.branch], ['--base-ref', opts.baseRef], ['--remote', opts.remote]]) {
     if (value.startsWith('-') || /\s/.test(value)) throw new Error(`${label} is not a single ref`);
   }
@@ -242,6 +280,55 @@ function readKnown(file) {
     names.add(trimmed);
   }
   return names;
+}
+
+// The dispatch result JSON's tip_verify, adopted as the tip green (see header).
+// Returns {ok, reason} — never throws; a bad file is a reason, not a crash.
+function readResultTip(file) {
+  let raw;
+  try {
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    return { ok: false, reason: `unreadable result file: ${error.message}` };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    return { ok: false, reason: `result file is not JSON: ${error.message}` };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, reason: 'result file is not a JSON object' };
+  }
+  if (!Object.prototype.hasOwnProperty.call(parsed, 'tip_verify')) {
+    return { ok: false, reason: 'result file has no tip_verify key' };
+  }
+  const tip = parsed.tip_verify;
+  if (tip === 'no_source' || tip === 'skipped_by_flag') return { ok: true, tip };
+  if (tip && typeof tip === 'object' && !Array.isArray(tip) && tip.status === 'pass') {
+    const commit = typeof tip.commit === 'string' ? tip.commit.trim() : '';
+    if (!/^[0-9a-f]{7,40}$/i.test(commit)) {
+      return { ok: false, reason: `tip_verify pass carries no usable commit (got ${JSON.stringify(tip.commit ?? null)})` };
+    }
+    return { ok: true, tip, commit };
+  }
+  const status = tip && typeof tip === 'object' && typeof tip.status === 'string' ? tip.status : String(tip);
+  return { ok: false, reason: `tip_verify is not a green pass at the tip (status ${status || JSON.stringify(tip)})` };
+}
+
+// The affected-suites contract output for the reviewed diff: the rc=<n> <path> lines
+// (same parser as the live run) plus a summary line. The summary is kept so a run that
+// exited non-zero without printing any rc line still counts as red (same as the live path).
+function readSuitesResult(file) {
+  let raw;
+  try {
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    throw new Error(`unreadable suites-result file: ${error.message}`);
+  }
+  const lines = raw.split(/\r?\n/).filter((line) => /^rc=\d+\s+\S/.test(line));
+  const summary = raw.split(/\r?\n/).find((line) => /^summary: /.test(line)) || null;
+  return { lines, summary, text: lines.join('\n') };
 }
 
 function branchLabel(ref) {
@@ -606,6 +693,7 @@ function main() {
     opts.known = readKnown(opts.knownRed);
     opts.suiteCmd = opts.suites === 'none' ? null : suitesArgv(opts.baseRef);
     opts.checks = checkCommands(opts.baseRef);
+    opts.suitesResult = opts.suitesResult ? readSuitesResult(opts.suitesResult) : null;
   } catch (error) {
     finish({ status: 'usage', detail: error.message }, 2);
   }
@@ -631,6 +719,28 @@ function main() {
 
   const detached = git(['checkout', '--detach', opts.baseRef]);
   if (detached.status !== 0) finish({ status: 'checkout_failed', detail: tail(detached.stderr || detached.stdout) }, 1);
+
+  // Adopt the sub-executor's tip green (depth0-B): the acceptance commands already ran
+  // at the committed tip inside the dispatch rail; the mainline does not re-run them.
+  // The result's tip_verify.commit must be the branch tip the merge takes.
+  if (opts.resultFile) {
+    const tipRef = git(['rev-parse', '--verify', `refs/heads/${branchLabel(opts.branch)}^{commit}`]);
+    if (tipRef.status !== 0) {
+      finish({ status: 'verify_not_green', detail: `branch ref not found for tip_verify: ${tail(tipRef.stderr || tipRef.stdout)}` }, 1);
+    }
+    const tipSha = tipRef.stdout.trim();
+    const adopted = readResultTip(opts.resultFile);
+    if (!adopted.ok) {
+      finish({ status: 'verify_not_green', detail: adopted.reason }, 1);
+    }
+    if (adopted.commit && adopted.commit.toLowerCase() !== tipSha.toLowerCase() && !tipSha.startsWith(adopted.commit.toLowerCase())) {
+      finish({
+        status: 'verify_not_green',
+        detail: `tip_verify passed at ${adopted.commit}, not the branch tip ${tipSha} (stale result: the branch moved after the verify)`,
+      }, 1);
+    }
+    fs.appendFileSync(log.logPath, `tip_verify adopted from ${opts.resultFile}: ${JSON.stringify(adopted.tip)} tip=${tipSha}\n`);
+  }
 
   const merged = git(['merge', '--no-ff', '--no-commit', opts.branch]);
   const inMerge = merging(git);
@@ -668,7 +778,21 @@ function main() {
   if (committed.status !== 0) finish({ status: 'commit_failed', detail: tail(committed.stderr || committed.stdout) }, 1);
   mergeCommitCreated = true;
 
-  if (opts.suiteCmd) {
+  if (opts.suitesResult) {
+    // The affected-suites outcome of the reviewed diff, recorded by the sub-executor's
+    // rail. Same red rule as the live run: the recorded rc lines decide; a summary that
+    // reports failures with no rc line to name them is red (the file is incomplete).
+    const failed = failingSuites(opts.suitesResult.text);
+    let fresh = failed.filter((name) => !opts.known.has(name));
+    const summaryFailures = Number((/summary: \d+ run, (\d+) failed/.exec(opts.suitesResult.text || '') || [])[1]);
+    if (Number.isFinite(summaryFailures) && summaryFailures > failed.length) {
+      fresh = fresh.length > 0 ? fresh : [`(suites-result summary reports ${summaryFailures} failed, no rc lines)`];
+    }
+    if (fresh.length > 0) finish({ status: 'new_red', new_red: fresh }, 1);
+  } else if (opts.resultFile) {
+    // The sub-executor's result file carries the tip green (adopted above); when it
+    // carries no recorded suites outcome, the affected-suites step is not re-run.
+  } else if (opts.suiteCmd) {
     const suites = run(opts.suiteCmd);
     const failed = failingSuites(suites.stdout);
     let fresh = failed.filter((name) => !opts.known.has(name));
@@ -697,6 +821,13 @@ function main() {
   const again = git(['fetch', opts.remote]);
   if (again.status !== 0) finish({ status: 'fetch_failed', detail: tail(again.stderr || again.stdout), checks }, 1);
   const ancestor = git(['merge-base', '--is-ancestor', opts.baseRef, 'HEAD']);
+  if (ancestor.status === 1 && opts.mergeBaseMove) {
+    // The base moved after the review (depth0-B). Absorb it instead of stopping:
+    // merge the (now-moved) base ref into the local merge, then push the new tip.
+    const moved = mergeMovedBase(git, opts, log.logPath);
+    if (moved.status === 'conflict') finish({ status: 'conflict', conflicted: moved.conflicted, checks }, 1);
+    if (moved.status === 'merge_failed') finish({ status: 'merge_failed', detail: moved.detail, checks }, 1);
+  }
   if (ancestor.status === 1) finish({ status: 'base_moved', checks }, 1);
   if (ancestor.status !== 0) finish({ status: 'base_check_failed', detail: tail(ancestor.stderr || ancestor.stdout), checks }, 1);
   const pushed = git(['push', opts.remote, 'HEAD:develop']);
@@ -722,6 +853,29 @@ function main() {
   });
   noteMerged(git, opts.fleetTask);
   finish({ status: 'landed', checks, writeback: writeback.writeback, release_wait: writeback.releaseWait, task: writeback.task }, 0);
+}
+
+// The base ref moved after the review: merge it into the local merge so the push carries
+// both the reviewed branch and the new base. Called with HEAD at the local merge commit.
+// Returns {status: 'ok'|'conflict'|'merge_failed', conflicted?, detail?}.
+// A conflict leaves the worktree clean (merge aborted) and names the conflicted paths;
+// nothing is pushed. The absorb commit keeps git's own merge message: the qc-gate trailer
+// paragraph lives on the first merge commit, which the pushed history still contains.
+function mergeMovedBase(git, opts, logPath) {
+  const head = headSha(git);
+  if (!head) return { status: 'merge_failed', detail: 'HEAD unknown before absorbing the moved base' };
+  const absorbed = git(['merge', '--no-ff', '--no-edit', opts.baseRef]);
+  if (absorbed.status !== 0) {
+    const paths = conflictPaths(git);
+    if (paths.length > 0) {
+      if (merging(git)) git(['merge', '--abort']);
+      return { status: 'conflict', conflicted: paths };
+    }
+    if (merging(git)) git(['merge', '--abort']);
+    return { status: 'merge_failed', detail: tail(absorbed.stderr || absorbed.stdout) };
+  }
+  fs.appendFileSync(logPath, `absorbed moved base ${opts.baseRef} into ${head} -> ${headSha(git)}\n`);
+  return { status: 'ok' };
 }
 
 function noteMerged(git, taskId) {

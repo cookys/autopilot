@@ -33,7 +33,7 @@ FAIL_SUITES_JSON="$(argv_json "$FAIL_SUITE")"
 OK_CHECKS_JSON="$(checks_json "$OK_CHECK")"
 FAIL_CHECKS_JSON="$(checks_json "$FAIL_CHECK")"
 
-reset_env() { unset LAND_SUITES_CMD LAND_CHECK_CMDS; }
+reset_env() { unset LAND_SUITES_CMD LAND_CHECK_CMDS LAND_NO_SUITES; }
 write_review() { # $1 path $2 verdict
   node -e 'const fs=require("fs"); fs.writeFileSync(process.argv[1], JSON.stringify({verdict:process.argv[2], model:"grok-4.7", runner:"test-runner"}));' "$1" "$2"
 }
@@ -65,7 +65,15 @@ run_land() {
   local out="$TEST_TMP/land.out" err="$TEST_TMP/land.err"
   (
     cd "$work" || exit 99
-    if [ -n "${LAND_SUITES_CMD+x}" ]; then export LAND_BRANCH_SUITES_CMD="$LAND_SUITES_CMD"; else unset LAND_BRANCH_SUITES_CMD; fi
+    # LAND_SUITES_CMD (may be empty) is the suites argv; set-but-empty means no suites
+    # command. LAND_NO_SUITES=1 drops any suites command. Unset falls back to the default.
+    if [ -n "${LAND_NO_SUITES+x}" ]; then
+      unset LAND_BRANCH_SUITES_CMD
+    elif [ -n "${LAND_SUITES_CMD+x}" ]; then
+      export LAND_BRANCH_SUITES_CMD="$LAND_SUITES_CMD"
+    else
+      unset LAND_BRANCH_SUITES_CMD
+    fi
     if [ -n "${LAND_CHECK_CMDS+x}" ]; then export LAND_BRANCH_CHECK_CMDS="$LAND_CHECK_CMDS"; else unset LAND_BRANCH_CHECK_CMDS; fi
     env -u AUTOPILOT_SESSION_ID node "$SCRIPT" "$@"
   ) >"$out" 2>"$err"
@@ -744,6 +752,169 @@ assert_neq "$LAND_RC" "0" "merge-hook-block exits non-zero when Plan: is absent"
 assert_eq "$(jfield status)" "commit_failed" "merge-hook-block status commit_failed"
 assert_contains "$(jfield detail)" "no_plan" "merge-hook-block reports no_plan"
 assert_eq "$(git -C "$BARE" rev-parse develop)" "$BEFORE" "merge-hook-block remote unchanged"
+
+# --- --result-file: tip_verify pass at the branch tip is adopted, suites not re-run ---
+reset_env
+make_repo adopt_ok
+RESULT_OK="$TEST_TMP/result-adopt-ok.json"
+node -e 'const fs=require("fs"); const tip=process.argv[1]; fs.writeFileSync(process.argv[2], JSON.stringify({status:"committed", branch:"feat/land", commit:tip, tip_verify:{status:"pass", commit:tip, source:"flag", commands:[{cmd:"true", rc:0, duration_s:0, tail:"ok"}]}}))' "$FEAT_SHA" "$RESULT_OK"
+REVIEW="$TEST_TMP/review-adopt-ok.json"
+write_review "$REVIEW" SHIP-AS-IS
+# No suites command: the adopted tip_verify is the green; the affected-suites step is skipped.
+LAND_NO_SUITES=1
+LAND_CHECK_CMDS="$OK_CHECKS_JSON"
+BEFORE="$(git -C "$BARE" rev-parse develop)"
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --result-file "$RESULT_OK" --push
+assert_one_json_line "adopt-ok"
+assert_eq "$LAND_RC" "0" "adopt-ok exits 0"
+assert_eq "$(jfield status)" "landed" "adopt-ok landed"
+assert_eq "$(jfield new_red)" "[]" "adopt-ok new_red empty"
+assert_eq "$(git -C "$BARE" rev-parse develop)" "$(git -C "$WORK" rev-parse HEAD)" "adopt-ok pushed the merge"
+
+# --- negative control: tip_verify fail at the tip is verify_not_green, nothing merged ---
+reset_env
+make_repo adopt_fail
+RESULT_FAIL="$TEST_TMP/result-adopt-fail.json"
+node -e 'const fs=require("fs"); const tip=process.argv[1]; fs.writeFileSync(process.argv[2], JSON.stringify({status:"verify_failed", branch:"feat/land", commit:tip, tip_verify:{status:"fail", commit:tip, source:"flag", commands:[{cmd:"false", rc:1, duration_s:0, tail:"boom"}]}}))' "$FEAT_SHA" "$RESULT_FAIL"
+REVIEW="$TEST_TMP/review-adopt-fail.json"
+write_review "$REVIEW" SHIP-AS-IS
+LAND_CHECK_CMDS="$OK_CHECKS_JSON"
+BEFORE="$(git -C "$BARE" rev-parse develop)"
+HEAD_BEFORE="$(git -C "$WORK" rev-parse HEAD)"
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --result-file "$RESULT_FAIL" --push
+assert_one_json_line "adopt-fail"
+assert_neq "$LAND_RC" "0" "adopt-fail exits non-zero"
+assert_eq "$(jfield status)" "verify_not_green" "adopt-fail status"
+assert_eq "$(git -C "$BARE" rev-parse develop)" "$BEFORE" "adopt-fail remote unchanged"
+assert_eq "$(git -C "$WORK" rev-parse HEAD)" "$HEAD_BEFORE" "adopt-fail local HEAD unchanged"
+assert_eq "$(git -C "$WORK" status --porcelain)" "" "adopt-fail work tree clean"
+
+# --- negative control: tip_verify pass at a stale commit (branch moved) is not green ---
+reset_env
+make_repo adopt_stale
+git -C "$WORK" checkout -q feat/land
+printf 'late\n' > "$WORK/c.txt"
+git -C "$WORK" add c.txt
+git -C "$WORK" commit -qm late
+git -C "$WORK" checkout -q develop
+RESULT_STALE="$TEST_TMP/result-adopt-stale.json"
+node -e 'const fs=require("fs"); fs.writeFileSync(process.argv[1], JSON.stringify({status:"committed", branch:"feat/land", commit:process.argv[2], tip_verify:{status:"pass", commit:process.argv[2], source:"flag", commands:[]}}))' "$RESULT_STALE" "$FEAT_SHA"
+REVIEW="$TEST_TMP/review-adopt-stale.json"
+write_review "$REVIEW" SHIP-AS-IS
+LAND_CHECK_CMDS="$OK_CHECKS_JSON"
+BEFORE="$(git -C "$BARE" rev-parse develop)"
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --result-file "$RESULT_STALE" --push
+assert_one_json_line "adopt-stale"
+assert_neq "$LAND_RC" "0" "adopt-stale exits non-zero"
+assert_eq "$(jfield status)" "verify_not_green" "adopt-stale status"
+assert_contains "$(jfield detail)" "stale" "adopt-stale names the stale result"
+assert_eq "$(git -C "$BARE" rev-parse develop)" "$BEFORE" "adopt-stale remote unchanged"
+
+# --- negative control: a result file without tip_verify is verify_not_green ---
+reset_env
+make_repo adopt_missing
+RESULT_MISSING="$TEST_TMP/result-adopt-missing.json"
+printf '%s\n' '{"status":"committed","branch":"feat/land","commit":"x"}' > "$RESULT_MISSING"
+REVIEW="$TEST_TMP/review-adopt-missing.json"
+write_review "$REVIEW" SHIP-AS-IS
+LAND_CHECK_CMDS="$OK_CHECKS_JSON"
+BEFORE="$(git -C "$BARE" rev-parse develop)"
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --result-file "$RESULT_MISSING" --push
+assert_one_json_line "adopt-missing"
+assert_neq "$LAND_RC" "0" "adopt-missing exits non-zero"
+assert_eq "$(jfield status)" "verify_not_green" "adopt-missing status"
+assert_eq "$(git -C "$BARE" rev-parse develop)" "$BEFORE" "adopt-missing remote unchanged"
+
+# --- --suites-result: recorded green suites replace the affected-suites run ---
+reset_env
+make_repo suites_ok
+SUITES_GREEN="$TEST_TMP/suites-green.txt"
+printf '%s\n' 'rc=0 a.test.sh' 'rc=0 b.test.sh' 'summary: 2 run, 0 failed' > "$SUITES_GREEN"
+REVIEW="$TEST_TMP/review-suites-ok.json"
+write_review "$REVIEW" SHIP-AS-IS
+# No suites command at all: the recorded result is the suites outcome.
+LAND_NO_SUITES=1
+LAND_CHECK_CMDS="$OK_CHECKS_JSON"
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --suites-result "$SUITES_GREEN" --push
+assert_one_json_line "suites-ok"
+assert_eq "$LAND_RC" "0" "suites-ok exits 0"
+assert_eq "$(jfield status)" "landed" "suites-ok landed"
+
+# --- negative control: a recorded red suite is new_red even though the file says green elsewhere ---
+reset_env
+make_repo suites_red
+SUITES_RED="$TEST_TMP/suites-red.txt"
+printf '%s\n' 'rc=1 x.test.sh' 'rc=0 y.test.sh' 'summary: 2 run, 1 failed' > "$SUITES_RED"
+REVIEW="$TEST_TMP/review-suites-red.json"
+write_review "$REVIEW" SHIP-AS-IS
+LAND_CHECK_CMDS="$OK_CHECKS_JSON"
+BEFORE="$(git -C "$BARE" rev-parse develop)"
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --suites-result "$SUITES_RED" --push
+assert_one_json_line "suites-red"
+assert_neq "$LAND_RC" "0" "suites-red exits non-zero"
+assert_eq "$(jfield status)" "new_red" "suites-red status"
+assert_eq "$(jfield new_red)" '["x.test.sh"]' "suites-red lists x.test.sh"
+assert_eq "$(git -C "$BARE" rev-parse develop)" "$BEFORE" "suites-red does not push"
+
+# --- --suites-result is usage together with --suites none ---
+reset_env
+make_repo suites_none_conflict
+REVIEW="$TEST_TMP/review-suites-none.json"
+write_review "$REVIEW" SHIP-AS-IS
+BEFORE="$(git -C "$BARE" rev-parse develop)"
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --suites none --suites-result "$SUITES_GREEN" --push
+assert_one_json_line "suites-none-conflict"
+assert_eq "$LAND_RC" "2" "suites-none-conflict exits 2"
+assert_eq "$(jfield status)" "usage" "suites-none-conflict status"
+assert_eq "$(git -C "$BARE" rev-parse develop)" "$BEFORE" "suites-none-conflict nothing merged"
+
+# --- --merge-base-move: a base that moved after the review is absorbed, not a dead end ---
+reset_env
+make_repo absorb
+SIDE="$TEST_TMP/side-absorb"
+git clone -q "$BARE" "$SIDE"
+git -C "$SIDE" checkout -q develop
+printf 'absorbed\n' > "$SIDE/c.txt"
+git -C "$SIDE" add c.txt
+git -C "$SIDE" commit -qm 'absorb me'
+git -C "$SIDE" push -q origin develop
+REVIEW="$TEST_TMP/review-absorb.json"
+write_review "$REVIEW" SHIP-AS-IS
+LAND_SUITES_CMD="$OK_SUITES_JSON"
+LAND_CHECK_CMDS="$OK_CHECKS_JSON"
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --merge-base-move --push
+assert_one_json_line "absorb"
+assert_eq "$LAND_RC" "0" "absorb exits 0"
+assert_eq "$(jfield status)" "landed" "absorb landed"
+REMOTE_TIP="$(git -C "$BARE" rev-parse develop)"
+assert_eq "$REMOTE_TIP" "$(git -C "$WORK" rev-parse HEAD)" "absorb remote tip is the pushed merge"
+assert_eq "$(git -C "$BARE" show develop:c.txt)" "absorbed" "absorb keeps the absorbed change"
+assert_eq "$(git -C "$BARE" show develop:b.txt)" "feature" "absorb keeps the feature file"
+
+# --- negative control: --merge-base-move with a conflicting base is conflict, not a silent merge ---
+reset_env
+make_repo absorb_conflict
+SIDE2="$TEST_TMP/side-absorb-conflict"
+git clone -q "$BARE" "$SIDE2"
+git -C "$SIDE2" checkout -q develop
+printf 'other\n' > "$SIDE2/a.txt"
+git -C "$SIDE2" commit -qam 'other side'
+git -C "$SIDE2" push -q origin develop
+git -C "$WORK" checkout -q feat/land
+printf 'branch-side\n' > "$WORK/a.txt"
+git -C "$WORK" commit -qam 'branch edit'
+git -C "$WORK" checkout -q develop
+REVIEW="$TEST_TMP/review-absorb-conflict.json"
+write_review "$REVIEW" SHIP-AS-IS
+LAND_SUITES_CMD="$OK_SUITES_JSON"
+LAND_CHECK_CMDS="$OK_CHECKS_JSON"
+BEFORE="$(git -C "$BARE" rev-parse develop)"
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --merge-base-move --push
+assert_one_json_line "absorb-conflict"
+assert_neq "$LAND_RC" "0" "absorb-conflict exits non-zero"
+assert_eq "$(jfield status)" "conflict" "absorb-conflict status"
+assert_eq "$(git -C "$WORK" status --porcelain)" "" "absorb-conflict work tree clean"
+assert_eq "$(git -C "$BARE" rev-parse develop)" "$BEFORE" "absorb-conflict remote unchanged"
 
 # --- fail line: stage-event CLI (fake recorder). Sandbox HOME is already TEST_TMP/home. ---
 FAIL_FAKE="$TEST_TMP/stage-event-fake.js"

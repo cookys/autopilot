@@ -95,7 +95,7 @@ const GATEWAY_CAP = 92;
 // name carrying two tokens lands in the earlier one (glm first, then 27b/quasar, then a3b/qwen4).
 const BACKEND_GROUPS = [
   { label: 'glm', cap: 14, tokens: ['glm'] },
-  { label: '27b', cap: 14, tokens: ['27b', 'quasar'] },
+  { label: '27b', cap: 14, tokens: ['27b', 'quasar', 'qwen-local'] },
   { label: 'Qwen4 A3B', cap: 64, tokens: ['a3b', 'qwen4'] },
 ];
 // The window the published numbers were measured over: the board counts a day, the put says 600 s (the task's
@@ -566,8 +566,13 @@ function mergeGateway(boardSeats, identities, map, laneById) {
   const bySeat = new Map();
   for (const s of boardSeats) bySeat.set(s.seat, { ...s });
   const gw = new Map();
+  // A map or label names a lane as `lane:<member>`; the board keys seats by full address. Join them on member.
+  const byMember = new Map();
+  for (const s of boardSeats) { const m = /\/([^/]+)$/.exec(s.seat); if (m) byMember.set(m[1], s.seat); }
   for (const id of identities) {
     const d = decodeIdentity(id, map, laneById);
+    const lane = /^lane:(.+)$/.exec(d.seat);
+    if (lane && byMember.has(lane[1])) d.seat = byMember.get(lane[1]);
     // Several identities can resolve to one seat (an X-Lane identity plus a mapped Bearer key, or two mapped
     // keys for one seat). Overwriting would drop the earlier identity's counts and can fabricate a 不一致
     // mismatch; accumulate instead.
@@ -617,9 +622,11 @@ function groupBackends(backends) {
     const used = num(b.in_use);
     if (used === null) continue;
     totalInUse += used;
-    const name = (str(b.name) || '').toLowerCase();
-    const gi = BACKEND_GROUPS.findIndex((g) => g.tokens.some((t) => name.includes(t)));
-    if (gi === -1) other.push({ name: str(b.name) || '(unknown)', used });
+    // The live gateway names a backend by id (and model); fixtures and older builds use name.
+    const label = str(b.name) || str(b.id) || '(unknown)';
+    const key = `${label} ${str(b.model) || ''}`.toLowerCase();
+    const gi = BACKEND_GROUPS.findIndex((g) => g.tokens.some((t) => key.includes(t)));
+    if (gi === -1) other.push({ name: label, used });
     else groups[gi].used += used;
   }
   return { totalInUse, groups, other };

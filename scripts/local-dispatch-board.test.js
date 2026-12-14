@@ -966,3 +966,27 @@ test('(p) run()/runAsync() do not inherit an ambient LOCAL_GATEWAY_*_URL from pr
     if (prevMap === undefined) delete process.env.LOCAL_GATEWAY_MAP_URL; else process.env.LOCAL_GATEWAY_MAP_URL = prevMap;
   }
 });
+
+test('(m) live gateway shape: backends carry id and model, not name; all three groups classify', () => {
+  const { groupBackends, gatewayLine } = require('./local-dispatch-board');
+  const g = groupBackends([
+    { id: 'flashnext', model: 'flashnext', in_use: 0 },
+    { id: 'c4140-local', model: 'qwen-local', in_use: 2 },
+    { id: 'glm-hostb', model: 'GLM-5.3-Flash', in_use: 3 },
+    { id: 'qwen4-35-a3b_A', model: 'qwen4-a3b', in_use: 1 },
+    { id: 'qwen4-35-a3b_B', model: 'qwen4-a3b', in_use: 1 },
+  ]);
+  assert.deepStrictEqual(g.groups.map((x) => x.used), [3, 2, 2]);
+  assert.deepStrictEqual(g.other, [{ name: 'flashnext', used: 0 }]);
+  assert.match(gatewayLine(g), /^本機引擎在途 7 \/ 92（glm 3\/14、27b 2\/14、Qwen4 A3B 2\/64、其他 0（flashnext 0））/);
+});
+
+test('(n) a mapped lane:<member> label joins the board seat with that member and can flag a mismatch', () => {
+  const { mergeGateway } = require('./local-dispatch-board');
+  const board = [{ seat: 'ns/buildhost-seats/autopilot--claude', running_local: 1, handed_in_today: 0, refills_today: 0 }];
+  const ids = [{ id: 'abcdabcdabcdabcd', label: 'lane:autopilot--claude', in_flight: 0, window_1h: { requests: 0, output_tokens: 0 } }];
+  const r = mergeGateway(board, ids, {}, new Map());
+  assert.strictEqual(r.seats.length, 1);
+  assert.strictEqual(r.mismatches.length, 1);
+  assert.strictEqual(r.mismatches[0].seat, 'ns/buildhost-seats/autopilot--claude');
+});

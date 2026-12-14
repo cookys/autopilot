@@ -1,0 +1,48 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-MUTE8.md@4c593c150cae5a83276f0652ae2e31cc6d2f1e3d#conv-MUTE8",
+  "plan_base_sha": "4c593c150cae5a83276f0652ae2e31cc6d2f1e3d",
+  "trio_artifact": "trio-conv-MUTE8.json",
+  "pm_ruling": "01M97DSFKPQ7W0YRQ3JW7QJXF3",
+  "note": "PM ruling 01M97DSFKPQ7W0YRQ3JW7QJXF3: one single-seat SHIP-AS-IS review (of 0a6cd89ec75917311acb9e5b0f38fce442bee860) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "conv-MUTE8",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "0a6cd89ec75917311acb9e5b0f38fce442bee860",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "🔵 [runtime-fixture-isolation] CUT/FOLLOW-UP startNoStoreRead inherits XDG_RUNTIME_DIR and allocates a different HOME from the directory its callers clean up. start also leaves its temporary directory behind in the failure test. Use one test-owned directory for HOME and XDG_RUNTIME_DIR and register its cleanup. This affects test isolation only.\nclass: test-runtime-isolation\nclass_sites: [\"hooks/lib/seat-auto-restart.test.js:361\",\"hooks/lib/seat-auto-restart.test.js:373\",\"hooks/lib/seat-auto-restart.test.js:397\",\"hooks/lib/seat-auto-restart.test.js:405\",\"hooks/lib/seat-auto-restart.test.js:423\",\"platforms/codex/plugin/hooks/lib/seat-auto-restart.test.js:361\",\"platforms/codex/plugin/hooks/lib/seat-auto-restart.test.js:373\",\"platforms/codex/plugin/hooks/lib/seat-auto-restart.test.js:397\",\"platforms/codex/plugin/hooks/lib/seat-auto-restart.test.js:405\",\"platforms/codex/plugin/hooks/lib/seat-auto-restart.test.js:423\"]\n🔵 [store-reader-environment] CUT/FOLLOW-UP The store negative control inherits AUTOPILOT_HANDOFF_READER. A parent setting of legacy can route both negatives through the legacy branch and leave the store guard untested. Explicitly select store mode in the first negative control. This concerns negative-control strength only.\nclass: inherited-reader-mode\nclass_sites: [\"hooks/lib/seat-auto-restart.test.js:413\",\"platforms/codex/plugin/hooks/lib/seat-auto-restart.test.js:413\"]",
+      "findings_list": [
+        "🔵 [runtime-fixture-isolation] CUT/FOLLOW-UP startNoStoreRead inherits XDG_RUNTIME_DIR and allocates a different HOME from the directory its callers clean up. start also leaves its temporary directory behind in the failure test. Use one test-owned directory for HOME and XDG_RUNTIME_DIR and register its cleanup. This affects test isolation only.\nclass: test-runtime-isolation\nclass_sites: [\"hooks/lib/seat-auto-restart.test.js:361\",\"hooks/lib/seat-auto-restart.test.js:373\",\"hooks/lib/seat-auto-restart.test.js:397\",\"hooks/lib/seat-auto-restart.test.js:405\",\"hooks/lib/seat-auto-restart.test.js:423\",\"platforms/codex/plugin/hooks/lib/seat-auto-restart.test.js:361\",\"platforms/codex/plugin/hooks/lib/seat-auto-restart.test.js:373\",\"platforms/codex/plugin/hooks/lib/seat-auto-restart.test.js:397\",\"platforms/codex/plugin/hooks/lib/seat-auto-restart.test.js:405\",\"platforms/codex/plugin/hooks/lib/seat-auto-restart.test.js:423\"]",
+        "🔵 [store-reader-environment] CUT/FOLLOW-UP The store negative control inherits AUTOPILOT_HANDOFF_READER. A parent setting of legacy can route both negatives through the legacy branch and leave the store guard untested. Explicitly select store mode in the first negative control. This concerns negative-control strength only.\nclass: inherited-reader-mode\nclass_sites: [\"hooks/lib/seat-auto-restart.test.js:413\",\"platforms/codex/plugin/hooks/lib/seat-auto-restart.test.js:413\"]"
+      ],
+      "no_finding_proof": "checked=resume invocation, resolved-seat negative controls, existing assertions and Codex mirror parity; evidence=the failure test retains the seat-resume assertion and adds an observed PM-resume invocation, both empty-handoff cases inspect actual event-file absence, and the supplied mirrored changes match; conclusion=the diff changes tests only, preserves existing gates and exposes no reachable product failure under the frozen review criteria",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-7Oxirm",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "743730c531ad8ea19034aed862ef223cefdab6ccc75fd4ec179c11ddb1cd68c5",
+      "head_sha": "0a6cd89ec75917311acb9e5b0f38fce442bee860"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/lib/pm-resume.js",
+      "mode": "100644",
+      "before": "3a530ff09677f7608a4437e97a3e8b2221bd8aac",
+      "after": "7d9862d901728387ff59a8c4eb22f14af7bf42ba"
+    },
+    {
+      "path": "hooks/lib/seat-auto-restart.js",
+      "mode": "100644",
+      "before": "d28b75a5e362f31703997808a82ae7d2902366d8",
+      "after": "c8d3c31871c2ad69ccc0695e5d7f281d2ab2786c"
+    }
+  ]
+}

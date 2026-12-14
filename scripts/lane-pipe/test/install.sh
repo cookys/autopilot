@@ -30,7 +30,7 @@ server.listen(0, '127.0.0.1', async () => {
     // their own file (or /dev/null) and set HOME to an empty dir;
     // GIT_CONFIG_NOSYSTEM=1 in env keeps a system-provided identity from
     // masking the expected failure.
-    fs.writeFileSync(root+'/.gitconfig','[user]\n\tname = Installer Fixture\n\temail = installer@example.invalid\n')
+    fs.writeFileSync(root+'/.gitconfig','[user]\n\tname = Installer Fixture\n\temail = t@t\n')
     fs.mkdirSync(root+'/empty-home')
     const args = ['install.sh','--seat','host/seat','--repo',root,'--hetero-clone',root,
       '--worktree-root',root+'/work trees','--state-dir',root+'/state','--quota','2',
@@ -63,12 +63,12 @@ server.listen(0, '127.0.0.1', async () => {
     // whitespace-only value (" ") passes a -n length test, yet Git rejects
     // both during dispatch commits. The name is refused empty, with quoted
     // whitespace, and the email is refused explicitly empty (valid name).
-    await expectIdRefusal('empty-name', '[user]\n\tname =\n\temail = installer@example.invalid\n')
-    await expectIdRefusal('whitespace-name', '[user]\n\tname = " \\t "\n\temail = installer@example.invalid\n')
+    await expectIdRefusal('empty-name', '[user]\n\tname =\n\temail = t@t\n')
+    await expectIdRefusal('whitespace-name', '[user]\n\tname = " \\t "\n\temail = t@t\n')
     await expectIdRefusal('empty-email', '[user]\n\tname = Installer Fixture\n\temail =\n')
     // (c) per-key isolation: each fixture removes exactly one key, so deleting
     // either individual lookup turns its control red.
-    await expectIdRefusal('name-only', '[user]\n\temail = installer@example.invalid\n')
+    await expectIdRefusal('name-only', '[user]\n\temail = t@t\n')
     await expectIdRefusal('email-only', '[user]\n\tname = Installer Fixture\n')
     const {stdout} = await install()
     for (const key of ['git identity','dispatch-hetero.sh','fleet','node','git','gateway'])

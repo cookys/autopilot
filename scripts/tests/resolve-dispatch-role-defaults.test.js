@@ -69,6 +69,34 @@ test('foreman selects available rungs and falls through when removed or skipped'
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+// astra foreman-broker-route negative control: the cursor rung serves grok-4.7-low, but
+// with the broker socket present dispatch-hetero takes the broker arm, which requires a
+// composer model (cursor_is_broker_model: ^composer-) — the rung would die_precondition
+// at dispatch time. The ladder must skip the cursor rung while the socket exists.
+test('foreman: cursor rung is skipped while the broker socket exists', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'foreman-broker-'));
+  const grok = path.join(dir, 'grok');
+  const cursor = path.join(dir, 'cursor-agent');
+  const sock = path.join(dir, 'broker.sock');
+  fs.writeFileSync(grok, '#!/bin/sh\n', { mode: 0o755 });
+  fs.writeFileSync(cursor, '#!/bin/sh\n', { mode: 0o755 });
+  const env = { GROK_BIN: grok, CURSOR_AGENT_BIN: cursor, MODEL_ROUTING_CONFIG_OVERRIDE: '/dev/null',
+    AUTOPILOT_FOREMAN_SKIP: 'grok', AUTOPILOT_LOCAL_FIRST: '0' };
+  try {
+    // No socket: the cursor rung is eligible (the baseline the fix must not break).
+    const noSock = run(['--role', 'foreman'], { ...env, AUTOPILOT_CURSOR_BROKER_SOCK: path.join(dir, 'absent.sock') });
+    assert.equal(noSock.runner, 'cursor');
+    assert.equal(noSock.model, 'grok-4.7-low');
+    // Socket present: the cursor rung must be skipped — the table default takes over.
+    // Negative control: remove the broker-socket check in resolve-dispatch.sh and this
+    // case gets runner=cursor again (red).
+    fs.writeFileSync(sock, '');
+    const withSock = run(['--role', 'foreman'], { ...env, AUTOPILOT_CURSOR_BROKER_SOCK: sock });
+    assert.equal(withSock.runner, 'codex');
+    assert.equal(withSock.model, 'gpt-6.1-terra');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('foreman: excluded-but-installed grok falls to the cursor rung, not the table default', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'foreman-excl-'));
   const grok = path.join(dir, 'grok');

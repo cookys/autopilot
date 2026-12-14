@@ -1019,9 +1019,24 @@ review_passed() {
 }
 
 REVIEW_RESENT=0
+# astra review-resend-history: the re-send overwrites REVIEW_LOG/REVIEW_STARTED/REVIEW_ENDED
+# (run_review reassigns them), so the first attempt's record is captured here BEFORE the
+# re-send runs, and the re-send's own record separately. Each call site then records the
+# first attempt and the re-send as two steps in chronological order, each with its own
+# log path and timestamps — never one attempt's numbers copied onto the other, and never
+# the re-send recorded before the attempt it re-sends.
+REVIEW_FIRST_LOG=""
+REVIEW_FIRST_STARTED=""
+REVIEW_FIRST_ENDED=""
+REVIEW_RESEND_LOG=""
+REVIEW_RESEND_STARTED=""
+REVIEW_RESEND_ENDED=""
 review_with_retry() {
-  local resent=0
+  REVIEW_FIRST_LOG="$1"
+  REVIEW_RESEND_LOG=""
   run_review "$@"
+  REVIEW_FIRST_STARTED="$REVIEW_STARTED"
+  REVIEW_FIRST_ENDED="$REVIEW_ENDED"
   # depth0-E (2): status=no_verdict means the review produced NO verdict at all (transport,
   # timeout, unparseable, untrusted workspace) — it is not a judgement about the branch, so
   # the ladder must not read it as findings. Re-send the SAME review once, same seat, same
@@ -1032,7 +1047,11 @@ review_with_retry() {
     { printf '\n--- no_verdict: re-sending the same review once ---\n'; } >>"$REVIEW_LOG" 2>/dev/null || true
     REVIEW_STDOUT_NV="$(mktemp -t ticket-run-review-nv-XXXXXX.out)"
     run_review "$REVIEW_LOG" "$REVIEW_STDOUT_NV"
-    resent=1
+    # astra review-resend-history: keep the re-send's own log/timestamps so the resend step
+    # records the second attempt, not a copy of the first.
+    REVIEW_RESEND_LOG="$REVIEW_LOG"
+    REVIEW_RESEND_STARTED="$REVIEW_STARTED"
+    REVIEW_RESEND_ENDED="$REVIEW_ENDED"
   fi
   # ok only for SHIP-AS-IS. rc=0 with any other verdict is needs_fix, never ok.
   if review_passed; then
@@ -1041,9 +1060,6 @@ review_with_retry() {
     REVIEW_STEP_STATUS="rc=$REVIEW_RC"
   else
     REVIEW_STEP_STATUS="needs_fix"
-  fi
-  if [ "$resent" = 1 ]; then
-    record_step "review_resend" "$REVIEW_STEP_STATUS" "$HEAD_SHA" "$REVIEW_LOG" "$REVIEW_STARTED" "$REVIEW_ENDED"
   fi
 }
 
@@ -1062,7 +1078,12 @@ fi
 REVIEW_STDOUT="$(mktemp -t ticket-run-review-XXXXXX.out)"
 review_with_retry "$REVIEW_LOG" "$REVIEW_STDOUT"
 LAST_REVIEW="$(review_receipt_path "$VERDICT")"
-record_step "review" "$REVIEW_STEP_STATUS" "$HEAD_SHA" "$REVIEW_LOG" "$REVIEW_STARTED" "$REVIEW_ENDED"
+# astra review-resend-history: record the FIRST attempt, then the re-send (if any), each
+# with its own log path and timestamps — never one attempt's numbers copied onto the other.
+record_step "review" "$REVIEW_STEP_STATUS" "$HEAD_SHA" "$REVIEW_FIRST_LOG" "$REVIEW_FIRST_STARTED" "$REVIEW_FIRST_ENDED"
+if [ -n "$REVIEW_RESEND_LOG" ]; then
+  record_step "review_resend" "$REVIEW_STEP_STATUS" "$HEAD_SHA" "$REVIEW_RESEND_LOG" "$REVIEW_RESEND_STARTED" "$REVIEW_RESEND_ENDED"
+fi
 intake_comment "review" "$HEAD_SHA12" "$LAST_REVIEW" "-" "-" "-" "ticket"
 
 if review_passed; then
@@ -1155,7 +1176,12 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
     REVIEW_STEP_STATUS="needs_fix_r2"
   fi
   LAST_REVIEW="$(review_receipt_path "$VERDICT")"
-  record_step "review_r$ROUNDS" "$REVIEW_STEP_STATUS" "$HEAD_SHA" "$REVIEW_LOG_R2" "$REVIEW_STARTED" "$REVIEW_ENDED"
+  # astra review-resend-history: round 2 keeps its own history too — the first attempt of
+  # the round, then the resend (if any), each with its own log and timestamps.
+  record_step "review_r$ROUNDS" "$REVIEW_STEP_STATUS" "$HEAD_SHA" "$REVIEW_FIRST_LOG" "$REVIEW_FIRST_STARTED" "$REVIEW_FIRST_ENDED"
+  if [ -n "$REVIEW_RESEND_LOG" ]; then
+    record_step "review_r${ROUNDS}_resend" "$REVIEW_STEP_STATUS" "$HEAD_SHA" "$REVIEW_RESEND_LOG" "$REVIEW_RESEND_STARTED" "$REVIEW_RESEND_ENDED"
+  fi
   intake_comment "review" "$HEAD_SHA12" "$LAST_REVIEW" "-" "-" "-" "ticket"
   if review_passed; then
     break # shipped: fall through to the suites gate

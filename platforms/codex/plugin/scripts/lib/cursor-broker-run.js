@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-// Invoked ONLY through dispatch-hetero's group-wrapper seam. Every shared-root
+// Invoked through dispatch-hetero's broker seam. Every shared-root
 // and socket operation lives here, including cleanup of the clone we create.
 const fs = require('fs');
 const path = require('path');
@@ -15,7 +15,11 @@ async function run([worktree, promptFile, model, timeout, runId, out, runner = '
   const clone = path.join(root, runId);
   const git = (args, opts = {}) => {
     const r = spawnSync('git', args, { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, ...opts });
-    if (r.error || r.status !== 0) throw new Error(`${runner} broker git operation failed`);
+    if (r.error || r.status !== 0) {
+      const subcommand = args[0] === '-c' || args[0] === '-C' ? args[2] : args[0];
+      const stderr = (r.stderr || r.error?.message || '').split(/\r?\n/, 1)[0].slice(0, 200);
+      throw new Error(`${runner} broker git operation failed: git ${subcommand} rc=${r.status}: ${stderr}`);
+    }
     return r.stdout.trim();
   };
   process.umask(0o007);

@@ -245,18 +245,9 @@ printf '{"assignee":{"member":"alpha"},"comments":[{"tags":[],"text":"the lane f
 out="$(bash "$SCRIPT" --seat alpha --json)"
 assert_contains "$out" '"why":"progress"' 'case10c: empty tags with keyword text counts'
 rm -f "$FAKE_DIR/show"
-# 11. progress-only tickets join refill's --exclude, and the progress verdict cache is REUSED ACROSS
-# SEATS: the seen file is created once per sweep (outside the seat loop) while the probe cost is per
-# ticket, so seat alpha's pre-dispatch probe loop caches four verdicts that seat beta's loop then
-# reuses. One fleet read per ticket per sweep is the cache's whole job, and BOTH seats must be swept:
-# under --seat alpha alone each id is looked up exactly once, the cache never hits, and the read
-# count below would stay green with the cache deleted (the old case 11 ran one seat and proved
-# nothing). The manifest is deliberately NOT planted here: a manifest hit short-circuits the progress
-# probe for that id, and with one manifest ticket in the queue the read count would not move.
-# Negative controls: (a) drop the pre-dispatch probe loop and the progress ids leave --exclude;
-# (b) make the verdict lookup never hit — `sed 's/if \[ "\$seen_id" = "\$1" \]; then/if false; then/'`
-# on the cache guard in scripts/refill-sweep.sh — and the four reads become eight while every verdict
-# stays correct, so ONLY the read-count assertion goes red (shown below, then restored).
+# 11. A manifest-active ticket short-circuits the progress probe and joins --exclude alongside
+# three progress-only tickets. Both seats share the progress verdict cache: disabling it doubles
+# the three fleet reads to six, while removing the manifest short-circuit increases them to four.
 cat > "$FAKE_DIR/fleet" <<'FLEET'
 #!/usr/bin/env bash
 case "$1 $2" in
@@ -279,24 +270,26 @@ printf '{"assignee":{"member":"alpha"},"comments":[{"text":"lane progress update
 # Both seats mapped to this repo, and no --seat: the sweep walks alpha then beta over the same
 # stubbed queue, so the second seat's probe loop is served entirely from the first seat's cache.
 printf 'alpha\t%s\nbeta\t%s\n' "$REPO_ROOT" "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
+printf '{"schema":1,"run_id":"r-mfst","role":"implementer","fleet_task":"%s","pid":%d,"ended_at":null}\n' "$TICKET" "$$" > "$RUNS/r-mfst.manifest.json"
 : > "$FAKE_DIR/show-reads"
+: > "$FAKE_CALLS"
 make_locks 0
 out="$(bash "$SCRIPT" --json)"
 assert_contains "$out" '"why":"progress"' 'case11: progress ticket skipped as running'
-# Both seats report every open ticket as progress-running. One row per seat on its own line, so the
-# skip reasons are counted by occurrence (grep -c would count the two LINES, not the eight reasons).
-assert_eq "$(printf '%s\n' "$out" | grep -o '"why":"progress"' | wc -l | tr -d ' ')" '8' 'case11: both seats skip all four progress tickets'
-assert_eq "$(printf '%s\n' "$out" | grep -o '"progress":4' | wc -l | tr -d ' ')" '2' 'case11: both seats count four in running_source'
-# --exclude must carry the progress tickets plus the sweep ticket. Per-id membership is asserted
-# instead of one exact string: the seat's live-scan also contributes this repo's own worktree ids
-# (case 10's fixture worktree carries $TICKET), so the list is not a closed set.
-exclude_line="$(grep -o -- '--exclude [^ ]*' "$FAKE_CALLS" | head -n 1)"
-for id in 01AAAAAAAAAAAAAAAAAAAAAAAA 01BBBBBBBBBBBBBBBBBBBBBBBB 01CCCCCCCCCCCCCCCCCCCCCCCC "$TICKET"; do
-  assert_contains "$exclude_line" "$id" "case11: --exclude carries sweep ticket id $id"
+# Count occurrences rather than lines because each seat emits one JSON row.
+assert_eq "$(printf '%s\n' "$out" | grep -o '"why":"progress"' | wc -l | tr -d ' ')" '6' 'case11: both seats skip three progress tickets'
+assert_eq "$(printf '%s\n' "$out" | grep -o '"progress":3' | wc -l | tr -d ' ')" '2' 'case11: both seats count three in running_source'
+# Each seat must exclude the manifest ticket and all three progress tickets.
+exclude_lines="$(grep -o -- '--exclude [^ ]*' "$FAKE_CALLS")"
+assert_eq "$(printf '%s\n' "$exclude_lines" | grep -c '^--exclude ')" '2' 'case11: both seats pass --exclude'
+for seat in 1 2; do
+  exclude_line="$(printf '%s\n' "$exclude_lines" | sed -n "${seat}p")"
+  for id in 01AAAAAAAAAAAAAAAAAAAAAAAA 01BBBBBBBBBBBBBBBBBBBBBBBB 01CCCCCCCCCCCCCCCCCCCCCCCC "$TICKET"; do
+    assert_contains "$exclude_line" "$id" "case11: seat $seat --exclude carries ticket id $id"
+  done
 done
-# Four reads, not eight: beta reuses the verdicts alpha cached. Without the cache every id is
-# probed once per seat, and the count doubles while the verdicts (above) are unchanged.
-assert_eq "$(wc -l < "$FAKE_DIR/show-reads" | tr -d ' ')" '4' 'case11: verdict cache keeps one fleet read per ticket per sweep'
+assert_eq "$(wc -l < "$FAKE_DIR/show-reads" | tr -d ' ')" '3' 'case11: manifest short-circuit and verdict cache limit fleet reads'
+rm -f "$RUNS/r-mfst.manifest.json"
 # Restore the single-seat map the cases below (and the lock-contention case) expect.
 printf 'alpha\t%s\n' "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
 rm -f "$FAKE_DIR/show" "$FAKE_DIR/show-reads"

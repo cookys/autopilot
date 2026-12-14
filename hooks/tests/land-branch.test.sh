@@ -761,7 +761,7 @@ node -e 'const fs=require("fs"); const tip=process.argv[1]; fs.writeFileSync(pro
 REVIEW="$TEST_TMP/review-adopt-ok.json"
 write_review "$REVIEW" SHIP-AS-IS
 # No suites command: the adopted tip_verify is the green; the affected-suites step is skipped.
-LAND_NO_SUITES=1
+LAND_SUITES_CMD="$FAIL_SUITES_JSON"
 LAND_CHECK_CMDS="$OK_CHECKS_JSON"
 BEFORE="$(git -C "$BARE" rev-parse develop)"
 run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --result-file "$RESULT_OK" --push
@@ -781,13 +781,30 @@ write_review "$REVIEW" SHIP-AS-IS
 LAND_CHECK_CMDS="$OK_CHECKS_JSON"
 BEFORE="$(git -C "$BARE" rev-parse develop)"
 HEAD_BEFORE="$(git -C "$WORK" rev-parse HEAD)"
+SYMBOL_BEFORE="$(git -C "$WORK" symbolic-ref HEAD)"
+CONTENT_BEFORE="$(cat "$WORK/a.txt")"
 run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --result-file "$RESULT_FAIL" --push
 assert_one_json_line "adopt-fail"
 assert_neq "$LAND_RC" "0" "adopt-fail exits non-zero"
 assert_eq "$(jfield status)" "verify_not_green" "adopt-fail status"
 assert_eq "$(git -C "$BARE" rev-parse develop)" "$BEFORE" "adopt-fail remote unchanged"
 assert_eq "$(git -C "$WORK" rev-parse HEAD)" "$HEAD_BEFORE" "adopt-fail local HEAD unchanged"
+assert_eq "$(git -C "$WORK" symbolic-ref HEAD)" "$SYMBOL_BEFORE" "adopt-fail symbolic HEAD unchanged"
+assert_eq "$(cat "$WORK/a.txt")" "$CONTENT_BEFORE" "adopt-fail contents unchanged"
+assert_file_absent "$WORK/b.txt" "adopt-fail feature content absent"
 assert_eq "$(git -C "$WORK" status --porcelain)" "" "adopt-fail work tree clean"
+
+# Malformed JSON status must be rejected without throwing.
+reset_env
+make_repo adopt_malformed
+RESULT_MALFORMED="$TEST_TMP/result-malformed.json"
+printf '%s\n' '{"tip_verify":{"toString":null}}' > "$RESULT_MALFORMED"
+REVIEW="$TEST_TMP/review-malformed.json"
+write_review "$REVIEW" SHIP-AS-IS
+LAND_CHECK_CMDS="$OK_CHECKS_JSON"
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --result-file "$RESULT_MALFORMED" --push
+assert_neq "$LAND_RC" "0" "adopt-malformed exits non-zero"
+assert_eq "$(jfield status)" "verify_not_green" "adopt-malformed status"
 
 # --- negative control: tip_verify pass at a stale commit (branch moved) is not green ---
 reset_env
@@ -809,6 +826,20 @@ assert_neq "$LAND_RC" "0" "adopt-stale exits non-zero"
 assert_eq "$(jfield status)" "verify_not_green" "adopt-stale status"
 assert_contains "$(jfield detail)" "stale" "adopt-stale names the stale result"
 assert_eq "$(git -C "$BARE" rev-parse develop)" "$BEFORE" "adopt-stale remote unchanged"
+
+# A hexadecimal tag must not impersonate the recorded commit, and abbreviations fail closed.
+reset_env
+make_repo adopt_hex_tag
+git -C "$WORK" tag deadbeef "$FEAT_SHA"
+REVIEW="$TEST_TMP/review-hex.json"
+write_review "$REVIEW" SHIP-AS-IS
+LAND_CHECK_CMDS="$OK_CHECKS_JSON"
+for RECORDED in deadbeef "${FEAT_SHA:0:12}"; do
+  RESULT_HEX="$TEST_TMP/result-hex.json"
+  node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({tip_verify:{status:"pass",commit:process.argv[2]}}))' "$RESULT_HEX" "$RECORDED"
+  run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --result-file "$RESULT_HEX" --push
+  assert_eq "$(jfield status)" "verify_not_green" "hex tag and abbreviated SHA rejected"
+done
 
 # --- negative control: a result file without tip_verify is verify_not_green ---
 reset_env
@@ -833,7 +864,7 @@ printf '%s\n' 'rc=0 a.test.sh' 'rc=0 b.test.sh' 'summary: 2 run, 0 failed' > "$S
 REVIEW="$TEST_TMP/review-suites-ok.json"
 write_review "$REVIEW" SHIP-AS-IS
 # No suites command at all: the recorded result is the suites outcome.
-LAND_NO_SUITES=1
+LAND_SUITES_CMD="$FAIL_SUITES_JSON"
 LAND_CHECK_CMDS="$OK_CHECKS_JSON"
 run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --suites-result "$SUITES_GREEN" --push
 assert_one_json_line "suites-ok"
@@ -855,6 +886,20 @@ assert_neq "$LAND_RC" "0" "suites-red exits non-zero"
 assert_eq "$(jfield status)" "new_red" "suites-red status"
 assert_eq "$(jfield new_red)" '["x.test.sh"]' "suites-red lists x.test.sh"
 assert_eq "$(git -C "$BARE" rev-parse develop)" "$BEFORE" "suites-red does not push"
+
+# Incomplete and empty evidence cannot establish a green suite run.
+for evidence in missing empty; do
+  reset_env
+  make_repo "suites_$evidence"
+  INCOMPLETE="$TEST_TMP/suites-$evidence.txt"
+  if [ "$evidence" = missing ]; then printf '%s\n' 'summary: 1 run, 1 failed' > "$INCOMPLETE"; else : > "$INCOMPLETE"; fi
+  REVIEW="$TEST_TMP/review-$evidence.json"
+  write_review "$REVIEW" SHIP-AS-IS
+  LAND_CHECK_CMDS="$OK_CHECKS_JSON"
+  run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --suites-result "$INCOMPLETE" --push
+  assert_neq "$LAND_RC" "0" "suites-$evidence rejected"
+  assert_eq "$(jfield status)" "usage" "suites-$evidence status"
+done
 
 # --- --suites-result is usage together with --suites none ---
 reset_env
@@ -890,6 +935,75 @@ REMOTE_TIP="$(git -C "$BARE" rev-parse develop)"
 assert_eq "$REMOTE_TIP" "$(git -C "$WORK" rev-parse HEAD)" "absorb remote tip is the pushed merge"
 assert_eq "$(git -C "$BARE" show develop:c.txt)" "absorbed" "absorb keeps the absorbed change"
 assert_eq "$(git -C "$BARE" show develop:b.txt)" "feature" "absorb keeps the feature file"
+
+# A check fails only after both the feature and newly advanced base are present.
+reset_env
+make_repo absorb_combined
+SIDE="$TEST_TMP/side-absorb-combined"
+git clone -q "$BARE" "$SIDE"
+git -C "$SIDE" checkout -q develop
+ADVANCE_COMBINED="$TEST_TMP/advance-combined.sh"
+cat > "$ADVANCE_COMBINED" <<EOF
+#!/bin/bash
+if [ ! -e "$TEST_TMP/advanced-once" ]; then
+  touch "$TEST_TMP/advanced-once"
+  echo combined > "$SIDE/c.txt"
+  git -C "$SIDE" add c.txt
+  git -C "$SIDE" commit -qm advance
+  git -C "$SIDE" push -q origin develop
+fi
+if [ -f b.txt ] && [ -f c.txt ]; then exit 1; fi
+exit 0
+EOF
+chmod +x "$ADVANCE_COMBINED"
+REVIEW="$TEST_TMP/review-absorb-combined.json"
+write_review "$REVIEW" SHIP-AS-IS
+LAND_SUITES_CMD="$OK_SUITES_JSON"
+LAND_CHECK_CMDS="$(checks_json "$ADVANCE_COMBINED")"
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --merge-base-move --push
+assert_neq "$LAND_RC" "0" "absorb-combined rejected"
+assert_eq "$(jfield status)" "check_failed" "absorb-combined check failed"
+assert_eq "$(git -C "$BARE" log -1 --format=%s develop)" "advance" "absorb-combined not pushed"
+
+# Recorded evidence cannot cover the combined tree after the base advances.
+for EVIDENCE_KIND in result suites; do
+  reset_env
+  make_repo "absorb_evidence_$EVIDENCE_KIND"
+  SIDE="$TEST_TMP/side-evidence-$EVIDENCE_KIND"
+  git clone -q "$BARE" "$SIDE"
+  git -C "$SIDE" checkout -q develop
+  ADVANCE="$TEST_TMP/advance-evidence-$EVIDENCE_KIND.sh"
+  cat > "$ADVANCE" <<EOF
+#!/bin/bash
+if [ ! -e "$TEST_TMP/advanced-$EVIDENCE_KIND" ]; then
+  touch "$TEST_TMP/advanced-$EVIDENCE_KIND"
+  echo advanced > "$SIDE/c.txt"
+  git -C "$SIDE" add c.txt
+  git -C "$SIDE" commit -qm advance
+  git -C "$SIDE" push -q origin develop
+fi
+EOF
+  chmod +x "$ADVANCE"
+  COMBINED_SUITE="$TEST_TMP/combined-suite-$EVIDENCE_KIND.sh"
+  printf '%s\n' '#!/bin/bash' 'if [ -f b.txt ] && [ -f c.txt ]; then echo "rc=1 combined.test.sh"; exit 1; fi' 'echo "rc=0 combined.test.sh"' > "$COMBINED_SUITE"
+  chmod +x "$COMBINED_SUITE"
+  REVIEW="$TEST_TMP/review-evidence-$EVIDENCE_KIND.json"
+  write_review "$REVIEW" SHIP-AS-IS
+  LAND_SUITES_CMD="$(argv_json "$COMBINED_SUITE")"
+  LAND_CHECK_CMDS="$(checks_json "$ADVANCE")"
+  if [ "$EVIDENCE_KIND" = result ]; then
+    EVIDENCE="$TEST_TMP/result-evidence.json"
+    node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({tip_verify:{status:"pass",commit:process.argv[2]}}))' "$EVIDENCE" "$FEAT_SHA"
+    EVIDENCE_FLAG=--result-file
+  else
+    EVIDENCE="$TEST_TMP/suites-evidence.txt"
+    printf 'rc=0 combined.test.sh\nsummary: 1 run, 0 failed\n' > "$EVIDENCE"
+    EVIDENCE_FLAG=--suites-result
+  fi
+  run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 "$EVIDENCE_FLAG" "$EVIDENCE" --merge-base-move --push
+  assert_eq "$(jfield status)" "new_red" "absorbed $EVIDENCE_KIND reruns suites"
+  assert_eq "$(git -C "$BARE" log -1 --format=%s develop)" "advance" "absorbed $EVIDENCE_KIND does not push"
+done
 
 # --- negative control: --merge-base-move with a conflicting base is conflict, not a silent merge ---
 reset_env

@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-14-conv-LDB5.md@300ca78daa2173e50582fef6c41e05e9e4d1bba3#conv-LDB5",
+  "plan_base_sha": "300ca78daa2173e50582fef6c41e05e9e4d1bba3",
+  "trio_artifact": "trio-conv-LDB5.json",
+  "pm_ruling": "01M9RV2CCT0277WAK3HBD3VGRN",
+  "note": "PM ruling 01M9RV2CCT0277WAK3HBD3VGRN: one single-seat SHIP-AS-IS review (of 85fd596c1e5b94b11f27eefb8391bd6901ac3e9f) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "conv-LDB5",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "85fd596c1e5b94b11f27eefb8391bd6901ac3e9f",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/local-dispatch-board.js, platforms/codex/plugin/scripts/local-dispatch-board.js, and scripts/local-dispatch-board.test.js across BACKEND_GROUPS/groupBackends, decodeIdentity/mergeGateway lane:<member> join and unregistered separation, main JSON/plain output, mirror parity, and negative-control test coverage; evidence=both script mirrors share identical git blob hashes (5dde54daf8..e6d7ccc8e2), backend counts and unregistered totals are dynamically accumulated from input fixtures rather than hardcoded, reverting any of the three production fixes breaks tests (m), (n), (d)/(k)/(l), or the new unregistered/no-id tests, and updated tests (d)/(e)/(k)/(l) preserve or tighten assertions without relaxing existing gates; conclusion=all LDB5 acceptance requirements and review-focus invariants are met with no in-scope MUST-FIX defect remaining",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-fBpJdA",
+      "error": null,
+      "usage": {
+        "total_tokens": 34044,
+        "input_tokens": 9030,
+        "output_tokens": 25014,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "3cf52d76e91092444db634529ad3a149f2f4f2d049eeed8c7e3f9f62ee2838d8",
+      "head_sha": "85fd596c1e5b94b11f27eefb8391bd6901ac3e9f"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/local-dispatch-board.js",
+      "mode": "100644",
+      "before": "5dde54daf852b87bc2da4257a9bdcc969db907ee",
+      "after": "e6d7ccc8e2614530b65b9cd93a3c7aa09200eb48"
+    }
+  ]
+}

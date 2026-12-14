@@ -747,6 +747,58 @@ test('(k) cap demotion: coverage/no-scenario blockers become notes with a draft;
     assert.equal(draft.demotions[0].reason, 'coverage_class');
     assert.equal(covNoScenario.cap_demotions.length, 1, 'the receipt records the cap demotion');
 
+    // review astra D0R cap-stamp-precedence: a coverage-class finding WITHOUT a scenario is
+    // stamped no_reachable_scenario AT ADMISSION (admission never demotes coverage early, but the
+    // no-scenario rule stamps it Minor at every admission). At the cap the shared precedence rule
+    // applies to stamped findings too — coverage outranks the stale stamp — so the cap draft and
+    // the convergence arithmetic (loop-convergence classifyFindings, which assigns coverage_class
+    // to the same input) agree on the reason. Collect-to-finalize regression: the draft reason
+    // must be coverage_class, and the finding must agree with the convergence assignment for the
+    // same input. Negative control: revert capDemoteDecision to preserve the stamp and the
+    // draft/receipt reason flips to no_reachable_scenario (red) while convergence says
+    // coverage_class — the drift the finding names.
+    const covStamped = runCapCase('k-cov-stamped', [
+      { class: 'test-coverage', class_sites: ['c.js:1'], severity: 'Major', text: 'coverage gap in c.js with no scenario (admission-stamped note)' },
+    ]);
+    assert.equal(covStamped.collectedFindings.length, 1);
+    assert.equal(covStamped.collectedFindings[0].severity, 'Minor',
+      `the admission-stamped coverage note must stay Minor, got ${covStamped.collectedFindings[0].severity}`);
+    assert.equal(covStamped.collectedFindings[0].demoted_to_note, true,
+      'the no-scenario rule stamps the coverage note at admission');
+    assert.equal(covStamped.verdict, 'SHIP-AS-IS', `a stamped coverage note must not block at the cap, got ${covStamped.verdict}`);
+    const stampedDraftPath = path.join(ctx.ledgerDir, 'review-k-cov-stamped', 'cap-followup-draft.json');
+    assert.equal(fs.existsSync(stampedDraftPath), true, 'the follow-up ticket draft must be written for the stamped coverage note');
+    const stampedDraft = JSON.parse(fs.readFileSync(stampedDraftPath, 'utf8'));
+    assert.equal(stampedDraft.demotions.length, 1);
+    // THE regression: coverage precedence at the cap, agreement with convergence.
+    assert.equal(stampedDraft.demotions[0].reason, 'coverage_class',
+      `the cap draft must apply coverage precedence to the stamped finding (review astra D0R cap-stamp-precedence), got ${stampedDraft.demotions[0].reason}`);
+    assert.equal(covStamped.cap_demotions.length, 1);
+    assert.equal(covStamped.cap_demotions[0].reason, 'coverage_class',
+      `the receipt must record the same coverage-precedence reason, got ${covStamped.cap_demotions[0].reason}`);
+    // The convergence arithmetic assigns coverage_class to the same input (coverage class, no
+    // scenario, at the generation floor) — the two paths must not drift.
+    const loopConvergence = require('./lib/loop-convergence');
+    const convClassified = loopConvergence.classifyFindings({
+      generation: 2,
+      findings: [{
+        id: 'cov-stamped-probe',
+        locus_key: 'L',
+        severity: 'blocking',
+        class: 'test-coverage',
+        failure_scenario: '',
+        introduced_by_change: false,
+        cites_changed: false,
+      }],
+      priorBlockers: [],
+      locusChanged: () => true,
+    })[0];
+    assert.equal(convClassified.class, 'demoted');
+    assert.equal(convClassified.reason, 'coverage_class',
+      `convergence must assign coverage_class to the same input, got ${convClassified.reason}`);
+    assert.equal(stampedDraft.demotions[0].reason, convClassified.reason,
+      'the cap draft and the convergence arithmetic must agree on the reason for the same input');
+
     // Reachable-scenario product defect: still blocks at the cap -> FIX-THEN-SHIP, no draft.
     const defect = runCapCase('k-defect', [
       { class: 'logic-drift', class_sites: ['c.js:1'], severity: 'Major', failure_scenario: 'empty input list -> uncaught TypeError', text: 'real defect in c.js' },

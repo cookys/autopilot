@@ -593,7 +593,17 @@ const CAP_FOLLOWUP_DRAFT = 'cap-followup-draft.json';
 // keeps blocking; the fix is to recollect the generation so the scenario is persisted.
 function capDemoteDecision(finding) {
   if (finding && finding.demoted_to_note === true) {
-    const reason = CAP_DEMOTE_REASONS.has(finding.demotion_reason) ? finding.demotion_reason : 'no_reachable_scenario';
+    // review astra D0R cap-stamp-precedence: the admission stamp can predate the cap — admission
+    // records no_reachable_scenario for a scenario-less finding WITHOUT demoting coverage early
+    // (premature-coverage-demotion), so a coverage-class blocker carries that stamp into the cap
+    // judgment. At the cap the shared precedence rule applies to stamped findings too: coverage
+    // precedence outranks the stamped reason, so the reason is coverage_class for a coverage class
+    // and the cap draft agrees with the convergence arithmetic (loop-convergence classifyFindings,
+    // which assigns coverage_class to the same input). A non-coverage stamp keeps its recorded
+    // reason (legacy-scenario-loss stamps are never rewritten).
+    const reason = findingClass.isCoverageClass(finding.class)
+      ? 'coverage_class'
+      : (CAP_DEMOTE_REASONS.has(finding.demotion_reason) ? finding.demotion_reason : 'no_reachable_scenario');
     return {
       demoted: true,
       id: finding.id,

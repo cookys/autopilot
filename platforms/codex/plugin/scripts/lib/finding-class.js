@@ -347,6 +347,14 @@ function isCoverageClass(klass) {
 // reason for the same finding — an input that is both coverage-shaped and scenario-less is
 // coverage_class, never two conflicting reasons (review astra D0R demotion-reason-drift).
 //
+// A caller that already holds an ADMISSION-STAMPED finding (demoted_to_note from an earlier
+// admission, e.g. hetero-review-loop's cap judgment re-judging a stamped note at the cap) must
+// re-run this rule with the cap gate: the stamp can predate the cap, and at the cap coverage
+// precedence outranks the stamped no_reachable_scenario reason — convergence assigns
+// coverage_class to the same input, so the two paths must agree (review astra D0R
+// cap-stamp-precedence). The demoteNoScenario result carries the recomputed reason in
+// demotion_reason and keeps the stamped severity.
+//
 // The coverage branch is gated on the configured cap: it demotes ONLY when the caller records
 // that the finding is admitted at or past the cap (`opts.generationAtCap === true`). The
 // convergence arithmetic records that boundary as `opts.atGenerationFloor === true` (its

@@ -49,7 +49,8 @@ if [ "$MODE" = repair_retry ]; then
   esac
 fi
 if [ "$MODE" = timeout_retry ] || [ "$MODE" = timeout_always ] \
-   || [ "$MODE" = timeout_noop_then_commit ] || [ "$MODE" = timeout_r2_then_commit ] || [ "$MODE" = timeout_both_rounds ]; then
+   || [ "$MODE" = timeout_noop_then_commit ] || [ "$MODE" = timeout_partner_seat ] \
+   || [ "$MODE" = timeout_r2_then_commit ] || [ "$MODE" = timeout_both_rounds ]; then
   # 逾時續派 (Fleet-Task 01M9SR04N8KPJG6QNF0NPXWRNR): the FIRST call is a watchdog kill —
   # the candidate commit is already on the branch and the rail preserves it as candidate_ref
   # with timed_out:true. The re-dispatch (AUTOPILOT_HETERO_REUSE_BRANCH=1, counted via the
@@ -74,13 +75,22 @@ if [ "$MODE" = timeout_retry ] || [ "$MODE" = timeout_always ] \
   esac
   _kill_this=0
   case "$MODE" in
-    timeout_noop_then_commit)
-      # Call 1 (local seat): no_op, so the partner round (terra) starts.
+    timeout_noop_then_commit|timeout_partner_seat)
+      # Call 1 (local seat): no_op, so the partner round (terra, call 2) starts.
       # The terra partner round: watchdog kill (timed_out:true) — the timeout retry
-      # must fire HERE, not only after round 1.
-      [ "$_seat" = terra ] && _kill_this=1
+      # must fire HERE, INSIDE retry_noop, on the partner seat (timeout-partner-seat).
+      # Only the FIRST terra call is killed: the in-retry_noop timeout retry (call 3,
+      # still terra) must fall through to the re-dispatch commit branch below. The old
+      # outer retry_timeout used to run AFTER retry_noop returned — with the partner
+      # bindings already gone it re-dispatched the ORIGINAL local seat, which is the bug
+      # this fix removes; the fake therefore kills exactly one terra call, never two.
+      [ "$_seat" = terra ] && [ "$_n_impl" -eq 2 ] && _kill_this=1
       ;;
     timeout_both_rounds)
+      # Round 1 (call 1, local seat): kill -> timeout retry (call 2) commits -> round 2
+      # (call 3, grok seat): kill -> timeout retry (call 4) commits. With the outer
+      # retry_timeout removed (timeout-partner-seat), the round-1 kill has NO partner lane
+      # (the retry is not a no_op), so calls run 1(kill) 2(retry-commit) 3(kill) 4(retry-commit).
       [ "$_n_impl" -eq 1 ] || [ "$_n_impl" -eq 3 ] && _kill_this=1
       ;;
     timeout_r2_then_commit)
@@ -98,7 +108,7 @@ if [ "$MODE" = timeout_retry ] || [ "$MODE" = timeout_always ] \
     printf '{"status":"failure","timed_out":true,"timeout_kind":"idle","candidate_ref":"%s","commit":"%s","worktree":"/x/wt","error":"idle timeout"}\n' "$SHA" "$SHA"
     exit 1
   fi
-  if [ "$MODE" = timeout_noop_then_commit ] && [ "$_seat" = local ] && [ "$_n_impl" -eq 1 ]; then
+  if { [ "$MODE" = timeout_noop_then_commit ] || [ "$MODE" = timeout_partner_seat ]; } && [ "$_seat" = local ] && [ "$_n_impl" -eq 1 ]; then
     printf '{"status":"no_op","runner":"cc-shim","model":"qwen4-a3b","endpoint":"qwen4_35b_local","no_op_kind":"already_equivalent","commit":null}\n'
     exit 1
   fi
@@ -989,14 +999,15 @@ assert_contains "$(fleet_log)" "同分支續派一次" "the timeout line says th
 assert_eq "rc=1" "$(step_field "$TICKET_OUT" impl status)" "the killed round is recorded, not hidden"
 assert_eq "ok" "$(step_field "$TICKET_OUT" impl_timeout_retry status)" "the re-dispatch round is recorded as ok"
 
-# ---- 4j-neg. timeout re-dispatch cap: a run of consecutive kills is bounded by the cap ----
-# The cap guard (TIMEOUT_RETRIED) is exercised by the harness itself: timeout_always kills
-# EVERY dispatch, so each call site of retry_timeout (round 1, after the no_op partner
-# round, round 2, after round 2's partner round) meets an eligible timeout. TIMEOUT_RETRIED
-# is armed before the re-dispatch and never re-armed, so the real script's dispatch count
-# stays bounded — never a third dispatch from one attempt's consecutive timeout.
+# ---- 4j-neg. timeout re-dispatch: the killed attempt re-dispatches exactly once ----
+# timeout_always kills EVERY dispatch. The round-1 retry_timeout call site re-dispatches the
+# killed attempt once (call 2); that retry is itself killed and nothing retries it again —
+# the run ends terminal impl_failed after exactly two dispatches, never a third.
 # (timeout-retry-coverage: every eligible dispatch gets its own retry, but the cap is one:
-# a timed-out retry is terminal and TIMEOUT_IMPL is the outer cut.)
+# a timed-out retry is terminal and TIMEOUT_IMPL is the outer cut. The TIMEOUT_RETRIED guard
+# itself is no longer externally observable after the timeout-partner-seat fix: each retry
+# now has a single call site, so a lifted guard cannot produce a third dispatch — the retry
+# EXISTENCE above is the observable bound.)
 make_repo timeout_cap
 printf 'timeout_always\n' > "$MODE_DIR/hetero"
 printf 'ship\n' > "$MODE_DIR/review"
@@ -1011,59 +1022,12 @@ assert_eq "impl_failed" "$(jfield "$TICKET_OUT" terminal)" "a run of timeout kil
 TO_CAP_CALLS="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
 assert_eq "2" "${TO_CAP_CALLS:-0}" "the timeout cap is one: exactly two dispatches, never a third"
 
-# ---- 4j-neg-mut. negative control for retry_timeout's cap (mutant is RED): lift the
-# TIMEOUT_RETRIED guard so every timeout-killed attempt re-dispatches. The guard is
-# exercised TWICE by the harness: with timeout_always every dispatch is a kill, so the
-# real script's round-1 retry (attempt 2) is itself killed and the flag stays armed — the
-# real script never reaches call 3. The mutant, with the guard lifted, DOES reach call 3
-# (the retry's own call site) — dispatch count 2 -> 3 is the mutation's visible effect. A
-# harness cut fake bounds the mutant at three (a lifted cap is unbounded without one); the
-# real script never reaches call 3, so the cut changes nothing for it. If the mutation did
-# not apply, this control proves nothing.
-MUT_DIR2="$TEST_TMP/mutant-scripts2"; mkdir -p "$MUT_DIR2"
-sed 's|if \[ "\$IMPL_PROCEEDS" -ne 1 \] && \[ "\$TIMEOUT_RETRIED" -eq 0 \]; then|if [ "$IMPL_PROCEEDS" -ne 1 ]; then|' "$SCRIPT" > "$MUT_DIR2/ticket-run.sh"
-if cmp -s "$SCRIPT" "$MUT_DIR2/ticket-run.sh"; then
-  fail "case4j-neg-mut: mutant identical to the real script (cap anchor missed)"
-else
-  ln -sfn "$REPO_ROOT/scripts/lib" "$MUT_DIR2/lib"
-  : > "$TEST_TMP/fake-args.txt"
-  : > "$TEST_TMP/fake-args.txt.reuse"
-  rm -f "$MODE_DIR/review-calls"
-  # Harness cut: from dispatch #3 on, the fake answers a kill WITHOUT committing, so the
-  # mutant's unbounded retry chain terminates at the cut instead of looping forever.
-  cat > "$TEST_TMP/fake-hetero-cap.sh" <<'EOF'
-#!/usr/bin/env bash
-_n="$(grep -c -- '--prompt-file' "$TICKET_RUN_FAKE_ARGS_FILE" 2>/dev/null || echo 0)"
-if [ "$_n" -ge 3 ]; then
-  printf '{"status":"failure","timed_out":true,"timeout_kind":"idle","candidate_ref":null,"commit":null,"worktree":"/x/wt","error":"harness cut at call %s"}\n' "$_n"
-  exit 1
-fi
-exec "$FAKE_HETERO_REAL" "$@"
-EOF
-  chmod +x "$TEST_TMP/fake-hetero-cap.sh"
-  (
-    cd "$WORK" || exit 99
-    FAKE_HETERO_REAL="$FAKE_HETERO" \
-    TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
-    FLEET_BIN="$FAKE_FLEET" \
-    TICKET_RUN_HETERO="$TEST_TMP/fake-hetero-cap.sh" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
-    TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
-    TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
-    TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
-    bash "$MUT_DIR2/ticket-run.sh" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
-      --repo-root "$WORK" --out "$TEST_TMP/state-timeout-cap-mut.json" --no-push --impl-runner cc-shim --impl-model qwen4-a3b
-  ) >"$TEST_TMP/ticket-run-mut.out" 2>/dev/null
-  MUT2_RC=$?
-  TO_CAP_MUT_CALLS="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
-  assert_eq "3" "${TO_CAP_MUT_CALLS:-0}" "case4j-neg-mut: GREEN — guard lifted, mutant dispatches a third time (harness cut)"
-  rm -f "$TEST_TMP/fake-hetero-cap.sh"
-fi
-
 # ---- 4j-cov. timeout-retry-coverage: the timeout handler covers EVERY eligible dispatch ----
-# (a) the no_op partner round times out -> its own timeout retry (same brief, same seat)
-#     commits and the run merges; (b) round 2 times out -> its own timeout retry commits
-#     and the run merges. Without retry_timeout after the noop round / round 2, these stay
-#     terminal impl_failed / escalated.
+# (a) the no_op partner round times out -> its timeout retry fires INSIDE retry_noop, on the
+#     PARTNER seat (the local seat bindings are still in scope), commits and the run merges;
+#     (b) round 2 times out -> its own timeout retry commits and the run merges. Without the
+#     in-retry_noop timeout call (a) stays terminal impl_failed; without the round-2 retry
+#     (b) stays escalated.
 make_repo timeout_noop_cover
 printf 'timeout_noop_then_commit\n' > "$MODE_DIR/hetero"
 printf 'ship\n' > "$MODE_DIR/review"
@@ -1079,9 +1043,82 @@ assert_eq "3" "$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/nul
 assert_eq "1" "$(sed -n '2p' "$TEST_TMP/fake-args.txt.reuse" 2>/dev/null)" "the noop-round timeout retry reuses the branch"
 assert_eq "1" "$(sed -n '3p' "$TEST_TMP/fake-args.txt.reuse" 2>/dev/null)" "the noop-round timeout retry's own re-dispatch reuses the branch too"
 FAKE_ARGS_TNOC="$(cat "$TEST_TMP/fake-args.txt" 2>/dev/null)"
-assert_contains "$FAKE_ARGS_TNOC" "--runner cc-shim --model qwen4-a3b" "the noop-round timeout retry keeps the same seat"
+assert_contains "$FAKE_ARGS_TNOC" "--runner codex --model gpt-6.1-terra" "the noop partner round dispatches the terra partner seat"
+# Both terra dispatches (partner round + its timeout retry) carry the terra seat; the retry
+# must NOT fall back to the original local seat (timeout-partner-seat). Count impl dispatches
+# per seat: the fake-args file interleaves review/fleet lines, so adjacency does not hold.
+TERRA_IMPL_CALLS="$(grep -c -- '--runner codex --model gpt-6.1-terra' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+LOCAL_IMPL_CALLS="$(grep -c -- '--runner cc-shim --model qwen4-a3b' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_eq "2" "$TERRA_IMPL_CALLS" "the noop-round timeout retry keeps the PARTNER seat, not the original local seat (timeout-partner-seat)"
+assert_eq "1" "$LOCAL_IMPL_CALLS" "the local seat dispatched exactly once: the no_op round, never the retry (timeout-partner-seat)"
 assert_contains "$(fleet_log)" "timeout rc=1" "the noop-round timeout line names the rail's exit code"
 assert_eq "ok" "$(step_field "$TICKET_OUT" impl_timeout_retry status)" "the noop-round timeout retry round is recorded as ok"
+
+# ---- 4j-partner. timeout-partner-seat: the no_op partner's timeout retry runs INSIDE ----
+# retry_noop, on the PARTNER seat. The bug: retry_noop bound the partner seat with `local`
+# bindings; an OUTER retry_timeout ran after those bindings expired and re-dispatched the
+# ORIGINAL seat — a local no_op followed by a terra timeout retried locally. The fix calls
+# the timeout core inside retry_noop and removes the outer call in BOTH rounds. Negative
+# control: delete the in-retry_noop call in a copy of the script and the same case goes RED
+# (the mutant's 3rd dispatch carries --model qwen4-a3b instead of --model gpt-6.1-terra).
+make_repo timeout_partner_seat
+printf 'timeout_partner_seat\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+: > "$TEST_TMP/fake-args.txt.reuse"
+: > "$FAKE_FLEET_LOG"
+rm -f "$MODE_DIR/review-calls"
+run_ticket "$WORK" "$TEST_TMP/state-timeout-partner.json" --impl-runner cc-shim --impl-model qwen4-a3b
+assert_eq "0" "$TICKET_RC" "a timed-out no_op partner recovers on the partner seat (exit 0)"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "terminal merged after the partner-seat timeout retry"
+assert_eq "3" "$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)" "round 1 no_op + killed terra partner + partner-seat timeout retry = three dispatches"
+# Seat counts: two terra dispatches (partner + retry), one local (the no_op round only).
+TERRA_IMPL_CALLS_P="$(grep -c -- '--runner codex --model gpt-6.1-terra' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+LOCAL_IMPL_CALLS_P="$(grep -c -- '--runner cc-shim --model qwen4-a3b' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_eq "2" "$TERRA_IMPL_CALLS_P" "the timeout retry after the no_op dispatches the PARTNER seat (timeout-partner-seat)"
+assert_eq "1" "$LOCAL_IMPL_CALLS_P" "the retry never falls back to the original local seat (timeout-partner-seat)"
+assert_eq "ok" "$(step_field "$TICKET_OUT" impl_timeout_retry status)" "the partner-seat timeout retry round is recorded as ok"
+# Negative control (RED before the fix): the same case against a script WITHOUT the
+# in-retry_noop timeout call must fail on the partner seat — the outer retry (round 1 /
+# round 2) that used to cover the partner timeout is gone, so a killed partner stays
+# terminal impl_failed and the merge never happens. Proves the assertion above pins the fix
+# and not the fake.
+MUT_DIR3="$TEST_TMP/mutant-scripts3"; mkdir -p "$MUT_DIR3"
+sed 's|^      retry_timeout_once "\$1"$||' "$SCRIPT" > "$MUT_DIR3/ticket-run.sh"
+if cmp -s "$SCRIPT" "$MUT_DIR3/ticket-run.sh"; then
+  fail "case4j-partner: mutant identical to the real script (in-retry_noop timeout call anchor missed)"
+else
+  ln -sfn "$REPO_ROOT/scripts/lib" "$MUT_DIR3/lib"
+  : > "$TEST_TMP/fake-args.txt.mut"
+  : > "$TEST_TMP/fake-args.txt.mut.reuse"
+  rm -f "$MODE_DIR/review-calls"
+  (
+    cd "$WORK" || exit 99
+    FLEET_BIN="$FAKE_FLEET" \
+    TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+    TICKET_RUN_HETERO="$FAKE_HETERO" \
+    TICKET_RUN_REVIEW="$FAKE_REVIEW" \
+    TICKET_RUN_SUITES="$FAKE_SUITES" \
+    TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+    TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" \
+    TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt.mut" \
+    TICKET_RUN_REPO="$WORK" \
+    TICKET_RUN_BRANCH="feat/ticket" \
+    TICKET_RUN_FLEET="$FLEET_ID" \
+    TICKET_RUN_OUT="$TEST_TMP/state-timeout-partner-mut.json" \
+    bash "$MUT_DIR3/ticket-run.sh" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+      --repo-root "$WORK" --out "$TEST_TMP/state-timeout-partner-mut.json" --no-push \
+      --impl-runner cc-shim --impl-model qwen4-a3b
+  ) >"$TEST_TMP/ticket-run-mut3.out" 2>/dev/null
+  MUT3_RC=$?
+  MUT3_ARGS="$(cat "$TEST_TMP/fake-args.txt.mut" 2>/dev/null)"
+  assert_eq "1" "$MUT3_RC" "case4j-partner: RED — a killed no_op partner stays terminal without the in-retry_noop timeout call"
+  assert_eq "impl_failed" "$(jfield "$(cat "$TEST_TMP/state-timeout-partner-mut.json" 2>/dev/null)" terminal)" "case4j-partner: RED — the mutant run ends impl_failed, never merged"
+  assert_contains "$MUT3_ARGS" "--runner codex --model gpt-6.1-terra" "case4j-partner: RED — the mutant still dispatched the terra partner (the kill is on terra)"
+  assert_eq "2" "$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt.mut" 2>/dev/null || true)" "case4j-partner: RED — the mutant stops at two dispatches: no third, wrong-seat or otherwise"
+  rm -f "$TEST_TMP/fake-args.txt.mut" "$TEST_TMP/fake-args.txt.mut.reuse"
+fi
 
 make_repo timeout_both_rounds
 printf 'timeout_both_rounds\n' > "$MODE_DIR/hetero"

@@ -1,0 +1,71 @@
+FAIL [ticket-run] timeout re-dispatch that commits merges (exit 0): expected '1', got '0'
+FAIL [ticket-run] terminal merged after the timeout re-dispatch: expected 'impl_failed', got 'merged'
+FAIL [ticket-run] the timeout re-dispatch ran the implementer exactly twice: expected '1', got '2'
+FAIL [ticket-run] the timeout re-dispatch enables branch reuse: expected '', got '1'
+FAIL [ticket-run] the timeout line names the rail's exit code: 'timeout rc=1' not found in output
+FAIL [ticket-run] the timeout line says the branch is reused: '同分支續派一次' not found in output
+FAIL [ticket-run] the re-dispatch round is recorded as ok: expected '', got 'ok'
+FAIL [ticket-run] the timeout cap is one: exactly two dispatches, never a third: expected '1', got '2'
+FAIL [ticket-run] case4j-neg-mut: GREEN — guard lifted, mutant dispatches a third time (harness cut): expected '1', got '3'
+FAIL [ticket-run] a timed-out no_op partner round recovers via its timeout retry (exit 0): expected '1', got '0'
+FAIL [ticket-run] terminal merged after the noop-round timeout retry: expected 'impl_failed', got 'merged'
+FAIL [ticket-run] the noop-round timeout retry keeps the PARTNER seat, not the original local seat (timeout-partner-seat): '--runner codex --model gpt-6.1-terra --runner codex --model gpt-6.1-terra' not found in output
+FAIL [ticket-run] the noop-round timeout retry round is recorded as ok: expected 'rc=1', got 'ok'
+FAIL [ticket-run] a timed-out no_op partner recovers on the partner seat (exit 0): expected '1', got '0'
+FAIL [ticket-run] terminal merged after the partner-seat timeout retry: expected 'impl_failed', got 'merged'
+FAIL [ticket-run] the timeout retry after the no_op dispatches the PARTNER seat (timeout-partner-seat): '--runner codex --model gpt-6.1-terra --runner codex --model gpt-6.1-terra' not found in output
+FAIL [ticket-run] the partner-seat timeout retry round is recorded as ok: expected 'rc=1', got 'ok'
+<anonymous_script>:1
+/fast/seats-twgame/tmp/tmpdir/dispatch-hetero-sandbox-vtYBwc/tmp/autopilot-test-ticket-run-iRKENi/state-timeout-partner-mut.json
+^
+
+SyntaxError: Unexpected token '/', "/fast/seat"... is not valid JSON
+    at JSON.parse (<anonymous>)
+    at [eval]:1:14
+    at runScriptInThisContext (node:internal/vm:219:10)
+    at node:internal/process/execution:451:12
+    at [eval]-wrapper:6:24
+    at runScriptInContext (node:internal/process/execution:449:60)
+    at evalFunction (node:internal/process/execution:283:30)
+    at evalTypeScript (node:internal/process/execution:295:3)
+    at node:internal/main/eval_string:71:3
+
+Node.js v24.22.1
+FAIL [ticket-run] case4j-partner: RED — the mutant run ends impl_failed, never merged: expected '', got 'impl_failed'
+FAIL [ticket-run] both rounds recover from their own timeout: expected '1', got '0'
+FAIL [ticket-run] both timeout retries merge: expected 'impl_failed', got 'merged'
+FAIL [ticket-run] each round retries exactly once: expected '1', got '5'
+FAIL [ticket-run] a timed-out round 2 recovers via its timeout retry (exit 0): expected '3', got '0'
+FAIL [ticket-run] terminal merged after the round-2 timeout retry: expected 'escalated', got 'merged'
+FAIL [ticket-run] round 1 + killed round 2 + its timeout retry = three dispatches: expected '2', got '3'
+FAIL [ticket-run] the round-2 timeout retry reuses the branch: expected '', got '1'
+FAIL [ticket-run] the round-2 timeout retry round is recorded as ok: expected '', got 'ok'
+FAIL [ticket-run] gap4: round-2 delta covers the round-2 change: 'impl.txt' not found in output
+FAIL [ticket-run] 330 passed, 27 failed
+      - timeout re-dispatch that commits merges (exit 0): expected '1', got '0'
+      - terminal merged after the timeout re-dispatch: expected 'impl_failed', got 'merged'
+      - the timeout re-dispatch ran the implementer exactly twice: expected '1', got '2'
+      - the timeout re-dispatch enables branch reuse: expected '', got '1'
+      - the timeout line names the rail's exit code: 'timeout rc=1' not found in output
+      - the timeout line says the branch is reused: '同分支續派一次' not found in output
+      - the re-dispatch round is recorded as ok: expected '', got 'ok'
+      - the timeout cap is one: exactly two dispatches, never a third: expected '1', got '2'
+      - case4j-neg-mut: GREEN — guard lifted, mutant dispatches a third time (harness cut): expected '1', got '3'
+      - a timed-out no_op partner round recovers via its timeout retry (exit 0): expected '1', got '0'
+      - terminal merged after the noop-round timeout retry: expected 'impl_failed', got 'merged'
+      - the noop-round timeout retry keeps the PARTNER seat, not the original local seat (timeout-partner-seat): '--runner codex --model gpt-6.1-terra --runner codex --model gpt-6.1-terra' not found in output
+      - the noop-round timeout retry round is recorded as ok: expected 'rc=1', got 'ok'
+      - a timed-out no_op partner recovers on the partner seat (exit 0): expected '1', got '0'
+      - terminal merged after the partner-seat timeout retry: expected 'impl_failed', got 'merged'
+      - the timeout retry after the no_op dispatches the PARTNER seat (timeout-partner-seat): '--runner codex --model gpt-6.1-terra --runner codex --model gpt-6.1-terra' not found in output
+      - the partner-seat timeout retry round is recorded as ok: expected 'rc=1', got 'ok'
+      - case4j-partner: RED — the mutant run ends impl_failed, never merged: expected '', got 'impl_failed'
+      - both rounds recover from their own timeout: expected '1', got '0'
+      - both timeout retries merge: expected 'impl_failed', got 'merged'
+      - each round retries exactly once: expected '1', got '5'
+      - a timed-out round 2 recovers via its timeout retry (exit 0): expected '3', got '0'
+      - terminal merged after the round-2 timeout retry: expected 'escalated', got 'merged'
+      - round 1 + killed round 2 + its timeout retry = three dispatches: expected '2', got '3'
+      - the round-2 timeout retry reuses the branch: expected '', got '1'
+      - the round-2 timeout retry round is recorded as ok: expected '', got 'ok'
+      - gap4: round-2 delta covers the round-2 change: 'impl.txt' not found in output

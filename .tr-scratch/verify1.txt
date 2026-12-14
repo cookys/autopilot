@@ -1,0 +1,191 @@
+fast-gate: selected 11 of 1418 (full mode would select 1115), deferred 6
+deferred-to-post-merge: hooks/tests/check-js-syntax.test.sh 26s
+deferred-to-post-merge: hooks/tests/check-test-integrity.test.sh 41s
+deferred-to-post-merge: hooks/tests/check-tmp-residue-registry.test.sh 20s
+deferred-to-post-merge: hooks/tests/codex-plugin-package.test.sh ?s
+deferred-to-post-merge: hooks/tests/resolve-review-loop-consult-discuss-switch.test.sh 35s
+deferred-to-post-merge: hooks/tests/test-identity-guard.test.sh 11s
+affected-suites: TMPDIR /fast/seats-twgame/tmp/tmpdir/dispatch-hetero-sandbox-vtYBwc/tmp is long and /tmp is not writable; unix socket paths under per-entry TMPDIRs may exceed sun_path
+affected-suites: no safe directory for private XDG_RUNTIME_DIRs (every ancestor must be non-group/world-writable); pool entries are not XDG-isolated
+✔ the real tree is clean: every claude spawn site is registered, wired files are wired and covered (1122.403173ms)
+✔ baseline fixture is green (40.055098ms)
+✔ N8 red: an unregistered `claude -p` line in a new file is blocked (39.762919ms)
+✔ N8 red: a wired file whose account-layer call was removed is blocked (48.308807ms)
+✔ an account-layer name that only appears in a comment does not make a file wired (37.387038ms)
+✔ shape: S1 command line -> flagged (41.386413ms)
+✔ shape: S1 plugin subcommand -> flagged (40.899895ms)
+✔ shape: S2 spawnSync literal -> flagged (44.498751ms)
+✔ shape: S2 execFile literal -> flagged (42.06475ms)
+✔ shape: S3 argv0 array -> flagged (49.761091ms)
+✔ shape: S4 binary seam -> flagged (41.975761ms)
+✔ shape: S4 REAL_CLAUDE -> flagged (49.067004ms)
+✔ shape: S5 exec claude -> flagged (38.354804ms)
+✔ shape: S6 quoted claude then flag -> flagged (40.151308ms)
+✔ shape: S7 account layer reference -> flagged (47.945659ms)
+✔ shape: S8 claude-only flag -> flagged (38.498224ms)
+✔ shape: S9 bound name then execFile -> flagged (36.589641ms)
+✔ shape: S9 env default -> flagged (43.347626ms)
+✔ shape: S9 nullish default -> flagged (43.856664ms)
+✔ shape: S9 shell default expansion -> flagged (37.049269ms)
+✔ shape: S9 shell assignment -> flagged (40.355047ms)
+✔ shape: S10 npx package -> flagged (46.185884ms)
+✔ shape: S10 npx -y pinned -> flagged (40.764305ms)
+✔ shape: tools/ dir is scanned -> flagged (46.619023ms)
+✔ shape: skills/ dir is scanned -> flagged (42.866697ms)
+✔ shape: comment only (#) -> ignored (45.393178ms)
+✔ shape: comment only (//) -> ignored (48.737685ms)
+✔ shape: comment only (*) -> ignored (34.962268ms)
+✔ shape: prose word claude -> ignored (42.908227ms)
+✔ shape: file in a tests dir is not scanned -> ignored (39.881568ms)
+✔ shape: *.test.js is not scanned -> ignored (39.943559ms)
+✔ registry hygiene: each malformed entry is reported under its own code (364.223089ms)
+✔ a covering test that does not name the file is not coverage (37.514698ms)
+✔ a reviewed non-spawn that gains a spawn shape is reported (45.395038ms)
+✔ a shipped Codex plugin payload (.codex-plugin/ at the root) is skipped with a note, not failed as stale (68.966788ms)
+✔ an unreadable or malformed registry is exit 2, never a pass (68.303401ms)
+✔ mutation: a detector with no shapes lets the unregistered spawn through (so the N8 red case depends on the shapes) (71.174591ms)
+✔ mutation: an account-layer regex that matches everything lets the unwired file through (76.094802ms)
+✔ validate.sh runs the gate: green on a clean fixture, red once an unregistered `claude -p` appears (239.484282ms)
+✔ validate.sh mutation: with the gate call removed the same unregistered file passes (so the red case above depends on the hook-in) (79.387089ms)
+✔ I: `env -i` running a wired caller (by name or through a variable) without AUTOPILOT_ACCOUNTS_DIR is blocked; with it, clean (230.513816ms)
+✔ I: a hand-built env object in a JS test that drives a wired caller needs AUTOPILOT_ACCOUNTS_DIR; a parent-env spread or an override table does not (157.240973ms)
+✔ I mutation: a scanner that skips the test directories lets the unpinned env -i through (81.82528ms)
+✔ e45b846c: only evals/skill-onoff/run-d0gate-v2-campaign.js may require d0gate-v2/cc-v2.js; any other requirer is reported (179.402939ms)
+✔ G mutation: without the S9 / S10 shapes the indirect launches are invisible (so the NEG fixtures depend on them) (241.010666ms)
+ℹ tests 45
+ℹ suites 0
+ℹ pass 45
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 4417.301898
+rc=0 scripts/check-claude-spawn-sites.test.js
+PASS [check-canonical-invariants] 31 assertions
+rc=0 hooks/tests/check-canonical-invariants.test.sh
+PASS [check-claude-md-inventory] 54 assertions
+rc=0 hooks/tests/check-claude-md-inventory.test.sh
+PASS [check-hook-inventory] 54 assertions
+rc=0 hooks/tests/check-hook-inventory.test.sh
+PASS: sourced /fast/seats-twgame/tmp/tmpdir/autopilot-local-sbx-1002/hetero-feat-lev-d0h2b-wquoRa/scripts/lib/qualify-stage-credentials.sh
+PASS: fresh seed: staged file + stamp created, content matches source
+PASS: rotated source: reseeded, content + stamp now match the rotated source
+PASS: unchanged source: staged file NOT re-copied (mtime + stamp untouched)
+PASS: plan mode: refuses on drift (rc=1, named message present)
+PASS: plan mode: did not silently reseed the drifted credential
+PASS: plan mode: no drift => clean pass
+PASS: plan mode: unstamped legacy staged copy => refused as drift
+PASS: plan mode: did not stamp the unstamped copy
+PASS: execute mode: reseeds + stamps the legacy copy, plan then passes
+PASS: identity file: reseeded when the real file changed (source-sha stamp)
+PASS: found 14 recipe run.sh files with a staging block
+PASS: no recipe has an un-migrated absence-only credential guard
+PASS: all 14 recipes source scripts/lib/qualify-stage-credentials.sh
+PASS: staging block is byte-identical across every date-copy of each seat
+PASS: e2e: plan-mode refusal aborts a set -e recipe body (rc=1)
+
+qualify-recipe-credential-staging: 16 passed, 0 failed
+rc=0 hooks/tests/qualify-recipe-credential-staging.test.sh
+✔ real hooks/ tree is fully allowlisted (57.163683ms)
+✔ negative control: an unlisted spawn site turns the lint red (31.79268ms)
+✔ a listed site is green, a second site in the same file is red (69.389687ms)
+✔ comments, test files and non-fleet spawns are ignored (37.968866ms)
+✔ cachedFleetRead and FLEET_BIN spawns count as sites (33.221284ms)
+✔ an allowlist entry without a reason is rejected (29.132389ms)
+✔ negative control: a helper-call form (whoamiSession) is a site (33.387244ms)
+✔ negative control: any subcommand through a fleet bin variable is a site (34.653819ms)
+✔ a stale allowlist entry (fewer sites than listed, or none) turns red (71.2296ms)
+✔ a function definition is not a call site (30.178905ms)
+ℹ tests 10
+ℹ suites 0
+ℹ pass 10
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 488.903696
+rc=0 scripts/check-hook-fleet-spawns.test.js
+PASS: parsed version_source vocabularies from both sources
+PASS: scorecard accepts version_source 'runtime' that the qualifier can emit
+PASS: scorecard accepts version_source 'operator-asserted' that the qualifier can emit
+PASS: the record-time effort guard consults EFFORT_VALUES
+PASS: parsed scorecard effort vocabulary
+PASS: scorecard accepts effort 'none'
+PASS: scorecard accepts effort 'low'
+PASS: scorecard accepts effort 'medium'
+PASS: scorecard accepts effort 'high'
+PASS: scorecard accepts effort 'xhigh'
+PASS: scorecard accepts effort 'max'
+PASS: accepts real vendor model id 'gpt-5.6-sol'
+PASS: accepts real vendor model id 'glm-5.3'
+PASS: accepts real vendor model id 'kimi-code/k3-256k'
+PASS: accepts real vendor model id 'Gemini 3.7 Flash (High)'
+PASS: rejects unsafe model id a\;rm\ -rf\ /
+PASS: rejects unsafe model id a\$\(id\)
+PASS: rejects unsafe model id a\`id\`
+PASS: rejects unsafe model id a\|b
+PASS: rejects unsafe model id a\&b
+PASS: rejects unsafe model id a\>b
+PASS: rejects unsafe model id a\"b
+PASS: rejects unsafe model id a\'b
+PASS: rejects unsafe model id a\\b
+PASS: rejects whitespace-ambiguous model id \ leading
+PASS: rejects whitespace-ambiguous model id trailing\ 
+PASS: rejects whitespace-ambiguous model id \ both\ 
+PASS: rejects whitespace-ambiguous model id $'\ttab-lead'
+PASS: rejects whitespace-ambiguous model id $'tab-trail\t'
+PASS: model-id charset present in 5 validators: scripts/engine-capability-state.js scripts/engine-qualify.js scripts/engine-scorecard.js scripts/qualification-case-broker.js src/engine/capability-evidence.js
+PASS: every model-id validator carries both whitespace anchors and the same character class
+PASS: broker accepts real vendor model id 'gpt-5.6-sol'
+PASS: broker accepts real vendor model id 'kimi-code/k3-256k'
+PASS: broker accepts real vendor model id 'Gemini 3.7 Flash (High)'
+PASS: broker rejects unsafe model id a\;rm\ -rf\ /
+PASS: broker rejects unsafe model id a\$\(id\)
+PASS: broker rejects unsafe model id trailing\ 
+
+qualify-scorecard-vocabulary: 37 passed, 0 failed
+rc=0 hooks/tests/qualify-scorecard-vocabulary.test.sh
+✔ flags spawnSync without timeout (incident shape) as red (40.069678ms)
+✔ passes when spawnSync has timeout and sh line has timeout prefix (34.3009ms)
+✔ write-baseline ratchets existing violations and reports disappeared entries (104.976492ms)
+✔ fleet production call missing timeout and maxBuffer is red (32.478626ms)
+✔ fleet stderr ignore and /dev/null are red (32.654256ms)
+✔ fleet catch that returns [] is red (34.897317ms)
+✔ fleet tasks read without complete or exit 3/4 is red (34.36628ms)
+✔ bounded fleet tasks read and non-fleet calls stay green (39.72305ms)
+✔ fleet violations are not waived by the timeout baseline (39.207141ms)
+✔ known-limit: (a) git argument named fleet is treated as a fleet call (33.844312ms)
+✔ known-limit: (b) js comment and echo-quoted separator are scanned as calls (35.784594ms)
+✔ known-limit: (c) timeout/maxBuffer text inside env value counts as the option (35.910314ms)
+✔ known-limit: (d) shell scope: missed forms and cross-command 2>/dev/null (33.357604ms)
+✔ known-limit: (e) any complete word or unrelated [3, 4] passes fleet-tasks-check (37.972536ms)
+✔ fleet-catch-empty accepts zero-whitespace return[] and return([]) in js and python (40.566747ms)
+✔ python fleet-catch-empty checks every except clause, not only the first (33.446363ms)
+✔ promisified fleet call with .catch(() => []) is fleet-catch-empty (34.38731ms)
+✔ fleet-stderr recognises python open(/dev/null) and js stdio array with openSync(/dev/null) (32.813886ms)
+ℹ tests 18
+ℹ suites 0
+ℹ pass 18
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 778.514597
+rc=0 scripts/check-test-cli-timeout.test.js
+OK 21 node assertions
+PASS [p6d-gates-repair-ladder] 2 assertions
+rc=0 hooks/tests/p6d-gates-repair-ladder.test.sh
+PASS [skill-count-metadata] 38 assertions
+rc=0 hooks/tests/skill-count-metadata.test.sh
+FAIL [test-suite-finalize-gate] every lib.sh suite calls finalize_test (or is on the frozen allowlist): expected 'dispatch-hetero-ticket-lock.test.sh ticket-dup-runs.test.sh', got ''
+FAIL [test-suite-finalize-gate] 24 passed, 1 failed
+      - every lib.sh suite calls finalize_test (or is on the frozen allowlist): expected 'dispatch-hetero-ticket-lock.test.sh ticket-dup-runs.test.sh', got ''
+rc=1 hooks/tests/test-suite-finalize-gate.test.sh
+summary: 11 run, 1 failed
+slowest: hooks/tests/check-canonical-invariants.test.sh 5.564s, scripts/check-claude-spawn-sites.test.js 4.491s, hooks/tests/test-suite-finalize-gate.test.sh 3.48s, hooks/tests/qualify-recipe-credential-staging.test.sh 2.482s, hooks/tests/check-hook-inventory.test.sh 2.37s, hooks/tests/check-claude-md-inventory.test.sh 1.977s, hooks/tests/qualify-scorecard-vocabulary.test.sh 1.821s, scripts/check-test-cli-timeout.test.js 0.831s, scripts/check-hook-fleet-spawns.test.js 0.547s, hooks/tests/p6d-gates-repair-ladder.test.sh 0.296s
+fast-gate: wall 16s
+fast-gate: slowest hooks/tests/check-canonical-invariants.test.sh 5.564s
+fast-gate: slowest scripts/check-claude-spawn-sites.test.js 4.491s
+fast-gate: slowest hooks/tests/test-suite-finalize-gate.test.sh 3.48s
+fast-gate: slowest hooks/tests/qualify-recipe-credential-staging.test.sh 2.482s
+fast-gate: slowest hooks/tests/check-hook-inventory.test.sh 2.37s

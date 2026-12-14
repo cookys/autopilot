@@ -1,0 +1,43 @@
+FAIL [zz-baseline-ticket-run] timeout re-dispatch that commits merges (exit 0): expected '1', got '0'
+FAIL [zz-baseline-ticket-run] terminal merged after the timeout re-dispatch: expected 'impl_failed', got 'merged'
+FAIL [zz-baseline-ticket-run] the timeout re-dispatch ran the implementer exactly twice: expected '1', got '2'
+FAIL [zz-baseline-ticket-run] the timeout re-dispatch enables branch reuse: expected '', got '1'
+FAIL [zz-baseline-ticket-run] the timeout line names the rail's exit code: 'timeout rc=1' not found in output
+FAIL [zz-baseline-ticket-run] the timeout line says the branch is reused: '同分支續派一次' not found in output
+FAIL [zz-baseline-ticket-run] the re-dispatch round is recorded as ok: expected '', got 'ok'
+FAIL [zz-baseline-ticket-run] the timeout cap is one: exactly two dispatches, never a third: expected '1', got '2'
+FAIL [zz-baseline-ticket-run] case4j-neg-mut: GREEN — guard lifted, mutant dispatches a third time (harness cut): expected '1', got '3'
+FAIL [zz-baseline-ticket-run] a timed-out no_op partner round recovers via its timeout retry (exit 0): expected '1', got '0'
+FAIL [zz-baseline-ticket-run] terminal merged after the noop-round timeout retry: expected 'impl_failed', got 'merged'
+FAIL [zz-baseline-ticket-run] the noop-round timeout retry round is recorded as ok: expected 'rc=1', got 'ok'
+FAIL [zz-baseline-ticket-run] both rounds recover from their own timeout: expected '1', got '0'
+FAIL [zz-baseline-ticket-run] both timeout retries merge: expected 'impl_failed', got 'merged'
+FAIL [zz-baseline-ticket-run] each round retries exactly once: expected '1', got '4'
+FAIL [zz-baseline-ticket-run] a timed-out round 2 recovers via its timeout retry (exit 0): expected '3', got '0'
+FAIL [zz-baseline-ticket-run] terminal merged after the round-2 timeout retry: expected 'escalated', got 'merged'
+FAIL [zz-baseline-ticket-run] round 1 + killed round 2 + its timeout retry = three dispatches: expected '2', got '3'
+FAIL [zz-baseline-ticket-run] the round-2 timeout retry reuses the branch: expected '', got '1'
+FAIL [zz-baseline-ticket-run] the round-2 timeout retry round is recorded as ok: expected '', got 'ok'
+FAIL [zz-baseline-ticket-run] gap4: round-2 delta covers the round-2 change: 'impl.txt' not found in output
+FAIL [zz-baseline-ticket-run] 325 passed, 21 failed
+      - timeout re-dispatch that commits merges (exit 0): expected '1', got '0'
+      - terminal merged after the timeout re-dispatch: expected 'impl_failed', got 'merged'
+      - the timeout re-dispatch ran the implementer exactly twice: expected '1', got '2'
+      - the timeout re-dispatch enables branch reuse: expected '', got '1'
+      - the timeout line names the rail's exit code: 'timeout rc=1' not found in output
+      - the timeout line says the branch is reused: '同分支續派一次' not found in output
+      - the re-dispatch round is recorded as ok: expected '', got 'ok'
+      - the timeout cap is one: exactly two dispatches, never a third: expected '1', got '2'
+      - case4j-neg-mut: GREEN — guard lifted, mutant dispatches a third time (harness cut): expected '1', got '3'
+      - a timed-out no_op partner round recovers via its timeout retry (exit 0): expected '1', got '0'
+      - terminal merged after the noop-round timeout retry: expected 'impl_failed', got 'merged'
+      - the noop-round timeout retry round is recorded as ok: expected 'rc=1', got 'ok'
+      - both rounds recover from their own timeout: expected '1', got '0'
+      - both timeout retries merge: expected 'impl_failed', got 'merged'
+      - each round retries exactly once: expected '1', got '4'
+      - a timed-out round 2 recovers via its timeout retry (exit 0): expected '3', got '0'
+      - terminal merged after the round-2 timeout retry: expected 'escalated', got 'merged'
+      - round 1 + killed round 2 + its timeout retry = three dispatches: expected '2', got '3'
+      - the round-2 timeout retry reuses the branch: expected '', got '1'
+      - the round-2 timeout retry round is recorded as ok: expected '', got 'ok'
+      - gap4: round-2 delta covers the round-2 change: 'impl.txt' not found in output

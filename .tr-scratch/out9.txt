@@ -1,0 +1,3 @@
+FAIL [ticket-run] gap4: round-2 delta covers the round-2 change: 'impl.txt' not found in output
+FAIL [ticket-run] 356 passed, 1 failed
+      - gap4: round-2 delta covers the round-2 change: 'impl.txt' not found in output

@@ -1,0 +1,21 @@
+<anonymous_script>:1
+/fast/seats-twgame/tmp/tmpdir/dispatch-hetero-sandbox-vtYBwc/tmp/autopilot-test-dbg-suite.sh-6huIrT/state-timeout-partner-mut.json
+^
+
+SyntaxError: Unexpected token '/', "/fast/seat"... is not valid JSON
+    at JSON.parse (<anonymous>)
+    at [eval]:1:14
+    at runScriptInThisContext (node:internal/vm:219:10)
+    at node:internal/process/execution:451:12
+    at [eval]-wrapper:6:24
+    at runScriptInContext (node:internal/process/execution:449:60)
+    at evalFunction (node:internal/process/execution:283:30)
+    at evalTypeScript (node:internal/process/execution:295:3)
+    at node:internal/main/eval_string:71:3
+
+Node.js v24.22.1
+FAIL [dbg-suite.sh] case4j-partner: RED — the mutant run ends impl_failed, never merged: expected '', got 'impl_failed'
+FAIL [dbg-suite.sh] gap4: round-2 delta covers the round-2 change: 'impl.txt' not found in output
+FAIL [dbg-suite.sh] 355 passed, 2 failed
+      - case4j-partner: RED — the mutant run ends impl_failed, never merged: expected '', got 'impl_failed'
+      - gap4: round-2 delta covers the round-2 change: 'impl.txt' not found in output

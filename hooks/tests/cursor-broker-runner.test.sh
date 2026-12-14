@@ -207,5 +207,17 @@ STUB
   CURSOR_AGENT_BIN="$TEST_TMP/bin/custom-agent" AUTOPILOT_NONCLAUDE_HOME_DENY=0 \
     run_dispatch override --runner cursor --model grok-4.7-low
   assert_eq "$DISPATCH_RC" 0 "CURSOR_AGENT_BIN overrides PATH"
+  # Negative control for the local-arm absolutization (CDPATH=/symlink red): a RELATIVE
+  # path-form CURSOR_AGENT_BIN re-checked in the caller cwd ($SBX, run_dispatch's cd) under
+  # CDPATH=. . The old `cd ... && pwd` capture echoed the CDPATH hit as a SECOND line, so
+  # CURSOR_BIN became two lines and `command -v` rejected the valid binary (rc 2 instead of
+  # 0). Red when the fix is removed; green with it. cd -P/pwd -P keep the physical dir so a
+  # symlinked path cannot select another executable.
+  mkdir -p "$SBX/cdpbin"
+  cp "$TEST_TMP/bin/custom-agent" "$SBX/cdpbin/cursor-agent"
+  CDPATH=. CURSOR_AGENT_BIN=cdpbin/cursor-agent AUTOPILOT_NONCLAUDE_HOME_DENY=0 \
+    run_dispatch cdp --runner cursor --model grok-4.7-low
+  assert_eq "$DISPATCH_RC" 0 'relative CURSOR_AGENT_BIN under CDPATH=. still dispatches'
+  if [ "$DISPATCH_RC" -ne 0 ]; then cat "$TEST_TMP/cdp.stderr" "$TEST_TMP/cdp.json"; fi
 fi
 finalize_test

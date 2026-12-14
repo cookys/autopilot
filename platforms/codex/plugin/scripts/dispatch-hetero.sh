@@ -5845,7 +5845,10 @@ if [ "$IS_CURSOR" -eq 1 ] && [ ! -e "${AUTOPILOT_CURSOR_BROKER_SOCK:-/srv/cursor
       # Resolve the dir into a var and validate it: inlining `$(cd .. && pwd)/$(basename)` would
       # let a FAILED cd (empty pwd) silently yield `/<basename>`, because the `||` sees
       # basename's successful exit rather than cd's, and could then exec an unintended /cursor-agent.
-      _cl_dir="$(cd "$(dirname "$CURSOR_BIN")" 2>/dev/null && pwd)" || true
+      # CDPATH= stops cd's search-path echoing (a CDPATH hit would otherwise capture extra
+      # directory lines into _cl_dir); cd -P + pwd -P keep the PHYSICAL path, matching what the
+      # initial `command -v` / exec actually resolve, so `symlink/..` cannot pick another binary.
+      _cl_dir="$(CDPATH= cd -P -- "$(dirname "$CURSOR_BIN")" 2>/dev/null && pwd -P)" || true
       [ -n "$_cl_dir" ] || die_precondition "cursor binary path not resolvable: $CURSOR_BIN"
       CURSOR_BIN="$_cl_dir/$(basename "$CURSOR_BIN")"
       ;;

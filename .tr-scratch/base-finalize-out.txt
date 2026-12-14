@@ -1,3 +1,0 @@
-FAIL [test-suite-finalize-gate] every lib.sh suite calls finalize_test (or is on the frozen allowlist): expected 'dispatch-hetero-ticket-lock.test.sh ticket-dup-runs.test.sh', got ''
-FAIL [test-suite-finalize-gate] 24 passed, 1 failed
-      - every lib.sh suite calls finalize_test (or is on the frozen allowlist): expected 'dispatch-hetero-ticket-lock.test.sh ticket-dup-runs.test.sh', got ''

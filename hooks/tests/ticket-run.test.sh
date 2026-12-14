@@ -1005,9 +1005,8 @@ assert_eq "ok" "$(step_field "$TICKET_OUT" impl_timeout_retry status)" "the re-d
 # the run ends terminal impl_failed after exactly two dispatches, never a third.
 # (timeout-retry-coverage: every eligible dispatch gets its own retry, but the cap is one:
 # a timed-out retry is terminal and TIMEOUT_IMPL is the outer cut. The TIMEOUT_RETRIED guard
-# itself is no longer externally observable after the timeout-partner-seat fix: each retry
-# now has a single call site, so a lifted guard cannot produce a third dispatch — the retry
-# EXISTENCE above is the observable bound.)
+# is pinned by 4j-neg-mut below, which invokes retry_timeout_once twice on the SAME
+# timed-out dispatch.)
 make_repo timeout_cap
 printf 'timeout_always\n' > "$MODE_DIR/hetero"
 printf 'ship\n' > "$MODE_DIR/review"
@@ -1021,6 +1020,107 @@ assert_eq "1" "$TO_CAP_RC" "a run of timeout kills exits 1"
 assert_eq "impl_failed" "$(jfield "$TICKET_OUT" terminal)" "a run of timeout kills stays terminal impl_failed"
 TO_CAP_CALLS="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
 assert_eq "2" "${TO_CAP_CALLS:-0}" "the timeout cap is one: exactly two dispatches, never a third"
+
+# ---- 4j-neg-mut. negative control for the consecutive-timeout cap: the guard is invoked ----
+# ---- TWICE on the SAME timed-out dispatch, in temporary copies of the real script. The
+# partner-seat mutant above checks retry EXISTENCE; it cannot detect an INEFFECTIVE cap
+# guard. Here retry_timeout_once is invoked twice on one timed-out dispatch and the fake
+# counts the dispatches: the intact TIMEOUT_RETRIED guard allows TWO (the second entry is
+# a no-op); a copy with the guard LIFTED re-enters the timeout branch and allows THREE
+# (the harness-cut fake bounds the mutant at three so a lifted cap cannot loop forever).
+# The anchor miss fails loudly via sed_mutant, so the control never passes for the wrong
+# reason. The probe sources the script's function half with its args block neutered (set
+# -- args: the top-level `while [ $# -gt 0 ]` loop reads the probe's own argv otherwise).
+MUT_DIR2="$TEST_TMP/mutant-scripts2"; mkdir -p "$MUT_DIR2"
+sed_mutant "$SCRIPT" "$MUT_DIR2/ticket-run.sh" \
+  's/if \[ "\$IMPL_PROCEEDS" -ne 1 \] && \[ "\$TIMEOUT_RETRIED" -eq 0 \]; then/if [ "$IMPL_PROCEEDS" -ne 1 ]; then/'
+ln -sfn "$REPO_ROOT/scripts/lib" "$MUT_DIR2/lib"
+# Harness cut: from dispatch #3 on the fake answers a kill WITHOUT committing, so the
+# mutant's unbounded retry chain terminates at the cut instead of looping forever. The
+# real script never reaches call 3 (the cap is one), so the cut changes nothing for it.
+cat > "$TEST_TMP/fake-hetero-cap.sh" <<'EOF'
+#!/usr/bin/env bash
+_n="$(grep -c -- '--prompt-file' "$TICKET_RUN_FAKE_ARGS_FILE" 2>/dev/null)" || _n=0
+if [ "$_n" -ge 3 ]; then
+  printf '{"status":"failure","timed_out":true,"timeout_kind":"idle","candidate_ref":null,"commit":null,"worktree":"/x/wt","error":"harness cut at call %s"}\n' "$_n"
+  exit 1
+fi
+exec "$FAKE_HETERO_REAL" "$@"
+EOF
+chmod +x "$TEST_TMP/fake-hetero-cap.sh"
+# Cap probe: extract the script's function half (up to the round-1 main-flow marker),
+# neuter its args block, source it, seed the state of one timed-out dispatch, then invoke
+# retry_timeout_once TWICE on that same dispatch. Echoes the dispatch count the fake saw.
+cat > "$TEST_TMP/cap-probe.sh" <<'EOF'
+#!/usr/bin/env bash
+set -uo pipefail
+script="$1"
+args_file="$2"
+sed '/^# One unpredictable identity ties retained worktrees/q' "$script" \
+  | awk 'BEGIN{f=0}
+    /^while \[ \$# -gt 0 \]; do$/{f=1;next}
+    f==1&&/^done$/{f=0;next}
+    f==1{next}
+    f==0&&/^\[ -n "\$BRIEF" \] \|\| usage$/{f=2}
+    f==2&&/^if \[ -z "\$OUT" \]; then/{f=0}
+    f!=2{print}
+  ' > "$TEST_TMP/cap-funcs.sh"
+. "$TEST_TMP/cap-funcs.sh"
+TIMEOUT_RETRIED=0
+IMPL_PROCEEDS=0
+IMPL_RC=1
+TIMED_OUT=true
+CAND_REF="deadbeefdead"
+HEAD_SHA12="deadbeefdead"
+IMPL_STEP_STATUS="rc=1"
+COMMIT=""
+IMPL_LOG=""
+IMPL_STARTED=""
+IMPL_ENDED=""
+FLEET_TASK="$FLEET_ID"
+BRANCH="feat/ticket"
+run_impl() { timeout 30 bash "$HETERO_SCRIPT" --fleet-task "$FLEET_TASK" --branch "$BRANCH" --prompt-file "$BRIEF"; }
+record_step() { :; }
+intake_comment() { :; }
+# The timed-out dispatch itself is observed first (dispatch #1 — the one the two
+# retry_timeout_once entries below then retry): intact guard = 1 retry, mutant = 2 retries,
+# so observed dispatches are two versus three.
+run_impl "$BRIEF"
+retry_timeout_once "$BRIEF"
+retry_timeout_once "$BRIEF"
+printf '%s\n' "$(grep -c -- '--prompt-file' "$args_file" 2>/dev/null)" || printf '0\n'
+EOF
+chmod +x "$TEST_TMP/cap-probe.sh"
+run_cap_probe() { # <script-under-test> <args-file>
+  (
+    cd "$WORK" || exit 99
+    FAKE_HETERO_REAL="$FAKE_HETERO" \
+    FLEET_BIN="$FAKE_FLEET" \
+    TICKET_RUN_HETERO="$TEST_TMP/fake-hetero-cap.sh" \
+    TICKET_RUN_FAKE_ARGS_FILE="$2" \
+    TICKET_RUN_FAKE_MODE_DIR="$TEST_TMP/cap-modes" \
+    TICKET_RUN_REPO="$WORK" \
+    TICKET_RUN_FLEET="$FLEET_ID" \
+    TEST_TMP="$TEST_TMP" \
+    FLEET_ID="$FLEET_ID" \
+    BRIEF="$BRIEF" \
+    bash "$TEST_TMP/cap-probe.sh" "$1" "$2"
+  )
+}
+mkdir -p "$TEST_TMP/cap-modes"
+printf 'timeout_always\n' > "$TEST_TMP/cap-modes/hetero"
+: > "$TEST_TMP/fake-args.txt.capreal"
+run_cap_probe "$SCRIPT" "$TEST_TMP/fake-args.txt.capreal" >"$TEST_TMP/cap-probe-real.out" 2>/dev/null
+CAP_REAL_CALLS="$(tail -n 1 "$TEST_TMP/cap-probe-real.out" 2>/dev/null)"
+assert_eq "2" "${CAP_REAL_CALLS:-0}" "case4j-neg-mut: the intact guard bounds two retry_timeout_once entries to two dispatches"
+: > "$TEST_TMP/fake-args.txt.capmut"
+run_cap_probe "$MUT_DIR2/ticket-run.sh" "$TEST_TMP/fake-args.txt.capmut" >"$TEST_TMP/cap-probe-mut.out" 2>/dev/null
+CAP_MUT_CALLS="$(tail -n 1 "$TEST_TMP/cap-probe-mut.out" 2>/dev/null)"
+assert_eq "3" "${CAP_MUT_CALLS:-0}" "case4j-neg-mut: RED — guard lifted, the mutant's second entry dispatches a third time (harness cut)"
+rm -f "$TEST_TMP/fake-hetero-cap.sh" "$TEST_TMP/cap-probe.sh" \
+  "$TEST_TMP/fake-args.txt.capreal" "$TEST_TMP/fake-args.txt.capmut" \
+  "$TEST_TMP/fake-args.txt.capreal.reuse" "$TEST_TMP/fake-args.txt.capmut.reuse" \
+  "$TEST_TMP/cap-probe-real.out" "$TEST_TMP/cap-probe-mut.out" "$TEST_TMP/cap-funcs.sh"
 
 # ---- 4j-cov. timeout-retry-coverage: the timeout handler covers EVERY eligible dispatch ----
 # (a) the no_op partner round times out -> its timeout retry fires INSIDE retry_noop, on the

@@ -1551,5 +1551,9 @@ rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_WTP.json" \
       "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_WTP_NEG.json" \
       "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_WTP_NEG.dispatch.log"
 
+out14="$(timeout 60 bash "$SCRIPT" "01JQQSPW45SDZMXAA0STQQ21CC" --allow-merged --dry-run 2>"$TMP_ROOT/case14.err")"; rc14=$?
+assert_eq "case 14 allow-merged exits 0" "0" "$rc14"
+assert_contains "case 14 passes allow-merged" "$out14" "--allow-merged"
+
 echo "dispatch-ticket.test.sh: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

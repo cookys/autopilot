@@ -165,7 +165,7 @@ TIMEOUT_PRECHECK=120
 usage() {
   cat >&2 <<'EOF'
 usage: bash scripts/dispatch-ticket.sh <26-char ULID> [--goal "<one line>"] [--repo-root DIR]
-       [--impl-runner <runner>] [--impl-model <id>] [--impl-endpoint <name>] [--worktree-parent <abs dir>] [--dry-run]
+       [--impl-runner <runner>] [--impl-model <id>] [--impl-endpoint <name>] [--worktree-parent <abs dir>] [--allow-merged] [--dry-run]
 
   --impl-runner / --impl-model / --impl-endpoint
                    override the resolved implementer seat (gap 2: name the engine this
@@ -180,7 +180,7 @@ EOF
 }
 
 # ---- args -------------------------------------------------------------------------------------------
-TICKET="" ; GOAL="" ; REPO_ROOT_FLAG="" ; DRY_RUN=0
+TICKET="" ; GOAL="" ; REPO_ROOT_FLAG="" ; DRY_RUN=0 ; ALLOW_MERGED=0
 IMPL_RUNNER_OVERRIDE="" ; IMPL_MODEL_OVERRIDE="" ; IMPL_ENDPOINT_OVERRIDE="" ; WORKTREE_PARENT=""
 DISPATCH_LOCK_FD=""
 while [ $# -gt 0 ]; do
@@ -191,6 +191,7 @@ while [ $# -gt 0 ]; do
     --impl-model)    [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; IMPL_MODEL_OVERRIDE="$2"; shift 2 ;;
     --impl-endpoint) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; IMPL_ENDPOINT_OVERRIDE="$2"; shift 2 ;;
     --worktree-parent) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; WORKTREE_PARENT="$2"; shift 2 ;;
+    --allow-merged) ALLOW_MERGED=1; shift ;;
     --dry-run)   DRY_RUN=1; shift ;;
     -h|--help)   usage ;;
     --*)         echo "dispatch-ticket: unknown flag: $1" >&2; usage ;;
@@ -601,6 +602,7 @@ build_launch_args() {
   # default (omit) keeps ticket-run's/rail's own placement and the launch array stays the
   # same length for a plain ticket (the 18-NUL-record parity in the test is unaffected).
   [ -n "$WORKTREE_PARENT" ] && LAUNCH_ARGS+=(--worktree-parent "$WORKTREE_PARENT")
+  [ "$ALLOW_MERGED" -eq 1 ] && LAUNCH_ARGS+=(--allow-merged)
 }
 
 ticket_run_cmd() { # prints the ticket-run command this script starts (engine args included)

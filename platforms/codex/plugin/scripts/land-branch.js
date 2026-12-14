@@ -843,6 +843,10 @@ function main() {
     if (opts.suiteCmd) {
       const suites = run(opts.suiteCmd);
       const failed = failingSuites(suites.stdout);
+      const summary = /^summary: \d+ run, (\d+) failed\b/m.exec(suites.stdout);
+      if (summary && Number(summary[1]) > failed.length) {
+        finish({ status: 'new_red', new_red: ['(incomplete suites-result evidence)'], checks }, 1);
+      }
       let fresh = failed.filter((name) => !opts.known.has(name));
       if (suites.status !== 0 && failed.length === 0) fresh = [`(suites exit ${suites.status})`];
       if (fresh.length > 0) finish({ status: 'new_red', new_red: fresh, checks }, 1);

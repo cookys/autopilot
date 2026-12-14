@@ -2,19 +2,30 @@
 # suite-timeout-secs: 300
 # dispatch-hetero-ticket-lock.test.sh — per-ticket implementation lock.
 # Scratch lives under the worktree's .t/ so no fixture lands in the host TMPDIR; HOME stays the
-# lib.sh sandbox. XDG_RUNTIME_DIR is a SHARED dir for every dispatcher of this suite (one lock
-# namespace per ticket across the whole suite).
+# lib.sh sandbox. The suite pins AUTOPILOT_TICKET_LOCK_DIR to a .t/ dir: one lock namespace per
+# ticket inside this suite. The mixed-runtime case below runs against that pin (the sanctioned
+# override) — the shipped default /tmp/autopilot-ticket-locks-<uid> is the same expression with
+# the pin removed, and on a read-only-/tmp host its failure path (precondition_failed) was
+# exercised directly; the lock no longer reads XDG_RUNTIME_DIR or TMPDIR either way.
 . "$(dirname "$0")/lib.sh"
 install_cli_sentinels
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID AUTOPILOT_PARENT_RUN_ID AUTOPILOT_DISPATCH_DEPTH GIT_CONFIG_COUNT GIT_ALLOW_PROTOCOL
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1 AUTOPILOT_GROK_EFFORT_PROBE=0 WORKER_MOUNT_FORCE_MODE=no_root
-# The suite's own scratch tree under the worktree: HOME (lib.sh sandbox), TMPDIR and the shared
+# The suite's own scratch tree under the worktree: HOME (lib.sh sandbox), TMPDIR and the suite
 # lock namespace all stay inside .t/<suite>-XXXX, never the host TMPDIR.
 T_ROOT="$REPO_ROOT/.t/dispatch-hetero-ticket-lock.$$"
 mkdir -p "$T_ROOT"
 trap 'rm -rf "$T_ROOT"' EXIT
 export TMPDIR="$T_ROOT/tmp"; mkdir -p "$TMPDIR"
+# Orphan state dir: the rail derives it from TMPDIR (${TMPDIR}/autopilot-<uid>) and refuses a
+# parent chain that runtime-paths.js deems unsafe (this host's /fast and /run have uid-65534
+# ancestors). Pin the dir inside lib.sh's TEST_TMP so every TMPDIR variation stays in one
+# accepted namespace.
+export AUTOPILOT_ORPHAN_STATE_DIR="$TEST_TMP/orphans"; mkdir -p "$AUTOPILOT_ORPHAN_STATE_DIR"; chmod 700 "$AUTOPILOT_ORPHAN_STATE_DIR"
 export XDG_RUNTIME_DIR="$T_ROOT/runtime"; mkdir -p "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
+# Lock namespace pin: the suite shares ONE lock dir across every dispatcher of this suite so the
+# default per-uid dir (/tmp/autopilot-ticket-locks-<uid>) stays untouched on the host.
+export AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks"; mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"; chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
 export AUTOPILOT_NONCLAUDE_HOME_DENY=0
 export ENGINE_CAPABILITY_DIR="$TEST_TMP/cap" AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/session"
 mkdir -p "$ENGINE_CAPABILITY_DIR" "$AUTOPILOT_SESSION_MODE_DIR" "$TEST_TMP/repo"
@@ -54,6 +65,27 @@ if kill -0 "$briefline" 2>/dev/null; then kill "$briefline" "$first" 2>/dev/null
 wait "$briefline" || { cat "$TEST_TMP/briefline.out" "$TEST_TMP/briefline.err" >&2; kill "$first" 2>/dev/null || true; exit 1; }
 node -e 'const fs=require("fs");const rows=fs.readFileSync(process.argv[1],"utf8").trim().split("\n");const x=JSON.parse(rows[0]);if(rows.length!==1||x.status!=="lane_busy"||x.task!==process.argv[2]||!Number.isInteger(x.holder_pid)||x.holder_pid<=0)process.exit(1)' "$TEST_TMP/briefline.out" "$TASK" || { cat "$TEST_TMP/briefline.out" >&2; kill "$first" 2>/dev/null || true; exit 1; }
 if git -C "$TEST_TMP/repo" show-ref --verify --quiet refs/heads/feat/briefline; then echo 'FAIL brief-line dispatcher created branch' >&2; kill "$first" 2>/dev/null || true; exit 1; fi
+# Mixed-runtime contention (mixed-runtime-lock finding): dispatcher A runs with XDG_RUNTIME_DIR
+# set; dispatcher B runs with XDG_RUNTIME_DIR UNSET and a DIFFERENT TMPDIR. Both must land in the
+# SAME lock dir so B reports lane_busy. A is the dispatcher already running above (feat/first:
+# suite XDG_RUNTIME_DIR set, lock held) — the lock is per-ticket, so a second same-ticket holder
+# would collide with it instead of with the intended contender. B inherits the suite's
+# AUTOPILOT_TICKET_LOCK_DIR pin (the sanctioned override); post-fix that single var decides the
+# namespace and XDG/TMP are ignored. Against the pre-fix code (lock under ${XDG_RUNTIME_DIR:-/tmp},
+# no override) A locks $XDG_RUNTIME_DIR/… while B — with XDG unset — locks /tmp/…: split
+# namespaces, B would run concurrently, so this case is red there. (The literal shipped default
+# /tmp/autopilot-ticket-locks-<uid> is the same expression with the pin removed; its failure path
+# on a read-only-/tmp host was exercised and refused with precondition_failed.) B keeps the suite
+# HOME and a distinct pre-created TMPDIR.
+mkdir -p "$T_ROOT/mix-b"
+# Contender B: XDG_RUNTIME_DIR unset, TMPDIR different — pin still inherited.
+(cd "$TEST_TMP/repo" && env -u XDG_RUNTIME_DIR TMPDIR="$T_ROOT/mix-b" AUTOPILOT_FLEET_TASK="$TASK" timeout 45 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/mixenv --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/mixenv.out" 2> "$TEST_TMP/mixenv.err" &
+mixenv=$!
+for i in {1..100}; do kill -0 "$mixenv" 2>/dev/null || break; sleep .1; done
+if kill -0 "$mixenv" 2>/dev/null; then kill "$mixenv" "$first" 2>/dev/null || true; echo 'FAIL mixed-runtime dispatcher did not report lane_busy' >&2; exit 1; fi
+wait "$mixenv" || { cat "$TEST_TMP/mixenv.out" "$TEST_TMP/mixenv.err" >&2; kill "$first" 2>/dev/null || true; exit 1; }
+node -e 'const fs=require("fs");const rows=fs.readFileSync(process.argv[1],"utf8").trim().split("\n");const x=JSON.parse(rows[0]);if(rows.length!==1||x.status!=="lane_busy"||x.task!==process.argv[2]||!Number.isInteger(x.holder_pid)||x.holder_pid<=0)process.exit(1)' "$TEST_TMP/mixenv.out" "$TASK" || { cat "$TEST_TMP/mixenv.out" >&2; kill "$first" 2>/dev/null || true; exit 1; }
+if git -C "$TEST_TMP/repo" show-ref --verify --quiet refs/heads/feat/mixenv; then echo 'FAIL mixed-runtime dispatcher created branch' >&2; kill "$first" 2>/dev/null || true; exit 1; fi
 check_bypass() {
   local label="$1" expected="$2"; shift 2
   run_dispatch "feat/$label" "$@" > "$TEST_TMP/$label.out" 2> "$TEST_TMP/$label.err" &

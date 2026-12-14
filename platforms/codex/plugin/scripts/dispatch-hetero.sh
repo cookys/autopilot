@@ -5057,10 +5057,17 @@ unset AUTOPILOT_TICKET_LOCK_PATH
 _ticket_lock_role="${PACE_ROLE:-${AUTOPILOT_DISPATCH_ROLE:-implementer}}"
 if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEET_READONLY:-0}" -eq 0 ] \
     && ! dispatch_is_review_class && [[ "${_ticket_lock_role,,}" != review* ]] && [[ "${_ticket_lock_role,,}" != readback ]]; then
-  # Shared namespace on purpose: when XDG_RUNTIME_DIR is unset the lock must land in the
-  # SAME /tmp for every launcher, whatever TMPDIR that launcher carries — per-TMPDIR locks
-  # would let two dispatchers of one ticket run concurrently.
-  _ticket_lock_path="${XDG_RUNTIME_DIR:-/tmp}/autopilot-ticket-${FLEET_TASK_RESOLVED}.lock"
+  # Environment-independent namespace: the lock dir is derived from the uid alone, never from
+  # XDG_RUNTIME_DIR or TMPDIR — a launcher carrying a different XDG_RUNTIME_DIR or TMPDIR must
+  # lock in the SAME directory, or two dispatchers of one ticket would run concurrently.
+  # AUTOPILOT_TICKET_LOCK_DIR overrides it for tests only.
+  _ticket_lock_dir="${AUTOPILOT_TICKET_LOCK_DIR:-/tmp/autopilot-ticket-locks-$(id -u)}"
+  # The dir is created 0700 for our uid; a pre-existing entry (foreign owner) is left
+  # untouched — never chmod, rm or write beyond our own lock file.
+  if ! mkdir -m 700 "$_ticket_lock_dir" 2>/dev/null; then
+    [ -w "$_ticket_lock_dir" ] || die_precondition "cannot create ticket lock directory $_ticket_lock_dir"
+  fi
+  _ticket_lock_path="${_ticket_lock_dir}/autopilot-ticket-${FLEET_TASK_RESOLVED}.lock"
   # Serialize lock acquisition and PID publication so a contender never reads
   # the previous owner's PID in the acquisition-to-write interval.
   exec {_ticket_meta_fd}<>"${_ticket_lock_path}.meta" || die_precondition "cannot open ticket lock metadata"
